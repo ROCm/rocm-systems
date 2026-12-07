@@ -11,6 +11,18 @@ use std::time::Duration;
 /// One bit closes admission; lower bits count work in this gate.
 const ADMISSION_CLOSED: usize = 1 << (usize::BITS - 1);
 
+/// Counts a new operation without carrying into the closed bit.
+fn admit_open(state: usize) -> Option<usize> {
+    (state < ADMISSION_CLOSED - 1).then(|| state + 1)
+}
+
+/// Extends a live lease after closure without reopening a saturated gate.
+fn admit_inherited(state: usize) -> Option<usize> {
+    (ADMISSION_CLOSED + 1..usize::MAX)
+        .contains(&state)
+        .then(|| state + 1)
+}
+
 /// Process admission shared by public and unlocked HSA work. Queue-local
 /// trackers remain separate because queue destruction has its own lifetime.
 static PROCESS_ADMISSION: std::sync::LazyLock<Arc<InFlightTracker>> =
@@ -152,9 +164,7 @@ impl InFlightTracker {
         }
         let admitted = self
             .state
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
-                (state < ADMISSION_CLOSED - 1).then_some(state + 1)
-            });
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, admit_open);
         if admitted.is_err() {
             // An admitted call or callback may perform nested HSA work after
             // close. Its same-thread parent lease keeps the generation alive.
@@ -163,11 +173,7 @@ impl InFlightTracker {
                 return None;
             }
             self.state
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
-                    (ADMISSION_CLOSED + 1..usize::MAX)
-                        .contains(&state)
-                        .then_some(state + 1)
-                })
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, admit_inherited)
                 .ok()?;
         }
         Some(InFlightToken {
@@ -230,11 +236,7 @@ impl InFlightTracker {
             return None;
         }
         self.state
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
-                (ADMISSION_CLOSED + 1..usize::MAX)
-                    .contains(&state)
-                    .then_some(state + 1)
-            })
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, admit_inherited)
             .ok()?;
         Some(InFlightToken {
             tracker: Some(self.clone()),
@@ -441,6 +443,17 @@ static TEST_RAW_HANDLES: std::sync::LazyLock<Arc<InFlightTracker>> =
 #[allow(clippy::unwrap_used)]
 mod raw_handle_tests {
     use super::*;
+
+    #[test]
+    fn saturated_admission_never_carries_into_or_out_of_the_closed_bit() {
+        for state in [ADMISSION_CLOSED - 1, usize::MAX] {
+            assert_eq!(admit_open(state), None);
+            assert_eq!(admit_inherited(state), None);
+        }
+        assert_eq!(admit_open(ADMISSION_CLOSED - 2), Some(ADMISSION_CLOSED - 1));
+        assert_eq!(admit_inherited(usize::MAX - 1), Some(usize::MAX));
+        assert_eq!(admit_inherited(ADMISSION_CLOSED), None);
+    }
 
     #[test]
     fn shutdown_waits_for_admitted_raw_calls() {

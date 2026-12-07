@@ -6,6 +6,10 @@
 #define _POSIX_C_SOURCE 200809L
 #include <amdf/amdf.h>
 #include <amdf/gpu.h>
+#ifdef ROCDDI_TEST_SHARED_HSA
+#include <hsa/hsa.h>
+#include <hsa/hsa_ext_amd.h>
+#endif
 #include <inttypes.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -30,7 +34,7 @@
 #define API_ERROR(code) amdf_make_api_status(AMDF_STATUS_CODE_##code)
 
 static int check_mapping(const amdf_api_t *api, amdf_memory_t *memory,
-                         unsigned char *registered_base) {
+                         unsigned char *registered_base, uint64_t identity) {
   amdf_memory_map_info_t map;
   INIT(map, AMDF_STRUCTURE_TYPE_MEMORY_MAP_INFO);
   map.byte_offset = 3;
@@ -47,12 +51,15 @@ static int check_mapping(const amdf_api_t *api, amdf_memory_t *memory,
   CHECK(info.byte_offset_granularity == 1 && info.byte_length_granularity == 1);
   if (registered_base)
     CHECK(info.pointer == registered_base + 3);
+  if (identity)
+    CHECK((uintptr_t)info.pointer == identity + map.byte_offset);
   volatile unsigned char *bytes = (volatile unsigned char *)info.pointer;
   bytes[0] = 0xa5;
   bytes[256] = 0x5a;
   CHECK(bytes[0] == 0xa5 && bytes[256] == 0x5a);
   if (registered_base) {
-    CHECK(info.cacheability == AMDF_HOST_CACHEABILITY_WRITE_BACK);
+    CHECK(info.properties == (AMDF_HOST_MEMORY_PROPERTY_READ_CACHED |
+                              AMDF_HOST_MEMORY_PROPERTY_WRITE_BACK));
     CHECK(info.cache_line_size != 0);
     CHECK(info.flush.kind == AMDF_CACHE_TRANSITION_KIND_RANGE);
     CHECK(info.invalidate.kind == AMDF_CACHE_TRANSITION_KIND_RANGE);
@@ -136,8 +143,9 @@ static int check_cpu_profile(const amdf_api_t *api, amdf_memory_scope_t *scope,
   unsigned char *host = NULL;
   if (registered) {
     CHECK(limits->registered_host_pointer_alignment == 1);
-    CHECK(limits->registered_host_cacheability ==
-          AMDF_HOST_CACHEABILITY_WRITE_BACK);
+    CHECK(limits->registered_host_properties ==
+          (AMDF_HOST_MEMORY_PROPERTY_READ_CACHED |
+           AMDF_HOST_MEMORY_PROPERTY_WRITE_BACK));
     host = (unsigned char *)malloc(8192);
     CHECK(host != NULL);
     memset(host, 0, 8192);
@@ -148,9 +156,10 @@ static int check_cpu_profile(const amdf_api_t *api, amdf_memory_scope_t *scope,
   create.byte_length = 4097;
   create.required_flags = AMDF_MEMORY_FLAG_HOST_VISIBLE;
   create.registered_host_pointer = registered ? host + 1 : NULL;
-  create.registered_host_cacheability =
-      registered ? limits->registered_host_cacheability
-                 : (amdf_host_cacheability_t)AMDF_HOST_CACHEABILITY_UNKNOWN;
+  create.registered_host_properties =
+      registered
+          ? limits->registered_host_properties
+          : (amdf_host_memory_properties_t)AMDF_HOST_MEMORY_PROPERTY_NONE;
   amdf_memory_t *memory = NULL;
   CHECK(api->memory_create(scope, &create, &memory, NULL) == AMDF_STATUS_OK);
   amdf_memory_info_t info;
@@ -170,7 +179,7 @@ static int check_cpu_profile(const amdf_api_t *api, amdf_memory_scope_t *scope,
                           expected_native_length);
   CHECK(info.native_allocation_granularity ==
         limits->native_byte_length_granularity);
-  CHECK(check_mapping(api, memory, registered ? host + 1 : NULL) == 0);
+  CHECK(check_mapping(api, memory, registered ? host + 1 : NULL, 0) == 0);
   CHECK(check_pair_identity(api, scope, &create, memory, registered) == 0);
   if (registered)
     CHECK(host[4] == 0xa5 && host[260] == 0x5a);
@@ -223,8 +232,8 @@ check_gpu_registration(const amdf_api_t *api, amdf_memory_scope_t *scope,
   create.required_flags = AMDF_MEMORY_FLAG_HOST_VISIBLE;
   create.byte_length = bytes;
   create.registered_host_pointer = host;
-  create.registered_host_cacheability =
-      profile->registration.registered_host_cacheability;
+  create.registered_host_properties =
+      profile->registration.registered_host_properties;
   create.accesses = access;
   amdf_memory_t *memory = NULL;
   CHECK(api->memory_create(scope, &create, &memory, NULL) == AMDF_STATUS_OK);
@@ -267,7 +276,8 @@ check_gpu_registration(const amdf_api_t *api, amdf_memory_scope_t *scope,
   INIT(host_info, AMDF_STRUCTURE_TYPE_HOST_MAPPING_INFO);
   CHECK(api->host_mapping_query_info(mapping, &host_info) == AMDF_STATUS_OK);
   CHECK(host_info.pointer == host);
-  CHECK(host_info.cacheability == AMDF_HOST_CACHEABILITY_WRITE_BACK);
+  CHECK(host_info.properties == (AMDF_HOST_MEMORY_PROPERTY_READ_CACHED |
+                                 AMDF_HOST_MEMORY_PROPERTY_WRITE_BACK));
   CHECK(host_info.flush.kind == AMDF_CACHE_TRANSITION_KIND_RANGE);
   CHECK(host_info.invalidate.kind == AMDF_CACHE_TRANSITION_KIND_RANGE);
   CHECK(api->host_mapping_cache_control(mapping,
@@ -294,8 +304,35 @@ check_gpu_registration(const amdf_api_t *api, amdf_memory_scope_t *scope,
   return 0;
 }
 
+#ifdef ROCDDI_TEST_SHARED_HSA
+/* The primary VM is shared by the two frontends. A borrowed HSA lock
+ * rejects release before native mutation. Retrying must still find the
+ * AMDF owner in the instance's list of host-visible allocations. */
+static int check_hsa_borrow(const amdf_api_t *api, amdf_memory_t *memory,
+                            uint64_t address, uint64_t length) {
+  void *host = (void *)(uintptr_t)address;
+  void *device = NULL;
+  CHECK(hsa_init() == HSA_STATUS_SUCCESS);
+  CHECK(hsa_amd_memory_lock(host, (size_t)length, NULL, 0, &device) ==
+        HSA_STATUS_SUCCESS);
+  CHECK(device == host);
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    amdf_memory_release_info_t release = {0};
+    CHECK(api->memory_destroy(memory, &release) == API_ERROR(BUSY));
+    CHECK(release.status == API_ERROR(BUSY));
+    CHECK(release.abandoned_byte_length == 0);
+  }
+  CHECK(hsa_amd_memory_unlock(host) == HSA_STATUS_SUCCESS);
+  CHECK(hsa_shut_down() == HSA_STATUS_SUCCESS);
+  return 0;
+}
+#endif
+
 static int check_gpu_memory(const amdf_api_t *api, amdf_instance_t *instance,
-                            amdf_memory_scope_t *scope) {
+                            amdf_memory_scope_t *scope, uint32_t lifetime) {
+#ifndef ROCDDI_TEST_SHARED_HSA
+  (void)lifetime;
+#endif
   const void *extension = NULL;
   CHECK(api->query_extension(AMDF_EXTENSION_GPU, 1, 1, &extension) ==
         AMDF_STATUS_OK);
@@ -344,8 +381,11 @@ static int check_gpu_memory(const amdf_api_t *api, amdf_instance_t *instance,
          ++ordinal) {
       amdf_memory_profile_t profile;
       amdf_memory_access_capabilities_t caps;
+      amdf_memory_program_atomics_t promised;
       INIT(profile, AMDF_STRUCTURE_TYPE_MEMORY_PROFILE);
       INIT(caps, AMDF_STRUCTURE_TYPE_MEMORY_ACCESS_CAPABILITIES);
+      INIT(promised, AMDF_STRUCTURE_TYPE_MEMORY_PROGRAM_ATOMICS);
+      caps.next = &promised;
       amdf_status_t status = api->memory_scope_query_device_profile(
           scope, ordinal, 1, &access, &profile, &caps);
       if (status == API_ERROR(UNSUPPORTED))
@@ -386,16 +426,51 @@ static int check_gpu_memory(const amdf_api_t *api, amdf_instance_t *instance,
       amdf_memory_t *memory = NULL;
       CHECK(api->memory_create(scope, &create, &memory, NULL) == AMDF_STATUS_OK);
       amdf_memory_access_info_t actual;
+      amdf_memory_program_atomics_t achieved;
       INIT(actual, AMDF_STRUCTURE_TYPE_MEMORY_ACCESS_INFO);
+      INIT(achieved, AMDF_STRUCTURE_TYPE_MEMORY_PROGRAM_ATOMICS);
+      actual.next = &achieved;
+      actual.ordinal = UINT32_MAX;
+      achieved.structure_size--;
+      achieved.operations.system_scope_32 = UINT64_MAX;
+      CHECK(api->memory_query_access_info(memory, 0, &actual) ==
+            API_ERROR(INVALID_ARGUMENT));
+      CHECK(actual.ordinal == UINT32_MAX &&
+            achieved.operations.system_scope_32 == UINT64_MAX);
+      achieved.structure_size++;
       CHECK(api->memory_query_access_info(memory, 0, &actual) ==
             AMDF_STATUS_OK);
       CHECK(actual.access == access.requirements.access);
+      CHECK(memcmp(&promised.operations, &achieved.operations,
+                   sizeof(achieved.operations)) == 0);
+      amdf_memory_site_t site;
+      INIT(site, AMDF_STRUCTURE_TYPE_MEMORY_SITE);
+      site.kind = AMDF_MEMORY_SITE_KIND_PROGRAM;
+      site.value.program.memory = memory;
+      amdf_memory_pair_info_t pair;
+      amdf_memory_pair_atomics_t both;
+      INIT(pair, AMDF_STRUCTURE_TYPE_MEMORY_PAIR_INFO);
+      INIT(both, AMDF_STRUCTURE_TYPE_MEMORY_PAIR_ATOMICS);
+      pair.next = &both;
+      CHECK(api->memory_query_pair_info(&site, &site, &pair) == AMDF_STATUS_OK);
+      CHECK(pair.release.executor == AMDF_CACHE_TRANSITION_EXECUTOR_PROGRAM);
+      CHECK(pair.acquire.executor == AMDF_CACHE_TRANSITION_EXECUTOR_PROGRAM);
+      CHECK(memcmp(&both.producer, &achieved.operations,
+                   sizeof(both.producer)) == 0);
+      CHECK(memcmp(&both.consumer, &achieved.operations,
+                   sizeof(both.consumer)) == 0);
       uint64_t address = 0;
       CHECK(api->memory_query_address(memory, 0, AMDF_MEMORY_ADDRESS_GPU,
                                       &address) == AMDF_STATUS_OK);
       CHECK(address >= caps.device_address.minimum_address &&
             address <= caps.device_address.maximum_address);
-      CHECK(check_mapping(api, memory, NULL) == 0);
+      uint64_t identity =
+          (actual.flags & AMDF_MEMORY_FLAG_HOST_ADDRESS_IDENTITY) ? address : 0;
+      CHECK(check_mapping(api, memory, NULL, identity) == 0);
+#ifdef ROCDDI_TEST_SHARED_HSA
+      if (lifetime == AMDF_NATIVE_LIFETIME_PROCESS && count == 1 && identity)
+        CHECK(check_hsa_borrow(api, memory, identity, create.byte_length) == 0);
+#endif
       CHECK(api->memory_destroy(memory, NULL) == AMDF_STATUS_OK);
       ++allocated;
     }
@@ -461,7 +536,7 @@ int main(int argc, char **argv) {
     }
     CHECK(creates != 0 && registrations != 0);
     if (getenv("AMDF_REQUIRE_GPU") != NULL)
-      CHECK(check_gpu_memory(api, instance, scope) == 0);
+      CHECK(check_gpu_memory(api, instance, scope, lifetime) == 0);
     CHECK(api->instance_destroy(instance) == AMDF_STATUS_OK);
   }
   puts("AMDF CPU CREATE/REGISTER, subrange mapping, cache control, and cleanup "

@@ -171,7 +171,8 @@ error handling, cleanup through context managers, and freeing GPU memory.
 #. **Clean up resources**
 
    ``Driver``, ``FileHandle``, and ``Buffer`` are context managers. Call
-   ``hipFree()`` to release the GPU allocation after the ``Buffer`` context exits.
+   ``hipFree()`` to release the GPU allocation after the ``Buffer`` context
+   exits.
 
 Running the example
 *******************

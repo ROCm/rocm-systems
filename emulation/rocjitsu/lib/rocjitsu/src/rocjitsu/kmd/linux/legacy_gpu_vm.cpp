@@ -56,7 +56,7 @@ LegacyAddressSpace::try_read_rows(uint64_t address, uint64_t stride, size_t row_
       dst.size() % row_bytes || dst.size() / row_bytes > GpuVmAccess::kMaxReadRows) {
     return 0;
   }
-  auto request = acquire_page_table_request(vmid, expected);
+  auto request = borrow_page_table_request(vmid, *expected);
   if (!request.owns_lock()) {
     return 0;
   }
@@ -118,6 +118,50 @@ LegacyAddressSpace::try_read_rows(uint64_t address, uint64_t stride, size_t row_
     }
   }
   return rows;
+}
+
+VmAccessOutcome LegacyAddressSpace::try_read_local_uc_words(
+    uint64_t address, std::span<uint32_t> dst, uint32_t vmid, Mtype instruction_mtype,
+    const VmLocalGrantView &grant, const std::function<void(uint64_t)> &count_word) const {
+  if constexpr (kCheckAsanBacking) {
+    return VmAccessOutcome::Complete;
+  }
+  if ((address & 3) || dst.empty() || dst.size() > (64 - (address & 63)) / sizeof(uint32_t)) {
+    return VmAccessOutcome::Complete;
+  }
+  const FaultDispatch fault_dispatch(*this);
+  VmAccessOutcome outcome = VmAccessOutcome::Complete;
+  with_page_mapping(address, vmid, [&](const LegacyPageTableEntry *pte, IdentityPage) {
+    if (!pte || pte->host_extents.size() != 1 ||
+        effective_mtype(instruction_mtype, pte->mtype) != Mtype::UC) {
+      return false;
+    }
+    const auto mapping = rocjitsu::host_mapping_lock().lock_shared();
+    const LegacyHostExtent *extent = contiguous_extent(*pte, address, dst.size_bytes());
+    if (!extent) {
+      return false;
+    }
+    auto *host = extent->host_ptr + ((address & PAGE_MASK) - extent->gpu_page_offset);
+    // The PTE and host mapping are pinned. Grant retirement is independent
+    // of both, so check it before each transaction. Keep the same stripe
+    // locks, guarded copy, staging and fault address as a single-word read.
+    for (uint32_t &result : dst) {
+      if (!grant.covers(address, sizeof(result))) {
+        break;
+      }
+      count_word(address);
+      uint32_t word;
+      if (!copy_backing_span(address, 0, host, &word, sizeof(word), vmid, false)) {
+        outcome = VmAccessOutcome::Faulted;
+        break;
+      }
+      result = word;
+      address += sizeof(word);
+      host += sizeof(word);
+    }
+    return true;
+  });
+  return outcome;
 }
 
 class LegacyGpuVmAdapter::Binding final : public AddressSpaceTranslator,
@@ -195,6 +239,17 @@ public:
     return &physical == static_cast<const PhysicalMemoryAccess *>(this) &&
            admit_access(address, bytes.size(), VmAccessKind::Read) &&
            address_space_->try_read_uncached_ram(address, bytes, vmid_, original_request_mutex_);
+  }
+
+  [[nodiscard]] VmAccessOutcome
+  try_read_local_uc_words(PhysicalMemoryAccess &physical, const VmLocalGrantView &grant,
+                          uint64_t address, std::span<uint32_t> dst, Mtype instruction_mtype,
+                          const std::function<void(uint64_t)> &count_word) const override {
+    if (&physical != static_cast<const PhysicalMemoryAccess *>(this)) {
+      return VmAccessOutcome::Complete;
+    }
+    return address_space_->try_read_local_uc_words(address, dst, vmid_, instruction_mtype, grant,
+                                                   count_word);
   }
 
   [[nodiscard]] std::shared_ptr<const PrtRanges> nonresident_prt_ranges() const override {
@@ -435,18 +490,30 @@ public:
     if (bytes.empty() || bytes.size() - 1 > std::numeric_limits<uint64_t>::max() - address) {
       return {.outcome = VmAccessOutcome::Malformed, .report_translation_fault = true};
     }
+    bool admitted = false;
     if (data_route_) {
-      const auto route = data_route(address, bytes.size(), access);
-      if (route.candidate != LegacyDeferredCandidate::None) {
-        return {.outcome = VmAccessOutcome::Faulted, .report_translation_fault = true};
-      }
-      if (route.first_extent_bytes != 0) {
-        bytes = bytes.first(std::min(bytes.size(), route.first_extent_bytes));
+      // A uniform grant supplies both the local route and read permission.
+      // Check publication again at admission, including after a frontend
+      // lookup that may have raced retirement.
+      const auto *publication = local_grants_.publication();
+      const auto epoch = publication ? publication->load(std::memory_order_acquire) : 0;
+      if (publication && local_grants_.find(address, bytes.size())) {
+        admitted = publication->load(std::memory_order_acquire) == epoch;
+      } else {
+        const auto route = data_route_(address, bytes.size(), access);
+        if (route.candidate != LegacyDeferredCandidate::None) {
+          return {.outcome = VmAccessOutcome::Faulted, .report_translation_fault = true};
+        }
+        if (route.first_extent_bytes != 0) {
+          bytes = bytes.first(std::min(bytes.size(), route.first_extent_bytes));
+        }
       }
     }
-    const VmAccessAdmission admission = admit_access(address, bytes.size(), access);
-    if (!admission) {
-      return {.outcome = admission.outcome, .report_translation_fault = true};
+    if (!admitted) {
+      const VmAccessAdmission admission = admit_access(address, bytes.size(), access);
+      if (!admission) {
+        return {.outcome = admission.outcome, .report_translation_fault = true};
+      }
     }
     const auto step = address_space_->read_step(
         address, std::span<uint8_t>(reinterpret_cast<uint8_t *>(bytes.data()), bytes.size()),
@@ -498,7 +565,9 @@ public:
   [[nodiscard]] VmMtypeSnapshot snapshot_mtype(uint64_t address) const override {
     // The binding retains its registration's request mutex. Acquiring it
     // directly still revalidates the VMID before exposing page-table state.
-    auto guard = address_space_->acquire_page_table_request(vmid_, original_request_mutex_);
+    auto guard = original_request_mutex_
+                     ? address_space_->borrow_page_table_request(vmid_, *original_request_mutex_)
+                     : address_space_->acquire_page_table_request(vmid_);
     if (!mutation_epoch_ || !guard.cacheable()) {
       return {.mtype = guard.owns_lock() ? address_space_->pte_mtype(address, guard)
                                          : query_mtype(address)};

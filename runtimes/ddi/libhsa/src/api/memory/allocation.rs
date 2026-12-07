@@ -3,7 +3,6 @@
 
 //! HSA allocation, release, and callback C entry points.
 
-use rocddi::topology::MemoryLinkInfo;
 use std::ffi::c_void;
 
 use crate::ffi::*;
@@ -175,20 +174,21 @@ pub unsafe extern "C" fn hsa_amd_agent_memory_pool_get_info(
             },
         );
         let (access, link) = agent_pool_relationship(runtime, agent, owner, storage);
-        let same = owner == agent;
-        let hops = if same || access == POOL_ACCESS_NEVER {
-            0
-        } else {
-            link.map_or(0, MemoryLinkInfo::hop_count)
-        };
+        let link = link
+            .filter(|link| owner != agent && access != POOL_ACCESS_NEVER && link.hop_count() != 0);
         // SAFETY: Each arm writes the public value type for the attribute.
         unsafe {
             match attribute {
                 AGENT_POOL_INFO_ACCESS => value.cast::<u32>().write(access),
-                AGENT_POOL_INFO_NUM_LINK_HOPS => value.cast::<u32>().write(hops),
-                AGENT_POOL_INFO_LINK_INFO => value
-                    .cast::<PoolLinkInfo>()
-                    .write(pool_link_info(if hops == 0 { None } else { link })),
+                AGENT_POOL_INFO_NUM_LINK_HOPS => {
+                    value.cast::<u32>().write(u32::from(link.is_some()))
+                }
+                AGENT_POOL_INFO_LINK_INFO => {
+                    // The caller allocates exactly NUM_LINK_HOPS records.
+                    if let Some(link) = link {
+                        value.cast::<PoolLinkInfo>().write(pool_link_info(link));
+                    }
+                }
                 _ => return INVALID_ARGUMENT,
             }
         }

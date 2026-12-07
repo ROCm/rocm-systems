@@ -171,8 +171,13 @@ impl Fixture {
         let observed_native_waits = native_waits.clone();
         let scratch_base = Arc::new(AtomicU64::new(0));
         let observed_scratch_base = scratch_base.clone();
+        let kfd_file = if expected_flags & uapi::MMIO_REMAP != 0 {
+            render.try_clone().unwrap()
+        } else {
+            File::open("/dev/null").unwrap()
+        };
         let kfd = shared(connection::Kfd::with_hook(
-            File::open("/dev/null").unwrap(),
+            kfd_file,
             Arc::new(move |call| {
                 match call {
                     connection::Call::Wait(args, event) if event.event_id == 19 => {
@@ -270,10 +275,12 @@ impl Fixture {
                         errno
                     }
                     (connection::Call::Allocate(args), Reply::Allocate(handle, errno)) => {
-                        assert_eq!(args.va % 65536, 0);
                         let page = os_memory::page_size().unwrap() as u64;
-                        let expected_size = if expected_flags & uapi::USERPTR != 0 && !owned_userptr
-                        {
+                        let mmio = expected_flags & uapi::MMIO_REMAP != 0;
+                        assert_eq!(args.va % if mmio { page } else { 65536 }, 0);
+                        let expected_size = if mmio {
+                            page
+                        } else if expected_flags & uapi::USERPTR != 0 && !owned_userptr {
                             (65536 + (expected_userptr_address as u64 & (page - 1))).div_ceil(page)
                                 * page
                         } else {
@@ -475,6 +482,19 @@ impl Fixture {
             },
             DeviceAccess::READ | DeviceAccess::WRITE,
         )
+    }
+
+    fn hdp_device(&self, target: u32) -> super::super::DeviceState {
+        let mut native = node();
+        native.debug.device_id = 0x1234;
+        native.queues.gfx_target = target;
+        native.public_memory_bytes = native.local_memory_bytes;
+        super::super::DeviceState {
+            vm: self.vm.clone(),
+            native,
+            asic_family_id: 0,
+            gpu_counter_frequency_hz: 0,
+        }
     }
 
     #[allow(unsafe_code)]
@@ -1150,6 +1170,159 @@ fn backing_file(byte_length: u64) -> File {
     std::fs::remove_file(path).unwrap();
     file.set_len(byte_length).unwrap();
     file
+}
+
+#[test]
+fn hdp_rejects_partial_visibility_unknown_targets_and_virtual_functions() {
+    use drm::TestCall::QueryDeviceMode;
+
+    let fixture = Fixture::new([]);
+    let driver = shared(super::super::LinuxKfdDriver::new());
+    let mut device = fixture.hdp_device(100_300);
+    drm::with_script([], || {
+        assert!(device.open_host_publisher(&driver).unwrap().is_none());
+        device.native.queues.gfx_target = 120_001;
+        device.native.public_memory_bytes -= 1;
+        assert!(device.open_host_publisher(&driver).unwrap().is_none());
+    });
+    device.native.public_memory_bytes += 1;
+    if cfg!(target_arch = "x86_64") {
+        drm::with_script(
+            [
+                QueryDeviceMode(Ok((0x1234, 0x100))),
+                QueryDeviceMode(Ok((0x1234, u64::MAX))),
+                QueryDeviceMode(Ok((0x1235, 0))),
+            ],
+            || {
+                assert!(device.open_host_publisher(&driver).unwrap().is_none());
+                assert!(device.open_host_publisher(&driver).unwrap().is_none());
+                assert!(device.open_host_publisher(&driver).is_err());
+            },
+        );
+        device.native.queues.gfx_target = 110_000;
+        drm::with_script(
+            [
+                QueryDeviceMode(Ok((0x1234, 0))),
+                drm::TestCall::ReadTimestamp(Err(errno::ENOTTY)),
+            ],
+            || {
+                let error = device.open_host_publisher(&driver).err().unwrap();
+                assert_eq!(
+                    error.native_status().unwrap().errno_code(),
+                    Some(errno::ENOTTY)
+                );
+            },
+        );
+    } else {
+        assert!(device.open_host_publisher(&driver).unwrap().is_none());
+    }
+    fixture.exhausted();
+}
+
+#[test]
+fn hdp_acquires_one_native_remap_and_completes_host_publication() {
+    use drm::TestCall::{QueryDeviceMode, ReadTimestamp};
+
+    if !cfg!(target_arch = "x86_64") {
+        return;
+    }
+    for (target, kernel_call) in [(120_001, false), (110_000, true)] {
+        let driver = shared(super::super::LinuxKfdDriver::new());
+        let fixture = Fixture::with_devices(
+            [
+                Reply::Allocate(17, None),
+                Reply::Map(0, 1, None),
+                Reply::Unmap(0, 0, Some(errno::EINTR)),
+                Reply::Unmap(0, 1, None),
+                Reply::Free(None),
+            ],
+            uapi::MMIO_REMAP | uapi::COHERENT | uapi::WRITABLE,
+            &[42],
+            backing_file(4096),
+        );
+        let device = fixture.hdp_device(target);
+        let mode = if kernel_call { 0x200 } else { 0 };
+        let probe = [QueryDeviceMode(Ok((0x1234, mode)))]
+            .into_iter()
+            .chain(kernel_call.then_some(ReadTimestamp(Ok(()))));
+        let mut publisher = drm::with_script(probe, || {
+            device.open_host_publisher(&driver).unwrap().unwrap()
+        });
+        assert_eq!(publisher.requires_kernel_call(), kernel_call);
+        if kernel_call {
+            drm::with_script(
+                [
+                    ReadTimestamp(Err(errno::EINTR)),
+                    ReadTimestamp(Ok(())),
+                    ReadTimestamp(Err(errno::EIO)),
+                ],
+                || {
+                    publisher.publish().unwrap();
+                    let error = publisher.publish().unwrap_err();
+                    assert_eq!(
+                        error.native_status().unwrap().errno_code(),
+                        Some(errno::EIO)
+                    );
+                },
+            );
+        } else {
+            std::thread::scope(|scope| {
+                for _ in 0..4 {
+                    scope.spawn(|| drm::with_script([], || publisher.publish().unwrap()));
+                }
+            });
+        }
+        // The synthetic KFD file contains ordinary memory at the register.
+        let mut word = [0; 8];
+        fixture
+            .vm
+            .render()
+            .unwrap()
+            .read_exact_at(&mut word, 0)
+            .unwrap();
+        assert_eq!(u64::from_ne_bytes(word), 1);
+        if kernel_call {
+            fixture.vm.loss.lost.store(true, Ordering::Release);
+            assert_eq!(
+                publisher.publish().unwrap_err().kind(),
+                ErrorKind::DeviceLost
+            );
+        }
+        let closing = publisher.close().unwrap_err();
+        assert_eq!(
+            closing.native_status().unwrap().errno_code(),
+            Some(errno::EINTR)
+        );
+        assert!(publisher.publish().is_err());
+        publisher.close().unwrap();
+        assert!(publisher.publish().is_err());
+        publisher.close().unwrap();
+        drop(publisher);
+        fixture.exhausted();
+    }
+}
+
+#[test]
+fn failed_hdp_cpu_mapping_releases_the_unmapped_handle() {
+    if !cfg!(target_arch = "x86_64") {
+        return;
+    }
+    let fixture = Fixture::with_devices(
+        [Reply::Allocate(17, None), Reply::Free(None)],
+        uapi::MMIO_REMAP | uapi::COHERENT | uapi::WRITABLE,
+        &[42],
+        File::open("/dev/null").unwrap(),
+    );
+    let driver = shared(super::super::LinuxKfdDriver::new());
+    drm::with_script([drm::TestCall::QueryDeviceMode(Ok((0x1234, 0)))], || {
+        assert!(
+            fixture
+                .hdp_device(120_001)
+                .open_host_publisher(&driver)
+                .is_err()
+        );
+    });
+    fixture.exhausted();
 }
 
 #[test]
@@ -2746,35 +2919,79 @@ fn terminal_hardware_loss_survives_a_second_event_poll_error() {
 }
 
 #[test]
-fn failed_memory_event_creation_reclaims_every_returned_event_id() {
-    let destroyed = Arc::new(Mutex::new(Vec::new()));
-    let observed = destroyed.clone();
+fn failed_memory_event_creation_reclaims_only_trustworthy_event_ids() {
+    for code in [errno::EIO, errno::EFAULT] {
+        let destroyed = Arc::new(Mutex::new(Vec::new()));
+        let observed = destroyed.clone();
+        let kfd = shared(connection::Kfd::with_hook(
+            File::open("/dev/null").unwrap(),
+            Arc::new(move |call| match call {
+                connection::Call::CreateEvent(args) if args.event_type == uapi::HW_EXCEPTION => {
+                    args.event_id = 19;
+                    Ok(())
+                }
+                connection::Call::CreateEvent(args)
+                    if args.event_type == uapi::MEMORY_EXCEPTION =>
+                {
+                    args.event_id = 20;
+                    Err(io::Error::from_raw_os_error(code))
+                }
+                connection::Call::DestroyEvent(args) => {
+                    observed.lock().unwrap().push(args.event_id);
+                    Ok(())
+                }
+                _ => panic!("unexpected exception lifecycle operation"),
+            }),
+        ));
+        let error = LossEvent::create(kfd).err().unwrap();
+        assert_eq!(
+            error
+                .native_status()
+                .and_then(crate::NativeStatus::errno_code),
+            Some(code)
+        );
+        let expected: &[u32] = if code == errno::EFAULT {
+            &[19]
+        } else {
+            &[20, 19]
+        };
+        assert_eq!(*destroyed.lock().unwrap(), expected);
+    }
+}
+
+#[test]
+fn partial_pc_sampling_id_retains_the_vm_without_destroying_another_trace() {
+    use crate::device::gpu::profiling::{
+        PcSamplingIntervalUnit, PcSamplingMethod, PcSamplingRequest,
+    };
     let kfd = shared(connection::Kfd::with_hook(
         File::open("/dev/null").unwrap(),
-        Arc::new(move |call| match call {
-            connection::Call::CreateEvent(args) if args.event_type == uapi::HW_EXCEPTION => {
-                args.event_id = 19;
+        Arc::new(|call| match call {
+            connection::Call::Wait(args, _) => {
+                args.result = uapi::WAIT_TIMEOUT;
                 Ok(())
             }
-            connection::Call::CreateEvent(args) if args.event_type == uapi::MEMORY_EXCEPTION => {
-                args.event_id = 20;
-                Err(io::Error::from_raw_os_error(errno::EIO))
+            connection::Call::PcSample(args, _) if args.operation == uapi::PC_SAMPLE_CREATE => {
+                args.trace_id = 7;
+                Err(io::Error::from_raw_os_error(errno::EFAULT))
             }
-            connection::Call::DestroyEvent(args) => {
-                observed.lock().unwrap().push(args.event_id);
-                Ok(())
-            }
-            _ => panic!("unexpected exception lifecycle operation"),
+            _ => panic!("partial trace ID must not be used"),
         }),
     ));
-    let error = LossEvent::create(kfd).err().unwrap();
+    let vm = queue_fixture(kfd, File::open("/dev/null").unwrap(), node());
+    let request = PcSamplingRequest {
+        method: PcSamplingMethod::Stochastic,
+        unit: PcSamplingIntervalUnit::ClockCycles,
+        interval: 128,
+    };
+    let error = super::super::KfdPcSampling::create(vm.clone(), 42, request)
+        .err()
+        .unwrap();
     assert_eq!(
-        error
-            .native_status()
-            .and_then(crate::NativeStatus::errno_code),
-        Some(errno::EIO)
+        error.native_status().unwrap().errno_code(),
+        Some(errno::EFAULT)
     );
-    assert_eq!(*destroyed.lock().unwrap(), [20, 19]);
+    assert_eq!(Shared::strong_count(&vm), 2);
 }
 
 #[test]
