@@ -8,6 +8,7 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
@@ -21,6 +22,7 @@
 #include "fakes/rccl_wrap_fakes.h"
 
 #include "algorithms/dda/dda_init_detail.h"
+#include "algorithms/dda/dda_ll_region.h"
 #include "algorithms/dda/ipc/ipc_gpu_barrier.h"
 #include "algorithms/dda/ipc/ipc_init.h"
 #include "algorithms/dda/ipc/ipc_mem_handler.h"
@@ -33,9 +35,13 @@ bool g_ipcBarrierFails = false;
 int g_ipcBarrierInits = 0;
 bool g_exchangeFails = false;
 int g_exchanges = 0;
+// Peer p's scratch base: this rank's own allocation, else a distinct address that init never dereferences.
+void* FakePeerBase(int peer) {
+  return reinterpret_cast<void*>((static_cast<uintptr_t>(peer) + 1) << 32);
+}
 }  // namespace
 
-// The real handler and barrier open HIP IPC handles; these hand back this rank's own pointers.
+// The real handler and barrier open HIP IPC handles; these hand back this rank's own pointer and fake peer bases.
 ncclIpcMemHandler::ncclIpcMemHandler(void* bootstrap, int rank, int nranks)
     : bootstrap_(bootstrap), rank_(rank), nranks_(nranks), memPtrs_(nranks, nullptr), exchanged_(false) {}
 ncclIpcMemHandler::~ncclIpcMemHandler() = default;
@@ -55,8 +61,8 @@ ncclResult_t ncclIpcMemHandler::exchangeMemPtrs() {
   exchanged_ = true;
   return ncclSuccess;
 }
-ncclResult_t ncclIpcMemHandler::getPeerDeviceMemPtr(int, void** outPeerPtr) const {
-  *outPeerPtr = memPtrs_[rank_];
+ncclResult_t ncclIpcMemHandler::getPeerDeviceMemPtr(int peer, void** outPeerPtr) const {
+  *outPeerPtr = peer == rank_ ? memPtrs_[rank_] : FakePeerBase(peer);
   return ncclSuccess;
 }
 
@@ -79,8 +85,9 @@ constexpr int kCuCount = 40;
 void* const kBootstrap = reinterpret_cast<void*>(0xB007);
 char kGfx950[] = "gfx950";
 hipStream_t const kZeroStream = reinterpret_cast<hipStream_t>(0x5);
-constexpr size_t kPeerTableBytes = kNRanks * sizeof(void*);
 
+// Device peer table: the scratch bases, then the LL region bases.
+constexpr size_t kPeerTableBytes = 2 * kNRanks * sizeof(void*);
 const size_t kEpochBytes =
     nccl_dda_detail::ddaLLEpochCount(kNRanks, nccl_dda_detail::ddaFabricMaxNBlocksForScratch(kCuCount, nullptr)) *
     sizeof(uint32_t);
@@ -228,7 +235,7 @@ class IpcInitMicrotest : public ::testing::Test {
   };
 
   bool failScratchAlloc_ = false;
-  int failCopyKind_ = -1;
+  int failCopyKind_ = -1;  // hipMemcpyKind of the peer-table copy to fail
   bool failEpochAlloc_ = false;
   bool failPeerTableAlloc_ = false;
   bool failEpochFill_ = false;
@@ -342,6 +349,86 @@ TEST_F(IpcInitMicrotest, CommInit_EpochFillFails_PublishesItAndDropsOnlyTheCells
   ExpectDdaWithoutEpochCells();
 }
 
+// The peer table holds each rank's LL region base after its scratch base; ddaLLRegion addresses them, region-sized.
+TEST_F(IpcInitMicrotest, CommInit_PeerTableAddsTheLLRegionBases) {
+  EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+
+  ASSERT_NE(nullptr, comm_->ddaPeerPtrsDev);
+  ASSERT_NE(nullptr, comm_->ddaPeerPtrsHost);
+  char* const* table = static_cast<char* const*>(comm_->ddaPeerPtrsDev);
+  for (int r = 0; r < kNRanks; ++r) {
+    // Distinct per-peer bases, so an entry built from another rank's base fails.
+    char* base = static_cast<char*>(r == kRank ? comm_->ddaScratch : FakePeerBase(r));
+    EXPECT_EQ(base, table[r]) << "rank " << r;
+    EXPECT_EQ(base, static_cast<char*>(comm_->ddaPeerPtrsHost[r])) << "rank " << r;
+    EXPECT_EQ(base + comm_->ddaScratchBytes, table[kNRanks + r]) << "rank " << r;
+  }
+  const nccl_dda_detail::DdaLLRegion region = nccl_dda_detail::ddaLLRegion(comm_.get());
+  EXPECT_EQ(static_cast<void**>(comm_->ddaPeerPtrsDev) + kNRanks, region.peers);
+  EXPECT_EQ(dda::common::ddaBankSize(dda::common::kDdaIpcLLRegionBytes), region.bank);
+}
+
+// The init fill zeroes the whole LL region, so no LL line left in reused memory can match a first flag.
+TEST_F(IpcInitMicrotest, CommInit_ZeroFillCoversTheLLRegion) {
+  EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+
+  ASSERT_NE(nullptr, comm_->ddaPeerPtrsDev);
+  const char* region = static_cast<char* const*>(comm_->ddaPeerPtrsDev)[kNRanks + kRank];
+  const std::vector<char> zeros(dda::common::kDdaIpcLLRegionBytes, 0);
+  EXPECT_EQ(0, std::memcmp(zeros.data(), region, zeros.size()));
+}
+
+// A failure after the pointer exchange still joins the barrier exchange and the ready gather, so no peer hangs.
+TEST_F(IpcInitMicrotest, CommInit_PeerTableAllocFails_StillJoinsTheCollectives) {
+  failPeerTableAlloc_ = true;
+
+  EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+
+  EXPECT_EQ(1, g_ipcBarrierInits);
+  EXPECT_EQ(std::vector<int>{0}, published_);
+  ExpectNoDda();
+}
+
+TEST_F(IpcInitMicrotest, CommInit_ScratchAllocFails_StillJoinsTheCollectives) {
+  failScratchAlloc_ = true;
+
+  EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+
+  EXPECT_EQ(1, g_exchanges);
+  EXPECT_EQ(1, g_ipcBarrierInits);
+  EXPECT_EQ(std::vector<int>{0}, published_);
+  ExpectNoDda();
+}
+
+TEST_F(IpcInitMicrotest, CommInit_ExchangeFails_StillJoinsTheCollectives) {
+  g_exchangeFails = true;
+
+  EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+
+  EXPECT_EQ(1, g_ipcBarrierInits);
+  EXPECT_EQ(std::vector<int>{0}, published_);
+  ExpectNoDda();
+}
+
+// A failed peer-table copy publishes 0, not a junk table.
+TEST_F(IpcInitMicrotest, CommInit_DevicePeerTableCopyFails_PublishesItAndSkipsDdaIpc) {
+  failCopyKind_ = hipMemcpyHostToDevice;
+
+  EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+
+  EXPECT_EQ(std::vector<int>{0}, published_);
+  ExpectNoDda();
+}
+
+TEST_F(IpcInitMicrotest, CommInit_HostPeerTableCopyFails_PublishesItAndSkipsDdaIpc) {
+  failCopyKind_ = hipMemcpyHostToHost;
+
+  EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+
+  EXPECT_EQ(std::vector<int>{0}, published_);
+  ExpectNoDda();
+}
+
 TEST_F(IpcInitMicrotest, CommInit_LocalEpochAllocFails_PublishesItAndDropsOnlyTheCells) {
   failEpochAlloc_ = true;
 
@@ -404,55 +491,6 @@ TEST_F(IpcInitMicrotest, CommInit_CloseGatherFails_RetainsExportAndReportsSystem
     std::free(allocation);
   }
   live_.clear();
-}
-
-TEST_F(IpcInitMicrotest, CommInit_PeerTableAllocFails_StillJoinsTheCollectives) {
-  failPeerTableAlloc_ = true;
-
-  EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
-
-  EXPECT_EQ(1, g_ipcBarrierInits);
-  EXPECT_EQ(std::vector<int>{0}, published_);
-  ExpectNoDda();
-}
-
-TEST_F(IpcInitMicrotest, CommInit_ScratchAllocFails_StillJoinsTheCollectives) {
-  failScratchAlloc_ = true;
-
-  EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
-
-  EXPECT_EQ(1, g_exchanges);
-  EXPECT_EQ(1, g_ipcBarrierInits);
-  EXPECT_EQ(std::vector<int>{0}, published_);
-  ExpectNoDda();
-}
-
-TEST_F(IpcInitMicrotest, CommInit_ExchangeFails_StillJoinsTheCollectives) {
-  g_exchangeFails = true;
-
-  EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
-
-  EXPECT_EQ(1, g_ipcBarrierInits);
-  EXPECT_EQ(std::vector<int>{0}, published_);
-  ExpectNoDda();
-}
-
-TEST_F(IpcInitMicrotest, CommInit_DevicePeerTableCopyFails_PublishesItAndSkipsDdaIpc) {
-  failCopyKind_ = hipMemcpyHostToDevice;
-
-  EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
-
-  EXPECT_EQ(std::vector<int>{0}, published_);
-  ExpectNoDda();
-}
-
-TEST_F(IpcInitMicrotest, CommInit_HostPeerTableCopyFails_PublishesItAndSkipsDdaIpc) {
-  failCopyKind_ = hipMemcpyHostToHost;
-
-  EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
-
-  EXPECT_EQ(std::vector<int>{0}, published_);
-  ExpectNoDda();
 }
 
 }  // namespace
