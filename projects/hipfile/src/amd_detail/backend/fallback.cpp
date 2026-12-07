@@ -139,8 +139,19 @@ Fallback::_io_impl(IoType type, std::shared_ptr<IFile> file, std::shared_ptr<IBu
                                              MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     auto deleter = [&](void *addr) { Context<Sys>::get()->munmap(addr, chunk_size); };
     unique_ptr<void, decltype(deleter)> bounce_buffer{ptr, deleter};
-    auto                                stream_holder = bounce_stream_pool.getStream(buffer->getGpuId());
-    hipStream_t                         stream        = stream_holder->stream;
+    // Null when the bounce streams are disabled; the copies then run on the default stream.
+    shared_ptr<BounceStream> stream_holder;
+    if (Context<Configuration>::get()->fallbackBounceStreams()) {
+        stream_holder = bounce_stream_pool.getStream(buffer->getGpuId());
+    }
+    auto device_copy = [&stream_holder](void *dst, const void *src, size_t bytes, hipMemcpyKind kind) {
+        if (!stream_holder) {
+            Context<Hip>::get()->hipMemcpy(dst, src, bytes, kind);
+            return;
+        }
+        Context<Hip>::get()->hipMemcpyWithStream(dst, src, bytes, kind, stream_holder->stream);
+        Context<Hip>::get()->hipStreamSynchronize(stream_holder->stream);
+    };
 
     ssize_t total_io_bytes = 0;
     do {
@@ -156,16 +167,12 @@ Fallback::_io_impl(IoType type, std::shared_ptr<IFile> file, std::shared_ptr<IBu
                     io_bytes =
                         Context<Sys>::get()->pread(file->bufferedFd(), bounce_buffer.get(), count, offset);
                     if (io_bytes > 0) {
-                        Context<Hip>::get()->hipMemcpyWithStream(device_buffer_position, bounce_buffer.get(),
-                                                                 static_cast<size_t>(io_bytes),
-                                                                 hipMemcpyHostToDevice, stream);
-                        Context<Hip>::get()->hipStreamSynchronize(stream);
+                        device_copy(device_buffer_position, bounce_buffer.get(),
+                                    static_cast<size_t>(io_bytes), hipMemcpyHostToDevice);
                     }
                     break;
                 case IoType::Write:
-                    Context<Hip>::get()->hipMemcpyWithStream(bounce_buffer.get(), device_buffer_position,
-                                                             count, hipMemcpyDeviceToHost, stream);
-                    Context<Hip>::get()->hipStreamSynchronize(stream);
+                    device_copy(bounce_buffer.get(), device_buffer_position, count, hipMemcpyDeviceToHost);
                     io_bytes =
                         Context<Sys>::get()->pwrite(file->bufferedFd(), bounce_buffer.get(), count, offset);
                     Context<Sys>::get()->fdatasync(file->bufferedFd());

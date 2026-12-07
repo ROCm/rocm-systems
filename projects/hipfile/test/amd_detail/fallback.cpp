@@ -86,6 +86,7 @@ expect_bounce_stream_pool(MHip &mhip, MConfiguration &mcfg)
         .WillRepeatedly(Return(reinterpret_cast<hipStream_t>(0x1234)));
     EXPECT_CALL(mhip, hipStreamDestroy).Times(AnyNumber());
     EXPECT_CALL(mcfg, deviceStreamPoolSize()).WillRepeatedly(Return(32));
+    EXPECT_CALL(mcfg, fallbackBounceStreams()).WillRepeatedly(Return(true));
 }
 
 static void
@@ -536,6 +537,39 @@ TEST_F(FallbackWrite, WriteCopiesAndSynchronizesOnPooledStream)
     ASSERT_TRUE(file_contains_expected_data(0, 0, size));
 }
 
+TEST_F(FallbackWrite, WriteCopiesOnDefaultStreamWhenBounceStreamsAreDisabled)
+{
+    size_t size{4096};
+    randomize_device_buffer();
+
+    EXPECT_CALL(mcfg, fallbackBounceStreams()).WillRepeatedly(testing::Return(false));
+    EXPECT_CALL(mhip, hipStreamCreateWithPriority).Times(0);
+    EXPECT_CALL(mcfg, fallback()).WillOnce(testing::Return(true));
+    EXPECT_CALL(msys, mmap).WillOnce(testing::Invoke(::mmap));
+    EXPECT_CALL(mhip, hipMemcpy(testing::_, testing::_, testing::_, hipMemcpyDeviceToHost))
+        .WillRepeatedly(testing::Invoke(
+            [](void *dst, const void *src, size_t count, hipMemcpyKind) { memcpy(dst, src, count); }));
+    EXPECT_CALL(msys, pwrite).WillRepeatedly(testing::Invoke(this, &FallbackWrite::fake_pwrite));
+    EXPECT_CALL(msys, munmap).WillOnce(testing::Invoke(::munmap));
+    EXPECT_CALL(msys, fdatasync).Times(AnyNumber());
+    EXPECT_CALL(mstats, addIo).Times(1);
+
+    ASSERT_EQ(size, Fallback().io(IoType::Write, file, buffer, size, 0, 0, size));
+    ASSERT_TRUE(file_contains_expected_data(0, 0, size));
+}
+
+TEST_F(FallbackWrite, WriteThrowsOnHipMemcpyFailureWhenBounceStreamsAreDisabled)
+{
+    EXPECT_CALL(mcfg, fallbackBounceStreams()).WillRepeatedly(testing::Return(false));
+    EXPECT_CALL(mcfg, fallback()).WillOnce(testing::Return(true));
+    EXPECT_CALL(msys, mmap).WillOnce(testing::Invoke(::mmap));
+    EXPECT_CALL(mhip, hipMemcpy).WillOnce(testing::Throw(Hip::RuntimeError(hipErrorUnknown)));
+    EXPECT_CALL(msys, munmap).WillOnce(testing::Invoke(::munmap));
+    EXPECT_CALL(mstats, error).Times(1);
+
+    ASSERT_THROW(Fallback().io(IoType::Write, file, buffer, 4096, 0, 0), Hip::RuntimeError);
+}
+
 struct FallbackRead : public FallbackIo {
 
     void init_file(size_t length)
@@ -862,6 +896,26 @@ TEST_F(FallbackRead, ReadCopiesAndSynchronizesOnPooledStream)
     EXPECT_CALL(mhip, hipMemcpyWithStream(testing::_, testing::_, testing::_, hipMemcpyHostToDevice, stream))
         .WillRepeatedly(testing::Invoke(this, &FallbackRead::fake_hipMemcpy));
     EXPECT_CALL(mhip, hipStreamSynchronize(stream)).WillRepeatedly(testing::Return());
+    EXPECT_CALL(msys, munmap).WillOnce(testing::Invoke(::munmap));
+    EXPECT_CALL(mstats, addIo).Times(1);
+
+    ASSERT_EQ(file_length, Fallback().io(IoType::Read, file, buffer, buffer->getLength(), 0, 0));
+    ASSERT_TRUE(device_buffer_contains_expected_data(0, 0, file_length));
+}
+
+TEST_F(FallbackRead, ReadCopiesOnDefaultStreamWhenBounceStreamsAreDisabled)
+{
+    size_t file_length{buffer->getLength()};
+    init_file(file_length);
+
+    EXPECT_CALL(mcfg, fallbackBounceStreams()).WillRepeatedly(testing::Return(false));
+    EXPECT_CALL(mhip, hipStreamCreateWithPriority).Times(0);
+    EXPECT_CALL(mcfg, fallback()).WillOnce(testing::Return(true));
+    EXPECT_CALL(msys, mmap).WillOnce(testing::Invoke(::mmap));
+    EXPECT_CALL(msys, pread).WillRepeatedly(testing::Invoke(this, &FallbackRead::fake_pread));
+    EXPECT_CALL(mhip, hipMemcpy(testing::_, testing::_, testing::_, hipMemcpyHostToDevice))
+        .WillRepeatedly(testing::Invoke(
+            [](void *dst, const void *src, size_t count, hipMemcpyKind) { memcpy(dst, src, count); }));
     EXPECT_CALL(msys, munmap).WillOnce(testing::Invoke(::munmap));
     EXPECT_CALL(mstats, addIo).Times(1);
 

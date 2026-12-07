@@ -63,3 +63,9 @@ Environment::device_stream_pool_size()
 {
     return Environment::get<size_t>(Environment::DEVICE_STREAM_POOL_SIZE);
 }
+
+optional<bool>
+Environment::fallback_bounce_streams()
+{
+    return Environment::get<bool>(Environment::FALLBACK_BOUNCE_STREAMS);
+}

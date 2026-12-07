@@ -2,6 +2,7 @@
  *
  * SPDX-License-Identifier: MIT
  */
+#include "configuration.h"
 #include "context.h"
 #include "device-guard.h"
 #include "hip.h"
@@ -55,7 +56,7 @@ Stream::Stream(const hipStream_t _hip_stream, uint32_t flags, bool blocking_only
     }
 
     // Fallback bounce copies run at the greatest priority; parking a stream there could queue them behind it.
-    {
+    if (Context<Configuration>::get()->fallbackBounceStreams()) {
         DeviceGuard guard{device_id};
         auto        priorities = Context<Hip>::get()->hipDeviceGetStreamPriorityRange();
         if (priorities.least != priorities.greatest &&

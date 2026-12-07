@@ -1,6 +1,6 @@
 .. meta::
    :description: hipFile environment variables
-   :keywords: hipFile, environment variables, HIPFILE_ALLOW_COMPAT_MODE, HIPFILE_FORCE_COMPAT_MODE, HIPFILE_STATS_LEVEL, HIPFILE_UNSUPPORTED_FILE_SYSTEMS, ROCm, AMD, HIPFILE_HOST
+   :keywords: hipFile, environment variables, HIPFILE_ALLOW_COMPAT_MODE, HIPFILE_FORCE_COMPAT_MODE, HIPFILE_STATS_LEVEL, HIPFILE_UNSUPPORTED_FILE_SYSTEMS, ROCm, AMD, HIPFILE_HOST, HIPFILE_DEVICE_STREAM_POOL_SIZE, HIPFILE_FALLBACK_BOUNCE_STREAMS
 
 ******************************
 hipFile environment variables
@@ -40,3 +40,8 @@ The following environment variables affect the hipFile runtime.
    * - ``HIPFILE_DEVICE_STREAM_POOL_SIZE``
      - | Controls the size of the device stream pool.
        | Default size is 4 streams. Setting to 0 will use the default size.
+       | Has no effect when ``HIPFILE_FALLBACK_BOUNCE_STREAMS`` is ``false``.
+   * - ``HIPFILE_FALLBACK_BOUNCE_STREAMS``
+     - | Controls whether fallback I/O copies between host and device memory on hipFile's own per-GPU streams.
+       | ``true``: Copies run on a pool of per-GPU streams, and hipFile reserves the device's greatest stream priority for them. (default)
+       | ``false``: Copies run on the GPU's default (null) stream, and no stream priority is reserved.

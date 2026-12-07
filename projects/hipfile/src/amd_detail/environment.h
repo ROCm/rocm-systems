@@ -105,5 +105,17 @@ public:
     static constexpr const char *const DEVICE_STREAM_POOL_SIZE{"HIPFILE_DEVICE_STREAM_POOL_SIZE"};
 
     static std::optional<size_t> device_stream_pool_size();
+
+    /// @brief Run fallback device copies on hipFile's per-GPU bounce streams
+    ///
+    /// If enabled (default), fallback I/O copies between its bounce buffer and
+    /// device memory on a pool of per-GPU streams. If disabled, the copies run
+    /// on the default stream.
+    static constexpr const char *const FALLBACK_BOUNCE_STREAMS{"HIPFILE_FALLBACK_BOUNCE_STREAMS"};
+
+    /// @brief Get the value of HIPFILE_FALLBACK_BOUNCE_STREAMS from the environment
+    /// @return An optional boolean if HIPFILE_FALLBACK_BOUNCE_STREAMS was set to
+    /// true or false, nullopt otherwise.
+    static std::optional<bool> fallback_bounce_streams();
 };
 }
