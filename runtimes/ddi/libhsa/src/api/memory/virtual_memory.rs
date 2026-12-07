@@ -18,6 +18,12 @@ use crate::memory::*;
 use crate::platform::memory as native_memory;
 use crate::status::{boundary, map_error};
 
+/// Resolves the HSA default to one host page and validates explicit alignments.
+fn reservation_alignment(requested: u64, page: u64) -> Option<u64> {
+    let alignment = if requested == 0 { page } else { requested };
+    (alignment >= page && alignment.is_power_of_two()).then_some(alignment)
+}
+
 #[cfg_attr(
     all(hsa_tool_dispatch, not(test)),
     unsafe(export_name = "__hsa_impl_hsa_amd_vmem_address_reserve")
@@ -30,14 +36,8 @@ pub unsafe extern "C" fn hsa_amd_vmem_address_reserve(
     requested: u64,
     flags: u64,
 ) -> Status {
-    boundary(|| {
-        // SAFETY: This entry point is the default-alignment form of the same ABI.
-        let page = match current_host_page() {
-            Ok(page) => page,
-            Err(status) => return status,
-        };
-        unsafe { hsa_amd_vmem_address_reserve_align(address, size, requested, page as u64, flags) }
-    })
+    // SAFETY: Both entry points require the same writable output storage.
+    unsafe { hsa_amd_vmem_address_reserve_align(address, size, requested, 0, flags) }
 }
 
 #[cfg_attr(
@@ -58,11 +58,12 @@ pub unsafe extern "C" fn hsa_amd_vmem_address_reserve_align(
             Ok(page) => page,
             Err(status) => return status,
         };
+        let Some(alignment) = reservation_alignment(alignment, page as u64) else {
+            return INVALID_ARGUMENT;
+        };
         if address.is_null()
             || size == 0
             || size % page != 0
-            || alignment < page as u64
-            || !alignment.is_power_of_two()
             || flags & !VMEM_ADDRESS_NO_REGISTER != 0
         {
             return INVALID_ARGUMENT;
@@ -993,4 +994,20 @@ pub unsafe extern "C" fn hsa_amd_vmem_import_fabric_handle(
         unsafe { memory_handle.write(HsaAmdVmemAllocHandle { handle }) };
         SUCCESS
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reservation_alignment;
+
+    #[test]
+    fn default_and_explicit_reservation_alignments_follow_the_host_page_size() {
+        for page in [4096, 65536] {
+            assert_eq!(reservation_alignment(0, page), Some(page));
+            assert_eq!(reservation_alignment(page, page), Some(page));
+            assert_eq!(reservation_alignment(2 * page, page), Some(2 * page));
+            assert_eq!(reservation_alignment(page / 2, page), None);
+            assert_eq!(reservation_alignment(3 * page, page), None);
+        }
+    }
 }

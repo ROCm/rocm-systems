@@ -1050,12 +1050,51 @@ fn imported_vmem_pointer_info_preserves_automatic_copy_routing() {
             hsa_signal_create(1, 0, std::ptr::null(), &raw mut completion),
             SUCCESS
         );
+        let automatic = HsaAgent { handle: 0 };
+        for (dst, src) in [(automatic, automatic), (gpu, automatic), (automatic, gpu)] {
+            assert_eq!(
+                hsa_amd_memory_async_copy(
+                    destination,
+                    dst,
+                    source,
+                    src,
+                    0,
+                    0,
+                    std::ptr::null(),
+                    completion
+                ),
+                SUCCESS
+            );
+        }
+        let mut engines = 0;
+        if hsa_amd_memory_copy_engine_status(gpu, gpu, &raw mut engines) == SUCCESS {
+            assert_ne!(engines, 0);
+            assert_eq!(
+                hsa_amd_memory_async_copy_on_engine(
+                    destination,
+                    automatic,
+                    source,
+                    automatic,
+                    0,
+                    0,
+                    std::ptr::null(),
+                    completion,
+                    engines & engines.wrapping_neg(),
+                    true
+                ),
+                SUCCESS
+            );
+        }
+        assert_eq!(
+            crate::api::signal::atomic::hsa_signal_load_scacquire(completion),
+            1
+        );
         assert_eq!(
             hsa_amd_memory_async_copy(
                 destination,
-                HsaAgent { handle: 0 },
+                automatic,
                 source,
-                HsaAgent { handle: 0 },
+                automatic,
                 size,
                 0,
                 std::ptr::null(),

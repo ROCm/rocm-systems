@@ -241,13 +241,14 @@ fn vmem_pointer_description(runtime: &HsaSession, address: usize) -> Option<Poin
         })
 }
 
-/// Returns a host-accessible address for a validated copy range.
-pub(crate) fn host_copy_address(
+/// Resolves a registered host alias with the requested CPU permissions.
+/// Unknown ranges return `Ok(None)` without assuming host accessibility.
+pub(crate) fn registered_host_address(
     runtime: &HsaSession,
     address: usize,
     size: usize,
     required_access: u32,
-) -> Result<usize, Status> {
+) -> Result<Option<usize>, Status> {
     address.checked_add(size).ok_or(INVALID_ARGUMENT)?;
     if let Some(description) = pointer_description_for_range(runtime, address, size) {
         if description.pointer_type == POINTER_TYPE_RESERVED_ADDR {
@@ -267,7 +268,21 @@ pub(crate) fn host_copy_address(
         }
         return description
             .host_range(address, size)
+            .map(Some)
             .ok_or(INVALID_ALLOCATION);
+    }
+    Ok(None)
+}
+
+/// Returns a host-accessible address for a validated copy range.
+pub(crate) fn host_copy_address(
+    runtime: &HsaSession,
+    address: usize,
+    size: usize,
+    required_access: u32,
+) -> Result<usize, Status> {
+    if let Some(host) = registered_host_address(runtime, address, size, required_access)? {
+        return Ok(host);
     }
     crate::loader::loaded_host_range(&runtime.loader, address, size)
         .map(|host| host.unwrap_or(address))

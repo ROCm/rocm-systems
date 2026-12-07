@@ -225,19 +225,23 @@ pub(crate) fn signal_batch_pool(
         && matches!(gpu.info().gfx_minor, 4 | 5);
     let coarse =
         kind == GpuPoolKind::Coarse && gpu.info().gfx_major == 12 && gpu.info().gfx_minor >= 5;
-    let host_atomic_link = runtime
-        .agents
-        .route_from_nearest_cpu(index)
-        .is_some_and(|link| {
-            link.kind == MemoryLinkType::Xgmi && link.coherent_support && link.atomic_support_64bit
-        });
     (gpu_pool_fully_host_visible(runtime, index) && (extended || coarse)).then_some(
         SignalBatchPool::Device {
             index,
             extended,
-            flush: !host_atomic_link,
+            flush: local_stores_need_flush(runtime, index),
         },
     )
+}
+
+/// A coherent host xGMI link bypasses the posted `PCIe` store protocol.
+pub(super) fn local_stores_need_flush(runtime: &HsaSession, index: usize) -> bool {
+    !runtime
+        .agents
+        .route_from_nearest_cpu(index)
+        .is_some_and(|link| {
+            link.kind == MemoryLinkType::Xgmi && link.coherent_support && link.atomic_support_64bit
+        })
 }
 
 /// Checks DMA-BUF support for `PCIe` memory on a GPU.
