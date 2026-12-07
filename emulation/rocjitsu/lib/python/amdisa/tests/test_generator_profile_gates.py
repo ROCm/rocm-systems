@@ -3551,7 +3551,7 @@ def test_generated_vop3_f16_alu_paths_split_shared_generic_from_true16(
         gfx1250_vop3_ternary, 'VFmaF16Vop3', 'VMin3I16Vop3'
     )
     assert 'ROCJITSU_TRY_SIMD_VOP3_TERNARY_TRUE16_FP16' not in true16_ternary
-    assert_routes_symbol(true16_ternary, 'rj_arith_v_fma_f16_w32_gfx12')
+    assert_routes_symbol(true16_ternary, 'rj_arith_v_fma_f16_w32_gfx1250')
     assert 'execute_float_ternary16' in true16_ternary
     for operand in ('A', 'B', 'C', 'D'):
         assert 'RJ_ARITH_ALU_HIGH_' + operand in true16_ternary
@@ -6654,6 +6654,10 @@ def test_generated_modern_dpp_source_policy_covers_non_vop1_families(
             rdna4 / filename, _profile_for_arch('rdna4')
         ).read_text()
         body = _generated_method_body(source, class_name, next_class_name)
+        if class_name in ('VAddF32Vop2', 'VAddF32Vop3'):
+            assert 'execute_dpp_binary_f32' in body, class_name
+            assert_routes_symbol(body, 'rj_arith_v_add_f32_w32_gfx12')
+            continue
         assert body.count('amdgpu::dpp::make_dpp_plan(') == 1, class_name
         assert 'dpp_plan_.row_bank_mask' in body, class_name
         assert 'dpp_plan_.source_write_mask' in body, class_name
