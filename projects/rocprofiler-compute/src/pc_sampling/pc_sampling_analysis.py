@@ -13,6 +13,9 @@ from typing import Any, Callable, Dict, List, NamedTuple, Optional
 import numpy as np
 import pandas as pd
 
+from pc_sampling.pc_samples_derived_stats.pc_sample_classifier import (
+    PCSampleClassifier,
+)
 from pc_sampling.pc_samples_derived_stats.pc_sample_pipeline import (
     PHYSICAL_PIPELINES,
     PCSamplePipeline,
@@ -220,6 +223,26 @@ def add_sample_pipeline(records_df: pd.DataFrame) -> None:
     records_df["pipeline"] = PCSamplePipeline().calculate(records_df[has_inst_type])
 
 
+def add_sample_class(records_df: pd.DataFrame) -> None:
+    """Add the class of each sample: latency, issued or indeterminate.
+
+    The records need the pipeline column from add_sample_pipeline. A sample with
+    no pipeline or no arbiter state, such as a host-trap sample, gets no class.
+    """
+    pipe_state_columns = [
+        column_name(pipe)
+        for pipe in PHYSICAL_PIPELINES
+        for column_name in (issue_column_name, stall_column_name)
+    ]
+    can_classify = records_df["pipeline"].notna() & records_df[
+        pipe_state_columns
+    ].notna().all(axis=1)
+    classifiable = records_df[can_classify].astype(
+        dict.fromkeys(pipe_state_columns, bool)
+    )
+    records_df["sample_class"] = PCSampleClassifier().classify(classifiable)
+
+
 def aggregate_pc_sample_records(
     records_df: pd.DataFrame,
     group_by: list[str],
@@ -360,6 +383,7 @@ def load_aggregated_pc_sampling(
     records_df = load_pc_sample_records(tool_data)
     add_sample_weight(records_df, sys_info)
     add_sample_pipeline(records_df)
+    add_sample_class(records_df)
     aggregated_df = aggregate_pc_sample_records(
         records_df,
         group_by=["code_object_id", "code_object_offset", "kernel_id"],

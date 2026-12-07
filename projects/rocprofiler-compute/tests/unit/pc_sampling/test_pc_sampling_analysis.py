@@ -12,8 +12,10 @@ import pandas as pd
 import pytest
 
 from pc_sampling import pc_sampling_analysis
+from pc_sampling.pc_samples_derived_stats.pc_sample_classifier import SampleClass
 from pc_sampling.pc_samples_derived_stats.pc_sample_pipeline import Pipeline
 from pc_sampling.pc_sampling_analysis import (
+    add_sample_class,
     add_sample_pipeline,
     add_sample_weight,
     aggregate_instruction_lines,
@@ -1265,6 +1267,141 @@ def test_when_there_are_no_records__pipeline_column_is_empty() -> None:
     records = load_pc_sample_records(make_tool_data())
     add_sample_pipeline(records)
     assert records["pipeline"].empty
+
+
+# ═══════════════════════════════════════════════════════════════
+# add_sample_class
+# ═══════════════════════════════════════════════════════════════
+
+CDNA_PIPE_NAMES = ["valu", "matrix", "lds", "scalar", "vmem_tex", "flat", "misc"]
+
+
+def make_arbiter_record(
+    index: int,
+    inst_type: str | None,
+    issuing: tuple[str, ...] = (),
+    stalled: tuple[str, ...] = (),
+    stall_reason: str | None = None,
+) -> dict:
+    """A stochastic sample with the arbiter state of every pipe."""
+    snapshot_fields = {"dual_issue_valu": 0}
+    for pipe in CDNA_PIPE_NAMES:
+        snapshot_fields[f"arb_state_issue_{pipe}"] = int(pipe in issuing)
+        snapshot_fields[f"arb_state_stall_{pipe}"] = int(pipe in stalled)
+    return make_record(
+        5,
+        0x10 * index,
+        index,
+        dispatch_id=0,
+        wave_issued=False,
+        stall_reason=None if stall_reason is None else f"{PREFIX}{stall_reason}",
+        inst_type=None if inst_type is None else f"{INST_PREFIX}{inst_type}",
+        snapshot_fields=snapshot_fields,
+    )
+
+
+def load_records_with_pipeline(
+    stochastic: list[dict] | None = None, host_trap: list[dict] | None = None
+) -> pd.DataFrame:
+    """Load the given samples and add their pipeline, as the class step needs."""
+    records = load_pc_sample_records(
+        make_tool_data(stochastic=stochastic or [], host_trap=host_trap or [])
+    )
+    add_sample_pipeline(records)
+    return records
+
+
+def test_when_pipe_of_sample_issued_without_stall__sample_class_is_issued() -> None:
+    """A sample whose pipe issued an instruction without stalling is issued."""
+    records = load_records_with_pipeline(
+        stochastic=[make_arbiter_record(0, "VALU", issuing=("valu",))]
+    )
+    add_sample_class(records)
+    assert records["sample_class"].tolist() == [SampleClass.ISSUED]
+
+
+def test_when_pipe_stalled_and_wave_lost_arbitration__class_is_indeterminate() -> None:
+    """The stall cannot be blamed on a wave that lost arbitration."""
+    records = load_records_with_pipeline(
+        stochastic=[
+            make_arbiter_record(
+                0,
+                "VALU",
+                issuing=("valu",),
+                stalled=("valu",),
+                stall_reason="ARBITER_NOT_WIN",
+            )
+        ]
+    )
+    add_sample_class(records)
+    assert records["sample_class"].tolist() == [SampleClass.INDETERMINATE]
+
+
+def test_when_pipe_of_sample_did_not_issue__sample_class_is_latency() -> None:
+    """Another pipe issuing does not help a sample whose own pipe did not."""
+    records = load_records_with_pipeline(
+        stochastic=[make_arbiter_record(0, "VALU", issuing=("scalar",))]
+    )
+    add_sample_class(records)
+    assert records["sample_class"].tolist() == [SampleClass.LATENCY]
+
+
+def test_when_sample_is_host_trap__sample_class_is_missing() -> None:
+    """A host-trap sample has no arbiter state to classify."""
+    records = load_records_with_pipeline(
+        host_trap=[make_host_trap_record(5, 0x10, 0, dispatch_id=0)]
+    )
+    add_sample_class(records)
+    assert records["sample_class"].isna().tolist() == [True]
+
+
+def test_when_sample_has_no_arbiter_state__sample_class_is_missing() -> None:
+    """A stochastic record without the arbiter fields cannot be classified."""
+    record = make_record(
+        5, 0x10, 0, dispatch_id=0, wave_issued=False, inst_type=f"{INST_PREFIX}VALU"
+    )
+    records = load_records_with_pipeline(stochastic=[record])
+    add_sample_class(records)
+    assert records["sample_class"].isna().tolist() == [True]
+
+
+def test_when_sample_has_no_pipeline__sample_class_is_missing() -> None:
+    """Without an instruction type there is no pipeline to read the state of."""
+    records = load_records_with_pipeline(
+        stochastic=[make_arbiter_record(0, None, issuing=("valu",))]
+    )
+    add_sample_class(records)
+    assert records["sample_class"].isna().tolist() == [True]
+
+
+def test_when_samples_are_mixed__each_sample_is_classified_on_its_own() -> None:
+    """Host-trap samples stay unclassified without affecting the others."""
+    records = load_records_with_pipeline(
+        stochastic=[make_arbiter_record(1, "VALU", issuing=("valu",))],
+        host_trap=[make_host_trap_record(5, 0x0, 0, dispatch_id=0)],
+    )
+    add_sample_class(records)
+    classes = records.sort_values("code_object_offset")["sample_class"]
+    assert classes.isna().tolist() == [True, False]
+    assert classes.iloc[1] == SampleClass.ISSUED
+
+
+def test_when_class_is_added__records_are_changed_in_place() -> None:
+    """The class is the only new column, and nothing is returned."""
+    records = load_records_with_pipeline(
+        stochastic=[make_arbiter_record(0, "VALU", issuing=("valu",))]
+    )
+    columns_before = list(records.columns)
+    result = add_sample_class(records)
+    assert result is None
+    assert list(records.columns) == [*columns_before, "sample_class"]
+
+
+def test_when_there_are_no_records__sample_class_column_is_empty() -> None:
+    """An empty frame, as a run without samples gives, passes through."""
+    records = load_records_with_pipeline()
+    add_sample_class(records)
+    assert records["sample_class"].empty
 
 
 # ═══════════════════════════════════════════════════════════════
