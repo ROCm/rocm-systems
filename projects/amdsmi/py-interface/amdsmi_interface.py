@@ -292,8 +292,8 @@ class AmdSmiTemperatureType(IntEnum):
     GPUBOARD_NODE_IBC_3 = (
         amdsmi_wrapper.AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_IBC_3
     )  # IBC 3 temperature
-    GPUBOARD_NODE_VDD_18 = (
-        amdsmi_wrapper.AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_VDD_18
+    GPUBOARD_NODE_VDD_18_POL = (
+        amdsmi_wrapper.AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_VDD_18_POL
     )  # VDD 1.8V voltage regulator temperature
     GPUBOARD_NODE_VDD_18_HBM_B_POL = (
         amdsmi_wrapper.AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_VDD_18_HBM_B_POL

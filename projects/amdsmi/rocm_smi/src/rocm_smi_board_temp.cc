@@ -228,7 +228,7 @@ static const std::map<RevisionedBoardTempAttrId_t, rsmi_temperature_type_t>
         {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_IBC2, RSMI_TEMP_TYPE_GPUBOARD_NODE_IBC_2},
         {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_IBC3, RSMI_TEMP_TYPE_GPUBOARD_NODE_IBC_3},
         {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_VDD_18_POL,
-         RSMI_TEMP_TYPE_GPUBOARD_NODE_VDD_18},
+         RSMI_TEMP_TYPE_GPUBOARD_NODE_VDD_18_POL},
         {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_VDD_18_HBM_B_POL,
          RSMI_TEMP_TYPE_GPUBOARD_NODE_VDD_18_HBM_B_POL},
         {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_VDD_18_HBM_D_POL,

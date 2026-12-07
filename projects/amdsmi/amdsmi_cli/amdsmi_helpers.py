@@ -63,7 +63,7 @@ def gpu_board_temp_types():
         amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_IBC_1,
         amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_IBC_2,
         amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_IBC_3,
-        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_VDD_18,
+        amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_VDD_18_POL,
         amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_VDD_18_HBM_B_POL,
         amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_VDD_18_HBM_D_POL,
         amdsmi_interface.AmdSmiTemperatureType.GPUBOARD_NODE_54V_FUSE,

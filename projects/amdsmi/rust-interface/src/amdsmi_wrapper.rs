@@ -369,7 +369,7 @@ pub enum AmdsmiTemperatureTypeT {
     AmdsmiTemperatureTypeGpuboardNodeIbc1 = 106,
     AmdsmiTemperatureTypeGpuboardNodeIbc2 = 107,
     AmdsmiTemperatureTypeGpuboardNodeIbc3 = 108,
-    AmdsmiTemperatureTypeGpuboardNodeVdd18 = 109,
+    AmdsmiTemperatureTypeGpuboardNodeVdd18Pol = 109,
     AmdsmiTemperatureTypeGpuboardNodeVdd18HbmBPol = 110,
     AmdsmiTemperatureTypeGpuboardNodeVdd18HbmDPol = 111,
     AmdsmiTemperatureTypeGpuboardNode54vFuse = 112,
