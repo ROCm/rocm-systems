@@ -2107,6 +2107,23 @@ rdc_status_t RdcMetricFetcherImpl::read_smi_field_(uint32_t gpu_index, rdc_field
   return value->status == AMDSMI_STATUS_SUCCESS ? RDC_ST_OK : RDC_ST_SMI_ERROR;
 }
 
+// Stops an event counter if it started, and destroys it, also when it did not stop. Logs
+// each call that fails; returns the stop's failure, else the destroy's.
+static amdsmi_status_t release_smi_counter(amdsmi_event_handle_t handle, bool started) {
+  amdsmi_status_t stopped = AMDSMI_STATUS_SUCCESS;
+  if (started) {
+    stopped = amdsmi_gpu_control_counter(handle, AMDSMI_CNTR_CMD_STOP, nullptr);
+    if (stopped != AMDSMI_STATUS_SUCCESS) {
+      RDC_LOG(RDC_ERROR, "Error in stopping event counter: " << Smi2RdcError(stopped));
+    }
+  }
+  const amdsmi_status_t destroyed = amdsmi_gpu_destroy_counter(handle);
+  if (destroyed != AMDSMI_STATUS_SUCCESS) {
+    RDC_LOG(RDC_ERROR, "Error in destroying event counter: " << Smi2RdcError(destroyed));
+  }
+  return stopped != AMDSMI_STATUS_SUCCESS ? stopped : destroyed;
+}
+
 static rdc_status_t init_smi_counter(RdcFieldKey fk, amdsmi_event_group_t grp,
                                      amdsmi_event_handle_t* handle) {
   amdsmi_status_t ret = AMDSMI_STATUS_INVAL;
@@ -2166,17 +2183,12 @@ static rdc_status_t init_smi_counter(RdcFieldKey fk, amdsmi_event_group_t grp,
   if (result != RDC_ST_OK) {
     // The caller keeps no handle of a counter that failed: stop it if it started, and
     // destroy it.
-    if (ret == AMDSMI_STATUS_SUCCESS) {
-      amdsmi_gpu_control_counter(*handle, AMDSMI_CNTR_CMD_STOP, nullptr);
-    }
-    amdsmi_gpu_destroy_counter(*handle);
+    release_smi_counter(*handle, ret == AMDSMI_STATUS_SUCCESS);
   }
   return result;
 }
 
 rdc_status_t RdcMetricFetcherImpl::delete_smi_handle(RdcFieldKey fk) {
-  amdsmi_status_t ret = AMDSMI_STATUS_INVAL;
-
   switch (fk.second) {
     case RDC_EVNT_XGMI_0_NOP_TX:
     case RDC_EVNT_XGMI_0_REQ_TX:
@@ -2200,16 +2212,9 @@ rdc_status_t RdcMetricFetcherImpl::delete_smi_handle(RdcFieldKey fk) {
       h = smi_data_[fk]->evt_handle;
       smi_data_.erase(fk);
 
-      // Stop counting.
-      ret = amdsmi_gpu_control_counter(h, AMDSMI_CNTR_CMD_STOP, nullptr);
-      if (ret != AMDSMI_STATUS_SUCCESS) {
-        RDC_LOG(RDC_ERROR, "Error in stopping event counter: " << Smi2RdcError(ret));
-      }
-
-      // Release all resources (e.g., counter and memory resources) associated
-      // with evnt_handle, also when it did not stop: the field is no longer watched.
-      const amdsmi_status_t destroyed = amdsmi_gpu_destroy_counter(h);
-      return Smi2RdcError(ret != AMDSMI_STATUS_SUCCESS ? ret : destroyed);
+      // Stop counting, and release all resources (e.g., counter and memory resources)
+      // associated with evnt_handle, also when it did not stop: the field is no longer watched.
+      return Smi2RdcError(release_smi_counter(h, true));
     }
     default:
       return RDC_ST_OK;  // not an event field: no counter
