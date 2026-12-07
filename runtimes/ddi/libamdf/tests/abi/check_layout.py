@@ -7,10 +7,10 @@ from __future__ import annotations
 
 import argparse
 import difflib
-import json
 import os
 from pathlib import Path
 import re
+import shutil
 import sys
 import tempfile
 
@@ -41,10 +41,9 @@ RUST_KEYWORDS = {
 EXPECTED_RECORDS = 973  # Pinned C snapshot; update only with the headers.
 
 
-
 def rust_probe(c_lines: list[str]) -> str:
     source = [
-        "#[path = " + json.dumps(str(BINDINGS)) + "] mod abi;",
+        '#[path = "amdf.rs"] mod abi;',
         "use abi::*;",
         "use std::mem::{align_of, size_of, MaybeUninit};",
         "fn field<T>(name: &str, base: *const u8, pointer: *const T) {",
@@ -111,10 +110,13 @@ def main() -> int:
             raise ValueError(
                 f"expected {EXPECTED_RECORDS} AMDF ABI records, got {len(c_lines)}"
             )
+        shutil.copyfile(BINDINGS, output / "amdf.rs")
         rust_source.write_text(rust_probe(c_lines))
+        flags = os.environ.get("CARGO_ENCODED_RUSTFLAGS", "")
         run(
             [
                 os.environ.get("RUSTC", "rustc"),
+                *(flags.split("\x1f") if flags else []),
                 "--edition=2024",
                 str(rust_source),
                 "-o",
