@@ -558,8 +558,8 @@ TEST_F(DdaAllReduceFabricLLMicrotest, RunLL_OneShotGridFollowsMessagePackets) {
   EXPECT_EQ(ncclAllReduceDdaFabricLLBlocks(mock_.get(), 1u << 16, ncclFloat32), 1u);
 }
 
-// IPC (gfx942/gfx950): the one-shot needs the LL region, the epoch cells and the 8-rank single-node comm; the two-shot
-// stays fabric only.
+// IPC (gfx942/gfx950 only): the one-shot needs the LL region, the epoch cells and the 8-rank single-node comm; the
+// two-shot stays fabric only.
 TEST_F(DdaAllReduceFabricLLMicrotest, LLOneShotEligible_IpcNeedsTheLLRegionAndEpochCells) {
   mock_.setIpcResourcesPresent();
   EXPECT_TRUE(Eligible(ddaLLArOneShotEligible, 64));
@@ -567,23 +567,34 @@ TEST_F(DdaAllReduceFabricLLMicrotest, LLOneShotEligible_IpcNeedsTheLLRegionAndEp
   void* odd = reinterpret_cast<void*>(0x2002);
   EXPECT_TRUE(Eligible(ddaLLArOneShotEligible, 64, ncclBfloat16, ncclSum, odd, odd));
   EXPECT_FALSE(Eligible(ddaLLArTwoShotEligible, 64));
-  for (int missing = 0; missing < 5; ++missing) {
+  for (int missing = 0; missing < 6; ++missing) {
     mock_.setIpcResourcesPresent();
     comm().ddaLLEpochDev = missing == 0 ? nullptr : comm().ddaLLEpochDev;
     comm().ddaLLEpochLen = missing == 1 ? 0 : comm().ddaLLEpochLen;
     comm().nRanks = missing == 2 ? 4 : comm().nRanks;
     comm().nNodes = missing == 3 ? 2 : comm().nNodes;
     comm().ddaIpcMemHandler = missing == 4 ? nullptr : comm().ddaIpcMemHandler;
+    comm().archName = missing == 5 ? const_cast<char*>("gfx1250") : comm().archName;
     EXPECT_FALSE(Eligible(ddaLLArOneShotEligible, 64)) << "missing " << missing;
   }
+  mock_.setIpcResourcesPresent();
+  comm().archName = const_cast<char*>("gfx942");
+  EXPECT_TRUE(Eligible(ddaLLArOneShotEligible, 64));
 }
 
-// The IPC slot is a 4 MiB bank's per-rank share, 256 KiB of payload, whatever the Simple scratch below it holds.
+// The IPC slot is a 4 MiB bank's per-rank share, 256 KiB of payload, whatever the Simple scratch below it holds. The
+// fabric slot comes from that scratch, so on the fabric handler the same 4 KiB scratch takes the message out.
 TEST_F(DdaAllReduceFabricLLMicrotest, LLOneShotEligible_IpcSlotIsTheLLBank) {
   mock_.setIpcResourcesPresent();
   EXPECT_TRUE(Eligible(ddaLLArOneShotEligible, Floats(256u << 10)));
   EXPECT_FALSE(Eligible(ddaLLArOneShotEligible, Floats(256u << 10) + 4));
   comm().ddaScratchBytes = 4096;
+  EXPECT_TRUE(Eligible(ddaLLArOneShotEligible, Floats(256u << 10)));
+  EXPECT_FALSE(Eligible(ddaLLArOneShotEligible, Floats(256u << 10) + 4));
+  comm().ddaIpcMemHandler = nullptr;
+  comm().ddaFabricMemHandler = reinterpret_cast<ncclFabricMemHandler*>(0x1);
+  EXPECT_FALSE(Eligible(ddaLLArOneShotEligible, Floats(256u << 10)));
+  comm().ddaScratchBytes = DDA_IPC_BUFFER_SIZE;
   EXPECT_TRUE(Eligible(ddaLLArOneShotEligible, Floats(256u << 10)));
 }
 

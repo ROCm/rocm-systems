@@ -108,16 +108,15 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
   if (scratch != nullptr) ncclAllocTrack(comm->cudaDev, bytes, "ncclDdaIpcCommInit");
 
   auto handler = std::make_unique<ncclIpcMemHandler>(comm->bootstrap, comm->rank, comm->nRanks);
-  // From here a local failure still joins every exchange and the ready allgather, as its peers do.
   bool localOk = handler->addSelfDeviceMemPtr(scratch) == ncclSuccess;
   if (handler->exchangeMemPtrs() != ncclSuccess) {
     WARN("ncclDdaIpcCommInit: exchangeMemPtrs failed");
     localOk = false;
   }
 
-  auto cudaOk = [](cudaError_t err, const char* what) {
-    if (CUDACLEARERROR(err) != cudaSuccess) {
-      WARN("ncclDdaIpcCommInit: %s failed: %s", what, cudaGetErrorString(err));
+  auto cudaOk = [](cudaError_t error, const char* what) {
+    if (CUDACLEARERROR(error) != cudaSuccess) {
+      WARN("ncclDdaIpcCommInit: %s failed: %s", what, cudaGetErrorString(error));
       return false;
     }
     return true;
@@ -125,33 +124,35 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
 
   // Device peer table: scratch bases, LL bases, then three bank candidates so the ready vote needs no new upload.
   void* peerDev = nullptr;
-  void* h_ptrs[nccl_dda_detail::kDdaIpcPeerTableEntries] = {};
-  bool tableOk = localOk && cudaOk(cudaMalloc(&peerDev, sizeof(h_ptrs)), "cudaMalloc(peer table)");
-  for (int i = 0; tableOk && i < kDdaNranks; ++i) {
-    if (handler->getPeerDeviceMemPtr(i, &h_ptrs[i]) != ncclSuccess) {
+  void* hostPtrs[nccl_dda_detail::kDdaIpcPeerTableEntries] = {};
+  bool tableOk = localOk && cudaOk(cudaMalloc(&peerDev, sizeof(hostPtrs)), "cudaMalloc(peer table)");
+  for (int peer = 0; tableOk && peer < kDdaNranks; ++peer) {
+    if (handler->getPeerDeviceMemPtr(peer, &hostPtrs[peer]) != ncclSuccess) {
       WARN("ncclDdaIpcCommInit: getPeerDeviceMemPtr failed");
       tableOk = false;
     } else {
-      h_ptrs[kDdaNranks + i] = static_cast<char*>(h_ptrs[i]) + (bytes - dda::common::kDdaIpcLLRegionBytes);
+      hostPtrs[kDdaNranks + peer] = static_cast<char*>(hostPtrs[peer]) + (bytes - dda::common::kDdaIpcLLRegionBytes);
       for (int bank = 0; bank < 3; ++bank) {
-        h_ptrs[nccl_dda_detail::kDdaIpcStagingBankPeerIndex + bank * kDdaNranks + i] =
-          static_cast<char*>(h_ptrs[i]) + nccl_dda_detail::ddaIpcStagingBankOffset(bytes, bank);
+        hostPtrs[nccl_dda_detail::kDdaIpcStagingBankPeerIndex + bank * kDdaNranks + peer] =
+          static_cast<char*>(hostPtrs[peer]) + nccl_dda_detail::ddaIpcStagingBankOffset(bytes, bank);
       }
     }
   }
-  tableOk = tableOk && cudaOk(cudaMemcpy(peerDev, h_ptrs, sizeof(h_ptrs), cudaMemcpyHostToDevice),
+  tableOk = tableOk && cudaOk(cudaMemcpy(peerDev, hostPtrs, sizeof(hostPtrs), cudaMemcpyHostToDevice),
                               "cudaMemcpy(peer table)");
   if (tableOk && ncclCalloc(&comm->ddaPeerPtrsHost, kDdaNranks) != ncclSuccess) {
     WARN("ncclDdaIpcCommInit: OOM allocating host peer table");
     tableOk = false;
   }
   tableOk =
-    tableOk && cudaOk(cudaMemcpy(comm->ddaPeerPtrsHost, h_ptrs, kDdaNranks * sizeof(void*), cudaMemcpyHostToHost),
+    tableOk && cudaOk(cudaMemcpy(comm->ddaPeerPtrsHost, hostPtrs, kDdaNranks * sizeof(void*), cudaMemcpyHostToHost),
                       "cudaMemcpy(host peer table)");
 
   const int nBlocksMax = ddaMaxNBlocksForScratch();
   auto barrierPair = dda::common::IpcGpuBarrier::mallocAndInit(kDdaNranks, nBlocksMax, comm->rank, comm->bootstrap,
                                                                dda::common::DdaKernelParams{comm->abortFlagDev});
+  // From here on every rank reaches the ready allgather below, so a local setup failure cannot leave peers on DDA.
+  // A rank whose ready allgather fails returns ncclSystemError and fails init; its peers may skip the close gather.
   DdaIpcBarrierState* barrierState = nullptr;
   if (!barrierPair.first || !barrierPair.first->initialized) {
     WARN("ncclDdaIpcCommInit: IpcGpuBarrier::mallocAndInit failed");
@@ -231,6 +232,7 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
     CUDACHECKIGNORE(cudaFree(peerDev));
     handler.reset();
     if (!allPeersClosed) {
+      // Scratch and mailbox stay allocated until process exit on purpose: a peer may still map them.
       WARN("DDA IPC cleanup could not confirm peer mappings closed; retaining exported allocations");
       return ncclSystemError;
     }
