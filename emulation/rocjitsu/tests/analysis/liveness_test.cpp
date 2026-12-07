@@ -1051,6 +1051,55 @@ TEST(GeneratedInstDefUse, Gfx1250K64SwmmacUsesCAndReportsTrueResultWidth) {
   }
 }
 
+TEST(GeneratedInstDefUse, Gfx1250ExplicitBanksPlaceExplicitAndPreserveReadOperands) {
+  // v_mov_b16 v1, v1 writes 16 bits of its destination, so it also
+  // preserve-reads the destination through implicit_use_operands() with the
+  // Dst role. Banks in S_SET_VGPR_MSB order: src0 bank 1, dst bank 2.
+  constexpr auto move = cdna5::build_vop1(cdna5::kVMovB16Vop1, {.src0 = 256 + 1, .vdst = 1});
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna5);
+  ASSERT_NE(decoder, nullptr);
+  auto inst = decoder->decode_window(std::span(move.data(), 1));
+  ASSERT_TRUE(inst.succeeded());
+  const amdgpu::VgprMsbBanks banks = amdgpu::unpack_vgpr_msb_banks(0x81);
+
+  const InstDefUse placed(*inst.value(), 64, banks);
+  EXPECT_TRUE(placed.defs.contains({RegClass::VGPR, 513, 1}));
+  EXPECT_TRUE(placed.uses.contains({RegClass::VGPR, 257, 1})) << "explicit src0 in bank 1";
+  EXPECT_TRUE(placed.uses.contains({RegClass::VGPR, 513, 1})) << "preserve-read in bank 2";
+  EXPECT_FALSE(placed.uses.contains({RegClass::VGPR, 1, 1}));
+  EXPECT_FALSE(placed.defs.contains({RegClass::VGPR, 1, 1}));
+
+  // With the destination bank unknown, the preserve-read may be any of the
+  // four tuples. The definition follows the unknown-definition policy.
+  amdgpu::VgprMsbBanks unknown_dst = banks;
+  unknown_dst[3].reset();
+  const InstDefUse omitted(*inst.value(), 64, unknown_dst);
+  const InstDefUse expanded(*inst.value(), 64, unknown_dst, UnknownVgprDefPolicy::ExpandAll);
+  for (uint16_t bank = 0; bank < 4; ++bank) {
+    const RegisterRef candidate{RegClass::VGPR, static_cast<uint16_t>(1 + bank * 256), 1};
+    EXPECT_TRUE(omitted.uses.contains(candidate)) << bank;
+    EXPECT_FALSE(omitted.defs.contains(candidate)) << bank;
+    EXPECT_TRUE(expanded.defs.contains(candidate)) << bank;
+  }
+}
+
+TEST(GeneratedInstDefUse, ExplicitBanksLeaveOperandsWithoutARoleInBankZero) {
+  // An operand with VgprMsbRole::None is outside VGPR_MSB addressing, so it
+  // stays in bank 0 whatever banks the roles select.
+  const TestInstruction inst("test_unbanked", {{RegClass::VGPR, 3, 1}}, {{RegClass::VGPR, 4, 1}});
+  const amdgpu::VgprMsbBanks banks = amdgpu::unpack_vgpr_msb_banks(0x55);
+  const InstDefUse def_use(inst, 64, banks, UnknownVgprDefPolicy::ExpandAll);
+  EXPECT_TRUE(def_use.defs.contains({RegClass::VGPR, 3, 1}));
+  EXPECT_TRUE(def_use.uses.contains({RegClass::VGPR, 4, 1}));
+  for (uint16_t bank = 1; bank < 4; ++bank) {
+    const auto offset = static_cast<uint16_t>(bank * 256);
+    EXPECT_FALSE(def_use.defs.contains({RegClass::VGPR, static_cast<uint16_t>(3 + offset), 1}))
+        << bank;
+    EXPECT_FALSE(def_use.uses.contains({RegClass::VGPR, static_cast<uint16_t>(4 + offset), 1}))
+        << bank;
+  }
+}
+
 TEST(GeneratedInstDefUse, MubufCmpswapReturnUsesElementWidthAndTargetGate) {
   cdna3::MubufMachineInst cdna_raw{};
   cdna_raw.vdata = 4;
