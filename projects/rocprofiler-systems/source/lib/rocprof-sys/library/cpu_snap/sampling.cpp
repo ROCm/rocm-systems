@@ -13,6 +13,7 @@
 #include "logger/debug.hpp"
 
 #include <cpu_snap/sampling/sampler.hpp>
+#include <fmt/format.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -115,12 +116,24 @@ post_process()
         return;
     }
 
-    LOG_INFO("{}: {} samples on up to {} threads; {} lost by the kernel, {} dropped by "
-             "the pipeline, {} internal errors, {} failed thread rescans",
-             trace_cache::k_cpu_snap_display_name, g_sampler->total_samples(),
-             g_sampler->tracked_threads(), g_sampler->lost_samples(),
-             g_sampler->streaming_dropped_samples(),
-             g_sampler->streaming_internal_errors(), g_sampler->rescan_failures());
+    auto const lost    = g_sampler->lost_samples();
+    auto const dropped = g_sampler->streaming_dropped_samples();
+    auto const summary =
+        fmt::format("{}: {} samples on up to {} threads; {} lost to a full signal ring, "
+                    "{} dropped by the pipeline, {} internal errors, {} failed thread "
+                    "rescans",
+                    trace_cache::k_cpu_snap_display_name, g_sampler->total_samples(),
+                    g_sampler->tracked_threads(), lost, dropped,
+                    g_sampler->streaming_internal_errors(), g_sampler->rescan_failures());
+    // This line is the only report of lost and dropped samples.
+    if(lost > 0 || dropped > 0)
+    {
+        LOG_WARNING("{}", summary);
+    }
+    else
+    {
+        LOG_INFO("{}", summary);
+    }
 
     if(g_sampler->worker_failed())
     {
