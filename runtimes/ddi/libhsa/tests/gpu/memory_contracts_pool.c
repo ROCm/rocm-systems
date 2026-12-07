@@ -51,6 +51,18 @@ static hsa_status_t check_pool(hsa_amd_memory_pool_t pool, void *arg) {
   CHECK(hsa_amd_memory_pool_get_info(
       pool, HSA_AMD_MEMORY_POOL_INFO_ACCESSIBLE_BY_ALL, &all));
   REQUIRE(all == matrix.all);
+  bool allowed;
+  size_t granule, recommended;
+  CHECK(hsa_amd_memory_pool_get_info(
+      pool, HSA_AMD_MEMORY_POOL_INFO_RUNTIME_ALLOC_ALLOWED, &allowed));
+  CHECK(hsa_amd_memory_pool_get_info(
+      pool, HSA_AMD_MEMORY_POOL_INFO_RUNTIME_ALLOC_GRANULE, &granule));
+  CHECK(hsa_amd_memory_pool_get_info(
+      pool, HSA_AMD_MEMORY_POOL_INFO_RUNTIME_ALLOC_REC_GRANULE, &recommended));
+  if (allowed)
+    REQUIRE(granule && recommended >= granule && recommended % granule == 0);
+  else
+    REQUIRE(!granule && !recommended);
   return HSA_STATUS_SUCCESS;
 }
 

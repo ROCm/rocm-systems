@@ -304,6 +304,8 @@ static void check_gpu(hsa_agent_t agent) {
       AMD(NUM_SHADER_ENGINES, uint32_t),
       AMD(NUM_SHADER_ARRAYS_PER_SE, uint32_t),
       AMD(COOPERATIVE_QUEUES, bool),
+      AMD(HDP_FLUSH, hsa_amd_hdp_flush_t),
+      AMD(HAS_EXPERT_SCHED_MODE, bool),
       AMD(ASIC_REVISION, uint32_t),
       AMD(SVM_DIRECT_HOST_ACCESS, bool),
       AMD(COOPERATIVE_COMPUTE_UNIT_COUNT, uint32_t),
@@ -370,6 +372,60 @@ static void check_gpu(hsa_agent_t agent) {
   CHECK(d.isas);
 }
 
+struct cache_visit {
+  uint32_t previous;
+  unsigned count;
+  hsa_status_t result;
+};
+
+static hsa_status_t inspect_cache(hsa_cache_t cache, void *data) {
+  struct cache_visit *visit = data;
+  uint8_t level[8];
+  uint32_t size[2] = {0, UINT32_MAX}, length[2] = {0, UINT32_MAX};
+  memset(level, 0xa5, sizeof(level));
+  OK(hsa_cache_get_info(cache, HSA_CACHE_INFO_LEVEL, level));
+  CHECK(level[0] > 0 && level[0] >= visit->previous);
+  for (size_t i = 1; i < sizeof(level); ++i)
+    CHECK(level[i] == 0xa5);
+  visit->previous = level[0];
+  ++visit->count;
+  OK(hsa_cache_get_info(cache, HSA_CACHE_INFO_SIZE, size));
+  OK(hsa_cache_get_info(cache, HSA_CACHE_INFO_NAME_LENGTH, length));
+  CHECK(size[1] == UINT32_MAX && length[1] == UINT32_MAX);
+  char *name = malloc((size_t)length[0] + 2);
+  CHECK(name);
+  memset(name, '!', (size_t)length[0] + 2);
+  OK(hsa_cache_get_info(cache, HSA_CACHE_INFO_NAME, name));
+  CHECK(memchr(name, 0, (size_t)length[0] + 1) == name + length[0]);
+  CHECK(name[length[0] + 1] == '!');
+  free(name);
+  CHECK(hsa_cache_get_info(cache, HSA_CACHE_INFO_SIZE, NULL) ==
+        HSA_STATUS_ERROR_INVALID_ARGUMENT);
+  CHECK(hsa_cache_get_info(cache, (hsa_cache_info_t)UINT32_MAX, size) ==
+        HSA_STATUS_ERROR_INVALID_ARGUMENT);
+  return visit->result;
+}
+
+static void check_caches(hsa_agent_t agent) {
+  struct cache_visit visit = {0};
+  CHECK(hsa_agent_iterate_caches(agent, NULL, NULL) ==
+        HSA_STATUS_ERROR_INVALID_ARGUMENT);
+  CHECK(hsa_agent_iterate_caches((hsa_agent_t){0}, inspect_cache, &visit) ==
+        HSA_STATUS_ERROR_INVALID_AGENT);
+  uint32_t size;
+  CHECK(hsa_cache_get_info((hsa_cache_t){0}, HSA_CACHE_INFO_SIZE, &size) ==
+        HSA_STATUS_ERROR_INVALID_CACHE);
+  OK(hsa_agent_iterate_caches(agent, inspect_cache, &visit));
+  if (visit.count) {
+    const hsa_status_t stops[] = {HSA_STATUS_INFO_BREAK, HSA_STATUS_ERROR};
+    for (size_t i = 0; i < COUNT(stops); ++i) {
+      visit = (struct cache_visit){.result = stops[i]};
+      CHECK(hsa_agent_iterate_caches(agent, inspect_cache, &visit) == stops[i]);
+      CHECK(visit.count == 1);
+    }
+  }
+}
+
 static hsa_status_t inspect(hsa_agent_t agent, void *data) {
   static const struct attribute common[] = {
       ATTR(HSA_AGENT_INFO_NAME, char[64]),
@@ -393,6 +449,7 @@ static hsa_status_t inspect(hsa_agent_t agent, void *data) {
       AMD(UUID, char[21])};
   check_widths(agent, common, COUNT(common));
   check_extensions(agent);
+  check_caches(agent);
   hsa_device_type_t type;
   OK(hsa_agent_get_info(agent, HSA_AGENT_INFO_DEVICE, &type));
   CHECK(type == HSA_DEVICE_TYPE_CPU || type == HSA_DEVICE_TYPE_GPU);
