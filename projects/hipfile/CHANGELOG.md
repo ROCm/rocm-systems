@@ -8,6 +8,7 @@
 * MD and LVM software RAID arrays running pass-through personalities whose member devices are all local NVMe are now fastpath capable, and `ais-check` reports them as such.
 * Added the `HIPFILE_DEVICE_STREAM_POOL_SIZE` environment variable, which sets the number of streams in the per-GPU pool that fallback I/O uses for its device copies. The default is 4; setting it to 0 selects the default.
 * Added NIXL to the [Frameworks and applications using hipFile](https://rocm.docs.amd.com/projects/hipFile/en/latest/reference/hipFile-integrations.html#frameworks-and-applications-using-hipfile) documentation. NIXL AIS storage backend moves data directly between GPU memory and files on ROCm using `hipFileRead()` and `hipFileWrite()`.
+* Added the `HIPFILE_WERROR` CMake option, which makes the build treat compiler warnings in hipFile's own targets (the library, tests, examples, and tools) as errors, but not warnings in third-party code. It defaults to `OFF`. It sets CMake's `COMPILE_WARNING_AS_ERROR` target property, so `cmake --compile-no-warning-as-error` overrides it.
 
 ### Changed
 
