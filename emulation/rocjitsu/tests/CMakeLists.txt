@@ -1792,6 +1792,7 @@ add_executable(
     simdojo_sim_test.cpp
     simdojo_pipe_latch_test.cpp
     simdojo_issue_queue_test.cpp
+    simdojo_bounded_pipe_test.cpp
     pci_bar_address_decoder_test.cpp
     partitioning_test.cpp
     simulated_kfd_test.cpp

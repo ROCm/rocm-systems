@@ -1,0 +1,110 @@
+// Copyright (c) 2026 Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
+/// @file bounded_pipe.h
+/// @brief A shared, bounded, fixed-latency pipe with one request in and one out per cycle.
+
+#pragma once
+
+#include "simdojo/components/issue_queue.h"
+
+#include <cassert>
+#include <cstdint>
+#include <deque>
+#include <optional>
+#include <utility>
+
+namespace simdojo {
+
+/// @brief A unit that several producers share: a bounded queue in front of a
+/// fixed-latency delay line, admitting one request and completing one per
+/// cycle, so its producers contend for its bandwidth.
+///
+/// @details A producer that intends to send a request first reserve()s queue
+/// space, so it can tell, before committing, that the request will fit; it
+/// then either accept()s the request into that space or unreserve()s it.
+/// Each tick() completes the oldest request whose latency has elapsed and
+/// returns it to the owner, then admits the oldest queued request into the
+/// delay line. The pipe holds no reference to its owner: the owner decides
+/// what a completed request means.
+///
+/// @code
+///   producers                                            owner
+///   reserve()   --> +---------------+     +------------+
+///   accept()    --> | queue (depth) | --> | delay line | --> tick() returns
+///   unreserve() --> |               |     | (latency)  |     one completed request
+///                   +---------------+     +------------+
+/// @endcode
+///
+/// Cycles count the owning component's clock and never decrease. A request
+/// admitted in cycle c completes in c + latency at the earliest. tick()
+/// admits after it completes, so a request accepted in cycle c before that
+/// cycle's tick() is admitted in c, while one accepted after it is admitted in
+/// c + 1 and completes in c + latency + 1 at the earliest.
+///
+/// The pipe is not thread-safe: its owner and all of its producers must run in
+/// one simulation partition, on one thread.
+///
+/// @tparam T Request type. It must be movable.
+template <typename T> class BoundedPipe {
+public:
+  /// @param latency Cycles from admission to completion; positive.
+  /// @param depth Requests the queue holds, reserved ones included; positive.
+  BoundedPipe(uint32_t latency, uint32_t depth) : latency_(latency), depth_(depth) {
+    assert(latency > 0 && depth > 0 && "a bounded pipe needs a positive latency and depth");
+  }
+
+  /// @brief Whether another request would still fit the queue.
+  bool has_room() const { return queue_.size() + reserved_ < depth_; }
+  /// @brief Hold queue space for a request until it is accepted or released.
+  /// @pre has_room().
+  void reserve() {
+    assert(has_room() && "reserving space the queue does not have");
+    ++reserved_;
+  }
+  /// @brief Release the space of a reserved request that will not be sent.
+  void unreserve() {
+    assert(reserved_ > 0 && "releasing space that was not reserved");
+    --reserved_;
+  }
+  /// @brief Queue @p request in space reserve() held for it.
+  void accept(T request) {
+    assert(reserved_ > 0 && "accepting a request without reserved space");
+    --reserved_;
+    queue_.push_back(std::move(request));
+  }
+
+  /// @brief Run one cycle: complete one request, then admit one.
+  /// @details At most one request completes per call, even when several are
+  /// ready because the owner skipped cycles; the rest complete in later calls.
+  /// @returns The request whose latency elapsed by @p cycle, oldest first, if any.
+  std::optional<T> tick(uint64_t cycle) {
+    std::optional<T> completed;
+    if (in_flight_.ready(cycle)) {
+      completed = in_flight_.pop();
+    }
+    if (!queue_.empty()) {
+      in_flight_.push(std::move(queue_.front()), cycle + latency_);
+      queue_.pop_front();
+    }
+    return completed;
+  }
+
+  /// @brief Whether no accepted request is queued or in flight.
+  bool empty() const { return queue_.empty() && in_flight_.empty(); }
+  /// @brief Cycles from admission to completion.
+  uint32_t latency() const { return latency_; }
+  /// @brief Requests the queue holds, reserved ones included.
+  uint32_t depth() const { return depth_; }
+
+private:
+  std::deque<T> queue_; ///< Accepted, waiting for admission.
+  /// The delay line: admitted requests, oldest first, each ready from its
+  /// admission cycle plus latency_.
+  IssueQueue<T> in_flight_;
+  uint32_t reserved_ = 0; ///< Space held for requests not yet accepted.
+  const uint32_t latency_;
+  const uint32_t depth_;
+};
+
+} // namespace simdojo
