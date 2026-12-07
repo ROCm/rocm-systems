@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <stdexcept>
+#include <string>
 
 using ::testing::_;
 using ::testing::DoAll;
@@ -576,6 +577,39 @@ TEST_F(BackendTest, get_nic_asic_info_error_message_contains_function_name)
             }
         },
         std::runtime_error);
+}
+
+TEST_F(BackendTest, get_nic_bus_info_calls_backend_method)
+{
+    constexpr std::uint64_t k_nic_bus_number = 0x86;
+
+    testing::mock_nic_bus_info_t raw{};
+    raw.bdf.bus_number = k_nic_bus_number;
+    EXPECT_CALL(*testing::g_mock_backend, get_nic_bus_info(k_handle, NotNull()))
+        .Times(1)
+        .WillOnce(DoAll(SetArgPointee<1>(raw), Return(k_ok)));
+
+    testing::mock_nic_bus_info_t out{};
+    m_session.get_nic_bus_info(k_handle, &out);
+    EXPECT_EQ(out.bdf.bus_number, k_nic_bus_number);
+}
+
+TEST_F(BackendTest, get_nic_bus_info_throws_with_function_name_on_backend_error)
+{
+    EXPECT_CALL(*testing::g_mock_backend, get_nic_bus_info(k_handle, NotNull()))
+        .Times(1)
+        .WillOnce(Return(k_err));
+
+    testing::mock_nic_bus_info_t out{};
+    std::string                  message;
+    try
+    {
+        m_session.get_nic_bus_info(k_handle, &out);
+    } catch(const std::runtime_error& e)
+    {
+        message = e.what();
+    }
+    EXPECT_THAT(message, HasSubstr("amdsmi_get_nic_bus_info"));
 }
 
 TEST_F(BackendTest, get_nic_port_info_calls_backend_method)

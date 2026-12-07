@@ -4,7 +4,15 @@
 
 Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.amd.com/projects/rocprofiler-systems/en/latest/](https://rocm.docs.amd.com/projects/rocprofiler-systems/en/latest/).
 
-## ROCm Systems Profiler 1.11.0 for ROCm 10.3 (unreleased)
+## ROCm Systems Profiler 1.12.0 for ROCm 10.4
+
+### Resolved issues
+
+- Fixed the AI NIC agents in rocpd output. A NIC agent now reports the vendor and product
+  names from AMD SMI instead of `AI NIC`.
+
+
+## ROCm Systems Profiler 1.11.0 for ROCm 10.3
 
 ### Added
 
@@ -97,7 +105,7 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
 - Fixed `--export-config` omitting settings whose value matches a `ROCPROFSYS_*` variable
   already set in the calling environment.
 
-## ROCm Systems Profiler 1.10.0 for ROCm 10.2 (unreleased)
+## ROCm Systems Profiler 1.10.0 for ROCm 10.2
 
 ### Added
 
@@ -139,7 +147,7 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
   values) are no longer attached to Perfetto slices. They will be available through the
   timemory output formats.
 
-## ROCm Systems Profiler 1.9.0 for ROCm 10.1 (unreleased)
+## ROCm Systems Profiler 1.9.0 for ROCm 10.1
 
 ### Changed
 

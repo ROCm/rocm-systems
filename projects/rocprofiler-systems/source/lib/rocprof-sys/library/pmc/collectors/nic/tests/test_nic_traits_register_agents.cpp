@@ -31,6 +31,7 @@ using ::rocprofsys::pmc::nic_device_filter;
 
 using namespace rocprofsys::pmc::collectors::nic;
 using ::testing::AtLeast;
+using ::testing::ElementsAre;
 using ::testing::Return;
 using ::testing::StrictMock;
 
@@ -40,11 +41,30 @@ using test_device_t = device<mock_backend>;
 namespace rocprofsys::pmc::collectors::nic::testing
 {
 
-constexpr size_t k_hw_nic_device_id_1 = 1;
-constexpr size_t k_hw_nic_device_id_2 = 2;
-constexpr size_t k_hw_nic_device_id_5 = 5;
-constexpr size_t k_hw_nic_device_id_7 = 7;
-constexpr size_t k_hw_nic_device_id_9 = 9;
+constexpr size_t k_hw_nic_device_id_1   = 1;
+constexpr size_t k_hw_nic_device_id_2   = 2;
+constexpr size_t k_hw_nic_device_id_5   = 5;
+constexpr size_t k_hw_nic_device_id_7   = 7;
+constexpr size_t k_hw_nic_device_id_9   = 9;
+constexpr size_t k_hw_nic_device_id_100 = 100;
+constexpr size_t k_hw_nic_device_id_101 = 101;
+constexpr size_t k_hw_nic_device_id_102 = 102;
+constexpr size_t k_hw_nic_device_id_110 = 110;
+constexpr size_t k_hw_nic_device_id_111 = 111;
+constexpr size_t k_hw_nic_device_id_112 = 112;
+constexpr size_t k_hw_nic_device_id_120 = 120;
+
+// Records the agent type index each NIC's PMC metadata is registered under.
+struct stub_cache
+{
+    inline static std::vector<size_t> agent_type_indices{};
+
+    static void initialize_pmc_metadata(size_t agent_type_index,
+                                        const std::string& /*nic_name*/)
+    {
+        agent_type_indices.push_back(agent_type_index);
+    }
+};
 
 struct stub_settings
 {
@@ -78,7 +98,19 @@ using traits_t = nic_traits<stub_provider, test_device_t>;
 class nic_traits_register_agents_test_interface : public ::testing::Test
 {
 protected:
-    void SetUp() override { stub_settings::reset(); }
+    void SetUp() override
+    {
+        stub_settings::reset();
+        stub_cache::agent_type_indices.clear();
+    }
+
+    // Every test NIC gets its own PCI address, so it never matches an agent that an
+    // earlier test left in the process-wide agent manager.
+    static pci_address unique_pci_address()
+    {
+        static std::uint32_t s_location_id = 0;
+        return pci_address{ .domain = 0, .location_id = ++s_location_id };
+    }
 
     static size_t nic_agent_count()
     {
@@ -131,8 +163,9 @@ protected:
     }
 
     void expect_supported_nic_backend(mock_backend& backend, const std::string& port_name,
-                                      const std::string& product_name = "AMD AINIC Test",
-                                      const std::string& vendor_name  = "AMD")
+                                      const std::string& product_name,
+                                      const std::string& vendor_name,
+                                      const pci_address& address)
     {
         EXPECT_CALL(backend, get_nic_asic_info())
             .Times(AtLeast(1))
@@ -142,6 +175,8 @@ protected:
         EXPECT_CALL(backend, get_nic_port_info())
             .Times(AtLeast(1))
             .WillRepeatedly(Return(port_info{ .device_name = port_name }));
+
+        EXPECT_CALL(backend, get_nic_pci_address()).Times(1).WillOnce(Return(address));
 
         EXPECT_CALL(backend, get_nic_rdma_info())
             .Times(AtLeast(1))
@@ -165,6 +200,10 @@ protected:
             .Times(AtLeast(1))
             .WillRepeatedly(Return(port_info{ .device_name = port_name }));
 
+        EXPECT_CALL(backend, get_nic_pci_address())
+            .Times(1)
+            .WillOnce(Return(unique_pci_address()));
+
         EXPECT_CALL(backend, get_nic_rdma_info())
             .Times(AtLeast(1))
             .WillRepeatedly(Return(rdma_info{ .port_count = 0 }));
@@ -173,10 +212,12 @@ protected:
     std::shared_ptr<test_device_t> make_nic_device(
         size_t hardware_index, const std::string& port_name,
         const std::string& product_name = "AMD AINIC Test",
-        const std::string& vendor_name  = "AMD")
+        const std::string& vendor_name  = "AMD",
+        const pci_address& address      = unique_pci_address())
     {
         auto backend = std::make_shared<mock_backend>();
-        expect_supported_nic_backend(*backend, port_name, product_name, vendor_name);
+        expect_supported_nic_backend(*backend, port_name, product_name, vendor_name,
+                                     address);
         return std::make_shared<test_device_t>(backend, hardware_index);
     }
 
@@ -391,19 +432,89 @@ TEST_F(nic_traits_register_agents_test_interface,
 TEST_F(nic_traits_register_agents_test_interface, agent_metadata_populated_from_device)
 {
     const auto nic_before = nic_agent_count();
+    const auto address    = unique_pci_address();
 
-    enumerate_nics(make_provider(
-        { make_nic_device(k_hw_nic_device_id_1, "rdma0", "Product-X", "Vendor-Y") }));
+    enumerate_nics(make_provider({ make_nic_device(k_hw_nic_device_id_1, "rdma0",
+                                                   "Product-X", "Vendor-Y", address) }));
 
     const agent_manager& mgr = ::rocprofsys::get_agent_manager_instance();
     const agent&         nic = mgr.get_agent_by_type_index(nic_before, agent_type::nic);
 
     EXPECT_EQ(nic.device_id, static_cast<std::uint64_t>(k_hw_nic_device_id_1));
     EXPECT_EQ(nic.name, "Product-X");
-    EXPECT_EQ(nic.model_name, "Vendor-Y");
-    EXPECT_EQ(nic.vendor_name, "AI NIC");
-    EXPECT_EQ(nic.product_name, "AI NIC");
+    EXPECT_EQ(nic.model_name, "Product-X");
+    EXPECT_EQ(nic.vendor_name, "Vendor-Y");
+    EXPECT_EQ(nic.product_name, "Product-X");
+    EXPECT_EQ(nic.domain, address.domain);
+    EXPECT_EQ(nic.location_id, address.location_id);
     EXPECT_EQ(nic.device_type_index, nic_before);
+}
+
+TEST_F(nic_traits_register_agents_test_interface,
+       reenumerated_nics_keep_their_agents_after_pmc_resetup)
+{
+    const auto first      = unique_pci_address();
+    const auto second     = unique_pci_address();
+    const auto nic_before = nic_agent_count();
+    // Each PMC setup builds new device objects for the same NICs.
+    const auto same_nics = [&] {
+        return make_provider({ make_nic_device(k_hw_nic_device_id_100, "rdma100",
+                                               "AINIC-100", "AMD", first),
+                               make_nic_device(k_hw_nic_device_id_101, "rdma101",
+                                               "AINIC-101", "AMD", second) });
+    };
+
+    ASSERT_EQ(enumerate_nics(same_nics()).size(), 2U);
+    ASSERT_EQ(nic_agent_count(), nic_before + 2);
+
+    EXPECT_EQ(enumerate_nics(same_nics()).size(), 2U);
+    EXPECT_EQ(nic_agent_count(), nic_before + 2);
+}
+
+TEST_F(nic_traits_register_agents_test_interface,
+       same_index_with_another_pci_address_gets_new_agent)
+{
+    const auto nic_before = nic_agent_count();
+    // Every call builds the NIC at a new PCI address.
+    const auto nic_at_new_address = [&] {
+        return make_provider({ make_nic_device(k_hw_nic_device_id_102, "rdma102") });
+    };
+
+    ASSERT_EQ(enumerate_nics(nic_at_new_address()).size(), 1U);
+    ASSERT_EQ(enumerate_nics(nic_at_new_address()).size(), 1U);
+
+    EXPECT_EQ(nic_agent_count(), nic_before + 2);
+}
+
+TEST_F(nic_traits_register_agents_test_interface,
+       init_pmc_metadata_uses_agent_type_index_when_first_nic_is_filtered)
+{
+    const auto nic_before       = nic_agent_count();
+    stub_settings::filter.mode  = device_selection_mode::specific;
+    stub_settings::filter.names = { "rdma111", "rdma112" };
+
+    const auto entries = enumerate_nics(make_provider({
+        make_nic_device(k_hw_nic_device_id_110, "rdma110"),
+        make_nic_device(k_hw_nic_device_id_111, "rdma111"),
+        make_nic_device(k_hw_nic_device_id_112, "rdma112"),
+    }));
+    ASSERT_EQ(entries.size(), 2U);
+
+    for(const auto& entry : entries)
+    {
+        traits_t::init_pmc_metadata<stub_cache>(entry.device);
+    }
+
+    EXPECT_THAT(stub_cache::agent_type_indices, ElementsAre(nic_before, nic_before + 1));
+}
+
+TEST_F(nic_traits_register_agents_test_interface,
+       init_pmc_metadata_throws_for_nic_without_agent)
+{
+    const auto unregistered = make_nic_device(k_hw_nic_device_id_120, "rdma120");
+
+    EXPECT_THROW(traits_t::init_pmc_metadata<stub_cache>(unregistered), std::logic_error);
+    EXPECT_TRUE(stub_cache::agent_type_indices.empty());
 }
 
 }  // namespace rocprofsys::pmc::collectors::nic::testing
