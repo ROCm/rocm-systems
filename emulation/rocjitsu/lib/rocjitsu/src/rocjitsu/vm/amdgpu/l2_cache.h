@@ -41,6 +41,7 @@ namespace rocjitsu {
 namespace amdgpu {
 
 class PreparedCanonicalWriteback;
+class RequestMtypeResolver;
 
 /// @brief L2 cache component shared per Accelerator Complex Die (XCD).
 ///
@@ -75,12 +76,15 @@ class PreparedCanonicalWriteback;
 ///
 /// @par Thread safety
 /// Public cache operations are thread-safe.
-/// Normal line accesses take shared maintenance admission before a per-set
-/// mutex; whole-cache maintenance takes admission exclusively. Independent sets
-/// proceed concurrently while admission is open. A writer that closes the gate
-/// blocks new accesses to every set while existing accesses finish. Device
-/// atomics and domain-wide maintenance exclude every L2 in the coherence domain.
-/// Operations on a set are atomic, but multi-line requests are not snapshots.
+/// Normal line accesses take shared maintenance admission before locking a set.
+/// Independent sets proceed concurrently. Direct uncached reads that miss can
+/// share a set until their backing transactions finish. Fills, writebacks and
+/// other mutations take the set exclusively. A wide scalar load can issue
+/// several separate backing transactions under one shared set lock.
+///
+/// Whole-cache maintenance takes admission exclusively and drains all sets.
+/// Device atomics and domain-wide maintenance exclude every L2 in the coherence
+/// domain. Multi-line requests can observe changes between transactions.
 ///
 /// Current-epoch accesses skip reconciliation. Stale accesses release shared
 /// admission before taking the per-L2 reconciliation mutex, then reacquire
@@ -94,7 +98,8 @@ public:
   static constexpr uint32_t NUM_SETS = 2048;
   static constexpr uint32_t ASSOCIATIVITY = 16;
 
-  using CacheStore = simdojo::Cache<LINE_SIZE_BITS, NUM_SETS, ASSOCIATIVITY>;
+  using CacheStore =
+      simdojo::Cache<LINE_SIZE_BITS, NUM_SETS, ASSOCIATIVITY, simdojo::IndexedLRU16<NUM_SETS>>;
   static constexpr uint32_t LINE_SIZE = CacheStore::LINE_SIZE;
 
   /// @brief Construct an L2Cache component.
@@ -260,8 +265,10 @@ public:
   ///
   /// @param addr The memory address of the atomic target.
   /// @param size Access size in bytes (4 or 8).
-  /// @param fn Callback: fn(line_data_ptr, line_offset). Must read the
-  ///           old value, compute the new value, and write it in place.
+  /// @param fn Callback: fn(line_data_ptr, line_offset). Must apply its
+  ///           update in place as one hardware atomic (atomic_update()): the
+  ///           target may be a host page that host threads update with their
+  ///           own atomics, outside every simulator lock.
   template <typename F>
   [[nodiscard]] VmAccessOutcome atomic_rmw(uint64_t addr, uint32_t size, F &&fn,
                                            uint32_t vmid = 0) {
@@ -377,8 +384,7 @@ public:
           active += (lane_mask & (1ULL << lane)) != 0;
         }
       }
-      // Only totals are reported; attribute the batch to its first lane's shard.
-      auto &counters = diagnostics(lane_addresses[first]);
+      auto &counters = diagnostics();
       counters.backing_reads.fetch_add(active, std::memory_order_relaxed);
       counters.backing_writes.fetch_add(active, std::memory_order_relaxed);
       return outcome;
@@ -410,8 +416,7 @@ public:
   /// @brief Invalidate all L2 lines.
   void invalidate_all() {
     auto maintenance_lock = acquire_cache_maintenance();
-    cache_.invalidate_all();
-    clear_all_dirty_bytes();
+    discard_all_lines_locked();
   }
 
   /// @brief Invalidate L2 lines covering an address range.
@@ -458,6 +463,10 @@ public:
   /// correct for a global flush. Retained only for call-site signature symmetry.
   VmAccessOutcome flush_all(uint32_t vmid = 0);
 
+  /// @brief GFX12 GLOBAL_INV at device (false) or system (true) scope.
+  /// @details Device scope preserves a sole L2. If it has a peer, or at
+  /// system scope, write back and invalidate the issuing CU's L2.
+  VmAccessOutcome invalidate_for_scope(bool system_scope);
   /// Apply CDNA4 BUFFER_INV to this XCD's noncoherent lines. Device scope
   /// retains a sole L2. System scope applies regardless of the topology.
   VmAccessOutcome invalidate_buffer_scope(bool system_scope);
@@ -500,9 +509,19 @@ public:
 
 private:
   friend class DeviceCacheCoherence;
+  friend class L1ScalarCache;
   friend class L1VectorCache;
+
+  /// Read a prefix of same-line UC words while one local grant covers them.
+  /// Return the number of backing transactions attempted, including a faulting
+  /// word. On success the caller resumes the ordinary load at the first unread word.
+  [[nodiscard]] std::pair<uint32_t, VmAccessOutcome>
+  read_local_uc_words(uint64_t addr, std::span<uint32_t> dst, uint32_t vmid,
+                      RequestMtypeResolver &mtypes, uint64_t generation);
+
+  // A borrowed snapshot must be routed by this cache's VM and own the local grant.
   VmAccessOutcome fetch_line(uint64_t addr, uint8_t *line_buf, uint32_t vmid,
-                             const VmLocalGrantView *local);
+                             const VmLocalGrantView *local, const GpuVmAccess *borrowed = nullptr);
   VmAccessOutcome write_from_l1(const VmLocalGrantView &counted, uint64_t addr, const uint8_t *src,
                                 uint32_t size, Mtype mtype, uint32_t vmid);
   VmAccessOutcome write_impl(uint64_t addr, const uint8_t *src, uint32_t size, Mtype mtype,
@@ -517,9 +536,15 @@ private:
   [[nodiscard]] VmAccessOutcome
   atomic_rmw_preflighted(uint64_t addr, uint32_t size, F &&fn, uint32_t vmid,
                          const std::optional<GpuVmAccess> &vm_access) {
+    // GpuVmAccess refuses a misaligned operand at a nonzero VMID. VMID 0 reaches
+    // physical memory directly, so refuse it here, per lane, the same way.
+    if (vmid == 0 && addr % size != 0) {
+      return VmAccessOutcome::Malformed;
+    }
     if (backing_memory_) {
-      diagnostics(addr).backing_reads.fetch_add(1, std::memory_order_relaxed);
-      diagnostics(addr).backing_writes.fetch_add(1, std::memory_order_relaxed);
+      auto &counters = diagnostics();
+      counters.backing_reads.fetch_add(1, std::memory_order_relaxed);
+      counters.backing_writes.fetch_add(1, std::memory_order_relaxed);
       if (vmid == 0) {
         if ((addr & (size - 1)) != 0)
           return VmAccessOutcome::Malformed;
@@ -547,15 +572,79 @@ private:
 
   static constexpr uint64_t MAX_INVALIDATE_RANGE_SET_LOCKS = 64;
 
-  // Different sets can be accessed concurrently without sharing a host cache line.
-  struct alignas(64) SetMutex {
-    std::mutex mutex;
+  // Most exclusive L2 hits hold admission for just a lookup and a line
+  // copy. Spin briefly for those handoffs and park for longer operations.
+  class SetAdmission {
+  public:
+    bool try_lock() {
+      uint32_t expected = kFree;
+      return state_.compare_exchange_strong(expected, kHeld, std::memory_order_acquire,
+                                            std::memory_order_relaxed);
+    }
+
+    void lock() {
+      if (!try_lock()) {
+        lock_contended();
+      }
+    }
+
+    void unlock() {
+      // Order publication before notify_one's waiter check, as in
+      // L2MaintenanceMutex (GCC PR127757).
+      if (state_.exchange(kFree, std::memory_order_seq_cst) == kWaiting) {
+        state_.notify_one();
+      }
+    }
+
+  private:
+    void lock_contended();
+
+    static constexpr uint32_t kFree = 0;
+    static constexpr uint32_t kHeld = 1;
+    static constexpr uint32_t kWaiting = 2;
+    std::atomic<uint32_t> state_{kFree};
   };
+
+  // Uncached misses share a set; fills and resident accesses own it
+  // exclusively. Only the first reader after an exclusive access needs the
+  // admission mutex. A writer leaves the shared gate closed, so subsequent
+  // writers can skip draining the reader counters.
+  struct alignas(64) SetMutex {
+    void lock_shared();
+    void unlock_shared();
+
+    void lock() {
+      admission.lock();
+      if (sharing.load(std::memory_order_relaxed)) {
+        drain_readers(/*wait=*/true);
+      }
+    }
+
+    bool try_lock() {
+      if (!admission.try_lock()) {
+        return false;
+      }
+      if (!sharing.load(std::memory_order_relaxed) || drain_readers(/*wait=*/false)) {
+        return true;
+      }
+      admission.unlock();
+      return false;
+    }
+
+    void unlock() { admission.unlock(); }
+
+    SetAdmission admission;
+    std::atomic<bool> sharing{false};
+    std::atomic<unsigned> *counters{};
+
+  private:
+    bool drain_readers(bool wait);
+    void release_reader(std::atomic<unsigned> &count);
+  };
+  struct SetReaders;
   using SetMutexes = std::array<SetMutex, NUM_SETS>;
 
-  std::mutex &set_mutex(uint64_t addr) const {
-    return set_mutexes_[CacheStore::set_index(addr)].mutex;
-  }
+  SetMutex &set_mutex(uint64_t addr) const { return set_mutexes_[CacheStore::set_index(addr)]; }
 
   class SetRangeLocks {
   public:
@@ -573,7 +662,7 @@ private:
 
       std::ranges::sort(sets_.begin(), sets_.begin() + count_);
       for (size_t i = 0; i < count_; ++i) {
-        mutexes_[sets_[i]].mutex.lock();
+        mutexes_[sets_[i]].lock();
         ++locked_;
       }
     }
@@ -587,7 +676,7 @@ private:
     void unlock_all() {
       while (locked_ > 0) {
         --locked_;
-        mutexes_[sets_[locked_]].mutex.unlock();
+        mutexes_[sets_[locked_]].unlock();
       }
     }
 
@@ -606,6 +695,9 @@ private:
   std::shared_lock<MaintenanceMutex> try_acquire_peer_cache_access();
   std::unique_lock<MaintenanceMutex> acquire_cache_maintenance();
   void synchronize_epoch_locked();
+  /// Discard every line and its dirty bytes; no line is SHARED afterwards.
+  /// @pre The caller holds cache maintenance.
+  void discard_all_lines_locked();
   // Borrowed tags and bytes remain usable while the caller holds the set lock
   // and does not replace or invalidate their way.
   void discard_rebound_line_locked(uint64_t addr, uint32_t vmid, CacheStore::Allocation &line);
@@ -613,12 +705,14 @@ private:
                                      CacheStore::Allocation &line, bool coherent_read = false,
                                      const VmLocalGrantView *local = nullptr);
   VmAccessOutcome allocate_line_locked(uint64_t addr, uint32_t vmid, uint64_t admission_generation,
-                                       CacheStore::Allocation &line);
+                                       CacheStore::Allocation &line,
+                                       const GpuVmAccess *borrowed = nullptr);
   VmAccessOutcome ensure_write_line_locked(uint64_t addr, uint32_t vmid,
                                            uint64_t admission_generation,
                                            CacheStore::Allocation &line);
   VmAccessOutcome fill_line_locked(uint64_t addr, uint32_t vmid, uint64_t admission_generation,
-                                   CacheStore::Allocation &line);
+                                   CacheStore::Allocation &line,
+                                   const GpuVmAccess *borrowed = nullptr);
   [[nodiscard]] uint64_t current_cache_identity(uint32_t vmid) const;
   [[nodiscard]] bool direct_controlled_writeback(uint64_t address, uint32_t size,
                                                  uint32_t vmid) const noexcept;
@@ -666,6 +760,7 @@ private:
   CacheStore cache_;
   mutable MaintenanceMutex maintenance_mutex_;
   std::mutex epoch_reconcile_mutex_;
+  std::unique_ptr<SetReaders> set_readers_;
   mutable SetMutexes set_mutexes_;
   simdojo::Port *req_port_ = nullptr;
   GpuMemory *backing_memory_ = nullptr; ///< Direct writeback path (functional mode).
@@ -677,6 +772,9 @@ private:
   std::mutex dirty_bytes_mutex_;
   std::map<std::pair<uint32_t, uint64_t>, DirtyMask> dirty_bytes_;
   std::atomic<bool> has_dirty_lines_{false};
+  // Scoped invalidation must preserve SHARED lines. If none can remain
+  // after writeback, it can use whole-cache invalidation.
+  std::atomic<bool> may_have_shared_lines_{false};
   std::vector<simdojo::Port *> cpl_ports_;
   struct alignas(64) DiagnosticCounters {
     std::atomic<uint64_t> writes{0};
@@ -685,11 +783,16 @@ private:
   };
   static constexpr uint32_t kDiagnosticShards = 64;
 
-  DiagnosticCounters &diagnostics(uint64_t address) {
-    const uint32_t set = CacheStore::set_index(address);
-    // Fold the high set bits so page-aligned accesses use distinct shards.
-    return diagnostics_[(set ^ (set >> 6)) & (kDiagnosticShards - 1)];
+  // Concurrent CU workers often read the same uncached kernel arguments.
+  // Assign consecutive indices for set admission and diagnostics. Both
+  // counter arrays allow collisions, including after index wraparound.
+  static uint32_t thread_index() {
+    static std::atomic<uint32_t> next{0};
+    static thread_local const uint32_t index = next.fetch_add(1, std::memory_order_relaxed);
+    return index;
   }
+
+  DiagnosticCounters &diagnostics() { return diagnostics_[thread_index() % kDiagnosticShards]; }
 
   uint64_t diagnostic_total(std::atomic<uint64_t> DiagnosticCounters::*counter) const {
     uint64_t total = 0;

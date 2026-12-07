@@ -295,6 +295,11 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250 = {
   // Zero: keep tuning_model_11's per-rank broadcast ranges.
   .bcRingLLMaxBytes = 0,
   .bcRingLL128MaxBytes = 0,
+  // Zero: unmeasured, keep the tuning model.
+  .bcSingleNodeRingLLBaseBytes = 0,
+  .bcSingleNodeRingLLChannelPowHalves = 0,
+  .bcSingleNodeRingLLHopPowHalves = 0,
+  .bcSingleNodeRingLLCapBytes = 0,
   // DDA IPC AllReduce does not run on gfx1250 (it takes the fabric path).
   .ddaArTreeKernelCopyMaxBytes = 0,
 };
@@ -558,6 +563,11 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250_dpx = {
   // Total message bytes at every node count. See rcclArchThresholds.
   .bcRingLLMaxBytes = 16ULL*1024,
   .bcRingLL128MaxBytes = 512ULL*1024*1024,
+  // Unused: the total-byte ceilings above take precedence.
+  .bcSingleNodeRingLLBaseBytes = 0,
+  .bcSingleNodeRingLLChannelPowHalves = 0,
+  .bcSingleNodeRingLLHopPowHalves = 0,
+  .bcSingleNodeRingLLCapBytes = 0,
   // DDA IPC AllReduce does not run on gfx1250 (it takes the fabric path).
   .ddaArTreeKernelCopyMaxBytes = 0,
 };
@@ -713,6 +723,14 @@ static const rcclArchThresholds rcclArchThresholds_gfx950 = {
   .forceCeScratch = true,
   .bcRingLLMaxBytes = 0,
   .bcRingLL128MaxBytes = 0,
+  // 4 KiB x nChannels x (nRanks - 1)^2, up to 16 MiB total. Fit on 2- to 8-rank single-node SPX comms (one rank per
+  // GPU), each rank count at its default ring channel count; other channel counts are unmeasured. It follows the
+  // measured LL / Simple crossover at every rank count and past 16 MiB Simple wins. Accepted: at 7 ranks the
+  // ceiling keeps LL at 1152K, where Simple measured slightly faster.
+  .bcSingleNodeRingLLBaseBytes = 4096,
+  .bcSingleNodeRingLLChannelPowHalves = 2,
+  .bcSingleNodeRingLLHopPowHalves = 4,
+  .bcSingleNodeRingLLCapBytes = 16ULL*1024*1024,
   // DDA IPC tree AllReduce up to 4 MiB is one kernel: it copies its own input, no copy before the launch.
   .ddaArTreeKernelCopyMaxBytes = 4ULL*1024*1024,
 };
@@ -867,6 +885,14 @@ static const rcclArchThresholds rcclArchThresholds_gfx942 = {
   .forceCeScratch = true,
   .bcRingLLMaxBytes = 0,
   .bcRingLL128MaxBytes = 0,
+  // 768 B x (nChannels x (nRanks - 1))^1.5, up to 5 MiB total. Fit on 2- to 8-rank single-node SPX comms (one rank
+  // per GPU), each rank count at its default ring channel count; other channel counts are unmeasured. It keeps every
+  // power-of-two size where LL wins at 2, 4 and 8 ranks and none where it loses; at 3 and 5 to 7 ranks it stays
+  // below the sizes where the model already picks LL. Past 5 MiB Simple wins.
+  .bcSingleNodeRingLLBaseBytes = 768,
+  .bcSingleNodeRingLLChannelPowHalves = 3,
+  .bcSingleNodeRingLLHopPowHalves = 3,
+  .bcSingleNodeRingLLCapBytes = 5ULL*1024*1024,
   // DDA IPC tree AllReduce up to 4 MiB is one kernel: it copies its own input, no copy before the launch.
   .ddaArTreeKernelCopyMaxBytes = 4ULL*1024*1024,
 };

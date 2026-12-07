@@ -8,6 +8,7 @@
 #include "mfma/reduction.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_mfma.h"
+#include "rj_cpu/rj_cpu.h"
 
 namespace {
 // Keep the scalar stack buffer out of the SIMD dispatch prologue.
@@ -49,13 +50,13 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
     if (is_exact(flags) && !controls) {
       const bool no_inf_nan = (flags & RJ_ARITH_FP16_OVFL) != 0;
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-      if (!no_inf_nan && cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+      if (!no_inf_nan && cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
         mfma_gfx942_exact_x86_64_v4<MfmaGfx942Format::Xf32, M, K, Batch>(d, a, b, c);
         return RJ_ARITH_SUCCESS;
       }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-      if (!no_inf_nan && cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+      if (!no_inf_nan && cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
         mfma_gfx942_exact_x86_64_v3<MfmaGfx942Format::Xf32, M, K, Batch>(d, a, b, c);
         return RJ_ARITH_SUCCESS;
       }
@@ -64,19 +65,19 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
       return RJ_ARITH_SUCCESS;
     }
   }
-  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   const bool clamp_overflow =
       Model == MfmaF32Model::Default && !Xf32 && (flags & RJ_ARITH_FP16_OVFL);
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     mfma_f32_x86_64_v4<M, K, Batch, Xf32, Model>(controls, flags, d, a, b, c);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     mfma_f32_x86_64_v3<M, K, Batch, Xf32, Model>(controls, flags, d, a, b, c);
     return RJ_ARITH_SUCCESS;
   }
@@ -375,13 +376,13 @@ evaluate_gfx950_loose_slow(uint64_t loose_controls, uint64_t loose_flags, int cb
     perm_a_ptr = perm_a;
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (cpu_level_at_least(loose_flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (cpu_level_at_least(loose_flags, RJ_CPU_X86_64_V4)) {
     mfma_f32_x86_64_v4<M, K, Batch, false>(loose_controls, loose_flags, d, &perm_a_ptr, b, c);
     return;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (cpu_level_at_least(loose_flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (cpu_level_at_least(loose_flags, RJ_CPU_X86_64_V3)) {
     mfma_f32_x86_64_v3<M, K, Batch, false>(loose_controls, loose_flags, d, &perm_a_ptr, b, c);
     return;
   }
@@ -412,20 +413,20 @@ int evaluate_gfx950(uint64_t flags, uint64_t controls, uint32_t *const *d, const
     evaluate_gfx950_exact<M, K, Batch>(cbsz, abid, blgp, flush_in, d, a, b, c);
     return RJ_ARITH_SUCCESS;
   }
-  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   [[maybe_unused]] const uint64_t loose_flags = flags & ~RJ_ARITH_FP16_OVFL;
   const uint64_t loose_controls = controls & ~0x7fULL;
   if (cbsz <= 0 || cbsz > 4) {
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-    if (cpu_level_at_least(loose_flags, RJ_ARITH_CPU_X86_64_V4)) {
+    if (cpu_level_at_least(loose_flags, RJ_CPU_X86_64_V4)) {
       mfma_f32_x86_64_v4<M, K, Batch, false>(loose_controls, loose_flags, d, a, b, c);
       return RJ_ARITH_SUCCESS;
     }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-    if (cpu_level_at_least(loose_flags, RJ_ARITH_CPU_X86_64_V3)) {
+    if (cpu_level_at_least(loose_flags, RJ_CPU_X86_64_V3)) {
       mfma_f32_x86_64_v3<M, K, Batch, false>(loose_controls, loose_flags, d, a, b, c);
       return RJ_ARITH_SUCCESS;
     }
