@@ -101,6 +101,34 @@ preserving live mappings. Kernel queue inactivation requires confirmed
 retirement of every accepted submission. The [headers](../../api-headers/include/amdf/)
 specify which errors preserve a handle and which operations consume it.
 
+**Direct PM4 writeback limitation.** Format v1 reconstructs consumption from
+the published write index and a ring-relative native read index. The result
+is exact when publication is less than one ring ahead of native read-index
+writeback. A producer can observe a completed `RELEASE_MEM` before writeback
+catches up. If it reuses that prefix and laps the last writeback, the same
+two indices can denote a drained ring or outstanding work. The provider
+cannot distinguish them. Until the platform guarantees this window, keep
+publication less than one ring ahead of an observed native writeback when
+relying on status, wait or destruction. The PM4 example waits for writeback
+after every publication. Kernel queues use a separate retirement protocol.
+
+**Direct local AQL ordering.** The x86-64 host mapping advertises
+`HOST_DIRECT`. Format v1 orders body stores with `SFENCE`, publishes the
+header/setup dword, then executes `SFENCE` before the doorbell. This relies
+on device-visible ordering within the ring and offers no posting read after
+the header. Qualify this sequence on the target interconnect and device
+before enabling local rings in a deployment. Use host-local rings if that
+ordering has not been established.
+
+Check native status before the first publication and through retirement.
+A [GFX1201 queue-control VM fault](../rocddi/README.md#gfx1201-kfd-queue-tests)
+was observed before publication under repeated process creation. A separate
+AMDF run on the same host reported an active, empty host-local AQL queue,
+then `DEVICE_LOST` with one barrier outstanding and no reset epoch change.
+A fresh process completed the same workload. The cause is unresolved.
+An initial status check cannot guarantee later progress. A terminal fault
+does not establish completion or permit reuse of live storage.
+
 ## Build and verification
 
 See the [workspace build instructions](../../README.md) for CMake targets,
