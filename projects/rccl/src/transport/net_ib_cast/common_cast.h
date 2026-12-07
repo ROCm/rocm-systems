@@ -222,7 +222,7 @@ extern bool IbCastUseInline;
  *
  *  reqIdx : receiver-side request index
  *  SD     : split-data flag (set when data spans >1 QPs)
- *  The receiver takes a one-request size from the completion byte count.
+ *  The receiver takes a one-request size from the completion byte count, unless the size record has it.
  */
 #define WR_IMM_RX_REQ_IDX_BITS  8
 #define WR_IMM_RX_REQ_IDX_BIT_POS 24
@@ -707,12 +707,13 @@ static inline ncclResult_t IbCastCommBaseGetQpByQpNum(struct ncclIbNetCommBase* 
   return ncclInternalError;
 }
 
-// Each request is transfered over all devices, and depending on the
-// "splitDataOnQps" configuration parameter, a request may be transffered over
-// a single QP per device or on all QPs of each device.
-static inline int IbCastCommBaseGetNqpsPerRequest(struct ncclIbNetCommBase* baseComm) {
+// Number of QPs a request is transferred over when the CAST scheduler is disabled.
+// Clamped to nqps: RMA connections use a single QP even when nDataQps > 1.
+static inline int IbCastCommBaseGetDefaultNqpsPerRequest(struct ncclIbNetCommBase* baseComm) {
   assert(baseComm->nqps != -1);
-  return (baseComm->schedParms.splitData || baseComm->schedParms.doWrr) ? baseComm->nqps : 1;
+  assert(baseComm->nDataQps != -1);
+  int nqps = (baseComm->splitDataOnQps == 1) ? baseComm->nqps : baseComm->nDataQps;
+  return (nqps < baseComm->nqps) ? nqps : baseComm->nqps;
 }
 
 static inline ncclResult_t IbCastPostRecvWorkRequest(struct ibv_qp* qp, struct ibv_recv_wr* wr) {

@@ -27,8 +27,7 @@ namespace rocjitsu::arith::test {
 template <typename Ordinary> auto numeric_compatibility_reference(Ordinary ordinary) {
   return [ordinary](uint64_t flags, auto... args) {
     if ((flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY) {
-      flags =
-          (flags & ~RJ_ARITH_SEMANTICS_MASK) | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS;
+      flags = (flags & ~RJ_ARITH_SEMANTICS_MASK) | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
     }
     return ordinary(flags, args...);
   };

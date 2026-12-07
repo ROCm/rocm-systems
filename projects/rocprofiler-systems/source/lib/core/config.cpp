@@ -74,6 +74,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <type_traits>
 #include <unistd.h>
 #include <unordered_set>
@@ -2579,13 +2580,6 @@ get_exe_realpath()
     return _v;
 }
 
-std::string
-get_config_file()
-{
-    static auto const _v = get_config()->find(std::string{ env_vars::CONFIG_FILE });
-    return static_cast<tim::tsettings<std::string>&>(*_v->second).get();
-}
-
 state::process::Mode
 get_mode()
 {
@@ -2745,34 +2739,6 @@ get_use_process_sampling()
 }
 
 bool&
-get_cpu_freq_enabled()
-{
-    static auto const _v = get_config()->find(std::string{ env_vars::CPU_FREQ_ENABLED });
-    return static_cast<tim::tsettings<bool>&>(*_v->second).get();
-}
-
-std::string
-get_sampling_ainics()
-{
-#if defined(ROCPROFSYS_BUILD_AINIC) && ROCPROFSYS_BUILD_AINIC == 1
-    static auto const _v = get_config()->find(std::string{ env_vars::SAMPLING_AINICS });
-    return static_cast<tim::tsettings<std::string>&>(*_v->second).get();
-#else
-    return std::string{};
-#endif
-}
-
-bool
-get_ainic_supported()
-{
-#if defined(ROCPROFSYS_BUILD_AINIC) && ROCPROFSYS_BUILD_AINIC == 1
-    return true;
-#else
-    return false;
-#endif
-}
-
-bool&
 get_use_pid()
 {
     static auto const _v = get_config()->find(std::string{ env_vars::USE_PID });
@@ -2797,13 +2763,6 @@ bool&
 get_use_shmem()
 {
     static auto const _v = get_config()->find(std::string{ env_vars::USE_OPENSHMEM });
-    return static_cast<tim::tsettings<bool>&>(*_v->second).get();
-}
-
-bool
-get_use_kokkosp()
-{
-    static auto const _v = get_config()->find(std::string{ env_vars::USE_KOKKOSP });
     return static_cast<tim::tsettings<bool>&>(*_v->second).get();
 }
 
@@ -3035,14 +2994,6 @@ get_perfetto_annotations()
     return static_cast<tim::tsettings<bool>&>(*_v->second).get();
 }
 
-std::uint64_t
-get_thread_pool_size()
-{
-    static const std::uint64_t _v =
-        get_config()->get<std::uint64_t>(std::string{ env_vars::THREAD_POOL_SIZE });
-    return _v;
-}
-
 std::string&
 get_perfetto_backend()
 {
@@ -3211,14 +3162,6 @@ get_cpu_metrics()
 }
 
 std::set<std::int64_t>
-get_sampling_tids()
-{
-    auto const _v = get_config()->find(std::string{ env_vars::SAMPLING_TIDS });
-    return parse_numeric_range<>(
-        static_cast<tim::tsettings<std::string>&>(*_v->second).get(), "thread IDs", 1L);
-}
-
-std::set<std::int64_t>
 get_sampling_cputime_tids()
 {
     auto const _v = get_config()->find(std::string{ env_vars::SAMPLING_CPUTIME_TIDS });
@@ -3348,28 +3291,6 @@ get_trace_region()
 {
     static auto const _v = get_config()->find(std::string{ env_vars::SELECTED_REGIONS });
     return static_cast<tim::tsettings<std::string>&>(*_v->second).get();
-}
-
-bool
-get_debug_tid()
-{
-    static auto const _vlist =
-        parse_numeric_range<std::int64_t, std::unordered_set<std::int64_t>>(
-            rocprofsys::get_env<std::string>(env_vars::DEBUG_TIDS, ""), "debug tids", 1L);
-    static thread_local const bool _v =
-        _vlist.empty() || _vlist.contains(tim::threading::get_id());
-    return _v;
-}
-
-bool
-get_debug_pid()
-{
-    static auto const _vlist =
-        parse_numeric_range<std::int64_t, std::unordered_set<std::int64_t>>(
-            rocprofsys::get_env<std::string>(env_vars::DEBUG_PIDS, ""), "debug pids", 1L);
-    static const bool _v = _vlist.empty() || _vlist.contains(tim::process::get_id()) ||
-                           _vlist.contains(dmp::rank());
-    return _v;
 }
 
 bool
@@ -3909,18 +3830,40 @@ tmp_file::~tmp_file()
     remove();
 }
 
-void
+bool
 tmp_file::touch() const
 {
-    if(!path::is_regular_file(filename))
+    if(path::is_regular_file(filename))
     {
-        // if the filepath does not exist, open in out mode to create it
-        auto _ofs = std::ofstream{};
-        if(!path::create_parent_dirs_and_open_ofstream(_ofs, filename))
-        {
-            LOG_ERROR("Failed to create temporary file '{}'", filename);
-        }
+        return true;
     }
+
+    auto error = std::error_code{};
+    if(!path::ensure_parent_directory(filename, error))
+    {
+        LOG_ERROR("Failed to create directory for temporary file '{}': {}", filename,
+                  error.message());
+        if(error == std::errc::permission_denied)
+        {
+            LOG_ERROR("Permission denied: the current user cannot write to the temporary "
+                      "directory. Check that the parent directory of '{}' exists and is "
+                      "writable by this user (ls -ld), and that the disk is not "
+                      "read-only. To use a different location, set {} to a writable "
+                      "directory.",
+                      filename, env_vars::TMPDIR);
+        }
+        return false;
+    }
+
+    // if the filepath does not exist, open in out mode to create it
+    auto ofs = std::ofstream{ filename };
+    if(!ofs.is_open())
+    {
+        LOG_ERROR("Failed to create temporary file '{}': {}", filename,
+                  std::generic_category().message(errno));
+        return false;
+    }
+    return true;
 }
 
 bool

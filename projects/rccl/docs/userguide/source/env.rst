@@ -61,7 +61,7 @@ Note: By default, the loopback interface (``lo``) and docker interfaces (``docke
 NCCL_SOCKET_FAMILY
 ------------------
 
-The ``NCCL_SOCKET_FAMILY`` variable allows users to force NCCL to use only IPv4 or IPv6 interface.
+The ``NCCL_SOCKET_FAMILY`` variable allows users to force NCCL to use only IPv4 or IPv6 interfaces.
 
 Values accepted
 ^^^^^^^^^^^^^^^
@@ -121,7 +121,7 @@ Values accepted
 ^^^^^^^^^^^^^^^
 Non-negative integer. The old behavior corresponds to 0 (the default).
 If 0, it will not poll, but keep trying to progress the socket
-operation without pause. If non-zero, it will poll for up that amount
+operation without pause. If non-zero, it will poll for up to that amount
 of time before trying to progress the operation again.
 
 NCCL_SOCKET_NTHREADS
@@ -546,12 +546,12 @@ Example:
 NCCL_UID_STAGGER_THRESHOLD
 --------------------------
 (since 2.23)
-The ``NCCL_UID_STAGGER_THRESHOLD`` variable is used to trigger staggering of communications between NCCL ranks and the ncclUniqueId in order to avoid overflowing the ncclUniqueId.
+The ``NCCL_UID_STAGGER_THRESHOLD`` variable is used to trigger staggering of communications between NCCL ranks and the ``ncclUniqueId`` in order to avoid overflowing the ``ncclUniqueId``.
 If the number of NCCL ranks communicating exceeds the specified threshold, the communications are staggered using the rank value (see NCCL_UID_STAGGER_RATE below).
-If the number of NCCL ranks per ncclUniqueId is smaller or equal to the threshold, no staggering is performed.
+If the number of NCCL ranks per ``ncclUniqueId`` is smaller or equal to the threshold, no staggering is performed.
 
-For example, if we have 128 NCCL ranks, 1 ncclUniqueId, and a threshold at 64, staggering is performed.
-However, if 2 ncclUniqueIds are used with 128 NCCL ranks and a threshold at 64, no staggering is done.
+For example, if we have 128 NCCL ranks, 1 ``ncclUniqueId``, and a threshold at 64, staggering is performed.
+However, if 2 ``ncclUniqueIds`` are used with 128 NCCL ranks and a threshold at 64, no staggering is done.
 
 Values accepted
 ^^^^^^^^^^^^^^^
@@ -562,7 +562,7 @@ NCCL_UID_STAGGER_RATE
 ---------------------
 (since 2.23)
 
-The ``NCCL_UID_STAGGER_RATE`` variable is used to define the message rate targeted when staggering the communications between NCCL ranks and the ncclUniqueId.
+The ``NCCL_UID_STAGGER_RATE`` variable is used to define the message rate targeted when staggering the communications between NCCL ranks and the ``ncclUniqueId``.
 If staggering is used (see NCCL_UID_STAGGER_THRESHOLD above), the message rate is used to compute the time a given NCCL rank has to wait.
 
 Values accepted
@@ -574,11 +574,11 @@ NCCL_NET
 --------
 (since 2.10)
 
-Forces NCCL to use a specific network, for example to make sure NCCL uses an external plugin and doesn't automatically fall back on the internal IB or Socket implementation. Setting this environment variable will override the ``netName`` configuration in all communicators (see :ref:`ncclConfig`); if not set (undefined), the network module will be determined by the configuration; if not passing configuration, NCCL will automatically choose the best network module.
+Forces NCCL to use a specific network, for example to make sure NCCL uses an external plugin and doesn't automatically fall back on the internal IB or Socket implementation. Setting this environment variable will override the ``netName`` configuration in all communicators (see :ref:`ncclconfig`); if not set (undefined), the network module will be determined by the configuration; if not passing configuration, NCCL will automatically choose the best network module.
 
 Values accepted
 ^^^^^^^^^^^^^^^
-The value of NCCL_NET has to match exactly the name of the NCCL network used (case-insensitive). On Linux, internal network names are "IB" (generic IB verbs) and "Socket" (TCP/IP sockets). On Windows, internal network names are "NetworkDirect" and "Socket"; when NCCL_NET is unset, NCCL tries NetworkDirect before falling back to Socket. External network plugins define their own names. Default value is undefined.
+The value of ``NCCL_NET`` has to match exactly the name of the NCCL network used (case-insensitive). On Linux, internal network names are "IB" (generic IB verbs) and "Socket" (TCP/IP sockets). On Windows, internal network names are "NetworkDirect" and "Socket"; when ``NCCL_NET`` is unset, NCCL tries NetworkDirect before falling back to Socket. External network plugins define their own names. Default value is undefined.
 
 NCCL_NET_PLUGIN
 ---------------
@@ -962,11 +962,28 @@ NCCL_HIER_CE_COLL_AG_RAIL_RING_ENABLE
 -------------------------------------
 (since 2.32)
 
-Selects the inter-node rail algorithm of the hierarchical copy-engine AllGather.
+Selects the inter-node rail algorithm of the hierarchical copy-engine AllGather. The direct algorithm has the lower
+latency, and the ring algorithm the higher bandwidth for large messages on three or more nodes.
 
 Values accepted
 ^^^^^^^^^^^^^^^
-A positive value selects the ring algorithm. 0 or a negative value keeps the direct algorithm. Default is -1 (direct).
+A positive value forces the ring algorithm and 0 forces the direct algorithm. Default is -1 (automatic): direct on two
+nodes, and on three or more nodes ring once each rank contributes at least ``NCCL_HIER_CE_COLL_AG_RAIL_RING_THRESHOLD``
+bytes. All ranks must use the same value.
+
+NCCL_HIER_CE_COLL_AG_RAIL_RING_THRESHOLD
+----------------------------------------
+(since 2.32)
+
+Per-rank message size, in bytes, at and above which the automatic selection of
+``NCCL_HIER_CE_COLL_AG_RAIL_RING_ENABLE`` uses the ring algorithm on three or more nodes. The total AllGather size is
+this value times the number of ranks, so the default crosses over at 64 MiB on 4 nodes, 128 MiB on 8 nodes and 256 MiB
+on 16 nodes with eight GPUs per node.
+
+Values accepted
+^^^^^^^^^^^^^^^
+Default is -1, which selects 2097152 (2 MiB). Has no effect when ``NCCL_HIER_CE_COLL_AG_RAIL_RING_ENABLE`` is not -1.
+All ranks must use the same value.
 
 NCCL_NETDEVS_POLICY
 -------------------
@@ -1189,7 +1206,7 @@ number of CUDA blocks used for communication, hence the impact on GPU computing 
 The old ``NCCL_MAX_NRINGS`` variable (used until 2.4) still works as an alias in newer versions but is ignored if ``NCCL_MAX_NCHANNELS`` is set.
 
 This environment variable has been deprecated in favor of ``NCCL_MAX_CTAS``
-which can also be set programmatically using :ref:`ncclCommInitRankConfig`. If
+which can also be set programmatically using :c:func:`ncclCommInitRankConfig`. If
 both are set then the most restrictive value (i.e., the lower value) is used.
 
 Values accepted
@@ -1212,7 +1229,7 @@ Note that for small message sizes it is possible that NCCL will use fewer
 channels than NCCL_MIN_CTAS.
 
 This environment variable has been deprecated in favor of ``NCCL_MIN_CTAS``
-which can also be set programmatically using :ref:`ncclCommInitRankConfig`. If
+which can also be set programmatically using :c:func:`ncclCommInitRankConfig`. If
 both are set then the most restrictive value (i.e., the higher value) is used.
 
 Values accepted
@@ -1312,13 +1329,14 @@ NCCL_IB_QPS_PER_CONNECTION
 (since 2.10)
 
 Number of IB queue pairs to use for each connection between two ranks. This can be useful on multi-level fabrics which need multiple queue pairs to have good routing entropy.
+The network bandwidth diagnostics check runs ``ib_write_bw`` with as many queue pairs as the selected transport uses.
 See ``NCCL_IB_SPLIT_DATA_ON_QPS`` for different ways to split data on multiple QPs, as it can affect performance.
 NetworkDirect reuses this variable as the QP count per physical adapter in a connection.
 
 Values accepted
 ^^^^^^^^^^^^^^^
-Number between 1 and 128, default is 1. With the ``IB`` network transport, GIN connections (the proxy bootstrap ring and the per-context proxy links) use one queue pair per device and do not follow this variable. Collective and point-to-point IB connections do.
-Since 2.32u1, invalid values fall back to the default value of 1.
+Number between 1 and 128, default is 1, or 2 with the ``IB-CAST`` network transport. With the ``IB`` network transport, GIN connections (the proxy bootstrap ring and the per-context proxy links) use one queue pair per device and do not follow this variable. Collective and point-to-point IB connections do.
+Since 2.32u1, with the ``IB`` network transport, invalid values fall back to the default value of 1.
 
 NCCL_IB_SPLIT_DATA_ON_QPS
 -------------------------
@@ -1397,22 +1415,22 @@ NCCL_CUMEM_ENABLE
 -----------------
 (since 2.18)
 
-Use CUDA cuMem* functions to allocate memory in NCCL.
+Use CUDA ``cuMem*`` functions to allocate memory in NCCL.
 
 Values accepted
 ^^^^^^^^^^^^^^^
-0 or 1. Default is 0 in 2.18 (disabled); since 2.19 this feature is auto-enabled by default if the system supports it (NCCL_CUMEM_ENABLE can still be used to override the autodetection).
+0 or 1. Default is 0 in 2.18 (disabled); since 2.19 this feature is auto-enabled by default if the system supports it (``NCCL_CUMEM_ENABLE`` can still be used to override the autodetection).
 
 NCCL_CUMEM_HOST_ENABLE
 ----------------------
 (since 2.23)
 
-Use CUDA cuMem* functions to allocate host memory in NCCL. See :ref:`cuMem_host_allocations` for more information.
+Use CUDA ``cuMem*`` functions to allocate host memory in NCCL. See :ref:`cuMem_host_allocations` for more information.
 
 Values accepted
 ^^^^^^^^^^^^^^^
 0 or 1.
-Default is 0 in 2.23; since 2.24, default is 1 if CUDA driver >= 12.6, CUDA runtime >= 12.2, and cuMem host allocations are supported.
+Default is 0 in 2.23; since 2.24, default is 1 if CUDA driver >= 12.6, CUDA runtime >= 12.2, and ``cuMem`` host allocations are supported.
 
 NCCL_NET_GDR_LEVEL (formerly NCCL_IB_GDR_LEVEL)
 -----------------------------------------------
@@ -1469,6 +1487,18 @@ Values accepted
 0 or 1. Define and set to 1 to use GPU Direct RDMA to send data to the NIC directly (bypassing CPU).
 
 Before 2.4.2, the default value is 0 for all platforms. Since 2.4.2, the default value is 1 for NVLink-based platforms and 0 otherwise.
+
+.. _env_NCCL_NET_GDR_MLOPART:
+
+NCCL_NET_GDR_MLOPART
+--------------------
+The ``NCCL_NET_GDR_MLOPART`` variable controls whether GPU Direct RDMA is used for MLO partitions (MLOPart, such as CPX or DPX partitions of a physical GPU). A partition reaches the NIC over the physical device's DMA path, so GPU Direct RDMA is as available to a partition as it is to the whole GPU.
+
+Setting it to 0 opts MLO partitions out of GPU Direct RDMA. The exception is partition 0 on PCI function 0, which keeps GPU Direct RDMA. GPUs that are not partitioned are not affected by this setting.
+
+Values accepted
+^^^^^^^^^^^^^^^
+0 or 1. Default value is 1 (enabled).
 
 NCCL_GDRCOPY_ENABLE
 -------------------
@@ -1735,7 +1765,7 @@ NCCL_RUNTIME_CONNECT
 --------------------
 (since 2.22)
 
-Dynamically connect peers during runtime (e.g., calling `ncclAllReduce()`) instead of init stage.
+Dynamically connect peers during runtime (e.g., calling :c:func:`ncclAllReduce`) instead of init stage.
 
 Value accepted
 ^^^^^^^^^^^^^^
@@ -1768,7 +1798,7 @@ NCCL_LOCAL_REGISTER
 -------------------
 (since 2.19)
 
-Enable user local buffer registration when users explicitly call *ncclCommRegister*.
+Enable user local buffer registration when users explicitly call :c:func:`ncclCommRegister`.
 
 Value accepted
 ^^^^^^^^^^^^^^
@@ -1778,10 +1808,10 @@ NCCL_LEGACY_CUDA_REGISTER
 -------------------------
 (since 2.24)
 
-Cuda buffers allocated through *cudaMalloc* (and related memory allocators) are legacy
+Cuda buffers allocated through ``cudaMalloc`` (and related memory allocators) are legacy
 buffers. Registering legacy buffer can cause implicit synchronization, which is unsafe
 and can possibly cause a hang for NCCL. NCCL disables legacy buffer registration by
-default, and users should move to cuMem-based memory allocators for buffer registration.
+default, and users should move to ``cuMem``-based memory allocators for buffer registration.
 
 Value accepted
 ^^^^^^^^^^^^^^
@@ -1802,7 +1832,11 @@ NCCL_MULTI_SEGMENT_REGISTER
 
 Register one DMA-BUF memory region per physical segment. When this is off, a buffer that spans several physical segments is not registered per segment.
 
+Per-segment NET and RMA/GIN registration also needs ``NCCL_DMABUF_ENABLE`` and a plugin that registers per segment. Without them, NET stages a multi-segment buffer through the internal buffers and RMA/GIN registration skips it.
+
 NET registration counts segments over the whole registered buffer. With this variable set to 0, a collective on any part of a buffer whose registration spans several segments skips NET registration and stages through the internal buffers.
+
+On HIP builds, setting it to 1 also replaces the internal IB network plugin and its RMA backend with ``IB-MSEG``, a separate copy of the IB transport. A request for ``IB`` (``NCCL_NET=IB`` or the communicator ``netName``) is then served by ``IB-MSEG``. ``NCCL_NET=IB-CAST``, ``NCCL_NET=ROCM-IB`` and AINIC autodetection keep the IB-CAST network plugin, unless ``NCCL_NET_PLUGIN`` names an external plugin, in which case IB-CAST is not registered and ``IB-MSEG`` takes the internal slot. An external plugin that loads, whether named by ``NCCL_NET_PLUGIN`` or the default ``librccl-net.so``, is still tried before the internal slot, so ``IB-MSEG`` is then only the fallback. When IB-CAST is the internal plugin, RCCL logs a warning that ``IB-MSEG`` is not used; this variable then only affects registration in the other transports. Set ``NCCL_NET=IB`` to use ``IB-MSEG`` on AINIC. ``IB-MSEG`` reads the same ``NCCL_IB_*`` and ``RCCL_IB_*`` variables as IB. ``IB-MSEG`` uses GPU Direct RDMA through a loaded peer memory client only when a registration probe on the first NIC succeeds; ``RCCL_FORCE_ENABLE_GDRDMA=1`` skips the probe. The RMA backend follows the network plugin: whenever the internal network plugin is IB-CAST (``NCCL_NET=IB-CAST``, ``NCCL_NET=ROCM-IB`` or AINIC autodetection), IB-CAST's own RMA backend leads; otherwise this variable puts the ``IB-MSEG`` RMA backend in the IB slot. ``NCCL_NET=IB-MSEG`` also selects ``IB-MSEG`` without turning on multi-segment registration; it is a temporary developer selector and will be removed without an alias once the code moves back into the IB plugin, so jobs should use ``NCCL_MULTI_SEGMENT_REGISTER``. ``RCCL_IB_GDR_FLUSH_FLAG`` works on ``IB-MSEG`` as it does on IB. While ``IB-MSEG`` is selected, RAS diagnostics report link speed from the device properties, not the live speed, and the active network bandwidth diagnostic does not run; it reports that the selected network plugin does not support IB.
 
 Value accepted
 ^^^^^^^^^^^^^^
@@ -1827,13 +1861,13 @@ NCCL_GRAPH_MIXING_SUPPORT
 -------------------------
 (since 2.13)
 
-Enable/disable support for multiple outstanding NCCL calls from parallel CUDA graphs or a CUDA graph and non-captured NCCL calls. NCCL calls are considered outstanding starting from their host-side launch (e.g., a call to `ncclAllReduce()` for non-captured calls or `cudaGraphLaunch()` for captured calls) and ending when the device kernel execution completes. With graph mixing support disabled, the following use cases are NOT supported:
+Enable/disable support for multiple outstanding NCCL calls from parallel CUDA graphs or a CUDA graph and non-captured NCCL calls. NCCL calls are considered outstanding starting from their host-side launch (e.g., a call to :c:func:`ncclAllReduce` for non-captured calls or ``cudaGraphLaunch()`` for captured calls) and ending when the device kernel execution completes. With graph mixing support disabled, the following use cases are NOT supported:
 
 1. Using a NCCL communicator (or split-shared communicators) from parallel graph launches, where parallel means on different streams without dependencies that would serialize their execution.
 
 2. Launching a non-captured NCCL collective during an outstanding graph launch that uses the same communicator (or split-shared communicators), regardless of stream ordering.
 
-The ability to disable support is motivated by observed hangs in the CUDA launches when support is enabled and multiple ranks have work launched via cudaGraphLaunch from the same thread.
+The ability to disable support is motivated by observed hangs in the CUDA launches when support is enabled and multiple ranks have work launched via ``cudaGraphLaunch`` from the same thread.
 
 To turn mixing off while keeping graph use supported, leave this variable unset,
 set ``graphUsageMode=1`` and use one graph at a time. Setting the variable to
@@ -1850,7 +1884,7 @@ sets it to ``2`` and ``0`` sets it to ``0``. Any other value is ignored and
 leaves the field in effect.
 
 ``graphUsageMode=2`` cannot be combined with :ref:`NCCL_GRAPH_STREAM_ORDERING`
-``0`` (see :c:macro:`graphStreamOrdering <ncclConfig_t.graphStreamOrdering>`).
+``0`` (see :c:member:`graphStreamOrdering <ncclConfig_t.graphStreamOrdering>`).
 Do not rely on the fallback described there: keep the two settings apart on
 every communicator, including those created by ``ncclCommSplit``,
 ``ncclCommShrink`` or ``ncclCommGrow`` without a config, which inherit their
@@ -1884,7 +1918,7 @@ CUDA graph capture.
    that :ref:`NCCL_GRAPH_MIXING_SUPPORT` ``1`` forces ``graphUsageMode=2`` at init,
    overriding an explicit lower mode). Workloads that require mixing must keep the
    default ``1``. The same rule applies to per-communicator
-   :c:macro:`graphStreamOrdering` ``0``.
+   :c:member:`graphStreamOrdering <ncclConfig_t.graphStreamOrdering>` ``0``.
 
 When set to 1 (default), NCCL guarantees that communication kernels are executed
 in a serialized and deterministic order across graphs and communicators that share
@@ -1896,14 +1930,14 @@ The application is responsible for ensuring correct ordering of communication
 kernels.
 
 The same bypass can be selected per communicator with the
-:c:macro:`graphStreamOrdering` field in :ref:`ncclconfig`. That field takes
+:c:member:`graphStreamOrdering <ncclConfig_t.graphStreamOrdering>` field in :ref:`ncclconfig`. That field takes
 effect unless ``NCCL_GRAPH_STREAM_ORDERING`` is set to ``0`` or ``1``, which
 overrides the field on every communicator; any other value of the environment
 variable is ignored and leaves the field in
 effect. Communicators on the same GPU may still set this option
 differently; NCCL does not order them with respect to each other in that case,
 so the application's obligations below apply whenever the bypass is in effect
-for a communicator—see :c:macro:`graphStreamOrdering` for details.
+for a communicator—see :c:member:`graphStreamOrdering <ncclConfig_t.graphStreamOrdering>` for details.
 
 Communicators created by ``ncclCommSplit`` with ``splitShare`` share one
 internal serialization event with their parent. Ordering ``0`` on one such
@@ -1914,7 +1948,7 @@ NCCL does not detect the conflict across communicators.
 .. admonition:: Application responsibilities
 
    With ``NCCL_GRAPH_STREAM_ORDERING=0`` (or
-   :c:macro:`graphStreamOrdering` ``0``), NCCL stops enforcing
+   :c:member:`graphStreamOrdering <ncclConfig_t.graphStreamOrdering>` ``0``), NCCL stops enforcing
    device-side serialization of communication kernels on the graph-capture
    path. The application must then guarantee:
 
@@ -1951,7 +1985,7 @@ Set to 1 to initialize it at communicator-init time instead; this is required if
 the communicator issues :c:func:`ncclSignal` or :c:func:`ncclWaitSignal` without
 first registering a window, which otherwise returns ``ncclInvalidUsage``.
 
-This can also be set per communicator with the :c:macro:`rmaEagerInit` field in
+This can also be set per communicator with the :c:member:`rmaEagerInit <ncclConfig_t.rmaEagerInit>` field in
 :ref:`ncclconfig`; the environment variable takes precedence when set.
 
 Value accepted
@@ -1987,7 +2021,7 @@ NCCL_P2P_NET_CHUNKSIZE
 ----------------------
 (since 2.14)
 
-The ``NCCL_P2P_NET_CHUNKSIZE`` controls the size of messages sent through the network for ncclSend/ncclRecv operations.
+The ``NCCL_P2P_NET_CHUNKSIZE`` controls the size of messages sent through the network for :c:func:`ncclSend`/:c:func:`ncclRecv` operations.
 
 Values accepted
 ^^^^^^^^^^^^^^^
@@ -2020,9 +2054,11 @@ NCCL_P2P_LL_THRESHOLD
 
 The ``NCCL_P2P_LL_THRESHOLD`` is the per-channel message size threshold (in bytes) that RCCL uses when selecting the legacy LL low-latency protocol for P2P (send/recv) operations. The effective cutoff depends on the number of P2P channels considered by the protocol selector. The cutoff selects LL for eligible transfers at or below it, but it is not a strict upper bound: larger transfers may still use LL when they fit in one LL data step across the selected P2P channels. Otherwise RCCL uses the SIMPLE protocol. For collective operations implemented with P2P transfers, the size compared against this cutoff is the per-peer P2P transfer size, not the total collective buffer size. This threshold applies when the P2P latency path uses the legacy LL protocol (i.e. when the LL128 path is not active for the communicator). Because legacy LL carries roughly 2x wire overhead, it stops beating SIMPLE at relatively small sizes, so this defaults lower than ``NCCL_P2P_LL128_THRESHOLD``.
 
+On single-node all-XGMI gfx942 and gfx950, an unset or empty value does not use that per-channel product. The SIMPLE channel estimate is 1 for messages up to the SIMPLE part size, so ``nChannels * 4096`` would not select LL. RCCL instead allows legacy LL up to the smaller of that part size (``NCCL_P2P_NVL_CHUNKSIZE / 8``, 64 KiB with the default 512 KiB chunk) and 64 KiB per peer. A non-empty value keeps the per-channel rule on every architecture. The LL128 path uses ``NCCL_P2P_LL128_THRESHOLD`` instead and is not widened.
+
 Values accepted
 ^^^^^^^^^^^^^^^
-Decimal number. Default is 4096.
+Decimal number. Default is 4096. An empty value is treated as unset.
 
 NCCL_P2P_LL128_THRESHOLD
 ------------------------
@@ -2059,7 +2095,7 @@ NCCL_COMM_BLOCKING
 ------------------
 (since 2.14)
 
-The ``NCCL_COMM_BLOCKING`` variable controls whether NCCL calls are allowed to block or not. This includes all calls to NCCL, including init/finalize functions, as well as communication functions which may also block due to the lazy initialization of connections for send/receive calls. Setting this environment variable will override the ``blocking`` configuration in all communicators (see :ref:`ncclConfig`); if not set (undefined), communicator behavior will be determined by the configuration; if not passing configuration, communicators are blocking.
+The ``NCCL_COMM_BLOCKING`` variable controls whether NCCL calls are allowed to block or not. This includes all calls to NCCL, including init/finalize functions, as well as communication functions which may also block due to the lazy initialization of connections for send/receive calls. Setting this environment variable will override the ``blocking`` configuration in all communicators (see :ref:`ncclconfig`); if not set (undefined), communicator behavior will be determined by the configuration; if not passing configuration, communicators are blocking.
 
 Values accepted
 ^^^^^^^^^^^^^^^
@@ -2381,7 +2417,7 @@ NCCL_LAUNCH_ORDER_IMPLICIT
 
 Implicitly order NCCL operations from different communicators on the same device using the host program order. This ensures the operations will not deadlock. When the CUDA runtime and driver are 12.3+, overlapped execution is permitted. On older CUDA versions the operations will be serialized.
 
-For per-communicator configuration, see the :c:macro:`launchOrderImplicit`
+For per-communicator configuration, see the :c:member:`launchOrderImplicit <ncclConfig_t.launchOrderImplicit>`
 field in :ref:`ncclconfig`. If this environment variable is set, it overrides
 that communicator config field before initialization.
 

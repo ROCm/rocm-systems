@@ -6,11 +6,11 @@
 /// @file distributed_shared_mutex.h
 /// @brief Shared ownership without one counter contended by every reader.
 
+#include "util/reader_shard.h"
+
 #include <array>
 #include <cstddef>
-#include <functional>
 #include <shared_mutex>
-#include <thread>
 
 namespace util {
 
@@ -29,8 +29,9 @@ public:
   void unlock_shared() { shards_[reader_shard()].mutex.unlock_shared(); }
 
   void lock() {
-    for (size_t acquired = 0; acquired < kShards; ++acquired)
+    for (size_t acquired = 0; acquired < kShards; ++acquired) {
       shards_[acquired].mutex.lock();
+    }
   }
 
   bool try_lock() {
@@ -62,17 +63,12 @@ private:
   };
   std::array<Shard, kShards> shards_;
 
-  static size_t reader_shard() {
-    // Derive the slot from the thread identity so an inline lock and unlock
-    // agree even when compiled into different shared libraries.
-    static thread_local const size_t shard =
-        std::hash<std::thread::id>{}(std::this_thread::get_id()) % kShards;
-    return shard;
-  }
+  static std::size_t reader_shard() { return util::reader_shard<kShards>(); }
 
   void unlock_prefix(size_t count) {
-    while (count != 0)
+    while (count != 0) {
       shards_[--count].mutex.unlock();
+    }
   }
 };
 

@@ -210,7 +210,7 @@ typedef enum {
 #define AMDSMI_LIB_VERSION_MAJOR 27
 
 //! Minor version should be updated for each API change, but without changing headers
-#define AMDSMI_LIB_VERSION_MINOR 2
+#define AMDSMI_LIB_VERSION_MINOR 3
 
 //! Release version should be set to 0 as default and can be updated by the PMs for each CSP point
 //! release
@@ -1319,6 +1319,18 @@ typedef struct {
 } amdsmi_link_metrics_t;
 
 /**
+ * @brief One GPU<->CPU link, of any link type (e.g. an XGMI-typed
+ * GPU-to-CPU-socket connection, or a PCIe-typed one).
+ *
+ * @cond @tag{gpu_bm_linux} @endcond
+ */
+typedef struct {
+  uint32_t package_id;           //!< The connected CPU's real physical socket id
+  amdsmi_link_type_t link_type;  //!< e.g. ::AMDSMI_LINK_TYPE_XGMI, ::AMDSMI_LINK_TYPE_PCIE.
+  uint64_t reserved[4];
+} amdsmi_cpu_link_t;
+
+/**
  * @brief VRam Information
  *
  * @cond @tag{gpu_bm_linux} @tag{host} @endcond
@@ -1335,6 +1347,9 @@ typedef struct {
 /**
  * @brief Driver Information
  *
+ * @deprecated On Linux bare metal and Linux guests this struct is planned for
+ * removal in a future major release; use amdsmi_driver_info_v2_t instead
+ *
  * @cond @tag{gpu_bm_linux} @tag{guest_windows} @tag{host} @endcond
  */
 typedef struct {
@@ -1342,6 +1357,49 @@ typedef struct {
   char driver_date[AMDSMI_MAX_STRING_LENGTH];
   char driver_name[AMDSMI_MAX_STRING_LENGTH];
 } amdsmi_driver_info_t;
+
+/**
+ * @brief Installed amdgpu driver package that has the kernel version of the
+ * loaded driver
+ *
+ * New values may be added; code that switches on it needs a default case.
+ *
+ * @cond @tag{gpu_bm_linux} @tag{guest_windows} @tag{guest_1vf} @tag{guest_mvf} @endcond
+ */
+typedef enum {
+  AMDSMI_DRIVER_PACKAGE_NONE = 0,  //!< No matching installed package was found
+  AMDSMI_DRIVER_PACKAGE_DKMS = 1,  //!< amdgpu-dkms
+  AMDSMI_DRIVER_PACKAGE_KMOD = 2   //!< amdgpu-kmod
+} amdsmi_driver_package_t;
+
+/**
+ * @brief Driver Information, version 2
+ *
+ * driver_version, driver_date and driver_name are those of
+ * amdsmi_driver_info_t. Any other string that is not available is empty.
+ * The library zero-fills the whole struct, reserved included, before it
+ * writes the fields it has.
+ *
+ * @cond @tag{gpu_bm_linux} @tag{guest_windows} @tag{guest_1vf} @tag{guest_mvf} @endcond
+ */
+typedef struct {
+  char driver_version[AMDSMI_MAX_STRING_LENGTH];         //!< amdgpu module version, such as
+                                                         //!< 6.19.14.31400000, or N/A when the
+                                                         //!< module has none
+  char driver_date[AMDSMI_MAX_STRING_LENGTH];            //!< Driver date
+  char driver_name[AMDSMI_MAX_STRING_LENGTH];            //!< Driver name
+  char driver_kernel_version[AMDSMI_MAX_STRING_LENGTH];  //!< Kernel version of the amdgpu
+                                                         //!< source, such as 6.19.14
+  char amdgpu_driver_version[AMDSMI_MAX_STRING_LENGTH];  //!< amdgpu release, such as 31400000
+  char driver_build_version[AMDSMI_MAX_STRING_LENGTH];   //!< Build of driver_package, such
+                                                         //!< as 2370381
+  char driver_full_version[AMDSMI_MAX_STRING_LENGTH];    //!< driver_version followed by the
+                                                         //!< build, such as
+                                                         //!< 6.19.14.31400000-2370381
+  amdsmi_driver_package_t driver_package;                //!< Installed package that matches
+                                                         //!< the loaded driver
+  uint32_t reserved[575];                                //!< Reserved for future fields
+} amdsmi_driver_info_v2_t;
 
 /**
  * @brief Board Information
@@ -3562,9 +3620,10 @@ amdsmi_status_t amdsmi_get_processor_handles(amdsmi_socket_handle socket_handle,
  *  @p processor_handle must be provided for the processor.
  *  Currently, only AMD GPUs are supported.
  *
- *  @param[in] processor_handle A pointer to a ::amdsmi_processor_handle, this
- *  is required to be OAM ID 0 otherwise the API will fail. OAM ID is sourced
- *  from amdsmi_get_gpu_asic_info API.
+ *  @param[in] processor_handle A pointer to a ::amdsmi_processor_handle. On
+ *  ASICs where the driver reports a node-manager capability, this must be the
+ *  device with that capability; otherwise it must be OAM ID 0 (sourced
+ *  from amdsmi_get_gpu_asic_info API) or the API will fail.
  *
  *  @param[out] node_handle A pointer to a block of memory where amdsmi_node_handle
  *  will be written.
@@ -3752,8 +3811,8 @@ amdsmi_status_t amdsmi_get_gpu_device_uuid(amdsmi_processor_handle processor_han
  *
  *  @ingroup tagProcDiscovery
  *
- *  The derived CUID that ::amdsmi_get_gpu_cuid_info reports, without its
- *  provenance.
+ *  The CUID that ::amdsmi_get_gpu_cuid_info reports in `derived`, without
+ *  its provenance.
  *
  *  @platform{gpu_bm_linux}
  *
@@ -3774,14 +3833,10 @@ amdsmi_status_t amdsmi_get_gpu_device_cuid(amdsmi_processor_handle processor_han
 /**
  *  @brief Source that answered a CUID lookup.
  *
- *  The staged lookup tries the driver, then its own computation. Only a
- *  driver-sourced value is authoritative, because only the driver reads the
- *  privileged identity.
- *
- *  libamdcuid records the answering stage through AMDCUID_QUERY_SOURCE, so
- *  amd-smi reports DRIVER or LIBRARY, and UNKNOWN only when that query fails.
- *  Treat ::AMDSMI_CUID_SOURCE_UNKNOWN as "not known to be driver-published"
- *  rather than as "locally computed".
+ *  In this release the library computes every CUID, so the source is
+ *  ::AMDSMI_CUID_SOURCE_LIBRARY, or ::AMDSMI_CUID_SOURCE_UNKNOWN when the
+ *  query fails. Whether a CUID is permanent is told by `auxiliary`, not by
+ *  the source.
  */
 typedef enum {
   AMDSMI_CUID_SOURCE_UNKNOWN = 0,  //!< Source could not be determined
@@ -3792,12 +3847,12 @@ typedef enum {
 /**
  *  @brief CUID Component Type, on the specification's on-wire values.
  *
- *  These are the values that appear in payload bits 118:121, so they can be
- *  compared directly against a decoded CUID with no translation step. All
- *  assigned values are named, so that a CUID from a component amd-smi does not
- *  manage still arrives as a named value; 0xb through 0xe are reserved by the
- *  specification and have no enumerator, so the assigned range is not
- *  contiguous.
+ *  The values are the specification's Component Type codes. The type is
+ *  metadata reported beside the CUID: only a constructed PrimaryID carries it
+ *  in its payload (bits 118:121), and a temporary CUID or a DerivedID cannot
+ *  be decoded to find it. All assigned values are named, so that a CUID from a component amd-smi
+ * does not manage still arrives as a named value; 0xb through 0xe are reserved by the specification
+ * and have no enumerator, so the assigned range is not contiguous.
  *
  *  ::AMDSMI_CUID_COMPONENT_UNKNOWN is outside the range a 4-bit field can hold,
  *  so the sentinel can never be mistaken for a Component Type. The values match
@@ -3829,23 +3884,27 @@ typedef enum {
  *  device rescan.
  */
 typedef struct {
-  //! Canonical CUID as a UUIDv8 string. Empty when the caller lacks the
-  //! privilege to read it: the primary payload embeds the raw serial number, so
-  //! it is CAP_SYS_ADMIN-gated at the source. Also empty when the derived CUID
-  //! is temporary and the component has no primary. An empty primary is not an
-  //! error; the derived CUID below is still populated.
+  //! Primary CUID as a UUIDv8 string. Always empty in this release: every
+  //! CUID is temporary, and a temporary CUID has no primary. Reserved for
+  //! permanent CUIDs, whose primary payload embeds the raw serial number and
+  //! is readable only by root. An empty primary is not an error;
+  //! `derived` below is still populated.
   char primary[AMDSMI_GPU_CUID_SIZE];
-  //! Derived CUID as a UUIDv8 string. Names the component without
-  //! disclosing its serial, and is the value to record.
+  //! The component's CUID as a UUIDv8 string: its DerivedID when it has a
+  //! permanent CUID, otherwise its temporary CUID (always, in this release).
+  //! Names the component without disclosing its serial.
   char derived[AMDSMI_GPU_CUID_SIZE];
-  //! Component Type field of the payload.
+  //! Component Type of the component, reported beside the CUID; not decoded
+  //! from it.
   amdsmi_cuid_component_type_t component_type;
-  //! Which stage of the staged lookup answered.
+  //! Which stage of the staged lookup answered. Always
+  //! ::AMDSMI_CUID_SOURCE_LIBRARY in this release.
   amdsmi_cuid_source_t source;
-  //! Non-zero for a temporary CUID, payload bit 117: the identity was built
+  //! Non-zero for a temporary CUID, payload bit 117; always 1 in this
+  //! release. amd-smi reports it as `temporary`. The identity was built
   //! from the machine ID and world-readable device information, so it changes
   //! when the machine ID changes and is not unique across nodes. Do not
-  //! record it in the same column as a canonical CUID. Meaningful only
+  //! record it in the same column as a permanent CUID. Meaningful only
   //! on ::AMDSMI_STATUS_SUCCESS: there is no encoding for "undetermined", so a
   //! call that cannot establish this flag fails rather than reporting zero.
   uint8_t auxiliary;
@@ -3869,11 +3928,7 @@ typedef struct {
  *  reports that partition's own CUID, never the whole GPU's; a partition
  *  whose UnitID cannot be determined gets ::AMDSMI_STATUS_NOT_SUPPORTED.
  *
- *  On failure @p info comes back cleared, never partly filled: a caller that
- *  may not read the auxiliary flag gets ::AMDSMI_STATUS_NO_PERM rather than a
- *  zero it cannot distinguish from a determined "not auxiliary". A caller
- *  privileged to read the primary CUID of a derived CUID that is not temporary
- *  gets the failure that kept it from doing so, not an empty primary.
+ *  On failure @p info comes back cleared, never partly filled.
  *
  *  @platform{gpu_bm_linux}
  *
@@ -3883,11 +3938,8 @@ typedef struct {
  *
  *  @return ::amdsmi_status_t | ::AMDSMI_STATUS_SUCCESS on success,
  *          ::AMDSMI_STATUS_NOT_SUPPORTED when built without CUID support, when
- *          no CUID exists for this device, for a partition the driver
- *          publishes, or for a partition other than partition 0 whose driver
- *          publishes nothing,
- *          ::AMDSMI_STATUS_NO_PERM when this caller may not read
- *          a field the snapshot must report, non-zero on other failures
+ *          no CUID exists for this device, or for a partition whose UnitID
+ *          cannot be determined, non-zero on other failures
  */
 amdsmi_status_t amdsmi_get_gpu_cuid_info(amdsmi_processor_handle processor_handle,
                                          amdsmi_cuid_info_t* info);
@@ -5393,7 +5445,7 @@ amdsmi_status_t amdsmi_get_clk_freq(amdsmi_processor_handle processor_handle,
                                     amdsmi_clk_type_t clk_type, amdsmi_frequencies_t* f);
 
 /**
- *  @brief Triggers a chain that resets all GPUs.
+ *  @brief Resets the specified GPU (mode-1 reset).
  *  It is not supported on virtual machine guest
  *
  *  @ingroup tagClkPowerPerfQuery
@@ -5404,7 +5456,16 @@ amdsmi_status_t amdsmi_get_clk_freq(amdsmi_processor_handle processor_handle,
  *  any other AMD SMI API functions to allow the GPU reset to complete. Calling other APIs
  *  too soon may result in AMDSMI_STATUS_BUSY or undefined behavior.
  *
- *  @details Given a processor handle @p processor_handle, this function will reset the GPU
+ *  @details Given a processor handle @p processor_handle, this function will reset the GPU.
+ *
+ *  Reset behavior depends on the GPU fabric interconnect:
+ *  - **XGMI hive**: Resets all GPUs in the same hive (hive-wide reset).
+ *  - **UALink**: Resets only the specified GPU (individual reset).
+ *  - **Standalone GPU**: Resets only the specified GPU.
+ *
+ *  Mode-1 reset does **not** reset all GPUs connected by fabric; only XGMI hives
+ *  trigger a multi-GPU reset. UALink GPUs reset independently even when they share
+ *  a KFD hive ID.
  *
  *  @param[in] processor_handle a processor handle
  *
@@ -7407,6 +7468,47 @@ amdsmi_status_t amdsmi_topo_get_link_type(amdsmi_processor_handle processor_hand
                                           uint64_t* hops, amdsmi_link_type_t* type);
 
 /**
+ *  @brief Retrieve a GPU's directly-connected CPU link(s), of any link type
+ *
+ *  @ingroup tagHWTopology
+ *
+ *  @platform{gpu_bm_linux}
+ *
+ *  @details Discovers @p processor_handle's directly-connected CPU
+ *  link(s) -- regardless of link type -- and writes up to
+ *  @p *num_cpu_links of them to @p cpu_links. On return, @p *num_cpu_links
+ *  holds the number of links found, which may be larger than the caller's
+ *  buffer. Each entry's @p link_type field (e.g. ::AMDSMI_LINK_TYPE_XGMI,
+ *  ::AMDSMI_LINK_TYPE_PCIE) tells the caller what kind of connection it is;
+ *  callers that only care about one link type (e.g. a feature specific to
+ *  XGMI) should filter @p cpu_links by @p link_type themselves.
+ *
+ *  @note If @p processor_handle has no CPU link of any kind, this returns
+ *  ::AMDSMI_STATUS_SUCCESS with @p *num_cpu_links set to 0 -- that is a
+ *  normal, successful answer ("no such links exist"), not an error.
+ *
+ *  @param[in] processor_handle the GPU processor handle
+ *
+ *  @param[in,out] num_cpu_links As input, the value passed through this
+ *  parameter is the number of ::amdsmi_cpu_link_t that may be safely
+ *  written to the memory pointed to by @p cpu_links. On return,
+ *  @p num_cpu_links contains the number of entries written to @p cpu_links,
+ *  or the number that could have been written if enough memory had been
+ *  provided. If @p cpu_links is NULL, as output @p num_cpu_links will
+ *  contain how many CPU links this GPU has, with nothing written.
+ *
+ *  @param[out] cpu_links A pointer to a block of memory to which the
+ *  ::amdsmi_cpu_link_t values will be written. This value may be NULL, in
+ *  which case this function can be used to query how many CPU links this
+ *  GPU has.
+ *
+ *  @return ::amdsmi_status_t | ::AMDSMI_STATUS_SUCCESS on success (including
+ *  when zero links are found), non-zero on fail
+ */
+amdsmi_status_t amdsmi_get_gpu_cpu_links(amdsmi_processor_handle processor_handle,
+                                         uint32_t* num_cpu_links, amdsmi_cpu_link_t* cpu_links);
+
+/**
  *  @brief Retrieve the unified link topology information between 2 GPUs
  *
  *  @ingroup tagHWTopology
@@ -8084,6 +8186,10 @@ amdsmi_status_t amdsmi_stop_gpu_event_notification(amdsmi_processor_handle proce
 /**
  *  @brief Returns the driver version information
  *
+ *  @deprecated On Linux bare metal and Linux guests this API is planned for
+ *  removal in a future major release; ::amdsmi_get_gpu_driver_info_v2() should
+ *  be used instead
+ *
  *  @ingroup tagSoftwareVersion
  *
  *  @platform{gpu_bm_linux} @platform{host} @platform{guest_1vf} @platform{guest_mvf}
@@ -8098,6 +8204,53 @@ amdsmi_status_t amdsmi_stop_gpu_event_notification(amdsmi_processor_handle proce
  */
 amdsmi_status_t amdsmi_get_gpu_driver_info(amdsmi_processor_handle processor_handle,
                                            amdsmi_driver_info_t* info);
+
+/**
+ *  @brief Returns the driver version information, the parts of the amdgpu
+ *  version and the build of the driver package
+ *
+ *  @ingroup tagSoftwareVersion
+ *
+ *  @platform{gpu_bm_linux} @platform{guest_1vf} @platform{guest_mvf}
+ *  @platform{guest_windows}
+ *
+ *  @details Returns the same status as ::amdsmi_get_gpu_driver_info(), and the
+ *  same driver_version, driver_date and driver_name. The amdgpu module version
+ *  is split into driver_kernel_version and amdgpu_driver_version.
+ *
+ *  The driver package is the amdgpu-dkms package installed for the running
+ *  kernel, or else its amdgpu-kmod RPM. It is reported only when it has the
+ *  kernel version of the loaded module. Its build is then
+ *  driver_build_version, and driver_full_version is driver_version followed by
+ *  that build. Without such a package driver_full_version is driver_version,
+ *  or empty when driver_version is N/A. The lookup is best effort and does not
+ *  change the status.
+ *
+ *  The build is read from the installed package, which is matched to the
+ *  loaded module by kernel version only. After a package upgrade it is the
+ *  build of the loaded module only once the module has been reloaded.
+ *
+ *  When the loaded module has an amdgpu version (A.B.C or A.B.C.D) that no
+ *  amdgpu-dkms package matches, the first call in a process runs /usr/bin/rpm
+ *  to look for amdgpu-kmod and waits up to about 5 seconds for it. An rpm that
+ *  has not answered by then is left to finish, and no amdgpu-kmod package is
+ *  reported. A found amdgpu-kmod package, or an answer that none is installed,
+ *  is kept until the process exits, also after a package upgrade. A failed
+ *  lookup is asked again after 5 seconds, and not while that rpm still runs.
+ *  amdgpu-dkms is read on every call.
+ *
+ *  @note The WSL backend has no amdgpu version or driver package to report;
+ *  driver_full_version is then the WDDM driver version.
+ *
+ *  @param[in] processor_handle Device which to query
+ *
+ *  @param[out] info Reference to driver information structure. Must be
+ *              allocated by user.
+ *
+ *  @return ::amdsmi_status_t | ::AMDSMI_STATUS_SUCCESS on success, non-zero on fail
+ */
+amdsmi_status_t amdsmi_get_gpu_driver_info_v2(amdsmi_processor_handle processor_handle,
+                                              amdsmi_driver_info_v2_t* info);
 
 /** @} End tagSoftwareVersion */
 
@@ -10631,6 +10784,12 @@ typedef struct {
 /**
  * @brief A single AMPP profile slot descriptor (app_modes/profile_N).
  *
+ * @note @c name is the first line of the slot's driver @c name file, trimmed,
+ * only if it is 1-255 bytes of [A-Za-z0-9_-], does not parse as a profile_N
+ * directory name, and no other profile reports the same name. Otherwise
+ * (including names with spaces, dots or non-ASCII characters) it is the
+ * profile_N directory name. Lookups by name are case-sensitive.
+ *
  * @note After a driver reload, custom slots 5-7 read back as unconfigured
  * (is_configured == false) via sysfs even if they were previously
  * committed. PMFW retains the last-committed recipe internally; sysfs
@@ -10640,12 +10799,13 @@ typedef struct {
  * @cond @tag{gpu_bm_linux} @endcond
  */
 typedef struct {
-  char name[AMDSMI_MAX_STRING_LENGTH];  //!< Opaque profile name (e.g. "profile_2")
+  char name[AMDSMI_MAX_STRING_LENGTH];  //!< Driver-provided name if eligible (see note above),
+                                        //!< else the profile_N directory name (e.g. "profile_2")
   uint32_t index;                       //!< Slot index, as parsed from the profile_N dirname
   bool is_active;                       //!< True if this is app_modes/active_profile
-  bool is_writable;                     //!< True if index's bit is set in config/writable_slot_mask
-  bool is_configured;                   //!< False for an empty, unconfigured custom slot
-  uint32_t reserved[4];                 //!< Reserved for future expansion
+  bool is_writable;      //!< True if index's bit is set in config/writable_profile_mask
+  bool is_configured;    //!< False for an empty, unconfigured custom slot
+  uint32_t reserved[4];  //!< Reserved for future expansion
 } amdsmi_ampp_profile_t;
 
 /**
@@ -10690,7 +10850,7 @@ typedef struct {
  *          ::AMDSMI_STATUS_INVAL if @p num_profiles is NULL,
  *          ::AMDSMI_STATUS_NO_DATA if active_profile does not exist,
  *          ::AMDSMI_STATUS_UNEXPECTED_DATA if active_profile or
- *          config/writable_slot_mask exists but its content does not parse
+ *          config/writable_profile_mask exists but its content does not parse
  *          as well-formed (e.g. a malformed index or hex bitmask)
  */
 amdsmi_status_t amdsmi_get_ampp_profiles(amdsmi_processor_handle processor_handle,
@@ -10716,8 +10876,9 @@ amdsmi_status_t amdsmi_get_ampp_profiles(amdsmi_processor_handle processor_handl
  *
  *  @param[in] processor_handle Device to query
  *
- *  @param[in] profile_name Name of the profile to query (e.g. "profile_2"),
- *  as returned by ::amdsmi_get_ampp_profiles
+ *  @param[in] profile_name Name of the profile to query -- either its
+ *  amdsmi_ampp_profile_t::name or its profile_N directory name (e.g.
+ *  "profile_2"), as returned by ::amdsmi_get_ampp_profiles
  *
  *  @param[in,out] num_fields On input, the capacity of @p fields (ignored if
  *  @p fields is NULL). On output, the number of fields currently published
@@ -10736,10 +10897,11 @@ amdsmi_status_t amdsmi_get_ampp_profiles(amdsmi_processor_handle processor_handl
  *          ::AMDSMI_STATUS_NO_DATA if @p profile_name is a writable but
  *          unconfigured custom slot (e.g. an empty profile_5),
  *          ::AMDSMI_STATUS_INVAL if @p profile_name does not match any
- *          profile_N directory currently published, or @p num_fields is NULL,
+ *          currently published profile's name or profile_N directory name,
+ *          or @p num_fields is NULL,
  *          ::AMDSMI_STATUS_UNEXPECTED_DATA if a field or limits/min|max
  *          file exists but its content does not parse, or if
- *          config/writable_slot_mask exists but its content does not parse
+ *          config/writable_profile_mask exists but its content does not parse
  *          as a well-formed hex bitmask
  */
 amdsmi_status_t amdsmi_get_ampp_fields(amdsmi_processor_handle processor_handle,
@@ -10758,7 +10920,8 @@ amdsmi_status_t amdsmi_get_ampp_fields(amdsmi_processor_handle processor_handle,
  *
  *  @param[in] processor_handle Device to modify
  *
- *  @param[in] profile_name Name of the profile to activate (e.g.
+ *  @param[in] profile_name Name of the profile to activate -- either its
+ *  amdsmi_ampp_profile_t::name or its profile_N directory name (e.g.
  *  "profile_2"), as returned by ::amdsmi_get_ampp_profiles
  *
  *  @return ::amdsmi_status_t | ::AMDSMI_STATUS_SUCCESS on success,
@@ -10766,7 +10929,7 @@ amdsmi_status_t amdsmi_get_ampp_fields(amdsmi_processor_handle processor_handle,
  *          ::AMDSMI_STATUS_NO_PERM if the caller lacks write permission on
  *          app_modes/active_profile (typically requires root/CAP_SYS_ADMIN),
  *          ::AMDSMI_STATUS_INVAL if @p profile_name does not match any
- *          published profile_N
+ *          published profile's name or profile_N directory name
  */
 amdsmi_status_t amdsmi_activate_ampp_profile(amdsmi_processor_handle processor_handle,
                                              const char* profile_name);
@@ -10779,7 +10942,7 @@ amdsmi_status_t amdsmi_activate_ampp_profile(amdsmi_processor_handle processor_h
  *  @platform{gpu_bm_linux}
  *
  *  @details @p profile_name must name a writable custom slot (one whose
- *  index's bit is set in config/writable_slot_mask). Stages each of
+ *  index's bit is set in config/writable_profile_mask). Stages each of
  *  @p fields into config/<field name>, then writes config/commit=1.
  *  Partial staging is allowed and is not padded/zero-filled by AMDSMI —
  *  unspecified fields are resolved by the driver from either the active
@@ -10801,25 +10964,28 @@ amdsmi_status_t amdsmi_activate_ampp_profile(amdsmi_processor_handle processor_h
  *
  *  @param[in] processor_handle Device to modify
  *
- *  @param[in] profile_name Name of the profile to configure (e.g.
+ *  @param[in] profile_name Name of the profile to configure -- either its
+ *  amdsmi_ampp_profile_t::name or its profile_N directory name (e.g.
  *  "profile_5"), as returned by ::amdsmi_get_ampp_profiles
  *
  *  @param[in] fields Array of fields to stage; must be non-NULL with at
- *  least one entry
+ *  least one entry. Each amdsmi_ampp_field_t::name is matched against the
+ *  driver's recognized field set case-insensitively (the driver's own
+ *  names are a fixed casing per generation, e.g. "ppt0_limit")
  *
  *  @param[in] num_fields Number of entries in @p fields; must be >= 1
  *
  *  @return ::amdsmi_status_t | ::AMDSMI_STATUS_SUCCESS on success,
  *          ::AMDSMI_STATUS_NOT_SUPPORTED if the device has no app_modes/, or
- *          if the profile is not listed in config/writable_slot_mask,
+ *          if the profile is not listed in config/writable_profile_mask,
  *          ::AMDSMI_STATUS_NO_PERM if the caller lacks write permission on
  *          the files under app_modes/<profile_name>/config/ (typically requires
  *          root/CAP_SYS_ADMIN),
  *          ::AMDSMI_STATUS_INVAL if @p profile_name does not match any
- *          published profile_N, if @p fields contains a field name not
- *          recognized for this profile, or if @p fields is NULL or
- *          @p num_fields == 0,
- *          ::AMDSMI_STATUS_UNEXPECTED_DATA if config/writable_slot_mask
+ *          published profile's name or profile_N directory name, if
+ *          @p fields contains a field name not recognized for this profile,
+ *          or if @p fields is NULL or @p num_fields == 0,
+ *          ::AMDSMI_STATUS_UNEXPECTED_DATA if config/writable_profile_mask
  *          exists but its content does not parse as a well-formed hex
  *          bitmask
  */
@@ -11028,6 +11194,150 @@ amdsmi_status_t amdsmi_set_ttm_pages_limit(uint64_t pages);
 amdsmi_status_t amdsmi_reset_ttm_pages_limit(void);
 
 /** @} End tagMemConfig */
+
+/** @defgroup tagPowerStabilization Power Stabilization
+ *  These functions configure Power Stabilization (HAWK dummy-compute
+ *  insertion plus Ramp Management), which holds GPU power draw above a
+ *  Power Floor to reduce grid-visible power swings during workloads such
+ *  as LLM training.
+ *
+ *  @note Available only when the platform firmware implements Power
+ *  Stabilization; never available for multi-VF devices.
+ *  @{
+ */
+
+/**
+ * @brief HAWK dummy-compute insertion priority
+ *
+ * @cond @tag{gpu_bm_linux} @endcond
+ */
+typedef enum {
+  AMDSMI_HAWK_INSERTION_PRIORITY_OPPORTUNISTIC = 0,  //!< Insert only when otherwise idle
+  AMDSMI_HAWK_INSERTION_PRIORITY_GUARANTEED = 1,     //!< Always insert to hold the Power Floor
+  AMDSMI_HAWK_INSERTION_PRIORITY_DYNAMIC = 2,        //!< Firmware chooses based on conditions
+  AMDSMI_HAWK_INSERTION_PRIORITY_LAST =
+      AMDSMI_HAWK_INSERTION_PRIORITY_DYNAMIC  //!< Highest valid priority value
+} amdsmi_hawk_insertion_priority_t;
+
+/**
+ * @brief Identifies a single Power Stabilization parameter for
+ * amdsmi_set_power_stabilization_param(). Every parameter, including the two
+ * ramp rates below, is a plain int64_t.
+ *
+ * @cond @tag{gpu_bm_linux} @endcond
+ */
+typedef enum {
+  AMDSMI_POWER_STABILIZATION_PARAM_ENABLE = 0,   //!< Enable/disable Power Stabilization (0/1)
+  AMDSMI_POWER_STABILIZATION_PARAM_POWER_FLOOR,  //!< Power Floor, % of power limit (0-100;
+                                                 //!< 0 disables Power Stabilization)
+  AMDSMI_POWER_STABILIZATION_PARAM_DELAY,        //!< Insertion delay, milliseconds
+  AMDSMI_POWER_STABILIZATION_PARAM_INSERTION_PRIORITY,     //!< ::amdsmi_hawk_insertion_priority_t
+                                                           //!< value
+  AMDSMI_POWER_STABILIZATION_PARAM_RAMP_ENABLE,            //!< Enable/disable Ramp Management (0/1)
+  AMDSMI_POWER_STABILIZATION_PARAM_RAMP_MAX_RAMP_UP_RATE,  //!< Max ramp-up rate, tenths of
+                                                           //!< %PL/sec (1000 disables ramp-up
+                                                           //!< management)
+  AMDSMI_POWER_STABILIZATION_PARAM_RAMP_MAX_RAMP_DOWN_RATE,       //!< Max ramp-down rate, tenths
+                                                                  //!< of %PL/sec (1000 disables
+                                                                  //!< ramp-down management)
+  AMDSMI_POWER_STABILIZATION_PARAM_RAMP_MIN_TIME_AT_POWER_FLOOR,  //!< Minimum time at Power Floor,
+                                                                  //!< seconds
+  AMDSMI_POWER_STABILIZATION_PARAM_RAMP_STOP_DELAY,               //!< Ramp stop delay, seconds
+  AMDSMI_POWER_STABILIZATION_PARAM_LAST =
+      AMDSMI_POWER_STABILIZATION_PARAM_RAMP_STOP_DELAY  //!< Highest valid parameter ID
+} amdsmi_power_stabilization_param_id_t;
+
+/**
+ * @brief Snapshot of all Power Stabilization and Ramp Management state for
+ * a device, as returned by amdsmi_get_power_stabilization_info().
+ *
+ * @cond @tag{gpu_bm_linux} @endcond
+ */
+typedef struct {
+  bool host_control_enabled;  //!< Read-only: true if host has control of
+                              //!< Power Stabilization
+  bool enabled;               //!< Power Stabilization enabled
+  uint32_t power_floor;       //!< Power Floor, % of power limit (0-100)
+  uint32_t delay;             //!< Insertion delay, milliseconds
+  amdsmi_hawk_insertion_priority_t
+      insertion_priority;                 //!< HAWK insertion priority. If the driver
+                                          //!< reports a value outside OPPORTUNISTIC..
+                                          //!< LAST, amdsmi_get_power_stabilization_info()
+                                          //!< returns ::AMDSMI_STATUS_UNEXPECTED_DATA
+                                          //!< and leaves this field unwritten
+  bool ramp_enabled;                      //!< Ramp Management enabled
+  uint32_t ramp_max_ramp_up_rate;         //!< Max ramp-up rate, tenths of %PL/sec
+  uint32_t ramp_max_ramp_down_rate;       //!< Max ramp-down rate, tenths of %PL/sec
+  uint32_t ramp_min_time_at_power_floor;  //!< Minimum time at Power Floor, seconds
+  uint32_t ramp_stop_delay;               //!< Ramp stop delay, seconds
+  uint64_t reserved[11];                  //!< Reserved for future use
+} amdsmi_power_stabilization_info_t;
+
+/**
+ *  @brief Get Power Stabilization info
+ *
+ *  @ingroup tagPowerStabilization
+ *
+ *  @platform{gpu_bm_linux}
+ *
+ *  @details A read returns the current effective
+ *  value of each parameter, which can differ from the last value written,
+ *  regardless of host_control_enabled or enabled state.
+ *
+ *  @param[in] processor_handle GPU device handle
+ *  @param[out] info Pointer to receive the Power Stabilization info
+ *
+ *  @return ::amdsmi_status_t | ::AMDSMI_STATUS_SUCCESS on success,
+ *          ::AMDSMI_STATUS_NOT_SUPPORTED if Power Stabilization is not
+ *          implemented on this device, or the device is multi-VF,
+ *          ::AMDSMI_STATUS_INVAL if info is nullptr,
+ *          ::AMDSMI_STATUS_NO_PERM if amd-smi lacks permission to read this info,
+ *          ::AMDSMI_STATUS_FILE_ERROR if a field could not be read,
+ *          ::AMDSMI_STATUS_UNEXPECTED_DATA if a field's content does
+ *          not parse as the documented type or range
+ */
+amdsmi_status_t amdsmi_get_power_stabilization_info(amdsmi_processor_handle processor_handle,
+                                                    amdsmi_power_stabilization_info_t* info);
+
+/**
+ *  @brief Set a single Power Stabilization parameter
+ *
+ *  @ingroup tagPowerStabilization
+ *
+ *  @platform{gpu_bm_linux}
+ *
+ *  @details Applies exactly one parameter per call; a batch of calls is not
+ *  rolled back if a later call fails. When NPM (Node-level Power Management)
+ *  coordination is active on a node, param_id may become node-wide
+ *  rather than per-GPU; amdsmi does not detect NPM state or reroute the
+ *  write on the caller's behalf, so the caller is responsible for
+ *  selecting the node's primary GPU handle (OAM ID 0) before calling this
+ *  function. Any parameter dependency is enforced by the
+ *  underlying driver write itself; this function performs no
+ *  client-side dependency or range validation.
+ *
+ *  @param[in] processor_handle GPU device handle
+ *  @param[in] param_id Parameter to set
+ *  @param[in] value New value. Every parameter, including
+ *  ::AMDSMI_POWER_STABILIZATION_PARAM_RAMP_MAX_RAMP_UP_RATE and
+ *  ::AMDSMI_POWER_STABILIZATION_PARAM_RAMP_MAX_RAMP_DOWN_RATE despite being a
+ *  tenths-of-%PL/sec rate, is a plain int64_t; this parameter's sysfs node does
+ *  not accept floating-point values.
+ *
+ *  @return ::amdsmi_status_t | ::AMDSMI_STATUS_SUCCESS on success,
+ *          ::AMDSMI_STATUS_NOT_SUPPORTED if Power Stabilization is not
+ *          implemented on this device, the device is multi-VF, or the
+ *          driver rejects the write due to an unmet dependency (e.g.
+ *          host_control_enabled is false),
+ *          ::AMDSMI_STATUS_NO_PERM if amd-smi lacks permission to write this parameter,
+ *          ::AMDSMI_STATUS_INVAL if param_id is invalid or the driver rejects the value,
+ *          ::AMDSMI_STATUS_FILE_ERROR if the write could not complete
+ */
+amdsmi_status_t amdsmi_set_power_stabilization_param(amdsmi_processor_handle processor_handle,
+                                                     amdsmi_power_stabilization_param_id_t param_id,
+                                                     int64_t value);
+
+/** @} End tagPowerStabilization */
 
 #ifdef __cplusplus
 }

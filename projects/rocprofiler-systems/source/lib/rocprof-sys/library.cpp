@@ -35,7 +35,6 @@
 #include "core/cpu.hpp"
 #include "core/gpu.hpp"
 #include "core/library_checker.hpp"
-#include "core/locking.hpp"
 #include "core/node_info.hpp"
 #include "core/output/output_summary.hpp"
 #include "core/process_environment_info.hpp"
@@ -205,7 +204,7 @@ ensure_finalization(bool _static_init = false)
         auto const _idx = threading::add_callback(&ensure_initialization);
         if(_idx < 0)
         {
-            throw exception<std::runtime_error>("failure adding threading callback");
+            throw std::runtime_error("failure adding threading callback");
         }
     }
 
@@ -441,12 +440,6 @@ rocprofsys_preinit_cache()
 }
 
 void
-rocprofsys_preinit_cpu_agents()
-{
-    cpu::query_cpu_agents();
-}
-
-void
 rocprofsys_preinit_hidden()
 {
     // run once and discard
@@ -674,6 +667,15 @@ rocprofsys_init_library_hidden()
     // configure the settings
     configure_settings();
 
+    // Sampling offloads to a temporary file; fail now instead of aborting later from
+    // a sampling thread once the application is already running.
+    if(!get_use_causal() && get_use_sampling() && get_use_tmp_files() &&
+       !config::get_tmp_file("sampling")->touch())
+    {
+        LOG_CRITICAL("Cannot create the sampling temporary file. Aborting.");
+        std::exit(EXIT_FAILURE);
+    }
+
     // Disable Timemory console output for specified ranks
     if(!config::output_filtering::is_log_output_enabled_for_current_mpi_rank())
     {
@@ -896,6 +898,14 @@ rocprofsys_init_tooling_hidden(void)
             rocprofiler_sdk::create_roctx_trigger();
         }
 
+        // For a host-only workload the OpenMP runtime discovers tools after this
+        // returns, so the SDK must come up now. Re-entry here is expected and stops
+        // at the rocprofsys_init_tooling_done guard above.
+        if(get_use_ompt())
+        {
+            rocprofiler_sdk::setup();
+        }
+
         state::process::set(
             state::process::Active);  // set to active as very last operation
 
@@ -1093,8 +1103,10 @@ rocprofsys_reset_preload_hidden(void)
 
 //======================================================================================//
 
-extern "C" void
-rocprofsys_finalize_hidden(void)
+namespace
+{
+void
+finalize_session(rocprofiler_sdk::client_registration registration)
 {
     // Prevent multiple finalization calls (e.g., from atexit handlers after reset_state)
     if(rocprofsys_finalization_done.exchange(true))
@@ -1131,7 +1143,7 @@ rocprofsys_finalize_hidden(void)
         get_control_session()->shutdown();
 
         LOG_DEBUG("Shutting down ROCm...");
-        rocprofiler_sdk::shutdown();
+        rocprofiler_sdk::shutdown(registration);
 
         auto&      _manager = rocprofsys::trace_cache::cache_manager::get_instance();
         const auto _agents  = get_agent_manager_instance().get_agents();
@@ -1286,7 +1298,7 @@ rocprofsys_finalize_hidden(void)
     }
 
     LOG_DEBUG("Shutting down ROCm...");
-    rocprofiler_sdk::shutdown();
+    rocprofiler_sdk::shutdown(registration);
 
     LOG_DEBUG("Stopping and destroying instrumentation bundles...");
     auto* _bundles = instrumentation_bundles::get();
@@ -1542,6 +1554,19 @@ rocprofsys_finalize_hidden(void)
     // reset here. They are only reset during re-attach (in rocprofiler-sdk.cpp) when
     // explicitly preparing for a new session. Resetting them during normal exit
     // can cause crashes if cleanup code triggers reinitialization.
+}
+}  // namespace
+
+extern "C" void
+rocprofsys_finalize_hidden(void)
+{
+    finalize_session(rocprofiler_sdk::client_registration::release);
+}
+
+extern "C" void
+rocprofsys_finalize_attach_session_hidden(void)
+{
+    finalize_session(rocprofiler_sdk::client_registration::keep);
 }
 
 extern "C" void
