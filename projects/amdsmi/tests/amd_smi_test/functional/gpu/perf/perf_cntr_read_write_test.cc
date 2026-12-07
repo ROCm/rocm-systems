@@ -6,6 +6,7 @@
 #include <gtest/gtest.h>
 
 #include <cstdint>
+#include <cstdlib>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -13,6 +14,7 @@
 #include <vector>
 
 #include "amd_smi/amdsmi.h"
+#include "rocm_smi/rocm_smi_utils.h"
 #include "test_common.h"
 
 PerfCntrEvtGrp::PerfCntrEvtGrp(amdsmi_event_group_t grp, uint32_t first, uint32_t last,
@@ -407,4 +409,33 @@ void TestPerfCntrReadWrite::Run(void) {
   if (num_monitor_devs() > 0) {
     testHandleAfterShutdown(processor_handles_[0]);
   }
+}
+
+static void ShutDownAtExit() { amdsmi_shut_down(); }
+
+// amdsmi_shut_down() may run from an atexit handler registered before the first counter call,
+// so after the static objects created by that call are destroyed. A counter still open must not
+// crash it.
+TEST(GpuFunctionalReadWrite, PerfCntrShutDownAtExit) {
+  if (std::getenv("AMDSMI_NON_PRIVILEGED")) GTEST_SKIP() << "Skipped in non-privileged mode";
+  if (!amd::smi::is_sudo_user()) GTEST_SKIP() << "Invalid permission - Must run as super user";
+
+  ::testing::GTEST_FLAG(death_test_style) = "threadsafe";
+  EXPECT_EXIT(
+      {
+        if (amdsmi_init(AMDSMI_INIT_AMD_GPUS) != AMDSMI_STATUS_SUCCESS) std::exit(2);
+        std::atexit(ShutDownAtExit);
+        uint32_t count = 1;
+        amdsmi_socket_handle socket;
+        amdsmi_processor_handle processor;
+        amdsmi_event_handle_t handle;
+        if (amdsmi_get_socket_handles(&count, &socket) != AMDSMI_STATUS_SUCCESS ||
+            amdsmi_get_processor_handles(socket, &count, &processor) != AMDSMI_STATUS_SUCCESS ||
+            amdsmi_gpu_create_counter(processor, AMDSMI_EVNT_XGMI_0_NOP_TX, &handle) !=
+                AMDSMI_STATUS_SUCCESS) {
+          std::exit(3);
+        }
+        std::exit(0);
+      },
+      ::testing::ExitedWithCode(0), "");
 }

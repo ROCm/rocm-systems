@@ -380,7 +380,9 @@ struct EventRegistry {
 };
 
 EventRegistry& Registry() {
-  static EventRegistry registry;
+  // Never destroyed, so ClearEvents() still works when the final amdsmi_shut_down() runs from an
+  // atexit handler or a static destructor.
+  static EventRegistry& registry = *new EventRegistry();
   return registry;
 }
 }  // namespace
