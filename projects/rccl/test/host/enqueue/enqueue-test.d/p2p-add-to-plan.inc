@@ -732,3 +732,9 @@ void ExpectA2aEnvelope(ncclFunc_t recvCollAPI, ncclFunc_t sendCollAPI, int expec
 TEST_F(EnqueueMicrotest, AddP2pToPlan_AlltoAll_ProxyOpsCarryTheCommsA2aPeerEnvelope) {
   ExpectA2aEnvelope(ncclFuncAlltoAll, ncclFuncAlltoAll, /*expectMin=*/2, /*expectMax=*/5);
 }
+
+// Control: SendRecv leaves the hint unset, so the plugin keeps the per-comm envelope
+// populateCommNetAttrs installed at connect time instead of a per-transfer AlltoAll one.
+TEST_F(EnqueueMicrotest, AddP2pToPlan_SendRecv_ProxyOpsLeaveThePeerEnvelopeUndefined) {
+  ExpectA2aEnvelope(ncclFuncSend, ncclFuncSend, NCCL_NET_ATTR_UNDEF, NCCL_NET_ATTR_UNDEF);
+}
