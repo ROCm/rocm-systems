@@ -8257,3 +8257,76 @@ TEST_F(P2pMicrotest, ProbeP2pBufferExport_AllocFailureKeepsP2p)
 
     EXPECT_TRUE(rcclProbeP2pBufferExport());
 }
+
+// rcclFillNoPeerAccess: lists, by busId, the visible GPUs this rank's GPU has no
+// peer access to. In a VM with passed-through GPUs that is every other GPU.
+static std::function<hipError_t(int*)> DeviceCount(int n) {
+    return [n](int* count) -> hipError_t {
+        *count = n;
+        return hipSuccess;
+    };
+}
+
+TEST_F(P2pMicrotest, FillNoPeerAccess_AllGpusReachableListsNone)
+{
+    ScopedHook count(g_hipGetDeviceCount, DeviceCount(4));
+    ScopedHook busid(g_hipDeviceGetPCIBusId, DeviceDistinctBusIds());
+    ScopedHook canAccess(g_hipDeviceCanAccessPeer, [](int* ok, int, int) -> hipError_t {
+        *ok = 1;
+        return hipSuccess;
+    });
+    ncclPeerInfo info{};
+    info.busId = BusIdForDev(1);
+
+    rcclFillNoPeerAccess(1, &info);
+
+    EXPECT_EQ(info.nNoPeerAccess, 0);
+    EXPECT_EQ(canAccess.calls, 3);
+}
+
+TEST_F(P2pMicrotest, FillNoPeerAccess_ListsEveryOtherGpuWithoutAccess)
+{
+    ScopedHook count(g_hipGetDeviceCount, DeviceCount(4));
+    ScopedHook busid(g_hipDeviceGetPCIBusId, DeviceDistinctBusIds());
+    ScopedHook canAccess(g_hipDeviceCanAccessPeer, [](int* ok, int dev, int peer) -> hipError_t {
+        EXPECT_EQ(dev, 1);
+        if (peer == 3) return hipErrorInvalidDevice;  // a failed query counts as no access
+        *ok = peer == 2;
+        return hipSuccess;
+    });
+    ncclPeerInfo info{};
+    info.busId = BusIdForDev(1);
+
+    rcclFillNoPeerAccess(1, &info);
+
+    ASSERT_EQ(info.nNoPeerAccess, 2);
+    EXPECT_EQ(info.noPeerAccessBusIds[0], BusIdForDev(0));
+    EXPECT_EQ(info.noPeerAccessBusIds[1], BusIdForDev(3));
+}
+
+TEST_F(P2pMicrotest, FillNoPeerAccess_TooManyToListMeansNone)
+{
+    ScopedHook count(g_hipGetDeviceCount, DeviceCount(RCCL_MAX_NO_PEER_ACCESS + 2));
+    ScopedHook busid(g_hipDeviceGetPCIBusId, DeviceDistinctBusIds());
+    ScopedHook canAccess(g_hipDeviceCanAccessPeer, [](int* ok, int, int) -> hipError_t {
+        *ok = 0;
+        return hipSuccess;
+    });
+    ncclPeerInfo info{};
+    info.busId = BusIdForDev(0);
+
+    rcclFillNoPeerAccess(0, &info);
+
+    EXPECT_EQ(info.nNoPeerAccess, -1);
+}
+
+TEST_F(P2pMicrotest, FillNoPeerAccess_DeviceCountFailureListsNone)
+{
+    ScopedHook count(g_hipGetDeviceCount, [](int*) -> hipError_t { return hipErrorNoDevice; });
+    ncclPeerInfo info{};
+    info.nNoPeerAccess = 5;
+
+    rcclFillNoPeerAccess(0, &info);
+
+    EXPECT_EQ(info.nNoPeerAccess, 0);
+}

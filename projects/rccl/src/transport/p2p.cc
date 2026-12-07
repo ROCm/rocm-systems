@@ -394,6 +394,32 @@ bool rcclCanExportP2pBuffer() {
 #endif
 }
 
+void rcclFillNoPeerAccess(int cudaDev, struct ncclPeerInfo* info) {
+  info->nNoPeerAccess = 0;
+  int ndev;
+  if (!CUDASUCCESS(cudaGetDeviceCount(&ndev))) return;
+  for (int dev = 0; dev < ndev; dev++) {
+    if (dev == cudaDev) continue;
+    // A failed query counts as no access, as in p2pCanConnect.
+    int canAccess = 0;
+    if (CUDASUCCESS(cudaDeviceCanAccessPeer(&canAccess, cudaDev, dev)) && canAccess) continue;
+    char busIdStr[NVML_DEVICE_PCI_BUS_ID_BUFFER_SIZE];
+    int64_t busId;
+    if (!CUDASUCCESS(cudaDeviceGetPCIBusId(busIdStr, NVML_DEVICE_PCI_BUS_ID_BUFFER_SIZE, dev)) ||
+        busIdToInt64(busIdStr, &busId) != ncclSuccess || busId == info->busId)
+      continue;
+    if (info->nNoPeerAccess == RCCL_MAX_NO_PEER_ACCESS) {
+      info->nNoPeerAccess = -1;
+      break;
+    }
+    info->noPeerAccessBusIds[info->nNoPeerAccess++] = busId;
+  }
+  if (info->nNoPeerAccess != 0) {
+    INFO(NCCL_INIT | NCCL_P2P, "GPU %d (busId %lx) has no peer access to %d visible GPU(s)", cudaDev, info->busId,
+         info->nNoPeerAccess < 0 ? ndev - 1 : info->nNoPeerAccess);
+  }
+}
+
 static ncclResult_t p2pImportShareableBuffer(struct ncclComm* comm, int peer, size_t size, ncclIpcDesc* ipcDesc,
                                              void** devMemPtr, void* ownerPtr, ncclMemType_t memType,
                                              bool forceLegacyIpc) {

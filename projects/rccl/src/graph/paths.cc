@@ -362,8 +362,16 @@ ncclResult_t ncclTopoCheckP2p(struct ncclComm* comm, struct ncclTopoSystem* syst
       }
     } else if (info1->shmDev != info2->shmDev) {
       return ncclSuccess;
+    } else if (rcclNoPeerAccess(info1, info2)) {
+      // RCCL: as below, p2pCanConnect alone would leave the rest of RCCL treating the pair as P2P.
+      static std::atomic<bool> logged{false};
+      if (!logged.exchange(true)) {
+        INFO(NCCL_INIT | NCCL_P2P, "P2P disabled: GPUs %lx and %lx have no peer access (hipDeviceCanAccessPeer)",
+             info1->busId, info2->busId);
+      }
+      return ncclSuccess;
     } else if (info1->pidHash != info2->pidHash && (!info1->hasIpcExport || !info2->hasIpcExport)) {
-      // RCCL: such pairs must be routed like NCCL_P2P_DISABLE routes them (see comm->p2pExportBlocked), not only
+      // RCCL: such pairs must be routed like NCCL_P2P_DISABLE routes them (see comm->p2pBlocked), not only
       // refused by p2pCanConnect.
       static std::atomic<bool> logged{false};
       if (!logged.exchange(true)) {

@@ -83,6 +83,8 @@ ncclResult_t ncclP2pFreeShareableBuffer(ncclIpcDesc* ipcDesc);
 ncclResult_t ncclP2pPrimeBuffer(const void* buff, size_t size, cudaStream_t stream);
 // Whether ncclP2pAllocateShareableBuffer can export a buffer to another process in this process's IPC mode.
 bool rcclCanExportP2pBuffer();
+// Fills info->nNoPeerAccess / noPeerAccessBusIds for cudaDev. info->busId must be set.
+void rcclFillNoPeerAccess(int cudaDev, struct ncclPeerInfo* info);
 ncclResult_t ncclP2pImportShareableBuffer(struct ncclComm* comm, int peer, size_t size, ncclIpcDesc* ipcDesc,
                                           void** devMemPtr, void* ownerPtr = nullptr,
                                           ncclMemType_t memType = ncclMemPersist);

@@ -614,6 +614,8 @@ struct ncclKernelPlanner {
 
 #define NCCL_MAGIC 0x0280028002800280 // Nickel atomic number is 28.
 
+#define RCCL_MAX_NO_PEER_ACCESS 16
+
 struct ncclPeerInfo {
   int rank;
   int cudaDev;
@@ -622,6 +624,10 @@ struct ncclPeerInfo {
   bool hasFineGrain;
   // Whether this process can export a P2P buffer to another process (see ncclTopoCheckP2p).
   bool hasIpcExport;
+  // Bus IDs of the visible GPUs this rank's GPU has no peer access to (hipDeviceCanAccessPeer), as in a VM with
+  // passed-through GPUs. -1: more than RCCL_MAX_NO_PEER_ACCESS, treat every other GPU so.
+  int nNoPeerAccess;
+  int64_t noPeerAccessBusIds[RCCL_MAX_NO_PEER_ACCESS];
   uint64_t hostHash;
   uint64_t pidHash;
   dev_t shmDev;
@@ -672,6 +678,19 @@ struct ncclPeerInfo {
   uint32_t cftUnicastCliqueId;
   uint32_t cftMulticastCliqueId;
 };
+
+static inline bool rcclListsNoPeerAccess(const struct ncclPeerInfo* info, int64_t busId) {
+  if (info->nNoPeerAccess < 0) return true;
+  for (int i = 0; i < info->nNoPeerAccess; i++) {
+    if (info->noPeerAccessBusIds[i] == busId) return true;
+  }
+  return false;
+}
+
+// RCCL: whether either of two GPUs on one host reports no peer access to the other.
+static inline bool rcclNoPeerAccess(const struct ncclPeerInfo* a, const struct ncclPeerInfo* b) {
+  return a->busId != b->busId && (rcclListsNoPeerAccess(a, b->busId) || rcclListsNoPeerAccess(b, a->busId));
+}
 
 typedef enum ncclGroupTaskType {
   ncclGroupTaskTypeCollective = 0,
@@ -914,9 +933,10 @@ struct ncclComm {
   uint32_t p2pNet;
   uint32_t useIntraNet;
   bool hasFineGrain;
-  // RCCL: ranks in different processes on a host can't use P2P because one can't export P2P buffers
-  // (hasIpcExport). Same for every rank; wherever NCCL_P2P_DISABLE is consulted, this must be too.
-  bool p2pExportBlocked;
+  // RCCL: some ranks on a host can't use P2P with each other: their GPUs have no peer access (nNoPeerAccess), or
+  // they are in different processes and one can't export P2P buffers (hasIpcExport). Same for every rank; wherever
+  // NCCL_P2P_DISABLE is consulted, this must be too.
+  bool p2pBlocked;
 
   // Device side of the communicator (for cudaFree's)
   struct ncclKernelComm* devComm; // actually = &ncclKernelCommAndChannels::comm

@@ -6428,6 +6428,52 @@ TEST_F(InitMicrotest, FillInfo_AmdMnnvlCliqueOverride_NegativeTwoKeepsFabricValu
   EXPECT_EQ(5u, info.fabricInfo.cliqueId);
 }
 
+// rcclP2pBlocked: comm->p2pBlocked from every rank's AllGather1 info.
+namespace {
+std::vector<ncclPeerInfo> P2pBlockedPeers(int n) {
+  std::vector<ncclPeerInfo> peers(n);
+  for (int r = 0; r < n; r++) {
+    peers[r].hostHash = 1;
+    peers[r].pidHash = r + 1;
+    peers[r].busId = 0x1000 * (r + 1);
+    peers[r].hasIpcExport = true;
+  }
+  return peers;
+}
+}  // namespace
+
+TEST(InitP2pBlockedMicrotest, ExportAndPeerAccessEverywhereIsNotBlocked) {
+  auto peers = P2pBlockedPeers(4);
+  EXPECT_FALSE(rcclP2pBlocked(peers.data(), 4));
+}
+
+TEST(InitP2pBlockedMicrotest, NoExportBlocksOnlyWithAnotherProcessOnTheHost) {
+  auto peers = P2pBlockedPeers(2);
+  peers[1].hasIpcExport = false;
+  EXPECT_TRUE(rcclP2pBlocked(peers.data(), 2));
+
+  peers[0].pidHash = peers[1].pidHash;
+  EXPECT_FALSE(rcclP2pBlocked(peers.data(), 2));
+
+  peers[0].pidHash = 1;
+  peers[0].hostHash = 2;
+  EXPECT_FALSE(rcclP2pBlocked(peers.data(), 2));
+}
+
+TEST(InitP2pBlockedMicrotest, NoPeerAccessBetweenRanksBlocksEvenInOneProcess) {
+  auto peers = P2pBlockedPeers(3);
+  for (auto& p : peers) p.pidHash = 1;
+  peers[2].nNoPeerAccess = 1;
+  peers[2].noPeerAccessBusIds[0] = 0x9000;  // a GPU outside the comm
+  EXPECT_FALSE(rcclP2pBlocked(peers.data(), 3));
+
+  peers[2].noPeerAccessBusIds[0] = peers[0].busId;
+  EXPECT_TRUE(rcclP2pBlocked(peers.data(), 3));
+
+  peers[0].hostHash = 2;
+  EXPECT_FALSE(rcclP2pBlocked(peers.data(), 3));
+}
+
 // Comm teardown / lifecycle (init.cc:453-4100): commFree, setCommAbortFlags, destroy/finalize/revoke/abort.
 
 namespace {

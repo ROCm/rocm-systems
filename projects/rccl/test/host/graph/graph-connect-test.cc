@@ -386,13 +386,13 @@ TEST_F(GraphConnectMicrotest, Preset_Gfx11And12KeepOneRingOrderUnlessP2pIsOff) {
       << gcn;
     g_params.clear();
 
-    comm_->p2pExportBlocked = true;  // P2P off because of the IPC mode: the same graphs
+    comm_->p2pBlocked = true;  // P2P off because of the IPC mode or peer access: the same graphs
     Intra(NCCL_ALGO_RING, {{0, 1, 2, 3}, {3, 3, 3, 3}});
     Preset();
     EXPECT_EQ(std::vector<int>({1, 2, 3, 0}),
               std::vector<int>(graphs_[NCCL_ALGO_RING]->intra + 4, graphs_[NCCL_ALGO_RING]->intra + 8))
       << gcn;
-    comm_->p2pExportBlocked = false;
+    comm_->p2pBlocked = false;
   }
 }
 

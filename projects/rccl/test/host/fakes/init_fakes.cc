@@ -11,6 +11,7 @@
 #include "init_fakes.h"
 
 #include "ce_coll.h"  // NCCL_CE_REDUCE_PER_CHUNK_SLOTS default
+#include "comm.h"     // ncclPeerInfo
 
 #include <cstdint>
 #include <cstring>
@@ -44,6 +45,7 @@ int64_t ncclParamRasEnable() { return g_loadParam("RAS_ENABLE", 1); }
 
 // src/transport/p2p.cc, read by fillInfo; its probe is covered in p2p-test.cc.
 bool rcclCanExportP2pBuffer() { return true; }
+void rcclFillNoPeerAccess(int, struct ncclPeerInfo* info) { info->nNoPeerAccess = 0; }
 
 // src/cft_dev_runtime.cc: CFT needs CUDA >= 13.3 logical endpoints, so on HIP every capability is off.
 ncclResult_t ncclGpuCftSupport(struct ncclComm*, int* gpuCftSupport, bool* gpuCftMulticastSupport,

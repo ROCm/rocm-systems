@@ -535,6 +535,42 @@ TEST_F(PathsCommMicrotest, ComputePaths_PeersInProcessesWithoutIpcExportGoThroug
   EXPECT_GT(Path(system_.get(), GPU, 0, GPU, 1).type, PATH_NVL);
 }
 
+// As in a VM with passed-through GPUs, where hipDeviceCanAccessPeer says no for every pair.
+TEST_F(PathsCommMicrotest, CheckP2p_GpusWithoutPeerAccessAreNotP2pEvenInOneProcess) {
+  Use(BuildWithPaths(XgmiSystem(2)));
+  peers_[0].busId = 0x3000;
+  peers_[1].busId = 0x23000;
+  ASSERT_EQ(1, P2p(0, 1, nullptr, nullptr, nullptr, comm_.get()));
+
+  int cudaP2p = -1;
+  peers_[1].nNoPeerAccess = 1;
+  peers_[1].noPeerAccessBusIds[0] = peers_[0].busId;
+  EXPECT_EQ(0, P2p(0, 1, nullptr, &cudaP2p, nullptr, comm_.get()));
+  EXPECT_EQ(0, cudaP2p);
+  EXPECT_EQ(0, P2p(1, 0, nullptr, nullptr, nullptr, comm_.get()));
+
+  // Another GPU, outside the comm, does not count.
+  peers_[1].noPeerAccessBusIds[0] = 0x43000;
+  EXPECT_EQ(1, P2p(0, 1, nullptr, nullptr, nullptr, comm_.get()));
+
+  // Too many to list: no peer access to any other GPU.
+  peers_[1].nNoPeerAccess = -1;
+  EXPECT_EQ(0, P2p(0, 1, nullptr, nullptr, nullptr, comm_.get()));
+}
+
+TEST_F(PathsCommMicrotest, ComputePaths_GpusWithoutPeerAccessGoThroughTheCpu) {
+  Use(BuildWithPaths(XgmiSystem(2)));
+  ASSERT_EQ(PATH_NVL, Path(system_.get(), GPU, 0, GPU, 1).type);
+  peers_[0].busId = 0x3000;
+  peers_[1].busId = 0x23000;
+  peers_[0].nNoPeerAccess = 1;
+  peers_[0].noPeerAccessBusIds[0] = peers_[1].busId;
+
+  ASSERT_EQ(ncclSuccess, ncclTopoComputePaths(system_.get(), comm_.get()));
+
+  EXPECT_GT(Path(system_.get(), GPU, 0, GPU, 1).type, PATH_NVL);
+}
+
 class PathsMnnvlMicrotest : public PathsCommMicrotest {
  protected:
   void SetUp() override {
