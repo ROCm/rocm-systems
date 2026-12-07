@@ -408,6 +408,7 @@ typedef enum {
   RDC_FI_PROF_CPF_CPF_TCIU_IDLE,
   RDC_FI_PROF_CPF_CPF_TCIU_STALL,
   RDC_FI_PROF_SIMD_UTILIZATION,
+  RDC_FI_PROF_FETCH_SIZE,  //!< Raw kilobytes fetched from video memory in the sample window
 
   /**
    * @brief Raw XGMI counter events
