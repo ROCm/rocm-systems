@@ -2441,15 +2441,22 @@ void CommandProcessor::complete_cluster_barrier_round(
     uint32_t dispatch_id, uint8_t completion_bit, uint64_t generation,
     std::span<const std::pair<ComputeUnitCore *, uint32_t>> peers) {
   ComputeUnitCore::BarrierCompletion completion;
+  // Each CU is told only of the waves it released.
+  std::vector<std::pair<ComputeUnitCore *, std::vector<Wavefront *>>> released;
+  released.reserve(peers.size());
   for (auto [cu, peer_wg_id] : peers) {
     auto peer = cu->complete_barrier(dispatch_id, peer_wg_id, completion_bit, generation);
     completion.members.insert(completion.members.end(), peer.members.begin(), peer.members.end());
     completion.armed.insert(completion.armed.end(), peer.armed.begin(), peer.armed.end());
     completion.woken.insert(completion.woken.end(), peer.woken.begin(), peer.woken.end());
+    released.emplace_back(cu, std::move(peer.woken));
   }
   ComputeUnitCore::notify_barrier_complete(
       *plugin_group_, completion,
       ComputeUnitCore::barrier_round(completion_bit, /*named_barrier_id=*/0, generation));
+  for (auto &[cu, woken] : released) {
+    cu->notify_barrier_released(woken);
+  }
 }
 
 void CommandProcessor::register_cluster_workgroup(const DispatchEntry &entry, uint32_t local_wg_id,

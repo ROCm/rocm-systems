@@ -9012,6 +9012,41 @@ TEST_P(WavefrontSlotTest, LowerBarrierWaiterResumesAfterSparseHigherSlotRetires)
   EXPECT_FALSE(cu->has_active_wfs());
 }
 
+TEST_P(WavefrontSlotTest, BarrierResolvedCallbackGetsTheWavesSBarrierReleases) {
+  const auto &[arch, wave_size] = GetParam();
+  constexpr uint32_t kSlots = 4;
+  VmFixture f;
+  ASSERT_NO_FATAL_FAILURE(f.initialize(arch, 1, kSlots));
+  auto *cu = f.cu();
+  constexpr uint64_t kCode = 0x1000;
+  util::FailureOr<uint32_t> s_endpgm = build_s_endpgm(cu->arch());
+  ASSERT_TRUE(s_endpgm.succeeded());
+  const std::array code = {s_endpgm.value()};
+  f.mem()->load_image(reinterpret_cast<const uint8_t *>(code.data()), sizeof(code), kCode);
+  auto *first = cu->dispatch_wf_at(0, 7, kCode, 104, 256, wave_size);
+  auto *second = cu->dispatch_wf_at(1, 7, kCode, 104, 256, wave_size);
+  auto *other = cu->dispatch_wf_at(2, 8, kCode, 104, 256, wave_size);
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(second, nullptr);
+  ASSERT_NE(other, nullptr);
+  std::vector<std::vector<amdgpu::Wavefront *>> released;
+  cu->set_on_barrier_resolved([&](std::span<amdgpu::Wavefront *> waves) {
+    for (const amdgpu::Wavefront *wave : waves) {
+      EXPECT_EQ(wave->state(), amdgpu::WfState::RUNNING);
+    }
+    released.emplace_back(waves.begin(), waves.end());
+  });
+  // Both waves of workgroup 7 wait in a single-instruction s_barrier; the
+  // next step releases them together. Workgroup 8 never waits.
+  first->set_state(amdgpu::WfState::BARRIER);
+  second->set_state(amdgpu::WfState::BARRIER);
+  static_cast<void>(cu->step());
+  EXPECT_EQ(released, (std::vector<std::vector<amdgpu::Wavefront *>>{{first, second}}));
+  while (cu->step()) {
+  }
+  EXPECT_EQ(released.size(), 1u);
+}
+
 INSTANTIATE_TEST_SUITE_P(Cdna, WavefrontSlotTest,
                          ::testing::Values(WavefrontSlotTestParam{"cdna3", 64},
                                            WavefrontSlotTestParam{"cdna4", 64},
