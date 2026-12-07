@@ -10509,7 +10509,7 @@ def test_generated_f16_sdwa_uses_arithmetic_entrypoints(
     )
     if operation == 'add':
         assert 'execute_float_binary16_sdwa' in body
-        suffix = 'gfx1010' if arch == 'rdna1' else 'gfx1030'
+        suffix = 'gfx11'
     else:
         assert 'execute_half_unary_sdwa' in body
         suffix = 'gfx908'
@@ -10538,7 +10538,7 @@ def test_generated_f16_sdwa_delegates_output_controls(
             source, 'void VFractF16Vop1::execute_modifier_impl('
         )
         assert 'execute_half_unary_sdwa' in body
-        assert_routes_symbol(body, 'rj_arith_v_fract_f16_w32_gfx908')
+        assert_routes_symbol(body, 'rj_arith_v_fract_f16_w32_gfx10')
         return
     if instruction in {'V_MIN_F16', 'V_MAX_F16'}:
         # Both generation modes keep migrated arithmetic out of shared executors.

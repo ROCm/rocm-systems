@@ -12585,8 +12585,9 @@ TEST(HwregTest, SetregImm32PartialBitfield) {
     wf->set_mode_raw(0xAAAAAAAAu);
     wf->set_status_raw(0x13579BDFu);
     EXPECT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
-    const uint32_t expected_mode =
-        arch_case.arch == rocjitsu::IsaFamily::Cdna5 ? 0xAAAFFAFAu : 0xAAAAAAFAu;
+    const uint32_t expected_mode = arch_case.arch == rocjitsu::IsaFamily::Cdna5   ? 0xAAAFFAFAu
+                                   : arch_case.arch == rocjitsu::IsaFamily::Rdna4 ? 0xAAAAA8FAu
+                                                                                  : 0xAAAAAAFAu;
     EXPECT_EQ(wf->mode_raw(), expected_mode)
         << "Partial MODE write or target-specific VGPR-MSB side effect incorrect";
     EXPECT_EQ(wf->status_raw(), 0x13579BDFu);

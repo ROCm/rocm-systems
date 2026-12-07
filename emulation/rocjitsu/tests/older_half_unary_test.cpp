@@ -232,7 +232,7 @@ TEST(OlderHalfUnary, Bindings) {
        rj_arith_v_rsq_f16_w32_gfx1250, rj_arith_v_sqrt_f16_w32_gfx1250,
        rj_arith_v_exp_f16_w32_gfx1250, rj_arith_v_log_f16_w32_gfx1250,
        rj_arith_v_sin_f16_w32_gfx1250, rj_arith_v_cos_f16_w32_gfx1250,
-       rj_arith_v_fract_f16_w32_gfx12},
+       rj_arith_v_fract_f16_w32_gfx1250},
       {rj_arith_v_trunc_f16_w32_gfx950, rj_arith_v_ceil_f16_w32_gfx950,
        rj_arith_v_rndne_f16_w32_gfx950, rj_arith_v_floor_f16_w32_gfx950,
        rj_arith_v_frexp_mant_f16_w32_gfx950, nullptr, rj_arith_v_rcp_f16_w32_gfx950,
@@ -365,10 +365,12 @@ TEST(OlderHalfUnary, Bindings) {
                   flags |= wave->ieee_mode() ? RJ_ARITH_FP_IEEE_MODE : 0;
                   flags |= !gfx1250 && !wave->dx10_clamp() ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0;
                   flags |= wave->fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0;
+                  const bool gfx10_fract = op == 13 && (family.arch == rocjitsu::IsaFamily::Rdna1 ||
+                                                        family.arch == rocjitsu::IsaFamily::Rdna2);
                   const uint64_t modifiers =
                       uint64_t(omod) * RJ_ARITH_ALU_OMOD_2 | (clamp ? RJ_ARITH_ALU_CLAMP : 0) |
                       (test.abs ? RJ_ARITH_ALU_ABS_A : 0) | (test.neg ? RJ_ARITH_ALU_NEG_A : 0) |
-                      (sdwa && (family.arch == rocjitsu::IsaFamily::Cdna3 ||
+                      (sdwa && (gfx10_fract || family.arch == rocjitsu::IsaFamily::Cdna3 ||
                                 family.arch == rocjitsu::IsaFamily::Cdna4)
                            ? RJ_ARITH_ALU_SDWA
                            : 0);
@@ -376,8 +378,10 @@ TEST(OlderHalfUnary, Bindings) {
                                       : gfx1250                                   ? 2
                                       : family.arch == rocjitsu::IsaFamily::Cdna3 ? 1
                                                                                   : 0;
-                  result = uint32_t(rocjitsu::test::evaluate_unary32(calls[profile][op], flags,
-                                                                     modifiers, input));
+                  const auto call =
+                      gfx10_fract ? rj_arith_v_fract_f16_w32_gfx10 : calls[profile][op];
+                  result =
+                      uint32_t(rocjitsu::test::evaluate_unary32(call, flags, modifiers, input));
                 }
                 expected = high ? (result << 16) | (original[lane] & 0xffffU)
                                 : (cdna ? 0U : original[lane] & 0xffff0000U) | result;
