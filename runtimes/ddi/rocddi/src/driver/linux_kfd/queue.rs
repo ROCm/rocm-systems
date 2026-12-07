@@ -48,7 +48,9 @@ const MAX_WRAPPING_INDEX_SAMPLES: usize = 64;
 
 /// Expand a ring-relative native read index into one stable producer window.
 /// Sampling the write index on both sides of the read rejects a concurrent
-/// wrap that would otherwise choose the wrong lap.
+/// wrap that would otherwise choose the wrong lap. Exact expansion requires
+/// less than one ring between publication and native read-index writeback,
+/// even if a completion marker independently proves consumption.
 fn sample_wrapping_indices(
     read_mask: u64,
     mut load_write: impl FnMut() -> u64,
@@ -449,13 +451,18 @@ impl DoorbellMapping {
         Ok(address)
     }
 
-    fn close(&mut self, kfd: &connection::Kfd) -> Result<(), Error> {
+    fn close_peers(&mut self) -> Result<(), Error> {
         if let Some(handle) = self.handle {
-            for peer in self.peers.iter_mut().rev() {
+            while let Some(peer) = self.peers.last_mut() {
                 peer.close(handle)?;
+                self.peers.pop();
             }
-            self.peers.clear();
         }
+        Ok(())
+    }
+
+    fn close(&mut self, kfd: &connection::Kfd) -> Result<(), Error> {
+        self.close_peers()?;
         self.rollback_device(kfd)?;
         if let Some(storage) = &mut self.storage {
             storage
@@ -486,6 +493,50 @@ impl Drop for DoorbellMapping {
 }
 
 impl Doorbells {
+    /// The session exclusively owns the driver and has stopped admission.
+    /// Its VM bindings can still retain one another through peer doorbells.
+    /// Account for these exact references before unmapping any peer, so an
+    /// abandoned queue or allocation still prevents teardown.
+    pub(super) fn retire_session_peers(devices: &[Shared<DeviceVm>]) -> Result<(), Error> {
+        if devices.iter().all(|vm| Shared::strong_count(vm) == 1) {
+            return Ok(());
+        }
+        for target in devices {
+            let mut internal = 1; // The registry owns one reference.
+            for source in devices {
+                let mapping = source.doorbells.mapping.lock().map_err(|_| {
+                    error(ErrorKind::Internal, "doorbell mapping lock was poisoned")
+                })?;
+                if mapping.as_ref().is_some_and(|mapping| {
+                    mapping
+                        .peers
+                        .iter()
+                        .any(|peer| Shared::ptr_eq(&peer.vm, target))
+                }) {
+                    internal += 1;
+                }
+            }
+            if Shared::strong_count(target) != internal {
+                return Err(error(
+                    ErrorKind::DriverContract,
+                    "retained native VM dependencies prevent session destruction",
+                ));
+            }
+        }
+        // Keep every render VM alive until all peer unmaps succeed, including
+        // reciprocal mappings. A failed unmap keeps its owner for retry.
+        for vm in devices {
+            let mut mapping =
+                vm.doorbells.mapping.lock().map_err(|_| {
+                    error(ErrorKind::Internal, "doorbell mapping lock was poisoned")
+                })?;
+            if let Some(mapping) = mapping.as_mut() {
+                mapping.close_peers()?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn close(&mut self, kfd: &connection::Kfd) -> Result<(), Error> {
         let mapping = self
             .mapping
@@ -1782,9 +1833,11 @@ impl KfdQueue {
             ring.fill_records(&packet, request.ring_size as usize / packet.len())?;
         }
         if local_ring {
-            // A public VRAM CPU mapping may be write-combined. Drain ring
-            // initialization stores before KFD can schedule this queue.
-            fence(Ordering::SeqCst);
+            // Drain write-combined stores and read back the last ring word
+            // to complete posted PCIe writes before KFD can enable the queue.
+            let last = ring.queue_word(request.ring_size as usize - size_of::<u64>())?;
+            crate::device::gpu::queue::order_host_readback();
+            let _ = last.load(Ordering::Acquire);
         }
         let mut pointers = allocate(
             page,

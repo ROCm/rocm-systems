@@ -33,6 +33,20 @@ fn wrapping_index_snapshot_returns_a_stable_window() {
 }
 
 #[test]
+fn pm4_expands_every_read_writeback_in_the_last_producer_window() {
+    let capacity = u64::from(PM4_RING_SIZE / 4);
+    for published in [capacity, capacity + 8, 3 * capacity - 8, 3 * capacity] {
+        for lag in 0..capacity {
+            let consumed = published - lag;
+            let sample =
+                sample_wrapping_indices(capacity - 1, || published, || consumed % capacity)
+                    .unwrap();
+            assert_eq!(sample, (consumed, published));
+        }
+    }
+}
+
+#[test]
 fn wrapping_index_snapshot_stops_when_producer_never_pauses() {
     let mut write = 0_u64;
     let result = sample_wrapping_indices(
@@ -192,6 +206,7 @@ struct State {
     destroy_errno: VecDeque<i32>,
     free_errno: VecDeque<i32>,
     doorbell_map_errno: Option<i32>,
+    doorbell_unmap_errno: VecDeque<Option<i32>>,
     doorbell_maps: usize,
     doorbell_unmaps: usize,
     maps: Vec<(u64, u32)>,
@@ -324,6 +339,9 @@ impl Fixture {
                         }
                         if doorbell {
                             state.doorbell_unmaps += 1;
+                            if let Some(Some(errno)) = state.doorbell_unmap_errno.pop_front() {
+                                return Err(io::Error::from_raw_os_error(errno));
+                            }
                         } else if devices.contains(&43) {
                             if let Some(errno) = state.peer_unmap_errno.pop_front() {
                                 return Err(io::Error::from_raw_os_error(errno));
@@ -2467,6 +2485,94 @@ fn peer_device_producer_maps_each_queue_resource_once_and_retains_the_vm() {
     }
     Shared::get_mut(&mut peer).unwrap().close().unwrap();
     fixture.assert_released();
+}
+
+#[test]
+fn session_closes_peer_doorbells_in_either_activation_order() {
+    for owner_first in [true, false] {
+        let fixture = Fixture::new(true);
+        let peer = fixture.peer();
+        let mut desc = descriptor(QueueParameters::Sdma);
+        desc.device_producer = true;
+        let mut queue = fixture
+            .create_with_lifetime(desc, DriverContextLifetime::Session)
+            .unwrap();
+        queue.map_device(peer.clone()).unwrap();
+        queue.destroy().unwrap();
+        drop(queue);
+
+        let mut bindings = memory::VmBindings::with_devices_for_test(if owner_first {
+            vec![fixture.vm, peer]
+        } else {
+            vec![peer, fixture.vm]
+        });
+        bindings.shutdown().unwrap();
+        assert!(bindings.is_empty_for_test());
+        let state = fixture.state.lock().unwrap();
+        assert_eq!(state.doorbell_unmaps, 2);
+        assert!(state.buffers.is_empty());
+    }
+}
+
+#[test]
+fn reciprocal_doorbells_preserve_external_owners_and_retry_only_unfinished_unmaps() {
+    let fixture = Fixture::new(true);
+    let peer = fixture.peer();
+    for (source, target) in [(&fixture.vm, &peer), (&peer, &fixture.vm)] {
+        source.doorbells.addresses(source, 24, true).unwrap();
+        source
+            .doorbells
+            .peer_address(source, target.clone(), 24)
+            .unwrap();
+    }
+    let external = peer.clone();
+    let mut bindings = memory::VmBindings::with_devices_for_test(vec![fixture.vm, peer]);
+    assert_eq!(
+        bindings.shutdown().unwrap_err().kind(),
+        ErrorKind::DriverContract
+    );
+    assert!(fixture.state.lock().unwrap().unmaps.is_empty());
+    drop(external);
+
+    fixture
+        .state
+        .lock()
+        .unwrap()
+        .doorbell_unmap_errno
+        .extend([None, Some(errno::EBUSY)]);
+    assert_eq!(
+        bindings
+            .shutdown()
+            .unwrap_err()
+            .native_status()
+            .and_then(crate::NativeStatus::errno_code),
+        Some(errno::EBUSY)
+    );
+    assert_eq!(fixture.state.lock().unwrap().frees, 0);
+    bindings.shutdown().unwrap();
+    let state = fixture.state.lock().unwrap();
+    assert_eq!(state.unmaps, [(1, 43), (2, 42), (2, 42), (2, 43), (1, 42)]);
+    assert!(state.buffers.is_empty());
+}
+
+#[test]
+fn shutdown_retry_after_render_descriptor_consumption_skips_completed_cleanup() {
+    let mut fixture = Fixture::new(true);
+    fixture
+        .vm
+        .doorbells
+        .addresses(&fixture.vm, 24, true)
+        .unwrap();
+    // A Linux close error leaves the same consumed descriptor and retired
+    // doorbells as a successful close, but the registry still owns the VM.
+    Shared::get_mut(&mut fixture.vm).unwrap().close().unwrap();
+    assert!(fixture.vm.render().is_err());
+    let mut bindings = memory::VmBindings::with_devices_for_test(vec![fixture.vm]);
+    bindings.shutdown().unwrap();
+    assert!(bindings.is_empty_for_test());
+    let state = fixture.state.lock().unwrap();
+    assert_eq!(state.doorbell_unmaps, 1);
+    assert_eq!(state.frees, 1);
 }
 
 #[test]

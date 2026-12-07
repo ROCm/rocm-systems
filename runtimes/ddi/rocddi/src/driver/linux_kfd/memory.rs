@@ -66,6 +66,7 @@ impl VmBindings {
             .bindings
             .get_mut()
             .map_err(|_| error(ErrorKind::Internal, "VM bindings lock poisoned"))?;
+        super::queue::Doorbells::retire_session_peers(&bindings.devices)?;
         while let Some(vm) = bindings.devices.last_mut() {
             // An abandoned native resource can retain VM metadata. Keep this
             // binding and fail teardown while that dependency exists.
@@ -96,6 +97,18 @@ impl VmBindings {
     pub(super) fn is_empty_for_test(&self) -> bool {
         self.bindings.lock().unwrap().devices.is_empty()
     }
+
+    #[cfg(test)]
+    pub(super) fn with_devices_for_test(devices: Vec<Shared<DeviceVm>>) -> Self {
+        Self {
+            process: AtomicU32::new(std::process::id()),
+            bindings: Mutex::new(Bindings {
+                loss: None,
+                devices,
+            }),
+        }
+    }
+
     pub(super) fn new() -> Self {
         Self {
             process: AtomicU32::new(0),
@@ -348,10 +361,11 @@ impl DeviceVm {
             .kfd
             .check_process()
             .map_err(|e| native_error("render close process check", e))?;
-        let render = self
-            .render
-            .as_ref()
-            .ok_or_else(|| error(ErrorKind::InvalidArgument, "render endpoint was closed"))?;
+        // Linux consumes the descriptor even when close reports an error.
+        // It is taken only after all preceding cleanup has succeeded.
+        let Some(render) = self.render.as_ref() else {
+            return Ok(());
+        };
         self.vmem
             .get_mut()
             .map_err(|_| error(ErrorKind::Internal, "virtual-memory mapping lock poisoned"))?
