@@ -39,6 +39,9 @@ static void rejected_policy(void *ptr, size_t size) {
          HSA_STATUS_ERROR_INVALID_ARGUMENT);
   EXPECT(hsa_amd_svm_attributes_get(ptr, size, NULL, 1),
          HSA_STATUS_ERROR_INVALID_ARGUMENT);
+  invalid = (pair){HSA_AMD_SVM_ATTRIB_AGENT_ACCESSIBLE, device.agent.handle};
+  EXPECT(hsa_amd_svm_attributes_get(ptr, size, &invalid, 1),
+         HSA_STATUS_ERROR_INVALID_ARGUMENT);
   REQUIRE(describe(ptr).type == HSA_EXT_POINTER_TYPE_RESERVED_ADDR);
 }
 
@@ -93,6 +96,27 @@ static void policy(unsigned char *ptr, size_t page) {
   REQUIRE(get(ptr, 3 * page, HSA_AMD_SVM_ATTRIB_GLOBAL_FLAG) ==
           HSA_AMD_SVM_GLOBAL_FLAG_INDETERMINATE);
   REQUIRE(get(ptr, 3 * page, HSA_AMD_SVM_ATTRIB_PREFERRED_LOCATION) == 0);
+  REQUIRE(get(ptr + page, page, HSA_AMD_SVM_ATTRIB_GLOBAL_FLAG) ==
+          HSA_AMD_SVM_GLOBAL_FLAG_COARSE_GRAINED);
+  REQUIRE(get(ptr, page, HSA_AMD_SVM_ATTRIB_PREFETCH_LOCATION) == 0);
+
+  // Change policy on a committed page without issuing device work while
+  // access is denied. The first page keeps its independent preference.
+  pair deny[] = {{HSA_AMD_SVM_ATTRIB_PREFERRED_LOCATION, 0},
+                 {HSA_AMD_SVM_ATTRIB_AGENT_NO_ACCESS, device.agent.handle}};
+  CHECK(hsa_amd_svm_attributes_set(ptr + page, page, deny, COUNT(deny)));
+  pair query = {HSA_AMD_SVM_ATTRIB_ACCESS_QUERY, device.agent.handle};
+  CHECK(hsa_amd_svm_attributes_get(ptr + page, page, &query, 1));
+  REQUIRE(query.attribute == HSA_AMD_SVM_ATTRIB_AGENT_NO_ACCESS);
+  REQUIRE(get(ptr + page, page, HSA_AMD_SVM_ATTRIB_PREFERRED_LOCATION) == 0);
+  REQUIRE(get(ptr, page, HSA_AMD_SVM_ATTRIB_PREFERRED_LOCATION) ==
+          device.agent.handle);
+  pair restore = {HSA_AMD_SVM_ATTRIB_AGENT_ACCESSIBLE_IN_PLACE,
+                  device.agent.handle};
+  CHECK(hsa_amd_svm_attributes_set(ptr + page, page, &restore, 1));
+  query = (pair){HSA_AMD_SVM_ATTRIB_ACCESS_QUERY, device.agent.handle};
+  CHECK(hsa_amd_svm_attributes_get(ptr + page, page, &query, 1));
+  REQUIRE(query.attribute == restore.attribute);
   REQUIRE(ptr[0] == 0x3c);
 }
 
@@ -100,6 +124,8 @@ static void prefetch(unsigned char *ptr, size_t page) {
   hsa_signal_t gate = signal_with_value(1), done = signal_with_value(1);
   EXPECT(hsa_amd_svm_prefetch_async(ptr, page, (hsa_agent_t){0}, 0, NULL, done),
          HSA_STATUS_ERROR_INVALID_AGENT);
+  EXPECT(hsa_amd_svm_prefetch_async(ptr, page, host.agent, 1, NULL, done),
+         HSA_STATUS_ERROR_INVALID_ARGUMENT);
   hsa_status_t status =
       hsa_amd_svm_prefetch_async(ptr, page, host.agent, 1, &gate, done);
   if ((unsigned)status == HSA_STATUS_ERROR_NOT_SUPPORTED) {

@@ -164,9 +164,43 @@ static hsa_status_t check_agent(hsa_agent_t agent, void *arg) {
   return HSA_STATUS_SUCCESS;
 }
 
+// A host group may have a CPU-only alias and a second registration visible
+// to all GPUs. Releasing one alias must preserve both until the final unlock.
+static void overlapping_locks(void) {
+  void *page;
+  REQUIRE(posix_memalign(&page, host.granule, host.granule) == 0);
+  void *alias = NULL, *cpu = NULL;
+  hsa_agent_t bad = {0};
+  EXPECT(hsa_amd_memory_lock_to_pool(page, 64, NULL, 0, device.pool, 0, &alias),
+         HSA_STATUS_ERROR_INVALID_MEMORY_POOL);
+  EXPECT(hsa_amd_memory_lock(page, 64, &bad, 1, &alias),
+         HSA_STATUS_ERROR_INVALID_AGENT);
+  EXPECT(hsa_amd_memory_lock(page, 64, &host.agent, 0, &alias),
+         HSA_STATUS_ERROR_INVALID_ARGUMENT);
+  REQUIRE(!alias);
+  CHECK(hsa_amd_memory_lock_to_pool(page, 128, &host.agent, 1, host.pool, 0,
+                                    &cpu));
+  REQUIRE(cpu == page);
+  CHECK(hsa_amd_memory_lock(page, 64, NULL, 0, &alias));
+  hsa_amd_pointer_info_t info = describe(alias);
+  REQUIRE(info.type == HSA_EXT_POINTER_TYPE_LOCKED &&
+          info.hostBaseAddress == page);
+  REQUIRE(info.sizeInBytes == 64);
+
+  // The provider also accepts a locked agent alias in pool_free.
+  CHECK(hsa_amd_memory_pool_free(alias));
+  REQUIRE(describe(alias).type == HSA_EXT_POINTER_TYPE_LOCKED);
+  REQUIRE(describe((unsigned char *)page + 127).sizeInBytes == 128);
+  CHECK(hsa_amd_memory_unlock(page));
+  EXPECT(hsa_amd_memory_unlock(page), HSA_STATUS_ERROR_INVALID_ARGUMENT);
+  REQUIRE(describe(page).type == HSA_EXT_POINTER_TYPE_UNKNOWN);
+  free(page);
+}
+
 int main(void) {
   start();
   CHECK(hsa_iterate_agents(check_agent, NULL));
+  overlapping_locks();
   struct regions seen = {0};
   CHECK(hsa_agent_iterate_regions(device.agent, check_region, &seen));
   REQUIRE(seen.host && seen.group);
