@@ -114,6 +114,10 @@ include(GoogleTest)
 # building with the (non-TSAN) sanitizers.
 set(HIPFILE_LSAN_SUPPRESSIONS_FILE "${HIPFILE_ROOT_PATH}/cmake/lsan-suppressions.supp")
 
+# Absolute path to the ThreadSanitizer suppression file. Only applied when
+# building with the thread sanitizer.
+set(HIPFILE_TSAN_SUPPRESSIONS_FILE "${HIPFILE_ROOT_PATH}/cmake/tsan-suppressions.supp")
+
 function(hipfile_gtest_discover_tests target)
     set(forwarded_args ${ARGV})
 
