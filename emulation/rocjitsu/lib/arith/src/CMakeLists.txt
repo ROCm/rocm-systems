@@ -68,6 +68,7 @@ add_library(
     fp/fp64.cpp
     fp/frexp_exp.cpp
     fp/half_mad.cpp
+    fp/rdna_half_arithmetic.cpp
     fp/half_binary.cpp
     fp/half_exponent.cpp
     fp/half_fma.cpp

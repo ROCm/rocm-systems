@@ -195,3 +195,30 @@ TEST(FpMulF16W64Gfx1030, Arithmetic) {
       {.half_selectors = false, .compatibility_reports_status = true, .half_exact = false});
   check_status<64, true>(rj_arith_v_mul_f16_w64_gfx1030, 0x7bff, 0x4000);
 }
+
+TEST(OrdinaryRdnaHalf, PackedSelectedCausesAndLane63) {
+  uint32_t aa[64]{}, bb[64]{}, cc[64]{}, dd[64]{};
+  aa[63] = 0x7bff0000;
+  bb[63] = 0x40007c00;
+  cc[63] = 0x00013c00;
+  const uint32_t *a = aa, *b = bb, *c = cc;
+  uint32_t *d = dd;
+  for (auto call : {rj_arith_v_pk_fma_f16_w64_gfx11, rj_arith_v_pk_fma_f16_w64_gfx1201}) {
+    for (uint64_t semantics :
+         {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+      const uint64_t flags =
+          semantics | (call == rj_arith_v_pk_fma_f16_w64_gfx11 ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0);
+      const uint64_t selectors = RJ_ARITH_PK_NEG_LO_A | RJ_ARITH_PK_NEG_HI_B |
+                                 RJ_ARITH_PK_LO_A_HIGH | RJ_ARITH_PK_LO_C_HIGH |
+                                 RJ_ARITH_PK_HI_A_LOW | RJ_ARITH_PK_HI_C_LOW;
+      for (uint64_t mode : {uint64_t{0}, selectors}) {
+        uint32_t status = 0x40;
+        dd[0] = 0xdeadbeef;
+        ASSERT_EQ(call(flags, 1ULL << 63, mode, &d, &a, &b, &c, &status), RJ_ARITH_SUCCESS);
+        EXPECT_EQ(dd[63], mode ? 0x3c00fc00u : 0x7c00fe00u);
+        EXPECT_EQ(status, mode ? 0x42u : 0x6bu);
+        EXPECT_EQ(dd[0], 0xdeadbeefu);
+      }
+    }
+  }
+}

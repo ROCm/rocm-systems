@@ -84,6 +84,15 @@ approximations and may differ from hardware on NaN selection and OMOD overflow. 
 (`_gfx1250`) and RDNA2 (`_gfx10`) FP16 arithmetic entries and the gfx1250 MULLIT entry run the
 same rules in Compatibility but stay loose-only until their captures are reviewed.
 
+The ordinary RDNA FP16 ADD/SUB/SUBREV/MUL/FMA and PK_ADD/PK_MUL/PK_FMA
+entries use the `_gfx11` pre-gfx12 model (gfx1010, gfx1036, gfx1100; gfx115x
+VALU proxy) or the `_gfx1201` model. The evaluated controls include guest
+rounding, denormals, FP16_OVFL, source and destination half selection, packed
+source negation, CLAMP, and ordinary OMOD. Both packed results contribute causes.
+Flushing a nonzero tiny result raises UNDERFLOW and INEXACT even if gradual
+output would have been exact. Separate routed and CDNA entry points retain
+their encoding-specific contracts.
+
 For DOT, integer instructions and FP8/BF8 DOT4 have no FP-status output and are
 excluded. RDNA4 FP32-output `DOT2_F32_F16/BF16` accepts `bit_exact_strict_with_fp_status` and leaves flags
 unchanged, matching its documented gfx1201 behavior; true16-output DOT2 rejects

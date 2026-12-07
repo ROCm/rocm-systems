@@ -2120,11 +2120,9 @@ TEST(ArithBridgeTest, HalfBinaryVop2InlineGuestRoundingAndRejection) {
         ASSERT_TRUE(instruction.succeeded());
         const auto status =
             fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave);
-        // Strict exact numeric requests are accepted on both architectures; status is not.
-        EXPECT_EQ(status.succeeded(), policy_index != 2);
-        EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 2, 0),
-                  policy_index != 2 ? 0xdead3c01U : 0xdeadbeefU);
-        EXPECT_EQ(fixture.wave->trapsts(), 0x10U);
+        EXPECT_TRUE(status.succeeded());
+        EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 2, 0), 0xdead3c01U);
+        EXPECT_EQ(fixture.wave->trapsts(), !is_rdna3 && policy_index != 1 ? 0x32U : 0x10U);
       }
     }
   }
@@ -3449,7 +3447,7 @@ TEST(ArithBridgeTest, HalfFmaFormsRoundingPartialAccumulatorsAndState) {
               }
               auto instruction = fixture.decoder->decode_window(words);
               ASSERT_TRUE(instruction.succeeded());
-              const bool rejected = policy_index == 2 && (rdna3 || rounding != 0);
+              const bool rejected = form != 0 && policy_index == 2 && (rdna3 || rounding != 0);
               EXPECT_EQ(fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
                             .failed(),
                         rejected);
@@ -3471,7 +3469,8 @@ TEST(ArithBridgeTest, HalfFmaFormsRoundingPartialAccumulatorsAndState) {
                                        policy_index == 1 && !rejected && ((exec_mask >> lane) & 1));
               }
               const bool reporting =
-                  policy_index == 2 || (!rdna3 && policy_index == 0 && rounding == 0);
+                  form == 0 ? (!rdna3 && policy_index != 1)
+                            : policy_index == 2 || (!rdna3 && policy_index == 0 && rounding == 0);
               const uint32_t causes = reporting && !rejected ? RJ_ARITH_EXCEPTION_INPUT_DENORM |
                                                                    RJ_ARITH_EXCEPTION_INEXACT
                                                              : 0;
@@ -4052,18 +4051,15 @@ TEST(ArithBridgeTest, PackedBinaryInlineRoundingAndStrictPolicy) {
                                             {.vdst = 1, .src0 = 242, .src1 = 257, .opsel_hi = 3});
           auto instruction = fixture.decoder->decode_window(words);
           ASSERT_TRUE(instruction.succeeded());
-          // RDNA3 and RDNA4 support exact semantics without FP status, not with it.
-          const bool rejected = policy_index == 2;
-          EXPECT_EQ(
-              fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).failed(),
-              rejected);
+          ASSERT_TRUE(fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
+                          .succeeded());
           for (uint32_t lane = 0; lane < lanes; ++lane) {
             EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 1, lane),
-                      !rejected && (lane == 0 || lane == lanes - 1) ? expected[rounding]
-                                                                    : 0x0c000c00u);
+                      lane == 0 || lane == lanes - 1 ? expected[rounding] : 0x0c000c00u);
           }
-          EXPECT_EQ(fixture.wave->trapsts(), 0x10u);
-          EXPECT_EQ(fixture.recorder->writes.size(), rejected ? 0u : 1u);
+          const bool report = !is_rdna3 && (policy_index == 0 || policy_index == 2);
+          EXPECT_EQ(fixture.wave->trapsts(), report ? 0x30u : 0x10u);
+          EXPECT_EQ(fixture.recorder->writes.size(), 1u);
         }
       }
     }
@@ -4239,13 +4235,14 @@ TEST(ArithBridgeTest, PackedFmaRequiredStateAndRejectedCommit) {
           auto instruction = accumulate ? fixture.decoder->decode_window(fmac)
                                         : fixture.decoder->decode_window(fma);
           ASSERT_TRUE(instruction.succeeded());
-          const bool rejected = is_rdna3 || unsupported_rounding;
+          const bool rejected = accumulate && (is_rdna3 || unsupported_rounding);
           EXPECT_EQ(
               fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).failed(),
               rejected);
           EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 2, 0),
                     rejected ? 0x3c003c00u : 0xfe00fe00u);
-          EXPECT_EQ(fixture.wave->trapsts(), rejected ? 0x10u : 0x10u | RJ_ARITH_EXCEPTION_INVALID);
+          EXPECT_EQ(fixture.wave->trapsts(),
+                    rejected || is_rdna3 ? 0x10u : 0x10u | RJ_ARITH_EXCEPTION_INVALID);
           EXPECT_EQ(fixture.recorder->writes.size(), rejected ? 0u : 1u);
         }
       }
@@ -20094,16 +20091,17 @@ TEST(ArithBridgeTest, Gfx1150HalfArithmeticSharesRdna3ExactPolicy) {
     uint32_t mode;
     uint8_t omod = 0;
     bool clamp = false;
+    uint32_t causes = 0;
   };
   // RDNA 3 exact F16 rules: IEEE-gated sNaN preservation and tininess before rounding.
   const Case cases[] = {
-      {rdna3_5::kVAddF16Vop3, 0x7c01, 0x3c00, 0x7c01, 0},
-      {rdna3_5::kVAddF16Vop3, 0x7c01, 0x3c00, 0x7e01, Wavefront::IEEE_BIT},
+      {rdna3_5::kVAddF16Vop3, 0x7c01, 0x3c00, 0x7c01, 0, 0, false, 0x01},
+      {rdna3_5::kVAddF16Vop3, 0x7c01, 0x3c00, 0x7e01, Wavefront::IEEE_BIT, 0, false, 0x01},
       {rdna3_5::kVAddF16Vop3, 0x7c01, 0x3c00, 0x7c01, 0, 0, true},
       {rdna3_5::kVAddF16Vop3, 0x7c01, 0x3c00, 0, 0x100, 0, true},
-      {rdna3_5::kVMulF16Vop3, 0x400, 0x3bff, 0, 0x40},
-      {rdna3_5::kVSubF16Vop3, 0x3c00, 1, 0x3bff, 0xc8},
-      {rdna3_5::kVSubrevF16Vop3, 1, 0x3c00, 0x3bff, 0xc8},
+      {rdna3_5::kVMulF16Vop3, 0x400, 0x3bff, 0, 0x40, 0, false, 0x30},
+      {rdna3_5::kVSubF16Vop3, 0x3c00, 1, 0x3bff, 0xc8, 0, false, 0x22},
+      {rdna3_5::kVSubrevF16Vop3, 1, 0x3c00, 0x3bff, 0xc8, 0, false, 0x22},
       {rdna3_5::kVLdexpF16Vop3, 0x3c00, 0xffff, 0x3800, 0x3c0},
       {rdna3_5::kVAddF16Vop3, 0x7bff, 0x7bff, 0x7c00, 0, 3},
       {rdna3_5::kVAddF16Vop3, 0x7bff, 0x7bff, 0x77ff, amdgpu::Wavefront::FP16_OVFL_BIT, 3},
@@ -20138,7 +20136,8 @@ TEST(ArithBridgeTest, Gfx1150HalfArithmeticSharesRdna3ExactPolicy) {
             EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 2, lane),
                       lane == 0 || lane == lanes - 1 ? 0xdead0000U | c.expected : 0xdeadbeefU);
           }
-          EXPECT_EQ(fixture.wave->trapsts(), 0x10U);
+          EXPECT_EQ(fixture.wave->trapsts(),
+                    0x10U | (semantics == ArithmeticSemantics::Compatibility ? c.causes : 0u));
         }
       }
     }
@@ -21031,7 +21030,8 @@ TEST(ArithBridgeTest, HalfAddStrictExactAcceptancePerArchitecture) {
       }
       auto instruction = fixture.decoder->decode_window(words);
       ASSERT_TRUE(instruction.succeeded());
-      const bool rdna = arch == rocjitsu::IsaFamily::Rdna3 || arch == rocjitsu::IsaFamily::Rdna4;
+      const bool rdna = arch == rocjitsu::IsaFamily::Rdna2 || arch == rocjitsu::IsaFamily::Rdna3 ||
+                        arch == rocjitsu::IsaFamily::Rdna4;
       const bool success =
           fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).succeeded();
       SCOPED_TRACE(::testing::Message() << "arch " << int(arch) << " strict " << strict);

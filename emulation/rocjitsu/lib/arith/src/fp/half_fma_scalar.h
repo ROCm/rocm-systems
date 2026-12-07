@@ -79,8 +79,7 @@ inline uint16_t half_fma_clamp(uint16_t value) {
 // Adapted from rocjitsu shared/fp_mode.h: fma_f16 and finish_fma_f16.
 // Guest rounding, input/output denormals and architecture-specific NaN quieting.
 // A null status pointer skips reporting; otherwise OR into existing bits.
-// Reporting requires gfx12, nearest-even guest rounding, and preserved input/output denormals;
-// callers enforce this domain with half_fma_reporting_unsupported.
+// Each public entry qualifies its supported controls before enabling reporting.
 template <bool Rdna3 = false>
 inline uint16_t half_fma_value(uint16_t a, uint16_t b, uint16_t c, uint32_t instruction_flags,
                                uint64_t flags, uint32_t *exceptions = nullptr) {
@@ -178,6 +177,9 @@ inline uint16_t half_fma_value(uint16_t a, uint16_t b, uint16_t c, uint32_t inst
   }
   if (!omod && (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS)) {
     if (half_fma_tiny(value, result, rounding)) {
+      if (report && value != 0.0) {
+        *exceptions |= RJ_ARITH_EXCEPTION_UNDERFLOW | RJ_ARITH_EXCEPTION_INEXACT;
+      }
       result &= 0x8000;
     }
   }

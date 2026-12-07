@@ -2955,6 +2955,30 @@ def cdna_qualification_guard(arch: str) -> list[str]:
     return inherited_half_qualification_guard(arch)
 
 
+def rdna_half_ordinary_body(ctx: ExecuteContext, numeric_api: str, lines: list[str]) -> str:
+    """Keep routed operations on their previous entry; qualify ordinary arithmetic."""
+    arch = ctx.arch_name
+    mnemonic = ctx.inst.name
+    body = '\n'.join(lines)
+    if arch not in ('rdna1', 'rdna2', 'rdna3', 'rdna3_5', 'rdna4') or mnemonic not in {
+        'V_ADD_F16', 'V_SUB_F16', 'V_SUBREV_F16', 'V_MUL_F16', 'V_FMA_F16',
+        'V_PK_ADD_F16', 'V_PK_MUL_F16', 'V_PK_FMA_F16',
+    }:
+        return body
+    new_api = 'rj_arith_' + mnemonic.lower() + ('_gfx1201' if arch == 'rdna4' else '_gfx11')
+    routed = ctx.enc_name == 'ENC_VOP2' or arch in ('rdna3', 'rdna3_5', 'rdna4')
+    guard = '\n'.join(unqualified_half_guard())
+    if guard in body:
+        body = body.replace(guard, '  if (routed) {\n' + guard + '\n  }' if routed else '')
+    for width in (32, 64):
+        old, new = wave_api(numeric_api, width), wave_api(new_api, width)
+        body = body.replace(old, f'(routed ? {old} : {new})' if routed else new)
+    if routed:
+        body = ('  const bool routed = inst_.src0 == amdgpu::SRC_DPP || '
+                'amdgpu::dpp::is_src_dpp8(inst_.src0) || inst_.src0 == amdgpu::SRC_SDWA;\n') + body
+    return body
+
+
 def gen_packed_fma16(ctx: ExecuteContext) -> str | None:
     """Emit packed FP16 ternary arithmetic/selection or accumulator forms."""
     arch = ctx.arch_name
@@ -3076,7 +3100,7 @@ def gen_packed_fma16(ctx: ExecuteContext) -> str | None:
     ]
     if older:
         lines = ['  if (!wf.exec()) {', '    return;', '  }'] + lines
-    return '\n'.join(lines)
+    return rdna_half_ordinary_body(ctx, api, lines)
 
 
 def cdna4_qualification_guard(
@@ -3187,7 +3211,7 @@ def gen_packed_binary16(ctx: ExecuteContext) -> str | None:
         lines = inherited_half_qualification_guard('cdna1') + lines
     if arch == 'cdna5' and mnemonic == 'V_PK_ADD_F16':
         lines = inherited_half_qualification_guard(arch) + lines
-    return '\n'.join(lines)
+    return rdna_half_ordinary_body(ctx, api, lines)
 
 
 def gen_float_dot32(ctx: ExecuteContext) -> str | None:
@@ -3509,7 +3533,7 @@ def gen_float_binary16(ctx: ExecuteContext) -> str | None:
         + (', true' if arch in ('cdna1', 'cdna2', 'cdna3', 'cdna4') else '')
         + ');',
     ]
-    return '\n'.join(lines)
+    return rdna_half_ordinary_body(ctx, api, lines)
 
 
 def gen_float_fma16(ctx: ExecuteContext) -> str | None:
@@ -3628,7 +3652,7 @@ def gen_float_fma16(ctx: ExecuteContext) -> str | None:
         + (', true' if zero_extend_low else '')
         + ');',
     ]
-    return '\n'.join(lines)
+    return rdna_half_ordinary_body(ctx, api, lines)
 
 
 def gen_float_unary16(ctx: ExecuteContext) -> str | None:

@@ -13,6 +13,10 @@
 
 #include <stdint.h>
 
+namespace rocjitsu::arith {
+enum class FpArch : uint8_t { PreGfx12, Gfx12 };
+} // namespace rocjitsu::arith
+
 namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE {
 
 // gfx11 disables OMOD under IEEE mode or when output denormals are preserved.
