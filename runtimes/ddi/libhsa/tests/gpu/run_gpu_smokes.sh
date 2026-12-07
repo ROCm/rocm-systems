@@ -72,3 +72,7 @@ build_probe "$script_dir/loader_contracts.c"
 run loader_contracts "$workspace_root/ddi/libhsa/src/image/transfer/image_transfer_gfx1201.hsaco"
 build_probe "$script_dir/image_contracts.c"
 run image_contracts
+for probe in signal_contracts agent_contracts; do
+  build_probe "$script_dir/$probe.c"
+  run "$probe"
+done
