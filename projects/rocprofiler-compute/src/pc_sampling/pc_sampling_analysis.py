@@ -15,6 +15,7 @@ import pandas as pd
 
 from pc_sampling.pc_samples_derived_stats.pc_sample_pipeline import (
     PHYSICAL_PIPELINES,
+    PCSamplePipeline,
     issue_column_name,
     stall_column_name,
 )
@@ -210,6 +211,17 @@ def add_sample_weight(
     return records_df.assign(weight=weights)
 
 
+def add_sample_pipeline(records_df: pd.DataFrame) -> pd.DataFrame:
+    """Add the pipeline that runs the instruction of each sample.
+
+    A sample without an instruction type, such as a host-trap sample, gets none.
+    An instruction type that has no pipeline raises a ValueError.
+    """
+    has_inst_type = records_df["inst_type"].notna()
+    pipelines = PCSamplePipeline().calculate(records_df[has_inst_type])
+    return records_df.assign(pipeline=pipelines)
+
+
 def aggregate_pc_sample_records(
     records_df: pd.DataFrame,
     group_by: list[str],
@@ -347,7 +359,9 @@ def load_aggregated_pc_sampling(
     (code_object_id, offset, kernel_id) so each line is attributed to the kernel
     its dispatch ran, then joins the code object catalog (load_base).
     """
-    records_df = add_sample_weight(load_pc_sample_records(tool_data), sys_info)
+    records_df = add_sample_pipeline(
+        add_sample_weight(load_pc_sample_records(tool_data), sys_info)
+    )
     aggregated_df = aggregate_pc_sample_records(
         records_df,
         group_by=["code_object_id", "code_object_offset", "kernel_id"],

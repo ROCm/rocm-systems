@@ -12,7 +12,9 @@ import pandas as pd
 import pytest
 
 from pc_sampling import pc_sampling_analysis
+from pc_sampling.pc_samples_derived_stats.pc_sample_pipeline import Pipeline
 from pc_sampling.pc_sampling_analysis import (
+    add_sample_pipeline,
     add_sample_weight,
     aggregate_instruction_lines,
     aggregate_pc_sample_records,
@@ -1181,6 +1183,79 @@ def test_when_wave_count_is_missing__weight_is_missing() -> None:
     records = load_records_with_wave_counts(None, 8)
     weighted = add_sample_weight(records, {"max_waves_per_cu": 32})
     assert weighted["weight"].isna().tolist() == [True, False]
+
+
+# ═══════════════════════════════════════════════════════════════
+# add_sample_pipeline
+# ═══════════════════════════════════════════════════════════════
+
+
+def load_records_with_inst_types(
+    *offsets_and_inst_types: tuple[int, str | None],
+) -> pd.DataFrame:
+    """Load one stochastic sample per (offset, instruction type name) pair."""
+    records = [
+        make_record(
+            5,
+            offset,
+            index,
+            dispatch_id=0,
+            inst_type=None if name is None else f"{INST_PREFIX}{name}",
+        )
+        for index, (offset, name) in enumerate(offsets_and_inst_types)
+    ]
+    return load_pc_sample_records(make_tool_data(stochastic=records))
+
+
+def test_when_instruction_type_is_valu__pipeline_is_valu() -> None:
+    """The pipeline that runs the sampled instruction is added to each sample."""
+    records = load_records_with_inst_types((0x10, "VALU"))
+    piped = add_sample_pipeline(records)
+    assert piped["pipeline"].tolist() == [Pipeline.VALU]
+
+
+def test_when_sample_has_no_instruction__pipeline_is_taken_from_same_offset() -> None:
+    """A NO_INST sample takes the pipeline of the real instruction at its offset."""
+    records = load_records_with_inst_types((0x10, "NO_INST"), (0x10, "VALU"))
+    piped = add_sample_pipeline(records)
+    assert piped["pipeline"].tolist() == [Pipeline.VALU, Pipeline.VALU]
+
+
+def test_when_no_sample_at_offset_has_instruction__pipeline_is_none() -> None:
+    """An offset that only ever shows NO_INST is an internal instruction."""
+    records = load_records_with_inst_types((0x10, "NO_INST"))
+    piped = add_sample_pipeline(records)
+    assert piped["pipeline"].tolist() == [Pipeline.NONE]
+
+
+def test_when_instruction_type_is_missing__pipeline_is_missing() -> None:
+    """A sample without an instruction type gets no pipeline, and no error."""
+    records = load_records_with_inst_types((0x10, None), (0x20, "VALU"))
+    piped = add_sample_pipeline(records)
+    assert piped["pipeline"].isna().tolist() == [True, False]
+
+
+def test_when_instruction_type_is_unknown__value_error_names_it() -> None:
+    """A type with no pipeline stops the analysis instead of being skipped."""
+    records = load_records_with_inst_types((0x10, "EXPORT"), (0x20, "VALU"))
+    with pytest.raises(ValueError, match="EXPORT"):
+        add_sample_pipeline(records)
+
+
+def test_when_pipeline_is_added__records_keep_their_columns_and_are_not_changed() -> (
+    None
+):
+    """The pipeline is the only new column, and the given records stay as they were."""
+    records = load_records_with_inst_types((0x10, "VALU"))
+    piped = add_sample_pipeline(records)
+    assert list(piped.columns) == [*records.columns, "pipeline"]
+    assert "pipeline" not in records.columns
+
+
+def test_when_there_are_no_records__pipeline_column_is_empty() -> None:
+    """An empty frame, as a run without samples gives, passes through."""
+    piped = add_sample_pipeline(load_pc_sample_records(make_tool_data()))
+    assert piped["pipeline"].empty
 
 
 # ═══════════════════════════════════════════════════════════════
