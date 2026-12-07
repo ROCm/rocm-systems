@@ -954,11 +954,7 @@ class Graph {
       return nullptr;
     }
 
-    // Set Access to read write for all devices.
-    for (size_t dev_idx = 0; dev_idx < g_devices.size(); ++dev_idx) {
-      amd::Device* device = g_devices[dev_idx]->devices()[0];
-      device->SetMemAccess(ptr, size, amd::Device::VmmAccess::kReadWrite);
-    }
+    // Access is granted in GraphMemAllocNode::submit(), once the VA is mapped.
 
     return ptr;
   }
@@ -3674,8 +3670,18 @@ class GraphMemAllocNode final : public GraphNode {
       if (!relaunch || remap_needed) {
         amd::Memory* vaddr_sub_obj = amd::MemObjMap::FindMemObj(va_->getSvmPtr());
         assert(vaddr_sub_obj != nullptr);
-        queue()->device().SetMemAccess(vaddr_sub_obj->getSvmPtr(), aligned_size,
-                                       amd::Device::VmmAccess::kReadWrite);
+        amd::Device& owner = queue()->device();
+        void* mapped_va = vaddr_sub_obj->getSvmPtr();
+        if (!owner.SetMemAccess(mapped_va, aligned_size, amd::Device::VmmAccess::kReadWrite)) {
+          LogError("Graph MemAlloc node failed to set memory access on the owning device");
+          setStatus(CL_INVALID_OPERATION);
+          static_cast<hip::Stream*>(queue())->SetAsyncError(hipErrorMapFailed);
+        }
+        for (amd::Device* peer : owner.P2PAccessDevices()) {
+          if (!peer->SetMemAccess(mapped_va, aligned_size, amd::Device::VmmAccess::kReadWrite)) {
+            LogError("Graph MemAlloc node failed to set peer memory access");
+          }
+        }
 
         bool has_matching_free = (graph_->memAllocNodePtrs_.find(va_->getSvmPtr())
                                   == graph_->memAllocNodePtrs_.end());
