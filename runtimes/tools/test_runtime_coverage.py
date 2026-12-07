@@ -5,11 +5,13 @@
 import contextlib
 import csv
 import io
+import json
+import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
-import subprocess
 
 import runtime_coverage as coverage
 
@@ -69,6 +71,86 @@ class CoverageTest(unittest.TestCase):
     def test_missing_raw_profiles_fail(self):
         with self.assertRaisesRegex(ValueError, "No profiles"):
             coverage.export(Path("binary"), self.root, self.native)
+
+    def test_individual_profiles_are_checked_then_merged(self):
+        binary = Path("image")
+        base = self.root / "ctest.profraw"
+        base.touch()
+        merges = []
+
+        def run(command, *args, **kwargs):
+            if command == "llvm-profdata":
+                merges.append({p for p in args if str(p).endswith(".profraw")})
+            elif command == "llvm-cov":
+                kwargs["stdout"].write(f"SF:{self.source}\nDA:1,1\n")
+
+        with patch.object(coverage, "ROOT", self.root), patch.object(
+            coverage, "run", side_effect=run
+        ):
+            with coverage.individual_profile(binary, self.root, {}, "custom") as env:
+                custom = Path(env["LLVM_PROFILE_FILE"])
+                custom.touch()
+            coverage.export(binary, self.root, self.native)
+        self.assertEqual(merges, [{custom}, {base, custom}])
+
+    def test_custom_workload_cannot_reuse_ctest_profiles(self):
+        output = self.root / "output"
+        lib = output / "build/lib"
+        paths = {}
+
+        def run(command, *args, env):
+            if command == "cmake" and "--build" not in args:
+                self.assertEqual(args[args.index("-G") + 1], "Ninja")
+            if command == "ctest":
+                Path(env["LLVM_PROFILE_FILE"]).touch()
+            key = args[0] if command == "bash" else command
+            paths[key] = env["LD_LIBRARY_PATH"]
+
+        with patch.dict(os.environ, LD_LIBRARY_PATH="/installed"), patch.object(
+            coverage, "run", side_effect=run
+        ):
+            with self.assertRaisesRegex(ValueError, "No profiles from empty"):
+                coverage.collect(output, True, True, False, None, [Path("empty")])
+        self.assertEqual(paths["ctest"], f"{lib}:/installed")
+        self.assertEqual(paths[Path("empty")], f"{lib}:/installed")
+        self.assertEqual(
+            paths["ddi/libhsa/tests/gpu/run_kernel_comparison.sh"], "/installed"
+        )
+
+    def test_device_test_must_hit_a_line_mapped_in_the_shared_image(self):
+        self.native.write_text(f"SF:{self.source}\nDA:1,1\n")
+        artifact = {
+            "reason": "compiler-artifact",
+            "profile": {"test": True},
+            "executable": "binary",
+            "manifest_path": "Cargo.toml",
+            "target": {"name": "cts"},
+        }
+
+        def run(command, *args, **kwargs):
+            if command == "cargo":
+                output = json.dumps(artifact)
+            elif command == "llvm-profdata":
+                return
+            elif command == "llvm-cov":
+                # Only the test body ran. A successful libtest result alone
+                # cannot establish that the runtime was exercised.
+                kwargs["stdout"].write(f"SF:{self.source}\nDA:1,0\nDA:2,1\n")
+                return
+            elif "--list" in args:
+                output = "device_case: test"
+            else:
+                Path(kwargs["env"]["LLVM_PROFILE_FILE"]).touch()
+                output = "test result: ok. 1 passed; 0 failed;"
+            return subprocess.CompletedProcess([], 0, stdout=output)
+
+        with (
+            patch.object(coverage, "ROOT", self.root),
+            patch.object(coverage, "run", side_effect=run),
+            contextlib.redirect_stdout(io.StringIO()),
+            self.assertRaisesRegex(ValueError, "No runtime hits from device_case"),
+        ):
+            coverage.rust_tests(self.root, {}, {("cts", "device_case")})
 
     def test_zero_matching_tests_fail_even_if_libtest_succeeds(self):
         result = subprocess.CompletedProcess(

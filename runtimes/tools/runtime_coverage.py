@@ -4,6 +4,7 @@
 """Measure Linux runtime Rust lines reached by native clients and workspace tests."""
 
 import argparse
+from contextlib import contextmanager
 import csv
 import itertools
 import json
@@ -125,10 +126,14 @@ def run(*args, cwd=ROOT, env=None, check_result=True, **kwargs):
     return subprocess.run(args, cwd=cwd, env=env, check=check_result, **kwargs)
 
 
-def export(binary: Path, raw: Path, report: Path) -> None:
-    profiles = sorted(raw.glob("*.profraw"))
+def profile_env(env: dict, raw: Path) -> dict:
+    return env | {"LLVM_PROFILE_FILE": str(raw / "%m-%p.profraw")}
+
+
+def export(binary: Path, raw: Path, report: Path, label: str = "") -> None:
+    profiles = sorted(raw.rglob("*.profraw"))
     if not profiles:
-        raise ValueError(f"No profiles from {binary}")
+        raise ValueError(f"No profiles from {label or binary}")
     merged = report.with_suffix(".profdata")
     run("llvm-profdata", "merge", "-sparse", *profiles, "-o", merged)
     with report.open("w") as output:
@@ -141,6 +146,22 @@ def export(binary: Path, raw: Path, report: Path) -> None:
             binary,
             stdout=output,
         )
+
+
+@contextmanager
+def individual_profile(
+    binary: Path, raw: Path, env: dict, label: str, mapped: set[Line] | None = None
+):
+    """Check one invocation before including its profiles in the parent export."""
+    # The enclosing temporary directory owns this run through the final merge.
+    case = Path(tempfile.mkdtemp(dir=raw))
+    yield profile_env(env, case)
+    report = case / "case.lcov"
+    export(binary, case, report, label)
+    _, hit = read_lines(report, ROOT)
+    # A Rust test binary also maps test code absent from the shared image.
+    if not hit or (mapped is not None and hit.isdisjoint(mapped)):
+        raise ValueError(f"No runtime hits from {label}")
 
 
 def run_tests(binary, cwd, env, expected, *flags):
@@ -166,6 +187,7 @@ def run_tests(binary, cwd, env, expected, *flags):
 
 def rust_tests(directory: Path, env: dict, cases: set[tuple[str, str]]) -> None:
     pending = cases.copy()
+    mapped = read_lines(directory / "native.lcov", ROOT)[0] if cases else set()
     artifacts = run(
         "cargo",
         "test",
@@ -216,14 +238,17 @@ def rust_tests(directory: Path, env: dict, cases: set[tuple[str, str]]) -> None:
         if not enabled and not extra:
             continue
         with tempfile.TemporaryDirectory(dir=directory) as tmp:
-            profile = env | {"LLVM_PROFILE_FILE": f"{tmp}/%m-%p.profraw"}
+            raw = Path(tmp)
             if enabled:
-                run_tests(binary, cwd, profile, len(enabled), "--test-threads=1")
+                run_tests(
+                    binary, cwd, profile_env(env, raw), len(enabled), "--test-threads=1"
+                )
             # Some tests own process-wide HSA state and require a fresh process.
             for name in extra:
-                run_tests(binary, cwd, profile, 1, "--ignored", "--exact", name)
+                with individual_profile(binary, raw, env, name, mapped) as profile:
+                    run_tests(binary, cwd, profile, 1, "--ignored", "--exact", name)
                 pending.remove((target, name))
-            export(binary, Path(tmp), directory / f"test-{i}-{binary.name}.lcov")
+            export(binary, raw, directory / f"test-{i}-{binary.name}.lcov")
 
     if pending:
         raise ValueError(f"Missing requested device tests: {sorted(pending)}")
@@ -260,6 +285,8 @@ def collect(
     home = Path(env.get("CARGO_HOME", Path.home() / ".cargo")).resolve()
     run(
         "cmake",
+        "-G",
+        "Ninja",
         "-S",
         ROOT,
         "-B",
@@ -270,10 +297,18 @@ def collect(
     )
     run("cmake", "--build", build, "--parallel", env=env)
     with tempfile.TemporaryDirectory(dir=directory) as tmp:
-        profile = env | {"LLVM_PROFILE_FILE": f"{tmp}/%m-%p.profraw"}
+        raw = Path(tmp)
+        image = lib / "libhsa-runtime64.so.1"
+        profile = profile_env(env, raw)
         if gpu:
             profile["AMDF_REQUIRE_GPU"] = "1"
             profile["AMDF_REQUIRE_KERNEL_SDMA"] = "1"
+        # Prefer the staged SONAME over installed copies. Keep the comparison
+        # script's original search path for HIP and its reference runtime.
+        search = env.get("LD_LIBRARY_PATH")
+        staged = profile | {
+            "LD_LIBRARY_PATH": f"{lib}:{search}" if search else str(lib)
+        }
         # Keep the static smoke and build helpers out of the shared image profile.
         run(
             "ctest",
@@ -284,10 +319,12 @@ def collect(
             "-E",
             r"^amdf\.smoke\.static$",
             "--output-on-failure",
+            "--output-junit",
+            directory / "ctest.xml",
             "--no-tests=error",
             "--timeout",
             "180",
-            env=profile,
+            env=staged,
         )
         if gpu:
             run(
@@ -302,12 +339,13 @@ def collect(
             run(
                 "bash",
                 "ddi/libhsa/tests/gpu/run_kernel_comparison.sh",
-                lib / "libhsa-runtime64.so.1",
+                image,
                 env=profile,
             )
         for workload in workloads:
-            run(workload, lib, env=profile)
-        export(lib / "libhsa-runtime64.so.1", Path(tmp), directory / "native.lcov")
+            with individual_profile(image, raw, staged, str(workload)) as custom:
+                run(workload, lib, env=custom)
+        export(image, raw, directory / "native.lcov")
     rust_tests(directory, env, device_cases(gpu, ais is not None))
 
 
