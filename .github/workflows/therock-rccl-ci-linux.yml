@@ -98,7 +98,7 @@ jobs:
         with:
           repository: "ROCm/TheRock"
           path: "TheRock"
-          ref: ca768a2d07f0166d586de37b5460edca63512b24 # 2026-11-27
+          ref: 6556692441938aa778423281e998f54c116b38cd # 2026-12-04
 
       - name: Install python deps
         run: |

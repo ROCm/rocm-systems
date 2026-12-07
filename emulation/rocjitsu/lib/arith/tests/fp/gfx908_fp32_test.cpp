@@ -69,7 +69,7 @@ template <bool Multiply, int Lanes, typename Call> void check_causes(Call call) 
               uint32_t status = 0x80000000;
               const int error = call(flags, exec_mask, sample.modifiers, result.v + aliasing_offset,
                                      result.v, result.v + 1, &status);
-              if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+              if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
                 EXPECT_EQ(error, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
                 result.expect_preserved(input, 0, 0);
                 EXPECT_EQ(status, 0x80000000U);

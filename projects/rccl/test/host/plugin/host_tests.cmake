@@ -38,6 +38,9 @@ set(_MICRO_PLUGIN_DEFS
   PROFILER_V6_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/plugin/profiler/profiler_v6.cc"
   PROFILER_V7_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/plugin/profiler/profiler_v7.cc"
   PROFILER_V8_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/plugin/profiler/profiler_v8.cc"
+  TUNER_V5_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/plugin/tuner/tuner_v5.cc"
+  TUNER_V6_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/plugin/tuner/tuner_v6.cc"
+  TUNER_V7_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/plugin/tuner/tuner_v7.cc"
   # src/CMakeLists.txt lists plugin/rma.cc before rma/rma.cc, so it keeps its own name.
   RMA_PLUGIN_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/plugin/rma.cc"
   RMA_V14_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/plugin/rma/rma_v14.cc"
@@ -170,4 +173,16 @@ rccl_add_plugin_micro_binary(rccl-UnitTestsMicroPluginRmaV15 rma/rma-v15-test.cc
 rccl_add_plugin_micro_binary(rccl-UnitTestsMicroPluginTunerCsvTuner tuner/csv-tuner-test.cc
   SOURCES
     fakes/env_fakes.cc
+    fakes/nccl_fakes.cc)
+
+rccl_add_plugin_micro_binary(rccl-UnitTestsMicroPluginTunerV5 tuner/tuner-v5-test.cc
+  SOURCES
+    fakes/nccl_fakes.cc)
+
+rccl_add_plugin_micro_binary(rccl-UnitTestsMicroPluginTunerV6 tuner/tuner-v6-test.cc
+  SOURCES
+    fakes/nccl_fakes.cc)
+
+rccl_add_plugin_micro_binary(rccl-UnitTestsMicroPluginTunerV7 tuner/tuner-v7-test.cc
+  SOURCES
     fakes/nccl_fakes.cc)

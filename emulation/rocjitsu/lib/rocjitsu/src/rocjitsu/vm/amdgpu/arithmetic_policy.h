@@ -17,9 +17,9 @@ namespace rocjitsu::amdgpu {
 /// @brief rj-arith semantics modes, before placement in the flags bit field.
 enum class ArithmeticSemantics : uint8_t {
   Loose = 0,
-  BitExactEmpiricalAllowLoose = 1,
-  BitExactEmpiricalNoFpStatus = 2,
-  BitExactEmpirical = 3,
+  BitExactBestEffort = 1,
+  BitExactStrict = 2,
+  BitExactStrictWithFpStatus = 3,
   // Temporary per-instruction migration policy; outside the 0..3 ordering.
   Compatibility = 7,
 };
