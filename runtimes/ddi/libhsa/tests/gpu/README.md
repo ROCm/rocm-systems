@@ -22,9 +22,14 @@ private tooling hook. It notifies each pair in reverse reservation order
 and reuses every slot once. It checks both GPU completion and public ring
 consumption before reusing a signal.
 
-The PC sampling probe checks extension and configuration queries. When
-sampling is unavailable, it also checks that session creation preserves the
-output handle. Each probe has a 30-second subprocess watchdog.
+The PC sampling probe checks extension and configuration queries. On a
+supported agent it needs an available sampling session. It checks creation,
+repeated start and stop, flush, restart and destruction while active.
+Run it on an idle GPU. It does not require sample delivery. See the
+[observed GFX1201 dispatch stall](../../README.md#debugger-and-trap-ownership)
+before enabling sampling under load. When sampling is unsupported, the
+probe checks that creation preserves the output handle.
+Each probe has a 30-second subprocess watchdog.
 
 The logging probe writes a queue creation record to a caller-owned C `FILE*`,
 disables logging before closing that stream, and checks its contents. It then
