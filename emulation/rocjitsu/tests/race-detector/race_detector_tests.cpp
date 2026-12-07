@@ -2185,6 +2185,26 @@ TEST(RaceDetector, Dtl_LaneWritesReportWhatTheUnconditionalLaneChecksReport) {
   }
 }
 
+TEST(RaceDetector, Dtl_WriteConflictsInOneClassAreWhatMayConflictReports) {
+  // With one order class for both directions, the two members of
+  // mayWriteConflict() are what mayConflict() ORs together for a write.
+  for (const LaneWriteCase &c : kLaneWriteCases) {
+    SCOPED_TRACE(c.name);
+    RaceTestBuilder b = makeAsyncDtlTest();
+    issuePendingAccess(b, c);
+    const IntervalSet intervals =
+        b.directToLdsIntervals(kLaneWriteAddresses, /*bytesPerLane=*/4, kLaneWriteExec);
+    for (MemoryOrderClass order :
+         {MemoryOrderClass::VMEM, MemoryOrderClass::ASYNC_LOAD, MemoryOrderClass::UNORDERED}) {
+      SCOPED_TRACE(static_cast<int>(order));
+      const RaceDetector::WriteConflicts conflicts =
+          b.detector().mayWriteConflict(intervals, WaveId{0}, order, order);
+      EXPECT_EQ(b.detector().mayConflict(intervals, WaveId{0}, /*isWrite=*/true, order),
+                conflicts.withReads || conflicts.withWrites);
+    }
+  }
+}
+
 TEST(RaceDetector, Dtl_LaneWritesCheckEveryLanesReadsBeforeAnyLanesWrites) {
   // A pending write under lane 1 and a pending read under lane 3. The read
   // conflict is raised first although its lane is the later one, so the one
