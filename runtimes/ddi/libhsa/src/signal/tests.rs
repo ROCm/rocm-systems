@@ -301,6 +301,53 @@ fn dispatcher_does_not_invoke_queued_callbacks_after_callback_requests_stop() {
     assert_eq!(probe.later_calls.load(Ordering::Relaxed), 0);
 }
 
+#[test]
+fn ready_signal_runs_before_a_long_callback_backlog_drains() {
+    unsafe extern "C" fn ready(_: SignalValue, arg: *mut c_void) -> bool {
+        // SAFETY: This is the same live stop probe used by the queued functions.
+        unsafe { stop_dispatcher_from_callback(arg) };
+        false
+    }
+
+    let storage = AmdSignal::user(1);
+    let probe = StopDispatcherProbe {
+        stop: AtomicBool::new(false),
+        later_calls: AtomicU64::new(0),
+    };
+    // SAFETY: Dispatch runs synchronously while the signal and probe are live.
+    let arg = unsafe { CallbackArg::new((&raw const probe).cast_mut().cast()) };
+    let (sender, receiver) = std::sync::mpsc::channel();
+    sender
+        .send(AsyncRequest::Signal {
+            signal: HsaSignal {
+                handle: (&raw const storage) as u64,
+            },
+            condition: SIGNAL_CONDITION_EQ,
+            compare_value: 1,
+            handler: ready,
+            arg,
+        })
+        .unwrap();
+    for _ in 0..256 {
+        sender
+            .send(AsyncRequest::Function {
+                callback: count_later_callback,
+                arg,
+            })
+            .unwrap();
+    }
+    // Even an unbounded drain will finish, so failure needs no timeout.
+    sender
+        .send(AsyncRequest::Function {
+            callback: stop_dispatcher_from_callback,
+            arg,
+        })
+        .unwrap();
+    run_async_dispatcher(&receiver, &probe.stop);
+    assert!(probe.stop.load(Ordering::Acquire));
+    assert!(probe.later_calls.load(Ordering::Relaxed) < 256);
+}
+
 /// Calls HSA shutdown from an asynchronous callback.
 unsafe extern "C" fn shutdown_from_async_callback(arg: *mut c_void) {
     // SAFETY: The test retains this atomic until the dispatcher exits.
