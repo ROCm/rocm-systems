@@ -455,3 +455,10 @@ TEST_F(EnqueueMicrotest, ComputeP2pChannels_MinPartSizeCapsSmallTransfersAndIsNo
   EXPECT_EQ(1, computeP2pChannels(/*bytes=*/256, /*min=*/8, /*max=*/8, /*stepSize=*/1024, /*nNodes=*/2));
 }
 
+// The doubling guard is `nChannels <= nChannelsMax / 2`, so the last legal step lands exactly on
+// nChannelsMax and a part still over maxPartSize cannot push past it.
+TEST_F(EnqueueMicrotest, ComputeP2pChannels_DoublingStopsAtTheChannelCap) {
+  EXPECT_EQ(8, computeP2pChannels(/*bytes=*/1 << 20, /*min=*/1, /*max=*/8, /*stepSize=*/1024, /*nNodes=*/1));
+  EXPECT_EQ(4, computeP2pChannels(/*bytes=*/1 << 20, /*min=*/1, /*max=*/4, /*stepSize=*/1024, /*nNodes=*/1));
+}
+
