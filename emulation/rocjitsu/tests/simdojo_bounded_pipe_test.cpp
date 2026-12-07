@@ -78,6 +78,29 @@ TEST(BoundedPipeTest, CompletesOneRequestPerTickAfterSkippedCycles) {
   EXPECT_TRUE(pipe.empty());
 }
 
+TEST(BoundedPipeTest, NextEventCycleIsTheNextTickThatDoesAnything) {
+  BoundedPipe<int> pipe(4, 4);
+  EXPECT_EQ(pipe.next_event_cycle(0), UINT64_MAX);
+  send(pipe, 1);
+  send(pipe, 2);
+  // Queued requests are admitted on the next tick.
+  EXPECT_EQ(pipe.next_event_cycle(0), 1u);
+  EXPECT_FALSE(pipe.tick(1).has_value()); // Admits 1, done at 5.
+  EXPECT_EQ(pipe.next_event_cycle(1), 2u);
+  EXPECT_FALSE(pipe.tick(2).has_value()); // Admits 2, done at 6.
+  EXPECT_EQ(pipe.next_event_cycle(2), 5u);
+  // Ticks before the event change nothing.
+  EXPECT_FALSE(pipe.tick(3).has_value());
+  EXPECT_FALSE(pipe.tick(4).has_value());
+  EXPECT_EQ(pipe.next_event_cycle(4), 5u);
+  EXPECT_EQ(pipe.tick(5), std::optional<int>(1));
+  EXPECT_EQ(pipe.next_event_cycle(5), 6u);
+  // An owner that skipped past a completion ticks it on the next cycle.
+  EXPECT_EQ(pipe.next_event_cycle(9), 10u);
+  EXPECT_EQ(pipe.tick(10), std::optional<int>(2));
+  EXPECT_EQ(pipe.next_event_cycle(10), UINT64_MAX);
+}
+
 TEST(BoundedPipeTest, ReservedSpaceCountsAgainstTheDepth) {
   BoundedPipe<int> pipe(1, 2);
   pipe.reserve();

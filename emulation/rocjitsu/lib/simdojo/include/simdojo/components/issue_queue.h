@@ -53,6 +53,13 @@ public:
   /// @brief Whether no entry is queued.
   bool empty() const { return entries_.empty(); }
 
+  /// @brief The cycle the oldest entry may leave, or UINT64_MAX when none is queued.
+  /// @details No entry leaves before it: an owner with nothing else to do
+  /// may sleep until then.
+  uint64_t next_ready_cycle() const {
+    return entries_.empty() ? UINT64_MAX : entries_.front().ready_cycle;
+  }
+
 private:
   struct Entry {
     T value;

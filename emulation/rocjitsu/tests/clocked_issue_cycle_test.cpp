@@ -31,6 +31,8 @@ constexpr uint32_t kMovS5 = 0xBE850087u;      // s_mov_b32 s5, 7
 constexpr uint32_t kNop = 0xBF800000u;        // s_nop 0
 constexpr uint32_t kEndpgm = 0xBFB00000u;     // s_endpgm
 constexpr uint32_t kMoveVector = 0x7E000281u; // v_mov_b32 v0, 1
+constexpr uint64_t kLoadProgram = 0x3000;
+constexpr std::array<uint32_t, 2> kLoad{0xF4000100u, 0xF8000000u}; // s_load_b32 s4, s[0:1], 0x0
 
 constexpr uint32_t kSlots = 2;
 constexpr uint32_t kSgprs = 104;
@@ -50,18 +52,20 @@ void make_cu(std::unique_ptr<ComputeUnitCore> &cu, GpuMemory &memory, L2Cache &l
       rocjitsu::test::initialize_compute_unit(cu, "clocked_cu", config, &memory, &l2));
 }
 
-/// Identity translation whose instruction fetches can be made to retry.
+/// Identity translation whose instruction fetches and reads can be made to retry.
 class RetryingFetchTranslator final : public AddressSpaceTranslator {
 public:
   VmTranslationResult translate(uint64_t address, std::size_t size,
                                 VmAccessKind access) const override {
-    if (access == VmAccessKind::Execute && fetch_unavailable) {
+    if ((access == VmAccessKind::Execute && fetch_unavailable) ||
+        (access == VmAccessKind::Read && read_unavailable)) {
       return {.outcome = VmAccessOutcome::Unavailable, .translation = {}};
     }
     return identity_.translate(address, size, access);
   }
 
   bool fetch_unavailable = true;
+  bool read_unavailable = false;
 
 private:
   IdentityAddressSpaceTranslator identity_;
@@ -160,6 +164,124 @@ TEST_F(ClockedIssueCycleTest, WaitsProgressAfterChangingWaitKindAndReusingSlot) 
   waves[0]->set_state(WfState::WAITCNT);
   EXPECT_EQ(cu->run_issue_cycle(0b01), 0b01u);
   EXPECT_EQ(waves[0]->pc, kProgram + 4);
+}
+
+TEST_F(ClockedIssueCycleTest, SkippedIdleCyclesMatchRunCycles) {
+  // Two CUs in the same state: one runs idle cycles, the other skips them.
+  GpuMemory other_memory{"clocked_memory_skip"};
+  L2Cache other_l2{"clocked_l2_skip"};
+  std::unique_ptr<ComputeUnitCore> other;
+  ASSERT_NO_FATAL_FAILURE(make_cu(other, other_memory, other_l2));
+  const std::array words{kMovS5, kNop, kEndpgm};
+  for (size_t i = 0; i < words.size(); ++i) {
+    other_memory.write32(kProgram + i * 4, words[i]);
+  }
+  std::array<Wavefront *, kSlots> other_waves{};
+  for (uint32_t slot = 0; slot < kSlots; ++slot) {
+    other_waves[slot] = other->dispatch_wf(/*wg_id=*/slot, kProgram, kSgprs, kVgprs);
+    ASSERT_NE(other_waves[slot], nullptr);
+  }
+  for (auto *cu_waves : {&waves, &other_waves}) {
+    // Wave 0's sleep burns only once its s_nop delay has passed.
+    (*cu_waves)[0]->delay_nop_issue(2);
+    (*cu_waves)[0]->set_sleep_cycles(5);
+    (*cu_waves)[1]->set_sleep_cycles(2);
+  }
+  EXPECT_TRUE(cu->issue_cycle_idle());
+  for (int cycle = 0; cycle < 5; ++cycle) {
+    EXPECT_EQ(cu->run_issue_cycle(0), 0u);
+    EXPECT_TRUE(cu->issue_cycle_idle());
+  }
+  const uint64_t before = other->cycle_count();
+  other->skip_idle_issue_cycles(5);
+  EXPECT_EQ(other->cycle_count(), before + 5);
+  EXPECT_EQ(other->cycle_count(), cu->cycle_count());
+  for (uint32_t slot = 0; slot < kSlots; ++slot) {
+    EXPECT_EQ(other_waves[slot]->sleep_cycles(), waves[slot]->sleep_cycles());
+    EXPECT_EQ(other_waves[slot]->pc, waves[slot]->pc);
+  }
+  EXPECT_EQ(waves[0]->sleep_cycles(), 2u);
+  EXPECT_EQ(waves[1]->sleep_cycles(), 0u);
+  for (auto *wave : other_waves) {
+    wave->halt();
+  }
+}
+
+TEST_F(ClockedIssueCycleTest, StateChangesAtCycleStartAreNotIdle) {
+  EXPECT_TRUE(cu->issue_cycle_idle());
+  // A satisfied wait resumes, and a drained s_endpgm halts, at the next cycle.
+  waves[0]->set_state(WfState::WAITCNT);
+  EXPECT_FALSE(cu->issue_cycle_idle());
+  waves[0]->set_state(WfState::RUNNING);
+  waves[1]->set_state(WfState::ENDING);
+  EXPECT_FALSE(cu->issue_cycle_idle());
+  waves[1]->set_state(WfState::RUNNING);
+  // Each wave is its own workgroup, so one at a barrier releases it.
+  waves[0]->set_state(WfState::BARRIER);
+  EXPECT_FALSE(cu->issue_cycle_idle());
+  (void)cu->run_issue_cycle(0);
+  EXPECT_EQ(waves[0]->state(), WfState::RUNNING);
+  EXPECT_TRUE(cu->issue_cycle_idle());
+  // A GWS waiter is polled every cycle.
+  waves[1]->set_state(WfState::GWS_WAIT);
+  EXPECT_FALSE(cu->issue_cycle_idle());
+  waves[1]->set_state(WfState::RUNNING);
+  EXPECT_TRUE(cu->issue_cycle_idle());
+}
+
+TEST_F(ClockedIssueCycleTest, SleepIsIdleUnlessSingleStepCancelsIt) {
+  waves[0]->set_sleep_cycles(3);
+  EXPECT_TRUE(cu->issue_cycle_idle());
+  // A single-step request cancels the sleep at the next cycle.
+  waves[0]->set_debug_single_step(true);
+  EXPECT_FALSE(cu->issue_cycle_idle());
+  // A single-stepping wave that is not sleeping changes only when it issues.
+  waves[0]->set_sleep_cycles(0);
+  EXPECT_TRUE(cu->issue_cycle_idle());
+  waves[0]->set_debug_single_step(false);
+}
+
+TEST_F(ClockedIssueCycleTest, SplitAndClusterBarrierWaitersAreIdle) {
+  // A split workgroup barrier wait is released by another wave's signal, and
+  // a cluster barrier wait by the CP, never by the cycle itself.
+  waves[0]->restore_rdna4_checkpoint_barriers(0, kWorkgroupBarrierBit);
+  waves[1]->restore_rdna4_checkpoint_barriers(0, kClusterBarrierBit);
+  ASSERT_EQ(waves[0]->state(), WfState::BARRIER);
+  ASSERT_EQ(waves[1]->state(), WfState::BARRIER);
+  EXPECT_TRUE(cu->issue_cycle_idle());
+  EXPECT_EQ(cu->run_issue_cycle(0), 0u);
+  EXPECT_EQ(waves[0]->state(), WfState::BARRIER);
+  EXPECT_EQ(waves[1]->state(), WfState::BARRIER);
+}
+
+TEST_F(ClockedIssueCycleTest, RetainedMemoryAccessIsNotIdle) {
+  GpuVm vm;
+  auto translator = std::make_shared<RetryingFetchTranslator>();
+  translator->fetch_unavailable = false;
+  translator->read_unavailable = true;
+  const AddressSpaceHandle address_space =
+      vm.register_address_space(0, translator, std::make_shared<GpuMemoryPhysicalAccess>(memory));
+  ASSERT_TRUE(address_space);
+  cu->set_gpu_vm(&vm);
+  waves[0]->set_address_space(address_space);
+  for (size_t i = 0; i < kLoad.size(); ++i) {
+    memory.write32(kLoadProgram + i * 4, kLoad[i]);
+  }
+  memory.write32(kLoadProgram + kLoad.size() * 4, kEndpgm);
+  waves[0]->pc = kLoadProgram;
+  cu->write_sgpr(waves[0]->sgpr_alloc().base, static_cast<uint32_t>(kProgram));
+  cu->write_sgpr(waves[0]->sgpr_alloc().base + 1, 0);
+
+  // The load's backing is unavailable, so the scalar pipeline retains it.
+  (void)cu->run_issue_cycle(0b01);
+  EXPECT_EQ(waves[0]->state(), WfState::VM_RETRY);
+  EXPECT_FALSE(cu->issue_cycle_idle());
+  translator->read_unavailable = false;
+  for (int cycle = 0; cycle < 8 && !cu->issue_cycle_idle(); ++cycle) {
+    (void)cu->run_issue_cycle(0);
+  }
+  EXPECT_TRUE(cu->issue_cycle_idle());
+  EXPECT_EQ(cu->read_sgpr(waves[0]->sgpr_alloc().base + 4), kMovS5);
 }
 
 TEST_F(ClockedIssueCycleTest, RetriedFetchDoesNotIssue) {
