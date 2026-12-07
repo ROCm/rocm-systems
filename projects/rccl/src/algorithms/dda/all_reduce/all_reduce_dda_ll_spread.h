@@ -322,10 +322,8 @@ __launch_bounds__(kDdaLLSpreadThreads)
   ddaSetLLEpoch(epochDev, epochLen, blockIdx.x, gridDim.x, flag);
 }
 
-// LL one-shot with its (peer, packet) items spread over a block's threads, for comms with many peers. Block b owns
-// packets [p0, p1) on every rank, so it waits only on block b of its peers. A thread pushes and polls a few items, so
-// it keeps several stores and polls in flight rather than walking every peer; each packet then folds ranks 0..n-1 in
-// rank order from LDS, bitwise the LL one-shot's result. Scratch layout, slot geometry and epoch are the LL one-shot's.
+// LL one-shot with its (peer, packet) items spread over a block's threads, for comms with many peers. Each packet folds
+// ranks 0..n-1 in rank order, bitwise the LL one-shot's result, on the LL one-shot's scratch layout, slots and epoch.
 template <typename T>
 #if defined(USE_ROCM)
 __launch_bounds__(kDdaLLSpreadThreads)

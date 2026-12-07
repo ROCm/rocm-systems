@@ -293,22 +293,8 @@ static DdaArLLTierLaunch ddaArLL128PeerParOneShotLaunch(const ncclComm* comm, si
   return launch;
 }
 
-// The LL one-shot tier's launch of a `bytes` message: the rule's one-shot or spread (ddaArLLOneShotTierGeom), except
-// where ddaArLLGfx1250Uncapped, which picks by bytes, one-shot wire, egress and fold rounds:
-//  1. the LL peer-parallel one-shot up to kDdaArLLPeerParMaxBytes once the one-shot block's wire, (nRanks - 1) x 16 B x
-//     packets, reaches kDdaArLLPeerParMinBlockWire, where its grid holds at most kDdaArLLPeerParBlockItems items a
-//     block. RCCL_DDA_LL_AR_PEER_PARALLEL=0 keeps the rule's launch;
-//  2. while the AllReduce LL128 tier is on, a slice group folds in at most kDdaArLL128PeerParMaxRankRounds rounds and
-//     ddaArLL128PeerPar allows the peer-parallel kernel:
-//     a. the LL128 peer-parallel one-shot up to kDdaArLL128PeerParMaxEgress, where the spread rule on full-width blocks
-//        picks the spread on shards below kDdaArLL128PeerParMaxSpreadShard, or the rule runs the one-shot from
-//        kDdaArLL128PeerParMinEgress; past one fold round only with the split send;
-//     b. past that egress, the LL128 peer-parallel two-shot on whole 16 B shards of kDdaArLL128PeerParTwoShotMinShard;
-//  3. else the rule's launch.
-// Under the EFFICIENCY or ZERO CTA policy a pick runs only on at most the rule's blocks (ddaArLLPickGridOk).
-// Every rank must take the same kernel family, as LL and LL128 slots and flags differ, so the pick keys only on
-// comm-wide facts, never on this rank's buffers: in place takes the out-of-place launch, and any alignment launches.
-// Every grid stays within ddaArLLPickMaxBlocks.
+// The LL one-shot tier's launch: the rule's (ddaArLLOneShotTierGeom), or a peer-parallel pick. Every rank must take the
+// same kernel family, as LL and LL128 slots and flags differ, so the picks key on comm-wide facts, never on buffers.
 static DdaArLLTierLaunch ddaArLLOneShotTierPick(ncclComm* comm, size_t bytes, rcclDdaLaunchCap cap) {
   bool spread = false;
   const auto geom = ddaArLLOneShotTierGeom(comm, bytes, cap, &spread);
@@ -389,9 +375,8 @@ template <typename T>
 using DdaArLL128Kernel = void (*)(T* const*, T*, const T*, size_t, int, int, uint32_t*, int, size_t, size_t,
                                   dda::common::DdaKernelParams);
 
-// Launches an LL128 pick of ddaArLLOneShotTierPick on the LL128 tiers' slots and the shared LL epoch, with a wire slice
-// of LDS a warp. Buffers not both 16 B aligned take the kAligned=false instance (runtime ranks only, as such calls are
-// rare), whose wire is the aligned instance's.
+// Launches an LL128 pick of ddaArLLOneShotTierPick. Unaligned buffers take the kAligned=false instance, runtime ranks
+// only as such calls are rare; its wire matches the aligned instance's, so the rank still meets its peers.
 template <typename T>
 static ncclResult_t ddaArLLTierLL128Launch(const DdaArLLTierLaunch& launch, const void* sendbuff, void* recvbuff,
                                            size_t count, ncclComm* comm, cudaStream_t stream) {
@@ -697,9 +682,8 @@ static ncclResult_t ncclAllReduceDdaFabricLLTwoShotTyped(const void* sendbuff, v
   const dim3 block = geom.second;
 
   T** peers = reinterpret_cast<T**>(comm->ddaPeerPtrsDev);
-  // Same epoch counter and banks as the other LL and LL128 tiers. An LL poll reads words 1 and 3 of a line as its
-  // flags: a line an earlier LL call left holds an older epoch there, but one an LL128 call left may hold payload,
-  // so it passes only if both words happen to equal this call's epoch (data-dependent and rare).
+  // Shares epoch and banks with the LL128 tiers: an LL128 line's payload passes this poll only if its words 1 and 3
+  // both equal this call's epoch (data-dependent and rare).
   uint32_t* epochDev = comm->ddaLLEpochDev;
   const int epochLen = comm->ddaLLEpochLen;
   const size_t bankSize = ddaBankSize(comm->ddaScratchBytes);

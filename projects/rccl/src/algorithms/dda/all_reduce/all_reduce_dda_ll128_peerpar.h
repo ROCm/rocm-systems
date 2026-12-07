@@ -99,12 +99,9 @@ __device__ __forceinline__ bool ddaLL128ArPeerPoll(const uint64_t* wire, uint64_
 #endif
 }
 
-// The split send's in-place guard. In place a team block unpacks slice s over the sendbuff bytes the sender columns
-// read, so each column marks a slice once it has read it and the unpacking warp waits for every column's mark. Marks
-// live in my own slot of my own scratch bank, which no rank sends to: column c's mark for slice s is word
-// s * (nRanks - 1) + c, set to the call's flag. A stale mark holds an older epoch in both halves, which neither a later
-// call nor an LL or LL128 poll accepts, so marks need no reset. A slot holds the marks of up to
-// kDdaLL128WireWordsPerSlice columns.
+// The split send's in-place guard: a team block unpacks slice s over sendbuff bytes the sender columns read, so the
+// unpack waits for every column's read mark. Marks sit in my own slot of my own bank, which no rank sends to, at word
+// s * (nRanks - 1) + col with the call's flag; a stale mark holds an older epoch in both halves, so none needs a reset.
 
 // Marks the slice this sender warp has just read. The release waits for the wave's loads, so all of its lanes' reads
 // of the slice are done before a team warp can see the mark.
@@ -230,17 +227,12 @@ __device__ __forceinline__ bool ddaLL128ArPeerFold(DdaLL128Pair (*lds)[kDdaLL128
 // iterations. Without the split send a slice belongs to one group in both phases,
 // and only that group writes it, after all of its reads, so an in-place call is safe.
 //
-// kSplitSend (ddaAllReduceFlatLL128PeerParSplitSend) moves phase 1 off the groups:
-// blocks [teamBlocks, gridDim.x) are nRanks - 1 sender columns of equal height, one
-// per peer, whose warps push every slice to that peer; the team blocks
-// [0, teamBlocks) run phase 2 only. In place the read marks (ddaLL128ArWaitRead)
-// hold each slice's unpack until every column has read it.
+// kSplitSend moves phase 1 to nRanks - 1 sender columns, one per peer, after the
+// team blocks; in place each unpack waits for the columns' read marks.
 //
 // The split send needs its whole grid resident at once: team blocks spin on lines
-// that peers' sender columns send and, in place, on marks of their own columns, so a
-// column held back behind spinning team blocks would stall the call until an abort.
-// The launcher keeps the grid within ddaArLLPickMaxBlocks and relies on that many
-// blocks running at once.
+// peers' columns send and, in place, on their own columns' marks, so the launcher
+// keeps the grid within ddaArLLPickMaxBlocks.
 template <typename T, int NRANKS_CT, bool kSplitSend, bool kAligned>
 __device__ __forceinline__ void ddaAllReduceFlatLL128PeerParBlock(
   T* const* __restrict__ peerScratch, T* __restrict__ recvbuff, const T* __restrict__ sendbuff, size_t bytes,
@@ -289,9 +281,8 @@ __device__ __forceinline__ void ddaAllReduceFlatLL128PeerParBlock(
     reinterpret_cast<uint64_t*>(peerScratch[selfRank]) + bankWords + (uint64_t)selfRank * (uint64_t)slotWords;
 
   if constexpr (kSplitSend) {
-    // Sender column: block y of the column for peer selfRank + 1 + col pushes slices y * nwarps + warp, stepping
-    // the column's warps, then leaves without joining phase 2's barriers. In place it marks a slice read before the
-    // slice's wire stores, so the release waits for no fabric store.
+    // Sender column: skips phase 2's barriers. In place it marks a slice read before the slice's wire stores, so the
+    // release waits for no fabric store.
     if ((int)blockIdx.x >= teamBlocks) {
       const int height = ((int)gridDim.x - teamBlocks) / (nRanks - 1);
       const int senderBlock = (int)blockIdx.x - teamBlocks;
