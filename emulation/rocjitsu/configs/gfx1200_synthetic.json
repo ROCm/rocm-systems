@@ -18,7 +18,10 @@
         "num_cu_per_sh": 2,
         "simd_per_cu": 2,
         "wave_front_size": 32,
-        "local_mem_size": 1073741824
+        "local_mem_size": 1073741824,
+        "vendor_id": 4098,
+        "device_id": 30096,
+        "family_id": 152
       }
     }
   },
