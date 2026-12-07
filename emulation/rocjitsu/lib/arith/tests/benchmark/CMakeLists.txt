@@ -46,6 +46,33 @@ rj_add_test(
         arith/check_benchmark_output.cmake
 )
 
+# Measurement-only target for FP exception-status cost. Separate from
+# rj_arith_benchmark so its CSV coverage check stays exact; it adds the
+# Compatibility, sparse-EXEC and operand-population axes that one cannot express.
+add_executable(rj_arith_fp_status_bench fp_status_bench.cpp sampling.cpp)
+target_include_directories(
+    rj_arith_fp_status_bench
+    PRIVATE ${rj_arith_source_dir}/tests ${rj_arith_source_dir}/src
+)
+target_compile_definitions(
+    rj_arith_fp_status_bench
+    PRIVATE RJ_ARITH_IMPL_NAMESPACE=fp_status_bench
+)
+target_link_libraries(rj_arith_fp_status_bench PRIVATE rj_arith util)
+rj_configure_target(rj_arith_fp_status_bench WARNINGS)
+
+# Differential gate for the FP32 status paths. Built, so it cannot rot against
+# the APIs it calls; not a ctest, because on its own it asserts nothing -- it
+# prints one hash over every observable output, and the check is that two
+# builds agree. Uses only public entry points, so it needs no ISA options.
+add_executable(rj_arith_gfx1150_status_gate gfx1150_status_gate.cpp)
+target_include_directories(
+    rj_arith_gfx1150_status_gate
+    PRIVATE ${rj_arith_source_dir}/tests
+)
+target_link_libraries(rj_arith_gfx1150_status_gate PRIVATE rj_arith)
+rj_configure_target(rj_arith_gfx1150_status_gate WARNINGS)
+
 add_executable(
     rj_arith_benchmark_sampling_test
     benchmark_test.cpp
