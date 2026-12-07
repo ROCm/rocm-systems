@@ -3482,16 +3482,35 @@ protected:
         << report;
   }
 
+  /// A warning the test itself logs, to show that a capture sees warnings.
+  static constexpr std::string_view kWarningProbe = "cluster load warning probe";
+
   /// What the simulator logs, with warnings enabled, while wave 0 of
-  /// workgroup 0 issues a cluster load whose mask is `m0`.
+  /// workgroup 0 issues a cluster load whose mask is `m0`, after one
+  /// kWarningProbe warning.
   std::string warnings_logged_by_cluster_load(uint32_t m0) {
-    const util::Logger::Level previous = util::Logger::runtime_level();
-    util::Logger::set_runtime_level(util::Logger::Level::WARN);
-    testing::internal::CaptureStderr();
+    // Restores the logger's level, and ends the capture, on every path out.
+    struct Capture {
+      Capture() {
+        util::Logger::set_runtime_level(util::Logger::Level::WARN);
+        testing::internal::CaptureStderr();
+      }
+      ~Capture() {
+        if (active) {
+          testing::internal::GetCapturedStderr();
+        }
+        util::Logger::set_runtime_level(previous);
+      }
+      std::string finish() {
+        active = false;
+        return testing::internal::GetCapturedStderr();
+      }
+      const util::Logger::Level previous = util::Logger::runtime_level();
+      bool active = true;
+    } capture;
+    util::Logger::warn(kWarningProbe);
     cluster_load(wave(0, 0), m0);
-    std::string log = testing::internal::GetCapturedStderr();
-    util::Logger::set_runtime_level(previous);
-    return log;
+    return capture.finish();
   }
 
   static constexpr std::string_view kRaw = "read-after-write (RAW)";
@@ -3505,17 +3524,16 @@ protected:
 // A mask that selects another workgroup of the cluster is the ordinary use of
 // a multicast load: the other workgroup receives the data through its own
 // request (CDNA5 ISA 10.7), which its own detector checks. So the plugin logs
-// no warning about the mask.
+// no warning for a mask that selects a peer, with or without the issuing
+// workgroup: the only warning in the log is the one the test logs itself,
+// which shows that a warning from the load would have been captured.
 TEST_F(ClusterLoadRaceTest, MaskSelectingAPeerLogsNoWarning) {
-  const std::string log = warnings_logged_by_cluster_load(kBothRanks);
-  EXPECT_EQ(occurrences_of(log, "multicast"), 0) << log;
-  EXPECT_EQ(occurrences_of(log, "peer"), 0) << log;
-}
-
-TEST_F(ClusterLoadRaceTest, PeerOnlyMaskLogsNoWarning) {
-  const std::string log = warnings_logged_by_cluster_load(kRank1);
-  EXPECT_EQ(occurrences_of(log, "multicast"), 0) << log;
-  EXPECT_EQ(occurrences_of(log, "peer"), 0) << log;
+  for (uint32_t mask : {kBothRanks, kRank1}) {
+    SCOPED_TRACE(mask);
+    const std::string log = warnings_logged_by_cluster_load(mask);
+    EXPECT_EQ(occurrences_of(log, kWarningProbe), 1) << log;
+    EXPECT_EQ(occurrences_of(log, "[rj warn] "), 1) << log;
+  }
 }
 
 // The mask is M0[15:0]; M0[16] selects the early timeout and is not part of
