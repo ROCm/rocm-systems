@@ -426,6 +426,43 @@ static void check_caches(hsa_agent_t agent) {
   }
 }
 
+/* Stop at the first matching agent. Nested traversals must propagate their
+   own callback results without advancing the outer traversal. */
+struct search {
+  hsa_device_type_t type;
+  unsigned agents, regions, pools;
+};
+
+static hsa_status_t first_region(hsa_region_t region, void *data) {
+  hsa_region_segment_t segment;
+  OK(hsa_region_get_info(region, HSA_REGION_INFO_SEGMENT, &segment));
+  ++((struct search *)data)->regions;
+  return HSA_STATUS_INFO_BREAK;
+}
+
+static hsa_status_t first_pool(hsa_amd_memory_pool_t pool, void *data) {
+  hsa_amd_segment_t segment;
+  OK(hsa_amd_memory_pool_get_info(pool, HSA_AMD_MEMORY_POOL_INFO_SEGMENT,
+                                  &segment));
+  ++((struct search *)data)->pools;
+  return HSA_STATUS_ERROR;
+}
+
+static hsa_status_t first_agent(hsa_agent_t agent, void *data) {
+  struct search *search = data;
+  hsa_device_type_t type;
+  CHECK(!search->agents);
+  OK(hsa_agent_get_info(agent, HSA_AGENT_INFO_DEVICE, &type));
+  if (type != search->type)
+    return HSA_STATUS_SUCCESS;
+  ++search->agents;
+  CHECK(hsa_agent_iterate_regions(agent, first_region, data) ==
+        HSA_STATUS_INFO_BREAK);
+  CHECK(hsa_amd_agent_iterate_memory_pools(agent, first_pool, data) ==
+        HSA_STATUS_ERROR);
+  return HSA_STATUS_INFO_BREAK;
+}
+
 static hsa_status_t inspect(hsa_agent_t agent, void *data) {
   static const struct attribute common[] = {
       ATTR(HSA_AGENT_INFO_NAME, char[64]),
@@ -448,6 +485,12 @@ static hsa_status_t inspect(hsa_agent_t agent, void *data) {
       AMD(PRODUCT_NAME, char[64]),
       AMD(UUID, char[21])};
   check_widths(agent, common, COUNT(common));
+  CHECK(hsa_agent_get_info(agent, HSA_AGENT_INFO_DEVICE, NULL) ==
+        HSA_STATUS_ERROR_INVALID_ARGUMENT);
+  uint64_t untouched = UINT64_MAX;
+  CHECK(hsa_agent_get_info(agent, (hsa_agent_info_t)UINT32_MAX, &untouched) ==
+        HSA_STATUS_ERROR_INVALID_ARGUMENT);
+  CHECK(untouched == UINT64_MAX);
   check_extensions(agent);
   check_caches(agent);
   hsa_device_type_t type;
@@ -474,6 +517,13 @@ int main(int argc, char **argv) {
   check_absent_finalizer();
   OK(hsa_iterate_agents(inspect, counts));
   CHECK(counts[HSA_DEVICE_TYPE_CPU] && !!counts[HSA_DEVICE_TYPE_GPU] == gpu);
+  for (unsigned i = 0; i < COUNT(counts); ++i) {
+    if (!counts[i])
+      continue;
+    struct search search = {.type = (hsa_device_type_t)i};
+    CHECK(hsa_iterate_agents(first_agent, &search) == HSA_STATUS_INFO_BREAK);
+    CHECK(search.agents == 1 && search.regions == 1 && search.pools == 1);
+  }
   OK(hsa_shut_down());
   return 0;
 }
