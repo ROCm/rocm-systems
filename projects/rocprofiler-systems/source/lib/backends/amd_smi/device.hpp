@@ -255,6 +255,13 @@ public:
 
     /**
      * @brief Read the counters of one RDMA port with one AMD SMI call.
+     *
+     * The first read asks AMD SMI for the counter count and sizes a buffer this device
+     * keeps; later reads fill that buffer, so they allocate nothing. When AMD SMI
+     * reports more counters than the buffer holds, the buffer grows to that count and
+     * the read is repeated once. The count is checked rather than the status, because
+     * older AMD SMI versions return success with the larger count.
+     *
      * @return One entry per counter, valid until the next read on this device.
      * @throws std::runtime_error on AMD SMI failure, or when the count grows again
      *         during the repeated read.
@@ -262,7 +269,6 @@ public:
     [[nodiscard]] std::span<const nic::stat_view> read_nic_rdma_port_statistics(
         std::uint8_t rdma_port_idx)
     {
-        m_raw_nic_stats.clear();
         auto count = read_raw_nic_stats(rdma_port_idx);
         if(count > m_raw_nic_stats.size())
         {
