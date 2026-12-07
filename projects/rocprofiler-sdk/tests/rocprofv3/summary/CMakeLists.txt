@@ -53,7 +53,7 @@ rocprofiler_add_integration_execute_test(
 rocprofiler_add_integration_execute_test(
     rocprofv3-test-summary-cmd-line-rocpd-convert
     COMMAND
-        ${Python3_EXECUTABLE} -m rocpd convert -f pftrace otf2 -d
+        ${Python3_EXECUTABLE} -m rocpd convert -f pftrace otf2 --kernel-rename -d
         ${CMAKE_CURRENT_BINARY_DIR}/transpose-trace-cmd-line -o out -i
         ${CMAKE_CURRENT_BINARY_DIR}/transpose-trace-cmd-line/out_results.db
     DEPENDS rocprofiler-sdk::rocprofv3
@@ -105,7 +105,7 @@ rocprofiler_add_integration_execute_test(
 rocprofiler_add_integration_execute_test(
     rocprofv3-test-summary-inp-yaml-rocpd-convert
     COMMAND
-        ${Python3_EXECUTABLE} -m rocpd convert -f otf2 pftrace -d
+        ${Python3_EXECUTABLE} -m rocpd convert -f otf2 pftrace --kernel-rename -d
         ${CMAKE_CURRENT_BINARY_DIR}/transpose-trace-inp-yaml -o out -i
         ${CMAKE_CURRENT_BINARY_DIR}/transpose-trace-inp-yaml/out_results.db
     DEPENDS rocprofiler-sdk::rocprofv3
