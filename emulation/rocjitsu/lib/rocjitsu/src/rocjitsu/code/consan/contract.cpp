@@ -72,7 +72,7 @@ namespace {
 constexpr std::array<uint8_t, 8> kFactsMagic = {'R', 'J', 'C', 'S', 'F', 'A', 'C', 'T'};
 constexpr size_t kEnvelopeBytes = 8 + 16 + 8 + 32;
 constexpr size_t kSiteWireBytes = 68;
-constexpr size_t kBarrierWireBytes = 56;
+constexpr size_t kBarrierWireBytes = 60;
 constexpr size_t kBoundaryWireBytes = 36;
 // Manifest prefix (144), entry fields including the name length (92), and site
 // and boundary counts (4 each). Barrier count and variable records are
@@ -218,10 +218,13 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
   if (manifest.original.bytes > limits.image_bytes ||
       manifest.prepared.bytes > limits.image_bytes || manifest.sites.size() > limits.sites ||
       manifest.flat_exclusions.size() > limits.sites - manifest.sites.size() ||
+      manifest.excluded_sites.size() >
+          limits.sites - manifest.sites.size() - manifest.flat_exclusions.size() ||
       manifest.entry.name.size() > limits.string_bytes ||
       manifest.barriers.size() > kSyncCapacity ||
-      manifest.boundaries.size() >
-          limits.sites - manifest.sites.size() - manifest.flat_exclusions.size()) {
+      manifest.boundaries.size() > limits.sites - manifest.sites.size() -
+                                       manifest.flat_exclusions.size() -
+                                       manifest.excluded_sites.size()) {
     return diagnostic.emit() << "image, site or name budget exceeded";
   }
 
@@ -229,7 +232,8 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
                                  uint64_t{manifest.sites.size()} * kSiteWireBytes +
                                  (4 + manifest.barriers.size() * kBarrierWireBytes) +
                                  uint64_t{manifest.boundaries.size()} * kBoundaryWireBytes +
-                                 wire::flat_exclusion_table_bytes(manifest.flat_exclusions.size());
+                                 wire::flat_exclusion_table_bytes(manifest.flat_exclusions.size()) +
+                                 wire::selection_bytes(manifest);
   if (encoded_bytes > limits.metadata_bytes) {
     return diagnostic.emit() << "static facts exceed metadata budget";
   }
@@ -271,7 +275,7 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
       (manifest.scope != ScopeKind::NativeLdsNoSynchronization &&
        manifest.scope != ScopeKind::NativeLdsWorkgroupBarrier &&
        manifest.scope != ScopeKind::NativeLdsWorkgroupBarrierLoop && !trace) ||
-      (trace && (manifest.target != 1250 || manifest.wave_size != 32)) ||
+      (trace && !supports_execution_trace(*target, manifest.wave_size)) ||
       (trace ? manifest.options != profile_options_digest(manifest.scope)
              : (!admits_b96 && manifest.options != kPriorWidths))) {
     return diagnostic.emit() << "empty image or unsupported target, ABI, scope or options";
@@ -307,8 +311,10 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
       !util::is_range_in_bounds(entry.prepared_entry_offset, 4, manifest.prepared_text_bytes) ||
       (entry.original_entry_offset % 4) != 0 || (entry.prepared_entry_offset % 4) != 0 ||
       (trace ? (!manifest.sites.empty() || !manifest.flat_exclusions.empty() ||
+                manifest.site_selection != SiteSelection{} || !manifest.excluded_sites.empty() ||
                 manifest.boundaries.size() < 2)
-             : (manifest.sites.empty() || !manifest.boundaries.empty()))) {
+             : ((manifest.sites.empty() && manifest.excluded_sites.empty()) ||
+                !manifest.boundaries.empty()))) {
     return diagnostic.emit() << "entry mapping or text extent is missing";
   }
 
@@ -327,10 +333,14 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
   uint64_t previous_barrier_end = 0;
   const bool split_barrier = uses_split_workgroup_barrier(target->arch);
   for (const BarrierFacts &barrier : manifest.barriers) {
-    if (barrier.original_drain < previous_barrier_end || barrier.identity != UINT32_MAX ||
-        !util::is_range_in_bounds(barrier.original_drain, split_barrier ? 12 : 8,
-                                  manifest.original_text_bytes) ||
-        barrier.original_drain % 4 != 0 || barrier.original_signal != barrier.original_drain + 4 ||
+    const bool adjacent = barrier.drain_proof == BarrierDrainProof::AdjacentZeroWait;
+    const uint64_t first = adjacent ? barrier.original_drain : barrier.original_signal;
+    if ((barrier.drain_proof != BarrierDrainProof::NoOutstandingLds && !adjacent) ||
+        (adjacent ? barrier.original_signal != barrier.original_drain + 4
+                  : barrier.original_drain != 0) ||
+        first < previous_barrier_end || barrier.identity != UINT32_MAX ||
+        !util::is_range_in_bounds(first, adjacent ? 8 : 4, manifest.original_text_bytes) ||
+        first % 4 != 0 || barrier.original_signal % 4 != 0 ||
         (split_barrier ? barrier.original_wait < barrier.original_signal + 4
                        : barrier.original_wait != barrier.original_signal) ||
         barrier.original_wait % 4 != 0 ||
@@ -348,7 +358,7 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
     }
     previous_barrier_end = barrier.original_wait + 4;
     for (const SiteFacts &site : manifest.sites) {
-      if (site.original_offset + site.original_size > barrier.original_drain &&
+      if (site.original_offset + site.original_size > first &&
           site.original_offset < barrier.original_wait + 4) {
         return diagnostic.emit() << "access overlaps original barrier group";
       }
@@ -488,6 +498,55 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
       if (pc < barrier.original_wait + 4 && previous_excluded_end > barrier.original_drain)
         return diagnostic.emit() << "FLAT exclusion overlaps a barrier";
   }
+  if (!manifest.cell_selection.valid() ||
+      (manifest.cell_selection != CellSelection{} && !uniform_store_profile(manifest.options)))
+    return diagnostic.emit() << "invalid LDS cell selection";
+  if (!manifest.workgroup_selection.valid() ||
+      (manifest.workgroup_selection != WorkgroupSelection{} &&
+       !uniform_store_profile(manifest.options)))
+    return diagnostic.emit() << "invalid workgroup selection";
+  const SiteSelection selection = manifest.site_selection;
+  if (!selection.stride || selection.offset >= selection.stride ||
+      (selection != SiteSelection{} && !uniform_store_profile(manifest.options)))
+    return diagnostic.emit() << "invalid static site selection";
+
+  // Merge the two ordered lists to recover the original eligible ordinal.
+  size_t selected = 0;
+  size_t excluded = 0;
+  uint64_t eligible_end = 0;
+  while (selected < manifest.sites.size() || excluded < manifest.excluded_sites.size()) {
+    const bool take_selected =
+        selected < manifest.sites.size() && (excluded == manifest.excluded_sites.size() ||
+                                             manifest.sites[selected].original_offset <
+                                                 manifest.excluded_sites[excluded].original_offset);
+    if (take_selected != ((selected + excluded) % selection.stride == selection.offset))
+      return diagnostic.emit() << "site disposition disagrees with static selection";
+    uint64_t pc;
+    uint32_t size;
+    if (take_selected) {
+      const SiteFacts &site = manifest.sites[selected++];
+      pc = site.original_offset;
+      size = site.original_size;
+    } else {
+      const ExcludedAccessSite &site = manifest.excluded_sites[excluded++];
+      pc = site.original_offset;
+      size = site.original_size;
+      if (pc % 4 || (size != 8 && size != 12) ||
+          !util::is_range_in_bounds(pc, size, manifest.original_text_bytes))
+        return diagnostic.emit() << "invalid sampled-out original instruction";
+      const auto flat = std::ranges::lower_bound(manifest.flat_exclusions, pc + size, {},
+                                                 &FlatExclusion::original_offset);
+      if (flat != manifest.flat_exclusions.begin() &&
+          std::prev(flat)->original_offset + std::prev(flat)->original_size > pc)
+        return diagnostic.emit() << "sampled-out site overlaps a FLAT exclusion";
+      for (const BarrierFacts &barrier : manifest.barriers)
+        if (pc < barrier.original_wait + 4 && pc + size > barrier.original_drain)
+          return diagnostic.emit() << "sampled-out site overlaps a barrier";
+    }
+    if (pc < eligible_end)
+      return diagnostic.emit() << "overlapping or unsorted eligible sites";
+    eligible_end = pc + size;
+  }
   std::sort(prepared_ranges.begin(), prepared_ranges.end());
   for (size_t index = 1; index < prepared_ranges.size(); ++index) {
     if (prepared_ranges[index].first < prepared_ranges[index - 1].second) {
@@ -542,10 +601,32 @@ FailureOr<std::vector<uint8_t>> encode_manifest(const Manifest &manifest,
     payload.u64(barrier.completion_probe);
     payload.u32(barrier.probe_size);
     payload.u32(barrier.identity);
+    payload.u32(static_cast<uint32_t>(barrier.drain_proof));
   }
   payload.u32(static_cast<uint32_t>(manifest.boundaries.size()));
   for (const BoundaryFacts &boundary : manifest.boundaries) {
     encode_boundary(payload, boundary);
+  }
+  if (manifest.cell_selection != CellSelection{}) {
+    payload.u32(UINT32_MAX - 2);
+    payload.u32(manifest.cell_selection.stride);
+    payload.u32(manifest.cell_selection.offset);
+  }
+  if (manifest.workgroup_selection != WorkgroupSelection{}) {
+    payload.u32(UINT32_MAX - 1);
+    payload.u32(manifest.workgroup_selection.stride);
+    payload.u32(manifest.workgroup_selection.offset);
+  }
+  if (manifest.site_selection != SiteSelection{}) {
+    // Reserved count distinguishes sampled facts from legacy FLAT exclusions.
+    payload.u32(UINT32_MAX);
+    payload.u32(manifest.site_selection.stride);
+    payload.u32(manifest.site_selection.offset);
+    payload.u32(static_cast<uint32_t>(manifest.excluded_sites.size()));
+    for (const ExcludedAccessSite &site : manifest.excluded_sites) {
+      payload.u64(site.original_offset);
+      payload.u32(site.original_size);
+    }
   }
   if (!manifest.flat_exclusions.empty()) {
     payload.u32(static_cast<uint32_t>(manifest.flat_exclusions.size()));
@@ -621,12 +702,15 @@ FailureOr<Manifest> decode_manifest(std::span<const uint8_t> bytes,
   }
   for (uint32_t group = 0; group < groups; ++group) {
     BarrierFacts barrier;
+    uint32_t drain_proof = 0;
     if (!decoder.u64(barrier.original_drain) || !decoder.u64(barrier.original_signal) ||
         !decoder.u64(barrier.original_wait) || !decoder.u64(barrier.prepared_signal) ||
         !decoder.u64(barrier.prepared_wait) || !decoder.u64(barrier.completion_probe) ||
-        !decoder.u32(barrier.probe_size) || !decoder.u32(barrier.identity)) {
+        !decoder.u32(barrier.probe_size) || !decoder.u32(barrier.identity) ||
+        !decoder.u32(drain_proof)) {
       return diagnostic.emit() << "truncated barrier facts";
     }
+    barrier.drain_proof = static_cast<BarrierDrainProof>(drain_proof);
     manifest.barriers.push_back(barrier);
   }
   uint32_t boundaries = 0;
@@ -642,8 +726,38 @@ FailureOr<Manifest> decode_manifest(std::span<const uint8_t> bytes,
   }
   if (decoder.remaining()) {
     uint32_t excluded = 0;
-    if (!saved_flat_policy(manifest.options) || !decoder.u32(excluded) || !excluded ||
-        excluded > limits.sites - count - boundaries ||
+    if (!saved_flat_policy(manifest.options) || !decoder.u32(excluded) || !excluded)
+      return diagnostic.emit() << "invalid FLAT exclusion table";
+    const auto read_selector = [&](uint32_t tag, auto &selection) {
+      if (excluded != tag)
+        return true;
+      if (!decoder.u32(selection.stride) || !decoder.u32(selection.offset) ||
+          selection.stride <= 1 || !selection.valid())
+        return false;
+      excluded = 0;
+      return !decoder.remaining() || (decoder.u32(excluded) && excluded);
+    };
+    if (!read_selector(UINT32_MAX - 2, manifest.cell_selection) ||
+        !read_selector(UINT32_MAX - 1, manifest.workgroup_selection))
+      return diagnostic.emit() << "invalid runtime selection extension";
+    if (excluded == UINT32_MAX) {
+      uint32_t sampled = 0;
+      if (!decoder.u32(manifest.site_selection.stride) ||
+          !decoder.u32(manifest.site_selection.offset) ||
+          manifest.site_selection == SiteSelection{} || !decoder.u32(sampled) ||
+          sampled > limits.sites - count - boundaries ||
+          uint64_t{sampled} * 12 > decoder.remaining())
+        return diagnostic.emit() << "invalid static selection extent";
+      manifest.excluded_sites.resize(sampled);
+      for (ExcludedAccessSite &site : manifest.excluded_sites)
+        if (!decoder.u64(site.original_offset) || !decoder.u32(site.original_size))
+          return diagnostic.emit() << "truncated sampled-out site";
+      count += sampled;
+      excluded = 0;
+      if (decoder.remaining() && (!decoder.u32(excluded) || !excluded))
+        return diagnostic.emit() << "invalid FLAT exclusion count";
+    }
+    if (excluded > limits.sites - count - boundaries ||
         uint64_t{excluded} * wire::kFlatExclusionWireBytes != decoder.remaining())
       return diagnostic.emit() << "invalid FLAT exclusion table";
     for (uint32_t i = 0; i < excluded; ++i) {
@@ -728,6 +842,15 @@ FailureOr<LaunchLayout> plan_launch(const Manifest &manifest, const LaunchDimens
                       .waves_per_workgroup = waves_per_group};
 }
 
+uint32_t WorkgroupSelection::excluded_mask(uint64_t serial, uint32_t workgroups) const {
+  static_assert(kWorkgroupCapacity <= 32);
+  uint32_t mask = 0;
+  for (uint32_t x = 0; x < workgroups; ++x)
+    if (!selects(serial, x))
+      mask |= 1u << x;
+  return mask;
+}
+
 FailureOr<TransportImage> initialize_transport(const Manifest &manifest,
                                                const LaunchDimensions &dimensions,
                                                uint32_t group_bytes, uint32_t private_bytes,
@@ -746,6 +869,9 @@ FailureOr<TransportImage> initialize_transport(const Manifest &manifest,
   image.report.resize(layout.value().report_bytes);
   wire::write_u64(image.context, wire::kContextSerial, serial);
   wire::write_u32(image.context, wire::kContextEntry, manifest.entry.id);
+  wire::write_u32(
+      image.context, wire::kContextExcludedWorkgroups,
+      manifest.workgroup_selection.excluded_mask(serial, layout.value().workgroup_count));
   wire::write_u64(image.context, wire::kContextReportPointer, report_address);
   wire::write_u64(image.context, wire::kContextReportBytes, image.report.size());
   for (size_t dimension = 0; dimension < 3; ++dimension) {

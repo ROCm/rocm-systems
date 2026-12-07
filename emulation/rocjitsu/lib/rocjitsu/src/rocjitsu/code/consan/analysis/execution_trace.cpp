@@ -29,8 +29,9 @@ FailureOr<ExecutionTraceResult>
 analyze_execution_trace_capture(const Capture &capture, util::DiagnosticEmitter diagnostic) {
   if (validate_image_facts(capture.header.image, diagnostic).failed())
     return Result::failure();
-  if (selected_scope(capture.header.image) != ScopeKind::ExecutionTrace ||
-      capture.header.execution_conditions != kApplicationTraceExecutionConditions ||
+  const std::optional<ExecutionMode> mode =
+      capture_execution_mode(capture.header.execution_conditions);
+  if (selected_scope(capture.header.image) != ScopeKind::ExecutionTrace || !mode ||
       all_zero(capture.header.run_identity) ||
       capture.executions.size() > CaptureLimits{}.executions)
     return diagnostic.emit() << "invalid execution-trace scope, conditions, identity or budget";
@@ -38,6 +39,8 @@ analyze_execution_trace_capture(const Capture &capture, util::DiagnosticEmitter 
   result.run_identity = capture.header.run_identity;
   result.original = capture.header.image.original;
   result.selection_profile = capture.header.image.selection_profile;
+  result.target = capture.header.image.target;
+  result.wave_size = capture.header.image.wave_size;
   result.transport_complete = !capture.executions.empty();
   for (const ImageEntryFacts &entry : capture.header.image.entries) {
     if (!util::is_valid_utf8(entry.binding.name))
@@ -51,7 +54,7 @@ analyze_execution_trace_capture(const Capture &capture, util::DiagnosticEmitter 
     if (facts == nullptr || execution.serial != result.executions.size() + 1 ||
         execution.storage_generation <= generations[execution.storage_slot])
       return diagnostic.emit() << "invalid capture entry or execution identity";
-    if (validate_captured_execution(*facts, execution, diagnostic).failed())
+    if (validate_captured_execution(*facts, execution, *mode, diagnostic).failed())
       return Result::failure();
     generations[execution.storage_slot] = execution.storage_generation;
     const LaunchLayout layout =
@@ -118,7 +121,8 @@ std::string render_execution_trace(const ExecutionTraceResult &result) {
       << hex_bytes(result.run_identity) << "\",\"original_sha256\":\""
       << hex_bytes(result.original.sha256) << "\",\"original_bytes\":" << result.original.bytes
       << ",\"selection_profile\":\"" << hex_bytes(result.selection_profile)
-      << "\",\"transport_complete\":" << result.transport_complete
+      << "\",\"target\":" << result.target << ",\"wave_size\":" << result.wave_size
+      << ",\"transport_complete\":" << result.transport_complete
       << ",\"expected_rows\":" << result.expected_rows
       << ",\"completed_rows\":" << result.completed_rows
       << ",\"entry_events\":" << result.entry_events << ",\"exit_events\":" << result.exit_events

@@ -27,7 +27,7 @@ using Digest = std::array<uint8_t, 32>;
 // and internal API changes alone do not require a new token; no negotiation is
 // performed between producers and consumers.
 inline constexpr std::array<uint8_t, 16> kProducerContract = {
-    0x87, 0x9c, 0x0d, 0x68, 0xbe, 0xde, 0x4a, 0x5b, 0x84, 0x05, 0x9a, 0xbf, 0x2d, 0x66, 0xac, 0x37};
+    0x12, 0xcf, 0xd7, 0x9c, 0x4e, 0xc4, 0x46, 0x1f, 0xa6, 0x09, 0x8f, 0xbc, 0xb2, 0x44, 0x85, 0x37};
 // Canonical hash input for the manifest's options identity. Changing any byte
 // changes the identity required by artifact and capture admission.
 inline constexpr std::string_view kMvpOptions =
@@ -101,6 +101,7 @@ enum class BoundaryKind : uint32_t { Entry = 1, Exit = 2 };
 namespace wire {
 inline constexpr uint32_t kContextSerial = 0;
 inline constexpr uint32_t kContextEntry = 8;
+inline constexpr uint32_t kContextExcludedWorkgroups = 12;
 inline constexpr uint32_t kContextReportPointer = 16;
 inline constexpr uint32_t kContextReportBytes = 24;
 inline constexpr uint32_t kContextGrid = 32;
@@ -166,6 +167,7 @@ inline constexpr uint32_t kRecordPhase = 44;
 inline constexpr uint32_t kRecordReservedBegin = 48;
 // Transpose records use the first two reserved words for the pre-instruction EXEC.
 inline constexpr uint32_t kRecordAnchorExec = kRecordReservedBegin;
+inline constexpr uint32_t kRecordSelectedRequestMask = kRecordAnchorExec + 8;
 inline constexpr uint32_t kAccessCommitted = 0x43534143;
 inline constexpr uint32_t kExactGuestMask = 1;
 inline constexpr uint32_t kExactTransposeRequestMask = 4;
@@ -296,9 +298,15 @@ struct BoundaryFacts {
 [[nodiscard]] bool valid_workgroup_requirement(const std::array<uint32_t, 3> &shape,
                                                uint32_t maximum);
 
+enum class BarrierDrainProof : uint32_t {
+  AdjacentZeroWait = 0,
+  NoOutstandingLds = 1,
+};
+
 /// @brief A qualified full-workgroup barrier with an implicit identity.
 /// @details Legacy barriers use the same signal/wait position; split barriers use identity -1.
-/// The original drain precedes signal; signal/wait share a block without
+/// An adjacent original zero wait or CFG dataflow proves that no LDS remains pending.
+/// For NoOutstandingLds, original_drain is zero. Signal/wait share a block without
 /// intervening memory operations or barriers. Acyclic groups dominate every exit and execute once
 /// per wave. Loop groups execute once per iteration of the qualified block, which may be bypassed.
 /// Completion follows the unchanged scalar wait, independently of EXEC; access positions refer to
@@ -313,7 +321,53 @@ public:
   uint64_t completion_probe = 0;
   uint32_t probe_size = 0;
   uint32_t identity = UINT32_MAX;
+  BarrierDrainProof drain_proof = BarrierDrainProof::AdjacentZeroWait;
   bool operator==(const BarrierFacts &) const = default;
+};
+
+/// @brief Select eligible access ordinals in original text order within each entry.
+struct SiteSelection {
+  uint32_t stride = 1;
+  uint32_t offset = 0;
+  bool operator==(const SiteSelection &) const = default;
+};
+
+/// Independent runtime selectors use bounded power-of-two strides.
+constexpr bool valid_sampling_residue(uint32_t stride, uint32_t offset) {
+  return stride && stride <= (1u << 24) && !(stride & (stride - 1)) && offset < stride;
+}
+
+struct CellSelection {
+  uint32_t stride = 1;
+  uint32_t offset = 0;
+  bool operator==(const CellSelection &) const = default;
+  constexpr bool valid() const { return valid_sampling_residue(stride, offset); }
+  constexpr bool selects(uint64_t byte_address) const {
+    return ((byte_address >> 2) & (stride - 1)) == offset;
+  }
+};
+
+/// Dispatch-rotating sampling of complete 1-D workgroups.
+struct WorkgroupSelection {
+  uint32_t stride = 1;
+  uint32_t offset = 0;
+  bool operator==(const WorkgroupSelection &) const = default;
+  constexpr bool valid() const { return valid_sampling_residue(stride, offset); }
+  constexpr bool selects(uint64_t serial, uint32_t group) const {
+    // Adapt the prototype's in-probe workgroup mix to a 1-D grid. The serial
+    // rotates the sample, and the shift and multiply match the start of
+    // MurmurHash3's fmix32. Replay recomputes the mask, so keep this mapping stable.
+    uint32_t hash = static_cast<uint32_t>(serial) ^ static_cast<uint32_t>(serial >> 32) ^ group;
+    hash ^= hash >> 16;
+    return ((hash * 0x85ebca6bu) & (stride - 1)) == offset;
+  }
+  uint32_t excluded_mask(uint64_t serial, uint32_t workgroups) const;
+};
+
+struct ExcludedAccessSite {
+  uint64_t original_offset = 0;
+  uint32_t original_size = 0;
+  bool operator==(const ExcludedAccessSite &) const = default;
 };
 
 /// @brief Owning static handoff shared by AOT, runtime and offline readers.
@@ -337,6 +391,10 @@ public:
   std::vector<FlatExclusion> flat_exclusions;
   std::vector<BarrierFacts> barriers;
   std::vector<BoundaryFacts> boundaries;
+  SiteSelection site_selection{};
+  WorkgroupSelection workgroup_selection{};
+  CellSelection cell_selection{};
+  std::vector<ExcludedAccessSite> excluded_sites{};
   bool operator==(const Manifest &) const = default;
 };
 

@@ -21,6 +21,10 @@ if(BUILD_TESTS)
   if(ENABLE_MPI_TESTS)
     message("MPI-based tests are enabled")
   endif()
+  # The rccl_ep tests are MPI tests: without ENABLE_MPI_TESTS they would silently not be built.
+  if(ENABLE_RCCL_EP_TESTS AND NOT ENABLE_MPI_TESTS)
+    message(FATAL_ERROR "ENABLE_RCCL_EP_TESTS needs ENABLE_MPI_TESTS=ON: the rccl_ep tests are MPI tests")
+  endif()
 
   # CPU-only generator unit test: guards the -fgpu-rdc device-function dispatch
   # codegen in src/device/generate.py. Needs no GPU and no built library.
@@ -297,10 +301,14 @@ if(BUILD_TESTS)
     GatherTests.cpp
     GraphCaptureStreamOrderingTests.cpp
     GroupCallTests.cpp
+    LaunchCompletionEventTests.cpp
     NonBlockingTests.cpp
     RasClientHelpersTests.cpp
     RasDiagnosticsTests.cpp
     RasJsonTests.cpp
+    RasProgressCountersTests.cpp
+    RasProgressCountersSlotTests.cpp
+    RasProgressCountersInFlightTests.cpp
     ReduceScatterTests.cpp
     ReduceTests.cpp
     RegisterTests.cpp
@@ -720,16 +728,18 @@ if(BUILD_TESTS)
       net_ib_header_symlinks rma_header_symlinks)
   endif()
 
-  # GIN Anvil-SDMA put-segmentation and AllReduce size-policy host unit tests (no
-  # GPU). Pure host C++: the segment-math header
-  # (nccl_device/gin/anvil_sdma/gin_anvil_sdma_put_policy.h) and
-  # algorithms/gin/gin_all_reduce_policy.h are compiled with GIN_SDMA_HOST_ONLY
-  # so they need neither a built librccl nor device codegen. Runs under
-  # `ctest -L unit`.
+  # GIN Anvil-SDMA put-segmentation, AllReduce size-policy and remote-queue
+  # placement host unit tests (no GPU). Pure host C++: the segment-math header
+  # (nccl_device/gin/anvil_sdma/gin_anvil_sdma_put_policy.h),
+  # algorithms/gin/gin_all_reduce_policy.h and gin/gin_anvil_queue_plan.h are
+  # compiled with GIN_SDMA_HOST_ONLY so they need neither a built librccl nor
+  # device codegen. Runs under `ctest -L unit`.
   add_executable(rccl-UnitTestsGinSdmaPolicy
     gin/gin_sdma_policy_test.cpp
-    gin/gin_all_reduce_policy_test.cpp)
-  set_source_files_properties(gin/gin_sdma_policy_test.cpp gin/gin_all_reduce_policy_test.cpp PROPERTIES LANGUAGE CXX)
+    gin/gin_all_reduce_policy_test.cpp
+    gin/gin_anvil_queue_plan_test.cpp)
+  set_source_files_properties(gin/gin_sdma_policy_test.cpp gin/gin_all_reduce_policy_test.cpp
+    gin/gin_anvil_queue_plan_test.cpp PROPERTIES LANGUAGE CXX)
   target_include_directories(rccl-UnitTestsGinSdmaPolicy PRIVATE
     ${PROJECT_SOURCE_DIR}/src/include
     ${PROJECT_SOURCE_DIR}/src)

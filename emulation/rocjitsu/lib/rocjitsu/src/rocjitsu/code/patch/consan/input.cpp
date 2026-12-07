@@ -2,20 +2,24 @@
 // SPDX-License-Identifier: MIT
 
 #include "rocjitsu/code/patch/consan/input.h"
+#include "rocjitsu/code/consan/encoding.h"
 #include "rocjitsu/code/consan/image/metadata.h"
 #include "rocjitsu/code/patch/consan/local_helper.h"
 #include "rocjitsu/isa/isa_family.h"
 
 #include "rocjitsu/code/amdgpu_code_object.h"
 #include "rocjitsu/code/amdgpu_elf.h"
+#include "rocjitsu/code/analysis/control_flow.h"
 #include "rocjitsu/code/analysis/def_use_chain.h"
 #include "rocjitsu/code/analysis/exec_state.h"
 #include "rocjitsu/code/basic_block.h"
 #include "rocjitsu/code/patch/code_object_patcher.h"
 #include "rocjitsu/code/patch/kernel_text_layout.h"
+#include "rocjitsu/code/patch/probe_callable.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/target_registry.h"
+#include "util/sha256.h"
 
 #include <algorithm>
 #include <array>
@@ -104,6 +108,32 @@ Result validate_entry_abi(const kd::kernel_descriptor_t &descriptor, const Targe
                          kd::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_INFO) != 0) {
     return reject(error, InputErrorCode::UnsupportedEntry,
                   "entry supports workitem X and optional workgroup X only");
+  }
+  return Result::success();
+}
+
+bool deallocates_vgprs(const Instruction &instruction, rocjitsu::IsaFamily arch) {
+  return arch == rocjitsu::IsaFamily::Cdna5 && instruction.mnemonic() == "s_sendmsg" &&
+         instruction.size() == 4 && (instruction.raw_encoding()[0] & 0xffff) == 3;
+}
+
+Result qualify_terminal_exit(const BasicBlock &block, InputProgram &program, InputError &error) {
+  std::vector<const Instruction *> instructions;
+  for (const Instruction &instruction : block.instructions())
+    instructions.push_back(&instruction);
+  for (size_t index = 0; index < instructions.size(); ++index) {
+    const Instruction &deallocation = *instructions[index];
+    if (!deallocates_vgprs(deallocation, program.target->arch))
+      continue;
+    if (index + 2 != instructions.size() || !block.successors().empty() ||
+        instructions[index + 1]->amdgpu_operation() != amdgpu::Operation::S_ENDPGM ||
+        instructions[index + 1]->size() != 4 ||
+        deallocation.src_loc() + 4 != instructions[index + 1]->src_loc())
+      return reject(error, InputErrorCode::UnsupportedFlow,
+                    "VGPR deallocation requires an adjacent terminal s_endpgm",
+                    deallocation.src_loc());
+    program.terminal_exits.push_back({.original_exit = instructions[index + 1]->src_loc(),
+                                      .deallocation = deallocation.src_loc()});
   }
   return Result::success();
 }
@@ -340,6 +370,19 @@ Result collect_trace_code(const std::vector<std::unique_ptr<BasicBlock>> &blocks
         return reject(error, InputErrorCode::UnsupportedFlow, "indirect transfer is outside MVP",
                       offset);
       }
+      // KernelExit callbacks can read VGPRs whose MFMA/SMFMAC result is still
+      // pending. No callable spacing proof exists for these producers, even
+      // when every operand uses ordinary VGPRs rather than accumulators.
+      if (instruction.is_mfma())
+        return reject(error, InputErrorCode::UnsupportedInstruction,
+                      "execution tracing requires proven MFMA/SMFMAC register spacing", offset);
+      if (program.target->arch == IsaFamily::Cdna5 &&
+          is_unsupported_cdna5_valu_producer(instruction))
+        return reject(error, InputErrorCode::UnsupportedInstruction,
+                      "execution tracing does not admit an unknown matrix producer", offset);
+      if (program.target->arch == IsaFamily::Cdna5 && requires_cdna5_valu_follower(instruction))
+        return reject(error, InputErrorCode::UnsupportedInstruction,
+                      "execution tracing does not admit packed permute adjacency", offset);
       const std::string_view name = instruction.mnemonic();
       if (name == "s_getpc_b64" || name == "s_get_pc_i64") {
         return reject(error, InputErrorCode::UnsupportedFlow,
@@ -380,17 +423,18 @@ Result collect_trace_code(const std::vector<std::unique_ptr<BasicBlock>> &blocks
 
 Result collect_original_code(const std::vector<std::unique_ptr<BasicBlock>> &blocks,
                              const AmdGpuCodeObject &object, InputProgram &program,
-                             RegisterSet &used, const InputLimits &limits, InputError &error) {
+                             RegisterSet &used, LocalHelper &call, const InputLimits &limits,
+                             InputError &error) {
   if (program.scope == ScopeKind::ExecutionTrace) {
     return collect_trace_code(blocks, program, used, limits, error);
   }
   std::vector<BasicBlock *> scope;
   for (const auto &block : blocks)
     scope.push_back(block.get());
-  const auto helper = qualify_local_helper(object, scope, program.wave_size, error);
+  FailureOr<LocalHelper> helper = qualify_local_helper(object, scope, program.wave_size, error);
   if (helper.failed())
     return Result::failure();
-  const LocalHelper &call = helper.value();
+  call = std::move(helper.value());
   program.has_local_helper = call.caller != nullptr;
   const auto ordered = qualify_lds_race_cfg(blocks, call, error);
   if (ordered.failed()) {
@@ -419,6 +463,8 @@ Result collect_original_code(const std::vector<std::unique_ptr<BasicBlock>> &blo
       return reject(error, InputErrorCode::UnsupportedFlow, "original control flow is not closed",
                     block->start_offset());
     }
+    if (qualify_terminal_exit(*block, program, error).failed())
+      return Result::failure();
     BlockUniformBytes uniform; // No definitions flow across a branch, call, or backedge.
     FlatPointers aperture;
     if (block->start_offset() == program.kernel.entry_text_offset &&
@@ -459,7 +505,7 @@ Result collect_original_code(const std::vector<std::unique_ptr<BasicBlock>> &blo
           aperture.shared.active,   aperture.non_group.active,
           aperture.selected.active, program.flat_policy,
           program.flat_exclusions,  &instruction == call.terminal_access ? call.api : std::nullopt};
-      if (!call.is_transfer(instruction) &&
+      if (!call.is_transfer(instruction) && !deallocates_vgprs(instruction, program.target->arch) &&
           classify_lds_race_instruction(instruction, program.target->arch, program.original_vgprs,
                                         program.accesses, error, &flat, program.original_sgprs)
               .failed()) {
@@ -547,11 +593,10 @@ Result validate_original_registers(const RegisterSet &used, uint32_t declared_vg
   return Result::success();
 }
 
-FailureOr<InputProgram> build_entry_program(std::span<const uint8_t> image,
-                                            const TargetProfile &target, std::string_view entry,
-                                            InputError &error, const InputLimits &limits,
-                                            FlatPolicy flat_policy, bool allow_siblings,
-                                            ScopeKind requested_scope) {
+} // namespace
+
+FailureOr<InputImage> InputImage::parse(std::span<const uint8_t> image, const TargetProfile &target,
+                                        InputError &error, const InputLimits &limits) {
   error = {};
   if (image.size() > limits.image_bytes) {
     return reject(error, InputErrorCode::ResourceLimit, "code object exceeds image budget");
@@ -561,24 +606,10 @@ FailureOr<InputProgram> build_entry_program(std::span<const uint8_t> image,
   // A caller may supply a temporary aggregate or a non-static name view.
   // Validate all identity fields and retain the canonical table entry, never
   // the caller's storage. This is profile validation, not string resolution.
-  const TargetProfile *profile = nullptr;
-  for (const TargetProfile &candidate : kNativeLdsTargets) {
-    if (candidate == target) {
-      profile = &candidate;
-      break;
-    }
-  }
-  if (profile == nullptr) {
+  const TargetProfile *profile = target_profile(target.name);
+  if (profile == nullptr || *profile != target) {
     return reject(error, InputErrorCode::UnsupportedTarget,
                   "unsupported or inconsistent native LDS target profile");
-  }
-  const rocjitsu::IsaFamily arch = profile->arch;
-  const IsaTargetRegistry &registry = default_isa_target_registry();
-  const IsaTargetBinding *binding = registry.find_target_by_code_object_id(profile->name);
-  const IsaTargetDescriptor *provider = registry.find(profile->public_id);
-  if (!registry.ok() || binding == nullptr || provider == nullptr ||
-      binding->elf_machine != profile->elf_machine || provider->family != arch) {
-    return reject(error, InputErrorCode::UnsupportedTarget, "selected ISA provider is unavailable");
   }
   if (validate_image_header(image, *profile, error).failed()) {
     return Result::failure();
@@ -595,18 +626,44 @@ FailureOr<InputProgram> build_entry_program(std::span<const uint8_t> image,
   if (text.size() > limits.text_bytes) {
     return reject(error, InputErrorCode::ResourceLimit, "text exceeds analysis budget");
   }
-  const std::vector<KernelDescriptorInfo> kernels =
+  std::vector<KernelDescriptorInfo> kernels =
       scan_kernel_descriptors(image, text.sectionOffset(), text.size(), text.sectionHeaderIndex());
+  const CodeObjectPatcher patcher(object);
+  const bool unsupported_relocation = patcher.has_relocations_within_text() ||
+                                      patcher.has_unsupported_relocation_to_text() ||
+                                      patcher.has_malformed_rocr_relocation_section() ||
+                                      patcher.has_rocr_rejected_none_relocation();
+  return InputImage(std::move(object), *profile, limits, std::move(kernels),
+                    unsupported_relocation);
+}
+
+std::span<const uint8_t> InputImage::bytes() const {
+  return {reinterpret_cast<const uint8_t *>(object_.image_data()), object_.image_size()};
+}
+
+FailureOr<InputProgram> InputImage::analyze_entry(std::string_view entry, InputError &error,
+                                                  FlatPolicy flat_policy, bool allow_siblings,
+                                                  ScopeKind requested_scope) const {
+  error = {};
+  const IsaFamily arch = target_.arch;
+  const IsaTargetRegistry &registry = default_isa_target_registry();
+  const IsaTargetBinding *binding = registry.find_target_by_code_object_id(target_.name);
+  const IsaTargetDescriptor *provider = registry.find(target_.public_id);
+  if (!registry.ok() || binding == nullptr || provider == nullptr ||
+      binding->elf_machine != target_.elf_machine || provider->family != arch) {
+    return reject(error, InputErrorCode::UnsupportedTarget, "selected ISA provider is unavailable");
+  }
+  const Section &text = *object_.text_sections().front();
   const std::vector<KernelDescriptorInfo>::const_iterator selected =
-      std::ranges::find(kernels, entry, &KernelDescriptorInfo::kernel_name);
-  if (selected == kernels.end()) {
+      std::ranges::find(kernels_, entry, &KernelDescriptorInfo::kernel_name);
+  if (selected == kernels_.end()) {
     return reject(error, InputErrorCode::UnsupportedEntry,
                   "requested kernel entry '" + std::string(entry) + "' was not found");
   }
-  if (!allow_siblings && kernels.size() != 1) {
+  if (!allow_siblings && kernels_.size() != 1) {
     return reject(error, InputErrorCode::UnsupportedEntry,
                   "ConSan requires a single-kernel code object; found " +
-                      std::to_string(kernels.size()) + " kernels");
+                      std::to_string(kernels_.size()) + " kernels");
   }
   const KernelDescriptorInfo &kernel = *selected;
   if (requested_scope != ScopeKind::NativeLdsNoSynchronization &&
@@ -618,19 +675,20 @@ FailureOr<InputProgram> build_entry_program(std::span<const uint8_t> image,
                   "FLAT policy applies only to LDS preparation");
   }
   if (requested_scope == ScopeKind::ExecutionTrace &&
-      (profile->id != 1250 ||
+      (!supports_execution_trace(target_, kernel_wavefront_size(arch, kernel.descriptor)) ||
        RJ_AMDHSA_BITS_GET(kernel.descriptor.compute_pgm_rsrc2,
                           kd::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_X) == 0)) {
-    return reject(error, InputErrorCode::UnsupportedEntry,
-                  "execution trace requires gfx1250 and an original workgroup-X input");
+    return reject(
+        error, InputErrorCode::UnsupportedEntry,
+        "execution trace requires a qualified target/wave and original workgroup-X input");
   }
-  if (validate_entry_abi(kernel.descriptor, *profile, error).failed()) {
+  if (validate_entry_abi(kernel.descriptor, target_, error).failed()) {
     return Result::failure();
   }
   InputProgram program;
   program.flat_policy = flat_policy;
   program.kernel = kernel;
-  program.target = profile;
+  program.target = &target_;
   program.scope = requested_scope;
   program.wave_size = kernel_wavefront_size(arch, kernel.descriptor);
   if (requested_scope == ScopeKind::NativeLdsNoSynchronization &&
@@ -642,14 +700,11 @@ FailureOr<InputProgram> build_entry_program(std::span<const uint8_t> image,
     return reject(error, InputErrorCode::UnsupportedEntry,
                   "hardware entry is not 256-byte aligned");
   }
-  CodeObjectPatcher patcher(object);
-  if (patcher.has_relocations_within_text() || patcher.has_unsupported_relocation_to_text() ||
-      patcher.has_malformed_rocr_relocation_section() ||
-      patcher.has_rocr_rejected_none_relocation()) {
+  if (unsupported_relocation_) {
     return reject(error, InputErrorCode::UnsupportedFlow, "unsupported code relocation");
   }
   std::string metadata_error;
-  const FailureOr<MetadataResources> metadata = inspect_metadata(image, kernel, &metadata_error);
+  const FailureOr<MetadataResources> metadata = inspect_metadata(bytes(), kernel, &metadata_error);
   if (metadata.failed()) {
     return reject(error, InputErrorCode::UnsupportedEntry, metadata_error);
   }
@@ -675,8 +730,8 @@ FailureOr<InputProgram> build_entry_program(std::span<const uint8_t> image,
   program.text_bytes = text.size();
 
   // Decoders/blocks stay alive through classification and register-use planning;
-  // the returned program owns original bytes, offsets and operations only.
-  std::unique_ptr<Decoder> decoder = Decoder::create(registry, profile->public_id);
+  // the returned entry analysis retains only offsets and operations.
+  std::unique_ptr<Decoder> decoder = Decoder::create(registry, target_.public_id);
   if (decoder == nullptr) {
     return reject(error, InputErrorCode::DecodeFailure, "concrete target decoder is unavailable");
   }
@@ -684,12 +739,12 @@ FailureOr<InputProgram> build_entry_program(std::span<const uint8_t> image,
   std::string decode_message;
   const auto sink = [&decode_message](std::string_view message) { decode_message = message; };
   const FailureOr<std::vector<std::unique_ptr<BasicBlock>>> blocks = BasicBlock::build_reachable(
-      object, *decoder, arch, entries, util::DiagnosticEmitter{util::DiagnosticSink{sink}}, {}, {},
-      {}, profile->public_id);
+      object_, *decoder, arch, entries, util::DiagnosticEmitter{util::DiagnosticSink{sink}}, {}, {},
+      {}, target_.public_id);
   if (blocks.failed()) {
     return reject(error, InputErrorCode::DecodeFailure, "invalid original CFG: " + decode_message);
   }
-  if (kernels.size() > 1) {
+  if (kernels_.size() > 1) {
     for (const std::unique_ptr<BasicBlock> &block : blocks.value()) {
       if (!block->call_edges().empty()) {
         return reject(error, InputErrorCode::UnsupportedFlow,
@@ -697,7 +752,7 @@ FailureOr<InputProgram> build_entry_program(std::span<const uint8_t> image,
                       block->start_offset());
       }
       for (const Instruction &instruction : block->instructions()) {
-        for (const KernelDescriptorInfo &sibling : kernels) {
+        for (const KernelDescriptorInfo &sibling : kernels_) {
           if (sibling.descriptor_file_offset != kernel.descriptor_file_offset &&
               instruction.src_loc() == sibling.entry_text_offset) {
             return reject(error, InputErrorCode::UnsupportedFlow,
@@ -708,7 +763,9 @@ FailureOr<InputProgram> build_entry_program(std::span<const uint8_t> image,
     }
   }
   RegisterSet used;
-  if (collect_original_code(blocks.value(), object, program, used, limits, error).failed() ||
+  LocalHelper call;
+  if (collect_original_code(blocks.value(), object_, program, used, call, limits_, error)
+          .failed() ||
       validate_original_registers(used, metadata.value().vgprs, program, error).failed()) {
     return Result::failure();
   }
@@ -717,23 +774,143 @@ FailureOr<InputProgram> build_entry_program(std::span<const uint8_t> image,
     for (const std::unique_ptr<BasicBlock> &block : blocks.value()) {
       scope.push_back(block.get());
     }
-    if (qualify_lds_race_barrier(program, scope, error).failed()) {
+    if (qualify_lds_race_barrier(program, scope, call, error).failed()) {
       return Result::failure();
     }
   }
-  program.identity = {.sha256 = digest(image), .bytes = image.size()};
-  program.image.assign(image.begin(), image.end());
   return program;
 }
 
-} // namespace
+Result InputImage::qualify_entry(std::string_view entry, InputError &error, FlatPolicy flat_policy,
+                                 ScopeKind scope) const {
+  return analyze_entry(entry, error, flat_policy, /*allow_siblings=*/true, scope).failed()
+             ? Result::failure()
+             : Result::success();
+}
+
+FailureOr<InputProgram> InputImage::build_entry_program(std::string_view entry, InputError &error,
+                                                        FlatPolicy flat_policy, bool allow_siblings,
+                                                        ScopeKind scope) const {
+  FailureOr<InputProgram> program = analyze_entry(entry, error, flat_policy, allow_siblings, scope);
+  if (program.failed()) {
+    return Result::failure();
+  }
+  const std::span<const uint8_t> image = bytes();
+  program.value().identity = {.sha256 = digest(image), .bytes = image.size()};
+  program.value().image.assign(image.begin(), image.end());
+  return program;
+}
+
+FailureOr<std::optional<NoProbesNeededProof>>
+InputImage::inspect_no_lds_memory(EntryKey entry, InputError &error) const {
+  error = {};
+  const Section &text = *object_.text_sections().front();
+  const std::vector<KernelDescriptorInfo>::const_iterator selected =
+      std::ranges::find(kernels_, entry, &KernelDescriptorInfo::descriptor_file_offset);
+  if (selected == kernels_.end())
+    return reject(error, InputErrorCode::InvalidImage, "LDS applicability entry is absent");
+  if (unsupported_relocation_)
+    return std::optional<NoProbesNeededProof>{};
+  const IsaTargetRegistry &registry = default_isa_target_registry();
+  std::unique_ptr<Decoder> decoder = Decoder::create(registry, target_.public_id);
+  if (decoder == nullptr)
+    return reject(error, InputErrorCode::DecodeFailure, "concrete target decoder is unavailable");
+  const std::array<uint64_t, 1> entries = {selected->entry_text_offset};
+  util::StringDiagnostic diagnostic;
+  const FailureOr<std::vector<std::unique_ptr<BasicBlock>>> blocks =
+      BasicBlock::build_reachable(object_, *decoder, target_.arch, entries, diagnostic.emitter());
+  if (blocks.failed() || blocks.value().empty())
+    return reject(error, InputErrorCode::DecodeFailure,
+                  "invalid original CFG for LDS applicability: " + diagnostic.message());
+  std::vector<const BasicBlock *> ordered;
+  for (const std::unique_ptr<BasicBlock> &block : blocks.value())
+    ordered.push_back(block.get());
+  std::ranges::sort(ordered, {}, &BasicBlock::start_offset);
+  NoProbesNeededProof proof;
+  util::Sha256 hash;
+  hash.update("consan-no-lds-code-v1");
+  uint64_t previous_end = 0;
+  for (const BasicBlock *block : ordered) {
+    if (block->has_implicit_terminator() ||
+        block->successor_issue() != BasicBlock::SuccessorIssue::None ||
+        !block->call_edges().empty())
+      return std::optional<NoProbesNeededProof>{};
+    if (block->start_offset() < previous_end || block->end_offset() > text.size())
+      return reject(error, InputErrorCode::InvalidImage,
+                    "overlapping or unbounded LDS applicability code ranges");
+    previous_end = block->end_offset();
+    for (const Instruction &instruction : block->instructions()) {
+      if (++proof.instruction_count > limits_.instructions)
+        return reject(error, InputErrorCode::ResourceLimit, "instruction analysis budget exceeded");
+      for (const KernelDescriptorInfo &sibling : kernels_)
+        if (sibling.descriptor_file_offset != entry &&
+            instruction.src_loc() == sibling.entry_text_offset)
+          return std::optional<NoProbesNeededProof>{};
+      // Some system transfers carry only WRITES_PC and are not CFG edges.
+      if ((instruction.flags() & WRITES_PC) != 0 && !is_program_path_terminator(instruction) &&
+          !instruction.branch_offset_bytes())
+        return std::optional<NoProbesNeededProof>{};
+      if (instruction.amdgpu_operation() == amdgpu::Operation::Unknown ||
+          (instruction.flags() & (INDIRECT_BRANCH | INDIRECT_CALL | INVALID_VOPD_OPERANDS |
+                                  INVALID_IU_MODIFIERS | INVALID_MFMA_BROADCAST)) != 0 ||
+          instruction.transfers_to_lds() || instruction.transfers_from_lds())
+        return std::optional<NoProbesNeededProof>{};
+      switch (instruction.amdgpu_memory_addressing()) {
+      case amdgpu::MemoryAddressing::Flat:
+      case amdgpu::MemoryAddressing::Lds:
+      case amdgpu::MemoryAddressing::Gds:
+      case amdgpu::MemoryAddressing::DirectLds:
+      case amdgpu::MemoryAddressing::Tensor:
+      case amdgpu::MemoryAddressing::Cluster:
+        return std::optional<NoProbesNeededProof>{};
+      case amdgpu::MemoryAddressing::None:
+        if (instruction.is_memory_op() ||
+            instruction.amdgpu_memory_kind() != amdgpu::MemoryKind::None)
+          return std::optional<NoProbesNeededProof>{};
+        break;
+      case amdgpu::MemoryAddressing::Scalar:
+      case amdgpu::MemoryAddressing::Global:
+      case amdgpu::MemoryAddressing::Scratch:
+      case amdgpu::MemoryAddressing::Buffer:
+      case amdgpu::MemoryAddressing::TypedBuffer:
+      case amdgpu::MemoryAddressing::Image:
+        break;
+      }
+    }
+    const uint64_t bytes = block->end_offset() - block->start_offset();
+    std::array<uint8_t, 16> range{};
+    wire::write_u64(range, 0, block->start_offset());
+    wire::write_u64(range, 8, bytes);
+    hash.update(range.data(), range.size());
+    hash.update(text.data() + block->start_offset(), bytes);
+    proof.code_bytes += bytes;
+  }
+  if (proof.instruction_count == 0 || proof.code_bytes == 0)
+    return reject(error, InputErrorCode::DecodeFailure, "empty LDS applicability code");
+  proof.code_sha256 = hash.finish();
+  return std::optional<NoProbesNeededProof>{proof};
+}
+
+FailureOr<std::optional<NoProbesNeededProof>>
+inspect_no_lds_memory(std::span<const uint8_t> image, const TargetProfile &target, EntryKey entry,
+                      InputError &error, const InputLimits &limits) {
+  const FailureOr<InputImage> input = InputImage::parse(image, target, error, limits);
+  if (input.failed()) {
+    return Result::failure();
+  }
+  return input.value().inspect_no_lds_memory(entry, error);
+}
 
 FailureOr<InputProgram> build_input_program(std::span<const uint8_t> image,
                                             const TargetProfile &target, std::string_view entry,
                                             InputError &error, const InputLimits &limits,
                                             FlatPolicy flat_policy) {
-  return build_entry_program(image, target, entry, error, limits, flat_policy,
-                             /*allow_siblings=*/false, ScopeKind::NativeLdsNoSynchronization);
+  const FailureOr<InputImage> input = InputImage::parse(image, target, error, limits);
+  if (input.failed()) {
+    return Result::failure();
+  }
+  return input.value().build_entry_program(entry, error, flat_policy, /*allow_siblings=*/false,
+                                           ScopeKind::NativeLdsNoSynchronization);
 }
 
 FailureOr<InputProgram> build_image_entry_program(std::span<const uint8_t> image,
@@ -741,8 +918,12 @@ FailureOr<InputProgram> build_image_entry_program(std::span<const uint8_t> image
                                                   std::string_view entry, InputError &error,
                                                   const InputLimits &limits, FlatPolicy flat_policy,
                                                   ScopeKind scope) {
-  return build_entry_program(image, target, entry, error, limits, flat_policy,
-                             /*allow_siblings=*/true, scope);
+  const FailureOr<InputImage> input = InputImage::parse(image, target, error, limits);
+  if (input.failed()) {
+    return Result::failure();
+  }
+  return input.value().build_entry_program(entry, error, flat_policy, /*allow_siblings=*/true,
+                                           scope);
 }
 
 } // namespace rocjitsu::consan

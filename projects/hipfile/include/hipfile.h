@@ -785,7 +785,12 @@ hipFileError_t hipFileBatchIOSetUp(hipFileBatchHandle_t *batch_idp, unsigned max
  * @ingroup batch
  *
  * @param [in]     batch_idp     \batch_handle_param
- * @param [in]     nr            Number of batch IO requests to submit
+ * @param [in]     nr            Number of batch IO requests to submit. Together with the
+ *                               requests already submitted whose events have not been
+ *                               returned by hipFileBatchIOGetStatus(), this cannot exceed
+ *                               the `max_nr` passed to hipFileBatchIOSetUp(); otherwise,
+ *                               no request is submitted and the call returns
+ *                               `hipFileBatchFull`.
  * @param [in]     iocbp         An array of `nr` batch IO requests to submit to the GPU.
  *                               Data will be read into or written from the buffer specified in
  *                               each request.
@@ -883,7 +888,7 @@ void hipFileBatchIODestroy(hipFileBatchHandle_t batch_idp);
  *       holds the number of bytes read, or a negative value if the read failed.
  *       Keep `size_p`, `file_offset_p`, `buffer_offset_p`, and `bytes_read_p`
  *       valid until then. If the call returns an error, nothing was queued.
- * @note `hipStreamPerThread` is synchronous too. Async I/O on any other
+ * @note `hipStreamPerThread` and `hipStreamLegacy` are synchronous too. Async I/O on any other
  *       unregistered stream runs without registering it; registering a stream with
  *       `hipFileStreamRegister()` is optional and only improves performance.
  * @note hipFile reserves the device's greatest stream priority for its fallback
@@ -918,7 +923,7 @@ hipFileError_t hipFileReadAsync(hipFileHandle_t fh, void *buffer_base, size_t *s
  *       holds the number of bytes written, or a negative value if the write failed.
  *       Keep `size_p`, `file_offset_p`, `buffer_offset_p`, and `bytes_written_p`
  *       valid until then. If the call returns an error, nothing was queued.
- * @note `hipStreamPerThread` is synchronous too. Async I/O on any other
+ * @note `hipStreamPerThread` and `hipStreamLegacy` are synchronous too. Async I/O on any other
  *       unregistered stream runs without registering it; registering a stream with
  *       `hipFileStreamRegister()` is optional and only improves performance.
  * @note hipFile reserves the device's greatest stream priority for its fallback
@@ -944,8 +949,8 @@ hipFileError_t hipFileWriteAsync(hipFileHandle_t fh, void *buffer_base, size_t *
  *
  * @note Registration is an optional optimization: asynchronous I/O on an
  *       unregistered stream runs without registering it, on a slower path.
- *       Registering the default stream (a NULL handle or `hipStreamPerThread`)
- *       does nothing and returns success.
+ *       Registering the default stream (a NULL handle, `hipStreamPerThread`, or
+ *       `hipStreamLegacy`) does nothing and returns success.
  * @note hipFile reserves the device's greatest stream priority for its fallback
  *       I/O. Registering a stream created at that priority returns
  *       `hipFileInvalidValue`, unless the device has only one priority level.
@@ -970,8 +975,8 @@ hipFileError_t hipFileStreamRegister(hipStream_t stream, unsigned flags);
  *       while another stream on the same device is blocked, since the `hipFree`
  *       call will hang until that stream unblocks.
  *       Don't submit I/O to a stream while it is being deregistered. Deregistering
- *       the default stream (a NULL handle or `hipStreamPerThread`) does nothing and
- *       returns success.
+ *       the default stream (a NULL handle, `hipStreamPerThread`, or `hipStreamLegacy`)
+ *       does nothing and returns success.
  *
  * @return \hipfile_error_return
  */
