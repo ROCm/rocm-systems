@@ -4,6 +4,7 @@
 
 #include "common/validation.h"
 #include "fp/float_output.h"
+#include "register/dpp.h"
 
 namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE {
 
@@ -44,10 +45,19 @@ uint32_t ldexp_causes(typename IeeeFormat<Width>::Bits raw, int32_t adjustment, 
   return causes;
 }
 
-template <int Width, bool Legacy, typename Mask, typename Numeric>
+template <int Width, bool Legacy, bool AllowDpp = true, typename Mask, typename Numeric>
 int rdna_ldexp(uint64_t flags, Mask exec, uint64_t mod, uint32_t *const *d,
                const uint32_t *const *a, const uint32_t *const *b, uint32_t *status,
                Numeric numeric) {
+  if constexpr (AllowDpp && Width != 64) {
+    if (mod >> 32) {
+      return execute_routed_wave(flags, exec, mod, a, status,
+                                 [&](Mask lanes, const uint32_t *const *source) {
+                                   return rdna_ldexp<Width, Legacy>(flags, lanes, uint32_t(mod), d,
+                                                                    source, b, status, numeric);
+                                 });
+    }
+  }
   const bool ordinary = !(mod >> 32) && !(mod & RJ_ARITH_ALU_SDWA);
   flags = resolve_compatibility(flags, ordinary && status
                                            ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS

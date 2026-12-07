@@ -2368,6 +2368,45 @@ TEST(ArithBridgeTest, TernarySelectionWidthsModifiersAndState) {
   }
 }
 
+// Actual Wave64 encodings. Lane 63 consumes the physical source from lane 62;
+// the unselected destination half and inactive lane must survive all forms.
+TEST(ArithBridgeTest, RdnaLdexpAndFixupDppUpperLane) {
+  struct Sample {
+    rocjitsu::IsaFamily arch;
+    std::array<uint32_t, 3> words;
+    uint32_t source, exponent, numerator, result, causes;
+  };
+  const Sample samples[] = {
+      {rocjitsu::IsaFamily::Rdna1, {0x763c2afa, 0xff011114, 0}, 0x04000000, 0x007fffff, 0, 0xdeadbeef, 0},
+      {rocjitsu::IsaFamily::Rdna2, {0x763c2afa, 0xff191114, 0}, 0x04000000, 0x007fffff, 0, 0xdead8000, 0},
+      {rocjitsu::IsaFamily::Rdna4, {0xd53b581e, 0x00022afa, 0xff051114}, 0x04000000, 0x007fffff, 0, 0x7c00beef, 0x28},
+      {rocjitsu::IsaFamily::Rdna4, {0xd654001e, 0x045a2aea, 0xde54c114}, 0x04000000, 0x00010000, 0x04000000, 0xdeadfe00, 0x01},
+  };
+  for (const auto &sample : samples) {
+    for (auto semantics : {ArithmeticSemantics::BitExactStrictWithFpStatus, ArithmeticSemantics::Compatibility}) {
+      ArithmeticPolicy policy{};
+      policy.semantics = semantics;
+      BridgeFixture f(sample.arch, 64, policy);
+      ASSERT_FALSE(::testing::Test::HasFatalFailure());
+      f.wave->set_mode_raw(0xf0);
+      f.wave->set_exec(UINT64_C(1) << 63);
+      f.wave->set_trapsts(0x40);
+      f.cu->write_vgpr(f.base() + 20, 62, sample.source);
+      f.cu->write_vgpr(f.base() + 20, 63, 0x80013c00);
+      f.cu->write_vgpr(f.base() + 21, 63, sample.exponent);
+      f.cu->write_vgpr(f.base() + 22, 63, sample.numerator);
+      f.cu->write_vgpr(f.base() + 30, 62, 0xdeadbeef);
+      f.cu->write_vgpr(f.base() + 30, 63, 0xdeadbeef);
+      auto inst = f.decoder->decode_window(sample.words);
+      ASSERT_TRUE(inst.succeeded());
+      ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded());
+      EXPECT_EQ(f.cu->read_vgpr(f.base() + 30, 63), sample.result);
+      EXPECT_EQ(f.cu->read_vgpr(f.base() + 30, 62), 0xdeadbeefu);
+      EXPECT_EQ(f.wave->trapsts(), 0x40u | sample.causes);
+    }
+  }
+}
+
 TEST(ArithBridgeTest, HalfLdexpGuestRoundingSelectorsAndIntegerExponent) {
   struct Case {
     uint16_t input, exponent, expected[4];

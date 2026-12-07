@@ -663,6 +663,10 @@ int rj_arith_v_ldexp_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t 
 int rj_arith_v_ldexp_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    const uint32_t *const *b, uint32_t *trapsts) {
+  // GFX10 LDEXP_F32 has no DPP encoding. Keep its older direct numeric contract.
+  if (instruction_flags >> 32 && !rocjitsu::arith::uses_inherited_gfx10_numeric(flags)) {
+    return rocjitsu::arith::rdna_ldexp<32, true, false>(flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_ldexp_f32_w32_numeric);
+  }
   const auto execute = rocjitsu::arith::uses_inherited_gfx10_numeric(flags)
                            ? rj_arith_v_ldexp_f32_w32_gfx942
                            : rj_arith_v_ldexp_f32_w32;
@@ -672,6 +676,10 @@ int rj_arith_v_ldexp_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t 
 int rj_arith_v_ldexp_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    const uint32_t *const *b, uint32_t *trapsts) {
+  // GFX10 LDEXP_F32 has no DPP encoding. Keep its older direct numeric contract.
+  if (instruction_flags >> 32 && !rocjitsu::arith::uses_inherited_gfx10_numeric(flags)) {
+    return rocjitsu::arith::rdna_ldexp<32, true, false>(flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_ldexp_f32_w64_numeric);
+  }
   const auto execute = rocjitsu::arith::uses_inherited_gfx10_numeric(flags)
                            ? rj_arith_v_ldexp_f32_w64_gfx942
                            : rj_arith_v_ldexp_f32_w64;

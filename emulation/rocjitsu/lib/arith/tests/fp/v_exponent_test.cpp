@@ -756,3 +756,34 @@ TEST(FpLdexpF32, Gfx12ReportsOriginalOperandsOnAliasedWave64) {
     }
   }
 }
+
+// Captured on gfx1201. EXEC has only lane 63, FI reads inactive lane 62,
+// and all three half selectors choose the high word. A aliases the destination.
+TEST(FpLdexpDpp, UpperRowReadsOriginalSourceAndReportsOverflow) {
+  for (auto cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+    for (auto policy : {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
+                        RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+      uint32_t a[64]{}, b[64]{};
+      a[62] = 0x04000000;
+      a[63] = 0xdeadbeef;
+      b[63] = 0x007fffff;
+      uint32_t *dest = a, status = 0x40;
+      const uint32_t *source = a, *exponent = b;
+      const uint64_t mode = RJ_ARITH_DPP16 | (UINT64_C(0x111) << RJ_ARITH_DPP_CTRL_SHIFT) |
+                            (UINT64_C(8) << RJ_ARITH_DPP_ROW_SHIFT) | RJ_ARITH_DPP_BANK_MASK |
+                            RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_B | RJ_ARITH_ALU_HIGH_D;
+      auto call = [&](uint64_t descriptor) {
+        return rj_arith_v_ldexp_f16_w64_gfx12(cpu | policy, UINT64_C(1) << 63, descriptor,
+                                              &dest, &source, &exponent, &status);
+      };
+      ASSERT_EQ(call(mode | (UINT64_C(1) << 63)), RJ_ARITH_ERROR_INVALID_FLAGS);
+      ASSERT_EQ(call(mode), RJ_ARITH_SUCCESS);
+      EXPECT_EQ(a[63], 0xdeadbeefu);
+      EXPECT_EQ(status, 0x40u);
+      ASSERT_EQ(call(mode | RJ_ARITH_DPP_FI), RJ_ARITH_SUCCESS);
+      EXPECT_EQ(a[62], 0x04000000u);
+      EXPECT_EQ(a[63], 0x7c00beefu);
+      EXPECT_EQ(status, 0x68u);
+    }
+  }
+}

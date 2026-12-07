@@ -693,3 +693,16 @@ qualifies product tininess after 24-bit rounding with an unbounded exponent:
 `3f7ffffe * 00800001 + 0` reaches `00800000` only in RNE/RTP. Separate product
 and final-add witnesses cover rounding and flush boundaries; CPU tests rotate
 these hardware literals across both wave halves and sparse EXEC masks.
+
+### Routed RDNA exponent and division instructions
+
+| ISA | Native DPP8 and DPP16 arithmetic |
+| --- | --- |
+| RDNA1 and RDNA2 | VOP2 LDEXP_F16 |
+| RDNA3, RDNA3.5 and RDNA4 | VOP2/VOP3 LDEXP_F16, VOP3 LDEXP_F32 and DIV_FIXUP_F16 |
+
+The caller supplies the original source VGPRs and EXEC. The selected source
+lane and the effective destination lanes control both output and exception
+classification. The integer exponent and remaining FIXUP operands stay in their
+destination lane. The gfx11 route is shared with gfx115x. Native W32/W64
+captures cover gfx1010, gfx1036, gfx1100 and gfx1201.

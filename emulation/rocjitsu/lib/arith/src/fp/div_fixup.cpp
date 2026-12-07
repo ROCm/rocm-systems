@@ -333,6 +333,15 @@ int rdna_fixup(uint64_t flags, Mask exec, uint64_t mode, uint32_t *const *d,
                const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c,
                uint32_t *status, Numeric numeric) {
   using namespace rocjitsu::arith;
+  if constexpr (Width == 16) {
+    if (mode >> 32) {
+      return execute_routed_wave(flags, exec, mode, a, status,
+                                 [&](Mask lanes, const uint32_t *const *source) {
+                                   return rdna_fixup<Width, Legacy>(flags, lanes, uint32_t(mode), d,
+                                                                    source, b, c, status, numeric);
+                                 });
+    }
+  }
   if (mode >> 32) {
     return numeric(flags, exec, mode, d, a, b, c, status);
   }
@@ -939,6 +948,10 @@ int rj_arith_v_div_fixup_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *const *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
                                        const uint32_t *const *c, uint32_t *fp_status) {
+  if (instruction_flags >> 32 && !rocjitsu::arith::uses_inherited_gfx10_numeric(flags)) {
+    return rj_arith_v_div_fixup_f16_w32_numeric(flags, exec_mask, instruction_flags, d, a, b, c,
+                                                 fp_status);
+  }
   const auto execute = rocjitsu::arith::uses_inherited_gfx10_numeric(flags)
                            ? rj_arith_v_div_fixup_f16_w32_gfx942
                            : rj_arith_v_div_fixup_f16_w32;
@@ -949,6 +962,10 @@ int rj_arith_v_div_fixup_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *const *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
                                        const uint32_t *const *c, uint32_t *fp_status) {
+  if (instruction_flags >> 32 && !rocjitsu::arith::uses_inherited_gfx10_numeric(flags)) {
+    return rj_arith_v_div_fixup_f16_w64_numeric(flags, exec_mask, instruction_flags, d, a, b, c,
+                                                 fp_status);
+  }
   const auto execute = rocjitsu::arith::uses_inherited_gfx10_numeric(flags)
                            ? rj_arith_v_div_fixup_f16_w64_gfx942
                            : rj_arith_v_div_fixup_f16_w64;

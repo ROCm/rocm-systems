@@ -1164,6 +1164,65 @@ inline void execute_float_binary16_sdwa(Inst &inst, Wavefront &wave, FloatBinary
   wave.raise_alu_causes(causes);
 }
 
+
+// Read A at the physical DPP source lanes, and B/C only at lanes where the
+// operation executes. rj-arith receives original EXEC and owns the route.
+template <bool Half, typename Inst, typename Narrow, typename Wide, typename... Third>
+inline void execute_dpp_ldexp_or_fixup(const Inst &inst, Wavefront &wave, Narrow wave32, Wide wave64,
+                                       bool pre_gfx12, const Operand &destination,
+                                       const Operand &lhs, const Operand &rhs, const Third &...third) {
+  static_assert(sizeof...(Third) <= 1);
+  const uint64_t exec = wave.exec();
+  if (!exec) {
+    return;
+  }
+  const auto route = decode_native_dpp(inst, wave);
+  uint64_t modifiers = route.descriptor;
+  if constexpr (requires { inst.inst_.omod; }) {
+    // LDEXP's B is a signed exponent. FIXUP's A, B and C are floating inputs.
+    constexpr unsigned sources = sizeof...(Third) ? 7 : 1;
+    modifiers |= (inst.inst_.neg & sources) * RJ_ARITH_ALU_NEG_A |
+                 (inst.inst_.abs & sources) * RJ_ARITH_ALU_ABS_A |
+                 uint64_t(inst.inst_.omod) * RJ_ARITH_ALU_OMOD_2 |
+                 (inst.inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u);
+    if constexpr (Half) {
+      modifiers |= uint64_t(vop3_opsel(inst.inst_)) * RJ_ARITH_ALU_HIGH_A;
+    }
+  } else {
+    modifiers |= (inst.dpp_modifiers_.negate & 1) * RJ_ARITH_ALU_NEG_A |
+                 (inst.dpp_modifiers_.absolute & 1) * RJ_ARITH_ALU_ABS_A;
+  }
+  const auto bytes = [&](uint32_t high) -> uint8_t {
+    return Half ? (modifiers & high ? 0xc : 3) : 0xf;
+  };
+  const uint64_t flags = Half ? float16_flags(wave, wave.cu().arithmetic_flags(), pre_gfx12)
+                              : float32_flags(wave, wave.cu().arithmetic_flags(), pre_gfx12);
+  const uint64_t writes = route.write_mask & wave.vgpr_write_mask();
+  RegisterAccess registers(wave);
+  VectorInput32 a(registers, wave, lhs, route.source_mask, bytes(RJ_ARITH_ALU_HIGH_A));
+  VectorInput32 b(registers, wave, rhs, route.write_mask, bytes(RJ_ARITH_ALU_HIGH_B));
+  uint32_t causes = 0;
+  auto execute = [&](auto... extra) {
+    return !wave.instruction_execution_failed() && write_vector32_result(
+        wave, registers, destination, writes, [&](uint32_t *const *dest, uint64_t) {
+          return wave.wf_size() == 32
+                     ? wave32(flags, uint32_t(exec), modifiers, dest, &a.data, &b.data, extra..., &causes)
+                     : wave64(flags, exec, modifiers, dest, &a.data, &b.data, extra..., &causes);
+        }, /*allow_direct=*/!Half && writes == route.write_mask, bytes(RJ_ARITH_ALU_HIGH_D));
+  };
+  bool success;
+  if constexpr (sizeof...(Third)) {
+    VectorInput32 c(registers, wave, third..., route.write_mask, bytes(RJ_ARITH_ALU_HIGH_C));
+    success = execute(&c.data);
+  } else {
+    success = execute();
+  }
+  if (success) {
+    wave.set_trapsts(wave.trapsts() | causes);
+    wave.raise_alu_causes(causes);
+  }
+}
+
 // Ordinary FP16 reads and writes selected halves. VOP2 operand wrappers already
 // resolve their halves; VOP3 supplies explicit selectors. Rejected calls commit
 // neither destination bytes nor optional state.

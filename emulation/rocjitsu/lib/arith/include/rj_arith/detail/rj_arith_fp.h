@@ -302,20 +302,10 @@ int rj_arith_v_div_scale_f64_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 // All formats accept guest input/output-denormal flags and IEEE mode. Input flushing applies to
 // B/C, never A; output flushing does not flush the provisional quotient. RDNA3 ignores OMOD with
 // preserved output denormals or IEEE mode, while RDNA4 applies it independently. APIs without
-// _gfx12 use RDNA3 TRAPSTS; _gfx12 uses EXCP_FLAG_USER. bit_exact_strict_with_fp_status FP status
-// reporting is unsupported for RDNA3 FP16 and directed FP16 rounding. RDNA4 input flushing
-// classifies the flushed denominator/numerator and suppresses input-denormal flags. Loose calls
-// leave FP status unchanged. All EXEC masks and whole-register aliases are supported. Results under
-// nondefault host FP controls are not guaranteed; ordinary instructions may raise sticky host
-// exception flags. RDNA3 CLAMP models DX10_CLAMP=1 unless RJ_ARITH_FP_DX10_CLAMP_OFF is supplied to
-// the RDNA3 APIs. RDNA3 FIXUP F32/F64 Compatibility retains the inherited TRAPSTS
-// classifier, which is not hardware-faithful with DX10_CLAMP clear. bit_exact_strict_with_fp_status
-// rejects that domain with UNSUPPORTED_FP_STATUS. DX10_CLAMP set suppresses those causes. RDNA3
-// preserves selected signaling NaNs with IEEE clear; IEEE set quiets them. FP16 with active RDNA3
-// OMOD (outputs flushed, IEEE clear) scales the fixed-up value in every semantics: FP16_OVFL
-// saturates the recovered overflow first, and the OMOD overflow follows the guest rounding (W7900
-// captures). FP32/FP64 Compatibility still reports INVALID. Wave64 retains each format's operand
-// layout, modifiers and exact exception accumulation. FP16 supports four independent DPP rows.
+// _gfx12 publish causes through TRAPSTS; _gfx12 publishes EXCP_FLAG_USER. Both
+// reporting semantics use captured input-class and modifier gates. RDNA3 keeps
+// selected signaling NaNs when IEEE is clear. W32/W64 FP16 on gfx11 and gfx12
+// accept DPP8/DPP16, retain inactive destinations, and classify routed lanes.
 int rj_arith_v_div_fixup_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                  uint32_t *const *d, const uint32_t *const *a,
                                  const uint32_t *const *b, const uint32_t *const *c,
@@ -3118,13 +3108,14 @@ int rj_arith_v_mul_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask, uint64_t 
                                    uint32_t *const *d, const uint32_t *const *a,
                                    const uint32_t *const *b, uint32_t *trapsts);
 
-// CDNA LDEXP retains inherited NaN quieting with IEEE clear.
-// Supports Loose, bit_exact_best_effort, and Compatibility; bit_exact_strict and
-// bit_exact_strict_with_fp_status are unsupported.
+// GFX10 LDEXP_F16 accepts native DPP8/DPP16 descriptors on the original source and EXEC.
 int rj_arith_v_ldexp_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    const uint32_t *const *b, uint32_t *trapsts);
 
+// CDNA LDEXP retains inherited NaN quieting with IEEE clear.
+// Supports Loose, bit_exact_best_effort, and Compatibility; bit_exact_strict and
+// bit_exact_strict_with_fp_status are unsupported.
 int rj_arith_v_ldexp_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                     uint32_t *const *d, const uint32_t *const *a,
                                     const uint32_t *const *b, uint32_t *trapsts);
