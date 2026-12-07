@@ -820,8 +820,9 @@ each conflicting lane, run only when that scan finds an event that conflicts.
 The same intervals become the instruction's event. A direct-to-LDS load asks
 separately about pending reads and, when `lds_waw` is enabled, pending writes,
 because an async load is checked against other async loads' writes as
-unordered (CDNA5 ISA 10.8); every lane's read conflicts are reported before
-any write conflict.
+unordered (CDNA5 ISA 10.8). The lanes' read conflicts are checked before
+their write conflicts, so when both exist the instruction's report is for a
+read conflict.
 
 For indexed RDNA1/2 LDS instructions, the byte checks use the same workgroup
 allocation bounds as execution. The two addresses of a dual operation are

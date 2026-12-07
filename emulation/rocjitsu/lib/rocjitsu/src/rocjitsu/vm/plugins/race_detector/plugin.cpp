@@ -1303,8 +1303,9 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
       // store's source or a DS read, as the DS write path does. That includes
       // the wave's own pending DS reads: the ISA does not establish that a
       // direct-to-LDS write waits for them, so as a conservative rule the
-      // overlap is reported until a DS wait completes the read. Every lane's
-      // read conflicts are reported before any write conflict.
+      // overlap is reported until a DS wait completes the read. Every lane is
+      // checked for read conflicts before any lane is checked for write
+      // conflicts.
       if (checkReads) {
         for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
           if (laneBytes[lane] != 0) {

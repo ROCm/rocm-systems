@@ -295,6 +295,9 @@ protected:
   RaceDetectorPlugin *plugin = nullptr;
   /// Wave slots on the CU; a derived fixture may raise it before SetUp().
   uint32_t wf_slots = 2;
+  /// The race plugin's configuration; a derived fixture may change it before
+  /// SetUp().
+  const char *race_config = R"({"lds_waw":true})";
   std::array<Wavefront *, 2> waves{};
   std::unique_ptr<Decoder> decoder;
   uint64_t next_workgroup_generation = 0;
@@ -306,7 +309,7 @@ protected:
     sink = &sink_config.emplace<StringSink>();
     fixture.plugin_group_ = std::make_shared<ExecutionPluginGroup>(std::move(sink_config));
     auto race_plugin = std::make_unique<RaceDetectorPlugin>();
-    ASSERT_TRUE(race_plugin->initialize(R"({"lds_waw":true})").succeeded());
+    ASSERT_TRUE(race_plugin->initialize(race_config).succeeded());
     plugin = race_plugin.get();
     ASSERT_TRUE(fixture.plugin_group_->add(std::move(race_plugin)));
     fixture.soc->set_plugin_group(fixture.plugin_group_);
@@ -3203,6 +3206,106 @@ TEST_F(TensorDmaRaceTest, MultiLaneDtlSkipsALaneWithoutADestination) {
   EXPECT_FALSE(ds_read(1, 68));
   EXPECT_FALSE(ds_read(1, 0));
   EXPECT_TRUE(ds_read(1, 64));
+}
+
+// A pending write under one lane, and no pending read: only the write check
+// runs, and it reports that lane.
+TEST_F(TensorDmaRaceTest, MultiLaneDtlWawReportsTheConflictingLane) {
+  ASSERT_FALSE(ds_write(1, 76)); // Under lane 3 only.
+  const std::array<uint32_t, 8> lanes{64, 68, 72, 76, 80, 84, 88, 92};
+  const size_t previous = sink->str().size();
+  EXPECT_TRUE(dtl_write_lanes(0, lanes));
+  const std::string report = report_since(*sink, previous);
+  EXPECT_EQ(occurrences_of(report, "RACE "), 1) << report;
+  EXPECT_EQ(occurrences_of(report, "type=LDS access=write reg=76 wave=0 lane=3 "), 1) << report;
+  EXPECT_EQ(occurrences_of(report, "write-after-write (WAW)"), 1) << report;
+}
+
+// The plugin reports once for an instruction's PC: with pending reads under
+// two lanes, the report is for the first of them.
+TEST_F(TensorDmaRaceTest, MultiLaneDtlWithTwoConflictingLanesReportsTheFirst) {
+  ASSERT_FALSE(ds_read(1, 68)); // Under lane 1.
+  ASSERT_FALSE(ds_read(1, 84)); // Under lane 5.
+  const std::array<uint32_t, 8> lanes{64, 68, 72, 76, 80, 84, 88, 92};
+  const size_t previous = sink->str().size();
+  EXPECT_TRUE(dtl_write_lanes(0, lanes));
+  const std::string report = report_since(*sink, previous);
+  EXPECT_EQ(occurrences_of(report, "RACE "), 1) << report;
+  EXPECT_EQ(occurrences_of(report, "type=LDS access=write reg=68 wave=0 lane=1 "), 1) << report;
+  EXPECT_EQ(occurrences_of(report, "write-after-read (WAR)"), 1) << report;
+}
+
+// A lane whose address does not fit the detector's signed byte index writes
+// nothing and is not tracked; a lane after it is.
+TEST_F(TensorDmaRaceTest, MultiLaneDtlSkipsALaneWithAnAddressPastTheSignedRange) {
+  // 0x7ffffffe + 4 bytes crosses INT_MAX; 0x80000000 is past it.
+  const std::array<uint32_t, 4> lanes{64, 0x7ffffffeu, 0x80000000u, 72};
+  EXPECT_FALSE(dtl_write_lanes(0, lanes));
+  EXPECT_EQ(detector().liveLdsWriteEvents(), 1u);
+  EXPECT_FALSE(ds_read(1, 68));
+  EXPECT_TRUE(ds_read(1, 72));
+}
+
+// A load none of whose lanes has an LDS destination writes no LDS, but it
+// issued, so it holds its ASYNCcnt slot (CDNA5 ISA 10.8): a partial wait
+// completes it and leaves the younger load pending.
+TEST_F(TensorDmaRaceTest, MultiLaneDtlWithNoDestinationKeepsItsAsynccntSlot) {
+  const std::array<uint32_t, 2> nowhere{kInvalidLdsAddress, kInvalidLdsAddress};
+  EXPECT_FALSE(dtl_write_lanes(0, nowhere));
+  EXPECT_EQ(detector().liveLdsWriteEvents(), 0u);
+  const std::array<uint32_t, 2> lanes{64, 68};
+  EXPECT_FALSE(dtl_write_lanes(0, lanes));
+  wait_asynccnt(0, 1);
+  EXPECT_TRUE(ds_read(0, 64));
+}
+
+/// TensorDmaRaceTest with LDS write/write checking off, the plugin's default.
+class DtlWithoutLdsWawRaceTest : public TensorDmaRaceTest {
+protected:
+  DtlWithoutLdsWawRaceTest() { race_config = R"({"lds_waw":false})"; }
+};
+
+// Two waves load into the same bytes with nothing ordering them. Without
+// `lds_waw` the write/write conflict is not reported.
+TEST_F(DtlWithoutLdsWawRaceTest, WawBetweenTwoWavesIsNotReported) {
+  const std::array<uint32_t, 4> lanes{64, 68, 72, 76};
+  EXPECT_FALSE(dtl_write_lanes(1, lanes));
+  EXPECT_FALSE(dtl_write_lanes(0, lanes));
+  EXPECT_EQ(detector().liveLdsWriteEvents(), 2u);
+}
+
+// A load over another wave's pending read is a write-after-read, reported
+// whether or not `lds_waw` is on.
+TEST_F(DtlWithoutLdsWawRaceTest, WarIsReported) {
+  ASSERT_FALSE(ds_read(1, 72)); // Under lane 2.
+  const std::array<uint32_t, 4> lanes{64, 68, 72, 76};
+  const size_t previous = sink->str().size();
+  EXPECT_TRUE(dtl_write_lanes(0, lanes));
+  const std::string report = report_since(*sink, previous);
+  EXPECT_EQ(occurrences_of(report, "RACE "), 1) << report;
+  EXPECT_EQ(occurrences_of(report, "type=LDS access=write reg=72 wave=0 lane=2 "), 1) << report;
+  EXPECT_EQ(occurrences_of(report, "write-after-read (WAR)"), 1) << report;
+}
+
+// A pending write under one lane and a pending read under another: only the
+// read conflict is reported.
+TEST_F(DtlWithoutLdsWawRaceTest, WarIsReportedBesideAnUnreportedWaw) {
+  ASSERT_FALSE(ds_write(1, 68)); // Under lane 1.
+  ASSERT_FALSE(ds_read(1, 76));  // Under lane 3.
+  const std::array<uint32_t, 4> lanes{64, 68, 72, 76};
+  const size_t previous = sink->str().size();
+  EXPECT_TRUE(dtl_write_lanes(0, lanes));
+  const std::string report = report_since(*sink, previous);
+  EXPECT_EQ(occurrences_of(report, "RACE "), 1) << report;
+  EXPECT_EQ(occurrences_of(report, "type=LDS access=write reg=76 wave=0 lane=3 "), 1) << report;
+  EXPECT_EQ(occurrences_of(report, "write-after-write (WAW)"), 0) << report;
+}
+
+// The load's bytes are tracked as a write: another wave's read of them races.
+TEST_F(DtlWithoutLdsWawRaceTest, ReadOfTheDestinationIsReported) {
+  const std::array<uint32_t, 4> lanes{64, 68, 72, 76};
+  EXPECT_FALSE(dtl_write_lanes(0, lanes));
+  EXPECT_TRUE(ds_read(1, 76));
 }
 
 // --- Cluster loads to LDS (cluster_load_async_to_lds_*) ---
