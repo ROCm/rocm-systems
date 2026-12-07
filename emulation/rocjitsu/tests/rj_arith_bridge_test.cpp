@@ -861,8 +861,7 @@ TEST(ArithBridgeTest, DecodedFmaFormsPreserveAccumulatorLiteralOrderAndMasks) {
   }
 }
 
-// gfx1150 reports ordinary arithmetic before CLAMP; FMAC and literal FMA
-// retain their existing numeric-only policy. All calls overlap a source.
+// Gfx115x uses gfx1100 as the VALU proxy. Every call overlaps a source.
 TEST(ArithBridgeTest, Gfx1150Fp32Arithmetic) {
   struct Operation {
     uint16_t opcode;
@@ -876,9 +875,9 @@ TEST(ArithBridgeTest, Gfx1150Fp32Arithmetic) {
       {rdna3_5::kVSubrevF32Vop2, true, true, 0x3f800000},
       {rdna3_5::kVMulF32Vop2, true, true, 0x40000000},
       {rdna3_5::kVFmaF32Vop3, false, true, 0x40400000},
-      {rdna3_5::kVFmacF32Vop2, true, false, 0x40400000},
-      {rdna3_5::kVFmamkF32Vop2, true, false, 0x40400000},
-      {rdna3_5::kVFmaakF32Vop2, true, false, 0x40400000},
+      {rdna3_5::kVFmacF32Vop2, true, true, 0x40400000},
+      {rdna3_5::kVFmamkF32Vop2, true, true, 0x40400000},
+      {rdna3_5::kVFmaakF32Vop2, true, true, 0x40400000},
   };
   for (unsigned lanes : {32U, 64U}) {
     for (auto semantics : {ArithmeticSemantics::Compatibility, ArithmeticSemantics::Loose,
@@ -930,7 +929,8 @@ TEST(ArithBridgeTest, Gfx1150Fp32Arithmetic) {
           }
         }
         const uint32_t expected_causes = semantics == ArithmeticSemantics::Compatibility &&
-                                                 !dx10_clamp && op.reports && variant != 2
+                                                 !dx10_clamp && op.reports && variant != 2 &&
+                                                 !(e64 && op.opcode == rdna3_5::kVFmacF32Vop2)
                                              ? causes
                                              : 0;
         EXPECT_EQ(f.wave->trapsts(), 0x100U | expected_causes);
@@ -964,15 +964,20 @@ TEST(ArithBridgeTest, Gfx1150Fp32Arithmetic) {
   }
 }
 
-TEST(ArithBridgeTest, DecodedFmaRequiredReportingRejectsWithoutPartialCommit) {
+TEST(ArithBridgeTest, DecodedFmaBothArchitecturesAccumulateTinyInexactWithAliasedAccumulator) {
   for (bool rdna3 : {false, true}) {
     for (uint32_t lanes : {32u, 64u}) {
       ArithmeticPolicy policy{};
       policy.semantics = ArithmeticSemantics::BitExactStrictWithFpStatus;
       BridgeFixture fixture(rdna3, lanes, policy);
       ASSERT_FALSE(::testing::Test::HasFatalFailure());
-      fixture.wave->set_exec(1);
-      fixture.wave->set_trapsts(0x10);
+      const unsigned lane = lanes - 1;
+      fixture.wave->set_exec(1ULL << lane);
+      fixture.wave->set_mode_raw(0xf0);
+      fixture.wave->set_trapsts(0x40);
+      fixture.cu->write_vgpr(fixture.base(), lane, 0x00800000);
+      fixture.cu->write_vgpr(fixture.base() + 1, lane, 0x3f000001);
+      fixture.cu->write_vgpr(fixture.base() + 4, lane, 0);
       fixture.recorder->writes.clear();
       const auto words =
           rdna3 ? rdna3::build_vop3(rdna3::kVFmaF32Vop3,
@@ -981,16 +986,11 @@ TEST(ArithBridgeTest, DecodedFmaRequiredReportingRejectsWithoutPartialCommit) {
                                     {.vdst = 4, .src0 = 256, .src1 = 257, .src2 = 260});
       auto instruction = fixture.decoder->decode_window(words);
       ASSERT_TRUE(instruction.succeeded());
-      EXPECT_EQ(fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).failed(),
-                rdna3);
-      if (rdna3) {
-        EXPECT_EQ(fixture.wave->trapsts(), 0x10u);
-        EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 4, 0), 0x3c003c00u);
-        EXPECT_TRUE(fixture.recorder->writes.empty());
-      } else {
-        EXPECT_EQ(fixture.wave->trapsts() & 0x10u, 0x10u);
-        EXPECT_FALSE(fixture.recorder->writes.empty());
-      }
+      ASSERT_TRUE(
+          fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).succeeded());
+      EXPECT_EQ(fixture.wave->trapsts(), 0x70u);
+      EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 4, lane), 0x00400000u);
+      EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 4, 0), 0x3c003c00u);
     }
   }
 }

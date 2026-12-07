@@ -557,7 +557,7 @@ int rj_arith_v_fma_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t in
 // differing in quieting, payload selection, and invalid-product precedence across CPU paths. Loose
 // paths may ignore guest rounding as permitted by the common semantics contract. FP32 flags use
 // MODE FP_ROUND[1:0]/FP_DENORM[1:0].
-// _gfx10 covers ordinary GFX10 FMA, FMAC and both literal forms. Compatibility
+// _gfx10 covers measured ordinary pre-gfx12 FMA, FMAC and both literal forms. Compatibility
 // with state reports sticky causes on active lanes, with no state it selects
 // exact numeric evaluation. DX10, encoded OMOD, and CLAMP suppress every cause.
 // These entries reject DPP routing. Mode 3 requires a valid state pointer.

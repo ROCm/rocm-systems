@@ -5467,14 +5467,20 @@ void VFmaF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
       ((inst_.neg & 1) ? RJ_ARITH_ALU_NEG_A : 0u) | ((inst_.neg & 2) ? RJ_ARITH_ALU_NEG_B : 0u) |
       ((inst_.abs & 4) ? RJ_ARITH_ALU_ABS_C : 0u) | ((inst_.neg & 4) ? RJ_ARITH_ALU_NEG_C : 0u) |
       (uint64_t(inst_.omod) * RJ_ARITH_ALU_OMOD_2) | (inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u);
+  const bool routed = inst_.src0 == amdgpu::SRC_DPP || amdgpu::dpp::is_src_dpp8(inst_.src0) ||
+                      inst_.src0 == amdgpu::SRC_SDWA;
   amdgpu::arith::execute_float_fma32<false>(
       wf,
-      ((wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY
-           ? rj_arith_v_fma_f32_w32_gfx1150
-           : rj_arith_v_fma_f32_w32),
-      ((wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY
-           ? rj_arith_v_fma_f32_w64_gfx1150
-           : rj_arith_v_fma_f32_w64),
+      (routed ? ((wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) ==
+                         RJ_ARITH_SEMANTICS_COMPATIBILITY
+                     ? rj_arith_v_fma_f32_w32_gfx1150
+                     : rj_arith_v_fma_f32_w32)
+              : rj_arith_v_fma_f32_w32_gfx10),
+      (routed ? ((wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) ==
+                         RJ_ARITH_SEMANTICS_COMPATIBILITY
+                     ? rj_arith_v_fma_f32_w64_gfx1150
+                     : rj_arith_v_fma_f32_w64)
+              : rj_arith_v_fma_f32_w64_gfx10),
       wf.cu().arithmetic_flags(), modifiers, vdst, src0, src1, src2, true);
 }
 
@@ -5503,14 +5509,20 @@ RJ_NOINLINE void VFmaF32Vop3::execute_modifier_impl(amdgpu::Wavefront &wf) {
       ((inst_.neg & 1) ? RJ_ARITH_ALU_NEG_A : 0u) | ((inst_.neg & 2) ? RJ_ARITH_ALU_NEG_B : 0u) |
       ((inst_.abs & 4) ? RJ_ARITH_ALU_ABS_C : 0u) | ((inst_.neg & 4) ? RJ_ARITH_ALU_NEG_C : 0u) |
       (uint64_t(inst_.omod) * RJ_ARITH_ALU_OMOD_2) | (inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u);
+  const bool routed = inst_.src0 == amdgpu::SRC_DPP || amdgpu::dpp::is_src_dpp8(inst_.src0) ||
+                      inst_.src0 == amdgpu::SRC_SDWA;
   amdgpu::arith::execute_float_fma32<false>(
       wf,
-      ((wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY
-           ? rj_arith_v_fma_f32_w32_gfx1150
-           : rj_arith_v_fma_f32_w32),
-      ((wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY
-           ? rj_arith_v_fma_f32_w64_gfx1150
-           : rj_arith_v_fma_f32_w64),
+      (routed ? ((wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) ==
+                         RJ_ARITH_SEMANTICS_COMPATIBILITY
+                     ? rj_arith_v_fma_f32_w32_gfx1150
+                     : rj_arith_v_fma_f32_w32)
+              : rj_arith_v_fma_f32_w32_gfx10),
+      (routed ? ((wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) ==
+                         RJ_ARITH_SEMANTICS_COMPATIBILITY
+                     ? rj_arith_v_fma_f32_w64_gfx1150
+                     : rj_arith_v_fma_f32_w64)
+              : rj_arith_v_fma_f32_w64_gfx10),
       wf.cu().arithmetic_flags(), modifiers, vdst, src0, src1, src2, true);
   dpp_write_mask_scope_.restore();
 }

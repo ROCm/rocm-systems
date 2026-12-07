@@ -171,9 +171,11 @@ def test_fma_operands_modifiers_and_optional_state(arch, name):
     assert ('RJ_ARITH_ALU_NEG_C' in body) == (not accumulate and not literal)
     assert ('RJ_ARITH_ALU_ABS_C' in body) == (not accumulate and not literal)
     suffix = '_gfx12' if arch == 'rdna4' else ''
+    if arch == 'rdna3' and (literal or name == 'V_FMA_F32'):
+        suffix = '_gfx10'
     operation = 'fma_dx9_zero' if 'DX9_ZERO' in name else 'fma'
     for wave in (32, 64):
-        assert f'rj_arith_v_{operation}_f32_w{wave}{suffix},' in body
+        assert re.search(rf'rj_arith_v_{operation}_f32_w{wave}{suffix}\b', body)
     assert 'arithmetic_flags()' in body
     assert (
         gen_float_fma32(context('cdna2', name, ['dst'], sources, is_vop3=not literal))
@@ -4161,6 +4163,9 @@ def test_gfx1150_native_fp32_method_routes(name):
             api = 'v_fma_f32' if fused else name.lower()
             if 'execute_dpp_binary_f32' in body:
                 assert name in ('V_ADD_F32', 'V_MUL_F32')
+                assert_routes_to(body, f'rj_arith_{api}', '_gfx10')
+                continue
+            if literal:
                 assert_routes_to(body, f'rj_arith_{api}', '_gfx10')
                 continue
             assert_routes_to(body, f'rj_arith_{api}', '')

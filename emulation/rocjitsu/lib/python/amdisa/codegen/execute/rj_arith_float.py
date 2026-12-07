@@ -2766,7 +2766,7 @@ def gen_float_fma32(ctx: ExecuteContext) -> str | None:
         and mnemonic not in CDNA_FP32_ARITHMETIC
     ):
         return None
-    gfx10 = arch in ('rdna1', 'rdna2') and (
+    pre_gfx12 = arch in ('rdna1', 'rdna2', 'rdna3', 'rdna3_5') and (
         mnemonic in ('V_FMA_F32', 'V_FMAAK_F32', 'V_FMAMK_F32')
         or (mnemonic == 'V_FMAC_F32' and not is_vop3)
     )
@@ -2784,7 +2784,7 @@ def gen_float_fma32(ctx: ExecuteContext) -> str | None:
         api += '_gfx12'
     lines = (
         unqualified_half_guard()
-        if arch in OLDER_NATIVE_FMA and not gfx10
+        if arch in OLDER_NATIVE_FMA and not pre_gfx12
         else (
             cdna4_qualification_guard(
                 e32_routed=not is_vop3
@@ -2816,18 +2816,20 @@ def gen_float_fma32(ctx: ExecuteContext) -> str | None:
     gfx1150_status = arch == "rdna3_5" and mnemonic == "V_FMA_F32"
     wave32 = gfx1150_compatibility_api(api, 32) if gfx1150_status else wave_api(api, 32)
     wave64 = gfx1150_compatibility_api(api, 64) if gfx1150_status else wave_api(api, 64)
-    if gfx10:
+    if pre_gfx12:
         gfx10_w32, gfx10_w64 = (wave_api(api + '_gfx10', width) for width in (32, 64))
-        if mnemonic == 'V_FMAC_F32':
-            # Its extended VOP2 encodings are emitted from this same body.
-            # Keep their previous compatibility path and strict qualification guard.
+        if mnemonic == 'V_FMAC_F32' or (is_vop3 and arch in ('rdna3', 'rdna3_5')):
+            # DPP and SDWA retain their separate decoded routes and policy gates.
             lines += [
                 '  const bool routed = inst_.src0 == amdgpu::SRC_DPP ||',
                 '      amdgpu::dpp::is_src_dpp8(inst_.src0) || inst_.src0 == amdgpu::SRC_SDWA;',
-                '  if (routed) {',
-                *['  ' + line for line in unqualified_half_guard()],
-                '  }',
             ]
+            if arch in ('rdna1', 'rdna2'):
+                lines += [
+                    '  if (routed) {',
+                    *['  ' + line for line in unqualified_half_guard()],
+                    '  }',
+                ]
             wave32 = f'(routed ? {wave32} : {gfx10_w32})'
             wave64 = f'(routed ? {wave64} : {gfx10_w64})'
         else:
