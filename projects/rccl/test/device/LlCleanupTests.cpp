@@ -107,7 +107,7 @@ protected:
                     auto& expected = expectedLines[active + line];
                     expected.data1 = line < count ? line + 1 : 0;
                     expected.data2 = line < count ? 0x12345678 : 0;
-                    expected.flag1 = expected.flag2 = static_cast<uint32_t>(step + 1);
+                    expected.flag1 = expected.flag2 = NCCL_LL_FLAG(step + 1);
                 }
                 const auto actualLines = lines.copyTo();
                 for(size_t line = 0; line < expectedLines.size(); ++line)
@@ -134,7 +134,11 @@ TEST_F(LlCleanupTest, CleanupBoundary)
 
 TEST_F(LlCleanupTest, FlagWrap)
 {
+#ifdef TEST_LL_CLEANUP
+    constexpr uint64_t maximum = NCCL_LL_FLAG_MAX - 1;
+#else
     constexpr uint64_t maximum = std::numeric_limits<uint32_t>::max();
+#endif
     check({maximum - 1, maximum, maximum + 1});
 }
 
