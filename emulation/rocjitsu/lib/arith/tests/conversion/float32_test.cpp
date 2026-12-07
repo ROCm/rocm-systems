@@ -670,8 +670,7 @@ TEST(ConversionFloat32FpStatus, VectorStatusMatchesBaselineAcrossCpuLevels) {
     }
     const uint32_t *reference_a = alias ? reference : source;
     uint32_t *reference_d = reference;
-    if (call(flags, exec, mode, &reference_d, &reference_a, &baseline_status) !=
-        RJ_ARITH_SUCCESS) {
+    if (call(flags, exec, mode, &reference_d, &reference_a, &baseline_status) != RJ_ARITH_SUCCESS) {
       return; // These controls are not qualified on this entry point; nothing to compare.
     }
     for (uint64_t cpu : levels) {
@@ -692,14 +691,13 @@ TEST(ConversionFloat32FpStatus, VectorStatusMatchesBaselineAcrossCpuLevels) {
   };
 
   constexpr uint64_t kReport = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
-  for (uint64_t rounding :
-       {uint64_t(0), uint64_t(1) << 24, uint64_t(2) << 24, uint64_t(3) << 24}) {
+  for (uint64_t rounding : {uint64_t(0), uint64_t(1) << 24, uint64_t(2) << 24, uint64_t(3) << 24}) {
     for (uint64_t denormals : {uint64_t(0), uint64_t(RJ_ARITH_FP_FLUSH_INPUT_DENORMALS),
                                uint64_t(RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS)}) {
       const uint64_t flags = kReport | rounding | denormals;
-      for (uint64_t mode : {uint64_t(0), uint64_t(RJ_ARITH_ALU_CLAMP),
-                            uint64_t(RJ_ARITH_ALU_OMOD_2), uint64_t(RJ_ARITH_ALU_ABS_A),
-                            uint64_t(RJ_ARITH_ALU_NEG_A)}) {
+      for (uint64_t mode :
+           {uint64_t(0), uint64_t(RJ_ARITH_ALU_CLAMP), uint64_t(RJ_ARITH_ALU_OMOD_2),
+            uint64_t(RJ_ARITH_ALU_ABS_A), uint64_t(RJ_ARITH_ALU_NEG_A)}) {
         for (uint64_t exec : {~0ULL, 0x5555555555555555ULL, 1ULL << 63, 1ULL}) {
           for (bool alias : {false, true}) {
             compare(rj_arith_v_cvt_f32_i32_w64_gfx12, flags, mode, exec, alias, 64);

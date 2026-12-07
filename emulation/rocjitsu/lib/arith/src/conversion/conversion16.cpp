@@ -112,10 +112,9 @@ int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *
   // Decide suppression once per wave, before the pre-gfx12 rewrite below can clear OMOD out
   // of the numeric mode. CLAMP suppresses integer-to-half causes on every architecture, and
   // the vector classifier does not model that, so it never sees a CLAMP wave.
-  const bool classify =
-      ReportStatus && from_integer && report && !(mode & RJ_ARITH_ALU_CLAMP) &&
-      (Arch == FpArch::Gfx12 ||
-       ((flags & RJ_ARITH_FP_DX10_CLAMP_OFF) && !(mode & RJ_ARITH_ALU_OMOD_MASK)));
+  const bool classify = ReportStatus && from_integer && report && !(mode & RJ_ARITH_ALU_CLAMP) &&
+                        (Arch == FpArch::Gfx12 || ((flags & RJ_ARITH_FP_DX10_CLAMP_OFF) &&
+                                                   !(mode & RJ_ARITH_ALU_OMOD_MASK)));
   const uint32_t encoded_mode = uint32_t(mode);
   if constexpr (ReportStatus && Arch == FpArch::PreGfx12) {
     // The encoded OMOD suppresses status even when guest controls disable scaling.
@@ -321,11 +320,10 @@ int convert_float_rdna(uint64_t flags, Mask exec, uint64_t mode, uint32_t *const
       return numeric(flags, exec, mode, d, a);
     }
   }
-  return report_rdna_conversion<false>(flags, exec, mode, d, a, status,
-                                       conversion_status_enabled<Gfx12>(flags, mode) &&
-                                           !(mode & RJ_ARITH_ALU_CLAMP),
-                                       numeric, floating_conversion_causes<From, To>,
-                                       WaveFloatCauses<Op>{});
+  return report_rdna_conversion<false>(
+      flags, exec, mode, d, a, status,
+      conversion_status_enabled<Gfx12>(flags, mode) && !(mode & RJ_ARITH_ALU_CLAMP), numeric,
+      floating_conversion_causes<From, To>, WaveFloatCauses<Op>{});
 }
 
 } // namespace
