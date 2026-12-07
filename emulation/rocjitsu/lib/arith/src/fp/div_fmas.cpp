@@ -93,6 +93,13 @@ template <int Width, bool Rdna3, bool Cdna = false>
 int run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
         const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c,
         uint32_t condition, uint32_t *fp_status, bool preserve_compatibility = false) {
+  if constexpr (!Cdna) {
+    if (rocjitsu::arith::reports_fp_status(flags) &&
+        ((mode & RJ_ARITH_ALU_CLAMP) ||
+         (Rdna3 && (!(flags & RJ_ARITH_FP_DX10_CLAMP_OFF) || (mode & RJ_ARITH_ALU_OMOD_MASK))))) {
+      flags = rocjitsu::arith::without_fp_status(flags);
+    }
+  }
   // RDNA3 output scaling is disabled with IEEE or preserved output denormals.
   if constexpr (Rdna3) {
     if (!(flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) || (flags & RJ_ARITH_FP_IEEE_MODE)) {
@@ -102,7 +109,7 @@ int run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
   constexpr uint64_t fp_flags = RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
                                 RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_ARITH_FP_IEEE_MODE |
                                 RJ_ARITH_FP_ROUND_MASK | (Rdna3 ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0);
-  if (rocjitsu::arith::reports_fp_status(flags) &&
+  if (Cdna && rocjitsu::arith::reports_fp_status(flags) &&
       (Rdna3 || (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) || (flags & RJ_ARITH_FP_ROUND_MASK) ||
        !rocjitsu::arith::is_exact(flags))) {
     return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
@@ -214,7 +221,9 @@ int rj_arith_v_div_fmas_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t ins
                                 uint32_t *const *d, const uint32_t *const *a,
                                 const uint32_t *const *b, const uint32_t *const *c,
                                 uint32_t condition, uint32_t *trapsts) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+  flags = rocjitsu::arith::resolve_compatibility(
+      flags, trapsts ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
+                     : RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -231,7 +240,9 @@ int rj_arith_v_div_fmas_f64_w32(uint64_t flags, uint32_t exec_mask, uint64_t ins
                                 uint32_t *const *d, const uint32_t *const *a,
                                 const uint32_t *const *b, const uint32_t *const *c,
                                 uint32_t condition, uint32_t *trapsts) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+  flags = rocjitsu::arith::resolve_compatibility(
+      flags, trapsts ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
+                     : RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -248,7 +259,9 @@ int rj_arith_v_div_fmas_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t ins
                                 uint32_t *const *d, const uint32_t *const *a,
                                 const uint32_t *const *b, const uint32_t *const *c,
                                 uint64_t condition, uint32_t *trapsts) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+  flags = rocjitsu::arith::resolve_compatibility(
+      flags, trapsts ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
+                     : RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -265,7 +278,9 @@ int rj_arith_v_div_fmas_f64_w64(uint64_t flags, uint64_t exec_mask, uint64_t ins
                                 uint32_t *const *d, const uint32_t *const *a,
                                 const uint32_t *const *b, const uint32_t *const *c,
                                 uint64_t condition, uint32_t *trapsts) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+  flags = rocjitsu::arith::resolve_compatibility(
+      flags, trapsts ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
+                     : RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -283,7 +298,9 @@ int rj_arith_v_div_fmas_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                       const uint32_t *const *a, const uint32_t *const *b,
                                       const uint32_t *const *c, uint32_t condition,
                                       uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+  flags = rocjitsu::arith::resolve_compatibility(
+      flags, excp_flag_user ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
+                            : RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -301,7 +318,9 @@ int rj_arith_v_div_fmas_f64_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                       const uint32_t *const *a, const uint32_t *const *b,
                                       const uint32_t *const *c, uint32_t condition,
                                       uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+  flags = rocjitsu::arith::resolve_compatibility(
+      flags, excp_flag_user ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
+                            : RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -319,7 +338,9 @@ int rj_arith_v_div_fmas_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                       const uint32_t *const *a, const uint32_t *const *b,
                                       const uint32_t *const *c, uint64_t condition,
                                       uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+  flags = rocjitsu::arith::resolve_compatibility(
+      flags, excp_flag_user ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
+                            : RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -338,7 +359,9 @@ int rj_arith_v_div_fmas_f64_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                       const uint32_t *const *a, const uint32_t *const *b,
                                       const uint32_t *const *c, uint64_t condition,
                                       uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+  flags = rocjitsu::arith::resolve_compatibility(
+      flags, excp_flag_user ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
+                            : RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -552,4 +575,56 @@ int rj_arith_v_div_fmas_f64_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                        const uint32_t *const *c, uint64_t condition,
                                        uint32_t *trapsts) {
   return run_gfx950<64, 64>(flags, exec_mask, instruction_flags, d, a, b, c, condition, trapsts);
+}
+
+int rj_arith_v_div_fmas_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask,
+                                      uint64_t instruction_flags, uint32_t *const *d,
+                                      const uint32_t *const *a, const uint32_t *const *b,
+                                      const uint32_t *const *c, uint32_t condition,
+                                      uint32_t *fp_status) {
+  const uint64_t semantics = flags & RJ_ARITH_SEMANTICS_MASK;
+  const auto execute =
+      semantics == RJ_ARITH_SEMANTICS_LOOSE || semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT
+          ? rj_arith_v_div_fmas_f32_w32_gfx942
+          : rj_arith_v_div_fmas_f32_w32;
+  return execute(flags, exec_mask, instruction_flags, d, a, b, c, condition, fp_status);
+}
+
+int rj_arith_v_div_fmas_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask,
+                                      uint64_t instruction_flags, uint32_t *const *d,
+                                      const uint32_t *const *a, const uint32_t *const *b,
+                                      const uint32_t *const *c, uint64_t condition,
+                                      uint32_t *fp_status) {
+  const uint64_t semantics = flags & RJ_ARITH_SEMANTICS_MASK;
+  const auto execute =
+      semantics == RJ_ARITH_SEMANTICS_LOOSE || semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT
+          ? rj_arith_v_div_fmas_f32_w64_gfx942
+          : rj_arith_v_div_fmas_f32_w64;
+  return execute(flags, exec_mask, instruction_flags, d, a, b, c, condition, fp_status);
+}
+
+int rj_arith_v_div_fmas_f64_w32_gfx10(uint64_t flags, uint32_t exec_mask,
+                                      uint64_t instruction_flags, uint32_t *const *d,
+                                      const uint32_t *const *a, const uint32_t *const *b,
+                                      const uint32_t *const *c, uint32_t condition,
+                                      uint32_t *fp_status) {
+  const uint64_t semantics = flags & RJ_ARITH_SEMANTICS_MASK;
+  const auto execute =
+      semantics == RJ_ARITH_SEMANTICS_LOOSE || semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT
+          ? rj_arith_v_div_fmas_f64_w32_gfx942
+          : rj_arith_v_div_fmas_f64_w32;
+  return execute(flags, exec_mask, instruction_flags, d, a, b, c, condition, fp_status);
+}
+
+int rj_arith_v_div_fmas_f64_w64_gfx10(uint64_t flags, uint64_t exec_mask,
+                                      uint64_t instruction_flags, uint32_t *const *d,
+                                      const uint32_t *const *a, const uint32_t *const *b,
+                                      const uint32_t *const *c, uint64_t condition,
+                                      uint32_t *fp_status) {
+  const uint64_t semantics = flags & RJ_ARITH_SEMANTICS_MASK;
+  const auto execute =
+      semantics == RJ_ARITH_SEMANTICS_LOOSE || semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT
+          ? rj_arith_v_div_fmas_f64_w64_gfx942
+          : rj_arith_v_div_fmas_f64_w64;
+  return execute(flags, exec_mask, instruction_flags, d, a, b, c, condition, fp_status);
 }

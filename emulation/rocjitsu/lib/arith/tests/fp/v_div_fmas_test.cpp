@@ -511,3 +511,30 @@ TEST(FpDivFmasGfx11, OmodFlushedLaneKeepsItsOperands) {
   check_omod_flushed_lane<32>(rj_arith_v_div_fmas_f32_w32);
   check_omod_flushed_lane<64>(rj_arith_v_div_fmas_f32_w64);
 }
+
+TEST(FpDivFmasGfx12, DirectedTinyResultAndExactFlushAtLane63) {
+  using namespace rocjitsu::arith::test;
+  for (uint64_t cpu : supported_cpu_levels()) {
+    Registers<4, 64> r;
+    r.v[0][63] = 0x80000001;
+    r.v[1][63] = 0x80800001;
+    r.v[2][63] = 0x80800000;
+    uint32_t status = RJ_ARITH_EXCEPTION_INVALID;
+    const uint64_t policy = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+    ASSERT_EQ(rj_arith_v_div_fmas_f32_w64_gfx12(policy | RJ_ARITH_FP_ROUND_UP, 1ULL << 63, 0,
+                                                r.v + 3, r.v, r.v + 1, r.v + 2, 1, &status),
+              RJ_ARITH_SUCCESS);
+    EXPECT_EQ(r.v[3][63], 0x807fffffu);
+    EXPECT_EQ(status, RJ_ARITH_EXCEPTION_INVALID | RJ_ARITH_EXCEPTION_UNDERFLOW |
+                          RJ_ARITH_EXCEPTION_INEXACT);
+    r.v[0][63] = 0;
+    r.v[2][63] = 0x807fffff;
+    status = 0;
+    ASSERT_EQ(rj_arith_v_div_fmas_f32_w64_gfx12(policy | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
+                                                1ULL << 63, 0, r.v + 2, r.v, r.v + 1, r.v + 2, 1,
+                                                &status),
+              RJ_ARITH_SUCCESS);
+    EXPECT_EQ(r.v[2][63], 0x80000000u);
+    EXPECT_EQ(status, RJ_ARITH_EXCEPTION_UNDERFLOW | RJ_ARITH_EXCEPTION_INEXACT);
+  }
+}

@@ -153,7 +153,7 @@ void check_div_fixup(Call call, bool gfx12, const Cases &status_cases) {
 
             int result = call(flags, exec_mask, mode, r.v + aliasing_offset, r.v, r.v + 2, r.v + 4,
                               &fp_status);
-            if (!gfx12 && Width == 16 &&
+            if (!gfx12 && Width == 16 && (mode >> 32) &&
                 semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
               EXPECT_EQ(result, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
               r.expect_preserved(input, 0, 0);
@@ -162,8 +162,9 @@ void check_div_fixup(Call call, bool gfx12, const Cases &status_cases) {
             }
             ASSERT_EQ(result, RJ_ARITH_SUCCESS);
             bool reporting =
-                gfx12 && (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS ||
-                          (Width != 16 && semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY));
+                gfx12 &&
+                (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS ||
+                 ((Width != 16 || !(mode >> 32)) && semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY));
             if (!reporting || !exec_mask) {
               EXPECT_EQ(fp_status, 0x80000000U);
             } else {

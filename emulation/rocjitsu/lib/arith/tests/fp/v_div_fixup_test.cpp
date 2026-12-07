@@ -127,7 +127,8 @@ TEST(FpDivFixupF64W64Gfx11, Arithmetic) {
 
 // gfx1100 review observations distinguish IEEE-gated propagation from quieting.
 // The inherited compatibility classifier still reports INVALID in both modes.
-template <int Width, int Lanes, typename Call> static void check_rdna3_ieee_nan(Call call) {
+template <int Width, int Lanes, typename Call>
+static void check_rdna3_ieee_nan(Call call, bool rdna = true) {
   using namespace rocjitsu::arith::test;
   using Mask = std::conditional_t<Lanes == 32, uint32_t, uint64_t>;
   constexpr uint64_t one = Width == 16   ? 0x3c00ULL
@@ -151,7 +152,7 @@ template <int Width, int Lanes, typename Call> static void check_rdna3_ieee_nan(
                        Mask(1) << (Lanes - 1), 0, r.v + 6, r.v, r.v + 2, r.v + 4, &status),
                   RJ_ARITH_SUCCESS);
         EXPECT_EQ(read_fp(r.v + 6, Lanes - 1, Width), snan | (ieee ? quiet : 0));
-        EXPECT_EQ(status, 0x80000000U | (Width == 16 ? 0U : RJ_ARITH_EXCEPTION_INVALID));
+        EXPECT_EQ(status, 0x80000000U | (Width == 16 && !rdna ? 0U : RJ_ARITH_EXCEPTION_INVALID));
         ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | ieee, Mask(1) << (Lanes - 1), 0,
                        r.v + 6, r.v, r.v + 2, r.v + 4, &status),
                   RJ_ARITH_SUCCESS);
@@ -160,9 +161,9 @@ template <int Width, int Lanes, typename Call> static void check_rdna3_ieee_nan(
         ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | ieee |
                            RJ_ARITH_FP_DX10_CLAMP_OFF,
                        Mask(1) << (Lanes - 1), 0, r.v + 6, r.v, r.v + 2, r.v + 4, &status),
-                  RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+                  rdna ? RJ_ARITH_SUCCESS : RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
         r.expect_preserved(before, 0, 0);
-        EXPECT_EQ(status, 0x80000000U | (Width == 16 ? 0U : RJ_ARITH_EXCEPTION_INVALID));
+        EXPECT_EQ(status, 0x80000000U | (Width == 16 && !rdna ? 0U : RJ_ARITH_EXCEPTION_INVALID));
       }
     }
   }
@@ -178,18 +179,17 @@ TEST(FpDivFixupGfx11, IeeeNanAndStatusQualification) {
 }
 
 TEST(FpDivFixupGfx950, IeeeNanAndStatusQualification) {
-  check_rdna3_ieee_nan<16, 32>(rj_arith_v_div_fixup_f16_w32_gfx950);
-  check_rdna3_ieee_nan<16, 64>(rj_arith_v_div_fixup_f16_w64_gfx950);
-  check_rdna3_ieee_nan<16, 32>(rj_arith_v_div_fixup_legacy_f16_w32_gfx950);
-  check_rdna3_ieee_nan<16, 64>(rj_arith_v_div_fixup_legacy_f16_w64_gfx950);
-  check_rdna3_ieee_nan<32, 32>(rj_arith_v_div_fixup_f32_w32_gfx950);
-  check_rdna3_ieee_nan<32, 64>(rj_arith_v_div_fixup_f32_w64_gfx950);
-  check_rdna3_ieee_nan<64, 32>(rj_arith_v_div_fixup_f64_w32_gfx950);
-  check_rdna3_ieee_nan<64, 64>(rj_arith_v_div_fixup_f64_w64_gfx950);
+  check_rdna3_ieee_nan<16, 32>(rj_arith_v_div_fixup_f16_w32_gfx950, false);
+  check_rdna3_ieee_nan<16, 64>(rj_arith_v_div_fixup_f16_w64_gfx950, false);
+  check_rdna3_ieee_nan<16, 32>(rj_arith_v_div_fixup_legacy_f16_w32_gfx950, false);
+  check_rdna3_ieee_nan<16, 64>(rj_arith_v_div_fixup_legacy_f16_w64_gfx950, false);
+  check_rdna3_ieee_nan<32, 32>(rj_arith_v_div_fixup_f32_w32_gfx950, false);
+  check_rdna3_ieee_nan<32, 64>(rj_arith_v_div_fixup_f32_w64_gfx950, false);
+  check_rdna3_ieee_nan<64, 32>(rj_arith_v_div_fixup_f64_w32_gfx950, false);
+  check_rdna3_ieee_nan<64, 64>(rj_arith_v_div_fixup_f64_w64_gfx950, false);
 }
 
-// Disputed gfx1100 CLAMP/NaN/OMOD status rules cannot be promised by strict mode.
-TEST(FpDivFixupGfx11, UnsupportedStatusBeforeOperandAccess) {
+TEST(FpDivFixupGfx11, EmptyExecAndInvalidControlsDoNotReadOperands) {
   for (auto call : {rj_arith_v_div_fixup_f32_w32, rj_arith_v_div_fixup_f64_w32}) {
     for (uint64_t fp : {uint64_t(0), RJ_ARITH_FP_IEEE_MODE, RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS}) {
       for (uint64_t mode :
@@ -197,16 +197,18 @@ TEST(FpDivFixupGfx11, UnsupportedStatusBeforeOperandAccess) {
         uint32_t status = 0x80000000U;
         EXPECT_EQ(call(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
                            RJ_ARITH_FP_DX10_CLAMP_OFF | fp,
-                       1, mode, nullptr, nullptr, nullptr, nullptr, &status),
-                  RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+                       0, mode, nullptr, nullptr, nullptr, nullptr, &status),
+                  RJ_ARITH_SUCCESS);
+        EXPECT_EQ(call(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | fp, 1,
+                       mode | (1ULL << 30), nullptr, nullptr, nullptr, nullptr, &status),
+                  RJ_ARITH_ERROR_INVALID_FLAGS);
         EXPECT_EQ(status, 0x80000000U);
       }
     }
   }
 }
 
-// Active RDNA3 FP16 OMOD runs the shared model in Compatibility and strict exact; mode 3 rejection
-// is transactional, including empty EXEC. IEEE clear keeps the selected sNaN under OMOD.
+// Raw OMOD suppresses the RDNA3 cause. IEEE clear preserves the selected sNaN.
 TEST(FpDivFixupF16, Rdna3OmodQualification) {
   using namespace rocjitsu::arith::test;
   for (uint64_t cpu : supported_cpu_levels()) {
@@ -218,9 +220,6 @@ TEST(FpDivFixupF16, Rdna3OmodQualification) {
         r.v[3][lane] = 0x1234;
       }
       const uint64_t flags = cpu | semantics | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
-      const int expected = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
-                               ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
-                               : RJ_ARITH_SUCCESS;
       uint32_t status = 0x40;
       for (bool wide : {false, true}) {
         for (uint64_t exec_mask : {0ULL, 1ULL}) {
@@ -230,7 +229,7 @@ TEST(FpDivFixupF16, Rdna3OmodQualification) {
                                                   r.v, r.v + 1, r.v + 2, &status)
                    : rj_arith_v_div_fixup_f16_w32(flags, uint32_t(exec_mask), RJ_ARITH_ALU_OMOD_2,
                                                   r.v + 3, r.v, r.v + 1, r.v + 2, &status);
-          EXPECT_EQ(result, expected);
+          EXPECT_EQ(result, RJ_ARITH_SUCCESS);
           const uint64_t invalid_flags[] = {RJ_ARITH_ALU_OMOD_2 | (1ULL << 30),
                                             RJ_ARITH_ALU_OMOD_2 | RJ_ARITH_DPP8 | RJ_ARITH_DPP16};
           for (uint64_t invalid : invalid_flags) {
@@ -240,7 +239,7 @@ TEST(FpDivFixupF16, Rdna3OmodQualification) {
                                                           r.v + 3, r.v, r.v + 1, r.v + 2, &status),
                       RJ_ARITH_ERROR_INVALID_FLAGS);
           }
-          EXPECT_EQ(r.v[3][0], expected || !exec_mask ? 0x1234u : 0x7c01u);
+          EXPECT_EQ(r.v[3][0], !exec_mask ? 0x1234u : 0x7c01u);
           EXPECT_EQ(status, 0x40u);
         }
       }

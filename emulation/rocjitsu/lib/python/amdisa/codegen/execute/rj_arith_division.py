@@ -60,6 +60,8 @@ def gen_division(ctx: ExecuteContext) -> str | None:
             'cdna4': '_gfx950',
             'cdna5': '_gfx1250',
         }.get(arch, '')
+        if arch in ('rdna1', 'rdna2') and mnemonic == 'V_DIV_FIXUP_F16':
+            suffix = '_gfx10'
         api = (
             'rj_arith_v_div_fixup_legacy_f16' + ('_gfx950' if arch == 'cdna4' else '')
             if mnemonic == 'V_DIV_FIXUP_LEGACY_F16'
@@ -96,8 +98,8 @@ def gen_division(ctx: ExecuteContext) -> str | None:
         'cdna4': '_gfx950',
         'cdna5': '_gfx1250',
     }.get(arch, '')
-    if scale and arch in ('rdna1', 'rdna2'):
-        suffix = ''
+    if arch in ('rdna1', 'rdna2'):
+        suffix = '' if scale else '_gfx10'
     elif inherited_scale and arch != 'cdna4':
         suffix = '_gfx942'
     api = 'rj_arith_' + mnemonic.lower() + suffix

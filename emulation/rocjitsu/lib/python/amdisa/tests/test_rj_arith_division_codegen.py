@@ -181,7 +181,7 @@ def test_older_division_selects_guest_model(arch, name):
     dst = ['d', 'condition'] if scale else ['d']
     body = gen_division(context(arch, name, dst, ['a', 'b', 'c'], True))
     rdna_scale = scale and arch in ('rdna1', 'rdna2')
-    suffix = '' if rdna_scale else '_gfx942'
+    suffix = ('' if scale else '_gfx10') if arch in ('rdna1', 'rdna2') else '_gfx942'
     for wave in (32, 64):
         assert f'rj_arith_{name.lower()}_w{wave}{suffix},' in body
     assert 'rdna3=*/true' in body
