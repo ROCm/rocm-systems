@@ -294,6 +294,43 @@ TEST(FieldValues, APartitionPastThePartitionCountHasNoClock) {
       });
 }
 
+// amd-smi reports a value it cannot read as the largest value of the field: UINT32_MAX for
+// the fields it copies from the driver's 32-bit ones, such as the activity accumulators.
+// RDC reported 4294967295, or -1 for the 64-bit ones.
+TEST(FieldValues, AValueThatAmdSmiCannotReadHasNone) {
+  with_fake({{"RDC_FAKE_SENTINEL",
+              "amdsmi_get_gpu_metrics_info@1,amdsmi_get_gpu_vram_info@1,amdsmi_get_pcie_info@1"}},
+            [](RdcMetricFetcherImpl& fetcher) {
+              for (rdc_field_t field :
+                   {RDC_FI_GFX_ACTIVITY_ACC, RDC_FI_MEM_ACTIVITY_ACC, RDC_FI_ACCUMULATION_COUNTER,
+                    RDC_FI_PCIE_NAK_SENT_COUNT_ACC, RDC_FI_PCIE_NAK_RCVD_COUNT_ACC,
+                    RDC_FI_PCIE_LC_PERF_OTHER_END_RECOVERY, RDC_FI_GPU_MEMORY_MAX_BANDWIDTH,
+                    RDC_HEALTH_PCIE_REPLAY_COUNT}) {
+                SCOPED_TRACE("field " + std::to_string(field));
+                rdc_field_value value = dirty_value();
+                EXPECT_EQ(fetcher.fetch_smi_field(0, field, &value), RDC_ST_OK);
+                value = dirty_value();
+                EXPECT_NE(fetcher.fetch_smi_field(1, field, &value), RDC_ST_OK);
+                EXPECT_EQ(value.status, RDC_ST_NOT_SUPPORTED);
+                EXPECT_EQ(value.value.l_int, 0);
+              }
+            });
+}
+
+// The current memory bandwidth is activity times the maximum bandwidth: with a maximum that
+// amd-smi cannot read (UINT64_MAX), RDC reported activity times 2^64 - 1.
+TEST(FieldValues, ACurrentBandwidthWithoutAMaximumHasNone) {
+  with_fake(
+      {{"RDC_FAKE_SENTINEL", "amdsmi_get_gpu_vram_info@1"}}, [](RdcMetricFetcherImpl& fetcher) {
+        rdc_field_value value = dirty_value();
+        EXPECT_EQ(fetcher.fetch_smi_field(0, RDC_FI_GPU_MEMORY_CUR_BANDWIDTH, &value), RDC_ST_OK);
+        value = dirty_value();
+        EXPECT_NE(fetcher.fetch_smi_field(1, RDC_FI_GPU_MEMORY_CUR_BANDWIDTH, &value), RDC_ST_OK);
+        EXPECT_EQ(value.status, RDC_ST_NOT_SUPPORTED);
+        EXPECT_EQ(value.value.l_int, 0);
+      });
+}
+
 // With as many valid clocks as partitions, each partition reads a valid clock, not
 // the reading in its own slot.
 TEST(FieldValues, PartitionClocksSkipUnavailableReadings) {
