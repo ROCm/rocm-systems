@@ -8,6 +8,7 @@
 #include "common/validation.h"
 #include "register/dpp.h"
 #include "rj_arith/detail/rj_arith_conversion.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <stdint.h>
 
@@ -15,16 +16,16 @@ namespace {
 
 // Classify one gfx12 V_PACK_B32_F16 lane (sNaN -> INVALID, unflushed denormal -> INPUT_DENORM).
 inline uint32_t pack_f16_causes(uint32_t a, uint32_t b, uint64_t flags, uint32_t mode) {
-  const bool flush = flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
-  auto element = [flush](uint32_t mag) -> uint32_t {
-    if (mag > 0x7c00U) {
-      return !(mag & 0x200U) ? RJ_ARITH_EXCEPTION_INVALID : 0;
-    }
-    return !flush && mag && mag < 0x400U ? RJ_ARITH_EXCEPTION_INPUT_DENORM : 0;
-  };
   const uint32_t x = (a >> (mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0)) & 0x7fffU;
   const uint32_t y = (b >> (mode & RJ_ARITH_ALU_HIGH_B ? 16 : 0)) & 0x7fffU;
-  return element(x) | element(y);
+  if (x >= 0x7c00U || y >= 0x7c00U) {
+    // An infinity or NaN on either input suppresses this lane's INPUT_DENORM.
+    const auto snan = [](uint32_t mag) { return mag > 0x7c00U && mag < 0x7e00U; };
+    return snan(x) || snan(y) ? RJ_ARITH_EXCEPTION_INVALID : 0U;
+  }
+  const bool denorm = (x != 0 && x < 0x400U) || (y != 0 && y < 0x400U);
+  return denorm && !(flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) ? RJ_ARITH_EXCEPTION_INPUT_DENORM
+                                                                : 0U;
 }
 
 // Pack saturated bytes or selected FP16 halves for the selected lanes. Reject invalid controls
@@ -58,7 +59,7 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
   if constexpr (!Saturate) {
     bp = b[0];
   }
-  const bool report = ReportStatus && rocjitsu::arith::reports_fp_status(flags) && excp_flag_user;
+  const bool report = ReportStatus && rocjitsu::arith::reports_fp_status(flags);
   uint32_t causes = 0;
   if constexpr (ReportStatus && !Saturate) {
     if (report) {
@@ -70,7 +71,7 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
     }
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     rocjitsu::arith::pack_x86_64_v4<Saturate>(flags, exec_mask, mode, d[0], a[0], bp, quiet_nan,
                                               preserve_half);
     if (report) {
@@ -80,7 +81,7 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     rocjitsu::arith::pack_x86_64_v3<Saturate>(flags, exec_mask, mode, d[0], a[0], bp, quiet_nan,
                                               preserve_half);
     if (report) {
@@ -162,7 +163,7 @@ int run_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *cons
   if (!exec_mask) {
     return RJ_ARITH_SUCCESS;
   }
-  const bool report = ReportStatus && rocjitsu::arith::reports_fp_status(flags) && excp_flag_user;
+  const bool report = ReportStatus && rocjitsu::arith::reports_fp_status(flags);
   uint32_t causes = 0;
   for (int half = 0; half < 2; ++half) {
     uint64_t half_instruction_flags = rocjitsu::arith::dpp_half_wave_instruction_flags(mode, half);
@@ -189,8 +190,7 @@ int run_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *cons
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_arith_v_sat_pk_u8_i16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                  uint32_t *const *d, const uint32_t *const *a) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -204,7 +204,9 @@ int rj_arith_v_pack_b32_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *const *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
                                       uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL);
+  flags = rocjitsu::arith::resolve_compatibility(
+      flags, excp_flag_user ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
+                            : RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -215,8 +217,7 @@ int rj_arith_v_pack_b32_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 // Return errors before changing outputs. Inactive destination lanes are preserved.
 int rj_arith_v_sat_pk_u8_i16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                  uint32_t *const *d, const uint32_t *const *a) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -230,7 +231,9 @@ int rj_arith_v_pack_b32_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *const *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
                                       uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL);
+  flags = rocjitsu::arith::resolve_compatibility(
+      flags, excp_flag_user ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
+                            : RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -244,8 +247,7 @@ int rj_arith_v_pack_b32_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 int rj_arith_v_pack_b32_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                 uint32_t *const *d, const uint32_t *const *a,
                                 const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -268,8 +270,7 @@ int rj_arith_v_pack_b32_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t ins
 int rj_arith_v_pack_b32_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                 uint32_t *const *d, const uint32_t *const *a,
                                 const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -291,8 +292,7 @@ int rj_arith_v_pack_b32_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t ins
 int rj_arith_v_sat_pk_u8_i16_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *const *d,
                                         const uint32_t *const *a) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -304,34 +304,63 @@ int rj_arith_v_sat_pk_u8_i16_w32_gfx942(uint64_t flags, uint32_t exec_mask,
 int rj_arith_v_sat_pk_u8_i16_w64_gfx942(uint64_t flags, uint64_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *const *d,
                                         const uint32_t *const *a) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   return run_wave64<true>(flags, exec_mask, instruction_flags, d, a, nullptr, true, false);
 }
 
-// gfx942/gfx950 share the RDNA3 packing model; strict exact is unsupported pending CDNA captures.
+// gfx942 shares the RDNA3 packing model; empirically exact on MI300X.
 int rj_arith_v_pack_b32_f16_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *const *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
                                        [[maybe_unused]] uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
-    return error;
-  }
   return rj_arith_v_pack_b32_f16_w32(flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
 
-// gfx942/gfx950 share the RDNA3 packing model; strict exact is unsupported pending CDNA captures.
 int rj_arith_v_pack_b32_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *const *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
                                        [[maybe_unused]] uint32_t *trapsts) {
+  return rj_arith_v_pack_b32_f16_w64(flags, exec_mask, instruction_flags, d, a, b, trapsts);
+}
+
+// gfx950 shares the gfx942 numeric model; empirically exact on MI350X.
+int rj_arith_v_pack_b32_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *const *d,
+                                       const uint32_t *const *a, const uint32_t *const *b,
+                                       [[maybe_unused]] uint32_t *trapsts) {
+  return rj_arith_v_pack_b32_f16_w32_gfx942(flags, exec_mask, instruction_flags, d, a, b, trapsts);
+}
+
+int rj_arith_v_pack_b32_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
+                                       uint64_t instruction_flags, uint32_t *const *d,
+                                       const uint32_t *const *a, const uint32_t *const *b,
+                                       [[maybe_unused]] uint32_t *trapsts) {
+  return rj_arith_v_pack_b32_f16_w64_gfx942(flags, exec_mask, instruction_flags, d, a, b, trapsts);
+}
+
+// Older CDNA (gfx908/gfx90a) and RDNA1/2/3.5 inherit the RDNA3 packing model; strict exact
+// stays unsupported pending per-architecture captures.
+int rj_arith_v_pack_b32_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,
+                                      uint64_t instruction_flags, uint32_t *const *d,
+                                      const uint32_t *const *a, const uint32_t *const *b,
+                                      [[maybe_unused]] uint32_t *trapsts) {
   if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
     return error;
   }
-  return rj_arith_v_pack_b32_f16_w64(flags, exec_mask, instruction_flags, d, a, b, trapsts);
+  return rj_arith_v_pack_b32_f16_w32_gfx942(flags, exec_mask, instruction_flags, d, a, b, trapsts);
+}
+
+int rj_arith_v_pack_b32_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask,
+                                      uint64_t instruction_flags, uint32_t *const *d,
+                                      const uint32_t *const *a, const uint32_t *const *b,
+                                      [[maybe_unused]] uint32_t *trapsts) {
+  if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
+    return error;
+  }
+  return rj_arith_v_pack_b32_f16_w64_gfx942(flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
 
 // gfx1250 shares the gfx12 packing model, including its input flushing and NaN quieting;

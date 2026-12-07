@@ -45,7 +45,7 @@ void check_integer(Call call, IntegerConversion operation) {
       call, input,
       [=](uint64_t a, uint32_t b, uint32_t, uint32_t d, uint64_t, uint32_t mode) {
         return op == 5   ? pack_reference(bool(mode & RJ_ARITH_ALU_HIGH_D), uint32_t(a), b,
-                                          mode & RJ_ARITH_ALU_HIGH_D ? d : 0)
+                                        mode & RJ_ARITH_ALU_HIGH_D ? d : 0)
                : op == 4 ? pack_reference(bool(mode & RJ_ARITH_ALU_HIGH_D), uint32_t(a), b, d)
                          : integer_conversion_reference(op, uint32_t(a), b, mode);
       },
@@ -165,14 +165,31 @@ TEST(ConversionSatPkU8I16W64Gfx942, Arithmetic) {
                        IntegerConversion::SaturateBytesFullWord);
 }
 
-// gfx942/gfx950 inherit the RDNA3 packing model but stay loose-only until the CDNA captures are
-// reviewed.
+// gfx942 shares the RDNA3 packing model and matches MI300X captures.
 TEST(ConversionPackB32F16W32Gfx942, Arithmetic) {
-  check_pack<32, false, false>(rj_arith_v_pack_b32_f16_w32_gfx942);
+  check_pack<32, false, true>(rj_arith_v_pack_b32_f16_w32_gfx942);
 }
 
 TEST(ConversionPackB32F16W64Gfx942, Arithmetic) {
-  check_pack<64, false, false>(rj_arith_v_pack_b32_f16_w64_gfx942);
+  check_pack<64, false, true>(rj_arith_v_pack_b32_f16_w64_gfx942);
+}
+
+// gfx950 shares the RDNA3/gfx942 packing model and matches MI350X captures.
+TEST(ConversionPackB32F16W32Gfx950, Arithmetic) {
+  check_pack<32, false, true>(rj_arith_v_pack_b32_f16_w32_gfx950);
+}
+
+TEST(ConversionPackB32F16W64Gfx950, Arithmetic) {
+  check_pack<64, false, true>(rj_arith_v_pack_b32_f16_w64_gfx950);
+}
+
+// gfx10/gfx115x/gfx908/gfx90a share the RDNA3 packing model via loose-only _gfx10 wrappers.
+TEST(ConversionPackB32F16W32Gfx10, Arithmetic) {
+  check_pack<32, false, false>(rj_arith_v_pack_b32_f16_w32_gfx10);
+}
+
+TEST(ConversionPackB32F16W64Gfx10, Arithmetic) {
+  check_pack<64, false, false>(rj_arith_v_pack_b32_f16_w64_gfx10);
 }
 
 // gfx1250 inherits the gfx12 packing model, including its NaN quieting, but stays loose-only
@@ -214,11 +231,14 @@ TEST(ConversionPackB32F16Gfx12, StatusRules) {
       {0x3c00U, 0x7e00U, 0, 0},
       {0x0001U, 0x3c00U, 0, RJ_ARITH_EXCEPTION_INPUT_DENORM},
       {0x0001U, 0x3c00U, RJ_ARITH_FP_FLUSH_INPUT_DENORMALS, 0},
-      {0x0001U, 0x7c01U, 0, RJ_ARITH_EXCEPTION_INVALID | RJ_ARITH_EXCEPTION_INPUT_DENORM},
+      {0x7c01U, 0x0001U, 0, RJ_ARITH_EXCEPTION_INVALID},
+      {0x0001U, 0x7c01U, 0, RJ_ARITH_EXCEPTION_INVALID},
+      {0x7e01U, 0x0001U, 0, 0},
+      {0x0001U, 0x7c00U, 0, 0},
   };
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL}) {
+         {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
       for (const auto &sample : cases) {
         Registers<3, 32> r;
         r.v[0][0] = sample.a;

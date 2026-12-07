@@ -24,6 +24,12 @@ Full documentation for ROCprofiler-SDK is available at [rocm.docs.amd.com/projec
 **API:**
 
 - Added `pipe_id` to the kernel dispatch completion records, `rocprofiler_callback_tracing_kernel_dispatch_data_t` and `rocprofiler_buffer_tracing_kernel_dispatch_record_t`: the hardware pipe the kernel ran on (the pipe its completion was reported on), counted from 0. It is reported for dispatches that complete through KFD dispatch-log signal-less completion (`ROCPROFILER_KFD_DISPATCH_LOG_SIGNAL_LESS=1`), and is `ROCPROFILER_KERNEL_DISPATCH_PIPE_ID_NONE` (-1) otherwise, including on every `ROCPROFILER_KERNEL_DISPATCH_ENQUEUE` callback.
+- `rocprofiler_synchronize_context` (experimental) waits until records have been written for
+    already-submitted GPU operations and then flushes the context's buffers, so it replaces a
+    following `rocprofiler_flush_buffer` rather than preceding it, unless
+    `ROCPROFILER_SYNCHRONIZE_CONTEXT_NOFLUSH` is set. Expensive: call it once before reading a
+    buffer, not per dispatch.
+- New status code `ROCPROFILER_STATUS_ERROR_TIMEOUT`.
 
 **rocprofv3 (CLI):**
 
@@ -42,7 +48,10 @@ Full documentation for ROCprofiler-SDK is available at [rocm.docs.amd.com/projec
 - `rocpd summary --summary-by-rank` writes only the per-rank summaries. Run without `--summary-by-rank` to get the aggregate summaries.
 - Per-rank summaries name the process ID column Process_Id instead of ProcessID.
 - `rocpd summary --domain-summary` includes a MARKER row when the database contains marker data.
-
+- `librocprofiler-sdk` no longer exports an `ompt_start_tool` symbol; OMPT is now engaged only via the rocprofv3 tool library.
+- `rocprofv3` takes the OMPT tool role only when it was asked to collect OMPT, so another OMPT tool such as TAU or Score-P can hold the role while `rocprofv3` continues tracing everything else it was asked for.
+- `rocprofv3` collects OMPT only when rocprofiler-sdk is initialized before the OpenMP runtime; otherwise a warning is emitted and the OMPT tool role is handed to the next tool.
+- `rocprofiler_ompt_start_tool()` now returns `NULL` unless a registered client subscribes to OMPT tracing. A tool deferring to rocprofiler-sdk for OMPT must be prepared to keep the OMPT tool role.
 
 ### Resolved issues
 
@@ -59,7 +68,9 @@ Full documentation for ROCprofiler-SDK is available at [rocm.docs.amd.com/projec
 - Fixed `rocattach` not unmapping the environment and tool-path buffers in the target when the attach call in the target reported failure.
 - Fixed the rocprofv3 tool library aborting on reattach after it disabled thread trace or kernel replay because the running rocprofiler-sdk does not support them, and fixed counter collection using kernel replay passes when kernel replay is unsupported.
 - Fixed rocpd reporting a counter at N times its value under `rocprofv3 --replay-mode kernel` when N `--pmc` groups list it, for example a sanity counter such as `SQ_WAVES` in every group. Every pass of a replayed dispatch shares the dispatch's record, so the `counters_collection` view, and the counter CSV and Perfetto output that `rocpd convert` builds from it, summed the passes. Passes after the first are now tagged with `replay_pass` in `rocpd_pmc_event.extdata`, the view averages a counter over the passes that collected it, and the `pmc_events` view reports each row's pass in a new `replay_pass` column. This behavior is identified by rocpd schema version 3.0.6.
+- Fixed a hang when a library that contains HIP code is loaded with `dlopen` while a HIP call on another thread loads a code object, with a tool that uses code object tracing active (such as PyTorch's Kineto integration). The code object load callback took glibc's `dl_load_lock` while HIP held its code object lock, the reverse of the order `dlopen` takes them.
 - Fixed `rocpd` summary never producing the marker summary (marker_summary), including with --region-categories MARKER.
+- Fixed a child process `fork`ed from a profiled application sometimes never returning from `fork()` and outliving the application with `/dev/kfd` open, most often when it was `fork`ed while `rocprofv3` was writing output after a termination signal. GPU use in a `fork`ed child that does not `exec` remains unsupported.
 
 ### Known issues
 
@@ -199,11 +210,10 @@ Full documentation for ROCprofiler-SDK is available at [rocm.docs.amd.com/projec
 
 ### Changed
 
-
 ### Resolved issues
 
   - Improved `rocpd` time-window validation to clamp overlapping ranges, account for all timed tables, and report invalid input without tracebacks.
-
+  - `rocprofv3 --kernel-replay-beta-enabled` given without `--replay-mode kernel` is now rejected instead of ignored. The flag acknowledges that kernel replay is a beta feature; it does not select it. Its name reads as if it did, so a command line carrying only the acknowledgement silently ran application replay, and the counter values that produces are indistinguishable from replayed ones.
   - Fixed `rocprofv3` crashing during output generation when a second tool subscribed to code object tracing in the same process, which blocked profiling PyTorch and Triton workloads through rocprofiler-compute.
   - Fixed `rocprofv3` hanging instead of exiting when a fatal signal arrives while it is already handling one, for example when output generation aborts. It previously left GPU child processes running and required killing the process manually.
   - Fixed memory write-bandwidth telemetry reporting N/A on gfx1250 (MI455X) by adding the missing `WRITE_SIZE` derived counter, computed from the `GL2C_WRITE_SECTORS` hardware counter. The read-side `FETCH_SIZE` counter was already defined for gfx1250 while the write side was not, so downstream consumers such as the memory write-bandwidth field exposed through RDC reported N/A.

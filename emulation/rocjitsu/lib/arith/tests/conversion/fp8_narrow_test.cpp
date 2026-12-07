@@ -63,9 +63,14 @@ void check_fp8_narrow(Call call) {
           a = std::bit_cast<uint32_t>(f16_value(uint16_t(a >> shift)));
         }
         return fp8_narrow_result((Stochastic ? 2 : 0) + (Bf8 ? 1 : 0), uint32_t(a), b, old, mode,
-                                 !Half && (flags & RJ_ARITH_FP16_OVFL), Arch, Half);
+                                 !Half && (flags & RJ_ARITH_FP16_OVFL), Arch, Half,
+                                 Arch == 950 && !Half &&
+                                     (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS));
       },
-      conversion_bits, modifiers, true, Arch == 12 && !Half ? RJ_ARITH_FP_FLUSH_INPUT_DENORMALS : 0,
+      conversion_bits, modifiers, true,
+      Arch == 12 && !Half    ? RJ_ARITH_FP_FLUSH_INPUT_DENORMALS
+      : Arch == 950 && !Half ? RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS
+                             : 0,
       /*separately_tested_modifiers=*/0, /*status_free=*/true,
       /*reports_status=*/Arch == 12 && !Half);
 }
@@ -246,7 +251,7 @@ TEST(ConversionCvtFp8NarrowGfx12, StatusRules) {
   using namespace rocjitsu::arith::test;
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL}) {
+         {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
       Registers<3, 32> r;
       uint32_t status = 0x80U;
       // v_cvt_pk_fp8_f32 checks both a and b.
@@ -255,7 +260,17 @@ TEST(ConversionCvtFp8NarrowGfx12, StatusRules) {
       ASSERT_EQ(
           rj_arith_v_cvt_pk_fp8_f32_w32(cpu | semantics, 1U, 0, r.v + 2, r.v, r.v + 1, &status),
           RJ_ARITH_SUCCESS);
-      EXPECT_EQ(status, 0x80U | RJ_ARITH_EXCEPTION_INVALID | RJ_ARITH_EXCEPTION_INPUT_DENORM);
+      EXPECT_EQ(status, 0x80U | RJ_ARITH_EXCEPTION_INVALID);
+      // gfx1201 distinguishes signaling NaNs from quiet NaNs and infinities here.
+      for (uint32_t other : {0x7fc00001U, 0x7f800000U}) {
+        status = 0x80U;
+        r.v[1][0] = other;
+        ASSERT_EQ(
+            rj_arith_v_cvt_pk_fp8_f32_w32(cpu | semantics, 1U, 0, r.v + 2, r.v, r.v + 1, &status),
+            RJ_ARITH_SUCCESS);
+        EXPECT_EQ(status, 0x80U | RJ_ARITH_EXCEPTION_INPUT_DENORM);
+      }
+      r.v[1][0] = 0x7f800001U;
 
       // Input flush suppresses DEN but keeps INV.
       status = 0x80U;

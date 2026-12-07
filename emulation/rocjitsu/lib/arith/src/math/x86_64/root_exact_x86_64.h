@@ -110,15 +110,16 @@ template <typename V> V sqrt(V index) {
   return value;
 }
 
-// Compute empirical exact roots/reciprocal roots and return requested FP causes from active
+// Compute bit-exact roots/reciprocal roots and return requested FP causes from active
 // lanes only.
 template <bool Reciprocal, typename V>
 uint32_t run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d, const uint32_t *a,
-             bool quiet_snan, bool reporting, bool rdna3 = true) {
+             bool quiet_snan, bool reporting, bool inherited_sqrt = false) {
   constexpr int Lanes = sizeof(V) / sizeof(uint64_t);
   uint32_t result[32], invalid = 0, inexact = 0;
-  const bool report_gfx12_sqrt = !Reciprocal && reporting && !rdna3 && !(mode & RJ_ARITH_ALU_CLAMP);
-  const bool report_gfx12_inexact = report_gfx12_sqrt && !(mode & RJ_ARITH_ALU_OMOD_MASK);
+  const bool report_rdna_sqrt =
+      !Reciprocal && reporting && !inherited_sqrt && !(mode & RJ_ARITH_ALU_CLAMP);
+  const bool report_rdna_inexact = report_rdna_sqrt && !(mode & RJ_ARITH_ALU_OMOD_MASK);
   for (int base = 0; base < 32; base += Lanes) {
     V input = load(a + base, V{});
     if (mode & RJ_ARITH_ALU_ABS_A) {
@@ -130,11 +131,11 @@ uint32_t run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d, con
     V sign = input & 0x80000000ULL, magnitude = input & 0x7fffffffULL, zero{};
     if constexpr (!Reciprocal) {
       if (reporting) {
-        if (rdna3) {
+        if (inherited_sqrt) {
           invalid |=
               bits((V)(sign != 0ULL) & (V)(magnitude != 0ULL) & (V)(magnitude <= 0x7f800000ULL))
               << base;
-        } else if (report_gfx12_sqrt) {
+        } else if (report_rdna_sqrt) {
           V neg_invalid =
               (V)(sign != 0ULL) & (V)(magnitude >= 0x800000ULL) & (V)(magnitude <= 0x7f800000ULL);
           V snan = (V)(magnitude > 0x7f800000ULL) & (V)((magnitude & 0x400000ULL) == 0ULL);
@@ -166,16 +167,10 @@ uint32_t run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d, con
       }
       value = (exponent << 23) | (normalized & 0x7fffffULL);
       if constexpr (!Reciprocal) {
-        if (report_gfx12_inexact) {
-          uint32_t check = ordinary_mask & (exec_mask >> base);
-          while (check) {
-            int lane = __builtin_ctz(check);
-            check &= check - 1;
-            const double root = double(bit_cast<float>(uint32_t(value[lane])));
-            if (root * root != double(bit_cast<float>(uint32_t(input[lane])))) {
-              inexact |= 1U << (base + lane);
-            }
-          }
+        if (report_rdna_inexact) {
+          // For positive normal powers of four the fraction is zero and the biased exponent odd.
+          V power_of_four = (V)((magnitude & 0x00ffffffULL) == 0x00800000ULL);
+          inexact |= bits(ordinary & ~power_of_four) << base;
         }
       }
     }

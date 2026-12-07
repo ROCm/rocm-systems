@@ -37,6 +37,26 @@ TEST(LegacyPageTableCacheStateTest, RegistrationRequiresMutationSerialization) {
       space.register_process(7, &pages, &page_mutex, nullptr, request_mutex, state).succeeded());
 }
 
+TEST(LegacyPageTableCacheStateTest, RequestGuardsRequireTheRegisteredMutex) {
+  GpuMemory memory("request_guard");
+  LegacyAddressSpace space(memory);
+  LegacyPageTable pages;
+  util::DistributedSharedMutex page_mutex;
+  auto first = std::make_shared<util::DistributedSharedMutex>();
+  auto second = std::make_shared<util::DistributedSharedMutex>();
+  ASSERT_TRUE(space.register_process(7, &pages, &page_mutex, nullptr, first).succeeded());
+  EXPECT_TRUE(space.borrow_page_table_request(7, *first).owns_lock());
+  auto owned = space.acquire_page_table_request(7, first);
+  ASSERT_TRUE(owned.owns_lock());
+  owned.unlock();
+  ASSERT_TRUE(space.register_process(7, &pages, &page_mutex, nullptr, second).succeeded());
+  EXPECT_FALSE(space.borrow_page_table_request(7, *first).owns_lock());
+  EXPECT_FALSE(space.acquire_page_table_request(7, first).owns_lock());
+  EXPECT_TRUE(space.borrow_page_table_request(7, *second).owns_lock());
+  first.reset();
+  EXPECT_TRUE(space.reacquire_page_table_request(7, owned));
+}
+
 TEST(LegacyPageTableCacheStateTest, FailedRegistrationPreservesMappingAndCanBeRetried) {
   GpuMemory memory("page_cache_retry");
   LegacyAddressSpace space(memory);
@@ -62,6 +82,37 @@ TEST(LegacyPageTableCacheStateTest, FailedRegistrationPreservesMappingAndCanBeRe
                                     replacement.page_table_cache_state())
                   .succeeded());
   EXPECT_EQ(space.read8(kAddress, 7), second_page[0]);
+}
+
+TEST(LegacyPageTableCacheStateTest, SlotRefillsReplacePolicyAndAllExtents) {
+  GpuMemory memory("page_cache_refill");
+  LegacyAddressSpace space(memory);
+  KfdProcess process(7);
+  // These pages collide in the worker's copied-PTE cache.
+  constexpr uint64_t first = 0x40000000;
+  constexpr uint64_t second = first + 65 * kLegacyPageSize;
+  std::array<uint8_t, 4> bytes{12, 23, 34, 45};
+  process.map_pages(first, bytes.data(), 2, Mtype::RW);
+  process.map_pages(second, bytes.data() + 2, 1, Mtype::UC);
+  process.map_pages(second + 8, bytes.data() + 3, 1, Mtype::UC);
+  ASSERT_TRUE(space
+                  .register_process(7, &process.page_table_, &process.page_table_mutex_,
+                                    process.page_table_generation(),
+                                    process.page_table_request_mutex(),
+                                    process.page_table_cache_state())
+                  .succeeded());
+  for (int repeat = 0; repeat < 3; ++repeat) {
+    auto policy = space.translation_policy(first, 7);
+    EXPECT_EQ(policy.mtype, Mtype::RW);
+    EXPECT_EQ(policy.contiguous_bytes, 2u);
+    EXPECT_EQ(space.read8(first + 1, 7), 23);
+    EXPECT_EQ(space.resolve_host_ptr(first + 8, 7), nullptr);
+    policy = space.translation_policy(second, 7);
+    EXPECT_EQ(policy.mtype, Mtype::UC);
+    EXPECT_EQ(policy.contiguous_bytes, 1u);
+    EXPECT_EQ(space.read8(second, 7), 34);
+    EXPECT_EQ(space.read8(second + 8, 7), 45);
+  }
 }
 
 TEST(LegacyPageTableCacheStateTest, AdapterDoesNotInstallFailedRegistration) {
@@ -123,15 +174,18 @@ TEST(LegacyPageTableCacheStateTest, NoOpMutationRestoresLockFreeHits) {
                                           process.page_table_generation(),
                                           process.page_table_request_mutex(),
                                           process.page_table_cache_state())
-                        .failed())
+                        .failed()) {
                   _exit(4);
-                if (space.read8(kAddress, 7) != page[0])
+                }
+                if (space.read8(kAddress, 7) != page[0]) {
                   _exit(1);
+                }
                 const uint64_t generation = *process.page_table_generation();
                 process.set_page_mtype(kAddress, page.size(), Mtype::RW);
                 if (*process.page_table_generation() != generation ||
-                    space.read8(kAddress, 7) != page[0])
+                    space.read8(kAddress, 7) != page[0]) {
                   _exit(2);
+                }
 
                 // The lookup after the no-op must restore admission. Holding
                 // the table lock on another thread distinguishes a copied-PTE
@@ -141,13 +195,16 @@ TEST(LegacyPageTableCacheStateTest, NoOpMutationRestoresLockFreeHits) {
                 std::thread locker([&] {
                   std::unique_lock lock(process.page_table_mutex_);
                   locked.store(true);
-                  while (!read_done.load())
+                  while (!read_done.load()) {
                     std::this_thread::yield();
+                  }
                 });
-                while (!locked.load())
+                while (!locked.load()) {
                   std::this_thread::yield();
-                if (space.read8(kAddress, 7) != page[0])
+                }
+                if (space.read8(kAddress, 7) != page[0]) {
                   _exit(3);
+                }
                 read_done.store(true);
                 locker.join();
                 alarm(0);
@@ -171,46 +228,57 @@ TEST(LegacyPageTableCacheStateTest, InvalidationDrainsEveryNestedReader) {
                 std::vector<std::thread> readers;
                 for (size_t index = 0; index < kReaders; ++index) {
                   readers.emplace_back([&, index] {
-                    if (!state.try_acquire(generation) || !state.try_acquire(generation))
+                    if (!state.try_acquire(generation) || !state.try_acquire(generation)) {
                       _exit(1);
+                    }
                     entered.fetch_add(1);
-                    while (phase.load() == 0)
+                    while (phase.load() == 0) {
                       std::this_thread::yield();
+                    }
                     state.release();
                     partially_released.fetch_add(1);
-                    while (!release_last[index].load())
+                    while (!release_last[index].load()) {
                       std::this_thread::yield();
+                    }
                     state.release();
                     left[index].store(true);
                   });
                 }
-                while (entered.load() != kReaders)
+                while (entered.load() != kReaders) {
                   std::this_thread::yield();
+                }
                 std::thread writer([&] {
                   state.invalidate_and_wait();
                   writer_done.store(true);
                 });
-                while (state.generation() == generation)
+                while (state.generation() == generation) {
                   std::this_thread::yield();
-                if (state.try_acquire(generation) || writer_done.load())
+                }
+                if (state.try_acquire(generation) || writer_done.load()) {
                   _exit(2);
+                }
                 phase.store(1);
-                while (partially_released.load() != kReaders)
+                while (partially_released.load() != kReaders) {
                   std::this_thread::yield();
+                }
                 // Release readers individually: a writer must drain every admission,
                 // including collisions and the second admission on each thread.
                 for (size_t index = 0; index < kReaders; ++index) {
-                  if (writer_done.load())
+                  if (writer_done.load()) {
                     _exit(3);
+                  }
                   release_last[index].store(true);
-                  while (!left[index].load())
+                  while (!left[index].load()) {
                     std::this_thread::yield();
+                  }
                 }
-                for (auto &reader : readers)
+                for (auto &reader : readers) {
                   reader.join();
+                }
                 writer.join();
-                if (!writer_done.load() || state.try_acquire(generation))
+                if (!writer_done.load() || state.try_acquire(generation)) {
                   _exit(4);
+                }
                 alarm(0);
                 _exit(0);
               }()),
@@ -233,17 +301,20 @@ TEST(LegacyPageTableCacheStateTest, ConcurrentAdmissionsObserveOnlyPublishedCopi
                     started.fetch_add(1);
                     while (!stop.load()) {
                       const uint64_t copy_generation = published.load();
-                      if (!state.try_acquire(copy_generation))
+                      if (!state.try_acquire(copy_generation)) {
                         continue;
-                      if (payload != copy_generation)
+                      }
+                      if (payload != copy_generation) {
                         _exit(1);
+                      }
                       reads.fetch_add(1, std::memory_order_relaxed);
                       state.release();
                     }
                   });
                 }
-                while (started.load() != readers.size() || reads.load() == 0)
+                while (started.load() != readers.size() || reads.load() == 0) {
                   std::this_thread::yield();
+                }
                 for (size_t mutation = 0; mutation < 2000; ++mutation) {
                   state.invalidate_and_wait();
                   // Real PTE copies are published under the mutation-side locks only
@@ -254,11 +325,13 @@ TEST(LegacyPageTableCacheStateTest, ConcurrentAdmissionsObserveOnlyPublishedCopi
                   std::this_thread::yield();
                 }
                 stop.store(true);
-                for (auto &reader : readers)
+                for (auto &reader : readers) {
                   reader.join();
+                }
                 state.invalidate_and_wait();
-                if (state.try_acquire(published.load()))
+                if (state.try_acquire(published.load())) {
                   _exit(2);
+                }
                 alarm(0);
                 _exit(0);
               }()),
