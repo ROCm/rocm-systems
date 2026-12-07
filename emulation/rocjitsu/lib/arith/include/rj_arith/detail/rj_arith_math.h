@@ -585,11 +585,10 @@ int rj_arith_v_floor_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t 
 // flags. RDNA3 forms disable OMOD when RJ_ARITH_FP_IEEE_MODE is set;
 // _gfx12 forms apply OMOD independently. RDNA SQRT reports INVALID on signaling NaNs
 // and negative normal/infinite inputs after ABS/NEG. Subnormals of both signs flush to zero.
-// Positive normals other than powers of four raise INEXACT, including 9. CLAMP suppresses all causes.
-// Encoded OMOD
-// suppresses all causes on pre-GFX12 RDNA, even with IEEE set; GFX12 OMOD suppresses INEXACT.
-// Pre-GFX12 RDNA requires DX10_CLAMP_OFF to report. The _gfx10 entries accept native SDWA.
-// SQRT DPP8/DPP16 source eligibility uses the incoming EXEC, including lanes outside
+// Positive normals other than powers of four raise INEXACT, including 9. CLAMP suppresses all
+// causes. Encoded OMOD suppresses all causes on pre-GFX12 RDNA, even with IEEE set; GFX12 OMOD
+// suppresses INEXACT. Pre-GFX12 RDNA requires DX10_CLAMP_OFF to report. The _gfx10 entries accept
+// native SDWA. SQRT DPP8/DPP16 source eligibility uses the incoming EXEC, including lanes outside
 // enabled destination banks. Only lanes that write a result contribute FP causes.
 // ABS then NEG apply after routing, including to an injected +0. Pass the encoding's
 // arithmetic source modifiers (VOP3 fields for VOP3-DPP) and the raw OMOD/CLAMP bits.

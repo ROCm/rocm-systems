@@ -9193,8 +9193,10 @@ TEST(ArithBridgeTest, RdnaSqrtExactSquareCanRaiseInexact) {
                            : rdna4::build_vop1(rdna4::kVSqrtF32Vop1, {.src0 = 256, .vdst = 0});
         auto decoded = fixture.decoder->decode_window(words);
         ASSERT_TRUE(decoded.succeeded());
-        EXPECT_FALSE(fixture.cu->execute_instruction(decoded.value().get(), *fixture.wave).failed());
-        EXPECT_EQ(fixture.cu->read_vgpr(fixture.base(), 0), select_nine ? 0x41800000u : 0x40800000u);
+        EXPECT_FALSE(
+            fixture.cu->execute_instruction(decoded.value().get(), *fixture.wave).failed());
+        EXPECT_EQ(fixture.cu->read_vgpr(fixture.base(), 0),
+                  select_nine ? 0x41800000u : 0x40800000u);
         EXPECT_EQ(fixture.cu->read_vgpr(fixture.base(), lanes - 1),
                   select_nine ? 0x40400000u : 0x41100000u);
         EXPECT_EQ(fixture.wave->trapsts(), 0x22u);
