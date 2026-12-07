@@ -57,6 +57,9 @@ class NetIbCastGinMicrotest : public ::testing::Test {
     IbCastNMergedDevs = 1;
     IbCastDevs[0].context = &ctx_;
     IbCastDevs[0].pd = &pd_;
+    // Unprobed is -1; 0 would look like a failed probe and auto-enable write-only.
+    IbCastDevs[0].rdmaReadSupported = 1;
+    IbCastDevs[0].atomicSupported = 1;
     IbCastMergedDevs[0].vProps.ndevs = 1;
     for (struct ncclIbNetCommBase* base : {&send_->base, &recv_->base}) {
       base->vProps.ndevs = 1;
@@ -80,6 +83,7 @@ class NetIbCastGinMicrotest : public ::testing::Test {
     netConfig_.trafficClass = NCCL_NET_TRAFFIC_CLASS_UNDEF;
   }
   void TearDown() override {
+    IbCastRmaBindNative();
     IbCastMaxPostSendBytes = UINT32_MAX;
     NetIbCastResetGlobals();
     NetIbCastResetInitRefCount();
@@ -609,6 +613,7 @@ class NetIbCastGinContextMicrotest : public NetIbCastGinRingMicrotest {
   void TearDown() override {
     for (struct IbCastRmaIbProxyCtx* c : contexts_) {
       for (int i = 0; i < c[0].nContexts; i++) {
+        IbCastRmaTeardownWriteOnly(&c[i]);
         free(c[i].fullSendComm);
         free(c[i].fullRecvComm);
       }
@@ -1478,6 +1483,204 @@ TEST_F(NetIbCastGinTestMicrotest, Test_ErrorCompletionOnInfiniband_LeavesTheGids
   int done = -1;
   std::string log = CaptureLog([&] { EXPECT_EQ(IbCastRmaIbProxyTest(&cComm_, a, &done), ncclRemoteError); });
   EXPECT_FALSE(LogHas(log, "localGid")) << log;
+}
+
+class NetIbCastGinWriteOnlyMicrotest : public NetIbCastGinDataMicrotest {
+ protected:
+  void SetUp() override {
+    NetIbCastGinDataMicrotest::SetUp();
+    IbCastRmaBindWriteOnly();
+    peers_.assign(2, IbCastGinPeerCtrl{});
+    proxyCtx_[0].writeOnly = true;
+    proxyCtx_[0].peers = peers_.data();
+    proxyCtx_[0].cComm = &cComm_;
+    src_.type = dst_.type = sig_.type = NCCL_PTR_HOST;
+    dst_.data = reinterpret_cast<void*>(0x20);
+    dst_.size = 0x20000;
+    cComm_.rmaMrHead = &dst_;
+    txMr_.lkey = 0x71;
+    txMr_.rkey = 0x72;
+    peers_[1].txMr = &txMr_;
+    peers_[1].txStaging = staging_;
+    peers_[1].peerMailboxAddr = 0x9000;
+    peers_[1].peerMailboxRkey = 0x81;
+    recv_->base.qps[0].qp = &qp_;
+    pollCalls_ = 0;
+  }
+  void TearDown() override {
+    proxyCtx_[0].peers = nullptr;
+    cComm_.rmaMrHead = nullptr;
+    IbCastRmaBindNative();
+    NetIbCastGinDataMicrotest::TearDown();
+  }
+
+  std::vector<IbCastGinPeerCtrl> peers_;
+  IbCastGinMailboxSlot staging_[IBCAST_GIN_MAILBOX_DEPTH] {};
+  struct ibv_mr txMr_ {};
+  int pollCalls_ = 0;
+  HookOf<decltype(g_fakePostRecv)> postRecv_{g_fakePostRecv,
+                                            [](struct ibv_qp*, struct ibv_recv_wr*, struct ibv_recv_wr**) { return 0; }};
+};
+
+TEST_F(NetIbCastGinWriteOnlyMicrotest, IPutSignal_SignalOnly_PostsWriteWithImmNotAtomic) {
+  void* request = nullptr;
+  ASSERT_EQ(IbCastRmaIbProxy.iputSignal(proxyCtx_, 0, 0, &src_, 0, 0, &dst_, 1, 8, &sig_, 5, NCCL_NET_SIGNAL_OP_INC,
+                                         false, 0, &request),
+            ncclSuccess);
+  ASSERT_EQ(posted_.size(), 1u);
+  EXPECT_EQ(Posted(0).opcode, IBV_WR_RDMA_WRITE_WITH_IMM);
+  EXPECT_EQ(be32toh(Posted(0).imm_data), IBCAST_GIN_IMM_ATOMIC);
+  EXPECT_EQ(Posted(0).wr.rdma.remote_addr, 0x9000u);
+  EXPECT_EQ(Posted(0).wr.rdma.rkey, 0x81u);
+  EXPECT_EQ(Posted(0).send_flags, (unsigned)IBV_SEND_SIGNALED);
+  EXPECT_EQ(staging_[0].addend, 1u);
+  EXPECT_EQ(staging_[0].cellAddr, 0x30u + 0x10000 + 8);
+  EXPECT_EQ(static_cast<struct ncclIbRequest*>(request)->events[0], 1);
+}
+
+TEST_F(NetIbCastGinWriteOnlyMicrotest, IPutSignal_WithData_ChainsAnUnsignaledWriteBeforeTheImm) {
+  void* request = nullptr;
+  ASSERT_EQ(IbCastRmaIbProxy.iputSignal(proxyCtx_, 0, 0, &src_, 128, 0, &dst_, 1, 8, &sig_, 5, NCCL_NET_SIGNAL_OP_ADD,
+                                         true, 0, &request),
+            ncclSuccess);
+  ASSERT_EQ(posted_.size(), 2u);
+  EXPECT_EQ(Posted(0).opcode, IBV_WR_RDMA_WRITE);
+  EXPECT_EQ(Posted(0).send_flags, 0u);
+  EXPECT_EQ(Posted(1).opcode, IBV_WR_RDMA_WRITE_WITH_IMM);
+  EXPECT_EQ(be32toh(Posted(1).imm_data), IBCAST_GIN_IMM_ATOMIC);
+  EXPECT_EQ(staging_[0].addend, 5u);
+}
+
+TEST_F(NetIbCastGinWriteOnlyMicrotest, IGet_PostsWriteWithImmNotRead) {
+  void* request = nullptr;
+  ASSERT_EQ(IbCastRmaIbProxy.iget(proxyCtx_, 0, 4, &dst_, 32, 12, &src_, 1, 0, &request), ncclSuccess);
+  ASSERT_EQ(posted_.size(), 1u);
+  EXPECT_EQ(Posted(0).opcode, IBV_WR_RDMA_WRITE_WITH_IMM);
+  EXPECT_EQ(be32toh(Posted(0).imm_data), IBCAST_GIN_IMM_GET);
+  EXPECT_EQ(Posted(0).wr_id, NCCL_IB_RECV_WR_ID_DUMMY);
+  EXPECT_EQ(staging_[0].size, 32u);
+  EXPECT_EQ(staging_[0].srcAddr, 0x20u + 0x10000 + 4);
+  EXPECT_EQ(static_cast<struct ncclIbRequest*>(request)->events[0], 1);
+  EXPECT_EQ(static_cast<struct ncclIbRequest*>(request)->type, NCCL_NET_IB_REQ_GIN_IGET);
+  EXPECT_EQ(peers_[1].outstandingGetData, 1u);
+}
+
+TEST_F(NetIbCastGinWriteOnlyMicrotest, IFlush_StillPostsALoopbackRead) {
+  void* request = nullptr;
+  ASSERT_EQ(IbCastRmaIbProxy.iflush(proxyCtx_, 0, &dst_, 1, &request), ncclSuccess);
+  ASSERT_EQ(posted_.size(), 1u);
+  EXPECT_EQ(Posted(0).opcode, IBV_WR_RDMA_READ);
+}
+
+TEST_F(NetIbCastGinWriteOnlyMicrotest, Progress_AtomicImm_AddsOnTheHostCell) {
+  uint64_t cell = 10;
+  IbCastGinMailboxSlot rx[IBCAST_GIN_MAILBOX_DEPTH] {};
+  rx[0].cellAddr = (uint64_t)(uintptr_t)&cell;
+  rx[0].addend = 3;
+  peers_[1].rxMailbox = rx;
+  ScopedHook poll(g_fakePollCq, [&](struct ibv_cq*, int, struct ibv_wc* wc) {
+    if (pollCalls_++) return 0;
+    memset(wc, 0, sizeof(*wc));
+    wc->status = IBV_WC_SUCCESS;
+    wc->opcode = IBV_WC_RECV_RDMA_WITH_IMM;
+    wc->imm_data = htobe32(IBCAST_GIN_IMM_ATOMIC);
+    wc->wr_id = NCCL_IB_RECV_WR_ID_DUMMY;
+    return 1;
+  });
+  ASSERT_EQ(IbCastRmaIbProxy.rmaProgress(proxyCtx_), ncclSuccess);
+  EXPECT_EQ(cell, 13u);
+  EXPECT_EQ(peers_[1].readPos, 1u);
+}
+
+TEST_F(NetIbCastGinWriteOnlyMicrotest, Progress_GetImm_PostsReverseWriteWithGetDataOnTheLastChunk) {
+  IbCastGinMailboxSlot rx[IBCAST_GIN_MAILBOX_DEPTH] {};
+  rx[0].srcAddr = 0x20;
+  rx[0].dstAddr = 0xABC0;
+  rx[0].size = 64;
+  rx[0].dstRkey = 0x99;
+  peers_[1].rxMailbox = rx;
+  ScopedHook poll(g_fakePollCq, [&](struct ibv_cq*, int, struct ibv_wc* wc) {
+    if (pollCalls_++) return 0;
+    memset(wc, 0, sizeof(*wc));
+    wc->status = IBV_WC_SUCCESS;
+    wc->opcode = IBV_WC_RECV_RDMA_WITH_IMM;
+    wc->imm_data = htobe32(IBCAST_GIN_IMM_GET);
+    wc->wr_id = NCCL_IB_RECV_WR_ID_DUMMY;
+    return 1;
+  });
+  ASSERT_EQ(IbCastRmaIbProxy.rmaProgress(proxyCtx_), ncclSuccess);
+  ASSERT_FALSE(posted_.empty());
+  EXPECT_EQ(Posted(posted_.size() - 1).opcode, IBV_WR_RDMA_WRITE_WITH_IMM);
+  EXPECT_EQ(be32toh(Posted(posted_.size() - 1).imm_data), IBCAST_GIN_IMM_GET_DATA);
+  EXPECT_EQ(Posted(0).wr.rdma.remote_addr, 0xABC0u);
+  EXPECT_EQ(Posted(0).wr.rdma.rkey, 0x99u);
+}
+
+TEST_F(NetIbCastGinWriteOnlyMicrotest, Test_GetCompletesOnGetDataRecvNotTheRequestSend) {
+  void* request = nullptr;
+  ASSERT_EQ(IbCastRmaIbProxy.iget(proxyCtx_, 0, 4, &dst_, 32, 12, &src_, 1, 0, &request), ncclSuccess);
+  auto* req = static_cast<struct ncclIbRequest*>(request);
+  posted_.clear();
+  int done = -1;
+  int emitGetData = 0;
+  ScopedHook poll(g_fakePollCq, [&](struct ibv_cq*, int, struct ibv_wc* wc) {
+    if (!emitGetData || pollCalls_++) return 0;
+    memset(wc, 0, sizeof(*wc));
+    wc->status = IBV_WC_SUCCESS;
+    wc->opcode = IBV_WC_RECV_RDMA_WITH_IMM;
+    wc->imm_data = htobe32(IBCAST_GIN_IMM_GET_DATA);
+    wc->wr_id = NCCL_IB_RECV_WR_ID_DUMMY;
+    return 1;
+  });
+  ASSERT_EQ(IbCastRmaIbProxy.test(&cComm_, request, &done), ncclSuccess);
+  EXPECT_EQ(done, 0);
+  EXPECT_EQ(req->events[0], 1);
+  emitGetData = 1;
+  pollCalls_ = 0;
+  ASSERT_EQ(IbCastRmaIbProxy.test(&cComm_, request, &done), ncclSuccess);
+  EXPECT_EQ(done, 1);
+  EXPECT_EQ(req->type, NCCL_NET_IB_REQ_UNUSED);
+}
+
+TEST_F(NetIbCastGinContextMicrotest, CreateContext_MixedWriteOnlyPrefs_AreRejected) {
+  cComm_.allGather = [](struct CastIbGinCollComm* cComm, void* src, void* recv, size_t len) {
+    EXPECT_EQ(len, (size_t)NCCL_NET_HANDLE_MAXSIZE);
+    for (int r = 0; r < cComm->nranks; r++) {
+      memcpy(static_cast<char*>(recv) + r * len, src, len);
+      auto* h = (struct ncclIbHandle*)(static_cast<char*>(recv) + r * len);
+      h->magic = 0x100 + r;
+      h->isRmaWriteOnly = (r == 0);
+    }
+    return ncclSuccess;
+  };
+  char ring[4 * sizeof(int)];
+  base_ = ring;
+  void* ctx = nullptr;
+  EXPECT_EQ(Create(1, kAllPeers, &ctx), ncclInvalidUsage);
+}
+
+TEST_F(NetIbCastGinContextMicrotest, CreateContext_WriteOnly_BindsProgressAndStampsTheHandle) {
+  params_.Set("RCCL_IB_CAST_WRITE_ONLY", 1);
+  cComm_.allGather = HandleAllGather;
+  cComm_.allToAll = [](struct CastIbGinCollComm* cComm, void* src, void* recv, size_t len) {
+    memcpy(recv, src, (size_t)cComm->nranks * len);
+    return ncclSuccess;
+  };
+  cComm_.ib.pd = &pd_;
+  char ring[4 * sizeof(int)];
+  base_ = ring;
+  bool sawWriteOnly = false;
+  ScopedHook connect(g_ibCastConnectImpl, [&](void*, int, void* handle, void** sendComm, ncclNetDeviceHandle_t**, int) {
+    sawWriteOnly = ((struct ncclIbHandle*)handle)->isRmaWriteOnly;
+    *sendComm = peerSends_[connectPeers_.size()].get();
+    connectPeers_.push_back(0);
+    return ncclSuccess;
+  });
+  void* ctx = nullptr;
+  ASSERT_EQ(Create(1, kAllPeers, &ctx), ncclSuccess);
+  EXPECT_TRUE(sawWriteOnly);
+  EXPECT_EQ(IbCastRmaIbProxy.rmaProgress, IbCastRmaIbProxyProgress);
+  EXPECT_NE(static_cast<struct IbCastRmaIbProxyCtx*>(ctx)->peers, nullptr);
 }
 
 }  // namespace
