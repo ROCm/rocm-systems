@@ -208,6 +208,8 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 - RDC's own field group of job statistics no longer takes one of the 64 field groups (`RDC_MAX_NUM_FIELD_GROUPS`), so users could create only 63. `rdc_group_field_add_field()` refuses it; it could add fields to it, which every later job then watched. The field group of a health watch (`rdc_health_set()`) still takes one of the 64.
 
+- Calls that get a NULL pointer argument return `RDC_ST_BAD_PARAMETER` instead of `RDC_ST_INVALID_HANDLER`, which names a bad handle, for example `rdc_group_gpu_get_info()` without a place for the group information. `rdc_device_topology_get()` and `rdc_link_status_get()` with `rdcd` return it too for a NULL `results`, instead of crashing the program.
+
 - A path that `get_rocm_path()` returned no longer changes when the function is called again, and the function is safe to call from several threads.
 
 - `rdc_device_get_component_version()` no longer crashes `rdcd` when AMD SMI gives no build string. It then reports AMD SMI's version as major.minor.release.
