@@ -4,9 +4,8 @@
  * See LICENSE.txt for license information
  ************************************************************************/
 
-// Host-only microtests for plugins/profiler/example/profiler_plugin_ce.cc, compiled unhipified against
-// the fake CUDA runtime in fakes/profiler_example_cuda/. The CE events are timed with event records on the
-// collective's stream, which must not happen while that stream is being captured into a graph.
+// Host tests for plugins/profiler/example/profiler_plugin_ce.cc, built unhipified against
+// fakes/profiler_example_cuda/.
 
 #include <gtest/gtest.h>
 

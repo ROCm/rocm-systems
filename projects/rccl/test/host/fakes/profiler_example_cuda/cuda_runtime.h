@@ -4,9 +4,8 @@
  * See LICENSE.txt for license information
  ************************************************************************/
 
-// Fake CUDA runtime for profiler-example-ce-test.cc, which compiles the unhipified
-// plugins/profiler/example/profiler_plugin_ce.cc on the host. Only that one TU includes
-// it, so the calls are internal-linkage and count into g_fakeCuda.
+// Fake CUDA runtime for profiler-example-ce-test.cc. Only that one TU includes it, so the
+// calls are internal-linkage and count into g_fakeCuda.
 
 #ifndef RCCL_TEST_HOST_FAKE_CUDA_RUNTIME_H_
 #define RCCL_TEST_HOST_FAKE_CUDA_RUNTIME_H_
