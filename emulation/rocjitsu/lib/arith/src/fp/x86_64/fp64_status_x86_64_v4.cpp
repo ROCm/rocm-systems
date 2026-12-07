@@ -96,8 +96,7 @@ uint32_t fp64_arithmetic_causes_x86_64_v4(Fp64 op, uint64_t flags, uint32_t mode
     }
     const __m512d x = load(a, lane, mode, flush);
     // ADD is classified as A*1+B and MUL as A*B+0, so B keeps its own modifiers either way.
-    const __m512d y =
-        op == Fp64::Add ? _mm512_set1_pd(1.0) : load(b, lane, mode >> 1, flush);
+    const __m512d y = op == Fp64::Add ? _mm512_set1_pd(1.0) : load(b, lane, mode >> 1, flush);
     const __m512d z = op == Fp64::Fma   ? load(c, lane, mode >> 2, flush)
                       : op == Fp64::Add ? load(b, lane, mode >> 1, flush)
                                         : _mm512_setzero_pd();
@@ -105,8 +104,7 @@ uint32_t fp64_arithmetic_causes_x86_64_v4(Fp64 op, uint64_t flags, uint32_t mode
     if (!admit) {
       continue;
     }
-    const __m512d down =
-        _mm512_fmadd_round_pd(x, y, z, _MM_FROUND_TO_NEG_INF | _MM_FROUND_NO_EXC);
+    const __m512d down = _mm512_fmadd_round_pd(x, y, z, _MM_FROUND_TO_NEG_INF | _MM_FROUND_NO_EXC);
     const __m512d up = _mm512_fmadd_round_pd(x, y, z, _MM_FROUND_TO_POS_INF | _MM_FROUND_NO_EXC);
     admit &= interior_result(down) & interior_result(up);
     if (!admit) {
