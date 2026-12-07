@@ -1384,7 +1384,9 @@ class TestCdna5Profile:
         isa_output = source_root / 'rocjitsu' / 'isa' / 'arch' / 'amdgpu' / 'generated'
 
         helper = (rocjitsu / 'scripts' / 'generate-amdisa.sh').read_text()
-        assert '--include-root "$rocjitsu/lib/rocjitsu/src"' in helper
+        assert '--include-root "$stage"' in helper
+        assert '--isa-output "$stage/' in helper
+        assert '--regenerate-operations' in helper
 
         config = _codegen_config(str(isa_output), include_root=str(source_root))
         assert config.generated_include_base == 'rocjitsu/isa/arch/amdgpu/generated'
@@ -1630,14 +1632,14 @@ def test_operand_errors_are_retained_and_execution_checks_backends(
     body = backend.split('void execute_with_backend(', 1)[1].split(
         'constexpr size_t', 1
     )[0]
-    assert (
-        body.index('ScopedOperandDelegate::active()')
-        < body.index('execution_backend_available()')
-        < body.index('.execute_impl(')
-    )
-    assert 'instruction.src_operand(i)->execution_backend_available()' in body
-    assert 'instruction.dst_operand(i)->execution_backend_available()' in body
-    assert 'InstructionExecutionError::MissingExecutionBackend' in body
+    guard = 'ScopedOperandDelegate::active() && !validate_delegated_operands(instruction, wf)'
+    assert body.index(guard) < body.index('ScopedIsaExecutionBackend scope')
+    checks = backend.split('bool validate_delegated_operands(', 1)[1].split(
+        'template <', 1
+    )[0]
+    assert 'instruction.src_operand(i)->execution_backend_available()' in checks
+    assert 'instruction.dst_operand(i)->execution_backend_available()' in checks
+    assert 'InstructionExecutionError::MissingExecutionBackend' in checks
 
 
 @pytest.mark.parametrize('profile_type', [CdnaProfile, Rdna4Profile])

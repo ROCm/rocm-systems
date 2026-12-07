@@ -146,10 +146,10 @@ TEST(DivisionTest, GuestModeAndFixupCausesMatchGfx1201) {
       config.lds_size_kb = 64;
       // Policies are immutable while waves are active. Use strict numeric semantics
       // for the captured RDNA4 model; CDNA5 inherits the legacy model through
-      // Compatibility without claiming hardware-validated empirical semantics.
+      // Compatibility without claiming qualified bit-exact semantics.
       config.arithmetic = {arch == rocjitsu::IsaFamily::Cdna5
                                ? amdgpu::ArithmeticSemantics::Compatibility
-                               : amdgpu::ArithmeticSemantics::BitExactEmpiricalNoFpStatus};
+                               : amdgpu::ArithmeticSemantics::BitExactStrict};
       std::unique_ptr<amdgpu::ComputeUnitCore> fmas_cu;
       ASSERT_NO_FATAL_FAILURE(rocjitsu::test::initialize_compute_unit(fmas_cu, "division_fmas",
                                                                       config, &memory, &cache));
@@ -159,7 +159,7 @@ TEST(DivisionTest, GuestModeAndFixupCausesMatchGfx1201) {
       const uint32_t fmas_base = fmas_wf->vgpr_alloc().base;
       config.arithmetic = {arch == rocjitsu::IsaFamily::Cdna5
                                ? amdgpu::ArithmeticSemantics::Compatibility
-                               : amdgpu::ArithmeticSemantics::BitExactEmpirical};
+                               : amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus};
       std::unique_ptr<amdgpu::ComputeUnitCore> cu;
       ASSERT_NO_FATAL_FAILURE(
           rocjitsu::test::initialize_compute_unit(cu, "division", config, &memory, &cache));

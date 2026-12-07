@@ -441,12 +441,12 @@ void L1ScalarCache::invalidate_for_completion(uint32_t vmid, uint64_t cache_iden
   auto l1_access = DeviceCacheCoherence::acquire_l1_access(registered_domain_.get());
   std::lock_guard lock(maintenance_mutex_);
   synchronize_epoch();
-  cache_.for_each_valid_line([&](simdojo::CacheTag &tag, uint64_t address, uint8_t *) {
+  cache_.for_each_valid_line([&](simdojo::CacheTag &tag, uint64_t, uint8_t *) {
     if (tag.vmid != vmid || tag.cache_identity != cache_identity) {
       return;
     }
     assert(!tag.dirty && "L1 K$ is write-through; lines should never be dirty");
-    cache_.invalidate(address, vmid);
+    CacheStore::invalidate_tag(tag);
   });
 }
 
@@ -483,38 +483,72 @@ VmAccessOutcome L1ScalarCache::load(uint64_t addr, uint32_t num_dwords, uint32_t
   if (num_dwords > UINT32_MAX / sizeof(uint32_t)) {
     return VmAccessOutcome::Malformed;
   }
-  statistics_.request(static_cast<uint64_t>(num_dwords) * sizeof(uint32_t));
-  const VmAccessAdmission admission =
-      admit_access(addr, num_dwords * sizeof(uint32_t), vmid, VmAccessKind::Read);
-  if (!admission) {
-    return admission.outcome;
+  const uint32_t size = num_dwords * sizeof(uint32_t);
+  statistics_.request(size);
+  RequestMtypeResolver mtypes(gpu_vm_, vmid, mtype_cache_, instruction_mtype);
+  const auto *grant = mtypes.local_grant(addr, size);
+  VmAccessAdmission admission;
+  if (grant) {
+    admission.generation = grant->generation();
+  } else if (const auto *access = mtypes.access()) {
+    admission = access->admit_access(addr, size, VmAccessKind::Read);
+    if (!admission) {
+      return admission.outcome;
+    }
+  } else if (vmid && gpu_vm_) {
+    return VmAccessOutcome::Faulted;
   }
   synchronize_epoch();
-  RequestMtypeResolver mtypes(gpu_vm_, vmid, mtype_cache_, instruction_mtype);
   // Resolve the first word exactly once, even if a wide load takes the
   // ordinary path. A translator need not return cacheable policy.
   const Mtype initial = mtypes.at(addr);
-  uint32_t first = 0;
-  if (initial == Mtype::UC && allow_private_batch && num_dwords >= 2 && num_dwords <= 16 &&
-      (addr & 3) == 0 && num_dwords * 4 <= CacheStore::LINE_SIZE - CacheStore::line_offset(addr)) {
-    flush_line(addr, vmid);
-    if (mtypes.cached_private_uc_hint(addr)) {
-      if (l2_->try_read_scalar_ram(addr, dst, num_dwords, vmid)) {
-        statistics_.bypass(num_dwords);
-        return VmAccessOutcome::Complete;
-      }
-    } else if (admission.generation) {
-      const auto [attempted, outcome] =
-          l2_->read_local_uc_words(addr, {dst, num_dwords}, vmid, mtypes, admission.generation);
-      statistics_.bypass(attempted);
-      if (outcome != VmAccessOutcome::Complete) {
-        return outcome;
-      }
-      first = attempted;
+  const uint32_t offset = CacheStore::line_offset(addr);
+  const bool aligned_in_line = (addr & 3) == 0 && size <= CacheStore::LINE_SIZE - offset;
+  if (grant && admission.generation && aligned_in_line && initial != Mtype::UC &&
+      initial != Mtype::CC && !force_l1_bypass) {
+    // A current grant for the whole line also admits every dword. A failed
+    // probe leaves the replacement order and partial-line path untouched.
+    const auto *line = cache_.line_data_for_read_if(addr, vmid, 0, [&](const auto &tag) {
+      return tag.cache_identity == grant->identity() &&
+             tag.admission_generation == admission.generation &&
+             CacheStore::bytes_valid(tag, offset, size) &&
+             grant->covers(CacheStore::line_address(addr), CacheStore::LINE_SIZE);
+    });
+    if (line) {
+      statistics_.hit(num_dwords);
+      std::memcpy(dst, line + offset, size);
+      return VmAccessOutcome::Complete;
     }
   }
-  for (uint32_t i = first; i < num_dwords; ++i) {
-    uint64_t ea = addr + i * 4;
+  for (uint32_t i = 0; i < num_dwords;) {
+    const uint64_t ea = addr + i * sizeof(uint32_t);
+    const Mtype word_policy = i == 0 ? initial : mtypes.at(ea);
+    const uint32_t word_offset = CacheStore::line_offset(ea);
+    if (word_policy == Mtype::UC && allow_private_batch && (ea & 3) == 0 &&
+        (i == 0 || word_offset == 0)) {
+      flush_line(ea, vmid);
+      if (aligned_in_line && num_dwords >= 2 && mtypes.cached_private_uc_hint(ea)) {
+        if (l2_->try_read_scalar_ram(ea, dst, num_dwords, vmid)) {
+          statistics_.bypass(num_dwords);
+          return VmAccessOutcome::Complete;
+        }
+      } else if (admission.generation && gpu_vm_ == l2_->gpu_vm_) {
+        // Flush and admit each scalar line only after the preceding dwords
+        // complete. Preserve backing transaction boundaries across the split.
+        const uint32_t remaining = (CacheStore::LINE_SIZE - word_offset) / sizeof(uint32_t);
+        const uint32_t words = std::min(num_dwords - i, remaining);
+        const auto [attempted, outcome] =
+            l2_->read_local_uc_words(ea, {dst + i, words}, vmid, mtypes, admission.generation);
+        statistics_.bypass(attempted);
+        if (outcome != VmAccessOutcome::Complete) {
+          return outcome;
+        }
+        if (attempted != 0) {
+          i += attempted;
+          continue;
+        }
+      }
+    }
     uint8_t buf[4]{};
     uint32_t copied = 0;
     while (copied < sizeof(buf)) {
@@ -523,7 +557,7 @@ VmAccessOutcome L1ScalarCache::load(uint64_t addr, uint32_t num_dwords, uint32_t
       const uint32_t chunk =
           std::min<uint32_t>(sizeof(buf) - copied, CacheStore::LINE_SIZE - line_offset);
 
-      const Mtype mtype = chunk_addr == addr ? initial : mtypes.at(chunk_addr);
+      const Mtype mtype = copied == 0 ? word_policy : mtypes.at(chunk_addr);
 
       if (mtype == Mtype::UC) {
         flush_line(chunk_addr, vmid);
@@ -563,24 +597,6 @@ VmAccessOutcome L1ScalarCache::load(uint64_t addr, uint32_t num_dwords, uint32_t
         if (resident.tag && resident.tag->admission_generation == chunk_admission.generation &&
             resident.tag->cache_identity == current_cache_identity(vmid) &&
             CacheStore::bytes_valid(*resident.tag, line_offset, chunk)) {
-          if (i == 0 && copied == 0 && num_dwords > 1 && admission.generation != 0 &&
-              (addr & (sizeof(uint32_t) - 1)) == 0 &&
-              num_dwords <= (CacheStore::LINE_SIZE - line_offset) / sizeof(uint32_t)) {
-            const uint32_t size = num_dwords * sizeof(uint32_t);
-            const uint64_t line_addr = CacheStore::line_address(addr);
-            const auto *grant = mtypes.local_grant(line_addr, CacheStore::LINE_SIZE);
-            // A single current grant covers all requested bytes, and the L1
-            // lock keeps this cache line resident for the whole copy.
-            if (grant && grant->identity() == resident.tag->cache_identity &&
-                grant->generation() == resident.tag->admission_generation &&
-                grant->generation() == admission.generation &&
-                CacheStore::bytes_valid(*resident.tag, line_offset, size) &&
-                grant->covers(line_addr, CacheStore::LINE_SIZE)) {
-              statistics_.hit(num_dwords);
-              std::memcpy(dst, resident.data + line_offset, size);
-              return VmAccessOutcome::Complete;
-            }
-          }
           statistics_.hit();
           std::memcpy(buf + copied, resident.data + line_offset, chunk);
         } else if (!l2_->can_fetch_range(CacheStore::line_address(chunk_addr),
@@ -607,6 +623,7 @@ VmAccessOutcome L1ScalarCache::load(uint64_t addr, uint32_t num_dwords, uint32_t
       copied += chunk;
     }
     std::memcpy(&dst[i], buf, 4);
+    ++i;
   }
   return VmAccessOutcome::Complete;
 }

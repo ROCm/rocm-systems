@@ -49,8 +49,8 @@ TEST(InheritedMathGoldens, Encodings) {
     for (const auto &sample : cases) {
       Registers<2, 32> r;
       r.v[0][0] = sample.input;
-      const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS |
-                             (sample.quiet ? RJ_ARITH_FP_IEEE_MODE : 0);
+      const uint64_t flags =
+          cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | (sample.quiet ? RJ_ARITH_FP_IEEE_MODE : 0);
       ASSERT_EQ(calls[sample.operation](flags, 1, 0, r.v + 1, r.v, nullptr), RJ_ARITH_SUCCESS);
       EXPECT_EQ(r.v[1][0], sample.expected)
           << "operation=" << sample.operation << " input=" << sample.input << " cpu=" << cpu;
@@ -69,8 +69,7 @@ void check_digest(Call call, uint32_t first, int count, uint64_t expected, bool 
       r.v[0][lane] = fraction ? first | std::bit_cast<uint32_t>(float(base + lane) * 0x1p-24f)
                               : first + uint32_t(base + lane);
     }
-    ASSERT_EQ(call(RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS, 0xffffffffU, 0, r.v + 1,
-                   r.v, nullptr),
+    ASSERT_EQ(call(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, 0xffffffffU, 0, r.v + 1, r.v, nullptr),
               RJ_ARITH_SUCCESS);
     for (int lane = 0; lane < 32; ++lane) {
       digest = capture_hash_word(digest, r.v[1][lane]);

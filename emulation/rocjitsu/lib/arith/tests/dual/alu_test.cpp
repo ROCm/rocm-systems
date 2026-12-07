@@ -49,10 +49,10 @@ TEST(DualMulF32W32Gfx12, Arithmetic) {
           input.v[0][31] = test.a;
           input.v[1][31] = test.b;
           uint32_t expected[32], *reference = expected;
-          ASSERT_EQ(rj_arith_v_mul_f32_w32_gfx12(
-                        cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS | test.flags,
-                        exec_mask, 0, &reference, input.v, input.v + 1, nullptr),
-                    RJ_ARITH_SUCCESS);
+          ASSERT_EQ(
+              rj_arith_v_mul_f32_w32_gfx12(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | test.flags,
+                                           exec_mask, 0, &reference, input.v, input.v + 1, nullptr),
+              RJ_ARITH_SUCCESS);
           uint32_t status = 0x80000040U;
           ASSERT_EQ(rj_arith_v_dual_mul_f32_w32_gfx12(
                         cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY | test.flags, exec_mask, 0,

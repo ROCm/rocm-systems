@@ -39,7 +39,7 @@ template <int Width, int Operands, typename Call> void check_selection_omod(Call
             for (int reg : {0, 2, 4}) {
               write_fp(r.v + reg, 0, Width, bits);
             }
-            uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS |
+            uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT |
                              RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | rounding | saturation;
             int result;
             if constexpr (Operands == 3) {
@@ -78,7 +78,7 @@ template <int Width, int Operands, typename Call> void check_selection_omod_nan(
         for (int reg : {0, 2, 4}) {
           write_fp(r.v + reg, 0, Width, nan);
         }
-        uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS |
+        uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT |
                          RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | rounding;
         int result;
         if constexpr (Operands == 3) {
@@ -179,7 +179,7 @@ void check_selection(Call call, Reference reference, bool compatibility_status =
             } else {
               EXPECT_EQ(fp_status, 0x80000000U);
             }
-            if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+            if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
               EXPECT_EQ(error, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
               result.expect_preserved(input, 0, 0);
               continue;

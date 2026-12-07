@@ -142,6 +142,8 @@ test_categories:
       - "ProfilerNetPluginEvents.*"
       - "Diagnostics.*"
       - "HipProbe.*"
+      - "NonuniformHostLayout.*"
+      - "P2pMaxCtas.*"
     exclude_windows:
       - "*"
     labels:
