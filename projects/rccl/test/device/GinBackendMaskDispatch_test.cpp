@@ -501,6 +501,10 @@ TEST_F(GinBackendMaskDispatchTest, RuntimeMasksPreserveReturnTypesAndForwarding)
     ctx.backendMask = NCCL_GIN_BACKEND_MASK_ALL;
     ctx.backend = backend;
     ASSERT_NO_FATAL_FAILURE(expectDispatchContract(ctx, backend));
+    ctx.backendMask |= 1u << 31;
+    ASSERT_NO_FATAL_FAILURE(expectDispatchContract(ctx, backend));
+    ctx.backendMask = (1u << backend) | (1u << NCCL_NET_DEVICE_GIN_PROXY);
+    ASSERT_NO_FATAL_FAILURE(expectDispatchContract(ctx, backend));
     ctx.backendMask = 1u << backend;
     ctx.backend = backend == NCCL_NET_DEVICE_GIN_GPI ? NCCL_NET_DEVICE_GIN_EFA_GDA : NCCL_NET_DEVICE_GIN_GPI;
     ASSERT_NO_FATAL_FAILURE(expectDispatchContract(ctx, backend));
@@ -515,10 +519,13 @@ TEST_F(GinBackendMaskDispatchTest, ConstantMasksPreserveReturnTypesAndForwarding
   efa.backend = NCCL_NET_DEVICE_GIN_GPI;
   ASSERT_NO_FATAL_FAILURE(expectDispatchContract(efa, NCCL_NET_DEVICE_GIN_EFA_GDA));
   ncclGinCtx_M<NCCL_GIN_BACKEND_MASK_ALL> both{};
+  ncclGinCtx_M<NCCL_GIN_BACKEND_MASK_ALL | (1u << 31)> extra{};
   for (ncclNetDeviceType backend : {NCCL_NET_DEVICE_GIN_GPI, NCCL_NET_DEVICE_GIN_EFA_GDA}) {
     SCOPED_TRACE(static_cast<int>(backend));
     both.backend = backend;
     ASSERT_NO_FATAL_FAILURE(expectDispatchContract(both, backend));
+    extra.backend = backend;
+    ASSERT_NO_FATAL_FAILURE(expectDispatchContract(extra, backend));
   }
 }
 
