@@ -2734,7 +2734,13 @@ def gen_float_mad32(ctx: ExecuteContext) -> str | None:
         f'      {wave_api(api, 32)},',
         f'      {wave_api(api, 64)}, wf.cu().arithmetic_flags(), {modifiers}, vdst, {a}, {b}, {c}, true);',
     ]
-    return '\n'.join(lines)
+    body = RjArithBody('\n'.join(lines))
+    if ctx.arch_name == 'rdna1' and name == 'V_MAC_F32' and not ctx.is_vop3:
+        body.native_dpp = (
+            f'  amdgpu::arith::execute_dpp_float_operands<false, true, true>(*this, wf, '
+            f'{wave_api(api, 32)}, {wave_api(api, 64)}, true, vdst, {a}, {b}, vdst);\n'
+        )
+    return body
 
 
 def gen_float_fma32(ctx: ExecuteContext) -> str | None:

@@ -76,6 +76,8 @@ int rj_arith_v_mad_legacy_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t i
 // and DX10_CLAMP_OFF. Compatibility resolves to mode 2 (bit-exact without FP
 // status); mode 3 returns RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS. Loose retains
 // the fast approximate path.
+// The RDNA1 VOP2 MAC form also accepts DPP8 or DPP16 on A and reads the
+// accumulator from C. Routed exact execution preserves status with either storage choice.
 int rj_arith_v_mad_f32_w32_gfx1010(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    const uint32_t *const *b, const uint32_t *const *c,

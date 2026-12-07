@@ -19680,6 +19680,51 @@ TEST(ArithBridgeTest, OlderMadDpp) {
   }
 }
 
+TEST(ArithBridgeTest, Rdna1MacDppReadsAccumulatorUnderExecAndPreservesStatus) {
+  const auto opcode =
+      rdna1::build_vop2(rdna1::kVMacF32Vop2, {.src0 = SRC_DPP, .vsrc1 = 1, .vdst = 2})[0];
+  for (auto policy :
+       {ArithmeticSemantics::Compatibility, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+    for (unsigned width : {32u, 64u}) {
+      BridgeFixture f(rocjitsu::IsaFamily::Rdna1, width, ArithmeticPolicy{policy});
+      const auto last = width - 1;
+      const auto exec = uint64_t{1} << last;
+      f.wave->set_exec(exec);
+      f.wave->set_mode_raw(0x2f0);
+      for (const unsigned control : {0u, 1u, 2u}) {
+        // row_shr:1, with BC only in case 1 and FI only in case 2.
+        const std::array<uint32_t, 2> words{opcode, 0xff011100u | (control == 1   ? (1u << 19)
+                                                                   : control == 2 ? (1u << 18)
+                                                                                  : 0)};
+        f.cu->write_vgpr(f.base(), last - 1, 0x3f800001);
+        f.cu->write_vgpr(f.base(), last, 0x7f800123);
+        f.cu->write_vgpr(f.base() + 1, last, 0x3f7ffffe);
+        f.cu->write_vgpr(f.base() + 2, last, control == 2 ? 0xbf800000 : 0x7f800456);
+        f.wave->set_trapsts(0x42);
+        f.wave->clear_pending_alu_causes();
+        auto inst = f.decoder->decode_window(words);
+        ASSERT_TRUE(inst.succeeded());
+        f.recorder->reads.clear();
+        ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded());
+        uint64_t read_masks[3]{};
+        for (const auto &read : f.recorder->reads) {
+          ASSERT_LT(read.reg, 3u);
+          EXPECT_EQ(read.bytes, 0xf);
+          read_masks[read.reg] |= read.lanes;
+        }
+        EXPECT_EQ(read_masks[0], control == 2 ? exec >> 1 : 0u);
+        EXPECT_EQ(read_masks[1], exec);
+        EXPECT_EQ(read_masks[2], exec);
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, last), control == 0   ? 0x7f800456u
+                                                       : control == 1 ? 0x7fc00456u
+                                                                      : 0u);
+        EXPECT_EQ(f.wave->trapsts(), 0x42u);
+        EXPECT_EQ(f.wave->pending_alu_causes(), 0u);
+      }
+    }
+  }
+}
+
 TEST(ArithBridgeTest, OlderSeparatelyRoundedMad) {
   for (auto arch :
        {rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Cdna2, rocjitsu::IsaFamily::Rdna1}) {

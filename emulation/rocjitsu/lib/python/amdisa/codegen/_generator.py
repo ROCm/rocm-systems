@@ -3798,6 +3798,7 @@ class CodeGenerator:
                                 'V_ADD_F16', 'V_SUB_F16', 'V_SUBREV_F16', 'V_MUL_F16',
                                 'V_ADD_F32', 'V_SUB_F32', 'V_SUBREV_F32', 'V_MUL_F32',
                                 'V_FMAC_F16', 'V_FMAC_F32', 'V_MUL_LEGACY_F32', 'V_PK_FMAC_F16',
+                                'V_MAC_F32',
                             ),
                         }.get(enc_upper, ())
                         qualified = [inst.opcode for inst in inst_enc.insts if inst.name in qualified_names]
@@ -7255,11 +7256,11 @@ class CodeGenerator:
         )
         if interp := self._gfx10_interp_operation(inst.name):
             return f'  amdgpu::execute_gfx10_interp<amdgpu::Gfx10Interp::{interp}>(*this, wf);'
-        from amdisa.codegen.execute.rj_arith_float import RjArithBody, gen_float_mad32
+        from amdisa.codegen.execute.rj_arith_float import gen_float_mad32
 
         mad_body = gen_float_mad32(ctx)
         if mad_body is not None:
-            return RjArithBody(mad_body)
+            return mad_body
 
         from amdisa.codegen.execute.rj_arith_scalar import (
             FLOAT_ARITHMETIC,

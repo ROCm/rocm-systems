@@ -4547,6 +4547,11 @@ def test_rdna1_fp32_mac_mad_routes_to_gfx1010_without_unqualified_guard(
 
     src = ['src0', 'src1', 'src2'] if vop3 else ['src0', 'vsrc1']
     body = gen_float_mad32(context('rdna1', name, ['vdst'], src, is_vop3=vop3))
+    if name == 'V_MAC_F32' and not vop3:
+        assert 'execute_dpp_float_operands<false, true, true>' in body.native_dpp
+        assert 'true, vdst, src0, vsrc1, vdst' in body.native_dpp
+    else:
+        assert not body.native_dpp
     assert body is not None
     assert re.search(rf'\b{expected_stem}_w32_gfx1010\b', body)
     assert re.search(rf'\b{expected_stem}_w64_gfx1010\b', body)

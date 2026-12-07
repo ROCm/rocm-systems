@@ -6725,6 +6725,11 @@ TEST(MemoryWaitFootprintTest, Gfx10ArithmeticDppWaitsRespectBoundControl) {
       const auto inst = rdna1::build_vop2(op, {.src0 = SRC_DPP, .vsrc1 = 1, .vdst = 4});
       cases.push_back({inst[0], 0xff011102u});
     }
+    if (arch == rocjitsu::IsaFamily::Rdna1) {
+      const auto mac =
+          rdna1::build_vop2(rdna1::kVMacF32Vop2, {.src0 = SRC_DPP, .vsrc1 = 1, .vdst = 4});
+      cases.push_back({mac[0], 0xff011102u});
+    }
     for (unsigned width : {32u, 64u}) {
       check_vector_footprints(arch, width, 16, cases);
     }
