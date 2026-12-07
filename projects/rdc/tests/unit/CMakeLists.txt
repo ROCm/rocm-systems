@@ -647,6 +647,8 @@ target_link_libraries(
     rdc_field_values_tests
     PRIVATE rdc_bootstrap rdc_fake_amdsmi GTest::gtest_main pthread cap
 )
+# A test fails libcap's cap_set_proc() through its __wrap_cap_set_proc().
+target_link_options(rdc_field_values_tests PRIVATE "LINKER:--wrap=cap_set_proc")
 set_target_properties(
     rdc_field_values_tests
     PROPERTIES INSTALL_RPATH "\$ORIGIN:\$ORIGIN/fake_gpu:\$ORIGIN/../../../lib"
