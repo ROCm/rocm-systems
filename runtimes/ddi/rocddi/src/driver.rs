@@ -404,6 +404,11 @@ pub(crate) trait UserQueueResource: CachedInfo<Info = QueueTransport> {
     fn check(&self) -> Result<(), Error>;
     /// Samples the native read and write positions without retiring work.
     fn progress(&self) -> Result<(u64, u64), Error>;
+    /// Checks for equal indices without requiring a usable queue identifier.
+    /// An unreadable transport cannot establish consumption.
+    fn publication_consumed(&self) -> bool {
+        self.progress().is_ok_and(|(read, write)| read == write)
+    }
     /// Inspects any native error payloads the queue itself owns.
     fn execution_status(&self) -> Result<(), Error> {
         self.check()

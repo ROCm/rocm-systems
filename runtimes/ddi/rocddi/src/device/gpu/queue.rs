@@ -156,6 +156,10 @@ impl<D: Driver, Q: UserQueueResource<DeviceState = D::DeviceState>> DriverQueue<
         self.inner.progress()
     }
 
+    pub(crate) fn publication_consumed(&self) -> bool {
+        self.inner.publication_consumed()
+    }
+
     pub(crate) fn execution_status(&self) -> Result<(), Error> {
         self.inner.execution_status()
     }
@@ -337,6 +341,17 @@ impl<D> RetainedQueue<D> {
     /// Propagates native queue or device errors.
     pub fn progress(&self) -> Result<(u64, u64), Error> {
         self.queue.progress()
+    }
+
+    /// Checks whether the retained control words show matching frontiers,
+    /// even after a failed attempt to retire execution. Stop all producers
+    /// before using this sample for destruction. PM4 requires publication
+    /// to stay less than one ring ahead of native read-index writeback.
+    /// Unreadable controls return false. Consumption alone cannot establish
+    /// execution completion or permit reuse of backing.
+    #[must_use]
+    pub fn publication_consumed(&self) -> bool {
+        self.queue.inner.publication_consumed()
     }
 
     /// Observes queue-owned firmware and exception payloads. Frontends

@@ -1445,6 +1445,12 @@ fn failed_execution_retirement_never_retries_removal_or_releases_transport() {
     for flush_failure in [false, true] {
         let fixture = Fixture::new(true);
         let mut queue = fixture.create(descriptor(QueueParameters::Sdma)).unwrap();
+        queue.backing[1]
+            .as_ref()
+            .unwrap()
+            .queue_word(queue.write_offset)
+            .unwrap()
+            .store(if flush_failure { 0 } else { 8 }, Ordering::Release);
         {
             let mut state = fixture.state.lock().unwrap();
             if flush_failure {
@@ -1457,6 +1463,19 @@ fn failed_execution_retirement_never_retries_removal_or_releases_transport() {
             queue.retire_execution().unwrap_err().kind(),
             ErrorKind::Busy
         );
+        // Both removal and retirement-flush failures leave the control BO
+        // mapped, even though ordinary progress queries must reject the ID.
+        assert!(queue.progress().is_err());
+        if !flush_failure {
+            assert!(!queue.publication_consumed());
+            queue.backing[1]
+                .as_ref()
+                .unwrap()
+                .queue_word(queue.read_offset)
+                .unwrap()
+                .store(8, Ordering::Release);
+        }
+        assert!(queue.publication_consumed());
         assert!(queue.retire_execution().is_err());
         assert!(
             queue
@@ -1465,6 +1484,7 @@ fn failed_execution_retirement_never_retries_removal_or_releases_transport() {
                 })
                 .is_err()
         );
+        assert!(!queue.publication_consumed());
         drop(queue);
         let state = fixture.state.lock().unwrap();
         assert_eq!(state.destroys, 1);
@@ -2303,6 +2323,7 @@ fn reported_loss_rejects_transport_queries_without_preventing_cleanup() {
         fixture.state.lock().unwrap().lost = true;
         assert_eq!(queue.info().unwrap_err().kind(), ErrorKind::DeviceLost);
         assert_eq!(queue.progress().unwrap_err().kind(), ErrorKind::DeviceLost);
+        assert_eq!(queue.publication_consumed(), published == 0);
         assert_eq!(
             queue.query_vm_fault().unwrap_err().kind(),
             ErrorKind::DeviceLost
@@ -2332,6 +2353,8 @@ fn cleanup_after_loss_does_not_read_device_local_indices() {
         KfdQueue::create(fixture.vm.clone(), &request, DriverContextLifetime::Process).unwrap();
     fixture.state.lock().unwrap().lost = true;
     assert_eq!(queue.info().unwrap_err().kind(), ErrorKind::DeviceLost);
+    // Matching initial indices cannot establish consumption after loss.
+    assert!(!queue.publication_consumed());
     // Any attempt to sample the lost device's aperture will fail validation.
     queue.read_offset = usize::MAX;
     queue.destroy().unwrap();

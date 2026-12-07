@@ -16,6 +16,7 @@ use std::sync::atomic::AtomicU32;
 pub(super) struct Fixture {
     consumed: AtomicU64,
     producer: AtomicU64,
+    controls_readable: AtomicBool,
     error: AtomicU64,
     progress_calls: AtomicU64,
     destroy_calls: AtomicU64,
@@ -35,6 +36,12 @@ pub(super) struct Fixture {
 }
 
 impl Fixture {
+    pub(super) fn publication_consumed(&self) -> bool {
+        assert!(self.backing_live.load(Ordering::Acquire));
+        self.controls_readable.load(Ordering::Acquire)
+            && self.consumed.load(Ordering::Acquire) == self.producer.load(Ordering::Acquire)
+    }
+
     pub(super) fn progress(&self) -> Result<(u64, u64), Error> {
         assert_eq!(self.removal_calls.load(Ordering::Relaxed), 0);
         assert!(
@@ -168,6 +175,7 @@ fn fixture_queue(environment: &Environment) -> (Owned<Queue>, Arc<Fixture>) {
     let fixture = Arc::new(Fixture {
         consumed: AtomicU64::new(0),
         producer: AtomicU64::new(0),
+        controls_readable: AtomicBool::new(true),
         error: AtomicU64::new(0),
         progress_calls: AtomicU64::new(0),
         destroy_calls: AtomicU64::new(0),
@@ -701,6 +709,26 @@ fn undrained_destroy_after_device_loss_is_a_mutation_free_busy_rejection() {
 }
 
 #[test]
+fn unreadable_controls_after_loss_require_successful_inactivation() {
+    let environment = Environment::new();
+    let (queue, fixture) = fixture_queue(&environment);
+    let pointer = queue.into_raw().cast();
+    fixture.error.store(LOST, Ordering::Relaxed);
+    fixture.controls_readable.store(false, Ordering::Release);
+    // SAFETY: No producer remains. The unreadable control words cannot prove
+    // consumption, so the rejected destruction leaves this queue live.
+    unsafe {
+        assert_eq!(destroy(pointer), BUSY);
+        assert_eq!(fixture.destroy_calls.load(Ordering::Relaxed), 0);
+        assert_eq!(environment.queues.load(Ordering::Relaxed), 1);
+        assert_eq!(environment.epoch.load(Ordering::Relaxed), 7);
+        assert_eq!(inactivate(pointer), 0);
+        assert_eq!(destroy(pointer), 0);
+    }
+    assert_eq!(environment.queues.load(Ordering::Relaxed), 0);
+}
+
+#[test]
 fn firmware_failure_survives_consumption_and_inactivation() {
     let environment = Environment::new();
     let (queue, fixture) = fixture_queue(&environment);
@@ -949,10 +977,47 @@ fn successful_inactivation_aborts_without_consuming_or_releasing_mappings() {
 }
 
 #[test]
+fn failed_inactivation_keeps_pending_queue_live_until_consumed() {
+    let environment = Environment::new();
+    let (owner, fixture) = fixture_queue(&environment);
+    let queue = owner.into_raw().cast();
+    let mut mapping = ptr::null_mut();
+    let mut sample = status_output();
+    let native_busy = (u64::from(AMDF_STATUS_DOMAIN_ERRNO) << 32) | 16;
+    let inactivate = crate::GPU_TABLES[5].user_queue_inactivate.unwrap();
+    let destroy = crate::API.user_queue_destroy.unwrap();
+    // SAFETY: The fixture simulates one publication and later consumption.
+    // All calls are exclusive. API BUSY preserves the handle until the final
+    // native error consumes it.
+    unsafe {
+        assert_eq!(map(queue, ptr::null_mut(), &raw mut mapping), 0);
+        fixture.producer.store(1, Ordering::Release);
+        fixture.fail_removal.store(true, Ordering::Release);
+        assert_eq!(inactivate(queue), native_busy);
+        assert_eq!(destroy(queue), BUSY);
+        assert_eq!(unmap(mapping), 0);
+        assert_eq!(destroy(queue), BUSY);
+        assert_eq!(environment.queues.load(Ordering::Acquire), 1);
+        assert_eq!(inactivate(queue), native_busy);
+        assert_eq!(status(queue, &raw mut sample), 0);
+        assert_eq!(sample.terminal_status, native_busy);
+        assert_eq!((sample.consumed_index, sample.producer_index), (0, 1));
+        fixture.consumed.store(1, Ordering::Release);
+        assert_eq!(destroy(queue), native_busy);
+    }
+    assert_eq!(environment.queues.load(Ordering::Acquire), 0);
+    assert_eq!(fixture.removal_calls.load(Ordering::Acquire), 1);
+    assert_eq!(fixture.destroy_calls.load(Ordering::Acquire), 0);
+    assert!(fixture.backing_live.load(Ordering::Acquire));
+    assert_eq!(Arc::strong_count(&fixture), 2);
+}
+
+#[test]
 fn failed_inactivation_preserves_execution_failure_and_never_retries_removal() {
     let environment = Environment::new();
     let (queue, fixture) = fixture_queue(&environment);
     let pointer = queue.into_raw().cast();
+    fixture.producer.store(1, Ordering::Release);
     fixture.fail_removal.store(true, Ordering::Relaxed);
     environment.epoch.fetch_add(1, Ordering::AcqRel);
     let native_busy = (u64::from(AMDF_STATUS_DOMAIN_ERRNO) << 32) | 16;
@@ -964,6 +1029,11 @@ fn failed_inactivation_preserves_execution_failure_and_never_retries_removal() {
         assert_eq!(status(pointer, &raw mut sample), 0);
         assert_eq!(sample.state, AMDF_QUEUE_STATE_DEVICE_LOST);
         assert_eq!(sample.terminal_status, LOST);
+        // Loss froze public status before the publication was sampled. The
+        // cached equal indices must not authorize handle consumption.
+        assert_eq!((sample.consumed_index, sample.producer_index), (0, 0));
+        assert_eq!(destroy(pointer), BUSY);
+        fixture.consumed.store(1, Ordering::Release);
         assert_eq!(destroy(pointer), native_busy);
     }
     assert!(fixture.backing_live.load(Ordering::Acquire));
