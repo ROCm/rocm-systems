@@ -92,8 +92,6 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 - `rdci group -l` lists 64 groups, the most RDC holds; it reported `The max limit reached`.
 
-- **`rdc_connect()` no longer connects without encryption when it is given only part of a TLS setup**. With one or two of `root_ca`, `client_cert` and `client_key`, it returns `RDC_ST_BAD_PARAMETER`; it used a plain text channel.
-
 - `rdc_job_get_stats()` and `rdc_policy_get()` with `rdcd` no longer report more GPUs, processes, or policies than the `rdcd` reply carries, or read past the entries it carries.
 
 - `rdci topo` and `rdc_device_topology_get()` now report the links of the requested GPU. They reported links between other GPU pairs, which showed the wrong link types on systems where GPU pairs are not all linked the same way, such as XGMI hives joined by PCIe.
@@ -122,6 +120,10 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 - `rdc_shutdown()` before `rdc_stop_embedded()` no longer crashes the process.
 
 - `rdc_start_embedded()` and `rdc_connect()` return `RDC_ST_FAIL_LOAD_MODULE` when `librdc.so` or `librdc_client.so` comes from another RDC build and needs a function that is missing, instead of stopping the process when it first calls that function.
+
+- **`rdc_connect()` no longer connects without encryption when it is given only part of a TLS setup**. With one or two of `root_ca`, `client_cert` and `client_key`, it returns `RDC_ST_BAD_PARAMETER`; it used a plain text channel.
+
+- `rdc_start_embedded()` and `rdc_connect()` return `RDC_ST_BAD_PARAMETER` for a NULL handle pointer, `rdc_connect()` also for a NULL address, and `rdc_start_embedded()` for an operation mode other than `RDC_OPERATION_MODE_AUTO` and `RDC_OPERATION_MODE_MANUAL`. They returned `RDC_ST_FAIL_LOAD_MODULE`, and `rdc_start_embedded()` ran any other mode as `RDC_OPERATION_MODE_MANUAL`.
 
 - `rdcd` and RDC in embedded mode no longer crash when several clients or threads ask for background field updates at the same time, or start the first diagnostics at the same time.
 
