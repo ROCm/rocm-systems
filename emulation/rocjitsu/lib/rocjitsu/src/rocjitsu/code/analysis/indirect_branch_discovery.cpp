@@ -3900,6 +3900,7 @@ void recover_signed_delta_templates(const AnalysisContext &ctx,
   //
   //   s_getpc_b64 pair
   //   s_add_i32 tmp, literal, 4
+  //   [s_delay_alu]
   //   s_cmp_ge_i32 tmp, 0
   //   s_cbranch_scc1 add_half
   // sub_half:
@@ -3952,8 +3953,12 @@ void recover_signed_delta_templates(const AnalysisContext &ctx,
       continue;
     }
 
-    const size_t getpc_index = entry.last_index - 3;
-    const size_t temp_index = entry.last_index - 2;
+    // gfx1250 code places an s_delay_alu between the temporary and the compare.
+    const bool delayed =
+        entry.last_index >= entry.first_index + 4 &&
+        ctx.insts[entry.last_index - 2]->amdgpu_operation() == amdgpu::Operation::S_DELAY_ALU;
+    const size_t getpc_index = entry.last_index - (delayed ? 4 : 3);
+    const size_t temp_index = getpc_index + 1;
     const Instruction &getpc_inst = *ctx.insts[getpc_index];
     const Instruction &temp_inst = *ctx.insts[temp_index];
     auto pair_lo =
