@@ -130,25 +130,40 @@ int fma(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_t
 }
 
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-// AVX2 has no instruction-local FP32 rounding. The existing scalar oracle owns
-// directed rounding and encoded output scaling; the status reducer handles source modifiers.
-bool can_report_fma_avx2(uint64_t flags, uint32_t modifiers) {
+// Neither vector backend has instruction-local FP32 rounding on this path. The existing
+// scalar oracle owns directed rounding and encoded output scaling; the status reducer
+// handles source modifiers. Nearest-even is also what lets both kernels read the 0x1p127
+// overflow gate off the delivered magnitude instead of the TwoSum head.
+bool can_report_fma_simd(uint64_t flags, uint32_t modifiers) {
   return rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3) &&
          !(flags & RJ_ARITH_FP_ROUND_MASK) &&
          !(modifiers & (RJ_ARITH_ALU_CLAMP | RJ_ARITH_ALU_OMOD_MASK));
 }
+
+// Pick the widest status kernel the guest's CPU level allows. AVX-512 runs sixteen lanes
+// per chunk and decides INEXACT eight lanes at a time instead of four.
+uint32_t fma_status_simd(uint64_t flags, uint32_t exec, uint32_t modifiers, uint32_t *d,
+                         const uint32_t *a, const uint32_t *b, const uint32_t *c, bool rdna3) {
+#if defined(RJ_ARITH_HAVE_X86_64_V4)
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
+    return rocjitsu::arith::fma_exact_status_x86_64_v4(flags, exec, modifiers, d, a, b, c, rdna3);
+  }
+#endif
+  return rocjitsu::arith::fma_exact_status_x86_64_v3(flags, exec, modifiers, d, a, b, c, rdna3);
+}
+
 // Present the immediate as an existing FMA operand. Reuse the register kernel's status,
 // operand ordering and alias-safe writeback for both literal encodings.
 template <rocjitsu::arith::FmaOperands Form>
-uint32_t literal_fma_status_avx2(uint64_t flags, uint32_t exec, uint32_t *d, const uint32_t *a,
+uint32_t literal_fma_status_simd(uint64_t flags, uint32_t exec, uint32_t *d, const uint32_t *a,
                                  const uint32_t *b, uint32_t literal, bool rdna3) {
   uint32_t broadcast[32];
   for (auto &value : broadcast) {
     value = literal;
   }
   constexpr bool multiply = Form == rocjitsu::arith::FmaOperands::MultiplyLiteral;
-  return rocjitsu::arith::fma_exact_status_x86_64_v3(flags, exec, 0, d, a, multiply ? broadcast : b,
-                                                     multiply ? b : broadcast, rdna3);
+  return fma_status_simd(flags, exec, 0, d, a, multiply ? broadcast : b, multiply ? b : broadcast,
+                         rdna3);
 }
 #endif
 
@@ -186,9 +201,9 @@ int fma_with_dpp(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
   if constexpr (!Rdna3 && !Dx9Zero) {
     if (report) {
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-      if (can_report_fma_avx2(flags, instruction_flags)) {
-        *excp_flag_user |= rocjitsu::arith::fma_exact_status_x86_64_v3(
-            flags, exec_mask, instruction_flags, d[0], a[0], b[0], c[0], false);
+      if (can_report_fma_simd(flags, instruction_flags)) {
+        *excp_flag_user |=
+            fma_status_simd(flags, exec_mask, instruction_flags, d[0], a[0], b[0], c[0], false);
         return RJ_ARITH_SUCCESS;
       }
 #endif
@@ -280,9 +295,9 @@ int literal_fma(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, 
   if constexpr (!Rdna3) {
     if (report) {
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-      if (can_report_fma_avx2(flags, 0)) {
+      if (can_report_fma_simd(flags, 0)) {
         *excp_flag_user |=
-            literal_fma_status_avx2<Operands>(flags, exec_mask, d[0], a[0], b[0], literal, false);
+            literal_fma_status_simd<Operands>(flags, exec_mask, d[0], a[0], b[0], literal, false);
         return RJ_ARITH_SUCCESS;
       }
 #endif
@@ -451,15 +466,15 @@ int gfx10_fma(uint64_t flags, Mask exec, uint64_t modifiers, [[maybe_unused]] ui
     return error;
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (can_report_fma_avx2(flags, modifiers)) {
+  if (can_report_fma_simd(flags, modifiers)) {
     for (unsigned first = 0; first < sizeof(Mask) * 8; first += 32) {
       const auto active = uint32_t(uint64_t(exec) >> first);
       if (active) {
         if constexpr (Form == FmaOperands::Registers) {
-          *state |= fma_exact_status_x86_64_v3(flags, active, modifiers, d[0] + first, a[0] + first,
-                                               b[0] + first, c[0] + first, true);
+          *state |= fma_status_simd(flags, active, modifiers, d[0] + first, a[0] + first,
+                                    b[0] + first, c[0] + first, true);
         } else {
-          *state |= literal_fma_status_avx2<Form>(flags, active, d[0] + first, a[0] + first,
+          *state |= literal_fma_status_simd<Form>(flags, active, d[0] + first, a[0] + first,
                                                   b[0] + first, literal, true);
         }
       }

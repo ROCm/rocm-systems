@@ -22,6 +22,23 @@
 
 namespace {
 
+#if defined(RJ_ARITH_HAVE_X86_64_V3)
+// Pick the widest FP32 arithmetic status kernel the guest's CPU level allows. AVX-512
+// runs sixteen lanes per chunk, and settles MUL's INEXACT eight lanes at a time against
+// the exact FP64 product instead of four.
+void binary_status_simd(rocjitsu::arith::Binary op, uint64_t flags, uint32_t exec,
+                        uint32_t modifiers, uint32_t *d, const uint32_t *a, const uint32_t *b,
+                        uint32_t *state, bool rdna3) {
+#if defined(RJ_ARITH_HAVE_X86_64_V4)
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
+    rocjitsu::arith::binary_status_x86_64_v4(op, flags, exec, modifiers, d, a, b, state, rdna3);
+    return;
+  }
+#endif
+  rocjitsu::arith::binary_status_x86_64_v3(op, flags, exec, modifiers, d, a, b, state, rdna3);
+}
+#endif
+
 // The legacy numeric kernel has a restricted embedded status path. Full GFX12
 // ADD/MUL reporting is handled by binary_policy before numeric dispatch.
 template <bool Rdna3> bool mul_status_supported(uint64_t flags, uint64_t instruction_flags) {
@@ -381,7 +398,7 @@ int binary_policy(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *c
     if (!(flags & RJ_ARITH_FP_ROUND_MASK) &&
         !(modifiers & (RJ_ARITH_ALU_CLAMP | RJ_ARITH_ALU_OMOD_MASK)) &&
         cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
-      binary_status_x86_64_v3(Op, flags, write_mask, modifiers, d[0], source, b[0], state, false);
+      binary_status_simd(Op, flags, write_mask, modifiers, d[0], source, b[0], state, false);
       return RJ_ARITH_SUCCESS;
     }
   }
@@ -510,8 +527,8 @@ int rdna_binary(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *
     for (unsigned first = 0; first < sizeof(Mask) * 8; first += 32) {
       const auto active = uint32_t(uint64_t(exec_mask) >> first);
       if (active) {
-        binary_status_x86_64_v3(Op, flags, active, mode, d[0] + first, a[0] + first, b[0] + first,
-                                state, true);
+        binary_status_simd(Op, flags, active, mode, d[0] + first, a[0] + first, b[0] + first, state,
+                           true);
       }
     }
     return RJ_ARITH_SUCCESS;
