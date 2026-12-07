@@ -29,12 +29,18 @@ enum cudaStreamCaptureStatus {
 
 static struct {
   cudaStreamCaptureStatus captureStatus;
+  // Stream cudaStreamIsCapturing() was last asked about, so a test can tell the
+  // query went to the collective's stream and not to some other one.
+  cudaStream_t captureQueryStream;
+  int captureQueries;
   int eventsCreated;
   int eventsRecorded;
   int eventsDestroyed;
 } g_fakeCuda;
 
-static inline cudaError_t cudaStreamIsCapturing(cudaStream_t, cudaStreamCaptureStatus* status) {
+static inline cudaError_t cudaStreamIsCapturing(cudaStream_t stream, cudaStreamCaptureStatus* status) {
+  g_fakeCuda.captureQueryStream = stream;
+  g_fakeCuda.captureQueries++;
   *status = g_fakeCuda.captureStatus;
   return cudaSuccess;
 }

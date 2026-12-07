@@ -19,6 +19,10 @@ void debugEvent(void*, const char*) {}
 
 namespace {
 
+// The collective's stream. The capture query has to be about this one: a query on any
+// other stream reports that stream's capture status, which says nothing about this event.
+cudaStream_t const kCollStream = reinterpret_cast<cudaStream_t>(0x1234);
+
 class ProfilerExampleCeMicrotest : public ::testing::Test {
  protected:
   static constexpr int kPoolSize = 4;
@@ -32,7 +36,7 @@ class ProfilerExampleCeMicrotest : public ::testing::Test {
     ctx.ceCollPool = pool;
     pthread_mutex_init(&ctx.ceEvents.mutex, nullptr);
     descr.type = ncclProfileCeColl;
-    descr.ceColl.stream = reinterpret_cast<void*>(0x1234);
+    descr.ceColl.stream = kCollStream;
   }
   void TearDown() override { pthread_mutex_destroy(&ctx.ceEvents.mutex); }
 };
@@ -43,6 +47,7 @@ TEST_F(ProfilerExampleCeMicrotest, EagerStreamStartsCeCollEvent) {
   void* handle = nullptr;
   ASSERT_EQ(ceProfilerStartCeCollEvent(&ctx, &handle, &descr, 0.0), ncclSuccess);
   ASSERT_NE(handle, nullptr);
+  EXPECT_EQ(g_fakeCuda.captureQueryStream, kCollStream);
   EXPECT_EQ(g_fakeCuda.eventsRecorded, 1);
   EXPECT_EQ(ctx.ceEvents.ceCollHead, static_cast<struct ceColl*>(handle));
   ASSERT_EQ(ceProfilerStopCeCollEvent(handle), ncclSuccess);
@@ -58,6 +63,8 @@ TEST_F(ProfilerExampleCeMicrotest, CapturingStreamSkipsCeCollEvent) {
     void* handle = reinterpret_cast<void*>(0x1);
     ASSERT_EQ(ceProfilerStartCeCollEvent(&ctx, &handle, &descr, 0.0), ncclSuccess);
     EXPECT_EQ(handle, nullptr);
+    EXPECT_EQ(g_fakeCuda.captureQueries, 1);
+    EXPECT_EQ(g_fakeCuda.captureQueryStream, kCollStream);
     EXPECT_EQ(g_fakeCuda.eventsCreated, 0);
     EXPECT_EQ(g_fakeCuda.eventsRecorded, 0);
     EXPECT_EQ(ctx.ceEvents.ceCollHead, nullptr);
