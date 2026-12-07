@@ -1405,8 +1405,8 @@ int rj_arith_v_frexp_exp_i32_f64_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 // rounding; RDNA3 also accepts RJ_ARITH_FP_DX10_CLAMP_OFF to retain NaNs under CLAMP.
 // The instruction rounds to FP16 before OMOD. Output flushing and active OMOD
 // test tininess before that rounding; OMOD flushes tiny results to +0.
-// Exact FP status reporting is not implemented. Exact and directed-round paths
-// are scalar; loose nearest-even retains SIMD. All require the default host FP environment.
+// RDNA strict reporting and Compatibility with status classify original input and exponent.
+// F16 DPP8/DPP16 classify the routed A and the lane-local B before destination writeback.
 int rj_arith_v_ldexp_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                              uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
                              uint32_t *trapsts);
@@ -3108,7 +3108,8 @@ int rj_arith_v_mul_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask, uint64_t 
                                    uint32_t *const *d, const uint32_t *const *a,
                                    const uint32_t *const *b, uint32_t *trapsts);
 
-// GFX10 LDEXP_F16 accepts native DPP8/DPP16 descriptors on the original source and EXEC.
+// GFX10 LDEXP_F16 accepts DPP8/DPP16 on the original source and EXEC. RJ_ARITH_ALU_SDWA
+// selects the GFX10 format after operand extraction, before destination byte placement.
 int rj_arith_v_ldexp_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    const uint32_t *const *b, uint32_t *trapsts);

@@ -645,6 +645,11 @@ int rj_arith_v_ldexp_f64_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t
 int rj_arith_v_ldexp_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    const uint32_t *const *b, uint32_t *trapsts) {
+  // The SDWA adapter supplies selected and sign-extended operands. Silicon
+  // applies the same raw OMOD/status gates as the ordinary GFX10 instruction.
+  if (!(instruction_flags >> 32)) {
+    instruction_flags &= ~uint64_t(RJ_ARITH_ALU_SDWA);
+  }
   const auto execute = rocjitsu::arith::uses_inherited_gfx10_numeric(flags)
                            ? rj_arith_v_ldexp_f16_w32_gfx942
                            : rj_arith_v_ldexp_f16_w32;
@@ -654,6 +659,11 @@ int rj_arith_v_ldexp_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t 
 int rj_arith_v_ldexp_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    const uint32_t *const *b, uint32_t *trapsts) {
+  // The SDWA adapter supplies selected and sign-extended operands. Silicon
+  // applies the same raw OMOD/status gates as the ordinary GFX10 instruction.
+  if (!(instruction_flags >> 32)) {
+    instruction_flags &= ~uint64_t(RJ_ARITH_ALU_SDWA);
+  }
   const auto execute = rocjitsu::arith::uses_inherited_gfx10_numeric(flags)
                            ? rj_arith_v_ldexp_f16_w64_gfx942
                            : rj_arith_v_ldexp_f16_w64;

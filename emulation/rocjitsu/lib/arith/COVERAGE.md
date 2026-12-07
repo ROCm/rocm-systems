@@ -706,3 +706,9 @@ lane and the effective destination lanes control both output and exception
 classification. The integer exponent and remaining FIXUP operands stay in their
 destination lane. The gfx11 route is shared with gfx115x. Native W32/W64
 captures cover gfx1010, gfx1036, gfx1100 and gfx1201.
+
+GFX10 SDWA LDEXP_F16 uses the register adapter for source byte selection and
+sign extension and for destination placement (PRESERVE, PAD or SEXT).
+The GFX10 exports accept RJ_ARITH_ALU_SDWA for these normalized operands.
+Numeric scaling and local status use the same raw modifier and guest MODE
+rules as the ordinary GFX10 instruction.

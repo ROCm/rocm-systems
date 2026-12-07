@@ -1129,13 +1129,13 @@ template <typename Inst>
 inline void execute_float_binary16_sdwa(Inst &inst, Wavefront &wave, FloatBinary32Function wave32,
                                         FloatBinary64Function wave64, uint64_t flags,
                                         const Operand &destination, const Operand &lhs,
-                                        const Operand &rhs, bool cdna_binary = false) {
+                                        const Operand &rhs, bool use_sdwa_modifiers = false) {
   if (!wave.exec()) {
     return;
   }
   const uint64_t exec_mask = wave.exec() & wave.vgpr_write_mask();
   flags = float16_flags(wave, flags, true);
-  const uint64_t modifiers = sdwa_float_modifiers(inst) | (cdna_binary ? RJ_ARITH_ALU_SDWA : 0);
+  const uint64_t modifiers = sdwa_float_modifiers(inst) | (use_sdwa_modifiers ? RJ_ARITH_ALU_SDWA : 0);
   RegisterAccess registers(wave);
   // SDWA staging supplies narrow read masks; unstaged DWORD sources need all bytes.
   VectorInput32 a(registers, wave, lhs, wave.exec());

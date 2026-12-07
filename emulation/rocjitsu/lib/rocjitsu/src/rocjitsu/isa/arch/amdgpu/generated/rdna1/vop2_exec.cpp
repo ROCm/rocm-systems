@@ -2448,9 +2448,9 @@ void VLdexpF16Vop2::execute_impl(amdgpu::Wavefront &wf) {
     return;
   }
   if (inst_.src0 == amdgpu::SRC_SDWA) {
-    amdgpu::arith::execute_float_binary16_sdwa(
-        *this, wf, rj_arith_v_ldexp_f16_w32_gfx10, rj_arith_v_ldexp_f16_w64_gfx10,
-        wf.cu().arithmetic_flags(), vdst, src0, vsrc1, false);
+    amdgpu::arith::execute_float_binary16_sdwa(*this, wf, rj_arith_v_ldexp_f16_w32_gfx10,
+                                               rj_arith_v_ldexp_f16_w64_gfx10,
+                                               wf.cu().arithmetic_flags(), vdst, src0, vsrc1, true);
     return;
   }
   amdgpu::arith::execute_float_binary16(wf, rj_arith_v_ldexp_f16_w32_gfx10,
@@ -2480,9 +2480,9 @@ RJ_NOINLINE void VLdexpF16Vop2::execute_modifier_impl(amdgpu::Wavefront &wf) {
   ScopedOperandDelegate dpp_src0_binding_(src0, dpp_src0_ ? &*dpp_src0_ : nullptr);
   ScopedOperandDelegate dpp_src1_binding_(vsrc1, dpp_src1_ ? &*dpp_src1_ : nullptr);
   if (inst_.src0 == amdgpu::SRC_SDWA) {
-    amdgpu::arith::execute_float_binary16_sdwa(
-        *this, wf, rj_arith_v_ldexp_f16_w32_gfx10, rj_arith_v_ldexp_f16_w64_gfx10,
-        wf.cu().arithmetic_flags(), vdst, src0, vsrc1, false);
+    amdgpu::arith::execute_float_binary16_sdwa(*this, wf, rj_arith_v_ldexp_f16_w32_gfx10,
+                                               rj_arith_v_ldexp_f16_w64_gfx10,
+                                               wf.cu().arithmetic_flags(), vdst, src0, vsrc1, true);
     return;
   }
   amdgpu::arith::execute_float_binary16(wf, rj_arith_v_ldexp_f16_w32_gfx10,

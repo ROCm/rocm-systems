@@ -2368,6 +2368,28 @@ TEST(ArithBridgeTest, TernarySelectionWidthsModifiersAndState) {
   }
 }
 
+// gfx1010/gfx1036 SDWA takes its integer exponent from the sign-extended top byte.
+TEST(ArithBridgeTest, Gfx10LdexpSdwaSignedByteExponent) {
+  for (auto arch : {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2}) {
+    ArithmeticPolicy policy{};
+    policy.semantics = ArithmeticSemantics::BitExactStrictWithFpStatus;
+    BridgeFixture f(arch, 64, policy);
+    ASSERT_FALSE(::testing::Test::HasFatalFailure());
+    f.wave->set_mode_raw(0xf0);
+    f.wave->set_exec(UINT64_C(1) << 63);
+    f.wave->set_trapsts(0x40);
+    f.cu->write_vgpr(f.base() + 20, 63, 0x35550001);
+    f.cu->write_vgpr(f.base() + 21, 63, 0xffff0000);
+    f.cu->write_vgpr(f.base() + 30, 63, 0xdeadbeef);
+    const std::array<uint32_t, 2> words{0x763c2af9, 0x0b041414};
+    auto inst = f.decoder->decode_window(words);
+    ASSERT_TRUE(inst.succeeded());
+    ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded());
+    EXPECT_EQ(f.cu->read_vgpr(f.base() + 30, 63), 0xdead0000u);
+    EXPECT_EQ(f.wave->trapsts(), 0x72u);
+  }
+}
+
 // Actual Wave64 encodings. Lane 63 consumes the physical source from lane 62;
 // the unselected destination half and inactive lane must survive all forms.
 TEST(ArithBridgeTest, RdnaLdexpAndFixupDppUpperLane) {

@@ -787,3 +787,29 @@ TEST(FpLdexpDpp, UpperRowReadsOriginalSourceAndReportsOverflow) {
     }
   }
 }
+
+// The decoded SDWA adapter supplies the extracted exponent and source prior to LDEXP.
+TEST(FpLdexpSdwa, NormalizedGfx10HalfOperandsRetainRawOmodStatusGate) {
+  for (auto cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+    for (auto policy : {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
+                        RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+      uint32_t a[64]{}, b[64]{};
+      a[63] = 0x7bff;
+      b[63] = 2;
+      uint32_t *dest = a, status = 0x40;
+      const uint32_t *source = a, *exponent = b;
+      uint64_t flags = cpu | policy | RJ_ARITH_FP_DX10_CLAMP_OFF;
+      ASSERT_EQ(rj_arith_v_ldexp_f16_w64_gfx10(flags, UINT64_C(1) << 63, RJ_ARITH_ALU_SDWA,
+                                              &dest, &source, &exponent, &status), RJ_ARITH_SUCCESS);
+      EXPECT_EQ(a[63], 0x7c00u);
+      EXPECT_EQ(status, 0x68u);
+      a[63] = 0x7bff;
+      status = 0x40;
+      ASSERT_EQ(rj_arith_v_ldexp_f16_w64_gfx10(flags, UINT64_C(1) << 63,
+                                              RJ_ARITH_ALU_SDWA | RJ_ARITH_ALU_OMOD_HALF,
+                                              &dest, &source, &exponent, &status), RJ_ARITH_SUCCESS);
+      EXPECT_EQ(a[63], 0x7c00u);
+      EXPECT_EQ(status, 0x40u);
+    }
+  }
+}
