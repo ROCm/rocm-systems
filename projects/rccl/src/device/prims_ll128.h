@@ -228,6 +228,7 @@ class Primitives<T, RedOp, Fan, Direct, ProtoLL128, P2p, isNetOffload, Metadata,
   }
   inline __device__ void postSend() {
     if (sendConnTailPtr) {
+#if RCCL_HAVE_GLOBAL_DWORDX4_BUILTINS && RCCL_LL_FIFO_SYS_SCOPE
       if (skip_fence) {
         __atomic_signal_fence(__ATOMIC_SEQ_CST);
 #if (defined(__gfx1250__) || defined(__gfx1250_strict__))
@@ -238,8 +239,11 @@ class Primitives<T, RedOp, Fan, Direct, ProtoLL128, P2p, isNetOffload, Metadata,
 #endif
         __atomic_signal_fence(__ATOMIC_SEQ_CST);
       } else {
+#endif
         __threadfence_system();
+#if RCCL_HAVE_GLOBAL_DWORDX4_BUILTINS && RCCL_LL_FIFO_SYS_SCOPE
       }
+#endif
       STORE((unsigned long long*)sendConnTailPtr, sendConnTail += 1);
     }
   }
@@ -261,32 +265,33 @@ class Primitives<T, RedOp, Fan, Direct, ProtoLL128, P2p, isNetOffload, Metadata,
   //                     userRegUsed member (dual path, legacy behavior).
   // When Direct == 0 the bypass folds away entirely regardless of UserRegMode.
   __device__ __forceinline__ bool userBypass() const {
-    if (!Direct) {
+    if constexpr (!Direct || UserRegMode == 2) {
       return false;
-    }
-    if (UserRegMode == 1) {
+    } else if constexpr (UserRegMode == 1) {
       return true;
+    } else {
+      return userRegUsed;
     }
-    if (UserRegMode == 2) {
-      return false;
-    }
-    return userRegUsed;
   }
   __device__ __forceinline__ void loadUser128(const uint64_t* ptr, uint64_t& v0, uint64_t& v1) {
-    if (userBypass()) {
-      load128(ptr, v0, v1);
-    } else {
-      load128NT(ptr, v0, v1);
+    if constexpr (Direct && UserRegMode != 2) {
+      if (userBypass()) {
+        load128(ptr, v0, v1);
+        return;
+      }
     }
+    load128NT(ptr, v0, v1);
   }
   __device__ __forceinline__ void storeUser128(uint64_t* ptr, uint64_t v0, uint64_t v1) {
     // Non-registered stores use the plain cacheable path (February behavior) to
     // recover store throughput; only the registered path keeps system-scope.
-    if (userBypass()) {
-      store128(ptr, v0, v1);
-    } else {
-      store128Plain(ptr, v0, v1);
+    if constexpr (Direct && UserRegMode != 2) {
+      if (userBypass()) {
+        store128(ptr, v0, v1);
+        return;
+      }
     }
+    store128Plain(ptr, v0, v1);
   }
 
 #if TDM_LL128_ON
