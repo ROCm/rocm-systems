@@ -15,7 +15,7 @@ target_sources(
 
 target_include_directories(
     rocprofiler-systems-callstack-service
-    PUBLIC $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/source>
+    PUBLIC $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/source/lib>
 )
 
 target_link_libraries(
