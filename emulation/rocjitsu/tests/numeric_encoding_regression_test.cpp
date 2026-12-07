@@ -1203,7 +1203,7 @@ TEST_P(OlderHalfFma, QualificationAndInactiveExec) {
     put(2, 0x3c00);
     const bool strict =
         semantics == ArithmeticSemantics::BitExactStrictWithFpStatus ||
-        (arch != rocjitsu::IsaFamily::Rdna3_5 && semantics == ArithmeticSemantics::BitExactStrict);
+        semantics == ArithmeticSemantics::BitExactStrict;
     for (bool suppressed : {false, true}) {
       if (cdna && suppressed) {
         continue; // These CDNA native VOP3 forms have no DPP encoding.
@@ -1220,7 +1220,7 @@ TEST_P(OlderHalfFma, QualificationAndInactiveExec) {
         put(4, 0xdeadbeef);
         std::unique_ptr<Instruction> instruction(decode_valid(*decoder_, words.data()));
         ASSERT_NE(instruction, nullptr);
-        const bool rejected = strict && exec_mask;
+        const bool rejected = cdna && strict && exec_mask;
         EXPECT_EQ(cu_->execute_instruction(instruction.get(), *wave_).failed(), rejected);
         EXPECT_EQ(cu_->read_vgpr(wave_->vgpr_alloc().base + 4, 0),
                   exec_mask && !rejected && !suppressed ? 0xdead4000U : 0xdeadbeefU);

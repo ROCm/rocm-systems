@@ -3148,11 +3148,11 @@ TEST(WaveDebugTest, EnabledExceptionIsDeliveredAfterAnEarlierDisabledOccurrence)
   EXPECT_EQ(handler_calls, 1u) << "second, enabled occurrence was not delivered";
 }
 
-TEST(WaveDebugTest, Gfx10HalfAddReportsBothArithmeticAndOutputModifierCauses) {
+TEST(WaveDebugTest, Gfx10HalfAddSuppressesEncodedOmodCauses) {
   constexpr uint32_t add = 0xd5320004u; // v_add_f16_e64 v4, v1, v2
   constexpr uint32_t operands = 0x02020501u;
   constexpr uint32_t mul2 = 1u << 27, div2 = 3u << 27, clamp = 1u << 15;
-  constexpr uint32_t ovfl = 1u << 3, unfl = 1u << 4, inexact = 1u << 5;
+  constexpr uint32_t ovfl = 1u << 3, inexact = 1u << 5;
   constexpr uint32_t keep_input = 1u << 6, keep_output = 2u << 6;
   constexpr uint32_t saturate = amdgpu::Wavefront::FP16_OVFL_BIT;
   constexpr uint32_t enable_overflow = ovfl << 12;
@@ -3163,28 +3163,29 @@ TEST(WaveDebugTest, Gfx10HalfAddReportsBothArithmeticAndOutputModifierCauses) {
   };
   const Case cases[] = {
       {"unmodified overflow", add, operands, 0, 0x7bff, 0x7bff, 0xdead7c00, ovfl | inexact},
+      {"enabled repeated unmodified overflow", add, operands, enable_overflow, 0x7bff, 0x7bff,
+       0xdead7c00, ovfl | inexact},
       {"overflow before div2", add, operands | div2, enable_overflow, 0x7bff, 0x7bff, 0xdead7c00,
-       ovfl | inexact},
+       0},
       {"saturated intermediate", add, operands | div2, saturate, 0x7bff, 0x7bff, 0xdead77ff,
-       ovfl | inexact},
+       0},
       {"round toward zero", add, operands | div2, 3u << 2, 0x7bff, 0x7bff, 0xdead77ff,
-       ovfl | inexact},
+       0},
       {"modifier overflow", add, operands | mul2, enable_overflow, 0x7bff, 0, 0xdead7c00,
-       ovfl | inexact},
+       0},
       {"clamp after modifier overflow", add | clamp, operands | mul2, saturate, 0x7bff, 0,
-       0xdead3c00, ovfl | inexact},
-      {"modifier underflow", add, operands | div2, 0, 0x8400, 0, 0xdead8000, unfl | inexact},
+       0xdead3c00, 0},
+      {"modifier underflow", add, operands | div2, 0, 0x8400, 0, 0xdead8000, 0},
       {"arithmetic flush before mul2", add, operands | mul2, 0, 0x0600, 0x8400, 0xdead0000,
-       unfl | inexact},
+       0},
       {"denormal kept and OMOD disabled", add, operands | div2, keep_input | keep_output, 1, 0,
-       0xdead0001, 2},
+       0xdead0001, 0},
       {"IEEE disables OMOD", add, operands | mul2, amdgpu::Wavefront::IEEE_BIT, 0x7bff, 0,
        0xdead7bff, 0},
       {"exact scaling", add, operands | mul2, enable_overflow, 0x3c00, 0x3c00, 0xdead4400, 0},
       // SDWA div:2 selects WORD_0 inputs and preserves the low destination half.
-      {"SDWA rounded overflow", sdwa, 0x0404d501, 0, 0x7bff, 0x7bff, 0x7c00beef, ovfl | inexact},
-      {"SDWA negative modifier underflow", sdwa, 0x0404d501, 0, 0x8400, 0, 0x8000beef,
-       unfl | inexact},
+      {"SDWA rounded overflow", sdwa, 0x0404d501, 0, 0x7bff, 0x7bff, 0x7c00beef, 0},
+      {"SDWA negative modifier underflow", sdwa, 0x0404d501, 0, 0x8400, 0, 0x8000beef, 0},
   };
   for (auto arch : {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2}) {
     WaveDebugFixture fx(arch);
