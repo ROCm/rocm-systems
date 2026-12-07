@@ -472,6 +472,71 @@ TEST_F(GpuTable, PartitionCountFallbackCountsPlaceholders) {
   EXPECT_EQ(partitions, 1);
 }
 
+TEST_F(GpuTable, ListedPartitionCountsOne) {
+  // DPX: GPUs 0-3 are the two partitions of the GPUs on sockets 0 and 1.
+  g_sockets = {{gpu(1), gpu(2)}, {gpu(3), gpu(4)}};
+  g_profile_partitions = 2;
+  amd::rdc::RdcPartitionImpl partitions;
+  uint16_t count = 0;
+  for (uint32_t index = 0; index < 4; index++) {
+    ASSERT_EQ(partitions.rdc_get_num_partition_impl(index, &count), RDC_ST_OK) << "GPU " << index;
+    EXPECT_EQ(count, 1) << "GPU " << index;
+  }
+  // A partition instance index counts the partitions of the GPU on its socket.
+  ASSERT_EQ(partitions.rdc_get_num_partition_impl(instance(1, 0), &count), RDC_ST_OK);
+  EXPECT_EQ(count, 2);
+  EXPECT_EQ(partitions.rdc_get_num_partition_impl(instance(2, 0), &count), RDC_ST_NOT_FOUND)
+      << "there is no GPU on socket 2";
+  // get_num_partition(), which RDC_FI_GPU_PARTITION_COUNT reads, counts the GPU's partitions.
+  ASSERT_EQ(amd::rdc::get_num_partition(3, &count), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(count, 2);
+}
+
+TEST_F(GpuTable, ListedPartitionAmdSmiCannotIdentifyCountsOne) {
+  g_sockets = {{gpu(1), unknown(2)}};
+  g_profile_partitions = 2;
+  uint16_t count = 0;
+  ASSERT_EQ(amd::rdc::RdcPartitionImpl().rdc_get_num_partition_impl(1, &count), RDC_ST_OK);
+  EXPECT_EQ(count, 1);
+}
+
+TEST_F(GpuTable, ListedPartitionCountsOneWithoutAValidPartitionCount) {
+  // With no valid count from AMD SMI, a GPU has as many partitions as its socket has slots.
+  g_sockets = {{gpu(1), unknown(2), gpu(3)}, {gpu(4)}};
+  g_profile_partitions = UINT32_MAX;
+  amd::rdc::RdcPartitionImpl partitions;
+  uint16_t count = 0;
+  ASSERT_EQ(partitions.rdc_get_num_partition_impl(2, &count), RDC_ST_OK);
+  EXPECT_EQ(count, 1);
+  ASSERT_EQ(partitions.rdc_get_num_partition_impl(instance(0, 0), &count), RDC_ST_OK);
+  EXPECT_EQ(count, 3);
+  ASSERT_EQ(partitions.rdc_get_num_partition_impl(3, &count), RDC_ST_OK);
+  EXPECT_EQ(count, 1);
+}
+
+TEST_F(GpuTable, GpuListedOnceKeepsItsPartitionCount) {
+  // A partitioned GPU that AMD SMI lists as one processor.
+  g_sockets = gpus(2);
+  g_profile_partitions = 4;
+  uint16_t count = 0;
+  ASSERT_EQ(amd::rdc::RdcPartitionImpl().rdc_get_num_partition_impl(1, &count), RDC_ST_OK);
+  EXPECT_EQ(count, 4);
+}
+
+TEST_F(GpuTable, GroupTakesThePartitionInstancesOfAPartitionedGpu) {
+  g_sockets = {{gpu(1), gpu(2)}, {gpu(3), gpu(4)}};
+  g_profile_partitions = 2;
+  amd::rdc::RdcGroupSettingsImpl groups(std::make_shared<amd::rdc::RdcPartitionImpl>());
+  rdc_gpu_group_t group = 0;
+  ASSERT_EQ(groups.rdc_group_gpu_create("group", &group), RDC_ST_OK);
+  EXPECT_EQ(groups.rdc_group_gpu_add(group, 3), RDC_ST_OK);
+  EXPECT_EQ(groups.rdc_group_gpu_add(group, instance(1, 1)), RDC_ST_OK);
+  EXPECT_EQ(groups.rdc_group_gpu_add(group, instance(1, 2)), RDC_ST_BAD_PARAMETER)
+      << "the GPU on socket 1 has two partitions";
+  EXPECT_EQ(groups.rdc_group_gpu_add(group, instance(3, 0)), RDC_ST_NOT_FOUND)
+      << "there is no GPU on socket 3";
+}
+
 TEST_F(GpuTable, SessionCountsItsReferences) {
   g_sockets = gpus(2);
   {

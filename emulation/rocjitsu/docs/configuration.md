@@ -161,6 +161,20 @@ positive `cpu_thread_budget` overrides the budget. A config without a table
 uses serial defaults for unspecified knobs. Clocked mode uses only engines,
 capped automatically at 32, by affinity/budget and by XCD count.
 
+The VFIO-user server (`--vfio-socket`) keeps every local GPU in one engine
+partition, so it runs one engine thread whatever `num_threads` resolves to. A
+server presenting one function applies the resolved `cpu_dispatch_threads` to
+its GPU, lowered to the compute-unit count of its widest command processor: the
+one engine partition runs one command processor's batch at a time, so a wider
+pool would hold workers no batch could reach. The width can therefore be below
+what launch mode or the thread budget table shows for the same config. A server presenting several functions leaves
+every GPU at serial dispatch whatever the config resolves to, and logs a
+warning when the config sets a width above one. Functions served as a group
+copy guest memory through the serialized transport rather than through mapped
+windows. Dispatch workers have been measured only behind a single function,
+where they made memory-bound kernels several times slower for as long as memory
+access was serialized.
+
 Explicit engine, dispatch and helper values take precedence and may exceed the
 automatic ceiling. Engines are clamped to aggregate XCD count. Each SoC's pool
 width is bounded by one plus the sum of CUs-1 across nonempty XCDs; individual
@@ -249,7 +263,8 @@ issuing thread. See the
 
 Desktop and MI210 presets use one engine, so their dispatch width equals the
 retained thread count. Their granules are 1, 2, 4, 8, 16 and 24 threads.
-MI210 adds a 32-thread granule. A budget of 12 selects the eight-thread row.
+MI210 and R9700 also have a 32-thread granule. A budget of 12 selects the
+eight-thread row.
 
 Print allocations for any target without constructing a simulated GPU:
 
@@ -279,6 +294,8 @@ Increasing the budget alone retains these serial defaults.
 
 Set `cpu_dispatch_threads: 0` to opt into the parallel granules below, or set a
 positive dispatch width explicitly. The engine stays at one unless overridden.
+A VFIO-user server presenting these GPUs as several functions does not apply
+either choice and dispatches serially.
 
 | Budget | MI355X, 2 GPUs E/D | Retained threads | MI455X, 4 GPUs E/D | Retained threads |
 |---:|---:|---:|---:|---:|
@@ -394,9 +411,9 @@ and VOP3 floating-point comparisons.
 | `semantics` | rj-arith mode | Loose fallback | FP status reporting |
 |---|---:|---|---|
 | `loose` | 0 | Loose arithmetic | No |
-| `bit_exact_empirical_allow_loose` | 1 | Allowed | No |
-| `bit_exact_empirical_no_fp_status` | 2 | Forbidden | No |
-| `bit_exact_empirical` | 3 | Forbidden | Required |
+| `bit_exact_best_effort` | 1 | Allowed | No |
+| `bit_exact_strict` | 2 | Forbidden | No |
+| `bit_exact_strict_with_fp_status` | 3 | Forbidden | Required |
 | `compatibility` (temporary default) | 7 | Per instruction | Per instruction |
 
 These names map directly to the corresponding `RJ_ARITH_SEMANTICS_*` constants.
@@ -412,7 +429,7 @@ override. Unknown fields within `arithmetic` are rejected; `semantics` is its
 only supported field. Unrelated objects retain their existing parsing policy.
 
 The effective per-CU semantics is preserved in checkpoints. Checkpoints without
-an arithmetic policy use mode 7; existing configurations need no migration.
+an arithmetic policy use mode 7.
 CPU capabilities are detected during initialization and cached in each CU,
 without synchronized initialization during instruction execution.
 

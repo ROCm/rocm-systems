@@ -13553,6 +13553,11 @@ TEST_F(KfdIoctlTest, KfdGpuMapGrantsGatePinnedVmAccess) {
     ASSERT_TRUE(first_grant);
     const auto view = first->local_grant_view(allocation.va_addr, 1);
     EXPECT_TRUE(view.covers(allocation.va_addr, host.size()));
+    EXPECT_TRUE(view.covers(allocation.va_addr + host.size() - 1, 1));
+    EXPECT_FALSE(view.covers(allocation.va_addr - 1, 1));
+    EXPECT_FALSE(view.covers(allocation.va_addr + host.size(), 1));
+    EXPECT_FALSE(view.covers(UINT64_MAX, 1));
+    EXPECT_FALSE(view.covers(allocation.va_addr, SIZE_MAX));
     EXPECT_FALSE(view.covers(allocation.va_addr, 0));
     EXPECT_FALSE(view.covers(allocation.va_addr + host.size() - 1, 2));
     EXPECT_FALSE(first->local_admission(allocation.va_addr + host.size() - 1, 2));
@@ -19551,7 +19556,8 @@ TEST_F(KfdIoctlCdna5Test, RuntimeTrapInterruptSignalsQueueExceptionFromM0) {
   pending_peer.total_wgs = 1;
   pending_peer.kind = rocjitsu::amdgpu::DispatchPacketKind::Kernel;
   const uint64_t peer_workgroups = peer_cp->dispatched_workgroups();
-  peer_cp->accept_fanout_shard(std::move(pending_peer));
+  // GCC 13 warns about moving the vector in the disengaged enabled_cus optional.
+  peer_cp->accept_fanout_shard(pending_peer);
 
   cu->step(); // Enter the configured trap handler.
   cu->step(); // Load a doorbell-only M0 value.

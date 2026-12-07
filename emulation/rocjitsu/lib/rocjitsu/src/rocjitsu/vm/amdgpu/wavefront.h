@@ -865,10 +865,8 @@ public:
   /// @brief Set the execution state.
   /// @param s New execution state.
   void set_state(WfState s) {
-    const bool was_active = !is_halted();
-    state_ = s;
-    if (was_active != !is_halted()) {
-      update_activity_counts(was_active, was_active && !debug_paused());
+    if (s != state_) {
+      update_state_counts(std::exchange(state_, s));
     }
   }
 
@@ -1483,6 +1481,7 @@ protected:
   Wavefront(ComputeUnitCore &cu, uint32_t wf_id, uint32_t default_wf_size, uint32_t max_wf_size,
             uint32_t max_sgprs, uint32_t max_vgprs, bool mode_has_gpr_idx_en);
 
+  void update_state_counts(WfState previous);
   void update_activity_counts(bool was_active, bool was_runnable);
   bool activity_tracked_ = false;
 

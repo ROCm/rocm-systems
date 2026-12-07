@@ -74,8 +74,9 @@ TEST(BvhIntersection, Arithmetic) {
                                                            rays, &controls)
                     : rj_arith_image_bvh_intersect_ray_w64(cpu | semantics, exec_mask, 0, d, nodes,
                                                            128, fetch_mask, rays, &controls);
-            const bool supported = semantics != RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL &&
-                                   semantics != RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS;
+            const bool supported =
+                semantics != RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS &&
+                semantics != RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
             ASSERT_EQ(status, supported ? RJ_ARITH_SUCCESS : RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
             for (int i = 0; i < 4; ++i) {
               for (int lane = 0; lane < lanes; ++lane) {

@@ -354,10 +354,6 @@ def _build_rename_map() -> dict[str, str]:
         _add(f'{prefix}CSUB_U32', f'{prefix}SUB_CLAMP_U32')
         _add(f'{prefix}CSUB_RTN_U32', f'{prefix}SUB_CLAMP_RTN_U32')
 
-    # --- BUFFER_WBL2 / BUFFER_INV / BUFFER_GL0_INV etc. ---
-    _add('BUFFER_WBL2', 'BUFFER_GL1_INV')
-    _add('BUFFER_INV', 'BUFFER_INV')
-
     # --- V_INTERP renames (GFX9→GFX11) ---
     _add('V_INTERP_P1_F32', 'V_INTERP_P10_F32_INREG')
     _add('V_INTERP_P2_F32', 'V_INTERP_P2_F32_INREG')
