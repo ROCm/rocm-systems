@@ -29,7 +29,7 @@ permissions:
 
 jobs:
   Precheck:
-    runs-on: [ubuntu-24.04]
+    runs-on: [ubuntu-26.04]
     # packages: read to check which CI images are already published in GHCR
     permissions:
       contents: read
@@ -331,6 +331,25 @@ jobs:
       contents: read
       packages: read
     uses: ./.github/workflows/hipfile-iwyu.yml
+    with:
+      ci_image: ${{ needs.Precheck.outputs.default_ci_image }}
+
+  # Builds the API documentation with Doxygen, which fails on any Doxygen
+  # warning, and checks that the PDF builds. Compiler- and
+  # standard-independent, so run once against a single fixed image.
+  doxygen:
+    if: >-
+      ${{
+        !cancelled() && (
+          needs.build_CI_image.result == 'success' ||
+          needs.build_CI_image.result == 'skipped'
+        )
+      }}
+    needs: [Precheck, build_CI_image]
+    permissions:
+      contents: read
+      packages: read
+    uses: ./.github/workflows/hipfile-doxygen.yml
     with:
       ci_image: ${{ needs.Precheck.outputs.default_ci_image }}
 

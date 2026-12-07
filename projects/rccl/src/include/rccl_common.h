@@ -156,11 +156,14 @@ ncclResult_t rcclOverrideProtocol(const char* ncclProtoStr[], float table[][NCCL
                                   struct ncclTaskColl* info);
 ncclResult_t rcclOverrideAlgorithm(const char* ncclAlgoStr[], float table[][NCCL_NUM_PROTOCOLS],
                                    struct ncclTaskColl* info);
-void rcclUpdateCollectiveProtocol(struct ncclComm* comm, size_t const& nBytes, struct ncclTaskColl* info);
-// Arch-table AllReduce Tree-over-Ring switch (rcclArchThresholds::arTreeMaxPerRank;
-// single-node comms of rankScaledMinRanks+ ranks, NCCL_ALGO / NCCL_PROTO unset, cost
-// table offering Tree LL and LL128). Call before rcclUpdateCollectiveProtocol, which
-// then picks the Tree protocol.
+// `table` is the cost table the choice came from; the single-node Broadcast Ring LL ceiling needs Ring LL in it.
+// Null leaves that ceiling disabled.
+void rcclUpdateCollectiveProtocol(struct ncclComm* comm, size_t const& nBytes, struct ncclTaskColl* info,
+                                  float (*table)[NCCL_NUM_PROTOCOLS]);
+// Arch-table AllReduce Tree-over-Ring switch (rcclArchThresholds::arTreeMaxPerRank on
+// single-node comms of rankScaledMinRanks+ ranks, arTreeMaxPerRankMultiNode on more nodes at
+// 8 ranks per node; NCCL_ALGO / NCCL_PROTO unset, cost table offering Tree LL, LL128 and Simple). Call before
+// rcclUpdateCollectiveProtocol, which then picks the Tree protocol.
 void rcclUpdateCollectiveAlgorithm(struct ncclComm* comm, size_t nBytes, struct ncclTaskColl* info,
                                    float table[][NCCL_NUM_PROTOCOLS]);
 // Arch-table channel cap for Ring Simple ReduceScatter
@@ -291,6 +294,8 @@ bool rcclCeArGraphSafe(struct ncclComm* comm);
 RCCL_PARAM_DECLARE(CeAllReduce);
 RCCL_PARAM_DECLARE(ForceCeAllReduce);
 RCCL_PARAM_DECLARE(CeReduceScatter);
+RCCL_PARAM_DECLARE(CeReducePerChunk);
+RCCL_PARAM_DECLARE(CeReducePerChunkSlots);
 // Is CE AllReduce enabled for this comm? RCCL_CE_ALLREDUCE wins when set;
 // otherwise CE AllReduce is on only for the arch it is tuned for (gfx1250) and
 // off elsewhere, independent of that arch table's ceNonRegMax/ceRegMax entries.
@@ -330,6 +335,36 @@ bool rcclAlltoAllShouldTakeDdaPath(const struct ncclComm* comm, size_t totalByte
 // True when DDA / CE 2-shot / GIN-SDMA early-returns must yield to ncclEnqueueCheck
 // so NCCL_CHECK_MODE pointer checks and the suspend guard still run.
 bool rcclCollectiveMustUseEnqueuePath(struct ncclComm* comm);
+// True when the divert reaches planning rather than rejecting a suspended or revoked communicator.
+bool rcclCollectiveEnqueueWillPlan(struct ncclComm* comm);
+// Direct AllGather sets useDirect, and AlltoAll pivot/GDA enqueue a different
+// ncclInfo, before calling ncclEnqueueCheck. Diverting those drops the algorithm,
+// so they skip the divert. Every other selected path either already enqueues that
+// same info or skips enqueue entirely (DDA, hier, GIN, CE 2-shot). Shared by the
+// divert in collectives.cc and rcclGetCollImplInfo's report of it.
+inline bool rcclEnqueueSetupNeedsSwitch(int algo) {
+  switch (algo) {
+  case RCCL_DIRECT_ALLGATHER:
+  case RCCL_A2A_PIVOT:
+#ifdef ENABLE_ROCSHMEM
+  case RCCL_A2A_GDA:
+#endif
+    return true;
+  default:
+    return false;
+  }
+}
+// CE scratch is consumed by taskAppend only for AllGather and AlltoAll.
+inline bool rcclEnqueueUsesCe(ncclFunc_t coll, int algo) {
+  return algo == RCCL_CE_REGISTERED ||
+         (algo == RCCL_CE_SCRATCH && (coll == ncclFuncAllGather || coll == ncclFuncAlltoAll));
+}
+
+// Decisions preserved when a collective is diverted to ncclEnqueueCheck.
+inline bool rcclEnqueueRunsDecision(ncclFunc_t coll, int algo) {
+  return algo < NCCL_NUM_ALGORITHMS || rcclEnqueueSetupNeedsSwitch(algo) ||
+         algo == RCCL_SYMMETRIC || algo == RCCL_SYMMETRIC_TDM || rcclEnqueueUsesCe(coll, algo);
+}
 // Suspend is in effect, or still queued, and no resume is pending. Shared by
 // the enqueue reject and the collective divert. mem_manager.cc's double-Suspend
 // check is separate: a queued suspend has not set released yet.
@@ -428,6 +463,8 @@ int rcclDdaFabricBcLL128Threads(const ncclComm* comm);
 int rcclDdaFabricRsLL128Threads(const ncclComm* comm);
 // Largest message the DDA LL128 ReduceScatter sends through its peer-parallel kernel, from the arch table, or 0.
 size_t rcclDdaFabricRsLL128PeerMaxBytes(const ncclComm* comm);
+// Largest DDA IPC AllReduce tree message whose kernel copies sendbuff into scratch, from the arch table, or 0.
+size_t rcclDdaIpcArTreeKernelCopyMaxBytes(const ncclComm* comm);
 
 // Cap for the DDA entry gate: the max of the LL, LL128 and VMM caps above,
 // skipping tiers turned off by RCCL_DDA_LL / RCCL_DDA_LL128. Pass this to
@@ -550,6 +587,20 @@ ncclResult_t rcclDevrProbeNonSymWindow(struct ncclComm* comm, void* userPtr, siz
 // GIN MR pointer type for a symmetric segment; host VMM needs DMA-BUF (rccl_dev_runtime.cc).
 ncclResult_t rcclDevrGinSegmentRegType(bool globalHasSysmemSegment, int maxGlobalNumSegments, int* ptrType,
                                        bool* needDmabuf);
+// Comm-level multi-segment flag for a plugin that registers per segment: also needs the switch and DMA-BUF.
+bool rcclMultiSegOn(bool pluginRegistersPerSegment);
+// True when comm->rcclMultiSegRma is set and all ranks share one segment count within its cap (rccl_dev_runtime.cc).
+bool rcclDevrRmaRegistersMultiSegment(struct ncclComm* comm, int minGlobalNumSegments, int maxGlobalNumSegments);
+// Same for GIN: every active GIN backend must be the proxy over that RMA backend (rccl_dev_runtime.cc).
+bool rcclDevrGinRegistersMultiSegment(struct ncclComm* comm, int minGlobalNumSegments, int maxGlobalNumSegments);
+// Per-peer in-flight request cap for the RMA and GIN proxies: a multi-segment chain must fit the SQ.
+uint32_t rcclRmaProxyMaxInflightRequests(bool multiSeg, uint32_t maxRequests);
+// owner fds for host segments, keyed by local VA: the creating rank's own, or the one host owner's for an import.
+void rcclHostSegmentFdRegister(void* base, size_t size, int fd);
+void rcclHostSegmentFdDeregister(int fd);
+// Returns a dup the caller closes, -1 when no owner fd covers the range, or RCCL_HOST_SEGMENT_FD_DUP_FAILED.
+#define RCCL_HOST_SEGMENT_FD_DUP_FAILED (-2)
+int rcclHostSegmentFdLookup(uintptr_t addr, size_t len, uint64_t* offset);
 #ifdef ENABLE_WARP_SPEED
 RCCL_PARAM_DECLARE(WarpSpeedARThreshold);
 RCCL_PARAM_DECLARE(WarpSpeedAutoMode);

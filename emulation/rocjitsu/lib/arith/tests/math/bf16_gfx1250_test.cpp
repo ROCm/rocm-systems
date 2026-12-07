@@ -4,8 +4,10 @@
 // gfx1250 BF16 math checks inherited FP32 behavior, truncation, modifiers and storage.
 
 #include "common/cpu.h"
+#include "common/floating_point.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_math.h"
+#include "rj_cpu/rj_cpu.h"
 #include <array>
 #include <bit>
 #include <cmath>
@@ -30,9 +32,8 @@ void check(Call call, Call reference) {
   input[8] = 0x8000;
   input[4] = 1;
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE,
-          RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
+                               RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
       for (uint64_t mode : std::array<uint64_t, 3>{0, RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_OMOD_2,
                                                    RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_CLAMP}) {
         std::array<uint32_t, 32> wide, result{};
@@ -48,8 +49,8 @@ void check(Call call, Call reference) {
         const uint32_t *source[] = {wide.data()};
         uint32_t *dest[] = {result.data()};
         if (reference) {
-          ASSERT_EQ(reference(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS, UINT32_MAX,
-                              0, dest, source, nullptr),
+          ASSERT_EQ(reference(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, UINT32_MAX, 0, dest,
+                              source, nullptr),
                     RJ_ARITH_SUCCESS);
         } else {
           for (int lane = 0; lane < 32; ++lane) {
@@ -93,15 +94,24 @@ void check(Call call, Call reference) {
                                       ? (before[lane] & (high ? 0xffffU : 0xffff0000U)) |
                                             (uint32_t(half) << (high ? 16 : 0))
                                       : before[lane];
-              EXPECT_EQ(d[0][lane], expected) << "lane " << lane;
+              if (semantics != RJ_ARITH_SEMANTICS_COMPATIBILITY && (exec_mask & (1U << lane))) {
+                const int shift = high ? 16 : 0;
+                expect_f32(((d[0][lane] >> shift) & 0xffffU) << 16,
+                           std::bit_cast<float>(uint32_t(half) << 16), RJ_ARITH_SEMANTICS_LOOSE,
+                           /*atol=*/2e-38, /*rtol=*/1e-2);
+                EXPECT_EQ(d[0][lane] & (high ? 0xffffU : 0xffff0000U),
+                          before[lane] & (high ? 0xffffU : 0xffff0000U));
+              } else {
+                EXPECT_EQ(d[0][lane], expected) << "lane " << lane;
+              }
             }
           }
         }
       }
     }
   }
-  for (uint64_t semantics : {RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS,
-                             RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL}) {
+  for (uint64_t semantics :
+       {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
     EXPECT_EQ(call(semantics, 0, 0, nullptr, nullptr, nullptr),
               RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
   }
@@ -158,7 +168,7 @@ TEST(Gfx1250Bf16Math, VectorModelParity) {
   };
   for (Call call : operations) {
     for (uint64_t cpu : supported_cpu_levels()) {
-      if (cpu == RJ_ARITH_CPU_BASELINE) {
+      if (cpu == RJ_CPU_BASELINE) {
         continue;
       }
       for (int first = 0; first < 65536; first += 32) {

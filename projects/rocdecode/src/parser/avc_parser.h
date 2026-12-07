@@ -132,7 +132,6 @@ protected:
     int max_long_term_frame_idx_; // MaxLongTermFrameIdx
 
     // Field picture info
-    uint32_t field_pic_count_;
     int second_field_;
     int first_field_pic_idx_;
     int first_field_dec_buf_idx_;
@@ -210,6 +209,12 @@ protected:
      * \return <tt>ParserResult</tt>
      */
     ParserResult ParseSliceHeader(uint8_t *p_stream, size_t stream_size_in_byte, AvcSliceHeader *p_slice_header);
+
+    /*! \brief Function to activate a PPS and the SPS it refers to for the picture that starts with the current slice
+     * \param [in] pps_id The id of the PPS referred to by the first slice of the picture
+     * \return <tt>ParserResult</tt>
+     */
+    ParserResult ActivateParameterSets(uint32_t pps_id);
 
     /*! \brief Function to parse a scaling list
      * \param [in] p_stream A pointer of <tt>uint8_t</tt> for the input stream to be parsed

@@ -769,6 +769,93 @@ TEST(Gfx1250ExecutionTest, TensorDmaAllowsSafeTileInLargerUnaddressableTensor) {
   EXPECT_EQ(state.elements[0].global_address, desc.global_base);
 }
 
+TEST(Gfx1250ExecutionTest, DenseTensorRowsPreserveAddressesAndPublishOnlyTheTile) {
+  using namespace amdgpu::tensor_dma_detail;
+  constexpr uint64_t kMapping = 0x200000;
+  constexpr uint32_t kPid = 81253;
+  alignas(4096) std::array<uint8_t, 3 * 4096> backing{};
+  KfdProcess process(kPid);
+  Gfx1250Sim sim;
+  ASSERT_NO_FATAL_FAILURE(sim.initialize());
+  auto *cu = sim.cu();
+  auto *wf = cu->dispatch_wf(0, 0, kGfx1250ScalarSlots, 32);
+  ASSERT_NE(wf, nullptr);
+  constexpr uint32_t kLdsBytes = 8192;
+  ASSERT_NE(cu->allocate_lds(256), UINT32_MAX);
+  wf->set_lds_base(cu->allocate_lds(kLdsBytes));
+  wf->set_lds_size(kLdsBytes);
+  process.map_pages(kMapping, backing.data(), backing.size());
+  amdgpu::LegacyGpuVmAdapter vm(sim.soc->gpu_vm(), sim.soc->memory());
+  auto epoch = std::make_shared<std::atomic<uint64_t>>(1);
+  const auto binding = vm.register_address_space(
+      kPid, {.page_table = &process.page_table_,
+             .page_table_mutex = &process.page_table_mutex_,
+             .page_table_generation = process.page_table_generation(),
+             .request_mutex = process.page_table_request_mutex(),
+             .local_grant_epoch = epoch,
+             .local_grant = [&](uint64_t, size_t) {
+               return amdgpu::VmLocalGrant{kMapping, kMapping + backing.size(), 1};
+             }});
+  ASSERT_TRUE(binding);
+  wf->set_process_id(kPid);
+  wf->set_address_space(binding);
+  constexpr uint32_t kHeight = 67;
+  constexpr uint32_t kWidth = 5;
+  for (uint32_t size : {1u, 2u, 4u, 8u}) {
+    for (uint32_t stride : {0u, 3u, kWidth, 13u}) {
+      SCOPED_TRACE(::testing::Message() << size << " bytes, row stride " << stride);
+      TensorDmaDescriptor desc;
+      desc.count = 1;
+      desc.elem_size = size;
+      desc.tensor_rank = 2;
+      desc.tensor_dims = {kWidth, kHeight};
+      desc.tile_dims = desc.tensor_dims;
+      desc.lds_base = 7;
+      const uint32_t start = size == 4 && stride == 13 ? 64 : 4092;
+      desc.global_base = kMapping + start;
+      desc.global_strides[0] = stride;
+      TensorDmaState state(desc, false);
+      ASSERT_TRUE(prepare_tensor(state, *wf).succeeded());
+      ASSERT_TRUE(state.dense_lds_base);
+      EXPECT_TRUE(state.elements.empty());
+      const uint32_t lds = wf->lds_base() + desc.lds_base;
+      const uint32_t bytes = kWidth * kHeight * size;
+      const std::vector<amdgpu::TensorDmaLdsRange> ranges{{lds, bytes}};
+      EXPECT_EQ(tensor_dma_lds_ranges(state), ranges);
+      std::vector<uint64_t> addresses(kWidth * kHeight);
+      ASSERT_TRUE(materialize_observed_addresses(&desc, addresses));
+      for (uint32_t offset = 0; offset < ((kHeight - 1) * stride + kWidth) * size; ++offset) {
+        backing[start + offset] = static_cast<uint8_t>(offset * 31 + 7);
+      }
+      cu->lds().write8(lds - 1, 0xfa);
+      cu->lds().write8(lds, 0xfc);
+      cu->lds().write8(lds + bytes, 0xfb);
+      if (start == 64) {
+        // A translator may decline bulk reads (for example under ASan).
+        // On a row-capable binding the first batch stops at the row limit.
+        const size_t copied = try_coalesced_transfer(state, *wf);
+        ASSERT_TRUE(copied == kWidth || copied == amdgpu::GpuVmAccess::kMaxReadRows * kWidth);
+        state.next_element += copied;
+        EXPECT_EQ(cu->lds().read8(lds), 0xfc);
+      }
+      ASSERT_EQ(resume_tensor_dma_state(state, *wf), amdgpu::VmAccessOutcome::Complete);
+      for (uint32_t row = 0; row < kHeight; ++row) {
+        for (uint32_t col = 0; col < kWidth; ++col) {
+          const uint32_t element = row * kWidth + col;
+          const uint32_t source = (row * stride + col) * size;
+          EXPECT_EQ(addresses[element], desc.global_base + source);
+          for (uint32_t byte = 0; byte < size; ++byte) {
+            ASSERT_EQ(cu->lds().read8(lds + element * size + byte),
+                      static_cast<uint8_t>((source + byte) * 31 + 7));
+          }
+        }
+      }
+      EXPECT_EQ(cu->lds().read8(lds - 1), 0xfa);
+      EXPECT_EQ(cu->lds().read8(lds + bytes), 0xfb);
+    }
+  }
+}
+
 TEST(Gfx1250ExecutionTest, TensorDmaAllowsSafeDenseTileInLargerUnaddressableTensor) {
   using namespace amdgpu::tensor_dma_detail;
   Gfx1250Sim sim;
@@ -789,9 +876,9 @@ TEST(Gfx1250ExecutionTest, TensorDmaAllowsSafeDenseTileInLargerUnaddressableTens
   desc.global_base = 0x200000;
   TensorDmaState state(desc, false);
   ASSERT_TRUE(prepare_tensor(state, *wf).succeeded());
-  ASSERT_EQ(state.elements.size(), 1u);
-  EXPECT_TRUE(state.elements[0].in_bounds);
-  EXPECT_EQ(state.elements[0].global_address, desc.global_base);
+  ASSERT_TRUE(state.dense_lds_base);
+  EXPECT_TRUE(state.elements.empty());
+  EXPECT_EQ(state.dense_global_address(0), desc.global_base);
 }
 
 TEST(Gfx1250ExecutionTest, TensorDmaMaskedGatherSkipsGlobalAddressArithmetic) {

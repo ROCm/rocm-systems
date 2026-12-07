@@ -287,18 +287,18 @@ TEST(FpSubtractF32, NaNSignAndPriority) {
       Registers<3, 32> r;
       r.v[0][0] = 0x3f800000U;
       r.v[1][0] = 0x7fc00001U;
-      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS, 1, 0, r.v + 2, r.v,
-                     r.v + 1, nullptr),
-                RJ_ARITH_SUCCESS);
+      ASSERT_EQ(
+          call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, 1, 0, r.v + 2, r.v, r.v + 1, nullptr),
+          RJ_ARITH_SUCCESS);
       EXPECT_EQ(r.v[2][0], 0xffc00001U);
     }
     for (auto call : {rj_arith_v_subrev_f32_w32, rj_arith_v_subrev_f32_w32_gfx12}) {
       Registers<3, 32> r;
       r.v[0][0] = 0x7fc00001U;
       r.v[1][0] = 0xffc00002U;
-      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS, 1, 0, r.v + 2, r.v,
-                     r.v + 1, nullptr),
-                RJ_ARITH_SUCCESS);
+      ASSERT_EQ(
+          call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, 1, 0, r.v + 2, r.v, r.v + 1, nullptr),
+          RJ_ARITH_SUCCESS);
       EXPECT_EQ(r.v[2][0], 0xffc00001U);
     }
     // RDNA3 FMA's inherited IEEE-clear model preserves the selected signaling NaN.
@@ -306,10 +306,9 @@ TEST(FpSubtractF32, NaNSignAndPriority) {
       Registers<3, 32> r;
       r.v[0][0] = 0x3f800000U;
       r.v[1][0] = 0x7f800001U;
-      ASSERT_EQ(
-          rj_arith_v_sub_f32_w32(cpu | ieee | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS,
-                                 1, 0, r.v + 2, r.v, r.v + 1, nullptr),
-          RJ_ARITH_SUCCESS);
+      ASSERT_EQ(rj_arith_v_sub_f32_w32(cpu | ieee | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, 1, 0,
+                                       r.v + 2, r.v, r.v + 1, nullptr),
+                RJ_ARITH_SUCCESS);
       EXPECT_EQ(r.v[2][0], ieee ? 0xffc00001U : 0xff800001U);
     }
   }
@@ -319,8 +318,7 @@ TEST(FpSubtractF32, NaNSignAndPriority) {
 TEST(FpBinaryF32, NaNClampControl) {
   using namespace rocjitsu::arith::test;
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS}) {
+    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
       for (auto call : {rj_arith_v_add_f32_w32, rj_arith_v_sub_f32_w32, rj_arith_v_subrev_f32_w32,
                         rj_arith_v_mul_f32_w32, rj_arith_v_mul_dx9_zero_f32_w32}) {
         Registers<3, 32> r;
@@ -696,7 +694,7 @@ template <int Lanes, typename Call> void check_sdwa_binary(Call call, uint32_t e
         const int result = call(flags, exec_mask, mode, actual.v + aliasing_offset, actual.v,
                                 actual.v + 1, &status);
         EXPECT_EQ(status, 0x100U);
-        if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+        if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
           EXPECT_EQ(result, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
           actual.expect_preserved(input, 0, 0);
           continue;

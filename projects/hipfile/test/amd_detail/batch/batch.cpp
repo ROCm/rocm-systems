@@ -31,16 +31,8 @@
 #include <utility>
 #include <vector>
 
-using ::testing::_;
-using ::testing::AllOf;
-using ::testing::ByMove;
-using ::testing::Field;
-using ::testing::Return;
-using ::testing::StrictMock;
-using ::testing::Throw;
-using ::testing::UnorderedElementsAre;
-
 using namespace hipFile;
+using namespace testing;
 
 static_assert(std::ratio_equal_v<std::chrono::steady_clock::period, std::nano>,
               "Tests require a nanosecond steady_clock period");
@@ -83,7 +75,9 @@ TEST_F(HipFileBatch, CreateOperationRead)
 
     BatchOperation op = BatchOperation{std::move(io_params), default_mock_buffer, default_mock_file};
 
-    ASSERT_EQ(op.event().status, hipFileWaiting);
+    const hipFileIOEvents_t event = op.event();
+    ASSERT_EQ(event.status, hipFileWaiting);
+    ASSERT_EQ(event.ret, 0);
 }
 
 TEST_F(HipFileBatch, CreateOperationWrite)
@@ -110,13 +104,27 @@ TEST_F(HipFileBatch, OnlyFinalStatesAreTerminal)
     static_assert(Failed::isTerminal());
 }
 
+TEST_F(HipFileBatch, StatesWithoutAResultReturnZero)
+{
+    using namespace batchOperationState;
+
+    static_assert(Waiting::ret() == 0);
+    static_assert(Pending::ret() == 0);
+    static_assert(Running::ret() == 0);
+    static_assert(Canceled::ret() == 0);
+    static_assert(Invalid::ret() == 0);
+    static_assert(Timeout::ret() == 0);
+}
+
 TEST_F(HipFileBatch, MarkOperationPending)
 {
     BatchOperation op = BatchOperation{std::move(io_params), default_mock_buffer, default_mock_file};
 
     op.markPending();
 
-    ASSERT_EQ(op.event().status, hipFilePending);
+    const hipFileIOEvents_t event = op.event();
+    ASSERT_EQ(event.status, hipFilePending);
+    ASSERT_EQ(event.ret, 0);
 }
 
 TEST_F(HipFileBatch, TryCancelWaitingOperationIsNoOp)
@@ -145,7 +153,9 @@ TEST_F(HipFileBatch, CancelPendingOperation)
     op.markPending();
     op.tryCancel();
 
-    ASSERT_EQ(op.event().status, hipFileCanceled);
+    const hipFileIOEvents_t event = op.event();
+    ASSERT_EQ(event.status, hipFileCanceled);
+    ASSERT_EQ(event.ret, 0);
 }
 
 TEST_F(HipFileBatch, CancelPendingOperationIsIdempotent)
