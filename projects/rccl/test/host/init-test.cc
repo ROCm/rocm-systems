@@ -10391,16 +10391,40 @@ TEST_F(InitMicrotest, CommShrink_AbortRequestedWithoutDoneEventOrdering_Synchron
     flagsAtSync = {h.intra.parent(), h.inter.parent()};
     return hipSuccess;
   });
+  int deviceAtChildInit = -1;
+  ScopedHook getDevice(g_hipGetDevice, [&](int* dev) {
+    // The shrink's next device query is ncclCommInitChildComm's first statement.
+    if (deviceSync.calls > 0 && deviceAtChildInit < 0) deviceAtChildInit = g_currentDevice;
+    if (dev) *dev = g_currentDevice;
+    return hipSuccess;
+  });
+  g_currentDevice = 5;
   ncclComm_t out = nullptr;
   int exclude[1] = {0};
 
   (void)ncclCommShrink_impl(c.get(), exclude, /*excludeRanksCount=*/0, &out, /*config=*/nullptr, NCCL_SHRINK_ABORT);
   EXPECT_EQ(1, deviceSync.calls);
   EXPECT_EQ(3, deviceAtSync);
+  EXPECT_EQ(5, deviceAtChildInit) << "the caller's device is restored after the device sync";
   EXPECT_EQ((std::vector<uint32_t>{1u, 1u}), flagsAtSync);
   EXPECT_TRUE(h.flagAtSync.empty()) << "doneEvent may be an older record, so it is not waited on";
   EXPECT_EQ(0u, h.intra.parent());
   EXPECT_EQ(0u, h.inter.parent());
+}
+
+TEST_F(InitMicrotest, CommShrink_AbortRequestedWithoutDoneEventOrderingOrHostHierChildren_NeverSynchronizesTheDevice) {
+  Teardown_LifecycleComm c(/*cudaDev=*/3, /*rank=*/1);
+  ScopedHook loadParam(g_loadParam, [](const char* env, int64_t deft) -> int64_t {
+    if (env && std::strcmp(env, "RCCL_ADDON_DONE_EVENT_ORDERING") == 0) return 0;
+    return deft;
+  });
+  ScopedHook deviceSync(g_hipDeviceSynchronize, []() { return hipSuccess; });
+  ncclComm_t out = nullptr;
+  int exclude[1] = {0};
+
+  (void)ncclCommShrink_impl(c.get(), exclude, /*excludeRanksCount=*/0, &out, /*config=*/nullptr, NCCL_SHRINK_ABORT);
+  EXPECT_EQ(0, deviceSync.calls);
+  EXPECT_EQ(0u, c.abortFlag());
 }
 
 TEST_F(InitMicrotest, CommShrink_RevokedHeldGraph_KeepsDeviceAbortFlag) {
