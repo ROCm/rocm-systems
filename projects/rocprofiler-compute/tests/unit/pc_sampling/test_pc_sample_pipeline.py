@@ -7,6 +7,8 @@ import pytest
 from pc_sampling.pc_samples_derived_stats.pc_sample_pipeline import (
     PCSamplePipeline,
     Pipeline,
+    issue_column_name,
+    stall_column_name,
 )
 
 INSTRUCTION_TYPE_PIPELINES = [
@@ -96,3 +98,25 @@ class TestPCSamplePipeline:
 
         with pytest.raises(ValueError, match="NOT_A_TYPE"):
             PCSamplePipeline().calculate(samples)
+
+
+class TestIssueColumnName:
+    @pytest.mark.parametrize(
+        ("pipeline", "column_name"),
+        [(Pipeline.VALU, "issue_valu"), (Pipeline.VMEM_TEX, "issue_vmem_tex")],
+    )
+    def test_when_pipeline_is_given__column_is_issue_and_lowercase_pipeline(
+        self, pipeline, column_name
+    ):
+        assert issue_column_name(pipeline) == column_name
+
+
+class TestStallColumnName:
+    @pytest.mark.parametrize(
+        ("pipeline", "column_name"),
+        [(Pipeline.VALU, "stall_valu"), (Pipeline.VMEM_TEX, "stall_vmem_tex")],
+    )
+    def test_when_pipeline_is_given__column_is_stall_and_lowercase_pipeline(
+        self, pipeline, column_name
+    ):
+        assert stall_column_name(pipeline) == column_name

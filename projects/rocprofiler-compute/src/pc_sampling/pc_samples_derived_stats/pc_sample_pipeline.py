@@ -40,6 +40,16 @@ INSTRUCTION_TYPE_TO_PIPELINE = {
 }
 
 
+def issue_column_name(pipe: Pipeline) -> str:
+    """Return the name of the column that tells if a pipe issued, as in issue_valu."""
+    return f"issue_{pipe.name.lower()}"
+
+
+def stall_column_name(pipe: Pipeline) -> str:
+    """Return the name of the column that tells if a pipe stalled, as in stall_valu."""
+    return f"stall_{pipe.name.lower()}"
+
+
 class PCSamplePipeline:
     """Pipeline that runs the instruction of each PC sample."""
 

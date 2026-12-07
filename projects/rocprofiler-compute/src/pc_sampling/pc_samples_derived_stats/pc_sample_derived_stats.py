@@ -8,7 +8,10 @@ import math
 import pandas as pd
 
 from pc_sampling.pc_samples_derived_stats.pc_sample_classifier import SampleClass
-from pc_sampling.pc_samples_derived_stats.pc_sample_pipeline import Pipeline
+from pc_sampling.pc_samples_derived_stats.pc_sample_pipeline import (
+    Pipeline,
+    issue_column_name,
+)
 
 
 class PCSampleDerivedStats:
@@ -38,7 +41,7 @@ class PCSampleDerivedStats:
         return self.samples["sample_class"] == SampleClass.LATENCY
 
     def _did_not_issue(self, pipe: Pipeline) -> pd.Series:
-        return ~self.samples[f"issue_{pipe.name.lower()}"]
+        return ~self.samples[issue_column_name(pipe)]
 
     def _is_pipe_hole(self, pipe: Pipeline) -> pd.Series:
         return self._is_latency() & self._is_in_pipe(pipe)
