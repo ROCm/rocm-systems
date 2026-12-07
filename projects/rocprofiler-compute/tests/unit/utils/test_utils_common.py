@@ -28,7 +28,7 @@ LISTED_METRIC_DETAILS = {
         "Percent",
         " ".join(["Counts the cycles the VALU was busy."] * 6),
     ),
-    "2.1.1": ("VALU Instructions", "Instr per normUnit", "Short."),
+    "2.1.1": ("VALU Instructions", "Instr per kernel", "Short."),
     "18": ("L2 Cache (per Channel)", "", ""),
     "18.1": ("Aggregate Stats", "", ""),
     "18.1.0": ("L2 Cache Hit Rate", "Percent", ""),
@@ -44,7 +44,7 @@ def build_listing_panel_configs():
         "header": {"metric": "Metric", "avg": "Avg", "unit": "Unit"},
         "metric": {
             "Hit Rate": {"avg": "AVG(TCC_HIT)", "unit": "Percent"},
-            "Requests": {"avg": "AVG(TCC_REQ)", "unit": "(Req + $normUnit)"},
+            "Requests": {"avg": "AVG(TCC_REQ)", "unit": "Req per kernel"},
             "No Unit": {"avg": "AVG(TCC_MISS)"},
         },
     }
@@ -1199,7 +1199,7 @@ def test_build_metric_details():
         "18": ("L2 Cache (per Channel)", "", ""),
         "18.1": ("Aggregate Stats", "", ""),
         "18.1.0": ("Hit Rate", "Percent", "The percent of L2 requests that hit."),
-        "18.1.1": ("Requests", "(Req + $normUnit)", ""),
+        "18.1.1": ("Requests", "Req per kernel", ""),
         "18.1.2": ("No Unit", "", ""),
         "18.2": ("Hit Rate (per Channel)", "", ""),
     }

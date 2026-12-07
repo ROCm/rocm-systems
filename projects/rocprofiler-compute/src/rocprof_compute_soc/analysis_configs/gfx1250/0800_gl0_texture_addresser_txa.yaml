@@ -45,25 +45,25 @@ Panel Config:
         unit: Unit
       metric:
         LDS Instructions:
-          avg: SUM(TX_VCA_LDS_TOTAL_WAVEFRONTS_sum) / SUM($denom)
-          min: MIN(TX_VCA_LDS_TOTAL_WAVEFRONTS_sum / $denom)
-          max: MAX(TX_VCA_LDS_TOTAL_WAVEFRONTS_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(TX_VCA_LDS_TOTAL_WAVEFRONTS_sum)
+          min: MIN(TX_VCA_LDS_TOTAL_WAVEFRONTS_sum)
+          max: MAX(TX_VCA_LDS_TOTAL_WAVEFRONTS_sum)
+          unit: Count per kernel
         LDS Load Instructions:
-          avg: SUM(TX_VCA_LDS_LOAD_WAVEFRONTS_sum) / SUM($denom)
-          min: MIN(TX_VCA_LDS_LOAD_WAVEFRONTS_sum / $denom)
-          max: MAX(TX_VCA_LDS_LOAD_WAVEFRONTS_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(TX_VCA_LDS_LOAD_WAVEFRONTS_sum)
+          min: MIN(TX_VCA_LDS_LOAD_WAVEFRONTS_sum)
+          max: MAX(TX_VCA_LDS_LOAD_WAVEFRONTS_sum)
+          unit: Count per kernel
         LDS Store Instructions:
-          avg: SUM(TX_VCA_LDS_STORE_WAVEFRONTS_sum) / SUM($denom)
-          min: MIN(TX_VCA_LDS_STORE_WAVEFRONTS_sum / $denom)
-          max: MAX(TX_VCA_LDS_STORE_WAVEFRONTS_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(TX_VCA_LDS_STORE_WAVEFRONTS_sum)
+          min: MIN(TX_VCA_LDS_STORE_WAVEFRONTS_sum)
+          max: MAX(TX_VCA_LDS_STORE_WAVEFRONTS_sum)
+          unit: Count per kernel
         LDS Atomics Instructions:
-          avg: SUM(TX_VCA_LDS_ATOMIC_WAVEFRONTS_sum) / SUM($denom)
-          min: MIN(TX_VCA_LDS_ATOMIC_WAVEFRONTS_sum / $denom)
-          max: MAX(TX_VCA_LDS_ATOMIC_WAVEFRONTS_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(TX_VCA_LDS_ATOMIC_WAVEFRONTS_sum)
+          min: MIN(TX_VCA_LDS_ATOMIC_WAVEFRONTS_sum)
+          max: MAX(TX_VCA_LDS_ATOMIC_WAVEFRONTS_sum)
+          unit: Count per kernel
   - metric_table:
       id: 803
       title: Shader-TXA Requests - VMEM
@@ -75,45 +75,45 @@ Panel Config:
         unit: Unit
       metric:
         Buffer Instructions:
-          avg: SUM(TX_VCA_BUFFER_WAVEFRONTS_sum) / SUM($denom)
-          min: MIN(TX_VCA_BUFFER_WAVEFRONTS_sum / $denom)
-          max: MAX(TX_VCA_BUFFER_WAVEFRONTS_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(TX_VCA_BUFFER_WAVEFRONTS_sum)
+          min: MIN(TX_VCA_BUFFER_WAVEFRONTS_sum)
+          max: MAX(TX_VCA_BUFFER_WAVEFRONTS_sum)
+          unit: Count per kernel
         Buffer Load Instructions:
-          avg: SUM(TX_VCA_BUFFER_LOAD_WAVEFRONTS_sum) / SUM($denom)
-          min: MIN(TX_VCA_BUFFER_LOAD_WAVEFRONTS_sum / $denom)
-          max: MAX(TX_VCA_BUFFER_LOAD_WAVEFRONTS_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(TX_VCA_BUFFER_LOAD_WAVEFRONTS_sum)
+          min: MIN(TX_VCA_BUFFER_LOAD_WAVEFRONTS_sum)
+          max: MAX(TX_VCA_BUFFER_LOAD_WAVEFRONTS_sum)
+          unit: Count per kernel
         Buffer Store Instructions:
-          avg: SUM(TX_VCA_BUFFER_STORE_WAVEFRONTS_sum) / SUM($denom)
-          min: MIN(TX_VCA_BUFFER_STORE_WAVEFRONTS_sum / $denom)
-          max: MAX(TX_VCA_BUFFER_STORE_WAVEFRONTS_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(TX_VCA_BUFFER_STORE_WAVEFRONTS_sum)
+          min: MIN(TX_VCA_BUFFER_STORE_WAVEFRONTS_sum)
+          max: MAX(TX_VCA_BUFFER_STORE_WAVEFRONTS_sum)
+          unit: Count per kernel
         Buffer Atomics Instructions:
-          avg: SUM(TX_VCA_BUFFER_ATOMIC_WAVEFRONTS_sum) / SUM($denom)
-          min: MIN(TX_VCA_BUFFER_ATOMIC_WAVEFRONTS_sum / $denom)
-          max: MAX(TX_VCA_BUFFER_ATOMIC_WAVEFRONTS_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(TX_VCA_BUFFER_ATOMIC_WAVEFRONTS_sum)
+          min: MIN(TX_VCA_BUFFER_ATOMIC_WAVEFRONTS_sum)
+          max: MAX(TX_VCA_BUFFER_ATOMIC_WAVEFRONTS_sum)
+          unit: Count per kernel
         Flat Instructions:
-          avg: SUM(TX_VCA_FLAT_WAVEFRONTS_sum) / SUM($denom)
-          min: MIN(TX_VCA_FLAT_WAVEFRONTS_sum / $denom)
-          max: MAX(TX_VCA_FLAT_WAVEFRONTS_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(TX_VCA_FLAT_WAVEFRONTS_sum)
+          min: MIN(TX_VCA_FLAT_WAVEFRONTS_sum)
+          max: MAX(TX_VCA_FLAT_WAVEFRONTS_sum)
+          unit: Count per kernel
         Flat Load Instructions:
-          avg: SUM(TX_VCA_FLAT_LOAD_WAVEFRONTS_sum) / SUM($denom)
-          min: MIN(TX_VCA_FLAT_LOAD_WAVEFRONTS_sum / $denom)
-          max: MAX(TX_VCA_FLAT_LOAD_WAVEFRONTS_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(TX_VCA_FLAT_LOAD_WAVEFRONTS_sum)
+          min: MIN(TX_VCA_FLAT_LOAD_WAVEFRONTS_sum)
+          max: MAX(TX_VCA_FLAT_LOAD_WAVEFRONTS_sum)
+          unit: Count per kernel
         Flat Store Instructions:
-          avg: SUM(TX_VCA_FLAT_STORE_WAVEFRONTS_sum) / SUM($denom)
-          min: MIN(TX_VCA_FLAT_STORE_WAVEFRONTS_sum / $denom)
-          max: MAX(TX_VCA_FLAT_STORE_WAVEFRONTS_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(TX_VCA_FLAT_STORE_WAVEFRONTS_sum)
+          min: MIN(TX_VCA_FLAT_STORE_WAVEFRONTS_sum)
+          max: MAX(TX_VCA_FLAT_STORE_WAVEFRONTS_sum)
+          unit: Count per kernel
         Flat Atomics Instructions:
-          avg: SUM(TX_VCA_FLAT_ATOMIC_WAVEFRONTS_sum) / SUM($denom)
-          min: MIN(TX_VCA_FLAT_ATOMIC_WAVEFRONTS_sum / $denom)
-          max: MAX(TX_VCA_FLAT_ATOMIC_WAVEFRONTS_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(TX_VCA_FLAT_ATOMIC_WAVEFRONTS_sum)
+          min: MIN(TX_VCA_FLAT_ATOMIC_WAVEFRONTS_sum)
+          max: MAX(TX_VCA_FLAT_ATOMIC_WAVEFRONTS_sum)
+          unit: Count per kernel
   - metric_table:
       id: 804
       title: Shader-TXA Requests - Async Load and Store
@@ -125,40 +125,40 @@ Panel Config:
         unit: Unit
       metric:
         Async Load Instruction:
-          avg: SUM(TX_VCA_ASYNC_LOAD_WAVEFRONT_sum) / SUM($denom)
-          min: MIN(TX_VCA_ASYNC_LOAD_WAVEFRONT_sum / $denom)
-          max: MAX(TX_VCA_ASYNC_LOAD_WAVEFRONT_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(TX_VCA_ASYNC_LOAD_WAVEFRONT_sum)
+          min: MIN(TX_VCA_ASYNC_LOAD_WAVEFRONT_sum)
+          max: MAX(TX_VCA_ASYNC_LOAD_WAVEFRONT_sum)
+          unit: Count per kernel
         Async Store Instruction:
-          avg: SUM(TX_VCA_ASYNC_STORE_WAVEFRONT_sum) / SUM($denom)
-          min: MIN(TX_VCA_ASYNC_STORE_WAVEFRONT_sum / $denom)
-          max: MAX(TX_VCA_ASYNC_STORE_WAVEFRONT_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(TX_VCA_ASYNC_STORE_WAVEFRONT_sum)
+          min: MIN(TX_VCA_ASYNC_STORE_WAVEFRONT_sum)
+          max: MAX(TX_VCA_ASYNC_STORE_WAVEFRONT_sum)
+          unit: Count per kernel
         Async Direct Load Instruction:
-          avg: SUM(TX_VCA_ASYNC_LOAD_WAVEFRONT_sum) / SUM($denom)
-          min: MIN(TX_VCA_ASYNC_LOAD_WAVEFRONT_sum / $denom)
-          max: MAX(TX_VCA_ASYNC_LOAD_WAVEFRONT_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(TX_VCA_ASYNC_LOAD_WAVEFRONT_sum)
+          min: MIN(TX_VCA_ASYNC_LOAD_WAVEFRONT_sum)
+          max: MAX(TX_VCA_ASYNC_LOAD_WAVEFRONT_sum)
+          unit: Count per kernel
         Async Direct Store Instruction:
-          avg: SUM(TX_VCA_ASYNC_STORE_WAVEFRONT_sum) / SUM($denom)
-          min: MIN(TX_VCA_ASYNC_STORE_WAVEFRONT_sum / $denom)
-          max: MAX(TX_VCA_ASYNC_STORE_WAVEFRONT_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(TX_VCA_ASYNC_STORE_WAVEFRONT_sum)
+          min: MIN(TX_VCA_ASYNC_STORE_WAVEFRONT_sum)
+          max: MAX(TX_VCA_ASYNC_STORE_WAVEFRONT_sum)
+          unit: Count per kernel
         Cluster Load Instruction:
-          avg: SUM(TX_VCA_CLUSTER_LOAD_WAVEFRONT_sum) / SUM($denom)
-          min: MIN(TX_VCA_CLUSTER_LOAD_WAVEFRONT_sum / $denom)
-          max: MAX(TX_VCA_CLUSTER_LOAD_WAVEFRONT_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(TX_VCA_CLUSTER_LOAD_WAVEFRONT_sum)
+          min: MIN(TX_VCA_CLUSTER_LOAD_WAVEFRONT_sum)
+          max: MAX(TX_VCA_CLUSTER_LOAD_WAVEFRONT_sum)
+          unit: Count per kernel
         Async Cluster Load Instruction:
-          avg: SUM(TX_VCA_ASYNC_CLUSTER_LOAD_WAVEFRONT_sum) / SUM($denom)
-          min: MIN(TX_VCA_ASYNC_CLUSTER_LOAD_WAVEFRONT_sum / $denom)
-          max: MAX(TX_VCA_ASYNC_CLUSTER_LOAD_WAVEFRONT_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(TX_VCA_ASYNC_CLUSTER_LOAD_WAVEFRONT_sum)
+          min: MIN(TX_VCA_ASYNC_CLUSTER_LOAD_WAVEFRONT_sum)
+          max: MAX(TX_VCA_ASYNC_CLUSTER_LOAD_WAVEFRONT_sum)
+          unit: Count per kernel
         Async Barrier Instruction:
-          avg: SUM(TX_VCA_ASYNC_BARRIER_WAVEFRONT_sum) / SUM($denom)
-          min: MIN(TX_VCA_ASYNC_BARRIER_WAVEFRONT_sum / $denom)
-          max: MAX(TX_VCA_ASYNC_BARRIER_WAVEFRONT_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(TX_VCA_ASYNC_BARRIER_WAVEFRONT_sum)
+          min: MIN(TX_VCA_ASYNC_BARRIER_WAVEFRONT_sum)
+          max: MAX(TX_VCA_ASYNC_BARRIER_WAVEFRONT_sum)
+          unit: Count per kernel
   - metric_table:
       id: 805
       title: Shader-TXA Requests - TDM
@@ -170,30 +170,30 @@ Panel Config:
         unit: Unit
       metric:
         TDM Instructions:
-          avg: SUM(TX_VCA_TENSOR_DMA_WAVEFRONT_sum) / SUM($denom)
-          min: MIN(TX_VCA_TENSOR_DMA_WAVEFRONT_sum / $denom)
-          max: MAX(TX_VCA_TENSOR_DMA_WAVEFRONT_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(TX_VCA_TENSOR_DMA_WAVEFRONT_sum)
+          min: MIN(TX_VCA_TENSOR_DMA_WAVEFRONT_sum)
+          max: MAX(TX_VCA_TENSOR_DMA_WAVEFRONT_sum)
+          unit: Count per kernel
         TDM Async Load Instructions:
-          avg: SUM(TX_VCA_TENSOR_ASYNC_LOAD_DMA_REQUEST_sum) / SUM($denom)
-          min: MIN(TX_VCA_TENSOR_ASYNC_LOAD_DMA_REQUEST_sum / $denom)
-          max: MAX(TX_VCA_TENSOR_ASYNC_LOAD_DMA_REQUEST_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(TX_VCA_TENSOR_ASYNC_LOAD_DMA_REQUEST_sum)
+          min: MIN(TX_VCA_TENSOR_ASYNC_LOAD_DMA_REQUEST_sum)
+          max: MAX(TX_VCA_TENSOR_ASYNC_LOAD_DMA_REQUEST_sum)
+          unit: Count per kernel
         TDM Async Store Instructions:
-          avg: SUM(TX_VCA_TENSOR_ASYNC_STORE_DMA_REQUEST_sum) / SUM($denom)
-          min: MIN(TX_VCA_TENSOR_ASYNC_STORE_DMA_REQUEST_sum / $denom)
-          max: MAX(TX_VCA_TENSOR_ASYNC_STORE_DMA_REQUEST_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(TX_VCA_TENSOR_ASYNC_STORE_DMA_REQUEST_sum)
+          min: MIN(TX_VCA_TENSOR_ASYNC_STORE_DMA_REQUEST_sum)
+          max: MAX(TX_VCA_TENSOR_ASYNC_STORE_DMA_REQUEST_sum)
+          unit: Count per kernel
         TDM Async Cluster Load Instructions:
-          avg: SUM(TX_VCA_TENSOR_ASYNC_CLUSTER_LOAD_DMA_REQUEST_sum) / SUM($denom)
-          min: MIN(TX_VCA_TENSOR_ASYNC_CLUSTER_LOAD_DMA_REQUEST_sum / $denom)
-          max: MAX(TX_VCA_TENSOR_ASYNC_CLUSTER_LOAD_DMA_REQUEST_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(TX_VCA_TENSOR_ASYNC_CLUSTER_LOAD_DMA_REQUEST_sum)
+          min: MIN(TX_VCA_TENSOR_ASYNC_CLUSTER_LOAD_DMA_REQUEST_sum)
+          max: MAX(TX_VCA_TENSOR_ASYNC_CLUSTER_LOAD_DMA_REQUEST_sum)
+          unit: Count per kernel
         TDM Async Barrier Instruction:
-          avg: SUM(TX_VCA_TENSOR_ASYNC_BARRIER_DMA_REQUEST_sum) / SUM($denom)
-          min: MIN(TX_VCA_TENSOR_ASYNC_BARRIER_DMA_REQUEST_sum / $denom)
-          max: MAX(TX_VCA_TENSOR_ASYNC_BARRIER_DMA_REQUEST_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(TX_VCA_TENSOR_ASYNC_BARRIER_DMA_REQUEST_sum)
+          min: MIN(TX_VCA_TENSOR_ASYNC_BARRIER_DMA_REQUEST_sum)
+          max: MAX(TX_VCA_TENSOR_ASYNC_BARRIER_DMA_REQUEST_sum)
+          unit: Count per kernel
   - metric_table:
       id: 806
       title: Shader-TXA Requests - Block Load and Store
@@ -205,15 +205,15 @@ Panel Config:
         unit: Unit
       metric:
         Block Load Instruction:
-          avg: SUM(TX_VCA_BLOCK_LOAD_WAVEFRONTS_sum) / SUM($denom)
-          min: MIN(TX_VCA_BLOCK_LOAD_WAVEFRONTS_sum / $denom)
-          max: MAX(TX_VCA_BLOCK_LOAD_WAVEFRONTS_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(TX_VCA_BLOCK_LOAD_WAVEFRONTS_sum)
+          min: MIN(TX_VCA_BLOCK_LOAD_WAVEFRONTS_sum)
+          max: MAX(TX_VCA_BLOCK_LOAD_WAVEFRONTS_sum)
+          unit: Count per kernel
         Block Store Instruction:
-          avg: SUM(TX_VCA_BLOCK_STORE_WAVEFRONTS_sum) / SUM($denom)
-          min: MIN(TX_VCA_BLOCK_STORE_WAVEFRONTS_sum / $denom)
-          max: MAX(TX_VCA_BLOCK_STORE_WAVEFRONTS_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(TX_VCA_BLOCK_STORE_WAVEFRONTS_sum)
+          min: MIN(TX_VCA_BLOCK_STORE_WAVEFRONTS_sum)
+          max: MAX(TX_VCA_BLOCK_STORE_WAVEFRONTS_sum)
+          unit: Count per kernel
   - metric_table:
       id: 807
       title: Shader-TXA Interface

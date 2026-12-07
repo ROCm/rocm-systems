@@ -80,25 +80,25 @@ Panel Config:
         unit: Unit
       metric:
         ME1 Stall on RCIU Ready:
-          avg: SUM(CPC_ME1_STALL_WAIT_ON_RCIU_READY) / SUM($denom)
-          min: MIN(CPC_ME1_STALL_WAIT_ON_RCIU_READY / $denom)
-          max: MAX(CPC_ME1_STALL_WAIT_ON_RCIU_READY / $denom)
-          unit: (Cycles + $normUnit)
+          avg: AVG(CPC_ME1_STALL_WAIT_ON_RCIU_READY)
+          min: MIN(CPC_ME1_STALL_WAIT_ON_RCIU_READY)
+          max: MAX(CPC_ME1_STALL_WAIT_ON_RCIU_READY)
+          unit: Cycles per kernel
         ME1 Stall on Memory Read:
-          avg: SUM(CPC_ME1_STALL_WAIT_ON_MEM_READ) / SUM($denom)
-          min: MIN(CPC_ME1_STALL_WAIT_ON_MEM_READ / $denom)
-          max: MAX(CPC_ME1_STALL_WAIT_ON_MEM_READ / $denom)
-          unit: (Cycles + $normUnit)
+          avg: AVG(CPC_ME1_STALL_WAIT_ON_MEM_READ)
+          min: MIN(CPC_ME1_STALL_WAIT_ON_MEM_READ)
+          max: MAX(CPC_ME1_STALL_WAIT_ON_MEM_READ)
+          unit: Cycles per kernel
         ME1 Stall on Memory Write:
-          avg: SUM(CPC_ME1_STALL_WAIT_ON_MEM_WRITE) / SUM($denom)
-          min: MIN(CPC_ME1_STALL_WAIT_ON_MEM_WRITE / $denom)
-          max: MAX(CPC_ME1_STALL_WAIT_ON_MEM_WRITE / $denom)
-          unit: (Cycles + $normUnit)
+          avg: AVG(CPC_ME1_STALL_WAIT_ON_MEM_WRITE)
+          min: MIN(CPC_ME1_STALL_WAIT_ON_MEM_WRITE)
+          max: MAX(CPC_ME1_STALL_WAIT_ON_MEM_WRITE)
+          unit: Cycles per kernel
         ME1 Stall on ROQ Data:
-          avg: SUM(CPC_ME1_STALL_ON_DATA_FROM_ROQ) / SUM($denom)
-          min: MIN(CPC_ME1_STALL_ON_DATA_FROM_ROQ / $denom)
-          max: MAX(CPC_ME1_STALL_ON_DATA_FROM_ROQ / $denom)
-          unit: (Cycles + $normUnit)
+          avg: AVG(CPC_ME1_STALL_ON_DATA_FROM_ROQ)
+          min: MIN(CPC_ME1_STALL_ON_DATA_FROM_ROQ)
+          max: MAX(CPC_ME1_STALL_ON_DATA_FROM_ROQ)
+          unit: Cycles per kernel
 
   # =========================================================================
   # CPC Memory Requests
@@ -114,25 +114,25 @@ Panel Config:
         unit: Unit
       metric:
         TCIU Read Requests:
-          avg: SUM(CPC_TCIU_READ_REQUEST_SENT_sum) / SUM($denom)
-          min: MIN(CPC_TCIU_READ_REQUEST_SENT_sum / $denom)
-          max: MAX(CPC_TCIU_READ_REQUEST_SENT_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(CPC_TCIU_READ_REQUEST_SENT_sum)
+          min: MIN(CPC_TCIU_READ_REQUEST_SENT_sum)
+          max: MAX(CPC_TCIU_READ_REQUEST_SENT_sum)
+          unit: Count per kernel
         TCIU Write Requests:
-          avg: SUM(CPC_TCIU_WRITE_REQUEST_SENT_sum) / SUM($denom)
-          min: MIN(CPC_TCIU_WRITE_REQUEST_SENT_sum / $denom)
-          max: MAX(CPC_TCIU_WRITE_REQUEST_SENT_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(CPC_TCIU_WRITE_REQUEST_SENT_sum)
+          min: MIN(CPC_TCIU_WRITE_REQUEST_SENT_sum)
+          max: MAX(CPC_TCIU_WRITE_REQUEST_SENT_sum)
+          unit: Count per kernel
         GUS Read Requests:
-          avg: SUM(CPC_GUS_READ_REQUEST_SENT_sum) / SUM($denom)
-          min: MIN(CPC_GUS_READ_REQUEST_SENT_sum / $denom)
-          max: MAX(CPC_GUS_READ_REQUEST_SENT_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(CPC_GUS_READ_REQUEST_SENT_sum)
+          min: MIN(CPC_GUS_READ_REQUEST_SENT_sum)
+          max: MAX(CPC_GUS_READ_REQUEST_SENT_sum)
+          unit: Count per kernel
         GUS Write Requests:
-          avg: SUM(CPC_GUS_WRITE_REQUEST_SENT_sum) / SUM($denom)
-          min: MIN(CPC_GUS_WRITE_REQUEST_SENT_sum / $denom)
-          max: MAX(CPC_GUS_WRITE_REQUEST_SENT_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(CPC_GUS_WRITE_REQUEST_SENT_sum)
+          min: MIN(CPC_GUS_WRITE_REQUEST_SENT_sum)
+          max: MAX(CPC_GUS_WRITE_REQUEST_SENT_sum)
+          unit: Count per kernel
 
   # =========================================================================
   # MEC Instruction Cache
@@ -148,15 +148,15 @@ Panel Config:
         unit: Unit
       metric:
         Instruction Cache Hits:
-          avg: SUM(CPC_MEC_INSTR_CACHE_HIT_sum) / SUM($denom)
-          min: MIN(CPC_MEC_INSTR_CACHE_HIT_sum / $denom)
-          max: MAX(CPC_MEC_INSTR_CACHE_HIT_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(CPC_MEC_INSTR_CACHE_HIT_sum)
+          min: MIN(CPC_MEC_INSTR_CACHE_HIT_sum)
+          max: MAX(CPC_MEC_INSTR_CACHE_HIT_sum)
+          unit: Count per kernel
         Instruction Cache Misses:
-          avg: SUM(CPC_MEC_INSTR_CACHE_MISS_sum) / SUM($denom)
-          min: MIN(CPC_MEC_INSTR_CACHE_MISS_sum / $denom)
-          max: MAX(CPC_MEC_INSTR_CACHE_MISS_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(CPC_MEC_INSTR_CACHE_MISS_sum)
+          min: MIN(CPC_MEC_INSTR_CACHE_MISS_sum)
+          max: MAX(CPC_MEC_INSTR_CACHE_MISS_sum)
+          unit: Count per kernel
         Instruction Cache Hit Rate:
           avg: 100 * SUM(CPC_MEC_INSTR_CACHE_HIT_sum) / SUM(CPC_MEC_INSTR_CACHE_HIT_sum + CPC_MEC_INSTR_CACHE_MISS_sum)
           min: 100 * MIN(CPC_MEC_INSTR_CACHE_HIT_sum / (CPC_MEC_INSTR_CACHE_HIT_sum + CPC_MEC_INSTR_CACHE_MISS_sum))

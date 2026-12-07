@@ -30,8 +30,8 @@ Panel Config:
         unit: Unit
       metric:
         ICache Requests:
-          value: SUM(SQC_ICACHE_REQ_sum) / SUM($denom)
-          unit: (Requests + $normUnit)
+          value: AVG(SQC_ICACHE_REQ_sum)
+          unit: Requests per kernel
         ICache Hit Rate:
           value: 100 * SUM(SQC_ICACHE_HITS_sum) / SUM(SQC_ICACHE_HITS_sum + SQC_ICACHE_MISSES_sum)
           unit: Percent
@@ -51,8 +51,8 @@ Panel Config:
         unit: Unit
       metric:
         DCache Requests:
-          value: SUM(SQC_DCACHE_REQ_sum) / SUM($denom)
-          unit: (Requests + $normUnit)
+          value: AVG(SQC_DCACHE_REQ_sum)
+          unit: Requests per kernel
         DCache Hit Rate:
           value: 100 * SUM(SQC_DCACHE_HITS_sum) / SUM(SQC_DCACHE_HITS_sum + SQC_DCACHE_MISSES_sum)
           unit: Percent
@@ -72,11 +72,11 @@ Panel Config:
         unit: Unit
       metric:
         TCP Read Requests:
-          value: SUM(TCP_REQ_READ_sum) / SUM($denom)
-          unit: (Requests + $normUnit)
+          value: AVG(TCP_REQ_READ_sum)
+          unit: Requests per kernel
         TCP Write Requests:
-          value: SUM(TCP_REQ_WRITE_sum) / SUM($denom)
-          unit: (Requests + $normUnit)
+          value: AVG(TCP_REQ_WRITE_sum)
+          unit: Requests per kernel
         # Counter not available: tcp_req_atomic_sum
         GL0 Cache Hit Rate (TCP Cache):
           value: 100 * SUM(TCP_REQ_sum - TCP_REQ_MISS_sum) / SUM(TCP_REQ_sum)
@@ -97,8 +97,8 @@ Panel Config:
         unit: Unit
       metric:
         LDS Instructions:
-          value: SUM(SQ_INSTS_LDS_sum) / SUM($denom)
-          unit: (Instructions + $normUnit)
+          value: AVG(SQ_INSTS_LDS_sum)
+          unit: Instructions per kernel
         LDS Utilization:
           value: 100 * SUM(SQC_LDS_IDX_ACTIVE_sum) / (SUM(GRBM_GUI_ACTIVE) * $cu_per_gpu)
           unit: Percent

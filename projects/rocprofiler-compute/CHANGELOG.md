@@ -34,9 +34,14 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 
 ### Removed
 
+* Removed the analyze option `--normal-unit` (`-n`). Analyze always reports metrics per kernel, which was the default.
+  * The Memory Chart heading no longer shows the normalization, and table titles say "per kernel" instead of "per normUnit".
+
 ### Optimized
 
 ### Resolved issues
+
+* Fixed a `num_xcd` warning in analyze with `--output-format csv` or `db` on gfx115x and gfx120x.
 
 * Fixed vL1D cache bandwidth on gfx942 and gfx950, which showed twice the actual
   value.

@@ -30,25 +30,25 @@ Panel Config:
         unit: Unit
       metric:
         Req:
-          avg: SUM(SQC_ICACHE_REQ) / SUM($denom)
-          min: MIN(SQC_ICACHE_REQ / $denom)
-          max: MAX(SQC_ICACHE_REQ / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(SQC_ICACHE_REQ)
+          min: MIN(SQC_ICACHE_REQ)
+          max: MAX(SQC_ICACHE_REQ)
+          unit: Requests per kernel
         Hits:
-          avg: SUM(SQC_ICACHE_HITS) / SUM($denom)
-          min: MIN(SQC_ICACHE_HITS / $denom)
-          max: MAX(SQC_ICACHE_HITS / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(SQC_ICACHE_HITS)
+          min: MIN(SQC_ICACHE_HITS)
+          max: MAX(SQC_ICACHE_HITS)
+          unit: Requests per kernel
         Misses - Non Duplicated:
-          avg: SUM(SQC_ICACHE_MISSES) / SUM($denom)
-          min: MIN(SQC_ICACHE_MISSES / $denom)
-          max: MAX(SQC_ICACHE_MISSES / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(SQC_ICACHE_MISSES)
+          min: MIN(SQC_ICACHE_MISSES)
+          max: MAX(SQC_ICACHE_MISSES)
+          unit: Requests per kernel
         Misses - Duplicated:
-          avg: SUM(SQC_ICACHE_MISSES_DUPLICATE) / SUM($denom)
-          min: MIN(SQC_ICACHE_MISSES_DUPLICATE / $denom)
-          max: MAX(SQC_ICACHE_MISSES_DUPLICATE / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(SQC_ICACHE_MISSES_DUPLICATE)
+          min: MIN(SQC_ICACHE_MISSES_DUPLICATE)
+          max: MAX(SQC_ICACHE_MISSES_DUPLICATE)
+          unit: Requests per kernel
         Cache Hit Rate:
           avg: 100 * SUM(SQC_ICACHE_HITS) / SUM(SQC_ICACHE_HITS + SQC_ICACHE_MISSES + SQC_ICACHE_MISSES_DUPLICATE)
           min: 100 * MIN(SQC_ICACHE_HITS / (SQC_ICACHE_HITS + SQC_ICACHE_MISSES + SQC_ICACHE_MISSES_DUPLICATE))
@@ -87,12 +87,11 @@ Panel Config:
       L1I to the L2 cache over the total L1I-L2 interface cycles.
     L1I-L2 Bandwidth: Total number of bytes transferred across L1I - L2 interface
       divided by total duration.
-    Req: The total number of requests made to the L1I per normalization-unit
-    Hits: The total number of L1I requests that hit on a previously loaded cache line,
-      per normalization-unit.
+    Req: The total number of requests made to the L1I
+    Hits: The total number of L1I requests that hit on a previously loaded cache line.
     Misses - Non Duplicated: The total number of L1I requests that missed on a cache
-      line that were not already pending due to another request, per normalization-unit.
+      line that were not already pending due to another request.
     Misses - Duplicated: The total number of L1I requests that missed on a cache line
-      that were already pending due to another request, per normalization-unit.
+      that were already pending due to another request.
     Instruction Fetch Latency: The average number of cycles spent to fetch instructions
       to a CU.

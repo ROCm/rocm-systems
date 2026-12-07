@@ -356,10 +356,7 @@ This section reports the total number of floating-point and integer
 operations executed in various precisions. Unlike the
 :ref:`compute-speed-of-light` panel, this section reports both
 :ref:`VALU <desc-valu>` and :ref:`MFMA <desc-mfma>` operations of the same precision
-(e.g., F32) in the same metric. Additionally, this panel lets the user
-control how the data is normalized (such as, control the
-:ref:`normalization unit <normalization-units>`), while the speed-of-light panel does
-not. For more details on how operations are counted, see :ref:`FLOP counting convention <metrics-flop-count>`.
+(e.g., F32) in the same metric. For more details on how operations are counted, see :ref:`FLOP counting convention <metrics-flop-count>`.
 
 .. warning::
 

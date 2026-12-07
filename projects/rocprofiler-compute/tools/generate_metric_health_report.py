@@ -478,7 +478,7 @@ def compute_dispatch_stats_for_workload(
             medians.append(min_formula_to_median_expr(min_expr))
         frame["Median"] = medians
 
-    build_metric_value_string(arch_config.dfs, arch_config.dfs_type, "per_kernel")
+    build_metric_value_string(arch_config.dfs, arch_config.dfs_type)
 
     for df_id, frame in arch_config.dfs.items():
         if arch_config.dfs_type.get(df_id) != "metric_table":

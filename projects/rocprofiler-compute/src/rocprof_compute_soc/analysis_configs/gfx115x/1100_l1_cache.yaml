@@ -47,25 +47,25 @@ Panel Config:
         unit: Unit
       metric:
         Total Requests:
-          avg: SUM(GL1C_REQ_sum) / SUM($denom)
-          min: MIN(GL1C_REQ_sum / $denom)
-          max: MAX(GL1C_REQ_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(GL1C_REQ_sum)
+          min: MIN(GL1C_REQ_sum)
+          max: MAX(GL1C_REQ_sum)
+          unit: Count per kernel
         Read Requests:
-          avg: SUM(GL1C_REQ_READ_sum) / SUM($denom)
-          min: MIN(GL1C_REQ_READ_sum / $denom)
-          max: MAX(GL1C_REQ_READ_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(GL1C_REQ_READ_sum)
+          min: MIN(GL1C_REQ_READ_sum)
+          max: MAX(GL1C_REQ_READ_sum)
+          unit: Count per kernel
         Write Requests:
-          avg: SUM(GL1C_REQ_WRITE_sum) / SUM($denom)
-          min: MIN(GL1C_REQ_WRITE_sum / $denom)
-          max: MAX(GL1C_REQ_WRITE_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(GL1C_REQ_WRITE_sum)
+          min: MIN(GL1C_REQ_WRITE_sum)
+          max: MAX(GL1C_REQ_WRITE_sum)
+          unit: Count per kernel
         Miss Requests:
-          avg: SUM(GL1C_REQ_MISS_sum) / SUM($denom)
-          min: MIN(GL1C_REQ_MISS_sum / $denom)
-          max: MAX(GL1C_REQ_MISS_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(GL1C_REQ_MISS_sum)
+          min: MIN(GL1C_REQ_MISS_sum)
+          max: MAX(GL1C_REQ_MISS_sum)
+          unit: Count per kernel
 
   # =========================================================================
   # GL1 Cache Performance
@@ -100,20 +100,20 @@ Panel Config:
         unit: Unit
       metric:
         GL2 Read Requests:
-          avg: SUM(GL1C_GL2_REQ_READ_sum) / SUM($denom)
-          min: MIN(GL1C_GL2_REQ_READ_sum / $denom)
-          max: MAX(GL1C_GL2_REQ_READ_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(GL1C_GL2_REQ_READ_sum)
+          min: MIN(GL1C_GL2_REQ_READ_sum)
+          max: MAX(GL1C_GL2_REQ_READ_sum)
+          unit: Count per kernel
         GL2 Read 128B Requests:
-          avg: SUM(GL1C_GL2_REQ_READ_128B_sum) / SUM($denom)
-          min: MIN(GL1C_GL2_REQ_READ_128B_sum / $denom)
-          max: MAX(GL1C_GL2_REQ_READ_128B_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(GL1C_GL2_REQ_READ_128B_sum)
+          min: MIN(GL1C_GL2_REQ_READ_128B_sum)
+          max: MAX(GL1C_GL2_REQ_READ_128B_sum)
+          unit: Count per kernel
         GL2 Write Requests:
-          avg: SUM(GL1C_GL2_REQ_WRITE_sum) / SUM($denom)
-          min: MIN(GL1C_GL2_REQ_WRITE_sum / $denom)
-          max: MAX(GL1C_GL2_REQ_WRITE_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(GL1C_GL2_REQ_WRITE_sum)
+          min: MIN(GL1C_GL2_REQ_WRITE_sum)
+          max: MAX(GL1C_GL2_REQ_WRITE_sum)
+          unit: Count per kernel
 
   # =========================================================================
   # GL1 Cache Stalls
@@ -129,15 +129,15 @@ Panel Config:
         unit: Unit
       metric:
         GL2 Stall:
-          avg: SUM(GL1C_STALL_GL2_GL1_sum) / SUM($denom)
-          min: MIN(GL1C_STALL_GL2_GL1_sum / $denom)
-          max: MAX(GL1C_STALL_GL2_GL1_sum / $denom)
-          unit: (Cycles + $normUnit)
+          avg: AVG(GL1C_STALL_GL2_GL1_sum)
+          min: MIN(GL1C_STALL_GL2_GL1_sum)
+          max: MAX(GL1C_STALL_GL2_GL1_sum)
+          unit: Cycles per kernel
         LFIFO Full Stall:
-          avg: SUM(GL1C_STALL_LFIFO_FULL_sum) / SUM($denom)
-          min: MIN(GL1C_STALL_LFIFO_FULL_sum / $denom)
-          max: MAX(GL1C_STALL_LFIFO_FULL_sum / $denom)
-          unit: (Cycles + $normUnit)
+          avg: AVG(GL1C_STALL_LFIFO_FULL_sum)
+          min: MIN(GL1C_STALL_LFIFO_FULL_sum)
+          max: MAX(GL1C_STALL_LFIFO_FULL_sum)
+          unit: Cycles per kernel
 
   metrics_description:
     GL1 Cache Busy: >-

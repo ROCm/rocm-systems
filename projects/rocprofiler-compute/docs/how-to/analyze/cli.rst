@@ -65,7 +65,7 @@ There are three high-level GPU analysis views:
 
 .. code-block:: text
 
-   3. Memory Chart (Normalization: per_kernel)
+   3. Memory Chart
                                                                                                                                              ╭────────────────────╮
                                                                                                                                              │ xGMI (to Peer GPU) │
                                                                                                                                              ╰────────────────────╯

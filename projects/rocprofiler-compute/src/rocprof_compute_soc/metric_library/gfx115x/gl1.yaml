@@ -17,8 +17,8 @@ gl1.gl2_bw:
   peak_empirical: $L2Bw_empirical_peak
 gl1.gl2_rd_128b_req:
   name: GL2 Read 128B Requests
-  formula: SUM(GL1C_GL2_REQ_READ_128B_sum) / SUM($denom)
-  unit: (Requests + $normUnit)
+  formula: AVG(GL1C_GL2_REQ_READ_128B_sum)
+  unit: Requests per kernel
   description: Number of 128-byte read requests from GL1 to the GL2 cache.
 gl1.gl2_rd_bw:
   name: GL1-GL2 Read Bandwidth
@@ -31,13 +31,13 @@ gl1.gl2_rd_bw:
   peak: $num_gl1c * 128 * $max_sclk / 1000
 gl1.gl2_rd_req:
   name: GL1-GL2 Read Requests
-  formula: SUM(GL1C_GL2_REQ_READ_sum) / SUM($denom)
-  unit: (Requests + $normUnit)
+  formula: AVG(GL1C_GL2_REQ_READ_sum)
+  unit: Requests per kernel
   description: Number of read requests from GL1 to the GL2 cache.
 gl1.gl2_stall:
   name: GL2 Stall
-  formula: SUM(GL1C_STALL_GL2_GL1_sum) / SUM($denom)
-  unit: (Cycles + $normUnit)
+  formula: AVG(GL1C_STALL_GL2_GL1_sum)
+  unit: Cycles per kernel
   description: >-
     Cycles the GL1 cache was stalled waiting for GL2 to accept requests. High stall
     counts indicate GL2 bandwidth saturation or contention, limiting GL1 throughput.
@@ -48,8 +48,8 @@ gl1.gl2_wr_bw:
   description: ''
 gl1.gl2_wr_req:
   name: GL1-GL2 Write Requests
-  formula: SUM(GL1C_GL2_REQ_WRITE_sum) / SUM($denom)
-  unit: (Requests + $normUnit)
+  formula: AVG(GL1C_GL2_REQ_WRITE_sum)
+  unit: Requests per kernel
   description: Number of write requests from GL1 to the GL2 cache.
 gl1.hit_rate:
   name: GL1 Hit Rate
@@ -62,23 +62,23 @@ gl1.hit_rate:
   peak: 100
 gl1.lfifo_full_stall:
   name: GL1 LFIFO Full Stall
-  formula: SUM(GL1C_STALL_LFIFO_FULL_sum) / SUM($denom)
-  unit: (Cycles + $normUnit)
+  formula: AVG(GL1C_STALL_LFIFO_FULL_sum)
+  unit: Cycles per kernel
   description: >-
     Cycles the GL1 cache was stalled due to the LFIFO (Load FIFO) being full. High stall
     counts indicate data return path congestion from GL2 to GL1.
 gl1.miss_req:
   name: GL1 Miss Requests
-  formula: SUM(GL1C_REQ_MISS_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  formula: AVG(GL1C_REQ_MISS_sum)
+  unit: Count per kernel
   description: >-
     Number of GL1 cache requests that missed and required fetching from GL2. High miss
     counts increase memory latency and traffic to GL2. Consider improving data locality
     at the shader engine level.
 gl1.rd_req:
   name: GL1 Read Requests
-  formula: SUM(GL1C_REQ_READ_sum) / SUM($denom)
-  unit: (Requests + $normUnit)
+  formula: AVG(GL1C_REQ_READ_sum)
+  unit: Requests per kernel
   description: Number of GL1 read requests.
 gl1.stall_gl2_backpressure:
   name: GL1 Cache Stall GL2 Backpressure
@@ -95,8 +95,8 @@ gl1.starve:
     GL0 caching reducing traffic to GL1.
 gl1.total_req:
   name: GL1 Total Requests
-  formula: SUM(GL1C_REQ_sum) / SUM($denom)
-  unit: (Requests + $normUnit)
+  formula: AVG(GL1C_REQ_sum)
+  unit: Requests per kernel
   description: Total requests processed by GL1.
 gl1.util:
   name: GL1 Cache Utilization
@@ -105,6 +105,6 @@ gl1.util:
   description: Percentage of cycles the GL1 is processing requests.
 gl1.wr_req:
   name: GL1 Write Requests
-  formula: SUM(GL1C_REQ_WRITE_sum) / SUM($denom)
-  unit: (Requests + $normUnit)
+  formula: AVG(GL1C_REQ_WRITE_sum)
+  unit: Requests per kernel
   description: Number of GL1 write requests.

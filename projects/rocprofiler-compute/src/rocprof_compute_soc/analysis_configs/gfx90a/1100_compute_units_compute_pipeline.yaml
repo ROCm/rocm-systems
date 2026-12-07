@@ -118,40 +118,40 @@ Panel Config:
         unit: Unit
       metric:
         FLOPs (Total):
-          avg: SUM($valu_f16_flops + $valu_f32_flops + $valu_f64_flops + $mfma_f16_flops + $mfma_bf16_flops + $mfma_f32_flops + $mfma_f64_flops) / SUM($denom)
-          min: MIN(($valu_f16_flops + $valu_f32_flops + $valu_f64_flops + $mfma_f16_flops + $mfma_bf16_flops + $mfma_f32_flops + $mfma_f64_flops) / $denom)
-          max: MAX(($valu_f16_flops + $valu_f32_flops + $valu_f64_flops + $mfma_f16_flops + $mfma_bf16_flops + $mfma_f32_flops + $mfma_f64_flops) / $denom)
-          unit: (FLOPs + $normUnit)
+          avg: AVG($valu_f16_flops + $valu_f32_flops + $valu_f64_flops + $mfma_f16_flops + $mfma_bf16_flops + $mfma_f32_flops + $mfma_f64_flops)
+          min: MIN($valu_f16_flops + $valu_f32_flops + $valu_f64_flops + $mfma_f16_flops + $mfma_bf16_flops + $mfma_f32_flops + $mfma_f64_flops)
+          max: MAX($valu_f16_flops + $valu_f32_flops + $valu_f64_flops + $mfma_f16_flops + $mfma_bf16_flops + $mfma_f32_flops + $mfma_f64_flops)
+          unit: FLOPs per kernel
         IOPs (Total):
-          avg: SUM(64 * (SQ_INSTS_VALU_INT32 + SQ_INSTS_VALU_INT64) + SQ_INSTS_VALU_MFMA_MOPS_I8 * 512) / SUM($denom)
-          min: MIN((64 * (SQ_INSTS_VALU_INT32 + SQ_INSTS_VALU_INT64) + SQ_INSTS_VALU_MFMA_MOPS_I8 * 512) / $denom)
-          max: MAX((64 * (SQ_INSTS_VALU_INT32 + SQ_INSTS_VALU_INT64) + SQ_INSTS_VALU_MFMA_MOPS_I8 * 512) / $denom)
-          unit: (IOPS + $normUnit)
+          avg: AVG(64 * (SQ_INSTS_VALU_INT32 + SQ_INSTS_VALU_INT64) + SQ_INSTS_VALU_MFMA_MOPS_I8 * 512)
+          min: MIN(64 * (SQ_INSTS_VALU_INT32 + SQ_INSTS_VALU_INT64) + SQ_INSTS_VALU_MFMA_MOPS_I8 * 512)
+          max: MAX(64 * (SQ_INSTS_VALU_INT32 + SQ_INSTS_VALU_INT64) + SQ_INSTS_VALU_MFMA_MOPS_I8 * 512)
+          unit: IOPS per kernel
         F16 OPs:
-          avg: SUM(64 * SQ_INSTS_VALU_ADD_F16 + 64 * SQ_INSTS_VALU_MUL_F16 + 64 * SQ_INSTS_VALU_TRANS_F16 + 128 * SQ_INSTS_VALU_FMA_F16 + 512 * SQ_INSTS_VALU_MFMA_MOPS_F16) / SUM($denom)
-          min: MIN((64 * SQ_INSTS_VALU_ADD_F16 + 64 * SQ_INSTS_VALU_MUL_F16 + 64 * SQ_INSTS_VALU_TRANS_F16 + 128 * SQ_INSTS_VALU_FMA_F16 + 512 * SQ_INSTS_VALU_MFMA_MOPS_F16) / $denom)
-          max: MAX((64 * SQ_INSTS_VALU_ADD_F16 + 64 * SQ_INSTS_VALU_MUL_F16 + 64 * SQ_INSTS_VALU_TRANS_F16 + 128 * SQ_INSTS_VALU_FMA_F16 + 512 * SQ_INSTS_VALU_MFMA_MOPS_F16) / $denom)
-          unit: (FLOPs + $normUnit)
+          avg: AVG(64 * SQ_INSTS_VALU_ADD_F16 + 64 * SQ_INSTS_VALU_MUL_F16 + 64 * SQ_INSTS_VALU_TRANS_F16 + 128 * SQ_INSTS_VALU_FMA_F16 + 512 * SQ_INSTS_VALU_MFMA_MOPS_F16)
+          min: MIN(64 * SQ_INSTS_VALU_ADD_F16 + 64 * SQ_INSTS_VALU_MUL_F16 + 64 * SQ_INSTS_VALU_TRANS_F16 + 128 * SQ_INSTS_VALU_FMA_F16 + 512 * SQ_INSTS_VALU_MFMA_MOPS_F16)
+          max: MAX(64 * SQ_INSTS_VALU_ADD_F16 + 64 * SQ_INSTS_VALU_MUL_F16 + 64 * SQ_INSTS_VALU_TRANS_F16 + 128 * SQ_INSTS_VALU_FMA_F16 + 512 * SQ_INSTS_VALU_MFMA_MOPS_F16)
+          unit: FLOPs per kernel
         BF16 OPs:
-          avg: 512 * SUM(SQ_INSTS_VALU_MFMA_MOPS_BF16) / SUM($denom)
-          min: 512 * MIN(SQ_INSTS_VALU_MFMA_MOPS_BF16 / $denom)
-          max: 512 * MAX(SQ_INSTS_VALU_MFMA_MOPS_BF16 / $denom)
-          unit: (FLOPs + $normUnit)
+          avg: 512 * AVG(SQ_INSTS_VALU_MFMA_MOPS_BF16)
+          min: 512 * MIN(SQ_INSTS_VALU_MFMA_MOPS_BF16)
+          max: 512 * MAX(SQ_INSTS_VALU_MFMA_MOPS_BF16)
+          unit: FLOPs per kernel
         F32 OPs:
-          avg: SUM(64 * (SQ_INSTS_VALU_ADD_F32 + SQ_INSTS_VALU_MUL_F32 + SQ_INSTS_VALU_TRANS_F32 + SQ_INSTS_VALU_FMA_F32 * 2) + 512 * SQ_INSTS_VALU_MFMA_MOPS_F32) / SUM($denom)
-          min: MIN((64 * (SQ_INSTS_VALU_ADD_F32 + SQ_INSTS_VALU_MUL_F32 + SQ_INSTS_VALU_TRANS_F32 + SQ_INSTS_VALU_FMA_F32 * 2) + 512 * SQ_INSTS_VALU_MFMA_MOPS_F32) / $denom)
-          max: MAX((64 * (SQ_INSTS_VALU_ADD_F32 + SQ_INSTS_VALU_MUL_F32 + SQ_INSTS_VALU_TRANS_F32 + SQ_INSTS_VALU_FMA_F32 * 2) + 512 * SQ_INSTS_VALU_MFMA_MOPS_F32) / $denom)
-          unit: (FLOPs + $normUnit)
+          avg: AVG(64 * (SQ_INSTS_VALU_ADD_F32 + SQ_INSTS_VALU_MUL_F32 + SQ_INSTS_VALU_TRANS_F32 + SQ_INSTS_VALU_FMA_F32 * 2) + 512 * SQ_INSTS_VALU_MFMA_MOPS_F32)
+          min: MIN(64 * (SQ_INSTS_VALU_ADD_F32 + SQ_INSTS_VALU_MUL_F32 + SQ_INSTS_VALU_TRANS_F32 + SQ_INSTS_VALU_FMA_F32 * 2) + 512 * SQ_INSTS_VALU_MFMA_MOPS_F32)
+          max: MAX(64 * (SQ_INSTS_VALU_ADD_F32 + SQ_INSTS_VALU_MUL_F32 + SQ_INSTS_VALU_TRANS_F32 + SQ_INSTS_VALU_FMA_F32 * 2) + 512 * SQ_INSTS_VALU_MFMA_MOPS_F32)
+          unit: FLOPs per kernel
         F64 OPs:
-          avg: SUM(64 * (SQ_INSTS_VALU_ADD_F64 + SQ_INSTS_VALU_MUL_F64 + SQ_INSTS_VALU_TRANS_F64 + SQ_INSTS_VALU_FMA_F64 * 2) + 512 * SQ_INSTS_VALU_MFMA_MOPS_F64) / SUM($denom)
-          min: MIN((64 * (SQ_INSTS_VALU_ADD_F64 + SQ_INSTS_VALU_MUL_F64 + SQ_INSTS_VALU_TRANS_F64 + SQ_INSTS_VALU_FMA_F64 * 2) + 512 * SQ_INSTS_VALU_MFMA_MOPS_F64) / $denom)
-          max: MAX((64 * (SQ_INSTS_VALU_ADD_F64 + SQ_INSTS_VALU_MUL_F64 + SQ_INSTS_VALU_TRANS_F64 + SQ_INSTS_VALU_FMA_F64 * 2) + 512 * SQ_INSTS_VALU_MFMA_MOPS_F64) / $denom)
-          unit: (FLOPs + $normUnit)
+          avg: AVG(64 * (SQ_INSTS_VALU_ADD_F64 + SQ_INSTS_VALU_MUL_F64 + SQ_INSTS_VALU_TRANS_F64 + SQ_INSTS_VALU_FMA_F64 * 2) + 512 * SQ_INSTS_VALU_MFMA_MOPS_F64)
+          min: MIN(64 * (SQ_INSTS_VALU_ADD_F64 + SQ_INSTS_VALU_MUL_F64 + SQ_INSTS_VALU_TRANS_F64 + SQ_INSTS_VALU_FMA_F64 * 2) + 512 * SQ_INSTS_VALU_MFMA_MOPS_F64)
+          max: MAX(64 * (SQ_INSTS_VALU_ADD_F64 + SQ_INSTS_VALU_MUL_F64 + SQ_INSTS_VALU_TRANS_F64 + SQ_INSTS_VALU_FMA_F64 * 2) + 512 * SQ_INSTS_VALU_MFMA_MOPS_F64)
+          unit: FLOPs per kernel
         INT8 OPs:
-          avg: 512 * SUM(SQ_INSTS_VALU_MFMA_MOPS_I8) / SUM($denom)
-          min: 512 * MIN(SQ_INSTS_VALU_MFMA_MOPS_I8 / $denom)
-          max: 512 * MAX(SQ_INSTS_VALU_MFMA_MOPS_I8 / $denom)
-          unit: (IOPS + $normUnit)
+          avg: 512 * AVG(SQ_INSTS_VALU_MFMA_MOPS_I8)
+          min: 512 * MIN(SQ_INSTS_VALU_MFMA_MOPS_I8)
+          max: 512 * MAX(SQ_INSTS_VALU_MFMA_MOPS_I8)
+          unit: IOPS per kernel
   metrics_description:
     VALU FLOPs: >-
       The total floating-point operations executed per second on the VALU.
@@ -219,16 +219,16 @@ Panel Config:
     SMEM Latency: The average number of round-trip cycles (that is, from issue to
       data return / acknowledgment) required for a SMEM instruction to complete.
     FLOPs (Total): The total number of floating-point operations executed on either
-      the VALU or MFMA units, per normalization unit.
+      the VALU or MFMA units.
     IOPs (Total): The total number of integer operations executed on either the VALU
-      or MFMA units, per normalization unit.
+      or MFMA units.
     F16 OPs: The total number of 16-bit floating-point operations executed on either
-      the VALU or MFMA units, per normalization unit.
+      the VALU or MFMA units.
     BF16 OPs: The total number of 16-bit brain floating-point operations executed
-      on either the VALU or MFMA units, per normalization unit.
+      on either the VALU or MFMA units.
     F32 OPs: The total number of 32-bit floating-point operations executed on either
-      the VALU or MFMA units, per normalization unit.
+      the VALU or MFMA units.
     F64 OPs: The total number of 64-bit floating-point operations executed on either
-      the VALU or MFMA units, per normalization unit.
+      the VALU or MFMA units.
     INT8 OPs: The total number of 8-bit integer operations executed on either the
-      VALU or MFMA units, per normalization unit.
+      VALU or MFMA units.

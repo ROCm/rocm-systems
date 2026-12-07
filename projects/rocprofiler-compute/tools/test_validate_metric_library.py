@@ -383,10 +383,10 @@ def test_set_must_fit_in_one_pass(monkeypatch):
     monkeypatch.setattr(
         validate_metric_library.mi_gpu_specs,
         "get_perfmon_config",
-        lambda arch: {"SQ": 2},
+        lambda arch: {"SQ": 1},
     )
     errors = validate(loader.default_metric_library_dir())
     assert (
-        "[gfx908] set compute_thruput_util: block SQ needs 3 counters "
-        "but one pass holds 2"
+        "[gfx908] set compute_thruput_util: block SQ needs 2 counters "
+        "but one pass holds 1"
     ) in errors

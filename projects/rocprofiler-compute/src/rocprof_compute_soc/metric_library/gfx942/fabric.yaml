@@ -3,7 +3,7 @@ remove:
 fabric.ai_hbm:
   formula: SUM($valu_f16_flops + $valu_f32_flops + $valu_f64_flops + $mfma_f16_flops + $mfma_bf16_flops + $mfma_f32_flops + $mfma_f64_flops + $mfma_f8_flops) / SUM($hbm_read_bytes + $hbm_write_bytes)
 fabric.atomic:
-  formula: SUM(TCC_EA0_ATOMIC_sum) / SUM($denom)
+  formula: AVG(TCC_EA0_ATOMIC_sum)
 fabric.atomic_lat:
   formula: SUM(TCC_EA0_ATOMIC_LEVEL_sum) / SUM(TCC_EA0_ATOMIC_sum)
 fabric.atomic_traffic:
@@ -11,7 +11,7 @@ fabric.atomic_traffic:
 fabric.hbm_bw:
   formula: $hbm_read_bandwidth + $hbm_write_bandwidth
 fabric.hbm_rd:
-  formula: SUM(TCC_EA0_RDREQ_DRAM_sum) / SUM($denom)
+  formula: AVG(TCC_EA0_RDREQ_DRAM_sum)
 fabric.hbm_rd_bw_est:
   name: Estimated HBM Read Bandwidth
   formula: 64 * SUM(TCC_EA0_RDREQ_DRAM_sum) / SUM(End_Timestamp - Start_Timestamp)
@@ -23,7 +23,7 @@ fabric.hbm_rd_bw_est:
 fabric.hbm_rd_traffic:
   formula: 100 * SUM(TCC_EA0_RDREQ_DRAM_sum) / SUM(TCC_EA0_RDREQ_sum)
 fabric.hbm_wr_atomic:
-  formula: SUM(TCC_EA0_WRREQ_DRAM_sum) / SUM($denom)
+  formula: AVG(TCC_EA0_WRREQ_DRAM_sum)
 fabric.hbm_wr_atomic_bw_est:
   name: Estimated HBM Write and Atomic Bandwidth
   formula: 64 * SUM(TCC_EA0_WRREQ_DRAM_sum) / SUM(End_Timestamp - Start_Timestamp)
@@ -36,27 +36,27 @@ fabric.hbm_wr_atomic_traffic:
   formula: 100 * SUM(TCC_EA0_WRREQ_DRAM_sum) / SUM(TCC_EA0_WRREQ_sum)
 fabric.rd_128b:
   name: L2-Fabric Read Requests (128B)
-  formula: SUM(TCC_BUBBLE_sum) / SUM($denom)
-  unit: (Requests + $normUnit)
+  formula: AVG(TCC_BUBBLE_sum)
+  unit: Requests per kernel
   description: >-
     The total number of L2 requests to Infinity Fabric to read 128B of data from any
     memory location.
 fabric.rd_32b:
-  formula: SUM(TCC_EA0_RDREQ_32B_sum) / SUM($denom)
+  formula: AVG(TCC_EA0_RDREQ_32B_sum)
 fabric.rd_64b:
-  formula: AVG((TCC_EA0_RDREQ_sum - TCC_BUBBLE_sum - TCC_EA0_RDREQ_32B_sum) / $denom)
+  formula: AVG(TCC_EA0_RDREQ_sum - TCC_BUBBLE_sum - TCC_EA0_RDREQ_32B_sum)
 fabric.rd_bw:
   formula: SUM(128 * TCC_BUBBLE_sum + 64 * (TCC_EA0_RDREQ_sum - TCC_BUBBLE_sum - TCC_EA0_RDREQ_32B_sum) + 32 * TCC_EA0_RDREQ_32B_sum) / SUM(End_Timestamp - Start_Timestamp)
 fabric.rd_lat:
   formula: SUM(TCC_EA0_RDREQ_LEVEL_sum) / SUM(TCC_EA0_RDREQ_sum)
 fabric.rd_uncached:
-  formula: SUM(TCC_EA0_RD_UNCACHED_32B_sum) / SUM($denom)
+  formula: AVG(TCC_EA0_RD_UNCACHED_32B_sum)
 fabric.remote_rd:
-  formula: SUM(TCC_EA0_RDREQ_sum - TCC_EA0_RDREQ_DRAM_sum) / SUM($denom)
+  formula: AVG(TCC_EA0_RDREQ_sum - TCC_EA0_RDREQ_DRAM_sum)
 fabric.remote_rd_traffic:
   formula: 100 * SUM(TCC_EA0_RDREQ_sum - TCC_EA0_RDREQ_DRAM_sum) / SUM(TCC_EA0_RDREQ_sum)
 fabric.remote_wr_atomic:
-  formula: SUM(TCC_EA0_WRREQ_sum - TCC_EA0_WRREQ_DRAM_sum) / SUM($denom)
+  formula: AVG(TCC_EA0_WRREQ_sum - TCC_EA0_WRREQ_DRAM_sum)
 fabric.remote_wr_atomic_traffic:
   formula: 100 * SUM(TCC_EA0_WRREQ_sum - TCC_EA0_WRREQ_DRAM_sum) / SUM(TCC_EA0_WRREQ_sum)
 fabric.uncached_rd_traffic:
@@ -64,12 +64,12 @@ fabric.uncached_rd_traffic:
 fabric.uncached_wr_atomic_traffic:
   formula: 100 * SUM(TCC_EA0_WR_UNCACHED_32B_sum) / SUM(TCC_EA0_WRREQ_sum)
 fabric.wr_atomic_32b:
-  formula: AVG((TCC_EA0_WRREQ_sum - TCC_EA0_WRREQ_64B_sum) / $denom)
+  formula: AVG(TCC_EA0_WRREQ_sum - TCC_EA0_WRREQ_64B_sum)
 fabric.wr_atomic_64b:
-  formula: SUM(TCC_EA0_WRREQ_64B_sum) / SUM($denom)
+  formula: AVG(TCC_EA0_WRREQ_64B_sum)
 fabric.wr_atomic_bw:
   formula: SUM(TCC_EA0_WRREQ_64B_sum * 64 + (TCC_EA0_WRREQ_sum - TCC_EA0_WRREQ_64B_sum) * 32) / SUM(End_Timestamp - Start_Timestamp)
 fabric.wr_atomic_uncached:
-  formula: SUM(TCC_EA0_WR_UNCACHED_32B_sum) / SUM($denom)
+  formula: AVG(TCC_EA0_WR_UNCACHED_32B_sum)
 fabric.wr_lat:
   formula: SUM(TCC_EA0_WRREQ_LEVEL_sum) / SUM(TCC_EA0_WRREQ_sum)

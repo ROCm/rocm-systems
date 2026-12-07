@@ -97,70 +97,70 @@ Panel Config:
         unit: Unit
       metric:
         Total Requests:
-          avg: SUM(CHC_REQ_sum) / SUM($denom)
-          min: MIN(CHC_REQ_sum / $denom)
-          max: MAX(CHC_REQ_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(CHC_REQ_sum)
+          min: MIN(CHC_REQ_sum)
+          max: MAX(CHC_REQ_sum)
+          unit: Requests per kernel
         Total Requests - Read:
-          avg: SUM(CHC_REQ_READ_sum) / SUM($denom)
-          min: MIN(CHC_REQ_READ_sum / $denom)
-          max: MAX(CHC_REQ_READ_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(CHC_REQ_READ_sum)
+          min: MIN(CHC_REQ_READ_sum)
+          max: MAX(CHC_REQ_READ_sum)
+          unit: Requests per kernel
         Total Requests - 32B Read:
-          avg: SUM(CHC_REQ_READ_32B_sum) / SUM($denom)
-          min: MIN(CHC_REQ_READ_32B_sum / $denom)
-          max: MAX(CHC_REQ_READ_32B_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(CHC_REQ_READ_32B_sum)
+          min: MIN(CHC_REQ_READ_32B_sum)
+          max: MAX(CHC_REQ_READ_32B_sum)
+          unit: Requests per kernel
         Total Requests - 64B Read:
-          avg: SUM(CHC_REQ_READ_64B_sum) / SUM($denom)
-          min: MIN(CHC_REQ_READ_64B_sum / $denom)
-          max: MAX(CHC_REQ_READ_64B_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(CHC_REQ_READ_64B_sum)
+          min: MIN(CHC_REQ_READ_64B_sum)
+          max: MAX(CHC_REQ_READ_64B_sum)
+          unit: Requests per kernel
         Total Requests - 128B Read:
-          avg: SUM(CHC_REQ_READ_128B_sum) / SUM($denom)
-          min: MIN(CHC_REQ_READ_128B_sum / $denom)
-          max: MAX(CHC_REQ_READ_128B_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(CHC_REQ_READ_128B_sum)
+          min: MIN(CHC_REQ_READ_128B_sum)
+          max: MAX(CHC_REQ_READ_128B_sum)
+          unit: Requests per kernel
         Total Requests - 256B Read:
-          avg: SUM(CHC_REQ_READ_256B_sum) / SUM($denom)
-          min: MIN(CHC_REQ_READ_256B_sum / $denom)
-          max: MAX(CHC_REQ_READ_256B_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(CHC_REQ_READ_256B_sum)
+          min: MIN(CHC_REQ_READ_256B_sum)
+          max: MAX(CHC_REQ_READ_256B_sum)
+          unit: Requests per kernel
         Total Requests - Write:
-          avg: SUM(CHC_REQ_WRITE_sum) / SUM($denom)
-          min: MIN(CHC_REQ_WRITE_sum / $denom)
-          max: MAX(CHC_REQ_WRITE_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(CHC_REQ_WRITE_sum)
+          min: MIN(CHC_REQ_WRITE_sum)
+          max: MAX(CHC_REQ_WRITE_sum)
+          unit: Requests per kernel
         Total Requests - 32B Write:
-          avg: SUM(CHC_REQ_WRITE_32B_sum) / SUM($denom)
-          min: MIN(CHC_REQ_WRITE_32B_sum / $denom)
-          max: MAX(CHC_REQ_WRITE_32B_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(CHC_REQ_WRITE_32B_sum)
+          min: MIN(CHC_REQ_WRITE_32B_sum)
+          max: MAX(CHC_REQ_WRITE_32B_sum)
+          unit: Requests per kernel
         Total Requests - 64B Write:
-          avg: SUM(CHC_REQ_WRITE_64B_sum) / SUM($denom)
-          min: MIN(CHC_REQ_WRITE_64B_sum / $denom)
-          max: MAX(CHC_REQ_WRITE_64B_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(CHC_REQ_WRITE_64B_sum)
+          min: MIN(CHC_REQ_WRITE_64B_sum)
+          max: MAX(CHC_REQ_WRITE_64B_sum)
+          unit: Requests per kernel
         Total Requests - 128B Write:
-          avg: SUM(CHC_REQ_WRITE_128B_sum) / SUM($denom)
-          min: MIN(CHC_REQ_WRITE_128B_sum / $denom)
-          max: MAX(CHC_REQ_WRITE_128B_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(CHC_REQ_WRITE_128B_sum)
+          min: MIN(CHC_REQ_WRITE_128B_sum)
+          max: MAX(CHC_REQ_WRITE_128B_sum)
+          unit: Requests per kernel
         Total Requests - 256B Write:
-          avg: SUM(CHC_REQ_WRITE_256B_sum) / SUM($denom)
-          min: MIN(CHC_REQ_WRITE_256B_sum / $denom)
-          max: MAX(CHC_REQ_WRITE_256B_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(CHC_REQ_WRITE_256B_sum)
+          min: MIN(CHC_REQ_WRITE_256B_sum)
+          max: MAX(CHC_REQ_WRITE_256B_sum)
+          unit: Requests per kernel
         Total Requests - Atomic with Return:
-          avg: SUM(CHC_REQ_ATOMIC_WITH_RET_sum) / SUM($denom)
-          min: MIN(CHC_REQ_ATOMIC_WITH_RET_sum / $denom)
-          max: MAX(CHC_REQ_ATOMIC_WITH_RET_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(CHC_REQ_ATOMIC_WITH_RET_sum)
+          min: MIN(CHC_REQ_ATOMIC_WITH_RET_sum)
+          max: MAX(CHC_REQ_ATOMIC_WITH_RET_sum)
+          unit: Requests per kernel
         Total Requests - Atomic without Return:
-          avg: SUM(CHC_REQ_ATOMIC_WITHOUT_RET_sum) / SUM($denom)
-          min: MIN(CHC_REQ_ATOMIC_WITHOUT_RET_sum / $denom)
-          max: MAX(CHC_REQ_ATOMIC_WITHOUT_RET_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(CHC_REQ_ATOMIC_WITHOUT_RET_sum)
+          min: MIN(CHC_REQ_ATOMIC_WITHOUT_RET_sum)
+          max: MAX(CHC_REQ_ATOMIC_WITHOUT_RET_sum)
+          unit: Requests per kernel
   - metric_table:
       id: 1505
       title: CHC Bandwidth and Latency

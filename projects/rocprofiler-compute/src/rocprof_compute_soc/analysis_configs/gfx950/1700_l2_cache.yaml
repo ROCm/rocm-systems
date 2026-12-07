@@ -139,105 +139,105 @@ Panel Config:
           max: 32 * MAX(TCC_ATOMIC_SECTORS_sum / (End_Timestamp - Start_Timestamp))
           unit: Gbps
         Req:
-          avg: SUM(TCC_REQ_sum) / SUM($denom)
-          min: MIN(TCC_REQ_sum / $denom)
-          max: MAX(TCC_REQ_sum / $denom)
-          unit: (Req + $normUnit)
+          avg: AVG(TCC_REQ_sum)
+          min: MIN(TCC_REQ_sum)
+          max: MAX(TCC_REQ_sum)
+          unit: Req per kernel
         Read Req:
-          avg: SUM(TCC_READ_sum) / SUM($denom)
-          min: MIN(TCC_READ_sum / $denom)
-          max: MAX(TCC_READ_sum / $denom)
-          unit: (Req + $normUnit)
+          avg: AVG(TCC_READ_sum)
+          min: MIN(TCC_READ_sum)
+          max: MAX(TCC_READ_sum)
+          unit: Req per kernel
         Write Req:
-          avg: SUM(TCC_WRITE_sum) / SUM($denom)
-          min: MIN(TCC_WRITE_sum / $denom)
-          max: MAX(TCC_WRITE_sum / $denom)
-          unit: (Req + $normUnit)
+          avg: AVG(TCC_WRITE_sum)
+          min: MIN(TCC_WRITE_sum)
+          max: MAX(TCC_WRITE_sum)
+          unit: Req per kernel
         Atomic Req:
-          avg: SUM(TCC_ATOMIC_sum) / SUM($denom)
-          min: MIN(TCC_ATOMIC_sum / $denom)
-          max: MAX(TCC_ATOMIC_sum / $denom)
-          unit: (Req + $normUnit)
+          avg: AVG(TCC_ATOMIC_sum)
+          min: MIN(TCC_ATOMIC_sum)
+          max: MAX(TCC_ATOMIC_sum)
+          unit: Req per kernel
         Streaming Req:
-          avg: SUM(TCC_STREAMING_REQ_sum) / SUM($denom)
-          min: MIN(TCC_STREAMING_REQ_sum / $denom)
-          max: MAX(TCC_STREAMING_REQ_sum / $denom)
-          unit: (Req + $normUnit)
+          avg: AVG(TCC_STREAMING_REQ_sum)
+          min: MIN(TCC_STREAMING_REQ_sum)
+          max: MAX(TCC_STREAMING_REQ_sum)
+          unit: Req per kernel
         Bypass Req:
-          avg: SUM(TCC_BYPASS_REQ_sum) / SUM($denom)
-          min: MIN(TCC_BYPASS_REQ_sum / $denom)
-          max: MAX(TCC_BYPASS_REQ_sum / $denom)
-          unit: (Req + $normUnit)
+          avg: AVG(TCC_BYPASS_REQ_sum)
+          min: MIN(TCC_BYPASS_REQ_sum)
+          max: MAX(TCC_BYPASS_REQ_sum)
+          unit: Req per kernel
         Probe Req:
-          avg: SUM(TCC_PROBE_sum) / SUM($denom)
-          min: MIN(TCC_PROBE_sum / $denom)
-          max: MAX(TCC_PROBE_sum / $denom)
-          unit: (Req + $normUnit)
+          avg: AVG(TCC_PROBE_sum)
+          min: MIN(TCC_PROBE_sum)
+          max: MAX(TCC_PROBE_sum)
+          unit: Req per kernel
         Input Buffer Req:
-          avg: SUM(TCC_IB_REQ_sum) / SUM($denom)
-          min: MIN(TCC_IB_REQ_sum / $denom)
-          max: MAX(TCC_IB_REQ_sum / $denom)
-          unit: (Req + $normUnit)
+          avg: AVG(TCC_IB_REQ_sum)
+          min: MIN(TCC_IB_REQ_sum)
+          max: MAX(TCC_IB_REQ_sum)
+          unit: Req per kernel
         Cache Hit:
           avg: 100 * SUM(TCC_HIT_sum) / SUM(TCC_HIT_sum + TCC_MISS_sum)
           min: 100 * MIN(TCC_HIT_sum / (TCC_HIT_sum + TCC_MISS_sum))
           max: 100 * MAX(TCC_HIT_sum / (TCC_HIT_sum + TCC_MISS_sum))
           unit: Percent
         Hits:
-          avg: SUM(TCC_HIT_sum) / SUM($denom)
-          min: MIN(TCC_HIT_sum / $denom)
-          max: MAX(TCC_HIT_sum / $denom)
-          unit: (Hits + $normUnit)
+          avg: AVG(TCC_HIT_sum)
+          min: MIN(TCC_HIT_sum)
+          max: MAX(TCC_HIT_sum)
+          unit: Hits per kernel
         Misses:
-          avg: SUM(TCC_MISS_sum) / SUM($denom)
-          min: MIN(TCC_MISS_sum / $denom)
-          max: MAX(TCC_MISS_sum / $denom)
-          unit: (Misses + $normUnit)
+          avg: AVG(TCC_MISS_sum)
+          min: MIN(TCC_MISS_sum)
+          max: MAX(TCC_MISS_sum)
+          unit: Misses per kernel
         Writeback:
-          avg: SUM(TCC_WRITEBACK_sum) / SUM($denom)
-          min: MIN(TCC_WRITEBACK_sum / $denom)
-          max: MAX(TCC_WRITEBACK_sum / $denom)
-          unit: (Cachelines + $normUnit)
+          avg: AVG(TCC_WRITEBACK_sum)
+          min: MIN(TCC_WRITEBACK_sum)
+          max: MAX(TCC_WRITEBACK_sum)
+          unit: Cachelines per kernel
         Writeback (Internal):
-          avg: SUM(TCC_NORMAL_WRITEBACK_sum) / SUM($denom)
-          min: MIN(TCC_NORMAL_WRITEBACK_sum / $denom)
-          max: MAX(TCC_NORMAL_WRITEBACK_sum / $denom)
-          unit: (Cachelines + $normUnit)
+          avg: AVG(TCC_NORMAL_WRITEBACK_sum)
+          min: MIN(TCC_NORMAL_WRITEBACK_sum)
+          max: MAX(TCC_NORMAL_WRITEBACK_sum)
+          unit: Cachelines per kernel
         Writeback (vL1D Req):
-          avg: SUM(TCC_ALL_TC_OP_WB_WRITEBACK_sum) / SUM($denom)
-          min: MIN(TCC_ALL_TC_OP_WB_WRITEBACK_sum / $denom)
-          max: MAX(TCC_ALL_TC_OP_WB_WRITEBACK_sum / $denom)
-          unit: (Cachelines + $normUnit)
+          avg: AVG(TCC_ALL_TC_OP_WB_WRITEBACK_sum)
+          min: MIN(TCC_ALL_TC_OP_WB_WRITEBACK_sum)
+          max: MAX(TCC_ALL_TC_OP_WB_WRITEBACK_sum)
+          unit: Cachelines per kernel
         Evict (Internal):
-          avg: SUM(TCC_NORMAL_EVICT_sum) / SUM($denom)
-          min: MIN(TCC_NORMAL_EVICT_sum / $denom)
-          max: MAX(TCC_NORMAL_EVICT_sum / $denom)
-          unit: (Cachelines + $normUnit)
+          avg: AVG(TCC_NORMAL_EVICT_sum)
+          min: MIN(TCC_NORMAL_EVICT_sum)
+          max: MAX(TCC_NORMAL_EVICT_sum)
+          unit: Cachelines per kernel
         Evict (vL1D Req):
-          avg: SUM(TCC_ALL_TC_OP_INV_EVICT_sum) / SUM($denom)
-          min: MIN(TCC_ALL_TC_OP_INV_EVICT_sum / $denom)
-          max: MAX(TCC_ALL_TC_OP_INV_EVICT_sum / $denom)
-          unit: (Cachelines + $normUnit)
+          avg: AVG(TCC_ALL_TC_OP_INV_EVICT_sum)
+          min: MIN(TCC_ALL_TC_OP_INV_EVICT_sum)
+          max: MAX(TCC_ALL_TC_OP_INV_EVICT_sum)
+          unit: Cachelines per kernel
         NC Req:
-          avg: SUM(TCC_NC_REQ_sum) / SUM($denom)
-          min: MIN(TCC_NC_REQ_sum / $denom)
-          max: MAX(TCC_NC_REQ_sum / $denom)
-          unit: (Req + $normUnit)
+          avg: AVG(TCC_NC_REQ_sum)
+          min: MIN(TCC_NC_REQ_sum)
+          max: MAX(TCC_NC_REQ_sum)
+          unit: Req per kernel
         UC Req:
-          avg: SUM(TCC_UC_REQ_sum) / SUM($denom)
-          min: MIN(TCC_UC_REQ_sum / $denom)
-          max: MAX(TCC_UC_REQ_sum / $denom)
-          unit: (Req + $normUnit)
+          avg: AVG(TCC_UC_REQ_sum)
+          min: MIN(TCC_UC_REQ_sum)
+          max: MAX(TCC_UC_REQ_sum)
+          unit: Req per kernel
         CC Req:
-          avg: SUM(TCC_CC_REQ_sum) / SUM($denom)
-          min: MIN(TCC_CC_REQ_sum / $denom)
-          max: MAX(TCC_CC_REQ_sum / $denom)
-          unit: (Req + $normUnit)
+          avg: AVG(TCC_CC_REQ_sum)
+          min: MIN(TCC_CC_REQ_sum)
+          max: MAX(TCC_CC_REQ_sum)
+          unit: Req per kernel
         RW Req:
-          avg: SUM(TCC_RW_REQ_sum) / SUM($denom)
-          min: MIN(TCC_RW_REQ_sum / $denom)
-          max: MAX(TCC_RW_REQ_sum / $denom)
-          unit: (Req + $normUnit)
+          avg: AVG(TCC_RW_REQ_sum)
+          min: MIN(TCC_RW_REQ_sum)
+          max: MAX(TCC_RW_REQ_sum)
+          unit: Req per kernel
   - metric_table:
       id: 1704
       title: L2 Cache Stalls
@@ -249,20 +249,20 @@ Panel Config:
         unit: Unit
       metric:
         Stalled on Latency FIFO:
-          avg: SUM(TCC_LATENCY_FIFO_FULL_sum) / SUM($denom)
-          min: MIN(TCC_LATENCY_FIFO_FULL_sum / $denom)
-          max: MAX(TCC_LATENCY_FIFO_FULL_sum / $denom)
-          unit: (Cycles + $normUnit)
+          avg: AVG(TCC_LATENCY_FIFO_FULL_sum)
+          min: MIN(TCC_LATENCY_FIFO_FULL_sum)
+          max: MAX(TCC_LATENCY_FIFO_FULL_sum)
+          unit: Cycles per kernel
         Stalled on Write Data FIFO:
-          avg: SUM(TCC_SRC_FIFO_FULL_sum) / SUM($denom)
-          min: MIN(TCC_SRC_FIFO_FULL_sum / $denom)
-          max: MAX(TCC_SRC_FIFO_FULL_sum / $denom)
-          unit: (Cycles + $normUnit)
+          avg: AVG(TCC_SRC_FIFO_FULL_sum)
+          min: MIN(TCC_SRC_FIFO_FULL_sum)
+          max: MAX(TCC_SRC_FIFO_FULL_sum)
+          unit: Cycles per kernel
         Input Buffer Stalled on L2:
-          avg: SUM(TCC_IB_STALL_sum) / SUM($denom)
-          min: MIN(TCC_IB_STALL_sum / $denom)
-          max: MAX(TCC_IB_STALL_sum / $denom)
-          unit: (Cycles + $normUnit)
+          avg: AVG(TCC_IB_STALL_sum)
+          min: MIN(TCC_IB_STALL_sum)
+          max: MAX(TCC_IB_STALL_sum)
+          unit: Cycles per kernel
   - metric_table:
       id: 1705
       title: L2 - Fabric Interface stalls
@@ -335,25 +335,25 @@ Panel Config:
         unit: Unit
       metric:
         Read (32B):
-          avg: SUM(TCC_EA0_RDREQ_32B_sum) / SUM($denom)
-          min: MIN(TCC_EA0_RDREQ_32B_sum / $denom)
-          max: MAX(TCC_EA0_RDREQ_32B_sum / $denom)
-          unit: (Req + $normUnit)
+          avg: AVG(TCC_EA0_RDREQ_32B_sum)
+          min: MIN(TCC_EA0_RDREQ_32B_sum)
+          max: MAX(TCC_EA0_RDREQ_32B_sum)
+          unit: Req per kernel
         Read (64B):
-          avg: SUM(TCC_EA0_RDREQ_64B_sum) / SUM($denom)
-          min: MIN(TCC_EA0_RDREQ_64B_sum / $denom)
-          max: MAX(TCC_EA0_RDREQ_64B_sum / $denom)
-          unit: (Req + $normUnit)
+          avg: AVG(TCC_EA0_RDREQ_64B_sum)
+          min: MIN(TCC_EA0_RDREQ_64B_sum)
+          max: MAX(TCC_EA0_RDREQ_64B_sum)
+          unit: Req per kernel
         Read (128B):
-          avg: SUM(TCC_EA0_RDREQ_128B_sum) / SUM($denom)
-          min: MIN(TCC_EA0_RDREQ_128B_sum / $denom)
-          max: MAX(TCC_EA0_RDREQ_128B_sum / $denom)
-          unit: (Req + $normUnit)
+          avg: AVG(TCC_EA0_RDREQ_128B_sum)
+          min: MIN(TCC_EA0_RDREQ_128B_sum)
+          max: MAX(TCC_EA0_RDREQ_128B_sum)
+          unit: Req per kernel
         Read (Uncached):
-          avg: SUM(TCC_EA0_RD_UNCACHED_32B_sum) / SUM($denom)
-          min: MIN(TCC_EA0_RD_UNCACHED_32B_sum / $denom)
-          max: MAX(TCC_EA0_RD_UNCACHED_32B_sum / $denom)
-          unit: (Req + $normUnit)
+          avg: AVG(TCC_EA0_RD_UNCACHED_32B_sum)
+          min: MIN(TCC_EA0_RD_UNCACHED_32B_sum)
+          max: MAX(TCC_EA0_RD_UNCACHED_32B_sum)
+          unit: Req per kernel
         Read Bandwidth - PCIe:
           avg: 32 * SUM(TCC_EA0_RDREQ_IO_32B_sum) / SUM(End_Timestamp - Start_Timestamp)
           min: 32 * MIN(TCC_EA0_RDREQ_IO_32B_sum / (End_Timestamp - Start_Timestamp))
@@ -370,20 +370,20 @@ Panel Config:
           max: 32 * MAX(TCC_EA0_RDREQ_DRAM_32B_sum / (End_Timestamp - Start_Timestamp))
           unit: Gbps
         Write and Atomic (32B):
-          avg: AVG((TCC_EA0_WRREQ_sum - TCC_EA0_WRREQ_64B_sum) / $denom)
-          min: MIN((TCC_EA0_WRREQ_sum - TCC_EA0_WRREQ_64B_sum) / $denom)
-          max: MAX((TCC_EA0_WRREQ_sum - TCC_EA0_WRREQ_64B_sum) / $denom)
-          unit: (Req + $normUnit)
+          avg: AVG(TCC_EA0_WRREQ_sum - TCC_EA0_WRREQ_64B_sum)
+          min: MIN(TCC_EA0_WRREQ_sum - TCC_EA0_WRREQ_64B_sum)
+          max: MAX(TCC_EA0_WRREQ_sum - TCC_EA0_WRREQ_64B_sum)
+          unit: Req per kernel
         Write and Atomic (Uncached):
-          avg: SUM(TCC_EA0_WR_UNCACHED_32B_sum) / SUM($denom)
-          min: MIN(TCC_EA0_WR_UNCACHED_32B_sum / $denom)
-          max: MAX(TCC_EA0_WR_UNCACHED_32B_sum / $denom)
-          unit: (Req + $normUnit)
+          avg: AVG(TCC_EA0_WR_UNCACHED_32B_sum)
+          min: MIN(TCC_EA0_WR_UNCACHED_32B_sum)
+          max: MAX(TCC_EA0_WR_UNCACHED_32B_sum)
+          unit: Req per kernel
         Write and Atomic (64B):
-          avg: SUM(TCC_EA0_WRREQ_64B_sum) / SUM($denom)
-          min: MIN(TCC_EA0_WRREQ_64B_sum / $denom)
-          max: MAX(TCC_EA0_WRREQ_64B_sum / $denom)
-          unit: (Req + $normUnit)
+          avg: AVG(TCC_EA0_WRREQ_64B_sum)
+          min: MIN(TCC_EA0_WRREQ_64B_sum)
+          max: MAX(TCC_EA0_WRREQ_64B_sum)
+          unit: Req per kernel
         Write Bandwidth - PCIe:
           avg: 32 * SUM(TCC_EA0_WRREQ_WRITE_IO_32B_sum) / SUM(End_Timestamp - Start_Timestamp)
           min: 32 * MIN(TCC_EA0_WRREQ_WRITE_IO_32B_sum / (End_Timestamp - Start_Timestamp))
@@ -400,10 +400,10 @@ Panel Config:
           max: 32 * MAX(TCC_EA0_WRREQ_WRITE_DRAM_32B_sum / (End_Timestamp - Start_Timestamp))
           unit: Gbps
         Atomic:
-          avg: SUM(TCC_EA0_ATOMIC_sum) / SUM($denom)
-          min: MIN(TCC_EA0_ATOMIC_sum / $denom)
-          max: MAX(TCC_EA0_ATOMIC_sum / $denom)
-          unit: (Req + $normUnit)
+          avg: AVG(TCC_EA0_ATOMIC_sum)
+          min: MIN(TCC_EA0_ATOMIC_sum)
+          max: MAX(TCC_EA0_ATOMIC_sum)
+          unit: Req per kernel
         Atomic Bandwidth - PCIe:
           avg: 32 * SUM(TCC_EA0_WRREQ_ATOMIC_IO_32B_sum) / SUM(End_Timestamp - Start_Timestamp)
           min: 32 * MIN(TCC_EA0_WRREQ_ATOMIC_IO_32B_sum / (End_Timestamp - Start_Timestamp))
@@ -504,7 +504,7 @@ Panel Config:
     Atomic Bandwidth: Total number of bytes looked up in the L2 cache for atomic requests,
       divided by total duration.
     Req: The total number of incoming requests to the L2 from all clients for all
-      request types, per normalization unit.
+      request types.
     Read Req: The total number of read requests to the L2 from all clients.
     Write Req: The total number of write requests to the L2 from all clients.
     Atomic Req: The total number of atomic requests (with and without return) to the
@@ -536,15 +536,15 @@ Panel Config:
       or atomic built-ins) by the command processor's memory acquire/release fences,
       or for other internal hardware reasons.
     Writeback (Internal): The total number of L2 cache lines written back to memory
-      for internal hardware reasons, per normalization unit.
+      for internal hardware reasons.
     Writeback (vL1D Req): The total number of L2 cache lines written back to memory
-      due to requests initiated by the vL1D cache, per normalization unit.
+      due to requests initiated by the vL1D cache.
     Evict (Internal): The total number of L2 cache lines evicted from the cache due
-      to capacity limits, per normalization unit.
+      to capacity limits.
     Evict (vL1D Req): The total number of L2 cache lines evicted from the cache due
-      to invalidation requests initiated by the vL1D cache, per normalization unit.
+      to invalidation requests initiated by the vL1D cache.
     NC Req: The total number of requests to the L2 to Not-hardware-Coherent (NC) memory
-      allocations, per normalization unit.
+      allocations.
     UC Req: The total number of requests to the L2 that go to Uncached (UC) memory
       allocations.
     CC Req: The total number of requests to the L2 that go to Coherently Cacheable
@@ -555,13 +555,13 @@ Panel Config:
       on write or atomic requests to any memory location because too many write/atomic
       requests were currently in flight, as a percent of the total active L2 cycles.
     Read (32B): The total number of L2 requests to Infinity Fabric to read 32B of
-      data from any memory location, per normalization unit.
+      data from any memory location.
     Read (64B): The total number of L2 requests to Infinity Fabric to read 64B of
-      data from any memory location, per normalization unit.
+      data from any memory location.
     Read (128B): The total number of L2 requests to Infinity Fabric to read 128B
-      of data from any memory location, per normalization unit.
+      of data from any memory location.
     Read (Uncached): The total number of L2 requests to Infinity Fabric to read uncached
-      data from any memory location, per normalization unit. 64B requests for uncached
+      data from any memory location. 64B requests for uncached
       data are counted as two 32B uncached data requests.
     Read Bandwidth - PCIe: Total number of bytes due to L2 read requests due to PCIe
       traffic, divided by total duration. See docs for more detail.
@@ -571,14 +571,11 @@ Panel Config:
     Read Bandwidth - HBM: Total number of bytes due to L2 read requests due to HBM
       traffic, divided by total duration. See docs for more detail.
     Write and Atomic (32B): The total number of L2 requests to Infinity Fabric to
-      write or atomically update 32B of data to any memory location, per normalization
-      unit.
+      write or atomically update 32B of data to any memory location.
     Write and Atomic (Uncached): The total number of L2 requests to Infinity Fabric
-      to write or atomically update 32B or 64B of uncached data, per normalization
-      unit.
+      to write or atomically update 32B or 64B of uncached data.
     Write and Atomic (64B): The total number of L2 requests to Infinity Fabric to
-      write or atomically update 64B of data in any memory location, per normalization
-      unit.
+      write or atomically update 64B of data in any memory location.
     Write Bandwidth - PCIe: Total number of bytes due to L2 write requests due to
       PCIe traffic, divided by total duration. See docs for more detail.
     "Write Bandwidth - Infinity Fabric\u2122": Total number of bytes due to L2 write
@@ -594,7 +591,7 @@ Panel Config:
     Atomic Bandwidth - HBM: Total number of bytes due to L2 atomic requests due to
       HBM traffic, divided by total duration. See docs for more detail.
     Atomic: The total number of L2 requests to Infinity Fabric to atomically update
-      32B or 64B of data in any memory location, per normalization unit. See Request
+      32B or 64B of data in any memory location. See Request
       flow for more detail. Note that on current CDNA accelerators, such as the MI2XX,
       requests are only considered atomic by Infinity Fabric if they are targeted
       at non-write-cacheable memory, such as fine-grained memory allocations or uncached

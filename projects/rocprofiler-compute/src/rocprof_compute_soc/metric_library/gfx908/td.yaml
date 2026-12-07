@@ -1,7 +1,7 @@
 td.atomic_insts:
   name: TD Atomic Instructions
-  formula: SUM(TD_ATOMIC_WAVEFRONT_sum) / SUM($denom)
-  unit: (Instructions + $normUnit)
+  formula: AVG(TD_ATOMIC_WAVEFRONT_sum)
+  unit: Instructions per kernel
   description: >-
     The number of atomic instructions submitted to the data-return unit by the address
     processor summed over all compute units on the accelerator. This is expected to be
@@ -15,15 +15,15 @@ td.busy:
     waiting on data to return to the CU.
 td.coalescable_insts:
   name: TD Coalescable Instructions
-  formula: SUM(TD_COALESCABLE_WAVEFRONT_sum) / SUM($denom)
-  unit: (Instructions + $normUnit)
+  formula: AVG(TD_COALESCABLE_WAVEFRONT_sum)
+  unit: Instructions per kernel
   description: >-
     The number of instructions submitted to the data-return unit by the address
     processor that were found to be coalescable.
 td.rd_insts:
   name: TD Read Instructions
-  formula: SUM($td_load_wavefronts - $td_store_and_atomic_wavefronts) / SUM($denom)
-  unit: (Instructions + $normUnit)
+  formula: AVG($td_load_wavefronts - $td_store_and_atomic_wavefronts)
+  unit: Instructions per kernel
   description: >-
     The number of read instructions submitted to the data-return unit by the address
     processor summed over all compute units on the accelerator. This is expected to be
@@ -37,8 +37,8 @@ td.tc_stall:
     returned from the vL1D Cache RAM.
 td.wr_insts:
   name: TD Write Instructions
-  formula: SUM(TD_STORE_WAVEFRONT_sum) / SUM($denom)
-  unit: (Instructions + $normUnit)
+  formula: AVG(TD_STORE_WAVEFRONT_sum)
+  unit: Instructions per kernel
   description: >-
     The number of store instructions submitted to the data-return unit by the address
     processor summed over all compute units on the accelerator. This is expected to be

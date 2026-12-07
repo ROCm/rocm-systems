@@ -30,10 +30,10 @@ Panel Config:
           max: 100 * MAX(GL1A_RET_PATH_BUSY_sum / GL1A_CYCLE_sum)
           unit: Percent
         GL1A Requests:
-          avg: SUM(GL1A_ARB_REQUESTS_sum) / SUM($denom)
-          min: MIN(GL1A_ARB_REQUESTS_sum / $denom)
-          max: MAX(GL1A_ARB_REQUESTS_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(GL1A_ARB_REQUESTS_sum)
+          min: MIN(GL1A_ARB_REQUESTS_sum)
+          max: MAX(GL1A_ARB_REQUESTS_sum)
+          unit: Requests per kernel
         GL1A Request Latency:
           avg: SUM(GL1A_REQ_INFLIGHT_LEVEL_sum) / SUM(GL1A_ARB_REQUESTS_sum)
           min: MIN(GL1A_REQ_INFLIGHT_LEVEL_sum / GL1A_ARB_REQUESTS_sum)
@@ -77,30 +77,30 @@ Panel Config:
         unit: Unit
       metric:
         GL1C Requests:
-          avg: SUM(GL1C_REQ_sum) / SUM($denom)
-          min: MIN(GL1C_REQ_sum / $denom)
-          max: MAX(GL1C_REQ_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(GL1C_REQ_sum)
+          min: MIN(GL1C_REQ_sum)
+          max: MAX(GL1C_REQ_sum)
+          unit: Requests per kernel
         GL1C Requests - Read:
-          avg: SUM(GL1C_REQ_READ_sum) / SUM($denom)
-          min: MIN(GL1C_REQ_READ_sum / $denom)
-          max: MAX(GL1C_REQ_READ_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(GL1C_REQ_READ_sum)
+          min: MIN(GL1C_REQ_READ_sum)
+          max: MAX(GL1C_REQ_READ_sum)
+          unit: Requests per kernel
         GL1C Requests - Write:
-          avg: SUM(GL1C_REQ_WRITE_sum) / SUM($denom)
-          min: MIN(GL1C_REQ_WRITE_sum / $denom)
-          max: MAX(GL1C_REQ_WRITE_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(GL1C_REQ_WRITE_sum)
+          min: MIN(GL1C_REQ_WRITE_sum)
+          max: MAX(GL1C_REQ_WRITE_sum)
+          unit: Requests per kernel
         GL1C Requests - Atomic with Return:
-          avg: SUM(GL1C_REQ_ATOMIC_WITH_RET_sum) / SUM($denom)
-          min: MIN(GL1C_REQ_ATOMIC_WITH_RET_sum / $denom)
-          max: MAX(GL1C_REQ_ATOMIC_WITH_RET_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(GL1C_REQ_ATOMIC_WITH_RET_sum)
+          min: MIN(GL1C_REQ_ATOMIC_WITH_RET_sum)
+          max: MAX(GL1C_REQ_ATOMIC_WITH_RET_sum)
+          unit: Requests per kernel
         GL1C Requests - Atomic without Return:
-          avg: SUM(GL1C_REQ_ATOMIC_WITHOUT_RET_sum) / SUM($denom)
-          min: MIN(GL1C_REQ_ATOMIC_WITHOUT_RET_sum / $denom)
-          max: MAX(GL1C_REQ_ATOMIC_WITHOUT_RET_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(GL1C_REQ_ATOMIC_WITHOUT_RET_sum)
+          min: MIN(GL1C_REQ_ATOMIC_WITHOUT_RET_sum)
+          max: MAX(GL1C_REQ_ATOMIC_WITHOUT_RET_sum)
+          unit: Requests per kernel
   - metric_table:
       id: 1104
       title: GL1C Request Bandwidth
@@ -137,15 +137,15 @@ Panel Config:
           max: 100 * MAX(GL1C_MULTICAST_TRACKER_DEPLETS_sum / GL1C_BUSY_sum)
           unit: Percent
         GL1C Multicast Request - 128B:
-          avg: SUM(GL1C_REQ_MULTICAST_128B_sum) / SUM($denom)
-          min: MIN(GL1C_REQ_MULTICAST_128B_sum / $denom)
-          max: MAX(GL1C_REQ_MULTICAST_128B_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(GL1C_REQ_MULTICAST_128B_sum)
+          min: MIN(GL1C_REQ_MULTICAST_128B_sum)
+          max: MAX(GL1C_REQ_MULTICAST_128B_sum)
+          unit: Requests per kernel
         GL1C Multicast Request - 256B:
-          avg: SUM(GL1C_REQ_MULTICAST_256B_sum) / SUM($denom)
-          min: MIN(GL1C_REQ_MULTICAST_256B_sum / $denom)
-          max: MAX(GL1C_REQ_MULTICAST_256B_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(GL1C_REQ_MULTICAST_256B_sum)
+          min: MIN(GL1C_REQ_MULTICAST_256B_sum)
+          max: MAX(GL1C_REQ_MULTICAST_256B_sum)
+          unit: Requests per kernel
         GL1C Request Bandwidth - Multicast:
           avg: SUM(GL1C_REQ_MULTICAST_128B_sum * 128 + GL1C_REQ_MULTICAST_256B_sum * 256) / SUM(End_Timestamp - Start_Timestamp)
           min: MIN((GL1C_REQ_MULTICAST_128B_sum * 128 + GL1C_REQ_MULTICAST_256B_sum * 256) / (End_Timestamp - Start_Timestamp))
@@ -188,55 +188,55 @@ Panel Config:
         unit: Unit
       metric:
         GL1C-GLARB Read Requests:
-          avg: SUM(GL1C_GL2_REQ_READ_sum) / SUM($denom)
-          min: MIN(GL1C_GL2_REQ_READ_sum / $denom)
-          max: MAX(GL1C_GL2_REQ_READ_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(GL1C_GL2_REQ_READ_sum)
+          min: MIN(GL1C_GL2_REQ_READ_sum)
+          max: MAX(GL1C_GL2_REQ_READ_sum)
+          unit: Requests per kernel
         GL1C-GLARB Read Requests - 32B:
-          avg: SUM(GL1C_GL2_REQ_READ_32B_sum) / SUM($denom)
-          min: MIN(GL1C_GL2_REQ_READ_32B_sum / $denom)
-          max: MAX(GL1C_GL2_REQ_READ_32B_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(GL1C_GL2_REQ_READ_32B_sum)
+          min: MIN(GL1C_GL2_REQ_READ_32B_sum)
+          max: MAX(GL1C_GL2_REQ_READ_32B_sum)
+          unit: Requests per kernel
         GL1C-GLARB Read Requests - 64B:
-          avg: SUM(GL1C_GL2_REQ_READ_64B_sum) / SUM($denom)
-          min: MIN(GL1C_GL2_REQ_READ_64B_sum / $denom)
-          max: MAX(GL1C_GL2_REQ_READ_64B_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(GL1C_GL2_REQ_READ_64B_sum)
+          min: MIN(GL1C_GL2_REQ_READ_64B_sum)
+          max: MAX(GL1C_GL2_REQ_READ_64B_sum)
+          unit: Requests per kernel
         GL1C-GLARB Read Requests - 128B:
-          avg: SUM(GL1C_GL2_REQ_READ_128B_sum) / SUM($denom)
-          min: MIN(GL1C_GL2_REQ_READ_128B_sum / $denom)
-          max: MAX(GL1C_GL2_REQ_READ_128B_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(GL1C_GL2_REQ_READ_128B_sum)
+          min: MIN(GL1C_GL2_REQ_READ_128B_sum)
+          max: MAX(GL1C_GL2_REQ_READ_128B_sum)
+          unit: Requests per kernel
         GL1C-GLARB Read Requests - 256B:
-          avg: SUM(GL1C_GL2_REQ_READ_256B_sum) / SUM($denom)
-          min: MIN(GL1C_GL2_REQ_READ_256B_sum / $denom)
-          max: MAX(GL1C_GL2_REQ_READ_256B_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(GL1C_GL2_REQ_READ_256B_sum)
+          min: MIN(GL1C_GL2_REQ_READ_256B_sum)
+          max: MAX(GL1C_GL2_REQ_READ_256B_sum)
+          unit: Requests per kernel
         GL1C-GLARB Write Requests:
-          avg: SUM(GL1C_GL2_REQ_WRITE_sum) / SUM($denom)
-          min: MIN(GL1C_GL2_REQ_WRITE_sum / $denom)
-          max: MAX(GL1C_GL2_REQ_WRITE_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(GL1C_GL2_REQ_WRITE_sum)
+          min: MIN(GL1C_GL2_REQ_WRITE_sum)
+          max: MAX(GL1C_GL2_REQ_WRITE_sum)
+          unit: Requests per kernel
         GL1C-GLARB Write Requests - 32B:
-          avg: SUM(GL1C_GL2_REQ_WRITE_32B_sum) / SUM($denom)
-          min: MIN(GL1C_GL2_REQ_WRITE_32B_sum / $denom)
-          max: MAX(GL1C_GL2_REQ_WRITE_32B_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(GL1C_GL2_REQ_WRITE_32B_sum)
+          min: MIN(GL1C_GL2_REQ_WRITE_32B_sum)
+          max: MAX(GL1C_GL2_REQ_WRITE_32B_sum)
+          unit: Requests per kernel
         GL1C-GLARB Write Requests - 64B:
-          avg: SUM(GL1C_GL2_REQ_WRITE_64B_sum) / SUM($denom)
-          min: MIN(GL1C_GL2_REQ_WRITE_64B_sum / $denom)
-          max: MAX(GL1C_GL2_REQ_WRITE_64B_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(GL1C_GL2_REQ_WRITE_64B_sum)
+          min: MIN(GL1C_GL2_REQ_WRITE_64B_sum)
+          max: MAX(GL1C_GL2_REQ_WRITE_64B_sum)
+          unit: Requests per kernel
         GL1C-GLARB Write Requests - 128B:
-          avg: SUM(GL1C_GL2_REQ_WRITE_128B_sum) / SUM($denom)
-          min: MIN(GL1C_GL2_REQ_WRITE_128B_sum / $denom)
-          max: MAX(GL1C_GL2_REQ_WRITE_128B_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(GL1C_GL2_REQ_WRITE_128B_sum)
+          min: MIN(GL1C_GL2_REQ_WRITE_128B_sum)
+          max: MAX(GL1C_GL2_REQ_WRITE_128B_sum)
+          unit: Requests per kernel
         GL1C-GLARB Write Requests - 256B:
-          avg: SUM(GL1C_GL2_REQ_WRITE_256B_sum) / SUM($denom)
-          min: MIN(GL1C_GL2_REQ_WRITE_256B_sum / $denom)
-          max: MAX(GL1C_GL2_REQ_WRITE_256B_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(GL1C_GL2_REQ_WRITE_256B_sum)
+          min: MIN(GL1C_GL2_REQ_WRITE_256B_sum)
+          max: MAX(GL1C_GL2_REQ_WRITE_256B_sum)
+          unit: Requests per kernel
         GL1C-GLARB Read Latency:
           avg: SUM(GL1C_GL2_REQ_READ_LEVEL_sum) / SUM(GL1C_GL2_REQ_READ_sum)
           min: MIN(GL1C_GL2_REQ_READ_LEVEL_sum / GL1C_GL2_REQ_READ_sum)
@@ -258,10 +258,10 @@ Panel Config:
           max: MAX(GL1C_GL2_REQ_WRITE_32B_DATA_BEATS_sum * 32 / (End_Timestamp - Start_Timestamp))
           unit: GB/s
         GL1C-GLARB Write ACKs:
-          avg: SUM(GL1C_GL2_RET_ACK_sum) / SUM($denom)
-          min: MIN(GL1C_GL2_RET_ACK_sum / $denom)
-          max: MAX(GL1C_GL2_RET_ACK_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(GL1C_GL2_RET_ACK_sum)
+          min: MIN(GL1C_GL2_RET_ACK_sum)
+          max: MAX(GL1C_GL2_RET_ACK_sum)
+          unit: Count per kernel
   metrics_description:
     GL1A Utilization: >-
       Percentage of cycles the GL1 Arbiter is processing requests from GL0.

@@ -80,8 +80,8 @@ Memory chart - Instruction Cache:
     rst: Percentage of instruction cache accesses that are serviced from cache without fetching from the GL1 cache. High hit rates indicate good instruction locality. Low hit rates may indicate large kernels exceeding instruction cache capacity or divergent branches.
     unit: Percent
   ICache Requests:
-    rst: 'Count of instruction-cache (SQC ICache) requests issued, per normalization unit. Formula: SQC_ICACHE_REQ_sum / $denom'
-    unit: Requests per Normalization Unit
+    rst: 'Count of instruction-cache (SQC ICache) requests issued. Formula: SQC_ICACHE_REQ_sum'
+    unit: Requests per kernel
   ICache-GL1 Read Bandwidth:
     rst: Bytes per second of read traffic from the instruction path toward GL1 (texture-cache path instruction requests), using 128 B per SQC_TC_INST_REQ event.
     unit: Bytes/s
@@ -94,15 +94,15 @@ Memory chart - TCP Cache:
     rst: Percentage of GL0 vector cache (TCP Cache) requests serviced from cache. TCP Cache is the first-level cache for vector memory operations. Higher hit rates reduce traffic to the GL1 cache and lower memory access latency for vector operations.
     unit: Percent
   TCP Read Requests:
-    rst: TCP read requests per normalization unit (TCP_REQ_READ_sum).
-    unit: Requests per Normalization Unit
+    rst: TCP read requests (TCP_REQ_READ_sum).
+    unit: Requests per kernel
   TCP Write Requests:
-    rst: TCP write requests per normalization unit (TCP_REQ_WRITE_sum).
-    unit: Requests per Normalization Unit
+    rst: TCP write requests (TCP_REQ_WRITE_sum).
+    unit: Requests per kernel
 Memory chart - LDS (Local Data Share):
   LDS Instructions:
     rst: Number of LDS instructions issued by the shader, including FLAT instructions that resolve to LDS. This counts instructions rather than data movement, so it does not distinguish reads from writes.
-    unit: Instructions per Normalization Unit
+    unit: Instructions per kernel
   LDS Utilization:
     rst: Percentage of the LDS cycle budget across all CUs spent servicing indexed (non-direct, non-interpolation) accesses, measured over GPU-active cycles. Because two CUs share a workgroup processor's LDS, a saturated LDS reads well below 100% on this architecture.
     unit: Percent
@@ -137,17 +137,17 @@ Memory chart - GCEA to System Memory:
     rst: 'Percent of GCEA sample cycles the System Arbiter (SARB) was stalled. Formula: 100 * GCEA_SARB_STALLED_sum / GCEA_ALWAYS_COUNT_sum.'
     unit: Percent
   DRAM Read Requests:
-    rst: DRAM read requests per client group from the GCEA memory path (GCEA_RDRAM_REQ_PER_CLIGRP_sum / $denom).
-    unit: Requests per Normalization Unit
+    rst: DRAM read requests per client group from the GCEA memory path (GCEA_RDRAM_REQ_PER_CLIGRP_sum).
+    unit: Requests per kernel
   DRAM Write Requests:
-    rst: DRAM write requests per client group from the GCEA memory path (GCEA_WDRAM_REQ_PER_CLIGRP_sum / $denom).
-    unit: Requests per Normalization Unit
+    rst: DRAM write requests per client group from the GCEA memory path (GCEA_WDRAM_REQ_PER_CLIGRP_sum).
+    unit: Requests per kernel
   Read Returns:
-    rst: Valid read-return events on the GCEA return path per normalization unit (GCEA_RRET_VLD_sum / $denom).
-    unit: Count per Normalization Unit
+    rst: Valid read-return events on the GCEA return path (GCEA_RRET_VLD_sum).
+    unit: Count per kernel
   Write Returns:
-    rst: Valid write-return events on the GCEA return path per normalization unit (GCEA_WRET_VLD_sum / $denom).
-    unit: Count per Normalization Unit
+    rst: Valid write-return events on the GCEA return path (GCEA_WRET_VLD_sum).
+    unit: Count per kernel
 Roofline Performance Rates:
   VALU FLOPs:
     rst: 'Floating-point operations per second on the VALU. Peak is based on FP32 FMA single-issue (128 FLOPs/CU/cycle). VOPD dual-issue doubles throughput: FP32 to 256, FP16 packed to 512 FLOPs/CU/cycle. Uses aggregate instruction counter.'
@@ -206,36 +206,36 @@ CPC Interface Utilization:
 MEC Stall Cycles:
   ME1 Stall on RCIU Ready:
     rst: Cycles the Micro Engine is stalled waiting for the Register Cache Interface Unit. High stall counts may indicate register allocation bottlenecks or excessive register pressure during command processing.
-    unit: Cycles per Normalization Unit
+    unit: Cycles per kernel
   ME1 Stall on Memory Read:
     rst: Cycles the Micro Engine is stalled waiting for memory read operations to complete. High stall counts indicate memory latency is impacting command processing throughput.
-    unit: Cycles per Normalization Unit
+    unit: Cycles per kernel
   ME1 Stall on Memory Write:
     rst: Cycles the Micro Engine is stalled waiting for memory write operations to complete. High stall counts may indicate memory bandwidth saturation or write queue pressure.
-    unit: Cycles per Normalization Unit
+    unit: Cycles per kernel
   ME1 Stall on ROQ Data:
     rst: Cycles the Micro Engine is stalled waiting for data from the Ring Output Queue. High stall counts may indicate command stream processing bottlenecks.
-    unit: Cycles per Normalization Unit
+    unit: Cycles per kernel
 CPC Memory Requests:
   TCIU Read Requests:
     rst: Number of read requests issued by the command processor through the texture cache interface. These requests fetch command buffer data and kernel arguments.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   TCIU Write Requests:
     rst: Number of write requests issued by the command processor through the texture cache interface. These handle completion signals and status updates.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   GUS Read Requests:
     rst: Number of read requests to the Global Unified Shader memory interface. This path handles direct memory access for command processor operations.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   GUS Write Requests:
     rst: Number of write requests to the Global Unified Shader memory interface. High write counts may indicate frequent state updates or completion notifications.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
 MEC Instruction Cache:
   Instruction Cache Hits:
     rst: Number of Micro Engine instruction fetches serviced from the instruction cache. Higher hit counts indicate good instruction locality in command processing code.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   Instruction Cache Misses:
     rst: Number of Micro Engine instruction fetches that missed in the instruction cache. High miss counts increase command processing latency due to memory fetches.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   Instruction Cache Hit Rate:
     rst: Percentage of Micro Engine instruction fetches that hit in cache. High hit rates are essential for efficient command processing. Low rates may indicate complex or large command processing routines.
     unit: Percent
@@ -246,7 +246,7 @@ SPI Utilization:
 Wave Dispatch Statistics:
   Compute Wave Dispatches:
     rst: Total number of compute wavefronts dispatched by the Shader Processor Input. This represents the work scheduled for execution on the shader engines. Compare with completed waves to identify dispatch-related bottlenecks.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   Wave Dispatch Rate:
     rst: Average wavefronts dispatched per GPU active cycle. Values greater than one indicate parallel dispatch across multiple shader engines. Low dispatch rates may indicate workload submission bottlenecks or insufficient parallelism in the application.
     unit: Waves/cycle
@@ -261,41 +261,41 @@ Wave Life:
 Wave Instruction Mix:
   Total Instructions:
     rst: Total number of instructions executed across all wavefronts. This provides an overall measure of computational work. Compare with specific instruction types to understand the workload characteristics.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   Instructions - Internal:
-    rst: Internal SQ instructions (SQ_INSTS_INTERNAL) per normalization unit. These represent bookkeeping or non-user-visible work issued by the SQ.
-    unit: Count per Normalization Unit
+    rst: Internal SQ instructions (SQ_INSTS_INTERNAL). These represent bookkeeping or non-user-visible work issued by the SQ.
+    unit: Count per kernel
   Instructions - VALU:
     rst: Number of Vector ALU instructions executed. VALU handles arithmetic and logic operations across all work-items in a wavefront. High VALU counts indicate compute-intensive kernels.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   Instructions - SALU:
     rst: Number of Scalar ALU instructions executed. SALU handles operations with uniform values across the wavefront. Efficient kernels often have a balance of VALU and SALU operations.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   Instructions - SMEM:
     rst: Number of scalar memory instructions executed. SMEM loads constant and uniform data through the scalar cache. High counts may indicate heavy use of constant buffers or kernel arguments.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   Instructions - Transcendental:
-    rst: Transcendental VALU instructions (SQ_INSTS_VALU_TRANS) per normalization unit. These cover hardware approximations such as sin, cos, and log on the vector ALU.
-    unit: Count per Normalization Unit
+    rst: Transcendental VALU instructions (SQ_INSTS_VALU_TRANS). These cover hardware approximations such as sin, cos, and log on the vector ALU.
+    unit: Count per kernel
   Instructions - Dual VALU (VOPD):
-    rst: The number of dual-issue VALU instructions issued in wave32 mode per normalization unit. The VOPD encoding pairs two independent VALU operations that issue in the same cycle.
-    unit: Count per Normalization Unit
+    rst: The number of dual-issue VALU instructions issued in wave32 mode. The VOPD encoding pairs two independent VALU operations that issue in the same cycle.
+    unit: Count per kernel
   Instructions - VMEM:
     rst: Number of vector memory instructions executed, including global, buffer, and texture operations. High VMEM counts relative to VALU may indicate memory-bound workloads.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   Instructions - LDS:
     rst: Number of Local Data Share instructions executed. LDS provides fast shared memory within a workgroup. High counts indicate active use of shared memory for inter-work-item communication.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
 LDS Instruction Mix:
   LDS Direct Load Instructions:
     rst: Number of direct LDS load instructions. Direct loads fetch data from LDS without address indirection. These are typically faster than indexed LDS operations.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   LDS Parameter Load Instructions:
     rst: Number of LDS parameter load instructions. These load shader input parameters that have been staged in LDS for efficient access by the wavefront.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   WAVE32 LDS Parameter Load Instructions:
     rst: Number of LDS parameter loads executed in wave32 mode. RDNA 3.5 supports both wave32 and wave64 execution modes, with wave32 providing lower latency for some operations.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
 Wait State Analysis:
   Wait for Any:
     rst: Percentage of wavefront lifetime spent waiting for any reason. High wait percentages indicate opportunities to improve performance through better memory access patterns, reduced synchronization, or increased occupancy.
@@ -324,16 +324,16 @@ GL0 Utilization:
 GL0 Request Statistics:
   Total Requests:
     rst: Total number of requests to the GL0 vector cache, including reads, writes, and atomics. This represents the overall memory traffic generated by vector memory instructions from the shader cores.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   Read Requests:
     rst: Number of read requests to the GL0 vector cache. High read counts indicate memory-intensive load operations. Compare with hit rate to assess cache effectiveness for read traffic.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   Write Requests:
     rst: Number of write requests to the GL0 vector cache. Write traffic may include global memory stores and cache writebacks. High write counts indicate write-intensive workloads.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   Miss Requests:
     rst: Number of GL0 cache requests that missed and required fetching from the GL1 cache. High miss counts increase memory access latency. Consider improving data locality or access patterns to reduce misses.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
 GL0 Cache Performance:
   Hit Rate:
     rst: Percentage of GL0 cache requests serviced from cache without accessing GL1 cache. Higher hit rates indicate better data locality and lower memory access latency. Low hit rates may indicate working sets exceeding GL0 capacity or poor access patterns.
@@ -341,23 +341,23 @@ GL0 Cache Performance:
 GL0-GL1 Interface:
   GL1 Read Requests:
     rst: Number of read requests forwarded from GL0 (TCP) to GL1 cache due to misses. This represents GL0 miss traffic that must be serviced by higher cache levels.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   GL1 Read 128B Requests:
     rst: Number of 128-byte read requests forwarded from GL0 (TCP) to GL1 cache. This represents large cache line fetches for memory-intensive workloads.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   GL1 Write Requests:
     rst: Number of write requests forwarded from GL0 (TCP) to GL1 cache. This includes writebacks and stores that missed in GL0.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
 GL0 Stalls:
   TA Req Stall:
     rst: Cycles the Texture Addresser was stalled waiting for the GL0 cache to accept requests. High stall counts indicate GL0 cache backpressure limiting memory request throughput.
-    unit: Cycles per Normalization Unit
+    unit: Cycles per kernel
   GL1 Back Pressure:
     rst: Cycles the GL0 cache was stalled due to backpressure from the GL1 cache. High values indicate GL1 cache contention or bandwidth limitations impacting GL0 throughput.
-    unit: Cycles per Normalization Unit
+    unit: Cycles per kernel
   Data FIFO Stall:
     rst: Cycles the GL0 cache data FIFO was stalled. High stall counts may indicate data path congestion or insufficient buffering for high-throughput workloads.
-    unit: Cycles per Normalization Unit
+    unit: Cycles per kernel
 GL1 Cache Utilization:
   GL1 Cache Busy:
     rst: Percentage of cycles the GL1 cache is actively processing requests. GL1 cache is shared across multiple Workgroup Processors within a Shader Engine. High utilization indicates active memory traffic from the GL0 caches.
@@ -368,16 +368,16 @@ GL1 Cache Utilization:
 GL1 Cache Request Statistics:
   Total Requests:
     rst: Total number of requests received by the GL1 cache from all GL0 caches (TCP instances) within the shader engine. This represents aggregated memory traffic from multiple Workgroup Processors.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   Read Requests:
     rst: Number of read requests to the GL1 cache. High read counts indicate memory-intensive load operations that missed in GL0. Compare with miss requests to assess GL1 cache effectiveness.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   Write Requests:
     rst: Number of write requests to the GL1 cache. Write traffic includes stores that missed in GL0 and cache writebacks. High write counts may indicate write-intensive workloads.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   Miss Requests:
     rst: Number of GL1 cache requests that missed and required fetching from GL2. High miss counts increase memory latency and traffic to GL2. Consider improving data locality at the shader engine level.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
 GL1 Cache Performance:
   Hit Rate:
     rst: Percentage of GL1 cache requests serviced from cache. Higher hit rates reduce traffic to GL2 and improve performance. Low hit rates may indicate working sets exceeding GL1 capacity or poor data locality across Workgroup Processors.
@@ -385,49 +385,49 @@ GL1 Cache Performance:
 GL1-GL2 Interface:
   GL2 Read Requests:
     rst: Number of read requests forwarded from GL1 to GL2 cache due to misses. This represents GL1 miss traffic that consumes GL2 bandwidth. High counts may indicate GL1 capacity limitations.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   GL2 Read 128B Requests:
     rst: Number of 128-byte read requests forwarded from GL1 to GL2 cache. This represents large cache line fetches for memory-intensive workloads.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   GL2 Write Requests:
     rst: Number of write requests forwarded from GL1 to GL2 cache. This includes writebacks and stores that missed in GL1.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
 GL1 Cache Stalls:
   GL2 Stall:
     rst: Cycles the GL1 cache was stalled waiting for GL2 to accept requests. High stall counts indicate GL2 bandwidth saturation or contention, limiting GL1 throughput.
-    unit: Cycles per Normalization Unit
+    unit: Cycles per kernel
   LFIFO Full Stall:
     rst: Cycles the GL1 cache was stalled due to the LFIFO (Load FIFO) being full. High stall counts indicate data return path congestion from GL2 to GL1.
-    unit: Cycles per Normalization Unit
+    unit: Cycles per kernel
 GL2 Cache Performance:
   GL2 Cache Hit Rate:
     rst: Percentage of GL2 cache requests serviced from cache without forwarding through GCEA (Graphics Core Efficiency Arbiter). GL2 cache is the GPU's final on-chip cache before accessing system memory. Higher hit rates significantly reduce memory bandwidth pressure and improve performance.
     unit: Percent
   GL2 Cache Hits:
     rst: Number of GL2 cache requests that were serviced from cache. High hit counts relative to total requests indicate effective caching. Low hit counts suggest memory-bound workloads or poor data locality.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   GL2 Cache Misses:
     rst: Number of GL2 cache requests that missed and required fetching through GCEA (Graphics Core Efficiency Arbiter). High miss counts indicate heavy memory traffic. Consider improving data locality or reducing working set size.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
 GL2 Cache Request Statistics:
   Total Requests:
     rst: Total number of requests received by the GL2 cache from all GL1 caches and other clients. This represents the aggregate memory traffic at the GPU's final on-chip cache.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   Read Requests:
     rst: Number of read requests to the GL2 cache. High read counts indicate memory-intensive load operations. Compare with hit rate to assess GL2 cache effectiveness for reads.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   Write Requests:
     rst: Number of write requests to the GL2 cache. Write traffic includes stores and cache writebacks from GL1. High write counts indicate write-intensive workloads.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   Atomic Requests:
     rst: Number of atomic memory operations processed by the GL2 cache. Atomics provide thread-safe memory access but may serialize at contended addresses. High counts may impact performance.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   EA Read Requests (DRAM):
     rst: Number of read requests forwarded from GL2 cache through GCEA (Graphics Core Efficiency Arbiter). These requests go toward system memory, though they may be served by system-level caches before reaching DRAM. High counts indicate memory-bound workloads.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   EA Write Requests (DRAM):
     rst: Number of write requests forwarded from GL2 cache through GCEA (Graphics Core Efficiency Arbiter). These include evictions and writebacks going toward system memory. High counts indicate write-intensive workloads consuming memory bandwidth.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
 GL2 Cache Bandwidth:
   GL2 Cache Read BW:
     rst: Achieved read bandwidth at the GL2 cache level. This represents total read traffic from GL1 caches to GL2. High bandwidth indicates memory-intensive read patterns.
@@ -438,29 +438,29 @@ GL2 Cache Bandwidth:
 DRAM Read Interface:
   DRAM Read Requests:
     rst: Number of read requests sent to system memory. RDNA 3.5 APUs use DDR5/LPDDR5 system memory. High read request counts indicate memory-intensive workloads that may be bandwidth limited.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   DRAM Read Chained Requests:
     rst: Number of sequential read request chains to system memory. Chained requests combine multiple sequential accesses for better memory efficiency. High chain counts indicate good memory access patterns.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   DRAM Read Banks Active:
     rst: Number of system memory banks with pending read requests. More active banks enable better memory-level parallelism. Low bank utilization may indicate suboptimal access patterns limiting bandwidth.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   DRAM Read Size (32B increments):
     rst: Total volume of read data transferred from system memory. This metric helps quantify memory read bandwidth consumption. Compare with theoretical bandwidth to assess memory utilization.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
 DRAM Write Interface:
   DRAM Write Requests:
     rst: Number of write requests sent to system memory. High write request counts indicate write-intensive workloads. Combined with read requests, this shows total memory traffic.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   DRAM Write Chained Requests:
     rst: Number of sequential write request chains to system memory. Chained writes combine sequential stores for better efficiency. High chain counts indicate good write access patterns.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   DRAM Write Banks Active:
     rst: Number of system memory banks with pending write requests. Higher bank utilization enables better write bandwidth. Low values may indicate access pattern issues.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   DRAM Write Size (32B increments):
     rst: Total volume of write data transferred to system memory. This quantifies memory write bandwidth consumption. High values indicate write-intensive workloads.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
 System Arbiter (SARB):
   SARB Busy:
     rst: Percentage of cycles the System Arbiter is actively processing memory requests. High busy percentage indicates significant off-chip memory traffic. This is a key indicator of memory-bound behavior.
@@ -473,20 +473,20 @@ System Arbiter (SARB):
     unit: Percent
   SARB Total Requests:
     rst: Total memory requests processed by the System Arbiter. This represents all traffic between the GPU caches and system memory interface, including reads, writes, and atomics.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   SARB DRAM Requests:
     rst: Memory requests specifically destined for system memory (DRAM). This excludes requests serviced by other system components. High counts indicate memory-intensive workloads.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
 Return Interface:
   Read Returns:
     rst: Number of completed read operations returning data from system memory. Each return delivers requested data to the GPU caches. High counts indicate successful memory read traffic.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   Write Returns:
     rst: Number of completed write acknowledgements from system memory. Each return confirms successful data write. High counts indicate write-intensive workloads completing successfully.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   Probe Requests:
     rst: Number of cache coherency probe operations. These occur when external agents or system components require cache synchronization. High counts may indicate coherency traffic impacting performance.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
 GPU Utilization:
   GPU Busy:
     rst: Percentage of time the GPU was actively processing work. This is the primary utilization metric showing overall GPU activity. Low GPU busy indicates underutilization, possibly due to insufficient workload or host-side bottlenecks.
@@ -528,7 +528,7 @@ Workgroup manager utilizations:
 Workgroup Manager - Resource Allocation:
   Compute Wave Dispatches:
     rst: Total number of compute wavefronts dispatched by the Shader Processor Input. This represents the work scheduled for execution on the shader engines. Compare with completed waves to identify dispatch-related bottlenecks.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   Wave Dispatch Rate:
     rst: Average wavefronts dispatched per GPU active cycle. Values greater than one indicate parallel dispatch across multiple shader engines. Low dispatch rates may indicate workload submission bottlenecks or insufficient parallelism in the application.
     unit: Waves/cycle
@@ -546,16 +546,16 @@ Compute Speed-of-Light:
 Pipeline statistics:
   Total Requests:
     rst: Total number of requests received by the GL1 cache from all GL0 caches (TCP instances) within the shader engine. This represents aggregated memory traffic from multiple Workgroup Processors.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   Read Requests:
     rst: Number of read requests to the GL1 cache. High read counts indicate memory-intensive load operations that missed in GL0. Compare with miss requests to assess GL1 cache effectiveness.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   Write Requests:
     rst: Number of write requests to the GL1 cache. Write traffic includes stores that missed in GL0 and cache writebacks. High write counts may indicate write-intensive workloads.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   Miss Requests:
     rst: Number of GL1 cache requests that missed and required fetching from GL2. High miss counts increase memory latency and traffic to GL2. Consider improving data locality at the shader engine level.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
 Arithmetic operations:
   Hit Rate:
     rst: Percentage of GL1 cache requests serviced from cache. Higher hit rates reduce traffic to GL2 and improve performance. Low hit rates may indicate working sets exceeding GL1 capacity or poor data locality across Workgroup Processors.
@@ -566,29 +566,29 @@ L1I Speed-of-Light:
     unit: Percent
   GL2 Cache Hits:
     rst: Number of GL2 cache requests that were serviced from cache. High hit counts relative to total requests indicate effective caching. Low hit counts suggest memory-bound workloads or poor data locality.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   GL2 Cache Misses:
     rst: Number of GL2 cache requests that missed and required fetching through GCEA (Graphics Core Efficiency Arbiter). High miss counts indicate heavy memory traffic. Consider improving data locality or reducing working set size.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
 L1I cache accesses:
   Total Requests:
     rst: Total number of requests received by the GL2 cache from all GL1 caches and other clients. This represents the aggregate memory traffic at the GPU's final on-chip cache.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   Read Requests:
     rst: Number of read requests to the GL2 cache. High read counts indicate memory-intensive load operations. Compare with hit rate to assess GL2 cache effectiveness for reads.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   Write Requests:
     rst: Number of write requests to the GL2 cache. Write traffic includes stores and cache writebacks from GL1. High write counts indicate write-intensive workloads.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   Atomic Requests:
     rst: Number of atomic memory operations processed by the GL2 cache. Atomics provide thread-safe memory access but may serialize at contended addresses. High counts may impact performance.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   EA Read Requests (DRAM):
     rst: Number of read requests forwarded from GL2 cache through GCEA (Graphics Core Efficiency Arbiter). These requests go toward system memory, though they may be served by system-level caches before reaching DRAM. High counts indicate memory-bound workloads.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   EA Write Requests (DRAM):
     rst: Number of write requests forwarded from GL2 cache through GCEA (Graphics Core Efficiency Arbiter). These include evictions and writebacks going toward system memory. High counts indicate write-intensive workloads consuming memory bandwidth.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
 L1I <-> L2 interface:
   GL2 Cache Read BW:
     rst: Achieved read bandwidth at the GL2 cache level. This represents total read traffic from GL1 caches to GL2. High bandwidth indicates memory-intensive read patterns.
@@ -599,29 +599,29 @@ L1I <-> L2 interface:
 Scalar L1D Speed-of-Light:
   DRAM Read Requests:
     rst: Number of read requests sent to system memory. RDNA 3.5 APUs use DDR5/LPDDR5 system memory. High read request counts indicate memory-intensive workloads that may be bandwidth limited.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   DRAM Read Chained Requests:
     rst: Number of sequential read request chains to system memory. Chained requests combine multiple sequential accesses for better memory efficiency. High chain counts indicate good memory access patterns.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   DRAM Read Banks Active:
     rst: Number of system memory banks with pending read requests. More active banks enable better memory-level parallelism. Low bank utilization may indicate suboptimal access patterns limiting bandwidth.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   DRAM Read Size (32B increments):
     rst: Total volume of read data transferred from system memory. This metric helps quantify memory read bandwidth consumption. Compare with theoretical bandwidth to assess memory utilization.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
 Scalar L1D cache accesses:
   DRAM Write Requests:
     rst: Number of write requests sent to system memory. High write request counts indicate write-intensive workloads. Combined with read requests, this shows total memory traffic.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   DRAM Write Chained Requests:
     rst: Number of sequential write request chains to system memory. Chained writes combine sequential stores for better efficiency. High chain counts indicate good write access patterns.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   DRAM Write Banks Active:
     rst: Number of system memory banks with pending write requests. Higher bank utilization enables better write bandwidth. Low values may indicate access pattern issues.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   DRAM Write Size (32B increments):
     rst: Total volume of write data transferred to system memory. This quantifies memory write bandwidth consumption. High values indicate write-intensive workloads.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
 L2 Speed-of-Light:
   GPU Busy:
     rst: Percentage of time the GPU was actively processing work. This is the primary utilization metric showing overall GPU activity. Low GPU busy indicates underutilization, possibly due to insufficient workload or host-side bottlenecks.
@@ -678,17 +678,17 @@ Wave Dispatch:
     unit: Threads
 VMEM Instruction Mix:
   Instructions - VMEM Flat:
-    rst: Flat-addressing vector memory instructions (SQ_INSTS_FLAT) per normalization unit. Flat can resolve to global, scratch or LDS depending on address.
-    unit: Count per Normalization Unit
+    rst: Flat-addressing vector memory instructions (SQ_INSTS_FLAT). Flat can resolve to global, scratch or LDS depending on address.
+    unit: Count per kernel
   Instructions - TEX Load:
-    rst: Texture / image load instructions (SQ_INSTS_TEX_LOAD) per normalization unit.
-    unit: Count per Normalization Unit
+    rst: Texture / image load instructions (SQ_INSTS_TEX_LOAD).
+    unit: Count per kernel
   Instructions - TEX Store:
-    rst: Texture / image store instructions (SQ_INSTS_TEX_STORE) per normalization unit.
-    unit: Count per Normalization Unit
+    rst: Texture / image store instructions (SQ_INSTS_TEX_STORE).
+    unit: Count per kernel
   Instructions - Flat Load:
-    rst: Flat load instructions (SQ_INSTS_FLAT_LOAD) per normalization unit.
-    unit: Count per Normalization Unit
+    rst: Flat load instructions (SQ_INSTS_FLAT_LOAD).
+    unit: Count per kernel
   Instructions - Flat Store:
-    rst: Flat store instructions (SQ_INSTS_FLAT_STORE) per normalization unit.
-    unit: Count per Normalization Unit
+    rst: Flat store instructions (SQ_INSTS_FLAT_STORE).
+    unit: Count per kernel

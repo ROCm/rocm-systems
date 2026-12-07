@@ -9,7 +9,6 @@ on a chart has a unit with no rule here.
 """
 
 import math
-import re
 from dataclasses import dataclass
 from typing import Any, Literal, Optional, Union
 
@@ -40,25 +39,17 @@ _DISPLAY_UNITS: dict[str, DisplayUnit] = {
     "Bytes per Work-item": _BYTES,
     "Bytes per Workgroup": _BYTES,
     "Cycles": DisplayUnit("value", " cycles"),
+    "Instructions per kernel": DisplayUnit("count", " instr"),
     "Registers": DisplayUnit("value", precision=0),
+    "Requests per kernel": DisplayUnit("count", " req"),
     "Workgroups per CU": DisplayUnit("value"),
     "Workgroups per WGP": DisplayUnit("value"),
 }
 
-# Per-normalization counts, e.g. "(Requests + $normUnit)", shown with what they count
-_COUNT_UNIT = re.compile(r"^\((\w+) \+ \$normUnit\)$")
-_COUNT_SHORT = {"Instructions": "instr", "Requests": "req"}
-
 
 def display_unit(unit: Optional[str]) -> Optional[DisplayUnit]:
     """The display rule for *unit*, or None if it has none."""
-    if unit in _DISPLAY_UNITS:
-        return _DISPLAY_UNITS[unit]
-    match = _COUNT_UNIT.match(unit) if unit else None
-    # A count unit without a label has no rule, so the unit tests name it
-    if match is None or match.group(1) not in _COUNT_SHORT:
-        return None
-    return DisplayUnit("count", " " + _COUNT_SHORT[match.group(1)])
+    return _DISPLAY_UNITS.get(unit)
 
 
 def panel_units(panel_config: dict[str, Any]) -> dict[str, str]:

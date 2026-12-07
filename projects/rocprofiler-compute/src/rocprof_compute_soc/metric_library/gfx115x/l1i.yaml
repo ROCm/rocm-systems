@@ -18,6 +18,6 @@ l1i.hit_rate_excl_dup:
   peak: 100
 l1i.req:
   name: L1I Requests
-  formula: SUM(SQC_ICACHE_REQ_sum) / SUM($denom)
-  unit: (Requests + $normUnit)
+  formula: AVG(SQC_ICACHE_REQ_sum)
+  unit: Requests per kernel
   description: Total Instruction Cache fetch requests.

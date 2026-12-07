@@ -18,6 +18,6 @@ sl1d.hit_rate_excl_dup:
   peak: 100
 sl1d.req:
   name: sL1D Requests
-  formula: SUM(SQC_DCACHE_REQ_sum) / SUM($denom)
-  unit: (Requests + $normUnit)
+  formula: AVG(SQC_DCACHE_REQ_sum)
+  unit: Requests per kernel
   description: Total Scalar Data Cache requests.

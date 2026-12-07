@@ -176,6 +176,5 @@ On any other architecture, use the Memory Chart path above.
 
 ## 5. Normalization
 
-For a bandwidth question, `-n per_second` is meaningful and `per_cycle` is not.
-`-n` applies to the entire report, so switch it only when the user is asking
-about bandwidth alone. Leave it at `per_kernel` for a mixed report.
+On ROCm 10.3 and earlier, `-n` / `--normal-unit` sets the unit of every metric
+in the report. Keep its default, `per_kernel`.

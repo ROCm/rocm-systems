@@ -13,6 +13,6 @@ sl1d.load_bw:
   peak: '$sqc_per_gpu * 64 * $max_sclk / 1000'
 sl1d.req:
   name: sL1D Requests
-  formula: SUM(SQC_DCACHE_REQ_sum) / SUM($denom)
-  unit: (Requests + $normUnit)
+  formula: AVG(SQC_DCACHE_REQ_sum)
+  unit: Requests per kernel
   description: Scalar data cache requests after bank serialization.

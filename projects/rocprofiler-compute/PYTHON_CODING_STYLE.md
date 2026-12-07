@@ -523,7 +523,6 @@ def create_df_pmc(
     df = pd.read_csv(Path(raw_data_dir) / "pmc_perf.csv")
     if {"Counter_Name", "Counter_Value"}.issubset(df.columns):
         df = utils_analysis.process_rocpd_csv(df)
-    utils_analysis.add_unit_counter(df)
     return df
 ```
 

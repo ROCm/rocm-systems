@@ -44,9 +44,9 @@ compute.salu_util:
     "gfx_c2": """\
 compute.mfma_flops_f8:
   name: MFMA FLOPs (F8)
-  formula: 512 * SUM(SQ_INSTS_VALU_MFMA_MOPS_F8) / SUM($denom)
+  formula: 512 * AVG(SQ_INSTS_VALU_MFMA_MOPS_F8)
   unit: FLOP
-  description: F8 MFMA operations per normUnit.
+  description: F8 MFMA operations.
 """,
     "gfx_c3": """\
 remove:
@@ -260,8 +260,7 @@ def test_id_defined_in_two_files_fails(family):
 
 def test_counters_come_from_formula_peak_and_collectables(family):
     """Counters come only from formula and peak, of metrics from any file of the chain.
-    The library's collectables resolve to counters, and the unit denominators
-    (SQ_WAVES) are always added, as in detect_counters()."""
+    The library's collectables resolve to counters."""
     write_file(family / "gfx_base" / "wave.yaml", WAVE_METRIC)
     write_file(
         family / "gfx_base" / "collectables.yaml",
@@ -277,7 +276,6 @@ def test_counters_come_from_formula_peak_and_collectables(family):
         "SQ_ACTIVE_INST_VALU",
         "SQ_INSTS_VALU_MFMA_MOPS_F8",
         "GRBM_GUI_ACTIVE",
-        "SQ_WAVES",
         "SQ_WAVE_CYCLES",
         "SQ_BUSY_CYCLES",
     } <= selected

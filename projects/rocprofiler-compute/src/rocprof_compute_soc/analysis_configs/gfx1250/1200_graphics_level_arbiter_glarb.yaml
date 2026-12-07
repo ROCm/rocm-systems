@@ -39,10 +39,10 @@ Panel Config:
           max: 100 * MAX(GLARBA_RET_PATH_BUSY_sum / GLARBA_CYCLE_sum)
           unit: Percent
         GLARBA Requests:
-          avg: SUM(GLARBA_ARB_REQUESTS_sum) / SUM($denom)
-          min: MIN(GLARBA_ARB_REQUESTS_sum / $denom)
-          max: MAX(GLARBA_ARB_REQUESTS_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(GLARBA_ARB_REQUESTS_sum)
+          min: MIN(GLARBA_ARB_REQUESTS_sum)
+          max: MAX(GLARBA_ARB_REQUESTS_sum)
+          unit: Requests per kernel
         GLARBA Request Latency:
           avg: SUM(GLARBA_REQ_INFLIGHT_LEVEL_sum) / SUM(GLARBA_ARB_REQUESTS_sum)
           min: MIN(GLARBA_REQ_INFLIGHT_LEVEL_sum / GLARBA_ARB_REQUESTS_sum)
@@ -86,30 +86,30 @@ Panel Config:
         unit: Unit
       metric:
         GLARBC Requests:
-          avg: SUM(GLARBC_REQ_sum) / SUM($denom)
-          min: MIN(GLARBC_REQ_sum / $denom)
-          max: MAX(GLARBC_REQ_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(GLARBC_REQ_sum)
+          min: MIN(GLARBC_REQ_sum)
+          max: MAX(GLARBC_REQ_sum)
+          unit: Requests per kernel
         GLARBC Requests - Read:
-          avg: SUM(GLARBC_REQ_READ_sum) / SUM($denom)
-          min: MIN(GLARBC_REQ_READ_sum / $denom)
-          max: MAX(GLARBC_REQ_READ_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(GLARBC_REQ_READ_sum)
+          min: MIN(GLARBC_REQ_READ_sum)
+          max: MAX(GLARBC_REQ_READ_sum)
+          unit: Requests per kernel
         GLARBC Requests - Write:
-          avg: SUM(GLARBC_REQ_WRITE_sum) / SUM($denom)
-          min: MIN(GLARBC_REQ_WRITE_sum / $denom)
-          max: MAX(GLARBC_REQ_WRITE_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(GLARBC_REQ_WRITE_sum)
+          min: MIN(GLARBC_REQ_WRITE_sum)
+          max: MAX(GLARBC_REQ_WRITE_sum)
+          unit: Requests per kernel
         GLARBC Requests - Atomic with Return:
-          avg: SUM(GLARBC_REQ_ATOMIC_WITH_RET_sum) / SUM($denom)
-          min: MIN(GLARBC_REQ_ATOMIC_WITH_RET_sum / $denom)
-          max: MAX(GLARBC_REQ_ATOMIC_WITH_RET_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(GLARBC_REQ_ATOMIC_WITH_RET_sum)
+          min: MIN(GLARBC_REQ_ATOMIC_WITH_RET_sum)
+          max: MAX(GLARBC_REQ_ATOMIC_WITH_RET_sum)
+          unit: Requests per kernel
         GLARBC Requests - Atomic without Return:
-          avg: SUM(GLARBC_REQ_ATOMIC_WITHOUT_RET_sum) / SUM($denom)
-          min: MIN(GLARBC_REQ_ATOMIC_WITHOUT_RET_sum / $denom)
-          max: MAX(GLARBC_REQ_ATOMIC_WITHOUT_RET_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(GLARBC_REQ_ATOMIC_WITHOUT_RET_sum)
+          min: MIN(GLARBC_REQ_ATOMIC_WITHOUT_RET_sum)
+          max: MAX(GLARBC_REQ_ATOMIC_WITHOUT_RET_sum)
+          unit: Requests per kernel
   - metric_table:
       id: 1204
       title: GLARBC Request Bandwidth
@@ -131,10 +131,10 @@ Panel Config:
           max: MAX((GLARBC_REQ_WRITE_32B_sum * 32 + GLARBC_REQ_WRITE_64B_sum * 64 + GLARBC_REQ_WRITE_128B_sum * 128 + GLARBC_REQ_WRITE_256B_sum * 256) / (End_Timestamp - Start_Timestamp))
           unit: GB/s
         GLARBC-Client Write ACKs:
-          avg: SUM(GLARBC_GLARB_RET_ACK_sum) / SUM($denom)
-          min: MIN(GLARBC_GLARB_RET_ACK_sum / $denom)
-          max: MAX(GLARBC_GLARB_RET_ACK_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(GLARBC_GLARB_RET_ACK_sum)
+          min: MIN(GLARBC_GLARB_RET_ACK_sum)
+          max: MAX(GLARBC_GLARB_RET_ACK_sum)
+          unit: Count per kernel
   - metric_table:
       id: 1205
       title: GLARBC-GL2 Interface
@@ -156,10 +156,10 @@ Panel Config:
           max: MAX(GLARBC_GL2_REQ_WRITE_LEVEL_sum / (GLARBC_REQ_WRITE_sum + GLARBC_REQ_ATOMIC_WITHOUT_RET_sum + GLARBC_REQ_NOP_ACK_sum))
           unit: Cycles
         GLARBC-GL2 Write ACKs:
-          avg: SUM(GLARBC_GL2_RET_ACK_sum) / SUM($denom)
-          min: MIN(GLARBC_GL2_RET_ACK_sum / $denom)
-          max: MAX(GLARBC_GL2_RET_ACK_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(GLARBC_GL2_RET_ACK_sum)
+          min: MIN(GLARBC_GL2_RET_ACK_sum)
+          max: MAX(GLARBC_GL2_RET_ACK_sum)
+          unit: Count per kernel
   metrics_description:
     Utilization: >-
       Percentage of GLARBA/GLARBC cycles the Graphics Level Arbiter is actively processing requests.

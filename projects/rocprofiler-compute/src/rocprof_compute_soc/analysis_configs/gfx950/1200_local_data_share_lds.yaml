@@ -33,25 +33,25 @@ Panel Config:
         unit: Unit
       metric:
         LDS Instructions:
-          avg: SUM(SQ_INSTS_LDS) / SUM($denom)
-          min: MIN(SQ_INSTS_LDS / $denom)
-          max: MAX(SQ_INSTS_LDS / $denom)
-          unit: (Instructions + $normUnit)
+          avg: AVG(SQ_INSTS_LDS)
+          min: MIN(SQ_INSTS_LDS)
+          max: MAX(SQ_INSTS_LDS)
+          unit: Instructions per kernel
         LDS LOAD:
-          avg: SUM(SQ_INSTS_LDS_LOAD) / SUM($denom)
-          min: MIN(SQ_INSTS_LDS_LOAD / $denom)
-          max: MAX(SQ_INSTS_LDS_LOAD / $denom)
-          unit: (Instructions + $normUnit)
+          avg: AVG(SQ_INSTS_LDS_LOAD)
+          min: MIN(SQ_INSTS_LDS_LOAD)
+          max: MAX(SQ_INSTS_LDS_LOAD)
+          unit: Instructions per kernel
         LDS STORE:
-          avg: SUM(SQ_INSTS_LDS_STORE) / SUM($denom)
-          min: MIN(SQ_INSTS_LDS_STORE / $denom)
-          max: MAX(SQ_INSTS_LDS_STORE / $denom)
-          unit: (Instructions + $normUnit)
+          avg: AVG(SQ_INSTS_LDS_STORE)
+          min: MIN(SQ_INSTS_LDS_STORE)
+          max: MAX(SQ_INSTS_LDS_STORE)
+          unit: Instructions per kernel
         LDS ATOMIC:
-          avg: SUM(SQ_INSTS_LDS_ATOMIC) / SUM($denom)
-          min: MIN(SQ_INSTS_LDS_ATOMIC / $denom)
-          max: MAX(SQ_INSTS_LDS_ATOMIC / $denom)
-          unit: (Instructions + $normUnit)
+          avg: AVG(SQ_INSTS_LDS_ATOMIC)
+          min: MIN(SQ_INSTS_LDS_ATOMIC)
+          max: MAX(SQ_INSTS_LDS_ATOMIC)
+          unit: Instructions per kernel
         LDS LOAD Bandwidth:
           avg: 64 * SUM(SQ_INSTS_LDS_LOAD_BANDWIDTH) / SUM(End_Timestamp - Start_Timestamp)
           min: 64 * MIN(SQ_INSTS_LDS_LOAD_BANDWIDTH / (End_Timestamp - Start_Timestamp))
@@ -83,45 +83,45 @@ Panel Config:
           max: MAX(SQ_LDS_BANK_CONFLICT / (SQ_LDS_IDX_ACTIVE - SQ_LDS_BANK_CONFLICT))
           unit: Conflicts per Access
         Index Accesses:
-          avg: SUM(SQ_LDS_IDX_ACTIVE) / SUM($denom)
-          min: MIN(SQ_LDS_IDX_ACTIVE / $denom)
-          max: MAX(SQ_LDS_IDX_ACTIVE / $denom)
-          unit: (Cycles + $normUnit)
+          avg: AVG(SQ_LDS_IDX_ACTIVE)
+          min: MIN(SQ_LDS_IDX_ACTIVE)
+          max: MAX(SQ_LDS_IDX_ACTIVE)
+          unit: Cycles per kernel
         Atomic Return Cycles:
-          avg: SUM(SQ_LDS_ATOMIC_RETURN) / SUM($denom)
-          min: MIN(SQ_LDS_ATOMIC_RETURN / $denom)
-          max: MAX(SQ_LDS_ATOMIC_RETURN / $denom)
-          unit: (Cycles + $normUnit)
+          avg: AVG(SQ_LDS_ATOMIC_RETURN)
+          min: MIN(SQ_LDS_ATOMIC_RETURN)
+          max: MAX(SQ_LDS_ATOMIC_RETURN)
+          unit: Cycles per kernel
         Bank Conflict:
-          avg: SUM(SQ_LDS_BANK_CONFLICT) / SUM($denom)
-          min: MIN(SQ_LDS_BANK_CONFLICT / $denom)
-          max: MAX(SQ_LDS_BANK_CONFLICT / $denom)
-          unit: (Cycles + $normUnit)
+          avg: AVG(SQ_LDS_BANK_CONFLICT)
+          min: MIN(SQ_LDS_BANK_CONFLICT)
+          max: MAX(SQ_LDS_BANK_CONFLICT)
+          unit: Cycles per kernel
         Addr Conflict:
-          avg: SUM(SQ_LDS_ADDR_CONFLICT) / SUM($denom)
-          min: MIN(SQ_LDS_ADDR_CONFLICT / $denom)
-          max: MAX(SQ_LDS_ADDR_CONFLICT / $denom)
-          unit: (Cycles + $normUnit)
+          avg: AVG(SQ_LDS_ADDR_CONFLICT)
+          min: MIN(SQ_LDS_ADDR_CONFLICT)
+          max: MAX(SQ_LDS_ADDR_CONFLICT)
+          unit: Cycles per kernel
         Unaligned Stall:
-          avg: SUM(SQ_LDS_UNALIGNED_STALL) / SUM($denom)
-          min: MIN(SQ_LDS_UNALIGNED_STALL / $denom)
-          max: MAX(SQ_LDS_UNALIGNED_STALL / $denom)
-          unit: (Cycles + $normUnit)
+          avg: AVG(SQ_LDS_UNALIGNED_STALL)
+          min: MIN(SQ_LDS_UNALIGNED_STALL)
+          max: MAX(SQ_LDS_UNALIGNED_STALL)
+          unit: Cycles per kernel
         Mem Violations:
-          avg: SUM(SQ_LDS_MEM_VIOLATIONS) / SUM($denom)
-          min: MIN(SQ_LDS_MEM_VIOLATIONS / $denom)
-          max: MAX(SQ_LDS_MEM_VIOLATIONS / $denom)
-          unit: (Accesses + $normUnit)
+          avg: AVG(SQ_LDS_MEM_VIOLATIONS)
+          min: MIN(SQ_LDS_MEM_VIOLATIONS)
+          max: MAX(SQ_LDS_MEM_VIOLATIONS)
+          unit: Accesses per kernel
         LDS Command FIFO Full Rate:
-          avg: SUM(SQ_LDS_CMD_FIFO_FULL) / SUM($denom)
-          min: MIN(SQ_LDS_CMD_FIFO_FULL / $denom)
-          max: MAX(SQ_LDS_CMD_FIFO_FULL / $denom)
-          unit: (Cycles + $normUnit)
+          avg: AVG(SQ_LDS_CMD_FIFO_FULL)
+          min: MIN(SQ_LDS_CMD_FIFO_FULL)
+          max: MAX(SQ_LDS_CMD_FIFO_FULL)
+          unit: Cycles per kernel
         LDS Data FIFO Full Rate:
-          avg: SUM(SQ_LDS_DATA_FIFO_FULL) / SUM($denom)
-          min: MIN(SQ_LDS_DATA_FIFO_FULL / $denom)
-          max: MAX(SQ_LDS_DATA_FIFO_FULL / $denom)
-          unit: (Cycles + $normUnit)
+          avg: AVG(SQ_LDS_DATA_FIFO_FULL)
+          min: MIN(SQ_LDS_DATA_FIFO_FULL)
+          max: MAX(SQ_LDS_DATA_FIFO_FULL)
+          unit: Cycles per kernel
   metrics_description:
     Utilization: Indicates what percent of the kernel's duration the LDS was actively
       executing instructions (including, but not limited to, load, store, atomic and
@@ -152,18 +152,17 @@ Panel Config:
       executed (execution mask). Calculated as the total bytes accessed by LDS
       atomic operations divided by the kernel duration.
     LDS LOAD: >-
-      The total number of LDS load instructions issued per normalization unit.
+      The total number of LDS load instructions issued.
     LDS STORE: >-
-      The total number of LDS store instructions issued per normalization unit.
+      The total number of LDS store instructions issued.
     LDS ATOMIC: >-
-      The total number of LDS atomic instructions issued per normalization unit.
+      The total number of LDS atomic instructions issued.
     Bank Conflict Rate: Indicates the percentage of active LDS cycles that were spent
       servicing bank conflicts. Calculated as the ratio of LDS cycles spent servicing
       bank conflicts over the number of LDS cycles that would have been required to
       move the same amount of data in an uncontended access.
     LDS Instructions: The total number of LDS instructions (including, but not limited
-      to, read/write/atomics and HIP's __shfl instructions) executed per normalization
-      unit.
+      to, read/write/atomics and HIP's __shfl instructions) executed.
     LDS Latency: The average number of round-trip cycles (i.e., from issue to data-return
       acknowledgment) required for an LDS instruction to complete.
     Bank Conflicts/Access: The ratio of the number of cycles spent in the LDS scheduler
@@ -171,26 +170,20 @@ Panel Config:
       the base number of cycles that would be spent in the LDS scheduler in a completely
       uncontended case. This is the unnormalized form of the Bank Conflict Rate.
     Index Accesses: The total number of cycles spent in the LDS scheduler over all
-      operations per normalization unit.
-    Atomic Return Cycles: The total number of cycles spent on LDS atomics with return
-      per normalization unit.
+      operations.
+    Atomic Return Cycles: The total number of cycles spent on LDS atomics with return.
     Bank Conflict: The total number of cycles spent in the LDS scheduler due to bank
-      conflicts (as determined by the conflict resolution hardware) per normalization
-      unit.
+      conflicts (as determined by the conflict resolution hardware).
     Addr Conflict: The total number of cycles spent in the LDS scheduler due to address
-      conflicts (as determined by the conflict resolution hardware) per normalization
-      unit.
+      conflicts (as determined by the conflict resolution hardware).
     Unaligned Stall: The total number of cycles spent in the LDS scheduler due to
-      stalls from non-dword aligned addresses per normalization unit.
+      stalls from non-dword aligned addresses.
     Mem Violations: >-
-      The total number of out-of-bounds accesses made to the LDS, per normalization
-      unit. This is unused and expected to be zero in most configurations for
+      The total number of out-of-bounds accesses made to the LDS. This is unused and expected to be zero in most configurations for
       modern CDNA\u2122 accelerators.
     LDS Command FIFO Full Rate: >-
-      The number of cycles where the LDS command FIFO was full, per normalization
-      unit. High values indicate backpressure in LDS instruction dispatch, which
+      The number of cycles where the LDS command FIFO was full. High values indicate backpressure in LDS instruction dispatch, which
       may stall wavefronts waiting to issue LDS operations.
     LDS Data FIFO Full Rate: >-
-      The number of cycles where the LDS data FIFO was full, per normalization
-      unit. High values indicate backpressure in LDS data return path, which may
+      The number of cycles where the LDS data FIFO was full. High values indicate backpressure in LDS data return path, which may
       stall wavefronts waiting for LDS read/atomic results.

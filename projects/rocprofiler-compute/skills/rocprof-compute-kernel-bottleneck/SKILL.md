@@ -231,10 +231,8 @@ recommendation in a number you read from the report.
 
 ## 6. Normalization
 
-`-n` / `--normal-unit` applies to every metric in the report at once:
-`per_kernel` (default), `per_wave`, `per_cycle`, `per_second`. Keep the default
-for a mixed report. Change it only when the user asks about one metric family
-and the unit still makes sense for it. Bandwidth per cycle does not.
+On ROCm 10.3 and earlier, `-n` / `--normal-unit` sets the unit of every metric
+in the report. Keep its default, `per_kernel`.
 
 ## 7. Compare two runs
 

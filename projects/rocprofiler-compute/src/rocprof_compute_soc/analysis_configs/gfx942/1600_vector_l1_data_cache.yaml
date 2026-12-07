@@ -50,25 +50,25 @@ Panel Config:
         unit: Unit
       metric:
         Total Req:
-          avg: SUM(TCP_TOTAL_ACCESSES_sum) / SUM($denom)
-          min: MIN(TCP_TOTAL_ACCESSES_sum / $denom)
-          max: MAX(TCP_TOTAL_ACCESSES_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(TCP_TOTAL_ACCESSES_sum)
+          min: MIN(TCP_TOTAL_ACCESSES_sum)
+          max: MAX(TCP_TOTAL_ACCESSES_sum)
+          unit: Requests per kernel
         Read Req:
-          avg: SUM(TCP_TOTAL_READ_sum) / SUM($denom)
-          min: MIN(TCP_TOTAL_READ_sum / $denom)
-          max: MAX(TCP_TOTAL_READ_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(TCP_TOTAL_READ_sum)
+          min: MIN(TCP_TOTAL_READ_sum)
+          max: MAX(TCP_TOTAL_READ_sum)
+          unit: Requests per kernel
         Write Req:
-          avg: SUM(TCP_TOTAL_WRITE_sum) / SUM($denom)
-          min: MIN(TCP_TOTAL_WRITE_sum / $denom)
-          max: MAX(TCP_TOTAL_WRITE_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(TCP_TOTAL_WRITE_sum)
+          min: MIN(TCP_TOTAL_WRITE_sum)
+          max: MAX(TCP_TOTAL_WRITE_sum)
+          unit: Requests per kernel
         Atomic Req:
-          avg: SUM(TCP_TOTAL_ATOMIC_WITH_RET_sum + TCP_TOTAL_ATOMIC_WITHOUT_RET_sum) / SUM($denom)
-          min: MIN((TCP_TOTAL_ATOMIC_WITH_RET_sum + TCP_TOTAL_ATOMIC_WITHOUT_RET_sum) / $denom)
-          max: MAX((TCP_TOTAL_ATOMIC_WITH_RET_sum + TCP_TOTAL_ATOMIC_WITHOUT_RET_sum) / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(TCP_TOTAL_ATOMIC_WITH_RET_sum + TCP_TOTAL_ATOMIC_WITHOUT_RET_sum)
+          min: MIN(TCP_TOTAL_ATOMIC_WITH_RET_sum + TCP_TOTAL_ATOMIC_WITHOUT_RET_sum)
+          max: MAX(TCP_TOTAL_ATOMIC_WITH_RET_sum + TCP_TOTAL_ATOMIC_WITHOUT_RET_sum)
+          unit: Requests per kernel
         Cache BW:
           avg: 64 * SUM(TCP_TOTAL_CACHE_ACCESSES_sum) / SUM(End_Timestamp - Start_Timestamp)
           min: 64 * MIN(TCP_TOTAL_CACHE_ACCESSES_sum / (End_Timestamp - Start_Timestamp))
@@ -80,40 +80,40 @@ Panel Config:
           max: MAX(100 - $vl1d_read_write_miss_rate_per_dispatch - $vl1d_atomic_miss_rate_per_dispatch)
           unit: Percent
         Cache Accesses:
-          avg: SUM(TCP_TOTAL_CACHE_ACCESSES_sum) / SUM($denom)
-          min: MIN(TCP_TOTAL_CACHE_ACCESSES_sum / $denom)
-          max: MAX(TCP_TOTAL_CACHE_ACCESSES_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(TCP_TOTAL_CACHE_ACCESSES_sum)
+          min: MIN(TCP_TOTAL_CACHE_ACCESSES_sum)
+          max: MAX(TCP_TOTAL_CACHE_ACCESSES_sum)
+          unit: Requests per kernel
         Cache Hits:
-          avg: SUM($vl1d_accesses_minus_read_write_misses - $vl1d_atomic_requests) / SUM($denom)
-          min: MIN(($vl1d_accesses_minus_read_write_misses - $vl1d_atomic_requests) / $denom)
-          max: MAX(($vl1d_accesses_minus_read_write_misses - $vl1d_atomic_requests) / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG($vl1d_accesses_minus_read_write_misses - $vl1d_atomic_requests)
+          min: MIN($vl1d_accesses_minus_read_write_misses - $vl1d_atomic_requests)
+          max: MAX($vl1d_accesses_minus_read_write_misses - $vl1d_atomic_requests)
+          unit: Requests per kernel
         Invalidations:
-          avg: SUM(TCP_TOTAL_WRITEBACK_INVALIDATES_sum) / SUM($denom)
-          min: MIN(TCP_TOTAL_WRITEBACK_INVALIDATES_sum / $denom)
-          max: MAX(TCP_TOTAL_WRITEBACK_INVALIDATES_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(TCP_TOTAL_WRITEBACK_INVALIDATES_sum)
+          min: MIN(TCP_TOTAL_WRITEBACK_INVALIDATES_sum)
+          max: MAX(TCP_TOTAL_WRITEBACK_INVALIDATES_sum)
+          unit: Requests per kernel
         L1-L2 BW:
           avg: SUM(128 * TCP_TCC_READ_REQ_sum + 64 * (TCP_TCC_WRITE_REQ_sum + TCP_TCC_ATOMIC_WITH_RET_REQ_sum + TCP_TCC_ATOMIC_WITHOUT_RET_REQ_sum)) / SUM(End_Timestamp - Start_Timestamp)
           min: MIN((128 * TCP_TCC_READ_REQ_sum + 64 * (TCP_TCC_WRITE_REQ_sum + TCP_TCC_ATOMIC_WITH_RET_REQ_sum + TCP_TCC_ATOMIC_WITHOUT_RET_REQ_sum)) / (End_Timestamp - Start_Timestamp))
           max: MAX((128 * TCP_TCC_READ_REQ_sum + 64 * (TCP_TCC_WRITE_REQ_sum + TCP_TCC_ATOMIC_WITH_RET_REQ_sum + TCP_TCC_ATOMIC_WITHOUT_RET_REQ_sum)) / (End_Timestamp - Start_Timestamp))
           unit: Gbps
         L1-L2 Read:
-          avg: SUM(TCP_TCC_READ_REQ_sum) / SUM($denom)
-          min: MIN(TCP_TCC_READ_REQ_sum / $denom)
-          max: MAX(TCP_TCC_READ_REQ_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(TCP_TCC_READ_REQ_sum)
+          min: MIN(TCP_TCC_READ_REQ_sum)
+          max: MAX(TCP_TCC_READ_REQ_sum)
+          unit: Requests per kernel
         L1-L2 Write:
-          avg: SUM(TCP_TCC_WRITE_REQ_sum) / SUM($denom)
-          min: MIN(TCP_TCC_WRITE_REQ_sum / $denom)
-          max: MAX(TCP_TCC_WRITE_REQ_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(TCP_TCC_WRITE_REQ_sum)
+          min: MIN(TCP_TCC_WRITE_REQ_sum)
+          max: MAX(TCP_TCC_WRITE_REQ_sum)
+          unit: Requests per kernel
         L1-L2 Atomic:
-          avg: SUM(TCP_TCC_ATOMIC_WITH_RET_REQ_sum + TCP_TCC_ATOMIC_WITHOUT_RET_REQ_sum) / SUM($denom)
-          min: MIN((TCP_TCC_ATOMIC_WITH_RET_REQ_sum + TCP_TCC_ATOMIC_WITHOUT_RET_REQ_sum) / $denom)
-          max: MAX((TCP_TCC_ATOMIC_WITH_RET_REQ_sum + TCP_TCC_ATOMIC_WITHOUT_RET_REQ_sum) / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(TCP_TCC_ATOMIC_WITH_RET_REQ_sum + TCP_TCC_ATOMIC_WITHOUT_RET_REQ_sum)
+          min: MIN(TCP_TCC_ATOMIC_WITH_RET_REQ_sum + TCP_TCC_ATOMIC_WITHOUT_RET_REQ_sum)
+          max: MAX(TCP_TCC_ATOMIC_WITH_RET_REQ_sum + TCP_TCC_ATOMIC_WITHOUT_RET_REQ_sum)
+          unit: Requests per kernel
   - metric_table:
       id: 1604
       title: L1D - L2 Transactions
@@ -129,87 +129,87 @@ Panel Config:
         NC - Read:
           xfer: Read
           coherency: NC
-          avg: SUM(TCP_TCC_NC_READ_REQ_sum) / SUM($denom)
-          min: MIN(TCP_TCC_NC_READ_REQ_sum / $denom)
-          max: MAX(TCP_TCC_NC_READ_REQ_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(TCP_TCC_NC_READ_REQ_sum)
+          min: MIN(TCP_TCC_NC_READ_REQ_sum)
+          max: MAX(TCP_TCC_NC_READ_REQ_sum)
+          unit: Requests per kernel
         UC - Read:
           xfer: Read
           coherency: UC
-          avg: SUM(TCP_TCC_UC_READ_REQ_sum) / SUM($denom)
-          min: MIN(TCP_TCC_UC_READ_REQ_sum / $denom)
-          max: MAX(TCP_TCC_UC_READ_REQ_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(TCP_TCC_UC_READ_REQ_sum)
+          min: MIN(TCP_TCC_UC_READ_REQ_sum)
+          max: MAX(TCP_TCC_UC_READ_REQ_sum)
+          unit: Requests per kernel
         CC - Read:
           xfer: Read
           coherency: CC
-          avg: SUM(TCP_TCC_CC_READ_REQ_sum) / SUM($denom)
-          min: MIN(TCP_TCC_CC_READ_REQ_sum / $denom)
-          max: MAX(TCP_TCC_CC_READ_REQ_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(TCP_TCC_CC_READ_REQ_sum)
+          min: MIN(TCP_TCC_CC_READ_REQ_sum)
+          max: MAX(TCP_TCC_CC_READ_REQ_sum)
+          unit: Requests per kernel
         RW - Read:
           xfer: Read
           coherency: RW
-          avg: SUM(TCP_TCC_RW_READ_REQ_sum) / SUM($denom)
-          min: MIN(TCP_TCC_RW_READ_REQ_sum / $denom)
-          max: MAX(TCP_TCC_RW_READ_REQ_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(TCP_TCC_RW_READ_REQ_sum)
+          min: MIN(TCP_TCC_RW_READ_REQ_sum)
+          max: MAX(TCP_TCC_RW_READ_REQ_sum)
+          unit: Requests per kernel
         RW - Write:
           xfer: Write
           coherency: RW
-          avg: SUM(TCP_TCC_RW_WRITE_REQ_sum) / SUM($denom)
-          min: MIN(TCP_TCC_RW_WRITE_REQ_sum / $denom)
-          max: MAX(TCP_TCC_RW_WRITE_REQ_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(TCP_TCC_RW_WRITE_REQ_sum)
+          min: MIN(TCP_TCC_RW_WRITE_REQ_sum)
+          max: MAX(TCP_TCC_RW_WRITE_REQ_sum)
+          unit: Requests per kernel
         NC - Write:
           xfer: Write
           coherency: NC
-          avg: SUM(TCP_TCC_NC_WRITE_REQ_sum) / SUM($denom)
-          min: MIN(TCP_TCC_NC_WRITE_REQ_sum / $denom)
-          max: MAX(TCP_TCC_NC_WRITE_REQ_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(TCP_TCC_NC_WRITE_REQ_sum)
+          min: MIN(TCP_TCC_NC_WRITE_REQ_sum)
+          max: MAX(TCP_TCC_NC_WRITE_REQ_sum)
+          unit: Requests per kernel
         UC - Write:
           xfer: Write
           coherency: UC
-          avg: SUM(TCP_TCC_UC_WRITE_REQ_sum) / SUM($denom)
-          min: MIN(TCP_TCC_UC_WRITE_REQ_sum / $denom)
-          max: MAX(TCP_TCC_UC_WRITE_REQ_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(TCP_TCC_UC_WRITE_REQ_sum)
+          min: MIN(TCP_TCC_UC_WRITE_REQ_sum)
+          max: MAX(TCP_TCC_UC_WRITE_REQ_sum)
+          unit: Requests per kernel
         CC - Write:
           xfer: Write
           coherency: CC
-          avg: SUM(TCP_TCC_CC_WRITE_REQ_sum) / SUM($denom)
-          min: MIN(TCP_TCC_CC_WRITE_REQ_sum / $denom)
-          max: MAX(TCP_TCC_CC_WRITE_REQ_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(TCP_TCC_CC_WRITE_REQ_sum)
+          min: MIN(TCP_TCC_CC_WRITE_REQ_sum)
+          max: MAX(TCP_TCC_CC_WRITE_REQ_sum)
+          unit: Requests per kernel
         NC - Atomic:
           xfer: Atomic
           coherency: NC
-          avg: SUM(TCP_TCC_NC_ATOMIC_REQ_sum) / SUM($denom)
-          min: MIN(TCP_TCC_NC_ATOMIC_REQ_sum / $denom)
-          max: MAX(TCP_TCC_NC_ATOMIC_REQ_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(TCP_TCC_NC_ATOMIC_REQ_sum)
+          min: MIN(TCP_TCC_NC_ATOMIC_REQ_sum)
+          max: MAX(TCP_TCC_NC_ATOMIC_REQ_sum)
+          unit: Requests per kernel
         UC - Atomic:
           xfer: Atomic
           coherency: UC
-          avg: SUM(TCP_TCC_UC_ATOMIC_REQ_sum) / SUM($denom)
-          min: MIN(TCP_TCC_UC_ATOMIC_REQ_sum / $denom)
-          max: MAX(TCP_TCC_UC_ATOMIC_REQ_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(TCP_TCC_UC_ATOMIC_REQ_sum)
+          min: MIN(TCP_TCC_UC_ATOMIC_REQ_sum)
+          max: MAX(TCP_TCC_UC_ATOMIC_REQ_sum)
+          unit: Requests per kernel
         CC - Atomic:
           xfer: Atomic
           coherency: CC
-          avg: SUM(TCP_TCC_CC_ATOMIC_REQ_sum) / SUM($denom)
-          min: MIN(TCP_TCC_CC_ATOMIC_REQ_sum / $denom)
-          max: MAX(TCP_TCC_CC_ATOMIC_REQ_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(TCP_TCC_CC_ATOMIC_REQ_sum)
+          min: MIN(TCP_TCC_CC_ATOMIC_REQ_sum)
+          max: MAX(TCP_TCC_CC_ATOMIC_REQ_sum)
+          unit: Requests per kernel
         RW - Atomic:
           xfer: Atomic
           coherency: RW
-          avg: SUM(TCP_TCC_RW_ATOMIC_REQ_sum) / SUM($denom)
-          min: MIN(TCP_TCC_RW_ATOMIC_REQ_sum / $denom)
-          max: MAX(TCP_TCC_RW_ATOMIC_REQ_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(TCP_TCC_RW_ATOMIC_REQ_sum)
+          min: MIN(TCP_TCC_RW_ATOMIC_REQ_sum)
+          max: MAX(TCP_TCC_RW_ATOMIC_REQ_sum)
+          unit: Requests per kernel
   - metric_table:
       id: 1605
       title: L1 Unified Translation Cache (UTCL1)
@@ -221,30 +221,30 @@ Panel Config:
         unit: Unit
       metric:
         Req:
-          avg: SUM(TCP_UTCL1_REQUEST_sum) / SUM($denom)
-          min: MIN(TCP_UTCL1_REQUEST_sum / $denom)
-          max: MAX(TCP_UTCL1_REQUEST_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(TCP_UTCL1_REQUEST_sum)
+          min: MIN(TCP_UTCL1_REQUEST_sum)
+          max: MAX(TCP_UTCL1_REQUEST_sum)
+          unit: Requests per kernel
         Hit Ratio:
           avg: 100 * SUM(TCP_UTCL1_TRANSLATION_HIT_sum) / SUM(TCP_UTCL1_REQUEST_sum)
           min: 100 * MIN(TCP_UTCL1_TRANSLATION_HIT_sum / TCP_UTCL1_REQUEST_sum)
           max: 100 * MAX(TCP_UTCL1_TRANSLATION_HIT_sum / TCP_UTCL1_REQUEST_sum)
           unit: Percent
         Hits:
-          avg: SUM(TCP_UTCL1_TRANSLATION_HIT_sum) / SUM($denom)
-          min: MIN(TCP_UTCL1_TRANSLATION_HIT_sum / $denom)
-          max: MAX(TCP_UTCL1_TRANSLATION_HIT_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(TCP_UTCL1_TRANSLATION_HIT_sum)
+          min: MIN(TCP_UTCL1_TRANSLATION_HIT_sum)
+          max: MAX(TCP_UTCL1_TRANSLATION_HIT_sum)
+          unit: Requests per kernel
         Translation Misses:
-          avg: SUM(TCP_UTCL1_TRANSLATION_MISS_sum) / SUM($denom)
-          min: MIN(TCP_UTCL1_TRANSLATION_MISS_sum / $denom)
-          max: MAX(TCP_UTCL1_TRANSLATION_MISS_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(TCP_UTCL1_TRANSLATION_MISS_sum)
+          min: MIN(TCP_UTCL1_TRANSLATION_MISS_sum)
+          max: MAX(TCP_UTCL1_TRANSLATION_MISS_sum)
+          unit: Requests per kernel
         Permission Misses:
-          avg: SUM(TCP_UTCL1_PERMISSION_MISS_sum) / SUM($denom)
-          min: MIN(TCP_UTCL1_PERMISSION_MISS_sum / $denom)
-          max: MAX(TCP_UTCL1_PERMISSION_MISS_sum / $denom)
-          unit: (Requests + $normUnit)
+          avg: AVG(TCP_UTCL1_PERMISSION_MISS_sum)
+          min: MIN(TCP_UTCL1_PERMISSION_MISS_sum)
+          max: MAX(TCP_UTCL1_PERMISSION_MISS_sum)
+          unit: Requests per kernel
   - metric_table:
       id: 1606
       title: L1D Addr Translation Stalls
@@ -286,11 +286,11 @@ Panel Config:
     Total Req: The total number of incoming requests from the address processing unit
       after coalescing.
     Read Req: The total number of incoming read requests from the address processing
-      unit after coalescing per normalization unit.
+      unit after coalescing.
     Write Req: The total number of incoming write requests from the address processing
-      unit after coalescing per normalization unit.
+      unit after coalescing.
     Atomic Req: The total number of incoming atomic requests from the address processing
-      unit after coalescing per normalization unit.
+      unit after coalescing.
     Cache BW: The number of bytes per second moved between the CU and the vL1D
       cache by VMEM instructions. Each cache lookup counts as 64 bytes, so
       unaligned or partial accesses might overstate the bandwidth.
@@ -299,9 +299,9 @@ Panel Config:
     Cache Accesses: The total number of cache line lookups in the vL1D.
     Cache Hits: The number of cache accesses minus the number of outgoing requests
       to the L2 cache, that is, the number of cache line requests serviced by the
-      vL1D Cache RAM per normalization unit.
+      vL1D Cache RAM.
     Invalidations: The number of times the vL1D was issued a write-back invalidate
-      command during the kernel's execution per normalization unit. This may be triggered
+      command during the kernel's execution. This may be triggered
       by, for instance, the buffer_wbinvl1 instruction.
     L1-L2 BW: The number of bytes transferred across the vL1D-L2 interface as a result
       of VMEM instructions, divided by total duration. The number of bytes is calculated
@@ -310,45 +310,43 @@ Panel Config:
       value is requested in a cache line, the data movement will still be counted
       as a full cache line.
     L1-L2 Read: The number of read requests for a vL1D cache line that were not satisfied
-      by the vL1D and must be retrieved from the to the L2 Cache per normalization
-      unit.
+      by the vL1D and must be retrieved from the to the L2 Cache.
     L1-L2 Write: The number of write requests to a vL1D cache line that were sent
-      through the vL1D to the L2 cache, per normalization unit.
+      through the vL1D to the L2 cache.
     L1-L2 Atomic: The number of atomic requests that are sent through the vL1D to
-      the L2 cache, per normalization unit. This includes requests for atomics with,
+      the L2 cache. This includes requests for atomics with,
       and without return.
     NC - Read: Total read requests with NC mtype from this TCP to all TCCs Sum over
-      TCP instances per normalization unit.
+      TCP instances.
     UC - Read: Total read requests with UC mtype from this TCP to all TCCs Sum over
-      TCP instances per normalization unit.
+      TCP instances.
     CC - Read: Total read requests with CC mtype from this TCP to all TCCs Sum over
-      TCP instances per normalization unit.
+      TCP instances.
     RW - Read: Total read requests with RW mtype from this TCP to all TCCs Sum over
-      TCP instances per normalization unit.
+      TCP instances.
     RW - Write: Total write requests with RW mtype from this TCP to all TCCs Sum over
-      TCP instances per normalization unit.
+      TCP instances.
     NC - Write: Total write requests with NC mtype from this TCP to all TCCs Sum over
-      TCP instances per normalization unit.
+      TCP instances.
     UC - Write: Total write requests with UC mtype from this TCP to all TCCs Sum over
-      TCP instances per normalization unit.
+      TCP instances.
     CC - Write: Total write requests with CC mtype from this TCP to all TCCs Sum over
-      TCP instances per normalization unit.
+      TCP instances.
     NC - Atomic: Total atomic requests with NC mtype from this TCP to all TCCs Sum
-      over TCP instances per normalization unit.
+      over TCP instances.
     UC - Atomic: Total atomic requests with UC mtype from this TCP to all TCCs Sum
-      over TCP instances per normalization unit.
+      over TCP instances.
     CC - Atomic: Total atomic requests with CC mtype from this TCP to all TCCs Sum
-      over TCP instances per normalization unit.
+      over TCP instances.
     RW - Atomic: Total atomic requests with RW mtype from this TCP to all TCCs Sum
-      over TCP instances per normalization unit.
-    Req: The number of translation requests made to the UTCL1 per normalization unit.
+      over TCP instances.
+    Req: The number of translation requests made to the UTCL1.
     Hit Ratio: The ratio of the number of translation requests that hit in the UTCL1
       divided by the total number of translation requests made to the UTCL1.
-    Hits: The number of translation requests that hit in the UTCL1, and could be reused,
-      per normalization unit.
+    Hits: The number of translation requests that hit in the UTCL1, and could be reused.
     Translation Misses: The total number of translation requests that missed in the
-      UTCL1 due to translation not being present in the cache, per normalization unit.
+      UTCL1 due to translation not being present in the cache.
     Permission Misses: >-
       The total number of translation requests that missed in the UTCL1 due
-      to a permission error, per normalization unit. This is unused and expected
+      to a permission error. This is unused and expected
       to be zero in most configurations for modern CDNA\u2122 accelerators.

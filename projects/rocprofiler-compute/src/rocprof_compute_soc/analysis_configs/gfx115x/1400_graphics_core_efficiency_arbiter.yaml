@@ -23,25 +23,25 @@ Panel Config:
         unit: Unit
       metric:
         DRAM Read Requests:
-          avg: SUM(GCEA_RDRAM_REQ_PER_CLIGRP_sum) / SUM($denom)
-          min: MIN(GCEA_RDRAM_REQ_PER_CLIGRP_sum / $denom)
-          max: MAX(GCEA_RDRAM_REQ_PER_CLIGRP_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(GCEA_RDRAM_REQ_PER_CLIGRP_sum)
+          min: MIN(GCEA_RDRAM_REQ_PER_CLIGRP_sum)
+          max: MAX(GCEA_RDRAM_REQ_PER_CLIGRP_sum)
+          unit: Count per kernel
         DRAM Read Chained Requests:
-          avg: SUM(GCEA_RDRAM_CHAINED_REQ_PER_CLIGRP_sum) / SUM($denom)
-          min: MIN(GCEA_RDRAM_CHAINED_REQ_PER_CLIGRP_sum / $denom)
-          max: MAX(GCEA_RDRAM_CHAINED_REQ_PER_CLIGRP_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(GCEA_RDRAM_CHAINED_REQ_PER_CLIGRP_sum)
+          min: MIN(GCEA_RDRAM_CHAINED_REQ_PER_CLIGRP_sum)
+          max: MAX(GCEA_RDRAM_CHAINED_REQ_PER_CLIGRP_sum)
+          unit: Count per kernel
         DRAM Read Banks Active:
-          avg: SUM(GCEA_RDRAM_NUM_BANKS_VLD_sum) / SUM($denom)
-          min: MIN(GCEA_RDRAM_NUM_BANKS_VLD_sum / $denom)
-          max: MAX(GCEA_RDRAM_NUM_BANKS_VLD_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(GCEA_RDRAM_NUM_BANKS_VLD_sum)
+          min: MIN(GCEA_RDRAM_NUM_BANKS_VLD_sum)
+          max: MAX(GCEA_RDRAM_NUM_BANKS_VLD_sum)
+          unit: Count per kernel
         DRAM Read Size (32B increments):
-          avg: SUM(GCEA_RDRAM_SIZE_REQ_sum) / SUM($denom)
-          min: MIN(GCEA_RDRAM_SIZE_REQ_sum / $denom)
-          max: MAX(GCEA_RDRAM_SIZE_REQ_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(GCEA_RDRAM_SIZE_REQ_sum)
+          min: MIN(GCEA_RDRAM_SIZE_REQ_sum)
+          max: MAX(GCEA_RDRAM_SIZE_REQ_sum)
+          unit: Count per kernel
 
   # =========================================================================
   # GCEA DRAM (System Memory) Write Interface
@@ -57,25 +57,25 @@ Panel Config:
         unit: Unit
       metric:
         DRAM Write Requests:
-          avg: SUM(GCEA_WDRAM_REQ_PER_CLIGRP_sum) / SUM($denom)
-          min: MIN(GCEA_WDRAM_REQ_PER_CLIGRP_sum / $denom)
-          max: MAX(GCEA_WDRAM_REQ_PER_CLIGRP_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(GCEA_WDRAM_REQ_PER_CLIGRP_sum)
+          min: MIN(GCEA_WDRAM_REQ_PER_CLIGRP_sum)
+          max: MAX(GCEA_WDRAM_REQ_PER_CLIGRP_sum)
+          unit: Count per kernel
         DRAM Write Chained Requests:
-          avg: SUM(GCEA_WDRAM_CHAINED_REQ_PER_CLIGRP_sum) / SUM($denom)
-          min: MIN(GCEA_WDRAM_CHAINED_REQ_PER_CLIGRP_sum / $denom)
-          max: MAX(GCEA_WDRAM_CHAINED_REQ_PER_CLIGRP_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(GCEA_WDRAM_CHAINED_REQ_PER_CLIGRP_sum)
+          min: MIN(GCEA_WDRAM_CHAINED_REQ_PER_CLIGRP_sum)
+          max: MAX(GCEA_WDRAM_CHAINED_REQ_PER_CLIGRP_sum)
+          unit: Count per kernel
         DRAM Write Banks Active:
-          avg: SUM(GCEA_WDRAM_NUM_BANKS_VLD_sum) / SUM($denom)
-          min: MIN(GCEA_WDRAM_NUM_BANKS_VLD_sum / $denom)
-          max: MAX(GCEA_WDRAM_NUM_BANKS_VLD_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(GCEA_WDRAM_NUM_BANKS_VLD_sum)
+          min: MIN(GCEA_WDRAM_NUM_BANKS_VLD_sum)
+          max: MAX(GCEA_WDRAM_NUM_BANKS_VLD_sum)
+          unit: Count per kernel
         DRAM Write Size (32B increments):
-          avg: SUM(GCEA_WDRAM_SIZE_REQ_sum) / SUM($denom)
-          min: MIN(GCEA_WDRAM_SIZE_REQ_sum / $denom)
-          max: MAX(GCEA_WDRAM_SIZE_REQ_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(GCEA_WDRAM_SIZE_REQ_sum)
+          min: MIN(GCEA_WDRAM_SIZE_REQ_sum)
+          max: MAX(GCEA_WDRAM_SIZE_REQ_sum)
+          unit: Count per kernel
 
   # =========================================================================
   # GCEA Arbiter Statistics
@@ -106,15 +106,15 @@ Panel Config:
           max: 100 * MAX(GCEA_SARB_STARVING / GCEA_ALWAYS_COUNT)
           unit: Percent
         SARB Total Requests:
-          avg: SUM(GCEA_SARB_REQ_PER_VC_sum) / SUM($denom)
-          min: MIN(GCEA_SARB_REQ_PER_VC_sum / $denom)
-          max: MAX(GCEA_SARB_REQ_PER_VC_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(GCEA_SARB_REQ_PER_VC_sum)
+          min: MIN(GCEA_SARB_REQ_PER_VC_sum)
+          max: MAX(GCEA_SARB_REQ_PER_VC_sum)
+          unit: Count per kernel
         SARB DRAM Requests:
-          avg: SUM(GCEA_SARB_DRAM_REQ_PER_VC_sum) / SUM($denom)
-          min: MIN(GCEA_SARB_DRAM_REQ_PER_VC_sum / $denom)
-          max: MAX(GCEA_SARB_DRAM_REQ_PER_VC_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(GCEA_SARB_DRAM_REQ_PER_VC_sum)
+          min: MIN(GCEA_SARB_DRAM_REQ_PER_VC_sum)
+          max: MAX(GCEA_SARB_DRAM_REQ_PER_VC_sum)
+          unit: Count per kernel
 
   # =========================================================================
   # GCEA Return Interface
@@ -130,20 +130,20 @@ Panel Config:
         unit: Unit
       metric:
         Read Returns:
-          avg: SUM(GCEA_RRET_VLD_sum) / SUM($denom)
-          min: MIN(GCEA_RRET_VLD_sum / $denom)
-          max: MAX(GCEA_RRET_VLD_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(GCEA_RRET_VLD_sum)
+          min: MIN(GCEA_RRET_VLD_sum)
+          max: MAX(GCEA_RRET_VLD_sum)
+          unit: Count per kernel
         Write Returns:
-          avg: SUM(GCEA_WRET_VLD_sum) / SUM($denom)
-          min: MIN(GCEA_WRET_VLD_sum / $denom)
-          max: MAX(GCEA_WRET_VLD_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(GCEA_WRET_VLD_sum)
+          min: MIN(GCEA_WRET_VLD_sum)
+          max: MAX(GCEA_WRET_VLD_sum)
+          unit: Count per kernel
         Probe Requests:
-          avg: SUM(GCEA_PRB_REQ_sum) / SUM($denom)
-          min: MIN(GCEA_PRB_REQ_sum / $denom)
-          max: MAX(GCEA_PRB_REQ_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(GCEA_PRB_REQ_sum)
+          min: MIN(GCEA_PRB_REQ_sum)
+          max: MAX(GCEA_PRB_REQ_sum)
+          unit: Count per kernel
 
   metrics_description:
     DRAM Read Requests: >-

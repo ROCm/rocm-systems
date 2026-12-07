@@ -1,19 +1,19 @@
 gl2.atomic_req:
   name: GL2 Atomic Requests
-  formula: SUM(GL2C_ATOMIC_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  formula: AVG(GL2C_ATOMIC_sum)
+  unit: Count per kernel
   description: Atomic requests processed by GL2.
 gl2.ea_rd_req_dram:
   name: EA Read Requests (DRAM)
-  formula: SUM(GL2C_EA_RDREQ_DRAM_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  formula: AVG(GL2C_EA_RDREQ_DRAM_sum)
+  unit: Count per kernel
   description: >-
     GL2 read requests over the Efficiency Arbiter destined for memory.
     Requests served by Infinity Cache are included.
 gl2.ea_wr_req_dram:
   name: EA Write Requests (DRAM)
-  formula: SUM(GL2C_EA_WRREQ_DRAM_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  formula: AVG(GL2C_EA_WRREQ_DRAM_sum)
+  unit: Count per kernel
   description: >-
     GL2 write requests over the Efficiency Arbiter destined for memory.
     Requests absorbed by Infinity Cache are included.
@@ -25,8 +25,8 @@ gl2.hit_rate:
   peak: 100
 gl2.hits:
   name: GL2 Cache Hits
-  formula: SUM(GL2C_HIT_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  formula: AVG(GL2C_HIT_sum)
+  unit: Count per kernel
   description: GL2 requests that hit.
 gl2.memory_ai:
   name: Memory Arithmetic Intensity
@@ -64,22 +64,22 @@ gl2.memory_wr_bw:
     included.
 gl2.misses:
   name: GL2 Cache Misses
-  formula: SUM(GL2C_MISS_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  formula: AVG(GL2C_MISS_sum)
+  unit: Count per kernel
   description: >-
     GL2 requests that missed and were sent through the Efficiency Arbiter.
 gl2.rd_req:
   name: GL2 Read Requests
-  formula: SUM(GL2C_READ_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  formula: AVG(GL2C_READ_sum)
+  unit: Count per kernel
   description: Read requests to GL2.
 gl2.total_req:
   name: GL2 Total Requests
-  formula: SUM(GL2C_REQ_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  formula: AVG(GL2C_REQ_sum)
+  unit: Count per kernel
   description: Requests to GL2.
 gl2.wr_req:
   name: GL2 Write Requests
-  formula: SUM(GL2C_WRITE_sum) / SUM($denom)
-  unit: (Count + $normUnit)
+  formula: AVG(GL2C_WRITE_sum)
+  unit: Count per kernel
   description: Write requests to GL2, including stores and writebacks from GL1.

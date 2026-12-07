@@ -47,7 +47,7 @@ Memory chart - Instruction Cache:
   ICache Requests:
     plain: Instruction cache requests from the Sequencer.
     rst: Instruction cache requests from the Sequencer.
-    unit: Requests per Normalization Unit
+    unit: Requests per kernel
   ICache Hit Rate:
     plain: Percentage of instruction cache requests that hit.
     rst: Percentage of instruction cache requests that hit.
@@ -56,7 +56,7 @@ Memory chart - Scalar Data Cache:
   DCache Requests:
     plain: Scalar data cache requests after bank serialization.
     rst: Scalar data cache requests after bank serialization.
-    unit: Requests per Normalization Unit
+    unit: Requests per kernel
   DCache Hit Rate:
     plain: Percentage of scalar data cache accesses that hit in cache.
     rst: Percentage of scalar data cache accesses that hit in cache.
@@ -74,7 +74,7 @@ Memory chart - LDS (Local Data Share):
   LDS Instructions:
     plain: LDS instructions issued, including flat-addressed instructions that resolve to LDS. This counts instructions, not bytes, and does not distinguish reads from writes.
     rst: LDS instructions issued, including flat-addressed instructions that resolve to LDS. This counts instructions, not bytes, and does not distinguish reads from writes.
-    unit: Instructions per Normalization Unit
+    unit: Instructions per kernel
   LDS Utilization:
     plain: Percentage of GPU-active cycles, across all CUs, spent on indexed LDS accesses.
     rst: Percentage of GPU-active cycles, across all CUs, spent on indexed LDS accesses.
@@ -96,11 +96,11 @@ Memory chart - L2 to Memory:
   Memory Read Requests:
     plain: GL2 read requests over the Efficiency Arbiter destined for memory. Requests served by Infinity Cache are included.
     rst: GL2 read requests over the Efficiency Arbiter destined for memory. Requests served by Infinity Cache are included.
-    unit: Requests per Normalization Unit
+    unit: Requests per kernel
   Memory Write Requests:
     plain: GL2 write requests over the Efficiency Arbiter destined for memory. Requests absorbed by Infinity Cache are included.
     rst: GL2 write requests over the Efficiency Arbiter destined for memory. Requests absorbed by Infinity Cache are included.
-    unit: Requests per Normalization Unit
+    unit: Requests per kernel
   Memory Read Bandwidth:
     plain: The read bandwidth from GL2 toward memory over the Efficiency Arbiter. Each counted request is 32 bytes. Requests served by Infinity Cache are included.
     rst: The read bandwidth from GL2 toward memory over the Efficiency Arbiter. Each counted request is 32 bytes. Requests served by Infinity Cache are included.
@@ -144,8 +144,8 @@ Roofline Performance Rates:
     rst: Estimated matrix floating-point operations from Wave Matrix Multiply Accumulate instructions of every data type (FP16, BF16, FP8, and BF8). Each instruction counts as 8192 floating-point operations. This is not an FP16-only count.
     unit: GFLOP/s
   VALU FLOPs (F64):
-    plain: Estimated 64-bit floating-point operations on the vector ALU. Each double-precision vector ALU instruction counts as wavefront-size floating-point operations.
-    rst: Estimated 64-bit floating-point operations on the vector ALU. Each double-precision vector ALU instruction counts as wavefront-size floating-point operations.
+    plain: Estimated 64-bit floating-point operations on the vector ALU. Each double- precision vector ALU instruction counts as wavefront-size floating-point operations.
+    rst: Estimated 64-bit floating-point operations on the vector ALU. Each double- precision vector ALU instruction counts as wavefront-size floating-point operations.
     unit: GFLOP/s
   GL0 Cache BW (TCP Cache):
     plain: The lookup bandwidth between the WGP and GL0.
@@ -180,7 +180,7 @@ Wave Dispatch Statistics:
   Compute Wave Dispatches:
     plain: Wavefronts dispatched.
     rst: Wavefronts dispatched.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   Wave Dispatch Rate:
     plain: Average wavefronts launched per GPU-active cycle.
     rst: Average wavefronts launched per GPU-active cycle.
@@ -233,65 +233,65 @@ WGP VMEM Instruction Mix:
   Instructions - Flat Load:
     plain: Issued flat-addressed load instructions.
     rst: Issued flat-addressed load instructions.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   Instructions - Flat Store:
     plain: Issued flat-addressed store instructions.
     rst: Issued flat-addressed store instructions.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   Instructions - TEX Load:
     plain: Issued buffer loads, image loads, samples, and atomics with a return value.
     rst: Issued buffer loads, image loads, samples, and atomics with a return value.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   Instructions - TEX Store:
     plain: Issued buffer stores, image stores, and atomics without a return value.
     rst: Issued buffer stores, image stores, and atomics without a return value.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   Instructions - VMEM Flat:
     plain: Issued flat-addressed vector memory instructions.
     rst: Issued flat-addressed vector memory instructions.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
 WGP Wavefront Instruction Mix:
   Instructions - Internal:
     plain: Internal Sequencer instructions. This is bookkeeping work, not user code.
     rst: Internal Sequencer instructions. This is bookkeeping work, not user code.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   Instructions - LDS:
     plain: LDS instructions executed.
     rst: LDS instructions executed.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   Instructions - SALU:
     plain: Scalar ALU instructions executed.
     rst: Scalar ALU instructions executed.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   Instructions - SMEM:
     plain: Scalar memory instructions executed.
     rst: Scalar memory instructions executed.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   Instructions - Transcendental:
     plain: Transcendental vector ALU instructions, such as sin, cos, and log.
     rst: Transcendental vector ALU instructions, such as sin, cos, and log.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   Instructions - VALU:
     plain: Vector ALU instructions executed.
     rst: Vector ALU instructions executed.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   Instructions - VMEM:
     plain: Vector memory instructions executed, including global, buffer, and texture operations.
     rst: Vector memory instructions executed, including global, buffer, and texture operations.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   Total Instructions:
     plain: Instructions executed across all wavefronts.
     rst: Instructions executed across all wavefronts.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
 WGP LDS Instruction Mix:
   LDS Direct Load Instructions:
     plain: Direct LDS load instructions.
     rst: Direct LDS load instructions.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   LDS Parameter Load Instructions:
     plain: LDS parameter load instructions.
     rst: LDS parameter load instructions.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
 WGP VALU Instruction Mix:
   SQ_INSTS_VALU:
     plain: Vector ALU instructions, including integer and floating-point. This is not a floating-point operation count.
@@ -329,46 +329,46 @@ GL0 Request Statistics:
   Miss Requests:
     plain: GL0 requests that missed and were sent toward GL1.
     rst: GL0 requests that missed and were sent toward GL1.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   Total Requests:
     plain: Requests to GL0, including reads, writes, and atomics.
     rst: Requests to GL0, including reads, writes, and atomics.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
 GL0 Stalls:
   TA Req Stall:
     plain: Cycles the Texture Addresser was stalled waiting for GL0 to accept requests.
     rst: Cycles the Texture Addresser was stalled waiting for GL0 to accept requests.
-    unit: Cycles per Normalization Unit
+    unit: Cycles per kernel
 GL1 Cache Request Statistics:
   Total Requests:
     plain: Requests received by GL1 from GL0.
     rst: Requests received by GL1 from GL0.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
 GL2 Cache Request Statistics:
   Total Requests:
     plain: Requests to GL2.
     rst: Requests to GL2.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   Read Requests:
     plain: Read requests to GL2.
     rst: Read requests to GL2.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   Write Requests:
     plain: Write requests to GL2, including stores and writebacks from GL1.
     rst: Write requests to GL2, including stores and writebacks from GL1.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   Atomic Requests:
     plain: Atomic requests processed by GL2.
     rst: Atomic requests processed by GL2.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   EA Read Requests (Memory):
     plain: GL2 read requests over the Efficiency Arbiter destined for memory. Requests served by Infinity Cache are included.
     rst: GL2 read requests over the Efficiency Arbiter destined for memory. Requests served by Infinity Cache are included.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   EA Write Requests (Memory):
     plain: GL2 write requests over the Efficiency Arbiter destined for memory. Requests absorbed by Infinity Cache are included.
     rst: GL2 write requests over the Efficiency Arbiter destined for memory. Requests absorbed by Infinity Cache are included.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
 GL2 Cache Performance:
   GL2 Cache Hit Rate:
     plain: Percentage of GL2 lookups that hit.
@@ -377,11 +377,11 @@ GL2 Cache Performance:
   GL2 Cache Hits:
     plain: GL2 requests that hit.
     rst: GL2 requests that hit.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
   GL2 Cache Misses:
     plain: GL2 requests that missed and were sent through the Efficiency Arbiter.
     rst: GL2 requests that missed and were sent through the Efficiency Arbiter.
-    unit: Count per Normalization Unit
+    unit: Count per kernel
 GRBM Metrics:
   GPU Busy:
     plain: Percentage of Graphics Register Bus Manager cycles the GPU was active.

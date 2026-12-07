@@ -88,25 +88,25 @@ Panel Config:
           max: MAX(SQ_INSTS / SQ_WAVES)
           unit: Instructions per Wavefront
         Wave Cycles:
-          avg: 4 * SUM(SQ_WAVE_CYCLES) / SUM($denom)
-          min: 4 * MIN(SQ_WAVE_CYCLES / $denom)
-          max: 4 * MAX(SQ_WAVE_CYCLES / $denom)
-          unit: (Cycles + $normUnit)
+          avg: 4 * AVG(SQ_WAVE_CYCLES)
+          min: 4 * MIN(SQ_WAVE_CYCLES)
+          max: 4 * MAX(SQ_WAVE_CYCLES)
+          unit: Cycles per kernel
         Dependency Wait Cycles:
-          avg: 4 * SUM(SQ_WAIT_ANY) / SUM($denom)
-          min: 4 * MIN(SQ_WAIT_ANY / $denom)
-          max: 4 * MAX(SQ_WAIT_ANY / $denom)
-          unit: (Cycles + $normUnit)
+          avg: 4 * AVG(SQ_WAIT_ANY)
+          min: 4 * MIN(SQ_WAIT_ANY)
+          max: 4 * MAX(SQ_WAIT_ANY)
+          unit: Cycles per kernel
         Issue Wait Cycles:
-          avg: 4 * SUM(SQ_WAIT_INST_ANY) / SUM($denom)
-          min: 4 * MIN(SQ_WAIT_INST_ANY / $denom)
-          max: 4 * MAX(SQ_WAIT_INST_ANY / $denom)
-          unit: (Cycles + $normUnit)
+          avg: 4 * AVG(SQ_WAIT_INST_ANY)
+          min: 4 * MIN(SQ_WAIT_INST_ANY)
+          max: 4 * MAX(SQ_WAIT_INST_ANY)
+          unit: Cycles per kernel
         Active Cycles:
-          avg: 4 * SUM(SQ_ACTIVE_INST_ANY) / SUM($denom)
-          min: 4 * MIN(SQ_ACTIVE_INST_ANY / $denom)
-          max: 4 * MAX(SQ_ACTIVE_INST_ANY / $denom)
-          unit: (Cycles + $normUnit)
+          avg: 4 * AVG(SQ_ACTIVE_INST_ANY)
+          min: 4 * MIN(SQ_ACTIVE_INST_ANY)
+          max: 4 * MAX(SQ_ACTIVE_INST_ANY)
+          unit: Cycles per kernel
         Wavefront Occupancy:
           avg: SUM(SQ_LEVEL_WAVES_ACCUM) / SUM($GRBM_GUI_ACTIVE_PER_XCD)
           min: MIN(SQ_LEVEL_WAVES_ACCUM / $GRBM_GUI_ACTIVE_PER_XCD)
@@ -150,21 +150,21 @@ Panel Config:
     Instructions per wavefront: The average number of instructions (of all types)
       executed per wavefront. This is averaged over all wavefronts in a kernel dispatch.
     Wave Cycles: The number of cycles a wavefront in the kernel dispatch spent resident
-      on a compute unit per normalization unit. This is averaged over all wavefronts
+      on a compute unit. This is averaged over all wavefronts
       in a kernel dispatch.
     Dependency Wait Cycles: The number of cycles a wavefront in the kernel dispatch
-      spent resident on a compute unit per normalization unit. This is averaged over
+      spent resident on a compute unit. This is averaged over
       all wavefronts in a kernel dispatch.
     Issue Wait Cycles: The number of cycles a wavefront in the kernel dispatch was
       unable to issue an instruction for any reason (e.g., execution pipe back-pressure,
-      arbitration loss, etc.) per normalization unit. This counter is incremented
+      arbitration loss, etc.). This counter is incremented
       at every cycle by all wavefronts on a CU unable to issue an instruction. As
       such, it is most useful to get a sense of how waves were spending their time,
       rather than identification of a precise limiter because another wave could be
       actively executing while a wave is issue stalled. The sum of this metric, Dependency
       Wait Cycles and Active Cycles should be equal to the total Wave Cycles metric.
     Active Cycles: The average number of cycles a wavefront in the kernel dispatch
-      was actively executing instructions per normalization unit. This measurement
+      was actively executing instructions. This measurement
       is made on a per-wavefront basis, and may include cycles that another wavefront
       spent actively executing (on another execution unit, for example) or was stalled.
       As such, it is most useful to get a sense of how waves were spending their time,

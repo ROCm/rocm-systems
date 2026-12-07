@@ -683,7 +683,7 @@ def show_all(
 
         # Emit the merged memory chart for the panel.
         if mem_chart_data:
-            heading = format_mem_chart_heading(args.normal_unit, panel_id=panel_id)
+            heading = format_mem_chart_heading(panel_id)
             membw_result = getattr(first_run, "membw_result", None)
             chart_output = plot_mem_chart(
                 mem_chart_data,

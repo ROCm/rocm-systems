@@ -14,10 +14,10 @@ Panel Config:
         unit: Unit
       metric:
         Total Requests:
-          avg: SUM(GL1C_REQ_sum) / SUM($denom)
-          min: MIN(GL1C_REQ_sum / $denom)
-          max: MAX(GL1C_REQ_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(GL1C_REQ_sum)
+          min: MIN(GL1C_REQ_sum)
+          max: MAX(GL1C_REQ_sum)
+          unit: Count per kernel
   metrics_description:
     Total Requests: >-
       Requests received by GL1 from GL0.

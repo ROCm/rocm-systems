@@ -29,7 +29,6 @@ from utils.logger import (
     setup_file_handler,
     setup_logging_priority,
 )
-from utils.metrics.expression import update_normal_unit_string
 from utils.mi_gpu_spec import mi_gpu_specs
 from utils.specs import (
     MachineSpecs,
@@ -394,13 +393,7 @@ class RocProfCompute:
         if arch not in self.__supported_archs and not config_root.is_dir():
             console_error("Unsupported arch")
         panel_configs = load_panel_configs([str(config_root)])
-        # Converted here: utils.metrics.expression imports utils_common.
-        return {
-            metric_id: (name, update_normal_unit_string(unit, "per_normUnit"), text)
-            for metric_id, (name, unit, text) in build_metric_details(
-                panel_configs, sys_info
-            ).items()
-        }
+        return build_metric_details(panel_configs, sys_info)
 
     @demarcate
     def list_sets(self) -> None:

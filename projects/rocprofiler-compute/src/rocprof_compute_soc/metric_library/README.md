@@ -112,7 +112,7 @@ metric whose counters do not fit one pass is written with collectables:
 - Keep a ratio's numerator and denominator in one collectable with SUM, such as
   `100 * SUM(A) / SUM(B)`, so both come from one pass. For a min or max, add the same
   ratio without SUM as `<name>_per_dispatch`.
-- A collectable may use other collectables, but not `$denom`.
+- A collectable may use other collectables.
 
 `tools/counter_grouping_inspector.py --arch <arch>` lists the metrics that no pass holds.
 `test_every_metric_reads_one_pass` in `tests/unit/rocprof_compute_soc/test_soc_base.py`

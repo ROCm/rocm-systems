@@ -14,35 +14,35 @@ Panel Config:
         unit: Unit
       metric:
         Total Requests:
-          avg: SUM(GL2C_REQ_sum) / SUM($denom)
-          min: MIN(GL2C_REQ_sum / $denom)
-          max: MAX(GL2C_REQ_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(GL2C_REQ_sum)
+          min: MIN(GL2C_REQ_sum)
+          max: MAX(GL2C_REQ_sum)
+          unit: Count per kernel
         Read Requests:
-          avg: SUM(GL2C_READ_sum) / SUM($denom)
-          min: MIN(GL2C_READ_sum / $denom)
-          max: MAX(GL2C_READ_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(GL2C_READ_sum)
+          min: MIN(GL2C_READ_sum)
+          max: MAX(GL2C_READ_sum)
+          unit: Count per kernel
         Write Requests:
-          avg: SUM(GL2C_WRITE_sum) / SUM($denom)
-          min: MIN(GL2C_WRITE_sum / $denom)
-          max: MAX(GL2C_WRITE_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(GL2C_WRITE_sum)
+          min: MIN(GL2C_WRITE_sum)
+          max: MAX(GL2C_WRITE_sum)
+          unit: Count per kernel
         Atomic Requests:
-          avg: SUM(GL2C_ATOMIC_sum) / SUM($denom)
-          min: MIN(GL2C_ATOMIC_sum / $denom)
-          max: MAX(GL2C_ATOMIC_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(GL2C_ATOMIC_sum)
+          min: MIN(GL2C_ATOMIC_sum)
+          max: MAX(GL2C_ATOMIC_sum)
+          unit: Count per kernel
         EA Read Requests (Memory):
-          avg: SUM(GL2C_EA_RDREQ_DRAM_sum) / SUM($denom)
-          min: MIN(GL2C_EA_RDREQ_DRAM_sum / $denom)
-          max: MAX(GL2C_EA_RDREQ_DRAM_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(GL2C_EA_RDREQ_DRAM_sum)
+          min: MIN(GL2C_EA_RDREQ_DRAM_sum)
+          max: MAX(GL2C_EA_RDREQ_DRAM_sum)
+          unit: Count per kernel
         EA Write Requests (Memory):
-          avg: SUM(GL2C_EA_WRREQ_DRAM_sum) / SUM($denom)
-          min: MIN(GL2C_EA_WRREQ_DRAM_sum / $denom)
-          max: MAX(GL2C_EA_WRREQ_DRAM_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(GL2C_EA_WRREQ_DRAM_sum)
+          min: MIN(GL2C_EA_WRREQ_DRAM_sum)
+          max: MAX(GL2C_EA_WRREQ_DRAM_sum)
+          unit: Count per kernel
   - metric_table:
       id: 1311
       title: GL2 Cache Performance
@@ -59,15 +59,15 @@ Panel Config:
           max: MAX(100 * GL2C_HIT_sum / (GL2C_HIT_sum + GL2C_MISS_sum))
           unit: Percent
         GL2 Cache Hits:
-          avg: SUM(GL2C_HIT_sum) / SUM($denom)
-          min: MIN(GL2C_HIT_sum / $denom)
-          max: MAX(GL2C_HIT_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(GL2C_HIT_sum)
+          min: MIN(GL2C_HIT_sum)
+          max: MAX(GL2C_HIT_sum)
+          unit: Count per kernel
         GL2 Cache Misses:
-          avg: SUM(GL2C_MISS_sum) / SUM($denom)
-          min: MIN(GL2C_MISS_sum / $denom)
-          max: MAX(GL2C_MISS_sum / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(GL2C_MISS_sum)
+          min: MIN(GL2C_MISS_sum)
+          max: MAX(GL2C_MISS_sum)
+          unit: Count per kernel
   metrics_description:
     Total Requests: >-
       Requests to GL2.

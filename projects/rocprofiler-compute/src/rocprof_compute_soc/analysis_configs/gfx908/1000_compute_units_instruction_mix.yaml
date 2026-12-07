@@ -13,25 +13,25 @@ Panel Config:
         unit: Unit
       metric:
         LDS:
-          avg: SUM(SQ_INSTS_LDS) / SUM($denom)
-          min: MIN(SQ_INSTS_LDS / $denom)
-          max: MAX(SQ_INSTS_LDS / $denom)
-          unit: (Instructions + $normUnit)
+          avg: AVG(SQ_INSTS_LDS)
+          min: MIN(SQ_INSTS_LDS)
+          max: MAX(SQ_INSTS_LDS)
+          unit: Instructions per kernel
         SALU:
-          avg: SUM(SQ_INSTS_SALU) / SUM($denom)
-          min: MIN(SQ_INSTS_SALU / $denom)
-          max: MAX(SQ_INSTS_SALU / $denom)
-          unit: (Instructions + $normUnit)
+          avg: AVG(SQ_INSTS_SALU)
+          min: MIN(SQ_INSTS_SALU)
+          max: MAX(SQ_INSTS_SALU)
+          unit: Instructions per kernel
         SMEM:
-          avg: SUM(SQ_INSTS_SMEM) / SUM($denom)
-          min: MIN(SQ_INSTS_SMEM / $denom)
-          max: MAX(SQ_INSTS_SMEM / $denom)
-          unit: (Instructions + $normUnit)
+          avg: AVG(SQ_INSTS_SMEM)
+          min: MIN(SQ_INSTS_SMEM)
+          max: MAX(SQ_INSTS_SMEM)
+          unit: Instructions per kernel
         Branch:
-          avg: SUM(SQ_INSTS_BRANCH) / SUM($denom)
-          min: MIN(SQ_INSTS_BRANCH / $denom)
-          max: MAX(SQ_INSTS_BRANCH / $denom)
-          unit: (Instructions + $normUnit)
+          avg: AVG(SQ_INSTS_BRANCH)
+          min: MIN(SQ_INSTS_BRANCH)
+          max: MAX(SQ_INSTS_BRANCH)
+          unit: Instructions per kernel
   - metric_table:
       id: 1002
       title: VALU Arithmetic Instruction Mix
@@ -53,45 +53,45 @@ Panel Config:
         unit: Unit
       metric:
         Global/Generic Instr:
-          avg: SUM(TA_FLAT_WAVEFRONTS_sum) / SUM($denom)
-          min: MIN(TA_FLAT_WAVEFRONTS_sum / $denom)
-          max: MAX(TA_FLAT_WAVEFRONTS_sum / $denom)
-          unit: (Instructions + $normUnit)
+          avg: AVG(TA_FLAT_WAVEFRONTS_sum)
+          min: MIN(TA_FLAT_WAVEFRONTS_sum)
+          max: MAX(TA_FLAT_WAVEFRONTS_sum)
+          unit: Instructions per kernel
         Global/Generic Read:
-          avg: SUM(TA_FLAT_READ_WAVEFRONTS_sum) / SUM($denom)
-          min: MIN(TA_FLAT_READ_WAVEFRONTS_sum / $denom)
-          max: MAX(TA_FLAT_READ_WAVEFRONTS_sum / $denom)
-          unit: (Instructions + $normUnit)
+          avg: AVG(TA_FLAT_READ_WAVEFRONTS_sum)
+          min: MIN(TA_FLAT_READ_WAVEFRONTS_sum)
+          max: MAX(TA_FLAT_READ_WAVEFRONTS_sum)
+          unit: Instructions per kernel
         Global/Generic Write:
-          avg: SUM(TA_FLAT_WRITE_WAVEFRONTS_sum) / SUM($denom)
-          min: MIN(TA_FLAT_WRITE_WAVEFRONTS_sum / $denom)
-          max: MAX(TA_FLAT_WRITE_WAVEFRONTS_sum / $denom)
-          unit: (Instructions + $normUnit)
+          avg: AVG(TA_FLAT_WRITE_WAVEFRONTS_sum)
+          min: MIN(TA_FLAT_WRITE_WAVEFRONTS_sum)
+          max: MAX(TA_FLAT_WRITE_WAVEFRONTS_sum)
+          unit: Instructions per kernel
         Global/Generic Atomic:
-          avg: SUM(TA_FLAT_ATOMIC_WAVEFRONTS_sum) / SUM($denom)
-          min: MIN(TA_FLAT_ATOMIC_WAVEFRONTS_sum / $denom)
-          max: MAX(TA_FLAT_ATOMIC_WAVEFRONTS_sum / $denom)
-          unit: (Instructions + $normUnit)
+          avg: AVG(TA_FLAT_ATOMIC_WAVEFRONTS_sum)
+          min: MIN(TA_FLAT_ATOMIC_WAVEFRONTS_sum)
+          max: MAX(TA_FLAT_ATOMIC_WAVEFRONTS_sum)
+          unit: Instructions per kernel
         Spill/Stack Instr:
-          avg: SUM(TA_BUFFER_WAVEFRONTS_sum) / SUM($denom)
-          min: MIN(TA_BUFFER_WAVEFRONTS_sum / $denom)
-          max: MAX(TA_BUFFER_WAVEFRONTS_sum / $denom)
-          unit: (Instructions + $normUnit)
+          avg: AVG(TA_BUFFER_WAVEFRONTS_sum)
+          min: MIN(TA_BUFFER_WAVEFRONTS_sum)
+          max: MAX(TA_BUFFER_WAVEFRONTS_sum)
+          unit: Instructions per kernel
         Spill/Stack Read:
-          avg: SUM(TA_BUFFER_READ_WAVEFRONTS_sum) / SUM($denom)
-          min: MIN(TA_BUFFER_READ_WAVEFRONTS_sum / $denom)
-          max: MAX(TA_BUFFER_READ_WAVEFRONTS_sum / $denom)
-          unit: (Instructions + $normUnit)
+          avg: AVG(TA_BUFFER_READ_WAVEFRONTS_sum)
+          min: MIN(TA_BUFFER_READ_WAVEFRONTS_sum)
+          max: MAX(TA_BUFFER_READ_WAVEFRONTS_sum)
+          unit: Instructions per kernel
         Spill/Stack Write:
-          avg: SUM(TA_BUFFER_WRITE_WAVEFRONTS_sum) / SUM($denom)
-          min: MIN(TA_BUFFER_WRITE_WAVEFRONTS_sum / $denom)
-          max: MAX(TA_BUFFER_WRITE_WAVEFRONTS_sum / $denom)
-          unit: (Instructions + $normUnit)
+          avg: AVG(TA_BUFFER_WRITE_WAVEFRONTS_sum)
+          min: MIN(TA_BUFFER_WRITE_WAVEFRONTS_sum)
+          max: MAX(TA_BUFFER_WRITE_WAVEFRONTS_sum)
+          unit: Instructions per kernel
         Spill/Stack Atomic:
-          avg: SUM(TA_BUFFER_ATOMIC_WAVEFRONTS_sum) / SUM($denom)
-          min: MIN(TA_BUFFER_ATOMIC_WAVEFRONTS_sum / $denom)
-          max: MAX(TA_BUFFER_ATOMIC_WAVEFRONTS_sum / $denom)
-          unit: (Instructions + $normUnit)
+          avg: AVG(TA_BUFFER_ATOMIC_WAVEFRONTS_sum)
+          min: MIN(TA_BUFFER_ATOMIC_WAVEFRONTS_sum)
+          max: MAX(TA_BUFFER_ATOMIC_WAVEFRONTS_sum)
+          unit: Instructions per kernel
   - metric_table:
       id: 1004
       title: MFMA Arithmetic Instruction Mix
@@ -116,21 +116,19 @@ Panel Config:
     Branch: The total number of branch operations issued. These typically consist
       of jump or branch operations and are used to implement control flow.
     Global/Generic Instr: The total number of global & generic memory instructions
-      executed on all compute units on the accelerator, per normalization unit.
+      executed on all compute units on the accelerator.
     Global/Generic Read: The total number of global & generic memory read instructions
-      executed on all compute units on the accelerator, per normalization unit.
+      executed on all compute units on the accelerator.
     Global/Generic Write: The total number of global & generic memory write instructions
-      executed on all compute units on the accelerator, per normalization unit.
+      executed on all compute units on the accelerator.
     Global/Generic Atomic: The total number of global & generic memory atomic (with
-      and without return) instructions executed on all compute units on the accelerator,
-      per normalization unit.
+      and without return) instructions executed on all compute units on the accelerator.
     Spill/Stack Instr: The total number of spill/stack memory instructions executed
-      on all compute units on the accelerator, per normalization unit.
+      on all compute units on the accelerator.
     Spill/Stack Read: The total number of spill/stack memory read instructions executed
-      on all compute units on the accelerator, per normalization unit.
+      on all compute units on the accelerator.
     Spill/Stack Write: The total number of spill/stack memory write instructions executed
-      on all compute units on the accelerator, per normalization unit.
+      on all compute units on the accelerator.
     Spill/Stack Atomic: The total number of spill/stack memory atomic (with and without
-      return) instructions executed on all compute units on the accelerator, per normalization
-      unit. Typically unused as these memory operations are typically used to implement
+      return) instructions executed on all compute units on the accelerator. Typically unused as these memory operations are typically used to implement
       thread-local storage.

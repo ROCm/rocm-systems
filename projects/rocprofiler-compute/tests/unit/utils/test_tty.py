@@ -30,7 +30,6 @@ def make_args(**overrides) -> argparse.Namespace:
     defaults = {
         "debug_table_decimal": 2,
         "debug_table_view": False,
-        "normal_unit": "per_wave",
     }
     return argparse.Namespace(**{**defaults, **overrides})
 
@@ -387,7 +386,6 @@ def test_show_all_membw_analysis_panel_gate(
     args = argparse.Namespace(
         debug_table_decimal=2,
         filter_metrics=None,
-        normal_unit="per_wave",
         path=[["fixture"]],
         time_unit="ns",
         debug_table_view=False,
@@ -461,7 +459,6 @@ def test_show_all_draws_the_memory_chart_from_raw_values_and_config_units(
         debug_table_decimal=2,
         filter_metrics=None,
         membw_analysis=False,
-        normal_unit="per_wave",
         path=[["fixture"]],
         time_unit="ns",
         debug_table_view=False,
@@ -519,7 +516,7 @@ def test_show_all_draws_the_memory_chart_from_raw_values_and_config_units(
     assert calls == [
         (
             {"3.1.0": 512e9, "3.1.1": 34.2468},
-            "3. Memory Chart (Normalization: per_wave)",
+            "3. Memory Chart",
             "gfx1250",
             {"3.1.0": "Bytes/s", "3.1.1": "Percent"},
         )

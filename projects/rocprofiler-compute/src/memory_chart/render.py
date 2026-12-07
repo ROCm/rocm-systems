@@ -89,9 +89,9 @@ def plot_mem_chart(
     return MemChart(layout, metric_dict, units, membw).render(chart_title)
 
 
-def format_mem_chart_heading(normal_unit: str, *, panel_id: int) -> str:
-    """Heading like '3. Memory Chart (Normalization: per_kernel)'."""
-    return f"{panel_id // 100}. Memory Chart (Normalization: {normal_unit})"
+def format_mem_chart_heading(panel_id: int) -> str:
+    """Heading like '3. Memory Chart'."""
+    return f"{panel_id // 100}. Memory Chart"
 
 
 def progress_bar(percent: Union[int, float, str, None]) -> str:

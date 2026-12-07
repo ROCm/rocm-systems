@@ -36,23 +36,11 @@ VARIABLE_RE = re.compile(r"\$([0-9A-Za-z_]*[0-9A-Za-z])")
 AMMOLITE_VAR_RE = re.compile(r"ammolite__([0-9A-Za-z_]+)")
 
 # ---------------------------------------------------------------------------
-# Collectables and denominator definitions
+# Collectables
 # ---------------------------------------------------------------------------
 
 # Per-arch files of named formulas, written $name in metric formulas
 COLLECTABLES_DIR = config.analysis_configs_dir / "collectables"
-
-# per_kernel denom column, injected at pmc load with 1 per dispatch so
-# SUM($denom) == N and Avg is the mean per dispatch.
-UNIT_COUNTER = "Dispatch_Unit"
-
-SUPPORTED_DENOM: Dict[str, str] = {
-    "per_wave": "SQ_WAVES",
-    "per_cycle": "$GRBM_GUI_ACTIVE_PER_XCD",
-    "per_second": "((End_Timestamp - Start_Timestamp) / 1000000000)",
-    # A vector, not a scalar, so SUM($denom) == N.
-    "per_kernel": UNIT_COUNTER,
-}
 
 
 # ---------------------------------------------------------------------------
@@ -111,25 +99,13 @@ def parse_counters_text(text: str) -> Tuple[Set[str], Set[str]]:
 
 
 def extract_counters_and_variables(
-    text: str, collectables: Dict[str, str], include_supported_denom: bool = True
+    text: str, collectables: Dict[str, str]
 ) -> Tuple[Set[str], Set[str]]:
     """Return (hw_counters, collectable names) referenced by text, with the
     counters of the collectables it names. Recognizes both $var and
-    ammolite__var forms.
-
-    Profiling must collect the SUPPORTED_DENOM counters too, because every
-    metric is implicitly divided by its unit denominator. Pass
-    include_supported_denom=False to get only the counters a formula names
-    itself, which is what deciding perfmon bucket membership needs.
-    """
+    ammolite__var forms."""
     hw, variables = parse_counters_text(text)
     variables.update(AMMOLITE_VAR_RE.findall(text))
-
-    if include_supported_denom:
-        for formula in SUPPORTED_DENOM.values():
-            hw_d, var_d = parse_counters_text(formula)
-            hw.update(hw_d)
-            variables.update(var_d)
 
     collectable_names: set[str] = set()
     seen: set[str] = set()

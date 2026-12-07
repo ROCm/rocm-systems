@@ -143,6 +143,5 @@ know which pipeline is responsible.
 
 ## 5. Normalization
 
-`-n` changes the unit for the entire report, not one metric. Leave it at
-`per_kernel` for Speed-of-Light. The peaks are expressed to match the default,
-and switching units makes the peak comparison harder to read, not easier.
+On ROCm 10.3 and earlier, `-n` / `--normal-unit` sets the unit of every metric
+in the report. Keep its default, `per_kernel`.

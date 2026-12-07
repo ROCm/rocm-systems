@@ -44,10 +44,10 @@ Panel Config:
         unit: Unit
       metric:
         Compute Wave Dispatches:
-          avg: SUM(SPI_CSN_WAVE) / SUM($denom)
-          min: MIN(SPI_CSN_WAVE / $denom)
-          max: MAX(SPI_CSN_WAVE / $denom)
-          unit: (Count + $normUnit)
+          avg: AVG(SPI_CSN_WAVE)
+          min: MIN(SPI_CSN_WAVE)
+          max: MAX(SPI_CSN_WAVE)
+          unit: Count per kernel
         Wave Dispatch Rate:
           avg: SUM(SPI_CSN_WAVE) / SUM(GRBM_GUI_ACTIVE)
           min: MIN(SPI_CSN_WAVE / GRBM_GUI_ACTIVE)

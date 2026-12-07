@@ -100,7 +100,6 @@ def calc_builtin_vars(
 ) -> Dict[str, Optional[Union[str, float, int]]]:
     """Evaluate the named collectables on raw_pmc_df, each after the
     collectables it uses."""
-    # TODO: fix all $normUnit in Unit column or title
     values: Dict[str, Any] = {}
     for name, formula in Collectables.of_arch(gpu_arch).items():
         if name not in collectable_names:
