@@ -257,6 +257,42 @@ static void check_placement(hsa_amd_vmem_alloc_handle_t handle,
     REQUIRE(location == HSA_DEVICE_TYPE_CPU);
 }
 
+// The provider stores a fabric token by value and defers native import until
+// access is granted. Only run with a GPU known to reject fabric access, so
+// this placeholder can never be submitted to a fabric driver.
+static void deferred_fabric_import(void) {
+  hsa_fabric_handle_t token = {{1}};
+  hsa_amd_vmem_alloc_handle_t imported, retained;
+  EXPECT(hsa_amd_vmem_import_fabric_handle(token, NULL),
+         HSA_STATUS_ERROR_INVALID_ARGUMENT);
+  CHECK(hsa_amd_vmem_import_fabric_handle(token, &imported));
+  hsa_amd_vmem_handle_info_t info = {
+      .size = sizeof(info), .alloc_size = SIZE_MAX, .agent = host.agent};
+  EXPECT(hsa_amd_vmem_get_vmem_info(imported, &info),
+         HSA_STATUS_ERROR_INVALID_ALLOCATION);
+  REQUIRE(info.size == sizeof(info) && info.alloc_size == SIZE_MAX &&
+          info.agent.handle == host.agent.handle);
+  EXPECT(hsa_amd_vmem_export_fabric_handle(&token, imported, 0),
+         HSA_STATUS_ERROR_INCOMPATIBLE_ARGUMENTS);
+
+  size_t size = device.granule;
+  void *ptr;
+  CHECK(hsa_amd_vmem_address_reserve(&ptr, size, 0, 0));
+  CHECK(hsa_amd_vmem_map(ptr, size, 0, imported, 0));
+  CHECK(hsa_amd_vmem_handle_release(imported));
+  hsa_amd_memory_access_desc_t rw = {HSA_ACCESS_PERMISSION_RW, device.agent};
+  EXPECT(hsa_amd_vmem_set_access(ptr, size, &rw, 1),
+         HSA_STATUS_ERROR_NOT_SUPPORTED);
+  hsa_access_permission_t access;
+  EXPECT(hsa_amd_vmem_get_access(ptr, &access, device.agent),
+         HSA_STATUS_ERROR_INVALID_ALLOCATION);
+  CHECK(hsa_amd_vmem_retain_alloc_handle(&retained, ptr));
+  REQUIRE(retained.handle == imported.handle);
+  CHECK(hsa_amd_vmem_unmap(ptr, size));
+  CHECK(hsa_amd_vmem_address_free(ptr, size));
+  CHECK(hsa_amd_vmem_handle_release(retained));
+}
+
 static void share_backing(struct endpoint owner) {
   size_t size = owner.granule;
   hsa_amd_vmem_alloc_handle_t original, imported, retained;
@@ -285,6 +321,7 @@ static void share_backing(struct endpoint owner) {
   } else if (!fabric) {
     EXPECT(hsa_amd_vmem_export_fabric_handle(&token, original, 0),
            HSA_STATUS_ERROR_NOT_SUPPORTED);
+    deferred_fabric_import();
   }
   hsa_amd_memory_access_desc_t rw = {HSA_ACCESS_PERMISSION_RW, device.agent};
   CHECK(hsa_amd_vmem_set_access(ptr, size, &rw, 1));
@@ -340,7 +377,9 @@ static void unavailable_semaphore(void) {
   EXPECT(hsa_amd_external_semaphore_handle_open(device.agent, &descriptor,
                                                 &result),
          HSA_STATUS_ERROR_NOT_SUPPORTED);
-  REQUIRE(!result.handle && !close(fd));
+  REQUIRE(!result.handle);
+  EXPECT(hsa_amd_external_semaphore_handle_close(result), HSA_STATUS_ERROR);
+  REQUIRE(!close(fd));
 }
 
 int main(int argc, char **argv) {
