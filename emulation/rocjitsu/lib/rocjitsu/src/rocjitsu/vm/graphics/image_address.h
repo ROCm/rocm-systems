@@ -7,6 +7,7 @@
 #include <array>
 #include <bit>
 #include <cstdint>
+#include <cstdlib>
 #include <optional>
 
 namespace rocjitsu::amdgpu {
@@ -27,13 +28,14 @@ consteval ImageAddressEquation make_image_equation(const uint32_t *masks, uint32
   for (uint32_t bit = 0; bit < bits; ++bit) {
     // All current equations select only the low twelve bits of either axis.
     if (masks[bit] & 0xf000f000u) {
-      throw "image equation exceeds coordinate table";
+      std::abort(); // An invalid equation must fail constant evaluation.
     }
     for (uint32_t axis = 0; axis < 2; ++axis) {
       for (uint32_t chunk = 0; chunk < 3; ++chunk) {
-        for (uint32_t value = 0; value < 16; ++value) {
-          result.chunks[axis][chunk][value] |=
-              (std::popcount((value << (chunk * 4)) & (masks[bit] >> (axis * 16))) & 1u) << bit;
+        if (const uint32_t selectors = (masks[bit] >> (axis * 16 + chunk * 4)) & 15u) {
+          for (uint32_t value = 0; value < 16; ++value) {
+            result.chunks[axis][chunk][value] |= (std::popcount(value & selectors) & 1u) << bit;
+          }
         }
       }
     }
@@ -115,6 +117,12 @@ inline std::optional<uint64_t> gfx12_image_offset(uint32_t x, uint32_t y, uint32
 }
 
 /// Tiled bases include pipe/bank XOR bits in their low, block-relative address.
+inline uint64_t gfx12_image_address_from_offset(uint64_t base, uint64_t offset,
+                                                uint32_t block_log2) {
+  const uint64_t block_mask = (uint64_t{1} << block_log2) - 1;
+  return (base & ~block_mask) + (offset ^ (base & block_mask));
+}
+
 inline std::optional<uint64_t> gfx12_image_address(uint64_t base, uint32_t x, uint32_t y,
                                                    uint32_t width, uint32_t bytes,
                                                    uint32_t swizzle) {
@@ -122,12 +130,7 @@ inline std::optional<uint64_t> gfx12_image_address(uint64_t base, uint32_t x, ui
   if (!offset) {
     return std::nullopt;
   }
-  if (!swizzle) {
-    return base + *offset;
-  }
-  const uint32_t block_log2 = image_block_log2(true, swizzle);
-  const uint64_t block_mask = (uint64_t{1} << block_log2) - 1;
-  return (base & ~block_mask) + (*offset ^ (base & block_mask));
+  return gfx12_image_address_from_offset(base, *offset, image_block_log2(true, swizzle));
 }
 
 /// Within-block XY equation for 64/256 KiB GFX11 display and render tiling on GB_ADDR_CONFIG=0x545.

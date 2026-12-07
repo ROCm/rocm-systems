@@ -108,6 +108,10 @@ common = [
     # Vendored API headers are not yet integrated into TheRock builds.
     "runtimes/api-headers/*",
 
+    # rocm-trace is not yet part of a TheRock build: HIP uses it only with
+    # HIP_ENABLE_ROCM_TRACE, which TheRock does not set. Remove this when it does.
+    "shared/rocm-trace/*",
+
     # Changes to experimental code do not run standard build/test workflows.
     "experimental/*",
 ]

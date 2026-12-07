@@ -172,7 +172,9 @@ Notes:
   ([hipfile-ci-system.yml](../../.github/workflows/hipfile-ci-system.yml))
   on several kinds of storage, along with
   [`util/ci-aiscp-test.sh`](util/ci-aiscp-test.sh), which copies files with
-  the `aiscp` example on both I/O paths.
+  the `aiscp` example on both I/O paths. To save runner time, they run only
+  in the `amdclang++` C++20 builds; the `clang++`, `g++`, and C++23 builds
+  run just the unit tests.
 - **Every change to library behavior needs tests**
   ([STYLEGUIDE.md](STYLEGUIDE.md)): new functionality gets tests, including
   its error paths, and a bug fix gets a test that fails before the fix and
@@ -216,10 +218,11 @@ Notes:
 - **The headers' documentation comments can change without asking**, and
   should, whenever a change makes them wrong or incomplete, such as a new
   requirement on callers or a new error a function can return. Change only
-  the comments, not the declarations they document. Every public symbol needs
-  Doxygen markup, in the right `@defgroup` group, since the API reference
-  pages (`docs/reference/api-*.rst`) pull in whole groups. Check that the
-  documentation still builds (see
+  the comments, not the declarations they document. Every public symbol in
+  `hipfile.h` needs Doxygen markup, in the right `@defgroup` group, since the
+  API reference pages (`docs/reference/api-*.rst`) pull in whole groups.
+  `hipfile-api-trace.h` is for profilers, and isn't in the API reference.
+  Check that the documentation still builds (see
   [Spelling and documentation](#spelling-and-documentation)).
 - **The public headers are C**, and C11 and C++11 consumers both have to be
   able to include them. Keep them free of C++-isms and of anything newer than
@@ -435,7 +438,13 @@ for, so security takes priority over speed and convenience.
 - **Fix security scan findings.** CodeQL
   ([hipfile-codeql.yml](../../.github/workflows/hipfile-codeql.yml), plus
   the monorepo's own CodeQL for Python and Actions) runs on PRs, and its
-  findings get fixed, not dismissed.
+  findings get fixed, not dismissed. The exception is findings caused by how
+  a test framework works, such as the unused static functions that
+  GoogleTest's `INSTANTIATE_TEST_SUITE_P` defines.
+  [`util/codeql-filter-sarif.py`](util/codeql-filter-sarif.py) removes them,
+  one query in one directory at a time, before CI uploads the results. Add
+  an entry there, with the reason, only for a finding that can't be fixed in
+  the code.
 
 ## Data path performance
 
@@ -722,13 +731,19 @@ Python code must run on **Python 3.10**. Don't use anything newer, such as
   python3 -m sphinx -b html docs docs/_build/html
   ```
 
-  **Advisory:** doxygen shouldn't warn about the public headers; it
-  currently warns about undocumented macros. `-DHIPFILE_BUILD_DOCS=ON`
-  adds a `doc` target that runs only doxygen, from
-  [`docs/doxygen/Doxyfile.in`](docs/doxygen/Doxyfile.in); keep it and
-  `Doxyfile` in step. CI's Debug builds configure with
-  `HIPFILE_BUILD_DOCS=ON` but don't build the `doc` target, so nothing in
-  hipFile's CI builds the documentation.
+  [`docs/doxygen/Doxyfile`](docs/doxygen/Doxyfile) is the Doxygen
+  configuration, and doxygen must not warn. `-DHIPFILE_BUILD_DOCS=ON` adds a
+  `hipfile-doc` target that runs only doxygen, and fails on any warning. It
+  writes HTML, XML, and LaTeX to `docs` in the build directory, and builds
+  `docs/latex/refman.pdf` too when CMake finds `pdflatex`, `makeindex`, and
+  `make`. Its configuration,
+  [`docs/doxygen/Doxyfile.in`](docs/doxygen/Doxyfile.in), includes
+  `Doxyfile` and overrides only what a build in the build directory needs,
+  so put new settings in `Doxyfile`. CI:
+  [hipfile-doxygen.yml](../../.github/workflows/hipfile-doxygen.yml), which
+  builds the target, PDF included. It's started with the C++ build, so it
+  doesn't run when only Markdown or reStructuredText files change. Nothing in
+  hipFile's CI runs Sphinx.
 - **Document user-visible behavior.** A new environment variable or
   configuration setting goes in
   [docs/reference/hipFile-environment-variables.rst](docs/reference/hipFile-environment-variables.rst),

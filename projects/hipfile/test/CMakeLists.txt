@@ -43,6 +43,7 @@ if(HIPFILE_BUILD_NVIDIA_DETAIL)
 else()
     list(APPEND SYSTEM_TEST_SOURCE_FILES
         system/amd/fd-limit.cpp
+        system/amd/file-type.cpp
         system/amd/io.cpp
         system/amd/io-data-modification.cpp
         system/amd/io-data-modification-kernel.hip

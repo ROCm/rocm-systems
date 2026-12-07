@@ -1,0 +1,1 @@
+* Fixed the RAS Xid/SXid check missing kernel-log events when the kernel log clock lags the system clock, or when the kernel overwrote old records during the scan. With `/dev/kmsg`, the check now follows kernel log sequence numbers instead of timestamps, and on an overrun it keeps reading the newer records instead of stopping with "recent-event scan was truncated".

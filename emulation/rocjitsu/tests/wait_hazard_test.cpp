@@ -124,8 +124,8 @@ public:
     wave_->set_exec(1);
     std::array<Wavefront *, 1> waves{wave_};
     plugins_->onAmdgpuWorkgroupDispatched(1, 0, 256, 104, waves);
-    state_ =
-        static_cast<RaceWavefrontState *>(wave_->plugin_state(observer->slot_index()))->race_state;
+    state_ = static_cast<RaceWavefrontState *>(wave_->plugin_state(observer->slot_index()))
+                 ->race_state.get();
   }
   bool ready() const { return state_ != nullptr; }
   static bool supports(CounterDomain domain) { return domain.race.has_value(); }
@@ -441,6 +441,21 @@ TYPED_TEST(WaitHazardTest, UpperImmediateBitsAreIgnoredBeforeCheckingTheSentinel
         EXPECT_EQ(backend.reports(6, 1, 0xf, true), count != 0);
       }
     }
+  }
+}
+
+TYPED_TEST(WaitHazardTest, AluDependencyWaitLeavesMemoryLoadPending) {
+  for (auto arch :
+       {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna4, rocjitsu::IsaFamily::Cdna5}) {
+    SCOPED_TRACE(static_cast<unsigned>(arch));
+    const bool legacy = arch == rocjitsu::IsaFamily::Rdna3;
+    TypeParam backend(arch);
+    ASSERT_TRUE(backend.ready());
+    backend.load(kLoad, 5);
+    backend.wait(0xbf880000u); // s_waitcnt_depctr 0 or s_wait_alu 0
+    EXPECT_TRUE(backend.reports(5));
+    backend.wait(legacy ? 0xbf890000u : 0xbfc00000u);
+    backend.expect_drained();
   }
 }
 

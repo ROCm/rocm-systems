@@ -3,7 +3,15 @@
 
 include(rj_rocm_path)
 
-add_library(rocjitsu_consan_compiler STATIC input.cpp prepare.cpp lds_race.cpp)
+add_library(
+    rocjitsu_consan_compiler
+    STATIC
+    input.cpp
+    prepare.cpp
+    selection.cpp
+    lds_race.cpp
+    local_helper.cpp
+)
 rj_find_rocm_program(AMDCXX amdclang++)
 rj_find_rocm_program(CLANG_OFFLOAD_BUNDLER clang-offload-bundler)
 if(NOT AMDCXX OR NOT CLANG_OFFLOAD_BUNDLER)
@@ -51,12 +59,21 @@ foreach(
     list(APPEND _probe_inputs ${KERNEL_OUTPUT_DIR}/${_name}.hsaco)
 endforeach()
 set(_embedded_probes ${CMAKE_CURRENT_BINARY_DIR}/embedded_probes.cpp)
+set(_probe_source ${KERNEL_OUTPUT_DIR}/embedded_probes.cpp)
+add_custom_command(
+    OUTPUT ${_probe_source}
+    COMMAND
+        ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/embed_probes.py
+        --output ${_probe_source} ${_probe_images}
+    DEPENDS embed_probes.py ${_probe_inputs}
+    VERBATIM
+)
 add_custom_command(
     OUTPUT ${_embedded_probes}
     COMMAND
-        ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/embed_probes.py
-        --output ${_embedded_probes} ${_probe_images}
-    DEPENDS embed_probes.py ${_probe_inputs}
+        ${CMAKE_COMMAND} -E copy_if_different ${_probe_source}
+        ${_embedded_probes}
+    DEPENDS ${_probe_source}
     VERBATIM
 )
 target_sources(

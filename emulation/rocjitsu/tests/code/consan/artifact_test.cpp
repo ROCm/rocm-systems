@@ -18,6 +18,22 @@
 namespace rocjitsu::consan {
 namespace {
 
+TEST(ConSanNativeInventory, RejectsPreparedWrapperSectionsWithoutAConfiguredIdentity) {
+  std::ifstream original_file(CONSAN_ORIGINAL_FIXTURE, std::ios::binary);
+  const std::vector<uint8_t> original = {std::istreambuf_iterator<char>(original_file),
+                                         std::istreambuf_iterator<char>()};
+  ASSERT_TRUE(inspect_native_image(original, "gfx1100").succeeded());
+  const std::filesystem::path prepared =
+      std::filesystem::path(CONSAN_ARTIFACT_FIXTURE) / "prepared.hsaco";
+  std::ifstream file(prepared, std::ios::binary);
+  const std::vector<uint8_t> bytes = {std::istreambuf_iterator<char>(file),
+                                      std::istreambuf_iterator<char>()};
+  util::StringDiagnostic error;
+  EXPECT_TRUE(inspect_native_image(bytes, "gfx1100", error.emitter()).failed());
+  EXPECT_NE(error.message().find("reserved prepared kernarg wrapper section"), std::string::npos);
+  EXPECT_TRUE(load_native_image(prepared).failed());
+}
+
 // This constructs only structural bindings over a real three-entry ELF. It is
 // deliberately not an AOT result or evidence of probe execution: the verifier
 // has no decoder and cannot certify the producer's instrumentation algorithm.
@@ -33,9 +49,11 @@ protected:
     const std::optional<std::vector<Elf64_Shdr>> sections =
         read_elf_table<Elf64_Shdr>(original_, header.e_shoff, header.e_shnum, header.e_shentsize);
     ASSERT_TRUE(sections);
-    for (const Elf64_Shdr &section : *sections)
-      if ((section.sh_flags & (SHF_EXECINSTR | SHF_ALLOC)) == (SHF_EXECINSTR | SHF_ALLOC))
+    for (const Elf64_Shdr &section : *sections) {
+      if ((section.sh_flags & (SHF_EXECINSTR | SHF_ALLOC)) == (SHF_EXECINSTR | SHF_ALLOC)) {
         text_ = section;
+      }
+    }
     ASSERT_GT(text_.sh_size, 0u);
     const std::vector<KernelDescriptorInfo> kernels =
         scan_kernel_descriptors(original_, text_.sh_offset, text_.sh_size);
@@ -83,24 +101,26 @@ protected:
         manifest.original_text_bytes = text_.sh_size;
         manifest.prepared_text_bytes = text_.sh_size;
         manifest.entry = entry.binding;
-        manifest.sites = {{.analysis = AnalysisKind::LdsRaceDetection,
-                           .access = AccessKind::Write,
-                           .width = 4,
-                           .original_offset = kernel.entry_text_offset + 52,
-                           .original_size = 8,
-                           .prepared_guest_offset = kernel.entry_text_offset + 52,
-                           .prepared_guest_size = 8,
-                           .probe_offset = kernel.entry_text_offset + 28,
-                           .probe_size = 4}};
+        manifest.sites.push_back({.analysis = AnalysisKind::LdsRaceDetection,
+                                  .access = AccessKind::Write,
+                                  .width = 4,
+                                  .original_offset = kernel.entry_text_offset + 52,
+                                  .original_size = 8,
+                                  .prepared_guest_offset = kernel.entry_text_offset + 52,
+                                  .prepared_guest_size = 8,
+                                  .probe_offset = kernel.entry_text_offset + 28,
+                                  .probe_size = 4});
         entry.selected = std::move(manifest);
       } else {
         uint64_t end = text_.sh_size;
-        for (const KernelDescriptorInfo &other : kernels)
-          if (other.entry_text_offset > kernel.entry_text_offset)
+        for (const KernelDescriptorInfo &other : kernels) {
+          if (other.entry_text_offset > kernel.entry_text_offset) {
             end = std::min(end, other.entry_text_offset);
-        entry.native_code = {{.original_offset = kernel.entry_text_offset,
-                              .prepared_offset = kernel.entry_text_offset,
-                              .bytes = end - kernel.entry_text_offset}};
+          }
+        }
+        entry.native_code.push_back({.original_offset = kernel.entry_text_offset,
+                                     .prepared_offset = kernel.entry_text_offset,
+                                     .bytes = end - kernel.entry_text_offset});
       }
       facts_.entries.push_back(std::move(entry));
     }
@@ -141,6 +161,50 @@ TEST_F(ConSanWholeImageStructure, ChecksAllThreeDescriptorsAndDistinctMetadataRo
   EXPECT_EQ(facts_.entries[2].binding.original_kernarg_bytes, 24u);
   EXPECT_EQ(facts_.entries[1].disposition, EntryDisposition::Native);
   EXPECT_EQ(facts_.entries[2].binding.original_group_bytes, 64u);
+}
+
+TEST_F(ConSanWholeImageStructure, NativeInventoryPreservesCompilerAbiWithoutSelectedCoverage) {
+  const std::filesystem::path path =
+      std::filesystem::path(CONSAN_MULTI_ENTRY_FIXTURE).parent_path() / "multi-entry-abi.hsaco";
+  std::ifstream input(path, std::ios::binary);
+  const std::vector<uint8_t> original = {std::istreambuf_iterator<char>(input),
+                                         std::istreambuf_iterator<char>()};
+  ASSERT_FALSE(original.empty());
+  const FailureOr<NativeImageInventory> inventory =
+      inspect_native_image(original, "gfx1250", error_.emitter());
+  ASSERT_TRUE(inventory.succeeded()) << error_.message();
+  EXPECT_EQ(inventory.value().identity.sha256, digest(original));
+  EXPECT_EQ(inventory.value().identity.bytes, original.size());
+  ASSERT_EQ(inventory.value().entries.size(), 3u);
+  for (const ImageEntryFacts &entry : inventory.value().entries) {
+    EXPECT_EQ(entry.disposition, EntryDisposition::Native);
+    EXPECT_FALSE(entry.selected);
+  }
+  const EntryFacts &native = inventory.value().entries.back().binding;
+  EXPECT_EQ(native.kernarg_alignment, 32u);
+  EXPECT_EQ(native.original_private_bytes, 68u);
+  EXPECT_EQ(native.prepared_private_bytes, 68u);
+  EXPECT_EQ(native.required_workgroup_size, (std::array<uint32_t, 3>{32, 2, 1}));
+  EXPECT_TRUE(inspect_native_image(original, "gfx1100", error_.emitter()).failed());
+  KernelDescriptorInfo kernel = {.descriptor_file_offset = native.original_descriptor_offset,
+                                 .kernel_name = native.name,
+                                 .entry_text_offset = native.original_entry_offset,
+                                 .descriptor = {}};
+  std::memcpy(&kernel.descriptor, original.data() + kernel.descriptor_file_offset,
+              sizeof(kernel.descriptor));
+  EXPECT_TRUE(inspect_metadata(original, kernel).failed());
+  EXPECT_TRUE(inspect_metadata(original, kernel, nullptr, MetadataPolicy::Native).succeeded());
+  std::vector<uint8_t> invalid = original;
+  const FailureOr<amdhsa::MetadataDocument> metadata = amdhsa::MetadataDocument::parse(invalid);
+  ASSERT_TRUE(metadata.succeeded());
+  const amdhsa::MetadataValue *entries = metadata.value().root().field("amdhsa.kernels");
+  ASSERT_NE(entries, nullptr);
+  const amdhsa::MetadataValue *vgprs = entries->array.back().field(".vgpr_count");
+  ASSERT_NE(vgprs, nullptr);
+  ASSERT_EQ(vgprs->integer_bytes, 0u);
+  const size_t payload_offset = metadata.value().payload().data() - invalid.data();
+  invalid[payload_offset + vgprs->offset] = 127;
+  EXPECT_TRUE(inspect_native_image(invalid, "gfx1250", error_.emitter()).failed());
 }
 
 TEST_F(ConSanWholeImageStructure, RecomputedHashCannotHideNativeBodyOrDescriptorMutation) {
@@ -258,8 +322,9 @@ TEST_F(ConSanArtifact, DescriptorDiscoveryDeduplicationCannotHideAnExtraAlias) {
   ASSERT_TRUE(sections);
   bool added = false;
   for (Elf64_Shdr &section : *sections) {
-    if (section.sh_type != SHT_SYMTAB)
+    if (section.sh_type != SHT_SYMTAB) {
       continue;
+    }
     std::optional<std::vector<Elf64_Sym>> symbols = read_elf_table<Elf64_Sym>(
         image, section.sh_offset, section.sh_size / sizeof(Elf64_Sym), section.sh_entsize);
     ASSERT_TRUE(symbols);
@@ -267,10 +332,12 @@ TEST_F(ConSanArtifact, DescriptorDiscoveryDeduplicationCannotHideAnExtraAlias) {
     const std::vector<uint8_t> saved_strings(image.begin() + strings.sh_offset,
                                              image.begin() + strings.sh_offset + strings.sh_size);
     Elf64_Sym alias = {};
-    for (const Elf64_Sym &symbol : *symbols)
+    for (const Elf64_Sym &symbol : *symbols) {
       if (symbol.st_size == 64 && elf_symbol_type(symbol.st_info) == kElfSymbolTypeObject &&
-          elf_symbol_bind(symbol.st_info) == kElfSymbolBindGlobal)
+          elf_symbol_bind(symbol.st_info) == kElfSymbolBindGlobal) {
         alias = symbol;
+      }
+    }
     ASSERT_EQ(alias.st_size, 64u);
     alias.st_name = saved_strings.size();
     constexpr std::string_view kAlias = "unexpected_alias.kd";
@@ -336,8 +403,9 @@ TEST_F(ConSanArtifact, UnalignedElfTablesRemainReadableWithoutRelaxingEntrySizes
   const std::optional<std::vector<Elf64_Phdr>> segments =
       read_elf_table<Elf64_Phdr>(image, header.e_phoff, header.e_phnum, header.e_phentsize);
   ASSERT_TRUE(sections && segments);
-  while (image.size() % 8 != 1)
+  while (image.size() % 8 != 1) {
     image.push_back(0);
+  }
   header.e_shoff = image.size();
   image.resize(image.size() + sections->size() * sizeof(Elf64_Shdr));
   std::memcpy(image.data() + header.e_shoff, sections->data(),
@@ -354,10 +422,11 @@ TEST_F(ConSanArtifact, UnalignedElfTablesRemainReadableWithoutRelaxingEntrySizes
       << error_.message();
   for (const bool section_table : {true, false}) {
     Elf64_Ehdr invalid = header;
-    if (section_table)
+    if (section_table) {
       invalid.e_shentsize += 8;
-    else
+    } else {
       invalid.e_phentsize += 8;
+    }
     std::memcpy(image.data(), &invalid, sizeof(invalid));
     rehash();
     EXPECT_TRUE(verify_artifact_images(manifest(), original_, image, error_.emitter()).failed());
@@ -377,8 +446,9 @@ TEST_F(ConSanArtifact, ChecksummedEntryCoverageCannotSubstituteForTheWholeExecut
       const size_t offset = header.e_phoff + index * sizeof(Elf64_Phdr);
       Elf64_Phdr segment{};
       std::memcpy(&segment, image.data() + offset, sizeof(segment));
-      if (segment.p_type != PT_LOAD || (segment.p_flags & PF_X) == 0)
+      if (segment.p_type != PT_LOAD || (segment.p_flags & PF_X) == 0) {
         continue;
+      }
       segment.p_filesz = manifest().entry.prepared_entry_offset + retained_after_entry;
       ASSERT_LT(segment.p_filesz, segment.p_memsz);
       // Keep the remaining memory extent: zero-filled executable memory is

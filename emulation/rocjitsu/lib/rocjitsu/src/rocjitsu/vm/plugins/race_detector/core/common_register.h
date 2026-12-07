@@ -90,8 +90,8 @@ public:
   amdgpu::VmemWriteback type;
   // Parameter and direct LDS loads share an EXPCNT stream separate from indexed DS.
   bool direct_lds = false;
-  // GFX11 FLAT reads require both counters, while each lane writes back in
-  // the FIFO of the memory it accessed. A mask of zero means all lanes use VMEM.
+  // For a GFX11 FLAT read tracked on both counters, each lane writes back in
+  // the FIFO of the memory it accessed.
   std::optional<uint64_t> flat_lds_lanes;
 };
 
@@ -138,9 +138,6 @@ inline bool isFromVgpr(MemoryEventType t) {
   return t == MemoryEventType::VGPR_TO_GLOBAL || t == MemoryEventType::VGPR_TO_LDS ||
          t == MemoryEventType::GDS_ORDERED_COUNT_SOURCE;
 }
-
-/// True if the event doesn't touch LDS — safe to trim at WAVE_COMPLETE.
-inline bool isWaveLocal(MemoryEventType t) { return !isLdsInvolved(t); }
 
 /// Default combined-counter assignment for core callers without dynamic
 /// instruction state. Runtime integration passes the exact counter explicitly.

@@ -42,16 +42,16 @@ TEST(FpMulF16W64Gfx11, Arithmetic) {
 TEST(FpMulF16W32Gfx10, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<16, 32>(
       rj_arith_v_mul_f16_w32_gfx10, [](double x, double y) { return x * y; },
-      /*gfx12=*/false, /*fp_status_supported=*/false, /*compatibility_status=*/false,
-      /*half_exact=*/false);
+      /*gfx12=*/false, /*fp_status_supported=*/false,
+      /*options=*/{.compatibility_reports_status = false, .half_exact = false});
 }
 
 // RDNA2 keeps the RDNA3 model but refuses strict exact until its captures are reviewed.
 TEST(FpMulF16W64Gfx10, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<16, 64>(
       rj_arith_v_mul_f16_w64_gfx10, [](double x, double y) { return x * y; },
-      /*gfx12=*/false, /*fp_status_supported=*/false, /*compatibility_status=*/false,
-      /*half_exact=*/false);
+      /*gfx12=*/false, /*fp_status_supported=*/false,
+      /*options=*/{.compatibility_reports_status = false, .half_exact = false});
 }
 
 namespace {
@@ -96,21 +96,21 @@ template <int Lanes, typename Call> void check_status(Call call) {
         rocjitsu::arith::test::write_fp(r.v + 2, lane, 32, test.b);
         Mask exec_mask = Mask(1) << lane;
         uint32_t fp_status = 0x80000000U;
-        ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL, exec_mask, instruction_flags,
-                       r.v + 6, r.v, r.v + 2, &fp_status),
+        ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, exec_mask,
+                       instruction_flags, r.v + 6, r.v, r.v + 2, &fp_status),
                   RJ_ARITH_SUCCESS);
         uint32_t causes = test.causes;
         EXPECT_EQ(fp_status, 0x80000000U | causes);
         // Preserve previously accumulated causes as well as unrelated bits.
         fp_status = 0x40000000U | RJ_ARITH_EXCEPTION_FLOAT_DIV0;
-        ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL, exec_mask, instruction_flags,
-                       r.v + 6, r.v, r.v + 2, &fp_status),
+        ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, exec_mask,
+                       instruction_flags, r.v + 6, r.v, r.v + 2, &fp_status),
                   RJ_ARITH_SUCCESS);
         EXPECT_EQ(fp_status, 0x40000000U | RJ_ARITH_EXCEPTION_FLOAT_DIV0 | causes);
         Registers before = r;
         exec_mask = 0;
-        ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL, exec_mask, instruction_flags,
-                       r.v + 6, r.v, r.v + 2, &fp_status),
+        ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, exec_mask,
+                       instruction_flags, r.v + 6, r.v, r.v + 2, &fp_status),
                   RJ_ARITH_SUCCESS);
         r.expect_preserved(before, 0, 0);
         EXPECT_EQ(fp_status, 0x40000000U | RJ_ARITH_EXCEPTION_FLOAT_DIV0 | causes);
@@ -125,7 +125,7 @@ template <int Lanes, typename Call> void check_status(Call call) {
 TEST(FpMulF32W32Gfx12, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<32, 32>(
       rj_arith_v_mul_f32_w32_gfx12, [](double x, double y) { return x * y; }, /*gfx12=*/true,
-      /*fp_status_supported=*/true, /*compatibility_status=*/true);
+      /*fp_status_supported=*/true, {.compatibility_reports_status = true});
   check_status<32>(rj_arith_v_mul_f32_w32_gfx12);
 }
 
@@ -133,14 +133,14 @@ TEST(FpMulF32W32Gfx12, Arithmetic) {
 TEST(FpMulF32W32Gfx11, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<32, 32>(
       rj_arith_v_mul_f32_w32, [](double x, double y) { return x * y; }, /*gfx12=*/false,
-      /*fp_status_supported=*/false, /*compatibility_status=*/true);
+      /*fp_status_supported=*/false, {.compatibility_reports_status = true});
 }
 
 // Check arithmetic results, modifiers, masks, aliases, and supported FP status.
 TEST(FpMulF32W64Gfx12, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<32, 64>(
       rj_arith_v_mul_f32_w64_gfx12, [](double x, double y) { return x * y; }, /*gfx12=*/true,
-      /*fp_status_supported=*/true, /*compatibility_status=*/true);
+      /*fp_status_supported=*/true, {.compatibility_reports_status = true});
   check_status<64>(rj_arith_v_mul_f32_w64_gfx12);
 }
 
@@ -148,7 +148,7 @@ TEST(FpMulF32W64Gfx12, Arithmetic) {
 TEST(FpMulF32W64Gfx11, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<32, 64>(
       rj_arith_v_mul_f32_w64, [](double x, double y) { return x * y; }, /*gfx12=*/false,
-      /*fp_status_supported=*/false, /*compatibility_status=*/true);
+      /*fp_status_supported=*/false, {.compatibility_reports_status = true});
 }
 
 // Check arithmetic results, modifiers, masks, aliases, and supported FP status.
@@ -192,8 +192,8 @@ TEST(FpMulF32, ReportingDomain) {
           r.v[2][0] = 0xdeadbeefU;
           uint32_t status = 0x80000000U;
           if (call != rj_arith_v_mul_f32_w32_gfx12 || fp || instruction_flags) {
-            EXPECT_EQ(call(cpu | fp | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL, 1, instruction_flags,
-                           nullptr, nullptr, nullptr, &status),
+            EXPECT_EQ(call(cpu | fp | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1,
+                           instruction_flags, nullptr, nullptr, nullptr, &status),
                       RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
           }
           ASSERT_EQ(call(cpu | fp | RJ_ARITH_SEMANTICS_COMPATIBILITY, 1, instruction_flags, r.v + 2,
@@ -294,8 +294,9 @@ template <int Lanes, typename Call> void check_mul_captures(Call call, bool gfx1
       const bool qualified = !mul_capture_flags(test.mode) &&
                              !(test.modifiers & (RJ_ARITH_ALU_OMOD_MASK | RJ_ARITH_ALU_CLAMP));
       for (uint64_t semantics :
-           {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL}) {
-        if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL && (!gfx12 || !qualified)) {
+           {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+        if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS &&
+            (!gfx12 || !qualified)) {
           continue;
         }
         Registers<3, Lanes> r;
@@ -378,7 +379,7 @@ template <int Lanes, typename Call> void check_mul_rounding(Call call) {
   using Mask = std::conditional_t<Lanes == 32, uint32_t, uint64_t>;
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS, RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+         {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
       for (uint64_t rounding :
            {uint64_t(0), RJ_ARITH_FP_ROUND_UP, RJ_ARITH_FP_ROUND_DOWN, RJ_ARITH_FP_ROUND_ZERO}) {
         for (bool negative : {false, true}) {
@@ -421,7 +422,7 @@ TEST(FpMulF16, OmodRounding) {
   for (uint64_t cpu : supported_cpu_levels()) {
     for (auto call : {rj_arith_v_mul_f16_w32, rj_arith_v_mul_f16_w32_gfx12}) {
       for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_COMPATIBILITY,
-                                 RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS}) {
+                                 RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
         for (uint64_t rounding :
              {uint64_t(0), RJ_ARITH_FP_ROUND_UP, RJ_ARITH_FP_ROUND_DOWN, RJ_ARITH_FP_ROUND_ZERO}) {
           Registers<3, 32> r;
@@ -469,7 +470,7 @@ TEST(FpMulF16, TinyAfterRounding) {
   };
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_COMPATIBILITY,
-                               RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS}) {
+                               RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
       for (const auto &test : cases) {
         for (unsigned rounding = 0; rounding < 4; ++rounding) {
           if (test.expected[rounding] == not_captured) {
@@ -742,7 +743,8 @@ TEST(FpMulF16Cdna, RoundedMinimumNormal) {
       r.v[1][0] = 0x0400;
       const uint64_t flags =
           cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
-      ASSERT_EQ(call(flags, 1, RJ_ARITH_ALU_OMOD_2, r.v + 2, r.v, r.v + 1, nullptr),
+      uint32_t status = 0;
+      ASSERT_EQ(call(flags, 1, RJ_ARITH_ALU_OMOD_2, r.v + 2, r.v, r.v + 1, &status),
                 RJ_ARITH_SUCCESS);
       EXPECT_EQ(r.v[2][0] & 0xffffU, 0x0800U);
     }
@@ -788,10 +790,10 @@ TEST(FpMulF32Gfx1250, NumericAndFpStatusQualification) {
     uint32_t a[64] = {0x7f800123}, b[64] = {0x3f800000}, out[64] = {};
     const uint32_t *x = a, *y = b;
     uint32_t *d = out;
-    for (auto semantics : {RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS,
-                           RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL}) {
+    for (auto semantics : {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                           RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
       const uint64_t flags = cpu | semantics;
-      const int expected = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS
+      const int expected = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT
                                ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS
                                : RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
       for (bool wave64 : {false, true}) {
