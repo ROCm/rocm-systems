@@ -18,9 +18,9 @@
     - Operators inside the jit function code have no Python call and no marker.
     - The only identity available at the call, which is where a marker can be
       placed, is the compiled function.
-  - Without a user `jit`, Python still hits whatever JAX implemented for
-    that call. On JAX 0.11.0 many `jax.numpy` helpers are themselves
-    jitted. A primitive that is not inside a jit is eager dispatch.
+  - Without a user `jit`, each `jax.numpy` call runs the JAX code for it.
+    On JAX 0.11.0 many of those helpers are jitted functions themselves.
+    A primitive that runs outside any jit is eager dispatch.
 - Assumptions:
   - The HLD was planned by considering JAX 0.11.0, where `jax.jit` can be
     wrapped by intercepting `jaxlib._jax.PjitFunction`.
@@ -56,7 +56,12 @@
     marker's `Correlation_ID`. A nested native range becomes current, so
     kernels inherit `Execute`'s id instead. The join then attaches to the
     module, not `jax.jit.<fn>`.
-  - It stays a later-phase option.
+  - Phase 2 revisits a native range for kernels launched on XLA worker
+    threads (see Implementation phases).
+- **Time-window join for worker-thread kernels.** Analyze could attach a
+  kernel from an XLA worker thread to the Python call whose time range
+  covers the launch. That is only a guess when XLA launches after the
+  Python call returns.
 
 ## Design
 
@@ -64,18 +69,19 @@
   `inject_roctx`.
 - `jax.jit` / `jax.pmap` / `jax.shard_map` open a range around each compiled
   call.
-- When no jit range is open, the marker is the call that actually runs.
-  A jitted helper marks `jax.jit.<helper>` rather than `jax.{primitive}`.
-  A primitive bind marks `jax.{name}`. There is no `jax.eager`.
+- Outside a user `jit`, the marker names the outermost wrapped JAX call.
+  A jitted helper marks `jax.jit.<helper>`, not `jax.{primitive}`.
+  A primitive that runs on its own marks `jax.{name}`. There is no
+  `jax.eager`.
 - A nested or inner call does not open a second range; its kernels stay under
   the outer marker.
   - JAX compiles nested `jit` into the outer module, so the outer call is one
     `Execute`.
   - rocprofiler-compute emits one marker for that `Execute`. If an inner
     wrapper still runs while that range is open, it does not open another.
-  - The "range already open" flag is thread-local. Push and pop of the range,
-    and clearing that flag, happen in `try` / `finally` so an exception still
-    balances the marker.
+  - The skip applies per thread. A range open on one thread does not stop
+    another thread from opening its own range.
+  - An exception inside the call still closes the range.
 - `Execute` runs inside the range, so same-thread kernels join to that marker.
 
 ### At a glance
@@ -144,8 +150,7 @@
     thread are not attributed to the originating region.
   - `GUID` is the rocprofiler-sdk database/import identifier
     ([rocpd schema](https://github.com/ROCm/rocm-systems/blob/develop/projects/rocprofiler-sdk/source/lib/python/rocpd/README.md)).
-    All marker and kernel rows from that instance share it. Analyze
-    renames on-disk `Correlation_Id` to `Correlation_ID` before the join.
+    All marker and kernel rows from that instance share it.
   - The join is `Correlation_ID` + `GUID` so a colliding `Correlation_ID`
     from another instance does not match.
 
@@ -177,8 +182,9 @@ rocprofv3 kernel trace :  gemm_fusion_dot_general_0   Correlation_Id = C
   executable with no per-op Python call, so one marker names the function and
   several kernels sit directly under it. Eager JAX is one primitive per
   `Execute`, closer to Triton's one-launch marker.
-- Torch tracing attaches worker-thread markers to the launcher. JAX
-  tracing does not attach kernels launched on another thread.
+- Torch opens markers on its autograd threads, and analyze attaches them
+  under the call on the launching thread. XLA worker threads have no
+  markers yet, so their kernels stay unmatched until phase 2.
 
 ### Analyze display
 
@@ -231,18 +237,38 @@ jax.jit.train_step jax_workload.py:13 (calls: N, dispatches: M, total: T)
   `--operator 'jax:*train_step*'`, and prints the matched nodes in the same
   form.
 
+## Implementation phases
+
+- Phase 1 is the design above. Kernels launched on the Python thread join
+  the marker of the call that launched them.
+- Phase 2 attributes kernels launched on XLA worker threads.
+  - `pmap`, `shard_map`, and XLA autotuning can launch kernels from XLA
+    worker threads. No range is open there, so analyze reports those
+    kernels as unmatched dispatches.
+  - XLA opens a ROCTX range around each module launch on the worker
+    thread. The range carries the module name, which names the function
+    (`jit_train_step`).
+  - Kernels on that thread then join the worker-thread range exactly.
+  - Analyze attaches that range under the Python call that launched it, as
+    it does for Torch autograd threads.
+- Phase 2 also avoids the pass marker mismatch from autotuning.
+  - The user docs tell users to warm the JAX compile cache before
+    profiling.
+  - An ML API trace option could later run that warm-up for the user.
+
 ## Validation, security and debuggability
 
 - Extend the existing `--trace-ml-api` integration tests (Torch / Triton) with
   a JAX backend. Same profile → analyze path; no separate harness.
 - Those tests assert the following on a profiled workload:
-  - Integration tests assert `|jax`, `jax.jit.train_step`, `jax.jit.matmul_relu`,
-    `jax.dot_general`, and nested skip.
-  - Kernels launched by that call appear under that marker, with the caller
-    `file:line` and the call's dispatch count and GPU time.
-- Unit tests cover the jit, primitive, pmap, and shard_map wraps, the
-  same-thread nested skip, and balanced push/pop on exceptions, without a
-  GPU workload.
+  - The marker trace has JAX markers, including `jax.jit.train_step`,
+    `jax.jit.matmul_relu`, and `jax.dot_general`.
+  - A call nested inside an open range has no marker of its own.
+  - Kernels launched by each marked call appear under its marker, with the
+    caller `file:line` and the call's dispatch count and GPU time.
+- Unit tests cover the jit, primitive, pmap, and shard_map wraps, the skip of
+  nested calls on the same thread, and closing the range on an exception,
+  without a GPU workload.
 - **Security.** Same in-process `inject_roctx` injector as the other backends.
   Analysis reads the trace files the workload produced.
 - **Debug.** The injector logs which entry points it wrapped during profile
@@ -255,24 +281,23 @@ Limitations:
   launch. Other JAX or XLA paths may still enqueue kernels without a
   `jax.*` marker; those cases need to be confirmed on real traces.
 - JAX kernels launched on a worker thread are not attributed to the
-  originating region.
-- Unmatched kernels warn with dispatch count and kernel names. They are
-  not under any call-tree node.
-- XLA GPU autotuning can launch extra candidate kernels on the first
-  compile, then later runs use the chosen kernel. Multi-pass analyze
-  requires the same kernel-name set on each matched marker, so those
-  extra first-pass kernels cause a pass-marker mismatch and abort
-  analyze. Non-deterministic workloads can disagree the same way.
-  User-controlled options are disable autotuning, warm the compile
-  cache before profiling, or skip the first N passes.
+  originating region until phase 2.
+- Analyze warns about unmatched kernels and lists their dispatch count and
+  kernel names. Those kernels are not under any call-tree node.
+- XLA GPU autotuning can launch extra candidate kernels during the first
+  compile. Later runs launch only the chosen kernel.
+- Multi-pass analyze requires each matched marker to launch the same
+  kernel names in every pass. The extra first-pass kernels break that, so
+  analyze stops with a pass marker mismatch. Non-deterministic workloads
+  can fail the same way. A warm compile cache avoids the mismatch.
 - Ahead-of-time (AOT) compilation is `jit(f).lower(...).compile()`. The
   result is not a `PjitFunction`, but the call still goes through
   `PjitFunction.__call__` with no function name, so it is wrapped as
   `jax.jit.<unknown>`.
 - Host-callback APIs and HIP-graph replay are not wrapped.
 - Integration tests do not assert `jax.pmap` / `jax.shard_map` markers.
-  Those calls launch on worker threads. Without any GPU work under the
-  region, it is skipped.
+  Those calls launch their kernels on worker threads, so their markers have
+  no kernels. Analyze does not show a marker without kernels.
 
 Design trade-offs:
 
