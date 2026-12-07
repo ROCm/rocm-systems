@@ -16,8 +16,8 @@ container or IPC isolation problems before the application sends any traffic.
 A failing report names the exact GPU pair and path to investigate.
 
 This feature is inherited from NCCL (active diagnostics). Besides the P2P
-check, it includes a network bandwidth check that runs only on multi-node
-communicators (see `Network bandwidth check`_ for more info). The passive RAS diagnostics
+check, it measures network bandwidth and latency on multi-node communicators
+(see `Network bandwidth and 64-byte latency`_ for more info). The passive RAS diagnostics
 (``NCCL_RUN_RAS_DIAGNOSTICS``), which compare configuration across ranks
 without exercising data paths, are a separate feature, see
 :ref:`using-rccl-ras-diagnostics`.
@@ -158,19 +158,49 @@ When each GPU is driven by its own process, peer memory is shared through HIP
 IPC handles, or through HIP virtual-memory handles when cuMem is enabled, and
 no such line is printed.
 
-Network bandwidth check
------------------------
+.. _network-bandwidth-check:
 
-The network bandwidth check runs before the P2P check, and only when the
-communicator spans at least two hosts and uses a network transport between
-them. It runs ``ib_write_bw`` from the ``perftest`` package between the nodes,
-so the tool must be installed on every node and host names must be resolvable
-between the nodes. It opens as many queue pairs per connection as the network
-transport does: ``NCCL_IB_QPS_PER_CONNECTION``, which defaults to 1 with the IB
-transport and to 2 with IB-CAST. Rank 0 prints the minimum, median, and maximum
-bandwidth on a ``net bw:`` line and lists the ranks that are more than 30
-percent off the median. Its result never makes initialization fail. On a single
-host, or without a network transport, the check does not run and rank 0 prints:
+Network bandwidth and 64-byte latency
+-------------------------------------
+
+When a communicator spans two or more hosts and uses a network transport between
+them, RCCL measures RDMA write bandwidth and latency before the P2P check.
+Install the perftest tools on each node and make sure the nodes can resolve
+each other's host names. Both measurements use the same host-ring pairs, NICs
+and physical ports. RCCL reports same-NIC and, when selected by the topology,
+cross-NIC paths separately.
+
+* Bandwidth uses ``ib_write_bw`` with 64 KiB writes and the transport's queue-pair
+  count (``NCCL_IB_QPS_PER_CONNECTION``, default 1 for IB and 2 for IB-CAST).
+  On AMD it uses GPU buffers when both peers support ``--use_rocm``, otherwise
+  it uses host memory.
+* Latency uses ``ib_write_lat -s 64 -n 1000`` with one queue pair and host
+  memory, including on ROCm-enabled perftest. This measures the network path
+  independently of GPU buffer support. Perftest reports half of the ping-pong
+  round trip in microseconds. RCCL takes the *typical* (median) value. A 64-byte
+  bandwidth run pipelines writes and cannot provide this latency.
+
+Both ends of a pair record the client's result. When a rank participates in
+two measurements of the same kind, RCCL averages the two samples first.
+Rank 0 then prints the minimum, median and maximum across measured ranks.
+For example:
+
+.. code:: none
+
+   NCCL DIAG [OK] net bw: 382.0/386.0/390.0 Gbit/s min/median/max same-nic bw (across 4 ranks) in comm 0x1234
+   NCCL DIAG [INFO] net lat: 3.80/4.00/6.20 us min/median/max same-nic 64 B write latency (across 4 ranks) in comm 0x1234
+   NCCL DIAG [INFO] net lat: same-nic rank 3 (nodeB): 6.20 us, >30% above median 4.00 us in comm 0x1234
+
+Bandwidth flags ranks more than 30% above or below the median. Latency flags
+only ranks more than 30% above the median. A complete latency run without slow
+outliers is tagged ``[OK]``. Slow or missing samples, missing tools, timeouts
+and an empty result are informational. Each metric is reported separately so
+a latency failure preserves the bandwidth result. Findings never fail
+communicator initialization.
+
+Bandwidth runs first. Both measurements share the phase budget set by
+``NCCL_DIAGNOSTICS_IB_BW_TIMEOUT`` (default 5 seconds). On a single host or
+without a network transport, both are skipped:
 
 .. code:: none
 
