@@ -5,6 +5,9 @@
 
 #![allow(clippy::unwrap_used)]
 
+#[path = "queue_model.rs"]
+mod model;
+
 use super::*;
 use rocddi::device::gpu::queue::QueueAccessWidth;
 use rocddi::memory::storage::Allocator;
@@ -33,6 +36,19 @@ pub(super) struct Fixture {
     vm_fault: AtomicBool,
     vm_query_errno: AtomicU32,
     vm_query_calls: AtomicU64,
+}
+
+// These scripts describe errno results even when the test runs on a
+// host whose std::io::Error uses a different native status domain.
+fn injected_errno(kind: ErrorKind, operation: &'static str, code: u32) -> Error {
+    Error::DriverOperation {
+        kind,
+        operation,
+        status: rocddi::NativeStatus {
+            domain: rocddi::NativeStatusDomain::Errno,
+            code,
+        },
+    }
 }
 
 impl Fixture {
@@ -71,22 +87,22 @@ impl Fixture {
     pub(super) fn retire_execution(&self) -> Result<(), Error> {
         assert_eq!(self.removal_calls.fetch_add(1, Ordering::Relaxed), 0);
         if self.fail_removal.load(Ordering::Relaxed) {
-            return Err(Error::NativeOperation {
-                kind: ErrorKind::Busy,
-                operation: "injected native removal failure",
-                source: std::io::Error::from_raw_os_error(16),
-            });
+            return Err(injected_errno(
+                ErrorKind::Busy,
+                "injected native removal failure",
+                16,
+            ));
         }
         Ok(())
     }
 
     pub(super) fn set_dispatch_timestamps(&self, enabled: bool) -> Result<(), Error> {
         if self.fail_reconfiguration.load(Ordering::Relaxed) {
-            return Err(Error::NativeOperation {
-                kind: ErrorKind::Driver,
-                operation: "injected native reconfiguration failure",
-                source: std::io::Error::from_raw_os_error(5),
-            });
+            return Err(injected_errno(
+                ErrorKind::Driver,
+                "injected native reconfiguration failure",
+                5,
+            ));
         }
         self.timestamps.store(enabled, Ordering::Relaxed);
         Ok(())
@@ -110,14 +126,11 @@ impl Fixture {
         self.vm_query_calls.fetch_add(1, Ordering::Relaxed);
         let code = self.vm_query_errno.load(Ordering::Relaxed);
         if code != 0 {
-            return Err(Error::DriverOperation {
-                kind: ErrorKind::Driver,
-                operation: "injected VM query failure",
-                status: rocddi::NativeStatus {
-                    domain: rocddi::NativeStatusDomain::Errno,
-                    code,
-                },
-            });
+            return Err(injected_errno(
+                ErrorKind::Driver,
+                "injected VM query failure",
+                code,
+            ));
         }
         Ok(self.vm_fault.load(Ordering::Relaxed))
     }
@@ -142,11 +155,11 @@ impl Fixture {
         if self.fail_destroy_once.swap(false, Ordering::AcqRel) {
             let errno = self.destroy_errno.load(Ordering::Relaxed);
             if errno != 0 {
-                return Err(Error::NativeOperation {
-                    kind: ErrorKind::Busy,
-                    operation: "injected queue teardown",
-                    source: std::io::Error::from_raw_os_error(i32::try_from(errno).unwrap()),
-                });
+                return Err(injected_errno(
+                    ErrorKind::Busy,
+                    "injected queue teardown",
+                    u32::try_from(errno).unwrap(),
+                ));
             }
             return Err(Error::Operation {
                 kind: ErrorKind::Driver,
