@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 
 # Define instruction-family test binaries and discover their individual GoogleTest cases.
-# Shared test utilities, standalone header checks, and cpuinfo are wired here.
+# Shared test utilities, standalone header checks, are wired here.
 
 include(GoogleTest)
 
@@ -281,7 +281,6 @@ add_subdirectory(headers)
 
 # Standalone utilities.
 add_subdirectory(benchmark)
-add_subdirectory(cpuinfo)
 
 if(UNIX AND CMAKE_NM AND RJ_ARITH_ENABLE_X86_64)
     add_test(

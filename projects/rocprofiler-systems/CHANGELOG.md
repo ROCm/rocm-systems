@@ -63,6 +63,13 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
   The operation (`READ`, `WRITE`, `PREFETCH`) and result (`ACCESS`, `MISS`) modifiers are now
   both honored, in any order, defaulting to `READ` and `MISS`; an unknown or repeated
   modifier is an error.
+- Fixed wrong values of derived GPU counters that are ratios, such as `MfmaUtil` and
+  `GPU_UTIL`, in `ROCPROFSYS_GPU_PERF_COUNTERS`. Each sample is now computed from the
+  counter's inputs over that sample interval, and constant counters such as `SIMD_NUM`
+  report their value. Derived counters that cannot be sampled this way are no longer
+  collected and are reported in the log: those that use `accumulate()` (for example
+  `LdsLatency`) and `RDC_OPS_16_PER_SIMDCYCLE`, `RDC_OPS_32_PER_SIMDCYCLE` and
+  `RDC_OPS_64_PER_SIMDCYCLE`. Use `ROCPROFSYS_ROCM_EVENTS` to collect them per kernel.
 - Fixed missing OpenMP (OMPT) events on non-main threads when a region was still open at
   finalization. Regions that never received their end callback are now emitted with the
   finalization timestamp and an `[incomplete]` name suffix instead of being dropped.
@@ -83,6 +90,12 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
   could lower the state (for example from `Finalized` back to `Active`). The transition is
   now an atomic compare-and-swap. `push()` also no longer changes the state when recording
   the previous state in the history throws (for example `std::bad_alloc`).
+- Fixed `rocprof-sys-run` and `rocprof-sys-sample` silently replacing options given together
+  with `--preset` (for example `-C/--cpu-events`, `--cpu`, `-E`, `--flat-profile`, and
+  `--output-format`) with the preset's values. Options now override the preset wherever
+  `--preset` appears on the command line.
+- Fixed `--export-config` omitting settings whose value matches a `ROCPROFSYS_*` variable
+  already set in the calling environment.
 
 ## ROCm Systems Profiler 1.10.0 for ROCm 10.2 (unreleased)
 
