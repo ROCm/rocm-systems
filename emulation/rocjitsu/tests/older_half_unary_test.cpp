@@ -18,8 +18,6 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna1/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna2/execution_backend.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna2/opcodes.h"
-#include "rocjitsu/isa/arch/amdgpu/generated/rdna3_5/execution_backend.h"
-#include "rocjitsu/isa/arch/amdgpu/generated/rdna3_5/opcodes.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/execution_backend.h"
 #include "rocjitsu/isa/instruction.h"
@@ -160,24 +158,6 @@ TEST(OlderHalfUnary, Bindings) {
            {12, rdna2::kVCosF16Vop1, rdna2::kVCosF16Vop3},
            {13, rdna2::kVFractF16Vop1, rdna2::kVFractF16Vop3},
        }},
-      {rocjitsu::IsaFamily::Rdna3_5,
-       &rdna3_5::execution_backend(),
-       {
-           {0, rdna3_5::kVTruncF16Vop1, rdna3_5::kVTruncF16Vop3},
-           {1, rdna3_5::kVCeilF16Vop1, rdna3_5::kVCeilF16Vop3},
-           {2, rdna3_5::kVRndneF16Vop1, rdna3_5::kVRndneF16Vop3},
-           {3, rdna3_5::kVFloorF16Vop1, rdna3_5::kVFloorF16Vop3},
-           {4, rdna3_5::kVFrexpMantF16Vop1, rdna3_5::kVFrexpMantF16Vop3},
-           {5, rdna3_5::kVFrexpExpI16F16Vop1, rdna3_5::kVFrexpExpI16F16Vop3},
-           {6, rdna3_5::kVRcpF16Vop1, rdna3_5::kVRcpF16Vop3},
-           {7, rdna3_5::kVRsqF16Vop1, rdna3_5::kVRsqF16Vop3},
-           {8, rdna3_5::kVSqrtF16Vop1, rdna3_5::kVSqrtF16Vop3},
-           {9, rdna3_5::kVExpF16Vop1, rdna3_5::kVExpF16Vop3},
-           {10, rdna3_5::kVLogF16Vop1, rdna3_5::kVLogF16Vop3},
-           {11, rdna3_5::kVSinF16Vop1, rdna3_5::kVSinF16Vop3},
-           {12, rdna3_5::kVCosF16Vop1, rdna3_5::kVCosF16Vop3},
-           {13, rdna3_5::kVFractF16Vop1, rdna3_5::kVFractF16Vop3},
-       }},
       {rocjitsu::IsaFamily::Cdna5,
        &cdna5::execution_backend(),
        {
@@ -232,8 +212,8 @@ TEST(OlderHalfUnary, Bindings) {
       {Form::Dpp8, 0xf0, 0, false, true, false, false},
       {Form::SuppressedDpp, 0xf0, 0, false, false, false, false},
   };
-  // The three numerical contracts are older profiles, CDNA3/4, and gfx1250.
-  const rocjitsu::test::Unary32 calls[3][14] = {
+  // The four numerical contracts are older profiles, CDNA3, gfx1250, and CDNA4.
+  const rocjitsu::test::Unary32 calls[4][14] = {
       {rj_arith_v_trunc_f16_w32_gfx908, rj_arith_v_ceil_f16_w32_gfx908,
        rj_arith_v_rndne_f16_w32_gfx908, rj_arith_v_floor_f16_w32_gfx908,
        rj_arith_v_frexp_mant_f16_w32_gfx908, nullptr, rj_arith_v_rcp_f16_w32_gfx908,
@@ -253,6 +233,12 @@ TEST(OlderHalfUnary, Bindings) {
        rj_arith_v_exp_f16_w32_gfx1250, rj_arith_v_log_f16_w32_gfx1250,
        rj_arith_v_sin_f16_w32_gfx1250, rj_arith_v_cos_f16_w32_gfx1250,
        rj_arith_v_fract_f16_w32_gfx12},
+      {rj_arith_v_trunc_f16_w32_gfx950, rj_arith_v_ceil_f16_w32_gfx950,
+       rj_arith_v_rndne_f16_w32_gfx950, rj_arith_v_floor_f16_w32_gfx950,
+       rj_arith_v_frexp_mant_f16_w32_gfx950, nullptr, rj_arith_v_rcp_f16_w32_gfx950,
+       rj_arith_v_rsq_f16_w32_gfx950, rj_arith_v_sqrt_f16_w32_gfx950, rj_arith_v_exp_f16_w32_gfx950,
+       rj_arith_v_log_f16_w32_gfx950, rj_arith_v_sin_f16_w32_gfx950, rj_arith_v_cos_f16_w32_gfx950,
+       rj_arith_v_fract_f16_w32_gfx950},
   };
   for (const auto &family : families) {
     ScopedIsaExecutionBackend backend(family.backend);
@@ -260,7 +246,7 @@ TEST(OlderHalfUnary, Bindings) {
         family.arch == rocjitsu::IsaFamily::Cdna1 || family.arch == rocjitsu::IsaFamily::Cdna2 ||
         family.arch == rocjitsu::IsaFamily::Cdna3 || family.arch == rocjitsu::IsaFamily::Cdna4;
     const bool gfx1250 = family.arch == rocjitsu::IsaFamily::Cdna5;
-    const bool true16 = cdna || gfx1250 || family.arch == rocjitsu::IsaFamily::Rdna3_5;
+    const bool true16 = cdna || gfx1250;
     for (int lanes : {32, 64}) {
       if ((cdna && lanes == 32) || (gfx1250 && lanes == 64)) {
         continue;
@@ -289,7 +275,7 @@ TEST(OlderHalfUnary, Bindings) {
             if ((dpp8 || (test.high && (test.form == Form::Vop1 || dpp))) && !gfx1250) {
               continue;
             }
-            if (sdwa && (gfx1250 || family.arch == rocjitsu::IsaFamily::Rdna3_5)) {
+            if (sdwa && gfx1250) {
               continue;
             }
             const bool high = test.high && (true16 || sdwa);
@@ -368,9 +354,11 @@ TEST(OlderHalfUnary, Bindings) {
                   result = uint16_t(exponent);
                 } else {
                   const unsigned denorm = wave->fp_denorm_mode_f16_f64();
-                  // Native half math ignores guest rounding; rounding/decomposition does not.
+                  // Compare the same semantics: Loose may ignore directed intermediate
+                  // rounding. Native half math also ignores guest ROUND in Compatibility.
                   uint64_t flags =
-                      RJ_ARITH_SEMANTICS_COMPATIBILITY |
+                      (semantics == ArithmeticSemantics::Loose ? RJ_ARITH_SEMANTICS_LOOSE
+                                                               : RJ_ARITH_SEMANTICS_COMPATIBILITY) |
                       (op >= 6 && op <= 12 ? 0 : uint64_t(wave->fp_round_mode_f16_f64()) << 24);
                   flags |= (denorm & 1) ? 0 : RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
                   flags |= (denorm & 2) ? 0 : RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
@@ -384,11 +372,10 @@ TEST(OlderHalfUnary, Bindings) {
                                 family.arch == rocjitsu::IsaFamily::Cdna4)
                            ? RJ_ARITH_ALU_SDWA
                            : 0);
-                  const int profile = gfx1250 ? 2
-                                      : family.arch == rocjitsu::IsaFamily::Cdna3 ||
-                                              family.arch == rocjitsu::IsaFamily::Cdna4
-                                          ? 1
-                                          : 0;
+                  const int profile = family.arch == rocjitsu::IsaFamily::Cdna4   ? 3
+                                      : gfx1250                                   ? 2
+                                      : family.arch == rocjitsu::IsaFamily::Cdna3 ? 1
+                                                                                  : 0;
                   result = uint32_t(rocjitsu::test::evaluate_unary32(calls[profile][op], flags,
                                                                      modifiers, input));
                 }

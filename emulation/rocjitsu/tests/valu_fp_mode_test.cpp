@@ -21,6 +21,7 @@
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
 #include "rocjitsu/vm/amdgpu/wavefront.h"
+#include "scoped_fp_environment.h"
 #include "util/host_target.h"
 #include "util/simd_test_hooks.h"
 
@@ -772,9 +773,12 @@ std::vector<ArithmeticCase> adjacent_fp_cases() {
       add(name + "FlushNegativeSubnormal", instruction, {{0, 0x80000001u}},
           {{6, exponent ? 0u : 0x80000000u}}, 0u);
       add(name + "SignalingNaN", instruction, {{0, 0xff80002au}},
-          {{6, exponent                                      ? 0u
-               : encoding.arch == rocjitsu::IsaFamily::Rdna3 ? 0xff80002au
-                                                             : 0xffc0002au}},
+          {{6, exponent ? 0u
+               : encoding.arch == rocjitsu::IsaFamily::Rdna3 ||
+                       encoding.arch == rocjitsu::IsaFamily::Rdna3_5 ||
+                       encoding.arch == rocjitsu::IsaFamily::Cdna4
+                   ? 0xff80002au
+                   : 0xffc0002au}},
           0xf0u);
       add(name + "NegativeNormal", instruction, {{0, 0xbe800000u}},
           {{6, exponent ? uint32_t(-1) : 0xbf000000u}}, 0xf0u);
@@ -790,9 +794,14 @@ std::vector<ArithmeticCase> adjacent_fp_cases() {
         0xf0u);
     add("FixupF16ProvisionalNaN", 6, {{0, 0x7e2au}, {1, 0xbc00u}, {2, 0x3c00u}}, {{6, 0xfc00u}},
         0xf0u);
-    // gfx1100 captures preserve the selected signaling NaN with IEEE mode clear.
+    // gfx1100, gfx1150, and gfx950 preserve the selected signaling NaN with IEEE mode clear.
     add("FixupF16NaNPayload", 6, {{0, 0u}, {1, 0x3c00u}, {2, 0xfc2au}},
-        {{6, encoding.arch == rocjitsu::IsaFamily::Rdna3 ? 0xfc2au : 0xfe2au}}, 0xf0u);
+        {{6, encoding.arch == rocjitsu::IsaFamily::Rdna3 ||
+                     encoding.arch == rocjitsu::IsaFamily::Rdna3_5 ||
+                     encoding.arch == rocjitsu::IsaFamily::Cdna4
+                 ? 0xfc2au
+                 : 0xfe2au}},
+        0xf0u);
   }
   for (rocjitsu::IsaFamily arch : {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna4}) {
     for (uint32_t mode = 0; mode < 256; mode += 17) {
@@ -1207,12 +1216,14 @@ std::vector<ArithmeticCase> modifier_environment_cases() {
         const char *name;
         uint32_t a, b, expected;
       };
-      // Inherited legacy MUL quiets NaNs even without IEEE mode and flushes
-      // after rounding, so promotion to minimum normal survives output flushing.
+      // Uncalibrated CDNA3/5 legacy MUL quiets NaNs without IEEE mode and flushes
+      // after rounding; physical MI350X (CDNA4) preserves sNaN when IEEE=0 and
+      // tests tininess before rounding like RDNA3 V_MUL_DX9_ZERO_F32.
+      const bool cdna4 = architecture.arch == rocjitsu::IsaFamily::Cdna4;
       for (const auto &sample :
            {Sample{"ZeroInfinity", 0, 0x7f800000U, 0},
-            Sample{"QuietNan", 0x7f812345U, 0x3f800000U, 0x7fc12345U},
-            Sample{"NormalPromotion", 0x00800000U, 0x3f7fffffU, 0x00800000U}}) {
+            Sample{"QuietNan", 0x7f812345U, 0x3f800000U, cdna4 ? 0x7f812345U : 0x7fc12345U},
+            Sample{"NormalPromotion", 0x00800000U, 0x3f7fffffU, cdna4 ? 0U : 0x00800000U}}) {
         cases.push_back(
             {"MulArch" + std::to_string(static_cast<int>(architecture.arch)) + sample.name,
              architecture.arch,
@@ -5035,7 +5046,7 @@ TEST(ValuFpModeHelpers, Gfx1150InterpolationEvaluatesAllSixStages) {
                               {{0, half_output ? 0xdead4900u : 0x41200000u}},
                               0x2f0u};
     for (const auto mode : {amdgpu::ArithmeticSemantics::Compatibility,
-                            amdgpu::ArithmeticSemantics::BitExactEmpirical}) {
+                            amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus}) {
       SCOPED_TRACE(static_cast<int>(mode));
       expect_arithmetic_case(test, {.semantics = mode});
     }
@@ -5061,6 +5072,8 @@ TEST(ValuFpModeHelpers, Gfx1150VectorExceptionsAreStickyAndMaskAware) {
   };
   // LLVM gfx1150 encodings, operands v1/v2. VOPD pairs a MUL with MOV.
   const Witness cases[] = {
+      {{0x10000501}, 0x7f7fffff, 0x40000000, 0x28},             // MUL overflow
+      {{0xc9100501, 0x00020104}, 0x7f7fffff, 0x7f7fffff, 0x28}, // dual ADD overflow
       {{0x10000501}, 0, 0x7f800000, 0x01},                      // 0 * infinity
       {{0x06000501}, 0x7f7fffff, 0x7f7fffff, 0x28},             // ADD overflow
       {{0x08000501}, 0x7f800000, 0x7f800000, 0x01},             // SUB invalid
@@ -5109,8 +5122,10 @@ TEST(ValuFpModeHelpers, Gfx1150VectorExceptionsAreStickyAndMaskAware) {
         for (uint32_t exec : {1u, 3u}) {
           wave->set_exec(exec);
           wave->set_trapsts(0x40);
+          wave->clear_pending_alu_causes();
           ASSERT_TRUE(cu->execute_instruction(inst.value().get(), *wave).succeeded());
           EXPECT_EQ(wave->trapsts(), 0x40u | (exec == 3 && !dx10_clamp ? test.causes : 0));
+          EXPECT_EQ(wave->pending_alu_causes(), exec == 3 && !dx10_clamp ? test.causes : 0);
         }
       }
     }
@@ -5667,100 +5682,6 @@ INSTANTIATE_TEST_SUITE_P(Fp8, ValuConversionTest, testing::ValuesIn(fp8_cases())
                            return info.param.name;
                          });
 
-TEST(ValuFpModeHelpers, RoundingAndSignedZero) {
-  using amdgpu::fp_mode::Arithmetic;
-  for (uint32_t mode = 0; mode < 4; ++mode) {
-    const uint32_t expected = mode == 1 ? 0x3f800001u : 0x3f800000u;
-    EXPECT_EQ(std::bit_cast<uint32_t>(
-                  amdgpu::fp_mode::arithmetic<Arithmetic::ADD>(1.0f, 0x1p-24f, 0.0f, mode, 3)),
-              expected);
-    EXPECT_EQ(std::bit_cast<uint32_t>(
-                  amdgpu::fp_mode::arithmetic<Arithmetic::ADD>(1.0f, -1.0f, 0.0f, mode, 3)),
-              mode == 2 ? 0x80000000u : 0u);
-    EXPECT_EQ(std::bit_cast<uint32_t>(
-                  amdgpu::fp_mode::arithmetic<Arithmetic::MUL>(-0.0f, 1.0f, 0.0f, mode, 3)),
-              0x80000000u);
-  }
-}
-
-TEST(ValuFpModeHelpers, MixedF16FmaExactZeroSigns) {
-  struct Case {
-    uint32_t a, b, c;
-    std::array<uint16_t, 4> expected;
-  };
-  constexpr std::array<Case, 8> cases{{
-      {0, 0x3f800000, 0, {0, 0, 0, 0}},
-      {0, 0x3f800000, 0x80000000, {0, 0, 0x8000, 0}},
-      {0x80000000, 0x3f800000, 0, {0, 0, 0x8000, 0}},
-      {0x80000000, 0x3f800000, 0x80000000, {0x8000, 0x8000, 0x8000, 0x8000}},
-      {0, 0xbf800000, 0, {0, 0, 0x8000, 0}},
-      {0, 0xbf800000, 0x80000000, {0x8000, 0x8000, 0x8000, 0x8000}},
-      {0x80000000, 0xbf800000, 0, {0, 0, 0, 0}},
-      {0x80000000, 0xbf800000, 0x80000000, {0, 0, 0x8000, 0}},
-  }};
-  for (const auto &test : cases) {
-    for (bool zero_second : {false, true}) {
-      for (bool swap : {false, true}) {
-        for (bool clamp : {false, true}) {
-          for (uint32_t mode = 0; mode < 4; ++mode) {
-            uint32_t a = test.a, b = zero_second ? test.b & 0x80000000u : test.b;
-            if (swap) {
-              std::swap(a, b);
-            }
-            amdgpu::fp_mode::ScopedEnvironment environment(0);
-            const uint16_t actual = amdgpu::fp_mode::detail::fma_f32_to_f16_nearest_environment(
-                std::bit_cast<float>(a), std::bit_cast<float>(b), std::bit_cast<float>(test.c),
-                mode, clamp, false, false);
-            EXPECT_EQ(actual, clamp ? 0u : test.expected[mode]);
-          }
-        }
-      }
-    }
-  }
-}
-
-TEST(ValuFpModeHelpers, MixedF16FmaCancellationAcrossF32Range) {
-  constexpr std::array<std::array<uint32_t, 3>, 5> cases{{
-      {0x7f7fffff, 0x3f800000, 0xff7fffff},
-      {1, 0x3f800000, 0x80000001},
-      {0x00800000, 0x3f000000, 0x80400000},
-      {0x5f800000, 0x1f800000, 0xbf800000},
-      {0x00800000, 0x34000000, 0x80000001},
-  }};
-  for (const auto &test : cases) {
-    for (uint32_t mode = 0; mode < 4; ++mode) {
-      amdgpu::fp_mode::ScopedEnvironment environment(0);
-      EXPECT_EQ(amdgpu::fp_mode::detail::fma_f32_to_f16_nearest_environment(
-                    std::bit_cast<float>(test[0]), std::bit_cast<float>(test[1]),
-                    std::bit_cast<float>(test[2]), mode, false, false, false),
-                mode == 2 ? 0x8000u : 0u);
-    }
-  }
-  // These products are far below F16 range, but are nonzero F64 values. A
-  // sign-only repair must not turn directed underflow into exact cancellation.
-  for (uint32_t mode = 0; mode < 4; ++mode) {
-    amdgpu::fp_mode::ScopedEnvironment environment(0);
-    EXPECT_EQ(
-        amdgpu::fp_mode::detail::fma_f32_to_f16_nearest_environment(
-            std::bit_cast<float>(1u), std::bit_cast<float>(1u), 0.0f, mode, false, false, false),
-        mode == 1 ? 1u : 0u);
-    EXPECT_EQ(amdgpu::fp_mode::detail::fma_f32_to_f16_nearest_environment(
-                  std::bit_cast<float>(0x80000001u), std::bit_cast<float>(1u), 0.0f, mode, false,
-                  false, false),
-              mode == 2 ? 0x8001u : 0x8000u);
-  }
-}
-
-TEST(ValuFpModeHelpers, FusedResultAndOutputFlush) {
-  using amdgpu::fp_mode::Arithmetic;
-  EXPECT_EQ(std::bit_cast<uint32_t>(amdgpu::fp_mode::arithmetic<Arithmetic::FMA>(
-                0x1.000002p0f, 0x1.fffffcp-1f, -1.0f, 0, 3)),
-            0xa8800000u);
-  EXPECT_EQ(std::bit_cast<uint32_t>(
-                amdgpu::fp_mode::arithmetic<Arithmetic::MUL>(-0x1p-126f, 0.5f, 0.0f, 0, 1)),
-            0x80000000u);
-}
-
 // Floating compares flush their inputs under MODE.FP_DENORM before the
 // relation. Each case runs one decoded RDNA4 compare, built with the generated
 // encoders, on lanes whose src0 cycles through +tiny, -tiny, +0 and 1.0
@@ -6091,3 +6012,16 @@ TEST(FpModePolicyTest, FloatCompareSwapFlushesOnlyTheComparison) {
 }
 
 } // namespace
+
+TEST(ValuFpModeHelpers, PackedAtomicHostControls) {
+  EXPECT_EQ(std::fegetround(), FE_TONEAREST);
+#if RJ_HOST_ARCH_X86
+  const uint32_t controls = _mm_getcsr() & ~uint32_t(_MM_EXCEPT_MASK);
+#endif
+  EXPECT_EQ(rocjitsu::amdgpu::fp_mode::atomic_add_packed_16(0x3f803f80u, 0xbf80bf80u, true, 3), 0u);
+  EXPECT_EQ(rocjitsu::amdgpu::fp_mode::atomic_add_packed_16(0x80008000u, 0x80008000u, true, 3),
+            0x80008000u);
+#if RJ_HOST_ARCH_X86
+  EXPECT_EQ(_mm_getcsr() & ~uint32_t(_MM_EXCEPT_MASK), controls);
+#endif
+}

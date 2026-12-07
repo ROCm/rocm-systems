@@ -4,6 +4,7 @@
 #include "rocjitsu/vm/amdgpu/pci/gpu_pci_device.h"
 #include "rocjitsu/isa/isa_family.h"
 
+#include "rocjitsu/stats/statistics.h"
 #include "rocjitsu/vm/amdgpu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/hsa_clock.h"
 #include "rocjitsu/vm/amdgpu/pci/graphics_block_model.h"
@@ -205,7 +206,11 @@ GpuPciDevice::GpuPciDevice(std::string name, const GpuPciDeviceSpec &spec, BarAc
 
   // Video memory is a file so the guest can map it rather than trapping to us
   // for every access, which is the only way an aperture of this size is usable.
-  // It stays sparse until written.
+  // The file starts sparse. A page inside the mapped aperture is allocated on
+  // its first touch by either side, read or write, through this process's
+  // mapping or the VMM's: a fault on a hole in shared memory allocates a zero
+  // page. Pages past the aperture are reached by file offset and are allocated
+  // only when written.
   // The driver reads the capacity as a count of megabytes in a 32-bit register,
   // and treats zero and all-ones as "there is no usable memory here". A capacity
   // that cannot be said in those terms would produce a device that looks fine
@@ -232,10 +237,10 @@ GpuPciDevice::GpuPciDevice(std::string name, const GpuPciDeviceSpec &spec, BarAc
   }
   vram_megabytes_ = static_cast<uint32_t>(megabytes);
 
-  // The whole of memory is backed, sparsely, because the driver reaches past
-  // the window through the indirect registers; only the window is shared with
-  // the guest.
-  vram_.emplace(this->name(), spec_.vram_bytes, spec_.vram_aperture_bytes);
+  // The whole of memory is backed, sparsely at first, because the driver
+  // reaches past the window through the indirect registers; only the window is
+  // shared with the guest. See VramStore for when a page stops being a hole.
+  vram_.emplace(this->name(), spec_.vram_bytes, spec_.vram_aperture_bytes, spec_.vram_access);
   if (!vram_->usable()) {
     return;
   }
@@ -336,9 +341,8 @@ bool GpuPciDevice::publish_discovery_table() {
   // therefore miss by the remainder for any capacity that is not a whole number
   // of megabytes, and the driver would read zeros and reject the signature with
   // no hint that the address was the problem. Deriving the address from the
-  // value the device already committed to in reset_registers() is what keeps
-  // the two from drifting; configs/gfx1151.json is one of the capacities that
-  // would otherwise miss, by 446464 bytes.
+  // whole-megabyte value set in reset_registers() keeps the discovery table
+  // at the address the driver reads.
   const uint64_t reported_bytes = static_cast<uint64_t>(vram_megabytes_) << 20;
   if (reported_bytes < kDiscoveryOffsetFromTopOfVram) {
     util::Logger::warn(std::format("{}: {} bytes of video memory has no room for a discovery "
@@ -414,9 +418,13 @@ std::vector<simdojo::BarSpec> GpuPciDevice::bars() const {
   vram.mem = true;
   vram.prefetch = true;
   vram.is_64bit = true;
-  vram.backing_fd = vram_.has_value() ? vram_->fd() : -1;
+  // Shared only when this device reaches the aperture through its own mapping.
+  // A store that goes by file offset emulates its atomics under a mutex a peer
+  // mapping would not take, so its BAR traps instead.
+  const bool shared = vram_.has_value() && vram_->maps_aperture();
+  vram.backing_fd = shared ? vram_->fd() : -1;
   vram.backing_id = vram_.has_value() ? vram_->backing_id() : 0;
-  if (vram.backing_fd >= 0) {
+  if (shared) {
     vram.mmap_areas.push_back({.offset = 0, .length = spec_.vram_aperture_bytes});
   }
 
@@ -1505,6 +1513,8 @@ void GpuPciDevice::close_doorbell_admission_for_reset() {
   if (doorbell_reset_epoch_ == 0) {
     ++doorbell_reset_epoch_;
   }
+  if ((!doorbell_inbox_.empty() || !doorbell_retry_inbox_.empty()) && soc_ && soc_->statistics())
+    soc_->statistics()->value.mark_incomplete();
   doorbell_inbox_.clear();
   doorbell_retry_inbox_.clear();
   doorbell_retry_wake_tick_.reset();
@@ -1623,7 +1633,17 @@ bool GpuPciDevice::program_shader_apertures(uint32_t vmid, uint64_t shared_base,
 
 util::Result GpuPciDevice::reset(simdojo::ResetKind kind, util::DiagnosticEmitter diag) {
   const std::lock_guard reset_lock(doorbell_reset_mutex_);
+  const StatisticsReset::Kind statistics_kind =
+      kind == simdojo::ResetKind::FunctionLevel    ? StatisticsReset::Kind::FunctionLevel
+      : kind == simdojo::ResetKind::LostConnection ? StatisticsReset::Kind::LostConnection
+                                                   : StatisticsReset::Kind::Bus;
+  StatisticsReset statistics_reset =
+      soc_ && soc_->statistics()
+          ? soc_->statistics()->value.observe_reset(soc_->statistics_gpu_index(), statistics_kind)
+          : StatisticsReset{};
   close_doorbell_admission_for_reset();
+  if (soc_)
+    soc_->mark_statistics_incomplete_if_pending();
   const bool restart_transport = quiesce_transport_session();
   util::Logger::warn(std::format("{}: reset requested, kind {}", name(), static_cast<int>(kind)));
   const bool queues_released = teardown_frontend_queues();
@@ -1672,6 +1692,7 @@ util::Result GpuPciDevice::reset(simdojo::ResetKind kind, util::DiagnosticEmitte
     return diag.emit() << "PCI transport session could not be restarted after reset";
   }
   reopen_doorbell_admission_after_reset();
+  statistics_reset.complete();
   return util::Result::success();
 }
 

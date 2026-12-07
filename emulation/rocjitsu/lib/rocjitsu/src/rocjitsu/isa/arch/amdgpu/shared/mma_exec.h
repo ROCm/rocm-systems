@@ -24,6 +24,7 @@
 ///   - Input A[row][k]: use input_loc(dim=M, K, B, i=row, k, b, bits).
 ///     Input B[col][k]: use input_loc(dim=N, K, B, i=col, k, b, bits).
 
+#include "rj_arith/detail/rj_arith_mfma.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/accvgpr_layout.h"
 #include "rocjitsu/vm/amdgpu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/register_access.h"
@@ -642,24 +643,9 @@ template <uint32_t N, uint32_t K>
 // Lane permutation for cbsz/abid (A broadcast) and blgp (B permutation)
 // ---------------------------------------------------------------------------
 
-/// AMD's matrix calculator at 2ef91896 applies adjacent M-lane block groups
-/// to gfx908, gfx90a and gfx942. CDNA2 follows that mapping. MI100 and MI200
-/// describe the same fields. The gfx908 model retains full-wave broadcast
-/// pending a hardware comparison. The gfx942/gfx950 model follows the
-/// full-wave formula in MI300 §7.1.5.1 and CDNA4 §7.1.6.1. Both guides'
-/// §13.3.6.1 ABID tables describe adjacent groups.
 inline uint32_t permute_a_lane(uint32_t lane, uint32_t cbsz, uint32_t abid,
                                uint32_t matrix_block_lanes = 0) {
-  if (cbsz == 0 || cbsz > 4) {
-    return lane;
-  }
-  const uint32_t blocks = 1u << cbsz;
-  const uint32_t width = matrix_block_lanes ? matrix_block_lanes : 64u / blocks;
-  if (width > 64u / blocks) {
-    return lane;
-  }
-  const uint32_t group_size = width * blocks;
-  return (lane / group_size) * group_size + (abid % blocks) * width + (lane % width);
+  return rj_arith_mfma_a_source_lane(lane, cbsz, abid, matrix_block_lanes);
 }
 
 /// @brief Permute the B-matrix lane based on the blgp field.

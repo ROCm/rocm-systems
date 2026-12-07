@@ -4183,6 +4183,15 @@ VCmpNeI32Vopc::VCmpNeI32Vopc(const MachineInst *inst)
         32, OperandType::OPR_SIMM32,
         static_cast<int>(reinterpret_cast<const VopcInstLiteralMachineInst *>(inst)->simm32));
   }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDpp16MachineInst *>(inst);
+    src0 = Operand(32, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+    dpp_fi_ = dp->fi;
+  }
   if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
     auto *sw = reinterpret_cast<const VopcVopSdwaSdstEncMachineInst *>(inst);
     src0 = Operand(32, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
@@ -4228,10 +4237,20 @@ DecodeResult decodeVCmpNeI32Vopc(const MachineInst *opcode, const DecodeErrorEmi
   if (validation.failed()) [[unlikely]] {
     return Result::failure();
   }
-  if (reinterpret_cast<const Vopc::OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP ||
-      amdgpu::dpp::is_src_dpp8(reinterpret_cast<const Vopc::OpEncoding *>(inst)->src0))
+  if (amdgpu::dpp::is_src_dpp8(reinterpret_cast<const Vopc::OpEncoding *>(inst)->src0))
       [[unlikely]] {
-    return emit_error.emit() << "V_CMP_NE_I32 does not support DPP";
+    return emit_error.emit() << "V_CMP_NE_I32 does not support DPP8";
+  }
+  if (reinterpret_cast<const Vopc::OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDpp16MachineInst *>(inst);
+    if (dp->dpp_ctrl > 0xff || !dp->fi || !dp->bound_ctrl || dp->row_mask != 0xf ||
+        dp->bank_mask != 0xf || dp->src0_neg || dp->src0_abs || dp->src1_neg || dp->src1_abs)
+        [[unlikely]] {
+      return emit_error.emit() << "v_cmp_ne_i32: unsupported GFX10 DPP compare control";
+    }
+    if (!amdgpu::dpp::dpp_ctrl_is_valid(dp->dpp_ctrl, false, false, true)) [[unlikely]] {
+      return emit_error.emit() << "v_cmp_ne_i32: reserved DPP control";
+    }
   }
   return std::make_unique<VCmpNeI32Vopc>(opcode);
 }
@@ -4803,6 +4822,15 @@ VCmpNeI16Vopc::VCmpNeI16Vopc(const MachineInst *inst)
                 static_cast<int>((
                     reinterpret_cast<const VopcInstLiteralMachineInst *>(inst)->simm32 & 0xFFFFu)));
   }
+  if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDpp16MachineInst *>(inst);
+    src0 = Operand(16, OperandType::OPR_VGPR, dp->vsrc0);
+    dpp_ctrl_ = dp->dpp_ctrl;
+    dpp_row_mask_ = dp->row_mask;
+    dpp_bank_mask_ = dp->bank_mask;
+    dpp_bound_ctrl_ = dp->bound_ctrl;
+    dpp_fi_ = dp->fi;
+  }
   if (reinterpret_cast<const OpEncoding *>(inst)->src0 == amdgpu::SRC_SDWA) {
     auto *sw = reinterpret_cast<const VopcVopSdwaSdstEncMachineInst *>(inst);
     src0 = Operand(16, sw->s0 ? OperandType::OPR_SRC : OperandType::OPR_VGPR, sw->vsrc0);
@@ -4856,10 +4884,20 @@ DecodeResult decodeVCmpNeI16Vopc(const MachineInst *opcode, const DecodeErrorEmi
   if (validation.failed()) [[unlikely]] {
     return Result::failure();
   }
-  if (reinterpret_cast<const Vopc::OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP ||
-      amdgpu::dpp::is_src_dpp8(reinterpret_cast<const Vopc::OpEncoding *>(inst)->src0))
+  if (amdgpu::dpp::is_src_dpp8(reinterpret_cast<const Vopc::OpEncoding *>(inst)->src0))
       [[unlikely]] {
-    return emit_error.emit() << "V_CMP_NE_I16 does not support DPP";
+    return emit_error.emit() << "V_CMP_NE_I16 does not support DPP8";
+  }
+  if (reinterpret_cast<const Vopc::OpEncoding *>(inst)->src0 == amdgpu::SRC_DPP) {
+    auto *dp = reinterpret_cast<const Vop1VopDpp16MachineInst *>(inst);
+    if (dp->dpp_ctrl > 0xff || !dp->fi || !dp->bound_ctrl || dp->row_mask != 0xf ||
+        dp->bank_mask != 0xf || dp->src0_neg || dp->src0_abs || dp->src1_neg || dp->src1_abs)
+        [[unlikely]] {
+      return emit_error.emit() << "v_cmp_ne_i16: unsupported GFX10 DPP compare control";
+    }
+    if (!amdgpu::dpp::dpp_ctrl_is_valid(dp->dpp_ctrl, false, false, true)) [[unlikely]] {
+      return emit_error.emit() << "v_cmp_ne_i16: reserved DPP control";
+    }
   }
   return std::make_unique<VCmpNeI16Vopc>(opcode);
 }

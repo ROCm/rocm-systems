@@ -43,8 +43,12 @@ int main(int argc, char **argv) {
     uint64_t num_jpegs_with_411_subsampling = 0;
     uint64_t num_jpegs_with_unknown_subsampling = 0;
     uint64_t num_jpegs_with_unsupported_resolution = 0;
+    bool generate_md5 = false;
+    std::string md5_check_path;
 
-    RocJpegUtils::ParseCommandLine(input_path, output_file_path, save_images, device_id, rocjpeg_backend, decode_params, nullptr, &batch_size, argc, argv);
+    RocJpegUtils::ParseCommandLine(input_path, output_file_path, save_images, device_id, rocjpeg_backend, decode_params, nullptr, &batch_size, argc, argv,
+                                   nullptr, &generate_md5, &md5_check_path);
+    RocJpegMd5Checker md5_checker(md5_check_path);
 
     if (!RocJpegUtils::GetFilePaths(input_path, file_paths, is_dir, is_file)) {
         std::cerr << "ERROR: Failed to get input file paths!" << std::endl;
@@ -127,9 +131,8 @@ int main(int argc, char **argv) {
 
             RocJpegStatus s = rocJpegDecodeBatchedSync(rocjpeg_handle, slot->images.data(), slot->current_batch_size);
 
-            if (s == ROCJPEG_STATUS_SUCCESS && save_images) {
+            if (s == ROCJPEG_STATUS_SUCCESS && (save_images || generate_md5)) {
                 for (int b = 0; b < slot->current_batch_size; b++) {
-                    std::string image_save_path = output_file_path;
                     uint32_t img_roi_width  = slot->decode_params_batch[b].crop_rectangle.right  - slot->decode_params_batch[b].crop_rectangle.left;
                     uint32_t img_roi_height = slot->decode_params_batch[b].crop_rectangle.bottom - slot->decode_params_batch[b].crop_rectangle.top;
                     bool img_roi_valid = (img_roi_width > 0 && img_roi_height > 0 &&
@@ -137,10 +140,16 @@ int main(int argc, char **argv) {
                                          img_roi_height <= slot->heights[b][0]);
                     uint32_t width  = img_roi_valid ? img_roi_width  : slot->widths[b][0];
                     uint32_t height = img_roi_valid ? img_roi_height : slot->heights[b][0];
-                    if (is_dir) {
-                        rocjpeg_utils.GetOutputFileExt(slot->decode_params_batch[b].output_format, slot->file_names[b], width, height, slot->subsamplings[b], image_save_path);
+                    if (save_images) {
+                        std::string image_save_path = output_file_path;
+                        if (is_dir) {
+                            rocjpeg_utils.GetOutputFileExt(slot->decode_params_batch[b].output_format, slot->file_names[b], width, height, slot->subsamplings[b], image_save_path);
+                        }
+                        rocjpeg_utils.SaveImage(image_save_path, &slot->images[b], width, height, slot->subsamplings[b], slot->decode_params_batch[b].output_format);
                     }
-                    rocjpeg_utils.SaveImage(image_save_path, &slot->images[b], width, height, slot->subsamplings[b], slot->decode_params_batch[b].output_format);
+                    if (generate_md5) {
+                        md5_checker.CheckImage(&slot->images[b], width, height, slot->subsamplings[b], slot->decode_params_batch[b].output_format, slot->file_names[b]);
+                    }
                 }
             }
 
@@ -277,6 +286,9 @@ int main(int argc, char **argv) {
                     slot->channel_sizes_per_image[current_batch_size][c] = channel_sizes[c];
                 }
             }
+            if (generate_md5) {
+                RocJpegUtils::ClearOutputImage(&slot->images[current_batch_size], local_num_channels, channel_sizes);
+            }
             slot->num_channels_per_image[current_batch_size] = local_num_channels;
             slot->widths[current_batch_size]      = temp_widths;
             slot->heights[current_batch_size]     = temp_heights;
@@ -350,6 +362,10 @@ int main(int argc, char **argv) {
         std::cout << std::endl;
     }
 
+    // A failed decode stops the sync thread, so the images still in flight were not checked: the MD5 check fails.
+    uint64_t num_skipped_images = num_bad_jpegs + num_jpegs_with_411_subsampling + num_jpegs_with_unknown_subsampling + num_jpegs_with_unsupported_resolution;
+    bool md5_check_failed = generate_md5 && (sync_error || !md5_checker.Finish(num_skipped_images, is_dir, decode_params.output_format));
+
     // Cleanup pipeline slot GPU buffers.
     for (int p = 0; p < buf_num; p++) {
         for (int b = 0; b < batch_size; b++) {
@@ -367,5 +383,5 @@ int main(int argc, char **argv) {
         CHECK_ROCJPEG(rocJpegStreamDestroy(it));
     }
     std::cout << "Decoding completed!" << std::endl;
-    return EXIT_SUCCESS;
+    return md5_check_failed ? EXIT_FAILURE : EXIT_SUCCESS;
 }
