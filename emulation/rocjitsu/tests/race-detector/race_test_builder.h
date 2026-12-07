@@ -69,17 +69,15 @@ public:
     constexpr MemoryOrderClass memoryOrder = MemoryOrderClass::VMEM;
     ASSERT_TRUE(
         waves_[wave]->prepareForCounterIncrement(amdgpu::WaitCounterType::VMCNT).succeeded());
-    ldsAddrs.resize(waveSize_, 0);
-    // Validate each active lane's write against outstanding LDS accesses, as the plugin does.
-    for (int lane = 0; lane < waveSize_; ++lane) {
-      if (exec & (1ULL << lane)) {
-        detector_->validateWrite(static_cast<int>(ldsAddrs[lane]), WaveId{wave}, lane, bytesPerLane,
-                                 memoryOrder);
-      }
-    }
-    waves_[wave]->registerLdsEvent(
-        testInstruction(pc_++), MemoryEventType::GLOBAL_TO_LDS, exec, waveSize_, ldsAddrs,
-        bytesPerLane, CounterObligations{amdgpu::WaitCounterType::VMCNT, memoryOrder}, memoryOrder);
+    // The plugin's sequence for a direct-to-LDS load: validate the lanes'
+    // writes against outstanding LDS accesses, in the load's order class for
+    // reads and writes alike, and register the event from the bytes kept.
+    IntervalSet intervals = detector_->validateLaneWrites(
+        directToLdsLaneWrites(std::move(ldsAddrs), bytesPerLane, exec), WaveId{wave}, memoryOrder,
+        memoryOrder);
+    waves_[wave]->registerEventWithIntervals(
+        testInstruction(pc_++), MemoryEventType::GLOBAL_TO_LDS, std::move(intervals),
+        CounterObligations{amdgpu::WaitCounterType::VMCNT, memoryOrder}, memoryOrder);
   }
 
   /// Every lane of the wave, as an EXEC mask.
