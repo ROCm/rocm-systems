@@ -39,7 +39,8 @@ TEST(Gfx1150ComparisonTest, MasksAndSignaling) {
   };
   for (int lanes : {32, 64}) {
     for (auto semantics :
-         {amdgpu::ArithmeticSemantics::Compatibility, amdgpu::ArithmeticSemantics::Loose}) {
+         {amdgpu::ArithmeticSemantics::Compatibility, amdgpu::ArithmeticSemantics::Loose,
+          amdgpu::ArithmeticSemantics::BitExactStrict}) {
       amdgpu::GpuMemory memory("gfx1150_compare");
       amdgpu::L2Cache l2("gfx1150_compare");
       amdgpu::ComputeUnitCore::Config config{};
