@@ -144,15 +144,22 @@ class Failures {
 public:
     /// @brief Records a failure
     ///
+    /// @param description Description of the failure
+    void add(std::string description)
+    {
+        const std::lock_guard<std::mutex> lock{mutex};
+        descriptions.push_back(std::move(description));
+        failed.store(true, std::memory_order_relaxed);
+    }
+
+    /// @brief Records a failure with a formatted description
+    ///
     /// @tparam Args Types of the values that the description formats
     /// @param format Format string for the description, as std::format() takes it
     /// @param args Values that the format string formats
     template <typename... Args> void add(std::format_string<Args...> format, Args &&...args)
     {
-        std::string                       description{std::format(format, std::forward<Args>(args)...)};
-        const std::lock_guard<std::mutex> lock{mutex};
-        descriptions.push_back(std::move(description));
-        failed.store(true, std::memory_order_relaxed);
+        add(std::format(format, std::forward<Args>(args)...));
     }
 
     /// @brief Checks whether any failure has been recorded

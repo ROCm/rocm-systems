@@ -80,10 +80,16 @@ try {
             // purpose, so argv is trusted input by design.
             // NOLINTNEXTLINE(clang-analyzer-optin.taint.GenericTaint)
             execvp(argv[1], &argv[1]);
-            std::cerr << std::format("Failed to launch {}\n", argv[1]);
             // The child is a copy of this process, so skip the exit handlers
-            // and the flushing of stdio buffers that belong to the parent.
+            // and the flushing of stdio buffers that belong to the parent,
+            // even if the message can't be written.
             // 127 is the shell's exit status for a command that can't be run.
+            try {
+                std::cerr << std::format("Failed to launch {}\n", argv[1]);
+            }
+            catch (...) {
+                _exit(127);
+            }
             _exit(127);
         }
     }

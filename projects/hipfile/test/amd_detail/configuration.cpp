@@ -14,7 +14,10 @@
 #include <fcntl.h>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
+#include <ios>
+#include <iostream>
 #include <optional>
+#include <streambuf>
 #include <string>
 #include <system_error>
 
@@ -23,6 +26,33 @@ using namespace testing;
 using namespace std;
 
 HIPFILE_WARN_NO_GLOBAL_CTOR_OFF
+
+// Makes every write to std::cerr throw std::ios_base::failure, as an
+// application can by enabling exceptions on it, for the object's lifetime
+class ThrowingCerr {
+public:
+    ThrowingCerr() : old_buffer{std::cerr.rdbuf(&failing_buffer)}, old_exceptions{std::cerr.exceptions()}
+    {
+        std::cerr.exceptions(std::ios_base::badbit);
+    }
+
+    ThrowingCerr(const ThrowingCerr &)            = delete;
+    ThrowingCerr &operator=(const ThrowingCerr &) = delete;
+
+    ~ThrowingCerr()
+    {
+        std::cerr.exceptions(old_exceptions);
+        std::cerr.rdbuf(old_buffer);
+    }
+
+private:
+    // std::streambuf's overflow() fails, so every write to it fails
+    class FailingBuffer : public std::streambuf {};
+
+    FailingBuffer          failing_buffer{};
+    std::streambuf        *old_buffer;
+    std::ios_base::iostate old_exceptions;
+};
 
 struct HipFileConfiguration : public Test {
     StrictMock<MSys> msys;
@@ -218,6 +248,14 @@ TEST_F(HipFileConfiguration, FastpathDisabledIfDxgProbeIsInconclusive)
                       HasSubstr("disabling the fastpath")));
 }
 
+TEST_F(HipFileConfiguration, FastpathDisabledIfDxgProbeIsInconclusiveAndWarningThrows)
+{
+    expect_configuration_dxg_statx_fails(ENOMEM);
+    expect_configuration_fastpath(nullptr);
+    const ThrowingCerr throwing_cerr{};
+    ASSERT_FALSE(Configuration().fastpath());
+}
+
 TEST_F(HipFileConfiguration, FastpathDisabledOnWslIfDxgDetectionIsNotZero)
 {
     expect_configuration_wsl("1");
@@ -285,6 +323,13 @@ TEST_F(HipFileConfiguration, FallbackForcedOnWhenForceCompatTrueAndAllowCompatFa
     testing::internal::CaptureStderr();
     ASSERT_TRUE(Configuration().fallback());
     ASSERT_THAT(testing::internal::GetCapturedStderr(), HasSubstr("enabling the fallback path"));
+}
+
+TEST_F(HipFileConfiguration, FallbackForcedOnWhenForceCompatTrueAndAllowCompatFalseAndWarningThrows)
+{
+    expect_configuration_fallback("true", "false");
+    const ThrowingCerr throwing_cerr{};
+    ASSERT_TRUE(Configuration().fallback());
 }
 
 TEST_F(HipFileConfiguration, FallbackEnabledWhenForceCompatTrueAndAllowCompatTrue)

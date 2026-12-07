@@ -44,9 +44,15 @@ rocrUsesDxg() noexcept
         // Any other error is unexpected and leaves us unable to tell, so fail safe, i.e. assume dxg
         // (disable fastpath).
         // TODO: replace with logging, e.g., hipfilelog(WARN, ...)
-        std::cerr << std::format("hipFile: unable to check for /dev/dxg ({}); assuming ROCr is using dxg and "
-                                 "disabling the fastpath.\n",
-                                 e.code().message());
+        try {
+            std::cerr << std::format("hipFile: unable to check for /dev/dxg ({}); assuming ROCr is using dxg "
+                                     "and disabling the fastpath.\n",
+                                     e.code().message());
+        }
+        catch (...) {
+            // The warning is lost, but the fastpath is still disabled.
+            return true;
+        }
     }
     return true;
 }
@@ -75,9 +81,15 @@ Configuration::fallback() const noexcept
         bool allow_compat = Environment::allow_compat_mode().value_or(true);
         if (force_compat && !allow_compat) {
             // TODO: replace with logging
-            std::cerr << "hipFile: HIPFILE_FORCE_COMPAT_MODE=true and HIPFILE_ALLOW_COMPAT_MODE=false "
-                         "would disable all I/O backends; enabling the fallback path to avoid "
-                         "failing all I/O.\n";
+            try {
+                std::cerr << "hipFile: HIPFILE_FORCE_COMPAT_MODE=true and HIPFILE_ALLOW_COMPAT_MODE=false "
+                             "would disable all I/O backends; enabling the fallback path to avoid "
+                             "failing all I/O.\n";
+            }
+            catch (...) {
+                // The warning is lost, but the fallback path is still enabled.
+                return true;
+            }
             return true;
         }
         return allow_compat;
