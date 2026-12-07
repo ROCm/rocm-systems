@@ -347,9 +347,17 @@ TEST_F(DdaIpcMPI_IndexData, AllReduceFlat) {
 // Two-shot tree kernel: each rank reduces one count/8 slice, then gathers the peers' slices. Largest case stays below
 // gfx942's 8 MiB DDA IPC AllReduce cap.
 // Each dtype sits just over the flat/tree threshold and at least 8x over it, so a threshold retune keeps tree coverage.
+// On gfx950 the 2.25, 2.5, 3 and 4 MiB cases launch 36, 24, 32 and 40 blocks, one or two passes over the slice.
 TEST_F(DdaIpcMPI_IndexData, AllReduceTree) {
-  runAllReduce({{ncclFloat32, 65568}, {ncclFloat32, 1u << 20}, {ncclFloat32, 3u << 19}, {ncclBfloat16, 131136},
-                {ncclBfloat16, 1u << 20}},
+  runAllReduce({{ncclFloat32, 65568},
+                {ncclFloat32, 589824},
+                {ncclFloat32, 655360},
+                {ncclFloat32, 786432},
+                {ncclFloat32, 1u << 20},
+                {ncclFloat32, 3u << 19},
+                {ncclBfloat16, 131136},
+                {ncclBfloat16, 1u << 20},
+                {ncclBfloat16, 1179648}},
                /*tree=*/true);
 }
 

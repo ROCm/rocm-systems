@@ -11,7 +11,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <memory>
 #include <vector>
 
 #include "../common/DdaIpcTestHelpers.hpp"
@@ -47,6 +46,25 @@ DdaIpcBarrierState* BarrierState() {
   static DdaIpcBarrierState* const state = new DdaIpcBarrierState();
   return state;
 }
+
+// Spelled out rather than read from the gfx950 arch table, so a retuned table fails here.
+constexpr rcclDdaArIpcBlocks kGfx950ArBlocks = {
+  .flatMaxBlocks = 32,
+  .tree = {{288u << 10, 36, false},
+           {352u << 10, 24, false},
+           {464u << 10, 32, false},
+           {512u << 10, 40, false},
+           {SIZE_MAX, 24, true}},
+};
+
+// Gives the shared barrier state `blocks` for one scope; every other test sees no grid table.
+class ScopedArBlocks {
+ public:
+  explicit ScopedArBlocks(const rcclDdaArIpcBlocks& blocks) { BarrierState()->arBlocks = blocks; }
+  ~ScopedArBlocks() { BarrierState()->arBlocks = {}; }
+  ScopedArBlocks(const ScopedArBlocks&) = delete;
+  ScopedArBlocks& operator=(const ScopedArBlocks&) = delete;
+};
 
 // ---------------------------------------------------------------------------
 // ncclAllReduceDdaIpcEligible
@@ -374,6 +392,24 @@ TEST_F(DdaAllReduceIpcDispatchTest, TreeAtOrBelowTheTableCapStagesInTheKernel) {
   EXPECT_EQ(0, g_hipMemcpyAsyncCalls);
 }
 
+// The launch takes its grid from the comm's grid table: flat on the message, tree on the per-rank slice.
+TEST_F(DdaAllReduceIpcDispatchTest, GridTableSetsTheLaunchedGrid) {
+  ScopedArBlocks blocks(kGfx950ArBlocks);
+  ASSERT_EQ(ncclSuccess, Run(kFp16CountAtThreshold, ncclBfloat16));
+  ASSERT_EQ(ncclSuccess, Run((512u << 10) / 2, ncclBfloat16));
+  ASSERT_EQ(ncclSuccess, Run((4u << 20) / 2, ncclBfloat16));
+  ASSERT_EQ(ncclSuccess, Run((8u << 20) / 2, ncclBfloat16));
+  ASSERT_EQ(4u, launches_.size());
+  EXPECT_EQ(Flat<bf16>(), launches_[0].kernel);
+  EXPECT_EQ(32u, launches_[0].gridX);
+  EXPECT_EQ(8u, launches_[1].gridX);
+  EXPECT_EQ(40u, launches_[2].gridX);
+  EXPECT_EQ(22u, launches_[3].gridX);
+  for (const Launch& launch : launches_) {
+    EXPECT_EQ(512u, launch.blockX);
+  }
+}
+
 TEST_F(DdaAllReduceIpcDispatchTest, TreeAboveTheTableCapCopiesBeforeTheLaunch) {
   SetTableCap(kTableCapBytes);
   ASSERT_EQ(ncclSuccess, Run(kFp32CountPast2MiB, ncclFloat32));
@@ -509,37 +545,46 @@ TEST(DdaAllReduceIpcBlocksTest, GridFollowsElementSizeAndIsCappedAt24Blocks) {
   EXPECT_EQ(24u, ncclAllReduceDdaIpcBlocks(nullptr, 1u << 20, ncclFloat32));
 }
 
-// The tree kernel strides one rank's count/kDdaNranks slice, so its grid is sized on the slice, not the message.
-TEST(DdaAllReduceIpcBlocksTest, TreeGridIsSizedOnThePerRankSlice) {
-  EXPECT_EQ(5u, ncclAllReduceDdaIpcBlocks(nullptr, kFp32CountAtThreshold + 4 * kDdaNranks, ncclFloat32))
-      << "smallest tree: 32 by message";
-  EXPECT_EQ(8u, ncclAllReduceDdaIpcBlocks(nullptr, 1u << 18, ncclBfloat16)) << "512 KiB bf16";
-  EXPECT_EQ(24u, ncclAllReduceDdaIpcBlocks(nullptr, kFp32CountAtThreshold + 4, ncclFloat32))
-      << "not divisible by the ranks: flat, sized on the whole message";
+// Without a grid table every grid is sized on the whole message, so the smallest trees already fill 24 blocks.
+TEST(DdaAllReduceIpcBlocksTest, NoTableSizesTheTreeOnTheWholeMessage) {
+  DdaIpcMockComm mock;
+  mock.comm.ddaIpcBarrierState = BarrierState();
+  EXPECT_EQ(24u, ncclAllReduceDdaIpcBlocks(mock.get(), kFp32CountAtThreshold + 4 * kDdaNranks, ncclFloat32));
+  EXPECT_EQ(24u, ncclAllReduceDdaIpcBlocks(mock.get(), 1u << 18, ncclBfloat16)) << "512 KiB bf16";
+  EXPECT_EQ(24u, ncclAllReduceDdaIpcBlocks(mock.get(), (8u << 20) / 2, ncclBfloat16));
 }
 
-// gfx950 picks the cap from the per-rank slice in bytes, so bf16 and fp32 at one byte size match.
-TEST(DdaAllReduceIpcBlocksTest, Gfx950CapFollowsTheSliceTable) {
-  char gfx950[] = "gfx950";
-  auto commPtr = std::make_unique<ncclComm>();
-  ncclComm& comm = *commPtr;
-  comm.archName = gfx950;
-  auto bf16Blocks = [&](size_t bytes) { return ncclAllReduceDdaIpcBlocks(&comm, bytes / 2, ncclBfloat16); };
+// The table sizes the tree on the per-rank slice in bytes, so bf16 and fp32 at one byte size match.
+TEST(DdaAllReduceIpcBlocksTest, TableSizesTheTreeOnThePerRankSlice) {
+  DdaIpcMockComm mock;
+  mock.comm.ddaIpcBarrierState = BarrierState();
+  ScopedArBlocks blocks(kGfx950ArBlocks);
+  auto bf16Blocks = [&](size_t bytes) { return ncclAllReduceDdaIpcBlocks(mock.get(), bytes / 2, ncclBfloat16); };
   constexpr size_t kKiB = 1024;
   EXPECT_EQ(16u, bf16Blocks(128 * kKiB)) << "flat";
   EXPECT_EQ(32u, bf16Blocks(256 * kKiB)) << "flat: one pass";
+  EXPECT_EQ(32u, ncclAllReduceDdaIpcBlocks(mock.get(), kFp32CountAtThreshold + 4, ncclFloat32))
+      << "not divisible by the ranks: flat, sized on the whole message";
+  EXPECT_EQ(5u, ncclAllReduceDdaIpcBlocks(mock.get(), kFp32CountAtThreshold + 4 * kDdaNranks, ncclFloat32))
+      << "smallest tree";
   EXPECT_EQ(8u, bf16Blocks(512 * kKiB));
   EXPECT_EQ(32u, bf16Blocks(2048 * kKiB)) << "one pass";
-  EXPECT_EQ(36u, bf16Blocks(2304 * kKiB)) << "one pass, last step at 48";
+  EXPECT_EQ(36u, bf16Blocks(2304 * kKiB)) << "one pass at the first step's cap";
   EXPECT_EQ(24u, bf16Blocks(2560 * kKiB));
   EXPECT_EQ(32u, bf16Blocks(3072 * kKiB));
   EXPECT_EQ(40u, bf16Blocks(4096 * kKiB));
-  EXPECT_EQ(40u, ncclAllReduceDdaIpcBlocks(&comm, (4096 * kKiB) / 4, ncclFloat32)) << "same bytes as bf16";
+  EXPECT_EQ(40u, ncclAllReduceDdaIpcBlocks(mock.get(), (4096 * kKiB) / 4, ncclFloat32)) << "same bytes as bf16";
   EXPECT_EQ(22u, bf16Blocks(8192 * kKiB)) << "128 needed at 24: six even passes";
-  char gfx942[] = "gfx942";
-  comm.archName = gfx942;
-  EXPECT_EQ(24u, bf16Blocks(256 * kKiB)) << "other archs keep the 24-block cap";
-  EXPECT_EQ(24u, bf16Blocks(4096 * kKiB));
+}
+
+// A step list without a SIZE_MAX end keeps its last step for larger slices.
+TEST(DdaAllReduceIpcBlocksTest, SlicesPastTheLastStepKeepItsCap) {
+  DdaIpcMockComm mock;
+  mock.comm.ddaIpcBarrierState = BarrierState();
+  ScopedArBlocks blocks({.flatMaxBlocks = 16, .tree = {{64u << 10, 4, false}, {128u << 10, 12, false}}});
+  EXPECT_EQ(4u, ncclAllReduceDdaIpcBlocks(mock.get(), (512u << 10) / 2, ncclBfloat16));
+  EXPECT_EQ(12u, ncclAllReduceDdaIpcBlocks(mock.get(), (1u << 20) / 2, ncclBfloat16));
+  EXPECT_EQ(12u, ncclAllReduceDdaIpcBlocks(mock.get(), (8u << 20) / 2, ncclBfloat16));
 }
 
 }  // namespace

@@ -8,6 +8,7 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
@@ -182,10 +183,50 @@ TEST_F(IpcInitMicrotest, CommInit_AllRanksReady_KeepsEpochCells) {
   EXPECT_EQ(kEpochBytes / sizeof(uint32_t), static_cast<size_t>(comm_->ddaLLEpochLen));
 }
 
-// One barrier serves every IPC collective, so it is sized for AllReduce's 48-block cap, not the 24 of the others.
-TEST_F(IpcInitMicrotest, CommInit_BarrierCoversTheWidestIpcGrid) {
+TEST_F(IpcInitMicrotest, CommInit_NoArchTable_KeepsTheSharedBarrierAndGrids) {
   EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
-  EXPECT_EQ(48, g_ipcBarrierNBlocks);
+  EXPECT_EQ(24, g_ipcBarrierNBlocks);
+  auto* state = static_cast<nccl_dda_detail::DdaIpcBarrierState*>(comm_->ddaIpcBarrierState);
+  ASSERT_NE(nullptr, state);
+  EXPECT_EQ(0u, state->arBlocks.flatMaxBlocks);
+}
+
+// One barrier serves every IPC collective, so it is sized for the widest AllReduce cap in the table.
+TEST_F(IpcInitMicrotest, CommInit_ArchTable_BarrierCoversTheWidestAllReduceGrid) {
+  static rcclArchThresholds table{};
+  table.ddaArIpcBlocks = {.flatMaxBlocks = 32, .tree = {{288u << 10, 36, false}, {SIZE_MAX, 40, true}}};
+  comm_->archThresholds = &table;
+
+  EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+  EXPECT_EQ(40, g_ipcBarrierNBlocks);
+  auto* state = static_cast<nccl_dda_detail::DdaIpcBarrierState*>(comm_->ddaIpcBarrierState);
+  ASSERT_NE(nullptr, state);
+  EXPECT_EQ(32u, state->arBlocks.flatMaxBlocks);
+  EXPECT_EQ(40u, state->arBlocks.tree[1].maxBlocks);
+}
+
+// RCCL_DDA_AR_IPC_MAX_BLOCKS: unset reads the table, 0 and negatives drop it, N caps both kernels at min(N, 64).
+TEST(DdaArIpcResolveBlocks, OverrideReplacesTheTable) {
+  rcclArchThresholds table{};
+  table.ddaArIpcBlocks = {.flatMaxBlocks = 32, .tree = {{SIZE_MAX, 40, true}}};
+  using nccl_dda_detail::ddaArIpcMaxGrid;
+  using nccl_dda_detail::ddaArIpcResolveBlocks;
+
+  EXPECT_EQ(32u, ddaArIpcResolveBlocks(&table, -1).flatMaxBlocks);
+  EXPECT_EQ(40u, ddaArIpcMaxGrid(ddaArIpcResolveBlocks(&table, -1)));
+  EXPECT_EQ(0u, ddaArIpcResolveBlocks(nullptr, -1).flatMaxBlocks);
+  EXPECT_EQ(0u, ddaArIpcResolveBlocks(&table, 0).flatMaxBlocks);
+  EXPECT_EQ(0u, ddaArIpcResolveBlocks(&table, -2).flatMaxBlocks);
+
+  const rcclDdaArIpcBlocks capped = ddaArIpcResolveBlocks(&table, 16);
+  EXPECT_EQ(16u, capped.flatMaxBlocks);
+  EXPECT_EQ(SIZE_MAX, capped.tree[0].maxSliceBytes);
+  EXPECT_EQ(16u, capped.tree[0].maxBlocks);
+  EXPECT_FALSE(capped.tree[0].evenPasses);
+  EXPECT_EQ(0u, capped.tree[1].maxSliceBytes);
+  EXPECT_EQ(64u, ddaArIpcMaxGrid(ddaArIpcResolveBlocks(nullptr, 1000)));
+  EXPECT_EQ(24, nccl_dda_detail::ddaIpcBarrierNBlocks(ddaArIpcResolveBlocks(nullptr, 16)))
+      << "the barrier never shrinks below the other IPC collectives' grid";
 }
 
 TEST_F(IpcInitMicrotest, CommInit_LocalEpochAllocFails_PublishesItAndDropsOnlyTheCells) {
