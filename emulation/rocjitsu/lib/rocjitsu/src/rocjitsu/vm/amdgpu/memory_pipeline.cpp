@@ -145,6 +145,15 @@ void MemoryPipeline::release_wait_counters(Wavefront &wf, const WaitCounterToken
   }
 }
 
+void MemoryPipeline::record_issue_charges(Wavefront &wf, const WaitCounterTokens &counters) {
+  if (!wf.recording_issue()) {
+    return;
+  }
+  for (uint8_t i = 0; i < counters.size; ++i) {
+    wf.record_issue_charge(counters.types[i]);
+  }
+}
+
 VmAccessOutcome MemoryPipeline::complete_entry(const PipelineEntry &entry,
                                                std::unique_ptr<Instruction> &inst) {
   assert(inst.get() == entry.inst);
@@ -204,6 +213,12 @@ VmAccessOutcome MemoryPipeline::issue_impl(std::unique_ptr<Instruction> &inst, W
   const VmAccessOutcome access = initiate_access(*inst, wf);
   if (access == VmAccessOutcome::Unavailable)
     statistics_.unavailable();
+  // A faulted or cancelled access releases its counters below, so it charged
+  // nothing; one that completes or waits to retry keeps them.
+  if (access == VmAccessOutcome::Complete ||
+      (access == VmAccessOutcome::Unavailable && retain_unavailable)) {
+    record_issue_charges(wf, counters);
+  }
   if (access == VmAccessOutcome::Unavailable && retain_unavailable) {
     issued_.push({.inst = inst.release(),
                   .wf = &wf,
@@ -270,6 +285,7 @@ void MemoryPipeline::defer_unavailable(Instruction *inst, Wavefront &wf) {
   statistics_.unavailable();
   const WaitCounterTokens counters = issue_counters(*inst);
   acquire_wait_counters(wf, counters);
+  record_issue_charges(wf, counters);
   issued_.push({.inst = inst,
                 .wf = &wf,
                 .counters = counters,

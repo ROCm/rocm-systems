@@ -303,6 +303,42 @@ public:
   /// @returns The selected slots whose wave issued an instruction.
   uint64_t run_issue_cycle(uint64_t selected_slots);
 
+  /// @brief The wait counters charged by the instruction run_issue_cycle()
+  /// last issued from slot @p slot.
+  /// @details The memory pipeline charges an access's counters once it has
+  /// routed the access, as its route issues them, which for FLAT can be
+  /// fewer than InstructionTiming::counters reserves. A tensor transfer
+  /// reports the TENSORCNT it counts outside the pipeline. A clocked driver
+  /// puts exactly these outstanding; see WavefrontSlot::issued_memory(). An
+  /// access that faults, or is cancelled rather than retried, charges
+  /// nothing. Empty for an instruction that charged none, including one that
+  /// did not issue; only run_issue_cycle() records charges, so functional
+  /// execution leaves this empty.
+  MemoryPipeline::WaitCounterTokens issue_charges(uint32_t slot) const;
+
+  /// @brief An instruction the CU issued: where it fetched it, and its encoding.
+  struct IssuedInstruction {
+    uint64_t pc = 0;
+    /// The words the CU's fetch read and decoded, through its instruction
+    /// cache; empty when the issue stopped before decoding.
+    std::span<const uint32_t> encoding;
+  };
+  /// @brief The instruction run_issue_cycle() last issued from slot @p slot.
+  /// @details A clocked driver decodes ahead of the CU to time what it
+  /// issues, but the CU fetches its own copy, which differs once code changes
+  /// under the driver's decoded copy or under a stale instruction cache line.
+  /// This is the copy that executed. Its encoding refers to the wave's record,
+  /// valid until run_issue_cycle() next selects the slot.
+  IssuedInstruction issued_instruction(uint32_t slot) const;
+
+  /// @brief Bytes the CU's instruction fetch reads for an instruction whose
+  /// first word is @p first_word.
+  /// @details The fetch window, InstructionCache::kFetchBytes, and a fifth word
+  /// only for an RDNA1/2 MIMG with three NSA address words. A clocked driver
+  /// fetching ahead reads no more than this, so it cannot fault on bytes the
+  /// CU would not fetch.
+  static uint32_t instruction_fetch_bytes(rocjitsu::IsaFamily arch, uint32_t first_word);
+
   /// @brief Free a halted wavefront's register allocations and reset its slot.
   /// @details Called from Wavefront::halt() at s_endpgm so a terminated wave
   /// releases its SGPR/VGPR blocks immediately, exactly as hardware reclaims
