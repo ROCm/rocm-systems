@@ -10,7 +10,6 @@
 #include "common/round_integral.h"
 #include "common/validation.h"
 #include "rj_arith/detail/rj_arith_scalar.h"
-#include "scalar/fp_status.h"
 #include "scalar/gfx1150_policy.h"
 
 #include <stdint.h>
@@ -64,7 +63,7 @@ template <IntegralRound Op, bool Half>
 int run_gfx1150(uint64_t flags, uint64_t mode, uint32_t *d, uint32_t a, uint32_t *) {
   using namespace rocjitsu::arith;
 
-  if (int error = prepare_gfx1150_scalar(flags)) {
+  if (int error = validate_gfx1150_scalar(flags)) {
     return error;
   }
   if (int error = validate(flags, mode,

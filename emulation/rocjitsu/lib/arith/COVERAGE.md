@@ -516,8 +516,8 @@ restriction does not change the shared library APIs used by other targets.
 RDNA1 (`gfx1010`) separately rounded FP32 MAC/MAD (`V_MAC_F32`, `V_MAC_LEGACY_F32`, `V_MAD_F32`,
 `V_MAD_LEGACY_F32`, `V_MADAK_F32`, `V_MADMK_F32`) route to
 `rj_arith_v_mad_{f32,legacy_f32}_w{32,64}_gfx1010`, calibrated against RX 5700 XT (`gfx1010`)
-IEEE=1, IEEE=0, and SDWA captures across scalar, AVX2, and AVX-512-v4. Both mode 2
-(`BIT_EXACT_STRICT`) enforce unconditional input, intermediate product, and output denormal
+IEEE=1, IEEE=0, and SDWA captures across scalar, AVX2, and AVX-512-v4. Mode 2
+(`BIT_EXACT_STRICT`) enforces unconditional input, intermediate product, and output denormal
 flushing with unbounded-exponent tininess (`0x3f7fffff * 0x00800000 -> +0.0` across all rounding
 and denormal modes), guest FP32 directed rounding, legacy `0 * Inf = +0` / `0 * NaN = +0` after
 input flush, IEEE=0 signaling-NaN pass-through vs IEEE=1 quieting, IEEE=0 active `OMOD` regardless
@@ -553,7 +553,8 @@ numerical captures are separate from the later FP-status probes. The earlier
 `interp.hip` probe used five MODE settings (`0xf0`, `0x00`, `0xf3`, `0x3c`,
 `0x30`); the counts above refer to the expanded corpus.
 
-Mode 3 returns `RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS` except `_gfx1010` FP32 P1/P2, which accept
+Mode 2 succeeds across scalar, AVX2, and AVX-512. Mode 3 returns
+`RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS` except `_gfx1010` FP32 P1/P2, which accept
 mode 3 and preserve status. The retained no-status hardware probe covers Wave32 (64 MODE settings,
 seven inputs, three status seeds). The Dec 3 `rdna-full-silicon-audit-1203` probe5A adds
 normal-input product underflow, add-only overflow, addend signaling NaN/denormal and Inf
@@ -569,7 +570,7 @@ denormal flush threshold (`2^-14 - 2^-26` in RNE, `2^-14 - 2^-25` in RTP); `V_IN
 performs a raw bitwise copy in every semantics mode. On RDNA1, Loose retains fused arithmetic and,
 like mode 2, applies OMOD whenever IEEE is clear, even when guest MODE requests preserved output
 denormals. For example, at `MODE=0x0f0`, P1/P2 evaluating `2 * 1 + 0` with `mul:2` produce `4` in
-all three semantics modes. Unqualified `_gfx10` `V_INTERP_P1_F32`/`V_INTERP_P2_F32` remain
+both Loose and Strict. Unqualified `_gfx10` `V_INTERP_P1_F32`/`V_INTERP_P2_F32` remain
 loose-only.
 
 The RX 5700 XT capture `rdna-full-silicon-audit-1203/out4_gfx1010.txt`, probe4B,
