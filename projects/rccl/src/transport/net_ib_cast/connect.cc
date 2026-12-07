@@ -65,7 +65,6 @@ struct ncclChannelToUd {
   int channelId;
   uint8_t udId;
   bool udAllocated;
-  unsigned int nRmaQps;
 };
 
 // Controls AINIC QP-to-UDMA assignment, see ncclIbCastUDMAPolicy. Values outside
@@ -74,6 +73,7 @@ RCCL_PARAM(IbCastUDMAPolicy, "IB_UDMA_POLICY", 0);
 static ncclChannelToUd nccl_channel_ud_map[MAX_IB_DEVS][MAXCHANNELS][ncclIbChannelTypeMax];
 static uint8_t nccl_channel_last_ud[MAX_IB_DEVS][ncclIbChannelTypeMax];
 static std::atomic<unsigned int> nccl_p2p_udma_idx[MAX_IB_DEVS] = {};
+static std::atomic<uint16_t> nccl_rma_udma_idx[MAX_IB_DEVS][MAXCHANNELS][ncclIbChannelTypeMax] = {};
 // The PD is shared by all comms on a device and its uDMA mask takes effect at
 // QP creation. This lock spans selection through ibv_create_qp; it is separate
 // from ncclIbDev::mutex so QP creation does not serialize against MR registration.
@@ -97,17 +97,19 @@ static int8_t ncclIbCastSelectUDMA(const struct ncclIbQpCreateAttr* createQpAttr
   }
 
   uint8_t udmaCount = IbCastAinicRoce ? IbCastDevs[createQpAttrs->ibDevN].capsProvider.ionic.udmaCount : 2;
-  enum ncclIbChannelType channelType = createQpAttrs->isDataQp ? ncclIbChannelTypeData : ncclIbChannelTypeCts;
-  ncclChannelToUd* channelToUd = &nccl_channel_ud_map[createQpAttrs->ibDevN][createQpAttrs->channelId][channelType];
-  // An RMA comm has one QP and every peer of a GIN context connects on the context's channel id,
-  // so each RMA connection takes the next pipeline; otherwise the whole context shares one.
-  unsigned int rmaStep = createQpAttrs->isRMA ? channelToUd->nRmaQps++ : 0;
+
+  if (createQpAttrs->isRMA) {
+    // Round-robin over a context's connections, kept out of the channel map so GIN never skews
+    // collective channels. Consecutive contexts take consecutive channel ids, so their rotations
+    // start on different pipelines.
+    return (int8_t)(1u << ((createQpAttrs->channelId + createQpAttrs->rmaIdx) % udmaCount));
+  }
 
   if (policy == ncclIbCastUDMAPolicy::SplitConnection) {
     // qpIdx only advances with >= 2 QPs per device per connection; otherwise
     // it is always 0 and only the channel-id parity varies.
-    uint8_t udmaEngine =
-      (__builtin_parity(static_cast<unsigned>(createQpAttrs->channelId)) + createQpAttrs->qpIdx + rmaStep) % udmaCount;
+    uint8_t udmaEngine = (__builtin_parity(static_cast<unsigned>(createQpAttrs->channelId))
+                         + createQpAttrs->qpIdx) % udmaCount;
     return (int8_t)(1u << udmaEngine);
   }
 
@@ -126,6 +128,10 @@ static int8_t ncclIbCastSelectUDMA(const struct ncclIbQpCreateAttr* createQpAttr
     return (int8_t)(1u << (udmaSelector % udmaCount));
   }
 
+  enum ncclIbChannelType channelType =
+    createQpAttrs->isDataQp ? ncclIbChannelTypeData : ncclIbChannelTypeCts;
+  ncclChannelToUd* channelToUd =
+    &nccl_channel_ud_map[createQpAttrs->ibDevN][createQpAttrs->channelId][channelType];
   if (!channelToUd->udAllocated) {
     uint8_t* cursor = &nccl_channel_last_ud[createQpAttrs->ibDevN][channelType];
     // Capture the engine index before the helper advances the cursor;
@@ -135,7 +141,12 @@ static int8_t ncclIbCastSelectUDMA(const struct ncclIbQpCreateAttr* createQpAttr
     channelToUd->udId = udId;
     channelToUd->udAllocated = true;
   }
-  return (int8_t)(1u << ((channelToUd->udId + rmaStep) % udmaCount));
+  return (int8_t)(1u << channelToUd->udId);
+}
+
+// The next connection ordinal of an RMA context (channel id) on a device, for send or receive QPs.
+static uint16_t IbCastNextRmaUdmaIdx(int ibDevN, int channelId, enum ncclIbChannelType type) {
+  return nccl_rma_udma_idx[ibDevN][channelId][type].fetch_add(1, std::memory_order_relaxed);
 }
 
 static inline bool IbCastIsCtsOffloadEnabled(int isP2p) {
@@ -590,7 +601,7 @@ static ncclResult_t ncclIbCreateQpIonic(struct ncclIbQpCreateAttr* createQpAttrs
 }
 
 // Build base QP creation attributes from comm context. Callers MUST set
-// channelId and isDataQp from the saved ncclIbQp fields — these control
+// channelId, isDataQp, isRMA and rmaIdx from the saved ncclIbQp fields — these control
 // AINIC driver behavior (UDMA load balancing and sq_sig_all feature flags)
 // and differ between sender QPs (isDataQp=true) and receiver QPs (isDataQp=false).
 // UDMA SplitConnection also requires qpIdx (see IbCastQpStripe); flush QPs leave it 0.
@@ -1051,6 +1062,9 @@ static ncclResult_t IbCastSenderQpsCreate(ncclIbSendComm* comm, struct ncclIbCon
     qpCreateAttrs.useIonic = IbCastAinicRoce;
     qpCreateAttrs.isP2p = comm->base.isP2p;
     qpCreateAttrs.isRMA = meta->isRMA;
+    if (qpCreateAttrs.isRMA) {
+      qpCreateAttrs.rmaIdx = IbCastNextRmaUdmaIdx(commDev->base.ibDevN, channelId, ncclIbChannelTypeData);
+    }
 
     if (ibDev->ibProvider == IB_PROVIDER_MLX5 && ncclParamIbCastOooRq()) {
       if (ibDev->ar == 0) {
@@ -1077,6 +1091,8 @@ static ncclResult_t IbCastSenderQpsCreate(ncclIbSendComm* comm, struct ncclIbCon
     localQp->devIndex = devIndex;
     localQp->channelId = channelId;
     localQp->isDataQp = qpCreateAttrs.isDataQp;
+    localQp->isRMA = qpCreateAttrs.isRMA;
+    localQp->rmaIdx = qpCreateAttrs.rmaIdx;
 
     // Populate the metadata that will be delivered to the remote peer
     localQpInfo->qpn = localQp->qp->qp_num;
@@ -1877,6 +1893,9 @@ static ncclResult_t IbCastReceiverQpsCreateToRts(ncclIbRecvComm* rComm, struct n
     qpCreateAttrs.useIonic = IbCastAinicRoce;
     qpCreateAttrs.isP2p = rComm->base.isP2p;
     qpCreateAttrs.isRMA = remMeta->isRMA;
+    if (qpCreateAttrs.isRMA) {
+      qpCreateAttrs.rmaIdx = IbCastNextRmaUdmaIdx(rCommDev->base.ibDevN, channelId, ncclIbChannelTypeCts);
+    }
 
     if (rComm->base.resiliency) {
       IbCastResiliencyDataRqSizeGet(rComm->base.resiliency, devIndex, &qpCreateAttrs.maxRecvWorkRequest);
@@ -1907,6 +1926,8 @@ static ncclResult_t IbCastReceiverQpsCreateToRts(ncclIbRecvComm* rComm, struct n
     NCCLCHECK(IbCastQpCreate(localQp, &qpCreateAttrs));
     localQp->channelId = channelId;
     localQp->isDataQp = qpCreateAttrs.isDataQp;
+    localQp->isRMA = qpCreateAttrs.isRMA;
+    localQp->rmaIdx = qpCreateAttrs.rmaIdx;
 
     INFO(NCCL_NET,
          "NET/IB: %s: QP created: port=%d dev=%d devName=%s ndevs=%d nmdevs=%d qp_num=%u pkey=%u pd=%p oooRq=%d",
@@ -1991,6 +2012,9 @@ static ncclResult_t IbCastReceiverQpsCreateToRts(ncclIbRecvComm* rComm, struct n
       qpCreateAttrs.channelId = channelId;
       qpCreateAttrs.ibDevN = rCommDev->base.ibDevN;
       qpCreateAttrs.useIonic = IbCastAinicRoce;
+      // An RMA comm's flush QP shares its data QP's pipeline, so it stays out of the channel map too.
+      qpCreateAttrs.isRMA = remMeta->isRMA;
+      qpCreateAttrs.rmaIdx = rComm->base.qps[0].rmaIdx;
       if (IbCastCommIsPrimary(&rComm->base)) {
         // Flush QP is shared across comms in the group — enable WR depth
         // scaling and group-based UDMA pinning so it matches the data QPs.
@@ -2005,6 +2029,8 @@ static ncclResult_t IbCastReceiverQpsCreateToRts(ncclIbRecvComm* rComm, struct n
       NCCLCHECK(IbCastQpCreate(&rCommDev->gpuFlush.qp, &qpCreateAttrs));
       rCommDev->gpuFlush.qp.channelId = channelId;
       rCommDev->gpuFlush.qp.isDataQp = qpCreateAttrs.isDataQp;
+      rCommDev->gpuFlush.qp.isRMA = qpCreateAttrs.isRMA;
+      rCommDev->gpuFlush.qp.rmaIdx = qpCreateAttrs.rmaIdx;
 
       INFO(NCCL_NET,
            "NET/IB: %s: Flush QP created: port=%d dev=%d devName=%s ndevs=%d nmdevs=%d qp_num=%u pkey=%u pd=%p",

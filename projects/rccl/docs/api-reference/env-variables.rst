@@ -895,9 +895,10 @@ internal slot.
           With QP sharing enabled, the sharing groups choose the pipeline in
           place of the per-channel assignment of ``0`` and ``1``.
         | With every value except ``2``, RMA comms, which carry GIN proxy
-          traffic over one QP each, move to the next pipeline with each
-          connection of a GIN context, separately for send and receive QPs, so
-          the peers of one context use every pipeline.
+          traffic over one QP each, pick their pipelines apart from all other
+          QPs: each connection of a GIN context moves to the next pipeline,
+          separately for send and receive QPs, so the peers of one context use
+          every pipeline.
       - | ``0``: Pin each channel's send QPs, and separately its receive QPs,
           to one pipeline per device, alternating pipelines as each is first
           used (default).

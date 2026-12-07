@@ -536,6 +536,9 @@ struct ncclIbQp {
   int8_t ctsQpSlot;
   int channelId;
   bool isDataQp;
+  // RMA QPs pick their uDMA pipeline from rmaIdx; kept so recovery recreates them on the same one.
+  bool isRMA;
+  uint16_t rmaIdx;
 
   // Resolved telemetry slot (NULL if untracked); the pointer keeps a posted WQE
   // to one slot resolution. Reuses padding, so ncclIbQp keeps its size.

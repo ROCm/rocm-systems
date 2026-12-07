@@ -62,7 +62,8 @@ struct ncclIbQpCreateAttr {
   int  cqDepthMultiplier;
   int  qpSharingGroupIdx;
   int  qpIdx;               // Per-device QP ordinal (for UDMA alternation)
-  bool isRMA;               // RMA data QP (for per-connection UDMA alternation)
+  bool isRMA;               // RMA QP: UDMA from channelId + rmaIdx, not channel affinity
+  uint16_t rmaIdx;          // Connection ordinal within the RMA context
 };
 
 // QPs are striped across a comm's devices: QP qpIndex lives on device
