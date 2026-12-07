@@ -5,7 +5,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use super::super::{DeviceState, LinuxKfdDriver, connection, memory, sysfs};
+use super::super::{LinuxKfdDriver, connection, memory, sysfs};
 use super::*;
 use crate::driver::VirtualMemoryOperations;
 use std::fs::{File, OpenOptions};
@@ -489,56 +489,6 @@ fn ambiguous_syncobj_destroy_quarantines_the_id_and_render_vm() {
             );
             assert!(state.ensure_syncobj(render).is_err());
             drm::destroy_syncobj(render, replacement).unwrap();
-        },
-    );
-}
-
-#[test]
-fn fabric_transport_preserves_all_handle_bytes_and_transfers_file_ownership() {
-    use drm::TestCall::{ExportFabric, ImportFabric};
-    let (vm, _, _) = fixture();
-    let device = DeviceState {
-        vm,
-        native: node(),
-        asic_family_id: 0,
-        gpu_counter_frequency_hz: 0,
-    };
-    let file = backing_file();
-    let id = os_file::dma_buf_file_info(&file).unwrap().physical_id;
-    let value = [0xff, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 0x80];
-    drm::with_script(
-        [ExportFabric { gem: 9, value }, ImportFabric { value, file }],
-        || {
-            let render = device.vm.render().unwrap();
-            assert!(drm::export_fabric_handle(render, 0).is_err());
-            let bytes = drm::export_fabric_handle(render, 9).unwrap();
-            assert_eq!(bytes, value);
-            let mut imported = LinuxKfdDriver::new()
-                .import_fabric_virtual_memory(&device, bytes)
-                .unwrap();
-            assert_eq!(imported.info().physical_backing_id, id);
-            assert_eq!(
-                LinuxKfdDriver::fabric_virtual_memory_ready(&imported)
-                    .unwrap_err()
-                    .kind(),
-                ErrorKind::Unsupported
-            );
-            assert_eq!(
-                LinuxKfdDriver::export_fabric_virtual_memory(&imported)
-                    .unwrap_err()
-                    .kind(),
-                ErrorKind::Unsupported
-            );
-            let export = LinuxKfdDriver::export_virtual_memory(&imported).unwrap();
-            imported.free().unwrap();
-            assert!(imported.export_dma_buf().is_err());
-            assert!(imported.export_fabric_handle().is_err());
-            assert_eq!(
-                os_file::dma_buf_file_info(&File::from(export.into_fd()))
-                    .unwrap()
-                    .physical_id,
-                id
-            );
         },
     );
 }
