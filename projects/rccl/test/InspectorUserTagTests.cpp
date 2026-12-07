@@ -47,10 +47,6 @@ constexpr int kNumGpus = 2;         // a one-rank AllReduce is a local copy with
 constexpr int kIterations = 4;
 constexpr size_t kCount = 1 << 16;  // 256 KiB of floats, above the 8 KiB tracking floor
 
-// MAX_STR_LEN in src/plugin/plugin_open.cc: NCCL_PROFILER_PLUGIN is copied into a buffer of this
-// size, so a longer path is silently truncated and never loads.
-constexpr size_t kPluginPathLimit = 255;
-
 // Dump often enough that the records are on disk while the communicators are still up, so the test
 // waits for the data it needs instead of for a fixed duration.
 constexpr char kDumpIntervalUsecs[] = "5000";
@@ -74,17 +70,20 @@ std::string collUserTagField(uint64_t tag) {
 
 // In the build tree the plugin is at the path CMake compiled in; in an install it is in the library
 // directory beside the test binary. Check both so the test runs from either layout.
+//
+// Both candidates are tested with is_regular_file rather than exists: with the Inspector not
+// built, both macros below are "", and <prefix>/lib/"" is the library directory itself, which
+// does exist. Only a regular file is a plugin to load.
 std::string inspectorPluginPath() {
-  const std::filesystem::path built(RCCL_INSPECTOR_PLUGIN_SO);
   std::error_code ec;
-  if (!built.empty() && std::filesystem::exists(built, ec)) return built.string();
+  const std::filesystem::path built(RCCL_INSPECTOR_PLUGIN_SO);
+  if (std::filesystem::is_regular_file(built, ec)) return built.string();
 
   const std::filesystem::path exe = std::filesystem::read_symlink("/proc/self/exe", ec);
   if (ec) return "";
   const std::filesystem::path installed =
       exe.parent_path().parent_path() / RCCL_TEST_INSTALL_LIBDIR / RCCL_INSPECTOR_PLUGIN_NAME;
-  std::error_code exists_ec;
-  if (std::filesystem::exists(installed, exists_ec)) return installed.string();
+  if (std::filesystem::is_regular_file(installed, ec)) return installed.string();
   return "";
 }
 
@@ -97,12 +96,9 @@ std::string inspectorSkipReason() {
       return "requires " + std::to_string(kNumGpus) + " GPUs";
     }
   }
-  const std::string path = inspectorPluginPath();
-  if (path.empty()) return "Inspector plugin not built";
-  if (path.size() >= kPluginPathLimit) {
-    return "Inspector plugin path exceeds the " + std::to_string(kPluginPathLimit) +
-           " byte plugin path limit: " + path;
-  }
+  // No length check on the path: runTaggedAllReduces hands RCCL only the short /tmp symlink,
+  // so MAX_STR_LEN in src/plugin/plugin_open.cc never sees this one.
+  if (inspectorPluginPath().empty()) return "Inspector plugin not built";
   return "";
 }
 
