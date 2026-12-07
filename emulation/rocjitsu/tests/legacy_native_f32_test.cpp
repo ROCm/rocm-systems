@@ -203,8 +203,27 @@ TEST(LegacyNativeF32, Arithmetic) {
                   if (sample.negate) {
                     raw ^= 0x80000000U;
                   }
+                  // The GFX10 SQRT binding uses the qualified public cause model on
+                  // destination lanes after EXEC, DPP and write suppression.
+                  if (!cdna && operation == 2 && semantics == ArithmeticSemantics::Compatibility &&
+                      (write_mask >> lane & 1)) {
+                    const uint64_t flags =
+                        RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                        (wave->ieee_mode() ? RJ_ARITH_FP_IEEE_MODE : 0) |
+                        (!wave->dx10_clamp() ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0) |
+                        (!(sample.mode & 0x10) ? RJ_ARITH_FP_FLUSH_INPUT_DENORMALS : 0) |
+                        (!(sample.mode & 0x20) ? RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS : 0);
+                    const uint64_t mods =
+                        (sample.absolute ? RJ_ARITH_ALU_ABS_A : 0) |
+                        (sample.negate ? RJ_ARITH_ALU_NEG_A : 0) |
+                        (sample.clamp ? RJ_ARITH_ALU_CLAMP : 0) |
+                        (sample.extension == 1 ? RJ_ARITH_ALU_SDWA | RJ_ARITH_ALU_OMOD_2
+                                               : sample.omod * RJ_ARITH_ALU_OMOD_2);
+                    rocjitsu::test::evaluate_unary32(rj_arith_v_sqrt_f32_w32_gfx10, flags, mods,
+                                                     unmodified, &causes);
+                  }
                   if ((exec_mask >> lane & 1) && semantics == ArithmeticSemantics::Compatibility) {
-                    if (operation == 2 && (raw >> 31) && (raw & 0x7fffffffU) != 0 &&
+                    if (cdna && operation == 2 && (raw >> 31) && (raw & 0x7fffffffU) != 0 &&
                         (raw & 0x7fffffffU) <= 0x7f800000U) {
                       causes |= 1;
                     }
