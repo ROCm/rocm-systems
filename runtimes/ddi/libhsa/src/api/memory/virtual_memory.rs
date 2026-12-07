@@ -6,9 +6,7 @@
 use std::collections::HashMap;
 use std::ffi::c_void;
 
-use rocddi::memory::device::{
-    MemoryKind, VirtualAddress, VirtualMemoryOptions, VirtualMemoryPlacement,
-};
+use rocddi::memory::device::{MemoryKind, VirtualAddress, VirtualMemoryPlacement};
 
 use crate::ffi::*;
 use crate::lifecycle::{initialized_mut, lock};
@@ -183,14 +181,13 @@ pub unsafe extern "C" fn hsa_amd_vmem_handle_create(
             Ok(page) => page,
             Err(status) => return status,
         };
-        if size == 0
-            || size % page != 0
-            || !matches!(memory_type, MEMORY_TYPE_NONE | MEMORY_TYPE_PINNED)
-            || flags & !u64::from(ALLOC_UNCACHED) != 0
-            || memory_handle.is_null()
-        {
+        if size == 0 || size % page != 0 || memory_handle.is_null() {
             return INVALID_ARGUMENT;
         }
+        let (flags, options) = match vmem_options(memory_type, flags) {
+            Ok(validated) => validated,
+            Err(status) => return status,
+        };
         let mut guard = match lock() {
             Ok(guard) => guard,
             Err(status) => return status,
@@ -199,24 +196,15 @@ pub unsafe extern "C" fn hsa_amd_vmem_handle_create(
             Ok(runtime) => runtime,
             Err(status) => return status,
         };
-        let uncached = flags & u64::from(ALLOC_UNCACHED) != 0;
         let (device_index, kind) =
             if let Some((cpu_index, _)) = runtime.agents.decode_cpu_pool(pool) {
+                // System backing already uses coherent GTT for PCIe access.
                 (runtime.agents.gpu_for_cpu(cpu_index), MemoryKind::System)
             } else if let Some((index, pool_kind)) = runtime.agents.decode_gpu_pool(pool) {
                 if pool_kind == GpuPoolKind::Group {
                     return INVALID_ALLOCATION;
                 }
-                (
-                    index,
-                    MemoryKind::DeviceLocal {
-                        host_visible: false,
-                        coherent: gpu_pool_coherent(pool_kind, uncached, false),
-                        extended_coherent: pool_kind == GpuPoolKind::ExtendedFine && !uncached,
-                        uncached,
-                        contiguous: false,
-                    },
-                )
+                (index, gpu_pool_memory_kind(pool_kind, false, flags))
             } else {
                 return INVALID_ARGUMENT;
             };
@@ -225,14 +213,8 @@ pub unsafe extern "C" fn hsa_amd_vmem_handle_create(
         }
         let memory = match runtime.agents.gpus[device_index]
             .device
-            .create_virtual_memory(
-                kind,
-                size as u64,
-                VirtualMemoryOptions {
-                    pinned: memory_type == MEMORY_TYPE_PINNED,
-                    uncached,
-                },
-            ) {
+            .create_virtual_memory(kind, size as u64, options)
+        {
             Ok(memory) => memory,
             Err(error) => return map_error(error),
         };
@@ -242,7 +224,7 @@ pub unsafe extern "C" fn hsa_amd_vmem_handle_create(
         };
         runtime.memory_state.vmem_handles.insert(
             handle,
-            VmemHandle::new(VmemBacking::Owned(memory), pool, memory_type),
+            VmemHandle::new(VmemBacking::Owned { memory, flags }, pool, memory_type),
         );
         // SAFETY: The caller supplied writable output storage.
         unsafe { memory_handle.write(HsaAmdVmemAllocHandle { handle }) };
@@ -557,7 +539,10 @@ pub unsafe extern "C" fn hsa_amd_vmem_set_access(
             if !runtime.agents.is_agent(descriptor.agent_handle) {
                 return INVALID_AGENT;
             }
-            if !valid_access_permissions(descriptor.permissions) {
+            if !valid_access_permissions(descriptor.permissions)
+                || (runtime.agents.is_cpu_agent(descriptor.agent_handle)
+                    && descriptor.permissions & ACCESS_PERMISSION_EX != 0)
+            {
                 return INVALID_ARGUMENT;
             }
         }
@@ -617,10 +602,13 @@ pub unsafe extern "C" fn hsa_amd_vmem_get_access(
         else {
             return INVALID_ALLOCATION;
         };
-        let value = mapping
-            .access
-            .get(&agent.handle)
-            .map_or(ACCESS_PERMISSION_NONE, |access| access.permissions);
+        let Some(access) = mapping.access.get(&agent.handle) else {
+            return INVALID_ALLOCATION;
+        };
+        let value = match access.reported_permissions() {
+            Ok(value) => value,
+            Err(status) => return status,
+        };
         // SAFETY: The caller supplied writable output storage.
         unsafe { permissions.write(value) };
         SUCCESS
@@ -852,7 +840,7 @@ pub unsafe extern "C" fn hsa_amd_vmem_get_vmem_info(
             return INVALID_ALLOCATION;
         };
         let (size, agent) = match &handle.backing {
-            VmemBacking::Owned(memory) => {
+            VmemBacking::Owned { memory, .. } => {
                 let agent = if let Some((index, _)) = runtime.agents.decode_cpu_pool(handle.pool) {
                     HsaAgent {
                         handle: CPU_AGENT + index as u64,

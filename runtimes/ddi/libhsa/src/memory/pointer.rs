@@ -132,10 +132,8 @@ pub(crate) fn pointer_info_description(
         .is_some_and(VmemHandle::imported);
     if imported {
         // Import placement is useful for selecting copy agents, but does not
-        // identify the exporter's owning agent or allocation-pool properties.
+        // identify the exporter's owning agent.
         description.owner = HsaAgent { handle: 0 };
-        description.global_flags = 0;
-        description.alloc_flags = 0;
     }
     Some(description)
 }
@@ -165,7 +163,27 @@ fn vmem_pointer_description(runtime: &HsaSession, address: usize) -> Option<Poin
                 && access.permissions != ACCESS_PERMISSION_NONE
         });
         let owner = pool_owner(runtime, handle.pool).unwrap_or(HsaAgent { handle: 0 });
-        let global_flags = pool_global_flags(runtime, handle.pool).unwrap_or(0);
+        // Placement of an imported object supplies a routing hint only.
+        // Only a local allocation has known pool and creation properties.
+        let (global_flags, alloc_flags) = if let VmemBacking::Owned { flags, .. } = &handle.backing
+        {
+            let pool_flags = pool_global_flags(runtime, handle.pool)?;
+            let global = effective_global_flags(
+                pool_flags,
+                flags & ALLOC_UNCACHED != 0,
+                flags & ALLOC_PCIE != 0,
+            );
+            let mut properties = allocation_properties(pool_flags, *flags);
+            if cpu_pool(handle.pool) {
+                properties |= POINTER_ALLOC_NONPAGED;
+            }
+            if host_access {
+                properties |= POINTER_ALLOC_HOST_ACCESS;
+            }
+            (global, properties)
+        } else {
+            (0, 0)
+        };
         return Some(PointerDescription {
             pointer_type: POINTER_TYPE_HSA_VMEM,
             agent_base: mapping.address,
@@ -174,15 +192,7 @@ fn vmem_pointer_description(runtime: &HsaSession, address: usize) -> Option<Poin
             owner,
             global_flags,
             registered: true,
-            alloc_flags: if cpu_pool(handle.pool) {
-                POINTER_ALLOC_NONPAGED
-            } else {
-                0
-            } | if host_access {
-                POINTER_ALLOC_HOST_ACCESS
-            } else {
-                0
-            },
+            alloc_flags,
             user_data: reservation.description.user_data,
             accessible,
         });

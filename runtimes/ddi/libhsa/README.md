@@ -115,6 +115,34 @@ Its `libamdf.so` alias exports AMDF from the same image. The two ABIs have
 separate frontend lifecycles and rocddi sessions; process-lifetime KFD context
 resources are shared by rocddi. HSA calls do not route through AMDF.
 
+## Pool and virtual memory allocation flags
+
+`hsa_amd_vmem_handle_create` accepts the PCIe, executable and uncached
+directives, including combinations. Local allocations use the same cache
+policy as ordinary pool allocations. System virtual memory already uses
+coherent GTT backing. The runtime retains these properties with the physical
+handle across unmap and remap. Imported handles continue to omit unknown
+allocation properties from public pointer queries.
+
+An executable allocation still needs an explicit per-agent grant through
+`hsa_amd_vmem_set_access`. Setting one agent's permissions preserves the other
+agents' grants. For a mapped address, `hsa_amd_vmem_get_access` returns
+`HSA_STATUS_ERROR_INVALID_ALLOCATION` until permissions have been set for
+that agent. A successful revocation remains queryable as
+`HSA_ACCESS_PERMISSION_NONE` until the next grant or unmap. If native
+cleanup fails, the runtime withdraws the affected grants from copy routing,
+retains the mapping owner for retry and returns `HSA_STATUS_ERROR` for
+those permission queries while cleanup remains pending. CPU agents share
+one process mapping. After a failed native protection change or host unmap,
+all grants on that mapping require reestablishment after cleanup. CPU
+grants support read and write access only.
+
+Linux KFD offers a best-effort contiguous VRAM request and cannot confirm
+physical contiguity here. System backing also lacks this guarantee.
+Both `hsa_amd_memory_pool_allocate` and `hsa_amd_vmem_handle_create` reject
+`HSA_AMD_MEMORY_POOL_CONTIGUOUS_FLAG` with
+`HSA_STATUS_ERROR_INVALID_ALLOCATION` and leave the output unchanged.
+
 ## Image attributes and linear layouts
 
 Use the following result types for `hsa_agent_get_info`. The dimension and

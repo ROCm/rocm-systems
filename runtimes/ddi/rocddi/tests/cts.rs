@@ -734,8 +734,8 @@ fn gfx1201_sdma_copy_contract() -> Result<(), Box<dyn Error>> {
         },
         4096,
         VirtualMemoryOptions {
-            pinned: false,
             uncached: true,
+            ..VirtualMemoryOptions::default()
         },
     )?;
     let mut uncached_reservation = VirtualAddress::reserve(&[&device], 4096, 4096, 0)?;
