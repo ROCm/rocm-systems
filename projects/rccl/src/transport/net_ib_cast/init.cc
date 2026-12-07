@@ -5,6 +5,7 @@
  * See LICENSE.txt for more license information
  *************************************************************************/
 
+#include "ib_adapter_guid.h"
 #include "common_cast.h"
 #include "p2p_resiliency_recovery_cast.h"
 #include "capability_cast.h"
@@ -530,6 +531,8 @@ ncclResult_t IbCastInitDevices(ncclDebugLogger_t logFunction, ncclProfilerCallba
           }
           continue;
         }
+        const uint64_t adapterGuid =
+            rcclIbAdapterGuid(devices[d]->ibdev_path, devAttr.sys_image_guid, devAttr.node_guid);
         for (int port_num = 1; port_num <= devAttr.phys_port_cnt; port_num++) {
           struct ibv_port_attr portAttr;
           if (ncclSuccess != wrap_ibv_query_port(context, port_num, &portAttr)) {
@@ -575,7 +578,7 @@ ncclResult_t IbCastInitDevices(ncclDebugLogger_t logFunction, ncclProfilerCallba
           for (int dev = devOffset; dev < devCount; ++dev) {
             IbCastDevs[IbCastNDevs].device = d;
             IbCastDevs[IbCastNDevs].ibProvider = ibProvider;
-            IbCastDevs[IbCastNDevs].guid = devAttr.sys_image_guid;
+            IbCastDevs[IbCastNDevs].guid = adapterGuid;
             IbCastDevs[IbCastNDevs].portAttr = portAttr;
             IbCastDevs[IbCastNDevs].portNum = port_num;
             IbCastDevs[IbCastNDevs].link = portAttr.link_layer;
