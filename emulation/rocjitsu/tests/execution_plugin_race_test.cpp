@@ -3247,16 +3247,17 @@ TEST_F(TensorDmaRaceTest, MultiLaneDtlSkipsALaneWithAnAddressPastTheSignedRange)
 }
 
 // A load none of whose lanes has an LDS destination writes no LDS, but it
-// issued, so it holds its ASYNCcnt slot (CDNA5 ISA 10.8): a partial wait
-// completes it and leaves the younger load pending.
+// issued, so it holds its ASYNCcnt slot (CDNA5 ISA 10.8). With an older load
+// pending, a wait for all but one completes the older load only because the
+// empty one counts as the one left.
 TEST_F(TensorDmaRaceTest, MultiLaneDtlWithNoDestinationKeepsItsAsynccntSlot) {
-  const std::array<uint32_t, 2> nowhere{kInvalidLdsAddress, kInvalidLdsAddress};
-  EXPECT_FALSE(dtl_write_lanes(0, nowhere));
-  EXPECT_EQ(detector().liveLdsWriteEvents(), 0u);
   const std::array<uint32_t, 2> lanes{64, 68};
   EXPECT_FALSE(dtl_write_lanes(0, lanes));
+  const std::array<uint32_t, 2> nowhere{kInvalidLdsAddress, kInvalidLdsAddress};
+  EXPECT_FALSE(dtl_write_lanes(0, nowhere));
+  EXPECT_EQ(detector().liveLdsWriteEvents(), 1u);
   wait_asynccnt(0, 1);
-  EXPECT_TRUE(ds_read(0, 64));
+  EXPECT_FALSE(ds_read(0, 64));
 }
 
 /// TensorDmaRaceTest with LDS write/write checking off, the plugin's default.
