@@ -1,6 +1,7 @@
 // Copyright (c) Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+#include "core/agent.hpp"
 #include "core/trace_cache/metadata_registry.hpp"
 
 #include <cstddef>
@@ -8,6 +9,9 @@
 #include <gtest/gtest.h>
 #include <optional>
 #include <rocprofiler-sdk/callback_tracing.h>
+#include <string>
+#include <string_view>
+#include <utility>
 
 namespace rocprofsys::trace_cache
 {
@@ -18,6 +22,30 @@ constexpr std::size_t   k_second_thread_id = 7;
 constexpr std::size_t   k_thread_id        = 42;
 constexpr std::uint64_t k_code_object_id   = 7;
 constexpr std::uint64_t k_kernel_symbol_id = 9;
+constexpr std::uint64_t k_missing_counter  = 9;
+
+info::pmc
+nic_row(std::size_t agent_type_index, std::uint64_t counter_id, std::string symbol)
+{
+    info::pmc row{};
+    row.type             = agent_type::nic;
+    row.agent_type_index = agent_type_index;
+    row.event_code       = counter_id;
+    row.symbol           = std::move(symbol);
+    return row;
+}
+
+std::size_t
+occurrences(std::string_view text, std::string_view needle)
+{
+    std::size_t count = 0;
+    for(auto pos = text.find(needle); pos != std::string_view::npos;
+        pos      = text.find(needle, pos + needle.size()))
+    {
+        ++count;
+    }
+    return count;
+}
 }  // namespace
 
 TEST(metadata_registry_test, ensure_track_keeps_first_registration)
@@ -92,6 +120,50 @@ TEST(metadata_registry_test, add_pmc_code_object_kernel_symbol_ignore_duplicates
     EXPECT_EQ(registry.get_pmc_info_list().size(), 1U);
     EXPECT_EQ(registry.get_code_object_list().size(), 1U);
     EXPECT_EQ(registry.get_kernel_symbol_list().size(), 1U);
+}
+
+TEST(nic_pmc_index_test, finds_a_counter_on_its_own_nic)
+{
+    nic_pmc_index index{ { nic_row(0, 0, "eth0 tx_bytes"), nic_row(0, 1, "eth0 rx_bytes"),
+                           nic_row(1, 0, "eth1 tx_bytes") } };
+
+    const auto* second_nic_counter = index.find(1, 0);
+    ASSERT_NE(second_nic_counter, nullptr);
+    EXPECT_EQ(second_nic_counter->symbol, "eth1 tx_bytes");
+
+    const auto* second_counter = index.find(0, 1);
+    ASSERT_NE(second_counter, nullptr);
+    EXPECT_EQ(second_counter->symbol, "eth0 rx_bytes");
+}
+
+TEST(nic_pmc_index_test, ignores_rows_of_other_agent_types)
+{
+    auto gpu_row = nic_row(0, 0, "gpu counter");
+    gpu_row.type = agent_type::gpu;
+    nic_pmc_index index{ { gpu_row } };
+
+    testing::internal::CaptureStdout();
+    EXPECT_EQ(index.find(0, 0), nullptr);
+    const auto output = testing::internal::GetCapturedStdout();
+
+    EXPECT_EQ(occurrences(output, "no pmc_info for NIC agent 0, counter id 0"), 1U)
+        << output;
+}
+
+TEST(nic_pmc_index_test, logs_one_error_per_missing_counter)
+{
+    nic_pmc_index index{ { nic_row(0, 0, "eth0 tx_bytes") } };
+
+    testing::internal::CaptureStdout();
+    EXPECT_EQ(index.find(0, k_missing_counter), nullptr);
+    EXPECT_EQ(index.find(0, k_missing_counter), nullptr);
+    EXPECT_EQ(index.find(1, 0), nullptr);
+    const auto output = testing::internal::GetCapturedStdout();
+
+    EXPECT_EQ(occurrences(output, "no pmc_info for NIC agent 0, counter id 9"), 1U)
+        << output;
+    EXPECT_EQ(occurrences(output, "no pmc_info for NIC agent 1, counter id 0"), 1U)
+        << output;
 }
 
 }  // namespace rocprofsys::trace_cache

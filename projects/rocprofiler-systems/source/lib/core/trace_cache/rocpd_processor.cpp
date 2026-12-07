@@ -697,6 +697,63 @@ rocpd_processor_t::handle([[maybe_unused]] const ainic_pmc_sample& nic_sample)
 }
 
 void
+rocpd_processor_t::handle(const nic_pmc_sample& nic_sample)
+{
+    const agent* agent_ptr = nullptr;
+    try
+    {
+        agent_ptr = &m_agent_manager->get_agent_by_type_index(nic_sample.device_id,
+                                                              agent_type::nic);
+    } catch(const std::out_of_range& e)
+    {
+        LOG_WARNING("NIC PMC sample skipped: agent lookup failed for device_id={}: {}",
+                    nic_sample.device_id, e.what());
+        return;
+    }
+
+    if(!m_nic_pmc_index)
+    {
+        m_nic_pmc_index.emplace(m_metadata->get_pmc_info_list());
+    }
+
+    const auto agent_uid = make_agent_uid(*agent_ptr);
+    const auto event     = make_event(0, 0, 0, trait::name<category::amd_smi_nic>::value);
+    const auto process_info = m_metadata->get_process_info();
+
+    for(const auto& entry : nic_sample.entries)
+    {
+        const auto* row = m_nic_pmc_index->find(nic_sample.device_id, entry.counter_id);
+        if(row == nullptr)
+        {
+            continue;
+        }
+
+        const auto track_name =
+            pmc::collectors::nic::track_name(nic_sample.device_id, row->symbol);
+
+        profiler_hub::writer_types::pmc_event_data_t pmc_data;
+        pmc_data.event = event;
+        pmc_data.value = static_cast<double>(entry.value);
+
+        profiler_hub::writer_types::track_info_t track;
+        track.name       = track_name.c_str();
+        track.node_id    = node_info::get_instance().id;
+        track.process_id = process_info.pid;
+
+        profiler_hub::writer_types::sample_data_t sample;
+        sample.timestamp = nic_sample.timestamp;
+        sample.track     = track;
+        pmc_data.sample  = sample;
+
+        profiler_hub::writer_types::pmc_info_unique_id_t pmc_uid;
+        pmc_uid.name     = row->name;
+        pmc_uid.agent_id = agent_uid;
+
+        try_insert_pmc_event(pmc_data, pmc_uid, "NIC PMC sample");
+    }
+}
+
+void
 rocpd_processor_t::handle(const hipfile_pmc_sample& hipfile_sample)
 {
     namespace collector = pmc::collectors::hipfile;

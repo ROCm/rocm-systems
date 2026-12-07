@@ -703,4 +703,32 @@ metadata_registry::load_from_file(const std::string&                   filepath,
     }
 }
 
+nic_pmc_index::nic_pmc_index(const std::vector<info::pmc>& pmc_rows)
+{
+    for(const auto& row : pmc_rows)
+    {
+        if(row.type == agent_type::nic)
+        {
+            m_rows.emplace(key_t{ row.agent_type_index, row.event_code }, row);
+        }
+    }
+}
+
+const info::pmc*
+nic_pmc_index::find(std::size_t agent_type_index, std::uint64_t counter_id)
+{
+    const auto key   = key_t{ agent_type_index, counter_id };
+    const auto found = m_rows.find(key);
+    if(found != m_rows.end())
+    {
+        return &found->second;
+    }
+    if(m_reported_misses.insert(key).second)
+    {
+        LOG_ERROR("NIC sample entry dropped: no pmc_info for NIC agent {}, counter id {}",
+                  agent_type_index, counter_id);
+    }
+    return nullptr;
+}
+
 }  // namespace rocprofsys::trace_cache

@@ -18,6 +18,8 @@
 #include "core/utility.hpp"
 #include "library/pmc/collectors/hipfile/sample.hpp"
 #include "library/pmc/collectors/hipfile/types.hpp"
+#include "library/pmc/collectors/nic/sample.hpp"
+#include "library/pmc/collectors/nic/types.hpp"
 #include "library/thread_info.hpp"
 #include "rocprofiler-systems/categories.h"
 #include "trace_cache/metadata_registry.hpp"
@@ -26,6 +28,7 @@
 #include "logger/debug.hpp"
 #include <charconv>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <nlohmann/json.hpp>
@@ -239,6 +242,7 @@ using amd_smi_nic_req_rx_pkt_seq_err_track =
     core::perfetto::counter_track<category::amd_smi_nic_req_rx_pkt_seq_err>;
 using amd_smi_nic_req_rx_impl_nak_seq_err_track =
     core::perfetto::counter_track<category::amd_smi_nic_req_rx_impl_nak_seq_err>;
+using amd_smi_nic_track = core::perfetto::counter_track<category::amd_smi_nic>;
 
 // Unified Memory counter tracks
 using unified_memory_migration_throughput_track =
@@ -1567,6 +1571,40 @@ perfetto_processor_t::handle([[maybe_unused]] const ainic_pmc_sample& _nic_sampl
             trait::name<category::amd_smi_nic_req_rx_impl_nak_seq_err>::value,
             amd_smi_nic_req_rx_impl_nak_seq_err_track::at(_device_id, 0), _ts,
             static_cast<double>(_nic_sample.metric_values.req_rx_impl_nak_seq_err));
+    }
+}
+
+void
+perfetto_processor_t::handle(const nic_pmc_sample& nic_sample)
+{
+    // Counter ids are dense per NIC, so they fit in the low half of a track key.
+    constexpr auto k_agent_shift = 32U;
+
+    if(!m_nic_pmc_index)
+    {
+        m_nic_pmc_index.emplace(m_metadata.get_pmc_info_list());
+    }
+
+    for(const auto& entry : nic_sample.entries)
+    {
+        const auto* row = m_nic_pmc_index->find(nic_sample.device_id, entry.counter_id);
+        if(row == nullptr)
+        {
+            continue;
+        }
+
+        const auto key =
+            (static_cast<std::size_t>(nic_sample.device_id) << k_agent_shift) |
+            entry.counter_id;
+        if(!amd_smi_nic_track::exists(key))
+        {
+            amd_smi_nic_track::emplace(
+                key, pmc::collectors::nic::track_name(nic_sample.device_id, row->symbol),
+                row->units.c_str());
+        }
+        TRACE_COUNTER(trait::name<category::amd_smi_nic>::value,
+                      amd_smi_nic_track::at(key, 0), nic_sample.timestamp,
+                      static_cast<double>(entry.value));
     }
 }
 

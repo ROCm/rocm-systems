@@ -8,6 +8,7 @@
 #include "core/trace_cache/sample_processor_interface.hpp"
 
 #include "library/pmc/collectors/hipfile/sample.hpp"
+#include "library/pmc/collectors/nic/sample.hpp"
 #include "trace_cache/sample_type.hpp"
 
 #include <profiler-hub/cpp/storage.hpp>
@@ -15,6 +16,7 @@
 #include <profiler-hub/cpp/writer_types.hpp>
 
 #include <cstddef>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <sys/types.h>
@@ -43,6 +45,7 @@ public:
     void handle(const backtrace_region_sample& sample) override;
     void handle(const gpu_pmc_sample& sample) override;
     void handle(const ainic_pmc_sample& sample) override;
+    void handle(const nic_pmc_sample& sample) override;
     void handle(const cpu_pmc_sample& sample) override;
     void handle(const gpu_perf_counter_sample& sample) override;
     void handle(const hipfile_pmc_sample& sample) override;
@@ -77,6 +80,7 @@ private:
     // PMC keys that have already been warned about
     std::unordered_set<std::string> m_unregistered_pmcs_already_warned;
     std::size_t                     m_dropped_pmc_events_count = 0;
+    std::optional<nic_pmc_index>    m_nic_pmc_index;
 };
 
 }  // namespace rocprofsys::trace_cache
