@@ -18,8 +18,7 @@ add_library(
     mfma/smfmac_float.cpp
     wmma/wmma_gfx1251_f64.cpp
     wmma/swmmac_gfx1250_float.cpp
-    common/cpu.cpp
-    common/cpu_decode.cpp
+    common/cpu_limit.cpp
     common/sdwa_dispatch.cpp
     conversion/float16_conversion.cpp
     conversion/byte_conversion.cpp
@@ -41,6 +40,7 @@ add_library(
     compare/class.cpp
     compare/constant_compare.cpp
     compare/float_compare.cpp
+    compare/float_compare_gfx950.cpp
     compare/float_compare_gfx1150.cpp
     compare/float_compare_gfx908.cpp
     compare/float_compare_gfx10.cpp
@@ -164,7 +164,7 @@ add_library(
 )
 
 target_include_directories(rj_arith PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(rj_arith PUBLIC rj_arith_headers)
+target_link_libraries(rj_arith PUBLIC rj_arith_headers rj_cpu)
 if(UNIX)
     target_link_libraries(rj_arith PRIVATE m)
 endif()
@@ -187,7 +187,6 @@ set_source_files_properties(
 )
 if(RJ_ARITH_ENABLE_X86_64)
     target_compile_options(rj_arith PRIVATE -march=x86-64)
-    target_compile_definitions(rj_arith PRIVATE RJ_ARITH_X86_64_QUERY=1)
     include(${CMAKE_CURRENT_SOURCE_DIR}/x86_64.cmake)
     if(RJ_ENABLE_ASAN AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
         # Clang's ASan global metadata reports false ODR violations for

@@ -231,6 +231,15 @@ public:
                                              std::span<std::byte>) const {
     return 0;
   }
+
+  /// Optional independent UC dword reads under a shared mapping lease.
+  /// Only an ordinary local backing may handle the request. See
+  /// GpuVmAccess::try_read_local_uc_words for prefix and observer semantics.
+  [[nodiscard]] virtual VmAccessOutcome
+  try_read_local_uc_words(PhysicalMemoryAccess &, const VmLocalGrantView &, uint64_t,
+                          std::span<uint32_t>, Mtype, const std::function<void(uint64_t)> &) const {
+    return VmAccessOutcome::Complete;
+  }
 };
 
 /// @brief Flat internal address space that maps GPU virtual addresses to the

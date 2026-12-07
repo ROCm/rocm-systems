@@ -6,6 +6,7 @@
 #include "common/internal.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_wmma.h"
+#include "rj_cpu/rj_cpu.h"
 #include "wmma/flags.h"
 #include "wmma/gfx1250_backends.h"
 #include "wmma/gfx1250_half.h"
@@ -29,7 +30,7 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
           kMatrixIgnoredFpFlags | RJ_ARITH_FP_DX10_CLAMP_OFF)) {
     return error;
   }
-  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   uint32_t inline_word = 0;
@@ -47,20 +48,20 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4_BF16)
   if constexpr (Bf16) {
-    if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_ZEN4)) {
+    if (cpu_level_at_least(flags, RJ_CPU_X86_64_ZEN4)) {
       wmma_gfx1250_half_x86_64_v4_bf16<Form>(packing_flags, controls, d, a, b, c);
       return RJ_ARITH_SUCCESS;
     }
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     wmma_gfx1250_half_x86_64_v4<Form>(packing_flags, controls, d, a, b, c);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     wmma_gfx1250_half_x86_64_v3<Form>(packing_flags, controls, d, a, b, c);
     return RJ_ARITH_SUCCESS;
   }
