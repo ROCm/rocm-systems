@@ -26,8 +26,8 @@ int inherited_math(Call call, uint64_t flags, Mask exec_mask, uint64_t instructi
       return error;
     }
   }
-  if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||
-      semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+  if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+      semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   return call(flags, exec_mask, instruction_flags, d, a, state);
@@ -69,9 +69,9 @@ int gfx950_math(Call call, uint64_t flags, Mask exec_mask, uint64_t instruction_
   return rocjitsu::arith::with_sdwa_output<sdwa_out>(
       flags, exec_mask, instruction_flags, d, [&](uint64_t core_mode) {
         if constexpr (RejectExplicitStatus) {
-          if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
-            const uint64_t check_flags = (core_flags & ~RJ_ARITH_SEMANTICS_MASK) |
-                                         RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS;
+          if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+            const uint64_t check_flags =
+                (core_flags & ~RJ_ARITH_SEMANTICS_MASK) | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
             if (int error = call(check_flags, 0, core_mode, nullptr, nullptr, nullptr)) {
               return error;
             }
@@ -79,13 +79,13 @@ int gfx950_math(Call call, uint64_t flags, Mask exec_mask, uint64_t instruction_
           }
         }
         if (!omod_captured && active_omod) {
-          if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+          if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
             if (int error = call(core_flags, 0, core_mode, nullptr, nullptr, nullptr)) {
               return error;
             }
             return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
           }
-          if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE) {
+          if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT) {
             return call((core_flags & ~RJ_ARITH_SEMANTICS_MASK) | RJ_ARITH_SEMANTICS_LOOSE,
                         exec_mask, core_mode, d, a, trapsts);
           }

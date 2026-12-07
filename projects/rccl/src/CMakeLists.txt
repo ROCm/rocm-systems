@@ -11,6 +11,8 @@ set(RCCL_SOURCE_DIR "${PROJECT_SOURCE_DIR}")
 
 # net_ib_cast: populate NET_IB_CAST_SOURCES and NET_IB_CAST_INCLUDE_DIRS
 add_subdirectory(transport/net_ib_cast)
+# net_ib_multiseg: populate NET_IB_MULTISEG_SOURCES
+add_subdirectory(transport/net_ib_multiseg)
 
 # devcomm: populate DEVCOMM_SOURCES and DEVCOMM_INCLUDE_DIRS
 add_subdirectory(devcomm)
@@ -202,6 +204,7 @@ set(SRC_FILES
   include/argcheck.h
   include/bitops.h
   include/bootstrap.h
+  include/bootstrap_agree.h
   include/ce_coll.h
   include/ce_fault_inject.h
   include/channel.h
@@ -254,7 +257,6 @@ set(SRC_FILES
   include/gin/gin_host_rocshmem_gda.h
   include/gin/gin_rocshmem_gda_factory.h
   include/gin/gin_type_env.h
-  include/gin/gin_bootstrap_agree.h
   include/dv_dlopen.h
   include/gin/gin_anvil_sdma_factory.h
   include/gin/gin_anvil_queue_plan.h
@@ -754,6 +756,7 @@ endif()
 list(APPEND SRC_FILES ${SMI_SOURCES})
 # NET_IB_CAST_SOURCES already carry the src/ prefix (set by transport/net_ib_cast/CMakeLists.txt)
 list(APPEND SRC_FILES ${NET_IB_CAST_SOURCES})
+list(APPEND SRC_FILES ${NET_IB_MULTISEG_SOURCES})
 # DEVCOMM_SOURCES already carry the src/ prefix (set by devcomm/CMakeLists.txt)
 list(APPEND SRC_FILES ${DEVCOMM_SOURCES})
 

@@ -141,7 +141,28 @@ public:
       data = values_.data();
       return;
     }
-    if (operand.simd_capable() && byte_mask == 0xF) {
+    const bool simd = operand.simd_capable();
+    if (simd && byte_mask == 0xF) {
+      if (operand.size_bits() == 32 && !operand.delegate()) {
+        if (const auto reg = operand.decoded_vgpr()) {
+          // A word extracted from a tuple can retain the tuple's decoded base
+          // even after its selector advances. Resolve those words individually.
+          if (reg->width == 1 && !wave.gpr_idx_en() && !wave.vgpr_msb_mode() &&
+              wave.vgpr_bank(false).contains(reg->index)) {
+            data = registers.try_bulk_read_vgpr(wave.vgpr_alloc().base + reg->index);
+            if (data) {
+              return;
+            }
+          }
+        } else if (static_cast<uint32_t>(operand.encoding_value()) < 256 &&
+                   operand.has_register_selector()) {
+          // The scalar half of the source selector space is uniform. Resolve
+          // the lane value once, retaining SGPR observation and alias handling.
+          values_.fill(registers.read_lane(operand, 0));
+          data = values_.data();
+          return;
+        }
+      }
       if (auto region = registers.read_operand_region(operand, exec_mask)) {
         auto lanes = region->lanes(0);
         if (lanes.succeeded()) {
@@ -155,7 +176,7 @@ public:
         return;
       }
     }
-    if (operand.simd_capable()) {
+    if (simd) {
       auto view = registers.read_operand(operand, exec_mask, byte_mask);
       RJ_REGISTER_NO_UNROLL
       for (uint32_t lane = 0; lane < wave.wf_size();
@@ -202,7 +223,7 @@ public:
   const uint32_t *data;
 
 private:
-  std::array<uint32_t, 64> values_;
+  alignas(64) std::array<uint32_t, 64> values_;
 };
 
 // rj-arith represents each 64-bit lane as low/high words in two separate VGPRs.

@@ -36,7 +36,7 @@ namespace {
 hipStream_t
 nonnull_stream()
 {
-    return reinterpret_cast<hipStream_t>(0x1);
+    return reinterpret_cast<hipStream_t>(0x1000);
 }
 
 // A dedicated pool that runs each task inline, so the real AsyncMonitor can be driven without threads.
@@ -160,6 +160,16 @@ TEST_F(AsyncTest, PerThreadStreamRunsSynchronously)
 {
     configure(hipStreamPerThread, false);
     EXPECT_CALL(mhip, hipStreamSynchronize(hipStreamPerThread));
+    EXPECT_CALL(mhip, hipLaunchHostFunc).Times(0);
+    EXPECT_CALL(*backend, io).WillOnce(Return(512));
+    enqueue();
+    EXPECT_EQ(bytes, 512);
+}
+
+TEST_F(AsyncTest, LegacyStreamRunsSynchronously)
+{
+    configure(hipStreamLegacy, false);
+    EXPECT_CALL(mhip, hipStreamSynchronize(hipStreamLegacy));
     EXPECT_CALL(mhip, hipLaunchHostFunc).Times(0);
     EXPECT_CALL(*backend, io).WillOnce(Return(512));
     enqueue();

@@ -22,8 +22,8 @@ using CompareFn = int (*)(uint64_t, Mask, uint64_t, Mask *, const uint32_t *cons
 // Resolve gfx950 Compatibility to mode 3 and apply the MODE.DX10_CLAMP status gate.
 [[gnu::always_inline]] inline uint64_t resolve_gfx950_flags(uint64_t flags) {
   const bool dx10_clamp_off = (flags & RJ_ARITH_FP_DX10_CLAMP_OFF) != 0;
-  flags = rocjitsu::arith::resolve_compatibility(flags & ~RJ_ARITH_FP_DX10_CLAMP_OFF,
-                                                 RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL);
+  flags = rocjitsu::arith::resolve_compatibility(
+      flags & ~RJ_ARITH_FP_DX10_CLAMP_OFF, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS);
   return dx10_clamp_off ? flags : rocjitsu::arith::without_fp_status(flags);
 }
 

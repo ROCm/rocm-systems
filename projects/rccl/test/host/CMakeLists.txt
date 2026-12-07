@@ -107,6 +107,17 @@ rccl_assert_source_line("${_rccl_src_root}/transport/net_ib/connect.cc"
 rccl_assert_source_line("${CMAKE_CURRENT_LIST_DIR}/fakes/transport_net_ib_fakes.cc"
   "DEFINE_NCCL_PARAM(ncclParamIbQpsPerConn, int32_t, NCCL_IB_QPS_PER_CONNECTION, 1, NCCL_PARAM_FLAG_NONE,"
   "the IbQpsPerConn fake default")
+# The IB-MSEG GDR test defines the two net_ib params its gdr.cc reads through externs.
+set(_rccl_mseg_gdr_test "${CMAKE_CURRENT_LIST_DIR}/transport/net_ib_multiseg/net-ib-multiseg-gdr-test.cc")
+rccl_assert_source_line("${_rccl_src_root}/transport/net_ib/gdr.cc"
+  "RCCL_PARAM(ForceEnableGdrdma, \"FORCE_ENABLE_GDRDMA\", -1)" "${_rccl_mseg_gdr_test}")
+rccl_assert_source_line("${_rccl_mseg_gdr_test}"
+  "g_loadParam(\"RCCL_FORCE_ENABLE_GDRDMA\", -1)" "the net_ib/gdr.cc ForceEnableGdrdma default")
+rccl_assert_source_line("${_rccl_src_root}/transport/net_ib/init.cc"
+  "NCCL_PARAM(IbPciRelaxedOrdering, \"IB_PCI_RELAXED_ORDERING\", 2)" "${_rccl_mseg_gdr_test}")
+rccl_assert_source_line("${_rccl_mseg_gdr_test}"
+  "g_loadParam(\"IB_PCI_RELAXED_ORDERING\", 2)" "the net_ib/init.cc IbPciRelaxedOrdering default")
+unset(_rccl_mseg_gdr_test)
 # The net_ib_cast connect / qp_sharing fakes repeat these params; both copies must agree.
 foreach(_param
     "NCCL_PARAM(IbCastTimeout, \"IB_TIMEOUT\", 20)"
@@ -123,6 +134,8 @@ foreach(_param
   rccl_assert_source_line("${CMAKE_CURRENT_LIST_DIR}/fakes/net_ib_cast_connect_fakes.cc"
     "${_param}" "the connect.cc default")
 endforeach()
+rccl_assert_source_line("${CMAKE_CURRENT_LIST_DIR}/diagnostics/diag-ib-write-bw-test.cc"
+  "NCCL_PARAM(IbCastQpsPerConn, \"IB_QPS_PER_CONNECTION\", 2)" "the net_ib_cast/connect.cc default")
 foreach(_param
     "RCCL_PARAM(IbCastQpSharingEnable, \"IB_QP_SHARING_ENABLE\", 0)"
     "RCCL_PARAM(IbCastCommNGroups, \"IB_COMM_NGROUPS\", 4)"
@@ -413,6 +426,8 @@ function(rccl_define_micro_source_lists)
     fakes/init_fakes.cc
     fakes/transport_net_ib_common_fakes.cc  # src/transport/net_ib/common.cc ncclNetIb
     fakes/transport_net_ib_fakes.cc      # src/transport/net_ib/connect.cc GDR flush flag seams
+    fakes/transport_net_ib_connect_net_fakes.cc  # the rest of net_ib's flag entry points (rcclIbGdrFlushOpsFor)
+    fakes/net_ib_multiseg_fakes.cc       # src/transport/net_ib_multiseg: ncclNetIbMseg, GDR flush flag seams
     fakes/bootstrap_stubs.cc
     fakes/topo_stubs.cc
     fakes/search_fakes.cc
@@ -1240,6 +1255,14 @@ target_compile_options(rccl-UnitTestsMicroCollectives PRIVATE
   "SHELL:-Xclang -fcuda-include-gpubinary -Xclang ${CMAKE_CURRENT_BINARY_DIR}/empty_gpubinary")
 
 include("${CMAKE_CURRENT_LIST_DIR}/device/host_tests.cmake")
+
+# ---------------------------------------------------------------------------
+# rccl-UnitTestsMicroCollSizes -- src/include/coll_sizes.h and src/channel.cc's ncclCollTrafficPerChannel
+# ---------------------------------------------------------------------------
+rccl_add_unit_micro_binary(rccl-UnitTestsMicroCollSizes coll-sizes-test.cc
+  OBJECT_PREFIX rccl-root-obj
+  SOURCES
+    fakes/channel_fakes.cc)
 
 # ---------------------------------------------------------------------------
 # rccl-UnitTestsMicroCpuset -- src/include/cpuset.h
