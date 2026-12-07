@@ -6,6 +6,7 @@
 #include "common/x86_64/alu_x86_64_v4.h"
 #include "conversion/x86_64/lanes.h"
 #include "math/fract.h"
+#include "math/x86_64/fract_status.h"
 #include "rj_arith/detail/rj_arith_common.h"
 
 #include <immintrin.h>
@@ -48,13 +49,24 @@ __m512 fraction(__m512 x, unsigned rounding, bool quiet_snan) {
 }
 
 // Stage all fractional parts and output controls before publishing overlapping destinations.
+template <bool Report = false>
 void run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
-         const uint32_t *const *a, bool quiet_snan) {
+         const uint32_t *const *a, bool quiet_snan, uint32_t *causes = nullptr) {
   uint32_t result[1][32];
   const auto rounding = unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24);
   for (int lane = 0; lane < 32; lane += 16) {
 
-    auto bits = _mm512_loadu_si512(a[0] + lane);
+    if constexpr (Report) {
+      if (!((exec_mask >> lane) & 0xffffU)) {
+        continue;
+      }
+    }
+    auto words = _mm512_loadu_si512(a[0] + lane);
+    if constexpr (Report) {
+      *causes |= fract_chunk_causes<32>(conversion_simd::Lanes<32>(words), a[0] + lane,
+                                        exec_mask >> lane, mode, flags);
+    }
+    auto bits = words;
     bits = _mm512_and_si512(bits, _mm512_set1_epi32(mode & RJ_ARITH_ALU_ABS_A ? INT32_MAX : -1));
     bits = _mm512_xor_si512(bits, _mm512_set1_epi32(mode & RJ_ARITH_ALU_NEG_A ? INT32_MIN : 0));
     auto input = _mm512_castsi512_ps(bits);
@@ -94,6 +106,11 @@ void run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
   }
   for (int word = 0; word < 1; ++word) {
     for (int lane = 0; lane < 32; lane += 16) {
+      if constexpr (Report) {
+        if (!uint16_t(exec_mask >> lane)) {
+          continue;
+        }
+      }
       _mm512_mask_storeu_epi32(d[word] + lane, __mmask16(exec_mask >> lane),
                                _mm512_loadu_si512(result[word] + lane));
     }
@@ -101,6 +118,13 @@ void run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
 }
 
 } // namespace
+
+uint32_t fract_f32_status_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d,
+                                    const uint32_t *a) {
+  uint32_t causes = 0;
+  run<true>(flags, exec_mask, mode, &d, &a, flags & RJ_ARITH_FP_IEEE_MODE, &causes);
+  return causes;
+}
 
 // Select the validated source width without changing the host FP environment.
 void fract_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,

@@ -5,7 +5,9 @@
 // CPU-specific arithmetic stays here; public entry points select this backend.
 
 #include "common/x86_64/half_x86_64_v4.h"
+#include "math/fract.h"
 #include "math/half_unary.h"
+#include "math/x86_64/fract_status.h"
 #include "rj_arith/detail/rj_arith_math.h"
 
 #include <immintrin.h>
@@ -15,12 +17,21 @@ namespace rocjitsu::arith {
 
 // Integral and normalized-mantissa results are exactly representable in FP16.
 // Preserve selected halves, inactive lanes and the requested NaN/output policy.
-template <Unary Op>
-void half_unary_exact_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d,
-                                const uint32_t *a) {
+template <Unary Op, bool Report = false>
+static void run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d, const uint32_t *a,
+                uint32_t *causes = nullptr) {
   for (int lane = 0; lane < 32; lane += 16) {
-    auto value =
-        half_input(_mm512_loadu_si512(a + lane), mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0, mode);
+    if constexpr (Report) {
+      if (!((exec_mask >> lane) & 0xffffU)) {
+        continue;
+      }
+    }
+    auto words = _mm512_loadu_si512(a + lane);
+    if constexpr (Report) {
+      *causes |= fract_chunk_causes<16>(conversion_simd::Lanes<32>(words), a + lane,
+                                        exec_mask >> lane, mode, flags);
+    }
+    auto value = half_input(words, mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0, mode);
     if (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) {
       auto bits = _mm512_castps_si512(value);
       auto tiny = _mm512_cmplt_epi32_mask(_mm512_and_si512(bits, _mm512_set1_epi32(INT32_MAX)),
@@ -98,6 +109,19 @@ void half_unary_exact_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t mod
                                                  _mm512_set1_epi32(shift ? 0xffff : 0xffff0000U)));
     _mm512_mask_storeu_epi32(d + lane, __mmask16(exec_mask >> lane), result);
   }
+}
+
+template <Unary Op>
+void half_unary_exact_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d,
+                                const uint32_t *a) {
+  run<Op>(flags, exec_mask, mode, d, a);
+}
+
+uint32_t fract_f16_status_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d,
+                                    const uint32_t *a) {
+  uint32_t causes = 0;
+  run<Unary::Fract, true>(flags, exec_mask, mode, d, a, &causes);
+  return causes;
 }
 
 template void half_unary_exact_x86_64_v4<Unary::Trunc>(uint64_t, uint32_t, uint32_t, uint32_t *,

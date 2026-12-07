@@ -8,7 +8,9 @@
 #include "common/sdwa_output.h"
 #include "common/x86_64/alu_x86_64_v3.h"
 #include "conversion/x86_64/lanes.h"
+#include "math/fract.h"
 #include "math/unary_impl.h"
+#include "math/x86_64/fract_status.h"
 #include "math/x86_64/fract_x86_64_v3.h"
 #include "rj_arith/detail/rj_arith_math.h"
 
@@ -20,17 +22,26 @@ namespace {
 
 // Evaluate unary math for the selected lanes. Requires validated controls; preserve inactive
 // destination lanes.
-template <Unary Op>
-void run(uint32_t exec_mask, uint32_t modifiers, uint32_t *d, const uint32_t *a, uint64_t flags) {
+template <Unary Op, bool Report = false>
+void run(uint32_t exec_mask, uint32_t modifiers, uint32_t *d, const uint32_t *a, uint64_t flags,
+         uint32_t *causes = nullptr) {
   const __m256i keep = _mm256_set1_epi32((modifiers & RJ_ARITH_ALU_ABS_A) ? 0x7fffffff : -1);
   const __m256i flip = _mm256_set1_epi32((modifiers & RJ_ARITH_ALU_NEG_A) ? INT32_MIN : 0);
   const auto sdwa_output = sdwa_output_policy(flags, modifiers);
   const float scales[] = {1, 2, 4, 0.5f};
   const __m256 scale = _mm256_set1_ps(scales[(modifiers >> 6) & 3]);
   for (int lane = 0; lane < 32; lane += 8) {
-    __m256 value = _mm256_castsi256_ps(_mm256_xor_si256(
-        _mm256_and_si256(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(a + lane)), keep),
-        flip));
+    if constexpr (Report) {
+      if (!((exec_mask >> lane) & 0xffU)) {
+        continue;
+      }
+    }
+    auto words = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a + lane));
+    if constexpr (Report) {
+      *causes |= fract_chunk_causes<32>(conversion_simd::Lanes<32>(words), a + lane,
+                                        exec_mask >> lane, modifiers, flags);
+    }
+    __m256 value = _mm256_castsi256_ps(_mm256_xor_si256(_mm256_and_si256(words, keep), flip));
     if constexpr (unary_flushes_f32<Op>) {
       value = flush_denorm_f32(value);
     } else {
@@ -120,6 +131,13 @@ void run(uint32_t exec_mask, uint32_t modifiers, uint32_t *d, const uint32_t *a,
 }
 
 } // namespace
+
+uint32_t fract_f32_status_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d,
+                                    const uint32_t *a) {
+  uint32_t causes = 0;
+  run<Unary::Fract, true>(exec_mask, mode, d, a, flags, &causes);
+  return causes;
+}
 
 // Evaluate unary math. Preserve destination lanes outside exec_mask.
 // Requires the named CPU features and validated instruction controls.

@@ -6,8 +6,10 @@
 
 #include "common/x86_64/alu_x86_64_v3.h"
 #include "common/x86_64/half_x86_64_v3.h"
+#include "math/fract.h"
 #include "math/half_unary.h"
 #include "math/unary_impl.h"
+#include "math/x86_64/fract_status.h"
 #include "math/x86_64/unary_x86_64_v3.h"
 #include "rj_arith/detail/rj_arith_math.h"
 
@@ -18,9 +20,9 @@ namespace rocjitsu::arith {
 
 // Evaluate FP16 unary math. Preserve destination lanes outside exec_mask.
 // Requires the named CPU features and validated instruction controls.
-template <Unary Op, bool GuestDenormals, bool FractRounding>
-void half_unary_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d,
-                          const uint32_t *a) {
+template <Unary Op, bool GuestDenormals, bool FractRounding, bool Report = false>
+static void run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d, const uint32_t *a,
+                uint32_t *causes = nullptr) {
   bool saturate = flags & RJ_ARITH_FP16_OVFL;
   int a_shift = mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0;
   int d_shift = mode & RJ_ARITH_ALU_HIGH_D ? 16 : 0;
@@ -28,8 +30,17 @@ void half_unary_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t mode, uin
   const float scales[] = {1, 2, 4, 0.5f};
   auto scale = _mm256_set1_ps(scales[(mode >> 6) & 3]);
   for (int lane = 0; lane < 32; lane += 8) {
-    auto x = half_input<false>(_mm256_loadu_si256(reinterpret_cast<const __m256i *>(a + lane)),
-                               a_shift, mode);
+    if constexpr (Report) {
+      if (!((exec_mask >> lane) & 0xffU)) {
+        continue;
+      }
+    }
+    auto words = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(a + lane));
+    if constexpr (Report) {
+      *causes |= fract_chunk_causes<16>(conversion_simd::Lanes<32>(words), a + lane,
+                                        exec_mask >> lane, mode, flags);
+    }
+    auto x = half_input<false>(words, a_shift, mode);
     if constexpr (unary_rounds_f32<Op> || Op == Unary::Fract || half_unary_rcp_rsq_sqrt<Op> ||
                   Op == Unary::Exp || Op == Unary::Log || Op == Unary::FrexpMant) {
       if (GuestDenormals && (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS)) {
@@ -114,6 +125,23 @@ void half_unary_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t mode, uin
                                             _mm256_setr_epi32(31, 30, 29, 28, 27, 26, 25, 24));
     _mm256_maskstore_epi32(reinterpret_cast<int *>(d + lane), lane_exec_mask, result);
   }
+}
+
+template <Unary Op, bool GuestDenormals, bool FractRounding>
+void half_unary_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d,
+                          const uint32_t *a) {
+  run<Op, GuestDenormals, FractRounding>(flags, exec_mask, mode, d, a);
+}
+
+uint32_t fract_f16_status_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d,
+                                    const uint32_t *a) {
+  uint32_t causes = 0;
+  if (flags & RJ_ARITH_FP_ROUND_MASK) {
+    run<Unary::Fract, true, true, true>(flags, exec_mask, mode, d, a, &causes);
+  } else {
+    run<Unary::Fract, true, false, true>(flags, exec_mask, mode, d, a, &causes);
+  }
+  return causes;
 }
 
 template void half_unary_x86_64_v3<Unary::Trunc>(uint64_t, uint32_t, uint32_t, uint32_t *,

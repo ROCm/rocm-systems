@@ -719,20 +719,22 @@ TEST(RdnaFraction, NegativeSubnormalAndOutputScalingAtLane63) {
       const auto op =
           half ? (legacy ? rj_arith_v_fract_f16_w64_gfx11 : rj_arith_v_fract_f16_w64_gfx1201)
                : (legacy ? rj_arith_v_fract_f32_w64_gfx11 : rj_arith_v_fract_f32_w64_gfx1201);
-      for (uint32_t omod : {0u, RJ_ARITH_ALU_OMOD_2}) {
-        uint32_t values[64]{0x7f800123};
-        values[63] = half ? 0x5a5a8001 : 0x80000001;
-        const uint32_t *a = values;
-        uint32_t *d = values;
-        uint32_t status = 0x40;
-        const uint64_t flags = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
-                               (legacy ? RJ_ARITH_FP_DX10_CLAMP_OFF | RJ_ARITH_FP_IEEE_MODE : 0);
-        ASSERT_EQ(op(flags, 1ULL << 63, omod, &d, &a, &status), RJ_ARITH_SUCCESS);
-        EXPECT_EQ(values[0], 0x7f800123u);
-        const uint32_t result = half ? (omod && !legacy ? 0x5a5a3fffu : 0x5a5a3bffu)
-                                     : (omod && !legacy ? 0x3fffffffu : 0x3f7fffffu);
-        EXPECT_EQ(values[63], result);
-        EXPECT_EQ(status, !omod ? 0x62u : legacy ? 0x40u : 0x42u);
+      for (auto cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+        for (uint32_t omod : {0u, RJ_ARITH_ALU_OMOD_2}) {
+          uint32_t values[64]{0x7f800123};
+          values[63] = half ? 0x5a5a8001 : 0x80000001;
+          const uint32_t *a = values;
+          uint32_t *d = values;
+          uint32_t status = 0x40;
+          const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                                 (legacy ? RJ_ARITH_FP_DX10_CLAMP_OFF | RJ_ARITH_FP_IEEE_MODE : 0);
+          ASSERT_EQ(op(flags, 1ULL << 63, omod, &d, &a, &status), RJ_ARITH_SUCCESS);
+          EXPECT_EQ(values[0], 0x7f800123u);
+          const uint32_t result = half ? (omod && !legacy ? 0x5a5a3fffu : 0x5a5a3bffu)
+                                       : (omod && !legacy ? 0x3fffffffu : 0x3f7fffffu);
+          EXPECT_EQ(values[63], result);
+          EXPECT_EQ(status, !omod ? 0x62u : legacy ? 0x40u : 0x42u);
+        }
       }
     }
   }

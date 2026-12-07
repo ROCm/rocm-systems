@@ -3,6 +3,7 @@
 
 #include "common/alu.h"
 #include "fp/fract_status.h"
+#include "math/fract.h"
 #include "rj_arith/detail/rj_arith_math.h"
 
 namespace {
@@ -18,13 +19,43 @@ int fract(uint64_t flags, Mask exec, uint64_t mode, uint32_t *const *d, const ui
   flags = resolve_compatibility(flags, status ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
                                               : RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   const uint64_t numeric_flags = without_fp_status(flags);
-  if (!exec || !reports_fp_status(flags)) {
+  constexpr bool legacy = Arch == FpArch::PreGfx12;
+  const bool muted =
+      (mode & RJ_ARITH_ALU_CLAMP) ||
+      (legacy && ((mode & RJ_ARITH_ALU_OMOD_MASK) || !(flags & RJ_ARITH_FP_DX10_CLAMP_OFF)));
+  if (!exec || !reports_fp_status(flags) || muted) {
     return Numeric(numeric_flags, exec, mode, d, a, nullptr);
   }
   if (const int error = Numeric(numeric_flags, Mask{0}, mode, nullptr, nullptr, nullptr)) {
     return error;
   }
   uint32_t causes = 0;
+#if defined(RJ_ARITH_HAVE_X86_64_V3) || defined(RJ_ARITH_HAVE_X86_64_V4)
+  using Kernel = decltype(&fract_f32_status_x86_64_v3);
+  Kernel kernel = nullptr;
+#if defined(RJ_ARITH_HAVE_X86_64_V4)
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
+    kernel = Width == 16 ? fract_f16_status_x86_64_v4 : fract_f32_status_x86_64_v4;
+  }
+#endif
+#if defined(RJ_ARITH_HAVE_X86_64_V3)
+  if (!kernel && cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
+    kernel = Width == 16 ? fract_f16_status_x86_64_v3 : fract_f32_status_x86_64_v3;
+  }
+#endif
+  if (kernel) {
+    // The older profile can filter OMOD numerically only when status is already muted.
+    // gfx12 always quiets numeric NaNs. Status still tests the original encoding.
+    const uint64_t fp = numeric_flags | (legacy ? 0 : RJ_ARITH_FP_IEEE_MODE);
+    for (unsigned lane = 0; lane < sizeof(Mask) * 8; lane += 32) {
+      if (uint32_t active = uint32_t(exec >> lane)) {
+        causes |= kernel(fp, active, uint32_t(mode), d[0] + lane, a[0] + lane);
+      }
+    }
+    *status |= causes;
+    return RJ_ARITH_SUCCESS;
+  }
+#endif
   for (Mask active = exec; active; active &= active - 1) {
     uint32_t value = a[0][__builtin_ctzll(active)];
     if constexpr (Width == 16) {
