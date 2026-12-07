@@ -263,8 +263,9 @@ ParserResult Av1VideoParser::NotifyNewSequence(Av1SequenceHeader *p_seq_header, 
 
     video_format_params_.display_area.left = 0;
     video_format_params_.display_area.top = 0;
-    video_format_params_.display_area.right = p_frame_header->render_size.render_width;
-    video_format_params_.display_area.bottom = p_frame_header->render_size.render_height;
+    // 5.9.6: the render size is a hint and is not bounded by the frame size.
+    video_format_params_.display_area.right = std::min(p_frame_header->render_size.render_width, pic_width_);
+    video_format_params_.display_area.bottom = std::min(p_frame_header->render_size.render_height, pic_height_);
     video_format_params_.bitrate = 0;
 
     // Display aspect ratio
