@@ -1230,6 +1230,20 @@ class SetValueCommands:
                 file_path, gpu_bdf, gpu_id, allow_not_applicable=True
             )
 
+    def _prevalidate_ampp_file(self, args, file_path):
+        # Same as _prevalidate_power_stabilization_file(): resolve every target GPU's
+        # `ampp` section before any write, with the loader arguments the apply step uses.
+        for device_handle in args.gpu:
+            try:
+                gpu_bdf = amdsmi_interface.amdsmi_get_gpu_device_bdf(device_handle)
+            except amdsmi_exception.AmdSmiLibraryException:
+                gpu_bdf = f"BDF Unavailable for {device_handle}"
+            try:
+                gpu_id = self.helpers.get_gpu_id_from_device_handle(device_handle)
+            except IndexError:
+                gpu_id = f"ID Unavailable for {device_handle}"
+            self._load_gpu_section_from_json_file(file_path, gpu_id, gpu_bdf, "ampp", "AMPP")
+
     def _configure_power_stabilization_from_file(
         self, args, file_path, gpu_bdf, gpu_id, multiple_devices=False
     ):
@@ -1282,8 +1296,8 @@ class SetValueCommands:
             multiple_devices=multiple_devices,
         )
 
-    # stderr keeps --json/--csv stdout parseable, and the GPU prefix ties a hint to its GPU
-    # because multi-GPU results print only after the device loop.
+    # Hints are skipped for --json/--csv so stdout stays parseable. Human-readable hints go to
+    # stderr with a GPU prefix, because multi-GPU results print only after the device loop.
     def _print_hint(self, gpu_id, hint):
         if self.logger.is_human_readable_format():
             print(f"GPU {gpu_id}: {hint}", file=sys.stderr)
@@ -1391,15 +1405,19 @@ class SetValueCommands:
             self.helpers.check_required_groups()
             self.group_check_printed = True
 
-        if (
-            isinstance(args.gpu, list)
-            and len(args.gpu) > 1
-            and getattr(args, "power_stabilization_configure", None) is not None
-            and args.power_stabilization_configure.file_path is not None
-        ):
-            self._prevalidate_power_stabilization_file(
-                args, args.power_stabilization_configure.file_path
-            )
+        if isinstance(args.gpu, list) and len(args.gpu) > 1:
+            if (
+                getattr(args, "power_stabilization_configure", None) is not None
+                and args.power_stabilization_configure.file_path is not None
+            ):
+                self._prevalidate_power_stabilization_file(
+                    args, args.power_stabilization_configure.file_path
+                )
+            if (
+                getattr(args, "ampp_configure", None) is not None
+                and args.ampp_configure.file_path is not None
+            ):
+                self._prevalidate_ampp_file(args, args.ampp_configure.file_path)
 
         # Handle multiple GPUs
         handled_multiple_gpus, device_handle = self.helpers.handle_gpus(

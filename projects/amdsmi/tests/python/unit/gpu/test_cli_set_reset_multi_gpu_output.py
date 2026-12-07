@@ -318,6 +318,17 @@ class TestMultiGpuSetOneDocument(_HandlerCase):
                     self._set("json", stdout=stdout, **values)
                 self.assertEqual(stdout.getvalue(), "")
 
+    def test_bad_ampp_file_entry_aborts_before_any_gpu_is_written(self):
+        # GPU 1 has no AMPP data; GPU 0 must not be written before that is found.
+        ampp_file = _ampp_file(self, [_AMPP_SECTION, "N/A", _AMPP_SECTION])
+        written = []
+        self.interface.amdsmi_configure_ampp_profile = lambda handle, *_: written.append(handle)
+        stdout = io.StringIO()
+        with self.assertRaises(self.exceptions.AmdSmiInvalidFilePathException):
+            self._set("json", stdout=stdout, ampp_configure=_AmppConfigure(ampp_file, None, None))
+        self.assertEqual(written, [])
+        self.assertEqual(stdout.getvalue(), "")
+
 
 class TestMultiGpuResetOneDocument(_HandlerCase):
     def test_error_on_every_gpu_prints_one_json_array(self):
