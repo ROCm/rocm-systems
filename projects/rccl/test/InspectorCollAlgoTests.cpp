@@ -4,10 +4,7 @@
  * See LICENSE.txt for license information
  ************************************************************************/
 
-// InspectorCollAlgo: the Inspector profiler plugin's JSON output carries, in each
-// collective's "coll_perf" record, the algorithm and protocol RCCL's core chose for it
-// ("coll_algo"/"coll_proto", plugins/profiler/inspector, NCCL 2.32.6). WritesCollRecords
-// runs the same AllReduces and only checks that the Inspector wrote collective records.
+// Checks each Inspector "coll_perf" record names the algorithm and protocol RCCL chose (NCCL 2.32.6).
 
 #include <gtest/gtest.h>
 #include <rccl/rccl.h>
@@ -156,8 +153,9 @@ void runInspector(InspectorRun& run) {
   // collective profiler events, only run ungrouped.
   for (int it = 0; it < kIterations; it++) {
     ASSERT_EQ(ncclGroupStart(), ncclSuccess);
-    for (int i = 0; i < kNumGpus; i++)
+    for (int i = 0; i < kNumGpus; i++) {
       ASSERT_EQ(ncclAllReduce(bufs[i], bufs[i], kCount, ncclFloat, ncclSum, comms[i], streams[i]), ncclSuccess);
+    }
     ASSERT_EQ(ncclGroupEnd(), ncclSuccess);
     for (int i = 0; i < kNumGpus; i++) ASSERT_EQ(hipStreamSynchronize(streams[i]), hipSuccess);
   }
