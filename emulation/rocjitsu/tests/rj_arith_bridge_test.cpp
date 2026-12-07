@@ -20591,6 +20591,57 @@ TEST(ArithBridgeTest, Gfx908Fp32Arithmetic) {
   }
 }
 
+TEST(ArithBridgeTest, RdnaBinaryDppSelectsPhysicalSourceAndDestinationLanes) {
+  using Family = rocjitsu::IsaFamily;
+  for (Family arch : {Family::Rdna1, Family::Rdna2, Family::Rdna3, Family::Rdna3_5}) {
+    const bool gfx10 = arch == Family::Rdna1 || arch == Family::Rdna2;
+    for (auto semantics :
+         {ArithmeticSemantics::Compatibility, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+      BridgeFixture f(arch, 64, ArithmeticPolicy{semantics});
+      ASSERT_NE(f.wave, nullptr);
+      f.wave->set_mode_raw(0x2f0);
+      for (bool mul : {false, true}) {
+        for (bool dpp8 : {false, true}) {
+          for (bool fi : {false, true}) {
+            for (bool active : {false, true}) {
+              SCOPED_TRACE(::testing::Message() << int(arch) << '/' << int(semantics) << '/' << mul
+                                                << '/' << dpp8 << '/' << fi << '/' << active);
+              uint64_t exec = (1ULL << 36) | (active ? 1ULL << 35 : 0);
+              f.wave->set_exec(exec);
+              f.wave->set_trapsts(0x40);
+              for (unsigned lane = 0; lane < 64; ++lane) {
+                f.cu->write_vgpr(f.base(), lane, lane == 35 ? 0x7f800001u : 0x3f800000u);
+                f.cu->write_vgpr(f.base() + 1, lane, 0x3f800000u);
+              }
+              f.cu->write_vgpr(f.base(), 36, 0xdeadbeefu); // A aliases the destination.
+              uint16_t selector =
+                  dpp8 ? (fi ? amdgpu::SRC_DPP8_FI_1 : amdgpu::SRC_DPP8_FI_0) : amdgpu::SRC_DPP;
+              const auto opcode = gfx10 ? (mul ? rdna2::kVMulF32Vop2 : rdna2::kVAddF32Vop2)
+                                        : (mul ? rdna3::kVMulF32Vop2 : rdna3::kVAddF32Vop2);
+              const auto first =
+                  rdna2::build_vop2(opcode, {.src0 = selector, .vsrc1 = 1, .vdst = 0});
+              // Lane 36 selects lane 35. DPP16 bank 1 excludes lane 35 from writeback.
+              const uint32_t ext = dpp8 ? (3u << (8 + 3 * 4))
+                                        : (0xf2u << 24) | (uint32_t(fi) << 18) |
+                                              (uint32_t(amdgpu::dpp::ROW_SHR1) << 8);
+              auto inst = f.decoder->decode_window(std::array{first[0], ext});
+              ASSERT_TRUE(inst.succeeded());
+              ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded());
+              const uint32_t injected = mul ? 0u : 0x3f800000u;
+              EXPECT_EQ(f.cu->read_vgpr(f.base(), 36), (fi || active) ? 0x7fc00001u
+                                                       : dpp8         ? injected
+                                                                      : 0xdeadbeefu);
+              EXPECT_EQ(f.wave->trapsts(),
+                        0x40u | ((fi || active) ? RJ_ARITH_EXCEPTION_INVALID : 0));
+              EXPECT_EQ(f.wave->exec(), exec);
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
 TEST(ArithBridgeTest, OlderBinaryFp32) {
   struct Operation {
     uint16_t cdna2, gfx10;
@@ -20713,8 +20764,8 @@ TEST(ArithBridgeTest, OlderBinaryFp32) {
         run(ops[3], 3, 0x3f800001, 0x3f800001, 0x00020001, RJ_ARITH_EXCEPTION_INEXACT);
         run(ops[0], 6, 0x7f7fffff, 0, 0x7f800000);
         run(ops[0], 7, 0x7f7fffff, 0, 0x3f800000);
-        // MUL flags observe EXEC even when DPP suppresses every destination.
-        run(ops[3], 5, 0x3f800001, 0x3f800001, 0, RJ_ARITH_EXCEPTION_INEXACT);
+        // CDNA retains its inherited contribution for a DPP-suppressed destination.
+        run(ops[3], 5, 0x3f800001, 0x3f800001, 0, cdna ? RJ_ARITH_EXCEPTION_INEXACT : 0);
       }
     }
   }

@@ -417,14 +417,58 @@ int binary_policy_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint
   return RJ_ARITH_SUCCESS;
 }
 
-// Ordinary VOP binary arithmetic on GFX10/11, including the gfx1100 VALU
-// proxy for gfx115x. Keep routed controls on the inherited entry until the
-// DPP and SDWA contracts are decided independently.
+// Apply a routed FP32 operation to one or two 32-lane halves. Movement is
+// row-local and each half snapshots A before an aliased destination changes.
+template <typename Mask, typename Half>
+int routed_binary(uint64_t flags, Mask exec, uint64_t mode, uint32_t *const *d,
+                  const uint32_t *const *a, const uint32_t *const *b, uint32_t *state, Half half) {
+  using namespace rocjitsu::arith;
+  if (!valid_dpp(mode) || (mode & RJ_ARITH_ALU_SDWA)) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
+  if (const int error = half(flags, 0, uint32_t(mode), nullptr, nullptr, nullptr, state)) {
+    return error;
+  }
+  for (unsigned part = 0; part < sizeof(Mask) / sizeof(uint32_t); ++part) {
+    uint32_t lanes = uint32_t(uint64_t(exec) >> (32 * part));
+    if (!lanes) {
+      continue;
+    }
+    const uint64_t controls = dpp_half_wave_instruction_flags(mode, part);
+    if ((controls & RJ_ARITH_DPP16) &&
+        (!(controls & RJ_ARITH_DPP_ROW_MASK) || !(controls & RJ_ARITH_DPP_BANK_MASK))) {
+      continue;
+    }
+    const uint32_t *source = a[0] + 32 * part;
+    uint32_t routed[32];
+    if (controls & RJ_ARITH_DPP8) {
+      dpp8_source(flags, lanes, controls, routed, source);
+    } else {
+      lanes = dpp16_source(flags, lanes, controls, routed, source);
+    }
+    if (lanes) {
+      uint32_t *dest = d[0] + 32 * part;
+      const uint32_t *x = routed, *y = b[0] + 32 * part;
+      if (const int error = half(flags, lanes, uint32_t(mode), &dest, &x, &y, state)) {
+        return error;
+      }
+    }
+  }
+  return RJ_ARITH_SUCCESS;
+}
+
+// Ordinary VOP binary arithmetic on GFX10/11, including the gfx1100 VALU proxy.
 template <rocjitsu::arith::Binary Op, typename Mask, typename Numeric>
 int rdna_binary(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d,
                 const uint32_t *const *a, const uint32_t *const *b, uint32_t *state,
                 Numeric numeric) {
   using namespace rocjitsu::arith;
+  if constexpr (Op == Binary::Add || Op == Binary::Mul) {
+    if (mode >> 32) {
+      auto half = Op == Binary::Add ? rj_arith_v_add_f32_w32_gfx10 : rj_arith_v_mul_f32_w32_gfx10;
+      return routed_binary(flags, exec_mask, mode, d, a, b, state, half);
+    }
+  }
   if ((mode >> 32) || (mode & RJ_ARITH_ALU_SDWA)) {
     return numeric(flags, exec_mask, mode, d, a, b, state);
   }

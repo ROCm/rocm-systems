@@ -826,3 +826,31 @@ TEST(RdnaFp32Binary, OrdinaryStatusAndEncodedControls) {
   check.template operator()<64>(rj_arith_v_add_f32_w64_gfx10, rj_arith_v_sub_f32_w64_gfx10,
                                 rj_arith_v_subrev_f32_w64_gfx10, rj_arith_v_mul_f32_w64_gfx10);
 }
+
+TEST(FpBinaryF32Gfx10, DppSourceRoutingAndCausesUseTheOriginalWave64Exec) {
+  const uint64_t flags = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                         RJ_ARITH_FP_DX10_CLAMP_OFF | RJ_ARITH_FP_IEEE_MODE;
+  const uint64_t row_shr1 = RJ_ARITH_DPP16 | (uint64_t{0x111} << RJ_ARITH_DPP_CTRL_SHIFT) |
+                            (uint64_t{4} << RJ_ARITH_DPP_ROW_SHIFT) |
+                            (uint64_t{2} << RJ_ARITH_DPP_BANK_SHIFT);
+  for (auto op : {rj_arith_v_add_f32_w64_gfx10, rj_arith_v_mul_f32_w64_gfx10}) {
+    for (bool fi : {false, true}) {
+      for (bool bound : {false, true}) {
+        uint32_t raw[64]{}, rhs[64]{};
+        raw[35] = 0x7f800001;
+        raw[36] = 0xdeadbeef;
+        rhs[36] = 0x3f800000;
+        const uint32_t *a = raw, *b = rhs;
+        uint32_t *d = raw;
+        uint32_t state = 0x40;
+        const uint64_t descriptor =
+            row_shr1 | (fi ? RJ_ARITH_DPP_FI : 0) | (bound ? RJ_ARITH_DPP_BOUND_CTRL : 0);
+        ASSERT_EQ(op(flags, 1ULL << 36, descriptor, &d, &a, &b, &state), RJ_ARITH_SUCCESS);
+        const uint32_t zero_result = op == rj_arith_v_add_f32_w64_gfx10 ? 0x3f800000 : 0;
+        EXPECT_EQ(raw[36], fi ? 0x7fc00001u : bound ? zero_result : 0xdeadbeefu);
+        EXPECT_EQ(raw[35], 0x7f800001u);
+        EXPECT_EQ(state, 0x40u | (fi ? RJ_ARITH_EXCEPTION_INVALID : 0));
+      }
+    }
+  }
+}

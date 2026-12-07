@@ -120,7 +120,9 @@ def test_generated_binary_float_methods_have_no_legacy_bypass(arch, count):
                 depth += (source[end] == '{') - (source[end] == '}')
                 end += 1
             body = source[match.end() : end - 1]
-            if 'arith::execute_float_binary32' not in body:
+            if not any(
+                call in body for call in ('arith::execute_float_binary32', 'arith::execute_dpp_binary_f32')
+            ):
                 continue
             assert 'RJ_SIMD' not in body, match[1]
             assert 'try_execute_' not in body, match[1]
@@ -4157,6 +4159,10 @@ def test_gfx1150_native_fp32_method_routes(name):
         assert len(methods) == (1 if literal else 2)
         for body in methods:
             api = 'v_fma_f32' if fused else name.lower()
+            if 'execute_dpp_binary_f32' in body:
+                assert name in ('V_ADD_F32', 'V_MUL_F32')
+                assert_routes_to(body, f'rj_arith_{api}', '_gfx10')
+                continue
             assert_routes_to(body, f'rj_arith_{api}', '')
             if not fused or name == 'V_FMA_F32':
                 assert_routes_to(body, f'rj_arith_{api}', '_gfx1150')

@@ -627,6 +627,50 @@ inline void execute_packed_rtz_sdwa(Inst &inst, Wavefront &wave, FloatBinary32Fu
   wave.raise_alu_causes(causes);
 }
 
+// Use the original EXEC for routing and retain the ordinary non-routed source observations.
+template <typename Inst>
+inline void execute_dpp_binary_f32(const Inst &inst, Wavefront &wave, FloatBinary32Function wave32,
+                                   FloatBinary64Function wave64, const Operand &destination,
+                                   const Operand &lhs, const Operand &rhs) {
+  const uint64_t exec = wave.exec();
+  if (!exec) {
+    return;
+  }
+  const auto route = decode_native_dpp(inst, wave);
+  uint64_t modifiers = route.descriptor;
+  if constexpr (requires { inst.inst_.omod; }) {
+    modifiers |= ((inst.inst_.abs & 1) ? RJ_ARITH_ALU_ABS_A : 0u) |
+                 ((inst.inst_.abs & 2) ? RJ_ARITH_ALU_ABS_B : 0u) |
+                 ((inst.inst_.neg & 1) ? RJ_ARITH_ALU_NEG_A : 0u) |
+                 ((inst.inst_.neg & 2) ? RJ_ARITH_ALU_NEG_B : 0u) |
+                 (uint64_t{inst.inst_.omod} * RJ_ARITH_ALU_OMOD_2) |
+                 (inst.inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u);
+  } else {
+    modifiers |= ((inst.dpp_modifiers_.absolute & 1) ? RJ_ARITH_ALU_ABS_A : 0u) |
+                 ((inst.dpp_modifiers_.absolute & 2) ? RJ_ARITH_ALU_ABS_B : 0u) |
+                 ((inst.dpp_modifiers_.negate & 1) ? RJ_ARITH_ALU_NEG_A : 0u) |
+                 ((inst.dpp_modifiers_.negate & 2) ? RJ_ARITH_ALU_NEG_B : 0u);
+  }
+  const uint64_t flags = float32_flags(wave, wave.cu().arithmetic_flags(), true);
+  RegisterAccess registers(wave);
+  VectorInput32 a(registers, wave, lhs, route.source_mask);
+  VectorInput32 b(registers, wave, rhs, exec);
+  const uint64_t stores = route.write_mask & wave.vgpr_write_mask();
+  uint32_t causes = 0;
+  const bool success = write_vector32_result(
+      wave, registers, destination, stores,
+      [&](uint32_t *const *d, uint64_t) {
+        return wave.wf_size() == 32
+                   ? wave32(flags, uint32_t(exec), modifiers, d, &a.data, &b.data, &causes)
+                   : wave64(flags, exec, modifiers, d, &a.data, &b.data, &causes);
+      },
+      /*allow_direct=*/stores == route.write_mask);
+  if (success) {
+    wave.set_trapsts(wave.trapsts() | causes);
+    wave.raise_alu_causes(causes);
+  }
+}
+
 // Execute binary arithmetic and let the library compute optional FP causes.
 // DPP can suppress vector stores without suppressing Compatibility MUL status;
 // stage only that differing-mask case, preserving the ordinary direct SIMD call.
