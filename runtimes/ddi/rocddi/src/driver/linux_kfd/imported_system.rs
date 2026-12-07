@@ -470,10 +470,16 @@ impl DrmImportedSystem {
 
     pub(crate) fn export_dma_buf(&self) -> Result<DmaBuf, Error> {
         self.check()?;
-        self.memory
+        let backing = self
+            .memory
             .as_ref()
             .ok_or_else(|| error(ErrorKind::Internal, "system import lost its backing"))?
-            .export_dma_buf()
+            .export_dma_buf()?;
+        // The descriptor names the full object. Preserve the logical origin
+        // of this import when reporting which bytes belong to the caller.
+        let mut info = backing.info();
+        info.source_offset = self.source_offset;
+        Ok(DmaBuf::new(backing.into_fd(), info))
     }
 
     pub(crate) fn free(&mut self) -> Result<(), Error> {
@@ -600,6 +606,80 @@ mod tests {
             page(),
             DeviceAccess::READ | DeviceAccess::WRITE,
         )
+    }
+
+    #[test]
+    fn reexport_preserves_the_logical_origin_and_owns_the_full_backing() {
+        use super::super::LinuxAllocation;
+        use drm::TestCall::{CloseGem, CreateSyncobj, DestroySyncobj, ImportGem, Map, Unmap, Wait};
+        use std::os::unix::fs::FileExt;
+
+        let [owner, other] = fixtures();
+        let source = backing();
+        source.set_len(2 * page()).unwrap();
+        source.write_all_at(&[0x5a], page()).unwrap();
+        let memory = KfdVirtualMemory::import(source.as_raw_fd()).unwrap();
+        drop(source);
+        let address =
+            KfdVirtualAddress::reserve(owner.address_range(), 2 * page(), page(), 0).unwrap();
+        let exported = drm::with_script(
+            [
+                ImportGem(11),
+                CreateSyncobj(1),
+                Map(Ok(())),
+                Wait(Ok(())),
+                Unmap(Ok(())),
+                Wait(Ok(())),
+                CloseGem(Ok(())),
+                DestroySyncobj,
+            ],
+            || {
+                let mapped = DrmImportedSystem::map_backing(
+                    owner.clone(),
+                    std::slice::from_ref(&owner),
+                    memory,
+                    address,
+                    page(),
+                    17,
+                    DeviceAccess::READ,
+                )
+                .unwrap();
+                let mut allocation = LinuxAllocation::DrmImportedSystem(mapped);
+                let info = allocation.cached_info();
+                let view = allocation.diagnostic_memory().unwrap();
+                assert_eq!(view.address(), allocation.device_address(&owner).unwrap());
+                assert_eq!(view.size(), 17);
+                assert_eq!(view.host_address(), info.host_address);
+                assert!(allocation.is_owned_by(&owner));
+                assert!(allocation.device_address(&other).is_err());
+                let exported = allocation.export_dma_buf().unwrap();
+                assert_eq!(
+                    exported.info().physical_backing_id,
+                    info.physical_backing_id
+                );
+                allocation.free().unwrap();
+                assert!(allocation.export_dma_buf().is_err());
+                assert!(allocation.diagnostic_memory().is_err());
+                owner
+                    .vmem
+                    .lock()
+                    .unwrap()
+                    .close(owner.render().unwrap())
+                    .unwrap();
+                exported
+            },
+        );
+
+        // The descriptor still names the full object after both owners retire.
+        // A caller must be able to find the first logical byte from its metadata.
+        let info = exported.info();
+        assert_eq!(info.byte_length, 2 * page());
+        assert_eq!(info.source_offset, page());
+        let mut first = [0];
+        File::from(exported.into_fd())
+            .read_exact_at(&mut first, info.source_offset)
+            .unwrap();
+        assert_eq!(first, [0x5a]);
     }
 
     #[test]
