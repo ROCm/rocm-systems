@@ -412,9 +412,10 @@ if(BUILD_TESTING)
     include(rj_test_registration)
 endif()
 
-# rj-arith selects its own baseline and runtime-dispatched SIMD implementations.
-# Configure it before rj_host_cpu so neither library nor tests inherit its -march policy.
+# CPU-dispatched libraries select their own baseline and specialized implementations.
+# Configure them before rj_host_cpu so they do not inherit its -march policy.
 add_subdirectory(lib/cpu)
+add_subdirectory(lib/array)
 add_subdirectory(lib/arith)
 
 # Apply the host CPU policy to rocjitsu targets, after configuring dependencies.

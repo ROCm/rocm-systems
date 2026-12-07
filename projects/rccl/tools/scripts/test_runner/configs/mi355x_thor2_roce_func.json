@@ -3125,6 +3125,12 @@
           "timeout": 300
         },
         {
+          "name": "PatForcedMPITests_ReduceScatterAvgInt32RunsWithoutPat",
+          "description": "int32 ReduceScatter avg (SumPostDiv) is correct and does not take PAT, which has no scaling step",
+          "test_filter": "PatForcedMPITest.ReduceScatterAvgInt32RunsWithoutPat",
+          "timeout": 300
+        },
+        {
           "name": "PatForcedMPITests_ReduceScatterAllGatherInterleaveTakesPat",
           "description": "ReduceScatter, AllGather and ReduceScatter on one communicator take PAT and are correct, so shared connections carry state from one collective into the next. Sets HSA_DISABLE_CACHE=1, see the pat_forced_mpi_tests description.",
           "test_filter": "PatForcedMPITest.ReduceScatterAllGatherInterleaveTakesPat",
@@ -3146,6 +3152,14 @@
         "RCCL_PAT_SHARED_QPS": "0"
       },
       "description": "Forced PAT at 4 ranks with RCCL_PAT_SHARED_QPS=0, so ReduceScatter and AllGather each build their own connection set; the flag is cached for the process lifetime, so it is set here before launch."
+    },
+    "pat_forced_mpi_tests_rearch": {
+      "extends": "pat_forced_mpi_tests",
+      "env_variables": {
+        "NCCL_ENQUEUE_REARCH_ENABLE": "1",
+        "NCCL_PAT_LAZY_INIT": "0"
+      },
+      "description": "Forced PAT at 4 ranks on the rearch enqueue path (NCCL_ENQUEUE_REARCH_ENABLE defaults to 0 and is read once per process, so it is set here before launch). NCCL_PAT_LAZY_INIT=0 avoids the AICOMRCCL-4019 no-transport error at 3 or more nodes. The avg rows check that ReduceScatter avg is not run on PAT by the rearch tuner (AICOMRCCL-4018)."
     },
     "gin_traffic_class": {
       "extends": "default",
@@ -4927,6 +4941,12 @@
       "name": "PAT Forced MPI Tests - 4-Rank (separate connection sets)",
       "description": "The same rows with RCCL_PAT_SHARED_QPS=0",
       "config": "pat_forced_mpi_tests_separate_qps",
+      "enabled": true
+    },
+    {
+      "name": "PAT Forced MPI Tests - 4-Rank (rearch enqueue)",
+      "description": "The same rows with NCCL_ENQUEUE_REARCH_ENABLE=1 and NCCL_PAT_LAZY_INIT=0",
+      "config": "pat_forced_mpi_tests_rearch",
       "enabled": true
     },
     {

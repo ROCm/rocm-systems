@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-/* AMDF v12 negotiation and inert instance checks. No endpoint is activated. */
+/* AMDF v20 negotiation and inert instance checks. No endpoint is activated. */
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -86,8 +86,12 @@ static int check_short_final_reservation(const amdf_api_t *api,
   amdf_memory_mapping_update_t update = {0};
   update.byte_length = page;
   CHECK(api->memory_reservation_update(reservation, 0, 1, &update) ==
-        API_ERROR(INVALID_ARGUMENT));
+        API_ERROR(OUT_OF_RANGE));
   update.target_byte_offset = page * 4;
+  update.previous_source_byte_offset = page;
+  CHECK(api->memory_reservation_update(reservation, 0, 1, &update) ==
+        API_ERROR(INVALID_ARGUMENT));
+  update.previous_source_byte_offset = 0;
   CHECK(api->memory_reservation_update(reservation, 0, 1, &update) ==
         AMDF_STATUS_OK);
   CHECK(api->memory_reservation_destroy(reservation) == AMDF_STATUS_OK);
@@ -96,8 +100,9 @@ static int check_short_final_reservation(const amdf_api_t *api,
 
 int main(void) {
   const amdf_api_t *api = NULL;
-  CHECK(amdf_query_api(AMDF_ABI_VERSION_1, AMDF_ABI_VERSION_LATEST, &api) == AMDF_STATUS_OK);
-  CHECK(api != NULL && api->abi_version == AMDF_ABI_VERSION_12);
+  CHECK(amdf_query_api(AMDF_ABI_VERSION(1), AMDF_ABI_VERSION_LATEST, &api) ==
+        AMDF_STATUS_OK);
+  CHECK(api != NULL && api->abi_version == AMDF_ABI_VERSION_LATEST);
   CHECK(api->structure_size >= sizeof(*api));
   amdf_api_t original;
   memcpy(&original, api, sizeof(original));
@@ -110,13 +115,15 @@ int main(void) {
   CHECK(again == api);
   CHECK(amdf_query_api(5, 5, &again) == API_ERROR(VERSION_MISMATCH));
   CHECK(amdf_query_api(11, 11, &again) == API_ERROR(VERSION_MISMATCH));
-  CHECK(amdf_query_api(12, 12, &again) == AMDF_STATUS_OK);
+  CHECK(amdf_query_api(12, 12, &again) == API_ERROR(VERSION_MISMATCH));
+  CHECK(amdf_query_api(19, 19, &again) == API_ERROR(VERSION_MISMATCH));
+  CHECK(amdf_query_api(20, 20, &again) == AMDF_STATUS_OK);
   CHECK(again == api);
   CHECK(amdf_query_api(2, 1, &again) == API_ERROR(INVALID_ARGUMENT));
   CHECK(again == api);
   CHECK(amdf_query_api(2, 2, NULL) == API_ERROR(INVALID_ARGUMENT));
-  /* Every negotiated v12 slot exists, including operations whose native
-   * backend reports Unsupported. New slots may only append to this table. */
+  /* Every negotiated v20 slot exists, including operations whose native
+   * backend reports Unsupported. */
   CHECK(api->instance_create != NULL);
   CHECK(api->instance_destroy != NULL);
   CHECK(api->endpoint_enumerate != NULL);
@@ -125,6 +132,7 @@ int main(void) {
   CHECK(api->endpoint_close != NULL);
   CHECK(api->query_extension != NULL);
   CHECK(api->endpoint_query_queue_family_info != NULL);
+  CHECK(api->device_query_queue_family_placement_info != NULL);
   CHECK(api->device_destroy != NULL);
   CHECK(api->instance_enumerate_memory_scopes != NULL);
   CHECK(api->device_enumerate_memory_scopes != NULL);
@@ -149,6 +157,7 @@ int main(void) {
   CHECK(api->user_queue_query_info != NULL);
   CHECK(api->user_queue_map != NULL);
   CHECK(api->user_queue_mapping_query_info != NULL);
+  CHECK(api->user_queue_mapping_flush != NULL);
   CHECK(api->user_queue_mapping_destroy != NULL);
   CHECK(api->user_queue_query_status != NULL);
   CHECK(api->user_queue_wait_consumed != NULL);
@@ -166,6 +175,7 @@ int main(void) {
   CHECK(api->memory_reservation_detach != NULL);
   CHECK(api->memory_reservation_destroy != NULL);
   CHECK(api->kernel_queue_update_memory != NULL);
+  CHECK(api->memory_scope_sample_observation != NULL);
   const void *extension = NULL;
   CHECK(api->query_extension(AMDF_EXTENSION_GPU, 1, 1, &extension) == AMDF_STATUS_OK);
   CHECK(extension != NULL);
@@ -176,13 +186,41 @@ int main(void) {
   CHECK(gpu->user_queue_create);
   CHECK(gpu->kernel_queue_create && gpu->kernel_queue_submit);
   amdf_gpu_api_t original_gpu;
-  memcpy(&original_gpu, gpu, sizeof(original_gpu));
+  memcpy(&original_gpu, gpu, gpu->structure_size);
   CHECK(api->query_extension(UINT32_MAX, 1, 1, &extension) == API_ERROR(UNSUPPORTED));
   CHECK(extension == gpu);
-  CHECK(api->query_extension(AMDF_EXTENSION_GPU, 2, 2, &extension) == AMDF_STATUS_OK);
-  CHECK(((const amdf_gpu_api_t *)extension)->extension_version == 2);
-  CHECK(api->query_extension(AMDF_EXTENSION_GPU, 3, 3, &extension) == AMDF_STATUS_OK);
-  CHECK(((const amdf_gpu_api_t *)extension)->extension_version == 3);
+  const size_t gpu_extents[] = {
+      0,
+      offsetof(amdf_gpu_api_t, device_query_queue_clock_info),
+      offsetof(amdf_gpu_api_t, event_create),
+      offsetof(amdf_gpu_api_t, user_queue_query_scratch),
+      offsetof(amdf_gpu_api_t, user_queue_set_dispatch_timestamps),
+      offsetof(amdf_gpu_api_t, user_queue_inactivate),
+      sizeof(amdf_gpu_api_t)};
+  for (uint32_t v = 1; v <= AMDF_GPU_EXTENSION_VERSION_LATEST; ++v) {
+    CHECK(api->query_extension(AMDF_EXTENSION_GPU, 1, v, &extension) ==
+          AMDF_STATUS_OK);
+    const amdf_gpu_api_t *table = (const amdf_gpu_api_t *)extension;
+    CHECK(table->extension_version == v &&
+          table->structure_size == gpu_extents[v]);
+    if (v >= 2)
+      CHECK(table->device_query_clock_sample &&
+            table->device_query_queue_clock_info);
+    if (v >= 3)
+      CHECK(table->event_create && table->event_query_info &&
+            table->event_destroy && table->event_signal && table->event_wait);
+    if (v >= 4)
+      CHECK(table->user_queue_query_scratch &&
+            table->user_queue_resume_scratch && table->user_queue_trim_scratch);
+    if (v >= 5)
+      CHECK(table->user_queue_set_dispatch_timestamps);
+    if (v >= 6)
+      CHECK(table->user_queue_inactivate && table->kernel_queue_inactivate);
+  }
+  const void *latest = extension;
+  CHECK(api->query_extension(AMDF_EXTENSION_GPU, 7, UINT32_MAX, &extension) ==
+        API_ERROR(VERSION_MISMATCH));
+  CHECK(extension == latest);
   CHECK(api->query_extension(AMDF_EXTENSION_OBSERVATION, 1, 1, &extension) == AMDF_STATUS_OK);
   CHECK(((const amdf_observation_api_t *)extension)->query_host_clock != NULL);
 
@@ -203,6 +241,20 @@ int main(void) {
     INIT(info, AMDF_STRUCTURE_TYPE_MEMORY_SCOPE_INFO);
     CHECK(api->memory_scope_query_info(scope, &info) == AMDF_STATUS_OK);
     CHECK(info.kind == AMDF_MEMORY_SCOPE_KIND_SYSTEM);
+    CHECK(info.flags & AMDF_MEMORY_SCOPE_FLAG_SYSTEM_BACKED);
+    amdf_memory_scope_observation_t observation;
+    INIT(observation, AMDF_STRUCTURE_TYPE_MEMORY_SCOPE_OBSERVATION);
+    if (info.flags & AMDF_MEMORY_SCOPE_FLAG_AVAILABLE_BYTES) {
+      CHECK(info.capacity_byte_length > 0);
+      CHECK(api->memory_scope_sample_observation(scope, &observation) ==
+            AMDF_STATUS_OK);
+      CHECK(observation.capacity_byte_length > 0 &&
+            observation.available_byte_length <=
+                observation.capacity_byte_length);
+    } else {
+      CHECK(api->memory_scope_sample_observation(scope, &observation) ==
+            API_ERROR(UNSUPPORTED));
+    }
     CHECK(check_short_final_reservation(api, instance) == 0);
     info.type = AMDF_STRUCTURE_TYPE_MEMORY_INFO;
     amdf_memory_scope_info_t before;
@@ -262,8 +314,8 @@ int main(void) {
   CHECK(api->instance_create(&create, &instance) == API_ERROR(INVALID_ARGUMENT));
   CHECK(instance == sentinel);
   CHECK(memcmp(&original, api, sizeof(original)) == 0);
-  CHECK(memcmp(&original_gpu, gpu, sizeof(original_gpu)) == 0);
-  puts("AMDF v12 negotiation, allocator, release record, host reservation, "
+  CHECK(memcmp(&original_gpu, gpu, gpu->structure_size) == 0);
+  puts("AMDF v20 negotiation, allocator, release record, host reservation, "
        "and inert lifetimes passed");
   return 0;
 }

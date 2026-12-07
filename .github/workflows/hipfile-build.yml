@@ -173,7 +173,6 @@ jobs:
                 -DHIPFILE_WERROR=ON \
                 -DCMAKE_HIP_ARCHITECTURES="${{ env.AIS_HIP_ARCHITECTURES }}" \
                 -DCMAKE_HIP_PLATFORM=amd \
-                -DHIPFILE_BUILD_DOCS=ON \
                 -DHIPFILE_USE_CODE_COVERAGE=${{ env.AIS_USE_CODE_COVERAGE == 'true' && 'ON' || 'OFF' }} \
                 -DROCM_VERSION="${ROCM_VERSION}" \
                 -DHIPFILE_CAPABLE_DIR=/mnt/ais-fs \

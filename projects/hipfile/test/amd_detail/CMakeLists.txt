@@ -98,6 +98,14 @@ add_test(
 )
 set_tests_properties(batch_mt_test PROPERTIES LABELS "stress;internal")
 
+# Under the thread sanitizer, the ROCm runtime needs suppressions
+if(HIPFILE_USE_THREAD_SANITIZER)
+    set_property(
+        TEST state_mt_test batch_mt_test
+        APPEND PROPERTY ENVIRONMENT "TSAN_OPTIONS=suppressions=${HIPFILE_TSAN_SUPPRESSIONS_FILE}"
+    )
+endif()
+
 hipfile_add_test_executable(
     NAME hipfile-fastpath-gate
     DEPS hipfile
