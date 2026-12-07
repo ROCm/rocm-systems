@@ -7,6 +7,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod interop;
 mod sampling;
 
 use super::super::{DeviceState, LinuxAllocation, LinuxKfdDriver};
@@ -665,48 +666,47 @@ impl Fixture {
     }
 }
 
-#[test]
-fn xnack_query_reads_live_mode_and_rejects_lost_devices() {
+fn activated_device(
+    driver: Shared<LinuxKfdDriver>,
+    vm: &Shared<DeviceVm>,
+) -> crate::device::Device {
     use crate::device::{Device, DeviceResources};
     use crate::driver::test_driver::TestDriver;
     use crate::driver::{DeviceDriverState, Driver, EndpointSelector};
     use crate::session::DriverContextLifetime;
     use crate::topology::{EndpointKind, GpuInfo};
 
-    let fixture = Fixture::new([
-        Reply::Xnack(1, None),
-        Reply::Xnack(0, None),
-        Reply::Xnack(0, Some(errno::EIO)),
-    ]);
-    let driver = shared(super::super::LinuxKfdDriver::new());
+    let state = device(vm);
     let mut endpoint = TestDriver::new(
-        node().identity,
+        vm.identity,
         EndpointKind::Gpu {
             info: GpuInfo::default(),
         },
         DriverContextLifetime::Session,
     )
-    .open_endpoint(node().identity)
+    .open_endpoint(vm.identity)
     .unwrap();
     endpoint.driver_instance = driver.driver_instance();
     endpoint.selector = EndpointSelector::LinuxKfd {
-        native: node(),
+        native: state.native,
         access_targets: None,
     };
-    let driver_state = DeviceDriverState::LinuxKfd {
-        driver,
-        state: super::super::DeviceState {
-            vm: fixture.vm.clone(),
-            native: node(),
-            asic_family_id: 0,
-            gpu_counter_frequency_hz: 0,
-        },
-    };
-    let device = Device {
+    let driver_state = DeviceDriverState::LinuxKfd { driver, state };
+    Device {
         resources: DeviceResources::for_activated(&endpoint, &driver_state).unwrap(),
         driver_state,
         endpoint,
-    };
+    }
+}
+
+#[test]
+fn xnack_query_reads_live_mode_and_rejects_lost_devices() {
+    let fixture = Fixture::new([
+        Reply::Xnack(1, None),
+        Reply::Xnack(0, None),
+        Reply::Xnack(0, Some(errno::EIO)),
+    ]);
+    let device = activated_device(shared(LinuxKfdDriver::new()), &fixture.vm);
     let gpu = device.gpu().unwrap();
     assert!(gpu.xnack_enabled().unwrap());
     assert!(!gpu.xnack_enabled().unwrap());
