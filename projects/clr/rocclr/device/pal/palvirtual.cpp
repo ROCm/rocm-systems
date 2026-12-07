@@ -29,6 +29,9 @@
 #include <cstddef>
 #include <limits>
 #include <utility>
+#include <atomic>
+#include <mutex>
+#include <new>
 #include "palQueue.h"
 #include "palFence.h"
 #include "palQueueSemaphore.h"
@@ -427,6 +430,24 @@ bool VirtualGPU::Queue::flush() {
   Pal::PerSubQueueSubmitInfo perSubQueueSubmitInfo = {};
   perSubQueueSubmitInfo.cmdBufferCount = 1;
   perSubQueueSubmitInfo.ppCmdBuffers = &iCmdBuffs_[cmdBufIdSlot_];
+#ifdef _WIN32
+  Pal::CmdBufInfo llmMetadata;
+  if (amd::IS_HIP && HIP_LLM_PHASE_ENABLE) {
+    const bool disabled = gpu_.llmHintsDisabled_.load(std::memory_order_acquire);
+    const auto phase = gpu_.llmPhase_.load(std::memory_order_acquire);
+    const bool decodeStart = !disabled && phase == amd::LlmPhase::DecodeStart;
+    const bool decodeStop =
+        disabled ? llmDecodeStarted_ : (phase == amd::LlmPhase::PrefillStart ||
+                                        phase == amd::LlmPhase::PrefillOrDecodeStop);
+    if (decodeStart || decodeStop) {
+      llmMetadata = {};
+      llmMetadata.isValid = 1;
+      llmMetadata.llmDecodeStart = decodeStart;
+      llmMetadata.llmDecodeStop = decodeStop;
+      perSubQueueSubmitInfo.pCmdBufInfoList = &llmMetadata;
+    }
+  }
+#endif
 
   Pal::MultiSubmitInfo submitInfo = {};
   submitInfo.perSubQueueInfoCount = 1;
@@ -466,6 +487,11 @@ bool VirtualGPU::Queue::flush() {
     }
     return false;
   }
+#ifdef _WIN32
+  if (perSubQueueSubmitInfo.pCmdBufInfoList != nullptr) {
+    llmDecodeStarted_ = perSubQueueSubmitInfo.pCmdBufInfoList->llmDecodeStart;
+  }
+#endif
   // Make sure the slot isn't busy
   constexpr bool IbReuse = true;
   if (GPU_FLUSH_ON_EXECUTION) {
@@ -3595,6 +3621,67 @@ bool VirtualGPU::allocConstantBuffers() {
 
   return true;
 }
+
+#ifdef _WIN32
+class LlmPhaseMarker final : public amd::Marker {
+ public:
+  static void* operator new(size_t size) noexcept {
+    try {
+      return amd::Command::operator new(size);
+    } catch (const std::bad_alloc&) {
+      return nullptr;
+    }
+  }
+
+  LlmPhaseMarker(amd::HostQueue& queue, amd::LlmPhase phase)
+      : amd::Marker(queue, true), phase_(phase) {}
+
+  void submit(amd::device::VirtualDevice& target) override {
+    if (!static_cast<VirtualGPU&>(target).setLlmPhase(phase_)) {
+      setStatus(CL_INVALID_OPERATION);
+    }
+  }
+
+ private:
+  const amd::LlmPhase phase_;
+};
+static_assert(sizeof(LlmPhaseMarker) <= sizeof(amd::ComputeCommand));
+
+bool VirtualGPU::setLlmPhase(amd::LlmPhase phase) {
+  std::scoped_lock lock(execution());
+  if (llmHintsDisabled_.load(std::memory_order_acquire)) {
+    return true;
+  }
+  for (auto* queue : queues_) {
+    if (queue != nullptr && !queue->flushIfPending()) {
+      dev().gpu_error_.store(CL_INVALID_OPERATION, std::memory_order_relaxed);
+      return false;
+    }
+  }
+  llmPhase_.store(phase, std::memory_order_release);
+  return true;
+}
+
+void enqueueLlmPhase(amd::HostQueue& queue, amd::LlmPhase phase) {
+  auto* gpu = dynamic_cast<VirtualGPU*>(queue.vdev());
+  if (gpu == nullptr || gpu->llmHintsDisabled_.load(std::memory_order_acquire) ||
+      gpu->llmEnqueuedPhase_.load(std::memory_order_acquire) == phase) {
+    return;
+  }
+  std::scoped_lock lock(gpu->llmEnqueueLock_);
+  if (!gpu->llmHintsDisabled_.load(std::memory_order_relaxed) &&
+      gpu->llmEnqueuedPhase_.load(std::memory_order_relaxed) != phase) {
+    auto* marker = new LlmPhaseMarker(queue, phase);
+    if (marker == nullptr) {
+      gpu->llmHintsDisabled_.store(true, std::memory_order_release);
+      return;
+    }
+    queue.append(*marker);
+    marker->release();
+    gpu->llmEnqueuedPhase_.store(phase, std::memory_order_release);
+  }
+}
+#endif
 
 void VirtualGPU::profilingBegin(amd::Command& command) {
   profileTs_ = nullptr;

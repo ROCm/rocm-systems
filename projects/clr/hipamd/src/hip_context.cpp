@@ -10,6 +10,9 @@
 #include "platform/runtime.hpp"
 #include "rocclr/utils/flags.hpp"
 #include "rocclr/utils/versions.hpp"
+#if defined(_WIN32) && defined(WITH_PAL_DEVICE)
+#include "platform/command.hpp"
+#endif
 #include "rocclr/os/os.hpp"
 
 #include <hip/amd_detail/hip_api_trace.hpp>
@@ -154,6 +157,29 @@ hipError_t hipInit(unsigned int flags) {
 
   HIP_RETURN(hipSuccess);
 }
+
+#if defined(_WIN32) && defined(WITH_PAL_DEVICE)
+// Private Windows PAL worker-queue ABI, resolved with GetProcAddress.
+// Enable with HIP_LLM_PHASE_ENABLE=1. Phases: 0 = no hint, 1 = legacy prefill/decode-stop,
+// 2 = decode-start, 3 = prefill-start. Applies to subsequent enqueues process-wide;
+// concurrent producers must coordinate their phase boundaries.
+// Returns hipSuccess, hipErrorInvalidValue for an invalid phase, hipErrorNotSupported when
+// disabled or using direct dispatch, or the error returned by hipInit.
+extern "C" __declspec(dllexport) int hipExtLlmSetPhase(uint32_t phase) {
+  if (phase > static_cast<uint32_t>(amd::LlmPhase::PrefillStart)) {
+    return hipErrorInvalidValue;
+  }
+  const hipError_t status = hipInit(0);
+  if (status != hipSuccess) {
+    return status;
+  }
+  if (!HIP_LLM_PHASE_ENABLE || AMD_DIRECT_DISPATCH) {
+    return hipErrorNotSupported;
+  }
+  amd::Command::SetLlmPhase(static_cast<amd::LlmPhase>(phase));
+  return hipSuccess;
+}
+#endif
 
 hipError_t hipCtxCreate(hipCtx_t* ctx, unsigned int flags, hipDevice_t device) {
   HIP_INIT_API(hipCtxCreate, ctx, flags, device);
