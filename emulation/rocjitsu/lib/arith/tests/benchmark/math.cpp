@@ -413,6 +413,9 @@ void add_math(std::vector<Benchmark> &cases) {
   add(cases, "math", "v_sqrt_f32_w64_gfx12", [](Operands &r, uint64_t flags) {
     return rj_arith_v_sqrt_f32_w64_gfx12(flags, UINT64_MAX, 0, r.d, r.a, &r.status);
   });
+  add(cases, "math", "v_sqrt_f32_w64_gfx10", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_sqrt_f32_w64_gfx10(flags, UINT64_MAX, 0, r.d, r.a, &r.status);
+  });
   add(cases, "math", "v_rcp_f32_w64", [](Operands &r, uint64_t flags) {
     return rj_arith_v_rcp_f32_w64(flags, UINT64_MAX, 0, r.d, r.a, &r.status);
   });
@@ -676,6 +679,9 @@ void add_math(std::vector<Benchmark> &cases) {
   });
   add(cases, "math", "v_sqrt_f32_w32_gfx12", [](Operands &r, uint64_t flags) {
     return rj_arith_v_sqrt_f32_w32_gfx12(flags, UINT32_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(cases, "math", "v_sqrt_f32_w32_gfx10", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_sqrt_f32_w32_gfx10(flags, UINT32_MAX, 0, r.d, r.a, &r.status);
   });
   add(cases, "math", "v_rcp_f32_w32", [](Operands &r, uint64_t flags) {
     return rj_arith_v_rcp_f32_w32(flags, UINT32_MAX, 0, r.d, r.a, &r.status);
