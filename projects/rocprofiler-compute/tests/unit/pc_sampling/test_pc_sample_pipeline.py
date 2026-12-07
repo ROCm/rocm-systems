@@ -37,7 +37,7 @@ class TestPCSamplePipeline:
     ):
         samples = pd.DataFrame({
             "code_object_id": [1],
-            "pc": [0x100],
+            "code_object_offset": [0x100],
             "inst_type": [instruction_type],
         })
 
@@ -48,7 +48,7 @@ class TestPCSamplePipeline:
     def test_when_instruction_type_is_valu__pipeline_is_valu(self):
         samples = pd.DataFrame({
             "code_object_id": [1],
-            "pc": [0x100],
+            "code_object_offset": [0x100],
             "inst_type": ["VALU"],
         })
 
@@ -59,7 +59,7 @@ class TestPCSamplePipeline:
     def test_when_sample_has_no_instruction__pipeline_is_taken_from_same_pc(self):
         samples = pd.DataFrame({
             "code_object_id": [1, 1],
-            "pc": [0x100, 0x100],
+            "code_object_offset": [0x100, 0x100],
             "inst_type": ["NO_INST", "VALU"],
         })
 
@@ -70,7 +70,7 @@ class TestPCSamplePipeline:
     def test_when_no_sample_at_pc_has_instruction__pipeline_is_none(self):
         samples = pd.DataFrame({
             "code_object_id": [1, 1],
-            "pc": [0x100, 0x100],
+            "code_object_offset": [0x100, 0x100],
             "inst_type": ["NO_INST", "NO_INST"],
         })
 
@@ -81,7 +81,7 @@ class TestPCSamplePipeline:
     def test_when_same_pc_is_in_another_code_object__pipeline_is_not_shared(self):
         samples = pd.DataFrame({
             "code_object_id": [1, 2],
-            "pc": [0x100, 0x100],
+            "code_object_offset": [0x100, 0x100],
             "inst_type": ["NO_INST", "VALU"],
         })
 
@@ -92,7 +92,7 @@ class TestPCSamplePipeline:
     def test_when_instruction_type_is_unknown__value_error_is_raised(self):
         samples = pd.DataFrame({
             "code_object_id": [1],
-            "pc": [0x100],
+            "code_object_offset": [0x100],
             "inst_type": ["NOT_A_TYPE"],
         })
 

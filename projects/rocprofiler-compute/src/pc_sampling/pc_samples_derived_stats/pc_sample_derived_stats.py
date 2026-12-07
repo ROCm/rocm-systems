@@ -7,11 +7,9 @@ import math
 
 import pandas as pd
 
-from pc_sampling.pc_samples_derived_stats.pc_sample_classifier import (
-    PHYSICAL_PIPELINES,
-    SampleClass,
-)
+from pc_sampling.pc_samples_derived_stats.pc_sample_classifier import SampleClass
 from pc_sampling.pc_samples_derived_stats.pc_sample_pipeline import (
+    PHYSICAL_PIPELINES,
     Pipeline,
     issue_column_name,
     stall_column_name,

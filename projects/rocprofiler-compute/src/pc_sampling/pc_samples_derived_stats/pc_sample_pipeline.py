@@ -21,6 +21,8 @@ class Pipeline(enum.Flag):
     MISC = enum.auto()
 
 
+PHYSICAL_PIPELINES = [pipeline for pipeline in Pipeline if pipeline != Pipeline.NONE]
+
 NO_INSTRUCTION = "NO_INST"
 
 INSTRUCTION_TYPE_TO_PIPELINE = {
@@ -70,5 +72,5 @@ class PCSamplePipeline:
     def _instruction_type_at_each_pc(samples: pd.DataFrame) -> pd.Series:
         """Give every sample the first real instruction type seen at its PC."""
         real_types = samples["inst_type"].where(samples["inst_type"] != NO_INSTRUCTION)
-        pc = [samples["code_object_id"], samples["pc"]]
+        pc = [samples["code_object_id"], samples["code_object_offset"]]
         return real_types.groupby(pc).transform("first").fillna(NO_INSTRUCTION)

@@ -13,6 +13,11 @@ from typing import Any, Callable, Dict, List, NamedTuple, Optional
 import numpy as np
 import pandas as pd
 
+from pc_sampling.pc_samples_derived_stats.pc_sample_pipeline import (
+    PHYSICAL_PIPELINES,
+    issue_column_name,
+    stall_column_name,
+)
 from utils.logger import console_warning
 
 PC_SAMPLING_NOT_ISSUE_PREFIX = "ROCPROFILER_PC_SAMPLING_INSTRUCTION_NOT_ISSUED_REASON_"
@@ -34,6 +39,20 @@ STALL_REASON_KEYS = frozenset({
     "LAST",
 })
 
+# Normalized column of each snapshot bit that tells what the GPU pipelines did
+# in the sampled cycle, mapped to the field name the SDK writes.
+ARBITER_STATE_FIELDS = {
+    "dual_issue_valu": "dual_issue_valu",
+    **{
+        issue_column_name(pipe): f"arb_state_issue_{pipe.name.lower()}"
+        for pipe in PHYSICAL_PIPELINES
+    },
+    **{
+        stall_column_name(pipe): f"arb_state_stall_{pipe.name.lower()}"
+        for pipe in PHYSICAL_PIPELINES
+    },
+}
+
 NORMALIZED_RECORD_COLUMNS = [
     "inst_index",
     "code_object_id",
@@ -45,6 +64,7 @@ NORMALIZED_RECORD_COLUMNS = [
     "wave_cnt",
     "stall_reason",
     "inst_type",
+    *ARBITER_STATE_FIELDS,
 ]
 
 SOURCE_LINE_MISSING = "N/A"
@@ -132,6 +152,7 @@ def load_pc_sample_records(tool_data: dict[str, Any]) -> pd.DataFrame:
         if None in (code_object_id, code_object_offset, inst_index):
             continue
         dispatch_id = record.get("dispatch_id")
+        snapshot = record.get("snapshot", {})
         rows.append({
             "inst_index": inst_index,
             "code_object_id": code_object_id,
@@ -146,16 +167,23 @@ def load_pc_sample_records(tool_data: dict[str, Any]) -> pd.DataFrame:
                 None
                 if record.get("wave_issued")
                 else _strip_prefix(
-                    record.get("snapshot", {}).get("stall_reason"),
-                    PC_SAMPLING_NOT_ISSUE_PREFIX,
+                    snapshot.get("stall_reason"), PC_SAMPLING_NOT_ISSUE_PREFIX
                 )
             ),
             "inst_type": _strip_prefix(
                 record.get("inst_type"), PC_SAMPLING_INST_TYPE_PREFIX
             ),
+            **{
+                column: snapshot.get(field)
+                for column, field in ARBITER_STATE_FIELDS.items()
+            },
         })
 
     df = pd.DataFrame(rows, columns=NORMALIZED_RECORD_COLUMNS)
+    # The SDK writes flags as 0 or 1, and a host-trap sample has none. The
+    # nullable boolean type keeps both the flag and its absence.
+    flag_columns = ["wave_issued", *ARBITER_STATE_FIELDS]
+    df[flag_columns] = df[flag_columns].astype("boolean")
     # A column holding both integers and missing values is inferred as float64,
     # which cannot hold a 64-bit mask exactly. UInt64 keeps every bit.
     df["exec_mask"] = pd.array([row["exec_mask"] for row in rows], dtype="UInt64")
@@ -194,7 +222,10 @@ def aggregate_pc_sample_records(
         )
 
     records_with_active_lanes = records_df.assign(
-        active_lanes=_count_set_bits(records_df["exec_mask"])
+        active_lanes=_count_set_bits(records_df["exec_mask"]),
+        # A nullable boolean column makes groupby cast the issue and stall
+        # counts back to booleans, so aggregate it as plain objects.
+        wave_issued=records_df["wave_issued"].astype(object),
     )
     aggregations = {
         "count": ("inst_index", "size"),

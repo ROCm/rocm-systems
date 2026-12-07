@@ -11,14 +11,13 @@ import pandas as pd
 
 from pc_sampling.pc_samples_derived_stats.pc_sample_pipeline import (
     NO_INSTRUCTION,
+    PHYSICAL_PIPELINES,
     Pipeline,
     issue_column_name,
     stall_column_name,
 )
 
 ARBITER_NOT_WIN = "ARBITER_NOT_WIN"
-
-PHYSICAL_PIPELINES = [pipeline for pipeline in Pipeline if pipeline != Pipeline.NONE]
 
 
 class SampleClass(enum.Enum):

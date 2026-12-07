@@ -85,8 +85,9 @@ def make_record(
     inst_type: str | None = None,
     exec_mask: int | None = None,
     wave_cnt: int | None = None,
+    snapshot_fields: dict | None = None,
 ) -> dict:
-    snapshot = {}
+    snapshot = dict(snapshot_fields or {})
     if stall_reason is not None:
         snapshot["stall_reason"] = stall_reason
     record = {
@@ -453,6 +454,54 @@ def test_when_record_has_no_inst_type__loaded_inst_type_is_none() -> None:
     record = make_record(5, 0x10, 0, dispatch_id=0)
     df = load_pc_sample_records(make_tool_data(stochastic=[record]))
     assert df.iloc[0]["inst_type"] is None
+
+
+@pytest.mark.parametrize(
+    "pipe", ["valu", "matrix", "lds", "scalar", "vmem_tex", "flat", "misc"]
+)
+def test_when_record_has_arbiter_state__loaded_issue_and_stall_are_the_flags(
+    pipe: str,
+) -> None:
+    """Each pipe's arbiter issue and stall bits load as issue_<pipe>/stall_<pipe>."""
+    record = make_record(
+        5,
+        0x10,
+        0,
+        dispatch_id=0,
+        snapshot_fields={f"arb_state_issue_{pipe}": 1, f"arb_state_stall_{pipe}": 0},
+    )
+    df = load_pc_sample_records(make_tool_data(stochastic=[record]))
+    assert df[f"issue_{pipe}"].tolist() == [True]
+    assert df[f"stall_{pipe}"].tolist() == [False]
+
+
+def test_when_record_has_dual_issue_valu__loaded_dual_issue_valu_is_the_flag() -> None:
+    """The dual-issue bit of the snapshot loads as dual_issue_valu."""
+    record = make_record(
+        5, 0x10, 0, dispatch_id=0, snapshot_fields={"dual_issue_valu": 1}
+    )
+    df = load_pc_sample_records(make_tool_data(stochastic=[record]))
+    assert df["dual_issue_valu"].tolist() == [True]
+
+
+def test_when_record_has_wave_issued_as_integer__loaded_wave_issued_is_boolean() -> (
+    None
+):
+    """The SDK writes wave_issued as 0 or 1, but the column holds booleans."""
+    issued = make_record(5, 0x10, 0, dispatch_id=0, wave_issued=1)
+    not_issued = make_record(5, 0x20, 1, dispatch_id=0, wave_issued=0)
+    df = load_pc_sample_records(make_tool_data(stochastic=[issued, not_issued]))
+    assert df["wave_issued"].tolist() == [True, False]
+    assert df["wave_issued"].dtype == "boolean"
+
+
+def test_when_record_is_host_trap__loaded_arbiter_state_is_missing() -> None:
+    """A host-trap sample has no snapshot, so its flags stay missing, not False."""
+    record = make_host_trap_record(5, 0x10, 0, dispatch_id=0)
+    df = load_pc_sample_records(make_tool_data(host_trap=[record]))
+    assert df["issue_valu"].dtype == "boolean"
+    assert df["issue_valu"].isna().all()
+    assert df["wave_issued"].isna().all()
 
 
 def test_load_pc_sample_records_skips_incomplete_pc() -> None:
