@@ -499,6 +499,43 @@ waiters simultaneously.
 5. `RemoteDriver::close()` sends RPC_CLOSE to daemon
 6. Daemon calls `SimulatedDriver::close()` -> `notify_closing()`
 
+### Host Signal Waits
+
+HIP waits for kernel completion with an active HSA signal wait by default.
+For the GPU-only signals HIP creates, ROCr spins in user space without making
+a syscall. In local mode that spin occupies a host core for the whole
+simulated kernel, competing with the engine threads for the same cores.
+
+The interposer exports `hsa_signal_wait_scacquire`, `hsa_signal_wait_relaxed`
+and the deprecated `hsa_signal_wait_acquire`. When the active driver is the
+in-process `SimulatedKfd`, these waits sleep on a process-wide futex
+(`HostSignalWaitNotifier`). The simulated KFD bumps that futex on every
+interrupt and on every SDMA signal decrement. The command processor raises an
+interrupt after every signal-decrementing AQL completion (dispatch, barrier),
+including GPU-only signals whose event id is zero. SDMA interrupts only for
+signals with an event id, so its packet processor reports each signal
+decrement separately. A 1 ms poll interval bounds the latency for values that
+another host thread stores, which never notify. Remote (daemon) and guest
+drivers complete signals in another process, so those modes always forward
+to ROCr. ROCr's internal waits, such as its async event handler and internal
+blit copies, call ROCr directly and keep ROCr's own wait, as do
+`hsa_amd_signal_wait_any` and `hsa_amd_signal_wait_all`, which are not
+overridden.
+
+The `RJ_HOST_SIGNAL_WAIT` environment variable selects the behaviour:
+
+| Value | Behaviour |
+| --- | --- |
+| `sleep` (default) | Sleep until a simulated completion or the poll interval. |
+| `spin` | Forward every wait to ROCr unchanged (previous behaviour). |
+
+Any other value terminates the process with a diagnostic on its first signal
+wait. The mode changes only how host threads wait, not how the simulator
+executes work. A program whose host thread submits work synchronously
+simulates identically in both modes. When the simulated timeline depends on
+when the host submits work, such as a runtime copy overlapping a kernel, the
+wake-up latency of `sleep` shifts that timing the way any host jitter does.
+
 ## Fd Management
 
 ### Fd Reservation (DMTCP Pattern)
@@ -535,6 +572,7 @@ kernel 6.12.59+ and 6.15+.
 | `simulated_kfd.h/.cpp` | KFD ioctl dispatch, allocation table, events |
 | `interposer.cpp` | LD_PRELOAD syscall intercepts |
 | `events.h/.cpp` | KFD event subsystem (create, set, wait, destroy) |
+| `host_signal_wait.h/.cpp` | Sleeping host HSA signal waits woken by simulated completions |
 | `tools/rocjitsu/main.cpp` | CLI entry point, RPC dispatch loop (daemon mode) |
 | `tests/daemon_test.cpp` | Gtest fixture for daemon end-to-end tests |
 | `virtual_machine.h/.cpp` | VM component owning SoC and driver |

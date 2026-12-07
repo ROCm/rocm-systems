@@ -7,6 +7,7 @@
 #include "rocjitsu/kmd/linux/cwsr.h"
 #include "rocjitsu/kmd/linux/host_access_guard.h"
 #include "rocjitsu/kmd/linux/host_mapping_lock.h"
+#include "rocjitsu/kmd/linux/host_signal_wait.h"
 #include "rocjitsu/kmd/linux/kfd_ioctl_utils.h"
 #include "rocjitsu/kmd/linux/kfd_topology.h"
 #include "rocjitsu/kmd/linux/libc_passthrough.h"
@@ -3549,6 +3550,11 @@ void SimulatedKfd::init_command_processors_locked() {
     const auto subscribe_interrupts = [this](bool signal_mailbox_updated) {
       return amdgpu::InterruptSubscription(
           [this, signal_mailbox_updated](uint32_t process_id, uint32_t event_id) {
+            // The command processor interrupts after every signal-decrementing
+            // completion, GPU-only signals included (event id 0). The value is
+            // already stored, so host threads sleeping in the interposer HSA
+            // signal waits can re-check it.
+            HostSignalWaitNotifier::instance().notify();
             if (const auto override = interrupt_override_for_testing_.sink()) {
               override.deliver(process_id, event_id);
               return;
@@ -8328,6 +8334,9 @@ int SimulatedKfd::create_queue_ioctl(KfdProcess &proc, void *arg) {
                std::move(resolve_writeback)](const amdgpu::SdmaQueueContext &context) {
             amdgpu::SdmaPacketCallbacks callbacks;
             callbacks.timestamp = [arch] { return amdgpu::gpu_timestamp(arch); };
+            // SDMA interrupts only for signals with an event id, so GPU-only
+            // signals would otherwise reach sleeping host waits only on a poll.
+            callbacks.signal_completed = [] { HostSignalWaitNotifier::instance().notify(); };
             callbacks.acquire_cache_maintenance =
                 [ingress_access, cache_coherence, gpu_id, context,
                  resolve_writeback](amdgpu::SdmaCacheOperation operation)

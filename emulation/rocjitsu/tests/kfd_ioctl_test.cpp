@@ -19,6 +19,7 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/tensor_dma.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/kmd/linux/cwsr.h"
+#include "rocjitsu/kmd/linux/host_signal_wait.h"
 #include "rocjitsu/kmd/linux/kfd_ioctl_utils.h"
 #include "rocjitsu/kmd/linux/libc_passthrough.h"
 #include "rocjitsu/kmd/linux/memory_backing.h"
@@ -18549,6 +18550,61 @@ TEST_F(KfdIoctlCdna5Test, SdmaInterruptRequiresMarkedMailbox) {
   EXPECT_EQ(driver_->munmap(process_id, page, 4096), 0);
 }
 
+// SDMA raises no interrupt for a GPU-only signal (event id zero), so the
+// simulated KFD must wake sleeping host signal waits from the decrement itself.
+TEST_F(KfdIoctlCdna5Test, SdmaGpuOnlySignalDecrementWakesHostSignalWaits) {
+  alignas(4096) std::array<uint32_t, 1024> ring{};
+  alignas(64) std::array<uint64_t, 2> cursors{};
+  // AMD signal layout: value, event mailbox pointer, event id.
+  struct alignas(4096) SignalPage {
+    std::array<uint64_t, 3> signal{2, 0, 0};
+  } page;
+  std::array<uint64_t, 3> &signal = page.signal;
+  const uint32_t process_id = driver_->local_process_id();
+  const std::shared_ptr<rocjitsu::KfdProcess> process = driver_->find_process(process_id);
+  ASSERT_NE(process, nullptr);
+  process->map_pages(reinterpret_cast<uint64_t>(&page), &page, sizeof(page));
+  kfd_ioctl_create_queue_args queue{};
+  queue.gpu_id = kCdna5GpuId;
+  queue.queue_type = KFD_IOC_QUEUE_TYPE_SDMA;
+  queue.ring_base_address = reinterpret_cast<uint64_t>(ring.data());
+  queue.ring_size = sizeof(ring);
+  queue.read_pointer_address = reinterpret_cast<uint64_t>(&cursors[0]);
+  queue.write_pointer_address = reinterpret_cast<uint64_t>(&cursors[1]);
+  queue.queue_percentage = 100;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_CREATE_QUEUE, &queue), 0);
+  void *doorbell = driver_->mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED,
+                                 static_cast<off_t>(queue.doorbell_offset));
+  ASSERT_NE(doorbell, MAP_FAILED);
+
+  const uint64_t address = reinterpret_cast<uint64_t>(&signal[0]);
+  // SDMA_OP_ATOMIC with a 64-bit add of -1: the runtime's signal decrement.
+  const std::array<uint32_t, 8> decrement = {10u | (47u << 25),
+                                             uint32_t(address),
+                                             uint32_t(address >> 32),
+                                             UINT32_MAX,
+                                             UINT32_MAX,
+                                             0,
+                                             0,
+                                             0};
+  std::copy(decrement.begin(), decrement.end(), ring.begin());
+  const uint32_t notifications_before = rocjitsu::HostSignalWaitNotifier::instance().generation();
+  const uint64_t bytes = decrement.size() * sizeof(uint32_t);
+  std::atomic_ref<uint64_t>(cursors[1]).store(bytes, std::memory_order_release);
+  std::atomic_ref<uint64_t>(*static_cast<uint64_t *>(doorbell))
+      .store(bytes, std::memory_order_release);
+  ASSERT_TRUE(
+      soc_->sdma_queue_scheduler().synchronize_host_queue_for_test(process_id, queue.queue_id));
+  EXPECT_EQ(std::atomic_ref<uint64_t>(cursors[0]).load(std::memory_order_acquire), bytes);
+  EXPECT_EQ(std::atomic_ref<uint64_t>(signal[0]).load(std::memory_order_acquire), 1u);
+  EXPECT_NE(rocjitsu::HostSignalWaitNotifier::instance().generation(), notifications_before);
+
+  kfd_ioctl_destroy_queue_args destroy{};
+  destroy.queue_id = queue.queue_id;
+  ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DESTROY_QUEUE, &destroy), 0);
+  EXPECT_EQ(driver_->munmap(process_id, doorbell, 4096), 0);
+}
+
 TEST_F(KfdIoctlCdna5Test, Pm4InterruptSignalsAnUnmarkedNamedEvent) {
   struct alignas(4096) Storage {
     // ROCr queue descriptor, including the producer and retirement indices.
@@ -18601,6 +18657,7 @@ TEST_F(KfdIoctlCdna5Test, Pm4InterruptSignalsAnUnmarkedNamedEvent) {
   std::copy(commands.begin(), commands.end(), storage.commands.begin());
   ring[0] = rocjitsu::test::make_pm4_ib_packet(reinterpret_cast<uint64_t>(storage.commands.data()),
                                                commands.size());
+  const uint32_t notifications_before = rocjitsu::HostSignalWaitNotifier::instance().generation();
   kfd_ioctl_create_queue_args queue{};
   queue.gpu_id = kCdna5GpuId;
   queue.queue_type = KFD_IOC_QUEUE_TYPE_COMPUTE_AQL;
@@ -18627,6 +18684,8 @@ TEST_F(KfdIoctlCdna5Test, Pm4InterruptSignalsAnUnmarkedNamedEvent) {
       std::this_thread::yield();
     }
   }
+  // Every command processor interrupt also wakes sleeping host signal waits.
+  EXPECT_NE(rocjitsu::HostSignalWaitNotifier::instance().generation(), notifications_before);
   for (size_t index = 0; index < events.size(); ++index) {
     kfd_event_data event{};
     event.event_id = events[index].event_id;

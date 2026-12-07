@@ -20,7 +20,9 @@
 #include "rocjitsu/kmd/linux/amdgpu_properties.h"
 #include "rocjitsu/kmd/linux/guest_kfd.h"
 #include "rocjitsu/kmd/linux/host_access_guard.h"
+#include "rocjitsu/kmd/linux/host_futex.h"
 #include "rocjitsu/kmd/linux/host_mapping_lock.h"
+#include "rocjitsu/kmd/linux/host_signal_wait.h"
 #include "rocjitsu/kmd/linux/libc_passthrough.h"
 #include "rocjitsu/kmd/linux/linux_kfd.h"
 #include "rocjitsu/kmd/linux/memory_backing.h"
@@ -47,6 +49,7 @@ RJ_DIAGNOSTIC_IGNORE_PEDANTIC
 #include <uapi/linux/drm/drm.h>
 RJ_DIAGNOSTIC_POP
 
+#include "hsa/hsa.h"
 #include "util/dynamic_loader.h"
 #include "util/log.h"
 
@@ -153,21 +156,6 @@ static_assert(std::atomic<uint32_t>::is_always_lock_free,
   constexpr unsigned kDrmMajor = 226;
   return S_ISCHR(info.st_mode) &&
          (major(info.st_rdev) == kDrmMajor || (host_kfd != 0 && info.st_rdev == host_kfd));
-}
-
-/// @brief Sleep while @p word still equals @p expected, until @p deadline or a signal.
-long futex_wait_until(std::atomic<uint32_t> &word, uint32_t expected, const timespec *deadline) {
-  // Wine may call pthread_exit from a signal handler during this wait. Use the
-  // resolved pointer to avoid libc's noexcept declaration of syscall, which
-  // would terminate forced unwinding instead of releasing the waiter's state.
-  return rocjitsu::libc_passthrough().syscall(SYS_futex, &word, FUTEX_WAIT_BITSET_PRIVATE, expected,
-                                              deadline, nullptr, FUTEX_BITSET_MATCH_ANY);
-}
-
-/// @brief Wake every waiter sleeping on @p word.
-void futex_wake_all(std::atomic<uint32_t> &word) {
-  (void)syscall(SYS_futex, &word, FUTEX_WAKE_PRIVATE, std::numeric_limits<int>::max(), nullptr,
-                nullptr, 0);
 }
 
 /// @brief Attempt to connect @p sock to the AF_UNIX socket at @p path.
@@ -2260,7 +2248,8 @@ public:
           return -EINVAL;
         }
         lock.unlock();
-        const long rc = futex_wait_until(file->syncobj_generation, generation, &deadline);
+        const long rc =
+            rocjitsu::host_futex_wait_until(file->syncobj_generation, generation, &deadline);
         const int wait_errno = errno;
         lock.lock();
         if (rc == 0 || wait_errno == EAGAIN) {
@@ -2554,7 +2543,7 @@ public:
         // so it cannot apply the kernel ioctl layer's SA_RESTART decision. Surface
         // EINTR consistently and let callers retry; the focused regression pins
         // that documented difference from the in-kernel DRM implementation.
-        const long rc = futex_wait_until(generation_word, generation, &deadline);
+        const long rc = rocjitsu::host_futex_wait_until(generation_word, generation, &deadline);
         const int wait_errno = errno;
         lock.lock();
         if (rc == 0 || wait_errno == EAGAIN) {
@@ -2612,9 +2601,9 @@ public:
       return;
     }
     file->syncobj_generation.fetch_add(1, std::memory_order_release);
-    futex_wake_all(file->syncobj_generation);
+    rocjitsu::host_futex_wake_all(file->syncobj_generation);
     imported_syncobj_generation_.fetch_add(1, std::memory_order_release);
-    futex_wake_all(imported_syncobj_generation_);
+    rocjitsu::host_futex_wake_all(imported_syncobj_generation_);
     std::lock_guard lock(fd_mutex_);
     for (const auto &[fd, object] : sync_file_fds_) {
       object->refresh();
@@ -3296,8 +3285,9 @@ public:
       const timespec deadline{static_cast<time_t>(request.timeout / 1'000'000'000),
                               static_cast<long>(request.timeout % 1'000'000'000)};
       lock.unlock();
-      const long rc = futex_wait_until(file->syncobj_generation, generation,
-                                       request.timeout == UINT64_MAX ? nullptr : &deadline);
+      const long rc =
+          rocjitsu::host_futex_wait_until(file->syncobj_generation, generation,
+                                          request.timeout == UINT64_MAX ? nullptr : &deadline);
       const int wait_errno = errno;
       lock.lock();
       if (rc == 0 || wait_errno == EAGAIN || wait_errno == ETIMEDOUT) {
@@ -7733,5 +7723,147 @@ RJ_INTERPOSER_EXPORT int __lxstat64(int ver, const char *path, struct stat64 *bu
 // fork() is not interposed. The child handler resets only an unused context;
 // after backend initialization the owner-PID gate still requires exec. The gate
 // also covers primitives that do not run handlers, including vfork/posix_spawn.
+
+} // extern "C"
+
+// HSA signal wait overrides (sleeping host waits).
+//
+// HIP's default active wait reaches ROCr through these exported entry points
+// (libamdhip64 imports them from libhsa-runtime64 through the PLT), and for the
+// GPU-only signals it creates ROCr spins in user space without a syscall. With
+// the simulator in-process that spin costs a host core for the whole simulated
+// kernel. While a local SimulatedKfd is active and RJ_HOST_SIGNAL_WAIT is not
+// "spin", sleep on the notifier the simulated KFD bumps on every simulated
+// completion instead; otherwise forward to ROCr unchanged. ROCr's internal
+// waits (async handler, internal blit copies) call its own C++ methods directly
+// and keep ROCr's own wait, as do hsa_amd_signal_wait_any and
+// hsa_amd_signal_wait_all, which are not overridden.
+
+namespace {
+
+/// @brief ROCr's real entry points behind the HSA signal wait overrides.
+struct RocrSignalEntryPoints {
+  rocjitsu::HsaSignalEntryPoints signal;
+  hsa_status_t (*system_get_info)(hsa_system_info_t, void *) = nullptr;
+};
+
+/// @brief Resolve one required ROCr symbol or terminate with a diagnostic.
+/// @details Reaching an HSA wait override means the caller linked ROCr, so a
+/// missing definition, behind this library or in the loaded ROCr, is a broken
+/// process image.
+template <typename Fn> Fn require_rocr_symbol(const char *name) {
+  void *symbol = rocjitsu::find_hidden_symbol(name, rocjitsu::kHsaRuntimeLibrary);
+  if (symbol == nullptr) {
+    util::Logger::warn("rocjitsu: HSA wait interposition cannot resolve ROCr's ", name);
+    std::abort();
+  }
+  return reinterpret_cast<Fn>(symbol);
+}
+
+const RocrSignalEntryPoints &rocr_signal_entry_points() {
+  static const RocrSignalEntryPoints points = [] {
+    using Wait = rocjitsu::HsaSignalEntryPoints::Wait;
+    using Load = rocjitsu::HsaSignalEntryPoints::Load;
+    RocrSignalEntryPoints entry_points;
+    entry_points.signal.wait_scacquire = require_rocr_symbol<Wait>("hsa_signal_wait_scacquire");
+    entry_points.signal.wait_relaxed = require_rocr_symbol<Wait>("hsa_signal_wait_relaxed");
+    entry_points.signal.load_scacquire = require_rocr_symbol<Load>("hsa_signal_load_scacquire");
+    entry_points.signal.load_relaxed = require_rocr_symbol<Load>("hsa_signal_load_relaxed");
+    entry_points.system_get_info =
+        require_rocr_symbol<decltype(entry_points.system_get_info)>("hsa_system_get_info");
+    return entry_points;
+  }();
+  return points;
+}
+
+/// @brief The RJ_HOST_SIGNAL_WAIT mode, read once; an invalid value terminates.
+rocjitsu::HostSignalWaitMode host_signal_wait_mode() {
+  static const rocjitsu::HostSignalWaitMode mode = [] {
+    util::StringDiagnostic diagnostic;
+    util::FailureOr<rocjitsu::HostSignalWaitMode> parsed =
+        rocjitsu::host_signal_wait_mode_from_value(std::getenv(rocjitsu::kHostSignalWaitEnv),
+                                                   diagnostic.emitter());
+    if (parsed.failed()) {
+      util::Logger::warn("rocjitsu: ", diagnostic.message());
+      std::abort();
+    }
+    return parsed.value();
+  }();
+  return mode;
+}
+
+/// @brief HSA system timestamp frequency, or zero if ROCr cannot report it.
+uint64_t hsa_timestamp_frequency(const RocrSignalEntryPoints &rocr) {
+  static std::atomic<uint64_t> cached{0};
+  uint64_t frequency = cached.load(std::memory_order_relaxed);
+  if (frequency != 0) {
+    return frequency;
+  }
+  if (rocr.system_get_info(HSA_SYSTEM_INFO_TIMESTAMP_FREQUENCY, &frequency) != HSA_STATUS_SUCCESS) {
+    return 0;
+  }
+  cached.store(frequency, std::memory_order_relaxed);
+  return frequency;
+}
+
+/// @brief True when HSA signal waits should sleep on the simulated-completion notifier.
+bool sleeping_host_signal_wait_applies() {
+  if (host_signal_wait_mode() != rocjitsu::HostSignalWaitMode::Sleep) {
+    return false;
+  }
+  // Remote (daemon) and guest drivers complete signals in another process and
+  // never bump this process's notifier; they keep ROCr's own wait.
+  return InterposerContext::real().ready() && rj_owns_interposer_state() &&
+         InterposerContext::ctx.driver_is_simulated();
+}
+
+/// @brief Shared body of the HSA signal wait overrides.
+hsa_signal_value_t interposed_hsa_signal_wait(rocjitsu::HsaSignalWaitOrder order,
+                                              hsa_signal_t signal, hsa_signal_condition_t condition,
+                                              hsa_signal_value_t compare_value,
+                                              uint64_t timeout_hint,
+                                              hsa_wait_state_t wait_state_hint) {
+  const RocrSignalEntryPoints &rocr = rocr_signal_entry_points();
+  rocjitsu::HsaSignalWaitSettings settings;
+  settings.sleep = sleeping_host_signal_wait_applies();
+  if (settings.sleep) {
+    settings.notifier = &rocjitsu::HostSignalWaitNotifier::instance();
+    settings.timestamp_frequency = hsa_timestamp_frequency(rocr);
+  }
+  return rocjitsu::wait_hsa_signal(rocr.signal, settings, order, signal, condition, compare_value,
+                                   timeout_hint, wait_state_hint);
+}
+
+} // namespace
+
+extern "C" {
+
+RJ_INTERPOSER_EXPORT hsa_signal_value_t hsa_signal_wait_scacquire(
+    hsa_signal_t signal, hsa_signal_condition_t condition, hsa_signal_value_t compare_value,
+    uint64_t timeout_hint, hsa_wait_state_t wait_state_hint) {
+  return interposed_hsa_signal_wait(rocjitsu::HsaSignalWaitOrder::Acquire, signal, condition,
+                                    compare_value, timeout_hint, wait_state_hint);
+}
+
+// Deprecated alias of hsa_signal_wait_scacquire; ROCr exports both names for
+// the same function, so a caller bound to the old name must not bypass the
+// override.
+RJ_INTERPOSER_EXPORT hsa_signal_value_t hsa_signal_wait_acquire(hsa_signal_t signal,
+                                                                hsa_signal_condition_t condition,
+                                                                hsa_signal_value_t compare_value,
+                                                                uint64_t timeout_hint,
+                                                                hsa_wait_state_t wait_state_hint) {
+  return interposed_hsa_signal_wait(rocjitsu::HsaSignalWaitOrder::Acquire, signal, condition,
+                                    compare_value, timeout_hint, wait_state_hint);
+}
+
+RJ_INTERPOSER_EXPORT hsa_signal_value_t hsa_signal_wait_relaxed(hsa_signal_t signal,
+                                                                hsa_signal_condition_t condition,
+                                                                hsa_signal_value_t compare_value,
+                                                                uint64_t timeout_hint,
+                                                                hsa_wait_state_t wait_state_hint) {
+  return interposed_hsa_signal_wait(rocjitsu::HsaSignalWaitOrder::Relaxed, signal, condition,
+                                    compare_value, timeout_hint, wait_state_hint);
+}
 
 } // extern "C"
