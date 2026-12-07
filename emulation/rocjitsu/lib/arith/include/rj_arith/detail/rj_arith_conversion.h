@@ -116,41 +116,45 @@ int rj_arith_v_pack_b32_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask,
 // discards low significand bits before adding the seed's high 20/21 bits.
 // RJ_ARITH_FP16_OVFL saturates finite overflow to signed max finite; infinities
 // remain signed FP8 NaNs / BF8 infinities. Input NaNs become 0xff / 0xfe.
+// The unsuffixed RDNA4 forms report INVALID for signaling NaNs and INPUT_DENORM for
+// preserved FP32 subnormals. PK classifies both inputs; INVALID takes precedence for its lane.
+// Quiet NaNs and infinities in the other input allow INPUT_DENORM. SR classifies only A. This also
+// applies in Compatibility when supplied status storage.
 // Supports both semantics, full EXEC masking and every whole-register alias.
 // Results do not depend on host rounding and preserve all host FP state.
 int rj_arith_v_cvt_pk_fp8_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a,
-                                  const uint32_t *const *b);
+                                  const uint32_t *const *b, uint32_t *excp_flag_user);
 
 int rj_arith_v_cvt_pk_bf8_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a,
-                                  const uint32_t *const *b);
+                                  const uint32_t *const *b, uint32_t *excp_flag_user);
 
 int rj_arith_v_cvt_sr_fp8_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a,
-                                  const uint32_t *const *b);
+                                  const uint32_t *const *b, uint32_t *excp_flag_user);
 
 int rj_arith_v_cvt_sr_bf8_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a,
-                                  const uint32_t *const *b);
+                                  const uint32_t *const *b, uint32_t *excp_flag_user);
 
 // Wave64 narrowing uses the same exact rounding, seed alignment, selectors
 // and preserved destination bytes, with 64 lanes per VGPR.
 int rj_arith_v_cvt_pk_fp8_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a,
-                                  const uint32_t *const *b);
+                                  const uint32_t *const *b, uint32_t *excp_flag_user);
 
 int rj_arith_v_cvt_pk_bf8_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a,
-                                  const uint32_t *const *b);
+                                  const uint32_t *const *b, uint32_t *excp_flag_user);
 
 int rj_arith_v_cvt_sr_fp8_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a,
-                                  const uint32_t *const *b);
+                                  const uint32_t *const *b, uint32_t *excp_flag_user);
 
 int rj_arith_v_cvt_sr_bf8_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a,
-                                  const uint32_t *const *b);
+                                  const uint32_t *const *b, uint32_t *excp_flag_user);
 
 // DPP8/DPP16 permute A before nibble selection.
 // Convert A's signed low nibble to FP32 divided by 16, then apply OMOD/CLAMP.
@@ -535,7 +539,8 @@ int rj_arith_v_cvt_pk_norm_u16_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask,
 // Packed APIs without _gfx12 use RDNA3 TRAPSTS; _gfx12 APIs use EXCP_FLAG_USER.
 // The FP16 RTZ form honors input and output-denormal flushing; integer forms
 // accept those controls without numerical effect. Guest IEEE has no effect.
-// FP status reporting (bit_exact_strict_with_fp_status) is unsupported.
+// The unsuffixed and gfx12 FP16 RTZ entries preserve the sticky causes in strict status mode
+// for non-SDWA encodings. Other packed forms retain their own status policy.
 
 // Unsuffixed RTZ accepts CVT_SDWA: effective OMOD finalizes tiny/zero halves without
 // multiplying; CLAMP and guest IEEE/DX10 gates apply only to that encoding.
@@ -823,7 +828,7 @@ int rj_arith_v_cvt_pk_u8_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask,
                                        const uint32_t *const *c, uint32_t *trapsts);
 
 // FP16 conversions, one VGPR per operand; loose and bit-exact numeric semantics,
-// with destination rounding selected by the caller. HIGH_A selects
+// with Compatibility selecting the most accurate family policy. HIGH_A selects
 // a 16-bit source half, HIGH_D selects a 16-bit destination half, preserving the
 // other half. The corresponding selector is invalid for a full FP32 operand.
 // Floating inputs support ABS/NEG; integer inputs reject them. Floating outputs
@@ -831,8 +836,9 @@ int rj_arith_v_cvt_pk_u8_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask,
 // FP16_OVFL at both rounding stages. Nonzero OMOD flushes initially tiny
 // results and either initial zero to +0; newly tiny scaled results become
 // signed zero. APIs without _gfx12 use RDNA3 TRAPSTS; _gfx12 APIs use EXCP_FLAG_USER.
-// RDNA1–3.5 integer-to-FP16 conversions report INEXACT/OVERFLOW with DX10_CLAMP_OFF
-// and no encoded OMOD or CLAMP. Compatibility reports when the caller supplies status.
+// The integer-to-FP16 forms report INEXACT/OVERFLOW on RDNA1–3.5 with DX10_CLAMP_OFF
+// and no raw OMOD or CLAMP. On RDNA4, CLAMP suppresses both, while OMOD can retain
+// OVERFLOW. Compatibility with status storage accumulates the corresponding causes.
 // RDNA3 ignores numerical OMOD when IEEE is set or output denormals are preserved. RDNA4 applies
 // OMOD independently. Guest IEEE/input/output-denormal flags are accepted. Input flushing precedes
 // conversion and output flushing uses tininess before subnormal rounding. Widening F16 to F32
@@ -1019,8 +1025,8 @@ int rj_arith_v_cvt_f32_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
 // are required. Integer outputs truncate, saturate overflow, map NaNs to zero,
 // and accept CLAMP/OMOD without numeric effect; GPU exceptions are not modeled.
 // APIs without _gfx12 select RDNA3 and use TRAPSTS where applicable; _gfx12 APIs
-// use EXCP_FLAG_USER. bit_exact_strict_with_fp_status FP status reporting is unsupported, also for
-// forms without a status operand; other modes leave FP status untouched. RDNA3 ignores OMOD when
+// use EXCP_FLAG_USER. In strict status mode the signed and unsigned integer-to-FP64 entries
+// preserve all sticky causes. Other conversions in this family retain their own gates. RDNA3 ignores OMOD when
 // IEEE is set or output denormals are preserved. RDNA4 applies it independently. Guest IEEE and
 // input/output-denormal and destination rounding flags are accepted. Narrowing
 // quiets NaNs and retains leading payload bits; widening quiets on RDNA4 and
@@ -1315,16 +1321,16 @@ int rj_arith_v_cvt_f32_f64_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_
                                      uint32_t *trapsts);
 
 // FP32/integer conversions, one VGPR per operand. Loose and bit-exact numeric
-// semantics; Compatibility resolves to bit_exact_strict.
+// semantics; Compatibility selects the most accurate family policy.
 // Integer-to-FP32 conversion uses RJ_ARITH_FP_ROUND_MASK, followed by OMOD
 // and CLAMP; source ABS/NEG are invalid. Float-to-integer conversion saturates
 // to the destination range and supports ABS/NEG. Truncating forms map NaNs to
 // zero; nearest/floor forms map them to the signed limit selected by the NaN sign
 // after source modifiers. CLAMP is accepted but does not affect integer results.
-// Truncating forms also accept OMOD without numeric scaling. On RDNA1–3.5 the
-// integer-to-FP32 entries report INEXACT with DX10_CLAMP_OFF and no encoded OMOD
-// or CLAMP. Compatibility accumulates with a supplied status pointer, or computes
-// only the numeric result with a null pointer.
+// Truncating forms also accept OMOD without numeric scaling. On RDNA, integer-to-FP32
+// raises INEXACT for discarded bits unless CLAMP or raw OMOD is set. RDNA1–3.5 also
+// require DX10_CLAMP_OFF. Compatibility accumulates with supplied status storage,
+// or computes only the numeric result with a null pointer.
 // Truncating forms without _gfx12 use
 // RDNA3 TRAPSTS, while _gfx12 forms use EXCP_FLAG_USER.
 // Integer-to-FP32 forms without _gfx12 select RDNA3: OMOD is ignored with IEEE mode
@@ -1347,7 +1353,8 @@ int rj_arith_v_cvt_f32_i32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                       const uint32_t *const *a);
 
 int rj_arith_v_cvt_f32_i32_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                     uint32_t *const *d, const uint32_t *const *a);
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     uint32_t *excp_flag_user);
 
 // gfx1250 inherits the gfx12 numeric model; strict exact is unsupported pending gfx1250 captures.
 int rj_arith_v_cvt_f32_i32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
@@ -1367,7 +1374,8 @@ int rj_arith_v_cvt_f32_u32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                       const uint32_t *const *a);
 
 int rj_arith_v_cvt_f32_u32_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                     uint32_t *const *d, const uint32_t *const *a);
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     uint32_t *excp_flag_user);
 
 // gfx1250 inherits the gfx12 numeric model; strict exact is unsupported pending gfx1250 captures.
 int rj_arith_v_cvt_f32_u32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
@@ -1418,6 +1426,7 @@ int rj_arith_v_cvt_u32_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                        const uint32_t *const *a, uint32_t *excp_flag_user);
 
 // Round to nearest integer, breaking ties toward positive infinity.
+// Unsuffixed FLOOR and NEAREST FP32-to-I32 entries preserve all guest causes in strict status mode.
 int rj_arith_v_cvt_nearest_i32_f32_w32(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *const *d,
                                        const uint32_t *const *a);
@@ -1471,7 +1480,8 @@ int rj_arith_v_cvt_f32_i32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                       const uint32_t *const *a);
 
 int rj_arith_v_cvt_f32_i32_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                     uint32_t *const *d, const uint32_t *const *a);
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     uint32_t *excp_flag_user);
 
 // gfx1250 inherits the gfx12 numeric model; strict exact is unsupported pending gfx1250 captures.
 int rj_arith_v_cvt_f32_i32_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
@@ -1490,7 +1500,8 @@ int rj_arith_v_cvt_f32_u32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                       const uint32_t *const *a);
 
 int rj_arith_v_cvt_f32_u32_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                     uint32_t *const *d, const uint32_t *const *a);
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     uint32_t *excp_flag_user);
 
 // gfx1250 inherits the gfx12 numeric model; strict exact is unsupported pending gfx1250 captures.
 int rj_arith_v_cvt_f32_u32_w64_gfx1250(uint64_t flags, uint64_t exec_mask,

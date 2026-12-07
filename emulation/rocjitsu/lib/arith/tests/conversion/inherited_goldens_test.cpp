@@ -114,7 +114,7 @@ TEST(ConversionInheritedGoldens, Fp8Narrowing) {
       uint32_t *d = result;
       uint64_t flags =
           cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY | (test.saturate ? RJ_ARITH_FP16_OVFL : 0);
-      ASSERT_EQ(test.call(flags, 1, 0, &d, &a, &b), RJ_ARITH_SUCCESS);
+      ASSERT_EQ(test.call(flags, 1, 0, &d, &a, &b, nullptr), RJ_ARITH_SUCCESS);
       EXPECT_EQ(result[0], test.expected) << "input=" << test.input << " cpu=" << cpu;
     }
   }

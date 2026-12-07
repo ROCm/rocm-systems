@@ -57,19 +57,22 @@ void check_packed(Call call, PackedConversion operation, bool sdwa = false,
       modifiers, Exact,
       RJ_ARITH_FP_IEEE_MODE | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
           RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
-      sdwa ? RJ_ARITH_CVT_SDWA : 0, true, false, preserves_status);
+      sdwa ? RJ_ARITH_CVT_SDWA : 0, /*status_free=*/true,
+      /*reports_status=*/false, /*reports_silent=*/preserves_status);
 }
 
 } // namespace
 
 // Check paired 16-bit conversions and packed result ordering.
 TEST(ConversionCvtPkRtzF16F32W32Gfx11, Arithmetic) {
-  check_packed<32>(rj_arith_v_cvt_pk_rtz_f16_f32_w32, PackedConversion::HalfRtz, /*sdwa=*/true);
+  check_packed<32>(rj_arith_v_cvt_pk_rtz_f16_f32_w32, PackedConversion::HalfRtz, /*sdwa=*/true,
+                   /*preserves_status=*/true);
 }
 
 // Check paired 16-bit conversions and packed result ordering.
 TEST(ConversionCvtPkRtzF16F32W32Gfx12, Arithmetic) {
-  check_packed<32>(rj_arith_v_cvt_pk_rtz_f16_f32_w32_gfx12, PackedConversion::HalfRtz);
+  check_packed<32>(rj_arith_v_cvt_pk_rtz_f16_f32_w32_gfx12, PackedConversion::HalfRtz,
+                   /*sdwa=*/false, /*preserves_status=*/true);
 }
 
 // Check paired 16-bit conversions and packed result ordering.
@@ -94,12 +97,14 @@ TEST(ConversionCvtPkU16F32W32Gfx12, Arithmetic) {
 
 // Check paired 16-bit conversions and packed result ordering.
 TEST(ConversionCvtPkRtzF16F32W64Gfx11, Arithmetic) {
-  check_packed<64>(rj_arith_v_cvt_pk_rtz_f16_f32_w64, PackedConversion::HalfRtz, /*sdwa=*/true);
+  check_packed<64>(rj_arith_v_cvt_pk_rtz_f16_f32_w64, PackedConversion::HalfRtz, /*sdwa=*/true,
+                   /*preserves_status=*/true);
 }
 
 // Check paired 16-bit conversions and packed result ordering.
 TEST(ConversionCvtPkRtzF16F32W64Gfx12, Arithmetic) {
-  check_packed<64>(rj_arith_v_cvt_pk_rtz_f16_f32_w64_gfx12, PackedConversion::HalfRtz);
+  check_packed<64>(rj_arith_v_cvt_pk_rtz_f16_f32_w64_gfx12, PackedConversion::HalfRtz,
+                   /*sdwa=*/false, /*preserves_status=*/true);
 }
 
 // Check paired 16-bit conversions and packed result ordering.
