@@ -929,6 +929,9 @@ void MemoryAsyncBatchCopy::IndirectTest() {
                                                  HSA_AMD_MEMORY_COPY_OP_LINEAR_INDIRECT_SRCDST};
   const char* names[] = {"INDIRECT_SRC", "INDIRECT_DST", "INDIRECT_SRCDST"};
   constexpr size_t kSize = 4096;
+  // Slots are spaced wider than the copy size, so an over-copy past an entry
+  // lands in poisoned slack that is checked below instead of the next entry.
+  constexpr size_t kStride = 2 * kSize;
   constexpr uint32_t kEntries = 3;
 
   for (int multi = 0; multi < 2; ++multi) {
@@ -939,13 +942,13 @@ void MemoryAsyncBatchCopy::IndirectTest() {
       const uint32_t n = multi ? kEntries : 1;
       const std::string tag = std::string(names[t]) + (multi ? " multi" : " single");
 
-      uint8_t* h_src = static_cast<uint8_t*>(AllocHost(res, c, n * kSize));
+      uint8_t* h_src = static_cast<uint8_t*>(AllocHost(res, c, n * kStride));
       if (!h_src) return;
-      uint8_t* h_dst = static_cast<uint8_t*>(AllocHost(res, c, n * kSize));
+      uint8_t* h_dst = static_cast<uint8_t*>(AllocHost(res, c, n * kStride));
       if (!h_dst) return;
-      uint8_t* dev_src = static_cast<uint8_t*>(AllocDev(res, c, n * kSize));
+      uint8_t* dev_src = static_cast<uint8_t*>(AllocDev(res, c, n * kStride));
       if (!dev_src) return;
-      uint8_t* dev_dst = static_cast<uint8_t*>(AllocDev(res, c, n * kSize));
+      uint8_t* dev_dst = static_cast<uint8_t*>(AllocDev(res, c, n * kStride));
       if (!dev_dst) return;
       // The slots hold the addresses the SDMA engine reads at execution time.
       void** src_slots = static_cast<void**>(AllocHost(res, c, n * sizeof(void*)));
@@ -953,13 +956,13 @@ void MemoryAsyncBatchCopy::IndirectTest() {
       void** dst_slots = static_cast<void**>(AllocHost(res, c, n * sizeof(void*)));
       if (!dst_slots) return;
       ASSERT_TRUE(h_src && h_dst && dev_src && dev_dst && src_slots && dst_slots);
-      FillPattern(h_src, n * kSize, 9);
-      memset(h_dst, kPoison, n * kSize);
-      ASSERT_TRUE(Stage(res, dev_src, c.gpu, h_src, c.cpu, n * kSize));
-      ASSERT_TRUE(Stage(res, dev_dst, c.gpu, h_dst, c.cpu, n * kSize));
+      FillPattern(h_src, n * kStride, 9);
+      memset(h_dst, kPoison, n * kStride);
+      ASSERT_TRUE(Stage(res, dev_src, c.gpu, h_src, c.cpu, n * kStride));
+      ASSERT_TRUE(Stage(res, dev_dst, c.gpu, h_dst, c.cpu, n * kStride));
       for (uint32_t e = 0; e < n; ++e) {
-        src_slots[e] = dev_src + e * kSize;
-        dst_slots[e] = dev_dst + e * kSize;
+        src_slots[e] = dev_src + e * kStride;
+        dst_slots[e] = dev_dst + e * kStride;
       }
 
       hsa_signal_t done;
@@ -970,8 +973,10 @@ void MemoryAsyncBatchCopy::IndirectTest() {
       MultiEntry m;
       if (multi) {
         for (uint32_t e = 0; e < n; ++e) {
-          m.Add(ind_src ? static_cast<void*>(&src_slots[e]) : static_cast<void*>(dev_src + e * kSize),
-                ind_dst ? static_cast<void*>(&dst_slots[e]) : static_cast<void*>(dev_dst + e * kSize),
+          m.Add(ind_src ? static_cast<void*>(&src_slots[e])
+                        : static_cast<void*>(dev_src + e * kStride),
+                ind_dst ? static_cast<void*>(&dst_slots[e])
+                        : static_cast<void*>(dev_dst + e * kStride),
                 c.gpu, kSize);
         }
         op.src_list = m.src.data();
@@ -995,9 +1000,14 @@ void MemoryAsyncBatchCopy::IndirectTest() {
       }
       ASSERT_TRUE(WaitDone(res, done, tag.c_str()));
 
-      memset(h_dst, 0, n * kSize);
-      ASSERT_TRUE(Stage(res, h_dst, c.cpu, dev_dst, c.gpu, n * kSize));
-      ASSERT_TRUE(SameBytes(h_dst, h_src, n * kSize, tag));
+      memset(h_dst, 0, n * kStride);
+      ASSERT_TRUE(Stage(res, h_dst, c.cpu, dev_dst, c.gpu, n * kStride));
+      for (uint32_t e = 0; e < n; ++e) {
+        const std::string what = tag + " entry " + std::to_string(e);
+        ASSERT_TRUE(SameBytes(h_dst + e * kStride, h_src + e * kStride, kSize, what));
+        ASSERT_TRUE(IsPoison(h_dst + e * kStride + kSize, kStride - kSize))
+            << what << " was written past the copy size";
+      }
     }
   }
 }
