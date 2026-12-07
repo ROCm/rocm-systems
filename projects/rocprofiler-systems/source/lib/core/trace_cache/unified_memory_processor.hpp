@@ -7,6 +7,7 @@
 #include "core/trace_cache/sample_processor_interface.hpp"
 #include "core/trace_cache/sample_type.hpp"
 #include "library/pmc/collectors/hipfile/sample.hpp"
+#include "library/pmc/collectors/nic/sample.hpp"
 
 #include <algorithm>
 #include <sys/types.h>
@@ -152,6 +153,7 @@ public:
     void handle(const scratch_memory_sample&) override {}
     void handle(const gpu_pmc_sample&) override {}
     void handle(const ainic_pmc_sample&) override {}
+    void handle(const nic_pmc_sample&) override {}
     void handle(const cpu_pmc_sample&) override {}
     void handle(const gpu_perf_counter_sample&) override {}
     void handle(const hipfile_pmc_sample&) override {}

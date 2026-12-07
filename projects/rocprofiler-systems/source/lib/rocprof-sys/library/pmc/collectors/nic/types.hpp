@@ -21,6 +21,18 @@ using backend::rdma_info;
 using backend::stat_view;
 
 /**
+ * @brief One counter of one RDMA port read.
+ */
+struct counter_value
+{
+    std::uint64_t counter_id = 0;  ///< per NIC; the event_code of the counter's pmc_info
+    std::uint64_t value      = 0;
+};
+
+static_assert(sizeof(counter_value) == 2 * sizeof(std::uint64_t),
+              "counter_value is cached as raw bytes and must not have padding");
+
+/**
  * @brief Bitfield union for selecting which NIC RDMA metrics to collect.
  *
  * Bit positions (for value access):
