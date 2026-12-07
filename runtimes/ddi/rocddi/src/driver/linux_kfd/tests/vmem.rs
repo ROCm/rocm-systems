@@ -5,8 +5,9 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use super::super::{connection, memory, sysfs};
+use super::super::{DeviceState, LinuxKfdDriver, connection, memory, sysfs};
 use super::*;
+use crate::driver::VirtualMemoryOperations;
 use std::fs::{File, OpenOptions};
 use std::os::fd::{AsRawFd, IntoRawFd};
 use std::sync::Arc;
@@ -192,6 +193,17 @@ fn detached_allocation_flags_reach_kfd_and_release_the_handle() {
             MemoryKind::System,
             execute,
             uapi::GTT | uapi::COHERENT | uapi::EXECUTABLE,
+        ),
+        (
+            MemoryKind::DeviceLocal {
+                host_visible: false,
+                coherent: true,
+                extended_coherent: true,
+                uncached: false,
+                contiguous: false,
+            },
+            default,
+            uapi::VRAM | uapi::COHERENT | uapi::EXT_COHERENT,
         ),
         (local(false), default, uapi::VRAM),
         (local(false), execute, uapi::VRAM | uapi::EXECUTABLE),
@@ -479,4 +491,200 @@ fn ambiguous_syncobj_destroy_quarantines_the_id_and_render_vm() {
             drm::destroy_syncobj(render, replacement).unwrap();
         },
     );
+}
+
+#[test]
+fn fabric_transport_preserves_all_handle_bytes_and_transfers_file_ownership() {
+    use drm::TestCall::{ExportFabric, ImportFabric};
+    let (vm, _, _) = fixture();
+    let device = DeviceState {
+        vm,
+        native: node(),
+        asic_family_id: 0,
+        gpu_counter_frequency_hz: 0,
+    };
+    let file = backing_file();
+    let id = os_file::dma_buf_file_info(&file).unwrap().physical_id;
+    let value = [0xff, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 0x80];
+    drm::with_script(
+        [ExportFabric { gem: 9, value }, ImportFabric { value, file }],
+        || {
+            let render = device.vm.render().unwrap();
+            assert!(drm::export_fabric_handle(render, 0).is_err());
+            let bytes = drm::export_fabric_handle(render, 9).unwrap();
+            assert_eq!(bytes, value);
+            let mut imported = LinuxKfdDriver::new()
+                .import_fabric_virtual_memory(&device, bytes)
+                .unwrap();
+            assert_eq!(imported.info().physical_backing_id, id);
+            assert_eq!(
+                LinuxKfdDriver::fabric_virtual_memory_ready(&imported)
+                    .unwrap_err()
+                    .kind(),
+                ErrorKind::Unsupported
+            );
+            assert_eq!(
+                LinuxKfdDriver::export_fabric_virtual_memory(&imported)
+                    .unwrap_err()
+                    .kind(),
+                ErrorKind::Unsupported
+            );
+            let export = LinuxKfdDriver::export_virtual_memory(&imported).unwrap();
+            imported.free().unwrap();
+            assert!(imported.export_dma_buf().is_err());
+            assert!(imported.export_fabric_handle().is_err());
+            assert_eq!(
+                os_file::dma_buf_file_info(&File::from(export.into_fd()))
+                    .unwrap()
+                    .physical_id,
+                id
+            );
+        },
+    );
+}
+
+#[test]
+fn two_reservations_share_a_gem_until_the_last_alias_retires() {
+    use drm::TestCall::*;
+    let (vm, first, memory) = fixture();
+    let second = KfdVirtualAddress::reserve(vm.address_range(), page(), page(), 0).unwrap();
+    let alias = KfdVirtualMemory::import(memory.dma_buf().unwrap().as_raw_fd()).unwrap();
+    drm::with_script(
+        [
+            ImportGem(11),
+            CreateSyncobj(7),
+            Map(Ok(())),
+            Wait(Ok(())),
+            Map(Ok(())),
+            Wait(Ok(())),
+            Unmap(Ok(())),
+            Wait(Ok(())),
+            Unmap(Ok(())),
+            Wait(Ok(())),
+            CloseGem(Ok(())),
+            DestroySyncobj,
+        ],
+        || {
+            let map = |physical: &KfdVirtualMemory, address: &KfdVirtualAddress| {
+                KfdVirtualDeviceMapping::create(
+                    physical,
+                    address,
+                    vm.clone(),
+                    address.address(),
+                    0,
+                    page(),
+                    DeviceAccess::READ,
+                )
+                .unwrap()
+            };
+            let mut a = map(&memory, &first);
+            let mut b = map(&alias, &second);
+            assert_eq!(vm.vmem.lock().unwrap().gems[0].references, 2);
+            a.free().unwrap();
+            let render = vm.render().unwrap();
+            {
+                let mut state = vm.vmem.lock().unwrap();
+                assert_eq!(state.gems[0].references, 1);
+                assert!(state.close(render).is_err());
+            }
+            b.free().unwrap();
+            vm.vmem.lock().unwrap().close(render).unwrap();
+        },
+    );
+}
+
+#[test]
+fn rejected_vm_updates_before_submission_leave_both_owners_reusable() {
+    use drm::TestCall::*;
+    let (vm, address, memory) = fixture();
+    drm::with_script(
+        [
+            ImportGem(1),
+            CreateSyncobj(0),
+            CloseGem(Ok(())),
+            ImportGem(2),
+            CreateSyncobj(7),
+            CloseGem(Ok(())),
+            ImportGem(3),
+            Map(Ok(())),
+            Wait(Ok(())),
+            Unmap(Ok(())),
+            Wait(Ok(())),
+            CloseGem(Ok(())),
+            DestroySyncobj,
+        ],
+        || {
+            let map = || {
+                KfdVirtualDeviceMapping::create(
+                    &memory,
+                    &address,
+                    vm.clone(),
+                    address.address(),
+                    0,
+                    page(),
+                    DeviceAccess::READ,
+                )
+            };
+            assert!(map().is_err());
+            assert!(vm.vmem.lock().unwrap().gems.is_empty());
+            // Model the last representable timeline point. Neither a failed map
+            // nor a failed unmap can submit a wrapped point to DRM.
+            vm.vmem.lock().unwrap().next_point = u64::MAX;
+            assert!(map().is_err());
+            {
+                let mut state = vm.vmem.lock().unwrap();
+                assert!(state.gems.is_empty());
+                assert!(state.pending_maps.is_empty());
+                assert_eq!(state.next_point, u64::MAX);
+                state.next_point = 0;
+            }
+            let mut mapping = map().unwrap();
+            vm.vmem.lock().unwrap().next_point = u64::MAX;
+            assert!(mapping.free().is_err());
+            assert!(mapping.mapped && !mapping.uncertain);
+            assert!(mapping.pending_unmap.is_none());
+            vm.vmem.lock().unwrap().next_point = 1;
+            mapping.free().unwrap();
+            vm.vmem.lock().unwrap().close(vm.render().unwrap()).unwrap();
+        },
+    );
+}
+
+#[test]
+fn diagnostic_host_view_uses_only_the_live_mapped_subrange() {
+    let (vm, _, memory) = fixture();
+    let driver = LinuxKfdDriver::new();
+    assert!(
+        driver
+            .reserve_virtual_address(vm.address_range(), page() - 1, page(), 0)
+            .is_err()
+    );
+    let mut range = driver
+        .reserve_virtual_address(vm.address_range(), 2 * page(), page(), 0)
+        .unwrap();
+    let address = range.address() + page();
+    let map = |permissions| {
+        LinuxKfdDriver::map_virtual_host(&memory, &range, address, 0, page(), permissions)
+    };
+    assert_eq!(
+        map(DeviceAccess::EXECUTE).err().unwrap().kind(),
+        ErrorKind::InvalidArgument
+    );
+    let mut host = map(DeviceAccess::READ).unwrap();
+    let view = LinuxKfdDriver::diagnostic_virtual_host_mapping(&host).unwrap();
+    assert_eq!(view.address(), address);
+    assert_eq!(view.size(), page());
+    assert_eq!(view.host_address(), Some(usize::try_from(address).unwrap()));
+    LinuxKfdDriver::set_virtual_host_mapping_permissions(
+        &mut host,
+        DeviceAccess::READ | DeviceAccess::WRITE,
+    )
+    .unwrap();
+    LinuxKfdDriver::free_virtual_host_mapping(&mut host).unwrap();
+    assert!(LinuxKfdDriver::diagnostic_virtual_host_mapping(&host).is_err());
+    assert!(
+        LinuxKfdDriver::set_virtual_host_mapping_permissions(&mut host, DeviceAccess::READ)
+            .is_err()
+    );
+    LinuxKfdDriver::free_virtual_address(&mut range).unwrap();
 }

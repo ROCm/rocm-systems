@@ -568,35 +568,49 @@ mod tests {
         file
     }
 
+    fn node(index: usize) -> sysfs::KfdNode {
+        sysfs::KfdNode {
+            debug: sysfs::KfdDebugProperties::default(),
+            host_atomics: false,
+            node: u32::try_from(index).unwrap() + 1,
+            gpu_id: u32::try_from(index).unwrap() + 42,
+            render_minor: Some(u32::try_from(index).unwrap() + 128),
+            unique_id: Some(index as u64 + 123),
+            identity: [u8::try_from(index).unwrap(); 16],
+            queues: sysfs::KfdQueueProperties {
+                gfx_target: 120_001,
+                target_profile: crate::topology::GpuTargetProfile::Gfx1201,
+                xcc_count: 1,
+                ..sysfs::KfdQueueProperties::default()
+            },
+            local_memory_bytes: 1 << 30,
+            public_memory_bytes: 0,
+        }
+    }
+
     fn fixtures() -> [Shared<DeviceVm>; 2] {
+        fixtures_with_info(page(), 42, uapi::GTT)
+    }
+
+    fn fixtures_with_info(size: u64, gpu_id: u32, flags: u32) -> [Shared<DeviceVm>; 2] {
         let kfd = Shared::new(connection::Kfd::with_hook(
             File::open("/dev/null").unwrap(),
-            Arc::new(|call| {
-                if let connection::Call::Wait(args, _) = call {
-                    args.result = uapi::WAIT_TIMEOUT;
+            Arc::new(move |call| {
+                match call {
+                    connection::Call::Wait(args, _) => args.result = uapi::WAIT_TIMEOUT,
+                    connection::Call::DmaBufInfo(args, _) => {
+                        args.size = size;
+                        args.gpu_id = gpu_id;
+                        args.flags = flags;
+                    }
+                    _ => (),
                 }
                 Ok(())
             }),
         ))
         .unwrap();
         std::array::from_fn(|index| {
-            let node = sysfs::KfdNode {
-                debug: sysfs::KfdDebugProperties::default(),
-                host_atomics: false,
-                node: u32::try_from(index).unwrap() + 1,
-                gpu_id: u32::try_from(index).unwrap() + 42,
-                render_minor: Some(u32::try_from(index).unwrap() + 128),
-                unique_id: Some(index as u64 + 123),
-                identity: [u8::try_from(index).unwrap(); 16],
-                queues: sysfs::KfdQueueProperties {
-                    gfx_target: 120_001,
-                    target_profile: crate::topology::GpuTargetProfile::Gfx1201,
-                    xcc_count: 1,
-                    ..sysfs::KfdQueueProperties::default()
-                },
-                local_memory_bytes: 1 << 30,
-                public_memory_bytes: 0,
-            };
+            let node = node(index);
             let mut vm = memory::queue_fixture(kfd.clone(), backing(), node);
             Shared::get_mut(&mut vm).unwrap().system_dma_buf_import = true;
             vm
@@ -616,6 +630,151 @@ mod tests {
             page(),
             DeviceAccess::READ | DeviceAccess::WRITE,
         )
+    }
+
+    fn coherent_gtt() -> drm::GemCreateInfo {
+        drm::GemCreateInfo {
+            size: page(),
+            alignment: page(),
+            domains: drm::GEM_DOMAIN_GTT,
+            flags: drm::GEM_CREATE_COHERENT | drm::GEM_CREATE_UNCACHED,
+        }
+    }
+
+    #[test]
+    fn system_import_requires_matching_kfd_and_drm_facts_before_mapping() {
+        use drm::TestCall::{GemInfo, ImportGem, ListGems, OpenRender};
+        let source = backing();
+        let import = |owner: Shared<DeviceVm>| {
+            DrmImportedSystem::create(
+                owner,
+                std::iter::empty(),
+                source.as_raw_fd(),
+                0,
+                page(),
+                page(),
+                DeviceAccess::READ,
+            )
+        };
+        for (size, gpu, flags, expected) in [
+            (page(), 43, uapi::GTT, ErrorKind::Unsupported),
+            (page(), 42, uapi::VRAM, ErrorKind::Unsupported),
+            (page() * 2, 42, uapi::GTT, ErrorKind::DriverContract),
+        ] {
+            let [owner, _] = fixtures_with_info(size, gpu, flags);
+            drm::with_script([], || {
+                assert_eq!(import(owner).err().unwrap().kind(), expected);
+            });
+        }
+
+        let [owner, _] = fixtures();
+        let good = coherent_gtt();
+        let qualify = |info| [OpenRender(128), ImportGem(17), GemInfo(17, info)];
+        for info in [
+            drm::GemCreateInfo {
+                size: page() * 2,
+                ..good
+            },
+            drm::GemCreateInfo { domains: 0, ..good },
+            drm::GemCreateInfo {
+                flags: drm::GEM_CREATE_COHERENT,
+                ..good
+            },
+            drm::GemCreateInfo {
+                flags: good.flags | drm::GEM_CREATE_NO_CPU_ACCESS,
+                ..good
+            },
+        ] {
+            drm::with_script(qualify(info), || {
+                assert_eq!(
+                    import(owner.clone()).err().unwrap().kind(),
+                    ErrorKind::Unsupported
+                );
+            });
+        }
+
+        // A foreign PRIME attachment and a disappeared handle have different
+        // meanings even though the backing flags alone would qualify both.
+        for (entries, expected) in [
+            (&[(17_u32, true)], ErrorKind::Unsupported),
+            (&[(18, false)], ErrorKind::DriverContract),
+        ] {
+            drm::with_script(
+                qualify(good)
+                    .into_iter()
+                    .chain([ListGems(entries), ListGems(entries)]),
+                || {
+                    assert_eq!(import(owner.clone()).err().unwrap().kind(), expected);
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn growing_handle_snapshot_is_retried_before_publishing_system_import() {
+        use super::super::{DeviceState, LinuxKfdDriver};
+        use drm::TestCall::*;
+        let [owner, _] = fixtures_with_info(page(), 42, uapi::GTT | uapi::PUBLIC);
+        let device = DeviceState {
+            vm: owner.clone(),
+            native: node(0),
+            asic_family_id: 0,
+            gpu_counter_frequency_hz: 0,
+        };
+        let driver = LinuxKfdDriver::new();
+        let source = backing();
+        let import = |devices: &[&DeviceState], offset, size, permissions| {
+            driver.import_system_dma_buf(
+                devices,
+                source.as_raw_fd(),
+                offset,
+                size,
+                page(),
+                permissions,
+            )
+        };
+        for result in [
+            import(&[], 0, page(), DeviceAccess::READ),
+            import(&[&device], page(), 1, DeviceAccess::READ),
+            import(&[&device], 0, 1, DeviceAccess::WRITE),
+        ] {
+            assert_eq!(result.err().unwrap().kind(), ErrorKind::InvalidArgument);
+        }
+        drm::with_script(
+            [
+                OpenRender(128),
+                ImportGem(17),
+                GemInfo(17, coherent_gtt()),
+                ListGems(&[(8, true)]),
+                ListGems(&[(8, true), (17, false)]),
+                ListGems(&[(8, true), (17, false)]),
+                ImportGem(24),
+                CreateSyncobj(3),
+                Map(Ok(())),
+                Wait(Ok(())),
+                Unmap(Ok(())),
+                Wait(Ok(())),
+                CloseGem(Ok(())),
+                DestroySyncobj,
+            ],
+            || {
+                let mut allocation =
+                    import(&[&device, &device], 0, 17, DeviceAccess::READ).unwrap();
+                assert_eq!(allocation.cached_info().size, 17);
+                assert_eq!(allocation.cached_info().native_size, page());
+                assert!(allocation.export_ipc_memory().is_err());
+                assert!(allocation.signal_event_page_handle(&owner).is_err());
+                assert!(allocation.retain_signal_event_page().is_err());
+                allocation.set_access(&[&owner]).unwrap();
+                allocation.free().unwrap();
+                owner
+                    .vmem
+                    .lock()
+                    .unwrap()
+                    .close(owner.render().unwrap())
+                    .unwrap();
+            },
+        );
     }
 
     #[test]
