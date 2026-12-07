@@ -709,6 +709,7 @@ struct ncclComm {
   struct ncclProxyConnector* gproxyConn;
   struct ncclIntruQueue<struct ncclCommCallback, &ncclCommCallback::next> legacyRegCleanupQueue;
   bool peerInfoValid;
+  bool rasInitRootUnavailable; // [RCCL] Bootstrap received no RAS address from rank 0.
   int minNetCount; // Minimum number of network devices local to a rank
   float minLocalNetBw; // Minimum total network bandwidth local to a GPU
   float minNetBw; // Minimum bw of any network device local to a rank

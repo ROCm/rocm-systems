@@ -116,8 +116,12 @@ The report is printed to the standard output of the process that hosts rank 0
 of the communicator, not to ``NCCL_DEBUG_FILE``. That process prints the
 header while the communicator is being created. The results and the
 ``completed`` line follow from the RAS thread shortly after, usually after
-the initialization call has returned. If a process exits or destroys the
-communicator right after creating it, the report can be incomplete.
+the initialization call has returned. During normal communicator teardown,
+each rank waits for its local data to be collected. If a RAS link cannot
+deliver the request, teardown continues after at most 5 seconds multiplied by
+``NCCL_RAS_TIMEOUT_FACTOR``, and the report may be incomplete. An abort
+skips this wait. If bootstrap reports that rank 0 has no RAS address,
+the other ranks skip the wait as well.
 
 Diagnostics are informational. A reported difference does not make
 communicator initialization fail, and the communicator remains usable.

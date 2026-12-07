@@ -572,8 +572,8 @@ static void runRasCases(const std::vector<RasCase>& cases)
     EXPECT_TRUE(ProcessIsolatedTestRunner::executeAllTests()) << "One or more isolated tests failed";
 }
 
-// Starts one env-mismatch worker: a fresh image of this binary running RasDiagnosticsWorker.Run as the given rank.
-static pid_t spawnWorker(int rank, const std::string& uidHex, const std::string& outPath)
+// Starts one rank in a fresh image of this binary.
+static pid_t spawnWorker(int rank, const std::string& uidHex, const std::string& outPath, const char* workerTest)
 {
     const pid_t pid = fork();
     if(pid != 0)
@@ -582,7 +582,7 @@ static pid_t spawnWorker(int rank, const std::string& uidHex, const std::string&
     setenv(kEnvWorkerUid, uidHex.c_str(), 1);
     setenv(kEnvWorkerOut, outPath.c_str(), 1);
     setenv(kMarkerVar, rank == 0 ? "r0" : "r1", 1);
-    std::string filter = "--gtest_filter=RasDiagnosticsWorker.Run";
+    std::string filter = std::string("--gtest_filter=RasDiagnosticsWorker.") + workerTest;
     char argv0[]       = "rccl-UnitTests";
     char color[]       = "--gtest_color=no";
     char* argv[]       = {argv0, filter.data(), color, nullptr};
@@ -832,9 +832,9 @@ TEST_F(RasDiagnostics, ReportsCommunicatorPathTypes)
 // The environment check compares every NCCL_* variable across the ranks of a communicator. Two processes, one rank
 // each, differ in one variable: the report names the variable, the value of each rank and the number of differing
 // variables, and the other checks still pass.
-TEST_F(RasDiagnostics, EnvMismatchAcrossProcesses)
+static void checkTwoRankReport(const char* caseName, const char* workerTest)
 {
-    runRasCases({{"EnvMismatchAcrossProcesses", 2, []() {
+    runRasCases({{caseName, 2, [workerTest]() {
         ASSERT_GT(setRasEnv(true), 0);
         ncclUniqueId id;
         ASSERT_EQ(ncclGetUniqueId(&id), ncclSuccess);
@@ -848,7 +848,7 @@ TEST_F(RasDiagnostics, EnvMismatchAcrossProcesses)
         std::vector<pid_t> pids;
         for(int rank = 0; rank < 2; ++rank)
         {
-            const pid_t pid = spawnWorker(rank, uidHex, outPath);
+            const pid_t pid = spawnWorker(rank, uidHex, outPath, workerTest);
             if(pid <= 0)
             {
                 ADD_FAILURE() << "fork failed for rank " << rank << ": " << strerror(errno);
@@ -880,14 +880,21 @@ TEST_F(RasDiagnostics, EnvMismatchAcrossProcesses)
     }}});
 }
 
-// Worker of EnvMismatchAcrossProcesses; skips unless started by it. Rank 0 captures its stdout until the report is
-// complete and writes it to the coordinator's file. The AllReduce afterwards keeps rank 1 (and its RAS thread) alive
-// until rank 0 has the report, and checks that the communicator still works.
-TEST(RasDiagnosticsWorker, Run)
+TEST_F(RasDiagnostics, EnvMismatchAcrossProcesses)
+{
+    checkTwoRankReport("EnvMismatchAcrossProcesses", "Run");
+}
+
+TEST_F(RasDiagnostics, NonRootDestroyAfterInit)
+{
+    checkTwoRankReport("NonRootDestroyAfterInit", "DestroyAfterInit");
+}
+
+static void runReportWorker(bool destroyAfterInit)
 {
     const char* rankEnv = getenv(kEnvWorkerRank);
     if(rankEnv == nullptr)
-        GTEST_SKIP() << "worker entry point, driven by RasDiagnostics.EnvMismatchAcrossProcesses";
+        GTEST_SKIP() << "worker entry point for the two-rank RAS tests";
     const int rank        = atoi(rankEnv);
     const char* uidEnv    = getenv(kEnvWorkerUid);
     const char* outEnv    = getenv(kEnvWorkerOut);
@@ -909,6 +916,11 @@ TEST(RasDiagnosticsWorker, Run)
     if(res != ncclSuccess && capture)
         capture->restore();
     ASSERT_EQ(res, ncclSuccess) << "ncclCommInitRank: " << ncclGetErrorString(res);
+    if(destroyAfterInit && rank == 1)
+    {
+        ASSERT_EQ(ncclCommDestroy(comm), ncclSuccess);
+        return;
+    }
     const auto commGuard = RCCLTestGuards::makeCommAutoGuard(comm);
     if(rank == 0)
     {
@@ -916,6 +928,8 @@ TEST(RasDiagnosticsWorker, Run)
         capture->restore();
         EXPECT_EQ(report.count(kRasDone), 1) << report.dump();
         std::ofstream(outEnv) << capture->read();
+        if(destroyAfterInit)
+            return;
     }
 
     float* buf         = nullptr;
@@ -930,6 +944,16 @@ TEST(RasDiagnosticsWorker, Run)
     HIP_CHECK(hipStreamSynchronize(stream));
     HIP_CHECK(hipMemcpy(&value, buf, sizeof(float), hipMemcpyDeviceToHost));
     EXPECT_EQ(value, 3.0f);
+}
+
+TEST(RasDiagnosticsWorker, Run)
+{
+    runReportWorker(false);
+}
+
+TEST(RasDiagnosticsWorker, DestroyAfterInit)
+{
+    runReportWorker(true);
 }
 
 // The on-demand report includes the rdma_topo result and keeps unavailable-tool details out of its summary.

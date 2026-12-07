@@ -350,6 +350,15 @@ TEST_F(RasMicrotest, DiagInitExpectIsIgnoredWhenRasIsDisabled) {
   EXPECT_TRUE(rasDiagInitWaits.empty());
 }
 
+TEST_F(RasMicrotest, DiagInitDoesNotArmWaitWhenRankZeroHasNoRasAddress) {
+  rasInitialized = true;
+  DiagInitComm c(0x99);
+  c.comm.rank = 1;
+  c.comm.rasInitRootUnavailable = true;
+  ncclRasCommExpectDiagnostics(&c.comm);
+  EXPECT_TRUE(rasDiagInitWaits.empty());
+}
+
 TEST_F(RasMicrotest, DiagInitWaitWithoutExpectReturnsImmediately) {
   rasInitialized = true;
   g_rasTimeoutFactorNs = [](int64_t) -> int64_t { return INT64_C(60) * CLOCK_UNITS_PER_SEC; };

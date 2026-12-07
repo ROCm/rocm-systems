@@ -271,7 +271,7 @@ static void rasDiagInitDropDone(const struct ncclComm* comm) {
 // [RCCL] Invoked on every rank when NCCL_RUN_RAS_DIAGNOSTICS=1, before rank 0 starts the init-time diagnostics.
 void ncclRasCommExpectDiagnostics(const struct ncclComm* comm) {
   struct rasCommId commId;
-  if (!rasInitialized || ncclParamRasEnable() != 1) return;
+  if (!rasInitialized || ncclParamRasEnable() != 1 || comm->rasInitRootUnavailable) return;
   rasDiagInitCommId(comm, &commId);
   std::lock_guard<std::mutex> lock(rasDiagInitMutex);
   if (rasDiagInitDoneHas(&commId)) return;

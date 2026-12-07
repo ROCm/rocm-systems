@@ -770,6 +770,7 @@ TEST_F(BootstrapMicrotest, Init_RasOffOrFailingIsSkippedWithoutFailingInit) {
   ASSERT_EQ(ncclSuccess, InitRanks(2));
   EXPECT_EQ(2, g_rasCommInits);
   EXPECT_TRUE(g_rasAdded.empty());
+  EXPECT_TRUE(Comm(1)->rasInitRootUnavailable);
   EXPECT_TRUE(AllOk(CloseRanks()));
 
   ranks_.clear();
