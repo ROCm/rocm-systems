@@ -9,6 +9,7 @@ import pytest
 
 from amdisa.codegen.execute import ExecuteContext
 from amdisa.codegen.execute.rj_arith_division import DIVISION_NAMES, gen_division
+from rj_arith_headers import assert_routes_symbol, assert_routes_to
 
 
 def context(arch, name, dst, src, is_vop3, result_writer=None):
@@ -26,7 +27,7 @@ def context(arch, name, dst, src, is_vop3, result_writer=None):
     )
 
 
-@pytest.mark.parametrize('arch', ['rdna3', 'rdna4'])
+@pytest.mark.parametrize('arch', ['rdna3', 'rdna3_5', 'rdna4'])
 @pytest.mark.parametrize('name', sorted(DIVISION_NAMES))
 def test_division_operands_and_guest_policy(arch, name):
     scale = '_SCALE_' in name
@@ -34,8 +35,7 @@ def test_division_operands_and_guest_policy(arch, name):
     body = gen_division(context(arch, name, dst, ['a', 'b', 'c'], True))
     arch_suffix = '_gfx12' if arch == 'rdna4' else ''
     api = 'rj_arith_' + name.lower()
-    assert api + '_w32' + arch_suffix in body
-    assert api + '_w64' + arch_suffix in body
+    assert_routes_to(body, api, arch_suffix)
     assert 'vdst, a, b, c' in body
     assert ('write_wave_mask_scalar(sdst' in body) == scale
     assert ('RJ_ARITH_ALU_ABS_A' in body) == (not scale)
@@ -57,16 +57,14 @@ def test_division_operands_and_guest_policy(arch, name):
             )
             is None
         )
-    for excluded_arch in ('cdna2', 'rdna3_5'):
-        assert (
-            gen_division(context(excluded_arch, name, dst, ['a', 'b', 'c'], True))
-            is None
-        )
+    assert gen_division(context('rv64i', name, dst, ['a', 'b', 'c'], True)) is None
     assert gen_division(context(arch, name, dst, ['a', 'b'], True)) is None
     assert gen_division(context(arch, name, dst, ['a', 'b', 'c'], False)) is None
 
 
-@pytest.mark.parametrize('arch', ['rdna3', 'rdna4', 'cdna3', 'cdna4', 'cdna5'])
+@pytest.mark.parametrize(
+    'arch', ['rdna3', 'rdna3_5', 'rdna4', 'cdna3', 'cdna4', 'cdna5']
+)
 def test_generated_division_handlers_use_rj_arith(arch):
     root = (
         Path(__file__).resolve().parents[3]
@@ -105,9 +103,10 @@ def test_cdna_fmas_guest_policy(arch, width):
     body = gen_division(
         context(arch, f'V_DIV_FMAS_F{width}', ['vdst'], ['a', 'b', 'c'], True)
     )
-    suffix = 'gfx1250' if arch == 'cdna5' else 'gfx942'
-    assert f'rj_arith_v_div_fmas_f{width}_w32_{suffix}' in body
-    assert f'rj_arith_v_div_fmas_f{width}_w64_gfx942' in body
+    suffix = 'gfx1250' if arch == 'cdna5' else 'gfx950' if arch == 'cdna4' else 'gfx942'
+    wide_suffix = 'gfx950' if arch == 'cdna4' else 'gfx942'
+    assert_routes_symbol(body, f'rj_arith_v_div_fmas_f{width}_w32_{suffix}')
+    assert_routes_symbol(body, f'rj_arith_v_div_fmas_f{width}_w64_{wide_suffix}')
     assert f'/*rdna3=*/{str(arch != "cdna5").lower()}' in body
     assert 'DivisionOperation::Fmas' in body
     assert 'vdst, a, b, c' in body
@@ -120,7 +119,8 @@ def test_cdna_scale_preserves_inactive_condition(arch, width):
     body = gen_division(
         context(arch, name, ['vdst', 'sdst'], ['a', 'b', 'c'], True, 'commit_result')
     )
-    assert f'rj_arith_v_div_scale_f{width}_w32_gfx942' in body
+    scale_suffix = 'gfx950' if arch == 'cdna4' else 'gfx942'
+    assert_routes_symbol(body, f'rj_arith_v_div_scale_f{width}_w32_{scale_suffix}')
     assert 'commit_result, /*preserve_inactive_condition=*/true' in body
     assert 'RJ_ARITH_ALU_ABS_A' not in body
     root = (
@@ -131,7 +131,9 @@ def test_cdna_scale_preserves_inactive_condition(arch, width):
     source = '\n'.join(p.read_text() for p in root.glob('vop3_exec*.cpp'))
     start = source.index(f'void VDivScaleF{width}Vop3SdstEnc::execute_impl')
     end = source.index('\n}', start)
-    assert f'rj_arith_v_div_scale_f{width}_w32_gfx942' in source[start:end]
+    assert_routes_symbol(
+        source[start:end], f'rj_arith_v_div_scale_f{width}_w32_{scale_suffix}'
+    )
     assert '/*preserve_inactive_condition=*/true' in source[start:end]
 
 
@@ -141,9 +143,10 @@ def test_cdna_fixup_policy(arch, width):
     body = gen_division(
         context(arch, f'V_DIV_FIXUP_F{width}', ['vdst'], ['a', 'b', 'c'], True)
     )
-    suffix = 'gfx1250' if arch == 'cdna5' else 'gfx942'
-    assert f'rj_arith_v_div_fixup_f{width}_w32_{suffix}' in body
-    assert f'rj_arith_v_div_fixup_f{width}_w64_gfx942' in body
+    suffix = 'gfx1250' if arch == 'cdna5' else 'gfx950' if arch == 'cdna4' else 'gfx942'
+    wide_suffix = 'gfx950' if arch == 'cdna4' else 'gfx942'
+    assert_routes_symbol(body, f'rj_arith_v_div_fixup_f{width}_w32_{suffix}')
+    assert_routes_symbol(body, f'rj_arith_v_div_fixup_f{width}_w64_{wide_suffix}')
     assert f'/*rdna3=*/{str(arch != "cdna5").lower()}' in body
     if width == 16:
         # Ordinary FIXUP uses true16 writes; only LEGACY clears the other half.
@@ -157,8 +160,8 @@ def test_legacy_half_fixup_uses_cdna_policy(arch):
     body = gen_division(
         context(arch, 'V_DIV_FIXUP_LEGACY_F16', ['d'], ['a', 'b', 'c'], True)
     )
-    for wave in (32, 64):
-        assert f'rj_arith_v_div_fixup_legacy_f16_w{wave}' in body
+    legacy_suffix = '_gfx950' if arch == 'cdna4' else ''
+    assert_routes_to(body, 'rj_arith_v_div_fixup_legacy_f16', legacy_suffix)
     assert '/*rdna3=*/true' in body
     assert '/*low_dst_zeroes_high=*/true' in body
     for letter in 'ABCD':
@@ -169,3 +172,27 @@ def test_legacy_half_fixup_uses_cdna_policy(arch):
         )
         is None
     )
+
+
+@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2'])
+@pytest.mark.parametrize('name', sorted(DIVISION_NAMES))
+def test_older_division_reuses_the_inherited_model(arch, name):
+    scale = '_SCALE_' in name
+    dst = ['d', 'condition'] if scale else ['d']
+    body = gen_division(context(arch, name, dst, ['a', 'b', 'c'], True))
+    for wave in (32, 64):
+        assert f'rj_arith_{name.lower()}_w{wave}_gfx942,' in body
+    assert 'rdna3=*/true' in body
+    assert ('preserve_inactive_condition=*/true' in body) == scale
+    if name.endswith('F16'):
+        assert 'low_dst_zeroes_high=*/false' in body
+
+
+@pytest.mark.parametrize('arch', ['cdna1', 'cdna2'])
+def test_older_legacy_half_fixup_clears_only_its_low_write(arch):
+    body = gen_division(
+        context(arch, 'V_DIV_FIXUP_LEGACY_F16', ['d'], ['a', 'b', 'c'], True)
+    )
+    assert 'rj_arith_v_div_fixup_legacy_f16_w32,' in body
+    assert 'rj_arith_v_div_fixup_legacy_f16_w64,' in body
+    assert 'low_dst_zeroes_high=*/true' in body

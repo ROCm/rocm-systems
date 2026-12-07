@@ -47,7 +47,7 @@ SimulationEngine                           (simdojo - owns topology)
 └── Topology
     └── VirtualMachine                     (CompositeComponent - topology root)
         ├── SimulatedKfd driver_            (owned member, not a child component)
-        ├── FabricEndpoint ("fabric")        (VM-owned local peer transport)
+        ├── PeerMemoryFabric ("fabric")        (VM-owned local peer transport)
         └── gpu[0..G] ("gpu0"..)           (CompositeComponent, one per GPU)
             ├── SoC ("soc")                 (owned, but its children were adopted
             │                                by the gpuN wrapper above, so it is
@@ -71,7 +71,7 @@ and it owns the simulated KFD alongside its SoCs. The simulation infrastructure
 represents the hardware being modeled.
 
 For unambiguous local ScaleUp or Infinity Fabric routes, the VM owns a
-`FabricEndpoint` child that carries admitted peer effects through Simdojo
+`PeerMemoryFabric` child that carries admitted peer effects through Simdojo
 endpoints. Both link classes currently use unit-latency functional transport;
 this does not model hardware-specific Infinity Fabric timing. Executing those
 routes does not grant native XGMI discovery: explicit manifests still suppress
@@ -235,7 +235,7 @@ protocol-defined skipped extent, which the ring owner must bound against its rin
 and producer cursor. Ring ownership, VM snapshots, scheduling, consumer publication,
 and completion remain outside packet processors. Guest-controlled AQL validation failures are
 reported through the typed packet/admission result and fault only their queue;
-internal invariant violations remain exceptions.
+internal invariant violations are asserted.
 The firmware-free PM4 path supports the modeled compute-queue packet subset,
 rather than general PM4. MES maps its MQD and address space, but submits the
 queue through `GpuQueueRegistry` to a selected command processor. The binding
@@ -496,7 +496,7 @@ budget nor reconstructs the pool.
 
 One pool is shared by all CPs in an SoC, so retained worker counts do not
 multiply with the XCD count. Each submission owns its task index, results,
-exception state and worker join. A short pool mutex protects pending assignments
+and worker join. A short pool mutex protects pending assignments
 and worker ownership; it is released before CU execution. Simdojo's `num_threads`
 can therefore drive concurrent submissions from separate XCD partitions. With
 E engine threads and dispatch width D, at most E + D - 1 CU threads can execute
@@ -609,6 +609,18 @@ these bounds and fault-order rules. They are observed on gfx90a with
 `s_buffer_atomic_dec_x2`. The other operations and CDNA targets are modeled
 the same way by extrapolation, including `s_buffer_atomic_cmpswap_x2`, whose
 bound covers its 8-byte memory element although SDATA holds 16 bytes.
+
+**Atomicity against the host.** Vector and scalar atomics on this L2 path, and
+PM4 `ATOMIC_MEM`, apply each update to the backing word as one hardware
+compare-exchange (`atomic_update()` in `vm/amdgpu/atomic_op.h`). On host-backed
+memory (KMD USERPTR, GTT and VRAM allocations) an update is therefore atomic
+against CPU atomics on the same word, not only against other simulated
+atomics. The exception is a word whose bytes map to two separate host ranges
+within one GPU page: it is updated in a local copy, atomically only with
+respect to the simulator. Translated-VM and SDMA atomics already use a
+compare-exchange loop on the backing. LDS atomics never touch host memory. An
+atomic lane whose address is not aligned to its size faults without updating
+memory; earlier lanes of a vector atomic apply.
 
 **Cache management instructions:**
 

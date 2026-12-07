@@ -45,8 +45,8 @@ void check_div_fmas_omod_gfx11(Fn fn, const DivOmodGfx11 (&lanes)[N]) {
   for (const DivOmodGfx11 &c : lanes) {
     SCOPED_TRACE(c.name);
     for (uint64_t cpu : supported_cpu_levels()) {
-      for (uint64_t semantics : {RJ_ARITH_SEMANTICS_COMPATIBILITY,
-                                 RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS}) {
+      for (uint64_t semantics :
+           {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
         Registers<8, Lanes> r;
         for (int lane = 0; lane < Lanes; ++lane) {
           write_fp(r.v, lane, Width, c.a);
@@ -67,11 +67,11 @@ void check_div_fmas_omod_gfx11(Fn fn, const DivOmodGfx11 (&lanes)[N]) {
               << std::hex << cpu << '/' << semantics << " lane " << std::dec << lane;
         }
         const auto before = r;
-        ASSERT_EQ(
-            fn(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL | gfx11_division_flags<Width>(c.mode),
-               ~WaveMask<Lanes>(0), c.modifiers, r.v + 6, r.v, r.v + 2, r.v + 4, condition,
-               &status),
-            RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+        ASSERT_EQ(fn(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                         gfx11_division_flags<Width>(c.mode),
+                     ~WaveMask<Lanes>(0), c.modifiers, r.v + 6, r.v, r.v + 2, r.v + 4, condition,
+                     &status),
+                  RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
         r.expect_preserved(before, 0, 0);
       }
     }
@@ -84,8 +84,8 @@ void check_div_fixup_f16_omod_gfx11(Fn fn, const DivOmodGfx11 (&lanes)[N]) {
   for (const DivOmodGfx11 &c : lanes) {
     SCOPED_TRACE(c.name);
     for (uint64_t cpu : supported_cpu_levels()) {
-      for (uint64_t semantics : {RJ_ARITH_SEMANTICS_COMPATIBILITY,
-                                 RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS}) {
+      for (uint64_t semantics :
+           {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
         Registers<4, Lanes> r;
         for (int lane = 0; lane < Lanes; ++lane) {
           r.v[0][lane] = 0xdc3a0000U | uint32_t(c.a);
@@ -105,10 +105,10 @@ void check_div_fixup_f16_omod_gfx11(Fn fn, const DivOmodGfx11 (&lanes)[N]) {
               << std::hex << cpu << '/' << semantics << " lane " << std::dec << lane;
         }
         const auto before = r;
-        ASSERT_EQ(
-            fn(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL | gfx11_division_flags<16>(c.mode),
-               ~WaveMask<Lanes>(0), c.modifiers, r.v + 3, r.v, r.v + 1, r.v + 2, &status),
-            RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+        ASSERT_EQ(fn(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                         gfx11_division_flags<16>(c.mode),
+                     ~WaveMask<Lanes>(0), c.modifiers, r.v + 3, r.v, r.v + 1, r.v + 2, &status),
+                  RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
         r.expect_preserved(before, 0, 0);
       }
     }
@@ -123,8 +123,8 @@ void check_div_scale_omod_gfx11(Fn fn, const DivOmodGfx11 (&lanes)[N]) {
     SCOPED_TRACE(c.name);
     for (uint64_t cpu : supported_cpu_levels()) {
       for (uint64_t semantics :
-           {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS,
-            RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL}) {
+           {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+            RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
         Registers<8, Lanes> r;
         for (int lane = 0; lane < Lanes; ++lane) {
           write_fp(r.v, lane, Width, c.a);

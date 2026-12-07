@@ -667,6 +667,15 @@ rocprofsys_init_library_hidden()
     // configure the settings
     configure_settings();
 
+    // Sampling offloads to a temporary file; fail now instead of aborting later from
+    // a sampling thread once the application is already running.
+    if(!get_use_causal() && get_use_sampling() && get_use_tmp_files() &&
+       !config::get_tmp_file("sampling")->touch())
+    {
+        LOG_CRITICAL("Cannot create the sampling temporary file. Aborting.");
+        std::exit(EXIT_FAILURE);
+    }
+
     // Disable Timemory console output for specified ranks
     if(!config::output_filtering::is_log_output_enabled_for_current_mpi_rank())
     {
@@ -887,6 +896,14 @@ rocprofsys_init_tooling_hidden(void)
             }
 
             rocprofiler_sdk::create_roctx_trigger();
+        }
+
+        // For a host-only workload the OpenMP runtime discovers tools after this
+        // returns, so the SDK must come up now. Re-entry here is expected and stops
+        // at the rocprofsys_init_tooling_done guard above.
+        if(get_use_ompt())
+        {
+            rocprofiler_sdk::setup();
         }
 
         state::process::set(

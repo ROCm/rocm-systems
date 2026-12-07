@@ -33,7 +33,22 @@ TEST(ConSanDigest, OptionsIdentityNamesTheSoftwareAddressGroupReservation) {
       "address-groups-per-site=" + std::to_string(kAddressGroupsPerSite) + ";";
   EXPECT_NE(kMvpOptions.find(reservation), std::string_view::npos);
   EXPECT_EQ(hex(mvp_options_digest()),
-            "9d204e58c8f7599498f943f588810551497b7cedc3a922d4082a48511b62882e");
+            "3cd7b7a8b89b035af89ad9f3f64fbb69778bb1cb5ce4ed38265cd8847d8e524e");
+}
+
+TEST(ConSanDigest, LdsProfilesRetainFlatPoliciesAndTraceHasItsOwnIdentity) {
+  for (const FlatPolicy policy : {FlatPolicy::Likely, FlatPolicy::Strict}) {
+    for (const ScopeKind scope :
+         {ScopeKind::NativeLdsNoSynchronization, ScopeKind::NativeLdsWorkgroupBarrier,
+          ScopeKind::NativeLdsWorkgroupBarrierLoop}) {
+      EXPECT_EQ(profile_options_digest(scope, policy), mvp_options_digest(policy));
+      EXPECT_EQ(saved_flat_policy(profile_options_digest(scope, policy)), policy);
+    }
+    const Digest trace = profile_options_digest(ScopeKind::ExecutionTrace, policy);
+    EXPECT_NE(trace, mvp_options_digest(policy));
+    EXPECT_EQ(saved_flat_policy(trace), std::nullopt);
+    EXPECT_EQ(trace, profile_options_digest(ScopeKind::ExecutionTrace));
+  }
 }
 
 TEST(ConSanDigest, KnownAnswersIncludePaddingAndMultipleBlocks) {
@@ -321,6 +336,143 @@ TEST(ConSanBoundedLaunch, ProbeRowOffsetsCannotWrapWhenSoftwareBudgetsAreRaised)
   EXPECT_EQ(error.message(), "report or wrapper extent exceeds budget");
 }
 
+Manifest trace_example() {
+  Manifest manifest = example();
+  manifest.scope = ScopeKind::ExecutionTrace;
+  manifest.options = profile_options_digest(manifest.scope);
+  manifest.target = 1250;
+  manifest.entry.workgroup_id_scalar = kWorkgroupIdTtmp9Selector;
+  manifest.entry.original_group_bytes = manifest.entry.prepared_group_bytes = 0;
+  manifest.sites.clear();
+  manifest.boundaries = {{.kind = BoundaryKind::Entry,
+                          .original_offset = 0,
+                          .prepared_guest_offset = 512,
+                          .prepared_guest_size = 0,
+                          .probe_offset = 64,
+                          .probe_size = 64},
+                         {.kind = BoundaryKind::Exit,
+                          .original_offset = 64,
+                          .prepared_guest_offset = 640,
+                          .prepared_guest_size = 4,
+                          .probe_offset = 288,
+                          .probe_size = 64}};
+  return manifest;
+}
+
+TEST(ConSanDualRangeContract, RoundTripPreservesElementIndicesAndRejectsInvalidRecipes) {
+  for (const LdsRangeShape shape : {LdsRangeShape::Dual, LdsRangeShape::DualStride64}) {
+    for (const uint32_t width : {4u, 8u}) {
+      Manifest manifest = example();
+      manifest.sites[0].width = width;
+      manifest.sites[0].lds_ranges = {.shape = shape, .offset0 = 255, .offset1 = 3};
+      const FailureOr<std::vector<uint8_t>> encoded = encode_manifest(manifest);
+      ASSERT_TRUE(encoded.succeeded());
+      const FailureOr<Manifest> decoded = decode_manifest(encoded.value());
+      ASSERT_TRUE(decoded.succeeded());
+      EXPECT_EQ(decoded.value(), manifest);
+      EXPECT_EQ(decoded.value().sites[0].lds_ranges.byte_offset(0, width),
+                255u * width * (shape == LdsRangeShape::DualStride64 ? 64u : 1u));
+    }
+  }
+  Manifest manifest = example();
+  manifest.sites[0].lds_ranges = {.shape = LdsRangeShape::Single, .offset1 = 1};
+  EXPECT_TRUE(encode_manifest(manifest).failed());
+  manifest.sites[0].lds_ranges = {.shape = static_cast<LdsRangeShape>(0xff)};
+  EXPECT_TRUE(encode_manifest(manifest).failed());
+  manifest.sites[0].lds_ranges = {.shape = LdsRangeShape::Dual};
+  for (const uint32_t width : {2u, 16u}) {
+    manifest.sites[0].width = width;
+    EXPECT_TRUE(encode_manifest(manifest).failed());
+  }
+}
+
+TEST(ConSanExecutionTraceContract, OwnsBoundaryFactsAndPlansEveryWorkgroupRow) {
+  const Manifest manifest = trace_example();
+  EXPECT_NE(manifest.options, mvp_options_digest());
+  const FailureOr<std::vector<uint8_t>> encoded = encode_manifest(manifest);
+  ASSERT_TRUE(encoded.succeeded());
+  const FailureOr<Manifest> decoded = decode_manifest(encoded.value());
+  ASSERT_TRUE(decoded.succeeded());
+  EXPECT_EQ(decoded.value(), manifest);
+  const LaunchDimensions dimensions = {.grid = {512, 1, 1}, .workgroup = {32, 1, 1}};
+  const FailureOr<LaunchLayout> layout = plan_launch(manifest, dimensions, 0, 0);
+  ASSERT_TRUE(layout.succeeded());
+  EXPECT_EQ(layout.value().wave_count, 16u);
+  EXPECT_EQ(layout.value().row_stride, kRowHeaderBytes);
+  EXPECT_EQ(layout.value().report_bytes, kReportHeaderBytes + 16u * kRowHeaderBytes);
+  const FailureOr<TransportImage> transport =
+      initialize_transport(manifest, dimensions, 0, 0, 17, 0x10000);
+  ASSERT_TRUE(transport.succeeded());
+  for (uint32_t row = 0; row < 16; ++row) {
+    const size_t offset = kReportHeaderBytes + row * kRowHeaderBytes;
+    EXPECT_EQ(wire::read_u32(transport.value().report, offset + wire::kRowStatus), 0u);
+    EXPECT_EQ(wire::read_u32(transport.value().report, offset + wire::kTraceRowEntries), 0u);
+    EXPECT_EQ(wire::read_u32(transport.value().report, offset + wire::kTraceRowExits), 0u);
+  }
+}
+
+TEST(ConSanExecutionTraceContract, TargetCapabilitiesBoundTraceWaveModes) {
+  for (const TargetProfile &target : kNativeLdsTargets) {
+    for (const uint32_t wave : {32u, 64u}) {
+      SCOPED_TRACE(target.name);
+      SCOPED_TRACE(wave);
+      Manifest manifest = trace_example();
+      manifest.target = target.id;
+      manifest.wave_size = wave;
+      manifest.entry.workgroup_id_scalar =
+          target.id == 1201 || target.id == 1250 ? kWorkgroupIdTtmp9Selector : 15u;
+      EXPECT_EQ(validate_manifest(manifest).succeeded(), supports_execution_trace(target, wave));
+    }
+    TargetProfile disabled = target;
+    disabled.execution_trace = false;
+    EXPECT_FALSE(supports_execution_trace(disabled, target.default_wave_size));
+  }
+}
+
+TEST(ConSanExecutionTraceContract, ProfilesAndBoundaryMappingsCannotBeInterchanged) {
+  Manifest manifest = trace_example();
+  manifest.options = mvp_options_digest();
+  EXPECT_TRUE(validate_manifest(manifest).failed());
+  manifest = trace_example();
+  manifest.sites = example().sites;
+  EXPECT_TRUE(validate_manifest(manifest).failed());
+  manifest = trace_example();
+  manifest.flat_exclusions = {
+      {.original_offset = 32, .original_size = 12, .reason = FlatExclusionReason::Unresolved}};
+  EXPECT_TRUE(validate_manifest(manifest).failed());
+  manifest = trace_example();
+  manifest.boundaries.erase(manifest.boundaries.begin());
+  EXPECT_TRUE(validate_manifest(manifest).failed());
+  manifest = trace_example();
+  manifest.boundaries.push_back(manifest.boundaries.back());
+  EXPECT_TRUE(validate_manifest(manifest).failed());
+  manifest = trace_example();
+  manifest.boundaries.back().probe_offset = manifest.prepared_text_bytes;
+  EXPECT_TRUE(validate_manifest(manifest).failed());
+  manifest = example();
+  manifest.boundaries = trace_example().boundaries;
+  EXPECT_TRUE(validate_manifest(manifest).failed());
+}
+
+TEST(ConSanExecutionTraceContract, BoundsCompleteWorkgroupsAndTheExactReportBudget) {
+  const Manifest manifest = trace_example();
+  const LaunchDimensions largest = {.grid = {512 * 64, 1, 1}, .workgroup = {64, 1, 1}};
+  const FailureOr<LaunchLayout> layout = plan_launch(manifest, largest, 0, 0);
+  ASSERT_TRUE(layout.succeeded());
+  EXPECT_EQ(layout.value().wave_count, 1024u);
+  EXPECT_EQ(layout.value().report_bytes, 65600u);
+  ContractLimits limits;
+  limits.report_bytes = layout.value().report_bytes;
+  EXPECT_TRUE(plan_launch(manifest, largest, 0, 0, {}, limits).succeeded());
+  --limits.report_bytes;
+  EXPECT_TRUE(plan_launch(manifest, largest, 0, 0, {}, limits).failed());
+  for (const LaunchDimensions dimensions :
+       {LaunchDimensions{{513 * 64, 1, 1}, {64, 1, 1}}, LaunchDimensions{{65, 1, 1}, {64, 1, 1}},
+        LaunchDimensions{{32, 2, 1}, {32, 2, 1}}, LaunchDimensions{}})
+    EXPECT_TRUE(plan_launch(manifest, dimensions, 0, 0).failed());
+  EXPECT_TRUE(plan_launch(example(), largest, 8, 0).failed());
+}
+
 class ConSanContract : public ::testing::Test {
 protected:
   void SetUp() override {
@@ -351,7 +503,7 @@ protected:
     rehash();
   }
 
-  size_t count_offset() const { return kEntry + 80 + example().entry.name.size(); }
+  size_t count_offset() const { return kEntry + 92 + example().entry.name.size(); }
   size_t site_offset() const { return count_offset() + 4; }
 
   util::StringDiagnostic error_;
@@ -376,7 +528,7 @@ TEST_F(ConSanContract, OwningFactsRoundTripIsCanonicalAndLittleEndian) {
   const FailureOr<std::vector<uint8_t>> reencoded = encode_manifest(decoded.value());
   ASSERT_TRUE(reencoded.succeeded());
   EXPECT_EQ(reencoded.value(), bytes_);
-  EXPECT_EQ(bytes_.size(), 64u + 144u + 80u + original.entry.name.size() + 4u + 2u * 68u + 4u);
+  EXPECT_EQ(bytes_.size(), 64u + 144u + 92u + original.entry.name.size() + 4u + 2u * 68u + 4u + 4u);
   // gfx1100 is encoded as the integer 1100, after the two image identities
   // and the options digest. This also pins the independently specified layout.
   EXPECT_EQ(bytes_[64 + 112], 0x4c);
@@ -384,6 +536,24 @@ TEST_F(ConSanContract, OwningFactsRoundTripIsCanonicalAndLittleEndian) {
   EXPECT_EQ(bytes_[64 + 114], 0);
   bytes_.assign(bytes_.size(), 0xa5);
   EXPECT_EQ(decoded.value(), original);
+}
+
+TEST_F(ConSanContract, RequiredWorkgroupShapeSurvivesEncodingAndConstrainsLaunches) {
+  Manifest manifest = example();
+  manifest.entry.required_workgroup_size = {64, 1, 1};
+  const FailureOr<std::vector<uint8_t>> encoded = encode_manifest(manifest, error_.emitter());
+  ASSERT_TRUE(encoded.succeeded()) << error_.message();
+  const FailureOr<Manifest> decoded = decode_manifest(encoded.value(), error_.emitter());
+  ASSERT_TRUE(decoded.succeeded()) << error_.message();
+  EXPECT_EQ(decoded.value(), manifest);
+  EXPECT_TRUE(plan_launch(decoded.value(), {{64, 1, 1}, {64, 1, 1}}, 8, 0).succeeded());
+  EXPECT_TRUE(plan_launch(decoded.value(), {{32, 1, 1}, {32, 1, 1}}, 8, 0).failed());
+  for (const std::array<uint32_t, 3> shape :
+       {std::array<uint32_t, 3>{0, 1, 1}, {64, 64, 1}, {UINT32_MAX, 2, 1}}) {
+    manifest.entry.required_workgroup_size = shape;
+    EXPECT_TRUE(validate_manifest(manifest, error_.emitter()).failed());
+    EXPECT_TRUE(encode_manifest(manifest, error_.emitter()).failed());
+  }
 }
 
 TEST_F(ConSanContract, EveryTruncatedPrefixAndTrailingBytesAreRejected) {
@@ -449,10 +619,57 @@ TEST_F(ConSanContract, CountAndStringLengthsCannotCauseUnboundedAllocation) {
   put32(count_offset(), 1);
   rehash();
   EXPECT_TRUE(decode_manifest(bytes_, error_.emitter()).failed());
-  EXPECT_EQ(error_.message(), "barrier count disagrees with extent");
+  EXPECT_EQ(error_.message(), "boundary count disagrees with extent");
   put32(kEntry + 4, std::numeric_limits<uint32_t>::max());
   rehash();
   EXPECT_TRUE(decode_manifest(bytes_, error_.emitter()).failed());
+}
+
+TEST_F(ConSanContract, SampledTablesRejectChecksumValidTruncationAndEnforceSharedSiteBudget) {
+  Manifest facts = example();
+  facts.site_selection = {.stride = 2, .offset = 0};
+  facts.excluded_sites = {{.original_offset = facts.sites.back().original_offset,
+                           .original_size = facts.sites.back().original_size}};
+  facts.sites.pop_back();
+  const FailureOr<std::vector<uint8_t>> sampled = encode_manifest(facts, error_.emitter());
+  ASSERT_TRUE(sampled.succeeded()) << error_.message();
+
+  // Four u32 fields (tag, stride, offset, count), then one offset/size pair.
+  const size_t table = sampled.value().size() - (4 * 4 + 8 + 4);
+  for (size_t size = table + 4; size < sampled.value().size(); ++size) {
+    SCOPED_TRACE(size - table);
+    bytes_ = sampled.value();
+    bytes_.resize(size);
+    reframe();
+    EXPECT_TRUE(decode_manifest(bytes_, error_.emitter()).failed());
+    EXPECT_EQ(error_.message(), "invalid static selection extent");
+  }
+
+  // Use the full table so only the site budget, rather than truncation, fails.
+  ContractLimits limits;
+  limits.sites = 1;
+  EXPECT_TRUE(decode_manifest(sampled.value(), error_.emitter(), limits).failed());
+  EXPECT_EQ(error_.message(), "invalid static selection extent");
+  limits.sites = 2;
+  const FailureOr<Manifest> decoded = decode_manifest(sampled.value(), error_.emitter(), limits);
+  ASSERT_TRUE(decoded.succeeded()) << error_.message();
+  EXPECT_EQ(decoded.value(), facts);
+
+  facts.flat_exclusions = {{32, 8, FlatExclusionReason::Unresolved}};
+  const FailureOr<std::vector<uint8_t>> combined = encode_manifest(facts, error_.emitter());
+  ASSERT_TRUE(combined.succeeded()) << error_.message();
+  EXPECT_TRUE(decode_manifest(combined.value(), error_.emitter(), limits).failed());
+  EXPECT_EQ(error_.message(), "invalid FLAT exclusion table");
+  limits.sites = 3;
+  const FailureOr<Manifest> both = decode_manifest(combined.value(), error_.emitter(), limits);
+  ASSERT_TRUE(both.succeeded()) << error_.message();
+  EXPECT_EQ(both.value(), facts);
+
+  bytes_ = combined.value();
+  bytes_.pop_back();
+  reframe();
+  EXPECT_TRUE(decode_manifest(bytes_, error_.emitter(), limits).failed());
+  EXPECT_EQ(error_.message(), "invalid FLAT exclusion table");
 }
 
 TEST_F(ConSanContract, ValidChecksumDoesNotBypassRequiredMappings) {
@@ -574,8 +791,8 @@ TEST_F(ConSanContract, RejectsBarrierFormMismatchesInTypedAndRehashedEncodedFact
         EXPECT_TRUE(encode_manifest(invalid, error_.emitter()).failed());
         EXPECT_EQ(error_.message(), "invalid fixed barrier qualification or mapping");
         bytes_ = encoded.value();
-        constexpr size_t kBarrierBytes = 6 * sizeof(uint64_t) + 2 * sizeof(uint32_t);
-        const size_t offset = bytes_.size() - kBarrierBytes;
+        constexpr size_t kBarrierBytes = 6 * sizeof(uint64_t) + 3 * sizeof(uint32_t);
+        const size_t offset = bytes_.size() - kBarrierBytes - sizeof(uint32_t);
         const std::array<uint64_t, 6> fields = {barrier.original_drain, barrier.original_signal,
                                                 barrier.original_wait,  barrier.prepared_signal,
                                                 barrier.prepared_wait,  barrier.completion_probe};
@@ -630,8 +847,8 @@ TEST_F(ConSanContract, LegacyBarrierAliasDoesNotPermitOverlappingPreparedGroups)
         EXPECT_EQ(validate_manifest(changed, error_.emitter()).failed(), overlaps);
         EXPECT_EQ(encode_manifest(changed, error_.emitter()).failed(), overlaps);
         bytes_ = encoded.value();
-        constexpr size_t kBarrierBytes = 6 * sizeof(uint64_t) + 2 * sizeof(uint32_t);
-        const size_t offset = bytes_.size() - kBarrierBytes;
+        constexpr size_t kBarrierBytes = 6 * sizeof(uint64_t) + 3 * sizeof(uint32_t);
+        const size_t offset = bytes_.size() - kBarrierBytes - sizeof(uint32_t);
         ASSERT_TRUE(wire::write_u64(bytes_, offset + 24, wait));
         ASSERT_TRUE(wire::write_u64(bytes_, offset + 32, wait));
         ASSERT_TRUE(wire::write_u64(bytes_, offset + 40, wait + 4));
@@ -697,8 +914,8 @@ TEST_F(ConSanContract, RejectsOverlappingPreparedBarrierMappings) {
     // Mutate the last encoded barrier directly, so the encoder cannot hide
     // a missing decoder check. Keep framing and checksum valid.
     bytes_ = encoded.value();
-    constexpr size_t kBarrierBytes = 6 * sizeof(uint64_t) + 2 * sizeof(uint32_t);
-    const size_t barrier = bytes_.size() - kBarrierBytes;
+    constexpr size_t kBarrierBytes = 6 * sizeof(uint64_t) + 3 * sizeof(uint32_t);
+    const size_t barrier = bytes_.size() - kBarrierBytes - sizeof(uint32_t);
     wire::write_u64(bytes_, barrier + 24, overlap.signal);
     wire::write_u64(bytes_, barrier + 32, overlap.wait);
     wire::write_u64(bytes_, barrier + 40, overlap.wait + 4);
@@ -747,8 +964,8 @@ TEST_F(ConSanContract, RejectsBarrierCallbacksOverlappingAccessEnvelopes) {
 
     // Independently exercise decoding with valid framing and checksum.
     bytes_ = encoded.value();
-    constexpr size_t kBarrierBytes = 6 * sizeof(uint64_t) + 2 * sizeof(uint32_t);
-    const size_t barrier = bytes_.size() - kBarrierBytes;
+    constexpr size_t kBarrierBytes = 6 * sizeof(uint64_t) + 3 * sizeof(uint32_t);
+    const size_t barrier = bytes_.size() - kBarrierBytes - sizeof(uint32_t);
     ASSERT_TRUE(wire::write_u64(bytes_, barrier + 32, mapping.wait));
     ASSERT_TRUE(wire::write_u64(bytes_, barrier + 40, mapping.wait + 4));
     put32(barrier + 48, mapping.probe_size);
@@ -785,8 +1002,8 @@ TEST_F(ConSanContract, BarrierMaximumWorkgroupMustPermitTwoWaves) {
                   "barrier profile requires a maximum workgroup size permitting two waves");
         EXPECT_TRUE(encode_manifest(manifest, error_.emitter()).failed());
         bytes_ = encoded.value();
-        // workgroup_id_scalar follows maximum_workgroup_size before the site count.
-        put32(count_offset() - 2 * sizeof(uint32_t), maximum);
+        // Workgroup source and three required dimensions follow the maximum.
+        put32(count_offset() - 5 * sizeof(uint32_t), maximum);
         rehash();
         EXPECT_TRUE(decode_manifest(bytes_, error_.emitter()).failed());
         EXPECT_EQ(error_.message(),
@@ -842,10 +1059,10 @@ TEST_F(ConSanContract, BarrierJournalCapacityIsInclusiveForTypedAndEncodedFacts)
   // Supply all seventeen well-formed records, not just an excessive count:
   // an extent or checksum error must not mask the decoder's capacity guard.
   bytes_ = encoded.value();
-  constexpr size_t kBarrierBytes = 6 * sizeof(uint64_t) + 2 * sizeof(uint32_t);
-  const size_t count = bytes_.size() - kSyncCapacity * kBarrierBytes - sizeof(uint32_t);
-  const size_t tail = bytes_.size();
-  bytes_.resize(tail + kBarrierBytes);
+  constexpr size_t kBarrierBytes = 6 * sizeof(uint64_t) + 3 * sizeof(uint32_t);
+  const size_t count = bytes_.size() - kSyncCapacity * kBarrierBytes - 2 * sizeof(uint32_t);
+  const size_t tail = bytes_.size() - sizeof(uint32_t);
+  bytes_.insert(bytes_.end() - sizeof(uint32_t), kBarrierBytes, 0);
   put32(count, kSyncCapacity + 1);
   const std::array<uint64_t, 6> offsets = {extra.original_drain, extra.original_signal,
                                            extra.original_wait,  extra.prepared_signal,
@@ -923,6 +1140,216 @@ TEST_F(ConSanContract, GuestMappingsAndReservationsMustBeUnambiguous) {
   manifest = example();
   manifest.sites.clear();
   EXPECT_TRUE(validate_manifest(manifest, error_.emitter()).failed());
+}
+
+TEST_F(ConSanContract, GroupFlatOriginSurvivesRoundTripOnlyInItsProvenProfile) {
+  Manifest manifest = example();
+  manifest.target = 950;
+  manifest.wave_size = 64;
+  SiteFacts &site = manifest.sites.back();
+  site.origin = AccessOrigin::GroupFlat;
+  const auto bytes = encode_manifest(manifest, error_.emitter());
+  ASSERT_TRUE(bytes.succeeded()) << error_.message();
+  const auto decoded = decode_manifest(bytes.value(), error_.emitter());
+  ASSERT_TRUE(decoded.succeeded()) << error_.message();
+  EXPECT_EQ(decoded.value(), manifest);
+  site.origin = static_cast<AccessOrigin>(2);
+  EXPECT_TRUE(validate_manifest(manifest).failed());
+  site.origin = AccessOrigin::GroupFlat;
+  for (uint32_t width : {2u, 8u, 16u}) {
+    site.width = width;
+    EXPECT_TRUE(validate_manifest(manifest).succeeded()) << width;
+  }
+  for (uint32_t width : {1u, 12u}) {
+    site.width = width;
+    EXPECT_TRUE(validate_manifest(manifest).failed()) << width;
+  }
+  // The original proven-only Group-FLAT profile admitted only B32.
+  manifest.options = {
+      0x25, 0x93, 0xec, 0xdd, 0x1d, 0x63, 0x27, 0x5d, 0x64, 0xc9, 0xad,
+      0xf3, 0x23, 0x63, 0x16, 0x27, 0x38, 0x1e, 0x43, 0xcf, 0x2b, 0x21,
+      0xc2, 0xe1, 0xcc, 0x3e, 0x59, 0x39, 0x03, 0x03, 0x79, 0xf6,
+  };
+  for (uint32_t width : {2u, 8u, 16u}) {
+    site.width = width;
+    EXPECT_TRUE(validate_manifest(manifest).failed()) << width;
+  }
+  site.width = 4;
+  EXPECT_TRUE(validate_manifest(manifest).succeeded());
+  manifest.options = {
+      0x9d, 0x20, 0x4e, 0x58, 0xc8, 0xf7, 0x59, 0x94, 0x98, 0xf9, 0x43,
+      0xf5, 0x88, 0x81, 0x05, 0x51, 0x49, 0x7b, 0x7c, 0xed, 0xc3, 0xa9,
+      0x22, 0xd4, 0x08, 0x2a, 0x48, 0x51, 0x1b, 0x62, 0x88, 0x2e,
+  };
+  EXPECT_TRUE(validate_manifest(manifest).failed());
+  site.origin = AccessOrigin::Native;
+  site.access = AccessKind::Atomic;
+  EXPECT_TRUE(validate_manifest(manifest).succeeded());
+}
+
+TEST_F(ConSanContract, UniformStoreProofUsesPreviouslyZeroBitsOfItsOwnSite) {
+  Manifest facts = example();
+  facts.target = 1250;
+  const FailureOr<std::vector<uint8_t>> legacy = encode_manifest(facts);
+  ASSERT_TRUE(legacy.succeeded());
+  EXPECT_EQ(legacy.value()[site_offset() + 19], 0);
+  facts.sites[0].uniform_store_proof = UniformStoreProof::BlockLocalBroadcast;
+  const FailureOr<std::vector<uint8_t>> encoded = encode_manifest(facts);
+  ASSERT_TRUE(encoded.succeeded());
+  EXPECT_EQ(encoded.value().size(), legacy.value().size());
+  EXPECT_EQ(encoded.value()[site_offset() + 19], 0x10);
+  const FailureOr<Manifest> decoded = decode_manifest(encoded.value());
+  ASSERT_TRUE(decoded.succeeded());
+  EXPECT_EQ(decoded.value(), facts);
+
+  bytes_ = encoded.value();
+  put32(site_offset() + 16, 2u << 28);
+  rehash();
+  EXPECT_TRUE(decode_manifest(bytes_, error_.emitter()).failed());
+  EXPECT_EQ(error_.message(), "invalid uniform store proof for site");
+  for (FlatPolicy policy : {FlatPolicy::Strict, FlatPolicy::Likely}) {
+    util::Sha256 previous;
+    previous.update(kMvpOptions);
+    previous.update(policy == FlatPolicy::Strict ? "strict" : "likely");
+    facts.options = previous.finish();
+    EXPECT_EQ(saved_flat_policy(facts.options), policy);
+    EXPECT_TRUE(validate_manifest(facts).failed());
+    facts.sites[0].uniform_store_proof = UniformStoreProof::None;
+    EXPECT_TRUE(encode_manifest(facts).succeeded());
+    facts.sites[0].uniform_store_proof = UniformStoreProof::BlockLocalBroadcast;
+  }
+  facts.options = mvp_options_digest();
+  for (const TargetProfile &target : kNativeLdsTargets) {
+    facts.target = target.id;
+    for (uint32_t wave : {32u, 64u}) {
+      facts.wave_size = wave;
+      for (uint32_t width : {1u, 2u, 4u, 8u, 12u, 16u}) {
+        facts.sites[0].width = width;
+        EXPECT_EQ(validate_manifest(facts).succeeded(), supports_wave(target, wave))
+            << target.name << " wave" << wave << " width " << width;
+      }
+    }
+  }
+  facts.target = 1250;
+  facts.wave_size = 32;
+  SiteFacts &site = facts.sites[0];
+  for (uint32_t width : {0u, 3u, 20u}) {
+    site.width = width;
+    EXPECT_TRUE(validate_manifest(facts).failed());
+  }
+  site.width = 8;
+  for (LdsRangeShape shape :
+       {LdsRangeShape::Dual, LdsRangeShape::DualStride64, LdsRangeShape::Transpose4}) {
+    site.lds_ranges.shape = shape;
+    EXPECT_TRUE(validate_manifest(facts).failed());
+  }
+  site.lds_ranges.shape = LdsRangeShape::Single;
+  for (AccessKind role : {AccessKind::Read, AccessKind::Atomic}) {
+    site.access = role;
+    EXPECT_TRUE(validate_manifest(facts).failed());
+  }
+  site.access = AccessKind::Write;
+  site.origin = AccessOrigin::GroupFlat;
+  site.original_size = site.prepared_guest_size = 12;
+  EXPECT_TRUE(validate_manifest(facts).failed());
+  site.uniform_store_proof = UniformStoreProof::None;
+  EXPECT_TRUE(validate_manifest(facts).succeeded());
+}
+
+TEST_F(ConSanContract, UnsignedHelperPremisesRequireMatchingFourByteReadsOrWrites) {
+  Manifest facts = example();
+  SiteFacts &site = facts.sites[1];
+  site.origin = AccessOrigin::GroupFlat;
+  for (const AccessKind access : {AccessKind::Read, AccessKind::Write}) {
+    site.access = access;
+    site.width = 4;
+    site.assumption =
+        access == AccessKind::Read ? FlatAssumption::HelperLoadAt : FlatAssumption::HelperStoreAt;
+    EXPECT_TRUE(validate_manifest(facts).succeeded());
+    site.width = 8;
+    EXPECT_TRUE(validate_manifest(facts).failed());
+    site.width = 4;
+    site.access = access == AccessKind::Read ? AccessKind::Write : AccessKind::Read;
+    EXPECT_TRUE(validate_manifest(facts).failed());
+  }
+}
+
+TEST_F(ConSanContract, OnlyLikelyCanRetainConditionalSitesAndStrictPersistsItsReason) {
+  Manifest facts = example();
+  SiteFacts &site = facts.sites[1];
+  site.origin = AccessOrigin::GroupFlat;
+  site.assumption = FlatAssumption::SelectedSharedHigh;
+  facts.flat_exclusions = {{32, 8, FlatExclusionReason::Unresolved},
+                           {48, 8, FlatExclusionReason::NonGroup}};
+  ASSERT_EQ(saved_flat_policy(facts.options), FlatPolicy::Likely);
+  const auto likely = encode_manifest(facts, error_.emitter());
+  ASSERT_TRUE(likely.succeeded()) << error_.message();
+  ASSERT_EQ(decode_manifest(likely.value()).value(), facts);
+  site.origin = AccessOrigin::Native;
+  EXPECT_TRUE(validate_manifest(facts).failed());
+  site.origin = AccessOrigin::GroupFlat;
+  facts.options = mvp_options_digest(FlatPolicy::Strict);
+  EXPECT_TRUE(validate_manifest(facts).failed());
+  site.assumption = FlatAssumption::None;
+  facts.flat_exclusions[0] = {32, 8, FlatExclusionReason::Strict,
+                              FlatAssumption::SelectedSharedHigh};
+  const auto strict = encode_manifest(facts, error_.emitter());
+  ASSERT_TRUE(strict.succeeded()) << error_.message();
+  ASSERT_EQ(decode_manifest(strict.value()).value(), facts);
+  facts.flat_exclusions[0].assumption = FlatAssumption::None;
+  EXPECT_TRUE(validate_manifest(facts).failed());
+  facts.flat_exclusions[0].assumption = FlatAssumption::SelectedSharedHigh;
+  facts.flat_exclusions[1].original_offset = 32;
+  EXPECT_TRUE(validate_manifest(facts).failed());
+  facts.flat_exclusions[1].original_offset = 48;
+  facts.flat_exclusions[0].original_offset = 16;
+  EXPECT_TRUE(validate_manifest(facts).failed());
+  facts.flat_exclusions[0].original_offset = 32;
+  facts.flat_exclusions[0].original_size = 12;
+  EXPECT_TRUE(validate_manifest(facts).failed());
+  facts.flat_exclusions[0].original_size = 8;
+  facts.options = mvp_options_digest();
+  EXPECT_TRUE(validate_manifest(facts).failed());
+}
+
+TEST_F(ConSanContract, FlatExclusionTrailerCannotBeReinterpretedAsTraceBoundaries) {
+  Manifest facts = example();
+  facts.flat_exclusions = {
+      {.original_offset = 32, .original_size = 8, .reason = FlatExclusionReason::Unresolved}};
+  const size_t trailer_offset = bytes_.size();
+  const FailureOr<std::vector<uint8_t>> encoded = encode_manifest(facts, error_.emitter());
+  ASSERT_TRUE(encoded.succeeded()) << error_.message();
+  bytes_ = encoded.value();
+  const FailureOr<Manifest> decoded = decode_manifest(bytes_, error_.emitter());
+  ASSERT_TRUE(decoded.succeeded()) << error_.message();
+  EXPECT_EQ(decoded.value(), facts);
+
+  ContractLimits limits;
+  limits.sites = static_cast<uint32_t>(facts.sites.size() + facts.flat_exclusions.size());
+  limits.metadata_bytes = bytes_.size();
+  EXPECT_TRUE(encode_manifest(facts, error_.emitter(), limits).succeeded());
+  EXPECT_TRUE(decode_manifest(bytes_, error_.emitter(), limits).succeeded());
+  --limits.sites;
+  EXPECT_TRUE(encode_manifest(facts, error_.emitter(), limits).failed());
+  EXPECT_TRUE(decode_manifest(bytes_, error_.emitter(), limits).failed());
+  ++limits.sites;
+  --limits.metadata_bytes;
+  EXPECT_TRUE(encode_manifest(facts, error_.emitter(), limits).failed());
+  EXPECT_TRUE(decode_manifest(bytes_, error_.emitter(), limits).failed());
+
+  // A nonzero boundary count cannot consume the optional LDS-only trailer.
+  put32(trailer_offset - 4, 1);
+  rehash();
+  EXPECT_TRUE(decode_manifest(bytes_, error_.emitter()).failed());
+  EXPECT_EQ(error_.message(), "boundary count disagrees with extent");
+  put32(trailer_offset - 4, 0);
+  // The maximum u32 is now reserved for the sampling table.
+  for (const uint32_t count : {0u, std::numeric_limits<uint32_t>::max() - 1}) {
+    put32(trailer_offset, count);
+    rehash();
+    EXPECT_TRUE(decode_manifest(bytes_, error_.emitter()).failed());
+    EXPECT_EQ(error_.message(), "invalid FLAT exclusion table");
+  }
 }
 
 TEST_F(ConSanContract, AtomicAccessRequiresASingleDwordOrQwordOnSupportedWaves) {

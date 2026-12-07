@@ -86,10 +86,10 @@ template <int Lanes, typename Call> void check_cdna_fmac(Call entry) {
         uint32_t status = 0x80000000U;
         int result = entry(cpu | semantics | fp, Mask(1), RJ_ARITH_ALU_OMOD_2, r.v + 2, r.v,
                            r.v + 1, &status);
-        if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+        if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
           EXPECT_EQ(result, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
           r.expect_preserved(before, 0, 0);
-        } else if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+        } else if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
           EXPECT_EQ(result, RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
           r.expect_preserved(before, 0, 0);
         } else {
@@ -130,10 +130,10 @@ TEST(FpPkFmacF16W64Gfx942, SdwaOutput) {
       const int error = rj_arith_v_pk_fmac_f16_w64_gfx942(
           cpu | semantics | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS, ~0ULL,
           RJ_ARITH_ALU_SDWA | RJ_ARITH_ALU_OMOD_HALF, regs.v + 2, regs.v, regs.v + 1, &status);
-      if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+      if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
         EXPECT_EQ(error, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
         regs.expect_preserved(before, 0, 0);
-      } else if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+      } else if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
         EXPECT_EQ(error, RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
         regs.expect_preserved(before, 0, 0);
       } else {

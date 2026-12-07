@@ -28,6 +28,18 @@ Wavefront::Wavefront(ComputeUnitCore &cu, uint32_t wf_id, uint32_t default_wf_si
 bool Wavefront::valu_destinations_allocated(const Instruction &inst) const {
   for (int i = 0; i < inst.num_dst_operands(); ++i) {
     const auto *op = inst.dst_operand(i);
+    // The decoded VGPR identity matches the register reference of every operand
+    // that has a width, without the virtual lookup. A zero-width operand names no
+    // register, so it keeps the lookup below.
+    if (const auto reg = op->decoded_vgpr(); reg && op->size_bits() != 0) {
+      const bool acc = reg->index >= ACC_VGPR_OFFSET;
+      const uint32_t start =
+          acc ? reg->index : apply_gpr_idx(*this, reg->index, op->vgpr_msb_role());
+      if (!vgpr_bank(acc).contains(start, reg->width)) {
+        return false;
+      }
+      continue;
+    }
     const auto ref = op->to_register_ref();
     if (ref && ref->cls == RegClass::SGPR && inst.num_dst_operands() > 1 &&
         exceeds_rounded_sgpr_allocation(ref->index, ref->width)) {
@@ -68,6 +80,24 @@ void Wavefront::set_process_id(uint32_t id, ProcessIdentityKind kind) {
                   apertures->private_limit, /*override_launch=*/true);
   } else {
     cu_.report_unresolved_apertures(id, kind);
+  }
+}
+
+void Wavefront::update_state_counts(WfState previous) {
+  if (!activity_tracked_) {
+    return;
+  }
+  const bool was_active = previous != WfState::HALTED;
+  const bool was_waiting = was_active && previous != WfState::RUNNING;
+  const bool waiting = !is_halted() && state_ != WfState::RUNNING;
+  if (waiting && !was_waiting) {
+    ++cu_.waiting_wfs_;
+  } else if (was_waiting && !waiting) {
+    assert(cu_.waiting_wfs_ != 0 && "waiting wave count underflow");
+    --cu_.waiting_wfs_;
+  }
+  if (was_active != !is_halted()) {
+    update_activity_counts(was_active, was_active && !debug_paused());
   }
 }
 
