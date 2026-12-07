@@ -27,11 +27,7 @@ extern std::function<bool(ncclComm*, const void*, void*, size_t, ncclDataType_t,
 extern std::function<uint32_t(ncclComm*, size_t, ncclDataType_t)> g_allReduceDdaIpcBlocks;
 // The fabric AllReduce reporters and launchers also receive the call's rcclDdaLaunchCap.
 using DdaCappedBlocksHook = std::function<uint32_t(ncclComm*, size_t, ncclDataType_t, rcclDdaLaunchCap)>;
-extern DdaCappedBlocksHook g_allReduceDdaFabricBlocks, g_allReduceDdaFabricLL128Blocks;
-// The LL reporter also receives the call's buffers.
-using DdaBufferedBlocksHook =
-    std::function<uint32_t(ncclComm*, const void*, const void*, size_t, ncclDataType_t, rcclDdaLaunchCap)>;
-extern DdaBufferedBlocksHook g_allReduceDdaFabricLLBlocks;
+extern DdaCappedBlocksHook g_allReduceDdaFabricBlocks, g_allReduceDdaFabricLLBlocks, g_allReduceDdaFabricLL128Blocks;
 
 extern std::function<bool(ncclComm*, const void*, void*, size_t, ncclDataType_t)> g_allGatherDdaIpcEligible;
 extern std::function<bool(ncclComm*, const void*, void*, size_t, ncclDataType_t)> g_allGatherDdaFabricEligible;

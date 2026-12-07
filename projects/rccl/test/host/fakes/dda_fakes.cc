@@ -60,13 +60,7 @@ DEFINE_DDA_REDUCTION_ELIGIBLE(allReduceDdaFabricLLEligible, ncclAllReduceDdaFabr
 DEFINE_DDA_REDUCTION_ELIGIBLE(allReduceDdaFabricLL128Eligible, ncclAllReduceDdaFabricLL128Eligible)
 DEFINE_DDA_BLOCKS(allReduceDdaIpcBlocks, ncclAllReduceDdaIpcBlocks, 111)
 DEFINE_DDA_CAPPED_BLOCKS(allReduceDdaFabricBlocks, ncclAllReduceDdaFabricBlocks, 112)
-DdaBufferedBlocksHook g_allReduceDdaFabricLLBlocks = [](ncclComm*, const void*, const void*, size_t, ncclDataType_t,
-                                                         rcclDdaLaunchCap) { return 113u; };
-uint32_t ncclAllReduceDdaFabricLLBlocks(ncclComm* comm, const void* send, const void* recv, size_t count,
-                                        ncclDataType_t type, rcclDdaLaunchCap cap) {
-  return g_allReduceDdaFabricLLBlocks(comm, send, recv, count, type, cap);
-}
-ASSERT_HOOK_MATCHES_PROD(g_allReduceDdaFabricLLBlocks, ncclAllReduceDdaFabricLLBlocks);
+DEFINE_DDA_CAPPED_BLOCKS(allReduceDdaFabricLLBlocks, ncclAllReduceDdaFabricLLBlocks, 113)
 DEFINE_DDA_CAPPED_BLOCKS(allReduceDdaFabricLL128Blocks, ncclAllReduceDdaFabricLL128Blocks, 114)
 
 DEFINE_DDA_ALLGATHER_ELIGIBLE(allGatherDdaIpcEligible, ncclAllGatherDdaIpcEligible)

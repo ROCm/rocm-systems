@@ -175,10 +175,19 @@ static std::pair<dim3, dim3> ddaArLLOneShotTierGeom(ncclComm* comm, size_t bytes
   return *spread ? spreadGeom : ddaArLLOneShotGeom(comm, bytes, cap);
 }
 
+// The LDS-staged writers need gfx1250's async LDS stores (ASYNC_COPY_SUPPORTED) and one LL128 warp per wave.
+static bool ddaArLL128StagedWireOk(const ncclComm* comm) {
+  return comm->archName != nullptr && IsArchMatch(comm->archName, "gfx1250") && comm->WarpSize == kDdaLL128Warp;
+}
+
+// Whether `cap` bounds the launch: a call DDA takes over from another backend (rccl_wrap.cc).
+static inline bool ddaArCapped(rcclDdaLaunchCap cap) {
+  return cap.blocks != 0 || cap.threads != 0;
+}
+
 // The LL tier's own picks (ddaArLLOneShotTierPick) are tuned for gfx1250 wave32 and run on uncapped calls only.
 static bool ddaArLLGfx1250Uncapped(const ncclComm* comm, rcclDdaLaunchCap cap) {
-  return cap.blocks == 0 && cap.threads == 0 && comm->archName != nullptr && IsArchMatch(comm->archName, "gfx1250") &&
-         comm->WarpSize == kDdaLL128Warp;
+  return !ddaArCapped(cap) && ddaArLL128StagedWireOk(comm);
 }
 
 // The default CTA policy; EFFICIENCY and ZERO ask for fewer CUs.
@@ -362,11 +371,6 @@ static DdaArLLTierLaunch ddaArLLOneShotTierPick(ncclComm* comm, size_t bytes, rc
   return {DdaArLLShot::kLL128PeerParTwoShot, twoShot.first, twoShot.second, (int)twoShot.first.x, false};
 }
 
-// The LDS-staged writers need gfx1250's async LDS stores (ASYNC_COPY_SUPPORTED) and one LL128 warp per wave.
-static bool ddaArLL128StagedWireOk(const ncclComm* comm) {
-  return comm->archName != nullptr && IsArchMatch(comm->archName, "gfx1250") && comm->WarpSize == kDdaLL128Warp;
-}
-
 // Calls pick(std::integral_constant<int, N>{}): NRANKS_CT 4/8 unroll the peer loops, 0 is the runtime fallback.
 template <typename Pick>
 static auto ddaArPickRanksCt(int nRanks, Pick pick) {
@@ -546,11 +550,6 @@ static size_t ddaArLL128SharedBytes(int wire, bool peerPar, unsigned threads) {
     return dda::common::ddaLL128ArPeerLdsBytes(threads);
   }
   return wire == dda::common::kDdaLL128WireCoop ? 0 : dda::common::ddaLL128StageBytes(threads);
-}
-
-// Whether `cap` bounds the launch: a call DDA takes over from another backend (rccl_wrap.cc).
-static inline bool ddaArCapped(rcclDdaLaunchCap cap) {
-  return cap.blocks != 0 || cap.threads != 0;
 }
 
 // Whether an LL128 launch takes the peer-parallel kernel: the one-shot always, the two-shot with the cooperative
@@ -1072,8 +1071,7 @@ ncclResult_t ncclAllReduceDdaFabricLL128(const void* sendbuff, void* recvbuff, s
 
 // Reports the grid of the tier ncclAllReduceDdaFabricLL launches: the one-shot tier's pick (ddaArLLOneShotTierPick)
 // when eligible, else two-shot.
-uint32_t ncclAllReduceDdaFabricLLBlocks(ncclComm* comm, const void* /*sendbuff*/, const void* /*recvbuff*/,
-                                        size_t count, ncclDataType_t datatype, rcclDdaLaunchCap cap) {
+uint32_t ncclAllReduceDdaFabricLLBlocks(ncclComm* comm, size_t count, ncclDataType_t datatype, rcclDdaLaunchCap cap) {
   const size_t bytes = count * ncclTypeSize(datatype);
   const bool oneShot = ddaLLArOneShotEligible(comm, nullptr, nullptr, count, datatype, ncclSum);
   if (!oneShot) {

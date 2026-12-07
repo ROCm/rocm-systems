@@ -175,7 +175,7 @@ class DdaAllReduceFabricLLMicrotest : public ::testing::Test {
   template <typename Tier>
   uint32_t ReportTier(const Tier& tier, size_t count, ncclDataType_t datatype, rcclDdaLaunchCap cap) {
     return tier.ll128 ? ncclAllReduceDdaFabricLL128Blocks(mock_.get(), count, datatype, cap)
-                      : ncclAllReduceDdaFabricLLBlocks(mock_.get(), kSendbuff, kRecvbuff, count, datatype, cap);
+                      : ncclAllReduceDdaFabricLLBlocks(mock_.get(), count, datatype, cap);
   }
 
   // Common to all four tiers: everything the shape checks look at but the size.
@@ -540,13 +540,13 @@ TEST_F(DdaAllReduceFabricLLMicrotest, RunLL_OneShotGridFollowsMessagePackets) {
   EXPECT_EQ(RunOneLL(516).grid.x, 2u);
   EXPECT_EQ(RunOneLL(1024, ncclFloat16).grid.x, 1u);
   EXPECT_EQ(RunOneLL(1u << 16).grid.x, 128u);
-  EXPECT_EQ(ncclAllReduceDdaFabricLLBlocks(mock_.get(), kSendbuff, kRecvbuff, 1u << 16, ncclFloat32), 128u);
+  EXPECT_EQ(ncclAllReduceDdaFabricLLBlocks(mock_.get(), 1u << 16, ncclFloat32), 128u);
   comm().ddaFabricMaxBlocks = 5;
   EXPECT_EQ(RunOneLL(1u << 16).grid.x, 5u);
-  EXPECT_EQ(ncclAllReduceDdaFabricLLBlocks(mock_.get(), kSendbuff, kRecvbuff, 1u << 16, ncclFloat32), 5u);
+  EXPECT_EQ(ncclAllReduceDdaFabricLLBlocks(mock_.get(), 1u << 16, ncclFloat32), 5u);
   comm().ddaFabricMaxBlocks = 0;
   EXPECT_EQ(RunOneLL(1u << 16).grid.x, 1u);
-  EXPECT_EQ(ncclAllReduceDdaFabricLLBlocks(mock_.get(), kSendbuff, kRecvbuff, 1u << 16, ncclFloat32), 1u);
+  EXPECT_EQ(ncclAllReduceDdaFabricLLBlocks(mock_.get(), 1u << 16, ncclFloat32), 1u);
 }
 
 // Two-shot LL: a block per 1024 packets of one shard.
@@ -569,7 +569,7 @@ TEST_F(DdaAllReduceFabricLLMicrotest, Run_WithoutNarrowThreadsKeepsTheWideBlocks
   comm().ddaScratchBytes = 1u << 30;
   EXPECT_EQ(RunOneLL(1u << 16).block.x, 512u);
   EXPECT_EQ(Only().grid.x, 64u);
-  EXPECT_EQ(ncclAllReduceDdaFabricLLBlocks(mock_.get(), kSendbuff, kRecvbuff, 1u << 16, ncclFloat32), 64u);
+  EXPECT_EQ(ncclAllReduceDdaFabricLLBlocks(mock_.get(), 1u << 16, ncclFloat32), 64u);
   comm().nRanks = 16;
   EXPECT_EQ(RunOneLL(Floats(4096)).kernel, (LLSpread<float, 0>())) << "512 packets x 16 B x 15 = 120 KiB a block";
   comm().nRanks = 8;
@@ -729,7 +729,7 @@ TEST_F(DdaAllReduceFabricLLMicrotest, Run_CapBoundsTheGridAndTheReporterInEveryT
 }
 
 TEST_F(DdaAllReduceFabricLLMicrotest, Blocks_EmptyMessageStillReportsOneBlock) {
-  EXPECT_EQ(ncclAllReduceDdaFabricLLBlocks(mock_.get(), kSendbuff, kRecvbuff, 0, ncclFloat32), 1u);
+  EXPECT_EQ(ncclAllReduceDdaFabricLLBlocks(mock_.get(), 0, ncclFloat32), 1u);
   EXPECT_EQ(ncclAllReduceDdaFabricLL128Blocks(mock_.get(), 0, ncclFloat32), 1u);
 }
 
@@ -795,9 +795,7 @@ TEST_F(DdaAllReduceFabricLLMicrotest, RunLL_SpreadTakesItsOwnGridAndArguments) {
     const DdaLaunch& launch = RunOneLL(Floats(bytes));
     ASSERT_EQ(launch.kernel, (LLSpread<float, 0>())) << bytes;
     EXPECT_EQ(launch.grid.x, std::max<size_t>(1, bytes / 8 / 512)) << bytes;
-    EXPECT_EQ(launch.grid.x,
-              ncclAllReduceDdaFabricLLBlocks(mock_.get(), kSendbuff, kRecvbuff, Floats(bytes), ncclFloat32))
-      << bytes;
+    EXPECT_EQ(launch.grid.x, ncclAllReduceDdaFabricLLBlocks(mock_.get(), Floats(bytes), ncclFloat32)) << bytes;
     EXPECT_EQ(launch.block.x, 512u);
     EXPECT_EQ(launch.sharedMemBytes, 0u);
     EXPECT_EQ(launch.stopEvent, kStopEvent);
@@ -895,8 +893,7 @@ TEST_F(DdaAllReduceFabricLLMicrotest, RunLL_SpreadNeedsFullWidthBlocksUnderACap)
     EXPECT_EQ(capped.kernel, (LLSpread<float, 0>())) << cap.blocks;
     EXPECT_EQ(capped.block.x, 512u) << cap.blocks;
     EXPECT_EQ(capped.grid.x, cap.blocks) << cap.blocks;
-    EXPECT_EQ(ncclAllReduceDdaFabricLLBlocks(mock_.get(), kSendbuff, kRecvbuff, count, ncclFloat32, cap), cap.blocks)
-      << cap.blocks;
+    EXPECT_EQ(ncclAllReduceDdaFabricLLBlocks(mock_.get(), count, ncclFloat32, cap), cap.blocks) << cap.blocks;
   }
 }
 
@@ -1212,10 +1209,10 @@ class DdaAllReduceFabricLLGfx1250Microtest : public DdaAllReduceFabricLLMicrotes
   // The same launch in place.
   const DdaLaunch& RunBytesInPlace(int nRanks, size_t bytes) { return RunBytes(nRanks, bytes, kRecvbuff, kRecvbuff); }
 
-  // Blocks the reporter gives the same message, by default out of place.
-  uint32_t Reported(int nRanks, size_t bytes, const void* sendbuff = kSendbuff, const void* recvbuff = kRecvbuff) {
+  // Blocks the reporter gives the same message.
+  uint32_t Reported(int nRanks, size_t bytes) {
     comm().nRanks = nRanks;
-    return ncclAllReduceDdaFabricLLBlocks(mock_.get(), sendbuff, recvbuff, bytes / sizeof(bf16), ncclBfloat16);
+    return ncclAllReduceDdaFabricLLBlocks(mock_.get(), bytes / sizeof(bf16), ncclBfloat16);
   }
 };
 
@@ -1327,9 +1324,7 @@ TEST_F(DdaAllReduceFabricLLGfx1250Microtest, ThreadsOnlyCapKeepsTheRule) {
     EXPECT_EQ(capped.kernel, LLTypeTier(false, ncclBfloat16, 32)) << bytes;
     EXPECT_EQ(capped.block.x, 256u) << bytes;
     EXPECT_EQ(capped.grid.x, std::max<size_t>(bytes / 8 / 256, 1)) << bytes;
-    EXPECT_EQ(ncclAllReduceDdaFabricLLBlocks(mock_.get(), kSendbuff, kRecvbuff, bytes / sizeof(bf16), ncclBfloat16,
-                                             {0, 256}),
-              capped.grid.x)
+    EXPECT_EQ(ncclAllReduceDdaFabricLLBlocks(mock_.get(), bytes / sizeof(bf16), ncclBfloat16, {0, 256}), capped.grid.x)
       << bytes;
   }
 }
@@ -1349,7 +1344,7 @@ TEST_F(DdaAllReduceFabricLLGfx1250Microtest, LLPeerParOffOtherArchesWave64AndCap
   EXPECT_EQ(capped.kernel, LLTypeTier(false, ncclBfloat16, 32));
   EXPECT_EQ(capped.grid.x, 1u);
   const size_t count = 1024 / sizeof(bf16);
-  EXPECT_EQ(ncclAllReduceDdaFabricLLBlocks(mock_.get(), kSendbuff, kRecvbuff, count, ncclBfloat16, {16, 0}), 1u);
+  EXPECT_EQ(ncclAllReduceDdaFabricLLBlocks(mock_.get(), count, ncclBfloat16, {16, 0}), 1u);
 }
 
 // Each datatype launches its own LL peer-parallel instance.
@@ -1535,10 +1530,7 @@ TEST_F(DdaAllReduceFabricLLGfx1250Microtest, LL128PeerParInPlaceLaunchesTheSplit
   EXPECT_EQ(inPlace.Arg<bf16*>(1), kRecvbuff);
   EXPECT_EQ(inPlace.Arg<const bf16*>(2), kRecvbuff);
   EXPECT_EQ(inPlace.Arg<int>(11), 3);
-  // The reporter gives in place the grid out of place reports.
-  EXPECT_EQ(Reported(16, 4 << 10, kRecvbuff, kRecvbuff), 18u);
   EXPECT_EQ(Reported(16, 4 << 10), 18u);
-  EXPECT_EQ(Reported(32, 128 << 10, kRecvbuff, kRecvbuff), 224u);
   EXPECT_EQ(Reported(32, 128 << 10), 224u);
 }
 
@@ -1604,7 +1596,7 @@ TEST_F(DdaAllReduceFabricLLGfx1250Microtest, LL128PeerParInPlaceTakesTheOutOfPla
     EXPECT_EQ(inPlace.grid.x, p.blocks) << p.nRanks << " " << p.bytes;
     ASSERT_EQ(inPlace.args.size(), 12u) << p.nRanks << " " << p.bytes;
     EXPECT_EQ(inPlace.Arg<int>(11), p.teamBlocks) << p.nRanks << " " << p.bytes;
-    EXPECT_EQ(Reported(p.nRanks, p.bytes, kRecvbuff, kRecvbuff), p.blocks) << p.nRanks << " " << p.bytes;
+    EXPECT_EQ(Reported(p.nRanks, p.bytes), p.blocks) << p.nRanks << " " << p.bytes;
   }
   int split = 0;
   for (int nRanks = 17; nRanks <= 32; ++nRanks) {
@@ -1616,7 +1608,6 @@ TEST_F(DdaAllReduceFabricLLGfx1250Microtest, LL128PeerParInPlaceTakesTheOutOfPla
       EXPECT_EQ(inPlace.block.x, outOfPlace.block.x) << nRanks << " " << bytes;
       EXPECT_EQ(inPlace.sharedMemBytes, outOfPlace.sharedMemBytes) << nRanks << " " << bytes;
       ASSERT_EQ(inPlace.args.size(), outOfPlace.args.size()) << nRanks << " " << bytes;
-      EXPECT_EQ(Reported(nRanks, bytes, kRecvbuff, kRecvbuff), Reported(nRanks, bytes)) << nRanks << " " << bytes;
       if (outOfPlace.kernel == (LL128SplitSendPP<bf16, 0>())) {
         ++split;
         EXPECT_EQ(inPlace.Arg<int>(11), outOfPlace.Arg<int>(11)) << nRanks << " " << bytes;
