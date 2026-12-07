@@ -28,6 +28,12 @@ enabled and disabled. The interop probe launches child processes through
 `/proc/self/exe`. Checked migration and discard depend on kernel support
 and the active XNACK mode.
 
+The loader probe reads the bundled GFX1201 image transfer code object.
+It compares loaded segments with the ELF program headers, checks copies
+through GPU-only mappings and verifies that the legacy and executable
+APIs report the same dispatch requirements for both kernels. It also
+checks serialization, caller-supplied storage and program variable lookup.
+
 The interception probe creates system and local MULTI rings through the
 private tooling hook. It notifies each pair in reverse reservation order
 and reuses every slot once. It checks both GPU completion and public ring

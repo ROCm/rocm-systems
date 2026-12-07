@@ -68,3 +68,5 @@ done
 build_probe "$script_dir/memory_contracts_copy.c"
 HSA_ENABLE_SDMA=1 run memory_contracts_copy
 HSA_ENABLE_SDMA=0 run memory_contracts_copy compute
+build_probe "$script_dir/loader_contracts.c"
+run loader_contracts "$workspace_root/ddi/libhsa/src/image/transfer/image_transfer_gfx1201.hsaco"
