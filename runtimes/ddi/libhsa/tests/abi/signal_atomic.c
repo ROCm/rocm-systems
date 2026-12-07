@@ -100,6 +100,8 @@ static void multi_wait(hsa_signal_t a, hsa_signal_t b, hsa_wait_state_t hint) {
     hsa_signal_store_screlease(a, x);
     REQUIRE(hsa_signal_wait_acquire(a, HSA_SIGNAL_CONDITION_EQ, x, 0, hint) ==
             x);
+    REQUIRE(hsa_signal_wait_relaxed(a, HSA_SIGNAL_CONDITION_EQ, x, 0, hint) ==
+            x);
     for (value_t y = -2; y <= 2; ++y) {
       hsa_signal_store_screlease(b, y);
       const value_t actual[] = {0, x, y, x};
