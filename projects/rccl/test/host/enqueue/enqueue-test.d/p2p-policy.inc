@@ -462,3 +462,15 @@ TEST_F(EnqueueMicrotest, ComputeP2pChannels_DoublingStopsAtTheChannelCap) {
   EXPECT_EQ(4, computeP2pChannels(/*bytes=*/1 << 20, /*min=*/1, /*max=*/4, /*stepSize=*/1024, /*nNodes=*/1));
 }
 
+// NCCL_CHUNK_SIZE is taken verbatim, except on a CE connector whose step buffer is sized
+// independently of it -- there it is clamped down to the step.
+TEST_F(EnqueueMicrotest, ComputeP2pChunkSize_UserChunkIsClampedOnlyOnACopyEngine) {
+  constexpr int kStep = 4096;
+  EXPECT_EQ(8192, computeP2pChunkSize(kStep, NCCL_PROTO_SIMPLE, /*bytes=*/1 << 20, /*network=*/false,
+                                      /*copyEngine=*/false, /*paramChunkSize=*/8192));
+  EXPECT_EQ(kStep, computeP2pChunkSize(kStep, NCCL_PROTO_SIMPLE, /*bytes=*/1 << 20, /*network=*/false,
+                                       /*copyEngine=*/true, /*paramChunkSize=*/8192));
+  EXPECT_EQ(1024, computeP2pChunkSize(kStep, NCCL_PROTO_SIMPLE, /*bytes=*/1 << 20, /*network=*/false,
+                                      /*copyEngine=*/true, /*paramChunkSize=*/1024));
+}
+
