@@ -49,6 +49,7 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna4/execution_backend.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna4/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna4/operand.h"
+#include "rocjitsu/isa/arch/amdgpu/rdna4/addr_calc.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/dpp_sdwa_ops.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_vector_exec.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_read.h"
@@ -219,6 +220,39 @@ struct Fixture {
   uint32_t sgpr_base() const { return wf->sgpr_alloc().base; }
   uint32_t vgpr_base() const { return wf->vgpr_alloc().base; }
 };
+
+TEST(RegisterAccessTest, Rdna4VbufferObservesDescriptorWordsInOrder) {
+  Fixture fx(IsaFamily::Rdna4);
+  ASSERT_NE(fx.wf, nullptr);
+  fx.wf->set_exec(1);
+  fx.cu->write_sgpr(fx.sgpr_base(), 0x1000);
+  fx.cu->write_sgpr(fx.sgpr_base() + 1, 0);
+  fx.cu->write_sgpr(fx.sgpr_base() + 2, 16);
+  fx.cu->write_sgpr(fx.sgpr_base() + 3, (3u << 28) | (20u << 12));
+  rdna4::VbufferMachineInst inst{};
+  inst.soffset = rdna4::OPR_SREG_M0_NULL;
+  VectorMemState data(GLOBAL_MEM);
+  data.elem_size = 4;
+  data.num_elems = 1;
+  fx.plugin->scalar_reads.clear();
+  rdna4::mubuf_calculate_addresses(inst, *fx.wf, data);
+  EXPECT_EQ(data.lane_mask, 1u);
+  EXPECT_EQ(data.per_lane_addr[0], 0x1000u);
+  std::vector<RegisterRef> expected{{RegClass::SGPR, 1, 1},
+                                    {RegClass::SGPR, 2, 1},
+                                    {RegClass::SGPR, 3, 1},
+                                    {RegClass::SGPR, 0, 1}};
+  EXPECT_EQ(fx.plugin->scalar_reads, expected);
+  expected.pop_back();
+  // An invalid format or a non-buffer type suppresses the base read.
+  for (uint32_t word3 : {0u, 1u << 30}) {
+    fx.plugin->scalar_reads.clear();
+    fx.cu->write_sgpr(fx.sgpr_base() + 3, word3);
+    rdna4::mubuf_calculate_addresses(inst, *fx.wf, data);
+    EXPECT_EQ(data.lane_mask, 0u);
+    EXPECT_EQ(fx.plugin->scalar_reads, expected);
+  }
+}
 
 template <typename OperandT>
 void check_derived_operand_rejections(Fixture &fx, const IsaExecutionBackend &backend) {

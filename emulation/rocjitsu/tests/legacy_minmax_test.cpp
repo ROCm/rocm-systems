@@ -443,8 +443,8 @@ INSTANTIATE_TEST_SUITE_P(
 TEST(OlderFloatingSelection, RejectsUnqualifiedStrictModelsBeforeWrites) {
   for (auto arch : {IsaFamily::Cdna1, IsaFamily::Cdna2, IsaFamily::Rdna1, IsaFamily::Rdna2,
                     IsaFamily::Rdna3_5}) {
-    for (auto semantics : {amdgpu::ArithmeticSemantics::BitExactEmpiricalNoFpStatus,
-                           amdgpu::ArithmeticSemantics::BitExactEmpirical}) {
+    for (auto semantics : {amdgpu::ArithmeticSemantics::BitExactStrict,
+                           amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus}) {
       amdgpu::GpuMemory memory("selection_qualification");
       amdgpu::L2Cache cache("selection_qualification");
       amdgpu::ComputeUnitCore::Config config{};
@@ -472,6 +472,8 @@ TEST(OlderFloatingSelection, RejectsUnqualifiedStrictModelsBeforeWrites) {
         return rdna2::build_vop3(g10, {.vdst = 4, .src0 = 256, .src1 = 258, .src2 = 260});
       };
       const auto base = wave->vgpr_alloc().base;
+      const bool reject_active =
+          semantics == amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus || !gfx11;
       for (auto words :
            {std::array<uint32_t, 2>{
                 (uint32_t(cdna ? 10 : 15) << 25) | (4u << 17) | (2u << 9) | 256u, 0},
@@ -484,10 +486,12 @@ TEST(OlderFloatingSelection, RejectsUnqualifiedStrictModelsBeforeWrites) {
           wave->set_exec(exec_mask);
           cu->write_vgpr(base + 4, 0, 0xdeadbeef);
           cu->write_vgpr(base + 5, 0, 0xdeadbeef);
-          EXPECT_EQ(cu->execute_instruction(instruction.value().get(), *wave).failed(),
-                    exec_mask != 0);
-          EXPECT_EQ(cu->read_vgpr_storage(base + 4, 0), 0xdeadbeefU);
-          EXPECT_EQ(cu->read_vgpr_storage(base + 5, 0), 0xdeadbeefU);
+          const bool rejected = exec_mask != 0 && reject_active;
+          EXPECT_EQ(cu->execute_instruction(instruction.value().get(), *wave).failed(), rejected);
+          if (!exec_mask || rejected) {
+            EXPECT_EQ(cu->read_vgpr_storage(base + 4, 0), 0xdeadbeefU);
+            EXPECT_EQ(cu->read_vgpr_storage(base + 5, 0), 0xdeadbeefU);
+          }
         }
       }
       wave->halt();

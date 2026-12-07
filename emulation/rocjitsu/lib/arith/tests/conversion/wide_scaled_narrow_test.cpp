@@ -126,8 +126,8 @@ void check(Call call) {
         auto actual = input, expected = input;
         int error = invoke(flags, exec_mask, 0, actual.v + destination, actual.v, actual.v + 32,
                            actual.v + 48);
-        bool exact = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||
-                     semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL;
+        bool exact = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+                     semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
         bool rejected = Gfx1250 && exact;
         ASSERT_EQ(error, rejected ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS : RJ_ARITH_SUCCESS);
         if (!rejected) {
