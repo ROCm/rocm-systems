@@ -5010,8 +5010,8 @@ class AbortFlagsComm {
   std::unique_ptr<ncclComm> comm_;
 };
 
-// Host-hierarchical children of parent with their own deviceStreams. Records the child's abort flag at each sync of
-// a child's deviceStream.
+// Host-hierarchical children of parent with their own done events. Records the child's abort flag at each sync of a
+// child's doneEvent.
 struct HostHierSyncedChildren {
   explicit HostHierSyncedChildren(ncclComm* parent)
       : children(g_hostHierChildren,
@@ -5021,21 +5021,19 @@ struct HostHierSyncedChildren {
                    out[1] = inter.get();
                    return 2;
                  }),
-        sync(g_ncclStrongStreamSynchronize, [this](ncclStrongStream* ss) {
-          if (ss == &intraRes->deviceStream) flagAtSync.push_back(intra.parent());
-          if (ss == &interRes->deviceStream) flagAtSync.push_back(inter.parent());
-          return ss == &interRes->deviceStream ? interSyncResult : ncclSuccess;
+        sync(g_hipEventSynchronize, [this](hipEvent_t event) {
+          if (event == intra.get()->doneEvent) flagAtSync.push_back(intra.parent());
+          if (event == inter.get()->doneEvent) flagAtSync.push_back(inter.parent());
+          return event == inter.get()->doneEvent ? interSyncResult : hipSuccess;
         }) {
-    intra.get()->sharedRes = intraRes.get();
-    inter.get()->sharedRes = interRes.get();
+    intra.get()->doneEvent = reinterpret_cast<hipEvent_t>(0x1001);
+    inter.get()->doneEvent = reinterpret_cast<hipEvent_t>(0x1002);
   }
   AbortFlagsComm intra, inter;
-  std::unique_ptr<ncclSharedResources> intraRes{new ncclSharedResources{}};
-  std::unique_ptr<ncclSharedResources> interRes{new ncclSharedResources{}};
   std::vector<uint32_t> flagAtSync;
-  ncclResult_t interSyncResult = ncclSuccess;
+  hipError_t interSyncResult = hipSuccess;
   ScopedHook<int(const ncclComm*, ncclComm_t*)> children;
-  ScopedHook<ncclResult_t(ncclStrongStream*)> sync;
+  ScopedHook<hipError_t(hipEvent_t)> sync;
 };
 }  // namespace
 
@@ -7820,18 +7818,19 @@ TEST_F(InitMicrotest, CommRevokeAsync_SynchronizesTheHostHierChildrenBeforeLower
 }
 
 TEST_F(InitMicrotest, CommRevokeAsync_HostHierChildSyncFails_LeavesTheAbortFlagsRaised) {
+  Teardown_AllowStreamCaptureExchange();
   Teardown_LifecycleComm c;
   HostHierSyncedChildren h(c.get());
-  h.interSyncResult = ncclSystemError;
+  h.interSyncResult = hipErrorUnknown;
   ASSERT_EQ(ncclSuccess, setCommAbortFlags(c.get(), 1));
   ScopedHook proxyStop(g_ncclProxyStop, [](ncclComm*) { return ncclSuccess; });
 
-  EXPECT_EQ(ncclSystemError, Teardown_RunRevokeAsync(c.get()));
+  EXPECT_EQ(ncclUnhandledCudaError, Teardown_RunRevokeAsync(c.get()));
   EXPECT_EQ(0, proxyStop.calls);
   EXPECT_EQ(1u, c.abortFlag());
   EXPECT_EQ(1u, h.intra.parent());
   EXPECT_EQ(1u, h.inter.parent());
-  EXPECT_EQ(ncclSystemError, c.get()->asyncResult);
+  EXPECT_EQ(ncclUnhandledCudaError, c.get()->asyncResult);
 }
 
 TEST_F(InitMicrotest, CommRevokeAsync_NullComm_ReportsTheArgumentCheckAndStopsNoProxy) {
@@ -10363,17 +10362,45 @@ TEST_F(InitMicrotest, CommShrink_AbortRequested_SynchronizesTheHostHierChildrenB
 TEST_F(InitMicrotest, CommShrink_AbortRequestedAndAHostHierChildSyncFails_LeavesTheAbortFlagsRaised) {
   Teardown_LifecycleComm c(/*cudaDev=*/1, /*rank=*/1);
   HostHierSyncedChildren h(c.get());
-  h.interSyncResult = ncclSystemError;
+  h.interSyncResult = hipErrorUnknown;
   ncclComm_t out = nullptr;
   int exclude[1] = {0};
 
-  EXPECT_EQ(ncclSystemError, ncclCommShrink_impl(c.get(), exclude, /*excludeRanksCount=*/1, &out,
-                                                 /*config=*/nullptr, NCCL_SHRINK_ABORT));
+  EXPECT_EQ(ncclUnhandledCudaError, ncclCommShrink_impl(c.get(), exclude, /*excludeRanksCount=*/1, &out,
+                                                        /*config=*/nullptr, NCCL_SHRINK_ABORT));
   EXPECT_EQ(1u, c.abortFlag());
   EXPECT_EQ(1u, h.intra.parent());
   EXPECT_EQ(1u, h.inter.parent());
   EXPECT_EQ(0, c.get()->hostHierLock);
   EXPECT_EQ(nullptr, out);
+}
+
+// With RCCL_ADDON_DONE_EVENT_ORDERING=0 an addon launch does not record doneEvent, so the comm's device is
+// synchronized instead.
+TEST_F(InitMicrotest, CommShrink_AbortRequestedWithoutDoneEventOrdering_SynchronizesTheDeviceForTheHostHierChildren) {
+  Teardown_LifecycleComm c(/*cudaDev=*/3, /*rank=*/1);
+  HostHierSyncedChildren h(c.get());
+  ScopedHook loadParam(g_loadParam, [](const char* env, int64_t deft) -> int64_t {
+    if (env && std::strcmp(env, "RCCL_ADDON_DONE_EVENT_ORDERING") == 0) return 0;
+    return deft;
+  });
+  int deviceAtSync = -1;
+  std::vector<uint32_t> flagsAtSync;
+  ScopedHook deviceSync(g_hipDeviceSynchronize, [&]() {
+    deviceAtSync = g_currentDevice;
+    flagsAtSync = {h.intra.parent(), h.inter.parent()};
+    return hipSuccess;
+  });
+  ncclComm_t out = nullptr;
+  int exclude[1] = {0};
+
+  (void)ncclCommShrink_impl(c.get(), exclude, /*excludeRanksCount=*/0, &out, /*config=*/nullptr, NCCL_SHRINK_ABORT);
+  EXPECT_EQ(1, deviceSync.calls);
+  EXPECT_EQ(3, deviceAtSync);
+  EXPECT_EQ((std::vector<uint32_t>{1u, 1u}), flagsAtSync);
+  EXPECT_TRUE(h.flagAtSync.empty()) << "doneEvent may be an older record, so it is not waited on";
+  EXPECT_EQ(0u, h.intra.parent());
+  EXPECT_EQ(0u, h.inter.parent());
 }
 
 TEST_F(InitMicrotest, CommShrink_RevokedHeldGraph_KeepsDeviceAbortFlag) {
