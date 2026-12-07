@@ -11,6 +11,7 @@ from pc_sampling.pc_samples_derived_stats.pc_sample_classifier import SampleClas
 from pc_sampling.pc_samples_derived_stats.pc_sample_pipeline import (
     Pipeline,
     issue_column_name,
+    stall_column_name,
 )
 
 
@@ -27,6 +28,16 @@ class PCSampleDerivedStats:
     def pipe_hole(self, pipe: Pipeline) -> float:
         """Return the percent of the total sample weight that is latency in a pipe."""
         return self._percent_of_total_weight(self._is_pipe_hole(pipe))
+
+    def dual_issue_valu_hole(self) -> float:
+        """Return the percent of total weight where VALU failed to dual-issue."""
+        return self._percent_of_total_weight(
+            self._is_in_pipe(Pipeline.VALU)
+            & ~self.samples["wave_issued"]
+            & self.samples[issue_column_name(Pipeline.VALU)]
+            & ~self.samples[stall_column_name(Pipeline.VALU)]
+            & ~self.samples["dual_issue_valu"]
+        )
 
     def other_pipe_availability(self, pipe: Pipeline, other_pipe: Pipeline) -> float:
         """Return the percent of total weight in holes where another pipe was free."""

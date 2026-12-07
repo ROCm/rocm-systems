@@ -12,15 +12,32 @@ from pc_sampling.pc_samples_derived_stats.pc_sample_derived_stats import (
 )
 from pc_sampling.pc_samples_derived_stats.pc_sample_pipeline import Pipeline
 
+DUAL_ISSUE_VALU_HOLE_STATE = {
+    "wave_issued": False,
+    "issue_valu": True,
+    "stall_valu": False,
+    "dual_issue_valu": False,
+}
 
-def make_samples(weights, sample_classes, pipelines=None, **issue_columns):
-    """Build a dataframe of samples with their weight, class, pipeline and issues."""
+
+def make_samples(weights, sample_classes, pipelines=None, **columns):
+    """Build a dataframe of samples with their weight, class, pipeline and more."""
     samples = pd.DataFrame({"weight": weights, "sample_class": sample_classes})
     if pipelines is not None:
         samples["pipeline"] = pipelines
-    for name, issued in issue_columns.items():
-        samples[name] = issued
+    for name, values in columns.items():
+        samples[name] = values
     return samples
+
+
+def make_dual_issue_valu_samples(weights, pipelines, **columns):
+    """Build samples that are dual-issue VALU holes, except for the given columns."""
+    return make_samples(
+        weights=weights,
+        sample_classes=[SampleClass.ISSUED] * len(weights),
+        pipelines=pipelines,
+        **{**DUAL_ISSUE_VALU_HOLE_STATE, **columns},
+    )
 
 
 class TestPCSampleDerivedStats:
@@ -155,3 +172,66 @@ class TestPCSampleDerivedStats:
             PCSampleDerivedStats(samples).other_pipe_availability(
                 Pipeline.VALU, Pipeline.VALU
             )
+
+    def test_when_samples_wait_at_valu_without_dual_issue__hole_is_their_percent(
+        self,
+    ):
+        samples = make_dual_issue_valu_samples(
+            weights=[0.25, 0.75], pipelines=[Pipeline.VALU, Pipeline.SCALAR]
+        )
+
+        hole = PCSampleDerivedStats(samples).dual_issue_valu_hole()
+
+        assert hole == 25.0
+
+    def test_when_wave_issued_at_valu__it_is_not_in_dual_issue_valu_hole(self):
+        samples = make_dual_issue_valu_samples(
+            weights=[0.25, 0.75],
+            pipelines=[Pipeline.VALU, Pipeline.VALU],
+            wave_issued=[False, True],
+        )
+
+        hole = PCSampleDerivedStats(samples).dual_issue_valu_hole()
+
+        assert hole == 25.0
+
+    def test_when_valu_did_not_issue__it_is_not_in_dual_issue_valu_hole(self):
+        samples = make_dual_issue_valu_samples(
+            weights=[0.25, 0.75],
+            pipelines=[Pipeline.VALU, Pipeline.VALU],
+            issue_valu=[True, False],
+        )
+
+        hole = PCSampleDerivedStats(samples).dual_issue_valu_hole()
+
+        assert hole == 25.0
+
+    def test_when_valu_stalled__it_is_not_in_dual_issue_valu_hole(self):
+        samples = make_dual_issue_valu_samples(
+            weights=[0.25, 0.75],
+            pipelines=[Pipeline.VALU, Pipeline.VALU],
+            stall_valu=[False, True],
+        )
+
+        hole = PCSampleDerivedStats(samples).dual_issue_valu_hole()
+
+        assert hole == 25.0
+
+    def test_when_valu_dual_issued__it_is_not_in_dual_issue_valu_hole(self):
+        samples = make_dual_issue_valu_samples(
+            weights=[0.25, 0.75],
+            pipelines=[Pipeline.VALU, Pipeline.VALU],
+            dual_issue_valu=[False, True],
+        )
+
+        hole = PCSampleDerivedStats(samples).dual_issue_valu_hole()
+
+        assert hole == 25.0
+
+    @pytest.mark.filterwarnings("error")
+    def test_when_there_are_no_samples__dual_issue_valu_hole_is_nan(self):
+        samples = make_dual_issue_valu_samples(weights=[], pipelines=[])
+
+        hole = PCSampleDerivedStats(samples).dual_issue_valu_hole()
+
+        assert math.isnan(hole)
