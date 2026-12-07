@@ -407,13 +407,17 @@ std::string sdmaGinAllReduceEnvSkipReason() {
   return "";
 }
 
-// Comm-side subset of ginAllReduceBaseEligible in gin_all_reduce_sdma.cu. The arch gate is the
-// library's, not the test's: RCCL only routes AllReduce to the GIN-SDMA kernels on gfx950, so other
-// archs (e.g. the MI450/MI455 runners) skip here. Widen this together with the library gate.
+// Comm-side subset of ginAllReduceBaseEligible (gfx950; gfx1250 is opt-in and takes GinScatter, not two-shot).
 std::string sdmaGinAllReduceCommSkipReason(ncclComm_t comm) {
-  if (comm->archName == nullptr || std::strstr(comm->archName, "gfx950") == nullptr)
-    return "GIN-SDMA AllReduce is gfx950-only (ginAllReduceBaseEligible)";
-  return sdmaInternalA2ACommSkipReason(comm);
+  if (comm->archName == nullptr || std::strncmp(comm->archName, "gfx950", 6) != 0)
+    return "GIN-SDMA two-shot AllReduce runs on gfx950 only (ginAllReduceBaseEligible)";
+  if (comm->nNodes != 1 || comm->topo->nHosts > 1)
+    return "GIN-SDMA AllReduce is scaleup on one host only (requires nNodes=1 and nHosts=1)";
+  if (!comm->symmetricSupport)
+    return "GIN-SDMA AllReduce requires symmetric memory support";
+  if (comm->globalGinSupport != NCCL_GIN_CONNECTION_FULL)
+    return "GIN-SDMA AllReduce requires full GIN connectivity";
+  return "";
 }
 
 // Initialized reqs with ginConnectionType=FULL; default for all tests here.
@@ -5602,9 +5606,13 @@ float ginArTwoShotFill(int run, int rank, size_t i) {
                   : static_cast<float>((rank + 1) * 11 + static_cast<int>((i * 3 + 1) % 65519));
 }
 
-// Called by members of `comm` only. Every failure is voted on `mpiComm` before an early return, so one
-// rank's failure cannot leave its peers in a window registration, the kernel or the next vote. Checks are
-// plain gtest EXPECTs; the caller votes on MPI_COMM_WORLD afterwards.
+// Reads GIN signal `index` (context 0) of `devComm`.
+__global__ void readGinSignalKernel(struct ncclDevComm devComm, unsigned int index, uint64_t* out) {
+  ncclGin gin{devComm, /*ginContext=*/0};
+  if (threadIdx.x == 0) *out = gin.readSignal(index);
+}
+
+// Members of `comm` only. Every failure is voted on `mpiComm` before returning, so no peer is left in a collective.
 void runGinSdmaTwoShotAllReduce(ncclComm_t comm, hipStream_t stream, MPI_Comm mpiComm) {
   auto anyFailed = [&](bool localOk) { return !MPIHelpers::allRanksTrue(localOk, mpiComm); };
 
@@ -5662,6 +5670,17 @@ void runGinSdmaTwoShotAllReduce(ncclComm_t comm, hipStream_t stream, MPI_Comm mp
   EXPECT_EQ(static_cast<int>(RCCL_GIN_SDMA), algo) << "selected " << (algoName ? algoName : "?");
   if (anyFailed(infoRes == ncclSuccess && algo == static_cast<int>(RCCL_GIN_SDMA))) return;
 
+  // RCCL_GIN_SDMA also names the LSA two-shot tier, which reports the same sums. Only
+  // ginAllReduceTwoShotKernel raises GIN signal 0 on the AllReduce devComm, by nRanks per call.
+  uint64_t* dSignal = nullptr;
+  const bool sigAlloc = hipMalloc(&dSignal, sizeof(*dSignal)) == hipSuccess;
+  EXPECT_TRUE(sigAlloc) << "allocating the signal readback failed";
+  auto signalCleanup = makeScopeGuard([&]() {
+    if (dSignal) EXPECT_EQ(hipSuccess, hipFree(dSignal));
+  });
+  if (anyFailed(sigAlloc)) return;
+  uint64_t signalAfter[2] = {0, 0};
+
   std::vector<float> host(count);
   for (int run = 0; run < 2; run++) {
     SCOPED_TRACE(::testing::Message() << "run=" << run);
@@ -5680,16 +5699,19 @@ void runGinSdmaTwoShotAllReduce(ncclComm_t comm, hipStream_t stream, MPI_Comm mp
         launched == ncclSuccess ? syncStreamWithinTimeout(stream, /*seconds=*/120) : hipSuccess;
     EXPECT_EQ(hipSuccess, drain) << (drain == hipErrorNotReady ? "AllReduce did not finish within 120 s"
                                                                : hipGetErrorString(drain));
-    // A kernel still running on any rank can write into every peer's windows, so all ranks leak their
-    // buffers and windows instead of freeing them under it.
+    // A hung kernel cannot be cancelled, and destroying the comms under it does not wait for it, so abort.
     if (anyFailed(drain != hipErrorNotReady)) {
-      recvWinCleanup.dismiss();
-      sendWinCleanup.dismiss();
-      recvMemCleanup.dismiss();
-      sendMemCleanup.dismiss();
-      return;
+      fprintf(stderr, "GIN-SDMA two-shot AllReduce did not drain within 120 s on some rank, aborting\n");
+      fflush(stderr);
+      MPI_Abort(MPI_COMM_WORLD, 1);
     }
     if (anyFailed(launched == ncclSuccess && drain == hipSuccess)) return;
+
+    readGinSignalKernel<<<1, 1, 0, stream>>>(comm->ginAllReduceState.devComm, /*index=*/0, dSignal);
+    const bool sigOk = hipGetLastError() == hipSuccess && hipStreamSynchronize(stream) == hipSuccess &&
+                       hipMemcpy(&signalAfter[run], dSignal, sizeof(uint64_t), hipMemcpyDeviceToHost) == hipSuccess;
+    EXPECT_TRUE(sigOk) << "reading GIN signal 0 failed";
+    if (anyFailed(sigOk)) return;
 
     const bool readOk = hipMemcpy(host.data(), dRecv, bytes, hipMemcpyDeviceToHost) == hipSuccess;
     EXPECT_TRUE(readOk) << "reading back the recv buffer failed";
@@ -5707,11 +5729,11 @@ void runGinSdmaTwoShotAllReduce(ncclComm_t comm, hipStream_t stream, MPI_Comm mp
     EXPECT_EQ(size_t{0}, mismatches) << "rank " << rank << ": first mismatch at " << firstBad
                                      << " expected " << firstExpected << " got " << host[firstBad];
   }
+  EXPECT_EQ(signalAfter[0] + static_cast<uint64_t>(nRanks), signalAfter[1])
+      << "GIN signal 0 did not advance by nRanks: the AllReduce did not run ginAllReduceTwoShotKernel";
 }
 
-// ncclAllReduce takes ginAllReduceTwoShotKernel at >= 256 MiB on gfx950 with
-// Anvil SDMA. The 3-rank sub-comm reaches the odd-rank final add of the
-// reduce-scatter double buffer; two runs with different data catch stale signals.
+// ginAllReduceTwoShotKernel (>= 256 MiB, gfx950, Anvil SDMA) on the full comm and on 3- and 2-rank splits.
 TEST_F(GinMPIDeviceTests, AllReduce_SdmaGinTwoShot) {
   if (auto reason = ginProxyTestSkipReason(); !reason.empty())
     GTEST_SKIP() << reason;
@@ -5725,10 +5747,9 @@ TEST_F(GinMPIDeviceTests, AllReduce_SdmaGinTwoShot) {
   ncclComm_t  comm   = getActiveCommunicator();
   hipStream_t stream = getActiveStream();
 
-  std::string reason = sdmaGinAllReduceCommSkipReason(comm);
-  int anySkip = reason.empty() ? 0 : 1;
-  MPI_Allreduce(MPI_IN_PLACE, &anySkip, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
-  if (anySkip) GTEST_SKIP() << (reason.empty() ? "a peer rank is not eligible" : reason);
+  const std::string reason = sdmaGinAllReduceCommSkipReason(comm);
+  if (auto skip = mpiCoordinatedSkipReason(!reason.empty(), reason.c_str()); !skip.empty())
+    GTEST_SKIP() << skip;
 
   const int rank = getTestMpiRank();
 
