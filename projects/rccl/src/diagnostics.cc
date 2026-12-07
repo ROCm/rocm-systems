@@ -138,7 +138,7 @@ ncclResult_t ncclRunDiagnostics(struct ncclComm* comm) {
     return r;
   }
 
-  // Only exercise ib_write_bw when the communicator uses the network transport across at least two
+  // Only measure RDMA write bandwidth and latency when the communicator uses the network transport across at least two
   // hosts (nNodes counts hosts not connected via MNNVL). The union mask is allgathered and nNodes is
   // identical everywhere, so every rank makes the same decision and stays in lockstep for the
   // check's collectives.
