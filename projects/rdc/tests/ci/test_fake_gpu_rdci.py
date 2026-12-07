@@ -36,7 +36,6 @@ CLIENT_NAME = "librdc_fake_client.so"
 # rdc.h's rdc_status_t, which rdci also exits with.
 RDC_ST_OK = 0
 RDC_ST_BAD_PARAMETER = 5
-RDC_ST_NOT_FOUND = 6
 
 
 @pytest.fixture(scope="module")
@@ -151,6 +150,16 @@ def test_config_clear_without_a_field_group(rdcd):
     assert "Successfully deleted the field group" not in out, out
 
 
+def test_config_get_without_a_configuration(rdcd):
+    gid = _all_gpus_group(rdcd, "cfg")
+    r = rdcd.rdci("config", "-g", gid, "--get")
+    assert r.returncode == RDC_ST_OK, r.stdout + r.stderr
+    assert r.stdout.strip() == f"No configuration found for group {gid}", r.stdout + r.stderr
+    r = rdcd.rdci("config", "-g", gid, "--get", "--json")
+    assert r.returncode == RDC_ST_OK, r.stdout + r.stderr
+    assert json.loads(r.stdout) == {"group_id": int(gid), "config_list": []}, r.stdout
+
+
 def test_config_clear_fails_when_its_field_group_stays(rdcd, client):
     gid = _all_gpus_group(rdcd, "cfg")
     rdcd.ok("config", "-g", gid, "-s", "-p", "400")
@@ -212,7 +221,8 @@ def test_policy_get_and_clear_on_a_group_without_policy(rdcd):
     gid = _all_gpus_group(rdcd, "pol")
     message = f"No policy is set on GPU group {gid}"
     r = rdcd.rdci("policy", "-g", gid, "--get")
-    assert r.returncode == RDC_ST_NOT_FOUND and message in r.stdout, r.stdout + r.stderr
+    assert r.returncode == RDC_ST_OK, r.stdout + r.stderr
+    assert r.stdout.strip() == message, r.stdout + r.stderr
     r = rdcd.rdci("policy", "-g", gid, "--clear")
     assert r.returncode == RDC_ST_OK and message in r.stdout, r.stdout + r.stderr
     assert "Policy is cleared" not in r.stdout, r.stdout
@@ -223,8 +233,8 @@ def test_policy_clear_of_a_group_with_one_condition(rdcd):
     rdcd.ok("policy", "-g", gid, "-T", "95")
     assert f"Policy is cleared on GPU group {gid}" in rdcd.ok("policy", "-g", gid, "--clear")
     r = rdcd.rdci("policy", "-g", gid, "--get")
-    assert r.returncode == RDC_ST_NOT_FOUND, r.stdout + r.stderr
-    assert f"No policy is set on GPU group {gid}" in r.stdout, r.stdout
+    assert r.returncode == RDC_ST_OK, r.stdout + r.stderr
+    assert r.stdout.strip() == f"No policy is set on GPU group {gid}", r.stdout + r.stderr
 
 
 # ---------------------------------------------------------------------------

@@ -70,6 +70,7 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 - `rdci --json` output stays valid when text from rdcd contains quotes or backslashes.
 
 - `rdci policy`, `rdci config`, `rdci dmon` and `rdci discovery -v` exit with an error code when the request fails, instead of printing nothing or a success message and exiting with 0.
+  - `rdci policy --get` and `rdci config --get` on a group without a policy or a configuration print only that (with `--json`, an empty `config_list`) and exit with 0.
 
 - `rdci dmon` separates its columns, reports the events of every GPU, and no longer prints GPU indexes without values when it watches only event fields.
 
