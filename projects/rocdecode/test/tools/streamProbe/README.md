@@ -7,7 +7,7 @@ No decoder is created and nothing is decoded, so it does not use the GPU, and a 
 For each stream it reports:
 
 * `sequences`: sequence callbacks. The parser calls the sequence callback for the first picture and again only when the active sequence changes: for AVC and HEVC when the slices switch to another SPS or the coded size, DPB size or (HEVC) bit depth changes, for VP9 and AV1 when the frame size changes. A re-sent, unchanged sequence header adds none. More than one means the app's sequence callback runs again and may reconfigure the decoder.
-* `format_changes`: sequence callbacks after the first that change at least one of the parameters below. `RocVideoDecoder` (used by `videoDecode`) flushes its pending frames and updates its output geometry for each of them; a callback with no change, such as a switch to another SPS with the same parameters, needs nothing.
+* `format_changes`: sequence callbacks after the first that change at least one of the parameters below. `RocVideoDecoder` (used by `videoDecode`) updates its output geometry for each of them. It flushes its pending frames on every sequence callback after the first, including one that changes none of them, such as the second sequence of `SLIST_B_Sony_8.bin`, so select streams that flush by `sequences`, not `format_changes`.
 * `decoder_reconfigs`: the format changes for which `RocVideoDecoder` calls `rocDecReconfigureDecoder`, which replaces the decode surfaces: a coded size, bit depth or decode surface change for which the parser asks for new surfaces (`ROCDEC_RECONFIG_NEW_SURFACES`). A display area change alone, a change made with `ROCDEC_RECONFIG_KEEP_SURFACES` (VP9 size changes on non-key frames) and a chroma change don't count.
 * `coded_sizes`: distinct coded sizes across those sequences. More than one means a resolution change.
 * `size_changes`, `display_changes`, `depth_changes`, `surface_changes`: sequence callbacks whose coded size, display area, bit depth or number of decode surfaces (`min_num_decode_surfaces`) differs from the previous one. These are the four parameters `RocVideoDecoder::ReconfigureDecoder` compares.
@@ -52,7 +52,8 @@ $P $C/Av1Conformance/Streams/* | grep -v ' fg_surface=0 '
 # HEVC and VP9 streams that change coded size
 $P $C/HevcConformance/Streams/* $C/Vp9Conformance/Streams/* | grep -v ' coded_sizes=1 '
 
-# Streams whose sequence callback runs more than once, with or without a format change
+# Streams whose sequence callback runs more than once, with or without a format change;
+# RocVideoDecoder flushes its pending frames at each
 $P $C/HevcConformance/Streams/* | grep -v ' sequences=1 '
 
 # Streams whose format changes mid-stream
