@@ -5,7 +5,6 @@
  * See LICENSE.txt for more license information
  *************************************************************************/
 
-#include "ib_adapter_guid.h"
 #include "common.h"
 #include "p2p_resiliency_recovery.h"
 
