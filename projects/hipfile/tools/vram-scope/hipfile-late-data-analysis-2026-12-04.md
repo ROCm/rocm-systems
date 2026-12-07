@@ -966,6 +966,62 @@ After a 20 µs gap, medians in µs after the submit:
   4 KiB reads reached 9, stayed a median 5.7 µs, and had their first data at
   17–19 µs instead of 8.9 µs.
 
+### 23. A second kernel launched on another stream while the scrubber runs (2026-12-07)
+
+`vram-scope --launch-scrub` (`launch-scrub.sh`, `launch-merge.py`): the
+scrubber runs throughout on one stream; when hipFileRead returns, the CPU
+launches a second kernel on another stream, one work-item per line of the
+read, which logs the GPU time of its entry and of each look. Both kernels read
+the GPU's clock, so they line up without a clock fix. `--fence` puts a fence
+before each look; `--loads plain` uses ordinary loads.
+
+What the kernels' memory operations are on gfx1201 (compiled and
+disassembled, not assumed):
+
+| Source | Instructions |
+| --- | --- |
+| System-scope relaxed atomic load (every load in our kernels) | `global_load scope:SCOPE_SYS` |
+| The same with acquire ordering | the load, then `global_inv scope:SCOPE_SYS` |
+| Agent-scope relaxed atomic load | `global_load scope:SCOPE_DEV` |
+| `__threadfence_block()` | `global_inv scope:SCOPE_SE` |
+| `__threadfence()` (agent scope) | `global_inv scope:SCOPE_DEV` |
+| `__threadfence_system()` | `global_wb scope:SCOPE_SYS`, `global_inv scope:SCOPE_SYS` |
+
+- No kernel of ours had a fence before this. HIP has no
+  `__threadfence_agent()`; `__threadfence()` is the agent-scope fence.
+
+Results, hipFile and the kernel NVMe driver on the MTR, 20 µs gap unless
+noted:
+
+| Run | Reads | Returned before the scrubber saw the data | Launched kernels with a stale line |
+| --- | --- | --- | --- |
+| 4 KiB polled (two runs) | 150,000 | 99.5% | 0 |
+| 4 KiB polled, no gap | 100,000 | 99.6% | 0 |
+| 8 KiB polled | 100,000 | 86.8% | 0 |
+| 64 KiB polled | 30,000 | 0 | 0 |
+| 4 KiB polled, lone after 1 ms | 5,000 | 98.9% | 0 |
+| The same five, interrupt-driven | 335,000 | 0 | 0 |
+| 4 KiB polled, fence block, agent, system | 300,000 | 99.5–99.6% | 0 |
+| 4 KiB polled, plain loads, no fence and agent fence | 200,000 | 99.6–99.7% | 0 |
+| 4 KiB polled, plain loads, default memory, no fence and agent fence | 200,000 | 99.6–99.7% | 0 |
+| 4 KiB polled, plain loads, fine-grained memory | 100,000 | 99.6% | 0 |
+
+- **No launched kernel saw stale data: 0 of 1,520,000**, with the hold active
+  in almost every polled read.
+- **Timeline of a polled 4 KiB read:** the scrubber sees the last line a
+  median 0.89 µs after the return (1.36 µs at most); the launched kernel
+  enters a median 12.2 µs after that (10.9 µs at 0.1%) and first looks
+  2.9–3.5 µs after entering (1.0 µs with plain loads).
+- **The fence makes no difference**, and neither do plain loads or the memory
+  kind. The launched kernel is safe because it starts 14 µs after the return,
+  not because of an acquire.
+- No look was taken before the scrubber's window for that line opened, so the
+  two kernels never disagreed.
+- With the launch and its wait between reads, back-to-back reads are 20 µs
+  apart and so are held as well.
+- The scrubber itself stalls for 250–350 µs a few times per run; the windows
+  of those samples are that wide.
+
 ## Not done
 
 - VM with both devices passed through.

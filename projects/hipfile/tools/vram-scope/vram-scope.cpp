@@ -478,11 +478,25 @@ struct CheckResult {
     uint32_t tries;
 };
 
+/// @brief When a launched kernel's work-item looked at its line, in GPU time
+struct LaunchLine {
+    /// @brief After its first look
+    uint64_t first_look;
+    /// @brief After the look that found the read's data; 0 if it gave up
+    uint64_t found;
+};
+
+enum : uint32_t { FENCE_NONE, FENCE_BLOCK, FENCE_AGENT, FENCE_SYSTEM };
+
 /// @brief The check kernel, launched after a read has returned: one work-item
-/// per line of the read loads its line once and checks it. Nothing else of
-/// this program is running on the GPU.
+/// per line of the read loads its line and checks it. Without a log only the
+/// last line's work-item looks again when the data is not there; with one,
+/// every work-item does, and logs when it looked.
+///
+/// @param fence The fence a work-item does before each look
 static __global__ void
-checkRead(const uint32_t *piece, uint32_t lines, uint32_t tag, CheckResult *result, uint32_t plain)
+checkRead(const uint32_t *piece, uint32_t lines, uint32_t tag, CheckResult *result, uint32_t plain,
+          uint32_t fence, LaunchLine *log)
 {
     const uint64_t entered{__builtin_readsteadycounter()};
     const uint32_t line{blockIdx.x * blockDim.x + threadIdx.x};
@@ -491,22 +505,42 @@ checkRead(const uint32_t *piece, uint32_t lines, uint32_t tag, CheckResult *resu
     }
     const uint32_t *source{piece + static_cast<size_t>(line) * LINE_WORDS};
     uint32_t        words[LINE_WORDS];
+    uint64_t        first_look{0};
     for (uint32_t tries{0};; tries++) {
+        if (fence == FENCE_BLOCK) {
+            __threadfence_block();
+        }
+        else if (fence == FENCE_AGENT) {
+            __threadfence();
+        }
+        else if (fence == FENCE_SYSTEM) {
+            __threadfence_system();
+        }
         for (uint32_t i{0}; i < LINE_WORDS; i++) {
             words[i] = plain ? source[i]
                              : __hip_atomic_load(source + i, __ATOMIC_RELAXED, __HIP_MEMORY_SCOPE_SYSTEM);
         }
-        const bool fresh{words[0] == tag && checkLine(words, line) == FLAG_OK};
-        if (tries == 0 && !fresh) {
-            atomicAdd(&result->stale_lines, 1U);
+        const uint64_t now{__builtin_readsteadycounter()};
+        const bool     fresh{words[0] == tag && checkLine(words, line) == FLAG_OK};
+        if (tries == 0) {
+            first_look = now;
+            if (!fresh) {
+                atomicAdd(&result->stale_lines, 1U);
+            }
         }
-        if (line != lines - 1) {
+        if (log == nullptr && line != lines - 1) {
             return;
         }
         if (fresh || tries == 1000000) {
-            result->entered = entered;
-            result->found   = tries == 0 ? 0 : __builtin_readsteadycounter();
-            result->tries   = tries;
+            if (log != nullptr) {
+                log[line].first_look = first_look;
+                log[line].found      = fresh ? now : 0;
+            }
+            if (line == lines - 1) {
+                result->entered = entered;
+                result->found   = tries == 0 ? 0 : now;
+                result->tries   = tries;
+            }
             return;
         }
     }
@@ -727,6 +761,11 @@ struct Options {
     std::string         loads{"system"};
     /// @brief No kernel runs during a read; one is launched after each read returns, and checks the data
     bool launch_check{false};
+    /// @brief launch_check with the scrubber running as well, and every line of the launched kernel timed
+    bool launch_scrub{false};
+    /// @brief The fence a launched kernel does before each look: none, block, agent or system
+    std::string fence{"none"};
+    std::string launches_path;
     /// @brief PCI address of a drive bound to vfio-pci: read it with the user-space driver, not through files
     std::string drive;
     /// @brief PCI address of the GPU, whose framebuffer BAR the drive is to write to
@@ -755,6 +794,7 @@ usage(const char *program)
             "[--flag-memory dram|vram] [--buffer vram|dram] [--hipri] [--burst N] [--sizes BYTES,BYTES,...] "
             "[--bar-toucher none|read|write|mmio|doorbell|hdp-flush] [--loads system|plain] [--after-read "
             "none|bar-read|wait:NS]\n"
+            "       [--launch-check | --launch-scrub] [--fence none|block|agent|system] [--launches FILE]\n"
             "       [--drive PCI_ADDRESS [--gpu PCI_ADDRESS] [--cq dram|vram] [--cq-look-after-us N]]\n"
             "       [--memory uncached|fine|default] [--events FILE] [--stalls FILE] [--stall-ticks N] "
             "[--ios FILE] DIRECTORY\n",
@@ -848,6 +888,16 @@ parse(int argc, char **argv)
             options.launch_check = true;
             options.scrub        = false;
         }
+        else if (arg == "--launch-scrub") {
+            options.launch_check = true;
+            options.launch_scrub = true;
+        }
+        else if (arg == "--fence") {
+            options.fence = value();
+        }
+        else if (arg == "--launches") {
+            options.launches_path = value();
+        }
         else if (arg == "--drive") {
             options.drive = value();
         }
@@ -912,7 +962,10 @@ parse(int argc, char **argv)
         !after_known ||
         (options.memory != "uncached" && options.memory != "fine" && options.memory != "default") ||
         (options.loads != "system" && options.loads != "plain") ||
-        (options.flag_watcher && options.readers != 1) || (options.launch_check && options.readers != 1) ||
+        (options.fence != "none" && options.fence != "block" && options.fence != "agent" &&
+         options.fence != "system") ||
+        (options.launch_scrub && !options.scrub) || (options.flag_watcher && options.readers != 1) ||
+        (options.launch_check && options.readers != 1) ||
         (!options.scrub && !options.flag_watcher && !options.launch_check)) {
         usage(argv[0]);
     }
@@ -1047,6 +1100,20 @@ main(int argc, char **argv)
     void *check_memory{nullptr};
     HIP_OK(hipMalloc(&check_memory, options.iterations * sizeof(CheckResult)));
     HIP_OK(hipMemset(check_memory, 0, options.iterations * sizeof(CheckResult)));
+    void        *launch_memory{nullptr};
+    const size_t launch_lines{options.launch_scrub ? static_cast<size_t>(options.iterations) * lines_per_piece
+                                                   : 0};
+    if (launch_lines * sizeof(LaunchLine) > 2 * repro::KiB * repro::MiB) {
+        repro::die("the launched kernels' log would take over 2 GiB; use fewer iterations");
+    }
+    if (options.launch_scrub) {
+        HIP_OK(hipMalloc(&launch_memory, launch_lines * sizeof(LaunchLine)));
+        HIP_OK(hipMemset(launch_memory, 0, launch_lines * sizeof(LaunchLine)));
+    }
+    const uint32_t fence{options.fence == "block"    ? FENCE_BLOCK
+                         : options.fence == "agent"  ? FENCE_AGENT
+                         : options.fence == "system" ? FENCE_SYSTEM
+                                                     : FENCE_NONE};
     // The mark
     void       *mark_memory{nullptr};
     void       *mark_log{nullptr};
@@ -1381,10 +1448,13 @@ main(int argc, char **argv)
                 if (options.launch_check) {
                     const uint32_t lines{static_cast<uint32_t>(io.size / LINE_BYTES)};
                     checkRead<<<(lines + WORKGROUP_SIZE - 1) / WORKGROUP_SIZE, WORKGROUP_SIZE, 0,
-                                flag_stream>>>(static_cast<const uint32_t *>(buffer), lines,
-                                               tagOf(0, io.generation),
-                                               static_cast<CheckResult *>(check_memory) + iteration,
-                                               options.loads == "plain" ? 1U : 0U);
+                                flag_stream>>>(
+                        static_cast<const uint32_t *>(buffer), lines, tagOf(0, io.generation),
+                        static_cast<CheckResult *>(check_memory) + iteration,
+                        options.loads == "plain" ? 1U : 0U, fence,
+                        options.launch_scrub ? static_cast<LaunchLine *>(launch_memory) +
+                                                   static_cast<size_t>(iteration) * lines_per_piece
+                                             : nullptr);
                 }
                 io.marked = cpuNow();
                 if (options.launch_check) {
@@ -1512,8 +1582,11 @@ main(int argc, char **argv)
                          hipMemcpyDeviceToHost));
         const size_t size_count{std::max<size_t>(1, options.sizes.size())};
         printf("launch check: after each %s returns a kernel is launched that checks every line of the read "
-               "(%s loads, %s memory); nothing else runs on the GPU\n",
-               drive ? "user-space read" : "hipFileRead", options.loads.c_str(), options.memory.c_str());
+               "(%s loads, fence %s, %s memory); %s\n",
+               drive ? "user-space read" : "hipFileRead", options.loads.c_str(), options.fence.c_str(),
+               options.memory.c_str(),
+               options.scrub ? "the scrubber runs throughout, on another stream"
+                             : "nothing else runs on the GPU");
         for (size_t k{0}; k < size_count; k++) {
             std::vector<double> entry, call, late, read_time;
             uint64_t            stale{0}, stale_lines{0}, total{0};
@@ -1549,7 +1622,37 @@ main(int argc, char **argv)
                        percentile(late, 0.5) / 1000, percentile(late, 1.0) / 1000);
             }
         }
-        return 0;
+        if (options.launch_scrub && !options.launches_path.empty()) {
+            std::vector<LaunchLine> launch_log(launch_lines);
+            HIP_OK(hipMemcpy(launch_log.data(), launch_memory, launch_lines * sizeof(LaunchLine),
+                             hipMemcpyDeviceToHost));
+            FILE *file{fopen(options.launches_path.c_str(), "w")};
+            if (!file) {
+                repro::die("cannot write " + options.launches_path);
+            }
+            // One row per line of a read that the scrubber watches too
+            fprintf(file, "iteration,generation,size,submit_ns,returned_ns,launched_ns,entered_ticks,"
+                          "stale_lines,line,first_look_ticks,found_ticks\n");
+            for (uint32_t i{0}; i < options.iterations; i++) {
+                const Io &io{ios[0][i]};
+                for (uint32_t k{0}; k < geometry.probes_per_piece; k++) {
+                    const uint32_t line{lineOf(k)};
+                    if (static_cast<size_t>(line) * LINE_BYTES >= io.size) {
+                        continue;
+                    }
+                    const LaunchLine &look{launch_log[static_cast<size_t>(i) * lines_per_piece + line]};
+                    fprintf(file,
+                            "%u,%u,%zu,%" PRId64 ",%" PRId64 ",%" PRId64 ",%" PRIu64 ",%u,%u,%" PRIu64
+                            ",%" PRIu64 "\n",
+                            i, io.generation, io.size, io.submit, io.returned, io.marked, results[i].entered,
+                            results[i].stale_lines, line, look.first_look, look.found);
+                }
+            }
+            fclose(file);
+        }
+        if (!options.scrub) {
+            return 0;
+        }
     }
 
     printf("vram-scope: %u reader%s, %zu-byte reads, %u iterations each, %u probes (%u per 4 KiB page), "
