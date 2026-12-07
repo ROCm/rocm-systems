@@ -15,6 +15,7 @@
 
 #include <unistd.h>
 
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -38,6 +39,11 @@ namespace {
 constexpr int kNumGpus = 2;         // a one-rank AllReduce is a local copy with no profiler events
 constexpr int kIterations = 4;
 constexpr size_t kCount = 1 << 16;  // 256 KiB of floats, above the 8 KiB tracking floor
+
+// Dump periodically, so the test can wait for a record instead of guessing at a sleep.
+constexpr char kDumpIntervalUsecs[] = "50000";  // 50 ms
+constexpr useconds_t kPollUsecs = 50 * 1000;
+constexpr std::chrono::seconds kRecordTimeout{30};
 
 // Pin the choice so the reported pair has exactly one expected value. Ring and Simple
 // are available on every arch and comm, and NCCL_ALGO/NCCL_PROTO match these names
@@ -93,6 +99,21 @@ std::string jsonStrField(const std::string& line, const std::string& key, bool& 
   return line.substr(start, line.find('"', start) - start);
 }
 
+// The Inspector's "coll_perf" lines in every dump file under `dir`; empty while it has written none.
+std::vector<std::string> collPerfLines(const std::filesystem::path& dir) {
+  std::vector<std::string> lines;
+  std::error_code ec;
+  for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+    std::ifstream in(entry.path());
+    for (std::string line; std::getline(in, line);) {
+      if (line.find("\"coll_perf\":") != std::string::npos) {
+        lines.push_back(line);
+      }
+    }
+  }
+  return lines;
+}
+
 // Runs grouped AllReduces with the Inspector loaded and collects the "coll_perf" lines it wrote.
 void runInspector(InspectorRun& run) {
   const std::string pluginPath = inspectorPluginPath();
@@ -116,7 +137,7 @@ void runInspector(InspectorRun& run) {
   setenv("NCCL_PROFILER_PLUGIN", plugin.c_str(), 1);
   setenv("NCCL_INSPECTOR_ENABLE", "1", 1);
   setenv("NCCL_INSPECTOR_DUMP_DIR", dump.c_str(), 1);
-  setenv("NCCL_INSPECTOR_DUMP_THREAD_INTERVAL_MICROSECONDS", "-1", 1);
+  setenv("NCCL_INSPECTOR_DUMP_THREAD_INTERVAL_MICROSECONDS", kDumpIntervalUsecs, 1);
   setenv("NCCL_INSPECTOR_REQUIRE_KERNEL_TIMING", "0", 1);
   setenv("NCCL_ALGO", kAlgoEnv, 1);
   setenv("NCCL_PROTO", kProtoEnv, 1);
@@ -140,19 +161,21 @@ void runInspector(InspectorRun& run) {
     ASSERT_EQ(ncclGroupEnd(), ncclSuccess);
     for (int i = 0; i < kNumGpus; i++) ASSERT_EQ(hipStreamSynchronize(streams[i]), hipSuccess);
   }
-  // The profiler thread turns kernel completions into records asynchronously, and
-  // teardown discards any it has not reached yet.
-  usleep(500 * 1000);
+  // The profiler thread turns kernel completions into records asynchronously and
+  // teardown discards any it has not reached yet, so wait for a dump to carry one
+  // rather than for a fixed delay that is either flaky or wasted.
+  const auto deadline = std::chrono::steady_clock::now() + kRecordTimeout;
+  while (collPerfLines(dump).empty() && std::chrono::steady_clock::now() < deadline) {
+    usleep(kPollUsecs);
+  }
   for (int i = 0; i < kNumGpus; i++) {
     ASSERT_EQ(ncclCommDestroy(comms[i]), ncclSuccess);
     EXPECT_EQ(hipFree(bufs[i]), hipSuccess);
     EXPECT_EQ(hipStreamDestroy(streams[i]), hipSuccess);
   }
-  for (const auto& entry : std::filesystem::directory_iterator(dump, ec)) {
-    std::ifstream in(entry.path());
-    for (std::string line; std::getline(in, line);)
-      if (line.find("\"coll_perf\":") != std::string::npos) run.collLines.push_back(line);
-  }
+  // Read after teardown: it flushes the records the last periodic dump missed, and
+  // the dump file is then complete rather than mid-write.
+  run.collLines = collPerfLines(dump);
   std::filesystem::remove_all(dir, ec);
   run.ran = true;
 }
