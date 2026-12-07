@@ -61,6 +61,7 @@ public:
     using nic_stat_t              = amdsmi_nic_stat_t;
 
     static constexpr processor_type NIC_PROCESSOR_TYPE = AMDSMI_PROCESSOR_TYPE_AMD_NIC;
+    static constexpr status_t STATUS_INSUFFICIENT_SIZE = AMDSMI_STATUS_INSUFFICIENT_SIZE;
 
     static constexpr init_flags_t INIT_AMD_NICS      = AMDSMI_INIT_AMD_NICS;
     static constexpr bool         ainic_feature_gate = true;
