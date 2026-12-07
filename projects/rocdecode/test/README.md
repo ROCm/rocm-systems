@@ -39,8 +39,9 @@ All commands are shown relative to the rocDecode project root (the directory con
 
 ## `build_samples.sh` — build all sample apps
 
-Configures and cleanly rebuilds every sample app under `samples/` (a `clean` target build
-followed by a fresh build) into its own `build/` subdirectory. Uses `cmake --build`, so it
+Configures and cleanly rebuilds every sample app under `samples/`, and the
+[`tools/streamProbe`](#toolsstreamprobe--report-how-each-stream-drives-the-decoder) tool (a
+`clean` target build followed by a fresh build), each into its own `build/` subdirectory. Uses `cmake --build`, so it
 works regardless of the configured CMake generator (Make, Ninja, etc.).
 
 ```shell
