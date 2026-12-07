@@ -20769,7 +20769,8 @@ TEST(ArithBridgeTest, Gfx908Fp32Arithmetic) {
 
 TEST(ArithBridgeTest, RdnaBinaryDppSelectsPhysicalSourceAndDestinationLanes) {
   using Family = rocjitsu::IsaFamily;
-  for (Family arch : {Family::Rdna1, Family::Rdna2, Family::Rdna3, Family::Rdna3_5, Family::Rdna4}) {
+  for (Family arch :
+       {Family::Rdna1, Family::Rdna2, Family::Rdna3, Family::Rdna3_5, Family::Rdna4}) {
     const bool gfx10 = arch == Family::Rdna1 || arch == Family::Rdna2;
     for (auto semantics :
          {ArithmeticSemantics::Compatibility, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
@@ -20788,8 +20789,9 @@ TEST(ArithBridgeTest, RdnaBinaryDppSelectsPhysicalSourceAndDestinationLanes) {
         for (bool dpp8 : {false, true}) {
           for (bool fi : {false, true}) {
             for (bool active : {false, true}) {
-              SCOPED_TRACE(::testing::Message() << int(arch) << '/' << int(semantics) << '/' << old_opcode
-                                                << '/' << dpp8 << '/' << fi << '/' << active);
+              SCOPED_TRACE(::testing::Message()
+                           << int(arch) << '/' << int(semantics) << '/' << old_opcode << '/' << dpp8
+                           << '/' << fi << '/' << active);
               uint64_t exec = (1ULL << 36) | (active ? 1ULL << 35 : 0);
               f.wave->set_exec(exec);
               f.wave->set_trapsts(0x40);

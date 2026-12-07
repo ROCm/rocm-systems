@@ -1200,9 +1200,8 @@ TEST_P(OlderHalfFma, QualificationAndInactiveExec) {
     put(0, 0x3c00);
     put(1, 0x3c00);
     put(2, 0x3c00);
-    const bool strict =
-        semantics == ArithmeticSemantics::BitExactStrictWithFpStatus ||
-        semantics == ArithmeticSemantics::BitExactStrict;
+    const bool strict = semantics == ArithmeticSemantics::BitExactStrictWithFpStatus ||
+                        semantics == ArithmeticSemantics::BitExactStrict;
     for (bool suppressed : {false, true}) {
       if (cdna && suppressed) {
         continue; // These CDNA native VOP3 forms have no DPP encoding.

@@ -47,7 +47,9 @@ def test_dual_routes_every_slot_and_removes_old_execution(
     assert 'UnimplementedInst' not in wave64_guard
     dx9 = body.split('case kVopdMulDx9ZeroF32:', 1)[1].split('case ', 1)[0]
     assert 'arithmetic_flags()' in dx9
-    assert ('& ~RJ_ARITH_FP_DX10_CLAMP_OFF' not in dx9) == (arch in ('rdna3', 'rdna3_5'))
+    assert ('& ~RJ_ARITH_FP_DX10_CLAMP_OFF' not in dx9) == (
+        arch in ('rdna3', 'rdna3_5')
+    )
     assert 'rj_arith_v_dual_mul_dx9_zero_f32_w32_gfx1150' not in dx9
     assert len(profile.vopd_slot_ops) == (26 if arch == 'cdna5' else 17)
     for op in profile.vopd_slot_ops:
@@ -112,9 +114,7 @@ def test_dual_checked_in_execution_matches_generator():
     )
     for arch in ('rdna3', 'rdna4', 'rdna3_5', 'cdna5'):
         text = (root / arch / 'vopd_exec.cpp').read_text()
-        assert text.count('return rj_arith_v_dual_') == (
-            26 if arch == 'cdna5' else 17
-        )
+        assert text.count('return rj_arith_v_dual_') == (26 if arch == 'cdna5' else 17)
         assert 'execute_dual_pair' in text
         assert 'try_execute_vopd' not in text
     assert 'execute_dual_pair<2>' in (root / 'cdna5/vopd_exec.cpp').read_text()

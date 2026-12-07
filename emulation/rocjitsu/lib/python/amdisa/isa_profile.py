@@ -2772,9 +2772,13 @@ class Rdna3Profile(_AmdgpuProfileBase):
     def dpp_supports_row_broadcast_controls(self) -> bool:
         return False
 
-    def supports_dpp_opcode(self, enc_name: str, inst_name: str, *, has_modifier_encoding: bool) -> bool:
+    def supports_dpp_opcode(
+        self, enc_name: str, inst_name: str, *, has_modifier_encoding: bool
+    ) -> bool:
         # The compact packed accumulator has native DPP8 and DPP16 encodings.
-        return has_modifier_encoding or (enc_name.upper() == 'ENC_VOP2' and inst_name == 'V_PK_FMAC_F16')
+        return has_modifier_encoding or (
+            enc_name.upper() == 'ENC_VOP2' and inst_name == 'V_PK_FMAC_F16'
+        )
 
     def dpp_opcode_rule(
         self,
@@ -3133,8 +3137,11 @@ class Rdna4Profile(_AmdgpuProfileBase):
         # The RDNA4 XML omits the floating DOT4 DPP alternates. LLVM's
         # VOP3P_Realtriple_gfx11_gfx12 and physical gfx1201 execution confirm
         # both DPP16 and DPP8 for these four opcodes.
-        if (self.supports_compact_packed_fmac_dpp and enc_name.upper() == 'ENC_VOP2'
-                and inst_name == 'V_PK_FMAC_F16'):
+        if (
+            self.supports_compact_packed_fmac_dpp
+            and enc_name.upper() == 'ENC_VOP2'
+            and inst_name == 'V_PK_FMAC_F16'
+        ):
             return True
         if enc_name.upper() == 'ENC_VOP3P' and inst_name in _RDNA4_DPP_FLOAT_DOT4:
             return True

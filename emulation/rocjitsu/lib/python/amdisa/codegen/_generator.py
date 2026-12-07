@@ -3795,13 +3795,26 @@ class CodeGenerator:
                         qualified_names = {
                             'ENC_VOP1': ('V_FRACT_F16', 'V_FRACT_F32'),
                             'ENC_VOP2': (
-                                'V_ADD_F16', 'V_SUB_F16', 'V_SUBREV_F16', 'V_MUL_F16',
-                                'V_ADD_F32', 'V_SUB_F32', 'V_SUBREV_F32', 'V_MUL_F32',
-                                'V_FMAC_F16', 'V_FMAC_F32', 'V_MUL_LEGACY_F32', 'V_PK_FMAC_F16',
+                                'V_ADD_F16',
+                                'V_SUB_F16',
+                                'V_SUBREV_F16',
+                                'V_MUL_F16',
+                                'V_ADD_F32',
+                                'V_SUB_F32',
+                                'V_SUBREV_F32',
+                                'V_MUL_F32',
+                                'V_FMAC_F16',
+                                'V_FMAC_F32',
+                                'V_MUL_LEGACY_F32',
+                                'V_PK_FMAC_F16',
                                 'V_MAC_F32',
                             ),
                         }.get(enc_upper, ())
-                        qualified = [inst.opcode for inst in inst_enc.insts if inst.name in qualified_names]
+                        qualified = [
+                            inst.opcode
+                            for inst in inst_enc.insts
+                            if inst.name in qualified_names
+                        ]
                         if qualified:
                             inactive = self._opcode_set_condition(qualified)
                     accesses.append(
@@ -14353,7 +14366,11 @@ class CodeGenerator:
                         and enc.enc_name in ('ENC_VOP2', 'ENC_VOP3')
                         and inst.name in BINARY_ARITHMETIC_F16
                     )
-                    if gfx10 and enc.enc_name == 'ENC_VOP2' and inst.name == 'V_FMAC_F16':
+                    if (
+                        gfx10
+                        and enc.enc_name == 'ENC_VOP2'
+                        and inst.name == 'V_FMAC_F16'
+                    ):
                         # Compact DPP FMAC touches only the low two bytes of all three VGPRs.
                         ctor_body_parts.append(
                             'if (has_encoded_dpp() || has_encoded_dpp8()) { '

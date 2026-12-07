@@ -48,11 +48,12 @@ bool selection_overflows(typename IeeeFormat<Width>::Bits a, typename IeeeFormat
 
 template <int Width, bool Legacy, bool Maximum, bool PropagateNaN, typename Mask, typename Numeric>
 int rdna_binary_selection(uint64_t flags, Mask exec, uint64_t modifiers, uint32_t *const *d,
-                          const uint32_t *const *a, const uint32_t *const *b,
-                          uint32_t *status, Numeric numeric) {
+                          const uint32_t *const *a, const uint32_t *const *b, uint32_t *status,
+                          Numeric numeric) {
   const bool ordinary = !(modifiers >> 32) && !(modifiers & RJ_ARITH_ALU_SDWA);
-  flags = resolve_compatibility(flags, status && ordinary ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
-                                                        : RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+  flags = resolve_compatibility(flags, status && ordinary
+                                           ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
+                                           : RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (!reports_fp_status(flags)) {
     return numeric(flags, exec, modifiers, d, a, b, nullptr);
   }
@@ -65,7 +66,8 @@ int rdna_binary_selection(uint64_t flags, Mask exec, uint64_t modifiers, uint32_
   }
   const unsigned scale = (modifiers & RJ_ARITH_ALU_OMOD_MASK) >> RJ_ARITH_ALU_OMOD_SHIFT;
   uint32_t causes = 0;
-  if (!(modifiers & RJ_ARITH_ALU_CLAMP) && (!Legacy || (!scale && (flags & RJ_ARITH_FP_DX10_CLAMP_OFF)))) {
+  if (!(modifiers & RJ_ARITH_ALU_CLAMP) &&
+      (!Legacy || (!scale && (flags & RJ_ARITH_FP_DX10_CLAMP_OFF)))) {
     for (Mask active = exec; active; active &= active - 1) {
       const int lane = __builtin_ctzll(active);
       const auto x = selection_operand<Width>(a, lane, modifiers, 0);
@@ -73,7 +75,8 @@ int rdna_binary_selection(uint64_t flags, Mask exec, uint64_t modifiers, uint32_
       const auto cx = classify_input<Width>(x), cy = classify_input<Width>(y);
       causes |= pair_causes(cx, cy, 1, flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS);
       if constexpr (!Legacy) {
-        if (scale && scale < 3 && selection_overflows<Width, Maximum, PropagateNaN>(x, y, cx, cy, scale)) {
+        if (scale && scale < 3 &&
+            selection_overflows<Width, Maximum, PropagateNaN>(x, y, cx, cy, scale)) {
           causes |= RJ_ARITH_EXCEPTION_OVERFLOW;
         }
       }
