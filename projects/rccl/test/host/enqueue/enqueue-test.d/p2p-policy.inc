@@ -474,3 +474,18 @@ TEST_F(EnqueueMicrotest, ComputeP2pChunkSize_UserChunkIsClampedOnlyOnACopyEngine
                                       /*copyEngine=*/true, /*paramChunkSize=*/1024));
 }
 
+// Only a network connector shrinks the chunk, and the quartering arm is SIMPLE-only: the same
+// sub-step message on legacy LL takes the halving arm instead.
+TEST_F(EnqueueMicrotest, ComputeP2pChunkSize_NetworkShrinkIsSizeAndProtocolDependent) {
+  constexpr int kStep = 4096;
+  auto chunk = [](int protocol, ssize_t bytes, bool network) {
+    return computeP2pChunkSize(kStep, protocol, bytes, network, /*copyEngine=*/false, /*paramChunkSize=*/0);
+  };
+  EXPECT_EQ(kStep, chunk(NCCL_PROTO_SIMPLE, 1, /*network=*/false));
+  EXPECT_EQ(kStep / 4, chunk(NCCL_PROTO_SIMPLE, kStep - 1, /*network=*/true));
+  EXPECT_EQ(kStep / 2, chunk(NCCL_PROTO_SIMPLE, kStep, /*network=*/true));
+  EXPECT_EQ(kStep / 2, chunk(NCCL_PROTO_SIMPLE, 8 * kStep - 1, /*network=*/true));
+  EXPECT_EQ(kStep, chunk(NCCL_PROTO_SIMPLE, 8 * kStep, /*network=*/true));
+  EXPECT_EQ(kStep / 2, chunk(NCCL_PROTO_LL, kStep - 1, /*network=*/true));
+}
+
