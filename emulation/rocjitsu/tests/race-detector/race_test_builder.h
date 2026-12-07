@@ -70,11 +70,11 @@ public:
     ASSERT_TRUE(
         waves_[wave]->prepareForCounterIncrement(amdgpu::WaitCounterType::VMCNT).succeeded());
     // The plugin's sequence for a direct-to-LDS load: validate the lanes'
-    // writes against outstanding LDS accesses, in the load's order class for
-    // reads and writes alike, and register the event from the bytes kept.
+    // writes against outstanding LDS accesses and register the event from the
+    // bytes kept. A VMcnt load is checked in its own class in both directions.
     IntervalSet intervals = detector_->validateLaneWrites(
         directToLdsLaneWrites(std::move(ldsAddrs), bytesPerLane, exec), WaveId{wave}, memoryOrder,
-        memoryOrder);
+        RaceDetector::directToLdsWriteOrder(memoryOrder));
     waves_[wave]->registerEventWithIntervals(
         testInstruction(pc_++), MemoryEventType::GLOBAL_TO_LDS, std::move(intervals),
         CounterObligations{amdgpu::WaitCounterType::VMCNT, memoryOrder}, memoryOrder);
@@ -122,9 +122,10 @@ public:
   ///
   /// The load follows the plugin's sequence for a direct-to-LDS load:
   /// RaceDetector::validateLaneWrites() checks the lanes' writes, and the
-  /// event is registered from the intervals it returns. Pending reads are checked in the async-load
-  /// class, in which the wave's own async barrier arrival is ordered (CDNA5 ISA 11.2.2), and
-  /// pending writes as unordered, because a pair of async loads may write LDS out of order (10.8).
+  /// event is registered from the intervals it returns. Pending reads are
+  /// checked in the async-load class, in which the wave's own async barrier
+  /// arrival is ordered (CDNA5 ISA 11.2.2), and pending writes in the class
+  /// RaceDetector::directToLdsWriteOrder() gives.
   /// @returns The load's event.
   EventId asyncGlobalToLds(int wave, std::vector<uint32_t> ldsAddrs, int bytesPerLane,
                            uint64_t exec) {
@@ -133,7 +134,7 @@ public:
         waves_[wave]->prepareForCounterIncrement(amdgpu::WaitCounterType::ASYNCCNT).succeeded());
     IntervalSet intervals = detector_->validateLaneWrites(
         directToLdsLaneWrites(std::move(ldsAddrs), bytesPerLane, exec), WaveId{wave}, memoryOrder,
-        MemoryOrderClass::UNORDERED);
+        RaceDetector::directToLdsWriteOrder(memoryOrder));
     const std::array obligations{
         amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::ASYNCCNT, memoryOrder}};
     return waves_[wave]->registerEventWithIntervals(

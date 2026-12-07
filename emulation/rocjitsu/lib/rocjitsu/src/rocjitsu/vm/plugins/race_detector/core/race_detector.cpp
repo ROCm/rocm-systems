@@ -636,29 +636,32 @@ RaceDetector::WriteConflicts RaceDetector::mayWriteConflict(const IntervalSet &a
 IntervalSet RaceDetector::validateLaneWrites(std::span<const LaneWrite> lanes, WaveId wave,
                                              MemoryOrderClass readOrder,
                                              MemoryOrderClass writeOrder) const {
+  // The bytes each lane keeps, measured once. A wave has at most 64 lanes.
+  std::array<int, 64> kept{};
+  assert(lanes.size() <= kept.size() && "one entry per lane of a wave");
   IntervalSet accessed;
-  for (const LaneWrite &write : lanes) {
-    if (const int bytes = trackedLdsBytes(write.address, write.bytes)) {
-      accessed.append(static_cast<int>(write.address), static_cast<int>(write.address) + bytes);
+  for (size_t lane = 0; lane < lanes.size(); ++lane) {
+    kept[lane] = trackedLdsBytes(lanes[lane].address, lanes[lane].bytes);
+    if (kept[lane] != 0) {
+      accessed.append(static_cast<int>(lanes[lane].address),
+                      static_cast<int>(lanes[lane].address) + kept[lane]);
     }
   }
   accessed.finalize();
   const WriteConflicts conflicts = mayWriteConflict(accessed, wave, readOrder, writeOrder);
-  // The lanes' kept bytes are measured again below only for a direction that
-  // can conflict, so a load that conflicts with nothing measures them once.
   if (conflicts.withReads) {
     for (size_t lane = 0; lane < lanes.size(); ++lane) {
-      if (const int bytes = trackedLdsBytes(lanes[lane].address, lanes[lane].bytes)) {
+      if (kept[lane] != 0) {
         validateWriteAfterRead(static_cast<int>(lanes[lane].address), wave, static_cast<int>(lane),
-                               bytes, readOrder);
+                               kept[lane], readOrder);
       }
     }
   }
   if (conflicts.withWrites) {
     for (size_t lane = 0; lane < lanes.size(); ++lane) {
-      if (const int bytes = trackedLdsBytes(lanes[lane].address, lanes[lane].bytes)) {
+      if (kept[lane] != 0) {
         validateWriteAfterWrite(static_cast<int>(lanes[lane].address), wave, static_cast<int>(lane),
-                                bytes, writeOrder);
+                                kept[lane], writeOrder);
       }
     }
   }

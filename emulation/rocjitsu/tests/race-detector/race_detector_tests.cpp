@@ -2033,7 +2033,10 @@ namespace {
 struct LaneWriteCase {
   enum class Pending {
     None,
-    DsRead,    ///< A DS read of `bytes` bytes at `addr`.
+    DsRead, ///< A DS read of `bytes` bytes at `addr`.
+    /// The same read, completed by its wave's s_wait_dscnt. No barrier has
+    /// released it, so it is still pending for the other waves.
+    WaitedDsRead,
     AsyncLoad, ///< Another async load, writing `bytes` bytes at `addr`.
     /// A tensor load elsewhere whose completion arrives at the barrier cell
     /// at `addr`: the cell is a read attached to the transfer's event.
@@ -2071,6 +2074,13 @@ const std::vector<LaneWriteCase> kLaneWriteCases{
      12,
      {}},
     {"read in another chunk", LaneWriteCase::Pending::DsRead, 1, 128, 4, {}},
+    {"waited read under lane 2, no barrier",
+     LaneWriteCase::Pending::WaitedDsRead,
+     1,
+     80,
+     4,
+     {{2, 80}}},
+    {"waited read in the gap after lane 0", LaneWriteCase::Pending::WaitedDsRead, 1, 68, 4, {}},
     // A barrier cell is 8 bytes (CDNA5 ISA 11.2.2): [80, 88) holds lane 2's
     // dword, and [104, 112) is beside lane 3's, in its 16-byte chunk.
     {"tensor arrival's cell under lane 2",
@@ -2094,6 +2104,10 @@ void issuePendingAccess(RaceTestBuilder &b, const LaneWriteCase &c) {
     break;
   case LaneWriteCase::Pending::DsRead:
     b.ldsRead(c.owner, /*lane=*/0, c.addr, c.bytes, /*vgprDst=*/0, /*byteMask=*/0xF, kDscnt);
+    break;
+  case LaneWriteCase::Pending::WaitedDsRead:
+    b.ldsRead(c.owner, /*lane=*/0, c.addr, c.bytes, /*vgprDst=*/0, /*byteMask=*/0xF, kDscnt);
+    b.waitCounter(c.owner, kDscnt, /*threshold=*/0);
     break;
   case LaneWriteCase::Pending::AsyncLoad:
     b.asyncGlobalToLds(c.owner, {static_cast<uint32_t>(c.addr)}, c.bytes, /*exec=*/0x1);

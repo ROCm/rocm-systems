@@ -401,10 +401,10 @@ LDS writes for those checks.
     ignored and the load is treated as an async load.
 
   Waves requesting the same data should carry the same mask; with differing
-  masks the loads may not be combined (10.7), and which workgroups then
-  receive the data is not specified. The detector models such requests as
-  the simulator executes them: each writes only its own workgroup's LDS, and
-  only when its own mask bit is set.
+  masks "the loads may not be combined and instead return individually"
+  (10.7). The detector models such requests that way, as the simulator
+  executes them: each writes only its own workgroup's LDS, and only when its
+  own mask bit is set.
 
   One wave per workgroup is expected to make the request. When two waves of
   a workgroup both do, to the same bytes, that is an LDS write/write conflict
@@ -572,7 +572,7 @@ clock as barriers:
   | Arrival | Pending operations it hands off |
   | --- | --- |
   | `ds_atomic_barrier_arrive_rtn_b64` | The wave's earlier DS operations and the LDS lanes of its FLAT operations: the arrive "is ordered with other LDS operations" (11.2.2), and FLAT and LDS instructions "stay in order as they move through LDS" (5.7.1.3). |
-  | `ds_atomic_async_barrier_arrive_b64` | The wave's earlier async loads to LDS: the arrive executes "only when all previously issued asynchronous loads have completed" (15.15). |
+  | `ds_atomic_async_barrier_arrive_b64` | The wave's earlier async loads to LDS, cluster loads included (see below): the arrive executes "only when all previously issued asynchronous loads have completed" (15.15). |
   | A tensor transfer's completion arrival (10.11.3) | That transfer and the wave's earlier tensor transfers, which complete in issue order (10.11.1). |
 
   A producer can therefore hand off an async load or a tensor load without ever
@@ -1044,6 +1044,11 @@ The original
   checking its VGPR sources on GFX11, GFX11.5 and GFX12. A threshold of 7 leaves
   the prior exports pending. An explicit EXPCNT wait and an embedded zero threshold
   both retire them.
+
+- **Cluster loads and the multicast engine**: a cluster load is taken to
+  write only the issuing workgroup's LDS, as the simulator's default
+  multicast engine performs it. With another engine, writes to another
+  workgroup's LDS are not modeled.
 
 - **Tensor DMA scope**: only the LDS side of a transfer is tracked. Its global
   memory accesses are not checked.

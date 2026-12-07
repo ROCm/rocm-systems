@@ -1250,9 +1250,9 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
       // non-multicast load, and a cluster load outside a cluster is an
       // ordinary global load (10.7), so the mask selects targets only when the
       // wave is in a cluster, as in the memory pipeline. Requests for the same
-      // data with differing masks may not be combined (10.7); what each then
-      // receives is not specified, and they are modeled as the simulator
-      // executes them, each by its own mask bit.
+      // data with differing masks "may not be combined and instead return
+      // individually" (10.7), and are modeled that way, as the simulator
+      // executes them: each by its own mask bit.
       if (d.cluster_multicast && d.cluster_mcast_mask != 0 && wf.cluster_size() > 1) {
         const uint32_t selfMask = amdgpu::cluster_multicast_rank_mask(wf.cluster_rank());
         if ((d.cluster_mcast_mask & selfMask) == 0) {
@@ -1281,10 +1281,7 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
                               .bytes = static_cast<int>(perLaneBytes)};
         }
       }
-      // Two async loads can write LDS out of order even though they decrement
-      // ASYNCcnt in order (CDNA5 ISA 10.8).
-      const auto ldsWriteOrder =
-          memoryOrder == MemoryOrderClass::ASYNC_LOAD ? MemoryOrderClass::UNORDERED : memoryOrder;
+      const MemoryOrderClass ldsWriteOrder = RaceDetector::directToLdsWriteOrder(memoryOrder);
       // Check the written lanes against pending LDS accesses, such as a tensor
       // store's source or a DS read, as the DS write path does. That includes
       // the wave's own pending DS reads: the ISA does not establish that a
