@@ -232,13 +232,19 @@ static bool rasDiagnosticsAmdgpuRingTimeout(const char* line) {
 // [RCCL] Matches the amdgpu messages that report a GPU fault. Messages that only describe the RAS setup or repeat a
 // running total, such as "RAS INFO" or "... errors detected in total in ...", are not events.
 static bool rasDiagnosticsAmdgpuClassifyMessage(const char* line, uint8_t* kind) {
-  // Page-fault continuation lines identify the process and thread; their names can contain fault text.
+  // Page faults and ring timeouts log task names on a separate line. A task name can contain fault text.
   const char* message = line + strspn(line, " \t");
   if (strncmp(message, "amdgpu:", strlen("amdgpu:")) == 0) {
     message += strlen("amdgpu:");
     message += strspn(message, " \t");
   }
-  if (strncmp(message, "for process ", strlen("for process ")) == 0) return false;
+  if (strncmp(message, "*ERROR*", strlen("*ERROR*")) == 0) {
+    message += strlen("*ERROR*");
+    message += strspn(message, " \t");
+  }
+  if (strncmp(message, "for process ", strlen("for process ")) == 0 ||
+      strncmp(message, "Process ", strlen("Process ")) == 0)
+    return false;
 
   if (strstr(line, "GPU reset begin!") != nullptr) {
     *kind = RAS_DIAG_AMDGPU_GPU_RESET;

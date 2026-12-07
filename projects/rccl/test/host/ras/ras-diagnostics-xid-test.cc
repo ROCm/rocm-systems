@@ -230,11 +230,14 @@ TEST(RasDiagnosticsXidMicrotest, AmdgpuSetupAndNonFaultLinesAreRejected) {
   }
 }
 
-TEST(RasDiagnosticsXidMicrotest, AmdgpuPageFaultProcessDetailsAreNotEvents) {
+TEST(RasDiagnosticsXidMicrotest, AmdgpuProcessDetailsAreNotEvents) {
   bool ok;
   for (const char* line : {"amdgpu 0000:08:00.0: amdgpu: for process GPU reset( pid 42 thread ) failed pid 43)",
                            "amdgpu 0000:08:00.0: amdgpu:   for process worker pid 42 thread ring a timeout pid 43)",
-                           "amdgpu 0000:08:00.0: for process Xid 13 pid 42 thread worker pid 43)"}) {
+                           "amdgpu 0000:08:00.0: for process Xid 13 pid 42 thread worker pid 43)",
+                           "[drm:amdgpu_job_timedout [amdgpu]] *ERROR* Process information: process GPU reset( pid 42 "
+                           "thread ) failed pid 43",
+                           "amdgpu 0000:08:00.0:  Process worker pid 42 thread ring a timeout pid 43"}) {
     Parse(line, &ok);
     EXPECT_FALSE(ok) << line;
   }
