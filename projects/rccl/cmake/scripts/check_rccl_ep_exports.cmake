@@ -14,8 +14,9 @@ if(NOT _rc EQUAL 0)
   message(FATAL_ERROR "check_rccl_ep_exports: ${NM} -D ${LIB} failed (${_rc}): ${_err}")
 endif()
 set(_missing "")
-foreach(_sym ep_unique_id_size ep_get_unique_id ep_create ep_configure ep_window_bytes ep_barrier ep_plan
-             ep_dispatch ep_recv_counts ep_expert_counts ep_expand_build ep_expand_scatter ep_combine ep_destroy)
+foreach(_sym ep_unique_id_size ep_get_unique_id ep_create ep_create_nodes ep_configure ep_window_bytes ep_barrier
+             ep_plan ep_inter_counts ep_inter_bind ep_dispatch ep_recv_counts ep_expert_counts ep_expand_build
+             ep_expand_scatter ep_combine ep_destroy)
   if(NOT _syms MATCHES "[ \t]${_sym}(\n|$)")
     list(APPEND _missing ${_sym})
   endif()
