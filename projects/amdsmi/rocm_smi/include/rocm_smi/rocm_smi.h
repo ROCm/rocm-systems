@@ -545,8 +545,8 @@ typedef enum {
   RSMI_TEMP_TYPE_GPUBOARD_NODE_IBC_2,              //!< IBC 2 temperature
   RSMI_TEMP_TYPE_GPUBOARD_NODE_IBC_3,              //!< IBC 3 temperature
   RSMI_TEMP_TYPE_GPUBOARD_NODE_VDD_18,             //!< VDD 1.8V voltage regulator temperature
-  RSMI_TEMP_TYPE_GPUBOARD_NODE_VDD_18_HBM_B,       //!< VDD 1.8V HBM B voltage regulator temperature
-  RSMI_TEMP_TYPE_GPUBOARD_NODE_VDD_18_HBM_D,       //!< VDD 1.8V HBM D voltage regulator temperature
+  RSMI_TEMP_TYPE_GPUBOARD_NODE_VDD_18_HBM_B_POL,   //!< VDD 1.8V HBM B voltage regulator temperature
+  RSMI_TEMP_TYPE_GPUBOARD_NODE_VDD_18_HBM_D_POL,   //!< VDD 1.8V HBM D voltage regulator temperature
   RSMI_TEMP_TYPE_GPUBOARD_NODE_54V_FUSE,           //!< 54V Fuse temperature
   RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_0,  //!< PCB Temp Sensor 0 temperature
   RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_1,  //!< PCB Temp Sensor 1 temperature

@@ -5,6 +5,6 @@
     {"path": "semantics/field:amdsmi_apu_metrics_t.average_gfx_activity", "old": {}, "new": {"unit": ["%"]}, "why": "#13540: APU activity is reported in whole percent"},
     {"path": "semantics/field:amdsmi_apu_metrics_t.average_mm_activity", "old": {}, "new": {"unit": ["%"]}, "why": "#13540: APU activity is reported in whole percent"},
     {"path": "semantics/field:amdsmi_apu_metrics_t.average_vcn_activity", "old": {}, "new": {"unit": ["%"]}, "why": "#13540: APU activity is reported in whole percent"},
-    {"path": "types/amdsmi_temperature_type_t/enumerators/AMDSMI_TEMPERATURE_TYPE_GPUBOARD_LAST", "old": 175, "new": 181, "why": "#17146: GPUBOARD_LAST follows the six new GPU board voltage regulator temperature types"}
+    {"path": "types/amdsmi_temperature_type_t/enumerators/AMDSMI_TEMPERATURE_TYPE_GPUBOARD_LAST", "old": 175, "new": 181, "why": "#17146: GPUBOARD_LAST follows six new GPU board voltage regulator temperature types (VDDCR_X0/X1, VDDIO_HBM_B/D, VDDCR_HBM_B/D). These are distinct rails from VDDCR_VDD0-3/VDDCR_11_HBM_B/D, not renamed ones: different rail topology, current rating and voltage per internal hardware validation docs"}
   ]
 }

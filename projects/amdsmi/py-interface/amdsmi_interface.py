@@ -295,11 +295,11 @@ class AmdSmiTemperatureType(IntEnum):
     GPUBOARD_NODE_VDD_18 = (
         amdsmi_wrapper.AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_VDD_18
     )  # VDD 1.8V voltage regulator temperature
-    GPUBOARD_NODE_VDD_18_HBM_B = (
-        amdsmi_wrapper.AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_VDD_18_HBM_B
+    GPUBOARD_NODE_VDD_18_HBM_B_POL = (
+        amdsmi_wrapper.AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_VDD_18_HBM_B_POL
     )  # VDD 1.8V HBM B voltage regulator temperature
-    GPUBOARD_NODE_VDD_18_HBM_D = (
-        amdsmi_wrapper.AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_VDD_18_HBM_D
+    GPUBOARD_NODE_VDD_18_HBM_D_POL = (
+        amdsmi_wrapper.AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_VDD_18_HBM_D_POL
     )  # VDD 1.8V HBM D voltage regulator temperature
     GPUBOARD_NODE_54V_FUSE = (
         amdsmi_wrapper.AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_54V_FUSE

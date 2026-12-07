@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <string>
@@ -194,15 +195,45 @@ struct WireSensor {
   uint32_t id;
   const char* name;
   rsmi_temperature_type_t type;
-  // The library reports this sensor only when built with ENABLE_REVISIONED_BOARD_TEMPS.
+  // The library reports this sensor only when RSMI_DISABLE_REVISIONED_BOARD_TEMPS is unset.
   bool needs_revisioned_support = false;
 };
 
-#ifdef ENABLE_REVISIONED_BOARD_TEMPS
-constexpr bool kRevisionedSupport = true;
-#else
-constexpr bool kRevisionedSupport = false;
-#endif
+// Sets or clears RSMI_DISABLE_REVISIONED_BOARD_TEMPS for the duration of a test and restores
+// whatever was there, so one case cannot change what a later one sees. Needed because the
+// library now reads the variable at runtime instead of a compile-time flag: tests that need a
+// specific state must set it explicitly rather than relying on the ambient environment.
+class ScopedRevisionedBoardTempsToggle {
+ public:
+  explicit ScopedRevisionedBoardTempsToggle(bool disable) {
+    const char* previous = std::getenv(kVar);
+    had_previous_ = previous != nullptr;
+    if (had_previous_) previous_ = previous;
+    if (disable) {
+      setenv(kVar, "1", 1);
+    } else {
+      unsetenv(kVar);
+    }
+  }
+  ~ScopedRevisionedBoardTempsToggle() {
+    if (had_previous_) {
+      setenv(kVar, previous_.c_str(), 1);
+    } else {
+      unsetenv(kVar);
+    }
+  }
+  ScopedRevisionedBoardTempsToggle(const ScopedRevisionedBoardTempsToggle&) = delete;
+  ScopedRevisionedBoardTempsToggle& operator=(const ScopedRevisionedBoardTempsToggle&) = delete;
+
+ private:
+  static constexpr const char* kVar = amd::smi::kRsmiDisableRevisionedBoardTempsEnvVar;
+  bool had_previous_ = false;
+  std::string previous_;
+};
+
+bool RevisionedSupportEnabled() {
+  return std::getenv(amd::smi::kRsmiDisableRevisionedBoardTempsEnvVar) == nullptr;
+}
 
 constexpr uint32_t kAccumulationCounterWireId = 9;
 constexpr uint32_t kLabelVersionWireId = 52;
@@ -239,7 +270,7 @@ void ExpectSensorsReadTheirWireId(TempGetter get, const std::string& path,
                                   const WireSensor (&sensors)[N]) {
   for (const auto& s : sensors) {
     int64_t value = 0;
-    if (s.needs_revisioned_support && !kRevisionedSupport) {
+    if (s.needs_revisioned_support && !RevisionedSupportEnabled()) {
       EXPECT_EQ(get(path.c_str(), s.type, &value), RSMI_STATUS_NOT_SUPPORTED) << s.name;
       continue;
     }
@@ -348,8 +379,8 @@ constexpr WireSensor kRenumberedGpuboardWire[] = {
     {55, "NODE_TEMP_EAM_IBC2", RSMI_TEMP_TYPE_GPUBOARD_NODE_IBC_2},
     {56, "NODE_TEMP_EAM_IBC3", RSMI_TEMP_TYPE_GPUBOARD_NODE_IBC_3},
     {57, "NODE_TEMP_EAM_VDD_18_POL", RSMI_TEMP_TYPE_GPUBOARD_NODE_VDD_18},
-    {58, "NODE_TEMP_EAM_VDD_18_HBM_B_POL", RSMI_TEMP_TYPE_GPUBOARD_NODE_VDD_18_HBM_B},
-    {59, "NODE_TEMP_EAM_VDD_18_HBM_D_POL", RSMI_TEMP_TYPE_GPUBOARD_NODE_VDD_18_HBM_D},
+    {58, "NODE_TEMP_EAM_VDD_18_HBM_B_POL", RSMI_TEMP_TYPE_GPUBOARD_NODE_VDD_18_HBM_B_POL},
+    {59, "NODE_TEMP_EAM_VDD_18_HBM_D_POL", RSMI_TEMP_TYPE_GPUBOARD_NODE_VDD_18_HBM_D_POL},
     {60, "NODE_TEMP_EAM_54V_FUSE", RSMI_TEMP_TYPE_GPUBOARD_NODE_54V_FUSE},
     {61, "NODE_TEMP_EAM_PCB_TEMP_SENSOR_0", RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_0},
     {62, "NODE_TEMP_EAM_PCB_TEMP_SENSOR_1", RSMI_TEMP_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_1},
@@ -398,7 +429,14 @@ constexpr WireSensor kRenumberedBaseboardWire[] = {
 };
 
 // The table reads the same with REVISION 1 and without REVISION.
+// REVISION (wire ID 106, see kLegacyGpuboardWire's comment above) plays no part in telling the
+// layouts apart -- that is entirely has_moved_attr, checked elsewhere. So every table here reads
+// correctly regardless of what REVISION says: absent, 1, any other value, repeated, or an
+// unreadable multi-instance attribute. Before this value was ignored (as it is again now),
+// anything other than a single REVISION == 1 made the whole table (old sensors included) read as
+// not supported; these cases pin that it does not anymore.
 TEST(GpuUnit, DynamicBoardTempLegacyLayoutReadsWithAndWithoutRevision) {
+  ScopedRevisionedBoardTempsToggle enable_revisioned(/*disable=*/false);
   for (const uint16_t* revision : {static_cast<const uint16_t*>(nullptr), &kRevision1}) {
     SCOPED_TRACE(revision ? "REVISION 1" : "no REVISION");
     {
@@ -416,6 +454,32 @@ TEST(GpuUnit, DynamicBoardTempLegacyLayoutReadsWithAndWithoutRevision) {
                                    kLegacyBaseboardWire);
       ExpectNotSupported(amd::smi::get_baseboard_temp_value_dynamic, path,
                          TypesOnlyIn(kRenumberedBaseboardWire, kLegacyBaseboardWire));
+    }
+  }
+  for (const uint16_t revision : {uint16_t{0}, uint16_t{2}, uint16_t{3}, uint16_t{0xFFFF}}) {
+    SCOPED_TRACE(::testing::Message() << "REVISION " << revision);
+    FakeSysfsTree tree;
+    const auto path = WriteSensorTable(tree, kLegacyGpuboardWire, &revision);
+    ExpectSensorsReadTheirWireId(amd::smi::get_gpuboard_temp_value_dynamic, path,
+                                 kLegacyGpuboardWire);
+  }
+  {
+    // Repeated, and a multi-instance (unreadable) REVISION.
+    const auto retimer = Attr<int16_t>(54, 54);
+    const std::vector<std::vector<WireAttr>> tables = {
+        {retimer, Attr<uint16_t>(kRevisionWireId, 1), Attr<uint16_t>(kRevisionWireId, 2)},
+        {retimer, Attr<uint16_t>(kRevisionWireId, 2), Attr<uint16_t>(kRevisionWireId, 1)},
+        {retimer, WireAttr{kRevisionWireId, AttrType::TYPE_UINT16, 1, 2}},
+    };
+    for (std::size_t i = 0; i < tables.size(); ++i) {
+      SCOPED_TRACE(::testing::Message() << "table " << i);
+      FakeSysfsTree tree;
+      const auto path = WriteWireBoardTempTable(tree, tables[i]);
+      int64_t value = 0;
+      EXPECT_EQ(amd::smi::get_gpuboard_temp_value_dynamic(
+                    path.c_str(), RSMI_TEMP_TYPE_GPUBOARD_NODE_RETIMER_X, &value),
+                RSMI_STATUS_SUCCESS);
+      EXPECT_EQ(value, 54000);
     }
   }
 }
@@ -444,63 +508,74 @@ TEST(GpuUnit, DynamicBoardTempLayoutCountsSensorsWithoutAReading) {
         tree, {Attr<int16_t>(54, 54), Attr<int16_t>(96, -1), Attr<uint16_t>(kRevisionWireId, 1)});
     ExpectNotSupported(amd::smi::get_gpuboard_temp_value_dynamic, path,
                        {RSMI_TEMP_TYPE_GPUBOARD_NODE_RETIMER_X, RSMI_TEMP_TYPE_GPUBOARD_VDDAN_075});
-    EXPECT_EQ(amd::smi::get_gpuboard_temp_value_dynamic(path.c_str(),
-                                                        RSMI_TEMP_TYPE_GPUBOARD_NODE_IBC_1, &value),
-              kRevisionedSupport ? RSMI_STATUS_SUCCESS : RSMI_STATUS_NOT_SUPPORTED);
-    if (kRevisionedSupport) {
+    {
+      ScopedRevisionedBoardTempsToggle enable_revisioned(/*disable=*/false);
+      EXPECT_EQ(amd::smi::get_gpuboard_temp_value_dynamic(
+                    path.c_str(), RSMI_TEMP_TYPE_GPUBOARD_NODE_IBC_1, &value),
+                RSMI_STATUS_SUCCESS);
       EXPECT_EQ(value, 54000);
     }
-  }
-}
-
-// REVISION 1 is the only value the library knows. A table with another one may have renumbered the
-// IDs again, so nothing is read from it, whichever layout its IDs look like. The same holds when
-// REVISION is present but its value is unavailable.
-TEST(GpuUnit, DynamicBoardTempUnknownRevisionIsNotSupported) {
-  for (const uint16_t revision : {uint16_t{0}, uint16_t{2}, uint16_t{3}, uint16_t{0xFFFF}}) {
-    SCOPED_TRACE(::testing::Message() << "REVISION " << revision);
-    for (const bool renumbered : {false, true}) {
-      SCOPED_TRACE(renumbered ? "renumbered tables" : "legacy tables");
-      {
-        FakeSysfsTree tree;
-        const auto path = renumbered ? WriteSensorTable(tree, kRenumberedGpuboardWire, &revision)
-                                     : WriteSensorTable(tree, kLegacyGpuboardWire, &revision);
-        ExpectNotSupported(amd::smi::get_gpuboard_temp_value_dynamic, path,
-                           TypesOf(kLegacyGpuboardWire));
-        ExpectNotSupported(amd::smi::get_gpuboard_temp_value_dynamic, path,
-                           TypesOf(kRenumberedGpuboardWire));
-      }
-      {
-        FakeSysfsTree tree;
-        const auto path = renumbered ? WriteSensorTable(tree, kRenumberedBaseboardWire, &revision)
-                                     : WriteSensorTable(tree, kLegacyBaseboardWire, &revision);
-        ExpectNotSupported(amd::smi::get_baseboard_temp_value_dynamic, path,
-                           TypesOf(kLegacyBaseboardWire));
-        ExpectNotSupported(amd::smi::get_baseboard_temp_value_dynamic, path,
-                           TypesOf(kRenumberedBaseboardWire));
-      }
+    {
+      ScopedRevisionedBoardTempsToggle disable_revisioned(/*disable=*/true);
+      EXPECT_EQ(amd::smi::get_gpuboard_temp_value_dynamic(
+                    path.c_str(), RSMI_TEMP_TYPE_GPUBOARD_NODE_IBC_1, &value),
+                RSMI_STATUS_NOT_SUPPORTED);
     }
   }
 }
 
-// REVISION counts only as one scalar. Repeated, or with several values, it is not trusted even
-// when every value is 1.
-TEST(GpuUnit, DynamicBoardTempAmbiguousRevisionIsNotSupported) {
-  const auto retimer = Attr<int16_t>(54, 54);
-  const std::vector<std::vector<WireAttr>> tables = {
-      {retimer, Attr<uint16_t>(kRevisionWireId, 1), Attr<uint16_t>(kRevisionWireId, 2)},
-      {retimer, Attr<uint16_t>(kRevisionWireId, 2), Attr<uint16_t>(kRevisionWireId, 1)},
-      {retimer, Attr<uint16_t>(kRevisionWireId, 1), Attr<uint16_t>(kRevisionWireId, 1)},
-      {retimer, WireAttr{kRevisionWireId, AttrType::TYPE_UINT16, 1, 2}},
-  };
-  for (std::size_t i = 0; i < tables.size(); ++i) {
-    SCOPED_TRACE(::testing::Message() << "table " << i);
-    FakeSysfsTree tree;
-    const auto path = WriteWireBoardTempTable(tree, tables[i]);
-    ExpectNotSupported(
-        amd::smi::get_gpuboard_temp_value_dynamic, path,
-        {RSMI_TEMP_TYPE_GPUBOARD_NODE_RETIMER_X, RSMI_TEMP_TYPE_GPUBOARD_NODE_IBC_1});
+// Known limitation (see the comment above kFirstMovedAttrId in rocm_smi_board_temp.cc): a
+// renumbered GPU board table missing every attribute in [kFirstMovedAttrId, kLastMovedAttrId] is
+// indistinguishable from a legacy table, because legacy GPU board tables never reach into that
+// range either. The library assumes legacy, which mislabels a renumbered table caught in this
+// state: wire ID 54 is NODE_TEMP_EAM_IBC1 there, not the legacy table's NODE_TEMP_RETIMER.
+TEST(GpuUnit, DynamicBoardTempGpuboardWithoutMovedIdsAssumesLegacy) {
+  int64_t value = 0;
+  FakeSysfsTree tree;
+  const auto path =
+      WriteWireBoardTempTable(tree, {Attr<int16_t>(54, 54), Attr<uint16_t>(kRevisionWireId, 1)});
+
+  // Reads under the legacy name for the same wire ID -- the known mislabel.
+  EXPECT_EQ(amd::smi::get_gpuboard_temp_value_dynamic(
+                path.c_str(), RSMI_TEMP_TYPE_GPUBOARD_NODE_RETIMER_X, &value),
+            RSMI_STATUS_SUCCESS);
+  EXPECT_EQ(value, 54000);
+  // The renumbered table's actual name for this reading is not reachable.
+  EXPECT_EQ(amd::smi::get_gpuboard_temp_value_dynamic(path.c_str(),
+                                                      RSMI_TEMP_TYPE_GPUBOARD_NODE_IBC_1, &value),
+            RSMI_STATUS_NOT_SUPPORTED);
+}
+
+// Known limitation, the baseboard counterpart of the test above: a legacy baseboard table missing
+// every attribute in [kFirstMovedAttrId, kLastMovedAttrId] is indistinguishable from a renumbered
+// one, because renumbered baseboard tables never reach into that range either. The library
+// assumes renumbered when it is enabled, which mislabels a legacy table caught in this state:
+// wire ID 97 is RETIMER_4_5_0V9_VR there, not the renumbered table's AMC_THERMAL_SENSOR_1.
+TEST(GpuUnit, DynamicBoardTempBaseboardWithoutMovedIdsAssumesRenumbered) {
+  int64_t value = 0;
+  FakeSysfsTree tree;
+  const auto path =
+      WriteWireBoardTempTable(tree, {Attr<int16_t>(97, 97), Attr<uint16_t>(kRevisionWireId, 1)});
+
+  {
+    // Reads under the renumbered name for the same wire ID -- the known mislabel.
+    ScopedRevisionedBoardTempsToggle enable_revisioned(/*disable=*/false);
+    EXPECT_EQ(amd::smi::get_baseboard_temp_value_dynamic(
+                  path.c_str(), RSMI_TEMP_TYPE_BASEBOARD_AMC_THERMAL_SENSOR_1, &value),
+              RSMI_STATUS_SUCCESS);
+    EXPECT_EQ(value, 97000);
   }
+  {
+    // RSMI_DISABLE_REVISIONED_BOARD_TEMPS applies the strict policy instead: not supported.
+    ScopedRevisionedBoardTempsToggle disable_revisioned(/*disable=*/true);
+    EXPECT_EQ(amd::smi::get_baseboard_temp_value_dynamic(
+                  path.c_str(), RSMI_TEMP_TYPE_BASEBOARD_AMC_THERMAL_SENSOR_1, &value),
+              RSMI_STATUS_NOT_SUPPORTED);
+  }
+  // The legacy table's actual name for this reading is not reachable, regardless of the toggle.
+  EXPECT_EQ(amd::smi::get_baseboard_temp_value_dynamic(
+                path.c_str(), RSMI_TEMP_TYPE_BASEBOARD_RETIMER_4_5_0V9_VR, &value),
+            RSMI_STATUS_NOT_SUPPORTED);
 }
 
 // The parser rejects the whole table, including sensors that precede the damage, rather than
@@ -616,9 +691,9 @@ TEST(GpuUnit, DynamicBoardTempLegacyLayoutReadsThroughPublicApi) {
       AMDSMI_STATUS_NOT_SUPPORTED);
 }
 
-#ifdef ENABLE_REVISIONED_BOARD_TEMPS
 // With REVISION 1 or without REVISION, every sensor reads under its own name.
 TEST(GpuUnit, DynamicBoardTempRenumberedLayoutIsRecognisedByItsSensorIds) {
+  ScopedRevisionedBoardTempsToggle enable_revisioned(/*disable=*/false);
   for (const uint16_t* revision : {&kRevision1, static_cast<const uint16_t*>(nullptr)}) {
     SCOPED_TRACE(revision ? "REVISION 1" : "no REVISION");
     {
@@ -644,6 +719,7 @@ TEST(GpuUnit, DynamicBoardTempRenumberedLayoutIsRecognisedByItsSensorIds) {
 // Attributes this layout has no sensor for (IDs 102 to 105, with u64 values at 104 and 105, and an
 // ID above REVISION) are skipped by their real size, so the sensors around them still read.
 TEST(GpuUnit, DynamicBoardTempRenumberedLayoutSkipsUnknownAttributes) {
+  ScopedRevisionedBoardTempsToggle enable_revisioned(/*disable=*/false);
   const std::vector<WireAttr> unknown = {Attr<uint16_t>(102, 102), Attr<uint32_t>(103, 103),
                                          Attr<uint64_t>(104, 104), Attr<uint64_t>(105, 105),
                                          Attr<uint32_t>(107, 107)};
@@ -688,6 +764,7 @@ TEST(GpuUnit, DynamicBoardTempRenumberedLayoutSkipsUnknownAttributes) {
 // The first and last type of each new group reach the board tables through the public enum, whose
 // values the library passes on unchanged.
 TEST(GpuUnit, DynamicBoardTempRenumberedLayoutReadsThroughPublicApi) {
+  ScopedRevisionedBoardTempsToggle enable_revisioned(/*disable=*/false);
   BoardTempGpu gpu(kRenumberedGpuboardWire, kRenumberedBaseboardWire, &kRevision1);
 
   const std::pair<amdsmi_temperature_type_t, int64_t> expected[] = {
@@ -712,9 +789,11 @@ TEST(GpuUnit, DynamicBoardTempRenumberedLayoutReadsThroughPublicApi) {
   EXPECT_EQ(gpu.Read(AMDSMI_TEMPERATURE_TYPE_BASEBOARD_UBB_FPGA, &temperature),
             AMDSMI_STATUS_NOT_SUPPORTED);
 }
-#else
-// Without support for the renumbered layout its tables must not be read through the other IDs.
-TEST(GpuUnit, DynamicBoardTempRenumberedLayoutIsNotSupportedWithoutRevisionedSupport) {
+
+// With RSMI_DISABLE_REVISIONED_BOARD_TEMPS set, the renumbered layout's tables must not be read
+// through either set of names.
+TEST(GpuUnit, DynamicBoardTempRenumberedLayoutIsNotSupportedWhenDisabled) {
+  ScopedRevisionedBoardTempsToggle disable_revisioned(/*disable=*/true);
   {
     FakeSysfsTree tree;
     const auto path = WriteSensorTable(tree, kRenumberedGpuboardWire, &kRevision1);
@@ -732,6 +811,5 @@ TEST(GpuUnit, DynamicBoardTempRenumberedLayoutIsNotSupportedWithoutRevisionedSup
                        TypesOf(kRenumberedBaseboardWire));
   }
 }
-#endif  // ENABLE_REVISIONED_BOARD_TEMPS
 
 }  // namespace

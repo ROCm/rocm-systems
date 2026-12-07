@@ -8,7 +8,10 @@
 #include <fstream>
 #include <iomanip>
 #include <map>
+#include <mutex>
 #include <sstream>
+#include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "rocm_smi/rocm_smi_common.h"
@@ -69,42 +72,38 @@ static const std::map<int, rsmi_temperature_type_t> system_temp_map = {
     {AMDGPU_IBC_HSC_TEMP, RSMI_TEMP_TYPE_BASEBOARD_IBC_HSC},
     {AMDGPU_IBC_TEMP, RSMI_TEMP_TYPE_BASEBOARD_IBC}};
 
-// Wire ID of the REVISION attribute (AMDGPU_METRICS_ATTR_ID_REVISION), the same in every layout.
-static constexpr std::uint32_t kRevisionAttrId = 106;
-
-// The only REVISION value the library knows, and what a table without the attribute counts as.
-// Its presence does not mean the RevisionedBoardTempAttrId_t layout: amd-staging-drm-next
-// publishes REVISION 1 with the IDs of AMDGpuMetricAttributeId_t. So REVISION does not choose
-// between the two ID layouts.
-static constexpr std::int64_t kBoardTempRevisionKnown = 1;
-// REVISION is present but its value is unavailable.
-static constexpr std::int64_t kBoardTempRevisionUnknown = -1;
-
-// What does tell the layouts apart is where these IDs appear. In the AMDGpuMetricAttributeId_t
+// What tells the layouts apart is where these IDs appear. In the AMDGpuMetricAttributeId_t
 // layout they are baseboard sensors (SYSTEM_TEMP_UBB_FPGA to SYSTEM_TEMP_RETIMER_0_1_0V9_VR) and
 // the GPU board table ends below them. In the RevisionedBoardTempAttrId_t layout they are GPU
 // board regulators (VR_TEMP_VDDIO_HBM_D to VR_TEMP_VDDAN_075) and the baseboard table starts above
 // them. An attribute counts by its presence, also when its value is unavailable.
+//
+// Known limitation: this only tells the layouts apart when the table has at least one attribute
+// in this range. A table missing every attribute in it is read as whichever layout does not
+// normally reach into the range (the legacy layout for a GPU board table, the revisioned layout
+// for a baseboard table) -- which is the right answer for the large majority of tables of that
+// layout, but indistinguishable from the other layout missing all of these attributes (e.g. a
+// board design that does not wire up some of these voltage regulators). There is no second
+// signal in the table itself to resolve that case; it needs a driver-side marker (a dedicated
+// layout/format field, or a documented meaning for an existing one such as label_version) that
+// does not exist yet. get_gpuboard_temp_value_dynamic and get_baseboard_temp_value_dynamic log a
+// one-time warning per file when they take this undetermined path, so a misread in the field
+// leaves a trace instead of silently returning a reading under the wrong sensor's name.
 static constexpr std::uint32_t kFirstMovedAttrId = 81;
 static constexpr std::uint32_t kLastMovedAttrId = 96;
 static_assert(static_cast<std::uint32_t>(details::AMDGpuMetricAttributeId_t::VR_TEMP_VDDAN_075) ==
               kFirstMovedAttrId - 1);
 static_assert(static_cast<std::uint32_t>(
                   details::AMDGpuMetricAttributeId_t::SYSTEM_TEMP_UBB_FPGA) == kFirstMovedAttrId);
-#ifdef ENABLE_REVISIONED_BOARD_TEMPS
 static_assert(static_cast<std::uint32_t>(RevisionedBoardTempAttrId_t::VR_TEMP_VDDAN_075) ==
               kLastMovedAttrId);
 static_assert(
     static_cast<std::uint32_t>(RevisionedBoardTempAttrId_t::SYSTEM_TEMP_AMC_THERMAL_SENSOR_1) ==
     kLastMovedAttrId + 1);
-static_assert(static_cast<std::uint32_t>(RevisionedBoardTempAttrId_t::REVISION) == kRevisionAttrId);
-#endif
 
 struct DynamicBoardTempMetrics {
   metrics_table_header_t common_header{};
   std::uint32_t attr_count{};
-  // Value of the REVISION attribute; kBoardTempRevisionKnown when the table has none.
-  std::int64_t revision{kBoardTempRevisionKnown};
   // True when the table has an attribute in kFirstMovedAttrId..kLastMovedAttrId.
   bool has_moved_attr{false};
   // Keyed by the raw attribute ID so the layout can be chosen after the whole table is read.
@@ -134,12 +133,6 @@ static const std::map<details::AMDGpuMetricAttributeId_t, rsmi_temperature_type_
          RSMI_TEMP_TYPE_GPUBOARD_VDDCR_11_HBM_B},
         {details::AMDGpuMetricAttributeId_t::VR_TEMP_VDDCR_HBM_D,
          RSMI_TEMP_TYPE_GPUBOARD_VDDCR_11_HBM_D},
-#ifdef ENABLE_REVISIONED_BOARD_TEMPS
-        {details::AMDGpuMetricAttributeId_t::VR_TEMP_VDDIO_HBM_B,
-         RSMI_TEMP_TYPE_GPUBOARD_VDDIO_HBM_B},
-        {details::AMDGpuMetricAttributeId_t::VR_TEMP_VDDIO_HBM_D,
-         RSMI_TEMP_TYPE_GPUBOARD_VDDIO_HBM_D},
-#endif
         {details::AMDGpuMetricAttributeId_t::VR_TEMP_VDDIO_04_HBM_B,
          RSMI_TEMP_TYPE_GPUBOARD_VDDIO_04_HBM_B},
         {details::AMDGpuMetricAttributeId_t::VR_TEMP_VDDIO_04_HBM_D,
@@ -165,6 +158,19 @@ static const std::map<details::AMDGpuMetricAttributeId_t, rsmi_temperature_type_
         {details::AMDGpuMetricAttributeId_t::VR_TEMP_VDDIO_065_UCIEAM_C,
          RSMI_TEMP_TYPE_GPUBOARD_VDDIO_065_UCIEAM_C},
         {details::AMDGpuMetricAttributeId_t::VR_TEMP_VDDAN_075, RSMI_TEMP_TYPE_GPUBOARD_VDDAN_075},
+};
+
+// VR_TEMP_VDDIO_HBM_B/D exist on legacy-layout tables too, but had no public type before this PR
+// added support for the revisioned layout. Kept out of dynamic_gpuboard_temp_map above and
+// consulted separately so RSMI_DISABLE_REVISIONED_BOARD_TEMPS (see get_gpuboard_temp_value_dynamic)
+// can turn them off along with the revisioned-only maps below, without touching sensors that have
+// always been readable.
+static const std::map<details::AMDGpuMetricAttributeId_t, rsmi_temperature_type_t>
+    dynamic_gpuboard_temp_new_sensors_map = {
+        {details::AMDGpuMetricAttributeId_t::VR_TEMP_VDDIO_HBM_B,
+         RSMI_TEMP_TYPE_GPUBOARD_VDDIO_HBM_B},
+        {details::AMDGpuMetricAttributeId_t::VR_TEMP_VDDIO_HBM_D,
+         RSMI_TEMP_TYPE_GPUBOARD_VDDIO_HBM_D},
 };
 
 static const std::map<details::AMDGpuMetricAttributeId_t, rsmi_temperature_type_t>
@@ -214,7 +220,6 @@ static const std::map<details::AMDGpuMetricAttributeId_t, rsmi_temperature_type_
         {details::AMDGpuMetricAttributeId_t::SYSTEM_TEMP_IBC, RSMI_TEMP_TYPE_BASEBOARD_IBC},
 };
 
-#ifdef ENABLE_REVISIONED_BOARD_TEMPS
 // Tables for the RevisionedBoardTempAttrId_t layout. The attribute IDs after NODE_ID differ from
 // the tables above, so each layout is looked up in its own table.
 static const std::map<RevisionedBoardTempAttrId_t, rsmi_temperature_type_t>
@@ -225,9 +230,9 @@ static const std::map<RevisionedBoardTempAttrId_t, rsmi_temperature_type_t>
         {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_VDD_18_POL,
          RSMI_TEMP_TYPE_GPUBOARD_NODE_VDD_18},
         {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_VDD_18_HBM_B_POL,
-         RSMI_TEMP_TYPE_GPUBOARD_NODE_VDD_18_HBM_B},
+         RSMI_TEMP_TYPE_GPUBOARD_NODE_VDD_18_HBM_B_POL},
         {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_VDD_18_HBM_D_POL,
-         RSMI_TEMP_TYPE_GPUBOARD_NODE_VDD_18_HBM_D},
+         RSMI_TEMP_TYPE_GPUBOARD_NODE_VDD_18_HBM_D_POL},
         {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_54V_FUSE,
          RSMI_TEMP_TYPE_GPUBOARD_NODE_54V_FUSE},
         {RevisionedBoardTempAttrId_t::NODE_TEMP_EAM_PCB_TEMP_SENSOR_0,
@@ -307,7 +312,6 @@ static const std::map<RevisionedBoardTempAttrId_t, rsmi_temperature_type_t>
         {RevisionedBoardTempAttrId_t::SYSTEM_TEMP_AMC_THERMAL_FPGA_DX,
          RSMI_TEMP_TYPE_BASEBOARD_AMC_THERMAL_FPGA_DX},
 };
-#endif  // ENABLE_REVISIONED_BOARD_TEMPS
 
 static bool read_dynamic_scalar_value(const std::byte* data,
                                       details::AMDGpuMetricAttributeType_t attr_type,
@@ -459,10 +463,8 @@ static rsmi_status_t read_dynamic_board_temp_metrics(const char* filename,
   }
 
   metrics.attr_count = attr_count;
-  metrics.revision = kBoardTempRevisionKnown;
   metrics.has_moved_attr = false;
   metrics.metric_values.clear();
-  bool has_revision = false;
 
   for (uint32_t idx = 0; idx < attr_count; ++idx) {
     if (sizeof(uint64_t) > (blob.size() - offset)) {
@@ -495,13 +497,7 @@ static rsmi_status_t read_dynamic_board_temp_metrics(const char* filename,
 
     auto value = std::int64_t(0);
     const bool has_value = read_dynamic_scalar_value(blob.data() + offset, attr_type, &value);
-    if (attr_id == kRevisionAttrId) {
-      // The library accepts one scalar REVISION. Repeated or with several values it is not one
-      // it knows.
-      const bool is_single = !has_revision && attr_instance == 1;
-      metrics.revision = (is_single && has_value) ? value : kBoardTempRevisionUnknown;
-      has_revision = true;
-    } else if (has_value) {
+    if (has_value) {
       // attr_id is the primary key (not a composed key).
       // duplicate attr_ids across attributes will overwrite each other.
       metrics.metric_values[attr_id] = dynamic_temp_to_millicelsius(value, attr_type);
@@ -850,16 +846,72 @@ static rsmi_status_t lookup_dynamic_temp(const DynamicBoardTempMetrics& metrics,
   return RSMI_STATUS_NOT_SUPPORTED;
 }
 
-// An attribute ID names different sensors in different layouts, so a table that cannot be read
-// with a layout this build knows is not read at all: a reading under the wrong sensor's name is
-// worse than none.
+// The revisioned layout is disabled (RSMI_DISABLE_REVISIONED_BOARD_TEMPS): a table that would
+// otherwise be read with it is not read at all. A reading under the wrong sensor's name would be
+// worse than none, so this returns not supported rather than falling back to the other layout's
+// map.
 static rsmi_status_t unreadable_board_temp_layout(const DynamicBoardTempMetrics& metrics) {
   std::ostringstream ss;
-  ss << __PRETTY_FUNCTION__ << " | Board temperature table not read | revision " << metrics.revision
+  ss << __PRETTY_FUNCTION__ << " | Board temperature table not read"
      << " | renumbered sensor IDs: " << metrics.has_moved_attr
      << " | Returning = " << getRSMIStatusString(RSMI_STATUS_NOT_SUPPORTED) << " |";
   LOG_INFO(ss);
   return RSMI_STATUS_NOT_SUPPORTED;
+}
+
+// Runtime kill switch for the revisioned sensor-ID layout: see
+// kRsmiDisableRevisionedBoardTempsEnvVar in rocm_smi_board_temp.h. Re-read on every call rather
+// than cached, so it takes effect without restarting the process; getenv() is a user-space lookup,
+// cheap next to the file I/O the callers already do.
+static bool RevisionedBoardTempsDisabled() {
+  return std::getenv(kRsmiDisableRevisionedBoardTempsEnvVar) != nullptr;
+}
+
+// Logs once per file the first time RSMI_DISABLE_REVISIONED_BOARD_TEMPS causes a table that would
+// otherwise be read to come back not supported instead. Rate-limited for the same reason as
+// WarnBoardTempLayoutAssumed: this fires on every read of a revisioned-layout table while the
+// variable is set, not just once.
+static void WarnBoardTempsDisabledByEnv(const std::string& filename) {
+  static std::mutex warned_files_mutex;
+  static std::unordered_set<std::string> warned_files;
+
+  std::lock_guard<std::mutex> lock(warned_files_mutex);
+  if (!warned_files.insert(filename).second) {
+    return;
+  }
+
+  std::ostringstream ss;
+  ss << __PRETTY_FUNCTION__ << " | " << kRsmiDisableRevisionedBoardTempsEnvVar
+     << " is set; reading this table's revisioned sensors as not supported | filename: "
+     << filename;
+  LOG_WARN(ss);
+}
+
+// Logs once per file the first time a table is read with the layout assumed rather than
+// confirmed (see the "Known limitation" comment above kFirstMovedAttrId): the assumption is
+// right for the common case, but a table of the other layout missing every attribute in
+// [kFirstMovedAttrId, kLastMovedAttrId] would read the same way and be silently mislabeled.
+// Rate-limited to one warning per file, since the assumed branch is the expected path on every
+// read of a table of that layout, not an anomaly -- logging it unconditionally would flood the
+// log on every poll instead of leaving a trace for the rare misread.
+static void WarnBoardTempLayoutAssumed(const std::string& filename, const char* assumed_layout) {
+  static std::mutex warned_files_mutex;
+  static std::unordered_set<std::string> warned_files;
+
+  std::lock_guard<std::mutex> lock(warned_files_mutex);
+  if (!warned_files.insert(filename).second) {
+    return;
+  }
+
+  std::ostringstream ss;
+  ss << __PRETTY_FUNCTION__ << " | Board temperature table has no attribute in ["
+     << kFirstMovedAttrId << ", " << kLastMovedAttrId
+     << "], the only signal that tells the legacy and revisioned sensor-ID layouts apart"
+     << " | Assuming " << assumed_layout
+     << "; a table of the other layout missing every attribute in that range would read the same"
+        " way and be silently mislabeled"
+     << " | filename: " << filename;
+  LOG_WARN(ss);
 }
 
 rsmi_status_t get_gpuboard_temp_value_dynamic(const char* filename,
@@ -875,18 +927,21 @@ rsmi_status_t get_gpuboard_temp_value_dynamic(const char* filename,
     return status;
   }
 
-  if (metrics.revision != kBoardTempRevisionKnown) {
-    return unreadable_board_temp_layout(metrics);
-  }
   // Only the renumbered GPU board table reaches into the moved IDs.
   if (!metrics.has_moved_attr) {
-    return lookup_dynamic_temp(metrics, dynamic_gpuboard_temp_map, temperature_type, value);
+    WarnBoardTempLayoutAssumed(filename, "the legacy layout");
+    status = lookup_dynamic_temp(metrics, dynamic_gpuboard_temp_map, temperature_type, value);
+    if (status == RSMI_STATUS_NOT_SUPPORTED && !RevisionedBoardTempsDisabled()) {
+      status = lookup_dynamic_temp(metrics, dynamic_gpuboard_temp_new_sensors_map, temperature_type,
+                                   value);
+    }
+    return status;
   }
-#ifdef ENABLE_REVISIONED_BOARD_TEMPS
+  if (RevisionedBoardTempsDisabled()) {
+    WarnBoardTempsDisabledByEnv(filename);
+    return unreadable_board_temp_layout(metrics);
+  }
   return lookup_dynamic_temp(metrics, revisioned_gpuboard_temp_map, temperature_type, value);
-#else
-  return unreadable_board_temp_layout(metrics);
-#endif
 }
 
 rsmi_status_t get_baseboard_temp_value_dynamic(const char* filename,
@@ -902,18 +957,16 @@ rsmi_status_t get_baseboard_temp_value_dynamic(const char* filename,
     return status;
   }
 
-  if (metrics.revision != kBoardTempRevisionKnown) {
-    return unreadable_board_temp_layout(metrics);
-  }
   // Only the renumbered baseboard table has none of the moved IDs.
   if (metrics.has_moved_attr) {
     return lookup_dynamic_temp(metrics, dynamic_baseboard_temp_map, temperature_type, value);
   }
-#ifdef ENABLE_REVISIONED_BOARD_TEMPS
+  if (RevisionedBoardTempsDisabled()) {
+    WarnBoardTempsDisabledByEnv(filename);
+    return unreadable_board_temp_layout(metrics);
+  }
+  WarnBoardTempLayoutAssumed(filename, "the revisioned layout");
   return lookup_dynamic_temp(metrics, revisioned_baseboard_temp_map, temperature_type, value);
-#else
-  return unreadable_board_temp_layout(metrics);
-#endif
 }
 
 }  // namespace amd::smi

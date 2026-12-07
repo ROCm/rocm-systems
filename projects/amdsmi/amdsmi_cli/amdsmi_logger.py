@@ -10,6 +10,25 @@ from typing import Dict
 from enum import Enum
 from amdsmi_helpers import AMDSMIHelpers
 
+# Substrings that route a monitor/metric key to the wider board-temperature column spacing
+# instead of the default. Every board/baseboard temperature key must match at least one of
+# these or it silently gets the default rjust(10), which can misalign a wide key (e.g. "AMC"
+# was once missing here). Kept as a module constant so tests can check new sensor names
+# against it directly instead of duplicating the list.
+BOARD_TEMP_KEY_PATTERNS = [
+    "IBC",
+    "OAM",
+    "RETIMER",
+    "UBB",
+    "HSC",
+    "VR",
+    "VDDCR",
+    "NODE",
+    "VDD",
+    "HBM",
+    "AMC",
+]
+
 
 class AMDSMILogger:
     def __init__(self, format="human_readable", destination="stdout", helpers=None) -> None:
@@ -258,22 +277,7 @@ class AMDSMILogger:
                 table_values = table_values[: table_values.rfind("\n")]
                 table_values += "\n"
             # Board temperature key patterns
-            elif any(
-                pattern in key
-                for pattern in [
-                    "IBC",
-                    "OAM",
-                    "RETIMER",
-                    "UBB",
-                    "HSC",
-                    "VR",
-                    "VDDCR",
-                    "NODE",
-                    "VDD",
-                    "HBM",
-                    "AMC",
-                ]
-            ):
+            elif any(pattern in key for pattern in BOARD_TEMP_KEY_PATTERNS):
                 table_values += string_value.rjust(max((len(key) + 2), 7))
             # Default spacing
             else:

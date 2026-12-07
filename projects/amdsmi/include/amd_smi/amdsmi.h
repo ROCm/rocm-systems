@@ -565,12 +565,12 @@ typedef enum {
   AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_IBC_1,             //!< IBC 1 temperature
   AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_IBC_2,             //!< IBC 2 temperature
   AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_IBC_3,             //!< IBC 3 temperature
-  AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_VDD_18,        //!< VDD 1.8V voltage regulator temperature
-  AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_VDD_18_HBM_B,  //!< VDD 1.8V HBM B voltage regulator
-                                                       //!< temperature
-  AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_VDD_18_HBM_D,  //!< VDD 1.8V HBM D voltage regulator
-                                                       //!< temperature
-  AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_54V_FUSE,      //!< 54V Fuse temperature
+  AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_VDD_18,  //!< VDD 1.8V voltage regulator temperature
+  AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_VDD_18_HBM_B_POL,      //!< VDD 1.8V HBM B voltage regulator
+                                                               //!< temperature
+  AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_VDD_18_HBM_D_POL,      //!< VDD 1.8V HBM D voltage regulator
+                                                               //!< temperature
+  AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_54V_FUSE,              //!< 54V Fuse temperature
   AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_0,     //!< PCB Temp Sensor 0 temperature
   AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_1,     //!< PCB Temp Sensor 1 temperature
   AMDSMI_TEMPERATURE_TYPE_GPUBOARD_NODE_PCB_TEMP_SENSOR_2,     //!< PCB Temp Sensor 2 temperature
