@@ -87,8 +87,8 @@ template <typename T>
 concept nic_session_queries =
     requires(T sess, T::processor_handle handle, T::nic_asic_info_t* nap,
              T::nic_bus_info_t* nbp, T::nic_port_info_t* npp,
-             T::nic_rdma_devices_info_t* ndp, std::uint8_t port_idx, std::uint32_t* count,
-             T::nic_stat_t* nsp) {
+             T::nic_rdma_devices_info_t* ndp, std::uint32_t port_idx,
+             std::uint32_t* count, T::nic_stat_t* nsp) {
         { sess.get_nic_asic_info(handle, nap) };
         { sess.get_nic_bus_info(handle, nbp) };
         { sess.get_nic_port_info(handle, npp) };
@@ -242,15 +242,33 @@ public:
         return { raw.ports[0].netdev };
     }
 
+    /**
+     * @brief List the NIC's RDMA ports: each RDMA device's ports in turn, which is the
+     * order of AMD SMI's flat RDMA port index.
+     *
+     * @throws std::runtime_error on AMD SMI failure, or when AMD SMI reports more
+     *         devices or ports than its struct holds.
+     */
     [[nodiscard]] nic::rdma_info get_nic_rdma_info() const
     {
         auto raw = std::make_unique<typename Backend::nic_rdma_devices_info_t>();
         m_session->get_nic_rdma_dev_info(m_handle, raw.get());
-        if(raw->num_rdma_dev == 0)
+
+        nic::rdma_info info;
+        for(const auto& rdma_device :
+            counted_prefix(std::span{ raw->rdma_dev_info }, raw->num_rdma_dev))
         {
-            return { 0 };
+            for(const auto& port : counted_prefix(std::span{ rdma_device.rdma_port_info },
+                                                  rdma_device.num_rdma_ports))
+            {
+                info.ports.push_back(
+                    { .index       = static_cast<std::uint32_t>(info.ports.size()),
+                      .rdma_device = rdma_device.rdma_dev,
+                      .port_number = port.rdma_port,
+                      .netdev      = port.netdev });
+            }
         }
-        return { raw->rdma_dev_info[0].num_rdma_ports };
+        return info;
     }
 
     /**
@@ -267,7 +285,7 @@ public:
      *         during the repeated read.
      */
     [[nodiscard]] std::span<const nic::stat_view> read_nic_rdma_port_statistics(
-        std::uint8_t rdma_port_idx)
+        std::uint32_t rdma_port_idx)
     {
         auto count = read_raw_nic_stats(rdma_port_idx);
         if(count > m_raw_nic_stats.size())
@@ -296,13 +314,28 @@ public:
 private:
 #if defined(ROCPROFSYS_BUILD_AINIC) && ROCPROFSYS_BUILD_AINIC == 1
     // Without a buffer yet, the call only asks AMD SMI for the counter count.
-    [[nodiscard]] std::uint32_t read_raw_nic_stats(std::uint8_t rdma_port_idx)
+    [[nodiscard]] std::uint32_t read_raw_nic_stats(std::uint32_t rdma_port_idx)
     {
         auto count = static_cast<std::uint32_t>(m_raw_nic_stats.size());
         m_session->get_nic_rdma_port_statistics(
             m_handle, rdma_port_idx, &count,
             m_raw_nic_stats.empty() ? nullptr : m_raw_nic_stats.data());
         return count;
+    }
+
+    // The first count entries of one of AMD SMI's fixed-size arrays; a larger count
+    // would read past the array.
+    template <typename Elem, std::size_t Extent>
+    [[nodiscard]] static std::span<Elem> counted_prefix(std::span<Elem, Extent> entries,
+                                                        std::size_t             count)
+    {
+        if(count > entries.size())
+        {
+            throw std::runtime_error("amdsmi_get_nic_rdma_dev_info: reports " +
+                                     std::to_string(count) + " entries for an array of " +
+                                     std::to_string(entries.size()));
+        }
+        return entries.first(count);
     }
 #endif
 

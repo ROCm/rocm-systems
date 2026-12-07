@@ -112,11 +112,18 @@ protected:
             .WillOnce(Return(k_pci_address));
     }
 
-    void expect_rdma_ports(std::uint8_t port_count)
+    // A NIC with one RDMA port, as each Thor2 NIC has.
+    static rdma_info one_rdma_port()
     {
-        EXPECT_CALL(*mock_backend, get_nic_rdma_info())
-            .Times(1)
-            .WillOnce(Return(rdma_info{ .port_count = port_count }));
+        return rdma_info{ .ports = { { .index       = 0,
+                                       .rdma_device = "rocep226s0",
+                                       .port_number = 1,
+                                       .netdev      = "enp226s0" } } };
+    }
+
+    void expect_rdma_info(const rdma_info& info)
+    {
+        EXPECT_CALL(*mock_backend, get_nic_rdma_info()).Times(1).WillOnce(Return(info));
     }
 
     void expect_port_reads(int times, std::span<const stat_view> stats)
@@ -130,7 +137,7 @@ protected:
 TEST_F(NicDeviceTest, DeviceIsSupported_WhenRdmaAvailable)
 {
     expect_identity();
-    expect_rdma_ports(1);
+    expect_rdma_info(one_rdma_port());
     expect_port_reads(1, k_zero_stats);
 
     device<MockBackend> dev(mock_backend, test_index);
@@ -191,7 +198,7 @@ TEST_F(NicDeviceTest, DeviceIsNotSupported_WhenNoRdma)
 TEST_F(NicDeviceTest, GetSupportedMetrics_AllEnabled)
 {
     expect_identity();
-    expect_rdma_ports(1);
+    expect_rdma_info(one_rdma_port());
     expect_port_reads(1, k_zero_stats);
 
     device<MockBackend> dev(mock_backend, test_index);
@@ -213,7 +220,7 @@ TEST_F(NicDeviceTest, GetSupportedMetrics_AllEnabled)
 TEST_F(NicDeviceTest, GetNicMetrics_ReturnsCorrectValues)
 {
     expect_identity();
-    expect_rdma_ports(1);
+    expect_rdma_info(one_rdma_port());
     expect_port_reads(2, k_sample_stats);
 
     device<MockBackend> dev(mock_backend, test_index);
@@ -235,7 +242,7 @@ TEST_F(NicDeviceTest, GetNicMetrics_ReturnsCorrectValues)
 TEST_F(NicDeviceTest, GetNicMetrics_ReturnsZeros_WhenNoRdmaPorts)
 {
     expect_identity("enp226s0", "Test Vendor");
-    expect_rdma_ports(0);
+    expect_rdma_info({});
 
     device<MockBackend> dev(mock_backend, test_index);
 
@@ -249,7 +256,7 @@ TEST_F(NicDeviceTest, GetNicMetrics_ReturnsZeros_WhenNoRdmaPorts)
 TEST_F(NicDeviceTest, GetNicMetrics_ReturnsZeros_WhenStatisticsQueryThrows)
 {
     expect_identity();
-    expect_rdma_ports(1);
+    expect_rdma_info(one_rdma_port());
     EXPECT_CALL(*mock_backend, read_nic_rdma_port_statistics(0))
         .Times(2)
         .WillOnce(Return(std::span<const stat_view>{ k_zero_stats }))
@@ -274,7 +281,7 @@ TEST_F(NicDeviceTest, GetNicMetrics_ReturnsZeros_WhenStatisticsQueryThrows)
 TEST_F(NicDeviceTest, GetNicMetrics_IgnoresUnknownStatNames)
 {
     expect_identity();
-    expect_rdma_ports(1);
+    expect_rdma_info(one_rdma_port());
     expect_port_reads(2, k_stats_with_unknown_names);
 
     device<MockBackend> dev(mock_backend, test_index);
@@ -296,7 +303,7 @@ TEST_F(NicDeviceTest, GetNicMetrics_IgnoresUnknownStatNames)
 TEST_F(NicDeviceTest, GetNicMetrics_HandlesPartialStats)
 {
     expect_identity();
-    expect_rdma_ports(1);
+    expect_rdma_info(one_rdma_port());
     expect_port_reads(2, k_partial_stats);
 
     device<MockBackend> dev(mock_backend, test_index);
@@ -326,7 +333,7 @@ TEST_F(NicDeviceTest, DeviceInitializes_WhenAsicInfoThrows)
     EXPECT_CALL(*mock_backend, get_nic_pci_address())
         .Times(1)
         .WillOnce(Return(k_pci_address));
-    expect_rdma_ports(1);
+    expect_rdma_info(one_rdma_port());
     expect_port_reads(1, k_single_stat);
 
     device<MockBackend> dev(mock_backend, test_index);
@@ -348,7 +355,7 @@ TEST_F(NicDeviceTest, DeviceInitializes_WhenPortInfoThrows)
     EXPECT_CALL(*mock_backend, get_nic_pci_address())
         .Times(1)
         .WillOnce(Return(k_pci_address));
-    expect_rdma_ports(1);
+    expect_rdma_info(one_rdma_port());
     expect_port_reads(1, k_single_stat);
 
     device<MockBackend> dev(mock_backend, test_index);
@@ -364,7 +371,7 @@ TEST_F(NicDeviceTest, DeviceInitializes_WhenPortInfoThrows)
 TEST_F(NicDeviceTest, DeviceNotSupported_WhenStatsEmpty)
 {
     expect_identity();
-    expect_rdma_ports(1);
+    expect_rdma_info(one_rdma_port());
     expect_port_reads(1, {});
 
     device<MockBackend> dev(mock_backend, test_index);

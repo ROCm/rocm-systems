@@ -104,8 +104,8 @@ template <typename T>
 concept nic_wrapper_queries =
     requires(T wrapper, T::processor_handle handle, T::nic_asic_info_t* nap,
              T::nic_bus_info_t* nbp, T::nic_port_info_t* npp,
-             T::nic_rdma_devices_info_t* ndp, std::uint8_t port_idx, std::uint32_t* count,
-             T::nic_stat_t* nsp) {
+             T::nic_rdma_devices_info_t* ndp, std::uint32_t port_idx,
+             std::uint32_t* count, T::nic_stat_t* nsp) {
         {
             wrapper.get_nic_asic_info(handle, nap)
         } -> std::convertible_to<typename T::status_t>;
@@ -331,11 +331,11 @@ public:
 
     // A buffer smaller than the port's counter count is not an error: AMD SMI fills the
     // buffer and sets *count to the number available, so the caller can grow it.
-    void get_nic_rdma_port_statistics(processor_handle h, std::uint8_t port_idx,
+    void get_nic_rdma_port_statistics(processor_handle handle, std::uint32_t port_idx,
                                       std::uint32_t* count, nic_stat_t* stats) const
     {
         const auto status =
-            m_amdsmi.get_nic_rdma_port_statistics(h, port_idx, count, stats);
+            m_amdsmi.get_nic_rdma_port_statistics(handle, port_idx, count, stats);
         if(status == Wrapper::STATUS_INSUFFICIENT_SIZE)
         {
             return;

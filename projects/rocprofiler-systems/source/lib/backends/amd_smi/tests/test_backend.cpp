@@ -702,7 +702,7 @@ TEST_F(BackendTest, get_nic_rdma_port_statistics_calls_backend_method)
     std::uint32_t            count = 1;
     EXPECT_CALL(
         *testing::g_mock_backend,
-        get_nic_rdma_port_statistics(k_handle, std::uint8_t{ 0 }, NotNull(), NotNull()))
+        get_nic_rdma_port_statistics(k_handle, std::uint32_t{ 0 }, NotNull(), NotNull()))
         .WillOnce(DoAll(SetArgPointee<2>(1U), SetArrayArgument<3>(&stat, &stat + 1),
                         Return(k_ok)));
 
@@ -718,7 +718,7 @@ TEST_F(BackendTest, get_nic_rdma_port_statistics_does_not_throw_on_insufficient_
     std::uint32_t            count       = 1;
     testing::mock_nic_stat_t out{};
     EXPECT_CALL(*testing::g_mock_backend,
-                get_nic_rdma_port_statistics(k_handle, std::uint8_t{ 0 }, &count, &out))
+                get_nic_rdma_port_statistics(k_handle, std::uint32_t{ 0 }, &count, &out))
         .Times(1)
         .WillOnce(DoAll(SetArgPointee<2>(k_available),
                         Return(testing::mock_backend::STATUS_INSUFFICIENT_SIZE)));
