@@ -15,7 +15,7 @@ For each stream it reports:
 * `format`: bit depth and chroma format of the first sequence, for example `10bit/420`.
 * `surfaces`: decode surfaces the first sequence asks for, which bounds how many decoded pictures an app can hold at once.
 * `pictures`: pictures sent for decoding, as `videoDecode` reports in "Total pictures decoded".
-* `displayed`: pictures sent for display, as `videoDecode` reports in "Total frames output/displayed". It is lower than `pictures` when the stream has pictures that are decoded but not shown, such as VP9 hidden frames.
+* `displayed`: pictures sent for display, as `videoDecode` reports in "Total frames output/displayed". It is lower than `pictures` when a frame is coded as two field pictures (field-coded AVC counts two `pictures` and one `displayed`) or when pictures are decoded but not shown, such as VP9 hidden frames, and higher when a picture is shown again without a new decode (AV1 `show_existing_frame`).
 * `grain`: AV1 pictures with film grain applied.
 * `fg_surface`: AV1 pictures decoded into a separate film-grain output surface (`current_display_picture` differs from `curr_pic_idx`), so a decode writes two surfaces.
 * `sizes`: the coded size of each sequence, in order (truncated for long streams).
