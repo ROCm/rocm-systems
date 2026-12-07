@@ -6,6 +6,7 @@
 #include "fp/fp64.h"
 #include "fp/packed_f64.h"
 #include "rj_arith/detail/rj_arith_fp.h"
+#include "rj_cpu/rj_cpu.h"
 namespace {
 // Canonicalize two-NaN selection results and guest-flush subnormals without FP operations.
 void publish_scalar(bool selection, uint64_t flags, uint32_t exec_mask, uint32_t mode,
@@ -60,7 +61,7 @@ int packed(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d
   if (reports_fp_status(flags)) {
     return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
-  if ((flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+  if ((flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   if (!exec_mask) {
@@ -102,13 +103,13 @@ int packed(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d
     }
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     publish_packed_f64_x86_64_v4(selection, flags, exec_mask, uint32_t(mode), d, result, a, b);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     publish_packed_f64_x86_64_v3(selection, flags, exec_mask, uint32_t(mode), d, result, a, b);
     return RJ_ARITH_SUCCESS;
   }

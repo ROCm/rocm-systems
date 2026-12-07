@@ -470,7 +470,7 @@ TEST_P(Gfx1250SplitCounterCapacityTest, OverflowRetiresOldestPrefix) {
     issue(builder, capacity() + overflow);
 
     for (int event = 0; event < overflow; ++event) {
-      EXPECT_EQ(statusOf(builder, event), EventStatus::WAVE_COMPLETE) << "event " << event;
+      EXPECT_EQ(statusOf(builder, event), EventStatus::RETIRED) << "event " << event;
     }
     EXPECT_EQ(statusOf(builder, overflow), EventStatus::ACTIVE);
   }
@@ -595,7 +595,7 @@ TEST(RaceDetector, Gfx1250CounterCapacity_TwoTokenEventsFillKmcnt) {
     builder.counterOp(kWave, amdgpu::WaitCounterType::KMCNT, MemoryOrderClass::VMEM, kTokens);
   }
 
-  EXPECT_EQ(statusOf(builder, 0), EventStatus::WAVE_COMPLETE);
+  EXPECT_EQ(statusOf(builder, 0), EventStatus::RETIRED);
   EXPECT_EQ(statusOf(builder, 1), EventStatus::ACTIVE);
 }
 
@@ -680,7 +680,7 @@ TEST(RaceDetector, Gfx1250CounterCapacity_AsyncStoreIssueRetiresOldestAsyncLoad)
                   MemoryOrderClass::ASYNC_LOAD);
   builder.counterOp(kWave, amdgpu::WaitCounterType::ASYNCCNT, MemoryOrderClass::ASYNC_STORE);
 
-  EXPECT_EQ(statusOf(builder, 0), EventStatus::WAVE_COMPLETE);
+  EXPECT_EQ(statusOf(builder, 0), EventStatus::RETIRED);
   EXPECT_EQ(statusOf(builder, 1), EventStatus::ACTIVE);
 }
 
@@ -691,7 +691,7 @@ TEST(RaceDetector, Gfx1250CounterCapacity_AsyncLoadIssueRetiresOldestAsyncStore)
                   MemoryOrderClass::ASYNC_STORE);
   builder.counterOp(kWave, amdgpu::WaitCounterType::ASYNCCNT, MemoryOrderClass::ASYNC_LOAD);
 
-  EXPECT_EQ(statusOf(builder, 0), EventStatus::WAVE_COMPLETE);
+  EXPECT_EQ(statusOf(builder, 0), EventStatus::RETIRED);
   EXPECT_EQ(statusOf(builder, 1), EventStatus::ACTIVE);
 }
 
@@ -722,9 +722,9 @@ TEST(RaceDetector, Gfx1250CounterCapacity_PartialWaitAfterCapacityRetiresNextEve
   // fewer retires events 1 and 2.
   builder.waitCounter(kWave, amdgpu::WaitCounterType::LOADCNT, capacity - 2);
 
-  EXPECT_EQ(statusOf(builder, 0), EventStatus::WAVE_COMPLETE);
-  EXPECT_EQ(statusOf(builder, 1), EventStatus::WAVE_COMPLETE);
-  EXPECT_EQ(statusOf(builder, 2), EventStatus::WAVE_COMPLETE);
+  EXPECT_EQ(statusOf(builder, 0), EventStatus::RETIRED);
+  EXPECT_EQ(statusOf(builder, 1), EventStatus::RETIRED);
+  EXPECT_EQ(statusOf(builder, 2), EventStatus::RETIRED);
   EXPECT_EQ(statusOf(builder, 3), EventStatus::ACTIVE);
 }
 

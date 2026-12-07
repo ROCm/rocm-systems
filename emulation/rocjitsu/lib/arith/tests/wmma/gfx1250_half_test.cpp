@@ -134,8 +134,8 @@ void check_arithmetic(Entry entry, bool inject_nonfinite) {
             d[reg] = storage[aliasing_offset + reg].data();
           }
           int status = entry(cpu | semantics, controls, d, a, b, c);
-          if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||
-              semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+          if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+              semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
             ASSERT_EQ(status, RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
             EXPECT_EQ(storage, before);
             continue;
@@ -234,9 +234,8 @@ void mixed_nan_priority() {
 // Exact FP32 sums isolate final packing from accumulation order and SIMD width.
 TEST(WmmaGfx1250Half, FinalPacking) {
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE,
-          RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
+                               RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
       bool compatibility = semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY;
       for (int form = 0; form < 3; ++form) {
         for (bool large : {false, true}) {

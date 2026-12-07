@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "execution_fuzz_core.h"
+#include "rj_cpu/rj_cpu.h"
 #include "rocjitsu/isa/isa_family.h"
 
 #include "embedded_schema.h"
@@ -77,12 +78,12 @@ using amdgpu::ArithmeticSemantics;
 
 constexpr std::array kArithmeticSemantics = {
     ArithmeticSemantics::Compatibility, ArithmeticSemantics::Loose,
-    ArithmeticSemantics::BitExactEmpiricalAllowLoose,
-    ArithmeticSemantics::BitExactEmpiricalNoFpStatus, ArithmeticSemantics::BitExactEmpirical};
+    ArithmeticSemantics::BitExactBestEffort, ArithmeticSemantics::BitExactStrict,
+    ArithmeticSemantics::BitExactStrictWithFpStatus};
 // The generated CDNA5 WMMA prefix supports the first three semantics.
 constexpr size_t kWmmaSemanticsCount = 3;
-constexpr std::array kArithmeticCpuLimits = {RJ_ARITH_CPU_X86_64_ZEN4, RJ_ARITH_CPU_BASELINE,
-                                             RJ_ARITH_CPU_X86_64_V3, RJ_ARITH_CPU_X86_64_V4};
+constexpr std::array kArithmeticCpuLimits = {RJ_CPU_X86_64_ZEN4, RJ_CPU_BASELINE, RJ_CPU_X86_64_V3,
+                                             RJ_CPU_X86_64_V4};
 
 struct TargetInfo {
   std::string_view name;

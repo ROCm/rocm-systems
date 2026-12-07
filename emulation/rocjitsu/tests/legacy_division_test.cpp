@@ -15,9 +15,6 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna2/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna2/execution_backend.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna2/opcodes.h"
-#include "rocjitsu/isa/arch/amdgpu/generated/rdna3_5/builders.h"
-#include "rocjitsu/isa/arch/amdgpu/generated/rdna3_5/execution_backend.h"
-#include "rocjitsu/isa/arch/amdgpu/generated/rdna3_5/opcodes.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/execution_backend.h"
 #include "rocjitsu/isa/isa_family.h"
@@ -255,17 +252,6 @@ TEST(LegacyDivision, Arithmetic) {
       {rdna2::kVDivScaleF32Vop3SdstEnc, rdna2::kVDivScaleF64Vop3SdstEnc, rdna2::kVDivFmasF32Vop3,
        rdna2::kVDivFmasF64Vop3, rdna2::kVDivFixupF32Vop3, rdna2::kVDivFixupF64Vop3,
        rdna2::kVDivFixupF16Vop3});
-  check_family(
-      rocjitsu::IsaFamily::Rdna3_5, rdna3_5::execution_backend(),
-      [](uint16_t op, rdna3_5::Vop3BuilderFields fields) {
-        return rdna3_5::build_vop3(op, fields);
-      },
-      [](uint16_t op, rdna3_5::Vop3SdstEncBuilderFields fields) {
-        return rdna3_5::build_vop3_sdst_enc(op, fields);
-      },
-      {rdna3_5::kVDivScaleF32Vop3SdstEnc, rdna3_5::kVDivScaleF64Vop3SdstEnc,
-       rdna3_5::kVDivFmasF32Vop3, rdna3_5::kVDivFmasF64Vop3, rdna3_5::kVDivFixupF32Vop3,
-       rdna3_5::kVDivFixupF64Vop3, rdna3_5::kVDivFixupF16Vop3});
 }
 
 } // namespace

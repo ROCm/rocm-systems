@@ -1765,7 +1765,7 @@ class TopoProcessNetMicrotest : public TopoFusionMicrotest {
 
 TEST_F(TopoProcessNetMicrotest, ProcessNet_StampsPluginPropertiesOnPhysicalNics) {
   Devs({"a0", "b0"});
-  g_netDevs[1].railId = 3;
+  g_netDevs[1].railId = -3;
   g_netDevs[1].planeId = -2;
 
   ASSERT_EQ(ncclSuccess, Process());
@@ -1786,8 +1786,8 @@ TEST_F(TopoProcessNetMicrotest, ProcessNet_StampsPluginPropertiesOnPhysicalNics)
   EXPECT_EQ("<unset>", Attr(a0, "coll"));
   ncclXmlNode* b0 = Net("b0");
   EXPECT_EQ("1", Attr(b0, "dev"));
-  EXPECT_EQ("3", Attr(b0, "rail"));
-  EXPECT_EQ("65534", Attr(b0, "plane"));  // plugin ids are kept to 16 bits
+  EXPECT_EQ("65533", Attr(b0, "rail"));  // plugin ids are kept to 16 bits
+  EXPECT_EQ("65534", Attr(b0, "plane"));
   EXPECT_TRUE(Logged("GPU Direct RDMA Enabled for HCA 0 'a0'"));
 }
 
@@ -1827,6 +1827,156 @@ TEST_F(TopoProcessNetMicrotest, ProcessNet_InconsistentRailIsInvalidUsage) {
   EXPECT_EQ(ncclInvalidUsage, Process());
 
   EXPECT_TRUE(Logged("Inconsistent rail/plane for net a0: existing 7/"));
+}
+
+// NCCL 2.32.6: a GUID from an injected topology file is stale; the plugin's GUID replaces it.
+TEST_F(TopoProcessNetMicrotest, ProcessNet_PluginGuidOverwritesInjectedGuid) {
+  Devs({"a0", "b0"});
+  ASSERT_EQ(ncclSuccess, xmlSetAttr(Net("a0"), "guid", "0xdead"));
+
+  ASSERT_EQ(ncclSuccess, Process());
+
+  EXPECT_EQ("0x11", Attr(Net("a0"), "guid"));
+}
+
+// NCCL 2.32.6: a generated plane is the net's index among its NIC's nets, and a sibling whose plane NCCL
+// generated (bit 16 set) still counts.
+TEST_F(TopoProcessNetMicrotest, ProcessNet_GeneratedSiblingPlanesCountTowardsThePlane) {
+  Devs({"a0", "a1"});
+
+  ASSERT_EQ(ncclSuccess, Process());
+
+  EXPECT_EQ(std::to_string(NCCL_TOPO_UNDEF_BIT | 0), Attr(Net("a0"), "plane"));
+  EXPECT_EQ(std::to_string(NCCL_TOPO_UNDEF_BIT | 1), Attr(Net("a1"), "plane"));
+}
+
+// NCCL 2.32.6: rail/plane values NCCL generated are left out of a topology dump; plugin values stay.
+TEST_F(TopoProcessNetMicrotest, ProcessNet_DumpOmitsGeneratedRailAndPlane) {
+  Devs({"a0", "b0"});
+  g_netDevs[1].railId = 3;
+  g_netDevs[1].planeId = 4;
+  ASSERT_EQ(ncclSuccess, Process());
+  ASSERT_EQ(std::to_string(NCCL_TOPO_UNDEF_BIT | 0), Attr(Net("a0"), "rail"));
+
+  TempFile dump;
+  ASSERT_EQ(ncclSuccess, ncclTopoDumpXmlToFile(dump.path(), xml_.get()));
+  xml_ = MustParseXml(dump.Read());
+
+  EXPECT_EQ("<unset>", Attr(Net("a0"), "rail"));
+  EXPECT_EQ("<unset>", Attr(Net("a0"), "plane"));
+  EXPECT_EQ("3", Attr(Net("b0"), "rail"));
+  EXPECT_EQ("4", Attr(Net("b0"), "plane"));
+}
+
+// NCCL 2.32.6: the generated rail comes from the plugin's GUID, not from a stale GUID in an injected topology.
+TEST_F(TopoProcessNetMicrotest, ProcessNet_PluginGuidDecidesTheGeneratedRail) {
+  Devs({"a0", "b0"});
+  g_netDevs[1].guid = 0x22;
+  ASSERT_EQ(ncclSuccess, xmlSetAttr(Net("a0"), "guid", "0xdead"));
+  ASSERT_EQ(ncclSuccess, xmlSetAttr(Net("b0"), "guid", "0xdead"));
+
+  ASSERT_EQ(ncclSuccess, Process());
+
+  EXPECT_EQ(std::to_string(NCCL_TOPO_UNDEF_BIT | 0), Attr(Net("a0"), "rail"));
+  EXPECT_EQ(std::to_string(NCCL_TOPO_UNDEF_BIT | 1), Attr(Net("b0"), "rail"));
+}
+
+// NCCL 2.32.6: a sibling whose plane came from the plugin does not count towards a generated plane.
+TEST_F(TopoProcessNetMicrotest, ProcessNet_PluginSiblingPlaneDoesNotCountTowardsThePlane) {
+  Devs({"a0", "a1"});
+  g_netDevs[0].planeId = 5;
+
+  ASSERT_EQ(ncclSuccess, Process());
+
+  EXPECT_EQ("5", Attr(Net("a0"), "plane"));
+  EXPECT_EQ(std::to_string(NCCL_TOPO_UNDEF_BIT | 0), Attr(Net("a1"), "plane"));
+}
+
+// A sibling the plugin has not reached yet has no plane, and still counts: the plane is the XML position.
+TEST_F(TopoProcessNetMicrotest, ProcessNet_UnprocessedSiblingCountsTowardsThePlane) {
+  Devs({"a1", "a0"});
+
+  ASSERT_EQ(ncclSuccess, Process());
+
+  EXPECT_EQ(std::to_string(NCCL_TOPO_UNDEF_BIT | 0), Attr(Net("a0"), "plane"));
+  EXPECT_EQ(std::to_string(NCCL_TOPO_UNDEF_BIT | 1), Attr(Net("a1"), "plane"));
+}
+
+// Only siblings with the same tag count: GIN nodes added under a NIC after its nets are numbered among themselves.
+TEST_F(TopoProcessNetMicrotest, ProcessNet_OnlySameTagSiblingsCountTowardsThePlane) {
+  Devs({"a0", "a1"});
+  ASSERT_EQ(ncclSuccess, Process());
+  ncclXmlNode* nic = Net("a0")->parent;
+  for (const char* name : {"a0", "a1"}) {
+    ncclXmlNode* gin = nullptr;
+    ASSERT_EQ(ncclSuccess, xmlAddNode(xml_.get(), nic, "gin", &gin));
+    ASSERT_EQ(ncclSuccess, xmlSetAttr(gin, "name", name));
+  }
+  info_.net = false;
+  info_.gin = true;
+
+  ASSERT_EQ(ncclSuccess, Process());
+
+  EXPECT_EQ(std::to_string(NCCL_TOPO_UNDEF_BIT | 0), Attr(Net("a0", "gin"), "plane"));
+  EXPECT_EQ(std::to_string(NCCL_TOPO_UNDEF_BIT | 1), Attr(Net("a1", "gin"), "plane"));
+}
+
+// [RCCL] A generated rail/plane injected from an older dump (plane = port) is replaced by the new generated value.
+TEST_F(TopoProcessNetMicrotest, ProcessNet_InjectedGeneratedRailAndPlaneAreRegenerated) {
+  Devs({"a0", "b0"});
+  ASSERT_EQ(ncclSuccess, xmlSetAttrInt(Net("a0"), "rail", NCCL_TOPO_UNDEF_BIT | 9));
+  ASSERT_EQ(ncclSuccess, xmlSetAttrInt(Net("a0"), "plane", NCCL_TOPO_UNDEF_BIT | 5));
+
+  ASSERT_EQ(ncclSuccess, Process());
+
+  EXPECT_EQ(std::to_string(NCCL_TOPO_UNDEF_BIT | 0), Attr(Net("a0"), "rail"));
+  EXPECT_EQ(std::to_string(NCCL_TOPO_UNDEF_BIT | 0), Attr(Net("a0"), "plane"));
+  EXPECT_TRUE(Logged("Regenerating rail/plane for net a0: existing 65545/65541, new 65536/65536"));
+  EXPECT_FALSE(Logged("Regenerating rail/plane for net b0"));
+}
+
+// [RCCL] With a plugin rail that matches the injected one, a stale generated plane alone is regenerated.
+TEST_F(TopoProcessNetMicrotest, ProcessNet_InjectedGeneratedPlaneIsRegeneratedUnderAPluginRail) {
+  Devs({"a0", "b0"});
+  g_netDevs[0].railId = 3;
+  ASSERT_EQ(ncclSuccess, xmlSetAttrInt(Net("a0"), "rail", 3));
+  ASSERT_EQ(ncclSuccess, xmlSetAttrInt(Net("a0"), "plane", NCCL_TOPO_UNDEF_BIT | 5));
+
+  ASSERT_EQ(ncclSuccess, Process());
+
+  EXPECT_EQ("3", Attr(Net("a0"), "rail"));
+  EXPECT_EQ(std::to_string(NCCL_TOPO_UNDEF_BIT | 0), Attr(Net("a0"), "plane"));
+}
+
+// An injected rail or plane must match unless both the injected and the new value are NCCL-generated.
+TEST_F(TopoProcessNetMicrotest, ProcessNet_InjectedRailOrPlaneMismatchIsInvalidUsage) {
+  struct Case {
+    const char* attr;
+    int injected;
+    int pluginRail;
+    int pluginPlane;
+  };
+  const Case cases[] = {
+    {"rail", 7, NCCL_NET_ID_UNDEF, NCCL_NET_ID_UNDEF},        // user value vs generated
+    {"rail", NCCL_TOPO_UNDEF_BIT | 0, 3, NCCL_NET_ID_UNDEF},  // generated vs plugin value
+    {"plane", 7, NCCL_NET_ID_UNDEF, NCCL_NET_ID_UNDEF},
+    {"plane", NCCL_TOPO_UNDEF_BIT | 0, NCCL_NET_ID_UNDEF, 4},
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(std::string(c.attr) + "=" + std::to_string(c.injected));
+    xml_ = MustParseXml(kFusionXml);
+    rails_ = ncclTopoNetRailKeyList{};
+    g_netDevs.clear();
+    g_logs.clear();
+    Devs({"a0", "b0"});
+    g_netDevs[0].railId = c.pluginRail;
+    g_netDevs[0].planeId = c.pluginPlane;
+    ASSERT_EQ(ncclSuccess, xmlSetAttrInt(Net("a0"), c.attr, c.injected));
+
+    EXPECT_EQ(ncclInvalidUsage, Process());
+
+    EXPECT_TRUE(Logged("Inconsistent rail/plane for net a0"));
+  }
 }
 
 // NCCL 2.32.6 (0608f81e, a26f3d4a): a NIC's plane is its index among the NIC's nets, whatever ports a plugin reports.

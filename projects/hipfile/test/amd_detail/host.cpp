@@ -66,39 +66,6 @@ rand_fill(std::vector<uint8_t> &v)
     }
 }
 
-// Checks that count bytes in buffer starting at buffer_offset match count bytes in expected
-// starting at expected_offset. Also verifies all other bytes in buffer are zero.
-static bool
-contains_expected_data(std::vector<uint8_t> &buffer, hoff_t buffer_offset, std::vector<uint8_t> &expected,
-                       hoff_t expected_offset, size_t count)
-{
-    if (buffer_offset < 0 || buffer.size() < static_cast<size_t>(buffer_offset) + count) {
-        throw std::invalid_argument("out of bounds: buffer");
-    }
-
-    if (expected_offset < 0 || expected.size() < static_cast<size_t>(expected_offset) + count) {
-        throw std::invalid_argument("out of bounds: expected");
-    }
-
-    for (hoff_t i{0}; i < buffer_offset; i++) {
-        if (buffer.data()[i] != 0) {
-            return false;
-        }
-    }
-
-    if (count > 0 && memcmp(buffer.data() + buffer_offset, expected.data() + expected_offset, count)) {
-        return false;
-    }
-
-    for (size_t i{static_cast<size_t>(buffer_offset) + count}; i < buffer.size(); i++) {
-        if (buffer.data()[i] != 0) {
-            return false;
-        }
-    }
-
-    return true;
-}
-
 // ***********************************************************************
 //  SCORING TESTS
 // ***********************************************************************

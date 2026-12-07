@@ -10,6 +10,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <ostream>
 #include <string>
@@ -26,6 +27,70 @@
 #include "fakes/sym_kernels_host_include.h"
 
 #include SYM_KERNELS_CC_PATH
+
+// Link seams for ncclSymkInitOnce (the other tests never call it, so --gc-sections drops these
+// unless a test invokes ncclSymkInitOnce).
+static std::function<ncclResult_t(struct ncclComm*, struct ncclDevCommRequirements*, struct ncclDevComm*, bool,
+                                  uint32_t)>
+    g_devrCommCreateInternal;
+
+ncclResult_t ncclDevrInitOnce(struct ncclComm*) { return ncclSuccess; }
+
+ncclResult_t ncclDevrCommCreateInternal(struct ncclComm* comm, struct ncclDevCommRequirements* reqs,
+                                        struct ncclDevComm* outDevComm, bool isInternal, uint32_t deviceCodeVersion) {
+  if (g_devrCommCreateInternal) {
+    return g_devrCommCreateInternal(comm, reqs, outDevComm, isInternal, deviceCodeVersion);
+  }
+  return ncclInternalError;
+}
+
+bool ncclNvlsSymmetricMultimemEnabled(struct ncclComm*) { return false; }
+
+ncclTeam_t ncclTeamRail(ncclComm_t comm) { return {comm->nRanks / 2, comm->rank / 2, 2}; }
+
+int64_t ncclParamSymCTAs() { return -2; }
+
+extern "C" {
+int ncclLLA2ACalcSlots(int, int) { return 8; }
+ncclResult_t ncclLLA2ACreateRequirement(int, int, ncclLLA2AHandle_t*, struct ncclDevResourceRequirements* req) {
+  *req = {};
+  return ncclSuccess;
+}
+ncclResult_t ncclGinInboxA2ACreateRequirement(ncclTeam_t, int, int, ncclGinInboxA2AHandle*,
+                                              struct ncclDevResourceRequirements* req) {
+  *req = {};
+  return ncclSuccess;
+}
+ncclResult_t ncclGinOutboxCreateRequirement(int, int, ncclGinOutboxHandle*,
+                                            struct ncclDevResourceRequirements* req) {
+  *req = {};
+  return ncclSuccess;
+}
+hipError_t hipGetDevice(int* dev) {
+  *dev = 0;
+  return hipSuccess;
+}
+hipError_t hipDeviceGetAttribute(int* val, hipDeviceAttribute_t, int) {
+  *val = 104;
+  return hipSuccess;
+}
+hipError_t hipOccupancyMaxActiveBlocksPerMultiprocessor(int* numBlocks, const void*, int, size_t) {
+  *numBlocks = 4;
+  return hipSuccess;
+}
+const char* hipGetErrorString(hipError_t) { return "hipError"; }
+}
+
+double ncclTuningGetLsaBw(struct ncclComm*) { return 100.0; }
+double ncclTuningGetGinBw(struct ncclComm*) { return 50.0; }
+double ncclTuningGetGinLat(struct ncclComm*) { return 5.0; }
+double ncclTuningGetSmLatReduceScatterRailA2A(struct ncclComm*, bool) { return 1.0; }
+void ncclTuningGetBusMulReduceScatterRailA2A(struct ncclComm*, bool, double* a, double* b, double* c) {
+  *a = 1.0;
+  *b = 1.0;
+  *c = 1.0;
+}
+int ncclTuningCalcSatBlocksReduceScatterRailA2A(struct ncclComm*, bool) { return 4; }
 
 #include "SymTdmTestHelpers.h"
 
@@ -47,6 +112,7 @@ class SymKernelMicrotest : public ::testing::Test {
     }
   }
   void TearDown() override {
+    g_devrCommCreateInternal = nullptr;
     ResetDevcommFakes();
     ResetNcclFakes();
   }
@@ -751,6 +817,112 @@ TEST_F(SymKernelMicrotest, AlltoAllLLForced_ForcedOnHip_ProvisionsNothing) {
   comm_->tuningContext.enabled[NCCL_TUNING_SYM_KERNEL_ID_OFFSET + ncclSymkKernelId_AlltoAll_LL][tuningFunc] = 1;
   EXPECT_TRUE(ncclSymkAlltoAllLLForced(comm_.get()));
   EXPECT_EQ(ncclSymkAlltoAllLLProvisionBytes(comm_.get()), 0u);
+}
+
+// ---- ncclSymkInitOnce: non-GIN / non-RMA fallback when all ranks agree a NIC is unusable ----
+
+namespace {
+
+int CountResourceReqs(const struct ncclDevResourceRequirements* head) {
+  int n = 0;
+  for (const struct ncclDevResourceRequirements* p = head; p != nullptr; p = p->next) ++n;
+  return n;
+}
+
+const struct ncclDevResourceRequirements* TailResourceReq(const struct ncclDevResourceRequirements* head) {
+  if (!head) return nullptr;
+  while (head->next) head = head->next;
+  return head;
+}
+
+}  // namespace
+
+TEST_F(SymKernelMicrotest, SymkInitOnce_GinDisabledFallsBackToNonGinAndDisablesRma) {
+  comm_->nRanks = 4;
+  comm_->globalGinSupport = NCCL_GIN_CONNECTION_FULL;
+  comm_->globalRmaProxySupport = true;
+  comm_->config.minCTAs = 1;
+  comm_->config.maxCTAs = 4;
+  ScopedHook lsaHook(g_ncclTeamLsa, [](ncclComm_t) -> ncclTeam_t { return {2, 0, 1}; });
+  ScopedHook loadParam(g_loadParam, SymGinKernelsEnable(1));
+
+  int calls = 0;
+  const struct ncclDevResourceRequirements* firstTail = nullptr;
+  int firstReqCount = 0;
+  g_devrCommCreateInternal = [&](struct ncclComm* comm, struct ncclDevCommRequirements* reqs, struct ncclDevComm*,
+                                 bool isInternal, uint32_t) -> ncclResult_t {
+    ++calls;
+    EXPECT_TRUE(isInternal);
+    if (calls == 1) {
+      EXPECT_NE(reqs->ginConnectionType, NCCL_GIN_CONNECTION_NONE);
+      EXPECT_GT(reqs->barrierCount, 0);
+      firstReqCount = CountResourceReqs(reqs->resourceRequirementsList);
+      firstTail = TailResourceReq(reqs->resourceRequirementsList);
+      EXPECT_GT(firstReqCount, 1);
+      comm->globalGinSupport = NCCL_GIN_CONNECTION_NONE;
+      return ncclInvalidUsage;
+    }
+    EXPECT_EQ(reqs->ginConnectionType, NCCL_GIN_CONNECTION_NONE);
+    EXPECT_FALSE(reqs->ginStrongSignalsRequired);
+    EXPECT_FALSE(reqs->ginVaSignalsRequired);
+    EXPECT_EQ(reqs->barrierCount, 0);
+    EXPECT_FALSE(comm->globalRmaProxySupport);
+    EXPECT_EQ(CountResourceReqs(reqs->resourceRequirementsList), 1);
+    EXPECT_EQ(reqs->resourceRequirementsList, firstTail);
+    return ncclSuccess;
+  };
+
+  EXPECT_EQ(ncclSymkInitOnce(comm_.get()), ncclSuccess);
+  EXPECT_EQ(calls, 2);
+  EXPECT_TRUE(comm_->symkState.initialized);
+  EXPECT_TRUE(comm_->symkState.ginBackendUnsupported);
+  EXPECT_FALSE(comm_->globalRmaProxySupport);
+}
+
+TEST_F(SymKernelMicrotest, SymkInitOnce_RmaDisabledOnNonGinFallsBackAndRetries) {
+  comm_->nRanks = 4;
+  comm_->globalGinSupport = NCCL_GIN_CONNECTION_NONE;
+  comm_->globalRmaProxySupport = true;
+  ScopedHook lsaHook(g_ncclTeamLsa, [](ncclComm_t) -> ncclTeam_t { return {2, 0, 1}; });
+  ScopedHook loadParam(g_loadParam, SymGinKernelsEnable(0));
+
+  int calls = 0;
+  g_devrCommCreateInternal = [&](struct ncclComm* comm, struct ncclDevCommRequirements* reqs, struct ncclDevComm*,
+                                 bool, uint32_t) -> ncclResult_t {
+    ++calls;
+    EXPECT_EQ(reqs->ginConnectionType, NCCL_GIN_CONNECTION_NONE);
+    if (calls == 1) {
+      comm->globalRmaProxySupport = false;
+      return ncclInvalidUsage;
+    }
+    EXPECT_FALSE(comm->globalRmaProxySupport);
+    return ncclSuccess;
+  };
+
+  EXPECT_EQ(ncclSymkInitOnce(comm_.get()), ncclSuccess);
+  EXPECT_EQ(calls, 2);
+  EXPECT_TRUE(comm_->symkState.initialized);
+}
+
+TEST_F(SymKernelMicrotest, SymkInitOnce_OtherInvalidUsagePropagatesWithoutRetry) {
+  comm_->nRanks = 4;
+  comm_->globalGinSupport = NCCL_GIN_CONNECTION_FULL;
+  comm_->globalRmaProxySupport = true;
+  comm_->config.minCTAs = 1;
+  comm_->config.maxCTAs = 4;
+  ScopedHook lsaHook(g_ncclTeamLsa, [](ncclComm_t) -> ncclTeam_t { return {2, 0, 1}; });
+  ScopedHook loadParam(g_loadParam, SymGinKernelsEnable(1));
+
+  int calls = 0;
+  g_devrCommCreateInternal = [&](struct ncclComm*, struct ncclDevCommRequirements*, struct ncclDevComm*, bool,
+                                 uint32_t) -> ncclResult_t {
+    ++calls;
+    return ncclInvalidUsage;
+  };
+
+  EXPECT_EQ(ncclSymkInitOnce(comm_.get()), ncclInvalidUsage);
+  EXPECT_EQ(calls, 1);
+  EXPECT_FALSE(comm_->symkState.initialized);
 }
 
 }  // namespace
