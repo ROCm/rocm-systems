@@ -34,6 +34,15 @@ constexpr int kNumGpus = 2;         // a one-rank AllReduce is a local copy with
 constexpr int kIterations = 4;
 constexpr size_t kCount = 1 << 16;  // 256 KiB of floats, above the 8 KiB tracking floor
 
+// Pin the choice so the reported pair has exactly one expected value. Ring and Simple
+// are available on every arch and comm, and NCCL_ALGO/NCCL_PROTO match these names
+// case-insensitively against ncclAlgoStr/ncclProtoStr (graph/tuning.cc).
+constexpr char kAlgoEnv[] = "Ring";
+constexpr char kProtoEnv[] = "Simple";
+// What the core reports for them through ncclAlgoToString/ncclProtoToString (collectives.cc).
+constexpr char kExpectedAlgo[] = "RING";
+constexpr char kExpectedProto[] = "SIMPLE";
+
 // String value of `key` in one line of the Inspector's compact JSON; `found` says whether the key is there.
 std::string jsonStrField(const std::string& line, const std::string& key, bool& found) {
   const std::string tag = "\"" + key + "\":\"";
@@ -63,6 +72,8 @@ void runInspector(std::vector<std::string>& collLines) {
   setenv("NCCL_INSPECTOR_DUMP_DIR", dump.c_str(), 1);
   setenv("NCCL_INSPECTOR_DUMP_THREAD_INTERVAL_MICROSECONDS", "-1", 1);
   setenv("NCCL_INSPECTOR_REQUIRE_KERNEL_TIMING", "0", 1);
+  setenv("NCCL_ALGO", kAlgoEnv, 1);
+  setenv("NCCL_PROTO", kProtoEnv, 1);
 
   int devs[kNumGpus] = {0, 1};
   ncclComm_t comms[kNumGpus];
@@ -112,11 +123,14 @@ TEST(InspectorCollAlgo, CollPerfCarriesAlgoProto) {
     for (const std::string& line : collLines) {
       bool hasAlgo = false, hasProto = false;
       const std::string algo = jsonStrField(line, "coll_algo", hasAlgo);
-      jsonStrField(line, "coll_proto", hasProto);
+      const std::string proto = jsonStrField(line, "coll_proto", hasProto);
       EXPECT_TRUE(hasAlgo) << "coll_perf without coll_algo: " << line;
       EXPECT_TRUE(hasProto) << "coll_perf without coll_proto: " << line;
-      // RCCL's core reports the algorithm of every collective it launches.
-      EXPECT_FALSE(algo.empty() || algo == "unknown") << "coll_algo not reported: " << line;
+      // An exact match is the only pass: the core's unset fallback is "Unknown", the
+      // Inspector's fallback for a null is "unknown", and the symmetric path leaves
+      // the protocol empty -- none of which may reach a pinned Ring/Simple AllReduce.
+      EXPECT_EQ(algo, kExpectedAlgo) << "coll_algo is not the pinned algorithm: " << line;
+      EXPECT_EQ(proto, kExpectedProto) << "coll_proto is not the pinned protocol: " << line;
     }
   });
 }
