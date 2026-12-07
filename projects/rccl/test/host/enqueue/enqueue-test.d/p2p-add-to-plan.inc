@@ -636,3 +636,99 @@ TEST_F(EnqueueMicrotest, AddP2pToPlan_Gfx94ChunkSize_BoundsTheWiden) {
   ExpectGfx94RecvProtoLL(large, (64 << 10) + 1, 0);
   ExpectGfx94RecvProtoLL(large, 128 << 10, 0);
 }
+
+// ===========================================================================
+// AlltoAll NET receive-peer hint envelope (enqueue.cc:1864).
+//
+// ncclP2pSchedule derives comm->p2pA2a{Min,Max}Peers from the P2P channel
+// schedule (init-test.cc covers that), proxy.cc merges minPeers across the subs
+// of an arg (proxy-test.cc) and setXferNetAttrs hands the pair to the plugin
+// (net-test.cc). The link between them -- addP2pToPlan stamping the envelope
+// onto the emitted proxy ops, and only for AlltoAll -- had no test, so a
+// regression here would leave every other covered stage green.
+// ===========================================================================
+
+namespace {
+
+struct A2aNetHintScene {
+  BatchPlanComm bp{/*nNodes=*/1, /*cudaArch=*/942};
+  std::unique_ptr<ncclTopoSystem> topo{new ncclTopoSystem{}};
+  std::vector<ncclChannelPeer> peers;
+  std::vector<ncclChannelPeer*> peerSlots;
+  char llBuf[8]{};
+  char sendMem[8]{};
+  char recvMem[8]{};
+  ncclTaskP2p recvTask{};
+  ncclTaskP2p sendTask{};
+
+  A2aNetHintScene(ncclFunc_t recvCollAPI, ncclFunc_t sendCollAPI, int minPeers, int maxPeers) {
+    InstallSendRecvDevFuncIds();
+    ncclComm* c = bp.c();
+    c->rank = 0;
+    c->nRanks = 2;
+    c->nNodes = 1;
+    c->maxLocalRanks = 2;
+    c->p2pnChannels = 1;
+    c->p2pnChannelsPerPeer = 1;
+    c->p2pChannelShiftSize = 0;
+    c->p2pChunkSize = 1 << 19;
+    c->buffSizes[NCCL_PROTO_LL] = 1 << 20;
+    c->buffSizes[NCCL_PROTO_SIMPLE] = 1 << 20;
+    c->p2pA2aMinPeers = minPeers;
+    c->p2pA2aMaxPeers = maxPeers;
+    SetSingleGpuArch(topo.get(), "gfx942");
+    c->topo = topo.get();
+
+    peers.resize(2);
+    peerSlots.resize(2);
+    for (int i = 0; i < 2; ++i) {
+      peerSlots[i] = &peers[i];
+      for (int ci = 0; ci < NCCL_MAX_CONNS; ++ci) {
+        peers[i].send[ci].conn.buffs[NCCL_PROTO_LL] = peers[i].recv[ci].conn.buffs[NCCL_PROTO_LL] = llBuf;
+      }
+    }
+    c->channels[0].peers = peerSlots.data();
+
+    recvTask.collAPI = recvCollAPI;
+    recvTask.func = recvCollAPI;
+    recvTask.root = 1;
+    sendTask.collAPI = sendCollAPI;
+    sendTask.func = sendCollAPI;
+    sendTask.root = 1;
+    // The queued ops are what the test reads; without this the transport declines them all.
+    g_proxySaveOpJustInquire = true;
+  }
+
+  ncclResult_t add(ssize_t bytes = 1 << 20) {
+    struct ncclTaskP2p* tasks[2] = {&recvTask, &sendTask};
+    return addP2pToPlan(bp.c(), bp.p(), /*nChannelsMin=*/1, /*nChannelsMax=*/1, /*p2pRound=*/0,
+                        /*sendRank=*/1, sendMem, bytes, /*recvRank=*/1, recvMem, bytes,
+                        /*sendOpCount=*/0, /*recvOpCount=*/0, tasks);
+  }
+
+  // Channel 0 is the only part; addP2pToPlan queues recv (dir 0) then send (dir 1).
+  std::vector<ncclProxyOp*> Ops() {
+    std::vector<ncclProxyOp*> ops;
+    for (ncclProxyOp* op = ChannelProxyHead(bp, 0); op != nullptr; op = op->enqNext) ops.push_back(op);
+    return ops;
+  }
+};
+
+void ExpectA2aEnvelope(ncclFunc_t recvCollAPI, ncclFunc_t sendCollAPI, int expectMin, int expectMax) {
+  A2aNetHintScene sc(recvCollAPI, sendCollAPI, /*minPeers=*/2, /*maxPeers=*/5);
+  ASSERT_EQ(ncclSuccess, sc.add());
+  std::vector<ncclProxyOp*> ops = sc.Ops();
+  ASSERT_EQ(2u, ops.size()) << "one proxy op per direction";
+  for (size_t dir = 0; dir < ops.size(); ++dir) {
+    EXPECT_EQ(expectMin, ops[dir]->minPeers) << (dir == 0 ? "recv" : "send");
+    EXPECT_EQ(expectMax, ops[dir]->nPeers) << (dir == 0 ? "recv" : "send");
+  }
+}
+
+}  // namespace
+
+// The envelope reaches both directions' ops: the recv hint bounds the plugin's receive side, and the send op
+// travels the same NET connection, so it carries the same concurrency the schedule promises.
+TEST_F(EnqueueMicrotest, AddP2pToPlan_AlltoAll_ProxyOpsCarryTheCommsA2aPeerEnvelope) {
+  ExpectA2aEnvelope(ncclFuncAlltoAll, ncclFuncAlltoAll, /*expectMin=*/2, /*expectMax=*/5);
+}
