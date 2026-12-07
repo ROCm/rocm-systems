@@ -1056,9 +1056,37 @@ TEST(core, create_counter_rejects_incompatible_dimensions)
                 name.c_str(), name.size(), expr.c_str(), expr.size(), "", 0, rocp_agent->id, &id),
             ROCPROFILER_STATUS_ERROR_AST_GENERATION_FAILED);
         EXPECT_TRUE(findDeviceMetrics(agent, {name}).empty()) << "counter must not be added";
+
+        // the same check through a derived operand: an alias of the left counter has its
+        // dimensions once expanded, so alias + right is rejected as well
+        auto alias      = std::string{"INCOMPATIBLE_DIMS_ALIAS_T"};
+        auto alias_expr = lhs->name();
+        EXPECT_EQ(rocprofiler_create_counter(alias.c_str(),
+                                             alias.size(),
+                                             alias_expr.c_str(),
+                                             alias_expr.size(),
+                                             "",
+                                             0,
+                                             rocp_agent->id,
+                                             &id),
+                  ROCPROFILER_STATUS_SUCCESS);
+
+        auto derived      = std::string{"INCOMPATIBLE_DIMS_DERIVED_T"};
+        auto derived_expr = fmt::format("{}+{}", alias, rhs->name());
+        SCOPED_TRACE(derived_expr);
+        EXPECT_EQ(rocprofiler_create_counter(derived.c_str(),
+                                             derived.size(),
+                                             derived_expr.c_str(),
+                                             derived_expr.size(),
+                                             "",
+                                             0,
+                                             rocp_agent->id,
+                                             &id),
+                  ROCPROFILER_STATUS_ERROR_AST_GENERATION_FAILED);
+        EXPECT_TRUE(findDeviceMetrics(agent, {derived}).empty()) << "counter must not be added";
         break;
     }
-    if(!tested) GTEST_SKIP() << "no pair of counters with incompatible dimensions";
 
     context::pop_client(1);
+    if(!tested) GTEST_SKIP() << "no pair of counters with incompatible dimensions";
 }

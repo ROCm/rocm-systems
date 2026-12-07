@@ -362,6 +362,15 @@ check_ast_generation(rocprofiler_agent_id_t agent_id, std::string_view arch, Met
         evaluate_ast_node.validate_raw_ast(by_name);
         // Check operand dimensions now, before the metric is added: the dimension cache is
         // rebuilt after it is added, and an incompatible metric would abort the process there.
+        // The rebuild uses ASTs with derived counters expanded (load_asts), so expand the new
+        // AST the same way; an unexpanded derived operand has no dimensions and would skip the
+        // check.
+        if(const auto* arch_asts =
+               rocprofiler::common::get_val(get_ast_map()->arch_to_counter_asts, std::string(arch)))
+        {
+            auto asts = *arch_asts;
+            evaluate_ast_node.expand_derived(asts);
+        }
         evaluate_ast_node.set_dimensions(agent_id);
     } catch(std::exception& e)
     {
