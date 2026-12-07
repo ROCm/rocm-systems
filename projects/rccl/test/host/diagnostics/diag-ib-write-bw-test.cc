@@ -1219,7 +1219,7 @@ TEST_F(DiagIbWriteBwMicrotest, RunPair_IbCastUsesItsOwnQpsPerConnectionDefault) 
   inbox_[kSync] = {Bytes(88.5)};
   std::string out;
   EXPECT_DOUBLE_EQ(RunPair(0, 2, false, &out), 88.5);
-  EXPECT_EQ(serverCommands_, (std::vector<std::string>{Command("mlx5_0", Port(0), " --use_cuda=3", nullptr, 1, 2)}));
+  EXPECT_EQ(serverCommands_, (std::vector<std::string>{Command("mlx5_0", Port(0), " --use_rocm=3", nullptr, 1, 2)}));
 }
 
 TEST_F(DiagIbWriteBwMicrotest, RunPair_IbCastFollowsAnExplicitQpsPerConnection) {
@@ -1230,7 +1230,7 @@ TEST_F(DiagIbWriteBwMicrotest, RunPair_IbCastFollowsAnExplicitQpsPerConnection) 
   inbox_[kSync] = {Bytes(88.5)};
   std::string out;
   EXPECT_DOUBLE_EQ(RunPair(0, 2, false, &out), 88.5);
-  EXPECT_EQ(serverCommands_, (std::vector<std::string>{Command("mlx5_0", Port(0), " --use_cuda=3", nullptr, 1, 4)}));
+  EXPECT_EQ(serverCommands_, (std::vector<std::string>{Command("mlx5_0", Port(0), " --use_rocm=3", nullptr, 1, 4)}));
 }
 
 TEST_F(DiagIbWriteBwMicrotest, RunPair_IbCastQpsAboveIntMaxIsInvalid) {
