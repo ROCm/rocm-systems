@@ -28,11 +28,14 @@ THE SOFTWARE.
 
 #include <ctime>
 #include <iomanip>
+#include <memory>
+#include <new>
 #include <string>
 
 #include "common/rdc_utils.h"
 #include "rdc/rdc.h"
 #include "rdc_lib/RdcException.h"
+#include "rdc_lib/rdc_common.h"
 
 namespace amd {
 namespace rdc {
@@ -68,8 +71,6 @@ void RdciDiagSubSystem::parse_cmd_opts(int argc, char** argv) {
         break;
       case 'c':
         config_test_ = optarg;
-        printf("config_test_ = %s\n", config_test_.c_str());
-        printf("config_test_.length = %zu\n", config_test_.length());
         break;
       case 'g':
         if (!IsNumber(optarg)) {
@@ -150,9 +151,13 @@ void RdciDiagSubSystem::process() {
   }
 
   rdc_status_t result;
-  rdc_diag_response_t response;
+  // About 7 MB: on the heap, not on the stack.
+  std::unique_ptr<rdc_diag_response_t> response(new (std::nothrow) rdc_diag_response_t());
+  if (response == nullptr) {
+    throw RdcException(RDC_ST_INSUFF_RESOURCES, "Not enough memory for the diagnostic results");
+  }
   result = rdc_diagnostic_run(rdc_handle_, group_id_, run_level_, config_test_.c_str(),
-                              config_test_.length(), &response, nullptr);
+                              config_test_.length(), response.get(), nullptr);
 
   if (result != RDC_ST_OK) {
     std::string error_msg = rdc_status_string(result);
@@ -160,25 +165,26 @@ void RdciDiagSubSystem::process() {
   }
 
   // (3) Check diagnostic results
-  for (uint32_t i = 0; i < response.results_count; i++) {
-    const rdc_diag_test_result_t& test_result = response.diag_info[i];
+  for (uint32_t i = 0; i < response->results_count; i++) {
+    const rdc_diag_test_result_t& test_result = response->diag_info[i];
     std::cout << std::setw(26) << std::left << get_test_name(test_result.test_case) + ":"
               << rdc_diagnostic_result_string(test_result.status) << "\n";
   }
 
   // (4) diagnostic detail information
   std::cout << " =============== Diagnostic Details ==================\n";
-  for (uint32_t i = 0; i < response.results_count; i++) {
-    const rdc_diag_test_result_t& test_result = response.diag_info[i];
+  for (uint32_t i = 0; i < response->results_count; i++) {
+    const rdc_diag_test_result_t& test_result = response->diag_info[i];
     if (test_result.info[0] != '\0') {
       std::cout << std::setw(26) << std::left << get_test_name(test_result.test_case) + ":"
-                << test_result.info << "\n";
+                << rdc_escape_text(test_result.info, false) << "\n";
     }
     for (uint32_t j = 0; j < test_result.per_gpu_result_count; j++) {
       const rdc_diag_per_gpu_result_t& gpu_result = test_result.gpu_results[j];
       if (strlen(gpu_result.gpu_result.msg) > 0) {
         // Support both GPU and CPU device result reporting
-        std::cout << " Device " << gpu_result.gpu_index << " " << gpu_result.gpu_result.msg << "\n";
+        std::cout << " Device " << gpu_result.gpu_index << " "
+                  << rdc_escape_text(gpu_result.gpu_result.msg, false) << "\n";
       }
     }
   }

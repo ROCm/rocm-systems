@@ -123,7 +123,6 @@ class StaticCommands:
         power_stabilization=None,
         ampp=None,
         cuid=None,
-        cuid_primary=None,
     ):
         """Get Static information for target gpu
 
@@ -151,8 +150,6 @@ class StaticCommands:
             xgmi_plpd (bool, optional): Value override for args.xgmi_plpd. Defaults to None.
             process_isolation (bool, optional): Value override for args.process_isolation. Defaults to None.
             cuid (bool, optional): Value override for args.cuid. Defaults to None.
-            cuid_primary (bool, optional): Value override for args.cuid_primary.
-                Defaults to None.
         Returns:
             None: Print output via AMDSMILogger to destination
         """
@@ -163,13 +160,6 @@ class StaticCommands:
             args.asic = asic
         if cuid:
             args.cuid = cuid
-        if cuid_primary:
-            args.cuid_primary = cuid_primary
-        if getattr(args, "cuid_primary", False):
-            # --cuid-primary selects a field of the CUID block, so asking for it
-            # asks for the block. Without this it is a no-op alongside any other
-            # flag.
-            args.cuid = True
         if bus:
             args.bus = bus
         if vbios:
@@ -245,12 +235,11 @@ class StaticCommands:
             current_platform_args += ["partition"]
             current_platform_values += [args.partition]
 
-        # Note: CUID is a special case for the same reason, and is not an
-        # amd-smi static default argument either.
+        # Note: CUID is not an amd-smi static default argument either.
         # Reason: it changes the shape of the default output for every existing
         #         consumer of `amd-smi static --json`, and on a build without
         #         libamdcuid it adds a block of "N/A" to every GPU. Opt in with
-        #         --cuid or --cuid-primary.
+        #         --cuid.
         if getattr(args, "cuid", False):
             current_platform_args += ["cuid"]
             current_platform_values += [args.cuid]
@@ -352,9 +341,7 @@ class StaticCommands:
 
             static_dict["asic"] = asic_dict
         if getattr(args, "cuid", False):
-            static_dict["cuid"] = self.helpers.get_gpu_cuid_info(
-                args.gpu, include_primary=getattr(args, "cuid_primary", False)
-            )
+            static_dict["cuid"] = self.helpers.get_gpu_cuid_info(args.gpu)
         if args.bus:
             bus_info = {
                 "bdf": "N/A",
@@ -1278,10 +1265,10 @@ class StaticCommands:
                         "insertion_priority": ps_info["insertion_priority"].name,
                         "ramp_enabled": ps_info["ramp_enabled"],
                         "ramp_max_ramp_up_rate": self.helpers.unit_format(
-                            self.logger, ps_info["ramp_max_ramp_up_rate"], "%PL/sec"
+                            self.logger, ps_info["ramp_max_ramp_up_rate"], "tenths of %PL/sec"
                         ),
                         "ramp_max_ramp_down_rate": self.helpers.unit_format(
-                            self.logger, ps_info["ramp_max_ramp_down_rate"], "%PL/sec"
+                            self.logger, ps_info["ramp_max_ramp_down_rate"], "tenths of %PL/sec"
                         ),
                         "ramp_min_time_at_power_floor": self.helpers.unit_format(
                             self.logger, ps_info["ramp_min_time_at_power_floor"], "sec"
@@ -1343,8 +1330,10 @@ class StaticCommands:
                     profile_entry = dict(ampp_profile)
                     if ampp_profile["is_configured"]:
                         try:
+                            # Directory name, not the readable name: a literal
+                            # profile_<N> skips the library's full re-enumeration.
                             profile_entry["fields"] = amdsmi_interface.amdsmi_get_ampp_fields(
-                                args.gpu, ampp_profile["name"]
+                                args.gpu, f"profile_{ampp_profile['index']}"
                             )
                         except amdsmi_exception.AmdSmiLibraryException as e:
                             no_data = (
@@ -1389,10 +1378,11 @@ class StaticCommands:
                     # CONFIGURED/FIELDS nested beneath it, per the AMPP design
                     # doc. custom_dump has no "header + nested children" shape
                     # for list items, so each profile is keyed by index
-                    # (ampp_profile_N) with its opaque name stashed in a NAME
-                    # field; amdsmi_logger folds that back into a "PROFILE:
-                    # <name>" line. Profile names are opaque sysfs folder
-                    # names (not assumed to be "profile_N"), so they can't be
+                    # (ampp_profile_N) with its name stashed in a NAME field;
+                    # amdsmi_logger folds that back into a "PROFILE: <name>"
+                    # line. The name is the driver-provided readable name
+                    # (e.g. "Default"), falling back to the profile_N
+                    # directory name if missing or duplicated -- it can't be
                     # recovered from the index alone.
                     ampp_dict = {"version": ampp_version}
                     for index, profile_entry in enumerate(ampp_profile_list):
@@ -1665,18 +1655,28 @@ class StaticCommands:
         if self.logger.is_json_format():
             static_dict["nic"] = int(nic_id)
 
+        # --ampp and --power-stabilization are GPU-only and have no NIC
+        # equivalent -- this NIC has nothing to show for them, whether it
+        # was selected implicitly or via --nic, so skip it entirely rather
+        # than emitting an empty record.
+        gpu_only_flag_requested = (hasattr(args, "ampp") and getattr(args, "ampp")) or (
+            hasattr(args, "power_stabilization") and getattr(args, "power_stabilization")
+        )
+        info_filter = []
+        if hasattr(args, "asic") and getattr(args, "asic"):
+            info_filter.append("asic")
+        if hasattr(args, "bus") and getattr(args, "bus"):
+            info_filter.append("bus")
+        if hasattr(args, "driver") and getattr(args, "driver"):
+            info_filter.append("driver")
+        if hasattr(args, "numa") and getattr(args, "numa"):
+            info_filter.append("numa")
+        if len(info_filter) == 0 and gpu_only_flag_requested:
+            return
+
         if args.nic:
             try:
                 nic_info = amdsmi_interface.amdsmi_get_ainic_info(args.nic, True)
-                info_filter = []
-                if hasattr(args, "asic") and getattr(args, "asic"):
-                    info_filter.append("asic")
-                if hasattr(args, "bus") and getattr(args, "bus"):
-                    info_filter.append("bus")
-                if hasattr(args, "driver") and getattr(args, "driver"):
-                    info_filter.append("driver")
-                if hasattr(args, "numa") and getattr(args, "numa"):
-                    info_filter.append("numa")
                 if len(info_filter) == 0 or len(info_filter) == 4:
                     static_dict.update(nic_info)
                 else:

@@ -16,7 +16,7 @@ set(RJ_TOOL_OBJECT_LIBS
 
 add_library(rocjitsu_tooling STATIC dbt_translate.cpp)
 target_include_directories(rocjitsu_tooling PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_include_directories(rocjitsu_tooling PUBLIC ${CMAKE_SOURCE_DIR})
+target_include_directories(rocjitsu_tooling PUBLIC ${PROJECT_SOURCE_DIR})
 target_link_libraries(
     rocjitsu_tooling
     PUBLIC ${RJ_TOOL_OBJECT_LIBS} util flatbuffers Threads::Threads
@@ -145,7 +145,20 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     )
 endif()
 
+if(RJ_BUILD_CONSAN_COMPILER OR RJ_BUILD_CONSAN_ANALYZER)
+    configure_file(
+        consan_application_contract.py
+        consan_application_contract.py
+        COPYONLY
+    )
+endif()
+
 if(RJ_BUILD_CONSAN_COMPILER)
+    configure_file(
+        consan_prepare_application.py
+        consan_prepare_application.py
+        COPYONLY
+    )
     add_executable(rj_consan_prepare rj_consan_prepare.cpp)
     target_link_libraries(
         rj_consan_prepare
@@ -155,6 +168,11 @@ if(RJ_BUILD_CONSAN_COMPILER)
 endif()
 
 if(RJ_BUILD_CONSAN_ANALYZER)
+    configure_file(
+        consan_analyze_application.py
+        consan_analyze_application.py
+        COPYONLY
+    )
     add_executable(rj_consan_analyze rj_consan_analyze.cpp)
     target_link_libraries(rj_consan_analyze PRIVATE rocjitsu_consan_analysis)
     rj_configure_target(rj_consan_analyze WARNINGS)
