@@ -1140,7 +1140,7 @@ internal slot.
     * - | ``RCCL_GIN_ANVIL_FABRIC_POD``
         | Lets the Anvil SDMA GIN backend serve a gfx1250 communicator that
           spans hosts inside one fabric pod (MNNVL, one clique covering every
-          rank, cuMem enabled, at most 16 ranks). Peers on other hosts are
+          rank, cuMem enabled, at most 64 ranks). Peers on other hosts are
           written through their fabric-mapped memory, so this also needs
           ``RCCL_GIN_ANVIL_FABRIC_MEM=1``. Every rank must set both;
           otherwise RCCL removes Anvil SDMA from the communicator on every
