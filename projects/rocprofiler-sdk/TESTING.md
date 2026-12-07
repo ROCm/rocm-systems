@@ -3,7 +3,7 @@
 - **Status:** Draft
 - **Owner:** @itrowbri
 - **Technical Lead:** TBD
-- **Last Updated:** 2026-08-06
+- **Last Updated:** 2026-12-07
 
 This document is the reference for how **rocprofiler-sdk** is validated and how engineers should write
 tests for it. It describes what exists today, the tooling behind it, when tests run, and the
@@ -17,8 +17,15 @@ conventions to follow.
 > the emitted output.
 
 For the day-to-day mechanics (the CMake recipe, reconstructing a single test's command under `gdb`),
-the authoritative source is [CONTRIBUTING.md → "Testing Guidelines"](CONTRIBUTING.md#testing-guidelines);
-this document is the strategy layer and does not duplicate it.
+the authoritative source is
+[this component's CONTRIBUTING.md → "Testing Guidelines"](./CONTRIBUTING.md#testing-guidelines) —
+`projects/rocprofiler-sdk/CONTRIBUTING.md`, not the monorepo-root `/CONTRIBUTING.md`, which is a
+different document covering super-repo mechanics. This document is the strategy layer and does not
+duplicate either.
+
+**Path convention in this document.** A path written bare (`tests/`, `source/scripts/run-ci.py`) is
+relative to `projects/rocprofiler-sdk/`. A path written with a leading slash (`/.github/workflows/`)
+is relative to the monorepo root.
 
 ---
 
@@ -27,12 +34,20 @@ this document is the strategy layer and does not duplicate it.
 **What is tested.** CPU-side library logic exercisable without a full profiling session:
 
 - Counter/metric machinery — AST evaluation (`evaluate_ast_test.cpp`), metric and dimension
-  definitions (`metrics_test.cpp`, `dimension.cpp`), the counter-expression parser.
-- PC-sampling parser (`source/lib/rocprofiler-sdk/pc_sampling/parser/tests`), incl. per-arch decode.
+  definitions (`metrics_test.cpp`, `dimension.cpp`), the counter-expression parser
+  (`.../counters/parser/tests`).
+- PC-sampling parser (`source/lib/rocprofiler-sdk/pc_sampling/parser/tests`), incl. per-arch decode,
+  plus the ioctl-backed path (`.../pc_sampling/ioctl/tests`).
 - Buffer management — serial/parallel producer-consumer paths and save/load round-trips
   (`source/lib/tests/buffering/`).
 - Code-object loading (`source/lib/tests/codeobj`), AQL packet construction (`.../aql/tests`),
-  KFD/platform discovery, and shared utilities (`source/lib/tests/common`).
+  KFD/platform discovery (`.../kfd/tests`, `.../platform/tests`), and shared utilities
+  (`source/lib/tests/common`).
+- Kernel replay (`.../kernel_replay/tests`), SPM (`.../spm/tests`), and thread trace
+  (`.../thread_trace/tests`).
+- The in-tree `aqlprofile` and `att-tool` libraries carry their own unit tests
+  (`source/lib/aqlprofile/{,core/,pm4/}tests`, `source/lib/att-tool/{,waitcnt/}tests`) — these cover
+  packet-management and ATT-decode logic that used to live outside this repo.
 
 **Tooling.** GoogleTest. Registered through the `rocprofiler_add_unit_test` helper in
 `cmake/rocprofiler_utilities.cmake`, which `include(GoogleTest)`, registers cases with
@@ -41,7 +56,8 @@ test's own `CMakeLists.txt` links `GTest::gtest`/`GTest::gtest_main` itself. All
 through CTest (`ctest -L unittests`).
 
 **Location & convention.** Tests live *next to the code they test*, in the module's `tests/`
-subdirectory (15 directories under `source/lib/`). The test file is named after the source file it
+subdirectory (18 directories under `source/lib/`; `find source/lib -type d -name tests` is the
+current list). The test file is named after the source file it
 covers, the first arg to `TEST(<group>, <name>)` is that file or the executable name, and one
 executable is built per test folder. `add_subdirectory(tests)` is guarded with
 `if(ROCPROFILER_BUILD_TESTS)`.
@@ -113,17 +129,33 @@ default is 45s), and match against `ROCPROFILER_DEFAULT_FAIL_REGEX` (defined in
 the wrappers' `PRELOAD` argument (it is rejected in `ENVIRONMENT`), which also lets the sanitizer
 runtime be prepended automatically. Parse output with the readers in
 `tests/pytest-packages/pytest_utils/` (`perfetto_reader.py`, `rocpd_reader.py`, `otf2_reader.py`,
-`dotdict.py`) rather than by hand. `tests/pytest-packages/` is itself an installed pytest package
+`hardware_counters.py`, `dotdict.py`) rather than by hand. `tests/pytest-packages/` is itself an
+installed pytest package
 (consumed via `find_package(rocprofiler_sdk_pytest REQUIRED)`) that also ships shared test helpers and
 PC-sampling fixture assets, so validators can `import` it rather than duplicating logic.
 
-**What is covered** (non-exhaustive — see the full `tests/` tree). Each dependent system/feature has a
-dedicated directory: tracing (`kernel-tracing`, `async-copy-tracing`, `hip-host-tracing`,
-`hip-graph-tracing`, `scratch-memory-tracing`, `hsa-memory-allocation`, `code-object-multi-threaded`,
-`late-start-tracing`, `hipfile`), counters (`counter-collection`), PC sampling (`pc_sampling`), thread
-trace/SPM (`thread-trace`, `spm`), parallelism (`openmp-tools`), downstream libs (`rocdecode`,
-`rocjpeg`, `rocshmem-trace`), and the DB/attach tooling (`rocpd`, `rocpd-api`, `rocattach`). Two
-directories carry a distinct strategic role worth calling out:
+**What is covered** (non-exhaustive — `ls tests/` is the current list). Each dependent system/feature
+has a dedicated directory:
+
+- **Tracing** — `kernel-tracing`, `async-copy-tracing`, `async-copy-peer-tracing`,
+  `hip-host-tracing`, `hip-graph-tracing`, `scratch-memory-tracing`, `hsa-memory-allocation`,
+  `memory-allocation-op-filter`, `code-object-multi-threaded`, `code-object-host-symbols`,
+  `hip-fatbin-unload`, `late-start-tracing`, `hipfile`.
+- **Counters** — `counter-collection`, `counter-collection-per-agent`.
+- **Kernel replay** — `kernel-replay-concurrency`, `kernel-replay-local-context`,
+  `kernel-replay-multi-agent`, `kernel-replay-unlisted-writes` (plus the perf sweeps in §3).
+- **PC sampling / thread trace / SPM** — `pc_sampling`, `thread-trace`, `spm`.
+- **Tool lifecycle and coexistence** — `anytime-tool-config` and `multi-tool-test` (tools that
+  configure after the runtime is already up, and several tools in one process),
+  `duplicate-sdk-initialization`, `synchronize-contexts`.
+- **Deadlock regressions** — `hip-graph-forkjoin-deadlock`, `openmp-init-deadlock`. These exist
+  because the defect they cover hangs rather than fails; treat their `TIMEOUT` as the assertion.
+- **Parallelism** — `openmp-tools`. **Downstream libraries** — `rocdecode`, `rocjpeg`,
+  `rocshmem-trace`.
+- **DB / attach / CLI tooling** — `rocpd`, `rocpd-api`, `rocpd-back-compat` (rocpd schema
+  backward-compatibility), `rocattach`, `rocprofv3-avail`, `rocprofv3-doctor`.
+
+Three directories carry a distinct strategic role worth calling out:
 
 - **`tests/c-tool/`** — a **C** tool (`tests/tools/c-tool.c`) preloaded to assert the SDK's
   C-linkage/priority/version contract (it checks the reported `rocprofiler-sdk vX.Y.Z`). This is the
@@ -133,17 +165,25 @@ directories carry a distinct strategic role worth calling out:
   `rocprofv3` with `bash` as the target and deliberately **does not** guard on `find_program(bash)`,
   so the bug it exists to catch can't be silently skipped. A concrete example of the "regression test
   that fails without the fix" policy, and an intentional exception to the usual skip-when-absent rule.
+- **`tests/perf-common/`** — the shared pass/fail statistics helper (`perf_stats.py`) for the
+  performance tests of §3, plus **its own** pure-Python unit tests. It is the one thing in `tests/`
+  that decides whether a perf regression is real, so it is tested without a GPU and runs everywhere.
 
-Shared test workloads live in `tests/lib/` (`transpose`, `vector-operations`); the tool `.so`s are
-built from `tests/tools/`. The end-to-end CLI coverage lives in `tests/rocprofv3/` and
-`tests/rocprofv3-avail/` — covered in [§2a](#2a-rocprofv3-cli-tests).
+Shared test workloads live in `tests/lib/` (`transpose`, `vector-operations`, and a `python`
+helper package); the tool `.so`s are built from `tests/tools/`. The end-to-end CLI coverage lives in
+`tests/rocprofv3/` and `tests/rocprofv3-avail/` — covered in [§2a](#2a-rocprofv3-cli-tests).
 
-**GPU requirement.** Requires real AMD GPU hardware; does not run CPU-only. There is no `REQUIRES gpu`
-flag — CI excludes cases per-GPU via ctest `-LE`/`-E` regex env vars (`navi3_`, `mi200_`, `mi300_`,
-`mi300a_`, `mi325_`, …); unsupported cases are disabled in CMake, not in the CI invocation. Some
-features are hardware-gated (e.g. PC sampling on mi200/mi300a only). Multi-GPU cases are label-tagged
-(`multi-gpu`) and hard-disabled or arch-gated in CMake, then enabled per-runner — the harness does not
-auto-detect a second GPU.
+**GPU requirement.** With one class of exception, these require real AMD GPU hardware and do not run
+CPU-only. There is no `REQUIRES gpu` flag — CI excludes cases per-GPU via ctest `-LE`/`-E` regex env
+vars (`vega20_`, `navi3_`, `navi4_`, `mi200_`, `mi300_`, `mi300a_`, `mi325_`, `mi3xx_`); unsupported
+cases are disabled in CMake, not in the CI invocation. The exception: `integration-tests` is a
+grouping label, not a hardware assertion — `tests/perf-common/` carries it while being pure Python,
+so do not read "labeled `integration-tests`" as "needs a GPU".
+
+Some features are hardware-gated (PC sampling is enabled in CI only on mi200/mi300a — see §4 for why
+that means never, in practice). **Multi-GPU cases are tagged `multi-gpu` and currently carry
+`DISABLED ON` in CMake**, so they do not run anywhere by default and must be enabled deliberately on
+a runner known to have a second device; the harness does not auto-detect one.
 
 **Optional-dependency gating (a green run may have skipped whole areas).** Several suites `find_package`
 an optional dependency and **silently disable themselves** when it is absent from the build
@@ -170,11 +210,18 @@ validator when output correctness (not just "runs clean") matters.
 
 ## 2a. rocprofv3 CLI Tests
 
-`rocprofv3` is the command-line tool shipped with the SDK — a `python3` front-end
+`rocprofv3` is the primary command-line tool shipped with the SDK — a `python3` front-end
 (`source/bin/rocprofv3.py`, installed as `rocprofv3`) that configures collection, launches (or
 attaches to) the target application with the SDK tool library loaded, and post-processes the results
 into the requested output formats. The `tests/rocprofv3/` tree (40+ subdirectories) is the end-to-end
 coverage for that tool, and it is the largest single test area in the repo.
+
+It is not the only shipped front-end. `source/bin/` also installs `rocprofv3-avail` (counter/agent
+discovery), `rocpd` (database post-processing) and `rocprof-attach` (attach entry point), and
+`source/libexec/rocprofiler-sdk/rocprofv3-doctor/` installs `rocprofv3-doctor`, an environment
+diagnostic. Each has its own test directory — `tests/rocprofv3-avail/`, `tests/rocpd*/`,
+`tests/rocattach/`, `tests/rocprofv3-doctor/` — so a change to any of them needs coverage of its own
+rather than relying on the `rocprofv3` tree.
 
 **How these differ from library-level integration tests.** The library-level tests preload a tool
 library (`LD_PRELOAD=librocprofiler-sdk-json-tool.so`) directly onto a `tests/bin/` app. The rocprofv3
@@ -224,63 +271,178 @@ profiled workload, but are still labeled `integration-tests` since they need rea
 
 ## 3. Performance Testing
 
-A standalone benchmark project under `benchmark/` (its own CMake project, built only when
+There are **two** separate mechanisms, with different purposes and different pass/fail semantics.
+Confusing them is easy, because only one of them can fail.
+
+### 3.1 `benchmark/` — absolute overhead measurement
+
+A standalone project under `benchmark/` (its own CMake project, built only when
 `ROCPROFILER_BUILD_BENCHMARK=ON`, default OFF; **not** Google Benchmark). It measures; nothing gates
 on the result.
 
 - **Driver:** `benchmark/source/bin/rocprofv3-benchmark.py`, run as
   `rocprofv3-benchmark -i <config>.yml -n <iterations>`.
-- **Workloads:** a `mandelbrot` HIP app and a vLLM inference config (`vllm.yaml`).
+- **Workloads/configs:** a `mandelbrot` HIP app, plus `minimal.yaml`, `example.yml`,
+  `kernel-replay.yaml` and a vLLM inference config (`vllm.yaml`).
 - **Measured:** *profiler overhead* — the cost the tool adds to an application, captured with the
   bundled `timem` (`ROCPROFILER_BENCHMARK_INSTALL_TIMEM`).
 - **Results:** written to SQLite (`benchmark_metrics`, `benchmark_statistics`; schema in
   `benchmark_tables.sql` / `benchmark_views.sql`) for run-over-run comparison.
 
-**Baselines & gating.** Metrics land in SQLite so a baseline can be set and later runs compared, but
+**Baselines.** Metrics land in SQLite so a baseline can be set and later runs compared, but
 comparison is manual — run the relevant workload before/after a perf-sensitive change and confirm
-overhead has not regressed. Absolute numbers are not comparable across GFX. There is no automated
-threshold, no shared per-architecture baseline store, and no PR or nightly gate — a known gap (§8).
+overhead has not regressed. Absolute numbers are not comparable across GFX, and there is no shared
+per-architecture baseline store.
+
+### 3.2 `perf-nightly` ctests — self-contained scaling assertions
+
+Separately, `tests/queue-hooks-perf/` and `tests/kernel-replay-perf/` register ctest cases that *do*
+assert and *can* fail. They avoid the cross-machine baseline problem by comparing a workload against
+**itself** within a single run — a low-launch-count arm against a high-launch-count arm — and failing
+when the ratio exceeds a fixed bound (`--max-scaling-ratio`, `--slack`), with `--repeat`/`--warmup`
+to damp noise. `tests/perf-common/perf_stats.py` makes the pass/fail decision, and has its own
+GPU-free unit tests (§2) precisely because a bug there would silently hide a regression.
+
+They are registered **only** when `ROCPROFILER_BUILD_NIGHTLY_PERF_CTESTS=ON` (default OFF) and
+carry the `perf-nightly` label. The default is off deliberately: the sweeps are long, and on a shared
+runner the ratio tracks contention as much as code, so a noisy failure would cost more than it
+catches.
+
+**Gating status.** The machinery exists and asserts; **no workflow currently sets
+`ROCPROFILER_BUILD_NIGHTLY_PERF_CTESTS`**, so in practice no lane at any cadence runs these. The
+label name anticipates a nightly perf job that is not yet wired up. Verify with
+`grep -r NIGHTLY_PERF /.github/workflows/` before assuming either way; until it is wired, performance
+remains ungated in CI (§8).
 
 ---
 
 ## 4. When Tests Run
 
-CI workflows live at the monorepo root in `.github/workflows/`, prefixed `rocprofiler-sdk-*`.
-Build+test is driven by `source/scripts/run-ci.py`, which submits to CDash; installed packages are
+CI workflows live at the **monorepo root** in `/.github/workflows/`, prefixed `rocprofiler-sdk-*`.
+Build+test is driven by this component's `source/scripts/run-ci.py`
+(`projects/rocprofiler-sdk/source/scripts/run-ci.py`), which submits to CDash; installed packages are
 re-validated via `ctest --test-dir`.
 
-| Workflow | Trigger | Purpose | Blocks merge? |
-|---|---|---|---|
-| `...-continuous_integration.yml` | PR, push `develop`, nightly `cron '0 7 * * *'`, dispatch | Build + unit + integration across arch/OS matrix; `sanitizers` job nightly/dispatch only | **Yes** (build+tests) |
-| `...-code_coverage.yml` | PR, push `develop`, dispatch | gcovr coverage on mi325/ubuntu-22.04, diffed vs base SHA, posted as PR comment; asserts every test is labeled and `samples`/`tests` don't overlap | Label check yes; coverage no |
-| `...-formatting.yml` | PR | clang-format-11, cmake-format, black, trailing-newline | **Yes** |
-| `...-python.yml` | push / PR | flake8 across Python 3.8 / 3.10 / 3.12 | **Yes** |
-| `...-restrictions.yml` | PR | Code-restrictions check | **Yes** |
-| `...-codeql.yml` | PR, push `develop`, dispatch | CodeQL — **python + actions only, no C++** | Informational |
-| `...-docs.yml` / `...-rocm_release_compatibility.yml` | PR, push `develop`, dispatch | Docs build / release compat | Informational |
+**This table describes what each workflow does and what a failure means. It is not a statement of
+branch policy** — see "What actually blocks a merge" below, which is configured outside these files
+and is the only authority on that question.
 
-- **Per-PR:** build, unit, and integration run on the changed branch, plus formatting, flake8,
-  restrictions, coverage (comment only), CodeQL.
-- **Nightly (`CI_MODE=Nightly`, 07:00 UTC):** fuller RPM distro matrix, the sanitizer lanes, coverage,
-  and install-then-retest of packaged artifacts. Continuous mode is a lighter subset.
+| Workflow | Trigger | Purpose | On failure |
+|---|---|---|---|
+| `...-continuous_integration.yml` | PR, push `develop`, `cron '0 7 * * *'`, dispatch | Build + unit + integration across arch/OS matrix; `sanitizers` job on schedule/dispatch only | Red check; build or test regression |
+| `...-code_coverage.yml` | PR, push `develop`, dispatch | gcovr coverage on mi325/ubuntu-22.04, diffed vs base SHA, posted as PR comment; the "Verify Test Labels" step asserts every test is labeled and that `samples`/`tests` don't overlap | Red check on the label assertion; the coverage number itself never fails the job |
+| `...-formatting.yml` | PR, dispatch | clang-format-11, cmake-format, black, trailing-newline | Red check; formatting diff |
+| `...-python.yml` | PR, push `develop`, dispatch | flake8 across Python 3.8 / 3.10 / 3.12 | Red check; lint violation |
+| `...-restrictions.yml` | PR, dispatch | Code-restrictions check | Red check |
+| `...-codeql.yml` | PR, push `develop`, dispatch | CodeQL — **python + actions only, no C++** | Red check; advisory finding |
+| `...-docs.yml` / `...-rocm_release_compatibility.yml` | PR, push `develop`, dispatch | Docs build / release compat | Red check |
+| `...-wsl.yml` | PR, push `develop`, dispatch | **Build only** under WSL (see GPU/OS below) | Red check; WSL build break |
+
+**What actually blocks a merge.** Required status checks on `develop` are set by the repository's
+`develop` ruleset, not by these workflow files, and **none of the `rocprofiler-sdk-*` checks is
+currently in that list** — the required contexts are repo-wide summary checks belonging to other
+components. What the ruleset does enforce on every PR to `develop` is: at least one approving
+review, CODEOWNERS review, and **resolution of every review thread**. Re-derive the current
+configuration rather than trusting this paragraph:
+
+```bash
+gh api repos/ROCm/rocm-systems/rulesets --jq '.[] | select(.name=="develop") | .id'
+gh api repos/ROCm/rocm-systems/rulesets/<id> \
+  --jq '.rules[] | select(.type=="required_status_checks") | .parameters.required_status_checks[].context'
+```
+
+A red SDK lane is the signal these lanes exist to produce and should be resolved before merge, but
+that expectation rests on review, not on mechanism: a red SDK check does not by itself prevent the
+merge button from working. The review-thread-resolution rule is the closest mechanical backstop.
+
+- **Doc-only changes run almost nothing.** Every `rocprofiler-sdk-*` workflow excludes `**/*.md`,
+  `**/*.rst` and `**/*.rtf` from its `push`/`pull_request` path filters. A PR touching only markdown
+  therefore triggers no build, no unit tests, no integration tests and no formatting lane — only
+  `...-docs.yml`, which includes `projects/rocprofiler-sdk/*.md` on purpose. An all-green doc PR has
+  had essentially nothing run against it.
+- **Per-PR (code changes):** build, unit and integration on the changed branch, plus formatting,
+  flake8, restrictions, coverage (comment only), CodeQL, and the WSL build.
+- **What the nightly schedule actually adds.** Only one thing: the **`sanitizers` job**, which is
+  gated on `github.event_name == 'schedule' || 'workflow_dispatch'`. Everything else — the full RPM
+  distro matrix, install, packaging, and the install-then-retest of packaged artifacts — runs on
+  **every** non-fork event including PRs. The install/package steps are gated on the *runner*
+  (`contains(matrix.system.gpu, env.CORE_EXT_RUNNER)`, i.e. mi325), not on the cadence.
+- **`CI_MODE` is not a test selector.** `CI_MODE` resolves to `Nightly` on a schedule and
+  `Continuous` otherwise, and is passed to `run-ci.py --mode`, whose only meanings are the **CDash
+  dashboard track** and, for `Nightly`, making CDash submission mandatory. It changes no part of the
+  build or test matrix. Do not read "Nightly mode" as "more tests".
+- **Coverage is not nightly.** `...-code_coverage.yml` has no `schedule` trigger at all.
 - **The fork caveat.** The build/unit/integration jobs are guarded by
   `!github.event.pull_request.head.repo.fork` — they need internal GPU runners and secrets, so **a PR
   from a fork skips them entirely** and can show all-green while nothing was built or tested. Review
   fork contributions by running the suite from a main-repo branch.
-- **GPU archs (`GPU_TARGETS`):** `gfx906 gfx908 gfx90a gfx942 gfx950 gfx1030 gfx1100 gfx1101 gfx1102
-  gfx1201`, on self-hosted per-arch runners in `rocm/rocprofiler-private` containers. Primary lanes
-  run on mi325 (gfx94X); navi3/navi4 rows are temporarily disabled. Those containers are built and
-  refreshed by `...-build-ci-docker-images.yml` (nightly + push/PR/dispatch) — infrastructure rather
-  than a test lane.
-- **OS matrix:** ubuntu-22.04 (DEB), rhel-8.8/9.5, sles-15.6 (RPM).
 
-**Supported configurations, explicitly not tested:** Windows (unsupported for this component);
-CPU-only machines (unit tests only); individual XCC mode; fork-PR validation; any `GPU_TARGETS` arch
-without a runner (nightly at best).
+**Build targets are not test runners — keep them separate.**
+
+- **`GPU_TARGETS` (what gets compiled):** `gfx906 gfx908 gfx90a gfx942 gfx950 gfx1030 gfx1100 gfx1101
+  gfx1102 gfx1200 gfx1201` in `...-continuous_integration.yml`. Device code is built for all of
+  these; **that is a compile target list, not evidence any of them was executed.**
+  `...-code_coverage.yml` carries its own, slightly shorter, copy of the list.
+- **Lanes that actually execute tests on hardware:**
+
+  | Lane | Runner class | Arch | OS / package |
+  |---|---|---|---|
+  | `core-deb` | mi325 | gfx94X | ubuntu-22.04 (DEB) |
+  | `core-rpm` | mi325 | gfx94X | rhel-8.8, rhel-9.5 (RPM) |
+  | `core-rpm` | **navi4** | gfx120X | sles-15.6 (RPM) |
+  | `sanitizers` (schedule/dispatch) | mi325 sandbox | gfx94X | ubuntu-22.04 |
+  | `code-coverage` | mi325 | gfx94X | ubuntu-22.04 |
+
+  The navi3 and navi4 rows of **`core-deb`** are commented out pending CI stabilization, but
+  **navi4 is not absent from CI**: the SLES 15.6 RPM row runs on a gfx120X runner and selects its
+  GPU by UUID, because some Navi 4 runners also expose a gfx1036 device.
+- **WSL is a build-only lane.** `...-wsl.yml` runs on a self-hosted WSL runner, builds against a
+  TheRock nightly ROCm tarball for `gfx1152`, and has **`RUN_TESTS: "false"`** — both ctest steps are
+  skipped and the job emits a warning saying so. A green WSL check means "it compiles under WSL",
+  nothing more. The `run_tests` dispatch input turns the ctest steps on for a manual run.
+- **Containers** are `rocm/rocprofiler-private:<os>-<gpu-target>-latest`, built and refreshed by
+  `...-build-ci-docker-images.yml` — infrastructure rather than a test lane.
+
+**Supported configurations, explicitly not tested:** native Windows (unsupported for this
+component); WSL **test execution** (built only — see above); CPU-only machines (unit tests only);
+individual XCC mode; fork-PR validation; every `GPU_TARGETS` arch other than gfx94X and gfx120X
+(compiled, never executed); PC sampling (the workflow step that sets
+`ROCPROFILER_PC_SAMPLING_BETA_ENABLED` is conditioned on mi200/mi300a, and **no active runner row
+matches either**, so that step never fires).
 
 ---
 
-## 5. How to Write Tests
+## 4a. Customer Workflows — Covered and Not Covered
+
+Sections 1–4 describe the suite by *mechanism*. This section reads the same suite by *what a user
+actually does with the profiler*, because that is the axis a coverage gap is felt on. "Covered in
+tree" and "covered in CI" are separate columns on purpose: a suite can exist and still never run.
+
+| Customer workflow | In tree | Runs in CI | Notes |
+|---|---|---|---|
+| `rocprofv3` kernel / HIP / HSA / RCCL-style API tracing | ✅ | ✅ | The deepest area; `tests/rocprofv3/tracing*` plus the library-level tracing dirs |
+| Output to CSV / JSON / Perfetto / OTF2 / `rocpd` SQLite | ✅ | ✅ | Each writer has validators; `rocpd-back-compat` covers schema compatibility |
+| Counter collection, incl. multi-pass application replay | ✅ | ✅ | `counter-collection*`, `kernel-replay*`, `tracing-plus-counter-collection` |
+| Attach to an already-running process | ✅ | ✅ | `tests/rocprofv3/attachment/`, `tests/rocattach/` |
+| A tool that configures *after* the runtime is already up | ✅ | ✅ | `anytime-tool-config`, `late-start-tracing`, `multi-tool-test` |
+| Several tools loaded in one process | ✅ | ✅ | `multi-tool-test`, `duplicate-sdk-initialization` |
+| Direct SDK use as a library (public API consumer) | ✅ | ✅ | `samples/` + `tests/c-tool/` for the C ABI; smoke-level, see §2 |
+| OpenMP (OMPT) applications | ✅ | ✅ | `openmp-tools`, `rocprofv3/ompt`, `ompt-coexist` |
+| MPI multi-rank jobs | ✅ | ⚠️ | `mpi-ranks` self-disables when MPI is absent from the build image |
+| rocDecode / rocJPEG / rocSHMEM consumers | ✅ | ⚠️ | Each self-disables on a missing `find_package` — see §2's optional-dependency warning |
+| Thread trace / ATT | ✅ | ⚠️ | `advanced-thread-trace` is gated on `attdecoder_FOUND` |
+| PC sampling | ✅ | ❌ | Tests exist, but the workflow step enabling the beta flag targets mi200/mi300a and no active runner matches (§4) |
+| Multi-GPU collection | ⚠️ | ❌ | The only `multi-gpu`-labeled cases (`rocprofv3/kfd`) are `DISABLED ON` in CMake; the harness does not auto-detect a second GPU |
+| Performance / overhead regression | ✅ | ❌ | `benchmark/` is manual; the `perf-nightly` ctests are behind an option no workflow sets (§3) |
+| PyTorch / kineto as the profiling client | ⚠️ | ⚠️ | `tests/lib/python/torchesque/kinetoesque/` is a **mock** framework that reproduces the load pattern (a framework submodule `ctypes`-loading an SDK tool). It does not test real PyTorch, and nothing in this repo depends on torch |
+| `rocprofiler-systems` / other ROCm tools as downstream consumers | ❌ | ❌ | Not represented here at all; those repos own their own integration coverage |
+| Windows (native) | ❌ | ❌ | Unsupported component-wide |
+| WSL | ✅ | ❌ | Builds only — `...-wsl.yml` has `RUN_TESTS: "false"` (§4) |
+
+**How to read a ⚠️ or ❌ here.** It is a statement about *this* repository's automated suite, not a
+claim that the workflow is broken or unsupported. Several of these are covered by other teams, by
+release validation, or by manual qualification. The rows that are genuinely owed an owner and a
+tracking issue are carried in §8.
 
 **Decide the layer first.**
 
@@ -310,10 +472,13 @@ without a runner (nightly at best).
 Give every integration test a `LABEL` and a realistic `TIMEOUT`; tag known-flaky cases `UNSTABLE`
 rather than letting them fail intermittently.
 
-**Local workflow:**
+**Local workflow.** The source directory is **`projects/rocprofiler-sdk/`**, not the monorepo root —
+configuring from the root picks up a different project. `-S` is given explicitly below so the command
+is correct from any working directory:
 
 ```bash
-cmake -B build -DROCPROFILER_BUILD_CI=ON -DROCPROFILER_ENABLE_CLANG_TIDY=ON .
+cmake -S projects/rocprofiler-sdk -B build \
+      -DROCPROFILER_BUILD_CI=ON -DROCPROFILER_ENABLE_CLANG_TIDY=ON
 cmake --build build --target all -j
 ctest --test-dir build --output-on-failure        # -L unittests / -L integration-tests to filter
 ```
@@ -328,7 +493,8 @@ non-standard cache variable set in the top-level `CMakeLists.txt`, defaulting to
 `ROCPROFILER_BUILD_TESTS`) builds/installs only the unit tests — the closest thing to a GPU-free
 build.
 
-See **CONTRIBUTING.md → "Testing Guidelines"** for the canonical instructions.
+See [**CONTRIBUTING.md → "Testing Guidelines"**](./CONTRIBUTING.md#testing-guidelines) for the
+canonical instructions.
 
 ---
 
@@ -358,35 +524,50 @@ interposer in multithreaded apps), **LeakSanitizer**, **UndefinedBehaviorSanitiz
 `setup-sanitizer-env.sh` live in `source/scripts/`.
 
 ```bash
-cmake -B build-tsan -DROCPROFILER_BUILD_CI=ON -DROCPROFILER_MEMCHECK=ThreadSanitizer .
-source source/scripts/setup-sanitizer-env.sh
+cmake -S projects/rocprofiler-sdk -B build-tsan \
+      -DROCPROFILER_BUILD_CI=ON -DROCPROFILER_MEMCHECK=ThreadSanitizer
+source projects/rocprofiler-sdk/source/scripts/setup-sanitizer-env.sh
 cmake --build build-tsan --target all -j && ctest --test-dir build-tsan --output-on-failure
 ```
 
-**In CI:** nightly / manual dispatch only — **never on a PR**. Not run by any lane: MSan (it is a
-selectable `--memcheck` choice in `run-ci.py`, but no workflow uses it); device-side memory errors
-beyond what a host sanitizer surfaces. Tests opt out with `DISABLED_MEMCHECKS`.
+**In CI:** the `sanitizers` job runs on the nightly schedule or manual dispatch only — **never on a
+PR** — as four lanes (ASan, TSan, LSan, UBSan) on an mi325 sandbox runner. Tests opt out with
+`DISABLED_MEMCHECKS`.
+
+**MSan is not usable here, despite appearances.** `run-ci.py --memcheck` lists `MemorySanitizer`
+among its choices, but `ROCPROFILER_MEMCHECK_TYPES` in `cmake/rocprofiler_memcheck.cmake` does not
+include it, so the value is rejected at configure time. Treat MSan as unimplemented rather than
+merely unscheduled. Device-side memory errors beyond what a host sanitizer surfaces are likewise not
+covered by any lane.
 
 ---
 
 ## 8. Known Gaps / Maturity
 
+Each row below needs a named owner and a tracking issue before this table is actionable rather than
+merely honest; that assignment is outstanding and is itself the first gap.
+
 | Gap | Impact | Mitigation today |
 |---|---|---|
-| No automated performance-regression gate at any cadence, and no shared per-arch baseline | Medium | Manual before/after comparison via `benchmark/` |
-| Integration coverage bounded by per-arch runner availability; several `GPU_TARGETS` archs only nightly, navi3/navi4 lanes disabled | High | Nightly coverage where runners exist; documented in §4 |
+| **CI retries mask flakes rather than reporting them.** Every lane passes `--repeat-until-pass 2` to `run-ci.py`, and the install/package retests use `ctest --repeat until-pass:2`. A test that fails once and passes on retry is reported green, and nothing records that it needed the retry | High | None. This buys lane stability at the cost of flake *visibility* — the two are in direct tension and the current setting chooses stability |
+| Flaky *detection* is not an automated gate | Medium | `run-ci.py` also exposes `--repeat-until-fail` / `--repeat-after-timeout`, and CONTRIBUTING documents `ctest --repeat until-fail:<N>`, but no lane uses the fail-seeking forms — only the pass-seeking one above |
+| `UNSTABLE` tests lack a per-case owner+ticket+expiry; nothing reports what is quarantined | Medium | `ROCPROFILER_DISABLE_UNSTABLE_CTESTS=ON` (default) keeps them out of gating |
+| No performance-regression gate actually running at any cadence, and no shared per-arch baseline | Medium | The `perf-nightly` ctests (§3.2) implement real thresholds but are behind `ROCPROFILER_BUILD_NIGHTLY_PERF_CTESTS=OFF` and no workflow sets it; `benchmark/` comparison is manual. **Closing this is a workflow change, not new test code** |
+| Test execution is confined to two architectures — gfx94X and gfx120X — while `GPU_TARGETS` compiles eleven | High | Build coverage for all; execution only where a runner exists. The navi3 and navi4 rows of `core-deb` are commented out, though navi4 does run via the SLES 15.6 RPM row (§4) |
+| PC sampling has tests but no lane that enables it | Medium | The enabling step targets mi200/mi300a and no active runner matches; the tests exist and run locally on qualifying hardware |
+| Multi-GPU collection is effectively untested | Medium | The only `multi-gpu`-labeled cases are `DISABLED ON` in CMake and must be enabled per-runner |
+| WSL is built but never exercised | Medium | `...-wsl.yml` has `RUN_TESTS: "false"`; the job warns that it checked compilation only |
 | Fork PRs skip build/unit/integration entirely | High if unnoticed | Reviewer runs the suite from a main-repo branch |
-| Sanitizers nightly only, not per-PR | Medium | Nightly ASan/TSan/LSan/UBSan lanes |
+| Doc-only PRs run no SDK lane at all (`**/*.md` is excluded from every path filter) | Low | Intentional, but it means an all-green doc PR is not evidence of anything |
+| Sanitizers on schedule/dispatch only, not per-PR; MSan not implemented | Medium | Nightly ASan/TSan/LSan/UBSan lanes (§7) |
 | No C++ static analysis on PRs (CodeQL is python+actions only) | Medium | clang-tidy runs in the build lane; code review |
-| `UNSTABLE` tests lack a per-case owner+ticket+expiry; nothing reports what is quarantined | Medium | `ROCPROFILER_DISABLE_UNSTABLE_CTESTS=ON` keeps them out of gating |
-| Flaky *detection* is manual/local, not an automated gate | Medium | `run-ci.py` supports `--repeat-until-{pass,fail}` / `--repeat-after-timeout` (→ `ctest --repeat`), but no CI lane invokes them |
+| Several suites silently self-disable on a missing optional dependency | Medium | Documented in §2; check the configure log, not the ctest summary |
 | Device paths invisible to host-side gcovr | Medium | Integration tests validate device paths |
 
 A flaky test tagged `UNSTABLE` is a temporary quarantine, not a final state — it should have an owner
-and a tracking bug and be re-enabled once fixed. Flaky shake-out today is a local step: `run-ci.py`
-exposes `ctest --repeat` (`--repeat-until-pass`, `--repeat-until-fail`, `--repeat-after-timeout`), and
-CONTRIBUTING documents `ctest --repeat until-fail:<N>`, but no workflow passes these — so nothing
-detects a newly flaky test automatically before it lands.
+and a tracking bug and be re-enabled once fixed. Note the interaction between the first two rows:
+because the lanes already retry until pass, a newly flaky test is unlikely to announce itself at all,
+so quarantine tends to be entered deliberately rather than triggered by an observation.
 
 ---
 
