@@ -631,9 +631,16 @@ clock as barriers:
     GLOBAL_ASYNC_LOADs" (11.2.2), and the instruction's expression is "wait
     for prior global async loads to return" (15.15).
 
-  If hardware does not keep a multicast cluster load in order with the
-  arrive, a consumer that reads the load's bytes after polling the cell races
-  with the load, and the detector does not report it (see Limitations).
+  The detector takes the reading that can hide a race here, and the other
+  one for a tensor transfer, because the two cases differ in what the ISA
+  says outright. A tensor instruction is "unordered with respect to other
+  types of memory instructions" (10.11.1) and counts on its own counter. A
+  multicast cluster load counts on `asynccnt` with the arrive, the arrive is
+  kept in order with the loads on that counter (10.8), and only the words
+  "loads" and "GLOBAL" in the passages above exclude it. Reporting it would
+  report every producer that uses the arrive for what it is for: to publish a
+  load without waiting. If hardware does not keep the order, two races go
+  unreported (see Limitations).
 - **A read of the cell acquires.** A wave that loads any byte of the cell's low
   dword, which holds the phase, acquires every phase of that cell that has
   completed, when the load issues. So does `ds_atomic_barrier_arrive_rtn_b64`,
@@ -1053,9 +1060,12 @@ The original
 - **Cluster loads at an async arrive**: a multicast cluster load is taken to
   be in order with the wave's `ds_atomic_async_barrier_arrive_b64`, as a
   global async load is. The ISA supports that reading without stating it
-  outright (see LDS barrier cells). If hardware does not keep that order, a
-  producer that issues the arrive without first waiting on `asynccnt` races
-  with the consumers of the cell, and the detector does not report it.
+  outright (see LDS barrier cells). If hardware does not keep that order, two
+  races go unreported: a producer that issues the arrive without first
+  waiting on `asynccnt` races with the consumers that read the load's bytes
+  after polling the cell, and a multicast cluster load that writes a cell's
+  bytes races with the wave's own pending arrival at that cell, in either
+  issue order.
 
 - **LDS barrier cells**:
   - A wave acquires a cell's completed phases when it reads the cell, whether
