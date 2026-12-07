@@ -857,15 +857,19 @@ packet_agent_info(const std::string& gfx)
     agent_info.agent_gfxip = gfx.c_str();
     if(gfx == "gfx1201")
     {
+        // One active-CU mask per (XCC, SE, SA); the topology document also reads it.
+        static const std::vector<uint32_t> cu_bitmap(4 * 2, 0xFF);
+
         agent_info.xcc_num              = 1;
         agent_info.se_num               = 4;
         agent_info.cu_num               = 64;
         agent_info.shader_arrays_per_se = 2;
         agent_info.domain               = 0;
         agent_info.location_id          = 0x8300;
-        for(uint32_t se = 0; se < agent_info.se_num; ++se)
-            for(uint32_t sa = 0; sa < agent_info.shader_arrays_per_se; ++sa)
-                agent_info.cu_bitmap.bits[se][sa] = 0xFF;
+        agent_info.cu_bitmap_num_xcc    = 1;
+        agent_info.cu_bitmap_num_se     = 4;
+        agent_info.cu_bitmap_num_sa     = 2;
+        agent_info.cu_bitmap            = cu_bitmap.data();
     }
     else if(gfx == "gfx942")
     {

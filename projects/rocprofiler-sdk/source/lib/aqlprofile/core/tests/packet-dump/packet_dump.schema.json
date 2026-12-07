@@ -886,7 +886,7 @@
     },
     "cu_bitmap": {
       "type": "object",
-      "description": "Fixed-shape DRM CU bitmap passed through aqlprofile_agent_info_v2_t.",
+      "description": "Active-CU masks passed through aqlprofile_agent_info_v2_t.cu_bitmap with their cu_bitmap_num_xcc/se/sa dimensions.",
       "additionalProperties": false,
       "required": [
         "layout",
@@ -895,33 +895,40 @@
       ],
       "properties": {
         "layout": {
-          "description": "Flattening order of the bitmap dwords.",
-          "const": "se-major"
+          "description": "Flattening order of the masks: [xcc][se][sa], row-major.",
+          "const": "xcc-se-sa"
         },
         "dimensions": {
           "type": "object",
-          "description": "Fixed DRM ABI dimensions, independent of the agent's actual se_num.",
+          "description": "Dimensions passed with the masks.",
           "additionalProperties": false,
           "required": [
+            "xcc",
             "se",
             "shader_arrays_per_se"
           ],
           "properties": {
+            "xcc": {
+              "type": "integer",
+              "description": "cu_bitmap_num_xcc: XCCs described by the masks.",
+              "minimum": 1
+            },
             "se": {
-              "description": "Number of SE rows represented by the DRM ABI bitmap.",
-              "const": 4
+              "type": "integer",
+              "description": "cu_bitmap_num_se: shader engines per XCC.",
+              "minimum": 1
             },
             "shader_arrays_per_se": {
-              "description": "Number of shader-array columns represented per SE.",
-              "const": 4
+              "type": "integer",
+              "description": "cu_bitmap_num_sa: shader arrays per shader engine.",
+              "minimum": 1
             }
           }
         },
         "uint32_t": {
           "type": "array",
-          "description": "Row-major active-CU bitmaps for every fixed SE/SA position.",
-          "minItems": 16,
-          "maxItems": 16,
+          "description": "One active-CU mask per (XCC, SE, SA); the count is the product of the dimensions.",
+          "minItems": 1,
           "items": {
             "$ref": "#/$defs/uint32_hex"
           }
@@ -979,8 +986,15 @@
           "$ref": "#/$defs/uint32_hex"
         },
         "cu_bitmap": {
-          "description": "Per-SE/SA active-CU bitmap.",
-          "$ref": "#/$defs/cu_bitmap"
+          "description": "Per-XCC/SE/SA active-CU masks, or null when none are passed.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/cu_bitmap"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       }
     },

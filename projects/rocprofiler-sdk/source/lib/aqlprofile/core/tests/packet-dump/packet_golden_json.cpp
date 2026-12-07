@@ -421,11 +421,26 @@ baseline_response_pointer(const ordered_json& document, size_t baseline_case_ind
 ordered_json
 topology_json(const std::string& gfx, discovery_table_t ip_discovery)
 {
-    const auto               info = packet_agent_info(gfx);
-    std::vector<std::string> cu_bitmap{};
-    for(uint32_t se = 0; se < AQLPROFILE_DRM_CU_BITMAP_NUM_SE; ++se)
-        for(uint32_t sa = 0; sa < AQLPROFILE_DRM_CU_BITMAP_NUM_SA_PER_SE; ++sa)
-            cu_bitmap.emplace_back(hex_dword(info.cu_bitmap.bits[se][sa]));
+    const auto   info      = packet_agent_info(gfx);
+    ordered_json cu_bitmap = nullptr;
+    if(info.cu_bitmap)
+    {
+        const size_t count =
+            size_t{info.cu_bitmap_num_xcc} * info.cu_bitmap_num_se * info.cu_bitmap_num_sa;
+        std::vector<std::string> masks{};
+        for(size_t index = 0; index < count; ++index)
+            masks.emplace_back(hex_dword(info.cu_bitmap[index]));
+        cu_bitmap = {
+            {"layout", "xcc-se-sa"},
+            {"dimensions",
+             {
+                 {"xcc", info.cu_bitmap_num_xcc},
+                 {"se", info.cu_bitmap_num_se},
+                 {"shader_arrays_per_se", info.cu_bitmap_num_sa},
+             }},
+            {"uint32_t", std::move(masks)},
+        };
+    }
 
     std::sort(ip_discovery.begin(), ip_discovery.end(), [](const auto& lhs, const auto& rhs) {
         if(lhs.die != rhs.die) return lhs.die < rhs.die;
@@ -487,16 +502,7 @@ topology_json(const std::string& gfx, discovery_table_t ip_discovery)
              {"shader_arrays_per_se", info.shader_arrays_per_se},
              {"domain", info.domain},
              {"location_id", hex_dword(info.location_id)},
-             {"cu_bitmap",
-              {
-                  {"layout", "se-major"},
-                  {"dimensions",
-                   {
-                       {"se", AQLPROFILE_DRM_CU_BITMAP_NUM_SE},
-                       {"shader_arrays_per_se", AQLPROFILE_DRM_CU_BITMAP_NUM_SA_PER_SE},
-                   }},
-                  {"uint32_t", cu_bitmap},
-              }},
+             {"cu_bitmap", std::move(cu_bitmap)},
          }},
         {"ip_discovery", {{"dies", std::move(dies)}}},
     };
