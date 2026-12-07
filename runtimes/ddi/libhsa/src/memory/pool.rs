@@ -527,9 +527,6 @@ pub(crate) unsafe fn memory_pool_get_info(
         return api.invalid_handle();
     }
     let group = matches!(gpu_pool, Some((_, GpuPoolKind::Group)));
-    // CPU agents describe host topology. Even system pool allocations need
-    // a native GPU provider, independently of host-backed signal storage.
-    let allocatable = !group && !runtime.agents.gpus.is_empty();
     let flags = pool_global_flags(runtime, pool).unwrap_or(0);
     let page = runtime.agents.host_page_size;
     let size = if let Some((index, kind)) = gpu_pool {
@@ -539,6 +536,17 @@ pub(crate) unsafe fn memory_pool_get_info(
     } else {
         return api.invalid_handle();
     };
+    // Even system allocations need a GPU provider. A CPU with no local
+    // bank may expose an aggregate pool while its own region cannot fit
+    // a single page. Group storage has a dispatch limit but no allocator.
+    let maximum = if let Some((_, kind)) = gpu_pool {
+        api.gpu_maximum(kind, size, page)
+    } else if runtime.agents.gpus.is_empty() {
+        0
+    } else {
+        api.system_maximum(size, runtime.agents.system_alloc_max_bytes, page)
+    };
+    let allocatable = !group && maximum >= page;
     // SAFETY: Each arm writes the public value type for the attribute.
     unsafe {
         match attribute {
@@ -549,17 +557,7 @@ pub(crate) unsafe fn memory_pool_get_info(
             }
             POOL_INFO_GLOBAL_FLAGS => value.cast::<u32>().write(flags),
             POOL_INFO_SIZE => value.cast::<usize>().write(size),
-            POOL_INFO_ALLOC_MAX_SIZE => {
-                value
-                    .cast::<usize>()
-                    .write(if let Some((_, kind)) = gpu_pool {
-                        api.gpu_maximum(kind, size, page)
-                    } else if allocatable {
-                        api.system_maximum(size, runtime.agents.system_alloc_max_bytes, page)
-                    } else {
-                        0
-                    })
-            }
+            POOL_INFO_ALLOC_MAX_SIZE => value.cast::<usize>().write(maximum),
             POOL_INFO_RUNTIME_ALLOC_ALLOWED => value.cast::<bool>().write(allocatable),
             POOL_INFO_RUNTIME_ALLOC_GRANULE | POOL_INFO_RUNTIME_ALLOC_ALIGNMENT => value
                 .cast::<usize>()
