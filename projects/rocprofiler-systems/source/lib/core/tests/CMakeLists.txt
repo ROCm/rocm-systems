@@ -44,6 +44,23 @@ target_include_directories(
     PRIVATE ${PROJECT_SOURCE_DIR}/source/lib ${CMAKE_BINARY_DIR}/source/lib/
 )
 
+add_library(ainic-switch-tests OBJECT test_ainic_switch.cpp)
+
+target_link_libraries(
+    ainic-switch-tests
+    PRIVATE
+        rocprofiler-systems-googletest-library
+        rocprofiler-systems-core-library
+        rocprofiler-systems-logger
+        rocprofiler-systems-headers
+        rocprofiler-systems-timemory
+)
+
+target_include_directories(
+    ainic-switch-tests
+    PRIVATE ${PROJECT_SOURCE_DIR}/source/lib ${CMAKE_BINARY_DIR}/source/lib/
+)
+
 add_library(parse-numeric-range-tests OBJECT test_parse_numeric_range.cpp)
 
 target_link_libraries(

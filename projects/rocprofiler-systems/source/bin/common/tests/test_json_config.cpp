@@ -7,6 +7,7 @@
 #include <gtest/gtest.h>
 
 #include <fstream>
+#include <map>
 #include <string>
 
 using namespace rocprofsys::json_config;
@@ -66,6 +67,32 @@ TEST_F(json_config_test, resolves_sampling_section)
     EXPECT_EQ(result.at(env_vars::SAMPLING_FREQ), "200");
     EXPECT_EQ(result.at(env_vars::SAMPLING_CPUS), "0-3");
     EXPECT_EQ(result.at(env_vars::SAMPLING_DELAY), std::to_string(1.5));
+}
+
+TEST_F(json_config_test, resolves_ainic_sampling_values)
+{
+    auto const document = nlohmann::json::parse(R"({
+        "sampling": {
+            "ainics": {"value": "enp229s0"},
+            "ainic_metrics": {"value": "tx_bytes,*seq_err*"}
+        }
+    })");
+
+    auto result = resolve_config(document);
+
+    EXPECT_EQ(result.at(env_vars::SAMPLING_AINICS), "enp229s0");
+    EXPECT_EQ(result.at(env_vars::AINIC_METRICS), "tx_bytes,*seq_err*");
+}
+
+TEST_F(json_config_test, exports_ainic_metrics_to_json_schema)
+{
+    const std::map<std::string, std::string> env_map = {
+        { "ROCPROFSYS_AINIC_METRICS", "tx_bytes,*seq_err*" },
+    };
+
+    auto schema = env_vars_to_json_schema(env_map);
+
+    EXPECT_EQ(schema["sampling"]["ainic_metrics"]["value"], "tx_bytes,*seq_err*");
 }
 
 // Test new schema format - domains.gpu section

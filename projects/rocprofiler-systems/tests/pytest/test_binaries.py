@@ -69,6 +69,7 @@ ENV_VAR_TO_JSON_PATH: dict[str, str] = {
     "ROCPROFSYS_SAMPLING_CPUS": "sampling.cpus",
     "ROCPROFSYS_SAMPLING_GPUS": "sampling.gpus",
     "ROCPROFSYS_SAMPLING_AINICS": "sampling.ainics",
+    "ROCPROFSYS_AINIC_METRICS": "sampling.ainic_metrics",
     "ROCPROFSYS_SAMPLING_OVERFLOW_EVENT": "sampling.overflow_event",
     # --- Domains: GPU ---
     "ROCPROFSYS_USE_AMD_SMI": "domains.gpu.enabled",

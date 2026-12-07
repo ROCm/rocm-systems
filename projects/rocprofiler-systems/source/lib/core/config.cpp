@@ -69,6 +69,7 @@
 #include <linux/capability.h>
 #include <memory>
 #include <numeric>
+#include <optional>
 #include <ostream>
 #include <set>
 #include <sstream>
@@ -1009,8 +1010,9 @@ configure_settings(bool _init)
 
 #if defined(ROCPROFSYS_BUILD_AINIC) && ROCPROFSYS_BUILD_AINIC == 1
     ROCPROFSYS_CONFIG_SETTING(bool, env_vars::USE_AINIC,
-                              "Enable tracking for AI NIC metrics", false,
-                              "process_sampling");
+                              "Enable sampling of AI NIC RDMA counters. Setting "
+                              "ROCPROFSYS_SAMPLING_AINICS turns it on unless this is set",
+                              false, "process_sampling");
 #endif
 
     ROCPROFSYS_CONFIG_SETTING(double, env_vars::PROCESS_SAMPLING_FREQ,
@@ -1042,12 +1044,20 @@ configure_settings(bool _init)
         std::string{ "all" }, "process_sampling");
 
 #if defined(ROCPROFSYS_BUILD_AINIC) && ROCPROFSYS_BUILD_AINIC == 1
-    ROCPROFSYS_CONFIG_SETTING(std::string, env_vars::SAMPLING_AINICS,
-                              "AI NICs to query when ROCPROFSYS_USE_AMD_SMI=ON. NIC "
-                              "names should be separated by "
-                              "commas, e.g. eno8303,enp7s0.",
-                              std::string{ "none" }, "amd_smi", "rocm", "sampling",
-                              "process_sampling");
+    ROCPROFSYS_CONFIG_SETTING(
+        std::string, env_vars::SAMPLING_AINICS,
+        "AI NICs to sample when ROCPROFSYS_USE_AINIC=ON, by netdev name separated by "
+        "commas, e.g. eno8303,enp7s0. An empty value or 'all' selects every NIC and "
+        "'none' selects none",
+        std::string{ "all" }, "amd_smi", "rocm", "sampling", "process_sampling");
+
+    ROCPROFSYS_CONFIG_SETTING(
+        std::string, env_vars::AINIC_METRICS,
+        "AI NIC RDMA counters to sample: counter names or shell-style globs separated "
+        "by commas or semicolons, matched case-insensitively, e.g. tx_bytes,*seq_err*. "
+        "'all' samples every counter and 'none' none. Empty: bytes, packets, "
+        "congestion notifications, sequence errors and ACK timeouts",
+        std::string{}, "amd_smi", "rocm", "sampling", "process_sampling");
 #endif
 
     ROCPROFSYS_CONFIG_SETTING(
@@ -1828,6 +1838,7 @@ configure_settings(bool _init)
         trait::runtime_enabled<comp::papi_vector>::set(false);
     }
 
+    configure_ainic_settings(_config);
     configure_mode_settings(_config);
     configure_signal_handler(_config);
     configure_disabled_settings(_config);
@@ -1844,6 +1855,73 @@ configure_settings(bool _init)
     }
 
     _settings_are_configured() = true;
+}
+
+ainic_switch
+resolve_ainic_switch(std::optional<bool>             use_ainic,
+                     std::optional<std::string_view> sampling_ainics)
+{
+    const auto nic_list =
+        utility::string::to_lower(utility::string::trim(sampling_ainics.value_or("")));
+    const bool selects_no_nic = nic_list == "none" || nic_list == "off";
+
+    if(!use_ainic)
+    {
+        return { .enabled = sampling_ainics.has_value() && !selects_no_nic };
+    }
+
+    if(!*use_ainic)
+    {
+        if(!sampling_ainics || selects_no_nic)
+        {
+            return {};
+        }
+        return { .enabled = false,
+                 .warning = fmt::format("{}=OFF, so {}={} is ignored and no AI NIC is "
+                                        "sampled",
+                                        env_vars::USE_AINIC, env_vars::SAMPLING_AINICS,
+                                        *sampling_ainics) };
+    }
+
+    if(selects_no_nic)
+    {
+        return { .enabled = false,
+                 .warning = fmt::format("{}=ON, but {}={} selects no AI NIC, so none is "
+                                        "sampled",
+                                        env_vars::USE_AINIC, env_vars::SAMPLING_AINICS,
+                                        sampling_ainics.value_or("")) };
+    }
+    return { .enabled = true };
+}
+
+void
+configure_ainic_settings(
+    [[maybe_unused]] const std::shared_ptr<settings>& config_settings)
+{
+#if defined(ROCPROFSYS_BUILD_AINIC) && ROCPROFSYS_BUILD_AINIC == 1
+    auto const use_ainic = config_settings->find(std::string{ env_vars::USE_AINIC });
+    auto const sampling_ainics =
+        config_settings->find(std::string{ env_vars::SAMPLING_AINICS });
+    auto const is_user_set = [](const auto& setting) {
+        return setting->second->get_environ_updated() ||
+               setting->second->get_config_updated();
+    };
+    const auto& use_ainic_value =
+        static_cast<tim::tsettings<bool>&>(*use_ainic->second).get();
+    const auto& sampling_ainics_value =
+        static_cast<tim::tsettings<std::string>&>(*sampling_ainics->second).get();
+
+    auto const resolved = resolve_ainic_switch(
+        is_user_set(use_ainic) ? std::optional<bool>{ use_ainic_value } : std::nullopt,
+        is_user_set(sampling_ainics)
+            ? std::optional<std::string_view>{ sampling_ainics_value }
+            : std::nullopt);
+    if(resolved.warning)
+    {
+        LOG_WARNING("{}", *resolved.warning);
+    }
+    use_ainic->second->set(resolved.enabled);
+#endif
 }
 
 void
@@ -2709,6 +2787,18 @@ get_use_hipfile()
 #if defined(ROCPROFSYS_BUILD_HIPFILE) && ROCPROFSYS_BUILD_HIPFILE == 1
     static auto _v = get_config()->find(std::string{ env_vars::USE_HIPFILE });
     return static_cast<tim::tsettings<bool>&>(*_v->second).get();
+#else
+    return false;
+#endif
+}
+
+bool
+get_use_ainic()
+{
+#if defined(ROCPROFSYS_BUILD_AINIC) && ROCPROFSYS_BUILD_AINIC == 1
+    static auto const k_use_ainic =
+        get_config()->find(std::string{ env_vars::USE_AINIC });
+    return static_cast<tim::tsettings<bool>&>(*k_use_ainic->second).get();
 #else
     return false;
 #endif

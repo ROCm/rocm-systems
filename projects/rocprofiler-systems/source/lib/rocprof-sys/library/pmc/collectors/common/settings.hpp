@@ -225,32 +225,27 @@ struct settings_policy
      * @brief Get NIC device filter based on ROCPROFSYS_SAMPLING_AINICS setting.
      *
      * Parses comma-separated list of NIC device names (e.g., "enp226s0,eth0").
-     * Special values: "all" enables all NICs, "none" disables NIC sampling.
+     * Special values: "all" or empty selects every NIC, "none" selects none. Whether
+     * NICs are sampled at all is ROCPROFSYS_USE_AINIC's decision.
      */
     static nic::nic_device_filter get_nic_device_filter() noexcept
     {
         static auto _filter = []() noexcept {
             try
             {
-                auto filter = get_setting_value<std::string>(
-                    std::string{ env_vars::SAMPLING_AINICS });
-                if(!filter.has_value())
-                {
-                    // NIC sampling disabled by default
-                    nic::nic_device_filter result;
-                    result.mode = nic::device_selection_mode::none;
-                    return result;
-                }
-
-                const auto& filter_str = filter.value();
-                if(filter_str == "all" || filter_str == "on")
+                const auto filter_str = get_setting_value<std::string>(
+                                            std::string{ env_vars::SAMPLING_AINICS })
+                                            .value_or("all");
+                const auto special =
+                    utility::string::to_lower(utility::string::trim(filter_str));
+                if(special.empty() || special == "all" || special == "on")
                 {
                     nic::nic_device_filter result;
                     result.mode = nic::device_selection_mode::all;
                     return result;
                 }
 
-                if(filter_str == "none" || filter_str == "off" || filter_str.empty())
+                if(special == "none" || special == "off")
                 {
                     nic::nic_device_filter result;
                     result.mode = nic::device_selection_mode::none;
