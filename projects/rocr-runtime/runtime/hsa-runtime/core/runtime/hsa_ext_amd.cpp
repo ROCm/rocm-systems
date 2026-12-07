@@ -55,6 +55,7 @@
 #include "core/inc/agent.h"
 #include "core/inc/amd_aie_agent.h"
 #include "core/inc/amd_aql_queue.h"
+#include "core/inc/amd_blit_kernel.h"
 #include "core/inc/amd_cpu_agent.h"
 #include "core/inc/amd_gpu_agent.h"
 #include "core/inc/amd_memory_region.h"
@@ -789,6 +790,12 @@ hsa_status_t hsa_amd_memory_async_batch_copy(const hsa_amd_memory_copy_op_t* cop
       agent_batches[copy_agent].push_back(op);
     }
   }
+
+  // Shader blit packets queued behind this call's own dependencies or waits must fit together.
+  bool gated = num_dep_signals > 0;
+  for (uint32_t i = 0; i < num_copy_ops; ++i)
+    gated = gated || copy_ops[i].wait.function != HSA_AMD_MEMORY_COPY_WAIT_ALWAYS;
+  AMD::BlitQueueBudget blit_budget(gated);
 
   // Dispatch each agent's batch via DmaCopyBatch.
   for (auto& [copy_agent, ops] : agent_batches) {

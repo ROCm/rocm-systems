@@ -99,6 +99,7 @@ test_categories:
       - "DoorbellTypeValidation.*"
       - "BroadcastCapabilityQuery.*"
       - "AgentIsaValidation.*"
+      - "SwapCopyTest.*"
       - "rocrtstFunc.GpuCoreDump_DefaultPattern"
       - "rocrtstFunc.GpuCoreDump_CustomPattern"
       - "rocrtstFunc.GpuCoreDump_DisableFlag"
@@ -185,6 +186,37 @@ test_categories:
       - "pr"
       - "isolated"
 
+  device_signal_race_regression_sdma_off:
+    description: >-
+      Shader-blit device-memory-signal race regressions that only exercise the
+      path they target when SDMA is disabled; an SDMA swap or broadcast packet
+      bypasses BlitKernel entirely and decrements its own engine-local counter.
+      SwapDeviceSignalRaceRegression.* is kept out of every other category's
+      gtest_filter so a normal run (which does not set this variable) cannot
+      silently take the SDMA path and report a false pass. The four
+      SwapCopyTest.TC_SWAP_011/012/013/014 patterns also match the broader
+      "SwapCopyTest.*" filter already present in other categories (standard,
+      comprehensive, full) and so additionally run there without this
+      variable set; each of those four tests has its own in-test skip guard
+      (TC_SWAP_013 always requires HSA_ENABLE_SDMA=0, TC_SWAP_011, TC_SWAP_012
+      and TC_SWAP_014 only on an agent whose DMA engine issues the swap packet
+      itself), so an unset variable there cannot report a false pass. This
+      category is still the only place HSA_ENABLE_SDMA=0 is set.
+    test_patterns:
+      - "SwapDeviceSignalRaceRegression.*"
+      - "SwapCopyTest.TC_SWAP_011_ShaderFallbackPath"
+      - "SwapCopyTest.TC_SWAP_012_MultiDispatchProfilingReportsNoWindow"
+      - "SwapCopyTest.TC_SWAP_013_EntryCountSweepNeverLosesTheTrailingBarrier"
+      - "SwapCopyTest.TC_SWAP_014_ReusedSignalDoesNotLeakAPriorProfilingWindow"
+    env_variables:
+      - "HSA_ENABLE_SDMA=0"
+    labels:
+      - "standard"
+      - "comprehensive"
+      - "full"
+      - "pr"
+      - "isolated"
+
   comprehensive:
     description: "Extended testing - Run nightly (target: < 2 hours)"
     test_patterns:
@@ -234,6 +266,7 @@ test_categories:
       - "DoorbellTypeValidation.*"
       - "BroadcastCapabilityQuery.*"
       - "AgentIsaValidation.*"
+      - "SwapCopyTest.*"
       - "rocrtstFunc.GpuCoreDump_DefaultPattern"
       - "rocrtstFunc.GpuCoreDump_CustomPattern"
       - "rocrtstFunc.GpuCoreDump_DisableFlag"
@@ -370,6 +403,7 @@ test_categories:
       - "DoorbellTypeValidation.*"
       - "BroadcastCapabilityQuery.*"
       - "AgentIsaValidation.*"
+      - "SwapCopyTest.*"
       - "rocrtstFunc.GpuCoreDump_DefaultPattern"
       - "rocrtstFunc.GpuCoreDump_CustomPattern"
       - "rocrtstFunc.GpuCoreDump_DisableFlag"
@@ -479,5 +513,6 @@ execution_settings:
     quick: 300
     standard: 1800
     isolated: 600
+    device_signal_race_regression_sdma_off: 600
     comprehensive: 7200
     full: 14400

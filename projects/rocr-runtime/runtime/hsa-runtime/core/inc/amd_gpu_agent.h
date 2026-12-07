@@ -257,6 +257,10 @@ class GpuAgent : public GpuAgentInt {
   void AssembleShader(const char* func_name, AssembleTarget assemble_target, void*& code_buf,
                       size_t& code_buf_size) const;
 
+  // @brief Whether a precompiled shader named func_name exists for this agent's ISA.
+  // @param [in] func_name Name of the shader, as passed to AssembleShader.
+  bool IsShaderAvailable(const char* func_name) const;
+
   // @brief Frees code object created by AssembleShader.
   //
   // @param [in] code_buf Code object buffer.
@@ -902,17 +906,15 @@ class GpuAgent : public GpuAgentInt {
   hsa_status_t ResolveDmaEngine(core::Agent& dst_agent, core::Agent& src_agent,
                                 bool force_copy_on_sdma, int* engine_offset);
 
-  // SDMA-disabled shader-blit fallback for a single DmaCopyBatch op.  Selects
-  // the blit shader based on op type: plain LINEAR uses the BlitDevToDev linear
-  // copy shader (one entry at a time).  Broadcast/swap/indirect have no shader
-  // equivalent yet and are rejected until those shaders are added.
+  // SDMA-disabled shader-blit fallback for a single DmaCopyBatch op.  LINEAR and
+  // swap use their own blit shaders; broadcast/indirect/rect have no shader
+  // equivalent and are rejected.
   hsa_status_t DmaCopyBatchFallback(
       const hsa_amd_memory_copy_op_t& op,
       std::vector<core::Signal*>& dep_signals);
 
-  // Linear swap: exchanges the contents of src and dst buffers.
-  // Only supported on gfx94X / gfx95X.  Uses DmaCopyFanOutOp with
-  // HSA_AMD_MEMORY_COPY_OP_LINEAR_SWAP.
+  // Linear swap: exchanges the contents of src and dst buffers.  Uses the SDMA
+  // swap sub-op where the engine has one, else the swap shader blit.
   hsa_status_t DmaCopySwap(
       const hsa_amd_memory_copy_op_t& op,
       std::vector<core::Signal*>& dep_signals);

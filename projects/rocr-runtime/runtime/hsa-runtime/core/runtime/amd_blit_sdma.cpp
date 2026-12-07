@@ -231,8 +231,10 @@ hsa_status_t BlitSdma<useGCR, scopeFields>::Initialize(const core::Agent& agent,
     broadcast_supported_ = true;
   } else if (major == 9) {
     broadcast_supported_ = (minor >= 4) || (minor == 0 && stepping >= 10);
-    swap_supported_ = (minor >= 4);
   }
+
+  // Swap sub-op is claimed on gfx94x+ only; other parts use the shader blit.
+  swap_supported_ = (major == 9 && minor >= 4);
 
   // Allocate queue buffer.
   // NonPaged: queue buffer, resolved via amdgpu_vm_bo_lookup_mapping().
