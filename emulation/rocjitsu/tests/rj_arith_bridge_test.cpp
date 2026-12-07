@@ -1220,6 +1220,52 @@ TEST(ArithBridgeTest, Gfx12DualMultiplyAccumulatesBothSlots) {
   }
 }
 
+TEST(ArithBridgeTest, DualSelectionAndMultiplyUsePairExecAndAccumulateSticky) {
+  for (auto arch :
+       {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5, rocjitsu::IsaFamily::Rdna4}) {
+    const bool pre_gfx12 = arch != rocjitsu::IsaFamily::Rdna4;
+    for (auto semantics :
+         {ArithmeticSemantics::BitExactStrictWithFpStatus, ArithmeticSemantics::Compatibility}) {
+      BridgeFixture fixture(arch, 32, ArithmeticPolicy{semantics});
+      ASSERT_FALSE(::testing::Test::HasFatalFailure());
+      for (bool min_first : {false, true}) {
+        // MIN[_NUM] with MUL, X/Y in either order, writing v8 and v9.
+        const std::array<uint32_t, 2> words{min_first ? 0xcac60b04u : 0xc8d60b04u, 0x08080f06u};
+        auto inst = fixture.decoder->decode_window(words);
+        ASSERT_TRUE(inst.succeeded());
+        const unsigned sel = min_first ? 4 : 6, mul = min_first ? 6 : 4;
+        fixture.cu->write_vgpr(fixture.base() + sel, 31, 0x7f800123);
+        fixture.cu->write_vgpr(fixture.base() + sel + 1, 31, 0x3f800000);
+        fixture.cu->write_vgpr(fixture.base() + mul, 31, 0x7f7fffff);
+        fixture.cu->write_vgpr(fixture.base() + mul + 1, 31, 0x40000000);
+        for (uint32_t mode : {0xf0u, 0x1f0u}) {
+          if (!pre_gfx12 && mode != 0xf0)
+            continue;
+          fixture.wave->set_mode_raw(mode);
+          for (uint32_t exec : {0u, 0x80000000u}) {
+            fixture.wave->set_exec(exec);
+            fixture.wave->set_trapsts(0x42);
+            for (unsigned dest : {8u, 9u}) {
+              for (unsigned lane : {0u, 31u}) {
+                fixture.cu->write_vgpr(fixture.base() + dest, lane, 0xdeadbeef);
+              }
+            }
+            ASSERT_TRUE(
+                fixture.cu->execute_instruction(inst.value().get(), *fixture.wave).succeeded());
+            EXPECT_EQ(fixture.wave->trapsts(), exec && mode == 0xf0 ? 0x6bu : 0x42u);
+            EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + (min_first ? 8 : 9), 31),
+                      exec ? 0x3f800000u : 0xdeadbeefu);
+            EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + (min_first ? 9 : 8), 31),
+                      exec ? 0x7f800000u : 0xdeadbeefu);
+            EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 8, 0), 0xdeadbeefu);
+            EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 9, 0), 0xdeadbeefu);
+          }
+        }
+      }
+    }
+  }
+}
+
 TEST(ArithBridgeTest, Gfx1250OrdinaryAndDualFmaPreserveCompatibilityStatus) {
   for (auto mode :
        {ArithmeticSemantics::Compatibility, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
@@ -12235,8 +12281,8 @@ TEST(ArithBridgeTest, DualSecondSlotRejectionCommitsNeitherResultNorState) {
     fixture.wave->set_exec(0xffffffff);
     fixture.wave->set_trapsts(0x20);
     // MOV succeeds on gfx11; gfx12 MUL can report overflow/inexact.
-    // MIN rejects mode 3 because it has no FP-status implementation.
-    const std::array<uint32_t, 2> words = {(0x32U << 26) | ((rdna3 ? 8U : 3U) << 22) | (11U << 17) |
+    // The DX9 MUL slot remains unqualified for explicit status.
+    const std::array<uint32_t, 2> words = {(0x32U << 26) | ((rdna3 ? 8U : 3U) << 22) | (7U << 17) |
                                                (1U << 9) | 256U,
                                            (6U << 24) | (3U << 17) | (3U << 9) | 258U};
     for (unsigned lane = 0; lane < 32; ++lane) {

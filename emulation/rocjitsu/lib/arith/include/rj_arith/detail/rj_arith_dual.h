@@ -30,10 +30,10 @@ extern "C" {
 // No Wave64 forms exist. Shared floating arithmetic uses RDNA3 APIs without _gfx12
 // with TRAPSTS and _gfx12 APIs with EXCP_FLAG_USER, including architecture-specific
 // NaN/IEEE behavior. DOT2ACC additionally has different accumulation models.
-// Gfx12 dual ADD, SUB, SUBREV, MUL, FMAC and literal FMA forward the flags to the
-// ordinary instruction and inherit its value and exception contracts, including
-// Compatibility storage requirements. Unsuffixed FMA slots retain numeric-only
-// Compatibility and reject explicit strict-with-status.
+// RDNA3 and RDNA4 ADD, SUB, SUBREV, MUL, FMAC, literal FMA and MIN/MAX
+// slots support explicit FP status and Compatibility with status storage. RDNA3
+// reports when FP_DX10_CLAMP_OFF is set. RDNA4 MIN_NUM/MAX_NUM prefer numbers
+// to NaNs. The pair caller supplies incoming EXEC and accumulates both slots.
 // Invalid calls preserve the outputs.
 int rj_arith_v_dual_fmac_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                  uint32_t *const *d, const uint32_t *const *a,
@@ -263,9 +263,9 @@ int rj_arith_v_dual_cndmask_b32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *const *d,
                                             const uint32_t *const *a, const uint32_t *const *b,
                                             uint32_t condition);
-// gfx1150 shares the ordinary inherited arithmetic, CPU paths and guest controls.
-// No instruction fields are accepted. Compatibility with FP_DX10_CLAMP_OFF accumulates
-// legacy FP causes for FMA-based slots; DX9 multiplication leaves status unused.
+// gfx1150 uses the gfx1100 VALU proxy for ADD/SUB/SUBREV/MUL and FMA slots,
+// including explicit and Compatibility status under FP_DX10_CLAMP_OFF.
+// DX9 multiplication leaves status unused.
 // DX9 retains native post-round output flushing; bit_exact_strict and
 // bit_exact_strict_with_fp_status are unqualified. Its legacy two-NaN payload priority remains
 // backend-dependent. FMAC reads old D. Literal FMA arguments contain raw FP32 bits. Pair-wide

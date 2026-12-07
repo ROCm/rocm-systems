@@ -12,10 +12,7 @@ int rj_arith_v_dual_add_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *const *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
                                         uint32_t *trapsts) {
-  if (instruction_flags) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
-  }
-  return rj_arith_v_add_f32_w32_gfx1150(flags, exec_mask, 0, d, a, b, trapsts);
+  return rj_arith_v_dual_add_f32_w32(flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
 
 // Evaluate one gfx1150 sub slot; invalid instruction fields preserve all outputs.
@@ -23,10 +20,7 @@ int rj_arith_v_dual_sub_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *const *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
                                         uint32_t *trapsts) {
-  if (instruction_flags) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
-  }
-  return rj_arith_v_sub_f32_w32_gfx1150(flags, exec_mask, 0, d, a, b, trapsts);
+  return rj_arith_v_dual_sub_f32_w32(flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
 
 // Evaluate one gfx1150 subrev slot; invalid instruction fields preserve all outputs.
@@ -34,10 +28,7 @@ int rj_arith_v_dual_subrev_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                            uint64_t instruction_flags, uint32_t *const *d,
                                            const uint32_t *const *a, const uint32_t *const *b,
                                            uint32_t *trapsts) {
-  if (instruction_flags) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
-  }
-  return rj_arith_v_subrev_f32_w32_gfx1150(flags, exec_mask, 0, d, a, b, trapsts);
+  return rj_arith_v_dual_subrev_f32_w32(flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
 
 // Evaluate one gfx1150 mul slot; invalid instruction fields preserve all outputs.
@@ -45,10 +36,7 @@ int rj_arith_v_dual_mul_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *const *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
                                         uint32_t *trapsts) {
-  if (instruction_flags) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
-  }
-  return rj_arith_v_mul_f32_w32_gfx1150(flags, exec_mask, 0, d, a, b, trapsts);
+  return rj_arith_v_dual_mul_f32_w32(flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
 
 // Evaluate one gfx1150 fmac slot; invalid instruction fields preserve all outputs.
@@ -56,11 +44,7 @@ int rj_arith_v_dual_fmac_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                          uint64_t instruction_flags, uint32_t *const *d,
                                          const uint32_t *const *a, const uint32_t *const *b,
                                          uint32_t *trapsts) {
-  if (instruction_flags) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
-  }
-  // C++ qualification conversion preserves D's pre-instruction accumulator storage.
-  return rj_arith_v_fma_f32_w32_gfx1150(flags, exec_mask, 0, d, a, b, d, trapsts);
+  return rj_arith_v_dual_fmac_f32_w32(flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
 
 // Evaluate one gfx1150 fmaak slot; invalid instruction fields preserve all outputs.
@@ -68,15 +52,8 @@ int rj_arith_v_dual_fmaak_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                           uint64_t instruction_flags, uint32_t *const *d,
                                           const uint32_t *const *a, const uint32_t *const *b,
                                           uint32_t literal, uint32_t *trapsts) {
-  if (instruction_flags) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
-  }
-  uint32_t literals[32];
-  for (auto &value : literals) {
-    value = literal;
-  }
-  const uint32_t *source = literals;
-  return rj_arith_v_fma_f32_w32_gfx1150(flags, exec_mask, 0, d, a, b, &source, trapsts);
+  return rj_arith_v_dual_fmaak_f32_w32(flags, exec_mask, instruction_flags, d, a, b, literal,
+                                       trapsts);
 }
 
 // Evaluate one gfx1150 fmamk slot; invalid instruction fields preserve all outputs.
@@ -84,15 +61,8 @@ int rj_arith_v_dual_fmamk_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                           uint64_t instruction_flags, uint32_t *const *d,
                                           const uint32_t *const *a, uint32_t literal,
                                           const uint32_t *const *b, uint32_t *trapsts) {
-  if (instruction_flags) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
-  }
-  uint32_t literals[32];
-  for (auto &value : literals) {
-    value = literal;
-  }
-  const uint32_t *source = literals;
-  return rj_arith_v_fma_f32_w32_gfx1150(flags, exec_mask, 0, d, a, &source, b, trapsts);
+  return rj_arith_v_dual_fmamk_f32_w32(flags, exec_mask, instruction_flags, d, a, literal, b,
+                                       trapsts);
 }
 
 // Retain native legacy MUL's post-round flushing and absence of Compatibility status.

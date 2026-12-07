@@ -6,31 +6,31 @@
 #include "rj_arith/detail/rj_arith_dual.h"
 #include "rj_arith/detail/rj_arith_fp.h"
 
-// Ordinary gfx1150 arithmetic already validates the numerical/status model.
+// The gfx1100 proxy shares the pre-gfx12 arithmetic and status model.
 TEST(DualGfx1150, Add) {
   rocjitsu::arith::test::check_dual(rj_arith_v_dual_add_f32_w32_gfx1150,
-                                    rj_arith_v_add_f32_w32_gfx1150, 0x40000000U, 0x40400000U,
+                                    rj_arith_v_add_f32_w32_gfx10, 0x40000000U, 0x40400000U,
                                     0x40800000U, 0x40a00000U);
 }
 
-// Ordinary gfx1150 arithmetic already validates the numerical/status model.
+// The gfx1100 proxy shares the pre-gfx12 arithmetic and status model.
 TEST(DualGfx1150, Sub) {
   rocjitsu::arith::test::check_dual(rj_arith_v_dual_sub_f32_w32_gfx1150,
-                                    rj_arith_v_sub_f32_w32_gfx1150, 0x40000000U, 0x40400000U,
+                                    rj_arith_v_sub_f32_w32_gfx10, 0x40000000U, 0x40400000U,
                                     0x40800000U, 0xbf800000U);
 }
 
-// Ordinary gfx1150 arithmetic already validates the numerical/status model.
+// The gfx1100 proxy shares the pre-gfx12 arithmetic and status model.
 TEST(DualGfx1150, Subrev) {
   rocjitsu::arith::test::check_dual(rj_arith_v_dual_subrev_f32_w32_gfx1150,
-                                    rj_arith_v_subrev_f32_w32_gfx1150, 0x40000000U, 0x40400000U,
+                                    rj_arith_v_subrev_f32_w32_gfx10, 0x40000000U, 0x40400000U,
                                     0x40800000U, 0x3f800000U);
 }
 
-// Ordinary gfx1150 arithmetic already validates the numerical/status model.
+// The gfx1100 proxy shares the pre-gfx12 arithmetic and status model.
 TEST(DualGfx1150, Mul) {
   rocjitsu::arith::test::check_dual(rj_arith_v_dual_mul_f32_w32_gfx1150,
-                                    rj_arith_v_mul_f32_w32_gfx1150, 0x40000000U, 0x40400000U,
+                                    rj_arith_v_mul_f32_w32_gfx10, 0x40000000U, 0x40400000U,
                                     0x40800000U, 0x40c00000U);
 }
 
@@ -41,7 +41,7 @@ TEST(DualGfx1150, Fmac) {
         return rj_arith_v_dual_fmac_f32_w32_gfx1150(f, e, m, d, a, b, s);
       },
       [](auto f, auto e, auto m, auto d, auto a, auto b, auto s) {
-        return rj_arith_v_fma_f32_w32_gfx1150(f, e, m, d, a, b, d, s);
+        return rj_arith_v_fma_f32_w32_gfx10(f, e, m, d, a, b, d, s);
       },
       0x40000000U, 0x40400000U, 0x40800000U, 0x41200000U);
 }
@@ -56,7 +56,7 @@ TEST(DualGfx1150, Fmaak) {
         uint32_t values[32];
         std::fill_n(values, 32, 0x40800000U);
         const uint32_t *literal = values;
-        return rj_arith_v_fma_f32_w32_gfx1150(f, e, m, d, a, b, &literal, s);
+        return rj_arith_v_fma_f32_w32_gfx10(f, e, m, d, a, b, &literal, s);
       },
       0x40000000U, 0x40400000U, 0x40800000U, 0x41200000U);
 }
@@ -71,7 +71,7 @@ TEST(DualGfx1150, Fmamk) {
         uint32_t values[32];
         std::fill_n(values, 32, 0x40800000U);
         const uint32_t *literal = values;
-        return rj_arith_v_fma_f32_w32_gfx1150(f, e, m, d, a, &literal, b, s);
+        return rj_arith_v_fma_f32_w32_gfx10(f, e, m, d, a, &literal, b, s);
       },
       0x40000000U, 0x40400000U, 0x40800000U, 0x41300000U);
 }
