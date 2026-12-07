@@ -514,7 +514,7 @@ def test_half_binary_arithmetic_modes_and_selectors(arch, name):
     vop2 = gen_float_binary16(context(arch, name, ['d'], ['a', 'b'], is_vop3=False))
     assert 'inst_.op' not in vop2 and 'RJ_ARITH_ALU_HIGH' not in vop2
     older = gen_float_binary16(context('rdna1', name, ['d'], ['a', 'b'], is_vop3=True))
-    assert 'rj_arith_' + name.lower() + '_w32_' in older
+    assert_routes_to(older, 'rj_arith_' + name.lower(), '' if name == 'V_LDEXP_F16' else '_gfx1010')
 
 
 @pytest.mark.parametrize('arch', ['rdna3', 'rdna4'])
@@ -1894,7 +1894,7 @@ def test_cdna_fp32_arithmetic_routes_guest_modes_and_state(arch):
         body = emitter(context(arch, name, ['d'], sources, is_vop3=True))
         api = 'rj_arith_' + ('v_fma_f32' if fma else name.lower())
         suffix = (
-            ('_gfx12' if name == 'V_LDEXP_F32' or fma else '_gfx1250')
+            ('_gfx12' if fma else '_gfx1250')
             if arch == 'cdna5'
             else (
                 '_gfx950'
@@ -1969,7 +1969,7 @@ def test_cdna_ldexp64_guest_policy(arch):
         context(arch, 'V_LDEXP_F64', ['d'], ['a', 'exponent'], is_vop3=True)
     )
     suffix = (
-        '_gfx12' if arch == 'cdna5' else '_gfx950' if arch == 'cdna4' else '_gfx942'
+        '_gfx1250' if arch == 'cdna5' else '_gfx950' if arch == 'cdna4' else '_gfx942'
     )
     for wave in (32, 64):
         assert f'rj_arith_v_ldexp_f64_w{wave}{suffix},' in body
@@ -2272,7 +2272,7 @@ def test_cdna_half_arithmetic_modes_and_destination(arch):
     for name in sorted(BINARY_ARITHMETIC_F16):
         body = gen_float_binary16(context(arch, name, ['d'], ['a', 'b'], is_vop3=True))
         if arch == 'cdna5':
-            suffix = '_gfx12' if name == 'V_LDEXP_F16' else '_gfx1250'
+            suffix = '_gfx1250'
         else:
             suffix = (
                 '_gfx950'
@@ -3593,8 +3593,8 @@ def test_gfx10_half_arithmetic_policy_and_sdwa(arch, suffix, vop3):
 
     for name in sorted(BINARY_ARITHMETIC_F16):
         body = gen_float_binary16(context(arch, name, ['d'], ['a', 'b'], is_vop3=vop3))
-        model = 'gfx942' if name == 'V_LDEXP_F16' else suffix
-        assert_routes_to(body, f'rj_arith_{name.lower()}', f'_{model}')
+        model = '' if name == 'V_LDEXP_F16' else f'_{suffix}'
+        assert_routes_to(body, f'rj_arith_{name.lower()}', model)
         assert ('execute_float_binary16_sdwa' in body) == (not vop3)
         assert 'execute_sdwa_float_binary16' not in body
         assert 'HalfBinaryOperation' not in body
@@ -3930,7 +3930,7 @@ def test_older_radeon_fp64_routes_and_policy(arch):
             end += 1
         body = source[match.end() : end - 1]
         suffix = (
-            '_gfx942'
+            ''
             if match[1] == 'VLdexpF64'
             else '_gfx10' if arch == 'rdna2' and match[1] == 'VFmaF64' else '_gfx950'
         )
@@ -4110,8 +4110,8 @@ def test_older_ldexp32_binding(arch):
     body = gen_older_ldexp32(
         context(arch, 'V_LDEXP_F32', ['dst'], ['a', 'b'], is_vop3=True)
     )
-    for wave in (32, 64):
-        assert f'rj_arith_v_ldexp_f32_w{wave}_gfx942,' in body
+    suffix = '' if arch.startswith('rdna') else '_gfx942'
+    assert_routes_to(body, 'rj_arith_v_ldexp_f32', suffix)
     assert 'RJ_ARITH_ALU_ABS_B' not in body
     assert 'RJ_ARITH_ALU_NEG_B' not in body
     assert '/*rdna3=*/true' in body

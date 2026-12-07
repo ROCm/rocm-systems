@@ -511,7 +511,9 @@ TEST(FpLdexpF16, SimdMatchesInheritedRounding) {
             uint32_t *d = reference, status = 0x80;
             const uint32_t exec_mask = batch & 1 ? 0xa5555555U : 0xffffffffU;
             ASSERT_EQ(call(flags, exec_mask, modifiers, &d, &x, &y, &status), RJ_ARITH_SUCCESS);
+            const uint32_t expected_status = status;
             for (uint64_t cpu : levels) {
+              status = 0x80U;
               std::copy(a, a + 32, actual);
               d = actual;
               x = actual; // Selected input aliases D, with the other half preserved.
@@ -522,7 +524,7 @@ TEST(FpLdexpF16, SimdMatchesInheritedRounding) {
                     << cpu << '/' << rounding << '/' << control << '/' << variant << '/' << batch
                     << '/' << lane;
               }
-              EXPECT_EQ(status, 0x80U);
+              EXPECT_EQ(status, expected_status);
             }
           }
         }
@@ -633,7 +635,9 @@ template <int Lanes, bool Older, typename Call> void check_ldexp_cpu_agreement(C
             uint32_t *dest = expected;
             uint32_t status = 0x12345678U;
             ASSERT_EQ(call(flags, exec_mask, mode, &dest, &source, &bp, &status), RJ_ARITH_SUCCESS);
+            const uint32_t expected_status = status;
             for (uint64_t cpu : cpus) {
+              status = 0x12345678U;
               SCOPED_TRACE(::testing::Message() << Lanes << '/' << batch << '/' << cpu << '/'
                                                 << flags << '/' << mode << '/' << exec_mask);
               std::copy_n(a, Lanes, actual);
@@ -641,7 +645,7 @@ template <int Lanes, bool Older, typename Call> void check_ldexp_cpu_agreement(C
               dest = actual;
               ASSERT_EQ(call(flags | cpu, exec_mask, mode, &dest, &source, &bp, &status),
                         RJ_ARITH_SUCCESS);
-              EXPECT_EQ(status, 0x12345678U);
+              EXPECT_EQ(status, expected_status);
               for (int lane = 0; lane < Lanes; ++lane) {
                 EXPECT_EQ(actual[lane], expected[lane]) << lane;
               }
@@ -704,14 +708,16 @@ TEST(FpLdexpF64, SimdMatchesInheritedScalar) {
             ASSERT_EQ(call(semantics | fp, exec_mask, mode, expected.v + aliasing_offset,
                            expected.v, expected.v + 2, &status),
                       RJ_ARITH_SUCCESS);
+            const uint32_t expected_status = status;
             for (uint64_t cpu : supported_cpu_levels()) {
+              status = 0x10000U;
               SCOPED_TRACE(::testing::Message() << cpu << '/' << semantics << '/' << fp << '/'
                                                 << mode << '/' << aliasing_offset);
               auto actual = input;
               ASSERT_EQ(call(cpu | semantics | fp, exec_mask, mode, actual.v + aliasing_offset,
                              actual.v, actual.v + 2, &status),
                         RJ_ARITH_SUCCESS);
-              EXPECT_EQ(status, 0x10000U);
+              EXPECT_EQ(status, expected_status);
               actual.expect_preserved(input, aliasing_offset, 2);
               for (int word = 0; word < 2; ++word) {
                 for (int lane = 0; lane < 64; ++lane) {
@@ -723,6 +729,30 @@ TEST(FpLdexpF64, SimdMatchesInheritedScalar) {
           }
         }
       }
+    }
+  }
+}
+
+TEST(FpLdexpF32, Gfx12ReportsOriginalOperandsOnAliasedWave64) {
+  using namespace rocjitsu::arith::test;
+  for (auto cpu : supported_cpu_levels()) {
+    for (uint64_t policy : {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
+                            RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+      uint32_t a[64]{}, exponent[64]{};
+      a[0] = 0x7f800001; // Inactive signaling NaN.
+      a[32] = 1;         // Gradual and inexact after halving.
+      a[63] = 0x7f7fffff;
+      exponent[32] = 0xffffffff;
+      exponent[63] = 1;
+      const uint32_t *ap = a, *bp = exponent;
+      uint32_t *d = a, status = 0x80;
+      ASSERT_EQ(rj_arith_v_ldexp_f32_w64_gfx12(cpu | policy, (1ULL << 32) | (1ULL << 63), 0,
+                                               &d, &ap, &bp, &status), RJ_ARITH_SUCCESS);
+      EXPECT_EQ(a[0], 0x7f800001u);
+      EXPECT_EQ(a[32], 0u);
+      EXPECT_EQ(a[63], 0x7f800000u);
+      EXPECT_EQ(status, 0x80u | RJ_ARITH_EXCEPTION_INPUT_DENORM | RJ_ARITH_EXCEPTION_UNDERFLOW |
+                            RJ_ARITH_EXCEPTION_OVERFLOW | RJ_ARITH_EXCEPTION_INEXACT);
     }
   }
 }

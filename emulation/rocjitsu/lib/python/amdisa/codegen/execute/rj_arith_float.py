@@ -2467,6 +2467,8 @@ def gen_float64_word(ctx: ExecuteContext) -> str | None:
             )
         )
     )
+    if ldexp and arch in ('rdna1', 'rdna2', 'cdna5'):
+        suffix = '_gfx1250' if arch == 'cdna5' else ''
     api = 'rj_arith_' + mnemonic.lower() + suffix
     wave64 = 'nullptr' if arch == 'cdna5' and legacy_preop else wave_api(api, 64)
     rounding = ', /*preop_rounding=*/true' if legacy_preop else ''
@@ -2501,14 +2503,15 @@ def gen_older_ldexp32(ctx: ExecuteContext) -> str | None:
     ):
         return None
     # The inherited LDEXP operation ignores source modifiers on its integer exponent.
+    suffix = '' if ctx.arch_name.startswith('rdna') else '_gfx942'
     return '\n'.join(
         [
             '  const uint64_t modifiers = ((inst_.abs & 1) ? RJ_ARITH_ALU_ABS_A : 0u) |',
             '      ((inst_.neg & 1) ? RJ_ARITH_ALU_NEG_A : 0u) |',
             '      (uint64_t(inst_.omod) * RJ_ARITH_ALU_OMOD_2) |',
             '      (inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u);',
-            '  amdgpu::arith::execute_float_binary32(wf, rj_arith_v_ldexp_f32_w32_gfx942,',
-            '      rj_arith_v_ldexp_f32_w64_gfx942, wf.cu().arithmetic_flags(), modifiers,',
+            f'  amdgpu::arith::execute_float_binary32(wf, rj_arith_v_ldexp_f32_w32{suffix},',
+            f'      rj_arith_v_ldexp_f32_w64{suffix}, wf.cu().arithmetic_flags(), modifiers,',
             f'      {ctx.dst_ops[0]}, {ctx.src_ops[0]}, {ctx.src_ops[1]},',
             '      /*rdna3=*/true, /*compatibility_mul=*/false);',
         ]
@@ -2588,6 +2591,8 @@ def gen_float_binary32(ctx: ExecuteContext) -> str | None:
         api = 'rj_arith_' + mnemonic.lower() + '_gfx1250'
     if arch in ('cdna3', 'cdna4') and mnemonic == 'V_LDEXP_F32':
         api += '_gfx950' if arch == 'cdna4' else '_gfx942'
+    if arch == 'cdna5' and mnemonic == 'V_LDEXP_F32':
+        api = 'rj_arith_v_ldexp_f32_gfx1250'
     calibrated_cdna4 = arch == 'cdna4' and (
         mnemonic
         in {'V_ADD_F32', 'V_SUB_F32', 'V_SUBREV_F32', 'V_MUL_F32', 'V_LDEXP_F32'}
@@ -3386,8 +3391,8 @@ def gen_float_binary16(ctx: ExecuteContext) -> str | None:
                 else '_gfx942' if arch.startswith('cdna') else ''
             )
         )
-    if arch in ('rdna1', 'rdna2') and mnemonic == 'V_LDEXP_F16':
-        api = 'rj_arith_v_ldexp_f16_gfx942'
+    if arch == 'cdna5' and mnemonic == 'V_LDEXP_F16':
+        api = 'rj_arith_v_ldexp_f16_gfx1250'
     lines = (
         cdna4_qualification_guard(
             e32_routed=not is_vop3,
