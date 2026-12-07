@@ -2672,11 +2672,11 @@ def gen_float_binary32(ctx: ExecuteContext) -> str | None:
         f'      {controls});',
     ]
     body = RjArithBody('\n'.join(lines))
-    if arch in ('rdna1', 'rdna2', 'rdna3', 'rdna3_5') and mnemonic in ('V_ADD_F32', 'V_MUL_F32'):
-        native = 'rj_arith_' + mnemonic.lower() + '_gfx10'
+    if arch.startswith('rdna') and mnemonic in ('V_ADD_F32', 'V_MUL_F32'):
+        native = 'rj_arith_' + mnemonic.lower() + ('_gfx12' if arch == 'rdna4' else '_gfx10')
         body.native_dpp = (
             f'  amdgpu::arith::execute_dpp_binary_f32(*this, wf, {wave_api(native, 32)}, '
-            f'{wave_api(native, 64)}, {dst[0]}, {src[0]}, {src[1]});\n'
+            f'{wave_api(native, 64)}, {dst[0]}, {src[0]}, {src[1]}, {str(arch != "rdna4").lower()});\n'
         )
     return body
 

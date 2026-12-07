@@ -21,7 +21,8 @@
 
 namespace {
 
-// Reporting is qualified only for gfx1201 default arithmetic, without OMOD/CLAMP.
+// The legacy numeric kernel has a restricted embedded status path. Full GFX12
+// ADD/MUL reporting is handled by binary_policy before numeric dispatch.
 template <bool Rdna3> bool mul_status_supported(uint64_t flags, uint64_t instruction_flags) {
   return !Rdna3 &&
          !(flags & (RJ_ARITH_FP_ROUND_MASK | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
@@ -306,10 +307,8 @@ int binary_wave64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags
   return RJ_ARITH_SUCCESS;
 }
 
-// Compatibility reports the shared hardware MUL classifier in every guest mode without
-// qualifying explicit mode 3 beyond its captured domain; ADD/SUB/SUBREV and selection keep
-// the inherited gfx12 causes. Source classification precedes aliased writes; DPP stores
-// and MUL range causes use different masks when row/bank controls suppress a destination.
+// Collect causes before any aliased destination writes. Gfx12 ADD/SUB/SUBREV/MUL
+// use the effective DPP destination mask; older MUL policies retain their own masks.
 template <rocjitsu::arith::Binary Op, bool Rdna3 = false, bool Gfx1250 = false>
 int binary_policy(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
                   const uint32_t *const *a, const uint32_t *const *b, uint32_t *state,
@@ -335,6 +334,8 @@ int binary_policy(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *c
   }
   constexpr bool reports_add_gfx12 =
       !Rdna3 && !Gfx1250 && (Op == Binary::Add || Op == Binary::Sub || Op == Binary::Subrev);
+  constexpr bool reports_arithmetic_gfx12 =
+      reports_add_gfx12 || (!Rdna3 && !Gfx1250 && Op == Binary::Mul);
   const bool compatibility = (!reports_add_gfx12 || state) && (!Gfx1250 || Op == Binary::Mul) &&
                              (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY;
   flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
@@ -346,12 +347,13 @@ int binary_policy(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *c
       return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
     }
   }
-  const bool report_via_policy = compatibility || (reports_add_gfx12 && reports_fp_status(flags));
+  const bool report_via_policy =
+      compatibility || (reports_arithmetic_gfx12 && reports_fp_status(flags));
   if (!report_via_policy || !exec_mask) {
-    return binary<Op, Rdna3>(reports_add_gfx12 ? without_fp_status(flags) : flags, exec_mask, mode,
-                             d, a, b, state);
+    return binary<Op, Rdna3>(reports_arithmetic_gfx12 ? without_fp_status(flags) : flags, exec_mask,
+                             mode, d, a, b, state);
   }
-  const uint64_t numeric_flags = reports_add_gfx12 ? without_fp_status(flags) : flags;
+  const uint64_t numeric_flags = reports_arithmetic_gfx12 ? without_fp_status(flags) : flags;
   if (int error = binary<Op, Rdna3>(numeric_flags, 0, mode, nullptr, nullptr, nullptr)) {
     return error;
   }

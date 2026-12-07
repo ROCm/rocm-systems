@@ -955,9 +955,9 @@ int rj_arith_v_pk_mul_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t
 // before or after scaling and leaving the operand causes INVALID and INPUT_DENORM in place;
 // CLAMP suppresses every cause. Compatibility reports this classifier in every guest mode
 // on gfx12. RDNA3 retains its inherited Compatibility classifier. Explicit gfx12
-// bit_exact_strict_with_fp_status MUL reporting is
-// qualified for nearest-even rounding, preserved denormals and no OMOD/CLAMP; other
-// guest controls and RDNA3 reporting return UNSUPPORTED_FP_STATUS. gfx12 ADD/SUB/SUBREV
+// bit_exact_strict_with_fp_status MUL reports the same classifier across guest rounding,
+// flush and output controls. DPP8/DPP16 report only qualifying destination lanes.
+// Unsuffixed RDNA3 MUL reporting returns UNSUPPORTED_FP_STATUS. gfx12 ADD/SUB/SUBREV
 // report their full ADD-family causes in strict-with-status and Compatibility for all
 // supported rounding, flush, CLAMP and OMOD settings. Their Compatibility path can
 // omit status by passing null. MUL retains its separate storage contract; modes 0–2

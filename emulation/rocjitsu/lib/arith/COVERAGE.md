@@ -490,22 +490,22 @@ FP64 forms, which remain separate instruction families.
 
 ## gfx12 dual MUL FP status
 
-Gfx12 dual MUL Compatibility classification is library-owned and retains the
-legacy FMA-style guest-policy model, including input-denormal causes beside
-NaNs. Other dual operations retain their existing Compatibility policy. This
-ownership change does not expand qualification for the strict bit-exact modes.
+The gfx1201 ordinary and dual FP32 MUL entries report INVALID, INPUT_DENORM,
+OVERFLOW, UNDERFLOW and INEXACT under the guest rounding and denormal controls.
+Wave32 dual MUL uses the pair's incoming EXEC in either slot. The dual pair
+accumulates both slots' causes into the incoming EXCP_FLAG_USER.
 
-## Older ordinary FP32 binary arithmetic
+## Ordinary FP32 binary arithmetic and DPP
 
-ADD, SUB, SUBREV and MUL on gfx90a/gfx1010/gfx1030 use the existing numerical
-models and scalar/AVX2 backends; Compatibility also uses the existing AVX-512
-paths where eligible. Loose retains the AVX2 arithmetic path. Compatibility retains
-the inherited MUL exception classifier; its qualification is separate from explicit FP-status
-semantics. SDWA retains output scaling, clamp and destination-byte placement.
-DPP can suppress all stores while Compatibility MUL still accumulates its
-execution-participating causes. Gfx908 ADD/MUL have additional status policies
-and remain a separate migration; gfx1150 vector and VOPD FP32 arithmetic share
-RDNA 3's unsuffixed exact-capable entry points (mode 2).
+Ordinary FP32 ADD/SUB/SUBREV/MUL on gfx1010, gfx1036 and gfx1100 use the
+pre-gfx12 status model. DX10_CLAMP suppresses their causes. Gfx115x VALU
+uses gfx1100 as a proxy. Gfx1201 ADD and MUL use their RDNA4 status model.
+For measured ADD/MUL DPP8 and DPP16 encodings, rj-arith routes source A and
+uses the effective destination mask for every cause and write. Source A can
+be read from a lane whose destination is excluded. Native captures cover both
+wave widths, including sparse EXEC, FI, BOUND_CTRL, and row/bank suppression.
+SDWA has separate form and placement requirements. Gfx90a retains the
+inherited Compatibility MUL classifier and gfx908 has its own status policy.
 
 ## Older native FP32 FMA
 

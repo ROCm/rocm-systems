@@ -1121,7 +1121,7 @@ TEST(ArithBridgeTest, CompatibilityMulDppSuppressesInvalid) {
   }
 }
 
-TEST(ArithBridgeTest, CompatibilityMulDppStatusIncludesWriteSuppressedLanes) {
+TEST(ArithBridgeTest, CompatibilityMulDppStatusExcludesWriteSuppressedLanes) {
   // v_mul_f32 v2, v0, v1 with DPP row_mask:2. Lane 0 overflows but cannot
   // write.
   for (uint64_t exec_mask : {0x10001ULL, 1ULL}) {
@@ -1140,7 +1140,7 @@ TEST(ArithBridgeTest, CompatibilityMulDppStatusIncludesWriteSuppressedLanes) {
     fixture.recorder->writes.clear();
     ASSERT_TRUE(
         fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).succeeded());
-    EXPECT_EQ(fixture.wave->trapsts(), 0x80000028u);
+    EXPECT_EQ(fixture.wave->trapsts(), 0x80000000u);
     for (unsigned lane = 0; lane < 32; ++lane) {
       EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 2, lane),
                 lane == 16 && (exec_mask & 0x10000) ? 0x40000000u : 0xdeadbeefu)
@@ -9331,18 +9331,12 @@ TEST(ArithBridgeTest, MulReportingPolicyPreservesDirectedNumericalExecution) {
             auto instruction = fixture.decoder->decode_window(words);
             ASSERT_TRUE(instruction.succeeded());
             fixture.recorder->writes.clear();
-            // GFX10/11 accepts directed modes. This MODE sets DX10_CLAMP,
-            // so neither reporting policy raises any causes on those targets.
-            const bool reporting_supported = rdna3 || (!rounding && !clamp);
-            const bool rejected = policy_kind == 2 && !reporting_supported;
-            EXPECT_EQ(fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
-                          .succeeded(),
-                      !rejected);
-            const bool report =
-                !rdna3 && !clamp && (policy_kind == 0 || (reporting_supported && policy_kind == 2));
+            // This MODE sets DX10_CLAMP on GFX11. GFX12 ignores the MODE bit.
+            EXPECT_TRUE(fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
+                            .succeeded());
+            const bool report = !rdna3 && !clamp && (policy_kind == 0 || policy_kind == 2);
             EXPECT_EQ(fixture.wave->trapsts(), 0x80000000u | (report ? 40u : 0u));
-            const uint32_t expected = rejected                           ? 0x7f7fffffu
-                                      : clamp                            ? 0x3f800000u
+            const uint32_t expected = clamp                              ? 0x3f800000u
                                       : policy_kind == 1 || rounding < 2 ? 0x7f800000u
                                                                          : 0x7f7fffffu;
             EXPECT_EQ(fixture.cu->read_vgpr(fixture.base(), last), expected);
@@ -9352,7 +9346,7 @@ TEST(ArithBridgeTest, MulReportingPolicyPreservesDirectedNumericalExecution) {
               EXPECT_EQ(write.bytes, 0xf);
               written |= write.lanes;
             }
-            EXPECT_EQ(written, rejected ? 0 : exec_mask);
+            EXPECT_EQ(written, exec_mask);
           }
         }
       }
@@ -20593,13 +20587,13 @@ TEST(ArithBridgeTest, Gfx908Fp32Arithmetic) {
 
 TEST(ArithBridgeTest, RdnaBinaryDppSelectsPhysicalSourceAndDestinationLanes) {
   using Family = rocjitsu::IsaFamily;
-  for (Family arch : {Family::Rdna1, Family::Rdna2, Family::Rdna3, Family::Rdna3_5}) {
+  for (Family arch : {Family::Rdna1, Family::Rdna2, Family::Rdna3, Family::Rdna3_5, Family::Rdna4}) {
     const bool gfx10 = arch == Family::Rdna1 || arch == Family::Rdna2;
     for (auto semantics :
          {ArithmeticSemantics::Compatibility, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
       BridgeFixture f(arch, 64, ArithmeticPolicy{semantics});
       ASSERT_NE(f.wave, nullptr);
-      f.wave->set_mode_raw(0x2f0);
+      f.wave->set_mode_raw(arch == Family::Rdna4 ? 0xf0 : 0x2f0);
       for (bool mul : {false, true}) {
         for (bool dpp8 : {false, true}) {
           for (bool fi : {false, true}) {

@@ -631,7 +631,7 @@ inline void execute_packed_rtz_sdwa(Inst &inst, Wavefront &wave, FloatBinary32Fu
 template <typename Inst>
 inline void execute_dpp_binary_f32(const Inst &inst, Wavefront &wave, FloatBinary32Function wave32,
                                    FloatBinary64Function wave64, const Operand &destination,
-                                   const Operand &lhs, const Operand &rhs) {
+                                   const Operand &lhs, const Operand &rhs, bool pre_gfx12) {
   const uint64_t exec = wave.exec();
   if (!exec) {
     return;
@@ -651,7 +651,7 @@ inline void execute_dpp_binary_f32(const Inst &inst, Wavefront &wave, FloatBinar
                  ((inst.dpp_modifiers_.negate & 1) ? RJ_ARITH_ALU_NEG_A : 0u) |
                  ((inst.dpp_modifiers_.negate & 2) ? RJ_ARITH_ALU_NEG_B : 0u);
   }
-  const uint64_t flags = float32_flags(wave, wave.cu().arithmetic_flags(), true);
+  const uint64_t flags = float32_flags(wave, wave.cu().arithmetic_flags(), pre_gfx12);
   RegisterAccess registers(wave);
   VectorInput32 a(registers, wave, lhs, route.source_mask);
   VectorInput32 b(registers, wave, rhs, exec);

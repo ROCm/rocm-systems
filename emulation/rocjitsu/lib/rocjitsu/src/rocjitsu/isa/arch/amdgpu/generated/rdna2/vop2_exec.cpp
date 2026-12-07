@@ -145,7 +145,7 @@ void VAddF32Vop2::execute_impl(amdgpu::Wavefront &wf) {
 RJ_NOINLINE void VAddF32Vop2::execute_modifier_impl(amdgpu::Wavefront &wf) {
   if (inst_.src0 != amdgpu::SRC_SDWA) {
     amdgpu::arith::execute_dpp_binary_f32(*this, wf, rj_arith_v_add_f32_w32_gfx10,
-                                          rj_arith_v_add_f32_w64_gfx10, vdst, src0, vsrc1);
+                                          rj_arith_v_add_f32_w64_gfx10, vdst, src0, vsrc1, true);
     return;
   }
   std::optional<StagedOperand> dpp_src0_;
@@ -371,7 +371,7 @@ void VMulF32Vop2::execute_impl(amdgpu::Wavefront &wf) {
 RJ_NOINLINE void VMulF32Vop2::execute_modifier_impl(amdgpu::Wavefront &wf) {
   if (inst_.src0 != amdgpu::SRC_SDWA) {
     amdgpu::arith::execute_dpp_binary_f32(*this, wf, rj_arith_v_mul_f32_w32_gfx10,
-                                          rj_arith_v_mul_f32_w64_gfx10, vdst, src0, vsrc1);
+                                          rj_arith_v_mul_f32_w64_gfx10, vdst, src0, vsrc1, true);
     return;
   }
   std::optional<StagedOperand> dpp_src0_;

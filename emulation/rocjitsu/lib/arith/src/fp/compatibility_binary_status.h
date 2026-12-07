@@ -57,9 +57,8 @@ inline uint32_t compatibility_mul_causes(uint32_t a, uint32_t b, uint32_t omod, 
 
 // Inspect participating source lanes before any possibly aliased destination writes.
 // On RDNA4 MUL uses the hardware classifier shared with explicit reporting
-// (fp/mul_exceptions.h): range causes follow participating EXEC lanes, while DPP row/bank
-// controls that suppress a destination also suppress that lane's INVALID, as in the inherited
-// model. RDNA3 and gfx1250 keep the inherited classifier until captures establish the flags.
+// (fp/mul_exceptions.h). DPP row/bank and source suppression exclude every cause.
+// RDNA3 and gfx1250 retain their inherited classifier on this entry.
 template <Binary Op, bool Rdna3, bool Gfx1250 = false>
 inline uint32_t compatibility_binary_causes(uint64_t flags, uint32_t exec_mask, uint32_t write_mask,
                                             uint32_t modifiers, const uint32_t *a,
@@ -74,11 +73,9 @@ inline uint32_t compatibility_binary_causes(uint64_t flags, uint32_t exec_mask, 
       const uint32_t y = alu_input_bits(b[lane], modifiers >> 1);
       causes |= compatibility_mul_causes(x, y, (modifiers >> 6) & 3, Gfx1250);
     } else if constexpr (Op == Binary::Mul) {
-      uint32_t lane_causes = mul_exceptions_f32(a[lane], b[lane], flags, modifiers);
-      if (!(write_mask & (1U << lane))) {
-        lane_causes &= ~RJ_ARITH_EXCEPTION_INVALID;
+      if (write_mask & (1U << lane)) {
+        causes |= mul_exceptions_f32(a[lane], b[lane], flags, modifiers);
       }
-      causes |= lane_causes;
     } else if constexpr (Op == Binary::Add || Op == Binary::Sub || Op == Binary::Subrev) {
       if constexpr (!Rdna3 && !Gfx1250) {
         if (write_mask & (1U << lane)) {

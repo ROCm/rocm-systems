@@ -125,7 +125,8 @@ template <int Lanes, typename Call> void check_status(Call call) {
 TEST(FpMulF32W32Gfx12, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<32, 32>(
       rj_arith_v_mul_f32_w32_gfx12, [](double x, double y) { return x * y; }, /*gfx12=*/true,
-      /*fp_status_supported=*/true, {.compatibility_reports_status = true});
+      /*fp_status_supported=*/true,
+      {.compatibility_reports_status = true, .full_status_domain = true});
   check_status<32>(rj_arith_v_mul_f32_w32_gfx12);
 }
 
@@ -140,7 +141,8 @@ TEST(FpMulF32W32Gfx11, Arithmetic) {
 TEST(FpMulF32W64Gfx12, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<32, 64>(
       rj_arith_v_mul_f32_w64_gfx12, [](double x, double y) { return x * y; }, /*gfx12=*/true,
-      /*fp_status_supported=*/true, {.compatibility_reports_status = true});
+      /*fp_status_supported=*/true,
+      {.compatibility_reports_status = true, .full_status_domain = true});
   check_status<64>(rj_arith_v_mul_f32_w64_gfx12);
 }
 
@@ -175,10 +177,8 @@ TEST(FpMulF64W64Gfx11, Arithmetic) {
       rj_arith_v_mul_f64_w64, [](double x, double y) { return x * y; }, /*gfx12=*/false);
 }
 
-// Reject unqualified status domains before touching outputs; on gfx12 Compatibility reports
-// the shared hardware classifier even where explicit mode 3 is unqualified: CLAMP suppresses
-// every cause, while an output modifier suppresses only UNDERFLOW and INEXACT and leaves the
-// operand causes in place (gfx1201 captures).
+// Gfx12 reports this classifier for every supported mode and modifier. Its
+// unsuffixed RDNA3 counterpart retains the inherited compatibility contract.
 TEST(FpMulF32, ReportingDomain) {
   using namespace rocjitsu::arith::test;
   for (uint64_t cpu : supported_cpu_levels()) {
@@ -191,7 +191,7 @@ TEST(FpMulF32, ReportingDomain) {
           r.v[1][0] = 0x40000000U;
           r.v[2][0] = 0xdeadbeefU;
           uint32_t status = 0x80000000U;
-          if (call != rj_arith_v_mul_f32_w32_gfx12 || fp || instruction_flags) {
+          if (call != rj_arith_v_mul_f32_w32_gfx12) {
             EXPECT_EQ(call(cpu | fp | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 1,
                            instruction_flags, nullptr, nullptr, nullptr, &status),
                       RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
@@ -291,12 +291,9 @@ template <int Lanes, typename Call> void check_mul_captures(Call call, bool gfx1
       SCOPED_TRACE(::testing::Message()
                    << std::hex << cpu << " mode 0x" << test.mode << ": 0x" << test.a << ", 0x"
                    << test.b << " mods 0x" << test.modifiers);
-      const bool qualified = !mul_capture_flags(test.mode) &&
-                             !(test.modifiers & (RJ_ARITH_ALU_OMOD_MASK | RJ_ARITH_ALU_CLAMP));
       for (uint64_t semantics :
            {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
-        if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS &&
-            (!gfx12 || !qualified)) {
+        if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS && !gfx12) {
           continue;
         }
         Registers<3, Lanes> r;
@@ -751,7 +748,7 @@ TEST(FpMulF16Cdna, RoundedMinimumNormal) {
   }
 }
 
-// Wave64 DPP filters INVALID by writable lanes, but classifies MUL range causes over EXEC.
+// Wave64 row selection gates both INVALID and finite range causes.
 TEST(FpMulF32Gfx12, CompatibilityDppWave64Causes) {
   using namespace rocjitsu::arith::test;
   for (auto cpu : supported_cpu_levels()) {
@@ -772,7 +769,7 @@ TEST(FpMulF32Gfx12, CompatibilityDppWave64Causes) {
       ASSERT_EQ(rj_arith_v_mul_f32_w64_gfx12(cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY, exec_mask,
                                              modifiers, r.v + 2, r.v, r.v + 1, &status),
                 RJ_ARITH_SUCCESS);
-      EXPECT_EQ(status, rows == 4 ? 0x68U : 0x69U);
+      EXPECT_EQ(status, rows == 4 ? 0x40U : 0x41U);
       for (int lane = 0; lane < 64; ++lane) {
         const uint32_t expected = rows == 4 && lane == 32   ? 0x3f800000U
                                   : rows == 8 && lane == 48 ? 0x7fc00001U
