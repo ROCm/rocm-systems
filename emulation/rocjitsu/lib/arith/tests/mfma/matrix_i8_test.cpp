@@ -9,6 +9,7 @@
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_mfma.h"
 #include "rj_arith/detail/rj_arith_wmma.h"
+#include "rj_cpu/rj_cpu.h"
 #include <array>
 #include <bit>
 #include <cstdint>
@@ -180,8 +181,8 @@ TEST(DenseIntegerMatrix, MfmaOverflowModeSaturatesSignedResults) {
           for (auto &reg : result) {
             reg.fill(test.initial);
           }
-          const uint64_t flags =
-              cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL | (saturate ? RJ_ARITH_FP16_OVFL : 0);
+          const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                                 (saturate ? RJ_ARITH_FP16_OVFL : 0);
           Entry fn = gfx950 ? rj_arith_v_mfma_i32_16x16x32_i8_w64_gfx950
                             : rj_arith_v_mfma_i32_16x16x32_i8_w64;
           ASSERT_EQ(fn(flags, 0, dst, src_a, src_b, acc), RJ_ARITH_SUCCESS);
@@ -216,7 +217,7 @@ TEST(DenseIntegerMatrix, SingleBatchBlgpBroadcastPreservedOnGfx942Only) {
   uint32_t *dst[] = {result[0].data(), result[1].data(), result[2].data(), result[3].data()};
   constexpr uint64_t blgp4 = 4ULL << RJ_ARITH_MFMA_BLGP_SHIFT;
   for (uint64_t cpu : supported_cpu_levels()) {
-    const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL;
+    const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
     ASSERT_EQ(rj_arith_v_mfma_i32_16x16x32_i8_w64(flags, blgp4, dst, src_a, src_b, acc),
               RJ_ARITH_SUCCESS);
     EXPECT_EQ(result[0][0], 32u);
@@ -265,7 +266,7 @@ TEST(DenseIntegerMatrix, MfmaK4PreservesPartiallyOverlappingAccumulators) {
             expected[d_start + reg * stride + lane] = c[reg][lane];
           }
         }
-        ASSERT_EQ(shape.entry(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL, 0, d.data(),
+        ASSERT_EQ(shape.entry(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 0, d.data(),
                               inputs.data(), inputs.data(), c.data()),
                   RJ_ARITH_SUCCESS);
         EXPECT_EQ(actual, expected);
@@ -297,8 +298,9 @@ TEST(DenseIntegerMatrix, MfmaGfx950PerPassSaturationWideShapes) {
       ref_d[r] = ref[r].data();
       ref_c[r] = ref[r].data();
     }
-    const uint64_t base_flags = RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL | RJ_ARITH_FP16_OVFL;
-    ASSERT_EQ(fn(RJ_ARITH_CPU_BASELINE | base_flags, 0, ref_d.data(), src_a, src_b, ref_c.data()),
+    const uint64_t base_flags =
+        RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | RJ_ARITH_FP16_OVFL;
+    ASSERT_EQ(fn(RJ_CPU_BASELINE | base_flags, 0, ref_d.data(), src_a, src_b, ref_c.data()),
               RJ_ARITH_SUCCESS);
     for (uint64_t cpu : supported_cpu_levels()) {
       std::array<std::array<uint32_t, 64>, OutputRegs> out;

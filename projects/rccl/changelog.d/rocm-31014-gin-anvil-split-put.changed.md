@@ -1,0 +1,1 @@
+* GIN Anvil SDMA puts of at least 4 MiB are split across SDMA queues when peers share queues, for example in a 4P16G MI450 fabric pod, so every engine carries the same bytes. Set `NCCL_GIN_ANVIL_SDMA_SPLIT_MIN_BYTES` to change the size, or to `0` to disable splitting. Layouts with a queue per peer are unchanged.

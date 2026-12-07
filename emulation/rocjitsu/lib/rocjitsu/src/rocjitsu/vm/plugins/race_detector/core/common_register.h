@@ -139,9 +139,6 @@ inline bool isFromVgpr(MemoryEventType t) {
          t == MemoryEventType::GDS_ORDERED_COUNT_SOURCE;
 }
 
-/// True if the event doesn't touch LDS — safe to trim at WAVE_COMPLETE.
-inline bool isWaveLocal(MemoryEventType t) { return !isLdsInvolved(t); }
-
 /// Default combined-counter assignment for core callers without dynamic
 /// instruction state. Runtime integration passes the exact counter explicitly.
 inline amdgpu::WaitCounterType defaultWaitCounterType(MemoryEventType t) {

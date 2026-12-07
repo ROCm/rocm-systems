@@ -32,8 +32,7 @@ int compare_with_signaling_clamp(uint64_t flags, Mask exec_mask, uint64_t mode, 
   const bool signal = ((flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY ||
                        (Constant && reporting)) &&
                       (mode & RJ_ARITH_ALU_CLAMP);
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -42,8 +41,7 @@ int compare_with_signaling_clamp(uint64_t flags, Mask exec_mask, uint64_t mode, 
       return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
     }
     // Constant masks need no arithmetic qualification; CLAMP still classifies NaNs.
-    flags =
-        (flags & ~RJ_ARITH_SEMANTICS_MASK) | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS;
+    flags = (flags & ~RJ_ARITH_SEMANTICS_MASK) | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
   }
   // No classification or scratch result is needed on the ordinary numeric path.
   if (!signal) {

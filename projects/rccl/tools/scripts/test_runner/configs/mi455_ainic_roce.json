@@ -189,6 +189,12 @@
         }
       ]
     },
+    "net_plugin_selection_mseg": {
+      "extends": "net_plugin_selection",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1"
+      }
+    },
     "net_ib_base": {
       "extends": "default",
       "is_gtest": true,
@@ -2083,6 +2089,11 @@
           "test_filter": "Register.WindowRegisterGinOnly"
         },
         {
+          "name": "Register.CommRegisterHandleOutput",
+          "description": "ncclCommRegister rejects a NULL handle pointer and returns a NULL handle for a CPU-backed buffer (NCCL PR #2433)",
+          "test_filter": "Register.CommRegisterHandleOutput"
+        },
+        {
           "name": "SendRecv.SinglePairs",
           "description": "SendRecv single pairs",
           "test_filter": "SendRecv.SinglePairs"
@@ -2096,6 +2107,11 @@
           "name": "SendRecv.SingleRankGroupedSendRecvToSelf",
           "description": "1-rank grouped send/recv to self, default env and forced 256 P2P channels per peer",
           "test_filter": "SendRecv.SingleRankGroupedSendRecvToSelf"
+        },
+        {
+          "name": "P2pMaxCtas",
+          "description": "maxCTAs bounds P2P kernel grids (comm cap not a power of two, per-call Scatter/Gather and AlltoAll cap)",
+          "test_filter": "P2pMaxCtas.*"
         },
         {
           "name": "GroupCall.Identical",
@@ -2126,6 +2142,16 @@
           "name": "NonBlocking.SingleCalls",
           "description": "NonBlocking single calls",
           "test_filter": "NonBlocking.SingleCalls"
+        },
+        {
+          "name": "NonBlocking.InvalidArgumentLeavesCommUsable",
+          "description": "NonBlocking comm stays usable after a call returns ncclInvalidArgument",
+          "test_filter": "NonBlocking.InvalidArgumentLeavesCommUsable"
+        },
+        {
+          "name": "NonBlocking.SingleRankLifecycle",
+          "description": "NonBlocking single-rank comm init, AllReduce, finalize and destroy",
+          "test_filter": "NonBlocking.SingleRankLifecycle"
         },
         {
           "name": "Standalone.SplitComms_RankCheck",
@@ -2336,6 +2362,16 @@
           "name": "CollImplInfo.ReduceScatterSymkNotReportedWhenCuMemDisabled",
           "description": "With cuMem disabled, rcclSymKGetInfo falls back to the real ReduceScatter backend and never claims SYM",
           "test_filter": "CollImplInfo.ReduceScatterSymkNotReportedWhenCuMemDisabled"
+        },
+        {
+          "name": "NonuniformHostLayout.DuplicateGpuAfterNonuniformHost",
+          "description": "NCCL 71ef2f4: init peer checks run for every rank after hosts turn out nonuniform",
+          "test_filter": "NonuniformHostLayout.DuplicateGpuAfterNonuniformHost"
+        },
+        {
+          "name": "NonuniformHostLayout.DuplicateGpuUniformHosts",
+          "description": "Duplicate GPU on one host is refused with uniform hosts",
+          "test_filter": "NonuniformHostLayout.DuplicateGpuUniformHosts"
         }
       ]
     },
@@ -3107,6 +3143,32 @@
           "description": "Concurrent AlltoAll on multiple communicators with separate streams",
           "test_filter": "UBR_AllToAllStress.ConcurrentMultiComm_MultiNode",
           "timeout": 300
+        }
+      ]
+    },
+    "ubr_multisegment_hybrid_reuse_sysmem": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 2,
+      "num_nodes": 1,
+      "num_gpus": 2,
+      "timeout": 180,
+      "env_variables": {
+        "NCCL_DEBUG_SUBSYS": "REG",
+        "NCCL_LOCAL_REGISTER": "1",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_WIN_ENABLE": "1",
+        "NCCL_ELASTIC_BUFFER_REGISTER": "1",
+        "NCCL_SYM_REUSE_SYSMEM_HANDLES": "1",
+        "RCCL_MPI_LOG_ALL_RANKS": "1"
+      },
+      "tests": [
+        {
+          "name": "UBR_MultiSegment_Symmetric_Elastic_Lsa_ReuseSysmemHandles",
+          "description": "Hybrid device+host symmetric window with NCCL_SYM_REUSE_SYSMEM_HANDLES=1: each host owner exports its POSIX fd, every rank joins the owner-fd allgather, and the LSA AllReduce stays correct",
+          "test_filter": "UBR_MultiSegment.Symmetric_Elastic_Lsa"
         }
       ]
     },
@@ -6640,6 +6702,11 @@
           "name": "NetPluginInitFail.FinalizesWhenDevicesFailsAfterInit",
           "description": "AICOMRCCL-1891 / NCCL 2.29.7: the finalize() guard must not suppress cleanup when init() succeeded and devices() failed",
           "test_filter": "NetPluginInitFail.FinalizesWhenDevicesFailsAfterInit"
+        },
+        {
+          "name": "NetPluginSplitShare.ChildInheritsNetPluginVersion",
+          "description": "AICOMRCCL-3302 / NCCL 2.32.3: a child split from a splitShare=1 parent must inherit the net plugin version (ncclNetInitFromParent copies ncclNetVer)",
+          "test_filter": "NetPluginSplitShare.ChildInheritsNetPluginVersion"
         }
       ]
     },
@@ -7286,6 +7353,56 @@
       "extends": "dda_fabric_broadcast_ll128_base",
       "num_ranks": 8,
       "num_gpus": 8
+    },
+    "net_ib_gdr_flush_mseg": {
+      "extends": "net_ib_gdr_flush",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_NET": "IB"
+      }
+    },
+    "net_ib_gdr_flush_flag_mseg": {
+      "extends": "net_ib_gdr_flush_flag",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_NET": "IB"
+      }
+    },
+    "net_ib_initialization_mseg": {
+      "extends": "net_ib_initialization",
+      "description": "The inherited NetIB_Init_PluginMatchesEnv pins IB-MSEG for NCCL_NET=IB under the switch; DefaultIsIbMseg is left out because AINIC keeps IB-CAST for an unset NCCL_NET",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_NET": "IB"
+      }
+    },
+    "net_ib_properties_mseg": {
+      "extends": "net_ib_properties",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_NET": "IB"
+      }
+    },
+    "net_ib_connection_mseg": {
+      "extends": "net_ib_connection",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_NET": "IB"
+      }
+    },
+    "net_ib_memory_mseg": {
+      "extends": "net_ib_memory",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_NET": "IB"
+      }
+    },
+    "net_ib_transfer_mseg": {
+      "extends": "net_ib_transfer",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_NET": "IB"
+      }
     }
   },
   "test_suites": [
@@ -7365,6 +7482,12 @@
       "name": "NET - Plugin selection from NCCL_NET",
       "description": "NCCL_NET name resolution guardrails: case-insensitive matching, the ROCM-IB alias, and no silent fallback to plain IB on an unknown name (single rank, no NIC required)",
       "config": "net_plugin_selection",
+      "enabled": true
+    },
+    {
+      "name": "NET - Plugin selection from NCCL_NET (IB-MSEG)",
+      "description": "The test fixture's NCCL_NET resolution under NCCL_MULTI_SEGMENT_REGISTER=1: IB and unset select IB-MSEG (IB-CAST on AINIC), so the (IB-MSEG) NET IB suites drive the IB-MSEG plugin. The library's own selection is covered by the host plugin tests (single rank, no NIC required).",
+      "config": "net_plugin_selection_mseg",
       "enabled": true
     },
     {
@@ -7803,6 +7926,12 @@
       "name": "UBR Concurrent Registration Hang Tests",
       "description": "Tests demonstrating UBR concurrent registration hang with separate buffers and fix with contiguous buffers. Includes one test expected to hang (run with timeout).",
       "config": "ubr_concurrent_reg_hang",
+      "enabled": true
+    },
+    {
+      "name": "Multi-Segment - Hybrid Window Owner FDs",
+      "description": "Hybrid device+host symmetric window run with NCCL_SYM_REUSE_SYSMEM_HANDLES=1 so the host owner-fd export and allgather run on hardware (single node, 2 ranks)",
+      "config": "ubr_multisegment_hybrid_reuse_sysmem",
       "enabled": true
     },
     {
@@ -8408,6 +8537,48 @@
       "description": "DDA fabric Broadcast LL128 two-shot data checks on 8 GPUs (fanOut=1 and default). Requires gfx1250 with MNNVL fabric DDA under UT_DDA_FABRIC_REQUIRE_INIT=1.",
       "config": "dda_fabric_broadcast_ll128_8rank",
       "enabled": true
+    },
+    {
+      "name": "GDR Flush - Whitebox ncclIbIflush (Single-Node, 2-Rank) (IB-MSEG)",
+      "description": "Whitebox coverage of the NET/IB GDR flush: dma-buf and peermem RO=0 scratchpad fence, feature-disabled fallback, and repeated-flush burst. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1). NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST. Disabled like net_ib_gdr_flush: Broadcom Thor Ultra has no matching OFED/verbs userspace.",
+      "config": "net_ib_gdr_flush_mseg",
+      "enabled": false
+    },
+    {
+      "name": "GDR Flush Flag - Default QPs (2-Node, 2-Rank) (IB-MSEG)",
+      "description": "Remote GDR flush flag (RCCL_IB_GDR_FLUSH_FLAG=1) over 2 ranks on 2 nodes. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1). NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST. Disabled like net_ib_gdr_flush_flag: gfx1250 cannot use the flag, so every case would skip.",
+      "config": "net_ib_gdr_flush_flag_mseg",
+      "enabled": false
+    },
+    {
+      "name": "NET IB - Initialization Tests (IB-MSEG)",
+      "description": "InfiniBand plugin initialization and device enumeration. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1). NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST. Disabled like net_ib_initialization: Broadcom Thor Ultra has no matching OFED/verbs userspace.",
+      "config": "net_ib_initialization_mseg",
+      "enabled": false
+    },
+    {
+      "name": "NET IB - Device Properties (IB-MSEG)",
+      "description": "InfiniBand device property queries. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1). NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST. Disabled like net_ib_properties: Broadcom Thor Ultra has no matching OFED/verbs userspace.",
+      "config": "net_ib_properties_mseg",
+      "enabled": false
+    },
+    {
+      "name": "NET IB - Connection Setup (IB-MSEG)",
+      "description": "InfiniBand connection lifecycle and rapid reconnect tests. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1). NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST. Disabled like net_ib_connection: Broadcom Thor Ultra has no matching OFED/verbs userspace.",
+      "config": "net_ib_connection_mseg",
+      "enabled": false
+    },
+    {
+      "name": "NET IB - Memory Registration (IB-MSEG)",
+      "description": "InfiniBand memory registration tests. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1). NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST. Disabled like net_ib_memory: Broadcom Thor Ultra has no matching OFED/verbs userspace.",
+      "config": "net_ib_memory_mseg",
+      "enabled": false
+    },
+    {
+      "name": "NET IB - Data Transfer (IB-MSEG)",
+      "description": "InfiniBand data transfer and stress tests. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1). NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST. Disabled like net_ib_transfer: Broadcom Thor Ultra has no matching OFED/verbs userspace.",
+      "config": "net_ib_transfer_mseg",
+      "enabled": false
     }
   ]
 }

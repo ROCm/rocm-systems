@@ -66,6 +66,10 @@ public:
     state->wait_counter_type = WaitCounterType::KMCNT;
     set_data(std::move(state));
   }
+
+  explicit StatisticsMemoryInstruction(uint8_t increment) : StatisticsMemoryInstruction() {
+    set_memory_issue_info({{WaitCounterType::KMCNT, MemoryCompletionClass::UNORDERED, increment}});
+  }
 };
 
 class StatisticsTestPipeline final : public MemoryPipeline {
@@ -140,6 +144,20 @@ TEST_F(PipelineStatisticsTest, ImmediateOutcomesSettleOwnershipAndWaitCounters) 
   EXPECT_EQ(metric("retry_attempts"), 0);
   EXPECT_EQ(metric("unavailable_attempts"), 1);
   EXPECT_TRUE(wave_->wait_counters().empty());
+}
+
+TEST_F(PipelineStatisticsTest, DeferredCompletionsRetainIndependentCounterIncrements) {
+  pipeline_.completion_outcome = MemoryAccessCompletion::Deferred;
+  ASSERT_EQ(pipeline_.issue(new StatisticsMemoryInstruction(2), *wave_), VmAccessOutcome::Complete);
+  ASSERT_EQ(pipeline_.issue(new StatisticsMemoryInstruction(1), *wave_), VmAccessOutcome::Complete);
+  EXPECT_EQ(wave_->wait_counters().kmcnt, 3);
+  EXPECT_EQ(metric("pending"), 2);
+  pipeline_.complete_next();
+  EXPECT_EQ(wave_->wait_counters().kmcnt, 1);
+  EXPECT_EQ(metric("pending"), 1);
+  pipeline_.complete_next();
+  EXPECT_TRUE(wave_->wait_counters().empty());
+  EXPECT_EQ(metric("completed"), 2);
 }
 
 TEST_F(PipelineStatisticsTest, RetriedUnavailableOperationHasOneAcceptedAndTerminalOutcome) {

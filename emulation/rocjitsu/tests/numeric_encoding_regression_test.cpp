@@ -585,8 +585,8 @@ TEST_P(OlderPackedFma, StrictQualificationAndEmptyExec) {
   const auto arch = std::get<0>(GetParam());
   const bool cdna = arch == rocjitsu::IsaFamily::Cdna1 || arch == rocjitsu::IsaFamily::Cdna2;
   for (auto semantics :
-       {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactEmpiricalAllowLoose,
-        ArithmeticSemantics::BitExactEmpiricalNoFpStatus, ArithmeticSemantics::BitExactEmpirical,
+       {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort,
+        ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus,
         ArithmeticSemantics::Compatibility}) {
     wave_->halt();
     cu_->restore_arithmetic_policy({semantics});
@@ -606,8 +606,9 @@ TEST_P(OlderPackedFma, StrictQualificationAndEmptyExec) {
         std::unique_ptr<Instruction> instruction(decode_valid(*decoder_, words.data()));
         ASSERT_NE(instruction, nullptr);
         const bool reject =
-            exec_mask && (semantics == ArithmeticSemantics::BitExactEmpiricalNoFpStatus ||
-                          semantics == ArithmeticSemantics::BitExactEmpirical);
+            exec_mask && (semantics == ArithmeticSemantics::BitExactStrictWithFpStatus ||
+                          (arch != rocjitsu::IsaFamily::Rdna3_5 &&
+                           semantics == ArithmeticSemantics::BitExactStrict));
         EXPECT_EQ(cu_->execute_instruction(instruction.get(), *wave_).failed(), reject);
         EXPECT_EQ(cu_->read_vgpr_storage(wave_->vgpr_alloc().base + 4, 0),
                   exec_mask && !reject ? 0x42004200U : 0x3c003c00U);
@@ -668,14 +669,17 @@ TEST_P(OlderRadeonMixed, ArithmeticAndSourceFormats) {
                 initial);
         }
       }
-      // Half inputs survive even when MODE disables half denormals.
+      // Older gfx10 retains preserve_half_denormals=true; gfx1150 honors guest MODE like gfx1100.
+      const bool preserves_half_denorms = std::get<0>(GetParam()) != rocjitsu::IsaFamily::Rdna3_5;
       put(0, 1);
       put(1, 0x4b800000); // 2^24 times the smallest half gives one.
       put(2, 0);
-      check({opcode, 0x0c0a0300}, expected(0x3f800000, 0x3c00, 0xdeadbeef));
-      // FP32 output honors FP32 input flushing; half output preserves FP32 inputs too.
+      check({opcode, 0x0c0a0300}, preserves_half_denorms ? expected(0x3f800000, 0x3c00, 0xdeadbeef)
+                                                         : expected(0, 0, 0xdeadbeef));
+      // FP32 output honors FP32 input flushing; only gfx10 preserves FP32 inputs on half output.
       put(1, 0x7e800000); // 2^126 times the smallest FP32 gives half encoding 2.
-      check({opcode, 0x040a0300}, expected(0, 2, 0xdeadbeef));
+      check({opcode, 0x040a0300},
+            preserves_half_denorms ? expected(0, 2, 0xdeadbeef) : expected(0, 0, 0xdeadbeef));
       wave_->set_mode_raw(destination ? 4 : 1); // Destination-specific upward rounding.
       put(0, 0x3f800000);
       put(1, 0x3f800000);
@@ -692,9 +696,10 @@ TEST_P(OlderRadeonMixed, ArithmeticAndSourceFormats) {
 
 TEST_P(OlderRadeonMixed, StrictQualificationAndEmptyExec) {
   using amdgpu::ArithmeticSemantics;
+  const auto arch = std::get<0>(GetParam());
   for (auto semantics :
-       {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactEmpiricalAllowLoose,
-        ArithmeticSemantics::BitExactEmpiricalNoFpStatus, ArithmeticSemantics::BitExactEmpirical,
+       {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort,
+        ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus,
         ArithmeticSemantics::Compatibility}) {
     wave_->halt();
     cu_->restore_arithmetic_policy({semantics});
@@ -711,8 +716,9 @@ TEST_P(OlderRadeonMixed, StrictQualificationAndEmptyExec) {
       std::unique_ptr<Instruction> instruction(decode_valid(*decoder_, words.data()));
       ASSERT_NE(instruction, nullptr);
       const bool reject =
-          exec_mask && (semantics == ArithmeticSemantics::BitExactEmpiricalNoFpStatus ||
-                        semantics == ArithmeticSemantics::BitExactEmpirical);
+          exec_mask && (semantics == ArithmeticSemantics::BitExactStrictWithFpStatus ||
+                        (arch != rocjitsu::IsaFamily::Rdna3_5 &&
+                         semantics == ArithmeticSemantics::BitExactStrict));
       EXPECT_EQ(cu_->execute_instruction(instruction.get(), *wave_).failed(), reject);
       EXPECT_EQ(cu_->read_vgpr_storage(wave_->vgpr_alloc().base + 4, 0),
                 exec_mask && !reject ? 0x40400000U : 0xdeadbeefU);
@@ -767,8 +773,8 @@ TEST_P(Cdna2Mixed, ArithmeticAndPreservedStorage) {
 TEST_P(Cdna2Mixed, SemanticsAndEmptyExec) {
   using amdgpu::ArithmeticSemantics;
   for (auto semantics :
-       {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactEmpiricalAllowLoose,
-        ArithmeticSemantics::BitExactEmpiricalNoFpStatus, ArithmeticSemantics::BitExactEmpirical,
+       {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort,
+        ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus,
         ArithmeticSemantics::Compatibility}) {
     wave_->halt();
     cu_->restore_arithmetic_policy({semantics});
@@ -785,8 +791,8 @@ TEST_P(Cdna2Mixed, SemanticsAndEmptyExec) {
       std::unique_ptr<Instruction> instruction(decode_valid(*decoder_, words.data()));
       ASSERT_NE(instruction, nullptr);
       const bool reject =
-          exec_mask && (semantics == ArithmeticSemantics::BitExactEmpiricalNoFpStatus ||
-                        semantics == ArithmeticSemantics::BitExactEmpirical);
+          exec_mask && (semantics == ArithmeticSemantics::BitExactStrict ||
+                        semantics == ArithmeticSemantics::BitExactStrictWithFpStatus);
       EXPECT_EQ(cu_->execute_instruction(instruction.get(), *wave_).failed(), reject);
       EXPECT_EQ(cu_->read_vgpr_storage(wave_->vgpr_alloc().base + 4, 0),
                 exec_mask && !reject ? 0x40400000U : 0xdeadbeefU);
@@ -860,8 +866,8 @@ TEST_P(Cdna1Mixed, ArithmeticAndPreservedStorage) {
 TEST_P(Cdna1Mixed, SemanticsAndEmptyExec) {
   using amdgpu::ArithmeticSemantics;
   for (auto semantics :
-       {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactEmpiricalAllowLoose,
-        ArithmeticSemantics::BitExactEmpiricalNoFpStatus, ArithmeticSemantics::BitExactEmpirical,
+       {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort,
+        ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus,
         ArithmeticSemantics::Compatibility}) {
     wave_->halt();
     cu_->restore_arithmetic_policy({semantics});
@@ -878,8 +884,8 @@ TEST_P(Cdna1Mixed, SemanticsAndEmptyExec) {
       std::unique_ptr<Instruction> instruction(decode_valid(*decoder_, words.data()));
       ASSERT_NE(instruction, nullptr);
       const bool reject =
-          exec_mask && (semantics == ArithmeticSemantics::BitExactEmpiricalNoFpStatus ||
-                        semantics == ArithmeticSemantics::BitExactEmpirical);
+          exec_mask && (semantics == ArithmeticSemantics::BitExactStrict ||
+                        semantics == ArithmeticSemantics::BitExactStrictWithFpStatus);
       EXPECT_EQ(cu_->execute_instruction(instruction.get(), *wave_).failed(), reject);
       EXPECT_EQ(cu_->read_vgpr_storage(wave_->vgpr_alloc().base + 4, 0),
                 exec_mask && !reject ? 0x40400000U : 0xdeadbeefU);
@@ -1178,8 +1184,8 @@ TEST_P(OlderHalfFma, QualificationAndInactiveExec) {
   const uint32_t fma_opcode = cdna ? 518 : arch == rocjitsu::IsaFamily::Rdna3_5 ? 584 : 843;
   using amdgpu::ArithmeticSemantics;
   for (auto semantics :
-       {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactEmpiricalAllowLoose,
-        ArithmeticSemantics::BitExactEmpiricalNoFpStatus, ArithmeticSemantics::BitExactEmpirical,
+       {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort,
+        ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus,
         ArithmeticSemantics::Compatibility}) {
     wave_->halt();
     ASSERT_FALSE(cu_->has_active_wfs());
@@ -1189,8 +1195,9 @@ TEST_P(OlderHalfFma, QualificationAndInactiveExec) {
     put(0, 0x3c00);
     put(1, 0x3c00);
     put(2, 0x3c00);
-    const bool strict = semantics == ArithmeticSemantics::BitExactEmpiricalNoFpStatus ||
-                        semantics == ArithmeticSemantics::BitExactEmpirical;
+    const bool strict =
+        semantics == ArithmeticSemantics::BitExactStrictWithFpStatus ||
+        (arch != rocjitsu::IsaFamily::Rdna3_5 && semantics == ArithmeticSemantics::BitExactStrict);
     for (bool suppressed : {false, true}) {
       if (cdna && suppressed) {
         continue; // These CDNA native VOP3 forms have no DPP encoding.
@@ -1440,8 +1447,8 @@ TEST_P(OlderPackedHalf, StrictQualificationAndEmptyExec) {
                               ? 0xd3800000U
                               : 0xcc000000U;
   for (auto semantics :
-       {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactEmpiricalAllowLoose,
-        ArithmeticSemantics::BitExactEmpiricalNoFpStatus, ArithmeticSemantics::BitExactEmpirical,
+       {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort,
+        ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus,
         ArithmeticSemantics::Compatibility}) {
     wave_->halt();
     cu_->restore_arithmetic_policy({semantics});
@@ -1457,8 +1464,9 @@ TEST_P(OlderPackedHalf, StrictQualificationAndEmptyExec) {
       std::unique_ptr<Instruction> instruction(decode_valid(*decoder_, words.data()));
       ASSERT_NE(instruction, nullptr);
       const bool reject =
-          exec_mask && (semantics == ArithmeticSemantics::BitExactEmpiricalNoFpStatus ||
-                        semantics == ArithmeticSemantics::BitExactEmpirical);
+          exec_mask && (semantics == ArithmeticSemantics::BitExactStrictWithFpStatus ||
+                        (std::get<0>(GetParam()) != rocjitsu::IsaFamily::Rdna3_5 &&
+                         semantics == ArithmeticSemantics::BitExactStrict));
       EXPECT_EQ(cu_->execute_instruction(instruction.get(), *wave_).failed(), reject);
       EXPECT_EQ(cu_->read_vgpr_storage(wave_->vgpr_alloc().base + 4, 0),
                 exec_mask && !reject ? 0x42004200U : 0xdeadbeefU);
@@ -1576,8 +1584,8 @@ TEST_P(OlderHalfSelection, QualificationAndInactiveExec) {
                                                                : rdna3_5::kVMinF16Vop2;
   using amdgpu::ArithmeticSemantics;
   for (auto semantics :
-       {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactEmpiricalAllowLoose,
-        ArithmeticSemantics::BitExactEmpiricalNoFpStatus, ArithmeticSemantics::BitExactEmpirical,
+       {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactBestEffort,
+        ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus,
         ArithmeticSemantics::Compatibility}) {
     wave_->halt();
     cu_->restore_arithmetic_policy({semantics});
@@ -1595,8 +1603,9 @@ TEST_P(OlderHalfSelection, QualificationAndInactiveExec) {
         std::unique_ptr<Instruction> instruction(decode_valid(*decoder_, words.data()));
         ASSERT_NE(instruction, nullptr);
         const bool rejected =
-            exec_mask && (semantics == ArithmeticSemantics::BitExactEmpiricalNoFpStatus ||
-                          semantics == ArithmeticSemantics::BitExactEmpirical);
+            exec_mask && (semantics == ArithmeticSemantics::BitExactStrictWithFpStatus ||
+                          (arch != rocjitsu::IsaFamily::Rdna3_5 &&
+                           semantics == ArithmeticSemantics::BitExactStrict));
         EXPECT_EQ(cu_->execute_instruction(instruction.get(), *wave_).failed(), rejected);
         EXPECT_EQ(cu_->read_vgpr(wave_->vgpr_alloc().base + 4, 0),
                   exec_mask && !rejected && !suppressed ? (cdna ? 0x3c00U : 0xdead3c00U)

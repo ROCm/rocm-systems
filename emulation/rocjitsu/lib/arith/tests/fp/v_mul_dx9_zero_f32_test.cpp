@@ -104,7 +104,7 @@ template <int Lanes, typename Call> void check_instruction(Call call) {
 
             int result = call(flags, exec_mask, instruction_flags, r.v + aliasing_offset, r.v,
                               r.v + 2, &fp_status);
-            if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+            if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
               EXPECT_EQ(result, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
               r.expect_preserved(input, 0, 0);
               EXPECT_EQ(fp_status, 0x80000000U);
@@ -155,8 +155,8 @@ template <typename Call> void check_zero_lanes(Call call) {
         const uint32_t *ap[] = {x}, *bp[] = {y};
         uint32_t *dp[] = {d};
         uint32_t fp_status = 0;
-        ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS | flush, ~0U,
-                       instruction_flags, dp, ap, bp, &fp_status),
+        ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | flush, ~0U, instruction_flags,
+                       dp, ap, bp, &fp_status),
                   RJ_ARITH_SUCCESS);
         for (int lane = 0; lane < 32; ++lane) {
           if (lane % 4 == 3) {
@@ -198,9 +198,9 @@ template <typename Call> void check_subnormal_lane(Call call) {
       const uint32_t *ap[] = {a}, *bp[] = {b};
       uint32_t *dp[] = {d};
       uint32_t fp_status = 0;
-      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS | flush, ~0U, 0, dp,
-                     ap, bp, &fp_status),
-                RJ_ARITH_SUCCESS);
+      ASSERT_EQ(
+          call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | flush, ~0U, 0, dp, ap, bp, &fp_status),
+          RJ_ARITH_SUCCESS);
       for (int lane = 0; lane < 32; ++lane) {
         uint32_t expected =
             lane != subnormal_lane

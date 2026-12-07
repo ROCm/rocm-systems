@@ -618,8 +618,8 @@ TEST(ServerReplies, LinksOfANegativeGpuCountAreNone) {
   g_negative_links = false;
 }
 
-// Job IDs the C API takes (char job_id[64]) and names that fit RDC's buffers
-// reach the library; others fail with RDC_ST_BAD_PARAMETER before it.
+// Job IDs the C API takes (char job_id[64]) and names that fit RDC's buffers, without
+// control characters, reach the library; others fail with RDC_ST_BAD_PARAMETER before it.
 TEST(ServerReplies, JobCallsTakeOnlyJobIdsThatFitTheCApi) {
   const std::string longest(63, 'j');
   const std::string rejected[] = {std::string(64, 'j'), "a\nb", "tab\there",
@@ -658,7 +658,8 @@ TEST(ServerReplies, JobCallsTakeOnlyJobIdsThatFitTheCApi) {
 
 TEST(ServerReplies, GroupsTakeOnlyNamesThatFitRdcsBuffers) {
   const std::string longest(RDC_MAX_STR_LENGTH - 1, 'g');
-  const std::string rejected[] = {std::string(RDC_MAX_STR_LENGTH, 'g'), std::string("nul\0in", 6)};
+  const std::string rejected[] = {std::string(RDC_MAX_STR_LENGTH, 'g'), std::string("nul\0in", 6),
+                                  "a\nb", "esc\x1b[31m", "del\x7f"};
   for (const std::string& name : rejected) {
     in_child([&] {
       RdcAPIServiceImpl service;
@@ -677,23 +678,26 @@ TEST(ServerReplies, GroupsTakeOnlyNamesThatFitRdcsBuffers) {
       EXPECT_EQ(g_calls, 0) << "the library got a name of " << name.size() << " bytes";
     });
   }
-  in_child([&] {
-    RdcAPIServiceImpl service;
-    ::grpc::ServerContext context;
-    ::rdc::CreateGpuGroupRequest gpu_request;
-    ::rdc::CreateGpuGroupResponse gpu_reply;
-    gpu_request.set_group_name(longest);
-    ASSERT_TRUE(service.CreateGpuGroup(&context, &gpu_request, &gpu_reply).ok());
-    EXPECT_EQ(gpu_reply.status(), RDC_ST_OK);
-    EXPECT_EQ(g_name, longest);
-    ::rdc::CreateFieldGroupRequest field_request;
-    ::rdc::CreateFieldGroupResponse field_reply;
-    field_request.set_field_group_name(longest);
-    field_request.add_field_ids(RDC_FI_GPU_CLOCK);
-    ASSERT_TRUE(service.CreateFieldGroup(&context, &field_request, &field_reply).ok());
-    EXPECT_EQ(field_reply.status(), RDC_ST_OK);
-    EXPECT_EQ(g_name, longest);
-  });
+  // The longest name, and one with spaces and a non-ASCII UTF-8 character
+  for (const std::string& name : {longest, std::string("rack 1 calf\xc3\xa9")}) {
+    in_child([&] {
+      RdcAPIServiceImpl service;
+      ::grpc::ServerContext context;
+      ::rdc::CreateGpuGroupRequest gpu_request;
+      ::rdc::CreateGpuGroupResponse gpu_reply;
+      gpu_request.set_group_name(name);
+      ASSERT_TRUE(service.CreateGpuGroup(&context, &gpu_request, &gpu_reply).ok());
+      EXPECT_EQ(gpu_reply.status(), RDC_ST_OK);
+      EXPECT_EQ(g_name, name);
+      ::rdc::CreateFieldGroupRequest field_request;
+      ::rdc::CreateFieldGroupResponse field_reply;
+      field_request.set_field_group_name(name);
+      field_request.add_field_ids(RDC_FI_GPU_CLOCK);
+      ASSERT_TRUE(service.CreateFieldGroup(&context, &field_request, &field_reply).ok());
+      EXPECT_EQ(field_reply.status(), RDC_ST_OK);
+      EXPECT_EQ(g_name, name);
+    });
+  }
 }
 
 // The diagnostic replies are streams, which only a server can write: the
