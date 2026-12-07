@@ -974,7 +974,7 @@ class SetValueCommands:
             )
         return section_entry
 
-    def _configure_ampp_from_file(self, args, file_path, gpu_bdf, gpu_id):
+    def _configure_ampp_from_file(self, args, file_path, gpu_bdf, gpu_id, multiple_devices=False):
         # Restores every writable profile for this GPU's entry from a
         # `amd-smi static --ampp --json`-shaped file (--ampp-configure @<path>).
         # That file's top level is `{"gpu_data": [{"gpu": <int>, "ampp": {...}}, ...]}`
@@ -1004,6 +1004,9 @@ class SetValueCommands:
                 "ampp_configure",
                 f"No writable AMPP profiles with staged fields found in '{file_path}'.",
             )
+            if multiple_devices:
+                self.logger.store_multiple_device_output()
+                return
             self.logger.print_output()
             self.logger.clear_multiple_devices_output()
             return
@@ -1052,6 +1055,9 @@ class SetValueCommands:
                 self.helpers.error_collector.record_library_error(e.get_error_code())
 
         self.logger.store_output(args.gpu, "ampp_configure", results)
+        if multiple_devices:
+            self.logger.store_multiple_device_output()
+            return
         self.logger.print_output()
         self.logger.clear_multiple_devices_output()
 
@@ -1076,7 +1082,7 @@ class SetValueCommands:
         ]
 
     def _apply_power_stabilization_params(
-        self, args, parsed, source_file=None, prefix_messages=None
+        self, args, parsed, source_file=None, prefix_messages=None, multiple_devices=False
     ):
         # Apply one parameter per call, in order; the core API performs no
         # rollback, so stop at the first failure (matches its own semantics).
@@ -1131,6 +1137,9 @@ class SetValueCommands:
             results.append(f"Applied {applied}/{total} parameters from '{source_file}'")
 
         self.logger.store_output(args.gpu, "power_stabilization_configure", results)
+        if multiple_devices:
+            self.logger.store_multiple_device_output()
+            return results
         self.logger.print_output()
         self.logger.clear_multiple_devices_output()
         return results
@@ -1221,7 +1230,9 @@ class SetValueCommands:
                 file_path, gpu_bdf, gpu_id, allow_not_applicable=True
             )
 
-    def _configure_power_stabilization_from_file(self, args, file_path, gpu_bdf, gpu_id):
+    def _configure_power_stabilization_from_file(
+        self, args, file_path, gpu_bdf, gpu_id, multiple_devices=False
+    ):
         # Restores Power Stabilization settings for this GPU's entry from a
         # `amd-smi static --power-stabilization --json`-shaped file
         # (--power-stabilization-configure @<path>). That file's top level is
@@ -1242,6 +1253,9 @@ class SetValueCommands:
                 f"Power Stabilization is 'N/A' (not supported) for GPU {gpu_id} in "
                 f"'{file_path}'; skipping.",
             )
+            if multiple_devices:
+                self.logger.store_multiple_device_output()
+                return
             self.logger.print_output()
             self.logger.clear_multiple_devices_output()
             return
@@ -1252,13 +1266,20 @@ class SetValueCommands:
                 "power_stabilization_configure",
                 f"No settable Power Stabilization fields found in '{file_path}' for GPU {gpu_id}.",
             )
+            if multiple_devices:
+                self.logger.store_multiple_device_output()
+                return
             self.logger.print_output()
             self.logger.clear_multiple_devices_output()
             return
 
         note = self._power_stabilization_npm_note(args, f"@{file_path}")
         self._apply_power_stabilization_params(
-            args, parsed, source_file=file_path, prefix_messages=note
+            args,
+            parsed,
+            source_file=file_path,
+            prefix_messages=note,
+            multiple_devices=multiple_devices,
         )
 
     def set_gpu(
@@ -1474,6 +1495,9 @@ class SetValueCommands:
                             result,
                             code=AmdSmiExitCode.DEVICE_INTERFACE_UNAVAILABLE,
                         )
+                        if multiple_devices:
+                            self.logger.store_multiple_device_output()
+                            return
                         self.logger.print_output()
                         self.logger.clear_multiple_devices_output()
                         return
@@ -1504,6 +1528,9 @@ class SetValueCommands:
                                 result,
                                 code=AmdSmiExitCode.INVALID_PARAMETER_VALUE,
                             )
+                            if multiple_devices:
+                                self.logger.store_multiple_device_output()
+                                return
                             self.logger.print_output()
                             self.logger.clear_multiple_devices_output()
                             return
@@ -1529,6 +1556,9 @@ class SetValueCommands:
                                 result,
                                 code=AmdSmiExitCode.INVALID_PARAMETER_VALUE,
                             )
+                            if multiple_devices:
+                                self.logger.store_multiple_device_output()
+                                return
                             self.logger.print_output()
                             self.logger.clear_multiple_devices_output()
                             return
@@ -1544,6 +1574,9 @@ class SetValueCommands:
                     )
                     self.logger.store_output(args.gpu, "fan", result)
                     self.helpers.error_collector.record_library_error(e.get_error_code())
+                    if multiple_devices:
+                        self.logger.store_multiple_device_output()
+                        return
                     self.logger.print_output()
                     self.logger.clear_multiple_devices_output()
                     return
@@ -1553,6 +1586,9 @@ class SetValueCommands:
                     "fan",
                     f"Successfully set fan speed to {hw_value} RPM/PWM ({fan_percentage}%)",
                 )
+                if multiple_devices:
+                    self.logger.store_multiple_device_output()
+                    return
                 self.logger.print_output()
                 self.logger.clear_multiple_devices_output()
                 return
@@ -1577,6 +1613,9 @@ class SetValueCommands:
                         .replace(" ", "")
                     )
                     print(f"\nPerformance Level Options:\n\t{perf_options}\n")
+                    if multiple_devices:
+                        self.logger.store_multiple_device_output()
+                        return
                     self.logger.print_output()
                     self.logger.clear_multiple_devices_output()
                     return
@@ -1584,6 +1623,9 @@ class SetValueCommands:
                 self.logger.store_output(
                     args.gpu, "perflevel", f"Successfully set performance level {args.perf_level}"
                 )
+                if multiple_devices:
+                    self.logger.store_multiple_device_output()
+                    return
                 self.logger.print_output()
                 self.logger.clear_multiple_devices_output()
                 return
@@ -1618,6 +1660,9 @@ class SetValueCommands:
                             f"Invalid profile: {args.profile}\n\nAvailable profiles: {available_str}",
                             code=int(AmdSmiExitCode.INVALID_PARAMETER_VALUE),
                         )
+                        if multiple_devices:
+                            self.logger.store_multiple_device_output()
+                            return
                         self.logger.print_output()
                         self.logger.clear_multiple_devices_output()
                         return
@@ -1652,10 +1697,16 @@ class SetValueCommands:
                         self.logger, args.gpu, "profile", error_msg, exception=e
                     )
                     print(f"\nAvailable Power Profiles:\n\t{available_str}\n")
+                    if multiple_devices:
+                        self.logger.store_multiple_device_output()
+                        return
                     self.logger.print_output()
                     self.logger.clear_multiple_devices_output()
                     return
 
+                if multiple_devices:
+                    self.logger.store_multiple_device_output()
+                    return
                 self.logger.print_output()
                 self.logger.clear_multiple_devices_output()
                 return
@@ -1674,6 +1725,9 @@ class SetValueCommands:
                         f"[{e.get_error_info(detailed=False)}] Unable to enable performance determinism and set GFX clock frequency to {args.perf_determinism} MHz",
                         exception=e,
                     )
+                    if multiple_devices:
+                        self.logger.store_multiple_device_output()
+                        return
                     self.logger.print_output()
                     self.logger.clear_multiple_devices_output()
                     return
@@ -1683,6 +1737,9 @@ class SetValueCommands:
                     "perfdeterminism",
                     f"Successfully enabled performance determinism and set GFX clock frequency to {args.perf_determinism} MHz",
                 )
+                if multiple_devices:
+                    self.logger.store_multiple_device_output()
+                    return
                 self.logger.print_output()
                 self.logger.clear_multiple_devices_output()
                 return
@@ -1737,6 +1794,9 @@ class SetValueCommands:
                             f"Invalid accelerator configuration {args.compute_partition}",
                             code=int(AmdSmiExitCode.INVALID_PARAMETER_VALUE),
                         )
+                        if multiple_devices:
+                            self.logger.store_multiple_device_output()
+                            return
                         self.logger.print_output()
                         self.logger.clear_multiple_devices_output()
                         return
@@ -1746,6 +1806,9 @@ class SetValueCommands:
                         "accelerator_partition",
                         f"Successfully set accelerator partition to {user_requested_partition_args}",
                     )
+                    if multiple_devices:
+                        self.logger.store_multiple_device_output()
+                        return
                     self.logger.print_output()
                     self.logger.clear_multiple_devices_output()
                     return
@@ -1771,6 +1834,9 @@ class SetValueCommands:
                     self.helpers.store_device_error(
                         self.logger, args.gpu, "accelerator_partition", out, exception=e
                     )
+                    if multiple_devices:
+                        self.logger.store_multiple_device_output()
+                        return
                     self.logger.print_output()
                     self.logger.clear_multiple_devices_output()
                     return
@@ -1822,14 +1888,18 @@ class SetValueCommands:
                     if e.get_error_code() == amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_NO_PERM:
                         out = "[AMDSMI_STATUS_NO_PERM] Command requires elevation"
                         self.logger.store_output(args.gpu, "memory_partition", out)
-                        self.logger.print_output()
-                        self.logger.clear_multiple_devices_output()
+                        if not multiple_devices:
+                            self.logger.print_output()
+                            self.logger.clear_multiple_devices_output()
                         raise PermissionError("Command requires elevation") from e
                     elif e.get_error_code() == amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_INVAL:
                         print(f"Valid Memory partition Modes: {memory_dict['caps']}\n")
                         self.helpers.store_device_error(
                             self.logger, args.gpu, "memory_partition", out, exception=e
                         )
+                        if multiple_devices:
+                            self.logger.store_multiple_device_output()
+                            return
                         self.logger.print_output()
                         self.logger.clear_multiple_devices_output()
                         return
@@ -1837,10 +1907,16 @@ class SetValueCommands:
                         self.helpers.store_device_error(
                             self.logger, args.gpu, "memory_partition", out, exception=e
                         )
+                        if multiple_devices:
+                            self.logger.store_multiple_device_output()
+                            return
                         self.logger.print_output()
                         self.logger.clear_multiple_devices_output()
                         return
                 self.logger.store_output(args.gpu, "memory_partition", out)
+                if multiple_devices:
+                    self.logger.store_multiple_device_output()
+                    return
                 self.logger.print_output()
                 self.logger.clear_multiple_devices_output()
                 return
@@ -1871,6 +1947,9 @@ class SetValueCommands:
                         f"[{e.get_error_info(detailed=False)}] Unable to set soc pstate dpm policy to {args.soc_pstate}",
                         exception=e,
                     )
+                    if multiple_devices:
+                        self.logger.store_multiple_device_output()
+                        return
                     self.logger.print_output()
                     self.logger.clear_multiple_devices_output()
                     return
@@ -1879,6 +1958,9 @@ class SetValueCommands:
                     "socpstate",
                     f"Successfully set soc pstate dpm policy to {args.soc_pstate}",
                 )
+                if multiple_devices:
+                    self.logger.store_multiple_device_output()
+                    return
                 self.logger.print_output()
                 self.logger.clear_multiple_devices_output()
                 return
@@ -1909,6 +1991,9 @@ class SetValueCommands:
                         f"[{e.get_error_info(detailed=False)}] Unable to set XGMI per-link power down policy to {args.xgmi_plpd}",
                         exception=e,
                     )
+                    if multiple_devices:
+                        self.logger.store_multiple_device_output()
+                        return
                     self.logger.print_output()
                     self.logger.clear_multiple_devices_output()
                     return
@@ -1917,6 +2002,9 @@ class SetValueCommands:
                     "xgmiplpd",
                     f"Successfully set XGMI per-link power down policy to {args.xgmi_plpd}",
                 )
+                if multiple_devices:
+                    self.logger.store_multiple_device_output()
+                    return
                 self.logger.print_output()
                 self.logger.clear_multiple_devices_output()
                 return
@@ -1952,6 +2040,9 @@ class SetValueCommands:
                     self.helpers.store_device_error(
                         self.logger, args.gpu, "clk_level", results_clk_lvl, exception=e
                     )
+                    if multiple_devices:
+                        self.logger.store_multiple_device_output()
+                        return
                     self.logger.print_output()
                     self.logger.clear_multiple_devices_output()
                     return
@@ -1973,6 +2064,9 @@ class SetValueCommands:
                         self.helpers.store_device_error(
                             self.logger, args.gpu, "clk_level", results_clk_lvl, exception=e
                         )
+                        if multiple_devices:
+                            self.logger.store_multiple_device_output()
+                            return
                         self.logger.print_output()
                         self.logger.clear_multiple_devices_output()
                         return
@@ -1993,6 +2087,9 @@ class SetValueCommands:
                         self.helpers.store_device_error(
                             self.logger, args.gpu, "clk_level", results_clk_lvl, exception=e
                         )
+                        if multiple_devices:
+                            self.logger.store_multiple_device_output()
+                            return
                         self.logger.print_output()
                         self.logger.clear_multiple_devices_output()
                         return
@@ -2023,6 +2120,9 @@ class SetValueCommands:
                         results_clk_lvl,
                         code=int(AmdSmiExitCode.INVALID_PARAMETER_VALUE),
                     )
+                    if multiple_devices:
+                        self.logger.store_multiple_device_output()
+                        return
                     self.logger.print_output()
                     self.logger.clear_multiple_devices_output()
                     return
@@ -2049,6 +2149,9 @@ class SetValueCommands:
                         self.helpers.store_device_error(
                             self.logger, args.gpu, "clk_level", results_clk_lvl, exception=e
                         )
+                        if multiple_devices:
+                            self.logger.store_multiple_device_output()
+                            return
                         self.logger.print_output()
                         self.logger.clear_multiple_devices_output()
                         return
@@ -2076,10 +2179,16 @@ class SetValueCommands:
                         self.helpers.store_device_error(
                             self.logger, args.gpu, "clk_level", results_clk_lvl, exception=e
                         )
+                        if multiple_devices:
+                            self.logger.store_multiple_device_output()
+                            return
                         self.logger.print_output()
                         self.logger.clear_multiple_devices_output()
                         return
                 self.logger.store_output(args.gpu, "clk_level", results_clk_lvl)
+                if multiple_devices:
+                    self.logger.store_multiple_device_output()
+                    return
                 self.logger.print_output()
                 self.logger.clear_multiple_devices_output()
                 return
@@ -2099,10 +2208,16 @@ class SetValueCommands:
                         f"[{e.get_error_info(detailed=False)}] Unable to set ptl status to {args.ptl_status}",
                         exception=e,
                     )
+                    if multiple_devices:
+                        self.logger.store_multiple_device_output()
+                        return
                     self.logger.print_output()
                     self.logger.clear_multiple_devices_output()
                     return
                 self.logger.store_output(args.gpu, "ptlstatus", result)
+                if multiple_devices:
+                    self.logger.store_multiple_device_output()
+                    return
                 self.logger.print_output()
                 self.logger.clear_multiple_devices_output()
                 return
@@ -2134,10 +2249,16 @@ class SetValueCommands:
                         f"[{e.get_error_info(detailed=False)}] Unable to set PTL format to {requested_str}",
                         exception=e,
                     )
+                    if multiple_devices:
+                        self.logger.store_multiple_device_output()
+                        return
                     self.logger.print_output()
                     self.logger.clear_multiple_devices_output()
                     return
                 self.logger.store_output(args.gpu, "ptlformat", result)
+                if multiple_devices:
+                    self.logger.store_multiple_device_output()
+                    return
                 self.logger.print_output()
                 self.logger.clear_multiple_devices_output()
                 return
@@ -2190,6 +2311,9 @@ class SetValueCommands:
                         f"Invalid clock type {args.clk_limit.clk_type}",
                         code=int(AmdSmiExitCode.INVALID_PARAMETER_VALUE),
                     )
+                    if multiple_devices:
+                        self.logger.store_multiple_device_output()
+                        return
                     self.logger.print_output()
                     self.logger.clear_multiple_devices_output()
                     return
@@ -2208,6 +2332,9 @@ class SetValueCommands:
                         bound_error,
                         code=int(AmdSmiExitCode.INVALID_PARAMETER_VALUE),
                     )
+                    if multiple_devices:
+                        self.logger.store_multiple_device_output()
+                        return
                     self.logger.print_output()
                     self.logger.clear_multiple_devices_output()
                     return
@@ -2272,6 +2399,9 @@ class SetValueCommands:
                         f"[{e.get_error_info(detailed=False)}] Unable to change {args.clk_limit.lim_type} of {args.clk_limit.clk_type} to {args.clk_limit.val}MHz",
                         exception=e,
                     )
+                if multiple_devices:
+                    self.logger.store_multiple_device_output()
+                    return
                 self.logger.print_output()
                 self.logger.clear_multiple_devices_output()
                 return
@@ -2305,6 +2435,9 @@ class SetValueCommands:
                         f"[{e.get_error_info(detailed=False)}] Unable to set {args.clk_limit.lim_type} of {args.clk_limit.clk_type} to {args.clk_limit.val}MHz",
                         exception=e,
                     )
+                if multiple_devices:
+                    self.logger.store_multiple_device_output()
+                    return
                 self.logger.print_output()
                 self.logger.clear_multiple_devices_output()
                 return
@@ -2328,6 +2461,9 @@ class SetValueCommands:
                 self.logger.store_output(
                     args.gpu, "clk_limit", f"Clock limit is already set to {val}MHz{snapped_suffix}"
                 )
+            if multiple_devices:
+                self.logger.store_multiple_device_output()
+                return
             self.logger.print_output()
             self.logger.clear_multiple_devices_output()
             return
@@ -2353,11 +2489,17 @@ class SetValueCommands:
                     f"[{e.get_error_info(detailed=False)}] Unable to set process isolation to {status_string}",
                     exception=e,
                 )
+                if multiple_devices:
+                    self.logger.store_multiple_device_output()
+                    return
                 self.logger.print_output()
                 self.logger.clear_multiple_devices_output()
                 return
 
             self.logger.store_output(args.gpu, "process_isolation", result)
+            if multiple_devices:
+                self.logger.store_multiple_device_output()
+                return
             self.logger.print_output()
             self.logger.clear_multiple_devices_output()
             return
@@ -2386,6 +2528,9 @@ class SetValueCommands:
                         f"Invalid index {args.mem_carveout}. Valid range: 0-{len(options) - 1}",
                         code=int(AmdSmiExitCode.INVALID_PARAMETER_VALUE),
                     )
+                    if multiple_devices:
+                        self.logger.store_multiple_device_output()
+                        return
                     self.logger.print_output()
                     self.logger.clear_multiple_devices_output()
                     return
@@ -2398,6 +2543,9 @@ class SetValueCommands:
                         "mem_carveout",
                         f"VRAM carveout is already set to [{args.mem_carveout}] {description}",
                     )
+                    if multiple_devices:
+                        self.logger.store_multiple_device_output()
+                        return
                     self.logger.print_output()
                     self.logger.clear_multiple_devices_output()
                     return
@@ -2412,7 +2560,10 @@ class SetValueCommands:
                     "Takes effect after the next reboot — "
                     "current VRAM size still reflects the previous boot.",
                 )
-                self.logger.print_output()
+                if multiple_devices:
+                    self.logger.store_multiple_device_output()
+                else:
+                    self.logger.print_output()
                 self.helpers.prompt_reboot()
 
             except amdsmi_exception.AmdSmiLibraryException as e:
@@ -2441,9 +2592,13 @@ class SetValueCommands:
                         f"[{e.get_error_info(detailed=False)}] Unable to set VRAM carveout to index {args.mem_carveout}",
                         exception=e,
                     )
-                self.logger.print_output()
+                if multiple_devices:
+                    self.logger.store_multiple_device_output()
+                else:
+                    self.logger.print_output()
 
-            self.logger.clear_multiple_devices_output()
+            if not multiple_devices:
+                self.logger.clear_multiple_devices_output()
             return
 
         if getattr(args, "ampp_activate", None):
@@ -2454,6 +2609,9 @@ class SetValueCommands:
                     "ampp_activate",
                     f"Successfully activated AMPP profile {args.ampp_activate}",
                 )
+                if multiple_devices:
+                    self.logger.store_multiple_device_output()
+                    return
                 self.logger.print_output()
                 self.logger.clear_multiple_devices_output()
                 return
@@ -2479,13 +2637,22 @@ class SetValueCommands:
                     self.logger, args.gpu, "ampp_activate", error_msg, exception=e
                 )
                 print(f"\nValid AMPP Profiles: [{available_str}]\n")
+                if multiple_devices:
+                    self.logger.store_multiple_device_output()
+                    return
                 self.logger.print_output()
                 self.logger.clear_multiple_devices_output()
                 return
 
         if getattr(args, "ampp_configure", None):
             if args.ampp_configure.file_path is not None:
-                self._configure_ampp_from_file(args, args.ampp_configure.file_path, gpu_bdf, gpu_id)
+                self._configure_ampp_from_file(
+                    args,
+                    args.ampp_configure.file_path,
+                    gpu_bdf,
+                    gpu_id,
+                    multiple_devices=multiple_devices,
+                )
                 return
 
             profile_name = args.ampp_configure.profile_name
@@ -2499,6 +2666,9 @@ class SetValueCommands:
                     f"Successfully configured AMPP profile {profile_name}"
                     + (f" ({field_str})" if field_str else " (no fields staged)"),
                 )
+                if multiple_devices:
+                    self.logger.store_multiple_device_output()
+                    return
                 self.logger.print_output()
                 self.logger.clear_multiple_devices_output()
                 return
@@ -2524,6 +2694,9 @@ class SetValueCommands:
                     self.logger, args.gpu, "ampp_configure", error_msg, exception=e
                 )
                 print(f"\nWritable AMPP Profiles: [{available_str}]\n")
+                if multiple_devices:
+                    self.logger.store_multiple_device_output()
+                    return
                 self.logger.print_output()
                 self.logger.clear_multiple_devices_output()
                 return
@@ -2547,6 +2720,9 @@ class SetValueCommands:
                     out,
                     code=int(AmdSmiExitCode.INVALID_PARAMETER_VALUE),
                 )
+                if multiple_devices:
+                    self.logger.store_multiple_device_output()
+                    return
                 self.logger.print_output()
                 self.logger.clear_multiple_devices_output()
                 return
@@ -2555,8 +2731,9 @@ class SetValueCommands:
                 if e.get_error_code() == amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_NO_PERM:
                     out = "[AMDSMI_STATUS_NO_PERM] Command requires elevation"
                     self.logger.store_output(args.gpu, "accelerator_partition_mem_alloc_mode", out)
-                    self.logger.print_output()
-                    self.logger.clear_multiple_devices_output()
+                    if not multiple_devices:
+                        self.logger.print_output()
+                        self.logger.clear_multiple_devices_output()
                     raise PermissionError("Command requires elevation") from e
                 else:
                     self.helpers.store_device_error(
@@ -2566,10 +2743,16 @@ class SetValueCommands:
                         out,
                         exception=e,
                     )
+                    if multiple_devices:
+                        self.logger.store_multiple_device_output()
+                        return
                     self.logger.print_output()
                     self.logger.clear_multiple_devices_output()
                     return
             self.logger.store_output(args.gpu, "accelerator_partition_mem_alloc_mode", out)
+            if multiple_devices:
+                self.logger.store_multiple_device_output()
+                return
             self.logger.print_output()
             self.logger.clear_multiple_devices_output()
             return
@@ -2577,7 +2760,11 @@ class SetValueCommands:
         if getattr(args, "power_stabilization_configure", None) is not None:
             if args.power_stabilization_configure.file_path is not None:
                 self._configure_power_stabilization_from_file(
-                    args, args.power_stabilization_configure.file_path, gpu_bdf, gpu_id
+                    args,
+                    args.power_stabilization_configure.file_path,
+                    gpu_bdf,
+                    gpu_id,
+                    multiple_devices=multiple_devices,
                 )
                 return
             attempted = " ".join(
@@ -2586,7 +2773,10 @@ class SetValueCommands:
             )
             note = self._power_stabilization_npm_note(args, attempted)
             self._apply_power_stabilization_params(
-                args, args.power_stabilization_configure.tokens, prefix_messages=note
+                args,
+                args.power_stabilization_configure.tokens,
+                prefix_messages=note,
+                multiple_devices=multiple_devices,
             )
             return
 
