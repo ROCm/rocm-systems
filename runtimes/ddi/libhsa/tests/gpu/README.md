@@ -14,6 +14,10 @@ then waits for successful reinitialization.
 
 The discovery probe checks result widths and compares extension support,
 ISA enumeration, wavefronts and queue limits against agent properties.
+The agent probe also checks versioned table prefixes against their legacy
+layouts. The signal probe reopens an IPC signal in a fresh process and
+observes a GPU barrier completion through both handles.
+
 The queue probe exercises counted handles, mixed descriptor outcomes,
 priority, CU masks and SDMA completion through the public interface.
 
