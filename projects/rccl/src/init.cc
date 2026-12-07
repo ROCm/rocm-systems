@@ -5151,6 +5151,21 @@ static ncclResult_t setCommAbortFlags(ncclComm_t comm, int value) {
   return ncclSuccess;
 }
 
+// The host-hierarchical children were split with splitShare = 0, so a sync of the comm's deviceStream does not wait
+// for their kernels. Their abort flags must stay raised until these syncs return.
+static ncclResult_t syncHostHierChildren(ncclComm_t comm) {
+  ncclResult_t ret = ncclSuccess;
+  ncclComm_t hierChildren[2];
+  rcclHostHierLock(comm);
+  const int nHierChildren = rcclHostHierChildren(comm, hierChildren);
+  for (int i = 0; i < nHierChildren; i++) {
+    const ncclResult_t res = ncclStrongStreamSynchronize(&hierChildren[i]->sharedRes->deviceStream);
+    if (res != ncclSuccess && ret == ncclSuccess) ret = res;
+  }
+  rcclHostHierUnlock(comm);
+  return ret;
+}
+
 static ncclResult_t commRevokeAsync(struct ncclAsyncJob* job_) {
   struct ncclCommRevokeAsyncJob* job = (struct ncclCommRevokeAsyncJob*)job_;
   ncclComm_t comm = job->comm;
@@ -5162,6 +5177,7 @@ static ncclResult_t commRevokeAsync(struct ncclAsyncJob* job_) {
 
   NCCLCHECKGOTO(ncclStrongStreamSynchronize(&comm->sharedRes->hostStream), res, exit);
   NCCLCHECKGOTO(ncclStrongStreamSynchronize(&comm->sharedRes->deviceStream), res, exit);
+  NCCLCHECKGOTO(syncHostHierChildren(comm), res, exit);
 
   NCCLCHECKGOTO(ncclCommPollEventCallbacks(comm, /*waitSome=*/true), res, exit);
   NCCLCHECKGOTO(ncclCommPollCallbacks(comm, /*waitSome=*/false), res, exit);
@@ -5465,6 +5481,7 @@ ncclResult_t ncclCommShrink_impl(ncclComm_t comm, int* excludeRanksList, int exc
     for (int i = 0; i < nHierChildren; i++) hierChildren[i]->ddaDisabledAfterAbort = true;
     NCCLCHECKGOTO(setCommAbortFlags(comm, 1), res, exit);
     NCCLCHECKGOTO(ncclStrongStreamSynchronize(&comm->sharedRes->deviceStream), res, exit);
+    NCCLCHECKGOTO(syncHostHierChildren(comm), res, exit);
     if (__atomic_load_n(&comm->revokedFlag, __ATOMIC_ACQUIRE) && comm->localPersistentRefs != 0) {
       setChildAbortFlags(comm, 0u);
       COMPILER_ATOMIC_STORE(comm->abortFlag, 0u, std::memory_order_release);
