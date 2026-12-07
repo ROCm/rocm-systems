@@ -151,19 +151,30 @@ def main():
                 continue
             print(
                 "%-18s flush_inputs=%-5s lanes=%5d  repair=%5d  share=%6.2f%%"
-                % (name, flush, result["lanes"], result["bad"], 100 * result["bad_share"])
+                % (
+                    name,
+                    flush,
+                    result["lanes"],
+                    result["bad"],
+                    100 * result["bad_share"],
+                )
             )
         result = census(name, False)
         if result:
             print(
                 "%-18s   operand mix: nonfinite %.2f%%  subnormal %.2f%%"
-                % (name, 100 * result["nonfinite_operand_share"],
-                   100 * result["subnormal_operand_share"])
+                % (
+                    name,
+                    100 * result["nonfinite_operand_share"],
+                    100 * result["subnormal_operand_share"],
+                )
             )
         histogram = status_histogram(name, manifest)
         if histogram:
             total, counts = histogram
-            shown = ", ".join("0x%02x:%.1f%%" % (v, 100 * n / total) for v, n in counts[:8])
+            shown = ", ".join(
+                "0x%02x:%.1f%%" % (v, 100 * n / total) for v, n in counts[:8]
+            )
             print("%-18s   hw status over %d lane-modes: %s" % (name, total, shown))
         print()
     return 0
