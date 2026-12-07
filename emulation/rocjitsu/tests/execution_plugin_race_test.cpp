@@ -29,6 +29,7 @@
 #include "rocjitsu/vm/plugins/race_detector/core/interval_set.h"
 #include "rocjitsu/vm/plugins/race_detector/plugin.h"
 #include "util/diagnostic.h"
+#include "util/log.h"
 #include "util/result.h"
 #include "util/simd_control.h"
 #include "util/simd_test_hooks.h"
@@ -62,6 +63,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <format>
 #include <functional>
 #include <iterator>
@@ -398,6 +401,33 @@ protected:
     state->per_lane_lds_addr[0] = address;
     state->cluster_multicast = cluster_mcast_mask != 0;
     state->cluster_mcast_mask = cluster_mcast_mask;
+    TestMemoryInstruction inst(std::move(state),
+                               {{WaitCounterType::ASYNCCNT, MemoryCompletionClass::ASYNC_LOAD}});
+    fixture.plugin_group_->onAmdgpuBeforeExecuteInstruction(waves[wave]->pc, inst, *waves[wave]);
+    fixture.plugin_group_->onAmdgpuMemoryAccessRouted({}, inst, *waves[wave]);
+    return sink->str().find("RACE ", previous) != std::string::npos;
+  }
+
+  /// Issue a Direct-to-LDS write of one dword per lane, as an async load to
+  /// LDS does, and report whether it produced a race. Lane i writes at
+  /// addresses[i]; kInvalidLdsAddress is a lane with no LDS destination.
+  bool dtl_write_lanes(int wave, std::span<const uint32_t> addresses) {
+    waves[wave]->pc += 16;
+    const size_t previous = sink->str().size();
+    auto state = std::make_unique<VectorMemState>(GLOBAL_MEM);
+    state->elem_size = sizeof(uint32_t);
+    state->num_elems = 1;
+    state->is_load = true;
+    state->lds_dst = true;
+    state->lds_per_lane_addr = true;
+    state->wf_size = waves[wave]->wf_size();
+    state->per_lane_lds_addr.fill(kInvalidLdsAddress);
+    for (size_t lane = 0; lane < addresses.size(); ++lane) {
+      state->per_lane_lds_addr[lane] = addresses[lane];
+    }
+    const uint64_t lanes = (uint64_t{1} << addresses.size()) - 1;
+    state->exec_mask = lanes;
+    state->lane_mask = lanes;
     TestMemoryInstruction inst(std::move(state),
                                {{WaitCounterType::ASYNCCNT, MemoryCompletionClass::ASYNC_LOAD}});
     fixture.plugin_group_->onAmdgpuBeforeExecuteInstruction(waves[wave]->pc, inst, *waves[wave]);
@@ -2927,6 +2957,16 @@ std::string report_since(const StringSink &sink, size_t previous) {
   return sink.str().substr(previous);
 }
 
+/// The number of times `needle` occurs in `text`.
+int occurrences_of(std::string_view text, std::string_view needle) {
+  int count = 0;
+  for (size_t at = text.find(needle); at != std::string_view::npos;
+       at = text.find(needle, at + needle.size())) {
+    ++count;
+  }
+  return count;
+}
+
 TEST_F(TensorDmaRaceTest, TensorcntWaitBeforeSignalIsSafe) {
   const BarrierRound round = workgroup_round(0);
   tensor_load(0, {{.address = 0, .bytes = 16}});
@@ -3109,6 +3149,775 @@ TEST_F(ClusterRoundRaceTest, ClusterRoundOrdersEachWorkgroupAtItsWaits) {
   EXPECT_NE(report.find("type=LDS access=read"), std::string::npos) << report;
   EXPECT_NE(report.find("wave=1 lane=0"), std::string::npos) << report;
 }
+
+// --- Direct-to-LDS loads with several lanes ---
+
+// One instruction-wide load reports the lane whose bytes conflict.
+TEST_F(TensorDmaRaceTest, MultiLaneDtlReportsTheConflictingLane) {
+  ASSERT_FALSE(ds_read(1, 84)); // Under lane 5 only.
+  const std::array<uint32_t, 8> lanes{64, 68, 72, 76, 80, 84, 88, 92};
+  const size_t previous = sink->str().size();
+  EXPECT_TRUE(dtl_write_lanes(0, lanes));
+  const std::string report = report_since(*sink, previous);
+  EXPECT_EQ(occurrences_of(report, "RACE "), 1) << report;
+  EXPECT_EQ(occurrences_of(report, "type=LDS access=write reg=84 wave=0 lane=5 "), 1) << report;
+  EXPECT_EQ(occurrences_of(report, "write-after-read (WAR)"), 1) << report;
+}
+
+// Every lane is checked against pending reads before any lane is checked
+// against pending writes, so a WAR on a later lane is reported rather than a
+// WAW on an earlier one.
+TEST_F(TensorDmaRaceTest, MultiLaneDtlWarOnALaterLaneIsReportedBeforeWawOnAnEarlierOne) {
+  ASSERT_FALSE(ds_write(1, 68)); // Under lane 1.
+  ASSERT_FALSE(ds_read(1, 88));  // Under lane 6.
+  const std::array<uint32_t, 8> lanes{64, 68, 72, 76, 80, 84, 88, 92};
+  const size_t previous = sink->str().size();
+  EXPECT_TRUE(dtl_write_lanes(0, lanes));
+  const std::string report = report_since(*sink, previous);
+  EXPECT_EQ(occurrences_of(report, "RACE "), 1) << report;
+  EXPECT_EQ(occurrences_of(report, "type=LDS access=write reg=88 wave=0 lane=6 "), 1) << report;
+  EXPECT_EQ(occurrences_of(report, "write-after-read (WAR)"), 1) << report;
+  EXPECT_EQ(occurrences_of(report, "write-after-write (WAW)"), 0) << report;
+}
+
+// A pending read beside a lane's bytes, in the same 16-byte chunk, is not a
+// conflict; nor is one between two scattered lanes.
+TEST_F(TensorDmaRaceTest, MultiLaneDtlNearMissIsNotARace) {
+  ASSERT_FALSE(ds_read(1, 68));
+  ASSERT_FALSE(ds_write(1, 76));
+  const std::array<uint32_t, 3> lanes{64, 72, 80};
+  EXPECT_FALSE(dtl_write_lanes(0, lanes));
+  // The load's own bytes are tracked: another wave's read of lane 1's races.
+  const size_t previous = sink->str().size();
+  EXPECT_TRUE(ds_read(1, 72));
+  const std::string report = report_since(*sink, previous);
+  EXPECT_EQ(occurrences_of(report, "type=LDS access=read reg=72 wave=1 lane=0 "), 1) << report;
+}
+
+// A lane with no valid LDS destination writes nothing, and the lanes around
+// it are still tracked.
+TEST_F(TensorDmaRaceTest, MultiLaneDtlSkipsALaneWithoutADestination) {
+  const std::array<uint32_t, 3> lanes{64, kInvalidLdsAddress, 72};
+  EXPECT_FALSE(dtl_write_lanes(0, lanes));
+  EXPECT_EQ(detector().liveLdsWriteEvents(), 1u);
+  EXPECT_FALSE(ds_read(1, 68));
+  EXPECT_FALSE(ds_read(1, 0));
+  EXPECT_TRUE(ds_read(1, 64));
+}
+
+// --- Cluster loads to LDS (cluster_load_async_to_lds_*) ---
+
+/// Two workgroups of one cluster, at ranks 0 and 1, each with two waves and
+/// its own LDS allocation and race detector. Cluster loads are decoded
+/// cluster_load_async_to_lds_b32 instructions, executed and routed as the
+/// simulator does, with the multicast mask in M0.
+///
+/// A multicast load returns data only to the waves that requested it, each
+/// into its own workgroup's LDS (CDNA5 ISA 10.7), so each workgroup's detector
+/// sees only the loads its own waves issue.
+class ClusterLoadRaceTest : public ClusterRoundRaceTest {
+protected:
+  /// Bytes of LDS allocated to each workgroup.
+  static constexpr uint32_t kLdsBytes = 256;
+  /// The loads' destination tile, as an offset into the workgroup's LDS.
+  static constexpr uint32_t kTile = 64;
+  /// Mask bits for the two ranks (CDNA5 ISA 10.7: M0[n] selects workgroup n).
+  static constexpr uint32_t kRank0 = 0b01;
+  static constexpr uint32_t kRank1 = 0b10;
+  static constexpr uint32_t kBothRanks = kRank0 | kRank1;
+
+  void SetUp() override {
+    ASSERT_NO_FATAL_FAILURE(ClusterRoundRaceTest::SetUp());
+    // Distinct PC ranges, so a report in one wave never deduplicates another's.
+    uint64_t pc = 0x10000;
+    for (uint32_t workgroup = 0; workgroup < 2; ++workgroup) {
+      const uint32_t lds_base = fixture.cu()->allocate_lds(kLdsBytes);
+      for (Wavefront *wave : members(workgroup)) {
+        wave->set_lds_base(lds_base);
+        wave->set_lds_size(kLdsBytes);
+        wave->set_cluster_info(/*rank=*/workgroup, /*size=*/2);
+        wave->pc = pc;
+        pc += 0x10000;
+        // s0:s1 is the loads' global base address.
+        fixture.cu()->write_sgpr(wave->sgpr_alloc().base, 0x10000u);
+        fixture.cu()->write_sgpr(wave->sgpr_alloc().base + 1, 0);
+      }
+    }
+    ASSERT_NE(waves[0]->lds_base(), peers[0]->lds_base());
+  }
+
+  std::array<Wavefront *, 2> &members(uint32_t workgroup) { return workgroup == 0 ? waves : peers; }
+
+  Wavefront &wave(uint32_t workgroup, uint32_t index) { return *members(workgroup)[index]; }
+
+  /// The LDS address of `offset` in `workgroup`'s allocation, as reports name it.
+  uint32_t lds_address(uint32_t workgroup, uint32_t offset) {
+    return members(workgroup)[0]->lds_base() + offset;
+  }
+
+  WaveRaceState &race_state_of(Wavefront &wave) {
+    return *static_cast<RaceWavefrontState *>(wave.plugin_state(plugin->slot_index()))->race_state;
+  }
+
+  const RaceDetector &detector_of(uint32_t workgroup) {
+    const auto *state = static_cast<const RaceWavefrontState *>(
+        members(workgroup)[0]->plugin_state(plugin->slot_index()));
+    return *state->race_state->getDetector();
+  }
+
+  /// Execute cluster_load_async_to_lds_b32 in `wave` with M0 = `m0`: lane i of
+  /// `lanes` loads one dword to `offset + 4 * i` in the wave's LDS. Returns
+  /// the report text the load produced.
+  std::string cluster_load(Wavefront &wave, uint32_t m0, uint32_t offset = kTile,
+                           uint32_t lanes = 1,
+                           uint16_t opcode = cdna5::kClusterLoadAsyncToLdsB32Vglobal) {
+    ComputeUnitCore &cu = *fixture.cu();
+    const uint32_t vgprs = wave.vgpr_alloc().base;
+    for (uint32_t lane = 0; lane < lanes; ++lane) {
+      cu.write_vgpr(vgprs, lane, lane * 4);              // v0: global offset.
+      cu.write_vgpr(vgprs + 1, lane, offset + lane * 4); // v1: LDS destination.
+    }
+    wave.set_exec(lanes == 32 ? ~uint32_t{0} : (uint64_t{1} << lanes) - 1);
+    wave.set_m0(m0);
+    const auto words = cdna5::build_vglobal(opcode, {.saddr = 0, .vdst = 1, .vaddr = 0});
+    auto instruction = decoder->decode_window(words);
+    EXPECT_TRUE(instruction.succeeded());
+    if (!instruction.succeeded()) {
+      return {};
+    }
+    wave.pc += 16;
+    const size_t previous = sink->str().size();
+    fixture.plugin_group_->onAmdgpuBeforeExecuteInstruction(wave.pc, *instruction.value(), wave);
+    EXPECT_TRUE(cu.execute_instruction(instruction.value().get(), wave).succeeded());
+    EXPECT_EQ(
+        test::ComputeUnitTestAccess::route_memory_inst(cu, std::move(instruction.value()), wave),
+        VmAccessOutcome::Complete);
+    wave.set_exec(1);
+    return report_since(*sink, previous);
+  }
+
+  /// A one-lane DS read (or write) of the dword at `offset` in the wave's
+  /// workgroup's LDS. Returns the report text it produced.
+  std::string ds(Wavefront &wave, uint32_t offset, bool is_load = true) {
+    const size_t previous = sink->str().size();
+    ds_access(wave, wave.lds_base() + offset, is_load);
+    return report_since(*sink, previous);
+  }
+
+  void wait_asynccnt_of(Wavefront &wave, uint16_t count) {
+    execute_wait(*fixture.plugin_group_, wave, 0xbfca0000u | count);
+  }
+
+  /// A workgroup barrier in `workgroup`, as the simulator reports s_barrier.
+  void workgroup_barrier(uint32_t workgroup) {
+    const BarrierRound round = workgroup_round(next_generation[workgroup]++);
+    for (Wavefront *wave : members(workgroup)) {
+      fixture.plugin_group_->onAmdgpuBarrierSignaled(*wave, round);
+    }
+    complete(round, members(workgroup));
+    for (Wavefront *wave : members(workgroup)) {
+      fixture.plugin_group_->onAmdgpuBarrierWaitPassed(*wave, round);
+    }
+  }
+
+  /// A cluster barrier: wave 0 of each workgroup signals, and every wave of
+  /// the cluster waits (CDNA5 ISA 5.6.6).
+  void cluster_barrier() {
+    const BarrierRound round = cluster_round(next_cluster_generation++);
+    fixture.plugin_group_->onAmdgpuBarrierSignaled(*waves[0], round);
+    fixture.plugin_group_->onAmdgpuBarrierSignaled(*peers[0], round);
+    std::array<Wavefront *, 4> all{waves[0], waves[1], peers[0], peers[1]};
+    complete(round, all);
+    for (Wavefront *wave : all) {
+      fixture.plugin_group_->onAmdgpuBarrierWaitPassed(*wave, round);
+    }
+  }
+
+  /// Expect `report` to be exactly one LDS race of `kind` ("read-after-write
+  /// (RAW)", ...) at `offset` of `workgroup`'s LDS, reported by `wave_index`
+  /// at `lane`.
+  void expect_one_race(const std::string &report, std::string_view kind, std::string_view access,
+                       uint32_t workgroup, uint32_t offset, int wave_index, int lane) {
+    EXPECT_EQ(occurrences_of(report, "RACE "), 1) << report;
+    EXPECT_EQ(occurrences_of(report, kind), 1) << report;
+    EXPECT_EQ(
+        occurrences_of(report,
+                       std::format("type=LDS access={} reg={} wave={} lane={} wg={},0,0 ", access,
+                                   lds_address(workgroup, offset), wave_index, lane, workgroup)),
+        1)
+        << report;
+  }
+
+  static constexpr std::string_view kRaw = "read-after-write (RAW)";
+  static constexpr std::string_view kWar = "write-after-read (WAR)";
+  static constexpr std::string_view kWaw = "write-after-write (WAW)";
+
+  std::array<uint64_t, 2> next_generation{};
+  uint64_t next_cluster_generation = 0;
+};
+
+/// Run a cluster load whose mask is `m0` in a process of its own, and exit
+/// with 0 if the load logged no warning. The process is fresh, so a warning
+/// that is logged once per process cannot have been used up by another test.
+#define EXPECT_CLUSTER_LOAD_LOGS_NO_WARNING(m0)                                                    \
+  do {                                                                                             \
+    GTEST_FLAG_SET(death_test_style, "threadsafe");                                                \
+    EXPECT_EXIT(                                                                                   \
+        {                                                                                          \
+          util::Logger::set_runtime_level(util::Logger::Level::WARN);                              \
+          testing::internal::CaptureStderr();                                                      \
+          cluster_load(wave(0, 0), (m0));                                                          \
+          const std::string log = testing::internal::GetCapturedStderr();                          \
+          std::fputs(log.c_str(), stderr);                                                         \
+          std::_Exit(log.find("[rj warn]") == std::string::npos && !HasFailure() ? 0 : 1);         \
+        },                                                                                         \
+        testing::ExitedWithCode(0), "");                                                           \
+  } while (false)
+
+// A mask that selects another workgroup of the cluster is the ordinary use of
+// a multicast load, and the detector models it in full: the other workgroup
+// receives the data through its own request (CDNA5 ISA 10.7). Nothing is
+// ignored, so nothing is warned about.
+TEST_F(ClusterLoadRaceTest, MaskSelectingAPeerLogsNoWarning) {
+  EXPECT_CLUSTER_LOAD_LOGS_NO_WARNING(kBothRanks);
+}
+
+TEST_F(ClusterLoadRaceTest, PeerOnlyMaskLogsNoWarning) {
+  EXPECT_CLUSTER_LOAD_LOGS_NO_WARNING(kRank1);
+}
+
+// The mask is M0[15:0]; M0[16] selects the early timeout and is not part of
+// it (CDNA5 ISA 10.7).
+TEST_F(ClusterLoadRaceTest, DecodedLoadTakesItsMaskFromM0) {
+  constexpr uint32_t kEarlyTimeout = 1u << 16;
+  EXPECT_EQ(cluster_load(wave(0, 0), kEarlyTimeout | kBothRanks), "");
+  EXPECT_EQ(detector_of(0).liveLdsWriteEvents(), 1u);
+  expect_one_race(ds(wave(0, 1), kTile), kRaw, "read", /*workgroup=*/0, kTile, /*wave=*/1,
+                  /*lane=*/0);
+}
+
+// With only the timeout bit set the mask is zero: an ordinary load.
+TEST_F(ClusterLoadRaceTest, EarlyTimeoutBitAloneIsAMaskOfZero) {
+  EXPECT_EQ(cluster_load(wave(1, 0), 1u << 16), "");
+  EXPECT_EQ(detector_of(1).liveLdsWriteEvents(), 1u);
+}
+
+TEST_F(ClusterLoadRaceTest, SelfAndPeerMaskWritesItsOwnLds) {
+  EXPECT_EQ(cluster_load(wave(0, 0), kBothRanks, kTile, /*lanes=*/4), "");
+  EXPECT_EQ(detector_of(0).liveLdsWriteEvents(), 1u);
+  // Lane 2's dword, read by the other wave of the workgroup.
+  expect_one_race(ds(wave(0, 1), kTile + 8), kRaw, "read", /*workgroup=*/0, kTile + 8, /*wave=*/1,
+                  /*lane=*/0);
+}
+
+// The selected peer receives nothing from this request: its LDS history stays
+// empty, and its waves may read and write the same offsets, and the same
+// addresses, freely.
+TEST_F(ClusterLoadRaceTest, SelfAndPeerMaskLeavesThePeersHistoryEmpty) {
+  EXPECT_EQ(cluster_load(wave(0, 0), kBothRanks, kTile, /*lanes=*/4), "");
+  EXPECT_EQ(detector_of(1).liveLdsWriteEvents(), 0u);
+  EXPECT_EQ(detector_of(1).liveLdsReadEvents(), 0u);
+  // Each probe touches its own dword, so the probes do not race each other.
+  for (uint32_t index : {0u, 1u}) {
+    SCOPED_TRACE(index);
+    EXPECT_EQ(ds(wave(1, index), kTile + 4 * index), "");
+    EXPECT_EQ(ds(wave(1, index), kTile + 8 + 4 * index, /*is_load=*/false), "");
+    // Workgroup 0's tile, by its address in the shared LDS backing.
+    const size_t previous = sink->str().size();
+    ds_access(wave(1, index), lds_address(0, kTile), /*is_load=*/true);
+    EXPECT_EQ(report_since(*sink, previous), "");
+  }
+}
+
+// Each workgroup makes its own request, and each request completes for its
+// own requesting wave only.
+TEST_F(ClusterLoadRaceTest, EachWorkgroupOwnsItsRequest) {
+  EXPECT_EQ(cluster_load(wave(0, 0), kBothRanks), "");
+  EXPECT_EQ(cluster_load(wave(1, 0), kBothRanks), "");
+  EXPECT_EQ(detector_of(0).liveLdsWriteEvents(), 1u);
+  EXPECT_EQ(detector_of(1).liveLdsWriteEvents(), 1u);
+  wait_asynccnt_of(wave(0, 0), 0);
+  workgroup_barrier(0);
+  EXPECT_EQ(ds(wave(0, 1), kTile), "");
+  expect_one_race(ds(wave(1, 1), kTile), kRaw, "read", /*workgroup=*/1, kTile, /*wave=*/1,
+                  /*lane=*/0);
+}
+
+// A wait in workgroup 0 says nothing about workgroup 1's request, even when
+// workgroup 1 passes a barrier of its own.
+TEST_F(ClusterLoadRaceTest, AWaitInOneWorkgroupDoesNotCompleteTheOthersRequest) {
+  EXPECT_EQ(cluster_load(wave(0, 0), kBothRanks), "");
+  EXPECT_EQ(cluster_load(wave(1, 0), kBothRanks), "");
+  wait_asynccnt_of(wave(0, 0), 0);
+  workgroup_barrier(0);
+  workgroup_barrier(1);
+  EXPECT_EQ(ds(wave(0, 1), kTile), "");
+  expect_one_race(ds(wave(1, 1), kTile), kRaw, "read", /*workgroup=*/1, kTile, /*wave=*/1,
+                  /*lane=*/0);
+}
+
+// M0[n] = 0 means workgroup n does not receive the data (CDNA5 ISA 10.7): a
+// mask without the wave's own rank writes no LDS, here or in the peer.
+TEST_F(ClusterLoadRaceTest, PeerOnlyMaskWritesNoLds) {
+  EXPECT_EQ(cluster_load(wave(0, 0), kRank1), "");
+  EXPECT_EQ(detector_of(0).liveLdsWriteEvents(), 0u);
+  EXPECT_EQ(detector_of(1).liveLdsWriteEvents(), 0u);
+  EXPECT_EQ(ds(wave(0, 0), kTile), "");
+  EXPECT_EQ(ds(wave(0, 1), kTile), "");
+  EXPECT_EQ(ds(wave(1, 0), kTile), "");
+  EXPECT_EQ(ds(wave(1, 1), kTile), "");
+}
+
+// The requesting wave is still notified of done (CDNA5 ISA 10.7), in issue
+// order with its other async loads (10.8), so a peer-only load holds an
+// ASYNCcnt slot: s_wait_asynccnt 1 completes the load before it, and
+// s_wait_asynccnt 2 does not.
+TEST_F(ClusterLoadRaceTest, PeerOnlyMaskKeepsItsAsynccntSlotInOrder) {
+  for (uint16_t count : {uint16_t{1}, uint16_t{2}}) {
+    SCOPED_TRACE(count);
+    const uint32_t tile = kTile + 32 * count; // Unreported bytes for each pass.
+    EXPECT_EQ(cluster_load(wave(0, 0), kRank0, tile), "");
+    EXPECT_EQ(cluster_load(wave(0, 0), kRank1, tile + 16), "");
+    wait_asynccnt_of(wave(0, 0), count);
+    const std::string report = ds(wave(0, 0), tile);
+    if (count == 1) {
+      EXPECT_EQ(report, "");
+    } else {
+      expect_one_race(report, kRaw, "read", /*workgroup=*/0, tile, /*wave=*/0, /*lane=*/0);
+    }
+    // Complete the read, whose result is in the VGPR the next load's address
+    // comes from, and both loads.
+    execute_wait(*fixture.plugin_group_, wave(0, 0), 0xbfc60000u); // s_wait_dscnt 0.
+    wait_asynccnt_of(wave(0, 0), 0);
+  }
+}
+
+// M0[15:0] == 0 is a non-multicast load that returns to the requesting
+// workgroup (CDNA5 ISA 10.7).
+TEST_F(ClusterLoadRaceTest, MaskZeroIsAnOrdinaryLoad) {
+  EXPECT_EQ(cluster_load(wave(1, 0), /*m0=*/0), "");
+  EXPECT_EQ(detector_of(1).liveLdsWriteEvents(), 1u);
+  EXPECT_EQ(detector_of(0).liveLdsWriteEvents(), 0u);
+  expect_one_race(ds(wave(1, 0), kTile), kRaw, "read", /*workgroup=*/1, kTile, /*wave=*/0,
+                  /*lane=*/0);
+}
+
+// Outside a cluster the load is downgraded to a global load (CDNA5 ISA 10.7)
+// and writes the wave's own LDS whatever the mask says.
+TEST_F(ClusterLoadRaceTest, OutsideAClusterIsAnOrdinaryLoad) {
+  for (Wavefront *member : waves) {
+    member->set_cluster_info(/*rank=*/0, /*size=*/1);
+  }
+  EXPECT_EQ(cluster_load(wave(0, 0), kRank1), "");
+  EXPECT_EQ(detector_of(0).liveLdsWriteEvents(), 1u);
+  expect_one_race(ds(wave(0, 1), kTile), kRaw, "read", /*workgroup=*/0, kTile, /*wave=*/1,
+                  /*lane=*/0);
+}
+
+// The wave's own bit is the bit of its rank, not bit 0.
+TEST_F(ClusterLoadRaceTest, RankOneIsSelectedByBitOne) {
+  EXPECT_EQ(cluster_load(wave(1, 0), kRank0), "");
+  EXPECT_EQ(detector_of(1).liveLdsWriteEvents(), 0u);
+  EXPECT_EQ(ds(wave(1, 1), kTile), "");
+
+  EXPECT_EQ(cluster_load(wave(1, 0), kRank1, kTile + 32), "");
+  EXPECT_EQ(detector_of(1).liveLdsWriteEvents(), 1u);
+  expect_one_race(ds(wave(1, 1), kTile + 32), kRaw, "read", /*workgroup=*/1, kTile + 32,
+                  /*wave=*/1, /*lane=*/0);
+}
+
+// One wave per workgroup is expected to make the request (CDNA5 ISA 10.7).
+// When two do, both write the same bytes: a WAW.
+TEST_F(ClusterLoadRaceTest, TwoWavesOfOneWorkgroupRequestingIsAWaw) {
+  EXPECT_EQ(cluster_load(wave(0, 0), kBothRanks), "");
+  expect_one_race(cluster_load(wave(0, 1), kBothRanks), kWaw, "write", /*workgroup=*/0, kTile,
+                  /*wave=*/1, /*lane=*/0);
+}
+
+// A pair of async loads may write LDS out of order (CDNA5 ISA 10.8), and a
+// cluster load is an async load with a mask, so a wave's second cluster load
+// to the same bytes is a WAW until s_wait_asynccnt completes the first.
+TEST_F(ClusterLoadRaceTest, SameWaveClusterLoadsToTheSameBytes) {
+  EXPECT_EQ(cluster_load(wave(0, 0), kBothRanks), "");
+  expect_one_race(cluster_load(wave(0, 0), kBothRanks), kWaw, "write", /*workgroup=*/0, kTile,
+                  /*wave=*/0, /*lane=*/0);
+
+  EXPECT_EQ(cluster_load(wave(1, 0), kBothRanks), "");
+  wait_asynccnt_of(wave(1, 0), 0);
+  EXPECT_EQ(cluster_load(wave(1, 0), kBothRanks), "");
+}
+
+// The cluster barrier operates on workgroups (CDNA5 ISA 5.6.6). Within each
+// workgroup it orders what the signalling wave completed before it, so a
+// cluster load that was waited for is ordered for the workgroup's other wave.
+TEST_F(ClusterLoadRaceTest, ClusterBarrierOrdersAWaitedLoadWithinEachWorkgroup) {
+  for (uint32_t workgroup : {0u, 1u}) {
+    EXPECT_EQ(cluster_load(wave(workgroup, 0), kBothRanks), "");
+    wait_asynccnt_of(wave(workgroup, 0), 0);
+  }
+  cluster_barrier();
+  EXPECT_EQ(ds(wave(0, 1), kTile), "");
+  EXPECT_EQ(ds(wave(1, 1), kTile), "");
+}
+
+TEST_F(ClusterLoadRaceTest, ClusterBarrierDoesNotOrderALoadLeftInFlight) {
+  EXPECT_EQ(cluster_load(wave(0, 0), kBothRanks), "");
+  wait_asynccnt_of(wave(0, 0), 0);
+  EXPECT_EQ(cluster_load(wave(1, 0), kBothRanks), ""); // Not waited for.
+  cluster_barrier();
+  EXPECT_EQ(ds(wave(0, 1), kTile), "");
+  expect_one_race(ds(wave(1, 1), kTile), kRaw, "read", /*workgroup=*/1, kTile, /*wave=*/1,
+                  /*lane=*/0);
+}
+
+// A cluster load is checked against pending LDS reads when it issues, as any
+// direct-to-LDS write is.
+TEST_F(ClusterLoadRaceTest, OverAPendingDsReadOfAnotherWave) {
+  EXPECT_EQ(ds(wave(0, 1), kTile + 8), ""); // Under lane 2.
+  expect_one_race(cluster_load(wave(0, 0), kBothRanks, kTile, /*lanes=*/4), kWar, "write",
+                  /*workgroup=*/0, kTile + 8, /*wave=*/0, /*lane=*/2);
+}
+
+TEST_F(ClusterLoadRaceTest, OverAPendingTensorStoreSource) {
+  const uint32_t tile = lds_address(0, kTile);
+  EXPECT_FALSE(tensor_store(0, {{.address = tile, .bytes = 16}}));
+  expect_one_race(cluster_load(wave(0, 0), kBothRanks, kTile, /*lanes=*/4), kWar, "write",
+                  /*workgroup=*/0, kTile, /*wave=*/0, /*lane=*/0);
+}
+
+// Every width: the load writes its whole element at each lane's address.
+TEST_F(ClusterLoadRaceTest, EveryWidthWritesItsWholeElement) {
+  struct Width {
+    uint16_t opcode;
+    uint32_t bytes;
+  };
+  uint32_t tile = 0;
+  for (const Width &width : {Width{cdna5::kClusterLoadAsyncToLdsB8Vglobal, 1},
+                             Width{cdna5::kClusterLoadAsyncToLdsB32Vglobal, 4},
+                             Width{cdna5::kClusterLoadAsyncToLdsB64Vglobal, 8},
+                             Width{cdna5::kClusterLoadAsyncToLdsB128Vglobal, 16}}) {
+    SCOPED_TRACE(width.bytes);
+    EXPECT_EQ(cluster_load(wave(0, 0), kBothRanks, tile, /*lanes=*/1, width.opcode), "");
+    const std::vector<std::pair<int, int>> expected{
+        {static_cast<int>(lds_address(0, tile)),
+         static_cast<int>(lds_address(0, tile + width.bytes))}};
+    const auto &events = race_state_of(wave(0, 0)).getWaveMemoryEvents();
+    ASSERT_FALSE(events.empty());
+    std::vector<std::pair<int, int>> intervals;
+    for (const Interval &interval : detector_of(0).events().ldsIntervals(events.back())) {
+      intervals.emplace_back(interval.start, interval.end);
+    }
+    EXPECT_EQ(intervals, expected);
+    tile += 32;
+  }
+}
+
+// At the end of the workgroup's LDS allocation, the detector tracks the bytes
+// the load writes there and no others: an element that fits, one that
+// straddles the end, and one wholly outside it.
+TEST_F(ClusterLoadRaceTest, ElementAtTheEndOfTheAllocationTracksWhatIsWritten) {
+  constexpr uint8_t kUntouched = 0xaa;
+  constexpr uint32_t kElementBytes = 8;
+  ComputeUnitCore &cu = *fixture.cu();
+  const uint32_t lds_base = wave(0, 0).lds_base();
+  for (uint16_t opcode :
+       {cdna5::kGlobalLoadAsyncToLdsB64Vglobal, cdna5::kClusterLoadAsyncToLdsB64Vglobal}) {
+    for (uint32_t offset : {kLdsBytes - kElementBytes, kLdsBytes - kElementBytes / 2, kLdsBytes}) {
+      SCOPED_TRACE(testing::Message() << "opcode=" << opcode << " offset=" << offset);
+      // Mark this allocation and the bytes after it.
+      for (uint32_t byte = 0; byte < kLdsBytes + kElementBytes; ++byte) {
+        cu.lds().write8(lds_base + byte, kUntouched);
+      }
+      EXPECT_EQ(cluster_load(wave(0, 0), kBothRanks, offset, /*lanes=*/1, opcode), "");
+      std::vector<uint32_t> written;
+      for (uint32_t byte = 0; byte < kLdsBytes + kElementBytes; ++byte) {
+        if (cu.lds().read8(lds_base + byte) != kUntouched) {
+          written.push_back(byte);
+        }
+      }
+      std::vector<uint32_t> tracked;
+      const auto &events = race_state_of(wave(0, 0)).getWaveMemoryEvents();
+      ASSERT_FALSE(events.empty());
+      for (const Interval &interval : detector_of(0).events().ldsIntervals(events.back())) {
+        for (int byte = interval.start; byte < interval.end; ++byte) {
+          tracked.push_back(static_cast<uint32_t>(byte) - lds_base);
+        }
+      }
+      EXPECT_EQ(tracked, written);
+      std::vector<uint32_t> expected;
+      if (offset == kLdsBytes - kElementBytes) {
+        for (uint32_t byte = offset; byte < kLdsBytes; ++byte) {
+          expected.push_back(byte);
+        }
+      }
+      EXPECT_EQ(written, expected);
+      wait_asynccnt_of(wave(0, 0), 0);
+      workgroup_barrier(0);
+    }
+  }
+}
+
+// --- Direct-to-LDS loads on the targets before GFX12 ---
+
+enum class LegacyLdsLoad { GlobalDword, GlobalUbyte, GlobalSshort, BufferDword };
+
+struct LegacyLdsLoadCase {
+  const char *arch;
+  LegacyLdsLoad load;
+  const char *mnemonic;
+};
+
+void PrintTo(const LegacyLdsLoadCase &c, std::ostream *os) { *os << c.arch << "/" << c.mnemonic; }
+
+/// Two wave64 waves of one workgroup on a target before GFX12. The producer
+/// executes one decoded direct-to-LDS load (global_load_lds_* or
+/// buffer_load_dword ... lds), which the simulator routes and completes, so
+/// the LDS bytes the detector tracks can be compared with the bytes the load
+/// wrote. Lanes 0, 1 and 3 are active; lane i writes the dword at
+/// kDestination + 4 * i of the workgroup's LDS.
+class LegacyDirectToLdsRaceTest : public ::testing::TestWithParam<LegacyLdsLoadCase> {
+protected:
+  static constexpr uint32_t kLdsBytes = 256;
+  static constexpr uint32_t kDestination = 16;
+  static constexpr uint64_t kExec = 0b1011;
+  static constexpr uint64_t kSource = 0x10000;
+  static constexpr uint8_t kUntouched = 0xaa;
+
+  void SetUp() override {
+    ASSERT_NO_FATAL_FAILURE(fixture.initialize(2, GetParam().arch));
+    PluginSinkConfig sink_config;
+    sink = &sink_config.emplace<StringSink>();
+    fixture.plugin_group_ = std::make_shared<ExecutionPluginGroup>(std::move(sink_config));
+    auto race = std::make_unique<RaceDetectorPlugin>();
+    ASSERT_TRUE(race->initialize(R"({"lds_waw":true})").succeeded());
+    plugin = race.get();
+    ASSERT_TRUE(fixture.plugin_group_->add(std::move(race)));
+    fixture.soc->set_plugin_group(fixture.plugin_group_);
+    fixture.plugin_group_->onInit();
+    ComputeUnitCore &cu = *fixture.cu();
+    const uint32_t lds_base = cu.allocate_lds(kLdsBytes);
+    uint64_t pc = 0x1000;
+    for (Wavefront *&wave : waves) {
+      wave = cu.dispatch_wf(0, pc, 104, 256);
+      ASSERT_NE(wave, nullptr);
+      pc += 0x1000;
+      wave->set_exec(1);
+      wave->set_lds_base(lds_base);
+      wave->set_lds_size(kLdsBytes);
+    }
+    fixture.plugin_group_->onAmdgpuWorkgroupDispatched(1, 0, 256, 104, waves);
+    for (uint32_t byte = 0; byte < kLdsBytes; ++byte) {
+      cu.lds().write8(lds_base + byte, kUntouched);
+    }
+    // Source bytes 0x81, 0x82, ...: never kUntouched, and negative as bytes
+    // and as shorts, so a sign extension writes 0xff, not kUntouched.
+    std::array<uint8_t, 64> source;
+    for (size_t byte = 0; byte < source.size(); ++byte) {
+      source[byte] = static_cast<uint8_t>(0x81 + byte);
+    }
+    fixture.mem->load_image(source.data(), source.size(), kSource);
+    decoder = Decoder::create(cu.arch());
+    ASSERT_NE(decoder, nullptr);
+  }
+
+  Wavefront &producer() { return *waves[0]; }
+  Wavefront &peer() { return *waves[1]; }
+
+  /// Execute, route and complete the load in the producer. Each active lane
+  /// reads its own source dword.
+  void load() {
+    ComputeUnitCore &cu = *fixture.cu();
+    Wavefront &wave = producer();
+    const uint32_t vgprs = wave.vgpr_alloc().base;
+    const uint32_t sgprs = wave.sgpr_alloc().base;
+    const bool buffer = GetParam().load == LegacyLdsLoad::BufferDword;
+    for (uint32_t lane = 0; lane < 4; ++lane) {
+      // v0:v1 is the global address, or v0 the buffer offset.
+      cu.write_vgpr(vgprs, lane, static_cast<uint32_t>(buffer ? 0 : kSource) + lane * 4);
+      cu.write_vgpr(vgprs + 1, lane, 0);
+    }
+    std::array<uint32_t, 2> words{};
+    if (buffer) {
+      // s[4:7]: a raw buffer of 64 bytes at kSource.
+      cu.write_sgpr(sgprs + 4, static_cast<uint32_t>(kSource));
+      cu.write_sgpr(sgprs + 5, 0);
+      cu.write_sgpr(sgprs + 6, 64);
+      cu.write_sgpr(sgprs + 7, 4u | (7u << 12) | (4u << 15));
+      words = cdna4::build_mubuf(cdna4::kBufferLoadDwordMubuf,
+                                 {.offen = 1, .lds = 1, .vaddr = 0, .srsrc = 1, .soffset = 128});
+    } else {
+      const uint16_t opcode =
+          GetParam().load == LegacyLdsLoad::GlobalDword   ? cdna4::kGlobalLoadLdsDwordFlat
+          : GetParam().load == LegacyLdsLoad::GlobalUbyte ? cdna4::kGlobalLoadLdsUbyteFlat
+                                                          : cdna4::kGlobalLoadLdsSshortFlat;
+      words = cdna4::build_flat(opcode, {.seg = 2, .addr = 0, .saddr = 0x7f});
+    }
+    wave.set_exec(kExec);
+    wave.set_m0(kDestination);
+    DecodeResult instruction = decoder->decode_window(words);
+    ASSERT_TRUE(instruction.succeeded());
+    ASSERT_EQ(instruction.value()->mnemonic(), GetParam().mnemonic);
+    wave.pc += 16;
+    fixture.plugin_group_->onAmdgpuBeforeExecuteInstruction(wave.pc, *instruction.value(), wave);
+    ASSERT_TRUE(cu.execute_instruction(instruction.value().get(), wave).succeeded());
+    test::ComputeUnitTestAccess::route_memory_inst(cu, std::move(instruction.value()), wave);
+    wave.set_exec(1);
+  }
+
+  /// The LDS bytes, as offsets into the workgroup's allocation, that the
+  /// simulator wrote.
+  std::vector<uint32_t> written_bytes() {
+    std::vector<uint32_t> written;
+    for (uint32_t byte = 0; byte < kLdsBytes; ++byte) {
+      if (fixture.cu()->lds().read8(producer().lds_base() + byte) != kUntouched) {
+        written.push_back(byte);
+      }
+    }
+    return written;
+  }
+
+  /// The LDS bytes, as offsets into the workgroup's allocation, of the
+  /// producer's newest event.
+  std::vector<uint32_t> tracked_bytes() {
+    auto &state = *static_cast<RaceWavefrontState *>(producer().plugin_state(plugin->slot_index()))
+                       ->race_state;
+    std::vector<uint32_t> tracked;
+    if (state.getWaveMemoryEvents().empty()) {
+      return tracked;
+    }
+    const EventId event = state.getWaveMemoryEvents().back();
+    for (const Interval &interval : state.getDetector()->events().ldsIntervals(event)) {
+      for (int byte = interval.start; byte < interval.end; ++byte) {
+        tracked.push_back(static_cast<uint32_t>(byte) - producer().lds_base());
+      }
+    }
+    return tracked;
+  }
+
+  /// A ds_read_u8 of the byte at `offset` of the workgroup's LDS. Returns the
+  /// report text it produced.
+  std::string read_byte(Wavefront &wave, uint32_t offset) {
+    ComputeUnitCore &cu = *fixture.cu();
+    wave.set_exec(1);
+    wave.pc += 16;
+    cu.write_vgpr(wave.vgpr_alloc().base + 4, 0, offset);
+    DecodeResult read =
+        decoder->decode_window(cdna4::build_ds(cdna4::kDsReadU8Ds, {.addr = 4, .vdst = 8}));
+    EXPECT_TRUE(read.succeeded());
+    if (!read.succeeded()) {
+      return {};
+    }
+    const size_t previous = sink->str().size();
+    fixture.plugin_group_->onAmdgpuBeforeExecuteInstruction(wave.pc, *read.value(), wave);
+    EXPECT_TRUE(cu.execute_instruction(read.value().get(), wave).succeeded());
+    test::ComputeUnitTestAccess::route_memory_inst(cu, std::move(read.value()), wave);
+    return sink->str().substr(previous);
+  }
+
+  void wait(Wavefront &wave, uint8_t vmcnt, uint8_t lgkmcnt) {
+    execute_wait(*fixture.plugin_group_, wave,
+                 legacy_wait_word(fixture.cu()->arch(), vmcnt, lgkmcnt));
+  }
+
+  /// s_barrier, reported as the simulator reports it.
+  void barrier() {
+    const BarrierRound round{.kind = BarrierKind::Workgroup,
+                             .completion_bit = kWorkgroupBarrierBit,
+                             .named_id = 0,
+                             .generation = next_generation++};
+    for (Wavefront *wave : waves) {
+      fixture.plugin_group_->onAmdgpuBarrierSignaled(*wave, round);
+    }
+    fixture.plugin_group_->onAmdgpuBarrierRoundResolved(waves, waves, round);
+    for (Wavefront *wave : waves) {
+      fixture.plugin_group_->onAmdgpuBarrierWaitPassed(*wave, round);
+    }
+  }
+
+  PluginFixture fixture;
+  StringSink *sink = nullptr;
+  RaceDetectorPlugin *plugin = nullptr;
+  std::array<Wavefront *, 2> waves{};
+  std::unique_ptr<Decoder> decoder;
+  uint64_t next_generation = 0;
+};
+
+// The detector tracks exactly the bytes the load writes: a dword at each
+// active lane's slot, also for the byte and short loads, which write the
+// extended value as a dword. Inactive lane 2's slot, [24, 28), is untouched.
+TEST_P(LegacyDirectToLdsRaceTest, TracksTheBytesTheLoadWrites) {
+  ASSERT_NO_FATAL_FAILURE(load());
+  EXPECT_EQ(sink->str(), "");
+  const std::vector<uint32_t> expected{16, 17, 18, 19, 20, 21, 22, 23, 28, 29, 30, 31};
+  EXPECT_EQ(written_bytes(), expected);
+  EXPECT_EQ(tracked_bytes(), expected);
+}
+
+// The load completes on vmcnt for the producer, and a barrier after that
+// orders it for the other wave. A wait on lgkmcnt completes nothing.
+TEST_P(LegacyDirectToLdsRaceTest, ReadOfTheDestinationNeedsVmcntAndABarrier) {
+  enum class Wait { None, LgkmcntZero, VmcntZero, VmcntZeroBarrier };
+  for (bool other_wave : {false, true}) {
+    for (Wait mode : {Wait::None, Wait::LgkmcntZero, Wait::VmcntZero, Wait::VmcntZeroBarrier}) {
+      // Byte 31 is the last byte of lane 3's dword; byte 24 is in inactive
+      // lane 2's slot; byte 32 is past the last lane.
+      for (uint32_t byte : {16u, 31u, 24u, 32u}) {
+        SCOPED_TRACE(testing::Message() << "other_wave=" << other_wave
+                                        << " wait=" << static_cast<int>(mode) << " byte=" << byte);
+        TearDown();
+        fixture = PluginFixture{};
+        next_generation = 0;
+        ASSERT_NO_FATAL_FAILURE(SetUp());
+        ASSERT_NO_FATAL_FAILURE(load());
+        if (mode == Wait::LgkmcntZero) {
+          wait(producer(), 63, 0);
+        } else if (mode == Wait::VmcntZero || mode == Wait::VmcntZeroBarrier) {
+          wait(producer(), 0, 15);
+        }
+        if (mode == Wait::VmcntZeroBarrier) {
+          barrier();
+        }
+        const std::string report = read_byte(other_wave ? peer() : producer(), byte);
+        const bool written = byte == 16 || byte == 31;
+        const bool ordered =
+            mode == Wait::VmcntZeroBarrier || (!other_wave && mode == Wait::VmcntZero);
+        if (written && !ordered) {
+          EXPECT_EQ(occurrences_of(report, "RACE "), 1) << report;
+          EXPECT_EQ(occurrences_of(report, "read-after-write (RAW)"), 1) << report;
+          EXPECT_EQ(
+              occurrences_of(report, std::format("type=LDS access=read reg={} wave={} lane=0 ",
+                                                 producer().lds_base() + byte, other_wave ? 1 : 0)),
+              1)
+              << report;
+          EXPECT_EQ(occurrences_of(report, "  Conflict: load into LDS at PC 0x1010, wave 0.\n"), 1)
+              << report;
+          EXPECT_EQ(occurrences_of(report, "pending counters: vmcnt."),
+                    mode == Wait::VmcntZero ? 0 : 1)
+              << report;
+        } else {
+          EXPECT_EQ(report, "");
+        }
+      }
+    }
+  }
+}
+
+// Two loads from one wave are in one completion class on vmcnt, so the second
+// is ordered after the first: writing the same bytes again is not a WAW.
+TEST_P(LegacyDirectToLdsRaceTest, SameWaveLoadsToTheSameBytesAreOrdered) {
+  ASSERT_NO_FATAL_FAILURE(load());
+  ASSERT_NO_FATAL_FAILURE(load());
+  EXPECT_EQ(sink->str(), "");
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Loads, LegacyDirectToLdsRaceTest,
+    ::testing::Values(
+        LegacyLdsLoadCase{"cdna4", LegacyLdsLoad::GlobalDword, "global_load_lds_dword"},
+        LegacyLdsLoadCase{"cdna4", LegacyLdsLoad::GlobalUbyte, "global_load_lds_ubyte"},
+        LegacyLdsLoadCase{"cdna4", LegacyLdsLoad::GlobalSshort, "global_load_lds_sshort"},
+        LegacyLdsLoadCase{"cdna4", LegacyLdsLoad::BufferDword, "buffer_load_dword"},
+        LegacyLdsLoadCase{"cdna3", LegacyLdsLoad::GlobalDword, "global_load_lds_dword"}));
 
 // Run a two-wave CDNA4 kernel: wave 1 writes LDS, optionally waits for the
 // write, and ends; wave 0 passes s_barrier and reads the same bytes. Returns

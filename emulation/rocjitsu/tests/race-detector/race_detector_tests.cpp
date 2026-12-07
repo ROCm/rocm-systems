@@ -1732,6 +1732,361 @@ TEST(RaceDetector, Dtl_MultiLane_CrossWaveSafeWithBarrier) {
   EXPECT_FALSE(b.hasRace());
 }
 
+// ---- Direct-to-LDS: lane addresses, write/write, async loads ----
+//
+// A direct-to-LDS load writes one range per active lane, at that lane's own
+// LDS address, and is one event for the instruction. The gfx1250 forms are the
+// async loads and the cluster loads, both on ASYNCcnt (CDNA5 ISA 10.7, 10.8).
+
+namespace {
+
+constexpr auto kAsynccnt = amdgpu::WaitCounterType::ASYNCCNT;
+constexpr auto kDscnt = amdgpu::WaitCounterType::DSCNT;
+
+/// Two wave32 waves on the gfx1250 counters.
+RaceTestBuilder makeAsyncDtlTest(int numWaves = 2, bool checkLdsWaw = true) {
+  return RaceTestBuilder(numWaves, /*vgprs=*/8, /*sgprs=*/8, /*waveSize=*/32, Dim3d(0),
+                         counterCapacitiesForArch(rocjitsu::IsaFamily::Cdna5), checkLdsWaw);
+}
+
+enum class LdsRaceKind { Raw, War, Waw };
+
+/// The kind of an LDS violation: a read against a pending write (RAW), or a
+/// write against a pending read (WAR) or a pending write (WAW).
+LdsRaceKind ldsRaceKind(const RaceTestBuilder &b, const RaceViolation &violation) {
+  if (!violation.isWrite) {
+    return LdsRaceKind::Raw;
+  }
+  return b.events().writesLds(violation.conflictingEvent) ? LdsRaceKind::Waw : LdsRaceKind::War;
+}
+
+/// Expect exactly one violation: an LDS race of `kind` at byte `addr`,
+/// reported by `wave` at `lane`.
+void expectOneLdsRace(const RaceTestBuilder &b, LdsRaceKind kind, int addr, int wave, int lane) {
+  ASSERT_EQ(b.raceCount(), 1);
+  const RaceViolation &violation = b.violations().front();
+  EXPECT_EQ(violation.space, RaceViolation::Space::LDS);
+  EXPECT_EQ(violation.index, addr);
+  EXPECT_EQ(violation.wave, wave);
+  EXPECT_EQ(violation.lane, lane);
+  EXPECT_EQ(ldsRaceKind(b, violation), kind);
+}
+
+/// The intervals of `event`, as {start, end} pairs.
+std::vector<std::pair<int, int>> ldsIntervalsOf(const RaceTestBuilder &b, EventId event) {
+  std::vector<std::pair<int, int>> intervals;
+  for (const Interval &interval : b.events().ldsIntervals(event)) {
+    intervals.emplace_back(interval.start, interval.end);
+  }
+  return intervals;
+}
+
+} // namespace
+
+TEST(RaceDetector, Dtl_ScatteredLanesLeaveGapsUntouched) {
+  // Lanes write every other dword. The dwords between them are not written,
+  // so another wave may read them with no barrier.
+  RaceTestBuilder b = makeAsyncDtlTest();
+  b.asyncGlobalToLds(/*wave=*/0, /*ldsAddrs=*/{0, 8, 16, 24}, /*bytesPerLane=*/4, /*exec=*/0xF);
+  for (int gap : {4, 12, 20, 28}) {
+    b.checkLdsRead(/*wave=*/1, /*lane=*/0, gap, /*bytes=*/4);
+  }
+  EXPECT_EQ(b.raceCount(), 0);
+}
+
+TEST(RaceDetector, Dtl_ScatteredLanesEachLaneIsTracked) {
+  for (int written : {0, 8, 16, 24}) {
+    SCOPED_TRACE(written);
+    RaceTestBuilder b = makeAsyncDtlTest();
+    b.asyncGlobalToLds(/*wave=*/0, /*ldsAddrs=*/{0, 8, 16, 24}, /*bytesPerLane=*/4, /*exec=*/0xF);
+    b.checkLdsRead(/*wave=*/1, /*lane=*/7, written, /*bytes=*/4);
+    expectOneLdsRace(b, LdsRaceKind::Raw, written, /*wave=*/1, /*lane=*/7);
+  }
+}
+
+TEST(RaceDetector, Dtl_UnsortedLaneAddresses) {
+  // Lane order does not have to follow address order.
+  RaceTestBuilder b = makeAsyncDtlTest();
+  const EventId load = b.asyncGlobalToLds(/*wave=*/0, /*ldsAddrs=*/{24, 0, 16, 8},
+                                          /*bytesPerLane=*/4, /*exec=*/0xF);
+  const std::vector<std::pair<int, int>> expected{{0, 4}, {8, 12}, {16, 20}, {24, 28}};
+  EXPECT_EQ(ldsIntervalsOf(b, load), expected);
+  for (int gap : {4, 12, 20, 28}) {
+    b.checkLdsRead(/*wave=*/1, /*lane=*/0, gap, /*bytes=*/4);
+  }
+  EXPECT_EQ(b.raceCount(), 0);
+  b.checkLdsRead(/*wave=*/1, /*lane=*/0, /*addr=*/24, /*bytes=*/4);
+  expectOneLdsRace(b, LdsRaceKind::Raw, /*addr=*/24, /*wave=*/1, /*lane=*/0);
+}
+
+TEST(RaceDetector, Dtl_OverlappingLanesAreOneInterval) {
+  // Two lanes at addresses 0 and 2 write bytes [0, 6) between them.
+  RaceTestBuilder b = makeAsyncDtlTest();
+  const EventId load =
+      b.asyncGlobalToLds(/*wave=*/0, /*ldsAddrs=*/{0, 2}, /*bytesPerLane=*/4, /*exec=*/0x3);
+  const std::vector<std::pair<int, int>> expected{{0, 6}};
+  EXPECT_EQ(ldsIntervalsOf(b, load), expected);
+  b.checkLdsRead(/*wave=*/1, /*lane=*/0, /*addr=*/6, /*bytes=*/1);
+  EXPECT_EQ(b.raceCount(), 0);
+  b.checkLdsRead(/*wave=*/1, /*lane=*/0, /*addr=*/5, /*bytes=*/1);
+  expectOneLdsRace(b, LdsRaceKind::Raw, /*addr=*/5, /*wave=*/1, /*lane=*/0);
+}
+
+TEST(RaceDetector, Dtl_OneEventPerInstruction) {
+  // A load is one event however many lanes it writes, and holds one ASYNCcnt
+  // slot. Adjacent lanes merge into one interval.
+  RaceTestBuilder b = makeAsyncDtlTest();
+  std::vector<uint32_t> addresses(32);
+  for (uint32_t lane = 0; lane < 32; ++lane) {
+    addresses[lane] = 256 + 4 * lane;
+  }
+  const EventId load = b.asyncGlobalToLds(/*wave=*/0, addresses, /*bytesPerLane=*/4, b.allLanes());
+  EXPECT_EQ(b.ldsWriteEventCount(), 1u);
+  const std::vector<std::pair<int, int>> expected{{256, 384}};
+  EXPECT_EQ(ldsIntervalsOf(b, load), expected);
+  EXPECT_EQ(b.events().pendingCounterIncrement(load, kAsynccnt), 1);
+
+  b.waitCounter(/*wave=*/0, kAsynccnt, /*threshold=*/0);
+  EXPECT_EQ(b.ldsWriteEventCount(), 1u);
+  EXPECT_EQ(b.barrierPendingEventCount(/*wave=*/0), 1u);
+  b.barrier();
+  EXPECT_EQ(b.ldsWriteEventCount(), 0u);
+  EXPECT_EQ(b.barrierPendingEventCount(/*wave=*/0), 0u);
+}
+
+TEST(RaceDetector, Dtl_LaneOutOfRangeIsNotTracked) {
+  // The builder's LDS is 64 KiB. Lane 0 is past its end, lane 1 straddles the
+  // end, and lane 2 is the last dword inside. A lane that does not fit writes
+  // nothing.
+  constexpr uint32_t kLdsBytes = 64 * 1024;
+  RaceTestBuilder b = makeAsyncDtlTest();
+  const EventId load =
+      b.asyncGlobalToLds(/*wave=*/0, /*ldsAddrs=*/{kLdsBytes, kLdsBytes - 2, kLdsBytes - 8},
+                         /*bytesPerLane=*/4, /*exec=*/0x7);
+  const std::vector<std::pair<int, int>> expected{{kLdsBytes - 8, kLdsBytes - 4}};
+  EXPECT_EQ(ldsIntervalsOf(b, load), expected);
+  b.checkLdsRead(/*wave=*/1, /*lane=*/0, /*addr=*/kLdsBytes - 4, /*bytes=*/4);
+  EXPECT_EQ(b.raceCount(), 0);
+  b.checkLdsRead(/*wave=*/1, /*lane=*/0, /*addr=*/kLdsBytes - 8, /*bytes=*/4);
+  expectOneLdsRace(b, LdsRaceKind::Raw, /*addr=*/kLdsBytes - 8, /*wave=*/1, /*lane=*/0);
+}
+
+TEST(RaceDetector, Dtl_NoLaneWritten) {
+  // A load with EXEC zero writes no LDS byte and still takes its ASYNCcnt
+  // slot, in issue order with the wave's other async loads (CDNA5 ISA 10.8):
+  // s_wait_asynccnt 1 completes the older load and not the empty one.
+  RaceTestBuilder b = makeAsyncDtlTest();
+  const EventId older =
+      b.asyncGlobalToLds(/*wave=*/0, /*ldsAddrs=*/{64}, /*bytesPerLane=*/4, /*exec=*/0x1);
+  const EventId empty =
+      b.asyncGlobalToLds(/*wave=*/0, /*ldsAddrs=*/{128}, /*bytesPerLane=*/4, /*exec=*/0);
+  EXPECT_EQ(b.raceCount(), 0);
+  EXPECT_EQ(ldsIntervalsOf(b, empty), (std::vector<std::pair<int, int>>{}));
+  EXPECT_EQ(b.ldsWriteEventCount(), 1u);
+  EXPECT_EQ(b.events().pendingCounterIncrement(empty, kAsynccnt), 1);
+
+  b.checkLdsRead(/*wave=*/1, /*lane=*/0, /*addr=*/128, /*bytes=*/4);
+  EXPECT_EQ(b.raceCount(), 0);
+
+  b.waitCounter(/*wave=*/0, kAsynccnt, /*threshold=*/1);
+  EXPECT_TRUE(b.events().ldsAccessComplete(older));
+  EXPECT_EQ(b.events().pendingCounterIncrement(empty, kAsynccnt), 1);
+}
+
+TEST(RaceDetector, Dtl_SameWaveVmcntLoadsToTheSameBytes) {
+  // Two direct-to-LDS loads on VMcnt from one wave are in one completion
+  // class, so the second is ordered after the first and is not a WAW.
+  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/4, /*sgprs=*/4, /*waveSize=*/4);
+  b.globalToLds(/*wave=*/0, /*ldsAddrs=*/{0, 4, 8, 12}, /*bytesPerLane=*/4);
+  b.globalToLds(/*wave=*/0, /*ldsAddrs=*/{0, 4, 8, 12}, /*bytesPerLane=*/4);
+  EXPECT_EQ(b.raceCount(), 0);
+}
+
+TEST(RaceDetector, Dtl_AsyncSameWaveWaw) {
+  // A pair of async loads may write LDS out of order (CDNA5 ISA 10.8), so a
+  // wave's second load to the same bytes is a WAW until s_wait_asynccnt
+  // completes the first.
+  for (bool wait : {false, true}) {
+    SCOPED_TRACE(wait);
+    RaceTestBuilder b = makeAsyncDtlTest();
+    b.asyncGlobalToLds(/*wave=*/0, /*ldsAddrs=*/{0, 4}, /*bytesPerLane=*/4, /*exec=*/0x3);
+    if (wait) {
+      b.waitCounter(/*wave=*/0, kAsynccnt, /*threshold=*/0);
+    }
+    // Only lane 1 of the second load overlaps the first.
+    b.asyncGlobalToLds(/*wave=*/0, /*ldsAddrs=*/{32, 4}, /*bytesPerLane=*/4, /*exec=*/0x3);
+    if (wait) {
+      EXPECT_EQ(b.raceCount(), 0);
+    } else {
+      expectOneLdsRace(b, LdsRaceKind::Waw, /*addr=*/4, /*wave=*/0, /*lane=*/1);
+    }
+  }
+}
+
+TEST(RaceDetector, Dtl_AsyncCrossWaveWaw) {
+  // Two waves' async loads to the same bytes are a WAW until the first wave
+  // has waited and a barrier orders its load for the second.
+  enum class Sync { None, WaitOnly, WaitAndBarrier };
+  for (Sync sync : {Sync::None, Sync::WaitOnly, Sync::WaitAndBarrier}) {
+    SCOPED_TRACE(static_cast<int>(sync));
+    RaceTestBuilder b = makeAsyncDtlTest();
+    b.asyncGlobalToLds(/*wave=*/0, /*ldsAddrs=*/{0, 4}, /*bytesPerLane=*/4, /*exec=*/0x3);
+    if (sync != Sync::None) {
+      b.waitCounter(/*wave=*/0, kAsynccnt, /*threshold=*/0);
+    }
+    if (sync == Sync::WaitAndBarrier) {
+      b.barrier();
+    }
+    b.asyncGlobalToLds(/*wave=*/1, /*ldsAddrs=*/{32, 36, 4}, /*bytesPerLane=*/4, /*exec=*/0x7);
+    if (sync == Sync::WaitAndBarrier) {
+      EXPECT_EQ(b.raceCount(), 0);
+    } else {
+      expectOneLdsRace(b, LdsRaceKind::Waw, /*addr=*/4, /*wave=*/1, /*lane=*/2);
+    }
+  }
+}
+
+TEST(RaceDetector, Dtl_AsyncWawIsNotReportedWithoutLdsWaw) {
+  RaceTestBuilder b = makeAsyncDtlTest(/*numWaves=*/2, /*checkLdsWaw=*/false);
+  b.asyncGlobalToLds(/*wave=*/0, /*ldsAddrs=*/{0}, /*bytesPerLane=*/4, /*exec=*/0x1);
+  b.asyncGlobalToLds(/*wave=*/0, /*ldsAddrs=*/{0}, /*bytesPerLane=*/4, /*exec=*/0x1);
+  b.asyncGlobalToLds(/*wave=*/1, /*ldsAddrs=*/{0}, /*bytesPerLane=*/4, /*exec=*/0x1);
+  EXPECT_EQ(b.raceCount(), 0);
+}
+
+TEST(RaceDetector, Dtl_AsyncOverPendingReadOfAnotherWave) {
+  // Wave 1's DS read of lane 2's bytes is pending when wave 0's load writes
+  // them: a WAR at lane 2. Once wave 1 has waited and a barrier orders the
+  // read, the load is safe.
+  for (bool ordered : {false, true}) {
+    SCOPED_TRACE(ordered);
+    RaceTestBuilder b = makeAsyncDtlTest();
+    b.ldsRead(/*wave=*/1, /*lane=*/0, /*addr=*/72, /*bytes=*/4, /*vgprDst=*/0, /*byteMask=*/0xF,
+              kDscnt);
+    if (ordered) {
+      b.waitDscnt(/*wave=*/1, /*dscnt=*/0);
+      b.barrier();
+    }
+    b.asyncGlobalToLds(/*wave=*/0, /*ldsAddrs=*/{64, 68, 72, 76}, /*bytesPerLane=*/4,
+                       /*exec=*/0xF);
+    if (ordered) {
+      EXPECT_EQ(b.raceCount(), 0);
+    } else {
+      expectOneLdsRace(b, LdsRaceKind::War, /*addr=*/72, /*wave=*/0, /*lane=*/2);
+    }
+  }
+}
+
+TEST(RaceDetector, Dtl_AsyncReadOfTheDestination) {
+  // Only the requesting wave is informed when a load to LDS completes; other
+  // waves learn of it through a barrier (CDNA5 ISA 10.7). The issuing wave
+  // needs s_wait_asynccnt; another wave needs the wait and a barrier.
+  struct Case {
+    bool wait;
+    bool barrier;
+    int reader;
+    bool races;
+  };
+  for (const Case &c :
+       {Case{false, false, 0, true}, Case{true, false, 0, false}, Case{false, false, 1, true},
+        Case{true, false, 1, true}, Case{false, true, 1, true}, Case{true, true, 1, false}}) {
+    SCOPED_TRACE(testing::Message()
+                 << "wait=" << c.wait << " barrier=" << c.barrier << " reader=" << c.reader);
+    RaceTestBuilder b = makeAsyncDtlTest();
+    b.asyncGlobalToLds(/*wave=*/0, /*ldsAddrs=*/{64, 68}, /*bytesPerLane=*/4, /*exec=*/0x3);
+    if (c.wait) {
+      b.waitCounter(/*wave=*/0, kAsynccnt, /*threshold=*/0);
+    }
+    if (c.barrier) {
+      b.barrier();
+    }
+    b.checkLdsRead(c.reader, /*lane=*/5, /*addr=*/68, /*bytes=*/4);
+    if (c.races) {
+      expectOneLdsRace(b, LdsRaceKind::Raw, /*addr=*/68, c.reader, /*lane=*/5);
+    } else {
+      EXPECT_EQ(b.raceCount(), 0);
+    }
+  }
+}
+
+TEST(RaceDetector, Dtl_AsyncPartialWaitCompletesTheOlder) {
+  // Async loads return done in order (CDNA5 ISA 10.8), so s_wait_asynccnt 1
+  // completes the older of two loads.
+  RaceTestBuilder b = makeAsyncDtlTest(/*numWaves=*/1);
+  b.asyncGlobalToLds(/*wave=*/0, /*ldsAddrs=*/{16}, /*bytesPerLane=*/4, /*exec=*/0x1);
+  b.asyncGlobalToLds(/*wave=*/0, /*ldsAddrs=*/{64}, /*bytesPerLane=*/4, /*exec=*/0x1);
+  b.waitCounter(/*wave=*/0, kAsynccnt, /*threshold=*/1);
+  b.checkLdsRead(/*wave=*/0, /*lane=*/0, /*addr=*/16, /*bytes=*/4);
+  EXPECT_EQ(b.raceCount(), 0);
+  b.checkLdsRead(/*wave=*/0, /*lane=*/0, /*addr=*/64, /*bytes=*/4);
+  expectOneLdsRace(b, LdsRaceKind::Raw, /*addr=*/64, /*wave=*/0, /*lane=*/0);
+}
+
+TEST(RaceDetector, Dtl_InstructionWideCheckAgreesWithTheLaneChecks) {
+  // RaceDetector::mayConflict() over a load's merged lane ranges must be true
+  // whenever a lane's own check reports a race, so that a false result can
+  // stand in for every lane's check. Lanes write [64, 68), [72, 76), [80, 84)
+  // and [96, 100).
+  const std::vector<uint32_t> addresses{64, 72, 80, 96};
+  constexpr uint64_t kExec = 0xF;
+  constexpr MemoryOrderClass kOrder = MemoryOrderClass::UNORDERED;
+  struct Case {
+    const char *name;
+    bool pendingWrite; ///< The pending event is another async load; else a DS read.
+    int owner;
+    int addr;
+    int bytes;
+    int races; ///< Lanes that report a race; the pending event overlaps each.
+    int lane;  ///< The first lane that reports one.
+  };
+  for (const Case &c : {
+           Case{"nothing pending", false, -1, 0, 0, 0, -1},
+           Case{"read under lane 2", false, 1, 80, 4, 1, 2},
+           Case{"write under lane 3", true, 1, 96, 4, 1, 3},
+           Case{"own async write under lane 1", true, 0, 72, 4, 1, 1},
+           Case{"read of one byte of lane 0", false, 1, 67, 1, 1, 0},
+           Case{"read spanning lanes 0 and 1", false, 1, 66, 8, 2, 0},
+           Case{"read in the gap after lane 0, same 16-byte chunk", false, 1, 68, 4, 0, -1},
+           Case{"write in the gap after lane 2, same 16-byte chunk", true, 1, 84, 12, 0, -1},
+           Case{"read in another chunk", false, 1, 128, 4, 0, -1},
+       }) {
+    SCOPED_TRACE(c.name);
+    RaceTestBuilder b = makeAsyncDtlTest();
+    if (c.owner >= 0 && c.pendingWrite) {
+      b.asyncGlobalToLds(c.owner, {static_cast<uint32_t>(c.addr)}, c.bytes, /*exec=*/0x1);
+    } else if (c.owner >= 0) {
+      b.ldsRead(c.owner, /*lane=*/0, c.addr, c.bytes, /*vgprDst=*/0, /*byteMask=*/0xF, kDscnt);
+    }
+    ASSERT_EQ(b.raceCount(), 0);
+
+    const IntervalSet intervals = b.directToLdsIntervals(addresses, /*bytesPerLane=*/4, kExec);
+    EXPECT_EQ(b.detector().mayConflict(intervals, WaveId{0}, /*isWrite=*/true, kOrder),
+              c.races != 0);
+
+    b.asyncGlobalToLds(/*wave=*/0, addresses, /*bytesPerLane=*/4, kExec);
+    ASSERT_EQ(b.raceCount(), c.races);
+    if (c.races != 0) {
+      EXPECT_EQ(b.violations().front().lane, c.lane);
+      EXPECT_EQ(ldsRaceKind(b, b.violations().front()),
+                c.pendingWrite ? LdsRaceKind::Waw : LdsRaceKind::War);
+    }
+  }
+}
+
+TEST(RaceDetector, Dtl_InstructionWideCheckFollowsLdsWaw) {
+  // Without LDS WAW checking a pending write cannot conflict with a load, and
+  // the instruction-wide check says so; a pending read still does.
+  RaceTestBuilder b = makeAsyncDtlTest(/*numWaves=*/2, /*checkLdsWaw=*/false);
+  b.asyncGlobalToLds(/*wave=*/1, /*ldsAddrs=*/{64}, /*bytesPerLane=*/4, /*exec=*/0x1);
+  const IntervalSet intervals = b.directToLdsIntervals({64, 72}, /*bytesPerLane=*/4, /*exec=*/0x3);
+  EXPECT_FALSE(b.detector().mayConflict(intervals, WaveId{0}, /*isWrite=*/true,
+                                        MemoryOrderClass::UNORDERED));
+  b.ldsRead(/*wave=*/1, /*lane=*/0, /*addr=*/72, /*bytes=*/4, /*vgprDst=*/0, /*byteMask=*/0xF,
+            kDscnt);
+  EXPECT_TRUE(b.detector().mayConflict(intervals, WaveId{0}, /*isWrite=*/true,
+                                       MemoryOrderClass::UNORDERED));
+}
+
 // ---- Two LDS address sets per lane ----
 
 TEST(RaceDetector, DualAddress_CrossWaveRace) {

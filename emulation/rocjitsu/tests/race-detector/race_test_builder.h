@@ -82,6 +82,60 @@ public:
         bytesPerLane, CounterObligations{amdgpu::WaitCounterType::VMCNT, memoryOrder}, memoryOrder);
   }
 
+  /// Every lane of the wave, as an EXEC mask.
+  uint64_t allLanes() const { return defaultExec_; }
+
+  /// The LDS bytes a direct-to-LDS load writes: one range of `bytesPerLane`
+  /// bytes at each active lane's address. A lane whose range does not lie
+  /// wholly inside the LDS backing writes nothing, as in the plugin.
+  /// `ldsAddrs` is indexed by lane; lanes past its end are at address 0.
+  IntervalSet directToLdsIntervals(std::vector<uint32_t> ldsAddrs, int bytesPerLane,
+                                   uint64_t exec) const {
+    ldsAddrs.resize(waveSize_, 0);
+    IntervalSet intervals;
+    for (int lane = 0; lane < waveSize_; ++lane) {
+      if ((exec & (1ULL << lane)) &&
+          detector_->ldsBytesInRange(ldsAddrs[lane], bytesPerLane, bytesPerLane) != 0) {
+        intervals.append(static_cast<int>(ldsAddrs[lane]),
+                         static_cast<int>(ldsAddrs[lane]) + bytesPerLane);
+      }
+    }
+    intervals.finalize();
+    return intervals;
+  }
+
+  /// Register an async direct-to-LDS load, such as global_load_async_to_lds_b32
+  /// or cluster_load_async_to_lds_b32 (tracked by asynccnt), with one LDS
+  /// address per lane. `exec` is taken as given: zero is a load that writes no
+  /// lane and still takes its ASYNCcnt slot.
+  ///
+  /// Each active lane is validated as unordered against outstanding LDS reads
+  /// and writes, as counterLdsTransfer() validates a range: a pair of async
+  /// loads may write LDS out of order (CDNA5 ISA 10.8). The plugin checks the
+  /// write-after-read direction in the async-load class instead, which differs
+  /// only for the wave's own pending async barrier arrival; the plugin tests
+  /// cover that.
+  /// @returns The load's event.
+  EventId asyncGlobalToLds(int wave, std::vector<uint32_t> ldsAddrs, int bytesPerLane,
+                           uint64_t exec) {
+    constexpr MemoryOrderClass memoryOrder = MemoryOrderClass::ASYNC_LOAD;
+    EXPECT_TRUE(
+        waves_[wave]->prepareForCounterIncrement(amdgpu::WaitCounterType::ASYNCCNT).succeeded());
+    ldsAddrs.resize(waveSize_, 0);
+    for (int lane = 0; lane < waveSize_; ++lane) {
+      if ((exec & (1ULL << lane)) &&
+          detector_->ldsBytesInRange(ldsAddrs[lane], bytesPerLane, bytesPerLane) != 0) {
+        detector_->validateWrite(static_cast<int>(ldsAddrs[lane]), WaveId{wave}, lane, bytesPerLane,
+                                 MemoryOrderClass::UNORDERED);
+      }
+    }
+    const std::array obligations{
+        amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::ASYNCCNT, memoryOrder}};
+    return waves_[wave]->registerLdsEvent(testInstruction(pc_++), MemoryEventType::GLOBAL_TO_LDS,
+                                          /*registers=*/{}, exec, waveSize_, ldsAddrs, bytesPerLane,
+                                          /*byteMask=*/0xF, obligations, memoryOrder);
+  }
+
   /// Register a tensor DMA load into LDS (tracked by tensorcnt). The load
   /// writes every range; it is validated against outstanding LDS reads and writes.
   void tensorLoadToLds(int wave, std::vector<LdsByteRange> ranges) {
