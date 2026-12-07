@@ -1,0 +1,1890 @@
+F....................................................................... [ 31%]
+....F.F................................................................. [ 62%]
+................................FF.FF.FF.FF.FF.FF.FF.FF.FF.FF.FF.FFFFFFF [ 94%]
+FFFFFFFFFFFFF                                                            [100%]
+=================================== FAILURES ===================================
+_____ test_gfx1100_definition_matches_effective_contract[ALUStalledByLDS] ______
+
+sdk_config = {'rocprofiler-sdk': {'counters': [{'definitions': [{'architectures': [...], 'block': 'CPC', 'event': 25}], 'descriptio...below version 186 can cause device resets and VM Page Faults on MI3XX devices.'}], 'fw-restriction-schema-version': 1}}
+historical_name = 'ALUStalledByLDS'
+historical_definition = {'expression': '400*reduce(SQ_WAIT_INST_LDS,sum)/reduce(SQ_WAVES,sum)/reduce(GRBM_GUI_ACTIVE,max)'}
+
+    @pytest.mark.misc
+    def test_gfx1100_definition_matches_effective_contract(
+        sdk_config: Dict[str, Any],
+        historical_name: str,
+        historical_definition: Dict[str, Any],
+    ) -> None:
+        actual = definitions_for_arch(sdk_config, "gfx1100")
+        assert historical_name in actual
+        corrections = json.loads(CORRECTIONS.read_text(encoding="utf-8"))
+        expected = corrections.get(historical_name, {}).get(
+            "definition", historical_definition
+        )
+>       assert normalize_definition(actual[historical_name]) == normalize_definition(expected)
+E       AssertionError: assert {'expression'..._ACTIVE,max)'} == {'expression'..._ACTIVE,max)'}
+E
+E         Differing items:
+E         {'expression': '400*reduce(SQ_WAIT_INST_LDS,sum)/reduce(SQ_WAVES,sum)/reduce(GRBM_GUI_ACTIVE,max)'} != {'expression': '100*reduce(SQ_WAIT_INST_LDS,sum)/reduce(SQ_WAVES,sum)/reduce(GRBM_GUI_ACTIVE,max)'}
+E         Use -v to get more diff
+
+tests/unit/rocprof_compute_soc/test_sdk_config.py:97: AssertionError
+_________ test_gfx1100_definition_matches_effective_contract[VALUBusy] _________
+
+sdk_config = {'rocprofiler-sdk': {'counters': [{'definitions': [{'architectures': [...], 'block': 'CPC', 'event': 25}], 'descriptio...below version 186 can cause device resets and VM Page Faults on MI3XX devices.'}], 'fw-restriction-schema-version': 1}}
+historical_name = 'VALUBusy'
+historical_definition = {'expression': '100*reduce(SQ_INST_CYCLES_VALU,sum)/(SIMD_NUM/4)/reduce(GRBM_GUI_ACTIVE,max)'}
+
+    @pytest.mark.misc
+    def test_gfx1100_definition_matches_effective_contract(
+        sdk_config: Dict[str, Any],
+        historical_name: str,
+        historical_definition: Dict[str, Any],
+    ) -> None:
+        actual = definitions_for_arch(sdk_config, "gfx1100")
+        assert historical_name in actual
+        corrections = json.loads(CORRECTIONS.read_text(encoding="utf-8"))
+        expected = corrections.get(historical_name, {}).get(
+            "definition", historical_definition
+        )
+>       assert normalize_definition(actual[historical_name]) == normalize_definition(expected)
+E       AssertionError: assert {'expression'..._ACTIVE,max)'} == {'expression'..._ACTIVE,max)'}
+E
+E         Differing items:
+E         {'expression': '100*reduce(SQ_INST_CYCLES_VALU,sum)/(SIMD_NUM/4)/reduce(GRBM_GUI_ACTIVE,max)'} != {'expression': '100*reduce(SQ_INST_CYCLES_VALU,sum)/SIMD_NUM/reduce(GRBM_GUI_ACTIVE,max)'}
+E         Use -v to get more diff
+
+tests/unit/rocprof_compute_soc/test_sdk_config.py:97: AssertionError
+____ test_gfx1100_definition_matches_effective_contract[ValuPipeIssueUtil] _____
+
+sdk_config = {'rocprofiler-sdk': {'counters': [{'definitions': [{'architectures': [...], 'block': 'CPC', 'event': 25}], 'descriptio...below version 186 can cause device resets and VM Page Faults on MI3XX devices.'}], 'fw-restriction-schema-version': 1}}
+historical_name = 'ValuPipeIssueUtil'
+historical_definition = {'expression': '100*reduce(SQ_INST_CYCLES_VALU,sum)/(reduce(GRBM_GUI_ACTIVE,max)*(SIMD_NUM/4))'}
+
+    @pytest.mark.misc
+    def test_gfx1100_definition_matches_effective_contract(
+        sdk_config: Dict[str, Any],
+        historical_name: str,
+        historical_definition: Dict[str, Any],
+    ) -> None:
+        actual = definitions_for_arch(sdk_config, "gfx1100")
+        assert historical_name in actual
+        corrections = json.loads(CORRECTIONS.read_text(encoding="utf-8"))
+        expected = corrections.get(historical_name, {}).get(
+            "definition", historical_definition
+        )
+>       assert normalize_definition(actual[historical_name]) == normalize_definition(expected)
+E       AssertionError: assert {'expression'...SIMD_NUM/4))'} == {'expression'..._ACTIVE,max)'}
+E
+E         Differing items:
+E         {'expression': '100*reduce(SQ_INST_CYCLES_VALU,sum)/(reduce(GRBM_GUI_ACTIVE,max)*(SIMD_NUM/4))'} != {'expression': '100*reduce(SQ_INST_CYCLES_VALU,sum)/SIMD_NUM/reduce(GRBM_GUI_ACTIVE,max)'}
+E         Use -v to get more diff
+
+tests/unit/rocprof_compute_soc/test_sdk_config.py:97: AssertionError
+_ test_corrected_definition_matches_recorded_cycle_oracle[before_valu_trial1-VALUBusy] _
+
+sdk_config = {'rocprofiler-sdk': {'counters': [{'definitions': [{'architectures': [...], 'block': 'CPC', 'event': 25}], 'descriptio...below version 186 can cause device resets and VM Page Faults on MI3XX devices.'}], 'fw-restriction-schema-version': 1}}
+cycle_record = {'case': 'valu', 'corrected_reference': {'ALUStalledByLDS': 0.0, 'VALUBusy': 71.50592584538437, 'ValuPipeIssueUtil': 7...egacy_reference': {'ALUStalledByLDS': 0.0, 'VALUBusy': 286.0237033815375, 'ValuPipeIssueUtil': 286.0237033815375}, ...}
+name = 'VALUBusy'
+
+    @pytest.mark.misc
+    @pytest.mark.parametrize("name", ["ALUStalledByLDS", "VALUBusy", "ValuPipeIssueUtil"])
+    def test_corrected_definition_matches_recorded_cycle_oracle(
+        sdk_config: Dict[str, Any], cycle_record: Dict[str, Any], name: str
+    ) -> None:
+        expression = definitions_for_arch(sdk_config, "gfx1100")[name]["expression"]
+        raw = cycle_record["raw"]
+        # Evaluate only arithmetic and already-reduced sum/max inputs, never Python eval.
+        operators = {ast.Mult: operator.mul, ast.Div: operator.truediv}
+        pending = [(ast.parse(expression, mode="eval").body, False)]
+        values = {}
+        while pending:
+            node, expanded = pending.pop()
+            if isinstance(node, ast.Constant):
+                values[id(node)] = float(node.value)
+            elif isinstance(node, ast.Name):
+                values[id(node)] = raw[node.id]
+            elif isinstance(node, ast.Call):
+                assert isinstance(node.func, ast.Name) and node.func.id == "reduce"
+                assert node.args[1].id in ("sum", "max")
+                values[id(node)] = raw[node.args[0].id]
+            elif isinstance(node, ast.BinOp):
+                if not expanded:
+                    pending.extend([(node, True), (node.left, False), (node.right, False)])
+                else:
+                    values[id(node)] = operators[type(node.op)](
+                        values[id(node.left)], values[id(node.right)]
+                    )
+            else:
+                raise AssertionError(ast.dump(node))
+        actual = values[id(node)]
+>       assert math.isclose(actual, cycle_record["corrected_reference"][name], rel_tol=1e-12)
+E       assert False
+E        +  where False = <built-in function isclose>(286.0237033815375, 71.50592584538437, rel_tol=1e-12)
+E        +    where <built-in function isclose> = math.isclose
+
+tests/unit/rocprof_compute_soc/test_sdk_config.py:199: AssertionError
+_ test_corrected_definition_matches_recorded_cycle_oracle[before_valu_trial1-ValuPipeIssueUtil] _
+
+sdk_config = {'rocprofiler-sdk': {'counters': [{'definitions': [{'architectures': [...], 'block': 'CPC', 'event': 25}], 'descriptio...below version 186 can cause device resets and VM Page Faults on MI3XX devices.'}], 'fw-restriction-schema-version': 1}}
+cycle_record = {'case': 'valu', 'corrected_reference': {'ALUStalledByLDS': 0.0, 'VALUBusy': 71.50592584538437, 'ValuPipeIssueUtil': 7...egacy_reference': {'ALUStalledByLDS': 0.0, 'VALUBusy': 286.0237033815375, 'ValuPipeIssueUtil': 286.0237033815375}, ...}
+name = 'ValuPipeIssueUtil'
+
+    @pytest.mark.misc
+    @pytest.mark.parametrize("name", ["ALUStalledByLDS", "VALUBusy", "ValuPipeIssueUtil"])
+    def test_corrected_definition_matches_recorded_cycle_oracle(
+        sdk_config: Dict[str, Any], cycle_record: Dict[str, Any], name: str
+    ) -> None:
+        expression = definitions_for_arch(sdk_config, "gfx1100")[name]["expression"]
+        raw = cycle_record["raw"]
+        # Evaluate only arithmetic and already-reduced sum/max inputs, never Python eval.
+        operators = {ast.Mult: operator.mul, ast.Div: operator.truediv}
+        pending = [(ast.parse(expression, mode="eval").body, False)]
+        values = {}
+        while pending:
+            node, expanded = pending.pop()
+            if isinstance(node, ast.Constant):
+                values[id(node)] = float(node.value)
+            elif isinstance(node, ast.Name):
+                values[id(node)] = raw[node.id]
+            elif isinstance(node, ast.Call):
+                assert isinstance(node.func, ast.Name) and node.func.id == "reduce"
+                assert node.args[1].id in ("sum", "max")
+                values[id(node)] = raw[node.args[0].id]
+            elif isinstance(node, ast.BinOp):
+                if not expanded:
+                    pending.extend([(node, True), (node.left, False), (node.right, False)])
+                else:
+                    values[id(node)] = operators[type(node.op)](
+                        values[id(node.left)], values[id(node.right)]
+                    )
+            else:
+                raise AssertionError(ast.dump(node))
+        actual = values[id(node)]
+>       assert math.isclose(actual, cycle_record["corrected_reference"][name], rel_tol=1e-12)
+E       assert False
+E        +  where False = <built-in function isclose>(286.0237033815375, 71.50592584538437, rel_tol=1e-12)
+E        +    where <built-in function isclose> = math.isclose
+
+tests/unit/rocprof_compute_soc/test_sdk_config.py:199: AssertionError
+_ test_corrected_definition_matches_recorded_cycle_oracle[after_valu_trial1-VALUBusy] _
+
+sdk_config = {'rocprofiler-sdk': {'counters': [{'definitions': [{'architectures': [...], 'block': 'CPC', 'event': 25}], 'descriptio...below version 186 can cause device resets and VM Page Faults on MI3XX devices.'}], 'fw-restriction-schema-version': 1}}
+cycle_record = {'case': 'valu', 'corrected_reference': {'ALUStalledByLDS': 0.0, 'VALUBusy': 71.86968946882394, 'ValuPipeIssueUtil': 7...acy_reference': {'ALUStalledByLDS': 0.0, 'VALUBusy': 287.47875787529574, 'ValuPipeIssueUtil': 287.47875787529574}, ...}
+name = 'VALUBusy'
+
+    @pytest.mark.misc
+    @pytest.mark.parametrize("name", ["ALUStalledByLDS", "VALUBusy", "ValuPipeIssueUtil"])
+    def test_corrected_definition_matches_recorded_cycle_oracle(
+        sdk_config: Dict[str, Any], cycle_record: Dict[str, Any], name: str
+    ) -> None:
+        expression = definitions_for_arch(sdk_config, "gfx1100")[name]["expression"]
+        raw = cycle_record["raw"]
+        # Evaluate only arithmetic and already-reduced sum/max inputs, never Python eval.
+        operators = {ast.Mult: operator.mul, ast.Div: operator.truediv}
+        pending = [(ast.parse(expression, mode="eval").body, False)]
+        values = {}
+        while pending:
+            node, expanded = pending.pop()
+            if isinstance(node, ast.Constant):
+                values[id(node)] = float(node.value)
+            elif isinstance(node, ast.Name):
+                values[id(node)] = raw[node.id]
+            elif isinstance(node, ast.Call):
+                assert isinstance(node.func, ast.Name) and node.func.id == "reduce"
+                assert node.args[1].id in ("sum", "max")
+                values[id(node)] = raw[node.args[0].id]
+            elif isinstance(node, ast.BinOp):
+                if not expanded:
+                    pending.extend([(node, True), (node.left, False), (node.right, False)])
+                else:
+                    values[id(node)] = operators[type(node.op)](
+                        values[id(node.left)], values[id(node.right)]
+                    )
+            else:
+                raise AssertionError(ast.dump(node))
+        actual = values[id(node)]
+>       assert math.isclose(actual, cycle_record["corrected_reference"][name], rel_tol=1e-12)
+E       assert False
+E        +  where False = <built-in function isclose>(287.47875787529574, 71.86968946882394, rel_tol=1e-12)
+E        +    where <built-in function isclose> = math.isclose
+
+tests/unit/rocprof_compute_soc/test_sdk_config.py:199: AssertionError
+_ test_corrected_definition_matches_recorded_cycle_oracle[after_valu_trial1-ValuPipeIssueUtil] _
+
+sdk_config = {'rocprofiler-sdk': {'counters': [{'definitions': [{'architectures': [...], 'block': 'CPC', 'event': 25}], 'descriptio...below version 186 can cause device resets and VM Page Faults on MI3XX devices.'}], 'fw-restriction-schema-version': 1}}
+cycle_record = {'case': 'valu', 'corrected_reference': {'ALUStalledByLDS': 0.0, 'VALUBusy': 71.86968946882394, 'ValuPipeIssueUtil': 7...acy_reference': {'ALUStalledByLDS': 0.0, 'VALUBusy': 287.47875787529574, 'ValuPipeIssueUtil': 287.47875787529574}, ...}
+name = 'ValuPipeIssueUtil'
+
+    @pytest.mark.misc
+    @pytest.mark.parametrize("name", ["ALUStalledByLDS", "VALUBusy", "ValuPipeIssueUtil"])
+    def test_corrected_definition_matches_recorded_cycle_oracle(
+        sdk_config: Dict[str, Any], cycle_record: Dict[str, Any], name: str
+    ) -> None:
+        expression = definitions_for_arch(sdk_config, "gfx1100")[name]["expression"]
+        raw = cycle_record["raw"]
+        # Evaluate only arithmetic and already-reduced sum/max inputs, never Python eval.
+        operators = {ast.Mult: operator.mul, ast.Div: operator.truediv}
+        pending = [(ast.parse(expression, mode="eval").body, False)]
+        values = {}
+        while pending:
+            node, expanded = pending.pop()
+            if isinstance(node, ast.Constant):
+                values[id(node)] = float(node.value)
+            elif isinstance(node, ast.Name):
+                values[id(node)] = raw[node.id]
+            elif isinstance(node, ast.Call):
+                assert isinstance(node.func, ast.Name) and node.func.id == "reduce"
+                assert node.args[1].id in ("sum", "max")
+                values[id(node)] = raw[node.args[0].id]
+            elif isinstance(node, ast.BinOp):
+                if not expanded:
+                    pending.extend([(node, True), (node.left, False), (node.right, False)])
+                else:
+                    values[id(node)] = operators[type(node.op)](
+                        values[id(node.left)], values[id(node.right)]
+                    )
+            else:
+                raise AssertionError(ast.dump(node))
+        actual = values[id(node)]
+>       assert math.isclose(actual, cycle_record["corrected_reference"][name], rel_tol=1e-12)
+E       assert False
+E        +  where False = <built-in function isclose>(287.47875787529574, 71.86968946882394, rel_tol=1e-12)
+E        +    where <built-in function isclose> = math.isclose
+
+tests/unit/rocprof_compute_soc/test_sdk_config.py:199: AssertionError
+_ test_corrected_definition_matches_recorded_cycle_oracle[before_valu_trial2-VALUBusy] _
+
+sdk_config = {'rocprofiler-sdk': {'counters': [{'definitions': [{'architectures': [...], 'block': 'CPC', 'event': 25}], 'descriptio...below version 186 can cause device resets and VM Page Faults on MI3XX devices.'}], 'fw-restriction-schema-version': 1}}
+cycle_record = {'case': 'valu', 'corrected_reference': {'ALUStalledByLDS': 0.0, 'VALUBusy': 71.02135586813898, 'ValuPipeIssueUtil': 7...acy_reference': {'ALUStalledByLDS': 0.0, 'VALUBusy': 284.08542347255593, 'ValuPipeIssueUtil': 284.08542347255593}, ...}
+name = 'VALUBusy'
+
+    @pytest.mark.misc
+    @pytest.mark.parametrize("name", ["ALUStalledByLDS", "VALUBusy", "ValuPipeIssueUtil"])
+    def test_corrected_definition_matches_recorded_cycle_oracle(
+        sdk_config: Dict[str, Any], cycle_record: Dict[str, Any], name: str
+    ) -> None:
+        expression = definitions_for_arch(sdk_config, "gfx1100")[name]["expression"]
+        raw = cycle_record["raw"]
+        # Evaluate only arithmetic and already-reduced sum/max inputs, never Python eval.
+        operators = {ast.Mult: operator.mul, ast.Div: operator.truediv}
+        pending = [(ast.parse(expression, mode="eval").body, False)]
+        values = {}
+        while pending:
+            node, expanded = pending.pop()
+            if isinstance(node, ast.Constant):
+                values[id(node)] = float(node.value)
+            elif isinstance(node, ast.Name):
+                values[id(node)] = raw[node.id]
+            elif isinstance(node, ast.Call):
+                assert isinstance(node.func, ast.Name) and node.func.id == "reduce"
+                assert node.args[1].id in ("sum", "max")
+                values[id(node)] = raw[node.args[0].id]
+            elif isinstance(node, ast.BinOp):
+                if not expanded:
+                    pending.extend([(node, True), (node.left, False), (node.right, False)])
+                else:
+                    values[id(node)] = operators[type(node.op)](
+                        values[id(node.left)], values[id(node.right)]
+                    )
+            else:
+                raise AssertionError(ast.dump(node))
+        actual = values[id(node)]
+>       assert math.isclose(actual, cycle_record["corrected_reference"][name], rel_tol=1e-12)
+E       assert False
+E        +  where False = <built-in function isclose>(284.08542347255593, 71.02135586813898, rel_tol=1e-12)
+E        +    where <built-in function isclose> = math.isclose
+
+tests/unit/rocprof_compute_soc/test_sdk_config.py:199: AssertionError
+_ test_corrected_definition_matches_recorded_cycle_oracle[before_valu_trial2-ValuPipeIssueUtil] _
+
+sdk_config = {'rocprofiler-sdk': {'counters': [{'definitions': [{'architectures': [...], 'block': 'CPC', 'event': 25}], 'descriptio...below version 186 can cause device resets and VM Page Faults on MI3XX devices.'}], 'fw-restriction-schema-version': 1}}
+cycle_record = {'case': 'valu', 'corrected_reference': {'ALUStalledByLDS': 0.0, 'VALUBusy': 71.02135586813898, 'ValuPipeIssueUtil': 7...acy_reference': {'ALUStalledByLDS': 0.0, 'VALUBusy': 284.08542347255593, 'ValuPipeIssueUtil': 284.08542347255593}, ...}
+name = 'ValuPipeIssueUtil'
+
+    @pytest.mark.misc
+    @pytest.mark.parametrize("name", ["ALUStalledByLDS", "VALUBusy", "ValuPipeIssueUtil"])
+    def test_corrected_definition_matches_recorded_cycle_oracle(
+        sdk_config: Dict[str, Any], cycle_record: Dict[str, Any], name: str
+    ) -> None:
+        expression = definitions_for_arch(sdk_config, "gfx1100")[name]["expression"]
+        raw = cycle_record["raw"]
+        # Evaluate only arithmetic and already-reduced sum/max inputs, never Python eval.
+        operators = {ast.Mult: operator.mul, ast.Div: operator.truediv}
+        pending = [(ast.parse(expression, mode="eval").body, False)]
+        values = {}
+        while pending:
+            node, expanded = pending.pop()
+            if isinstance(node, ast.Constant):
+                values[id(node)] = float(node.value)
+            elif isinstance(node, ast.Name):
+                values[id(node)] = raw[node.id]
+            elif isinstance(node, ast.Call):
+                assert isinstance(node.func, ast.Name) and node.func.id == "reduce"
+                assert node.args[1].id in ("sum", "max")
+                values[id(node)] = raw[node.args[0].id]
+            elif isinstance(node, ast.BinOp):
+                if not expanded:
+                    pending.extend([(node, True), (node.left, False), (node.right, False)])
+                else:
+                    values[id(node)] = operators[type(node.op)](
+                        values[id(node.left)], values[id(node.right)]
+                    )
+            else:
+                raise AssertionError(ast.dump(node))
+        actual = values[id(node)]
+>       assert math.isclose(actual, cycle_record["corrected_reference"][name], rel_tol=1e-12)
+E       assert False
+E        +  where False = <built-in function isclose>(284.08542347255593, 71.02135586813898, rel_tol=1e-12)
+E        +    where <built-in function isclose> = math.isclose
+
+tests/unit/rocprof_compute_soc/test_sdk_config.py:199: AssertionError
+_ test_corrected_definition_matches_recorded_cycle_oracle[after_valu_trial2-VALUBusy] _
+
+sdk_config = {'rocprofiler-sdk': {'counters': [{'definitions': [{'architectures': [...], 'block': 'CPC', 'event': 25}], 'descriptio...below version 186 can cause device resets and VM Page Faults on MI3XX devices.'}], 'fw-restriction-schema-version': 1}}
+cycle_record = {'case': 'valu', 'corrected_reference': {'ALUStalledByLDS': 0.0, 'VALUBusy': 71.40228112938162, 'ValuPipeIssueUtil': 7...egacy_reference': {'ALUStalledByLDS': 0.0, 'VALUBusy': 285.6091245175265, 'ValuPipeIssueUtil': 285.6091245175265}, ...}
+name = 'VALUBusy'
+
+    @pytest.mark.misc
+    @pytest.mark.parametrize("name", ["ALUStalledByLDS", "VALUBusy", "ValuPipeIssueUtil"])
+    def test_corrected_definition_matches_recorded_cycle_oracle(
+        sdk_config: Dict[str, Any], cycle_record: Dict[str, Any], name: str
+    ) -> None:
+        expression = definitions_for_arch(sdk_config, "gfx1100")[name]["expression"]
+        raw = cycle_record["raw"]
+        # Evaluate only arithmetic and already-reduced sum/max inputs, never Python eval.
+        operators = {ast.Mult: operator.mul, ast.Div: operator.truediv}
+        pending = [(ast.parse(expression, mode="eval").body, False)]
+        values = {}
+        while pending:
+            node, expanded = pending.pop()
+            if isinstance(node, ast.Constant):
+                values[id(node)] = float(node.value)
+            elif isinstance(node, ast.Name):
+                values[id(node)] = raw[node.id]
+            elif isinstance(node, ast.Call):
+                assert isinstance(node.func, ast.Name) and node.func.id == "reduce"
+                assert node.args[1].id in ("sum", "max")
+                values[id(node)] = raw[node.args[0].id]
+            elif isinstance(node, ast.BinOp):
+                if not expanded:
+                    pending.extend([(node, True), (node.left, False), (node.right, False)])
+                else:
+                    values[id(node)] = operators[type(node.op)](
+                        values[id(node.left)], values[id(node.right)]
+                    )
+            else:
+                raise AssertionError(ast.dump(node))
+        actual = values[id(node)]
+>       assert math.isclose(actual, cycle_record["corrected_reference"][name], rel_tol=1e-12)
+E       assert False
+E        +  where False = <built-in function isclose>(285.6091245175265, 71.40228112938162, rel_tol=1e-12)
+E        +    where <built-in function isclose> = math.isclose
+
+tests/unit/rocprof_compute_soc/test_sdk_config.py:199: AssertionError
+_ test_corrected_definition_matches_recorded_cycle_oracle[after_valu_trial2-ValuPipeIssueUtil] _
+
+sdk_config = {'rocprofiler-sdk': {'counters': [{'definitions': [{'architectures': [...], 'block': 'CPC', 'event': 25}], 'descriptio...below version 186 can cause device resets and VM Page Faults on MI3XX devices.'}], 'fw-restriction-schema-version': 1}}
+cycle_record = {'case': 'valu', 'corrected_reference': {'ALUStalledByLDS': 0.0, 'VALUBusy': 71.40228112938162, 'ValuPipeIssueUtil': 7...egacy_reference': {'ALUStalledByLDS': 0.0, 'VALUBusy': 285.6091245175265, 'ValuPipeIssueUtil': 285.6091245175265}, ...}
+name = 'ValuPipeIssueUtil'
+
+    @pytest.mark.misc
+    @pytest.mark.parametrize("name", ["ALUStalledByLDS", "VALUBusy", "ValuPipeIssueUtil"])
+    def test_corrected_definition_matches_recorded_cycle_oracle(
+        sdk_config: Dict[str, Any], cycle_record: Dict[str, Any], name: str
+    ) -> None:
+        expression = definitions_for_arch(sdk_config, "gfx1100")[name]["expression"]
+        raw = cycle_record["raw"]
+        # Evaluate only arithmetic and already-reduced sum/max inputs, never Python eval.
+        operators = {ast.Mult: operator.mul, ast.Div: operator.truediv}
+        pending = [(ast.parse(expression, mode="eval").body, False)]
+        values = {}
+        while pending:
+            node, expanded = pending.pop()
+            if isinstance(node, ast.Constant):
+                values[id(node)] = float(node.value)
+            elif isinstance(node, ast.Name):
+                values[id(node)] = raw[node.id]
+            elif isinstance(node, ast.Call):
+                assert isinstance(node.func, ast.Name) and node.func.id == "reduce"
+                assert node.args[1].id in ("sum", "max")
+                values[id(node)] = raw[node.args[0].id]
+            elif isinstance(node, ast.BinOp):
+                if not expanded:
+                    pending.extend([(node, True), (node.left, False), (node.right, False)])
+                else:
+                    values[id(node)] = operators[type(node.op)](
+                        values[id(node.left)], values[id(node.right)]
+                    )
+            else:
+                raise AssertionError(ast.dump(node))
+        actual = values[id(node)]
+>       assert math.isclose(actual, cycle_record["corrected_reference"][name], rel_tol=1e-12)
+E       assert False
+E        +  where False = <built-in function isclose>(285.6091245175265, 71.40228112938162, rel_tol=1e-12)
+E        +    where <built-in function isclose> = math.isclose
+
+tests/unit/rocprof_compute_soc/test_sdk_config.py:199: AssertionError
+_ test_corrected_definition_matches_recorded_cycle_oracle[before_valu_trial3-VALUBusy] _
+
+sdk_config = {'rocprofiler-sdk': {'counters': [{'definitions': [{'architectures': [...], 'block': 'CPC', 'event': 25}], 'descriptio...below version 186 can cause device resets and VM Page Faults on MI3XX devices.'}], 'fw-restriction-schema-version': 1}}
+cycle_record = {'case': 'valu', 'corrected_reference': {'ALUStalledByLDS': 0.0, 'VALUBusy': 71.9548121503891, 'ValuPipeIssueUtil': 71...egacy_reference': {'ALUStalledByLDS': 0.0, 'VALUBusy': 287.8192486015564, 'ValuPipeIssueUtil': 287.8192486015564}, ...}
+name = 'VALUBusy'
+
+    @pytest.mark.misc
+    @pytest.mark.parametrize("name", ["ALUStalledByLDS", "VALUBusy", "ValuPipeIssueUtil"])
+    def test_corrected_definition_matches_recorded_cycle_oracle(
+        sdk_config: Dict[str, Any], cycle_record: Dict[str, Any], name: str
+    ) -> None:
+        expression = definitions_for_arch(sdk_config, "gfx1100")[name]["expression"]
+        raw = cycle_record["raw"]
+        # Evaluate only arithmetic and already-reduced sum/max inputs, never Python eval.
+        operators = {ast.Mult: operator.mul, ast.Div: operator.truediv}
+        pending = [(ast.parse(expression, mode="eval").body, False)]
+        values = {}
+        while pending:
+            node, expanded = pending.pop()
+            if isinstance(node, ast.Constant):
+                values[id(node)] = float(node.value)
+            elif isinstance(node, ast.Name):
+                values[id(node)] = raw[node.id]
+            elif isinstance(node, ast.Call):
+                assert isinstance(node.func, ast.Name) and node.func.id == "reduce"
+                assert node.args[1].id in ("sum", "max")
+                values[id(node)] = raw[node.args[0].id]
+            elif isinstance(node, ast.BinOp):
+                if not expanded:
+                    pending.extend([(node, True), (node.left, False), (node.right, False)])
+                else:
+                    values[id(node)] = operators[type(node.op)](
+                        values[id(node.left)], values[id(node.right)]
+                    )
+            else:
+                raise AssertionError(ast.dump(node))
+        actual = values[id(node)]
+>       assert math.isclose(actual, cycle_record["corrected_reference"][name], rel_tol=1e-12)
+E       assert False
+E        +  where False = <built-in function isclose>(287.8192486015564, 71.9548121503891, rel_tol=1e-12)
+E        +    where <built-in function isclose> = math.isclose
+
+tests/unit/rocprof_compute_soc/test_sdk_config.py:199: AssertionError
+_ test_corrected_definition_matches_recorded_cycle_oracle[before_valu_trial3-ValuPipeIssueUtil] _
+
+sdk_config = {'rocprofiler-sdk': {'counters': [{'definitions': [{'architectures': [...], 'block': 'CPC', 'event': 25}], 'descriptio...below version 186 can cause device resets and VM Page Faults on MI3XX devices.'}], 'fw-restriction-schema-version': 1}}
+cycle_record = {'case': 'valu', 'corrected_reference': {'ALUStalledByLDS': 0.0, 'VALUBusy': 71.9548121503891, 'ValuPipeIssueUtil': 71...egacy_reference': {'ALUStalledByLDS': 0.0, 'VALUBusy': 287.8192486015564, 'ValuPipeIssueUtil': 287.8192486015564}, ...}
+name = 'ValuPipeIssueUtil'
+
+    @pytest.mark.misc
+    @pytest.mark.parametrize("name", ["ALUStalledByLDS", "VALUBusy", "ValuPipeIssueUtil"])
+    def test_corrected_definition_matches_recorded_cycle_oracle(
+        sdk_config: Dict[str, Any], cycle_record: Dict[str, Any], name: str
+    ) -> None:
+        expression = definitions_for_arch(sdk_config, "gfx1100")[name]["expression"]
+        raw = cycle_record["raw"]
+        # Evaluate only arithmetic and already-reduced sum/max inputs, never Python eval.
+        operators = {ast.Mult: operator.mul, ast.Div: operator.truediv}
+        pending = [(ast.parse(expression, mode="eval").body, False)]
+        values = {}
+        while pending:
+            node, expanded = pending.pop()
+            if isinstance(node, ast.Constant):
+                values[id(node)] = float(node.value)
+            elif isinstance(node, ast.Name):
+                values[id(node)] = raw[node.id]
+            elif isinstance(node, ast.Call):
+                assert isinstance(node.func, ast.Name) and node.func.id == "reduce"
+                assert node.args[1].id in ("sum", "max")
+                values[id(node)] = raw[node.args[0].id]
+            elif isinstance(node, ast.BinOp):
+                if not expanded:
+                    pending.extend([(node, True), (node.left, False), (node.right, False)])
+                else:
+                    values[id(node)] = operators[type(node.op)](
+                        values[id(node.left)], values[id(node.right)]
+                    )
+            else:
+                raise AssertionError(ast.dump(node))
+        actual = values[id(node)]
+>       assert math.isclose(actual, cycle_record["corrected_reference"][name], rel_tol=1e-12)
+E       assert False
+E        +  where False = <built-in function isclose>(287.8192486015564, 71.9548121503891, rel_tol=1e-12)
+E        +    where <built-in function isclose> = math.isclose
+
+tests/unit/rocprof_compute_soc/test_sdk_config.py:199: AssertionError
+_ test_corrected_definition_matches_recorded_cycle_oracle[after_valu_trial3-VALUBusy] _
+
+sdk_config = {'rocprofiler-sdk': {'counters': [{'definitions': [{'architectures': [...], 'block': 'CPC', 'event': 25}], 'descriptio...below version 186 can cause device resets and VM Page Faults on MI3XX devices.'}], 'fw-restriction-schema-version': 1}}
+cycle_record = {'case': 'valu', 'corrected_reference': {'ALUStalledByLDS': 0.0, 'VALUBusy': 71.93729934313076, 'ValuPipeIssueUtil': 7...acy_reference': {'ALUStalledByLDS': 0.0, 'VALUBusy': 287.74919737252304, 'ValuPipeIssueUtil': 287.74919737252304}, ...}
+name = 'VALUBusy'
+
+    @pytest.mark.misc
+    @pytest.mark.parametrize("name", ["ALUStalledByLDS", "VALUBusy", "ValuPipeIssueUtil"])
+    def test_corrected_definition_matches_recorded_cycle_oracle(
+        sdk_config: Dict[str, Any], cycle_record: Dict[str, Any], name: str
+    ) -> None:
+        expression = definitions_for_arch(sdk_config, "gfx1100")[name]["expression"]
+        raw = cycle_record["raw"]
+        # Evaluate only arithmetic and already-reduced sum/max inputs, never Python eval.
+        operators = {ast.Mult: operator.mul, ast.Div: operator.truediv}
+        pending = [(ast.parse(expression, mode="eval").body, False)]
+        values = {}
+        while pending:
+            node, expanded = pending.pop()
+            if isinstance(node, ast.Constant):
+                values[id(node)] = float(node.value)
+            elif isinstance(node, ast.Name):
+                values[id(node)] = raw[node.id]
+            elif isinstance(node, ast.Call):
+                assert isinstance(node.func, ast.Name) and node.func.id == "reduce"
+                assert node.args[1].id in ("sum", "max")
+                values[id(node)] = raw[node.args[0].id]
+            elif isinstance(node, ast.BinOp):
+                if not expanded:
+                    pending.extend([(node, True), (node.left, False), (node.right, False)])
+                else:
+                    values[id(node)] = operators[type(node.op)](
+                        values[id(node.left)], values[id(node.right)]
+                    )
+            else:
+                raise AssertionError(ast.dump(node))
+        actual = values[id(node)]
+>       assert math.isclose(actual, cycle_record["corrected_reference"][name], rel_tol=1e-12)
+E       assert False
+E        +  where False = <built-in function isclose>(287.74919737252304, 71.93729934313076, rel_tol=1e-12)
+E        +    where <built-in function isclose> = math.isclose
+
+tests/unit/rocprof_compute_soc/test_sdk_config.py:199: AssertionError
+_ test_corrected_definition_matches_recorded_cycle_oracle[after_valu_trial3-ValuPipeIssueUtil] _
+
+sdk_config = {'rocprofiler-sdk': {'counters': [{'definitions': [{'architectures': [...], 'block': 'CPC', 'event': 25}], 'descriptio...below version 186 can cause device resets and VM Page Faults on MI3XX devices.'}], 'fw-restriction-schema-version': 1}}
+cycle_record = {'case': 'valu', 'corrected_reference': {'ALUStalledByLDS': 0.0, 'VALUBusy': 71.93729934313076, 'ValuPipeIssueUtil': 7...acy_reference': {'ALUStalledByLDS': 0.0, 'VALUBusy': 287.74919737252304, 'ValuPipeIssueUtil': 287.74919737252304}, ...}
+name = 'ValuPipeIssueUtil'
+
+    @pytest.mark.misc
+    @pytest.mark.parametrize("name", ["ALUStalledByLDS", "VALUBusy", "ValuPipeIssueUtil"])
+    def test_corrected_definition_matches_recorded_cycle_oracle(
+        sdk_config: Dict[str, Any], cycle_record: Dict[str, Any], name: str
+    ) -> None:
+        expression = definitions_for_arch(sdk_config, "gfx1100")[name]["expression"]
+        raw = cycle_record["raw"]
+        # Evaluate only arithmetic and already-reduced sum/max inputs, never Python eval.
+        operators = {ast.Mult: operator.mul, ast.Div: operator.truediv}
+        pending = [(ast.parse(expression, mode="eval").body, False)]
+        values = {}
+        while pending:
+            node, expanded = pending.pop()
+            if isinstance(node, ast.Constant):
+                values[id(node)] = float(node.value)
+            elif isinstance(node, ast.Name):
+                values[id(node)] = raw[node.id]
+            elif isinstance(node, ast.Call):
+                assert isinstance(node.func, ast.Name) and node.func.id == "reduce"
+                assert node.args[1].id in ("sum", "max")
+                values[id(node)] = raw[node.args[0].id]
+            elif isinstance(node, ast.BinOp):
+                if not expanded:
+                    pending.extend([(node, True), (node.left, False), (node.right, False)])
+                else:
+                    values[id(node)] = operators[type(node.op)](
+                        values[id(node.left)], values[id(node.right)]
+                    )
+            else:
+                raise AssertionError(ast.dump(node))
+        actual = values[id(node)]
+>       assert math.isclose(actual, cycle_record["corrected_reference"][name], rel_tol=1e-12)
+E       assert False
+E        +  where False = <built-in function isclose>(287.74919737252304, 71.93729934313076, rel_tol=1e-12)
+E        +    where <built-in function isclose> = math.isclose
+
+tests/unit/rocprof_compute_soc/test_sdk_config.py:199: AssertionError
+_ test_corrected_definition_matches_recorded_cycle_oracle[before_dual_trial1-VALUBusy] _
+
+sdk_config = {'rocprofiler-sdk': {'counters': [{'definitions': [{'architectures': [...], 'block': 'CPC', 'event': 25}], 'descriptio...below version 186 can cause device resets and VM Page Faults on MI3XX devices.'}], 'fw-restriction-schema-version': 1}}
+cycle_record = {'case': 'dual', 'corrected_reference': {'ALUStalledByLDS': 0.0, 'VALUBusy': 52.97158452400064, 'ValuPipeIssueUtil': 5...acy_reference': {'ALUStalledByLDS': 0.0, 'VALUBusy': 211.88633809600256, 'ValuPipeIssueUtil': 211.88633809600256}, ...}
+name = 'VALUBusy'
+
+    @pytest.mark.misc
+    @pytest.mark.parametrize("name", ["ALUStalledByLDS", "VALUBusy", "ValuPipeIssueUtil"])
+    def test_corrected_definition_matches_recorded_cycle_oracle(
+        sdk_config: Dict[str, Any], cycle_record: Dict[str, Any], name: str
+    ) -> None:
+        expression = definitions_for_arch(sdk_config, "gfx1100")[name]["expression"]
+        raw = cycle_record["raw"]
+        # Evaluate only arithmetic and already-reduced sum/max inputs, never Python eval.
+        operators = {ast.Mult: operator.mul, ast.Div: operator.truediv}
+        pending = [(ast.parse(expression, mode="eval").body, False)]
+        values = {}
+        while pending:
+            node, expanded = pending.pop()
+            if isinstance(node, ast.Constant):
+                values[id(node)] = float(node.value)
+            elif isinstance(node, ast.Name):
+                values[id(node)] = raw[node.id]
+            elif isinstance(node, ast.Call):
+                assert isinstance(node.func, ast.Name) and node.func.id == "reduce"
+                assert node.args[1].id in ("sum", "max")
+                values[id(node)] = raw[node.args[0].id]
+            elif isinstance(node, ast.BinOp):
+                if not expanded:
+                    pending.extend([(node, True), (node.left, False), (node.right, False)])
+                else:
+                    values[id(node)] = operators[type(node.op)](
+                        values[id(node.left)], values[id(node.right)]
+                    )
+            else:
+                raise AssertionError(ast.dump(node))
+        actual = values[id(node)]
+>       assert math.isclose(actual, cycle_record["corrected_reference"][name], rel_tol=1e-12)
+E       assert False
+E        +  where False = <built-in function isclose>(211.88633809600256, 52.97158452400064, rel_tol=1e-12)
+E        +    where <built-in function isclose> = math.isclose
+
+tests/unit/rocprof_compute_soc/test_sdk_config.py:199: AssertionError
+_ test_corrected_definition_matches_recorded_cycle_oracle[before_dual_trial1-ValuPipeIssueUtil] _
+
+sdk_config = {'rocprofiler-sdk': {'counters': [{'definitions': [{'architectures': [...], 'block': 'CPC', 'event': 25}], 'descriptio...below version 186 can cause device resets and VM Page Faults on MI3XX devices.'}], 'fw-restriction-schema-version': 1}}
+cycle_record = {'case': 'dual', 'corrected_reference': {'ALUStalledByLDS': 0.0, 'VALUBusy': 52.97158452400064, 'ValuPipeIssueUtil': 5...acy_reference': {'ALUStalledByLDS': 0.0, 'VALUBusy': 211.88633809600256, 'ValuPipeIssueUtil': 211.88633809600256}, ...}
+name = 'ValuPipeIssueUtil'
+
+    @pytest.mark.misc
+    @pytest.mark.parametrize("name", ["ALUStalledByLDS", "VALUBusy", "ValuPipeIssueUtil"])
+    def test_corrected_definition_matches_recorded_cycle_oracle(
+        sdk_config: Dict[str, Any], cycle_record: Dict[str, Any], name: str
+    ) -> None:
+        expression = definitions_for_arch(sdk_config, "gfx1100")[name]["expression"]
+        raw = cycle_record["raw"]
+        # Evaluate only arithmetic and already-reduced sum/max inputs, never Python eval.
+        operators = {ast.Mult: operator.mul, ast.Div: operator.truediv}
+        pending = [(ast.parse(expression, mode="eval").body, False)]
+        values = {}
+        while pending:
+            node, expanded = pending.pop()
+            if isinstance(node, ast.Constant):
+                values[id(node)] = float(node.value)
+            elif isinstance(node, ast.Name):
+                values[id(node)] = raw[node.id]
+            elif isinstance(node, ast.Call):
+                assert isinstance(node.func, ast.Name) and node.func.id == "reduce"
+                assert node.args[1].id in ("sum", "max")
+                values[id(node)] = raw[node.args[0].id]
+            elif isinstance(node, ast.BinOp):
+                if not expanded:
+                    pending.extend([(node, True), (node.left, False), (node.right, False)])
+                else:
+                    values[id(node)] = operators[type(node.op)](
+                        values[id(node.left)], values[id(node.right)]
+                    )
+            else:
+                raise AssertionError(ast.dump(node))
+        actual = values[id(node)]
+>       assert math.isclose(actual, cycle_record["corrected_reference"][name], rel_tol=1e-12)
+E       assert False
+E        +  where False = <built-in function isclose>(211.88633809600256, 52.97158452400064, rel_tol=1e-12)
+E        +    where <built-in function isclose> = math.isclose
+
+tests/unit/rocprof_compute_soc/test_sdk_config.py:199: AssertionError
+_ test_corrected_definition_matches_recorded_cycle_oracle[after_dual_trial1-VALUBusy] _
+
+sdk_config = {'rocprofiler-sdk': {'counters': [{'definitions': [{'architectures': [...], 'block': 'CPC', 'event': 25}], 'descriptio...below version 186 can cause device resets and VM Page Faults on MI3XX devices.'}], 'fw-restriction-schema-version': 1}}
+cycle_record = {'case': 'dual', 'corrected_reference': {'ALUStalledByLDS': 0.0, 'VALUBusy': 56.475340390754035, 'ValuPipeIssueUtil': ...acy_reference': {'ALUStalledByLDS': 0.0, 'VALUBusy': 225.90136156301614, 'ValuPipeIssueUtil': 225.90136156301614}, ...}
+name = 'VALUBusy'
+
+    @pytest.mark.misc
+    @pytest.mark.parametrize("name", ["ALUStalledByLDS", "VALUBusy", "ValuPipeIssueUtil"])
+    def test_corrected_definition_matches_recorded_cycle_oracle(
+        sdk_config: Dict[str, Any], cycle_record: Dict[str, Any], name: str
+    ) -> None:
+        expression = definitions_for_arch(sdk_config, "gfx1100")[name]["expression"]
+        raw = cycle_record["raw"]
+        # Evaluate only arithmetic and already-reduced sum/max inputs, never Python eval.
+        operators = {ast.Mult: operator.mul, ast.Div: operator.truediv}
+        pending = [(ast.parse(expression, mode="eval").body, False)]
+        values = {}
+        while pending:
+            node, expanded = pending.pop()
+            if isinstance(node, ast.Constant):
+                values[id(node)] = float(node.value)
+            elif isinstance(node, ast.Name):
+                values[id(node)] = raw[node.id]
+            elif isinstance(node, ast.Call):
+                assert isinstance(node.func, ast.Name) and node.func.id == "reduce"
+                assert node.args[1].id in ("sum", "max")
+                values[id(node)] = raw[node.args[0].id]
+            elif isinstance(node, ast.BinOp):
+                if not expanded:
+                    pending.extend([(node, True), (node.left, False), (node.right, False)])
+                else:
+                    values[id(node)] = operators[type(node.op)](
+                        values[id(node.left)], values[id(node.right)]
+                    )
+            else:
+                raise AssertionError(ast.dump(node))
+        actual = values[id(node)]
+>       assert math.isclose(actual, cycle_record["corrected_reference"][name], rel_tol=1e-12)
+E       assert False
+E        +  where False = <built-in function isclose>(225.90136156301614, 56.475340390754035, rel_tol=1e-12)
+E        +    where <built-in function isclose> = math.isclose
+
+tests/unit/rocprof_compute_soc/test_sdk_config.py:199: AssertionError
+_ test_corrected_definition_matches_recorded_cycle_oracle[after_dual_trial1-ValuPipeIssueUtil] _
+
+sdk_config = {'rocprofiler-sdk': {'counters': [{'definitions': [{'architectures': [...], 'block': 'CPC', 'event': 25}], 'descriptio...below version 186 can cause device resets and VM Page Faults on MI3XX devices.'}], 'fw-restriction-schema-version': 1}}
+cycle_record = {'case': 'dual', 'corrected_reference': {'ALUStalledByLDS': 0.0, 'VALUBusy': 56.475340390754035, 'ValuPipeIssueUtil': ...acy_reference': {'ALUStalledByLDS': 0.0, 'VALUBusy': 225.90136156301614, 'ValuPipeIssueUtil': 225.90136156301614}, ...}
+name = 'ValuPipeIssueUtil'
+
+    @pytest.mark.misc
+    @pytest.mark.parametrize("name", ["ALUStalledByLDS", "VALUBusy", "ValuPipeIssueUtil"])
+    def test_corrected_definition_matches_recorded_cycle_oracle(
+        sdk_config: Dict[str, Any], cycle_record: Dict[str, Any], name: str
+    ) -> None:
+        expression = definitions_for_arch(sdk_config, "gfx1100")[name]["expression"]
+        raw = cycle_record["raw"]
+        # Evaluate only arithmetic and already-reduced sum/max inputs, never Python eval.
+        operators = {ast.Mult: operator.mul, ast.Div: operator.truediv}
+        pending = [(ast.parse(expression, mode="eval").body, False)]
+        values = {}
+        while pending:
+            node, expanded = pending.pop()
+            if isinstance(node, ast.Constant):
+                values[id(node)] = float(node.value)
+            elif isinstance(node, ast.Name):
+                values[id(node)] = raw[node.id]
+            elif isinstance(node, ast.Call):
+                assert isinstance(node.func, ast.Name) and node.func.id == "reduce"
+                assert node.args[1].id in ("sum", "max")
+                values[id(node)] = raw[node.args[0].id]
+            elif isinstance(node, ast.BinOp):
+                if not expanded:
+                    pending.extend([(node, True), (node.left, False), (node.right, False)])
+                else:
+                    values[id(node)] = operators[type(node.op)](
+                        values[id(node.left)], values[id(node.right)]
+                    )
+            else:
+                raise AssertionError(ast.dump(node))
+        actual = values[id(node)]
+>       assert math.isclose(actual, cycle_record["corrected_reference"][name], rel_tol=1e-12)
+E       assert False
+E        +  where False = <built-in function isclose>(225.90136156301614, 56.475340390754035, rel_tol=1e-12)
+E        +    where <built-in function isclose> = math.isclose
+
+tests/unit/rocprof_compute_soc/test_sdk_config.py:199: AssertionError
+_ test_corrected_definition_matches_recorded_cycle_oracle[before_dual_trial2-VALUBusy] _
+
+sdk_config = {'rocprofiler-sdk': {'counters': [{'definitions': [{'architectures': [...], 'block': 'CPC', 'event': 25}], 'descriptio...below version 186 can cause device resets and VM Page Faults on MI3XX devices.'}], 'fw-restriction-schema-version': 1}}
+cycle_record = {'case': 'dual', 'corrected_reference': {'ALUStalledByLDS': 0.0, 'VALUBusy': 56.4157145360741, 'ValuPipeIssueUtil': 56...egacy_reference': {'ALUStalledByLDS': 0.0, 'VALUBusy': 225.6628581442964, 'ValuPipeIssueUtil': 225.6628581442964}, ...}
+name = 'VALUBusy'
+
+    @pytest.mark.misc
+    @pytest.mark.parametrize("name", ["ALUStalledByLDS", "VALUBusy", "ValuPipeIssueUtil"])
+    def test_corrected_definition_matches_recorded_cycle_oracle(
+        sdk_config: Dict[str, Any], cycle_record: Dict[str, Any], name: str
+    ) -> None:
+        expression = definitions_for_arch(sdk_config, "gfx1100")[name]["expression"]
+        raw = cycle_record["raw"]
+        # Evaluate only arithmetic and already-reduced sum/max inputs, never Python eval.
+        operators = {ast.Mult: operator.mul, ast.Div: operator.truediv}
+        pending = [(ast.parse(expression, mode="eval").body, False)]
+        values = {}
+        while pending:
+            node, expanded = pending.pop()
+            if isinstance(node, ast.Constant):
+                values[id(node)] = float(node.value)
+            elif isinstance(node, ast.Name):
+                values[id(node)] = raw[node.id]
+            elif isinstance(node, ast.Call):
+                assert isinstance(node.func, ast.Name) and node.func.id == "reduce"
+                assert node.args[1].id in ("sum", "max")
+                values[id(node)] = raw[node.args[0].id]
+            elif isinstance(node, ast.BinOp):
+                if not expanded:
+                    pending.extend([(node, True), (node.left, False), (node.right, False)])
+                else:
+                    values[id(node)] = operators[type(node.op)](
+                        values[id(node.left)], values[id(node.right)]
+                    )
+            else:
+                raise AssertionError(ast.dump(node))
+        actual = values[id(node)]
+>       assert math.isclose(actual, cycle_record["corrected_reference"][name], rel_tol=1e-12)
+E       assert False
+E        +  where False = <built-in function isclose>(225.6628581442964, 56.4157145360741, rel_tol=1e-12)
+E        +    where <built-in function isclose> = math.isclose
+
+tests/unit/rocprof_compute_soc/test_sdk_config.py:199: AssertionError
+_ test_corrected_definition_matches_recorded_cycle_oracle[before_dual_trial2-ValuPipeIssueUtil] _
+
+sdk_config = {'rocprofiler-sdk': {'counters': [{'definitions': [{'architectures': [...], 'block': 'CPC', 'event': 25}], 'descriptio...below version 186 can cause device resets and VM Page Faults on MI3XX devices.'}], 'fw-restriction-schema-version': 1}}
+cycle_record = {'case': 'dual', 'corrected_reference': {'ALUStalledByLDS': 0.0, 'VALUBusy': 56.4157145360741, 'ValuPipeIssueUtil': 56...egacy_reference': {'ALUStalledByLDS': 0.0, 'VALUBusy': 225.6628581442964, 'ValuPipeIssueUtil': 225.6628581442964}, ...}
+name = 'ValuPipeIssueUtil'
+
+    @pytest.mark.misc
+    @pytest.mark.parametrize("name", ["ALUStalledByLDS", "VALUBusy", "ValuPipeIssueUtil"])
+    def test_corrected_definition_matches_recorded_cycle_oracle(
+        sdk_config: Dict[str, Any], cycle_record: Dict[str, Any], name: str
+    ) -> None:
+        expression = definitions_for_arch(sdk_config, "gfx1100")[name]["expression"]
+        raw = cycle_record["raw"]
+        # Evaluate only arithmetic and already-reduced sum/max inputs, never Python eval.
+        operators = {ast.Mult: operator.mul, ast.Div: operator.truediv}
+        pending = [(ast.parse(expression, mode="eval").body, False)]
+        values = {}
+        while pending:
+            node, expanded = pending.pop()
+            if isinstance(node, ast.Constant):
+                values[id(node)] = float(node.value)
+            elif isinstance(node, ast.Name):
+                values[id(node)] = raw[node.id]
+            elif isinstance(node, ast.Call):
+                assert isinstance(node.func, ast.Name) and node.func.id == "reduce"
+                assert node.args[1].id in ("sum", "max")
+                values[id(node)] = raw[node.args[0].id]
+            elif isinstance(node, ast.BinOp):
+                if not expanded:
+                    pending.extend([(node, True), (node.left, False), (node.right, False)])
+                else:
+                    values[id(node)] = operators[type(node.op)](
+                        values[id(node.left)], values[id(node.right)]
+                    )
+            else:
+                raise AssertionError(ast.dump(node))
+        actual = values[id(node)]
+>       assert math.isclose(actual, cycle_record["corrected_reference"][name], rel_tol=1e-12)
+E       assert False
+E        +  where False = <built-in function isclose>(225.6628581442964, 56.4157145360741, rel_tol=1e-12)
+E        +    where <built-in function isclose> = math.isclose
+
+tests/unit/rocprof_compute_soc/test_sdk_config.py:199: AssertionError
+_ test_corrected_definition_matches_recorded_cycle_oracle[after_dual_trial2-VALUBusy] _
+
+sdk_config = {'rocprofiler-sdk': {'counters': [{'definitions': [{'architectures': [...], 'block': 'CPC', 'event': 25}], 'descriptio...below version 186 can cause device resets and VM Page Faults on MI3XX devices.'}], 'fw-restriction-schema-version': 1}}
+cycle_record = {'case': 'dual', 'corrected_reference': {'ALUStalledByLDS': 0.0, 'VALUBusy': 56.40269569193558, 'ValuPipeIssueUtil': 5...egacy_reference': {'ALUStalledByLDS': 0.0, 'VALUBusy': 225.6107827677423, 'ValuPipeIssueUtil': 225.6107827677423}, ...}
+name = 'VALUBusy'
+
+    @pytest.mark.misc
+    @pytest.mark.parametrize("name", ["ALUStalledByLDS", "VALUBusy", "ValuPipeIssueUtil"])
+    def test_corrected_definition_matches_recorded_cycle_oracle(
+        sdk_config: Dict[str, Any], cycle_record: Dict[str, Any], name: str
+    ) -> None:
+        expression = definitions_for_arch(sdk_config, "gfx1100")[name]["expression"]
+        raw = cycle_record["raw"]
+        # Evaluate only arithmetic and already-reduced sum/max inputs, never Python eval.
+        operators = {ast.Mult: operator.mul, ast.Div: operator.truediv}
+        pending = [(ast.parse(expression, mode="eval").body, False)]
+        values = {}
+        while pending:
+            node, expanded = pending.pop()
+            if isinstance(node, ast.Constant):
+                values[id(node)] = float(node.value)
+            elif isinstance(node, ast.Name):
+                values[id(node)] = raw[node.id]
+            elif isinstance(node, ast.Call):
+                assert isinstance(node.func, ast.Name) and node.func.id == "reduce"
+                assert node.args[1].id in ("sum", "max")
+                values[id(node)] = raw[node.args[0].id]
+            elif isinstance(node, ast.BinOp):
+                if not expanded:
+                    pending.extend([(node, True), (node.left, False), (node.right, False)])
+                else:
+                    values[id(node)] = operators[type(node.op)](
+                        values[id(node.left)], values[id(node.right)]
+                    )
+            else:
+                raise AssertionError(ast.dump(node))
+        actual = values[id(node)]
+>       assert math.isclose(actual, cycle_record["corrected_reference"][name], rel_tol=1e-12)
+E       assert False
+E        +  where False = <built-in function isclose>(225.6107827677423, 56.40269569193558, rel_tol=1e-12)
+E        +    where <built-in function isclose> = math.isclose
+
+tests/unit/rocprof_compute_soc/test_sdk_config.py:199: AssertionError
+_ test_corrected_definition_matches_recorded_cycle_oracle[after_dual_trial2-ValuPipeIssueUtil] _
+
+sdk_config = {'rocprofiler-sdk': {'counters': [{'definitions': [{'architectures': [...], 'block': 'CPC', 'event': 25}], 'descriptio...below version 186 can cause device resets and VM Page Faults on MI3XX devices.'}], 'fw-restriction-schema-version': 1}}
+cycle_record = {'case': 'dual', 'corrected_reference': {'ALUStalledByLDS': 0.0, 'VALUBusy': 56.40269569193558, 'ValuPipeIssueUtil': 5...egacy_reference': {'ALUStalledByLDS': 0.0, 'VALUBusy': 225.6107827677423, 'ValuPipeIssueUtil': 225.6107827677423}, ...}
+name = 'ValuPipeIssueUtil'
+
+    @pytest.mark.misc
+    @pytest.mark.parametrize("name", ["ALUStalledByLDS", "VALUBusy", "ValuPipeIssueUtil"])
+    def test_corrected_definition_matches_recorded_cycle_oracle(
+        sdk_config: Dict[str, Any], cycle_record: Dict[str, Any], name: str
+    ) -> None:
+        expression = definitions_for_arch(sdk_config, "gfx1100")[name]["expression"]
+        raw = cycle_record["raw"]
+        # Evaluate only arithmetic and already-reduced sum/max inputs, never Python eval.
+        operators = {ast.Mult: operator.mul, ast.Div: operator.truediv}
+        pending = [(ast.parse(expression, mode="eval").body, False)]
+        values = {}
+        while pending:
+            node, expanded = pending.pop()
+            if isinstance(node, ast.Constant):
+                values[id(node)] = float(node.value)
+            elif isinstance(node, ast.Name):
+                values[id(node)] = raw[node.id]
+            elif isinstance(node, ast.Call):
+                assert isinstance(node.func, ast.Name) and node.func.id == "reduce"
+                assert node.args[1].id in ("sum", "max")
+                values[id(node)] = raw[node.args[0].id]
+            elif isinstance(node, ast.BinOp):
+                if not expanded:
+                    pending.extend([(node, True), (node.left, False), (node.right, False)])
+                else:
+                    values[id(node)] = operators[type(node.op)](
+                        values[id(node.left)], values[id(node.right)]
+                    )
+            else:
+                raise AssertionError(ast.dump(node))
+        actual = values[id(node)]
+>       assert math.isclose(actual, cycle_record["corrected_reference"][name], rel_tol=1e-12)
+E       assert False
+E        +  where False = <built-in function isclose>(225.6107827677423, 56.40269569193558, rel_tol=1e-12)
+E        +    where <built-in function isclose> = math.isclose
+
+tests/unit/rocprof_compute_soc/test_sdk_config.py:199: AssertionError
+_ test_corrected_definition_matches_recorded_cycle_oracle[before_dual_trial3-VALUBusy] _
+
+sdk_config = {'rocprofiler-sdk': {'counters': [{'definitions': [{'architectures': [...], 'block': 'CPC', 'event': 25}], 'descriptio...below version 186 can cause device resets and VM Page Faults on MI3XX devices.'}], 'fw-restriction-schema-version': 1}}
+cycle_record = {'case': 'dual', 'corrected_reference': {'ALUStalledByLDS': 0.0, 'VALUBusy': 52.88329005994166, 'ValuPipeIssueUtil': 5...acy_reference': {'ALUStalledByLDS': 0.0, 'VALUBusy': 211.53316023976663, 'ValuPipeIssueUtil': 211.53316023976663}, ...}
+name = 'VALUBusy'
+
+    @pytest.mark.misc
+    @pytest.mark.parametrize("name", ["ALUStalledByLDS", "VALUBusy", "ValuPipeIssueUtil"])
+    def test_corrected_definition_matches_recorded_cycle_oracle(
+        sdk_config: Dict[str, Any], cycle_record: Dict[str, Any], name: str
+    ) -> None:
+        expression = definitions_for_arch(sdk_config, "gfx1100")[name]["expression"]
+        raw = cycle_record["raw"]
+        # Evaluate only arithmetic and already-reduced sum/max inputs, never Python eval.
+        operators = {ast.Mult: operator.mul, ast.Div: operator.truediv}
+        pending = [(ast.parse(expression, mode="eval").body, False)]
+        values = {}
+        while pending:
+            node, expanded = pending.pop()
+            if isinstance(node, ast.Constant):
+                values[id(node)] = float(node.value)
+            elif isinstance(node, ast.Name):
+                values[id(node)] = raw[node.id]
+            elif isinstance(node, ast.Call):
+                assert isinstance(node.func, ast.Name) and node.func.id == "reduce"
+                assert node.args[1].id in ("sum", "max")
+                values[id(node)] = raw[node.args[0].id]
+            elif isinstance(node, ast.BinOp):
+                if not expanded:
+                    pending.extend([(node, True), (node.left, False), (node.right, False)])
+                else:
+                    values[id(node)] = operators[type(node.op)](
+                        values[id(node.left)], values[id(node.right)]
+                    )
+            else:
+                raise AssertionError(ast.dump(node))
+        actual = values[id(node)]
+>       assert math.isclose(actual, cycle_record["corrected_reference"][name], rel_tol=1e-12)
+E       assert False
+E        +  where False = <built-in function isclose>(211.53316023976663, 52.88329005994166, rel_tol=1e-12)
+E        +    where <built-in function isclose> = math.isclose
+
+tests/unit/rocprof_compute_soc/test_sdk_config.py:199: AssertionError
+_ test_corrected_definition_matches_recorded_cycle_oracle[before_dual_trial3-ValuPipeIssueUtil] _
+
+sdk_config = {'rocprofiler-sdk': {'counters': [{'definitions': [{'architectures': [...], 'block': 'CPC', 'event': 25}], 'descriptio...below version 186 can cause device resets and VM Page Faults on MI3XX devices.'}], 'fw-restriction-schema-version': 1}}
+cycle_record = {'case': 'dual', 'corrected_reference': {'ALUStalledByLDS': 0.0, 'VALUBusy': 52.88329005994166, 'ValuPipeIssueUtil': 5...acy_reference': {'ALUStalledByLDS': 0.0, 'VALUBusy': 211.53316023976663, 'ValuPipeIssueUtil': 211.53316023976663}, ...}
+name = 'ValuPipeIssueUtil'
+
+    @pytest.mark.misc
+    @pytest.mark.parametrize("name", ["ALUStalledByLDS", "VALUBusy", "ValuPipeIssueUtil"])
+    def test_corrected_definition_matches_recorded_cycle_oracle(
+        sdk_config: Dict[str, Any], cycle_record: Dict[str, Any], name: str
+    ) -> None:
+        expression = definitions_for_arch(sdk_config, "gfx1100")[name]["expression"]
+        raw = cycle_record["raw"]
+        # Evaluate only arithmetic and already-reduced sum/max inputs, never Python eval.
+        operators = {ast.Mult: operator.mul, ast.Div: operator.truediv}
+        pending = [(ast.parse(expression, mode="eval").body, False)]
+        values = {}
+        while pending:
+            node, expanded = pending.pop()
+            if isinstance(node, ast.Constant):
+                values[id(node)] = float(node.value)
+            elif isinstance(node, ast.Name):
+                values[id(node)] = raw[node.id]
+            elif isinstance(node, ast.Call):
+                assert isinstance(node.func, ast.Name) and node.func.id == "reduce"
+                assert node.args[1].id in ("sum", "max")
+                values[id(node)] = raw[node.args[0].id]
+            elif isinstance(node, ast.BinOp):
+                if not expanded:
+                    pending.extend([(node, True), (node.left, False), (node.right, False)])
+                else:
+                    values[id(node)] = operators[type(node.op)](
+                        values[id(node.left)], values[id(node.right)]
+                    )
+            else:
+                raise AssertionError(ast.dump(node))
+        actual = values[id(node)]
+>       assert math.isclose(actual, cycle_record["corrected_reference"][name], rel_tol=1e-12)
+E       assert False
+E        +  where False = <built-in function isclose>(211.53316023976663, 52.88329005994166, rel_tol=1e-12)
+E        +    where <built-in function isclose> = math.isclose
+
+tests/unit/rocprof_compute_soc/test_sdk_config.py:199: AssertionError
+_ test_corrected_definition_matches_recorded_cycle_oracle[after_dual_trial3-VALUBusy] _
+
+sdk_config = {'rocprofiler-sdk': {'counters': [{'definitions': [{'architectures': [...], 'block': 'CPC', 'event': 25}], 'descriptio...below version 186 can cause device resets and VM Page Faults on MI3XX devices.'}], 'fw-restriction-schema-version': 1}}
+cycle_record = {'case': 'dual', 'corrected_reference': {'ALUStalledByLDS': 0.0, 'VALUBusy': 56.420055486446856, 'ValuPipeIssueUtil': ...acy_reference': {'ALUStalledByLDS': 0.0, 'VALUBusy': 225.68022194578742, 'ValuPipeIssueUtil': 225.68022194578742}, ...}
+name = 'VALUBusy'
+
+    @pytest.mark.misc
+    @pytest.mark.parametrize("name", ["ALUStalledByLDS", "VALUBusy", "ValuPipeIssueUtil"])
+    def test_corrected_definition_matches_recorded_cycle_oracle(
+        sdk_config: Dict[str, Any], cycle_record: Dict[str, Any], name: str
+    ) -> None:
+        expression = definitions_for_arch(sdk_config, "gfx1100")[name]["expression"]
+        raw = cycle_record["raw"]
+        # Evaluate only arithmetic and already-reduced sum/max inputs, never Python eval.
+        operators = {ast.Mult: operator.mul, ast.Div: operator.truediv}
+        pending = [(ast.parse(expression, mode="eval").body, False)]
+        values = {}
+        while pending:
+            node, expanded = pending.pop()
+            if isinstance(node, ast.Constant):
+                values[id(node)] = float(node.value)
+            elif isinstance(node, ast.Name):
+                values[id(node)] = raw[node.id]
+            elif isinstance(node, ast.Call):
+                assert isinstance(node.func, ast.Name) and node.func.id == "reduce"
+                assert node.args[1].id in ("sum", "max")
+                values[id(node)] = raw[node.args[0].id]
+            elif isinstance(node, ast.BinOp):
+                if not expanded:
+                    pending.extend([(node, True), (node.left, False), (node.right, False)])
+                else:
+                    values[id(node)] = operators[type(node.op)](
+                        values[id(node.left)], values[id(node.right)]
+                    )
+            else:
+                raise AssertionError(ast.dump(node))
+        actual = values[id(node)]
+>       assert math.isclose(actual, cycle_record["corrected_reference"][name], rel_tol=1e-12)
+E       assert False
+E        +  where False = <built-in function isclose>(225.68022194578742, 56.420055486446856, rel_tol=1e-12)
+E        +    where <built-in function isclose> = math.isclose
+
+tests/unit/rocprof_compute_soc/test_sdk_config.py:199: AssertionError
+_ test_corrected_definition_matches_recorded_cycle_oracle[after_dual_trial3-ValuPipeIssueUtil] _
+
+sdk_config = {'rocprofiler-sdk': {'counters': [{'definitions': [{'architectures': [...], 'block': 'CPC', 'event': 25}], 'descriptio...below version 186 can cause device resets and VM Page Faults on MI3XX devices.'}], 'fw-restriction-schema-version': 1}}
+cycle_record = {'case': 'dual', 'corrected_reference': {'ALUStalledByLDS': 0.0, 'VALUBusy': 56.420055486446856, 'ValuPipeIssueUtil': ...acy_reference': {'ALUStalledByLDS': 0.0, 'VALUBusy': 225.68022194578742, 'ValuPipeIssueUtil': 225.68022194578742}, ...}
+name = 'ValuPipeIssueUtil'
+
+    @pytest.mark.misc
+    @pytest.mark.parametrize("name", ["ALUStalledByLDS", "VALUBusy", "ValuPipeIssueUtil"])
+    def test_corrected_definition_matches_recorded_cycle_oracle(
+        sdk_config: Dict[str, Any], cycle_record: Dict[str, Any], name: str
+    ) -> None:
+        expression = definitions_for_arch(sdk_config, "gfx1100")[name]["expression"]
+        raw = cycle_record["raw"]
+        # Evaluate only arithmetic and already-reduced sum/max inputs, never Python eval.
+        operators = {ast.Mult: operator.mul, ast.Div: operator.truediv}
+        pending = [(ast.parse(expression, mode="eval").body, False)]
+        values = {}
+        while pending:
+            node, expanded = pending.pop()
+            if isinstance(node, ast.Constant):
+                values[id(node)] = float(node.value)
+            elif isinstance(node, ast.Name):
+                values[id(node)] = raw[node.id]
+            elif isinstance(node, ast.Call):
+                assert isinstance(node.func, ast.Name) and node.func.id == "reduce"
+                assert node.args[1].id in ("sum", "max")
+                values[id(node)] = raw[node.args[0].id]
+            elif isinstance(node, ast.BinOp):
+                if not expanded:
+                    pending.extend([(node, True), (node.left, False), (node.right, False)])
+                else:
+                    values[id(node)] = operators[type(node.op)](
+                        values[id(node.left)], values[id(node.right)]
+                    )
+            else:
+                raise AssertionError(ast.dump(node))
+        actual = values[id(node)]
+>       assert math.isclose(actual, cycle_record["corrected_reference"][name], rel_tol=1e-12)
+E       assert False
+E        +  where False = <built-in function isclose>(225.68022194578742, 56.420055486446856, rel_tol=1e-12)
+E        +    where <built-in function isclose> = math.isclose
+
+tests/unit/rocprof_compute_soc/test_sdk_config.py:199: AssertionError
+_ test_corrected_definition_matches_recorded_cycle_oracle[before_lds_trial1-ALUStalledByLDS] _
+
+sdk_config = {'rocprofiler-sdk': {'counters': [{'definitions': [{'architectures': [...], 'block': 'CPC', 'event': 25}], 'descriptio...below version 186 can cause device resets and VM Page Faults on MI3XX devices.'}], 'fw-restriction-schema-version': 1}}
+cycle_record = {'case': 'lds', 'corrected_reference': {'ALUStalledByLDS': 24.91855737704918, 'VALUBusy': 0.00014480874316939892, 'Val...UStalledByLDS': 99.67422950819672, 'VALUBusy': 0.0005792349726775957, 'ValuPipeIssueUtil': 0.0005792349726775957}, ...}
+name = 'ALUStalledByLDS'
+
+    @pytest.mark.misc
+    @pytest.mark.parametrize("name", ["ALUStalledByLDS", "VALUBusy", "ValuPipeIssueUtil"])
+    def test_corrected_definition_matches_recorded_cycle_oracle(
+        sdk_config: Dict[str, Any], cycle_record: Dict[str, Any], name: str
+    ) -> None:
+        expression = definitions_for_arch(sdk_config, "gfx1100")[name]["expression"]
+        raw = cycle_record["raw"]
+        # Evaluate only arithmetic and already-reduced sum/max inputs, never Python eval.
+        operators = {ast.Mult: operator.mul, ast.Div: operator.truediv}
+        pending = [(ast.parse(expression, mode="eval").body, False)]
+        values = {}
+        while pending:
+            node, expanded = pending.pop()
+            if isinstance(node, ast.Constant):
+                values[id(node)] = float(node.value)
+            elif isinstance(node, ast.Name):
+                values[id(node)] = raw[node.id]
+            elif isinstance(node, ast.Call):
+                assert isinstance(node.func, ast.Name) and node.func.id == "reduce"
+                assert node.args[1].id in ("sum", "max")
+                values[id(node)] = raw[node.args[0].id]
+            elif isinstance(node, ast.BinOp):
+                if not expanded:
+                    pending.extend([(node, True), (node.left, False), (node.right, False)])
+                else:
+                    values[id(node)] = operators[type(node.op)](
+                        values[id(node.left)], values[id(node.right)]
+                    )
+            else:
+                raise AssertionError(ast.dump(node))
+        actual = values[id(node)]
+>       assert math.isclose(actual, cycle_record["corrected_reference"][name], rel_tol=1e-12)
+E       assert False
+E        +  where False = <built-in function isclose>(99.67422950819672, 24.91855737704918, rel_tol=1e-12)
+E        +    where <built-in function isclose> = math.isclose
+
+tests/unit/rocprof_compute_soc/test_sdk_config.py:199: AssertionError
+_ test_corrected_definition_matches_recorded_cycle_oracle[before_lds_trial1-VALUBusy] _
+
+sdk_config = {'rocprofiler-sdk': {'counters': [{'definitions': [{'architectures': [...], 'block': 'CPC', 'event': 25}], 'descriptio...below version 186 can cause device resets and VM Page Faults on MI3XX devices.'}], 'fw-restriction-schema-version': 1}}
+cycle_record = {'case': 'lds', 'corrected_reference': {'ALUStalledByLDS': 24.91855737704918, 'VALUBusy': 0.00014480874316939892, 'Val...UStalledByLDS': 99.67422950819672, 'VALUBusy': 0.0005792349726775957, 'ValuPipeIssueUtil': 0.0005792349726775957}, ...}
+name = 'VALUBusy'
+
+    @pytest.mark.misc
+    @pytest.mark.parametrize("name", ["ALUStalledByLDS", "VALUBusy", "ValuPipeIssueUtil"])
+    def test_corrected_definition_matches_recorded_cycle_oracle(
+        sdk_config: Dict[str, Any], cycle_record: Dict[str, Any], name: str
+    ) -> None:
+        expression = definitions_for_arch(sdk_config, "gfx1100")[name]["expression"]
+        raw = cycle_record["raw"]
+        # Evaluate only arithmetic and already-reduced sum/max inputs, never Python eval.
+        operators = {ast.Mult: operator.mul, ast.Div: operator.truediv}
+        pending = [(ast.parse(expression, mode="eval").body, False)]
+        values = {}
+        while pending:
+            node, expanded = pending.pop()
+            if isinstance(node, ast.Constant):
+                values[id(node)] = float(node.value)
+            elif isinstance(node, ast.Name):
+                values[id(node)] = raw[node.id]
+            elif isinstance(node, ast.Call):
+                assert isinstance(node.func, ast.Name) and node.func.id == "reduce"
+                assert node.args[1].id in ("sum", "max")
+                values[id(node)] = raw[node.args[0].id]
+            elif isinstance(node, ast.BinOp):
+                if not expanded:
+                    pending.extend([(node, True), (node.left, False), (node.right, False)])
+                else:
+                    values[id(node)] = operators[type(node.op)](
+                        values[id(node.left)], values[id(node.right)]
+                    )
+            else:
+                raise AssertionError(ast.dump(node))
+        actual = values[id(node)]
+>       assert math.isclose(actual, cycle_record["corrected_reference"][name], rel_tol=1e-12)
+E       assert False
+E        +  where False = <built-in function isclose>(0.0005792349726775957, 0.00014480874316939892, rel_tol=1e-12)
+E        +    where <built-in function isclose> = math.isclose
+
+tests/unit/rocprof_compute_soc/test_sdk_config.py:199: AssertionError
+_ test_corrected_definition_matches_recorded_cycle_oracle[before_lds_trial1-ValuPipeIssueUtil] _
+
+sdk_config = {'rocprofiler-sdk': {'counters': [{'definitions': [{'architectures': [...], 'block': 'CPC', 'event': 25}], 'descriptio...below version 186 can cause device resets and VM Page Faults on MI3XX devices.'}], 'fw-restriction-schema-version': 1}}
+cycle_record = {'case': 'lds', 'corrected_reference': {'ALUStalledByLDS': 24.91855737704918, 'VALUBusy': 0.00014480874316939892, 'Val...UStalledByLDS': 99.67422950819672, 'VALUBusy': 0.0005792349726775957, 'ValuPipeIssueUtil': 0.0005792349726775957}, ...}
+name = 'ValuPipeIssueUtil'
+
+    @pytest.mark.misc
+    @pytest.mark.parametrize("name", ["ALUStalledByLDS", "VALUBusy", "ValuPipeIssueUtil"])
+    def test_corrected_definition_matches_recorded_cycle_oracle(
+        sdk_config: Dict[str, Any], cycle_record: Dict[str, Any], name: str
+    ) -> None:
+        expression = definitions_for_arch(sdk_config, "gfx1100")[name]["expression"]
+        raw = cycle_record["raw"]
+        # Evaluate only arithmetic and already-reduced sum/max inputs, never Python eval.
+        operators = {ast.Mult: operator.mul, ast.Div: operator.truediv}
+        pending = [(ast.parse(expression, mode="eval").body, False)]
+        values = {}
+        while pending:
+            node, expanded = pending.pop()
+            if isinstance(node, ast.Constant):
+                values[id(node)] = float(node.value)
+            elif isinstance(node, ast.Name):
+                values[id(node)] = raw[node.id]
+            elif isinstance(node, ast.Call):
+                assert isinstance(node.func, ast.Name) and node.func.id == "reduce"
+                assert node.args[1].id in ("sum", "max")
+                values[id(node)] = raw[node.args[0].id]
+            elif isinstance(node, ast.BinOp):
+                if not expanded:
+                    pending.extend([(node, True), (node.left, False), (node.right, False)])
+                else:
+                    values[id(node)] = operators[type(node.op)](
+                        values[id(node.left)], values[id(node.right)]
+                    )
+            else:
+                raise AssertionError(ast.dump(node))
+        actual = values[id(node)]
+>       assert math.isclose(actual, cycle_record["corrected_reference"][name], rel_tol=1e-12)
+E       assert False
+E        +  where False = <built-in function isclose>(0.0005792349726775957, 0.00014480874316939892, rel_tol=1e-12)
+E        +    where <built-in function isclose> = math.isclose
+
+tests/unit/rocprof_compute_soc/test_sdk_config.py:199: AssertionError
+_ test_corrected_definition_matches_recorded_cycle_oracle[after_lds_trial1-ALUStalledByLDS] _
+
+sdk_config = {'rocprofiler-sdk': {'counters': [{'definitions': [{'architectures': [...], 'block': 'CPC', 'event': 25}], 'descriptio...below version 186 can cause device resets and VM Page Faults on MI3XX devices.'}], 'fw-restriction-schema-version': 1}}
+cycle_record = {'case': 'lds', 'corrected_reference': {'ALUStalledByLDS': 24.964393640783076, 'VALUBusy': 0.000145075110585556, 'Valu...'ALUStalledByLDS': 99.8575745631323, 'VALUBusy': 0.000580300442342224, 'ValuPipeIssueUtil': 0.000580300442342224}, ...}
+name = 'ALUStalledByLDS'
+
+    @pytest.mark.misc
+    @pytest.mark.parametrize("name", ["ALUStalledByLDS", "VALUBusy", "ValuPipeIssueUtil"])
+    def test_corrected_definition_matches_recorded_cycle_oracle(
+        sdk_config: Dict[str, Any], cycle_record: Dict[str, Any], name: str
+    ) -> None:
+        expression = definitions_for_arch(sdk_config, "gfx1100")[name]["expression"]
+        raw = cycle_record["raw"]
+        # Evaluate only arithmetic and already-reduced sum/max inputs, never Python eval.
+        operators = {ast.Mult: operator.mul, ast.Div: operator.truediv}
+        pending = [(ast.parse(expression, mode="eval").body, False)]
+        values = {}
+        while pending:
+            node, expanded = pending.pop()
+            if isinstance(node, ast.Constant):
+                values[id(node)] = float(node.value)
+            elif isinstance(node, ast.Name):
+                values[id(node)] = raw[node.id]
+            elif isinstance(node, ast.Call):
+                assert isinstance(node.func, ast.Name) and node.func.id == "reduce"
+                assert node.args[1].id in ("sum", "max")
+                values[id(node)] = raw[node.args[0].id]
+            elif isinstance(node, ast.BinOp):
+                if not expanded:
+                    pending.extend([(node, True), (node.left, False), (node.right, False)])
+                else:
+                    values[id(node)] = operators[type(node.op)](
+                        values[id(node.left)], values[id(node.right)]
+                    )
+            else:
+                raise AssertionError(ast.dump(node))
+        actual = values[id(node)]
+>       assert math.isclose(actual, cycle_record["corrected_reference"][name], rel_tol=1e-12)
+E       assert False
+E        +  where False = <built-in function isclose>(99.8575745631323, 24.964393640783076, rel_tol=1e-12)
+E        +    where <built-in function isclose> = math.isclose
+
+tests/unit/rocprof_compute_soc/test_sdk_config.py:199: AssertionError
+_ test_corrected_definition_matches_recorded_cycle_oracle[after_lds_trial1-VALUBusy] _
+
+sdk_config = {'rocprofiler-sdk': {'counters': [{'definitions': [{'architectures': [...], 'block': 'CPC', 'event': 25}], 'descriptio...below version 186 can cause device resets and VM Page Faults on MI3XX devices.'}], 'fw-restriction-schema-version': 1}}
+cycle_record = {'case': 'lds', 'corrected_reference': {'ALUStalledByLDS': 24.964393640783076, 'VALUBusy': 0.000145075110585556, 'Valu...'ALUStalledByLDS': 99.8575745631323, 'VALUBusy': 0.000580300442342224, 'ValuPipeIssueUtil': 0.000580300442342224}, ...}
+name = 'VALUBusy'
+
+    @pytest.mark.misc
+    @pytest.mark.parametrize("name", ["ALUStalledByLDS", "VALUBusy", "ValuPipeIssueUtil"])
+    def test_corrected_definition_matches_recorded_cycle_oracle(
+        sdk_config: Dict[str, Any], cycle_record: Dict[str, Any], name: str
+    ) -> None:
+        expression = definitions_for_arch(sdk_config, "gfx1100")[name]["expression"]
+        raw = cycle_record["raw"]
+        # Evaluate only arithmetic and already-reduced sum/max inputs, never Python eval.
+        operators = {ast.Mult: operator.mul, ast.Div: operator.truediv}
+        pending = [(ast.parse(expression, mode="eval").body, False)]
+        values = {}
+        while pending:
+            node, expanded = pending.pop()
+            if isinstance(node, ast.Constant):
+                values[id(node)] = float(node.value)
+            elif isinstance(node, ast.Name):
+                values[id(node)] = raw[node.id]
+            elif isinstance(node, ast.Call):
+                assert isinstance(node.func, ast.Name) and node.func.id == "reduce"
+                assert node.args[1].id in ("sum", "max")
+                values[id(node)] = raw[node.args[0].id]
+            elif isinstance(node, ast.BinOp):
+                if not expanded:
+                    pending.extend([(node, True), (node.left, False), (node.right, False)])
+                else:
+                    values[id(node)] = operators[type(node.op)](
+                        values[id(node.left)], values[id(node.right)]
+                    )
+            else:
+                raise AssertionError(ast.dump(node))
+        actual = values[id(node)]
+>       assert math.isclose(actual, cycle_record["corrected_reference"][name], rel_tol=1e-12)
+E       assert False
+E        +  where False = <built-in function isclose>(0.000580300442342224, 0.000145075110585556, rel_tol=1e-12)
+E        +    where <built-in function isclose> = math.isclose
+
+tests/unit/rocprof_compute_soc/test_sdk_config.py:199: AssertionError
+_ test_corrected_definition_matches_recorded_cycle_oracle[after_lds_trial1-ValuPipeIssueUtil] _
+
+sdk_config = {'rocprofiler-sdk': {'counters': [{'definitions': [{'architectures': [...], 'block': 'CPC', 'event': 25}], 'descriptio...below version 186 can cause device resets and VM Page Faults on MI3XX devices.'}], 'fw-restriction-schema-version': 1}}
+cycle_record = {'case': 'lds', 'corrected_reference': {'ALUStalledByLDS': 24.964393640783076, 'VALUBusy': 0.000145075110585556, 'Valu...'ALUStalledByLDS': 99.8575745631323, 'VALUBusy': 0.000580300442342224, 'ValuPipeIssueUtil': 0.000580300442342224}, ...}
+name = 'ValuPipeIssueUtil'
+
+    @pytest.mark.misc
+    @pytest.mark.parametrize("name", ["ALUStalledByLDS", "VALUBusy", "ValuPipeIssueUtil"])
+    def test_corrected_definition_matches_recorded_cycle_oracle(
+        sdk_config: Dict[str, Any], cycle_record: Dict[str, Any], name: str
+    ) -> None:
+        expression = definitions_for_arch(sdk_config, "gfx1100")[name]["expression"]
+        raw = cycle_record["raw"]
+        # Evaluate only arithmetic and already-reduced sum/max inputs, never Python eval.
+        operators = {ast.Mult: operator.mul, ast.Div: operator.truediv}
+        pending = [(ast.parse(expression, mode="eval").body, False)]
+        values = {}
+        while pending:
+            node, expanded = pending.pop()
+            if isinstance(node, ast.Constant):
+                values[id(node)] = float(node.value)
+            elif isinstance(node, ast.Name):
+                values[id(node)] = raw[node.id]
+            elif isinstance(node, ast.Call):
+                assert isinstance(node.func, ast.Name) and node.func.id == "reduce"
+                assert node.args[1].id in ("sum", "max")
+                values[id(node)] = raw[node.args[0].id]
+            elif isinstance(node, ast.BinOp):
+                if not expanded:
+                    pending.extend([(node, True), (node.left, False), (node.right, False)])
+                else:
+                    values[id(node)] = operators[type(node.op)](
+                        values[id(node.left)], values[id(node.right)]
+                    )
+            else:
+                raise AssertionError(ast.dump(node))
+        actual = values[id(node)]
+>       assert math.isclose(actual, cycle_record["corrected_reference"][name], rel_tol=1e-12)
+E       assert False
+E        +  where False = <built-in function isclose>(0.000580300442342224, 0.000145075110585556, rel_tol=1e-12)
+E        +    where <built-in function isclose> = math.isclose
+
+tests/unit/rocprof_compute_soc/test_sdk_config.py:199: AssertionError
+_ test_corrected_definition_matches_recorded_cycle_oracle[before_lds_trial2-ALUStalledByLDS] _
+
+sdk_config = {'rocprofiler-sdk': {'counters': [{'definitions': [{'architectures': [...], 'block': 'CPC', 'event': 25}], 'descriptio...below version 186 can cause device resets and VM Page Faults on MI3XX devices.'}], 'fw-restriction-schema-version': 1}}
+cycle_record = {'case': 'lds', 'corrected_reference': {'ALUStalledByLDS': 24.631826761527453, 'VALUBusy': 0.00014314247094369888, 'Va...UStalledByLDS': 98.52730704610981, 'VALUBusy': 0.0005725698837747955, 'ValuPipeIssueUtil': 0.0005725698837747955}, ...}
+name = 'ALUStalledByLDS'
+
+    @pytest.mark.misc
+    @pytest.mark.parametrize("name", ["ALUStalledByLDS", "VALUBusy", "ValuPipeIssueUtil"])
+    def test_corrected_definition_matches_recorded_cycle_oracle(
+        sdk_config: Dict[str, Any], cycle_record: Dict[str, Any], name: str
+    ) -> None:
+        expression = definitions_for_arch(sdk_config, "gfx1100")[name]["expression"]
+        raw = cycle_record["raw"]
+        # Evaluate only arithmetic and already-reduced sum/max inputs, never Python eval.
+        operators = {ast.Mult: operator.mul, ast.Div: operator.truediv}
+        pending = [(ast.parse(expression, mode="eval").body, False)]
+        values = {}
+        while pending:
+            node, expanded = pending.pop()
+            if isinstance(node, ast.Constant):
+                values[id(node)] = float(node.value)
+            elif isinstance(node, ast.Name):
+                values[id(node)] = raw[node.id]
+            elif isinstance(node, ast.Call):
+                assert isinstance(node.func, ast.Name) and node.func.id == "reduce"
+                assert node.args[1].id in ("sum", "max")
+                values[id(node)] = raw[node.args[0].id]
+            elif isinstance(node, ast.BinOp):
+                if not expanded:
+                    pending.extend([(node, True), (node.left, False), (node.right, False)])
+                else:
+                    values[id(node)] = operators[type(node.op)](
+                        values[id(node.left)], values[id(node.right)]
+                    )
+            else:
+                raise AssertionError(ast.dump(node))
+        actual = values[id(node)]
+>       assert math.isclose(actual, cycle_record["corrected_reference"][name], rel_tol=1e-12)
+E       assert False
+E        +  where False = <built-in function isclose>(98.52730704610981, 24.631826761527453, rel_tol=1e-12)
+E        +    where <built-in function isclose> = math.isclose
+
+tests/unit/rocprof_compute_soc/test_sdk_config.py:199: AssertionError
+_ test_corrected_definition_matches_recorded_cycle_oracle[before_lds_trial2-VALUBusy] _
+
+sdk_config = {'rocprofiler-sdk': {'counters': [{'definitions': [{'architectures': [...], 'block': 'CPC', 'event': 25}], 'descriptio...below version 186 can cause device resets and VM Page Faults on MI3XX devices.'}], 'fw-restriction-schema-version': 1}}
+cycle_record = {'case': 'lds', 'corrected_reference': {'ALUStalledByLDS': 24.631826761527453, 'VALUBusy': 0.00014314247094369888, 'Va...UStalledByLDS': 98.52730704610981, 'VALUBusy': 0.0005725698837747955, 'ValuPipeIssueUtil': 0.0005725698837747955}, ...}
+name = 'VALUBusy'
+
+    @pytest.mark.misc
+    @pytest.mark.parametrize("name", ["ALUStalledByLDS", "VALUBusy", "ValuPipeIssueUtil"])
+    def test_corrected_definition_matches_recorded_cycle_oracle(
+        sdk_config: Dict[str, Any], cycle_record: Dict[str, Any], name: str
+    ) -> None:
+        expression = definitions_for_arch(sdk_config, "gfx1100")[name]["expression"]
+        raw = cycle_record["raw"]
+        # Evaluate only arithmetic and already-reduced sum/max inputs, never Python eval.
+        operators = {ast.Mult: operator.mul, ast.Div: operator.truediv}
+        pending = [(ast.parse(expression, mode="eval").body, False)]
+        values = {}
+        while pending:
+            node, expanded = pending.pop()
+            if isinstance(node, ast.Constant):
+                values[id(node)] = float(node.value)
+            elif isinstance(node, ast.Name):
+                values[id(node)] = raw[node.id]
+            elif isinstance(node, ast.Call):
+                assert isinstance(node.func, ast.Name) and node.func.id == "reduce"
+                assert node.args[1].id in ("sum", "max")
+                values[id(node)] = raw[node.args[0].id]
+            elif isinstance(node, ast.BinOp):
+                if not expanded:
+                    pending.extend([(node, True), (node.left, False), (node.right, False)])
+                else:
+                    values[id(node)] = operators[type(node.op)](
+                        values[id(node.left)], values[id(node.right)]
+                    )
+            else:
+                raise AssertionError(ast.dump(node))
+        actual = values[id(node)]
+>       assert math.isclose(actual, cycle_record["corrected_reference"][name], rel_tol=1e-12)
+E       assert False
+E        +  where False = <built-in function isclose>(0.0005725698837747955, 0.00014314247094369888, rel_tol=1e-12)
+E        +    where <built-in function isclose> = math.isclose
+
+tests/unit/rocprof_compute_soc/test_sdk_config.py:199: AssertionError
+_ test_corrected_definition_matches_recorded_cycle_oracle[before_lds_trial2-ValuPipeIssueUtil] _
+
+sdk_config = {'rocprofiler-sdk': {'counters': [{'definitions': [{'architectures': [...], 'block': 'CPC', 'event': 25}], 'descriptio...below version 186 can cause device resets and VM Page Faults on MI3XX devices.'}], 'fw-restriction-schema-version': 1}}
+cycle_record = {'case': 'lds', 'corrected_reference': {'ALUStalledByLDS': 24.631826761527453, 'VALUBusy': 0.00014314247094369888, 'Va...UStalledByLDS': 98.52730704610981, 'VALUBusy': 0.0005725698837747955, 'ValuPipeIssueUtil': 0.0005725698837747955}, ...}
+name = 'ValuPipeIssueUtil'
+
+    @pytest.mark.misc
+    @pytest.mark.parametrize("name", ["ALUStalledByLDS", "VALUBusy", "ValuPipeIssueUtil"])
+    def test_corrected_definition_matches_recorded_cycle_oracle(
+        sdk_config: Dict[str, Any], cycle_record: Dict[str, Any], name: str
+    ) -> None:
+        expression = definitions_for_arch(sdk_config, "gfx1100")[name]["expression"]
+        raw = cycle_record["raw"]
+        # Evaluate only arithmetic and already-reduced sum/max inputs, never Python eval.
+        operators = {ast.Mult: operator.mul, ast.Div: operator.truediv}
+        pending = [(ast.parse(expression, mode="eval").body, False)]
+        values = {}
+        while pending:
+            node, expanded = pending.pop()
+            if isinstance(node, ast.Constant):
+                values[id(node)] = float(node.value)
+            elif isinstance(node, ast.Name):
+                values[id(node)] = raw[node.id]
+            elif isinstance(node, ast.Call):
+                assert isinstance(node.func, ast.Name) and node.func.id == "reduce"
+                assert node.args[1].id in ("sum", "max")
+                values[id(node)] = raw[node.args[0].id]
+            elif isinstance(node, ast.BinOp):
+                if not expanded:
+                    pending.extend([(node, True), (node.left, False), (node.right, False)])
+                else:
+                    values[id(node)] = operators[type(node.op)](
+                        values[id(node.left)], values[id(node.right)]
+                    )
+            else:
+                raise AssertionError(ast.dump(node))
+        actual = values[id(node)]
+>       assert math.isclose(actual, cycle_record["corrected_reference"][name], rel_tol=1e-12)
+E       assert False
+E        +  where False = <built-in function isclose>(0.0005725698837747955, 0.00014314247094369888, rel_tol=1e-12)
+E        +    where <built-in function isclose> = math.isclose
+
+tests/unit/rocprof_compute_soc/test_sdk_config.py:199: AssertionError
+_ test_corrected_definition_matches_recorded_cycle_oracle[after_lds_trial2-ALUStalledByLDS] _
+
+sdk_config = {'rocprofiler-sdk': {'counters': [{'definitions': [{'architectures': [...], 'block': 'CPC', 'event': 25}], 'descriptio...below version 186 can cause device resets and VM Page Faults on MI3XX devices.'}], 'fw-restriction-schema-version': 1}}
+cycle_record = {'case': 'lds', 'corrected_reference': {'ALUStalledByLDS': 24.69328980474517, 'VALUBusy': 0.0001434996499691557, 'Valu...UStalledByLDS': 98.77315921898068, 'VALUBusy': 0.0005739985998766228, 'ValuPipeIssueUtil': 0.0005739985998766228}, ...}
+name = 'ALUStalledByLDS'
+
+    @pytest.mark.misc
+    @pytest.mark.parametrize("name", ["ALUStalledByLDS", "VALUBusy", "ValuPipeIssueUtil"])
+    def test_corrected_definition_matches_recorded_cycle_oracle(
+        sdk_config: Dict[str, Any], cycle_record: Dict[str, Any], name: str
+    ) -> None:
+        expression = definitions_for_arch(sdk_config, "gfx1100")[name]["expression"]
+        raw = cycle_record["raw"]
+        # Evaluate only arithmetic and already-reduced sum/max inputs, never Python eval.
+        operators = {ast.Mult: operator.mul, ast.Div: operator.truediv}
+        pending = [(ast.parse(expression, mode="eval").body, False)]
+        values = {}
+        while pending:
+            node, expanded = pending.pop()
+            if isinstance(node, ast.Constant):
+                values[id(node)] = float(node.value)
+            elif isinstance(node, ast.Name):
+                values[id(node)] = raw[node.id]
+            elif isinstance(node, ast.Call):
+                assert isinstance(node.func, ast.Name) and node.func.id == "reduce"
+                assert node.args[1].id in ("sum", "max")
+                values[id(node)] = raw[node.args[0].id]
+            elif isinstance(node, ast.BinOp):
+                if not expanded:
+                    pending.extend([(node, True), (node.left, False), (node.right, False)])
+                else:
+                    values[id(node)] = operators[type(node.op)](
+                        values[id(node.left)], values[id(node.right)]
+                    )
+            else:
+                raise AssertionError(ast.dump(node))
+        actual = values[id(node)]
+>       assert math.isclose(actual, cycle_record["corrected_reference"][name], rel_tol=1e-12)
+E       assert False
+E        +  where False = <built-in function isclose>(98.77315921898068, 24.69328980474517, rel_tol=1e-12)
+E        +    where <built-in function isclose> = math.isclose
+
+tests/unit/rocprof_compute_soc/test_sdk_config.py:199: AssertionError
+_ test_corrected_definition_matches_recorded_cycle_oracle[after_lds_trial2-VALUBusy] _
+
+sdk_config = {'rocprofiler-sdk': {'counters': [{'definitions': [{'architectures': [...], 'block': 'CPC', 'event': 25}], 'descriptio...below version 186 can cause device resets and VM Page Faults on MI3XX devices.'}], 'fw-restriction-schema-version': 1}}
+cycle_record = {'case': 'lds', 'corrected_reference': {'ALUStalledByLDS': 24.69328980474517, 'VALUBusy': 0.0001434996499691557, 'Valu...UStalledByLDS': 98.77315921898068, 'VALUBusy': 0.0005739985998766228, 'ValuPipeIssueUtil': 0.0005739985998766228}, ...}
+name = 'VALUBusy'
+
+    @pytest.mark.misc
+    @pytest.mark.parametrize("name", ["ALUStalledByLDS", "VALUBusy", "ValuPipeIssueUtil"])
+    def test_corrected_definition_matches_recorded_cycle_oracle(
+        sdk_config: Dict[str, Any], cycle_record: Dict[str, Any], name: str
+    ) -> None:
+        expression = definitions_for_arch(sdk_config, "gfx1100")[name]["expression"]
+        raw = cycle_record["raw"]
+        # Evaluate only arithmetic and already-reduced sum/max inputs, never Python eval.
+        operators = {ast.Mult: operator.mul, ast.Div: operator.truediv}
+        pending = [(ast.parse(expression, mode="eval").body, False)]
+        values = {}
+        while pending:
+            node, expanded = pending.pop()
+            if isinstance(node, ast.Constant):
+                values[id(node)] = float(node.value)
+            elif isinstance(node, ast.Name):
+                values[id(node)] = raw[node.id]
+            elif isinstance(node, ast.Call):
+                assert isinstance(node.func, ast.Name) and node.func.id == "reduce"
+                assert node.args[1].id in ("sum", "max")
+                values[id(node)] = raw[node.args[0].id]
+            elif isinstance(node, ast.BinOp):
+                if not expanded:
+                    pending.extend([(node, True), (node.left, False), (node.right, False)])
+                else:
+                    values[id(node)] = operators[type(node.op)](
+                        values[id(node.left)], values[id(node.right)]
+                    )
+            else:
+                raise AssertionError(ast.dump(node))
+        actual = values[id(node)]
+>       assert math.isclose(actual, cycle_record["corrected_reference"][name], rel_tol=1e-12)
+E       assert False
+E        +  where False = <built-in function isclose>(0.0005739985998766228, 0.0001434996499691557, rel_tol=1e-12)
+E        +    where <built-in function isclose> = math.isclose
+
+tests/unit/rocprof_compute_soc/test_sdk_config.py:199: AssertionError
+_ test_corrected_definition_matches_recorded_cycle_oracle[after_lds_trial2-ValuPipeIssueUtil] _
+
+sdk_config = {'rocprofiler-sdk': {'counters': [{'definitions': [{'architectures': [...], 'block': 'CPC', 'event': 25}], 'descriptio...below version 186 can cause device resets and VM Page Faults on MI3XX devices.'}], 'fw-restriction-schema-version': 1}}
+cycle_record = {'case': 'lds', 'corrected_reference': {'ALUStalledByLDS': 24.69328980474517, 'VALUBusy': 0.0001434996499691557, 'Valu...UStalledByLDS': 98.77315921898068, 'VALUBusy': 0.0005739985998766228, 'ValuPipeIssueUtil': 0.0005739985998766228}, ...}
+name = 'ValuPipeIssueUtil'
+
+    @pytest.mark.misc
+    @pytest.mark.parametrize("name", ["ALUStalledByLDS", "VALUBusy", "ValuPipeIssueUtil"])
+    def test_corrected_definition_matches_recorded_cycle_oracle(
+        sdk_config: Dict[str, Any], cycle_record: Dict[str, Any], name: str
+    ) -> None:
+        expression = definitions_for_arch(sdk_config, "gfx1100")[name]["expression"]
+        raw = cycle_record["raw"]
+        # Evaluate only arithmetic and already-reduced sum/max inputs, never Python eval.
+        operators = {ast.Mult: operator.mul, ast.Div: operator.truediv}
+        pending = [(ast.parse(expression, mode="eval").body, False)]
+        values = {}
+        while pending:
+            node, expanded = pending.pop()
+            if isinstance(node, ast.Constant):
+                values[id(node)] = float(node.value)
+            elif isinstance(node, ast.Name):
+                values[id(node)] = raw[node.id]
+            elif isinstance(node, ast.Call):
+                assert isinstance(node.func, ast.Name) and node.func.id == "reduce"
+                assert node.args[1].id in ("sum", "max")
+                values[id(node)] = raw[node.args[0].id]
+            elif isinstance(node, ast.BinOp):
+                if not expanded:
+                    pending.extend([(node, True), (node.left, False), (node.right, False)])
+                else:
+                    values[id(node)] = operators[type(node.op)](
+                        values[id(node.left)], values[id(node.right)]
+                    )
+            else:
+                raise AssertionError(ast.dump(node))
+        actual = values[id(node)]
+>       assert math.isclose(actual, cycle_record["corrected_reference"][name], rel_tol=1e-12)
+E       assert False
+E        +  where False = <built-in function isclose>(0.0005739985998766228, 0.0001434996499691557, rel_tol=1e-12)
+E        +    where <built-in function isclose> = math.isclose
+
+tests/unit/rocprof_compute_soc/test_sdk_config.py:199: AssertionError
+_ test_corrected_definition_matches_recorded_cycle_oracle[before_lds_trial3-ALUStalledByLDS] _
+
+sdk_config = {'rocprofiler-sdk': {'counters': [{'definitions': [{'architectures': [...], 'block': 'CPC', 'event': 25}], 'descriptio...below version 186 can cause device resets and VM Page Faults on MI3XX devices.'}], 'fw-restriction-schema-version': 1}}
+cycle_record = {'case': 'lds', 'corrected_reference': {'ALUStalledByLDS': 25.362272411767847, 'VALUBusy': 0.0001473872959937352, 'Val...StalledByLDS': 101.44908964707139, 'VALUBusy': 0.0005895491839749408, 'ValuPipeIssueUtil': 0.0005895491839749408}, ...}
+name = 'ALUStalledByLDS'
+
+    @pytest.mark.misc
+    @pytest.mark.parametrize("name", ["ALUStalledByLDS", "VALUBusy", "ValuPipeIssueUtil"])
+    def test_corrected_definition_matches_recorded_cycle_oracle(
+        sdk_config: Dict[str, Any], cycle_record: Dict[str, Any], name: str
+    ) -> None:
+        expression = definitions_for_arch(sdk_config, "gfx1100")[name]["expression"]
+        raw = cycle_record["raw"]
+        # Evaluate only arithmetic and already-reduced sum/max inputs, never Python eval.
+        operators = {ast.Mult: operator.mul, ast.Div: operator.truediv}
+        pending = [(ast.parse(expression, mode="eval").body, False)]
+        values = {}
+        while pending:
+            node, expanded = pending.pop()
+            if isinstance(node, ast.Constant):
+                values[id(node)] = float(node.value)
+            elif isinstance(node, ast.Name):
+                values[id(node)] = raw[node.id]
+            elif isinstance(node, ast.Call):
+                assert isinstance(node.func, ast.Name) and node.func.id == "reduce"
+                assert node.args[1].id in ("sum", "max")
+                values[id(node)] = raw[node.args[0].id]
+            elif isinstance(node, ast.BinOp):
+                if not expanded:
+                    pending.extend([(node, True), (node.left, False), (node.right, False)])
+                else:
+                    values[id(node)] = operators[type(node.op)](
+                        values[id(node.left)], values[id(node.right)]
+                    )
+            else:
+                raise AssertionError(ast.dump(node))
+        actual = values[id(node)]
+>       assert math.isclose(actual, cycle_record["corrected_reference"][name], rel_tol=1e-12)
+E       assert False
+E        +  where False = <built-in function isclose>(101.44908964707139, 25.362272411767847, rel_tol=1e-12)
+E        +    where <built-in function isclose> = math.isclose
+
+tests/unit/rocprof_compute_soc/test_sdk_config.py:199: AssertionError
+_ test_corrected_definition_matches_recorded_cycle_oracle[before_lds_trial3-VALUBusy] _
+
+sdk_config = {'rocprofiler-sdk': {'counters': [{'definitions': [{'architectures': [...], 'block': 'CPC', 'event': 25}], 'descriptio...below version 186 can cause device resets and VM Page Faults on MI3XX devices.'}], 'fw-restriction-schema-version': 1}}
+cycle_record = {'case': 'lds', 'corrected_reference': {'ALUStalledByLDS': 25.362272411767847, 'VALUBusy': 0.0001473872959937352, 'Val...StalledByLDS': 101.44908964707139, 'VALUBusy': 0.0005895491839749408, 'ValuPipeIssueUtil': 0.0005895491839749408}, ...}
+name = 'VALUBusy'
+
+    @pytest.mark.misc
+    @pytest.mark.parametrize("name", ["ALUStalledByLDS", "VALUBusy", "ValuPipeIssueUtil"])
+    def test_corrected_definition_matches_recorded_cycle_oracle(
+        sdk_config: Dict[str, Any], cycle_record: Dict[str, Any], name: str
+    ) -> None:
+        expression = definitions_for_arch(sdk_config, "gfx1100")[name]["expression"]
+        raw = cycle_record["raw"]
+        # Evaluate only arithmetic and already-reduced sum/max inputs, never Python eval.
+        operators = {ast.Mult: operator.mul, ast.Div: operator.truediv}
+        pending = [(ast.parse(expression, mode="eval").body, False)]
+        values = {}
+        while pending:
+            node, expanded = pending.pop()
+            if isinstance(node, ast.Constant):
+                values[id(node)] = float(node.value)
+            elif isinstance(node, ast.Name):
+                values[id(node)] = raw[node.id]
+            elif isinstance(node, ast.Call):
+                assert isinstance(node.func, ast.Name) and node.func.id == "reduce"
+                assert node.args[1].id in ("sum", "max")
+                values[id(node)] = raw[node.args[0].id]
+            elif isinstance(node, ast.BinOp):
+                if not expanded:
+                    pending.extend([(node, True), (node.left, False), (node.right, False)])
+                else:
+                    values[id(node)] = operators[type(node.op)](
+                        values[id(node.left)], values[id(node.right)]
+                    )
+            else:
+                raise AssertionError(ast.dump(node))
+        actual = values[id(node)]
+>       assert math.isclose(actual, cycle_record["corrected_reference"][name], rel_tol=1e-12)
+E       assert False
+E        +  where False = <built-in function isclose>(0.0005895491839749408, 0.0001473872959937352, rel_tol=1e-12)
+E        +    where <built-in function isclose> = math.isclose
+
+tests/unit/rocprof_compute_soc/test_sdk_config.py:199: AssertionError
+_ test_corrected_definition_matches_recorded_cycle_oracle[before_lds_trial3-ValuPipeIssueUtil] _
+
+sdk_config = {'rocprofiler-sdk': {'counters': [{'definitions': [{'architectures': [...], 'block': 'CPC', 'event': 25}], 'descriptio...below version 186 can cause device resets and VM Page Faults on MI3XX devices.'}], 'fw-restriction-schema-version': 1}}
+cycle_record = {'case': 'lds', 'corrected_reference': {'ALUStalledByLDS': 25.362272411767847, 'VALUBusy': 0.0001473872959937352, 'Val...StalledByLDS': 101.44908964707139, 'VALUBusy': 0.0005895491839749408, 'ValuPipeIssueUtil': 0.0005895491839749408}, ...}
+name = 'ValuPipeIssueUtil'
+
+    @pytest.mark.misc
+    @pytest.mark.parametrize("name", ["ALUStalledByLDS", "VALUBusy", "ValuPipeIssueUtil"])
+    def test_corrected_definition_matches_recorded_cycle_oracle(
+        sdk_config: Dict[str, Any], cycle_record: Dict[str, Any], name: str
+    ) -> None:
+        expression = definitions_for_arch(sdk_config, "gfx1100")[name]["expression"]
+        raw = cycle_record["raw"]
+        # Evaluate only arithmetic and already-reduced sum/max inputs, never Python eval.
+        operators = {ast.Mult: operator.mul, ast.Div: operator.truediv}
+        pending = [(ast.parse(expression, mode="eval").body, False)]
+        values = {}
+        while pending:
+            node, expanded = pending.pop()
+            if isinstance(node, ast.Constant):
+                values[id(node)] = float(node.value)
+            elif isinstance(node, ast.Name):
+                values[id(node)] = raw[node.id]
+            elif isinstance(node, ast.Call):
+                assert isinstance(node.func, ast.Name) and node.func.id == "reduce"
+                assert node.args[1].id in ("sum", "max")
+                values[id(node)] = raw[node.args[0].id]
+            elif isinstance(node, ast.BinOp):
+                if not expanded:
+                    pending.extend([(node, True), (node.left, False), (node.right, False)])
+                else:
+                    values[id(node)] = operators[type(node.op)](
+                        values[id(node.left)], values[id(node.right)]
+                    )
+            else:
+                raise AssertionError(ast.dump(node))
+        actual = values[id(node)]
+>       assert math.isclose(actual, cycle_record["corrected_reference"][name], rel_tol=1e-12)
+E       assert False
+E        +  where False = <built-in function isclose>(0.0005895491839749408, 0.0001473872959937352, rel_tol=1e-12)
+E        +    where <built-in function isclose> = math.isclose
+
+tests/unit/rocprof_compute_soc/test_sdk_config.py:199: AssertionError
+_ test_corrected_definition_matches_recorded_cycle_oracle[after_lds_trial3-ALUStalledByLDS] _
+
+sdk_config = {'rocprofiler-sdk': {'counters': [{'definitions': [{'architectures': [...], 'block': 'CPC', 'event': 25}], 'descriptio...below version 186 can cause device resets and VM Page Faults on MI3XX devices.'}], 'fw-restriction-schema-version': 1}}
+cycle_record = {'case': 'lds', 'corrected_reference': {'ALUStalledByLDS': 24.85050772442152, 'VALUBusy': 0.00014441328750473023, 'Val...UStalledByLDS': 99.40203089768607, 'VALUBusy': 0.0005776531500189209, 'ValuPipeIssueUtil': 0.0005776531500189209}, ...}
+name = 'ALUStalledByLDS'
+
+    @pytest.mark.misc
+    @pytest.mark.parametrize("name", ["ALUStalledByLDS", "VALUBusy", "ValuPipeIssueUtil"])
+    def test_corrected_definition_matches_recorded_cycle_oracle(
+        sdk_config: Dict[str, Any], cycle_record: Dict[str, Any], name: str
+    ) -> None:
+        expression = definitions_for_arch(sdk_config, "gfx1100")[name]["expression"]
+        raw = cycle_record["raw"]
+        # Evaluate only arithmetic and already-reduced sum/max inputs, never Python eval.
+        operators = {ast.Mult: operator.mul, ast.Div: operator.truediv}
+        pending = [(ast.parse(expression, mode="eval").body, False)]
+        values = {}
+        while pending:
+            node, expanded = pending.pop()
+            if isinstance(node, ast.Constant):
+                values[id(node)] = float(node.value)
+            elif isinstance(node, ast.Name):
+                values[id(node)] = raw[node.id]
+            elif isinstance(node, ast.Call):
+                assert isinstance(node.func, ast.Name) and node.func.id == "reduce"
+                assert node.args[1].id in ("sum", "max")
+                values[id(node)] = raw[node.args[0].id]
+            elif isinstance(node, ast.BinOp):
+                if not expanded:
+                    pending.extend([(node, True), (node.left, False), (node.right, False)])
+                else:
+                    values[id(node)] = operators[type(node.op)](
+                        values[id(node.left)], values[id(node.right)]
+                    )
+            else:
+                raise AssertionError(ast.dump(node))
+        actual = values[id(node)]
+>       assert math.isclose(actual, cycle_record["corrected_reference"][name], rel_tol=1e-12)
+E       assert False
+E        +  where False = <built-in function isclose>(99.40203089768607, 24.85050772442152, rel_tol=1e-12)
+E        +    where <built-in function isclose> = math.isclose
+
+tests/unit/rocprof_compute_soc/test_sdk_config.py:199: AssertionError
+_ test_corrected_definition_matches_recorded_cycle_oracle[after_lds_trial3-VALUBusy] _
+
+sdk_config = {'rocprofiler-sdk': {'counters': [{'definitions': [{'architectures': [...], 'block': 'CPC', 'event': 25}], 'descriptio...below version 186 can cause device resets and VM Page Faults on MI3XX devices.'}], 'fw-restriction-schema-version': 1}}
+cycle_record = {'case': 'lds', 'corrected_reference': {'ALUStalledByLDS': 24.85050772442152, 'VALUBusy': 0.00014441328750473023, 'Val...UStalledByLDS': 99.40203089768607, 'VALUBusy': 0.0005776531500189209, 'ValuPipeIssueUtil': 0.0005776531500189209}, ...}
+name = 'VALUBusy'
+
+    @pytest.mark.misc
+    @pytest.mark.parametrize("name", ["ALUStalledByLDS", "VALUBusy", "ValuPipeIssueUtil"])
+    def test_corrected_definition_matches_recorded_cycle_oracle(
+        sdk_config: Dict[str, Any], cycle_record: Dict[str, Any], name: str
+    ) -> None:
+        expression = definitions_for_arch(sdk_config, "gfx1100")[name]["expression"]
+        raw = cycle_record["raw"]
+        # Evaluate only arithmetic and already-reduced sum/max inputs, never Python eval.
+        operators = {ast.Mult: operator.mul, ast.Div: operator.truediv}
+        pending = [(ast.parse(expression, mode="eval").body, False)]
+        values = {}
+        while pending:
+            node, expanded = pending.pop()
+            if isinstance(node, ast.Constant):
+                values[id(node)] = float(node.value)
+            elif isinstance(node, ast.Name):
+                values[id(node)] = raw[node.id]
+            elif isinstance(node, ast.Call):
+                assert isinstance(node.func, ast.Name) and node.func.id == "reduce"
+                assert node.args[1].id in ("sum", "max")
+                values[id(node)] = raw[node.args[0].id]
+            elif isinstance(node, ast.BinOp):
+                if not expanded:
+                    pending.extend([(node, True), (node.left, False), (node.right, False)])
+                else:
+                    values[id(node)] = operators[type(node.op)](
+                        values[id(node.left)], values[id(node.right)]
+                    )
+            else:
+                raise AssertionError(ast.dump(node))
+        actual = values[id(node)]
+>       assert math.isclose(actual, cycle_record["corrected_reference"][name], rel_tol=1e-12)
+E       assert False
+E        +  where False = <built-in function isclose>(0.0005776531500189209, 0.00014441328750473023, rel_tol=1e-12)
+E        +    where <built-in function isclose> = math.isclose
+
+tests/unit/rocprof_compute_soc/test_sdk_config.py:199: AssertionError
+_ test_corrected_definition_matches_recorded_cycle_oracle[after_lds_trial3-ValuPipeIssueUtil] _
+
+sdk_config = {'rocprofiler-sdk': {'counters': [{'definitions': [{'architectures': [...], 'block': 'CPC', 'event': 25}], 'descriptio...below version 186 can cause device resets and VM Page Faults on MI3XX devices.'}], 'fw-restriction-schema-version': 1}}
+cycle_record = {'case': 'lds', 'corrected_reference': {'ALUStalledByLDS': 24.85050772442152, 'VALUBusy': 0.00014441328750473023, 'Val...UStalledByLDS': 99.40203089768607, 'VALUBusy': 0.0005776531500189209, 'ValuPipeIssueUtil': 0.0005776531500189209}, ...}
+name = 'ValuPipeIssueUtil'
+
+    @pytest.mark.misc
+    @pytest.mark.parametrize("name", ["ALUStalledByLDS", "VALUBusy", "ValuPipeIssueUtil"])
+    def test_corrected_definition_matches_recorded_cycle_oracle(
+        sdk_config: Dict[str, Any], cycle_record: Dict[str, Any], name: str
+    ) -> None:
+        expression = definitions_for_arch(sdk_config, "gfx1100")[name]["expression"]
+        raw = cycle_record["raw"]
+        # Evaluate only arithmetic and already-reduced sum/max inputs, never Python eval.
+        operators = {ast.Mult: operator.mul, ast.Div: operator.truediv}
+        pending = [(ast.parse(expression, mode="eval").body, False)]
+        values = {}
+        while pending:
+            node, expanded = pending.pop()
+            if isinstance(node, ast.Constant):
+                values[id(node)] = float(node.value)
+            elif isinstance(node, ast.Name):
+                values[id(node)] = raw[node.id]
+            elif isinstance(node, ast.Call):
+                assert isinstance(node.func, ast.Name) and node.func.id == "reduce"
+                assert node.args[1].id in ("sum", "max")
+                values[id(node)] = raw[node.args[0].id]
+            elif isinstance(node, ast.BinOp):
+                if not expanded:
+                    pending.extend([(node, True), (node.left, False), (node.right, False)])
+                else:
+                    values[id(node)] = operators[type(node.op)](
+                        values[id(node.left)], values[id(node.right)]
+                    )
+            else:
+                raise AssertionError(ast.dump(node))
+        actual = values[id(node)]
+>       assert math.isclose(actual, cycle_record["corrected_reference"][name], rel_tol=1e-12)
+E       assert False
+E        +  where False = <built-in function isclose>(0.0005776531500189209, 0.00014441328750473023, rel_tol=1e-12)
+E        +    where <built-in function isclose> = math.isclose
+
+tests/unit/rocprof_compute_soc/test_sdk_config.py:199: AssertionError
+45 failed, 184 passed in 2.17s

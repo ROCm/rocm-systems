@@ -1,0 +1,15 @@
+# Copyright Advanced Micro Devices, Inc., or its affiliates.
+# SPDX-License-Identifier: MIT
+# Build from the repository root after initializing the vendored pyyaml submodule.
+ARG BASE_IMAGE=python:3.12-slim
+FROM ${BASE_IMAGE}
+RUN python -m pip install --no-cache-dir pytest==8.4.2
+WORKDIR /review/compute
+ENV PYTHONPATH=/review/compute/src
+COPY projects/rocprofiler-compute/src/vendored src/vendored
+COPY projects/rocprofiler-compute/src/rocprof_compute_soc/profile_configs/sdk_config.yaml src/rocprof_compute_soc/profile_configs/sdk_config.yaml
+COPY projects/rocprofiler-compute/tests/conftest.py tests/conftest.py
+COPY projects/rocprofiler-compute/pyproject.toml pyproject.toml
+COPY projects/rocprofiler-compute/tests/unit/rocprof_compute_soc/test_sdk_config.py tests/unit/rocprof_compute_soc/test_sdk_config.py
+COPY projects/rocprofiler-compute/tests/unit/rocprof_compute_soc/data tests/unit/rocprof_compute_soc/data
+ENTRYPOINT ["python", "-m", "pytest", "-q", "tests/unit/rocprof_compute_soc/test_sdk_config.py"]
