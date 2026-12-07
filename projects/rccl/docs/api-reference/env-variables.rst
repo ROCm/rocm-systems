@@ -1152,6 +1152,16 @@ internal slot.
           communicators only.
         | ``1``: on.
 
+    * - | ``NCCL_GIN_ANVIL_SDMA_SPLIT_MIN_BYTES``
+        | Smallest Anvil SDMA GIN put, in bytes, that is split across SDMA
+          queues. Puts are split only when peers share queues, as in a
+          fabric pod with more remote GPUs than SDMA engines (for example 4
+          hosts with 4 GPUs each). A split put spreads over up to 4 queues,
+          so an all-to-all puts the same bytes on every queue. Layouts with a
+          queue per peer, and puts with a fused signal, are never split.
+      - | ``4194304`` (4 MiB, default)
+        | ``0``: never split
+
     * - | ``NCCL_RMA_PLUGIN``
         | Selects external one-sided RMA plugins, which are also the backend
           the built-in GIN proxy forwards to.
