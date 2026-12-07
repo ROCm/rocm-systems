@@ -13618,3 +13618,51 @@ TEST(WrapMicrotestIsolated, SelectReduceScatter_IpcLLWithinItsCapThenIpcSimple) 
     }
   });
 }
+
+// gfx1250 selects AllReduce and ReduceScatter DDA by its fabric caps, so an IPC handler there must not reach the IPC LL
+// one-shot. The LL hooks keep the production region gate; on gfx950 the same comm takes the one-shot.
+TEST(WrapMicrotestIsolated, SelectAllReduceAndReduceScatter_Gfx1250IpcHandlerSkipsIpcLL) {
+  RUN_ISOLATED_TEST("Wrap_SelectAllReduceAndReduceScatter_Gfx1250IpcHandlerSkipsIpcLL", []() {
+    int llCalls = 0;
+    const auto regionGate = [&llCalls](ncclComm* comm, const void*, void*, size_t, ncclDataType_t, ncclRedOp_t) {
+      ++llCalls;
+      return nccl_dda_detail::ddaLLRegionReady(comm);
+    };
+    ScopedHook shouldTakeDda(g_allReduceShouldTakeDdaPath,
+                             [](const struct ncclComm*, size_t, ncclDataType_t, bool, bool) { return true; });
+    ScopedHook arLL(g_allReduceDdaFabricLLEligible, regionGate);
+    ScopedHook rsLL(g_reduceScatterDdaFabricLLEligible, regionGate);
+    g_loadParam = IpcLLParams(-1);
+    for (const char* arch : {"gfx950", "gfx1250"}) {
+      SCOPED_TRACE(arch);
+      const bool ipcArch = std::strcmp(arch, "gfx950") == 0;
+      ncclComm* comm = MakeBroadcastComm(arch, /*ipc=*/true);
+      // What ncclDdaIpcCommInit leaves with the LL tier on: scratch, peer table and epoch cells.
+      void* peers[2 * nccl_dda_detail::kDdaNranks] = {};
+      uint32_t epochCells[8] = {};
+      comm->ddaScratch = peers;
+      comm->ddaPeerPtrsDev = peers;
+      comm->ddaLLEpochDev = epochCells;
+      comm->ddaLLEpochLen = 8;
+      llCalls = 0;
+
+      // 1 KiB AllReduce and 8 KiB ReduceScatter: under the IPC LL caps and the gfx1250 fabric LL caps.
+      rcclCollDecision d = PoisonedDecision();
+      EXPECT_EQ(ncclSuccess, rcclSelectAllReduce(comm, nullptr, nullptr, /*count=*/256, ncclFloat32, ncclSum,
+                                                  /*stream=*/nullptr, /*query=*/true, /*graphCapturingHint=*/false,
+                                                  &d));
+      EXPECT_EQ(ipcArch, d.algo == (int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_LL) << "AllReduce algo " << d.algo;
+      d = PoisonedDecision();
+      EXPECT_EQ(ncclSuccess, rcclSelectReduceScatter(comm, nullptr, nullptr, /*recvcount=*/256, ncclFloat32, ncclSum,
+                                                      /*query=*/true, &d, /*graphCapturingHint=*/false));
+      EXPECT_EQ(ipcArch, d.algo == (int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_LL) << "ReduceScatter algo " << d.algo;
+      EXPECT_EQ(2, llCalls) << "both selectors must reach the LL gate";
+
+      comm->ddaScratch = nullptr;
+      comm->ddaPeerPtrsDev = nullptr;
+      comm->ddaLLEpochDev = nullptr;
+      comm->ddaIpcMemHandler = nullptr;
+      DeleteCommWithArch(comm);
+    }
+  });
+}

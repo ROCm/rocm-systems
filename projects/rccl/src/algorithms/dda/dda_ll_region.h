@@ -14,6 +14,7 @@
 #include <type_traits>
 
 #include "algorithms/dda/dda_init_detail.h"
+#include "archinfo.h"
 #include "comm.h"
 
 namespace nccl_dda_detail {
@@ -35,7 +36,8 @@ inline bool ddaLLOnIpc(const ncclComm* comm) {
   return comm->ddaFabricMemHandler == nullptr && comm->ddaIpcMemHandler != nullptr;
 }
 
-// What an LL tier needs: scratch, the peer table; on IPC also the LL epoch cells and the 8-rank single-node comm.
+// What an LL tier needs: scratch, the peer table; on IPC also the LL epoch cells, the 8-rank single-node comm and
+// gfx942/gfx950, the arches whose selectors key the IPC LL caps (gfx1250 selects by its fabric caps).
 inline bool ddaLLRegionReady(const ncclComm* comm) {
   if (comm->ddaScratch == nullptr || comm->ddaPeerPtrsDev == nullptr) {
     return false;
@@ -43,7 +45,8 @@ inline bool ddaLLRegionReady(const ncclComm* comm) {
   if (comm->ddaFabricMemHandler != nullptr) {
     return true;
   }
-  return comm->ddaIpcMemHandler != nullptr && comm->ddaLLEpochDev != nullptr && comm->ddaLLEpochLen > 0 &&
+  const bool ipcArch = IsArchMatch(comm->archName, "gfx942") || IsArchMatch(comm->archName, "gfx950");
+  return ipcArch && comm->ddaIpcMemHandler != nullptr && comm->ddaLLEpochDev != nullptr && comm->ddaLLEpochLen > 0 &&
          comm->nNodes == 1 && comm->nRanks == kDdaNranks;
 }
 
