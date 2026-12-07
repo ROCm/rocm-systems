@@ -11,6 +11,7 @@
 #include "rccl_float8.h"
 #include <hip/hip_bfloat16.h>
 #include "common.h"
+#include "coverage.h"
 #include <algorithm>
 #include <cstdio>
 #include <type_traits>
@@ -2729,13 +2730,15 @@ testResult_t run() {
         }
         free(initFreeGpuMem);
         free(comms);
+        int coverageStatus = flushRcclCoverage();
 #ifdef MPI_SUPPORT
+        MPI_Allreduce(MPI_IN_PLACE, &coverageStatus, 1, MPI_INT, MPI_MAX, mpi_comm);
         MPI_Barrier(mpi_comm);
         MPI_Comm_free(&mpi_comm);
         MPI_Finalize();
 #endif
         cudaDeviceReset();
-        return testSuccess;
+        return coverageStatus ? testInternalError : testSuccess;
       }
     }
 
@@ -2932,7 +2935,9 @@ testResult_t run() {
   }
   finalizeFooter();
 
+  int coverageStatus = flushRcclCoverage();
 #ifdef MPI_SUPPORT
+  MPI_Allreduce(MPI_IN_PLACE, &coverageStatus, 1, MPI_INT, MPI_MAX, mpi_comm);
   MPI_Barrier(mpi_comm);   // Synchronize all ranks
   MPI_Comm_free(&mpi_comm);
   MPI_Finalize();
@@ -2950,6 +2955,7 @@ testResult_t run() {
     cudaDeviceReset();
   }
 
+  if (coverageStatus) return testInternalError;
   if (errors[0] || bw[0] < check_avg_bw*(0.9))
     return testNumResults;
   else

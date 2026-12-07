@@ -61,3 +61,19 @@ set_target_properties(rccl-tests-CollectorHostUnit PROPERTIES
 add_test(NAME rccl-tests-CollectorHostUnit
          COMMAND rccl-tests-CollectorHostUnit)
 set_tests_properties(rccl-tests-CollectorHostUnit PROPERTIES LABELS "unit")
+
+foreach(coverage_mode IN ITEMS Available Missing)
+  set(coverage_target rccl-tests-Coverage${coverage_mode}HostUnit)
+  add_executable(${coverage_target} coverage_host_test.cpp)
+  target_include_directories(${coverage_target} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+  target_link_libraries(${coverage_target} PRIVATE
+    ${_RCCL_TESTS_GTEST_LIB} ${_RCCL_TESTS_GTEST_MAIN} ${CMAKE_DL_LIBS})
+  if(coverage_mode STREQUAL "Available")
+    target_compile_definitions(${coverage_target} PRIVATE RCCL_TEST_EXPORT_COVERAGE)
+    set_target_properties(${coverage_target} PROPERTIES ENABLE_EXPORTS ON)
+  endif()
+  set_target_properties(${coverage_target} PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/test")
+  add_test(NAME ${coverage_target} COMMAND ${coverage_target})
+  set_tests_properties(${coverage_target} PROPERTIES LABELS "unit")
+endforeach()
