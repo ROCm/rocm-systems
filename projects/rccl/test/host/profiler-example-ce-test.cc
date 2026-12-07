@@ -72,4 +72,18 @@ TEST_F(ProfilerExampleCeMicrotest, CapturingStreamSkipsCeCollEvent) {
   }
 }
 
+// A failed capture query is not a capturing stream: the plugin clears the sticky error and
+// starts the event anyway, rather than losing the timing of every CE collective behind it.
+TEST_F(ProfilerExampleCeMicrotest, FailedCaptureQueryStillStartsCeCollEvent) {
+  g_fakeCuda.captureQueryResult = cudaErrorInvalidValue;
+  // Left untouched by the failed query, so the plugin sees the None it initialized.
+  g_fakeCuda.captureStatus = cudaStreamCaptureStatusActive;
+  void* handle = nullptr;
+  ASSERT_EQ(ceProfilerStartCeCollEvent(&ctx, &handle, &descr, 0.0), ncclSuccess);
+  ASSERT_NE(handle, nullptr);
+  EXPECT_EQ(g_fakeCuda.lastErrorQueries, 1);
+  EXPECT_EQ(g_fakeCuda.eventsRecorded, 1);
+  EXPECT_EQ(ctx.ceEvents.ceCollHead, static_cast<struct ceColl*>(handle));
+}
+
 }  // namespace

@@ -15,6 +15,7 @@
 
 typedef int cudaError_t;
 #define cudaSuccess 0
+#define cudaErrorInvalidValue 1
 #define cudaErrorNotReady 600
 #define cudaEventDisableTiming 0x02
 
@@ -29,10 +30,14 @@ enum cudaStreamCaptureStatus {
 
 static struct {
   cudaStreamCaptureStatus captureStatus;
+  // What cudaStreamIsCapturing() returns; zero-initialized to cudaSuccess. On a failure it
+  // leaves *status alone, as the real runtime does, so the caller sees its own initial value.
+  cudaError_t captureQueryResult;
   // Stream cudaStreamIsCapturing() was last asked about, so a test can tell the
   // query went to the collective's stream and not to some other one.
   cudaStream_t captureQueryStream;
   int captureQueries;
+  int lastErrorQueries;
   int eventsCreated;
   int eventsRecorded;
   int eventsDestroyed;
@@ -41,10 +46,11 @@ static struct {
 static inline cudaError_t cudaStreamIsCapturing(cudaStream_t stream, cudaStreamCaptureStatus* status) {
   g_fakeCuda.captureQueryStream = stream;
   g_fakeCuda.captureQueries++;
+  if (g_fakeCuda.captureQueryResult != cudaSuccess) return g_fakeCuda.captureQueryResult;
   *status = g_fakeCuda.captureStatus;
   return cudaSuccess;
 }
-static inline cudaError_t cudaGetLastError(void) { return cudaSuccess; }
+static inline cudaError_t cudaGetLastError(void) { g_fakeCuda.lastErrorQueries++; return cudaSuccess; }
 static inline cudaError_t cudaEventCreateWithFlags(cudaEvent_t* e, unsigned) {
   *e = (cudaEvent_t)(uintptr_t)(++g_fakeCuda.eventsCreated);
   return cudaSuccess;
