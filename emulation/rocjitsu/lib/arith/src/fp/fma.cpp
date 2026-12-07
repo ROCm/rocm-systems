@@ -162,6 +162,9 @@ int fma_with_dpp(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
           rocjitsu::arith::kFmaGuestFpFlags | (Rdna3 ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0))) {
     return error;
   }
+  if (!Rdna3 && !Dx9Zero && rocjitsu::arith::missing_fp_status(flags, exec_mask, excp_flag_user)) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
   if (instruction_flags >> 32) {
     return rocjitsu::arith::execute_dpp(flags, exec_mask, instruction_flags, a,
                                         [&](uint32_t selected, const uint32_t *const *source) {
@@ -267,6 +270,9 @@ int literal_fma(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, 
       return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
     }
   }
+  if (!Rdna3 && rocjitsu::arith::missing_fp_status(flags, exec_mask, excp_flag_user)) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
   if (exec_mask == 0) {
     return RJ_ARITH_SUCCESS;
   }
@@ -363,6 +369,9 @@ int fma_wave64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags, u
   if (error || !exec_mask) {
     return error;
   }
+  if (!Rdna3 && !Dx9Zero && rocjitsu::arith::missing_fp_status(flags, exec_mask, excp_flag_user)) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
   const bool report = !Dx9Zero && !Rdna3 && rocjitsu::arith::reports_fp_status(flags);
   uint32_t causes = 0;
   for (int half = 0; half < 2; ++half) {
@@ -397,6 +406,9 @@ int literal_fma_wave64(uint64_t flags, uint64_t exec_mask, uint32_t instruction_
   if (!exec_mask) {
     return RJ_ARITH_SUCCESS;
   }
+  if (!Rdna3 && rocjitsu::arith::missing_fp_status(flags, exec_mask, excp_flag_user)) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
   const bool report = !Rdna3 && rocjitsu::arith::reports_fp_status(flags);
   uint32_t causes = 0;
   for (int half = 0; half < 2; ++half) {
@@ -421,6 +433,9 @@ int gfx10_fma(uint64_t flags, Mask exec, uint64_t modifiers, uint32_t *const *d,
               const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c,
               uint32_t literal, uint32_t *state, Numeric numeric) {
   using namespace rocjitsu::arith;
+  if (rocjitsu::arith::missing_fp_status(flags, exec, state)) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
   // These entries describe ordinary instructions. A routed FMAC uses a separate contract.
   if (modifiers >> 32) {
     return RJ_ARITH_ERROR_INVALID_FLAGS;

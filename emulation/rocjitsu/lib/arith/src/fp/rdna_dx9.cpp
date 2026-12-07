@@ -12,6 +12,9 @@ template <FpArch Arch, auto Numeric, typename Mask>
 int dx9_mul(uint64_t flags, Mask exec, uint64_t mode, uint32_t *const *d, const uint32_t *const *a,
             const uint32_t *const *b, uint32_t *status) {
   using namespace rocjitsu::arith;
+  if (rocjitsu::arith::missing_fp_status(flags, exec, status)) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
   if (mode >> 32 || (mode & RJ_ARITH_ALU_SDWA)) {
     return RJ_ARITH_ERROR_INVALID_FLAGS;
   }

@@ -66,6 +66,11 @@ inline bool reports_fp_status(uint64_t flags) {
   return (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
 }
 
+// Active reporting calls require a place to publish the instruction's sticky causes.
+inline bool missing_fp_status(uint64_t flags, uint64_t exec, const uint32_t *status) {
+  return reports_fp_status(flags) && exec && !status;
+}
+
 // A composed instruction may calculate its own status around a numeric sub-operation.
 inline uint64_t without_fp_status(uint64_t flags) {
   return reports_fp_status(flags)

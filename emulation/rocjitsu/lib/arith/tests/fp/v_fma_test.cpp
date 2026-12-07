@@ -23,6 +23,32 @@
 
 namespace {
 
+// The status pointer is an output of the whole wave. An upper-half-only
+// invocation must reject missing storage before it reads any operand.
+TEST(RdnaArithmeticStorage, ActiveReportingRequiresStorageBeforeInputs) {
+  constexpr uint64_t report = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+  constexpr uint64_t upper = uint64_t{1} << 63;
+  for (uint64_t exec : {uint64_t{0}, upper}) {
+    const int expected = exec ? RJ_ARITH_ERROR_INVALID_FLAGS : RJ_ARITH_SUCCESS;
+    for (auto add :
+         {rj_arith_v_add_f16_w64_gfx11, rj_arith_v_add_f32_w64_gfx10, rj_arith_v_add_f32_w64_gfx12,
+          rj_arith_v_pk_add_f16_w64_gfx1201, rj_arith_v_mul_dx9_zero_f32_w64_gfx11}) {
+      EXPECT_EQ(add(report, exec, 0, nullptr, nullptr, nullptr, nullptr), expected);
+    }
+    for (auto fma :
+         {rj_arith_v_fma_f16_w64_gfx11, rj_arith_v_fma_f16_w64_gfx12, rj_arith_v_fma_f32_w64_gfx10,
+          rj_arith_v_fma_f32_w64_gfx12, rj_arith_v_pk_fma_f16_w64_gfx12}) {
+      EXPECT_EQ(fma(report, exec, 0, nullptr, nullptr, nullptr, nullptr, nullptr), expected);
+    }
+    EXPECT_EQ(
+        rj_arith_v_fmaak_f32_w64_gfx10(report, exec, 0, nullptr, nullptr, nullptr, 0, nullptr),
+        expected);
+    EXPECT_EQ(
+        rj_arith_v_fmamk_f32_w64_gfx12(report, exec, 0, nullptr, nullptr, 0, nullptr, nullptr),
+        expected);
+  }
+}
+
 // FP exception contributions from the inherited rocjitsu model and the
 // old suite's gfx1201-validated cases. Test each cause alone, then accumulated;
 // an inactive exceptional lane must not contribute. No host flags are read.

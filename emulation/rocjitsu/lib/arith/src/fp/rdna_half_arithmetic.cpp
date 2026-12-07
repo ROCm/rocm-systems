@@ -109,6 +109,9 @@ int ordinary(uint64_t flags, Mask exec, uint64_t modifiers, uint32_t *const *d,
              const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c,
              uint32_t *status) {
   using namespace rocjitsu::arith;
+  if (rocjitsu::arith::missing_fp_status(flags, exec, status)) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
   if ((modifiers >> 32) || (modifiers & RJ_ARITH_ALU_SDWA)) {
     return RJ_ARITH_ERROR_INVALID_FLAGS;
   }

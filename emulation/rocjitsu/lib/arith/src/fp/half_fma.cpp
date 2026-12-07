@@ -26,6 +26,9 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t
         const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c,
         uint32_t *excp_flag_user, uint16_t literal = 0) {
   bool report = rocjitsu::arith::reports_fp_status(flags);
+  if (!Rdna3 && rocjitsu::arith::missing_fp_status(flags, exec_mask, excp_flag_user)) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
   if (instruction_flags >> 32) {
     if constexpr (Operands == rocjitsu::arith::FmaOperands::Registers) {
       return rocjitsu::arith::execute_dpp(flags, exec_mask, instruction_flags, a,
@@ -176,6 +179,9 @@ int run_wave64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags, u
   }
   if (!exec_mask) {
     return RJ_ARITH_SUCCESS;
+  }
+  if (!Rdna3 && rocjitsu::arith::missing_fp_status(flags, exec_mask, excp_flag_user)) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
   }
   bool report = rocjitsu::arith::reports_fp_status(flags);
   uint32_t exceptions = 0;

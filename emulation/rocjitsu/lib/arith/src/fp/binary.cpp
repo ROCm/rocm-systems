@@ -336,6 +336,9 @@ int binary_policy(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *c
       !Rdna3 && !Gfx1250 && (Op == Binary::Add || Op == Binary::Sub || Op == Binary::Subrev);
   constexpr bool reports_arithmetic_gfx12 =
       reports_add_gfx12 || (!Rdna3 && !Gfx1250 && Op == Binary::Mul);
+  if (reports_arithmetic_gfx12 && rocjitsu::arith::missing_fp_status(flags, exec_mask, state)) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
   const bool compatibility = (!reports_add_gfx12 || state) && (!Gfx1250 || Op == Binary::Mul) &&
                              (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY;
   flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
@@ -397,6 +400,9 @@ int binary_policy_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint
                          const uint32_t *const *a, const uint32_t *const *b, uint32_t *state,
                          uint64_t allowed_writes = ~0ULL) {
   using rocjitsu::arith::Binary;
+  if (!Rdna3 && !Gfx1250 && rocjitsu::arith::missing_fp_status(flags, exec_mask, state)) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
   if constexpr (!Rdna3 && !Gfx1250 &&
                 (Op == Binary::Add || Op == Binary::Sub || Op == Binary::Subrev)) {
     if (!state) {
@@ -475,6 +481,9 @@ int rdna_binary(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *
                 const uint32_t *const *a, const uint32_t *const *b, uint32_t *state,
                 Numeric numeric, Wave32 wave32) {
   using namespace rocjitsu::arith;
+  if (rocjitsu::arith::missing_fp_status(flags, exec_mask, state)) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
   if (mode >> 32) {
     return routed_binary(flags, exec_mask, mode, d, a, b, state, wave32);
   }

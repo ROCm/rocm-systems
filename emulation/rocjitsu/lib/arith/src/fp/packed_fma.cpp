@@ -48,6 +48,9 @@ int run(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_t
   if (report && rocjitsu::arith::half_fma_reporting_unsupported(flags, Rdna3)) {
     return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
   }
+  if (!Rdna3 && rocjitsu::arith::missing_fp_status(flags, exec_mask, excp_flag_user)) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
   if (exec_mask == 0) {
     return RJ_ARITH_SUCCESS;
   }
@@ -139,6 +142,9 @@ int run_wave64(uint64_t flags, uint64_t exec_mask, uint32_t instruction_flags, u
   }
   if (!exec_mask) {
     return RJ_ARITH_SUCCESS;
+  }
+  if (!Rdna3 && rocjitsu::arith::missing_fp_status(flags, exec_mask, excp_flag_user)) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
   }
   bool report = rocjitsu::arith::reports_fp_status(flags);
   uint32_t exceptions = 0;
