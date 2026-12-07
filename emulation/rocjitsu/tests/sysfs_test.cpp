@@ -895,7 +895,7 @@ TEST(SysfsTopologyGeometryTest, ArrayCountIsScaledByNumXcc) {
 // 9 CUs (288 physical CUs), while simd_count exposes 1024 SIMDs, or 256 active
 // CUs at four SIMDs per CU. Keep the canonical full-device MI350X configs
 // pinned to that capture so local, KMD, and multi-GPU launch paths cannot drift
-// apart. DeprecatedGfx950Mi355xConfigsMatchMi350x covers the legacy aliases.
+// apart.
 TEST(SysfsTopologyGeometryTest, Mi350xMatchesCapturedPhysicalAndActiveCuCounts) {
   const std::string config_dir = CONFIG_DIR;
   constexpr const char *kMi350xConfigs[] = {"gfx950_mi350x.json", "gfx950_mi350x_kmd.json",
@@ -972,9 +972,7 @@ TEST(SysfsTopologyIdentityTest, Mi455xUsesPublishedPhysicalDeviceId) {
 //
 // num_shader_engines is the per-XCC shader-engine count, so it has to equal the
 // SoC's own se[] count -- KFD's array_count is derived from it, not stored in
-// it. And the CU geometry the topology advertises has to multiply back out to
-// the declared simd_count, or a runtime sizing scratch and CWSR from the
-// reported CU count provisions for a machine the simulator does not have.
+// it. On a harvested GPU the shader arrays can hold more CUs than are active.
 //
 // simd_count itself can only be bounded here, not derived -- the shortfall on a
 // harvested part is a fact about the silicon. What can be checked is that every
@@ -1050,13 +1048,14 @@ TEST(SysfsTopologyGeometryTest, ShippedConfigsMatchTheSimulatedSoC) {
         soc_cus += xcd->shader_engine(se_index)->num_compute_units();
       }
     }
-    EXPECT_EQ(cus, soc_cus) << "the advertised CU geometry is not the machine the simulator runs: "
-                            << cus << " advertised vs " << soc_cus << " instantiated";
-
-    // Harvested parts ship with fewer active CUs than the array geometry holds
-    // (MI300X reports 304 of 320), so the advertised simd_count may be lower --
-    // never higher, which would mean SIMDs with nowhere to live.
+    // The MI300X topology instantiates every CU position. The RX 6800 XT
+    // topology instantiates only the 72 active CUs in its 80 positions.
+    ASSERT_NE(loaded.device.simd_per_cu, 0u);
     const uint64_t simds = soc_cus * loaded.device.simd_per_cu;
+    EXPECT_LE(soc_cus, cus);
+    EXPECT_TRUE(soc_cus == cus || simds == loaded.device.simd_count)
+        << soc_cus << " instantiated CUs must match either the array capacity (" << cus
+        << " CUs) or the active count (" << loaded.device.simd_count << " SIMDs)";
     EXPECT_LE(loaded.device.simd_count, simds)
         << "simd_count exceeds the simulated CU geometry: " << soc_cus << " CUs * "
         << loaded.device.simd_per_cu << " SIMDs";

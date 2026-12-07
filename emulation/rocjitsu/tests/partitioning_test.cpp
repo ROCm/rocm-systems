@@ -430,6 +430,8 @@ TEST(ExecutionThreadBudgetTest, MetadataMatchesBuiltTopology) {
 }
 
 TEST(ExecutionThreadBudgetTest, CountsOnlySocsThatTheLoaderConstructs) {
+  // Legacy replication without vm.gpu.device is invalid; this case keeps the
+  // legacy count at one and verifies the thread budget follows the built SoC.
   const std::string json = R"({
   "cpu_thread_budget": 4,
   "thread_allocations": [
@@ -445,7 +447,7 @@ TEST(ExecutionThreadBudgetTest, CountsOnlySocsThatTheLoaderConstructs) {
   "vm": {
     "arch": "cdna3",
     "gpu": {
-      "num_gpus": 4
+      "num_gpus": 1
     }
   },
   "topology": {
@@ -629,12 +631,15 @@ TEST(ExecutionThreadBudgetTest, DesktopTablesStopAtTheMeasuredCeiling) {
         settings_diagnostic.emitter());
     ASSERT_TRUE(settings_result.succeeded()) << settings_diagnostic.message();
     auto settings = std::move(settings_result).value();
-    for (uint32_t budget : {24u, 32u, 64u}) {
+    const bool rdna4 = std::string_view(name) == "gfx1201_r9700.json";
+    for (uint32_t budget : {24u, 31u, 32u, 64u}) {
       settings.request.budget = budget;
       config::ExecutionThreadAllocation plan;
       ASSERT_TRUE(resolve_valid_execution_threads(plan, settings, 128));
       EXPECT_EQ(plan.engines, 1u);
-      EXPECT_EQ(plan.dispatch, (std::vector<uint32_t>{24}));
+      const uint32_t width = rdna4 && budget >= 32 ? 32 : 24;
+      EXPECT_EQ(plan.dispatch, (std::vector<uint32_t>{width}));
+      EXPECT_EQ(plan.helpers, 0u);
     }
   }
 }
@@ -1076,9 +1081,9 @@ TEST(XcdPartitioningTest, LoaderResolvesZeroThreadsAcrossExtraGpuBuilds) {
 // than in a CI grep keeps every config covered as new ones are added.
 TEST(XcdPartitioningTest, ShippedConfigsOmitNumThreadsExceptTheDocumentedPin) {
   const std::set<std::string> kPinnedConfigs = {
-      "gfx950_mi350x_kmd_2gpu.json",      "gfx950_mi355x_kmd_2gpu.json",
-      "gfx1250_mi455x_kmd_4gpu.json",     "gfx1250_mi455x_kmd_2node_net.json",
-      "gfx1250_mi455x_4gpu_scaleup.json", "gfx1250_mi455x_kmd_4node_2gpu_if.json",
+      "gfx950_mi350x_kmd_2gpu.json",           "gfx1250_mi455x_kmd_4gpu.json",
+      "gfx1250_mi455x_kmd_2node_net.json",     "gfx1250_mi455x_4gpu_scaleup.json",
+      "gfx1250_mi455x_kmd_4node_2gpu_if.json",
   };
   std::set<std::string> saw_pinned_configs;
   uint32_t configs_checked = 0;

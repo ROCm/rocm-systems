@@ -589,7 +589,7 @@ prepare_image_transfer(Wavefront &wf, VectorMemState &state, uint32_t resource, 
       if (!addressing || !addressing->contains(x, y, layer)) {
         return std::nullopt;
       }
-      return resource_base + addressing->byte_offset(x, y, layer);
+      return addressing->byte_address(resource_base, x, y, layer);
     }
     const uint64_t layer_base = image_layer_base(gfx12, resource_base + layout.offset,
                                                  layout.slice_size, layer, bytes, swizzle);

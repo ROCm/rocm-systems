@@ -85,6 +85,7 @@ void WaveRaceState::cancelRoutedIssue(const Instruction &inst) {
 }
 
 void WaveRaceState::lockGdsVgpr(InstructionSnapshot instruction, int reg, uint64_t lanes) {
+  lanes = vgprLanes(reg, lanes);
   for (const auto &lock : gdsVgprLocks) {
     if (lock.reg == reg) {
       lanes &= ~lock.lanes;
@@ -427,7 +428,7 @@ void WaveRaceState::satisfyOldestCounterObligations(int count, amdgpu::WaitCount
       if (eventComplete) {
         retireEventRegisters(eventId);
         detector->markEventWaveComplete(eventId);
-        if (!events.isTrimmable(eventId)) {
+        if (events.status(eventId) == EventStatus::WAVE_COMPLETE) {
           // An event whose LDS access completed earlier is already queued for a
           // barrier while its LDS bytes are live, and leaves that queue only
           // when a barrier retires it.
@@ -637,7 +638,8 @@ void WaveRaceState::checkVgprReadLanes(int reg, uint64_t laneMask, uint8_t byteM
     return;
   }
   for (EventId eid : vgprMemoryEvents[reg]) {
-    uint64_t conflictMask = laneMask & detector->events().registerLanes(eid, reg, byteMask);
+    uint64_t conflictMask =
+        laneMask & vgprLanes(reg, detector->events().registerLanes(eid, reg, byteMask));
     if (isToVgpr(detector->events().type(eid)) &&
         (detector->events().registerByteMask(eid, reg) & byteMask) != 0 && conflictMask != 0) {
       int lane = std::countr_zero(conflictMask);
@@ -669,7 +671,8 @@ void WaveRaceState::checkVgprWrite(int reg, uint64_t execMask, uint8_t byteMask,
       continue;
     }
 
-    uint64_t overlappingLanes = detector->events().registerLanes(eventId, reg, byteMask) & execMask;
+    uint64_t overlappingLanes =
+        vgprLanes(reg, detector->events().registerLanes(eventId, reg, byteMask)) & execMask;
     if (!lockedSource) {
       overlappingLanes =
           detector->events().conflictingWriteLanes(eventId, writeOrder, overlappingLanes);

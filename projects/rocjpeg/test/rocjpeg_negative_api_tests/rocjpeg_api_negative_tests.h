@@ -36,6 +36,11 @@ THE SOFTWARE.
  * of the rocJPEG library when invalid or unexpected inputs are provided.
  * It ensures the robustness and error handling capabilities of the library.
  *
+ * It also checks that the YUV planar output writes each plane with its own
+ * pitch (TestPlanarChromaPitches): with U and V pitches that differ, every
+ * plane must hold the same rows as with pitches equal to the plane widths, and
+ * nothing may be written past a plane.
+ *
  * In addition to the hand-written negative scenarios, the class hosts a fuzz
  * target for rocJpegStreamParse (TestStreamParseFuzz). The fuzz target derives
  * malformed streams from embedded valid JPEGs and checks two properties on
@@ -60,6 +65,17 @@ THE SOFTWARE.
  * integrated GPU that rocJPEG has no kernels for, only the direction with the
  * handle on the discrete GPU tests anything, and that GPU may be the first or
  * the last device. A direction whose handle device cannot decode is skipped.
+ *
+ * TestCreateKeepsCurrentDevice, also skipped unless at least two GPUs are
+ * visible, checks that rocJpegCreate leaves the calling thread's current
+ * device unchanged, whether it succeeds or fails, in both directions and from
+ * a new thread that never selected a device.
+ *
+ * It also checks the chroma of images with an odd width or height
+ * (TestOddDimensionChroma): rocJpegGetImageInfo must report the chroma sizes
+ * rounded up, the YUV planar output must fill planes of those sizes, including
+ * the last chroma row or column, which covers only the last image row or
+ * column, and no output may write past the sizes the documentation gives.
  */
 class RocJpegApiNegativeTests {
     public:
@@ -75,11 +91,15 @@ class RocJpegApiNegativeTests {
         int TestInvalidGetImageInfo();
         int TestInvalidDecode();
         int TestInvalidDecodeBatched();
+        int TestUnsupportedSamplingDecode();
         int TestInvalidGetErrorName();
+        int TestPlanarChromaPitches();
         int TestInvalidGetDecoderCaps();
         int TestStreamParseFuzz();
         int TestCropMatchesFullDecode();
+        int TestCreateKeepsCurrentDevice();
         int TestCrossDeviceDecode();
+        int TestOddDimensionChroma();
 
         /**
          * @brief Parses a stream out of an exactly sized heap allocation.
@@ -123,11 +143,18 @@ class RocJpegApiNegativeTests {
          * the reference is blank), the comparisons would test nothing, so this
          * direction is skipped instead.
          *
+         * The reference handle is created with handle_device current, and the
+         * other handles with caller_device current, so the comparisons also
+         * catch a handle that rocJpegCreate set up on caller_device instead of
+         * handle_device. Every rocJpegCreate must leave the current device
+         * unchanged, even in a direction that is then skipped.
+         *
          * @param handle_device The device the decoder handles are created on.
          * @param caller_device The current device of the threads that decode.
-         * @return EXIT_SUCCESS when every decode succeeds, matches the reference and
-         *         leaves its thread on caller_device, or when the direction is
-         *         skipped; EXIT_FAILURE otherwise.
+         * @return EXIT_SUCCESS when every rocJpegCreate leaves the current device
+         *         unchanged and either every decode succeeds, matches the
+         *         reference and leaves its thread on caller_device, or the
+         *         direction is skipped; EXIT_FAILURE otherwise.
          */
         int CheckCrossDeviceDecode(int handle_device, int caller_device);
 

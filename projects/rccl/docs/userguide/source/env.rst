@@ -962,11 +962,28 @@ NCCL_HIER_CE_COLL_AG_RAIL_RING_ENABLE
 -------------------------------------
 (since 2.32)
 
-Selects the inter-node rail algorithm of the hierarchical copy-engine AllGather.
+Selects the inter-node rail algorithm of the hierarchical copy-engine AllGather. The direct algorithm has the lower
+latency, and the ring algorithm the higher bandwidth for large messages on three or more nodes.
 
 Values accepted
 ^^^^^^^^^^^^^^^
-A positive value selects the ring algorithm. 0 or a negative value keeps the direct algorithm. Default is -1 (direct).
+A positive value forces the ring algorithm and 0 forces the direct algorithm. Default is -1 (automatic): direct on two
+nodes, and on three or more nodes ring once each rank contributes at least ``NCCL_HIER_CE_COLL_AG_RAIL_RING_THRESHOLD``
+bytes. All ranks must use the same value.
+
+NCCL_HIER_CE_COLL_AG_RAIL_RING_THRESHOLD
+----------------------------------------
+(since 2.32)
+
+Per-rank message size, in bytes, at and above which the automatic selection of
+``NCCL_HIER_CE_COLL_AG_RAIL_RING_ENABLE`` uses the ring algorithm on three or more nodes. The total AllGather size is
+this value times the number of ranks, so the default crosses over at 64 MiB on 4 nodes, 128 MiB on 8 nodes and 256 MiB
+on 16 nodes with eight GPUs per node.
+
+Values accepted
+^^^^^^^^^^^^^^^
+Default is -1, which selects 2097152 (2 MiB). Has no effect when ``NCCL_HIER_CE_COLL_AG_RAIL_RING_ENABLE`` is not -1.
+All ranks must use the same value.
 
 NCCL_NETDEVS_POLICY
 -------------------
@@ -1814,7 +1831,11 @@ NCCL_MULTI_SEGMENT_REGISTER
 
 Register one DMA-BUF memory region per physical segment. When this is off, a buffer that spans several physical segments is not registered per segment.
 
+Per-segment NET and RMA/GIN registration also needs ``NCCL_DMABUF_ENABLE`` and a plugin that registers per segment. Without them, NET stages a multi-segment buffer through the internal buffers and RMA/GIN registration skips it.
+
 NET registration counts segments over the whole registered buffer. With this variable set to 0, a collective on any part of a buffer whose registration spans several segments skips NET registration and stages through the internal buffers.
+
+On HIP builds, setting it to 1 also replaces the internal IB network plugin and its RMA backend with ``IB-MSEG``, a separate copy of the IB transport. A request for ``IB`` (``NCCL_NET=IB`` or the communicator ``netName``) is then served by ``IB-MSEG``. ``NCCL_NET=IB-CAST``, ``NCCL_NET=ROCM-IB`` and AINIC autodetection keep the IB-CAST network plugin, unless ``NCCL_NET_PLUGIN`` names an external plugin, in which case IB-CAST is not registered and ``IB-MSEG`` takes the internal slot. An external plugin that loads, whether named by ``NCCL_NET_PLUGIN`` or the default ``librccl-net.so``, is still tried before the internal slot, so ``IB-MSEG`` is then only the fallback. When IB-CAST is the internal plugin, RCCL logs a warning that ``IB-MSEG`` is not used; this variable then only affects registration in the other transports. Set ``NCCL_NET=IB`` to use ``IB-MSEG`` on AINIC. ``IB-MSEG`` reads the same ``NCCL_IB_*`` and ``RCCL_IB_*`` variables as IB. ``IB-MSEG`` uses GPU Direct RDMA through a loaded peer memory client only when a registration probe on the first NIC succeeds; ``RCCL_FORCE_ENABLE_GDRDMA=1`` skips the probe. The RMA backend follows the network plugin: whenever the internal network plugin is IB-CAST (``NCCL_NET=IB-CAST``, ``NCCL_NET=ROCM-IB`` or AINIC autodetection), IB-CAST's own RMA backend leads; otherwise this variable puts the ``IB-MSEG`` RMA backend in the IB slot. ``NCCL_NET=IB-MSEG`` also selects ``IB-MSEG`` without turning on multi-segment registration; it is a temporary developer selector and will be removed without an alias once the code moves back into the IB plugin, so jobs should use ``NCCL_MULTI_SEGMENT_REGISTER``. ``RCCL_IB_GDR_FLUSH_FLAG`` works on ``IB-MSEG`` as it does on IB. While ``IB-MSEG`` is selected, RAS diagnostics report link speed from the device properties, not the live speed, and the active network bandwidth diagnostic does not run; it reports that the selected network plugin does not support IB.
 
 Value accepted
 ^^^^^^^^^^^^^^

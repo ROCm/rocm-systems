@@ -8,7 +8,8 @@
 // Just run the program. It takes no special arguments. Many threads hammer the
 // public async API on a small pool of shared streams, buffers, and files:
 // concurrent read/write submissions, register/deregister churn that drains
-// in-flight work, and submissions on unregistered streams that run transiently.
+// in-flight work, submissions on unregistered streams that run transiently, and
+// submissions on the default streams, hipStreamLegacy included, that run synchronously.
 // It checks for crashes, deadlocks, and lock errors; it does not verify data.
 
 #include "hipfile.h"
@@ -161,7 +162,7 @@ thread_function(int id, const SharedPools &pools)
     random_device rd;
     mt19937       gen{rd()};
 
-    uniform_int_distribution<int>      op_dist{1, 6};
+    uniform_int_distribution<int>      op_dist{1, 8};
     uniform_int_distribution<size_t>   file_dist{0, pools.files.size() - 1};
     uniform_int_distribution<size_t>   buf_dist{0, pools.buffers.size() - 1};
     uniform_int_distribution<size_t>   reg_dist{0, pools.reg_streams.size() - 1};
@@ -203,6 +204,11 @@ thread_function(int id, const SharedPools &pools)
             stats.submit_ok++;
         }
     };
+
+    // The default streams: handle values that hipFile never registers, and that run async IO
+    // synchronously. hipStreamLegacy isn't a pointer to a stream object.
+    const array<hipStream_t, 3>      default_streams{nullptr, hipStreamPerThread, hipStreamLegacy};
+    uniform_int_distribution<size_t> default_dist{0, default_streams.size() - 1};
 
     auto pick_any_stream = [&]() {
         size_t idx = all_stream_dist(gen);
@@ -249,6 +255,23 @@ thread_function(int id, const SharedPools &pools)
                     hip_check(hipStreamSynchronize(pick_any_stream()), "hipStreamSynchronize");
                     stats.syncs++;
                     break;
+
+                // Case 7: Async read/write on a default stream, which runs synchronously
+                case 7:
+                    submit(default_streams[default_dist(gen)], (gen() & 1u) != 0);
+                    break;
+
+                // Case 8: Register and deregister a default stream; both are no-ops that succeed
+                case 8: {
+                    hipStream_t stream = default_streams[default_dist(gen)];
+                    if (!ok(hipFileStreamRegister(stream, flag_dist(gen))) ||
+                        !ok(hipFileStreamDeregister(stream))) {
+                        fatal("Registering or deregistering a default stream failed");
+                    }
+                    stats.registers++;
+                    stats.deregisters++;
+                    break;
+                }
 
                 default:
                     fatal("ERROR: Tried to pick a non-existent case");

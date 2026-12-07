@@ -178,7 +178,7 @@ static bool ginGateAllows(uint64_t ginTypeBitMask, const struct ncclComm* comm) 
 }
 
 // GIN connection type once ncclGinSetDefaultBackend has run. That can drop every active backend
-// (Anvil SDMA alone on a multi-host communicator), and FULL or RAIL with none left would make
+// (Anvil SDMA alone on a multi-host communicator outside a vmm fabric pod), and FULL or RAIL with none left would make
 // query and connect report a backend that is gone.
 static ncclGinConnectionType_t ginConnectionType(const struct ncclComm* comm, bool globalCrossNicSupport) {
   if (!comm->ginState.supported) return NCCL_GIN_CONNECTION_NONE;
@@ -270,7 +270,7 @@ RCCL_PARAM(TdmLl128Enable, "TDM_LL128_ENABLE", 0);
 #endif
 
 /**
- * Used on gfx1151 (StrixHalo) to set the nChannels for ncclTopoPreset before determining number of nodes.
+ * Used on gfx1151 (StrixHalo) and gfx117x to set the nChannels for ncclTopoPreset before determining number of nodes.
  */
 RCCL_PARAM(InitChannels, "INIT_CHANNELS", -1);
 
@@ -354,6 +354,8 @@ static void initOnceFunc() {
   initEnv();
   // [RCCL] setCpuStackSize() is RCCL's wrapper around upstream's ncclOsInitialize().
   NCCLCHECKGOTO(setCpuStackSize(), initResult, exit);
+  // [RCCL] bootstrapRoot() raises this only in the process that hosts the root thread. Best effort.
+  (void)ncclOsSetFilesLimit();
   NCCLCHECKGOTO(initGdrCopy(), initResult, exit);
   // Always initialize bootstrap network
   NCCLCHECKGOTO(bootstrapNetInit(), initResult, exit);
@@ -1043,7 +1045,28 @@ static ncclResult_t commAlloc(struct ncclComm* comm, struct ncclComm* parent, in
   return ncclSuccess;
 }
 
-static int64_t progressCounterCalibrateGpuTimer(struct ncclComm* comm, cudaStream_t deviceStream) {
+// Scale of the device globaltimer() to nanoseconds. On AMD that is wall_clock64(), which ticks at the device's
+// wall-clock rate; if the rate is unavailable the counters keep working with timestamps in raw ticks.
+static struct ncclGpuTimerScale progressCounterGpuTimerScale(int cudaDev) {
+  struct ncclGpuTimerScale scale = {1, 0};
+#if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
+  const int rateKHz = GetDeviceWallClockRateInKhz(cudaDev);
+  if (rateKHz <= 0) {
+    INFO(NCCL_RAS,
+         "NCCL progress counters: GPU wall-clock rate unavailable on cudaDev %d; completion timestamps are in raw "
+         "GPU timer ticks",
+         cudaDev);
+    return scale;
+  }
+  const uint32_t nsPerMs = 1000000;
+  scale.nsPerTick = nsPerMs / (uint32_t)rateKHz;
+  scale.nsPerTickFrac = (uint32_t)(((uint64_t)(nsPerMs % (uint32_t)rateKHz) << 32) / (uint32_t)rateKHz);
+#endif
+  return scale;
+}
+
+static int64_t progressCounterCalibrateGpuTimer(struct ncclComm* comm, cudaStream_t deviceStream,
+                                                struct ncclGpuTimerScale scale) {
   if (comm->cudaDev < 0 || comm->cudaDev >= kRasMaxCudaDevices) return 0;
 
   // Cache the CPU/GPU timer offset per device. Failed calibrations are retried.
@@ -1056,28 +1079,29 @@ static int64_t progressCounterCalibrateGpuTimer(struct ncclComm* comm, cudaStrea
   }
   if (offsetNs != 0) return offsetNs;
 
-  // The kernel records %globaltimer between two clockNano() reads.
+  // The kernel records globaltimer() between two clockNano() reads; scale it like the completion timestamps.
   extern __global__ void ncclProgressCounterCaptureGpuTime(uint64_t* out);
   bool measured = false;
-  uint64_t* dGpuNs = nullptr;
-  uint64_t hGpuNs = 0;
-  if (ncclCudaCalloc(&dGpuNs, 1, comm->memManager) == ncclSuccess) {
+  uint64_t* dGpuTicks = nullptr;
+  uint64_t hGpuTicks = 0;
+  if (ncclCudaCalloc(&dGpuTicks, 1, comm->memManager) == ncclSuccess) {
     // Drain earlier initialization work before starting the CPU/GPU clock
     // bracket. Otherwise its queueing delay would bias the midpoint estimate.
     if (cudaStreamSynchronize(deviceStream) == cudaSuccess) {
       int64_t cpu0 = (int64_t)clockNano();
-      void* kArgs[] = {&dGpuNs};
+      void* kArgs[] = {&dGpuTicks};
       cudaError_t kerr =
         cudaLaunchKernel((void*)ncclProgressCounterCaptureGpuTime, dim3(1), dim3(1), kArgs, 0, deviceStream);
       if (kerr == cudaSuccess &&
-          cudaMemcpyAsync(&hGpuNs, dGpuNs, sizeof(uint64_t), cudaMemcpyDeviceToHost, deviceStream) == cudaSuccess &&
+          cudaMemcpyAsync(&hGpuTicks, dGpuTicks, sizeof(uint64_t), cudaMemcpyDeviceToHost, deviceStream) ==
+            cudaSuccess &&
           cudaStreamSynchronize(deviceStream) == cudaSuccess) {
         int64_t cpu1 = (int64_t)clockNano();
-        offsetNs = ((cpu0 + cpu1) / 2) - (int64_t)hGpuNs;
+        offsetNs = ((cpu0 + cpu1) / 2) - (int64_t)ncclGpuTimerTicksToNs(hGpuTicks, scale);
         measured = true;
       }
     }
-    ncclCudaFree(dGpuNs, comm->memManager);
+    ncclCudaFree(dGpuTicks, comm->memManager);
   }
   if (measured) {
     {
@@ -1085,8 +1109,8 @@ static int64_t progressCounterCalibrateGpuTimer(struct ncclComm* comm, cudaStrea
       if (offsets[comm->cudaDev] == 0) offsets[comm->cudaDev] = offsetNs;
       offsetNs = offsets[comm->cudaDev];
     }
-    TRACE(NCCL_RAS, "NCCL progress-counter clock calibration: cudaDev %d gpuTimerOffsetNs=%ld", comm->cudaDev,
-          (long)offsetNs);
+    TRACE(NCCL_RAS, "NCCL progress-counter clock calibration: cudaDev %d gpuTimerOffsetNs=%ld nsPerTick=%u+%u/2^32",
+          comm->cudaDev, (long)offsetNs, scale.nsPerTick, scale.nsPerTickFrac);
   } else {
     INFO(NCCL_RAS,
          "NCCL progress-counter clock calibration failed on cudaDev %d; progress-counter age tracking disabled for "
@@ -1218,9 +1242,11 @@ static ncclResult_t devCommSetup(ncclComm_t comm) {
     NCCLCHECKGOTO(ncclCudaCallocAsync(&comm->deviceCountersBlock, 1, deviceStream, comm->memManager), ret, fail);
     ncclCommPushCudaFree(comm, comm->deviceCountersBlock);
     tmpCommAndChans.comm.progressCounters = comm->deviceCountersBlock;
+    tmpCommAndChans.comm.progressTimerScale = progressCounterGpuTimerScale(comm->cudaDev);
     // Capture a CPU/GPU clock offset for optional timestamp consumers,
     // calibrated once per device per process.
-    comm->gpuTimerOffsetNs = progressCounterCalibrateGpuTimer(comm, deviceStream);
+    comm->gpuTimerOffsetNs =
+      progressCounterCalibrateGpuTimer(comm, deviceStream, tmpCommAndChans.comm.progressTimerScale);
   } else {
     TRACE(NCCL_RAS, "NCCL progress counters disabled (NCCL_RAS_ENABLE != 1 or NCCL_PROGRESS_COUNTERS != 1)");
   }
@@ -1395,8 +1421,9 @@ static void rcclSetIbGdrFlushFlag(struct ncclComm* comm, struct ncclComm* parent
   int nCapable = 0;
   for (int i = 0; i < comm->nRanks; i++) nCapable += comm->peerInfo[i].ibGdrFlushFlag;
   comm->ibGdrFlushFlag = nCapable == comm->nRanks;
-  if (comm->ncclNet == &ncclNetIb && !(parent && comm->netContext == parent->netContext)) {
-    ncclIbSetGdrFlushFlag(comm->netContext, comm->ibGdrFlushFlag);
+  const struct rcclIbGdrFlushOps* gdrFlush = rcclIbGdrFlushOpsFor(comm->ncclNet);
+  if (gdrFlush && !(parent && comm->netContext == parent->netContext)) {
+    gdrFlush->setFlag(comm->netContext, comm->ibGdrFlushFlag);
   }
   if (comm->rank == 0 && nCapable > 0 && !comm->ibGdrFlushFlag) {
     ATTN("RCCL_IB_GDR_FLUSH_FLAG: %d of %d ranks can use it, using the RDMA read flush on every rank", nCapable,
@@ -1430,7 +1457,8 @@ static ncclResult_t fillInfo(struct ncclComm* comm, struct ncclPeerInfo* info, u
   CUDACHECK(cudaGetDeviceProperties(&prop, comm->cudaDev));
   info->totalGlobalMem = ROUNDUP(prop.totalGlobalMem, (1ULL << 32));
   // The proxy writes the GDR flush flags through the CPU mapping of fine-grained VRAM (gfx942/gfx950).
-  info->ibGdrFlushFlag = comm->ncclNet == &ncclNetIb && ncclIbGdrFlushFlagLocalSupport() &&
+  const struct rcclIbGdrFlushOps* gdrFlush = rcclIbGdrFlushOpsFor(comm->ncclNet);
+  info->ibGdrFlushFlag = gdrFlush && gdrFlush->localSupport() &&
                          (IsArchMatch(prop.gcnArchName, "gfx942") || IsArchMatch(prop.gcnArchName, "gfx950"));
   NCCLCHECK(ncclCudaDriverVersion(&info->cudaDriverVersion));
   const char* mlopartStr = strstr(prop.name, "MLOPart");
@@ -2298,7 +2326,7 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
   NCCLCHECKGOTO(ncclTopoPrintGraph(comm->topo, ringGraph), ret, fail);
 
   {
-    const bool isGfx1151 = IsArchMatch(comm->topo->nodes[GPU].nodes[0].gpu.gcn, "gfx1151");
+    const bool isGfx_115x_117x = rcclIsGfx1151Gfx117x(comm->topo->nodes[GPU].nodes[0].gpu.gcn);
     const bool isGfx_110x_120x = IsArchMatch(comm->topo->nodes[GPU].nodes[0].gpu.gcn, "gfx110") ||
                                  IsArchMatch(comm->topo->nodes[GPU].nodes[0].gpu.gcn, "gfx120");
     const bool p2pDisabled = ncclParamP2pDisable();
@@ -2308,9 +2336,9 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
      */
     const bool intraGraphGen = rcclParamIntraGraphGen() || (p2pDisabled && isGfx_110x_120x);
 
-    if (isGfx1151 || intraGraphGen) {
+    if (isGfx_115x_117x || intraGraphGen) {
       /**
-       * GFX1151 (1 GPU/node): Uses Walecki + Greedy construction to generate 'nChannels'
+       * GFX1151 and GFX117x (1 GPU/node): Uses Walecki + Greedy construction to generate 'nChannels'
        * edge-balanced Hamiltonian rings. For N nodes, N/2 perfect rings are guaranteed;
        * additional channels are balanced via greedy heuristics to saturate Fat-Tree/Clos fabrics.
        * Note: nNodes is only known AFTER bootstrapAllGather (Postset), but nChannels
@@ -2325,7 +2353,8 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
        */
       int initChannels = (int)rcclParamInitChannels();
       int defaultNumChannels =
-        isGfx1151 ? 6 /* 2 X (comm->nNodes - 1) */ : ((isGfx_110x_120x && p2pDisabled) ? 56 : ringGraph->nChannels);
+        isGfx_115x_117x ? 6 /* 2 X (comm->nNodes - 1) */
+                        : ((isGfx_110x_120x && p2pDisabled) ? 56 : ringGraph->nChannels);
       int numChannels = initChannels > 0 ? initChannels : defaultNumChannels;
       ringGraph->minChannels = 1;
       ringGraph->maxChannels = std::min(MAXCHANNELS / 2, numChannels);
@@ -4087,9 +4116,20 @@ static ncclResult_t envConfigOverride(ncclComm_t comm) {
   return ret;
 }
 
+// [RCCL] The graph-mixing fallback, shared by ncclParseCommConfig and copyCommConfig so the two cannot drift apart.
+static void rcclGraphMixingFallback(ncclComm_t comm) {
+  if (comm->config.graphStreamOrdering == 0 && comm->config.graphUsageMode == 2) {
+    INFO(NCCL_INIT, "graphStreamOrdering=0 with graphUsageMode=2 (graph mixing) is not supported; "
+                    "falling back to graphStreamOrdering=1 for this communicator");
+    comm->config.graphStreamOrdering = 1;
+  }
+}
+
 static ncclResult_t copyCommConfig(ncclComm_t childComm, ncclComm_t parnet) {
   memcpy(&childComm->config, &parnet->config, sizeof(ncclConfig_t));
   NCCLCHECK(envConfigOverride(childComm));
+  // [RCCL] envConfigOverride can turn graphStreamOrdering back to 0, so apply ncclParseCommConfig's fallback too.
+  rcclGraphMixingFallback(childComm);
   return ncclSuccess;
 }
 
@@ -4368,11 +4408,7 @@ ncclResult_t ncclParseCommConfig(ncclComm_t comm, ncclConfig_t* config) {
   }
 
   // Warn and fall back when graphStreamOrdering=0 is combined with graphUsageMode=2 (unsupported).
-  if (comm->config.graphStreamOrdering == 0 && comm->config.graphUsageMode == 2) {
-    INFO(NCCL_INIT, "graphStreamOrdering=0 with graphUsageMode=2 (graph mixing) is not supported; "
-                    "falling back to graphStreamOrdering=1 for this communicator");
-    comm->config.graphStreamOrdering = 1;
-  }
+  rcclGraphMixingFallback(comm); // [RCCL]
 
 exit:
   return ret;

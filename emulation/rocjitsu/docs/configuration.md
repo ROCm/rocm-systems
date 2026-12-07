@@ -22,16 +22,15 @@ Pre-built simulator configs are in `configs/`:
 | `gfx1250_mi455x_kmd_2node_net.json` | Schematic two-node, one-GPU-per-node RCCL NET fixture |
 | `gfx1250_mi455x_kmd_4node_2gpu_if.json` | Four-node, two-GPU-per-node mixed P2P/NET fixture; see the [same-host RCCL gate](same-host-pod-rccl-gate.md#run-this-gate) |
 | `gfx1251_synthetic.json` | Minimal synthetic gfx1251 topology for functional simulation; not a product model |
+| `gfx1010_rx5700xt.json` | Radeon RX 5700 XT (RDNA1), 40 active compute units |
+| `gfx1030_rx6800xt.json` | Radeon RX 6800 XT (RDNA2), 72 active compute units |
 | `gfx1100_w7900.json` | Single RDNA3 GPU (standalone simulation) |
 | `gfx1151_8060s.json` | Single Radeon 8060S with 40 compute units (standalone simulation) |
 | `gfx1201_r9700.json` | Single RDNA4 GPU (standalone simulation) |
 
-`gfx950_mi355x.json`, `gfx950_mi355x_kmd.json` and `gfx950_mi355x_kmd_2gpu.json`
-are deprecated copies of the `gfx950_mi350x*` configs. Despite their names, they
-describe an MI350X (PCI device ID `0x75a0`). They remain only so that existing
-callers keep working; use the `gfx950_mi350x*` names instead. The
-`gfx950_mi355x*` configs will later describe an MI355X (PCI device ID `0x75a3`);
-see [#14644](https://github.com/ROCm/rocm-systems/issues/14644).
+For scripts that used the retired `gfx950_mi355x*.json` files, use the corresponding `gfx950_mi350x*.json` paths. All three configurations describe the MI350X (PCI device ID `0x75a0`).
+
+Existing HIP test builds can retain the old paths in `CMakeCache.txt`. When reconfiguring, pass `-U RJ_HIP_TEST_CONFIG` if that entry points to the retired single-GPU config, and `-U RJ_HIP_TEST_2GPU_CONFIG` if it points to the retired two-GPU config. CMake restores the corresponding MI350X default for each entry you unset. Keep any custom paths you still use.
 
 `system.coherence_domains` describes GPU membership for inventory and
 validation. Changing that grouping does not grant peer-memory access or change
@@ -58,7 +57,7 @@ reachability; they do not grant peer memory access. Legacy replicated-GPU
 configs retain their XGMI links, hive ID, and XGMI SDMA count for
 compatibility. An explicit manifest suppresses that XGMI discovery metadata
 even when its local ScaleUp or Infinity Fabric routes execute through the
-VM-owned `FabricEndpoint`. Those routes model local effects behind the stock
+VM-owned `PeerMemoryFabric`. Those routes model local effects behind the stock
 driver's UC PCIe peer BAR mappings; they do not establish native XGMI
 discovery or cacheable peer access. Converting a legacy config to a manifest
 therefore changes what ROCr discovers. Legacy single-GPU drivers also keep the
@@ -117,6 +116,7 @@ The example above is intentionally minimal.
 
 | Field | Type | Description |
 |---|---|---|
+| `agent_name` | string | Optional name for the stored Mirage agent. Defaults to the selected config's filename stem. |
 | `profile_aliases` | string array | Optional alternate names for this GPU's builtin Mirage profile. |
 | `max_ticks` | int | Finite tick horizon (0 = unlimited). A finite run also stops if an active primary has no queued work before the limit. |
 | `num_threads` | int | Simdojo engine partitions (one per XCD when partitioned). Omit for the default. |
@@ -161,6 +161,20 @@ positive `cpu_thread_budget` overrides the budget. A config without a table
 uses serial defaults for unspecified knobs. Clocked mode uses only engines,
 capped automatically at 32, by affinity/budget and by XCD count.
 
+The VFIO-user server (`--vfio-socket`) keeps every local GPU in one engine
+partition, so it runs one engine thread whatever `num_threads` resolves to. A
+server presenting one function applies the resolved `cpu_dispatch_threads` to
+its GPU, lowered to the compute-unit count of its widest command processor: the
+one engine partition runs one command processor's batch at a time, so a wider
+pool would hold workers no batch could reach. The width can therefore be below
+what launch mode or the thread budget table shows for the same config. A server presenting several functions leaves
+every GPU at serial dispatch whatever the config resolves to, and logs a
+warning when the config sets a width above one. Functions served as a group
+copy guest memory through the serialized transport rather than through mapped
+windows. Dispatch workers have been measured only behind a single function,
+where they made memory-bound kernels several times slower for as long as memory
+access was serialized.
+
 Explicit engine, dispatch and helper values take precedence and may exceed the
 automatic ceiling. Engines are clamped to aggregate XCD count. Each SoC's pool
 width is bounded by one plus the sum of CUs-1 across nonempty XCDs; individual
@@ -191,8 +205,7 @@ the SoCs and is deliberately locality-agnostic. For example, two 8-XCD GPUs
 permit up to 16 partitions, while `num_threads: 4` assigns XCDs from both GPUs
 to each partition.
 
-`gfx950_mi350x_kmd_2gpu.json` (with its deprecated copy
-`gfx950_mi355x_kmd_2gpu.json`), `gfx1250_mi455x_kmd_4gpu.json`,
+`gfx950_mi350x_kmd_2gpu.json`, `gfx1250_mi455x_kmd_4gpu.json`,
 `gfx1250_mi455x_kmd_2node_net.json`, `gfx1250_mi455x_4gpu_scaleup.json`, and
 `gfx1250_mi455x_kmd_4node_2gpu_if.json` are the shipped multi-GPU KMD and
 scale-up fixture configs that pin `num_threads: 1`. Any multi-partition setting
@@ -250,7 +263,8 @@ issuing thread. See the
 
 Desktop and MI210 presets use one engine, so their dispatch width equals the
 retained thread count. Their granules are 1, 2, 4, 8, 16 and 24 threads.
-MI210 adds a 32-thread granule. A budget of 12 selects the eight-thread row.
+MI210 and R9700 also have a 32-thread granule. A budget of 12 selects the
+eight-thread row.
 
 Print allocations for any target without constructing a simulated GPU:
 
@@ -280,6 +294,8 @@ Increasing the budget alone retains these serial defaults.
 
 Set `cpu_dispatch_threads: 0` to opt into the parallel granules below, or set a
 positive dispatch width explicitly. The engine stays at one unless overridden.
+A VFIO-user server presenting these GPUs as several functions does not apply
+either choice and dispatches serially.
 
 | Budget | MI355X, 2 GPUs E/D | Retained threads | MI455X, 4 GPUs E/D | Retained threads |
 |---:|---:|---:|---:|---:|
@@ -343,8 +359,8 @@ write zero.
 CDNA3/4 `HW_ID` exposes resident WAVE_ID/SIMD_ID and backed CU_ID/SE_ID
 fields; SH_ID reads zero as specified by the ISA. CU_ID requires a known,
 single-array geometry with 1–16 CUs per shader engine. SE_ID must fit in
-three bits. `XCC_ID` reads the XCD index within its SoC after topology
-initialization and requires an index in 0–15. Other HW_ID fields remain
+three bits. SoC construction assigns each XCD its physical index.
+`XCC_ID` exposes that index for values in 0–15. Other HW_ID fields remain
 unsupported. Any HW_ID slice touching an unsupported bit rejects the entire
 read; the default 32-bit HW_ID read therefore still warns and writes zero.
 Unknown or unrepresentable identity fields likewise issue an `s_getreg_b32`
@@ -395,9 +411,9 @@ and VOP3 floating-point comparisons.
 | `semantics` | rj-arith mode | Loose fallback | FP status reporting |
 |---|---:|---|---|
 | `loose` | 0 | Loose arithmetic | No |
-| `bit_exact_empirical_allow_loose` | 1 | Allowed | No |
-| `bit_exact_empirical_no_fp_status` | 2 | Forbidden | No |
-| `bit_exact_empirical` | 3 | Forbidden | Required |
+| `bit_exact_best_effort` | 1 | Allowed | No |
+| `bit_exact_strict` | 2 | Forbidden | No |
+| `bit_exact_strict_with_fp_status` | 3 | Forbidden | Required |
 | `compatibility` (temporary default) | 7 | Per instruction | Per instruction |
 
 These names map directly to the corresponding `RJ_ARITH_SEMANTICS_*` constants.
@@ -413,7 +429,7 @@ override. Unknown fields within `arithmetic` are rejected; `semantics` is its
 only supported field. Unrelated objects retain their existing parsing policy.
 
 The effective per-CU semantics is preserved in checkpoints. Checkpoints without
-an arithmetic policy use mode 7; existing configurations need no migration.
+an arithmetic policy use mode 7.
 CPU capabilities are detected during initialization and cached in each CU,
 without synchronized initialization during instruction execution.
 
@@ -521,7 +537,7 @@ shader-array-local ID from the shader-engine CU count alone. Saving such a resto
 checkpoint again preserves that unknown geometry.
 
 CDNA3/4 identity reads reuse restored resident slots and CU geometry. XCC_ID
-becomes readable after the restored SoC initializes its topology. Older
+is assigned during SoC construction on restore, before engine initialization. Older
 checkpoints without shader-array geometry keep CU_ID unsupported.
 
 ## Multi-GPU

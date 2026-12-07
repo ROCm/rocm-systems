@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 
 # Define instruction-family test binaries and discover their individual GoogleTest cases.
-# Shared test utilities, standalone header checks, and cpuinfo are wired here.
+# Shared test utilities, standalone header checks, are wired here.
 
 include(GoogleTest)
 
@@ -27,6 +27,7 @@ rj_arith_add_test(rj_arith_separately_rounded_mad_test fp/separately_rounded_mad
 rj_arith_add_test(rj_arith_valu_gfx950_test fp/valu_gfx950_test.cpp)
 
 rj_arith_add_test(rj_arith_packed_f64_gfx1251_test fp/packed_f64_gfx1251_test.cpp)
+rj_arith_add_test(rj_arith_older_cdna_conversion_policy_test conversion/older_cdna_policy_test.cpp)
 rj_arith_add_test(rj_arith_conversion_inherited_goldens_test conversion/inherited_goldens_test.cpp)
 
 rj_arith_add_test(rj_arith_packed_u64_gfx1251_test integer/packed_u64_gfx1251_test.cpp)
@@ -280,7 +281,6 @@ add_subdirectory(headers)
 
 # Standalone utilities.
 add_subdirectory(benchmark)
-add_subdirectory(cpuinfo)
 
 if(UNIX AND CMAKE_NM AND RJ_ARITH_ENABLE_X86_64)
     add_test(
@@ -319,6 +319,7 @@ foreach(
         float_native_gfx10
         float_half_gfx10
         float_ordered
+        float_gfx950
         float_gfx1150
         float_unordered
 )

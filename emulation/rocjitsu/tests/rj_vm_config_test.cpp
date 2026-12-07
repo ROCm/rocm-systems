@@ -144,13 +144,12 @@ TEST(VmConfigApi, CanonicalGpuProfilesAreDiscoverableWithoutActivation) {
                                                               runtime.path());
   const auto tasks = directory_entries("/proc/self/task");
   const auto descriptors = directory_entries("/proc/self/fd");
-  for (const char *name :
-       {"gfx1100_w7900.json", "gfx1151_8060s.json", "gfx1201_r9700.json", "gfx1250_mi455x.json",
-        "gfx1250_mi455x_kmd_2node_net.json", "gfx1250_mi455x_kmd_4gpu.json",
-        "gfx1251_synthetic.json", "gfx90a_mi210_kmd.json", "gfx942_cdna3.json",
-        "gfx942_cdna3_kmd.json", "gfx950_mi350x.json", "gfx950_mi350x_kmd.json",
-        "gfx950_mi350x_kmd_2gpu.json", "gfx950_mi355x.json", "gfx950_mi355x_kmd.json",
-        "gfx950_mi355x_kmd_2gpu.json"}) {
+  for (const char *name : {"gfx1010_rx5700xt.json", "gfx1030_rx6800xt.json", "gfx1100_w7900.json",
+                           "gfx1151_8060s.json", "gfx1201_r9700.json", "gfx1250_mi455x.json",
+                           "gfx1250_mi455x_kmd_2node_net.json", "gfx1250_mi455x_kmd_4gpu.json",
+                           "gfx1251_synthetic.json", "gfx90a_mi210_kmd.json", "gfx942_cdna3.json",
+                           "gfx942_cdna3_kmd.json", "gfx950_mi350x.json", "gfx950_mi350x_kmd.json",
+                           "gfx950_mi350x_kmd_2gpu.json"}) {
     SCOPED_TRACE(name);
     rj_vm_config_t *raw = nullptr;
     {

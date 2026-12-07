@@ -337,7 +337,7 @@ TEST(RdnaWaitcntTest, Rdna3NamedSopkWaitcntsSetFineGrainedTargets) {
     const std::array<rdna3::MachineInst, 2> words = {0xBC000000u, 0x00000000u};
     rdna3::SWaitcntVscntSopk inst(words.data());
 
-    EXPECT_NO_THROW(inst.execute_impl(*wf));
+    inst.execute_impl(*wf);
     EXPECT_EQ(wf->wait_target().vscnt, 0);
     EXPECT_EQ(wf->state(), amdgpu::WfState::WAITCNT);
   }
@@ -349,7 +349,7 @@ TEST(RdnaWaitcntTest, Rdna3NamedSopkWaitcntsSetFineGrainedTargets) {
     const std::array<rdna3::MachineInst, 2> words = {0xBC800000u, 0x00000000u};
     rdna3::SWaitcntVmcntSopk inst(words.data());
 
-    EXPECT_NO_THROW(inst.execute_impl(*wf));
+    inst.execute_impl(*wf);
     EXPECT_EQ(wf->wait_target().vmcnt, 0);
     EXPECT_EQ(wf->state(), amdgpu::WfState::WAITCNT);
   }
@@ -361,7 +361,7 @@ TEST(RdnaWaitcntTest, Rdna3NamedSopkWaitcntsSetFineGrainedTargets) {
     const std::array<rdna3::MachineInst, 2> words = {0xBD000000u, 0x00000000u};
     rdna3::SWaitcntExpcntSopk inst(words.data());
 
-    EXPECT_NO_THROW(inst.execute_impl(*wf));
+    inst.execute_impl(*wf);
     EXPECT_EQ(wf->wait_target().expcnt, 0);
     EXPECT_EQ(wf->state(), amdgpu::WfState::WAITCNT);
   }
@@ -373,7 +373,7 @@ TEST(RdnaWaitcntTest, Rdna3NamedSopkWaitcntsSetFineGrainedTargets) {
     const std::array<rdna3::MachineInst, 2> words = {0xBD800000u, 0x00000000u};
     rdna3::SWaitcntLgkmcntSopk inst(words.data());
 
-    EXPECT_NO_THROW(inst.execute_impl(*wf));
+    inst.execute_impl(*wf);
     EXPECT_EQ(wf->wait_target().lgkmcnt, 0);
     EXPECT_EQ(wf->state(), amdgpu::WfState::WAITCNT);
   }
@@ -4677,8 +4677,8 @@ template <typename Traits> void generated_vop2_dpp_carry_masks() {
       EXPECT_EQ(cu->read_vgpr(vbase + kDst, 1), kSentinel);
       EXPECT_EQ(wf->vcc(), 0u);
     } else {
-      // CDNA4 is Wave64-only. Verify that source suppression and legacy
-      // inactive-source reads work in upper rows with sparse EXEC/VCC masks.
+      // CDNA4 is Wave64-only. Verify OOB and inactive-source BOUND_CTRL rules
+      // plus active-source reads in upper rows.
       constexpr uint32_t kUpperRowFirstLane = 48;
       fill_vgprs(0, 0);
       wf->set_exec(1ULL << kUpperRowFirstLane);
@@ -4692,9 +4692,26 @@ template <typename Traits> void generated_vop2_dpp_carry_masks() {
       cu->write_vgpr(vbase + kSrc0, kUpperRowFirstLane, 0xFFFFFFFFu);
       cu->write_vgpr(vbase + kSrc1, kUpperRowFirstLane + 1, 1);
       wf->set_exec(1ULL << (kUpperRowFirstLane + 1));
+      wf->set_vcc(1ULL << (kUpperRowFirstLane + 1));
+      auto upper_inactive_bc0_raw = make_raw();
+      execute(upper_inactive_bc0_raw);
+      EXPECT_EQ(cu->read_vgpr(vbase + kDst, kUpperRowFirstLane + 1), kSentinel);
+      EXPECT_EQ(wf->vcc(), 1ULL << (kUpperRowFirstLane + 1));
+
+      auto upper_inactive_bc1_raw = make_raw();
+      upper_inactive_bc1_raw.bound_ctrl = 1;
+      execute(upper_inactive_bc1_raw);
+      EXPECT_EQ(cu->read_vgpr(vbase + kDst, kUpperRowFirstLane + 1), 1u);
+      EXPECT_EQ(wf->vcc(), 0u);
+
+      fill_vgprs(0, 0);
+      cu->write_vgpr(vbase + kSrc0, kUpperRowFirstLane, 0xFFFFFFFFu);
+      cu->write_vgpr(vbase + kSrc1, kUpperRowFirstLane + 1, 1);
+      wf->set_exec((1ULL << kUpperRowFirstLane) | (1ULL << (kUpperRowFirstLane + 1)));
       wf->set_vcc(0);
       auto upper_valid_raw = make_raw();
       execute(upper_valid_raw);
+      EXPECT_EQ(cu->read_vgpr(vbase + kDst, kUpperRowFirstLane), kSentinel);
       EXPECT_EQ(cu->read_vgpr(vbase + kDst, kUpperRowFirstLane + 1), 0u);
       EXPECT_EQ(wf->vcc(), 1ULL << (kUpperRowFirstLane + 1));
     }
@@ -5630,7 +5647,7 @@ void cdna4_unsupported_sdwa_decode_halts_wave() {
     mem.write32(index * sizeof(uint32_t), words[index]);
   }
 
-  EXPECT_NO_THROW(static_cast<void>(cu->step()));
+  static_cast<void>(cu->step());
   EXPECT_TRUE(wf->is_halted());
 }
 
@@ -6161,6 +6178,48 @@ TEST(ExecMaskTest, RdnaGeneratedVcmpxWave32PreservesExecHi) {
   wave32_generated_vcmpx_preserves_exec_hi<Rdna3_5DppTraits>();
   wave32_generated_vcmpx_preserves_exec_hi<Rdna4DppTraits>();
   wave32_generated_vcmpx_preserves_exec_hi<Gfx1250DppTraits>();
+}
+
+TEST(DppPermuteTest, Rdna1AndRdna2QuadComparesMatchHardware) {
+  for (auto arch : {IsaFamily::Rdna1, IsaFamily::Rdna2}) {
+    for (uint32_t width : {32u, 64u}) {
+      SCOPED_TRACE(::testing::Message() << arch << " wave" << width);
+      amdgpu::GpuMemory memory("memory");
+      amdgpu::L2Cache l2("l2");
+      amdgpu::ComputeUnitCore::Config config{};
+      config.arch = arch;
+      config.num_wf_slots = 1;
+      config.sgprs_per_wf = 128;
+      config.vgprs_per_wf = 32;
+      config.lds_size_kb = 64;
+      auto cu = amdgpu::ComputeUnitCore::create("cu", config, &memory, &l2);
+      ASSERT_NE(cu, nullptr);
+      auto *wave = cu->dispatch_wf(0, 0, 32, 8, width);
+      ASSERT_NE(wave, nullptr);
+      const auto base = wave->vgpr_alloc().base;
+      for (unsigned lane = 0; lane < width; ++lane) {
+        cu->write_vgpr(base, lane, lane);
+        cu->write_vgpr(base + 1, lane, lane ^ (lane >> 5));
+        // Different high words detect a compare that accidentally consumes all 32 bits.
+        cu->write_vgpr(base + 3, lane, 0x10000u | lane);
+        cu->write_vgpr(base + 5, lane, 0x20000u | (lane & ~3u) | (lane >> 5));
+      }
+      auto decoder = Decoder::create(arch);
+      auto check = [&](std::array<uint32_t, 2> words, uint64_t expected) {
+        EXPECT_TRUE(decoder->decode_window(std::span(words).first(1)).failed());
+        auto inst = decoder->decode_window(words);
+        ASSERT_TRUE(inst.succeeded());
+        wave->set_vcc_raw(0xa5a55a5a5a5aa5a5ULL);
+        ASSERT_TRUE(cu->execute_instruction(inst.value().get(), *wave).succeeded());
+        EXPECT_EQ(wave->vcc_mask(), expected & util::mask<uint64_t>(width));
+      };
+      check({0x7d0a02fa, 0xff0c0000}, 0xddddddddeeeeeeeeULL); // i32, quad_perm:[0,0,0,0]
+      check({0x7d1a0afa, 0xff0c1b03}, 0xbbbbbbbb77777777ULL); // i16, quad_perm:[3,2,1,0]
+      // A row shift and a DPP8 marker are outside the qualified forms.
+      EXPECT_TRUE(decoder->decode_window(std::array{0x7d0a02fau, 0xff0d0100u}).failed());
+      EXPECT_TRUE(decoder->decode_window(std::array{0x7d0a02e9u, 0xff0c0000u}).failed());
+    }
+  }
 }
 
 TEST(DppPermuteTest, Rdna1VopcDppRejectsUnsupported) {
