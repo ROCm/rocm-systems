@@ -11,6 +11,8 @@
 #include "simdojo/sim/component.h"
 #include "simdojo/sim/event_queue.h"
 
+#include <algorithm>
+#include <cstdint>
 #include <string>
 #include <utility>
 
@@ -20,7 +22,9 @@ namespace simdojo {
 ///
 /// @details Derives clock period and phase from a ClockDomain. Subclasses
 /// override advance() which is called on each rising edge. Owns a
-/// reusable Event that is enqueued into the engine at each cycle.
+/// reusable Event that is enqueued into the engine at each cycle. Edges fall
+/// on ClockDomain::edge(), so a clock whose frequency does not divide
+/// TICKS_PER_SECOND keeps its frequency exactly; clock_cycle() numbers them.
 ///
 /// @tparam Base A Component-derived type (i.e., Component, CompositeComponent).
 template <typename Base> class Clocked : public Base {
@@ -34,7 +38,8 @@ public:
   void startup() override {
     assert(this->engine() && "Clocked component must be added to a topology before startup()");
     running_ = true;
-    this->schedule_event(&clock_event_, domain_.first_edge());
+    edge_ = 1;
+    this->schedule_event(&clock_event_, domain_.edge(edge_));
   }
 
   /// @brief Resume clocking from the next clock edge at or after the given tick.
@@ -45,17 +50,18 @@ public:
       return;
     }
     running_ = true;
-    Tick first = domain_.first_edge();
-    if (after < first) {
-      this->schedule_event(&clock_event_, first);
-      return;
-    }
-    Tick elapsed = (after - domain_.phase_offset()) % period();
-    Tick remainder = period() - elapsed;
-    Tick next =
-        (elapsed == 0) ? after : ((after > TICK_MAX - remainder) ? TICK_MAX : after + remainder);
-    this->schedule_event(&clock_event_, next);
+    edge_ = std::max<uint64_t>(1, domain_.cycle_at_or_after(after));
+    this->schedule_event(&clock_event_, domain_.edge(edge_));
   }
+
+  /// @brief Return the index of this component's current clock edge.
+  /// @details During advance(), the edge being processed:
+  /// clock_domain().edge(clock_cycle()) is its tick. Otherwise the last edge
+  /// processed or, while the clock runs, the next one scheduled. Edges count
+  /// from the domain's phase offset, not from when this clock started, so
+  /// components of one domain agree on the cycle of a tick.
+  /// @returns Edge index.
+  uint64_t clock_cycle() const { return edge_; }
 
   /// @brief Return whether the clock is currently running.
   /// @retval true Clock is active and scheduling events.
@@ -86,13 +92,14 @@ private:
   /// if advance() returns true, otherwise stops the clock.
   Event clock_event_{this, EventType::TIMER_CALLBACK, [this](Tick now, Message *) {
                        if (advance(now)) {
-                         Tick next = (now > TICK_MAX - period()) ? TICK_MAX : now + period();
-                         this->schedule_event(&clock_event_, next);
+                         ++edge_;
+                         this->schedule_event(&clock_event_, domain_.edge(edge_));
                        } else {
                          running_ = false;
                        }
                      }};
   bool running_ = false; ///< True while the clock is active.
+  uint64_t edge_ = 0;    ///< Index of the current clock edge; see clock_cycle().
 };
 
 } // namespace simdojo

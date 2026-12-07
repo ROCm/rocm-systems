@@ -139,10 +139,21 @@ phase offset. Derived domains can be created with a frequency divider,
 modeling clock hierarchies (e.g., a 1 GHz core clock deriving a 500 MHz
 memory clock).
 
+A frequency that does not divide `TICKS_PER_SECOND` has no whole-tick
+period: `period()` rounds it down (3 GHz gives 333 ticks for 333.33).
+Clock edges do not accumulate that rounding. Edge `n` is at
+`phase_offset + floor(n * TICKS_PER_SECOND / frequency)`
+(`ClockDomain::edge()`), so a 3 GHz clock's edges are 333 or 334 ticks
+apart and edge 3e9 is at exactly one second. `cycle_at_or_after()` and
+`next_edge()` map a tick to the first edge at or after it.
+
 The `Clocked<Base>` CRTP mixin adds clock-driven behavior to any component
 type. Subclasses override `advance(Tick now)`, which is called on each
 rising edge. Return true to continue clocking, false to halt. The mixin
-handles self-scheduling automatically.
+handles self-scheduling automatically, on the domain's edges.
+`clock_cycle()` is the index of the edge being processed, counted from the
+domain's phase offset, so it stays absolute across a halted clock that
+`resume_clock()` restarts.
 
 ```cpp
 class Pipeline : public Clocked<Component> {
