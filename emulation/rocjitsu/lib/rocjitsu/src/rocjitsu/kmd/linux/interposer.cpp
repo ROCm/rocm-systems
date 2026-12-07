@@ -88,6 +88,7 @@ RJ_DIAGNOSTIC_POP
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
+#include <sys/shm.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -6852,8 +6853,7 @@ RJ_INTERPOSER_EXPORT int madvise(void *addr, size_t length, int advice) {
 
 /// @brief mremap moves or resizes an existing mapping, so it can pull an
 /// identity page out from under an in-flight emulated atomic exactly as munmap
-/// and mprotect can. rocjitsu does not redirect it -- no driver mapping is
-/// reachable through it -- but it still has to be serialized.
+/// and mprotect can. Check both the source and any fixed destination.
 RJ_INTERPOSER_EXPORT void *mremap(void *old_address, size_t old_size, size_t new_size, int flags,
                                   ...) {
   void *new_address = nullptr;
@@ -6869,26 +6869,38 @@ RJ_INTERPOSER_EXPORT void *mremap(void *old_address, size_t old_size, size_t new
   if (!rj_owns_interposer_state()) {
     return InterposerContext::real().mremap(old_address, old_size, new_size, flags, new_address);
   }
+  const auto remap = [&] {
+    return InterposerContext::real().mremap(old_address, old_size, new_size, flags, new_address);
+  };
+  const size_t page = static_cast<size_t>(::getpagesize());
+  if (old_size > SIZE_MAX - (page - 1) || new_size > SIZE_MAX - (page - 1)) {
+    errno = EINVAL;
+    return MAP_FAILED;
+  }
+  const size_t old_rounded = ((old_size + page - 1) / page) * page;
+  const size_t new_rounded = ((new_size + page - 1) / page) * page;
+  if (old_size && old_rounded == new_rounded && (flags == 0 || flags == MREMAP_MAYMOVE)) {
+    // The kernel still validates the request, but no mapping can change.
+    return with_host_mapping_held(remap);
+  }
+  const auto old_va = reinterpret_cast<uint64_t>(old_address);
   std::array<std::pair<uint64_t, uint64_t>, 2> replaced{};
+  // A zero old_size clones a shared mapping of new_size bytes.
+  replaced[0] = {old_va, old_size ? old_rounded : new_rounded};
+  if (flags & MREMAP_FIXED) {
+    replaced[1] = {reinterpret_cast<uint64_t>(new_address), new_rounded};
+  }
   return with_svm_host_vma_update(replaced, MAP_FAILED, [&] {
-    void *mapped =
-        InterposerContext::real().mremap(old_address, old_size, new_size, flags, new_address);
+    void *mapped = remap();
     if (mapped != MAP_FAILED) {
-      const long page_size = ::sysconf(_SC_PAGESIZE);
-      if (page_size > 0 && new_size <= SIZE_MAX - static_cast<size_t>(page_size - 1) &&
-          old_size <= SIZE_MAX - static_cast<size_t>(page_size - 1)) {
-        const size_t page = static_cast<size_t>(page_size);
-        const size_t old_rounded = ((old_size + page - 1) / page) * page;
-        const size_t new_rounded = ((new_size + page - 1) / page) * page;
-        const auto old_va = reinterpret_cast<uint64_t>(old_address);
-        if (mapped != old_address && !(flags & kMremapDontunmapFlag)) {
+      replaced = {};
+      if (mapped != old_address) {
+        if (!(flags & kMremapDontunmapFlag)) {
           replaced[0] = {old_va, old_rounded};
-        } else if (mapped == old_address && new_rounded < old_rounded) {
-          replaced[0] = {old_va + new_rounded, old_rounded - new_rounded};
         }
-        if (mapped != old_address) {
-          replaced[1] = {reinterpret_cast<uint64_t>(mapped), new_rounded};
-        }
+        replaced[1] = {reinterpret_cast<uint64_t>(mapped), new_rounded};
+      } else if (new_rounded < old_rounded) {
+        replaced[0] = {old_va + new_rounded, old_rounded - new_rounded};
       }
     }
     return mapped;
@@ -6902,8 +6914,20 @@ RJ_INTERPOSER_EXPORT void *shmat(int shmid, const void *addr, int flags) noexcep
   if (!rj_owns_interposer_state()) {
     return InterposerContext::real().shmat(shmid, addr, flags);
   }
-  return with_host_mapping_held(
-      [&] { return InterposerContext::real().shmat(shmid, addr, flags); });
+  const auto attach = [&] { return InterposerContext::real().shmat(shmid, addr, flags); };
+  if (!addr || !(flags & SHM_REMAP)) {
+    return with_host_mapping_held(attach);
+  }
+  struct shmid_ds info {};
+  if (::shmctl(shmid, IPC_STAT, &info) != 0) {
+    return MAP_FAILED;
+  }
+  auto base = reinterpret_cast<uint64_t>(addr);
+  if (flags & SHM_RND) {
+    base -= base % static_cast<uint64_t>(SHMLBA);
+  }
+  const std::array replaced{std::pair{base, static_cast<uint64_t>(info.shm_segsz)}};
+  return with_svm_host_vma_update(replaced, MAP_FAILED, attach);
 }
 
 RJ_INTERPOSER_EXPORT int shmdt(const void *addr) noexcept {

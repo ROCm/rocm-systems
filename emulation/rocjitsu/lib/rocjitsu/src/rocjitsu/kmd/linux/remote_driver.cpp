@@ -1778,12 +1778,11 @@ int RemoteDriver::munmap(void *addr, size_t length,
   }
 
   if (resp.result == 0) {
-    int host_result = -1;
-    int host_errno = 0;
+    // A local doorbell guard can refuse the unmap without invoking the callback.
+    int host_result = -EPERM;
     const auto bare_mapping_change = [&] {
       auto host_lock = host_mapping_lock().lock_exclusive();
-      host_result = static_cast<int>(syscall(SYS_munmap, addr, length));
-      host_errno = errno;
+      host_result = syscall(SYS_munmap, addr, length) == 0 ? 0 : -errno;
       return host_result == 0;
     };
     const std::array replaced{
@@ -1794,7 +1793,7 @@ int RemoteDriver::munmap(void *addr, size_t length,
       (void)bare_mapping_change();
     }
     if (host_result != 0) {
-      return -host_errno;
+      return host_result;
     }
     (void)send_host_vma_replaced_locked(replaced[0].first, replaced[0].second);
   }

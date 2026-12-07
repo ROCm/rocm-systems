@@ -474,6 +474,22 @@ bool ranges_overlap(const void *lhs, size_t lhs_size, const void *rhs, size_t rh
   return lhs_base <= rhs_base ? rhs_base - lhs_base < lhs_size : lhs_base - rhs_base < rhs_size;
 }
 
+// The caller holds alloc_mutex_ so all GPU ordinals' views and monitor aliases
+// remain stable throughout the check.
+bool overlaps_doorbell_locked(const KfdProcess &proc, const void *addr, size_t length) {
+  for (const auto &gs : proc.gpu_state_) {
+    if (ranges_overlap(addr, length, gs.doorbell_monitor_page, gs.doorbell_page_size)) {
+      return true;
+    }
+    for (const auto &view : gs.doorbell_views) {
+      if (ranges_overlap(addr, length, view.page, gs.doorbell_page_size)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 // ROCr reserves a CPU VA and maps the VRAM memfd there. The same bytes
 // already have a driver-owned mapping for GPUs, independent of CPU protection.
 bool has_local_vram_cpu_alias(const KfdProcess::GpuAllocation &alloc) {
@@ -3326,24 +3342,8 @@ bool SimulatedKfd::is_doorbell_range(const void *addr, size_t length) const {
   if (!p || !addr || length == 0) {
     return false;
   }
-  // Check every GPU ordinal's doorbell page: dispatch_mmap/dispatch_munmap install
-  // and tear down a doorbell page per ordinal, so a multi-GPU process has more than
-  // one to guard (checking only ordinal 0 would leave a higher ordinal's page
-  // unprotected against a client mprotect). Snapshot each page/size under
-  // alloc_mutex_ so a concurrent dispatch_mmap/dispatch_munmap (which mutate these
-  // under the same lock) cannot tear the pointer/size read.
   std::lock_guard<std::mutex> lock(p->alloc_mutex_);
-  for (const auto &gs : p->gpu_state_) {
-    if (ranges_overlap(addr, length, gs.doorbell_monitor_page, gs.doorbell_page_size)) {
-      return true;
-    }
-    for (const auto &view : gs.doorbell_views) {
-      if (ranges_overlap(addr, length, view.page, gs.doorbell_page_size)) {
-        return true;
-      }
-    }
-  }
-  return false;
+  return overlaps_doorbell_locked(*p, addr, length);
 }
 
 void SimulatedKfd::clear_host_svm_policy_after_change_locked(
@@ -6486,6 +6486,15 @@ void SimulatedKfd::run_host_vma_replacement(std::span<const std::pair<uint64_t, 
   // host_mapping_lock within these locks, then releases it before publication.
   std::lock_guard op_lock(proc->op_mutex_);
   std::lock_guard alloc_lock(proc->alloc_mutex_);
+  // Bare changes have no way to retire a doorbell view. Refuse them before
+  // the syscall, under the same locks that serialize publication and teardown.
+  for (const auto &[address, length] : ranges) {
+    if (length &&
+        overlaps_doorbell_locked(*proc, reinterpret_cast<const void *>(address), length)) {
+      errno = EPERM;
+      return;
+    }
+  }
   if (!bare_mapping_change()) {
     return;
   }

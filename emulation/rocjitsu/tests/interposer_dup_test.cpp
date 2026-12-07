@@ -58,6 +58,7 @@ RJ_DIAGNOSTIC_POP
 #include <sys/mman.h>
 #include <sys/random.h>
 #include <sys/resource.h>
+#include <sys/shm.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -302,7 +303,76 @@ TEST(InterposerDupTest, TrackedMunmapFailureUsesLibcErrno) {
   EXPECT_EQ(close(kfd), 0);
 }
 
-TEST(InterposerDupTest, ClientMunmapClearsOnlyReplacedSvmPolicy) {
+TEST(InterposerDupTest, BareRemapsPreserveDoorbellViews) {
+  const int kfd = open_kfd();
+  ASSERT_GE(kfd, 0);
+  uint32_t gpu_id = 0;
+  ASSERT_TRUE(read_gpu_id(gpu_id));
+  const long page_size = sysconf(_SC_PAGESIZE);
+  ASSERT_GT(page_size, 0);
+  const auto page = static_cast<size_t>(page_size);
+  constexpr int rw = PROT_READ | PROT_WRITE;
+  constexpr int anon = MAP_PRIVATE | MAP_ANONYMOUS;
+  auto *base = static_cast<unsigned char *>(mmap(nullptr, 4 * page, rw, anon, -1, 0));
+  ASSERT_NE(base, MAP_FAILED);
+  auto *view = base + page;
+  auto *other = base + 2 * page;
+  const auto offset = static_cast<off_t>((uint64_t{3} << 62) | (uint64_t{gpu_id} << 46));
+  ASSERT_EQ(mmap(view, page, rw, MAP_SHARED | MAP_FIXED, kfd, offset), view);
+  *view = 17;
+  *other = 29;
+
+  // A page-equivalent remap can stay put. Moving or cloning the view cannot.
+  ASSERT_EQ(mremap(view, page, page, 0), view);
+  ASSERT_EQ(mremap(view, page - 1, page, MREMAP_MAYMOVE), view);
+  constexpr int move = MREMAP_FIXED | MREMAP_MAYMOVE;
+  ASSERT_EQ(mremap(view, page, page, move, other), MAP_FAILED);
+  EXPECT_EQ(errno, EPERM);
+  ASSERT_EQ(mremap(view, 0, page, MREMAP_MAYMOVE), MAP_FAILED);
+  EXPECT_EQ(errno, EPERM);
+#ifdef MREMAP_DONTUNMAP
+  ASSERT_EQ(mremap(view, page, page, MREMAP_MAYMOVE | MREMAP_DONTUNMAP), MAP_FAILED);
+  EXPECT_EQ(errno, EPERM);
+#endif
+  // Both destinations begin before the view and extend one byte into it.
+  ASSERT_EQ(mremap(other, 2 * page, page + 1, move, base), MAP_FAILED);
+  EXPECT_EQ(errno, EPERM);
+  const int id = shmget(IPC_PRIVATE, page + 1, 0600);
+  ASSERT_GE(id, 0);
+  void *keep = shmat(id, nullptr, 0);
+  ASSERT_EQ(shmctl(id, IPC_RMID, nullptr), 0);
+  ASSERT_NE(keep, MAP_FAILED);
+  ASSERT_EQ(shmat(id, base + 1, SHM_REMAP | SHM_RND), MAP_FAILED);
+  EXPECT_EQ(errno, EPERM);
+  EXPECT_EQ(shmdt(keep), 0);
+
+  const int drm = open_drm_render();
+  ASSERT_GE(drm, 0);
+  drm_amdgpu_gem_create create{};
+  create.in.bo_size = page;
+  create.in.alignment = page;
+  create.in.domains = AMDGPU_GEM_DOMAIN_GTT;
+  ASSERT_EQ(ioctl(drm, DRM_IOCTL_AMDGPU_GEM_CREATE, &create), 0);
+  drm_amdgpu_gem_mmap mapping{};
+  mapping.in.handle = create.out.handle;
+  ASSERT_EQ(ioctl(drm, DRM_IOCTL_AMDGPU_GEM_MMAP, &mapping), 0);
+  ASSERT_EQ(mmap(view, page, rw, MAP_SHARED | MAP_FIXED, drm, mapping.out.addr_ptr), MAP_FAILED);
+  EXPECT_EQ(errno, EPERM);
+  EXPECT_EQ(gem_close(drm, create.out.handle), 0);
+  EXPECT_EQ(close(drm), 0);
+
+  EXPECT_EQ(*view, 17);
+  EXPECT_EQ(*other, 29);
+  EXPECT_EQ(mprotect(view, page, rw), -1);
+  EXPECT_EQ(errno, EPERM);
+  // Ordinary fixed mmap has a driver path that retires the client view.
+  ASSERT_EQ(mmap(view, page, rw, anon | MAP_FIXED, -1, 0), view);
+  EXPECT_EQ(mprotect(view, page, rw), 0);
+  EXPECT_EQ(munmap(base, 4 * page), 0);
+  EXPECT_EQ(close(kfd), 0);
+}
+
+TEST(InterposerDupTest, ClientHostChangesClearOnlyReplacedSvmPolicy) {
   const int kfd = open_kfd();
   ASSERT_GE(kfd, 0);
   uint32_t gpu_id = 0;
@@ -311,7 +381,7 @@ TEST(InterposerDupTest, ClientMunmapClearsOnlyReplacedSvmPolicy) {
   ASSERT_GT(page_size, 0);
   const auto page = static_cast<size_t>(page_size);
   auto *base = static_cast<std::byte *>(
-      mmap(nullptr, 2 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
+      mmap(nullptr, 3 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0));
   ASSERT_NE(base, MAP_FAILED);
 
   alignas(kfd_ioctl_svm_args)
@@ -321,7 +391,7 @@ TEST(InterposerDupTest, ClientMunmapClearsOnlyReplacedSvmPolicy) {
   const unsigned long request =
       (AMDKFD_IOC_SVM & ~(_IOC_SIZEMASK << _IOC_SIZESHIFT)) | (buffer.size() << _IOC_SIZESHIFT);
   svm->start_addr = reinterpret_cast<uintptr_t>(base);
-  svm->size = 2 * page;
+  svm->size = 3 * page;
   svm->op = KFD_IOCTL_SVM_OP_SET_ATTR;
   svm->nattr = 1;
   svm->attrs[0] = {KFD_IOCTL_SVM_ATTR_NO_ACCESS, gpu_id};
@@ -341,7 +411,22 @@ TEST(InterposerDupTest, ClientMunmapClearsOnlyReplacedSvmPolicy) {
             base);
   expect_access(base, KFD_IOCTL_SVM_ATTR_ACCESS);
   expect_access(base + page, KFD_IOCTL_SVM_ATTR_NO_ACCESS);
-  EXPECT_EQ(munmap(base, 2 * page), 0);
+  const int id = shmget(IPC_PRIVATE, 1, 0600);
+  ASSERT_GE(id, 0);
+  void *keep = shmat(id, nullptr, 0);
+  ASSERT_EQ(shmctl(id, IPC_RMID, nullptr), 0);
+  ASSERT_NE(keep, MAP_FAILED);
+  auto *target = base + page;
+  ASSERT_EQ(shmat(id, target + 1, SHM_REMAP), MAP_FAILED);
+  EXPECT_EQ(errno, EINVAL);
+  expect_access(target, KFD_IOCTL_SVM_ATTR_NO_ACCESS);
+  ASSERT_EQ(shmat(id, target + 1, SHM_REMAP | SHM_RND), target);
+  expect_access(target, KFD_IOCTL_SVM_ATTR_ACCESS);
+  expect_access(base + 2 * page, KFD_IOCTL_SVM_ATTR_NO_ACCESS);
+  EXPECT_EQ(shmdt(target), 0);
+  EXPECT_EQ(shmdt(keep), 0);
+  EXPECT_EQ(munmap(base, page), 0);
+  EXPECT_EQ(munmap(base + 2 * page, page), 0);
   EXPECT_EQ(close(kfd), 0);
 }
 
