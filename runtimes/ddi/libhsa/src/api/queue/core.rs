@@ -442,7 +442,17 @@ pub(crate) unsafe fn create_amd_queues(
     descriptor_count: u32,
     intercept: bool,
 ) -> Status {
-    boundary(|| {
+    // Clear the entire batch only when no descriptor can have succeeded.
+    // Eager writes could overwrite an aliased CU mask before it is copied.
+    let clear_outputs = || {
+        if !descriptors.is_null() {
+            for index in 0..descriptor_count as usize {
+                // SAFETY: Each descriptor has a writable output field.
+                unsafe { (&raw mut (*descriptors.add(index)).queue).write(std::ptr::null_mut()) };
+            }
+        }
+    };
+    crate::status::boundary_with_rejection(clear_outputs, || {
         if descriptors.is_null() || descriptor_count == 0 {
             return INVALID_ARGUMENT;
         }
@@ -456,15 +466,7 @@ pub(crate) unsafe fn create_amd_queues(
         let generation = match generation {
             Ok(generation) => generation,
             Err(status) => {
-                // A rejected batch has no successful outputs. Do not clear
-                // these eagerly on the success path, where a CU mask can
-                // alias an output that has not been consumed yet.
-                for index in 0..descriptor_count as usize {
-                    // SAFETY: Each descriptor has a writable output field.
-                    unsafe {
-                        (&raw mut (*descriptors.add(index)).queue).write(std::ptr::null_mut())
-                    };
-                }
+                clear_outputs();
                 return status;
             }
         };
