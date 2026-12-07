@@ -30,6 +30,7 @@
 #include <rocprofiler-sdk/fwd.h>
 
 #include <memory>
+#include <optional>
 
 namespace rocprofiler
 {
@@ -43,11 +44,13 @@ namespace pc_sampling
 bool
 is_configured_on_agent(rocprofiler_agent_id_t agent_id);
 
+// The context owning this agent's configured session, even while sampling is stopped.
+std::optional<rocprofiler_context_id_t>
+configured_context_id_on_agent(rocprofiler_agent_id_t agent_id);
+
 // Explicit replacement for the PC-sampling per-queue completion callback that
 // used to be registered with the HSA queue controller. Notifies the CID manager
-// that the kernel's correlation ID has completed when this dispatch acquired a
-// PC-sampling reference at enqueue time. No-op when PC sampling HSA support is
-// unavailable or the dispatch did not acquire that reference.
+// only if this dispatch acquired a sampling reference at enqueue.
 void
 kernel_dispatch_phase_exit_hook(const ::rocprofiler::hsa::Queue*              queue,
                                 const ::rocprofiler::hsa::rocprofiler_packet& kernel_packet,

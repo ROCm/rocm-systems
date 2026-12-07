@@ -1121,12 +1121,11 @@ enable_queue_intercept()
 bool
 context_needs_queue_interposition_tracing(const context::context* ctx)
 {
-    return ctx != nullptr && (ctx->pc_sampler != nullptr ||
-                              ctx->is_tracing_one_of(ROCPROFILER_CALLBACK_TRACING_KERNEL_DISPATCH,
-                                                     ROCPROFILER_BUFFER_TRACING_KERNEL_DISPATCH,
-                                                     ROCPROFILER_CALLBACK_TRACING_SCRATCH_MEMORY,
-                                                     ROCPROFILER_BUFFER_TRACING_SCRATCH_MEMORY,
-                                                     ROCPROFILER_CALLBACK_TRACING_KERNEL_REPLAY));
+    return ctx != nullptr && ctx->is_tracing_one_of(ROCPROFILER_CALLBACK_TRACING_KERNEL_DISPATCH,
+                                                    ROCPROFILER_BUFFER_TRACING_KERNEL_DISPATCH,
+                                                    ROCPROFILER_CALLBACK_TRACING_SCRATCH_MEMORY,
+                                                    ROCPROFILER_BUFFER_TRACING_SCRATCH_MEMORY,
+                                                    ROCPROFILER_CALLBACK_TRACING_KERNEL_REPLAY);
 }
 
 void

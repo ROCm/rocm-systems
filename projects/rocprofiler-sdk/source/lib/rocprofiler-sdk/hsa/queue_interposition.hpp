@@ -280,6 +280,10 @@ wait_queue_hw_drained_locked(QueueState& state, uint64_t submit_pos, uint64_t de
 bool
 supports_queue_interposition();
 
+// Keep the wrappers engaged, resynchronizing queue indices on the first consumer.
+void
+add_queue_interposition_consumer();
+
 void
 notify_queue_interposition_consumer_context_started(const context::context* ctx);
 
