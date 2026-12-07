@@ -5,6 +5,7 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
@@ -341,14 +342,61 @@ void TestPerfCntrReadWrite::testConcurrentDestroy(amdsmi_processor_handle dv_ind
     }
     ASSERT_EQ(ret, AMDSMI_STATUS_SUCCESS);
 
+    std::atomic<bool> go{false};
     amdsmi_status_t first;
     amdsmi_status_t second;
-    std::thread t1([&] { first = amdsmi_gpu_destroy_counter(handle); });
-    std::thread t2([&] { second = amdsmi_gpu_destroy_counter(handle); });
+    std::thread t1([&] {
+      while (!go) {
+      }
+      first = amdsmi_gpu_destroy_counter(handle);
+    });
+    std::thread t2([&] {
+      while (!go) {
+      }
+      second = amdsmi_gpu_destroy_counter(handle);
+    });
+    go = true;
     t1.join();
     t2.join();
     ASSERT_EQ((first == AMDSMI_STATUS_INVAL) + (second == AMDSMI_STATUS_INVAL), 1)
         << "iteration " << i << ": destroy returned " << first << " and " << second;
+  }
+}
+
+// Reads and controls racing a destroy of the same handle must not crash, and the
+// handle must be dead afterwards.
+void TestPerfCntrReadWrite::testUseRacingDestroy(amdsmi_processor_handle dv_ind) {
+  for (int i = 0; i < 100; ++i) {
+    amdsmi_event_handle_t handle;
+    ASSERT_EQ(amdsmi_gpu_create_counter(dv_ind, AMDSMI_EVNT_XGMI_0_NOP_TX, &handle),
+              AMDSMI_STATUS_SUCCESS);
+
+    std::atomic<bool> go{false};
+    std::thread user([&] {
+      amdsmi_counter_value_t val;
+      while (!go) {
+      }
+      for (int j = 0; j < 8; ++j) {
+        amdsmi_gpu_read_counter(handle, &val);
+        amdsmi_gpu_control_counter(handle, AMDSMI_CNTR_CMD_START, nullptr);
+        amdsmi_gpu_control_counter(handle, AMDSMI_CNTR_CMD_STOP, nullptr);
+      }
+    });
+    std::thread destroyer([&] {
+      while (!go) {
+      }
+      amdsmi_gpu_destroy_counter(handle);
+    });
+    go = true;
+    user.join();
+    destroyer.join();
+
+    amdsmi_counter_value_t val;
+    EXPECT_EQ(amdsmi_gpu_read_counter(handle, &val), AMDSMI_STATUS_INVAL) << "iteration " << i;
+    EXPECT_EQ(amdsmi_gpu_control_counter(handle, AMDSMI_CNTR_CMD_START, nullptr),
+              AMDSMI_STATUS_INVAL)
+        << "iteration " << i;
+    EXPECT_EQ(amdsmi_gpu_destroy_counter(handle), AMDSMI_STATUS_INVAL) << "iteration " << i;
   }
 }
 
@@ -385,6 +433,7 @@ void TestPerfCntrReadWrite::Run(void) {
     PrintDeviceHeader(dev_handle);
     testDestroyedHandle(dev_handle);
     testConcurrentDestroy(dev_handle);
+    testUseRacingDestroy(dev_handle);
     try {
       testEventsIndividually(dev_handle);
       testEventsSimultaneously(dev_handle);

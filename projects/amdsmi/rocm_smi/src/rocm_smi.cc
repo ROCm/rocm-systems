@@ -5202,6 +5202,11 @@ rsmi_status_t rsmi_counter_control(rsmi_event_handle_t evt_handle, rsmi_counter_
 
   REQUIRE_ROOT_ACCESS
 
+  // A destroy may have run while this one waited for the mutex.
+  if (amd::smi::evt::FindEvent(evt_handle) == nullptr) {
+    return RSMI_STATUS_INVALID_ARGS;
+  }
+
   int ret = 0;
 
   switch (cmd) {
@@ -5237,6 +5242,11 @@ rsmi_status_t rsmi_counter_read(rsmi_event_handle_t evt_handle, rsmi_counter_val
   uint32_t dv_ind = evt->dev_ind();
   DEVICE_MUTEX
   REQUIRE_ROOT_ACCESS
+
+  // A destroy may have run while this one waited for the mutex.
+  if (amd::smi::evt::FindEvent(evt_handle) == nullptr) {
+    return RSMI_STATUS_INVALID_ARGS;
+  }
 
   uint32_t ret;
 
