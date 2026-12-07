@@ -14,6 +14,11 @@ use rocddi::topology::GpuInfo;
 
 use crate::Error;
 
+mod metadata;
+
+/// HSA requires a multiple of 16 bytes and at least 16-byte alignment.
+const KERNARG_GRANULE: u32 = 16;
+
 const AMDGPU_MACHINE_MASK: u32 = 0xff;
 const AMDGPU_MACHINE_GFX908: u32 = 0x30;
 const AMDGPU_MACHINE_GFX90A: u32 = 0x3f;
@@ -461,9 +466,11 @@ pub struct Symbol {
     pub alignment: u32,
     /// Whether the variable is defined in read-only storage.
     pub is_const: bool,
-    /// Kernel argument segment size.
+    /// Exact descriptor payload size used when validating private dispatches.
     pub kernarg_size: u32,
-    /// Kernel argument segment alignment.
+    /// Allocation size reported by HSA, rounded up to a multiple of 16 bytes.
+    pub kernarg_segment_size: u32,
+    /// Kernel argument segment alignment in bytes, including the HSA minimum.
     pub kernarg_alignment: u32,
     /// Kernel group segment size.
     pub group_size: u32,
@@ -501,6 +508,7 @@ impl Symbol {
             alignment: 0,
             is_const: segment == VariableSegment::Readonly,
             kernarg_size: 0,
+            kernarg_segment_size: 0,
             kernarg_alignment: 0,
             group_size: 0,
             private_size: 0,
@@ -517,6 +525,30 @@ fn split_symbol_name(full_name: &str) -> (&str, &str) {
     })
 }
 
+/// Reject a descriptor whose HSA allocation size cannot fit the public u32.
+fn kernarg_segment_size(payload: u32) -> Result<u32, Error> {
+    payload
+        .checked_next_multiple_of(KERNARG_GRANULE)
+        .ok_or(Error::InvalidObject)
+}
+
+fn gfx_major(flags: u32) -> u32 {
+    TARGETS
+        .iter()
+        .find(|(id, _, _)| *id == flags & AMDGPU_MACHINE_MASK)
+        .map_or_else(
+            || match flags & AMDGPU_MACHINE_MASK {
+                0x52 | 0x53 => 10,
+                0x54 | 0x62 => 11,
+                AMDGPU_MACHINE_GFX12_GENERIC
+                | AMDGPU_MACHINE_GFX12_5_GENERIC
+                | AMDGPU_MACHINE_GFX1250_STRICT => 12,
+                _ => 9,
+            },
+            |(_, _, gfx)| gfx.0,
+        )
+}
+
 /// Interprets AMD HSA symbols from the first available preferred ELF table.
 ///
 /// # Errors
@@ -527,20 +559,8 @@ fn parse_symbols(
     order: SymbolTableOrder,
 ) -> Result<Vec<Symbol>, Error> {
     let entries = crate::elf::amdgpu_symbols(bytes, layout, &order.section_types())?;
-    let gfx_major = TARGETS
-        .iter()
-        .find(|(id, _, _)| *id == layout.flags & AMDGPU_MACHINE_MASK)
-        .map_or_else(
-            || match layout.flags & AMDGPU_MACHINE_MASK {
-                0x52 | 0x53 => 10,
-                0x54 | 0x62 => 11,
-                AMDGPU_MACHINE_GFX12_GENERIC
-                | AMDGPU_MACHINE_GFX12_5_GENERIC
-                | AMDGPU_MACHINE_GFX1250_STRICT => 12,
-                _ => 9,
-            },
-            |(_, _, gfx)| gfx.0,
-        );
+    let arguments = metadata::kernel_arguments(bytes, layout)?;
+    let gfx_major = gfx_major(layout.flags);
     let mut symbols = Vec::new();
     for symbol in entries {
         let kind = if symbol.is_kernel {
@@ -572,6 +592,7 @@ fn parse_symbols(
                 )
             });
         let (module_name, name) = split_symbol_name(symbol.name);
+        let requirements = arguments.get(symbol.name).copied().unwrap_or_default();
         symbols.push(Symbol {
             full_name: symbol.name.to_owned(),
             name: name.to_owned(),
@@ -604,7 +625,10 @@ fn parse_symbols(
                 && usize::from(symbol.section_index) < layout.section_count
                 && symbol.section_flags & SECTION_FLAG_WRITE == 0,
             kernarg_size,
-            kernarg_alignment: 16,
+            // Cover both the descriptor and note. Early V3 producers left
+            // the descriptor's size field reserved and wrote zero there.
+            kernarg_segment_size: kernarg_segment_size(kernarg_size.max(requirements.size))?,
+            kernarg_alignment: requirements.alignment.max(KERNARG_GRANULE),
             group_size,
             private_size,
             dynamic_callstack,

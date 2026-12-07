@@ -178,3 +178,136 @@ fn resolves_undefined_kernel_descriptor_references() {
         assert_eq!(u64::from_le_bytes(image), address);
     }
 }
+
+#[test]
+fn public_kernarg_size_is_padded_without_changing_the_descriptor_payload() {
+    for (payload, expected) in [
+        (0, 0),
+        (1, 16),
+        (16, 16),
+        (28, 32),
+        (92, 96),
+        (u32::MAX - 15, u32::MAX - 15),
+    ] {
+        let mut bytes = gfx1201_code_object();
+        write_u32(&mut bytes, 544 + 8, payload);
+        let symbols = CodeObject::parse(&bytes)
+            .unwrap()
+            .symbols(SymbolTableOrder::DynamicFirst)
+            .unwrap();
+        assert_eq!(symbols[0].kernarg_size, payload);
+        assert_eq!(symbols[0].kernarg_segment_size, expected);
+        assert_eq!(symbols[0].kernarg_alignment, 16);
+    }
+    let mut bytes = gfx1201_code_object();
+    write_u32(&mut bytes, 544 + 8, u32::MAX - 14);
+    assert!(matches!(
+        CodeObject::parse(&bytes)
+            .unwrap()
+            .symbols(SymbolTableOrder::RegularFirst),
+        Err(Error::InvalidObject)
+    ));
+}
+
+/// An unrelated note precedes the AMDGPU record. For eight-byte records
+/// the descriptor padding depends on the header and name together.
+fn with_metadata(descriptor: &[u8], as_section: bool, alignment: usize) -> Vec<u8> {
+    let mut bytes = gfx1201_code_object();
+    let offset = bytes.len();
+    bytes.extend_from_slice(b"\x05\0\0\0\x08\0\0\0\x7b\0\0\0ACME\0");
+    bytes.resize(bytes.len().next_multiple_of(alignment), 0);
+    bytes.extend_from_slice(b"12345678");
+    bytes.extend_from_slice(&7_u32.to_le_bytes());
+    bytes.extend_from_slice(&u32::try_from(descriptor.len()).unwrap().to_le_bytes());
+    bytes.extend_from_slice(&32_u32.to_le_bytes());
+    bytes.extend_from_slice(b"AMDGPU\0");
+    bytes.resize(bytes.len().next_multiple_of(alignment), 0);
+    bytes.extend_from_slice(descriptor);
+    bytes.resize(bytes.len().next_multiple_of(alignment), 0);
+    let size = bytes.len() - offset;
+    if as_section {
+        let sections = bytes.len();
+        bytes.extend_from_within(64..384);
+        let note = bytes.len();
+        bytes.resize(note + 64, 0);
+        write_u64(&mut bytes, 40, sections as u64);
+        write_u16(&mut bytes, 60, 6);
+        write_u32(&mut bytes, note + 4, SECTION_NOTE);
+        write_u64(&mut bytes, note + 24, offset as u64);
+        write_u64(&mut bytes, note + 32, size as u64);
+        write_u64(&mut bytes, note + 48, alignment as u64);
+    } else {
+        let note = bytes.len();
+        bytes.resize(note + 56, 0);
+        write_u64(&mut bytes, 32, note as u64);
+        write_u16(&mut bytes, 56, 1);
+        write_u32(&mut bytes, note, PROGRAM_NOTE);
+        write_u64(&mut bytes, note + 8, offset as u64);
+        write_u64(&mut bytes, note + 32, size as u64);
+        write_u64(&mut bytes, note + 48, alignment as u64);
+    }
+    bytes
+}
+
+// A map keyed by amdhsa.kernels. Two records deliberately share a short
+// name. The second has a nested extension before the full descriptor name.
+const METADATA: &[u8] = b"\x81\xaeamdhsa.kernels\x92\
+    \x83\xa7.symbol\xa9kernel.kd\xb5.kernarg_segment_size\x08\xb6.kernarg_segment_align\x20\
+    \xde\0\x04\xa5.args\x91\x81\xa5.size\xcc\x40\
+    \xa7.symbol\xb1module::kernel.kd\xb5.kernarg_segment_size\x0c\xb6.kernarg_segment_align";
+
+#[test]
+fn matches_alignment_by_full_symbol_and_applies_the_hsa_minimum() {
+    for (encoded, expected) in [
+        (&b"\x08"[..], 16),
+        (b"\xd1\x00\x40", 64),
+        (b"\xce\0\x01\0\0", 65536),
+    ] {
+        let descriptor = [METADATA, encoded].concat();
+        for (as_section, alignment) in [(true, 4), (true, 8), (false, 4), (false, 8)] {
+            let bytes = with_metadata(&descriptor, as_section, alignment);
+            for order in [
+                SymbolTableOrder::RegularFirst,
+                SymbolTableOrder::DynamicFirst,
+            ] {
+                let symbols = CodeObject::parse(&bytes).unwrap().symbols(order).unwrap();
+                assert_eq!(symbols[0].kernarg_alignment, expected);
+                assert_eq!(symbols[0].kernarg_segment_size, 16);
+            }
+        }
+    }
+}
+
+#[test]
+fn early_v3_uses_the_note_size_when_the_descriptor_field_is_reserved() {
+    let mut bytes = with_metadata(&[METADATA, b"\x08"].concat(), true, 4);
+    bytes[8] = 1; // Code object V3.
+    write_u32(&mut bytes, 48, AMDGPU_MACHINE_GFX908);
+    write_u32(&mut bytes, 544 + 8, 0);
+    let symbols = CodeObject::parse(&bytes)
+        .unwrap()
+        .symbols(SymbolTableOrder::RegularFirst)
+        .unwrap();
+    assert_eq!(symbols[0].kernarg_size, 0);
+    assert_eq!(symbols[0].kernarg_segment_size, 16); // 12 bytes in the note.
+    assert_eq!(symbols[0].kernarg_alignment, 16);
+}
+
+#[test]
+fn rejects_incomplete_metadata_and_unrepresentable_alignment() {
+    let invalid = |descriptor: &[u8]| {
+        let bytes = with_metadata(descriptor, true, 4);
+        matches!(
+            CodeObject::parse(&bytes)
+                .unwrap()
+                .symbols(SymbolTableOrder::RegularFirst),
+            Err(Error::InvalidObject)
+        )
+    };
+    for length in 0..=METADATA.len() {
+        assert!(invalid(&METADATA[..length]));
+    }
+    for value in [&b"\0"[..], b"\x18", b"\xd0\x80", b"\xcf\0\0\0\x01\0\0\0\0"] {
+        assert!(invalid(&[METADATA, value].concat()));
+    }
+}

@@ -146,7 +146,7 @@ pub(crate) struct CodeSymbol {
     /// Whether a variable is read-only.
     pub(crate) is_const: bool,
     /// Kernel argument segment byte size.
-    pub(crate) kernarg_size: u32,
+    pub(crate) kernarg_segment_size: u32,
     /// Kernel argument segment alignment.
     pub(crate) kernarg_alignment: u32,
     /// Kernel group segment byte size.
