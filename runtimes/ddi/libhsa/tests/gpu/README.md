@@ -19,7 +19,8 @@ layouts. The signal probe reopens an IPC signal in a fresh process and
 observes a GPU barrier completion through both handles.
 
 The queue probe exercises counted handles, mixed descriptor outcomes,
-priority, CU masks and SDMA completion through the public interface.
+priority, CU masks and SDMA queue controls. It verifies AQL barrier
+completion through distinct counted handles sharing a ring.
 
 The copy probe runs a synchronous copy between two words in a GPU-only
 mapping from an HSA asynchronous function. It checks the copied data,
@@ -76,7 +77,8 @@ access to output and arguments, loads and freezes the code object, and
 submits 16 increments on a queue created without scratch. Two further
 dispatches require private storage on that same queue. Every completion
 must increment the host-visible output exactly once and report ordered
-profiling timestamps. A second rocddi process lowers the reclaim threshold
+profiling timestamps whose end advances on every reuse of the completion
+signal. A second rocddi process lowers the reclaim threshold
 to one byte to exercise the firmware's use-once scratch path.
 
 The rocddi runs also check the legacy and
