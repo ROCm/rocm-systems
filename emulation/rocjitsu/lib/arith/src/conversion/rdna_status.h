@@ -29,6 +29,9 @@ int report_rdna_conversion(uint64_t flags, Mask exec, uint64_t mode, uint32_t *c
                            Numeric numeric, Classify classify) {
   flags = resolve_compatibility(flags, status ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
                                               : RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+  if (exec && reports_fp_status(flags) && !status) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
   const uint64_t numbers = without_fp_status(flags);
   if (!reports_fp_status(flags) || !exec || !enabled) {
     return numeric(numbers, exec, mode, d, a);

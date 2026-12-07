@@ -14,6 +14,25 @@ namespace {
 
 using namespace rocjitsu::arith::test;
 
+// Explicit reporting requires storage even with DX10 suppression or no DPP result lanes.
+TEST(RdnaConversionStatus, RequiredStoragePrecedesOperandAccess) {
+  auto check = [](auto convert) {
+    constexpr uint64_t report = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+    constexpr uint64_t suppressed = RJ_ARITH_DPP16 | (uint64_t{0xe4} << RJ_ARITH_DPP_CTRL_SHIFT);
+    for (uint64_t modifiers : {uint64_t{0}, suppressed}) {
+      EXPECT_EQ(convert(report, 1, modifiers, nullptr, nullptr, nullptr),
+                RJ_ARITH_ERROR_INVALID_FLAGS);
+    }
+    EXPECT_EQ(convert(report, 0, 0, nullptr, nullptr, nullptr), RJ_ARITH_SUCCESS);
+  };
+  check(rj_arith_v_cvt_i32_f32_w32_gfx10);
+  check(rj_arith_v_cvt_u16_f16_w64_gfx12);
+  check(rj_arith_v_cvt_f16_f32_w64);
+  check(rj_arith_v_cvt_f32_f64_w32_gfx10);
+  check(rj_arith_v_cvt_f16_i16_w32);
+  check(rj_arith_v_cvt_f32_u32_w64_gfx10);
+}
+
 enum class Conversion32 {
   SignedToFloat,
   UnsignedToFloat,

@@ -41,6 +41,9 @@ template <rocjitsu::arith::Conversion16 Op, bool AcceptExact = false, bool Allow
 int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
             const uint32_t *const *a, bool quiet_nan = true, bool preserve_half = true,
             uint32_t *excp_flag_user = nullptr, bool exact_sdwa = false) {
+  if (ReportStatus && exec_mask && !excp_flag_user && rocjitsu::arith::reports_fp_status(flags)) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
   if ((mode >> 32) && (mode & RJ_ARITH_CVT_SDWA)) {
     return RJ_ARITH_ERROR_INVALID_FLAGS;
   }
@@ -159,6 +162,9 @@ template <rocjitsu::arith::Conversion16 Op, bool AcceptExact = false, bool Allow
 int convert_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d,
                    const uint32_t *const *a, bool quiet_nan = true, bool preserve_half = true,
                    uint32_t *excp_flag_user = nullptr, bool exact_sdwa = false) {
+  if (ReportStatus && exec_mask && !excp_flag_user && rocjitsu::arith::reports_fp_status(flags)) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
   // Validate before either Wave64 half can modify outputs, even when EXEC is empty.
   if (int error = convert<Op, AcceptExact, AllowSdwaWiden, ReportStatus>(
           flags, 0, mode, nullptr, nullptr, quiet_nan, preserve_half, excp_flag_user, exact_sdwa)) {

@@ -37,6 +37,9 @@ inline uint32_t int_to_f32_causes(uint32_t a, uint64_t flags) {
 template <rocjitsu::arith::Conversion32 Op, bool AcceptExact = false, bool ReportStatus = false>
 int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
             const uint32_t *const *a, uint32_t *excp_flag_user = nullptr) {
+  if (ReportStatus && exec_mask && !excp_flag_user && rocjitsu::arith::reports_fp_status(flags)) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
   if (mode >> 32) {
     return rocjitsu::arith::execute_dpp(
         flags, exec_mask, mode, a, [&](uint32_t exec_mask, const uint32_t *const *source) {
@@ -132,6 +135,9 @@ int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *
 template <rocjitsu::arith::Conversion32 Op, bool AcceptExact = false, bool ReportStatus = false>
 int convert_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d,
                    const uint32_t *const *a, uint32_t *excp_flag_user = nullptr) {
+  if (ReportStatus && exec_mask && !excp_flag_user && rocjitsu::arith::reports_fp_status(flags)) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
   // Validate before either Wave64 half can modify outputs, even when EXEC is empty.
   if (int error = convert<Op, AcceptExact, ReportStatus>(flags, 0, mode, nullptr, nullptr,
                                                          excp_flag_user)) {
