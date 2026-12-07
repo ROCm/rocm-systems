@@ -2159,7 +2159,7 @@
         },
         {
           "name": "P2pMaxCtas",
-          "description": "maxCTAs bounds P2P kernel grids (comm cap not a power of two, per-call Scatter/Gather cap)",
+          "description": "maxCTAs bounds P2P kernel grids (comm cap not a power of two, per-call Scatter/Gather and AlltoAll cap)",
           "test_filter": "P2pMaxCtas.*"
         },
         {

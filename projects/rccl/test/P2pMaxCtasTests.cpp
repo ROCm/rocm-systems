@@ -171,9 +171,17 @@ std::string UniqueTempFile(std::string const& prefix)
 // Runs RunAndCheckGrids in a fresh process whose NCCL log goes to its own file.
 void RunIsolated(const char* name, P2pMode mode, int commMaxCTAs, int callMaxCTAs, int gridCap)
 {
-  std::string const log      = UniqueTempFile(std::string("/tmp/rccl_p2p_maxctas_") + name + "_");
-  std::string const skipFile = UniqueTempFile("/tmp/rccl_ut_p2p_maxctas_skip_");
-  ASSERT_FALSE(log.empty() || skipFile.empty()) << "mkstemp failed";
+  // The isolated child re-runs this body and exits inside the runner, so it creates no files: it uses the parent's,
+  // which the runner put in its environment before the re-exec.
+  bool const        child    = std::getenv(kSkipFileEnv) != nullptr;
+  std::string const log      = child ? "" : UniqueTempFile(std::string("/tmp/rccl_p2p_maxctas_") + name + "_");
+  std::string const skipFile = child ? "" : UniqueTempFile("/tmp/rccl_ut_p2p_maxctas_skip_");
+  if (!child && (log.empty() || skipFile.empty()))
+  {
+    if (!log.empty()) std::remove(log.c_str());
+    if (!skipFile.empty()) std::remove(skipFile.c_str());
+    FAIL() << "mkstemp failed";
+  }
   ProcessIsolatedTestRunner::ExecutionOptions options;
   options.verboseLogging = true;
   auto config =
