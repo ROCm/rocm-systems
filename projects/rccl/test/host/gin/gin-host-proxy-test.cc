@@ -1226,8 +1226,7 @@ TEST_F(GinHostProxyProgressMicrotest, QueueIndicesWrapAroundTheQueue) {
   EXPECT_EQ(6u, Ctx()->hostGpuCtx[0].sis[0]);
 }
 
-// Device code from GFD version 3 on writes only the first eight qwords (64 bytes) of its 128-byte slot. The proxy
-// must take such a GFD without waiting for the tail; if it hangs on it, the tail is filled in to let it go.
+// Device code from GFD version 3 on writes only the first 64 bytes of its slot; the proxy must not wait for the tail.
 TEST_F(GinHostProxyProgressMicrotest, CompactGfd_IsConsumedWithoutTheUnusedTail) {
   constexpr int kCompactVersion = 3, kCompactQwords = 8;
   ncclGinProxyGfd_t g = PutGfd(0, 64);
@@ -1261,16 +1260,14 @@ TEST_F(GinHostProxyContextMicrotest, Create_PisHoldsAProducerIndexAndACachedCiPe
   EXPECT_EQ(2 * 2 * sizeof(uint32_t), g_mem.calls[3].bytes) << "two indices for each of the two ranks";
 }
 
-// Issued requests live in a pool sized by what the plugin allows outstanding, not by the GPU queue, and each one
-// owns an inline staging slot: with a 4-deep queue the inline MR still has NCCL_NET_MAX_REQUESTS (32) per rank.
+// Issued requests live in a pool sized by what's outstanding, not the GPU queue; each owns an inline staging slot.
 TEST_F(GinHostProxyProgressMicrotest, RequestPool_InlineStagingIsSizedByOutstandingRequests) {
   ASSERT_EQ(4u, Ctx()->hostGpuCtx[0].queueSize);
   ASSERT_EQ(3u, rma_.regs.size());  // signals, then one inline staging buffer per context
   for (int c = 0; c < 2; c++) EXPECT_EQ(32 * 2 * sizeof(uint64_t), rma_.regs[1 + c].size) << c;
 }
 
-// Completion polling walks the active requests in the order they were issued, across peers, instead of sweeping
-// every peer's queue from rank 0 up.
+// Completion polling walks active requests in issue order across peers, not by sweeping each peer's queue in turn.
 TEST_F(GinHostProxyProgressMicrotest, RequestPool_CompletionsAreTestedInIssueOrder) {
   Post(0, 1, PutGfd(0, 8));
   ASSERT_EQ(ncclSuccess, Progress());
