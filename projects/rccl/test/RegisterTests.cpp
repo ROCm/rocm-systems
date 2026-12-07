@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <vector>
 
 #include <signal.h>
@@ -643,12 +644,19 @@ static int segReuseRunRank(int rank, int numSegments, P2pCollShared* shared)
         printf("[rank %d] skip: buffer not IPC-registered; VMM attribute %d, HIP driver %d, kernel %s\n", rank, vmm,
                driver, os.release);
     }
+    const bool wasImported = imported != nullptr;
+    CHILD_NC(ncclCommDeregister(comm, reg));
+    CHILD_HC(hipStreamDestroy(stream));
     CHILD_NC(ncclCommDestroy(comm));
-    return imported ? CHILD_OK : CHILD_SKIP_NO_IPC;
+    return wasImported ? CHILD_OK : CHILD_SKIP_NO_IPC;
 }
 
-static void testP2pIpcSegmentReuse(int numSegments)
+static constexpr const char* kSegmentReuseSkipFileEnv = "RCCL_UT_SEGMENT_REUSE_SKIP_FILE";
+
+static void testP2pIpcSegmentReuse(int numSegments, bool readMode)
 {
+    char logDirectory[] = "/tmp/rccl_segment_reuse_XXXXXX";
+    ASSERT_NE(mkdtemp(logDirectory), nullptr);
     P2pCollShared* shared = static_cast<P2pCollShared*>(mmap(
         nullptr, sizeof(P2pCollShared), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0));
     ASSERT_NE(shared, MAP_FAILED) << "mmap for shared bootstrap failed";
@@ -658,7 +666,11 @@ static void testP2pIpcSegmentReuse(int numSegments)
     for (int r = 0; r < 2; r++) {
         pids[r] = fork();
         ASSERT_GE(pids[r], 0) << "fork() failed for rank " << r;
-        if (pids[r] == 0) _exit(segReuseRunRank(r, numSegments, shared));
+        if (pids[r] == 0) {
+            const std::string logPath = std::string(logDirectory) + "/rank-" + std::to_string(r);
+            if (setenv("NCCL_DEBUG_FILE", logPath.c_str(), 1) != 0) _exit(CHILD_FAIL);
+            _exit(segReuseRunRank(r, numSegments, shared));
+        }
     }
     bool noGpus = false, noIpc[2] = {false, false};
     for (int n = 0; n < 2; n++) {
@@ -677,16 +689,37 @@ static void testP2pIpcSegmentReuse(int numSegments)
         if (n == 0) kill(pids[1 - r], SIGKILL); // the peer of a faulted rank blocks in the transfer
     }
     munmap(shared, sizeof(P2pCollShared));
+    bool sawExpectedPath = false;
+    for (int rank = 0; rank < 2; rank++) {
+        const std::string logPath = std::string(logDirectory) + "/rank-" + std::to_string(rank);
+        std::ifstream log(logPath);
+        std::string line;
+        while (std::getline(log, line)) {
+            printf("%s\n", line.c_str());
+            const bool directIpc = line.find("via P2P/CUMEM") != std::string::npos ||
+                                   line.find("via P2P/IPC") != std::string::npos;
+            if (directIpc && (line.find("/read") != std::string::npos) == readMode)
+                sawExpectedPath = true;
+        }
+        std::remove(logPath.c_str());
+    }
+    rmdir(logDirectory);
     if (::testing::Test::HasFailure()) return;
-    if (noGpus) GTEST_SKIP() << "Needs 2 GPUs with cuMem VMM (gfx942, gfx950 or gfx1250).";
-    // Under P2P write (pinned below) the data goes through the import of rank 1's buffer, whatever became of
-    // rank 0's registration; with neither registered, this host cannot IPC-register at all.
-    if (noIpc[1] && !noIpc[0])
-        FAIL() << "Rank 1's buffer, whose import carries the data under P2P write, was not IPC-registered, "
-                  "though rank 0's was.";
-    if (noIpc[1])
-        GTEST_SKIP() << "Buffer not IPC-registered: cuMem is off, or the transfer took no P2P read/write path. "
-                        "Each rank printed its VMM attribute, HIP driver version and kernel release.";
+    if (noGpus) {
+        SkipOrHandToParent(kSegmentReuseSkipFileEnv, "Needs 2 GPUs with cuMem VMM (gfx942, gfx950 or gfx1250).");
+        return;
+    }
+    const int importedRank = readMode ? 0 : 1;
+    if (noIpc[importedRank] && !noIpc[1 - importedRank])
+        FAIL() << "Rank " << importedRank << "'s buffer carries the data but was not IPC-registered, "
+                  "though its peer's was.";
+    if (noIpc[importedRank]) {
+        SkipOrHandToParent(kSegmentReuseSkipFileEnv,
+                          "Buffer not IPC-registered: cuMem is off, or the transfer took no P2P read/write path.");
+        return;
+    }
+    EXPECT_TRUE(sawExpectedPath) << "Expected a P2P/CUMEM or P2P/IPC " << (readMode ? "read" : "write")
+                                 << " connection in the transport log.";
 }
 
 /**
@@ -890,14 +923,23 @@ TEST(Register, ProcessIsolatedRegisterTests)
 
 TEST(Register, P2pIpcSegmentReuse)
 {
-    auto config = [](const char* name, int numSegments) {
-        return makeEnabledConfig(name, [numSegments]() { testP2pIpcSegmentReuse(numSegments); })
+    const std::string skipFile = "/tmp/rccl_ut_segment_reuse_skip_" + std::to_string(getpid());
+    std::remove(skipFile.c_str());
+    auto config = [&skipFile](const char* name, int numSegments, bool readMode) {
+        return makeEnabledConfig(name, [numSegments, readMode]() { testP2pIpcSegmentReuse(numSegments, readMode); })
             .setVariable("NCCL_CUMEM_ENABLE", "1").setVariable("NCCL_MULTI_SEGMENT_REGISTER", "1")
-            .setVariable("NCCL_P2P_READ_ENABLE", "0") // P2P write: the receiver's import carries the data
+            .setVariable("NCCL_P2P_READ_ENABLE", readMode ? "1" : "0")
+            .setVariable("NCCL_PROTO", "Simple").setVariable("NCCL_P2P_USE_CUDA_MEMCPY", "0")
+            .setVariable("NCCL_DEBUG", "INFO").setVariable("NCCL_DEBUG_SUBSYS", "INIT,REG,P2P")
+            .setVariable(kSegmentReuseSkipFileEnv, skipFile)
             .withNumGpus(2).withTimeout(std::chrono::seconds(120));
     };
-    RUN_ISOLATED_TESTS(config("P2pIpcSegmentReuse_MultiSegment", 2),
-                       config("P2pIpcSegmentReuse_SingleSegment", 1));
+    RUN_ISOLATED_TESTS(config("P2pIpcSegmentReuse_MultiSegment", 2, false),
+                       config("P2pIpcSegmentReuse_SingleSegment", 1, false),
+                       config("P2pIpcSegmentReuse_ReadMode", 2, true),
+                       config("P2pIpcSegmentReuse_ReadModeSingleSegment", 1, true));
+    const std::string reason = TakeHandedSkip(skipFile);
+    if (!::testing::Test::HasFailure() && !reason.empty()) GTEST_SKIP() << reason;
 }
 
 /**
