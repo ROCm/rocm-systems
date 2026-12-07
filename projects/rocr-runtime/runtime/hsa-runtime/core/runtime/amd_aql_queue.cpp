@@ -1457,11 +1457,12 @@ bool AqlQueue::DynamicQueueEventsHandler(hsa_signal_value_t error_code, void* ar
     }
   }
   // Copy here is to protect against queue being released between setting the scratch state and
-  // updating the signal value.  The signal itself is safe to use because it is ref counted rather
-  // than being released with the queue.
-  hsa_signal_t signal = queue->amd_queue_.queue_inactive_signal;
+  // updating the signal value.  Use the signal object, not its handle: the async handler
+  // registration keeps the object alive, but the destructor may release the handle once it sees
+  // ERROR_HANDLER_DONE.
+  core::Signal* signal = core::Signal::Convert(queue->amd_queue_.queue_inactive_signal);
   queue->dynamicScratchState = ERROR_HANDLER_DONE;
-  HSA::hsa_signal_store_screlease(signal, -1ull);
+  signal->StoreRelease(-1ull);
   return false;
 }
 
