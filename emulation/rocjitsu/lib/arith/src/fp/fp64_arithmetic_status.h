@@ -7,6 +7,7 @@
 #include "fp/fp64_impl.h"
 #include "fp/fp64_round.h"
 #include "rj_arith/detail/rj_arith_common.h"
+#include "rj_cpu/rj_cpu.h"
 
 namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE {
 
@@ -95,7 +96,16 @@ uint32_t fp64_arithmetic_causes(uint64_t flags, uint32_t exec, uint32_t encoded,
     return 0;
   }
   uint32_t causes = 0;
-  for (uint32_t active = exec; active; active &= active - 1) {
+  uint32_t remaining = exec;
+#if defined(RJ_ARITH_HAVE_X86_64_V4)
+  // Settle the ordinary lanes in vector form first. Whatever it declines stays in remaining
+  // and is classified below, so the two paths together cover exec exactly once.
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
+    causes |=
+        rocjitsu::arith::fp64_arithmetic_causes_x86_64_v4(Op, flags, encoded, remaining, a, b, c);
+  }
+#endif
+  for (uint32_t active = remaining; active; active &= active - 1) {
     const int lane = __builtin_ctz(active);
     uint64_t x = double_bits(fp64_input(a, lane, encoded));
     uint64_t y = double_bits(fp64_input(b, lane, encoded >> 1));
