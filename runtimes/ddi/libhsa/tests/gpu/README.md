@@ -34,6 +34,11 @@ through GPU-only mappings and verifies that the legacy and executable
 APIs report the same dispatch requirements for both kernels. It also
 checks serialization, caller-supplied storage and program variable lookup.
 
+The image probe checks pitched transfers, color conversion, mip views,
+sampler versions and rejection of misaligned storage. Image limit queries
+use the deployed provider's 32-bit element widths. The probe checks the
+adjacent words and does not assume compatibility with wider elements.
+
 The interception probe creates system and local MULTI rings through the
 private tooling hook. It notifies each pair in reverse reservation order
 and reuses every slot once. It checks both GPU completion and public ring
