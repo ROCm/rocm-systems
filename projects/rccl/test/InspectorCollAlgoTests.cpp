@@ -21,10 +21,15 @@
 #include <string>
 #include <vector>
 
+#include "common/IsolatedChildSkip.hpp"
 #include "common/ProcessIsolatedTestRunner.hpp"
 
 #ifndef RCCL_INSPECTOR_PLUGIN_SO
 #define RCCL_INSPECTOR_PLUGIN_SO ""  // no in-tree Inspector build: the tests skip
+#endif
+
+#ifndef RCCL_INSPECTOR_PLUGIN_NAME
+#define RCCL_INSPECTOR_PLUGIN_NAME ""  // same, for the installed copy looked up by name
 #endif
 
 namespace RcclUnitTesting {
@@ -43,6 +48,41 @@ constexpr char kProtoEnv[] = "Simple";
 constexpr char kExpectedAlgo[] = "RING";
 constexpr char kExpectedProto[] = "SIMPLE";
 
+// Names the file a child writes its skip reason to, since a GTEST_SKIP in an isolated child scores as a pass.
+constexpr char kSkipFileEnv[] = "RCCL_UT_INSPECTOR_ALGO_SKIP_FILE";
+
+// One Inspector run: the "coll_perf" lines it wrote, and whether it got far enough
+// to produce them. `ran` stays false when the run skipped or handed its skip up,
+// and the caller then asserts nothing.
+struct InspectorRun {
+  std::vector<std::string> collLines;
+  bool ran = false;
+};
+
+// Absolute path of the Inspector plugin, or "" when it is nowhere this run can read.
+// A packaged run has no build tree, so the target path only resolves in one of the two
+// layouts; look for the installed copy relative to the test binary as well, the way
+// ProfilerPluginCloseTests resolves its stub.
+std::string inspectorPluginPath() {
+  std::vector<std::filesystem::path> candidates;
+  if (RCCL_INSPECTOR_PLUGIN_SO[0] != '\0') {
+    candidates.emplace_back(RCCL_INSPECTOR_PLUGIN_SO);  // build tree
+  }
+  std::error_code ec;
+  const std::filesystem::path exe = std::filesystem::read_symlink("/proc/self/exe", ec);
+  if (!ec && RCCL_INSPECTOR_PLUGIN_NAME[0] != '\0') {
+    const std::filesystem::path dir = exe.parent_path();
+    candidates.push_back(dir / RCCL_INSPECTOR_PLUGIN_NAME);                                // beside the binary
+    candidates.push_back(dir.parent_path() / RCCL_TEST_INSTALL_LIBDIR / RCCL_INSPECTOR_PLUGIN_NAME);  // install tree
+  }
+  for (const std::filesystem::path& candidate : candidates) {
+    if (access(candidate.c_str(), R_OK) == 0) {
+      return candidate.string();
+    }
+  }
+  return "";
+}
+
 // String value of `key` in one line of the Inspector's compact JSON; `found` says whether the key is there.
 std::string jsonStrField(const std::string& line, const std::string& key, bool& found) {
   const std::string tag = "\"" + key + "\":\"";
@@ -53,12 +93,18 @@ std::string jsonStrField(const std::string& line, const std::string& key, bool& 
   return line.substr(start, line.find('"', start) - start);
 }
 
-// Runs grouped AllReduces with the Inspector loaded and returns the "coll_perf" lines it wrote.
-void runInspector(std::vector<std::string>& collLines) {
-  const char* pluginPath = RCCL_INSPECTOR_PLUGIN_SO;
+// Runs grouped AllReduces with the Inspector loaded and collects the "coll_perf" lines it wrote.
+void runInspector(InspectorRun& run) {
+  const std::string pluginPath = inspectorPluginPath();
   int nGpus = 0;
-  if (hipGetDeviceCount(&nGpus) != hipSuccess || nGpus < kNumGpus) GTEST_SKIP() << "requires 2 GPUs";
-  if (access(pluginPath, R_OK) != 0) GTEST_SKIP() << "Inspector plugin not built: " << pluginPath;
+  if (hipGetDeviceCount(&nGpus) != hipSuccess || nGpus < kNumGpus) {
+    SkipOrHandToParent(kSkipFileEnv, "requires 2 GPUs");
+    return;
+  }
+  if (pluginPath.empty()) {
+    SkipOrHandToParent(kSkipFileEnv, "Inspector plugin not in the build tree nor installed with the test binary");
+    return;
+  }
 
   char tmpl[] = "/tmp/rccl_inspector_algo_XXXXXX";
   ASSERT_NE(mkdtemp(tmpl), nullptr);
@@ -105,9 +151,15 @@ void runInspector(std::vector<std::string>& collLines) {
   for (const auto& entry : std::filesystem::directory_iterator(dump, ec)) {
     std::ifstream in(entry.path());
     for (std::string line; std::getline(in, line);)
-      if (line.find("\"coll_perf\":") != std::string::npos) collLines.push_back(line);
+      if (line.find("\"coll_perf\":") != std::string::npos) run.collLines.push_back(line);
   }
   std::filesystem::remove_all(dir, ec);
+  run.ran = true;
+}
+
+// Path a child hands its skip reason to the parent through; per-pid so parallel runs do not share one.
+std::string skipFilePath(const char* test) {
+  return std::string("/tmp/rccl_inspector_algo_skip_") + test + "_" + std::to_string(getpid());
 }
 
 } // namespace
@@ -115,12 +167,15 @@ void runInspector(std::vector<std::string>& collLines) {
 // Isolated because the profiler plugin and its settings are latched by the first
 // communicator a process creates.
 TEST(InspectorCollAlgo, CollPerfCarriesAlgoProto) {
-  RUN_ISOLATED_TEST("InspectorCollAlgo.CollPerfCarriesAlgoProto", []() {
-    std::vector<std::string> collLines;
-    runInspector(collLines);
-    if (testing::Test::HasFatalFailure() || testing::Test::IsSkipped()) return;
-    ASSERT_FALSE(collLines.empty()) << "no coll_perf record in the Inspector output";
-    for (const std::string& line : collLines) {
+  // The child judges eligibility, since only it has the GPUs and the plugin; the skip is scored here.
+  const std::string skipFile = skipFilePath("algoproto");
+  remove(skipFile.c_str());
+  RUN_ISOLATED_TESTS(ProcessIsolatedTestRunner::TestConfig("InspectorCollAlgo.CollPerfCarriesAlgoProto", []() {
+    InspectorRun run;
+    runInspector(run);
+    if (!run.ran || testing::Test::HasFatalFailure() || testing::Test::IsSkipped()) return;
+    ASSERT_FALSE(run.collLines.empty()) << "no coll_perf record in the Inspector output";
+    for (const std::string& line : run.collLines) {
       bool hasAlgo = false, hasProto = false;
       const std::string algo = jsonStrField(line, "coll_algo", hasAlgo);
       const std::string proto = jsonStrField(line, "coll_proto", hasProto);
@@ -132,16 +187,28 @@ TEST(InspectorCollAlgo, CollPerfCarriesAlgoProto) {
       EXPECT_EQ(algo, kExpectedAlgo) << "coll_algo is not the pinned algorithm: " << line;
       EXPECT_EQ(proto, kExpectedProto) << "coll_proto is not the pinned protocol: " << line;
     }
-  });
+  }).withEnvironment({{kSkipFileEnv, skipFile}}));
+  const std::string reason = TakeHandedSkip(skipFile);
+  if (!reason.empty()) {
+    GTEST_SKIP() << reason;
+  }
 }
 
+// Control arm: on a tree without the feature this still passes while
+// CollPerfCarriesAlgoProto fails, which separates missing fields from a broken harness.
 TEST(InspectorCollAlgo, WritesCollRecords) {
-  RUN_ISOLATED_TEST("InspectorCollAlgo.WritesCollRecords", []() {
-    std::vector<std::string> collLines;
-    runInspector(collLines);
-    if (testing::Test::HasFatalFailure() || testing::Test::IsSkipped()) return;
-    EXPECT_FALSE(collLines.empty()) << "no coll_perf record in the Inspector output";
-  });
+  const std::string skipFile = skipFilePath("writescoll");
+  remove(skipFile.c_str());
+  RUN_ISOLATED_TESTS(ProcessIsolatedTestRunner::TestConfig("InspectorCollAlgo.WritesCollRecords", []() {
+    InspectorRun run;
+    runInspector(run);
+    if (!run.ran || testing::Test::HasFatalFailure() || testing::Test::IsSkipped()) return;
+    EXPECT_FALSE(run.collLines.empty()) << "no coll_perf record in the Inspector output";
+  }).withEnvironment({{kSkipFileEnv, skipFile}}));
+  const std::string reason = TakeHandedSkip(skipFile);
+  if (!reason.empty()) {
+    GTEST_SKIP() << reason;
+  }
 }
 
 } // namespace RcclUnitTesting

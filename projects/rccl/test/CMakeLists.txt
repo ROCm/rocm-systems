@@ -423,7 +423,15 @@ if(BUILD_TESTS)
     add_dependencies(rccl-UnitTests rccl-profiler-inspector)
     set_source_files_properties(InspectorRingDropTests.cpp InspectorCollAlgoTests.cpp
       PROPERTIES COMPILE_DEFINITIONS
-      "RCCL_INSPECTOR_PLUGIN_SO=\"$<TARGET_FILE:rccl-profiler-inspector>\"")
+      "RCCL_INSPECTOR_PLUGIN_SO=\"$<TARGET_FILE:rccl-profiler-inspector>\";RCCL_INSPECTOR_PLUGIN_NAME=\"$<TARGET_FILE_NAME:rccl-profiler-inspector>\"")
+
+    # A packaged run has no build tree, so the target path above does not resolve
+    # there and the tests would skip. Ship the plugin to the library directory, like
+    # the profiler stub above, so the tests can find it relative to their own binary.
+    # Deliberately not rocm_install(), which would add it to the package export set.
+    install(TARGETS rccl-profiler-inspector
+      LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+      COMPONENT tests)
   endif()
 
   # rccl-UnitTestsFixtures: Tests that only use header-only internal dependencies
