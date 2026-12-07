@@ -929,8 +929,8 @@ class GpuAgent : public GpuAgentInt {
   hsa_status_t PlanDmaCopyBatchFallback(const hsa_amd_memory_copy_op_t& op,
                                         std::vector<core::Signal*>& dep_signals);
 
-  // SDMA-disabled shader-blit fallback for a single DmaCopyBatch op.  LINEAR and
-  // swap use their own blit shaders; broadcast/indirect/rect have no shader
+  // SDMA-disabled shader-blit fallback for a single DmaCopyBatch op.  LINEAR,
+  // swap and broadcast use their own blit shaders; indirect/rect have no shader
   // equivalent and are rejected.
   hsa_status_t DmaCopyBatchFallback(
       const hsa_amd_memory_copy_op_t& op,

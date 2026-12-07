@@ -460,6 +460,21 @@ namespace {
            // The gfx13 build of blit_swapCopy.s assembles but has not run on
            // gfx13 hardware. Left unsupported until it does.
            {NULL, 0, 0, 0},                                           // gfx13 (not supported)
+       }},
+      {"BroadcastCopy",
+       {
+           {kCodeBroadcastCopy9, sizeof(kCodeBroadcastCopy9), 20, 17},        // gfx9
+           {kCodeBroadcastCopy9, sizeof(kCodeBroadcastCopy9), 20, 17},        // gfx90a
+           {kCodeBroadcastCopy9, sizeof(kCodeBroadcastCopy9), 20, 17},        // gfx942
+           {kCodeBroadcastCopy1010, sizeof(kCodeBroadcastCopy1010), 20, 17},  // gfx1010
+           {kCodeBroadcastCopy10, sizeof(kCodeBroadcastCopy10), 20, 17},      // gfx10
+           {kCodeBroadcastCopy11, sizeof(kCodeBroadcastCopy11), 20, 17},      // gfx11
+           {kCodeBroadcastCopy12, sizeof(kCodeBroadcastCopy12), 20, 17},      // gfx12
+           {kCodeBroadcastCopy1250, sizeof(kCodeBroadcastCopy1250), 20, 17},  // gfx1250
+           {NULL, 0, 0, 0},                                                   // gfx1250_rev0 (no revision-specific blob)
+           // The gfx13 build of blit_broadcastCopy.s assembles but has not run
+           // on gfx13 hardware. Left unsupported until it does.
+           {NULL, 0, 0, 0},                                                   // gfx13 (not supported)
        }}};
 
   // @brief Returns the shader named func_name built for isa, or NULL when this
@@ -2115,35 +2130,12 @@ bool GpuAgent::PrefersSdmaBlit() const {
 }
 
 uint32_t GpuAgent::MaxBroadcastDestinations() const {
-  // Only the SDMA engines carry a broadcast. When SDMA is unavailable
-  // DmaCopyBatchFallback has no shader equivalent for broadcast and rejects the
-  // op, so nothing can service it and the agent accepts no destinations at all.
-  // Answered from the SDMA preference rather than from a blit object so that
-  // querying this attribute does not force a blit - and its queue - to be
-  // created as a side effect.
-  //
-  // The preference is what the agent is configured for, which is not identical
-  // to what DmaCopyBroadcast finds at submit time: it tests the H2D blit's
-  // isSDMA(), and blit creation falls back to a kernel blit if CreateBlitSdma
-  // fails to initialise an SDMA queue. An agent in that state reports a ceiling
-  // it will not honour. That is deliberate - this attribute describes the
-  // agent's configuration, not the momentary availability of DMA resources, so
-  // it stays stable across queries and cannot be perturbed by asking. The
-  // header documents that a copy within the ceiling may still be rejected.
-  if (!PrefersSdmaBlit()) return 0;
+  // No engine can service a broadcast when SDMA is unavailable and the
+  // compute-shader fallback isn't built for this generation.
+  if (!PrefersSdmaBlit() && !IsShaderAvailable("BroadcastCopy")) return 0;
 
-  // No routing inside DmaCopyBroadcast caps the destination count below the
-  // API's own. The dedicated multicast packet describes at most
-  // BlitSdmaBase::kMaxMulticastDsts destinations, but a request exceeding that
-  // is sent to per-entry fan-out rather than refused, so the count an agent
-  // accepts does not depend on which engine happens to service the copy - or,
-  // equivalently, on the transfer size that selects between them. That matters
-  // because this query carries no size and so could not describe a
-  // size-dependent ceiling honestly.
-  //
-  // What remains is the limit of the request itself:
-  // hsa_amd_memory_copy_op_t::num_entries is a uint16_t, so no larger count
-  // can even be expressed.
+  // Neither routing caps the destination count below the API's own limit:
+  // both split an oversized request rather than refuse it.
   return std::numeric_limits<decltype(hsa_amd_memory_copy_op_t::num_entries)>::max();
 }
 
@@ -2248,8 +2240,11 @@ hsa_status_t GpuAgent::DmaCopyBroadcast(
                    dep_signals.empty() ? 0 : core::Signal::Convert(dep_signals[0]).handle,
                    core::Signal::Convert(out_signal_obj).handle);
           std::vector<void*> dsts(op.dst_list, op.dst_list + num_entries);
-          return sdma_blit->SubmitLinearCopyBroadcastCommand(
+          const hsa_status_t bcast = sdma_blit->SubmitLinearCopyBroadcastCommand(
               dsts, op.src, op.size, dep_signals, out_signal);
+          // INVALID_ARGUMENT for a non-zero size means only that a destination
+          // pair cannot share one broadcast packet; nothing was queued, so fan-out serves it.
+          if (bcast != HSA_STATUS_ERROR_INVALID_ARGUMENT || op.size == 0) return bcast;
         }
       }
     }
@@ -2399,7 +2394,21 @@ hsa_status_t GpuAgent::DmaCopyBatchFallback(
     return blit_dev->SubmitSwapCopyCommand(op.num_entries, op.src_list, op.dst_list,
                                            op.size_list, dep_signals, out_signal);
   }
-  case HSA_AMD_MEMORY_COPY_OP_LINEAR_BROADCAST:
+  case HSA_AMD_MEMORY_COPY_OP_LINEAR_BROADCAST: {
+    // Broadcast shader fallback: one source written to each of op.dst_list.
+    lazy_ptr<core::Blit>& blit_dev = GetBlitObject(BlitDevToDev);
+
+    // Reject where the broadcast shader is not built for this ISA, rather than
+    // completing without copying anything. BlitDevToDev is always a kernel blit.
+    if (!IsShaderAvailable("BroadcastCopy")) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+
+    // async_copy_agent() is set inside SubmitBroadcastCopyCommand once the
+    // dispatch count is known, not here - same reasoning as the SWAP case
+    // above.
+
+    return blit_dev->SubmitBroadcastCopyCommand(op.src, op.dst_list, op.num_entries, op.size,
+                                                dep_signals, out_signal);
+  }
   case HSA_AMD_MEMORY_COPY_OP_LINEAR_INDIRECT_SRC:
   case HSA_AMD_MEMORY_COPY_OP_LINEAR_INDIRECT_DST:
   case HSA_AMD_MEMORY_COPY_OP_LINEAR_INDIRECT_SRCDST:
