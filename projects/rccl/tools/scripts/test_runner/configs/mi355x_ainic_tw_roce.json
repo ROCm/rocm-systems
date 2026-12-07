@@ -458,6 +458,91 @@
       ]
     },
 
+    "gin_write_only": {
+      "extends": "gtest_base",
+      "timeout": 600,
+      "description": "IB-CAST GIN write-only protocol. RCCL_IB_CAST_WRITE_ONLY=1 forces Put, Signal and Get to run over WRITE / WRITE_WITH_IMM emulation regardless of probe results. Require NCCL_NET=ib-cast.",
+      "env_variables": {
+        "NCCL_NET": "ib-cast",
+        "NCCL_GIN_TYPE": "2",
+        "NCCL_GIN_ENABLE": "1",
+        "NCCL_CUMEM_ENABLE": "1",
+        "RCCL_IB_CAST_WRITE_ONLY": "1"
+      },
+      "tests": [
+        {
+          "name": "A26_GinWriteOnly_IPutBasic",
+          "description": "Write-only: iput RDMA write completes and data matches.",
+          "test_filter": "*GinMPITest.IPutBasic*"
+        },
+        {
+          "name": "A27_GinWriteOnly_IGetBasic",
+          "description": "Write-only: iget emulated via WRITE_WITH_IMM reverse-write returns correct data.",
+          "test_filter": "*GinMPITest.IGetBasic*"
+        },
+        {
+          "name": "A28_GinWriteOnly_IPutSignal",
+          "description": "Write-only: put-with-signal (atomic inc/add emulated with IMM + CPU apply) completes with correct signal count.",
+          "test_filter": "*GinMPITest.IPutSignalInc*:*GinMPITest.IPutSignalAdd*"
+        },
+        {
+          "name": "A29_GinWriteOnly_MultipleInflight",
+          "description": "Write-only: multiple outstanding iput/iget complete without corruption.",
+          "test_filter": "*GinMPITest.MultipleInflightIPuts*:*GinMPITest.MultipleInflightIGets*"
+        },
+        {
+          "name": "A30_GinWriteOnly_GetFlush_Visibility",
+          "description": "Write-only: gin.flush makes prior gets visible in the same kernel.",
+          "test_filter": "GinMPIDeviceTests.GetFlush_Visibility"
+        },
+        {
+          "name": "A31_GinWriteOnly_GetFlushAsyncWait_Visibility",
+          "description": "Write-only: gin.flushAsync + gin.wait makes prior gets visible in the same kernel.",
+          "test_filter": "GinMPIDeviceTests.GetFlushAsyncWait_Visibility"
+        },
+        {
+          "name": "A32_GinWriteOnly_PutBurst_LocalCounter",
+          "description": "Write-only: 256-put burst through the GIN proxy.",
+          "test_filter": "GinMPIDeviceTests.PutBurst_LocalCounter"
+        }
+      ]
+    },
+
+    "gin_native_pinned": {
+      "extends": "gtest_base",
+      "timeout": 600,
+      "description": "IB-CAST GIN native verbs baseline. RCCL_IB_CAST_WRITE_ONLY=0 pins native READ / FETCH_ADD so the write-only comparison always has a native control on the same nodes. Require NCCL_NET=ib-cast.",
+      "env_variables": {
+        "NCCL_NET": "ib-cast",
+        "NCCL_GIN_TYPE": "2",
+        "NCCL_GIN_ENABLE": "1",
+        "NCCL_CUMEM_ENABLE": "1",
+        "RCCL_IB_CAST_WRITE_ONLY": "0"
+      },
+      "tests": [
+        {
+          "name": "A33_GinNativePinned_IPutBasic",
+          "description": "Native: iput RDMA write completes and data matches.",
+          "test_filter": "*GinMPITest.IPutBasic*"
+        },
+        {
+          "name": "A34_GinNativePinned_IGetBasic",
+          "description": "Native: iget RDMA read returns correct data.",
+          "test_filter": "*GinMPITest.IGetBasic*"
+        },
+        {
+          "name": "A35_GinNativePinned_IPutSignal",
+          "description": "Native: put-with-signal (RDMA atomic) completes with correct signal count.",
+          "test_filter": "*GinMPITest.IPutSignalInc*:*GinMPITest.IPutSignalAdd*"
+        },
+        {
+          "name": "A36_GinNativePinned_GetFlush_Visibility",
+          "description": "Native: gin.flush makes prior gets visible in the same kernel.",
+          "test_filter": "GinMPIDeviceTests.GetFlush_Visibility"
+        }
+      ]
+    },
+
     "cast_by_order_no_cts": {
       "extends": "gtest_base",
       "timeout": 600,
@@ -2342,6 +2427,8 @@
     { "config": "gin_enable_gate",       "enabled": true },
     { "config": "gin_ainic_backend",     "enabled": true },
     { "config": "gin_device_get_flush",  "enabled": true },
+    { "config": "gin_write_only",        "enabled": true },
+    { "config": "gin_native_pinned",     "enabled": true },
     { "config": "bootstrap_socket_poll", "enabled": true, "smoke": true },
     { "config": "net_ib_cast_plane_subnet", "enabled": true, "smoke": true },
     { "config": "a_netib_multithread",   "enabled": true, "smoke": true },
