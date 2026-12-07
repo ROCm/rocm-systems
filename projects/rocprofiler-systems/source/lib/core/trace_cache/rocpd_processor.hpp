@@ -45,7 +45,6 @@ public:
     void handle(const backtrace_region_sample& sample) override;
     void handle(const gpu_pmc_sample& sample) override;
     void handle(const ainic_pmc_sample& sample) override;
-    void handle(const nic_pmc_sample& sample) override;
     void handle(const cpu_pmc_sample& sample) override;
     void handle(const gpu_perf_counter_sample& sample) override;
     void handle(const hipfile_pmc_sample& sample) override;

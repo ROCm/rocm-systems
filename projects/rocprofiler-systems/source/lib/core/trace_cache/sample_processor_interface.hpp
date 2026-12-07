@@ -31,7 +31,6 @@ public:
     virtual void handle(const pmc_event_with_sample& sample)   = 0;
     virtual void handle(const gpu_pmc_sample& sample)          = 0;
     virtual void handle(const ainic_pmc_sample& sample)        = 0;
-    virtual void handle(const nic_pmc_sample& sample)          = 0;
     virtual void handle(const cpu_pmc_sample& sample)          = 0;
     virtual void handle(const gpu_perf_counter_sample& sample) = 0;
     virtual void handle(const hipfile_pmc_sample& sample)      = 0;
