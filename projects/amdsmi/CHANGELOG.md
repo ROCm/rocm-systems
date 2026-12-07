@@ -4,6 +4,13 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ***All information listed below is for reference and subject to change.***
 
+## amd_smi_lib for ROCm 10.4.0
+
+### Resolved Issues
+
+- **Fixed `amd-smi set` and `amd-smi reset` JSON and CSV output on multiple GPUs**.  
+  - A run on several GPUs now prints one JSON array or one CSV table instead of one per GPU, and hint lines go to stderr in human-readable mode, prefixed with their GPU, instead of into `--json` or `--csv` output.
+
 ## amd_smi_lib for ROCm 10.3.0
 
 ### Added
