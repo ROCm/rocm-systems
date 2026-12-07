@@ -20,6 +20,7 @@ add_library(
 target_sources(
     rocprofiler-systems-policies-library
     INTERFACE
+        ${CMAKE_CURRENT_SOURCE_DIR}/papi_wrapper_policy.hpp
         ${CMAKE_CURRENT_SOURCE_DIR}/thread_state_policy.hpp
         ${CMAKE_CURRENT_SOURCE_DIR}/rocprofiler-sdk/backend.hpp
         ${CMAKE_CURRENT_SOURCE_DIR}/rocprofiler-sdk/externals.hpp
