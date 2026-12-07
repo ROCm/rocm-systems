@@ -39,10 +39,13 @@ Run `./run_kernel_comparison.sh /path/to/build/lib/libhsa_runtime64.so`
 with `hipcc`, `clang-offload-bundler`, and installed ROCr to compare a real
 GFX1201 HSA workload. The script compiles the checked-in HIP kernel to one
 code object, then runs separate 40-second guarded processes against rocddi and
-ROCr. Each
-process selects an allocatable fine-grained CPU kernarg pool, grants GPU
+ROCr. Each process selects an allocatable fine-grained CPU kernarg pool, grants GPU
 access to output and arguments, loads and freezes the code object, and
 submits 16 kernel dispatch packets. Every completion must increment the
-host-visible output exactly once. The script compares the results and prints
-library, code-object, and probe hashes. This checks one dispatch and memory
-path on the current GPU; it does not cover other kernels or hardware.
+host-visible output exactly once. The rocddi run also checks the legacy and
+executable symbol queries against each other for the dispatch kernel and a
+second kernel with a 64-byte-aligned vector argument. Both must report a
+multiple of 16 bytes for the allocation size. Some reference releases return
+the raw descriptor size. The script logs that value and rounds it up to
+compare allocation sizes. It also compares dispatch results and prints
+library, code-object, and probe hashes.
