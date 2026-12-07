@@ -2858,6 +2858,13 @@ def gen_float_fma32(ctx: ExecuteContext) -> str | None:
             f'{wave_api(target, 32)}, {wave_api(target, 64)}, {str(arch != "rdna4").lower()}, '
             f'{dst[0]}, {", ".join(inputs)});\n'
         )
+    if mnemonic == 'V_FMA_DX9_ZERO_F32' and arch in ('rdna3', 'rdna3_5', 'rdna4'):
+        # Fused DX9 has a silent, status-parameterless ABI even for VOP3 DPP.
+        body.native_dpp = (
+            f'  amdgpu::arith::execute_dpp_float_operands<false, true, false, true>(*this, wf, '
+            f'{wave_api(api, 32)}, {wave_api(api, 64)}, {str(arch != "rdna4").lower()}, '
+            f'{dst[0]}, {", ".join(inputs)});\n'
+        )
     return body
 
 
@@ -3020,7 +3027,7 @@ def rdna_fract_body(ctx: ExecuteContext) -> RjArithBody | None:
 
 
 def rdna_ordinary_arithmetic_body(ctx: ExecuteContext, numeric_api: str, lines: list[str]) -> str:
-    """Keep routed operations on their previous entry; qualify ordinary arithmetic."""
+    """Select the qualified RDNA arithmetic ABI and the native handler for legal DPP forms."""
     arch = ctx.arch_name
     mnemonic = ctx.inst.name
     body = '\n'.join(lines)
@@ -3041,7 +3048,7 @@ def rdna_ordinary_arithmetic_body(ctx: ExecuteContext, numeric_api: str, lines: 
         new_api = 'rj_arith_' + native_name + ('_gfx1201' if arch == 'rdna4' else '_gfx11')
     native_half = mnemonic in {'V_ADD_F16', 'V_SUB_F16', 'V_SUBREV_F16', 'V_MUL_F16', 'V_FMA_F16', 'V_FMAC_F16'}
     native_dx9 = mnemonic in {'V_MUL_DX9_ZERO_F32', 'V_MUL_LEGACY_F32'}
-    native_packed = mnemonic == 'V_PK_FMAC_F16' and arch in ('rdna3', 'rdna3_5', 'rdna4') and not ctx.is_vop3
+    native_packed = mnemonic == 'V_PK_FMAC_F16' and not ctx.is_vop3
     routed = (ctx.enc_name in ('ENC_VOP1', 'ENC_VOP2') or arch in ('rdna3', 'rdna3_5', 'rdna4')) and not (native_half or native_dx9 or native_packed)
     guard = '\n'.join(unqualified_half_guard())
     if guard in body:
@@ -3054,10 +3061,12 @@ def rdna_ordinary_arithmetic_body(ctx: ExecuteContext, numeric_api: str, lines: 
         body = ('  const bool routed = inst_.src0 == amdgpu::SRC_DPP || '
                 'amdgpu::dpp::is_src_dpp8(inst_.src0) || inst_.src0 == amdgpu::SRC_SDWA;\n') + body
     if native_packed:
+        split = arch not in ('rdna1', 'rdna2')
+        target = new_api if split else 'rj_arith_v_pk_fmac_f16_gfx10'
         result = RjArithBody(body)
 
         result.native_dpp = (
-            f'  amdgpu::arith::execute_dpp_packed_fmac(*this, wf, {wave_api(new_api, 32)}, {wave_api(new_api, 64)}, '
+            f'  amdgpu::arith::execute_dpp_packed_fmac<{str(split).lower()}>(*this, wf, {wave_api(target, 32)}, {wave_api(target, 64)}, '
             f'{str(arch != "rdna4").lower()}, {", ".join([*ctx.dst_ops, *ctx.src_ops])});\n'
         )
         return result

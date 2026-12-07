@@ -140,8 +140,8 @@ int ordinary(uint64_t flags, Mask exec, uint64_t modifiers, uint32_t *const *d,
   }
   return reporting_half<Op, Packed, Arch, Numeric>(flags, exec, modifiers, d, a, b, c, status);
 }
-// Compact packed FMAC has a DPP route on GFX11/GFX12; its VOP3P relatives do not.
-template <auto Numeric, typename Mask>
+// Compact packed FMAC supports DPP. Its VOP3P relatives have no routed encoding.
+template <auto Numeric, bool SplitSource = true, typename Mask>
 int packed_accumulate(uint64_t flags, Mask exec, uint64_t mode, uint32_t *const *d,
                       const uint32_t *const *a, const uint32_t *const *b, uint32_t *status) {
   using namespace rocjitsu::arith;
@@ -160,7 +160,7 @@ int packed_accumulate(uint64_t flags, Mask exec, uint64_t mode, uint32_t *const 
         // The compact NEG bits negate the low components, while its ABS bits
         // encode high-component negation. Only A's high half follows DPP.
         const uint32_t packed_signs = signs;
-        if (!active) {
+        if (!SplitSource || !active) {
           return Numeric(flags, active, packed_signs, d, physical, b, d, status);
         }
         uint32_t words[sizeof(Mask) * 8]{};
@@ -412,6 +412,13 @@ int rj_arith_v_pk_fma_f16_w64_gfx1201(uint64_t flags, uint64_t exec_mask,
       flags, exec_mask, instruction_flags, d, a, b, c, excp_flag_user);
 }
 
+int rj_arith_v_pk_fmac_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t mode,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     const uint32_t *const *b, uint32_t *trapsts) {
+  return packed_accumulate<rj_arith_v_pk_fma_f16_w32_gfx11, false>(flags, exec_mask, mode, d, a, b,
+                                                                   trapsts);
+}
+
 int rj_arith_v_pk_fmac_f16_w32_gfx11(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                      uint32_t *const *d, const uint32_t *const *a,
                                      const uint32_t *const *b, uint32_t *trapsts) {
@@ -424,6 +431,13 @@ int rj_arith_v_pk_fmac_f16_w32_gfx1201(uint64_t flags, uint32_t exec_mask, uint6
                                        const uint32_t *const *b, uint32_t *excp_flag_user) {
   return packed_accumulate<rj_arith_v_pk_fma_f16_w32_gfx1201>(flags, exec_mask, mode, d, a, b,
                                                               excp_flag_user);
+}
+
+int rj_arith_v_pk_fmac_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t mode,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     const uint32_t *const *b, uint32_t *trapsts) {
+  return packed_accumulate<rj_arith_v_pk_fma_f16_w64_gfx11, false>(flags, exec_mask, mode, d, a, b,
+                                                                   trapsts);
 }
 
 int rj_arith_v_pk_fmac_f16_w64_gfx11(uint64_t flags, uint64_t exec_mask, uint64_t mode,

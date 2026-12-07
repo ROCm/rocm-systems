@@ -15,7 +15,7 @@
 
 namespace {
 
-TEST(RdnaPackedFmac, OnlyHighMultiplicandRoutesAndAbsBitsNegateHighComponents) {
+TEST(RdnaPackedFmac, SourceRouteDependsOnGenerationAndAbsBitsNegateHighComponents) {
   constexpr uint64_t descriptor = RJ_ARITH_DPP16 | RJ_ARITH_DPP_FI |
                                   (uint64_t{0x111} << RJ_ARITH_DPP_CTRL_SHIFT) |
                                   RJ_ARITH_DPP_ROW_MASK | RJ_ARITH_DPP_BANK_MASK;
@@ -40,6 +40,17 @@ TEST(RdnaPackedFmac, OnlyHighMultiplicandRoutesAndAbsBitsNegateHighComponents) {
       EXPECT_EQ(dest[63], expected);
       EXPECT_EQ(status, 0x40u);
     }
+  }
+  for (auto [signs, expected] :
+       {std::pair{0u, 0x4e004200u}, std::pair{RJ_ARITH_ALU_NEG_A, 0x4e00bc00u},
+        std::pair{RJ_ARITH_ALU_ABS_A, 0x48004200u}}) {
+    dest[63] = 0x4c003c00;
+    uint32_t status = 0x40;
+    ASSERT_EQ(rj_arith_v_pk_fmac_f16_w64_gfx10(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
+                                               exec, descriptor | signs, &dp, &ap, &bp, &status),
+              RJ_ARITH_SUCCESS);
+    EXPECT_EQ(dest[63], expected);
+    EXPECT_EQ(status, 0x40u);
   }
 }
 

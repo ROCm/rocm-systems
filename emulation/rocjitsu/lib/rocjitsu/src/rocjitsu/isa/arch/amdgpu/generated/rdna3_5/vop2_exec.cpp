@@ -1402,8 +1402,9 @@ void VPkFmacF16Vop2::execute_impl(amdgpu::Wavefront &wf) {
 }
 
 RJ_NOINLINE void VPkFmacF16Vop2::execute_modifier_impl(amdgpu::Wavefront &wf) {
-  amdgpu::arith::execute_dpp_packed_fmac(*this, wf, rj_arith_v_pk_fmac_f16_w32_gfx11,
-                                         rj_arith_v_pk_fmac_f16_w64_gfx11, true, vdst, src0, vsrc1);
+  amdgpu::arith::execute_dpp_packed_fmac<true>(*this, wf, rj_arith_v_pk_fmac_f16_w32_gfx11,
+                                               rj_arith_v_pk_fmac_f16_w64_gfx11, true, vdst, src0,
+                                               vsrc1);
 }
 
 } // namespace rdna3_5

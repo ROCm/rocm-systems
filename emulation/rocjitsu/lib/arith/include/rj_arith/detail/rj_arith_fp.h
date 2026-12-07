@@ -3601,6 +3601,15 @@ int rj_arith_v_pk_mul_f16_w64_gfx1201(uint64_t flags, uint64_t exec_mask,
                                       const uint32_t *const *a, const uint32_t *const *b,
                                       uint32_t *excp_flag_user);
 // Ordinary VOP2 FMAC reads both packed halves of old D. This encoding has no modifiers.
+// GFX10 compact packed FMAC routes both A halves through DPP. The encoded NEG bits
+// negate the low components, and the ABS bits negate the high components.
+int rj_arith_v_pk_fmac_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t mode,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     const uint32_t *const *b, uint32_t *trapsts);
+int rj_arith_v_pk_fmac_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t mode,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     const uint32_t *const *b, uint32_t *trapsts);
+
 // Compact GFX11/GFX12 packed FMAC routes the high half of A through DPP8/DPP16. The low half
 // comes from each participating destination lane. Extension NEG_A/B and ABS_A/B negate the
 // respective low and high components; the other source and accumulator are unpermuted.

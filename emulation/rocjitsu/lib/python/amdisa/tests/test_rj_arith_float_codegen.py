@@ -221,7 +221,7 @@ def test_generated_fma_forms_use_rj_arith_without_legacy_arithmetic(arch, count)
                 end += 1
             body = source[match.end() : end - 1]
             if ('arith::execute_float_fma32' not in body and not (
-                re.fullmatch(r'VFma(?:c)?F32Vop[23]', match[1])
+                re.fullmatch(r'VFma(?:c|Dx9Zero)?F32Vop[23]', match[1])
                 and 'arith::execute_dpp_float_operands<false, true,' in body
             )):
                 continue
@@ -2875,7 +2875,10 @@ def test_older_packed_fma_uses_inherited_policy(arch, accumulate):
         if qualified:
             suffix = '_gfx11'
         assert_routes_to(body, f'rj_arith_{name.lower()}', suffix)
-        assert ('UnsupportedOperandValue' in body) == (not qualified or (accumulate and enc == 'ENC_VOP2'))
+        assert ('UnsupportedOperandValue' in body) == (not qualified)
+        if qualified and accumulate:
+            assert 'execute_dpp_packed_fmac<false>' in body.native_dpp
+            assert_routes_to(body.native_dpp, 'rj_arith_v_pk_fmac_f16', '_gfx10')
         assert 'pk16_src_needs_narrowing' in body
         assert ('execute_packed_fmac_sdwa' in body) == (
             accumulate and cdna and enc == 'ENC_VOP2'

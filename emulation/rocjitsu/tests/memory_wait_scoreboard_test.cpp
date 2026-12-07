@@ -6715,14 +6715,15 @@ TEST(MemoryWaitFootprintTest, DppCompareWaitsMatchUnpermutedReadsAndModifierStag
   }
 }
 
-TEST(MemoryWaitFootprintTest, PackedDppFmacRoutesOnlyTheHighSourceHalf) {
+TEST(MemoryWaitFootprintTest, PackedDppFmacReadsGenerationSpecificSourceBytes) {
   // v_pk_fmac_f16 v4, v2, v1 row_shr:1, or DPP8 pair swap.
   const std::vector<std::vector<uint32_t>> cases{{0x780802fau, 0x1f011102u},
                                                  {0x780802fau, 0xff051102u},
                                                  {0x780802fau, 0xff091102u},
                                                  {0x780802e9u, 0xde54c102u}};
   for (auto arch :
-       {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5, rocjitsu::IsaFamily::Rdna4}) {
+       {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2, rocjitsu::IsaFamily::Rdna3,
+        rocjitsu::IsaFamily::Rdna3_5, rocjitsu::IsaFamily::Rdna4}) {
     for (unsigned width : {32u, 64u}) {
       check_vector_footprints(arch, width, 16, cases);
     }

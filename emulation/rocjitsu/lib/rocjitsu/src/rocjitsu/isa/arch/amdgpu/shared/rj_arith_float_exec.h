@@ -1262,8 +1262,8 @@ inline void execute_float_binary16_sdwa(Inst &inst, Wavefront &wave, FloatBinary
 
 // Read the physical DPP source lanes. Arithmetic observes unpermuted sources under EXEC;
 // LDEXP and FIXUP acquire them only for participating result lanes.
-template <bool Half, bool Arithmetic, bool Accumulate, typename Inst, typename Narrow,
-          typename Wide, typename... Third>
+template <bool Half, bool Arithmetic, bool Accumulate, bool Silent = false, typename Inst,
+          typename Narrow, typename Wide, typename... Third>
 inline void execute_dpp_float_operands(const Inst &inst, Wavefront &wave, Narrow wave32,
                                        Wide wave64, bool pre_gfx12, const Operand &destination,
                                        const Operand &lhs, const Operand &rhs,
@@ -1305,12 +1305,23 @@ inline void execute_dpp_float_operands(const Inst &inst, Wavefront &wave, Narrow
   VectorInput32 b(registers, wave, rhs, other_lanes, bytes(RJ_ARITH_ALU_HIGH_B));
   uint32_t causes = 0;
   auto execute = [&](auto... extra) {
-    return !wave.instruction_execution_failed() && write_vector32_result(
-        wave, registers, destination, writes, [&](uint32_t *const *dest, uint64_t) {
-          return wave.wf_size() == 32
-                     ? wave32(flags, uint32_t(exec), modifiers, dest, &a.data, &b.data, extra..., &causes)
-                     : wave64(flags, exec, modifiers, dest, &a.data, &b.data, extra..., &causes);
-        }, /*allow_direct=*/!Half && writes == route.write_mask, bytes(RJ_ARITH_ALU_HIGH_D));
+    return !wave.instruction_execution_failed() &&
+           write_vector32_result(
+               wave, registers, destination, writes,
+               [&](uint32_t *const *dest, uint64_t) {
+                 if constexpr (Silent) {
+                   return wave.wf_size() == 32
+                              ? wave32(flags, uint32_t(exec), modifiers, dest, &a.data, &b.data,
+                                       extra...)
+                              : wave64(flags, exec, modifiers, dest, &a.data, &b.data, extra...);
+                 } else {
+                   return wave.wf_size() == 32 ? wave32(flags, uint32_t(exec), modifiers, dest,
+                                                        &a.data, &b.data, extra..., &causes)
+                                               : wave64(flags, exec, modifiers, dest, &a.data,
+                                                        &b.data, extra..., &causes);
+                 }
+               },
+               /*allow_direct=*/!Half && writes == route.write_mask, bytes(RJ_ARITH_ALU_HIGH_D));
   };
   bool success;
   if constexpr (sizeof...(Third)) {
@@ -1319,13 +1330,13 @@ inline void execute_dpp_float_operands(const Inst &inst, Wavefront &wave, Narrow
   } else {
     success = execute();
   }
-  if (success) {
+  if (success && !Silent) {
     wave.set_trapsts(wave.trapsts() | causes);
     wave.raise_alu_causes(causes);
   }
 }
 
-template <typename Inst>
+template <bool SplitSource, typename Inst>
 inline void execute_dpp_packed_fmac(const Inst &inst, Wavefront &wave, FloatBinary32Function wave32,
                                     FloatBinary64Function wave64, bool pre_gfx12,
                                     const Operand &destination, const Operand &lhs,
@@ -1338,20 +1349,23 @@ inline void execute_dpp_packed_fmac(const Inst &inst, Wavefront &wave, FloatBina
   const uint64_t mode = route.descriptor | (inst.dpp_modifiers_.negate & 3) * RJ_ARITH_ALU_NEG_A |
                         (inst.dpp_modifiers_.absolute & 3) * RJ_ARITH_ALU_ABS_A;
   RegisterAccess registers(wave);
-  // Physical packed FMAC routes only A.hi. A.lo stays at each executing destination lane.
-  VectorInput32 low(registers, wave, lhs, route.write_mask, 3);
-  VectorInput32 high(registers, wave, lhs, route.source_mask, 0xc);
+  VectorInput32 routed(registers, wave, lhs, route.source_mask, SplitSource ? 0xc : 0xf);
+  const uint32_t *source = routed.data;
   std::array<uint32_t, 64> original{};
-  for (uint64_t lanes = route.write_mask | route.source_mask; lanes; lanes &= lanes - 1) {
-    const unsigned lane = std::countr_zero(lanes);
-    if ((route.write_mask >> lane) & 1) {
-      original[lane] = low.data[lane] & 0xffffu;
+  if constexpr (SplitSource) {
+    // GFX11 and newer route only A.hi. A.lo stays at each participating destination lane.
+    VectorInput32 low(registers, wave, lhs, route.write_mask, 3);
+    for (uint64_t lanes = route.write_mask | route.source_mask; lanes; lanes &= lanes - 1) {
+      const unsigned lane = std::countr_zero(lanes);
+      if ((route.write_mask >> lane) & 1) {
+        original[lane] = low.data[lane] & 0xffffu;
+      }
+      if ((route.source_mask >> lane) & 1) {
+        original[lane] |= routed.data[lane] & 0xffff0000u;
+      }
     }
-    if ((route.source_mask >> lane) & 1) {
-      original[lane] |= high.data[lane] & 0xffff0000u;
-    }
+    source = original.data();
   }
-  const uint32_t *source = original.data();
   VectorInput32 b(registers, wave, rhs, exec);
   VectorInput32 c(registers, wave, destination, exec);
   const uint64_t writes = route.write_mask & wave.vgpr_write_mask();
