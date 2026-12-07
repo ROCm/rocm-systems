@@ -478,6 +478,9 @@ constexpr char kAqlChildTest[] = "Unit_hipExtDynDataPrefetch_AqlLog_ChildWorkloa
 constexpr uint32_t kStreamWorkgroup = 96;
 constexpr uint32_t kGraphWorkgroups[] = {97, 98};
 constexpr int kGraphLaunches = 3;
+// hipGraphExecUpdate drops the prefetch of one node and adds it to another.
+constexpr uint32_t kUpdateRemovesWorkgroup = 99;
+constexpr uint32_t kUpdateAddsWorkgroup = 100;
 // amd_format of an ext kernel dispatch that carries a launch descriptor
 // (HSA_AMD_PACKET_TYPE_EXT_KERNEL_DISPATCH_LD).
 constexpr int kDispatchWithLaunchDescriptor = 4;
@@ -486,9 +489,10 @@ __global__ void prefetchedReadKernel(const uint32_t* in, uint32_t* out) {
   out[threadIdx.x] = in[threadIdx.x] + 1;
 }
 
-// One prefetch-attributed launch of |workgroup| threads on |stream|.
+// One launch of |workgroup| threads on |stream|, prefetching |regionBytes| of |in| when
+// |prefetch| is set.
 void launchWithPrefetch(hipStream_t stream, uint32_t workgroup, const uint32_t* in,
-                        uint32_t* out, size_t regionBytes) {
+                        uint32_t* out, size_t regionBytes, bool prefetch = true) {
   hipExtDynDataPrefetchConfig prefetchConfig = {};
   prefetchConfig.numRegions = 1;
   prefetchConfig.temporal = hipExtDynDataPrefetchTemporalRegular;
@@ -502,8 +506,8 @@ void launchWithPrefetch(hipStream_t stream, uint32_t workgroup, const uint32_t* 
   config.gridDim = dim3{1, 1, 1};
   config.blockDim = dim3{workgroup, 1, 1};
   config.stream = stream;
-  config.attrs = &attr;
-  config.numAttrs = 1;
+  config.attrs = prefetch ? &attr : nullptr;
+  config.numAttrs = prefetch ? 1 : 0;
   void* args[] = {&in, &out};
   HIP_CHECK(hipLaunchKernelExC(&config, reinterpret_cast<void*>(prefetchedReadKernel), args));
 }
@@ -516,6 +520,39 @@ std::optional<uint64_t> LaunchDescriptorPointer(const std::string& line) {
     return std::nullopt;
   }
   return std::strtoull(line.c_str() + pos + sizeof(kKey) - 1, nullptr, 16);
+}
+
+// Captures a single launch of |workgroup| threads on |stream| into a new graph.
+hipGraph_t captureLaunch(hipStream_t stream, uint32_t workgroup, const uint32_t* in,
+                         uint32_t* out, size_t regionBytes, bool prefetch) {
+  hipGraph_t graph = nullptr;
+  HIP_CHECK(hipStreamBeginCapture(stream, hipStreamCaptureModeThreadLocal));
+  launchWithPrefetch(stream, workgroup, in, out, regionBytes, prefetch);
+  HIP_CHECK(hipStreamEndCapture(stream, &graph));
+  return graph;
+}
+
+// Launches a graph of one |workgroup| launch, then updates it in place to the same launch
+// with |prefetch| flipped and launches it again.
+void launchAndUpdatePrefetch(hipStream_t stream, uint32_t workgroup, const uint32_t* in,
+                             uint32_t* out, size_t regionBytes, bool prefetch) {
+  hipGraph_t graph = captureLaunch(stream, workgroup, in, out, regionBytes, prefetch);
+  hipGraphExec_t graphExec = nullptr;
+  HIP_CHECK(hipGraphInstantiate(&graphExec, graph, nullptr, nullptr, 0));
+  HIP_CHECK(hipGraphLaunch(graphExec, stream));
+  HIP_CHECK(hipStreamSynchronize(stream));
+
+  hipGraph_t updated = captureLaunch(stream, workgroup, in, out, regionBytes, !prefetch);
+  hipGraphNode_t errorNode = nullptr;
+  hipGraphExecUpdateResult result = hipGraphExecUpdateError;
+  HIP_CHECK(hipGraphExecUpdate(graphExec, updated, &errorNode, &result));
+  REQUIRE(result == hipGraphExecUpdateSuccess);
+  HIP_CHECK(hipGraphLaunch(graphExec, stream));
+  HIP_CHECK(hipStreamSynchronize(stream));
+
+  HIP_CHECK(hipGraphExecDestroy(graphExec));
+  HIP_CHECK(hipGraphDestroy(updated));
+  HIP_CHECK(hipGraphDestroy(graph));
 }
 
 // All dispatch lines of the trace for a 1D kernel of |workgroup| threads.
@@ -539,7 +576,9 @@ std::vector<std::string> DispatchLines(const std::string& log, uint32_t workgrou
  * ------------------------
  *  - Internal child workload (only runs when driven by a parent case). On one stream,
  *    launches a kernel with a prefetch region, then captures two such launches into a
- *    graph and launches the graph several times, so the AQL trace holds both paths.
+ *    graph and launches the graph several times, so the AQL trace holds both paths. Then
+ *    updates two launched graphs with hipGraphExecUpdate, one dropping and one adding the
+ *    prefetch, and launches each again.
  * Test source
  * ------------------------
  *  - catch/unit/kernel/hipExtDynDataPrefetch.cc
@@ -578,6 +617,9 @@ HIP_TEST_CASE(Unit_hipExtDynDataPrefetch_AqlLog_ChildWorkload) {
 
   HIP_CHECK(hipGraphExecDestroy(graphExec));
   HIP_CHECK(hipGraphDestroy(graph));
+
+  launchAndUpdatePrefetch(stream, kUpdateRemovesWorkgroup, in, out, kRegionBytes, true);
+  launchAndUpdatePrefetch(stream, kUpdateAddsWorkgroup, in, out, kRegionBytes, false);
   HIP_CHECK(hipStreamDestroy(stream));
   HIP_CHECK(hipFree(out));
   HIP_CHECK(hipFree(in));
@@ -593,6 +635,8 @@ HIP_TEST_CASE(Unit_hipExtDynDataPrefetch_AqlLog_ChildWorkload) {
  *    replay. If it does not while the queue has a metadata ring, prefetch was dropped and
  *    the test fails. Only a queue without a metadata ring, where launch descriptors cannot
  *    be used, skips.
+ *  - hipGraphExecUpdate to a launch without prefetch drops the launch descriptor, and to a
+ *    launch with prefetch adds one.
  *  - Runs with the default graph executor and with DEBUG_HIP_GRAPH_CLASSIC_PATH=1.
  * Test source
  * ------------------------
@@ -652,6 +696,25 @@ HIP_TEST_CASE(Unit_hipExtDynDataPrefetch_GraphCaptureKeepsLaunchDescriptor) {
   REQUIRE(replays == std::size(kGraphWorkgroups) * kGraphLaunches);
   // Each replayed packet points at the descriptor of its own slot, not a captured one.
   REQUIRE(pointers.size() == replays);
+
+  // Before and after hipGraphExecUpdate.
+  const std::vector<std::string> removed = DispatchLines(log, kUpdateRemovesWorkgroup);
+  REQUIRE(removed.size() == 2);
+  INFO("update removing prefetch: " << removed[0] << " -> " << removed[1]);
+  REQUIRE(aqllog::FieldValue(removed[0], "amd_format=").value_or(-1) ==
+          kDispatchWithLaunchDescriptor);
+  REQUIRE(LaunchDescriptorPointer(removed[0]).value_or(0) != 0);
+  REQUIRE(aqllog::FieldValue(removed[1], "amd_format=").value_or(-1) !=
+          kDispatchWithLaunchDescriptor);
+
+  const std::vector<std::string> added = DispatchLines(log, kUpdateAddsWorkgroup);
+  REQUIRE(added.size() == 2);
+  INFO("update adding prefetch: " << added[0] << " -> " << added[1]);
+  REQUIRE(aqllog::FieldValue(added[0], "amd_format=").value_or(-1) !=
+          kDispatchWithLaunchDescriptor);
+  REQUIRE(aqllog::FieldValue(added[1], "amd_format=").value_or(-1) ==
+          kDispatchWithLaunchDescriptor);
+  REQUIRE(LaunchDescriptorPointer(added[1]).value_or(0) != 0);
 }
 
 #endif  // HT_AMD && HT_LINUX

@@ -2356,6 +2356,7 @@ class GraphKernelNode : public GraphNode {
     }
     launchFlags_ = kernelNode->launchFlags_;
     kernelEvents_ = kernelNode->kernelEvents_;
+    dynDataPrefetchConfig_ = kernelNode->dynDataPrefetchConfig_;
     const dim3 resolvedClusterDim = clusterDim_;
     status = CopyAttr(kernelNode);
     clusterDim_ = resolvedClusterDim;

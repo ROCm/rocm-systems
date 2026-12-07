@@ -3029,7 +3029,10 @@ bool VirtualGPU::dispatchAqlPacketBatchFlat(const amd::AlignedVector64<uint8_t>&
         &meta->launch_descriptor;
   };
 
-  auto reportBatchPacket = [&](size_t i, uint64_t slotIdx, ProfilingSignal* packetSignal) {
+  // |written| is the packet body as written to the ring (header aside), so dispatch lines
+  // show the signals and launch descriptor pointer the CP will see.
+  auto reportBatchPacket = [&](size_t i, uint64_t slotIdx, ProfilingSignal* packetSignal,
+                               const hsa_kernel_dispatch_packet_t* written) {
     const auto* hostPkt = reinterpret_cast<const hsa_kernel_dispatch_packet_t*>(
         flatPacketData.data() + i * kPacketSize);
     const uint16_t hdr =
@@ -3070,20 +3073,13 @@ bool VirtualGPU::dispatchAqlPacketBatchFlat(const amd::AlignedVector64<uint8_t>&
         ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_KERN2,
                 "Graph ShaderName : %s, device id : %u", kname, dev().index());
         if (isBaseKernelDispatch) {
-          logAqlDispatchPacket(roc_device_, gpu_queue_, hdr, hostPkt, slotIdx, priority_);
+          logAqlDispatchPacket(roc_device_, gpu_queue_, hdr, written, slotIdx, priority_);
         } else {
-          // Log what the ring holds: the first packet may carry the fork wait, a format-4
-          // packet the launch descriptor pointer of its slot, and the format and setup travel
-          // in the header dword, not in the flat buffer copy.
+          // The format and setup travel in the header dword, which may not be armed yet.
           hsa_amd_ext_kernel_dispatch_packet_t logged =
-              *reinterpret_cast<const hsa_amd_ext_kernel_dispatch_packet_t*>(hostPkt);
+              *reinterpret_cast<const hsa_amd_ext_kernel_dispatch_packet_t*>(written);
           logged.amd_format = static_cast<hsa_amd_packet_type8_t>(amdFormat);
           logged.setup = static_cast<uint8_t>(validFullHeaders[i] >> 24);
-          if ((i == 0) && (fork_dep.handle != 0)) {
-            logged.dep_signal = fork_dep;
-          }
-          patchLaunchDescriptor(reinterpret_cast<hsa_kernel_dispatch_packet_t*>(&logged), i,
-                                slotIdx);
           logAqlDispatchPacketExtended(roc_device_, gpu_queue_, hdr, &logged, slotIdx,
                                        priority_);
         }
@@ -3220,8 +3216,22 @@ bool VirtualGPU::dispatchAqlPacketBatchFlat(const amd::AlignedVector64<uint8_t>&
             ->dep_signal = fork_dep;
       }
 
+      // Launch-descriptor pointers of format-4 packets (slot-dependent).
+      if (metaBaseForLd != nullptr) {
+        for (size_t i = chunkStart; i < chunkEnd; ++i) {
+          const uint64_t slotIdx = (chunkFirstIndex + (i - chunkStart)) & queueMask;
+          patchLaunchDescriptor(
+              reinterpret_cast<hsa_kernel_dispatch_packet_t*>(queueBase + slotIdx * kPacketSize),
+              i, slotIdx);
+        }
+      }
+
       // Per-packet fixups: profiling signals, kernel-name printing, inline barrier logging.
       if (profiled || kLogBatch) {
+        if (kLogBatch) {
+          // Logging reads the bodies back from the ring; drain the NT stores first.
+          amd::nontemporalStoreFence();
+        }
         for (size_t i = chunkStart; i < chunkEnd; ++i) {
           const uint64_t slotIdx = (chunkFirstIndex + (i - chunkStart)) & queueMask;
           auto* slot = reinterpret_cast<hsa_kernel_dispatch_packet_t*>(
@@ -3231,18 +3241,8 @@ bool VirtualGPU::dispatchAqlPacketBatchFlat(const amd::AlignedVector64<uint8_t>&
             packetSignal = attachPacketSignal(slot, i, i == numPackets - 1);
           }
           if (record_dispatches || kLogBatch) {
-            reportBatchPacket(i, slotIdx, packetSignal);
+            reportBatchPacket(i, slotIdx, packetSignal, slot);
           }
-        }
-      }
-
-      // Launch-descriptor pointers of format-4 packets (slot-dependent).
-      if (metaBaseForLd != nullptr) {
-        for (size_t i = chunkStart; i < chunkEnd; ++i) {
-          const uint64_t slotIdx = (chunkFirstIndex + (i - chunkStart)) & queueMask;
-          patchLaunchDescriptor(
-              reinterpret_cast<hsa_kernel_dispatch_packet_t*>(queueBase + slotIdx * kPacketSize),
-              i, slotIdx);
         }
       }
 
@@ -3292,7 +3292,7 @@ bool VirtualGPU::dispatchAqlPacketBatchFlat(const amd::AlignedVector64<uint8_t>&
         auto* dst = queueBase + slotIdx * kPacketSize;
         amd::movdir64b_copy64(dst, &stg);
         if (record_dispatches || kLogBatch) {
-          reportBatchPacket(i, slotIdx, packetSignal);
+          reportBatchPacket(i, slotIdx, packetSignal, &stg);
         }
       }
     }
