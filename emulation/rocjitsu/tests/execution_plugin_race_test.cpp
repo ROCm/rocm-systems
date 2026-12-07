@@ -3409,8 +3409,25 @@ protected:
     return report_since(*sink, previous);
   }
 
+  /// A SOPP instruction word: the encoding 0b101111111 in bits [31:23], the
+  /// opcode in bits [22:16] and SIMM16 in bits [15:0] (CDNA5 ISA 14.1.5,
+  /// Table 80).
+  static constexpr uint32_t sopp_word(uint32_t opcode, uint16_t simm16) {
+    return (0b101111111u << 23) | (opcode << 16) | simm16;
+  }
+  /// SOPP opcodes of the waits (CDNA5 ISA 14.1.5, Table 81). The count a wait
+  /// allows to remain is its SIMM16.
+  static constexpr uint32_t kWaitDscntOpcode = 70;
+  static constexpr uint32_t kWaitAsynccntOpcode = 74;
+
+  /// s_wait_asynccnt `count` in `wave`.
   void wait_asynccnt_of(Wavefront &wave, uint16_t count) {
-    execute_wait(*fixture.plugin_group_, wave, 0xbfca0000u | count);
+    execute_wait(*fixture.plugin_group_, wave, sopp_word(kWaitAsynccntOpcode, count));
+  }
+
+  /// s_wait_dscnt 0 in `wave`.
+  void wait_dscnt_of(Wavefront &wave) {
+    execute_wait(*fixture.plugin_group_, wave, sopp_word(kWaitDscntOpcode, 0));
   }
 
   /// ds_atomic_async_barrier_arrive_b64 by wave `index` of workgroup 0 on the
@@ -3437,7 +3454,7 @@ protected:
   /// text the load produced.
   std::string poll(Wavefront &wave, uint32_t offset) {
     std::string report = ds(wave, offset);
-    execute_wait(*fixture.plugin_group_, wave, 0xbfc60000u); // s_wait_dscnt 0.
+    wait_dscnt_of(wave);
     return report;
   }
 
@@ -3590,7 +3607,7 @@ TEST_F(ClusterLoadRaceTest, PeerOnlyMaskKeepsItsAsynccntSlotInOrder) {
     }
     // Complete the read, whose result is in the VGPR the next load's address
     // comes from, and both loads.
-    execute_wait(*fixture.plugin_group_, wave(0, 0), 0xbfc60000u); // s_wait_dscnt 0.
+    wait_dscnt_of(wave(0, 0));
     wait_asynccnt_of(wave(0, 0), 0);
   }
 }
