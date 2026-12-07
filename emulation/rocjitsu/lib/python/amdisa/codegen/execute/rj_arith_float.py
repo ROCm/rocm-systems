@@ -1500,6 +1500,7 @@ def gen_conversion16(ctx: ExecuteContext) -> str | None:
     if output.startswith('F'):
         rounding = 'fp_round_mode_f32' if output == 'F32' else 'fp_round_mode_f16_f64'
         lines += [f'  flags |= uint64_t(wf.{rounding}()) << 24;']
+    flags_end = len(lines)
     if legacy_e32 and not is_vop3:
         result_format = (
             'F16' if output == 'F16' else 'F32' if output == 'F32' else 'NONE'
@@ -1512,6 +1513,7 @@ def gen_conversion16(ctx: ExecuteContext) -> str | None:
             '    return;',
             '  }',
         ]
+    operands_begin = len(lines)
     terms = []
     source_operand, destination_operand = src[0], dst[0]
     if is_vop3:
@@ -1563,11 +1565,22 @@ def gen_conversion16(ctx: ExecuteContext) -> str | None:
     lines += [
         f'  const uint8_t source_bytes = {source_bytes};',
         f'  const uint8_t destination_bytes = {destination_bytes};',
+    ]
+    route_setup = lines[:flags_end] + lines[operands_begin:]
+    lines += [
         f'  amdgpu::arith::execute_float_conversion(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
         f'      flags, modifiers, {destination_operand}, {source_operand}, /*from_double=*/false, /*to_double=*/false,',
         '      source_bytes, destination_bytes);',
     ]
-    return '\n'.join(lines)
+    body = RjArithBody('\n'.join(lines))
+    if arch.startswith('rdna') and (not is_vop3 or arch not in ('rdna1', 'rdna2')):
+        body.native_dpp_complete = True
+        body.native_dpp = '\n'.join(route_setup + [
+            f'  amdgpu::arith::execute_dpp_conversion<{str(source.startswith("F")).lower()}>(*this, wf,',
+            f'      {wave_api(api, 32)}, {wave_api(api, 64)}, flags, modifiers,',
+            f'      {destination_operand}, {source_operand}, source_bytes, destination_bytes);',
+        ]) + '\n'
+    return body
 
 
 def gen_conversion32(ctx: ExecuteContext) -> str | None:
@@ -1634,6 +1647,7 @@ def gen_conversion32(ctx: ExecuteContext) -> str | None:
         + (' | '.join(modifiers) if modifiers else '0u')
         + ';'
     ]
+    route_setup = lines.copy()
     if arch in ('cdna1', 'cdna2', 'rdna1', 'rdna2', 'cdna3', 'cdna4') and not is_vop3:
         result_format = 'F32' if to_float else 'NONE'
         lines += [
@@ -1653,7 +1667,14 @@ def gen_conversion32(ctx: ExecuteContext) -> str | None:
             f'  amdgpu::arith::execute_unary32(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
             f'      flags, modifiers, {dst[0]}, {src[0]});',
         ]
-    return '\n'.join(lines)
+    body = RjArithBody('\n'.join(lines))
+    if arch.startswith('rdna') and (not is_vop3 or arch not in ('rdna1', 'rdna2')):
+        body.native_dpp_complete = True
+        body.native_dpp = '\n'.join(route_setup + [
+            f'  amdgpu::arith::execute_dpp_conversion<{str(not to_float).lower()}>(*this, wf,',
+            f'      {wave_api(api, 32)}, {wave_api(api, 64)}, flags, modifiers, {dst[0]}, {src[0]});',
+        ]) + '\n'
+    return body
 
 
 def gen_conversion64(ctx: ExecuteContext) -> str | None:

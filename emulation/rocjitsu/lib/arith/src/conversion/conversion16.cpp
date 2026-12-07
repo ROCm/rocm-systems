@@ -999,7 +999,7 @@ int rj_arith_v_cvt_f16_i16_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_
       flags, trapsts ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
                      : RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   return convert<rocjitsu::arith::Conversion16::SignedToHalf, true, false, true>(
-      flags, exec_mask, instruction_flags, d, a, true, false, trapsts);
+      flags, exec_mask, instruction_flags, d, a, true, (instruction_flags >> 32) != 0, trapsts);
 }
 
 int rj_arith_v_cvt_f16_i16_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
@@ -1015,7 +1015,7 @@ int rj_arith_v_cvt_f16_i16_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_
       flags, trapsts ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
                      : RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   return convert_wave64<rocjitsu::arith::Conversion16::SignedToHalf, true, false, true>(
-      flags, exec_mask, instruction_flags, d, a, true, false, trapsts);
+      flags, exec_mask, instruction_flags, d, a, true, (instruction_flags >> 32) != 0, trapsts);
 }
 
 int rj_arith_v_cvt_f16_u16_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
@@ -1031,7 +1031,7 @@ int rj_arith_v_cvt_f16_u16_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_
       flags, trapsts ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
                      : RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   return convert<rocjitsu::arith::Conversion16::UnsignedToHalf, true, false, true>(
-      flags, exec_mask, instruction_flags, d, a, true, false, trapsts);
+      flags, exec_mask, instruction_flags, d, a, true, (instruction_flags >> 32) != 0, trapsts);
 }
 
 int rj_arith_v_cvt_f16_u16_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
@@ -1047,7 +1047,7 @@ int rj_arith_v_cvt_f16_u16_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_
       flags, trapsts ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
                      : RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   return convert_wave64<rocjitsu::arith::Conversion16::UnsignedToHalf, true, false, true>(
-      flags, exec_mask, instruction_flags, d, a, true, false, trapsts);
+      flags, exec_mask, instruction_flags, d, a, true, (instruction_flags >> 32) != 0, trapsts);
 }
 
 int rj_arith_v_cvt_i16_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,

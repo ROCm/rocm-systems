@@ -327,6 +327,47 @@ inline void execute_normalized_sdwa(Inst &inst, Wavefront &wave, Unary32Function
   }
 }
 
+// The conversion ABI consumes original lane words, guest format controls and DPP.
+// source_bytes and destination_bytes describe the selected architectural halves.
+template <bool FloatingInput, typename Inst, typename Narrow, typename Wide>
+inline void execute_dpp_conversion(const Inst &inst, Wavefront &wave, Narrow wave32, Wide wave64,
+                                   uint64_t flags, uint64_t modifiers, const Operand &destination,
+                                   const Operand &source, uint8_t source_bytes = 0xf,
+                                   uint8_t destination_bytes = 0xf) {
+  const uint64_t exec = wave.exec();
+  if (!exec) {
+    return;
+  }
+  const auto route = decode_native_dpp(inst, wave);
+  modifiers |= route.descriptor;
+  if constexpr (FloatingInput && !requires { inst.inst_.omod; }) {
+    modifiers |= (inst.dpp_modifiers_.absolute & 1 ? RJ_ARITH_ALU_ABS_A : 0u) |
+                 (inst.dpp_modifiers_.negate & 1 ? RJ_ARITH_ALU_NEG_A : 0u);
+  }
+  RegisterAccess registers(wave);
+  VectorInput32 a(registers, wave, source, route.source_mask, source_bytes);
+  if (wave.instruction_execution_failed()) {
+    return;
+  }
+  const uint64_t stores = route.write_mask & wave.vgpr_write_mask();
+  uint32_t causes = 0;
+  auto convert = [&](uint32_t *const *d, uint64_t) {
+    if constexpr (requires { wave32(flags, uint32_t(exec), modifiers, d, &a.data, &causes); }) {
+      return wave.wf_size() == 32 ? wave32(flags, uint32_t(exec), modifiers, d, &a.data, &causes)
+                                  : wave64(flags, exec, modifiers, d, &a.data, &causes);
+    } else {
+      return wave.wf_size() == 32 ? wave32(flags, uint32_t(exec), modifiers, d, &a.data)
+                                  : wave64(flags, exec, modifiers, d, &a.data);
+    }
+  };
+  if (write_vector32_result(wave, registers, destination, stores, convert,
+                            stores == route.write_mask && destination_bytes == 0xf,
+                            destination_bytes)) {
+    wave.set_trapsts(wave.trapsts() | causes);
+    wave.raise_alu_causes(causes);
+  }
+}
+
 // Convert selected FP16/integer halves, FP32/integer words and FP64 pairs.
 // Pair selectors and byte masks describe layouts; flags describe FP formats.
 // Rejected conversions commit neither destination words nor optional state.
