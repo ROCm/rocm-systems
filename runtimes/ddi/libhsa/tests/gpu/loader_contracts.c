@@ -83,6 +83,39 @@ static void check_segments(const unsigned char *elf, size_t bytes, size_t span,
   REQUIRE(found && writable);
 }
 
+// With automatic agents, a loader-owned address is resolved through the
+// host mapping. The return copy must observe the first copy's published
+// bytes, even though both operations were submitted before the source changed.
+static void copy_host_tail(void *tail) {
+  unsigned char source[64] = {0}, result[64] = {0};
+  hsa_agent_t automatic = {0};
+  hsa_signal_t gate = signal_with_value(1);
+  hsa_signal_t written = signal_with_value(1);
+  hsa_signal_t read_back = signal_with_value(1);
+  CHECK(hsa_amd_profiling_async_copy_enable(true));
+  CHECK(hsa_amd_memory_async_copy(tail, automatic, source, automatic,
+                                  sizeof(source), 1, &gate, written));
+  CHECK(hsa_amd_memory_async_copy(result, automatic, tail, automatic,
+                                  sizeof(result), 1, &written, read_back));
+  REQUIRE(hsa_signal_load_scacquire(written) == 1);
+  REQUIRE(hsa_signal_load_scacquire(read_back) == 1);
+  for (size_t i = 0; i < sizeof(source); ++i)
+    source[i] = (unsigned char)(i + 1);
+  hsa_signal_store_screlease(gate, 0);
+  join(written);
+  join(read_back);
+  REQUIRE(!memcmp(source, result, sizeof(source)));
+  hsa_amd_profiling_async_copy_time_t write_time, read_time;
+  CHECK(hsa_amd_profiling_get_async_copy_time(written, &write_time));
+  CHECK(hsa_amd_profiling_get_async_copy_time(read_back, &read_time));
+  REQUIRE(write_time.end && write_time.start <= write_time.end);
+  REQUIRE(read_time.end && read_time.start <= read_time.end);
+  CHECK(hsa_amd_profiling_async_copy_enable(false));
+  CHECK(hsa_signal_destroy(read_back));
+  CHECK(hsa_signal_destroy(written));
+  CHECK(hsa_signal_destroy(gate));
+}
+
 // Exercise copies between a loader mapping and GPU-only storage in both
 // directions. Keep the executable alive until both completions are observed.
 static void copy_tail(void *tail, hsa_amd_memory_pool_t pool) {
@@ -128,6 +161,7 @@ static void copy_tail(void *tail, hsa_amd_memory_pool_t pool) {
   join(done);
   CHECK(hsa_memory_copy(result, tail, sizeof(result)));
   REQUIRE(!memcmp(result, source, sizeof(result)));
+  copy_host_tail(tail);
   CHECK(hsa_memory_copy(tail, zero, sizeof(zero)));
   CHECK(hsa_signal_destroy(done));
   CHECK(hsa_signal_destroy(gate));
