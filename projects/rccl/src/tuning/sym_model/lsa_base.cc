@@ -12,17 +12,6 @@
 
 #include <cmath>
 
-static double softmin(double x, double ceiling, double softness) {
-  // looks like a smooth version of: min(x, ceiling)
-  return ceiling - softness * std::log1p((std::exp(ceiling / softness) - 1) * std::exp(-x / softness));
-}
-
-static double softplus(double x, double softness) {
-  // looks like a smooth version of: max(0, x)
-  double z = x / softness;
-  return 100.0 <= z ? x : softness * std::log1p(std::exp(z));
-}
-
 #if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
 RCCL_PARAM(SymModel, "SYM_MODEL", 0)
 
@@ -114,8 +103,8 @@ double rcclSymkLsaWithinPeakFactor(enum ncclSymkKernelId kernelId) {
 }
 #endif
 
-bool ncclSymkLsaBaseModel(struct ncclTuningInput_t* input, enum ncclSymkKernelId kernelId, size_t nBytes, int nBlocks,
-                          struct ncclSymkLsaEstimate* estimate) {
+void ncclSymkLsaBaseParamsFor(struct ncclTuningInput_t* input, enum ncclSymkKernelId kernelId, size_t nBytes,
+                              struct ncclSymkLsaBaseParams* params) {
   constexpr double LL_BusFactor = 9; // 2X the bytes, plus some processing, plus no unrolling
 
   struct ncclComm* comm = input->comm;
@@ -180,6 +169,9 @@ bool ncclSymkLsaBaseModel(struct ncclTuningInput_t* input, enum ncclSymkKernelId
     busBytes = (nRanks - 1) * nBytes; // Wrong. Should be nRanks*nBytes but we want to beat non-MC.
     busMultiplier = 0.55 * nRanks;
     break;
+  case ncclSymkKernelId_ReduceScatter_HierLsaLDST:
+    busBytes = (nRanks - 1) * nBytes;
+    break;
   }
 
   bool isTma = ncclSymkTmaKernelMask() >> kernelId & 1;
@@ -231,9 +223,28 @@ bool ncclSymkLsaBaseModel(struct ncclTuningInput_t* input, enum ncclSymkKernelId
   }
 #endif
 
-  double bw = softmin(nBlocks * smBw * busMultiplier, peakBw, smBw);
-  estimate->ctaSelectionTimeUs = baseLat + softplus(busBytes / bw - 1, 1);
+  params->busBytes = busBytes;
+  params->busMultiplier = busMultiplier;
+  params->baseLat = baseLat;
+  params->smBw = smBw;
+  params->peakBw = peakBw;
+  params->softMinExpM1 = ncclSoftMinExpM1(peakBw, smBw);
+}
+
+void ncclSymkLsaBaseEstimate(const struct ncclSymkLsaBaseParams* p, int nBlocks, struct ncclSymkLsaEstimate* estimate,
+                             bool* modeled) {
+  *estimate = {};
+  double bw = ncclSoftMinWithExpM1(nBlocks * p->smBw * p->busMultiplier, p->peakBw, p->smBw, p->softMinExpM1);
+  estimate->ctaSelectionTimeUs = p->baseLat + ncclSoftPlus(p->busBytes / bw - 1, 1);
   estimate->timeUs = static_cast<float>(estimate->ctaSelectionTimeUs);
   estimate->selectionTimeUs = estimate->timeUs;
-  return std::isfinite(estimate->timeUs) && estimate->timeUs > 0.0f;
+  *modeled = std::isfinite(estimate->timeUs) && estimate->timeUs > 0.0f;
+}
+
+ncclResult_t ncclSymkLsaBaseModel(struct ncclTuningInput_t* input, enum ncclSymkKernelId kernelId, size_t nBytes,
+                                  int nBlocks, struct ncclSymkLsaEstimate* estimate, bool* modeled) {
+  struct ncclSymkLsaBaseParams params = {};
+  ncclSymkLsaBaseParamsFor(input, kernelId, nBytes, &params);
+  ncclSymkLsaBaseEstimate(&params, nBlocks, estimate, modeled);
+  return ncclSuccess;
 }

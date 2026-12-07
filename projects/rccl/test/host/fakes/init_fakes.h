@@ -37,12 +37,15 @@
 #include "topo_stubs.h"          // src/graph/*.cc
 #include "transport_stubs.h"     // src/transport/*.cc + src/plugin/net.cc
 #include "transport_net_ib_fakes.h"  // src/transport/net_ib
+#include "net_ib_multiseg_fakes.h"   // src/transport/net_ib_multiseg
 #include "tuning_fakes.h"        // src/graph/tuning.cc
 
 struct ncclComm;
 
 // ncclNetInit/ncclNetInitFromParent live in init-test.cc: they need the full ncclComm/ncclNet_t layout.
 extern ncclResult_t g_ncclNetInitResult;
+// ncclCuMemHostEnable() return value (src/misc/rocmwrap.cc fake); reset to 0.
+extern int g_cuMemHostEnable;
 
 void InstallCommAllocSuccess();
 

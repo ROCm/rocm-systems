@@ -9,6 +9,7 @@
 [![clang-format](https://github.com/ROCm/rocm-systems/actions/workflows/hipfile-clang-format.yml/badge.svg?branch=develop)](https://github.com/ROCm/rocm-systems/actions/workflows/hipfile-clang-format.yml)
 [![cmakelint](https://github.com/ROCm/rocm-systems/actions/workflows/hipfile-cmakelint.yml/badge.svg?branch=develop)](https://github.com/ROCm/rocm-systems/actions/workflows/hipfile-cmakelint.yml)
 [![codespell](https://github.com/ROCm/rocm-systems/actions/workflows/hipfile-codespell.yml/badge.svg?branch=develop)](https://github.com/ROCm/rocm-systems/actions/workflows/hipfile-codespell.yml)
+[![doc8](https://github.com/ROCm/rocm-systems/actions/workflows/hipfile-doc8.yml/badge.svg?branch=develop)](https://github.com/ROCm/rocm-systems/actions/workflows/hipfile-doc8.yml)
 [![pylint](https://github.com/ROCm/rocm-systems/actions/workflows/hipfile-pylint.yml/badge.svg?branch=develop)](https://github.com/ROCm/rocm-systems/actions/workflows/hipfile-pylint.yml)
 [![shellcheck](https://github.com/ROCm/rocm-systems/actions/workflows/hipfile-shellcheck.yml/badge.svg?branch=develop)](https://github.com/ROCm/rocm-systems/actions/workflows/hipfile-shellcheck.yml)
 
@@ -27,10 +28,3 @@ The `amd-develop` branch of [ROCm/HIPIFY](https://github.com/ROCm/HIPIFY) now ha
 support for hipFile. The hipFile changes are not yet in a public release.
 
 A cuFile --> hipFile API map can be found [here](https://github.com/ROCm/HIPIFY/blob/amd-develop/docs/reference/tables/cuFile_API_supported_by_HIP.md)
-
-### fio support
-
-We've created a fork of [axboe/fio](https://github.com/axboe/fio) at
-[ROCm/fio](https://github.com/ROCm/fio). Changes to support a
-libhipfile engine can be found in the `hipFile` branch. We package
-unofficial releases of this branch [here](https://github.com/ROCm/fio/releases).

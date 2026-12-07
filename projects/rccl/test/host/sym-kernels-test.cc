@@ -10,6 +10,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <ostream>
 #include <string>
@@ -17,35 +18,85 @@
 
 #include "ScopedHook.h"
 #include "fakes/devcomm_fakes.h"
+#include "fakes/gin_fakes.h"
 #include "fakes/hip_fakes.h"
 #include "fakes/nccl_fakes.h"
 #include "fakes/param_redirect.h"
 #include "sym_kernels.h"
 
-// Neuter __global__: a real definition needs hipLaunchKernel/__hipRegisterFunction, unavailable under -no-hip-rt.
-#undef __global__
-#define __global__
-
-#include "fakes/sym_kernels_test_stubs.h"
-
-#include SYM_KERNELS_HOST_CC_PATH
-
-#undef __global__
+#include "fakes/sym_kernels_host_include.h"
 
 #include SYM_KERNELS_CC_PATH
 
-#include "SymTdmTestHelpers.h"
+// Link seams for ncclSymkInitOnce (the other tests never call it, so --gc-sections drops these
+// unless a test invokes ncclSymkInitOnce).
+static std::function<ncclResult_t(struct ncclComm*, struct ncclDevCommRequirements*, struct ncclDevComm*, bool,
+                                  uint32_t)>
+    g_devrCommCreateInternal;
 
-// sym_kernels.cc asks for the railed GIN backend; gin_host.cc is not linked into this binary.
-std::function<ncclGinType_t(ncclComm*)> g_railedGinType = [](ncclComm*) { return NCCL_GIN_TYPE_NONE; };
-ncclResult_t ncclGetRailedGinType(struct ncclComm* comm, ncclGinType_t* ginType) {
-  *ginType = g_railedGinType(comm);
+ncclResult_t ncclDevrInitOnce(struct ncclComm*) { return ncclSuccess; }
+
+ncclResult_t ncclDevrCommCreateInternal(struct ncclComm* comm, struct ncclDevCommRequirements* reqs,
+                                        struct ncclDevComm* outDevComm, bool isInternal, uint32_t deviceCodeVersion) {
+  if (g_devrCommCreateInternal) {
+    return g_devrCommCreateInternal(comm, reqs, outDevComm, isInternal, deviceCodeVersion);
+  }
+  return ncclInternalError;
+}
+
+bool ncclNvlsSymmetricMultimemEnabled(struct ncclComm*) { return false; }
+
+ncclTeam_t ncclTeamRail(ncclComm_t comm) { return {comm->nRanks / 2, comm->rank / 2, 2}; }
+
+int64_t ncclParamSymCTAs() { return -2; }
+
+extern "C" {
+int ncclLLA2ACalcSlots(int, int) { return 8; }
+ncclResult_t ncclLLA2ACreateRequirement(int, int, ncclLLA2AHandle_t*, struct ncclDevResourceRequirements* req) {
+  *req = {};
   return ncclSuccess;
 }
+ncclResult_t ncclGinInboxA2ACreateRequirement(ncclTeam_t, int, int, ncclGinInboxA2AHandle*,
+                                              struct ncclDevResourceRequirements* req) {
+  *req = {};
+  return ncclSuccess;
+}
+ncclResult_t ncclGinOutboxCreateRequirement(int, int, ncclGinOutboxHandle*,
+                                            struct ncclDevResourceRequirements* req) {
+  *req = {};
+  return ncclSuccess;
+}
+hipError_t hipGetDevice(int* dev) {
+  *dev = 0;
+  return hipSuccess;
+}
+hipError_t hipDeviceGetAttribute(int* val, hipDeviceAttribute_t, int) {
+  *val = 104;
+  return hipSuccess;
+}
+hipError_t hipOccupancyMaxActiveBlocksPerMultiprocessor(int* numBlocks, const void*, int, size_t) {
+  *numBlocks = 4;
+  return hipSuccess;
+}
+const char* hipGetErrorString(hipError_t) { return "hipError"; }
+}
+
+double ncclTuningGetLsaBw(struct ncclComm*) { return 100.0; }
+double ncclTuningGetGinBw(struct ncclComm*) { return 50.0; }
+double ncclTuningGetGinLat(struct ncclComm*) { return 5.0; }
+double ncclTuningGetSmLatReduceScatterRailA2A(struct ncclComm*, bool) { return 1.0; }
+void ncclTuningGetBusMulReduceScatterRailA2A(struct ncclComm*, bool, double* a, double* b, double* c) {
+  *a = 1.0;
+  *b = 1.0;
+  *c = 1.0;
+}
+int ncclTuningCalcSatBlocksReduceScatterRailA2A(struct ncclComm*, bool) { return 4; }
+
+#include "SymTdmTestHelpers.h"
 
 namespace {
 
-bool KernelBitSet(uint32_t mask, ncclSymkKernelId id) { return (mask >> static_cast<int>(id)) & 1u; }
+bool KernelBitSet(ncclSymkKernelMask mask, ncclSymkKernelId id) { return (mask >> static_cast<int>(id)) & 1u; }
 
 class SymKernelMicrotest : public ::testing::Test {
  protected:
@@ -53,11 +104,15 @@ class SymKernelMicrotest : public ::testing::Test {
     comm_ = std::make_unique<ncclComm>();
     comm_->nRanks = 4;
     comm_->symkState.hasLsaMultimem = false;
+    // Since v2.32.6 ncclSymkMask itself drops every non-Genk kernel without direct NVLink (xGMI on AMD), so a
+    // fully connected comm is the baseline here, as ncclTopoPathAllDirectNVLink reports for one.
+    comm_->isAllDirectNvlink = true;
     for (int i = 0; i < ncclSymkKernelCount; ++i) {
       ncclSymkKernelMaxDynamicSmem[i] = 0;
     }
   }
   void TearDown() override {
+    g_devrCommCreateInternal = nullptr;
     ResetDevcommFakes();
     ResetNcclFakes();
   }
@@ -149,20 +204,20 @@ class SymKernelMaskTest : public SymKernelMicrotest {
 
 TEST_F(SymKernelMaskTest, JustBelow2GB_LLKernelSurvives) {
   size_t nElts = NEltsForBytes((size_t(2) << 30) - NCCL_SYM_KERNEL_CELL_SIZE);
-  uint32_t kmask = ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevSum, kTy, nElts);
+  ncclSymkKernelMask kmask = ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevSum, kTy, nElts);
   EXPECT_TRUE(KernelBitSet(kmask, ncclSymkKernelId_AllReduce_AGxLL_R));
 }
 
 TEST_F(SymKernelMaskTest, At2GB_LLKernelCleared) {
   size_t nElts = NEltsForBytes(size_t(2) << 30);
-  uint32_t kmask = ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevSum, kTy, nElts);
+  ncclSymkKernelMask kmask = ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevSum, kTy, nElts);
   EXPECT_FALSE(KernelBitSet(kmask, ncclSymkKernelId_AllReduce_AGxLL_R));
 }
 
 TEST_F(SymKernelMaskTest, JustBelow2GBUnaligned_AlignUpRoundsUpToLLKernelCleared) {
   // ncclTypeSize(f32) short of 2GB, not 1024-aligned like the case above; only clears if alignUp rounds up.
   size_t nElts = NEltsForBytes((size_t(2) << 30) - ncclTypeSize(kTy));
-  uint32_t kmask = ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevSum, kTy, nElts);
+  ncclSymkKernelMask kmask = ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevSum, kTy, nElts);
   EXPECT_FALSE(KernelBitSet(kmask, ncclSymkKernelId_AllReduce_AGxLL_R));
 }
 
@@ -171,7 +226,7 @@ TEST_F(SymKernelMaskTest, JustBelow64GB_NonLLKernelSurvives) {
   MakeTmaCapableComm();
   ScopedHook loadParam(g_loadParam, SymTmaEnable(1));
   size_t nElts = NEltsForBytes(32 * (size_t(2) << 30) - NCCL_SYM_KERNEL_CELL_SIZE);
-  uint32_t kmask = ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevSum, kTy, nElts, /*symAligned16B=*/true);
+  ncclSymkKernelMask kmask = ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevSum, kTy, nElts, /*symAligned16B=*/true);
   EXPECT_TRUE(KernelBitSet(kmask, ncclSymkKernelId_AllReduce_RSxTmaLD_AGxTmaST));
 }
 
@@ -179,7 +234,7 @@ TEST_F(SymKernelMaskTest, At64GB_EntireMaskZeroed) {
   MakeTmaCapableComm();
   ScopedHook loadParam(g_loadParam, SymTmaEnable(1));
   size_t nElts = NEltsForBytes(32 * (size_t(2) << 30));
-  uint32_t kmask = ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevSum, kTy, nElts, /*symAligned16B=*/true);
+  ncclSymkKernelMask kmask = ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevSum, kTy, nElts, /*symAligned16B=*/true);
   EXPECT_EQ(kmask, 0u);
 }
 
@@ -187,7 +242,7 @@ TEST_F(SymKernelMaskTest, TmaAvailable_ArchCapableAndAligned_TmaKernelSurvives) 
   if (!TmaReachableOnThisBuild()) GTEST_SKIP() << "SDK ships no TDM descriptor header";
   MakeTmaCapableComm();
   ScopedHook loadParam(g_loadParam, SymTmaEnable(1));
-  uint32_t kmask =
+  ncclSymkKernelMask kmask =
       ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevSum, kTy, /*nElts=*/1024, /*symAligned16B=*/true);
   EXPECT_TRUE(KernelBitSet(kmask, ncclSymkKernelId_AllReduce_RSxTmaLD_AGxTmaST));
 }
@@ -195,7 +250,7 @@ TEST_F(SymKernelMaskTest, TmaAvailable_ArchCapableAndAligned_TmaKernelSurvives) 
 TEST_F(SymKernelMaskTest, ArchNotTmaCapable_TmaKernelCleared) {
   MakeTmaIncapableComm();
   ScopedHook loadParam(g_loadParam, SymTmaEnable(1));
-  uint32_t kmask =
+  ncclSymkKernelMask kmask =
       ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevSum, kTy, /*nElts=*/1024, /*symAligned16B=*/true);
   EXPECT_FALSE(KernelBitSet(kmask, ncclSymkKernelId_AllReduce_RSxTmaLD_AGxTmaST));
 }
@@ -203,7 +258,7 @@ TEST_F(SymKernelMaskTest, ArchNotTmaCapable_TmaKernelCleared) {
 TEST_F(SymKernelMaskTest, TmaParamDisabled_TmaKernelCleared) {
   MakeTmaCapableComm();
   ScopedHook loadParam(g_loadParam, SymTmaEnable(0));
-  uint32_t kmask =
+  ncclSymkKernelMask kmask =
       ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevSum, kTy, /*nElts=*/1024, /*symAligned16B=*/true);
   EXPECT_FALSE(KernelBitSet(kmask, ncclSymkKernelId_AllReduce_RSxTmaLD_AGxTmaST));
 }
@@ -211,7 +266,7 @@ TEST_F(SymKernelMaskTest, TmaParamDisabled_TmaKernelCleared) {
 TEST_F(SymKernelMaskTest, NotSymAligned16B_TmaKernelCleared) {
   MakeTmaCapableComm();
   ScopedHook loadParam(g_loadParam, SymTmaEnable(1));
-  uint32_t kmask =
+  ncclSymkKernelMask kmask =
       ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevSum, kTy, /*nElts=*/1024, /*symAligned16B=*/false);
   EXPECT_FALSE(KernelBitSet(kmask, ncclSymkKernelId_AllReduce_RSxTmaLD_AGxTmaST));
 }
@@ -221,7 +276,7 @@ TEST_F(SymKernelMaskTest, NotSymAligned16B_TmaKernelCleared) {
 TEST_F(SymKernelMaskTest, DefaultParam_ArchCapableAndAligned_TmaKernelOfferedAlongsideOthers) {
   if (!TmaReachableOnThisBuild()) GTEST_SKIP() << "SDK ships no TDM descriptor header";
   MakeTmaCapableComm();
-  uint32_t kmask =
+  ncclSymkKernelMask kmask =
       ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevSum, kTy, /*nElts=*/1024, /*symAligned16B=*/true);
   EXPECT_TRUE(KernelBitSet(kmask, ncclSymkKernelId_AllReduce_RSxTmaLD_AGxTmaST));
   for (ncclSymkKernelId id : {ncclSymkKernelId_AllReduce_AGxLL_R, ncclSymkKernelId_AllReduce_RSxLD_AGxST}) {
@@ -263,7 +318,7 @@ TEST_F(SymKernelMaskTest, TmaForced_NonTmaKernelsCleared) {
   if (!TmaReachableOnThisBuild()) GTEST_SKIP() << "SDK ships no TDM descriptor header";
   MakeTmaCapableComm();
   ScopedHook loadParam(g_loadParam, SymTmaEnable(2));
-  uint32_t kmask =
+  ncclSymkKernelMask kmask =
       ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevSum, kTy, /*nElts=*/1024, /*symAligned16B=*/true);
   EXPECT_TRUE(KernelBitSet(kmask, ncclSymkKernelId_AllReduce_RSxTmaLD_AGxTmaST));
   for (ncclSymkKernelId id : kNonTmaAllReduceKernels) {
@@ -276,7 +331,7 @@ TEST_F(SymKernelMaskTest, TmaEnabledNotForced_NonTmaKernelsStillOffered) {
   if (!TmaReachableOnThisBuild()) GTEST_SKIP() << "SDK ships no TDM descriptor header";
   MakeTmaCapableComm();
   ScopedHook loadParam(g_loadParam, SymTmaEnable(1));
-  uint32_t kmask =
+  ncclSymkKernelMask kmask =
       ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevSum, kTy, /*nElts=*/1024, /*symAligned16B=*/true);
   EXPECT_TRUE(KernelBitSet(kmask, ncclSymkKernelId_AllReduce_RSxTmaLD_AGxTmaST));
   for (ncclSymkKernelId id : kNonTmaAllReduceKernels) {
@@ -288,7 +343,7 @@ TEST_F(SymKernelMaskTest, TmaEnabledNotForced_NonTmaKernelsStillOffered) {
 TEST_F(SymKernelMaskTest, TmaForced_ArchNotCapable_NonTmaKernelsSurvive) {
   MakeTmaIncapableComm();
   ScopedHook loadParam(g_loadParam, SymTmaEnable(2));
-  uint32_t kmask =
+  ncclSymkKernelMask kmask =
       ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevSum, kTy, /*nElts=*/1024, /*symAligned16B=*/true);
   EXPECT_FALSE(KernelBitSet(kmask, ncclSymkKernelId_AllReduce_RSxTmaLD_AGxTmaST));
   for (ncclSymkKernelId id : kNonTmaAllReduceKernels) {
@@ -301,7 +356,7 @@ TEST_F(SymKernelMaskTest, TmaForced_ArchNotCapable_NonTmaKernelsSurvive) {
 TEST_F(SymKernelMaskTest, TmaForced_NotSymAligned16B_NonTmaKernelsSurvive) {
   MakeTmaCapableComm();
   ScopedHook loadParam(g_loadParam, SymTmaEnable(2));
-  uint32_t kmask =
+  ncclSymkKernelMask kmask =
       ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevSum, kTy, /*nElts=*/1024, /*symAligned16B=*/false);
   EXPECT_NE(kmask, 0u);
   EXPECT_FALSE(KernelBitSet(kmask, ncclSymkKernelId_AllReduce_RSxTmaLD_AGxTmaST));
@@ -316,13 +371,13 @@ TEST_F(SymKernelMaskTest, TmaForced_AppliesToEachCollectivesOwnTmaKernel) {
   MakeTmaCapableComm();
   ScopedHook loadParam(g_loadParam, SymTmaEnable(2));
 
-  uint32_t agMask =
+  ncclSymkKernelMask agMask =
       ncclSymkMask(comm_.get(), ncclFuncAllGather, ncclDevSum, kTy, /*nElts=*/1024, /*symAligned16B=*/true);
   EXPECT_TRUE(KernelBitSet(agMask, ncclSymkKernelId_AllGather_TmaST));
   EXPECT_FALSE(KernelBitSet(agMask, ncclSymkKernelId_AllGather_ST));
   EXPECT_FALSE(KernelBitSet(agMask, ncclSymkKernelId_AllGather_LL));
 
-  uint32_t rsMask =
+  ncclSymkKernelMask rsMask =
       ncclSymkMask(comm_.get(), ncclFuncReduceScatter, ncclDevSum, kTy, /*nElts=*/1024, /*symAligned16B=*/true);
   EXPECT_TRUE(KernelBitSet(rsMask, ncclSymkKernelId_ReduceScatter_TmaLD));
   EXPECT_FALSE(KernelBitSet(rsMask, ncclSymkKernelId_ReduceScatter_LD));
@@ -336,7 +391,7 @@ TEST_F(SymKernelMaskTest, NeedGinFalse_HasGinTrue_GinKernelClearedNonGinKernelSu
     return t;
   });
   ScopedHook loadParam(g_loadParam, SymGinKernelsEnable(1));
-  uint32_t kmask = ncclSymkMask(comm_.get(), ncclFuncReduceScatter, ncclDevSum, kTy, /*nElts=*/1024);
+  ncclSymkKernelMask kmask = ncclSymkMask(comm_.get(), ncclFuncReduceScatter, ncclDevSum, kTy, /*nElts=*/1024);
   EXPECT_FALSE(KernelBitSet(kmask, ncclSymkKernelId_ReduceScatter_RailA2A_LsaLD));
   EXPECT_TRUE(KernelBitSet(kmask, ncclSymkKernelId_ReduceScatter_LL));
 }
@@ -348,7 +403,7 @@ TEST_F(SymKernelMaskTest, NeedGinFalse_HasGinFalse_GinKernelClearedNonGinKernelS
     return t;
   });
   ScopedHook loadParam(g_loadParam, SymGinKernelsEnable(0));
-  uint32_t kmask = ncclSymkMask(comm_.get(), ncclFuncReduceScatter, ncclDevSum, kTy, /*nElts=*/1024);
+  ncclSymkKernelMask kmask = ncclSymkMask(comm_.get(), ncclFuncReduceScatter, ncclDevSum, kTy, /*nElts=*/1024);
   EXPECT_FALSE(KernelBitSet(kmask, ncclSymkKernelId_ReduceScatter_RailA2A_LsaLD));
   EXPECT_TRUE(KernelBitSet(kmask, ncclSymkKernelId_ReduceScatter_LL));
 }
@@ -360,7 +415,7 @@ TEST_F(SymKernelMaskTest, NeedGinTrue_HasGinTrue_GinKernelSurvivesNonGinKernelCl
     return t;
   });
   ScopedHook loadParam(g_loadParam, SymGinKernelsEnable(1));
-  uint32_t kmask = ncclSymkMask(comm_.get(), ncclFuncReduceScatter, ncclDevSum, kTy, /*nElts=*/1024);
+  ncclSymkKernelMask kmask = ncclSymkMask(comm_.get(), ncclFuncReduceScatter, ncclDevSum, kTy, /*nElts=*/1024);
   EXPECT_TRUE(KernelBitSet(kmask, ncclSymkKernelId_ReduceScatter_RailA2A_LsaLD));
   EXPECT_FALSE(KernelBitSet(kmask, ncclSymkKernelId_ReduceScatter_LL));
 }
@@ -372,8 +427,27 @@ TEST_F(SymKernelMaskTest, NeedGinTrue_HasGinFalse_EverythingCleared) {
     return t;
   });
   ScopedHook loadParam(g_loadParam, SymGinKernelsEnable(0));
-  uint32_t kmask = ncclSymkMask(comm_.get(), ncclFuncReduceScatter, ncclDevSum, kTy, /*nElts=*/1024);
+  ncclSymkKernelMask kmask = ncclSymkMask(comm_.get(), ncclFuncReduceScatter, ncclDevSum, kTy, /*nElts=*/1024);
   EXPECT_EQ(kmask, 0u);
+}
+
+// A window left without GIN segments must not keep the rail kernels: their put
+// would read a null segment table. The default argument still keeps them.
+TEST_F(SymKernelMaskTest, NeedGinTrue_UnregisteredGinWindow_EverythingCleared) {
+  ScopedHook teamLsa(g_ncclTeamLsa, [](ncclComm_t) {
+    ncclTeam_t t{};
+    t.nRanks = 2;
+    return t;
+  });
+  ScopedHook loadParam(g_loadParam, SymGinKernelsEnable(1));
+  ncclSymkKernelMask blocked =
+      ncclSymkMask(comm_.get(), ncclFuncAllGather, ncclDevSum, kTy, /*nElts=*/1024, /*symAligned16B=*/true,
+                   /*ginWindowsUnregistered=*/true);
+  EXPECT_EQ(blocked, 0u);
+  ncclSymkKernelMask kept =
+      ncclSymkMask(comm_.get(), ncclFuncAllGather, ncclDevSum, kTy, /*nElts=*/1024, /*symAligned16B=*/true,
+                   /*ginWindowsUnregistered=*/false);
+  EXPECT_TRUE(KernelBitSet(kept, ncclSymkKernelId_AllGather_RailRing_LsaST));
 }
 
 // Init marks the GIN backend unsupported (Anvil SDMA): the same empty mask as SYM_GIN_KERNELS_ENABLE=0.
@@ -385,7 +459,7 @@ TEST_F(SymKernelMaskTest, NeedGinTrue_GinBackendUnsupported_EverythingCleared) {
   });
   ScopedHook loadParam(g_loadParam, SymGinKernelsEnable(1));
   comm_->symkState.ginBackendUnsupported = true;
-  uint32_t kmask = ncclSymkMask(comm_.get(), ncclFuncReduceScatter, ncclDevSum, kTy, /*nElts=*/1024);
+  ncclSymkKernelMask kmask = ncclSymkMask(comm_.get(), ncclFuncReduceScatter, ncclDevSum, kTy, /*nElts=*/1024);
   EXPECT_EQ(kmask, 0u);
 }
 
@@ -399,62 +473,68 @@ TEST_F(SymKernelMicrotest, GinBackendUnsupported_OnlyForAnvilSdma) {
 
 TEST_F(SymKernelMaskTest, HasLsaMultimemTrue_STMCKernelSurvives) {
   comm_->symkState.hasLsaMultimem = true;
-  uint32_t kmask = ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevSum, kTy, /*nElts=*/1024);
+  ncclSymkKernelMask kmask = ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevSum, kTy, /*nElts=*/1024);
   EXPECT_TRUE(KernelBitSet(kmask, ncclSymkKernelId_AllReduce_AGxLLMC_R));
 }
 
 TEST_F(SymKernelMaskTest, HasLsaMultimemFalse_STMCKernelCleared) {
-  uint32_t kmask = ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevSum, kTy, /*nElts=*/1024);
+  ncclSymkKernelMask kmask = ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevSum, kTy, /*nElts=*/1024);
   EXPECT_FALSE(KernelBitSet(kmask, ncclSymkKernelId_AllReduce_AGxLLMC_R));
 }
 
 TEST_F(SymKernelMaskTest, HasLDMC_ValidRedAndType_Survives) {
   comm_->symkState.hasLsaMultimem = true;
-  uint32_t kmask = ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevSum, ncclFloat16, /*nElts=*/1024);
+  ncclSymkKernelMask kmask = ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevSum, ncclFloat16, /*nElts=*/1024);
   EXPECT_TRUE(KernelBitSet(kmask, ncclSymkKernelId_AllReduce_RSxLDMC_AGxSTMC));
 }
 
-TEST_F(SymKernelMaskTest, HasLDMC_F16Type_MinMaxRed_Survives) {
+// hasLDMC accepts MinMax for f16, but since v2.32.6 ncclSymkMask also applies the reduction support set: the
+// non-Genk kernels implement only Sum (and PostDiv for ReduceScatter), and the Genk kernels that take MinMax
+// are not built on AMD, so the whole mask goes.
+TEST_F(SymKernelMaskTest, HasLDMC_F16Type_MinMaxRed_ClearedByReduceSupport) {
   comm_->symkState.hasLsaMultimem = true;
-  uint32_t kmask = ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevMinMax, ncclFloat16, /*nElts=*/1024);
-  EXPECT_TRUE(KernelBitSet(kmask, ncclSymkKernelId_AllReduce_RSxLDMC_AGxSTMC));
+  ncclSymkKernelMask kmask = ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevMinMax, ncclFloat16, /*nElts=*/1024);
+  EXPECT_FALSE(KernelBitSet(kmask, ncclSymkKernelId_AllReduce_RSxLDMC_AGxSTMC));
+  EXPECT_EQ(kmask & ~ncclGenkKernelMask(), 0u);
 }
 
 TEST_F(SymKernelMaskTest, HasLDMC_UnsupportedRed_Cleared) {
   comm_->symkState.hasLsaMultimem = true;
-  uint32_t kmask = ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevProd, ncclFloat16, /*nElts=*/1024);
+  ncclSymkKernelMask kmask = ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevProd, ncclFloat16, /*nElts=*/1024);
   EXPECT_FALSE(KernelBitSet(kmask, ncclSymkKernelId_AllReduce_RSxLDMC_AGxSTMC));
 }
 
 TEST_F(SymKernelMaskTest, HasLDMC_F8Type_CompCapBelowBoundary_Cleared) {
   comm_->symkState.hasLsaMultimem = true;
   comm_->compCap = 99;
-  uint32_t kmask = ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevSum, ncclFloat8e4m3, /*nElts=*/1024);
+  ncclSymkKernelMask kmask = ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevSum, ncclFloat8e4m3, /*nElts=*/1024);
   EXPECT_FALSE(KernelBitSet(kmask, ncclSymkKernelId_AllReduce_RSxLDMC_AGxSTMC));
 }
 
 TEST_F(SymKernelMaskTest, HasLDMC_F8Type_CompCapAtBoundary_Survives) {
   comm_->symkState.hasLsaMultimem = true;
   comm_->compCap = 100;
-  uint32_t kmask = ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevSum, ncclFloat8e4m3, /*nElts=*/1024);
+  ncclSymkKernelMask kmask = ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevSum, ncclFloat8e4m3, /*nElts=*/1024);
   EXPECT_TRUE(KernelBitSet(kmask, ncclSymkKernelId_AllReduce_RSxLDMC_AGxSTMC));
 }
 
 TEST_F(SymKernelMaskTest, HasLDMC_F32Type_ValidRed_Survives) {
   comm_->symkState.hasLsaMultimem = true;
-  uint32_t kmask = ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevSum, ncclFloat32, /*nElts=*/1024);
+  ncclSymkKernelMask kmask = ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevSum, ncclFloat32, /*nElts=*/1024);
   EXPECT_TRUE(KernelBitSet(kmask, ncclSymkKernelId_AllReduce_RSxLDMC_AGxSTMC));
 }
 
 // f32/f64 do not accept ncclDevMinMax, unlike the int/f16/bf16 and f8 cases above.
 TEST_F(SymKernelMaskTest, HasLDMC_F32Type_MinMaxRed_Cleared) {
   comm_->symkState.hasLsaMultimem = true;
-  uint32_t kmask = ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevMinMax, ncclFloat32, /*nElts=*/1024);
+  ncclSymkKernelMask kmask = ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevMinMax, ncclFloat32, /*nElts=*/1024);
   EXPECT_FALSE(KernelBitSet(kmask, ncclSymkKernelId_AllReduce_RSxLDMC_AGxSTMC));
 }
 
 // ncclDevSumPostDiv (avg) is a real shipping combination (generate.py emits ReduceScatter-avg kernels)
 // but was otherwise untested through hasLDMC; one case per type group, reusing the f8 compCap gate.
+// Probed on ReduceScatter: since v2.32.6 the mask drops AllReduce kernels for PostDiv, which only
+// ReduceScatter implements.
 struct HasLDMCPostDivCase {
   std::string name;
   ncclDataType_t ty;
@@ -471,8 +551,9 @@ TEST_P(SymKernelHasLDMCPostDivTest, MatchesExpectedLDMCBit) {
   const HasLDMCPostDivCase& c = GetParam();
   comm_->symkState.hasLsaMultimem = true;
   comm_->compCap = c.compCap;
-  uint32_t kmask = ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevSumPostDiv, c.ty, /*nElts=*/1024);
-  EXPECT_EQ(KernelBitSet(kmask, ncclSymkKernelId_AllReduce_RSxLDMC_AGxSTMC), c.expectLDMC);
+  ncclSymkKernelMask kmask =
+      ncclSymkMask(comm_.get(), ncclFuncReduceScatter, ncclDevSumPostDiv, c.ty, /*nElts=*/1024);
+  EXPECT_EQ(KernelBitSet(kmask, ncclSymkKernelId_ReduceScatter_LDMC), c.expectLDMC);
 }
 
 const std::vector<HasLDMCPostDivCase>& HasLDMCPostDivCases() {
@@ -490,11 +571,30 @@ INSTANTIATE_TEST_SUITE_P(SymHasLDMCPostDivCases, SymKernelHasLDMCPostDivTest,
                          [](const ::testing::TestParamInfo<HasLDMCPostDivCase>& info) { return info.param.name; });
 
 TEST_F(SymKernelMaskTest, AllGather_AGKernelSurvives) {
-  uint32_t kmask = ncclSymkMask(comm_.get(), ncclFuncAllGather, ncclDevSum, kTy, /*nElts=*/1024);
+  ncclSymkKernelMask kmask = ncclSymkMask(comm_.get(), ncclFuncAllGather, ncclDevSum, kTy, /*nElts=*/1024);
   EXPECT_TRUE(KernelBitSet(kmask, ncclSymkKernelId_AllGather_ST));
 }
 
 // ---- Hierarchical AllGather: packages found in peerInfo, and the mask gate ----
+
+TEST_F(SymKernelMicrotest, AgHierLimits_UnsetEnvKeepsTheDefaults) {
+  EXPECT_EQ(ncclSymkAgHierMaxBlocksLimit(), ncclSymkAgHierMaxBlocks);
+  EXPECT_EQ(ncclSymkAgHierMaxChunkBytesLimit(), ncclSymkAgHierMaxChunkBytes);
+}
+
+TEST_F(SymKernelMicrotest, AgHierLimits_EnvOverridesAndClamps) {
+  g_loadParam = ParamOverride({{"SYM_AG_HIER_CTAS", 96}, {"SYM_AG_HIER_CHUNK_BYTES", 64 << 10}});
+  EXPECT_EQ(ncclSymkAgHierMaxBlocksLimit(), 96);
+  EXPECT_EQ(ncclSymkAgHierMaxChunkBytesLimit(), size_t(64 << 10));
+
+  g_loadParam = ParamOverride({{"SYM_AG_HIER_CTAS", 10000}, {"SYM_AG_HIER_CHUNK_BYTES", int64_t(1) << 40}});
+  EXPECT_EQ(ncclSymkAgHierMaxBlocksLimit(), MAXCHANNELS);
+  EXPECT_EQ(ncclSymkAgHierMaxChunkBytesLimit(), size_t(1) << 30);
+
+  g_loadParam = ParamOverride({{"SYM_AG_HIER_CTAS", 0}, {"SYM_AG_HIER_CHUNK_BYTES", -1}});
+  EXPECT_EQ(ncclSymkAgHierMaxBlocksLimit(), ncclSymkAgHierMaxBlocks);
+  EXPECT_EQ(ncclSymkAgHierMaxChunkBytesLimit(), ncclSymkAgHierMaxChunkBytes);
+}
 
 // A package is a run of consecutive ranks on one physical device, and every package must be the same size.
 TEST_F(SymKernelMicrotest, HierScaleInSize_EqualRunsOfConsecutiveRanksPerDevice) {
@@ -522,7 +622,7 @@ TEST_F(SymKernelMicrotest, HierScaleInSize_EqualRunsOfConsecutiveRanksPerDevice)
   comm_->peerInfo = nullptr;
 }
 
-TEST_F(SymKernelMaskTest, HierLsaST_OnlyOnGfx1250PartitionModeWithTwoOrMorePackages) {
+TEST_F(SymKernelMaskTest, HierKernels_OnlyOnGfx1250PartitionModeWithTwoOrMorePackages) {
   struct {
     const char* name;
     bool gfx1250;
@@ -542,28 +642,83 @@ TEST_F(SymKernelMaskTest, HierLsaST_OnlyOnGfx1250PartitionModeWithTwoOrMorePacka
     }
     comm_->hasMloPart = c.hasMloPart;
     comm_->symkState.kcomm.hierScaleInSize = c.scaleIn;
-    uint32_t kmask = ncclSymkMask(comm_.get(), ncclFuncAllGather, ncclDevSum, kTy, /*nElts=*/1024);
+    ncclSymkKernelMask kmask = ncclSymkMask(comm_.get(), ncclFuncAllGather, ncclDevSum, kTy, /*nElts=*/1024);
     EXPECT_EQ(KernelBitSet(kmask, ncclSymkKernelId_AllGather_HierLsaST), c.offered) << c.name;
     EXPECT_EQ(KernelBitSet(kmask, ncclSymkKernelId_AllGather_HierLsaTmaST), c.offered && TmaReachableOnThisBuild())
         << c.name;
     EXPECT_TRUE(KernelBitSet(kmask, ncclSymkKernelId_AllGather_ST)) << c.name;
+    // The hierarchical ReduceScatter has the same gate, and is sum only.
+    ncclSymkKernelMask rsSum = ncclSymkMask(comm_.get(), ncclFuncReduceScatter, ncclDevSum, kTy, /*nElts=*/1024);
+    EXPECT_EQ(KernelBitSet(rsSum, ncclSymkKernelId_ReduceScatter_HierLsaLDST), c.offered) << c.name;
+    ncclSymkKernelMask rsAvg = ncclSymkMask(comm_.get(), ncclFuncReduceScatter, ncclDevSumPostDiv, kTy, /*nElts=*/1024);
+    EXPECT_FALSE(KernelBitSet(rsAvg, ncclSymkKernelId_ReduceScatter_HierLsaLDST)) << c.name;
   }
 }
 
+// Blocks step up at 16 and 64 MiB of bus bytes. The chunk drops to the small one below 512 KiB per block, and never
+// exceeds what the slots were sized for.
+TEST_F(SymKernelMicrotest, RsHierLaunch_BlocksAndChunkSize) {
+  EXPECT_EQ(ncclSymkRsHierLaunchBlocks(4, (size_t(4) << 20) - 1), 64);
+  EXPECT_EQ(ncclSymkRsHierLaunchBlocks(4, size_t(4) << 20), 80);
+  EXPECT_EQ(ncclSymkRsHierLaunchBlocks(4, (size_t(16) << 20) - 1), 80);
+  EXPECT_EQ(ncclSymkRsHierLaunchBlocks(4, size_t(16) << 20), ncclSymkRsHierMaxBlocks);
+
+  comm_->symkState.kcomm.rsHierChunkSize = ncclSymkRsHierMaxChunkBytes;
+  EXPECT_EQ(ncclSymkRsHierLaunchChunkSize(comm_.get(), ncclSymkRsHierChunkSwitchBlockBytes - 1),
+            ncclSymkRsHierMinChunkBytes);
+  EXPECT_EQ(ncclSymkRsHierLaunchChunkSize(comm_.get(), ncclSymkRsHierChunkSwitchBlockBytes),
+            ncclSymkRsHierMaxChunkBytes);
+  comm_->symkState.kcomm.rsHierChunkSize = 16 << 10;  // slots shrunk to fit many packages
+  EXPECT_EQ(ncclSymkRsHierLaunchChunkSize(comm_.get(), 0), 16u << 10);
+}
+
+// The mask drops the hierarchical kernels across LSA teams, so the groups that open their window must be 0 too.
+TEST_F(SymKernelMaskTest, HierGroups_LsaTeamSmallerThanTheComm_NoGroups) {
+  SetTdmCapableArch(comm_.get());
+  comm_->hasMloPart = true;
+  comm_->symkState.kcomm.hierScaleInSize = 2;
+  ScopedHook teamLsa(g_ncclTeamLsa, [](ncclComm_t) {
+    ncclTeam_t t{};
+    t.nRanks = 4;
+    return t;
+  });
+  EXPECT_EQ(ncclSymkHierGroups(comm_.get()), 2);
+  comm_->nRanks = 8;
+  EXPECT_EQ(ncclSymkHierGroups(comm_.get()), 0);
+}
+
 TEST_F(SymKernelMaskTest, UnsupportedCollective_EntireMaskZeroed) {
-  uint32_t kmask = ncclSymkMask(comm_.get(), ncclFuncBroadcast, ncclDevSum, kTy, /*nElts=*/1024);
+  ncclSymkKernelMask kmask = ncclSymkMask(comm_.get(), ncclFuncGather, ncclDevSum, kTy, /*nElts=*/1024);
   EXPECT_EQ(kmask, 0u);
+}
+
+// Broadcast and Reduce have only Genk kernels (v2.32.6), which NCCL_SYM_GENK_ENABLE leaves off and AMD never builds.
+TEST_F(SymKernelMaskTest, GenkOnlyCollectives_GenkDisabled_EntireMaskZeroed) {
+  EXPECT_EQ(ncclParamSymGenkEnable(), 0);
+  EXPECT_EQ(ncclSymkMask(comm_.get(), ncclFuncBroadcast, ncclDevSum, kTy, /*nElts=*/1024), 0u);
+  EXPECT_EQ(ncclSymkMask(comm_.get(), ncclFuncReduce, ncclDevSum, kTy, /*nElts=*/1024), 0u);
+}
+
+// The direct-NVLink (xGMI) gate moved from ncclSymkAvailable into the mask in v2.32.6; only Genk may survive it.
+TEST_F(SymKernelMaskTest, NotAllDirectNvlink_EveryNonGenkKernelCleared) {
+  comm_->symmetricSupport = true;
+  ASSERT_TRUE(ncclSymkAvailable(comm_.get(), ncclFuncAllReduce, ncclDevSum, kTy, /*nElts=*/1024));
+  comm_->isAllDirectNvlink = false;
+  for (ncclFunc_t coll : {ncclFuncAllReduce, ncclFuncAllGather, ncclFuncReduceScatter}) {
+    EXPECT_EQ(ncclSymkMask(comm_.get(), coll, ncclDevSum, kTy, /*nElts=*/1024) & ~ncclGenkKernelMask(), 0u) << coll;
+  }
+  EXPECT_FALSE(ncclSymkAvailable(comm_.get(), ncclFuncAllReduce, ncclDevSum, kTy, /*nElts=*/1024));
 }
 
 TEST_F(SymKernelMaskTest, ReduceScatterNRanksMultiplier_JustBelowPerRank2GB_LLKernelSurvives) {
   size_t nElts = NEltsForBytes((size_t(2) << 30) / comm_->nRanks - NCCL_SYM_KERNEL_CELL_SIZE);
-  uint32_t kmask = ncclSymkMask(comm_.get(), ncclFuncReduceScatter, ncclDevSum, kTy, nElts);
+  ncclSymkKernelMask kmask = ncclSymkMask(comm_.get(), ncclFuncReduceScatter, ncclDevSum, kTy, nElts);
   EXPECT_TRUE(KernelBitSet(kmask, ncclSymkKernelId_ReduceScatter_LL));
 }
 
 TEST_F(SymKernelMaskTest, ReduceScatterNRanksMultiplier_AtPerRank2GB_LLKernelCleared) {
   size_t nElts = NEltsForBytes((size_t(2) << 30) / comm_->nRanks);
-  uint32_t kmask = ncclSymkMask(comm_.get(), ncclFuncReduceScatter, ncclDevSum, kTy, nElts);
+  ncclSymkKernelMask kmask = ncclSymkMask(comm_.get(), ncclFuncReduceScatter, ncclDevSum, kTy, nElts);
   EXPECT_FALSE(KernelBitSet(kmask, ncclSymkKernelId_ReduceScatter_LL));
 }
 
@@ -588,14 +743,186 @@ TEST_F(SymKernelMicrotest, KernelIdIsLL_OnlyTheLLKernels) {
 
 // ---- ncclSymkAvailable/ncclSymkImplemented: the (coll,red,ty) support set independent of the generated switch ----
 
-// Dropping "&& ty != ncclFloat64" here would wrongly implement this pair; nothing else here would catch it.
-TEST_F(SymKernelMicrotest, SymkImplemented_AllReduceFloat64_NotImplemented) {
-  EXPECT_FALSE(ncclSymkImplemented(ncclFuncAllReduce, ncclDevSum, ncclFloat64));
+// Dropping "&& ty != ncclFloat64" here would wrongly implement this pair for the non-Genk kernels.
+// Since v2.32.6 ncclSymkImplemented is the union with the Genk kernels, which take any type for Sum, so the f64
+// gate lives in ncclSymkOtherReduceImplemented and is enforced by ncclSymkMask.
+TEST_F(SymKernelMicrotest, SymkOtherReduceImplemented_AllReduceFloat64_NotImplemented) {
+  EXPECT_FALSE(ncclSymkOtherReduceImplemented(ncclDevSum, ncclFloat64, ncclFuncAllReduce));
+  EXPECT_TRUE(ncclSymkOtherReduceImplemented(ncclDevSum, ncclFloat32, ncclFuncAllReduce));
+  EXPECT_TRUE(ncclSymkImplemented(ncclFuncAllReduce, ncclDevSum, ncclFloat64)) << "Genk covers Sum on any type";
+  EXPECT_EQ(ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevSum, ncclFloat64, /*nElts=*/1024) &
+                ~ncclGenkKernelMask(),
+            0u);
 }
 
 TEST_F(SymKernelMicrotest, SymkAvailable_AllReduceFloat64_NotAvailable) {
-  comm_->isAllDirectNvlink = true;
+  comm_->symmetricSupport = true;  // otherwise the first guard answers before f64 is considered
+  ASSERT_TRUE(ncclSymkAvailable(comm_.get(), ncclFuncAllReduce, ncclDevSum, ncclFloat32, /*nElts=*/1024));
   EXPECT_FALSE(ncclSymkAvailable(comm_.get(), ncclFuncAllReduce, ncclDevSum, ncclFloat64, /*nElts=*/1024));
+}
+
+// An all-direct-link comm without symmetric memory is not offered the symmetric kernels.
+TEST_F(SymKernelMicrotest, SymkAvailable_NoSymmetricSupport_NotAvailable) {
+  comm_->isAllDirectNvlink = true;
+  comm_->symmetricSupport = 0;
+  EXPECT_FALSE(ncclSymkAvailable(comm_.get(), ncclFuncAllGather, ncclDevSum, ncclFloat32, /*nElts=*/1024));
+}
+
+// The same comm with symmetric support is offered them, so the flag alone makes the difference.
+TEST_F(SymKernelMicrotest, SymkAvailable_SymmetricSupport_Available) {
+  comm_->isAllDirectNvlink = true;
+  comm_->symmetricSupport = 1;
+  EXPECT_TRUE(ncclSymkAvailable(comm_.get(), ncclFuncAllGather, ncclDevSum, ncclFloat32, /*nElts=*/1024));
+}
+
+// NCCL v2.32.6 (GitHub #2447): generate.py emits avg (SumPostDiv) kernels only for ReduceScatter. Offering symk for
+// AllReduce avg leaves ncclSymkGetKernelIndex() at -1, and the launch failed with an unhandled HIP/CUDA error.
+// Every non-Genk kernel the mask keeps for a (red,ty) must have a generated kernel to launch.
+TEST_F(SymKernelMicrotest, SymkAvailable_AllReduceAvg_NotAvailable) {
+  comm_->symmetricSupport = true;
+  for (ncclDataType_t ty : {ncclFloat32, ncclFloat16, ncclBfloat16, ncclFloat8e4m3, ncclFloat8e5m2}) {
+    // In-test control: the fixture does offer symk for AllReduce sum and ReduceScatter avg.
+    ASSERT_TRUE(ncclSymkAvailable(comm_.get(), ncclFuncAllReduce, ncclDevSum, ty, /*nElts=*/1024)) << ty;
+    ASSERT_TRUE(ncclSymkAvailable(comm_.get(), ncclFuncReduceScatter, ncclDevSumPostDiv, ty, /*nElts=*/1024)) << ty;
+
+    EXPECT_FALSE(ncclSymkAvailable(comm_.get(), ncclFuncAllReduce, ncclDevSumPostDiv, ty, /*nElts=*/1024)) << ty;
+    ncclSymkKernelMask kmask = ncclSymkMask(comm_.get(), ncclFuncAllReduce, ncclDevSumPostDiv, ty, /*nElts=*/1024);
+    for (int id = 0; id < ncclSymkKernelId_Count; id++) {
+      if (!KernelBitSet(kmask, (ncclSymkKernelId)id) || KernelBitSet(ncclGenkKernelMask(), (ncclSymkKernelId)id)) {
+        continue;
+      }
+      EXPECT_GE(ncclSymkGetKernelIndex((ncclSymkKernelId)id, ncclDevSumPostDiv, ty), 0)
+          << ncclSymkKernelIdToString(id) << " offered for AllReduce avg, ty " << ty;
+    }
+  }
+}
+
+// HIP builds no AlltoAll_LL kernel (it is inline PTX), so the symmetric path must never be offered for AlltoAll, even
+// once init has provisioned scratch and the mask would keep the kernel.
+TEST_F(SymKernelMicrotest, SymkImplemented_AlltoAll_NotImplementedOnHip) {
+  comm_->symmetricSupport = true;
+  comm_->symkState.initialized = true;
+  comm_->symkState.alltoAllLLProvisionBytes = 1 << 20;
+  ASSERT_TRUE(KernelBitSet(ncclSymkMask(comm_.get(), ncclFuncAlltoAll, /*red=*/0, ncclUint8, /*nElts=*/1024),
+                           ncclSymkKernelId_AlltoAll_LL));
+  EXPECT_FALSE(ncclSymkImplemented(ncclFuncAlltoAll, /*red=*/0, ncclUint8));
+  EXPECT_FALSE(ncclSymkAvailable(comm_.get(), ncclFuncAlltoAll, /*red=*/0, ncclUint8, /*nElts=*/1024));
+}
+
+// Forcing AlltoAll_LL (NCCL_SYM_KERNEL or a tuner) must not make init provision scratch or GIN for a kernel HIP
+// never builds, but the force must still be reported so enqueue rejects the AlltoAll instead of silently falling back.
+TEST_F(SymKernelMicrotest, AlltoAllLLForced_ForcedOnHip_ProvisionsNothing) {
+  const int tuningFunc = ncclTuningFuncIndex(ncclFuncAlltoAll);
+  comm_->tuningContext.forced[tuningFunc] = 1;
+  comm_->tuningContext.enabled[NCCL_TUNING_SYM_KERNEL_ID_OFFSET + ncclSymkKernelId_AlltoAll_LL][tuningFunc] = 1;
+  EXPECT_TRUE(ncclSymkAlltoAllLLForced(comm_.get()));
+  EXPECT_EQ(ncclSymkAlltoAllLLProvisionBytes(comm_.get()), 0u);
+}
+
+// ---- ncclSymkInitOnce: non-GIN / non-RMA fallback when all ranks agree a NIC is unusable ----
+
+namespace {
+
+int CountResourceReqs(const struct ncclDevResourceRequirements* head) {
+  int n = 0;
+  for (const struct ncclDevResourceRequirements* p = head; p != nullptr; p = p->next) ++n;
+  return n;
+}
+
+const struct ncclDevResourceRequirements* TailResourceReq(const struct ncclDevResourceRequirements* head) {
+  if (!head) return nullptr;
+  while (head->next) head = head->next;
+  return head;
+}
+
+}  // namespace
+
+TEST_F(SymKernelMicrotest, SymkInitOnce_GinDisabledFallsBackToNonGinAndDisablesRma) {
+  comm_->nRanks = 4;
+  comm_->globalGinSupport = NCCL_GIN_CONNECTION_FULL;
+  comm_->globalRmaProxySupport = true;
+  comm_->config.minCTAs = 1;
+  comm_->config.maxCTAs = 4;
+  ScopedHook lsaHook(g_ncclTeamLsa, [](ncclComm_t) -> ncclTeam_t { return {2, 0, 1}; });
+  ScopedHook loadParam(g_loadParam, SymGinKernelsEnable(1));
+
+  int calls = 0;
+  const struct ncclDevResourceRequirements* firstTail = nullptr;
+  int firstReqCount = 0;
+  g_devrCommCreateInternal = [&](struct ncclComm* comm, struct ncclDevCommRequirements* reqs, struct ncclDevComm*,
+                                 bool isInternal, uint32_t) -> ncclResult_t {
+    ++calls;
+    EXPECT_TRUE(isInternal);
+    if (calls == 1) {
+      EXPECT_NE(reqs->ginConnectionType, NCCL_GIN_CONNECTION_NONE);
+      EXPECT_GT(reqs->barrierCount, 0);
+      firstReqCount = CountResourceReqs(reqs->resourceRequirementsList);
+      firstTail = TailResourceReq(reqs->resourceRequirementsList);
+      EXPECT_GT(firstReqCount, 1);
+      comm->globalGinSupport = NCCL_GIN_CONNECTION_NONE;
+      return ncclInvalidUsage;
+    }
+    EXPECT_EQ(reqs->ginConnectionType, NCCL_GIN_CONNECTION_NONE);
+    EXPECT_FALSE(reqs->ginStrongSignalsRequired);
+    EXPECT_FALSE(reqs->ginVaSignalsRequired);
+    EXPECT_EQ(reqs->barrierCount, 0);
+    EXPECT_FALSE(comm->globalRmaProxySupport);
+    EXPECT_EQ(CountResourceReqs(reqs->resourceRequirementsList), 1);
+    EXPECT_EQ(reqs->resourceRequirementsList, firstTail);
+    return ncclSuccess;
+  };
+
+  EXPECT_EQ(ncclSymkInitOnce(comm_.get()), ncclSuccess);
+  EXPECT_EQ(calls, 2);
+  EXPECT_TRUE(comm_->symkState.initialized);
+  EXPECT_TRUE(comm_->symkState.ginBackendUnsupported);
+  EXPECT_FALSE(comm_->globalRmaProxySupport);
+}
+
+TEST_F(SymKernelMicrotest, SymkInitOnce_RmaDisabledOnNonGinFallsBackAndRetries) {
+  comm_->nRanks = 4;
+  comm_->globalGinSupport = NCCL_GIN_CONNECTION_NONE;
+  comm_->globalRmaProxySupport = true;
+  ScopedHook lsaHook(g_ncclTeamLsa, [](ncclComm_t) -> ncclTeam_t { return {2, 0, 1}; });
+  ScopedHook loadParam(g_loadParam, SymGinKernelsEnable(0));
+
+  int calls = 0;
+  g_devrCommCreateInternal = [&](struct ncclComm* comm, struct ncclDevCommRequirements* reqs, struct ncclDevComm*,
+                                 bool, uint32_t) -> ncclResult_t {
+    ++calls;
+    EXPECT_EQ(reqs->ginConnectionType, NCCL_GIN_CONNECTION_NONE);
+    if (calls == 1) {
+      comm->globalRmaProxySupport = false;
+      return ncclInvalidUsage;
+    }
+    EXPECT_FALSE(comm->globalRmaProxySupport);
+    return ncclSuccess;
+  };
+
+  EXPECT_EQ(ncclSymkInitOnce(comm_.get()), ncclSuccess);
+  EXPECT_EQ(calls, 2);
+  EXPECT_TRUE(comm_->symkState.initialized);
+}
+
+TEST_F(SymKernelMicrotest, SymkInitOnce_OtherInvalidUsagePropagatesWithoutRetry) {
+  comm_->nRanks = 4;
+  comm_->globalGinSupport = NCCL_GIN_CONNECTION_FULL;
+  comm_->globalRmaProxySupport = true;
+  comm_->config.minCTAs = 1;
+  comm_->config.maxCTAs = 4;
+  ScopedHook lsaHook(g_ncclTeamLsa, [](ncclComm_t) -> ncclTeam_t { return {2, 0, 1}; });
+  ScopedHook loadParam(g_loadParam, SymGinKernelsEnable(1));
+
+  int calls = 0;
+  g_devrCommCreateInternal = [&](struct ncclComm*, struct ncclDevCommRequirements*, struct ncclDevComm*, bool,
+                                 uint32_t) -> ncclResult_t {
+    ++calls;
+    return ncclInvalidUsage;
+  };
+
+  EXPECT_EQ(ncclSymkInitOnce(comm_.get()), ncclInvalidUsage);
+  EXPECT_EQ(calls, 1);
+  EXPECT_FALSE(comm_->symkState.initialized);
 }
 
 }  // namespace

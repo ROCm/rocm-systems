@@ -39,7 +39,7 @@ template <int Width, int Operands, typename Call> void check_selection_omod(Call
             for (int reg : {0, 2, 4}) {
               write_fp(r.v + reg, 0, Width, bits);
             }
-            uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS |
+            uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT |
                              RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | rounding | saturation;
             int result;
             if constexpr (Operands == 3) {
@@ -78,7 +78,7 @@ template <int Width, int Operands, typename Call> void check_selection_omod_nan(
         for (int reg : {0, 2, 4}) {
           write_fp(r.v + reg, 0, Width, nan);
         }
-        uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS |
+        uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT |
                          RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | rounding;
         int result;
         if constexpr (Operands == 3) {
@@ -99,7 +99,7 @@ template <int Width, int Operands, typename Call> void check_selection_omod_nan(
 // halves; ordinary FP16 instructions preserve the unselected half.
 template <int Width, int Lanes, int Operands, bool Packed = false, typename Call,
           typename Reference>
-void check_selection(Call call, Reference reference) {
+void check_selection(Call call, Reference reference, bool compatibility_status = false) {
   static_assert(Width == 16 || Width == 32 || Width == 64);
   static_assert(Lanes == 32 || Lanes == 64);
   static_assert(Operands == 2 || Operands == 3);
@@ -174,8 +174,12 @@ void check_selection(Call call, Reference reference) {
             uint32_t fp_status = 0x80000000U;
             int error =
                 invoke(cpu | semantics, exec_mask, mode, &result, aliasing_offset, &fp_status);
-            EXPECT_EQ(fp_status, 0x80000000U);
-            if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+            if (compatibility_status && semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY) {
+              EXPECT_EQ(fp_status & 0x80000000U, 0x80000000U);
+            } else {
+              EXPECT_EQ(fp_status, 0x80000000U);
+            }
+            if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
               EXPECT_EQ(error, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
               result.expect_preserved(input, 0, 0);
               continue;

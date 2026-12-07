@@ -20,6 +20,7 @@ For the broader design rationale (C++ + Python), see the test design guide:
 - [Examples](#examples)
 - [Interpreting the output](#interpreting-the-output)
 - [Execution flow](#execution-flow)
+- [Tests that write CPU state](#tests-that-write-cpu-state)
 - [Troubleshooting](#troubleshooting)
 
 ---
@@ -291,6 +292,27 @@ sequenceDiagram
     G-->>U: GTest summary block
     C-->>U: exit 0 (pass) / 1 (fail)
 ```
+
+---
+
+## Tests that write CPU state
+
+A functional or CLI test class that calls a CPU setter (`amdsmi_set_cpu_*`,
+`amdsmi_cpu_apb_*`) must call `self.common.save_cpu_state(self)` in `setUp`, after
+the library is initialized, and `self.common.restore_cpu_state()` in `tearDown`,
+before `amdsmi_shut_down()`. `unit/system/test_cpu_state_restore_guard.py` enforces
+this. CLI classes initialize the library only in `setUpClass`, so one that writes
+CPU state must also initialize it in `setUp`.
+
+The restored settings are `CPU_STATE_ENTRIES` in `common/common.py`. A setting
+that does not return to its saved value fails the test with a `RESTORE FAILED`
+line. When a test starts writing a setting that has a getter, add an entry.
+
+Not restored: settings without a getter (socket boost limit, DF P-state range,
+GMI3 and xGMI link width, PCIe link rate, APB), LCLK DPM levels on NBIOs other
+than 0, and power-efficiency mode outside family 1Ah model 50h-5Fh. On
+multi-socket hosts, core boost limits on sockets other than 0 need the library
+fix for CPU core routing.
 
 ---
 

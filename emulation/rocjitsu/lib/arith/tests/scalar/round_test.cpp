@@ -29,10 +29,12 @@ void check_scalar_round(Call call, Reference reference) {
         uint32_t result = 0, status = 0x80000040U;
         ASSERT_EQ(call(cpu | semantics, 0, &result, input, 0, 0, &status), RJ_ARITH_SUCCESS);
         EXPECT_EQ(result, input | quiet);
-        EXPECT_EQ(status, 0x80000040U | (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL &&
-                                                 !(input & quiet)
-                                             ? RJ_ARITH_EXCEPTION_INVALID
-                                             : 0));
+        EXPECT_EQ(status,
+                  0x80000040U | ((semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS ||
+                                  semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY) &&
+                                         !(input & quiet)
+                                     ? RJ_ARITH_EXCEPTION_INVALID
+                                     : 0));
       }
     }
   }
@@ -209,8 +211,8 @@ TEST(ScalarRoundGfx1250, ArithmeticAndPolicy) {
           const int error =
               calls[half][op](semantics | (flush ? RJ_ARITH_FP_FLUSH_INPUT_DENORMALS : 0), 0,
                               &output, output, &status);
-          const bool strict = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||
-                              semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL;
+          const bool strict = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+                              semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
           ASSERT_EQ(error, strict ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS : RJ_ARITH_SUCCESS);
           EXPECT_EQ(output, strict ? input : expected);
           EXPECT_EQ(status, 0x80000040U);

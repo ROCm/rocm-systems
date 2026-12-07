@@ -22,6 +22,7 @@
 #include <unistd.h>
 
 #include "common/ErrCode.hpp"
+#include "common/IsolatedChildSkip.hpp"
 #include "common/ProcessIsolatedTestRunner.hpp"
 #include "p2p.h"  // ncclIpcRegInfo, for the segment count of a buffer's IPC import
 // p2p.h pulls in RCCL's internal NCCLCHECK, which `return`s; the void tests here use the
@@ -29,6 +30,7 @@
 #undef NCCLCHECK
 #include "StandaloneUtils.hpp"
 #include "register.h"
+#include "nccl_device/host.h"  // ncclGetLsaDevicePointer, ncclGetPeerDevicePointer
 
 namespace RcclUnitTesting
 {
@@ -340,11 +342,12 @@ enum P2pCollChildExit {
 // Runs entirely inside a forked child process — first HIP/NCCL call is here.
 static int p2pCollRunRank(int rank, int nranks, P2pCollShared* shared)
 {
-    // Must exceed nChannels * NCCL_P2P_LL_THRESHOLD (default 8192 bytes) so
-    // that addP2pToPlan selects NCCL_PROTO_SIMPLE. Only with SIMPLE does it
+    // addP2pToPlan must select NCCL_PROTO_SIMPLE: only with SIMPLE does it
     // enter the ncclRegisterP2pIpcBuffer branch that leads to ipcRegisterBuffer
-    // (lines 1188-1222, where the GH#1859 fix lives). 16k floats = 65536 bytes
-    // is above the threshold for any plausible channel count.
+    // (where the GH#1859 fix lives). 16k floats = 65536 bytes exceeds
+    // nChannels * NCCL_P2P_LL_THRESHOLD for any plausible channel count, but
+    // since NCCL 2.32.6 legacy LL may also take sizes up to the LL channel
+    // plan's capacity, so the test config pins NCCL_P2P_LL_THRESHOLD=0.
     const size_t numElements = 16 * 1024;                  // 64 KB of float
     const size_t bufBytes    = numElements * sizeof(float);
 
@@ -747,6 +750,136 @@ static void testWindowRegisterSingleRankNonSymTeardown() {
     NCCLCHECK(ncclCommDestroy(comm));
 }
 
+// Names the file a skipping child of Register.WindowRegisterGinOnly writes its reason to.
+static constexpr const char* kGinOnlySkipFileEnv = "RCCL_UT_GIN_ONLY_SKIP_FILE";
+
+/**
+ * @brief With ginOnly, NCCL_WIN_GIN_ONLY is rejected with NCCL_WIN_COLL_SYMMETRIC, and a GIN-only window next to an
+ *        ordinary one refuses LSA and peer pointer queries. Without it (the control), the second window is ordinary
+ *        and answers them.
+ */
+static void testWindowRegisterGinOnly(bool ginOnly) {
+    // A skip in this isolated child scores as a pass, so hand it to the parent instead.
+    if (!hasGpuAvailable()) {
+        SkipOrHandToParent(kGinOnlySkipFileEnv, "This test requires at least 1 GPU device.");
+        return;
+    }
+    // Registering hangs on GPUs without VMM (see testWindowRegisterSingleRankNonSymTeardown).
+    if (!deviceSupportsCuMemVmm(0)) {
+        SkipOrHandToParent(kGinOnlySkipFileEnv, "Window registration requires cuMem VMM support; skipping on this GPU.");
+        return;
+    }
+
+    HIPCALL(hipSetDevice(0));
+
+    ncclComm_t comm;
+    ASSERT_EQ(ncclSuccess, initSingleRankComm(&comm));
+
+    const size_t bufferSize = NCCL_WIN_REQUIRED_ALIGNMENT;
+    void* bufs[2] = {nullptr, nullptr};
+    ncclWindow_t wins[2] = {nullptr, nullptr};
+    for (void*& buf : bufs) {
+        ASSERT_EQ(ncclSuccess, ncclMemAlloc(&buf, bufferSize));
+    }
+
+    if (ginOnly) {
+        EXPECT_EQ(ncclInvalidArgument, ncclCommWindowRegister(comm, bufs[1], bufferSize, &wins[1],
+                                                              NCCL_WIN_COLL_SYMMETRIC | NCCL_WIN_GIN_ONLY));
+        ASSERT_EQ(nullptr, wins[1]);
+    }
+
+    ASSERT_EQ(ncclSuccess, ncclCommWindowRegister(comm, bufs[0], bufferSize, &wins[0], NCCL_WIN_COLL_SYMMETRIC));
+    // NCCL_WIN_ENABLE=0, or a comm without symmetric or host-RMA support, declines registration: success with no
+    // window. That is not what this test checks, so skip rather than fail.
+    if (wins[0] == nullptr) {
+        for (void* buf : bufs) NCCLCHECK(ncclMemFree(buf));
+        NCCLCHECK(ncclCommDestroy(comm));
+        SkipOrHandToParent(kGinOnlySkipFileEnv, "Window registration declined (NCCL_WIN_ENABLE=0 or no symmetric "
+                                                "window support); skipping.");
+        return;
+    }
+    ASSERT_EQ(ncclSuccess, ncclCommWindowRegister(comm, bufs[1], bufferSize, &wins[1],
+                                                  ginOnly ? NCCL_WIN_GIN_ONLY : NCCL_WIN_DEFAULT));
+    ASSERT_NE(nullptr, wins[1]);
+
+    void* ptr = nullptr;
+    ASSERT_EQ(ncclSuccess, ncclGetLsaDevicePointer(wins[0], 0, /*lsaRank=*/0, &ptr));
+    const ncclResult_t expected = ginOnly ? ncclInvalidUsage : ncclSuccess;
+    EXPECT_EQ(expected, ncclGetLsaDevicePointer(wins[1], 0, /*lsaRank=*/0, &ptr));
+    EXPECT_EQ(expected, ncclGetPeerDevicePointer(wins[1], 0, /*peer=*/0, &ptr));
+
+    for (int i = 0; i < 2; i++) {
+        EXPECT_EQ(ncclSuccess, ncclCommWindowDeregister(comm, wins[i]));
+        NCCLCHECK(ncclMemFree(bufs[i]));
+    }
+    NCCLCHECK(ncclCommDestroy(comm));
+}
+
+/**
+ * @brief ncclCommRegister must reject a NULL handle pointer (NCCL v2.32.6-1, PR #2433)
+ *
+ * Without the PtrCheck, ncclCommRegister writes through the NULL pointer (and its
+ * recorder reads *handle), so the call crashes instead of returning ncclInvalidArgument.
+ */
+static void testCommRegisterNullHandlePtr() {
+    SKIP_IF_NO_GPU();
+
+    HIPCALL(hipSetDevice(0));
+
+    ncclComm_t comm;
+    ASSERT_EQ(initSingleRankComm(&comm), ncclSuccess);
+
+    const size_t bufferSize = 64 * 1024;
+    void* deviceBuffer = nullptr;
+    HIPCALL(hipMalloc(&deviceBuffer, bufferSize));
+
+    EXPECT_EQ(ncclCommRegister(comm, deviceBuffer, bufferSize, nullptr), ncclInvalidArgument);
+
+    HIPCALL(hipFree(deviceBuffer));
+    NCCLCHECK(ncclCommDestroy(comm));
+}
+
+// Names the file a skipping child of Register.CommRegisterHandleOutput writes its reason to.
+static constexpr const char* kHandleOutputSkipFileEnv = "RCCL_UT_HANDLE_OUTPUT_SKIP_FILE";
+
+/**
+ * @brief ncclCommRegister of a CPU-backed buffer must return a NULL handle (NCCL v2.32.6-1, PR #2433)
+ *
+ * Registration skips buffers with sysmem segments; the handle must still be written
+ * (NULL) so that ncclCommDeregister accepts it, rather than left as the caller's garbage.
+ */
+static void testCommRegisterHostBufferNullHandle() {
+    SKIP_IF_NO_GPU();
+
+    HIPCALL(hipSetDevice(0));
+
+    ncclComm_t comm;
+    ASSERT_EQ(initSingleRankComm(&comm), ncclSuccess);
+
+    const size_t bufferSize = 64 * 1024;
+    void* hostBuffer = nullptr;
+    HIPCALL(hipHostMalloc(&hostBuffer, bufferSize, hipHostMallocDefault));
+
+    void* const kStale = reinterpret_cast<void*>(0xdeadbeef);
+    void* regHandle = kStale;
+    ncclResult_t res = ncclCommRegister(comm, hostBuffer, bufferSize, &regHandle);
+    if (res != ncclSuccess || (regHandle != nullptr && regHandle != kStale)) {
+        if (res == ncclSuccess) NCCLCHECK(ncclCommDeregister(comm, regHandle));
+        HIPCALL(hipHostFree(hostBuffer));
+        NCCLCHECK(ncclCommDestroy(comm));
+        // A skip in this isolated child scores as a pass, so hand it to the parent instead.
+        SkipOrHandToParent(kHandleOutputSkipFileEnv, std::string("Host buffer was not skipped as CPU-backed (result ") +
+                                                         ncclGetErrorString(res) +
+                                                         "); the sysmem-skip path is not reached here.");
+        return;
+    }
+    EXPECT_EQ(regHandle, nullptr) << "Skipped registration left the caller's handle unwritten";
+    if (regHandle == nullptr) EXPECT_EQ(ncclCommDeregister(comm, regHandle), ncclSuccess);
+
+    HIPCALL(hipHostFree(hostBuffer));
+    NCCLCHECK(ncclCommDestroy(comm));
+}
+
 //==============================================================================
 // Test configuration helpers
 //==============================================================================
@@ -830,6 +963,47 @@ TEST(Register, P2pIpcSegmentReuse)
     };
     RUN_ISOLATED_TESTS(config("P2pIpcSegmentReuse_MultiSegment", 2),
                        config("P2pIpcSegmentReuse_SingleSegment", 1));
+}
+
+/**
+ * @brief NCCL_WIN_GIN_ONLY is rejected with NCCL_WIN_COLL_SYMMETRIC and its windows refuse LSA and peer pointer
+ *        queries; the control registers without the flag
+ */
+TEST(Register, WindowRegisterGinOnly)
+{
+    const std::string skipFile = "/tmp/rccl_ut_gin_only_skip_" + std::to_string(getpid());
+    std::remove(skipFile.c_str());
+    auto config = [&skipFile](const char* name, bool ginOnly) {
+        return ProcessIsolatedTestRunner::TestConfig(name, [ginOnly]() { testWindowRegisterGinOnly(ginOnly); })
+            .setVariable("NCCL_CUMEM_ENABLE", "1")
+            .setVariable(kGinOnlySkipFileEnv, skipFile);
+    };
+    RUN_ISOLATED_TESTS(config("WindowRegisterGinOnly", true),
+                       config("WindowRegisterAllCapabilities", false));
+    const std::string reason = TakeHandedSkip(skipFile);
+    if (!reason.empty()) {
+        GTEST_SKIP() << reason;
+    }
+}
+
+/**
+ * @brief ncclCommRegister always writes a valid handle or rejects a NULL handle pointer
+ *        (NCCL v2.32.6-1, PR #2433)
+ */
+TEST(Register, CommRegisterHandleOutput)
+{
+    const std::string skipFile = "/tmp/rccl_ut_handle_output_skip_" + std::to_string(getpid());
+    std::remove(skipFile.c_str());
+    RUN_ISOLATED_TESTS(
+        makeDisabledConfig("CommRegisterNullHandlePtr_Disabled", testCommRegisterNullHandlePtr),
+        makeEnabledConfig("CommRegisterNullHandlePtr_Enabled", testCommRegisterNullHandlePtr),
+        makeEnabledConfig("CommRegisterHostBufferNullHandle", testCommRegisterHostBufferNullHandle)
+            .setVariable("NCCL_CUMEM_ENABLE", "1")
+            .setVariable(kHandleOutputSkipFileEnv, skipFile));
+    const std::string reason = TakeHandedSkip(skipFile);
+    if (!reason.empty()) {
+        GTEST_SKIP() << reason;
+    }
 }
 
 } // namespace RcclUnitTesting

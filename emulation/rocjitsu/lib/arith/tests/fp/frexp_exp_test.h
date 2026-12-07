@@ -111,9 +111,8 @@ template <int Width, int Lanes, typename Call> void check_frexp_exp(Call call) {
   const auto cpu_levels = rocjitsu::arith::test::supported_cpu_levels();
   if constexpr (Width == 16) {
     for (uint64_t cpu : cpu_levels) {
-      for (uint64_t semantics :
-           {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS,
-            RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+      for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                                 RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
         for (bool flush : {false, true}) {
           Registers r;
           r.v[0][0] = 0x0001U;
@@ -139,14 +138,8 @@ template <int Width, int Lanes, typename Call> void check_frexp_exp(Call call) {
 
             int result =
                 call(flags, exec_mask, instruction_flags, r.v + aliasing_offset, r.v, &fp_status);
-            if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+            if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
               EXPECT_EQ(result, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
-              r.expect_preserved(input, 0, 0);
-              EXPECT_EQ(fp_status, 0x80000000U);
-              continue;
-            }
-            if (Width == 64 && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
-              EXPECT_EQ(result, RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
               r.expect_preserved(input, 0, 0);
               EXPECT_EQ(fp_status, 0x80000000U);
               continue;
