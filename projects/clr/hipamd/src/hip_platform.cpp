@@ -123,15 +123,26 @@ hipError_t ihipOccupancyMaxActiveBlocksPerMultiprocessor(
   // rounding error where floor(2N/W) > 2*floor(N/W).  Then scale to the
   // kernel's scheduling unit (WGP or CU).
   const uint32_t waves_per_block = aligned_input_size / wrkGrpInfo->wavefrontSize_;
+  const uint32_t named_barriers_per_block =
+    amd::roundUp<uint32_t>(waves_per_block * wrkGrpInfo->numNamedBarriers_, 4);
   const size_t phys_simds = device.isa().simdPerCU();  // per physical CU, not WGP-doubled
   const size_t phys_occ = phys_simds * std::min(MaxWavesPerSimd, GprWaves);
   int wave_slot_limit_per_cu = waves_per_block > 0
       ? static_cast<int>(phys_occ / waves_per_block) : INT_MAX;
+  int named_barriers_limit_per_cu = std::min(64u, named_barriers_per_block);
+
   // Scale to WGP if the kernel uses WGP mode (2 physical CUs per scheduling unit)
   if (wrkGrpInfo->isWGPMode_) {
     wave_slot_limit_per_cu *= 2;
   }
+
+  if (wrkGrpInfo->numNamedBarriers_ > 0) {
+    // named barriers do constraint occupancy
+    *maxBlocksPerCU = std::min(*maxBlocksPerCU, named_barriers_limit_per_cu);
+  }
+
   *maxBlocksPerCU = std::min(*maxBlocksPerCU, wave_slot_limit_per_cu);
+
   // Unless those blocks are further constrained by LDS size.
   *maxBlocksPerCU = std::min(*maxBlocksPerCU, lds_occupancy_wgs);
 
