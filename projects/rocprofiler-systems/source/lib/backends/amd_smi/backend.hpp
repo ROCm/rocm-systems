@@ -97,6 +97,7 @@ concept nic_wrapper_types = requires {
     typename T::nic_stat_t;
 } && requires(T::processor_type pt) {
     { T::NIC_PROCESSOR_TYPE } -> std::convertible_to<typename T::processor_type>;
+    { T::STATUS_INSUFFICIENT_SIZE } -> std::convertible_to<typename T::status_t>;
 };
 
 template <typename T>
@@ -328,11 +329,18 @@ public:
                      "amdsmi_get_nic_rdma_dev_info");
     }
 
+    // A buffer smaller than the port's counter count is not an error: AMD SMI fills the
+    // buffer and sets *count to the number available, so the caller can grow it.
     void get_nic_rdma_port_statistics(processor_handle h, std::uint8_t port_idx,
                                       std::uint32_t* count, nic_stat_t* stats) const
     {
-        check_status(m_amdsmi.get_nic_rdma_port_statistics(h, port_idx, count, stats),
-                     "amdsmi_get_nic_rdma_port_statistics");
+        const auto status =
+            m_amdsmi.get_nic_rdma_port_statistics(h, port_idx, count, stats);
+        if(status == Wrapper::STATUS_INSUFFICIENT_SIZE)
+        {
+            return;
+        }
+        check_status(status, "amdsmi_get_nic_rdma_port_statistics");
     }
 #endif
 

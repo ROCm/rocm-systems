@@ -3,13 +3,16 @@
 
 #include "backends/amd_smi/backend.hpp"
 #include "backends/amd_smi/device.hpp"
+#include "backends/amd_smi/nic_types.hpp"
 #include "mock_wrapper.hpp"
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <array>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <stdexcept>
 
 using ::testing::_;
@@ -19,6 +22,7 @@ using ::testing::HasSubstr;
 using ::testing::InSequence;
 using ::testing::IsNull;
 using ::testing::NotNull;
+using ::testing::Pointee;
 using ::testing::Return;
 using ::testing::SetArgPointee;
 using ::testing::SetArrayArgument;
@@ -635,63 +639,203 @@ TEST_F(DeviceBackendTest, get_nic_rdma_info_throws_on_backend_error)
     EXPECT_THROW(static_cast<void>(sut.get_nic_rdma_info()), std::runtime_error);
 }
 
-TEST_F(DeviceBackendTest, get_nic_rdma_port_statistics_returns_empty_when_count_zero)
+// ── read_nic_rdma_port_statistics ────────────────────────────────────────────
+
+constexpr auto k_port_stats = std::to_array<testing::mock_nic_stat_t>({
+    { .name = "rx_bytes", .value = 100 },
+    { .name = "tx_bytes", .value = 200 },
+});
+
+constexpr auto k_grown_port_stats = std::to_array<testing::mock_nic_stat_t>({
+    { .name = "rx_bytes", .value = 101 },
+    { .name = "tx_bytes", .value = 201 },
+    { .name = "rx_cnp_pkts", .value = 7 },
+});
+
+class nic_stats_read_test_interface : public DeviceBackendTest
+{
+protected:
+    // A port's first read: the count, then one data call into a buffer of that size.
+    static void expect_first_read(std::span<const testing::mock_nic_stat_t> stats)
+    {
+        const auto count = static_cast<std::uint32_t>(stats.size());
+        EXPECT_CALL(*testing::g_mock_backend,
+                    get_nic_rdma_port_statistics(k_handle, std::uint8_t{ 0 }, NotNull(),
+                                                 IsNull()))
+            .Times(1)
+            .WillOnce(DoAll(SetArgPointee<2>(count), Return(k_ok)));
+        EXPECT_CALL(*testing::g_mock_backend,
+                    get_nic_rdma_port_statistics(k_handle, std::uint8_t{ 0 },
+                                                 Pointee(count), NotNull()))
+            .Times(1)
+            .WillOnce(
+                DoAll(SetArrayArgument<3>(stats.begin(), stats.end()), Return(k_ok)));
+    }
+
+    // A read that reports more counters than the buffer sized by k_port_stats holds,
+    // with @p status, then the repeated read into the grown buffer.
+    static void expect_read_reporting_more_counters(testing::mock_status_t status)
+    {
+        const auto capacity  = static_cast<std::uint32_t>(k_port_stats.size());
+        const auto available = static_cast<std::uint32_t>(k_grown_port_stats.size());
+        EXPECT_CALL(*testing::g_mock_backend,
+                    get_nic_rdma_port_statistics(k_handle, std::uint8_t{ 0 },
+                                                 Pointee(capacity), NotNull()))
+            .Times(1)
+            .WillOnce(DoAll(SetArgPointee<2>(available),
+                            SetArrayArgument<3>(k_grown_port_stats.begin(),
+                                                k_grown_port_stats.begin() + capacity),
+                            Return(status)));
+        EXPECT_CALL(*testing::g_mock_backend,
+                    get_nic_rdma_port_statistics(k_handle, std::uint8_t{ 0 },
+                                                 Pointee(available), NotNull()))
+            .Times(1)
+            .WillOnce(DoAll(
+                SetArrayArgument<3>(k_grown_port_stats.begin(), k_grown_port_stats.end()),
+                Return(k_ok)));
+    }
+
+    static void expect_grown_stats(std::span<const nic::stat_view> stats)
+    {
+        ASSERT_EQ(stats.size(), k_grown_port_stats.size());
+        EXPECT_EQ(stats[2].name, "rx_cnp_pkts");
+        EXPECT_EQ(stats[2].value, k_grown_port_stats[2].value);
+    }
+};
+
+TEST_F(nic_stats_read_test_interface, first_read_sizes_buffer_from_count)
 {
     const InSequence seq;
-    EXPECT_CALL(
-        *testing::g_mock_backend,
-        get_nic_rdma_port_statistics(k_handle, std::uint8_t{ 0 }, NotNull(), IsNull()))
-        .WillOnce(DoAll(SetArgPointee<2>(0U), Return(k_ok)));
+    expect_first_read(k_port_stats);
 
-    const DeviceSut sut{ m_session, k_handle };
-    EXPECT_TRUE(sut.get_nic_rdma_port_statistics(0).empty());
+    DeviceSut  sut{ m_session, k_handle };
+    const auto stats = sut.read_nic_rdma_port_statistics(0);
+
+    ASSERT_EQ(stats.size(), k_port_stats.size());
+    EXPECT_EQ(stats[0].name, "rx_bytes");
+    EXPECT_EQ(stats[0].value, k_port_stats[0].value);
+    EXPECT_EQ(stats[1].name, "tx_bytes");
+    EXPECT_EQ(stats[1].value, k_port_stats[1].value);
 }
 
-TEST_F(DeviceBackendTest, get_nic_rdma_port_statistics_maps_name_and_value)
+TEST_F(nic_stats_read_test_interface, later_read_makes_one_data_call)
 {
-    const testing::mock_nic_stat_t stat{ .name = "rx_bytes", .value = 99999 };
+    constexpr auto k_later_stats = std::to_array<testing::mock_nic_stat_t>({
+        { .name = "rx_bytes", .value = 150 },
+        { .name = "tx_bytes", .value = 250 },
+    });
 
     const InSequence seq;
-    EXPECT_CALL(
-        *testing::g_mock_backend,
-        get_nic_rdma_port_statistics(k_handle, std::uint8_t{ 0 }, NotNull(), IsNull()))
-        .WillOnce(DoAll(SetArgPointee<2>(1U), Return(k_ok)));
-    EXPECT_CALL(
-        *testing::g_mock_backend,
-        get_nic_rdma_port_statistics(k_handle, std::uint8_t{ 0 }, NotNull(), NotNull()))
-        .WillOnce(DoAll(SetArgPointee<2>(1U), SetArrayArgument<3>(&stat, &stat + 1),
+    expect_first_read(k_port_stats);
+    EXPECT_CALL(*testing::g_mock_backend,
+                get_nic_rdma_port_statistics(
+                    k_handle, std::uint8_t{ 0 },
+                    Pointee(static_cast<std::uint32_t>(k_port_stats.size())), NotNull()))
+        .Times(1)
+        .WillOnce(DoAll(SetArrayArgument<3>(k_later_stats.begin(), k_later_stats.end()),
                         Return(k_ok)));
 
-    const DeviceSut sut{ m_session, k_handle };
-    const auto      stats = sut.get_nic_rdma_port_statistics(0);
-    ASSERT_EQ(stats.size(), 1U);
-    EXPECT_EQ(stats[0].name, "rx_bytes");
-    EXPECT_EQ(stats[0].value, 99999U);
+    DeviceSut sut{ m_session, k_handle };
+    static_cast<void>(sut.read_nic_rdma_port_statistics(0));
+    const auto stats = sut.read_nic_rdma_port_statistics(0);
+
+    ASSERT_EQ(stats.size(), k_later_stats.size());
+    EXPECT_EQ(stats[0].value, k_later_stats[0].value);
+    EXPECT_EQ(stats[1].value, k_later_stats[1].value);
 }
 
-TEST_F(DeviceBackendTest, get_nic_rdma_port_statistics_throws_on_count_error)
+TEST_F(nic_stats_read_test_interface, grows_buffer_when_status_is_insufficient_size)
 {
-    EXPECT_CALL(*testing::g_mock_backend,
-                get_nic_rdma_port_statistics(k_handle, _, NotNull(), IsNull()))
-        .WillOnce(Return(k_err));
+    const InSequence seq;
+    expect_first_read(k_port_stats);
+    expect_read_reporting_more_counters(testing::mock_backend::STATUS_INSUFFICIENT_SIZE);
 
-    const DeviceSut sut{ m_session, k_handle };
-    EXPECT_THROW(static_cast<void>(sut.get_nic_rdma_port_statistics(0)),
+    DeviceSut sut{ m_session, k_handle };
+    static_cast<void>(sut.read_nic_rdma_port_statistics(0));
+
+    expect_grown_stats(sut.read_nic_rdma_port_statistics(0));
+}
+
+TEST_F(nic_stats_read_test_interface, grows_buffer_when_success_reports_more_counters)
+{
+    // Older AMD SMI versions return success with the larger count.
+    const InSequence seq;
+    expect_first_read(k_port_stats);
+    expect_read_reporting_more_counters(k_ok);
+
+    DeviceSut sut{ m_session, k_handle };
+    static_cast<void>(sut.read_nic_rdma_port_statistics(0));
+
+    expect_grown_stats(sut.read_nic_rdma_port_statistics(0));
+}
+
+TEST_F(nic_stats_read_test_interface, throws_when_count_grows_again_during_repeated_read)
+{
+    const auto capacity = static_cast<std::uint32_t>(k_port_stats.size());
+
+    const InSequence seq;
+    expect_first_read(k_port_stats);
+    EXPECT_CALL(*testing::g_mock_backend,
+                get_nic_rdma_port_statistics(k_handle, std::uint8_t{ 0 },
+                                             Pointee(capacity), NotNull()))
+        .Times(1)
+        .WillOnce(DoAll(SetArgPointee<2>(capacity + 1),
+                        Return(testing::mock_backend::STATUS_INSUFFICIENT_SIZE)));
+    EXPECT_CALL(*testing::g_mock_backend,
+                get_nic_rdma_port_statistics(k_handle, std::uint8_t{ 0 },
+                                             Pointee(capacity + 1), NotNull()))
+        .Times(1)
+        .WillOnce(DoAll(SetArgPointee<2>(capacity + 2),
+                        Return(testing::mock_backend::STATUS_INSUFFICIENT_SIZE)));
+
+    DeviceSut sut{ m_session, k_handle };
+    static_cast<void>(sut.read_nic_rdma_port_statistics(0));
+
+    EXPECT_THROW(static_cast<void>(sut.read_nic_rdma_port_statistics(0)),
                  std::runtime_error);
 }
 
-TEST_F(DeviceBackendTest, get_nic_rdma_port_statistics_throws_on_data_error)
+TEST_F(nic_stats_read_test_interface, returns_empty_when_port_has_no_counters)
 {
-    const InSequence seq;
-    EXPECT_CALL(*testing::g_mock_backend,
-                get_nic_rdma_port_statistics(k_handle, _, NotNull(), IsNull()))
-        .WillOnce(DoAll(SetArgPointee<2>(1U), Return(k_ok)));
-    EXPECT_CALL(*testing::g_mock_backend,
-                get_nic_rdma_port_statistics(k_handle, _, NotNull(), NotNull()))
+    EXPECT_CALL(
+        *testing::g_mock_backend,
+        get_nic_rdma_port_statistics(k_handle, std::uint8_t{ 0 }, NotNull(), IsNull()))
+        .Times(1)
+        .WillOnce(DoAll(SetArgPointee<2>(0U), Return(k_ok)));
+
+    DeviceSut sut{ m_session, k_handle };
+    EXPECT_TRUE(sut.read_nic_rdma_port_statistics(0).empty());
+}
+
+TEST_F(nic_stats_read_test_interface, throws_on_count_error)
+{
+    EXPECT_CALL(
+        *testing::g_mock_backend,
+        get_nic_rdma_port_statistics(k_handle, std::uint8_t{ 0 }, NotNull(), IsNull()))
+        .Times(1)
         .WillOnce(Return(k_err));
 
-    const DeviceSut sut{ m_session, k_handle };
-    EXPECT_THROW(static_cast<void>(sut.get_nic_rdma_port_statistics(0)),
+    DeviceSut sut{ m_session, k_handle };
+    EXPECT_THROW(static_cast<void>(sut.read_nic_rdma_port_statistics(0)),
+                 std::runtime_error);
+}
+
+TEST_F(nic_stats_read_test_interface, throws_on_data_error)
+{
+    const InSequence seq;
+    EXPECT_CALL(
+        *testing::g_mock_backend,
+        get_nic_rdma_port_statistics(k_handle, std::uint8_t{ 0 }, NotNull(), IsNull()))
+        .Times(1)
+        .WillOnce(DoAll(SetArgPointee<2>(1U), Return(k_ok)));
+    EXPECT_CALL(
+        *testing::g_mock_backend,
+        get_nic_rdma_port_statistics(k_handle, std::uint8_t{ 0 }, Pointee(1U), NotNull()))
+        .Times(1)
+        .WillOnce(Return(k_err));
+
+    DeviceSut sut{ m_session, k_handle };
+    EXPECT_THROW(static_cast<void>(sut.read_nic_rdma_port_statistics(0)),
                  std::runtime_error);
 }
 

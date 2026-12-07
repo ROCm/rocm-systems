@@ -9,7 +9,7 @@
 #include <gmock/gmock.h>
 
 #include <cstdint>
-#include <vector>
+#include <span>
 
 namespace rocprofsys::backends::amd_smi::testing
 {
@@ -26,8 +26,8 @@ struct mock_nic_backend
     MOCK_METHOD(nic::pci_address, get_nic_pci_address, (), (const));
     MOCK_METHOD(nic::port_info, get_nic_port_info, (), (const));
     MOCK_METHOD(nic::rdma_info, get_nic_rdma_info, (), (const));
-    MOCK_METHOD(std::vector<nic::stat_entry>, get_nic_rdma_port_statistics,
-                (std::uint8_t rdma_port_idx), (const));
+    MOCK_METHOD(std::span<const nic::stat_view>, read_nic_rdma_port_statistics,
+                (std::uint8_t rdma_port_idx), ());
 };
 
 }  // namespace rocprofsys::backends::amd_smi::testing
