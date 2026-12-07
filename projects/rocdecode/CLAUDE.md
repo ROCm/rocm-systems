@@ -57,6 +57,7 @@ HIP, libva, libdrm_amdgpu, pthreads. Optional: FFmpeg (>= 4.0.4) for samples, ex
 - `rocdec_Decode-HEVC` — low-level C API decode (rocdecDecode sample)
 - `rocDecode_Negative_API_Tests` — invalid parameter tests for all public API functions
 - `video_decodeCaps` — query hardware decoder capabilities (videoDecodeCaps sample)
+- `rocDecode_Destroy_At_Exit_Test` — destroys a decoder from a static object's destructor at process exit, after rocDecode's internal VA context is gone
 
 
 **Extended tests (require FFmpeg + `ENABLE_EXTENDED_TESTS=ON`):**
