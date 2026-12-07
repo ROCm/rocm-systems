@@ -723,13 +723,16 @@ ErrorCode GpuMemory::CpuMapToVa(void* target_va, size_t size) {
     }
 
     // Unlock2 munmaps the lock address, so it must stay ours. mremap leaves it briefly free
-    // and there is no atomic move-and-reclaim, so reclaim without replacing: clobbering a
-    // thread that won the race would corrupt it later via Unlock2. Failing here is safer.
+    // and there is no atomic move-and-reclaim, so reclaim without replacing.
     if (!rocr::os::ReserveFixedNoReplace(cpu_ptr, size)) {
+      // The winner of the race owns cpu_ptr now, so Unlock2 would munmap memory that is no
+      // longer ours. Strand the pin instead; destroying the allocation releases it.
       pr_err("[cpu-map] lost the race to reclaim the vacated lock address %p; "
-             "refusing the host grant\n", cpu_ptr);
+             "refusing the host grant and stranding the lock\n", cpu_ptr);
       rocr::os::UncommitMemory(target_va, size);
-      CpuUnmap();
+      is_cpu_mapped_ = false;
+      cpu_lock_addr_ = nullptr;
+      cpu_view_va_ = nullptr;
       return ErrorCode::Unknown;
     }
   }
