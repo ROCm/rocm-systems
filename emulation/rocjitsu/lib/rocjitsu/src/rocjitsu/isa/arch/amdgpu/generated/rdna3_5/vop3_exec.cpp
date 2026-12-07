@@ -3431,8 +3431,8 @@ void VAddF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
 }
 
 RJ_NOINLINE void VAddF32Vop3::execute_modifier_impl(amdgpu::Wavefront &wf) {
-  amdgpu::arith::execute_dpp_binary_f32(*this, wf, rj_arith_v_add_f32_w32_gfx10,
-                                        rj_arith_v_add_f32_w64_gfx10, vdst, src0, src1, true);
+  amdgpu::arith::execute_dpp_binary_f32<true>(*this, wf, rj_arith_v_add_f32_w32_gfx10,
+                                              rj_arith_v_add_f32_w64_gfx10, vdst, src0, src1, true);
 }
 
 void VSubF32Vop3::execute_impl(amdgpu::Wavefront &wf) {

@@ -680,7 +680,7 @@ inline void execute_packed_rtz_sdwa(Inst &inst, Wavefront &wave, FloatBinary32Fu
 }
 
 // Use the original EXEC for routing and retain the ordinary non-routed source observations.
-template <typename Inst>
+template <bool MaskUniformRhs = false, typename Inst>
 inline void execute_dpp_binary_f32(const Inst &inst, Wavefront &wave, FloatBinary32Function wave32,
                                    FloatBinary64Function wave64, const Operand &destination,
                                    const Operand &lhs, const Operand &rhs, bool pre_gfx12) {
@@ -706,7 +706,15 @@ inline void execute_dpp_binary_f32(const Inst &inst, Wavefront &wave, FloatBinar
   const uint64_t flags = float32_flags(wave, wave.cu().arithmetic_flags(), pre_gfx12);
   RegisterAccess registers(wave);
   VectorInput32 a(registers, wave, lhs, route.source_mask);
-  VectorInput32 b(registers, wave, rhs, exec);
+  // GFX1150 ADD resolves a uniform RHS only when a result lane participates.
+  // Its VGPR RHS still observes the original EXEC, including suppressed rows.
+  uint64_t rhs_lanes = exec;
+  if constexpr (MaskUniformRhs) {
+    if (!route.write_mask && !rhs.decoded_vgpr()) {
+      rhs_lanes = 0;
+    }
+  }
+  VectorInput32 b(registers, wave, rhs, rhs_lanes);
   const uint64_t stores = route.write_mask & wave.vgpr_write_mask();
   uint32_t causes = 0;
   const bool success = write_vector32_result(
