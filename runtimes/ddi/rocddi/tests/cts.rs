@@ -34,6 +34,8 @@ use rocddi::session::{DriverContextLifetime, Session};
 #[test]
 #[ignore = "requires a GFX1201 GPU, KFD, and a bound DRM render node"]
 fn gfx1201_code_cache_publication_contract() -> Result<(), Box<dyn Error>> {
+    use rocddi::ErrorKind;
+
     let mut session = Session::new(DriverContextLifetime::Process)?;
     let mut selected = None;
     session.enumerate(&mut |endpoint| {
@@ -54,17 +56,33 @@ fn gfx1201_code_cache_publication_contract() -> Result<(), Box<dyn Error>> {
         4096,
         DeviceAccess::READ | DeviceAccess::EXECUTE,
     )?;
-    if let Err(failure) = gpu.invalidate_code_cache(
-        code.device_address(&device)?,
-        code.info().size,
-        &AtomicBool::new(false),
-    ) {
-        if failure.operands_may_be_live {
-            std::mem::forget(code);
-            std::mem::forget(device);
-            std::mem::forget(session);
+    let address = code.device_address(&device)?;
+    let size = code.info().size;
+    // Validation precedes cancellation. Keep cancellation set for malformed
+    // inputs so even a missed range check cannot submit work for them.
+    let cancel = AtomicBool::new(true);
+    for (start, length, expected) in [
+        (0, size, Some(ErrorKind::InvalidArgument)),
+        (address, 0, Some(ErrorKind::InvalidArgument)),
+        (u64::MAX, 1, Some(ErrorKind::InvalidArgument)),
+        (address, size, Some(ErrorKind::Busy)),
+        (address, size, None),
+    ] {
+        if expected.is_none() {
+            cancel.store(false, Ordering::Release);
         }
-        return Err(Box::new(failure.error));
+        let result = gpu.invalidate_code_cache(start, length, &cancel);
+        match result {
+            Err(failure) if failure.operands_may_be_live => {
+                std::mem::forget(code);
+                std::mem::forget(device);
+                std::mem::forget(session);
+                return Err(Box::new(failure.error));
+            }
+            Err(failure) if expected.is_none() => return Err(Box::new(failure.error)),
+            Err(failure) => assert_eq!(Some(failure.error.kind()), expected),
+            Ok(()) => assert_eq!(expected, None),
+        }
     }
     code.free()?;
     drop(code);
