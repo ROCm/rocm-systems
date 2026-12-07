@@ -1503,6 +1503,11 @@
           "test_filter": "Register.WindowRegisterGinOnly"
         },
         {
+          "name": "Register.CommRegisterHandleOutput",
+          "description": "ncclCommRegister rejects a NULL handle pointer and returns a NULL handle for a CPU-backed buffer (NCCL PR #2433)",
+          "test_filter": "Register.CommRegisterHandleOutput"
+        },
+        {
           "name": "SendRecv.SinglePairs",
           "description": "SendRecv single pairs",
           "test_filter": "SendRecv.SinglePairs"
@@ -1511,6 +1516,11 @@
           "name": "SendRecv.UserBufferRegister",
           "description": "SendRecv user buffer register",
           "test_filter": "SendRecv.UserBufferRegister"
+        },
+        {
+          "name": "P2pMaxCtas",
+          "description": "maxCTAs bounds P2P kernel grids (comm cap not a power of two, per-call Scatter/Gather and AlltoAll cap)",
+          "test_filter": "P2pMaxCtas.*"
         },
         {
           "name": "GroupCall.Identical",
@@ -1541,6 +1551,16 @@
           "name": "NonBlocking.SingleCalls",
           "description": "NonBlocking single calls",
           "test_filter": "NonBlocking.SingleCalls"
+        },
+        {
+          "name": "NonBlocking.InvalidArgumentLeavesCommUsable",
+          "description": "NonBlocking comm stays usable after a call returns ncclInvalidArgument",
+          "test_filter": "NonBlocking.InvalidArgumentLeavesCommUsable"
+        },
+        {
+          "name": "NonBlocking.SingleRankLifecycle",
+          "description": "NonBlocking single-rank comm init, AllReduce, finalize and destroy",
+          "test_filter": "NonBlocking.SingleRankLifecycle"
         },
         {
           "name": "Standalone.SplitComms_RankCheck",
