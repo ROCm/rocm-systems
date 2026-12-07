@@ -1157,12 +1157,13 @@ rdc_status_t rdc_job_start_stats(rdc_handle_t p_rdc_handle, rdc_gpu_group_t grou
  *  @param[in] job_id The name of the job.
  *
  *  @param[inout] p_job_info Caller provided pointer to rdc_job_info_t. Upon
- *  successful call, the value will contain the stats of the job.
+ *  successful call, the value will contain the stats of the job. A call that
+ *  fails leaves it as it was.
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
  *  @retval ::RDC_ST_NOT_FOUND is returned if RDC has no such job: it never
- *  started, was removed, or made room for another job (see
- *  rdc_job_start_stats()).
+ *  started, its start has not finished yet, it was removed, or it made room
+ *  for another job (see rdc_job_start_stats()).
  *  @retval ::RDC_ST_MAX_LIMIT is returned if the job has more than
  *  ::RDC_MAX_NUM_GPUS_PER_JOB GPUs.
  */

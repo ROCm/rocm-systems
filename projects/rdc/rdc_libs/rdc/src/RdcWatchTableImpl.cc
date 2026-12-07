@@ -158,6 +158,8 @@ rdc_status_t RdcWatchTableImpl::rdc_job_start_stats(rdc_gpu_group_t group_id, co
     drop_job(job_id);
     return result;
   }
+  // rdc_job_get_stats() finds the job only now: the start could still fail above.
+  cache_mgr_->rdc_job_start_done(job_id);
   // Only a job that started makes room, by removing a stopped job.
   cache_mgr_->evict_jobs();
   return RDC_ST_OK;
