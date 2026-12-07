@@ -5,6 +5,7 @@
 // independent rows branchlessly with unpacked accumulators kept across stages,
 // deferring rare nonfinite/subnormal/overflow repair to a cold helper.
 
+#include "common/bits.h"
 #include "common/simd.h"
 #include "rj_arith/detail/rj_arith_wmma.h"
 #include "wmma/layout.h"
@@ -87,6 +88,36 @@ template <bool Bf16, bool Rdna3, bool Packed>
   }
 }
 
+// Decode both halves before widening. Twelve-bit fractional units, the grid
+// (including its empty sentinel), and the gfx11 sign mask all fit in int16_t.
+template <bool Bf16, bool Rdna3> struct WmmaFactorPair {
+  __m512i magnitude, units, grid, sign;
+
+  explicit WmmaFactorPair(__m512i bits, int grid_bias = 0) {
+    constexpr int Fraction = Bf16 ? 7 : 10, Bias = Bf16 ? 127 : 15;
+    magnitude = _mm512_and_si512(bits, _mm512_set1_epi16(0x7fff));
+    const auto exponent = _mm512_srli_epi16(magnitude, Fraction);
+    const auto normal = _mm512_test_epi16_mask(exponent, exponent);
+    const auto fraction = _mm512_and_si512(bits, _mm512_set1_epi16((1 << Fraction) - 1));
+    const auto keep = Bf16 && Rdna3 ? normal : _mm512_test_epi16_mask(magnitude, magnitude);
+    units = _mm512_mask_add_epi16(Bf16 && Rdna3 ? splat(0) : fraction, normal, fraction,
+                                  _mm512_set1_epi16(1 << Fraction));
+    units = _mm512_slli_epi16(units, 12 - Fraction);
+    grid = _mm512_mask_sub_epi16(_mm512_set1_epi16(gfx12_dot_detail::kEmptyExponent), keep,
+                                 _mm512_max_epi16(exponent, _mm512_set1_epi16(1)),
+                                 _mm512_set1_epi16(Bias + 12 - grid_bias));
+    if constexpr (Rdna3) {
+      sign = _mm512_srai_epi16(bits, 15);
+    } else {
+      units = _mm512_mask_sub_epi16(units, _mm512_movepi16_mask(bits), splat(0), units);
+    }
+  }
+};
+
+// Each mask bit represents one half of a packed input. Collapse both
+// positions before accumulating the set of exceptional rows.
+inline uint32_t factor_rows(__mmask32 mask) { return _pext_u32(mask | (mask >> 1), 0x55555555u); }
+
 // Decode one stage (Step = 2 for gfx11, Step = 4 for gfx12), loading each
 // packed A/B pair once and classifying nonfinite A rows into NaN vs Inf.
 template <bool Bf16, bool Rdna3, bool Packed>
@@ -98,56 +129,52 @@ inline void decode_stage(int step, uint32_t instruction_flags, const uint32_t *c
   using namespace exact_dot;
   constexpr int Step = Rdna3 ? 2 : 4;
   constexpr int Infinity = Bf16 ? 0x7f80 : 0x7c00;
-  __m512i neg_lo_a = splat(instruction_flags & RJ_ARITH_WMMA_NEG_LO_A ? 0x8000 : 0);
-  __m512i neg_hi_a = splat(instruction_flags & RJ_ARITH_WMMA_NEG_HI_A ? 0x8000 : 0);
-  __m512i neg_lo_b = splat(instruction_flags & RJ_ARITH_WMMA_NEG_LO_B ? 0x8000 : 0);
-  __m512i neg_hi_b = splat(instruction_flags & RJ_ARITH_WMMA_NEG_HI_B ? 0x8000 : 0);
-  __m512i mask_lo = splat(0xffff);
-  __m512i mask_mag = splat(0x7fff);
+  const auto negate = [&](uint32_t lo, uint32_t hi) {
+    return splat(
+        int((instruction_flags & lo ? 0x8000u : 0) | (instruction_flags & hi ? 0x80000000u : 0)));
+  };
+  const auto neg_a = negate(RJ_ARITH_WMMA_NEG_LO_A, RJ_ARITH_WMMA_NEG_HI_A);
+  const auto neg_b = negate(RJ_ARITH_WMMA_NEG_LO_B, RJ_ARITH_WMMA_NEG_HI_B);
   __m512i amax = splat(0), bmax = splat(0);
-  __m512i a_mags[Step];
-
+  __m512i a_mags[Step / 2];
+  const auto unpack = [](__m512i pair, int h) {
+    return _mm512_srai_epi32(h ? pair : _mm512_slli_epi32(pair, 16), 16);
+  };
   RJ_ARITH_UNROLL(2)
   for (int p = 0; p < Step / 2; ++p) {
     int pair = step / 2 + p;
-    __m512i b_packed = load<__m512i>(b[pair]);
-    __m512i a_packed = load<__m512i>(a[pair]);
-    __m512i b_halves[2] = {bit_xor(bit_and(b_packed, mask_lo), neg_lo_b),
-                           bit_xor(shift_right(b_packed, 16), neg_hi_b)};
-    __m512i a_halves[2] = {bit_xor(bit_and(a_packed, mask_lo), neg_lo_a),
-                           bit_xor(shift_right(a_packed, 16), neg_hi_a)};
+    WmmaFactorPair<Bf16, Rdna3> bf(bit_xor(load<__m512i>(b[pair]), neg_b),
+                                   kWmmaGridBias<Bf16, Packed>);
+    WmmaFactorPair<Bf16, Rdna3> af(bit_xor(load<__m512i>(a[pair]), neg_a));
     RJ_ARITH_UNROLL(2)
     for (int h = 0; h < 2; ++h) {
       int j = 2 * p + h;
-      WmmaFactor bf = wmma_factor<Bf16, Rdna3>(b_halves[h], kWmmaGridBias<Bf16, Packed>);
-      b_units[j] = bf.units;
-      b_grid[j] = bf.grid;
+      b_units[j] = unpack(bf.units, h);
+      b_grid[j] = unpack(bf.grid, h);
+      _mm512_store_si512(left[j].units, unpack(af.units, h));
+      _mm512_store_si512(left[j].grid, unpack(af.grid, h));
       if constexpr (Rdna3) {
-        b_sign[j] = bf.sign;
+        b_sign[j] = unpack(bf.sign, h);
+        _mm512_store_si512(left[j].sign, unpack(af.sign, h));
       }
-      WmmaFactor af = wmma_factor<Bf16, Rdna3>(a_halves[h]);
-      _mm512_store_si512(left[j].units, af.units);
-      _mm512_store_si512(left[j].grid, af.grid);
-      if constexpr (Rdna3) {
-        _mm512_store_si512(left[j].sign, af.sign);
-      }
-      bmax = maximum(bmax, bit_and(b_halves[h], mask_mag));
-      a_mags[j] = bit_and(a_halves[h], mask_mag);
-      amax = maximum(amax, a_mags[j]);
     }
+    a_mags[p] = af.magnitude;
+    amax = _mm512_max_epi16(amax, af.magnitude);
+    bmax = _mm512_max_epi16(bmax, bf.magnitude);
   }
-  uint32_t stage_a_special = uint32_t(_mm512_cmpge_epi32_mask(amax, splat(Infinity)));
+  const auto infinity = _mm512_set1_epi16(Infinity);
+  const auto stage_a_special = _mm512_cmpge_epi16_mask(amax, infinity);
   if (stage_a_special) [[unlikely]] {
-    uint32_t stage_nan = uint32_t(_mm512_cmpgt_epi32_mask(amax, splat(Infinity)));
+    uint32_t stage_nan = _mm512_cmpgt_epi16_mask(amax, infinity);
     uint32_t stage_inf = 0;
-    RJ_ARITH_UNROLL(4)
-    for (int j = 0; j < Step; ++j) {
-      stage_inf |= uint32_t(_mm512_cmpeq_epi32_mask(a_mags[j], splat(Infinity)));
+    RJ_ARITH_UNROLL(2)
+    for (int p = 0; p < Step / 2; ++p) {
+      stage_inf |= _mm512_cmpeq_epi16_mask(a_mags[p], infinity);
     }
-    a_nan_rows |= stage_nan;
-    a_inf_rows |= stage_inf;
+    a_nan_rows |= factor_rows(stage_nan);
+    a_inf_rows |= factor_rows(stage_inf);
     // Zero nonfinite A rows so they do not trigger spurious overflow in any_bad.
-    for (uint32_t m = stage_a_special; m; m &= m - 1) {
+    for (uint32_t m = factor_rows(stage_a_special); m; m &= m - 1) {
       int r = __builtin_ctz(m);
       RJ_ARITH_UNROLL(4)
       for (int j = 0; j < Step; ++j) {
@@ -156,11 +183,56 @@ inline void decode_stage(int step, uint32_t instruction_flags, const uint32_t *c
       }
     }
   }
-  b_special |= uint32_t(_mm512_cmpge_epi32_mask(bmax, splat(Infinity)));
+  // Any nonfinite B factor requires a repair of all rows.
+  b_special |= _mm512_cmpge_epi16_mask(bmax, infinity);
 }
 
-// Accumulate all 16 independent rows per stage. The hot 16-row loops have
-// zero branches, zero function calls, and zero scalar-to-vector stalls.
+// Finish trailing zero rows of A and return the number of rows left to process.
+// With only zero products, each gfx12 FP32 DOT4 preserves C, including
+// subnormals. Negative zero becomes positive and signaling NaNs are quieted.
+// NaN and infinite factors still need ordinary exceptional-product handling.
+template <bool Bf16>
+inline int finish_empty_rows(__m512i (&acc)[16], const __m512i (&c_init)[16],
+                             const uint32_t *const (&a)[8], const uint32_t *const (&b)[8]) {
+  using namespace exact_dot;
+  // A slice supplies two factors of each A row. Common dense tiles
+  // establish that every row is active on the first pair.
+  __m512i bits = load<__m512i>(a[0]);
+  const __m512i magnitude_mask = splat(0x7fff7fff);
+  if (_mm512_test_epi32_mask(bits, magnitude_mask) == 0xffffu) {
+    return 16;
+  }
+  for (int pair = 1; pair < 8; ++pair) {
+    bits = bit_or(bits, load<__m512i>(a[pair]));
+  }
+  const uint32_t rows = _mm512_test_epi32_mask(bits, magnitude_mask);
+  const int count = rocjitsu::arith::bit_width(rows);
+  // An empty A would bypass decode_stage. Check for a nonfinite B and
+  // fall back to the full tile to resolve any exceptional products.
+  if (count == 0) {
+    __m512i max_magnitude = splat(0);
+    for (int pair = 0; pair < 8; ++pair) {
+      __m512i magnitude = bit_and(load<__m512i>(b[pair]), magnitude_mask);
+      max_magnitude = _mm512_max_epi16(max_magnitude, magnitude);
+    }
+    if (_mm512_cmpge_epi16_mask(max_magnitude, _mm512_set1_epi16(Bf16 ? 0x7f80 : 0x7c00))) {
+      return 16;
+    }
+  }
+  // For partial tiles, decode_stage still sees every B column and a
+  // nonfinite B invokes repair_rows for the whole tile.
+  for (int row = count; row < 16; ++row) {
+    const __m512i c = c_init[row];
+    const __m512i mag = bit_and(c, splat(0x7fffffff));
+    const __mmask16 nan = _mm512_cmpgt_epi32_mask(mag, splat(0x7f800000));
+    const __m512i value = _mm512_maskz_mov_epi32(_mm512_test_epi32_mask(mag, mag), c);
+    acc[row] = _mm512_mask_or_epi32(value, nan, c, splat(int(gfx12_dot_detail::kQuietNanBit)));
+  }
+  return count;
+}
+
+// Accumulate independent rows per stage. Keep the ordinary row loop free
+// of exceptional-value branches and calls.
 template <bool Bf16, bool Rdna3, bool Packed>
 void accumulate_tile(uint32_t instruction_flags, bool saturate, __m512i (&acc)[16],
                      const __m512i (&c_init)[16], const uint32_t *const (&a)[8],
@@ -183,29 +255,37 @@ void accumulate_tile(uint32_t instruction_flags, bool saturate, __m512i (&acc)[1
     constexpr int FracMaskShl3 = Packed ? (0x7f0000 << 3) : (0x7fffff << 3);
     __m512i c_val[16], c_grid[16], c_sign[Rdna3 ? 16 : 1];
 
-    for (int row = 0; row < 16; ++row) {
+    int rows = 16;
+    if constexpr (!Rdna3 && !Packed) {
+      rows = finish_empty_rows<Bf16>(acc, c_init, a, b);
+      if (rows == 0) {
+        return;
+      }
+    }
+    for (int row = 0; row < rows; ++row) {
       __m512i ext = wmma_extend<Packed>(c_init[row]);
       __m512i ce = bit_and(shift_right(ext, CFrac), splat(255));
-      __m512i cf = bit_and(ext, splat((1 << CFrac) - 1));
-      __mmask16 normal = _mm512_test_epi32_mask(ext, splat(255 << CFrac));
       __mmask16 cspec = _mm512_cmpeq_epi32_mask(ce, splat(255));
-      c_special_mask[row] = cspec;
       if (cspec) [[unlikely]] {
+        c_special_mask[row] = cspec;
         c_special_rows |= 1u << row;
+        // Nonfinite accumulators are resolved after the integer stages.
+        // Substitute a positive zero in those lanes until then.
+        ext = _mm512_maskz_mov_epi32(~cspec, ext);
+        ce = _mm512_maskz_mov_epi32(~cspec, ce);
       }
-      __mmask16 finite = __mmask16(~cspec);
-      __mmask16 fnormal = __mmask16(normal & finite);
-      __m512i cm = _mm512_maskz_or_epi32(finite, Rdna3 ? splat(0) : cf, splat(0));
-      cm = _mm512_mask_or_epi32(cm, fnormal, cf, splat(1 << CFrac));
+      __m512i cf = bit_and(ext, splat((1 << CFrac) - 1));
+      __mmask16 normal = _mm512_test_epi32_mask(ce, ce);
+      __m512i cm = _mm512_mask_or_epi32(Rdna3 ? splat(0) : cf, normal, cf, splat(1 << CFrac));
       __m512i cv = shift_left(cm, 26 - CFrac);
       __m512i cg = add(maximum(ce, splat(1)), splat(-153));
       if constexpr (Rdna3) {
         c_val[row] = cv;
-        c_grid[row] = _mm512_mask_mov_epi32(splat(gfx12_dot_detail::kEmptyExponent), fnormal, cg);
-        c_sign[row] = _mm512_maskz_srai_epi32(finite, ext, 31);
+        c_grid[row] = _mm512_mask_mov_epi32(splat(gfx12_dot_detail::kEmptyExponent), normal, cg);
+        c_sign[row] = _mm512_srai_epi32(ext, 31);
       } else {
         c_val[row] = _mm512_mask_sub_epi32(cv, _mm512_movepi32_mask(ext), splat(0), cv);
-        c_grid[row] = _mm512_mask_mov_epi32(splat(-152), finite, cg);
+        c_grid[row] = cg;
       }
     }
 
@@ -217,7 +297,7 @@ void accumulate_tile(uint32_t instruction_flags, bool saturate, __m512i (&acc)[1
       __m512i b_units[Step], b_grid[Step], b_sign[Rdna3 ? Step : 1];
       decode_stage<Bf16, Rdna3, Packed>(step, instruction_flags, a, b, left, b_units, b_grid,
                                         b_sign, a_nan_rows, a_inf_rows, b_special);
-      for (int row = 0; row < 16; ++row) {
+      for (int row = 0; row < rows; ++row) {
         __m512i total, grid;
         if constexpr (Rdna3) {
           __m512i g0 = add(splat(left[0].grid[row]), b_grid[0]);
@@ -292,7 +372,7 @@ void accumulate_tile(uint32_t instruction_flags, bool saturate, __m512i (&acc)[1
       __m512i b_units[Step], b_grid[Step], b_sign[Rdna3 ? Step : 1];
       decode_stage<Bf16, Rdna3, Packed>(16 - Step, instruction_flags, a, b, left, b_units, b_grid,
                                         b_sign, a_nan_rows, a_inf_rows, b_special);
-      for (int row = 0; row < 16; ++row) {
+      for (int row = 0; row < rows; ++row) {
         __m512i total, grid;
         if constexpr (Rdna3) {
           __m512i g0 = add(splat(left[0].grid[row]), b_grid[0]);

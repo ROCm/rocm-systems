@@ -33,8 +33,8 @@ template <int Lanes, bool Bf16, bool Accumulate, typename Call> void check(Call 
             uint32_t status = 0x123U;
             const int expected_error =
                 (mode & ~(Accumulate ? 0ULL : 0x7ffULL)) ? RJ_ARITH_ERROR_INVALID_FLAGS
-                : semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||
-                        semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL
+                : semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+                        semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
                     ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS
                     : RJ_ARITH_SUCCESS;
             const uint64_t flags = cpu | semantics | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
@@ -177,11 +177,11 @@ TEST(Dot2F32F16Gfx950, ExactArithmeticAndContracts) {
         for (uint64_t mode : {uint64_t(0), uint64_t(RJ_ARITH_DOT_CLAMP), uint64_t(1) << 40}) {
           auto regs = input;
           uint32_t status = 0x55aaU;
-          const int expected_error = (mode & ~(Accumulate ? 0ULL : 0x7ffULL))
-                                         ? RJ_ARITH_ERROR_INVALID_FLAGS
-                                     : semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL
-                                         ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
-                                         : RJ_ARITH_SUCCESS;
+          const int expected_error =
+              (mode & ~(Accumulate ? 0ULL : 0x7ffULL)) ? RJ_ARITH_ERROR_INVALID_FLAGS
+              : semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
+                  ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
+                  : RJ_ARITH_SUCCESS;
           const uint64_t flags = cpu | semantics | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
                                  RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_ARITH_FP_ROUND_MASK |
                                  RJ_ARITH_FP16_OVFL;

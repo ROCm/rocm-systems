@@ -49,8 +49,7 @@ int move(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d,
 int rj_arith_v_movrels_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                uint32_t *const *d, const uint32_t *const *a, uint32_t d_count,
                                uint32_t a_count, uint32_t d_base, uint32_t a_base, uint32_t m0) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -63,8 +62,7 @@ int rj_arith_v_movrels_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t inst
 int rj_arith_v_movreld_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                uint32_t *const *d, const uint32_t *const *a, uint32_t d_count,
                                uint32_t a_count, uint32_t d_base, uint32_t a_base, uint32_t m0) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -77,8 +75,7 @@ int rj_arith_v_movreld_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t inst
 int rj_arith_v_movrelsd_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                 uint32_t *const *d, const uint32_t *const *a, uint32_t d_count,
                                 uint32_t a_count, uint32_t d_base, uint32_t a_base, uint32_t m0) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -91,8 +88,7 @@ int rj_arith_v_movrelsd_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t ins
 int rj_arith_v_movrelsd_2_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a, uint32_t d_count,
                                   uint32_t a_count, uint32_t d_base, uint32_t a_base, uint32_t m0) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -105,8 +101,7 @@ int rj_arith_v_movrelsd_2_b32_w32(uint64_t flags, uint32_t exec_mask, uint64_t i
 int rj_arith_v_movrels_b32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                uint32_t *const *d, const uint32_t *const *a, uint32_t d_count,
                                uint32_t a_count, uint32_t d_base, uint32_t a_base, uint32_t m0) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -119,8 +114,7 @@ int rj_arith_v_movrels_b32_w64(uint64_t flags, uint64_t exec_mask, uint64_t inst
 int rj_arith_v_movreld_b32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                uint32_t *const *d, const uint32_t *const *a, uint32_t d_count,
                                uint32_t a_count, uint32_t d_base, uint32_t a_base, uint32_t m0) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -133,8 +127,7 @@ int rj_arith_v_movreld_b32_w64(uint64_t flags, uint64_t exec_mask, uint64_t inst
 int rj_arith_v_movrelsd_b32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                 uint32_t *const *d, const uint32_t *const *a, uint32_t d_count,
                                 uint32_t a_count, uint32_t d_base, uint32_t a_base, uint32_t m0) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -147,8 +140,7 @@ int rj_arith_v_movrelsd_b32_w64(uint64_t flags, uint64_t exec_mask, uint64_t ins
 int rj_arith_v_movrelsd_2_b32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a, uint32_t d_count,
                                   uint32_t a_count, uint32_t d_base, uint32_t a_base, uint32_t m0) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
