@@ -2914,7 +2914,7 @@ void ComputeUnitCore::update_waiting_wfs() {
     }
     // A debugger resume can release HALT, but FATAL_HALT blocks issue even in
     // privileged mode until the host clears the architectural cause.
-    if (fatal_halt_pending(*wf)) {
+    if (wf->fatal_halt_pending()) {
       wf->set_debug_halted(true);
     }
     if (wf->state() == WfState::EXPORT_WAIT || wf->state() == WfState::PARAM_WAIT) {
@@ -2928,10 +2928,10 @@ void ComputeUnitCore::update_waiting_wfs() {
     }
     if (wf->state() == WfState::MEMORY_TRAP) {
       deliver_memory_trap(*wf);
-    } else if (waitcnt_satisfied(*wf)) {
+    } else if (wf->waitcnt_satisfied()) {
       wf->set_state(WfState::RUNNING);
       wf->set_ready_cycle(cycle_counter_);
-    } else if (ending_drained(*wf)) {
+    } else if (wf->ending_drained()) {
       wf->halt();
     }
   }
@@ -2951,8 +2951,7 @@ void ComputeUnitCore::update_waiting_wfs() {
     for (uint32_t other = 0; other < active_slot_limit_; ++other) {
       auto &other_wf = wfs_[other];
       if (other_wf && other_wf->dispatch_id() == did && other_wf->wg_id() == wg &&
-          other_wf->state() == WfState::BARRIER &&
-          other_wf->waiting_barrier_bit_ == Wavefront::kNoBarrierWait) {
+          other_wf->at_workgroup_barrier()) {
         completion.members.push_back(other_wf.get());
       }
     }
@@ -2976,31 +2975,14 @@ void ComputeUnitCore::update_waiting_wfs() {
   }
 }
 
-bool ComputeUnitCore::fatal_halt_pending(const Wavefront &wf) const {
-  return arch() == rocjitsu::IsaFamily::Rdna3_5 && (wf.status_raw() & (1u << 23)) &&
-         !wf.is_halted() && !wf.debug_halted();
-}
-
-bool ComputeUnitCore::waitcnt_satisfied(const Wavefront &wf) {
-  return wf.state() == WfState::WAITCNT && wf.wait_satisfied();
-}
-
-bool ComputeUnitCore::ending_drained(const Wavefront &wf) {
-  return wf.state() == WfState::ENDING && wf.wait_counters().empty();
-}
-
 bool ComputeUnitCore::workgroup_barrier_releasable(const Wavefront &wf) const {
-  const auto at_plain_barrier = [](const Wavefront &wave) {
-    return wave.state() == WfState::BARRIER &&
-           wave.waiting_barrier_bit_ == Wavefront::kNoBarrierWait;
-  };
-  if (!at_plain_barrier(wf)) {
+  if (!wf.at_workgroup_barrier()) {
     return false;
   }
   for (uint32_t slot = 0; slot < active_slot_limit_; ++slot) {
     const Wavefront *other = wfs_[slot].get();
     if (other && other->dispatch_id() == wf.dispatch_id() && other->wg_id() == wf.wg_id() &&
-        other->state() != WfState::HALTED && !at_plain_barrier(*other)) {
+        other->holds_workgroup_barrier()) {
       return false;
     }
   }
@@ -4411,23 +4393,8 @@ bool ComputeUnitCore::issue_cycle_idle() const {
     if (!wf) {
       continue;
     }
-    if (fatal_halt_pending(*wf) || waitcnt_satisfied(*wf) || ending_drained(*wf) ||
-        workgroup_barrier_releasable(*wf)) {
+    if (!wf->issue_cycle_idle() || workgroup_barrier_releasable(*wf)) {
       return false;
-    }
-    switch (wf->state()) {
-    case WfState::EXPORT_WAIT:
-    case WfState::PARAM_WAIT:
-    case WfState::MEMORY_TRAP:
-    case WfState::GWS_WAIT:
-      return false;
-    case WfState::RUNNING:
-      if (!wf->debug_paused() && wf->debug_single_step() && wf->sleep_cycles() != 0) {
-        return false;
-      }
-      break;
-    default:
-      break;
     }
   }
   return true;
@@ -4436,19 +4403,13 @@ bool ComputeUnitCore::issue_cycle_idle() const {
 void ComputeUnitCore::skip_idle_issue_cycles(uint64_t cycles) {
   WaveStateGuard wave_state_lock(*this);
   assert(issue_cycle_idle() && "skipping issue cycles that would change the CU");
-  // Cycle k (cycle_counter_ after its increment) burns a running wave's sleep
-  // once the wave's s_nop delay has passed, and an endless sleep never burns.
+  // The skipped cycles are cycle_counter_ + 1 through last, each numbered by
+  // cycle_counter_ after that cycle's increment.
   const uint64_t last = cycle_counter_ + cycles;
   for (uint32_t slot = 0; slot < active_slot_limit_; ++slot) {
-    Wavefront *wf = wfs_[slot].get();
-    if (!wf || wf->state() != WfState::RUNNING || wf->debug_paused() || wf->sleep_cycles() == 0 ||
-        wf->sleep_cycles() == Wavefront::kSleepForever) {
-      continue;
+    if (Wavefront *wf = wfs_[slot].get()) {
+      wf->skip_idle_sleep(cycle_counter_ + 1, last);
     }
-    const uint64_t burning_from = std::max(cycle_counter_ + 1, wf->nop_ready_cycle_);
-    const uint64_t burnt = burning_from > last ? 0 : last - burning_from + 1;
-    wf->set_sleep_cycles(
-        static_cast<uint32_t>(wf->sleep_cycles() - std::min<uint64_t>(wf->sleep_cycles(), burnt)));
   }
   cycle_counter_ = last;
   step_count_ += cycles;

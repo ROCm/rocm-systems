@@ -1802,13 +1802,6 @@ protected:
   void update_wf_states();
   void update_waiting_wfs();
   void poll_gws_waits();
-  /// @brief Whether update_waiting_wfs() would debug-halt @p wf for an
-  /// RDNA3.5 FATAL_HALT.
-  bool fatal_halt_pending(const Wavefront &wf) const;
-  /// @brief Whether @p wf waits in WAITCNT on counters that have drained.
-  static bool waitcnt_satisfied(const Wavefront &wf);
-  /// @brief Whether @p wf is ENDING with no counter outstanding, so it halts.
-  static bool ending_drained(const Wavefront &wf);
   /// @brief Whether @p wf waits at a plain workgroup barrier that every live
   /// wave of its workgroup has reached, so update_waiting_wfs() releases it.
   bool workgroup_barrier_releasable(const Wavefront &wf) const;
