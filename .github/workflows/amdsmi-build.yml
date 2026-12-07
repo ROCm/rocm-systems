@@ -16,11 +16,15 @@ on:
     branches: [develop]
     paths:
       - 'projects/amdsmi/**'
+      - 'shared/cuid/**'
+      - 'shared/sha256/**'
       - '.github/workflows/amdsmi-build.yml'
   push:
     branches: [develop]
     paths:
       - 'projects/amdsmi/**'
+      - 'shared/cuid/**'
+      - 'shared/sha256/**'
       - '.github/workflows/amdsmi-build.yml'
   workflow_dispatch:
 
@@ -64,8 +68,9 @@ jobs:
         include:
           - { os: Ubuntu20,    package_format: deb, arch_suffix: _amd64.deb }
           - { os: Ubuntu22,    package_format: deb, arch_suffix: _amd64.deb }
-          # The internal registry has no debian-12/13, so these two use the
-          # official images, pinned by digest. They ship no build tooling;
+          # These two default to the official images, pinned by digest. Set
+          # Debian12_DOCKER_IMAGE / Debian13_DOCKER_IMAGE to use another
+          # registry. They ship no build tooling;
           # run_amdsmi_build.py installs it.
           - { os: Debian12,    package_format: deb, arch_suffix: _amd64.deb,
               image: "debian:12@sha256:6ebd97fa83deb272194a2cf015b3d26a4d538e9ad3a7a79d544c8af5b0a01443" } # bookworm, 2026-08-24
@@ -78,7 +83,7 @@ jobs:
           - { os: AlmaLinux8,  package_format: rpm, arch_suffix: .rpm }
           - { os: AzureLinux3, package_format: rpm, arch_suffix: .rpm }
     container:
-      image: ${{ matrix.image || vars[format('{0}_DOCKER_IMAGE', matrix.os)] }}
+      image: ${{ vars[format('{0}_DOCKER_IMAGE', matrix.os)] || matrix.image }}
       options: --rm --privileged --device=/dev/kfd --device=/dev/dri --group-add video --cap-add=SYS_PTRACE --security-opt seccomp=unconfined --shm-size=64G --cap-add=SYS_MODULE -v /lib/modules:/lib/modules -u root
 
     steps:
@@ -86,7 +91,7 @@ jobs:
       # self-hosted runner instead, unsandboxed.
       - name: Verify container image is configured
         run: |
-          if [ -z "${{ matrix.image || vars[format('{0}_DOCKER_IMAGE', matrix.os)] }}" ]; then
+          if [ -z "${{ vars[format('{0}_DOCKER_IMAGE', matrix.os)] || matrix.image }}" ]; then
             echo "::error::No image for ${{ matrix.os }}: set the ${{ matrix.os }}_DOCKER_IMAGE repository variable"
             exit 1
           fi
@@ -106,6 +111,8 @@ jobs:
         with:
           sparse-checkout: |
             projects/amdsmi
+            shared/cuid
+            shared/sha256
             .github/workflows
 
       - name: Mark workspace safe for git
@@ -127,6 +134,7 @@ jobs:
           echo "BUILD_DATE=$(date -u +%m%d%y-%H%M)" >> $GITHUB_ENV
 
       - name: Run AMDSMI Build and Install
+        id: build
         run: |
           set -euo pipefail
           # The script autodetects package manager, format, and distro
@@ -168,7 +176,10 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+      # The command and test steps run whenever the install succeeded, so a failure
+      # in one does not hide the results of the other.
       - name: AMDSMI Command Tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           set -euo pipefail
           mkdir -p /tmp/test-results-${{ matrix.os }}
@@ -187,9 +198,10 @@ jobs:
             "amd-smi xgmi"
             "amd-smi partition"
           )
-          # Command failures are not hard fails here; the AMDSMI CI
-          # Summary step scans amd-smi_*.log for 'Error code:' / 'Traceback'
-          # / 'AmdSmiException' and surfaces any failures in the summary.
+          # Every command runs before the step fails, so one run reports them all.
+          # The AMDSMI CI Summary step also flags 'Error code:' / 'Traceback' /
+          # 'AmdSmiException' in amd-smi_*.log.
+          failed=()
           for cmd in "${commands[@]}"; do
             debug_cmd="$cmd --loglevel debug"
             echo "Running: $debug_cmd"
@@ -200,8 +212,13 @@ jobs:
               echo "Command '$debug_cmd' failed (exit $rc)."
               cat "$log"
               echo "Error code: $rc" >> "$log"
+              failed+=("$cmd")
             fi
           done
+          if [ "${#failed[@]}" -gt 0 ]; then
+            echo "::error::Failed: ${failed[*]}"
+            exit 1
+          fi
 
       - name: Upload AMDSMI Command Test Results
         if: always()
@@ -211,33 +228,62 @@ jobs:
           path: /tmp/test-results-${{ matrix.os }}
 
       - name: Run AMDSMI, Python, and Example Tests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           set -euo pipefail
           RESULTS_DIR=/tmp/test-results-${{ matrix.os }}
+
+          # Every suite runs even after one fails, so one run reports them all. A
+          # failed run gets an 'Exit code:' line that the summary step reports.
+          failed=()
+          run() {
+            local log=$1 rc=0
+            shift
+            "$@" > "$log" 2>&1 || rc=$?
+            if [ "$rc" -ne 0 ]; then
+              # On its own line even when the output lacks a final newline.
+              printf '\nExit code: %s\n' "$rc" >> "$log"
+              failed+=("$(basename "$log") (exit $rc)")
+            fi
+          }
+
+          # A command outside run() (cd, source, cmake, make) still ends the step
+          # under set -e. Record where, so the summary does not read the logs that
+          # were never written as a pass.
+          finished=0
+          trap '[ "$finished" = 1 ] || echo "FAILED: stopped at: $BASH_COMMAND" > "$RESULTS_DIR/test_step_result.txt"' EXIT
 
           cd /opt/rocm/share/amd_smi/tests
           source amdsmitst.exclude
           source detect_asic_filter.sh
           echo "GTEST_EXCLUDE=${GTEST_EXCLUDE}"
-          ./amdsmitst --gtest_filter="-${GTEST_EXCLUDE}" > "$RESULTS_DIR/amdsmi_tests.log" 2>&1
+          run "$RESULTS_DIR/amdsmi_tests.log" ./amdsmitst --gtest_filter="-${GTEST_EXCLUDE}"
+
+          # Standalone NIC suites. They read fake sysfs trees, so they need no NIC and no root.
+          for suite in test_nic_telemetry_suite test_nic_discovery_suite test_nic_stats_suite \
+              test_nic_log_suite test_nic_vpd_suite test_nic_check_suite; do
+            run "$RESULTS_DIR/${suite}.log" "./${suite}"
+          done
 
           cd /opt/rocm/share/amd_smi/tests/python_unittest
-          ./integration_test.py -v > "$RESULTS_DIR/integration_test_output.txt" 2>&1
-          ./unit_tests.py -v > "$RESULTS_DIR/unit_test_output.txt" 2>&1
-          python3 test_abi_compat.py -v > "$RESULTS_DIR/abi_compat_output.txt" 2>&1
-          if [ -f ./perf_tests.py ]; then
-            ./perf_tests.py -v > "$RESULTS_DIR/perf_test_output.txt" 2>&1 || echo 'perf_tests.py failed'
-          else
-            echo "perf_tests.py not present; skipping" > "$RESULTS_DIR/perf_test_output.txt"
-          fi
+          run "$RESULTS_DIR/integration_test_output.txt" ./integration_test.py -v
+          run "$RESULTS_DIR/unit_test_output.txt" ./unit_tests.py -v
+          run "$RESULTS_DIR/cli_test_output.txt" ./cli_unit_test.py -v
+          run "$RESULTS_DIR/abi_compat_output.txt" python3 test_abi_compat.py -v
 
           cd ${{ env.PROJECT_DIR }}/example
           rm -rf build
           cmake -B build -DENABLE_ESMI_LIB=OFF
           make -C build -j $(nproc)
           cd build
-          ./amd_smi_drm_ex > "$RESULTS_DIR/amd_smi_drm_ex.log" 2>&1 || echo 'amd_smi_drm_ex failed'
-          ./amd_smi_nodrm_ex > "$RESULTS_DIR/amd_smi_nodrm_ex.log" 2>&1 || echo 'amd_smi_nodrm_ex failed'
+          run "$RESULTS_DIR/amd_smi_drm_ex.log" ./amd_smi_drm_ex
+          run "$RESULTS_DIR/amd_smi_nodrm_ex.log" ./amd_smi_nodrm_ex
+          finished=1
+
+          if [ "${#failed[@]}" -gt 0 ]; then
+            echo "::error::Failed: ${failed[*]}"
+            exit 1
+          fi
 
       - name: AMDSMI Test Results
         if: always()
@@ -251,9 +297,9 @@ jobs:
         if: always()
         run: cat /tmp/test-results-${{ matrix.os }}/unit_test_output.txt || echo "No unit test results"
 
-      - name: Perf Test Results
+      - name: CLI Test Results
         if: always()
-        run: cat /tmp/test-results-${{ matrix.os }}/perf_test_output.txt || echo "No perf test results"
+        run: cat /tmp/test-results-${{ matrix.os }}/cli_test_output.txt || echo "No CLI test results"
 
       - name: ABI Compat Test Results
         if: always()

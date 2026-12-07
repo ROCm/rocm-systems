@@ -12,8 +12,11 @@
 #include <cerrno>
 #include <fcntl.h>
 #include <iomanip>
+#include <memory>
+#include <ostream>
 #include <poll.h>
-#include <sstream>
+#include <string>
+#include <syslog.h>
 #include <unistd.h>
 #include <sys/eventfd.h>
 #include <sys/mman.h>
@@ -244,17 +247,36 @@ StatsClient::connectServer()
     return true;
 }
 
+namespace {
+    // Unmaps a Stats mapping. A failure is logged, not thrown, since a deleter
+    // can't throw.
+    struct StatsUnmapper {
+        void operator()(Stats *stats) const noexcept
+        {
+            try {
+                Context<Sys>::get()->munmap(stats, sizeof(Stats));
+            }
+            catch (...) {
+                Context<Sys>::get()->syslog(LOG_ERR, "Error unmapping the stats shared memory.");
+            }
+        }
+    };
+}
+
 bool
 StatsClient::generateReport(std::ostream &stream) const
 {
     if (m_sfd.get() == -1) {
         return false;
     }
-    void *shm = mmap(nullptr, sizeof(Stats), PROT_READ, MAP_SHARED, m_sfd.get(), 0);
-    if (shm == reinterpret_cast<void *>(-1)) {
-        return false;
-    }
-    Stats *stats = reinterpret_cast<Stats *>(shm);
+    return generateReportFromFd(stream, m_sfd.get());
+}
+
+bool
+StatsClient::generateReportFromFd(std::ostream &stream, int statsFd)
+{
+    void *shm = Context<Sys>::get()->mmap(nullptr, sizeof(Stats), PROT_READ, MAP_SHARED, statsFd, 0);
+    std::unique_ptr<Stats, StatsUnmapper> stats{reinterpret_cast<Stats *>(shm)};
     if (stats == nullptr) {
         return false;
     }
@@ -262,13 +284,14 @@ StatsClient::generateReport(std::ostream &stream) const
            << "\nHipFile Stats Level: " << static_cast<uint64_t>(stats->getLevel()) << '\n';
     switch (stats->getVersion()) {
         case 1:
-            generateReportV1(stream, stats);
+            generateReportV1(stream, stats.get());
             break;
         default:
             break;
     }
-    munmap(stats, sizeof(Stats));
-    return true;
+    // A stream catches errors from its buffer, such as std::bad_alloc, and
+    // sets badbit rather than throwing, so check it here.
+    return !stream.fail();
 }
 
 namespace reportUtil {
@@ -319,7 +342,7 @@ namespace reportUtil {
 static void
 generateReportHistogramV1(
     std::ostream &stream, const StatsV1 *stats, size_t gpuId, const char *name, const char *op,
-    std::function<void(std::ostream &, PerGpuStatsV1::ConstHistograms, size_t bucket)> printFn)
+    const std::function<void(std::ostream &, PerGpuStatsV1::ConstHistograms, size_t bucket)> &printFn)
 {
     if (stats == nullptr) {
         return;
@@ -331,18 +354,21 @@ generateReportHistogramV1(
     stream << std::left << std::setw(fw) << "IO Size (KiB)";
     for (const auto &backend : backends) {
         for (const auto &ioType : ioTypes) {
-            std::stringstream header{};
-            header << reportUtil::toString(backend) << ' ' << reportUtil::toString(ioType) << ' ' << op;
-            stream << std::right << std::setw(w) << header.str();
+            std::string header{reportUtil::toString(backend)};
+            header += ' ';
+            header += reportUtil::toString(ioType);
+            header += ' ';
+            header += op;
+            stream << std::right << std::setw(w) << header;
         }
     }
     stream << '\n';
     for (size_t i{}; i < StatsHistogram::MaxBuckets; ++i) {
         auto [lower, upper] = StatsHistogram::bucketRange(i);
-        std::stringstream rowName{};
-        rowName << (lower >> 10) << '-'
-                << (i == StatsHistogram::MaxBuckets - 1 ? "..." : std::to_string(upper >> 10));
-        stream << std::left << std::setw(fw) << rowName.str();
+        std::string rowName{std::to_string(lower >> 10)};
+        rowName += '-';
+        rowName += i == StatsHistogram::MaxBuckets - 1 ? "..." : std::to_string(upper >> 10);
+        stream << std::left << std::setw(fw) << rowName;
         for (const auto &backend : backends) {
             for (const auto &ioType : ioTypes) {
                 if (const auto *perGpuStats{stats->getPerGpuStats(gpuId, backend)}) {
@@ -387,8 +413,13 @@ StatsClient::generateReportV1(std::ostream &stream, const StatsV1 *stats)
             }
             stream << "Total " << reportUtil::toString(backend) << ' ' << reportUtil::toString(ioType)
                    << " Size (B): " << totalBytes << '\n';
+            // Bandwidth divides by wall-clock busy time (union of overlapping IO
+            // intervals), not summed per-IO latency, so concurrent IO is not
+            // understated. Latency (below) keeps using the summed durations.
+            const BusyWindow *busy{stats->busyByBackendType(backend, ioType)};
+            uint64_t          busyUs{busy != nullptr ? busy->sample(StatsIoTracker::nowUs()) : 0};
             stream << "Average " << reportUtil::toString(backend) << ' ' << reportUtil::toString(ioType)
-                   << " Bandwidth (GiB/s): " << reportUtil::bandwidthGiBs(totalBytes, totalTimeUs) << '\n';
+                   << " Bandwidth (GiB/s): " << reportUtil::bandwidthGiBs(totalBytes, busyUs) << '\n';
             stream << "Average " << reportUtil::toString(backend) << ' ' << reportUtil::toString(ioType)
                    << " Latency (us): " << reportUtil::latencyUs(totalTimeUs, totalCount) << '\n';
             stream << "Total " << reportUtil::toString(backend) << ' ' << reportUtil::toString(ioType)
@@ -466,31 +497,108 @@ StatsClient::generateReportV1(std::ostream &stream, const StatsV1 *stats)
     }
 }
 
-void
-StatsIoTracker::complete(uint64_t bytes) const noexcept
+uint64_t
+StatsIoTracker::nowUs() noexcept
 {
-    auto endTime{std::chrono::steady_clock::now()};
-    auto duration{std::chrono::duration_cast<std::chrono::microseconds>(endTime - m_startTime)};
-    Context<StatsCollection>::get()->addIo(m_ioType, m_backend, bytes,
-                                           static_cast<uint64_t>(duration.count()), m_aligned);
+    // Use time_since_epoch() (boot time on Linux) rather than a process-local
+    // epoch so timestamps written by the library process and read by the ais-stats
+    // process are on the same time base, keeping sample()'s active-tail correct.
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+                                     std::chrono::steady_clock::now().time_since_epoch())
+                                     .count()) &
+           BusyWindow::TimestampMask;
+}
+
+StatsIoTracker::StatsIoTracker(IoType ioType, StatsBackend backend, int deviceId) noexcept
+    : m_ioType(ioType), m_backend(backend), m_startTime{std::chrono::steady_clock::now()},
+      m_deviceId{deviceId}, m_aligned{true},
+      m_windowOpen{Context<StatsCollection>::get()->beginIo(ioType, backend, deviceId, nowUs())}
+{
+}
+
+StatsIoTracker::~StatsIoTracker()
+{
+    if (m_windowOpen) {
+        Context<StatsCollection>::get()->endIo(m_ioType, m_backend, m_deviceId, nowUs());
+    }
 }
 
 void
-StatsCollection::addIo(IoType ioType, StatsBackend backend, uint64_t bytes, uint64_t timeUs,
-                       bool aligned) const noexcept
+StatsIoTracker::complete(uint64_t bytes) noexcept
+{
+    // Capture both timestamps before the window updates so contended CAS loops
+    // in endIo() do not inflate the reported latency.
+    uint64_t endUs{nowUs()};
+    auto     endTime{std::chrono::steady_clock::now()};
+    // Close the busy-time window at IO completion, not at destructor time, so
+    // a scheduler delay between IO return and stack unwind does not inflate the
+    // busy-time windows of concurrent IOs that start after this IO ends.
+    if (m_windowOpen) {
+        Context<StatsCollection>::get()->endIo(m_ioType, m_backend, m_deviceId, endUs);
+        m_windowOpen = false;
+    }
+    auto duration{std::chrono::duration_cast<std::chrono::microseconds>(endTime - m_startTime)};
+    Context<StatsCollection>::get()->addIo(m_ioType, m_backend, bytes,
+                                           static_cast<uint64_t>(duration.count()), m_aligned, m_deviceId);
+}
+
+bool
+StatsCollection::beginIo(IoType ioType, StatsBackend backend, int deviceId, uint64_t nowUs) const noexcept
+{
+    Stats *stats{Context<IStatsServer>::get()->getStats()};
+    if (stats == nullptr || stats->getLevel() < StatsLevel::Basic) {
+        return false;
+    }
+    size_t device{static_cast<size_t>(deviceId)};
+    // Mirror addIo(): if the device+backend combination would discard bytes,
+    // don't open windows that inflate the busy-time denominator with no matching
+    // bytes in the numerator.
+    if (stats->getPerGpuStats(device, backend) == nullptr) {
+        return false;
+    }
+    if (auto *window{stats->busyByType(ioType)}) {
+        window->transition(1, nowUs);
+    }
+    if (auto *window{stats->busyByGpuType(device, ioType)}) {
+        window->transition(1, nowUs);
+    }
+    if (auto *window{stats->busyByBackendType(backend, ioType)}) {
+        window->transition(1, nowUs);
+    }
+    return true;
+}
+
+void
+StatsCollection::endIo(IoType ioType, StatsBackend backend, int deviceId, uint64_t nowUs) const noexcept
+{
+    // No level check: beginIo() returned true, so the windows were opened and must
+    // be closed even if the stats level has since changed, or active counts leak.
+    Stats *stats{Context<IStatsServer>::get()->getStats()};
+    if (stats == nullptr) {
+        return;
+    }
+    size_t device{static_cast<size_t>(deviceId)};
+    if (auto *window{stats->busyByType(ioType)}) {
+        window->transition(-1, nowUs);
+    }
+    if (auto *window{stats->busyByGpuType(device, ioType)}) {
+        window->transition(-1, nowUs);
+    }
+    if (auto *window{stats->busyByBackendType(backend, ioType)}) {
+        window->transition(-1, nowUs);
+    }
+}
+
+void
+StatsCollection::addIo(IoType ioType, StatsBackend backend, uint64_t bytes, uint64_t timeUs, bool aligned,
+                       int deviceId) const noexcept
 {
     Stats *stats{Context<IStatsServer>::get()->getStats()};
     if (stats == nullptr || stats->getLevel() < StatsLevel::Basic) {
         return;
     }
-    size_t device{};
-    try {
-        device = static_cast<size_t>(Context<Hip>::get()->hipGetDevice());
-    }
-    catch (...) {
-        return;
-    }
-    auto *perGpuStats{stats->getPerGpuStats(device, backend)};
+    size_t device{static_cast<size_t>(deviceId)};
+    auto  *perGpuStats{stats->getPerGpuStats(device, backend)};
     if (perGpuStats == nullptr) {
         return;
     }
@@ -510,20 +618,14 @@ StatsCollection::addIo(IoType ioType, StatsBackend backend, uint64_t bytes, uint
 }
 
 void
-StatsCollection::error(IoType ioType, StatsBackend backend, uint64_t bytes) const noexcept
+StatsCollection::error(IoType ioType, StatsBackend backend, uint64_t bytes, int deviceId) const noexcept
 {
     Stats *stats{Context<IStatsServer>::get()->getStats()};
     if (stats == nullptr || stats->getLevel() < StatsLevel::Basic) {
         return;
     }
-    size_t device{};
-    try {
-        device = static_cast<size_t>(Context<Hip>::get()->hipGetDevice());
-    }
-    catch (...) {
-        return;
-    }
-    auto *perGpuStats{stats->getPerGpuStats(device, backend)};
+    size_t device{static_cast<size_t>(deviceId)};
+    auto  *perGpuStats{stats->getPerGpuStats(device, backend)};
     if (perGpuStats == nullptr) {
         return;
     }

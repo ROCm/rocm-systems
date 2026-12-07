@@ -11,6 +11,7 @@
 #include "config/collconfig.h"
 #include "enqueue.h"
 #include "graph/topo.h"
+#include "group.h"
 #include "nccl.h"
 #include "api_trace.h"
 #include "nvtx_payload_schemas.h"
@@ -19,6 +20,8 @@
 #include "algorithms/dda/reduce_scatter/dda_reduce_scatter.h"
 #include "algorithms/dda/all_gather/dda_all_gather.h"
 #include "algorithms/dda/alltoall/dda_alltoall.h"
+#include "algorithms/gin/gin_all_gather.h"
+#include "algorithms/dda/broadcast/dda_broadcast.h"
 #include "algorithms/gin/gin_alltoall.h"
 #include "algorithms/gin/gin_all_reduce.h"
 #include "sym_kernels.h"
@@ -155,13 +158,45 @@ const char* ncclProtoToString(int proto) {
   }
 }
 
+// Steps must match the slice layout that device/{all_gather,all_reduce,reduce_scatter}.h pick from rcclUseOneSlice.
+static void rcclRingSimpleSteps(const ncclComm* comm, ncclFunc_t func, int* chunkSteps, int* sliceSteps) {
+  int singleNodeSliceSteps;
+  switch (func) {
+  case ncclFuncAllGather:
+    *chunkSteps = ALLGATHER_CHUNKSTEPS;
+    *sliceSteps = ALLGATHER_SLICESTEPS;
+    singleNodeSliceSteps = ALLGATHER_SLICESTEPS_SINGLE_NODE;
+    break;
+  case ncclFuncAllReduce:
+    *chunkSteps = ALLREDUCE_CHUNKSTEPS;
+    *sliceSteps = ALLREDUCE_SLICESTEPS;
+    singleNodeSliceSteps = ALLREDUCE_SLICESTEPS_SINGLE_NODE;
+    break;
+  default:
+    *chunkSteps = REDUCESCATTER_CHUNKSTEPS;
+    *sliceSteps = REDUCESCATTER_SLICESTEPS;
+    singleNodeSliceSteps = REDUCESCATTER_SLICESTEPS_SINGLE_NODE;
+    break;
+  }
+  // A null comm keeps the defaults so ncclEnqueueCheck can report it.
+  if (comm == nullptr || !comm->rcclUseOneSlice) return;
+  if (IsArchMatch(comm->archName, "gfx950")) {
+    *chunkSteps = 1;
+    *sliceSteps = 1;
+  } else {
+    *sliceSteps = singleNodeSliceSteps;
+  }
+}
+
 static inline ncclResult_t ncclAllGatherConfigImpl(const void* sendbuff, void* recvbuff, size_t sendcount,
                                                    ncclDataType_t datatype, ncclComm_t comm, cudaStream_t stream,
                                                    const ncclCollConfig_t* config) {
+  int chunkSteps, sliceSteps;
+  rcclRingSimpleSteps(comm, ncclFuncAllGather, &chunkSteps, &sliceSteps);
   // clang-format off
   struct ncclInfo info = {ncclFuncAllGather, "AllGather",
                           sendbuff, recvbuff, sendcount, datatype, ncclSum, 0, comm, stream, /* Args */
-                          ALLGATHER_CHUNKSTEPS, ALLGATHER_SLICESTEPS};
+                          chunkSteps, sliceSteps};
   // clang-format on
   NCCLCHECK(ncclParseCollConfig(config, &info.collConfig));
   return ncclEnqueueCheck(&info);
@@ -222,36 +257,20 @@ static inline ncclResult_t ncclAlltoAllConfigImpl(const void* sendbuff, void* re
 // rcclDdaEnabled() is now in rccl_wrap.cc (declared in rccl_common.h)
 
 // Decides whether ncclAllReduce_impl takes the DDA path for this call. Kept as a small named helper
-// (rather than an inline expression) so the dispatch decision is reachable from host unit tests; the
-// logic is identical to the guard at the AllReduce call site below.
-//
-// `ceAllReduceAllowed` is the caller's single source of truth for "will CE AllReduce actually service
-// this call" -- computed once at the call site from rcclUseCeAr2Shot() plus whatever additional
-// gating the CE AllReduce implementation requires (graph latch, ncclGroupDepth, force/symReg
-// eligibility, etc). This helper does not re-derive CE eligibility itself: threading the same boolean
-// through both the early CE return and this guard keeps the two decisions from silently drifting apart
-// as CE AllReduce's own eligibility rules evolve.
+// (rather than an inline expression) so the dispatch decision is reachable from host unit tests.
+// DDA and CE 2-shot are now both candidates in rcclCandSearch; the preferred-backend mask and probe
+// order arbitrate between them. This helper gates DDA entry on symk eligibility and rcclDdaEnabled
+// only -- CE yield logic is no longer needed here.
 bool rcclAllReduceShouldTakeDdaPath(const ncclComm* comm, size_t count, ncclDataType_t datatype, bool symEligible,
-                                    bool ceAllReduceAllowed, bool query) {
+                                    bool query) {
   const size_t msgBytes = count * ncclTypeSize(datatype);
-  // !symEligible is required on every arch: gfx1250 fabric does not override it.
-  // ddaFabricArch1250 only skips the CE yield -- fabric AR may still run when CE
-  // would also be eligible, bounded by rcclDdaEnabled (widest arch tier cap,
-  // else RCCL_DDA_THRESHOLD) and the per-tier thresholds. On other arches, yield to
-  // DDA whenever CE will not service this call; yielding on message size alone
-  // left comms without CE's prerequisites (e.g. gfx950 with symmetricSupport off)
-  // with no DDA and no CE, falling back to the generic ring/tree kernel across
-  // the whole 4 MiB+ range that DDA still wins.
-  const bool ddaFabricArch1250 = IsArchMatch(comm->archName, "gfx1250");
-  const bool result = !symEligible && (ddaFabricArch1250 || !ceAllReduceAllowed) &&
+  const bool result = !symEligible &&
                       rcclDdaEnabled(comm, msgBytes, rcclDdaEntryThreshold(comm, ncclFuncAllReduce));
   if (!result && !query) {
     if (symEligible)
       INFO(NCCL_TUNING, "AR DDA disqualified: symk eligible");
     else if (!rcclParamDdaEnable())
       INFO(NCCL_TUNING, "AR DDA disqualified: RCCL_DDA_ENABLE=0");
-    else if (ceAllReduceAllowed && !ddaFabricArch1250)
-      INFO(NCCL_TUNING, "AR DDA disqualified: ceAllReduceAllowed=1 on non-gfx1250");
     else
       INFO(NCCL_TUNING, "AR DDA disqualified: msgBytes=%zu > entryThreshold=%zu",
            msgBytes, rcclDdaEntryThreshold(comm, ncclFuncAllReduce));
@@ -260,9 +279,10 @@ bool rcclAllReduceShouldTakeDdaPath(const ncclComm* comm, size_t count, ncclData
 }
 
 // Addon backends (DDA / CE 2-shot / GIN-SDMA) return from the collective impl
-// without ncclEnqueueCheck, which is where NCCL_CHECK_MODE pointer checks and the
-// suspend-while-collective guard live. Divert those calls through enqueue so the
-// guards still fire; debug-mode collectives then use the native/CE path.
+// without ncclEnqueueCheck, which is where NCCL_CHECK_MODE pointer checks, the
+// suspend-while-collective guard and the revoked-comm rejection live. Divert those
+// calls through enqueue so the guards still fire; debug-mode collectives then use
+// the native/CE path.
 bool ncclCommIsSuspended(ncclComm* comm) {
 #if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
   if (comm == nullptr || comm->memManager == nullptr) return false;
@@ -279,24 +299,13 @@ bool rcclCollectiveMustUseEnqueuePath(ncclComm* comm) {
   if (comm == nullptr) return true;
   if (comm->checkMode != ncclCheckModeDefault) return true;
   if (ncclCommIsSuspended(comm)) return true;
+  if (__atomic_load_n(&comm->revokedFlag, __ATOMIC_ACQUIRE)) return true;
   return false;
 }
 
-// Direct AllGather sets useDirect, and AlltoAll pivot/GDA enqueue a different
-// ncclInfo, before calling ncclEnqueueCheck. Diverting those here drops the
-// algorithm. Every other selected path either already enqueues that same info
-// or skips enqueue entirely (DDA, hier, GIN, CE 2-shot).
-static bool rcclEnqueueSetupNeedsSwitch(int algo) {
-  switch (algo) {
-  case RCCL_DIRECT_ALLGATHER:
-  case RCCL_A2A_PIVOT:
-#ifdef ENABLE_ROCSHMEM
-  case RCCL_A2A_GDA:
-#endif
-    return true;
-  default:
-    return false;
-  }
+bool rcclCollectiveEnqueueWillPlan(ncclComm* comm) {
+  return comm != nullptr && rcclCollectiveMustUseEnqueuePath(comm) &&
+         !ncclCommIsSuspended(comm) && !__atomic_load_n(&comm->revokedFlag, __ATOMIC_ACQUIRE);
 }
 
 bool rcclAlltoAllShouldTakeDdaPath(const ncclComm* comm, size_t totalBytes, bool ceAlltoAllAllowed) {
@@ -393,6 +402,8 @@ static ncclResult_t ncclHierarchicalAllGather_Impl(const void* sendbuff, void* r
     // Use direct allgather
     NCCLCHECK(rcclDirectAllGather(recvbuff, tempBuffer, intraSendCount, datatype, intraComm, stream));
   } else {
+    int intraChunkSteps, intraSliceSteps;
+    rcclRingSimpleSteps(intraComm, ncclFuncAllGather, &intraChunkSteps, &intraSliceSteps);
     struct ncclInfo infoIntraAG = {ncclFuncAllGather,
                                    "HierarchicalAllGather-Intra",
                                    recvbuff,
@@ -403,8 +414,8 @@ static ncclResult_t ncclHierarchicalAllGather_Impl(const void* sendbuff, void* r
                                    0,
                                    intraComm,
                                    stream,
-                                   ALLGATHER_CHUNKSTEPS,
-                                   intraComm->rcclUseOneSlice ? ALLGATHER_SLICESTEPS_SINGLE_NODE : ALLGATHER_SLICESTEPS,
+                                   intraChunkSteps,
+                                   intraSliceSteps,
                                    nullptr};
     NCCLCHECK(ncclEnqueueCheck(&infoIntraAG));
   }
@@ -425,11 +436,9 @@ ncclResult_t ncclAllGather_impl(const void* sendbuff, void* recvbuff, size_t sen
                                 ncclComm_t comm, cudaStream_t stream) {
   NVTX3_FUNC_WITH_PARAMS(AllGather, NcclNvtxParamsAllGather,
                          NVTX3_PAYLOAD(comm ? comm->commHash : 0, sendcount * ncclTypeSize(datatype), datatype));
-    // RCCL update slice steps for AllGather if single node
-  const bool isGfx950 = IsArchMatch(comm->archName, "gfx950");
-
-  int chunkSteps = (isGfx950 && comm->rcclUseOneSlice) ? 1 : ALLGATHER_CHUNKSTEPS;
-  int sliceSteps = comm->rcclUseOneSlice ? (isGfx950 ? 1 : ALLGATHER_SLICESTEPS_SINGLE_NODE) : ALLGATHER_SLICESTEPS;
+  NCCLCHECK(ncclEnqueueCommCheck(comm, "AllGather"));
+  int chunkSteps, sliceSteps;
+  rcclRingSimpleSteps(comm, ncclFuncAllGather, &chunkSteps, &sliceSteps);
   struct ncclInfo info = {ncclFuncAllGather, "AllGather", sendbuff, recvbuff, sendcount,
                           datatype,          ncclSum,     0,        comm,     stream, /* Args */
                           chunkSteps,        sliceSteps,  nullptr};
@@ -469,30 +478,39 @@ ncclResult_t ncclAllGather_impl(const void* sendbuff, void* recvbuff, size_t sen
     INFO(NCCL_COLL,
          "AllGather: taking DDA fabric LL path: nRanks=%d nNodes=%d sendcount=%zu datatype=%d totalBytes=%zu",
          comm->nRanks, comm->nNodes, sendcount, (int)datatype, msgSize);
-    return rcclAddonLaunch(comm, stream, [&] {
+    return rcclAddonLaunch(info, [&] {
       return ncclAllGatherDdaFabricLL(sendbuff, recvbuff, sendcount, datatype, comm, stream);
     });
   case RCCL_DDA_FABRIC_LL128:
     INFO(NCCL_COLL,
          "AllGather: taking DDA fabric LL128 path: nRanks=%d nNodes=%d sendcount=%zu datatype=%d totalBytes=%zu",
          comm->nRanks, comm->nNodes, sendcount, (int)datatype, msgSize);
-    return rcclAddonLaunch(comm, stream, [&] {
+    return rcclAddonLaunch(info, [&] {
       return ncclAllGatherDdaFabricLL128(sendbuff, recvbuff, sendcount, datatype, comm, stream);
     });
   case RCCL_DDA_FABRIC_VMM:
     INFO(NCCL_COLL, "AllGather: taking DDA fabric (VMM) path: nRanks=%d nNodes=%d sendcount=%zu datatype=%d bytes=%zu",
          comm->nRanks, comm->nNodes, sendcount, (int)datatype, sendcount * ncclTypeSize(datatype));
-    return rcclAddonLaunch(comm, stream, [&] {
+    return rcclAddonLaunch(info, [&] {
       return ncclAllGatherDdaFabric(sendbuff, recvbuff, sendcount, datatype, comm, stream);
     });
   case RCCL_DDA_IPC:
-    return rcclAddonLaunch(comm, stream, [&] {
+    return rcclAddonLaunch(info, [&] {
       return ncclAllGatherDdaIpc(sendbuff, recvbuff, sendcount, datatype, comm, stream);
     });
   case RCCL_HIERARCHICAL_ALLGATHER:
-    return rcclAddonLaunch(comm, stream, [&] {
+    return rcclAddonLaunch<false>(info, [&] {
       return ncclHierarchicalAllGather_Impl(sendbuff, recvbuff, sendcount, datatype, comm, stream);
     });
+#if defined(ENABLE_ROCSHMEM_GIN)
+  case RCCL_AG_GIN_SDMA:
+    INFO(NCCL_COLL, "AllGather: taking GIN-SDMA path: nRanks=%d count=%zu datatype=%d bytes=%zu inPlace=%d",
+         comm->nRanks, sendcount, (int)datatype, sendcount * ncclTypeSize(datatype),
+         sendbuff == (const char*)recvbuff + comm->rank * sendcount * ncclTypeSize(datatype) ? 1 : 0);
+    return rcclAddonLaunch(info, [&] {
+      return ncclAllGatherGinSdma(sendbuff, recvbuff, sendcount, datatype, comm, stream);
+    });
+#endif
   case RCCL_DIRECT_ALLGATHER:
     INFO(NCCL_TUNING,
          "RCCL DIRECT ALLGATHER count = %zu, msgSize = %zu, comm = %p, stream = %p, rank = %d, sendbuff = %p, recvbuff "
@@ -523,6 +541,7 @@ ncclResult_t ncclAlltoAll_impl(const void* sendbuff, void* recvbuff, size_t coun
   NVTX3_FUNC_WITH_PARAMS(AlltoAll, NcclNvtxParamsAlltoAll,
                          NVTX3_PAYLOAD(comm ? comm->commHash : 0, count * ncclTypeSize(datatype), datatype));
 
+  NCCLCHECK(ncclEnqueueCommCheck(comm, "AlltoAll"));
   NCCLCHECK(Recorder::instance().record(rrAllToAll, sendbuff, recvbuff, count, datatype, comm, stream));
 
   struct rcclCollDecision decision;
@@ -566,24 +585,24 @@ ncclResult_t ncclAlltoAll_impl(const void* sendbuff, void* recvbuff, size_t coun
     case RCCL_A2A_GIN_SDMA:
       INFO(NCCL_COLL, "AllToAll: taking GIN-SDMA path: nRanks=%d count=%zu datatype=%d bytes=%zu inPlace=%d",
            comm->nRanks, count, (int)datatype, count * ncclTypeSize(datatype), sendbuff == recvbuff ? 1 : 0);
-      return rcclAddonLaunch(comm, stream, [&] {
+      return rcclAddonLaunch(info, [&] {
         return ncclAllToAllGinSdma(sendbuff, recvbuff, count, datatype, comm, stream);
       });
 #endif
     case RCCL_DDA_FABRIC_LL:
-      return rcclAddonLaunch(comm, stream, [&] {
+      return rcclAddonLaunch(info, [&] {
         return ncclAllToAllDdaFabricLL(sendbuff, recvbuff, count, datatype, comm, stream);
       });
     case RCCL_DDA_FABRIC_LL128:
-      return rcclAddonLaunch(comm, stream, [&] {
+      return rcclAddonLaunch(info, [&] {
         return ncclAllToAllDdaFabricLL128(sendbuff, recvbuff, count, datatype, comm, stream);
       });
     case RCCL_DDA_FABRIC_VMM:
-      return rcclAddonLaunch(comm, stream, [&] {
+      return rcclAddonLaunch(info, [&] {
         return ncclAllToAllDdaFabric(sendbuff, recvbuff, count, datatype, comm, stream);
       });
     case RCCL_DDA_IPC:
-      return rcclAddonLaunch(comm, stream, [&] {
+      return rcclAddonLaunch(info, [&] {
         return ncclAllToAllDdaIpc(sendbuff, recvbuff, count, datatype, comm, stream);
       });
     case RCCL_CE_REGISTERED:
@@ -610,10 +629,12 @@ ncclResult_t ncclAlltoAllConfig(const void* sendbuff, void* recvbuff, size_t cou
 static inline ncclResult_t ncclAllReduceConfigImpl(const void* sendbuff, void* recvbuff, size_t count,
                                                    ncclDataType_t datatype, ncclRedOp_t op, ncclComm_t comm,
                                                    cudaStream_t stream, const ncclCollConfig_t* config) {
+  int chunkSteps, sliceSteps;
+  rcclRingSimpleSteps(comm, ncclFuncAllReduce, &chunkSteps, &sliceSteps);
   // clang-format off
   struct ncclInfo info = {ncclFuncAllReduce, "AllReduce",
                           sendbuff, recvbuff, count, datatype, op, 0, comm, stream, /* Args */
-                          ALLREDUCE_CHUNKSTEPS, ALLREDUCE_SLICESTEPS};
+                          chunkSteps, sliceSteps};
   // clang-format on
   NCCLCHECK(ncclParseCollConfig(config, &info.collConfig));
   return ncclEnqueueCheck(&info);
@@ -626,9 +647,11 @@ ncclResult_t ncclAlltoAllv_impl(const void* sendbuff, const size_t sendcounts[],
                                 const size_t recvcounts[], const size_t rdispls[], ncclDataType_t datatype,
                                 ncclComm_t comm, hipStream_t stream) {
   NVTX3_FUNC_WITH_PARAMS(AlltoAllv, NcclNvtxParamsAlltoAllv,
-                         NVTX3_PAYLOAD(comm ? comm->commHash : 0, sendcounts[comm->rank] * ncclTypeSize(datatype),
-                                       recvcounts[comm->rank] * ncclTypeSize(datatype), datatype));
+                         NVTX3_PAYLOAD(comm ? comm->commHash : 0,
+                                       comm ? sendcounts[comm->rank] * ncclTypeSize(datatype) : 0,
+                                       comm ? recvcounts[comm->rank] * ncclTypeSize(datatype) : 0, datatype));
 
+  NCCLCHECK(ncclEnqueueCommCheck(comm, "AlltoAllv"));
   NCCLCHECK(Recorder::instance().record(rrAllToAllv, sendbuff, recvbuff, 0, datatype, comm, stream, -1, sendcounts,
                                         sdispls, recvcounts, rdispls));
 
@@ -714,7 +737,7 @@ ncclResult_t ncclAlltoAllv_impl(const void* sendbuff, const size_t sendcounts[],
     ncclCeAlltoAllvEligible(comm, datatype, winRegType, hasSysmemSegment, ceCapturing);
   const bool hierElig =
     ncclHierCeAlltoAllvEligible(comm, datatype, winRegType, sendWin, recvWin, hasSysmemSegment, ceCapturing);
-  if (ceElig || hierElig) {
+  if ((ceElig || hierElig) && comm->allRanksBlocking) {
     const size_t nLocal = 4 * (size_t)nRanks;
     const size_t nGather = nLocal * (size_t)nRanks;
     // First call allocates. Doing it here, rather than at init, keeps the
@@ -737,13 +760,19 @@ ncclResult_t ncclAlltoAllv_impl(const void* sendbuff, const size_t sendcounts[],
     }
 
     CUDACHECK(cudaMemcpyAsync(comm->localSizes, sizes.data(), nLocal * sizeof(size_t), cudaMemcpyHostToDevice, stream));
-    NCCLCHECK(ncclGroupStart());
-    for (int r = 0; r < nRanks; r++) {
-      void* recvPtr = (void*)((char*)comm->gatheredSizes + (size_t)r * nLocal * sizeof(size_t));
-      NCCLCHECK(ncclSend(comm->localSizes, nLocal, ncclUint64, r, comm, stream));
-      NCCLCHECK(ncclRecv(recvPtr, nLocal, ncclUint64, r, comm, stream));
+    ncclResult_t result = ncclGroupStart();
+    if (result != ncclSuccess) return result;
+    for (int peer = 0; peer < nRanks; peer++) {
+      void* recvPtr = (void*)((char*)comm->gatheredSizes + (size_t)peer * nLocal * sizeof(size_t));
+      result = ncclSend(comm->localSizes, nLocal, ncclUint64, peer, comm, stream);
+      if (result != ncclSuccess) break;
+      result = ncclRecv(recvPtr, nLocal, ncclUint64, peer, comm, stream);
+      if (result != ncclSuccess) break;
     }
-    NCCLCHECK(ncclGroupEnd());
+    ncclGroupErrCheck(result);
+    ncclResult_t endResult = ncclGroupEnd();
+    if (result == ncclSuccess) result = endResult;
+    if (result != ncclSuccess) return result;
     // The CE and hier CE planners walk this matrix on the host (global maxSend,
     // per-peer chunk counts, RMA put offsets, wait signal counts). The device
     // copy cannot feed that plan. The exchange is on the user's stream, so the
@@ -760,17 +789,25 @@ ncclResult_t ncclAlltoAllv_impl(const void* sendbuff, const size_t sendcounts[],
 
     return ncclEnqueueCheck(&info);
   } else {
-    Recorder::instance().skip(true);
-    NCCLCHECK(ncclGroupStart());
-    for (int r = 0; r < nRanks; r++) {
-      NCCLCHECK(ncclSend(((char*)sendbuff) + sdispls[r] * ncclTypeSize(datatype), sendcounts[r], datatype, r, comm,
-                         stream));
-      NCCLCHECK(ncclRecv(((char*)recvbuff) + rdispls[r] * ncclTypeSize(datatype), recvcounts[r], datatype, r, comm,
-                         stream));
+    Recorder& recorder = Recorder::instance();
+    const bool wasSkipped = recorder.isSkipped();
+    recorder.skip(true);
+    ncclResult_t result = ncclGroupStart();
+    if (result == ncclSuccess) {
+      for (int peer = 0; peer < nRanks; peer++) {
+        result = ncclSend(((char*)sendbuff) + sdispls[peer] * ncclTypeSize(datatype), sendcounts[peer], datatype,
+                          peer, comm, stream);
+        if (result != ncclSuccess) break;
+        result = ncclRecv(((char*)recvbuff) + rdispls[peer] * ncclTypeSize(datatype), recvcounts[peer], datatype,
+                          peer, comm, stream);
+        if (result != ncclSuccess) break;
+      }
+      ncclGroupErrCheck(result);
+      ncclResult_t endResult = ncclGroupEnd();
+      if (result == ncclSuccess) result = endResult;
     }
-    NCCLCHECK(ncclGroupEnd());
-    Recorder::instance().skip(false);
-    return ncclSuccess;
+    recorder.skip(wasSkipped);
+    return result;
   }
 }
 
@@ -781,10 +818,11 @@ ncclResult_t ncclAllReduce_impl(const void* sendbuff, void* recvbuff, size_t cou
   NVTX3_FUNC_WITH_PARAMS(AllReduce, NcclNvtxParamsAllReduce,
                          NVTX3_PAYLOAD(comm ? comm->commHash : 0, count * ncclTypeSize(datatype), op, datatype));
 
-  // RCCL update slice steps for AllReduce if single node
-  const bool isGfx950 = IsArchMatch(comm->archName, "gfx950");
-  int chunkSteps = (isGfx950 && comm->rcclUseOneSlice) ? 1 : ALLREDUCE_CHUNKSTEPS;
-  int sliceSteps = comm->rcclUseOneSlice ? (isGfx950 ? 1 : ALLREDUCE_SLICESTEPS_SINGLE_NODE) : ALLREDUCE_SLICESTEPS;
+  // Slice steps and implementation selection read comm, so reject a NULL or revoked comm first.
+  NCCLCHECK(ncclEnqueueCommCheck(comm, "AllReduce"));
+
+  int chunkSteps, sliceSteps;
+  rcclRingSimpleSteps(comm, ncclFuncAllReduce, &chunkSteps, &sliceSteps);
 
   struct ncclInfo info = {ncclFuncAllReduce, "AllReduce", sendbuff, recvbuff, count,
                           datatype,          op,          0,        comm,     stream, /* Args */
@@ -821,7 +859,7 @@ ncclResult_t ncclAllReduce_impl(const void* sendbuff, void* recvbuff, size_t cou
   case RCCL_GIN_SDMA:
     INFO(NCCL_COLL, "AllReduce: taking GIN SDMA path: nRanks=%d count=%zu bytes=%zu", comm->nRanks, count,
          count * ncclTypeSize(datatype));
-    return rcclAddonLaunch(comm, stream, [&] {
+    return rcclAddonLaunch(info, [&] {
       return ncclAllReduceGinSdma(sendbuff, recvbuff, count, datatype, op, comm, stream);
     });
 #endif
@@ -841,7 +879,7 @@ ncclResult_t ncclAllReduce_impl(const void* sendbuff, void* recvbuff, size_t cou
     // No CollApi parent: this path returns before ncclEnqueueCheck, so the
     // thread-local handle still names a previous collective.
     NCCLCHECK(ncclProfilerStartCeCollEvent(comm, &ceArgs, stream));
-    ncclResult_t ceRet = rcclAddonLaunch(comm, stream, [&] {
+    ncclResult_t ceRet = rcclAddonLaunch<false>(info, [&] {
       return ncclCeAllReduce(comm, sendbuff, recvbuff, count, datatype, op, stream, nullptr, &ceArgs);
     });
     ncclProfilerStopCeCollEvent(comm, &ceArgs, stream);
@@ -850,23 +888,24 @@ ncclResult_t ncclAllReduce_impl(const void* sendbuff, void* recvbuff, size_t cou
   case RCCL_DDA_FABRIC_LL:
     INFO(NCCL_COLL, "AllReduce: taking DDA fabric LL path: nRanks=%d nNodes=%d count=%zu datatype=%d bytes=%zu",
          comm->nRanks, comm->nNodes, count, (int)datatype, count * ncclTypeSize(datatype));
-    return rcclAddonLaunch(comm, stream, [&] {
-      return ncclAllReduceDdaFabricLL(sendbuff, recvbuff, count, datatype, op, comm, stream);
+    return rcclAddonLaunch(info, [&] {
+      return ncclAllReduceDdaFabricLL(sendbuff, recvbuff, count, datatype, op, comm, stream, info.decision.ddaCap);
     });
   case RCCL_DDA_FABRIC_LL128:
     INFO(NCCL_COLL, "AllReduce: taking DDA fabric LL128 path: nRanks=%d nNodes=%d count=%zu datatype=%d bytes=%zu",
          comm->nRanks, comm->nNodes, count, (int)datatype, count * ncclTypeSize(datatype));
-    return rcclAddonLaunch(comm, stream, [&] {
-      return ncclAllReduceDdaFabricLL128(sendbuff, recvbuff, count, datatype, op, comm, stream);
+    return rcclAddonLaunch(info, [&] {
+      return ncclAllReduceDdaFabricLL128(sendbuff, recvbuff, count, datatype, op, comm, stream,
+                                         info.decision.ddaCap);
     });
   case RCCL_DDA_FABRIC_VMM:
     INFO(NCCL_COLL, "AllReduce: taking DDA fabric (VMM) path: nRanks=%d nNodes=%d count=%zu datatype=%d bytes=%zu",
          comm->nRanks, comm->nNodes, count, (int)datatype, count * ncclTypeSize(datatype));
-    return rcclAddonLaunch(comm, stream, [&] {
-      return ncclAllReduceDdaFabric(sendbuff, recvbuff, count, datatype, op, comm, stream);
+    return rcclAddonLaunch(info, [&] {
+      return ncclAllReduceDdaFabric(sendbuff, recvbuff, count, datatype, op, comm, stream, info.decision.ddaCap);
     });
   case RCCL_DDA_IPC:
-    return rcclAddonLaunch(comm, stream, [&] {
+    return rcclAddonLaunch(info, [&] {
       return ncclAllReduceDdaIpc(sendbuff, recvbuff, count, datatype, op, comm, stream);
     });
   default:
@@ -881,16 +920,14 @@ ncclResult_t ncclAllReduceWithBias_impl(const void* sendbuff, void* recvbuff, si
   NVTX3_FUNC_WITH_PARAMS(AllReduce, NcclNvtxParamsAllReduce,
                          NVTX3_PAYLOAD(comm ? comm->commHash : 0, count * ncclTypeSize(datatype), op, datatype));
 
+  NCCLCHECK(ncclEnqueueCommCheck(comm, "AllReduceWithBias"));
   if (acc == nullptr) {
     WARN("ncclAllReduceWithBias : acc cannot be nullptr");
     return ncclInvalidArgument;
   }
 
-  // RCCL update slice steps for AllReduceBias if single node
-  // similar to changes made to AllReduce earlier
-  const bool isGfx950 = IsArchMatch(comm->archName, "gfx950");
-  int chunkSteps = (isGfx950 && comm->rcclUseOneSlice) ? 1 : ALLREDUCE_CHUNKSTEPS;
-  int sliceSteps = comm->rcclUseOneSlice ? (isGfx950 ? 1 : ALLREDUCE_SLICESTEPS_SINGLE_NODE) : ALLREDUCE_SLICESTEPS;
+  int chunkSteps, sliceSteps;
+  rcclRingSimpleSteps(comm, ncclFuncAllReduce, &chunkSteps, &sliceSteps);
 
   struct ncclInfo info = {ncclFuncAllReduce, "AllReduce", sendbuff, recvbuff, count,
                           datatype,          op,          0,        comm,     stream, /* Args */
@@ -929,6 +966,8 @@ ncclResult_t ncclBroadcast_impl(const void* sendbuff, void* recvbuff, size_t cou
   NVTX3_FUNC_WITH_PARAMS(Broadcast, NcclNvtxParamsBroadcast,
                          NVTX3_PAYLOAD(comm ? comm->commHash : 0, count * ncclTypeSize(datatype), root, datatype));
 
+  NCCLCHECK(ncclEnqueueCommCheck(comm, "Broadcast"));
+
   struct ncclInfo info = {ncclFuncBroadcast,
                           "Broadcast",
                           sendbuff,
@@ -945,7 +984,44 @@ ncclResult_t ncclBroadcast_impl(const void* sendbuff, void* recvbuff, size_t cou
 
   NCCLCHECK(Recorder::instance().record(rrBroadcast, info));
 
-  return ncclEnqueueCheck(&info);
+  if (rcclCollectiveMustUseEnqueuePath(comm)) {
+    return ncclEnqueueCheck(&info);
+  }
+  struct rcclCollDecision decision;
+  NCCLCHECK(rcclSelectBroadcast(comm, count, datatype, root, /*query=*/false, &decision));
+  info.decision = decision;
+  info.decisionValid = true;
+
+  // Non-DDA decisions enqueue unchanged (info.decisionValid = false, so info.decision is ignored).
+  if (decision.algo < NCCL_NUM_ALGORITHMS) {
+    info.decisionValid = false;
+    return ncclEnqueueCheck(&info);
+  }
+
+  if (comm->rank == 0) {
+    const char* an = nullptr;
+    rcclGetAlgoName(decision.algo, &an);
+    INFO(NCCL_COLL, "Broadcast impl selected: algo %s", an ? an : "?");
+  }
+
+  switch (decision.algo) {
+  case RCCL_DDA_FABRIC_LL:
+    INFO(NCCL_COLL, "Broadcast: taking DDA LL path: nRanks=%d root=%d count=%zu datatype=%d bytes=%zu", comm->nRanks,
+         root, count, (int)datatype, count * ncclTypeSize(datatype));
+    return rcclAddonLaunch(info, [&] {
+      return ncclBroadcastDdaFabricLL(sendbuff, recvbuff, count, datatype, root, comm, stream);
+    });
+  case RCCL_DDA_FABRIC_LL128:
+    INFO(NCCL_COLL, "Broadcast: taking DDA LL128 path: nRanks=%d root=%d count=%zu datatype=%d bytes=%zu",
+         comm->nRanks, root, count, (int)datatype, count * ncclTypeSize(datatype));
+    return rcclAddonLaunch(info, [&] {
+      return ncclBroadcastDdaFabricLL128(sendbuff, recvbuff, count, datatype, root, comm, stream);
+    });
+  default:
+    // See above, 'if (decision.algo < NCCL_NUM_ALGORITHMS)'
+    info.decisionValid = false;
+    return ncclEnqueueCheck(&info);
+  }
 }
 
 NCCL_API(ncclResult_t, ncclBroadcastConfig, const void* sendbuff, void* recvbuff, size_t count, ncclDataType_t datatype,
@@ -1043,10 +1119,12 @@ ncclResult_t ncclReduceConfig(const void* sendbuff, void* recvbuff, size_t count
 static inline ncclResult_t ncclReduceScatterConfigImpl(const void* sendbuff, void* recvbuff, size_t recvcount,
                                                        ncclDataType_t datatype, ncclRedOp_t op, ncclComm_t comm,
                                                        cudaStream_t stream, const ncclCollConfig_t* config) {
+  int chunkSteps, sliceSteps;
+  rcclRingSimpleSteps(comm, ncclFuncReduceScatter, &chunkSteps, &sliceSteps);
   // clang-format off
   struct ncclInfo info = {ncclFuncReduceScatter, "ReduceScatter",
                           sendbuff, recvbuff, recvcount, datatype, op, 0, comm, stream, /* Args */
-                          REDUCESCATTER_CHUNKSTEPS, REDUCESCATTER_SLICESTEPS};
+                          chunkSteps, sliceSteps};
   // clang-format on
   NCCLCHECK(ncclParseCollConfig(config, &info.collConfig));
   return ncclEnqueueCheck(&info);
@@ -1129,6 +1207,8 @@ static ncclResult_t ncclHierarchicalReduceScatter_Impl(const void* sendbuff, voi
   CUDACHECK(hipGetLastError());
 
   // Step 2: Intra-node ReduceScatter, in-place inside tempBuf.
+  int intraChunkSteps, intraSliceSteps;
+  rcclRingSimpleSteps(intraComm, ncclFuncReduceScatter, &intraChunkSteps, &intraSliceSteps);
   struct ncclInfo infoIntraRS = {ncclFuncReduceScatter,
                                  "HierarchicalReduceScatter-Intra",
                                  tempBuf,
@@ -1139,17 +1219,26 @@ static ncclResult_t ncclHierarchicalReduceScatter_Impl(const void* sendbuff, voi
                                  0,
                                  intraComm,
                                  stream,
-                                 REDUCESCATTER_CHUNKSTEPS,
-                                 intraComm->rcclUseOneSlice ? REDUCESCATTER_SLICESTEPS_SINGLE_NODE :
-                                                              REDUCESCATTER_SLICESTEPS,
+                                 intraChunkSteps,
+                                 intraSliceSteps,
                                  nullptr};
   NCCLCHECK(ncclEnqueueCheck(&infoIntraRS));
 
-  // Step 3: Inter-node ReduceScatter  intraOut -> recvbuff.
+  // Step 3: Inter-node ReduceScatter intraOut -> recvbuff, the last GPU work. Its kernel carries the parent's
+  // doneEvent as stop event. The parent's stream-change wait covers interComm, which only runs inside hierarchical
+  // collectives, so interComm->doneEvent is recorded once, on first use, not per call. A non-blocking inter comm
+  // keeps its own doneEvent: NCCL_COMM_BLOCKING=0 is reapplied to the split child, so its first launch can run on
+  // the group thread and race a swap, and that launch can return ncclInProgress.
   size_t interMsgSize = recvcount * typeSize * (size_t)nNodes;
+  const hipEvent_t parentStop = interComm->config.blocking ? comm->addonStopEvent : nullptr;
+  const hipEvent_t interDone = interComm->doneEvent;
+  const bool primeInterDone = parentStop != nullptr && interComm->lastStreamTag == 0;
+  if (parentStop != nullptr) interComm->doneEvent = parentStop;
+
+  ncclResult_t interRes;
   if (rcclUseReduceScatterDirect(interComm, interMsgSize)) {
-    NCCLCHECK(rcclDirectReduceScatter(intraOut, recvbuff, recvcount, datatype, op, interComm, stream,
-                                      REDUCESCATTER_CHUNKSTEPS, REDUCESCATTER_SLICESTEPS));
+    interRes = rcclDirectReduceScatter(intraOut, recvbuff, recvcount, datatype, op, interComm, stream,
+                                       REDUCESCATTER_CHUNKSTEPS, REDUCESCATTER_SLICESTEPS);
   } else {
     struct ncclInfo infoInterRS = {ncclFuncReduceScatter,
                                    "HierarchicalReduceScatter-Inter",
@@ -1164,8 +1253,24 @@ static ncclResult_t ncclHierarchicalReduceScatter_Impl(const void* sendbuff, voi
                                    REDUCESCATTER_CHUNKSTEPS,
                                    REDUCESCATTER_SLICESTEPS,
                                    nullptr};
-    NCCLCHECK(ncclEnqueueCheck(&infoInterRS));
+    interRes = ncclEnqueueCheck(&infoInterRS);
   }
+
+  if (parentStop != nullptr) interComm->doneEvent = interDone;
+  // ncclInProgress is the non-blocking group's "launched" result, not a failure. NCCLCHECK ignores
+  // it, and the AllGather path then returns success so the epilogue records the parent doneEvent.
+  // A non-blocking inter comm never takes that event, so returning ncclInProgress here would make
+  // the epilogue skip the record.
+  if (interRes != ncclSuccess && interRes != ncclInProgress) {
+    // The launch may already have published lastStreamTag. Leave a recorded
+    // inter event behind so a later stream change does not wait on one that
+    // was never recorded. The parent stop event stays offered; the epilogue
+    // records it only when this call returns success.
+    if (primeInterDone) (void)hipEventRecord(interDone, stream);
+    return interRes;
+  }
+  if (primeInterDone) CUDACHECK(hipEventRecord(interDone, stream));
+  if (parentStop != nullptr) (void)rcclTakeAddonStopEvent(comm);
 
   return ncclSuccess;
 }
@@ -1176,12 +1281,9 @@ ncclResult_t ncclReduceScatter_impl(const void* sendbuff, void* recvbuff, size_t
                                     ncclRedOp_t op, ncclComm* comm, cudaStream_t stream) {
   NVTX3_FUNC_WITH_PARAMS(ReduceScatter, NcclNvtxParamsReduceScatter,
                          NVTX3_PAYLOAD(comm ? comm->commHash : 0, recvcount * ncclTypeSize(datatype), op, datatype));
-  // RCCL update slice steps for ReduceScatter if single node
-  const bool isGfx950 = IsArchMatch(comm->archName, "gfx950");
-
-  int chunkSteps = (isGfx950 && comm->rcclUseOneSlice) ? 1 : REDUCESCATTER_CHUNKSTEPS;
-  int sliceSteps =
-    comm->rcclUseOneSlice ? (isGfx950 ? 1 : REDUCESCATTER_SLICESTEPS_SINGLE_NODE) : REDUCESCATTER_SLICESTEPS;
+  NCCLCHECK(ncclEnqueueCommCheck(comm, "ReduceScatter"));
+  int chunkSteps, sliceSteps;
+  rcclRingSimpleSteps(comm, ncclFuncReduceScatter, &chunkSteps, &sliceSteps);
 
   struct ncclInfo info = {ncclFuncReduceScatter,
                           "ReduceScatter",
@@ -1209,15 +1311,17 @@ ncclResult_t ncclReduceScatter_impl(const void* sendbuff, void* recvbuff, size_t
   // Select once in rccl_wrap.cc; the same function backs rcclGetCollImplInfo.
   // Carry the decision into taskAppend() so RCCL_SYMMETRIC vs ring is not
   // re-derived (NCCL_ALGO=Ring must not still extract the symmetric kernel).
-  struct rcclCollDecision decision;
-  NCCLCHECK(rcclSelectReduceScatter(comm, sendbuff, recvbuff, recvcount, datatype, op, /*query=*/false, &decision));
-  // rcclSelectReduceScatter has no stream parameter (RS has no CE paths), so
-  // probe capture state here so enqueue.cc reads a valid ceCapturing.
+  // Tick the shared CE graph latch before selection so CE ReduceScatter sees capture.
+  bool ceCapturing = false;
   {
     struct ncclCudaGraph ceGraph;
     NCCLCHECK(ncclCudaGetCapturingGraph(&ceGraph, stream, comm->config.graphUsageMode));
-    decision.ceCapturing = ncclCudaGraphValid(ceGraph);
+    ceCapturing = ncclCudaGraphValid(ceGraph);
+    rcclCeAllReduceGraphLatchTick(comm, ceCapturing);
   }
+  struct rcclCollDecision decision;
+  NCCLCHECK(rcclSelectReduceScatter(comm, sendbuff, recvbuff, recvcount, datatype, op, /*query=*/false, &decision));
+  decision.ceCapturing = ceCapturing;
   info.decision = decision;
   info.decisionValid = true;
 
@@ -1233,32 +1337,54 @@ ncclResult_t ncclReduceScatter_impl(const void* sendbuff, void* recvbuff, size_t
   }
 
   switch (decision.algo) {
+  case RCCL_CE_2SHOT: {
+    if (recvcount == 0) return ncclSuccess;
+    INFO(NCCL_COLL, "CE ReduceScatter: recvcount=%zu datatype=%d op=%d rank=%d/%d", recvcount, (int)datatype, (int)op,
+         comm->rank, comm->nRanks);
+    // This path bypasses ncclLaunchCeColl, so start the CeColl event here instead.
+    struct ncclCeCollArgs ceArgs = {};
+    ceArgs.func = ncclFuncReduceScatter;
+    ceArgs.datatype = datatype;
+    ceArgs.redOp = op;
+    ceArgs.nElts = recvcount;
+    ceArgs.eltSize = ncclTypeSize(datatype);
+    ceArgs.sendBuff = (uint8_t*)sendbuff;
+    ceArgs.recvBuff = (uint8_t*)recvbuff;
+    // No CollApi parent: this path returns before ncclEnqueueCheck, so the
+    // thread-local handle still names a previous collective.
+    NCCLCHECK(ncclProfilerStartCeCollEvent(comm, &ceArgs, stream));
+    ncclResult_t ceRet = rcclAddonLaunch<false>(info, [&] {
+      return ncclCeReduceScatter(comm, sendbuff, recvbuff, recvcount, datatype, op, stream, nullptr, &ceArgs);
+    });
+    ncclProfilerStopCeCollEvent(comm, &ceArgs, stream);
+    return ceRet;
+  }
   case RCCL_DDA_FABRIC_LL:
     INFO(NCCL_COLL, "ReduceScatter: taking DDA fabric LL path: nRanks=%d nNodes=%d recvcount=%zu datatype=%d bytes=%zu",
          comm->nRanks, comm->nNodes, recvcount, (int)datatype, recvcount * ncclTypeSize(datatype));
-    return rcclAddonLaunch(comm, stream, [&] {
+    return rcclAddonLaunch(info, [&] {
       return ncclReduceScatterDdaFabricLL(sendbuff, recvbuff, recvcount, datatype, op, comm, stream);
     });
   case RCCL_DDA_FABRIC_LL128:
     INFO(NCCL_COLL,
          "ReduceScatter: taking DDA fabric LL128 path: nRanks=%d nNodes=%d recvcount=%zu datatype=%d bytes=%zu",
          comm->nRanks, comm->nNodes, recvcount, (int)datatype, recvcount * ncclTypeSize(datatype));
-    return rcclAddonLaunch(comm, stream, [&] {
+    return rcclAddonLaunch(info, [&] {
       return ncclReduceScatterDdaFabricLL128(sendbuff, recvbuff, recvcount, datatype, op, comm, stream);
     });
   case RCCL_DDA_FABRIC_VMM:
     INFO(NCCL_COLL,
          "ReduceScatter: taking DDA fabric (VMM) path: nRanks=%d nNodes=%d recvcount=%zu datatype=%d bytes=%zu",
          comm->nRanks, comm->nNodes, recvcount, (int)datatype, recvcount * ncclTypeSize(datatype));
-    return rcclAddonLaunch(comm, stream, [&] {
+    return rcclAddonLaunch(info, [&] {
       return ncclReduceScatterDdaFabric(sendbuff, recvbuff, recvcount, datatype, op, comm, stream);
     });
   case RCCL_DDA_IPC:
-    return rcclAddonLaunch(comm, stream, [&] {
+    return rcclAddonLaunch(info, [&] {
       return ncclReduceScatterDdaIpc(sendbuff, recvbuff, recvcount, datatype, op, comm, stream);
     });
   case RCCL_HIERARCHICAL_REDUCESCATTER:
-    return rcclAddonLaunch(comm, stream, [&] {
+    return rcclAddonLaunch<false>(info, [&] {
       return ncclHierarchicalReduceScatter_Impl(sendbuff, recvbuff, recvcount, datatype, op, comm, stream);
     });
   case RCCL_DIRECT_REDUCESCATTER:
@@ -1267,7 +1393,7 @@ ncclResult_t ncclReduceScatter_impl(const void* sendbuff, void* recvbuff, size_t
          "sendbuff=%p recvbuff=%p",
          recvcount, msgSize, comm->rank, nRanks, comm->nNodes, comm, stream, sendbuff, recvbuff);
     return rcclDirectReduceScatter(sendbuff, recvbuff, recvcount, datatype, op, comm, stream, chunkSteps, sliceSteps);
-  default: // RCCL_SYMMETRIC / native: enqueue; taskAppend honors info->decision.
+  default: // RCCL_SYMMETRIC / RCCL_CE_REGISTERED / native: enqueue; taskAppend honors info->decision.
     return ncclEnqueueCheck(&info);
   }
 }

@@ -13,11 +13,17 @@
 #include "mmountinfo.h"
 #include "msys.h"
 
+#include <algorithm>
 #include <array>
 #include <cassert>
+#include <cstddef>
+#include <cstdint>
 #include <gtest/gtest.h>
 #include <hip/hip_runtime_api.h>
 #include <optional>
+#include <span>
+#include <stdexcept>
+#include <vector>
 
 // ***********************************************************************
 //  ERRORS AND ERROR HANDLING
@@ -113,6 +119,13 @@ struct HipFileUnopened : public ::testing::Test {
 /// @brief Set up mocks for buffer registration
 void expect_buffer_registration(hipFile::MHip &mhip, hipMemoryType memory_type);
 
+namespace hipFile {
+struct MConfiguration;
+}
+/// @brief Set up mocks for buffer registration
+void expect_buffer_registration(hipFile::MHip &mhip, hipFile::MConfiguration &mcfg,
+                                hipMemoryType memory_type);
+
 // ***********************************************************************
 //  FILE FUNCTIONALITY
 // ***********************************************************************
@@ -129,11 +142,76 @@ void expect_file_registration(hipFile::MSys &msys, hipFile::MLibMountHelper &mli
                               struct statx stxbuf, int fcntl_flags, hipFile::MountInfo mountinfo);
 
 // ***********************************************************************
+//  I/O DATA CHECKS
+// ***********************************************************************
+
+// Checks that count bytes in buffer starting at buffer_offset match count
+// bytes in expected starting at expected_offset, and that all other bytes in
+// buffer are zero. Throws std::invalid_argument if either range doesn't fit
+// in its vector.
+inline bool
+contains_expected_data(const std::vector<uint8_t> &buffer, hoff_t buffer_offset,
+                       const std::vector<uint8_t> &expected, hoff_t expected_offset, size_t count)
+{
+    if (buffer_offset < 0 || count > buffer.size() ||
+        static_cast<size_t>(buffer_offset) > buffer.size() - count) {
+        throw std::invalid_argument("out of bounds: buffer");
+    }
+    if (expected_offset < 0 || count > expected.size() ||
+        static_cast<size_t>(expected_offset) > expected.size() - count) {
+        throw std::invalid_argument("out of bounds: expected");
+    }
+
+    const std::span<const uint8_t> all{buffer};
+    const auto                     is_zero{[](uint8_t byte) { return byte == 0; }};
+
+    return std::ranges::all_of(all.first(static_cast<size_t>(buffer_offset)), is_zero) &&
+           std::ranges::equal(all.subspan(static_cast<size_t>(buffer_offset), count),
+                              std::span{expected}.subspan(static_cast<size_t>(expected_offset), count)) &&
+           std::ranges::all_of(all.subspan(static_cast<size_t>(buffer_offset) + count), is_zero);
+}
+
+// ***********************************************************************
 //  ENUM VALUE HELPERS
 // ***********************************************************************
 
-constexpr std::array<hipMemoryType, 1> SupportedHipMemoryTypes{hipMemoryTypeDevice};
-constexpr std::array<hipMemoryType, 5> UnsupportedHipMemoryTypes{
-    hipMemoryTypeArray,   hipMemoryTypeHost,         hipMemoryTypeManaged,
-    hipMemoryTypeUnified, hipMemoryTypeUnregistered,
+namespace {
+
+// Allow either array or vector as input argument
+template <typename T, typename U>
+    requires(std::is_same_v<typename T::value_type, typename U::value_type>)
+auto
+set_difference(T lhs, U rhs) -> std::vector<typename T::value_type>
+{
+    std::sort(lhs.begin(), lhs.end());
+    std::sort(rhs.begin(), rhs.end());
+
+    std::vector<typename T::value_type> result;
+    result.reserve(std::size(lhs));
+    std::set_difference(lhs.begin(), lhs.end(), rhs.begin(), rhs.end(), std::back_inserter(result));
+    return result;
+}
+
+template <typename T, size_t N, size_t M>
+std::vector<T>
+set_union(std::array<T, N> lhs, std::array<T, M> rhs)
+{
+    std::sort(lhs.begin(), lhs.end());
+    std::sort(rhs.begin(), rhs.end());
+
+    std::vector<T> result;
+    result.reserve(std::size(lhs));
+    std::set_union(lhs.begin(), lhs.end(), rhs.begin(), rhs.end(), std::back_inserter(result));
+    return result;
+}
+
+}
+
+constexpr std::array KnownHipMemoryTypes = {
+    hipMemoryTypeDevice,  hipMemoryTypeHost,    hipMemoryTypeArray,
+    hipMemoryTypeManaged, hipMemoryTypeUnified, hipMemoryTypeUnregistered,
 };
+
+constexpr std::array SupportedFastpathMemoryTypes{hipMemoryTypeDevice};
+
+constexpr std::array SupportedHostMemoryTypes{hipMemoryTypeHost};

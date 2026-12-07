@@ -3,8 +3,6 @@
 
 import argparse
 import copy
-import math
-import shutil
 import textwrap
 from io import StringIO
 from typing import Any, Optional, TextIO
@@ -17,32 +15,31 @@ from rich.text import Text as RichText
 from tabulate import tabulate
 
 import config
-from membw_analysis.models import BottleneckNode, MemBwAnalysisResult
-from utils import mem_chart_gfx9, mem_chart_gfx11, mem_chart_gfx1250, parser, schema
-from utils.logger import console_error, console_log, console_warning
-from utils.mem_chart_common import format_mem_chart_heading, strip_ansi
+from membw_analysis.models import MemBwAnalysisResult
+from membw_analysis.summary import (
+    ACTIVE_FALLBACK_TEXT,
+    has_active_nodes,
+    status_text,
+)
+from memory_chart.loader import Layouts
+from memory_chart.render import format_mem_chart_heading, plot_mem_chart
+from memory_chart.units import panel_units
+from utils import parser, schema
+from utils.logger import console_log, console_warning
 from utils.metrics.aggregation import calc_pct_of_peak
 from utils.utils_analysis import (
-    NS_TO_MS,
-    CallTreeNode,
-    build_operator_summary,
     get_bw_scale_and_unit,
-    simplify_kernel_name,
 )
 from utils.utils_common import (
+    MEMORY_CHART_PANEL_ID,
+    ROOFLINE_PANEL_ID,
     convert_filter_blocks_to_panel_ids,
-    is_gfx9,
-    is_gfx115x,
-    is_gfx1250,
+    format_table_id,
+    selects_roofline,
+    strip_ansi,
 )
 
 _GUIDANCE_PANEL_MIN_WIDTH = 100
-
-
-def _tty_view_is_table(args: argparse.Namespace) -> bool:
-    """True when ``--view table`` was given (plain tables; ignore cli_style)."""
-    return getattr(args, "view", None) == "table"
-
 
 KERNEL_NAME_WRAP_WIDTH = 40
 
@@ -118,36 +115,14 @@ def scale_bw_columns(
     return df_copy
 
 
-def string_multiple_lines(source: str, width: int, max_rows: int) -> str:
-    """
-    Adjust string with multiple lines by inserting '\n'
-    """
-    lines: list[str] = []
-    for i in range(0, len(source), width):
-        if len(lines) >= max_rows:
-            break
-        lines.append(source[i : i + width])
-
-    if len(lines) == max_rows and len(source) > max_rows * width:
-        lines[-1] = lines[-1][:-3] + "..."
-
-    return "\n".join(lines)
-
-
 def get_table_string(
     df: pd.DataFrame, transpose: bool = False, decimal: int = 2
 ) -> str:
     """
-    Convert DataFrame to a formatted table string, wrapping specified columns.
+    Convert DataFrame to a formatted table string, wrapping the Kernel_Name column.
     """
     df_to_show = df.transpose().copy() if transpose else df.copy()
 
-    if "Description" in df_to_show.columns:
-        df_to_show["Description"] = (
-            df_to_show["Description"]
-            .astype(str)
-            .apply(lambda x: textwrap.fill(x, width=40))
-        )
     if "Kernel_Name" in df_to_show.columns:
         df_to_show["Kernel_Name"] = (
             df_to_show["Kernel_Name"].astype(str).apply(wrap_kernel_name)
@@ -209,26 +184,24 @@ def has_time_data(df: pd.DataFrame) -> bool:
     )
 
 
-def is_roofline_shown(
+def _print_roofline_html_path(runs: dict[str, Any], output: Optional[TextIO]) -> None:
+    """Print where analyze saved the interactive roofline HTML, if it did."""
+    for workload in runs.values():
+        html_path = getattr(workload, "roofline_html_path", None)
+        if html_path:
+            print(f"\nInteractive roofline plot saved to {html_path}\n", file=output)
+
+
+def show_roofline(
     args: argparse.Namespace,
     runs: dict[str, Any],
     output: Optional[TextIO],
-    panel: dict[str, Any],
-    roof_plot: Optional[str],
-    hidden_cols: list[str],
-) -> bool:
-    has_roofline_style = any(
-        data_source.get(table_type, {}).get("cli_style") == "Roofline"
-        for data_source in panel["data source"]
-        for table_type in data_source
-    )
-
-    if not has_roofline_style or (
-        args.filter_metrics
-        and "4" not in args.filter_metrics
-        and "roof" not in args.filter_metrics
-    ):
-        return False
+) -> None:
+    """Print the roofline section: its heading, the HTML path, and the per-kernel
+    4.1 and 4.2 tables. Print nothing if the filter skips roofline or no run has
+    roofline data."""
+    if not selects_roofline(args.filter_metrics):
+        return
 
     # Check if any run has valid roofline data (already validated in analysis_base.py)
     # This check determines whether to display roofline section in the output report
@@ -238,16 +211,17 @@ def is_roofline_shown(
     ):
         # roofline_peaks is empty, meaning CSV validation failed earlier.
         # Skip displaying this section entirely (error already logged).
-        return False
+        return
 
     print(f"\n{'-' * 80}", file=output)
     print("4. Roofline", file=output)
+    _print_roofline_html_path(runs, output)
 
     # Display roofline metrics for each run
     for run_path, workload in runs.items():
         if hasattr(workload, "roofline_metrics") and workload.roofline_metrics:
             print(
-                "\n(4.1) Per-Kernel Roofline Metrics and (4.2) AI Plot Points",
+                "(4.1) Per-Kernel Roofline Metrics and (4.2) AI Plot Points",
                 file=output,
             )
 
@@ -294,320 +268,14 @@ def is_roofline_shown(
 
                     print(f"{base_indent}├─ {table_name}", file=output)
 
-                    # Remove hidden columns
-                    display_df = df.copy()
-                    for col in hidden_cols:
-                        if col in display_df.columns:
-                            display_df = display_df.drop(columns=[col])
-
                     table_string = get_table_string(
-                        display_df, transpose=False, decimal=args.decimal
+                        df, transpose=False, decimal=args.debug_table_decimal
                     )
                     indented_table = textwrap.indent(table_string, table_indent_prefix)
                     print(indented_table, file=output)
 
         else:
             print("\nNo per-kernel metrics available", file=output)
-
-    # Show the roofline plot
-    if roof_plot:
-        show_roof_plot(roof_plot)
-    return True
-
-
-def list_ml_operators(
-    workload_path: str,
-    call_trees: dict[str, CallTreeNode],
-    framework_label: str = "PyTorch",
-) -> None:
-    """Display operators as a unified call tree grouped by source location.
-
-    ``framework_label`` sets the heading text (for example "PyTorch" or
-    "Triton").
-    """
-    if not call_trees:
-        print(f"\n{framework_label} Operators in: {workload_path}")
-        print("Total: 0 operators")
-        return
-
-    print(f"\n{'=' * 80}")
-    print(f"{framework_label} Operator Call Tree: {workload_path}")
-    print("Grouped by source location, sorted by total GPU kernel duration.")
-    print(f"{'=' * 80}")
-    show_call_tree(call_trees)
-    show_operator_summary(build_operator_summary(call_trees))
-    print(f"\n{'=' * 80}")
-
-
-def format_duration(duration_ms: Optional[float]) -> str:
-    """Format a duration in ms; switch to us below 0.01 ms; None/NaN render as N/A."""
-    if duration_ms is None:
-        return "N/A"
-    if isinstance(duration_ms, float) and math.isnan(duration_ms):
-        return "N/A"
-    if duration_ms < 0.01:
-        return f"{duration_ms * 1000:.2f} us"
-    return f"{duration_ms:.2f} ms"
-
-
-def format_node_stats(node: CallTreeNode) -> str:
-    """Format operator-node stats (calls, dispatches, total, dispatch_mean/min/max).
-
-    dispatch_mean / dispatch_min / dispatch_max are per kernel dispatch.
-    The "calls:" segment is omitted when invocation_ids is empty (location
-    roots and frames recorded without Context_Id).
-    """
-    mean_ms = (
-        node.mean_dispatch_ns * NS_TO_MS if node.mean_dispatch_ns is not None else None
-    )
-    min_ms = (
-        node.min_dispatch_ns * NS_TO_MS if node.min_dispatch_ns is not None else None
-    )
-    max_ms = (
-        node.max_dispatch_ns * NS_TO_MS if node.max_dispatch_ns is not None else None
-    )
-    calls_prefix = f"calls: {node.call_count}, " if len(node.invocation_ids) > 0 else ""
-    return (
-        f"({calls_prefix}"
-        f"dispatches: {node.kernel_launches}, "
-        f"total: {format_duration(node.total_duration_ms)}, "
-        f"dispatch_mean: {format_duration(mean_ms)}, "
-        f"dispatch_min: {format_duration(min_ms)}, "
-        f"dispatch_max: {format_duration(max_ms)})"
-    )
-
-
-def get_tree_wrap_width(min_width: int = 72, max_width: int = 120) -> int:
-    """Pick wrap width based on terminal size to avoid terminal hard-wrap artifacts."""
-    terminal_cols = shutil.get_terminal_size((max_width, 20)).columns
-    safe_width = max(terminal_cols - 2, min_width)
-    return min(safe_width, max_width)
-
-
-def print_wrapped_tree_line(
-    prefix: str,
-    body: str,
-    width: Optional[int] = None,
-    break_long_words: bool = False,
-) -> None:
-    """Print a tree line and wrap continuation lines to preserve indentation."""
-    effective_width = get_tree_wrap_width() if width is None else width
-    print(
-        textwrap.fill(
-            body,
-            width=effective_width,
-            initial_indent=prefix,
-            subsequent_indent=" " * len(prefix),
-            break_long_words=break_long_words,
-            break_on_hyphens=False,
-        )
-    )
-
-
-def print_wrapped_kernel_line(
-    prefix: str,
-    kernel_name: str,
-    suffix: str,
-    width: Optional[int] = None,
-    continuation_prefix: str = "",
-) -> None:
-    """Wrap long kernel names while keeping suffix attached to final name chunk."""
-    effective_width = get_tree_wrap_width() if width is None else width
-    content_width = max(effective_width - len(prefix), 20)
-
-    inline = f"{kernel_name} {suffix}"
-    if len(inline) <= content_width:
-        print(f"{prefix}{inline}")
-        return
-
-    # Reserve room so suffix is never detached on its own line.
-    name_width = max(content_width - len(suffix) - 1, 8)
-    wrapped_name = textwrap.wrap(
-        kernel_name,
-        width=name_width,
-        break_long_words=True,
-        break_on_hyphens=False,
-    )
-    if not wrapped_name:
-        print(f"{prefix}{suffix}")
-        return
-
-    # Build continuation with vertical pipes from parent levels
-    # Preserve parent pipes but replace branch character with spaces
-    if len(continuation_prefix) > 0:
-        # continuation_prefix has pipes, add spaces for branch chars
-        spaces_needed = len(prefix) - len(continuation_prefix)
-        continuation = continuation_prefix + " " * spaces_needed
-    else:
-        # No parent pipes, just use spaces matching the prefix
-        continuation = " " * len(prefix)
-
-    for i, chunk in enumerate(wrapped_name):
-        if i == 0:
-            if len(wrapped_name) == 1:
-                print(f"{prefix}{chunk} {suffix}")
-            else:
-                print(f"{prefix}{chunk}")
-        elif i == len(wrapped_name) - 1:
-            print(f"{continuation}{chunk} {suffix}")
-        else:
-            print(f"{continuation}{chunk}")
-
-
-def show_call_tree(call_trees: dict[str, CallTreeNode]) -> None:
-    """Print the unified call tree grouped by source location."""
-    sorted_locations = sorted(
-        call_trees.items(), key=lambda kv: kv[1].total_duration_ms, reverse=True
-    )
-    for i, (location, root) in enumerate(sorted_locations):
-        if i > 0:
-            print(f"\n{'- ' * 40}")
-        stats = format_node_stats(root)
-        print(f"\n{location} {stats}")
-        for child in sorted(
-            root.children.values(),
-            key=lambda c: c.total_duration_ms,
-            reverse=True,
-        ):
-            print_operator_node(child)
-
-
-def show_operator_summary(summary_df: pd.DataFrame) -> None:
-    """Print a flat per-operator summary table alongside the call tree.
-
-    - Rendered as a fancy_grid bordered table via tabulate, matching the
-      rest of the analyze CLI.
-
-    - Operator column wraps long paths; numeric columns size to content.
-
-    - A header line above the table explains the aggregation so column
-      names can stay short.
-
-    - Time cells are formatted per-cell via format_duration (auto-switching
-      between ms and us). NaN renders as "N/A".
-    """
-    if summary_df is None or summary_df.empty:
-        print("\nOperator summary: (no operators with recorded dispatches)")
-        return
-
-    operator_name_wrap_width = 72
-
-    # (DataFrame column, display label) pairs. DataFrame names match the
-    # schema produced by build_operator_summary; display labels are short
-    # because the header line below explains the semantics and time cells
-    # self-label their unit.
-    column_map = [
-        ("Operator", "Operator"),
-        ("Calls", "Calls"),
-        ("Dispatches", "Dispatches"),
-        ("Total_GPU", "Total"),
-        ("Pct_Total_GPU", "% Total"),
-        ("Mean_Per_Call", "Mean/Call"),
-        ("Mean_Per_Dispatch", "Mean"),
-        ("Min_Dispatch", "Min"),
-        ("Max_Dispatch", "Max"),
-    ]
-    source_cols = [c for c, _ in column_map]
-    headers = [h for _, h in column_map]
-    time_cols = (
-        "Total_GPU",
-        "Mean_Per_Call",
-        "Mean_Per_Dispatch",
-        "Min_Dispatch",
-        "Max_Dispatch",
-    )
-
-    display_df = summary_df[source_cols].copy()
-    display_df["Operator"] = (
-        display_df["Operator"]
-        .astype(str)
-        .apply(lambda s: textwrap.fill(s, width=operator_name_wrap_width))
-    )
-    for col in time_cols:
-        display_df[col] = display_df[col].apply(format_duration)
-
-    # Time columns are pre-formatted strings; only % Total still needs floatfmt.
-    floatfmt = ("", "", "", "", ".2f", "", "", "", "")
-    colalign = ("left",) + ("right",) * (len(headers) - 1)
-
-    print(
-        "\nOperator summary (Min/Max/Mean are per-dispatch over the subtree; "
-        "sorted by Total):"
-    )
-    print(
-        tabulate(
-            display_df.values,
-            headers=headers,
-            tablefmt="fancy_grid",
-            floatfmt=floatfmt,
-            colalign=colalign,
-            missingval="N/A",
-        )
-    )
-
-
-def print_operator_node(
-    node: CallTreeNode, is_last: bool = True, parent_pipes: str = ""
-) -> None:
-    # Build indent with vertical pipes for parent levels
-    indent = parent_pipes
-    is_branching = len(node.children) + len(node.kernels) > 1
-
-    # Use ├─ for non-last items, └─ for last items
-    branch_char = "└─ " if is_last else "├─ "
-    node_prefix = f"{indent}{branch_char}"
-
-    if is_branching:
-        print_wrapped_tree_line(node_prefix, f"{node.name} {format_node_stats(node)}")
-    else:
-        if len(node.invocation_ids) > 0:
-            suffix = f" (calls: {node.call_count})"
-        else:
-            suffix = ""
-        print_wrapped_tree_line(node_prefix, f"{node.name}{suffix}")
-
-    # Build new parent_pipes for children
-    if is_last:
-        new_parent_pipes = parent_pipes + "   "  # 3 spaces
-    else:
-        new_parent_pipes = parent_pipes + "|  "  # pipe + 2 spaces
-
-    # Process child nodes
-    children = sorted(
-        node.children.values(), key=lambda c: c.total_duration_ms, reverse=True
-    )
-    for i, child in enumerate(children):
-        # A child is last if it's the final child AND there are no kernels after it
-        child_is_last = (i == len(children) - 1) and (len(node.kernels) == 0)
-        print_operator_node(child, is_last=child_is_last, parent_pipes=new_parent_pipes)
-
-    # Process kernels
-    for i, (kernel_name, kernel_stats) in enumerate(
-        sorted(
-            node.kernels.items(),
-            key=lambda kv: kv[1].total_duration_ns,
-            reverse=True,
-        )
-    ):
-        launches = kernel_stats.launches
-        duration_ns = kernel_stats.total_duration_ns
-        kernel_id = kernel_stats.kernel_id
-        id_suffix = f" (id {kernel_id})" if kernel_id is not None else ""
-        display_name = simplify_kernel_name(kernel_name)
-        total_ms = duration_ns * NS_TO_MS
-        stats = f"(dispatches: {launches}, total: {format_duration(total_ms)})"
-
-        # Last kernel gets └─, others get ├─
-        kernel_is_last = i == len(node.kernels) - 1
-        kernel_branch_char = "└─ " if kernel_is_last else "├─ "
-        kernel_prefix = f"{new_parent_pipes}{kernel_branch_char}"
-
-        print_wrapped_kernel_line(
-            kernel_prefix,
-            display_name,
-            f"{id_suffix} {stats}".strip(),
-            continuation_prefix=new_parent_pipes,
-        )
 
 
 def _safe_round_value(
@@ -629,7 +297,6 @@ def process_table_data(
     table_config: dict[str, Any],
     table_type: str,
     comparable_columns: list[str],
-    hidden_cols: list[str],
 ) -> pd.DataFrame:
     # take the 1st run as baseline
     base_run, base_data = next(iter(runs.items()))
@@ -641,17 +308,6 @@ def process_table_data(
     result_df = pd.DataFrame(index=base_df.index)
 
     for header in base_df.columns:
-        # Skip filtered columns
-        if (
-            table_type != "raw_csv_table"
-            and args.cols
-            and base_df.columns.get_loc(header) not in args.cols
-        ):
-            continue
-
-        if header in hidden_cols:
-            continue
-
         if header not in comparable_columns:
             # Process columns that are not comparable across runs.
             if (
@@ -678,9 +334,7 @@ def process_table_data(
                 if header not in cur_df.columns:
                     continue
 
-                if (table_type == "raw_csv_table") or (
-                    table_type == "metric_table" and header not in hidden_cols
-                ):
+                if table_type in ("raw_csv_table", "metric_table"):
                     if run_name != base_run:
                         # Calculate percent difference between current and
                         # base dataframe.
@@ -692,60 +346,35 @@ def process_table_data(
                         ).fillna(0.0)
 
                         # Calculate absolute and percent differences
-                        absolute_diff = (cur_series - base_series).round(args.decimal)
+                        absolute_diff = (cur_series - base_series).round(
+                            args.debug_table_decimal
+                        )
                         percent_diff = (
                             absolute_diff / base_series.replace(0, 1) * 100
-                        ).round(args.decimal)
+                        ).round(args.debug_table_decimal)
 
                         if args.verbose >= 2:
                             console_log("---------", header, percent_diff)
 
                         # Format as "value (percent%)"
                         formatted_diff = (
-                            cur_series.round(args.decimal).astype(str)
+                            cur_series.round(args.debug_table_decimal).astype(str)
                             + " ("
                             + percent_diff.astype(str)
                             + "%)"
                         )
 
                         result_df = pd.concat([result_df, formatted_diff], axis=1)
-
-                        # DEBUG: When in a CI setting and flag is set,
-                        #       then verify metrics meet threshold
-                        #       requirement
-                        if (
-                            header in ["Value", "Count", "Avg"]
-                            and percent_diff.abs().gt(args.report_diff).any()
-                        ):
-                            result_df["Abs Diff"] = absolute_diff
-
-                            if args.report_diff:
-                                violation_idx = percent_diff.index[
-                                    percent_diff.abs() > args.report_diff
-                                ]
-                                console_warning(
-                                    f"Dataframe diff exceeds {args.report_diff}% "
-                                    "threshold requirement\n"
-                                    f"See metric {violation_idx.to_numpy()}"
-                                )
-                                console_warning(result_df)
                     else:
                         # Base run - just add the rounded values
                         cur_df_copy = copy.deepcopy(cur_df)
                         cur_df_copy[header] = [
-                            _safe_round_value(x, args.decimal) for x in base_df[header]
+                            _safe_round_value(x, args.debug_table_decimal)
+                            for x in base_df[header]
                         ]
                         result_df = pd.concat([result_df, cur_df_copy[header]], axis=1)
 
     return result_df
-
-
-def _panel_is_mem_chart_only(panel: dict[str, Any]) -> bool:
-    """True when every table uses ``cli_style: mem_chart`` (one merged chart)."""
-    sources = panel.get("data source") or []
-    return bool(sources) and all(
-        tcfg.get("cli_style") == "mem_chart" for ds in sources for tcfg in ds.values()
-    )
 
 
 def format_table_output(
@@ -754,12 +383,10 @@ def format_table_output(
     df: pd.DataFrame,
     table_type: str,
     runs: dict[str, Any],
-    gpu_arch: Optional[str] = None,
-    mem_data_override: Optional[dict[str, Any]] = None,
 ) -> str:
     """Format table for output, handling special cases and saving to files if needed."""
 
-    table_id_str = f"{table_config['id'] // 100}.{table_config['id'] % 100}"
+    table_id_str = format_table_id(table_config["id"])
     content = ""
 
     # Check if any column in df is empty
@@ -768,19 +395,13 @@ def format_table_output(
         for col_idx in range(len(df.columns))
     )
 
-    # Do not print the table if any column is empty. PC sampling table 21.1 is
-    # exempt: its source column is all N/A when the workload lacks debug info.
+    # Do not print the table if any column is empty.
     if is_empty_columns_exist and table_id_str != PC_SAMPLING_TABLE_ID:
         title = table_config.get("title", "")
         console_log(f"Not showing table with empty column(s): {table_id_str} {title}")
         return content
 
-    # mem_chart diagram mode: one merged chart, no per-table titles (3.1, 3.2, …).
-    # With --view table, keep titles so tabular output stays navigable.
-    skip_mem_chart_title = table_config.get(
-        "cli_style"
-    ) == "mem_chart" and not _tty_view_is_table(args)
-    if "title" in table_config and table_config["title"] and not skip_mem_chart_title:
+    if table_config.get("title"):
         content += f"{table_id_str} {table_config['title']}\n"
 
     if table_id_str == PC_SAMPLING_TABLE_ID:
@@ -806,71 +427,15 @@ def format_table_output(
     # For multiple runs (baseline comparison), keep Bytes for accurate comparison
     is_single_run = len(runs) == 1
 
-    # Capture raw metric values before human-readable BW scaling so the chart
-    # renderer still receives Bytes/s floats.
-    raw_chart_values: Optional[dict[str, Any]] = None
-    if "Metric" in df.columns and "Value" in df.columns:
-        raw_chart_values = dict(zip(df["Metric"], df["Value"]))
-
     if is_single_run and "Unit" in df.columns:
         # Identify value columns to format
         value_cols = ["Value", "Avg", "Min", "Max", "Peak", "Peak (Empirical)"]
-        df = scale_bw_columns(df, value_cols, args.decimal)
+        df = scale_bw_columns(df, value_cols, args.debug_table_decimal)
 
-    # When --view table is set, force table output and ignore cli_style from config
-    use_mem_chart = (
-        not _tty_view_is_table(args)
-        and table_config.get("cli_style") == "mem_chart"
-        and len(runs) == 1
-        and "Metric" in df.columns
-        and "Value" in df.columns
-        and (is_gfx9(gpu_arch) or is_gfx115x(gpu_arch) or is_gfx1250(gpu_arch))
+    content += (
+        get_table_string(df, transpose=transpose, decimal=args.debug_table_decimal)
+        + "\n"
     )
-
-    if use_mem_chart:
-        if mem_data_override is not None:
-            mem_data = mem_data_override
-        else:
-            mem_data = raw_chart_values or {}
-
-        if is_gfx115x(gpu_arch):
-            content += (
-                mem_chart_gfx11.plot_mem_chart(
-                    mem_data,
-                    chart_title=format_mem_chart_heading(
-                        args.normal_unit,
-                        panel_id=int(table_config["id"]),
-                    ),
-                )
-                + "\n"
-            )
-        elif is_gfx1250(gpu_arch):
-            content += (
-                mem_chart_gfx1250.plot_mem_chart(
-                    mem_data,
-                    chart_title=format_mem_chart_heading(
-                        args.normal_unit,
-                        panel_id=int(table_config["id"]),
-                    ),
-                )
-                + "\n"
-            )
-        else:
-            content += (
-                mem_chart_gfx9.plot_mem_chart(
-                    mem_data,
-                    chart_title=format_mem_chart_heading(
-                        args.normal_unit,
-                        panel_id=int(table_config["id"]),
-                    ),
-                    gpu_arch=gpu_arch,
-                )
-                + "\n"
-            )
-    else:
-        content += (
-            get_table_string(df, transpose=transpose, decimal=args.decimal) + "\n"
-        )
 
     return content
 
@@ -888,7 +453,7 @@ def _render_membw_guidance(
     chart_width: int = 0,
 ) -> str:
     """Render membw guidance text to append below the memory chart."""
-    if not _has_active_nodes(membw_result.nodes):
+    if not has_active_nodes(membw_result.nodes):
         return _render_membw_status_line(membw_result)
     panel_output = _render_membw_guidance_panel(
         membw_result.guidance_blocks,
@@ -896,43 +461,14 @@ def _render_membw_guidance(
     )
     if panel_output:
         return panel_output
-    return "Memory Bandwidth Analysis: Bottlenecks detected (see chart annotations).\n"
-
-
-def _has_active_nodes(nodes: tuple[BottleneckNode, ...]) -> bool:
-    """True when any node in the tree is active."""
-    for node in nodes:
-        if node.state == "active":
-            return True
-        if _has_active_nodes(node.children):
-            return True
-    return False
-
-
-def _all_nodes_indeterminate(
-    nodes: tuple[BottleneckNode, ...],
-) -> bool:
-    """True when every root node is indeterminate."""
-    return bool(nodes) and all(n.state == "indeterminate" for n in nodes)
+    return f"{ACTIVE_FALLBACK_TEXT}\n"
 
 
 def _render_membw_status_line(
     membw_result: MemBwAnalysisResult,
 ) -> str:
     """Render a single status line when no bottlenecks are active."""
-    if membw_result.availability == "unavailable":
-        return (
-            "Memory Bandwidth Analysis: Unavailable "
-            f"({membw_result.availability_reason or 'no data'}).\n"
-        )
-    if membw_result.availability == "partial":
-        return (
-            "Memory Bandwidth Analysis: Partial data "
-            f"({membw_result.availability_reason}).\n"
-        )
-    if _all_nodes_indeterminate(membw_result.nodes):
-        return "Memory Bandwidth Analysis: Inconclusive (insufficient counter data).\n"
-    return "Memory Bandwidth Analysis: No bottlenecks detected (GL1 / GL2 / EA).\n"
+    return f"{status_text(membw_result)}\n"
 
 
 def _style_guidance_block(block: str) -> RichText:
@@ -995,7 +531,6 @@ def show_all(
     arch_configs: schema.ArchConfig,
     output: Optional[TextIO],
     profiling_config: dict[str, Any],
-    roof_plot: Optional[str] = None,
 ) -> None:
     """
     Show all panels with their data in plain text mode.
@@ -1012,11 +547,6 @@ def show_all(
         profiling_config.get("filter_blocks", []), gpu_arch
     )
 
-    if args.include_cols:
-        hidden_cols = list(set(config.HIDDEN_COLUMNS_CLI) - set(args.include_cols))
-    else:
-        hidden_cols = config.HIDDEN_COLUMNS_CLI
-
     # Check for valid roofline data once (used to skip roofline tables in the loop)
     has_valid_roofline = any(
         hasattr(workload, "roofline_peaks") and not workload.roofline_peaks.empty
@@ -1027,23 +557,20 @@ def show_all(
     # True if roofline (block 4) is in the active filter
     # or no filter is applied
     roofline_in_filter = (
-        any(str(m).split(".")[0] == "4" for m in args.filter_metrics)
+        selects_roofline(args.filter_metrics)
         if args.filter_metrics
-        else (not filter_panel_ids or 400 in filter_panel_ids)
+        else (not filter_panel_ids or ROOFLINE_PANEL_ID in filter_panel_ids)
     )
 
     for panel_id, panel in arch_configs.panel_configs.items():
-        # Skip panels that don't support baseline comparison
-        if len(args.path) > 1 and panel_id in config.HIDDEN_SECTIONS:
-            continue
-
-        # Handle roofline panel (400) with custom display logic
-        # Skip if --view table is set; tables 401/402 will be rendered as normal tables
-        if panel_id == 400 and not _tty_view_is_table(args):
-            _ = is_roofline_shown(args, runs, output, panel, roof_plot, hidden_cols)
+        # The roofline panel has its own per-kernel layout.
+        # With --debug-table-view, tables 401/402 render as normal tables.
+        if panel_id == ROOFLINE_PANEL_ID and not args.debug_table_view:
+            show_roofline(args, runs, output)
 
         panel_content = ""  # store content of all data_source from one panel
-        mem_chart_data: dict[str, Any] = {}  # merged mem_chart metrics (gfx115x)
+        # Metric id -> value from every table in this panel, drawn as one chart
+        mem_chart_data: dict[str, Any] = {}
 
         for data_source in panel["data source"]:
             for table_type, table_config in data_source.items():
@@ -1065,7 +592,7 @@ def show_all(
                         roofline_warning_shown = True
 
                 # Block-filter logic:
-                # - If analysis used --filter-metrics, ignore profiling block filters
+                # - If analysis used -b/--block, ignore profiling block filters
                 # - If profiling had block filters, only show selected tables/panels
                 # - Always show panels with id <= 100
                 if (
@@ -1075,9 +602,7 @@ def show_all(
                     and panel_id not in filter_panel_ids
                     and panel_id > 100
                 ):
-                    table_id_str = (
-                        f"{table_config['id'] // 100}.{table_config['id'] % 100}"
-                    )
+                    table_id_str = format_table_id(table_config["id"])
 
                     console_log(
                         f"Not showing table not selected during profiling: "
@@ -1114,43 +639,38 @@ def show_all(
                         else:
                             run_data.dfs[table_config["id"]].index = initial_index
 
+                # For the memory chart panel, collect all tables and merge
+                # into a single chart; skip individual table output.
+                # Gate to architectures with a chart layout; others fall back to
+                # normal table output.
+                is_mem_chart = (
+                    panel_id == MEMORY_CHART_PANEL_ID
+                    and not args.debug_table_view
+                    and Layouts.for_arch(gpu_arch) is not None
+                )
+
+                if is_mem_chart and len(runs) == 1:
+                    # The chart rounds each value when it draws it.
+                    # Metric tables are indexed by Metric_ID.
+                    table_df = first_run.dfs[table_config["id"]]
+                    if (
+                        not table_df.empty
+                        and table_df.index.name == "Metric_ID"
+                        and "Value" in table_df.columns
+                    ):
+                        mem_chart_data.update(zip(table_df.index, table_df["Value"]))
+                    # Skip individual table output; merged chart emitted below
+                    continue
+
                 processed_df = process_table_data(
                     args,
                     runs,
                     table_config,
                     table_type,
                     comparable_columns,
-                    hidden_cols,
                 )
 
                 if processed_df.empty:
-                    continue
-
-                # For mem_chart panels, collect all tables and merge
-                # into a single chart; skip individual table output.
-                # Gate to architectures with a renderer; unsupported arches fall back to
-                # normal table output.
-                is_mem_chart = (
-                    table_config.get("cli_style") == "mem_chart"
-                    and not _tty_view_is_table(args)
-                    and (
-                        is_gfx9(gpu_arch)
-                        or is_gfx115x(gpu_arch)
-                        or is_gfx1250(gpu_arch)
-                    )
-                )
-
-                if is_mem_chart and len(runs) == 1:
-                    has_cols = (
-                        "Metric" in processed_df.columns
-                        and "Value" in processed_df.columns
-                    )
-                    if has_cols:
-                        table_mem = dict(
-                            zip(processed_df["Metric"], processed_df["Value"])
-                        )
-                        mem_chart_data.update(table_mem)
-                    # Skip individual table output; merged chart emitted below
                     continue
 
                 panel_content += format_table_output(
@@ -1159,73 +679,42 @@ def show_all(
                     processed_df,
                     table_type,
                     runs,
-                    gpu_arch,
                 )
 
         # Emit the merged memory chart for the panel.
-        if mem_chart_data and not _tty_view_is_table(args):
-            heading = format_mem_chart_heading(
-                args.normal_unit,
-                panel_id=int((panel or {}).get("id", 300)),
+        if mem_chart_data:
+            heading = format_mem_chart_heading(args.normal_unit, panel_id=panel_id)
+            membw_result = getattr(first_run, "membw_result", None)
+            chart_output = plot_mem_chart(
+                mem_chart_data,
+                chart_title=heading,
+                gpu_arch=gpu_arch,
+                units=panel_units(panel),
+                membw=membw_result,
             )
-            if is_gfx115x(gpu_arch):
-                panel_content += (
-                    mem_chart_gfx11.plot_mem_chart(
-                        mem_chart_data,
-                        chart_title=heading,
-                    )
-                    + "\n"
+            panel_content += chart_output + "\n"
+            if membw_result is not None:
+                panel_content += _render_membw_guidance(
+                    membw_result,
+                    chart_width=_max_line_width(chart_output),
                 )
-            elif is_gfx1250(gpu_arch):
-                panel_content += (
-                    mem_chart_gfx1250.plot_mem_chart(
-                        mem_chart_data,
-                        chart_title=heading,
-                    )
-                    + "\n"
-                )
-            else:
-                membw_result = getattr(first_run, "membw_result", None)
-                chart_output = mem_chart_gfx9.plot_mem_chart(
-                    mem_chart_data,
-                    chart_title=heading,
-                    gpu_arch=gpu_arch,
-                    membw=membw_result,
-                )
-                panel_content += chart_output + "\n"
-                if membw_result is not None:
-                    panel_content += _render_membw_guidance(
-                        membw_result,
-                        chart_width=_max_line_width(chart_output),
-                    )
 
-        # Roofline printing is handled separately above in is_roofline_shown.
-        # With --view table, roofline tables (401/402) render as normal tables.
+        # Roofline printing is handled separately above in show_roofline.
+        # With --debug-table-view, roofline tables (401/402) render as normal tables.
         if panel_content and (
-            table_config["id"] not in [401, 402] or _tty_view_is_table(args)
+            table_config["id"] not in [401, 402] or args.debug_table_view
         ):
             if not hasattr(output, "isatty") or not output.isatty():
                 panel_content = strip_ansi(panel_content)
-            if _panel_is_mem_chart_only(panel) and not _tty_view_is_table(args):
+            # The memory chart carries its own heading
+            if mem_chart_data:
                 print(panel_content, file=output)
             else:
                 print(f"\n{'-' * 80}", file=output)
                 print(f"{panel_id // 100}. {panel['title']}", file=output)
+                if panel_id == ROOFLINE_PANEL_ID:
+                    _print_roofline_html_path(runs, output)
                 print(panel_content, file=output)
-
-
-def show_roof_plot(roof_plot: str) -> None:
-    # TODO: short term solution to display roofline plot
-    print("4.3 Roofline Plot:")
-
-    if roof_plot:
-        print(roof_plot)
-    else:
-        console_error(
-            "Cannot create roofline plot for CLI with incomplete/missing "
-            "roofline profiling data.",
-            exit=False,
-        )
 
 
 def show_kernel_stats(
@@ -1260,7 +749,9 @@ def show_kernel_stats(
                         )
                         print(
                             get_table_string(
-                                display_df, transpose=False, decimal=args.decimal
+                                display_df,
+                                transpose=False,
+                                decimal=args.debug_table_decimal,
                             ),
                             file=output,
                         )
@@ -1270,7 +761,9 @@ def show_kernel_stats(
                         print("Dispatch list", file=output)
                         print(
                             get_table_string(
-                                single_df, transpose=False, decimal=args.decimal
+                                single_df,
+                                transpose=False,
+                                decimal=args.debug_table_decimal,
                             ),
                             file=output,
                         )

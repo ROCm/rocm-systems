@@ -3,7 +3,7 @@
 ## The University of Illinois/NCSA
 ## Open Source License (NCSA)
 ##
-## Copyright (c) 2014-2021, Advanced Micro Devices, Inc. All rights reserved.
+## Copyright (c) 2014-2026, Advanced Micro Devices, Inc. All rights reserved.
 ##
 ## Developed by:
 ##
@@ -105,7 +105,7 @@ find_path(AMDCUID_INCLUDE_DIR
   PATHS ${AMDCUID_ROOT}/include
   NO_DEFAULT_PATH
 )
-if (AMDCUID_LIB AND AMDCUID_INCLUDE_DIR) 
+if (AMDCUID_LIB AND AMDCUID_INCLUDE_DIR)
   message(STATUS "Found AMDCUID lib: ${AMDCUID_LIB}")
   message(STATUS "Found AMDCUID header: ${AMDCUID_INCLUDE_DIR}")
   set(AMDCUID_FOUND TRUE)
@@ -198,6 +198,26 @@ if ( CMAKE_CXX_COMPILER_ID MATCHES "Clang")
   endif()
 endif()
 
+## ThreadSanitizer flags
+## IMPORTANT: TSAN requires the entire process image to be built with -fsanitize=thread.
+## Linking only hsa-runtime64 with TSAN (via HSA_SHARED_LINK_FLAGS) leaves __tsan_init
+## undefined in the shared object. Consumers not built with TSAN will fail to load it.
+## ThreadSanitizer flags.  TSAN requires the entire process image — the
+## executable and every shared library — to be compiled and linked with
+## -fsanitize=thread.  Loading a TSAN-instrumented libhsa-runtime64.so from
+## a non-TSAN executable will fail to resolve __tsan_init at dlopen time.
+if ( THREAD_SANITIZER OR THEROCK_SANITIZER STREQUAL "TSAN" OR DEFINED ENV{THREAD_SANITIZER} OR "$ENV{THEROCK_SANITIZER}" STREQUAL "TSAN" )
+  # Use -O1 per ThreadSanitizer documentation: aggressive optimization can mask race conditions
+  # -Wno-tsan is only needed for GCC, as clang has no -Wtsan warning
+  if ( CMAKE_COMPILER_IS_GNUCXX )
+    set ( HSA_CXX_FLAGS ${HSA_CXX_FLAGS} -fsanitize=thread -g -O1 -Wno-tsan )
+  else()
+    set ( HSA_CXX_FLAGS ${HSA_CXX_FLAGS} -fsanitize=thread -g -O1 )
+  endif()
+  set ( HSA_SHARED_LINK_FLAGS "${HSA_SHARED_LINK_FLAGS} -fsanitize=thread" )
+  message(STATUS "hsa-runtime64: ThreadSanitizer (TSAN) enabled")
+endif()
+
 ## UndefinedBehaviorSanitizer flags
 if ( UNDEFINED_SANITIZER OR THEROCK_SANITIZER STREQUAL "UBSAN" OR DEFINED ENV{UNDEFINED_SANITIZER} OR "$ENV{THEROCK_SANITIZER}" STREQUAL "UBSAN" )
   set ( HSA_CXX_FLAGS ${HSA_CXX_FLAGS} -fsanitize=undefined -fsanitize-recover=undefined -g )
@@ -211,6 +231,20 @@ if (UNIX)
   set(HSA_SHARED_LINK_FLAGS "-Wl,-Bdynamic -Wl,-z,noexecstack -Wl,${CMAKE_CURRENT_SOURCE_DIR}/${LNKSCR} -Wl,--version-script=${DRVDEF} -Wl,--enable-new-dtags ${HSA_SHARED_LINK_FLAGS}")
 else()
   target_sources(${CORE_RUNTIME_TARGET} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/hsacore.dll.def")
+endif()
+
+## Enable code coverage
+if(ENABLE_CODE_COVERAGE)
+  target_compile_options(${CORE_RUNTIME_TARGET} PRIVATE
+    -O0
+    -g
+    -fprofile-instr-generate
+    -fcoverage-mapping)
+
+  target_link_options(${CORE_RUNTIME_TARGET} PRIVATE
+    -fprofile-instr-generate)
+
+  message(STATUS "Code coverage enabled")
 endif()
 
 target_compile_options(${CORE_RUNTIME_TARGET} PRIVATE ${HSA_CXX_FLAGS})
@@ -259,7 +293,8 @@ set ( SRCS core/driver/driver.cpp
            libamdhsacode/amd_hsa_code_util.cpp
            libamdhsacode/amd_hsa_locks.cpp
            libamdhsacode/amd_options.cpp
-           libamdhsacode/amd_hsa_code.cpp)
+           libamdhsacode/amd_hsa_code.cpp
+           core/runtime/amd_aie_code.cpp)
 
 if(UNIX)
   set(SRC_OS core/util/lnx/os_linux.cpp
@@ -267,7 +302,9 @@ if(UNIX)
 	     libamdhsacode/lnx/amd_core_dump.cpp)
   set(SRC_XDNA core/driver/xdna/amd_xdna_driver.cpp
                core/runtime/amd_aie_agent.cpp
-               core/runtime/amd_aie_aql_queue.cpp)
+               core/runtime/amd_aie_kmq_queue.cpp
+               core/runtime/amd_aie_umq_queue.cpp
+               core/runtime/amd_aie_elf.cpp)
 else()
   target_compile_definitions(${CORE_RUNTIME_TARGET} PRIVATE NOMINMAX)
   set(SRC_OS core/util/win/os_win.cpp
@@ -347,8 +384,6 @@ if(${IMAGE_SUPPORT})
                    image/image_manager_gfx12.cpp
                    image/image_lut_kv.cpp
                    image/image_lut_gfx11.cpp
-                   image/blit_object_gfx7xx.cpp
-                   image/blit_object_gfx8xx.cpp
                    image/blit_object_gfx9xx.cpp
                    image/blit_kernel.cpp
                    ${CMAKE_CURRENT_BINARY_DIR}/image/blit_src/opencl_blit_objects.cpp )

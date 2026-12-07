@@ -27,6 +27,7 @@ THE SOFTWARE.
 #include <cstring>
 #include <iomanip>
 #include <set>
+#include <vector>
 
 #include "rdc/rdc.h"
 #include "rdc/rdc_private.h"
@@ -125,6 +126,20 @@ void RdciDiscoverySubSystem::show_attributes() {
     return;
   }
 
+  // Read every GPU first, so that a failure prints only the error. A GPU AMD SMI cannot
+  // identify (RDC_ST_NOT_FOUND) keeps its index and is listed as unavailable.
+  std::vector<rdc_device_attributes_t> attributes(count);
+  std::vector<bool> available(count, true);
+  for (uint32_t i = 0; i < count; i++) {
+    result = rdc_device_get_attributes(rdc_handle_, gpu_index_list[i], &attributes[i]);
+    if (result == RDC_ST_NOT_FOUND) {
+      available[i] = false;
+    } else if (result != RDC_ST_OK) {
+      throw RdcException(result,
+                         "Fail to get the attributes of GPU " + std::to_string(gpu_index_list[i]));
+    }
+  }
+
   if (is_json_output()) {
     std::cout << "\"gpus\" : [";
   } else {
@@ -134,19 +149,20 @@ void RdciDiscoverySubSystem::show_attributes() {
     std::cout << "GPU Index\t Device Information\n";
   }
   for (uint32_t i = 0; i < count; i++) {
-    rdc_device_attributes_t attribute;
-    result = rdc_device_get_attributes(rdc_handle_, gpu_index_list[i], &attribute);
-    if (result != RDC_ST_OK) {
-      return;
-    }
+    const rdc_device_attributes_t& attribute = attributes[i];
     if (is_json_output()) {
-      std::cout << "{\"gpu_index\": \"" << i << "\", \"device_name\": \"" << attribute.device_name
-                << "\"}";
+      if (available[i]) {
+        std::cout << "{\"gpu_index\": \"" << i << "\", \"device_name\": \"" << attribute.device_name
+                  << "\"}";
+      } else {
+        std::cout << "{\"gpu_index\": \"" << i << "\", \"available\": false}";
+      }
       if (i != count - 1) {
         std::cout << ",";
       }
     } else {
-      std::cout << i << "\t\t" << attribute.device_name << std::endl;
+      std::cout << i << "\t\t" << (available[i] ? attribute.device_name : "unavailable")
+                << std::endl;
     }
   }
   if (is_json_output()) {
@@ -173,6 +189,84 @@ void RdciDiscoverySubSystem::show_attributes_with_partitions() {
     return;
   }
 
+  // Read every GPU first, so that a failure prints only the error. A GPU AMD SMI cannot
+  // identify (RDC_ST_NOT_FOUND) keeps its index and is listed as unavailable.
+  std::vector<rdc_device_attributes_t> attributes(count);
+  std::vector<uint16_t> num_partitions(count, 0);
+  std::vector<bool> available(count, true);
+  for (uint32_t i = 0; i < count; i++) {
+    result = rdc_device_get_attributes(rdc_handle_, gpu_index_list[i], &attributes[i]);
+    if (result == RDC_ST_NOT_FOUND) {
+      available[i] = false;
+      continue;
+    }
+    if (result != RDC_ST_OK) {
+      throw RdcException(result,
+                         "Fail to get the attributes of GPU " + std::to_string(gpu_index_list[i]));
+    }
+    result = rdc_get_num_partition(rdc_handle_, gpu_index_list[i], &num_partitions[i]);
+    if (result != RDC_ST_OK) {
+      throw RdcException(
+          result, "Fail to get the partition count of GPU " + std::to_string(gpu_index_list[i]));
+    }
+  }
+
+  // RDC lists GPU indexes GPU by GPU, a GPU's partitions in a row, including those AMD SMI
+  // cannot identify (count 0 here). This rdcd counts each partition 1, so give each partition
+  // the count of its GPU, read from the GPU's first partition instance; `gpu` is the GPU's place
+  // in AMD SMI's list of sockets, taken to follow the order of the GPU indexes. An older rdcd
+  // gives each partition its GPU's count already, and a GPU that cannot be partitioned
+  // (UINT16_MAX) is listed once. A GPU that AMD SMI cannot identify at all has no count to read.
+  // If its GPU indexes are at i, the walk passes them. If, at an identified GPU index i, the read
+  // finds no identified GPU on socket `gpu` (its GPU was passed already, AMD SMI cannot identify
+  // it, or RDC leaves the socket out of its list), the walk tries the next socket at the same i.
+  // When the GPUs are in different modes or one cannot be partitioned, a GPU index can still end
+  // with a wrong count if AMD SMI cannot identify a GPU at all, or if two GPUs next to each other
+  // are each listed once with the same count. `gpu < RDC_MAX_NUM_DEVICES` only bounds the loop:
+  // AMD SMI numbers the GPU sockets before its CPU sockets, and a system with that many GPU
+  // sockets is not expected.
+  for (uint32_t i = 0, gpu = 0; i < count && gpu < RDC_MAX_NUM_DEVICES; gpu++) {
+    const uint16_t own = num_partitions[i];
+    uint32_t indexes = 1;  // the GPU indexes this step passes
+    if (own > 1 && own != UINT16_MAX) {
+      // A GPU listed once, or an older rdcd's partitions of one GPU
+      while (indexes < own && i + indexes < count &&
+             (num_partitions[i + indexes] == own || !available[i + indexes])) {
+        indexes++;
+      }
+    } else if (own <= 1) {
+      rdc_entity_info_t first_instance = {};
+      first_instance.device_index = gpu;
+      first_instance.instance_index = 0;
+      first_instance.entity_role = RDC_DEVICE_ROLE_PARTITION_INSTANCE;
+      first_instance.device_type = RDC_DEVICE_TYPE_GPU;
+      uint16_t gpu_count = 0;
+      const rdc_status_t status = rdc_get_num_partition(
+          rdc_handle_, rdc_get_entity_index_from_info(first_instance), &gpu_count);
+      if (status == RDC_ST_OK && gpu_count > 1 && gpu_count != UINT16_MAX) {
+        // Its partitions: the GPU indexes that count 1 or cannot be read, up to its count (at
+        // least index i)
+        indexes = 0;
+        while (indexes < gpu_count && i + indexes < count && num_partitions[i + indexes] <= 1) {
+          if (available[i + indexes]) {
+            num_partitions[i + indexes] = gpu_count;
+          }
+          indexes++;
+        }
+      } else if (!available[i]) {
+        while (i + indexes < count && !available[i + indexes]) {
+          indexes++;
+        }
+      } else if (status == RDC_ST_NOT_FOUND) {
+        continue;  // read the next socket for index i
+      }
+      // Any other result keeps the counts read above instead of failing discovery: an rdcd from
+      // ROCm 10.1 or 10.2 fails this read for a socket on which it lists no GPU, as
+      // RDC_ST_UNKNOWN_ERROR.
+    }
+    i += indexes;
+  }
+
   // Print header.
   if (!is_json_output()) {
     std::cout << count << " GPUs found." << std::endl;
@@ -187,9 +281,17 @@ void RdciDiscoverySubSystem::show_attributes_with_partitions() {
 
   // Loop over each GPU.
   for (uint32_t i = 0; i < count; i++) {
-    rdc_device_attributes_t attribute;
-    result = rdc_device_get_attributes(rdc_handle_, gpu_index_list[i], &attribute);
-    if (result != RDC_ST_OK) return;
+    const rdc_device_attributes_t& attribute = attributes[i];
+    if (!available[i]) {
+      if (!is_json_output()) {
+        std::cout << std::setw(12) << std::left << i << std::setw(20) << "" << "unavailable"
+                  << std::endl;
+      } else {
+        std::cout << "{\"gpu_index\": \"" << i << "\", \"available\": false"
+                  << (i != count - 1 ? "}," : "}");
+      }
+      continue;
+    }
 
     // Build physical device entity info.
     rdc_entity_info_t phys_info;
@@ -222,11 +324,7 @@ void RdciDiscoverySubSystem::show_attributes_with_partitions() {
                 << "}";
     }
 
-    uint16_t num_partition = 0;
-    rdc_status_t result = rdc_get_num_partition(rdc_handle_, i, &num_partition);
-    if (result != RDC_ST_OK) {
-      return;
-    }
+    uint16_t num_partition = num_partitions[i];
 
     // A partitionable device not in partitionable mode will have metrics.num_partition=1
     // Where as, a non-partitionable device will have metrics.num_partition = UINT16_MAX

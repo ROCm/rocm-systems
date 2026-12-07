@@ -147,6 +147,28 @@ class TestCliBase(unittest.TestCase):
         "reset": {"--xgmierr": amdsmi.AmdSmiStatus.INVAL},
     }
 
+    # The only flags ``metric --nic`` accepts. The parser rejects any GPU or CPU
+    # metric flag given with --nic, so a command carrying one expects a failure.
+    NIC_METRIC_FLAGS = frozenset(
+        {
+            "--nic",
+            "--port",
+            "--extended",
+            "--rdma",
+            "--sensors",
+            "--show-unsupported",
+            "--json",
+            "--csv",
+            "--file",
+            "--append",
+            "--overwrite",
+            "--loglevel",
+            "--watch",
+            "--watch_time",
+            "--iterations",
+        }
+    )
+
     # Order for the amd-smi reset commands, putting --clocks last since
     # it resets clocks and overdrive to default
     SWEEP_ARG_ORDER = {"reset": {"first": "--fans", "last": "--clocks"}}
@@ -161,6 +183,7 @@ class TestCliBase(unittest.TestCase):
     list_data: dict
     static_data: dict
     metric_data: dict
+    metric_named_data: dict
     partition_data: dict
     clk_freq: list
     gpus: list
@@ -185,6 +208,7 @@ class TestCliBase(unittest.TestCase):
 
         baseline = cls._build_baseline()
         TestCliBase.metric_data = baseline["metric_data"]
+        TestCliBase.metric_named_data = baseline["metric_named_data"]
         TestCliBase.static_data = baseline["static_data"]
         TestCliBase.list_data = baseline["list_data"]
         TestCliBase.partition_data = baseline["partition_data"]
@@ -202,6 +226,9 @@ class TestCliBase(unittest.TestCase):
         # O(1) — N being the number of test methods in this class.
         cmds = [
             ("metric", "amd-smi metric --json"),
+            # Sections named on the command line are reported for every GPU; the
+            # default dump leaves fan and an N/A perf_level out on an APU.
+            ("metric_named", "amd-smi metric --fan --perf-level --json"),
             ("static", "amd-smi static --json"),
             ("list", "amd-smi list --json"),
             ("partition", "amd-smi partition --current --json"),
@@ -234,15 +261,17 @@ class TestCliBase(unittest.TestCase):
                 gpus.append(entry["bdf"])
                 gpus.append(entry["uuid"])
         baseline["gpus"] = gpus
+        baseline["nics"] = cls._nic_sweep_values()
 
         # When parsing, expand each arg with its value(s).
-        # CPU/Core are given default values because their sub-arguments require a value.
+        # CPU/Core/NIC are given default values because their sub-arguments require a value.
         # Otherwise, tests will populate the args incorrectly on CPU/APU-capable systems.
         baseline["sub_args"] = {
             "CLOCK": ["SYS", "DF", "DCEF", "SOC", "MEM", "VCLK0", "VCLK1", "DCLK0", "DCLK1", "ALL"],
             "PID": [123],
             "NAME": ["AMD"],
             "GPU": gpus,
+            "NIC": baseline["nics"],
             "CPU": ["all", "0"],
             "CORE": ["all", "0"],
             "FILE": [
@@ -257,6 +286,22 @@ class TestCliBase(unittest.TestCase):
         }
         baseline["clk_freq"] = cls._read_clk_freq()
         return baseline
+
+    @classmethod
+    def _nic_sweep_values(cls) -> list:
+        """Values for the --nic selector: none on a host without a NIC.
+
+        A host without a NIC answers ``--nic 0`` with DEVICE_NOT_FOUND and
+        ``--nic all`` with no output, so sweeping them could never pass.
+        """
+        (rc, data, _) = cls.util.RunCmdSync("amd-smi list --nic all --json")
+        if rc or not data:
+            return []
+        try:
+            nics = json.loads(data)
+        except json.JSONDecodeError:
+            return []
+        return ["all", "0"] if nics else []
 
     @classmethod
     def _read_clk_freq(cls):
@@ -798,6 +843,14 @@ class TestCliBase(unittest.TestCase):
                             cmd = ""
                     else:
                         cmd = ""
+            # The NIC path prints once and never loops, so the parser rejects --watch with --nic
+            words = cmd.split()
+            if "--nic" in words and ("--watch" in words):
+                cond = [AmdSmiExitCode.INVALID_PARAMETER]
+            if (words[1:2] == ["metric"]) and ("--nic" in words):
+                given_flags = {word for word in words if word.startswith("--")}
+                if given_flags - self.NIC_METRIC_FLAGS:
+                    cond = [AmdSmiExitCode.INVALID_PARAMETER]
             cmds[index] = (cmd, cond)
 
         # Pare down commands
@@ -874,6 +927,10 @@ class TestCliBase(unittest.TestCase):
             if not cmd:
                 continue
             reason = self._lookup(self.SWEEP_EXCLUDED_ARGS, cmd)
+            if reason is None and self.common.cleaner_shader_resets_gpu():
+                reason = self._lookup(
+                    {"reset": {"--clean-local-data": "resets the GPU on gfx906"}}, cmd
+                )
             if reason is None:
                 continue
             # Name what went untested; a sweep that drops commands silently

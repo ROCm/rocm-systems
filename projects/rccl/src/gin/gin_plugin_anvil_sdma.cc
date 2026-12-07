@@ -13,25 +13,149 @@
  */
 
 #include "gin/gin_host_anvil_sdma.h"
+#include "bootstrap_agree.h"
+#include "algorithms/dda/fabric/fabric_mem_handler.h"
+#include "alloc.h"
 #include "gin/gin_anvil_conn_check.h"
+#include "gin/gin_anvil_reach.h"
 #include "comm.h"
 #include "dev_runtime.h"
 #include "bootstrap.h"
 #include "nccl_device/gin/anvil_sdma/gin_anvil_sdma_device_host_common.h"
 #include "nccl_device/gin/anvil_sdma/gin_anvil_ipc_table.h"
 #include "gin/gin_anvil_sdma_factory.h"
+#include "gin/gin_type_env.h"
 #include <hip/hip_runtime.h>
 #include <algorithm>
+#include <atomic>
+#include <cctype>
+#include <cerrno>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <map>
 #include <mutex>
+#include <new>
 #include <set>
+#include <unordered_map>
+#include <vector>
+
+static_assert(kGinAnvilIpcMaxRanks == NCCL_GIN_ANVIL_IPC_MAX_RANKS,
+              "the cross-host rank cap must match Anvil's IPC peer table");
+
+#if defined(GIN_ANVIL_PLUGIN_UNIT_TEST)
+namespace GinAnvilPluginTestHooks {
+ncclResult_t queryVmmRange(void* data, size_t size, CUdeviceptr* base, size_t* memSize, int* numSegments);
+CUresult retainAllocationHandle(CUmemGenericAllocationHandle* handle, void* addr);
+}  // namespace GinAnvilPluginTestHooks
+#endif
+
+static ncclResult_t ginAnvilQueryFabricVmmRange(void* data, size_t size, CUdeviceptr* base, size_t* memSize,
+                                                int* numSegments) {
+#if defined(GIN_ANVIL_PLUGIN_UNIT_TEST)
+  return GinAnvilPluginTestHooks::queryVmmRange(data, size, base, memSize, numSegments);
+#else
+  return ncclCuMemGetAddressRange(reinterpret_cast<CUdeviceptr>(data), size, base, memSize, numSegments);
+#endif
+}
+
+static ncclResult_t ginAnvilRetainFabricHandle(CUmemGenericAllocationHandle* handle, void* addr) {
+#if defined(GIN_ANVIL_PLUGIN_UNIT_TEST)
+  return GinAnvilPluginTestHooks::retainAllocationHandle(handle, addr) == CUDA_SUCCESS ? ncclSuccess
+                                                                                       : ncclSystemError;
+#else
+  CUresult cuRes = cuMemRetainAllocationHandle(handle, addr);
+  return cuRes == CUDA_SUCCESS ? ncclSuccess : ncclSystemError;
+#endif
+}
+
+struct GinAnvilFabricKey {
+  void* collComm;
+  void* data;
+  bool operator<(GinAnvilFabricKey const& o) const {
+    if (collComm != o.collComm) return collComm < o.collComm;
+    return data < o.data;
+  }
+};
 
 static std::map<void*, int> bufferRegRefcount;
+// One record per buffer. The handler, the retained cuMem handle, and the
+// refcount are published together and dropped together.
+struct GinAnvilFabricBuf {
+  ncclFabricMemHandler* handler;
+  CUmemGenericAllocationHandle handle;
+  int refcount;
+};
+static std::map<GinAnvilFabricKey, GinAnvilFabricBuf> fabricBuffers;
+static std::unordered_map<uintptr_t, int> g_signalSpanRefcount;
 static std::mutex pluginMutex;
+
+static void ginAnvilCuMemRelease(CUmemGenericAllocationHandle handle) {
+  // Owner cuMemRelease is never skipped (alloc.h skip-free is peer-unmap only).
+  (void)cuMemRelease(handle);
+}
+
+static void ginAnvilFabricReleaseBuf(GinAnvilFabricBuf& buf) {
+  delete buf.handler;
+  buf.handler = nullptr;
+  ginAnvilCuMemRelease(buf.handle);
+}
+
+static void ginAnvilFabricRefDropLocked(GinAnvilFabricKey const& key) {
+  auto it = fabricBuffers.find(key);
+  if (it == fabricBuffers.end()) return;
+  if (--it->second.refcount > 0) return;
+  ginAnvilFabricReleaseBuf(it->second);
+  fabricBuffers.erase(it);
+}
+
+// "Did every rank succeed?" over comm->bootstrap. ncclSystemError means the
+// allgather ran and at least one rank voted no; any other non-success return is
+// the allgather's own failure. Buffer sizing/indexing lives in
+// ncclBootstrapAgree: GIN rail teams can have cctx->nranks != comm->nRanks,
+// and bootstrapAllGather always indexes by comm->rank.
+static ncclResult_t ginAnvilAllgatherOk(struct ncclComm* comm, int localOk) {
+  int allOk = localOk ? 1 : 0;
+  NCCLCHECK(ncclBootstrapAllReduceMin(comm, &allOk));
+  return allOk ? ncclSuccess : ncclSystemError;
+}
+
+struct GinAnvilFabricVote {
+  int ok;
+  int published;
+  uint64_t offset;
+};
+
+// Same agreement as ginAnvilAllgatherOk, plus two fabric-specific reductions in
+// the one round trip: every rank must have resolved the same offset into the
+// VMM allocation, and *allPublished reports whether every rank already holds a
+// reference to this key (the re-registration path).
+static ncclResult_t ginAnvilAllgatherFabricVote(struct ncclComm* comm, GinAnvilFabricVote local,
+                                                int* allPublished) {
+  int allOk = 1;
+  int published = 1;
+  ncclResult_t ret = ncclBootstrapAgree(comm, local, [&allOk, &published](GinAnvilFabricVote const* votes, int n) {
+    for (int i = 0; i < n; i++) {
+      if (!votes[i].ok) allOk = 0;
+    }
+    if (!allOk) return;
+    for (int i = 1; i < n; i++) {
+      if (votes[i].offset != votes[0].offset) {
+        WARN("GIN anvil-sdma fabric: VMM offset mismatch (rank0=%llu rank%d=%llu)", (unsigned long long)votes[0].offset,
+             i, (unsigned long long)votes[i].offset);
+        allOk = 0;
+        return;
+      }
+    }
+    for (int i = 0; i < n; i++) {
+      if (!votes[i].published) published = 0;
+    }
+  });
+  if (allPublished) *allPublished = (ret == ncclSuccess) ? published : 0;
+  if (ret != ncclSuccess) return ret;
+  return allOk ? ncclSuccess : ncclSystemError;
+}
 
 // Per-rank comm objects whose LSA-signal peer connectivity has already been
 // validated once. A process may own multiple ranks with the same commHash.
@@ -40,6 +164,10 @@ static std::set<struct ncclComm*> ginAnvilConnCheckedComms;
 struct ginAnvilInitCtx {
   struct ncclComm* comm;
 };
+
+// Live ginAnvilInitCtx allocations. Only observable surface a test has for the
+// finalize path, which is otherwise reached through ncclCommDestroy.
+static std::atomic<int> ginAnvilLiveInitCtxs{0};
 
 struct ginAnvilCollCtx {
   int nranks;
@@ -50,26 +178,54 @@ struct ginAnvilCollCtx {
   uint64_t* sdma_dirty_d;
   int numChannels;
   int sdmaChannelStride;
+  const int* splitSlots;
+  int splitQueueCount;
+  int splitSegments;
+  uint64_t* splitPeers;
+  // Every rank opted in to fabric registration (RCCL_GIN_ANVIL_FABRIC_MEM).
+  bool fabricMem;
 };
 
 struct ginAnvilGinCtx {
   ncclNetDeviceHandle_v11_t* devHandle;
   ncclGinAnvilSdmaGPUContext* gpuCtxDev;
-  ncclGinAnvilSdmaGPUContext gpuCtxHost;
+  ncclGinAnvilSdmaGPUContext* gpuCtxHost;
   struct ncclComm* comm;
   int nRanks;
   int rank;
+  int nContexts;
   int nSignals;
   int nCounters;
-  int signalSlot;
   bool hasError;
-  bool signalsBound;
+  uint64_t* counters;
   void** gpu_queue_handles;
   uint64_t* sdma_dirty_d;
   int numChannels;
   int sdmaChannelStride;
-  uintptr_t* signal_remote_addrs_dev;
+  const int* splitSlots;
+  int splitQueueCount;
+  int splitSegments;
+  uint64_t* splitPeers;
+  uintptr_t** signal_remote_addrs_dev;
+  void* signalSpanLsaSelf;
 };
+
+static void ginAnvilSignalSpanRefInc(void* spanLsaSelf) {
+  if (!spanLsaSelf) return;
+  std::lock_guard<std::mutex> lock(pluginMutex);
+  g_signalSpanRefcount[(uintptr_t)spanLsaSelf]++;
+}
+
+static void ginAnvilSignalSpanRefDec(void* spanLsaSelf) {
+  if (!spanLsaSelf) return;
+  std::lock_guard<std::mutex> lock(pluginMutex);
+  auto it = g_signalSpanRefcount.find((uintptr_t)spanLsaSelf);
+  if (it == g_signalSpanRefcount.end()) return;
+  if (--it->second <= 0) {
+    (void)ncclGinAnvilIpcTableUnregister(spanLsaSelf);
+    g_signalSpanRefcount.erase(it);
+  }
+}
 
 struct GinAnvilPendingEntry {
   ginAnvilGinCtx* ctx;
@@ -107,12 +263,31 @@ static void ginAnvilPendingClear(struct ncclComm* comm) {
   g_pendingByComm.erase(comm);
 }
 
+static void ginAnvilFreeGinCtx(ginAnvilGinCtx* ctx) {
+  if (!ctx) return;
+  if (ctx->comm) ginAnvilPendingRemove(ctx->comm, ctx);
+  for (int contextId = 0; contextId < ctx->nContexts; contextId++) {
+    if (ctx->gpuCtxHost) ncclGinAnvilIpcTableUntrackContext(&ctx->gpuCtxHost[contextId]);
+    if (ctx->signal_remote_addrs_dev && ctx->signal_remote_addrs_dev[contextId]) {
+      CUDACHECKIGNORE(hipFree(ctx->signal_remote_addrs_dev[contextId]));
+    }
+  }
+  ginAnvilSignalSpanRefDec(ctx->signalSpanLsaSelf);
+  if (ctx->counters) CUDACHECKIGNORE(hipFree(ctx->counters));
+  if (ctx->gpuCtxDev) CUDACHECKIGNORE(hipFree(ctx->gpuCtxDev));
+  free(ctx->signal_remote_addrs_dev);
+  delete[] ctx->gpuCtxHost;
+  free(ctx->devHandle);
+  delete ctx;
+}
+
 struct ginAnvilMemHandle {
   ncclGinAnvilSdmaMemHandle* devHandle;
   void* addr;
   void* lsaSelfAddr;
   size_t size;
   uintptr_t* remote_vas_dev;
+  bool fabricMem;
 };
 
 struct ginAnvilListenCtx {
@@ -121,6 +296,41 @@ struct ginAnvilListenCtx {
 
 static int ginAnvilBootstrapAllgather(void* ctx, void* buf, size_t perRankSize) {
   return (bootstrapAllGather(ctx, buf, (int)perRankSize) == ncclSuccess) ? 0 : -1;
+}
+
+// The factory gathers one record per GIN-team rank, but bootstrapAllGather
+// writes one per communicator rank, and a NCCL_GIN_CONNECTION_RAIL team is
+// smaller. Gather into a comm->nRanks buffer and return the team's records.
+struct ginAnvilTeamGatherCtx {
+  struct ncclComm* comm;
+  int nranks;
+  int rank;
+};
+
+static int ginAnvilTeamAllgather(void* ctx, void* buf, size_t perRankSize) {
+  const auto* team = static_cast<const ginAnvilTeamGatherCtx*>(ctx);
+  struct ncclComm* comm = team->comm;
+  if (team->nranks == comm->nRanks) return ginAnvilBootstrapAllgather(comm->bootstrap, buf, perRankSize);
+
+  const long long stride =
+    comm->globalGinSupport == NCCL_GIN_CONNECTION_RAIL ? comm->contiguousRanksPerHost : 1;
+  char* teamRecords = static_cast<char*>(buf);
+  char* worldRecords = static_cast<char*>(calloc((size_t)comm->nRanks, perRankSize));
+  if (worldRecords == nullptr) return -1;
+  memcpy(worldRecords + (size_t)comm->rank * perRankSize, teamRecords + (size_t)team->rank * perRankSize,
+         perRankSize);
+  int ret = ginAnvilBootstrapAllgather(comm->bootstrap, worldRecords, perRankSize);
+  for (int pe = 0; ret == 0 && pe < team->nranks; pe++) {
+    const long long worldPeer = comm->rank + (long long)(pe - team->rank) * stride;
+    if (worldPeer < 0 || worldPeer >= comm->nRanks) {
+      WARN("GIN anvil-sdma: GIN peer %d maps to world rank %lld, outside [0, %d)", pe, worldPeer, comm->nRanks);
+      ret = -1;
+      break;
+    }
+    memcpy(teamRecords + (size_t)pe * perRankSize, worldRecords + (size_t)worldPeer * perRankSize, perRankSize);
+  }
+  free(worldRecords);
+  return ret;
 }
 
 void ncclGinAnvilSetInitContext(void* initCtx, struct ncclComm* comm) {
@@ -139,14 +349,29 @@ void ncclGinAnvilPluginTestResetHostState(void) {
     g_pendingByComm.erase(comm);
   }
   bufferRegRefcount.clear();
+  g_signalSpanRefcount.clear();
   ginAnvilConnCheckedComms.clear();
+  for (auto& entry : fabricBuffers) ginAnvilFabricReleaseBuf(entry.second);
+  fabricBuffers.clear();
+}
+
+int ncclGinAnvilPluginTestLiveInitCtxCount(void) {
+  return ginAnvilLiveInitCtxs.load(std::memory_order_relaxed);
+}
+
+void ncclGinAnvilPluginTestFabricState(void* collComm, void* data, struct ncclGinAnvilFabricTestState* out) {
+  if (out == nullptr) return;
+  std::lock_guard<std::mutex> lock(pluginMutex);
+  out->entries = fabricBuffers.size();
+  auto it = fabricBuffers.find(GinAnvilFabricKey{collComm, data});
+  out->refcount = (it == fabricBuffers.end()) ? 0 : it->second.refcount;
 }
 
 static ncclResult_t ginAnvilInit(void** ctx, uint64_t commId, ncclDebugLogger_t logFunction) {
-  const char* gin_type = getenv("NCCL_GIN_TYPE");
-  if (gin_type && atoi(gin_type) != NCCL_NET_DEVICE_GIN_ANVIL_SDMA) return ncclInternalError;
+  if (!ncclGinTypeEnabled(NCCL_NET_DEVICE_GIN_ANVIL_SDMA, /*enabledByDefault=*/true)) return ncclInternalError;
   if (gin_anvil_sdma_probe() <= 0) return ncclInternalError;
   auto* ictx = new ginAnvilInitCtx{};
+  ginAnvilLiveInitCtxs.fetch_add(1, std::memory_order_relaxed);
   *ctx = ictx;
   return ncclSuccess;
 }
@@ -156,13 +381,15 @@ static ncclResult_t ginAnvilDevices(int* ndev) {
   return ncclSuccess;
 }
 
-// v14 GIN plugins expose GIN capability flags via getGinProperties. The Anvil
-// SDMA backend uses intra-node LSA (flat) signals, which behave as both strong
-// and VA-addressable signals; report both as supported (matches the behavior
-// previously injected by the v13->v14 shim for internal plugins).
+// v14 GIN plugins expose GIN capability flags via getGinProperties.
+// Strong signals are honoured per Put/PutValue by draining every SDMA queue
+// to the peer before the signal (quietPeerQueues in gin_anvil_sdma.h). VA
+// signals resolve through their window like a put destination and take the
+// same strong/weak and fused paths as indexed signals.
 static ncclResult_t ginAnvilGetGinProperties(ncclGinProperties_t* ginProps) {
   ginProps->supportsStrongSignals = true;
   ginProps->supportsVASignals = true;
+  ginProps->barrierOptions = NCCL_GIN_BARRIER_DEFAULT;
   return ncclSuccess;
 }
 
@@ -196,18 +423,34 @@ static int ginAnvilEnvInt(const char* name, int defaultVal) {
   return defaultVal;
 }
 
-// Backend gin.put inline-vs-copy-engine threshold. Parsed as 64-bit so a value
-// >= 2 GiB does not wrap through int (atoi) and silently fall back to the
-// compiled default. Explicit 0 is honored. The GPU context field is uint32_t, so
-// values above UINT32_MAX saturate rather than wrapping.
-static size_t ginAnvilSdmaThresholdFromEnv() {
-  const char* e = getenv("NCCL_GIN_ANVIL_SDMA_THRESHOLD");
-  if (e && e[0] && *e != '-') {
+// A decimal byte count for a uint32_t GPU context field. Parsed as 64-bit so a
+// value >= 2 GiB does not wrap through int (atoi) and silently fall back to the
+// default. Explicit 0 is honored, and values above UINT32_MAX saturate rather
+// than wrapping.
+static uint32_t ginAnvilEnvBytesU32(const char* name, uint32_t defaultVal) {
+  const char* e = getenv(name);
+  // strtoull skips leading whitespace before it sees a sign, so " -1" would
+  // pass a bare *e != '-' check and come back as ULLONG_MAX. An overflowing
+  // value does the same when errno is ignored. Both fall back to the default.
+  if (e && e[0] && !std::isspace(static_cast<unsigned char>(e[0])) && *e != '-') {
+    errno = 0;
     char* end = nullptr;
     unsigned long long v = strtoull(e, &end, 10);
-    if (end != e && *end == '\0') return (size_t)v;
+    if (end != e && *end == '\0' && errno != ERANGE) {
+      return v > std::numeric_limits<uint32_t>::max() ? std::numeric_limits<uint32_t>::max() : (uint32_t)v;
+    }
   }
-  return (size_t)NCCL_GIN_ANVIL_SDMA_THRESHOLD_DEFAULT;
+  return defaultVal;
+}
+
+// Backend gin.put inline-vs-copy-engine threshold.
+static uint32_t ginAnvilSdmaThresholdFromEnv() {
+  return ginAnvilEnvBytesU32("NCCL_GIN_ANVIL_SDMA_THRESHOLD", NCCL_GIN_ANVIL_SDMA_THRESHOLD_DEFAULT);
+}
+
+// Smallest put the device splits across shared SDMA queues; 0 turns splitting off.
+static uint32_t ginAnvilSplitMinBytesFromEnv() {
+  return ginAnvilEnvBytesU32("NCCL_GIN_ANVIL_SDMA_SPLIT_MIN_BYTES", NCCL_GIN_ANVIL_SDMA_SPLIT_MIN_BYTES_DEFAULT);
 }
 
 static int ginAnvilSdmaNumChannels() {
@@ -221,13 +464,6 @@ static int ginAnvilSdmaNumChannels() {
 static uint32_t ginAnvilFusedSignalFromEnv() {
   const char* e = getenv("NCCL_GIN_ANVIL_SDMA_FUSED_SIGNAL");
   if (!e || !e[0]) return NCCL_GIN_ANVIL_SDMA_FUSED_SIGNAL_DEFAULT;
-  if (e[0] == '0' && e[1] == '\0') return 0;
-  return atoi(e) != 0 ? 1u : 0u;
-}
-
-static uint32_t ginAnvilIpcAgentFenceFromEnv() {
-  const char* e = getenv("NCCL_GIN_ANVIL_SDMA_IPC_AGENT_FENCE");
-  if (!e || !e[0]) return 0;
   if (e[0] == '0' && e[1] == '\0') return 0;
   return atoi(e) != 0 ? 1u : 0u;
 }
@@ -246,7 +482,7 @@ static bool ginAnvilConnCheckEnabledFromEnv() {
 }
 
 static ncclResult_t ginAnvilConnect(void* ctx, void* handles[], int nranks, int rank, void* listenComm,
-                                    void** collComm) {
+                                    void** collComm, volatile uint32_t* /*abortFlag*/) {
   auto* ictx = (ginAnvilInitCtx*)ctx;
   auto* cctx = new ginAnvilCollCtx{};
   cctx->nranks = nranks;
@@ -259,13 +495,42 @@ static ncclResult_t ginAnvilConnect(void* ctx, void* handles[], int nranks, int 
     return ncclSystemError;
   }
 
+  // Fabric registration is collective, so every rank must take the same path.
+  // Every connect votes, whatever this rank's capability: gin_anvil_sdma_create
+  // allgathers on the same bootstrap below, so the vote asks no rank to join a
+  // collective it would otherwise skip. A rank that is not capable (topology,
+  // cuMem) or did not opt in votes no and keeps all of them on LSA.
+  const int localFabricMem = ginAnvilUseFabricMem(cctx->comm) ? 1 : 0;
+  int allFabricMem = localFabricMem;
+  if (ncclBootstrapAllReduceMin(cctx->comm, &allFabricMem) != ncclSuccess) {
+    WARN("GIN anvil-sdma: fabric registration vote failed");
+    delete cctx;
+    return ncclSystemError;
+  }
+  if (localFabricMem && !allFabricMem) {
+    WARN("GIN anvil-sdma: fabric memory is not enabled on every rank (RCCL_GIN_ANVIL_FABRIC_MEM=1, MNNVL, cuMem); "
+         "registering windows through LSA");
+  }
+  cctx->fabricMem = allFabricMem != 0;
+
   int numCh = ginAnvilSdmaNumChannels();
+  struct ncclComm* comm = cctx->comm;
+  // peerInfo's hostHash is getHostHash() + commHash. The remote-peer queues are
+  // process-wide and keyed by host, so the key must be the same for every
+  // communicator or no later one would reuse them.
+  const uint64_t hostId =
+    (comm && comm->peerInfo) ? comm->peerInfo[comm->rank].hostHash - comm->commHash : 0;
+  // ncclGinSetDefaultBackend already removed this backend from a multi-host
+  // communicator unless every rank opted in to the pod (RCCL_GIN_ANVIL_FABRIC_POD).
+  const int remoteHostsOk =
+      cctx->fabricMem && ginAnvilSdmaReachCapable(comm) == GinAnvilSdmaReach::FabricPod ? 1 : 0;
 
   gin_anvil_sdma_handle_t h = nullptr;
   void* gpu_handles = nullptr;
   uint64_t* dirty = nullptr;
-  if (gin_anvil_sdma_create(nranks, rank, localDev, ginAnvilBootstrapAllgather, cctx->comm->bootstrap, numCh, &h,
-                            &gpu_handles, &dirty) != 0) {
+  ginAnvilTeamGatherCtx teamGather{comm, nranks, rank};
+  if (gin_anvil_sdma_create(nranks, rank, localDev, hostId, remoteHostsOk, ginAnvilTeamAllgather, &teamGather,
+                            numCh, &h, &gpu_handles, &dirty) != 0) {
     WARN("GIN anvil-sdma: gin_anvil_sdma_create failed");
     delete cctx;
     return ncclSystemError;
@@ -276,6 +541,8 @@ static ncclResult_t ginAnvilConnect(void* ctx, void* handles[], int nranks, int 
   cctx->sdma_dirty_d = dirty;
   cctx->numChannels = gin_anvil_sdma_get_num_channels(h);
   cctx->sdmaChannelStride = gin_anvil_sdma_get_channel_stride(h);
+  cctx->splitSegments = gin_anvil_sdma_get_split_plan(h, &cctx->splitSlots, &cctx->splitQueueCount);
+  cctx->splitPeers = gin_anvil_sdma_get_split_peers(h);
 
   INFO(NCCL_INIT, "GIN anvil-sdma: standalone SDMA queues (%d ranks, %d ch, spread=%d)", nranks, cctx->numChannels,
        cctx->sdmaChannelStride);
@@ -291,9 +558,11 @@ static ncclResult_t ginAnvilCloseListen(void* listenComm) {
 static ncclResult_t ginAnvilCloseColl(void* collComm) {
   ginAnvilCollCtx* cctx = (ginAnvilCollCtx*)collComm;
   if (cctx) {
-    // Erase here, not in finalize: ncclGinHostFinalize closeColls then memsets
-    // ginState before ncclGinFinalize, so plugin finalize never runs for a live
-    // GIN backend and a recycled ncclComm* would otherwise skip the gate.
+    // Erase here, not in finalize: closeColl also runs on backend-drop paths
+    // (plugin/gin.cc) that never reach plugin finalize, and a recycled
+    // ncclComm* would otherwise skip the gate. Host finalize keeps the backend
+    // records for ncclGinFinalize (AICOMRCCL-2739), so finalize still runs for
+    // a live connected backend and is not the only erase site.
     if (cctx->comm) {
       std::lock_guard<std::mutex> lock(pluginMutex);
       ginAnvilConnCheckedComms.erase(cctx->comm);
@@ -305,23 +574,227 @@ static ncclResult_t ginAnvilCloseColl(void* collComm) {
 }
 
 static ncclResult_t ginAnvilFinalize(void* ctx) {
+  if (ctx) ginAnvilLiveInitCtxs.fetch_sub(1, std::memory_order_relaxed);
   delete (ginAnvilInitCtx*)ctx;
   return ncclSuccess;
 }
 
-static ncclResult_t ginAnvilRegMrSym(void* collComm, void* data, size_t size, int type, uint64_t mrFlags,
-                                     void** mhandle, void** ginHandle) {
-  ginAnvilCollCtx* cctx = (ginAnvilCollCtx*)collComm;
-  struct ncclDevrState* devr = &cctx->comm->devrState;
+// Copies remoteVas[0, nranks) into a new device buffer and publishes mh->devHandle.
+// mh->devHandle is already allocated. On failure the caller frees both device
+// pointers; this does not, so a caller still inside a collective can free after
+// the vote. failOnHandleCopy is false for the LSA path, which ignores a failed
+// copy of the handle struct.
+static bool ginAnvilInstallRemoteVas(ginAnvilMemHandle* mh, uintptr_t baseAddr, ptrdiff_t vmmStride,
+                                     uintptr_t const* remoteVas, int nranks, bool failOnHandleCopy) {
+  if (hipMalloc(&mh->remote_vas_dev, sizeof(uintptr_t) * (size_t)nranks) != hipSuccess ||
+      hipMemcpy(mh->remote_vas_dev, remoteVas, sizeof(uintptr_t) * (size_t)nranks, hipMemcpyHostToDevice) !=
+          hipSuccess) {
+    return false;
+  }
+  ncclGinAnvilSdmaMemHandle hostMh;
+  hostMh.baseAddr = baseAddr;
+  hostMh.remote_vas = mh->remote_vas_dev;
+  hostMh.vmmStride = vmmStride;
+  if (hipMemcpy(mh->devHandle, &hostMh, sizeof(hostMh), hipMemcpyHostToDevice) != hipSuccess && failOnHandleCopy) {
+    return false;
+  }
+  return true;
+}
 
-  ginAnvilMemHandle* mh = nullptr;
-  NCCLCHECK(ncclCalloc(&mh, 1));
+static ncclResult_t ginAnvilRegMrSymFabric(ginAnvilCollCtx* cctx, void* data, size_t size, ginAnvilMemHandle* mh,
+                                           void** mhandle, void** ginHandle) {
+  struct ncclComm* comm = cctx->comm;
+  const GinAnvilFabricKey key{cctx, data};
+  ncclFabricMemHandler* handler = nullptr;
+  CUdeviceptr memAddr = 0;
+  size_t memSize = 0;
+  int numSegments = 0;
+  ncclResult_t ret = ncclSuccess;
+  uintptr_t* remote_vas_host = nullptr;
+  int setupOk = 1;
+  int allPublished = 0;
+
+  struct FabricSetupGuard {
+    ncclFabricMemHandler* handler = nullptr;
+    CUmemGenericAllocationHandle memHandle{};
+    bool retained = false;
+    bool published = false;
+    ~FabricSetupGuard() {
+      if (published) return;
+      delete handler;
+      if (retained) ginAnvilCuMemRelease(memHandle);
+    }
+  } guard;
+
+  ret = ginAnvilQueryFabricVmmRange(data, size, &memAddr, &memSize, &numSegments);
+  const uintptr_t offset =
+      (ret == ncclSuccess && numSegments == 1)
+          ? (reinterpret_cast<uintptr_t>(data) - reinterpret_cast<uintptr_t>(memAddr))
+          : 0;
+  if (ret != ncclSuccess) {
+    setupOk = 0;
+  } else if (numSegments != 1) {
+    WARN("GIN anvil-sdma fabric: multi-segment MR not supported yet (segments=%d data=%p size=%zu)", numSegments, data,
+         size);
+    setupOk = 0;
+    ret = ncclSystemError;
+  } else if (offset + size > memSize) {
+    WARN("GIN anvil-sdma fabric: registration [%p, %p) exceeds mapped segment [%p, %zu) for %p",
+         reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(data)),
+         reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(data) + size), reinterpret_cast<void*>(memAddr), memSize,
+         data);
+    setupOk = 0;
+    ret = ncclSystemError;
+  }
+
+  int publishedLocal = 0;
+  {
+    std::lock_guard<std::mutex> lock(pluginMutex);
+    auto it = fabricBuffers.find(key);
+    if (it != fabricBuffers.end() && it->second.refcount > 0) publishedLocal = 1;
+  }
+  GinAnvilFabricVote vote{setupOk, publishedLocal, static_cast<uint64_t>(offset)};
+  {
+    ncclResult_t ag = ginAnvilAllgatherFabricVote(comm, vote, &allPublished);
+    if (ag != ncclSuccess) return ag;
+  }
+
+  // Everything from here to the publish vote below is collective, so a local
+  // failure is carried in publishOk rather than returned: a one-sided return
+  // leaves the peers blocked in ginAnvilAllgatherOk instead of failing with us.
+  int publishOk = 1;
+  bool refTaken = false;
+
+  if (allPublished) {
+    // Re-acquire a reference on the buffer every rank just voted as published.
+    // This can still miss if a concurrent ginAnvilDeregMrSym dropped the last
+    // reference for this key between the vote and this recheck.
+    std::lock_guard<std::mutex> lock(pluginMutex);
+    auto it = fabricBuffers.find(key);
+    if (it == fabricBuffers.end() || it->second.refcount <= 0 || it->second.handler == nullptr) {
+      publishOk = 0;
+    } else {
+      it->second.refcount++;
+      refTaken = true;
+      handler = it->second.handler;
+    }
+  } else {
+    guard.handler = new (std::nothrow) ncclFabricMemHandler(comm->bootstrap, cctx->rank, cctx->nranks, comm->memManager);
+    if (guard.handler == nullptr) {
+      setupOk = 0;
+      ret = ncclSystemError;
+    } else {
+      ret = ginAnvilRetainFabricHandle(&guard.memHandle, reinterpret_cast<void*>(memAddr));
+      if (ret != ncclSuccess) {
+        setupOk = 0;
+      } else {
+        guard.retained = true;
+        ret = guard.handler->addSelfDeviceMem(reinterpret_cast<void*>(memAddr), guard.memHandle, memSize);
+        if (ret != ncclSuccess) setupOk = 0;
+      }
+    }
+
+    {
+      ncclResult_t ag = ginAnvilAllgatherOk(comm, setupOk);
+      if (ag != ncclSuccess) return ag;
+    }
+
+    if (guard.handler == nullptr || !guard.retained || !setupOk) return ncclSystemError;
+
+    // Do not hold pluginMutex across exchangeMemPtrs (bootstrapAllGather).
+    ret = guard.handler->exchangeMemPtrs();
+    {
+      const int exchangeOk = (ret == ncclSuccess) ? 1 : 0;
+      ncclResult_t ag = ginAnvilAllgatherOk(comm, exchangeOk);
+      if (ag != ncclSuccess) return ag;
+    }
+    if (ret != ncclSuccess) return ret;
+
+    {
+      std::lock_guard<std::mutex> lock(pluginMutex);
+      auto refIt = fabricBuffers.emplace(key, GinAnvilFabricBuf{}).first;
+      GinAnvilFabricBuf& buf = refIt->second;
+      if (buf.refcount == 0) {
+        buf.handler = guard.handler;
+        buf.handle = guard.memHandle;
+        handler = guard.handler;
+        guard.published = true;
+        INFO(NCCL_INIT, "GIN anvil-sdma fabric: exported addr=%p memBase=%p size=%zu offset=%zu", data,
+             reinterpret_cast<void*>(memAddr), memSize, static_cast<size_t>(offset));
+      } else {
+        handler = buf.handler;
+      }
+      buf.refcount++;
+      refTaken = true;
+    }
+  }
+
+  if (handler == nullptr) publishOk = 0;
+
+  mh->addr = data;
+  mh->lsaSelfAddr = data;
+  mh->size = size;
+  mh->fabricMem = true;
+  mh->remote_vas_dev = nullptr;
+  mh->devHandle = nullptr;
+
+  if (publishOk && hipMalloc(&mh->devHandle, sizeof(ncclGinAnvilSdmaMemHandle)) != hipSuccess) {
+    mh->devHandle = nullptr;
+    publishOk = 0;
+  }
+  if (publishOk) {
+    remote_vas_host = (uintptr_t*)malloc(sizeof(uintptr_t) * (size_t)cctx->nranks);
+    if (!remote_vas_host) publishOk = 0;
+  }
+  if (publishOk) {
+    for (int pe = 0; pe < cctx->nranks; pe++) {
+      void* peerPtr = nullptr;
+      if (handler->getPeerDeviceMemPtr(pe, &peerPtr) != ncclSuccess || peerPtr == nullptr) {
+        publishOk = 0;
+        break;
+      }
+      remote_vas_host[pe] = reinterpret_cast<uintptr_t>(peerPtr) + offset;
+    }
+  }
+  if (publishOk && !ginAnvilInstallRemoteVas(mh, reinterpret_cast<uintptr_t>(data), 0, remote_vas_host, cctx->nranks,
+                                             /*failOnHandleCopy=*/true)) {
+    publishOk = 0;
+  }
+  {
+    ncclResult_t ag = ginAnvilAllgatherOk(comm, publishOk);
+    if (ag != ncclSuccess) publishOk = 0;
+  }
+  if (!publishOk) {
+    if (mh->remote_vas_dev) {
+      CUDACHECKIGNORE(hipFree(mh->remote_vas_dev));
+      mh->remote_vas_dev = nullptr;
+    }
+    if (remote_vas_host) free(remote_vas_host);
+    if (mh->devHandle) {
+      CUDACHECKIGNORE(hipFree(mh->devHandle));
+      mh->devHandle = nullptr;
+    }
+    if (refTaken) {
+      std::lock_guard<std::mutex> lock(pluginMutex);
+      ginAnvilFabricRefDropLocked(key);
+    }
+    return ncclSystemError;
+  }
+  free(remote_vas_host);
+
+  *mhandle = mh;
+  *ginHandle = mh->devHandle;
+  return ncclSuccess;
+}
+
+static ncclResult_t ginAnvilRegMrSymLsa(ginAnvilCollCtx* cctx, void* data, size_t size, ginAnvilMemHandle* mh,
+                                        void** mhandle, void** ginHandle) {
+  struct ncclDevrState* devr = &cctx->comm->devrState;
 
   void* lsaSelfAddr = nullptr;
   NCCLCHECK(ncclDevrGetLsaSelfAddr(devr, data, &lsaSelfAddr));
   if (lsaSelfAddr == nullptr) {
     WARN("GIN anvil-sdma: could not resolve LSA flat addr for %p", data);
-    free(mh);
     return ncclSystemError;
   }
 
@@ -330,11 +803,10 @@ static ncclResult_t ginAnvilRegMrSym(void* collComm, void* data, size_t size, in
     auto& refcount = bufferRegRefcount[data];
     if (refcount == 0) {
       int rc =
-        ncclGinAnvilIpcTableRegisterVmm(lsaSelfAddr, size, devr->lsaSelf, devr->lsaSize, (ptrdiff_t)devr->bigSize);
+        ncclGinAnvilIpcTableRegisterVmm(lsaSelfAddr, size, devr->lsaDomainSelf, devr->lsaDomainSize, (ptrdiff_t)devr->bigSize);
       if (rc != 0) {
         WARN("GIN anvil-sdma: IPC table register failed for %p (lsaSelf=%p) size %zu", data, lsaSelfAddr, size);
         bufferRegRefcount.erase(data);
-        free(mh);
         return ncclSystemError;
       }
       INFO(NCCL_INIT, "GIN anvil-sdma: registered addr=%p lsaSelf=%p +%zu", data, lsaSelfAddr, size);
@@ -345,10 +817,10 @@ static ncclResult_t ginAnvilRegMrSym(void* collComm, void* data, size_t size, in
   mh->addr = data;
   mh->lsaSelfAddr = lsaSelfAddr;
   mh->size = size;
+  mh->fabricMem = false;
   mh->remote_vas_dev = nullptr;
 
   if (hipMalloc(&mh->devHandle, sizeof(ncclGinAnvilSdmaMemHandle)) != hipSuccess) {
-    free(mh);
     return ncclSystemError;
   }
 
@@ -356,31 +828,46 @@ static ncclResult_t ginAnvilRegMrSym(void* collComm, void* data, size_t size, in
   uintptr_t* remote_vas_host = (uintptr_t*)malloc(sizeof(uintptr_t) * (size_t)cctx->nranks);
   if (!remote_vas_host) {
     CUDACHECKIGNORE(hipFree(mh->devHandle));
-    free(mh);
     return ncclSystemError;
   }
   for (int pe = 0; pe < cctx->nranks; pe++) {
-    remote_vas_host[pe] = (uintptr_t)lsaSelfAddr + static_cast<ptrdiff_t>(pe - devr->lsaSelf) * stride;
+    remote_vas_host[pe] = (uintptr_t)lsaSelfAddr + static_cast<ptrdiff_t>(pe - devr->lsaDomainSelf) * stride;
   }
-  if (hipMalloc(&mh->remote_vas_dev, sizeof(uintptr_t) * (size_t)cctx->nranks) != hipSuccess ||
-      hipMemcpy(mh->remote_vas_dev, remote_vas_host, sizeof(uintptr_t) * (size_t)cctx->nranks, hipMemcpyHostToDevice) !=
-        hipSuccess) {
+  if (!ginAnvilInstallRemoteVas(mh, (uintptr_t)lsaSelfAddr, stride, remote_vas_host, cctx->nranks,
+                                /*failOnHandleCopy=*/false)) {
+    if (mh->remote_vas_dev) {
+      CUDACHECKIGNORE(hipFree(mh->remote_vas_dev));
+      mh->remote_vas_dev = nullptr;
+    }
     free(remote_vas_host);
     CUDACHECKIGNORE(hipFree(mh->devHandle));
-    free(mh);
     return ncclSystemError;
   }
   free(remote_vas_host);
 
-  ncclGinAnvilSdmaMemHandle hostMh;
-  hostMh.baseAddr = (uintptr_t)lsaSelfAddr;
-  hostMh.remote_vas = mh->remote_vas_dev;
-  hostMh.vmmStride = stride;
-  (void)hipMemcpy(mh->devHandle, &hostMh, sizeof(ncclGinAnvilSdmaMemHandle), hipMemcpyHostToDevice);
-
   *mhandle = mh;
   *ginHandle = mh->devHandle;
   return ncclSuccess;
+}
+
+static ncclResult_t ginAnvilRegMrSym(void* collComm, void* data, size_t size, int type, uint64_t mrFlags,
+                                     void** mhandle, void** ginHandle) {
+  ginAnvilCollCtx* cctx = (ginAnvilCollCtx*)collComm;
+  ginAnvilMemHandle* mh = nullptr;
+  NCCLCHECK(ncclCalloc(&mh, 1));
+
+  ncclResult_t ret = ncclSuccess;
+  // Fabric MRs allgather on comm->bootstrap (world size). Rail GIN teams
+  // (NCCL_GIN_CONNECTION_RAIL) have cctx->nranks != comm->nRanks; use LSA.
+  if (cctx->fabricMem && cctx->nranks == cctx->comm->nRanks) {
+    ret = ginAnvilRegMrSymFabric(cctx, data, size, mh, mhandle, ginHandle);
+  } else {
+    ret = ginAnvilRegMrSymLsa(cctx, data, size, mh, mhandle, ginHandle);
+  }
+  if (ret != ncclSuccess) {
+    free(mh);
+  }
+  return ret;
 }
 
 static ncclResult_t ginAnvilRegMrSymDmaBuf(void* collComm, void* data, size_t size, int type, uint64_t offset, int fd,
@@ -394,12 +881,16 @@ static ncclResult_t ginAnvilDeregMrSym(void* collComm, void* mhandle) {
 
   if (mh->addr) {
     std::lock_guard<std::mutex> lock(pluginMutex);
-    auto it = bufferRegRefcount.find(mh->addr);
-    if (it != bufferRegRefcount.end()) {
-      it->second--;
-      if (it->second <= 0) {
-        if (mh->lsaSelfAddr) (void)ncclGinAnvilIpcTableUnregister(mh->lsaSelfAddr);
-        bufferRegRefcount.erase(it);
+    if (mh->fabricMem) {
+      ginAnvilFabricRefDropLocked(GinAnvilFabricKey{collComm, mh->addr});
+    } else {
+      auto it = bufferRegRefcount.find(mh->addr);
+      if (it != bufferRegRefcount.end()) {
+        it->second--;
+        if (it->second <= 0) {
+          if (mh->lsaSelfAddr) (void)ncclGinAnvilIpcTableUnregister(mh->lsaSelfAddr);
+          bufferRegRefcount.erase(it);
+        }
       }
     }
   }
@@ -447,11 +938,12 @@ static const char* ginAnvilConnCheckStepName(GinAnvilConnCheckStep step) {
   }
 }
 
-static ncclResult_t ginAnvilCheckSignalConnectivity(ginAnvilGinCtx* ctx, void* lsaSelf) {
+static ncclResult_t ginAnvilCheckSignalConnectivity(ginAnvilGinCtx* ctx, void* lsaSelf,
+                                                    uintptr_t* signalRemoteAddrsDev) {
   struct ncclComm* comm = ctx->comm;
   struct ncclDevrState* devr = &comm->devrState;
   const int nRanks = ctx->nRanks;
-  const int lsaTeamSize = devr->lsaSize;
+  const int lsaTeamSize = devr->lsaTeamSize;
   const int rank = ctx->rank;
   constexpr int kMaxConnCheckRanks = gin_anvil::conn_check::kMaxConnCheckHostRanks;
   if (nRanks < 2) return ncclSuccess;
@@ -459,17 +951,17 @@ static ncclResult_t ginAnvilCheckSignalConnectivity(ginAnvilGinCtx* ctx, void* l
     WARN("GIN anvil-sdma: conn-check supports at most %d ranks (got %d)", kMaxConnCheckRanks, nRanks);
     return ncclSystemError;
   }
-  // Conn-check collectives must use the LSA team (lsaRankList/lsaSelf/lsaSize),
+  // Conn-check collectives must use the LSA team (lsaTeamRankList/lsaTeamSelf/lsaTeamSize),
   // not the GIN team's ctx->rank/nRanks on comm->bootstrap. Under
   // NCCL_GIN_CONNECTION_RAIL those spaces differ: bootstrapAllGather writes
   // comm->nRanks entries and bootstrapBarrier addresses world ranks 0..nRanks-1.
   // An invalid team cannot be folded into setupState: that fold is itself an
-  // allgather over this team. lsaSize/lsaSelf are derived identically on every
+  // allgather over this team. lsaTeamSize/lsaTeamSelf are derived identically on every
   // rank by ncclDevrInit, so this bails on all ranks together.
-  if (lsaTeamSize < 1 || lsaTeamSize > kMaxConnCheckRanks || devr->lsaRankList == nullptr || devr->lsaSelf < 0 ||
-      devr->lsaSelf >= lsaTeamSize) {
+  if (lsaTeamSize < 1 || lsaTeamSize > kMaxConnCheckRanks || devr->lsaTeamRankList == nullptr || devr->lsaTeamSelf < 0 ||
+      devr->lsaTeamSelf >= lsaTeamSize) {
     WARN("GIN anvil-sdma: conn-check setup has invalid LSA team (rank %d, lsaSelf=%d, lsaSize=%d, lsaRankList=%p)",
-         rank, devr->lsaSelf, lsaTeamSize, (void*)devr->lsaRankList);
+         rank, devr->lsaTeamSelf, lsaTeamSize, (void*)devr->lsaTeamRankList);
     return ncclSystemError;
   }
   ncclResult_t ret = ncclSuccess;
@@ -496,14 +988,13 @@ static ncclResult_t ginAnvilCheckSignalConnectivity(ginAnvilGinCtx* ctx, void* l
   int setupState = kSetupReady;
   if (!ginAnvilConnCheckEnabledFromEnv()) {
     setupState = kSetupBypass;
-  } else if (comm->globalGinSupport == NCCL_GIN_CONNECTION_RAIL || nRanks != devr->lsaSize ||
+  } else if (comm->globalGinSupport == NCCL_GIN_CONNECTION_RAIL || nRanks != devr->lsaTeamSize ||
              ctx->nSignals < nRanks) {
     setupState = kSetupSkip;
   }
-  if (setupState == kSetupReady &&
-      (ctx->signal_remote_addrs_dev == nullptr || lsaSelf == nullptr)) {
+  if (setupState == kSetupReady && (signalRemoteAddrsDev == nullptr || lsaSelf == nullptr)) {
     WARN("GIN anvil-sdma: conn-check setup has null address (rank %d, remote-addrs=%p, lsaSelf=%p)",
-         rank, (void*)ctx->signal_remote_addrs_dev, lsaSelf);
+         rank, (void*)signalRemoteAddrsDev, lsaSelf);
     setupState = kSetupFailed;
   }
   if (setupState == kSetupReady &&
@@ -518,13 +1009,13 @@ static ncclResult_t ginAnvilCheckSignalConnectivity(ginAnvilGinCtx* ctx, void* l
   }
 
   {
-  const int lsaTeamRank = devr->lsaSelf;
+  const int lsaTeamRank = devr->lsaTeamSelf;
   auto lsaAllgatherInts = [&](int* buf) -> ncclResult_t {
-    return bootstrapIntraNodeAllGather(comm->bootstrap, devr->lsaRankList, lsaTeamRank, lsaTeamSize, buf,
+    return bootstrapIntraNodeAllGather(comm->bootstrap, devr->lsaTeamRankList, lsaTeamRank, lsaTeamSize, buf,
                                        sizeof(int));
   };
   auto lsaBarrier = [&](int tag) -> ncclResult_t {
-    return bootstrapIntraNodeBarrier(comm->bootstrap, devr->lsaRankList, lsaTeamRank, lsaTeamSize, tag);
+    return bootstrapIntraNodeBarrier(comm->bootstrap, devr->lsaTeamRankList, lsaTeamRank, lsaTeamSize, tag);
   };
 
   std::fill_n(gathered, lsaTeamSize, -1);
@@ -568,11 +1059,11 @@ static ncclResult_t ginAnvilCheckSignalConnectivity(ginAnvilGinCtx* ctx, void* l
         INFO(NCCL_INIT,
              "GIN anvil-sdma: skipping LSA signal conn-check (NCCL_GIN_CONNECTION_RAIL, rank %d, "
              "ginRank=%d, lsaSelf=%d, nRanks=%d, lsaSize=%d)",
-             rank, rank, devr->lsaSelf, nRanks, devr->lsaSize);
-      } else if (nRanks != devr->lsaSize) {
+             rank, rank, devr->lsaTeamSelf, nRanks, devr->lsaTeamSize);
+      } else if (nRanks != devr->lsaTeamSize) {
         INFO(NCCL_INIT,
              "GIN anvil-sdma: skipping LSA signal conn-check (nRanks=%d != lsaSize=%d, rank %d)", nRanks,
-             devr->lsaSize, rank);
+             devr->lsaTeamSize, rank);
       } else {
         INFO(NCCL_INIT,
              "GIN anvil-sdma: skipping LSA signal conn-check (nSignals=%d < nRanks=%d, rank %d)",
@@ -611,7 +1102,7 @@ static ncclResult_t ginAnvilCheckSignalConnectivity(ginAnvilGinCtx* ctx, void* l
 
     if (rank == injRank) {
       WARN("GIN anvil-sdma: [TEST] injecting connectivity fault on rank %d (skipping signal writes)", rank);
-    } else if (ginAnvilConnWrite(ctx->signal_remote_addrs_dev, nRanks, rank, stamp, connStream) != 0) {
+    } else if (ginAnvilConnWrite(signalRemoteAddrsDev, nRanks, rank, stamp, connStream) != 0) {
       failAt(kConnCheckWrite);
     }
 
@@ -720,60 +1211,108 @@ cleanup:
   return ret;
 }
 
-static ncclResult_t ginAnvilRegisterLsaSignals(ginAnvilGinCtx* ctx, void* lsaSelf, size_t bytes) {
-  struct ncclDevrState* devr = &ctx->comm->devrState;
-  struct ncclComm* comm = ctx->comm;
-  const ptrdiff_t stride = (ptrdiff_t)devr->bigSize;
-
-  if (ctx->nRanks != devr->lsaSize) {
-    WARN("GIN anvil-sdma: signal nRanks=%d != devr->lsaSize=%d (rank %d)", ctx->nRanks, devr->lsaSize, ctx->rank);
+// Peer VAs for a signal region at local flat address `base`. The table is indexed by
+// GIN-team peer, matching resolveRemotePeerVa's (peer - rsCtx->rank); lsaSelf is a
+// different space under NCCL_GIN_CONNECTION_RAIL. Caller frees the result.
+static uintptr_t* ginAnvilBuildSignalPeerAddrs(void* base, int nRanks, int ginRank, ptrdiff_t stride) {
+  uintptr_t* addrs = (uintptr_t*)calloc((size_t)nRanks, sizeof(uintptr_t));
+  if (!addrs) return nullptr;
+  for (int pe = 0; pe < nRanks; pe++) {
+    addrs[pe] = (uintptr_t)base + static_cast<ptrdiff_t>(pe - ginRank) * stride;
   }
-  if (ctx->rank != devr->lsaSelf) {
-    WARN("GIN anvil-sdma: ctx->rank=%d != devr->lsaSelf=%d (signal peer indexing may be wrong)", ctx->rank,
-         devr->lsaSelf);
+  return addrs;
+}
+
+// The signal peer table is indexed by GIN peer, but each entry is a slot in this
+// rank's LSA window. Returns the first GIN peer that is not the LSA domain member in
+// the slot its entry points at, or -1 if every entry is a mapped peer.
+static int ginAnvilFirstSignalPeerOutsideLsa(const struct ncclComm* comm, int nRanks, int ginRank) {
+  const struct ncclDevrState* devr = &comm->devrState;
+  const long long ginStride =
+    comm->globalGinSupport == NCCL_GIN_CONNECTION_RAIL ? comm->contiguousRanksPerHost : 1;
+  for (int pe = 0; pe < nRanks; pe++) {
+    const int slot = devr->lsaDomainSelf + (pe - ginRank);
+    const long long worldPeer = comm->rank + (long long)(pe - ginRank) * ginStride;
+    if (devr->lsaDomainRankList == nullptr || slot < 0 || slot >= devr->lsaDomainSize || devr->lsaDomainRankList[slot] != worldPeer) {
+      return pe;
+    }
+  }
+  return -1;
+}
+
+static ncclResult_t ginAnvilRegisterSignalSpan(struct ncclComm* comm, void* spanLsaSelf, size_t spanBytes, int nRanks,
+                                               int ginRank) {
+  struct ncclDevrState* devr = &comm->devrState;
+
+  const int outsidePeer = ginAnvilFirstSignalPeerOutsideLsa(comm, nRanks, ginRank);
+  if (outsidePeer >= 0) {
+    WARN("GIN anvil-sdma: GIN peer %d is outside the LSA domain of rank %d (ginRank=%d, ginRanks=%d, "
+         "lsaDomainSelf=%d, lsaDomainSize=%d). Anvil SDMA can only signal LSA domain peers; select another "
+         "NCCL_GIN_TYPE.",
+         outsidePeer, comm->rank, ginRank, nRanks, devr->lsaDomainSelf, devr->lsaDomainSize);
+    return ncclInvalidUsage;
   }
 
-  ctx->gpuCtxHost.signals = (uint64_t*)lsaSelf;
-
-  uintptr_t* hostAddrs = (uintptr_t*)calloc((size_t)ctx->nRanks, sizeof(uintptr_t));
+  uintptr_t* hostAddrs = ginAnvilBuildSignalPeerAddrs(spanLsaSelf, nRanks, ginRank, (ptrdiff_t)devr->bigSize);
   if (!hostAddrs) return ncclSystemError;
-  for (int pe = 0; pe < ctx->nRanks; pe++) {
-    hostAddrs[pe] = (uintptr_t)lsaSelf + static_cast<ptrdiff_t>(pe - ctx->rank) * stride;
+
+  int rc = ncclGinAnvilIpcTableRegisterExplicit(spanLsaSelf, hostAddrs, nRanks, spanBytes);
+  free(hostAddrs);
+  if (rc != 0) {
+    WARN("GIN anvil-sdma: LSA signal span IPC table register failed for %p size %zu", spanLsaSelf, spanBytes);
+    return ncclSystemError;
   }
 
-  uintptr_t selfExpected = (uintptr_t)lsaSelf;
-  if (hostAddrs[ctx->rank] != selfExpected) {
-    WARN("GIN anvil-sdma: signal_remote_addrs[self=%d]=%#lx != signals=%#lx (lsaSelf=%#lx stride=%zd)", ctx->rank,
-         (unsigned long)hostAddrs[ctx->rank], (unsigned long)selfExpected, (unsigned long)lsaSelf, (long)stride);
-  }
-
-  uintptr_t* gatheredLocalBases = (uintptr_t*)calloc((size_t)ctx->nRanks, sizeof(uintptr_t));
+  // Probe the span base once. Every logical context's slot is a constant offset
+  // from it, so running this per context would cost one bootstrap round trip per
+  // context inside ncclDevCommCreate.
+  //
+  // bootstrapAllGather writes one slot per world rank, so the buffer is sized and
+  // indexed in world space. nRanks/ginRank are the GIN team, which is smaller
+  // under NCCL_GIN_CONNECTION_RAIL.
+  const int worldRanks = comm->nRanks;
+  uintptr_t* gatheredLocalBases =
+    (worldRanks > 0 && comm->rank >= 0 && comm->rank < worldRanks)
+      ? (uintptr_t*)calloc((size_t)worldRanks, sizeof(uintptr_t))
+      : nullptr;
   if (gatheredLocalBases) {
-    gatheredLocalBases[ctx->rank] = (uintptr_t)lsaSelf;
+    gatheredLocalBases[comm->rank] = (uintptr_t)spanLsaSelf;
     if (ginAnvilBootstrapAllgather(comm->bootstrap, gatheredLocalBases, sizeof(uintptr_t)) != 0) {
       WARN("GIN anvil-sdma: signal local-base allgather failed");
-    } else if (gatheredLocalBases[ctx->rank] != (uintptr_t)lsaSelf) {
-      WARN("GIN anvil-sdma: signal local-base allgather mismatch rank=%d got=%#lx expect=%#lx", ctx->rank,
-           (unsigned long)gatheredLocalBases[ctx->rank], (unsigned long)lsaSelf);
+    } else if (gatheredLocalBases[comm->rank] != (uintptr_t)spanLsaSelf) {
+      WARN("GIN anvil-sdma: signal local-base allgather mismatch rank=%d got=%#lx expect=%#lx", comm->rank,
+           (unsigned long)gatheredLocalBases[comm->rank], (unsigned long)spanLsaSelf);
     }
     free(gatheredLocalBases);
   }
+  return ncclSuccess;
+}
 
-  int rc = ncclGinAnvilIpcTableRegisterExplicit(lsaSelf, hostAddrs, ctx->nRanks, bytes);
-  if (rc != 0) {
-    WARN("GIN anvil-sdma: LSA signal IPC table register failed for %p size %zu", lsaSelf, bytes);
-    free(hostAddrs);
+static ncclResult_t ginAnvilBindContextSignals(ginAnvilGinCtx* ctx, int contextId, int signalSlot, void* lsaSelf,
+                                               size_t bytes) {
+  struct ncclDevrState* devr = &ctx->comm->devrState;
+  ncclGinAnvilSdmaGPUContext* gpuCtxHost = &ctx->gpuCtxHost[contextId];
+
+  gpuCtxHost->signals = (uint64_t*)lsaSelf;
+
+  uintptr_t* hostAddrs = ginAnvilBuildSignalPeerAddrs(lsaSelf, ctx->nRanks, ctx->rank, (ptrdiff_t)devr->bigSize);
+  if (!hostAddrs) {
+    gpuCtxHost->signals = nullptr;
     return ncclSystemError;
   }
 
-  if (ctx->signal_remote_addrs_dev) CUDACHECKIGNORE(hipFree(ctx->signal_remote_addrs_dev));
-  if (hipMalloc(&ctx->signal_remote_addrs_dev, sizeof(uintptr_t) * (size_t)ctx->nRanks) != hipSuccess ||
-      hipMemcpy(ctx->signal_remote_addrs_dev, hostAddrs, sizeof(uintptr_t) * (size_t)ctx->nRanks,
+  if (hipMalloc(&ctx->signal_remote_addrs_dev[contextId], sizeof(uintptr_t) * (size_t)ctx->nRanks) != hipSuccess ||
+      hipMemcpy(ctx->signal_remote_addrs_dev[contextId], hostAddrs, sizeof(uintptr_t) * (size_t)ctx->nRanks,
                 hipMemcpyHostToDevice) != hipSuccess) {
     free(hostAddrs);
+    if (ctx->signal_remote_addrs_dev[contextId]) {
+      CUDACHECKIGNORE(hipFree(ctx->signal_remote_addrs_dev[contextId]));
+      ctx->signal_remote_addrs_dev[contextId] = nullptr;
+    }
+    gpuCtxHost->signals = nullptr;
     return ncclSystemError;
   }
-  ctx->gpuCtxHost.signal_remote_addrs = ctx->signal_remote_addrs_dev;
+  gpuCtxHost->signal_remote_addrs = ctx->signal_remote_addrs_dev[contextId];
 
   if (ginAnvilSignalDebugEnabled()) {
     for (int pe = 0; pe < ctx->nRanks; pe++) {
@@ -785,64 +1324,132 @@ static ncclResult_t ginAnvilRegisterLsaSignals(ginAnvilGinCtx* ctx, void* lsaSel
   uintptr_t remote0 = hostAddrs[0];
   uintptr_t remoteSelf = hostAddrs[ctx->rank];
   free(hostAddrs);
-  ctx->signalsBound = true;
-  if (hipMemcpy(ctx->gpuCtxDev, &ctx->gpuCtxHost, sizeof(ncclGinAnvilSdmaGPUContext), hipMemcpyHostToDevice) !=
+  if (hipMemcpy(ctx->gpuCtxDev + contextId, gpuCtxHost, sizeof(ncclGinAnvilSdmaGPUContext), hipMemcpyHostToDevice) !=
       hipSuccess) {
+    CUDACHECKIGNORE(hipFree(ctx->signal_remote_addrs_dev[contextId]));
+    ctx->signal_remote_addrs_dev[contextId] = nullptr;
+    gpuCtxHost->signal_remote_addrs = nullptr;
+    gpuCtxHost->signals = nullptr;
     return ncclSystemError;
   }
   INFO(NCCL_INIT,
-       "GIN anvil-sdma: bound LSA signals slot=%d signals=%p bytes=%zu rank=%d lsaSelf=%d lsaSize=%d "
+       "GIN anvil-sdma: bound LSA signals context=%d slot=%d signals=%p bytes=%zu rank=%d lsaSelf=%d lsaSize=%d "
        "stride=%zu remote[0]=%#lx remote[self]=%#lx",
-       ctx->signalSlot, lsaSelf, bytes, ctx->rank, devr->lsaSelf, devr->lsaSize, (size_t)devr->bigSize,
+       contextId, signalSlot, lsaSelf, bytes, ctx->rank, devr->lsaDomainSelf, devr->lsaDomainSize, (size_t)devr->bigSize,
        (unsigned long)remote0, (unsigned long)remoteSelf);
-
-  // [GIN-CONN-CHECK] Validate peer signal connectivity once per comm (on the first
-  // signal bind that is eligible for the gate). Detects the intermittent gfx950
-  // cuMem-VMM peer-map fault and fails loudly here instead of letting the first
-  // collective hang forever.
-  bool alreadyChecked = false;
-  {
-    std::lock_guard<std::mutex> lock(pluginMutex);
-    alreadyChecked = ginAnvilConnCheckedComms.count(comm) != 0;
-  }
-  if (!alreadyChecked) {
-    NCCLCHECK(ginAnvilCheckSignalConnectivity(ctx, lsaSelf));
-  }
 
   return ncclSuccess;
 }
 
 ncclResult_t ncclGinAnvilBindResourceWindowSignals(struct ncclComm* comm, void* resourceUserPtr, size_t arenaByteOffset,
-                                                   int nContexts, int nSignalsPerContext) {
-  if (!comm || !resourceUserPtr || nContexts < 1 || nSignalsPerContext < 1) return ncclInvalidArgument;
+                                                   int nSignalSlots, int nSignalsPerContext) {
+  if (!comm || !resourceUserPtr || nSignalSlots < 1 || nSignalsPerContext < 1) return ncclInvalidArgument;
+
+  void* spanLocalPtr = (char*)resourceUserPtr + arenaByteOffset;
+  void* spanLsaSelf = nullptr;
+  NCCLCHECK(ncclDevrGetLsaSelfAddr(&comm->devrState, spanLocalPtr, &spanLsaSelf));
+  if (spanLsaSelf == nullptr) {
+    WARN("GIN anvil-sdma: could not resolve LSA flat addr for resource-window signal span at %p", spanLocalPtr);
+    ginAnvilPendingClear(comm);
+    return ncclSystemError;
+  }
+
+  // Snapshot the pending list under pluginMutex. ginAnvilPendingAdd / Remove /
+  // Clear all take that lock and it is not recursive, so the walks below cannot
+  // hold it across ginAnvilRegisterSignalSpan or ginAnvilPendingClear. find()
+  // also avoids default-inserting an empty list for a comm with nothing pending.
+  std::vector<ginAnvilGinCtx*> pending;
+  {
+    std::lock_guard<std::mutex> lock(pluginMutex);
+    auto it = g_pendingByComm.find(comm);
+    if (it != g_pendingByComm.end()) {
+      for (GinAnvilPendingEntry* e = it->second; e != nullptr; e = e->next) {
+        if (e->ctx) pending.push_back(e->ctx);
+      }
+    }
+  }
+
+  const size_t spanBytes = (size_t)nSignalSlots * (size_t)nSignalsPerContext * sizeof(uint64_t);
+  int spanRanks = 0;
+  int spanGinRank = 0;
+  for (ginAnvilGinCtx* ctx : pending) {
+    if (ctx->nSignals > 0) {
+      spanRanks = ctx->nRanks;
+      spanGinRank = ctx->rank;
+      break;
+    }
+  }
+  if (spanRanks <= 0) {
+    // Non-anvil GIN backends still call this bind from ncclDevCommCreate whenever
+    // signals and a resource window exist. An empty pending list means nothing
+    // anvil-owned needs binding; succeed so type-5 (and similar) bring-up keeps working.
+    ginAnvilPendingClear(comm);
+    return ncclSuccess;
+  }
 
   ncclResult_t ret = ncclSuccess;
   int slot = 0;
-  for (GinAnvilPendingEntry* e = g_pendingByComm[comm]; e != nullptr; e = e->next) {
-    ginAnvilGinCtx* ctx = e->ctx;
+  ginAnvilGinCtx* connCheckCtx = nullptr;
+  void* connCheckLsaSelf = nullptr;
+  NCCLCHECKGOTO(ginAnvilRegisterSignalSpan(comm, spanLsaSelf, spanBytes, spanRanks, spanGinRank), ret, fail);
+  for (ginAnvilGinCtx* ctx : pending) {
     if (ctx->nSignals <= 0) continue;
-    ctx->signalSlot = slot++;
-    if (ctx->signalSlot >= nContexts) {
-      WARN("GIN anvil-sdma: signal slot %d out of range (nContexts=%d)", ctx->signalSlot, nContexts);
-      ginAnvilPendingClear(comm);
-      return ncclInvalidArgument;
-    }
+    ctx->signalSpanLsaSelf = spanLsaSelf;
+    ginAnvilSignalSpanRefInc(spanLsaSelf);
+    for (int contextId = 0; contextId < ctx->nContexts; contextId++, slot++) {
+      if (slot >= nSignalSlots) {
+        WARN("GIN anvil-sdma: signal slot %d out of range (nSignalSlots=%d)", slot, nSignalSlots);
+        ret = ncclInvalidArgument;
+        goto fail;
+      }
 
-    size_t off = arenaByteOffset + (size_t)ctx->signalSlot * (size_t)nSignalsPerContext * sizeof(uint64_t);
-    void* localPtr = (char*)resourceUserPtr + off;
-    void* lsaSelf = nullptr;
-    NCCLCHECK(ncclDevrGetLsaSelfAddr(&comm->devrState, localPtr, &lsaSelf));
-    if (lsaSelf == nullptr) {
-      WARN("GIN anvil-sdma: could not resolve LSA flat addr for resource-window signals at %p", localPtr);
-      ginAnvilPendingClear(comm);
-      return ncclSystemError;
-    }
+      size_t off = arenaByteOffset + (size_t)slot * (size_t)nSignalsPerContext * sizeof(uint64_t);
+      void* localPtr = (char*)resourceUserPtr + off;
+      void* lsaSelf = nullptr;
+      NCCLCHECKGOTO(ncclDevrGetLsaSelfAddr(&comm->devrState, localPtr, &lsaSelf), ret, fail);
+      if (lsaSelf == nullptr) {
+        WARN("GIN anvil-sdma: could not resolve LSA flat addr for resource-window signals at %p", localPtr);
+        ret = ncclSystemError;
+        goto fail;
+      }
 
-    size_t bytes = (size_t)ctx->nSignals * sizeof(uint64_t);
-    NCCLCHECKGOTO(ginAnvilRegisterLsaSignals(ctx, lsaSelf, bytes), ret, fail);
+      size_t bytes = (size_t)ctx->nSignals * sizeof(uint64_t);
+      NCCLCHECKGOTO(ginAnvilBindContextSignals(ctx, contextId, slot, lsaSelf, bytes), ret, fail);
+      if (connCheckCtx == nullptr) {
+        connCheckCtx = ctx;
+        connCheckLsaSelf = lsaSelf;
+      }
+    }
+  }
+
+  // [GIN-CONN-CHECK] Validate peer signal connectivity once per comm. Detects the
+  // intermittent gfx950 cuMem-VMM peer-map fault and fails loudly here instead of
+  // letting the first collective hang forever. This runs per span, not per logical
+  // context: its setup allgather is collective over the LSA team, and the bypass
+  // and skip paths return before the comm is marked, so a per-context call would
+  // repeat that allgather nContexts times.
+  if (connCheckCtx != nullptr) {
+    bool alreadyChecked = false;
+    {
+      std::lock_guard<std::mutex> lock(pluginMutex);
+      alreadyChecked = ginAnvilConnCheckedComms.count(comm) != 0;
+    }
+    if (!alreadyChecked) {
+      NCCLCHECKGOTO(
+        ginAnvilCheckSignalConnectivity(connCheckCtx, connCheckLsaSelf, connCheckCtx->signal_remote_addrs_dev[0]),
+        ret, fail);
+    }
   }
 
 fail:
+  if (ret != ncclSuccess) {
+    for (ginAnvilGinCtx* ctx : pending) {
+      if (ctx->signalSpanLsaSelf == spanLsaSelf) {
+        ginAnvilSignalSpanRefDec(spanLsaSelf);
+        ctx->signalSpanLsaSelf = nullptr;
+      }
+    }
+  }
   ginAnvilPendingClear(comm);
   return ret;
 }
@@ -852,18 +1459,24 @@ static ncclResult_t ginAnvilCreateContext(void* collComm, ncclGinConfig_t* confi
   ginAnvilCollCtx* cctx = (ginAnvilCollCtx*)collComm;
   ncclResult_t ret = ncclSuccess;
   auto* ctx = new ginAnvilGinCtx{};
+  uint32_t threshold = 0;
+  uint32_t splitMinBytes = 0;
+  ctx->signalSpanLsaSelf = nullptr;
   ctx->nRanks = cctx->nranks;
   ctx->rank = cctx->rank;
+  ctx->nContexts = config->nContexts > 0 ? config->nContexts : 1;
   ctx->nSignals = config->nSignals;
   ctx->nCounters = config->nCounters;
   ctx->comm = cctx->comm;
-  ctx->signalSlot = -1;  // assigned during ncclGinAnvilBindResourceWindowSignals
   ctx->hasError = false;
-  ctx->signalsBound = false;
   ctx->gpu_queue_handles = cctx->gpu_queue_handles;
   ctx->sdma_dirty_d = cctx->sdma_dirty_d;
   ctx->numChannels = cctx->numChannels;
   ctx->sdmaChannelStride = cctx->sdmaChannelStride;
+  ctx->splitSlots = cctx->splitSlots;
+  ctx->splitQueueCount = cctx->splitQueueCount;
+  ctx->splitSegments = cctx->splitSegments;
+  ctx->splitPeers = cctx->splitPeers;
 
   if (!cctx->gpu_queue_handles || !cctx->sdma_dirty_d) {
     WARN("GIN anvil-sdma: missing SDMA infrastructure (handles=%p dirty=%p)", cctx->gpu_queue_handles,
@@ -877,102 +1490,93 @@ static ncclResult_t ginAnvilCreateContext(void* collComm, ncclGinConfig_t* confi
   ctx->devHandle->netDeviceVersion = NCCL_GIN_ANVIL_SDMA_NET_VERSION;
   ctx->devHandle->needsProxyProgress = 0;
 
-  if (hipMalloc(&ctx->gpuCtxDev, sizeof(ncclGinAnvilSdmaGPUContext)) != hipSuccess) {
+  ctx->gpuCtxHost = new ncclGinAnvilSdmaGPUContext[(size_t)ctx->nContexts]{};
+  ctx->signal_remote_addrs_dev = (uintptr_t**)calloc((size_t)ctx->nContexts, sizeof(uintptr_t*));
+  if (!ctx->signal_remote_addrs_dev) {
+    ret = ncclSystemError;
+    goto fail;
+  }
+  if (hipMalloc(&ctx->gpuCtxDev, (size_t)ctx->nContexts * sizeof(ncclGinAnvilSdmaGPUContext)) != hipSuccess) {
     ret = ncclSystemError;
     goto fail;
   }
 
-  memset(&ctx->gpuCtxHost, 0, sizeof(ncclGinAnvilSdmaGPUContext));
-  ctx->gpuCtxHost.layoutMagic = NCCL_GIN_ANVIL_SDMA_LAYOUT_MAGIC;
-  ctx->gpuCtxHost.nRanks = ctx->nRanks;
-  ctx->gpuCtxHost.rank = ctx->rank;
-  ctx->gpuCtxHost.nSignals = config->nSignals;
-  ctx->gpuCtxHost.nCounters = config->nCounters;
-  ctx->gpuCtxHost.numChannels = ctx->numChannels;
-  ctx->gpuCtxHost.sdmaChannel = 0;
-  ctx->gpuCtxHost.sdmaChannelStride = ctx->sdmaChannelStride;
-  ctx->gpuCtxHost.queueHandles = ctx->gpu_queue_handles;
-  ctx->gpuCtxHost.sdmaDirty = ctx->sdma_dirty_d;
-  {
-    const size_t thr = ginAnvilSdmaThresholdFromEnv();
-    ctx->gpuCtxHost.sdmaThreshold =
-        (thr > (size_t)std::numeric_limits<uint32_t>::max()) ? std::numeric_limits<uint32_t>::max()
-                                                             : (uint32_t)thr;
-  }
-  ctx->gpuCtxHost.fusedSdmaSignal = ginAnvilFusedSignalFromEnv();
-  ctx->gpuCtxHost.ipcAgentFence = ginAnvilIpcAgentFenceFromEnv();
-  ctx->gpuCtxHost.ipcSignalPeer = ginAnvilIpcSignalPeerFromEnv();
-  ctx->gpuCtxHost.signals = nullptr;
-  ctx->gpuCtxHost.signal_remote_addrs = nullptr;
-  ctx->signal_remote_addrs_dev = nullptr;
-
   if (config->nCounters > 0) {
-    if (hipExtMallocWithFlags((void**)&ctx->gpuCtxHost.counters, sizeof(uint64_t) * config->nCounters,
-                              hipDeviceMallocFinegrained) != hipSuccess) {
+    const size_t countersBytes = sizeof(uint64_t) * (size_t)config->nCounters * (size_t)ctx->nContexts;
+    if (hipExtMallocWithFlags((void**)&ctx->counters, countersBytes, hipDeviceMallocFinegrained) != hipSuccess) {
       ret = ncclSystemError;
       goto fail;
     }
-    if (hipMemset(ctx->gpuCtxHost.counters, 0, sizeof(uint64_t) * config->nCounters) != hipSuccess) {
+    if (hipMemset(ctx->counters, 0, countersBytes) != hipSuccess) {
       ret = ncclSystemError;
       goto fail;
     }
   }
 
-  ncclGinAnvilIpcTableGetDevice(&ctx->gpuCtxHost.ipcTable, &ctx->gpuCtxHost.ipcTableCount);
+  threshold = ginAnvilSdmaThresholdFromEnv();
+  splitMinBytes = ginAnvilSplitMinBytesFromEnv();
+  for (int contextId = 0; contextId < ctx->nContexts; contextId++) {
+    ncclGinAnvilSdmaGPUContext* gpuCtx = &ctx->gpuCtxHost[contextId];
+    gpuCtx->layoutMagic = NCCL_GIN_ANVIL_SDMA_LAYOUT_MAGIC;
+    gpuCtx->nRanks = ctx->nRanks;
+    gpuCtx->rank = ctx->rank;
+    gpuCtx->nSignals = config->nSignals;
+    gpuCtx->nCounters = config->nCounters;
+    gpuCtx->numChannels = ctx->numChannels;
+    gpuCtx->sdmaChannel = 0;
+    gpuCtx->sdmaChannelStride = ctx->sdmaChannelStride;
+    gpuCtx->queueHandles = ctx->gpu_queue_handles;
+    gpuCtx->sdmaDirty = ctx->sdma_dirty_d;
+    gpuCtx->sdmaThreshold = threshold;
+    gpuCtx->fusedSdmaSignal = ginAnvilFusedSignalFromEnv();
+    gpuCtx->ipcSignalPeer = ginAnvilIpcSignalPeerFromEnv();
+    gpuCtx->splitSlots = ctx->splitSlots;
+    gpuCtx->splitQueueCount = ctx->splitQueueCount;
+    gpuCtx->splitSegments = ctx->splitSegments;
+    gpuCtx->splitPeers = ctx->splitPeers;
+    gpuCtx->splitMinBytes = splitMinBytes;
+    gpuCtx->counters =
+        ctx->counters != nullptr ? ctx->counters + (size_t)contextId * (size_t)config->nCounters : nullptr;
+    ncclGinAnvilIpcTableGetDevice(&gpuCtx->ipcTable, &gpuCtx->ipcTableCount);
+  }
 
-  if (hipMemcpy(ctx->gpuCtxDev, &ctx->gpuCtxHost, sizeof(ncclGinAnvilSdmaGPUContext), hipMemcpyHostToDevice) !=
-      hipSuccess) {
+  if (hipMemcpy(ctx->gpuCtxDev, ctx->gpuCtxHost,
+                (size_t)ctx->nContexts * sizeof(ncclGinAnvilSdmaGPUContext), hipMemcpyHostToDevice) != hipSuccess) {
     WARN("GIN anvil-sdma: hipMemcpy gpu context failed");
     ret = ncclSystemError;
     goto fail;
   }
 
-  ncclGinAnvilIpcTableTrackContext(&ctx->gpuCtxHost, ctx->gpuCtxDev);
+  for (int contextId = 0; contextId < ctx->nContexts; contextId++) {
+    ncclGinAnvilIpcTableTrackContext(&ctx->gpuCtxHost[contextId], &ctx->gpuCtxDev[contextId]);
+  }
 
   if (config->nSignals > 0) {
     ginAnvilPendingAdd(cctx->comm, ctx);
   }
 
   ctx->devHandle->handle = ctx->gpuCtxDev;
-  ctx->devHandle->size = sizeof(ncclGinAnvilSdmaGPUContext);
+  ctx->devHandle->size = (size_t)ctx->nContexts * sizeof(ncclGinAnvilSdmaGPUContext);
 
   *outGinCtx = ctx;
   *outDevHandle = ctx->devHandle;
   INFO(NCCL_INIT,
-       "GIN anvil-sdma: context created (v%d, %d signals, %d counters, sdmaThreshold=%u, %d channels, "
-       "spread=%d, fusedSignal=%u)",
-       NCCL_GIN_ANVIL_SDMA_NET_VERSION, config->nSignals, config->nCounters, ctx->gpuCtxHost.sdmaThreshold,
-       ctx->numChannels, ctx->gpuCtxHost.sdmaChannelStride, ctx->gpuCtxHost.fusedSdmaSignal);
+       "GIN anvil-sdma: context created (v%d, %d logical contexts, %d signals, %d counters, sdmaThreshold=%u, "
+       "%d channels, spread=%d, fusedSignal=%u, split=%d of %d queues from %u bytes)",
+       NCCL_GIN_ANVIL_SDMA_NET_VERSION, ctx->nContexts, config->nSignals, config->nCounters,
+       ctx->gpuCtxHost[0].sdmaThreshold, ctx->numChannels, ctx->gpuCtxHost[0].sdmaChannelStride,
+       ctx->gpuCtxHost[0].fusedSdmaSignal, ctx->splitSegments, ctx->splitQueueCount, splitMinBytes);
   return ncclSuccess;
 
 fail:
-  if (ctx) {
-    if (ctx->comm) ginAnvilPendingRemove(ctx->comm, ctx);
-    if (ctx->signalsBound && ctx->gpuCtxHost.signals) {
-      (void)ncclGinAnvilIpcTableUnregister(ctx->gpuCtxHost.signals);
-    }
-    if (ctx->signal_remote_addrs_dev) CUDACHECKIGNORE(hipFree(ctx->signal_remote_addrs_dev));
-    if (ctx->gpuCtxHost.counters) CUDACHECKIGNORE(hipFree(ctx->gpuCtxHost.counters));
-    if (ctx->gpuCtxDev) CUDACHECKIGNORE(hipFree(ctx->gpuCtxDev));
-    free(ctx->devHandle);
-    delete ctx;
-  }
+  if (ctx) ginAnvilFreeGinCtx(ctx);
   return ret;
 }
 
 static ncclResult_t ginAnvilDestroyContext(void* ginCtx) {
   ginAnvilGinCtx* ctx = (ginAnvilGinCtx*)ginCtx;
   if (!ctx) return ncclSuccess;
-  if (ctx->comm) ginAnvilPendingRemove(ctx->comm, ctx);
-  ncclGinAnvilIpcTableUntrackContext(&ctx->gpuCtxHost);
-  if (ctx->signalsBound && ctx->gpuCtxHost.signals) {
-    (void)ncclGinAnvilIpcTableUnregister(ctx->gpuCtxHost.signals);
-  }
-  if (ctx->signal_remote_addrs_dev) CUDACHECKIGNORE(hipFree(ctx->signal_remote_addrs_dev));
-  if (ctx->gpuCtxHost.counters) CUDACHECKIGNORE(hipFree(ctx->gpuCtxHost.counters));
-  if (ctx->gpuCtxDev) CUDACHECKIGNORE(hipFree(ctx->gpuCtxDev));
-  free(ctx->devHandle);
-  delete ctx;
+  ginAnvilFreeGinCtx(ctx);
   return ncclSuccess;
 }
 

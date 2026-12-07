@@ -221,7 +221,8 @@ TEST_F(GinAnvilIpcDeviceTest, DetailHelpers_ChannelAndDirty) {
   EXPECT_EQ(d_eff.download(), 2);  // (0 + 1*2) % 4 == 2
   hipDeviceProp_t prop{};
   ASSERT_EQ(hipSuccess, hipGetDeviceProperties(&prop, 0));
-  const bool oss7 = (std::strstr(prop.gcnArchName, "gfx950") != nullptr);
+  // useSdmaFusedSignal is true only where SDMA_IS_OSS7 is set (gfx1250, including gfx1250-strict).
+  const bool oss7 = (std::strstr(prop.gcnArchName, "gfx1250") != nullptr);
   EXPECT_EQ(d_fused.download(), oss7);
   EXPECT_NE(d_dirtyRead.download(), 0ULL);
 
@@ -280,17 +281,15 @@ TEST_F(GinAnvilIpcDeviceTest, AnvilCtxValid_AndSignalPtr) {
   EXPECT_TRUE(sig[4]);  // remoteSignalAddr null
 }
 
-__global__ void kernelFencePaths(bool sdmaPath, bool hasCounter) {
+__global__ void kernelFencePaths(bool sdmaPath) {
   if (threadIdx.x != 0) return;
-  fenceBeforeSignal(nullptr, sdmaPath, nullptr, hasCounter);
+  fenceBeforeSignal(sdmaPath, nullptr);
 }
 
 TEST_F(GinAnvilIpcDeviceTest, FenceBeforeSignal_CompilesAllPaths) {
   for (bool sdma : {false, true}) {
-    for (bool ctr : {false, true}) {
-      kernelFencePaths<<<1, 1>>>(sdma, ctr);
-      syncAndCheck();
-    }
+    kernelFencePaths<<<1, 1>>>(sdma);
+    syncAndCheck();
   }
 }
 

@@ -8,6 +8,8 @@
 
 #if defined(MPI_TESTS_ENABLED) && defined(ENABLE_FAULT_INJECTION)
 
+#include <cstddef>
+#include <cstring>
 #include <fstream>
 
 #include "ibvcore.h"
@@ -36,18 +38,70 @@ struct GidTransport {
     ncclResult_t (*getRecoveryGidIndex)(void*, int, int*);
     ncclResult_t (*getProbingGidIndex)(void*, int, int*);
     ncclResult_t (*driveQpToError)(void*, int);
+    // Null for transports whose port recovery does not use UC QPs (net_ib_cast).
+    ncclResult_t (*ucSupported)(int, int*);
 };
 
 const GidTransport kNetIb = {
     "NetIb", &ncclNetIb, ncclIbGidGetDev, ncclIbGidSetDev, ncclIbGidGetComm, ncclIbGidSetComm,
     ncclIbGidChangeEvent, ncclIbGidGetQpState, ncclIbGidGetDevState, ncclIbGidGetRecoveryGidIndex,
-    ncclIbGidGetProbingGidIndex, ncclIbGidDriveQpToError,
+    ncclIbGidGetProbingGidIndex, ncclIbGidDriveQpToError, ncclIbGidUcSupported,
 };
 
 const GidTransport kNetIbCast = {
     "NetIbCast", &netIbCast, ncclIbCastGidGetDev, ncclIbCastGidSetDev, ncclIbCastGidGetComm, ncclIbCastGidSetComm,
     ncclIbCastGidChangeEvent, ncclIbCastGidGetQpState, ncclIbCastGidGetDevState, ncclIbCastGidGetRecoveryGidIndex,
-    ncclIbCastGidGetProbingGidIndex, ncclIbCastGidDriveQpToError,
+    ncclIbCastGidGetProbingGidIndex, ncclIbCastGidDriveQpToError, nullptr,
+};
+
+// net_ib_multiseg's GID structs are net_ib's under fork names, so the IbMseg hooks fit this table.
+static_assert(sizeof(IbMsegGidState) == sizeof(ncclIbGidState), "IbMsegGidState must mirror ncclIbGidState");
+static_assert(offsetof(IbMsegGidState, gid) == offsetof(ncclIbGidState, gid), "IbMsegGidState.gid offset");
+static_assert(offsetof(IbMsegGidState, ibDev) == offsetof(ncclIbGidState, ibDev), "IbMsegGidState.ibDev offset");
+static_assert(sizeof(IbMsegGidQpState) == sizeof(ncclIbGidQpState), "IbMsegGidQpState must mirror ncclIbGidQpState");
+static_assert(offsetof(IbMsegGidQpState, queryOk) == offsetof(ncclIbGidQpState, queryOk),
+              "IbMsegGidQpState.queryOk offset");
+
+// Distinct struct types may not alias, so the IbMseg adapters copy through fork-typed temporaries.
+template <typename To, typename From>
+To CopyAs(const From& from) {
+    static_assert(sizeof(To) == sizeof(From), "fork and net_ib GID structs must match");
+    To to;
+    memcpy(&to, &from, sizeof(to));
+    return to;
+}
+
+const GidTransport kNetIbMseg = {
+    "NetIbMseg", &ncclNetIbMseg,
+    [](int d, ncclIbGidState* o) {
+        IbMsegGidState t = CopyAs<IbMsegGidState>(*o);
+        ncclResult_t r = IbMsegGidGetDev(d, &t);
+        *o = CopyAs<ncclIbGidState>(t);
+        return r;
+    },
+    [](int d, const ncclIbGidState* i) {
+        IbMsegGidState t = CopyAs<IbMsegGidState>(*i);
+        return IbMsegGidSetDev(d, &t);
+    },
+    [](void* c, int d, ncclIbGidState* o) {
+        IbMsegGidState t = CopyAs<IbMsegGidState>(*o);
+        ncclResult_t r = IbMsegGidGetComm(c, d, &t);
+        *o = CopyAs<ncclIbGidState>(t);
+        return r;
+    },
+    [](void* c, int d, const ncclIbGidState* i) {
+        IbMsegGidState t = CopyAs<IbMsegGidState>(*i);
+        return IbMsegGidSetComm(c, d, &t);
+    },
+    IbMsegGidChangeEvent,
+    [](void* c, ncclIbGidQpState* o) {
+        IbMsegGidQpState t = CopyAs<IbMsegGidQpState>(*o);
+        ncclResult_t r = IbMsegGidGetQpState(c, &t);
+        *o = CopyAs<ncclIbGidQpState>(t);
+        return r;
+    },
+    IbMsegGidGetDevState, IbMsegGidGetRecoveryGidIndex, IbMsegGidGetProbingGidIndex, IbMsegGidDriveQpToError,
+    IbMsegGidUcSupported,
 };
 
 bool SameGid(const ncclIbGidState& a, const ncclIbGidState& b) {
@@ -136,10 +190,10 @@ protected:
         return ethernet;
     }
 
-    // Another valid entry of the same port carrying the same address under a different RoCE type
-    // (the v1/v2 twin), i.e. a GID reindex that keeps the port reachable. The port is the one whose
-    // table holds the cached GID at the cached index, since ncclNetProperties_t::port is not a sysfs
-    // port for VF siblings.
+    // Another RoCE v2 entry of the same port carrying the same address, i.e. a
+    // GID reindex that keeps the routed data path reachable. The port is the one
+    // whose table holds the cached GID at the cached index, since
+    // ncclNetProperties_t::port is not a sysfs port for VF siblings.
     bool FindTwinGid(const ncclIbGidState& real, ncclIbGidState* twin, std::string* why) {
         if (real.linkLayer != IBV_LINK_LAYER_ETHERNET) return *why = "not RoCE", false;
         const std::string portsDir = SysfsPortsDir(real.ibDev);
@@ -157,23 +211,20 @@ protected:
         }
         closedir(dir);
         if (port.empty()) return *why = "cached GID not found in " + portsDir, false;
-        std::string realType;
-        if (!ReadSysfsLine(port + "/gid_attrs/types/" + std::to_string(real.gidIndex), &realType))
-            return *why = "no RoCE type for GID index " + std::to_string(real.gidIndex), false;
         for (int i = 0; i < kMaxGidTableEntries; i++) {
             if (i == real.gidIndex) continue;
             std::string text, type;
             uint8_t gid[16];
             if (!ReadSysfsLine(port + "/gids/" + std::to_string(i), &text)) break;
             if (!ParseGidText(text.c_str(), gid) || memcmp(gid, real.gid, sizeof(gid)) != 0) continue;
-            if (!ReadSysfsLine(port + "/gid_attrs/types/" + std::to_string(i), &type) || type.empty() ||
-                type == realType)
+            if (!ReadSysfsLine(port + "/gid_attrs/types/" + std::to_string(i), &type)
+                || type != "RoCE v2")
                 continue;
             *twin = real;
             twin->gidIndex = i;
             return true;
         }
-        return *why = "no " + realType + " twin in " + port, false;
+        return *why = "no alternate RoCE v2 GID in " + port, false;
     }
 
     bool FindTwinGidOnAllRanks(const ncclIbGidState& real, ncclIbGidState* twin) {
@@ -181,6 +232,21 @@ protected:
         const bool found = FindTwinGid(real, twin, &why);
         if (!found) printf("[   INFO   ] rank %d: no twin GID for ibDev %d: %s\n", MPIEnvironment::world_rank, real.ibDev, why.c_str());
         return AllRanks(found);
+    }
+
+    // With NCCL_IB_RESILIENCY_PORT_RECOVERY=1 every net_ib connect creates UC port recovery QPs,
+    // so a NIC without UC (bnxt_re) fails the connect itself. Collective.
+    bool NetIbRecoveryLacksUc() {
+        if (T().ucSupported == nullptr) return false;
+        const char* recoveryEnv = getenv("NCCL_IB_RESILIENCY_PORT_RECOVERY");
+        bool ok = true;
+        if (recoveryEnv && strcmp(recoveryEnv, "1") == 0) {
+            for (int dev = 0; dev < GetPhysicalDeviceCount(); dev++) {
+                int uc = 0;
+                ok = ok && T().ucSupported(dev, &uc) == ncclSuccess && uc == 1;
+            }
+        }
+        return !AllRanks(ok);
     }
 
     bool ProbingUsesGidIndex(void* comm, int devIndex, int gidIndex) {
@@ -268,24 +334,27 @@ TEST_P(NetIbGidChangeTest, GidChangeEventRefreshesDeviceCache) {
     EXPECT_TRUE(AllRanks(ok));
 }
 
-// Connect takes the GID from the device cache: with the cache moved to the v1/v2 twin index, the
-// comm snapshot and every QP of the new connection use the twin.
+// Connect takes the GID from the device cache: with the cache moved to an
+// alternate same-address RoCE v2 index, the comm snapshot and every QP of the
+// new connection use that index.
 TEST_P(NetIbGidChangeTest, ConnectSnapshotsDeviceCache) {
     SKIP_UNLESS_MPI_PREREQS(kExactTwoProcesses, kExactTwoProcesses, false, kMinGpusPerNode, kNoNodeLimit);
     const int rank = MPIEnvironment::world_rank;
     AssertInitAndGetDevices(nullptr);
+    if (NetIbRecoveryLacksUc()) GTEST_SKIP() << "net_ib port recovery is enabled and the NIC cannot create UC QPs";
 
     ncclIbGidState real = {}, expected = {};
     ASSERT_EQ(T().getDev(0, &real), ncclSuccess);
     real.ibDev = 0;
     DevGidGuard guard(T(), 0, real);
-    if (!FindTwinGidOnAllRanks(real, &expected)) GTEST_SKIP() << "Requires a RoCE v1/v2 twin GID on device 0";
+    if (!FindTwinGidOnAllRanks(real, &expected))
+        GTEST_SKIP() << "Requires an alternate same-address RoCE v2 GID on device 0";
     EXPECT_EQ(T().setDev(0, &expected), ncclSuccess);
 
     void* listenComm = nullptr;
     void* sendComm = nullptr;
     void* recvComm = nullptr;
-    SetupCastConnection(/*dev=*/0, &listenComm, &sendComm, &recvComm);
+    ASSERT_SETUP_CAST_CONNECTION(/*dev=*/0, &listenComm, &sendComm, &recvComm);
 
     std::vector<char> buf(kMsgSize, 0x5A);
     void* comm = (rank == 0) ? recvComm : sendComm;
@@ -312,19 +381,24 @@ TEST_P(NetIbGidChangeTest, PortRecoveryRefreshesStaleCommGid) {
     const char* recoveryEnv = getenv("NCCL_IB_RESILIENCY_PORT_RECOVERY");
     if (!failoverEnv || strcmp(failoverEnv, "1") != 0) GTEST_SKIP() << "Requires NCCL_IB_RESILIENCY_PORT_FAILOVER=1";
     if (!recoveryEnv || strcmp(recoveryEnv, "1") != 0) GTEST_SKIP() << "Requires NCCL_IB_RESILIENCY_PORT_RECOVERY=1";
-    if (T().net == &ncclNetIb && !AllRanks(!rcclUseAinic()))
+    if (T().net != &netIbCast && !AllRanks(!rcclUseAinic()))
         GTEST_SKIP() << "net_ib port recovery resets QPs, which AINIC does not support";
 
     const int rank = MPIEnvironment::world_rank;
     int totalDevs = 0;
     AssertInitAndGetDevices(&totalDevs);
+    if (NetIbRecoveryLacksUc()) GTEST_SKIP() << "net_ib port recovery needs UC QPs, which the NIC cannot create";
+    if (T().net == &netIbCast) {
+        RECOVERY_UD_OR_SKIP();
+        FAILOVER_RDMA_READ_OR_SKIP();
+    }
     const int mergedDev = CreateMergedDevicePair(totalDevs);
     if (mergedDev < 0) GTEST_SKIP() << "Requires NIC Fusion (ndevs >= 2), found " << totalDevs;
 
     void* listenComm = nullptr;
     void* sendComm = nullptr;
     void* recvComm = nullptr;
-    SetupCastConnection(mergedDev, &listenComm, &sendComm, &recvComm);
+    ASSERT_SETUP_CAST_CONNECTION(mergedDev, &listenComm, &sendComm, &recvComm);
 
     const size_t bufSize = kMsgSize * (kPostRecoveryMsgs + 1);
     std::vector<char> sendBuf(bufSize), recvBuf(bufSize, 0);
@@ -454,7 +528,7 @@ TEST_P(NetIbGidChangeTest, PortRecoveryRefreshesStaleCommGid) {
     TeardownConnection(recvComm, listenComm, sendComm, mhandle);
 }
 
-INSTANTIATE_TEST_SUITE_P(Transport, NetIbGidChangeTest, ::testing::Values(&kNetIb, &kNetIbCast),
+INSTANTIATE_TEST_SUITE_P(Transport, NetIbGidChangeTest, ::testing::Values(&kNetIb, &kNetIbCast, &kNetIbMseg),
                          [](const ::testing::TestParamInfo<const GidTransport*>& info) {
                              return std::string(info.param->name);
                          });

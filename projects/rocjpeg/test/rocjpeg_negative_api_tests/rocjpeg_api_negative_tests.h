@@ -36,6 +36,11 @@ THE SOFTWARE.
  * of the rocJPEG library when invalid or unexpected inputs are provided.
  * It ensures the robustness and error handling capabilities of the library.
  *
+ * It also checks that the YUV planar output writes each plane with its own
+ * pitch (TestPlanarChromaPitches): with U and V pitches that differ, every
+ * plane must hold the same rows as with pitches equal to the plane widths, and
+ * nothing may be written past a plane.
+ *
  * In addition to the hand-written negative scenarios, the class hosts a fuzz
  * target for rocJpegStreamParse (TestStreamParseFuzz). The fuzz target derives
  * malformed streams from embedded valid JPEGs and checks two properties on
@@ -43,6 +48,34 @@ THE SOFTWARE.
  * a sanitizer build), and a stream the parser accepts must actually describe a
  * decodable image. The second property is what catches over-acceptance, which
  * a corpus of valid images alone can never detect.
+ *
+ * The crop regression test (TestCropMatchesFullDecode) decodes 64x64 4:2:0,
+ * 4:2:2 and 4:4:0 images in every output format, in full and with crop
+ * rectangles whose left or top edge is odd, and checks that each crop matches
+ * the same region of the full decode. It is skipped when the decoder crops
+ * while decoding (hw_roi_decode in RocJpegDecodeCaps).
+ *
+ * The class also hosts a two-GPU regression test (TestCrossDeviceDecode). It
+ * checks that a decode is finished on the handle's device whatever the calling
+ * thread's current device is, and that the thread's current device is left
+ * unchanged. It is skipped unless at least two GPUs are visible. A handle on
+ * the last device is used from threads left on device 0, and a handle on
+ * device 0 from threads on the last device. Both directions run because rocJPEG
+ * cannot decode on every GPU that HIP lists: with a discrete GPU and an
+ * integrated GPU that rocJPEG has no kernels for, only the direction with the
+ * handle on the discrete GPU tests anything, and that GPU may be the first or
+ * the last device. A direction whose handle device cannot decode is skipped.
+ *
+ * TestCreateKeepsCurrentDevice, also skipped unless at least two GPUs are
+ * visible, checks that rocJpegCreate leaves the calling thread's current
+ * device unchanged, whether it succeeds or fails, in both directions and from
+ * a new thread that never selected a device.
+ *
+ * It also checks the chroma of images with an odd width or height
+ * (TestOddDimensionChroma): rocJpegGetImageInfo must report the chroma sizes
+ * rounded up, the YUV planar output must fill planes of those sizes, including
+ * the last chroma row or column, which covers only the last image row or
+ * column, and no output may write past the sizes the documentation gives.
  */
 class RocJpegApiNegativeTests {
     public:
@@ -58,8 +91,15 @@ class RocJpegApiNegativeTests {
         int TestInvalidGetImageInfo();
         int TestInvalidDecode();
         int TestInvalidDecodeBatched();
+        int TestUnsupportedSamplingDecode();
         int TestInvalidGetErrorName();
+        int TestPlanarChromaPitches();
+        int TestInvalidGetDecoderCaps();
         int TestStreamParseFuzz();
+        int TestCropMatchesFullDecode();
+        int TestCreateKeepsCurrentDevice();
+        int TestCrossDeviceDecode();
+        int TestOddDimensionChroma();
 
         /**
          * @brief Parses a stream out of an exactly sized heap allocation.
@@ -87,6 +127,36 @@ class RocJpegApiNegativeTests {
          * @return EXIT_SUCCESS when every postcondition holds, EXIT_FAILURE otherwise.
          */
         int CheckParseInvariants(const std::vector<uint8_t> &data, const std::string &case_name);
+
+        /**
+         * @brief Decodes with handles on one GPU from threads on another.
+         *
+         * A 64x64 JPEG is first decoded to RGB with handle_device current, as the
+         * reference. It is then decoded with rocJpegDecode and with
+         * rocJpegDecodeBatched, each from a new thread whose current device is
+         * caller_device, and with rocJpegDecodeAsync and rocJpegDecodeBatchedAsync
+         * submitted from this thread and synchronized by rocJpegDecodeSync and
+         * rocJpegDecodeBatchedSync on such a thread. Every decode uses a handle of
+         * its own, created on handle_device, and every output is compared with the
+         * reference. If rocJPEG cannot decode on handle_device at all (creating
+         * the handles, allocating the outputs or the reference decode fails, or
+         * the reference is blank), the comparisons would test nothing, so this
+         * direction is skipped instead.
+         *
+         * The reference handle is created with handle_device current, and the
+         * other handles with caller_device current, so the comparisons also
+         * catch a handle that rocJpegCreate set up on caller_device instead of
+         * handle_device. Every rocJpegCreate must leave the current device
+         * unchanged, even in a direction that is then skipped.
+         *
+         * @param handle_device The device the decoder handles are created on.
+         * @param caller_device The current device of the threads that decode.
+         * @return EXIT_SUCCESS when every rocJpegCreate leaves the current device
+         *         unchanged and either every decode succeeds, matches the
+         *         reference and leaves its thread on caller_device, or the
+         *         direction is skipped; EXIT_FAILURE otherwise.
+         */
+        int CheckCrossDeviceDecode(int handle_device, int caller_device);
 
         /**
          * @brief Destroys the decoder handle and clears the member.

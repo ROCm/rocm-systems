@@ -11,10 +11,13 @@
 #include "graph.h"
 #include "transport.h"
 #include "register_inline.h"
+#include "bootstrap_agree.h"
 #include "gin/gin_host.h"
 #include "gin/gin_host_proxy.h"
+#include "dev_runtime.h"
 #include "compiler.h"
 #include <cmath>
+#include <unistd.h>
 
 NCCL_PARAM(GinEnable, "GIN_ENABLE", 1);
 
@@ -31,17 +34,47 @@ constexpr int efaGdaBackendMinVersions[] = {0, NCCL_VERSION(2, 31, 0), NCCL_VERS
 ncclResult_t ncclGetGinType(struct ncclComm* comm, ncclGinType_t* ginType) {
   if (comm == nullptr || ginType == nullptr) return ncclInternalError;
 
-  *ginType = comm->globalGinSupport != NCCL_GIN_CONNECTION_FULL ? NCCL_GIN_TYPE_NONE :
-                                                                  comm->sharedRes->ginState.backends[0].ginType;
+  struct ncclGinState* ginState = &comm->ginState;
+  *ginType = comm->globalGinSupport != NCCL_GIN_CONNECTION_FULL || ginState->finalized ? NCCL_GIN_TYPE_NONE :
+                                                                                         ginState->backends[0].ginType;
   return ncclSuccess;
 }
 
 ncclResult_t ncclGetRailedGinType(struct ncclComm* comm, ncclGinType_t* ginType) {
   if (comm == nullptr || ginType == nullptr) return ncclInternalError;
 
-  *ginType = comm->globalGinSupport == NCCL_GIN_CONNECTION_NONE ? NCCL_GIN_TYPE_NONE :
-                                                                  comm->sharedRes->ginState.backends[0].ginType;
+  struct ncclGinState* ginState = &comm->ginState;
+  *ginType = comm->globalGinSupport == NCCL_GIN_CONNECTION_NONE || ginState->finalized ? NCCL_GIN_TYPE_NONE :
+                                                                                         ginState->backends[0].ginType;
   return ncclSuccess;
+}
+
+// ginInstance[] was initialized on the sharedRes owner and copied into each
+// splitShare child by ncclGinInitFromParent; the plugins keep the owner's
+// bootstrap and rank numbering.
+static bool ginCommMatchesOwnerRanks(const struct ncclComm* comm) {
+  const struct ncclSharedResources* sharedRes = comm->sharedRes;
+  if (sharedRes == nullptr || sharedRes->owner == comm) return true;
+  if (comm->nRanks != sharedRes->tpNRanks) return false;
+  for (int r = 0; r < comm->nRanks; r++) {
+    if (comm->topParentRanks[r] != r) return false;
+  }
+  return true;
+}
+
+bool ncclGinTypeActive(struct ncclComm* comm, ncclGinType_t ginType) {
+  if (comm == nullptr) return false;
+  if (comm->globalGinSupport != NCCL_GIN_CONNECTION_FULL) return false;
+
+  struct ncclGinState* ginState = &comm->ginState;
+  if (ginState->finalized) return false;
+  // ncclGinConnectOnce rejects Anvil SDMA on a child off the owner's rank map,
+  // so callers that pick a backend by type fall back instead of failing there.
+  if (ginType == NCCL_GIN_TYPE_ANVIL_SDMA && !ginCommMatchesOwnerRanks(comm)) return false;
+  for (int i = 0; i < ginState->numActiveBackends; i++) {
+    if (ginState->backends[i].ginType == ginType) return true;
+  }
+  return false;
 }
 
 static void ginProgressWriteLock(struct ncclGinState* ginState) {
@@ -93,11 +126,47 @@ void* ncclGinProgress(struct ncclGinState* ginState, int threadIdx) {
 NCCL_PARAM(GinNconnections, "GIN_NCONNECTIONS", -2);
 NCCL_PARAM(GinProxyNthreads, "GIN_PROXY_NTHREADS", 1);
 
+// Mark closed before NULLing, so a failure part-way never leaves NULL ginComms[]
+// with closed still false. Every handle is closed even if one fails; the first
+// error is returned.
+static ncclResult_t ginBackendCloseConnections(struct ncclGinBackendState* backend) {
+  ncclResult_t ret = ncclSuccess;
+  backend->closed = true;
+  for (int commIdx = 0; commIdx < backend->ginCommCount; commIdx++) {
+    if (backend->ginComms[commIdx] == NULL) continue;
+    NCCLCHECKIGNORE(backend->ncclGin->closeColl(backend->ginComms[commIdx]), ret);
+    backend->ginComms[commIdx] = NULL;
+  }
+  return ret;
+}
+
+// Anvil SDMA connects through the owner's plugin context, and both its connect
+// and its window registration allgather on the owner's bootstrap, indexed by
+// the owner's ranks. A splitShare child that does not span those ranks in order
+// would wait there alone, or read its peers' slots under the wrong ranks,
+// whether or not fabric memory is on. The answer depends only on the child's
+// rank map, so every rank of the child rejects it without a collective.
+static bool ginSplitShareChildBlocked(struct ncclComm* comm) {
+  if (ginCommMatchesOwnerRanks(comm)) return false;
+  struct ncclGinState* ginState = &comm->ginState;
+  for (int i = 0; i < ginState->numActiveBackends; i++) {
+    if (ginState->backends[i].ginType == NCCL_GIN_TYPE_ANVIL_SDMA) return true;
+  }
+  return false;
+}
+
 ncclResult_t ncclGinConnectOnce(struct ncclComm* comm) {
   ncclTeam_t ginTeam;
-  struct ncclGinState* ginState = &comm->sharedRes->ginState;
+  struct ncclGinState* ginState = &comm->ginState;
 
   if (ginState->connected) return ncclSuccess;
+
+  if (ginSplitShareChildBlocked(comm)) {
+    WARN("GIN Anvil SDMA on a communicator that shares resources requires the parent's full rank set in the "
+         "parent's order (nRanks %d, parent nRanks %d). Split with splitShare=0 to use GIN on this communicator.",
+         comm->nRanks, comm->sharedRes->tpNRanks);
+    return ncclInvalidUsage;
+  }
 
   ncclResult_t ret = ncclSuccess;
   if (ncclParamGinEnable() == 0) {
@@ -107,6 +176,11 @@ ncclResult_t ncclGinConnectOnce(struct ncclComm* comm) {
 
   if (!ginState->supported) {
     WARN("GIN not supported.");
+    return ncclInvalidUsage;
+  }
+
+  if (ginState->finalized) {
+    WARN("GIN was finalized on this communicator and cannot reconnect.");
     return ncclInvalidUsage;
   }
 
@@ -130,10 +204,8 @@ ncclResult_t ncclGinConnectOnce(struct ncclComm* comm) {
   void** listenComms = NULL;
   int ndev = 0;
   struct ncclGinBackendState* backend = NULL;
-  int* ginCommCountHandles = NULL;
 
   NCCLCHECKGOTO(ncclCalloc(&listenComms, ginState->numActiveBackends), ret, fail);
-  NCCLCHECKGOTO(ncclCalloc(&ginCommCountHandles, comm->nRanks), ret, fail);
   NCCLCHECKGOTO(ncclCalloc(&allHandles, (size_t)comm->nRanks * NCCL_NET_HANDLE_MAXSIZE), ret, fail);
   NCCLCHECKGOTO(ncclCalloc(&handles, comm->nRanks), ret, fail);
 
@@ -176,16 +248,26 @@ ncclResult_t ncclGinConnectOnce(struct ncclComm* comm) {
       backend->ginCommCount = ginState->proxyNthreads;
       INFO(NCCL_INIT, "GIN: increased ginCommCount to %d to match GIN_PROXY_NTHREADS", backend->ginCommCount);
     }
+    // [RCCL] A cross-domain NIC invalidates the whole local selection. Keep its zero count even when
+    // connection or proxy-thread overrides request more, so all ranks see it in the allgather.
+    if (nLocalGinDevs == 0) backend->ginCommCount = 0;
 
-    ginCommCountHandles[comm->rank] = backend->ginCommCount;
-    NCCLCHECKGOTO(bootstrapAllGather(comm->bootstrap, ginCommCountHandles, sizeof(int)), ret, fail);
-    for (int r = 0; r < comm->nRanks; r++) {
-      backend->ginCommCount = std::min(backend->ginCommCount, ginCommCountHandles[r]);
+    NCCLCHECKGOTO(ncclBootstrapAllReduceMin(comm, &backend->ginCommCount), ret, fail);
+    if (backend->ginCommCount == 0) {
+      // [RCCL] All ranks agree after the allgather that a rank has no usable NIC; disable GIN
+      // globally so callers like ncclSymkInitOnce can fall back to non-GIN for NET-only jobs.
+      WARN("GIN connect: a rank has no usable NIC (check PCI domains and NCCL_GIN_NCONNECTIONS); disabling GIN");
+      comm->globalGinSupport = NCCL_GIN_CONNECTION_NONE;
+      ret = ncclInvalidUsage;
+      goto fail;
     }
     // After cross-rank min, proxyNthreads may exceed ginCommCount if ranks disagree
     // on NCCL_GIN_PROXY_NTHREADS (atypical — env vars are normally uniform across a job).
     // Extra threads simply idle in the stride loop; no correctness issue.
 
+    // At most NCCL_GIN_MAX_CONNECTIONS (4) entries
+    // bounded snprintf truncates oversized names without overflowing.
+    char devNames[1024] = "";
     for (int commIdx = 0; commIdx < backend->ginCommCount; commIdx++) {
       NCCLCHECKGOTO(backend->ncclGin->listen(backend->ginInstance, localGinDevs[commIdx % nLocalGinDevs],
                                              allHandles + NCCL_NET_HANDLE_MAXSIZE * comm->rank,
@@ -195,21 +277,40 @@ ncclResult_t ncclGinConnectOnce(struct ncclComm* comm) {
       NCCLCHECKGOTO(backend->ncclGin->getProperties(localGinDevs[commIdx % nLocalGinDevs], backend->ginProps + commIdx),
                     ret, fail);
 
+      // Topo logic queries backend 0 and assumes the device set and ordering is consistent across backends. Log if this is not true.
+      if (backendIdx && commIdx < ginState->backends[0].ginCommCount &&
+          (backend->ginProps[commIdx].guid != ginState->backends[0].ginProps[commIdx].guid ||
+           backend->ginProps[commIdx].port != ginState->backends[0].ginProps[commIdx].port)) {
+        ATTN("GIN: backend %s device order differs from backend %s at local index %d."
+             "This may cause performance degredation. Please report this to the NCCL developers.",
+             backend->ncclGin->name, ginState->backends[0].ncclGin->name, commIdx);
+      }
+
       NCCLCHECKGOTO(bootstrapAllGather(comm->bootstrap, allHandles, NCCL_NET_HANDLE_MAXSIZE), ret, fail);
 
       NCCLCHECKGOTO(backend->ncclGin->connect(backend->ginInstance, handles, ginTeam.nRanks, ginTeam.rank,
-                                              listenComms[backendIdx], backend->ginComms + commIdx),
+                                              listenComms[backendIdx], backend->ginComms + commIdx, comm->abortFlag),
                     ret, fail);
 
       NCCLCHECKGOTO(backend->ncclGin->closeListen(listenComms[backendIdx]), ret, fail);
       listenComms[backendIdx] = NULL;
+
+      snprintf(devNames + strlen(devNames), sizeof(devNames) - strlen(devNames), " [%d]%s",
+               localGinDevs[commIdx % nLocalGinDevs], backend->ginProps[commIdx].name);
     }
+    // ginComms[] are live again, so drop the flag a failed earlier attempt set;
+    // leaving it would have register / deregister / DevCommSetup skip them. The
+    // bump keeps windows registered against replaced handles identifiable to
+    // ncclGinDeregister.
+    backend->closed = false;
+    backend->connectGeneration++;
+    INFO(NCCL_INIT, "GIN: backend %s using %d connections on devices%s", backend->ncclGin->name, backend->ginCommCount,
+         devNames);
   }
 
 exit:
   free(handles);
   free(allHandles);
-  free(ginCommCountHandles);
   free(listenComms);
   if (ret == ncclSuccess) ginState->connected = true;
   return ret;
@@ -220,13 +321,7 @@ fail:
     if (listenComms[backendIdx] != NULL) {
       NCCLCHECKIGNORE(backend->ncclGin->closeListen(listenComms[backendIdx]), ret);
     }
-
-    for (int commIdx = 0; commIdx < backend->ginCommCount; commIdx++) {
-      if (backend->ginComms[commIdx] != NULL) {
-        NCCLCHECKIGNORE(backend->ncclGin->closeColl(backend->ginComms[commIdx]), ret);
-        backend->ginComms[commIdx] = NULL;
-      }
-    }
+    NCCLCHECKIGNORE(ginBackendCloseConnections(backend), ret);
   }
   goto exit;
 }
@@ -246,14 +341,39 @@ ncclResult_t ncclGinValidateSignalRequest(struct ncclDevCommRequirements const* 
   return ncclSuccess;
 }
 
-static ncclResult_t ginDevCommSetupWithBackend(struct ncclComm* comm, struct ncclDevCommRequirements const* reqs,
-                                               struct ncclDevComm* devComm, uint32_t deviceCodeVersion,
-                                               struct ncclGinBackendState* backend) {
+// Sizes NCCL's own barrier requirements for `backend`, then assigns every requirement its first signal id.
+static ncclResult_t ginAssignSignals(struct ncclComm* comm, struct ncclDevCommRequirements const* reqs,
+                                     struct ncclDevResourceRequirements* resReqs,
+                                     struct ncclGinBarrierReq const* barrierReqs, int nBarrierReqs,
+                                     struct ncclGinBackendState const* backend,
+                                     struct ncclDevCommCompat const* devCompat, int* outSignalCount) {
+  for (int i = 0; i < nBarrierReqs; i++) {
+    NCCLCHECK(ncclGinBarrierSizeRequirement(comm, backend, devCompat, &barrierReqs[i]));
+  }
+  int total = reqs->ginSignalCount;
+  for (struct ncclDevResourceRequirements* rr = resReqs; rr != nullptr; rr = rr->next) {
+    if (rr->outGinSignalStart != nullptr) *rr->outGinSignalStart = total;
+    total += rr->ginSignalCount;
+  }
+  *outSignalCount = total;
+  return ncclSuccess;
+}
+
+static ncclResult_t ginDevCommSetupWithBackend(
+  struct ncclComm* comm, struct ncclDevCommRequirements const* reqs, struct ncclDevResourceRequirements* resReqs,
+  struct ncclGinBarrierReq const* barrierReqs, int nBarrierReqs, struct ncclDevComm* devComm,
+  uint32_t deviceCodeVersion, struct ncclDevCommCompat const* devCompat, struct ncclGinBackendState* backend) {
   ncclGinConfig_t ginConfig;
-  struct ncclGinState* ginState = &comm->sharedRes->ginState;
+  struct ncclGinState* ginState = &comm->ginState;
+
+  // Must precede createContext, which allocates the signal table.
+  int ginSignalCount = 0;
+  NCCLCHECK(ginAssignSignals(comm, reqs, resReqs, barrierReqs, nBarrierReqs, backend, devCompat, &ginSignalCount));
+  INFO(NCCL_INIT, "devCommCreate: GIN backend type %d: %d signals (%d requested at id 0), %d counters",
+       backend->ginType, ginSignalCount, reqs->ginSignalCount, reqs->ginCounterCount);
 
   devComm->backendIndex = (uint8_t)(backend - ginState->backends);
-  devComm->ginSignalCount = reqs->ginSignalCount;
+  devComm->ginSignalCount = ginSignalCount;
   devComm->ginCounterCount = reqs->ginCounterCount;
   // Legacy signals default to what is specified in DevCommRequirements
   devComm->ginStrongLegacySignals = reqs->ginStrongSignalsRequired;
@@ -265,7 +385,16 @@ static ncclResult_t ginDevCommSetupWithBackend(struct ncclComm* comm, struct ncc
     // TODO: check if a shared devComm in the list could match our requirements.
   }
 
-  nContextsTotal = ROUNDUP(nContextsTotal, backend->ginCommCount);
+  if (reqs->ginContextCount == 0) {
+    // ginContextCount is a hint; 0 is the documented "use a default" value (see
+    // niinInit). An active GIN connection still needs at least one context, so
+    // fall back to one context per GIN connection.
+    INFO(NCCL_INIT,
+         "devCommCreate: ginContextCount=0 with an active GIN connection; "
+         "defaulting to one context per GIN connection");
+  }
+
+  nContextsTotal = ncclGinContextCount(nContextsTotal, backend->ginCommCount);
   devComm->ginContextCount = nContextsTotal;
   int nContextsPerComm = nContextsTotal / backend->ginCommCount;
   INFO(NCCL_INIT,
@@ -317,48 +446,104 @@ static ncclResult_t ginDevCommSetupWithBackend(struct ncclComm* comm, struct ncc
 
   ncclResult_t ret = ncclSuccess;
   bool needsProxyProgress = false;
+  int* peerArray = nullptr;
+  int peerArrayCount = 0;
 
-  int connectedStride =
-    comm->sharedRes->ginState.ginConnectionType == NCCL_GIN_CONNECTION_FULL ? 1 : comm->contiguousRanksPerHost;
-  int requestedStride = 1;
-  if (reqs->ginConnectionType == NCCL_GIN_CONNECTION_CUSTOM_STRIDE) {
-    requestedStride = reqs->ginCustomStride;
-  } else if (reqs->ginConnectionType == NCCL_GIN_CONNECTION_RAIL) {
-    requestedStride = ncclTeamRail(comm).stride;
-  }
+  int connectedStride = comm->ginState.ginConnectionType == NCCL_GIN_CONNECTION_FULL ? 1 : comm->contiguousRanksPerHost;
 
-  if (requestedStride == 0) {
-    WARN("Cannot create DevComm with a GIN rank stride of 0. To disable GIN, set reqs->ginConnectionType to "
-         "NCCL_GIN_CONNECTION_NONE.");
-    ret = ncclInvalidUsage;
-    goto end;
-  }
-  if (requestedStride > ncclTeamRail(comm).stride) {
-    // Hierarchical barriers assume GIN is at least RAIL connected.
-    WARN("Cannot create DevComm with a GIN rank stride %d greater than the rail team stride %d", requestedStride,
-         ncclTeamRail(comm).stride);
-    ret = ncclInvalidUsage;
-    goto end;
-  }
-  if (requestedStride % connectedStride != 0) {
-    WARN("Cannot create DevComm with the requested GIN rank stride %d, this comm only supports strides that are "
-         "multiples of %d",
-         requestedStride, connectedStride);
-    ret = ncclInvalidUsage;
-    goto end;
-  }
+  if (reqs->ginConnectionType == NCCL_GIN_CONNECTION_CUSTOM_ARRAY) {
+    INFO(NCCL_INIT, "GIN: NCCL_GIN_CONNECTION_CUSTOM_ARRAY connecting to %d peer(s)", reqs->ginCustomArrayCount);
 
+    if (connectedStride == 1) {
+      NCCLCHECKGOTO(ncclCalloc(&peerArray, reqs->ginCustomArrayCount), ret, end);
+      if (reqs->ginCustomArrayCount > 0) {
+        memcpy(peerArray, reqs->ginCustomArray, reqs->ginCustomArrayCount * sizeof(int));
+      }
+      peerArrayCount = reqs->ginCustomArrayCount;
+    } else {
+      // Cluster only supports RAIL connectivity. Validate and translate to connectedStride indexing.
+      NCCLCHECKGOTO(ncclCalloc(&peerArray, reqs->ginCustomArrayCount), ret, end);
+      for (int i = 0; i < reqs->ginCustomArrayCount; i++) {
+        int peer = reqs->ginCustomArray[i];
+        if ((peer % connectedStride) != (comm->rank % connectedStride)) {
+          WARN("Cannot create DevComm with requested connectivity: requested peer %d is not reachable (connections "
+               "must be within stride %d)",
+               peer, connectedStride);
+          ret = ncclInvalidUsage;
+          goto end;
+        }
+        peerArray[peerArrayCount++] = peer / connectedStride;
+      }
+    }
+    // -1 is valid; ginContextStride is only used for barriers, which are not supported by
+    // NCCL_GIN_CONNECTION_CUSTOM_ARRAY.
+    devComm->ginContextStride = -1;
+  } else {
+    int requestedStride = 1;
+    if (reqs->ginConnectionType == NCCL_GIN_CONNECTION_CUSTOM_STRIDE) {
+      requestedStride = reqs->ginCustomStride;
+    } else if (reqs->ginConnectionType == NCCL_GIN_CONNECTION_RAIL) {
+      requestedStride = ncclTeamRail(comm).stride;
+    }
+
+    if (requestedStride == 0) {
+      WARN("Cannot create DevComm with a GIN rank stride of 0. To disable GIN, set reqs->ginConnectionType to "
+           "NCCL_GIN_CONNECTION_NONE.");
+      ret = ncclInvalidUsage;
+      goto end;
+    }
+    if (requestedStride > ncclTeamRail(comm).stride) {
+      // Hierarchical barriers assume GIN is at least RAIL connected.
+      WARN("Cannot create DevComm with a GIN rank stride %d greater than the rail team stride %d", requestedStride,
+           ncclTeamRail(comm).stride);
+      ret = ncclInvalidUsage;
+      goto end;
+    }
+    if (requestedStride % connectedStride != 0) {
+      WARN("Cannot create DevComm with the requested GIN rank stride %d, this comm only supports strides that are "
+           "multiples of %d",
+           requestedStride, connectedStride);
+      ret = ncclInvalidUsage;
+      goto end;
+    }
+
+    if (requestedStride <= 0 || comm->nRanks % requestedStride != 0) {
+      WARN("invalid rank stride %d for nranks %d", requestedStride, comm->nRanks);
+      ret = ncclInvalidUsage;
+      goto end;
+    }
+
+    devComm->ginContextStride = requestedStride;
+
+    int nPeers = comm->nRanks / requestedStride;
+    NCCLCHECKGOTO(ncclCalloc(&peerArray, nPeers), ret, end);
+    for (int i = 0; i < nPeers; i++) {
+      int peer = (comm->rank + i * requestedStride) % comm->nRanks;
+      peerArray[peerArrayCount++] = peer / connectedStride;
+    }
+  }
   devComm->ginConnectionStride = connectedStride;
   devComm->ginConnectionStride_rcp32 = idivRcp32(connectedStride);
-  devComm->ginContextStride = requestedStride;
+  qsort(peerArray, peerArrayCount, sizeof(int), compareInts);
+  for (int i = 0; i < peerArrayCount; i++) {
+    if (peerArray[i] < 0 || peerArray[i] >= DIVUP(comm->nRanks, connectedStride) ||
+        (i > 0 && peerArray[i] == peerArray[i - 1])) {
+      WARN("Cannot create DevComm with requested connectivity: ginCustomArray must list distinct ranks in [0, %d)",
+           comm->nRanks);
+      ret = ncclInvalidUsage;
+      goto end;
+    }
+  }
+
   ginConfig = {
-    reqs->ginSignalCount,
+    ginSignalCount,
     reqs->ginCounterCount,
     nContextsPerComm,
     reqs->ginQueueDepth,
     reqs->ginTrafficClass != NCCL_CONFIG_UNDEF_INT ? reqs->ginTrafficClass : comm->config.trafficClass,
     backendVersion,
-    /*rankStride*/ requestedStride / connectedStride,
+    peerArray,
+    peerArrayCount,
   };
 
   for (int commIdx = 0; commIdx < backend->ginCommCount; commIdx++) {
@@ -404,26 +589,34 @@ static ncclResult_t ginDevCommSetupWithBackend(struct ncclComm* comm, struct ncc
   }
 
 end:
+  free(peerArray);
   if (ret != ncclSuccess) {
     for (int commIdx = 0; commIdx < backend->ginCommCount; commIdx++) {
       if (ginStateDevComm->ginCtx[commIdx]) backend->ncclGin->destroyContext(ginStateDevComm->ginCtx[commIdx]);
     }
     free(ginStateDevComm);
-    devComm->backendIndex = 0;
-    devComm->ginConnectionCount = 0;
-    devComm->ginContextCount = 0;
-    devComm->ginConnectionStride = 0;
-    devComm->ginConnectionStride_rcp32 = 0;
-    devComm->ginContextStride = 0;
-    memset(devComm->ginNetDeviceTypes, 0, sizeof(devComm->ginNetDeviceTypes));
-    memset(devComm->ginHandles, 0, sizeof(devComm->ginHandles));
+    ncclGinDevCommClearFields(devComm);
   }
   return ret;
 }
 
+void ncclGinDevCommClearFields(struct ncclDevComm* devComm) {
+  devComm->backendIndex = 0;
+  devComm->ginConnectionCount = 0;
+  devComm->ginContextCount = 0;
+  devComm->ginConnectionStride = 0;
+  devComm->ginConnectionStride_rcp32 = 0;
+  devComm->ginContextStride = 0;
+  memset(devComm->ginNetDeviceTypes, 0, sizeof(devComm->ginNetDeviceTypes));
+  for (auto& handle : devComm->ginHandles) handle = nullptr;
+}
+
 ncclResult_t ncclGinDevCommSetup(struct ncclComm* comm, struct ncclDevCommRequirements const* reqs,
-                                 struct ncclDevComm* devComm, uint32_t deviceCodeVersion) {
-  struct ncclGinState* ginState = &comm->sharedRes->ginState;
+                                 struct ncclDevResourceRequirements* resReqs,
+                                 struct ncclGinBarrierReq const* barrierReqs, int nBarrierReqs,
+                                 struct ncclDevComm* devComm, uint32_t deviceCodeVersion,
+                                 struct ncclDevCommCompat const* devCompat) {
+  struct ncclGinState* ginState = &comm->ginState;
   ncclGinType_t reqGinType = reqs->ginType;
   int64_t envGinType = ncclParamGinType();
 
@@ -439,6 +632,7 @@ ncclResult_t ncclGinDevCommSetup(struct ncclComm* comm, struct ncclDevCommRequir
   for (int i = 0; i < ginState->numActiveBackends; i++) {
     struct ncclGinBackendState* candidate = &ginState->backends[i];
 
+    if (candidate->closed) continue;
     if (reqGinType != NCCL_GIN_TYPE_NONE && candidate->ginType != reqGinType) {
       continue;
     }
@@ -446,7 +640,12 @@ ncclResult_t ncclGinDevCommSetup(struct ncclComm* comm, struct ncclDevCommRequir
       continue;
     }
 
-    if (ncclSuccess == ginDevCommSetupWithBackend(comm, reqs, devComm, deviceCodeVersion, candidate)) {
+    if (ncclSuccess == ginDevCommSetupWithBackend(comm, reqs, resReqs, barrierReqs, nBarrierReqs, devComm,
+                                                  deviceCodeVersion, devCompat, candidate)) {
+#if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
+      INFO(NCCL_INIT, "GIN: comm %p rank %d commId 0x%llx using backend %s type %d", comm, comm->rank,
+           (unsigned long long)comm->commHash, candidate->ncclGin->name, candidate->ginType);
+#endif
       return ncclSuccess;
     }
 
@@ -460,7 +659,7 @@ ncclResult_t ncclGinDevCommSetup(struct ncclComm* comm, struct ncclDevCommRequir
 // Called from main thread.
 ncclResult_t ncclGinDevCommFree(struct ncclComm* comm, struct ncclDevComm const* devComm) {
   // Find the resource associated with this devComm. Use the gin handle as key.
-  struct ncclGinState* ginState = &comm->sharedRes->ginState;
+  struct ncclGinState* ginState = &comm->ginState;
 
   struct ncclGinStateDevComm *dc = ginState->devComms, *prevDc = NULL;
   while (1) {
@@ -490,7 +689,7 @@ ncclResult_t ncclGinDevCommFree(struct ncclComm* comm, struct ncclDevComm const*
 }
 
 ncclResult_t ncclGinHostFinalize(struct ncclComm* comm) {
-  struct ncclGinState* ginState = &comm->sharedRes->ginState;
+  struct ncclGinState* ginState = &comm->ginState;
   if (!ginState->connected) return ncclSuccess;
 
   if (ginState->proxyThreadsCreated) {
@@ -500,27 +699,61 @@ ncclResult_t ncclGinHostFinalize(struct ncclComm* comm) {
     }
   }
 
+  ncclResult_t ret = ncclSuccess;
   for (int backendIdx = 0; backendIdx < ginState->numActiveBackends; backendIdx++) {
-    struct ncclGinBackendState* backend = &ginState->backends[backendIdx];
-    for (int commIdx = 0; commIdx < backend->ginCommCount; commIdx++) {
-      if (backend->ginComms[commIdx] != NULL) {
-        NCCLCHECK(backend->ncclGin->closeColl(backend->ginComms[commIdx]));
-        backend->ginComms[commIdx] = NULL;
-      }
-    }
+    // Keep ginCommCount and ginInstance: zeroing the count divides by zero in
+    // ginDevCommSetupWithBackend, and ginInstance must reach ncclGinFinalize.
+    // A closeColl failure must not skip the other handles or the reset below.
+    NCCLCHECKIGNORE(ginBackendCloseConnections(&ginState->backends[backendIdx]), ret);
   }
-  memset((void*)ginState, 0, sizeof(*ginState));
-  return ncclSuccess;
+
+  // AICOMRCCL-2739: numActiveBackends and backends[].ginInstance must survive until
+  // ncclGinFinalize runs on the last sharedRes reference, since that is the only
+  // caller of the plugin's finalize() (the per-comm context delete and refCount--).
+  // Clearing them here made ncclGinFinalize find no backend and skip both.
+  // Resetting field by field also keeps the thread, mutex and atomic members intact.
+  // cpuAffinity is not reset: it is overwritten from comm->cpuAffinity before any
+  // progress thread starts, so it is never read stale.
+  ginState->finalized = true;
+  ginState->connected = false;
+  ginState->supported = false;
+  ginState->proxyNthreads = 0;
+  ginState->proxyThreadsCreated = false;
+  ginState->proxyThreadStopSignal.store(false);
+  ginState->writePending.store(false);
+  ginState->asyncResult = ncclSuccess;
+  ginState->devComms = NULL;
+  ginState->ginConnectionType = NCCL_GIN_CONNECTION_NONE;
+  return ret;
 }
 
-ncclResult_t ncclGinRegister(struct ncclComm* comm, void* address, size_t size,
-                             void* ginHostWins[NCCL_GIN_MAX_CONNECTIONS * NCCL_GIN_MAX_ACTIVE_BACKENDS],
-                             ncclGinWindow_t ginDevWins[NCCL_GIN_MAX_CONNECTIONS * NCCL_GIN_MAX_ACTIVE_BACKENDS],
-                             int winFlags, bool multiSegment, int memType) {
-  struct ncclGinState* ginState = &comm->sharedRes->ginState;
+static ncclResult_t ginRegister(struct ncclComm* comm, void* address, size_t size,
+                                void* ginHostWins[NCCL_GIN_MAX_CONNECTIONS * NCCL_GIN_MAX_ACTIVE_BACKENDS],
+                                ncclGinWindow_t ginDevWins[NCCL_GIN_MAX_CONNECTIONS * NCCL_GIN_MAX_ACTIVE_BACKENDS],
+                                uint32_t ginWinGenerations[NCCL_GIN_MAX_ACTIVE_BACKENDS],
+                                int winFlags, bool multiSegment, int memType, bool walkSegments) {
+  struct ncclGinState* ginState = &comm->ginState;
   int mrFlags = (winFlags & NCCL_WIN_STRICT_ORDERING) ? NCCL_NET_MR_FLAG_FORCE_SO : 0;
+  // RCCL: a host segment registers with its owner's fd published by VA; an imported handle cannot export one here.
+  // The lookup returns a dup, closed on every return below.
+  uint64_t hostFdOffset = 0;
+  int hostFd = rcclHostSegmentFdLookup((uintptr_t)address, size, &hostFdOffset);
+  // RCCL: an imported host segment cannot register by VA, so a failed dup is an error rather than "no owner fd".
+  if (hostFd == RCCL_HOST_SEGMENT_FD_DUP_FAILED) return ncclSystemError;
+  struct HostFdCloser {
+    int fd;
+    ~HostFdCloser() {
+      if (fd >= 0) (void)close(fd);
+    }
+  } hostFdCloser{hostFd};
   for (int backendIdx = 0; backendIdx < ginState->numActiveBackends; backendIdx++) {
     struct ncclGinBackendState* backend = &ginState->backends[backendIdx];
+    if (backend->closed) continue;
+    // RCCL: fd -1 asks the GIN proxy's per-segment RMA backend to walk the segments (see transport/rccl_mseg.h);
+    // other GIN backends keep the plain registration.
+    bool walk = walkSegments && (backend->ginType == NCCL_GIN_TYPE_PROXY);
+    int dmabufFd = walk ? -1 : hostFd;
+    uint64_t dmabufOffset = walk ? 0 : hostFdOffset;
     if (multiSegment) {
       // Multi-segment GIN registration requires DMABUF support on all GIN connections
       for (int commIdx = 0; commIdx < backend->ginCommCount; commIdx++) {
@@ -531,10 +764,18 @@ ncclResult_t ncclGinRegister(struct ncclComm* comm, void* address, size_t size,
         }
       }
     }
+    // Stamp before regMrSym, not after: a partial failure returns straight to the
+    // caller's deregister walk, which must still recognise the slots just filled.
+    ginWinGenerations[backendIdx] = backend->connectGeneration;
     for (int commIdx = 0; commIdx < backend->ginCommCount; commIdx++) {
       int slot = backendIdx * NCCL_GIN_MAX_CONNECTIONS + commIdx;
-      NCCLCHECK(backend->ncclGin->regMrSym(backend->ginComms[commIdx], address, size, memType, mrFlags,
-                                           &ginHostWins[slot], &ginDevWins[slot]));
+      if ((walk || dmabufFd >= 0) && backend->ncclGin->regMrSymDmaBuf != nullptr) {
+        NCCLCHECK(backend->ncclGin->regMrSymDmaBuf(backend->ginComms[commIdx], address, size, memType, dmabufOffset,
+                                                   dmabufFd, mrFlags, &ginHostWins[slot], &ginDevWins[slot]));
+      } else {
+        NCCLCHECK(backend->ncclGin->regMrSym(backend->ginComms[commIdx], address, size, memType, mrFlags,
+                                             &ginHostWins[slot], &ginDevWins[slot]));
+      }
       if (ginHostWins[slot] == NULL) {
         WARN("rank %d - GIN Symmetric register failed: buff %p, size %ld", comm->rank, address, size);
         return ncclSystemError;
@@ -544,11 +785,37 @@ ncclResult_t ncclGinRegister(struct ncclComm* comm, void* address, size_t size,
   return ncclSuccess;
 }
 
+ncclResult_t ncclGinRegister(struct ncclComm* comm, void* address, size_t size,
+                             void* ginHostWins[NCCL_GIN_MAX_CONNECTIONS * NCCL_GIN_MAX_ACTIVE_BACKENDS],
+                             ncclGinWindow_t ginDevWins[NCCL_GIN_MAX_CONNECTIONS * NCCL_GIN_MAX_ACTIVE_BACKENDS],
+                             uint32_t ginWinGenerations[NCCL_GIN_MAX_ACTIVE_BACKENDS],
+                             int winFlags, bool multiSegment, int memType) {
+  return ginRegister(comm, address, size, ginHostWins, ginDevWins, ginWinGenerations, winFlags, multiSegment, memType,
+                     false);
+}
+
+ncclResult_t rcclGinRegisterMultiSeg(
+  struct ncclComm* comm, void* address, size_t size,
+  void* ginHostWins[NCCL_GIN_MAX_CONNECTIONS * NCCL_GIN_MAX_ACTIVE_BACKENDS],
+  ncclGinWindow_t ginDevWins[NCCL_GIN_MAX_CONNECTIONS * NCCL_GIN_MAX_ACTIVE_BACKENDS],
+  uint32_t ginWinGenerations[NCCL_GIN_MAX_ACTIVE_BACKENDS], int winFlags, int memType) {
+  return ginRegister(comm, address, size, ginHostWins, ginDevWins, ginWinGenerations, winFlags, true, memType,
+                     comm->rcclMultiSegRma);
+}
+
 ncclResult_t ncclGinDeregister(struct ncclComm* comm,
-                               void* ginHostWins[NCCL_GIN_MAX_CONNECTIONS * NCCL_GIN_MAX_ACTIVE_BACKENDS]) {
-  struct ncclGinState* ginState = &comm->sharedRes->ginState;
+                               void* ginHostWins[NCCL_GIN_MAX_CONNECTIONS * NCCL_GIN_MAX_ACTIVE_BACKENDS],
+                               uint32_t const ginWinGenerations[NCCL_GIN_MAX_ACTIVE_BACKENDS]) {
+  struct ncclGinState* ginState = &comm->ginState;
   for (int backendIdx = 0; backendIdx < ginState->numActiveBackends; backendIdx++) {
     struct ncclGinBackendState* backend = &ginState->backends[backendIdx];
+    if (backend->closed) continue;
+    // A window from another generation of ginComms[] holds a mhandle the plugin
+    // closed with that connection. Pairing it with the current collComm would
+    // deregMr against the wrong connection, so skip it and leave the handle
+    // unreleased -- the same leak a closed backend already takes, and strictly
+    // better than unmapping a registration that is not this one.
+    if (ginWinGenerations[backendIdx] != backend->connectGeneration) continue;
     for (int commIdx = 0; commIdx < backend->ginCommCount; commIdx++) {
       int slot = backendIdx * NCCL_GIN_MAX_CONNECTIONS + commIdx;
       if (ginHostWins[slot] == nullptr) continue;

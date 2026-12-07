@@ -25,8 +25,18 @@
 /// once, so the lock excludes other threads while allowing the serving thread to
 /// re-enter.
 ///
-/// A device can only reach guest memory the client shared mmap-ably. A window
-/// that must instead be fetched by sending the client a command is refused,
+/// One kind of work stays out of the library altogether, and so out of that
+/// lock. A copy that lies inside a single guest memory window the library has
+/// mapped into this process is made directly against the mapping, because
+/// device threads reach guest RAM concurrently and the library lock would
+/// otherwise serialize them. A separate reader/writer gate keeps a window
+/// mapped until every such copy has left it. A function bound to target grants
+/// does not do this: its addresses may name a peer's BAR, which only the grant
+/// table can tell from guest RAM. With no such copy to wait for, it does not
+/// take the gate either.
+///
+/// Ordinary guest RAM is reachable only when the client shared it mmap-ably. A
+/// window that must instead be fetched by sending the client a command is refused,
 /// because unless the client negotiated a second socket for those, the command
 /// travels on the same connection it may itself be sending on, which the library
 /// documents as known to break; whether that socket was negotiated is not
@@ -34,8 +44,11 @@
 /// to any one thread or moment. A window the client shared as a descriptor to be
 /// read with file I/O would in fact be safe, but the public API gives no way to
 /// tell it apart from one needing protocol traffic, so it is declined too. In
-/// practice a VMM shares guest RAM mmap-ably and the supported case is the
-/// ordinary one.
+/// practice a VMM shares guest RAM mmap-ably. A descriptorless DMA map whose
+/// IOVA resolves uniquely to another live function's PCI BAR is served from
+/// that owner's sealed backing through the node-local fabric. This uses the
+/// standard VFIO-user map and never sends a DMA request back over the client's
+/// socket.
 ///
 /// A device that shares a BAR by descriptor is served to one client only. The
 /// mapping outlives the connection and cannot be taken back, so a later client
@@ -51,9 +64,13 @@
 
 #pragma once
 
+#include "rocjitsu/vm/amdgpu/pci/physical_memory_access.h"
 #include "rocjitsu/vmm/vfu/guest_region_map.h"
+#include "simdojo/components/pci_bar_address_decoder.h"
 #include "simdojo/components/pci_device.h"
+#include "util/observable_shared_mutex.h"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -66,11 +83,22 @@
 
 struct vfu_ctx;
 struct dma_sg;
+struct vfu_dma_info;
 
 namespace rocjitsu {
 
+class VfioTargetGrants;
+class VfioQuiesceWake;
+class PeerMemoryFabric;
+
+namespace test {
+class VfioDeviceHostTestAccess;
+}
+
 /// @brief Serves one @ref simdojo::PciDevice to a VMM over a vfio-user socket.
-class VfioDeviceHost final : public simdojo::IrqSink, public simdojo::DmaEngine {
+class VfioDeviceHost final : public simdojo::IrqSink,
+                             public simdojo::DmaEngine,
+                             public PciPeerDataProvider {
 public:
   /// @brief Construct a host for @p device listening on @p socket_path.
   /// @param[in] socket_path Filesystem path of the AF_UNIX socket to serve.
@@ -104,6 +132,57 @@ public:
   /// is no longer served, and a process that keeps running is advertising a
   /// device nobody is behind.
   [[nodiscard]] ServeResult run(std::stop_token stop_token);
+
+  /// @brief Connection state observed by the node's serving coordinator.
+  struct ClientSnapshot {
+    bool attached = false;
+    bool disconnect_in_progress = false;
+    uint64_t completed_disconnects = 0;
+  };
+
+  /// @brief Read attachment, reset progress, and completed disconnects together.
+  /// @details Attachment is cleared as soon as a client is lost, to reject
+  /// stale DMA and IRQ calls. A disconnect is counted only after its session
+  /// has been revoked and drained and the device reset has completed. The
+  /// progress flag distinguishes that interval from a completed departure.
+  /// Requested serving stop and host detach do not count as disconnects.
+  [[nodiscard]] ClientSnapshot client_snapshot() const;
+
+  /// Bind this function to the server-local peer BAR address domain before
+  /// build. A standalone host has no peer BAR mappings. The binding is refused
+  /// once the host is built and is never undone, so a bound host stays bound
+  /// for as long as it can hold a guest memory window.
+  [[nodiscard]] bool enable_target_grants(VfioTargetGrants &grants, uint32_t ordinal,
+                                          uint32_t gpu_id = 0, PeerMemoryFabric *fabric = nullptr);
+
+  /// Check the installed fabric route before admitting a descriptorless peer map.
+  [[nodiscard]] bool can_route_peer(uint32_t owner_gpu_id) const;
+
+  [[nodiscard]] std::optional<amdgpu::VmTransferToken>
+  prepare_peer_read(uint64_t requester_generation, uint64_t iova, std::size_t length,
+                    const std::shared_ptr<amdgpu::VmTransferEffectGate> &gate,
+                    const amdgpu::GpuVmAccess *executing_access, uint64_t gpu_va,
+                    const amdgpu::VmTranslation *selected_translation,
+                    const std::optional<amdgpu::MemoryPtEpoch> &pt_epoch) override;
+  [[nodiscard]] std::optional<amdgpu::VmTransferToken>
+  prepare_peer_write(uint64_t requester_generation, uint64_t iova, std::span<const std::byte> bytes,
+                     const std::shared_ptr<amdgpu::VmTransferEffectGate> &gate,
+                     const amdgpu::GpuVmAccess *executing_access, uint64_t gpu_va,
+                     const amdgpu::VmTranslation *selected_translation,
+                     const std::optional<amdgpu::MemoryPtEpoch> &pt_epoch) override;
+  [[nodiscard]] std::shared_ptr<VfioQuiesceWake> quiesce_wake() const noexcept {
+    return quiesce_wake_;
+  }
+  /// Called from libvfio-user under the library lock.
+  [[nodiscard]] int begin_target_quiesce();
+
+  /// Capture a live server-owned generation for cross-function validation.
+  [[nodiscard]] std::shared_ptr<simdojo::PciTransportSession> target_session_snapshot() const;
+
+  /// Classify the standard descriptorless DMA map through this node's PCI
+  /// address decoder. No client-specific extension supplies its owner.
+  [[nodiscard]] bool register_standard_peer_map(const simdojo::DmaRegion &region);
+  void unregister_standard_peer_map(const simdojo::DmaRegion &region);
 
   /// @brief Detach this host from the device.
   /// @details Clears the sinks the device holds, so a device that outlives its
@@ -144,9 +223,7 @@ public:
   ///   drains before it waits. It is not immediate, and there is no wake-up: a
   ///   caller needing promptness needs a different mechanism.
   /// - **@p work must not throw.** It runs on the serving thread, so an escaping
-  ///   exception would terminate the process; this catches and reports instead,
-  ///   which keeps a faulty request from taking the device down but does NOT
-  ///   make throwing a supported way to report failure.
+  ///   exception terminates the process.
   /// - **It may never run.** If serving stops first the request is discarded.
   /// - **State referenced by @p work must stay alive until the request has
   ///   finished or the serving thread has stopped.** The request is one-shot
@@ -161,12 +238,27 @@ public:
 
   /// @brief Record a guest memory window the client registered.
   /// @param[in] region The window, as the transport reported it.
+  /// @param[in] host_address Where this process can address the window's first
+  ///            byte, with every byte of the window addressable from there, or
+  ///            nullptr to leave the window reachable through the library only.
+  ///            Ignored, as if nullptr, unless a client is attached.
+  /// @param[in] covered_length How many bytes from the window's first one the
+  ///            library's mapping holds. Every guest-memory access that reaches
+  ///            a byte past them is refused as faulted before any is moved.
   /// @retval true The window was not already known, so the device should be told.
   /// @retval false An identical window was already recorded.
   /// @details A client may re-register a window it already holds, which the
   /// library accepts and still reports, so insertion is idempotent to keep this
   /// list and the device's view of it from drifting apart.
-  [[nodiscard]] bool record_guest_region(const simdojo::DmaRegion &region);
+  ///
+  /// A window recorded with a host address is one that @ref read_outcome and
+  /// @ref write_outcome may copy directly, without entering the library, until
+  /// @ref forget_guest_region, a client disconnect, or @ref detach withdraws it.
+  /// A host bound to target grants makes no such copies, so there the address
+  /// is dropped, as if nullptr.
+  [[nodiscard]] bool record_guest_region(const simdojo::DmaRegion &region,
+                                         std::byte *host_address = nullptr,
+                                         uint64_t covered_length = GuestRegionMap::kWholeWindow);
 
   /// @brief Report that a shared window is not one this transport can serve.
   /// @param[in] region The window being declined.
@@ -176,6 +268,11 @@ public:
 
   /// @brief Forget a guest memory window that the client withdrew.
   /// @param[in] region The window being withdrawn.
+  /// @details Returns only once no copy is still using the window's mapping,
+  /// because the library unmaps it as soon as the callback that calls this
+  /// returns. Only a standalone host has such copies to wait for. On a host
+  /// bound to target grants every user of the mapping holds @ref vfu_mutex_,
+  /// which the caller of this also holds.
   void forget_guest_region(const simdojo::DmaRegion &region);
 
   [[nodiscard]] bool trigger(uint32_t vector) override;
@@ -195,13 +292,38 @@ public:
                                                                          uint64_t desired) override;
 
 private:
+  friend class test::VfioDeviceHostTestAccess;
+
   simdojo::DmaAccessOutcome copy_guest_memory(uint64_t guest_phys, void *data, std::size_t length,
                                               bool to_guest);
-  bool transfer_one_sg(dma_sg *sg, void *data, uint64_t guest_phys, std::size_t length,
-                       bool to_guest);
+  /// @brief Copy a span lying inside one mmap-backed window without entering
+  ///        libvfio-user or taking @ref vfu_mutex_ or @ref state_mutex_.
+  /// @retval true The whole span was copied.
+  /// @retval false The span is not wholly inside one window recorded with a
+  ///         host address and granting the needed access. Nothing was copied
+  ///         and nothing is decided: the caller must take the serialized path.
+  [[nodiscard]] bool copy_mapped_window(uint64_t guest_phys, void *data, std::size_t length,
+                                        bool to_guest) const;
+  /// @brief Forget every window, waiting out copies still inside one. The
+  ///        caller holds @ref state_mutex_.
+  void clear_guest_regions_locked();
+  /// @brief Shut out the copies that bypass libvfio-user, where there are any.
+  ///        The caller holds @ref state_mutex_.
+  /// @returns Exclusive ownership of @ref mapped_gate_ on a standalone host,
+  ///          and nothing on a host bound to target grants.
+  /// @details Keyed on the binding rather than on @ref mapped_fast_path_. The
+  /// binding is settled before the host is built, so before any window exists,
+  /// whereas the flag turns true only as build() ends; a standalone host that
+  /// is still being built therefore takes the gate, which costs a little and
+  /// excludes nothing.
+  [[nodiscard]] std::optional<util::ObservableSharedMutex::ExclusiveGuard> exclude_mapped_copies();
+  [[nodiscard]] simdojo::DmaAccessOutcome atomic_destination(uint64_t guest_phys, uint32_t width,
+                                                             bool to_guest) const;
   [[nodiscard]] bool
   finish_session_reset(simdojo::ResetKind kind,
-                       std::shared_ptr<simdojo::PciTransportSession> closing_session) noexcept;
+                       std::shared_ptr<simdojo::PciTransportSession> closing_session);
+  [[nodiscard]] bool target_quiesce_drained() const noexcept;
+  void end_target_quiesce() noexcept;
 
   const std::string socket_path_;
   simdojo::PciDevice &device_;
@@ -213,7 +335,11 @@ private:
   std::recursive_mutex vfu_mutex_;
 
   /// @brief Guards connection, reset, and guest-region state shared with callbacks.
-  std::mutex state_mutex_;
+  /// @details On a standalone host @ref guest_regions_ is changed only with
+  /// both this and @ref mapped_gate_ held, so holding either one is enough to
+  /// read it. On a host bound to target grants it is changed with this alone,
+  /// and nothing there reads it holding only the gate.
+  mutable std::mutex state_mutex_;
 
   /// @brief The single outstanding request, and the lock guarding it.
   ///
@@ -227,6 +353,10 @@ private:
   vfu_ctx *ctx_ = nullptr;
   /// @brief Whether a *client* is attached to the socket.
   bool attached_ = false;
+  /// @brief Revoked connection whose drain and reset have not completed yet.
+  bool disconnect_in_progress_ = false;
+  /// @brief Completed client disconnects, retained across new attachments.
+  uint64_t completed_disconnects_ = 0;
   std::optional<simdojo::ResetKind> pending_reset_;
   /// @brief The sinks this host offers, published to the device as one object.
   ///
@@ -234,6 +364,14 @@ private:
   /// pointer to it for as long as it is attached.
   simdojo::PciDevice::Transport transport_;
   std::shared_ptr<simdojo::PciTransportSession> client_session_;
+  VfioTargetGrants *target_grants_ = nullptr;
+  uint32_t target_ordinal_ = 0;
+  uint32_t target_gpu_id_ = 0;
+  PeerMemoryFabric *fabric_ = nullptr;
+  std::shared_ptr<VfioQuiesceWake> quiesce_wake_;
+  bool quiescing_ = false;
+  bool quiesce_pending_ = false;
+  std::vector<std::shared_ptr<amdgpu::VmTransferEffectGate>> quiesce_gates_;
   /// @brief Whether this host is the transport the device is attached to.
   ///
   /// @details Distinct from @ref attached_, which is about the client on the
@@ -248,10 +386,55 @@ private:
   /// neither be isolated from the first nor given clean state; refusing to serve
   /// one is honest, where quietly reattaching is not.
   bool single_client_ = false;
+
+  /// @brief The windows the client has shared, with the host address of each
+  ///        one a copy may reach directly.
+  ///
+  /// @details One record serves both the serialized callbacks and the copies
+  /// that bypass the library, rather than a second table of mapped windows that
+  /// every insertion, withdrawal and disconnect would have to mirror.
+  ///
+  /// A host address is recorded only while a client is attached, which is what
+  /// lets a copy that finds one skip the attachment check. @ref
+  /// record_guest_region drops the address when no client is attached, and
+  /// @ref detach and a client disconnect empty the record in the critical
+  /// section that clears @ref attached_. A function-level or bus reset does not
+  /// empty it: the client stays attached, and the library keeps its windows
+  /// mapped without announcing them again.
   GuestRegionMap guest_regions_;
+  /// @brief Excludes window withdrawal from copies that bypass libvfio-user.
+  ///
+  /// @details Held shared for as long as a copy reads @ref guest_regions_ or
+  /// touches a window's mapping, and exclusively while a window is recorded or
+  /// forgotten. libvfio-user unmaps a window as soon as its unregister callback
+  /// returns, so forgetting one waits here for every copy still inside it. A
+  /// shared holder only copies bytes: it never takes @ref vfu_mutex_ or @ref
+  /// state_mutex_ and never waits on anything, so the serving thread can take
+  /// the exclusive side while holding both. Lock order is @ref vfu_mutex_, @ref
+  /// state_mutex_, then this.
+  ///
+  /// A host bound to target grants never takes it. No copy bypasses the
+  /// library there, so there is no shared holder to wait for, and the exclusive
+  /// side locks every reader shard: a guest whose IOMMU shares memory page by
+  /// page would pay that for each of its windows, twice.
+  mutable util::ObservableSharedMutex mapped_gate_;
+  /// @brief Whether ordinary copies may bypass libvfio-user.
+  ///
+  /// @details Decided once in build(). False when this function belongs to a
+  /// target-grant group: an address there may name a peer BAR, a failed peer
+  /// range, or a quiescing owner, and only the grant table can tell.
+  ///
+  /// A change to @ref guest_regions_ may skip @ref mapped_gate_ exactly where
+  /// this can never become true. Anything that lets it become true on a host
+  /// bound to target grants must make @ref exclude_mapped_copies take the gate
+  /// there again.
+  std::atomic<bool> mapped_fast_path_{false};
   bool warned_unreachable_region_ = false;
   uint64_t declined_regions_ = 0;
   uint64_t declined_bytes_ = 0;
+  /// Read and publish only from the serving thread while holding vfu_mutex_.
+  void refresh_peer_bar_window();
+  std::optional<simdojo::PciBarAddressDecoder::Window> last_published_peer_bar_;
 };
 
 } // namespace rocjitsu

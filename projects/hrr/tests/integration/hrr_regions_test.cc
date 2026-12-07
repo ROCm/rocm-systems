@@ -519,7 +519,7 @@ TEST_CASE("Unit_HRR_Regions_StreamFraming", "[.][hrr]") {
 // GPU: replay against a synthetic sidecar
 // ===========================================================================
 
-#if defined(HRR_PLAYBACK_EXE) && defined(HRR_TEST_EXE)
+#if defined(HRR_PLAYBACK_BIN) && defined(HRR_TEST_EXE)
 
 namespace {
 
@@ -588,7 +588,10 @@ TEST_CASE("Unit_HRR_Regions_Roundtrip", "[.][hrr]") {
   }
 
   SECTION("--guard-blocks makes the overrun fault") {
-    auto [rc, out] = hrr_playback_merged(archive, "--guard-blocks");
+    // The overrun is meant to fault; keep the driver from writing a GPU core
+    // dump for it. The variable is set on the spawned hrr-playback only.
+    auto [rc, out] = hrr_playback_merged(
+        archive, "--guard-blocks", {{"HSA_DISABLE_COREDUMP_ON_EXCEPTION", "1"}});
     INFO("Guarded replay:\n" << out);
     if (rc == 0) {
       // The only acceptable clean run is one where nothing was guarded — no VMM
@@ -780,7 +783,7 @@ TEST_CASE("Unit_HRR_Regions_MemcpyFirstTouchMaterialization", "[.][hrr]") {
 }
 #endif  // HRR_HAVE_HSA
 
-#endif  // HRR_PLAYBACK_EXE && HRR_TEST_EXE
+#endif  // HRR_PLAYBACK_BIN && HRR_TEST_EXE
 
 /**
  * @}

@@ -8,6 +8,31 @@ from amdsmi import amdsmi_exception, amdsmi_interface
 
 
 class NodeCommands:
+    def _node_cuid_components(self):
+        """Every component's CUID, named by type and position within its type."""
+        try:
+            components = amdsmi_interface.amdsmi_get_cuid_components()
+        except (amdsmi_exception.AmdSmiLibraryException, AttributeError) as e:
+            logging.debug("Failed to list CUID components | %s", e)
+            return "N/A"
+
+        counts = {}
+        result = {}
+        for component in components:
+            kind = component["component_type"]
+            index = counts.get(kind, 0)
+            counts[kind] = index + 1
+            name = kind if kind == "PLATFORM" else f"{kind} {index}"
+            result[name] = {
+                "cuid": component["derived"],
+                "component_type": kind,
+                "source": component["source"],
+                "temporary": component["auxiliary"],
+                "bdf": component["bdf"] or "N/A",
+                "device_path": component["device_path"] or "N/A",
+            }
+        return result
+
     def node(
         self,
         args,
@@ -17,6 +42,7 @@ class NodeCommands:
         base_board_temps=None,
         gtt=None,
         tray=None,
+        cuid=None,
     ):
         """List node information
 
@@ -29,6 +55,7 @@ class NodeCommands:
             base_board_temps (bool, optional): Value override for args.base_board_temps. Defaults to None.
             gtt (bool, optional): Value override for args.gtt. Defaults to None.
             tray (bool, optional): Value override for args.tray. Defaults to None.
+            cuid (bool, optional): Value override for args.cuid. Defaults to None.
 
         Returns:
             None: Print output via AMDSMILogger to destination
@@ -40,6 +67,9 @@ class NodeCommands:
             args.gtt = gtt
         if tray:
             args.tray = tray
+        if cuid:
+            args.cuid = cuid
+        args.cuid = getattr(args, "cuid", False)
         # Store args that are applicable to the current platform
         current_platform_args = ["power_management", "base_board_temps", "gtt", "tray"]
 
@@ -53,6 +83,9 @@ class NodeCommands:
             current_platform_values += [args.gtt]
         if args.tray:
             current_platform_values += [args.tray]
+        # CUID is opt-in: it enumerates every component, not only GPUs.
+        if args.cuid:
+            current_platform_values += [args.cuid]
 
         # If no node options are passed, enable all by default
         if not any(current_platform_values):
@@ -141,8 +174,9 @@ class NodeCommands:
         if args.base_board_temps:
             if args.nodes is not None:
                 try:
-                    # Get device_handle for OAM_ID 0
-                    device_handle = self.helpers.get_oam_0_device_handle()
+                    # Get the device that owns baseboard telemetry (pm_dev_attr
+                    # SYS_METRICS_MANAGER bit, falling back to OAM_ID 0)
+                    device_handle = self.helpers.get_baseboard_device_handle()
                     gpu_id = self.helpers.get_gpu_id_from_device_handle(device_handle)
                     base_board_temp_dict = self.helpers.get_base_board_temperatures(
                         device_handle, gpu_id, self.logger
@@ -182,6 +216,10 @@ class NodeCommands:
                 logging.debug("Failed to get tray info | %s", e.get_error_info())
                 tray_dict = {}
 
+        cuid_dict = {}
+        if args.cuid:
+            cuid_dict["components"] = self._node_cuid_components()
+
         # Print output
         if self.logger.is_human_readable_format() and self.logger.destination == "stdout":
             node_output = ["NODE:"]
@@ -217,12 +255,22 @@ class NodeCommands:
                     node_output.append(
                         f"        PENDING (after reboot): {p_gb:.2f} GB ({p_pages} pages)"
                     )
-            if args.tray and tray_dict:
+            if args.tray:
                 node_output.append("    TRAY:")
                 node_output.append(
                     f"        MAX_ACC_PER_TRAY: {tray_dict.get('max_acc_per_tray', 'N/A')}"
                 )
                 node_output.append(f"        TRAY_TYPE: {tray_dict.get('tray_type', 'N/A')}")
+            if args.cuid:
+                node_output.append("    CUID:")
+                components = cuid_dict["components"]
+                if not isinstance(components, dict):
+                    node_output.append(f"        COMPONENTS: {components}")
+                else:
+                    for name, fields in components.items():
+                        node_output.append(f"        {name}:")
+                        for key, value in fields.items():
+                            node_output.append(f"            {key.upper()}: {value}")
             print("\n".join(node_output))
         else:
             if self.logger.is_csv_format():
@@ -247,9 +295,19 @@ class NodeCommands:
                     if "pending_size_gb" in gtt_dict:
                         csv_dict["gtt_pending_gb"] = gtt_dict["pending_size_gb"]
                         csv_dict["gtt_pending_pages"] = gtt_dict["pending_size_pages"]
-                if args.tray and tray_dict:
+                if args.tray:
                     csv_dict["max_acc_per_tray"] = tray_dict.get("max_acc_per_tray", "N/A")
                     csv_dict["tray_type"] = tray_dict.get("tray_type", "N/A")
+                components = cuid_dict.get("components")
+                if isinstance(components, str):
+                    csv_dict["components"] = components
+                if isinstance(components, dict) and components:
+                    # One row per component, each carrying the node's fields.
+                    for name, fields in components.items():
+                        self.logger.output = {**csv_dict, "component": name, **fields}
+                        self.logger.store_multiple_device_output()
+                    self.logger.print_output(multiple_device_enabled=True)
+                    return
                 self.logger.output = csv_dict
             else:
                 # For JSON and human readable format with file output
@@ -271,8 +329,13 @@ class NodeCommands:
                     node_output["base_board"] = {"temperature": base_board_temp_dict}
                 if args.gtt and gtt_dict:
                     node_output["gtt"] = gtt_dict
-                if args.tray and tray_dict:
-                    node_output["tray"] = tray_dict
+                if args.tray:
+                    node_output["tray"] = {
+                        "max_acc_per_tray": tray_dict.get("max_acc_per_tray", "N/A"),
+                        "tray_type": tray_dict.get("tray_type", "N/A"),
+                    }
+                if args.cuid:
+                    node_output["cuid"] = cuid_dict
                 self.logger.output = {"node": node_output}
                 if multiple_devices:
                     self.logger.store_multiple_device_output()

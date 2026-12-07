@@ -90,6 +90,30 @@
 #ifndef _HIP_INCLUDE_HIP_AMD_DETAIL_HIP_BF16_H_
 #define _HIP_INCLUDE_HIP_AMD_DETAIL_HIP_BF16_H_
 
+#if defined(__cplusplus)
+#define __HIP_BF16_RAW_ALIGN(x) alignas(x)
+#else
+#define __HIP_BF16_RAW_ALIGN(x) __attribute__((aligned(x)))
+#endif
+/**
+ * \ingroup HIP_INTRINSIC_BFLOAT16_RAW
+ * \brief represents raw bfloat16 type
+ */
+typedef struct __HIP_BF16_RAW_ALIGN(2) {
+  unsigned short x;
+} __hip_bfloat16_raw;
+/**
+ * \ingroup HIP_INTRINSIC_BFLOAT162_RAW
+ * \brief represents raw bfloat16x2 vector type
+ */
+typedef struct __HIP_BF16_RAW_ALIGN(4) {
+  unsigned short x;
+  unsigned short y;
+} __hip_bfloat162_raw;
+#undef __HIP_BF16_RAW_ALIGN
+
+#if defined(__cplusplus)
+
 #if !defined(__HIPCC_RTC__)
 #include <hip/amd_detail/amd_hip_common.h>
 #include "amd_hip_vector_types.h"  // float2 etc
@@ -137,24 +161,7 @@ static_assert(sizeof(unsigned short) == 2, "size of unsigned short should be 2 b
 static_assert(sizeof(__bf16) == sizeof(unsigned short));
 
 /**
- * \ingroup HIP_INTRINSIC_BFLOAT16_RAW
- * \brief represents raw bfloat16 type
- */
-typedef struct __attribute__((aligned(2))) {
-  unsigned short x;
-} __hip_bfloat16_raw;
-
-/**
- * \ingroup HIP_INTRINSIC_BFLOAT162_RAW
- * \brief represents raw bfloat16x2 vector type
- */
-typedef struct __attribute__((aligned(4))) {
-  unsigned short x;
-  unsigned short y;
-} __hip_bfloat162_raw;
-
-/**
- * \defgroup HIP_INTRINSIC_BFLOAT16_STRUCT
+ * \defgroup HIP_INTRINSIC_BFLOAT16_STRUCT Bfloat16 Struct
  * \ingroup HIP_INTRINSIC_BFLOAT16
  * \brief Struct to represent a 16 bit brain floating point number.
  * @{
@@ -327,7 +334,7 @@ typedef __bf16 __bf16_2 __attribute__((vector_size(sizeof(__bf16) * 2)));
 #endif
 
 /**
- * \defgroup HIP_INTRINSIC_BFLOAT162_STRUCT
+ * \defgroup HIP_INTRINSIC_BFLOAT162_STRUCT Bfloat162 Struct
  * \ingroup HIP_INTRINSIC_BFLOAT16
  * \brief Struct to represent a two 16 bit brain floating point number.
  * @{
@@ -1305,12 +1312,7 @@ __BF16_HOST_DEVICE_STATIC__ bool __hneu(const __hip_bfloat16 a, const __hip_bflo
  * \brief Compare two bfloat162 values - return max
  */
 __BF16_HOST_DEVICE_STATIC__ __hip_bfloat16 __hmax(const __hip_bfloat16 a, const __hip_bfloat16 b) {
-  auto a_nan = __hisnan(a), b_nan = __hisnan(b);
-  if (a_nan || b_nan) {
-    if (a_nan && b_nan) return HIPRT_NAN_BF16;  // return canonical NaN
-    return a_nan ? b : a;
-  }
-  return (__bf16)a > (__bf16)b ? a : b;
+  return __builtin_elementwise_maximumnum((__bf16)a, (__bf16)b);
 }
 
 /**
@@ -1318,12 +1320,7 @@ __BF16_HOST_DEVICE_STATIC__ __hip_bfloat16 __hmax(const __hip_bfloat16 a, const 
  * \brief Compare two bfloat162 values - return min
  */
 __BF16_HOST_DEVICE_STATIC__ __hip_bfloat16 __hmin(const __hip_bfloat16 a, const __hip_bfloat16 b) {
-  auto a_nan = __hisnan(a), b_nan = __hisnan(b);
-  if (a_nan || b_nan) {
-    if (a_nan && b_nan) return HIPRT_NAN_BF16;  // return canonical NaN
-    return a_nan ? b : a;
-  }
-  return (__bf16)a < (__bf16)b ? a : b;
+  return __builtin_elementwise_minimumnum((__bf16)a, (__bf16)b);
 }
 
 /**
@@ -1988,4 +1985,5 @@ __BF16_DEVICE_STATIC__ __hip_bfloat16 unsafeAtomicAdd(__hip_bfloat16* address,
 #endif
 #endif
 #pragma pop_macro("MAYBE_UNDEF")
+#endif  // defined(__cplusplus)
 #endif

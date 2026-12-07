@@ -2,6 +2,32 @@
 
 rocDecode samples
 
+## Windows setup
+
+On Windows, every sample needs the following before you configure it with CMake and when you run it.
+
+* Set `ROCM_PATH` to the ROCm installation prefix and keep it set at run time; libva uses it to locate the
+  VA-API driver.
+* Add the rocDecode DLL directory to `PATH`:
+
+  ```bat
+  set ROCM_PATH=<path-to-TheRock-build>
+  set PATH=%ROCM_PATH%\bin;%PATH%
+  ```
+
+* Samples that use FFmpeg (all except `videoDecodeRaw`, `videoDecodePicFiles`, and `videoDecodeCaps`) also need the
+  FFmpeg DLL directory on `PATH` before configuring, because CMake locates FFmpeg by probing `PATH`. Keep it there
+  when running:
+
+  ```bat
+  set PATH=<path-to-ffmpeg>\bin;%PATH%
+  ```
+
+  If FFmpeg is installed somewhere CMake cannot discover, pass `-DFFMPEG_ROOT=<path-to-ffmpeg>` to the configure step.
+
+rocDecode loads the VA-API DLLs from `%ROCM_PATH%\lib\rocm_sysdeps\bin` itself, so that directory does not need to
+be on `PATH`.
+
 ## [Video decode](videoDecode)
 
 The video decode sample illustrates decoding a single packetized video stream using FFMPEG demuxer, video parser, and rocDecoder to get the individual decoded frames in YUV format. This sample can be configured with a device ID and optionally able to dump the output to a file. This sample uses the high-level RocVideoDecoder class which connects both the video parser and Rocdecoder. This process repeats in a loop until all frames have been decoded.
@@ -21,6 +47,10 @@ If the number of files is lesser than the number of threads requested by the use
 The video decode memory sample illustrates a way to pass the data chunk-by-chunk sequentially to the FFMPEG demuxer which is then decoded on AMD hardware using rocDecode library.
 
 The sample provides a user class `FileStreamProvider` derived from the existing `VideoDemuxer::StreamProvider` to read a video file and fill the buffer owned by the demuxer. It then takes frames from this buffer for further parsing and decoding.
+
+## [Video decode async](videoDecodeAsync)
+
+This sample decodes a stream with a producer thread, which parses and decodes, and a consumer thread, which receives the decoded frames through a bounded queue. It uses the rocDecode parser and decoder APIs directly and compares two ways of handing frames from the display callback to another thread: copying each frame in the callback, which is safe, or passing the decoded surface pointer without a copy, which is unsafe because the decoder can reuse the surface before the consumer reads it.
 
 ## [Video decode multi files](videoDecodeMultiFiles)
 

@@ -386,7 +386,16 @@ setup_session(int kfd, uint32_t gpu_id, dlog_session* s, bool* permanent = nullp
     sinfo.op   = KFD_DLOG_STREAM_OP_INFO;
     if(ioctl(s->stream_fd, KFD_DLOG_STREAM_IOC, &sinfo) != 0)
     {
-        ROCP_WARNING << "KFD dispatch-log: STREAM_OP_INFO failed";
+        // The argument size is encoded into the request number, so a kernel built for a
+        // different stream ABI rejects this with ENOTTY instead of reporting its version.
+        ROCP_WARNING << fmt::format(
+            "KFD dispatch-log: STREAM_OP_INFO failed (errno={}){}",
+            errno,
+            errno == ENOTTY ? fmt::format(" -- this kernel does not implement stream ABI v{}, so "
+                                          "dispatch-log is unavailable and this GPU falls back to "
+                                          "HSA timestamps",
+                                          KFD_DLOG_STREAM_ABI_VERSION)
+                            : std::string{});
         return false;
     }
     s->info = sinfo.info;
@@ -669,7 +678,8 @@ process_batch(processor_state& proc, const record_batch& batch)
 
             // Signal-less: this EOP IS the completion event. The hub selects the
             // entry whose window contains the START tick.
-            if(auto _proven = signal_less_hub().record_kernel_end(key, _start, rec.end_ticks))
+            if(auto _proven =
+                   signal_less_hub().record_kernel_end(key, _start, rec.end_ticks, rec.region))
             {
                 note_signal_less(signal_less_counter::eop_proven);
                 hand_off_proven(std::move(*_proven));
@@ -914,10 +924,9 @@ processor_loop()
         process_batch(proc, *_batch);
         st.pipe.pop();
 
-        // Retained-start eviction and recycled-slot disambiguation are both
-        // stream-driven inside process_batch (eviction at its top, watermarked by
-        // each batch's own copy time; ambiguous same-key starts dropped during
-        // pairing), so there is no per-loop purge or wall-clock timer here.
+        // Retained-start eviction is stream-driven inside process_batch (at its
+        // top, watermarked by each batch's own copy time), so there is no per-loop
+        // purge or wall-clock timer here.
     }
 
     // Drain whatever the reader published on its way out.
@@ -935,15 +944,13 @@ processor_loop()
         ROCP_WARNING << fmt::format(
             "KFD dispatch-log pairing census (gpu_id={}): {} START record(s) drained, {} EOP "
             "record(s) drained, {} EOP(s) unmatched, {} START(s) overwritten on a live key, {} "
-            "ambiguous EOP(s) dropped, {} equal-tick EOP(s) dropped, {} stale EOP(s) dropped, {} "
-            "START(s) evicted stale, {} START(s) evicted by the size cap, {} START(s) still "
-            "retained at exit",
+            "equal-tick EOP(s) dropped, {} stale EOP(s) dropped, {} START(s) evicted stale, {} "
+            "START(s) evicted by the size cap, {} START(s) still retained at exit",
             _gpu_itr.first,
             _p.starts_seen,
             _p.eops_seen,
             _p.unmatched_eops,
             _p.starts_overwritten,
-            _p.ambiguous_pairs,
             _p.equal_tick_drops,
             _p.stale_eop_drops,
             _p.starts_evicted,

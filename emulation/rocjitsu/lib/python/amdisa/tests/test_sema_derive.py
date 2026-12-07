@@ -5,7 +5,6 @@
 
 import os
 import re
-from types import SimpleNamespace
 
 import pytest
 
@@ -17,22 +16,10 @@ from amdisa.sema_ast import (
     SemaType,
 )
 from amdisa.sema_derive import derive_sema_block
-from amdisa.sema_enrich import enrich_block
-from amdisa.codegen.execute.sema_lower import (
-    LoweringContext,
-    OperandBinding,
-    OperandMap,
-    RegClass,
-    lower_sema_block,
-)
-from amdisa.codegen.execute.packed import gen_pk_binop, gen_pk_mov_b32, gen_pk_ternary
-from amdisa.codegen.execute.vector_special import (
-    gen_cvt_scalef32,
-    gen_cvt_fp8,
-    gen_vector_cvt_pk,
-    gen_vector_cvt_scale,
-)
+from amdisa.codegen.execute import ExecuteContext
+from amdisa.codegen.execute.scalar_state import gen_scalar_state
 from amdisa.sema_fingerprint import fingerprint
+from amdisa.sema_properties import InstructionProperty, derive_properties
 
 
 class _FakeSem:
@@ -81,13 +68,6 @@ class TestDeriveScalarMov:
         assert block.pragma == ExecModel.SCALAR
         assert block.body.kind == SemaNodeKind.ASSIGN
 
-    def test_lowers_to_cpp(self):
-        sem = _FakeSem('S_MOV_B32', 'scalar_mov', data_type='b32')
-        block = derive_sema_block(sem)
-        cpp = lower_sema_block(block)
-        assert 'write_scalar' in cpp
-        assert 'read_scalar' in cpp
-
 
 class TestDeriveScalarCmov:
     def test_produces_if(self):
@@ -126,12 +106,6 @@ class TestDeriveScalarUnary:
         all_kinds = {n.kind for n in block.body.walk()}
         assert SemaNodeKind.FLOOR in all_kinds
 
-    def test_with_scc(self):
-        sem = _FakeSem('S_NOT_B32', 'scalar_unary', 'not', 'b32', 'nonzero')
-        block = derive_sema_block(sem)
-        cpp = lower_sema_block(block)
-        assert 'write_scc' in cpp
-
     @pytest.mark.parametrize(
         'name,operation',
         [
@@ -150,10 +124,6 @@ class TestDeriveScalarUnary:
         assert sem.semantic_class == 'scalar_unary'
         assert sem.operation == operation
         assert sem.sets_scc == 'none'
-
-        block = derive_sema_block(sem)
-        cpp = lower_sema_block(block)
-        assert 'write_scc' not in cpp
 
     @pytest.mark.parametrize(
         'name,operation',
@@ -181,10 +151,6 @@ class TestDeriveScalarUnary:
         assert sem.operation == operation
         assert sem.sets_scc == 'none'
 
-        block = derive_sema_block(sem)
-        cpp = lower_sema_block(block)
-        assert 'write_scc' not in cpp
-
     @pytest.mark.parametrize(
         'name,operation',
         [
@@ -207,10 +173,6 @@ class TestDeriveScalarUnary:
         assert sem.operation == operation
         assert sem.sets_scc == 'none'
 
-        block = derive_sema_block(sem)
-        cpp = lower_sema_block(block)
-        assert 'write_scc' not in cpp
-
     @pytest.mark.parametrize(
         'name,operation',
         [
@@ -225,28 +187,6 @@ class TestDeriveScalarUnary:
         assert sem.semantic_class == 'scalar_unary'
         assert sem.operation == operation
         assert sem.sets_scc == 'nonzero'
-
-        block = derive_sema_block(sem)
-        cpp = lower_sema_block(block)
-        assert 'write_scc' in cpp
-
-    @pytest.mark.parametrize('name', ['S_CLZ_I32_U32', 'S_CLZ_I32_U64'])
-    def test_clz_zero_returns_all_ones(self, name):
-        sem = derive_semantics(name, 'ENC_SOP1')
-        assert sem.semantic_class == 'scalar_unary'
-        block = derive_sema_block(sem)
-        cpp = lower_sema_block(block)
-        assert 'static_cast<uint32_t>(-1)' in cpp
-        assert '? 32u' not in cpp
-        assert '? 64u' not in cpp
-
-    def test_lowers_without_error(self):
-        for op in ['not', 'brev', 'sext8', 'sext16', 'floor', 'trunc']:
-            sem = _FakeSem(f'S_{op.upper()}', 'scalar_unary', op, 'b32')
-            block = derive_sema_block(sem)
-            assert block is not None
-            cpp = lower_sema_block(block)
-            assert len(cpp) > 0
 
 
 class TestDeriveScalarBinop:
@@ -277,73 +217,21 @@ class TestDeriveScalarBinop:
         assert SemaNodeKind.AND in all_kinds
         assert SemaNodeKind.BITNEG in all_kinds
 
-    def test_fmac_f32_reads_destination(self):
+    def test_fmac_f32_has_fma_expression(self):
         sem = _FakeSem('S_FMAC_F32', 'scalar_binop', 'fmac', 'f32', 'none')
         block = derive_sema_block(sem)
         all_kinds = {n.kind for n in block.body.walk()}
         assert SemaNodeKind.FMA in all_kinds
-        cpp = lower_sema_block(block)
-        assert 'fp_mode::Arithmetic::FMA' in cpp
-        assert 'wf.fp_round_mode_f32()' in cpp
-        assert 'wf.fp_denorm_mode_f32()' in cpp
-        assert 'wf.cu().arch(), wf.ieee_mode()' in cpp
 
-    def test_scalar_fma_reads_third_source(self):
+    def test_scalar_fma_has_fma_expression(self):
         sem = _FakeSem('S_FMAAK_F32', 'scalar_binop', 'fma', 'f32', 'none')
         block = derive_sema_block(sem)
         all_kinds = {n.kind for n in block.body.walk()}
         assert SemaNodeKind.FMA in all_kinds
-        cpp = lower_sema_block(block)
-        assert 'fp_mode::Arithmetic::FMA' in cpp
-        assert 'wf.fp_round_mode_f32()' in cpp
-        assert 'wf.fp_denorm_mode_f32()' in cpp
-        assert 'wf.cu().arch(), wf.ieee_mode()' in cpp
-        assert 'src2' in cpp
 
-    def test_scc_carry(self):
-        sem = _FakeSem('S_ADD_U32', 'scalar_binop', 'add', 'u32', 'carry')
-        block = derive_sema_block(sem)
-        cpp = lower_sema_block(block)
-        assert 'write_scc' in cpp
-
-    @pytest.mark.parametrize('name,dtype', [('S_MAX_I32', 'i32'), ('S_MAX_U32', 'u32')])
-    def test_max_scc_requires_strict_first_operand_win(self, name, dtype):
-        sem = _FakeSem(name, 'scalar_binop', 'max', dtype, 'compare')
-        cpp = lower_sema_block(derive_sema_block(sem))
-        assert 'wf.write_scc((s0 > s1))' in cpp
-        assert 'wf.write_scc((s0 >= s1))' not in cpp
-
-    def test_signed_mul_uses_unsigned_result_slot(self):
-        sem = _FakeSem('S_MUL_I32', 'scalar_binop', 'mul', 'i32')
-        block = derive_sema_block(sem)
-        cpp = lower_sema_block(block)
-
-        assert 'uint32_t result' in cpp
-        assert re.search(r'\bint32_t\s+result\b', cpp) is None
-
-    def test_signed_co_uses_unsigned_overflow(self):
-        # Signed s_add_co_i32 / s_sub_co_i32 must emulate the hardware's
-        # wrap-around add/sub entirely in unsigned (signed overflow is undefined
-        # behavior and unnecessary).
+    def test_signed_co_reports_overflow_scc(self):
         sem = derive_semantics('S_ADD_CO_I32', 'ENC_SOP2')
         assert sem.sets_scc == 'overflow'
-        block = derive_sema_block(sem)
-        cpp = lower_sema_block(block)
-
-        assert 'uint32_t result = (s0 + s1)' in cpp
-        assert re.search(r'\bint32_t\b', cpp) is None
-        assert re.search(r'\bint64_t\b', cpp) is None
-        # SCC overflow is detected by the unsigned helper (simd_glue.h).
-        assert 'wf.write_scc(::rocjitsu::amdgpu::signed_add_overflows(s0, s1))' in cpp
-
-        sem = derive_semantics('S_SUB_CO_I32', 'ENC_SOP2')
-        assert sem.sets_scc == 'overflow'
-        block = derive_sema_block(sem)
-        cpp = lower_sema_block(block)
-        assert 'uint32_t result = (s0 - s1)' in cpp
-        assert re.search(r'\bint32_t\b', cpp) is None
-        assert re.search(r'\bint64_t\b', cpp) is None
-        assert 'wf.write_scc(::rocjitsu::amdgpu::signed_sub_overflows(s0, s1))' in cpp
 
     @pytest.mark.parametrize(
         'name,operation,dtype,scc',
@@ -370,13 +258,6 @@ class TestDeriveScalarBinop:
         assert sem.data_type == dtype
         assert sem.sets_scc == scc
 
-        block = derive_sema_block(sem)
-        cpp = lower_sema_block(block)
-        if scc == 'none':
-            assert 'write_scc' not in cpp
-        else:
-            assert 'write_scc' in cpp
-
     def test_absdiff(self):
         sem = _FakeSem('S_ABSDIFF_I32', 'scalar_binop', 'absdiff', 'i32', 'nonzero')
         block = derive_sema_block(sem)
@@ -385,59 +266,7 @@ class TestDeriveScalarBinop:
         ]
         assert 'ABSDIFF' in call_names
 
-    def test_lowers_without_error(self):
-        for op in [
-            'add',
-            'sub',
-            'and',
-            'or',
-            'xor',
-            'shl',
-            'shr',
-            'nand',
-            'nor',
-            'xnor',
-            'andn2',
-            'orn2',
-            'min',
-            'max',
-        ]:
-            sem = _FakeSem(f'S_{op.upper()}_B32', 'scalar_binop', op, 'b32')
-            block = derive_sema_block(sem)
-            assert block is not None
-            cpp = lower_sema_block(block)
-            assert len(cpp) > 0
-
-    @pytest.mark.parametrize(
-        'name,operation,dtype,expected_cpp',
-        [
-            ('S_PACK_HL_B32_B16', 'pack_hl', 'b32', '0xFFFFu) << 16'),
-            ('S_MIN_NUM_F32', 'min_num', 'f32', 'std::fmin'),
-            ('S_MAX_NUM_F32', 'max_num', 'f32', 'std::fmax'),
-            ('S_MIN_NUM_F16', 'min_num', 'f16', 'std::fmin'),
-            ('S_MAX_NUM_F16', 'max_num', 'f16', 'std::fmax'),
-            ('S_MINIMUM_F32', 'minimum', 'f32', 'quiet_NaN'),
-            ('S_MAXIMUM_F32', 'maximum', 'f32', 'quiet_NaN'),
-            ('S_MINIMUM_F16', 'minimum', 'f16', 'quiet_NaN'),
-            ('S_MAXIMUM_F16', 'maximum', 'f16', 'quiet_NaN'),
-        ],
-    )
-    def test_gfx1250_scalar_float_and_pack_ops_derive(
-        self, name, operation, dtype, expected_cpp
-    ):
-        sem = derive_semantics(name, 'ENC_SOP2')
-        assert sem is not None
-        assert sem.semantic_class == 'scalar_binop'
-        assert sem.operation == operation
-        assert sem.data_type == dtype
-        assert sem.sets_scc == 'none'
-
-        block = derive_sema_block(sem)
-        cpp = lower_sema_block(block)
-        assert expected_cpp in cpp
-        assert 'write_scc' not in cpp
-
-    def test_gfx1250_scalar_cvt_pk_rtz_uses_rtz_helper(self):
+    def test_gfx1250_scalar_cvt_pk_rtz_metadata(self):
         sem = derive_semantics('S_CVT_PK_RTZ_F16_F32', 'ENC_SOP2')
         assert sem is not None
         assert sem.semantic_class == 'scalar_cvt_pkrtz_f16_f32'
@@ -446,9 +275,6 @@ class TestDeriveScalarBinop:
 
         block = derive_sema_block(sem)
         assert block.pragma == ExecModel.SCALAR
-        cpp = lower_sema_block(block)
-        assert 'util::f32_to_f16_rtz' in cpp
-        assert 'write_scc' not in cpp
 
 
 class TestDeriveScalarCmp:
@@ -459,36 +285,13 @@ class TestDeriveScalarCmp:
         assert block.body.kind == SemaNodeKind.ASSIGN
         assert block.body.children[0].id_name == 'SCC'
 
-    def test_all_ops(self):
-        for op in ['eq', 'ne', 'lt', 'gt', 'le', 'ge']:
-            sem = _FakeSem(
-                f'S_CMP_{op.upper()}_U32', 'scalar_cmp', op, 'u32', 'compare'
-            )
-            block = derive_sema_block(sem)
-            assert block is not None
-            cpp = lower_sema_block(block)
-            assert 'write_scc' in cpp
-
-    def test_float_compare_derives_and_lowers(self):
+    def test_float_compare_metadata(self):
         sem = derive_semantics('S_CMP_LT_F32', 'ENC_SOPC')
         assert sem is not None
         assert sem.semantic_class == 'scalar_cmp'
         assert sem.operation == 'lt'
         assert sem.data_type == 'f32'
         assert sem.sets_scc == 'compare'
-        block = derive_sema_block(sem)
-        cpp = lower_sema_block(block)
-        assert 'write_scc' in cpp
-        assert 'std::bit_cast<float>' in cpp
-
-
-class TestDeriveScalarCmpk:
-    def test_eq(self):
-        sem = _FakeSem('S_CMPK_EQ_U32', 'scalar_cmpk', 'eq', 'u32', 'compare')
-        block = derive_sema_block(sem)
-        assert block is not None
-        cpp = lower_sema_block(block)
-        assert 'write_scc' in cpp
 
 
 class TestDeriveScalarSopk:
@@ -499,32 +302,11 @@ class TestDeriveScalarSopk:
 
 
 class TestDeriveScalarBitcmp:
-    def test_bitcmp0(self):
-        sem = _FakeSem('S_BITCMP0_B32', 'scalar_bitcmp', 'bitcmp0', 'b32', 'compare')
-        block = derive_sema_block(sem)
-        assert block is not None
-        cpp = lower_sema_block(block)
-        assert 'write_scc' in cpp
-        assert '& 31' in cpp
 
     def test_bitcmp1(self):
         sem = _FakeSem('S_BITCMP1_B32', 'scalar_bitcmp', 'bitcmp1', 'b32', 'compare')
         block = derive_sema_block(sem)
         assert block is not None
-
-    def test_bitcmp_b64_uses_32_bit_index_operand(self):
-        sem = _FakeSem('S_BITCMP0_B64', 'scalar_bitcmp', 'bitcmp0', 'b64', 'compare')
-        block = derive_sema_block(sem)
-        assert block is not None
-        omap = OperandMap.from_operand_names(
-            ['ssrc0', 'ssrc1'], [], block.pragma, 'b64', src_widths={1: 32}
-        )
-        ctx = LoweringContext(exec_model=block.pragma, operand_map=omap)
-        cpp = lower_sema_block(block, ctx)
-        assert 'amdgpu::RegisterAccess(wf).read_scalar64(ssrc0)' in cpp
-        assert 'amdgpu::RegisterAccess(wf).read_scalar(ssrc1)' in cpp
-        assert 'amdgpu::RegisterAccess(wf).read_scalar64(ssrc1)' not in cpp
-        assert '& 63' in cpp
 
 
 class TestDeriveScalarBfe:
@@ -536,11 +318,26 @@ class TestDeriveScalarBfe:
             n.call_name for n in block.body.walk() if n.kind == SemaNodeKind.CALL
         ]
         assert 'util::bfe' in call_names
-        cpp = lower_sema_block(block)
-        assert 'write_scc' in cpp
 
 
 class TestDeriveScalarSaveexec:
+    @staticmethod
+    def lower_saveexec(sem):
+        """Exercise the dedicated emitter that replaces SemaAST lowering."""
+        return gen_scalar_state(
+            ExecuteContext(
+                inst=None,
+                sem=sem,
+                dst_ops=['sdst'],
+                src_ops=['ssrc0'],
+                profile=None,
+                enc_name='ENC_SOP1',
+                is_vop3=False,
+                has_abs=False,
+                arch_name='rdna3_5',
+            )
+        )
+
     def test_and(self):
         sem = _FakeSem('S_AND_SAVEEXEC_B64', 'scalar_saveexec', 'and', 'b64', 'nonzero')
         block = derive_sema_block(sem)
@@ -550,18 +347,12 @@ class TestDeriveScalarSaveexec:
 
     def test_writes_exec_and_scc(self):
         sem = _FakeSem('S_AND_SAVEEXEC_B64', 'scalar_saveexec', 'and', 'b64', 'nonzero')
-        block = derive_sema_block(sem)
-        cpp = lower_sema_block(block)
+        cpp = self.lower_saveexec(sem)
         assert 'wf.exec_raw()' in cpp
         assert 'wf.write_exec(' in cpp
         assert 'write_scc' in cpp
 
-    def test_saves_old_exec(self):
-        sem = _FakeSem('S_AND_SAVEEXEC_B64', 'scalar_saveexec', 'and', 'b64', 'nonzero')
-        block = derive_sema_block(sem)
-        cpp = lower_sema_block(block)
         assert 'write_scalar' in cpp
-        assert 'wf.exec_raw()' in cpp
 
     def test_not1_saveexec_uses_source_and_negated_exec(self):
         sem = _FakeSem(
@@ -571,8 +362,7 @@ class TestDeriveScalarSaveexec:
             'b32',
             'nonzero',
         )
-        block = derive_sema_block(sem)
-        cpp = lower_sema_block(block)
+        cpp = self.lower_saveexec(sem)
         assert 'src & (~old_exec)' in cpp
         assert '(~src) & (~old_exec)' not in cpp
 
@@ -584,8 +374,7 @@ class TestDeriveScalarSaveexec:
             'b32',
             'nonzero',
         )
-        block = derive_sema_block(sem)
-        cpp = lower_sema_block(block)
+        cpp = self.lower_saveexec(sem)
         assert 'src | (~old_exec)' in cpp
         assert '(~src) | old_exec' not in cpp
 
@@ -629,13 +418,6 @@ class TestDeriveVectorMov:
         block = derive_sema_block(sem)
         assert block is not None
         assert block.pragma == ExecModel.VECTOR
-
-    def test_lowers_with_lane_loop(self):
-        sem = _FakeSem('V_MOV_B32', 'vector_mov', data_type='b32')
-        block = derive_sema_block(sem)
-        cpp = lower_sema_block(block)
-        assert 'for (uint32_t lane' in cpp
-        assert 'write_lane' in cpp
 
 
 class TestDeriveVectorMovrel:
@@ -748,7 +530,7 @@ class TestDeriveScalarSplitBarrier:
             ('S_BARRIER_SIGNAL_ISFIRST', 'scalar_barrier_signal', 'signal_isfirst'),
             ('S_BARRIER_INIT', 'scalar_barrier_init', None),
             ('S_BARRIER_JOIN', 'scalar_barrier_join', None),
-            ('S_WAKEUP_BARRIER', 'true_nop', None),
+            ('S_WAKEUP_BARRIER', 'scalar_barrier_wakeup', None),
         ],
     )
     def test_named_barrier_ops_derive_execution_model(
@@ -776,770 +558,150 @@ class TestDeriveVectorUnary:
         all_kinds = {n.kind for n in block.body.walk()}
         assert SemaNodeKind.BITNEG in all_kinds
 
-    def test_sqrt(self):
-        sem = _FakeSem('V_SQRT_F32', 'vector_unary', 'sqrt', 'f32')
-        block = derive_sema_block(sem)
-        cpp = lower_sema_block(block)
-        assert 'sqrt' in cpp
-
     def test_floor(self):
         sem = _FakeSem('V_FLOOR_F32', 'vector_unary', 'floor', 'f32')
         block = derive_sema_block(sem)
         all_kinds = {n.kind for n in block.body.walk()}
         assert SemaNodeKind.FLOOR in all_kinds
 
-    def test_lowers_all(self):
-        for op in [
-            'not',
-            'sqrt',
-            'sin',
-            'cos',
-            'floor',
-            'trunc',
-            'fract',
-            'rcp',
-            'rsq',
-            'log',
-            'bcnt',
-            'ffbl',
-        ]:
-            sem = _FakeSem(f'V_{op.upper()}_F32', 'vector_unary', op, 'f32')
-            block = derive_sema_block(sem)
-            assert block is not None
-            cpp = lower_sema_block(block)
-            assert len(cpp) > 0
-
     @pytest.mark.parametrize(
-        ('name', 'enc', 'op', 'scale'),
+        'name, op',
         [
-            ('V_CVT_NORM_I16_F16', 'ENC_VOP1', 'cvt_norm_i16_f16', '32767.0'),
-            ('V_CVT_NORM_I16_F16', 'ENC_VOP3', 'cvt_norm_i16_f16', '32767.0'),
-            ('V_CVT_NORM_U16_F16', 'ENC_VOP1', 'cvt_norm_u16_f16', '65535.0'),
-            ('V_CVT_NORM_U16_F16', 'ENC_VOP3', 'cvt_norm_u16_f16', '65535.0'),
+            ('V_CVT_NORM_I16_F16', 'cvt_norm_i16_f16'),
+            ('V_CVT_NORM_U16_F16', 'cvt_norm_u16_f16'),
         ],
     )
-    def test_cvt_norm_i16_u16_f16_lowers_to_scaled_saturating_convert(
-        self, name, enc, op, scale
-    ):
+    @pytest.mark.parametrize('enc', ['ENC_VOP1', 'ENC_VOP3'])
+    def test_cvt_norm_f16_retains_semantic_metadata(self, name, op, enc):
         sem = derive_semantics(name, enc)
         assert sem is not None
         assert sem.semantic_class == 'vector_unary'
         assert sem.operation == op
         assert sem.data_type == 'f16'
-
-        block = derive_sema_block(sem)
-        cpp = lower_sema_block(block)
-        assert op not in cpp
-        assert 'util::f16_to_f32' in cpp
-        assert 'std::isnan' in cpp
-        assert 'std::clamp' in cpp
-        assert scale in cpp
-        assert 'util::rndne_scalar' in cpp
-        assert 'static_cast<double>(s)' in cpp
-        assert '-32768' not in cpp
-
-    @pytest.mark.parametrize('suffix', ['I16', 'U16'])
-    @pytest.mark.parametrize('has_abs', [False, True])
-    def test_cvt_norm_i16_u16_f16_modifiers_precede_rounding(self, suffix, has_abs):
-        sem = derive_semantics(f'V_CVT_NORM_{suffix}_F16', 'ENC_VOP3')
-        fields = {'neg', 'clamp', 'omod'}
-        if has_abs:
-            fields.add('abs')
-        block = enrich_block(derive_sema_block(sem), enc_field_names=frozenset(fields))
-        cpp = lower_sema_block(block)
-        assert cpp.index('util::f16_to_f32') < cpp.index('sv = -sv')
-        assert cpp.index('sv = -sv') < cpp.index('util::rndne_scalar')
-        assert ('std::fabs(sv)' in cpp) == has_abs
-        if has_abs:
-            assert cpp.index('std::fabs(sv)') < cpp.index('sv = -sv')
-        assert 'inst_.omod' not in cpp
-        assert 'inst_.clamp' not in cpp
-
-    @pytest.mark.parametrize('suffix', ['I16', 'U16', 'F32'])
-    @pytest.mark.parametrize('has_abs', [False, True])
-    def test_cvt_i16_u16_f32_f16_modifiers_precede_conversion(self, suffix, has_abs):
-        sem = derive_semantics(f'V_CVT_{suffix}_F16', 'ENC_VOP3')
-        fields = {'neg', 'clamp', 'omod'}
-        if has_abs:
-            fields.add('abs')
-        block = enrich_block(derive_sema_block(sem), enc_field_names=frozenset(fields))
-        cpp = lower_sema_block(block)
-        assert cpp.index('util::f16_to_f32') < cpp.index('sv = -sv')
-        assert ('std::fabs(sv)' in cpp) == has_abs
-        if has_abs:
-            assert cpp.index('std::fabs(sv)') < cpp.index('sv = -sv')
-        if suffix == 'F32':
-            assert 'inst_.omod' in cpp
-            assert 'inst_.clamp' in cpp
-            assert 'wf.fp_denorm_mode_f32()' in cpp
-            assert 'wf.fp_denorm_mode_f16_f64()' in cpp
-            assert 'wf.ieee_mode()' in cpp
-        else:
-            assert 'inst_.omod' not in cpp
-            assert 'inst_.clamp' not in cpp
-            assert cpp.index('sv = -sv') < cpp.index('std::isnan(s)')
+        assert derive_sema_block(sem) is not None
 
     @pytest.mark.parametrize('enc', ['ENC_VOP1', 'ENC_VOP3'])
-    def test_cos_bf16_lowers_through_shared_transcendental(self, enc):
+    def test_cos_bf16_metadata(self, enc):
         sem = derive_semantics('V_COS_BF16', enc)
         assert sem is not None
         assert sem.semantic_class == 'vector_unary'
         assert sem.operation == 'cos'
         assert sem.data_type == 'bf16'
 
-        block = derive_sema_block(sem)
-        cpp = lower_sema_block(block)
-        assert 'util::bf16_to_f32' in cpp
-        assert 'amdgpu::transcendental::cos_f32' in cpp
-        assert 'util::f32_to_bf16' in cpp
-        assert 'UnimplementedInst' not in cpp
-
-    @pytest.mark.parametrize(
-        ('name', 'op', 'dtype', 'helper'),
-        [
-            ('V_RCP_BF16', 'rcp', 'bf16', 'amdgpu::transcendental::rcp_f32'),
-            ('V_SQRT_BF16', 'sqrt', 'bf16', 'amdgpu::transcendental::sqrt_f32'),
-            ('V_RSQ_BF16', 'rsq', 'bf16', 'amdgpu::transcendental::rsq_f32'),
-            ('V_LOG_BF16', 'log2', 'bf16', 'amdgpu::transcendental::log_f32'),
-            ('V_EXP_BF16', 'exp2', 'bf16', 'amdgpu::transcendental::exp_f32'),
-            ('V_SIN_BF16', 'sin', 'bf16', 'amdgpu::transcendental::sin_f32'),
-            ('V_TANH_BF16', 'tanh', 'bf16', 'amdgpu::transcendental::tanh_f32'),
-            ('V_TANH_F16', 'tanh', 'f16', 'amdgpu::transcendental::tanh_f32'),
-            ('V_TANH_F32', 'tanh', 'f32', 'amdgpu::transcendental::tanh_f32'),
-        ],
-    )
     @pytest.mark.parametrize('enc', ['ENC_VOP1', 'ENC_VOP3'])
-    def test_bf16_and_tanh_transcendentals_lower_through_shared_helpers(
-        self, enc, name, op, dtype, helper
-    ):
-        sem = derive_semantics(name, enc)
-        assert sem is not None
-        assert sem.semantic_class == 'vector_unary'
-        assert sem.operation == op
-        assert sem.data_type == dtype
-
-        block = derive_sema_block(sem)
-        cpp = lower_sema_block(block)
-        assert helper in cpp
-        if dtype == 'bf16':
-            assert 'util::bf16_to_f32' in cpp
-            assert 'util::f32_to_bf16' in cpp
-        if dtype == 'f16':
-            assert 'util::f16_to_f32' in cpp
-            assert 'util::f32_to_f16' in cpp
-        assert 'UnimplementedInst' not in cpp
-
-    @pytest.mark.parametrize('enc', ['ENC_VOP1', 'ENC_VOP3'])
-    def test_cvt_off_f32_i4_lowers_to_signed_nibble_table(self, enc):
+    def test_cvt_off_f32_i4_metadata(self, enc):
         sem = derive_semantics('V_CVT_OFF_F32_I4', enc)
         assert sem is not None
         assert sem.semantic_class == 'vector_unary'
         assert sem.operation == 'cvt_off_f32_i4'
         assert sem.data_type == 'f32'
 
-        block = derive_sema_block(sem)
-        cpp = lower_sema_block(block)
-        assert '& 0xfu' in cpp
-        assert 'nibble -= 16' in cpp
-        assert '* 0.0625f' in cpp
-        assert 'cvt_off_f32_i4(' not in cpp
-
     @pytest.mark.parametrize(
-        ('name', 'helper'),
+        'name, op',
         [
-            ('V_CVT_F16_FP8', 'util::fp8_e4m3_to_f32'),
-            ('V_CVT_F16_BF8', 'util::bf8_e5m2_to_f32'),
+            ('V_CVT_PK_F32_FP8', 'f32_fp8'),
+            ('V_CVT_PK_F32_BF8', 'f32_bf8'),
+            ('V_CVT_PK_F16_FP8', 'f16_fp8'),
+            ('V_CVT_PK_F16_BF8', 'f16_bf8'),
+            ('V_CVT_PK_FP8_F32', 'fp8_f32'),
+            ('V_CVT_PK_BF8_F32', 'bf8_f32'),
+            ('V_CVT_PK_FP8_F16', 'fp8_f16'),
+            ('V_CVT_PK_BF8_F16', 'bf8_f16'),
         ],
     )
-    @pytest.mark.parametrize('enc', ['ENC_VOP1', 'ENC_VOP3'])
-    def test_cvt_f16_fp8_bf8_lowers_through_f32_to_half(self, enc, name, helper):
-        sem = derive_semantics(name, enc)
-        assert sem is not None
-        assert sem.semantic_class == 'vector_unary'
-        assert sem.operation == name.lower()[2:]
-        assert sem.data_type == 'f16'
-
-        block = derive_sema_block(sem)
-        cpp = lower_sema_block(block)
-        assert helper in cpp
-        assert 'util::f32_to_f16_mode' in cpp
-        assert 'wf.fp16_ovfl()' in cpp
-        assert 'static_cast<uint8_t>' in cpp
-        assert f'{sem.operation}(' not in cpp
+    def test_packed_fp8_conversion_metadata(self, name, op):
+        encodings = (
+            ('ENC_VOP1', 'ENC_VOP3')
+            if name.endswith(('_FP8', '_BF8'))
+            else ('ENC_VOP3',)
+        )
+        for enc in encodings:
+            sem = derive_semantics(name, enc)
+            assert sem is not None
+            assert sem.semantic_class == 'vector_cvt_pk'
+            assert sem.operation == op
 
     @pytest.mark.parametrize(
-        ('name', 'helper'),
+        'name, cls',
         [
-            ('V_CVT_F16_FP8', 'util::fp8_e4m3_to_f32'),
-            ('V_CVT_F16_BF8', 'util::bf8_e5m2_to_f32'),
+            ('V_CVT_PK_BF16_F32', 'vector_cvt_pk_bf16_f32'),
+            ('V_CVT_PK_F16_F32', 'vector_cvt_pk_f16_f32'),
+            ('V_CVT_SR_PK_F16_F32', 'vector_cvt_sr_pk_f16_f32'),
+            ('V_CVT_SR_PK_BF16_F32', 'vector_cvt_sr_pk_bf16_f32'),
+            ('V_CVT_SR_F16_F32', 'vector_cvt_sr_f16_f32'),
+            ('V_CVT_SR_BF16_F32', 'vector_cvt_sr_bf16_f32'),
         ],
     )
-    def test_cvt_f16_fp8_bf8_vop3_uses_opsel_byte_select(self, name, helper):
+    def test_packed_and_stochastic_half_conversion_metadata(self, name, cls):
         sem = derive_semantics(name, 'ENC_VOP3')
         assert sem is not None
-        block = derive_sema_block(sem)
-        ctx = LoweringContext(
-            exec_model=block.pragma,
-            fp8_byte_select='((inst_.opsel & 0x1u) << 1) | ((inst_.opsel & 0x2u) >> 1)',
-        )
+        assert sem.semantic_class == cls
 
-        cpp = lower_sema_block(block, ctx)
-
-        assert helper in cpp
-        assert (
-            '>> ((((inst_.opsel & 0x1u) << 1) | ((inst_.opsel & 0x2u) >> 1)) * 8u)'
-            in cpp
-        )
-        assert '& 0xFFu' in cpp
-
-    def test_cvt_f32_fp8_gfx1250_clamp_selects_e5m3_decode(self):
-        sem = derive_semantics('V_CVT_F32_FP8', 'ENC_VOP3')
-        assert sem is not None
-        block = derive_sema_block(sem)
-        ctx = LoweringContext(
-            exec_model=block.pragma,
-            fp8_byte_select='((inst_.opsel & 0x1u) << 1) | ((inst_.opsel & 0x2u) >> 1)',
-            fp8_decode_e5m3_select='inst_.clamp',
-        )
-
-        cpp = lower_sema_block(block, ctx)
-
-        assert 'inst_.clamp' in cpp
-        assert 'util::fp8_e5m3_to_f32' in cpp
-        assert 'util::fp8_e4m3_to_f32' in cpp
-        assert 'util::f32_to_f16_mode' not in cpp
-
-    def test_cvt_f16_fp8_gfx1250_clamp_selects_e5m3_decode_and_fp16_ovfl(self):
-        sem = derive_semantics('V_CVT_F16_FP8', 'ENC_VOP3')
-        assert sem is not None
-        block = derive_sema_block(sem)
-        ctx = LoweringContext(
-            exec_model=block.pragma,
-            fp8_byte_select='((inst_.opsel & 0x1u) << 1) | ((inst_.opsel & 0x2u) >> 1)',
-            fp8_decode_e5m3_select='inst_.clamp',
-        )
-
-        cpp = lower_sema_block(block, ctx)
-
-        assert 'inst_.clamp' in cpp
-        assert 'util::fp8_e5m3_to_f32' in cpp
-        assert 'util::fp8_e4m3_to_f32' in cpp
-        assert 'util::f32_to_f16_mode' in cpp
-        assert 'wf.fp16_ovfl()' in cpp
-
-    @pytest.mark.parametrize(
-        ('name', 'op', 'helper', 'write_fn', 'needs_f16'),
-        [
-            (
-                'V_CVT_PK_F32_FP8',
-                'f32_fp8',
-                'util::fp8_e4m3_to_f32',
-                'write_lane64',
-                False,
-            ),
-            (
-                'V_CVT_PK_F32_BF8',
-                'f32_bf8',
-                'util::bf8_e5m2_to_f32',
-                'write_lane64',
-                False,
-            ),
-            (
-                'V_CVT_PK_F16_FP8',
-                'f16_fp8',
-                'util::fp8_e4m3_to_f32',
-                'write_lane',
-                True,
-            ),
-            (
-                'V_CVT_PK_F16_BF8',
-                'f16_bf8',
-                'util::bf8_e5m2_to_f32',
-                'write_lane',
-                True,
-            ),
-        ],
-    )
-    @pytest.mark.parametrize('enc', ['ENC_VOP1', 'ENC_VOP3'])
-    def test_cvt_pk_fp8_bf8_unpack_conversions_use_packed_generator(
-        self, enc, name, op, helper, write_fn, needs_f16
-    ):
-        sem = derive_semantics(name, enc)
-        assert sem is not None
-        assert sem.semantic_class == 'vector_cvt_pk'
-        assert sem.operation == op
-
-        cpp = gen_vector_cvt_pk(['vdst'], ['src0'], sem.semantic_class, sem.operation)
-        assert helper in cpp
-        assert 'src_hi' in cpp
-        assert 'packed & 0xFFFFu' in cpp
-        assert 'half & 0xFFu' in cpp
-        assert '(half >> 8) & 0xFFu' in cpp
-        assert write_fn in cpp
-        assert ('util::f32_to_f16_mode(lo, wf.fp16_ovfl())' in cpp) == needs_f16
-        assert ('util::f32_to_f16_mode(hi, wf.fp16_ovfl())' in cpp) == needs_f16
-        assert 'src1' not in cpp
-
-    @pytest.mark.parametrize(
-        ('name', 'op', 'helper', 'needs_src1', 'needs_f16', 'uses_fp16_ovfl'),
-        [
-            (
-                'V_CVT_PK_FP8_F32',
-                'fp8_f32',
-                'util::f32_to_fp8_e4m3_rne_mode',
-                True,
-                False,
-                True,
-            ),
-            (
-                'V_CVT_PK_BF8_F32',
-                'bf8_f32',
-                'util::f32_to_bf8_e5m2_rne_mode',
-                True,
-                False,
-                True,
-            ),
-            (
-                'V_CVT_PK_FP8_F16',
-                'fp8_f16',
-                'util::f32_to_fp8_e4m3_rne',
-                False,
-                True,
-                False,
-            ),
-            (
-                'V_CVT_PK_BF8_F16',
-                'bf8_f16',
-                'util::f32_to_bf8_e5m2_rne',
-                False,
-                True,
-                False,
-            ),
-        ],
-    )
-    def test_cvt_pk_fp8_bf8_output_conversions_use_rne_packing(
-        self, name, op, helper, needs_src1, needs_f16, uses_fp16_ovfl
-    ):
-        sem = derive_semantics(name, 'ENC_VOP3')
-        assert sem is not None
-        assert sem.semantic_class == 'vector_cvt_pk'
-        assert sem.operation == op
-
-        src = ['src0', 'src1'] if needs_src1 else ['src0']
-        cpp = gen_vector_cvt_pk(['vdst'], src, sem.semantic_class, sem.operation)
-        if uses_fp16_ovfl:
-            assert f'{helper}(s0, wf.fp16_ovfl())' in cpp
-            assert f'{helper}(s1, wf.fp16_ovfl())' in cpp
-            assert 'wf.fp16_ovfl()' in cpp
-        else:
-            assert f'{helper}(s0)' in cpp
-            assert f'{helper}(s1)' in cpp
-            assert 'wf.fp16_ovfl()' not in cpp
-        assert 'static_cast<uint32_t>(lo)' in cpp
-        assert 'static_cast<uint32_t>(hi) << 8' in cpp
-        assert 'write_vop3_true16_dst' in cpp
-        assert ('src1' in cpp) == needs_src1
-        assert ('util::f16_to_f32' in cpp) == needs_f16
-
-    def test_gfx1250_cvt_pk_fp8_clamp_selects_e5m3_encoder(self):
-        cpp = gen_vector_cvt_pk(
-            ['vdst'],
-            ['src0', 'src1'],
-            'vector_cvt_pk',
-            'fp8_f32',
-            opsel='inst_.opsel',
-            fp8_format_select='inst_.clamp',
-        )
-
-        assert 'inst_.clamp' in cpp
-        assert 'util::f32_to_fp8_e5m3_rne_mode(s0, wf.fp16_ovfl())' in cpp
-        assert 'util::f32_to_fp8_e4m3_rne_mode(s0, wf.fp16_ovfl())' in cpp
-        assert 'inst_.opsel' in cpp
-
-    def test_gfx1250_cvt_pk_fp8_f16_clamp_selects_e5m3_without_fp16_ovfl(self):
-        cpp = gen_vector_cvt_pk(
-            ['vdst'],
-            ['src0'],
-            'vector_cvt_pk',
-            'fp8_f16',
-            opsel='inst_.opsel',
-            fp8_format_select='inst_.clamp',
-        )
-
-        assert 'inst_.clamp' in cpp
-        assert 'util::f32_to_fp8_e5m3_rne(s0)' in cpp
-        assert 'util::f32_to_fp8_e4m3_rne(s0)' in cpp
-        assert 'wf.fp16_ovfl()' not in cpp
-        assert 'inst_.opsel' in cpp
-
-    def test_gfx1250_cvt_sr_fp8_clamp_selects_e5m3_encoder(self):
-        ctx = SimpleNamespace(
-            op='sr_fp8_f32',
-            dst_ops=['vdst'],
-            src_ops=['src0', 'src1'],
-            is_vop3=True,
-            enc_field_names={'opsel'},
-            encoding_map=None,
-            enc_name='',
-            arch_name='cdna5',
-        )
-
-        cpp = gen_cvt_fp8(ctx)
-
-        assert 'inst_.clamp' in cpp
-        assert 'util::f32_to_fp8_e5m3_sr_mode(s0, seed, wf.fp16_ovfl())' in cpp
-        assert 'util::f32_to_fp8_e4m3_sr_mode(s0, seed, wf.fp16_ovfl())' in cpp
-        assert 'inst_.opsel' in cpp
-
-    def test_gfx1250_cvt_sr_fp8_f16_clamp_selects_e5m3_encoder(self):
-        cpp = gen_vector_cvt_pk(
-            ['vdst'],
-            ['src0', 'src1'],
-            'vector_cvt_sr_fp8_f16',
-            None,
-            opsel='inst_.opsel',
-            fp8_format_select='inst_.clamp',
-        )
-
-        assert 'read_vop3_true16_src(src0, wf, lane, inst_.opsel, 0)' in cpp
-        assert 'inst_.clamp' in cpp
-        assert 'util::f32_to_fp8_e5m3_sr(s0, seed)' in cpp
-        assert 'util::f32_to_fp8_e4m3_sr(s0, seed)' in cpp
-        assert 'wf.fp16_ovfl()' not in cpp
-
-    def test_gfx1250_cvt_sr_bf8_f16_does_not_thread_fp16_ovfl(self):
-        cpp = gen_vector_cvt_pk(
-            ['vdst'],
-            ['src0', 'src1'],
-            'vector_cvt_sr_bf8_f16',
-            None,
-            opsel='inst_.opsel',
-        )
-
-        assert 'util::f32_to_bf8_e5m2_sr(s0, seed)' in cpp
-        assert 'wf.fp16_ovfl()' not in cpp
-
-    def test_cvt_pk_bf16_f32_uses_rne_packing(self):
-        sem = derive_semantics('V_CVT_PK_BF16_F32', 'ENC_VOP3')
-        assert sem is not None
-        assert sem.semantic_class == 'vector_cvt_pk_bf16_f32'
-
-        cpp = gen_vector_cvt_pk(
-            ['vdst'], ['src0', 'src1'], sem.semantic_class, sem.operation
-        )
-        assert 'util::f32_to_bf16_rne_mode(s0, wf.fp16_ovfl())' in cpp
-        assert 'util::f32_to_bf16_rne_mode(s1, wf.fp16_ovfl())' in cpp
-        assert 'util::f32_to_bf16(s' not in cpp
-        assert 'lo | (hi << 16)' in cpp
-
-    def test_cvt_pk_f16_f32_threads_fp16_ovfl(self):
-        sem = derive_semantics('V_CVT_PK_F16_F32', 'ENC_VOP3')
-        assert sem is not None
-        assert sem.semantic_class == 'vector_cvt_pk_f16_f32'
-
-        cpp = gen_vector_cvt_pk(
-            ['vdst'], ['src0', 'src1'], sem.semantic_class, sem.operation
-        )
-        assert 'util::f32_to_f16_mode(s0, wf.fp16_ovfl())' in cpp
-        assert 'util::f32_to_f16_mode(s1, wf.fp16_ovfl())' in cpp
-
-    def test_cvt_f16_f32_lowering_threads_fp16_ovfl(self):
+    def test_cvt_f16_f32_metadata(self):
         sem = derive_semantics('V_CVT_F16_F32', 'ENC_VOP3')
         assert sem is not None
         assert sem.operation == 'cvt'
         assert sem.data_type == 'f16_f32'
 
-        block = derive_sema_block(sem)
-        cpp = lower_sema_block(block)
-        assert 'util::f32_to_f16_mode' in cpp
-        assert 'wf.fp16_ovfl()' in cpp
-        assert 'util::f32_to_f16(std::bit_cast<float>' not in cpp
-
-    def test_cvt_sr_pk_f16_bf16_f32_threads_fp16_ovfl(self):
-        for name, helper in (
-            ('V_CVT_SR_PK_F16_F32', 'util::f32_to_f16_sr_mode'),
-            ('V_CVT_SR_PK_BF16_F32', 'util::f32_to_bf16_sr_mode'),
-        ):
-            sem = derive_semantics(name, 'ENC_VOP3')
-            assert sem is not None
-
-            cpp = gen_vector_cvt_pk(
-                ['vdst'], ['src0', 'src1', 'src2'], sem.semantic_class, sem.operation
-            )
-            assert f'{helper}(s0, seed_lo, wf.fp16_ovfl())' in cpp
-            assert f'{helper}(s1, seed_hi, wf.fp16_ovfl())' in cpp
-
-    def test_cvt_sr_f16_bf16_f32_reads_seed_and_threads_fp16_ovfl(self):
-        for name, helper in (
-            ('V_CVT_SR_F16_F32', 'util::f32_to_f16_sr_mode'),
-            ('V_CVT_SR_BF16_F32', 'util::f32_to_bf16_sr_mode'),
-        ):
-            sem = derive_semantics(name, 'ENC_VOP3')
-            assert sem is not None
-
-            cpp = gen_vector_cvt_pk(
-                ['vdst'], ['src0', 'src1'], sem.semantic_class, sem.operation
-            )
-            assert (
-                'uint32_t seed = amdgpu::RegisterAccess(wf).read_lane(src1, lane);'
-                in cpp
-            )
-            assert f'{helper}(s0, seed, wf.fp16_ovfl())' in cpp
-            assert 'write_vop3_true16_dst(vdst, wf, lane, 0u, result)' in cpp
-            assert 'write_lane(vdst, lane, static_cast<uint32_t>' not in cpp
-
     @pytest.mark.parametrize(
-        ('name', 'op', 'decode_helper', 'encode_helper'),
+        ('name', 'op'),
         [
-            (
-                'V_CVT_SCALE_PK16_BF16_BF6',
-                'unpack_pk16_bf16_bf6',
-                'util::bf6_e3m2_to_f32',
-                'util::f32_to_bf16_rne_mode',
-            ),
-            (
-                'V_CVT_SCALE_PK8_F32_FP4',
-                'unpack_pk8_f32_fp4',
-                'util::fp4_e2m1_to_f32',
-                'std::bit_cast<uint32_t>',
-            ),
+            ('V_CVT_SCALE_PK16_BF16_BF6', 'unpack_pk16_bf16_bf6'),
+            ('V_CVT_SCALE_PK8_F32_FP4', 'unpack_pk8_f32_fp4'),
         ],
     )
-    def test_cvt_scale_unpack_conversions_use_scaled_generator(
-        self, name, op, decode_helper, encode_helper
-    ):
+    def test_cvt_scale_unpack_semantics(self, name, op):
         sem = derive_semantics(name, 'ENC_VOP3')
         assert sem is not None
         assert sem.semantic_class == 'vector_cvt_scale'
         assert sem.operation == op
 
-        cpp = gen_vector_cvt_scale(
-            ['vdst'], ['src0', 'src1'], sem.semantic_class, sem.operation
-        )
-        assert decode_helper in cpp
-        if encode_helper.endswith('_mode'):
-            assert (
-                f'{encode_helper}(read_scaled_src(index) * scale, wf.fp16_ovfl())'
-                in cpp
-            )
-        else:
-            assert encode_helper in cpp
-        assert 'util::e8m0_to_f32' in cpp
-        assert '((inst_.opsel & 0x3u) * 8u)' in cpp
-        assert (
-            'std::bit_cast<float>(amdgpu::RegisterAccess(wf).read_lane(src1, lane))'
-            not in cpp
-        )
-        assert 'read_scaled_src(index) * scale' in cpp
-        assert 'Isa::resolved_vgpr_offset' in cpp
-        assert 'write_vgpr_region' in cpp
-        assert 'dst_region.set_lane' in cpp
-
     @pytest.mark.parametrize(
-        ('name', 'op', 'read_helper', 'encode_helper'),
+        ('name', 'op'),
         [
-            (
-                'V_CVT_SCALEF32_PK16_BF6_BF16',
-                'pack_pk16_bf6_bf16',
-                'util::bf16_to_f32',
-                'util::f32_to_bf6_e3m2_rne',
-            ),
-            (
-                'V_CVT_SCALEF32_PK8_FP4_F32',
-                'pack_pk8_fp4_f32',
-                'std::bit_cast<float>',
-                'util::f32_to_fp4_e2m1_rne',
-            ),
-            (
-                'V_CVT_SCALEF32_PK8_FP8_F32',
-                'pack_pk8_fp8_f32',
-                'std::bit_cast<float>',
-                'util::f32_to_fp8_e4m3_rne_mode',
-            ),
-            (
-                'V_CVT_SCALEF32_PK8_BF8_F32',
-                'pack_pk8_bf8_f32',
-                'std::bit_cast<float>',
-                'util::f32_to_bf8_e5m2_rne_mode',
-            ),
+            ('V_CVT_SCALEF32_PK16_BF6_BF16', 'pack_pk16_bf6_bf16'),
+            ('V_CVT_SCALEF32_PK8_FP4_F32', 'pack_pk8_fp4_f32'),
+            ('V_CVT_SCALEF32_PK8_FP8_F32', 'pack_pk8_fp8_f32'),
+            ('V_CVT_SCALEF32_PK8_BF8_F32', 'pack_pk8_bf8_f32'),
         ],
     )
-    def test_cvt_scalef32_pack_conversions_use_scaled_generator(
-        self, name, op, read_helper, encode_helper
-    ):
+    def test_cvt_scale_pack_semantics(self, name, op):
         sem = derive_semantics(name, 'ENC_VOP3')
         assert sem is not None
         assert sem.semantic_class == 'vector_cvt_scale'
         assert sem.operation == op
 
-        cpp = gen_vector_cvt_scale(
-            ['vdst'], ['src0', 'src1'], sem.semantic_class, sem.operation
-        )
-        assert read_helper in cpp
-        if encode_helper.endswith('_mode'):
-            assert f'{encode_helper}(value, wf.fp16_ovfl())' in cpp
-        else:
-            assert encode_helper in cpp
-        assert (
-            'std::bit_cast<float>(amdgpu::RegisterAccess(wf).read_lane(src1, lane))'
-            in cpp
-        )
-        assert 'util::e8m0_to_f32' not in cpp
-        assert 'pack_scaled_dst(index' in cpp
-        assert 'read_scaled_input(index) / scale' in cpp
-        assert 'Isa::resolved_vgpr_offset' in cpp
-        assert 'read_vgpr_region' in cpp
-        assert 'write_vgpr_region' in cpp
-
     @pytest.mark.parametrize(
-        ('name', 'op', 'read_helper', 'encode_helper'),
+        ('name', 'op'),
         [
-            (
-                'V_CVT_SCALEF32_SR_PK8_FP8_F32',
-                'sr_pack_pk8_fp8_f32',
-                'std::bit_cast<float>(src_words[index])',
-                'util::f32_to_fp8_e4m3_sr_mode',
-            ),
-            (
-                'V_CVT_SCALEF32_SR_PK8_FP8_F16',
-                'sr_pack_pk8_fp8_f16',
-                'util::f16_to_f32',
-                'util::f32_to_fp8_e4m3_sr_mode',
-            ),
-            (
-                'V_CVT_SCALEF32_SR_PK8_FP8_BF16',
-                'sr_pack_pk8_fp8_bf16',
-                'util::bf16_to_f32',
-                'util::f32_to_fp8_e4m3_sr_mode',
-            ),
-            (
-                'V_CVT_SCALEF32_SR_PK8_BF8_F32',
-                'sr_pack_pk8_bf8_f32',
-                'std::bit_cast<float>(src_words[index])',
-                'util::f32_to_bf8_e5m2_sr_mode',
-            ),
-            (
-                'V_CVT_SCALEF32_SR_PK8_BF8_F16',
-                'sr_pack_pk8_bf8_f16',
-                'util::f16_to_f32',
-                'util::f32_to_bf8_e5m2_sr_mode',
-            ),
-            (
-                'V_CVT_SCALEF32_SR_PK8_BF8_BF16',
-                'sr_pack_pk8_bf8_bf16',
-                'util::bf16_to_f32',
-                'util::f32_to_bf8_e5m2_sr_mode',
-            ),
+            ('V_CVT_SCALEF32_SR_PK8_FP8_F32', 'sr_pack_pk8_fp8_f32'),
+            ('V_CVT_SCALEF32_SR_PK8_FP8_F16', 'sr_pack_pk8_fp8_f16'),
+            ('V_CVT_SCALEF32_SR_PK8_FP8_BF16', 'sr_pack_pk8_fp8_bf16'),
+            ('V_CVT_SCALEF32_SR_PK8_BF8_F32', 'sr_pack_pk8_bf8_f32'),
+            ('V_CVT_SCALEF32_SR_PK8_BF8_F16', 'sr_pack_pk8_bf8_f16'),
+            ('V_CVT_SCALEF32_SR_PK8_BF8_BF16', 'sr_pack_pk8_bf8_bf16'),
         ],
     )
-    def test_cvt_scalef32_sr_pack_fp8_bf8_threads_fp16_ovfl(
-        self, name, op, read_helper, encode_helper
-    ):
+    def test_cvt_scalef32_sr_pack_fp8_bf8_semantics(self, name, op):
         sem = derive_semantics(name, 'ENC_VOP3')
         assert sem is not None
         assert sem.semantic_class == 'vector_cvt_scale'
         assert sem.operation == op
 
-        cpp = gen_vector_cvt_scale(
-            ['vdst'], ['src0', 'src1', 'src2'], sem.semantic_class, sem.operation
-        )
-        assert read_helper in cpp
-        assert f'{encode_helper}(value, seed, wf.fp16_ovfl())' in cpp
-        assert 'seed = util::prng_advance(seed)' in cpp
-        assert 'read_scaled_input(index) / scale' in cpp
-
     @pytest.mark.parametrize(
-        ('name', 'op', 'read_helper', 'encode_helper'),
+        ('name', 'op'),
         [
-            (
-                'V_CVT_SCALEF32_SR_FP8_F16',
-                'sr_fp8_f16',
-                'util::f16_to_f32',
-                'util::f32_to_fp8_e4m3_sr_mode',
-            ),
-            (
-                'V_CVT_SCALEF32_SR_FP8_BF16',
-                'sr_fp8_bf16',
-                'util::bf16_to_f32',
-                'util::f32_to_fp8_e4m3_sr_mode',
-            ),
-            (
-                'V_CVT_SCALEF32_SR_BF8_F16',
-                'sr_bf8_f16',
-                'util::f16_to_f32',
-                'util::f32_to_bf8_e5m2_sr_mode',
-            ),
-            (
-                'V_CVT_SCALEF32_SR_BF8_BF16',
-                'sr_bf8_bf16',
-                'util::bf16_to_f32',
-                'util::f32_to_bf8_e5m2_sr_mode',
-            ),
+            ('V_CVT_SCALEF32_SR_FP8_F16', 'sr_fp8_f16'),
+            ('V_CVT_SCALEF32_SR_FP8_BF16', 'sr_fp8_bf16'),
+            ('V_CVT_SCALEF32_SR_BF8_F16', 'sr_bf8_f16'),
+            ('V_CVT_SCALEF32_SR_BF8_BF16', 'sr_bf8_bf16'),
         ],
     )
-    def test_cvt_scalef32_sr_single_fp8_bf8_threads_fp16_ovfl(
-        self, name, op, read_helper, encode_helper
-    ):
+    def test_cvt_scalef32_sr_single_fp8_bf8_semantics(self, name, op):
         sem = derive_semantics(name, 'ENC_VOP3')
         assert sem is not None
         assert sem.semantic_class == 'cvt_scalef32'
         assert sem.operation == op
-
-        cpp = gen_cvt_scalef32(
-            SimpleNamespace(
-                op=op,
-                dst_ops=['vdst'],
-                src_ops=['src0', 'src1', 'src2'],
-                arch_name='cdna4',
-            )
-        )
-
-        assert read_helper in cpp
-        assert f'{encode_helper}(scaled, seed, wf.fp16_ovfl())' in cpp
-        assert 'uint32_t seed = amdgpu::RegisterAccess(wf).read_lane(src1, lane)' in cpp
-        assert (
-            'double scale = std::ldexp(1.0, static_cast<int>(biased_exp) - 127)' in cpp
-        )
-        assert 'uint32_t dst_byte = (inst_.op_sel >> 2) & 0x3' in cpp
-
-    def test_gfx1250_cvt_scalef32_pack_fp8_threads_fp16_ovfl(self):
-        sem = derive_semantics('V_CVT_SCALEF32_PK8_FP8_F32', 'ENC_VOP3')
-        assert sem is not None
-
-        cpp = gen_vector_cvt_scale(
-            ['vdst'],
-            ['src0', 'src1'],
-            sem.semantic_class,
-            sem.operation,
-            arch_name='cdna5',
-        )
-        assert 'util::f32_to_fp8_e4m3_rne_mode(value, wf.fp16_ovfl())' in cpp
-
-    @pytest.mark.parametrize(
-        ('op', 'helper'),
-        [
-            ('f16_fp8', 'util::f32_to_f16_mode'),
-            ('pk_bf16_fp8', 'util::f32_to_bf16_rne_mode'),
-            ('pk32_f16_fp6', 'util::f32_to_f16_mode'),
-            ('pk32_bf16_fp6', 'util::f32_to_bf16_rne_mode'),
-        ],
-    )
-    def test_cvt_scalef32_widen_f16_bf16_destinations_thread_fp16_ovfl(
-        self, op, helper
-    ):
-        cpp = gen_cvt_scalef32(
-            SimpleNamespace(
-                op=op,
-                dst_ops=['vdst'],
-                src_ops=['src0', 'src1'],
-                arch_name='cdna4',
-            )
-        )
-
-        assert helper in cpp
-        assert 'wf.fp16_ovfl()' in cpp
-        if helper == 'util::f32_to_bf16_rne_mode':
-            assert 'util::f32_to_bf16(' not in cpp
 
 
 class TestDerivePseudoScalarUnary:
@@ -1568,19 +730,6 @@ class TestDerivePseudoScalarUnary:
         assert block is not None
         assert block.pragma == ExecModel.SCALAR
 
-        cpp = lower_sema_block(block)
-        assert 'wf.exec()' not in cpp
-        assert 'if (exec != 0)' not in cpp
-        assert 'for (uint32_t lane = 0' not in cpp
-        assert 'write_scalar' in cpp
-        assert (
-            'amdgpu::transcendental::execute_pseudo_f16'
-            if name.endswith('_F16')
-            else 'amdgpu::pseudo_scalar::execute_f32'
-        ) in cpp
-        assert 'wf.fp_round_mode_' in cpp
-        assert 'wf.fp_denorm_mode_' in cpp
-
 
 class TestDeriveVectorBinop:
     def test_add_f32(self):
@@ -1596,6 +745,29 @@ class TestDeriveVectorBinop:
         all_kinds = {n.kind for n in block.body.walk()}
         assert SemaNodeKind.SUB in all_kinds
 
+    @pytest.mark.parametrize('dtype', ['f16', 'f32'])
+    @pytest.mark.parametrize(
+        ('op', 'negated'), [('sub', 1), ('subrev', 0), ('rsub', 0)]
+    )
+    def test_float_subtraction_adds_negated_subtrahend(
+        self, dtype: str, op: str, negated: int
+    ):
+        sem = _FakeSem(f'V_{op.upper()}_{dtype.upper()}', 'vector_binop', op, dtype)
+        block = derive_sema_block(sem)
+        assert block is not None
+
+        # Sources stay in operand order, so two NaNs return src0's, as for ADD.
+        rhs = block.body.children[1]
+        assert rhs.kind == SemaNodeKind.ADD
+        assert SemaNodeKind.SUB not in {n.kind for n in rhs.walk()}
+        assert [c.kind == SemaNodeKind.UMINUS for c in rhs.children] == [
+            i == negated for i in range(2)
+        ]
+        operands = [
+            c.children[0] if c.kind == SemaNodeKind.UMINUS else c for c in rhs.children
+        ]
+        assert [c.children[0].children[1].lit_value for c in operands] == ['0', '1']
+
     def test_signed_add_sub_use_unsigned_operands_to_avoid_ub(self):
         ops = [
             ('add', SemaNodeKind.ADD, ('0', '1')),
@@ -1604,10 +776,10 @@ class TestDeriveVectorBinop:
             ('rsub', SemaNodeKind.SUB, ('1', '0')),
         ]
         dtypes = [
-            ('i16', SemaType('I', 16), SemaType('U', 16), 'int16_t'),
-            ('i32', SemaType.I32, SemaType.U32, 'int32_t'),
+            ('i16', SemaType('I', 16), SemaType('U', 16)),
+            ('i32', SemaType.I32, SemaType.U32),
         ]
-        for dtype, signed_ty, unsigned_ty, cpp_type in dtypes:
+        for dtype, signed_ty, unsigned_ty in dtypes:
             for op, kind, operand_order in ops:
                 sem = _FakeSem(
                     f'V_{op.upper()}_{dtype.upper()}', 'vector_binop', op, dtype
@@ -1624,79 +796,11 @@ class TestDeriveVectorBinop:
                     operand_order
                 )
 
-                cpp = lower_sema_block(block)
-                assert (
-                    f'static_cast<{cpp_type}>(amdgpu::RegisterAccess(wf).read_lane(inst.src0, lane))'
-                    not in cpp
-                )
-                assert (
-                    f'static_cast<{cpp_type}>(amdgpu::RegisterAccess(wf).read_lane(inst.src1, lane))'
-                    not in cpp
-                )
-
-    @pytest.mark.parametrize(
-        'op,dtype,expected',
-        [
-            ('add', 'u32', 'vop3_integer_add<uint32_t>'),
-            ('sub', 'u32', 'vop3_integer_sub<uint32_t>'),
-            ('subrev', 'u32', 'vop3_integer_sub<uint32_t>'),
-            ('add', 'i32', 'vop3_integer_add<int32_t>'),
-            ('sub', 'i32', 'vop3_integer_sub<int32_t>'),
-            ('add', 'u16', 'vop3_integer_add<uint16_t>'),
-            ('sub', 'i16', 'vop3_integer_sub<int16_t>'),
-            ('add', 'u64', 'vop3_integer_add<uint64_t>'),
-            ('sub', 'u64', 'vop3_integer_sub<uint64_t>'),
-        ],
-    )
-    def test_vop3_integer_clamp_saturates_before_narrowing(self, op, dtype, expected):
-        sem = _FakeSem(f'V_{op.upper()}_{dtype.upper()}', 'vector_binop', op, dtype)
-        block = derive_sema_block(sem)
-        ctx = LoweringContext(
-            exec_model=block.pragma,
-            integer_saturation_dtype=dtype,
-        )
-
-        cpp = lower_sema_block(block, ctx)
-
-        assert 'inst_.clamp' in cpp
-        assert expected in cpp
-
-    @pytest.mark.parametrize(
-        'name,op,dtype,helper',
-        [
-            ('V_MUL_I32_I24', 'mul', 'i24', 'vop3_integer_mul<int32_t, 24>'),
-            ('V_MUL_U32_U24', 'mul', 'u24', 'vop3_integer_mul<uint32_t, 24>'),
-            ('V_MAD_I32_I24', 'mad', 'i24', 'vop3_integer_mad<int32_t, 24>'),
-            ('V_MAD_U32_U24', 'mad', 'u24', 'vop3_integer_mad<uint32_t, 24>'),
-        ],
-    )
-    def test_vop3_integer_mul_mad_use_exact_saturating_intermediate(
-        self, name, op, dtype, helper
-    ):
-        sem_class = 'vector_binop' if op == 'mul' else 'vector_ternary'
-        sem = _FakeSem(name, sem_class, op, dtype)
-        block = derive_sema_block(sem)
-        cpp = lower_sema_block(
-            block,
-            LoweringContext(exec_model=block.pragma, integer_saturation_dtype=dtype),
-        )
-
-        assert helper in cpp
-        assert 'inst_.clamp' in cpp
-
     def test_lshlrev(self):
         sem = _FakeSem('V_LSHLREV_B32', 'vector_binop', 'lshlrev', 'b32')
         block = derive_sema_block(sem)
         all_kinds = {n.kind for n in block.body.walk()}
         assert SemaNodeKind.SHL in all_kinds
-
-    def test_i24_mul_lowers_through_unsigned_helper(self):
-        sem = _FakeSem('V_MUL_I32_I24', 'vector_binop', 'mul_i24', 'i24')
-        block = derive_sema_block(sem)
-        cpp = lower_sema_block(block)
-
-        assert '::rocjitsu::amdgpu::mul_i24_u32' in cpp
-        assert 'a * b' not in cpp
 
     def test_min_max_use_call(self):
         for op in ['min', 'max']:
@@ -1705,7 +809,7 @@ class TestDeriveVectorBinop:
             call_names = [
                 n.call_name for n in block.body.walk() if n.kind == SemaNodeKind.CALL
             ]
-            assert f'std::f{op}' in call_names
+            assert f'float_minmax_legacy_{op}' in call_names
         for op in ['min', 'max']:
             sem = _FakeSem(f'V_{op.upper()}_I32', 'vector_binop', op, 'i32')
             block = derive_sema_block(sem)
@@ -1713,30 +817,6 @@ class TestDeriveVectorBinop:
                 n.call_name for n in block.body.walk() if n.kind == SemaNodeKind.CALL
             ]
             assert f'std::{op}' in call_names
-
-    def test_lowers_all(self):
-        for op in [
-            'add',
-            'sub',
-            'subrev',
-            'mul',
-            'and',
-            'or',
-            'xor',
-            'shl',
-            'shr',
-            'lshlrev',
-            'lshrrev',
-            'ashrrev',
-            'min',
-            'max',
-            'ldexp',
-        ]:
-            sem = _FakeSem(f'V_{op.upper()}_F32', 'vector_binop', op, 'f32')
-            block = derive_sema_block(sem)
-            assert block is not None
-            cpp = lower_sema_block(block)
-            assert 'for (uint32_t lane' in cpp
 
 
 class TestDeriveVectorTernary:
@@ -1754,118 +834,31 @@ class TestDeriveVectorTernary:
         assert SemaNodeKind.MUL in all_kinds
         assert SemaNodeKind.ADD in all_kinds
 
-    def test_lowers_to_mode_aware_fma(self):
-        sem = _FakeSem('V_FMA_F32', 'vector_ternary', 'fma', 'f32')
-        block = derive_sema_block(sem)
-        cpp = lower_sema_block(block)
-        assert 'fp_mode::Arithmetic::FMA' in cpp
-
-    def test_add_minmax_i32_u32_intrinsically_saturates_add_before_selection(self):
+    def test_add_minmax_metadata(self):
         cases = [
-            ('V_ADD_MAX_I32', 'add_max', 'i32', 'std::max'),
-            ('V_ADD_MAX_U32', 'add_max', 'u32', 'std::max'),
-            ('V_ADD_MIN_I32', 'add_min', 'i32', 'std::min'),
-            ('V_ADD_MIN_U32', 'add_min', 'u32', 'std::min'),
+            ('V_ADD_MAX_I32', 'add_max', 'i32'),
+            ('V_ADD_MAX_U32', 'add_max', 'u32'),
+            ('V_ADD_MIN_I32', 'add_min', 'i32'),
+            ('V_ADD_MIN_U32', 'add_min', 'u32'),
         ]
-        for name, op, dtype, clamp_fn in cases:
+        for name, op, dtype in cases:
             sem = derive_semantics(name, 'ENC_VOP3')
             assert sem is not None
             assert sem.semantic_class == 'vector_ternary'
             assert sem.operation == op
             assert sem.data_type == dtype
 
-            block = derive_sema_block(sem)
-            cpp = lower_sema_block(
-                block,
-                LoweringContext(
-                    exec_model=ExecModel.VECTOR,
-                    integer_saturation_dtype=dtype,
-                ),
-            )
-            select_max = 'true' if clamp_fn == 'std::max' else 'false'
-            assert f'vop3_integer_add_minmax<' in cpp
-            assert f', {select_max}>' in cpp
-            assert 'inst_.clamp' not in cpp
-
-    def test_ashr_pk_i8_u8_i32_packs_shifted_saturated_bytes(self):
+    def test_ashr_pk_metadata(self):
         cases = [
-            ('V_ASHR_PK_I8_I32', 'ashr_pk_i8_i32', '-128', '127'),
-            ('V_ASHR_PK_U8_I32', 'ashr_pk_u8_i32', '0', '255'),
+            ('V_ASHR_PK_I8_I32', 'ashr_pk_i8_i32'),
+            ('V_ASHR_PK_U8_I32', 'ashr_pk_u8_i32'),
         ]
-        for name, op, clamp_lo, clamp_hi in cases:
+        for name, op in cases:
             sem = derive_semantics(name, 'ENC_VOP3')
             assert sem is not None
             assert sem.semantic_class == 'vector_ternary'
             assert sem.operation == op
             assert sem.data_type == 'b32'
-
-            block = derive_sema_block(sem)
-            cpp = lower_sema_block(block)
-            assert 'static_cast<int32_t>(src)' in cpp
-            assert 'shift = static_cast<uint32_t>' in cpp
-            assert f'static_cast<int32_t>({clamp_lo})' in cpp
-            assert f'static_cast<int32_t>({clamp_hi})' in cpp
-            assert 'return pack(' in cpp
-            assert '| (pack(' in cpp
-            assert ' << 8);' in cpp
-            assert f'{op}(' not in cpp
-
-    def test_lshl_add_lowers_through_masked_helper(self):
-        sem = _FakeSem('V_LSHL_ADD_U32', 'vector_ternary', 'lshl_add', 'u32')
-        block = derive_sema_block(sem)
-        cpp = lower_sema_block(block)
-
-        assert '::rocjitsu::amdgpu::lshl_masked' in cpp
-        assert (
-            'amdgpu::RegisterAccess(wf).read_lane(inst.src0, lane) << amdgpu::RegisterAccess(wf).read_lane(inst.src1, lane)'
-            not in cpp
-        )
-
-    def test_i24_mad_lowers_through_unsigned_helper(self):
-        sem = _FakeSem('V_MAD_I32_I24', 'vector_ternary', 'mad_i24', 'i24')
-        block = derive_sema_block(sem)
-        cpp = lower_sema_block(block)
-
-        assert '::rocjitsu::amdgpu::mad_i24_u32' in cpp
-        assert 'a * b' not in cpp
-
-    def test_u16_mad_widens_before_multiply(self):
-        sem = _FakeSem('V_MAD_LEGACY_U16', 'vector_ternary', 'mad', 'u16')
-        block = derive_sema_block(sem)
-        cpp = lower_sema_block(block)
-        assert '::rocjitsu::amdgpu::mad_lo_u16' in cpp
-        assert 'static_cast<uint32_t>(static_cast<uint16_t>(' in cpp
-        assert (
-            'static_cast<uint32_t>(static_cast<uint16_t>(static_cast<uint32_t>('
-            not in cpp
-        )
-        assert (
-            'static_cast<uint16_t>(amdgpu::RegisterAccess(wf).read_lane(inst.src0, lane)) *'
-            not in cpp
-        )
-        assert (
-            'static_cast<uint16_t>(amdgpu::RegisterAccess(wf).read_lane(inst.src1, lane))'
-            not in cpp
-        )
-        assert (
-            'static_cast<uint16_t>(amdgpu::RegisterAccess(wf).read_lane(inst.src2, lane))'
-            not in cpp
-        )
-        compact_cpp = ''.join(cpp.split())
-        assert (
-            '::rocjitsu::amdgpu::mad_lo_u16('
-            'amdgpu::RegisterAccess(wf).read_lane(inst.src0,lane),'
-            'amdgpu::RegisterAccess(wf).read_lane(inst.src1,lane),'
-            'amdgpu::RegisterAccess(wf).read_lane(inst.src2,lane))' in compact_cpp
-        )
-
-    def test_signed_bfe_keeps_braced_one_literal(self):
-        sem = _FakeSem('V_BFE_I32', 'vector_ternary', 'bfe_i', 'i32')
-        block = derive_sema_block(sem)
-        cpp = lower_sema_block(block)
-
-        assert 'uint32_t{1}' in cpp
-        assert 'uint32_tstatic_cast' not in cpp
 
 
 class TestDeriveVectorCmp:
@@ -1886,40 +879,6 @@ class TestDeriveVectorCmp:
             sem = _FakeSem(f'V_CMP_{op.upper()}_F32', 'vector_cmp', op, 'f32')
             block = derive_sema_block(sem)
             assert block is not None
-
-    def test_true16_cmp_lowering_selects_sources_and_writes_wave32_mask(self):
-        sem = _FakeSem('V_CMP_LT_I16', 'vector_cmp', 'lt', 'i16')
-        block = derive_sema_block(sem)
-        assert block is not None
-        omap = OperandMap(
-            src_bindings={
-                0: OperandBinding('src0', RegClass.VGPR, 32),
-                1: OperandBinding('src1', RegClass.VGPR, 32),
-            },
-            dst_bindings={0: OperandBinding('vdst', RegClass.SGPR, 64)},
-        )
-        ctx = LoweringContext(
-            exec_model=ExecModel.VECTOR,
-            operand_map=omap,
-            true16_src_selects={
-                0: 'inst_.opsel & 0x1u',
-                1: 'inst_.opsel & 0x2u',
-            },
-            clear_false_lane_mask_writes=False,
-        )
-
-        cpp = lower_sema_block(block, ctx)
-
-        assert (
-            '((inst_.opsel & 0x1u) != 0 ? (amdgpu::RegisterAccess(wf).read_lane(src0, lane) >> 16)'
-            in cpp
-        )
-        assert (
-            '((inst_.opsel & 0x2u) != 0 ? (amdgpu::RegisterAccess(wf).read_lane(src1, lane) >> 16)'
-            in cpp
-        )
-        assert 'vcc &= ~(1ULL << lane)' not in cpp
-        assert 'amdgpu::write_wave_mask_scalar(vdst, wf, vcc);' in cpp
 
 
 class TestDeriveVectorCmpx:
@@ -1964,33 +923,6 @@ class TestDeriveVectorAddCo:
             n.call_name for n in block.body.walk() if n.kind == SemaNodeKind.CALL
         }
         assert 'sub_co' in call_names
-
-    @pytest.mark.parametrize(
-        ('operation', 'expected'),
-        [
-            ('add', 'inst_.clamp && w > 0xFFFFFFFFULL ? UINT32_MAX'),
-            ('sub', 'inst_.clamp && a < b ? 0u'),
-            ('rsub', 'inst_.clamp && a < b ? 0u'),
-            ('addc', 'inst_.clamp && w > 0xFFFFFFFFULL ? UINT32_MAX'),
-            ('subbc', 'inst_.clamp && a < b ? 0u'),
-            ('subbrevco', 'inst_.clamp && a < b ? 0u'),
-        ],
-    )
-    def test_vop3_clamp_saturates_result_without_changing_carry(
-        self, operation, expected
-    ):
-        sem = _FakeSem('V_CARRY_U32', 'vector_add_co', operation, 'u32')
-        block = derive_sema_block(sem)
-        cpp = lower_sema_block(
-            block,
-            LoweringContext(
-                exec_model=block.pragma,
-                integer_saturation_dtype='u32',
-            ),
-        )
-
-        assert expected in cpp
-        assert 'vcc |= (1ULL << lane)' in cpp
 
 
 class TestDeriveVectorCndmask:
@@ -2077,15 +1009,6 @@ class TestDeriveSmemLoad:
         ]
         assert 'CalcScalarGlobalAddr' in call_names
 
-    def test_lowers_to_scalar_mem(self):
-        sem = _FakeSem('S_LOAD_B32', 'smem_load')
-        sem.elem_size = 4
-        sem.num_elems = 1
-        sem.sign_extend = False
-        block = derive_sema_block(sem)
-        cpp = lower_sema_block(block)
-        assert 'scalar_mem().read' in cpp
-
     @pytest.mark.parametrize(
         ('name', 'elem_size', 'sign_extend'),
         [
@@ -2139,6 +1062,70 @@ class TestDeriveSmemHints:
         block = derive_sema_block(sem)
         assert block is not None
         assert block.is_empty
+
+
+_SCALAR_ATOMIC_OPS = (
+    'SWAP',
+    'CMPSWAP',
+    'ADD',
+    'SUB',
+    'SMIN',
+    'UMIN',
+    'SMAX',
+    'UMAX',
+    'AND',
+    'OR',
+    'XOR',
+    'INC',
+    'DEC',
+)
+
+
+# Compare-swap carries its compare value after the source, doubling its data.
+_IMPLEMENTED_SCALAR_ATOMICS = {
+    f'{prefix}{op}{width}': (
+        op.lower(),
+        elem_size,
+        2 * num_elems if op == 'CMPSWAP' else num_elems,
+    )
+    for prefix in ('S_ATOMIC_', 'S_BUFFER_ATOMIC_')
+    for op in _SCALAR_ATOMIC_OPS
+    for width, elem_size, num_elems in (('', 4, 1), ('_X2', 8, 2))
+}
+
+
+class TestDeriveSmemAtomic:
+    @pytest.mark.parametrize('name', sorted(_IMPLEMENTED_SCALAR_ATOMICS))
+    def test_implemented_scalar_atomics_derive_operation_and_widths(self, name):
+        operation, elem_size, num_elems = _IMPLEMENTED_SCALAR_ATOMICS[name]
+        sem = derive_semantics(name, 'ENC_SMEM')
+        assert sem is not None
+        assert sem.semantic_class == 'smem_atomic'
+        assert sem.operation == operation
+        assert sem.elem_size == elem_size
+        assert sem.num_elems == num_elems
+
+    # No CDNA ISA defines these. They pin that scalar support comes from the
+    # allowlist: the flat atomic tables know most of these operations, SUB_F32
+    # strips to an allowlisted SUB, and ADD_U16 ends in a narrow load suffix.
+    @pytest.mark.parametrize(
+        'name',
+        [
+            'S_ATOMIC_ADD_F32',
+            'S_ATOMIC_FMIN',
+            'S_ATOMIC_PK_ADD_F16',
+            'S_ATOMIC_CSUB',
+            'S_ATOMIC_COND_SUB_U32',
+            'S_BUFFER_ATOMIC_ADD_F32',
+            'S_BUFFER_ATOMIC_FMIN',
+            'S_BUFFER_ATOMIC_SUB_F32',
+            'S_BUFFER_ATOMIC_ADD_U16',
+        ],
+    )
+    def test_scalar_atomic_operations_outside_allowlist_stay_nop(self, name):
+        sem = derive_semantics(name, 'ENC_SMEM')
+        assert sem is not None
+        assert sem.semantic_class == 'nop'
 
 
 class TestDeriveBufferLoad:
@@ -2364,15 +1351,6 @@ class TestDeriveDsRead:
         ]
         assert 'CalcDsAddr' in call_names
 
-    def test_lowers_to_lds(self):
-        sem = _FakeSem('DS_LOAD_B32', 'ds_read')
-        sem.elem_size = 4
-        sem.num_elems = 1
-        sem.sign_extend = False
-        block = derive_sema_block(sem)
-        cpp = lower_sema_block(block)
-        assert 'for (uint32_t lane' in cpp
-
     @pytest.mark.parametrize(
         ('name', 'semantic_class', 'num_elems', 'transpose_kind'),
         [
@@ -2495,6 +1473,54 @@ class TestDeriveDsSwizzle:
         assert block is not None
 
 
+class TestDeriveDsGws:
+    @pytest.mark.parametrize(
+        ('name', 'operation'),
+        [
+            ('DS_GWS_INIT', 'init'),
+            ('DS_GWS_SEMA_V', 'sema_v'),
+            ('DS_GWS_SEMA_P', 'sema_p'),
+            ('DS_GWS_SEMA_BR', 'sema_br'),
+            ('DS_GWS_SEMA_RELEASE_ALL', 'sema_release_all'),
+            ('DS_GWS_BARRIER', 'barrier'),
+        ],
+    )
+    def test_classifies_each_gws_opcode(self, name, operation):
+        sem = derive_semantics(name, 'ENC_DS')
+        assert sem is not None
+        assert sem.semantic_class == 'ds_gws'
+        assert sem.operation == operation
+        # GWS publishes a zero-payload 4-byte store for wait accounting.
+        assert sem.elem_size == 4
+        assert sem.num_elems == 0
+
+    @pytest.mark.parametrize(
+        'name',
+        [
+            'DS_GWS_FUTURE_VARIANT',
+            # Counterexample: the generic DS-atomic fallback keys off substrings
+            # like '_ADD'/'_SUB', so an unrecognized GWS name containing one must
+            # still be stopped as a GWS opcode (classified nop) and not mis-decoded
+            # as a read-modify-write atomic.
+            'DS_GWS_ADD_VARIANT',
+            'DS_GWS_SUB_FOO',
+            'DS_GWS_MIN_BAR',
+        ],
+    )
+    def test_unknown_gws_mnemonic_is_unsupported(self, name):
+        # An unrecognized DS_GWS_* name must not be assigned synchronization or
+        # memory-atomic behavior; it is classified as an unsimulated nop.
+        sem = derive_semantics(name, 'ENC_DS')
+        assert sem is not None
+        assert sem.semantic_class == 'nop'
+
+
+def test_ds_ordered_count_stays_unimplemented():
+    sem = derive_semantics('DS_ORDERED_COUNT', 'ENC_DS')
+    assert sem is not None
+    assert sem.semantic_class == 'nop'
+
+
 @pytest.mark.parametrize('dtype', ['f16', 'bf16'])
 @pytest.mark.parametrize(
     ('prefix', 'encoding', 'semantic_class'),
@@ -2516,8 +1542,8 @@ def test_packed_atomic_add_keeps_component_type(
     assert sem.num_elems == 1
 
 
-class TestDeriveMemoryLowerAll:
-    def test_all_memory_classes_lower(self):
+class TestDeriveMemoryClasses:
+    def test_all_memory_classes_derive(self):
         classes = [
             ('S_LOAD_B32', 'smem_load', ExecModel.SCALAR),
             ('S_STORE_B32', 'smem_store', ExecModel.SCALAR),
@@ -2549,8 +1575,6 @@ class TestDeriveMemoryLowerAll:
             assert (
                 block.pragma == expected_pragma
             ), f'{cls}: expected {expected_pragma}, got {block.pragma}'
-            cpp = lower_sema_block(block)
-            assert len(cpp) > 0, f'{cls} produced empty C++'
 
 
 # =========================================================================
@@ -2569,7 +1593,7 @@ class TestDerivePacked:
             ('V_PK_FMA_BF16', 'pk_ternary', 'fma'),
         ],
     )
-    def test_bf16_pk_ops_map_to_packed_generators(
+    def test_bf16_pk_ops_derive_types_and_operations(
         self, name, semantic_class, operation
     ):
         sem = derive_semantics(name, 'ENC_VOP3P')
@@ -2577,70 +1601,6 @@ class TestDerivePacked:
         assert sem.semantic_class == semantic_class
         assert sem.operation == operation
         assert sem.data_type == 'bf16'
-
-    @pytest.mark.parametrize(
-        ('operation', 'helper'),
-        [
-            ('add', 'packed_add_bf16'),
-            ('mul', 'packed_mul_bf16'),
-            ('min', 'packed_select_bf16'),
-            ('max', 'packed_select_bf16'),
-        ],
-    )
-    def test_pk_binop_bf16_generator_uses_bf16_helpers(self, operation, helper):
-        cpp = gen_pk_binop(
-            ['vdst'],
-            ['src0', 'src1'],
-            operation,
-            'bf16',
-            ('inst_.opsel', 'inst_.opsel_hi'),
-        )
-        assert 'util::bf16_to_f32' in cpp
-        assert cpp.count(helper) == 2
-        if operation in ('add', 'mul'):
-            assert cpp.count('wf.fp16_ovfl()') == 2
-        assert 'util::f32_to_f16' not in cpp
-
-    @pytest.mark.parametrize(
-        ('operation', 'data_type', 'helper'),
-        [
-            ('add', 'i16', 'vop3_integer_add<int16_t>'),
-            ('sub', 'i16', 'vop3_integer_sub<int16_t>'),
-            ('add', 'u16', 'vop3_integer_add<uint16_t>'),
-            ('sub', 'u16', 'vop3_integer_sub<uint16_t>'),
-        ],
-    )
-    def test_pk_integer_add_sub_clamps_each_selected_half(
-        self, operation, data_type, helper
-    ):
-        cpp = gen_pk_binop(
-            ['vdst'],
-            ['src0', 'src1'],
-            operation,
-            data_type,
-            ('inst_.opsel', 'inst_.opsel_hi'),
-        )
-
-        assert cpp.count(helper) == 2
-        assert cpp.count('inst_.clamp') == 2
-
-    def test_pk_ternary_bf16_generator_uses_fma_and_bf16_helpers(self):
-        cpp = gen_pk_ternary(
-            ['vdst'],
-            ['src0', 'src1', 'src2'],
-            'fma',
-            'bf16',
-            '((inst_.opsel_hi >> 2) & 1)',
-            ('inst_.opsel', 'inst_.opsel_hi'),
-        )
-        assert cpp.count('amdgpu::fp_mode::packed_fma_bf16') == 2
-        assert cpp.count('wf.fp16_ovfl()') == 2
-        assert 'std::fma' not in cpp
-        assert 'util::bf16_to_f32' in cpp
-
-    def test_pk_ternary_bf16_rejects_nonfused_operations(self):
-        with pytest.raises(ValueError, match='Unsupported packed BF16 ternary'):
-            gen_pk_ternary(['vdst'], ['src0', 'src1', 'src2'], 'mad', 'bf16')
 
     @pytest.mark.parametrize(
         ('name', 'operation', 'data_type'),
@@ -2659,30 +1619,6 @@ class TestDerivePacked:
         assert sem.semantic_class == 'pk_ternary'
         assert sem.operation == operation
         assert sem.data_type == data_type
-
-    def test_pk_ternary_i16_min3_uses_component_min(self):
-        cpp = gen_pk_ternary(
-            ['vdst'],
-            ['src0', 'src1', 'src2'],
-            'min3',
-            'i16',
-            '((inst_.opsel_hi >> 2) & 1)',
-            ('inst_.opsel', 'inst_.opsel_hi'),
-        )
-        assert 'std::min(std::min(a_lo, b_lo), c_lo)' in cpp
-        assert 'a_lo * b_lo + c_lo' not in cpp
-
-    def test_pk_ternary_u16_max3_uses_component_max(self):
-        cpp = gen_pk_ternary(
-            ['vdst'],
-            ['src0', 'src1', 'src2'],
-            'max3',
-            'u16',
-            '((inst_.opsel_hi >> 2) & 1)',
-            ('inst_.opsel', 'inst_.opsel_hi'),
-        )
-        assert 'std::max(std::max(a_lo, b_lo), c_lo)' in cpp
-        assert 'a_lo * b_lo + c_lo' not in cpp
 
     def test_pk_ternary(self):
         sem = _FakeSem('V_PK_FMA_F16', 'pk_ternary', 'fma', 'f16')
@@ -2742,26 +1678,6 @@ class TestDerivePacked:
         sem = _FakeSem('V_PK_MOV_B32', 'pk_mov_b32')
         block = derive_sema_block(sem)
         assert block is not None
-
-    def test_pk_mov_b32_generator_uses_op_sel_for_both_outputs(self):
-        cpp = gen_pk_mov_b32(
-            ['inst.vdst'],
-            ['inst.src0', 'inst.src1'],
-            opsel_exprs=('inst.inst_.op_sel', 'inst.inst_.op_sel_hi'),
-        )
-
-        assert 'uint32_t lo = (inst.inst_.op_sel & 1)' in cpp
-        assert 'uint32_t hi = (inst.inst_.op_sel & 2)' in cpp
-        assert 'uint32_t hi = (inst.inst_.op_sel_hi & 2)' not in cpp
-        assert (
-            'uint64_t s0_pair_w = amdgpu::RegisterAccess(wf).read_lane64(inst.src0, lane)'
-            in cpp
-        )
-        assert (
-            'uint64_t s1_pair_w = amdgpu::RegisterAccess(wf).read_lane64(inst.src1, lane)'
-            in cpp
-        )
-        assert 'encoding_value_ >= 256' not in cpp
 
 
 class TestDeriveDot:
@@ -2891,100 +1807,6 @@ class TestDeriveSpecialScalar:
         all_kinds = {n.kind for n in block.body.walk()}
         assert SemaNodeKind.TERNARY in all_kinds
 
-    @pytest.mark.parametrize(
-        'name,operation,dtype',
-        [
-            ('S_ANDN1_WREXEC_B64', 'andn1', 'b64'),
-            ('S_ANDN2_WREXEC_B64', 'andn2', 'b64'),
-            ('S_AND_NOT0_WREXEC_B32', 'and_not0', 'b32'),
-            ('S_AND_NOT1_WREXEC_B32', 'and_not1', 'b32'),
-        ],
-    )
-    def test_wrexec(self, name, operation, dtype):
-        sem = _FakeSem(name, 'scalar_wrexec', operation, dtype, 'nonzero')
-        block = derive_sema_block(sem)
-        assert block is not None
-        cpp = lower_sema_block(block)
-        assert 'write_scalar' in cpp
-        if dtype == 'b32':
-            assert 'wf.exec()' in cpp
-            assert 'wf.set_exec(' in cpp
-            assert 'wf.exec_raw()' not in cpp
-        else:
-            assert 'wf.exec_raw()' in cpp
-            assert 'wf.write_exec(' in cpp
-        assert 'write_scc' in cpp
-
-    @pytest.mark.parametrize(
-        'name, operation, data_type, expected_result',
-        [
-            (
-                'S_ANDN1_WREXEC_B32',
-                'andn1',
-                'b32',
-                '((old_exec & (~src)) & 0xffffffffULL)',
-            ),
-            (
-                'S_ANDN2_WREXEC_B32',
-                'andn2',
-                'b32',
-                '((src & (~old_exec)) & 0xffffffffULL)',
-            ),
-            ('S_ANDN1_WREXEC_B64', 'andn1', 'b64', '(old_exec & (~src))'),
-            ('S_ANDN2_WREXEC_B64', 'andn2', 'b64', '(src & (~old_exec))'),
-            (
-                'S_AND_NOT0_WREXEC_B32',
-                'and_not0',
-                'b32',
-                '((old_exec & (~src)) & 0xffffffffULL)',
-            ),
-            (
-                'S_AND_NOT1_WREXEC_B32',
-                'and_not1',
-                'b32',
-                '((src & (~old_exec)) & 0xffffffffULL)',
-            ),
-            (
-                'S_AND_NOT0_WREXEC_B64',
-                'and_not0',
-                'b64',
-                '(old_exec & (~src))',
-            ),
-            (
-                'S_AND_NOT1_WREXEC_B64',
-                'and_not1',
-                'b64',
-                '(src & (~old_exec))',
-            ),
-        ],
-    )
-    def test_wrexec_operand_orientation(
-        self, name, operation, data_type, expected_result
-    ):
-        sem = derive_semantics(name, 'ENC_SOP1')
-        assert sem is not None
-        assert sem.semantic_class == 'scalar_wrexec'
-        assert sem.operation == operation
-        assert sem.data_type == data_type
-
-        cpp = lower_sema_block(derive_sema_block(sem))
-
-        assert f'uint64_t result = {expected_result};' in cpp
-        assert 'wf.write_scc((result != 0ULL));' in cpp
-
-        if data_type == 'b32':
-            assert (
-                'amdgpu::RegisterAccess(wf).write_scalar(inst.dst0, '
-                'static_cast<uint32_t>(result));'
-            ) in cpp
-            assert 'wf.set_exec(result);' in cpp
-        else:
-            assert (
-                'amdgpu::RegisterAccess(wf).write_scalar(inst.dst0, '
-                'static_cast<uint64_t>(result));'
-            ) in cpp
-            assert 'wf.write_exec(result);' in cpp
-
     def test_wrexec_rejects_unsupported_operation(self):
         sem = _FakeSem(
             'S_UNKNOWN_WREXEC_B64',
@@ -3005,11 +1827,6 @@ class TestDeriveSpecialScalar:
     def test_addk_uses_signed_overflow(self, name):
         sem = derive_semantics(name, 'ENC_SOPK')
         assert sem.sets_scc == 'overflow'
-        cpp = lower_sema_block(derive_sema_block(sem))
-        assert 'signed_add_overflows' in cpp
-        assert 'write_scc' in cpp
-        assert '<< 16' in cpp
-        assert '>> 16' in cpp
 
 
 class TestDeriveControlFlow:
@@ -3031,6 +1848,30 @@ class TestDeriveControlFlow:
         block = derive_sema_block(sem)
         assert block is not None
         assert block.pragma == ExecModel.BRANCH
+
+    @pytest.mark.parametrize(
+        ('name', 'enc_name', 'semantic_class', 'operation'),
+        [
+            ('S_CBRANCH_G_FORK', 'ENC_SOP2', 'cbranch_fork', 'indirect'),
+            ('S_CBRANCH_I_FORK', 'ENC_SOPK', 'cbranch_fork', 'direct'),
+            ('S_CBRANCH_JOIN', 'ENC_SOP1', 'cbranch_join', None),
+        ],
+    )
+    def test_fork_and_join_branch_regardless_of_exec_and_rewrite_it(
+        self, name, enc_name, semantic_class, operation
+    ):
+        sem = derive_semantics(name, enc_name)
+        assert sem is not None
+        assert sem.semantic_class == semantic_class
+        assert sem.operation == operation
+        block = derive_sema_block(sem)
+        assert block is not None
+        assert block.pragma == ExecModel.BRANCH
+        props = derive_properties(block)
+        assert InstructionProperty.IS_BRANCH in props
+        assert InstructionProperty.IGNORES_EXEC in props
+        assert InstructionProperty.WRITES_EXEC in props
+        assert InstructionProperty.WRITES_SCC not in props
 
     def test_endpgm(self):
         sem = _FakeSem('S_ENDPGM', 'endpgm')
@@ -3094,47 +1935,6 @@ class TestDeriveCvtPk:
         sem = _FakeSem('V_CVT_SR_F16_F32', 'vector_cvt_sr_f16_f32', data_type='f32')
         block = derive_sema_block(sem)
         assert block is not None
-
-
-class TestDeriveAllClassesLower:
-    def test_all_registered_classes_lower(self):
-        from amdisa.sema_derive import _DERIVE_REGISTRY
-
-        errors = []
-        scc_modes = {
-            'scalar_addk': 'overflow',
-            'scalar_bfe': 'nonzero',
-            'scalar_bitcmp': 'compare',
-            'scalar_cmp': 'compare',
-            'scalar_cmpk': 'compare',
-            'scalar_saveexec': 'nonzero',
-            'scalar_wrexec': 'nonzero',
-        }
-        for cls_name in sorted(_DERIVE_REGISTRY.keys()):
-            operation = {
-                'pseudo_scalar_unary': 'sqrt',
-                'scalar_saveexec': 'and',
-                'scalar_wrexec': 'andn1',
-            }.get(cls_name, 'add')
-            sem = _FakeSem(
-                f'TEST_{cls_name.upper()}',
-                cls_name,
-                operation,
-                'f32',
-                scc_modes.get(cls_name),
-            )
-            sem.elem_size = 4
-            sem.num_elems = 1
-            sem.sign_extend = False
-            sem.branch_condition = 'scc1'
-            try:
-                block = derive_sema_block(sem)
-                assert block is not None, f'{cls_name} returned None'
-                cpp = lower_sema_block(block)
-                assert len(cpp) > 0, f'{cls_name} empty C++'
-            except Exception as e:
-                errors.append(f'{cls_name}: {e}')
-        assert errors == [], f'{len(errors)} errors:\n' + '\n'.join(errors[:10])
 
 
 class TestDeriveUnsupported:

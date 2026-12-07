@@ -94,13 +94,18 @@ bool ncclAllGatherDdaIpcEligible(ncclComm* comm, const void* sendbuff, void* rec
     return false;
   }
 
-  size_t need = sendcount * ncclTypeSize(datatype);
+  // Gate on the gathered total: the launcher rejects totals above scratch.
+  size_t need = sendcount * comm->nRanks * ncclTypeSize(datatype);
   if (need > comm->ddaScratchBytes) {
     return false;
   }
 
   // Check for data size divisible by 16
   if ((sendcount * ncclTypeSize(datatype)) % 16) {
+    return false;
+  }
+
+  if (!dda::common::ddaUserBuffers16ByteAligned(sendbuff, recvbuff)) {
     return false;
   }
 

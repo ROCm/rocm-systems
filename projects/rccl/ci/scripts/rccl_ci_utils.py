@@ -4,10 +4,12 @@ import json
 import logging
 import os
 import re
+import shutil
 import smtplib
 import sys
 import urllib.request
 import xml.etree.ElementTree as ET
+from collections.abc import Callable
 from email.mime.text import MIMEText
 from pathlib import Path
 
@@ -35,8 +37,6 @@ def override_bundled_rccl(rccl_lib_dir: Path) -> None:
     the bundled library files so the wheel's own load path resolves to
     the CI-built version.
     """
-    import shutil
-
     ci_rccl = rccl_lib_dir.resolve() / "librccl.so"
     if not ci_rccl.exists():
         raise FileNotFoundError(
@@ -88,16 +88,16 @@ def override_bundled_hip_runtime(artifact_lib_dir: Path) -> None:
     runtime that loads code objects matches the compiler that produced
     them.  TheRock's libamdhip64.so is already present in the artifact
     directory from the core-hip_lib fetch.
-    """
-    import shutil
 
+    Failure is fatal: skipping this leaves the pip HIP runtime in place,
+    which both aborts on RCCL's device code and breaks the pairing with
+    override_bundled_hsa_runtime().
+    """
     ci_hip = artifact_lib_dir.resolve() / "libamdhip64.so"
     if not ci_hip.exists():
-        log.warning(
-            "TheRock libamdhip64.so not found at %s — skipping HIP runtime override",
-            ci_hip,
+        raise FileNotFoundError(
+            f"TheRock libamdhip64.so not found at {ci_hip} — check artifact fetch"
         )
-        return
     ci_size = ci_hip.stat().st_size
     log.info("TheRock HIP runtime: %s (%d bytes)", ci_hip, ci_size)
 
@@ -125,12 +125,66 @@ def override_bundled_hip_runtime(artifact_lib_dir: Path) -> None:
         replaced += 1
 
     if replaced == 0:
-        log.warning(
-            "No bundled libamdhip64.so found — HIP runtime override skipped"
+        log.error(
+            "No bundled libamdhip64.so found to replace — tests would run "
+            "against the pip HIP runtime"
         )
+        sys.exit(1)
     else:
         log.info(
             "Replaced %d bundled libamdhip64.so file(s) with TheRock version",
+            replaced,
+        )
+
+
+def override_bundled_hsa_runtime(artifact_lib_dir: Path) -> None:
+    """Replace pip-bundled libhsa-runtime64.so with TheRock's version.
+
+    The CI-built libamdhip64.so is built against develop-HEAD ROCr headers,
+    so it may reference hsa_amd_* symbols the older pip-pinned ROCr does not
+    export, failing the first dlopen with "undefined symbol: ..., ROCR_1".
+    HIP and ROCr must therefore be replaced as a pair.  Must be called with
+    override_bundled_hip_runtime(), which is likewise fatal on failure.
+    """
+    ci_hsa = artifact_lib_dir.resolve() / "libhsa-runtime64.so"
+    if not ci_hsa.exists():
+        raise FileNotFoundError(
+            f"TheRock libhsa-runtime64.so not found at {ci_hsa} — check artifact fetch"
+        )
+    log.info("TheRock ROCr runtime: %s (%d bytes)", ci_hsa, ci_hsa.stat().st_size)
+
+    bundled = []
+    for d in find_pip_sdk_lib_dirs():
+        bundled.extend(
+            f for f in d.glob("libhsa-runtime64.so*") if ".pip-original" not in f.name
+        )
+    if not bundled:
+        bundled = [
+            f for f in Path(sys.prefix).rglob("libhsa-runtime64.so*")
+            if ".pip-original" not in f.name
+        ]
+
+    replaced = 0
+    for target in bundled:
+        if target.is_symlink():
+            continue
+        backup = target.with_suffix(target.suffix + ".pip-original")
+        if not backup.exists():
+            shutil.copy2(str(target), str(backup))
+            log.info("Backed up original: %s", backup)
+        shutil.copy2(str(ci_hsa), str(target))
+        log.info("Replaced %s (%d bytes)", target, target.stat().st_size)
+        replaced += 1
+
+    if replaced == 0:
+        log.error(
+            "No bundled libhsa-runtime64.so found to replace — the CI-built HIP "
+            "runtime would be left to load against pip's ROCr"
+        )
+        sys.exit(1)
+    else:
+        log.info(
+            "Replaced %d bundled libhsa-runtime64.so file(s) with TheRock version",
             replaced,
         )
 
@@ -154,8 +208,6 @@ def setup_kpack_device_code(artifact_dir: Path) -> None:
     By replacing in-place, each library's embedded search paths resolve
     to the correct archive without cross-contamination.
     """
-    import shutil
-
     ci_kpacks = sorted(f for f in artifact_dir.rglob("*.kpack") if f.is_file())
     if not ci_kpacks:
         log.info("No .kpack files in %s — device code may be embedded", artifact_dir)
@@ -327,6 +379,9 @@ def parse_junit_xml(xml_path: Path) -> dict:
     failed_tests = []
     skipped_tests = []
     error_details = []
+    # One record per testcase, for callers that need the class or file a
+    # test came from (the same method name can occur in several files).
+    cases = []
     tests_run = 0
     failures = 0
     errors = 0
@@ -345,25 +400,39 @@ def parse_junit_xml(xml_path: Path) -> dict:
         error = tc.find("error")
         skipped = tc.find("skipped")
         if failure is not None:
+            outcome = "failed"
             failed_tests.append(name)
             error_details.append(
                 f"FAILED: {name}\n  {failure.get('message', '')}"
             )
         elif error is not None:
+            outcome = "failed"
             failed_tests.append(name)
             error_details.append(
                 f"ERROR: {name}\n  {error.get('message', '')}"
             )
         elif skipped is not None:
+            outcome = "skipped"
             skipped_tests.append(name)
         else:
+            outcome = "passed"
             passed_tests.append((name, duration))
+        detail = next((e for e in (failure, error, skipped) if e is not None), None)
+        cases.append({
+            "name": name,
+            "classname": tc.get("classname", ""),
+            "file": tc.get("file", ""),
+            "outcome": outcome,
+            "duration": duration,
+            "message": detail.get("message", "") if detail is not None else "",
+        })
 
     return {
         "passed": passed_tests,
         "failed": failed_tests,
         "skipped": skipped_tests,
         "error_details": error_details,
+        "cases": cases,
         "tests_run": tests_run,
         "failures": failures,
         "errors": errors,
@@ -413,15 +482,20 @@ def send_email_report(
     )
 
 
+def github_run_url() -> str:
+    """Return the URL of the current GitHub Actions run, or "" outside Actions."""
+    server = os.environ.get("GITHUB_SERVER_URL", "")
+    repo = os.environ.get("GITHUB_REPOSITORY", "")
+    run_id = os.environ.get("GITHUB_RUN_ID", "")
+    return f"{server}/{repo}/actions/runs/{run_id}" if server else ""
+
+
 def send_teams_webhook(
     report: str, webhook_url: str, status: str, subject_prefix: str
 ) -> None:
     """Send the summary report to a Microsoft Teams channel via webhook."""
     color = "Good" if status == "PASSED" else "Attention"
-    run_url = os.environ.get("GITHUB_SERVER_URL", "")
-    repo = os.environ.get("GITHUB_REPOSITORY", "")
-    run_id = os.environ.get("GITHUB_RUN_ID", "")
-    actions_url = f"{run_url}/{repo}/actions/runs/{run_id}" if run_url else ""
+    actions_url = github_run_url()
 
     facts = [{"title": "Status", "value": status}]
     if actions_url:
@@ -470,3 +544,110 @@ def send_teams_webhook(
             log.info("Teams webhook sent (HTTP %d)", resp.status)
     except Exception as e:
         log.warning("Failed to send Teams webhook: %s", e)
+
+
+class _ErrorLog(logging.Handler):
+    """Keep the most recent ERROR messages logged while a harness sets up."""
+
+    def __init__(self, limit: int = 5) -> None:
+        super().__init__(level=logging.ERROR)
+        self.limit = limit
+        self.messages: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            message = record.getMessage()
+        except Exception:
+            self.handleError(record)
+            return
+        self.messages = (self.messages + [message])[-self.limit:]
+
+
+class SetupFailureReport:
+    """Send a FAILED report when a harness stops before its tests run.
+
+    A harness's main() reports only after its tests finish, so a setup step
+    that calls sys.exit() or raises would end the job with no summary, email,
+    or Teams message. Wrap main() with run(), call step() before each setup
+    step, and call tests_started() once the test process has launched. If
+    main() stops before that, run() reports the step and the errors logged
+    so far, then re-raises. A harness that sends its own report for a setup
+    failure calls failure_reported() first, so the failure is reported once.
+    """
+
+    def __init__(self, subject_prefix: str) -> None:
+        self.subject_prefix = subject_prefix
+        self.notify_email = ""
+        self.notify_webhook = ""
+        self.current_step = ""
+        self.setup_done = False
+        self.already_reported = False
+        self._errors = _ErrorLog()
+
+    def notify(self, email: str, webhook: str, subject_prefix: str = "") -> None:
+        self.notify_email = email
+        self.notify_webhook = webhook
+        if subject_prefix:
+            self.subject_prefix = subject_prefix
+
+    def step(self, name: str) -> None:
+        self.current_step = name
+
+    def tests_started(self) -> None:
+        self.setup_done = True
+
+    def failure_reported(self) -> None:
+        """Record that the harness has already reported this failure itself."""
+        self.already_reported = True
+
+    def run(self, main: Callable[[], None]) -> None:
+        root = logging.getLogger()
+        root.addHandler(self._errors)
+        try:
+            main()
+        except SystemExit as exc:
+            if exc.code not in (0, None):
+                self._report(f"exited with status {exc.code}")
+            raise
+        except Exception as exc:
+            self._report(f"{type(exc).__name__}: {exc}")
+            raise
+        finally:
+            root.removeHandler(self._errors)
+
+    def _report(self, cause: str) -> None:
+        # Before the first step the notify targets may not be known yet (for
+        # example, an argparse error); once the tests launch, the harness
+        # reports the result itself.
+        if self.setup_done or self.already_reported or not self.current_step:
+            return
+        lines = [
+            f"{self.subject_prefix}: FAILED before any tests ran",
+            "",
+            f"Failed step: {self.current_step}",
+            f"Cause:       {cause}",
+        ]
+        if self._errors.messages:
+            lines += ["", "Errors logged:"]
+            lines += [f"  {message}" for message in self._errors.messages]
+        run_url = github_run_url()
+        if run_url:
+            lines += ["", f"Run: {run_url}"]
+        report = "\n".join(lines)
+        log.error("\n%s", report)
+        channels: list[tuple[str, Callable[[], None]]] = [
+            ("GitHub summary", lambda: write_github_summary(report)),
+        ]
+        if self.notify_email:
+            channels.append(("email", lambda: send_email_report(
+                report, self.notify_email, "FAILED", subject_prefix=self.subject_prefix)))
+        if self.notify_webhook:
+            channels.append(("Teams", lambda: send_teams_webhook(
+                report, self.notify_webhook, "FAILED", subject_prefix=self.subject_prefix)))
+        # Try every channel even if one fails, and never let a reporting
+        # problem replace the original failure.
+        for name, send in channels:
+            try:
+                send()
+            except Exception:
+                log.exception("Could not send the setup failure report to %s", name)

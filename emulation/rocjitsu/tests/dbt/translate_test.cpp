@@ -24,6 +24,8 @@
 #include "rocjitsu/code/dbt/semantic_translator.h"
 #include "rocjitsu/code/dbt/virtual_lds.h"
 #include "rocjitsu/code/dbt/waitcnt_translator.h"
+#include "rocjitsu/code/kernel_descriptor_abi.h"
+#include "rocjitsu/code/kernel_descriptor_scan.h"
 #include "rocjitsu/code/patch/code_object_patcher.h"
 #include "rocjitsu/code/patch/kernarg_extension.h"
 #include "rocjitsu/code/patch/kernel_text_layout.h"
@@ -47,6 +49,7 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna4/opcodes.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/instruction.h"
+#include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/register_set.h"
 #include "rocjitsu/vm/amdgpu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
@@ -57,7 +60,6 @@
 #include "rocjitsu/base/rj_compiler.h"
 RJ_DIAGNOSTIC_PUSH
 RJ_DIAGNOSTIC_IGNORE_PEDANTIC
-#include "hsa/AMDHSAKernelDescriptor.h"
 #include "hsa/hsa.h"
 RJ_DIAGNOSTIC_POP
 
@@ -76,7 +78,6 @@ RJ_DIAGNOSTIC_POP
 #include <limits>
 #include <memory>
 #include <optional>
-#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -109,8 +110,9 @@ using test_support::write_value_for_test;
 uint32_t add_elf_name(std::vector<uint8_t> &names, std::string_view name) {
   const uint32_t offset = static_cast<uint32_t>(names.size());
   names.resize(names.size() + name.size() + 1);
-  if (!name.empty())
+  if (!name.empty()) {
     std::memcpy(names.data() + offset, name.data(), name.size());
+  }
   return offset;
 }
 
@@ -161,8 +163,9 @@ make_minimal_amdgpu_elf_with_text_and_rodata(std::span<const uint8_t> text_bytes
   ehdr.e_shstrndx = 3;
   std::memcpy(image.data(), &ehdr, sizeof(ehdr));
 
-  if (!text_bytes.empty())
+  if (!text_bytes.empty()) {
     std::memcpy(image.data() + text_offset, text_bytes.data(), text_size);
+  }
 
   const uint32_t rodata_word = 0xA5A55A5Au;
   std::memcpy(image.data() + rodata_offset, &rodata_word, sizeof(rodata_word));
@@ -203,6 +206,41 @@ std::vector<uint8_t>
 make_minimal_amdgpu_elf_with_text_words_and_rodata(std::span<const uint32_t> text_words) {
   return make_minimal_amdgpu_elf_with_text_and_rodata(std::span<const uint8_t>(
       reinterpret_cast<const uint8_t *>(text_words.data()), text_words.size_bytes()));
+}
+
+std::vector<uint8_t> make_section_alignment_elf(bool with_loads) {
+  const std::vector<uint32_t> words(16, 0xBF800000u);
+  std::vector<uint8_t> image = make_minimal_amdgpu_elf_with_text_words_and_rodata(words);
+  Elf64_Ehdr header = read_elf_struct_for_test<Elf64_Ehdr>(image, 0);
+  std::vector<Elf64_Shdr> sections =
+      read_elf_array_for_test<Elf64_Shdr>(image, header.e_shoff, header.e_shnum);
+  header.e_ident[EI_DATA] = ELFDATA2LSB;
+  header.e_ident[EI_VERSION] = 1;
+  header.e_type = ET_DYN;
+  header.e_phoff = with_loads ? sizeof(header) : 0;
+  header.e_phentsize = sizeof(Elf64_Phdr);
+  header.e_phnum = with_loads ? 2 : 0;
+  sections[1].sh_addr = 0x1100;
+  sections[2].sh_addr = 0x2140;
+  sections[2].sh_addralign = 64;
+  write_elf_struct_for_test(image, 0, header);
+  write_bytes_for_test(image, header.e_shoff, sections.data(),
+                       sections.size() * sizeof(Elf64_Shdr));
+  if (with_loads) {
+    for (size_t index = 0; index < 2; ++index) {
+      const Elf64_Shdr &section = sections[index + 1];
+      const Elf64_Phdr segment = {.p_type = PT_LOAD,
+                                  .p_flags = index == 0 ? 5u : 4u,
+                                  .p_offset = section.sh_offset,
+                                  .p_vaddr = section.sh_addr,
+                                  .p_paddr = section.sh_addr,
+                                  .p_filesz = section.sh_size,
+                                  .p_memsz = section.sh_size,
+                                  .p_align = 16};
+      write_elf_struct_for_test(image, header.e_phoff + index * sizeof(segment), segment);
+    }
+  }
+  return image;
 }
 
 std::vector<uint8_t> make_minimal_gfx1250_elf_with_empty_text_and_rodata() {
@@ -747,6 +785,84 @@ std::vector<uint8_t> make_amdgpu_elf_with_relative_relocation(uint32_t reloc_typ
   return image;
 }
 
+TEST(BinaryTranslatorE2E, InvalidGuestRetainsUnsupportedArchitectureDiagnostic) {
+  const std::vector<uint8_t> image = make_minimal_amdgpu_elf_with_text_and_rodata();
+  AmdGpuCodeObject source(image.data(), image.size());
+  ASSERT_TRUE(source.is_valid());
+  BinaryTranslator translator(rocjitsu::IsaFamily::Invalid, rocjitsu::IsaFamily::Cdna3);
+  const TranslatedCodeObject result = translator.translate(source);
+  EXPECT_FALSE(result.ok());
+  ASSERT_EQ(result.diagnostics.size(), 1u);
+  EXPECT_EQ(result.diagnostics.front().kind, DiagnosticKind::UnsupportedGuestArch);
+  EXPECT_EQ(result.diagnostics.front().message, "unsupported guest_arch: no decoder available");
+  EXPECT_EQ(result.elf_bytes, image);
+}
+
+TEST(BinaryTranslatorE2E, RejectsUnregisteredCdna3ToCdna4Translation) {
+  // gfx950 has no XF32 MFMA. Copying its two gfx942 words into a gfx950 ELF
+  // would leave an unrecognized instruction followed by an unrelated vector add.
+  constexpr std::array<uint32_t, 3> words{0xd3be8000, 0x02020500, 0xbf810000};
+  auto image = make_minimal_amdgpu_elf_with_text_words_and_rodata(words);
+  write_value_for_test<uint32_t>(image, offsetof(Elf64_Ehdr, e_flags),
+                                 EF_AMDGPU_MACH_AMDGCN_GFX942);
+  AmdGpuCodeObject source(image.data(), image.size());
+  ASSERT_TRUE(source.is_valid());
+  BinaryTranslator translator(rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4);
+  const auto result = translator.translate(source);
+  EXPECT_FALSE(result.dispatchable());
+  EXPECT_EQ(result.elf_bytes, image);
+  EXPECT_TRUE(
+      has_error_containing(result, DiagnosticKind::Legalization, "no instruction translator"));
+}
+
+TEST(BinaryTranslatorE2E, InvalidHostBuilderDiagnosticRetainsTargetContext) {
+  const std::vector<uint8_t> image = make_minimal_amdgpu_elf_with_text_and_rodata();
+  AmdGpuCodeObject source(image.data(), image.size());
+  ASSERT_TRUE(source.is_valid());
+  BinaryTranslator translator(rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Invalid);
+  const TranslatedCodeObject result = translator.translate(source);
+  EXPECT_FALSE(result.ok());
+  ASSERT_EQ(result.diagnostics.size(), 1u);
+  EXPECT_EQ(result.diagnostics.front().kind, DiagnosticKind::Legalization);
+  EXPECT_EQ(result.diagnostics.front().message,
+            "unsupported host_arch: Unimplemented instruction: s_endpgm for target architecture");
+  EXPECT_EQ(result.elf_bytes, image);
+}
+
+TEST(BinaryTranslatorE2E, RejectsUnregisteredRdna2ToRdna3Translation) {
+  // On gfx1100 these gfx1030 MOVK, MOV and ENDPGM words write NULL,
+  // conditionally move a pair, and set KILL, respectively.
+  constexpr std::array<uint32_t, 3> words{0xb07c0001, 0xbe880387, 0xbf810000};
+  auto image = make_minimal_amdgpu_elf_with_text_words_and_rodata(words);
+  write_value_for_test<uint32_t>(image, offsetof(Elf64_Ehdr, e_flags),
+                                 EF_AMDGPU_MACH_AMDGCN_GFX1030);
+  AmdGpuCodeObject source(image.data(), image.size());
+  ASSERT_TRUE(source.is_valid());
+  BinaryTranslator translator(rocjitsu::IsaFamily::Rdna2, rocjitsu::IsaFamily::Rdna3);
+  const auto result = translator.translate(source);
+  EXPECT_FALSE(result.dispatchable());
+  EXPECT_EQ(result.elf_bytes, image);
+  EXPECT_TRUE(
+      has_error_containing(result, DiagnosticKind::Legalization, "no instruction translator"));
+}
+
+TEST(BinaryTranslatorE2E, RejectsUnregisteredCdna2ToCdna3Translation) {
+  // gfx942 reinterprets gfx90a MADAK as fused FMAAK and cannot decode this MFMA.
+  constexpr std::array<uint32_t, 5> words{0x30040300, 0x3f812345, 0xd3d58000, 0x04020300,
+                                          0xbf810000};
+  auto image = make_minimal_amdgpu_elf_with_text_words_and_rodata(words);
+  write_value_for_test<uint32_t>(image, offsetof(Elf64_Ehdr, e_flags),
+                                 EF_AMDGPU_MACH_AMDGCN_GFX90A);
+  AmdGpuCodeObject source(image.data(), image.size());
+  ASSERT_TRUE(source.is_valid());
+  BinaryTranslator translator(rocjitsu::IsaFamily::Cdna2, rocjitsu::IsaFamily::Cdna3);
+  const auto result = translator.translate(source);
+  EXPECT_FALSE(result.dispatchable());
+  EXPECT_EQ(result.elf_bytes, image);
+  EXPECT_TRUE(
+      has_error_containing(result, DiagnosticKind::Legalization, "no instruction translator"));
+}
+
 TEST(BinaryTranslatorE2E, EmptyTextSameArchIsSuccessfulNoOp) {
   const auto image = make_minimal_gfx1250_elf_with_empty_text_and_rodata();
   AmdGpuCodeObject source(image.data(), image.size());
@@ -759,7 +875,7 @@ TEST(BinaryTranslatorE2E, EmptyTextSameArchIsSuccessfulNoOp) {
   options.input_revision = ProcessorRevision::Gfx1250B0;
   options.output_revision = ProcessorRevision::Gfx1250A0;
   options.verify_rewrite_discharge = true;
-  BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA5, ROCJITSU_CODE_ARCH_CDNA5, 0, options);
+  BinaryTranslator translator(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Cdna5, 0, options);
   const auto result = translator.translate(source);
 
   EXPECT_TRUE(result.ok());
@@ -791,7 +907,8 @@ TEST(BinaryTranslatorE2E, RejectsUnsupportedCrossTargetCdna5TranslationInBothDir
     AmdGpuCodeObject source(image.data(), image.size());
     ASSERT_TRUE(source.is_valid());
 
-    BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA5, ROCJITSU_CODE_ARCH_CDNA5, target_mach);
+    BinaryTranslator translator(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Cdna5,
+                                target_mach);
     const auto result = translator.translate(source);
 
     EXPECT_FALSE(result.ok());
@@ -810,7 +927,7 @@ TEST(BinaryTranslatorE2E, PreservesGfx1251IdentityForSameTargetDataOnlyObject) {
   ASSERT_TRUE(source.is_valid());
   ASSERT_EQ(source.target_id(), ROCJITSU_CODE_TARGET_GFX1251);
 
-  BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA5, ROCJITSU_CODE_ARCH_CDNA5,
+  BinaryTranslator translator(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Cdna5,
                               EF_AMDGPU_MACH_AMDGCN_GFX1251);
   const auto result = translator.translate(source);
 
@@ -835,7 +952,7 @@ TEST(BinaryTranslatorE2E, UsesGfx1251DecoderForSameTargetExecutableObject) {
   ASSERT_TRUE(source.is_valid());
   ASSERT_EQ(source.target_id(), ROCJITSU_CODE_TARGET_GFX1251);
 
-  BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA5, ROCJITSU_CODE_ARCH_CDNA5,
+  BinaryTranslator translator(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Cdna5,
                               EF_AMDGPU_MACH_AMDGCN_GFX1251);
   const auto result = translator.translate(source);
 
@@ -851,7 +968,7 @@ TEST(BinaryTranslatorE2E, TruncatedImageFailsBeforeReadingElfHeader) {
   ASSERT_FALSE(source.is_valid());
   ASSERT_LT(source.image_size(), sizeof(Elf64_Ehdr));
 
-  BinaryTranslator translator(ROCJITSU_CODE_ARCH_RDNA4, ROCJITSU_CODE_ARCH_RDNA4);
+  BinaryTranslator translator(rocjitsu::IsaFamily::Rdna4, rocjitsu::IsaFamily::Rdna4);
   const auto result = translator.translate(source);
 
   EXPECT_FALSE(result.ok());
@@ -865,7 +982,7 @@ TEST(BinaryTranslatorE2E, EmptyTextCrossArchStillFails) {
   AmdGpuCodeObject source(image.data(), image.size());
   ASSERT_TRUE(source.is_valid());
 
-  BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA5, ROCJITSU_CODE_ARCH_RDNA4);
+  BinaryTranslator translator(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Rdna4);
   const auto result = translator.translate(source);
 
   EXPECT_FALSE(result.ok());
@@ -882,7 +999,7 @@ TEST(BinaryTranslatorE2E, EmptyTextSameArchDifferentMachineStillFails) {
   ASSERT_TRUE(source.is_valid());
   ASSERT_EQ(source.target_id(), ROCJITSU_CODE_TARGET_GFX1200);
 
-  BinaryTranslator translator(ROCJITSU_CODE_ARCH_RDNA4, ROCJITSU_CODE_ARCH_RDNA4,
+  BinaryTranslator translator(rocjitsu::IsaFamily::Rdna4, rocjitsu::IsaFamily::Rdna4,
                               EF_AMDGPU_MACH_AMDGCN_GFX1201);
   const auto result = translator.translate(source);
 
@@ -890,6 +1007,30 @@ TEST(BinaryTranslatorE2E, EmptyTextSameArchDifferentMachineStillFails) {
   EXPECT_EQ(result.elf_bytes, image);
   EXPECT_TRUE(has_error_containing(result, DiagnosticKind::ResourceLimit,
                                    "does not expose a non-empty .text section"));
+}
+
+TEST(BinaryTranslatorE2E, FormattedAccessesRequireCrossFamilySemanticExpansion) {
+  for (bool typed : {false, true}) {
+    for (uint16_t opcode : {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 38, 39}) {
+      if (typed && opcode > 15) {
+        continue;
+      }
+      const auto store =
+          typed ? cdna4::build_mtbuf(
+                      opcode, {.dfmt = 10, .nfmt = 4, .vdata = 8, .srsrc = 1, .soffset = 128})
+                : cdna4::build_mubuf(opcode, {.vdata = 8, .srsrc = 1, .soffset = 128});
+      const auto image =
+          make_minimal_amdgpu_elf_with_descriptor_after_text({store[0], store[1], 0xbf810000u});
+      AmdGpuCodeObject source(image.data(), image.size());
+      ASSERT_TRUE(source.is_valid());
+      BinaryTranslator translator(rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Rdna4);
+      const auto result = translator.translate(source);
+      EXPECT_FALSE(result.ok()) << "typed=" << typed << " opcode=" << opcode;
+      EXPECT_EQ(result.elf_bytes, image);
+      EXPECT_TRUE(has_error_containing(result, DiagnosticKind::ExpandMissing,
+                                       "no expansion rule is implemented"));
+    }
+  }
 }
 
 TEST(BinaryTranslatorE2E, LegacyAtomicMinMaxRequiresSemanticExpansion) {
@@ -902,11 +1043,12 @@ TEST(BinaryTranslatorE2E, LegacyAtomicMinMaxRequiresSemanticExpansion) {
         make_minimal_amdgpu_elf_with_descriptor_after_text({words[0], words[1], words[2]});
     AmdGpuCodeObject source(image.data(), image.size());
     ASSERT_TRUE(source.is_valid());
-    BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA4, ROCJITSU_CODE_ARCH_RDNA4);
+    BinaryTranslator translator(rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Rdna4);
     const TranslatedCodeObject result = translator.translate(source);
     std::string diagnostics;
-    for (const TranslationDiagnostic &diagnostic : result.diagnostics)
+    for (const TranslationDiagnostic &diagnostic : result.diagnostics) {
       diagnostics += diagnostic.message + "\n";
+    }
     EXPECT_FALSE(result.ok());
     EXPECT_EQ(result.elf_bytes, image);
     EXPECT_TRUE(has_error_containing(result, DiagnosticKind::ExpandMissing,
@@ -915,9 +1057,67 @@ TEST(BinaryTranslatorE2E, LegacyAtomicMinMaxRequiresSemanticExpansion) {
   }
 }
 
+TEST(BinaryTranslatorE2E, MfmaABroadcastTranslationPreservesHardwareLaneSelection) {
+  struct BroadcastCase {
+    uint16_t opcode;
+    uint8_t max_cbsz;
+  };
+  constexpr std::array<BroadcastCase, 12> cases = {{
+      {cdna4::kVMfmaF324x4x116bF32Vop3pMfma, 4},
+      {cdna4::kVMfmaF3216x16x14bF32Vop3pMfma, 2},
+      {cdna4::kVMfmaF3232x32x12bF32Vop3pMfma, 1},
+      {cdna4::kVMfmaF324x4x416bF16Vop3pMfma, 4},
+      {cdna4::kVMfmaF3216x16x44bF16Vop3pMfma, 2},
+      {cdna4::kVMfmaF3232x32x42bF16Vop3pMfma, 1},
+      {cdna4::kVMfmaF324x4x416bBf16Vop3pMfma, 4},
+      {cdna4::kVMfmaF3216x16x44bBf16Vop3pMfma, 2},
+      {cdna4::kVMfmaF3232x32x42bBf16Vop3pMfma, 1},
+      {cdna4::kVMfmaI324x4x416bI8Vop3pMfma, 4},
+      {cdna4::kVMfmaI3216x16x44bI8Vop3pMfma, 2},
+      {cdna4::kVMfmaI3232x32x42bI8Vop3pMfma, 1},
+  }};
+  const auto endpgm = build_s_endpgm(rocjitsu::IsaFamily::Cdna4);
+  ASSERT_TRUE(endpgm.succeeded());
+  for (const BroadcastCase &test : cases) {
+    for (uint8_t cbsz = 0; cbsz <= test.max_cbsz; ++cbsz) {
+      for (uint8_t abid = 0; abid < (1u << cbsz); ++abid) {
+        for (uint8_t blgp : {0, 7}) {
+          SCOPED_TRACE(::testing::Message() << "opcode=" << test.opcode << " cbsz=" << int(cbsz)
+                                            << " abid=" << int(abid) << " blgp=" << int(blgp));
+          const std::array<uint32_t, 2> mfma = cdna4::build_vop3p_mfma(test.opcode, {.vdst = 32,
+                                                                                     .cbsz = cbsz,
+                                                                                     .abid = abid,
+                                                                                     .src0 = 256,
+                                                                                     .src1 = 258,
+                                                                                     .src2 = 128,
+                                                                                     .blgp = blgp});
+          const std::vector<uint8_t> image = make_minimal_amdgpu_elf_with_descriptor_after_text(
+              {mfma[0], mfma[1], endpgm.value()});
+          AmdGpuCodeObject source(image.data(), image.size());
+          ASSERT_TRUE(source.is_valid());
+          BinaryTranslator translator(rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Cdna3);
+          const TranslatedCodeObject result = translator.translate(source);
+          // MI300X and MI355X captures agree on every legal A-broadcast control.
+          ASSERT_TRUE(result.dispatchable())
+              << (result.diagnostics.empty() ? "" : result.diagnostics.front().message);
+          AmdGpuCodeObject output(result.elf_bytes.data(), result.elf_bytes.size());
+          ASSERT_TRUE(output.is_valid());
+          EXPECT_EQ(output.target_id(), ROCJITSU_CODE_TARGET_GFX942);
+          ASSERT_EQ(output.text_sections().size(), 1u);
+          ASSERT_GE(output.text_sections().front()->size(), sizeof(mfma));
+          std::array<uint32_t, 2> translated{};
+          std::memcpy(translated.data(), output.text_sections().front()->data(),
+                      sizeof(translated));
+          EXPECT_EQ(translated, mfma);
+        }
+      }
+    }
+  }
+}
+
 TEST(BinaryTranslatorE2E, LegacyCacheAtomicAddRequiresSemanticExpansion) {
-  // Input denormals flush on CDNA4 and survive on RDNA4. A direct opcode
-  // substitution changes 0x00000001 + 0x00000001 from zero to 0x00000002.
+  // CDNA4 and RDNA4 L2 F32 ADD both keep input denormals, but their FLAT-to-LDS
+  // denormal policies still differ, so the instruction needs an expansion.
   const std::array<uint32_t, 2> atomic =
       cdna4::build_flat(cdna4::kFlatAtomicAddF32Flat,
                         {.seg = 2, .sc0 = 1, .addr = 4, .data = 0, .saddr = 4, .vdst = 6});
@@ -926,11 +1126,51 @@ TEST(BinaryTranslatorE2E, LegacyCacheAtomicAddRequiresSemanticExpansion) {
       make_minimal_amdgpu_elf_with_descriptor_after_text({words[0], words[1], words[2]});
   AmdGpuCodeObject source(image.data(), image.size());
   ASSERT_TRUE(source.is_valid());
-  BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA4, ROCJITSU_CODE_ARCH_RDNA4);
+  BinaryTranslator translator(rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Rdna4);
   const TranslatedCodeObject result = translator.translate(source);
   std::string diagnostics;
-  for (const TranslationDiagnostic &diagnostic : result.diagnostics)
+  for (const TranslationDiagnostic &diagnostic : result.diagnostics) {
     diagnostics += diagnostic.message + "\n";
+  }
+  EXPECT_FALSE(result.ok());
+  EXPECT_EQ(result.elf_bytes, image);
+  EXPECT_TRUE(has_error_containing(result, DiagnosticKind::ExpandMissing,
+                                   "no expansion rule is implemented"))
+      << diagnostics;
+}
+
+TEST(BinaryTranslatorE2E, Gfx950L2WritebackToGfx1100RequiresSemanticExpansion) {
+  // BUFFER_GL1_INV cannot publish dirty L2 bytes for BUFFER_WBL2.
+  const auto wb = cdna4::build_mubuf(cdna4::kBufferWbl2Mubuf);
+  const auto image =
+      make_minimal_amdgpu_elf_with_descriptor_after_text({wb[0], wb[1], 0xbf810000u});
+  AmdGpuCodeObject source(image.data(), image.size());
+  ASSERT_TRUE(source.is_valid());
+  BinaryTranslator translator(rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Rdna3);
+  const auto result = translator.translate(source);
+  EXPECT_FALSE(result.ok());
+  EXPECT_EQ(result.elf_bytes, image);
+  EXPECT_TRUE(has_error_containing(result, DiagnosticKind::ExpandMissing,
+                                   "no expansion rule is implemented"));
+}
+
+TEST(BinaryTranslatorE2E, Gfx950CacheAtomicAddToGfx1100RequiresSemanticExpansion) {
+  // MI350X L2 F32 ADD keeps input denormals (0x00000001 + 0x00000001 = 0x00000002);
+  // the RDNA3 L2 F32 ADD policy flushes them to zero, so direct substitution is refused.
+  const std::array<uint32_t, 2> atomic =
+      cdna4::build_flat(cdna4::kFlatAtomicAddF32Flat,
+                        {.seg = 2, .sc0 = 1, .addr = 4, .data = 0, .saddr = 4, .vdst = 6});
+  const std::array<uint32_t, 3> words = {atomic[0], atomic[1], 0xbf810000u};
+  const std::vector<uint8_t> image =
+      make_minimal_amdgpu_elf_with_descriptor_after_text({words[0], words[1], words[2]});
+  AmdGpuCodeObject source(image.data(), image.size());
+  ASSERT_TRUE(source.is_valid());
+  BinaryTranslator translator(rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Rdna3);
+  const TranslatedCodeObject result = translator.translate(source);
+  std::string diagnostics;
+  for (const TranslationDiagnostic &diagnostic : result.diagnostics) {
+    diagnostics += diagnostic.message + "\n";
+  }
   EXPECT_FALSE(result.ok());
   EXPECT_EQ(result.elf_bytes, image);
   EXPECT_TRUE(has_error_containing(result, DiagnosticKind::ExpandMissing,
@@ -943,7 +1183,7 @@ TEST(BinaryTranslatorE2E, EmptyTextGfx1250StillRequiresRevisions) {
   AmdGpuCodeObject source(image.data(), image.size());
   ASSERT_TRUE(source.is_valid());
 
-  BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA5, ROCJITSU_CODE_ARCH_CDNA5);
+  BinaryTranslator translator(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Cdna5);
   const auto result = translator.translate(source);
 
   EXPECT_FALSE(result.ok());
@@ -960,7 +1200,7 @@ TEST(BinaryTranslatorE2E, EmptyTextGfx1250StillRejectsA0ToB0) {
   BinaryTranslatorOptions options;
   options.input_revision = ProcessorRevision::Gfx1250A0;
   options.output_revision = ProcessorRevision::Gfx1250B0;
-  BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA5, ROCJITSU_CODE_ARCH_CDNA5, 0, options);
+  BinaryTranslator translator(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Cdna5, 0, options);
   const auto result = translator.translate(source);
 
   EXPECT_FALSE(result.ok());
@@ -980,7 +1220,7 @@ TEST(BinaryTranslatorE2E, Gfx1250InvalidInstructionIsDiagnosedAndLeavesObjectUnc
   BinaryTranslatorOptions options;
   options.input_revision = ProcessorRevision::Gfx1250B0;
   options.output_revision = ProcessorRevision::Gfx1250A0;
-  BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA5, ROCJITSU_CODE_ARCH_CDNA5, 0, options);
+  BinaryTranslator translator(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Cdna5, 0, options);
   const auto result = translator.translate(source);
 
   EXPECT_FALSE(result.ok());
@@ -1002,7 +1242,7 @@ TEST(BinaryTranslatorE2E, DescriptorlessExecutableTextIsSuccessfulNoOp) {
   BinaryTranslatorOptions options;
   options.input_revision = ProcessorRevision::Gfx1250B0;
   options.output_revision = ProcessorRevision::Gfx1250A0;
-  BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA5, ROCJITSU_CODE_ARCH_CDNA5, 0, options);
+  BinaryTranslator translator(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Cdna5, 0, options);
   const auto result = translator.translate(source);
 
   EXPECT_TRUE(result.ok());
@@ -1026,7 +1266,7 @@ TEST(BinaryTranslatorE2E, RewriteDischargeCannotVerifySkippedKernelStubs) {
   options.output_revision = ProcessorRevision::Gfx1250A0;
   options.verify_rewrite_discharge = true;
   options.skip_failed_kernels = true;
-  BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA5, ROCJITSU_CODE_ARCH_CDNA5, 0, options);
+  BinaryTranslator translator(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Cdna5, 0, options);
   const auto result = translator.translate(source);
 
   EXPECT_FALSE(result.ok());
@@ -1048,7 +1288,7 @@ TEST(BinaryTranslatorE2E, RewriteDischargeReportsUnsupportedCoreProfile) {
 
   BinaryTranslatorOptions options;
   options.verify_rewrite_discharge = true;
-  BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA4, ROCJITSU_CODE_ARCH_CDNA4, 0, options);
+  BinaryTranslator translator(rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Cdna4, 0, options);
   const auto result = translator.translate(source);
 
   EXPECT_FALSE(result.ok());
@@ -1155,8 +1395,9 @@ public:
                       const DecodeErrorEmitter &emit_error) override {
     ++decode_calls;
     observed_words.assign(words, words + max_instruction_words_);
-    if (reject_)
+    if (reject_) {
       return emit_error.emit() << "test decoder rejected encoding";
+    }
     return std::make_unique<RewriteDischargeBoundTestInstruction>(decoded_words_);
   }
 
@@ -1250,7 +1491,7 @@ TEST(BinaryTranslatorE2E, RewriteDischargeRejectsIdentityOutputWithResidualTrigg
   options.input_revision = ProcessorRevision::Gfx1250B0;
   options.output_revision = ProcessorRevision::Gfx1250A0;
   options.verify_rewrite_discharge = true;
-  BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA5, ROCJITSU_CODE_ARCH_CDNA5, 0, options);
+  BinaryTranslator translator(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Cdna5, 0, options);
   const auto result = translator.translate(source);
 
   EXPECT_FALSE(result.ok());
@@ -1281,7 +1522,7 @@ TEST(BinaryTranslatorE2E, RewriteDischargeRejectsNonDwordTextTail) {
     options.input_revision = ProcessorRevision::Gfx1250B0;
     options.output_revision = ProcessorRevision::Gfx1250A0;
     options.verify_rewrite_discharge = true;
-    BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA5, ROCJITSU_CODE_ARCH_CDNA5, 0, options);
+    BinaryTranslator translator(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Cdna5, 0, options);
     const auto result = translator.translate(source);
 
     EXPECT_FALSE(result.ok());
@@ -1308,7 +1549,7 @@ TEST(BinaryTranslatorE2E, RewriteDischargeRejectsTruncatedMultiwordInstruction) 
     options.input_revision = ProcessorRevision::Gfx1250B0;
     options.output_revision = ProcessorRevision::Gfx1250A0;
     options.verify_rewrite_discharge = true;
-    BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA5, ROCJITSU_CODE_ARCH_CDNA5, 0, options);
+    BinaryTranslator translator(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Cdna5, 0, options);
     const auto result = translator.translate(source);
 
     EXPECT_FALSE(result.ok());
@@ -1333,7 +1574,7 @@ TEST(BinaryTranslatorE2E, RewriteDischargeRejectsResidualFlatScratchBaseSelector
   options.input_revision = ProcessorRevision::Gfx1250B0;
   options.output_revision = ProcessorRevision::Gfx1250A0;
   options.verify_rewrite_discharge = true;
-  BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA5, ROCJITSU_CODE_ARCH_CDNA5, 0, options);
+  BinaryTranslator translator(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Cdna5, 0, options);
   const auto result = translator.translate(code_object);
 
   EXPECT_FALSE(result.ok());
@@ -1386,7 +1627,7 @@ TEST(BinaryTranslatorE2E, Gfx1250TranslationIgnoresUnreferencedVisibleTextSymbol
     BinaryTranslatorOptions options;
     options.input_revision = ProcessorRevision::Gfx1250B0;
     options.output_revision = ProcessorRevision::Gfx1250A0;
-    BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA5, ROCJITSU_CODE_ARCH_CDNA5, 0, options);
+    BinaryTranslator translator(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Cdna5, 0, options);
     const auto result = translator.translate(source);
 
     ASSERT_TRUE(result.ok()) << (result.diagnostics.empty() ? ""
@@ -1444,7 +1685,7 @@ TEST(BinaryTranslatorE2E, Gfx1250TranslationIgnoresUnreferencedSymbolInsideInstr
   BinaryTranslatorOptions options;
   options.input_revision = ProcessorRevision::Gfx1250B0;
   options.output_revision = ProcessorRevision::Gfx1250A0;
-  BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA5, ROCJITSU_CODE_ARCH_CDNA5, 0, options);
+  BinaryTranslator translator(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Cdna5, 0, options);
   const auto result = translator.translate(source);
 
   ASSERT_TRUE(result.ok()) << (result.diagnostics.empty() ? ""
@@ -1501,7 +1742,7 @@ TEST(BinaryTranslatorE2E, RewriteDischargeIgnoresUnreferencedLocalTextLabel) {
   options.input_revision = ProcessorRevision::Gfx1250B0;
   options.output_revision = ProcessorRevision::Gfx1250A0;
   options.verify_rewrite_discharge = true;
-  BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA5, ROCJITSU_CODE_ARCH_CDNA5, 0, options);
+  BinaryTranslator translator(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Cdna5, 0, options);
   const auto result = translator.translate(source);
 
   ASSERT_TRUE(result.ok()) << (result.diagnostics.empty() ? ""
@@ -1555,7 +1796,7 @@ TEST(BinaryTranslatorE2E, RewriteDischargeHonorsRelocationBackedLocalTextEntry) 
     options.input_revision = ProcessorRevision::Gfx1250B0;
     options.output_revision = ProcessorRevision::Gfx1250A0;
     options.verify_rewrite_discharge = true;
-    BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA5, ROCJITSU_CODE_ARCH_CDNA5, 0, options);
+    BinaryTranslator translator(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Cdna5, 0, options);
     const auto result = translator.translate(source);
 
     EXPECT_FALSE(result.ok());
@@ -1618,7 +1859,7 @@ TEST(BinaryTranslatorE2E, PreservesEtRelNotypeAbs64EntryPolicy) {
   options.input_revision = ProcessorRevision::Gfx1250B0;
   options.output_revision = ProcessorRevision::Gfx1250A0;
   options.verify_rewrite_discharge = true;
-  BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA5, ROCJITSU_CODE_ARCH_CDNA5, 0, options);
+  BinaryTranslator translator(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Cdna5, 0, options);
   const auto result = translator.translate(source);
 
   EXPECT_FALSE(has_error_containing(result, DiagnosticKind::Legalization,
@@ -1658,7 +1899,7 @@ TEST(BinaryTranslatorE2E, PreservesExplicitTargetStaticRelocationPolicy) {
   options.input_revision = ProcessorRevision::Gfx1250B0;
   options.output_revision = ProcessorRevision::Gfx1250A0;
   options.verify_rewrite_discharge = true;
-  BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA5, ROCJITSU_CODE_ARCH_CDNA5, 0, options);
+  BinaryTranslator translator(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Cdna5, 0, options);
   const auto result = translator.translate(source);
 
   ASSERT_TRUE(result.ok()) << (result.diagnostics.empty() ? ""
@@ -1711,7 +1952,7 @@ TEST(BinaryTranslatorE2E, ExplicitTargetNonAbs64FunctionReferenceCreatesTextEntr
   options.input_revision = ProcessorRevision::Gfx1250B0;
   options.output_revision = ProcessorRevision::Gfx1250A0;
   options.verify_rewrite_discharge = true;
-  BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA5, ROCJITSU_CODE_ARCH_CDNA5, 0, options);
+  BinaryTranslator translator(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Cdna5, 0, options);
   const auto result = translator.translate(source);
 
   EXPECT_FALSE(result.ok());
@@ -1776,7 +2017,7 @@ TEST(BinaryTranslatorE2E, RejectsDynamicNoneBeforeResolvingSymbolMetadata) {
   options.input_revision = ProcessorRevision::Gfx1250B0;
   options.output_revision = ProcessorRevision::Gfx1250A0;
   options.verify_rewrite_discharge = true;
-  BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA5, ROCJITSU_CODE_ARCH_CDNA5, 0, options);
+  BinaryTranslator translator(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Cdna5, 0, options);
   const auto result = translator.translate(source);
 
   EXPECT_FALSE(result.ok());
@@ -1812,7 +2053,7 @@ TEST(BinaryTranslatorE2E, RejectsDynamicNoneBeforeInspectingInvalidPlace) {
   BinaryTranslatorOptions options;
   options.input_revision = ProcessorRevision::Gfx1250B0;
   options.output_revision = ProcessorRevision::Gfx1250A0;
-  BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA5, ROCJITSU_CODE_ARCH_CDNA5, 0, options);
+  BinaryTranslator translator(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Cdna5, 0, options);
   const auto result = translator.translate(source);
 
   EXPECT_FALSE(result.ok());
@@ -1853,7 +2094,7 @@ TEST(BinaryTranslatorE2E, IgnoresTargetlessShtRelNoneLikeRocr) {
   options.input_revision = ProcessorRevision::Gfx1250B0;
   options.output_revision = ProcessorRevision::Gfx1250A0;
   options.verify_rewrite_discharge = true;
-  BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA5, ROCJITSU_CODE_ARCH_CDNA5, 0, options);
+  BinaryTranslator translator(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Cdna5, 0, options);
   const auto result = translator.translate(source);
 
   ASSERT_TRUE(result.ok()) << (result.diagnostics.empty() ? ""
@@ -1916,7 +2157,7 @@ TEST(BinaryTranslatorE2E, IgnoresExplicitTargetNoneRelocationToTextSymbol) {
   options.input_revision = ProcessorRevision::Gfx1250B0;
   options.output_revision = ProcessorRevision::Gfx1250A0;
   options.verify_rewrite_discharge = true;
-  BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA5, ROCJITSU_CODE_ARCH_CDNA5, 0, options);
+  BinaryTranslator translator(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Cdna5, 0, options);
   const auto result = translator.translate(source);
 
   ASSERT_TRUE(result.ok()) << (result.diagnostics.empty() ? ""
@@ -1937,7 +2178,7 @@ TEST(BinaryTranslatorE2E, RejectsUnsupportedSymbolRelocationsToText) {
     options.input_revision = ProcessorRevision::Gfx1250B0;
     options.output_revision = ProcessorRevision::Gfx1250A0;
     options.verify_rewrite_discharge = true;
-    BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA5, ROCJITSU_CODE_ARCH_CDNA5, 0, options);
+    BinaryTranslator translator(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Cdna5, 0, options);
     const auto result = translator.translate(source);
 
     EXPECT_FALSE(result.ok());
@@ -1958,7 +2199,7 @@ TEST(BinaryTranslatorE2E, RejectsUnsupportedRelocationBackedTextSymbolTypes) {
     options.input_revision = ProcessorRevision::Gfx1250B0;
     options.output_revision = ProcessorRevision::Gfx1250A0;
     options.verify_rewrite_discharge = true;
-    BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA5, ROCJITSU_CODE_ARCH_CDNA5, 0, options);
+    BinaryTranslator translator(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Cdna5, 0, options);
     const auto result = translator.translate(source);
 
     EXPECT_FALSE(result.ok());
@@ -2003,7 +2244,7 @@ TEST(BinaryTranslatorE2E, RewriteDischargeDoesNotPromoteRelocationBackedNonEntry
     options.input_revision = ProcessorRevision::Gfx1250B0;
     options.output_revision = ProcessorRevision::Gfx1250A0;
     options.verify_rewrite_discharge = true;
-    BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA5, ROCJITSU_CODE_ARCH_CDNA5, 0, options);
+    BinaryTranslator translator(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Cdna5, 0, options);
     const auto result = translator.translate(source);
 
     EXPECT_TRUE(result.ok());
@@ -2042,7 +2283,7 @@ TEST(BinaryTranslatorE2E, RewriteDischargeIgnoresExplicitNonAllocatedRelocation)
   options.input_revision = ProcessorRevision::Gfx1250B0;
   options.output_revision = ProcessorRevision::Gfx1250A0;
   options.verify_rewrite_discharge = true;
-  BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA5, ROCJITSU_CODE_ARCH_CDNA5, 0, options);
+  BinaryTranslator translator(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Cdna5, 0, options);
   const auto result = translator.translate(source);
 
   ASSERT_TRUE(result.ok()) << (result.diagnostics.empty() ? ""
@@ -2051,7 +2292,7 @@ TEST(BinaryTranslatorE2E, RewriteDischargeIgnoresExplicitNonAllocatedRelocation)
   EXPECT_TRUE(result.rewrite_discharge_verified);
 }
 
-TEST(BinaryTranslatorE2E, RewriteDischargeIgnoresMalformedUnreferencedSymbolTable) {
+TEST(BinaryTranslatorE2E, RejectsMalformedUnreferencedSymbolTable) {
   constexpr uint32_t kGfx1250SEndpgm = 0xBFB00000u;
   constexpr std::array<uint8_t, sizeof(Elf64_Sym) + 8> unused_symbols{};
 
@@ -2078,18 +2319,19 @@ TEST(BinaryTranslatorE2E, RewriteDischargeIgnoresMalformedUnreferencedSymbolTabl
     append_elf_section_for_test(image, irrelevant_symtab, unused_symbols);
 
     AmdGpuCodeObject source(image.data(), image.size());
-    ASSERT_TRUE(source.is_valid());
+    // Rewriting visits all symbol tables, so unsupported records are rejected
+    // even when no relocation refers to this particular table.
+    ASSERT_FALSE(source.is_valid());
     BinaryTranslatorOptions options;
     options.input_revision = ProcessorRevision::Gfx1250B0;
     options.output_revision = ProcessorRevision::Gfx1250A0;
     options.verify_rewrite_discharge = true;
-    BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA5, ROCJITSU_CODE_ARCH_CDNA5, 0, options);
+    BinaryTranslator translator(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Cdna5, 0, options);
     const auto result = translator.translate(source);
 
-    ASSERT_TRUE(result.ok()) << (result.diagnostics.empty() ? ""
-                                                            : result.diagnostics.front().message);
-    EXPECT_TRUE(result.rewrite_discharge_checked);
-    EXPECT_TRUE(result.rewrite_discharge_verified);
+    EXPECT_FALSE(result.ok());
+    EXPECT_FALSE(result.rewrite_discharge_checked);
+    ASSERT_FALSE(result.diagnostics.empty());
   }
 }
 
@@ -2117,7 +2359,7 @@ TEST(BinaryTranslatorE2E, RejectsAllocatedExecutableNobitsSections) {
     options.input_revision = ProcessorRevision::Gfx1250B0;
     options.output_revision = ProcessorRevision::Gfx1250A0;
     options.verify_rewrite_discharge = true;
-    BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA5, ROCJITSU_CODE_ARCH_CDNA5, 0, options);
+    BinaryTranslator translator(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Cdna5, 0, options);
     const auto result = translator.translate(source);
 
     EXPECT_FALSE(result.ok());
@@ -2161,7 +2403,7 @@ TEST(BinaryTranslatorE2E, UsesActualTextSectionIndexForRelocationBackedEntries) 
   BinaryTranslatorOptions options;
   options.input_revision = ProcessorRevision::Gfx1250B0;
   options.output_revision = ProcessorRevision::Gfx1250A0;
-  BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA5, ROCJITSU_CODE_ARCH_CDNA5, 0, options);
+  BinaryTranslator translator(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Cdna5, 0, options);
   const auto result = translator.translate(source);
 
   EXPECT_FALSE(result.ok());
@@ -2193,7 +2435,7 @@ TEST(BinaryTranslatorE2E, TranslationFailsClosedOnMalformedAllocatedRelocation) 
   BinaryTranslatorOptions options;
   options.input_revision = ProcessorRevision::Gfx1250B0;
   options.output_revision = ProcessorRevision::Gfx1250A0;
-  BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA5, ROCJITSU_CODE_ARCH_CDNA5, 0, options);
+  BinaryTranslator translator(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Cdna5, 0, options);
   const auto result = translator.translate(source);
 
   EXPECT_FALSE(result.ok());
@@ -2253,7 +2495,7 @@ TEST(BinaryTranslatorE2E, RewriteDischargeIgnoresUnreferencedVisibleSymbolMetada
     options.input_revision = ProcessorRevision::Gfx1250B0;
     options.output_revision = ProcessorRevision::Gfx1250A0;
     options.verify_rewrite_discharge = true;
-    BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA5, ROCJITSU_CODE_ARCH_CDNA5, 0, options);
+    BinaryTranslator translator(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Cdna5, 0, options);
     const auto result = translator.translate(source);
 
     ASSERT_TRUE(result.ok()) << (result.diagnostics.empty() ? ""
@@ -2281,7 +2523,7 @@ TEST(BinaryTranslatorE2E, TranslationFailsClosedOnMultipleExecutableSections) {
   options.input_revision = ProcessorRevision::Gfx1250B0;
   options.output_revision = ProcessorRevision::Gfx1250A0;
   options.verify_rewrite_discharge = true;
-  BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA5, ROCJITSU_CODE_ARCH_CDNA5, 0, options);
+  BinaryTranslator translator(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Cdna5, 0, options);
   const auto result = translator.translate(source);
 
   EXPECT_FALSE(result.ok());
@@ -2318,7 +2560,7 @@ TEST(BinaryTranslatorE2E, TranslationRejectsSoleExecutableSectionNotNamedText) {
   options.input_revision = ProcessorRevision::Gfx1250B0;
   options.output_revision = ProcessorRevision::Gfx1250A0;
   options.verify_rewrite_discharge = true;
-  BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA5, ROCJITSU_CODE_ARCH_CDNA5, 0, options);
+  BinaryTranslator translator(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Cdna5, 0, options);
   const auto result = translator.translate(source);
 
   EXPECT_FALSE(result.ok());
@@ -2347,7 +2589,7 @@ TEST(BinaryTranslatorE2E, TranslationRejectsMalformedNameOnAdditionalExecutableS
   options.input_revision = ProcessorRevision::Gfx1250B0;
   options.output_revision = ProcessorRevision::Gfx1250A0;
   options.verify_rewrite_discharge = true;
-  BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA5, ROCJITSU_CODE_ARCH_CDNA5, 0, options);
+  BinaryTranslator translator(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Cdna5, 0, options);
   const auto result = translator.translate(source);
 
   EXPECT_FALSE(result.ok());
@@ -2374,7 +2616,7 @@ TEST(BinaryTranslatorE2E, TranslationRejectsMalformedNameOnSoleExecutableSection
   options.input_revision = ProcessorRevision::Gfx1250B0;
   options.output_revision = ProcessorRevision::Gfx1250A0;
   options.verify_rewrite_discharge = true;
-  BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA5, ROCJITSU_CODE_ARCH_CDNA5, 0, options);
+  BinaryTranslator translator(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Cdna5, 0, options);
   const auto result = translator.translate(source);
 
   EXPECT_FALSE(result.ok());
@@ -2424,7 +2666,7 @@ TEST(BinaryTranslatorE2E, RewriteDischargeIgnoresUnreferencedVisibleTextSymbolEn
     options.input_revision = ProcessorRevision::Gfx1250B0;
     options.output_revision = ProcessorRevision::Gfx1250A0;
     options.verify_rewrite_discharge = true;
-    BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA5, ROCJITSU_CODE_ARCH_CDNA5, 0, options);
+    BinaryTranslator translator(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Cdna5, 0, options);
     const auto result = translator.translate(source);
 
     ASSERT_TRUE(result.ok()) << (result.diagnostics.empty() ? ""
@@ -2491,7 +2733,7 @@ TEST(BinaryTranslatorE2E, RewriteDischargeDoesNotCreditPredecessorAcrossRelative
   options.input_revision = ProcessorRevision::Gfx1250B0;
   options.output_revision = ProcessorRevision::Gfx1250A0;
   options.verify_rewrite_discharge = true;
-  BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA5, ROCJITSU_CODE_ARCH_CDNA5, 0, options);
+  BinaryTranslator translator(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Cdna5, 0, options);
   const auto result = translator.translate(source);
 
   EXPECT_FALSE(result.ok());
@@ -2543,7 +2785,7 @@ TEST(BinaryTranslatorE2E, RejectsRelocationBackedEntryOutsideKernelTranslationSc
   BinaryTranslatorOptions options;
   options.input_revision = ProcessorRevision::Gfx1250B0;
   options.output_revision = ProcessorRevision::Gfx1250A0;
-  BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA5, ROCJITSU_CODE_ARCH_CDNA5, 0, options);
+  BinaryTranslator translator(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Cdna5, 0, options);
   const auto result = translator.translate(source);
 
   EXPECT_FALSE(result.ok());
@@ -2593,13 +2835,149 @@ TEST(CodeObjectPatcher, ReplaceTextGrowsTextAndShiftsFollowingSections) {
   EXPECT_EQ(rodata_word, 0xA5A55A5Au);
 }
 
+// A wave prefetches INST_PREF_SIZE 128-byte lines from its entry at launch. A moved entry gets
+// LLVM's rule from its own line, ceil((code end - entry line) / 128), and never a larger value.
+// An unmoved entry keeps the compiler's value; every other RSRC3 bit is kept.
+TEST(CodeObjectPatcher, RedirectKeepsTheLaunchPrefetchInsideTheCode) {
+  const auto image = make_minimal_amdgpu_elf_with_descriptor_after_text();
+  AmdGpuCodeObject source(image.data(), image.size());
+  ASSERT_TRUE(source.is_valid());
+  const Section *rodata = find_section(source, ".rodata");
+  ASSERT_NE(rodata, nullptr);
+  const uint64_t descriptor_offset = rodata->sectionOffset();
+
+  // Redirects a descriptor holding @p rsrc3 and returns its RSRC3 word.
+  const auto redirected_rsrc3 = [&](rocjitsu::IsaFamily arch, uint32_t rsrc3, uint64_t old_entry,
+                                    uint64_t new_entry,
+                                    uint64_t code_end) -> std::optional<uint32_t> {
+    auto local = image;
+    auto descriptor = read_kernel_descriptor_for_test(local.data() + descriptor_offset);
+    descriptor.compute_pgm_rsrc3 = rsrc3;
+    write_kernel_descriptor_for_test(local.data() + descriptor_offset, descriptor);
+    AmdGpuCodeObject seeded(local.data(), local.size());
+    CodeObjectPatcher patcher(seeded);
+    if (!patcher.redirect_kernel_entry(descriptor_offset, old_entry, new_entry, code_end, arch)) {
+      return std::nullopt;
+    }
+    const std::vector<uint8_t> out = patcher.emit();
+    const auto redirected = read_kernel_descriptor_for_test(out.data() + descriptor_offset);
+    EXPECT_EQ(redirected.kernel_code_entry_byte_offset, descriptor.kernel_code_entry_byte_offset +
+                                                            static_cast<int64_t>(new_entry) -
+                                                            static_cast<int64_t>(old_entry));
+    return redirected.compute_pgm_rsrc3;
+  };
+
+  // INST_PREF_SIZE starts at bit 4 on GFX11 and GFX12. The other bits are GFX12's GLG_EN (13),
+  // GFX11's IMAGE_OP (31) and SHARED_VGPR_COUNT (3:0), and GFX125's NAMED_BAR_CNT (16:14).
+  struct Case {
+    const char *name;
+    rocjitsu::IsaFamily arch;
+    uint32_t other_bits;
+    uint32_t compiler_lines;
+    uint64_t old_entry;
+    uint64_t new_entry;
+    uint64_t code_end;
+    uint32_t expected_lines;
+  };
+  const Case cases[] = {
+      // 300 bytes from a line-aligned entry: two lines and part of a third.
+      {"moved", rocjitsu::IsaFamily::Rdna4, 1u << 13, 200, 0, 512, 812, 3},
+      // The prefetch starts at the line holding the entry: 388 bytes from 512.
+      {"entry inside a line", rocjitsu::IsaFamily::Rdna4, 0, 200, 0, 520, 900, 4},
+      {"never raised", rocjitsu::IsaFamily::Rdna4, 0, 1, 0, 512, 812, 1},
+      {"unmoved", rocjitsu::IsaFamily::Rdna4, 0, 200, 512, 512, 812, 200},
+      {"GFX11 six-bit field", rocjitsu::IsaFamily::Rdna3, (1u << 31) | 5u, 60, 0, 512, 812, 3},
+      {"gfx1250", rocjitsu::IsaFamily::Cdna5, 5u << 14, 200, 0, 512, 812, 3},
+  };
+  for (const Case &c : cases) {
+    SCOPED_TRACE(c.name);
+    const std::optional<uint32_t> rsrc3 = redirected_rsrc3(
+        c.arch, c.other_bits | (c.compiler_lines << 4), c.old_entry, c.new_entry, c.code_end);
+    ASSERT_TRUE(rsrc3);
+    EXPECT_EQ(*rsrc3, c.other_bits | (c.expected_lines << 4));
+  }
+
+  // Targets without the field keep the whole word: CDNA's ACCUM_OFFSET and GFX10's
+  // SHARED_VGPR_COUNT share the low bits, and GFX10 reserves 11:4.
+  for (const rocjitsu::IsaFamily arch : {rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Rdna2}) {
+    SCOPED_TRACE(arch);
+    EXPECT_EQ(redirected_rsrc3(arch, 0x00010ff5u, 0, 512, 812), 0x00010ff5u);
+  }
+
+  // No code at or after the new entry.
+  EXPECT_FALSE(redirected_rsrc3(rocjitsu::IsaFamily::Rdna4, 0, 0, 812, 812));
+}
+
+// DBT commits its descriptors through the same clamp: a CDNA4 kernel translated for RDNA4 gets
+// the default INST_PREF_SIZE of 2, lowered to 1 when its entry moves to within a line of the end
+// of the translated code.
+TEST(CodeObjectPatcher, DescriptorTranslationKeepsTheLaunchPrefetchInsideTheCode) {
+  const auto image = make_minimal_amdgpu_elf_with_descriptor_after_text();
+  AmdGpuCodeObject source(image.data(), image.size());
+  ASSERT_TRUE(source.is_valid());
+  const Section *rodata = find_section(source, ".rodata");
+  ASSERT_NE(rodata, nullptr);
+
+  constexpr uint64_t kCodeEnd = 300;
+  const auto lines_with_entry_at = [&](uint64_t target_entry) -> std::optional<uint32_t> {
+    KdTranslation translation{};
+    translation.descriptor_file_offset = rodata->sectionOffset();
+    translation.target_wave_size = 32;
+    translation.source_arch = rocjitsu::IsaFamily::Cdna4;
+    translation.target_entry_text_offset = target_entry;
+    CodeObjectPatcher patcher(source);
+    if (!patcher.apply_kernel_descriptor_translation(translation, rocjitsu::IsaFamily::Rdna4,
+                                                     kCodeEnd)) {
+      return std::nullopt;
+    }
+    const std::vector<uint8_t> out = patcher.emit();
+    // GFX12's INST_PREF_SIZE: bits 11:4.
+    return (read_kernel_descriptor_for_test(out.data() + translation.descriptor_file_offset)
+                .compute_pgm_rsrc3 >>
+            4) &
+           0xffu;
+  };
+  EXPECT_EQ(lines_with_entry_at(0), 2u) << "an unmoved entry keeps the translated value";
+  EXPECT_EQ(lines_with_entry_at(256), 1u) << "44 bytes of code follow the moved entry";
+}
+
+// DBT keeps each kernel's entry at its source residue modulo 256, so a kernel placed after a body
+// that outgrew its source position moves to the next 256-byte boundary. Here the first kernel
+// gains RDNA4's workgroup-ID prologue. The second, placed last, is followed by less than a line of
+// code, so its launch prefetch must be one line rather than the two RDNA4 translations otherwise
+// get.
+TEST(BinaryTranslatorE2E, AMovedLastKernelPrefetchesOnlyItsCode) {
+  constexpr uint32_t kCdna4SEndpgm = 0xBF810000u;
+  auto image = make_minimal_amdgpu_elf_with_two_kernel_descriptors({kCdna4SEndpgm, kCdna4SEndpgm});
+  enable_workgroup_id_x_sgpr(image);
+  AmdGpuCodeObject source(image.data(), image.size());
+  ASSERT_TRUE(source.is_valid());
+  BinaryTranslator translator(rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Rdna4);
+  const auto result = translator.translate(source);
+  ASSERT_TRUE(result.ok()) << (result.diagnostics.empty() ? ""
+                                                          : result.diagnostics.front().message);
+
+  AmdGpuCodeObject translated(result.elf_bytes.data(), result.elf_bytes.size());
+  ASSERT_TRUE(translated.is_valid());
+  const Section *text = translated.text_sections().front();
+  const std::vector<KernelDescriptorInfo> kernels =
+      scan_kernel_descriptors(result.elf_bytes, text->sectionOffset(), text->size());
+  ASSERT_EQ(kernels.size(), 2u);
+  const auto last = std::ranges::max_element(kernels, {}, &KernelDescriptorInfo::entry_text_offset);
+  ASSERT_GE(last->entry_text_offset, 256u) << "the second kernel moved";
+  // GFX12's INST_PREF_SIZE: bits 11:4. DBT adds no code-end padding, so the code ends with .text.
+  const uint64_t entry_line = (text->vaddr() + last->entry_text_offset) / 128 * 128;
+  ASSERT_EQ((text->vaddr() + text->size() - entry_line + 127) / 128, 1u);
+  EXPECT_EQ((last->descriptor.compute_pgm_rsrc3 >> 4) & 0xffu, 1u);
+}
+
 // COMPUTE_PGM_RSRC3 is carried over verbatim only when source and target agree on its layout.
 // "GFX10 or later" is not a fine enough test: INST_PREF_SIZE is GFX11+, and IMAGE_OP is GFX11+,
 // so handing a GFX11 or GFX12 word to a GFX10 target would set bits GFX10 requires to be zero.
 // Equally, a GFX12 word must survive intact on a GFX12 target, including the GFX125-only
 // NAMED_BAR_CNT and an INST_PREF_SIZE above the 63 that GFX11's narrower field can hold.
 TEST(CodeObjectPatcher, Rsrc3IsCarriedOnlyBetweenMatchingLayouts) {
-  using namespace rocr::llvm::amdhsa;
+  using namespace rocjitsu::amdhsa;
 
   const auto image = make_minimal_amdgpu_elf_with_descriptor_after_text();
   AmdGpuCodeObject probe(image.data(), image.size());
@@ -2611,26 +2989,29 @@ TEST(CodeObjectPatcher, Rsrc3IsCarriedOnlyBetweenMatchingLayouts) {
   // A GFX12-shaped source word: INST_PREF_SIZE beyond GFX11's 6-bit range, plus a GFX125-only
   // named-barrier allocation.
   uint32_t source_rsrc3 = 0;
-  AMDHSA_BITS_SET(source_rsrc3, COMPUTE_PGM_RSRC3_GFX12_PLUS_INST_PREF_SIZE, 107u);
-  AMDHSA_BITS_SET(source_rsrc3, COMPUTE_PGM_RSRC3_GFX125_NAMED_BAR_CNT, 3u);
+  RJ_AMDHSA_BITS_SET(source_rsrc3, COMPUTE_PGM_RSRC3_GFX12_PLUS_INST_PREF_SIZE, 107u);
+  RJ_AMDHSA_BITS_SET(source_rsrc3, COMPUTE_PGM_RSRC3_GFX125_NAMED_BAR_CNT, 3u);
 
-  auto patched_rsrc3 = [&](rj_code_arch_t source_arch,
-                           rj_code_arch_t target_arch) -> std::optional<uint32_t> {
+  auto patched_rsrc3 = [&](rocjitsu::IsaFamily source_arch,
+                           rocjitsu::IsaFamily target_arch) -> std::optional<uint32_t> {
     auto local_image = image;
     AmdGpuCodeObject local_co(local_image.data(), local_image.size());
-    if (!local_co.is_valid())
+    if (!local_co.is_valid()) {
       return std::nullopt;
+    }
     const Section *rodata = find_section(local_co, ".rodata");
-    if (rodata == nullptr)
+    if (rodata == nullptr) {
       return std::nullopt;
+    }
 
     auto descriptor = read_kernel_descriptor_for_test(rodata->data());
     descriptor.compute_pgm_rsrc3 = source_rsrc3;
     write_kernel_descriptor_for_test(local_image.data() + rodata->sectionOffset(), descriptor);
 
     AmdGpuCodeObject seeded(local_image.data(), local_image.size());
-    if (!seeded.is_valid())
+    if (!seeded.is_valid()) {
       return std::nullopt;
+    }
 
     KdTranslation translation{};
     translation.descriptor_file_offset = rodata->sectionOffset();
@@ -2638,8 +3019,10 @@ TEST(CodeObjectPatcher, Rsrc3IsCarriedOnlyBetweenMatchingLayouts) {
     translation.source_arch = source_arch;
 
     CodeObjectPatcher patcher(seeded);
-    if (!patcher.apply_kernel_descriptor_translation(translation, target_arch))
+    if (!patcher.apply_kernel_descriptor_translation(translation, target_arch,
+                                                     patcher.text_bytes().size())) {
       return std::nullopt;
+    }
     const auto patched_image = patcher.emit();
     return read_kernel_descriptor_for_test(patched_image.data() +
                                            translation.descriptor_file_offset)
@@ -2647,45 +3030,45 @@ TEST(CodeObjectPatcher, Rsrc3IsCarriedOnlyBetweenMatchingLayouts) {
   };
 
   // Matching layout: carried verbatim, both the wide INST_PREF_SIZE and NAMED_BAR_CNT.
-  const auto same_layout = patched_rsrc3(ROCJITSU_CODE_ARCH_CDNA5, ROCJITSU_CODE_ARCH_CDNA5);
+  const auto same_layout = patched_rsrc3(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Cdna5);
   ASSERT_TRUE(same_layout.has_value());
   EXPECT_EQ(*same_layout, source_rsrc3);
-  EXPECT_EQ(AMDHSA_BITS_GET(*same_layout, COMPUTE_PGM_RSRC3_GFX12_PLUS_INST_PREF_SIZE), 107u);
-  EXPECT_EQ(AMDHSA_BITS_GET(*same_layout, COMPUTE_PGM_RSRC3_GFX125_NAMED_BAR_CNT), 3u);
+  EXPECT_EQ(RJ_AMDHSA_BITS_GET(*same_layout, COMPUTE_PGM_RSRC3_GFX12_PLUS_INST_PREF_SIZE), 107u);
+  EXPECT_EQ(RJ_AMDHSA_BITS_GET(*same_layout, COMPUTE_PGM_RSRC3_GFX125_NAMED_BAR_CNT), 3u);
 
   // GFX10 targets have no INST_PREF_SIZE and no IMAGE_OP; the GFX12 word must not be inherited.
-  for (const rj_code_arch_t gfx10 : {ROCJITSU_CODE_ARCH_RDNA1, ROCJITSU_CODE_ARCH_RDNA2}) {
-    const auto rebuilt = patched_rsrc3(ROCJITSU_CODE_ARCH_CDNA5, gfx10);
+  for (const rocjitsu::IsaFamily gfx10 : {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2}) {
+    const auto rebuilt = patched_rsrc3(rocjitsu::IsaFamily::Cdna5, gfx10);
     ASSERT_TRUE(rebuilt.has_value());
     EXPECT_NE(*rebuilt, source_rsrc3);
-    EXPECT_EQ(AMDHSA_BITS_GET(*rebuilt, COMPUTE_PGM_RSRC3_GFX10_PLUS_INST_PREF_SIZE), 0u)
+    EXPECT_EQ(RJ_AMDHSA_BITS_GET(*rebuilt, COMPUTE_PGM_RSRC3_GFX10_PLUS_INST_PREF_SIZE), 0u)
         << "GFX10 reserves the INST_PREF_SIZE bits and requires them to be zero";
   }
 
   // A GFX9/CDNA source encodes ACCUM_OFFSET here, so it is rebuilt for a GFX12 target.
-  const auto from_cdna = patched_rsrc3(ROCJITSU_CODE_ARCH_CDNA4, ROCJITSU_CODE_ARCH_CDNA5);
+  const auto from_cdna = patched_rsrc3(rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Cdna5);
   ASSERT_TRUE(from_cdna.has_value());
   EXPECT_NE(*from_cdna, source_rsrc3);
-  EXPECT_EQ(AMDHSA_BITS_GET(*from_cdna, COMPUTE_PGM_RSRC3_GFX125_NAMED_BAR_CNT), 0u);
+  EXPECT_EQ(RJ_AMDHSA_BITS_GET(*from_cdna, COMPUTE_PGM_RSRC3_GFX125_NAMED_BAR_CNT), 0u);
 
   // The narrow case: GFX11 -> GFX10. Both are "GFX10+" and both use SHARED_VGPR_COUNT, so a
   // coarse family check treats them as interchangeable -- but GFX11's INST_PREF_SIZE at 9:4 and
   // IMAGE_OP at 31 are reserved on GFX10 and must not be carried over.
   uint32_t gfx11_rsrc3 = 0;
-  AMDHSA_BITS_SET(gfx11_rsrc3, COMPUTE_PGM_RSRC3_GFX10_PLUS_INST_PREF_SIZE, 21u);
-  AMDHSA_BITS_SET(gfx11_rsrc3, COMPUTE_PGM_RSRC3_GFX10_PLUS_IMAGE_OP, 1u);
+  RJ_AMDHSA_BITS_SET(gfx11_rsrc3, COMPUTE_PGM_RSRC3_GFX10_PLUS_INST_PREF_SIZE, 21u);
+  RJ_AMDHSA_BITS_SET(gfx11_rsrc3, COMPUTE_PGM_RSRC3_GFX10_PLUS_IMAGE_OP, 1u);
   source_rsrc3 = gfx11_rsrc3;
-  for (const rj_code_arch_t gfx10 : {ROCJITSU_CODE_ARCH_RDNA1, ROCJITSU_CODE_ARCH_RDNA2}) {
-    const auto rebuilt = patched_rsrc3(ROCJITSU_CODE_ARCH_RDNA3, gfx10);
+  for (const rocjitsu::IsaFamily gfx10 : {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2}) {
+    const auto rebuilt = patched_rsrc3(rocjitsu::IsaFamily::Rdna3, gfx10);
     ASSERT_TRUE(rebuilt.has_value());
-    EXPECT_EQ(AMDHSA_BITS_GET(*rebuilt, COMPUTE_PGM_RSRC3_GFX10_PLUS_INST_PREF_SIZE), 0u)
+    EXPECT_EQ(RJ_AMDHSA_BITS_GET(*rebuilt, COMPUTE_PGM_RSRC3_GFX10_PLUS_INST_PREF_SIZE), 0u)
         << "GFX10 reserves INST_PREF_SIZE; a GFX11 word must not be carried over";
-    EXPECT_EQ(AMDHSA_BITS_GET(*rebuilt, COMPUTE_PGM_RSRC3_GFX10_PLUS_IMAGE_OP), 0u)
+    EXPECT_EQ(RJ_AMDHSA_BITS_GET(*rebuilt, COMPUTE_PGM_RSRC3_GFX10_PLUS_IMAGE_OP), 0u)
         << "IMAGE_OP is GFX11+; GFX10 reserves bit 31";
   }
 
   // GFX11 -> GFX11 still round-trips, so the split does not over-rebuild.
-  const auto gfx11_same = patched_rsrc3(ROCJITSU_CODE_ARCH_RDNA3, ROCJITSU_CODE_ARCH_RDNA3);
+  const auto gfx11_same = patched_rsrc3(rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3);
   ASSERT_TRUE(gfx11_same.has_value());
   EXPECT_EQ(*gfx11_same, gfx11_rsrc3);
 
@@ -2694,20 +3077,20 @@ TEST(CodeObjectPatcher, Rsrc3IsCarriedOnlyBetweenMatchingLayouts) {
   // ENABLE_DYNAMIC_VGPR, TCP_SPLIT and ENABLE_DIDT_THROTTLE. A shared "GFX12+" bucket would
   // carry those straight into target-reserved bits.
   uint32_t gfx125_rsrc3 = 0;
-  AMDHSA_BITS_SET(gfx125_rsrc3, COMPUTE_PGM_RSRC3_GFX12_PLUS_INST_PREF_SIZE, 107u);
-  AMDHSA_BITS_SET(gfx125_rsrc3, COMPUTE_PGM_RSRC3_GFX125_NAMED_BAR_CNT, 3u);
-  AMDHSA_BITS_SET(gfx125_rsrc3, COMPUTE_PGM_RSRC3_GFX125_TCP_SPLIT, 5u);
-  AMDHSA_BITS_SET(gfx125_rsrc3, COMPUTE_PGM_RSRC3_GFX125_ENABLE_DYNAMIC_VGPR, 1u);
+  RJ_AMDHSA_BITS_SET(gfx125_rsrc3, COMPUTE_PGM_RSRC3_GFX12_PLUS_INST_PREF_SIZE, 107u);
+  RJ_AMDHSA_BITS_SET(gfx125_rsrc3, COMPUTE_PGM_RSRC3_GFX125_NAMED_BAR_CNT, 3u);
+  RJ_AMDHSA_BITS_SET(gfx125_rsrc3, COMPUTE_PGM_RSRC3_GFX125_TCP_SPLIT, 5u);
+  RJ_AMDHSA_BITS_SET(gfx125_rsrc3, COMPUTE_PGM_RSRC3_GFX125_ENABLE_DYNAMIC_VGPR, 1u);
   source_rsrc3 = gfx125_rsrc3;
-  const auto to_gfx120 = patched_rsrc3(ROCJITSU_CODE_ARCH_CDNA5, ROCJITSU_CODE_ARCH_RDNA4);
+  const auto to_gfx120 = patched_rsrc3(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Rdna4);
   ASSERT_TRUE(to_gfx120.has_value());
-  EXPECT_EQ(AMDHSA_BITS_GET(*to_gfx120, COMPUTE_PGM_RSRC3_GFX125_NAMED_BAR_CNT), 0u)
+  EXPECT_EQ(RJ_AMDHSA_BITS_GET(*to_gfx120, COMPUTE_PGM_RSRC3_GFX125_NAMED_BAR_CNT), 0u)
       << "bits 21:14 are reserved on GFX120 and must not inherit GFX125 state";
-  EXPECT_EQ(AMDHSA_BITS_GET(*to_gfx120, COMPUTE_PGM_RSRC3_GFX125_TCP_SPLIT), 0u);
-  EXPECT_EQ(AMDHSA_BITS_GET(*to_gfx120, COMPUTE_PGM_RSRC3_GFX125_ENABLE_DYNAMIC_VGPR), 0u);
+  EXPECT_EQ(RJ_AMDHSA_BITS_GET(*to_gfx120, COMPUTE_PGM_RSRC3_GFX125_TCP_SPLIT), 0u);
+  EXPECT_EQ(RJ_AMDHSA_BITS_GET(*to_gfx120, COMPUTE_PGM_RSRC3_GFX125_ENABLE_DYNAMIC_VGPR), 0u);
 
   // GFX125 -> GFX125 keeps all of it.
-  const auto gfx125_same = patched_rsrc3(ROCJITSU_CODE_ARCH_CDNA5, ROCJITSU_CODE_ARCH_CDNA5);
+  const auto gfx125_same = patched_rsrc3(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Cdna5);
   ASSERT_TRUE(gfx125_same.has_value());
   EXPECT_EQ(*gfx125_same, gfx125_rsrc3);
 }
@@ -2721,7 +3104,7 @@ TEST(CodeObjectPatcher, Rsrc3IsCarriedOnlyBetweenMatchingLayouts) {
 // leaves room for them is refused rather than clamped: clamping would keep the body's demand
 // while shrinking what the descriptor reserves for it.
 TEST(CodeObjectPatcher, SharedVgprCountIsReconciledWithTheTargetAllocation) {
-  using namespace rocr::llvm::amdhsa;
+  using namespace rocjitsu::amdhsa;
 
   const auto image = make_minimal_amdgpu_elf_with_descriptor_after_text();
 
@@ -2735,37 +3118,41 @@ TEST(CodeObjectPatcher, SharedVgprCountIsReconciledWithTheTargetAllocation) {
                      uint32_t vgpr_granulated) -> PatchOutcome {
     auto local_image = image;
     AmdGpuCodeObject probe(local_image.data(), local_image.size());
-    if (!probe.is_valid())
+    if (!probe.is_valid()) {
       return {};
+    }
     const Section *rodata = find_section(probe, ".rodata");
-    if (rodata == nullptr)
+    if (rodata == nullptr) {
       return {};
+    }
 
     auto descriptor = read_kernel_descriptor_for_test(rodata->data());
     descriptor.compute_pgm_rsrc3 = 0;
-    AMDHSA_BITS_SET(descriptor.compute_pgm_rsrc3, COMPUTE_PGM_RSRC3_GFX10_PLUS_SHARED_VGPR_COUNT,
-                    source_shared);
+    RJ_AMDHSA_BITS_SET(descriptor.compute_pgm_rsrc3, COMPUTE_PGM_RSRC3_GFX10_PLUS_SHARED_VGPR_COUNT,
+                       source_shared);
     write_kernel_descriptor_for_test(local_image.data() + rodata->sectionOffset(), descriptor);
 
     AmdGpuCodeObject seeded(local_image.data(), local_image.size());
-    if (!seeded.is_valid())
+    if (!seeded.is_valid()) {
       return {};
+    }
 
     KdTranslation translation{};
     translation.descriptor_file_offset = rodata->sectionOffset();
     translation.target_wave_size = target_wave;
     translation.target_vgpr_granulated = vgpr_granulated;
-    translation.source_arch = ROCJITSU_CODE_ARCH_RDNA3;
+    translation.source_arch = rocjitsu::IsaFamily::Rdna3;
 
     PatchOutcome outcome;
     outcome.seeded = true;
     CodeObjectPatcher patcher(seeded);
-    outcome.patched =
-        patcher.apply_kernel_descriptor_translation(translation, ROCJITSU_CODE_ARCH_RDNA3);
-    if (!outcome.patched)
+    outcome.patched = patcher.apply_kernel_descriptor_translation(
+        translation, rocjitsu::IsaFamily::Rdna3, patcher.text_bytes().size());
+    if (!outcome.patched) {
       return outcome;
+    }
     const auto out = patcher.emit();
-    outcome.shared_count = AMDHSA_BITS_GET(
+    outcome.shared_count = RJ_AMDHSA_BITS_GET(
         read_kernel_descriptor_for_test(out.data() + translation.descriptor_file_offset)
             .compute_pgm_rsrc3,
         COMPUTE_PGM_RSRC3_GFX10_PLUS_SHARED_VGPR_COUNT);
@@ -2808,7 +3195,7 @@ TEST(CodeObjectPatcher, SharedVgprCountIsReconciledWithTheTargetAllocation) {
 }
 
 TEST(CodeObjectPatcher, AppliesArchSpecificWgpModeBit) {
-  using namespace rocr::llvm::amdhsa;
+  using namespace rocjitsu::amdhsa;
 
   const auto image = make_minimal_amdgpu_elf_with_descriptor_after_text();
   AmdGpuCodeObject co(image.data(), image.size());
@@ -2817,18 +3204,21 @@ TEST(CodeObjectPatcher, AppliesArchSpecificWgpModeBit) {
   ASSERT_NE(rodata, nullptr);
   ASSERT_GE(rodata->size(), sizeof(kernel_descriptor_t));
 
-  auto patched_rsrc1 = [&](rj_code_arch_t arch) -> std::optional<uint32_t> {
+  auto patched_rsrc1 = [&](rocjitsu::IsaFamily arch) -> std::optional<uint32_t> {
     AmdGpuCodeObject local_co(image.data(), image.size());
-    if (!local_co.is_valid())
+    if (!local_co.is_valid()) {
       return std::nullopt;
+    }
 
     KdTranslation translation{};
     translation.descriptor_file_offset = rodata->sectionOffset();
     translation.target_wave_size = 32;
 
     CodeObjectPatcher patcher(local_co);
-    if (!patcher.apply_kernel_descriptor_translation(translation, arch))
+    if (!patcher.apply_kernel_descriptor_translation(translation, arch,
+                                                     patcher.text_bytes().size())) {
       return std::nullopt;
+    }
 
     const auto patched_image = patcher.emit();
     const auto kd =
@@ -2836,99 +3226,51 @@ TEST(CodeObjectPatcher, AppliesArchSpecificWgpModeBit) {
     return kd.compute_pgm_rsrc1;
   };
 
-  const auto cdna3_rsrc1 = patched_rsrc1(ROCJITSU_CODE_ARCH_CDNA3);
+  const auto cdna3_rsrc1 = patched_rsrc1(rocjitsu::IsaFamily::Cdna3);
   ASSERT_TRUE(cdna3_rsrc1.has_value());
-  EXPECT_EQ(AMDHSA_BITS_GET(*cdna3_rsrc1, COMPUTE_PGM_RSRC1_WGP_MODE), 0u);
-  EXPECT_EQ(AMDHSA_BITS_GET(*cdna3_rsrc1, COMPUTE_PGM_RSRC1_MEM_ORDERED), 0u);
-  EXPECT_EQ(AMDHSA_BITS_GET(*cdna3_rsrc1, COMPUTE_PGM_RSRC1_FWD_PROGRESS), 0u);
+  EXPECT_EQ(RJ_AMDHSA_BITS_GET(*cdna3_rsrc1, COMPUTE_PGM_RSRC1_WGP_MODE), 0u);
+  EXPECT_EQ(RJ_AMDHSA_BITS_GET(*cdna3_rsrc1, COMPUTE_PGM_RSRC1_MEM_ORDERED), 0u);
+  EXPECT_EQ(RJ_AMDHSA_BITS_GET(*cdna3_rsrc1, COMPUTE_PGM_RSRC1_FWD_PROGRESS), 0u);
 
-  const auto rdna1_rsrc1 = patched_rsrc1(ROCJITSU_CODE_ARCH_RDNA1);
+  const auto rdna1_rsrc1 = patched_rsrc1(rocjitsu::IsaFamily::Rdna1);
   ASSERT_TRUE(rdna1_rsrc1.has_value());
-  EXPECT_EQ(AMDHSA_BITS_GET(*rdna1_rsrc1, COMPUTE_PGM_RSRC1_WGP_MODE), 1u);
-  EXPECT_EQ(AMDHSA_BITS_GET(*rdna1_rsrc1, COMPUTE_PGM_RSRC1_MEM_ORDERED), 1u);
-  EXPECT_EQ(AMDHSA_BITS_GET(*rdna1_rsrc1, COMPUTE_PGM_RSRC1_FWD_PROGRESS), 1u);
+  EXPECT_EQ(RJ_AMDHSA_BITS_GET(*rdna1_rsrc1, COMPUTE_PGM_RSRC1_WGP_MODE), 1u);
+  EXPECT_EQ(RJ_AMDHSA_BITS_GET(*rdna1_rsrc1, COMPUTE_PGM_RSRC1_MEM_ORDERED), 1u);
+  EXPECT_EQ(RJ_AMDHSA_BITS_GET(*rdna1_rsrc1, COMPUTE_PGM_RSRC1_FWD_PROGRESS), 1u);
 
-  const auto rdna2_rsrc1 = patched_rsrc1(ROCJITSU_CODE_ARCH_RDNA2);
+  const auto rdna2_rsrc1 = patched_rsrc1(rocjitsu::IsaFamily::Rdna2);
   ASSERT_TRUE(rdna2_rsrc1.has_value());
-  EXPECT_EQ(AMDHSA_BITS_GET(*rdna2_rsrc1, COMPUTE_PGM_RSRC1_WGP_MODE), 1u);
-  EXPECT_EQ(AMDHSA_BITS_GET(*rdna2_rsrc1, COMPUTE_PGM_RSRC1_MEM_ORDERED), 1u);
-  EXPECT_EQ(AMDHSA_BITS_GET(*rdna2_rsrc1, COMPUTE_PGM_RSRC1_FWD_PROGRESS), 1u);
+  EXPECT_EQ(RJ_AMDHSA_BITS_GET(*rdna2_rsrc1, COMPUTE_PGM_RSRC1_WGP_MODE), 1u);
+  EXPECT_EQ(RJ_AMDHSA_BITS_GET(*rdna2_rsrc1, COMPUTE_PGM_RSRC1_MEM_ORDERED), 1u);
+  EXPECT_EQ(RJ_AMDHSA_BITS_GET(*rdna2_rsrc1, COMPUTE_PGM_RSRC1_FWD_PROGRESS), 1u);
 
-  const auto rdna3_rsrc1 = patched_rsrc1(ROCJITSU_CODE_ARCH_RDNA3);
+  const auto rdna3_rsrc1 = patched_rsrc1(rocjitsu::IsaFamily::Rdna3);
   ASSERT_TRUE(rdna3_rsrc1.has_value());
-  EXPECT_EQ(AMDHSA_BITS_GET(*rdna3_rsrc1, COMPUTE_PGM_RSRC1_WGP_MODE), 1u);
-  EXPECT_EQ(AMDHSA_BITS_GET(*rdna3_rsrc1, COMPUTE_PGM_RSRC1_MEM_ORDERED), 1u);
-  EXPECT_EQ(AMDHSA_BITS_GET(*rdna3_rsrc1, COMPUTE_PGM_RSRC1_FWD_PROGRESS), 1u);
+  EXPECT_EQ(RJ_AMDHSA_BITS_GET(*rdna3_rsrc1, COMPUTE_PGM_RSRC1_WGP_MODE), 1u);
+  EXPECT_EQ(RJ_AMDHSA_BITS_GET(*rdna3_rsrc1, COMPUTE_PGM_RSRC1_MEM_ORDERED), 1u);
+  EXPECT_EQ(RJ_AMDHSA_BITS_GET(*rdna3_rsrc1, COMPUTE_PGM_RSRC1_FWD_PROGRESS), 1u);
 
-  const auto rdna3_5_rsrc1 = patched_rsrc1(ROCJITSU_CODE_ARCH_RDNA3_5);
+  const auto rdna3_5_rsrc1 = patched_rsrc1(rocjitsu::IsaFamily::Rdna3_5);
   ASSERT_TRUE(rdna3_5_rsrc1.has_value());
-  EXPECT_EQ(AMDHSA_BITS_GET(*rdna3_5_rsrc1, COMPUTE_PGM_RSRC1_WGP_MODE), 1u);
-  EXPECT_EQ(AMDHSA_BITS_GET(*rdna3_5_rsrc1, COMPUTE_PGM_RSRC1_MEM_ORDERED), 1u);
-  EXPECT_EQ(AMDHSA_BITS_GET(*rdna3_5_rsrc1, COMPUTE_PGM_RSRC1_FWD_PROGRESS), 1u);
+  EXPECT_EQ(RJ_AMDHSA_BITS_GET(*rdna3_5_rsrc1, COMPUTE_PGM_RSRC1_WGP_MODE), 1u);
+  EXPECT_EQ(RJ_AMDHSA_BITS_GET(*rdna3_5_rsrc1, COMPUTE_PGM_RSRC1_MEM_ORDERED), 1u);
+  EXPECT_EQ(RJ_AMDHSA_BITS_GET(*rdna3_5_rsrc1, COMPUTE_PGM_RSRC1_FWD_PROGRESS), 1u);
 
-  const auto rdna4_rsrc1 = patched_rsrc1(ROCJITSU_CODE_ARCH_RDNA4);
+  const auto rdna4_rsrc1 = patched_rsrc1(rocjitsu::IsaFamily::Rdna4);
   ASSERT_TRUE(rdna4_rsrc1.has_value());
-  EXPECT_EQ(AMDHSA_BITS_GET(*rdna4_rsrc1, COMPUTE_PGM_RSRC1_WGP_MODE), 1u);
-  EXPECT_EQ(AMDHSA_BITS_GET(*rdna4_rsrc1, COMPUTE_PGM_RSRC1_MEM_ORDERED), 1u);
-  EXPECT_EQ(AMDHSA_BITS_GET(*rdna4_rsrc1, COMPUTE_PGM_RSRC1_FWD_PROGRESS), 1u);
+  EXPECT_EQ(RJ_AMDHSA_BITS_GET(*rdna4_rsrc1, COMPUTE_PGM_RSRC1_WGP_MODE), 1u);
+  EXPECT_EQ(RJ_AMDHSA_BITS_GET(*rdna4_rsrc1, COMPUTE_PGM_RSRC1_MEM_ORDERED), 1u);
+  EXPECT_EQ(RJ_AMDHSA_BITS_GET(*rdna4_rsrc1, COMPUTE_PGM_RSRC1_FWD_PROGRESS), 1u);
 
-  const auto gfx1250_rsrc1 = patched_rsrc1(ROCJITSU_CODE_ARCH_CDNA5);
+  const auto gfx1250_rsrc1 = patched_rsrc1(rocjitsu::IsaFamily::Cdna5);
   ASSERT_TRUE(gfx1250_rsrc1.has_value());
-  EXPECT_EQ(AMDHSA_BITS_GET(*gfx1250_rsrc1, COMPUTE_PGM_RSRC1_WGP_MODE), 0u);
-  EXPECT_EQ(AMDHSA_BITS_GET(*gfx1250_rsrc1, COMPUTE_PGM_RSRC1_MEM_ORDERED), 1u);
-  EXPECT_EQ(AMDHSA_BITS_GET(*gfx1250_rsrc1, COMPUTE_PGM_RSRC1_FWD_PROGRESS), 1u);
-}
-
-TEST(CodeObjectPatcher, WavefrontSizeBitIsReservedUnlessTargetSupportsBothSizes) {
-  using namespace rocr::llvm::amdhsa;
-
-  struct Target {
-    rj_code_arch_t arch;
-    uint8_t wave_size;
-    uint32_t expected_bit;
-  };
-  const Target targets[] = {
-      {ROCJITSU_CODE_ARCH_CDNA4, 64, 0},   {ROCJITSU_CODE_ARCH_CDNA5, 32, 0},
-      {ROCJITSU_CODE_ARCH_RDNA1, 32, 1},   {ROCJITSU_CODE_ARCH_RDNA1, 64, 0},
-      {ROCJITSU_CODE_ARCH_RDNA2, 32, 1},   {ROCJITSU_CODE_ARCH_RDNA2, 64, 0},
-      {ROCJITSU_CODE_ARCH_RDNA3, 32, 1},   {ROCJITSU_CODE_ARCH_RDNA3, 64, 0},
-      {ROCJITSU_CODE_ARCH_RDNA3_5, 32, 1}, {ROCJITSU_CODE_ARCH_RDNA3_5, 64, 0},
-      {ROCJITSU_CODE_ARCH_RDNA4, 32, 1},   {ROCJITSU_CODE_ARCH_RDNA4, 64, 0},
-  };
-  for (const auto &target : targets) {
-    for (const uint32_t source_bit : {0u, 1u}) {
-      SCOPED_TRACE(::testing::Message()
-                   << "arch=" << target.arch << " wave_size=" << unsigned(target.wave_size)
-                   << " source_bit=" << source_bit);
-      auto image = make_minimal_amdgpu_elf_with_descriptor_after_text();
-      AmdGpuCodeObject probe(image.data(), image.size());
-      ASSERT_TRUE(probe.is_valid());
-      const Section *rodata = find_section(probe, ".rodata");
-      ASSERT_NE(rodata, nullptr);
-      const uint64_t descriptor_offset = rodata->sectionOffset();
-      auto descriptor = read_kernel_descriptor_for_test(rodata->data());
-      AMDHSA_BITS_SET(descriptor.kernel_code_properties,
-                      KERNEL_CODE_PROPERTY_ENABLE_WAVEFRONT_SIZE32, source_bit);
-      write_kernel_descriptor_for_test(image.data() + descriptor_offset, descriptor);
-
-      AmdGpuCodeObject source(image.data(), image.size());
-      KdTranslation translation{};
-      translation.descriptor_file_offset = descriptor_offset;
-      translation.target_wave_size = target.wave_size;
-      CodeObjectPatcher patcher(source);
-      ASSERT_TRUE(patcher.apply_kernel_descriptor_translation(translation, target.arch));
-      const auto patched_image = patcher.emit();
-      const auto patched =
-          read_kernel_descriptor_for_test(patched_image.data() + descriptor_offset);
-      EXPECT_EQ(AMDHSA_BITS_GET(patched.kernel_code_properties,
-                                KERNEL_CODE_PROPERTY_ENABLE_WAVEFRONT_SIZE32),
-                target.expected_bit);
-    }
-  }
+  EXPECT_EQ(RJ_AMDHSA_BITS_GET(*gfx1250_rsrc1, COMPUTE_PGM_RSRC1_WGP_MODE), 0u);
+  EXPECT_EQ(RJ_AMDHSA_BITS_GET(*gfx1250_rsrc1, COMPUTE_PGM_RSRC1_MEM_ORDERED), 1u);
+  EXPECT_EQ(RJ_AMDHSA_BITS_GET(*gfx1250_rsrc1, COMPUTE_PGM_RSRC1_FWD_PROGRESS), 1u);
 }
 
 TEST(CodeObjectPatcher, PreservesPrivateEnableForZeroFixedDynamicStack) {
-  using namespace rocr::llvm::amdhsa;
+  using namespace rocjitsu::amdhsa;
 
   auto image = make_minimal_amdgpu_elf_with_descriptor_after_text();
   AmdGpuCodeObject source_layout(image.data(), image.size());
@@ -2937,9 +3279,10 @@ TEST(CodeObjectPatcher, PreservesPrivateEnableForZeroFixedDynamicStack) {
   ASSERT_NE(source_rodata, nullptr);
 
   kernel_descriptor_t source_descriptor{};
-  AMDHSA_BITS_SET(source_descriptor.compute_pgm_rsrc2, COMPUTE_PGM_RSRC2_ENABLE_PRIVATE_SEGMENT, 1);
-  AMDHSA_BITS_SET(source_descriptor.kernel_code_properties, KERNEL_CODE_PROPERTY_USES_DYNAMIC_STACK,
-                  1);
+  RJ_AMDHSA_BITS_SET(source_descriptor.compute_pgm_rsrc2, COMPUTE_PGM_RSRC2_ENABLE_PRIVATE_SEGMENT,
+                     1);
+  RJ_AMDHSA_BITS_SET(source_descriptor.kernel_code_properties,
+                     KERNEL_CODE_PROPERTY_USES_DYNAMIC_STACK, 1);
   write_kernel_descriptor_for_test(image.data() + source_rodata->sectionOffset(),
                                    source_descriptor);
 
@@ -2951,18 +3294,135 @@ TEST(CodeObjectPatcher, PreservesPrivateEnableForZeroFixedDynamicStack) {
   translation.target_wave_size = 64;
 
   CodeObjectPatcher patcher(code_object);
-  ASSERT_TRUE(patcher.apply_kernel_descriptor_translation(translation, ROCJITSU_CODE_ARCH_CDNA3));
+  ASSERT_TRUE(patcher.apply_kernel_descriptor_translation(translation, rocjitsu::IsaFamily::Cdna3,
+                                                          patcher.text_bytes().size()));
   const auto patched_image = patcher.emit();
   const auto patched_descriptor =
       read_kernel_descriptor_for_test(patched_image.data() + translation.descriptor_file_offset);
 
   EXPECT_EQ(patched_descriptor.private_segment_fixed_size, 0u);
-  EXPECT_EQ(AMDHSA_BITS_GET(patched_descriptor.kernel_code_properties,
-                            KERNEL_CODE_PROPERTY_USES_DYNAMIC_STACK),
+  EXPECT_EQ(RJ_AMDHSA_BITS_GET(patched_descriptor.kernel_code_properties,
+                               KERNEL_CODE_PROPERTY_USES_DYNAMIC_STACK),
             1u);
-  EXPECT_EQ(AMDHSA_BITS_GET(patched_descriptor.compute_pgm_rsrc2,
-                            COMPUTE_PGM_RSRC2_ENABLE_PRIVATE_SEGMENT),
+  EXPECT_EQ(RJ_AMDHSA_BITS_GET(patched_descriptor.compute_pgm_rsrc2,
+                               COMPUTE_PGM_RSRC2_ENABLE_PRIVATE_SEGMENT),
             1u);
+}
+
+TEST(CodeObjectPatcher, ReplaceTextPreservesSectionAlignmentWithOrWithoutLoads) {
+  for (const bool with_loads : {false, true}) {
+    SCOPED_TRACE(with_loads);
+    for (const uint64_t growth : {0u, 4u, 64u}) {
+      SCOPED_TRACE(growth);
+      const std::vector<uint8_t> image = make_section_alignment_elf(with_loads);
+      const Elf64_Ehdr original_header = read_elf_struct_for_test<Elf64_Ehdr>(image, 0);
+      const std::vector<Elf64_Shdr> original_sections = read_elf_array_for_test<Elf64_Shdr>(
+          image, original_header.e_shoff, original_header.e_shnum);
+      ASSERT_EQ(original_sections[1].sh_size, 64u);
+      ASSERT_EQ(original_sections[2].sh_offset, 0x140u);
+      ASSERT_EQ(original_sections[2].sh_offset % original_sections[2].sh_addralign, 0u);
+      ASSERT_EQ(original_sections[2].sh_addr % original_sections[2].sh_addralign, 0u);
+      const AmdGpuCodeObject source(image.data(), image.size());
+      ASSERT_TRUE(source.is_valid());
+      CodeObjectPatcher patcher(source);
+      std::vector<uint8_t> replacement(patcher.text_bytes().begin(), patcher.text_bytes().end());
+      replacement.resize(replacement.size() + growth, 0);
+      ASSERT_TRUE(patcher.replace_text(replacement));
+      const std::vector<uint8_t> output = patcher.emit();
+      const Elf64_Ehdr header = read_elf_struct_for_test<Elf64_Ehdr>(output, 0);
+      const std::vector<Elf64_Shdr> sections =
+          read_elf_array_for_test<Elf64_Shdr>(output, header.e_shoff, header.e_shnum);
+      const uint64_t delta = growth == 0 ? 0 : 64;
+      EXPECT_EQ(sections[1].sh_size, replacement.size());
+      EXPECT_EQ(sections[2].sh_offset, original_sections[2].sh_offset + delta);
+      EXPECT_EQ(sections[2].sh_addr, original_sections[2].sh_addr + delta);
+      EXPECT_EQ(sections[2].sh_offset % sections[2].sh_addralign, 0u);
+      EXPECT_EQ(sections[2].sh_addr % sections[2].sh_addralign, 0u);
+      EXPECT_EQ(std::memcmp(output.data() + sections[1].sh_offset, replacement.data(),
+                            replacement.size()),
+                0);
+      EXPECT_EQ(std::memcmp(output.data() + sections[2].sh_offset,
+                            image.data() + original_sections[2].sh_offset,
+                            original_sections[2].sh_size),
+                0);
+      std::vector<Elf64_Phdr> segments;
+      if (header.e_phnum != 0) {
+        segments = read_elf_array_for_test<Elf64_Phdr>(output, header.e_phoff, header.e_phnum);
+      }
+      EXPECT_EQ(segments.size(), with_loads ? 2u : 0u);
+      for (const Elf64_Phdr &segment : segments) {
+        EXPECT_EQ(segment.p_offset % segment.p_align, segment.p_vaddr % segment.p_align);
+      }
+      EXPECT_EQ(std::memcmp(source.image_data(), image.data(), image.size()), 0);
+    }
+  }
+}
+
+TEST(CodeObjectPatcher, ReplaceTextPreservesIndependentFileAndVirtualSectionAlignment) {
+  for (const bool file_backed : {false, true}) {
+    SCOPED_TRACE(file_backed);
+    std::vector<uint8_t> image = make_section_alignment_elf(false);
+    const Elf64_Ehdr original_header = read_elf_struct_for_test<Elf64_Ehdr>(image, 0);
+    std::vector<Elf64_Shdr> original_sections = read_elf_array_for_test<Elf64_Shdr>(
+        image, original_header.e_shoff, original_header.e_shnum);
+    if (file_backed) {
+      original_sections[2].sh_flags = 0;
+      original_sections[2].sh_addr = 0;
+    } else {
+      original_sections[2].sh_type = SHT_NOBITS;
+      original_sections[2].sh_offset = original_sections[1].sh_offset;
+    }
+    write_bytes_for_test(image, original_header.e_shoff, original_sections.data(),
+                         original_sections.size() * sizeof(Elf64_Shdr));
+    const AmdGpuCodeObject source(image.data(), image.size());
+    ASSERT_TRUE(source.is_valid());
+    CodeObjectPatcher patcher(source);
+    std::vector<uint8_t> replacement(patcher.text_bytes().begin(), patcher.text_bytes().end());
+    replacement.resize(replacement.size() + 4, 0);
+    ASSERT_TRUE(patcher.replace_text(replacement));
+    const std::vector<uint8_t> output = patcher.emit();
+    const Elf64_Ehdr header = read_elf_struct_for_test<Elf64_Ehdr>(output, 0);
+    const std::vector<Elf64_Shdr> sections =
+        read_elf_array_for_test<Elf64_Shdr>(output, header.e_shoff, header.e_shnum);
+    EXPECT_EQ(sections[2].sh_offset, original_sections[2].sh_offset + (file_backed ? 64 : 0));
+    EXPECT_EQ(sections[2].sh_addr, original_sections[2].sh_addr + (file_backed ? 0 : 64));
+    EXPECT_EQ(file_backed ? sections[2].sh_offset % 64 : sections[2].sh_addr % 64, 0u);
+    EXPECT_EQ(std::memcmp(source.image_data(), image.data(), image.size()), 0);
+  }
+}
+
+TEST(CodeObjectPatcher, ReplaceTextRejectsUnrepresentableSectionShiftWithoutMutation) {
+  struct AlignmentCase {
+    bool with_loads;
+    uint64_t alignment;
+    uint64_t address;
+  };
+  constexpr uint64_t kMax = std::numeric_limits<uint64_t>::max();
+  const std::array<AlignmentCase, 3> cases = {{
+      {.with_loads = true, .alignment = kMax, .address = 0x2140},
+      {.with_loads = false, .alignment = uint64_t{1} << 63, .address = 0x2140},
+      {.with_loads = false, .alignment = 64, .address = kMax - 63},
+  }};
+  for (const AlignmentCase &test_case : cases) {
+    SCOPED_TRACE(test_case.alignment);
+    SCOPED_TRACE(test_case.address);
+    std::vector<uint8_t> image = make_section_alignment_elf(test_case.with_loads);
+    const Elf64_Ehdr header = read_elf_struct_for_test<Elf64_Ehdr>(image, 0);
+    std::vector<Elf64_Shdr> sections =
+        read_elf_array_for_test<Elf64_Shdr>(image, header.e_shoff, header.e_shnum);
+    sections[2].sh_addralign = test_case.alignment;
+    sections[2].sh_addr = test_case.address;
+    write_bytes_for_test(image, header.e_shoff, sections.data(),
+                         sections.size() * sizeof(Elf64_Shdr));
+    const AmdGpuCodeObject source(image.data(), image.size());
+    ASSERT_TRUE(source.is_valid());
+    CodeObjectPatcher patcher(source);
+    std::vector<uint8_t> replacement(patcher.text_bytes().begin(), patcher.text_bytes().end());
+    replacement.resize(replacement.size() + 4, 0);
+    EXPECT_FALSE(patcher.replace_text(replacement));
+    EXPECT_TRUE(std::ranges::equal(patcher.image_bytes(), image));
+    EXPECT_EQ(std::memcmp(source.image_data(), image.data(), image.size()), 0);
+  }
 }
 
 TEST(CodeObjectPatcher, ReplaceTextPreservesLoadSegmentAlignment) {
@@ -3263,8 +3723,9 @@ TEST(CodeObjectPatcher, RejectsDynamicNoneBeforeInspectingPlaceOrSymbolMetadata)
     const auto rela_it = std::ranges::find_if(
         shdrs, [](const Elf64_Shdr &section) { return section.sh_type == SHT_RELA; });
     EXPECT_NE(rela_it, shdrs.end());
-    if (rela_it == shdrs.end())
+    if (rela_it == shdrs.end()) {
       return image;
+    }
     const size_t rela_index = static_cast<size_t>(rela_it - shdrs.begin());
     auto relocation = read_elf_struct_for_test<Elf64_Rela>(image, rela_it->sh_offset);
     mutate(shdrs, rela_index, relocation);
@@ -3365,7 +3826,7 @@ TEST(BinaryTranslatorE2E, RejectsRelocationTargetingText) {
   AmdGpuCodeObject source(image.data(), image.size());
   ASSERT_TRUE(source.is_valid());
 
-  BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA4, ROCJITSU_CODE_ARCH_RDNA4);
+  BinaryTranslator translator(rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Rdna4);
   auto result = translator.translate(source);
 
   EXPECT_EQ(result.elf_bytes, image);
@@ -3543,7 +4004,7 @@ TEST(BinaryTranslatorE2E, RejectsMalformedRelocationWithNonzeroNullTarget) {
   options.input_revision = ProcessorRevision::Gfx1250B0;
   options.output_revision = ProcessorRevision::Gfx1250A0;
   options.verify_rewrite_discharge = true;
-  BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA5, ROCJITSU_CODE_ARCH_CDNA5, 0, options);
+  BinaryTranslator translator(rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Cdna5, 0, options);
   const auto result = translator.translate(source);
 
   EXPECT_FALSE(result.ok());
@@ -3689,7 +4150,7 @@ TEST(BinaryTranslatorE2E, RejectsRelocationToTextSectionSymbol) {
   AmdGpuCodeObject source(image.data(), image.size());
   ASSERT_TRUE(source.is_valid());
 
-  BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA4, ROCJITSU_CODE_ARCH_RDNA4);
+  BinaryTranslator translator(rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Rdna4);
   auto result = translator.translate(source);
 
   EXPECT_EQ(result.elf_bytes, image);
@@ -3739,13 +4200,44 @@ TEST(CodeObjectPatcher, SupportsRelative64AddendIntoText) {
       << "RELATIVE64 addend outside .text must be accepted";
 }
 
+TEST(BinaryTranslator, ExpandsWaitWithoutTextPadding) {
+  // The entire source .text is one CDNA4 wait for all counters and s_endpgm.
+  const auto image = make_minimal_amdgpu_elf_with_descriptor_after_text({0xbf8c0000, 0xbf810000});
+  AmdGpuCodeObject source(image.data(), image.size());
+  ASSERT_TRUE(source.is_valid());
+
+  BinaryTranslator translator(rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Rdna4);
+  const auto result = translator.translate(source);
+  ASSERT_TRUE(result.dispatchable()) << result.diagnostics.front().message;
+  AmdGpuCodeObject translated(result.elf_bytes.data(), result.elf_bytes.size());
+  ASSERT_TRUE(translated.is_valid());
+  const Section *text = find_section(translated, ".text");
+  ASSERT_NE(text, nullptr);
+  const auto descriptors =
+      scan_kernel_descriptors(result.elf_bytes, text->sectionOffset(), text->size());
+  ASSERT_EQ(descriptors.size(), 1u);
+  const uint64_t entry = descriptors.front().entry_text_offset;
+  ASSERT_EQ(entry % sizeof(uint32_t), 0u);
+  auto expected = encode_waitcnt_gfx12(decode_waitcnt_gfx9(0));
+  ASSERT_GT(expected.size(), 1u);
+  constexpr auto endpgm = build_s_endpgm(rocjitsu::IsaFamily::Rdna4);
+  static_assert(endpgm.succeeded());
+  expected.push_back(endpgm.value());
+  const std::span words(reinterpret_cast<const uint32_t *>(text->data()),
+                        text->size() / sizeof(uint32_t));
+  ASSERT_LE(entry / sizeof(uint32_t) + expected.size(), words.size());
+  EXPECT_TRUE(
+      std::ranges::equal(words.subspan(entry / sizeof(uint32_t), expected.size()), expected));
+  EXPECT_EQ(find_section(translated, ".rj_translations"), nullptr);
+}
+
 TEST(BinaryTranslator, InlineExpansionAvoidsCaveBranchOverflow) {
   auto image = make_large_amdgpu_elf_with_waitcnt_entry();
   AmdGpuCodeObject co(image.data(), image.size());
   ASSERT_TRUE(co.is_valid());
   ASSERT_FALSE(co.text_sections().empty());
 
-  BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA4, ROCJITSU_CODE_ARCH_RDNA4);
+  BinaryTranslator translator(rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Rdna4);
   auto result = translator.translate(co);
 
   ASSERT_TRUE(result.ok()) << (result.diagnostics.empty() ? ""
@@ -3774,7 +4266,7 @@ TEST(BinaryTranslator, InlineExpansionIgnoresUnreachableTextTail) {
   AmdGpuCodeObject co(image.data(), image.size());
   ASSERT_TRUE(co.is_valid());
 
-  BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA4, ROCJITSU_CODE_ARCH_RDNA4);
+  BinaryTranslator translator(rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Rdna4);
   auto result = translator.translate(co);
   ASSERT_TRUE(result.ok()) << (result.diagnostics.empty() ? ""
                                                           : result.diagnostics.front().message);
@@ -3791,9 +4283,12 @@ TEST(BinaryTranslator, InlineExpansionIgnoresUnreachableTextTail) {
 
   const auto *target_words =
       reinterpret_cast<const uint32_t *>(translated.text_sections()[0]->data());
-  for (size_t i = 0; i < expected_waitcnt.size(); ++i)
+  for (size_t i = 0; i < expected_waitcnt.size(); ++i) {
     EXPECT_EQ(target_words[i], expected_waitcnt[i]);
-  EXPECT_EQ(target_words[expected_waitcnt.size()], build_s_endpgm(ROCJITSU_CODE_ARCH_RDNA4));
+  }
+  util::FailureOr<uint32_t> maybe_s_endpgm = build_s_endpgm(rocjitsu::IsaFamily::Rdna4);
+  ASSERT_TRUE(maybe_s_endpgm.succeeded());
+  EXPECT_EQ(target_words[expected_waitcnt.size()], maybe_s_endpgm.value());
 }
 
 TEST(BinaryTranslator, SynthesizesKernargPreloadEntrySkipWindow) {
@@ -3803,21 +4298,23 @@ TEST(BinaryTranslator, SynthesizesKernargPreloadEntrySkipWindow) {
   ASSERT_FALSE(source_layout.text_sections().empty());
   const auto *source_rodata = find_section(source_layout, ".rodata");
   ASSERT_NE(source_rodata, nullptr);
-  ASSERT_GE(source_rodata->size(), sizeof(rocr::llvm::amdhsa::kernel_descriptor_t));
+  ASSERT_GE(source_rodata->size(), sizeof(rocjitsu::amdhsa::kernel_descriptor_t));
 
   auto source_kd = read_kernel_descriptor_for_test(image.data() + source_rodata->sectionOffset());
-  AMDHSA_BITS_SET(source_kd.kernarg_preload, rocr::llvm::amdhsa::KERNARG_PRELOAD_SPEC_LENGTH, 1);
+  RJ_AMDHSA_BITS_SET(source_kd.kernarg_preload, rocjitsu::amdhsa::KERNARG_PRELOAD_SPEC_LENGTH, 1);
   write_kernel_descriptor_for_test(image.data() + source_rodata->sectionOffset(), source_kd);
 
   const auto *source_text = source_layout.text_sections()[0];
   auto *source_words = reinterpret_cast<uint32_t *>(image.data() + source_text->sectionOffset());
-  source_words[0] = build_s_branch(63, ROCJITSU_CODE_ARCH_CDNA4);
+  util::FailureOr<uint32_t> maybe_s_branch_17 = build_s_branch(63, rocjitsu::IsaFamily::Cdna4);
+  ASSERT_TRUE(maybe_s_branch_17.succeeded());
+  source_words[0] = maybe_s_branch_17.value();
   source_words[64] = 0xBF810000u; // CDNA4 s_endpgm at the post-preload body entry.
 
   AmdGpuCodeObject co(image.data(), image.size());
   ASSERT_TRUE(co.is_valid());
 
-  BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA4, ROCJITSU_CODE_ARCH_CDNA3);
+  BinaryTranslator translator(rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Cdna3);
   auto result = translator.translate(co);
   ASSERT_TRUE(result.ok()) << (result.diagnostics.empty() ? ""
                                                           : result.diagnostics.front().message);
@@ -3829,24 +4326,33 @@ TEST(BinaryTranslator, SynthesizesKernargPreloadEntrySkipWindow) {
   const auto *text = translated.text_sections()[0];
   ASSERT_GT(text->size(), kKernargPreloadSkipBytes);
   const auto *target_words = reinterpret_cast<const uint32_t *>(text->data());
-  EXPECT_EQ(target_words[0], build_s_branch(64, ROCJITSU_CODE_ARCH_CDNA3))
+  util::FailureOr<uint32_t> maybe_s_branch = build_s_branch(64, rocjitsu::IsaFamily::Cdna3);
+  ASSERT_TRUE(maybe_s_branch.succeeded());
+  EXPECT_EQ(target_words[0], maybe_s_branch.value())
       << "old firmware enters the synthesized compatibility stub, which branches to the "
          "translated compatibility source entry";
-  for (size_t i = 1; i < 64; ++i)
-    EXPECT_EQ(target_words[i], build_s_nop(0, ROCJITSU_CODE_ARCH_CDNA3))
+  for (size_t i = 1; i < 64; ++i) {
+    util::FailureOr<uint32_t> maybe_s_nop = build_s_nop(0, rocjitsu::IsaFamily::Cdna3);
+    ASSERT_TRUE(maybe_s_nop.succeeded());
+    EXPECT_EQ(target_words[i], maybe_s_nop.value())
         << "the synthesized launch window must keep the compatible firmware entry exactly 256 "
            "bytes after the descriptor entry";
-  EXPECT_EQ(target_words[64], build_s_branch(1, ROCJITSU_CODE_ARCH_CDNA3))
+  }
+  util::FailureOr<uint32_t> maybe_s_branch_2 = build_s_branch(1, rocjitsu::IsaFamily::Cdna3);
+  ASSERT_TRUE(maybe_s_branch_2.succeeded());
+  EXPECT_EQ(target_words[64], maybe_s_branch_2.value())
       << "compatible firmware enters at descriptor entry + 256 and branches to the translated "
          "preloaded-kernarg source entry";
-  EXPECT_EQ(target_words[65], build_s_branch(0, ROCJITSU_CODE_ARCH_CDNA3))
+  util::FailureOr<uint32_t> maybe_s_branch_3 = build_s_branch(0, rocjitsu::IsaFamily::Cdna3);
+  ASSERT_TRUE(maybe_s_branch_3.succeeded());
+  EXPECT_EQ(target_words[65], maybe_s_branch_3.value())
       << "the original compatibility source block is translated in the compact body";
   EXPECT_EQ(target_words[66], 0xBF810000u)
       << "the original compatible-firmware source entry is translated in the compact body";
 
   const auto *target_rodata = find_section(translated, ".rodata");
   ASSERT_NE(target_rodata, nullptr);
-  ASSERT_GE(target_rodata->size(), sizeof(rocr::llvm::amdhsa::kernel_descriptor_t));
+  ASSERT_GE(target_rodata->size(), sizeof(rocjitsu::amdhsa::kernel_descriptor_t));
   const auto target_kd =
       read_kernel_descriptor_for_test(translated.image_data() + target_rodata->sectionOffset());
   EXPECT_EQ(target_kd.kernel_code_entry_byte_offset, source_kd.kernel_code_entry_byte_offset)
@@ -3855,6 +4361,12 @@ TEST(BinaryTranslator, SynthesizesKernargPreloadEntrySkipWindow) {
 }
 
 TEST(BinaryTranslator, SynthesizesKernargPreloadEntrySkipWindowWithDescriptorPrologue) {
+  constexpr util::FailureOr<uint32_t> kNopCdna4Result = build_s_nop(0, rocjitsu::IsaFamily::Cdna4);
+  static_assert(kNopCdna4Result.succeeded());
+  constexpr util::FailureOr<uint32_t> kDelayAluRdna4Result =
+      build_s_delay_alu(kDelayAluSaluDep1, rocjitsu::IsaFamily::Rdna4);
+  static_assert(kDelayAluRdna4Result.succeeded());
+
   constexpr uint64_t kSourceEntryBytes = 512;
   constexpr size_t kSourceEntryWord = kSourceEntryBytes / sizeof(uint32_t);
   constexpr size_t kSourcePreloadEntryWord =
@@ -3862,11 +4374,16 @@ TEST(BinaryTranslator, SynthesizesKernargPreloadEntrySkipWindowWithDescriptorPro
   constexpr uint16_t kScalarOperandTtmpBase = 108;
   constexpr uint16_t kTtmpRdna4GridX = 9;
 
-  std::vector<uint32_t> words(kSourcePreloadEntryWord + 1,
-                              build_s_nop(0, ROCJITSU_CODE_ARCH_CDNA4));
-  words[0] = build_s_endpgm(ROCJITSU_CODE_ARCH_CDNA4);
-  words[kSourceEntryWord] = build_s_branch(63, ROCJITSU_CODE_ARCH_CDNA4);
-  words[kSourcePreloadEntryWord] = build_s_endpgm(ROCJITSU_CODE_ARCH_CDNA4);
+  std::vector<uint32_t> words(kSourcePreloadEntryWord + 1, kNopCdna4Result.value());
+  util::FailureOr<uint32_t> maybe_s_endpgm_6 = build_s_endpgm(rocjitsu::IsaFamily::Cdna4);
+  ASSERT_TRUE(maybe_s_endpgm_6.succeeded());
+  words[0] = maybe_s_endpgm_6.value();
+  util::FailureOr<uint32_t> maybe_s_branch_18 = build_s_branch(63, rocjitsu::IsaFamily::Cdna4);
+  ASSERT_TRUE(maybe_s_branch_18.succeeded());
+  words[kSourceEntryWord] = maybe_s_branch_18.value();
+  util::FailureOr<uint32_t> maybe_s_endpgm_7 = build_s_endpgm(rocjitsu::IsaFamily::Cdna4);
+  ASSERT_TRUE(maybe_s_endpgm_7.succeeded());
+  words[kSourcePreloadEntryWord] = maybe_s_endpgm_7.value();
 
   auto image = make_minimal_amdgpu_elf_with_descriptor_after_text(words);
   enable_workgroup_id_x_sgpr(image);
@@ -3877,10 +4394,10 @@ TEST(BinaryTranslator, SynthesizesKernargPreloadEntrySkipWindowWithDescriptorPro
   const auto *source_text = source_layout.text_sections()[0];
   const auto *source_rodata = find_section(source_layout, ".rodata");
   ASSERT_NE(source_rodata, nullptr);
-  ASSERT_GE(source_rodata->size(), sizeof(rocr::llvm::amdhsa::kernel_descriptor_t));
+  ASSERT_GE(source_rodata->size(), sizeof(rocjitsu::amdhsa::kernel_descriptor_t));
 
   auto source_kd = read_kernel_descriptor_for_test(image.data() + source_rodata->sectionOffset());
-  AMDHSA_BITS_SET(source_kd.kernarg_preload, rocr::llvm::amdhsa::KERNARG_PRELOAD_SPEC_LENGTH, 1);
+  RJ_AMDHSA_BITS_SET(source_kd.kernarg_preload, rocjitsu::amdhsa::KERNARG_PRELOAD_SPEC_LENGTH, 1);
   source_kd.kernel_code_entry_byte_offset =
       static_cast<int64_t>(source_text->vaddr() + kSourceEntryBytes) -
       static_cast<int64_t>(source_rodata->vaddr());
@@ -3889,7 +4406,7 @@ TEST(BinaryTranslator, SynthesizesKernargPreloadEntrySkipWindowWithDescriptorPro
   AmdGpuCodeObject co(image.data(), image.size());
   ASSERT_TRUE(co.is_valid());
 
-  BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA4, ROCJITSU_CODE_ARCH_RDNA4);
+  BinaryTranslator translator(rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Rdna4);
   auto result = translator.translate(co);
   ASSERT_TRUE(result.ok()) << (result.diagnostics.empty() ? ""
                                                           : result.diagnostics.front().message);
@@ -3902,30 +4419,38 @@ TEST(BinaryTranslator, SynthesizesKernargPreloadEntrySkipWindowWithDescriptorPro
   ASSERT_GT(text->size(), kKernargPreloadSkipBytes + 3 * sizeof(uint32_t));
   const auto *target_words = reinterpret_cast<const uint32_t *>(text->data());
 
-  const uint32_t workgroup_id_x_prologue =
-      build_s_mov_b32(0, kScalarOperandTtmpBase + kTtmpRdna4GridX, ROCJITSU_CODE_ARCH_RDNA4);
-  const uint32_t prologue_delay =
-      build_s_delay_alu(kDelayAluSaluDep1, ROCJITSU_CODE_ARCH_RDNA4).value();
+  util::FailureOr<uint32_t> maybe_s_mov_b32 =
+      build_s_mov_b32(0, kScalarOperandTtmpBase + kTtmpRdna4GridX, rocjitsu::IsaFamily::Rdna4);
+  ASSERT_TRUE(maybe_s_mov_b32.succeeded());
+  const uint32_t workgroup_id_x_prologue = maybe_s_mov_b32.value();
+  const uint32_t prologue_delay = kDelayAluRdna4Result.value();
   const auto expect_launch_stub = [&](size_t word_index, int16_t branch_offset) {
     EXPECT_EQ(target_words[word_index], workgroup_id_x_prologue)
         << "the synthesized kernarg-preload launch stub must materialize descriptor ABI SGPRs "
            "before branching into the relocated body";
     EXPECT_EQ(target_words[word_index + 1], prologue_delay)
         << "the synthesized launch stub must preserve scalar producer/consumer hazards";
-    EXPECT_EQ(target_words[word_index + 2], build_s_branch(branch_offset, ROCJITSU_CODE_ARCH_RDNA4))
+    util::FailureOr<uint32_t> maybe_s_branch_4 =
+        build_s_branch(branch_offset, rocjitsu::IsaFamily::Rdna4);
+    ASSERT_TRUE(maybe_s_branch_4.succeeded());
+    EXPECT_EQ(target_words[word_index + 2], maybe_s_branch_4.value())
         << "the synthesized launch stub branches only after the descriptor ABI prologue";
   };
-  expect_launch_stub(0, 64);
-  expect_launch_stub(kKernargPreloadSkipBytes / sizeof(uint32_t), 1);
+  ASSERT_NO_FATAL_FAILURE(expect_launch_stub(0, 64));
+  ASSERT_NO_FATAL_FAILURE(expect_launch_stub(kKernargPreloadSkipBytes / sizeof(uint32_t), 1));
 
-  EXPECT_EQ(target_words[67], build_s_branch(0, ROCJITSU_CODE_ARCH_RDNA4))
+  util::FailureOr<uint32_t> maybe_s_branch_5 = build_s_branch(0, rocjitsu::IsaFamily::Rdna4);
+  ASSERT_TRUE(maybe_s_branch_5.succeeded());
+  EXPECT_EQ(target_words[67], maybe_s_branch_5.value())
       << "the original compatibility source entry is translated in the compact body";
-  EXPECT_EQ(target_words[68], build_s_endpgm(ROCJITSU_CODE_ARCH_RDNA4))
+  util::FailureOr<uint32_t> maybe_s_endpgm_2 = build_s_endpgm(rocjitsu::IsaFamily::Rdna4);
+  ASSERT_TRUE(maybe_s_endpgm_2.succeeded());
+  EXPECT_EQ(target_words[68], maybe_s_endpgm_2.value())
       << "the original preloaded-kernarg source entry is translated in the compact body";
 
   const auto *target_rodata = find_section(translated, ".rodata");
   ASSERT_NE(target_rodata, nullptr);
-  ASSERT_GE(target_rodata->size(), sizeof(rocr::llvm::amdhsa::kernel_descriptor_t));
+  ASSERT_GE(target_rodata->size(), sizeof(rocjitsu::amdhsa::kernel_descriptor_t));
   const auto target_kd =
       read_kernel_descriptor_for_test(translated.image_data() + target_rodata->sectionOffset());
   const int64_t target_entry_text_offset = static_cast<int64_t>(target_rodata->vaddr()) +
@@ -3940,46 +4465,72 @@ TEST(BinaryTranslator, SynthesizesKernargPreloadEntrySkipWindowWithDescriptorPro
 }
 
 TEST(InstructionBuilder, PatchPcrelBranchOffsetInRange) {
-  const uint32_t source_word = build_s_branch(0, ROCJITSU_CODE_ARCH_CDNA4);
-  auto inst = decode_one(source_word, ROCJITSU_CODE_ARCH_CDNA4);
+  util::FailureOr<uint32_t> maybe_s_branch_6 = build_s_branch(0, rocjitsu::IsaFamily::Cdna4);
+  ASSERT_TRUE(maybe_s_branch_6.succeeded());
+  const uint32_t source_word = maybe_s_branch_6.value();
+  auto inst = decode_one(source_word, rocjitsu::IsaFamily::Cdna4);
   ASSERT_NE(inst, nullptr);
 
-  std::array<uint32_t, 1> words = {build_s_branch(0, ROCJITSU_CODE_ARCH_CDNA3)};
-  EXPECT_TRUE(patch_pcrel_branch_offset(*inst, words, -8, ROCJITSU_CODE_ARCH_CDNA3));
-  EXPECT_EQ(words[0], build_s_branch(-2, ROCJITSU_CODE_ARCH_CDNA3));
+  util::FailureOr<uint32_t> maybe_s_branch_7 = build_s_branch(0, rocjitsu::IsaFamily::Cdna3);
+  ASSERT_TRUE(maybe_s_branch_7.succeeded());
+  std::array<uint32_t, 1> words = {maybe_s_branch_7.value()};
+  EXPECT_TRUE(patch_pcrel_branch_offset(*inst, words, -8, rocjitsu::IsaFamily::Cdna3));
+  util::FailureOr<uint32_t> maybe_s_branch_8 = build_s_branch(-2, rocjitsu::IsaFamily::Cdna3);
+  ASSERT_TRUE(maybe_s_branch_8.succeeded());
+  EXPECT_EQ(words[0], maybe_s_branch_8.value());
 }
 
 TEST(InstructionBuilder, PatchPcrelBranchOffsetRejectsOutOfRange) {
-  const uint32_t source_word = build_s_branch(0, ROCJITSU_CODE_ARCH_CDNA4);
-  auto inst = decode_one(source_word, ROCJITSU_CODE_ARCH_CDNA4);
+  util::FailureOr<uint32_t> maybe_s_branch_9 = build_s_branch(0, rocjitsu::IsaFamily::Cdna4);
+  ASSERT_TRUE(maybe_s_branch_9.succeeded());
+  const uint32_t source_word = maybe_s_branch_9.value();
+  auto inst = decode_one(source_word, rocjitsu::IsaFamily::Cdna4);
   ASSERT_NE(inst, nullptr);
 
-  std::array<uint32_t, 1> words = {build_s_branch(0, ROCJITSU_CODE_ARCH_CDNA3)};
-  EXPECT_FALSE(patch_pcrel_branch_offset(*inst, words, 32768LL * 4, ROCJITSU_CODE_ARCH_CDNA3));
-  EXPECT_EQ(words[0], build_s_branch(0, ROCJITSU_CODE_ARCH_CDNA3));
+  util::FailureOr<uint32_t> maybe_s_branch_10 = build_s_branch(0, rocjitsu::IsaFamily::Cdna3);
+  ASSERT_TRUE(maybe_s_branch_10.succeeded());
+  std::array<uint32_t, 1> words = {maybe_s_branch_10.value()};
+  EXPECT_FALSE(patch_pcrel_branch_offset(*inst, words, 32768LL * 4, rocjitsu::IsaFamily::Cdna3));
+  util::FailureOr<uint32_t> maybe_s_branch_11 = build_s_branch(0, rocjitsu::IsaFamily::Cdna3);
+  ASSERT_TRUE(maybe_s_branch_11.succeeded());
+  EXPECT_EQ(words[0], maybe_s_branch_11.value());
 
-  EXPECT_FALSE(patch_pcrel_branch_offset(*inst, words, -32769LL * 4, ROCJITSU_CODE_ARCH_CDNA3));
-  EXPECT_EQ(words[0], build_s_branch(0, ROCJITSU_CODE_ARCH_CDNA3));
+  EXPECT_FALSE(patch_pcrel_branch_offset(*inst, words, -32769LL * 4, rocjitsu::IsaFamily::Cdna3));
+  util::FailureOr<uint32_t> maybe_s_branch_12 = build_s_branch(0, rocjitsu::IsaFamily::Cdna3);
+  ASSERT_TRUE(maybe_s_branch_12.succeeded());
+  EXPECT_EQ(words[0], maybe_s_branch_12.value());
 }
 
 TEST(InstructionBuilder, PatchPcrelBranchOffsetRejectsNonBranch) {
-  const uint32_t source_word = build_s_nop(0, ROCJITSU_CODE_ARCH_CDNA4);
-  auto inst = decode_one(source_word, ROCJITSU_CODE_ARCH_CDNA4);
+  util::FailureOr<uint32_t> maybe_s_nop_2 = build_s_nop(0, rocjitsu::IsaFamily::Cdna4);
+  ASSERT_TRUE(maybe_s_nop_2.succeeded());
+  const uint32_t source_word = maybe_s_nop_2.value();
+  auto inst = decode_one(source_word, rocjitsu::IsaFamily::Cdna4);
   ASSERT_NE(inst, nullptr);
 
-  std::array<uint32_t, 1> words = {build_s_nop(0, ROCJITSU_CODE_ARCH_CDNA3)};
-  EXPECT_FALSE(patch_pcrel_branch_offset(*inst, words, 4, ROCJITSU_CODE_ARCH_CDNA3));
-  EXPECT_EQ(words[0], build_s_nop(0, ROCJITSU_CODE_ARCH_CDNA3));
+  util::FailureOr<uint32_t> maybe_s_nop_3 = build_s_nop(0, rocjitsu::IsaFamily::Cdna3);
+  ASSERT_TRUE(maybe_s_nop_3.succeeded());
+  std::array<uint32_t, 1> words = {maybe_s_nop_3.value()};
+  EXPECT_FALSE(patch_pcrel_branch_offset(*inst, words, 4, rocjitsu::IsaFamily::Cdna3));
+  util::FailureOr<uint32_t> maybe_s_nop_4 = build_s_nop(0, rocjitsu::IsaFamily::Cdna3);
+  ASSERT_TRUE(maybe_s_nop_4.succeeded());
+  EXPECT_EQ(words[0], maybe_s_nop_4.value());
 }
 
 TEST(InstructionBuilder, PatchPcrelBranchOffsetRejectsMisalignedDelta) {
-  const uint32_t source_word = build_s_branch(0, ROCJITSU_CODE_ARCH_CDNA4);
-  auto inst = decode_one(source_word, ROCJITSU_CODE_ARCH_CDNA4);
+  util::FailureOr<uint32_t> maybe_s_branch_13 = build_s_branch(0, rocjitsu::IsaFamily::Cdna4);
+  ASSERT_TRUE(maybe_s_branch_13.succeeded());
+  const uint32_t source_word = maybe_s_branch_13.value();
+  auto inst = decode_one(source_word, rocjitsu::IsaFamily::Cdna4);
   ASSERT_NE(inst, nullptr);
 
-  std::array<uint32_t, 1> words = {build_s_branch(0, ROCJITSU_CODE_ARCH_CDNA3)};
-  EXPECT_FALSE(patch_pcrel_branch_offset(*inst, words, 2, ROCJITSU_CODE_ARCH_CDNA3));
-  EXPECT_EQ(words[0], build_s_branch(0, ROCJITSU_CODE_ARCH_CDNA3));
+  util::FailureOr<uint32_t> maybe_s_branch_14 = build_s_branch(0, rocjitsu::IsaFamily::Cdna3);
+  ASSERT_TRUE(maybe_s_branch_14.succeeded());
+  std::array<uint32_t, 1> words = {maybe_s_branch_14.value()};
+  EXPECT_FALSE(patch_pcrel_branch_offset(*inst, words, 2, rocjitsu::IsaFamily::Cdna3));
+  util::FailureOr<uint32_t> maybe_s_branch_15 = build_s_branch(0, rocjitsu::IsaFamily::Cdna3);
+  ASSERT_TRUE(maybe_s_branch_15.succeeded());
+  EXPECT_EQ(words[0], maybe_s_branch_15.value());
 }
 
 /// @brief One incomplete-consumer body with a second, independent PC builder.
@@ -3990,6 +4541,15 @@ TEST(InstructionBuilder, PatchPcrelBranchOffsetRejectsMisalignedDelta) {
 /// builder in s[10:11]: @p bypass_builder_delta decides whether its value lands
 /// on a relocatable block start or on an address DBT cannot move.
 std::vector<uint32_t> make_incomplete_indirect_consumer_body(uint32_t bypass_builder_delta) {
+  constexpr util::FailureOr<uint32_t> kNopCdna4Result = build_s_nop(0, rocjitsu::IsaFamily::Cdna4);
+  static_assert(kNopCdna4Result.succeeded());
+  constexpr util::FailureOr<uint32_t> kBranchPlus5Cdna4Result =
+      build_s_branch(5, rocjitsu::IsaFamily::Cdna4);
+  static_assert(kBranchPlus5Cdna4Result.succeeded());
+  constexpr util::FailureOr<uint32_t> kEndpgmCdna4Result =
+      build_s_endpgm(rocjitsu::IsaFamily::Cdna4);
+  static_assert(kEndpgmCdna4Result.succeeded());
+
   constexpr uint16_t kPcSreg = 8;
   constexpr uint16_t kBypassSreg = 10;
   constexpr uint32_t kLiteralOperand = 255;
@@ -4001,14 +4561,14 @@ std::vector<uint32_t> make_incomplete_indirect_consumer_body(uint32_t bypass_bui
       pack_sop2(0, kPcSreg, kPcSreg, kLiteralOperand),     // 0x08: s_add_u32.
       40,                                                  // 0x0c: target delta -> 0x30.
       pack_sop2(4, kPcSreg + 1, kPcSreg + 1, kInlineInt0), // 0x10: s_addc_u32.
-      build_s_branch(5, ROCJITSU_CODE_ARCH_CDNA4),         // 0x14 -> consumer at 0x2c.
+      kBranchPlus5Cdna4Result.value(),                     // 0x14 -> consumer at 0x2c.
       pack_sop1(0x1c, kBypassSreg, 0),                     // 0x18: bypass-path s_getpc_b64.
       pack_sop2(0, kBypassSreg, kBypassSreg, kLiteralOperand),     // 0x1c: s_add_u32.
       bypass_builder_delta,                                        // 0x20.
       pack_sop2(4, kBypassSreg + 1, kBypassSreg + 1, kInlineInt0), // 0x24: s_addc_u32.
-      build_s_nop(0, ROCJITSU_CODE_ARCH_CDNA4),                    // 0x28: closes the chain.
+      kNopCdna4Result.value(),                                     // 0x28: closes the chain.
       pack_sop1(0x1d, 0, kPcSreg),                                 // 0x2c: joined consumer setpc.
-      build_s_endpgm(ROCJITSU_CODE_ARCH_CDNA4),                    // 0x30: builder target.
+      kEndpgmCdna4Result.value(),                                  // 0x30: builder target.
   };
 }
 
@@ -4024,13 +4584,39 @@ TEST(BinaryTranslatorE2E, IncompleteIndirectConsumerFailsClosed) {
   rocjitsu::AmdGpuCodeObject source(image.data(), image.size());
   ASSERT_TRUE(source.is_valid());
 
-  rocjitsu::BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA4, ROCJITSU_CODE_ARCH_CDNA3);
+  rocjitsu::BinaryTranslator translator(rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Cdna3);
   auto result = translator.translate(source);
   EXPECT_FALSE(result.ok());
   ASSERT_FALSE(result.diagnostics.empty());
   EXPECT_NE(result.diagnostics.front().message.find("unconstrained predecessor path"),
             std::string::npos)
       << result.diagnostics.front().message;
+  EXPECT_EQ(result.elf_bytes, image) << "fail-closed must leave the object unchanged";
+}
+
+TEST(BinaryTranslatorE2E, BranchStackKernelFailsClosed) {
+  // If/else through S_CBRANCH_I_FORK / S_CBRANCH_JOIN. The join resumes at a PC
+  // held in SGPRs, so liveness across it is not modelled and relocation must
+  // refuse the kernel rather than translate it.
+  auto image = rocjitsu::make_minimal_amdgpu_elf_with_descriptor_after_text({
+      0xB8A21741u, // 0x00 s_getreg_b32 s34, hwreg(HW_REG_MODE, 29, 3)
+      0xBEA0017Eu, // 0x04 s_mov_b64 s[32:33], exec
+      0xB86A0002u, // 0x08 s_cbranch_i_fork vcc, THEN
+      0x7E000282u, // 0x0C v_mov_b32 v0, 2
+      0xBF820001u, // 0x10 s_branch JOIN
+      0x7E000281u, // 0x14 THEN: v_mov_b32 v0, 1
+      0xBE802E22u, // 0x18 JOIN: s_cbranch_join s34
+      0xBEFE0120u, // 0x1C s_mov_b64 exec, s[32:33]
+      0xBF810000u, // 0x20 s_endpgm
+  });
+  rocjitsu::AmdGpuCodeObject source(image.data(), image.size());
+  ASSERT_TRUE(source.is_valid());
+
+  rocjitsu::BinaryTranslator translator(rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Cdna3);
+  auto result = translator.translate(source);
+  EXPECT_FALSE(result.ok());
+  EXPECT_TRUE(has_error_containing(result, DiagnosticKind::Legalization,
+                                   "conditional branch stack (fork/join) is not supported"));
   EXPECT_EQ(result.elf_bytes, image) << "fail-closed must leave the object unchanged";
 }
 
@@ -4045,6 +4631,10 @@ TEST(BinaryTranslatorE2E, IncompleteIndirectConsumerFailsClosedOnOpenPcBuilderCh
   // delta add lives in a successor, where an unmodeled write would leave the
   // original delta in place. The scope therefore cannot be proven free of stale
   // PC values and the incomplete consumer must keep failing closed.
+  util::FailureOr<uint32_t> maybe_s_nop_5 = build_s_nop(0, rocjitsu::IsaFamily::Cdna4);
+  ASSERT_TRUE(maybe_s_nop_5.succeeded());
+  util::FailureOr<uint32_t> maybe_s_endpgm_3 = build_s_endpgm(rocjitsu::IsaFamily::Cdna4);
+  ASSERT_TRUE(maybe_s_endpgm_3.succeeded());
   std::vector<uint32_t> words = {
       pack_sopp(5, 5),                                     // 0x00: cbranch scc0 -> bypass at 0x18.
       pack_sop1(0x1c, kPcSreg, 0),                         // 0x04: s_getpc_b64.
@@ -4056,14 +4646,14 @@ TEST(BinaryTranslatorE2E, IncompleteIndirectConsumerFailsClosedOnOpenPcBuilderCh
       12,                                                  // 0x1c.
       pack_sop2(4, kOpenSreg + 1, kOpenSreg + 1, kInlineInt0), // 0x20: s_addc_u32.
       pack_sop1(0x1d, 0, kPcSreg),                             // 0x24: joined consumer setpc.
-      build_s_nop(0, ROCJITSU_CODE_ARCH_CDNA4),                // 0x28: not a target.
-      build_s_endpgm(ROCJITSU_CODE_ARCH_CDNA4),                // 0x2c: builder target.
+      maybe_s_nop_5.value(),                                   // 0x28: not a target.
+      maybe_s_endpgm_3.value(),                                // 0x2c: builder target.
   };
   auto image = rocjitsu::make_minimal_amdgpu_elf_with_descriptor_after_text(words);
   rocjitsu::AmdGpuCodeObject source(image.data(), image.size());
   ASSERT_TRUE(source.is_valid());
 
-  rocjitsu::BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA4, ROCJITSU_CODE_ARCH_CDNA3);
+  rocjitsu::BinaryTranslator translator(rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Cdna3);
   auto result = translator.translate(source);
   EXPECT_FALSE(result.ok());
   ASSERT_FALSE(result.diagnostics.empty());
@@ -4087,7 +4677,7 @@ TEST(BinaryTranslatorE2E, IncompleteIndirectConsumerTranslatesWhenScopeHasNoStal
   rocjitsu::AmdGpuCodeObject source(image.data(), image.size());
   ASSERT_TRUE(source.is_valid());
 
-  rocjitsu::BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA4, ROCJITSU_CODE_ARCH_CDNA3);
+  rocjitsu::BinaryTranslator translator(rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Cdna3);
   auto result = translator.translate(source);
   ASSERT_TRUE(result.ok()) << result.diagnostics.front().message;
 
@@ -4104,26 +4694,61 @@ TEST(BinaryTranslatorE2E, IncompleteIndirectConsumerTranslatesWhenScopeHasNoStal
     const uint32_t getpc = pack_sop1(0x1c, pc_sreg, 0);
     size_t found = 0;
     for (size_t i = 0; i + 2 < word_count; ++i) {
-      if (target_words[i] != getpc)
+      if (target_words[i] != getpc) {
         continue;
+      }
       ++found;
       const uint64_t target = (i + 1) * sizeof(uint32_t) + target_words[i + 2];
       ASSERT_EQ(target % sizeof(uint32_t), 0u);
       ASSERT_LT(target / sizeof(uint32_t), word_count);
-      EXPECT_EQ(target_words[target / sizeof(uint32_t)], build_s_endpgm(ROCJITSU_CODE_ARCH_CDNA3))
+      util::FailureOr<uint32_t> maybe_s_endpgm_4 = build_s_endpgm(rocjitsu::IsaFamily::Cdna3);
+      ASSERT_TRUE(maybe_s_endpgm_4.succeeded());
+      EXPECT_EQ(target_words[target / sizeof(uint32_t)], maybe_s_endpgm_4.value())
           << "builder for s[" << pc_sreg << ":" << pc_sreg + 1
           << "] was not rewritten to its relocated target";
     }
     EXPECT_EQ(found, 1u);
   };
-  expect_builder_targets_endpgm(kPcSreg);
+  ASSERT_NO_FATAL_FAILURE(expect_builder_targets_endpgm(kPcSreg));
   // The unconsumed builder must be relocated too: it is the producer whose
   // stale value the fail-closed path exists to prevent.
-  expect_builder_targets_endpgm(kBypassSreg);
+  ASSERT_NO_FATAL_FAILURE(expect_builder_targets_endpgm(kBypassSreg));
 
   EXPECT_NE(std::ranges::find(target_words, target_words + word_count, pack_sop1(0x1d, 0, kPcSreg)),
             target_words + word_count)
       << "an incomplete consumer must keep its dynamic transfer, not become a direct window";
+}
+
+TEST(BinaryTranslatorE2E, PreservesInstructionsBetweenRdna4PcBuilderHalves) {
+  // LLVM sign-extends GETPC before adding the displacement on RDNA4. The
+  // unrelated write between its low and high adds must survive translation.
+  const std::vector<uint32_t> words = {
+      pack_sop1(0x47, 8, 0), // s_getpc_b64 s[8:9]
+      pack_sop1(0x0f, 9, 9), // s_sext_i32_i16 s9, s9
+      pack_sop2(0, 8, 8, 255),
+      28,         // s_add_co_u32 s8, s8, 28
+      0x7e040283, // v_mov_b32 v2, 3
+      pack_sop2(4, 9, 9, 255),
+      0,                     // s_add_co_ci_u32 s9, s9, lit(0)
+      pack_sop1(0x48, 0, 8), // s_setpc_b64 s[8:9]
+      build_s_endpgm(rocjitsu::IsaFamily::Rdna4).value(),
+  };
+  auto image = make_minimal_amdgpu_elf_with_descriptor_after_text(words);
+  auto header = read_elf_struct_for_test<Elf64_Ehdr>(image, 0);
+  header.e_flags = EF_AMDGPU_MACH_AMDGCN_GFX1201;
+  write_elf_struct_for_test(image, 0, header);
+  AmdGpuCodeObject source(image.data(), image.size());
+  ASSERT_TRUE(source.is_valid());
+
+  BinaryTranslator translator(rocjitsu::IsaFamily::Rdna4, rocjitsu::IsaFamily::Rdna4,
+                              EF_AMDGPU_MACH_AMDGCN_GFX1201);
+  const auto result = translator.translate(source);
+  EXPECT_FALSE(result.ok());
+  EXPECT_TRUE(std::ranges::any_of(result.diagnostics, [](const auto &diagnostic) {
+    return diagnostic.message.find("PC builder containing unrelated instructions") !=
+           std::string::npos;
+  }));
+  EXPECT_EQ(result.elf_bytes, image);
 }
 
 TEST(BinaryTranslatorE2E, IncompleteIndirectConsumerFailsClosedOnNonContiguousBuilderRange) {
@@ -4140,28 +4765,36 @@ TEST(BinaryTranslatorE2E, IncompleteIndirectConsumerFailsClosedOnNonContiguousBu
   // patch_recovered_builder_fixups NOPs the whole range, which would erase the
   // move. The proof must fail closed on the non-contiguous range, keeping the
   // incomplete consumer's original refusal and leaving the object unchanged.
+  util::FailureOr<uint32_t> maybe_s_nop_6 = build_s_nop(0, rocjitsu::IsaFamily::Cdna4);
+  ASSERT_TRUE(maybe_s_nop_6.succeeded());
+  util::FailureOr<uint32_t> maybe_s_endpgm_5 = build_s_endpgm(rocjitsu::IsaFamily::Cdna4);
+  ASSERT_TRUE(maybe_s_endpgm_5.succeeded());
+  util::FailureOr<uint32_t> maybe_s_branch_16 = build_s_branch(6, rocjitsu::IsaFamily::Cdna4);
+  ASSERT_TRUE(maybe_s_branch_16.succeeded());
+  util::FailureOr<uint32_t> maybe_s_mov_b32_2 =
+      build_s_mov_b32(kUnrelatedSreg, 0, rocjitsu::IsaFamily::Cdna4);
+  ASSERT_TRUE(maybe_s_mov_b32_2.succeeded());
   std::vector<uint32_t> words = {
       pack_sopp(5, 6),                                     // 0x00: cbranch scc0 -> bypass at 0x1c.
       pack_sop1(0x1c, kPcSreg, 0),                         // 0x04: s_getpc_b64.
       pack_sop2(0, kPcSreg, kPcSreg, kLiteralOperand),     // 0x08: s_add_u32.
       44,                                                  // 0x0c: target delta -> 0x34.
       pack_sop2(4, kPcSreg + 1, kPcSreg + 1, kInlineInt0), // 0x10: s_addc_u32.
-      build_s_branch(6, ROCJITSU_CODE_ARCH_CDNA4),         // 0x14 -> consumer at 0x30.
-      build_s_nop(0, ROCJITSU_CODE_ARCH_CDNA4),            // 0x18: padding before bypass.
+      maybe_s_branch_16.value(),                           // 0x14 -> consumer at 0x30.
+      maybe_s_nop_6.value(),                               // 0x18: padding before bypass.
       pack_sop1(0x1c, kBypassSreg, 0),                     // 0x1c: bypass s_getpc_b64.
       pack_sop2(0, kBypassSreg, kBypassSreg, kLiteralOperand), // 0x20: s_add_u32.
       20,                                                      // 0x24: -> 0x20 + 20 = 0x34.
-      build_s_mov_b32(kUnrelatedSreg, 0,
-                      ROCJITSU_CODE_ARCH_CDNA4), // 0x28: unrelated write, in range.
+      maybe_s_mov_b32_2.value(),                               // 0x28: unrelated write, in range.
       pack_sop2(4, kBypassSreg + 1, kBypassSreg + 1, kInlineInt0), // 0x2c: s_addc_u32.
       pack_sop1(0x1d, 0, kPcSreg),                                 // 0x30: joined consumer setpc.
-      build_s_endpgm(ROCJITSU_CODE_ARCH_CDNA4),                    // 0x34: builder target.
+      maybe_s_endpgm_5.value(),                                    // 0x34: builder target.
   };
   auto image = rocjitsu::make_minimal_amdgpu_elf_with_descriptor_after_text(words);
   rocjitsu::AmdGpuCodeObject source(image.data(), image.size());
   ASSERT_TRUE(source.is_valid());
 
-  rocjitsu::BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA4, ROCJITSU_CODE_ARCH_CDNA3);
+  rocjitsu::BinaryTranslator translator(rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Cdna3);
   auto result = translator.translate(source);
   EXPECT_FALSE(result.ok());
   ASSERT_FALSE(result.diagnostics.empty());
@@ -4173,6 +4806,9 @@ TEST(BinaryTranslatorE2E, IncompleteIndirectConsumerFailsClosedOnNonContiguousBu
 }
 
 TEST(BinaryTranslatorE2E, IncompleteConsumerFailsClosedAtKernargPreloadFirmwareEntry) {
+  constexpr util::FailureOr<uint32_t> kNopCdna4Result = build_s_nop(0, rocjitsu::IsaFamily::Cdna4);
+  static_assert(kNopCdna4Result.succeeded());
+
   // The same incomplete-consumer body that translates when rooted at the ordinary
   // kernel entry (IncompleteIndirectConsumerTranslatesWhenScopeHasNoStalePcValues)
   // must instead fail closed when its scope root is the kernarg-preload firmware
@@ -4186,8 +4822,10 @@ TEST(BinaryTranslatorE2E, IncompleteConsumerFailsClosedAtKernargPreloadFirmwareE
   // Descriptor entry (word 0) is a trivial ordinary path. The incomplete-consumer
   // body is placed at the +256 preload firmware entry, so it is reachable only
   // from that root.
-  std::vector<uint32_t> words(kPreloadEntryWord, build_s_nop(0, ROCJITSU_CODE_ARCH_CDNA4));
-  words[0] = build_s_endpgm(ROCJITSU_CODE_ARCH_CDNA4);
+  std::vector<uint32_t> words(kPreloadEntryWord, kNopCdna4Result.value());
+  util::FailureOr<uint32_t> maybe_s_endpgm_8 = build_s_endpgm(rocjitsu::IsaFamily::Cdna4);
+  ASSERT_TRUE(maybe_s_endpgm_8.succeeded());
+  words[0] = maybe_s_endpgm_8.value();
   const auto body = make_incomplete_indirect_consumer_body(0x14);
   words.insert(words.end(), body.begin(), body.end());
 
@@ -4199,13 +4837,13 @@ TEST(BinaryTranslatorE2E, IncompleteConsumerFailsClosedAtKernargPreloadFirmwareE
   const auto *source_rodata = find_section(source_layout, ".rodata");
   ASSERT_NE(source_rodata, nullptr);
   auto source_kd = read_kernel_descriptor_for_test(image.data() + source_rodata->sectionOffset());
-  AMDHSA_BITS_SET(source_kd.kernarg_preload, rocr::llvm::amdhsa::KERNARG_PRELOAD_SPEC_LENGTH, 1);
+  RJ_AMDHSA_BITS_SET(source_kd.kernarg_preload, rocjitsu::amdhsa::KERNARG_PRELOAD_SPEC_LENGTH, 1);
   write_kernel_descriptor_for_test(image.data() + source_rodata->sectionOffset(), source_kd);
 
   rocjitsu::AmdGpuCodeObject source(image.data(), image.size());
   ASSERT_TRUE(source.is_valid());
 
-  rocjitsu::BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA4, ROCJITSU_CODE_ARCH_CDNA3);
+  rocjitsu::BinaryTranslator translator(rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Cdna3);
   auto result = translator.translate(source);
   EXPECT_FALSE(result.ok());
   ASSERT_FALSE(result.diagnostics.empty());
@@ -4258,26 +4896,43 @@ constexpr uint32_t kOversizedGroupSegmentBytes = 105600u;
 /// scope gains a sidecar variant and the two variants disagree about the helper they both emit.
 [[nodiscard]] std::vector<uint8_t>
 make_shared_address_taken_helper_image(bool oversized_kernel0_lds) {
+  constexpr util::FailureOr<uint32_t> kNopCdna4Result = build_s_nop(0, rocjitsu::IsaFamily::Cdna4);
+  static_assert(kNopCdna4Result.succeeded());
+  constexpr util::FailureOr<uint32_t> kEndpgmCdna4Result =
+      build_s_endpgm(rocjitsu::IsaFamily::Cdna4);
+  static_assert(kEndpgmCdna4Result.succeeded());
+
+  constexpr auto kernel0_call =
+      build_s_call_b64(kSharedHelperReturnSreg, 3, rocjitsu::IsaFamily::Cdna4);
+  static_assert(kernel0_call.succeeded());
+  constexpr auto kernel1_call =
+      build_s_call_b64(kSharedHelperReturnSreg, 1, rocjitsu::IsaFamily::Cdna4);
+  static_assert(kernel1_call.succeeded());
+  constexpr auto helper_return =
+      build_s_setpc_b64(kSharedHelperReturnSreg, rocjitsu::IsaFamily::Cdna4);
+  static_assert(helper_return.succeeded());
   const std::vector<uint32_t> words = {
       // word 0: kernel 0 entry, calls the helper at word 4.
-      build_s_call_b64(kSharedHelperReturnSreg, 3, ROCJITSU_CODE_ARCH_CDNA4),
-      build_s_endpgm(ROCJITSU_CODE_ARCH_CDNA4), // word 1
+      kernel0_call.value(),
+      kEndpgmCdna4Result.value(), // word 1
       // word 2: kernel 1 entry, calls the same helper.
-      build_s_call_b64(kSharedHelperReturnSreg, 1, ROCJITSU_CODE_ARCH_CDNA4),
-      build_s_endpgm(ROCJITSU_CODE_ARCH_CDNA4),                             // word 3
-      build_s_nop(0, ROCJITSU_CODE_ARCH_CDNA4),                             // word 4: helper entry
-      build_s_setpc_b64(kSharedHelperReturnSreg, ROCJITSU_CODE_ARCH_CDNA4), // word 5: helper return
+      kernel1_call.value(),
+      kEndpgmCdna4Result.value(), // word 3
+      kNopCdna4Result.value(),    // word 4: helper entry
+      helper_return.value(),      // word 5: helper return
   };
 
   auto image = test_support::make_minimal_amdgpu_elf_with_two_kernels_and_function_pointers(
       words, /*kernel1_entry_word=*/2, {{.offset_word = kSharedHelperEntryWord, .words = 2}});
-  if (!oversized_kernel0_lds)
+  if (!oversized_kernel0_lds) {
     return image;
+  }
 
   AmdGpuCodeObject layout(image.data(), image.size());
   const auto *rodata = find_section(layout, ".rodata");
-  if (rodata == nullptr)
+  if (rodata == nullptr) {
     return image;
+  }
   // Kernel 0's descriptor is first in .rodata, so this leaves kernel 1 on the hardware-LDS model.
   write_value_for_test<uint32_t>(
       image, rodata->sectionOffset() + offsetof(TestKernelDescriptor, group_segment_fixed_size),
@@ -4285,13 +4940,13 @@ make_shared_address_taken_helper_image(bool oversized_kernel0_lds) {
   // The sidecar descriptor owns a wrapper ABI that needs an initialized workgroup id and room in
   // the User SGPRs, so the source descriptor has to declare both for the variant to be computable.
   uint32_t rsrc2 = 0;
-  AMDHSA_BITS_SET(rsrc2, rocr::llvm::amdhsa::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_X, 1);
-  AMDHSA_BITS_SET(rsrc2, rocr::llvm::amdhsa::COMPUTE_PGM_RSRC2_USER_SGPR_COUNT, 2);
+  RJ_AMDHSA_BITS_SET(rsrc2, rocjitsu::amdhsa::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_X, 1);
+  RJ_AMDHSA_BITS_SET(rsrc2, rocjitsu::amdhsa::COMPUTE_PGM_RSRC2_USER_SGPR_COUNT, 2);
   write_value_for_test<uint32_t>(
       image, rodata->sectionOffset() + offsetof(TestKernelDescriptor, compute_pgm_rsrc2), rsrc2);
   uint16_t properties = 0;
-  AMDHSA_BITS_SET(properties,
-                  rocr::llvm::amdhsa::KERNEL_CODE_PROPERTY_ENABLE_SGPR_KERNARG_SEGMENT_PTR, 1);
+  RJ_AMDHSA_BITS_SET(properties,
+                     rocjitsu::amdhsa::KERNEL_CODE_PROPERTY_ENABLE_SGPR_KERNARG_SEGMENT_PTR, 1);
   write_value_for_test<uint16_t>(
       image, rodata->sectionOffset() + offsetof(TestKernelDescriptor, kernel_code_properties),
       properties);
@@ -4305,15 +4960,20 @@ make_shared_address_taken_helper_image(bool oversized_kernel0_lds) {
 [[nodiscard]] std::vector<uint64_t>
 translated_helper_entry_offsets(const AmdGpuCodeObject &object) {
   std::vector<uint64_t> entries;
-  if (object.text_sections().empty())
+  if (object.text_sections().empty()) {
     return entries;
+  }
   const Section &text = *object.text_sections().front();
   const auto *words = reinterpret_cast<const uint32_t *>(text.data());
   const size_t word_count = text.size() / sizeof(uint32_t);
-  const uint32_t ret = build_s_setpc_b64(kSharedHelperReturnSreg, ROCJITSU_CODE_ARCH_CDNA3);
+  constexpr auto return_result =
+      build_s_setpc_b64(kSharedHelperReturnSreg, rocjitsu::IsaFamily::Cdna3);
+  static_assert(return_result.succeeded());
+  const uint32_t ret = return_result.value();
   for (size_t i = 1; i < word_count; ++i) {
-    if (words[i] == ret)
+    if (words[i] == ret) {
       entries.push_back((i - 1) * sizeof(uint32_t));
+    }
   }
   return entries;
 }
@@ -4321,12 +4981,14 @@ translated_helper_entry_offsets(const AmdGpuCodeObject &object) {
 /// @brief The single `R_AMDGPU_RELATIVE64` addend the fixture's pointer slot carries.
 [[nodiscard]] std::optional<uint64_t> only_relative64_addend(const AmdGpuCodeObject &object) {
   const auto *rela = find_section(object, ".rela.dyn");
-  if (rela == nullptr || rela->size() != sizeof(Elf64_Rela))
+  if (rela == nullptr || rela->size() != sizeof(Elf64_Rela)) {
     return std::nullopt;
+  }
   Elf64_Rela entry{};
   std::memcpy(&entry, rela->data(), sizeof(entry));
-  if (elf_reloc_type(entry.r_info) != R_AMDGPU_RELATIVE64 || entry.r_addend < 0)
+  if (elf_reloc_type(entry.r_info) != R_AMDGPU_RELATIVE64 || entry.r_addend < 0) {
     return std::nullopt;
+  }
   return static_cast<uint64_t>(entry.r_addend);
 }
 
@@ -4342,7 +5004,7 @@ TEST(BinaryTranslatorE2E, AgreeingScopesResolveAnAddressTakenCloneThroughCanonic
   AmdGpuCodeObject source(image.data(), image.size());
   ASSERT_TRUE(source.is_valid());
 
-  BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA4, ROCJITSU_CODE_ARCH_CDNA3);
+  BinaryTranslator translator(rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Cdna3);
   const auto result = translator.translate(source);
   ASSERT_TRUE(result.ok()) << (result.diagnostics.empty() ? ""
                                                           : result.diagnostics.front().message);
@@ -4373,7 +5035,7 @@ TEST(BinaryTranslatorE2E, VariantConflictedAddressTakenCloneRefusesInsteadOfNami
   AmdGpuCodeObject source(image.data(), image.size());
   ASSERT_TRUE(source.is_valid());
 
-  BinaryTranslator translator(ROCJITSU_CODE_ARCH_CDNA4, ROCJITSU_CODE_ARCH_CDNA3);
+  BinaryTranslator translator(rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Cdna3);
   const auto result = translator.translate(source);
   EXPECT_FALSE(result.ok())
       << "a code address whose clones disagree on kernel-scope variant has no single answer";

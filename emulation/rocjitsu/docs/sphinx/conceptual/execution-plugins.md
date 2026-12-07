@@ -1,12 +1,12 @@
 ---
 myst:
     html_meta:
-        "description": "Execution plugin system in rocJITsu, covering the ExecutionPlugin interface, multi-plugin dispatch, sink configuration, and built-in plugins for race detection and kernel logging."
-        "keywords": "rocJITsu, ROCm, execution plugins, race detection, kernel logging, sink system, RJ_RACE, RJ_LOG, RJ_SINKS, RJ_SINK_DIR"
+        "description": "Execution plugin system in rocjitsu, covering the ExecutionPlugin interface, multi-plugin dispatch, sink configuration, and built-in plugins for race detection and kernel logging."
+        "keywords": "rocjitsu, ROCm, execution plugins, race detection, kernel logging, sink system, plugins, sinks"
 ---
 # Execution plugin system
 
-rocJITsu provides a pluggable execution plugin system that lets analysis
+rocjitsu provides a pluggable execution plugin system that lets analysis
 tools observe simulation events without modifying the core hardware
 model. Each plugin receives callbacks at well-defined points during
 wavefront execution, and all output flows through a configurable sink
@@ -39,11 +39,25 @@ track register-level hazards use this callback to check whether a
 pending memory operation has been properly waited on before the
 destination register is consumed.
 
+Plugins can also implement `AmdgpuRegisterHazardObserver` to receive hazards
+from the core memory-wait scoreboard. Set top-level `wait_checking` to `"on"`
+for these observers. Each finding identifies the producing and consuming
+instructions, register overlap and required wait. The same pending operation
+can produce findings at several instruction PCs.
+
 ### Barrier
 
-Called when a wavefront executes an `s_barrier` instruction. Plugins
-that track inter-wave synchronization within a workgroup use this to
-update epoch or ordering state.
+Called as waves synchronize through a barrier. Three steps are reported
+separately. A completed round *notifies* waves: `onAmdgpuBarrierResolved`
+lists them. The round *arms* the wait of each notified wave whose
+completion bit it set: `onAmdgpuBarrierRoundCompleted` lists those. A wave
+*passes* its wait: `onAmdgpuBarrierWaitPassed` names the round that
+released it. On gfx1250, where `s_barrier_signal` and `s_barrier_wait` are
+separate instructions, a wave is ordered after a round only from the
+moment it passes its wait, so plugins that track inter-wave
+synchronization update each wave's ordering state there. A target with a
+single `s_barrier` instruction reports all three steps when the barrier
+resolves.
 
 ### Waitcnt
 
@@ -71,24 +85,22 @@ Three sink types are available:
 |-----------|----------|
 | `stderr` | Writes to standard error (the default). |
 | `stdout` | Writes to standard output. |
-| `file` | Writes to a per-plugin log file inside a specified directory. Each plugin writes to `<RJ_SINK_DIR>/<plugin_name>.log`. |
+| `file` | Writes to a per-plugin log file inside a specified directory. Each plugin writes to `<dir>/<plugin_name>.log`. |
 
-The `RJ_SINKS` environment variable accepts a comma-separated list so
-that multiple sinks can be active at the same time. For example,
-`stderr,file` sends output both to the terminal and to a log file.
+Configure sinks in the rocjitsu JSON config with the `sinks` object. For example,
+`{ "sinks": { "types": ["stderr", "file"], "dir": "/tmp/output" } }` sends
+output both to the terminal and to per-plugin log files.
 
-## Environment variables
+## Enabling plugins
 
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `RJ_RACE` | unset | Set to `1` to load the race detection plugin. |
-| `RJ_LOG` | unset | Set to `1` to load the kernel logging plugin. |
-| `RJ_SINKS` | `stderr` | Comma-separated list of sink types: `stderr`, `stdout`, `file`. |
-| `RJ_SINK_DIR` | *(none)* | Directory for file sinks. Required when `file` appears in `RJ_SINKS`. |
+Use `--plugin <name>` for launch-time plugin selection, or list plugins in the
+JSON config when they need custom settings. `--plugin` is repeatable and requires
+that each named plugin load successfully for that launch:
 
-
-For a full reference of all rocJITsu environment variables, see
-[Environment variable reference](../reference/environment-variables.md).
+``` bash
+rocjitsu --plugin race -- ./my_app
+rocjitsu --profile mi350x --plugin logging -- ./my_app
+```
 
 ## Built-in plugins
 
@@ -114,11 +126,14 @@ The detector identifies three categories of hazard:
 Detection operates at byte granularity: D16 (half-register) loads flag
 races only on the affected bytes, and LDS races are tracked per byte.
 
-Enable the race detector and direct output to files:
+Enable the race detector and direct output to files by selecting the plugin and configuring a file sink:
+
+``` json
+{ "plugins": { "race": {} }, "sinks": { "types": ["file"], "dir": "/tmp/output" } }
+```
 
 ``` bash
-RJ_RACE=1 RJ_SINKS=file RJ_SINK_DIR=/tmp/output \
-  rocjitsu --config configs/gfx950_mi355x_kmd.json -- ./my_app
+rocjitsu --config configs/gfx950_mi350x_kmd.json -- ./my_app
 # Race reports are written to /tmp/output/race.log
 ```
 
@@ -139,7 +154,7 @@ MMA (matrix multiply-accumulate) instruction usage:
 The plugin name for file sinks is `logging`.
 
 ``` bash
-RJ_LOG=1 rocjitsu --config configs/gfx950_mi355x_kmd.json -- ./my_app
+rocjitsu --plugin logging -- ./my_app
 ```
 
 ## Usage examples
@@ -147,21 +162,27 @@ RJ_LOG=1 rocjitsu --config configs/gfx950_mi355x_kmd.json -- ./my_app
 Interactive use with default stderr output:
 
 ``` bash
-RJ_RACE=1 rocjitsu --config configs/gfx950_mi355x_kmd.json -- ./my_app
+rocjitsu --plugin race -- ./my_app
 ```
 
 Save race reports to files for CI or scripted workflows:
 
+``` json
+{ "plugins": { "race": {} }, "sinks": { "types": ["file"], "dir": "/tmp/output" } }
+```
+
 ``` bash
-RJ_RACE=1 RJ_SINKS=file RJ_SINK_DIR=/tmp/output \
-  rocjitsu --config configs/gfx950_mi355x_kmd.json -- ./my_app
+rocjitsu --config configs/gfx950_mi350x_kmd.json -- ./my_app
 ```
 
 Send output to both stderr and a file simultaneously:
 
+``` json
+{ "plugins": { "race": {} }, "sinks": { "types": ["stderr", "file"], "dir": "/tmp/output" } }
+```
+
 ``` bash
-RJ_RACE=1 RJ_SINKS=stderr,file RJ_SINK_DIR=/tmp/output \
-  rocjitsu --config configs/gfx950_mi355x_kmd.json -- ./my_app
+rocjitsu --config configs/gfx950_mi350x_kmd.json -- ./my_app
 ```
 
 ## Related pages
@@ -169,7 +190,5 @@ RJ_RACE=1 RJ_SINKS=stderr,file RJ_SINK_DIR=/tmp/output \
 -   [Detect a missing barrier with the race detector](../tutorials/race-detection-walkthrough.md) --- step-by-step race detection tutorial
 -   [waitcheck hazard analyzer reference](../reference/waitcheck.md) --- static
     wait-hazard checker for AMDGPU code objects
--   [ConSan GPU LDS sanitizer reference](../reference/consan.md) --- DBI-based LDS
-    data race sanitizer
 -   [API reference: virtual machine](../reference/api-vm.md) --- virtual
     machine C API reference

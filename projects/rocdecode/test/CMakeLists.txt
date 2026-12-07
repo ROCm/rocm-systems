@@ -20,7 +20,7 @@
 # SOFTWARE.
 #
 # ##############################################################################
-cmake_minimum_required(VERSION 3.10)
+cmake_minimum_required(VERSION 3.16)
 
 if(NOT DEFINED ENHANCED_MESSAGE)
   string(ASCII 27 Esc)
@@ -159,6 +159,15 @@ macro(set_test_env TEST_NAME)
   endif()
 endmacro()
 
+# Helper macro: report a decode test as skipped, not failed, when the GPU's VCN doesn't support the
+# stream's codec (e.g. AV1 on gfx90a). videoDecodeRaw and videoDecode print this message and exit
+# with 77 in that case, and videoDecodeBatch does so when the GPU supports none of the input files.
+# ctest --build-and-test reports any non-zero test exit code as 1, so match the message instead of
+# setting SKIP_RETURN_CODE.
+macro(set_codec_skip TEST_NAME)
+  set_property(TEST ${TEST_NAME} PROPERTY SKIP_REGULAR_EXPRESSION "Codec not supported on GPU, skipping!")
+endmacro()
+
 # Option to enable extended tests
 option(ENABLE_EXTENDED_TESTS "Enable extended FFmpeg-based tests" OFF)
 
@@ -175,6 +184,7 @@ add_test(
             -i ${ROCM_PATH}/share/rocdecode/video/AMD_driving_virtual_20-H265.265
 )
 set_test_env(video_decodeRaw-HEVC)
+set_codec_skip(video_decodeRaw-HEVC)
 
 # 2 - videoDecodeRaw AVC
 add_test(
@@ -189,6 +199,7 @@ add_test(
             -i ${ROCM_PATH}/share/rocdecode/video/AMD_driving_virtual_20-H264.264
 )
 set_test_env(video_decodeRaw-AVC)
+set_codec_skip(video_decodeRaw-AVC)
 
 # 3 - videoDecodeRaw AV1
 add_test(
@@ -203,6 +214,7 @@ add_test(
             -i ${ROCM_PATH}/share/rocdecode/video/AMD_driving_virtual_20-AV1.ivf
 )
 set_test_env(video_decodeRaw-AV1)
+set_codec_skip(video_decodeRaw-AV1)
 
 # 4 - videoDecodeRaw VP9
 add_test(
@@ -217,6 +229,7 @@ add_test(
             -i ${ROCM_PATH}/share/rocdecode/video/AMD_driving_virtual_20-VP9.ivf
 )
 set_test_env(video_decodeRaw-VP9)
+set_codec_skip(video_decodeRaw-VP9)
 
 # 5 - rocdecDecode
 add_test(
@@ -258,6 +271,23 @@ add_test(
 )
 set_test_env(video_decodeCaps)
 
+# Windows only - rocDecodeMissingVaLibTest: rocdecode.dll must fail cleanly when the
+# TheRock VA-API DLLs cannot be found. TheRock builds load them at runtime; a
+# directly linked rocdecode.dll could not even be loaded without them.
+if(WIN32 AND USING_THE_ROCK)
+  add_test(
+    NAME
+    rocDecode_Missing_VA_Lib_Test
+    COMMAND
+      "${CMAKE_CTEST_COMMAND}"
+              --build-and-test "${ROCM_PATH}/share/rocdecode/test/rocDecodeMissingVaLibTest"
+                                "${CMAKE_CURRENT_BINARY_DIR}/rocdecodemissingvalibtest"
+              --build-generator "${CMAKE_GENERATOR}"
+              --test-command "rocdecodemissingvalibtest"
+  )
+  set_test_env(rocDecode_Missing_VA_Lib_Test)
+endif()
+
 if(FFMPEG_FOUND AND ENABLE_EXTENDED_TESTS)
   # 8 - videoDecode HEVC
   add_test(
@@ -270,8 +300,10 @@ if(FFMPEG_FOUND AND ENABLE_EXTENDED_TESTS)
             --build-generator "${CMAKE_GENERATOR}"
             --test-command "videodecode"
             -i ${ROCM_PATH}/share/rocdecode/video/AMD_driving_virtual_20-H265.mp4
+            -md5_check ${ROCM_PATH}/share/rocdecode/md5/AMD_driving_virtual_20-H265_yuv420.md5
   )
   set_test_env(video_decode-HEVC)
+  set_codec_skip(video_decode-HEVC)
 
   # 9 - videoDecode AVC
   add_test(
@@ -284,8 +316,10 @@ if(FFMPEG_FOUND AND ENABLE_EXTENDED_TESTS)
             --build-generator "${CMAKE_GENERATOR}"
             --test-command "videodecode"
             -i ${ROCM_PATH}/share/rocdecode/video/AMD_driving_virtual_20-H264.mp4
+            -md5_check ${ROCM_PATH}/share/rocdecode/md5/AMD_driving_virtual_20-H264_yuv420.md5
   )
   set_test_env(video_decode-AVC)
+  set_codec_skip(video_decode-AVC)
 
   # 10 - videoDecode AV1
   add_test(
@@ -298,8 +332,10 @@ if(FFMPEG_FOUND AND ENABLE_EXTENDED_TESTS)
             --build-generator "${CMAKE_GENERATOR}"
             --test-command "videodecode"
             -i ${ROCM_PATH}/share/rocdecode/video/AMD_driving_virtual_20-AV1.mp4
+            -md5_check ${ROCM_PATH}/share/rocdecode/md5/AMD_driving_virtual_20-AV1_yuv420.md5
   )
   set_test_env(video_decode-AV1)
+  set_codec_skip(video_decode-AV1)
 
   # 11 - videoDecode VP9
   add_test(
@@ -312,8 +348,10 @@ if(FFMPEG_FOUND AND ENABLE_EXTENDED_TESTS)
             --build-generator "${CMAKE_GENERATOR}"
             --test-command "videodecode"
             -i ${ROCM_PATH}/share/rocdecode/video/AMD_driving_virtual_20-VP9.ivf
+            -md5_check ${ROCM_PATH}/share/rocdecode/md5/AMD_driving_virtual_20-VP9_yuv420.md5
   )
   set_test_env(video_decode-VP9)
+  set_codec_skip(video_decode-VP9)
 
   # 12 - videoDecodePerf
   add_test(
@@ -342,6 +380,7 @@ if(FFMPEG_FOUND AND ENABLE_EXTENDED_TESTS)
             -i ${ROCM_PATH}/share/rocdecode/video/ -t 2
   )
   set_test_env(video_decodeBatch)
+  set_codec_skip(video_decodeBatch)
 
   # 14 - videoDecodeRGB
   add_test(
@@ -368,6 +407,7 @@ if(FFMPEG_FOUND AND ENABLE_EXTENDED_TESTS)
             --build-generator "${CMAKE_GENERATOR}"
             --test-command "videodecodemem"
             -i ${ROCM_PATH}/share/rocdecode/video/AMD_driving_virtual_20-H265.mp4
+            -md5_check ${ROCM_PATH}/share/rocdecode/md5/AMD_driving_virtual_20-H265_yuv420.md5
   )
   set_test_env(video_decodeMem-HEVC)
 
@@ -404,6 +444,94 @@ if(FFMPEG_FOUND AND ENABLE_EXTENDED_TESTS)
       message("-- ${Yellow}${PROJECT_NAME} rocdecode-host NOT found. rocdecode tests requiring rocdecode-host excluded")
     endif()
   endif(rocdecode-host_FOUND AND NOT USING_THE_ROCK)
+
+  # 18 - videoDecodeAsync sync-copy HEVC
+  add_test(
+    NAME
+      video_decodeAsync-sync-copy-HEVC
+    COMMAND
+      "${CMAKE_CTEST_COMMAND}"
+            --build-and-test "${ROCM_PATH}/share/rocdecode/samples/videoDecodeAsync"
+                              "${CMAKE_CURRENT_BINARY_DIR}/videoDecodeAsync-sync-copy-HEVC"
+            --build-generator "${CMAKE_GENERATOR}"
+            --test-command "videodecodeasync"
+            -i ${ROCM_PATH}/share/rocdecode/video/AMD_driving_virtual_20-H265.mp4
+            -p sync-copy
+            -md5_check ${ROCM_PATH}/share/rocdecode/md5/AMD_driving_virtual_20-H265_yuv420.md5
+  )
+  set_test_env(video_decodeAsync-sync-copy-HEVC)
+  set_codec_skip(video_decodeAsync-sync-copy-HEVC)
+
+  # 19 - videoDecodeAsync sync-copy AVC
+  add_test(
+    NAME
+      video_decodeAsync-sync-copy-AVC
+    COMMAND
+      "${CMAKE_CTEST_COMMAND}"
+            --build-and-test "${ROCM_PATH}/share/rocdecode/samples/videoDecodeAsync"
+                              "${CMAKE_CURRENT_BINARY_DIR}/videoDecodeAsync-sync-copy-AVC"
+            --build-generator "${CMAKE_GENERATOR}"
+            --test-command "videodecodeasync"
+            -i ${ROCM_PATH}/share/rocdecode/video/AMD_driving_virtual_20-H264.mp4
+            -p sync-copy
+            -md5_check ${ROCM_PATH}/share/rocdecode/md5/AMD_driving_virtual_20-H264_yuv420.md5
+  )
+  set_test_env(video_decodeAsync-sync-copy-AVC)
+  set_codec_skip(video_decodeAsync-sync-copy-AVC)
+
+  # 20 - videoDecodeAsync sync-copy AV1
+  add_test(
+    NAME
+      video_decodeAsync-sync-copy-AV1
+    COMMAND
+      "${CMAKE_CTEST_COMMAND}"
+            --build-and-test "${ROCM_PATH}/share/rocdecode/samples/videoDecodeAsync"
+                              "${CMAKE_CURRENT_BINARY_DIR}/videoDecodeAsync-sync-copy-AV1"
+            --build-generator "${CMAKE_GENERATOR}"
+            --test-command "videodecodeasync"
+            -i ${ROCM_PATH}/share/rocdecode/video/AMD_driving_virtual_20-AV1.mp4
+            -p sync-copy
+            -md5_check ${ROCM_PATH}/share/rocdecode/md5/AMD_driving_virtual_20-AV1_yuv420.md5
+  )
+  set_test_env(video_decodeAsync-sync-copy-AV1)
+  set_codec_skip(video_decodeAsync-sync-copy-AV1)
+
+  # 21 - videoDecodeAsync sync-copy VP9
+  add_test(
+    NAME
+      video_decodeAsync-sync-copy-VP9
+    COMMAND
+      "${CMAKE_CTEST_COMMAND}"
+            --build-and-test "${ROCM_PATH}/share/rocdecode/samples/videoDecodeAsync"
+                              "${CMAKE_CURRENT_BINARY_DIR}/videoDecodeAsync-sync-copy-VP9"
+            --build-generator "${CMAKE_GENERATOR}"
+            --test-command "videodecodeasync"
+            -i ${ROCM_PATH}/share/rocdecode/video/AMD_driving_virtual_20-VP9.ivf
+            -p sync-copy
+            -md5_check ${ROCM_PATH}/share/rocdecode/md5/AMD_driving_virtual_20-VP9_yuv420.md5
+  )
+  set_test_env(video_decodeAsync-sync-copy-VP9)
+  set_codec_skip(video_decodeAsync-sync-copy-VP9)
+
+  # 22 - videoDecodeAsync no-copy control: the consumer reads each decode surface only after 8 more
+  # frames have been displayed, by which time the parser has reused it, so the MD5 must NOT match.
+  # This checks that the harness detects the decode-surface reuse that Map/Unmap is meant to prevent.
+  add_test(
+    NAME
+      video_decodeAsync-no-copy-control
+    COMMAND
+      "${CMAKE_CTEST_COMMAND}"
+            --build-and-test "${ROCM_PATH}/share/rocdecode/samples/videoDecodeAsync"
+                              "${CMAKE_CURRENT_BINARY_DIR}/videoDecodeAsync-no-copy-control"
+            --build-generator "${CMAKE_GENERATOR}"
+            --test-command "videodecodeasync"
+            -i ${ROCM_PATH}/share/rocdecode/video/AMD_driving_virtual_20-H265.mp4
+            -p no-copy -w lag:8 -dd 0
+            -md5_check ${ROCM_PATH}/share/rocdecode/md5/AMD_driving_virtual_20-H265_yuv420.md5
+            -expect_mismatch
+  )
+  set_test_env(video_decodeAsync-no-copy-control)
+  set_codec_skip(video_decodeAsync-no-copy-control)
 else()
   if(NOT FFMPEG_FOUND)
     message("-- ${Yellow}${PROJECT_NAME} FFmpeg NOT found. rocdecode tests requiring FFmpeg excluded")

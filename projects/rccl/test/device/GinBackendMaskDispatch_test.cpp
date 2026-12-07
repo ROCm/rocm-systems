@@ -27,6 +27,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <vector>
 
 #include "DeviceTestBase.hpp"
@@ -59,10 +60,16 @@ struct PutRecord {
   uint32_t optFlags;
 };
 
-// ctx.handle points at PutRecord[kNumSlots]; each stub backend writes its own slot.
+// ctx.handle points at PutRecord[kNumSlots] (each backend's last call), then a kMaxLoggedCalls log per slot.
 constexpr int kGpiSlot = 0;
 constexpr int kEfaSlot = 1;
 constexpr int kNumSlots = 2;
+constexpr int kMaxLoggedCalls = 8;
+constexpr int kNumRecords = kNumSlots * (1 + kMaxLoggedCalls);
+
+constexpr int logIndex(int slot, int call) {
+  return kNumSlots + slot * kMaxLoggedCalls + call;
+}
 
 template <int kSlot>
 struct RecordingPutStub {
@@ -91,10 +98,13 @@ struct RecordingPutStub {
     rec->required = required;
     rec->given = given;
     rec->optFlags = optFlags;
+    if (rec->calls <= kMaxLoggedCalls) {
+      static_cast<PutRecord*>(ctx.handle)[logIndex(kSlot, rec->calls - 1)] = *rec;
+    }
   }
 };
 
-// The primary GetSignalPtr/GetCounterPtr declare 3 params but gin__funcs.h's ncclGin_C helpers pass 2, so stub both.
+// The primary GetSignalPtr/GetCounterPtr declare 3 params but gin__funcs.h's ncclGinCall sites pass 2, so stub both.
 struct UnusedOffsetPtrStub {
   NCCL_DEVICE_INLINE static ncclGinOffsetPtr call(ncclGinCtx, uint32_t) {
     return {nullptr, 0};
@@ -170,6 +180,34 @@ __global__ void kernelOneBitMaskCall(PutRecord* records) {
                               /*required=*/cuda::thread_scope_device, /*given=*/cuda::thread_scope_device);
 }
 
+// Fixed-backend put, taken only when the signal/counter helpers accept a non-ALL mask (NCCL 2.32.6, NVIDIA/nccl#2436).
+template <typename Gin, typename RemoteAction>
+NCCL_DEVICE_INLINE auto putOnFixedBackend(Gin const& net, ncclDevComm const& comm, ncclWindow_t dstWin,
+                                          ncclWindow_t srcWin, PutArgs const& args, RemoteAction remoteAction, int)
+    -> decltype((void)::ncclGin_getSignalDescriptor(net, remoteAction),
+                (void)::ncclGin_getCounterId(net, ncclGin_CounterInc{}), bool()) {
+  net.put(ncclTeamWorld(comm), args.peer, dstWin, args.dstOff, srcWin, args.srcOff, args.bytes,
+          remoteAction, ncclGin_CounterInc{args.counterId}, ncclCoopThread{}, ncclGin_None{},
+          args.given, args.required, args.optFlags);
+  return true;
+}
+// Before the fix the helpers took ncclGin const&, so ncclGin_BackendOne<backend>::put did not compile.
+template <typename Gin, typename RemoteAction>
+NCCL_DEVICE_INLINE bool putOnFixedBackend(Gin const&, ncclDevComm const&, ncclWindow_t, ncclWindow_t, PutArgs const&,
+                                          RemoteAction, long) {
+  return false;
+}
+
+template <typename RemoteAction>
+__global__ void kernelFixedBackendPut(ncclDevComm comm, ncclWindow_t dstWin, ncclWindow_t srcWin, PutArgs args,
+                                      RemoteAction remoteAction, int* compiled) {
+  if (threadIdx.x != 0 || blockIdx.x != 0) {
+    return;
+  }
+  ncclGin_BackendOne<NCCL_NET_DEVICE_GIN_EFA_GDA> net(comm, 0);
+  *compiled = putOnFixedBackend(net, comm, dstWin, srcWin, args, remoteAction, 0) ? 1 : 0;
+}
+
 class GinBackendMaskDispatchTest : public DeviceTestBase {
 protected:
   static constexpr uintptr_t kDstToken = 0xD57000;
@@ -234,44 +272,145 @@ protected:
     kernelBackendMaskPut<Segment><<<1, 1>>>(comm, d_dstWin_.ptr, d_srcWin_.ptr, args, remote, local);
     syncAndCheck();
     if (HasFatalFailure()) {
-      return std::vector<PutRecord>(kNumSlots);
+      return std::vector<PutRecord>(kNumRecords);
     }
     return d_records_.copyTo();
   }
 
-  // Exactly one backend stub ran, once.
-  static void expectOnlyCalled(const std::vector<PutRecord>& records, int slot) {
+  // Exactly one backend stub ran, calls times.
+  static void expectOnlyCalled(const std::vector<PutRecord>& records, int slot, int calls = 1) {
     for (int i = 0; i < kNumSlots; ++i) {
-      EXPECT_EQ(records[i].calls, i == slot ? 1 : 0) << "slot " << i;
+      EXPECT_EQ(records[i].calls, i == slot ? calls : 0) << "slot " << i;
     }
   }
 
-  // The backend saw the user's put, with only the required release scope possibly escalated.
-  static void expectForwarded(const PutRecord& rec, const PutArgs& args, ncclGinSignalOp_t signalOp,
-                              uint64_t signalOpArg, cuda::thread_scope required, bool strongSignals) {
-    EXPECT_EQ(rec.peer, args.peer);
-    EXPECT_EQ(rec.dstWin, reinterpret_cast<ncclGinWindow_t>(kDstToken));
-    EXPECT_EQ(rec.srcWin, reinterpret_cast<ncclGinWindow_t>(kSrcToken));
-    EXPECT_EQ(rec.dstOff, ginOffset(kDstOffset4K, args.dstOff));
-    EXPECT_EQ(rec.srcOff, ginOffset(kSrcOffset4K, args.srcOff));
-    EXPECT_EQ(rec.bytes, args.bytes);
-    EXPECT_EQ(rec.signalType, NCCL_GIN_SIGNAL_TYPE_INDEXED);
-    EXPECT_EQ(rec.signalId, args.signalId);
-    EXPECT_EQ(rec.isStrong, strongSignals);
-    EXPECT_EQ(rec.signalOp, signalOp);
-    EXPECT_EQ(rec.signalOpArg, signalOpArg);
-    EXPECT_TRUE(rec.hasCounter);
-    EXPECT_EQ(rec.counterId, args.counterId);
-    EXPECT_EQ(rec.required, required);
-    EXPECT_EQ(rec.given, args.given);
-    EXPECT_EQ(rec.optFlags, args.optFlags);
+  using MemType = decltype(ncclSegmentWindow::memType);
+  static_assert(sizeof(MemType) == sizeof(int), "memType is stored through its int representation");
+  static constexpr int kDev = hipMemLocationTypeDevice;
+  // Before ROCm 7.12 hip_compat.h defines the CUDA name as 3, outside the HIP enum, so it is stored as a raw int.
+#ifdef CU_MEM_LOCATION_TYPE_HOST_NUMA
+  static constexpr int kNuma = CU_MEM_LOCATION_TYPE_HOST_NUMA;
+#else
+  static constexpr int kNuma = hipMemLocationTypeHostNuma;
+#endif
+  static constexpr int kHost = 2; // CU_MEM_LOCATION_TYPE_HOST; ROCm < 7.12 headers have no HIP enumerator for it.
+
+  struct SegmentSpec {
+    uintptr_t token;
+    size_t size;
+    int memType;
+  };
+
+  // One chunk the multi-segment put must hand to the backend, in segment-local coordinates.
+  struct ExpectedChunk {
+    uintptr_t dstToken;
+    size_t dstOff;
+    uintptr_t srcToken;
+    size_t srcOff;
+    size_t bytes;
+    cuda::thread_scope required;
+  };
+
+  // Connections 1..3 get a poisoned token, so reading the wrong connection or the default-backend window shows up.
+  // specs is numBackends blocks of numSegments, backend-major like ncclDevrAllocAndPopulateSegmentWindows.
+  static void uploadMultiSegmentWindow(DeviceBuffer<ncclWindow_vidmem>& d_win, DeviceBuffer<ncclSegmentWindow>& d_segs,
+                                       uintptr_t defaultToken, uint32_t offset4K, const std::vector<SegmentSpec>& specs,
+                                       int numBackends = 1) {
+    ASSERT_LE(specs.size(), d_segs.count);
+    ASSERT_EQ(specs.size() % numBackends, 0u);
+    std::vector<ncclSegmentWindow> segs(d_segs.count);
+    for (size_t i = 0; i < specs.size(); ++i) {
+      for (int c = 0; c < NCCL_GIN_MAX_CONNECTIONS; ++c) {
+        segs[i].ginWins[c] = reinterpret_cast<ncclGinWindow_t>(c == 0 ? specs[i].token : specs[i].token ^ 0xC0);
+      }
+      segs[i].segmentSize = specs[i].size;
+      std::memcpy(&segs[i].memType, &specs[i].memType, sizeof(int));
+    }
+    d_segs.copyFrom(segs);
+    ncclWindow_vidmem win = makeWindow(defaultToken, offset4K);
+    win.ginMultiSegmentWins = d_segs.ptr;
+    win.numSegments = static_cast<int>(specs.size()) / numBackends;
+    d_win.upload(win);
+  }
+
+  // The slot's per-call log holds exactly the expected chunks; only the last one carries the signal and counter.
+  static void expectChunks(const std::vector<PutRecord>& records, int slot, const PutArgs& args,
+                           const std::vector<ExpectedChunk>& chunks, ncclGinSignalType lastSignalType,
+                           ncclGinSignalOp_t signalOp, uint64_t signalOpArg, bool strongSignals, bool lastHasCounter) {
+    ASSERT_LE(chunks.size(), static_cast<size_t>(kMaxLoggedCalls));
+    expectOnlyCalled(records, slot, static_cast<int>(chunks.size()));
+    for (size_t i = 0; i < chunks.size(); ++i) {
+      SCOPED_TRACE(::testing::Message() << "chunk " << i);
+      const PutRecord& rec = records[logIndex(slot, static_cast<int>(i))];
+      const ExpectedChunk& want = chunks[i];
+      const bool isLast = i + 1 == chunks.size();
+      EXPECT_EQ(rec.peer, args.peer);
+      EXPECT_EQ(rec.dstWin, reinterpret_cast<ncclGinWindow_t>(want.dstToken));
+      EXPECT_EQ(rec.dstOff, want.dstOff);
+      EXPECT_EQ(rec.srcWin, reinterpret_cast<ncclGinWindow_t>(want.srcToken));
+      EXPECT_EQ(rec.srcOff, want.srcOff);
+      EXPECT_EQ(rec.bytes, want.bytes);
+      EXPECT_EQ(rec.signalType, isLast ? lastSignalType : NCCL_GIN_SIGNAL_TYPE_NONE);
+      if (isLast && lastSignalType != NCCL_GIN_SIGNAL_TYPE_NONE) {
+        EXPECT_EQ(rec.signalId, args.signalId);
+        EXPECT_EQ(rec.isStrong, strongSignals);
+      }
+      EXPECT_EQ(rec.signalOp, signalOp);
+      EXPECT_EQ(rec.signalOpArg, signalOpArg);
+      EXPECT_EQ(rec.hasCounter, isLast && lastHasCounter);
+      if (lastHasCounter) {
+        EXPECT_EQ(rec.counterId, args.counterId);
+      }
+      EXPECT_EQ(rec.required, want.required);
+      EXPECT_EQ(rec.given, args.given);
+      EXPECT_EQ(rec.optFlags, args.optFlags);
+    }
+  }
+
+  // One backend call carried the user's whole put, with only the required release scope possibly escalated.
+  static void expectForwarded(const std::vector<PutRecord>& records, int slot, const PutArgs& args,
+                              ncclGinSignalOp_t signalOp, uint64_t signalOpArg, cuda::thread_scope required,
+                              bool strongSignals) {
+    expectChunks(records, slot, args,
+                 {{kDstToken, ginOffset(kDstOffset4K, args.dstOff), kSrcToken, ginOffset(kSrcOffset4K, args.srcOff),
+                   args.bytes, required}},
+                 NCCL_GIN_SIGNAL_TYPE_INDEXED, signalOp, signalOpArg, strongSignals, /*lastHasCounter=*/true);
+  }
+
+  // Runs one put with remoteAction and a counter on ncclGin_BackendOne<EFA_GDA>; *compiled says whether it compiled.
+  template <typename RemoteAction>
+  std::vector<PutRecord> runFixedBackendPut(const PutArgs& args, RemoteAction remoteAction, int* compiled) {
+    DeviceBuffer<int> d_compiled{1};
+    d_compiled.zero();
+    d_records_.zero();
+    kernelFixedBackendPut<<<1, 1>>>(makeComm(NCCL_NET_DEVICE_GIN_EFA_GDA), d_dstWin_.ptr, d_srcWin_.ptr, args,
+                                    remoteAction, d_compiled.ptr);
+    syncAndCheck();
+    if (HasFatalFailure()) {
+      return std::vector<PutRecord>(kNumRecords);
+    }
+    *compiled = d_compiled.copyTo()[0];
+    return d_records_.copyTo();
+  }
+
+  // Runs the put through ncclGin::put and expects these chunks. (The ncclGin_C / ncclGinPut_v3 C API that used to be
+  // checked alongside it left nccl_device in NCCL 2.32.6; its successor lives in bindings/ir.)
+  template <typename Segment, typename RemoteAction, typename LocalAction>
+  void expectPutChunks(const ncclDevComm& comm, int slot, const PutArgs& args, RemoteAction remote, LocalAction local,
+                       const std::vector<ExpectedChunk>& chunks, ncclGinSignalType lastSignalType,
+                       ncclGinSignalOp_t signalOp, uint64_t signalOpArg, bool strongSignals, bool lastHasCounter) {
+    SCOPED_TRACE("ncclGin::put");
+    expectChunks(runPut<Segment>(comm, args, remote, local), slot, args, chunks, lastSignalType, signalOp,
+                 signalOpArg, strongSignals, lastHasCounter);
   }
 
   hipError_t setDeviceErr_ = hipSetDevice(0);  // Must precede the DeviceBuffers; they allocate on the current device.
-  DeviceBuffer<PutRecord> d_records_{kNumSlots};
+  DeviceBuffer<PutRecord> d_records_{kNumRecords};
   DeviceBuffer<ncclWindow_vidmem> d_dstWin_{1};
   DeviceBuffer<ncclWindow_vidmem> d_srcWin_{1};
   DeviceBuffer<uint64_t> d_signalShadows_{kSignalCount};
+  DeviceBuffer<ncclSegmentWindow> d_dstSegs_{6};
+  DeviceBuffer<ncclSegmentWindow> d_srcSegs_{6};
 };
 
 // With two backends compiled, ctx.backend (from comm.ginNetDeviceTypes) picks the ncclGinApi_Put specialization.
@@ -303,6 +442,53 @@ TEST_F(GinBackendMaskDispatchTest, OneBitMaskDispatchesToItsBackend) {
   expectOnlyCalled(d_records_.copyTo(), kEfaSlot);
 }
 
+// ncclGin_BackendOne::put with a signal and a counter resolves both through the mask-templated helpers.
+TEST_F(GinBackendMaskDispatchTest, FixedBackendPutWithSignalAndCounter) {
+  DeviceBuffer<int> d_compiled{1};
+  ASSERT_NO_FATAL_FAILURE(d_compiled.zero());
+  const PutArgs args = defaultArgs();
+  kernelFixedBackendPut<<<1, 1>>>(makeComm(NCCL_NET_DEVICE_GIN_EFA_GDA), d_dstWin_.ptr, d_srcWin_.ptr, args,
+                                  ncclGin_SignalInc{args.signalId}, d_compiled.ptr);
+  syncAndCheck();
+  ASSERT_FALSE(HasFatalFailure());
+  ASSERT_EQ(d_compiled.copyTo()[0], 1)
+      << "ncclGin_getSignalDescriptor/ncclGin_getCounterId reject ncclGin_BackendOne, so its put cannot compile";
+  expectForwarded(d_records_.copyTo(), kEfaSlot, args, ncclGinSignalInc, /*signalOpArg=*/1, args.required,
+                  /*strongSignals=*/true);
+}
+
+// The same for SignalAdd and the VA signals. A helper that lost its mask template would fall back to the generic
+// overload's NONE descriptor, so the forwarded signal type and op are checked, not only that the put compiled.
+TEST_F(GinBackendMaskDispatchTest, FixedBackendPutWithSignalAddAndVASignals) {
+  const PutArgs args = defaultArgs();
+  int compiled = 0;
+  std::vector<PutRecord> records =
+      runFixedBackendPut(args, ncclGin_SignalAdd{args.signalId, kSignalAddValue}, &compiled);
+  ASSERT_FALSE(HasFatalFailure());
+  ASSERT_EQ(compiled, 1) << "ncclGin_getSignalDescriptor rejects ncclGin_BackendOne with ncclGin_SignalAdd";
+  expectForwarded(records, kEfaSlot, args, ncclGinSignalAdd, kSignalAddValue, args.required, /*strongSignals=*/true);
+
+  constexpr size_t kSignalOffset = 64;
+  auto expectVaSignal = [&](auto remoteAction, ncclGinSignalOp_t signalOp, uint64_t signalOpArg) {
+    SCOPED_TRACE(::testing::Message() << "VA signalOp=" << static_cast<int>(signalOp));
+    int compiledVa = 0;
+    const std::vector<PutRecord> recs = runFixedBackendPut(args, remoteAction, &compiledVa);
+    ASSERT_FALSE(HasFatalFailure());
+    ASSERT_EQ(compiledVa, 1) << "ncclGin_getSignalDescriptor rejects ncclGin_BackendOne with a VA signal";
+    expectOnlyCalled(recs, kEfaSlot);
+    const PutRecord& rec = recs[kEfaSlot];
+    EXPECT_EQ(rec.signalType, NCCL_GIN_SIGNAL_TYPE_VA);
+    EXPECT_EQ(rec.signalOp, signalOp);
+    EXPECT_EQ(rec.signalOpArg, signalOpArg);
+    EXPECT_TRUE(rec.isStrong);
+    EXPECT_TRUE(rec.hasCounter);
+    EXPECT_EQ(rec.counterId, args.counterId);
+  };
+  expectVaSignal(ncclGin_VASignalInc{d_dstWin_.ptr, kSignalOffset}, ncclGinSignalInc, /*signalOpArg=*/1);
+  expectVaSignal(ncclGin_VASignalAdd{d_dstWin_.ptr, kSignalOffset, kSignalAddValue}, ncclGinSignalAdd,
+                 kSignalAddValue);
+}
+
 // ginConnectionStride 2 maps world rank 3 to gin rank 3 / 2 = 1 through idivFast32.
 TEST_F(GinBackendMaskDispatchTest, ConnectionStrideDividesPeerRank) {
   ncclDevComm comm = makeComm(NCCL_NET_DEVICE_GIN_GPI);
@@ -325,8 +511,7 @@ TEST_F(GinBackendMaskDispatchTest, DevicePutForwardsArguments) {
         runPut<ncclGin_SegmentDevice>(makeComm(NCCL_NET_DEVICE_GIN_GPI, strongSignals), args,
                                       ncclGin_SignalAdd{args.signalId, kSignalAddValue},
                                       ncclGin_CounterInc{args.counterId});
-    expectOnlyCalled(records, kGpiSlot);
-    expectForwarded(records[kGpiSlot], args, ncclGinSignalAdd, kSignalAddValue, args.required, strongSignals);
+    expectForwarded(records, kGpiSlot, args, ncclGinSignalAdd, kSignalAddValue, args.required, strongSignals);
   }
 }
 
@@ -338,11 +523,190 @@ TEST_F(GinBackendMaskDispatchTest, MixedSingleSegmentPutEscalatesRequiredToSyste
     const std::vector<PutRecord> records =
         runPut<ncclGin_SegmentMixed>(makeComm(NCCL_NET_DEVICE_GIN_EFA_GDA), args, remoteAction,
                                      ncclGin_CounterInc{args.counterId});
-    expectOnlyCalled(records, kEfaSlot);
-    expectForwarded(records[kEfaSlot], args, signalOp, signalOpArg, cuda::thread_scope_system, /*strongSignals=*/true);
+    expectForwarded(records, kEfaSlot, args, signalOp, signalOpArg, cuda::thread_scope_system, /*strongSignals=*/true);
   };
   check(ncclGin_SignalInc{args.signalId}, ncclGinSignalInc, /*signalOpArg=*/1);
   check(ncclGin_SignalAdd{args.signalId, kSignalAddValue}, ncclGinSignalAdd, kSignalAddValue);
+}
+
+// Chunks end where either segment ends; the first HOST_NUMA src chunk escalates to system, later ones drop to thread.
+TEST_F(GinBackendMaskDispatchTest, MultiSegmentPutChunksAcrossSegmentsAndEscalatesOnFirstHostNuma) {
+  constexpr uintptr_t kS0 = 0x5C0100, kS1 = 0x5C0200, kS2 = 0x5C0300, kS3 = 0x5C0400;
+  constexpr uintptr_t kD0 = 0xD50100, kD1 = 0xD50200, kD2 = 0xD50300, kD3 = 0xD50400;
+  // Segment 0 of each window is skipped, so the start offsets resolve to (1, 60) and (1, 150).
+  ASSERT_NO_FATAL_FAILURE(
+      uploadMultiSegmentWindow(d_srcWin_, d_srcSegs_, kSrcToken, /*offset4K=*/0,
+                               {{kS0, 40, kNuma}, {kS1, 100, kDev}, {kS2, 300, kNuma}, {kS3, 50, kNuma}}));
+  ASSERT_NO_FATAL_FAILURE(
+      uploadMultiSegmentWindow(d_dstWin_, d_dstSegs_, kDstToken, /*offset4K=*/0,
+                               {{kD0, 80, kDev}, {kD1, 200, kDev}, {kD2, 290, kDev}, {kD3, 100, kDev}}));
+  PutArgs args = defaultArgs();
+  args.srcOff = 40 + 60;
+  args.dstOff = 80 + 150;
+  args.bytes = 360;
+  // 40 ends src seg 1, 10 ends dst seg 1, 290 ends both seg 2s together, 20 is the remainder in seg 3.
+  const std::vector<ExpectedChunk> chunks = {
+      {kD1, 150, kS1, 60, 40, args.required},
+      {kD1, 190, kS2, 0, 10, cuda::thread_scope_system},
+      {kD2, 0, kS2, 10, 290, cuda::thread_scope_thread},
+      {kD3, 0, kS3, 0, 20, cuda::thread_scope_thread},
+  };
+  expectPutChunks<ncclGin_SegmentMixed>(makeComm(NCCL_NET_DEVICE_GIN_GPI, /*strongSignals=*/false), kGpiSlot, args,
+      ncclGin_SignalAdd{args.signalId, kSignalAddValue}, ncclGin_CounterInc{args.counterId}, chunks,
+      NCCL_GIN_SIGNAL_TYPE_INDEXED, ncclGinSignalAdd, kSignalAddValue, /*strongSignals=*/false,
+      /*lastHasCounter=*/true);
+}
+
+// Multi-segment src with a one-segment dst still chunks; with no HOST_NUMA src segment required is never escalated.
+TEST_F(GinBackendMaskDispatchTest, MultiSegmentPutWithoutHostNumaKeepsRequiredOnFirstChunkOnly) {
+  constexpr uintptr_t kS0 = 0x5C1100, kS1 = 0x5C1200, kS2 = 0x5C1300;
+  constexpr uintptr_t kD0 = 0xD51100;
+  ASSERT_NO_FATAL_FAILURE(uploadMultiSegmentWindow(d_srcWin_, d_srcSegs_, kSrcToken, /*offset4K=*/0,
+                                                   {{kS0, 64, kDev}, {kS1, 64, kDev}, {kS2, 64, kDev}}));
+  ASSERT_NO_FATAL_FAILURE(
+      uploadMultiSegmentWindow(d_dstWin_, d_dstSegs_, kDstToken, /*offset4K=*/0, {{kD0, 1000, kDev}}));
+  PutArgs args = defaultArgs();
+  args.srcOff = 32;
+  args.dstOff = 500;
+  args.bytes = 150;
+  const std::vector<ExpectedChunk> chunks = {
+      {kD0, 500, kS0, 32, 32, args.required},
+      {kD0, 532, kS1, 0, 64, cuda::thread_scope_thread},
+      {kD0, 596, kS2, 0, 54, cuda::thread_scope_thread},
+  };
+  {
+    SCOPED_TRACE("SignalInc, no counter");
+    expectPutChunks<ncclGin_SegmentHostNuma>(makeComm(NCCL_NET_DEVICE_GIN_EFA_GDA), kEfaSlot, args,
+        ncclGin_SignalInc{args.signalId}, ncclGin_None{}, chunks, NCCL_GIN_SIGNAL_TYPE_INDEXED, ncclGinSignalInc,
+        /*signalOpArg=*/1, /*strongSignals=*/true, /*lastHasCounter=*/false);
+  }
+  {
+    SCOPED_TRACE("no signal, counter");
+    expectPutChunks<ncclGin_SegmentHostNuma>(makeComm(NCCL_NET_DEVICE_GIN_EFA_GDA), kEfaSlot, args, ncclGin_None{},
+        ncclGin_CounterInc{args.counterId}, chunks, NCCL_GIN_SIGNAL_TYPE_NONE, static_cast<ncclGinSignalOp_t>(0),
+        /*signalOpArg=*/0, /*strongSignals=*/true, /*lastHasCounter=*/true);
+  }
+}
+
+// Offsets exactly on segment boundaries start in the next segment; a >= in findSegmentFromWindow adds a 0-byte chunk.
+TEST_F(GinBackendMaskDispatchTest, MultiSegmentPutStartingOnSegmentBoundaries) {
+  constexpr uintptr_t kS0 = 0x5C2100, kS1 = 0x5C2200, kS2 = 0x5C2300;
+  constexpr uintptr_t kD0 = 0xD52100, kD1 = 0xD52200;
+  ASSERT_NO_FATAL_FAILURE(uploadMultiSegmentWindow(d_srcWin_, d_srcSegs_, kSrcToken, /*offset4K=*/0,
+                                                   {{kS0, 64, kDev}, {kS1, 64, kDev}, {kS2, 64, kDev}}));
+  ASSERT_NO_FATAL_FAILURE(
+      uploadMultiSegmentWindow(d_dstWin_, d_dstSegs_, kDstToken, /*offset4K=*/0, {{kD0, 100, kDev}, {kD1, 100, kDev}}));
+  PutArgs args = defaultArgs();
+  args.srcOff = 64;
+  args.dstOff = 100;
+  args.bytes = 100;
+  const std::vector<ExpectedChunk> chunks = {
+      {kD1, 0, kS1, 0, 64, args.required},
+      {kD1, 64, kS2, 0, 36, cuda::thread_scope_thread},
+  };
+  expectPutChunks<ncclGin_SegmentMixed>(makeComm(NCCL_NET_DEVICE_GIN_GPI), kGpiSlot, args,
+      ncclGin_SignalInc{args.signalId}, ncclGin_None{}, chunks, NCCL_GIN_SIGNAL_TYPE_INDEXED, ncclGinSignalInc,
+      /*signalOpArg=*/1, /*strongSignals=*/true, /*lastHasCounter=*/false);
+}
+
+// Segments are registered from the allocation base, but the multi-segment branch looks up the window offset alone.
+TEST_F(GinBackendMaskDispatchTest, MultiSegmentPutCurrentlyIgnoresWindowOffset4K) {
+  constexpr uintptr_t kS0 = 0x5C3100, kS1 = 0x5C3200;
+  constexpr uintptr_t kD0 = 0xD53100;
+  ASSERT_NO_FATAL_FAILURE(uploadMultiSegmentWindow(d_srcWin_, d_srcSegs_, kSrcToken, /*offset4K=*/1,
+                                                   {{kS0, 4096, kDev}, {kS1, 4096, kNuma}}));
+  ASSERT_NO_FATAL_FAILURE(
+      uploadMultiSegmentWindow(d_dstWin_, d_dstSegs_, kDstToken, /*offset4K=*/0, {{kD0, 1000, kDev}}));
+  PutArgs args = defaultArgs();
+  args.srcOff = 100;
+  args.dstOff = 0;
+  args.bytes = 200;
+  // BUG: findSegmentFromWindow gets srcOffset, not 4096 * ginOffset4K + srcOffset, so it reads seg 0; correct is below.
+  const std::vector<ExpectedChunk> chunks = {{kD0, 0, kS0, 100, 200, args.required}};
+  // const std::vector<ExpectedChunk> chunks = {{kD0, 0, kS1, 100, 200, cuda::thread_scope_system}};
+  expectPutChunks<ncclGin_SegmentMixed>(makeComm(NCCL_NET_DEVICE_GIN_GPI), kGpiSlot, args,
+      ncclGin_SignalInc{args.signalId}, ncclGin_None{}, chunks, NCCL_GIN_SIGNAL_TYPE_INDEXED, ncclGinSignalInc,
+      /*signalOpArg=*/1, /*strongSignals=*/true, /*lastHasCounter=*/false);
+}
+
+// AMD ROCm >= 7.12 records host segments as CU_MEM_LOCATION_TYPE_HOST, but the escalation only checks HOST_NUMA.
+TEST_F(GinBackendMaskDispatchTest, MultiSegmentPutCurrentlyDoesNotEscalateOnHostSegment) {
+  constexpr uintptr_t kS0 = 0x5C4100, kS1 = 0x5C4200;
+  constexpr uintptr_t kD0 = 0xD54100;
+  ASSERT_NO_FATAL_FAILURE(uploadMultiSegmentWindow(d_srcWin_, d_srcSegs_, kSrcToken, /*offset4K=*/0,
+                                                   {{kS0, 64, kHost}, {kS1, 64, kHost}}));
+  ASSERT_NO_FATAL_FAILURE(
+      uploadMultiSegmentWindow(d_dstWin_, d_dstSegs_, kDstToken, /*offset4K=*/0, {{kD0, 1000, kDev}}));
+  PutArgs args = defaultArgs();
+  args.srcOff = 32;
+  args.dstOff = 0;
+  args.bytes = 64;
+  // BUG: gin__funcs.h escalates only on HOST_NUMA, so an AMD host src segment keeps the user's scope; correct is below.
+  const std::vector<ExpectedChunk> chunks = {
+      {kD0, 0, kS0, 32, 32, args.required},
+      // {kD0, 0, kS0, 32, 32, cuda::thread_scope_system},
+      {kD0, 32, kS1, 0, 32, cuda::thread_scope_thread},
+  };
+  expectPutChunks<ncclGin_SegmentMixed>(makeComm(NCCL_NET_DEVICE_GIN_GPI), kGpiSlot, args,
+      ncclGin_SignalInc{args.signalId}, ncclGin_None{}, chunks, NCCL_GIN_SIGNAL_TYPE_INDEXED, ncclGinSignalInc,
+      /*signalOpArg=*/1, /*strongSignals=*/true, /*lastHasCounter=*/false);
+}
+
+// backendIndex 1 reads windows from ginMultiSegmentWins[numSegments + seg]; sizes still come from backend 0.
+TEST_F(GinBackendMaskDispatchTest, MultiSegmentPutUsesWindowsOfItsBackendIndex) {
+  constexpr uintptr_t kS0 = 0x5C5100, kS1 = 0x5C5200, kB1S0 = 0x5C5300, kB1S1 = 0x5C5400;
+  constexpr uintptr_t kD0 = 0xD55100, kD1 = 0xD55200, kB1D0 = 0xD55300, kB1D1 = 0xD55400;
+  ASSERT_NO_FATAL_FAILURE(uploadMultiSegmentWindow(
+      d_srcWin_, d_srcSegs_, kSrcToken, /*offset4K=*/0,
+      {{kS0, 64, kDev}, {kS1, 64, kNuma}, {kB1S0, 64, kDev}, {kB1S1, 64, kNuma}}, /*numBackends=*/2));
+  ASSERT_NO_FATAL_FAILURE(uploadMultiSegmentWindow(
+      d_dstWin_, d_dstSegs_, kDstToken, /*offset4K=*/0,
+      {{kD0, 100, kDev}, {kD1, 100, kDev}, {kB1D0, 100, kDev}, {kB1D1, 100, kDev}}, /*numBackends=*/2));
+  ncclDevComm comm = makeComm(NCCL_NET_DEVICE_GIN_EFA_GDA);
+  comm.backendIndex = 1;
+  PutArgs args = defaultArgs();
+  args.srcOff = 32;
+  args.dstOff = 50;
+  args.bytes = 80;
+  const std::vector<ExpectedChunk> chunks = {
+      {kB1D0, 50, kB1S0, 32, 32, args.required},
+      {kB1D0, 82, kB1S1, 0, 18, cuda::thread_scope_system},
+      {kB1D1, 0, kB1S1, 18, 30, cuda::thread_scope_thread},
+  };
+  expectPutChunks<ncclGin_SegmentMixed>(comm, kEfaSlot, args, ncclGin_SignalInc{args.signalId},
+      ncclGin_CounterInc{args.counterId}, chunks, NCCL_GIN_SIGNAL_TYPE_INDEXED, ncclGinSignalInc, /*signalOpArg=*/1,
+      /*strongSignals=*/true, /*lastHasCounter=*/true);
+}
+
+// A device-only put on backend b reads ginMultiSegmentWins[b * numSegments].ginWins[connection 0] for both windows,
+// not the default-backend token or another backend's segment. Backend 2 of 3 tells b * numSegments from numSegments.
+TEST_F(GinBackendMaskDispatchTest, DevicePutUsesWindowOfItsBackendIndex) {
+  constexpr uintptr_t kS[3][2] = {{0x5C6100, 0x5C6200}, {0x5C6300, 0x5C6400}, {0x5C6500, 0x5C6600}};
+  constexpr uintptr_t kD[3][2] = {{0xD56100, 0xD56200}, {0xD56300, 0xD56400}, {0xD56500, 0xD56600}};
+  std::vector<SegmentSpec> src, dst;
+  for (int b = 0; b < 3; ++b) {
+    for (int seg = 0; seg < 2; ++seg) {
+      src.push_back({kS[b][seg], 64, kDev});
+      dst.push_back({kD[b][seg], 100, kDev});
+    }
+  }
+  ASSERT_NO_FATAL_FAILURE(
+      uploadMultiSegmentWindow(d_srcWin_, d_srcSegs_, kSrcToken, kSrcOffset4K, src, /*numBackends=*/3));
+  ASSERT_NO_FATAL_FAILURE(
+      uploadMultiSegmentWindow(d_dstWin_, d_dstSegs_, kDstToken, kDstOffset4K, dst, /*numBackends=*/3));
+  for (int backend : {1, 2}) {
+    SCOPED_TRACE(testing::Message() << "backendIndex=" << backend);
+    ncclDevComm comm = makeComm(NCCL_NET_DEVICE_GIN_EFA_GDA);
+    comm.backendIndex = backend;
+    PutArgs args = defaultArgs();
+    const std::vector<ExpectedChunk> chunks = {
+        {kD[backend][0], ginOffset(kDstOffset4K, args.dstOff), kS[backend][0], ginOffset(kSrcOffset4K, args.srcOff),
+         args.bytes, args.required},
+    };
+    expectPutChunks<ncclGin_SegmentDevice>(comm, kEfaSlot, args, ncclGin_SignalInc{args.signalId},
+        ncclGin_CounterInc{args.counterId}, chunks, NCCL_GIN_SIGNAL_TYPE_INDEXED, ncclGinSignalInc,
+        /*signalOpArg=*/1, /*strongSignals=*/true, /*lastHasCounter=*/true);
+  }
 }
 
 }  // namespace

@@ -55,9 +55,10 @@ gfx10::Token TokenGenerator::next()
     {
         readOne_unsafe();
 
-        if (bIsExt && (current & 1)) // Handle wave_start_ext
+        if (bIsExt && header.WSM != 3) // Handle wave_start_ext
         {
             bits_toread = 8; // WG is 40 bits, but VGPR and LDS ext are 48 bits
+            bIsExt = false;
             continue;
         }
 
@@ -73,18 +74,20 @@ gfx10::Token TokenGenerator::next()
         bIsExt = type == WAVE_START_EXT;
 
         int64_t real = 0;
-        globaltime = lookupbits.getTime(info, current, globaltime, packetlost, real);
+        globaltime = advanceTime(lookupbits, info, real);
 
         if (type == RdnaType::TIMESTAMP || type == RdnaType::TIME)
         {
-            if (real != 0) addRealtime(real);
-            continue;
+            if (real != 0)
+                addRealtime(real);
+            else
+                continue;
         }
 
         auto token = Token{globaltime, current, type};
 
         // Read last 8 bits of INST_PC
-        if (bits_toread == 72 && bufferPadded())
+        if (bits_toread == 72 && bit_ptr + 8 <= 8 * BUFFER_SIZE)
         {
             advance4Bit(getBuffer());
             advance4Bit(getBuffer());
@@ -99,9 +102,10 @@ gfx10::Token TokenGenerator::next()
     {
         readOne_safe();
 
-        if (bIsExt && (current & 1)) // Handle wave_start_ext
+        if (bIsExt && header.WSM != 3) // Handle wave_start_ext
         {
             bits_toread = 8; // WG is 40 bits, but VGPR and LDS ext are 48 bits
+            bIsExt = false;
             continue;
         }
 
@@ -119,24 +123,22 @@ gfx10::Token TokenGenerator::next()
         bIsExt = type == WAVE_START_EXT;
 
         int64_t real = 0;
-        globaltime = lookupbits.getTime(info, current, globaltime, packetlost, real);
+        globaltime = advanceTime(lookupbits, info, real);
 
         if (type == RdnaType::TIMESTAMP || type == RdnaType::TIME)
         {
+            // Must match the padded loop above: merge duplicate realtime stamps and
+            // hand the token to the parser.
             if (real != 0)
-            {
-                rocprofiler_thread_trace_decoder_realtime_t rt{};
-                rt.shader_clock = globaltime;
-                rt.realtime_clock = real;
-                realtime.emplace_back(rt);
-            }
-            continue;
+                addRealtime(real);
+            else
+                continue;
         }
 
         auto token = Token{globaltime, current, type};
 
         // Read last 8 bits of INST_PC
-        if (bits_toread == 72 && bufferPadded())
+        if (bits_toread == 72 && bit_ptr + 8 <= 8 * BUFFER_SIZE)
         {
             advance4Bit(getBuffer());
             advance4Bit(getBuffer());
@@ -151,10 +153,15 @@ gfx10::Token TokenGenerator::next()
     return Token{0, 0, RdnaType::TIMESTAMP};
 }
 
-TokenGenerator::TokenGenerator(const uint8_t* _buffer, size_t size, int64_t _globaltime, int64_t _base_time) :
+TokenGenerator::TokenGenerator(
+    const uint8_t* _buffer, size_t size, int64_t _globaltime, int64_t _base_time, bool read_header
+) :
 NaviTokenGenerator(_buffer, size, _globaltime, _base_time)
 {
-    if (!_buffer || !size) throw std::exception();
+    if (!_buffer || !size || (read_header && size < sizeof(header_type)))
+        throw std::runtime_error("invalid sqtt pointer");
+
+    if (read_header) memcpy(&header, _buffer, sizeof(header_type));
 }
 
 } // namespace gfx12

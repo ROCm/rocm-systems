@@ -12,10 +12,12 @@
 
 #include "../common/ScopedEnv.hpp"
 
+#include "gin/gin_anvil_reach.h"
 #include "gin/gin_host_anvil_sdma.h"
 #include "comm.h"
 #include "nccl_device/gin/anvil_sdma/gin_anvil_ipc_table.h"
 #include "nccl_device/gin/anvil_sdma/gin_anvil_sdma_device_host_common.h"
+#include "nccl_device/impl/comm__types.h"
 #include "nccl_device/net_device.h"
 #include "plugin/nccl_gin.h"
 
@@ -53,11 +55,11 @@ struct GinAnvilMockComm {
     comm.commHash = 0xA11CEUL;
     comm.rank = 0;
     comm.nRanks = 2;
-    comm.devrState.lsaSelf = 0;
-    comm.devrState.lsaSize = 2;
+    comm.devrState.lsaTeamSelf = comm.devrState.lsaDomainSelf = 0;
+    comm.devrState.lsaTeamSize = comm.devrState.lsaDomainSize = 2;
     comm.devrState.bigSize = 0x100000;
     for (int i = 0; i < 16; ++i) lsaRanks[i] = i;
-    comm.devrState.lsaRankList = lsaRanks;
+    comm.devrState.lsaTeamRankList = comm.devrState.lsaDomainRankList = lsaRanks;
   }
 
   ncclComm* get() { return &comm; }
@@ -90,18 +92,24 @@ class GinAnvilPluginTest : public ::testing::Test {
     ncclGinAnvilSetInitContext(*ictx, mockComm_.get());
   }
 
-  void connectColl(void* ictx, void** coll, int nranks = 1) {
+  void connectColl(void* ictx, void** coll, int nranks = 1, int ginRank = 0) {
     void* listen = nullptr;
     char handle[NCCL_NET_HANDLE_MAXSIZE] = {};
     ASSERT_EQ(plugin_.listen(ictx, 0, handle, &listen), ncclSuccess);
     std::vector<void*> handles(static_cast<size_t>(nranks), handle);
-    ASSERT_EQ(plugin_.connect(ictx, handles.data(), nranks, 0, listen, coll), ncclSuccess);
+    ASSERT_EQ(plugin_.connect(ictx, handles.data(), nranks, ginRank, listen, coll, nullptr), ncclSuccess);
     ASSERT_EQ(plugin_.closeListen(listen), ncclSuccess);
+  }
+
+  void setupFabricComm(int nRanks) {
+    mockComm_.comm.nRanks = nRanks;
+    mockComm_.comm.rank = 0;
+    GinAnvilPluginStubs::SetBootstrapNranks(nRanks);
   }
 
   void startTwoRankGin(void** ictx, void** coll, void** ginCtx) {
     GinAnvilPluginStubs::SetBootstrapNranks(2);
-    mockComm_.get()->devrState.lsaSize = 2;
+    mockComm_.get()->devrState.lsaTeamSize = mockComm_.get()->devrState.lsaDomainSize = 2;
     initCtx(ictx);
     connectColl(*ictx, coll, 2);
     ncclGinConfig_t cfg{};
@@ -110,10 +118,41 @@ class GinAnvilPluginTest : public ::testing::Test {
     ASSERT_EQ(plugin_.createContext(*coll, &cfg, ginCtx, &devHandle), ncclSuccess);
   }
 
+  // The IPC device table is process-lifetime and allocated on the first span
+  // registration, so it is excluded when counting context-owned allocations.
+  static int liveHipAllocsExcludingIpcTable() {
+    const ncclGinAnvilIpcBufEntry* ipcTable = nullptr;
+    int ipcCount = 0;
+    ncclGinAnvilIpcTableGetDevice(&ipcTable, &ipcCount);
+    return GinAnvilPluginStubs::GetLiveHipAllocationCount() -
+           (GinAnvilPluginStubs::IsLiveHipAllocation(ipcTable) ? 1 : 0);
+  }
+
   void stopGin(void* ictx, void* coll, void* ginCtx) {
     if (ginCtx) plugin_.destroyContext(ginCtx);
     if (coll) plugin_.closeColl(coll);
     if (ictx) plugin_.finalize(ictx);
+  }
+
+  // A refused bind must leave nothing behind: no signals on the device context,
+  // no IPC table entry, and no conn-check traffic.
+  void expectSignalsUnbound(ncclNetDeviceHandle_v11_t* devHandle) {
+    const size_t nContexts = devHandle->size / sizeof(ncclGinAnvilSdmaGPUContext);
+    ASSERT_GE(nContexts, 1u);
+    std::vector<ncclGinAnvilSdmaGPUContext> hostCtx(nContexts);
+    ASSERT_EQ(hipMemcpy(hostCtx.data(), devHandle->handle, nContexts * sizeof(ncclGinAnvilSdmaGPUContext),
+                        hipMemcpyDeviceToHost),
+              hipSuccess);
+    for (size_t c = 0; c < nContexts; c++) {
+      EXPECT_EQ(hostCtx[c].signals, nullptr) << "context " << c;
+      EXPECT_EQ(hostCtx[c].signal_remote_addrs, nullptr) << "context " << c;
+    }
+    const ncclGinAnvilIpcBufEntry* table = nullptr;
+    int ipcCount = -1;
+    ncclGinAnvilIpcTableGetDevice(&table, &ipcCount);
+    EXPECT_EQ(ipcCount, 0);
+    EXPECT_EQ(GinAnvilPluginStubs::GetConnCheckWriteCalls(), 0);
+    EXPECT_EQ(GinAnvilPluginStubs::GetConnCheckVerifyCalls(), 0);
   }
 };
 
@@ -123,6 +162,51 @@ TEST_F(GinAnvilPluginTest, Init_WrongGinType) {
   void* ictx = nullptr;
   EXPECT_EQ(plugin_.init(&ictx, 0, nullptr), ncclInternalError);
   EXPECT_EQ(ictx, nullptr);
+}
+
+// AICOMRCCL-3418: with NCCL_GIN_TYPE unset, RCCL_GIN_TYPE_LIST decides.
+TEST_F(GinAnvilPluginTest, Init_ListedInGinTypes) {
+  ScopedEnv ty("NCCL_GIN_TYPE", nullptr);
+  ScopedEnv list("RCCL_GIN_TYPE_LIST", "6,7");
+  void* ictx = nullptr;
+  ASSERT_EQ(plugin_.init(&ictx, 0, nullptr), ncclSuccess);
+  ASSERT_NE(ictx, nullptr);
+  EXPECT_EQ(plugin_.finalize(ictx), ncclSuccess);
+}
+
+TEST_F(GinAnvilPluginTest, Init_NotListedInGinTypes) {
+  ScopedEnv ty("NCCL_GIN_TYPE", nullptr);
+  ScopedEnv list("RCCL_GIN_TYPE_LIST", "6,2");
+  void* ictx = nullptr;
+  EXPECT_EQ(plugin_.init(&ictx, 0, nullptr), ncclInternalError);
+  EXPECT_EQ(ictx, nullptr);
+}
+
+TEST_F(GinAnvilPluginTest, Init_GinTypeOverridesGinTypes) {
+  ScopedEnv list("RCCL_GIN_TYPE_LIST", "6,2");
+  void* ictx = nullptr;
+  ASSERT_EQ(plugin_.init(&ictx, 0, nullptr), ncclSuccess);
+  ASSERT_NE(ictx, nullptr);
+  EXPECT_EQ(plugin_.finalize(ictx), ncclSuccess);
+}
+
+TEST_F(GinAnvilPluginTest, Init_OnByDefault) {
+  ScopedEnv ty("NCCL_GIN_TYPE", nullptr);
+  ScopedEnv list("RCCL_GIN_TYPE_LIST", nullptr);
+  void* ictx = nullptr;
+  ASSERT_EQ(plugin_.init(&ictx, 0, nullptr), ncclSuccess);
+  ASSERT_NE(ictx, nullptr);
+  EXPECT_EQ(plugin_.finalize(ictx), ncclSuccess);
+}
+
+// An empty NCCL_GIN_TYPE is unset, as ncclParamGinType() reads it, not a type that matches nothing.
+TEST_F(GinAnvilPluginTest, Init_EmptyGinTypeIsUnset) {
+  ScopedEnv ty("NCCL_GIN_TYPE", "");
+  ScopedEnv list("RCCL_GIN_TYPE_LIST", nullptr);
+  void* ictx = nullptr;
+  ASSERT_EQ(plugin_.init(&ictx, 0, nullptr), ncclSuccess);
+  ASSERT_NE(ictx, nullptr);
+  EXPECT_EQ(plugin_.finalize(ictx), ncclSuccess);
 }
 
 // G2: probe failure.
@@ -145,6 +229,18 @@ TEST_F(GinAnvilPluginTest, Devices_GetProperties) {
   EXPECT_EQ(props.netDeviceVersion, NCCL_GIN_ANVIL_SDMA_NET_VERSION);
 }
 
+// GIN v15 barrierOptions: anvil keeps NCCL's default one-signal-per-rank barrier.
+// The default is 0, so the field starts at the other valid value to catch a plugin
+// that never sets it. Needs no GPU, unlike GinAnvilPluginTest.
+TEST(GinAnvilPluginPropertiesTest, GinProperties_ReportDefaultBarrier) {
+  ncclGinProperties_t props{};
+  props.barrierOptions = NCCL_GIN_BARRIER_SIGNAL_EFFICIENT;
+  ASSERT_EQ(ncclGinAnvilSdmaPlugin.getGinProperties(&props), ncclSuccess);
+  EXPECT_TRUE(props.supportsStrongSignals);
+  EXPECT_TRUE(props.supportsVASignals);
+  EXPECT_EQ(props.barrierOptions, NCCL_GIN_BARRIER_DEFAULT);
+}
+
 // G4: connect bootstrap failure.
 TEST_F(GinAnvilPluginTest, Connect_BootstrapFail) {
   GinAnvilPluginStubs::SetBootstrapFail(true);
@@ -155,7 +251,7 @@ TEST_F(GinAnvilPluginTest, Connect_BootstrapFail) {
   ASSERT_EQ(plugin_.listen(ictx, 0, handle, &listen), ncclSuccess);
   void* coll = nullptr;
   void* handles[1] = {handle};
-  EXPECT_EQ(plugin_.connect(ictx, handles, 1, 0, listen, &coll), ncclSystemError);
+  EXPECT_EQ(plugin_.connect(ictx, handles, 1, 0, listen, &coll, nullptr), ncclSystemError);
   EXPECT_EQ(coll, nullptr);
   plugin_.closeListen(listen);
   plugin_.finalize(ictx);
@@ -171,7 +267,7 @@ TEST_F(GinAnvilPluginTest, Connect_FactoryFail) {
   ASSERT_EQ(plugin_.listen(ictx, 0, handle, &listen), ncclSuccess);
   void* coll = nullptr;
   void* handles[1] = {handle};
-  EXPECT_EQ(plugin_.connect(ictx, handles, 1, 0, listen, &coll), ncclSystemError);
+  EXPECT_EQ(plugin_.connect(ictx, handles, 1, 0, listen, &coll, nullptr), ncclSystemError);
   plugin_.closeListen(listen);
   plugin_.finalize(ictx);
 }
@@ -183,6 +279,107 @@ TEST_F(GinAnvilPluginTest, Connect_Success) {
   void* coll = nullptr;
   connectColl(ictx, &coll);
   ASSERT_NE(coll, nullptr);
+  EXPECT_EQ(plugin_.closeColl(coll), ncclSuccess);
+  EXPECT_EQ(plugin_.finalize(ictx), ncclSuccess);
+}
+
+// The factory tells cross-host peers apart by host, so connect must pass this
+// rank's own entry, and 0 (every peer local) when peerInfo is not set up. The
+// entry is hostHash less commHash: remote-peer queues outlive a communicator,
+// and a key that changed with commHash would never be reused.
+TEST_F(GinAnvilPluginTest, Connect_PassesOwnHostHash) {
+  constexpr uint64_t kHost = 0x2222;
+  ncclPeerInfo peers[2] = {};
+  peers[0].hostHash = 0x1111 + mockComm_.comm.commHash;
+  peers[1].hostHash = kHost + mockComm_.comm.commHash;
+  mockComm_.comm.rank = 1;
+  mockComm_.comm.peerInfo = peers;
+  void* ictx = nullptr;
+  initCtx(&ictx);
+  void* coll = nullptr;
+  connectColl(ictx, &coll);
+  ASSERT_NE(coll, nullptr);
+  EXPECT_EQ(GinAnvilPluginStubs::GetFactoryHostId(), kHost);
+  EXPECT_EQ(GinAnvilPluginStubs::GetFactoryRemoteHostsOk(), 0);
+  EXPECT_EQ(plugin_.closeColl(coll), ncclSuccess);
+
+  // A second communicator on the same host has another commHash.
+  mockComm_.comm.commHash = 0xB0BUL;
+  peers[1].hostHash = kHost + mockComm_.comm.commHash;
+  connectColl(ictx, &coll);
+  ASSERT_NE(coll, nullptr);
+  EXPECT_EQ(GinAnvilPluginStubs::GetFactoryHostId(), kHost);
+  EXPECT_EQ(plugin_.closeColl(coll), ncclSuccess);
+
+  mockComm_.comm.peerInfo = nullptr;
+  connectColl(ictx, &coll);
+  ASSERT_NE(coll, nullptr);
+  EXPECT_EQ(GinAnvilPluginStubs::GetFactoryHostId(), 0u);
+  EXPECT_EQ(plugin_.closeColl(coll), ncclSuccess);
+  EXPECT_EQ(plugin_.finalize(ictx), ncclSuccess);
+}
+
+// Under NCCL_GIN_CONNECTION_RAIL the GIN team is smaller than the communicator,
+// but bootstrapAllGather writes one record per communicator rank, so the
+// factory's team-sized gather has to go through a world-sized buffer. World
+// rank 3 is team rank 1 of the rail {1, 3}, so team ranks 0 and 1 must read
+// world slots 1 and 3.
+TEST_F(GinAnvilPluginTest, Connect_RailTeamGathersIntoWorldBuffer) {
+  constexpr uint64_t kHost = 0x3333;
+  constexpr int kTagBase = 100;
+  setupFabricComm(4);
+  mockComm_.comm.globalGinSupport = NCCL_GIN_CONNECTION_RAIL;
+  mockComm_.comm.contiguousRanksPerHost = 2;
+  mockComm_.comm.rank = 3;
+  ncclPeerInfo peers[4] = {};
+  for (ncclPeerInfo& p : peers) p.hostHash = kHost + mockComm_.comm.commHash;
+  mockComm_.comm.peerInfo = peers;
+  GinAnvilPluginStubs::SetWideAllGatherSlotTagBase(kTagBase);
+  void* ictx = nullptr;
+  initCtx(&ictx);
+  void* coll = nullptr;
+  connectColl(ictx, &coll, /*nranks=*/2, /*ginRank=*/1);
+  ASSERT_NE(coll, nullptr);
+  EXPECT_EQ(GinAnvilPluginStubs::GetWideAllGatherOverruns(), 0);
+  const std::vector<int>& devs = GinAnvilPluginStubs::GetFactoryGatheredDeviceIds();
+  const std::vector<uint64_t>& hosts = GinAnvilPluginStubs::GetFactoryGatheredHostIds();
+  ASSERT_EQ(devs.size(), 2u);
+  ASSERT_EQ(hosts.size(), 2u);
+  EXPECT_EQ(devs[0], kTagBase + 1);
+  EXPECT_EQ(hosts[0], 0u);
+  EXPECT_EQ(hosts[1], kHost);
+  EXPECT_NE(devs[1], kTagBase + 3);
+  EXPECT_EQ(plugin_.closeColl(coll), ncclSuccess);
+  mockComm_.comm.peerInfo = nullptr;
+  EXPECT_EQ(plugin_.finalize(ictx), ncclSuccess);
+}
+
+// Only an MI450 fabric pod whose ranks agreed on fabric registration lets the
+// factory build queues for peers on other hosts; elsewhere it must refuse them.
+TEST_F(GinAnvilPluginTest, Connect_AllowsRemoteHostsOnlyInFabricPod) {
+  setupFabricComm(2);
+  void* ictx = nullptr;
+  initCtx(&ictx);
+  void* coll = nullptr;
+
+  GinAnvilPluginStubs::SetUseFabricMem(true);
+  GinAnvilPluginStubs::SetAnvilReach(static_cast<int>(GinAnvilSdmaReach::FabricPod));
+  connectColl(ictx, &coll, 2);
+  ASSERT_NE(coll, nullptr);
+  EXPECT_EQ(GinAnvilPluginStubs::GetFactoryRemoteHostsOk(), 1);
+  EXPECT_EQ(plugin_.closeColl(coll), ncclSuccess);
+
+  GinAnvilPluginStubs::SetUseFabricMem(false);
+  connectColl(ictx, &coll, 2);
+  ASSERT_NE(coll, nullptr);
+  EXPECT_EQ(GinAnvilPluginStubs::GetFactoryRemoteHostsOk(), 0);
+  EXPECT_EQ(plugin_.closeColl(coll), ncclSuccess);
+
+  GinAnvilPluginStubs::SetUseFabricMem(true);
+  GinAnvilPluginStubs::SetAnvilReach(static_cast<int>(GinAnvilSdmaReach::Host));
+  connectColl(ictx, &coll, 2);
+  ASSERT_NE(coll, nullptr);
+  EXPECT_EQ(GinAnvilPluginStubs::GetFactoryRemoteHostsOk(), 0);
   EXPECT_EQ(plugin_.closeColl(coll), ncclSuccess);
   EXPECT_EQ(plugin_.finalize(ictx), ncclSuccess);
 }
@@ -278,8 +475,81 @@ TEST_F(GinAnvilPluginTest, CreateContext_EnvAndCounters) {
   EXPECT_EQ(hostCtx.sdmaThreshold, 256u);
   EXPECT_EQ(hostCtx.fusedSdmaSignal, 1u);
   EXPECT_NE(hostCtx.counters, nullptr);
+  EXPECT_EQ(hostCtx.splitSegments, 1);
+  EXPECT_EQ(hostCtx.splitQueueCount, 0);
+  EXPECT_EQ(hostCtx.splitSlots, nullptr);
+  EXPECT_EQ(hostCtx.splitPeers, nullptr);
+  EXPECT_EQ(hostCtx.splitMinBytes, NCCL_GIN_ANVIL_SDMA_SPLIT_MIN_BYTES_DEFAULT);
 
   EXPECT_EQ(plugin_.destroyContext(ginCtx), ncclSuccess);
+  plugin_.closeColl(coll);
+  plugin_.finalize(ictx);
+}
+
+// The factory's split plan reaches every logical context, and NCCL_GIN_ANVIL_SDMA_SPLIT_MIN_BYTES
+// sets the split size, saturating past 32 bits; 0 turns splitting off and junk keeps the default.
+TEST_F(GinAnvilPluginTest, CreateContext_SplitPlanAndMinBytes) {
+  static const int slots[3] = {0, 2, 5};
+  static uint64_t splitPeers = 0;
+  GinAnvilPluginStubs::SetFactorySplitPlan(3, 3, slots, &splitPeers);
+  const struct {
+    const char* env;
+    uint32_t expect;
+  } cases[] = {{"1048576", 1048576u},
+               {"0", 0u},
+               {"99999999999", 0xFFFFFFFFu},
+               {"-1", NCCL_GIN_ANVIL_SDMA_SPLIT_MIN_BYTES_DEFAULT},
+               {"4M", NCCL_GIN_ANVIL_SDMA_SPLIT_MIN_BYTES_DEFAULT}};
+  for (const auto& c : cases) {
+    SCOPED_TRACE(c.env);
+    ScopedEnv mb("NCCL_GIN_ANVIL_SDMA_SPLIT_MIN_BYTES", c.env);
+    void* ictx = nullptr;
+    initCtx(&ictx);
+    void* coll = nullptr;
+    connectColl(ictx, &coll);
+    ncclGinConfig_t cfg{};
+    cfg.nContexts = 2;
+    void* ginCtx = nullptr;
+    ncclNetDeviceHandle_v11_t* devHandle = nullptr;
+    ASSERT_EQ(plugin_.createContext(coll, &cfg, &ginCtx, &devHandle), ncclSuccess);
+
+    ncclGinAnvilSdmaGPUContext hostCtx[2]{};
+    ASSERT_EQ(hipMemcpy(hostCtx, devHandle->handle, sizeof(hostCtx), hipMemcpyDeviceToHost), hipSuccess);
+    for (const auto& h : hostCtx) {
+      EXPECT_EQ(h.splitSegments, 3);
+      EXPECT_EQ(h.splitQueueCount, 3);
+      EXPECT_EQ(h.splitSlots, slots);
+      EXPECT_EQ(h.splitPeers, &splitPeers);
+      EXPECT_EQ(h.splitMinBytes, c.expect);
+    }
+
+    EXPECT_EQ(plugin_.destroyContext(ginCtx), ncclSuccess);
+    plugin_.closeColl(coll);
+    plugin_.finalize(ictx);
+  }
+}
+
+// AICOMRCCL-2339: the counter span is allocated after the nContexts-slot GPU
+// context array, so its failure must take the array down with it.
+TEST_F(GinAnvilPluginTest, CreateContext_CounterAllocFailureReleasesContextArray) {
+  void* ictx = nullptr;
+  initCtx(&ictx);
+  void* coll = nullptr;
+  connectColl(ictx, &coll);
+  const int hipAllocsBefore = liveHipAllocsExcludingIpcTable();
+
+  ncclGinConfig_t cfg{};
+  cfg.nContexts = 3;
+  cfg.nSignals = 2;
+  cfg.nCounters = 5;
+  void* ginCtx = nullptr;
+  ncclNetDeviceHandle_v11_t* devHandle = nullptr;
+  GinAnvilPluginStubs::SetFailNextExtMalloc(true);
+  EXPECT_EQ(plugin_.createContext(coll, &cfg, &ginCtx, &devHandle), ncclSystemError);
+  EXPECT_EQ(ginCtx, nullptr);
+  EXPECT_EQ(devHandle, nullptr);
+  EXPECT_EQ(liveHipAllocsExcludingIpcTable(), hipAllocsBefore);
+
   plugin_.closeColl(coll);
   plugin_.finalize(ictx);
 }
@@ -319,6 +589,37 @@ TEST_F(GinAnvilPluginTest, BindSignals_SlotOutOfRange) {
   plugin_.finalize(ictx);
 }
 
+// AICOMRCCL-2339: the slot bound can now trip inside one context's logical
+// contexts, after earlier ones already took a span ref. The failed bind must
+// drop that ref and unregister the span.
+TEST_F(GinAnvilPluginTest, BindSignals_SlotOutOfRangeInsideLogicalContexts) {
+  void* ictx = nullptr;
+  initCtx(&ictx);
+  void* coll = nullptr;
+  connectColl(ictx, &coll);
+  ncclGinConfig_t cfg{};
+  cfg.nContexts = 3;
+  cfg.nSignals = 1;
+  const int hipAllocsBefore = liveHipAllocsExcludingIpcTable();
+  void* ginCtx = nullptr;
+  ncclNetDeviceHandle_v11_t* devHandle = nullptr;
+  ASSERT_EQ(plugin_.createContext(coll, &cfg, &ginCtx, &devHandle), ncclSuccess);
+
+  char arena[4096] = {};
+  EXPECT_EQ(ncclGinAnvilBindResourceWindowSignals(mockComm_.get(), arena, 0, 2, 1), ncclInvalidArgument);
+
+  const ncclGinAnvilIpcBufEntry* ipcTable = nullptr;
+  int ipcCount = -1;
+  ncclGinAnvilIpcTableGetDevice(&ipcTable, &ipcCount);
+  EXPECT_EQ(ipcCount, 0);
+
+  // Contexts 0 and 1 bound their peer tables before slot 2 overflowed; destroy frees them.
+  plugin_.destroyContext(ginCtx);
+  EXPECT_EQ(liveHipAllocsExcludingIpcTable(), hipAllocsBefore);
+  plugin_.closeColl(coll);
+  plugin_.finalize(ictx);
+}
+
 // G14: successful signal bind clears pending list.
 TEST_F(GinAnvilPluginTest, BindSignals_Success) {
   void* ictx = nullptr;
@@ -339,6 +640,211 @@ TEST_F(GinAnvilPluginTest, BindSignals_Success) {
   EXPECT_NE(hostCtx.signals, nullptr);
 
   plugin_.destroyContext(ginCtx);
+  plugin_.closeColl(coll);
+  plugin_.finalize(ictx);
+}
+
+// ncclDevCommCreate calls this bind whenever a resource window and GIN signals
+// exist, including for non-Anvil backends that never queue an Anvil context. With
+// nothing pending the bind must succeed without registering a span or running any
+// comm-wide collective.
+TEST_F(GinAnvilPluginTest, BindSignals_NothingPendingSucceedsWithoutCollectives) {
+  void* ictx = nullptr;
+  initCtx(&ictx);
+  void* coll = nullptr;
+  connectColl(ictx, &coll);
+  // A context without signals is never queued for binding.
+  ncclGinConfig_t cfg{};
+  cfg.nSignals = 0;
+  void* ginCtx = nullptr;
+  ncclNetDeviceHandle_v11_t* devHandle = nullptr;
+  ASSERT_EQ(plugin_.createContext(coll, &cfg, &ginCtx, &devHandle), ncclSuccess);
+
+  const int allGathersBeforeBind = GinAnvilPluginStubs::GetBootstrapAllGatherCalls();
+  const int intraNodeBeforeBind = GinAnvilPluginStubs::GetIntraNodeAllGatherCalls();
+
+  char arena[4096] = {};
+  EXPECT_EQ(ncclGinAnvilBindResourceWindowSignals(mockComm_.get(), arena, 0, 1, 1), ncclSuccess);
+  EXPECT_EQ(GinAnvilPluginStubs::GetBootstrapAllGatherCalls(), allGathersBeforeBind);
+  EXPECT_EQ(GinAnvilPluginStubs::GetIntraNodeAllGatherCalls(), intraNodeBeforeBind);
+  EXPECT_EQ(GinAnvilPluginStubs::GetConnCheckWriteCalls(), 0);
+  EXPECT_EQ(GinAnvilPluginStubs::GetConnCheckVerifyCalls(), 0);
+
+  ncclGinAnvilSdmaGPUContext hostCtx{};
+  ASSERT_EQ(hipMemcpy(&hostCtx, devHandle->handle, sizeof(hostCtx), hipMemcpyDeviceToHost), hipSuccess);
+  EXPECT_EQ(hostCtx.signals, nullptr);
+
+  plugin_.destroyContext(ginCtx);
+  plugin_.closeColl(coll);
+  plugin_.finalize(ictx);
+}
+
+// When ncclDevCommCreate fails after GIN setup but before the signal bind, it now
+// destroys the contexts it created. destroyContext must also drop them from the
+// pending list: each logical context takes a signal slot, so a stale nContexts=3
+// context would push the retry's bind past nSignalSlots.
+TEST_F(GinAnvilPluginTest, BindSignals_DestroyedUnboundContextReleasesItsSlots) {
+  void* ictx = nullptr;
+  initCtx(&ictx);
+  void* coll = nullptr;
+  connectColl(ictx, &coll);
+  ncclGinConfig_t cfg{};
+  cfg.nContexts = 3;
+  cfg.nSignals = 2;
+
+  void* staleCtx = nullptr;
+  ncclNetDeviceHandle_v11_t* staleHandle = nullptr;
+  ASSERT_EQ(plugin_.createContext(coll, &cfg, &staleCtx, &staleHandle), ncclSuccess);
+  // Failed create: torn down without ever being bound.
+  ASSERT_EQ(plugin_.destroyContext(staleCtx), ncclSuccess);
+
+  void* ginCtx = nullptr;
+  ncclNetDeviceHandle_v11_t* devHandle = nullptr;
+  ASSERT_EQ(plugin_.createContext(coll, &cfg, &ginCtx, &devHandle), ncclSuccess);
+
+  char arena[8192] = {};
+  // Exactly enough slots for the retry's own three logical contexts.
+  ASSERT_EQ(ncclGinAnvilBindResourceWindowSignals(mockComm_.get(), arena, 0, 3, 2), ncclSuccess);
+
+  ncclGinAnvilSdmaGPUContext hostCtx[3]{};
+  ASSERT_EQ(hipMemcpy(hostCtx, devHandle->handle, sizeof(hostCtx), hipMemcpyDeviceToHost), hipSuccess);
+  ASSERT_NE(hostCtx[0].signals, nullptr);
+  EXPECT_EQ(hostCtx[1].signals - hostCtx[0].signals, 2);
+  EXPECT_EQ(hostCtx[2].signals - hostCtx[1].signals, 2);
+
+  plugin_.destroyContext(ginCtx);
+  plugin_.closeColl(coll);
+  plugin_.finalize(ictx);
+}
+
+// AICOMRCCL-2339: logical contexts on one Anvil connection share SDMA
+// queues, but each context must bind a distinct signal stripe. A second
+// pending context on the same comm makes slot and contextId diverge: the
+// first context's contextId 0 is not slot 0.
+TEST_F(GinAnvilPluginTest, BindSignals_LogicalContextsUseDistinctSignalStripes) {
+  void* ictx = nullptr;
+  initCtx(&ictx);
+  void* coll = nullptr;
+  connectColl(ictx, &coll);
+  ncclGinConfig_t cfg{};
+  cfg.nContexts = 3;
+  cfg.nSignals = 2;
+  cfg.nCounters = 5;
+  void* ginCtx = nullptr;
+  ncclNetDeviceHandle_v11_t* devHandle = nullptr;
+  ASSERT_EQ(plugin_.createContext(coll, &cfg, &ginCtx, &devHandle), ncclSuccess);
+
+  ncclGinConfig_t cfgB{};
+  cfgB.nContexts = 1;
+  cfgB.nSignals = 2;
+  cfgB.nCounters = 5;
+  void* ginCtxB = nullptr;
+  ncclNetDeviceHandle_v11_t* devHandleB = nullptr;
+  ASSERT_EQ(plugin_.createContext(coll, &cfgB, &ginCtxB, &devHandleB), ncclSuccess);
+
+  char arena[8192] = {};
+  // Pending list is newest-first: ginCtxB takes slot 0, ginCtx takes slots 1..3.
+  ASSERT_EQ(ncclGinAnvilBindResourceWindowSignals(mockComm_.get(), arena, 0, 4, 4), ncclSuccess);
+  ASSERT_EQ(devHandle->size, 3 * sizeof(ncclGinAnvilSdmaGPUContext));
+  ASSERT_EQ(devHandleB->size, sizeof(ncclGinAnvilSdmaGPUContext));
+
+  ncclGinAnvilSdmaGPUContext hostCtx[3]{};
+  ncclGinAnvilSdmaGPUContext hostCtxB{};
+  ASSERT_EQ(hipMemcpy(hostCtx, devHandle->handle, sizeof(hostCtx), hipMemcpyDeviceToHost), hipSuccess);
+  ASSERT_EQ(hipMemcpy(&hostCtxB, devHandleB->handle, sizeof(hostCtxB), hipMemcpyDeviceToHost), hipSuccess);
+  ASSERT_NE(hostCtx[0].signals, nullptr);
+  ASSERT_NE(hostCtx[1].signals, nullptr);
+  ASSERT_NE(hostCtx[2].signals, nullptr);
+  ASSERT_NE(hostCtxB.signals, nullptr);
+  EXPECT_EQ(hostCtx[1].signals - hostCtx[0].signals, 4);
+  EXPECT_EQ(hostCtx[2].signals - hostCtx[1].signals, 4);
+  EXPECT_EQ(hostCtx[0].signals - hostCtxB.signals, 4);
+
+  // Each context's peer table must point at its own stripe on every peer.
+  const int nRanks = hostCtx[0].nRanks;
+  ASSERT_GT(nRanks, 0);
+  constexpr ptrdiff_t kStripeBytes = 4 * sizeof(uint64_t);
+  std::vector<uintptr_t> addrsB(nRanks), addrs0(nRanks), addrs1(nRanks), addrs2(nRanks);
+  ASSERT_EQ(hipMemcpy(addrsB.data(), hostCtxB.signal_remote_addrs, nRanks * sizeof(uintptr_t), hipMemcpyDeviceToHost),
+            hipSuccess);
+  ASSERT_EQ(hipMemcpy(addrs0.data(), hostCtx[0].signal_remote_addrs, nRanks * sizeof(uintptr_t),
+                      hipMemcpyDeviceToHost),
+            hipSuccess);
+  ASSERT_EQ(hipMemcpy(addrs1.data(), hostCtx[1].signal_remote_addrs, nRanks * sizeof(uintptr_t),
+                      hipMemcpyDeviceToHost),
+            hipSuccess);
+  ASSERT_EQ(hipMemcpy(addrs2.data(), hostCtx[2].signal_remote_addrs, nRanks * sizeof(uintptr_t),
+                      hipMemcpyDeviceToHost),
+            hipSuccess);
+  for (int pe = 0; pe < nRanks; pe++) {
+    EXPECT_EQ((ptrdiff_t)(addrs0[pe] - addrsB[pe]), kStripeBytes) << "peer " << pe;
+    EXPECT_EQ((ptrdiff_t)(addrs1[pe] - addrs0[pe]), kStripeBytes) << "peer " << pe;
+    EXPECT_EQ((ptrdiff_t)(addrs2[pe] - addrs1[pe]), kStripeBytes) << "peer " << pe;
+  }
+
+  // Queue ownership remains at the connection level by design.
+  EXPECT_EQ(hostCtx[0].queueHandles, hostCtx[1].queueHandles);
+  EXPECT_EQ(hostCtx[0].sdmaDirty, hostCtx[1].sdmaDirty);
+  EXPECT_EQ(hostCtx[0].queueHandles, hostCtxB.queueHandles);
+  EXPECT_NE(hostCtx[0].counters, nullptr);
+  EXPECT_NE(hostCtx[1].counters, nullptr);
+  EXPECT_EQ(hostCtx[1].counters - hostCtx[0].counters, 5);
+  EXPECT_EQ(hostCtx[2].counters - hostCtx[1].counters, 5);
+
+  // Both contexts share one span registration. The IPC entry stays until the
+  // last context drops its ref.
+  const ncclGinAnvilIpcBufEntry* ipcTable = nullptr;
+  int ipcCount = -1;
+  ncclGinAnvilIpcTableGetDevice(&ipcTable, &ipcCount);
+  EXPECT_EQ(ipcCount, 1);
+
+  plugin_.destroyContext(ginCtx);
+  ncclGinAnvilIpcTableGetDevice(&ipcTable, &ipcCount);
+  EXPECT_EQ(ipcCount, 1);
+
+  plugin_.destroyContext(ginCtxB);
+  ncclGinAnvilIpcTableGetDevice(&ipcTable, &ipcCount);
+  EXPECT_EQ(ipcCount, 0);
+  plugin_.closeColl(coll);
+  plugin_.finalize(ictx);
+}
+
+// AICOMRCCL-2339: destroy releases the nContexts-slot GPU context array, the
+// counter span, and every logical context's bound peer table, but not the SDMA
+// queues and dirty word the connection owns.
+TEST_F(GinAnvilPluginTest, DestroyContext_ReleasesEveryLogicalContextAllocation) {
+  constexpr int kContexts = 3;
+  void* ictx = nullptr;
+  initCtx(&ictx);
+  void* coll = nullptr;
+  connectColl(ictx, &coll);
+  const int hipAllocsBefore = liveHipAllocsExcludingIpcTable();
+
+  ncclGinConfig_t cfg{};
+  cfg.nContexts = kContexts;
+  cfg.nSignals = 2;
+  cfg.nCounters = 5;
+  void* ginCtx = nullptr;
+  ncclNetDeviceHandle_v11_t* devHandle = nullptr;
+  ASSERT_EQ(plugin_.createContext(coll, &cfg, &ginCtx, &devHandle), ncclSuccess);
+  char arena[8192] = {};
+  ASSERT_EQ(ncclGinAnvilBindResourceWindowSignals(mockComm_.get(), arena, 0, kContexts, 2), ncclSuccess);
+
+  ncclGinAnvilSdmaGPUContext hostCtx[kContexts]{};
+  ASSERT_EQ(hipMemcpy(hostCtx, devHandle->handle, sizeof(hostCtx), hipMemcpyDeviceToHost), hipSuccess);
+  std::vector<const void*> owned = {devHandle->handle, hostCtx[0].counters};
+  for (const auto& ctx : hostCtx) owned.push_back(ctx.signal_remote_addrs);
+  for (const void* p : owned) EXPECT_TRUE(GinAnvilPluginStubs::IsLiveHipAllocation(p)) << p;
+  EXPECT_EQ(liveHipAllocsExcludingIpcTable() - hipAllocsBefore, static_cast<int>(owned.size()));
+  ASSERT_TRUE(GinAnvilPluginStubs::IsLiveHipAllocation(hostCtx[0].queueHandles));
+  ASSERT_TRUE(GinAnvilPluginStubs::IsLiveHipAllocation(hostCtx[0].sdmaDirty));
+
+  EXPECT_EQ(plugin_.destroyContext(ginCtx), ncclSuccess);
+  for (const void* p : owned) EXPECT_FALSE(GinAnvilPluginStubs::IsLiveHipAllocation(p)) << p;
+  EXPECT_EQ(liveHipAllocsExcludingIpcTable(), hipAllocsBefore);
+  EXPECT_TRUE(GinAnvilPluginStubs::IsLiveHipAllocation(hostCtx[0].queueHandles));
+  EXPECT_TRUE(GinAnvilPluginStubs::IsLiveHipAllocation(hostCtx[0].sdmaDirty));
+
   plugin_.closeColl(coll);
   plugin_.finalize(ictx);
 }
@@ -451,10 +957,179 @@ TEST_F(GinAnvilPluginTest, CloseColl_AfterSignalBind) {
   plugin_.finalize(ictx);
 }
 
-// G20: conn-check skipped when nRanks != lsaSize (no gate on single-rank LSA team).
-TEST_F(GinAnvilPluginTest, ConnCheck_SkippedWhenLsaSizeMismatch) {
+// Fabric registration is collective, so when a peer did not opt in
+// (RCCL_GIN_ANVIL_FABRIC_MEM) or is not capable, this rank registers through
+// LSA with it.
+TEST_F(GinAnvilPluginTest, Connect_FabricMemNeedsEveryRank) {
+  GinAnvilPluginStubs::SetUseFabricMem(true);
+  setupFabricComm(2);
+  const int votes[2] = {1, 0};
+  GinAnvilPluginStubs::SetBootstrapIntResult(votes, 2);
+  void* ictx = nullptr;
+  initCtx(&ictx);
+  void* coll = nullptr;
+  connectColl(ictx, &coll, 2);
+
+  // The LSA path is the one that resolves an LSA address, so failing that
+  // resolution proves the fabric path was not taken.
+  GinAnvilPluginStubs::SetLsaAddrFail(true);
+  void* data = reinterpret_cast<void*>(0x80001000ULL);
+  void* mh = nullptr;
+  void* gh = nullptr;
+  EXPECT_EQ(plugin_.regMrSym(coll, data, 4096, 0, 0, &mh, &gh), ncclSystemError);
+  ncclGinAnvilFabricTestState st{};
+  ncclGinAnvilPluginTestFabricState(coll, data, &st);
+  EXPECT_EQ(st.entries, 0u);
+  EXPECT_EQ(GinAnvilPluginStubs::LiveFabricHandlers(), 0);
+
+  plugin_.closeColl(coll);
+  plugin_.finalize(ictx);
+}
+
+// Ranks can disagree on capability (cuMem, clique), so the vote cannot depend on
+// it: every connect runs the same collectives whether or not this rank is
+// capable, and a rank that is not capable votes no.
+TEST_F(GinAnvilPluginTest, Connect_FabricMemVoteRunsWhateverTheCapability) {
+  setupFabricComm(2);
+  void* ictx = nullptr;
+  initCtx(&ictx);
+  int calls[2] = {};
+  for (int capable = 0; capable < 2; ++capable) {
+    GinAnvilPluginStubs::SetFabricMemCapable(capable != 0);
+    const int before = GinAnvilPluginStubs::GetBootstrapAllGatherCalls();
+    void* coll = nullptr;
+    connectColl(ictx, &coll, 2);
+    calls[capable] = GinAnvilPluginStubs::GetBootstrapAllGatherCalls() - before;
+    EXPECT_EQ(plugin_.closeColl(coll), ncclSuccess);
+  }
+  EXPECT_EQ(calls[1], calls[0]);
+  plugin_.finalize(ictx);
+}
+
+TEST_F(GinAnvilPluginTest, RegMrSym_FabricRefcountAndExchangeFail) {
+  GinAnvilPluginStubs::SetUseFabricMem(true);
+  GinAnvilPluginStubs::SetFabricVmmQueryOk(true);
+  GinAnvilPluginStubs::SetFabricRetainOk(true);
+  // Peer 0 is the VMM base plus the byte offset of `data` inside it. Peer 1
+  // adds the stride, so dropping `+ offset` or ignoring the stride fails.
+  const uintptr_t peerBase = 0x80000000ULL;
+  const size_t peerStride = 0x2000;
+  GinAnvilPluginStubs::SetFabricPeerBase(reinterpret_cast<void*>(peerBase));
+  GinAnvilPluginStubs::SetFabricPeerStride(peerStride);
+  // Fabric registration runs only when the GIN team spans the whole communicator.
+  setupFabricComm(2);
+  void* ictx = nullptr;
+  initCtx(&ictx);
+  void* coll = nullptr;
+  connectColl(ictx, &coll, 2);
+
+  void* data = reinterpret_cast<void*>(0x80001000ULL);
+  const uintptr_t offset = reinterpret_cast<uintptr_t>(data) - peerBase;
+
+  // Expects `entries` published buffers, `refcount` references on `data`, and
+  // `live` stub handlers.
+  auto expectFabric = [&](size_t entries, int refcount, int live) {
+    ncclGinAnvilFabricTestState st{};
+    ncclGinAnvilPluginTestFabricState(coll, data, &st);
+    EXPECT_EQ(st.entries, entries);
+    EXPECT_EQ(st.refcount, refcount);
+    EXPECT_EQ(GinAnvilPluginStubs::LiveFabricHandlers(), live);
+  };
+
+  // A failed exchange publishes nothing, and FabricSetupGuard deletes the
+  // handler it allocated.
+  GinAnvilPluginStubs::SetFabricExchangeFail(true);
+  void* mhFail = nullptr;
+  void* ghFail = nullptr;
+  EXPECT_NE(plugin_.regMrSym(coll, data, 4096, 0, 0, &mhFail, &ghFail), ncclSuccess);
+  GinAnvilPluginStubs::SetFabricExchangeFail(false);
+  {
+    SCOPED_TRACE("after failed exchange");
+    expectFabric(0, 0, 0);
+  }
+
+  void* mh1 = nullptr;
+  void* gh1 = nullptr;
+  void* mh2 = nullptr;
+  void* gh2 = nullptr;
+  ASSERT_EQ(plugin_.regMrSym(coll, data, 4096, 0, 0, &mh1, &gh1), ncclSuccess);
+  {
+    SCOPED_TRACE("after first registration");
+    expectFabric(1, 1, 1);
+    ncclGinAnvilSdmaMemHandle devMh{};
+    ASSERT_EQ(hipMemcpy(&devMh, gh1, sizeof(devMh), hipMemcpyDeviceToHost), hipSuccess);
+    ASSERT_NE(devMh.remote_vas, nullptr);
+    uintptr_t peers[2] = {};
+    ASSERT_EQ(hipMemcpy(peers, reinterpret_cast<void*>(devMh.remote_vas), sizeof(peers), hipMemcpyDeviceToHost),
+              hipSuccess);
+    EXPECT_EQ(peers[0], peerBase + offset);
+    EXPECT_EQ(peers[0], reinterpret_cast<uintptr_t>(data));
+    EXPECT_EQ(peers[1], peerBase + peerStride + offset);
+  }
+  // The second registration of the same buffer reuses the published handler.
+  ASSERT_EQ(plugin_.regMrSym(coll, data, 4096, 0, 0, &mh2, &gh2), ncclSuccess);
+  EXPECT_NE(mh1, mh2);
+  {
+    SCOPED_TRACE("after second registration");
+    expectFabric(1, 2, 1);
+  }
+  EXPECT_EQ(plugin_.deregMrSym(coll, mh1), ncclSuccess);
+  {
+    SCOPED_TRACE("after first deregistration");
+    expectFabric(1, 1, 1);
+  }
+  // Dropping the last reference erases the buffer and deletes the handler.
+  EXPECT_EQ(plugin_.deregMrSym(coll, mh2), ncclSuccess);
+  {
+    SCOPED_TRACE("after last deregistration");
+    expectFabric(0, 0, 0);
+  }
+  plugin_.closeColl(coll);
+  plugin_.finalize(ictx);
+}
+
+// A local VMM-query, retain, or addSelf failure is carried into the collective
+// vote. Returning before that vote would leave peers blocked in the allgather.
+TEST_F(GinAnvilPluginTest, RegMrSym_FabricLocalFailureStillVotes) {
+  GinAnvilPluginStubs::SetUseFabricMem(true);
+  mockComm_.comm.nRanks = 1;
+  void* ictx = nullptr;
+  initCtx(&ictx);
+  void* coll = nullptr;
+  connectColl(ictx, &coll);
+
+  void* data = reinterpret_cast<void*>(0x80001000ULL);
+  auto expectVoteThenFail = [&](const char* label, int allgathers) {
+    const int before = GinAnvilPluginStubs::GetBootstrapAllGatherCalls();
+    void* mh = nullptr;
+    void* gh = nullptr;
+    EXPECT_NE(plugin_.regMrSym(coll, data, 4096, 0, 0, &mh, &gh), ncclSuccess) << label;
+    EXPECT_EQ(GinAnvilPluginStubs::GetBootstrapAllGatherCalls() - before, allgathers) << label;
+    EXPECT_EQ(GinAnvilPluginStubs::LiveFabricHandlers(), 0) << label;
+  };
+
+  // Query failure is the fabric vote itself: one allgather, then return.
+  GinAnvilPluginStubs::SetFabricVmmQueryOk(false);
+  expectVoteThenFail("vmm query", 1);
+  GinAnvilPluginStubs::SetFabricVmmQueryOk(true);
+
+  // Retain and addSelf fail after that vote, so the setup vote is a second allgather.
+  GinAnvilPluginStubs::SetFabricRetainOk(false);
+  expectVoteThenFail("retain", 2);
+  GinAnvilPluginStubs::SetFabricRetainOk(true);
+
+  GinAnvilPluginStubs::SetFabricAddSelfFail(true);
+  expectVoteThenFail("addSelf", 2);
+
+  plugin_.closeColl(coll);
+  plugin_.finalize(ictx);
+}
+
+// G20: a GIN team wider than the LSA team fails registration. On the first rank of
+// an LSA team, GIN peer 1 would point past the end of a one-slot LSA window.
+TEST_F(GinAnvilPluginTest, BindSignals_GinPeerPastLsaWindowFailsRegistration) {
   GinAnvilPluginStubs::SetBootstrapNranks(2);
-  mockComm_.get()->devrState.lsaSize = 1;
+  mockComm_.get()->devrState.lsaTeamSize = mockComm_.get()->devrState.lsaDomainSize = 1;
   void* ictx = nullptr;
   initCtx(&ictx);
   void* coll = nullptr;
@@ -466,9 +1141,38 @@ TEST_F(GinAnvilPluginTest, ConnCheck_SkippedWhenLsaSizeMismatch) {
   ASSERT_EQ(plugin_.createContext(coll, &cfg, &ginCtx, &devHandle), ncclSuccess);
 
   char arena[4096] = {};
-  EXPECT_EQ(ncclGinAnvilBindResourceWindowSignals(mockComm_.get(), arena, 0, 1, 2), ncclSuccess);
-  EXPECT_EQ(GinAnvilPluginStubs::GetConnCheckWriteCalls(), 0);
-  EXPECT_EQ(GinAnvilPluginStubs::GetConnCheckVerifyCalls(), 0);
+  EXPECT_EQ(ncclGinAnvilBindResourceWindowSignals(mockComm_.get(), arena, 0, 1, 2), ncclInvalidUsage);
+  expectSignalsUnbound(devHandle);
+
+  plugin_.destroyContext(ginCtx);
+  plugin_.closeColl(coll);
+  plugin_.finalize(ictx);
+}
+
+// The MI300X CPX shape from AICOMRCCL-2706, scaled down: four ranks in two LSA teams
+// of two, seen from world rank 2 (lsaSelf 0). GIN peers 0 and 1 would point before
+// the start of this rank's LSA window.
+TEST_F(GinAnvilPluginTest, BindSignals_GinPeerBeforeLsaWindowFailsRegistration) {
+  GinAnvilPluginStubs::SetBootstrapNranks(4);
+  mockComm_.get()->rank = 2;
+  mockComm_.get()->nRanks = 4;
+  mockComm_.get()->devrState.lsaTeamSelf = mockComm_.get()->devrState.lsaDomainSelf = 0;
+  mockComm_.get()->devrState.lsaTeamSize = mockComm_.get()->devrState.lsaDomainSize = 2;
+  mockComm_.lsaRanks[0] = 2;
+  mockComm_.lsaRanks[1] = 3;
+  void* ictx = nullptr;
+  initCtx(&ictx);
+  void* coll = nullptr;
+  connectColl(ictx, &coll, 4, 2);
+  ncclGinConfig_t cfg{};
+  cfg.nSignals = 4;
+  void* ginCtx = nullptr;
+  ncclNetDeviceHandle_v11_t* devHandle = nullptr;
+  ASSERT_EQ(plugin_.createContext(coll, &cfg, &ginCtx, &devHandle), ncclSuccess);
+
+  char arena[4096] = {};
+  EXPECT_EQ(ncclGinAnvilBindResourceWindowSignals(mockComm_.get(), arena, 0, 1, 4), ncclInvalidUsage);
+  expectSignalsUnbound(devHandle);
 
   plugin_.destroyContext(ginCtx);
   plugin_.closeColl(coll);
@@ -479,7 +1183,7 @@ TEST_F(GinAnvilPluginTest, ConnCheck_SkippedWhenLsaSizeMismatch) {
 // the signal slot.
 TEST_F(GinAnvilPluginTest, ConnCheck_SkippedWhenSignalSlotTooSmall) {
   GinAnvilPluginStubs::SetBootstrapNranks(2);
-  mockComm_.get()->devrState.lsaSize = 2;
+  mockComm_.get()->devrState.lsaTeamSize = mockComm_.get()->devrState.lsaDomainSize = 2;
   void* ictx = nullptr;
   initCtx(&ictx);
   void* coll = nullptr;
@@ -500,14 +1204,15 @@ TEST_F(GinAnvilPluginTest, ConnCheck_SkippedWhenSignalSlotTooSmall) {
   plugin_.finalize(ictx);
 }
 
-// Conn-check is an LSA cuMem-VMM probe. Under NCCL_GIN_CONNECTION_RAIL the GIN team
-// indexes rail ranks, not lsaSelf, so skip even when nRanks == lsaSize.
-TEST_F(GinAnvilPluginTest, ConnCheck_SkippedOnRailConnection) {
+// Under NCCL_GIN_CONNECTION_RAIL the GIN peers are ranks on other hosts. Two hosts of
+// two ranks, seen from world rank 0: rail peer 1 is world rank 2, but LSA slot 1 is
+// world rank 1, so registration fails even though nRanks == lsaSize.
+TEST_F(GinAnvilPluginTest, BindSignals_RailGinTeamFailsRegistration) {
   GinAnvilPluginStubs::SetBootstrapNranks(2);
   mockComm_.get()->globalGinSupport = NCCL_GIN_CONNECTION_RAIL;
-  mockComm_.get()->devrState.lsaSize = 2;
-  mockComm_.get()->devrState.lsaSelf = 0;
-  mockComm_.get()->rank = 1;
+  mockComm_.get()->contiguousRanksPerHost = 2;
+  mockComm_.get()->nRanks = 4;
+  mockComm_.get()->devrState.lsaTeamSize = mockComm_.get()->devrState.lsaDomainSize = 2;
   void* ictx = nullptr;
   initCtx(&ictx);
   void* coll = nullptr;
@@ -519,9 +1224,41 @@ TEST_F(GinAnvilPluginTest, ConnCheck_SkippedOnRailConnection) {
   ASSERT_EQ(plugin_.createContext(coll, &cfg, &ginCtx, &devHandle), ncclSuccess);
 
   char arena[4096] = {};
+  EXPECT_EQ(ncclGinAnvilBindResourceWindowSignals(mockComm_.get(), arena, 0, 1, 2), ncclInvalidUsage);
+  expectSignalsUnbound(devHandle);
+
+  plugin_.destroyContext(ginCtx);
+  plugin_.closeColl(coll);
+  plugin_.finalize(ictx);
+}
+
+// The span-base probe allgathers over comm->bootstrap, which writes one slot per
+// world rank. Under NCCL_GIN_CONNECTION_RAIL the world is wider than the GIN team,
+// so a buffer sized by the GIN team would be overrun. A wider rail team would fail
+// registration, so this uses one host of 8 ranks, where the rail team is this rank.
+TEST_F(GinAnvilPluginTest, BindSignals_SpanBaseProbeSizedForWorldRanks) {
+  constexpr int kWorldRanks = 8;
+  mockComm_.get()->globalGinSupport = NCCL_GIN_CONNECTION_RAIL;
+  mockComm_.get()->contiguousRanksPerHost = kWorldRanks;
+  mockComm_.get()->nRanks = kWorldRanks;
+  mockComm_.get()->rank = 5;
+  mockComm_.get()->devrState.lsaTeamSize = mockComm_.get()->devrState.lsaDomainSize = kWorldRanks;
+  mockComm_.get()->devrState.lsaTeamSelf = mockComm_.get()->devrState.lsaDomainSelf = 5;
+  void* ictx = nullptr;
+  initCtx(&ictx);
+  void* coll = nullptr;
+  connectColl(ictx, &coll);
+  ncclGinConfig_t cfg{};
+  cfg.nSignals = 2;
+  void* ginCtx = nullptr;
+  ncclNetDeviceHandle_v11_t* devHandle = nullptr;
+  ASSERT_EQ(plugin_.createContext(coll, &cfg, &ginCtx, &devHandle), ncclSuccess);
+
+  GinAnvilPluginStubs::SetBootstrapNranks(kWorldRanks);
+  char arena[4096] = {};
   EXPECT_EQ(ncclGinAnvilBindResourceWindowSignals(mockComm_.get(), arena, 0, 1, 2), ncclSuccess);
-  EXPECT_EQ(GinAnvilPluginStubs::GetConnCheckWriteCalls(), 0);
-  EXPECT_EQ(GinAnvilPluginStubs::GetConnCheckVerifyCalls(), 0);
+  EXPECT_EQ(GinAnvilPluginStubs::GetLastWideAllGatherSize(), static_cast<int>(sizeof(uintptr_t)));
+  EXPECT_EQ(GinAnvilPluginStubs::GetWideAllGatherOverruns(), 0);
 
   plugin_.destroyContext(ginCtx);
   plugin_.closeColl(coll);
@@ -538,7 +1275,7 @@ TEST_F(GinAnvilPluginTest, ConnCheck_InjectFailRankAbortsBind) {
 
   ScopedEnv inj("NCCL_GIN_ANVIL_SDMA_CONN_INJECT_FAIL_RANK", "0");
   GinAnvilPluginStubs::SetBootstrapNranks(2);
-  mockComm_.get()->devrState.lsaSize = 2;
+  mockComm_.get()->devrState.lsaTeamSize = mockComm_.get()->devrState.lsaDomainSize = 2;
   void* ictx = nullptr;
   initCtx(&ictx);
   void* coll = nullptr;
@@ -564,7 +1301,7 @@ TEST_F(GinAnvilPluginTest, ConnCheck_EnvBypassSkipsGate) {
   ScopedEnv bypass("NCCL_GIN_ANVIL_SDMA_CONN_CHECK", "0");
   GinAnvilPluginStubs::SetBootstrapNranks(2);
   GinAnvilPluginStubs::SetConnCheckMissingCalls(-1);
-  mockComm_.get()->devrState.lsaSize = 2;
+  mockComm_.get()->devrState.lsaTeamSize = mockComm_.get()->devrState.lsaDomainSize = 2;
   void* ictx = nullptr;
   initCtx(&ictx);
   void* coll = nullptr;
@@ -588,7 +1325,7 @@ TEST_F(GinAnvilPluginTest, ConnCheck_EnvBypassSkipsGate) {
 TEST_F(GinAnvilPluginTest, ConnCheck_InconsistentEnvBypassFailsCollectively) {
   ScopedEnv bypass("NCCL_GIN_ANVIL_SDMA_CONN_CHECK", "0");
   GinAnvilPluginStubs::SetBootstrapNranks(2);
-  mockComm_.get()->devrState.lsaSize = 2;
+  mockComm_.get()->devrState.lsaTeamSize = mockComm_.get()->devrState.lsaDomainSize = 2;
   void* ictx = nullptr;
   initCtx(&ictx);
   void* coll = nullptr;
@@ -618,7 +1355,7 @@ TEST_F(GinAnvilPluginTest, ConnCheck_HealthyConnectivitySucceeds) {
   HipAllocation devLsa(rawDevLsa);
   GinAnvilPluginStubs::SetLsaSelfAddr(devLsa.get());
   GinAnvilPluginStubs::SetBootstrapNranks(2);
-  mockComm_.get()->devrState.lsaSize = 2;
+  mockComm_.get()->devrState.lsaTeamSize = mockComm_.get()->devrState.lsaDomainSize = 2;
 
   void* ictx = nullptr;
   initCtx(&ictx);
@@ -640,6 +1377,86 @@ TEST_F(GinAnvilPluginTest, ConnCheck_HealthyConnectivitySucceeds) {
   plugin_.finalize(ictx);
 }
 
+// AICOMRCCL-2339: binding a context with nContexts=3 must cost one local-base
+// allgather, not one per logical context. The conn-check counts below would also
+// hold with a per-context conn-check, because the first call marks the comm as
+// checked and the rest skip. BindSignals_SkippedConnCheckStillRunsOncePerSpan
+// pins the per-span conn-check placement.
+TEST_F(GinAnvilPluginTest, BindSignals_CommWideCollectivesRunOncePerSpan) {
+  void* rawDevLsa = nullptr;
+  ASSERT_EQ(hipMalloc(&rawDevLsa, sizeof(uint64_t) * 8), hipSuccess);
+  HipAllocation devLsa(rawDevLsa);
+  GinAnvilPluginStubs::SetLsaSelfAddr(devLsa.get());
+  GinAnvilPluginStubs::SetBootstrapNranks(2);
+  mockComm_.get()->devrState.lsaTeamSize = mockComm_.get()->devrState.lsaDomainSize = 2;
+
+  void* ictx = nullptr;
+  initCtx(&ictx);
+  void* coll = nullptr;
+  connectColl(ictx, &coll, 2);
+  ncclGinConfig_t cfg{};
+  cfg.nContexts = 3;
+  cfg.nSignals = 2;
+  void* ginCtx = nullptr;
+  ncclNetDeviceHandle_v11_t* devHandle = nullptr;
+  ASSERT_EQ(plugin_.createContext(coll, &cfg, &ginCtx, &devHandle), ncclSuccess);
+
+  // connectColl runs the factory allgather; only the bind path is under test.
+  const int allGathersBeforeBind = GinAnvilPluginStubs::GetBootstrapAllGatherCalls();
+  const int intraNodeBeforeBind = GinAnvilPluginStubs::GetIntraNodeAllGatherCalls();
+
+  char arena[8192] = {};
+  ASSERT_EQ(ncclGinAnvilBindResourceWindowSignals(mockComm_.get(), arena, 0, 3, 2), ncclSuccess);
+
+  EXPECT_EQ(GinAnvilPluginStubs::GetBootstrapAllGatherCalls() - allGathersBeforeBind, 1);
+  // One conn-check, which costs two LSA allgathers: the setup state exchange and
+  // the missing-count exchange of its single attempt.
+  EXPECT_EQ(GinAnvilPluginStubs::GetIntraNodeAllGatherCalls() - intraNodeBeforeBind, 2);
+  EXPECT_EQ(GinAnvilPluginStubs::GetConnCheckWriteCalls(), 1);
+  EXPECT_EQ(GinAnvilPluginStubs::GetConnCheckVerifyCalls(), 1);
+
+  // All three contexts are still bound to their own stripe.
+  ncclGinAnvilSdmaGPUContext hostCtx[3]{};
+  ASSERT_EQ(hipMemcpy(hostCtx, devHandle->handle, sizeof(hostCtx), hipMemcpyDeviceToHost), hipSuccess);
+  EXPECT_EQ(hostCtx[1].signals - hostCtx[0].signals, 2);
+  EXPECT_EQ(hostCtx[2].signals - hostCtx[1].signals, 2);
+
+  plugin_.destroyContext(ginCtx);
+  plugin_.closeColl(coll);
+  plugin_.finalize(ictx);
+}
+
+// The skip path returns before the comm is marked as checked, so a per-context
+// conn-check call would repeat its setup allgather nContexts times.
+TEST_F(GinAnvilPluginTest, BindSignals_SkippedConnCheckStillRunsOncePerSpan) {
+  GinAnvilPluginStubs::SetBootstrapNranks(2);
+  mockComm_.get()->devrState.lsaTeamSize = mockComm_.get()->devrState.lsaDomainSize = 4;  // != nRanks, so the gate skips
+
+  void* ictx = nullptr;
+  initCtx(&ictx);
+  void* coll = nullptr;
+  connectColl(ictx, &coll, 2);
+  ncclGinConfig_t cfg{};
+  cfg.nContexts = 3;
+  cfg.nSignals = 2;
+  void* ginCtx = nullptr;
+  ncclNetDeviceHandle_v11_t* devHandle = nullptr;
+  ASSERT_EQ(plugin_.createContext(coll, &cfg, &ginCtx, &devHandle), ncclSuccess);
+
+  const int intraNodeBeforeBind = GinAnvilPluginStubs::GetIntraNodeAllGatherCalls();
+
+  char arena[8192] = {};
+  ASSERT_EQ(ncclGinAnvilBindResourceWindowSignals(mockComm_.get(), arena, 0, 3, 2), ncclSuccess);
+
+  EXPECT_EQ(GinAnvilPluginStubs::GetIntraNodeAllGatherCalls() - intraNodeBeforeBind, 1);
+  EXPECT_EQ(GinAnvilPluginStubs::GetConnCheckWriteCalls(), 0);
+  EXPECT_EQ(GinAnvilPluginStubs::GetConnCheckVerifyCalls(), 0);
+
+  plugin_.destroyContext(ginCtx);
+  plugin_.closeColl(coll);
+  plugin_.finalize(ictx);
+}
+
 TEST_F(GinAnvilPluginTest, ConnCheck_NonNumericEnvValueKeepsGateEnabled) {
   ScopedEnv enabled("NCCL_GIN_ANVIL_SDMA_CONN_CHECK", "true");
   void* rawDevLsa = nullptr;
@@ -647,7 +1464,7 @@ TEST_F(GinAnvilPluginTest, ConnCheck_NonNumericEnvValueKeepsGateEnabled) {
   HipAllocation devLsa(rawDevLsa);
   GinAnvilPluginStubs::SetLsaSelfAddr(devLsa.get());
   GinAnvilPluginStubs::SetBootstrapNranks(2);
-  mockComm_.get()->devrState.lsaSize = 2;
+  mockComm_.get()->devrState.lsaTeamSize = mockComm_.get()->devrState.lsaDomainSize = 2;
 
   void* ictx = nullptr;
   initCtx(&ictx);
@@ -724,7 +1541,7 @@ TEST_F(GinAnvilPluginTest, ConnCheck_TransientMissRetries) {
   GinAnvilPluginStubs::SetLsaSelfAddr(devLsa.get());
   GinAnvilPluginStubs::SetConnCheckMissingCalls(1);
   GinAnvilPluginStubs::SetBootstrapNranks(2);
-  mockComm_.get()->devrState.lsaSize = 2;
+  mockComm_.get()->devrState.lsaTeamSize = mockComm_.get()->devrState.lsaDomainSize = 2;
 
   void* ictx = nullptr;
   initCtx(&ictx);
@@ -828,8 +1645,8 @@ TEST_F(GinAnvilPluginTest, ConnCheck_FailedBindRetriesGate) {
   stopGin(ictx, coll, ginCtx);
 }
 
-// closeColl must un-mark the set: production never reaches plugin finalize
-// (ginState is memset first), so leaving erase only in finalize would leave a
+// closeColl must un-mark the set: erase also covers backend-drop paths that
+// never reach plugin finalize, so leaving erase only in finalize would leave a
 // recycled ncclComm* marked and skip the gate on the next job.
 TEST_F(GinAnvilPluginTest, ConnCheck_CloseCollUnmarksCommForReuse) {
   void* rawDevLsa = nullptr;
@@ -851,7 +1668,9 @@ TEST_F(GinAnvilPluginTest, ConnCheck_CloseCollUnmarksCommForReuse) {
   ginCtx = nullptr;
   ASSERT_EQ(plugin_.closeColl(coll), ncclSuccess);
   coll = nullptr;
-  // Intentionally skip finalize: that path is unreachable after HostFinalize.
+  // Intentionally skip finalize: closeColl alone must clear the dedup mark.
+  // Host finalize still runs plugin finalize for a live backend (AICOMRCCL-2739),
+  // but that is a separate erase site and not required for reuse after closeColl.
 
   connectColl(ictx, &coll, 2);
   ncclGinConfig_t cfg{};
@@ -907,7 +1726,7 @@ TEST_F(GinAnvilPluginTest, ConnCheck_SkipThenQualifyingBindStillRunsGate) {
   HipAllocation devLsa(rawDevLsa);
   GinAnvilPluginStubs::SetLsaSelfAddr(devLsa.get());
   GinAnvilPluginStubs::SetBootstrapNranks(2);
-  mockComm_.get()->devrState.lsaSize = 2;
+  mockComm_.get()->devrState.lsaTeamSize = mockComm_.get()->devrState.lsaDomainSize = 2;
 
   void* ictx = nullptr;
   initCtx(&ictx);
@@ -942,24 +1761,151 @@ TEST_F(GinAnvilPluginTest, ConnCheck_UsesLsaTeamForBootstrap) {
   ASSERT_EQ(hipMalloc(&rawDevLsa, sizeof(uint64_t) * 2), hipSuccess);
   HipAllocation devLsa(rawDevLsa);
   GinAnvilPluginStubs::SetLsaSelfAddr(devLsa.get());
-  mockComm_.get()->devrState.lsaSelf = 1;
-  mockComm_.lsaRanks[0] = 1;
-  mockComm_.lsaRanks[1] = 0;
+  GinAnvilPluginStubs::SetBootstrapNranks(2);
+  mockComm_.get()->rank = 1;
+  mockComm_.get()->devrState.lsaTeamSelf = mockComm_.get()->devrState.lsaDomainSelf = 1;
 
   void* ictx = nullptr;
+  initCtx(&ictx);
   void* coll = nullptr;
+  connectColl(ictx, &coll, 2, 1);
+  ncclGinConfig_t cfg{};
+  cfg.nSignals = 2;
   void* ginCtx = nullptr;
-  startTwoRankGin(&ictx, &coll, &ginCtx);
+  ncclNetDeviceHandle_v11_t* devHandle = nullptr;
+  ASSERT_EQ(plugin_.createContext(coll, &cfg, &ginCtx, &devHandle), ncclSuccess);
 
   char arena[4096] = {};
   EXPECT_EQ(ncclGinAnvilBindResourceWindowSignals(mockComm_.get(), arena, 0, 1, 2), ncclSuccess);
   EXPECT_EQ(GinAnvilPluginStubs::GetLastIntraNodeAllGatherRank(), 1);
   EXPECT_EQ(GinAnvilPluginStubs::GetLastIntraNodeAllGatherNranks(), 2);
-  EXPECT_EQ(GinAnvilPluginStubs::GetLastIntraNodeAllGatherRanks(), std::vector<int>({1, 0}));
+  EXPECT_EQ(GinAnvilPluginStubs::GetLastIntraNodeAllGatherRanks(), std::vector<int>({0, 1}));
   EXPECT_EQ(GinAnvilPluginStubs::GetLastIntraNodeBarrierRank(), 1);
-  EXPECT_EQ(GinAnvilPluginStubs::GetLastIntraNodeBarrierRanks(), std::vector<int>({1, 0}));
+  EXPECT_EQ(GinAnvilPluginStubs::GetLastIntraNodeBarrierRanks(), std::vector<int>({0, 1}));
 
   stopGin(ictx, coll, ginCtx);
+}
+
+// NCCL_LSA_TEAM_SIZE=2 on a four-rank node, seen from world rank 2: the LSA domain
+// (flat-VA slots) is the whole node, the LSA team (conn-check) is {2, 3}.
+static void setLsaTeamNarrowerThanDomain(GinAnvilMockComm& mock, int* teamRanks) {
+  ncclComm* comm = mock.get();
+  comm->rank = 2;
+  comm->nRanks = 4;
+  comm->devrState.lsaDomainSelf = 2;
+  comm->devrState.lsaDomainSize = 4;
+  comm->devrState.lsaDomainRankList = mock.lsaRanks;  // {0, 1, 2, 3}
+  teamRanks[0] = 2;
+  teamRanks[1] = 3;
+  comm->devrState.lsaTeamSelf = 0;
+  comm->devrState.lsaTeamSize = 2;
+  comm->devrState.lsaTeamRankList = teamRanks;
+}
+
+// Peer VAs are slots in the LSA domain's flat VA, so both the IPC table entry and
+// the per-handle remote_vas are offset from lsaDomainSelf, not lsaTeamSelf.
+TEST_F(GinAnvilPluginTest, RegMrSym_LsaTeamNarrowerThanDomain_PeerVasUseDomainSlots) {
+  int teamRanks[2];
+  setLsaTeamNarrowerThanDomain(mockComm_, teamRanks);
+  const ptrdiff_t stride = (ptrdiff_t)mockComm_.get()->devrState.bigSize;
+  const uintptr_t lsaSelf = 0x40000000;
+  GinAnvilPluginStubs::SetLsaSelfAddr(reinterpret_cast<void*>(lsaSelf));
+  GinAnvilPluginStubs::SetBootstrapNranks(4);
+  void* ictx = nullptr;
+  initCtx(&ictx);
+  void* coll = nullptr;
+  connectColl(ictx, &coll, 4, 2);
+
+  void* mhandle = nullptr;
+  void* ginHandle = nullptr;
+  ASSERT_EQ(plugin_.regMrSym(coll, reinterpret_cast<void*>(0x5000), 4096, 0, 0, &mhandle, &ginHandle), ncclSuccess);
+
+  ncclGinAnvilSdmaMemHandle devMh{};
+  ASSERT_EQ(hipMemcpy(&devMh, ginHandle, sizeof(devMh), hipMemcpyDeviceToHost), hipSuccess);
+  uintptr_t remoteVas[4] = {};
+  ASSERT_EQ(hipMemcpy(remoteVas, devMh.remote_vas, sizeof(remoteVas), hipMemcpyDeviceToHost), hipSuccess);
+  for (int pe = 0; pe < 4; pe++) EXPECT_EQ(remoteVas[pe], lsaSelf + (pe - 2) * stride) << "peer " << pe;
+
+  const ncclGinAnvilIpcBufEntry* table = nullptr;
+  int ipcCount = 0;
+  ncclGinAnvilIpcTableGetDevice(&table, &ipcCount);
+  ASSERT_EQ(ipcCount, 1);
+  ncclGinAnvilIpcBufEntry entry{};
+  ASSERT_EQ(hipMemcpy(&entry, table, sizeof(entry), hipMemcpyDeviceToHost), hipSuccess);
+  EXPECT_EQ(entry.local_base, lsaSelf);
+  for (int pe = 0; pe < 4; pe++) EXPECT_EQ(entry.remote_bases[pe], lsaSelf + (pe - 2) * stride) << "peer " << pe;
+
+  EXPECT_EQ(plugin_.deregMrSym(coll, mhandle), ncclSuccess);
+  plugin_.closeColl(coll);
+  plugin_.finalize(ictx);
+}
+
+// A GIN team covering the node fits the LSA domain, so the signal bind is accepted
+// even though the LSA team is narrower; the conn-check collectives still run over
+// the LSA team only (and skip, as the GIN team is wider than it).
+TEST_F(GinAnvilPluginTest, BindSignals_LsaTeamNarrowerThanDomain_BindUsesDomainConnCheckUsesTeam) {
+  int teamRanks[2];
+  setLsaTeamNarrowerThanDomain(mockComm_, teamRanks);
+  GinAnvilPluginStubs::SetBootstrapNranks(4);
+  void* ictx = nullptr;
+  initCtx(&ictx);
+  void* coll = nullptr;
+  connectColl(ictx, &coll, 4, 2);
+  ncclGinConfig_t cfg{};
+  cfg.nSignals = 4;
+  void* ginCtx = nullptr;
+  ncclNetDeviceHandle_v11_t* devHandle = nullptr;
+  ASSERT_EQ(plugin_.createContext(coll, &cfg, &ginCtx, &devHandle), ncclSuccess);
+
+  char arena[4096] = {};
+  EXPECT_EQ(ncclGinAnvilBindResourceWindowSignals(mockComm_.get(), arena, 0, 1, 4), ncclSuccess);
+  EXPECT_EQ(GinAnvilPluginStubs::GetLastIntraNodeAllGatherRank(), 0);
+  EXPECT_EQ(GinAnvilPluginStubs::GetLastIntraNodeAllGatherNranks(), 2);
+  EXPECT_EQ(GinAnvilPluginStubs::GetLastIntraNodeAllGatherRanks(), std::vector<int>({2, 3}));
+  EXPECT_EQ(GinAnvilPluginStubs::GetConnCheckWriteCalls(), 0);
+
+  stopGin(ictx, coll, ginCtx);
+}
+
+// AICOMRCCL-2739: GinMPIDeviceTests.CommDestroy_FreesAnvilInitContext asserts on
+// this count. closeColl is all the pre-fix ncclGinHostFinalize reached, so the
+// init context must stay live through it and be released only by finalize.
+TEST_F(GinAnvilPluginTest, LiveInitCtx_ReleasedByFinalizeNotCloseColl) {
+  const int before = ncclGinAnvilPluginTestLiveInitCtxCount();
+
+  void* ictx = nullptr;
+  initCtx(&ictx);
+  void* otherIctx = nullptr;
+  initCtx(&otherIctx);
+  EXPECT_EQ(ncclGinAnvilPluginTestLiveInitCtxCount(), before + 2);
+
+  void* coll = nullptr;
+  connectColl(ictx, &coll);
+  ASSERT_NE(coll, nullptr);
+  ASSERT_EQ(plugin_.closeColl(coll), ncclSuccess);
+  EXPECT_EQ(ncclGinAnvilPluginTestLiveInitCtxCount(), before + 2);
+
+  ASSERT_EQ(plugin_.finalize(ictx), ncclSuccess);
+  EXPECT_EQ(ncclGinAnvilPluginTestLiveInitCtxCount(), before + 1);
+  ASSERT_EQ(plugin_.finalize(otherIctx), ncclSuccess);
+  EXPECT_EQ(ncclGinAnvilPluginTestLiveInitCtxCount(), before);
+}
+
+TEST_F(GinAnvilPluginTest, LiveInitCtx_FailedInitAndNullFinalizeLeaveCountUnchanged) {
+  const int before = ncclGinAnvilPluginTestLiveInitCtxCount();
+
+  void* ictx = nullptr;
+  {
+    ScopedEnv ty("NCCL_GIN_TYPE", "4");
+    EXPECT_EQ(plugin_.init(&ictx, 0, nullptr), ncclInternalError);
+  }
+  GinAnvilPluginStubs::SetProbeResult(0);
+  EXPECT_EQ(plugin_.init(&ictx, 0, nullptr), ncclInternalError);
+  EXPECT_EQ(ictx, nullptr);
+  EXPECT_EQ(ncclGinAnvilPluginTestLiveInitCtxCount(), before);
+
+  EXPECT_EQ(plugin_.finalize(nullptr), ncclSuccess);
+  EXPECT_EQ(ncclGinAnvilPluginTestLiveInitCtxCount(), before);
 }
 
 }  // namespace RcclUnitTesting

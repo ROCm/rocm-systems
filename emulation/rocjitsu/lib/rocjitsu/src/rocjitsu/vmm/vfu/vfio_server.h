@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 /// @file vfio_server.h
-/// @brief Entry point that serves a PCI function to a VMM until interrupted.
+/// @brief Entry points that serve local PCI functions to a VMM until interrupted.
 ///
 /// @details This is the body of the CLI's vfio-user mode, kept out of the CLI so
 /// the front end stays a thin argument parser and so nothing outside this
@@ -10,7 +10,10 @@
 
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
 #include <string>
+#include <vector>
 
 namespace rocjitsu {
 
@@ -18,7 +21,7 @@ namespace rocjitsu {
 enum class ServerSignalAction {
   KeepServing,      ///< Nothing arrived, or nothing this server acts on.
   Stop,             ///< Shut down and exit.
-  DeliverInterrupt, ///< Ask the device to put an entry in its interrupt ring.
+  DeliverInterrupt, ///< Ask each served device to put an entry in its interrupt ring.
 };
 
 /// @brief Map a signal the server waits on to what it should do about it.
@@ -30,16 +33,38 @@ enum class ServerSignalAction {
 /// @returns What the loop should do next.
 [[nodiscard]] ServerSignalAction action_for_signal(int signal);
 
-/// @brief Serve a PCI function on @p socket_path until the process is signalled.
+/// @brief Serve one PCI function on @p socket_path until the process is signalled.
 /// @param[in] config_path Simulation config describing the GPU to present.
 /// @param[in] socket_path Filesystem path of the AF_UNIX socket to listen on.
 /// @param[in] ready_fd Optional pipe descriptor notified after the socket is ready.
 /// @returns A process exit status: zero on an orderly shutdown.
 /// @details Blocks. A VMM such as QEMU connects to the socket and presents the
-/// function to its guest as a real PCI device. Which GPU is presented comes from
-/// the config, so a different part is a different config file.
+/// function to its guest as a real PCI device. The config must contain one
+/// local GPU; use the socket-list overload for a multi-GPU node. The GPU
+/// dispatches as wide as the config resolves, as it would in launch mode.
 int run_vfio_server(const std::string &config_path, const std::string &socket_path,
-                    int ready_fd = -1);
+                    int ready_fd = -1, bool trace_fabric_effects = false);
+
+/// @brief Serve every local GPU in one node through its own PCI function.
+/// @param[in] config_path Simulation config describing the local GPU node.
+/// @param[in] socket_paths One AF_UNIX filesystem path per local GPU, in local
+/// GPU ordinal order. Paths must be nonempty, unique after lexical normalization,
+/// and short enough for sockaddr_un::sun_path.
+/// @param[in] ready_fd Optional pipe descriptor notified once every socket is ready.
+/// @returns A process exit status: zero on an orderly shutdown.
+/// @details Blocks. All functions share one simulation engine and one process
+/// lifetime. A permanently stopped function fails the multi-function session.
+/// SIGUSR1 requests an interrupt on every function in the group.
+///
+/// The CPU dispatch width the config resolves is applied only when
+/// @p socket_paths names a single function. Every GPU of a larger group
+/// dispatches serially whatever the config asks for: grouped functions copy
+/// guest memory through the serialized transport rather than through the
+/// windows mapped into this process, and dispatch workers queueing for
+/// serialized memory access were measured several times slower than serial
+/// dispatch. A config that sets a width above one is told so in a warning.
+int run_vfio_server(const std::string &config_path, const std::vector<std::string> &socket_paths,
+                    int ready_fd = -1, bool trace_fabric_effects = false);
 
 /// @brief Run the server and request a simulation failure after readiness.
 /// @details Test-only entry point for proving that an engine failure after the
@@ -47,5 +72,37 @@ int run_vfio_server(const std::string &config_path, const std::string &socket_pa
 int run_vfio_server_with_engine_exit_for_test(const std::string &config_path,
                                               const std::string &socket_path, int ready_fd,
                                               int exit_code);
+
+/// @brief Request a simulation failure after all node sockets are ready.
+/// @details Test-only equivalent of the socket-list server overload.
+int run_vfio_server_with_engine_exit_for_test(const std::string &config_path,
+                                              const std::vector<std::string> &socket_paths,
+                                              int ready_fd, int exit_code);
+
+/// @brief Fail serving-thread startup after the specified number of successful starts.
+/// @details Test-only entry point that substitutes EAGAIN for pthread_create on the selected
+/// worker, exercising native error propagation and cleanup through ServingThread::start().
+int run_vfio_server_with_serving_thread_failure_for_test(
+    const std::string &config_path, const std::vector<std::string> &socket_paths, int ready_fd,
+    std::size_t successful_threads);
+
+/// @brief Run the server and report the dispatch width each function ended up with.
+/// @param[in] config_path Simulation config describing the local GPU node.
+/// @param[in] socket_paths One AF_UNIX filesystem path per local GPU.
+/// @param[in] ready_fd Optional pipe descriptor notified once every socket is ready.
+/// @param[in] dispatch_fd Descriptor the widths are written to. It stays the
+/// caller's to close.
+/// @returns A process exit status: zero on an orderly shutdown.
+/// @details Test-only entry point. The width a served GPU dispatches at depends
+/// on how many functions the server presents, is decided while the server
+/// starts, and cannot be seen from outside the process. Before readiness is
+/// published this writes one native-endian uint32_t per local GPU to
+/// @p dispatch_fd, in local GPU ordinal order: the effective CPU dispatch width
+/// of the SoC behind that function. One more follows: how many dispatch
+/// workers this server has started, counting those of any pool built and then
+/// discarded. A server that fails to start writes fewer, or none.
+int run_vfio_server_reporting_dispatch_for_test(const std::string &config_path,
+                                                const std::vector<std::string> &socket_paths,
+                                                int ready_fd, int dispatch_fd);
 
 } // namespace rocjitsu

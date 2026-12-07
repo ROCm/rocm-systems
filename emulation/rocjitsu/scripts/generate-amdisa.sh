@@ -105,36 +105,71 @@ export PYTHONPATH="$rocjitsu/lib/python${PYTHONPATH:+:$PYTHONPATH}"
 log "Verify CDNA5 gfx1251 public provenance"
 "$python" "$cdna5_provenance_verifier" --manifest "$cdna5_provenance"
 
+# Generate and format in a private tree so byte-identical outputs retain their timestamps.
+# Keeping the tree under ROCjitsu also lets clang-format inherit the project style.
+stage="$(mktemp -d "$rocjitsu/.amdisa.XXXXXXXX")"
+trap 'rm -rf -- "$stage"' EXIT
+source_root="$rocjitsu/lib/rocjitsu/src"
+"$python" "$script_dir/amdisa-output.py" stage "$source_root" "$stage"
+
 log "Running amdisa generator"
 "$python" -m amdisa \
   "${isa_entries[@]}" \
+  --isa-additions "cdna1:$isa_xml/amdgpu_isa_cdna1_legacy_math.xml" \
+  --isa-additions "cdna1:$isa_xml/amdgpu_isa_cdna1_ds_src2.xml" \
+  --isa-additions "cdna2:$isa_xml/amdgpu_isa_cdna2_legacy_math.xml" \
+  --isa-additions "cdna3:$isa_xml/amdgpu_isa_cdna3_legacy_math.xml" \
+  --isa-additions "cdna4:$isa_xml/amdgpu_isa_cdna4_legacy_math.xml" \
+  --isa-additions "rdna2:$isa_xml/amdgpu_isa_rdna2_atc_probe.xml" \
+  --isa-additions "rdna4:$isa_xml/amdgpu_isa_rdna4_barrier_state.xml" \
   --isa-additions "cdna5:$cdna5_delta" \
   --isa-variants "cdna5:$cdna5_variants" \
-  --isa-output "$isa_out" \
-  --include-root "$rocjitsu/lib/rocjitsu/src" \
-  --dbt-output "$dbt_out"
-
-isa_rel="${isa_out#"$repo/"}"
-dbt_rel="${dbt_out#"$repo/"}"
+  --isa-output "$stage/${isa_out#"$source_root/"}" \
+  --regenerate-operations \
+  --include-root "$stage" \
+  --dbt-output "$stage/${dbt_out#"$source_root/"}"
 
 log "Formatting generated files"
-generated_files="$(
-  git -C "$repo" ls-files -mo --exclude-standard -- "$isa_rel" "$dbt_rel"
-)"
+# Compare raw output against the checked-out files before invoking the pinned hook.
+# The pre-commit file filters select supported C/C++ extensions.
+"$python" "$script_dir/amdisa-output.py" format "$source_root" "$stage" > "$stage/format-files"
 format_files=()
-if [[ -n "$generated_files" ]]; then
-  mapfile -t format_files <<<"$generated_files"
-fi
+while IFS= read -r -d '' staged; do
+  format_files+=("${staged#"$repo/"}")
+done < "$stage/format-files"
 if ((${#format_files[@]} > 0)); then
+  # Keep generated output braced even while the project style allows unbraced
+  # statements. Reuse the repository's clang-format revision and file filters.
+  format_config="$stage/format-config.yaml"
+  "$python" - "$repo/.pre-commit-config.yaml" "$format_config" <<'PY'
+from pathlib import Path
+import sys
+
+import yaml
+
+source, destination = map(Path, sys.argv[1:])
+config = yaml.safe_load(source.read_text())
+hook = next(
+    hook
+    for repository in config['repos']
+    for hook in repository['hooks']
+    if hook['id'] == 'clang-format'
+)
+hook['entry'] = 'clang-format -i'
+hook['args'] = ['--style={BasedOnStyle: InheritParentConfig, InsertBraces: true}']
+destination.write_text(yaml.safe_dump(config, sort_keys=False))
+PY
   (
     cd "$repo"
     # pre-commit exits nonzero when clang-format rewrites files. Run it again
     # to distinguish that expected first result from a persistent hook failure.
-    if ! "$pre_commit" run clang-format --files "${format_files[@]}"; then
+    if ! "$pre_commit" run --config "$format_config" clang-format --files "${format_files[@]}"; then
       log "Verifying files updated by clang-format"
-      "$pre_commit" run clang-format --files "${format_files[@]}"
+      "$pre_commit" run --config "$format_config" clang-format --files "${format_files[@]}"
     fi
   )
 else
   printf '  no changed generated files to format\n'
 fi
+
+"$python" "$script_dir/amdisa-output.py" publish "$source_root" "$stage"
