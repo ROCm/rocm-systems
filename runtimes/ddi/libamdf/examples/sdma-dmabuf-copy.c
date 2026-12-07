@@ -7,6 +7,7 @@
 #define _GNU_SOURCE
 #include <amdf/amdf.h>
 #include <amdf/gpu.h>
+#include "host-publication.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
@@ -463,8 +464,7 @@ static int run_sdma(struct workload *w) {
   uint64_t *read_index =
       (uint64_t *)(uintptr_t)w->transport.read_index_address;
   uint64_t *doorbell = (uint64_t *)(uintptr_t)w->transport.doorbell_address;
-  __atomic_store_n(write_index, sizeof(commands), __ATOMIC_RELEASE);
-  __atomic_store_n(doorbell, sizeof(commands), __ATOMIC_RELEASE);
+  publish_host_index(write_index, doorbell, sizeof(commands));
   const uint64_t begin = now_ns();
   while (__atomic_load_n(completion, __ATOMIC_ACQUIRE) != 1 ||
          __atomic_load_n(read_index, __ATOMIC_ACQUIRE) < sizeof(commands)) {
@@ -550,6 +550,7 @@ static int prepare(struct workload *w, amdf_native_lifetime_t lifetime) {
   INIT(w->transport, AMDF_STRUCTURE_TYPE_USER_QUEUE_MAPPING_INFO);
   CALL(w->api->user_queue_mapping_query_info(w->queue_mapping,
                                              &w->transport));
+  REQUIRE(w->transport.host_publish_executor == AMDF_CACHE_TRANSITION_EXECUTOR_NONE);
   REQUIRE(w->transport.format_features == w->format_features);
   return 0;
 }

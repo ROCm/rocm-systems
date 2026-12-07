@@ -8,6 +8,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include <amdf/amdf.h>
 #include <amdf/gpu.h>
+#include "host-publication.h"
 #include <inttypes.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -224,6 +225,7 @@ static int prepare(struct workload *w) {
   CALL(w->api->user_queue_map(w->queue, NULL, &w->mapping));
   INIT(w->transport, AMDF_STRUCTURE_TYPE_USER_QUEUE_MAPPING_INFO);
   CALL(w->api->user_queue_mapping_query_info(w->mapping, &w->transport));
+  REQUIRE(w->transport.host_publish_executor == AMDF_CACHE_TRANSITION_EXECUTOR_NONE);
   REQUIRE(w->transport.format_features == w->format_features);
   REQUIRE(w->transport.index_bits == 64 && w->transport.doorbell_bits == 64);
   REQUIRE(w->transport.ring_byte_length == queue.ring_byte_length);
@@ -278,8 +280,7 @@ static int run(struct workload *w) {
     memcpy(slot, commands, sizeof(commands));
     producer += sizeof(commands);
     w->in_flight = 1;
-    __atomic_store_n(write_index, producer, __ATOMIC_RELEASE);
-    __atomic_store_n(doorbell, producer, __ATOMIC_RELEASE);
+    publish_host_index(write_index, doorbell, producer);
     /* Completion grants host access to the payload; consumption grants reuse
      * of ring bytes. Both must be observed, and neither substitutes for the other. */
     unsigned polls = 0;

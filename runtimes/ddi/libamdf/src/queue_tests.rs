@@ -1039,7 +1039,10 @@ fn queue_extensions_reject_cycles_and_short_inputs_before_native_creation() {
                 scratch_service: None
             })
         ));
-        selection.next = (&raw const service).cast();
+        // Construct the back edge through the same pointer that selection
+        // retains, keeping its borrow valid while traversing the cycle.
+        let service_ptr = &raw mut service;
+        selection.next = service_ptr.cast_const().cast();
         assert!(matches!(
             selection::extensions((&raw const selection).cast()),
             Ok(selection::Extensions {
@@ -1047,7 +1050,7 @@ fn queue_extensions_reject_cycles_and_short_inputs_before_native_creation() {
                 scratch_service: Some(_)
             })
         ));
-        service.next = (&raw const selection).cast();
+        (*service_ptr).next = (&raw const selection).cast();
         assert!(matches!(
             selection::extensions((&raw const service).cast()),
             Err(INVALID)

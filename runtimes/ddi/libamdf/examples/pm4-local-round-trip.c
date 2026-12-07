@@ -7,6 +7,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include <amdf/amdf.h>
 #include <amdf/gpu.h>
+#include "host-publication.h"
 #include <inttypes.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -408,6 +409,7 @@ static int create_queue(struct workload *w) {
   CALL(w->api->user_queue_map(w->queue, NULL, &w->mapping));
   INIT(w->transport, AMDF_STRUCTURE_TYPE_USER_QUEUE_MAPPING_INFO);
   CALL(w->api->user_queue_mapping_query_info(w->mapping, &w->transport));
+  REQUIRE(w->transport.host_publish_executor == AMDF_CACHE_TRANSITION_EXECUTOR_NONE);
   REQUIRE(w->transport.command_type == AMDF_QUEUE_COMMAND_TYPE_GPU_PM4);
   REQUIRE(w->transport.format_version == AMDF_GPU_PM4_QUEUE_FORMAT_VERSION_1);
   REQUIRE(w->transport.format_features == w->format_features);
@@ -509,6 +511,27 @@ static void encode(uint32_t words[SLOT_WORDS], uint64_t source,
   while (used < SLOT_WORDS) words[used++] = 0;
 }
 
+/* Every batch starts at a confirmed writeback and is shorter than the ring.
+ * Completion alone does not establish that the native read index advanced. */
+static int wait_for_writeback(struct workload *w, uint64_t producer) {
+  const uint64_t mask = w->transport.ring_byte_length / 4 - 1;
+  const uint64_t *read_index =
+      (const uint64_t *)(uintptr_t)w->transport.read_index_address;
+  CALL(w->api->user_queue_wait_consumed(w->queue, producer,
+      timeout_ns, UINT64_C(10000000)));
+  REQUIRE((__atomic_load_n(read_index, __ATOMIC_ACQUIRE) & mask) ==
+          (producer & mask));
+  amdf_user_queue_status_t status;
+  INIT(status, AMDF_STRUCTURE_TYPE_USER_QUEUE_STATUS);
+  CALL(w->api->user_queue_query_status(w->queue, &status));
+  REQUIRE(status.state == AMDF_QUEUE_STATE_ACTIVE);
+  REQUIRE(status.terminal_status == AMDF_STATUS_OK);
+  REQUIRE(status.producer_index == producer);
+  REQUIRE(status.consumed_index == producer);
+  w->in_flight = 0;
+  return 0;
+}
+
 static int publish_and_wait(struct workload *w, uint64_t *producer,
                             const uint32_t words[SLOT_WORDS], uint32_t token) {
   uint64_t *write_index = (uint64_t *)(uintptr_t)w->transport.write_index_address;
@@ -520,8 +543,7 @@ static int publish_and_wait(struct workload *w, uint64_t *producer,
   memcpy(slot, words, sizeof(uint32_t[SLOT_WORDS]));
   *producer += SLOT_WORDS;
   w->in_flight = 1;
-  __atomic_store_n(write_index, *producer, __ATOMIC_RELEASE);
-  __atomic_store_n(doorbell, *producer, __ATOMIC_RELEASE);
+  publish_host_index(write_index, doorbell, *producer);
   const uint64_t begin = now_ns();
   unsigned polls = 0;
   while (__atomic_load_n(completion, __ATOMIC_ACQUIRE) != token) {
@@ -535,9 +557,30 @@ static int publish_and_wait(struct workload *w, uint64_t *producer,
     __asm__ __volatile__("pause");
 #endif
   }
-  CALL(w->api->user_queue_wait_consumed(w->queue, *producer,
-      timeout_ns, UINT64_C(10000000)));
-  w->in_flight = 0;
+  return wait_for_writeback(w, *producer);
+}
+
+/* Exercise both orders of the largest and smallest aligned publications.
+ * No packet straddles the end of the ring. */
+static int check_writeback_window(struct workload *w, uint64_t producer) {
+  const uint32_t capacity = (uint32_t)(w->transport.ring_byte_length / 4);
+  const uint32_t counts[] = {capacity - 8, 8, 8, capacity - 8};
+  uint64_t *write_index = (uint64_t *)(uintptr_t)w->transport.write_index_address;
+  uint64_t *doorbell = (uint64_t *)(uintptr_t)w->transport.doorbell_address;
+  uint32_t *ring = (uint32_t *)(uintptr_t)w->transport.ring_address;
+  REQUIRE((producer & (capacity - 1)) == 0);
+  for (size_t i = 0; i < sizeof(counts) / sizeof(counts[0]); ++i) {
+    uint32_t *slot = ring + (producer & (capacity - 1));
+    const uint32_t words = counts[i];
+    memset(slot, 0, words * sizeof(*slot));
+    slot[0] = pm4_header(0x10, words);
+    producer += words;
+    w->in_flight = 1;
+    publish_host_index(write_index, doorbell, producer);
+    REQUIRE(wait_for_writeback(w, producer) == 0);
+  }
+  printf("Verified PM4 writeback across two wraps with 8 and %u dwords\n",
+         capacity - 8);
   return 0;
 }
 
@@ -597,19 +640,12 @@ static int run(struct workload *w) {
     }
   }
   CALL(w->api->user_queue_wait_consumed(w->queue, producer, 0, 0));
-  amdf_user_queue_status_t status;
-  INIT(status, AMDF_STRUCTURE_TYPE_USER_QUEUE_STATUS);
-  CALL(w->api->user_queue_query_status(w->queue, &status));
-  REQUIRE(status.state == AMDF_QUEUE_STATE_ACTIVE);
-  REQUIRE(status.terminal_status == AMDF_STATUS_OK);
-  REQUIRE(status.producer_index == producer);
-  REQUIRE(status.consumed_index == producer);
   printf("Verified %u PM4 %s LOCAL copies%s and %" PRIu64
          " ring wraps\n", ITERATIONS,
          w->public_local ? "public" : "private",
          w->public_local ? " with CPU access" : "",
          producer / (w->transport.ring_byte_length / 4));
-  return 0;
+  return check_writeback_window(w, producer);
 }
 
 static int release_buffer(struct workload *w, struct buffer *buffer) {

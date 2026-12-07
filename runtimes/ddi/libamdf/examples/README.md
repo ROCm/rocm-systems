@@ -105,9 +105,17 @@ public path also verifies prospective and concrete directional cache pairs,
 reads PM4-written VRAM through a host mapping, and copies CPU-written VRAM
 with PM4. Both use explicit host cache transitions and conservative PM4 GCR
 barriers. Sixteen checked iterations and four or eight ring wraps passed in
-each driver context lifetime. Queue consumption and application completion are
-checked separately. This qualifies only one owner on GFX1201; LOCAL peers remain
-unqualified on this host.
+each driver context lifetime. Each copy checks its completion token, waits
+for consumption and compares the raw read position and reported indices
+with the expected producer. Two further wraps exercise 1,016 and 8 dword
+NOP batches in both orders on the 1,024 dword ring.
+
+These four runs passed on one GFX1201 owner. They exercise a producer that
+keeps every publication strictly less than one ring ahead of confirmed
+writeback. They do not establish a hardware bound on writeback latency.
+See the [direct PM4 limitation](../README.md) before reusing space based on
+completion alone. Repeat these tests on each deployment GPU, firmware and
+kernel combination. LOCAL peers need separate qualification.
 
 ## SDMA registered-host copy
 
