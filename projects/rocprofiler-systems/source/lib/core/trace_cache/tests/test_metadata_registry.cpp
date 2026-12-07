@@ -1,11 +1,13 @@
 // Copyright (c) Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+#include "common/delimit.hpp"
 #include "core/agent.hpp"
 #include "core/trace_cache/metadata_registry.hpp"
 
 #include <cstddef>
 #include <cstdint>
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include <optional>
 #include <rocprofiler-sdk/callback_tracing.h>
@@ -33,18 +35,6 @@ nic_row(std::size_t agent_type_index, std::uint64_t counter_id, std::string symb
     row.event_code       = counter_id;
     row.symbol           = std::move(symbol);
     return row;
-}
-
-std::size_t
-occurrences(std::string_view text, std::string_view needle)
-{
-    std::size_t count = 0;
-    for(auto pos = text.find(needle); pos != std::string_view::npos;
-        pos      = text.find(needle, pos + needle.size()))
-    {
-        ++count;
-    }
-    return count;
 }
 }  // namespace
 
@@ -144,10 +134,12 @@ TEST(nic_pmc_index_test, ignores_rows_of_other_agent_types)
 
     testing::internal::CaptureStdout();
     EXPECT_EQ(index.find(0, 0), nullptr);
-    const auto output = testing::internal::GetCapturedStdout();
+    const auto log_lines = delimit(testing::internal::GetCapturedStdout(), "\n");
 
-    EXPECT_EQ(occurrences(output, "no pmc_info for NIC agent 0, counter id 0"), 1U)
-        << output;
+    EXPECT_THAT(
+        log_lines,
+        testing::Contains(testing::HasSubstr("no pmc_info for NIC agent 0, counter id 0"))
+            .Times(1));
 }
 
 TEST(nic_pmc_index_test, logs_one_error_per_missing_counter)
@@ -158,12 +150,16 @@ TEST(nic_pmc_index_test, logs_one_error_per_missing_counter)
     EXPECT_EQ(index.find(0, k_missing_counter), nullptr);
     EXPECT_EQ(index.find(0, k_missing_counter), nullptr);
     EXPECT_EQ(index.find(1, 0), nullptr);
-    const auto output = testing::internal::GetCapturedStdout();
+    const auto log_lines = delimit(testing::internal::GetCapturedStdout(), "\n");
 
-    EXPECT_EQ(occurrences(output, "no pmc_info for NIC agent 0, counter id 9"), 1U)
-        << output;
-    EXPECT_EQ(occurrences(output, "no pmc_info for NIC agent 1, counter id 0"), 1U)
-        << output;
+    EXPECT_THAT(
+        log_lines,
+        testing::Contains(testing::HasSubstr("no pmc_info for NIC agent 0, counter id 9"))
+            .Times(1));
+    EXPECT_THAT(
+        log_lines,
+        testing::Contains(testing::HasSubstr("no pmc_info for NIC agent 1, counter id 0"))
+            .Times(1));
 }
 
 }  // namespace rocprofsys::trace_cache

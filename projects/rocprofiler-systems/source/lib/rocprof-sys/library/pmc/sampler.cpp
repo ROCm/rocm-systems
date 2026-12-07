@@ -21,6 +21,7 @@
 #if defined(ROCPROFSYS_BUILD_AINIC) && ROCPROFSYS_BUILD_AINIC == 1
 #    include "library/pmc/collectors/nic/cache_policy.hpp"
 #    include "library/pmc/collectors/nic/collector.hpp"
+#    include "library/pmc/collectors/nic/device.hpp"
 #endif
 
 #if defined(ROCPROFSYS_BUILD_HIPFILE)

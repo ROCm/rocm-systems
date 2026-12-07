@@ -58,7 +58,6 @@ struct sample
  */
 struct port_sample
 {
-    // NOLINTNEXTLINE(readability-identifier-naming): the trace cache reads this name
     static constexpr trace_cache::type_identifier_t type_identifier{
         trace_cache::type_identifier_t::nic_pmc_sample
     };
