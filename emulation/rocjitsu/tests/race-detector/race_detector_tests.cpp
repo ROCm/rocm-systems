@@ -2022,57 +2022,96 @@ TEST(RaceDetector, Dtl_AsyncPartialWaitCompletesTheOlder) {
   expectOneLdsRace(b, LdsRaceKind::Raw, /*addr=*/64, /*wave=*/0, /*lane=*/0);
 }
 
+/// A pending LDS access for a four-lane load to race with. The load's lanes
+/// write [64, 68), [72, 76), [80, 84) and [96, 100).
+struct LaneWriteCase {
+  const char *name;
+  bool pendingWrite; ///< The pending event is another async load; else a DS read.
+  int owner;         ///< The wave whose access is pending, or -1 for none.
+  int addr;
+  int bytes;
+  /// The {lane, byte} of each race the load reports, in order.
+  std::vector<std::pair<int, int>> races;
+};
+
+const std::vector<uint32_t> kLaneWriteAddresses{64, 72, 80, 96};
+constexpr uint64_t kLaneWriteExec = 0xF;
+
+const std::vector<LaneWriteCase> kLaneWriteCases{
+    {"nothing pending", false, -1, 0, 0, {}},
+    {"read under lane 2", false, 1, 80, 4, {{2, 80}}},
+    {"write under lane 3", true, 1, 96, 4, {{3, 96}}},
+    {"own async write under lane 1", true, 0, 72, 4, {{1, 72}}},
+    {"read of one byte of lane 0", false, 1, 67, 1, {{0, 67}}},
+    {"read spanning lanes 0 and 1", false, 1, 66, 8, {{0, 66}, {1, 72}}},
+    {"read in the gap after lane 0, same 16-byte chunk", false, 1, 68, 4, {}},
+    {"write in the gap after lane 2, same 16-byte chunk", true, 1, 84, 12, {}},
+    {"read in another chunk", false, 1, 128, 4, {}},
+};
+
+/// Issue the case's pending access.
+void issuePendingAccess(RaceTestBuilder &b, const LaneWriteCase &c) {
+  if (c.owner >= 0 && c.pendingWrite) {
+    b.asyncGlobalToLds(c.owner, {static_cast<uint32_t>(c.addr)}, c.bytes, /*exec=*/0x1);
+  } else if (c.owner >= 0) {
+    b.ldsRead(c.owner, /*lane=*/0, c.addr, c.bytes, /*vgprDst=*/0, /*byteMask=*/0xF, kDscnt);
+  }
+}
+
 TEST(RaceDetector, Dtl_InstructionWideCheckAgreesWithTheLaneChecks) {
   // RaceDetector::mayWriteConflict() over a load's merged lane ranges, asked
   // with an async load's two order classes, must say a direction can conflict
   // exactly when a lane's own check in that direction reports a race, so that
-  // a false answer can stand in for every lane's check. Lanes write [64, 68),
-  // [72, 76), [80, 84) and [96, 100).
-  const std::vector<uint32_t> addresses{64, 72, 80, 96};
-  constexpr uint64_t kExec = 0xF;
-  struct Case {
-    const char *name;
-    bool pendingWrite; ///< The pending event is another async load; else a DS read.
-    int owner;
-    int addr;
-    int bytes;
-    int races; ///< Lanes that report a race; the pending event overlaps each.
-    int lane;  ///< The first lane that reports one.
-  };
-  for (const Case &c : {
-           Case{"nothing pending", false, -1, 0, 0, 0, -1},
-           Case{"read under lane 2", false, 1, 80, 4, 1, 2},
-           Case{"write under lane 3", true, 1, 96, 4, 1, 3},
-           Case{"own async write under lane 1", true, 0, 72, 4, 1, 1},
-           Case{"read of one byte of lane 0", false, 1, 67, 1, 1, 0},
-           Case{"read spanning lanes 0 and 1", false, 1, 66, 8, 2, 0},
-           Case{"read in the gap after lane 0, same 16-byte chunk", false, 1, 68, 4, 0, -1},
-           Case{"write in the gap after lane 2, same 16-byte chunk", true, 1, 84, 12, 0, -1},
-           Case{"read in another chunk", false, 1, 128, 4, 0, -1},
-       }) {
+  // a false answer can stand in for every lane's check.
+  for (const LaneWriteCase &c : kLaneWriteCases) {
     SCOPED_TRACE(c.name);
     RaceTestBuilder b = makeAsyncDtlTest();
-    if (c.owner >= 0 && c.pendingWrite) {
-      b.asyncGlobalToLds(c.owner, {static_cast<uint32_t>(c.addr)}, c.bytes, /*exec=*/0x1);
-    } else if (c.owner >= 0) {
-      b.ldsRead(c.owner, /*lane=*/0, c.addr, c.bytes, /*vgprDst=*/0, /*byteMask=*/0xF, kDscnt);
-    }
+    issuePendingAccess(b, c);
     ASSERT_EQ(b.raceCount(), 0);
 
-    const IntervalSet intervals = b.directToLdsIntervals(addresses, /*bytesPerLane=*/4, kExec);
+    const IntervalSet intervals =
+        b.directToLdsIntervals(kLaneWriteAddresses, /*bytesPerLane=*/4, kLaneWriteExec);
     const RaceDetector::WriteConflicts conflicts = b.detector().mayWriteConflict(
         intervals, WaveId{0}, MemoryOrderClass::ASYNC_LOAD, MemoryOrderClass::UNORDERED);
-    EXPECT_EQ(conflicts.withReads, c.races != 0 && !c.pendingWrite);
-    EXPECT_EQ(conflicts.withWrites, c.races != 0 && c.pendingWrite);
+    EXPECT_EQ(conflicts.withReads, !c.races.empty() && !c.pendingWrite);
+    EXPECT_EQ(conflicts.withWrites, !c.races.empty() && c.pendingWrite);
 
-    b.asyncGlobalToLds(/*wave=*/0, addresses, /*bytesPerLane=*/4, kExec);
-    ASSERT_EQ(b.raceCount(), c.races);
-    if (c.races != 0) {
-      EXPECT_EQ(b.violations().front().lane, c.lane);
-      EXPECT_EQ(ldsRaceKind(b, b.violations().front()),
-                c.pendingWrite ? LdsRaceKind::Waw : LdsRaceKind::War);
+    b.asyncGlobalToLds(/*wave=*/0, kLaneWriteAddresses, /*bytesPerLane=*/4, kLaneWriteExec);
+    std::vector<std::pair<int, int>> races;
+    for (const RaceViolation &violation : b.violations()) {
+      races.emplace_back(violation.lane, violation.index);
+      EXPECT_EQ(violation.space, RaceViolation::Space::LDS);
+      EXPECT_EQ(violation.wave, 0);
+      EXPECT_EQ(ldsRaceKind(b, violation), c.pendingWrite ? LdsRaceKind::Waw : LdsRaceKind::War);
     }
+    EXPECT_EQ(races, c.races);
   }
+}
+
+TEST(RaceDetector, Dtl_LaneWritesCheckEveryLanesReadsBeforeAnyLanesWrites) {
+  // A pending write under lane 1 and a pending read under lane 3. The read
+  // conflict is raised first although its lane is the later one, so the one
+  // conflict the plugin reports for the instruction is the write-after-read.
+  RaceTestBuilder b = makeAsyncDtlTest();
+  b.asyncGlobalToLds(/*wave=*/1, /*ldsAddrs=*/{72}, /*bytesPerLane=*/4, /*exec=*/0x1);
+  b.ldsRead(/*wave=*/1, /*lane=*/0, /*addr=*/96, /*bytes=*/4, /*vgprDst=*/0, /*byteMask=*/0xF,
+            kDscnt);
+  ASSERT_EQ(b.raceCount(), 0);
+
+  const RaceDetector::WriteConflicts conflicts = b.detector().mayWriteConflict(
+      b.directToLdsIntervals(kLaneWriteAddresses, /*bytesPerLane=*/4, kLaneWriteExec), WaveId{0},
+      MemoryOrderClass::ASYNC_LOAD, MemoryOrderClass::UNORDERED);
+  EXPECT_TRUE(conflicts.withReads);
+  EXPECT_TRUE(conflicts.withWrites);
+
+  b.asyncGlobalToLds(/*wave=*/0, kLaneWriteAddresses, /*bytesPerLane=*/4, kLaneWriteExec);
+  ASSERT_EQ(b.raceCount(), 2);
+  EXPECT_EQ(b.violations()[0].lane, 3);
+  EXPECT_EQ(b.violations()[0].index, 96);
+  EXPECT_EQ(ldsRaceKind(b, b.violations()[0]), LdsRaceKind::War);
+  EXPECT_EQ(b.violations()[1].lane, 1);
+  EXPECT_EQ(b.violations()[1].index, 72);
+  EXPECT_EQ(ldsRaceKind(b, b.violations()[1]), LdsRaceKind::Waw);
 }
 
 TEST(RaceDetector, Dtl_InstructionWideCheckFollowsLdsWaw) {
