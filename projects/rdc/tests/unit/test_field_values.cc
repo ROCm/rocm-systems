@@ -29,6 +29,7 @@ THE SOFTWARE.
 
 #include <gtest/gtest.h>
 #include <stdlib.h>
+#include <sys/capability.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -56,6 +57,23 @@ THE SOFTWARE.
 #include "rdc_lib/impl/SmiUtils.h"
 
 extern char** environ;
+
+// ModifyCapability() (common/rdc_capabilities.cc, compiled into this test) calls libcap's
+// cap_set_proc() through this wrapper (the test links with --wrap=cap_set_proc). With
+// g_fail_drop set, it fails the next call that clears CAP_DAC_OVERRIDE from the effective
+// set, as a failed drop of the capability would.
+extern "C" int __real_cap_set_proc(cap_t caps);
+static bool g_fail_drop = false;
+extern "C" int __wrap_cap_set_proc(cap_t caps) {
+  cap_flag_value_t effective = CAP_SET;
+  if (g_fail_drop && cap_get_flag(caps, CAP_DAC_OVERRIDE, CAP_EFFECTIVE, &effective) == 0 &&
+      effective == CAP_CLEAR) {
+    g_fail_drop = false;
+    errno = EPERM;
+    return -1;
+  }
+  return __real_cap_set_proc(caps);
+}
 
 namespace {
 
@@ -756,8 +774,28 @@ TEST(Counters, ACounterThatFailsToStartIsReleased) {
                 EXPECT_EQ(fetcher.acquire_smi_handle({0, field}), RDC_ST_UNKNOWN_ERROR);
               }
               EXPECT_EQ(calls(log, "amdsmi_gpu_create_counter"), 2);
+              EXPECT_EQ(calls(log, "amdsmi_gpu_control_counter"), 2);  // the starts, no stop
               EXPECT_EQ(calls(log, "amdsmi_gpu_destroy_counter"), 2);
             });
+  unlink(log.c_str());
+}
+
+// A counter that starts while RDC cannot drop CAP_DAC_OVERRIDE again is stopped and destroyed:
+// the watch fails and keeps no handle of it.
+TEST(Counters, ACounterThatStartsWithoutTheCapabilityDropIsReleased) {
+  if (!can_start_counters()) {
+    GTEST_SKIP() << "starting an event counter takes CAP_DAC_OVERRIDE";
+  }
+  const std::string log = arm_path("drop_log");
+  unlink(log.c_str());
+  with_fake({{"RDC_FAKE_LOG", log}}, [&log](RdcMetricFetcherImpl& fetcher) {
+    g_fail_drop = true;
+    EXPECT_EQ(fetcher.acquire_smi_handle({0, RDC_EVNT_XGMI_0_THRPUT}), RDC_ST_PERM_ERROR);
+    EXPECT_FALSE(g_fail_drop) << "no drop of the capability failed";
+    EXPECT_EQ(calls(log, "amdsmi_gpu_create_counter"), 1);
+    EXPECT_EQ(calls(log, "amdsmi_gpu_control_counter"), 2);  // the start and the stop
+    EXPECT_EQ(calls(log, "amdsmi_gpu_destroy_counter"), 1);
+  });
   unlink(log.c_str());
 }
 
@@ -783,6 +821,39 @@ TEST(Counters, ACounterThatFailsToStopIsReleased) {
             });
   unlink(armed.c_str());
   unlink(log.c_str());
+}
+
+// The unwatch of a counter reports the stop's failure, else the destroy's.
+TEST(Counters, AnUnwatchReportsTheStopBeforeTheDestroy) {
+  if (!can_start_counters()) {
+    GTEST_SKIP() << "starting an event counter takes CAP_DAC_OVERRIDE";
+  }
+  const std::string stop = "amdsmi_gpu_control_counter=AMDSMI_STATUS_UNKNOWN_ERROR";
+  const std::string destroy = "amdsmi_gpu_destroy_counter=AMDSMI_STATUS_NOT_SUPPORTED";
+  const struct {
+    const char* what;
+    std::string rules;
+    rdc_status_t expected;
+  } cases[] = {
+      {"the stop and the destroy fail", stop + "," + destroy, RDC_ST_UNKNOWN_ERROR},
+      {"the destroy fails", destroy, RDC_ST_NOT_SUPPORTED},
+  };
+  for (const auto& c : cases) {
+    SCOPED_TRACE(c.what);
+    const std::string armed = arm_path("release_arm");
+    const std::string log = arm_path("release_log");
+    unlink(armed.c_str());
+    unlink(log.c_str());
+    with_fake({{"RDC_FAKE_ARM", armed}, {"RDC_FAKE_LOG", log}, {"RDC_FAKE_FAIL", c.rules}},
+              [&armed, &log, &c](RdcMetricFetcherImpl& fetcher) {
+                ASSERT_EQ(fetcher.acquire_smi_handle({0, RDC_EVNT_XGMI_0_THRPUT}), RDC_ST_OK);
+                arm(armed);
+                EXPECT_EQ(fetcher.delete_smi_handle({0, RDC_EVNT_XGMI_0_THRPUT}), c.expected);
+                EXPECT_EQ(calls(log, "amdsmi_gpu_destroy_counter"), 1);
+              });
+    unlink(armed.c_str());
+    unlink(log.c_str());
+  }
 }
 
 // A counter read that fails gives no value: not the previous reading, nor what the read left
