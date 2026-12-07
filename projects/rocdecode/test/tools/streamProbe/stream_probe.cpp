@@ -23,8 +23,8 @@ THE SOFTWARE.
 // stream_probe: run only the rocDecode parser over video streams and report, per stream,
 // what the decoder would be asked to do. It finds conformance streams that exercise
 // particular decoder paths, for example:
-//   - streams that reconfigure the decoder: more than one sequence callback, with or without
-//     a coded size or display area change;
+//   - streams whose format changes mid-stream (format_changes, broken down by parameter) and, of
+//     those, the ones that make RocVideoDecoder call rocDecReconfigureDecoder (decoder_reconfigs);
 //   - AV1 streams decoded with film grain into a separate output surface
 //     (current_display_picture differs from curr_pic_idx).
 // No decoder is created and nothing is decoded, so it does not use the GPU.
