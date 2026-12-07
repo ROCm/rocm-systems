@@ -877,6 +877,45 @@ TEST_F(RasPeersMicrotest, HandlePeersUpdateEchoesLocalStateWhenHashesStillDiffer
   EXPECT_EQ(0, ncclSocketsCompare(&g_enqueuedMsgs[0].msg->peersUpdate.peers[0].addr, &self));
 }
 
+// Sender lists itself dead; the fake frees its conn and socket like rasConnDisconnect(), so ASan flags later use.
+TEST_F(RasPeersMicrotest, HandlePeersUpdateFromNewlyDeadSenderDoesNotTouchItsFreedConnection) {
+  const ncclSocketAddress self = MakeIpv4("10.0.0.1", 1);
+  const ncclSocketAddress sender = MakeIpv4("10.0.0.2", 2);
+  const ncclSocketAddress other = MakeIpv4("10.0.0.3", 3);
+  SetPeers({MakePeer(self, 1), MakePeer(sender, 2), MakePeer(other, 3)}, 0);
+  rasConnection* conn = AddConnection(sender);
+  rasConnection* otherConn = AddConnection(other);
+  AddLinkConn(&rasNextLink, otherConn, rasPeerFind(&other));
+  g_rasConnDisconnect = [](const ncclSocketAddress* addr) {
+    g_disconnectedAddrs.push_back(*addr);
+    for (auto it = g_connections.begin(); it != g_connections.end(); ++it) {
+      if (ncclSocketsCompare(&(*it)->addr, addr) == 0) {
+        free((*it)->sock);
+        free(*it);
+        g_connections.erase(it);
+        return;
+      }
+    }
+  };
+  // A deadPeersHash different from ours makes the handler merge the incoming dead peers (marking
+  // the sender dead); with the differing peersHash, the pre-fix code would then echo our state
+  // back on the freed conn.
+  auto msg = MakePeersUpdate({}, {sender}, 1234, 5678);
+  const rasConnection* freedConn = conn;
+
+  ASSERT_EQ(ncclSuccess, rasMsgHandlePeersUpdate(msg.get(), conn->sock));
+  EXPECT_EQ(1, nRasDeadPeers);
+  EXPECT_TRUE(rasPeerIsDead(&sender));
+  ASSERT_EQ(1u, g_disconnectedAddrs.size());
+  EXPECT_EQ(0, ncclSocketsCompare(&g_disconnectedAddrs[0], &sender));
+  bool propagated = false;
+  for (const EnqueuedMsg& entry : g_enqueuedMsgs) {
+    EXPECT_NE(freedConn, entry.conn) << "message queued on the dead sender's freed connection";
+    propagated |= entry.conn == otherConn && entry.msg->peersUpdate.nDeadPeers == 1;
+  }
+  EXPECT_TRUE(propagated) << "the sender's death did not reach the remaining RAS link";
+}
+
 TEST_F(RasPeersMicrotest, LinkCalculatePeerMovesByDirectionAndSkipsDeadPeers) {
   const rasPeerInfo a = MakePeer(MakeIpv4("10.0.0.1", 1), 1);
   const rasPeerInfo b = MakePeer(MakeIpv4("10.0.0.2", 1), 2);

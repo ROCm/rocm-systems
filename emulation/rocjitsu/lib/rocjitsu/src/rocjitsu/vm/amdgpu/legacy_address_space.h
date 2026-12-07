@@ -292,10 +292,7 @@ public:
   private:
     friend class LegacyAddressSpace;
 
-    explicit PageTableRequestGuard(std::shared_ptr<util::DistributedSharedMutex> mutex)
-        : mutex_(std::move(mutex)),
-          lock_(mutex_ ? std::shared_lock(*mutex_)
-                       : std::shared_lock<util::DistributedSharedMutex>{}) {}
+    explicit PageTableRequestGuard(util::DistributedSharedMutex &mutex) : lock_(mutex) {}
 
     void bind(LegacyPageTable *page_table, util::DistributedSharedMutex *page_table_mutex,
               const uint64_t *generation, uint64_t registry_generation,
@@ -361,6 +358,24 @@ public:
     return util::Result::success();
   }
 
+  /// @brief Lock the expected request mutex and revalidate its registration.
+  /// @pre Its owner must outlive the returned guard.
+  PageTableRequestGuard borrow_page_table_request(uint32_t vmid,
+                                                  util::DistributedSharedMutex &expected) const {
+    if (vmid == 0) {
+      return {};
+    }
+    PageTableRequestGuard guard(expected);
+    std::shared_lock lock(vmid_mutex_);
+    auto it = vmid_table_.find(vmid);
+    if (it == vmid_table_.end() || it->second.request_mutex.get() != &expected) {
+      return {};
+    }
+    guard.bind(it->second.page_table, it->second.mutex, it->second.generation,
+               vmid_registry_generation_, it->second.page_table_cache_state.get());
+    return guard;
+  }
+
   /// @brief Stabilize a registered process's page table for one MTYPE lookup.
   /// @details Page-table mutations take the exclusive side of this lease before
   /// the ordinary page-table lock. Callers must release the lease before a
@@ -371,16 +386,10 @@ public:
       return {};
     }
     if (expected) {
-      // The caller retains this owner beyond its outer operation lock. Refuse
-      // replacement rather than acquiring/destroying an unknown mutex owner.
-      PageTableRequestGuard guard(expected);
-      std::shared_lock lock(vmid_mutex_);
-      auto it = vmid_table_.find(vmid);
-      if (it == vmid_table_.end() || it->second.request_mutex != expected) {
-        return {};
+      auto guard = borrow_page_table_request(vmid, *expected);
+      if (guard.owns_lock()) {
+        guard.mutex_ = expected;
       }
-      guard.bind(it->second.page_table, it->second.mutex, it->second.generation,
-                 vmid_registry_generation_, it->second.page_table_cache_state.get());
       return guard;
     }
     while (true) {
@@ -394,12 +403,9 @@ public:
         request_mutex = it->second.request_mutex;
       }
 
-      PageTableRequestGuard guard(request_mutex);
-      std::shared_lock lock(vmid_mutex_);
-      auto it = vmid_table_.find(vmid);
-      if (it != vmid_table_.end() && it->second.request_mutex == request_mutex) {
-        guard.bind(it->second.page_table, it->second.mutex, it->second.generation,
-                   vmid_registry_generation_, it->second.page_table_cache_state.get());
+      auto guard = borrow_page_table_request(vmid, *request_mutex);
+      if (guard.owns_lock()) {
+        guard.mutex_ = std::move(request_mutex);
         return guard;
       }
     }
@@ -470,8 +476,8 @@ public:
   /// the access in one of these.
   class FaultScope {
   public:
-    FaultScope() : start_(tls_identity_faults) {}
-    [[nodiscard]] bool observed() const { return tls_identity_faults != start_; }
+    FaultScope() : start_(thread_faults_.identity_faults) {}
+    [[nodiscard]] bool observed() const { return thread_faults_.identity_faults != start_; }
 
   private:
     uint64_t start_;
@@ -869,7 +875,7 @@ public:
         return false;
       }
     }
-    auto request = acquire_page_table_request(vmid, expected);
+    auto request = borrow_page_table_request(vmid, *expected);
     if (!request.owns_lock()) {
       return false;
     }
@@ -919,6 +925,12 @@ public:
     return true;
   }
 
+  /// Read ordinary UC dwords in order under one copied PTE and mapping lease.
+  [[nodiscard]] VmAccessOutcome
+  try_read_local_uc_words(uint64_t address, std::span<uint32_t> dst, uint32_t vmid,
+                          Mtype instruction_mtype, const VmLocalGrantView &grant,
+                          const std::function<void(uint64_t)> &count_word) const;
+
   /// @brief Copy private UC RAM under one live admission without allocation.
   /// Exactly one extent is required: adjacent or overlapping extents can change
   /// original dword fault boundaries even when their host bytes are contiguous.
@@ -929,7 +941,7 @@ public:
         dst.size() > PAGE_SIZE - (addr & PAGE_MASK)) {
       return false;
     }
-    auto request = acquire_page_table_request(vmid, expected);
+    auto request = borrow_page_table_request(vmid, *expected);
     if (!request.owns_lock()) {
       return false;
     }
@@ -1046,9 +1058,9 @@ public:
   [[nodiscard]] AccessOutcome read_block_exact(uint64_t addr, std::span<uint8_t> dst,
                                                uint32_t vmid = 0) const {
     const FaultDispatch fault_dispatch(*this);
-    const uint64_t clipped_before = tls_clipped_accesses;
+    const uint64_t clipped_before = thread_faults_.clipped_accesses;
     const AccessOutcome outcome = read_block(addr, dst, vmid);
-    if (outcome == AccessOutcome::Faulted || tls_clipped_accesses == clipped_before) {
+    if (outcome == AccessOutcome::Faulted || thread_faults_.clipped_accesses == clipped_before) {
       return outcome;
     }
     note_rejected_identity_access(addr, vmid);
@@ -1950,16 +1962,106 @@ private:
   // A racing registration can miss that wake; bounded timed retries are
   // required for progress. Notification-only protocols elsewhere cannot
   // replace their ordering with this best-effort hint without timed retries.
-  using BackingStripeLock = util::ConditionalWakeSpinlock<HostFutexParking<>>;
-  static_assert(sizeof(BackingStripeLock) == 2 * sizeof(uint32_t));
-  static auto &backing_atomic_mutexes() {
-    struct alignas(64) Stripe {
-      BackingStripeLock mutex;
-    };
-    static_assert(sizeof(Stripe) == 64);
-    static std::array<Stripe, kBackingAtomicLockStripes> mutexes;
-    return mutexes;
-  }
+  using BackingLock = util::ConditionalWakeSpinlock<HostFutexParking<>>;
+  static_assert(sizeof(BackingLock) == 2 * sizeof(uint32_t));
+
+  // Cold stripes use one lock. If a reader contends, it enables separate
+  // reader locks until the next write. Only the primary owner changes modes.
+  class alignas(64) BackingStripeLock {
+  public:
+    static BackingStripeLock &at(size_t index) {
+      static BackingStripeLock stripes[kBackingAtomicLockStripes];
+      return stripes[index];
+    }
+
+    void lock() noexcept {
+      primary_.lock();
+      drain_readers(/*wait=*/true);
+    }
+
+    bool try_lock() noexcept {
+      if (!primary_.try_lock()) {
+        return false;
+      }
+      if (drain_readers(/*wait=*/false)) {
+        return true;
+      }
+      primary_.unlock();
+      return false;
+    }
+
+    void unlock() noexcept { primary_.unlock(); }
+
+    [[nodiscard]] std::unique_lock<BackingLock> lock_copy(bool write) {
+      if (write) {
+        lock();
+        return {primary_, std::adopt_lock};
+      }
+      if (sharing_.load(std::memory_order_relaxed)) {
+        static std::atomic<unsigned> next{0};
+        static thread_local const unsigned shard =
+            next.fetch_add(1, std::memory_order_relaxed) % kReaderShards;
+        std::unique_lock reader(reader_lock(shard));
+        if (sharing_.load(std::memory_order_acquire)) {
+          return reader;
+        }
+      }
+      if (primary_.try_lock()) {
+        return {primary_, std::adopt_lock};
+      }
+      return lock_contended_reader();
+    }
+
+  private:
+    friend class LegacyAddressSpaceTestAccess;
+
+    [[nodiscard]] std::unique_lock<BackingLock> lock_contended_reader() {
+      std::unique_lock primary(primary_);
+      // Publish earlier exclusive updates to readers entering on a shard.
+      sharing_.store(true, std::memory_order_release);
+      return primary;
+    }
+
+    bool drain_readers(bool wait) noexcept {
+      if (!sharing_.load(std::memory_order_relaxed)) {
+        return true;
+      }
+      sharing_.store(false, std::memory_order_relaxed);
+      // Ownership of each shard waits for earlier readers. Its release
+      // publishes the closed gate to later entrants, who must then either
+      // take the primary lock or observe a subsequent reopening.
+      for (unsigned i = 0; i < kReaderShards; ++i) {
+        auto &reader = reader_lock(i);
+        if (wait) {
+          reader.lock();
+        } else if (!reader.try_lock()) {
+          sharing_.store(true, std::memory_order_release);
+          return false;
+        }
+        reader.unlock();
+      }
+      return true;
+    }
+
+    // A cache line holds locks for adjacent stripes of one shard. Different
+    // shards never modify the same line. Only at() constructs stripes.
+    BackingStripeLock() = default;
+    static constexpr unsigned kReaderShards = 32;
+    static constexpr size_t kStripesPerLine = 64 / sizeof(BackingLock);
+    static_assert(kBackingAtomicLockStripes % kStripesPerLine == 0);
+
+    BackingLock &reader_lock(unsigned shard) {
+      struct alignas(64) Line {
+        BackingLock locks[kStripesPerLine];
+      };
+      static Line readers[kBackingAtomicLockStripes / kStripesPerLine][kReaderShards];
+      const size_t stripe = static_cast<size_t>(this - &at(0));
+      return readers[stripe / kStripesPerLine][shard].locks[stripe % kStripesPerLine];
+    }
+
+    BackingLock primary_;
+    std::atomic<bool> sharing_{false};
+  };
 
   static size_t backing_atomic_mutex_index(uintptr_t key) {
     key >>= kBackingAtomicGranuleShift;
@@ -1969,7 +2071,7 @@ private:
   }
 
   static BackingStripeLock &backing_atomic_mutex_at(size_t index) {
-    return backing_atomic_mutexes()[index].mutex;
+    return BackingStripeLock::at(index);
   }
 
   struct BackingKeyRange {
@@ -2013,11 +2115,15 @@ private:
     const auto first = reinterpret_cast<uintptr_t>(host);
     const auto last = first + size - 1;
     const auto first_key = backing_key(first);
-    // File-backed offsets and host pointers have the same page alignment.
+    const auto first_index = backing_atomic_mutex_index(first_key);
+    // All key namespaces preserve the offset within a host granule.
+    // Most transfers need only one stripe, including aligned full lines.
+    if (((first ^ last) >> kBackingAtomicGranuleShift) == 0) {
+      return {first_index, first_index};
+    }
     // A transfer crossing host pages may reach two unrelated mappings.
     const auto last_key =
         ((first ^ last) & ~uintptr_t{PAGE_MASK}) == 0 ? first_key + size - 1 : backing_key(last);
-    const auto first_index = backing_atomic_mutex_index(first_key);
     const auto last_index = backing_atomic_mutex_index(last_key);
     return {std::min(first_index, last_index), std::max(first_index, last_index)};
   }
@@ -2039,10 +2145,10 @@ private:
     }
     if (size == transactions_.chunk_size(address, size)) {
       const auto [first, last] = backing_copy_stripes(host, size, host_backing_key);
-      std::lock_guard first_lock(backing_atomic_mutex_at(first));
-      std::unique_lock<BackingStripeLock> last_lock;
+      auto first_lock = backing_atomic_mutex_at(first).lock_copy(into_memory);
+      std::unique_lock<BackingLock> last_lock;
       if (last != first) {
-        last_lock = std::unique_lock(backing_atomic_mutex_at(last));
+        last_lock = backing_atomic_mutex_at(last).lock_copy(into_memory);
       }
       const auto copy = [&] {
         if (into_memory) {
@@ -2062,8 +2168,8 @@ private:
 
   // Lock owners outlive a recovered host fault on the guarded copy path.
   void copy_backing_transactions(uint64_t address, uint8_t *host, void *local, size_t size,
-                                 bool into_memory, std::unique_lock<BackingStripeLock> &first_lock,
-                                 std::unique_lock<BackingStripeLock> &last_lock) const {
+                                 bool into_memory, std::unique_lock<BackingLock> &first_lock,
+                                 std::unique_lock<BackingLock> &last_lock) const {
     // The caller's mapping lease keeps each identity range valid throughout
     // the copy. Apply its mask at each address so the fallback wraps at
     // host-page boundaries.
@@ -2084,9 +2190,9 @@ private:
       auto *target = host + copied;
       auto *value = static_cast<uint8_t *>(local) + copied;
       const auto [first, last] = backing_copy_stripes(target, chunk, backing_key);
-      first_lock = std::unique_lock(backing_atomic_mutex_at(first));
+      first_lock = backing_atomic_mutex_at(first).lock_copy(into_memory);
       if (last != first) {
-        last_lock = std::unique_lock(backing_atomic_mutex_at(last));
+        last_lock = backing_atomic_mutex_at(last).lock_copy(into_memory);
       }
       if (into_memory) {
         std::memcpy(target, value, chunk);
@@ -2102,8 +2208,8 @@ private:
   template <bool Guarded>
   RJ_NOINLINE bool copy_backing_bulk(uint64_t address, uint8_t *host, void *local, size_t size,
                                      bool into_memory) const {
-    std::unique_lock<BackingStripeLock> first_lock;
-    std::unique_lock<BackingStripeLock> last_lock;
+    std::unique_lock<BackingLock> first_lock;
+    std::unique_lock<BackingLock> last_lock;
     const auto copy = [&] {
       copy_backing_transactions(address, host, local, size, into_memory, first_lock, last_lock);
     };
@@ -2862,8 +2968,8 @@ private:
                                                ~static_cast<uintptr_t>(PAGE_MASK));
     __tsan_acquire(host_page);
 #endif
-    std::unique_lock<BackingStripeLock> first_lock;
-    std::unique_lock<BackingStripeLock> last_lock;
+    std::unique_lock<BackingLock> first_lock;
+    std::unique_lock<BackingLock> last_lock;
     copy_backing_transactions(address, host, local, size, false, first_lock, last_lock);
 #if defined(RJ_GPU_MEMORY_WITH_TSAN)
     __tsan_release(host_page);
@@ -2877,8 +2983,8 @@ private:
                            size_t row_bytes, std::span<uint8_t *const> hosts,
                            std::span<std::byte> dst) const {
     volatile size_t completed = 0;
-    std::unique_lock<BackingStripeLock> first_lock;
-    std::unique_lock<BackingStripeLock> last_lock;
+    std::unique_lock<BackingLock> first_lock;
+    std::unique_lock<BackingLock> last_lock;
 #if defined(RJ_GPU_MEMORY_WITH_TSAN)
     // The page acquired for the row in flight, kept in memory so that a
     // recovered fault can still release it.
@@ -3200,7 +3306,7 @@ private:
 
   void note_clipped_mapped_access(const char *operation, uint64_t addr, size_t size,
                                   uint32_t vmid) const {
-    ++tls_clipped_accesses;
+    ++thread_faults_.clipped_accesses;
     const uint64_t count = clipped_mapped_accesses_.fetch_add(1, std::memory_order_relaxed) + 1;
     util::Logger::vm("GPU memory ", operation, " clipped: addr=0x", std::hex, addr, std::dec,
                      " size=", size, " vmid=", vmid, " count=", count);
@@ -3220,18 +3326,19 @@ private:
     explicit FaultDispatch(const LegacyAddressSpace &memory) : memory_(memory) {}
     FaultDispatch(const FaultDispatch &) = delete;
     FaultDispatch &operator=(const FaultDispatch &) = delete;
-    ~FaultDispatch() { memory_.deliver_pending_fault(); }
+    ~FaultDispatch() {
+      if (thread_faults_.pending.armed) [[unlikely]] {
+        memory_.deliver_pending_fault();
+      }
+    }
 
   private:
     const LegacyAddressSpace &memory_;
   };
 
-  void deliver_pending_fault() const {
-    if (!tls_pending_fault.armed) {
-      return;
-    }
-    const PendingFault pending = tls_pending_fault;
-    tls_pending_fault.armed = false;
+  RJ_NOINLINE void deliver_pending_fault() const {
+    const PendingFault pending = thread_faults_.pending;
+    thread_faults_.pending.armed = false;
     if (pending.vmid == 0) {
       return;
     }
@@ -3255,7 +3362,7 @@ private:
   /// a wait on a completion signal that is never written.
   void note_rejected_identity_access(uint64_t addr, uint32_t vmid,
                                      MemoryFaultCause cause = MemoryFaultCause::NotPresent) const {
-    ++tls_identity_faults;
+    ++thread_faults_.identity_faults;
     const uint64_t count = rejected_identity_accesses_.fetch_add(1, std::memory_order_relaxed) + 1;
     // One bad address is rarely reached once: a wave re-executing the access
     // that produced it, across every lane, turns an unconditional warning into
@@ -3281,7 +3388,7 @@ private:
     if (vmid == 0) {
       return;
     }
-    tls_pending_fault = {true, addr, vmid, cause};
+    thread_faults_.pending = {true, addr, vmid, cause};
   }
 
   /// @brief Walk a VMID page table with a generation-keyed thread-local cache.
@@ -3326,8 +3433,7 @@ private:
       LegacyPageTable *page_table = cache.page_table;
       util::DistributedSharedMutex *page_table_mutex = cache.mutex;
       const uint64_t *generation_ptr = cache.generation_ptr;
-      std::shared_ptr<LegacyPageTableCacheState> page_table_cache_state =
-          cache.page_table_cache_state;
+      std::shared_ptr<LegacyPageTableCacheState> page_table_cache_state;
       if (!cached_table) {
         auto vmid_entry = vmid_table_.find(vmid);
         if (vmid_entry == vmid_table_.end()) {
@@ -3339,35 +3445,38 @@ private:
         page_table_mutex = vmid_entry->second.mutex;
         generation_ptr = vmid_entry->second.generation;
         page_table_cache_state = vmid_entry->second.page_table_cache_state;
+      } else if constexpr (kCheckAsanBacking) {
+        // Keep a separate owner across the unlocked allocator query below.
+        page_table_cache_state = cache.page_table_cache_state;
       }
 
       std::shared_lock page_table_lock(*page_table_mutex);
       uint64_t generation = generation_ptr ? *generation_ptr : 0;
-      auto publish_cache = [&](bool found, LegacyPageTableEntry pte) {
-        cache = {
-            .memory = this,
-            .memory_instance = instance_id_,
-            .vmid = vmid,
-            .registry_generation = registry_generation,
-            .page_key = page_key,
-            .generation = generation,
-            .found = found,
-            .pte = std::move(pte),
-            .page_table = page_table,
-            .mutex = page_table_mutex,
-            .generation_ptr = generation_ptr,
-            .page_table_cache_state = page_table_cache_state,
-            .page_table_cache_generation =
-                page_table_cache_state ? page_table_cache_state->generation() : 0,
-        };
+      auto publish_cache = [&](bool found) {
+        // A refill under both locks can keep the registration and admission
+        // state already owned by this slot.
+        if (!cached_table || kCheckAsanBacking) {
+          cache.memory = this;
+          cache.memory_instance = instance_id_;
+          cache.vmid = vmid;
+          cache.registry_generation = registry_generation;
+          cache.page_table = page_table;
+          cache.mutex = page_table_mutex;
+          cache.generation_ptr = generation_ptr;
+          cache.page_table_cache_state = std::move(page_table_cache_state);
+        }
+        cache.page_key = page_key;
+        cache.generation = generation;
+        cache.found = found;
+        cache.page_table_cache_generation =
+            cache.page_table_cache_state ? cache.page_table_cache_state->generation() : 0;
       };
       const bool cached_page = allow_cache_hit && cached_table && generation_ptr &&
                                cache.generation == generation && cache.page_key == page_key;
       if (cached_page) {
         // A no-op mutation revokes admissions without changing the PTE. Renew
         // the copied entry's admission generation while both locks are held.
-        cache.page_table_cache_generation =
-            page_table_cache_state ? page_table_cache_state->generation() : 0;
+        publish_cache(cache.found);
         if (cache.found) {
           return fn(&cache.pte);
         }
@@ -3379,18 +3488,16 @@ private:
 
       auto it = page_table->find(page_key);
       if (it == page_table->end()) {
-        publish_cache(false, {});
+        cache.pte = {};
+        publish_cache(false);
         // A miss exposes no page-table storage. Release this lock before a
         // passthrough callback performs any ASan allocator query.
         page_table_lock.unlock();
         vmid_lock.unlock();
         return fn(nullptr);
       }
-      const auto &[candidate_mtype, candidate_host_extents] = it->second;
-      LegacyPageTableEntry candidate;
-      candidate.mtype = candidate_mtype;
-      candidate.host_extents = candidate_host_extents;
 #if defined(RJ_GPU_MEMORY_WITH_ASAN)
+      LegacyPageTableEntry candidate = it->second;
       const LegacyPageTableEntry raw_pte = candidate;
       // AMD's ASan address lookup may consult ROCr for device allocations.
       // Drop the page-table lock around that external query, then validate the
@@ -3448,7 +3555,8 @@ private:
         // Preserve mapped-page identity while preventing access through bounds
         // that could not be validated under continuous remapping.
         if (it == page_table->end()) {
-          publish_cache(false, {});
+          cache.pte = {};
+          publish_cache(false);
           page_table_lock.unlock();
           vmid_lock.unlock();
           return fn(nullptr);
@@ -3472,8 +3580,14 @@ private:
         cache = {};
         return fn(&candidate);
       }
+      cache.pte = std::move(candidate);
+#else
+      // Reuse the extent buffer. Finish any allocation before replacing the
+      // old slot's policy or page identity.
+      cache.pte.host_extents = it->second.host_extents;
+      cache.pte.mtype = it->second.mtype;
 #endif
-      publish_cache(true, std::move(candidate));
+      publish_cache(true);
       return fn(&cache.pte);
     }
   }
@@ -3689,6 +3803,20 @@ private:
     bool policy_fault = false;
     const bool copied =
         with_page_mapping(addr, vmid, [&](const LegacyPageTableEntry *pte, IdentityPage page) {
+          // One complete page proves both the translation boundary and
+          // coverage. Keep reads staged and guarded under the mapping lease.
+          if constexpr (!IntoMemory) {
+            if (pte && pte->host_extents.size() == 1) {
+              const auto &extent = pte->host_extents.front();
+              if (extent.gpu_page_offset == 0 && extent.host_backed_bytes == PAGE_SIZE &&
+                  extent.host_ptr) {
+                const auto mapping_lease = rocjitsu::host_mapping_lock().lock_shared();
+                auto *host = extent.host_ptr + (addr & PAGE_MASK);
+                return addressable_prefix(host, chunk) == chunk &&
+                       copy_backing_span(addr, 0, host, copy_bytes, chunk, vmid, false);
+              }
+            }
+          }
           // A sub-page extent is a hard translation boundary even when another
           // adjacent extent could satisfy the strict transport's coverage test.
           if (pte && mapped_translation_policy(addr, *pte).contiguous_bytes < chunk) {
@@ -3726,6 +3854,38 @@ private:
     return with_page_mapping(addr, vmid, [&](const LegacyPageTableEntry *pte, IdentityPage page) {
       return copy_resolved_span(addr, bytes, size, vmid, into_memory, pte, page);
     });
+  }
+
+  // Both the mapped-PTE admission and host mapping lease cover this copy.
+  bool copy_backing_span(uint64_t addr, size_t offset, uint8_t *host, void *bytes, size_t size,
+                         uint32_t vmid, bool into_memory) const {
+#if defined(RJ_GPU_MEMORY_WITH_TSAN)
+    constexpr uintptr_t kHostPageMask = PAGE_SIZE - 1;
+    const uintptr_t begin =
+        reinterpret_cast<uintptr_t>(host) & ~static_cast<uintptr_t>(kHostPageMask);
+    const uintptr_t end =
+        (reinterpret_cast<uintptr_t>(host) + size - 1) & ~static_cast<uintptr_t>(kHostPageMask);
+    for (uintptr_t host_page = begin;; host_page += PAGE_SIZE) {
+      __tsan_acquire(reinterpret_cast<void *>(host_page));
+      if (host_page == end) {
+        break;
+      }
+    }
+#endif
+    if (!copy_backing_bytes(addr + offset, host, static_cast<uint8_t *>(bytes) + offset, size,
+                            into_memory)) {
+      note_rejected_identity_access(addr, vmid, guarded_fault_cause());
+      return false;
+    }
+#if defined(RJ_GPU_MEMORY_WITH_TSAN)
+    for (uintptr_t host_page = begin;; host_page += PAGE_SIZE) {
+      __tsan_release(reinterpret_cast<void *>(host_page));
+      if (host_page == end) {
+        break;
+      }
+    }
+#endif
+    return true;
   }
 
   // The caller owns the mapped-PTE admission. No pointer or guard escapes.
@@ -3809,33 +3969,10 @@ private:
         }
       }
       for (const Span &span : spans) {
-#if defined(RJ_GPU_MEMORY_WITH_TSAN)
-        constexpr uintptr_t kHostPageMask = PAGE_SIZE - 1;
-        const uintptr_t begin =
-            reinterpret_cast<uintptr_t>(span.host_ptr) & ~static_cast<uintptr_t>(kHostPageMask);
-        const uintptr_t end = (reinterpret_cast<uintptr_t>(span.host_ptr) + span.size - 1) &
-                              ~static_cast<uintptr_t>(kHostPageMask);
-        for (uintptr_t host_page = begin;; host_page += PAGE_SIZE) {
-          __tsan_acquire(reinterpret_cast<void *>(host_page));
-          if (host_page == end) {
-            break;
-          }
-        }
-#endif
-        if (!copy_backing_bytes(addr + span.value_offset, span.host_ptr,
-                                static_cast<uint8_t *>(bytes) + span.value_offset, span.size,
-                                into_memory)) {
-          note_rejected_identity_access(addr, vmid, guarded_fault_cause());
+        if (!copy_backing_span(addr, span.value_offset, span.host_ptr, bytes, span.size, vmid,
+                               into_memory)) {
           return false;
         }
-#if defined(RJ_GPU_MEMORY_WITH_TSAN)
-        for (uintptr_t host_page = begin;; host_page += PAGE_SIZE) {
-          __tsan_release(reinterpret_cast<void *>(host_page));
-          if (host_page == end) {
-            break;
-          }
-        }
-#endif
       }
       return true;
     }
@@ -4023,10 +4160,14 @@ private:
 #endif
   mutable std::atomic<uint64_t> clipped_mapped_accesses_{0};
   mutable std::atomic<uint64_t> rejected_identity_accesses_{0};
-  inline static thread_local uint64_t tls_identity_faults = 0;
-  inline static thread_local uint64_t tls_clipped_accesses = 0;
-
-  inline static thread_local PendingFault tls_pending_fault{};
+  // A transfer checks both fault counts and pending delivery. Keep them
+  // together so those checks can share a thread-local address lookup.
+  struct ThreadFaultState {
+    uint64_t identity_faults;
+    uint64_t clipped_accesses;
+    PendingFault pending;
+  };
+  inline static constinit thread_local ThreadFaultState thread_faults_{};
 };
 
 inline void LegacyAddressSpace::report_vm_fault(uint32_t vmid, uint64_t addr,

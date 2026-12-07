@@ -1139,6 +1139,21 @@ TEST(BinaryTranslatorE2E, LegacyCacheAtomicAddRequiresSemanticExpansion) {
       << diagnostics;
 }
 
+TEST(BinaryTranslatorE2E, Gfx950L2WritebackToGfx1100RequiresSemanticExpansion) {
+  // BUFFER_GL1_INV cannot publish dirty L2 bytes for BUFFER_WBL2.
+  const auto wb = cdna4::build_mubuf(cdna4::kBufferWbl2Mubuf);
+  const auto image =
+      make_minimal_amdgpu_elf_with_descriptor_after_text({wb[0], wb[1], 0xbf810000u});
+  AmdGpuCodeObject source(image.data(), image.size());
+  ASSERT_TRUE(source.is_valid());
+  BinaryTranslator translator(rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Rdna3);
+  const auto result = translator.translate(source);
+  EXPECT_FALSE(result.ok());
+  EXPECT_EQ(result.elf_bytes, image);
+  EXPECT_TRUE(has_error_containing(result, DiagnosticKind::ExpandMissing,
+                                   "no expansion rule is implemented"));
+}
+
 TEST(BinaryTranslatorE2E, Gfx950CacheAtomicAddToGfx1100RequiresSemanticExpansion) {
   // MI350X L2 F32 ADD keeps input denormals (0x00000001 + 0x00000001 = 0x00000002);
   // the RDNA3 L2 F32 ADD policy flushes them to zero, so direct substitution is refused.

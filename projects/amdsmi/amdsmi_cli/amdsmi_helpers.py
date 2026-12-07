@@ -1009,6 +1009,60 @@ class AMDSMIHelpers:
             amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_NOT_FOUND
         )
 
+    # amdgpu pm_dev_attr capability bit (enum amdgpu_pm_dev_attr): this device
+    # is the baseboard/system metrics manager. Keep the bit numbering in sync
+    # with kPmDevAttrNodeManager in src/amd_smi/amd_smi.cc.
+    PM_DEV_ATTR_SYS_METRICS_MANAGER = 1 << 1
+
+    def get_pm_dev_attr(self, device_handle):
+        """Read a device's pm_dev_attr capability bitmask from sysfs.
+
+        Args:
+            device_handle: Device handle to query
+        Returns:
+            int: pm_dev_attr bitmask, or None when unavailable (older ASICs)
+        """
+        try:
+            enumeration_info = amdsmi_interface.amdsmi_get_gpu_enumeration_info(device_handle)
+            drm_card = enumeration_info.get("drm_card")
+            if not isinstance(drm_card, int):
+                return None
+            pm_dev_attr_path = f"/sys/class/drm/card{drm_card}/device/pm_dev_attr"
+            with open(pm_dev_attr_path, "r", encoding="utf-8") as attr_file:
+                return int(attr_file.read().strip(), 0)
+        except (amdsmi_exception.AmdSmiLibraryException, OSError, ValueError) as e:
+            logging.debug(f"Unable to read pm_dev_attr: {e}")
+            return None
+
+    def get_baseboard_device_handle(self):
+        """Get the device handle that owns baseboard telemetry.
+
+        Newer ASICs mark the owner via the pm_dev_attr SYS_METRICS_MANAGER bit;
+        older ASICs do not expose pm_dev_attr and fall back to the OAM ID 0 device.
+
+        Args:
+            None
+        Returns:
+            device_handle: The device handle that owns baseboard telemetry
+        Raises:
+            AmdSmiLibraryException: If the operation fails or no matching handle is found
+        """
+        saw_pm_dev_attr = False
+        for device_handle in amdsmi_interface.amdsmi_get_processor_handles():
+            pm_dev_attr = self.get_pm_dev_attr(device_handle)
+            if pm_dev_attr is None:
+                continue
+            saw_pm_dev_attr = True
+            if pm_dev_attr & self.PM_DEV_ATTR_SYS_METRICS_MANAGER:
+                return device_handle
+        if saw_pm_dev_attr:
+            # pm_dev_attr is supported but no device owns baseboard telemetry;
+            # NOT_SUPPORTED matches amdsmi_get_node_handle() for this case
+            raise amdsmi_exception.AmdSmiLibraryException(
+                amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_NOT_SUPPORTED
+            )
+        return self.get_oam_0_device_handle()
+
     def run_device_subcommand(self, subcommand, args, **device_kwarg):
         """Run one device's subcommand as part of a multi-device loop.
 
@@ -3486,6 +3540,15 @@ class AMDSMIHelpers:
             amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_IBC_HSC,
             amdsmi_interface.AmdSmiTemperatureType.BASEBOARD_IBC,
         ]
+
+        # Newer ASICs mark the baseboard telemetry owner via pm_dev_attr; skip
+        # devices that don't own it. Older ASICs (no pm_dev_attr) probe as before.
+        pm_dev_attr = self.get_pm_dev_attr(device_handle)
+        if pm_dev_attr is not None and not pm_dev_attr & self.PM_DEV_ATTR_SYS_METRICS_MANAGER:
+            return {
+                temp_type.name.replace("BASEBOARD_", ""): "N/A"
+                for temp_type in base_board_temp_types
+            }
 
         for temp_type in base_board_temp_types:
             type_name = temp_type.name.replace("BASEBOARD_", "")
