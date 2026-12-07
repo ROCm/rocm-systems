@@ -523,7 +523,17 @@ rdc_status_t RdcEmbeddedHandler::rdc_policy_unregister(rdc_gpu_group_t group_id)
 
 // Health API
 rdc_status_t RdcEmbeddedHandler::rdc_health_set(rdc_gpu_group_t group_id, unsigned int components) {
+  // As rdc.h says, 0 clears the group's setting. It was refused.
   if (0 == components) {
+    return watch_table_->rdc_health_clear(group_id);
+  }
+  // A bit that names no component is refused before the group's setting is replaced. With a
+  // known bit, it was kept and reported by rdc_health_get(); without one, the call cleared the
+  // setting and then failed.
+  constexpr unsigned int kComponents = RDC_HEALTH_WATCH_PCIE | RDC_HEALTH_WATCH_XGMI |
+                                       RDC_HEALTH_WATCH_MEM | RDC_HEALTH_WATCH_EEPROM |
+                                       RDC_HEALTH_WATCH_THERMAL | RDC_HEALTH_WATCH_POWER;
+  if ((components & ~kComponents) != 0) {
     return RDC_ST_BAD_PARAMETER;
   }
 

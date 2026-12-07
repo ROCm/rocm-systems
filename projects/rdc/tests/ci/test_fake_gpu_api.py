@@ -91,6 +91,69 @@ def test_all_gpu_group_is_not_created_without_a_gpu(tools, tmp_path, gpu):
 
 
 RDC_ST_NOT_FOUND = 6
+RDC_ST_BAD_PARAMETER = 5
+
+# rdc_health_set() through embedded RDC on a group of GPU 0 with each components value of
+# argv[2] (comma-separated), each followed by rdc_health_get(). Prints [set status, get
+# status, components] for each.
+_HEALTH_SET = r"""
+import ctypes, json, sys
+lib = ctypes.CDLL(sys.argv[1])
+lib.rdc_health_set.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32]
+lib.rdc_health_get.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32)]
+def call(name, *args):
+    st = getattr(lib, name)(*args)
+    if st != 0:
+        sys.exit(f"{name} returned {st}")
+handle, group = ctypes.c_void_p(), ctypes.c_uint32()
+call("rdc_init", ctypes.c_uint64(0))
+call("rdc_start_embedded", 0, ctypes.byref(handle))
+call("rdc_group_gpu_create", handle, 1, b"health", ctypes.byref(group))  # RDC_GROUP_EMPTY
+call("rdc_group_gpu_add", handle, group, 0)
+out = []
+for components in (int(c, 0) for c in sys.argv[2].split(",")):
+    status = lib.rdc_health_set(handle, group, components)
+    got = ctypes.c_uint32(0xDEAD)
+    out.append([status, lib.rdc_health_get(handle, group, ctypes.byref(got)), got.value])
+call("rdc_stop_embedded", handle)
+call("rdc_shutdown")
+print(json.dumps(out))
+"""
+
+
+def test_health_set_clears_with_no_component_and_refuses_unknown_bits(tools):
+    """rdc_health_set() refused 0, which rdc.h says clears the setting. It kept a bit that
+    names no component next to a known one, and, without a known one, cleared the setting
+    and then failed."""
+    bootstrap = _first_file(os.path.join(PREFIX, "lib", "librdc_bootstrap.so"))
+    if bootstrap is None:
+        _missing("librdc_bootstrap.so")
+    env = dict(os.environ, LD_PRELOAD=tools[2], RDC_FAKE_GPUS=str(NUM_GPUS))
+    thermal, power, unknown = 0x10, 0x20, 0x80
+    values = [thermal, unknown, thermal | unknown, 0xFFFFFFFF, power, 0, 0]
+    try:
+        r = subprocess.run(
+            [sys.executable, "-c", _HEALTH_SET, bootstrap, ",".join(map(hex, values))],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60 * FACTOR,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("health child hung (killed)")
+    assert r.returncode == 0, f"health child exited {r.returncode}\n{r.stdout}{r.stderr[-3000:]}"
+    got = json.loads(r.stdout.strip().splitlines()[-1])
+    want = [
+        [0, 0, thermal],
+        [RDC_ST_BAD_PARAMETER, 0, thermal],
+        [RDC_ST_BAD_PARAMETER, 0, thermal],
+        [RDC_ST_BAD_PARAMETER, 0, thermal],
+        [0, 0, power],
+        [0, 0, 0],
+        [RDC_ST_NOT_FOUND, 0, 0],  # as rdc_health_clear() of a group without a setting
+    ]
+    assert got == want, got
+
 
 # dynolog's partition discovery through embedded RDC (RdcWrapper::listPartitionIds_() in
 # dynolog/src/gpumon/amd/RdcWrapper.cpp): the partition instances gN.0 to gN.(count - 1) of

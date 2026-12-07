@@ -57,6 +57,8 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 - `rdc_diagnostic_run()` and `rdc_test_case_run()` with `rdcd` no longer crash when `config` is NULL.
 
+- **`rdc_health_set()` clears the health watch when it gets no component, and refuses a bit that names no component**. It refused 0, which `rdc.h` documents as the way to clear the watch. A bit that names no component was kept and reported, or, without a known bit, the call cleared the existing watch and failed. It now returns `RDC_ST_BAD_PARAMETER` and leaves the watch as it was.
+
 - `rdci health -s` on a GPU group that does not exist no longer leaves an unused field group in rdcd. Repeated failures filled the field group table, and commands that need a new field group, such as `rdci dmon`, then failed until rdcd was restarted.
 
 - `rdc_status_string()` now describes `RDC_ST_DISABLED_MODULE`. It returned "Unknown", so the rdcd log reported a disabled module as an unknown error.
