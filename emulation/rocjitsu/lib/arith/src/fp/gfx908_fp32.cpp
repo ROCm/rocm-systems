@@ -13,6 +13,7 @@
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_fp.h"
 #include "rj_arith/detail/rj_arith_register.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <stdint.h>
 
@@ -98,8 +99,7 @@ int run32(uint64_t flags, uint32_t exec_mask, uint64_t modifiers, uint32_t *cons
                                                 trapsts, write_mask);
                        });
   }
-  const uint64_t numeric_flags =
-      resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  const uint64_t numeric_flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if ((flags & RJ_ARITH_SEMANTICS_MASK) != RJ_ARITH_SEMANTICS_COMPATIBILITY) {
     const int error = numeric<Multiply, 32>(numeric_flags, exec_mask, modifiers, d, a, b);
     if (!error) {
@@ -138,8 +138,7 @@ int run32(uint64_t flags, uint32_t exec_mask, uint64_t modifiers, uint32_t *cons
 template <bool Multiply>
 int run64(uint64_t flags, uint64_t exec_mask, uint64_t modifiers, uint32_t *const *d,
           const uint32_t *const *a, const uint32_t *const *b, uint32_t *trapsts) {
-  const uint64_t numeric_flags =
-      resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  const uint64_t numeric_flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if ((flags & RJ_ARITH_SEMANTICS_MASK) != RJ_ARITH_SEMANTICS_COMPATIBILITY) {
     return numeric<Multiply, 64>(numeric_flags, exec_mask, modifiers, d, a, b);
   }
@@ -168,7 +167,7 @@ int run64(uint64_t flags, uint64_t exec_mask, uint64_t modifiers, uint32_t *cons
     write_mask |= uint64_t(half_write_mask) << (half * 32);
   }
   const uint32_t *source = results;
-  const uint64_t copy_flags = flags & (RJ_ARITH_CPU_MASK | RJ_ARITH_CPU_FEATURES_MASK);
+  const uint64_t copy_flags = flags & (RJ_CPU_LEVEL_MASK | RJ_CPU_FEATURES_MASK);
   if (int error = rj_arith_v_mov_b32_w64(copy_flags, write_mask, 0, d, &source)) {
     return error;
   }

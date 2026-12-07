@@ -254,7 +254,7 @@ TEST(FpRoundF64, DirectedRounding) {
   using namespace rocjitsu::arith::test;
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_COMPATIBILITY,
-                               RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS}) {
+                               RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
       for (uint64_t rounding :
            {uint64_t(0), RJ_ARITH_FP_ROUND_UP, RJ_ARITH_FP_ROUND_DOWN, RJ_ARITH_FP_ROUND_ZERO}) {
         SCOPED_TRACE(::testing::Message() << cpu << '/' << semantics << '/' << rounding);

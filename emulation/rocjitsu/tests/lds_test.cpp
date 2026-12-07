@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "rocjitsu/vm/amdgpu/lds.h"
+#include "rocjitsu/vm/amdgpu/lds_allocation.h"
 
 #include <gtest/gtest.h>
 
@@ -11,6 +12,14 @@
 namespace {
 
 using rocjitsu::amdgpu::Lds;
+
+TEST(LdsTest, RetainedRangeContainsOnlyCompleteRequestedElements) {
+  constexpr auto range = rocjitsu::amdgpu::LdsAllocationRange::from_size(64, 16);
+  EXPECT_EQ(range.retained_bytes(64, 3, 4), 0u);
+  EXPECT_EQ(range.retained_bytes(64, 6, 4), 4u);
+  EXPECT_EQ(range.retained_bytes(75, 8, 4), 4u);
+  EXPECT_EQ(range.retained_bytes(75, 8, 1), 5u);
+}
 
 TEST(LdsTest, ConstructionKeepsLogicalCapacityUnmaterialized) {
   Lds lds(320);
@@ -49,6 +58,30 @@ TEST(LdsTest, ReadsAcrossBackingBoundaryPreserveImplicitZeros) {
                                      static_cast<uint32_t>(bytes.size()));
   EXPECT_EQ(bytes, (std::array<uint8_t, 4>{0xAB, 0, 0, 0}));
   EXPECT_EQ(lds.materialized_size_bytes(), boundary);
+}
+
+TEST(LdsTest, DenseTransfersRejectAnyLaneOutsideTheWindowOrMaterializedPrefix) {
+  Lds lds(64);
+  lds.materialize_range(0, 128);
+  const uint64_t boundary = lds.materialized_size_bytes();
+  ASSERT_LT(boundary, lds.size_bytes());
+  std::array<uint64_t, 32> addresses;
+  std::array<uint8_t, 64> bytes;
+  bytes.fill(0x5a);
+  const auto original = bytes;
+  for (size_t lane = 0; lane < addresses.size(); ++lane) {
+    addresses[lane] = 64 + lane * 2;
+  }
+  for (uint64_t invalid : {uint64_t{63}, boundary - 1, UINT64_MAX}) {
+    addresses[17] = invalid;
+    EXPECT_FALSE(lds.try_dense_transfer(addresses, 2, 64, lds.size_bytes(), bytes.data(), nullptr));
+    EXPECT_EQ(bytes, original);
+    EXPECT_FALSE(lds.try_dense_transfer(addresses, 2, 64, lds.size_bytes(), nullptr, bytes.data()));
+    EXPECT_EQ(lds.materialized_size_bytes(), boundary);
+    for (uint32_t address = 64; address < 128; address += 2) {
+      EXPECT_EQ(lds.read16(address), 0u);
+    }
+  }
 }
 
 TEST(LdsTest, VectorAccessesCrossBackingBoundaryLazily) {

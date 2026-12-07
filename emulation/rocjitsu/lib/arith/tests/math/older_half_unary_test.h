@@ -38,8 +38,8 @@ template <int Lanes, class Call> void check_older_half_unary(Call call, int op) 
       const auto exec_mask = WaveMask<Lanes>(0x8000000380000005ULL);
       const int error = call(cpu | semantics, exec_mask, RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_D,
                              &d, &a, &status);
-      const bool strict = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||
-                          semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL;
+      const bool strict = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+                          semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
       EXPECT_EQ(error == RJ_ARITH_SUCCESS, !strict);
       for (int lane = 0; lane < Lanes; ++lane) {
         const uint32_t want = !strict && ((exec_mask >> lane) & 1)
@@ -47,7 +47,7 @@ template <int Lanes, class Call> void check_older_half_unary(Call call, int op) 
                                   : original[lane];
         // This target's unqualified fallback has Loose's numerical contract too.
         const bool loose = semantics == RJ_ARITH_SEMANTICS_LOOSE ||
-                           semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE;
+                           semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT;
         if (loose && ((exec_mask >> lane) & 1)) {
           EXPECT_EQ(data[lane] & 0xffffU, original[lane] & 0xffffU);
           expect_f32(std::bit_cast<uint32_t>(f16_value(uint16_t(data[lane] >> 16))),

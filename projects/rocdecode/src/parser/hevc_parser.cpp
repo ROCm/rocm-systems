@@ -91,28 +91,25 @@ rocDecStatus HevcVideoParser::ParseVideoData(RocdecSourceDataPacket *p_data) {
             SendSeiMsgPayload();
         }
 
-        // Error handling: if there is no slice data, return gracefully.
-        if (num_slices_ == 0) {
-            FunctionExitLog(g_rocdec_logger);
-            return ROCDEC_SUCCESS;
-        }
-
-        // Decode the picture
-        if (SendPicForDecode() != PARSER_OK) {
-            ErrorLog(g_rocdec_logger, ROCDEC_STR("Failed to decode!"));
-            FunctionExitLog(g_rocdec_logger);
-            return ROCDEC_RUNTIME_ERROR;
-        }
-
-        // Output decoded pictures from DPB if any are ready
-        if (pfn_display_picture_cb_ && num_output_pics_ > 0) {
-            if (OutputDecodedPictures(false) != PARSER_OK) {
+        // Error handling: if there is no slice data, skip decoding but still honor end of stream below.
+        if (num_slices_ > 0) {
+            // Decode the picture
+            if (SendPicForDecode() != PARSER_OK) {
+                ErrorLog(g_rocdec_logger, ROCDEC_STR("Failed to decode!"));
                 FunctionExitLog(g_rocdec_logger);
                 return ROCDEC_RUNTIME_ERROR;
             }
-        }
 
-        pic_count_++;
+            // Output decoded pictures from DPB if any are ready
+            if (pfn_display_picture_cb_ && num_output_pics_ > 0) {
+                if (OutputDecodedPictures(false) != PARSER_OK) {
+                    FunctionExitLog(g_rocdec_logger);
+                    return ROCDEC_RUNTIME_ERROR;
+                }
+            }
+
+            pic_count_++;
+        }
     } else if (!(p_data->flags & ROCDEC_PKT_ENDOFSTREAM)) {
         // If no payload and EOS is not set, treated as invalid.
         FunctionExitLog(g_rocdec_logger);
@@ -276,7 +273,7 @@ int HevcVideoParser::SendPicForDecode() {
     dec_pic_params_.pic_width = sps_ptr->pic_width_in_luma_samples;
     dec_pic_params_.pic_height = sps_ptr->pic_height_in_luma_samples;
     dec_pic_params_.curr_pic_idx = curr_pic_info_.dec_buf_idx;
-    dec_pic_params_.field_pic_flag = sps_ptr->profile_tier_level.general_interlaced_source_flag;
+    dec_pic_params_.field_pic_flag = 0; // For now. Need to parse VUI/SEI pic_timing()
     dec_pic_params_.bottom_field_flag = 0; // For now. Need to parse VUI/SEI pic_timing()
     dec_pic_params_.second_field = 0; // For now. Need to parse VUI/SEI pic_timing()
 
@@ -1439,6 +1436,8 @@ ParserResult HevcVideoParser::ParseVps(uint8_t *nalu, size_t size) {
             CHECK_ALLOWED_RANGE("hrd_layer_set_idx", p_vps->hrd_layer_set_idx[i], (p_vps->vps_base_layer_internal_flag ? 0 : 1), p_vps->vps_num_layer_sets_minus1);
             if (i > 0) {
                 p_vps->cprms_present_flag[i] = Parser::GetBit(nalu, offset);
+            } else {
+                p_vps->cprms_present_flag[0] = 1;  // inferred to be 1 (7.4.3.1)
             }
             //parse HRD parameters
             ParserResult ret;
