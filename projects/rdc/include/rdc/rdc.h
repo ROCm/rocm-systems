@@ -1935,9 +1935,9 @@ rdc_status_t rdc_health_get(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
  *  @param[inout] response  The detail results of the health.
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
- *  @retval ::RDC_ST_NOT_FOUND is returned if no health watches are set for the group.
  *  @retval ::RDC_ST_BAD_PARAMETER is returned if response is NULL, or, on a
  *  handle from rdc_connect(), if rdcd sent more incidents than response holds.
+ *  @retval ::RDC_ST_NOT_FOUND is returned if no health watches are set for the group.
  */
 rdc_status_t rdc_health_check(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
                               rdc_health_response_t* response);
