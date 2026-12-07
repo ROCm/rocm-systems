@@ -327,6 +327,9 @@ class GraphNode : public hipGraphNodeDOTAttribute {
 
     gpuPacketScratch_.clear();
     gpuMetadataPacketScratch_.clear();
+    // Room for as many packets as the previous capture produced. Nothing on the first capture.
+    gpuPacketScratch_.reserve(gpuPackets_.size());
+    gpuMetadataPacketScratch_.reserve(gpuMetadataPackets_.size());
     kernargSlotIndex_ = 0;
     captureCtx_.gpuPackets = &gpuPacketScratch_;
     captureCtx_.gpuMetadataPackets = &gpuMetadataPacketScratch_;
@@ -377,8 +380,8 @@ class GraphNode : public hipGraphNodeDOTAttribute {
     }
 
     // The metadata capture path appends one metadata packet per AQL packet, but
-    // only on devices with a metadata ring buffer. Normalize to be pointer-parallel
-    // with gpuPackets_ so downstream flattening can rely on a 1:1 index mapping.
+    // only on devices with a metadata ring buffer. Without one gpuMetadataPackets_
+    // stays empty, and readers treat a missing entry as a null metadata packet.
     std::for_each(gpuPackets_.begin(), gpuPackets_.end(), [](auto p) { delete[] p; });
     std::for_each(gpuMetadataPackets_.begin(), gpuMetadataPackets_.end(),
                   [](auto p) { delete[] p; });
@@ -386,12 +389,6 @@ class GraphNode : public hipGraphNodeDOTAttribute {
     gpuMetadataPackets_.clear();
     gpuPackets_.swap(gpuPacketScratch_);
     gpuMetadataPackets_.swap(gpuMetadataPacketScratch_);
-
-    if (gpuMetadataPackets_.empty()) {
-      gpuMetadataPackets_.resize(gpuPackets_.size(), nullptr);
-    }
-    gpuPacketScratch_.reserve(gpuPackets_.size());
-    gpuMetadataPacketScratch_.reserve(gpuMetadataPackets_.size());
 
     // Accumulate packets directly into the batch (only if batch vectors are provided)
     if (batchPackets != nullptr && batchKernelNames != nullptr) {
