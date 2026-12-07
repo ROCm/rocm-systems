@@ -400,6 +400,9 @@ class _RecordingLogger:
     def clear_multiple_devices_output(self):
         pass
 
+    def is_human_readable_format(self):
+        return True
+
     def last_output(self, key):
         for _device, stored_key, value in reversed(self.outputs):
             if stored_key == key:

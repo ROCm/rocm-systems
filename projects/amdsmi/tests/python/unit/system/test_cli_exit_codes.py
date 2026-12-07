@@ -1416,6 +1416,9 @@ class _FakeGpuLogger:
     def is_csv_format(self):
         return self.format == "csv"
 
+    def is_human_readable_format(self):
+        return True
+
     def print_output(self, multiple_device_enabled=False):
         pass
 

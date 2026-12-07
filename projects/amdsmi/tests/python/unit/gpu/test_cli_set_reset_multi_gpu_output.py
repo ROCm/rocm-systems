@@ -278,3 +278,26 @@ class TestMultiGpuResetOneDocument(_HandlerCase):
         rows = [row for row in csv.reader(io.StringIO(stdout)) if row]
         self.assertEqual(rows[0][0], "gpu")
         self.assertEqual([row[0] for row in rows[1:]], ["0", "1", "2"])
+
+
+class TestSetHints(_HandlerCase):
+    def setUp(self):
+        self.interface.amdsmi_set_soc_pstate = _raise(_STATUS_INVAL)
+        self.interface.amdsmi_get_soc_pstate = lambda _handle: {
+            "policies": [{"policy_id": 0, "policy_description": "default"}]
+        }
+
+    def test_human_readable_hint_goes_to_stderr_with_gpu_prefix(self):
+        stdout, stderr = self._set("human_readable", soc_pstate=99)
+        self.assertNotIn("Valid SOC P-State Policies", stdout)
+        for gpu_id in (0, 1, 2):
+            self.assertIn(f"GPU {gpu_id}: Valid SOC P-State Policies: [0: default]", stderr)
+
+    def test_json_output_has_no_hint(self):
+        stdout, stderr = self._set("json", soc_pstate=99)
+        self.assertEqual(len(json.loads(stdout)), 3)
+        self.assertNotIn("Valid SOC P-State Policies", stderr)
+
+    def test_single_gpu_hint_is_prefixed(self):
+        _, stderr = self._set("human_readable", gpu=["gpu0"], soc_pstate=99)
+        self.assertIn("GPU 0: Valid SOC P-State Policies: [0: default]", stderr)

@@ -1282,6 +1282,12 @@ class SetValueCommands:
             multiple_devices=multiple_devices,
         )
 
+    # stderr keeps --json/--csv stdout parseable, and the GPU prefix ties a hint to its GPU
+    # because multi-GPU results print only after the device loop.
+    def _print_hint(self, gpu_id, hint):
+        if self.logger.is_human_readable_format():
+            print(f"GPU {gpu_id}: {hint}", file=sys.stderr)
+
     def set_gpu(
         self,
         args,
@@ -1612,7 +1618,7 @@ class SetValueCommands:
                         .replace("'", "")
                         .replace(" ", "")
                     )
-                    print(f"\nPerformance Level Options:\n\t{perf_options}\n")
+                    self._print_hint(gpu_id, f"Performance Level Options:\n\t{perf_options}")
                     if multiple_devices:
                         self.logger.store_multiple_device_output()
                         return
@@ -1696,7 +1702,7 @@ class SetValueCommands:
                     self.helpers.store_device_error(
                         self.logger, args.gpu, "profile", error_msg, exception=e
                     )
-                    print(f"\nAvailable Power Profiles:\n\t{available_str}\n")
+                    self._print_hint(gpu_id, f"Available Power Profiles:\n\t{available_str}")
                     if multiple_devices:
                         self.logger.store_multiple_device_output()
                         return
@@ -1893,7 +1899,9 @@ class SetValueCommands:
                             self.logger.clear_multiple_devices_output()
                         raise PermissionError("Command requires elevation") from e
                     elif e.get_error_code() == amdsmi_interface.amdsmi_wrapper.AMDSMI_STATUS_INVAL:
-                        print(f"Valid Memory partition Modes: {memory_dict['caps']}\n")
+                        self._print_hint(
+                            gpu_id, f"Valid Memory partition Modes: {memory_dict['caps']}"
+                        )
                         self.helpers.store_device_error(
                             self.logger, args.gpu, "memory_partition", out, exception=e
                         )
@@ -1939,7 +1947,7 @@ class SetValueCommands:
                             policy_string = policy_string.rstrip(
                                 ", "
                             )  # Remove trailing comma and space
-                        print(f"Valid SOC P-State Policies: [{policy_string}]\n")
+                        self._print_hint(gpu_id, f"Valid SOC P-State Policies: [{policy_string}]")
                     self.helpers.store_device_error(
                         self.logger,
                         args.gpu,
@@ -1983,7 +1991,7 @@ class SetValueCommands:
                             policy_string = policy_string.rstrip(
                                 ", "
                             )  # Remove trailing comma and space
-                        print(f"Valid XGMI PLPD Policies: [{policy_string}]\n")
+                        self._print_hint(gpu_id, f"Valid XGMI PLPD Policies: [{policy_string}]")
                     self.helpers.store_device_error(
                         self.logger,
                         args.gpu,
@@ -2109,7 +2117,7 @@ class SetValueCommands:
                     valid_levels_str = f"Valid levels for {clk_type}: 0"
                     if num_supported > 1:
                         valid_levels_str = f"Valid levels for {clk_type}: 0-{num_supported - 1}"
-                    print(f"\n{valid_levels_str}\n")
+                    self._print_hint(gpu_id, valid_levels_str)
                     results_clk_lvl["set_clock"] = (
                         f"Invalid level(s) {invalid_levels_str} are not within the range of supported levels for {clk_type}"
                     )
@@ -2303,7 +2311,7 @@ class SetValueCommands:
                 elif clk_type == "fclk":
                     amdsmi_clk_type = amdsmi_interface.AmdSmiClkType.DF
                 else:
-                    print("Valid clock types are: sclk, mclk, fclk\n")
+                    self._print_hint(gpu_id, "Valid clock types are: sclk, mclk, fclk")
                     self.helpers.store_device_error(
                         self.logger,
                         args.gpu,
@@ -2636,7 +2644,7 @@ class SetValueCommands:
                 self.helpers.store_device_error(
                     self.logger, args.gpu, "ampp_activate", error_msg, exception=e
                 )
-                print(f"\nValid AMPP Profiles: [{available_str}]\n")
+                self._print_hint(gpu_id, f"Valid AMPP Profiles: [{available_str}]")
                 if multiple_devices:
                     self.logger.store_multiple_device_output()
                     return
@@ -2693,7 +2701,7 @@ class SetValueCommands:
                 self.helpers.store_device_error(
                     self.logger, args.gpu, "ampp_configure", error_msg, exception=e
                 )
-                print(f"\nWritable AMPP Profiles: [{available_str}]\n")
+                self._print_hint(gpu_id, f"Writable AMPP Profiles: [{available_str}]")
                 if multiple_devices:
                     self.logger.store_multiple_device_output()
                     return
