@@ -29,20 +29,21 @@ THE SOFTWARE.
 // imports the surface itself. Every call must return imported planes and leave the calling
 // thread on device 0.
 //
-// The planes can't show which device imported them: CLR does not record the device of memory
-// mapped with hipExternalMemoryGetMappedBuffer, so hipPointerGetAttributes reports device 0 for
-// it, and fails outright for memory mapped on another device. The planes are therefore checked
-// with hipMemPtrGetInfo, which only looks the allocation up. On Linux the test defines the four
-// HIP calls librocdecode imports and frees the interop memory with, and each checks that the
-// decoder's device is current before forwarding to HIP (see the end of this file). Without a
-// DeviceGuard these calls run on device 0 and fail the check. Windows can't redirect a DLL's
-// imports this way, so there the test only checks that the calls succeed, leave device 0 current
-// and free the planes.
+// The planes can't show which device imported them: CLR does not record the device that mapped
+// memory with hipExternalMemoryGetMappedBuffer, and hipPointerGetAttributes looks such memory up
+// on device 0, so for a decoder on any other device it fails with hipErrorOutOfMemory. So on
+// Linux the test defines the four HIP calls librocdecode imports and frees the interop memory
+// with, and each checks that the decoder's device is current before forwarding to HIP (see the
+// end of this file). Without a DeviceGuard these calls run on device 0 and fail the check. Windows
+// can't redirect a DLL's imports this way, so there the test only checks that the calls succeed,
+// leave device 0 current and free the planes. Planes are checked with hipMemPtrGetInfo, which
+// works whichever device mapped them.
 //
 // rocDecReconfigureDecoder and rocDecDestroyDecoder free the interop memory, so each runs with
 // imported frames: the clip is decoded, the decoder reconfigured, the clip decoded again and the
 // decoder destroyed. Both must succeed, leave device 0 current and release every plane returned
-// before them; they report success even when a free fails, so the planes are checked directly.
+// before them; rocDecDestroyDecoder reports success even when a free fails, so the planes are
+// checked directly.
 //
 // It needs at least two GPUs; with fewer it prints a skip message and exits with 77. -d selects
 // the decoder's device, so -d 0 runs the sequence on a single GPU (without a device switch).
