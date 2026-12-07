@@ -253,35 +253,55 @@ replaying committed byte blobs instead of faking the interface that produced the
 Fixtures should be static, sanitized blobs so the tests stay deterministic and **run on any
 machine regardless of GPU** (see `mock_cper/README.md` for provenance).
 
-**To unit-test a functional test's own logic**, such as which values it writes, give its fixture a
+#### Unit-testing a functional test
+
+To unit-test a functional test's own logic, such as which values it writes, give its fixture a
 `protected` struct of `std::function` members for the APIs and host calls it makes (sysfs and
 `/proc` reads, processes it starts), and subclass the fixture in the unit test to replace them.
-Keep any library re-initialization in a `virtual` method the subclass can override, since
-`amdsmi_init` cannot be faked through a seam. `unit/gpu/memorypartition_read_write_test.cc`
-does this for `TestMemoryPartitionReadWrite`, so the real reload checks run against a fake host.
+Leave the members empty by default and assign the real calls in the fixture's constructor, so
+a member the unit test forgets to replace throws instead of reaching the host. Keep library
+re-initialization in a `virtual` method the subclass overrides.
+`unit/gpu/memorypartition_read_write_test.cc` does this for `TestMemoryPartitionReadWrite`
+and `TestMemoryPartitionCycle`, so the real reload checks run against a fake host.
 
-#### Tests that reload amdgpu
+Assert outcomes (what was requested, what failed), not the count or order of library calls,
+so that a harmless extra read does not break the tests. The `modprobe` sequence is the
+exception: each call is a reload, so the tests compare it exactly.
 
-`TestMemoryPartitionReadWrite` and `test_memory_partition_cycle.py` both apply NPS modes by
-reloading amdgpu, behind `AMDSMI_ALLOW_DESTRUCTIVE_TESTS=1`. With current library and amdgpu
-releases a staged mode cannot be cancelled, only applied by the next reload, so both follow
-the same rules:
+### Tests that reload amdgpu
+
+`TestMemoryPartitionCycle` and `test_memory_partition_cycle.py` both apply NPS modes by
+reloading amdgpu, behind `AMDSMI_ALLOW_DESTRUCTIVE_TESTS=1`. Released amdgpu drivers ignore a
+request for the active mode, so a staged mode cannot be cancelled, only applied by the next
+reload. Both tests therefore follow these rules:
 
 - Check every reload requirement before staging anything: `modprobe` at a fixed path, the
-  process holding CAP_SYS_MODULE, amdgpu loaded as a module, and no other user of amdgpu
-  after the test closes its own library session. Fail if one is missing.
+  process holding CAP_SYS_MODULE, `kernel.modules_disabled` at 0, amdgpu loaded as a module,
+  `modprobe -n amdgpu` finding the module, and no other user of amdgpu after the test closes
+  its own library session. Fail if one is missing.
 - Run `modprobe` from `/usr/sbin` or `/sbin` with a fixed environment and no shell.
-- Bound every wait: 120 s per `modprobe`, 10 s to reap one that ignores SIGKILL (then report
-  that the node needs a reboot and stop), and 60 s for the devices to come back.
-- Never leave amdgpu unloaded: retry a failed load once, but not a stuck one.
-- Treat a mode as applied only when every GPU reports it, and restore unless the readback
-  shows every GPU already on the starting mode.
+- Bound every wait: 300 s per `modprobe` and 10 s to reap one that ignores SIGKILL (then
+  report that the node needs a reboot and stop).
+- Never leave amdgpu unloaded: load it even when the unload reported a failure but the
+  module is gone, and retry a failed load once, but not a stuck one.
 - Restore the accelerator profiles only after the memory partition is restored, retrying
-  BUSY and reading the profile back.
+  BUSY, continuing past a GPU that rejects its profile, and reading the profiles back.
 - Name the staged mode in every failure that leaves one pending.
 
-Assert outcomes (what was requested, what failed), not call counts or order, so that a harmless
-extra read does not break the tests.
+The two differ in the following ways. The Python test is the older reference and keeps its
+behavior; `TestMemoryPartitionCycle` is the stricter one.
+
+| | `TestMemoryPartitionCycle` | `test_memory_partition_cycle.py` |
+|---|---|---|
+| Handles a mode is set on | Partition 0 of each physical GPU | Every handle |
+| Modes tried | Modes every GPU lists; unreadable capabilities fail | Modes the first answering handle lists, else all four |
+| A GPU rejects a listed mode | Fails | Reported, not a failure |
+| Mode counts as applied | Every physical GPU reports it | Every handle that still reports a mode agrees |
+| Some GPUs accept, others reject | Fails, then restores | Not detected |
+| Reload that did not unload | Retried once | Fails |
+| Requirements re-checked | Before every mode | Before every reload |
+| 60 s wait after the load | For amdgpu to report `live` | For the GPUs to enumerate |
+| No mode could be applied | Skipped (one mode) or failed | Passes |
 
 ### Standalone NIC suites (`tests/nic/`)
 

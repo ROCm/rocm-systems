@@ -174,19 +174,20 @@ The install target remaps the tree to the historical path:
 
 ## Memory-partition coverage
 
-A staged NPS mode takes effect on the next driver reload, and with current library and
-amdgpu releases requesting the active mode does not cancel it. Default runs therefore
-never request an NPS mode other than the active one; only
-`AMDSMI_ALLOW_DESTRUCTIVE_TESTS=1` runs stage other modes, and they apply them with a
-reload before finishing:
+A staged NPS mode takes effect on the next driver reload, and released amdgpu drivers
+ignore a request for the active mode, so a staged mode cannot be cancelled. Default runs
+of the tests and of the `amd_smi_drm_ex` example therefore never request an NPS mode
+other than the active one; only `AMDSMI_ALLOW_DESTRUCTIVE_TESTS=1` runs stage other
+modes, and they apply them with a reload before finishing:
 
 - `GpuFunctionalReadWrite.TestMemoryPartitionReadWrite` checks getters, capabilities,
   invalid inputs, and setting only the current mode. Saved per-device memory and compute
   state is verified without repair; drift or unreadable saved state fails the test.
-  With `AMDSMI_ALLOW_DESTRUCTIVE_TESTS=1` it then sets each other NPS mode on every GPU,
-  reloads `amdgpu` once per mode and verifies it, then restores the starting mode and
-  each GPU's accelerator profile. It needs exclusive use of `amdgpu`: when another
-  process holds the driver it fails without staging anything.
+- `GpuFunctionalReadWrite.TestMemoryPartitionCycle` skips unless
+  `AMDSMI_ALLOW_DESTRUCTIVE_TESTS=1`. With it, the test sets each other NPS mode on
+  every GPU, reloads `amdgpu` once per mode and verifies it, then restores the starting
+  mode and each GPU's accelerator profile. It needs exclusive use of `amdgpu`: when
+  another process holds the driver it fails without staging anything.
 - `test_partition.py` sends only values the setter rejects, plus the active mode.
 - `test_benchmark.py` times the setter with the active mode only, so it measures the
   same-mode path, not a partition change.
@@ -196,27 +197,46 @@ reload before finishing:
   With it, each staged mode is applied by a driver reload and the starting mode is
   restored.
 
-`unit/gpu/memorypartition_read_write_test.cc` and
+`amd_smi_test/unit/gpu/memorypartition_read_write_test.cc` and
 `python/unit/gpu/test_memory_partition_staging.py` check these tests against a fake
 driver that follows the staging rules.
 
 The variable makes both `amdsmitst` and the Python integration run unload amdgpu, so
-every GPU on the node goes away for about a minute per mode, and each of the two
-cycles reloads once per supported mode plus once to restore. Set it only on a node you
-have to yourself:
+every GPU on the node goes away for about a minute per reload. `TestMemoryPartitionCycle`
+reloads once per supported mode other than the starting one, plus once to restore.
+`test_memory_partition_cycle.py` does the same, and its second test adds two more
+reloads. A node that supports NPS1 and NPS2 sees 2 reloads from `amdsmitst` and 4 from
+Python. Set the variable only on a node you have to yourself:
 
 - Run as root with CAP_SYS_MODULE, with `kmod` installed (`modprobe` in `/usr/sbin`
   or `/sbin`) and amdgpu loaded as a module, not built in.
+- `modprobe -n amdgpu` must find the module and `kernel.modules_disabled` must be 0. In
+  a container, mount `/lib/modules` from the host.
 - Stop anything that holds amdgpu: GPU workloads, display servers, monitoring agents.
   When amdgpu is in use, either cycle fails before staging anything.
+- Do not interrupt a reload (Ctrl-C, a cancelled CI job): amdgpu can be left unloaded.
+  If that happens, run `sudo modprobe amdgpu`.
 - Put the variable after `sudo`, which drops it otherwise:
 
   ```bash
-  sudo AMDSMI_ALLOW_DESTRUCTIVE_TESTS=1 ./amdsmitst --gtest_filter=GpuFunctionalReadWrite.TestMemoryPartitionReadWrite
+  sudo AMDSMI_ALLOW_DESTRUCTIVE_TESTS=1 ./amdsmitst --gtest_filter=GpuFunctionalReadWrite.TestMemoryPartitionCycle
+  sudo AMDSMI_ALLOW_DESTRUCTIVE_TESTS=1 ./integration_test.py -k test_memory_partition_cycle -v
   ```
 
-When no other mode can be applied (one supported mode, every mode rejected, or GPUs
-starting in different modes) the cycle reports itself as skipped instead of passing.
+`TestMemoryPartitionCycle` reports itself as skipped when the GPUs support only the
+starting mode. It fails when a GPU rejects a mode its capabilities list, or when the GPUs
+start in different modes. The Python cycle passes in the first two cases, printing
+`No mode was settable`, and skips in the third.
+
+Known limitations:
+
+- A GPU whose capabilities list a mode that its firmware does not apply fails the cycle
+  with `reload applied the wrong mode`. This was seen on a single MI300X for NPS4 and
+  NPS8.
+- A node that already has a mode staged, by an older copy of these tests or by
+  `amd-smi set --memory-partition`, still changes mode at its next amdgpu reload. To
+  clear it, reboot. On a driver that cancels a pending request when the active mode is
+  requested, any default run clears it too.
 
 Run on an idle node where nothing else changes partitions (no GPU workloads, no
 partition or metrics agent holding the device): reads and same-mode requests are not

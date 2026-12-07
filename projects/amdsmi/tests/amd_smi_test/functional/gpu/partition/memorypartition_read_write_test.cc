@@ -56,17 +56,18 @@ namespace {
 constexpr amdsmi_memory_partition_type_t kNpsModes[] = {
     AMDSMI_MEMORY_PARTITION_NPS1, AMDSMI_MEMORY_PARTITION_NPS2, AMDSMI_MEMORY_PARTITION_NPS4,
     AMDSMI_MEMORY_PARTITION_NPS8};
-// Same bounds as test_memory_partition_cycle.py.
-constexpr int kModprobeTimeoutSec = 120;
+// Same bounds as test_memory_partition_cycle.py. A load took 57 s on eight MI350X.
+constexpr int kModprobeTimeoutSec = 300;
 constexpr int kReapTimeoutSec = 10;
 constexpr int kDriverLiveTimeoutSec = 60;
 constexpr int kEnumerateAttempts = 30;
 constexpr uint32_t kRetryDelayMs = 2000;
-constexpr uint32_t kNameLen = 255;
+constexpr uint32_t kLivePollMs = 1000;
 constexpr int kCapSysModule = 16;
 const char kRefcntPath[] = "/sys/module/amdgpu/refcnt";
 const char kInitstatePath[] = "/sys/module/amdgpu/initstate";
 const char kProcStatusPath[] = "/proc/self/status";
+const char kModulesDisabledPath[] = "/proc/sys/kernel/modules_disabled";
 const char* const kModprobePaths[] = {"/usr/sbin/modprobe", "/sbin/modprobe"};
 
 amdsmi_memory_partition_type_t ModeFromName(const std::string& name) {
@@ -180,9 +181,17 @@ int Reap(pid_t pid, std::chrono::steady_clock::time_point deadline, int* status)
 TestMemoryPartitionReadWrite::TestMemoryPartitionReadWrite() : TestBase() {
   set_title("AMDSMI Memory Partition Read Test");
   set_description(
-      "Verify memory partition reads, capabilities, invalid inputs, and current-mode sets. "
-      "With AMDSMI_ALLOW_DESTRUCTIVE_TESTS=1, also apply each supported NPS mode with a "
-      "driver reload, then restore the starting NPS mode and accelerator profiles.");
+      "Verify memory partition reads, capabilities, invalid inputs, and current-mode sets.");
+  api_.get_profile = amdsmi_get_gpu_accelerator_partition_profile;
+  api_.get_profile_config = amdsmi_get_gpu_accelerator_partition_profile_config;
+  api_.get_memory = amdsmi_get_gpu_memory_partition;
+  api_.get_memory_config = amdsmi_get_gpu_memory_partition_config;
+  api_.set_memory = amdsmi_set_gpu_memory_partition_mode;
+  api_.get_xcd_counter = amdsmi_get_gpu_xcd_counter;
+  api_.set_profile = amdsmi_set_gpu_accelerator_partition_profile;
+  api_.get_kfd_info = amdsmi_get_gpu_kfd_info;
+  api_.get_bdf = amdsmi_get_gpu_device_bdf;
+  api_.shut_down = amdsmi_shut_down;
   const char* destructive = std::getenv("AMDSMI_ALLOW_DESTRUCTIVE_TESTS");
   allow_destructive_ = destructive && std::strcmp(destructive, "1") == 0;
   api_.read_file = ReadFile;
@@ -194,6 +203,14 @@ TestMemoryPartitionReadWrite::TestMemoryPartitionReadWrite() : TestBase() {
 }
 
 TestMemoryPartitionReadWrite::~TestMemoryPartitionReadWrite(void) {}
+
+TestMemoryPartitionCycle::TestMemoryPartitionCycle() {
+  set_title("AMDSMI Memory Partition Cycle Test");
+  set_description(
+      "With AMDSMI_ALLOW_DESTRUCTIVE_TESTS=1, apply each supported NPS mode with an amdgpu "
+      "reload, then restore the starting NPS mode and accelerator profiles.");
+  cycle_ = true;
+}
 
 void TestMemoryPartitionReadWrite::SetUp(void) {
   TestBase::SetUp();
@@ -253,7 +270,7 @@ TestMemoryPartitionReadWrite::RunResult TestMemoryPartitionReadWrite::RunProgram
       return RunResult::kStuck;
     }
     *error = command + " timed out after " + std::to_string(timeout_sec) + "s";
-    return RunResult::kTimedOut;
+    return RunResult::kFailed;
   }
   if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
     *error = command + " failed (" +
@@ -279,6 +296,10 @@ void TestMemoryPartitionReadWrite::Run(void) {
   PRINT_VERBOSITY();
   if (setup_failed_) {
     std::cout << "** SetUp Failed for this test. Skipping.**" << std::endl;
+    return;
+  }
+  if (cycle_) {
+    RunMemoryPartitionCycle();
     return;
   }
 
@@ -631,7 +652,7 @@ void TestMemoryPartitionReadWrite::Run(void) {
       continue;
     }
 
-    // Active-mode requests cannot cancel a deferred alternate-NPS write.
+    // Only the active mode is requested: any other mode stays staged until a reload.
     new_memory_partition = original_mode;
     IF_VERB(STANDARD) {
       std::cout << std::endl;
@@ -648,27 +669,11 @@ void TestMemoryPartitionReadWrite::Run(void) {
     DISPLAY_AMDSMI_STATUS(VERB(STANDARD), __FILE__, __LINE__, ret_caps, AMDSMI_STATUS_SUCCESS);
     ASSERT_TRUE((ret_caps == AMDSMI_STATUS_NOT_SUPPORTED) || (ret_caps == AMDSMI_STATUS_SUCCESS));
 
-    std::string memory_caps_str = "N/A";
-    bool partition_is_supported = false;
-    if (ret_caps == AMDSMI_STATUS_SUCCESS) {
-      memory_caps_str.clear();
-      if (current_memory_config.partition_caps.nps_flags.nps1_cap) {
-        memory_caps_str += (memory_caps_str.empty() ? "NPS1" : ", NPS1");
-        if (new_memory_partition == AMDSMI_MEMORY_PARTITION_NPS1) partition_is_supported = true;
-      }
-      if (current_memory_config.partition_caps.nps_flags.nps2_cap) {
-        memory_caps_str += (memory_caps_str.empty() ? "NPS2" : ", NPS2");
-        if (new_memory_partition == AMDSMI_MEMORY_PARTITION_NPS2) partition_is_supported = true;
-      }
-      if (current_memory_config.partition_caps.nps_flags.nps4_cap) {
-        memory_caps_str += (memory_caps_str.empty() ? "NPS4" : ", NPS4");
-        if (new_memory_partition == AMDSMI_MEMORY_PARTITION_NPS4) partition_is_supported = true;
-      }
-      if (current_memory_config.partition_caps.nps_flags.nps8_cap) {
-        memory_caps_str += (memory_caps_str.empty() ? "NPS8" : ", NPS8");
-        if (new_memory_partition == AMDSMI_MEMORY_PARTITION_NPS8) partition_is_supported = true;
-      }
-    }
+    const bool caps_read = ret_caps == AMDSMI_STATUS_SUCCESS;
+    const std::string memory_caps_str =
+        caps_read ? CapsString(current_memory_config.partition_caps) : "N/A";
+    const bool partition_is_supported =
+        caps_read && ModeInCaps(current_memory_config.partition_caps, new_memory_partition);
 
     IF_VERB(STANDARD) {
       std::cout << "\t**"
@@ -714,8 +719,7 @@ void TestMemoryPartitionReadWrite::Run(void) {
     }
 
     if (ret_set == AMDSMI_STATUS_SUCCESS) {
-      std::cout << "\t** Current-mode memory partition request accepted; "
-                   "alternate NPS transitions were not tested.\n";
+      std::cout << "\t** Current-mode memory partition request accepted.\n";
     }
 
     // Verify capabilities are unchanged after the set attempt.
@@ -742,7 +746,7 @@ void TestMemoryPartitionReadWrite::Run(void) {
       continue;
     }
     EXPECT_EQ(std::string(current, strnlen(current, sizeof(current))), entry.second)
-        << "Memory partition drift";
+        << "Memory partition drift; this test needs an idle node";
   }
 
   // Another actor's changes must fail verification, not be overwritten.
@@ -755,16 +759,13 @@ void TestMemoryPartitionReadWrite::Run(void) {
     if (status != AMDSMI_STATUS_SUCCESS) {
       continue;
     }
-    EXPECT_EQ(profile.profile_type, entry.second.profile_type) << "Compute partition drift";
+    EXPECT_EQ(profile.profile_type, entry.second.profile_type)
+        << "Compute partition drift; this test needs an idle node";
     EXPECT_EQ(profile.profile_index, entry.second.profile_index) << "Compute profile index drift";
   }
 
-  if (allow_destructive_) {
-    RunMemoryPartitionCycle();
-  } else {
-    std::cout << "\t** NPS cycle not run: set AMDSMI_ALLOW_DESTRUCTIVE_TESTS=1 to apply each "
-                 "supported NPS mode with a driver reload.\n";
-  }
+  std::cout << "\t** Other NPS modes are not requested here; TestMemoryPartitionCycle applies "
+               "them with a driver reload.\n";
 }
 
 bool TestMemoryPartitionReadWrite::RefreshHandles(std::string* error) {
@@ -797,15 +798,21 @@ int TestMemoryPartitionReadWrite::AmdgpuRefcount() {
 }
 
 std::string TestMemoryPartitionReadWrite::ReloadBlocker() {
-  std::string blocker;
-  if (ModprobePath().empty()) {
+  const std::string modprobe = ModprobePath();
+  std::string blocker, dry_run_error;
+  if (modprobe.empty()) {
     blocker = "modprobe not found in /usr/sbin or /sbin (install kmod)";
   } else if (!HasCapSysModule(api_.read_file(kProcStatusPath))) {
     blocker = "this process cannot load kernel modules (needs root with CAP_SYS_MODULE)";
+  } else if (FirstLine(api_.read_file(kModulesDisabledPath)) == "1") {
+    blocker = "kernel module loading is disabled (kernel.modules_disabled=1)";
   } else if (FirstLine(api_.read_file(kInitstatePath)) != "live") {
     blocker =
         "amdgpu is not a loaded module (it may be built into the kernel), so it cannot be "
         "reloaded";
+  } else if (api_.run(modprobe, {"-n", "amdgpu"}, &dry_run_error) != RunResult::kOk) {
+    // A container without /lib/modules of the host could unload amdgpu but not load it.
+    blocker = "modprobe cannot find the amdgpu module for this kernel (" + dry_run_error + ")";
   } else {
     // Our own descriptors would count as a user of amdgpu.
     api_.shut_down();
@@ -841,16 +848,17 @@ TestMemoryPartitionReadWrite::Reload TestMemoryPartitionReadWrite::ReloadDriver(
   std::cout << "\t** Reloading amdgpu, this may take a minute..." << std::endl;
   const auto started = std::chrono::steady_clock::now();
   const RunResult unload = api_.run(modprobe, {"-r", "amdgpu"}, error);
-  if (unload != RunResult::kOk) {
-    if (unload != RunResult::kStuck && FirstLine(api_.read_file(kInitstatePath)) == "live") {
-      RefreshHandles(&ignored);
-      return Reload::kNotUnloaded;
-    }
+  if (unload == RunResult::kStuck) {
     return Reload::kNotLoaded;
   }
-  // Never leave the driver unloaded: try the load twice, unless modprobe is stuck.
+  if (unload != RunResult::kOk && FirstLine(api_.read_file(kInitstatePath)) == "live") {
+    RefreshHandles(&ignored);
+    return Reload::kNotUnloaded;
+  }
+  // Never leave the driver unloaded, even when the unload reported a failure: try the load
+  // twice, unless modprobe is stuck.
   RunResult load = api_.run(modprobe, {"amdgpu"}, error);
-  if (load == RunResult::kFailed || load == RunResult::kTimedOut) {
+  if (load == RunResult::kFailed) {
     load = api_.run(modprobe, {"amdgpu"}, error);
   }
   if (load != RunResult::kOk) {
@@ -862,7 +870,7 @@ TestMemoryPartitionReadWrite::Reload TestMemoryPartitionReadWrite::ReloadDriver(
                std::to_string(kDriverLiveTimeoutSec) + "s";
       return Reload::kNotLoaded;
     }
-    api_.sleep_ms(1000);
+    api_.sleep_ms(kLivePollMs);
   }
   std::cout << "\t** Reload took "
             << std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() -
@@ -907,7 +915,7 @@ TestMemoryPartitionReadWrite::ReadPhysicalGpus(bool* complete) {
     }
     PhysicalGpu gpu;
     gpu.handle = processor_handles_[i];
-    char memory[kNameLen] = {};
+    char memory[AMDSMI_MAX_STRING_LENGTH] = {};
     const auto status = api_.get_memory(gpu.handle, memory, sizeof(memory));
     if (status == AMDSMI_STATUS_NOT_SUPPORTED) {
       continue;
@@ -954,8 +962,9 @@ TestMemoryPartitionReadWrite::StageResult TestMemoryPartitionReadWrite::StageOnA
     if (status == AMDSMI_STATUS_SUCCESS) {
       ++result.accepted;
     } else {
-      EXPECT_TRUE(status == AMDSMI_STATUS_INVAL || status == AMDSMI_STATUS_NOT_SUPPORTED)
-          << entry.first << ": unexpected status staging " << memoryPartitionString(mode);
+      // Every mode staged here is in the capabilities of the GPU or was active at the start.
+      ADD_FAILURE() << entry.first << ": " << memoryPartitionString(mode) << " rejected with "
+                    << smi_amdgpu_get_status_string(status, false);
     }
   }
   if (result.accepted > 0 && result.accepted < result.total) {
@@ -1082,6 +1091,10 @@ void TestMemoryPartitionReadWrite::RunMemoryPartitionCycle() {
   std::cout << "\t**=========================================================\n"
             << "\t**NPS cycle (AMDSMI_ALLOW_DESTRUCTIVE_TESTS=1) =============\n"
             << "\t**=========================================================\n";
+  if (!allow_destructive_) {
+    GTEST_SKIP() << "Set AMDSMI_ALLOW_DESTRUCTIVE_TESTS=1 to run the NPS cycle; it reloads "
+                    "amdgpu";
+  }
   bool complete = true;
   const auto original = ReadPhysicalGpus(&complete);
   if (!complete) {
@@ -1097,7 +1110,10 @@ void TestMemoryPartitionReadWrite::RunMemoryPartitionCycle() {
   std::string unreadable_caps;
   for (const auto& entry : original) {
     if (entry.second.memory != start) {
-      GTEST_SKIP() << "GPUs start in different memory partition modes; NPS cycle not run";
+      ADD_FAILURE() << "GPUs start in different memory partition modes (" << original.begin()->first
+                    << " " << start << ", " << entry.first << " " << entry.second.memory
+                    << "); NPS cycle not run, nothing was staged";
+      return;
     }
     if (!entry.second.caps_valid) {
       unreadable_caps += " " + entry.first;
@@ -1136,6 +1152,12 @@ void TestMemoryPartitionReadWrite::RunMemoryPartitionCycle() {
   for (auto mode : candidates) {
     const std::string name = memoryPartitionString(mode);
     std::cout << "\n\t** ---- " << current << " -> " << name << " ----" << std::endl;
+    // The first mode was checked above; the host can change between reloads.
+    const std::string later_blocker = mode == candidates.front() ? "" : ReloadBlocker();
+    if (!later_blocker.empty()) {
+      ADD_FAILURE() << later_blocker << "; " << name << " was not staged";
+      break;
+    }
     const StageResult stage = StageOnAll(mode);
     if (stage.accepted == 0) {
       std::cout << "\t** " << name << " rejected by every GPU; no reload needed.\n";
@@ -1161,7 +1183,11 @@ void TestMemoryPartitionReadWrite::RunMemoryPartitionCycle() {
     if (!ApplyStaged(start, start)) {
       return;
     }
-    VerifyMode(start, original.size());
+    // A profile index only means something in the mode it was read in.
+    if (VerifyMode(start, original.size()) != start) {
+      ADD_FAILURE() << start << " was not restored, so the accelerator profiles were not restored";
+      return;
+    }
   }
   RestoreAcceleratorProfiles(original);
 
@@ -1188,7 +1214,4 @@ void TestMemoryPartitionReadWrite::RunMemoryPartitionCycle() {
     applied_names += (applied_names.empty() ? "" : ", ") + name;
   }
   std::cout << "\t** Modes applied: " << (applied.empty() ? "none" : applied_names) << std::endl;
-  if (applied.empty()) {
-    GTEST_SKIP() << "No other NPS mode could be applied (modes applied: none)";
-  }
 }

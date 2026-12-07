@@ -85,7 +85,11 @@ struct FakeHost {
   int unload_failures = 0;
   int load_failures = 0;
   bool load_stuck = false;
-  bool applies_staged_modes = true;
+  bool unload_reports_failure = false;  // amdgpu unloads, but modprobe -r reports a failure
+  bool modules_disabled = false;
+  bool module_resolvable = true;  // modprobe -n amdgpu finds the module
+  int applying_loads = 1000;      // loads that apply staged modes
+  std::function<void()> on_load;
   int enumerate_failures = 0;  // device enumerations that fail after each load
   std::vector<std::string> modprobe_calls;
   std::vector<std::string> applied;  // first GPU's mode after each load
@@ -100,6 +104,7 @@ class MemoryPartitionHarness : public TestMemoryPartitionReadWrite {
     set_dont_fail(false);
     set_num_monitor_devs(count);
     allow_destructive_ = false;
+    api_ = Api{};  // a member not faked below throws instead of reaching the host
     for (uint32_t i = 0; i < count; ++i) {
       devices[i].profile.profile_type = AMDSMI_ACCELERATOR_PARTITION_SPX;
       devices[i].bus = static_cast<uint8_t>(i);
@@ -193,6 +198,9 @@ class MemoryPartitionHarness : public TestMemoryPartitionReadWrite {
         return std::string("Name:\tamdsmitst\nCapEff:\t") +
                (host.can_load_modules ? "000001ffffffffff" : "0000000000000000") + "\n";
       }
+      if (path == "/proc/sys/kernel/modules_disabled") {
+        return host.modules_disabled ? "1\n" : "0\n";
+      }
       if (host.built_in || !host.loaded) {
         return "";
       }
@@ -226,6 +234,11 @@ class MemoryPartitionHarness : public TestMemoryPartitionReadWrite {
   }
 
   RunResult Modprobe(const std::vector<std::string>& args, std::string* error) {
+    // A dry run is not part of a reload, so it is not recorded.
+    if (args.size() == 2 && args[0] == "-n") {
+      *error = "modprobe -n amdgpu failed";
+      return host.module_resolvable ? RunResult::kOk : RunResult::kFailed;
+    }
     const bool unload = args.size() == 2 && args[0] == "-r";
     host.modprobe_calls.push_back(unload ? "-r amdgpu" : "amdgpu");
     if (unload) {
@@ -235,7 +248,8 @@ class MemoryPartitionHarness : public TestMemoryPartitionReadWrite {
         return RunResult::kFailed;
       }
       host.loaded = false;
-      return RunResult::kOk;
+      *error = "modprobe -r amdgpu timed out";
+      return host.unload_reports_failure ? RunResult::kFailed : RunResult::kOk;
     }
     if (host.load_stuck) {
       *error = "modprobe amdgpu ignored SIGKILL";
@@ -249,18 +263,26 @@ class MemoryPartitionHarness : public TestMemoryPartitionReadWrite {
     host.loaded = true;
     failing_enumerations = host.enumerate_failures;
     for (auto& device : devices) {
-      if (device.staged != AMDSMI_MEMORY_PARTITION_UNKNOWN && host.applies_staged_modes) {
+      if (device.staged != AMDSMI_MEMORY_PARTITION_UNKNOWN && host.applying_loads > 0) {
         device.memory = ModeName(device.staged);
         device.profile.profile_index = 0;
         device.profile.profile_type = kProfileTypes[0];
       }
       device.staged = AMDSMI_MEMORY_PARTITION_UNKNOWN;
     }
+    --host.applying_loads;
     host.applied.push_back(devices[0].memory);
+    if (host.on_load) {
+      host.on_load();
+    }
     return RunResult::kOk;
   }
 
-  void EnableCycle() { allow_destructive_ = true; }
+  void SelectCycle() { cycle_ = true; }
+  void EnableCycle() {
+    cycle_ = true;
+    allow_destructive_ = true;
+  }
 
   std::vector<PartitionDevice> devices;
   FakeHost host;
@@ -391,7 +413,7 @@ TEST(GpuUnit, MemoryPartitionPassesWhenUnsupported) {
 }
 
 // GPUs in NPS2 with QPX (profile index 2) that support NPS1 and NPS2.
-MemoryPartitionHarness& CycleHost(MemoryPartitionHarness& test) {
+void CycleHost(MemoryPartitionHarness& test) {
   for (auto& device : test.devices) {
     device.memory = "NPS2";
     device.profile.profile_index = 2;
@@ -399,7 +421,6 @@ MemoryPartitionHarness& CycleHost(MemoryPartitionHarness& test) {
     device.caps = {{1, 1, 0, 0, 0}};
   }
   test.EnableCycle();
-  return test;
 }
 
 void ExpectStartingState(const MemoryPartitionHarness& test) {
@@ -426,7 +447,10 @@ const std::vector<std::string> kOneCycle = {"-r amdgpu", "amdgpu", "-r amdgpu", 
 
 TEST(GpuUnit, MemoryPartitionCycleNeedsTheDestructiveFlag) {
   MemoryPartitionHarness test(2);
-  EXPECT_EQ(Failures(&test), 0u);
+  test.SelectCycle();
+  const Outcome outcome = RunTest(&test);
+  EXPECT_TRUE(outcome.skipped);
+  EXPECT_TRUE(outcome.failures.empty()) << Describe(outcome);
   EXPECT_TRUE(test.host.modprobe_calls.empty());
   EXPECT_FALSE(StagedAnything(test));
 }
@@ -446,7 +470,9 @@ TEST(GpuUnit, MemoryPartitionCycleChecksEveryPreconditionBeforeStaging) {
   const std::vector<std::pair<std::string, std::function<void(FakeHost&)>>> blockers = {
       {"modprobe not found", [](FakeHost& host) { host.modprobe_installed = false; }},
       {"CAP_SYS_MODULE", [](FakeHost& host) { host.can_load_modules = false; }},
+      {"module loading is disabled", [](FakeHost& host) { host.modules_disabled = true; }},
       {"not a loaded module", [](FakeHost& host) { host.built_in = true; }},
+      {"cannot find the amdgpu module", [](FakeHost& host) { host.module_resolvable = false; }},
       {"in use by another process (refcnt 1)", [](FakeHost& host) { host.other_users = 1; }},
       {"refcnt is unreadable", [](FakeHost& host) { host.refcnt_text = "busy\n"; }},
   };
@@ -483,7 +509,8 @@ TEST(GpuUnit, MemoryPartitionCycleKeysEachPhysicalGpuOnPartitionZero) {
   ExpectStartingState(test);
 }
 
-TEST(GpuUnit, MemoryPartitionCycleDoesNotReloadForModesEveryGpuRejects) {
+TEST(GpuUnit, MemoryPartitionCycleFailsWhenAGpuRejectsAModeItAdvertises) {
+  // NPS4 is rejected without a reload; NPS1 is still applied and the start restored.
   MemoryPartitionHarness test(2);
   CycleHost(test);
   for (auto& device : test.devices) {
@@ -491,38 +518,43 @@ TEST(GpuUnit, MemoryPartitionCycleDoesNotReloadForModesEveryGpuRejects) {
     device.rejects = {AMDSMI_MEMORY_PARTITION_NPS4};
   }
   const Outcome outcome = RunTest(&test);
-  EXPECT_TRUE(outcome.failures.empty()) << Describe(outcome);
+  EXPECT_TRUE(outcome.Mentions("NPS4 rejected with")) << Describe(outcome);
+  EXPECT_FALSE(outcome.skipped);
   EXPECT_EQ(test.host.applied, (std::vector<std::string>{"NPS1", "NPS2"}));
   ExpectStartingState(test);
+
+  MemoryPartitionHarness none(2);
+  CycleHost(none);
+  for (auto& device : none.devices) {
+    device.rejects = {AMDSMI_MEMORY_PARTITION_NPS1};
+  }
+  const Outcome rejected = RunTest(&none);
+  EXPECT_TRUE(rejected.Mentions("NPS1 rejected with")) << Describe(rejected);
+  EXPECT_FALSE(rejected.skipped);
+  EXPECT_TRUE(none.host.modprobe_calls.empty());
 }
 
-TEST(GpuUnit, MemoryPartitionCycleSkipsWhenThereIsNothingToCycle) {
-  const std::vector<std::pair<std::string, std::function<void(MemoryPartitionHarness&)>>> cases = {
-      {"different starting modes",
-       [](MemoryPartitionHarness& test) { test.devices[1].memory = "NPS1"; }},
-      {"only the starting mode supported",
-       [](MemoryPartitionHarness& test) {
-         for (auto& device : test.devices) {
-           device.caps = {{0, 1, 0, 0, 0}};
-         }
-       }},
-      {"every other mode rejected",
-       [](MemoryPartitionHarness& test) {
-         for (auto& device : test.devices) {
-           device.rejects = {AMDSMI_MEMORY_PARTITION_NPS1};
-         }
-       }},
-  };
-  for (const auto& entry : cases) {
-    SCOPED_TRACE(entry.first);
-    MemoryPartitionHarness test(2);
-    CycleHost(test);
-    entry.second(test);
-    const Outcome outcome = RunTest(&test);
-    EXPECT_TRUE(outcome.skipped) << "passed without cycling anything";
-    EXPECT_TRUE(outcome.failures.empty()) << Describe(outcome);
-    EXPECT_TRUE(test.host.modprobe_calls.empty());
+TEST(GpuUnit, MemoryPartitionCycleFailsWhenGpusStartInDifferentModes) {
+  MemoryPartitionHarness test(2);
+  CycleHost(test);
+  test.devices[1].memory = "NPS1";
+  const Outcome outcome = RunTest(&test);
+  EXPECT_TRUE(outcome.Mentions("different memory partition modes")) << Describe(outcome);
+  EXPECT_TRUE(outcome.Mentions("nothing was staged")) << Describe(outcome);
+  EXPECT_FALSE(StagedAnything(test));
+  EXPECT_TRUE(test.host.modprobe_calls.empty());
+}
+
+TEST(GpuUnit, MemoryPartitionCycleSkipsWhenOnlyTheStartingModeIsSupported) {
+  MemoryPartitionHarness test(2);
+  CycleHost(test);
+  for (auto& device : test.devices) {
+    device.caps = {{0, 1, 0, 0, 0}};
   }
+  const Outcome outcome = RunTest(&test);
+  EXPECT_TRUE(outcome.skipped) << "passed without cycling anything";
+  EXPECT_TRUE(outcome.failures.empty()) << Describe(outcome);
+  EXPECT_TRUE(test.host.modprobe_calls.empty());
 }
 
 TEST(GpuUnit, MemoryPartitionCycleFailsWhenCapabilitiesAreUnreadable) {
@@ -555,14 +587,39 @@ TEST(GpuUnit, MemoryPartitionCycleRestoresWhenTheFirstGpuStillReportsTheStart) {
   ExpectStartingState(test);
 }
 
-TEST(GpuUnit, MemoryPartitionCycleRetriesAReloadThatDidNotUnload) {
+TEST(GpuUnit, MemoryPartitionCycleLoadsAfterAnUnloadThatReportedAFailure) {
   MemoryPartitionHarness test(2);
   CycleHost(test);
-  test.host.unload_failures = 1;
+  test.host.unload_reports_failure = true;
   const Outcome outcome = RunTest(&test);
   EXPECT_TRUE(outcome.failures.empty()) << Describe(outcome);
-  EXPECT_EQ(test.host.applied, (std::vector<std::string>{"NPS1", "NPS2"}));
+  EXPECT_EQ(test.host.modprobe_calls, kOneCycle);
   ExpectStartingState(test);
+}
+
+TEST(GpuUnit, MemoryPartitionCycleLeavesProfilesAloneWhenTheStartIsNotRestored) {
+  // NPS1 is applied, then the restore reload leaves the GPUs in NPS1.
+  MemoryPartitionHarness test(2);
+  CycleHost(test);
+  test.host.applying_loads = 1;
+  const Outcome outcome = RunTest(&test);
+  EXPECT_TRUE(outcome.Mentions("accelerator profiles were not restored")) << Describe(outcome);
+  for (const auto& device : test.devices) {
+    EXPECT_EQ(device.memory, "NPS1");
+    EXPECT_EQ(device.profile.profile_index, 0u) << "set a profile index read in another mode";
+  }
+}
+
+TEST(GpuUnit, MemoryPartitionCycleRechecksTheHostBeforeEachLaterMode) {
+  // Another process opens the GPUs after the first reload.
+  MemoryPartitionHarness test(1);
+  CycleHost(test);
+  test.devices[0].caps = {{1, 1, 1, 0, 0}};
+  test.host.on_load = [&test]() { test.host.other_users = 1; };
+  const Outcome outcome = RunTest(&test);
+  EXPECT_TRUE(outcome.Mentions("NPS4 was not staged")) << Describe(outcome);
+  const auto& requests = test.devices[0].requests;
+  EXPECT_EQ(std::count(requests.begin(), requests.end(), AMDSMI_MEMORY_PARTITION_NPS4), 0);
 }
 
 TEST(GpuUnit, MemoryPartitionCycleReportsAModeLeftStaged) {
@@ -620,18 +677,11 @@ TEST(GpuUnit, MemoryPartitionCycleStopsAfterTheFirstFailedMode) {
   MemoryPartitionHarness not_applied(1);
   CycleHost(not_applied);
   not_applied.devices[0].caps = {{1, 1, 1, 0, 0}};
-  not_applied.host.applies_staged_modes = false;
+  not_applied.host.applying_loads = 0;
   const Outcome outcome = RunTest(&not_applied);
   EXPECT_TRUE(outcome.Mentions("reload applied the wrong mode")) << Describe(outcome);
   EXPECT_EQ(not_applied.host.modprobe_calls, (std::vector<std::string>{"-r amdgpu", "amdgpu"}));
   EXPECT_EQ(not_applied.devices[0].memory, "NPS2");
-
-  MemoryPartitionHarness not_unloaded(1);
-  CycleHost(not_unloaded);
-  not_unloaded.devices[0].caps = {{1, 1, 1, 0, 0}};
-  not_unloaded.host.unload_failures = 2;
-  RunTest(&not_unloaded);
-  EXPECT_EQ(not_unloaded.host.modprobe_calls, (std::vector<std::string>{"-r amdgpu", "-r amdgpu"}));
 }
 
 TEST(GpuUnit, MemoryPartitionCycleRetriesABusyProfileRestore) {
@@ -667,8 +717,9 @@ TEST(GpuUnit, MemoryPartitionRunProgramReportsTheOutcome) {
   EXPECT_EQ(TestMemoryPartitionReadWrite::RunProgram("/bin/sh", {"-c", "exit 3"}, 5, 1, &error),
             RunResult::kFailed);
   EXPECT_NE(error.find("exit status 3"), std::string::npos) << error;
-  EXPECT_EQ(TestMemoryPartitionReadWrite::RunProgram("/bin/sh", {"-c", "sleep 30"}, 1, 5, &error),
-            RunResult::kTimedOut);
+  EXPECT_EQ(
+      TestMemoryPartitionReadWrite::RunProgram("/bin/sh", {"-c", "exec sleep 30"}, 1, 5, &error),
+      RunResult::kFailed);
   EXPECT_NE(error.find("timed out after 1s"), std::string::npos) << error;
 }
 

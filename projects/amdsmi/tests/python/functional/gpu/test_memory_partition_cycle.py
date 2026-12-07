@@ -31,19 +31,22 @@ Requirements
 - kmod installed   (modprobe in /usr/sbin or /sbin)
 - amdgpu loaded as a module, not built into the kernel
 - No other process holding amdgpu (GPU workloads, display servers, agents)
-- AMDSMI_ALLOW_DESTRUCTIVE_TESTS=1  (both tests skip without it: with current
-  library and amdgpu releases a staged mode cannot be cancelled, only applied by
-  the next driver reload, so staging one without reloading leaves it for whoever
-  reloads next)
+- AMDSMI_ALLOW_DESTRUCTIVE_TESTS=1  (both tests skip without it: released amdgpu
+  drivers ignore a request for the active mode, so a staged mode cannot be
+  cancelled, only applied by the next driver reload, and staging one without
+  reloading leaves it for whoever reloads next)
 
 With the flag set, an unmet requirement fails the test before any mode is staged.
+Each test reloads amdgpu at least twice, so the two take about four minutes on an
+eight-GPU node. Do not interrupt a reload; if one is interrupted, run
+``modprobe amdgpu``.
 
 Usage
 -----
   1. Install amd-smi-lib & amd-smi-lib-test packages
   2. sudo AMDSMI_ALLOW_DESTRUCTIVE_TESTS=1 \
          /opt/rocm/share/amd_smi/tests/python_unittest/integration_test.py \
-         -k test_cycle_memory_partition_modes -v
+         -k test_memory_partition_cycle -v
 """
 
 import os
@@ -57,7 +60,7 @@ from common.common import amdsmi
 
 # modprobe is slow on large hives and the devices then come back asynchronously,
 # so the unload/load call and the re-enumeration poll get separate bounds.
-_MODPROBE_TIMEOUT_SEC = 120
+_MODPROBE_TIMEOUT_SEC = 300
 _DEVICE_READY_TIMEOUT_SEC = 60
 _DEVICE_POLL_SEC = 2
 # A modprobe stuck in the driver stays in uninterruptible sleep and ignores
@@ -73,6 +76,7 @@ _MODPROBE_ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin"}
 _CAP_SYS_MODULE = 16
 _AMDGPU_REFCNT = "/sys/module/amdgpu/refcnt"
 _AMDGPU_INITSTATE = "/sys/module/amdgpu/initstate"
+_MODULES_DISABLED = "/proc/sys/kernel/modules_disabled"
 
 # Debug: reload even when the mode was rejected or already active. Only takes
 # effect alongside AMDSMI_ALLOW_DESTRUCTIVE_TESTS=1 below -- without that gate
@@ -116,6 +120,16 @@ def _amdgpu_refcount():
     """amdgpu's module refcount, or -1 when it is built in, not loaded, or unreadable."""
     value = _read_first_line(_AMDGPU_REFCNT)
     return int(value) if value.isdigit() else -1
+
+
+def _amdgpu_resolvable():
+    """True when ``modprobe -n amdgpu`` finds the module for the running kernel."""
+    proc = _run_modprobe("-n", "amdgpu")
+    try:
+        return proc.wait(timeout=_REAP_TIMEOUT_SEC) == 0
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        return False
 
 
 def _can_load_modules():
@@ -286,11 +300,16 @@ class TestGpuMemoryPartitionCycle(unittest.TestCase):
             return "modprobe not found in /usr/sbin or /sbin (install kmod)"
         if not _can_load_modules():
             return "this process cannot load kernel modules (needs root with CAP_SYS_MODULE)"
+        if _read_first_line(_MODULES_DISABLED) == "1":
+            return "kernel module loading is disabled (kernel.modules_disabled=1)"
         if _read_first_line(_AMDGPU_INITSTATE) != "live":
             return (
                 "amdgpu is not a loaded module (it may be built into the kernel), "
                 "so it cannot be reloaded"
             )
+        # A container without /lib/modules of the host could unload amdgpu but not load it.
+        if not _amdgpu_resolvable():
+            return "modprobe cannot find the amdgpu module for this kernel"
         refcount = _amdgpu_refcount()
         if refcount < 0:
             return "amdgpu refcnt is unreadable"
@@ -378,9 +397,10 @@ class TestGpuMemoryPartitionCycle(unittest.TestCase):
         self.common.print("  Reloading driver, this may take some time...")
         started = time.monotonic()
         error = self._modprobe("-r", "amdgpu")
-        if error:
+        if error and ("SIGKILL" in error or _read_first_line(_AMDGPU_INITSTATE) == "live"):
             self.fail(f"{error}{self._staged_warning()}")
-        # Never leave the driver unloaded: try the load twice, unless modprobe is stuck.
+        # Never leave the driver unloaded, even when the unload reported a failure: try the
+        # load twice, unless modprobe is stuck.
         error = self._modprobe("amdgpu")
         if error and "SIGKILL" not in error:
             error = self._modprobe("amdgpu")
@@ -457,7 +477,7 @@ class TestGpuMemoryPartitionCycle(unittest.TestCase):
             self.common.print(f"  amdgpu is not loaded; cannot restore {mode} -- node left as-is")
             return
         if self._staged_mode is not None:
-            # Re-requesting the active mode would not cancel it, so apply it first.
+            # Released drivers ignore a request for the active mode, so apply it first.
             self._reload_driver()
         active = self._agreed_mode(self._read_modes())
         if active == mode and not _ALWAYS_RELOAD:
@@ -487,6 +507,7 @@ class TestGpuMemoryPartitionCycle(unittest.TestCase):
         self.common.print(f"  Restoring : {self._describe_profiles(profiles)}")
         # Read every GPU, set those that differ, then wait; a new session per round.
         current = []
+        rejected = {}  # GPUs whose restore failed with anything but BUSY
         for attempt in range(1, _PROFILE_ATTEMPTS + 1):
             with AmdsmiSession() as gpus:
                 owners = []  # (handle, profile) for each handle that owns a profile
@@ -499,9 +520,11 @@ class TestGpuMemoryPartitionCycle(unittest.TestCase):
                 current = [profile for _, profile in owners]
                 if current == profiles or attempt == _PROFILE_ATTEMPTS:
                     break
+                pending = False
                 for i, ((gpu, profile), (index, name)) in enumerate(zip(owners, profiles)):
-                    if profile[0] == index:
+                    if profile[0] == index or i in rejected:
                         continue
+                    pending = True
                     self.common.print(
                         "\t### amdsmi_set_gpu_accelerator_partition_profile("
                         f"gpu={i}, profile={name}, index={index}): attempt {attempt}"
@@ -510,8 +533,11 @@ class TestGpuMemoryPartitionCycle(unittest.TestCase):
                         amdsmi.amdsmi_set_gpu_accelerator_partition_profile(gpu, index)
                     except amdsmi.AmdSmiLibraryException as e:
                         if e.get_error_code() != amdsmi.AmdSmiStatus.BUSY:
-                            self.fail(f"restoring the {name} accelerator profile failed: {e}")
+                            rejected[i] = f"{name}: {e}"
+                if not pending:
+                    break
             time.sleep(_PROFILE_RETRY_SEC)
+        self.assertFalse(rejected, f"restoring accelerator profiles failed: {rejected}")
         self.assertEqual(
             current, profiles, f"accelerator profiles not restored after {_PROFILE_ATTEMPTS} rounds"
         )

@@ -87,7 +87,7 @@ class TestSet(TestCliBase):
                 )
 
             # set --memory-partition defaults
-            # The active mode only; it cannot cancel a mode already staged.
+            # The active mode only; any other mode stays staged until amdgpu reloads.
             memory_partition = self.partition_data["current_partition"][index]["memory"]
             if memory_partition != "N/A":
                 cmds.append(

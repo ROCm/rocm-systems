@@ -59,6 +59,10 @@ class _FakeHive:
         self.loaded = True
         self.load_fails = False
         self.unload_fails = False
+        self.unload_reports_failure = False  # amdgpu unloads, but modprobe -r exits 1
+        self.module_missing = False  # modprobe -n amdgpu fails
+        self.modules_disabled = False
+        self.profile_rejects = set()  # handle indexes whose profile set answers INVAL
         self.modprobe_calls = []
         self.profiles = [2, 2]  # accelerator profile index per handle (2 = QPX)
         self.profile_busy = 0  # profile sets that answer BUSY before one succeeds
@@ -79,12 +83,15 @@ class _FakeHive:
             self.staged = mode.name
 
     def modprobe(self, *args):
+        if args == ("-n", "amdgpu"):  # a dry run is not part of a reload, so not recorded
+            return mock.Mock(wait=mock.Mock(return_value=int(self.module_missing)))
         self.modprobe_calls.append(args)
         returncode = 0
         if args == ("-r", "amdgpu") and self.unload_fails:
             returncode = 1
         elif args == ("-r", "amdgpu"):
             self.loaded = False
+            returncode = int(self.unload_reports_failure)
         elif args == ("amdgpu",) and self.load_fails:
             returncode = 1
         elif args == ("amdgpu",):
@@ -96,6 +103,8 @@ class _FakeHive:
         return mock.Mock(wait=mock.Mock(return_value=returncode))
 
     def read_first_line(self, path):
+        if path.endswith("/modules_disabled"):
+            return "1" if self.modules_disabled else "0"
         if self.built_in or not self.loaded:
             return ""
         if path.endswith("/refcnt"):
@@ -112,6 +121,8 @@ class _FakeHive:
         }
 
     def set_profile(self, gpu, index):
+        if self.handles.index(gpu) in self.profile_rejects:
+            raise amdsmi.AmdSmiLibraryException(amdsmi.AmdSmiStatus.INVAL)
         if self.profile_busy:
             self.profile_busy -= 1
             raise amdsmi.AmdSmiLibraryException(amdsmi.AmdSmiStatus.BUSY)
@@ -200,18 +211,6 @@ class TestGpuMemoryPartitionStaging(unittest.TestCase):
         self.assertTrue(result.wasSuccessful(), result.failures + result.errors)
         self.assertNothingStaged(hive, "NPS1")
 
-    def test_mode_setter_stages_nothing_once_enabled(self):
-        hive = _FakeHive()
-        result = self._run(
-            self.partition.TestGpuPartition,
-            "test_set_gpu_memory_partition_mode",
-            hive,
-            TODO_SKIP_FAIL=False,
-        )
-        self.assertFalse(result.skipped)
-        self.assertTrue(result.wasSuccessful(), result.failures + result.errors)
-        self.assertNothingStaged(hive, "NPS1")
-
     def _cli_memory_partition_cmds(self, modes):
         """The ``set --memory-partition`` commands the CLI sweep builds for GPUs on *modes*."""
         try:
@@ -276,16 +275,6 @@ class TestGpuMemoryPartitionStaging(unittest.TestCase):
         self.assertNothingStaged(hive, "NPS1")
         self.assertEqual(hive.modprobe_calls, [])
 
-    def test_reload_requires_the_destructive_flag(self):
-        hive = _FakeHive()
-        case = self.cycle.TestGpuMemoryPartitionCycle("test_cycle_memory_partition_modes")
-        with mock.patch.object(self.cycle, "_ALLOW_DESTRUCTIVE_TESTS", False), mock.patch.object(
-            self.cycle, "_run_modprobe", hive.modprobe
-        ):
-            with self.assertRaises(case.failureException):
-                case._reload_driver()
-        self.assertEqual(hive.modprobe_calls, [])
-
     def test_cycle_skips_when_devices_disagree(self):
         hive = _FakeHive()
         hive.reported = {1: "NPS2"}
@@ -340,7 +329,9 @@ class TestGpuMemoryPartitionStaging(unittest.TestCase):
         blockers = {
             "modprobe not found": lambda hive: setattr(hive, "modprobe_path", None),
             "CAP_SYS_MODULE": lambda hive: setattr(hive, "can_load_modules", False),
+            "module loading is disabled": lambda hive: setattr(hive, "modules_disabled", True),
             "not a loaded module": lambda hive: setattr(hive, "built_in", True),
+            "cannot find the amdgpu module": lambda hive: setattr(hive, "module_missing", True),
             "in use by another process (refcnt 3)": lambda hive: setattr(hive, "refcnt", "3"),
             "refcnt is unreadable": lambda hive: setattr(hive, "refcnt", "busy"),
         }
@@ -360,6 +351,33 @@ class TestGpuMemoryPartitionStaging(unittest.TestCase):
                     self.assertTrue(any("nothing was staged" in text for text in messages))
                     self.assertNothingStaged(hive, "NPS1")
                     self.assertEqual(hive.modprobe_calls, [])
+
+    def test_load_follows_an_unload_that_reported_a_failure(self):
+        hive = _FakeHive()
+        hive.unload_reports_failure = True
+        result = self._run(
+            self.cycle.TestGpuMemoryPartitionCycle,
+            "test_cycle_memory_partition_modes",
+            hive,
+            destructive=True,
+        )
+        self.assertTrue(result.wasSuccessful(), result.failures + result.errors)
+        self.assertStartingState(hive)
+
+    def test_profile_restore_continues_past_a_rejected_gpu(self):
+        hive = _FakeHive()
+        hive.profile_rejects = {0}
+        result = self._run(
+            self.cycle.TestGpuMemoryPartitionCycle,
+            "test_cycle_memory_partition_modes",
+            hive,
+            destructive=True,
+        )
+        messages = self._failures(result)
+        self.assertTrue(
+            any("restoring accelerator profiles failed" in t for t in messages), messages
+        )
+        self.assertEqual(hive.profiles, [0, 2], "the GPU after the rejected one was not restored")
 
     def test_profile_restore_retries_busy(self):
         hive = _FakeHive()
