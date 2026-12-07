@@ -26,6 +26,7 @@
 #include <atomic>
 #include <cassert>
 #include <cerrno>
+#include <chrono>
 #include <climits>
 #include <cstdint>
 #include <cstring>
@@ -1184,6 +1185,29 @@ TEST_F(BounceStreamPoolTest, ClearDestroysOnlyCreatedStreamsThenResetsPool)
     created.clear();
     pool.getStream(0);
     EXPECT_EQ(1u, created.size());
+}
+
+TEST_F(BounceStreamPoolTest, ClearDestroysStreamsWithoutBlockingGetStream)
+{
+    EXPECT_CALL(mhip, hipStreamCreateWithPriority(hipStreamNonBlocking, testing::_))
+        .WillRepeatedly(testing::InvokeWithoutArgs([this] { return make_handle(); }));
+
+    BounceStreamPool pool;
+    pool.getStream(0);
+
+    // Get a stream from another thread while clear() destroys the old one.
+    // The future is declared out here so that destroying it doesn't wait for
+    // the thread inside clear().
+    std::future<void> got_stream;
+    EXPECT_CALL(mhip, hipStreamDestroy)
+        .WillOnce(testing::Invoke([&](hipStream_t) {
+            got_stream = std::async(std::launch::async, [&pool] { pool.getStream(0); });
+            EXPECT_EQ(std::future_status::ready, got_stream.wait_for(std::chrono::seconds(10)));
+        }))
+        .WillRepeatedly(testing::Return());
+
+    pool.clear();
+    got_stream.get();
 }
 
 HIPFILE_WARN_NO_GLOBAL_CTOR_ON
