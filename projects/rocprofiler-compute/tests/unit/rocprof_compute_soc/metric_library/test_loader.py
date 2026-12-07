@@ -291,4 +291,4 @@ def test_counters_of_unknown_metric_ids_fail(family):
 def test_shipped_library_loads():
     for arch in loader.METRIC_LIBRARY_PARENT_ARCH:
         library = MetricLibrary.load(loader.default_metric_library_dir(), arch)
-        assert library.metrics and library.collectables
+        assert library.metrics

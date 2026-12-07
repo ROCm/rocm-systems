@@ -167,7 +167,8 @@ class Collectables:
             path = COLLECTABLES_DIR / f"{config_arch}_collectables.yaml"
             if not path.is_file():
                 console_error(f"No collectables file for {gpu_arch}: {path}")
+            # An empty file holds no collectables
             cls._formulas_by_arch[config_arch] = _dependency_order(
-                yaml.safe_load(path.read_text(encoding="utf-8"))
+                yaml.safe_load(path.read_text(encoding="utf-8")) or {}
             )
         return cls._formulas_by_arch[config_arch]

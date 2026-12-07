@@ -66,6 +66,7 @@ def create_sys_vars(sys_info: pd.Series) -> Dict[str, Union[int, float]]:
     optional_sys_vars = [
         ("num_memory_channels", float),
         ("num_gl1c", int),
+        ("num_xcd", int),
     ]
 
     for var_name, var_type in required_sys_vars:
@@ -82,12 +83,6 @@ def create_sys_vars(sys_info: pd.Series) -> Dict[str, Union[int, float]]:
         raw_value = sys_info_dict.get(var_name)
         if not pd.isna(raw_value):
             sys_vars_collection[f"ammolite__{var_name}"] = var_type(raw_value)
-
-    # num_xcd is a CDNA-only concept; RDNA is single-die, so default to 1.
-    raw_num_xcd = sys_info_dict.get("num_xcd")
-    sys_vars_collection["ammolite__num_xcd"] = (
-        1 if pd.isna(raw_num_xcd) else int(raw_num_xcd)
-    )
 
     return sys_vars_collection
 

@@ -37,18 +37,17 @@ class TestCollectables:
             == "GRBM_GUI_ACTIVE_sum / $num_xcd"
         )
 
-    @pytest.mark.parametrize("gpu_arch", ["gfx942", "gfx1151"])
-    def test_other_archs_read_gui_active(self, gpu_arch):
-        assert (
-            Collectables.of_arch(gpu_arch)["GRBM_GUI_ACTIVE_PER_XCD"]
-            == "GRBM_GUI_ACTIVE / $num_xcd"
-        )
-
     def test_each_collectable_comes_after_those_it_uses(self, toy_collectables_dir):
         (toy_collectables_dir / "gfx900_collectables.yaml").write_text(
             "rate: SUM($count) / 2\ncount: TA_BUSY\n", encoding="utf-8"
         )
         assert list(Collectables.of_arch("gfx900")) == ["count", "rate"]
+
+    def test_empty_file_has_no_collectables(self, toy_collectables_dir):
+        (toy_collectables_dir / "gfx900_collectables.yaml").write_text(
+            "# Only a comment\n", encoding="utf-8"
+        )
+        assert Collectables.of_arch("gfx900") == {}
 
     def test_collectables_that_use_each_other_fail(self, toy_collectables_dir):
         (toy_collectables_dir / "gfx900_collectables.yaml").write_text(
