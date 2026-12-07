@@ -493,8 +493,8 @@ TEST_F(sample_type_test, type_identifier_enum_values)
     EXPECT_EQ(static_cast<std::uint32_t>(type_identifier_t::cpu_pmc_sample), 0x0007);
     EXPECT_EQ(static_cast<std::uint32_t>(type_identifier_t::backtrace_region_sample),
               0x0008);
+    EXPECT_EQ(static_cast<std::uint32_t>(type_identifier_t::ainic_pmc_sample), 0x000A);
     EXPECT_EQ(static_cast<std::uint32_t>(type_identifier_t::hipfile_pmc_sample), 0x000D);
-    EXPECT_EQ(static_cast<std::uint32_t>(type_identifier_t::nic_pmc_sample), 0x000E);
     EXPECT_EQ(static_cast<std::uint32_t>(type_identifier_t::fragmented_space), 0xFFFF);
 }
 
@@ -597,21 +597,21 @@ constexpr std::uint64_t k_second_counter = 7;
 constexpr std::uint64_t k_second_value   = 42;
 }  // namespace nic_values
 
-TEST_F(sample_type_test, nic_pmc_sample_serialize_deserialize)
+TEST_F(sample_type_test, ainic_pmc_sample_serialize_deserialize)
 {
-    const nic_pmc_sample original{ .device_id = nic_values::k_device_id,
-                                   .timestamp = nic_values::k_timestamp,
-                                   .entries   = {
-                                       { .counter_id = nic_values::k_first_counter,
-                                           .value      = nic_values::k_first_value },
-                                       { .counter_id = nic_values::k_second_counter,
-                                           .value      = nic_values::k_second_value } } };
+    const ainic_pmc_sample original{ .device_id = nic_values::k_device_id,
+                                     .timestamp = nic_values::k_timestamp,
+                                     .entries   = {
+                                         { .counter_id = nic_values::k_first_counter,
+                                             .value      = nic_values::k_first_value },
+                                         { .counter_id = nic_values::k_second_counter,
+                                             .value      = nic_values::k_second_value } } };
 
     ASSERT_LE(get_size(original), buffer.size());
     serialize(buffer.data(), original);
 
     std::uint8_t* buffer_ptr   = buffer.data();
-    auto          deserialized = deserialize<nic_pmc_sample>(buffer_ptr);
+    auto          deserialized = deserialize<ainic_pmc_sample>(buffer_ptr);
 
     EXPECT_EQ(deserialized.device_id, nic_values::k_device_id);
     EXPECT_EQ(deserialized.timestamp, nic_values::k_timestamp);
@@ -625,16 +625,16 @@ TEST_F(sample_type_test, nic_pmc_sample_serialize_deserialize)
               static_cast<std::ptrdiff_t>(get_size(original)));
 }
 
-TEST_F(sample_type_test, nic_pmc_sample_default_constructor)
+TEST_F(sample_type_test, ainic_pmc_sample_default_constructor)
 {
-    const nic_pmc_sample sample{};
-    EXPECT_EQ(nic_pmc_sample::type_identifier, type_identifier_t::nic_pmc_sample);
+    const ainic_pmc_sample sample{};
+    EXPECT_EQ(ainic_pmc_sample::type_identifier, type_identifier_t::ainic_pmc_sample);
     EXPECT_EQ(sample.device_id, 0U);
     EXPECT_EQ(sample.timestamp, 0U);
     EXPECT_TRUE(sample.entries.empty());
 }
 
-TEST_F(sample_type_test, nic_pmc_sample_track_name_shows_the_nic_and_the_symbol)
+TEST_F(sample_type_test, ainic_pmc_sample_track_name_shows_the_nic_and_the_symbol)
 {
     EXPECT_EQ(rocprofsys::pmc::collectors::nic::track_name(1, "eth1 tx_bytes"),
               "NIC [1] eth1 tx_bytes (S)");
