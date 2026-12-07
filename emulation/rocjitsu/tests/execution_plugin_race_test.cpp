@@ -3880,8 +3880,19 @@ protected:
     wave.pc += 16;
     fixture.plugin_group_->onAmdgpuBeforeExecuteInstruction(wave.pc, *instruction.value(), wave);
     ASSERT_TRUE(cu.execute_instruction(instruction.value().get(), wave).succeeded());
-    test::ComputeUnitTestAccess::route_memory_inst(cu, std::move(instruction.value()), wave);
+    ASSERT_EQ(
+        test::ComputeUnitTestAccess::route_memory_inst(cu, std::move(instruction.value()), wave),
+        VmAccessOutcome::Complete);
     wave.set_exec(1);
+  }
+
+  /// Discard the workgroup and its history and dispatch a new one, so one
+  /// test can run several independent scenarios.
+  void reset() {
+    TearDown();
+    fixture = PluginFixture{};
+    next_generation = 0;
+    SetUp();
   }
 
   /// The LDS bytes, as offsets into the workgroup's allocation, that the
@@ -3984,11 +3995,9 @@ TEST_P(LegacyDirectToLdsRaceTest, ReadOfTheDestinationNeedsVmcntAndABarrier) {
       for (uint32_t byte : {16u, 31u, 24u, 32u}) {
         SCOPED_TRACE(testing::Message() << "other_wave=" << other_wave
                                         << " wait=" << static_cast<int>(mode) << " byte=" << byte);
-        TearDown();
-        fixture = PluginFixture{};
-        next_generation = 0;
-        ASSERT_NO_FATAL_FAILURE(SetUp());
+        ASSERT_NO_FATAL_FAILURE(reset());
         ASSERT_NO_FATAL_FAILURE(load());
+        const uint64_t load_pc = producer().pc;
         if (mode == Wait::LgkmcntZero) {
           wait(producer(), 63, 0);
         } else if (mode == Wait::VmcntZero || mode == Wait::VmcntZeroBarrier) {
@@ -4009,7 +4018,10 @@ TEST_P(LegacyDirectToLdsRaceTest, ReadOfTheDestinationNeedsVmcntAndABarrier) {
                                                  producer().lds_base() + byte, other_wave ? 1 : 0)),
               1)
               << report;
-          EXPECT_EQ(occurrences_of(report, "  Conflict: load into LDS at PC 0x1010, wave 0.\n"), 1)
+          EXPECT_EQ(
+              occurrences_of(
+                  report, std::format("  Conflict: load into LDS at PC {:#x}, wave 0.\n", load_pc)),
+              1)
               << report;
           EXPECT_EQ(occurrences_of(report, "pending counters: vmcnt."),
                     mode == Wait::VmcntZero ? 0 : 1)
