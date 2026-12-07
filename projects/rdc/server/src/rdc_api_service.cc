@@ -30,6 +30,7 @@ THE SOFTWARE.
 #include <csignal>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <new>
 #include <string>
 
@@ -704,12 +705,15 @@ bool RdcAPIServiceImpl::copy_gpu_usage_info(const rdc_gpu_usage_info_t& src,
     return reject_diagnostic(writer, "DiagnosticRun");
   }
 
-  // The log callback runs on this RPC's thread while the run below goes on (that path
-  // starts no thread), so its cookie can live here and `failed` needs no atomic.
+  // The log callback can run on other threads, several at once: RVS calls it from threads of
+  // its own, one per GPU in a parallel test. The lock gives the writer one line at a time. The
+  // run below returns once its tests end, so the cookie can live here.
   struct LogCookie {
-    ::grpc::ServerWriter<::rdc::DiagnosticRunResponse>* writer;
-    bool failed;
-  } cookie = {writer, false};
+    ::grpc::ServerWriter<::rdc::DiagnosticRunResponse>* writer = nullptr;
+    std::mutex lock;
+    bool failed = false;  // the client is gone; guarded by lock
+  } cookie;
+  cookie.writer = writer;
 
   auto cb_lambda = [](void* w, void* m) -> void {
     if (w == nullptr) {
@@ -723,6 +727,7 @@ bool RdcAPIServiceImpl::copy_gpu_usage_info(const rdc_gpu_usage_info_t& src,
     }
 
     auto* cookie = static_cast<LogCookie*>(w);
+    std::lock_guard<std::mutex> guard(cookie->lock);
     if (cookie->failed) {
       return;
     }
@@ -821,12 +826,15 @@ bool RdcAPIServiceImpl::copy_gpu_usage_info(const rdc_gpu_usage_info_t& src,
     return reject_diagnostic(writer, "DiagnosticTestCaseRun");
   }
 
-  // The log callback runs on this RPC's thread while the run below goes on (that path
-  // starts no thread), so its cookie can live here and `failed` needs no atomic.
+  // The log callback can run on other threads, several at once: RVS calls it from threads of
+  // its own, one per GPU in a parallel test. The lock gives the writer one line at a time. The
+  // run below returns once its tests end, so the cookie can live here.
   struct LogCookie {
-    ::grpc::ServerWriter<::rdc::DiagnosticTestCaseRunResponse>* writer;
-    bool failed;
-  } cookie = {writer, false};
+    ::grpc::ServerWriter<::rdc::DiagnosticTestCaseRunResponse>* writer = nullptr;
+    std::mutex lock;
+    bool failed = false;  // the client is gone; guarded by lock
+  } cookie;
+  cookie.writer = writer;
 
   auto cb_lambda = [](void* w, void* m) -> void {
     if (w == nullptr) {
@@ -840,6 +848,7 @@ bool RdcAPIServiceImpl::copy_gpu_usage_info(const rdc_gpu_usage_info_t& src,
     }
 
     auto* cookie = static_cast<LogCookie*>(w);
+    std::lock_guard<std::mutex> guard(cookie->lock);
     if (cookie->failed) {
       return;
     }
