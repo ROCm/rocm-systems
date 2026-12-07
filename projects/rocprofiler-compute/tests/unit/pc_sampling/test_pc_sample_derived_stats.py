@@ -6,11 +6,18 @@ import math
 import pandas as pd
 import pytest
 
-from pc_sampling.pc_samples_derived_stats.pc_sample_classifier import SampleClass
+from pc_sampling.pc_samples_derived_stats.pc_sample_classifier import (
+    PHYSICAL_PIPELINES,
+    SampleClass,
+)
 from pc_sampling.pc_samples_derived_stats.pc_sample_derived_stats import (
     PCSampleDerivedStats,
 )
-from pc_sampling.pc_samples_derived_stats.pc_sample_pipeline import Pipeline
+from pc_sampling.pc_samples_derived_stats.pc_sample_pipeline import (
+    Pipeline,
+    issue_column_name,
+    stall_column_name,
+)
 
 DUAL_ISSUE_VALU_HOLE_STATE = {
     "wave_issued": False,
@@ -40,6 +47,17 @@ def make_dual_issue_valu_samples(weights, pipelines, **columns):
         pipelines=pipelines,
         **{**DUAL_ISSUE_VALU_HOLE_STATE, **columns},
     )
+
+
+def make_ipc_samples(weights, issuing, stalled=None, dual_issue_valu=None):
+    """Build samples from the pipes that issued and the pipes that stalled in each."""
+    stalled = stalled or [[] for _ in weights]
+    dual_issue_valu = dual_issue_valu or [False] * len(weights)
+    columns = {"dual_issue_valu": dual_issue_valu}
+    for pipe in PHYSICAL_PIPELINES:
+        columns[issue_column_name(pipe)] = [pipe in pipes for pipes in issuing]
+        columns[stall_column_name(pipe)] = [pipe in pipes for pipes in stalled]
+    return make_samples(weights=weights, **columns)
 
 
 class TestPCSampleDerivedStats:
@@ -284,3 +302,71 @@ class TestPCSampleDerivedStats:
         pipe_active = PCSampleDerivedStats(samples).pipe_active(Pipeline.VALU)
 
         assert math.isnan(pipe_active)
+
+    def test_when_samples_are_in_pipe__pipe_hotspot_is_their_percent_of_total_weight(
+        self,
+    ):
+        samples = make_samples(
+            weights=[0.25, 0.75], pipelines=[Pipeline.VALU, Pipeline.SCALAR]
+        )
+
+        pipe_hotspot = PCSampleDerivedStats(samples).pipe_hotspot(Pipeline.VALU)
+
+        assert pipe_hotspot == 25.0
+
+    @pytest.mark.filterwarnings("error")
+    def test_when_there_are_no_samples__pipe_hotspot_is_nan(self):
+        samples = make_samples(weights=[], pipelines=[])
+
+        pipe_hotspot = PCSampleDerivedStats(samples).pipe_hotspot(Pipeline.VALU)
+
+        assert math.isnan(pipe_hotspot)
+
+    def test_when_a_pipe_issued_without_stall__average_ipc_is_one(self):
+        samples = make_ipc_samples(weights=[1.0], issuing=[[Pipeline.VALU]])
+
+        average_ipc = PCSampleDerivedStats(samples).average_ipc()
+
+        assert average_ipc == 1.0
+
+    def test_when_a_pipe_issued_and_stalled__it_does_not_add_to_average_ipc(self):
+        samples = make_ipc_samples(
+            weights=[1.0], issuing=[[Pipeline.VALU]], stalled=[[Pipeline.VALU]]
+        )
+
+        average_ipc = PCSampleDerivedStats(samples).average_ipc()
+
+        assert average_ipc == 0.0
+
+    def test_when_several_pipes_issued__average_ipc_counts_each_of_them(self):
+        samples = make_ipc_samples(
+            weights=[1.0], issuing=[[Pipeline.VALU, Pipeline.SCALAR]]
+        )
+
+        average_ipc = PCSampleDerivedStats(samples).average_ipc()
+
+        assert average_ipc == 2.0
+
+    def test_when_valu_dual_issued__average_ipc_counts_one_more(self):
+        samples = make_ipc_samples(
+            weights=[1.0], issuing=[[Pipeline.VALU]], dual_issue_valu=[True]
+        )
+
+        average_ipc = PCSampleDerivedStats(samples).average_ipc()
+
+        assert average_ipc == 2.0
+
+    def test_when_samples_have_different_weights__average_ipc_is_weighted(self):
+        samples = make_ipc_samples(weights=[0.25, 0.75], issuing=[[Pipeline.VALU], []])
+
+        average_ipc = PCSampleDerivedStats(samples).average_ipc()
+
+        assert average_ipc == 0.25
+
+    @pytest.mark.filterwarnings("error")
+    def test_when_there_are_no_samples__average_ipc_is_nan(self):
+        samples = make_ipc_samples(weights=[], issuing=[])
+
+        average_ipc = PCSampleDerivedStats(samples).average_ipc()
+
+        assert math.isnan(average_ipc)
