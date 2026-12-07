@@ -37,14 +37,19 @@ enables stderr logging and checks a second queue creation record there.
 
 Run `./run_kernel_comparison.sh /path/to/build/lib/libhsa_runtime64.so`
 with `hipcc`, `clang-offload-bundler`, and installed ROCr to compare a real
-GFX1201 HSA workload. The script compiles the checked-in HIP kernel to one
+GFX1201 HSA workload. The script compiles the checked-in HIP kernels to one
 code object, then runs separate 40-second guarded processes against rocddi and
 ROCr. Each process selects an allocatable fine-grained CPU kernarg pool, grants GPU
 access to output and arguments, loads and freezes the code object, and
-submits 16 kernel dispatch packets. Every completion must increment the
-host-visible output exactly once. The rocddi run also checks the legacy and
+submits 16 increments on a queue created without scratch. Two further
+dispatches require private storage on that same queue. Every completion
+must increment the host-visible output exactly once and report ordered
+profiling timestamps. A second rocddi process lowers the reclaim threshold
+to one byte to exercise the firmware's use-once scratch path.
+
+The rocddi runs also check the legacy and
 executable symbol queries against each other for the dispatch kernel and a
-second kernel with a 64-byte-aligned vector argument. Both must report a
+kernel with a 64-byte-aligned vector argument. Both must report a
 multiple of 16 bytes for the allocation size. Some reference releases return
 the raw descriptor size. The script logs that value and rounds it up to
 compare allocation sizes. It also compares dispatch results and prints
