@@ -138,7 +138,8 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
   const int nBlocksMax = ddaMaxNBlocksForScratch();
   auto barrierPair = dda::common::IpcGpuBarrier::mallocAndInit(kDdaNranks, nBlocksMax, comm->rank, comm->bootstrap,
                                                                dda::common::DdaKernelParams{comm->abortFlagDev});
-  // From here on every rank reaches the ready allgather below, so a local failure cannot leave peers on DDA.
+  // From here on every rank reaches the ready allgather below, so a local setup failure cannot leave peers on DDA.
+  // A rank whose ready allgather fails returns ncclSystemError and fails init; its peers may skip the close gather.
   DdaIpcBarrierState* barrierState = nullptr;
   if (!barrierPair.first || !barrierPair.first->initialized) {
     WARN("ncclDdaIpcCommInit: IpcGpuBarrier::mallocAndInit failed");
@@ -210,6 +211,7 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
     CUDACHECKIGNORE(cudaFree(peerDev));
     handler.reset();
     if (!allPeersClosed) {
+      // Scratch and mailbox stay allocated until process exit on purpose: a peer may still map them.
       WARN("DDA IPC cleanup could not confirm peer mappings closed; retaining exported allocations");
       return ncclSystemError;
     }
@@ -227,7 +229,8 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
 
   comm->ddaIpcMemHandler = handler.release();
   comm->ddaScratch = scratch;
-  // The LL region above this stays free of Simple staging (dda::common::kDdaIpcLLRegionBytes).
+  // Only when every rank has IPC Broadcast LL ready (ready == 2, which needs rcclDdaIpcLLWanted()) does the LL region
+  // above this stay free of Simple staging (dda::common::kDdaIpcLLRegionBytes); else Simple keeps the whole scratch.
   comm->ddaScratchBytes = bytes - (ready >= 2 ? dda::common::kDdaIpcLLRegionBytes : 0);
   comm->ddaPeerPtrsDev = peerDev;
   comm->ddaIpcBarrierState = barrierState;
