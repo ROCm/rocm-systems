@@ -448,3 +448,10 @@ TEST_F(EnqueueMicrotest, ComputeP2pChannels_NoOpAndEmptyTransfersBypassThePlan) 
   EXPECT_EQ(1, computeP2pChannels(/*bytes=*/0, /*min=*/4, /*max=*/8, /*stepSize=*/1024, /*nNodes=*/1));
 }
 
+// minPartSize floors the part, so a small message takes fewer channels than nChannelsMin asks for.
+// Multi-node floors four times higher (stepSize/2 against stepSize/8), so it strips more.
+TEST_F(EnqueueMicrotest, ComputeP2pChannels_MinPartSizeCapsSmallTransfersAndIsNodeCountDependent) {
+  EXPECT_EQ(2, computeP2pChannels(/*bytes=*/256, /*min=*/8, /*max=*/8, /*stepSize=*/1024, /*nNodes=*/1));
+  EXPECT_EQ(1, computeP2pChannels(/*bytes=*/256, /*min=*/8, /*max=*/8, /*stepSize=*/1024, /*nNodes=*/2));
+}
+
