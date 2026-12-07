@@ -1239,8 +1239,9 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
                                   ? 4u * d.destination_vgpr_count()
                                   : d.num_elems * (d.lds_dword_extend ? 4u : d.elem_size);
       // A multicast load returns its data only to the waves that request it:
-      // each workgroup the mask selects makes the same request, from one of its
-      // own waves, and receives the data in its own LDS (CDNA5 ISA 10.7). So a
+      // each workgroup the mask selects is expected to make the same request,
+      // from one of its own waves, and receives the data in its own LDS
+      // (CDNA5 ISA 10.7). So a
       // cluster load writes LDS only in the issuing wave's workgroup, and the
       // other workgroups the mask selects need no event here: each one's
       // request is checked in its own workgroup. A mask of zero is a

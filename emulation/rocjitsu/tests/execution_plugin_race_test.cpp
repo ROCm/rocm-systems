@@ -3716,9 +3716,10 @@ TEST_F(ClusterLoadRaceTest, SameWaveClusterLoadsToTheSameBytes) {
   EXPECT_EQ(cluster_load(wave(1, 0), kBothRanks), "");
 }
 
-// The cluster barrier operates on workgroups (CDNA5 ISA 5.6.6). Within each
-// workgroup it orders what the signalling wave completed before it, so a
-// cluster load that was waited for is ordered for the workgroup's other wave.
+// The cluster barrier operates on workgroups (CDNA5 ISA 5.6.6). The detector
+// treats it as ordering, within each workgroup, what the signalling wave
+// completed before it, so a cluster load that was waited for is ordered for
+// the workgroup's other wave.
 TEST_F(ClusterLoadRaceTest, ClusterBarrierOrdersAWaitedLoadWithinEachWorkgroup) {
   for (uint32_t workgroup : {0u, 1u}) {
     EXPECT_EQ(cluster_load(wave(workgroup, 0), kBothRanks), "");

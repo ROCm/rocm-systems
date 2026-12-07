@@ -376,8 +376,8 @@ LDS writes for those checks.
   copy early. Either way, the instruction occupies its `asynccnt` slot.
 - **Cluster loads** (gfx1250): a `cluster_load_async_to_lds_*` returns its
   data only to the waves that request it. Each workgroup that the multicast
-  mask in `M0[15:0]` selects makes the same request, from one of its own
-  waves, and receives the data in its own LDS (CDNA5 ISA 10.7). So a cluster
+  mask in `M0[15:0]` selects is expected to make the same request, from one
+  of its own waves, and receives the data in its own LDS (CDNA5 ISA 10.7). So a cluster
   load is an LDS write in the workgroup of the wave that issues it, at that
   wave's LDS addresses, and nowhere else: the detector registers no event in
   the other workgroups the mask selects, and a selected workgroup that makes

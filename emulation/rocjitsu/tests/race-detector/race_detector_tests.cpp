@@ -1981,9 +1981,10 @@ TEST(RaceDetector, Dtl_AsyncOverPendingReadOfAnotherWave) {
 }
 
 TEST(RaceDetector, Dtl_AsyncReadOfTheDestination) {
-  // Only the requesting wave is informed when a load to LDS completes; other
-  // waves learn of it through a barrier (CDNA5 ISA 10.7). The issuing wave
-  // needs s_wait_asynccnt; another wave needs the wait and a barrier.
+  // The shader checks that an async load has completed with s_wait_asynccnt
+  // (CDNA5 ISA 10.8), which only the issuing wave can do. The detector
+  // requires that wait of the issuing wave before it reads the destination,
+  // and of another wave the issuing wave's wait and then a barrier.
   struct Case {
     bool wait;
     bool barrier;
