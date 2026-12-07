@@ -1089,12 +1089,21 @@ class Graph {
   //! inside a child graph be mapped back to its ChildGraphNode without RTTI.
   ChildGraphNode* GetOwningNode() const { return owningNode_; }
   void SetOwningNode(ChildGraphNode* node) { owningNode_ = node; }
+  //! True when this graph is held by a child graph node, cloned or moved.
+  bool IsOwnedByNode() const { return owningNode_ != nullptr; }
+
+  //! Set when the caller's graph was handed to a child graph node by ownership move. A graph
+  //! a node cloned is owned by the node too, but the caller still owns their own object, so
+  //! the destroy / instantiate / re-parent restrictions apply only to moved graphs.
+  void MarkMovedIntoNode() { movedIntoNode_ = true; }
+  bool IsMovedIntoNode() const { return movedIntoNode_; }
 
   //! True for an executable graph (GraphExecBase and derived), false for a graph being built.
   virtual bool IsExec() const { return false; }
 
  private:
   ChildGraphNode* owningNode_ = nullptr;
+  bool movedIntoNode_ = false;
   friend class GraphExecBase;
   friend class GraphExecSegmented;
   friend class GraphExecClassic;
@@ -1566,7 +1575,9 @@ class GraphExecSegmented : public GraphExecBase {
 
 //! A graph node that runs a nested graph.
 //!
-//! The node holds its child graph instead of being one, and owns it:
+//! The node holds its child graph instead of being one, and owns it. hipGraphAddNode can create
+//! it with ownership clone (the node holds a private copy of the caller's graph) or move (the
+//! node takes the caller's graph object itself and destroys it with the parent).
 //!  - A node in a graph that is being built (at any nesting depth, including nodes copied by
 //!    hipGraphClone) holds a plain Graph; childExec_ is null.
 //!  - A node in an executable graph (at any nesting depth) holds a GraphExecSegmented, also
@@ -1592,8 +1603,18 @@ class ChildGraphNode : public GraphNode {
   }
 
  public:
-  ChildGraphNode(Graph* g) : GraphNode(hipGraphNodeTypeGraph, "solid", "rectangle") {
-    childGraph_ = g->clone();
+  enum class Ownership { kClone, kMove };
+
+  //! kMove takes g itself and cannot be undone: the caller must check that the node can be
+  //! added (see hipGraphAddNode) before constructing it.
+  ChildGraphNode(Graph* g, Ownership ownership = Ownership::kClone)
+      : GraphNode(hipGraphNodeTypeGraph, "solid", "rectangle") {
+    if (ownership == Ownership::kMove) {
+      childGraph_ = g;
+      childGraph_->MarkMovedIntoNode();
+    } else {
+      childGraph_ = g->clone();
+    }
     childGraph_->SetOwningNode(this);
     graphCaptureStatus_ = false;
   }
@@ -1615,7 +1636,7 @@ class ChildGraphNode : public GraphNode {
       }
       childExec_->release();
     } else {
-      delete childGraph_;
+      delete childGraph_;  // Includes a graph the caller moved into this node.
     }
   }
 
