@@ -186,8 +186,7 @@ __device__ __forceinline__ void ddaDpxRootScatterSU(
       for (int u = 0; u < kDdaLL128WordsPerThread; ++u) regs[u] = 0;
     ddaLL128StoreWire(scatterDst + wireOff, regs, st.flag, st.flagLane);
     // Phase 1c StoreWire to rootSibGather removed — deferred to after scatter
-    if (elt > 0 && sendbuff != reinterpret_cast<const int8_t*>(recvbuff))
-      ddaLL128StoreRegs<int8_t>(recvbuff + dOff, regs, elt, st.lane, st.flagLane);
+    // EXPERIMENT: recvbuff write deferred to ddaDpxRootDeferredRecvbuf
   }
 }
 
@@ -254,8 +253,7 @@ __device__ __forceinline__ void ddaDpxRootStageToSib(
       //if (st.lane == 0) atomicAdd(&g_dpxV1_rootSI_slices, 1);
       // DBG-STEP2: first-slice detail per warp
       //if (st.lane == 0 && blockIdx.y == 0 && s == gwarp_si) { ... }
-      if (elt > 0 && sendbuff != reinterpret_cast<const int8_t*>(recvbuff))
-        ddaLL128StoreRegs<int8_t>(recvbuff + dOff, regs, elt, st.lane, st.flagLane);
+      // EXPERIMENT: recvbuff write deferred to ddaDpxRootDeferredRecvbuf
     }
   }
   //{ int _siT = suWarpsPerBlock * 32; if (...) printf("SI_DONE\n"); }
@@ -751,6 +749,27 @@ __global__ void ddaBroadcastFabricLL128DpxV1(
 #if (defined(__gfx1250__) || defined(__gfx1250_strict__))
     asm volatile("s_wait_storecnt 0x0" ::: "memory");
 #endif
+
+    // EXPERIMENT: deferred recvbuff write — all warps copy sendbuff → recvbuff
+    // after scatter + Phase1c + storecnt fence, so the copy does not compete
+    // with remote scatter stores for CU store bandwidth.
+    if (sendbuff != reinterpret_cast<const int8_t*>(recvbuff)) {
+      const size_t totalDataSlices = (totalBytes + (size_t)kDdaLL128DataBytesPerSlice - 1)
+                                     / (size_t)kDdaLL128DataBytesPerSlice;
+      const size_t gwarp_rv = (size_t)flatBlockId * (size_t)nwarps + (size_t)st.warp;
+      const size_t wstride_rv = (size_t)totalBlk * (size_t)nwarps;
+      for (size_t s = gwarp_rv; s < totalDataSlices; s += wstride_rv) {
+        const size_t dOff = s * (size_t)kDdaLL128DataBytesPerSlice;
+        const size_t rem = totalBytes > dOff ? totalBytes - dOff : 0;
+        const int elt = rem < (size_t)kDdaLL128DataBytesPerSlice
+                          ? (int)rem : kDdaLL128DataBytesPerSlice;
+        if (elt > 0) {
+          uint64_t regs[kDdaLL128WordsPerThread];
+          ddaLL128LoadRegsBatched<int8_t>(regs, sendbuff + dOff, elt, st.lane, st.flagLane);
+          ddaLL128StoreRegs<int8_t>(recvbuff + dOff, regs, elt, st.lane, st.flagLane);
+        }
+      }
+    }
 
     //if (threadIdx.x == 0 && blockIdx.x == 0 && blockIdx.y == 0)
     //  printf("DP[%d] p1c_done, entering compPoll\n", selfRank);
