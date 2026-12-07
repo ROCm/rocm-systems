@@ -5,6 +5,7 @@
 
 #include "fp/scalar_repair.h"
 #include "fp/div_scale_impl.h"
+#include "fp/fma_exceptions.h"
 #include "fp/fma_scalar.h"
 #include "fp/half_fma_scalar.h"
 #include "fp/mixed_fma_scalar.h"
@@ -12,6 +13,11 @@
 namespace rocjitsu::arith {
 
 // Apply the scalar FP32 instruction model to an exceptional SIMD lane.
+[[gnu::noinline]] uint32_t repair_fma_f32_status(uint32_t a, uint32_t b, uint32_t c, uint64_t flags,
+                                                 uint32_t modifiers) {
+  return fma_exceptions_f32(a, b, c, flags, modifiers);
+}
+
 [[gnu::noinline]] uint32_t repair_fma_f32(uint32_t a, uint32_t b, uint32_t c, uint64_t flags,
                                           uint32_t instruction_flags, bool rdna3, bool dx9_zero) {
   return fma_instruction_value(a, b, c, flags, instruction_flags, rdna3, dx9_zero);

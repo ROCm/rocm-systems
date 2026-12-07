@@ -204,6 +204,16 @@ void half_fma_exact_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t instr
                               uint32_t *d, const uint32_t *a, const uint32_t *b, const uint32_t *c,
                               bool rdna3);
 
+// Report ordinary or independently selected packed half FMA with the validated RDNA profile.
+uint32_t half_fma_status_x86_64_v3(uint64_t flags, uint32_t active, uint32_t mode, uint32_t *d,
+                                   const uint32_t *a, const uint32_t *b, const uint32_t *c,
+                                   bool rdna3, bool packed);
+
+// Exact ordinary FP32 FMA with active-lane status, nearest rounding and no output modifiers.
+uint32_t fma_exact_status_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t modifiers,
+                                    uint32_t *d, const uint32_t *a, const uint32_t *b,
+                                    const uint32_t *c, bool rdna3);
+
 // Nearest guest rounding; special/tiny results are repaired with the inherited model.
 void fma_exact_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags,
                          uint32_t *d, const uint32_t *a, const uint32_t *b, const uint32_t *c,

@@ -3,7 +3,9 @@
 
 #include "common/alu.h"
 #include "common/packed_alu.h"
+#include "common/simd.h"
 #include "common/validation.h"
+#include "fp/half_binary.h"
 #include "fp/half_fma_scalar.h"
 #include "rj_arith/detail/rj_arith_fp.h"
 
@@ -52,6 +54,31 @@ int ordinary(uint64_t flags, Mask exec, uint64_t modifiers, uint32_t *const *d,
       (modifiers & (Packed ? RJ_ARITH_PK_CLAMP : RJ_ARITH_ALU_CLAMP)) ||
       (Arch == FpArch::PreGfx12 && (!(flags & RJ_ARITH_FP_DX10_CLAMP_OFF) ||
                                     (!Packed && (modifiers & RJ_ARITH_ALU_OMOD_MASK))));
+#if defined(RJ_ARITH_HAVE_X86_64_V3)
+  if (!suppressed && (Packed || !(modifiers & RJ_ARITH_ALU_OMOD_MASK)) &&
+      cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
+    for (unsigned first = 0; first < sizeof(Mask) * 8; first += 32) {
+      const auto active = uint32_t(uint64_t(exec) >> first);
+      if (!active) {
+        continue;
+      }
+      if constexpr (Op == Operation::Fma) {
+        *status |=
+            half_fma_status_x86_64_v3(flags, active, modifiers, d[0] + first, a[0] + first,
+                                      b[0] + first, c[0] + first, Arch == FpArch::PreGfx12, Packed);
+      } else {
+        constexpr Binary operation = Op == Operation::Mul      ? Binary::Mul
+                                     : Op == Operation::Sub    ? Binary::Sub
+                                     : Op == Operation::Subrev ? Binary::Subrev
+                                                               : Binary::Add;
+        *status |= half_binary_status_x86_64_v3(operation, flags, active, modifiers, d[0] + first,
+                                                a[0] + first, b[0] + first,
+                                                Arch == FpArch::PreGfx12, Packed);
+      }
+    }
+    return RJ_ARITH_SUCCESS;
+  }
+#endif
   uint32_t causes = 0;
   if (!suppressed) {
     for (Mask active = exec; active; active &= active - 1) {

@@ -129,6 +129,16 @@ int fma(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_t
   return RJ_ARITH_SUCCESS;
 }
 
+#if defined(RJ_ARITH_HAVE_X86_64_V3)
+// AVX2 has no instruction-local FP32 rounding. The existing scalar oracle owns
+// directed rounding and encoded output scaling; the status reducer handles source modifiers.
+bool can_report_fma_avx2(uint64_t flags, uint32_t modifiers) {
+  return rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3) &&
+         !(flags & RJ_ARITH_FP_ROUND_MASK) &&
+         !(modifiers & (RJ_ARITH_ALU_CLAMP | RJ_ARITH_ALU_OMOD_MASK));
+}
+#endif
+
 // Validate and evaluate FP32 FMA, including supported DPP source routing; errors preserve D.
 template <bool Rdna3 = false, bool Dx9Zero = false>
 int fma_with_dpp(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t *const *d,
@@ -159,6 +169,13 @@ int fma_with_dpp(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
   uint32_t causes = 0;
   if constexpr (!Rdna3 && !Dx9Zero) {
     if (report) {
+#if defined(RJ_ARITH_HAVE_X86_64_V3)
+      if (can_report_fma_avx2(flags, instruction_flags)) {
+        *excp_flag_user |= rocjitsu::arith::fma_exact_status_x86_64_v3(
+            flags, exec_mask, instruction_flags, d[0], a[0], b[0], c[0], false);
+        return RJ_ARITH_SUCCESS;
+      }
+#endif
       for (int lane = 0; lane < 32; ++lane) {
         if ((exec_mask >> lane) & 1) {
           causes |= rocjitsu::arith::fma_exceptions_f32(a[0][lane], b[0][lane], c[0][lane], flags,
@@ -380,9 +397,9 @@ int literal_fma_wave64(uint64_t flags, uint64_t exec_mask, uint32_t instruction_
 // GFX10 reports ordinary fused arithmetic only with DX10 disabled and no encoded
 // output modifier. The numeric API validates controls and computes with guest rounding.
 template <rocjitsu::arith::FmaOperands Form, typename Mask, typename Numeric>
-int gfx10_fma(uint64_t flags, Mask exec, uint64_t modifiers, const uint32_t *const *a,
-              const uint32_t *const *b, const uint32_t *const *c, uint32_t literal, uint32_t *state,
-              Numeric numeric) {
+int gfx10_fma(uint64_t flags, Mask exec, uint64_t modifiers, uint32_t *const *d,
+              const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c,
+              uint32_t literal, uint32_t *state, Numeric numeric) {
   using namespace rocjitsu::arith;
   // These entries describe ordinary instructions. A routed FMAC uses a separate contract.
   if (modifiers >> 32) {
@@ -398,6 +415,20 @@ int gfx10_fma(uint64_t flags, Mask exec, uint64_t modifiers, const uint32_t *con
   if (const int error = numeric(numeric_flags, Mask(0))) {
     return error;
   }
+#if defined(RJ_ARITH_HAVE_X86_64_V3)
+  if constexpr (Form == FmaOperands::Registers) {
+    if (can_report_fma_avx2(flags, modifiers)) {
+      for (unsigned first = 0; first < sizeof(Mask) * 8; first += 32) {
+        const auto active = uint32_t(uint64_t(exec) >> first);
+        if (active) {
+          *state |= fma_exact_status_x86_64_v3(flags, active, modifiers, d[0] + first, a[0] + first,
+                                               b[0] + first, c[0] + first, true);
+        }
+      }
+      return RJ_ARITH_SUCCESS;
+    }
+  }
+#endif
   // The destination can alias any source, including the implicit FMAC accumulator.
   uint32_t causes = 0;
   for (Mask lanes = exec; lanes; lanes &= lanes - 1) {
@@ -708,7 +739,7 @@ int rj_arith_v_fma_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t in
                                  const uint32_t *const *b, const uint32_t *const *c,
                                  uint32_t *trapsts) {
   return gfx10_fma<rocjitsu::arith::FmaOperands::Registers>(
-      flags, exec_mask, instruction_flags, a, b, c, 0, trapsts,
+      flags, exec_mask, instruction_flags, d, a, b, c, 0, trapsts,
       [&](uint64_t numeric_flags, uint32_t lanes) {
         return rj_arith_v_fma_f32_w32(numeric_flags, lanes, instruction_flags, d, a, b, c, nullptr);
       });
@@ -719,7 +750,7 @@ int rj_arith_v_fma_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t in
                                  const uint32_t *const *b, const uint32_t *const *c,
                                  uint32_t *trapsts) {
   return gfx10_fma<rocjitsu::arith::FmaOperands::Registers>(
-      flags, exec_mask, instruction_flags, a, b, c, 0, trapsts,
+      flags, exec_mask, instruction_flags, d, a, b, c, 0, trapsts,
       [&](uint64_t numeric_flags, uint64_t lanes) {
         return rj_arith_v_fma_f32_w64(numeric_flags, lanes, instruction_flags, d, a, b, c, nullptr);
       });
@@ -729,7 +760,7 @@ int rj_arith_v_fmac_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t i
                                   uint32_t *const *d, const uint32_t *const *a,
                                   const uint32_t *const *b, uint32_t *trapsts) {
   return gfx10_fma<rocjitsu::arith::FmaOperands::Registers>(
-      flags, exec_mask, instruction_flags, a, b, d, 0, trapsts,
+      flags, exec_mask, instruction_flags, d, a, b, d, 0, trapsts,
       [&](uint64_t numeric_flags, uint32_t lanes) {
         return rj_arith_v_fmac_f32_w32(numeric_flags, lanes, instruction_flags, d, a, b, nullptr);
       });
@@ -739,7 +770,7 @@ int rj_arith_v_fmac_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t i
                                   uint32_t *const *d, const uint32_t *const *a,
                                   const uint32_t *const *b, uint32_t *trapsts) {
   return gfx10_fma<rocjitsu::arith::FmaOperands::Registers>(
-      flags, exec_mask, instruction_flags, a, b, d, 0, trapsts,
+      flags, exec_mask, instruction_flags, d, a, b, d, 0, trapsts,
       [&](uint64_t numeric_flags, uint64_t lanes) {
         return rj_arith_v_fmac_f32_w64(numeric_flags, lanes, instruction_flags, d, a, b, nullptr);
       });
@@ -749,7 +780,7 @@ int rj_arith_v_fmaak_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t 
                                    uint32_t *const *d, const uint32_t *const *a,
                                    const uint32_t *const *b, uint32_t literal, uint32_t *trapsts) {
   return gfx10_fma<rocjitsu::arith::FmaOperands::AddLiteral>(
-      flags, exec_mask, instruction_flags, a, b, nullptr, literal, trapsts,
+      flags, exec_mask, instruction_flags, d, a, b, nullptr, literal, trapsts,
       [&](uint64_t numeric_flags, uint32_t lanes) {
         return rj_arith_v_fmaak_f32_w32(numeric_flags, lanes, instruction_flags, d, a, b, literal,
                                         nullptr);
@@ -760,7 +791,7 @@ int rj_arith_v_fmaak_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t 
                                    uint32_t *const *d, const uint32_t *const *a,
                                    const uint32_t *const *b, uint32_t literal, uint32_t *trapsts) {
   return gfx10_fma<rocjitsu::arith::FmaOperands::AddLiteral>(
-      flags, exec_mask, instruction_flags, a, b, nullptr, literal, trapsts,
+      flags, exec_mask, instruction_flags, d, a, b, nullptr, literal, trapsts,
       [&](uint64_t numeric_flags, uint64_t lanes) {
         return rj_arith_v_fmaak_f32_w64(numeric_flags, lanes, instruction_flags, d, a, b, literal,
                                         nullptr);
@@ -771,7 +802,7 @@ int rj_arith_v_fmamk_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t 
                                    uint32_t *const *d, const uint32_t *const *a, uint32_t literal,
                                    const uint32_t *const *b, uint32_t *trapsts) {
   return gfx10_fma<rocjitsu::arith::FmaOperands::MultiplyLiteral>(
-      flags, exec_mask, instruction_flags, a, b, nullptr, literal, trapsts,
+      flags, exec_mask, instruction_flags, d, a, b, nullptr, literal, trapsts,
       [&](uint64_t numeric_flags, uint32_t lanes) {
         return rj_arith_v_fmamk_f32_w32(numeric_flags, lanes, instruction_flags, d, a, literal, b,
                                         nullptr);
@@ -782,7 +813,7 @@ int rj_arith_v_fmamk_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t 
                                    uint32_t *const *d, const uint32_t *const *a, uint32_t literal,
                                    const uint32_t *const *b, uint32_t *trapsts) {
   return gfx10_fma<rocjitsu::arith::FmaOperands::MultiplyLiteral>(
-      flags, exec_mask, instruction_flags, a, b, nullptr, literal, trapsts,
+      flags, exec_mask, instruction_flags, d, a, b, nullptr, literal, trapsts,
       [&](uint64_t numeric_flags, uint64_t lanes) {
         return rj_arith_v_fmamk_f32_w64(numeric_flags, lanes, instruction_flags, d, a, literal, b,
                                         nullptr);

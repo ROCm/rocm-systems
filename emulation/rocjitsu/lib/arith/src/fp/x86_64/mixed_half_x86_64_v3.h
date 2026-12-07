@@ -77,7 +77,7 @@ inline __m128i mixed_half_narrow4(__m256d value, bool saturate, unsigned roundin
 // policy.
 inline __m128i mixed_half_value4(__m128 a, __m128 b, __m128 c, bool saturate, bool clamp,
                                  bool flush_output = false, bool keep_nan = false,
-                                 unsigned rounding = 0) {
+                                 unsigned rounding = 0, __m256d *exact = nullptr) {
   auto x = _mm256_cvtps_pd(a), y = _mm256_cvtps_pd(b), z = _mm256_cvtps_pd(c);
   auto product = _mm256_mul_pd(x, y);
   auto value = _mm256_add_pd(product, z);
@@ -113,6 +113,9 @@ inline __m128i mixed_half_value4(__m128 a, __m128 b, __m128 c, bool saturate, bo
                          _mm256_setzero_si256());
   auto step = _mm256_blendv_epi8(_mm256_set1_epi64x(-1), _mm256_set1_epi64x(1), same_sign);
   bits = _mm256_add_epi64(bits, _mm256_and_si256(adjust, step));
+  if (exact) {
+    *exact = _mm256_castsi256_pd(bits);
+  }
   auto result = mixed_half_narrow4(_mm256_castsi256_pd(bits), saturate, rounding);
 
   if (flush_output) {

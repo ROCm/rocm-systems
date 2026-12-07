@@ -9,6 +9,7 @@
 #include "fp/binary.h"
 #include "fp/binary_impl.h"
 #include "fp/half_binary.h"
+#include "fp/scalar_repair.h"
 #include "fp/x86_64/minmax_x86_64_v3.h"
 #include "rj_arith/detail/rj_arith_fp.h"
 
@@ -82,10 +83,11 @@ __m256 add(__m256 x, __m256 y, unsigned rounding) {
 
 // Evaluate FP16 binary arithmetic. Preserve destination lanes outside exec_mask.
 // Requires the named CPU features and validated instruction controls.
-template <Binary Op, bool Packed>
-void half_binary_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags,
-                           uint32_t *d, const uint32_t *a, const uint32_t *b, bool exact,
-                           bool preserve_input_snan, HalfOutputPolicy output) {
+template <Binary Op, bool Packed, bool Report>
+static uint32_t half_binary_wave(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags,
+                                 uint32_t *d, const uint32_t *a, const uint32_t *b, bool exact,
+                                 bool preserve_input_snan, HalfOutputPolicy output) {
+  uint32_t causes = 0;
   const unsigned rounding = unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24);
   constexpr bool arithmetic = rocjitsu::arith::is_arithmetic(Op);
   constexpr bool legacy = Op == Binary::MinLegacy || Op == Binary::MaxLegacy ||
@@ -245,6 +247,67 @@ void half_binary_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t instruct
                                               _mm256_and_si256(encoded, _mm256_set1_epi32(0x7fff)));
         encoded = _mm256_andnot_si256(tiny_result, encoded);
       }
+      if constexpr (Report) {
+        const auto magnitude = _mm256_set1_epi32(0x7fff);
+        const auto ax = _mm256_and_si256(
+            _mm256_srl_epi32(a_words, _mm_cvtsi32_si128((m & RJ_ARITH_ALU_HIGH_A) ? 16 : 0)),
+            magnitude);
+        const auto by = _mm256_and_si256(
+            _mm256_srl_epi32(b_words, _mm_cvtsi32_si128((m & RJ_ARITH_ALU_HIGH_B) ? 16 : 0)),
+            magnitude);
+        const auto mag = _mm256_and_si256(encoded, magnitude);
+        const auto norm = [](__m256i bits) {
+          return _mm256_and_si256(_mm256_cmpgt_epi32(bits, _mm256_set1_epi32(0x3ff)),
+                                  _mm256_cmpgt_epi32(_mm256_set1_epi32(0x7c00), bits));
+        };
+        const auto interior = _mm256_and_si256(_mm256_cmpgt_epi32(mag, _mm256_set1_epi32(0x400)),
+                                               _mm256_cmpgt_epi32(_mm256_set1_epi32(0x77ff), mag));
+        const unsigned active = (exec_mask >> lane) & 255;
+        const unsigned normal =
+            active & unsigned(_mm256_movemask_ps(_mm256_castsi256_ps(
+                         _mm256_and_si256(interior, _mm256_and_si256(norm(ax), norm(by))))));
+        for (unsigned special = active & ~normal; special; special &= special - 1) {
+          const unsigned i = lane + __builtin_ctz(special);
+          auto source = [](uint32_t word, uint32_t mode, unsigned index) -> uint16_t {
+            uint16_t h = uint16_t(word >> ((mode & (RJ_ARITH_ALU_HIGH_A << index)) ? 16 : 0));
+            if (mode & (RJ_ARITH_ALU_ABS_A << index)) {
+              h &= 0x7fff;
+            }
+            return h ^ ((mode & (RJ_ARITH_ALU_NEG_A << index)) ? 0x8000 : 0);
+          };
+          const uint16_t l = source(a[i], m, 0), r = source(b[i], m, 1);
+          if constexpr (Op == Binary::Mul) {
+            repair_fma_f16(l, r, 0, flags, 0, false, &causes);
+          } else if constexpr (Op == Binary::Subrev) {
+            repair_fma_f16(r, 0x3c00, l ^ 0x8000, flags, 0, false, &causes);
+          } else {
+            repair_fma_f16(l, 0x3c00, Op == Binary::Sub ? r ^ 0x8000 : r, flags, 0, false, &causes);
+          }
+        }
+        if (normal && !(causes & RJ_ARITH_EXCEPTION_INEXACT)) {
+          const __m256 rounded = half_input(encoded, 0, 0);
+          unsigned discarded;
+          if constexpr (Op == Binary::Mul) {
+            // A normal FP16 product fits in FP32 (22 significant bits).
+            discarded = unsigned(_mm256_movemask_ps(_mm256_cmp_ps(value, rounded, _CMP_NEQ_UQ)));
+          } else {
+            // Any finite sum of two FP16 inputs fits exactly in FP64, even far apart.
+            const auto compare = [](__m128 a, __m128 b, __m128 r) {
+              return unsigned(_mm256_movemask_pd(
+                  _mm256_cmp_pd(_mm256_add_pd(_mm256_cvtps_pd(a), _mm256_cvtps_pd(b)),
+                                _mm256_cvtps_pd(r), _CMP_NEQ_UQ)));
+            };
+            discarded = compare(_mm256_castps256_ps128(x), _mm256_castps256_ps128(y),
+                                _mm256_castps256_ps128(rounded)) |
+                        (compare(_mm256_extractf128_ps(x, 1), _mm256_extractf128_ps(y, 1),
+                                 _mm256_extractf128_ps(rounded, 1))
+                         << 4);
+          }
+          if (discarded & normal) {
+            causes |= RJ_ARITH_EXCEPTION_INEXACT;
+          }
+        }
+      }
       if constexpr (Packed) {
         result = _mm256_or_si256(result, _mm256_sll_epi32(encoded, _mm_cvtsi32_si128(16 * half)));
       } else {
@@ -258,6 +321,45 @@ void half_binary_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t instruct
     auto lane_exec_mask = _mm256_sllv_epi32(_mm256_set1_epi32(int(exec_mask >> lane)),
                                             _mm256_setr_epi32(31, 30, 29, 28, 27, 26, 25, 24));
     _mm256_maskstore_epi32(reinterpret_cast<int *>(d + lane), lane_exec_mask, result);
+  }
+  return causes;
+}
+
+template <Binary Op, bool Packed>
+void half_binary_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d,
+                           const uint32_t *a, const uint32_t *b, bool exact,
+                           bool preserve_input_snan, HalfOutputPolicy output) {
+  half_binary_wave<Op, Packed, false>(flags, exec_mask, mode, d, a, b, exact, preserve_input_snan,
+                                      output);
+}
+
+uint32_t half_binary_status_x86_64_v3(Binary op, uint64_t flags, uint32_t exec_mask, uint32_t mode,
+                                      uint32_t *d, const uint32_t *a, const uint32_t *b, bool rdna3,
+                                      bool packed) {
+  const bool keep_snan = rdna3 && !(flags & RJ_ARITH_FP_IEEE_MODE);
+  switch (op) {
+  case Binary::Add:
+    if (packed) {
+      return half_binary_wave<Binary::Add, true, true>(flags, exec_mask, mode, d, a, b, true,
+                                                       keep_snan, {});
+    }
+    return half_binary_wave<Binary::Add, false, true>(flags, exec_mask, mode, d, a, b, true,
+                                                      keep_snan, {});
+  case Binary::Sub:
+    return half_binary_wave<Binary::Sub, false, true>(flags, exec_mask, mode, d, a, b, true,
+                                                      keep_snan, {});
+  case Binary::Subrev:
+    return half_binary_wave<Binary::Subrev, false, true>(flags, exec_mask, mode, d, a, b, true,
+                                                         keep_snan, {});
+  case Binary::Mul:
+    if (packed) {
+      return half_binary_wave<Binary::Mul, true, true>(flags, exec_mask, mode, d, a, b, true,
+                                                       keep_snan, {});
+    }
+    return half_binary_wave<Binary::Mul, false, true>(flags, exec_mask, mode, d, a, b, true,
+                                                      keep_snan, {});
+  default:
+    __builtin_unreachable();
   }
 }
 

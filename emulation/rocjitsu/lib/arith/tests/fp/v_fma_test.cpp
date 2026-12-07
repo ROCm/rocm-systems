@@ -15,6 +15,7 @@
 #include "fp/half_fma_test.h"
 #include "fp/reference.h"
 #include "rj_arith/detail/rj_arith_fp.h"
+#include <array>
 #include <bit>
 #include <gtest/gtest.h>
 #include <stdint.h>
@@ -1119,4 +1120,59 @@ TEST(FpFmaF32Gfx10, StatusReadsActiveAliasesBeforeWriteback) {
             RJ_ARITH_ERROR_INVALID_FLAGS);
   EXPECT_EQ(av[63], 0x7f800001u);
   EXPECT_EQ(state, 0x100u);
+}
+
+TEST(FpFmaF32, RoundingResidualAndOppositeSignsAcrossWave64) {
+  using namespace rocjitsu::arith::test;
+  for (const auto call : {rj_arith_v_fma_f32_w64_gfx10, rj_arith_v_fma_f32_w64_gfx12}) {
+    const uint64_t profile = call == rj_arith_v_fma_f32_w64_gfx10 ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0;
+    for (const uint64_t cpu : supported_cpu_levels()) {
+      for (const uint64_t policy :
+           {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+        Registers<4, 64> r{};
+        r.v[0][0] = 0x7f800001; // inactive sNaN
+        for (const auto sample :
+             {std::array<uint32_t, 5>{0x3f800000, 0x3f800000, 0x00800000, 0x3f800000,
+                                      RJ_ARITH_EXCEPTION_INEXACT},
+              {0x00800000, 0x3f800000, 0x3f800000, 0x3f800000, RJ_ARITH_EXCEPTION_INEXACT},
+              {0x3f800000, 0x3fc00000, 0xbf000000, 0x3f800000, 0}}) {
+          r.v[0][63] = sample[0];
+          r.v[1][63] = sample[1];
+          r.v[2][63] = sample[2];
+          uint32_t state = 0x100;
+          ASSERT_EQ(call(cpu | profile | policy, 1ULL << 63, 0, r.v, r.v, r.v + 1, r.v + 2, &state),
+                    RJ_ARITH_SUCCESS);
+          EXPECT_EQ(r.v[0][0], 0x7f800001u);
+          EXPECT_EQ(r.v[0][63], sample[3]);
+          EXPECT_EQ(state, 0x100u | sample[4]);
+        }
+      }
+    }
+  }
+}
+
+TEST(FpFmaF16, PackedAccumulatesBothSelectorsBeforeAliasedWave64Writeback) {
+  using namespace rocjitsu::arith::test;
+  for (const auto call : {rj_arith_v_pk_fma_f16_w64_gfx11, rj_arith_v_pk_fma_f16_w64_gfx1201}) {
+    const uint64_t profile = call == rj_arith_v_pk_fma_f16_w64_gfx11
+                                 ? RJ_ARITH_FP_DX10_CLAMP_OFF | RJ_ARITH_FP_IEEE_MODE
+                                 : 0;
+    for (const uint64_t cpu : supported_cpu_levels()) {
+      for (const uint64_t policy :
+           {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+        Registers<3, 64> r{};
+        r.v[0][0] = 0xcafebabe;
+        r.v[0][63] = 0x7c013c01;
+        r.v[1][63] = 0x3c003c01;
+        r.v[2][63] = 0x3c000001;
+        uint32_t state = 0x100;
+        ASSERT_EQ(call(cpu | policy | profile, 1ULL << 63, 0, r.v, r.v, r.v + 1, r.v + 2, &state),
+                  RJ_ARITH_SUCCESS);
+        EXPECT_EQ(r.v[0][0], 0xcafebabeu);
+        EXPECT_EQ(r.v[0][63], 0x7e013c02u);
+        EXPECT_EQ(state, 0x100u | RJ_ARITH_EXCEPTION_INVALID | RJ_ARITH_EXCEPTION_INPUT_DENORM |
+                             RJ_ARITH_EXCEPTION_INEXACT);
+      }
+    }
+  }
 }

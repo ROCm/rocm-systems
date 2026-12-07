@@ -34,6 +34,13 @@ void half_binary_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t instruct
                            uint32_t *d, const uint32_t *a, const uint32_t *b, bool exact,
                            bool preserve_input_snan, HalfOutputPolicy output = {});
 
+// Exact ordinary ADD/SUB/SUBREV/MUL and packed ADD/MUL without output modifiers. Accumulate
+// active-lane causes in the existing AVX2 numeric pass. Special operands and exponent boundaries
+// use scalar repair.
+uint32_t half_binary_status_x86_64_v3(Binary op, uint64_t flags, uint32_t exec_mask, uint32_t mode,
+                                      uint32_t *d, const uint32_t *a, const uint32_t *b, bool rdna3,
+                                      bool packed);
+
 // Ordinary/packed arithmetic with guest rounding, requiring AVX-512-v4.
 // Preserve inactive/unselected storage; Compatibility retains the inherited output stages.
 template <Binary Op, bool Packed = false>

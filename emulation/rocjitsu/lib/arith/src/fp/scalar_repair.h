@@ -17,6 +17,10 @@ namespace rocjitsu::arith {
 uint32_t repair_fma_f32(uint32_t a, uint32_t b, uint32_t c, uint64_t flags,
                         uint32_t instruction_flags, bool rdna3, bool dx9_zero);
 
+// Classify an exceptional FP32 FMA lane while the SIMD backend retains the other lanes.
+uint32_t repair_fma_f32_status(uint32_t a, uint32_t b, uint32_t c, uint64_t flags,
+                               uint32_t modifiers);
+
 // Return one selected FP16 FMA lane, accumulating status when requested.
 uint16_t repair_fma_f16(uint16_t a, uint16_t b, uint16_t c, uint64_t flags,
                         uint32_t instruction_flags, bool rdna3, uint32_t *status = nullptr);
