@@ -10,6 +10,7 @@
 #include <stdio.h>
 
 static hsa_agent_t gpu;
+static hsa_ven_amd_pcs_configuration_t available;
 
 static hsa_status_t visit_agent(hsa_agent_t agent, void *data) {
   (void)data;
@@ -24,8 +25,8 @@ static hsa_status_t visit_agent(hsa_agent_t agent, void *data) {
 
 static hsa_status_t visit_configuration(
     const hsa_ven_amd_pcs_configuration_t *configuration, void *data) {
-  (void)configuration;
   (void)data;
+  if (!available.min_interval) available = *configuration;
   return HSA_STATUS_SUCCESS;
 }
 
@@ -68,8 +69,35 @@ int main(void) {
     return 3;
   }
   if (agent_supported) {
+    if (!available.min_interval) {
+      fprintf(stderr, "No available PC sampling configuration\n");
+      hsa_shut_down();
+      return 4;
+    }
+    hsa_ven_amd_pcs_t session = {0};
+    hsa_status_t status = hsa_ven_amd_pcs_create(
+        gpu, available.method, available.units, available.min_interval, 0,
+        65536, ready, NULL, &session);
+    if (status != HSA_STATUS_SUCCESS) {
+      fprintf(stderr, "PC sampling create failed: 0x%x\n", status);
+      hsa_shut_down();
+      return 4;
+    }
+    bool ran = hsa_ven_amd_pcs_start(session) == HSA_STATUS_SUCCESS &&
+               hsa_ven_amd_pcs_start(session) == HSA_STATUS_SUCCESS &&
+               hsa_ven_amd_pcs_flush(session) == HSA_STATUS_SUCCESS &&
+               hsa_ven_amd_pcs_stop(session) == HSA_STATUS_SUCCESS &&
+               hsa_ven_amd_pcs_stop(session) == HSA_STATUS_SUCCESS &&
+               hsa_ven_amd_pcs_start(session) == HSA_STATUS_SUCCESS;
+    status = hsa_ven_amd_pcs_destroy(session);
+    if (!ran || status != HSA_STATUS_SUCCESS) {
+      fprintf(stderr, "PC sampling session failed: ran=%d destroy=0x%x\n",
+              ran, status);
+      hsa_shut_down();
+      return 4;
+    }
     if (hsa_shut_down() != HSA_STATUS_SUCCESS) return 4;
-    puts("PC sampling capability is advertised");
+    puts("PC sampling session restarted and retired successfully");
     return 0;
   }
 

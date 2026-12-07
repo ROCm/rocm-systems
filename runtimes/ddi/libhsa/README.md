@@ -166,9 +166,29 @@ debugger registration while another client owns queues.
 PC sampling retains the normal debugger trap while installing its sampling
 handler and restores the normal handler on destruction. Trap code, arguments,
 and executable images remain retained after ambiguous native retirement.
+After an uncertain start or stop, the worker continues draining and the
+native trace owner decides whether a later start can succeed. Once final
+delivery finishes, a failed handler restoration or native destruction can
+be retried without restarting the trace or calling the client again.
 The adjacent [trap sources and license](src/debugger/traps/LICENSE) and
 [regeneration script](src/debugger/traps/regenerate.py) reproduce the embedded
 handler programs without depending on an external ROCr checkout at build time.
+
+**GFX1201 host-trap sampling can stall a dispatch.** On one Linux
+`6.17.0-23-generic` system, KFD advertised HOSTTRAP_V1 with a minimum
+interval of 512 microseconds. An idle session started, stopped, restarted
+and retired. With sampling active at that interval, a test using 65,536
+work-items per dispatch repeatedly timed out with an outstanding completion
+signal. Starting the session before or after queue creation produced the
+same failure. Stopping sampling returned success with no samples or losses
+reported. All 16 dispatches completed with sampling off.
+
+The cause is unresolved. The method remains enabled. Avoid active sampling
+on production queues until the target GPU, firmware and kernel complete a
+representative workload, deliver usable samples and retire cleanly. The
+[idle smoke test](tests/gpu/README.md) checks session lifetime only.
+[AMD's PC sampling guidance](https://rocm.docs.amd.com/projects/rocprofiler-sdk/en/docs-10.2.0/what-is-rocprofiler-sdk.html)
+warns that a hardware freeze can require a cold restart.
 
 `HSA_XNACK=0` and `HSA_XNACK=1` request the corresponding native fault mode before
 activation. Requests are advisory: a rejected change falls back to a confirmed
@@ -207,7 +227,8 @@ initialization error rather than an assumed mode.
   require a coherent host XGMI route with atomic access. SDMA queues support
   endpoint fault callbacks and normal scheduling priority.
 - AMD PC sampling on gfx1200, gfx1201, or gfx1250 when KFD reports native
-  configurations. Its GPU behavior still needs hardware qualification.
+  configurations. See the [GFX1201 host-trap stall](#debugger-and-trap-ownership)
+  before using this capability.
 - Legacy `HSA_TOOLS_LIB` loading on Linux x86-64 and AArch64.
   Legacy tools must finish table edits before `OnLoad` returns. libhsa
   snapshots those edits into atomic dispatch slots and retains every staging
