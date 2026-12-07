@@ -207,6 +207,9 @@ class ResetCommands:
                         result = f"[{e.get_error_info(detailed=False)}] Unable to reset GPU"
                         self.logger.store_output(args.gpu, "gpu_reset", result)
                         self.helpers.error_collector.record_library_error(e.get_error_code())
+                        if multiple_devices:
+                            self.logger.store_multiple_device_output()
+                            return
                         self.logger.print_output()
                         self.logger.clear_multiple_devices_output()
                         return
@@ -214,6 +217,9 @@ class ResetCommands:
                     result = "Unable to reset non-amd GPU"
                     self.helpers.error_collector.record(AmdSmiExitCode.DEVICE_NOT_FOUND)
                 self.logger.store_output(args.gpu, "gpu_reset", result)
+                if multiple_devices:
+                    self.logger.store_multiple_device_output()
+                    return
                 self.logger.print_output()
                 self.logger.clear_multiple_devices_output()
                 return
@@ -267,6 +273,9 @@ class ResetCommands:
                     )
 
                 self.logger.store_output(args.gpu, "reset_clocks", reset_clocks_results)
+                if multiple_devices:
+                    self.logger.store_multiple_device_output()
+                    return
                 self.logger.print_output()
                 self.logger.clear_multiple_devices_output()
                 return
@@ -282,10 +291,16 @@ class ResetCommands:
                     self.helpers.store_device_error(
                         self.logger, args.gpu, "reset_fans", result, exception=e
                     )
+                    if multiple_devices:
+                        self.logger.store_multiple_device_output()
+                        return
                     self.logger.print_output()
                     self.logger.clear_multiple_devices_output()
                     return
                 self.logger.store_output(args.gpu, "reset_fans", result)
+                if multiple_devices:
+                    self.logger.store_multiple_device_output()
+                    return
                 self.logger.print_output()
                 self.logger.clear_multiple_devices_output()
                 return
@@ -311,6 +326,9 @@ class ResetCommands:
                     )
 
                 self.logger.store_output(args.gpu, "reset_profile", reset_profile_results)
+                if multiple_devices:
+                    self.logger.store_multiple_device_output()
+                    return
                 self.logger.print_output()
                 self.logger.clear_multiple_devices_output()
                 return
@@ -332,10 +350,16 @@ class ResetCommands:
                     self.helpers.store_device_error(
                         self.logger, args.gpu, "reset_xgmi_err", result, exception=e
                     )
+                    if multiple_devices:
+                        self.logger.store_multiple_device_output()
+                        return
                     self.logger.print_output()
                     self.logger.clear_multiple_devices_output()
                     return
                 self.logger.store_output(args.gpu, "reset_xgmi_err", result)
+                if multiple_devices:
+                    self.logger.store_multiple_device_output()
+                    return
                 self.logger.print_output()
                 self.logger.clear_multiple_devices_output()
                 return
@@ -354,10 +378,16 @@ class ResetCommands:
                     self.helpers.store_device_error(
                         self.logger, args.gpu, "reset_perf_determinism", result, exception=e
                     )
+                    if multiple_devices:
+                        self.logger.store_multiple_device_output()
+                        return
                     self.logger.print_output()
                     self.logger.clear_multiple_devices_output()
                     return
                 self.logger.store_output(args.gpu, "reset_perf_determinism", result)
+                if multiple_devices:
+                    self.logger.store_multiple_device_output()
+                    return
                 self.logger.print_output()
                 self.logger.clear_multiple_devices_output()
                 return
@@ -430,10 +460,16 @@ class ResetCommands:
                 self.helpers.store_device_error(
                     self.logger, args.gpu, "clean_local_data", result, exception=e
                 )
+                if multiple_devices:
+                    self.logger.store_multiple_device_output()
+                    return
                 self.logger.print_output()
                 self.logger.clear_multiple_devices_output()
                 return
             self.logger.store_output(args.gpu, "clean_local_data", result)
+            if multiple_devices:
+                self.logger.store_multiple_device_output()
+                return
             self.logger.print_output()
             self.logger.clear_multiple_devices_output()
             return

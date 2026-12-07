@@ -264,3 +264,17 @@ class TestMultiGpuSetOneDocument(_HandlerCase):
         with self.assertRaises(PermissionError):
             self._set("json", stdout=stdout, memory_partition="NPS1")
         self.assertEqual(stdout.getvalue(), "")
+
+
+class TestMultiGpuResetOneDocument(_HandlerCase):
+    def test_error_on_every_gpu_prints_one_json_array(self):
+        self.interface.amdsmi_reset_gpu_fan = _raise(_STATUS_NOT_SUPPORTED)
+        stdout, _ = self._reset("json", fans=True)
+        self.assertEqual([entry["gpu"] for entry in json.loads(stdout)], [0, 1, 2])
+
+    def test_error_on_every_gpu_prints_one_csv_table(self):
+        self.interface.amdsmi_reset_gpu_fan = _raise(_STATUS_NOT_SUPPORTED)
+        stdout, _ = self._reset("csv", fans=True)
+        rows = [row for row in csv.reader(io.StringIO(stdout)) if row]
+        self.assertEqual(rows[0][0], "gpu")
+        self.assertEqual([row[0] for row in rows[1:]], ["0", "1", "2"])
