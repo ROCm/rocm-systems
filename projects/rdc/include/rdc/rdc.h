@@ -1620,7 +1620,8 @@ rdc_status_t rdc_field_unwatch(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_
  *  @param[inout] callback  Callback for realtime communication, or NULL. RDC
  *  calls callback->callback with callback->cookie, which can be NULL, and each
  *  progress message of the run, also on a handle from rdc_connect(). RDC does
- *  not print the messages.
+ *  not print the messages. On a handle from rdc_connect() they come from rdcd:
+ *  escape their control characters before printing them, as rdci diag does.
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
  *  @retval ::RDC_ST_GROUP_NOT_FOUND The GPU group does not exist.
