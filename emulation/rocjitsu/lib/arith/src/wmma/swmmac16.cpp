@@ -9,6 +9,7 @@
 #include "common/packed16.h"
 #include "dot/dot.h"
 #include "rj_arith/detail/rj_arith_wmma.h"
+#include "rj_cpu/rj_cpu.h"
 #include "wmma/flags.h"
 #include "wmma/sparse_layout.h"
 #include "wmma/swmmac_exact16.h"
@@ -115,14 +116,14 @@ int swmmac(uint64_t flags, uint32_t mode, uint32_t *const *d, const uint32_t *co
   // pair position, irrespective of the selected dense element's parity.
   if (rocjitsu::arith::is_exact(flags)) {
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
       rocjitsu::arith::swmmac_exact16_x86_64_v4<Bf16, WaveSize, Packed>(
           mode, (flags & RJ_ARITH_FP16_OVFL) != 0, dest, a, b, index);
       return RJ_ARITH_SUCCESS;
     }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
       rocjitsu::arith::swmmac_exact16_x86_64_v3<Bf16, WaveSize, Packed>(
           mode, (flags & RJ_ARITH_FP16_OVFL) != 0, dest, a, b, index);
       return RJ_ARITH_SUCCESS;
@@ -133,13 +134,13 @@ int swmmac(uint64_t flags, uint32_t mode, uint32_t *const *d, const uint32_t *co
   }
   bool saturate = (flags & RJ_ARITH_FP16_OVFL) != 0;
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     rocjitsu::arith::swmmac16_x86_64_v4<Bf16, WaveSize, Packed>(mode, dest, a, b, index, saturate);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     rocjitsu::arith::swmmac16_x86_64_v3<Bf16, WaveSize, Packed>(mode, dest, a, b, index, saturate);
     return RJ_ARITH_SUCCESS;
   }
@@ -156,8 +157,7 @@ int swmmac(uint64_t flags, uint32_t mode, uint32_t *const *d, const uint32_t *co
 int rj_arith_v_swmmac_f32_16x16x32_f16_w32(uint64_t flags, uint64_t instruction_flags,
                                            uint32_t *const *d, const uint32_t *const *a,
                                            const uint32_t *const *b, const uint32_t *const *index) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -174,8 +174,7 @@ int rj_arith_v_swmmac_f32_16x16x32_bf16_w32(uint64_t flags, uint64_t instruction
                                             uint32_t *const *d, const uint32_t *const *a,
                                             const uint32_t *const *b,
                                             const uint32_t *const *index) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -191,8 +190,7 @@ int rj_arith_v_swmmac_f32_16x16x32_bf16_w32(uint64_t flags, uint64_t instruction
 int rj_arith_v_swmmac_f16_16x16x32_f16_w32(uint64_t flags, uint64_t instruction_flags,
                                            uint32_t *const *d, const uint32_t *const *a,
                                            const uint32_t *const *b, const uint32_t *const *index) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -209,8 +207,7 @@ int rj_arith_v_swmmac_bf16_16x16x32_bf16_w32(uint64_t flags, uint64_t instructio
                                              uint32_t *const *d, const uint32_t *const *a,
                                              const uint32_t *const *b,
                                              const uint32_t *const *index) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -226,8 +223,7 @@ int rj_arith_v_swmmac_bf16_16x16x32_bf16_w32(uint64_t flags, uint64_t instructio
 int rj_arith_v_swmmac_f32_16x16x32_f16_w64(uint64_t flags, uint64_t instruction_flags,
                                            uint32_t *const *d, const uint32_t *const *a,
                                            const uint32_t *const *b, const uint32_t *const *index) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -244,8 +240,7 @@ int rj_arith_v_swmmac_f32_16x16x32_bf16_w64(uint64_t flags, uint64_t instruction
                                             uint32_t *const *d, const uint32_t *const *a,
                                             const uint32_t *const *b,
                                             const uint32_t *const *index) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -261,8 +256,7 @@ int rj_arith_v_swmmac_f32_16x16x32_bf16_w64(uint64_t flags, uint64_t instruction
 int rj_arith_v_swmmac_f16_16x16x32_f16_w64(uint64_t flags, uint64_t instruction_flags,
                                            uint32_t *const *d, const uint32_t *const *a,
                                            const uint32_t *const *b, const uint32_t *const *index) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -279,8 +273,7 @@ int rj_arith_v_swmmac_bf16_16x16x32_bf16_w64(uint64_t flags, uint64_t instructio
                                              uint32_t *const *d, const uint32_t *const *a,
                                              const uint32_t *const *b,
                                              const uint32_t *const *index) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }

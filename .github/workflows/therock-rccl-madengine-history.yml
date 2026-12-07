@@ -80,6 +80,7 @@ jobs:
     with:
       amdgpu_families: gfx950-dcgpu
       artifact_group: gfx950-dcgpu
+      cluster: ruby
       test_runs_on: ruby-linux-slurm-scale-runner
       artifact_run_id: ${{ needs.plan.outputs.candidate }}
       baseline_artifact_run_id: ${{ matrix.baseline }}
@@ -114,5 +115,5 @@ jobs:
           python3 projects/rccl/ci/scripts/rccl_history.py summary \
             --artifacts-dir results \
             --matrix "${MATRIX}" \
-            --artifact-prefix "madengine-results-${WORKLOAD}-${NODES}N-gfx950-dcgpu" \
+            --artifact-prefix "madengine-results-ruby-${WORKLOAD}-${NODES}N-gfx950-dcgpu" \
             >> "$GITHUB_STEP_SUMMARY"

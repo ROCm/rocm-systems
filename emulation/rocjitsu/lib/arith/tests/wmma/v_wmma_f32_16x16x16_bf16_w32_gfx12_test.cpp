@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <bit>
 #include <gtest/gtest.h>
+#include <iterator>
 #include <limits>
 #include <random>
 #include <stdint.h>
@@ -115,6 +116,72 @@ TEST(WmmaF32BF16W32Gfx12, Arithmetic) {
   rocjitsu::arith::test::expect_wmma_f32_arithmetic</*Gfx11=*/false>(
       rj_arith_v_wmma_f32_16x16x16_bf16_w32_gfx12, input, golden, {0, 2, 4, 8, 16},
       {0, RJ_ARITH_FP16_OVFL});
+}
+
+// Compare against the scalar DOT4 model with empty rows or columns, aliases,
+// signed zeros, subnormal C, signaling NaNs and invalid infinite products.
+TEST(WmmaF32BF16W32Gfx12, EmptyProducts) {
+  constexpr uint32_t accumulators[] = {0x80000000, 0,          1,          0x807fffff, 0x7f800001,
+                                       0xff800001, 0x7f800000, 0xff800000, 0x3f800000, 0x7f7fffff};
+  for (int sparse : {0, 4}) {
+    for (int count : {0, 1, 15}) {
+      for (uint32_t factor : {0x3f803f80u, 0x7f803f80u, 0x3f80ff81u}) {
+        Registers input;
+        for (int reg = 0; reg < 4; ++reg) {
+          for (int lane = 0; lane < 32; ++lane) {
+            input.v[sparse + reg][lane] = lane % 16 < count ? 0x3f800000u : 0x80000000u;
+            input.v[4 - sparse + reg][lane] = 0x3f803f80u;
+          }
+        }
+        input.v[4 - sparse + 3][31] = factor;
+        for (int reg = 8; reg < 16; ++reg) {
+          for (int lane = 0; lane < 32; ++lane) {
+            input.v[reg][lane] = accumulators[(reg + lane) % std::size(accumulators)];
+          }
+        }
+        auto evaluate = [](Registers &r, uint64_t cpu) {
+          return rj_arith_v_wmma_f32_16x16x16_bf16_w32_gfx12(
+              cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+              RJ_ARITH_WMMA_NEG_C | RJ_ARITH_WMMA_NEG_LO_A | RJ_ARITH_WMMA_NEG_HI_B, r.v + 2, r.v,
+              r.v + 4, r.v + 8);
+        };
+        auto expected = input;
+        ASSERT_EQ(evaluate(expected, RJ_CPU_BASELINE), RJ_ARITH_SUCCESS);
+        for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+          auto actual = input;
+          ASSERT_EQ(evaluate(actual, cpu), RJ_ARITH_SUCCESS);
+          for (int reg = 2; reg < 10; ++reg) {
+            EXPECT_TRUE(std::equal(actual.v[reg], actual.v[reg] + 32, expected.v[reg]))
+                << sparse << '/' << count << '/' << factor << '/' << cpu << '/' << reg;
+          }
+        }
+      }
+    }
+  }
+}
+
+// Only the last K component of A[14] and B[:, 0] contributes.
+TEST(WmmaF32BF16W32Gfx12, LastPairAfterEmptyRows) {
+  Registers input;
+  for (int reg = 0; reg < 16; ++reg) {
+    std::fill_n(input.v[reg], 32, 0u);
+  }
+  rocjitsu::arith::test::set_wmma_gfx12_half<32>(input.v, 14, 15, 0x3f80);
+  rocjitsu::arith::test::set_wmma_gfx12_half<32>(input.v + 4, 0, 15, 0x3f80);
+  for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+    auto r = input;
+    ASSERT_EQ(rj_arith_v_wmma_f32_16x16x16_bf16_w32_gfx12(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                                                          0, r.v + 16, r.v, r.v + 4, r.v + 8),
+              RJ_ARITH_SUCCESS);
+    for (int row = 0; row < 16; ++row) {
+      for (int col = 0; col < 16; ++col) {
+        EXPECT_EQ(rocjitsu::arith::test::wmma_gfx12_acc<32>(r.v + 16, row, col),
+                  row == 14 && col == 0 ? 0x3f800000u : 0u)
+            << row << '/' << col << '/' << cpu;
+      }
+    }
+    r.expect_preserved(input, 16, 8);
+  }
 }
 
 // Check selected finite overflow cancellation and exponent-gap boundaries.
