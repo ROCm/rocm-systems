@@ -74,7 +74,8 @@ struct alignas(64) SharedLine {
 // barrier, so a lost wakeup leaves no later unlock() to rescue the parked
 // worker. Once the run ends, every worker that is not parked on the free lock
 // leaves within the grace period. The test then wakes any worker still parked
-// by taking and releasing the lock itself, so the joins cannot hang.
+// by taking and releasing the lock itself. CTest registers this case with its
+// own timeout, which bounds the run if that recovery fails too.
 TEST(SpinlockWakeupTest, ReleaseWakesAWaiterThatJustParked) {
   constexpr auto kRunTime = 2s;
   constexpr auto kGracePeriod = 5s;
@@ -124,10 +125,12 @@ TEST(SpinlockWakeupTest, ReleaseWakesAWaiterThatJustParked) {
     std::this_thread::sleep_for(10ms);
   }
   bool stalled = exited.load(std::memory_order_acquire) != kThreads;
-  // A release from this thread notifies a parked worker.
+  // A release from this thread notifies a parked worker. try_lock() keeps this
+  // thread from parking on the lock under test itself.
   while (exited.load(std::memory_order_acquire) != kThreads) {
-    lock.lock();
-    lock.unlock();
+    if (lock.try_lock()) {
+      lock.unlock();
+    }
     std::this_thread::sleep_for(1ms);
   }
   for (auto &worker : workers) {
