@@ -68,9 +68,38 @@ static bool rejects_invalid_requests(void) {
          hsa_ven_amd_pcs_destroy(unknown) == invalid;
 }
 
+static hsa_status_t create(hsa_ven_amd_pcs_t *session) {
+  return hsa_ven_amd_pcs_create(gpu, available.method, available.units,
+                                available.min_interval, 0, 65536, ready, NULL,
+                                session);
+}
+
+static bool check_stopped(hsa_ven_amd_pcs_t session) {
+  unsigned visits = 0;
+  hsa_ven_amd_pcs_t other = {.handle = UINT64_MAX};
+  return session.handle &&
+         hsa_ven_amd_pcs_iterate_configuration(gpu, visit_configuration,
+                                               &visits) == HSA_STATUS_SUCCESS &&
+         visits == 0 &&
+         create(&other) == (hsa_status_t)HSA_STATUS_ERROR_RESOURCE_BUSY &&
+         other.handle == UINT64_MAX &&
+         hsa_ven_amd_pcs_stop(session) == HSA_STATUS_SUCCESS &&
+         hsa_ven_amd_pcs_flush(session) == HSA_STATUS_SUCCESS;
+}
+
+static bool restart(hsa_ven_amd_pcs_t session) {
+  return hsa_ven_amd_pcs_start(session) == HSA_STATUS_SUCCESS &&
+         hsa_ven_amd_pcs_start(session) == HSA_STATUS_SUCCESS &&
+         hsa_ven_amd_pcs_flush(session) == HSA_STATUS_SUCCESS &&
+         hsa_ven_amd_pcs_stop(session) == HSA_STATUS_SUCCESS &&
+         hsa_ven_amd_pcs_stop(session) == HSA_STATUS_SUCCESS &&
+         hsa_ven_amd_pcs_start(session) == HSA_STATUS_SUCCESS;
+}
+
 int main(int argc, char **argv) {
   bool query_only = argc == 2 && !strcmp(argv[1], "--query-only");
-  if (argc != 1 && !query_only) return 1;
+  bool stopped = argc == 2 && !strcmp(argv[1], "--stopped");
+  if (argc != 1 && !query_only && !stopped) return 1;
   if (hsa_init() != HSA_STATUS_SUCCESS) return 1;
   if (hsa_iterate_agents(visit_agent, NULL) != HSA_STATUS_SUCCESS ||
       gpu.handle == 0) {
@@ -126,20 +155,13 @@ int main(int argc, char **argv) {
       return 4;
     }
     hsa_ven_amd_pcs_t session = {0};
-    hsa_status_t status = hsa_ven_amd_pcs_create(
-        gpu, available.method, available.units, available.min_interval, 0,
-        65536, ready, NULL, &session);
+    hsa_status_t status = create(&session);
     if (status != HSA_STATUS_SUCCESS) {
       fprintf(stderr, "PC sampling create failed: 0x%x\n", status);
       hsa_shut_down();
       return 4;
     }
-    bool ran = hsa_ven_amd_pcs_start(session) == HSA_STATUS_SUCCESS &&
-               hsa_ven_amd_pcs_start(session) == HSA_STATUS_SUCCESS &&
-               hsa_ven_amd_pcs_flush(session) == HSA_STATUS_SUCCESS &&
-               hsa_ven_amd_pcs_stop(session) == HSA_STATUS_SUCCESS &&
-               hsa_ven_amd_pcs_stop(session) == HSA_STATUS_SUCCESS &&
-               hsa_ven_amd_pcs_start(session) == HSA_STATUS_SUCCESS;
+    bool ran = check_stopped(session) && (stopped || restart(session));
     status = hsa_ven_amd_pcs_destroy(session);
     if (!ran || status != HSA_STATUS_SUCCESS) {
       fprintf(stderr, "PC sampling session failed: ran=%d destroy=0x%x\n",
@@ -147,8 +169,18 @@ int main(int argc, char **argv) {
       hsa_shut_down();
       return 4;
     }
+    // Reacquisition must restore the slot and leave the old handle invalid.
+    hsa_ven_amd_pcs_t next = {0};
+    if (create(&next) != HSA_STATUS_SUCCESS || next.handle == session.handle ||
+        hsa_ven_amd_pcs_flush(session) != HSA_STATUS_ERROR_INVALID_ARGUMENT ||
+        hsa_ven_amd_pcs_destroy(next) != HSA_STATUS_SUCCESS) {
+      fprintf(stderr, "PC sampling reacquisition failed\n");
+      hsa_shut_down();
+      return 4;
+    }
     if (hsa_shut_down() != HSA_STATUS_SUCCESS) return 4;
-    puts("PC sampling session restarted and retired successfully");
+    puts(stopped ? "Stopped sampling sessions retired without starting"
+                 : "PC sampling session restarted and retired successfully");
     return 0;
   }
 

@@ -50,7 +50,10 @@ repeated start and stop, flush, restart and destruction while active.
 Run it on an idle GPU. On a busy machine pass `--skip-pc-sampling`
 after the library directory. This retains configuration queries, early
 callback exit and invalid request checks without acquiring a session.
-Neither mode requires sample delivery. See the
+With an available session, `--stopped-pc-sampling` also checks exclusive
+ownership, flush, destruction and reacquisition. It temporarily installs
+the handler in the probe process and never starts sampling.
+None of these modes requires sample delivery. See the
 [observed GFX1201 dispatch stall](../../README.md#debugger-and-trap-ownership)
 before enabling sampling under load. When sampling is unsupported, the
 probe checks that creation preserves the output handle.
