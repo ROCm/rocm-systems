@@ -281,7 +281,7 @@ struct memory_alloc_data_t
     std::string_view                extdata = k_empty_json;
 };
 
-/// Type bundle for rocpd_processor_t<fake_writer, types>.
+/// Type bundle of the test policy.
 struct types
 {
     using agent_unique_id_t      = mock_profiler_hub::agent_unique_id_t;

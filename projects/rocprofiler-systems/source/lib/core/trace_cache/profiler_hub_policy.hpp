@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <profiler-hub/cpp/writer.hpp>
 #include <profiler-hub/cpp/writer_types.hpp>
 
 namespace rocprofsys::trace_cache
@@ -36,6 +37,13 @@ struct profiler_hub_types
     using kernel_dispatch_data_t = ::profiler_hub::writer_types::kernel_dispatch_data_t;
     using memory_copy_data_t     = ::profiler_hub::writer_types::memory_copy_data_t;
     using memory_alloc_data_t    = ::profiler_hub::writer_types::memory_alloc_data_t;
+};
+
+/// Production policy for rocpd_processor_t: the real profiler-hub writer and its types.
+struct profiler_hub_policy
+{
+    using writer_t = ::profiler_hub::writer_t;
+    using types    = profiler_hub_types;
 };
 
 }  // namespace rocprofsys::trace_cache

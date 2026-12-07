@@ -3,13 +3,13 @@
 
 #pragma once
 
-// Builds rocpd_processor_t<fake_writer, types> the way post-processing does: metadata
+// Builds rocpd_processor_t<policy> the way post-processing does: metadata
 // and agents first, then prepare_for_processing() registers them with the writer.
 
 #include "core/agent.hpp"
 #include "core/agent_manager.hpp"
 #include "core/trace_cache/metadata_registry.hpp"
-#include "core/trace_cache/rocpd_processor_impl.hpp"
+#include "core/trace_cache/rocpd_processor.hpp"
 
 #include "fake_profiler_hub_writer.hpp"
 #include "mock_profiler_hub_types.hpp"
@@ -112,8 +112,7 @@ public:
 
         auto writer = std::make_unique<mock_profiler_hub::fake_writer>();
         m_writer    = writer.get();
-        m_processor = std::make_unique<
-            rocpd_processor_t<mock_profiler_hub::fake_writer, mock_profiler_hub::types>>(
+        m_processor = std::make_unique<rocpd_processor_t<mock_profiler_hub::policy>>(
             std::move(metadata), std::move(manager),
             rocpd_output{ .path = std::move(db_path), .pid = static_cast<pid_t>(k_pid) },
             std::move(writer));
@@ -132,18 +131,14 @@ public:
         return *m_writer;
     }
 
-    [[nodiscard]] rocpd_processor_t<mock_profiler_hub::fake_writer,
-                                    mock_profiler_hub::types>&
-    processor() const
+    [[nodiscard]] rocpd_processor_t<mock_profiler_hub::policy>& processor() const
     {
         return *m_processor;
     }
 
 private:
-    std::unique_ptr<
-        rocpd_processor_t<mock_profiler_hub::fake_writer, mock_profiler_hub::types>>
-                                          m_processor;
-    const mock_profiler_hub::fake_writer* m_writer = nullptr;
+    std::unique_ptr<rocpd_processor_t<mock_profiler_hub::policy>> m_processor;
+    const mock_profiler_hub::fake_writer*                         m_writer = nullptr;
 };
 
 }  // namespace rocprofsys::trace_cache::testing

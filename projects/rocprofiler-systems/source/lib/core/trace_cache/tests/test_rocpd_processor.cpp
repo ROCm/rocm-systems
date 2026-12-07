@@ -105,9 +105,9 @@ using rocprofsys::trace_cache::testing::mock_profiler_hub::memory_copy_record;
 using rocprofsys::trace_cache::testing::mock_profiler_hub::pmc_event_record;
 using rocprofsys::trace_cache::testing::mock_profiler_hub::pmc_info_record;
 using rocprofsys::trace_cache::testing::mock_profiler_hub::pmc_key;
+using rocprofsys::trace_cache::testing::mock_profiler_hub::policy;
 using rocprofsys::trace_cache::testing::mock_profiler_hub::region_record;
 using rocprofsys::trace_cache::testing::mock_profiler_hub::track_key;
-using rocprofsys::trace_cache::testing::mock_profiler_hub::types;
 using ::testing::AllOf;
 using ::testing::DoubleEq;
 using ::testing::ElementsAre;
@@ -345,8 +345,8 @@ protected:
         m_harness.prepare(std::move(metadata), agents, k_db_path);
     }
 
-    [[nodiscard]] const fake_writer& writer() const { return m_harness.writer(); }
-    [[nodiscard]] rocpd_processor_t<fake_writer, types>& processor() const
+    [[nodiscard]] const fake_writer&         writer() const { return m_harness.writer(); }
+    [[nodiscard]] rocpd_processor_t<policy>& processor() const
     {
         return m_harness.processor();
     }
@@ -368,7 +368,7 @@ private:
 
 TEST_F(rocpd_processor_test_interface, constructor_rejects_null_writer)
 {
-    EXPECT_THROW((rocpd_processor_t<fake_writer, types>{
+    EXPECT_THROW((rocpd_processor_t<policy>{
                      std::make_shared<metadata_registry>(),
                      std::make_shared<rocprofsys::agent_manager>(),
                      rocprofsys::trace_cache::rocpd_output{

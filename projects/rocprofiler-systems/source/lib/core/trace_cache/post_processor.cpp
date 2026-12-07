@@ -12,7 +12,7 @@
 #include "core/trace_cache/cacheable.hpp"
 #include "core/trace_cache/metadata_registry.hpp"
 #include "core/trace_cache/perfetto_processor.hpp"
-#include "core/trace_cache/profiler_hub_types.hpp"
+#include "core/trace_cache/profiler_hub_policy.hpp"
 #include "core/trace_cache/rocpd_processor.hpp"
 #include "core/trace_cache/sample_processor.hpp"
 #include "core/trace_cache/storage_parser_alias.hpp"
@@ -126,11 +126,11 @@ configure_processors(
     {
         auto db_output_path = generate_rocpd_output_path(_config->_pid);
         auto writer = make_rocpd_writer(db_output_path, _config->_pid, _config->_ppid);
-        storage.rocpd_processor = std::make_shared<
-            rocpd_processor_t<::profiler_hub::writer_t, profiler_hub_types>>(
-            _config->_metadata_registry, _config->_agent_manager,
-            rocpd_output{ .path = std::move(db_output_path), .pid = _config->_pid },
-            std::move(writer));
+        storage.rocpd_processor =
+            std::make_shared<rocpd_processor_t<profiler_hub_policy>>(
+                _config->_metadata_registry, _config->_agent_manager,
+                rocpd_output{ .path = std::move(db_output_path), .pid = _config->_pid },
+                std::move(writer));
         _coordinator->add_handler(storage.rocpd_processor);
     }
     if(_formats.is_perfetto_enabled() && _engine.has_value() && _tracks.has_value())

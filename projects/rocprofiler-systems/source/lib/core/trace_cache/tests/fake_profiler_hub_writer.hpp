@@ -6,6 +6,8 @@
 // Test double for profiler_hub::writer_t. It enforces the same register-before-insert
 // rules as profiler-hub (profilers/profiler-hub/source/writers/schema_v3/*.hpp and
 // insert_validator.cpp) and records an owned copy of every accepted row.
+// test_profiler_hub_writer_contract.cpp runs each rule against this fake and the real
+// writer; a rule added here needs a test there.
 //
 // A throw from this fake means rocpd_processor_t calls the writer in an order the
 // real writer rejects, e.g. a PMC event without its pmc_info or its track.
@@ -686,6 +688,13 @@ private:
     std::vector<memory_copy_record>     m_memory_copies;
     std::vector<memory_alloc_record>    m_memory_allocs;
     size_t                              m_flush_count = 0;
+};
+
+/// Policy that runs rocpd_processor_t against the fake writer.
+struct policy
+{
+    using writer_t = fake_writer;
+    using types    = mock_profiler_hub::types;
 };
 
 }  // namespace rocprofsys::trace_cache::testing::mock_profiler_hub

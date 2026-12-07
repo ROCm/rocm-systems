@@ -14,6 +14,7 @@ set(trace_cache_tests_sources
     test_kfd_args.cpp
     test_metadata_registry_json.cpp
     test_metadata_registry.cpp
+    test_profiler_hub_writer_contract.cpp
     test_record_format.cpp
     test_rocpd_pmc_name_contract.cpp
     test_rocpd_processor.cpp

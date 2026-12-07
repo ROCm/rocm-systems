@@ -80,4 +80,17 @@ concept writer =
         writer.flush_in_memory_data_to_disk();
     };
 
+/**
+ * @brief What rocpd_processor_t is parameterized on.
+ *
+ * Policy names the writer and the record types it consumes:
+ * `Policy::writer_t` and `Policy::types`. Production binds profiler_hub::writer_t;
+ * tests bind a fake.
+ */
+template <typename Policy>
+concept processor_policy = requires {
+    typename Policy::writer_t;
+    typename Policy::types;
+} && writer<typename Policy::writer_t, typename Policy::types>;
+
 }  // namespace rocprofsys::policies::profiler_hub
