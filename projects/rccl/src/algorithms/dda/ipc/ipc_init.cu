@@ -103,6 +103,7 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
 
   auto handler = std::make_unique<ncclIpcMemHandler>(comm->bootstrap, comm->rank, comm->nRanks);
   // From here a local failure still joins every exchange and the ready allgather, as its peers do.
+  // A rank whose ready allgather fails returns ncclSystemError and fails init; its peers may skip the close gather.
   bool localOk = handler->addSelfDeviceMemPtr(scratch) == ncclSuccess;
   if (handler->exchangeMemPtrs() != ncclSuccess) {
     WARN("ncclDdaIpcCommInit: exchangeMemPtrs failed");
@@ -213,6 +214,7 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
     CUDACHECKIGNORE(cudaFree(peerDev));
     handler.reset();
     if (!allPeersClosed) {
+      // Scratch and mailbox stay allocated until process exit on purpose: a peer may still map them.
       WARN("DDA IPC cleanup could not confirm peer mappings closed; retaining exported allocations");
       return ncclSystemError;
     }
@@ -230,7 +232,8 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
 
   comm->ddaIpcMemHandler = handler.release();
   comm->ddaScratch = scratch;
-  // The LL region above this stays free of Simple staging (dda::common::kDdaIpcLLRegionBytes).
+  // Only when every rank has IPC Broadcast LL ready (ready == 2, which needs rcclDdaIpcLLWanted()) does the LL region
+  // above this stay free of Simple staging (dda::common::kDdaIpcLLRegionBytes); else Simple keeps the whole scratch.
   comm->ddaScratchBytes = bytes - (ready >= 2 ? dda::common::kDdaIpcLLRegionBytes : 0);
   comm->ddaPeerPtrsDev = peerDev;
   comm->ddaIpcBarrierState = barrierState;
