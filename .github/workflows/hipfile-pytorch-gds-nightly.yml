@@ -1,0 +1,346 @@
+name: hipfile-pytorch-gds-nightly
+run-name: Run PyTorch's TestGDS on nightly PyTorch with hipFile develop
+
+# Every night, build hipFile from develop, swap it into TheRock's nightly
+# PyTorch wheels in place of the hipFile they bundle, and run PyTorch's
+# TestGDS suite (test/test_cuda.py) on the AIS runners, once with only the
+# fastpath and once with only the fallback path. See
+# projects/hipfile/util/ci-pytorch-gds.py for what each run checks.
+
+env:
+  AIS_DOCKER_REGISTRY: ghcr.io/${{ github.repository_owner }}
+  # TheRock's nightly PyTorch wheels. The device-gfx* extras resolve
+  # rocm-sdk-device-* packages that are published to the core index.
+  AIS_TORCH_INDEX_URL: https://nightly.repo.amd.com/rocm/pytorch/whl-next/
+  AIS_TORCH_EXTRA_INDEX_URL: https://nightly.repo.amd.com/rocm/core/whl-next/
+  # The CI image's own Python (3.14) is newer than the wheels are built for,
+  # so uv installs this one.
+  AIS_TORCH_PYTHON: "3.12"
+
+on:
+  schedule:
+    # 10:17 UTC: after TheRock publishes its nightly ROCm packages (~04:30 UTC)
+    # and PyTorch wheels (~05:30 UTC), and after the nightly hipFile CI image
+    # refresh (~08:00 UTC, hipfile-image-update-nightly.yml). Off the hour,
+    # because GitHub delays scheduled runs the most at the start of an hour.
+    - cron: "17 10 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}
+  # A manual run shouldn't kill the nightly halfway through, or the other way
+  # round; let them queue.
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  Precheck:
+    runs-on: [ubuntu-26.04]
+    outputs:
+      ci_image: ${{ steps.ci-images.outputs.ci_image }}
+    env:
+      # hipFile is built in, and the tests run in, the Ubuntu nightly CI
+      # image, the same one the PR workflow's default jobs use. It is
+      # published by hipfile-image-update-nightly.yml; if that didn't run
+      # today, this run fails to pull it.
+      FULL_CI_IMAGES_MATRIX: '{"include":[{"supported_platforms":"ubuntu","rocm_versions":"nightly"}]}'
+    steps:
+      - name: Fetching code repository...
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: rocm-systems
+          sparse-checkout: |
+            projects/hipfile
+          persist-credentials: false
+      - name: Sanity-check util script test suites
+        working-directory: rocm-systems/projects/hipfile
+        run: |
+          util/ci-images.sh --test
+          util/resolve-rocm-nightly.sh --test
+          python3 util/ci-pytorch-gds.py selftest
+      - name: Resolve ROCm nightly metadata
+        id: nightly
+        working-directory: rocm-systems/projects/hipfile
+        run: ./util/resolve-rocm-nightly.sh | tee -a "${GITHUB_OUTPUT}"
+      - name: Compute CI image name
+        id: ci-images
+        working-directory: rocm-systems/projects/hipfile
+        env:
+          NIGHTLY_BUILD: ${{ steps.nightly.outputs.nightly_build }}
+          REGISTRY_URL: ${{ env.AIS_DOCKER_REGISTRY }}
+          tag: latest-rocm
+        run: |
+          source ./util/ci-images.sh
+          ci_image="$(jq -er '.["ubuntu-nightly"].ci_image' <<< "${ci_images}")"
+          echo "CI image: ${ci_image}"
+          echo "ci_image=${ci_image}" >> "${GITHUB_OUTPUT}"
+
+  build_hipfile:
+    needs: Precheck
+    runs-on: [ubuntu-26.04]
+    permissions:
+      contents: read
+      packages: read
+    env:
+      AIS_CI_IMAGE: ${{ needs.Precheck.outputs.ci_image }}
+      AIS_CONTAINER_NAME: ${{ github.run_id }}_pytorch_gds_build_hipfile
+    steps:
+      - name: Fetching code repository...
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: rocm-systems
+          sparse-checkout: |
+            projects/hipfile
+          persist-credentials: false
+      - name: Authenticating to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Starting Docker Container
+        run: |
+          docker run \
+            -dt \
+            --rm \
+            --pull always \
+            -v "${GITHUB_WORKSPACE}:/mnt/ais:ro" \
+            --name "${AIS_CONTAINER_NAME}" \
+            "${AIS_CI_IMAGE}"
+      # Only the library: TestGDS is the test here, and hipFile's own tests
+      # already run on every PR. No -Werror either, so a new nightly compiler
+      # warning can't hide the result of the GDS tests.
+      - name: Build libhipfile
+        run: |
+          docker exec \
+            -t \
+            "${AIS_CONTAINER_NAME}" \
+            /bin/bash -c '
+              cmake \
+                -S /mnt/ais/rocm-systems/projects/hipfile \
+                -B /ais/build/hipfile \
+                -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+                -DCMAKE_CXX_COMPILER=amdclang++ \
+                -DBUILD_TESTING=OFF \
+                -DROCM_VERSION="${ROCM_VERSION}" &&
+              cmake --build /ais/build/hipfile --target hipfile --parallel 8
+            '
+      - name: Copy libhipfile out of the container
+        run: |
+          mkdir -p "${GITHUB_WORKSPACE}/hipfile-lib"
+          docker cp -L \
+            "${AIS_CONTAINER_NAME}:/ais/build/hipfile/src/amd_detail/libhipfile.so.0" \
+            "${GITHUB_WORKSPACE}/hipfile-lib/libhipfile.so.0"
+      - name: Upload libhipfile
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hipfile-pytorch-gds-lib
+          path: ${{ github.workspace }}/hipfile-lib
+          if-no-files-found: error
+          retention-days: 7
+      - name: Cleanup & Stop the Docker container
+        if: ${{ always() }}
+        run: |
+          if docker inspect "${AIS_CONTAINER_NAME}" >/dev/null 2>&1; then
+            docker stop "${AIS_CONTAINER_NAME}"
+          else
+            echo "Container ${AIS_CONTAINER_NAME} does not exist; skipping stop"
+          fi
+
+  pytorch_gds:
+    name: pytorch_gds (${{ matrix.mode }}, ${{ matrix.storage }})
+    needs: [Precheck, build_hipfile]
+    runs-on: [AIS]
+    # The steps' own limits add up to about 70 minutes. This catches anything
+    # else that hangs, which would otherwise hold the runner for GitHub's
+    # default of 6 hours.
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # TestGDS expects the fastpath only on ext4 and xfs, and skips its
+        # I/O tests elsewhere when compat mode is off, which fails the run.
+        # With compat mode forced it doesn't look at the filesystem, so the
+        # fallback runs on a tmpfs inside the container: hipFile can never
+        # use the fastpath there, so the fallback is what gets tested even if
+        # forcing compat mode stopped working, and it needs no storage on the
+        # runner.
+        include:
+          - {mode: fastpath, storage: ext4, host_path: /mnt/ais/ext4}
+          - {mode: fallback, storage: tmpfs}
+    env:
+      AIS_CI_IMAGE: ${{ needs.Precheck.outputs.ci_image }}
+      AIS_CONTAINER_NAME: ${{ github.run_id }}_pytorch_gds_${{ matrix.mode }}_${{ matrix.storage }}
+      # The host filesystem under test; empty for a tmpfs in the container.
+      AIS_MOUNT_PATH: ${{ matrix.host_path }}
+      AIS_INPUT_MODE: ${{ matrix.mode }}
+    steps:
+      - name: Fetching code repository...
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: rocm-systems
+          sparse-checkout: |
+            projects/hipfile
+          persist-credentials: false
+      - name: Download libhipfile
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: hipfile-pytorch-gds-lib
+          path: ${{ github.workspace }}/hipfile-lib
+      - name: Authenticating to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # TestGDS looks at the filesystem mounted exactly at the temporary
+      # directory, so the run's directory on the storage under test has to be
+      # a mount point of its own in the container, not a directory below one.
+      # A short-lived container creates it, so that it's owned by the same
+      # user that removes it at the end.
+      - name: Create the test directory on the storage under test
+        if: ${{ matrix.host_path }}
+        run: |
+          docker run \
+            --rm \
+            --pull always \
+            -v "${AIS_MOUNT_PATH}:/mnt/ais-fs" \
+            "${AIS_CI_IMAGE}" \
+            mkdir -p "/mnt/ais-fs/${AIS_CONTAINER_NAME}"
+      - name: Starting Docker Container
+        run: |
+          if [ -n "${AIS_MOUNT_PATH}" ]; then
+            gds_mount=(-v "${AIS_MOUNT_PATH}/${AIS_CONTAINER_NAME}:/mnt/gds")
+          else
+            gds_mount=(--mount "type=tmpfs,destination=/mnt/gds")
+          fi
+          docker run \
+            -dt \
+            --rm \
+            --device=/dev/kfd \
+            --device=/dev/dri \
+            --security-opt seccomp=unconfined \
+            -v "${GITHUB_WORKSPACE}:/mnt/ais:ro" \
+            "${gds_mount[@]}" \
+            --name "${AIS_CONTAINER_NAME}" \
+            "${AIS_CI_IMAGE}"
+      # The image has its own ROCm, in the linker's search path and in
+      # ROCM_PATH, and the libhipfile built in it has a RUNPATH that points
+      # there too. Remove it, so PyTorch and hipFile can only use the ROCm in
+      # the wheels; `run` then checks that nothing was loaded from it.
+      - name: Remove the image's ROCm
+        run: |
+          docker exec \
+            -t \
+            "${AIS_CONTAINER_NAME}" \
+            /bin/bash -c '
+              rm -rf /opt/rocm &&
+              rm -f /etc/ld.so.conf.d/rocm.conf /etc/profile.d/rocm.sh &&
+              ldconfig
+            '
+      - name: Install nightly PyTorch
+        timeout-minutes: 20
+        run: |
+          docker exec \
+            -e "AIS_TORCH_INDEX_URL=${AIS_TORCH_INDEX_URL}" \
+            -e "AIS_TORCH_EXTRA_INDEX_URL=${AIS_TORCH_EXTRA_INDEX_URL}" \
+            -e "AIS_TORCH_PYTHON=${AIS_TORCH_PYTHON}" \
+            -t \
+            "${AIS_CONTAINER_NAME}" \
+            /bin/bash -c '
+              python3 -m venv /opt/uv &&
+              /opt/uv/bin/pip install --quiet uv &&
+              /opt/uv/bin/uv venv --python "${AIS_TORCH_PYTHON}" /opt/venv &&
+              extras="$(/opt/venv/bin/python /mnt/ais/rocm-systems/projects/hipfile/util/ci-pytorch-gds.py gpu-extras)" &&
+              echo "torch extras: ${extras}" &&
+              /opt/uv/bin/uv pip install --python /opt/venv/bin/python --prerelease=allow \
+                "torch[${extras}]" \
+                --index-url "${AIS_TORCH_INDEX_URL}" \
+                --extra-index-url "${AIS_TORCH_EXTRA_INDEX_URL}" &&
+              /opt/uv/bin/uv pip install --python /opt/venv/bin/python \
+                "expecttest>=0.3.0" \
+                hypothesis \
+                numpy \
+                psutil \
+                pytest \
+                pytest-timeout &&
+              /opt/uv/bin/uv pip list --python /opt/venv/bin/python
+            '
+      - name: Swap hipFile develop into the PyTorch wheels
+        run: |
+          docker exec \
+            -t \
+            "${AIS_CONTAINER_NAME}" \
+            /opt/venv/bin/python \
+              /mnt/ais/rocm-systems/projects/hipfile/util/ci-pytorch-gds.py \
+              install-hipfile /mnt/ais/hipfile-lib/libhipfile.so.0
+      - name: Run TestGDS (${{ matrix.mode }})
+        # ci-pytorch-gds.py kills pytest after 20 minutes (--run-timeout),
+        # printing every thread's stack, and records the hang in the results.
+        # This limit is for a hang outside pytest; it kills only the docker
+        # exec client, and leaves no results.
+        timeout-minutes: 30
+        run: |
+          docker exec \
+            -t \
+            "${AIS_CONTAINER_NAME}" \
+            /opt/venv/bin/python \
+              /mnt/ais/rocm-systems/projects/hipfile/util/ci-pytorch-gds.py \
+              run \
+              --mode "${AIS_INPUT_MODE}" \
+              --hipfile-lib /mnt/ais/hipfile-lib/libhipfile.so.0 \
+              --tmpdir /mnt/gds \
+              --pytorch-src /ais/pytorch \
+              --results-dir /ais/results \
+              --forbid-prefix /opt/rocm
+      - name: Copy the results out of the container
+        if: ${{ always() }}
+        timeout-minutes: 5
+        run: |
+          if docker exec "${AIS_CONTAINER_NAME}" test -d /ais/results; then
+            docker cp "${AIS_CONTAINER_NAME}:/ais/results" "${GITHUB_WORKSPACE}/results"
+          fi
+          if [ -f "${GITHUB_WORKSPACE}/results/summary.md" ]; then
+            cat "${GITHUB_WORKSPACE}/results/summary.md" >> "${GITHUB_STEP_SUMMARY}"
+          fi
+      - name: Upload the results
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: hipfile-pytorch-gds-results-${{ matrix.mode }}-${{ matrix.storage }}
+          path: ${{ github.workspace }}/results
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Cleanup & Stop the Docker container
+        if: ${{ always() }}
+        # docker stop can block for good on a process stuck in the kernel,
+        # which a hang in GPU I/O can leave behind.
+        timeout-minutes: 5
+        run: |
+          if docker inspect "${AIS_CONTAINER_NAME}" >/dev/null 2>&1; then
+            docker stop "${AIS_CONTAINER_NAME}"
+          else
+            echo "Container ${AIS_CONTAINER_NAME} does not exist; skipping stop"
+          fi
+      - name: Destroy the test directory
+        if: ${{ always() && matrix.host_path }}
+        timeout-minutes: 5
+        run: |
+          docker run \
+            --rm \
+            -v "${AIS_MOUNT_PATH}:/mnt/ais-fs" \
+            "${AIS_CI_IMAGE}" \
+            rm -rf "/mnt/ais-fs/${AIS_CONTAINER_NAME}"
+      - name: Cleanup self-hosted runner workspace
+        if: ${{ always() }}
+        shell: bash
+        # ${VAR:?} aborts if GITHUB_WORKSPACE is unset/empty, so a missing value
+        # can never let the glob expand to `/*` and wipe the persistent runner.
+        run: |
+          shopt -s dotglob
+          rm -rf "${GITHUB_WORKSPACE:?}"/*
