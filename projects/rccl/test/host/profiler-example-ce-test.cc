@@ -19,7 +19,7 @@ void debugEvent(void*, const char*) {}
 
 namespace {
 
-class ProfilerExampleCeTest : public ::testing::Test {
+class ProfilerExampleCeMicrotest : public ::testing::Test {
  protected:
   static constexpr int kPoolSize = 4;
   struct ceColl pool[kPoolSize] = {};
@@ -38,7 +38,7 @@ class ProfilerExampleCeTest : public ::testing::Test {
 };
 
 // Eager stream: the event is created, recorded on the stream and linked for the poller.
-TEST_F(ProfilerExampleCeTest, EagerStreamStartsCeCollEvent) {
+TEST_F(ProfilerExampleCeMicrotest, EagerStreamStartsCeCollEvent) {
   g_fakeCuda.captureStatus = cudaStreamCaptureStatusNone;
   void* handle = nullptr;
   ASSERT_EQ(ceProfilerStartCeCollEvent(&ctx, &handle, &descr, 0.0), ncclSuccess);
@@ -50,7 +50,7 @@ TEST_F(ProfilerExampleCeTest, EagerStreamStartsCeCollEvent) {
 }
 
 // Capturing stream (active or invalidated): no event, no record into the graph, no pool slot taken.
-TEST_F(ProfilerExampleCeTest, CapturingStreamSkipsCeCollEvent) {
+TEST_F(ProfilerExampleCeMicrotest, CapturingStreamSkipsCeCollEvent) {
   for (cudaStreamCaptureStatus status : {cudaStreamCaptureStatusActive, cudaStreamCaptureStatusInvalidated}) {
     SCOPED_TRACE(static_cast<int>(status));
     g_fakeCuda = {};
