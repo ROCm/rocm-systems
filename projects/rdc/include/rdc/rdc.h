@@ -1323,8 +1323,8 @@ rdc_status_t rdc_device_get_component_version(rdc_handle_t p_rdc_handle, rdc_com
  *  group API calls.
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
- *  @retval ::RDC_ST_BAD_PARAMETER is returned if group_name is NULL or has
- *  no NUL in its first RDC_MAX_STR_LENGTH bytes.
+ *  @retval ::RDC_ST_BAD_PARAMETER is returned if group_name is NULL, has no NUL
+ *  in its first RDC_MAX_STR_LENGTH bytes, or has a control character.
  *  @retval For RDC_GROUP_DEFAULT, the first error from listing the GPUs or adding one
  *  of them to the group. No group is created then.
  */
@@ -1422,7 +1422,7 @@ rdc_status_t rdc_group_gpu_destroy(rdc_handle_t p_rdc_handle, rdc_gpu_group_t p_
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
  *  @retval ::RDC_ST_BAD_PARAMETER is returned if field_group_name has no NUL
- *  in its first RDC_MAX_STR_LENGTH bytes.
+ *  in its first RDC_MAX_STR_LENGTH bytes or has a control character.
  */
 rdc_status_t rdc_group_field_create(rdc_handle_t p_rdc_handle, uint32_t num_field_ids,
                                     rdc_field_t* field_ids, const char* field_group_name,

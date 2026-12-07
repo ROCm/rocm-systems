@@ -95,6 +95,14 @@ TEST(ApiChecks, GroupsRejectNamesThatDoNotFit) {
     rdc_field_grp_t field_group_id = 0;
     EXPECT_EQ(rdc_group_field_create(kBadHandle, 1, fields, too_long.c_str(), &field_group_id),
               RDC_ST_BAD_PARAMETER);
+    for (const char* name : {"a\nb", "esc\x1b[31m", "del\x7f"}) {
+      EXPECT_EQ(rdc_group_gpu_create(kBadHandle, RDC_GROUP_EMPTY, name, &group_id),
+                RDC_ST_BAD_PARAMETER)
+          << name;
+      EXPECT_EQ(rdc_group_field_create(kBadHandle, 1, fields, name, &field_group_id),
+                RDC_ST_BAD_PARAMETER)
+          << name;
+    }
   });
 }
 

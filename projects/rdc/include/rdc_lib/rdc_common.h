@@ -45,26 +45,30 @@ inline constexpr char kRdcPolicyAdmissionKey[] = "rdc-policy-admission";
 //!< The size of the C API's job_id parameters, char job_id[64]
 inline constexpr size_t kRdcJobIdSize = 64;
 
-//!< Whether a job ID of length bytes fits the C API's char job_id[64] with its
-//!< NUL and has no control characters, which logs would carry.
-inline bool rdc_valid_job_id(const char* job_id, size_t length) {
-  if (length >= kRdcJobIdSize) {
-    return false;
-  }
+//!< Whether length bytes of text hold a control character (0x00-0x1F or 0x7F), which
+//!< logs would carry.
+inline bool rdc_has_control_character(const char* text, size_t length) {
   for (size_t i = 0; i < length; ++i) {
-    const unsigned char c = static_cast<unsigned char>(job_id[i]);
+    const unsigned char c = static_cast<unsigned char>(text[i]);
     if (c < 0x20 || c == 0x7f) {
-      return false;
+      return true;
     }
   }
-  return true;
+  return false;
+}
+
+//!< Whether a job ID of length bytes fits the C API's char job_id[64] with its
+//!< NUL and has no control characters.
+inline bool rdc_valid_job_id(const char* job_id, size_t length) {
+  return length < kRdcJobIdSize && !rdc_has_control_character(job_id, length);
 }
 
 //!< Whether a group or field group name of length bytes fits RDC's
-//!< char[RDC_MAX_STR_LENGTH] name buffers with its NUL and has no NUL inside
-//!< (which a std::string from a client can have, and its c_str() would cut).
+//!< char[RDC_MAX_STR_LENGTH] name buffers with its NUL and has no control characters,
+//!< such as a NUL inside (which a std::string from a client can have, and its c_str()
+//!< would cut).
 inline bool rdc_valid_name(const char* name, size_t length) {
-  return length < RDC_MAX_STR_LENGTH && (length == 0 || std::memchr(name, '\0', length) == nullptr);
+  return length < RDC_MAX_STR_LENGTH && !rdc_has_control_character(name, length);
 }
 
 /**
