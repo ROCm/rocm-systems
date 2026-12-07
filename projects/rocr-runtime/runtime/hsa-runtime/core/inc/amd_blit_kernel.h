@@ -243,11 +243,27 @@ class BlitKernel : public core::Blit {
       size_t size, std::vector<core::Signal*>& dep_signals,
       core::Signal& out_signal) override;
 
+  /// @brief Submit a multi-entry linear copy as one op. A single entry is one linear copy
+  /// completing @p out_signal. Otherwise each entry completes into a private counter and one
+  /// trailing BARRIER_AND on that counter decrements @p out_signal: a host read-modify-write of
+  /// @p out_signal is not atomic against a concurrent GPU decrement of a device-pool signal, and
+  /// a batch's ops all share it. The first entry carries @p dep_signals and the queue order gates
+  /// the rest, except under DTIF fast copy, where every entry carries them (an entry with no
+  /// dependencies becomes an immediate host memcpy there).
+  virtual hsa_status_t SubmitLinearCopyListCommand(uint32_t num_entries, void* const* dst_list,
+                                                   const void* const* src_list,
+                                                   const size_t* size_list,
+                                                   std::vector<core::Signal*>& dep_signals,
+                                                   core::Signal& out_signal) override;
+
   /// @brief Decrement @p out_signal on the GPU via a dependency-free BARRIER_AND,
   /// avoiding a host read-modify-write that could race a concurrent GPU decrement.
   virtual hsa_status_t SubmitCompletionBarrier(core::Signal& out_signal) override;
 
   hsa_status_t PlanLinearCopyCommand(size_t num_dep_signals, size_t size) override;
+
+  hsa_status_t PlanLinearCopyListCommand(uint32_t num_entries, const size_t* size_list,
+                                         size_t num_dep_signals) override;
 
   hsa_status_t PlanSwapCopyCommand(uint32_t num_entries, void* const* addr_a_list,
                                    void* const* addr_b_list, const size_t* size_list,
@@ -591,7 +607,7 @@ class BlitKernel : public core::Blit {
   /// Lock to synchronize access to kernarg_ and completion_signal_
   std::mutex lock_;
 
-  /// Private counting signal for a multi-dispatch swap/broadcast submission
+  /// Private counting signal for a multi-dispatch swap/broadcast/linear-list submission
   /// (see MakeInternalDispatchCounter); barrier_index gates reclaim on the
   /// queue read index, since value==0 alone races the trailing barrier's read.
   struct InternalCounter {
