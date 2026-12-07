@@ -3235,9 +3235,10 @@ TEST_F(TensorDmaRaceTest, MultiLaneDtlWithTwoConflictingLanesReportsTheFirst) {
   EXPECT_EQ(occurrences_of(report, "write-after-read (WAR)"), 1) << report;
 }
 
-// A lane whose address does not fit the detector's signed byte index writes
-// nothing and is not tracked; a lane after it is.
-TEST_F(TensorDmaRaceTest, MultiLaneDtlSkipsALaneWithAnAddressPastTheSignedRange) {
+// A lane whose address is far outside the LDS backing, also where it no
+// longer fits a signed byte index, writes nothing and is not tracked; a lane
+// after it is.
+TEST_F(TensorDmaRaceTest, MultiLaneDtlSkipsALaneFarOutsideTheBacking) {
   // 0x7ffffffe + 4 bytes crosses INT_MAX; 0x80000000 is past it.
   const std::array<uint32_t, 4> lanes{64, 0x7ffffffeu, 0x80000000u, 72};
   EXPECT_FALSE(dtl_write_lanes(0, lanes));
