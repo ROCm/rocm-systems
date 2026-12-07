@@ -16,6 +16,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace rocjitsu {
 namespace config {
@@ -25,11 +26,21 @@ inline constexpr char kEffectiveConfigName[] = "effective_config.json";
 
 /// @brief Per-launch config overrides; unset fields preserve the source settings.
 struct LaunchOverrides {
+  std::optional<std::string> exec_mode = std::nullopt;
+  std::optional<uint32_t> gpus_per_node = std::nullopt;
+  std::vector<std::string> plugins = {};
   std::optional<uint32_t> cpu_thread_budget = std::nullopt;
   std::optional<WaitChecking> wait_checking = std::nullopt;
+  std::optional<uint32_t> num_threads = std::nullopt;
+  std::optional<uint32_t> cpu_dispatch_threads = std::nullopt;
+  std::optional<int32_t> async_helper_threads = std::nullopt;
   std::string local_node = {};
 
-  bool empty() const { return !cpu_thread_budget && !wait_checking && local_node.empty(); }
+  bool empty() const {
+    return !exec_mode && !gpus_per_node && plugins.empty() && !cpu_thread_budget &&
+           !wait_checking && !num_threads && !cpu_dispatch_threads && !async_helper_threads &&
+           local_node.empty();
+  }
 };
 
 /// @brief Return @p json with its top-level `cpu_thread_budget` set to @p budget.
@@ -48,6 +59,15 @@ json_with_cpu_thread_budget(std::string_view json, uint32_t budget,
 [[nodiscard]] FailureOr<std::string>
 json_with_launch_overrides(std::string_view json, const LaunchOverrides &overrides,
                            const util::DiagnosticEmitter &emit_error = {});
+
+/// @brief Return whether @p json requires any execution plugin to load.
+///
+/// @details This is true when required_plugins is nonempty, or when
+/// require_all_plugins is true and the config has at least one configured
+/// plugin. Failure means the plugin policy fields are malformed.
+[[nodiscard]] FailureOr<bool>
+json_requires_execution_plugins(std::string_view json,
+                                const util::DiagnosticEmitter &emit_error = {});
 
 /// @brief Return @p json with a validated per-launch local node selector.
 /// @details Escapes arbitrary node IDs as JSON strings and rejects an unknown

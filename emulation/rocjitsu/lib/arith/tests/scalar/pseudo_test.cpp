@@ -65,12 +65,13 @@ template <bool Half, bool Gfx1250 = false, typename Call> void check_pseudo(Call
             mode |= RJ_ARITH_ALU_CLAMP;
           }
           uint32_t d = 123, status = 0x80000000U;
-          int wanted = Gfx1250 && (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL ||
-                                   semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS)
-                           ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS
-                       : semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL
-                           ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
-                           : RJ_ARITH_SUCCESS;
+          int wanted =
+              Gfx1250 && (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS ||
+                          semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT)
+                  ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS
+              : semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
+                  ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
+                  : RJ_ARITH_SUCCESS;
           ASSERT_EQ(call(cpu | semantics, mode, &d, a, &status), wanted);
           EXPECT_EQ(status, 0x80000000U);
           // Rejected modes must leave both the numeric and FP-status outputs untouched.
@@ -83,8 +84,7 @@ template <bool Half, bool Gfx1250 = false, typename Call> void check_pseudo(Call
             EXPECT_EQ(d >> 16, 0U);
             expected = f16_value(half_unary_reference(op, a, uint32_t(mode), false));
             expect_f32(std::bit_cast<uint32_t>(f16_value(uint16_t(d))), expected,
-                       precise ? RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS
-                               : RJ_ARITH_SEMANTICS_LOOSE,
+                       precise ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT : RJ_ARITH_SEMANTICS_LOOSE,
                        /*atol=*/0x1p-24f, /*rtol=*/1.1e-3f);
           } else {
             expected =
@@ -95,8 +95,7 @@ template <bool Half, bool Gfx1250 = false, typename Call> void check_pseudo(Call
               expected = !(expected > 0) ? 0 : std::min(expected, 1.0f);
             }
             expect_f32(d, expected,
-                       precise ? RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS
-                               : RJ_ARITH_SEMANTICS_LOOSE,
+                       precise ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT : RJ_ARITH_SEMANTICS_LOOSE,
                        /*atol=*/0.0f, /*rtol=*/2.5e-7f);
           }
           uint32_t alias = a;

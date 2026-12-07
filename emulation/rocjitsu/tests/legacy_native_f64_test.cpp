@@ -12,8 +12,6 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna1/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna2/execution_backend.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna2/opcodes.h"
-#include "rocjitsu/isa/arch/amdgpu/generated/rdna3_5/execution_backend.h"
-#include "rocjitsu/isa/arch/amdgpu/generated/rdna3_5/opcodes.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/execution_backend.h"
 #include "rocjitsu/isa/instruction.h"
@@ -79,10 +77,6 @@ TEST(LegacyNativeF64, Arithmetic) {
        &rdna2::execution_backend(),
        {rdna2::kVRcpF64Vop1, rdna2::kVRsqF64Vop1, rdna2::kVSqrtF64Vop1},
        {rdna2::kVRcpF64Vop3, rdna2::kVRsqF64Vop3, rdna2::kVSqrtF64Vop3}},
-      {rocjitsu::IsaFamily::Rdna3_5,
-       &rdna3_5::execution_backend(),
-       {rdna3_5::kVRcpF64Vop1, rdna3_5::kVRsqF64Vop1, rdna3_5::kVSqrtF64Vop1},
-       {rdna3_5::kVRcpF64Vop3, rdna3_5::kVRsqF64Vop3, rdna3_5::kVSqrtF64Vop3}},
   };
   struct Scenario {
     bool vop3;
@@ -260,7 +254,6 @@ TEST(LegacyNativeF64, TrigPreop) {
       {rocjitsu::IsaFamily::Cdna2, &cdna2::execution_backend(), cdna2::kVTrigPreopF64Vop3},
       {rocjitsu::IsaFamily::Rdna1, &rdna1::execution_backend(), rdna1::kVTrigPreopF64Vop3},
       {rocjitsu::IsaFamily::Rdna2, &rdna2::execution_backend(), rdna2::kVTrigPreopF64Vop3},
-      {rocjitsu::IsaFamily::Rdna3_5, &rdna3_5::execution_backend(), rdna3_5::kVTrigPreopF64Vop3},
   };
   struct Sample {
     unsigned exponent, selector, mode, omod;

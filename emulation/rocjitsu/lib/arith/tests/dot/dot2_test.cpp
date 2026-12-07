@@ -12,6 +12,7 @@
 #include "dot/dot2_cases.h"
 #include "dot/helpers.h"
 #include "rj_arith/detail/rj_arith_dot.h"
+#include "rj_cpu/rj_cpu.h"
 #include <bit>
 
 #include <gtest/gtest.h>
@@ -106,7 +107,7 @@ void check_exact_dot2(Call call, const Dot2Case (&cases)[16]) {
             want[lane] = expected[lane];
           }
           uint64_t flags = cpu | semantics | (scenario % 2 ? RJ_ARITH_FP16_OVFL : 0);
-          int error = !Gfx12 && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL
+          int error = !Gfx12 && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
                           ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
                           : RJ_ARITH_SUCCESS;
           if constexpr (Accumulate) {
@@ -129,9 +130,10 @@ void check_exact_dot2(Call call, const Dot2Case (&cases)[16]) {
             }
           }
           uint32_t status = scenario % 2 ? 0xffffff80U : 0x80000055U, old_status = status;
-          uint32_t *status_ptr = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL || scenario % 2
-                                     ? &status
-                                     : nullptr;
+          uint32_t *status_ptr =
+              semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS || scenario % 2
+                  ? &status
+                  : nullptr;
           ASSERT_EQ((invoke_dot<Accumulate, true>(
                         call, flags, exec_mask, instruction_flags,
                         exec_mask ? r.v + aliasing_offset : nullptr, exec_mask ? r.v : nullptr,
@@ -166,7 +168,7 @@ template <int Lanes, bool Accumulate, typename Call> void check_dot2_simd(Call c
     return lo ^ (hi << 16);
   };
   auto cpus = supported_cpu_levels();
-  constexpr uint64_t semantics = RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS;
+  constexpr uint64_t semantics = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
   for (int scenario = 0; scenario < 128; ++scenario) {
     Registers<4, Lanes> input;
     for (int reg = 0; reg < 4; ++reg) {
@@ -250,7 +252,7 @@ TEST(Dot2F32Bf16W32Gfx12, LooseNativeFlushing) {
                                                    r.v, r.v + 1, r.v + 2, nullptr),
                 RJ_ARITH_SUCCESS);
 #if defined(RJ_ARITH_HAVE_X86_64_V4_BF16)
-      const bool native = (cpu & RJ_ARITH_CPU_MASK) >= RJ_ARITH_CPU_X86_64_ZEN4;
+      const bool native = (cpu & RJ_CPU_LEVEL_MASK) >= RJ_CPU_X86_64_ZEN4;
 #else
       const bool native = false;
 #endif

@@ -83,6 +83,24 @@ void Wavefront::set_process_id(uint32_t id, ProcessIdentityKind kind) {
   }
 }
 
+void Wavefront::update_state_counts(WfState previous) {
+  if (!activity_tracked_) {
+    return;
+  }
+  const bool was_active = previous != WfState::HALTED;
+  const bool was_waiting = was_active && previous != WfState::RUNNING;
+  const bool waiting = !is_halted() && state_ != WfState::RUNNING;
+  if (waiting && !was_waiting) {
+    ++cu_.waiting_wfs_;
+  } else if (was_waiting && !waiting) {
+    assert(cu_.waiting_wfs_ != 0 && "waiting wave count underflow");
+    --cu_.waiting_wfs_;
+  }
+  if (was_active != !is_halted()) {
+    update_activity_counts(was_active, was_active && !debug_paused());
+  }
+}
+
 void Wavefront::update_activity_counts(bool was_active, bool was_runnable) {
   if (!activity_tracked_) {
     return;

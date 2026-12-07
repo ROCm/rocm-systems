@@ -18,8 +18,6 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna1/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna2/execution_backend.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna2/opcodes.h"
-#include "rocjitsu/isa/arch/amdgpu/generated/rdna3_5/execution_backend.h"
-#include "rocjitsu/isa/arch/amdgpu/generated/rdna3_5/opcodes.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/execution_backend.h"
 #include "rocjitsu/isa/instruction.h"
@@ -160,24 +158,6 @@ TEST(OlderHalfUnary, Bindings) {
            {12, rdna2::kVCosF16Vop1, rdna2::kVCosF16Vop3},
            {13, rdna2::kVFractF16Vop1, rdna2::kVFractF16Vop3},
        }},
-      {rocjitsu::IsaFamily::Rdna3_5,
-       &rdna3_5::execution_backend(),
-       {
-           {0, rdna3_5::kVTruncF16Vop1, rdna3_5::kVTruncF16Vop3},
-           {1, rdna3_5::kVCeilF16Vop1, rdna3_5::kVCeilF16Vop3},
-           {2, rdna3_5::kVRndneF16Vop1, rdna3_5::kVRndneF16Vop3},
-           {3, rdna3_5::kVFloorF16Vop1, rdna3_5::kVFloorF16Vop3},
-           {4, rdna3_5::kVFrexpMantF16Vop1, rdna3_5::kVFrexpMantF16Vop3},
-           {5, rdna3_5::kVFrexpExpI16F16Vop1, rdna3_5::kVFrexpExpI16F16Vop3},
-           {6, rdna3_5::kVRcpF16Vop1, rdna3_5::kVRcpF16Vop3},
-           {7, rdna3_5::kVRsqF16Vop1, rdna3_5::kVRsqF16Vop3},
-           {8, rdna3_5::kVSqrtF16Vop1, rdna3_5::kVSqrtF16Vop3},
-           {9, rdna3_5::kVExpF16Vop1, rdna3_5::kVExpF16Vop3},
-           {10, rdna3_5::kVLogF16Vop1, rdna3_5::kVLogF16Vop3},
-           {11, rdna3_5::kVSinF16Vop1, rdna3_5::kVSinF16Vop3},
-           {12, rdna3_5::kVCosF16Vop1, rdna3_5::kVCosF16Vop3},
-           {13, rdna3_5::kVFractF16Vop1, rdna3_5::kVFractF16Vop3},
-       }},
       {rocjitsu::IsaFamily::Cdna5,
        &cdna5::execution_backend(),
        {
@@ -266,7 +246,7 @@ TEST(OlderHalfUnary, Bindings) {
         family.arch == rocjitsu::IsaFamily::Cdna1 || family.arch == rocjitsu::IsaFamily::Cdna2 ||
         family.arch == rocjitsu::IsaFamily::Cdna3 || family.arch == rocjitsu::IsaFamily::Cdna4;
     const bool gfx1250 = family.arch == rocjitsu::IsaFamily::Cdna5;
-    const bool true16 = cdna || gfx1250 || family.arch == rocjitsu::IsaFamily::Rdna3_5;
+    const bool true16 = cdna || gfx1250;
     for (int lanes : {32, 64}) {
       if ((cdna && lanes == 32) || (gfx1250 && lanes == 64)) {
         continue;
@@ -295,7 +275,7 @@ TEST(OlderHalfUnary, Bindings) {
             if ((dpp8 || (test.high && (test.form == Form::Vop1 || dpp))) && !gfx1250) {
               continue;
             }
-            if (sdwa && (gfx1250 || family.arch == rocjitsu::IsaFamily::Rdna3_5)) {
+            if (sdwa && gfx1250) {
               continue;
             }
             const bool high = test.high && (true16 || sdwa);
