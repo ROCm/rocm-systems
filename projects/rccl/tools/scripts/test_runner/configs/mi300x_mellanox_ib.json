@@ -5811,15 +5811,15 @@
         },
         {
           "name": "DdaRelax7Rank_AllReduceTree_float",
-          "description": "AllReduce over DDA IPC at 7 ranks, datatype float, sizes that are multiples of 7 elements. Above the flat/tree threshold the IPC AllReduce needs count % nRanks == 0 and otherwise falls back to ring, so the power-of-two sweep above never reaches the runtime-nRanks tree kernel at 7 ranks. -b/-e override the suite base (appended later); the top size stays under the AllReduce DDA entry threshold.",
+          "description": "AllReduce over DDA IPC at 7 ranks, datatype float, sizes that are multiples of 7 elements. Above the flat/tree threshold the IPC AllReduce needs count % nRanks == 0 and otherwise falls back to ring, so the power-of-two sweep above never reaches the runtime-nRanks tree kernel at 7 ranks. -b/-e override the suite base (appended later); the top size (7 MiB) stays under the gfx942 AllReduce DDA IPC cap (8 MiB, rccl_arch_thresholds.cc).",
           "binary": "${RCCL_TESTS_DIR:-$PWD/rccl-tests}/build/all_reduce_perf",
-          "command_args": "-d float -b 14336 -e 117440512"
+          "command_args": "-d float -b 14336 -e 7340032"
         },
         {
           "name": "DdaRelax7Rank_AllReduceTree_bfloat16",
-          "description": "AllReduce over DDA IPC at 7 ranks, datatype bfloat16, sizes that are multiples of 7 elements. Above the flat/tree threshold the IPC AllReduce needs count % nRanks == 0 and otherwise falls back to ring, so the power-of-two sweep above never reaches the runtime-nRanks tree kernel at 7 ranks. -b/-e override the suite base (appended later); the top size stays under the AllReduce DDA entry threshold.",
+          "description": "AllReduce over DDA IPC at 7 ranks, datatype bfloat16, sizes that are multiples of 7 elements. Above the flat/tree threshold the IPC AllReduce needs count % nRanks == 0 and otherwise falls back to ring, so the power-of-two sweep above never reaches the runtime-nRanks tree kernel at 7 ranks. -b/-e override the suite base (appended later); the top size (7 MiB) stays under the gfx942 AllReduce DDA IPC cap (8 MiB, rccl_arch_thresholds.cc).",
           "binary": "${RCCL_TESTS_DIR:-$PWD/rccl-tests}/build/all_reduce_perf",
-          "command_args": "-d bfloat16 -b 14336 -e 117440512"
+          "command_args": "-d bfloat16 -b 14336 -e 7340032"
         },
         {
           "name": "DdaRelax7Rank_AllGather_float",

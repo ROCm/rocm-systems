@@ -87,11 +87,9 @@ ncclResult_t ncclDdaIpcCommInit(struct ncclComm* comm) { ::abort(); }
 // "the real read ran and returned false" apart from "the read was skipped entirely".
 bool g_ncclDdaNranksRelaxEnabled = false;
 bool ncclDdaNranksRelaxEnabled() { return g_ncclDdaNranksRelaxEnabled; }
-// Mirrors the real gate with relax off: only the full kDdaIpcNranks clique is
-// supported. ncclDdaNranksRelaxConsensusMatters() is not stubbed: the real body
-// is inline in ipc_init.h, so including that header (above) is the one way every
-// test gets it.
-bool ncclDdaIpcNranksSupported(int nRanks) { return nRanks == kDdaIpcNranks; }
+// ncclDdaIpcNranksSupported() and ncclDdaNranksRelaxConsensusMatters() are not
+// stubbed: their real bodies are inline in ipc_init.h, so including that header
+// (above) is the one way every test gets them; only the knob above is faked.
 bool ncclDdaUseFabricPath(struct ncclComm* comm) { return false; }
 ncclResult_t ncclDevrFinalize(struct ncclComm* comm) { return ncclSuccess; }
 bool g_devrIsOneLsaTeamValue = true;

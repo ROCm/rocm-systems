@@ -4,16 +4,15 @@
  * See LICENSE.txt for license information
  ************************************************************************/
 
-// Controllable stand-in for ncclDdaIpcNranksSupported(), whose real body lives in
-// ipc_init.cu. Mirrors that gate: the 8-rank clique always, 2..8 when relaxed.
+// Controllable stand-in for ncclDdaNranksRelaxEnabled() (RCCL_DDA_NRANKS_RELAX),
+// whose real body lives in ipc_init.cu. The participant-count rule itself,
+// ncclDdaIpcNranksSupported(), is inline in ipc_init.h, so these binaries run the
+// real rule and fake only the knob.
 
 #include "dda_ipc_nranks_fakes.h"
 
-#include "algorithms/dda/all_reduce/dda_all_reduce.h"
+#include "algorithms/dda/ipc/ipc_init.h"
 
 bool g_ddaIpcNranksRelaxed = false;
 
-bool ncclDdaIpcNranksSupported(int nRanks) {
-  if (nRanks == kDdaIpcNranks) return true;
-  return g_ddaIpcNranksRelaxed && nRanks >= 2 && nRanks <= kDdaIpcNranks;
-}
+bool ncclDdaNranksRelaxEnabled() { return g_ddaIpcNranksRelaxed; }

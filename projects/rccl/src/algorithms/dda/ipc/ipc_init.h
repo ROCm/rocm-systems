@@ -54,8 +54,14 @@ inline int ncclDdaIpcMinRanks() {
 // RCCL_DDA_NRANKS_RELAX=1. Shared by the DDA IPC collectives (AllReduce /
 // AllGather / ReduceScatter / AllToAll) and by the comm-init gate, which must
 // agree with them -- otherwise comm init allocates IPC resources that the
-// eligibility gate then refuses.
-bool ncclDdaIpcNranksSupported(int nRanks);
+// eligibility gate then refuses. Defined here, not in ipc_init.cu, so host tests
+// run this rule and fake only the knob (ncclDdaNranksRelaxEnabled()).
+inline bool ncclDdaIpcNranksSupported(int nRanks) {
+  if (nRanks == kDdaIpcNranks) {
+    return true;
+  }
+  return ncclDdaNranksRelaxEnabled() && nRanks >= 2 && nRanks <= kDdaIpcNranks;
+}
 
 // True when nRanks sits in the range where ncclDdaIpcNranksSupported()'s answer
 // actually depends on RCCL_DDA_NRANKS_RELAX: 2..kDdaNranks-1. Outside that range

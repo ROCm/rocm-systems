@@ -44,19 +44,6 @@ bool ncclDdaNranksRelaxEnabled() {
   return rcclParamDdaNranksRelax() != 0;
 }
 
-// Single source of truth for the supported DDA IPC participant counts. Both the
-// comm-init gate below and the per-collective eligibility gates call this, so the
-// two cannot drift apart and allocate IPC resources that eligibility then refuses.
-bool ncclDdaIpcNranksSupported(int nRanks) {
-  if (nRanks == kDdaNranks) {
-    return true;
-  }
-  if (!ncclDdaNranksRelaxEnabled()) {
-    return false;
-  }
-  return nRanks >= 2 && nRanks <= kDdaNranks;
-}
-
 #define HIP_CALL(cmd) \
   do { \
     hipError_t error = (cmd); \
