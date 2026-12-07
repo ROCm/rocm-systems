@@ -671,7 +671,7 @@ int backend::wait(int timeout_ms) noexcept
 }
 
 void backend::drain_into(internal::streaming_pipeline& pipeline,
-                         unwind::unwinder&           unw) noexcept
+                         unwind::unwinder&           unw)
 {
     std::visit(
         [this, &pipeline](auto& concrete_unwinder) {

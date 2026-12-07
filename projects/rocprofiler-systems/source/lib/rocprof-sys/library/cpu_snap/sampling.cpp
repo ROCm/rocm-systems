@@ -19,7 +19,9 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <new>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -102,9 +104,24 @@ resume()
 void
 stop()
 {
-    if(g_sampler)
+    if(!g_sampler)
+    {
+        return;
+    }
+    // stop() runs inside finalization (atexit, a destructor or the C API), where an
+    // escaping exception ends the process and loses the whole trace. A sink error here
+    // costs only the last samples. A std::logic_error is a bug and passes through.
+    try
     {
         g_sampler->stop();
+    } catch(const std::runtime_error& e)
+    {
+        LOG_ERROR("{}: flushing the last samples failed, they are lost: {}",
+                  trace_cache::k_cpu_snap_display_name, e.what());
+    } catch(const std::bad_alloc& e)
+    {
+        LOG_ERROR("{}: flushing the last samples failed, they are lost: {}",
+                  trace_cache::k_cpu_snap_display_name, e.what());
     }
 }
 

@@ -103,9 +103,10 @@ public:
      * @param pipeline  Concrete per-sample sink owned by the driver.
      * @param unw       Sampler-owned unwinder; every trigger shares the same
      *                  instance.
+     * @throws Whatever @p pipeline throws (a sink error).
      */
     virtual void drain_into(internal::streaming_pipeline& pipeline,
-                            unwind::unwinder&           unw) noexcept = 0;
+                            unwind::unwinder&           unw) = 0;
 
     /** @brief Disable sample firing on every attached tid (best-effort). */
     virtual void disable_all() noexcept = 0;

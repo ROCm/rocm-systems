@@ -304,14 +304,27 @@ sampler::stop()
 
     {
         const std::lock_guard<std::mutex> lk(m_state_mutex);
+        // A failed worker may have left a sink error behind: the stream ends where the
+        // worker stopped, and nothing more is written to it.
+        const bool worker_failed = m_worker_failed.load(std::memory_order_acquire);
         m_backend->disable_all();
-        drain_once();
+        if(!worker_failed)
+        {
+            drain_once();
+        }
         m_peak_tracked.store(m_backend->tracked_tids(), std::memory_order_relaxed);
         m_backend->close_all();
         m_threads->reset();
         if(m_streaming)
         {
-            m_streaming->finalize();
+            if(worker_failed)
+            {
+                m_streaming->abandon();
+            }
+            else
+            {
+                m_streaming->finalize();
+            }
             m_final_stream_stats = m_streaming->snapshot();
             m_streaming.reset();
         }
@@ -326,7 +339,7 @@ sampler::stop()
 }
 
 void
-sampler::drain_once() noexcept
+sampler::drain_once()
 {
     m_backend->drain_into(*m_streaming, m_unwinder);
 }

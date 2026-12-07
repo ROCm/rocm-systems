@@ -534,7 +534,7 @@ private:
      * per-sample dispatch stays inlinable - no std::function thunk on the
      * hot path.
      */
-    void drain_once() noexcept;
+    void drain_once();
 
     internal::streaming_pipeline::config build_streaming_config();
 

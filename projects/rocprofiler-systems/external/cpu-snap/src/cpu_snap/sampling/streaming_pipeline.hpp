@@ -9,9 +9,9 @@
  * sink, and a dl_module_watcher is polled on a sample-count cadence.
  *
  * The contract is:
- *   * on_sample / on_lost / on_tid_exit are noexcept end-to-end; every
- *     internal failure (bad_alloc, trie cap exhaustion, sink throw) is
- *     absorbed and counted, never propagated.
+ *   * A failed diff() (trie cap exhaustion) drops the sample and is
+ *     counted. A sink throw propagates out of on_sample() / finalize();
+ *     after it the caller must write nothing more (abandon()).
  *   * NEW_NODE records are always emitted to the framer BEFORE the
  *     SAMPLE that references the new leaf_id, so a forward-replay
  *     reader sees every node before any reference to it.
@@ -56,8 +56,8 @@ inline constexpr std::size_t k_default_trie_max_nodes = std::size_t{ 1 } << 22;
  *   3. Drive on_sample / on_lost / on_tid_exit from the collector
  *      worker thread, one call at a time (never reentrant).
  *   4. Call finalize() to emit the last MAPS_DELTA records and flush
- *      any partial chunk. Destruction calls finalize() once if it
- *      hasn't been called.
+ *      any partial chunk, or abandon() to write nothing more.
+ *      Destruction writes nothing.
  *
  * @note Instances are NOT thread-safe. The hot path is single-threaded.
  */
@@ -111,9 +111,10 @@ public:
      * @param tid          Linux thread id of the sampled thread.
      * @param timestamp_ns Per-sample timestamp (kernel-supplied).
      * @param frames       Innermost-first frame array (matches core::raw_sample).
+     * @throws Whatever the sink throws.
      */
     void on_sample(pid_t tid, std::uint64_t timestamp_ns,
-                   std::span<const std::uint64_t> frames) noexcept;
+                   std::span<const std::uint64_t> frames);
 
     /**
      * @brief Count samples lost before they reached the pipeline.
@@ -135,10 +136,10 @@ public:
      * @brief Final drain.
      *
      * Polls dl_module_watcher one last time, then flushes the framer. Safe to call
-     * multiple times; subsequent calls are no-ops. Called from the
-     * destructor if not called explicitly.
+     * multiple times; subsequent calls are no-ops.
+     * @throws Whatever the sink throws.
      */
-    void finalize() noexcept;
+    void finalize();
 
     /**
      * @brief Mark the pipeline finished without emitting anything.
@@ -158,7 +159,7 @@ public:
     /** @brief Aggregate kernel-reported lost-sample count seen so far. */
     [[nodiscard]] std::uint64_t lost_total() const noexcept;
 
-    /** @brief Internal failures absorbed by the noexcept entry points. */
+    /** @brief Failures the pipeline absorbs: a failed diff(), a failed first module snapshot. */
     [[nodiscard]] std::uint64_t internal_errors() const noexcept;
 
     /** @brief Samples dropped by the pipeline itself (trie cap, internal error). */
@@ -175,14 +176,10 @@ public:
     [[nodiscard]] stats snapshot() const noexcept;
 
 private:
-    static constexpr std::uint64_t k_max_resync_backoff = 1U << 16;
-
     void record_sample(pid_t tid, std::uint64_t timestamp_ns,
-                       std::span<const std::uint64_t> frames) noexcept;
+                       std::span<const std::uint64_t> frames);
     void emit_pending_nodes();
-    void record_dropped_sample() noexcept;
-    void note_sink_errors() noexcept;
-    void resync_if_needed() noexcept;
+    void record_dropped_sample();
 
     config                                             m_cfg;
     frame_trie                                         m_trie;
@@ -196,12 +193,7 @@ private:
     std::atomic<std::uint64_t> m_lost_total{0};
     std::atomic<std::uint64_t> m_internal_errors{0};
     std::atomic<std::uint64_t> m_dropped{0};
-    std::uint64_t       m_sample_calls        = 0;
-    std::uint64_t       m_seen_sink_errors    = 0;
-    std::uint64_t       m_resync_backoff      = 1;
-    std::uint64_t       m_resync_retry_at     = 0;
     frame_trie::node_id m_next_node_id        = 1;
-    bool                m_resync_pending      = false;
     bool                m_finalized           = false;
 };
 

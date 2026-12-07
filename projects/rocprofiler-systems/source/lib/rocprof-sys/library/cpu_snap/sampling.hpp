@@ -28,7 +28,8 @@ void
 resume();
 
 /// Stops sampling and flushes the remaining data into the trace cache. Call before
-/// the trace cache shuts down.
+/// the trace cache shuts down. A sink error while flushing is logged, and the last
+/// samples are lost.
 void
 stop();
 

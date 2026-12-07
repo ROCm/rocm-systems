@@ -17,9 +17,9 @@
  *     records_byte_count in the chunk header equals the body length.
  *
  * Threading: not reentrant. Sink callbacks are invoked synchronously
- * from inside write() / flush(). Exceptions thrown by the
- * sink are caught and counted in sink_errors(); they do NOT propagate
- * to the caller, keeping the collector worker alive.
+ * from inside write() / flush(). An exception thrown by the sink
+ * propagates to the caller; after it the stream is incomplete and
+ * nothing more may be written.
  *
  * Header-only. C++20. Little-endian native only.
  */
@@ -153,6 +153,7 @@ public:
      * @throws cpu_snap::resource_error if the encoded record body exceeds
      *         k_max_record_body_bytes (u16 limit) or, somehow, exceeds
      *         the configured chunk capacity.
+     * @throws Whatever the sink throws when a full chunk is emitted.
      */
     void write(const record_variant& rec)
     {
@@ -225,20 +226,8 @@ public:
         }
     }
 
-    /** @brief Number of exceptions caught and swallowed from sink invocations. */
-    [[nodiscard]] std::uint64_t sink_errors() const noexcept { return m_sink_errors; }
-
 private:
-    void emit_to_sink(std::span<const std::byte> bytes) noexcept
-    {
-        try
-        {
-            m_sink(bytes);
-        } catch(...)
-        {
-            ++m_sink_errors;
-        }
-    }
+    void emit_to_sink(std::span<const std::byte> bytes) { m_sink(bytes); }
 
     void open_chunk() noexcept
     {
@@ -386,7 +375,6 @@ private:
     config        m_cfg;
     sink_fn       m_sink;
     std::uint64_t m_chunk_seq       = 0;
-    std::uint64_t m_sink_errors     = 0;
     std::size_t   m_chunk_pos       = 0;
     bool          m_started         = false;
     /**

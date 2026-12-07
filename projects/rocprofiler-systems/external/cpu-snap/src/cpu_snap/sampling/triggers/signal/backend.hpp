@@ -207,7 +207,7 @@ public:
      * @param unw       Sampler-owned unwinder.
      */
     void drain_into(internal::streaming_pipeline& pipeline,
-                    unwind::unwinder&           unw) noexcept override;
+                    unwind::unwinder&           unw) override;
 
     /** @brief Disarm every per-thread timer (best-effort); rings stay allocated. */
     void disable_all() noexcept override;

@@ -71,18 +71,17 @@ streaming_pipeline::streaming_pipeline(config cfg)
     }
 }
 
-streaming_pipeline::~streaming_pipeline() { finalize(); }
+// Writes nothing: a sink that throws here would end the process.
+streaming_pipeline::~streaming_pipeline() = default;
 
 void
 streaming_pipeline::on_sample(pid_t tid, std::uint64_t timestamp_ns,
-                              std::span<const std::uint64_t> frames) noexcept
+                              std::span<const std::uint64_t> frames)
 {
     if(m_cfg.total_counter) m_cfg.total_counter->fetch_add(1, std::memory_order_relaxed);
     if(m_finalized) return;
 
-    ++m_sample_calls;
     record_sample(tid, timestamp_ns, frames);
-    resync_if_needed();
 }
 
 void
@@ -109,27 +108,18 @@ streaming_pipeline::on_tid_exit(pid_t tid) noexcept
 }
 
 void
-streaming_pipeline::finalize() noexcept
+streaming_pipeline::finalize()
 {
     if(m_finalized) return;
     m_finalized = true;
 
-    m_resync_retry_at = 0;
-    resync_if_needed();
-
-    try
+    auto deltas = m_maps.poll();
+    for(auto& delta : deltas)
     {
-        auto deltas = m_maps.poll();
-        for(auto& delta : deltas)
-        {
-            m_framer.write(delta);
-        }
-
-        m_framer.flush();
-    } catch(...)
-    {
-        ++m_internal_errors;
+        m_framer.write(delta);
     }
+
+    m_framer.flush();
 }
 
 void
@@ -171,7 +161,7 @@ streaming_pipeline::stats streaming_pipeline::snapshot() const noexcept
 
 void
 streaming_pipeline::record_sample(pid_t tid, std::uint64_t timestamp_ns,
-                                  std::span<const std::uint64_t> frames) noexcept
+                                  std::span<const std::uint64_t> frames)
 {
     temporal_diff_filter::diff_result result;
     try
@@ -184,28 +174,22 @@ streaming_pipeline::record_sample(pid_t tid, std::uint64_t timestamp_ns,
         return;
     }
 
-    try
+    emit_pending_nodes();
+
+    cpu_snap::core::sample_record sample;
+    sample.timestamp_ns = timestamp_ns;
+    sample.tid          = static_cast<std::uint32_t>(tid);
+    sample.leaf_node_id = result.leaf_id;
+    m_framer.write(sample);
+    const auto emitted = ++m_samples_emitted;
+
+    if(emitted % m_cfg.maps_poll_interval == 0)
     {
-        emit_pending_nodes();
-
-        cpu_snap::core::sample_record sample;
-        sample.timestamp_ns = timestamp_ns;
-        sample.tid          = static_cast<std::uint32_t>(tid);
-        sample.leaf_node_id = result.leaf_id;
-        m_framer.write(sample);
-        const auto emitted = ++m_samples_emitted;
-
-        if(emitted % m_cfg.maps_poll_interval == 0)
+        auto deltas = m_maps.poll();
+        for(auto& delta : deltas)
         {
-            auto deltas = m_maps.poll();
-            for(auto& delta : deltas)
-            {
-                m_framer.write(delta);
-            }
+            m_framer.write(delta);
         }
-    } catch(...)
-    {
-        ++m_internal_errors;
     }
 }
 
@@ -228,56 +212,10 @@ streaming_pipeline::emit_pending_nodes()
 // per-tid path, so they must reach the reader before any later sample
 // that reuses them.
 void
-streaming_pipeline::record_dropped_sample() noexcept
+streaming_pipeline::record_dropped_sample()
 {
-    try
-    {
-        emit_pending_nodes();
-        ++m_dropped;
-    } catch(...)
-    {
-        ++m_internal_errors;
-    }
-}
-
-void
-streaming_pipeline::note_sink_errors() noexcept
-{
-    const auto errors = m_framer.sink_errors();
-    if(errors == m_seen_sink_errors) return;
-    m_seen_sink_errors = errors;
-    m_resync_pending   = true;
-}
-
-// A discarded chunk may have carried NEW_NODE records, so replay the whole
-// trie; the reader accepts identical redefinitions. Retries back off
-// exponentially so a persistently failing sink does not replay per sample.
-void
-streaming_pipeline::resync_if_needed() noexcept
-{
-    try
-    {
-        note_sink_errors();
-        if(!m_resync_pending || m_sample_calls < m_resync_retry_at) return;
-
-        m_resync_pending = false;
-        m_next_node_id   = 1;
-        emit_pending_nodes();
-        note_sink_errors();
-
-        if(m_resync_pending)
-        {
-            m_resync_backoff  = std::min(m_resync_backoff * 2, k_max_resync_backoff);
-            m_resync_retry_at = m_sample_calls + m_resync_backoff;
-        } else
-        {
-            m_resync_backoff = 1;
-        }
-    } catch(...)
-    {
-        ++m_internal_errors;
-        m_resync_pending = true;
-    }
+    emit_pending_nodes();
+    ++m_dropped;
 }
 
 }  // namespace cpu_snap::sampling::internal
