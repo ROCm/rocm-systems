@@ -94,6 +94,9 @@ static void IbFree(void* ptr) {
 #undef ncclCalloc
 #include "fakes/libc_seam_undef.h"
 
+// Same default as src/transport/net_ib_cast/connect.cc; test/host/CMakeLists.txt checks that they agree.
+NCCL_PARAM(IbCastQpsPerConn, "IB_QPS_PER_CONNECTION", 2);
+
 namespace {
 
 constexpr uint64_t kCommHash = 0x1234abcdULL;
@@ -691,6 +694,13 @@ TEST_F(DiagIbWriteBwMicrotest, PluginSupportsIb_ExactOrDelimitedKnownNames) {
   EXPECT_FALSE(pluginSupportsIb(nullptr));
 }
 
+TEST_F(DiagIbWriteBwMicrotest, PluginSupportsIb_AcceptsRcclIbCast) {
+  EXPECT_TRUE(pluginSupportsIb("IB-CAST"));
+  for (const char* name : {"IB-CASTX", "IB-CAS", "ib-cast"}) {
+    EXPECT_FALSE(pluginSupportsIb(name)) << name;
+  }
+}
+
 TEST_F(DiagIbWriteBwMicrotest, ResolveDeviceName_CopiesSegmentAndCutsDmaSuffixSysfsDoesNotKnow) {
   char out[IB_BW_NAME_SIZE];
   EXPECT_TRUE(resolveDeviceName("mlx5_1+mlx5_0", 6, out));
@@ -774,6 +784,19 @@ TEST_F(DiagIbWriteBwMicrotest, DiscoverLocal_RecordsHostChannelZeroDeviceAndCapa
   EXPECT_EQ(propsDev_, kNetDev);
   EXPECT_EQ(local.hostname[sizeof(local.hostname) - 1], '\0');
   EXPECT_EQ(local.device[sizeof(local.device) - 1], '\0');
+}
+
+TEST_F(DiagIbWriteBwMicrotest, DiscoverLocal_IbCastPluginResolvesItsDeviceAndPort) {
+  net_.name = "IB-CAST";
+  BuildComm(0, {{0}, {1}});
+  scene_.propName = "ionic_1";
+  sysfs_ = {SysPath("ionic_1")};
+  const LocalInfo local = Discover();
+  EXPECT_FALSE(local.setupFailed);
+  EXPECT_STREQ(local.device, "ionic_1");
+  EXPECT_EQ(local.deviceCount, 1);
+  EXPECT_EQ(local.port, kPhysPort);
+  EXPECT_EQ(propsDev_, kNetDev);
 }
 
 TEST_F(DiagIbWriteBwMicrotest, DiscoverLocal_CudaNeedsDeviceAndDmabufNeedsCommSupport) {
@@ -1178,6 +1201,37 @@ TEST_F(DiagIbWriteBwMicrotest, RunPair_FailedExchangeReportsPeer) {
     ASSERT_FALSE(log_.empty());
     EXPECT_EQ(log_.back(), (IbMsg{'R', peer, kSync, ""}));
   }
+}
+
+TEST_F(DiagIbWriteBwMicrotest, RunPair_IbCastUsesItsOwnQpsPerConnectionDefault) {
+  BuildTwoNodePair(0);
+  net_.name = "IB-CAST";
+  info_[2].dmabuf = false;
+  inbox_[kSync] = {Bytes(88.5)};
+  std::string out;
+  EXPECT_DOUBLE_EQ(RunPair(0, 2, false, &out), 88.5);
+  EXPECT_EQ(serverCommands_, (std::vector<std::string>{Command("mlx5_0", Port(0), " --use_cuda=3", nullptr, 1, 2)}));
+}
+
+TEST_F(DiagIbWriteBwMicrotest, RunPair_IbCastFollowsAnExplicitQpsPerConnection) {
+  BuildTwoNodePair(0);
+  net_.name = "IB-CAST";
+  params_["IB_QPS_PER_CONNECTION"] = 4;
+  info_[2].dmabuf = false;
+  inbox_[kSync] = {Bytes(88.5)};
+  std::string out;
+  EXPECT_DOUBLE_EQ(RunPair(0, 2, false, &out), 88.5);
+  EXPECT_EQ(serverCommands_, (std::vector<std::string>{Command("mlx5_0", Port(0), " --use_cuda=3", nullptr, 1, 4)}));
+}
+
+TEST_F(DiagIbWriteBwMicrotest, RunPair_IbCastQpsAboveIntMaxIsInvalid) {
+  BuildTwoNodePair(0);
+  net_.name = "IB-CAST";
+  params_["IB_QPS_PER_CONNECTION"] = INT64_C(4294967298);
+  std::string out;
+  EXPECT_DOUBLE_EQ(RunPair(0, 2, false, &out), -1);
+  EXPECT_EQ(out, NetInfo("invalid qps parameter=4294967298"));
+  EXPECT_TRUE(serverCommands_.empty());
 }
 
 TEST_F(DiagIbWriteBwMicrotest, RunPair_InvalidQpsReturnsBeforeAnyPeerExchange) {
