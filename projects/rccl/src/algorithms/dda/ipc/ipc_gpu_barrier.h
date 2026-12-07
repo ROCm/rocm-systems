@@ -120,10 +120,7 @@ public:
   __device__ __forceinline__ void syncOnSameBlockIdx(bool& aborted) const {
     static_assert(hasPreviousMemAccess || hasSubsequentMemAccess);
 
-    // The set needs a release fence only if this block wrote memory before the
-    // barrier, and the wait needs an acquire fence only if it reads memory after.
-    // Both are tested with if constexpr directly: a constexpr ternary over the
-    // three fence kinds left a coverage counter on an arm no instance takes.
+    // Release fence on set only if this block wrote before; acquire on wait only if it reads after.
     if constexpr (hasPreviousMemAccess) {
       __syncthreads();
     }
