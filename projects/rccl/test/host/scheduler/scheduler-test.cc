@@ -2667,6 +2667,17 @@ TEST_F(SchedulerMicrotest, SymmetricTaskScheduler_KernelIndex_NonZero_SelectsTha
   EXPECT_EQ(scene.plan->kernelDynSmem, 555);
 }
 
+// NCCL 2.32.6: a kernel with no table entry for this op and type is an internal error, not a read before the tables.
+TEST_F(SchedulerMicrotest, SymmetricTaskScheduler_KernelIndex_Negative_ReturnsInternalError) {
+  SymmetricTaskScheduler_Scene scene;
+  ScopedHook kernelIndexHook(g_symkGetKernelIndex, [](ncclSymkKernelId, int, ncclDataType_t) { return -1; });
+  ncclTaskColl task = SymmetricTaskScheduler_MakeTask();
+  ncclIntruQueueEnqueue(&scene.symTaskQueue, &task);
+  EXPECT_EQ(ncclSymmetricTaskScheduler(scene.comm.get(), &scene.symTaskQueue, scene.plan.get()), ncclInternalError);
+  EXPECT_EQ(kernelIndexHook.calls, 1);
+  EXPECT_EQ(scene.plan->kernelFn, nullptr);
+}
+
 TEST_F(SchedulerMicrotest, SymmetricTaskScheduler_ProfilingRequested_FalseWhenPluginNotLoaded) {
   SymmetricTaskScheduler_Scene scene;
   ncclTaskColl task = SymmetricTaskScheduler_MakeTask();
