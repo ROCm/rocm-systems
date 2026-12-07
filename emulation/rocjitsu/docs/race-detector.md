@@ -384,8 +384,12 @@ LDS writes for those checks.
   no request has nothing written. Each requesting wave is checked in its own
   workgroup, where the load follows the async load rules above: the same
   `s_wait_asynccnt`, and for the other waves of the workgroup the same
-  barrier. Workgroups of a cluster share no LDS, so no ordering between them
-  is needed for a cluster load. Three cases follow from 10.7:
+  barrier. One rule differs: a multicast load, one with a nonzero mask in a
+  cluster, is not handed off by the wave's later
+  `ds_atomic_async_barrier_arrive_b64`, and is checked against the wave's own
+  pending arrival as unordered (see LDS barrier cells). Workgroups of a
+  cluster share no LDS, so no ordering between them is needed for a cluster
+  load. Three cases follow from 10.7:
   - A mask that leaves out the issuing workgroup (`M0[n] = 0` for its index
     `n` in the cluster) writes no LDS there. The instruction still issues, so
     it is registered with no LDS bytes and occupies its `asynccnt` slot in
@@ -594,6 +598,19 @@ clock as barriers:
   tensor load needs `s_wait_tensorcnt` before a
   `ds_atomic_async_barrier_arrive_b64` hands it off, and a transfer's own
   arrival does not hand off the wave's earlier async loads.
+
+  For a multicast cluster load at an async arrive the ISA is not consistent
+  either. A cluster load counts on `asynccnt`, the multicast instructions
+  "work like GLOBAL loads" (10.7), and the arrive executes after "all
+  previously issued asynchronous loads" (15.15). But 10.7 also says multicast
+  cluster loads "are kept in order with other loads which use the same
+  memory-dependency counter (LOADcnt or ASYNCcnt), but are not ordered with
+  other types of instructions", and the arrive is an LDS instruction. The
+  detector again takes the reading that hides no race: a multicast cluster
+  load needs `s_wait_asynccnt` before an async arrive hands it off, and one
+  that writes the cell of the wave's own pending async arrival is reported. A
+  cluster load with a mask of zero, or outside a cluster, is a global async
+  load (10.7) and is handed off like one.
 - **A read of the cell acquires.** A wave that loads any byte of the cell's low
   dword, which holds the phase, acquires every phase of that cell that has
   completed, when the load issues. So does `ds_atomic_barrier_arrive_rtn_b64`,

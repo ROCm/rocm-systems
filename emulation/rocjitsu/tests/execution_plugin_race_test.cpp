@@ -3325,6 +3325,8 @@ protected:
   static constexpr uint32_t kLdsBytes = 256;
   /// The loads' destination tile, as an offset into the workgroup's LDS.
   static constexpr uint32_t kTile = 64;
+  /// A barrier cell, a 64-bit LDS word (CDNA5 ISA 11.2.2) apart from the tile.
+  static constexpr uint32_t kCell = 128;
   /// Mask bits for the two ranks (CDNA5 ISA 10.7: M0[n] selects workgroup n).
   static constexpr uint32_t kRank0 = 0b01;
   static constexpr uint32_t kRank1 = 0b10;
@@ -3412,6 +3414,34 @@ protected:
     execute_wait(*fixture.plugin_group_, wave, 0xbfca0000u | count);
   }
 
+  /// ds_atomic_async_barrier_arrive_b64 by wave `index` of workgroup 0 on the
+  /// barrier cell at `offset` of its LDS, and the arrival the simulator
+  /// reports once the cell is updated, completing the cell's phase. Returns
+  /// the report text they produced.
+  std::string async_arrive(int index, uint32_t offset) {
+    const uint32_t cell = lds_address(0, offset);
+    const size_t previous = sink->str().size();
+    async_barrier_arrive(index, cell);
+    const uint64_t old_state = lds_barrier_cell_init_state(1);
+    fixture.plugin_group_->onAmdgpuLdsBarrierArrived(
+        {.source = LdsBarrierArrivalObservation::Source::AsyncDsAtomic,
+         .cell_address = cell,
+         .old_state = old_state,
+         .new_state = lds_barrier_cell_update_arrive(old_state),
+         .phase_completed = true},
+        *waves[index]);
+    return report_since(*sink, previous);
+  }
+
+  /// Poll the cell at `offset` with a DS load of its low dword, which holds
+  /// the phase (CDNA5 ISA 11.2.2), and wait for the value. Returns the report
+  /// text the load produced.
+  std::string poll(Wavefront &wave, uint32_t offset) {
+    std::string report = ds(wave, offset);
+    execute_wait(*fixture.plugin_group_, wave, 0xbfc60000u); // s_wait_dscnt 0.
+    return report;
+  }
+
   /// A workgroup barrier in `workgroup`, as the simulator reports s_barrier.
   void workgroup_barrier(uint32_t workgroup) {
     const BarrierRound round = workgroup_round(next_generation[workgroup]++);
@@ -3473,9 +3503,9 @@ protected:
 };
 
 // A mask that selects another workgroup of the cluster is the ordinary use of
-// a multicast load, and the detector models it in full: the other workgroup
-// receives the data through its own request (CDNA5 ISA 10.7). Nothing is
-// left unmodeled, so the plugin logs no warning about the mask.
+// a multicast load: the other workgroup receives the data through its own
+// request (CDNA5 ISA 10.7), which its own detector checks. So the plugin logs
+// no warning about the mask.
 TEST_F(ClusterLoadRaceTest, MaskSelectingAPeerLogsNoWarning) {
   const std::string log = warnings_logged_by_cluster_load(kBothRanks);
   EXPECT_EQ(occurrences_of(log, "multicast"), 0) << log;
@@ -3693,6 +3723,52 @@ TEST_F(ClusterLoadRaceTest, ClusterBarrierDoesNotOrderALoadLeftInFlight) {
 
 // A cluster load is checked against pending LDS reads when it issues, as any
 // direct-to-LDS write is.
+// A multicast cluster load is "kept in order with other loads which use the
+// same memory-dependency counter ... but [is] not ordered with other types of
+// instructions" (CDNA5 ISA 10.7). ds_atomic_async_barrier_arrive_b64 is an LDS
+// instruction, so the detector does not take the wave's async arrive as
+// ordered after its pending multicast load: the arrive hands the load off only
+// once s_wait_asynccnt has completed it.
+TEST_F(ClusterLoadRaceTest, AsyncArriveDoesNotHandOffAPendingMulticastLoad) {
+  EXPECT_EQ(cluster_load(wave(0, 0), kBothRanks), "");
+  EXPECT_EQ(async_arrive(/*wave=*/0, kCell), "");
+  EXPECT_EQ(poll(wave(0, 1), kCell), "");
+  expect_one_race(ds(wave(0, 1), kTile), kRaw, "read", /*workgroup=*/0, kTile, /*wave=*/1,
+                  /*lane=*/0);
+}
+
+TEST_F(ClusterLoadRaceTest, AsyncArriveHandsOffAWaitedMulticastLoad) {
+  EXPECT_EQ(cluster_load(wave(0, 0), kBothRanks), "");
+  wait_asynccnt_of(wave(0, 0), 0);
+  EXPECT_EQ(async_arrive(/*wave=*/0, kCell), "");
+  EXPECT_EQ(poll(wave(0, 1), kCell), "");
+  EXPECT_EQ(ds(wave(0, 1), kTile), "");
+}
+
+// A mask of zero is a global async load (CDNA5 ISA 10.7), which the arrive
+// executes after (11.2.2), so the arrive hands it off without a wait.
+TEST_F(ClusterLoadRaceTest, AsyncArriveHandsOffAPendingMaskZeroLoad) {
+  EXPECT_EQ(cluster_load(wave(0, 0), /*m0=*/0), "");
+  EXPECT_EQ(async_arrive(/*wave=*/0, kCell), "");
+  EXPECT_EQ(poll(wave(0, 1), kCell), "");
+  EXPECT_EQ(ds(wave(0, 1), kTile), "");
+}
+
+// For the same reason a multicast load that writes the cell of the wave's own
+// pending async arrival is not in order with the arrival, and is reported as
+// a write over the arrival's read of the cell. A mask of zero is in order
+// with it, as a global async load is.
+TEST_F(ClusterLoadRaceTest, MulticastLoadOverTheWavesOwnPendingArriveCellRaces) {
+  EXPECT_EQ(async_arrive(/*wave=*/0, kCell), "");
+  expect_one_race(cluster_load(wave(0, 0), kBothRanks, kCell), kWar, "write", /*workgroup=*/0,
+                  kCell, /*wave=*/0, /*lane=*/0);
+}
+
+TEST_F(ClusterLoadRaceTest, MaskZeroLoadOverTheWavesOwnPendingArriveCellIsOrdered) {
+  EXPECT_EQ(async_arrive(/*wave=*/0, kCell), "");
+  EXPECT_EQ(cluster_load(wave(0, 0), /*m0=*/0, kCell), "");
+}
+
 TEST_F(ClusterLoadRaceTest, OverAPendingDsReadOfAnotherWave) {
   EXPECT_EQ(ds(wave(0, 1), kTile + 8), ""); // Under lane 2.
   expect_one_race(cluster_load(wave(0, 0), kBothRanks, kTile, /*lanes=*/4), kWar, "write",

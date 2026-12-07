@@ -64,8 +64,17 @@ public:
   /// updates the cell atomically, so it conflicts only with non-atomic writes
   /// of the cell, never with reads of it.
   bool barrier_arrive = false;
+  /// The access is a multicast cluster load's write. Such a load is "kept in
+  /// order with other loads which use the same memory-dependency counter ...
+  /// but [is] not ordered with other types of instructions" (CDNA5 ISA 10.7),
+  /// so its LDS write is in order with no other LDS access of its wave: an
+  /// async barrier arrive, an LDS instruction, does not hand it off.
+  bool cluster_multicast = false;
 
   MemoryOrderClass order(MemoryOrderClass wholeEventOrder) const {
+    if (cluster_multicast) {
+      return MemoryOrderClass::UNORDERED;
+    }
     return uses_flat_lds ? MemoryOrderClass::LDS : wholeEventOrder;
   }
 };
