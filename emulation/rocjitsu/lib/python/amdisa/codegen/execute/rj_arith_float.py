@@ -1202,6 +1202,11 @@ def gen_float_unary64_fract(ctx: ExecuteContext) -> str | None:
             else '_gfx908' if legacy_fract else ''
         )
     )
+    if mnemonic == 'V_FRACT_F64':
+        if arch in ('rdna1', 'rdna2'):
+            api = 'rj_arith_v_fract_f64'
+        elif arch == 'cdna5':
+            api = 'rj_arith_v_fract_f64_gfx1250'
     lines = []
     if legacy_fract and arch == 'cdna5':
         lines += [

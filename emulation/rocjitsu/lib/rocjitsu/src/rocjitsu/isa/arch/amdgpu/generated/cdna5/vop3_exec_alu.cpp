@@ -1164,8 +1164,8 @@ void VFractF64Vop3::execute_impl(amdgpu::Wavefront &wf) {
   const uint64_t modifiers =
       ((inst_.abs & 1) ? RJ_ARITH_ALU_ABS_A : 0u) | ((inst_.neg & 1) ? RJ_ARITH_ALU_NEG_A : 0u) |
       (uint64_t(inst_.omod) * RJ_ARITH_ALU_OMOD_2) | (inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u);
-  amdgpu::arith::execute_float_unary64(wf, rj_arith_v_fract_f64_w32_gfx12,
-                                       rj_arith_v_fract_f64_w64_gfx12, wf.cu().arithmetic_flags(),
+  amdgpu::arith::execute_float_unary64(wf, rj_arith_v_fract_f64_w32_gfx1250,
+                                       rj_arith_v_fract_f64_w64_gfx1250, wf.cu().arithmetic_flags(),
                                        modifiers, vdst, src0, false);
 }
 
@@ -1196,8 +1196,8 @@ RJ_NOINLINE void VFractF64Vop3::execute_modifier_impl(amdgpu::Wavefront &wf) {
   const uint64_t modifiers =
       ((inst_.abs & 1) ? RJ_ARITH_ALU_ABS_A : 0u) | ((inst_.neg & 1) ? RJ_ARITH_ALU_NEG_A : 0u) |
       (uint64_t(inst_.omod) * RJ_ARITH_ALU_OMOD_2) | (inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u);
-  amdgpu::arith::execute_float_unary64(wf, rj_arith_v_fract_f64_w32_gfx12,
-                                       rj_arith_v_fract_f64_w64_gfx12, wf.cu().arithmetic_flags(),
+  amdgpu::arith::execute_float_unary64(wf, rj_arith_v_fract_f64_w32_gfx1250,
+                                       rj_arith_v_fract_f64_w64_gfx1250, wf.cu().arithmetic_flags(),
                                        modifiers, vdst, src0, false);
   dpp_write_mask_scope_.restore();
 }

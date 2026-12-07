@@ -4090,6 +4090,8 @@ def test_inherited_fract_preserves_guest_rounding_and_legacy_output_policy(arch)
                     else '_gfx908'
                 )
             )
+            if bits == 64 and arch in ('rdna1', 'rdna2', 'cdna5'):
+                suffix = '_gfx1250' if arch == 'cdna5' else ''
             assert_routes_symbol(body, f'rj_arith_v_fract_f{bits}_w32{suffix}')
             assert ('execute_float_unary_sdwa' in body) == (bits == 32 and not vop3)
             if bits == 32:

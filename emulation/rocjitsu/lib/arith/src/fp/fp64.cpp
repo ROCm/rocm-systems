@@ -8,6 +8,7 @@
 #include "common/alu.h"
 #include "common/validation.h"
 #include "fp/float_output.h"
+#include "fp/fract_status.h"
 #include "fp/fp64_impl.h"
 #include "fp/fp64_round.h"
 #include "fp/minmax_impl.h"
@@ -576,7 +577,7 @@ int rj_arith_v_floor_f64_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t 
 }
 
 // Evaluate the instruction under its inherited architecture policy.
-int rj_arith_v_fract_f64_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+int rj_arith_v_fract_f64_w32_gfx1250(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    [[maybe_unused]] uint32_t *excp_flag_user) {
   flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
@@ -588,6 +589,12 @@ int rj_arith_v_fract_f64_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t 
   }
   return fp64<rocjitsu::arith::Fp64::Fract, false, false, true>(flags, exec_mask, instruction_flags,
                                                                 d, a, nullptr, nullptr);
+}
+
+int rj_arith_v_fract_f64_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                   uint32_t *const *d, const uint32_t *const *a,
+                                   uint32_t *excp_flag_user) {
+  return rocjitsu::arith::rdna_fract64<false>(flags, exec_mask, instruction_flags, d, a, excp_flag_user, rj_arith_v_fract_f64_w32_gfx1250);
 }
 
 // Evaluate the instruction under its inherited architecture policy.
@@ -897,7 +904,7 @@ int rj_arith_v_floor_f64_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t 
 }
 
 // Evaluate the instruction under its inherited architecture policy.
-int rj_arith_v_fract_f64_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+int rj_arith_v_fract_f64_w64_gfx1250(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    [[maybe_unused]] uint32_t *excp_flag_user) {
   flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
@@ -909,6 +916,12 @@ int rj_arith_v_fract_f64_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t 
   }
   return fp64_wave64<rocjitsu::arith::Fp64::Fract, false, false, true>(
       flags, exec_mask, instruction_flags, d, a, nullptr, nullptr);
+}
+
+int rj_arith_v_fract_f64_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                   uint32_t *const *d, const uint32_t *const *a,
+                                   uint32_t *excp_flag_user) {
+  return rocjitsu::arith::rdna_fract64<false>(flags, exec_mask, instruction_flags, d, a, excp_flag_user, rj_arith_v_fract_f64_w64_gfx1250);
 }
 
 // Evaluate the instruction under its inherited architecture policy.
@@ -1187,7 +1200,7 @@ int rj_arith_v_floor_f64_w64(uint64_t flags, uint64_t exec_mask, uint64_t instru
 }
 
 // Evaluate the instruction under its inherited architecture policy.
-int rj_arith_v_fract_f64_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+static int rj_arith_v_fract_f64_w32_numeric(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                              uint32_t *const *d, const uint32_t *const *a,
                              [[maybe_unused]] uint32_t *trapsts) {
   flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
@@ -1201,8 +1214,14 @@ int rj_arith_v_fract_f64_w32(uint64_t flags, uint32_t exec_mask, uint64_t instru
                                                                d, a, nullptr, nullptr);
 }
 
+int rj_arith_v_fract_f64_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                             uint32_t *const *d, const uint32_t *const *a,
+                             uint32_t *trapsts) {
+  return rocjitsu::arith::rdna_fract64<true>(flags, exec_mask, instruction_flags, d, a, trapsts, rj_arith_v_fract_f64_w32_numeric);
+}
+
 // Evaluate the instruction under its inherited architecture policy.
-int rj_arith_v_fract_f64_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+static int rj_arith_v_fract_f64_w64_numeric(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                              uint32_t *const *d, const uint32_t *const *a,
                              [[maybe_unused]] uint32_t *trapsts) {
   flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
@@ -1214,6 +1233,12 @@ int rj_arith_v_fract_f64_w64(uint64_t flags, uint64_t exec_mask, uint64_t instru
   }
   return fp64_wave64<rocjitsu::arith::Fp64::Fract, true, false, true>(
       flags, exec_mask, instruction_flags, d, a, nullptr, nullptr);
+}
+
+int rj_arith_v_fract_f64_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                             uint32_t *const *d, const uint32_t *const *a,
+                             uint32_t *trapsts) {
+  return rocjitsu::arith::rdna_fract64<true>(flags, exec_mask, instruction_flags, d, a, trapsts, rj_arith_v_fract_f64_w64_numeric);
 }
 
 // Evaluate the instruction under its inherited architecture policy.

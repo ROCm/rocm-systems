@@ -195,7 +195,7 @@ TEST(FpFractF64W32Gfx12, Arithmetic) {
         double value = std::min(x - std::floor(x), 0x1.fffffffffffffp-1);
         return value;
       },
-      true);
+      true, /*check_omod=*/true, /*accepts_exact=*/true, /*reports_fract=*/true);
 }
 
 // Check the fractional part, including the upper bound below one.
@@ -206,7 +206,7 @@ TEST(FpFractF64W32Gfx11, Arithmetic) {
         double value = std::min(x - std::floor(x), 0x1.fffffffffffffp-1);
         return value;
       },
-      false);
+      false, /*check_omod=*/true, /*accepts_exact=*/true, /*reports_fract=*/true);
 }
 
 // Check the fractional part, including the upper bound below one.
@@ -217,7 +217,7 @@ TEST(FpFractF64W64Gfx12, Arithmetic) {
         double value = std::min(x - std::floor(x), 0x1.fffffffffffffp-1);
         return value;
       },
-      true);
+      true, /*check_omod=*/true, /*accepts_exact=*/true, /*reports_fract=*/true);
 }
 
 // Check the fractional part, including the upper bound below one.
@@ -228,7 +228,7 @@ TEST(FpFractF64W64Gfx11, Arithmetic) {
         double value = std::min(x - std::floor(x), 0x1.fffffffffffffp-1);
         return value;
       },
-      false);
+      false, /*check_omod=*/true, /*accepts_exact=*/true, /*reports_fract=*/true);
 }
 
 // Guest input flushing turns a positive subnormal into zero before CEIL.
@@ -494,5 +494,21 @@ TEST(FpIntegralF64Legacy, SignalingNan) {
       EXPECT_EQ(read_fp(r.v + 2, 0, 64), 0xfff8123456789abcULL);
       EXPECT_EQ(status, 0x100U);
     }
+  }
+}
+
+TEST(FpFractF64, RoundsTinyNegativeBelowOne) {
+  for (auto cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+    uint32_t words[2][64]{};
+    const uint32_t *a[] = {words[0], words[1]};
+    uint32_t *d[] = {words[0], words[1]};
+    words[0][63] = 1;
+    words[1][63] = 0x80000000;
+    uint32_t status = 0x80;
+    ASSERT_EQ(rj_arith_v_fract_f64_w64_gfx12(cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY,
+                                             1ULL << 63, 0, d, a, &status), RJ_ARITH_SUCCESS);
+    EXPECT_EQ(words[0][63], 0xffffffffu);
+    EXPECT_EQ(words[1][63], 0x3fefffffu);
+    EXPECT_EQ(status, 0x80u | RJ_ARITH_EXCEPTION_INPUT_DENORM | RJ_ARITH_EXCEPTION_INEXACT);
   }
 }
