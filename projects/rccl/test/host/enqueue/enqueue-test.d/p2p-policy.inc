@@ -497,3 +497,14 @@ TEST_F(EnqueueMicrotest, P2pPayloadPerChunk_OnlyLegacyLlHalvesTheWire) {
   EXPECT_EQ(4096, p2pPayloadPerChunk(4096, NCCL_PROTO_LL128));
 }
 
+// RCCL diverges from upstream NCCL here, which uses 16384. A sync that quietly restores the upstream
+// default would widen legacy-LL P2P fourfold with no other code change to review.
+TEST_F(EnqueueMicrotest, P2pLlThresholdDefaultIsRcclsFourKiBNotUpstreams16KiB) {
+  int64_t seen = -1;
+  g_loadParam = [&seen](const char* env, int64_t deft) {
+    if (std::strcmp(env, "P2P_LL_THRESHOLD") == 0) seen = deft;
+    return deft;
+  };
+  EXPECT_EQ(4096, ncclParamP2pLLThreshold());
+  EXPECT_EQ(4096, seen) << "the compile-time default the param was declared with";
+}
