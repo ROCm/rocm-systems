@@ -180,6 +180,40 @@ public:
   bool mayConflict(const IntervalSet &accessed, WaveId wave, bool isWrite,
                    MemoryOrderClass currentMemoryOrder, uint8_t atomicBytes = 0) const;
 
+  /// Whether a write may conflict with pending LDS reads, and with pending
+  /// LDS writes.
+  struct WriteConflicts {
+    bool withReads = false;
+    bool withWrites = false;
+  };
+
+  /// @brief Check a write's LDS intervals for conflicts once for all its
+  /// lanes, against pending reads under `readOrder` and against pending
+  /// writes under `writeOrder`.
+  /// @details As mayConflict() for a write whose two directions are checked in
+  /// different order classes. An async load to LDS is one: it stays in order
+  /// with the wave's async barrier arrivals, which are tracked as reads (CDNA5
+  /// ISA 11.2.2), but can write LDS out of order with other async loads
+  /// (10.8). The intervals must describe valid LDS byte ranges. A false member
+  /// proves that the matching per-lane check would report nothing for any
+  /// access by `wave` within `accessed`. `withWrites` is false when LDS
+  /// write-after-write checking is off.
+  WriteConflicts mayWriteConflict(const IntervalSet &accessed, WaveId wave,
+                                  MemoryOrderClass readOrder, MemoryOrderClass writeOrder) const;
+
+  /// @brief Validate an instruction that writes LDS at one address per lane,
+  /// and report each conflicting lane.
+  /// @details Lane i writes laneBytes[i] bytes at addresses[i]; zero bytes is
+  /// a lane that writes nothing. `accessed` holds the same bytes, merged, as
+  /// the instruction's event will. Asks mayWriteConflict() once and runs the
+  /// lane checks only for a direction that can conflict. Every lane is checked
+  /// against pending reads before any lane is checked against pending writes,
+  /// so a write-after-write cannot hide a write-after-read when only one
+  /// conflict is reported per instruction.
+  void validateLaneWrites(const IntervalSet &accessed, std::span<const uint32_t> addresses,
+                          std::span<const uint32_t> laneBytes, WaveId wave,
+                          MemoryOrderClass readOrder, MemoryOrderClass writeOrder) const;
+
   /// SRC2 reads a second LDS operand and updates its first address atomically.
   /// Both ranges share the issuing instruction's wait and barrier lifetime.
   void attachSrc2Source(EventId id, IntervalSet sourceReads);

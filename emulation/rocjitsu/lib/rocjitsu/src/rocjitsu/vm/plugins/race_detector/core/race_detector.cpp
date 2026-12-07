@@ -624,6 +624,40 @@ bool RaceDetector::mayConflict(const IntervalSet &accessed, WaveId wave, bool is
           mayConflictWith(accessed, wave, /*pendingWrites=*/true, currentMemoryOrder, atomicBytes));
 }
 
+RaceDetector::WriteConflicts RaceDetector::mayWriteConflict(const IntervalSet &accessed,
+                                                            WaveId wave, MemoryOrderClass readOrder,
+                                                            MemoryOrderClass writeOrder) const {
+  return {.withReads = mayConflictWith(accessed, wave, /*pendingWrites=*/false, readOrder,
+                                       /*atomicBytes=*/0),
+          .withWrites = checkLdsWaw_ && mayConflictWith(accessed, wave, /*pendingWrites=*/true,
+                                                        writeOrder, /*atomicBytes=*/0)};
+}
+
+void RaceDetector::validateLaneWrites(const IntervalSet &accessed,
+                                      std::span<const uint32_t> addresses,
+                                      std::span<const uint32_t> laneBytes, WaveId wave,
+                                      MemoryOrderClass readOrder,
+                                      MemoryOrderClass writeOrder) const {
+  assert(addresses.size() == laneBytes.size() && "one byte count per lane address");
+  const WriteConflicts conflicts = mayWriteConflict(accessed, wave, readOrder, writeOrder);
+  if (conflicts.withReads) {
+    for (size_t lane = 0; lane < addresses.size(); ++lane) {
+      if (laneBytes[lane] != 0) {
+        validateWriteAfterRead(static_cast<int>(addresses[lane]), wave, static_cast<int>(lane),
+                               static_cast<int>(laneBytes[lane]), readOrder);
+      }
+    }
+  }
+  if (conflicts.withWrites) {
+    for (size_t lane = 0; lane < addresses.size(); ++lane) {
+      if (laneBytes[lane] != 0) {
+        validateWriteAfterWrite(static_cast<int>(addresses[lane]), wave, static_cast<int>(lane),
+                                static_cast<int>(laneBytes[lane]), writeOrder);
+      }
+    }
+  }
+}
+
 bool RaceDetector::mayConflictWith(const IntervalSet &accessed, WaveId wave, bool pendingWrites,
                                    MemoryOrderClass currentMemoryOrder, uint8_t atomicBytes) const {
   // Fast path: no live event has bytes in any 16-byte chunk the access touches.

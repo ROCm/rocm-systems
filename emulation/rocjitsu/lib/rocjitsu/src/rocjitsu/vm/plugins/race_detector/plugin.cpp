@@ -1291,41 +1291,18 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
       // ASYNCcnt in order (CDNA5 ISA 10.8).
       const auto ldsWriteOrder =
           memoryOrder == MemoryOrderClass::ASYNC_LOAD ? MemoryOrderClass::UNORDERED : memoryOrder;
-      // Ask once for the whole instruction whether any pending read, and any
-      // pending write, can conflict with it, each in the order its lanes are
-      // checked in. A load that conflicts with nothing skips the lane checks.
-      const bool checkReads = detector->mayConflictWith(intervals, waveId, /*pendingWrites=*/false,
-                                                        memoryOrder, /*atomicBytes=*/0);
-      const bool checkWrites =
-          lds_waw_ && detector->mayConflictWith(intervals, waveId, /*pendingWrites=*/true,
-                                                ldsWriteOrder, /*atomicBytes=*/0);
-      // Check each written lane against pending LDS accesses, such as a tensor
+      // Check the written lanes against pending LDS accesses, such as a tensor
       // store's source or a DS read, as the DS write path does. That includes
       // the wave's own pending DS reads: the ISA does not establish that a
       // direct-to-LDS write waits for them, so as a conservative rule the
-      // overlap is reported until a DS wait completes the read. Every lane is
-      // checked for read conflicts before any lane is checked for write
-      // conflicts.
-      if (checkReads) {
-        for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
-          if (laneBytes[lane] != 0) {
-            // An async barrier arrival, tracked as a read of its cell, stays in
-            // order with the same wave's async loads to LDS (CDNA5 ISA 11.2.2).
-            detector->validateWriteAfterRead(static_cast<int>(ldsAddrs[lane]), waveId,
-                                             static_cast<int>(lane),
-                                             static_cast<int>(laneBytes[lane]), memoryOrder);
-          }
-        }
-      }
-      if (checkWrites) {
-        for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
-          if (laneBytes[lane] != 0) {
-            detector->validateWriteAfterWrite(static_cast<int>(ldsAddrs[lane]), waveId,
-                                              static_cast<int>(lane),
-                                              static_cast<int>(laneBytes[lane]), ldsWriteOrder);
-          }
-        }
-      }
+      // overlap is reported until a DS wait completes the read. An async
+      // barrier arrival, tracked as a read of its cell, stays in order with the
+      // same wave's async loads to LDS (CDNA5 ISA 11.2.2), so reads are checked
+      // in the load's own order class. A load that conflicts with nothing
+      // skips the lane checks.
+      detector->validateLaneWrites(intervals, std::span<const uint32_t>(ldsAddrs, wf.wf_size()),
+                                   std::span<const uint32_t>(laneBytes, wf.wf_size()), waveId,
+                                   memoryOrder, ldsWriteOrder);
       if (obligations.empty()) {
         return;
       }

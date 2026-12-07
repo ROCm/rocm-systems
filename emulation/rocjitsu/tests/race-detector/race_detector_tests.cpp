@@ -2023,13 +2023,13 @@ TEST(RaceDetector, Dtl_AsyncPartialWaitCompletesTheOlder) {
 }
 
 TEST(RaceDetector, Dtl_InstructionWideCheckAgreesWithTheLaneChecks) {
-  // RaceDetector::mayConflict() over a load's merged lane ranges must be true
-  // whenever a lane's own check reports a race, so that a false result can
-  // stand in for every lane's check. Lanes write [64, 68), [72, 76), [80, 84)
-  // and [96, 100).
+  // RaceDetector::mayWriteConflict() over a load's merged lane ranges, asked
+  // with an async load's two order classes, must say a direction can conflict
+  // exactly when a lane's own check in that direction reports a race, so that
+  // a false answer can stand in for every lane's check. Lanes write [64, 68),
+  // [72, 76), [80, 84) and [96, 100).
   const std::vector<uint32_t> addresses{64, 72, 80, 96};
   constexpr uint64_t kExec = 0xF;
-  constexpr MemoryOrderClass kOrder = MemoryOrderClass::UNORDERED;
   struct Case {
     const char *name;
     bool pendingWrite; ///< The pending event is another async load; else a DS read.
@@ -2060,8 +2060,10 @@ TEST(RaceDetector, Dtl_InstructionWideCheckAgreesWithTheLaneChecks) {
     ASSERT_EQ(b.raceCount(), 0);
 
     const IntervalSet intervals = b.directToLdsIntervals(addresses, /*bytesPerLane=*/4, kExec);
-    EXPECT_EQ(b.detector().mayConflict(intervals, WaveId{0}, /*isWrite=*/true, kOrder),
-              c.races != 0);
+    const RaceDetector::WriteConflicts conflicts = b.detector().mayWriteConflict(
+        intervals, WaveId{0}, MemoryOrderClass::ASYNC_LOAD, MemoryOrderClass::UNORDERED);
+    EXPECT_EQ(conflicts.withReads, c.races != 0 && !c.pendingWrite);
+    EXPECT_EQ(conflicts.withWrites, c.races != 0 && c.pendingWrite);
 
     b.asyncGlobalToLds(/*wave=*/0, addresses, /*bytesPerLane=*/4, kExec);
     ASSERT_EQ(b.raceCount(), c.races);
@@ -2079,12 +2081,16 @@ TEST(RaceDetector, Dtl_InstructionWideCheckFollowsLdsWaw) {
   RaceTestBuilder b = makeAsyncDtlTest(/*numWaves=*/2, /*checkLdsWaw=*/false);
   b.asyncGlobalToLds(/*wave=*/1, /*ldsAddrs=*/{64}, /*bytesPerLane=*/4, /*exec=*/0x1);
   const IntervalSet intervals = b.directToLdsIntervals({64, 72}, /*bytesPerLane=*/4, /*exec=*/0x3);
-  EXPECT_FALSE(b.detector().mayConflict(intervals, WaveId{0}, /*isWrite=*/true,
-                                        MemoryOrderClass::UNORDERED));
+  RaceDetector::WriteConflicts conflicts = b.detector().mayWriteConflict(
+      intervals, WaveId{0}, MemoryOrderClass::ASYNC_LOAD, MemoryOrderClass::UNORDERED);
+  EXPECT_FALSE(conflicts.withReads);
+  EXPECT_FALSE(conflicts.withWrites);
   b.ldsRead(/*wave=*/1, /*lane=*/0, /*addr=*/72, /*bytes=*/4, /*vgprDst=*/0, /*byteMask=*/0xF,
             kDscnt);
-  EXPECT_TRUE(b.detector().mayConflict(intervals, WaveId{0}, /*isWrite=*/true,
-                                       MemoryOrderClass::UNORDERED));
+  conflicts = b.detector().mayWriteConflict(intervals, WaveId{0}, MemoryOrderClass::ASYNC_LOAD,
+                                            MemoryOrderClass::UNORDERED);
+  EXPECT_TRUE(conflicts.withReads);
+  EXPECT_FALSE(conflicts.withWrites);
 }
 
 // ---- Two LDS address sets per lane ----
