@@ -54,10 +54,16 @@ std::string array_string(const char (&chars)[N]) {
   return std::string(chars, strnlen(chars, N));
 }
 
-// A count from librdc, at most the length of the array it counts.
+// A count from librdc, at most the length of the array it counts. A larger count, a librdc
+// bug, is logged with the RPC that got it.
 template <typename T, size_t N>
-uint32_t clamp_count(uint64_t count, const T (&)[N]) {
-  return static_cast<uint32_t>(std::min<uint64_t>(count, N));
+uint32_t clamp_count(uint64_t count, const T (&)[N], const char* rpc) {
+  if (count > N) {
+    RDC_LOG(RDC_DEBUG, rpc << ": the RDC library counted " << count << " entries, more than the "
+                           << N << " its reply holds");
+    return static_cast<uint32_t>(N);
+  }
+  return static_cast<uint32_t>(count);
 }
 
 // The status of a request whose job ID does not fit the C API (char[64]) or
@@ -168,7 +174,7 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
   if (result != RDC_ST_OK) {
     return ::grpc::Status::OK;
   }
-  count = clamp_count(count, gpu_index_list);
+  count = clamp_count(count, gpu_index_list, __func__);
   for (uint32_t i = 0; i < count; i++) {
     reply->add_gpus(gpu_index_list[i]);
   }
@@ -268,7 +274,7 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
   }
 
   reply->set_group_name(array_string(group_info.group_name));
-  const uint32_t count = clamp_count(group_info.count, group_info.entity_ids);
+  const uint32_t count = clamp_count(group_info.count, group_info.entity_ids, __func__);
   for (uint32_t i = 0; i < count; i++) {
     reply->add_entity_ids(group_info.entity_ids[i]);
   }
@@ -291,7 +297,7 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
     return ::grpc::Status::OK;
   }
 
-  count = clamp_count(count, group_id_list);
+  count = clamp_count(count, group_id_list, __func__);
   for (uint32_t i = 0; i < count; i++) {
     reply->add_group_ids(group_id_list[i]);
   }
@@ -314,7 +320,7 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
     return ::grpc::Status::OK;
   }
 
-  count = clamp_count(count, field_group_id_list);
+  count = clamp_count(count, field_group_id_list, __func__);
   for (uint32_t i = 0; i < count; i++) {
     reply->add_field_group_ids(field_group_id_list[i]);
   }
@@ -416,7 +422,7 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
   }
 
   reply->set_filed_group_name(array_string(field_info.group_name));
-  const uint32_t count = clamp_count(field_info.count, field_info.field_ids);
+  const uint32_t count = clamp_count(field_info.count, field_info.field_ids, __func__);
   for (uint32_t i = 0; i < count; i++) {
     reply->add_field_ids(field_info.field_ids[i]);
   }
@@ -596,8 +602,8 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
     return ::grpc::Status::OK;
   }
 
-  const uint32_t num_gpus = clamp_count(job_info.num_gpus, job_info.gpus);
-  const uint32_t num_processes = clamp_count(job_info.num_processes, job_info.processes);
+  const uint32_t num_gpus = clamp_count(job_info.num_gpus, job_info.gpus, __func__);
+  const uint32_t num_processes = clamp_count(job_info.num_processes, job_info.processes, __func__);
   reply->set_num_gpus(num_gpus);
   ::rdc::GpuUsageInfo* sinfo = reply->mutable_summary();
   copy_gpu_usage_info(job_info.summary, sinfo);
@@ -820,7 +826,7 @@ bool RdcAPIServiceImpl::copy_gpu_usage_info(const rdc_gpu_usage_info_t& src,
 
     // gpu_results
     const uint32_t gpu_result_count =
-        clamp_count(test_result.per_gpu_result_count, test_result.gpu_results);
+        clamp_count(test_result.per_gpu_result_count, test_result.gpu_results, __func__);
     to_diag_info->set_per_gpu_result_count(gpu_result_count);
     for (uint32_t j = 0; j < gpu_result_count; j++) {
       auto to_result = to_diag_info->add_gpu_results();
@@ -912,7 +918,7 @@ bool RdcAPIServiceImpl::copy_gpu_usage_info(const rdc_gpu_usage_info_t& src,
 
   // gpu_results
   const uint32_t gpu_result_count =
-      clamp_count(test_result->per_gpu_result_count, test_result->gpu_results);
+      clamp_count(test_result->per_gpu_result_count, test_result->gpu_results, __func__);
   to_diag_info->set_per_gpu_result_count(gpu_result_count);
   for (uint32_t j = 0; j < gpu_result_count; j++) {
     auto to_result = to_diag_info->add_gpu_results();
@@ -1009,7 +1015,7 @@ bool RdcAPIServiceImpl::copy_gpu_usage_info(const rdc_gpu_usage_info_t& src,
   }
 
   ::rdc::PolicyResponse* to_response = reply->mutable_response();
-  count = clamp_count(count, policies);
+  count = clamp_count(count, policies, __func__);
   to_response->set_count(count);
   for (uint32_t i = 0; i < count; i++) {
     const rdc_policy_t& policy_ref = policies[i];
@@ -1299,7 +1305,8 @@ void RdcAPIServiceImpl::end_policy_stream(uint32_t group_id,
 
   ::rdc::HealthResponse* to_response = reply->mutable_response();
   to_response->set_overall_health(response.overall_health);
-  const uint32_t incidents_count = clamp_count(response.incidents_count, response.incidents);
+  const uint32_t incidents_count =
+      clamp_count(response.incidents_count, response.incidents, __func__);
   to_response->set_incidents_count(incidents_count);
 
   for (uint32_t i = 0; i < incidents_count; i++) {
@@ -1351,7 +1358,7 @@ void RdcAPIServiceImpl::end_policy_stream(uint32_t group_id,
   }
   ::rdc::Topology* topology = reply->mutable_toppology();
   const uint32_t num_of_gpus =
-      clamp_count(topology_results.num_of_gpus, topology_results.link_infos);
+      clamp_count(topology_results.num_of_gpus, topology_results.link_infos, __func__);
   topology->set_num_of_gpus(num_of_gpus);
   topology->set_numa_node(topology_results.numa_node);
   for (uint32_t i = 0; i < num_of_gpus; ++i) {
@@ -1426,14 +1433,14 @@ void RdcAPIServiceImpl::end_policy_stream(uint32_t group_id,
   }
 
   ::rdc::LinkStatus* linkstatus = reply->mutable_linkstatus();
-  const uint32_t num_of_gpus =
-      clamp_count(std::max<int32_t>(link_status_results.num_of_gpus, 0), link_status_results.gpus);
+  const uint32_t num_of_gpus = clamp_count(std::max<int32_t>(link_status_results.num_of_gpus, 0),
+                                           link_status_results.gpus, __func__);
   linkstatus->set_num_of_gpus(num_of_gpus);
   for (uint32_t i = 0; i < num_of_gpus; ++i) {
     ::rdc::GpuLinkStatus* gpulinkstatus = linkstatus->add_gpus();
     gpulinkstatus->set_gpu_index(link_status_results.gpus[i].gpu_index);
     const uint32_t num_of_links = clamp_count(link_status_results.gpus[i].num_of_links,
-                                              link_status_results.gpus[i].link_states);
+                                              link_status_results.gpus[i].link_states, __func__);
     gpulinkstatus->set_num_of_links(num_of_links);
     gpulinkstatus->set_link_types(
         static_cast<::rdc::GpuLinkStatus_LinkTypes>(link_status_results.gpus[i].link_types));
