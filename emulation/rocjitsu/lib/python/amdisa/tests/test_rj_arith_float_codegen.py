@@ -120,7 +120,10 @@ def test_generated_binary_float_methods_have_no_legacy_bypass(arch, count):
                 depth += (source[end] == '{') - (source[end] == '}')
                 end += 1
             body = source[match.end() : end - 1]
-            if 'arith::execute_float_binary32' not in body:
+            if 'arith::execute_dpp_ldexp_or_fixup<false>' in body:
+                assert match[1] == 'VLdexpF32Vop3'
+                assert 'execute_modifier_impl' in match[0]
+            elif 'arith::execute_float_binary32' not in body:
                 continue
             assert 'RJ_SIMD' not in body, match[1]
             assert 'try_execute_' not in body, match[1]
@@ -536,7 +539,11 @@ def test_half_binary_all_encoding_bodies_route_rj_arith(arch):
                 depth += (source[end] == '{') - (source[end] == '}')
                 end += 1
             body = source[match.end() : end - 1]
-            assert 'arith::execute_float_binary16' in body
+            if match[1].startswith('VLdexp') and 'execute_modifier_impl' in match[0]:
+                assert 'arith::execute_dpp_ldexp_or_fixup<true>' in body
+                assert 'apply_dpp' not in body
+            else:
+                assert 'arith::execute_float_binary16' in body, match[1]
             assert 'fp_mode::arithmetic_f16' not in body
             assert 'ROCJITSU_TRY_SIMD' not in body
             count += 1
@@ -3574,7 +3581,11 @@ def test_gfx1150_half_arithmetic_shares_rdna3_exact_entries():
                 depth += (text[end] == '{') - (text[end] == '}')
                 end += 1
             body = text[match.end() : end - 1]
-            assert 'arith::execute_float_binary16' in body, match[1]
+            if match[1].startswith('VLdexp') and 'execute_modifier_impl' in match[0]:
+                assert 'arith::execute_dpp_ldexp_or_fixup<true>' in body
+                assert 'apply_dpp' not in body
+            else:
+                assert 'arith::execute_float_binary16' in body, match[1]
             assert (
                 'ROCJITSU_TRY_SIMD' not in body and 'amdgpu::execute_v_' not in body
             ), match[1]

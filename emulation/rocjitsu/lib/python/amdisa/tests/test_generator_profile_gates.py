@@ -3440,7 +3440,7 @@ def test_generated_special_vop3_true16_paths_use_selected_halves(
     div_fixup = _generated_function_body(
         rdna2_vop3, 'void VDivFixupF16Vop3::execute_impl'
     )
-    assert_routes_symbol(div_fixup, 'rj_arith_v_div_fixup_f16_w32_gfx942')
+    assert_routes_symbol(div_fixup, 'rj_arith_v_div_fixup_f16_w32_gfx10')
     assert 'execute_float_ternary16' in div_fixup
 
     pack = _generated_function_body(rdna2_vop3, 'void VPackB32F16Vop3::execute_impl')
@@ -10564,7 +10564,7 @@ def test_generated_f16_sdwa_delegates_output_controls(
         source, 'void VLdexpF16Vop2::execute_modifier_impl('
     )
     assert 'execute_float_binary16_sdwa' in body
-    assert_routes_symbol(body, 'rj_arith_v_ldexp_f16_w32_gfx942')
+    assert_routes_symbol(body, 'rj_arith_v_ldexp_f16_w32_gfx10')
 
 
 @pytest.mark.parametrize('arch', ['cdna3', 'cdna4'])

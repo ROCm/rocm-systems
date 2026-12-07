@@ -2506,10 +2506,8 @@ TEST(ArithBridgeTest, HalfLdexpGuestRoundingSelectorsAndIntegerExponent) {
                 }
                 auto instruction = fixture.decoder->decode_window(words);
                 ASSERT_TRUE(instruction.succeeded());
-                const bool rejected = policy_index == 2;
-                EXPECT_EQ(fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
-                              .failed(),
-                          rejected);
+                ASSERT_TRUE(fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
+                              .succeeded());
                 uint64_t written = 0;
                 for (const auto &write : fixture.recorder->writes) {
                   EXPECT_EQ(write.reg, 1u);
@@ -2517,16 +2515,18 @@ TEST(ArithBridgeTest, HalfLdexpGuestRoundingSelectorsAndIntegerExponent) {
                   EXPECT_EQ(written & write.lanes, 0u);
                   written |= write.lanes;
                 }
-                EXPECT_EQ(written, rejected ? 0 : exec_mask);
+                EXPECT_EQ(written, exec_mask);
                 const uint16_t result = c.expected[rounding];
                 for (unsigned lane = 0; lane < lanes; ++lane) {
                   const uint32_t expected =
-                      !rejected && ((exec_mask >> lane) & 1)
+                      ((exec_mask >> lane) & 1)
                           ? (original & ~(0xffffU << d_shift)) | (uint32_t(result) << d_shift)
                           : original;
                   EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 1, lane), expected);
                 }
-                EXPECT_EQ(fixture.wave->trapsts(), 0x10u);
+                const uint32_t causes = c.omod ? (rdna3 ? 0 : RJ_ARITH_EXCEPTION_OVERFLOW)
+                                               : (RJ_ARITH_EXCEPTION_UNDERFLOW | RJ_ARITH_EXCEPTION_INEXACT);
+                EXPECT_EQ(fixture.wave->trapsts(), 0x10u | (policy_index == 1 ? 0 : causes));
               }
             }
           }
@@ -2694,7 +2694,7 @@ TEST(ArithBridgeTest, DoubleUnaryEncodingsPairAliasesAndState) {
               auto instruction = fixture.decoder->decode_window(words);
               ASSERT_TRUE(instruction.succeeded());
               fixture.recorder->writes.clear();
-              const bool rejected = policy_index == 2;
+              const bool rejected = policy_index == 2 && test.op4[0] != rdna4::kVFractF64Vop1;
               EXPECT_EQ(fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
                             .failed(),
                         rejected);
@@ -2839,10 +2839,7 @@ TEST(ArithBridgeTest, DoubleLdexpGuestRoundingIntegerExponentAndState) {
             auto instruction = fixture.decoder->decode_window(words);
             ASSERT_TRUE(instruction.succeeded());
             fixture.recorder->writes.clear();
-            const bool rejected = policy_index == 2 && !empty;
-            EXPECT_EQ(
-                fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).failed(),
-                rejected);
+            ASSERT_TRUE(fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).succeeded());
             uint64_t written[2] = {};
             for (const auto &write : fixture.recorder->writes) {
               ASSERT_GE(write.reg, 2u);
@@ -2850,10 +2847,10 @@ TEST(ArithBridgeTest, DoubleLdexpGuestRoundingIntegerExponentAndState) {
               EXPECT_EQ(write.bytes, 0xf);
               written[write.reg - 2] |= write.lanes;
             }
-            EXPECT_EQ(written[0], rejected ? 0 : exec_mask);
-            EXPECT_EQ(written[1], rejected ? 0 : exec_mask);
+            EXPECT_EQ(written[0], exec_mask);
+            EXPECT_EQ(written[1], exec_mask);
             for (unsigned lane = 0; lane < lanes; ++lane) {
-              const uint64_t expected = !rejected && ((exec_mask >> lane) & 1)
+              const uint64_t expected = ((exec_mask >> lane) & 1)
                                             ? results[lane % 4][rounding]
                                             : (0x3c003c00ULL << 32) | uint32_t(exponents[lane % 4]);
               const uint64_t actual =
@@ -2862,7 +2859,7 @@ TEST(ArithBridgeTest, DoubleLdexpGuestRoundingIntegerExponentAndState) {
               EXPECT_EQ(actual, expected)
                   << rdna3 << '/' << lanes << '/' << rounding << '/' << policy_index;
             }
-            EXPECT_EQ(fixture.wave->trapsts(), 0x10u);
+            EXPECT_EQ(fixture.wave->trapsts(), empty || policy_index == 1 ? 0x10u : 0x3au);
           }
         }
       }
@@ -2916,25 +2913,22 @@ TEST(ArithBridgeTest, FloatLdexpGuestRoundingIntegerExponentAndState) {
             auto instruction = fixture.decoder->decode_window(words);
             ASSERT_TRUE(instruction.succeeded());
             fixture.recorder->writes.clear();
-            const bool rejected = policy_index == 2 && !empty;
-            EXPECT_EQ(
-                fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).failed(),
-                rejected);
+            ASSERT_TRUE(fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).succeeded());
             uint64_t written = 0;
             for (const auto &write : fixture.recorder->writes) {
               EXPECT_EQ(write.reg, 1u);
               EXPECT_EQ(write.bytes, 0xf);
               written |= write.lanes;
             }
-            EXPECT_EQ(written, rejected ? 0 : exec_mask);
+            EXPECT_EQ(written, exec_mask);
             for (unsigned lane = 0; lane < lanes; ++lane) {
-              const uint32_t expected = !rejected && ((exec_mask >> lane) & 1)
+              const uint32_t expected = ((exec_mask >> lane) & 1)
                                             ? results[lane % 4][rounding]
                                             : uint32_t(exponents[lane % 4]);
               EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 1, lane), expected)
                   << rdna3 << '/' << lanes << '/' << rounding << '/' << policy_index << '/' << lane;
             }
-            EXPECT_EQ(fixture.wave->trapsts(), 0x10u);
+            EXPECT_EQ(fixture.wave->trapsts(), empty || policy_index == 1 ? 0x10u : 0x3au);
           }
         }
       }
@@ -9581,7 +9575,12 @@ TEST(ArithBridgeTest, HalfFixupGuestRoundingNanClampAndPartialWrites) {
                   EXPECT_EQ(fixture.cu->read_vgpr(fixture.base(), lane),
                             lane == last ? (expected << 16) | 0xa55a : 0x7c00a55a);
                 }
-                EXPECT_EQ(fixture.wave->trapsts(), 0x20U);
+                const uint32_t expected_causes =
+                    !clamp && (!rdna3 || !dx10)
+                        ? (nan ? RJ_ARITH_EXCEPTION_INVALID
+                               : RJ_ARITH_EXCEPTION_OVERFLOW | RJ_ARITH_EXCEPTION_INEXACT)
+                        : 0;
+                EXPECT_EQ(fixture.wave->trapsts(), 0x20U | expected_causes);
               }
             }
           }
@@ -19698,13 +19697,20 @@ TEST(ArithBridgeTest, OlderFp32LdexpModesAndAliases) {
           auto inst = fixture.decoder->decode_window(words);
           ASSERT_TRUE(inst.succeeded());
           ASSERT_FALSE(fixture.cu->execute_instruction(inst.value().get(), *fixture.wave).failed());
-          EXPECT_EQ(fixture.wave->trapsts(), 0x10U);
+          const bool rdna = encoding.arch == rocjitsu::IsaFamily::Rdna1 ||
+                            encoding.arch == rocjitsu::IsaFamily::Rdna2;
+          const uint32_t causes = c.input == 0x7f812345U ? RJ_ARITH_EXCEPTION_INVALID
+                                : c.input == 0x00ffffffU ? RJ_ARITH_EXCEPTION_UNDERFLOW | RJ_ARITH_EXCEPTION_INEXACT
+                                : c.input == 1 && (c.mode & 0x10) ? RJ_ARITH_EXCEPTION_INPUT_DENORM : 0;
+          EXPECT_EQ(fixture.wave->trapsts(), 0x10U | (rdna ? causes : 0));
+          // With IEEE clear, GFX10 forwards the signaling payload unchanged.
+          const uint32_t value = rdna && c.input == 0x7f812345U ? c.input : c.expected;
           const uint32_t original = aliasing_offset == 0   ? c.input
                                     : aliasing_offset == 1 ? c.exponent
                                                            : 0xdeadbeefU;
           for (uint32_t lane = 0; lane < lanes; ++lane) {
             EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + aliasing_offset, lane),
-                      (exec_mask >> lane) & 1 ? c.expected : original)
+                      (exec_mask >> lane) & 1 ? value : original)
                 << lane;
           }
         }
@@ -19834,7 +19840,10 @@ TEST(ArithBridgeTest, OlderRadeonFp64Arithmetic) {
               EXPECT_EQ(actual, wanted) << lane;
             }
           }
-          EXPECT_EQ(f.wave->trapsts(), 0x100U);
+          const uint32_t causes = semantics == ArithmeticSemantics::Compatibility && operation == 3
+                                      ? RJ_ARITH_EXCEPTION_UNDERFLOW | RJ_ARITH_EXCEPTION_INEXACT
+                                      : 0;
+          EXPECT_EQ(f.wave->trapsts(), 0x100U | causes);
         };
         for (unsigned rounding = 0; rounding < 4; ++rounding) {
           for (int operation = 0; operation < 4; ++operation) {
