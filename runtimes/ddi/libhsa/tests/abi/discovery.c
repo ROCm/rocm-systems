@@ -59,7 +59,44 @@ static void check_system(void) {
         HSA_STATUS_ERROR_INVALID_ARGUMENT);
 }
 
+static void invalid_extensions(hsa_agent_t agent) {
+  /* An undefined identifier is a bad argument even when the requested
+     version would be valid for a different extension. Test both ID gaps. */
+  const uint16_t invalid[] = {HSA_EXTENSION_STD_LAST + 1,
+                              HSA_AMD_LAST_EXTENSION + 1};
+  bool supported;
+  uint16_t minor;
+  for (size_t i = 0; i < COUNT(invalid); ++i) {
+    const uint16_t id = invalid[i];
+    const char *name = NULL;
+    CHECK(hsa_extension_get_name(id, &name) == HSA_STATUS_ERROR_INVALID_ARGUMENT);
+    CHECK(hsa_system_extension_supported(id, 1, 0, &supported) ==
+          HSA_STATUS_ERROR_INVALID_ARGUMENT);
+    CHECK(hsa_system_major_extension_supported(id, 1, &minor, &supported) ==
+          HSA_STATUS_ERROR_INVALID_ARGUMENT);
+    CHECK(hsa_agent_extension_supported(id, agent, 1, 0, &supported) ==
+          HSA_STATUS_ERROR_INVALID_ARGUMENT);
+    CHECK(hsa_agent_major_extension_supported(id, agent, 1, &minor, &supported) ==
+          HSA_STATUS_ERROR_INVALID_ARGUMENT);
+    uintptr_t table = 23;
+    CHECK(hsa_system_get_extension_table(id, 1, 0, &table) ==
+          HSA_STATUS_ERROR_INVALID_ARGUMENT);
+    CHECK(hsa_system_get_major_extension_table(id, 1, sizeof(table), &table) ==
+          HSA_STATUS_ERROR_INVALID_ARGUMENT);
+    CHECK(table == 23);
+  }
+
+  /* A missing output is invalid even for an unsupported major version. */
+  CHECK(hsa_system_major_extension_supported(HSA_EXTENSION_IMAGES, UINT16_MAX,
+                                             NULL, &supported) ==
+        HSA_STATUS_ERROR_INVALID_ARGUMENT);
+  CHECK(hsa_agent_major_extension_supported(HSA_EXTENSION_IMAGES, agent,
+                                            UINT16_MAX, NULL, &supported) ==
+        HSA_STATUS_ERROR_INVALID_ARGUMENT);
+}
+
 static void check_extensions(hsa_agent_t agent) {
+  invalid_extensions(agent);
   const uint16_t ids[] = {HSA_EXTENSION_FINALIZER,
                           HSA_EXTENSION_IMAGES,
                           HSA_EXTENSION_PERFORMANCE_COUNTERS,

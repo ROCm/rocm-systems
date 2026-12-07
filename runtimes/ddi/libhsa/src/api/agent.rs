@@ -858,7 +858,7 @@ pub unsafe extern "C" fn hsa_agent_major_extension_supported(
         let Some(runtime) = guard.as_ref() else {
             return NOT_INITIALIZED;
         };
-        if !valid_extension(extension) || result.is_null() {
+        if !valid_extension(extension) || version_minor.is_null() || result.is_null() {
             return INVALID_ARGUMENT;
         }
         // ROCr clears the result before validating the agent handle.
@@ -873,9 +873,6 @@ pub unsafe extern "C" fn hsa_agent_major_extension_supported(
             _ => true,
         });
         let supported = major_agent_extension_supported(extension, supported_gpu, version_major);
-        if supported && version_minor.is_null() {
-            return INVALID_ARGUMENT;
-        }
         // ROCr leaves version_minor untouched when the extension is unsupported.
         unsafe {
             if supported {
