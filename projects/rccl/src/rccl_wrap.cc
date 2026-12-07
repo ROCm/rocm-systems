@@ -2705,14 +2705,15 @@ bool rcclDdaIpcLLWanted(const ncclComm* comm) {
     return false;
   }
   const rcclArchThresholds* table = extAlgoArchTable(comm);
-  const bool broadcast = rcclDdaBcEnabled(table, comm->nRanks) &&
-                         rcclDdaLLThresholdTab(table, ncclFuncBroadcast, comm->nRanks) >= 16;
+  if (rcclDdaBcEnabled(table, comm->nRanks) && rcclDdaLLThresholdTab(table, ncclFuncBroadcast, comm->nRanks) >= 16) {
+    return true;
+  }
   size_t ipcCap = 0;
   const bool ipcOverride = ddaThresholdFromEnv(rcclParamDdaIpcLLThreshold(), &ipcCap);
   const size_t allReduceCap = ipcOverride ? ipcCap : rcclDdaLLThresholdTab(table, ncclFuncAllReduce, comm->nRanks);
   const size_t reduceScatterCap =
     ipcOverride ? ipcCap : rcclDdaLLThresholdTab(table, ncclFuncReduceScatter, comm->nRanks);
-  return broadcast || (allReduceCap >= 16 && rcclDdaLLOneShotThresholdTab(table, comm->nRanks) >= 16) ||
+  return (allReduceCap >= 16 && rcclDdaLLOneShotThresholdTab(table, comm->nRanks) >= 16) ||
          reduceScatterCap >= 16 * static_cast<size_t>(comm->nRanks);
 }
 
