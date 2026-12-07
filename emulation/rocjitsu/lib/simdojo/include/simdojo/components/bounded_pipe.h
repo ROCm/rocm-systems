@@ -39,9 +39,11 @@ namespace simdojo {
 ///
 /// Cycles count the owning component's clock and never decrease. A request
 /// admitted in cycle c completes in c + latency at the earliest. tick()
-/// admits after it completes, so a request accepted in cycle c before that
-/// cycle's tick() is admitted in c, while one accepted after it is admitted in
-/// c + 1 and completes in c + latency + 1 at the earliest.
+/// admits after it completes, so the earliest cycle a request accepted in
+/// cycle c can be admitted is c if it was accepted before that cycle's tick(),
+/// or c + 1 if after it. These are lower bounds: each tick() admits only the
+/// oldest queued request, so older queued requests, or cycles the owner does
+/// not tick(), delay admission and completion further.
 ///
 /// The pipe is not thread-safe: its owner and all of its producers must run in
 /// one simulation partition, on one thread.
