@@ -147,8 +147,8 @@ TEST(EntityCodec, PartitionStringIndexesOutOfRange) {
   EXPECT_EQ(partition, 0u);
 }
 
-// A NULL output made the parse write through it. Each call runs in a child process, which
-// that crashed.
+// A NULL output made the parse write through it. Each call runs in a child process, so a
+// crash ends the child, not the test.
 TEST(EntityCodec, PartitionStringNullOutputs) {
   uint32_t index = 0;
   EXPECT_EXIT(_exit(rdc_parse_partition_string("g1.2", nullptr, &index) ? 1 : 0),
