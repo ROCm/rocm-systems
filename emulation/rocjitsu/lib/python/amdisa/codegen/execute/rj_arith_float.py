@@ -670,7 +670,7 @@ def gen_float_unary32_existing(ctx: ExecuteContext) -> str | None:
         f'      wf.cu().arithmetic_flags(), {modifiers},',
         f'      {dst[0]}, {src[0]}, {str(older or arch in ("rdna3", "rdna3_5", "cdna3", "cdna4")).lower()}, /*guest_rounding=*/{str(guest_rounding).lower()}{status_scope});',
     ]
-    return '\n'.join(lines)
+    return rdna_ordinary_arithmetic_body(ctx, api, lines)
 
 
 def gen_float_unary32_rounding(ctx: ExecuteContext) -> str | None:
@@ -959,7 +959,7 @@ def gen_float_unary32_fract(ctx: ExecuteContext) -> str | None:
         f'      wf.cu().arithmetic_flags(), {modifiers},',
         f'      {dst[0]}, {src[0]}, {str((legacy_fract and arch != "cdna5") or arch == "rdna3").lower()}, /*guest_rounding=*/{str(guest_rounding).lower()}{status_scope});',
     ]
-    return '\n'.join(lines)
+    return rdna_ordinary_arithmetic_body(ctx, api, lines)
 
 
 def gen_float_unary32(ctx: ExecuteContext) -> str | None:
@@ -2955,18 +2955,18 @@ def cdna_qualification_guard(arch: str) -> list[str]:
     return inherited_half_qualification_guard(arch)
 
 
-def rdna_half_ordinary_body(ctx: ExecuteContext, numeric_api: str, lines: list[str]) -> str:
+def rdna_ordinary_arithmetic_body(ctx: ExecuteContext, numeric_api: str, lines: list[str]) -> str:
     """Keep routed operations on their previous entry; qualify ordinary arithmetic."""
     arch = ctx.arch_name
     mnemonic = ctx.inst.name
     body = '\n'.join(lines)
     if arch not in ('rdna1', 'rdna2', 'rdna3', 'rdna3_5', 'rdna4') or mnemonic not in {
         'V_ADD_F16', 'V_SUB_F16', 'V_SUBREV_F16', 'V_MUL_F16', 'V_FMA_F16',
-        'V_PK_ADD_F16', 'V_PK_MUL_F16', 'V_PK_FMA_F16',
+        'V_PK_ADD_F16', 'V_PK_MUL_F16', 'V_PK_FMA_F16', 'V_FRACT_F16', 'V_FRACT_F32',
     }:
         return body
     new_api = 'rj_arith_' + mnemonic.lower() + ('_gfx1201' if arch == 'rdna4' else '_gfx11')
-    routed = ctx.enc_name == 'ENC_VOP2' or arch in ('rdna3', 'rdna3_5', 'rdna4')
+    routed = ctx.enc_name in ('ENC_VOP1', 'ENC_VOP2') or arch in ('rdna3', 'rdna3_5', 'rdna4')
     guard = '\n'.join(unqualified_half_guard())
     if guard in body:
         body = body.replace(guard, '  if (routed) {\n' + guard + '\n  }' if routed else '')
@@ -3100,7 +3100,7 @@ def gen_packed_fma16(ctx: ExecuteContext) -> str | None:
     ]
     if older:
         lines = ['  if (!wf.exec()) {', '    return;', '  }'] + lines
-    return rdna_half_ordinary_body(ctx, api, lines)
+    return rdna_ordinary_arithmetic_body(ctx, api, lines)
 
 
 def cdna4_qualification_guard(
@@ -3211,7 +3211,7 @@ def gen_packed_binary16(ctx: ExecuteContext) -> str | None:
         lines = inherited_half_qualification_guard('cdna1') + lines
     if arch == 'cdna5' and mnemonic == 'V_PK_ADD_F16':
         lines = inherited_half_qualification_guard(arch) + lines
-    return rdna_half_ordinary_body(ctx, api, lines)
+    return rdna_ordinary_arithmetic_body(ctx, api, lines)
 
 
 def gen_float_dot32(ctx: ExecuteContext) -> str | None:
@@ -3533,7 +3533,7 @@ def gen_float_binary16(ctx: ExecuteContext) -> str | None:
         + (', true' if arch in ('cdna1', 'cdna2', 'cdna3', 'cdna4') else '')
         + ');',
     ]
-    return rdna_half_ordinary_body(ctx, api, lines)
+    return rdna_ordinary_arithmetic_body(ctx, api, lines)
 
 
 def gen_float_fma16(ctx: ExecuteContext) -> str | None:
@@ -3652,7 +3652,7 @@ def gen_float_fma16(ctx: ExecuteContext) -> str | None:
         + (', true' if zero_extend_low else '')
         + ');',
     ]
-    return rdna_half_ordinary_body(ctx, api, lines)
+    return rdna_ordinary_arithmetic_body(ctx, api, lines)
 
 
 def gen_float_unary16(ctx: ExecuteContext) -> str | None:
@@ -3727,7 +3727,9 @@ def gen_float_unary16(ctx: ExecuteContext) -> str | None:
             )
         )
     )
-    if older:
+    if older and arch in ('rdna1', 'rdna2') and mnemonic == 'V_FRACT_F16':
+        lines = unqualified_half_guard()
+    elif older:
         lines += [
             '  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK;',
             '  if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||',
@@ -3830,7 +3832,7 @@ def gen_float_unary16(ctx: ExecuteContext) -> str | None:
         f'      wf.cu().arithmetic_flags(), {modifiers},',
         f'      {destination}, {source}, {str(older or arch in ("rdna3", "rdna3_5", "cdna3", "cdna4")).lower()}, /*guest_rounding=*/{str(guest_rounding).lower()}, /*zero_extend_low=*/{str(old_cdna).lower()}{writer});',
     ]
-    return '\n'.join(lines)
+    return rdna_ordinary_arithmetic_body(ctx, api, lines)
 
 
 def gen_float_ternary_selection(ctx: ExecuteContext) -> str | None:

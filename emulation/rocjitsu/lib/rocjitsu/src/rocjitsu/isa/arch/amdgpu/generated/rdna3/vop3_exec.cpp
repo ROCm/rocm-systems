@@ -972,12 +972,15 @@ void VFractF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
     execute_modifier_impl(wf);
     return;
   }
+  const bool routed = inst_.src0 == amdgpu::SRC_DPP || amdgpu::dpp::is_src_dpp8(inst_.src0) ||
+                      inst_.src0 == amdgpu::SRC_SDWA;
   const uint64_t modifiers =
       ((inst_.abs & 1) ? RJ_ARITH_ALU_ABS_A : 0u) | ((inst_.neg & 1) ? RJ_ARITH_ALU_NEG_A : 0u) |
       (uint64_t(inst_.omod) * RJ_ARITH_ALU_OMOD_2) | (inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u);
-  amdgpu::arith::execute_float_unary32(wf, rj_arith_v_fract_f32_w32, rj_arith_v_fract_f32_w64,
-                                       wf.cu().arithmetic_flags(), modifiers, vdst, src0, true,
-                                       /*guest_rounding=*/true);
+  amdgpu::arith::execute_float_unary32(
+      wf, (routed ? rj_arith_v_fract_f32_w32 : rj_arith_v_fract_f32_w32_gfx11),
+      (routed ? rj_arith_v_fract_f32_w64 : rj_arith_v_fract_f32_w64_gfx11),
+      wf.cu().arithmetic_flags(), modifiers, vdst, src0, true, /*guest_rounding=*/true);
 }
 
 RJ_NOINLINE void VFractF32Vop3::execute_modifier_impl(amdgpu::Wavefront &wf) {
@@ -1000,12 +1003,15 @@ RJ_NOINLINE void VFractF32Vop3::execute_modifier_impl(amdgpu::Wavefront &wf) {
     dpp_write_mask_scope_.bind(wf,
                                wf.exec() & dpp_plan_.row_bank_mask & dpp_plan_.source_write_mask);
   }
+  const bool routed = inst_.src0 == amdgpu::SRC_DPP || amdgpu::dpp::is_src_dpp8(inst_.src0) ||
+                      inst_.src0 == amdgpu::SRC_SDWA;
   const uint64_t modifiers =
       ((inst_.abs & 1) ? RJ_ARITH_ALU_ABS_A : 0u) | ((inst_.neg & 1) ? RJ_ARITH_ALU_NEG_A : 0u) |
       (uint64_t(inst_.omod) * RJ_ARITH_ALU_OMOD_2) | (inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u);
-  amdgpu::arith::execute_float_unary32(wf, rj_arith_v_fract_f32_w32, rj_arith_v_fract_f32_w64,
-                                       wf.cu().arithmetic_flags(), modifiers, vdst, src0, true,
-                                       /*guest_rounding=*/true);
+  amdgpu::arith::execute_float_unary32(
+      wf, (routed ? rj_arith_v_fract_f32_w32 : rj_arith_v_fract_f32_w32_gfx11),
+      (routed ? rj_arith_v_fract_f32_w64 : rj_arith_v_fract_f32_w64_gfx11),
+      wf.cu().arithmetic_flags(), modifiers, vdst, src0, true, /*guest_rounding=*/true);
   dpp_write_mask_scope_.restore();
 }
 
@@ -2982,14 +2988,18 @@ void VFractF16Vop3::execute_impl(amdgpu::Wavefront &wf) {
     execute_modifier_impl(wf);
     return;
   }
+  const bool routed = inst_.src0 == amdgpu::SRC_DPP || amdgpu::dpp::is_src_dpp8(inst_.src0) ||
+                      inst_.src0 == amdgpu::SRC_SDWA;
   const uint32_t opsel = amdgpu::vop3_opsel(inst_);
   const uint64_t modifiers =
       ((inst_.abs & 1) ? RJ_ARITH_ALU_ABS_A : 0u) | ((inst_.neg & 1) ? RJ_ARITH_ALU_NEG_A : 0u) |
       ((opsel & 1) ? RJ_ARITH_ALU_HIGH_A : 0u) | ((opsel & 8) ? RJ_ARITH_ALU_HIGH_D : 0u) |
       (uint64_t(inst_.omod) * RJ_ARITH_ALU_OMOD_2) | (inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u);
-  amdgpu::arith::execute_float_unary16(wf, rj_arith_v_fract_f16_w32, rj_arith_v_fract_f16_w64,
-                                       wf.cu().arithmetic_flags(), modifiers, vdst, src0, true,
-                                       /*guest_rounding=*/true, /*zero_extend_low=*/false);
+  amdgpu::arith::execute_float_unary16(
+      wf, (routed ? rj_arith_v_fract_f16_w32 : rj_arith_v_fract_f16_w32_gfx11),
+      (routed ? rj_arith_v_fract_f16_w64 : rj_arith_v_fract_f16_w64_gfx11),
+      wf.cu().arithmetic_flags(), modifiers, vdst, src0, true, /*guest_rounding=*/true,
+      /*zero_extend_low=*/false);
 }
 
 RJ_NOINLINE void VFractF16Vop3::execute_modifier_impl(amdgpu::Wavefront &wf) {
@@ -3014,14 +3024,18 @@ RJ_NOINLINE void VFractF16Vop3::execute_modifier_impl(amdgpu::Wavefront &wf) {
     dpp_write_mask_scope_.bind(wf,
                                wf.exec() & dpp_plan_.row_bank_mask & dpp_plan_.source_write_mask);
   }
+  const bool routed = inst_.src0 == amdgpu::SRC_DPP || amdgpu::dpp::is_src_dpp8(inst_.src0) ||
+                      inst_.src0 == amdgpu::SRC_SDWA;
   const uint32_t opsel = amdgpu::vop3_opsel(inst_);
   const uint64_t modifiers =
       ((inst_.abs & 1) ? RJ_ARITH_ALU_ABS_A : 0u) | ((inst_.neg & 1) ? RJ_ARITH_ALU_NEG_A : 0u) |
       ((opsel & 1) ? RJ_ARITH_ALU_HIGH_A : 0u) | ((opsel & 8) ? RJ_ARITH_ALU_HIGH_D : 0u) |
       (uint64_t(inst_.omod) * RJ_ARITH_ALU_OMOD_2) | (inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u);
-  amdgpu::arith::execute_float_unary16(wf, rj_arith_v_fract_f16_w32, rj_arith_v_fract_f16_w64,
-                                       wf.cu().arithmetic_flags(), modifiers, vdst, src0, true,
-                                       /*guest_rounding=*/true, /*zero_extend_low=*/false);
+  amdgpu::arith::execute_float_unary16(
+      wf, (routed ? rj_arith_v_fract_f16_w32 : rj_arith_v_fract_f16_w32_gfx11),
+      (routed ? rj_arith_v_fract_f16_w64 : rj_arith_v_fract_f16_w64_gfx11),
+      wf.cu().arithmetic_flags(), modifiers, vdst, src0, true, /*guest_rounding=*/true,
+      /*zero_extend_low=*/false);
   dpp_write_mask_scope_.restore();
 }
 

@@ -124,6 +124,7 @@ add_library(
     math/trig.cpp
     math/cdna_trig_preop.cpp
     math/trig_preop.cpp
+    math/rdna_fract.cpp
     math/unary.cpp
     register/dpp.cpp
     register/ds_permute.cpp

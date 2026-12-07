@@ -269,6 +269,30 @@ int rj_arith_v_cos_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t in
 // it, so Compatibility resolves to bit_exact_strict. One VGPR per operand; infinite inputs
 // produce NaN. RDNA3 ignores OMOD with IEEE mode or preserved output denormals; RDNA4
 // does not. FP status reporting (bit_exact_strict_with_fp_status) is unsupported.
+// Ordinary RDNA FRACT. Pre-gfx12 DX10_CLAMP and encoded OMOD mute causes.
+// Gfx1201 OMOD suppresses result UNDERFLOW and INEXACT; both profiles mute on CLAMP.
+// Compatibility with status storage accumulates the measured causes.
+int rj_arith_v_fract_f16_w32_gfx11(uint64_t flags, uint32_t exec_mask, uint64_t mode,
+                                   uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts);
+int rj_arith_v_fract_f16_w32_gfx1201(uint64_t flags, uint32_t exec_mask, uint64_t mode,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     uint32_t *excp_flag_user);
+int rj_arith_v_fract_f16_w64_gfx11(uint64_t flags, uint64_t exec_mask, uint64_t mode,
+                                   uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts);
+int rj_arith_v_fract_f16_w64_gfx1201(uint64_t flags, uint64_t exec_mask, uint64_t mode,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     uint32_t *excp_flag_user);
+int rj_arith_v_fract_f32_w32_gfx11(uint64_t flags, uint32_t exec_mask, uint64_t mode,
+                                   uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts);
+int rj_arith_v_fract_f32_w32_gfx1201(uint64_t flags, uint32_t exec_mask, uint64_t mode,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     uint32_t *excp_flag_user);
+int rj_arith_v_fract_f32_w64_gfx11(uint64_t flags, uint64_t exec_mask, uint64_t mode,
+                                   uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts);
+int rj_arith_v_fract_f32_w64_gfx1201(uint64_t flags, uint64_t exec_mask, uint64_t mode,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     uint32_t *excp_flag_user);
+
 int rj_arith_v_fract_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                              uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts);
 int rj_arith_v_fract_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,

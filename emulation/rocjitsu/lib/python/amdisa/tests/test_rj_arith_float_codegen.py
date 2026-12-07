@@ -3294,10 +3294,13 @@ def test_older_half_fract_uses_rounded_result_adapter(arch):
 
     for vop3 in (False, True):
         body = gen_float_unary16(
-            context(arch, 'V_FRACT_F16', ['d'], ['a'], is_vop3=vop3)
+            context(arch, 'V_FRACT_F16', ['d'], ['a'], is_vop3=vop3, enc_name='ENC_VOP3' if vop3 else 'ENC_VOP1')
         )
-        assert_routes_symbol(body, 'rj_arith_v_fract_f16_w32_gfx908')
-        assert re.search(r'\bRJ_ARITH_SEMANTICS_BIT_EXACT_STRICT\b', body) is not None
+        rdna = arch in ('rdna1', 'rdna2')
+        assert_routes_to(body, 'rj_arith_v_fract_f16', '_gfx11' if rdna else '_gfx908')
+        if rdna and not vop3:
+            assert_routes_to(body, 'rj_arith_v_fract_f16', '_gfx908')
+        assert ('UnsupportedOperandValue' in body) == (not rdna or not vop3)
         assert ('execute_half_unary_sdwa' in body) == (not vop3)
 
 
@@ -4099,7 +4102,7 @@ def test_inherited_fract_preserves_guest_rounding_and_legacy_output_policy(arch)
             continue
         for vop3 in (False, True):
             body = generate(
-                context(arch, f'V_FRACT_F{bits}', ['dst'], ['src'], is_vop3=vop3)
+                context(arch, f'V_FRACT_F{bits}', ['dst'], ['src'], is_vop3=vop3, enc_name='ENC_VOP3' if vop3 else 'ENC_VOP1')
             )
             suffix = (
                 '_gfx12'
@@ -4110,7 +4113,12 @@ def test_inherited_fract_preserves_guest_rounding_and_legacy_output_policy(arch)
                     else '_gfx908'
                 )
             )
-            assert_routes_symbol(body, f'rj_arith_v_fract_f{bits}_w32{suffix}')
+            if arch in ('rdna1', 'rdna2') and bits == 32:
+                assert_routes_to(body, 'rj_arith_v_fract_f32', '_gfx11')
+                if not vop3:
+                    assert_routes_to(body, 'rj_arith_v_fract_f32', '_gfx908')
+            else:
+                assert_routes_symbol(body, f'rj_arith_v_fract_f{bits}_w32{suffix}')
             assert ('execute_float_unary_sdwa' in body) == (bits == 32 and not vop3)
             if bits == 32:
                 assert '/*guest_rounding=*/true' in body

@@ -84,6 +84,12 @@ approximations and may differ from hardware on NaN selection and OMOD overflow. 
 (`_gfx1250`) and RDNA2 (`_gfx10`) FP16 arithmetic entries and the gfx1250 MULLIT entry run the
 same rules in Compatibility but stay loose-only until their captures are reviewed.
 
+Ordinary RDNA FRACT F16/F32 reports INVALID for signaling NaN or infinity,
+INPUT_DENORM for a preserved subnormal, and INEXACT when the low bits of a
+negative fraction are discarded. A flushed positive subnormal result also
+raises UNDERFLOW. CLAMP mutes all causes. Encoded OMOD and DX10_CLAMP mute
+pre-gfx12 causes; gfx1201 OMOD suppresses only result UNDERFLOW and INEXACT.
+
 The ordinary RDNA FP16 ADD/SUB/SUBREV/MUL/FMA and PK_ADD/PK_MUL/PK_FMA
 entries use the `_gfx11` pre-gfx12 model (gfx1010, gfx1036, gfx1100; gfx115x
 VALU proxy) or the `_gfx1201` model. The evaluated controls include guest

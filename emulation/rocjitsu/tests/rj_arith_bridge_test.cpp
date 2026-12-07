@@ -3339,7 +3339,7 @@ TEST(ArithBridgeTest, HalfUnaryEncodingsSelectorsFixedRoundingAndState) {
                 }
                 auto instruction = fixture.decoder->decode_window(words);
                 ASSERT_TRUE(instruction.succeeded());
-                const bool rejected = policy_index == 2;
+                const bool rejected = policy_index == 2 && c.rdna4[0] != rdna4::kVFractF16Vop1;
                 EXPECT_EQ(fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
                               .failed(),
                           rejected);
@@ -20417,6 +20417,44 @@ TEST(ArithBridgeTest, MantissaSdwaOutput) {
                   << rounding << ':' << clamped << ':' << aliasing_offset << ':' << lane;
             }
           }
+        }
+      }
+    }
+  }
+}
+
+TEST(ArithBridgeTest, RdnaFractionUsesPreGfx12EncodedOmodAndGfx12OperandCause) {
+  using Family = rocjitsu::IsaFamily;
+  for (auto arch : {Family::Rdna1, Family::Rdna2, Family::Rdna3, Family::Rdna3_5, Family::Rdna4}) {
+    const bool legacy = arch != Family::Rdna4;
+    for (auto semantics :
+         {ArithmeticSemantics::Compatibility, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+      BridgeFixture f(arch, 64, ArithmeticPolicy{semantics});
+      f.wave->set_mode_raw(legacy ? 0x2f0 : 0xf0);
+      f.wave->set_exec(1ULL << 63);
+      for (bool half : {false, true}) {
+        for (bool scaled : {false, true}) {
+          f.wave->set_trapsts(0x40);
+          f.cu->write_vgpr(f.base(), 63, half ? 0x5a5a8001u : 0x80000001u);
+          f.cu->write_vgpr(f.base(), 0, 0x7f800123);
+          // The unselected signaling NaN must not raise INVALID.
+          const auto encode = [&](auto build, uint16_t op) {
+            return build(op, {.vdst = 0, .src0 = 256, .omod = scaled});
+          };
+          const auto words =
+              arch == Family::Rdna1 || arch == Family::Rdna2
+                  ? encode(rdna2::build_vop3, half ? rdna2::kVFractF16Vop3 : rdna2::kVFractF32Vop3)
+              : legacy
+                  ? encode(rdna3::build_vop3, half ? rdna3::kVFractF16Vop3 : rdna3::kVFractF32Vop3)
+                  : encode(rdna4::build_vop3, half ? rdna4::kVFractF16Vop3 : rdna4::kVFractF32Vop3);
+          auto inst = f.decoder->decode_window(words);
+          ASSERT_TRUE(inst.succeeded());
+          ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded());
+          EXPECT_EQ(f.cu->read_vgpr(f.base(), 0), 0x7f800123u);
+          EXPECT_EQ(f.cu->read_vgpr(f.base(), 63),
+                    half ? (scaled && !legacy ? 0x5a5a3fffu : 0x5a5a3bffu)
+                         : (scaled && !legacy ? 0x3fffffffu : 0x3f7fffffu));
+          EXPECT_EQ(f.wave->trapsts(), !scaled ? 0x62u : legacy ? 0x40u : 0x42u);
         }
       }
     }
