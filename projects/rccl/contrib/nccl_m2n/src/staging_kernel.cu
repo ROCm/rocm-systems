@@ -1146,7 +1146,7 @@ __global__ __launch_bounds__(PIPE_TRAINER_THREADS, 1) void StagingReshardKernel_
 }
 
 /* Generator template knobs:
- *   TmaTileSize        : shared-memory tile size for LSA/TMA pulls.
+ *   TmaTileSize        : shared-memory tile size for LSA/TMA pulls (CUDA; AMD uses one tile per chunk).
  *   DoRdmaSources      : enable trainer/ring RDMA receive + unpack.
  *   DoRingForward      : forward RDMA-received chunks to another RDMA peer.
  *   DoLsaForward       : publish RDMA-received chunks to local LSA followers.
@@ -1577,10 +1577,13 @@ __global__ __launch_bounds__(PIPE_GENERATOR_THREADS, 1) void StagingReshardKerne
                                     logical_chunk, q_tail - PIPE_GENERATOR_QUEUE_DEPTH + 1, q_done);
                 }
                 unsigned int q_idx = q_tail % (unsigned int)PIPE_GENERATOR_QUEUE_DEPTH;
-                size_t tile_bytes = pipe_min_size((size_t)TmaTileSize, this_bytes - tile_offset);
 #if defined(__HIP_PLATFORM_AMD__)
+                /* No shared-memory tile on AMD: the unpack reads the leader's window directly,
+                 * so the whole chunk is one tile. */
+                size_t tile_bytes = this_bytes - tile_offset;
                 lsa_tile_src[q_idx] = remote_src + tile_offset;
 #else
+                size_t tile_bytes = pipe_min_size((size_t)TmaTileSize, this_bytes - tile_offset);
                 char* tma_tile_buf = tma_tile_base + (size_t)q_idx * (size_t)TmaTileSize;
                 /* cp.async.bulk needs a multiple of 16 bytes; with a shorter tail the
                  * mbarrier never completes.  Load the padded size: the staging slot is
@@ -1650,7 +1653,11 @@ __global__ __launch_bounds__(PIPE_GENERATOR_THREADS, 1) void StagingReshardKerne
             /* Publish the tile descriptor (TMA-completed on CUDA) to every unpack warp. */
             barrier_sync_subset(PIPE_GENERATOR_UNPACK_BARRIER_ID, PIPE_GENERATOR_UNPACK_THREADS);
 #if defined(__HIP_PLATFORM_AMD__)
-            /* Per-wave acquire fence after control-lane acquire load; formally weak, relies on AMD memory model. */
+            /* The unpack barrier synchronizes these waves only at workgroup scope (LDS atomics and
+             * block fences); it publishes the queue descriptor, not the tile. The tile lives in the
+             * leader's staging window, and only the control lane acquired it, in staging_poll. Each
+             * unpack wave needs its own acquire before reading the tile, or its loads can be served
+             * from stale cache lines; this fence lowers to buffer_inv sc0 sc1. */
             __atomic_thread_fence(__ATOMIC_ACQUIRE);
             const char* tile_src = lsa_tile_src[cur_desc.tile_buf];
 #else
