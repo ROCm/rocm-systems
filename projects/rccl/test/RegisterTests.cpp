@@ -669,7 +669,7 @@ static void testP2pIpcSegmentReuse(int numSegments, bool readMode)
         if (pids[r] == 0) {
             const std::string logPath = std::string(logDirectory) + "/rank-" + std::to_string(r);
             if (setenv("NCCL_DEBUG_FILE", logPath.c_str(), 1) != 0) _exit(CHILD_FAIL);
-            _exit(segReuseRunRank(r, numSegments, shared));
+            ProcessIsolatedTestRunner::exitChild(segReuseRunRank(r, numSegments, shared));
         }
     }
     bool noGpus = false, noIpc[2] = {false, false};
