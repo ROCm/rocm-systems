@@ -8709,7 +8709,8 @@ TEST(ArithBridgeTest, MixedFmaFormatsInlineConstantsAndPartialAliases) {
                                     : floats[i];
                   }
                   if (inline_a) {
-                    inputs[0] = 0.5f;
+                    // All four Radeon generations zero-extend an inline FP16 value.
+                    inputs[0] = high && (formats & 1) ? 0.0f : 0.5f;
                   }
                   for (unsigned reg = 0; reg < 4; ++reg) {
                     for (unsigned lane = 0; lane < lanes; ++lane) {

@@ -6698,6 +6698,19 @@ TEST(MemoryWaitFootprintTest, Fp16ComparisonsTrackOnlyTheSelectedGfx10Bytes) {
   }
 }
 
+TEST(MemoryWaitFootprintTest, MixedFmaDppReadsRoutedAAndSelectedBCBytes) {
+  const std::vector<std::vector<uint32_t>> cases{
+      {0xcc207716, 0xbbca2afa, 0xff051114}, // Three FP16 inputs, high inline C.
+      {0xcc212314, 0x6c5a2aea, 0xde54c114}, // DPP8 FI reads an inactive low-half A, D=A.
+  };
+  for (const auto arch : {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5,
+                          rocjitsu::IsaFamily::Rdna4}) {
+    for (unsigned width : {32u, 64u}) {
+      check_vector_footprints(arch, width, 32, cases);
+    }
+  }
+}
+
 TEST(MemoryWaitFootprintTest, Rdna4DppFp8ConversionsObserveByteWritesAndRoutedWordReads) {
   const std::vector<std::vector<uint32_t>> cases{
       {0x7e28d8ea, 0xde54c114},             // Compact FP8 DPP8, D=A.

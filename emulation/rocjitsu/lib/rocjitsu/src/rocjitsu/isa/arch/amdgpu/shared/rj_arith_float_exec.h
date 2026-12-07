@@ -11,6 +11,7 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/dpp_sdwa_ops.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_vector_exec.h"
 #include "rocjitsu/isa/isa_family.h"
+#include "rocjitsu/isa/isa_traits.h"
 #include "rocjitsu/isa/operand.h"
 #include "rocjitsu/vm/amdgpu/register_access.h"
 #include "rocjitsu/vm/amdgpu/wavefront.h"
@@ -815,7 +816,7 @@ using FloatTernaryWave64Function = int (*)(uint64_t, uint64_t, uint64_t, uint32_
                                            const uint32_t *const *, uint32_t *);
 
 // Mixed FMA consumes one word per source and writes an FP32 word or selected
-// FP16 half. Inline FP32 constants selected as FP16 are narrowed and replicated.
+// FP16 half. Radeon inline FP16 constants occupy the low half of one word.
 // Guest input denormals follow each source format. All sources precede
 // destination stores; optional state is committed only after a successful call.
 inline void execute_mixed_fma(Wavefront &wave, FloatTernaryWave32Function wave32,
@@ -823,8 +824,10 @@ inline void execute_mixed_fma(Wavefront &wave, FloatTernaryWave32Function wave32
                               const Operand &destination, const Operand &lhs, const Operand &rhs,
                               const Operand &third, unsigned narrow_sources,
                               uint8_t destination_bytes, bool rdna3,
-                              bool preserve_half_denormals = false, bool gfx908 = false) {
-  const uint64_t exec_mask = wave.exec() & wave.vgpr_write_mask();
+                              bool preserve_half_denormals = false, bool gfx908 = false,
+                              const NativeDpp *route = nullptr) {
+  const uint64_t eligible = route ? route->write_mask : wave.exec();
+  const uint64_t stores = eligible & wave.vgpr_write_mask();
   if (!wave.exec()) {
     return;
   }
@@ -868,23 +871,30 @@ inline void execute_mixed_fma(Wavefront &wave, FloatTernaryWave32Function wave32
     }
     return modifiers & (RJ_ARITH_ALU_HIGH_A << source) ? 0xC : 0x3;
   };
-  PackedFloatInput a(registers, wave, lhs, wave.exec(), narrow_sources & 1, narrow_sources & 1,
-                     false, source_bytes(0));
-  PackedFloatInput b(registers, wave, rhs, wave.exec(), narrow_sources & 2, narrow_sources & 2,
+  // The routed operation observes A as a physical word before selecting its
+  // half. Unpermuted B/C retain their selected-byte reads under incoming EXEC.
+  const unsigned replicate = narrow_sources && !arch_is_rdna(wave.cu().arch()) ? narrow_sources : 0;
+  PackedFloatInput a(registers, wave, lhs, route ? route->source_mask : wave.exec(),
+                     narrow_sources & 1, replicate & 1, false, route ? 0xf : source_bytes(0));
+  PackedFloatInput b(registers, wave, rhs, wave.exec(), narrow_sources & 2, replicate & 2,
                      false, source_bytes(1));
-  PackedFloatInput c(registers, wave, third, wave.exec(), narrow_sources & 4, narrow_sources & 4,
+  PackedFloatInput c(registers, wave, third, wave.exec(), narrow_sources & 4, replicate & 4,
                      false, source_bytes(2));
+  if (route) {
+    modifiers |= route->descriptor;
+  }
   uint32_t causes = 0;
   const bool success = write_vector32_result(
-      wave, registers, destination, exec_mask,
+      wave, registers, destination, stores,
       [&](uint32_t *const *d, uint64_t write_mask) {
+        const uint64_t exec = route ? wave.exec() : write_mask;
         uint32_t *state = &causes;
         return wave.wf_size() == 32
-                   ? wave32(flags, uint32_t(write_mask), modifiers, d, &a.data, &b.data, &c.data,
+                   ? wave32(flags, uint32_t(exec), modifiers, d, &a.data, &b.data, &c.data,
                             state)
-                   : wave64(flags, write_mask, modifiers, d, &a.data, &b.data, &c.data, state);
+                   : wave64(flags, exec, modifiers, d, &a.data, &b.data, &c.data, state);
       },
-      !half_output, destination_bytes);
+      !half_output && (!route || stores == eligible), destination_bytes);
   if (success) {
     wave.set_trapsts(wave.trapsts() | causes);
     wave.raise_alu_causes(causes);

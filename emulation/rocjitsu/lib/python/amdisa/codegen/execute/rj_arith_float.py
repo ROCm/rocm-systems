@@ -3004,11 +3004,25 @@ def gen_mixed_fma(ctx: ExecuteContext) -> str | None:
     lines = [
         '  const uint64_t modifiers = ' + ' |\n      '.join(terms) + ';',
         '  const unsigned narrow_sources = ' + ' | '.join(narrow) + ';',
-        f'  amdgpu::arith::execute_mixed_fma(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
-        '      wf.cu().arithmetic_flags(), modifiers,',
-        f'      {dst[0]}, {", ".join(src)}, narrow_sources, {byte_mask}, {str(older_radeon or arch in ("rdna3", "rdna3_5", "cdna1", "cdna2", "cdna3", "cdna4")).lower()}, {str(arch == "cdna5").lower()}{", true" if arch == "cdna1" else ""});',
     ]
-    return '\n'.join(lines)
+    operands = ', '.join(dst + src)
+    pre12 = older_radeon or arch in ('rdna3', 'rdna3_5', 'cdna1', 'cdna2', 'cdna3', 'cdna4')
+    profile = f'{str(pre12).lower()}, {str(arch == "cdna5").lower()}'
+
+    def emit(native: bool) -> str:
+        extra = ', false, &route' if native else (', true' if arch == 'cdna1' else '')
+        setup = ['  const auto route = amdgpu::arith::decode_native_dpp(*this, wf);'] if native else []
+        return '\n'.join(lines + setup + [
+            f'  amdgpu::arith::execute_mixed_fma(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
+            '      wf.cu().arithmetic_flags(), modifiers,',
+            f'      {operands}, narrow_sources, {byte_mask}, {profile}{extra});',
+        ])
+
+    body = RjArithBody(emit(False))
+    if arch in ('rdna3', 'rdna3_5', 'rdna4'):
+        body.native_dpp_complete = True
+        body.native_dpp = emit(True) + '\n'
+    return body
 
 
 def inherited_half_qualification_guard(arch: str) -> list[str]:

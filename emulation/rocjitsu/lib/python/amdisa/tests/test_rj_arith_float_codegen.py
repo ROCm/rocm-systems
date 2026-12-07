@@ -1300,6 +1300,10 @@ def test_mixed_fma_formats_abs_partial_outputs_and_routing(arch):
                 op_sel_hi_2_expr='high_c',
             )
         )
+        assert body.native_dpp_complete == (arch in ('rdna3', 'rdna3_5', 'rdna4'))
+        if body.native_dpp_complete:
+            assert 'decode_native_dpp(*this, wf)' in body.native_dpp
+            assert 'narrow_sources' in body.native_dpp and '&route);' in body.native_dpp
         assert 'execute_mixed_fma' in body
         assert 'arithmetic_flags()' in body
         for operand in 'ABC':

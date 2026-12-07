@@ -1444,9 +1444,9 @@ int rj_arith_v_ldexp_f64_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t 
 
 // Wave32 mixed FMA: one VGPR per operand; supports source ABS/NEG, source
 // format/half selectors, and CLAMP. DPP8/DPP16 permute A before format/half
-// selection and modifiers; B and C retain their lanes. OMOD and HIGH_D are
-// invalid. MIX_F32
-// produces FP32; MIXLO/MIXHI round directly to FP16 and preserve the other
+// selection and modifiers. B and C retain their lanes. Radeon inline FP16 constants
+// occupy the low 16 bits of the supplied word. OMOD and HIGH_D are invalid.
+// MIX_F32 produces FP32. MIXLO/MIXHI round directly to FP16 and preserve the other
 // destination half. RJ_ARITH_FP16_OVFL saturates finite FP16 overflow only.
 // Loose semantics require host nearest-even arithmetic with denormals enabled.
 // All result types support bit-exact scalar guest rounding via
@@ -1458,8 +1458,8 @@ int rj_arith_v_ldexp_f64_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t 
 // result. MIXLO/MIXHI also flush by source type, then round directly to FP16 with guest output
 // flushing. RJ_ARITH_FP_INPUT_DENORMALS_F16_MASK optionally overrides input flushing for FP16
 // sources, independently of the common FP32 input policy. IEEE-dependent NaN handling in loose
-// MIX_F32 remains approximate. RDNA3 FP status reporting is unsupported. RDNA4 MIX_F32 also rejects
-// exact reporting; RDNA4 half-output forms retain their no-op reporting.
+// MIX_F32 remains approximate. All three Radeon result forms accept exact status
+// reporting and leave the caller's sticky state unchanged, including DPP8 and DPP16.
 // MIX_F32 maps rounding/output preservation from MODE FP_ROUND[1:0]/FP_DENORM[1];
 // MIXLO/MIXHI use FP_ROUND[3:2]/FP_DENORM[3]. FP32 input preservation comes from
 // FP_DENORM[0]; FP16 input preservation comes from FP_DENORM[2]. Translate differing
