@@ -9,6 +9,7 @@
 
 #include "simdojo/sim/sim_types.h"
 
+#include "util/big_int.h"
 #include "util/diagnostic.h"
 #include "util/result.h"
 #include <cstdint>
@@ -17,13 +18,7 @@
 
 namespace simdojo {
 
-namespace detail {
-/// @brief Wide enough for an edge index times TICKS_PER_SECOND, which can
-/// exceed 64 bits.
-/// @details __uint128_t is a GCC and Clang builtin, the only compilers that
-/// build rocjitsu; unlike the __int128 keyword it is accepted under -Wpedantic.
-using ClockProduct = __uint128_t;
-} // namespace detail
+template <typename Base> class Clocked;
 
 /// @brief A clock domain defines a shared clock source for simulation
 /// components.
@@ -84,11 +79,7 @@ public:
   /// @returns Phase offset in ticks.
   Tick phase_offset() const { return phase_offset_; }
 
-  /// @brief Return the tick of the first rising edge for this domain.
-  /// @returns First edge tick, edge(1).
-  Tick first_edge() const { return edge(1); }
-
-  /// @brief Return the tick of rising edge @p n.
+  /// @brief Return the tick of rising edge @p edge_index.
   /// @details Edges lie on the exact period, rounded down to a tick once per
   /// edge rather than once per period, so they never drift from the
   /// frequency:
@@ -104,18 +95,34 @@ public:
   /// Stepping by period() instead would put edge 3e9 at 0.999 s rather than
   /// 1 s. Edge 0 is the phase offset; a clocked component's first edge is
   /// edge(1). A frequency that divides TICKS_PER_SECOND has a whole-tick
-  /// period, and its edges are computed without the wide division.
-  /// @param n Edge index.
+  /// period, and its edges are computed without the wide division. The
+  /// product of an edge index and TICKS_PER_SECOND can exceed 64 bits, so it
+  /// is formed in util::uint128_t.
+  /// @param edge_index Edge index.
   /// @returns The edge's tick, or TICK_MAX if it lies beyond TICK_MAX.
-  Tick edge(uint64_t n) const {
-    const detail::ClockProduct offset =
-        exact_ ? static_cast<detail::ClockProduct>(n) * period_
-               : static_cast<detail::ClockProduct>(n) * TICKS_PER_SECOND / frequency_;
+  Tick edge(uint64_t edge_index) const {
+    const util::uint128_t offset =
+        exact_ ? util::uint128_t{edge_index} * period_
+               : util::uint128_t{edge_index} * TICKS_PER_SECOND / frequency_;
     if (offset > TICK_MAX - phase_offset_) {
       return TICK_MAX;
     }
     return phase_offset_ + static_cast<Tick>(offset);
   }
+
+  /// @brief Return the tick of the first edge at or after @p tick.
+  /// @param tick Simulation tick.
+  /// @returns The edge's tick, or TICK_MAX if it lies beyond TICK_MAX.
+  Tick next_edge(Tick tick) const { return edge(cycle_at_or_after(tick)); }
+
+private:
+  // Clocked numbers its edges with cycle_at_or_after().
+  template <typename> friend class Clocked;
+
+  // Only create() calls this constructor, after validating a usable frequency.
+  ClockDomain(std::string name, uint64_t frequency_hz, Tick phase_offset)
+      : name_(std::move(name)), frequency_(frequency_hz), period_(TICKS_PER_SECOND / frequency_hz),
+        phase_offset_(phase_offset), exact_(TICKS_PER_SECOND % frequency_hz == 0) {}
 
   /// @brief Return the index of the first edge at or after @p tick.
   /// @details The inverse of edge(): edge(cycle_at_or_after(t)) >= t, and the
@@ -128,21 +135,9 @@ public:
       return 0;
     }
     // edge(n) >= tick exactly when n * TICKS_PER_SECOND / frequency >= tick - phase_offset.
-    const detail::ClockProduct scaled =
-        static_cast<detail::ClockProduct>(tick - phase_offset_) * frequency_;
+    const util::uint128_t scaled = util::uint128_t{tick - phase_offset_} * frequency_;
     return static_cast<uint64_t>((scaled + TICKS_PER_SECOND - 1) / TICKS_PER_SECOND);
   }
-
-  /// @brief Return the tick of the first edge at or after @p tick.
-  /// @param tick Simulation tick.
-  /// @returns edge(cycle_at_or_after(tick)).
-  Tick next_edge(Tick tick) const { return edge(cycle_at_or_after(tick)); }
-
-private:
-  // Only create() calls this constructor, after validating a usable frequency.
-  ClockDomain(std::string name, uint64_t frequency_hz, Tick phase_offset)
-      : name_(std::move(name)), frequency_(frequency_hz), period_(TICKS_PER_SECOND / frequency_hz),
-        phase_offset_(phase_offset), exact_(TICKS_PER_SECOND % frequency_hz == 0) {}
 
   const std::string name_;
   const uint64_t frequency_;

@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <utility>
 
@@ -59,7 +60,9 @@ public:
   /// clock_domain().edge(clock_cycle()) is its tick. Otherwise the last edge
   /// processed or, while the clock runs, the next one scheduled. Edges count
   /// from the domain's phase offset, not from when this clock started, so
-  /// components of one domain agree on the cycle of a tick.
+  /// components of one domain agree on the cycle of a tick. The index
+  /// saturates at UINT64_MAX, an edge at TICK_MAX, so a clock that reaches it
+  /// keeps clocking at TICK_MAX rather than wrapping back to tick zero.
   /// @returns Edge index.
   uint64_t clock_cycle() const { return edge_; }
 
@@ -92,7 +95,9 @@ private:
   /// if advance() returns true, otherwise stops the clock.
   Event clock_event_{this, EventType::TIMER_CALLBACK, [this](Tick now, Message *) {
                        if (advance(now)) {
-                         ++edge_;
+                         if (edge_ < std::numeric_limits<uint64_t>::max()) {
+                           ++edge_;
+                         }
                          this->schedule_event(&clock_event_, domain_.edge(edge_));
                        } else {
                          running_ = false;

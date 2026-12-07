@@ -172,20 +172,19 @@ TEST(ClockDomainTest, EdgesAreExact) {
   const ClockDomain domain = ClockDomain::create("clk", 3'000'000'000).value();
   EXPECT_EQ(domain.period(), 333u);
   EXPECT_EQ(domain.edge(0), 0u);
-  EXPECT_EQ(domain.first_edge(), 333u);
+  EXPECT_EQ(domain.edge(1), 333u);
   EXPECT_EQ(domain.edge(2), 666u);
   EXPECT_EQ(domain.edge(3), 1000u);
   EXPECT_EQ(domain.edge(3'000'000'000), TICKS_PER_SECOND);
   EXPECT_EQ(domain.edge(UINT64_MAX), TICK_MAX) << "saturates";
 
-  for (const uint64_t n : {1ULL, 2ULL, 3ULL, 1'000'003ULL, 3'000'000'000ULL}) {
-    const Tick at = domain.edge(n);
-    EXPECT_EQ(domain.cycle_at_or_after(at), n);
-    EXPECT_EQ(domain.cycle_at_or_after(at - 1), n);
-    EXPECT_EQ(domain.cycle_at_or_after(at + 1), n + 1);
+  for (const uint64_t edge_index : {1ULL, 2ULL, 3ULL, 1'000'003ULL, 3'000'000'000ULL}) {
+    const Tick at = domain.edge(edge_index);
+    EXPECT_EQ(domain.next_edge(at), at);
     EXPECT_EQ(domain.next_edge(at - 1), at);
+    EXPECT_EQ(domain.next_edge(at + 1), domain.edge(edge_index + 1));
   }
-  EXPECT_EQ(domain.cycle_at_or_after(0), 0u);
+  EXPECT_EQ(domain.next_edge(0), 0u);
 
   // The phase offset shifts every edge, and ticks up to it map to edge 0.
   const ClockDomain shifted = ClockDomain::create("shifted", 1'500'000'000, 1000).value();
@@ -193,8 +192,9 @@ TEST(ClockDomainTest, EdgesAreExact) {
   EXPECT_EQ(shifted.edge(0), 1000u);
   EXPECT_EQ(shifted.edge(1), 1000u + 666u);
   EXPECT_EQ(shifted.edge(15), 1000u + 10'000u);
-  EXPECT_EQ(shifted.cycle_at_or_after(1000), 0u);
-  EXPECT_EQ(shifted.cycle_at_or_after(1001), 1u);
+  EXPECT_EQ(shifted.next_edge(0), 1000u);
+  EXPECT_EQ(shifted.next_edge(1000), 1000u);
+  EXPECT_EQ(shifted.next_edge(1001), 1000u + 666u);
 }
 
 TEST(ClockDomainTest, WholeTickPeriodKeepsItsEdges) {
@@ -202,13 +202,13 @@ TEST(ClockDomainTest, WholeTickPeriodKeepsItsEdges) {
   // they were when the clock stepped by period().
   const ClockDomain domain = ClockDomain::create("clk", 1'000'000'000, 7).value();
   EXPECT_EQ(domain.period(), 1000u);
-  for (const uint64_t n : {0ULL, 1ULL, 2ULL, 3ULL, 1'000'003ULL}) {
-    EXPECT_EQ(domain.edge(n), 7 + n * domain.period());
+  for (const uint64_t edge_index : {0ULL, 1ULL, 2ULL, 3ULL, 1'000'003ULL}) {
+    EXPECT_EQ(domain.edge(edge_index), 7 + edge_index * domain.period());
   }
-  EXPECT_EQ(domain.first_edge(), 1007u);
+  EXPECT_EQ(domain.edge(1), 1007u);
   EXPECT_EQ(domain.edge(UINT64_MAX), TICK_MAX) << "saturates";
-  EXPECT_EQ(domain.cycle_at_or_after(2007), 2u);
-  EXPECT_EQ(domain.cycle_at_or_after(2008), 3u);
+  EXPECT_EQ(domain.next_edge(2007), 2007u);
+  EXPECT_EQ(domain.next_edge(2008), 3007u);
 }
 
 TEST(ClockedTest, ClocksOnExactEdgesAndNumbersThem) {
@@ -235,6 +235,26 @@ TEST(ClockedTest, ClocksOnExactEdgesAndNumbersThem) {
   EXPECT_EQ(resumed->cycles, (std::vector<uint64_t>{7, 8}));
   EXPECT_FALSE(started->running());
   EXPECT_FALSE(resumed->running());
+}
+
+TEST(ClockedTest, ClockResumedAtTickMaxStaysThere) {
+  // At TICKS_PER_SECOND every tick is an edge, so the edge at TICK_MAX is the
+  // last edge index. The clock stays on it rather than wrapping to edge 0.
+  util::StringDiagnostic diagnostic;
+  auto maybe_domain = ClockDomain::create("clk", TICKS_PER_SECOND, 0, diagnostic.emitter());
+  ASSERT_TRUE(maybe_domain.succeeded()) << diagnostic.message();
+  const ClockDomain &domain = maybe_domain.value();
+  SimulationEngine engine({.num_threads = 1});
+  auto root = std::make_unique<CompositeComponent>("root");
+  auto *recorder = static_cast<EdgeRecorder *>(
+      root->add_child(std::make_unique<EdgeRecorder>(domain, 2, /*start_clock=*/false)));
+  engine.topology().set_root(std::move(root));
+  ASSERT_TRUE(engine.create(diagnostic.emitter()).succeeded()) << diagnostic.message();
+  recorder->resume_clock(TICK_MAX);
+  EXPECT_EQ(recorder->clock_cycle(), UINT64_MAX);
+  EXPECT_EQ(engine.run().reason, ExitReason::COMPLETED);
+  EXPECT_EQ(recorder->ticks, (std::vector<Tick>{TICK_MAX, TICK_MAX}));
+  EXPECT_EQ(recorder->cycles, (std::vector<uint64_t>{UINT64_MAX, UINT64_MAX}));
 }
 
 TEST(PipeLatchTest, ClockedPipelineMovesOneStagePerCycleInEitherOrder) {
