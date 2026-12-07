@@ -92,12 +92,16 @@ def test_generated_float_methods_use_policy_and_no_legacy_fast_path(arch):
                 depth += (source[end] == '{') - (source[end] == '}')
                 end += 1
             body = source[match.end() : end - 1]
-            if 'arith::execute_float_unary32' not in body:
+            native_fract = 'arith::execute_dpp_sfu<32, true>(' in body
+            if 'arith::execute_float_unary32' not in body and not native_fract:
                 continue
             assert 'RJ_SIMD' not in body, match[1]
             assert 'try_execute_' not in body, match[1]
             assert 'amdgpu::execute_v_' not in body, match[1]
-            assert 'arithmetic_flags()' in body, match[1]
+            if native_fract:
+                assert re.fullmatch(r'VFractF32Vop[13]', match[1])
+            else:
+                assert 'arithmetic_flags()' in body, match[1]
             checked += 1
     assert checked == 60
 
@@ -3296,9 +3300,30 @@ def test_older_half_fract_uses_rounded_result_adapter(arch):
         rdna = arch in ('rdna1', 'rdna2')
         assert_routes_to(body, 'rj_arith_v_fract_f16', '_gfx11' if rdna else '_gfx908')
         if rdna and not vop3:
-            assert_routes_to(body, 'rj_arith_v_fract_f16', '_gfx908')
-        assert ('UnsupportedOperandValue' in body) == (not rdna or not vop3)
+            assert_routes_to(body, 'rj_arith_v_fract_f16', '_gfx10')
+            assert 'RJ_ARITH_ALU_SDWA' in body
+        assert ('UnsupportedOperandValue' in body) == (not rdna)
         assert ('execute_half_unary_sdwa' in body) == (not vop3)
+
+
+@pytest.mark.parametrize('arch', ['rdna1', 'rdna2', 'rdna3', 'rdna3_5', 'rdna4'])
+def test_rdna_fract_routed_modifiers_use_original_exec_and_guest_rounding(arch):
+    root = Path(__file__).resolve().parents[3] / 'rocjitsu/src/rocjitsu/isa/arch/amdgpu/generated' / arch
+    gfx10 = arch in ('rdna1', 'rdna2')
+    for bits in (16, 32):
+        for enc in (('vop1',) if gfx10 else ('vop1', 'vop3')):
+            generated = (root / f'{enc}_exec.cpp').read_text()
+            name = f'VFractF{bits}{enc.upper().title()}::execute_modifier_impl'
+            modifier = generated.split(name, 1)[1].split('\n}', 1)[0]
+            assert f'execute_dpp_sfu<{bits}, true>' in modifier
+            suffix = 'gfx1201' if arch == 'rdna4' else 'gfx11'
+            for wave in (32, 64):
+                assert f'rj_arith_v_fract_f{bits}_w{wave}_{suffix}' in modifier
+            assert 'apply_dpp' not in modifier
+            assert ('SRC_SDWA' in modifier) == gfx10
+            if gfx10:
+                helper = 'execute_half_unary_sdwa' if bits == 16 else 'execute_float_unary_sdwa'
+                assert f'{helper}<true>' in modifier
 
 
 @pytest.mark.parametrize('arch', ['cdna3', 'cdna4', 'cdna5'])
@@ -4113,7 +4138,7 @@ def test_inherited_fract_preserves_guest_rounding_and_legacy_output_policy(arch)
             if arch in ('rdna1', 'rdna2') and bits == 32:
                 assert_routes_to(body, 'rj_arith_v_fract_f32', '_gfx11')
                 if not vop3:
-                    assert_routes_to(body, 'rj_arith_v_fract_f32', '_gfx908')
+                    assert_routes_to(body, 'rj_arith_v_fract_f32', '_gfx10')
             else:
                 assert_routes_symbol(body, f'rj_arith_v_fract_f{bits}_w32{suffix}')
             assert ('execute_float_unary_sdwa' in body) == (bits == 32 and not vop3)

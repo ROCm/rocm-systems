@@ -3790,12 +3790,13 @@ class CodeGenerator:
                     inactive = str(
                         self.isa_spec.profile.dpp_bound_ctrl_applies_to_inactive_sources
                     ).lower()
-                    if self.isa_spec.arch_name in ('rdna1', 'rdna2') and enc_upper == 'ENC_VOP2':
-                        # These opcodes suppress the destination for an inactive source when BC=0.
-                        qualified = [
-                            inst.opcode for inst in inst_enc.insts
-                            if inst.name in ('V_ADD_F32', 'V_SUB_F32', 'V_SUBREV_F32', 'V_MUL_F32')
-                        ]
+                    if self.isa_spec.arch_name in ('rdna1', 'rdna2'):
+                        # An inactive source with BC=0 suppresses a write on these measured opcodes.
+                        qualified_names = {
+                            'ENC_VOP1': ('V_FRACT_F16', 'V_FRACT_F32'),
+                            'ENC_VOP2': ('V_ADD_F32', 'V_SUB_F32', 'V_SUBREV_F32', 'V_MUL_F32'),
+                        }.get(enc_upper, ())
+                        qualified = [inst.opcode for inst in inst_enc.insts if inst.name in qualified_names]
                         if qualified:
                             inactive = self._opcode_set_condition(qualified)
                     accesses.append(

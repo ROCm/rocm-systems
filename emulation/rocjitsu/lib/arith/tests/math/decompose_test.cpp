@@ -4,6 +4,7 @@
 // Tests for fractional-part and mantissa decomposition.
 
 #include "common/cpu.h"
+#include "common/dpp16_reference.h"
 #include "common/wave.h"
 #include "fp/captured_gfx11_test.h"
 #include "fp/elementwise.h"
@@ -737,5 +738,60 @@ TEST(RdnaFraction, NegativeSubnormalAndOutputScalingAtLane63) {
         }
       }
     }
+  }
+}
+
+TEST(RdnaFraction, RoutedLastLaneReportsAfterSourceSelectionAndGuestRounding) {
+  using namespace rocjitsu::arith::test;
+  for (uint64_t cpu : supported_cpu_levels()) {
+    for (auto semantics :
+         {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+      const auto flags = cpu | semantics | RJ_ARITH_FP_DX10_CLAMP_OFF | RJ_ARITH_FP_IEEE_MODE |
+                         (uint64_t{2} << 24);
+      uint32_t values[64]{};
+      const uint32_t *a = values;
+      uint32_t *d = values;
+      values[62] = 0xbe000001;
+      values[63] = 0x7f800001;
+      uint32_t status = 0x40;
+      const uint64_t route = dpp16_mode(0x111, false, false, 15, 15);
+      ASSERT_EQ(rj_arith_v_fract_f32_w64_gfx11(flags, uint64_t{1} << 63, route, &d, &a, &status),
+                RJ_ARITH_SUCCESS);
+      EXPECT_EQ(values[63], 0x7f800001u);
+      EXPECT_EQ(status, 0x40u);
+      ASSERT_EQ(rj_arith_v_fract_f32_w64_gfx11(flags, uint64_t{1} << 63, route | RJ_ARITH_DPP_FI,
+                                               &d, &a, &status),
+                RJ_ARITH_SUCCESS);
+      EXPECT_EQ(values[63], 0x3f5fffffu);
+      EXPECT_EQ(values[62], 0xbe000001u);
+      EXPECT_EQ(status, 0x60u);
+    }
+  }
+}
+
+TEST(RdnaFraction, Gfx10SdwaUsesSelectedHalfAndRejectsMixedRoutesBeforeStores) {
+  using namespace rocjitsu::arith::test;
+  for (uint64_t cpu : supported_cpu_levels()) {
+    const auto flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                       RJ_ARITH_FP_DX10_CLAMP_OFF | RJ_ARITH_FP_IEEE_MODE;
+    uint32_t values[32]{};
+    const uint32_t *a = values;
+    uint32_t *d = values;
+    values[31] = 0x7e147c01;
+    uint32_t status = 0x40;
+    for (uint64_t illegal :
+         {uint64_t{RJ_ARITH_ALU_HIGH_A}, uint64_t{RJ_ARITH_ALU_HIGH_D}, uint64_t{RJ_ARITH_DPP8}}) {
+      EXPECT_EQ(rj_arith_v_fract_f16_w32_gfx10(flags, 1U << 31, RJ_ARITH_ALU_SDWA | illegal, &d, &a,
+                                               &status),
+                RJ_ARITH_ERROR_INVALID_FLAGS);
+      EXPECT_EQ(values[31], 0x7e147c01u);
+      EXPECT_EQ(status, 0x40u);
+    }
+    EXPECT_EQ(rj_arith_v_fract_f16_w32_gfx11(flags, 1U << 31, RJ_ARITH_ALU_SDWA, &d, &a, &status),
+              RJ_ARITH_ERROR_INVALID_FLAGS);
+    ASSERT_EQ(rj_arith_v_fract_f16_w32_gfx10(flags, 1U << 31, RJ_ARITH_ALU_SDWA, &d, &a, &status),
+              RJ_ARITH_SUCCESS);
+    EXPECT_EQ(values[31], 0x7e147e01u);
+    EXPECT_EQ(status, 0x41u);
   }
 }

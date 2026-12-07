@@ -984,17 +984,23 @@ TEST_P(Rdna2NumericEncoding, HalfOverflowFollowsGuestRoundingBeforeSaturation) {
           const uint32_t flags = (overflow ? 1u << 3 : 0u) | (c.addend ? 1u << 5 : 0u);
           const bool infinity = overflow && (mode == 0 || mode == (negative ? 2u : 1u));
           for (bool saturate : {false, true}) {
-            wave_->set_mode_raw((mode << 2) | (saturate ? amdgpu::Wavefront::FP16_OVFL_BIT : 0u));
-            const uint16_t raw = sign | (infinity && !saturate ? 0x7c00 : 0x7bff);
-            SCOPED_TRACE(testing::Message()
-                         << "width=" << width << " round=" << mode << " negative=" << negative
-                         << " addend=" << c.addend << " saturate=" << saturate);
-            wave_->set_trapsts(0);
-            check({0x64080300, 0}, 0xdead0000u | raw); // v_add_f16_e32 v4,v0,v1
-            EXPECT_EQ(wave_->trapsts(), flags);
-            wave_->set_trapsts(0);
-            check({0xd5328004, 0x02020300}, 0xdead0000u | (negative ? 0u : 0x3c00u)); // e64 clamp
-            EXPECT_EQ(wave_->trapsts(), flags);
+            for (uint32_t dx10 : {0u, 1u << 8}) {
+              wave_->set_mode_raw((mode << 2) | dx10 |
+                                  (saturate ? amdgpu::Wavefront::FP16_OVFL_BIT : 0u));
+              const uint16_t raw = sign | (infinity && !saturate ? 0x7c00 : 0x7bff);
+              SCOPED_TRACE(testing::Message() << "width=" << width << " round=" << mode
+                                              << " negative=" << negative << " addend=" << c.addend
+                                              << " saturate=" << saturate << " dx10=" << dx10);
+              for (uint32_t seed : {0u, 0x40u}) {
+                wave_->set_trapsts(seed);
+                check({0x64080300, 0}, 0xdead0000u | raw); // v_add_f16_e32 v4,v0,v1
+                EXPECT_EQ(wave_->trapsts(), seed | (dx10 ? 0u : flags));
+                // gfx1036 d5328004:02020300 clamps the result and preserves both status seeds.
+                wave_->set_trapsts(seed);
+                check({0xd5328004, 0x02020300}, 0xdead0000u | (negative ? 0u : 0x3c00u));
+                EXPECT_EQ(wave_->trapsts(), seed);
+              }
+            }
           }
         }
       }

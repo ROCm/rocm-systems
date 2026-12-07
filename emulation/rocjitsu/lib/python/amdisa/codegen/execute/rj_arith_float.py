@@ -963,6 +963,8 @@ def gen_float_unary32_fract(ctx: ExecuteContext) -> str | None:
 
 
 def gen_float_unary32(ctx: ExecuteContext) -> str | None:
+    if ctx.inst.name == 'V_FRACT_F32' and ctx.arch_name.startswith('rdna'):
+        return rdna_fract_body(ctx)
     if ctx.inst.name == 'V_FRACT_F32' and ctx.arch_name not in (
         'rdna3',
         'rdna3_5',
@@ -2955,6 +2957,54 @@ def cdna_qualification_guard(arch: str) -> list[str]:
     return inherited_half_qualification_guard(arch)
 
 
+def rdna_fract_body(ctx: ExecuteContext) -> RjArithBody | None:
+    """Bind ordinary and routed native FRACT with guest rounding for every encoding."""
+    if len(ctx.dst_ops) != 1 or len(ctx.src_ops) != 1:
+        return None
+    arch = ctx.arch_name
+    bits = 16 if ctx.inst.name.endswith('F16') else 32
+    gfx10 = arch in ('rdna1', 'rdna2')
+    pre12 = str(arch != 'rdna4').lower()
+    api = 'rj_arith_' + ctx.inst.name.lower() + ('_gfx11' if arch != 'rdna4' else '_gfx1201')
+    dst, src = ctx.dst_ops[0], ctx.src_ops[0]
+    lines = []
+    if gfx10 and not ctx.is_vop3:
+        sdwa_api = 'rj_arith_' + ctx.inst.name.lower() + '_gfx10'
+        sdwa = 'execute_half_unary_sdwa' if bits == 16 else 'execute_float_unary_sdwa'
+        tag = ', RJ_ARITH_ALU_SDWA' if bits == 16 else ''
+        lines.extend([
+            '  if (inst_.src0 == amdgpu::SRC_SDWA) {',
+            f'    amdgpu::arith::{sdwa}<true>(*this, wf, {wave_api(sdwa_api, 32)}, {wave_api(sdwa_api, 64)},',
+            f'        wf.cu().arithmetic_flags(), {dst}, {src}{tag});',
+            '    return;',
+            '  }',
+        ])
+    mode = '0'
+    if ctx.is_vop3:
+        terms = [
+            '((inst_.abs & 1) ? RJ_ARITH_ALU_ABS_A : 0u)',
+            '((inst_.neg & 1) ? RJ_ARITH_ALU_NEG_A : 0u)',
+            '(uint64_t(inst_.omod) * RJ_ARITH_ALU_OMOD_2)',
+            '(inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u)',
+        ]
+        if bits == 16 and not gfx10:
+            terms.append('(uint64_t(amdgpu::vop3_opsel(inst_) & 9) * RJ_ARITH_ALU_HIGH_A)')
+        lines.append('  const uint64_t modifiers = ' + ' | '.join(terms) + ';')
+        mode = 'modifiers'
+    lines.extend([
+        f'  amdgpu::arith::execute_float_unary{bits}(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
+        f'      wf.cu().arithmetic_flags(), {mode}, {dst}, {src}, {pre12}, /*guest_rounding=*/true);',
+    ])
+    result = RjArithBody('\n'.join(lines))
+    if gfx10 and ctx.is_vop3:
+        return result
+    result.native_dpp = (
+        f'  amdgpu::arith::execute_dpp_sfu<{bits}, true>(*this, wf, {wave_api(api, 32)}, {wave_api(api, 64)}, '
+        f'{dst}, {src}, {pre12});\n'
+    )
+    return result
+
+
 def rdna_ordinary_arithmetic_body(ctx: ExecuteContext, numeric_api: str, lines: list[str]) -> str:
     """Keep routed operations on their previous entry; qualify ordinary arithmetic."""
     arch = ctx.arch_name
@@ -2962,7 +3012,7 @@ def rdna_ordinary_arithmetic_body(ctx: ExecuteContext, numeric_api: str, lines: 
     body = '\n'.join(lines)
     if arch not in ('rdna1', 'rdna2', 'rdna3', 'rdna3_5', 'rdna4') or mnemonic not in {
         'V_ADD_F16', 'V_SUB_F16', 'V_SUBREV_F16', 'V_MUL_F16', 'V_FMA_F16',
-        'V_PK_ADD_F16', 'V_PK_MUL_F16', 'V_PK_FMA_F16', 'V_FRACT_F16', 'V_FRACT_F32',
+        'V_PK_ADD_F16', 'V_PK_MUL_F16', 'V_PK_FMA_F16',
         'V_MUL_LEGACY_F32', 'V_MUL_DX9_ZERO_F32', *GFX10_LEGACY_FMA,
         'V_FMAC_F16', 'V_FMAAK_F16', 'V_FMAMK_F16', 'V_PK_FMAC_F16',
     }:
@@ -3666,6 +3716,8 @@ def gen_float_fma16(ctx: ExecuteContext) -> str | None:
 
 
 def gen_float_unary16(ctx: ExecuteContext) -> str | None:
+    if ctx.inst.name == 'V_FRACT_F16' and ctx.arch_name.startswith('rdna'):
+        return rdna_fract_body(ctx)
     arch = ctx.arch_name
     mnemonic = ctx.inst.name
     dst = ctx.dst_ops
@@ -3737,9 +3789,7 @@ def gen_float_unary16(ctx: ExecuteContext) -> str | None:
             )
         )
     )
-    if older and arch in ('rdna1', 'rdna2') and mnemonic == 'V_FRACT_F16':
-        lines = unqualified_half_guard()
-    elif older:
+    if older:
         lines += [
             '  const uint64_t semantics = wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK;',
             '  if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||',

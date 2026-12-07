@@ -158,18 +158,17 @@ inline uint16_t half_fma_value(uint16_t a, uint16_t b, uint16_t c, uint32_t inst
   if (report) {
     // FP16_OVFL changes the result, not overflow reporting. The round-to-odd
     // intermediate retains discarded information even across large exponent gaps.
-    uint16_t rounded = rounding ? half_fma_narrow(bits, false) : result;
-    uint16_t magnitude = rounded & 0x7fff;
-    if (magnitude == 0x7c00) {
-      *exceptions |= RJ_ARITH_EXCEPTION_OVERFLOW | (omod ? 0 : RJ_ARITH_EXCEPTION_INEXACT);
-    } else if (!omod) {
-      // Tininess is detected after significand rounding, before limiting the
-      // exponent (fp/rounding_status.h): the unbounded-exponent midpoint
-      // 2^-14 - 2^-26 is not tiny, the FP16 encoding midpoint 2^-14 - 2^-25 is.
-      *exceptions |= rounding_causes<true>(bits, rounded, rounding);
-    }
-    if ((omod == 1 || omod == 2) && magnitude < 0x7c00 && (magnitude >> 10) + omod >= 31) {
-      *exceptions |= RJ_ARITH_EXCEPTION_OVERFLOW;
+    if (!omod) {
+      // Unbounded-exponent rounding uses guest ROUND for both overflow and tininess.
+      // A nearest-even infinity can still be an inward-rounded maximum finite
+      // with INEXACT alone (for example -(65504 + 16) under upward rounding).
+      *exceptions |= rounding_causes<true>(bits, result, rounding);
+    } else {
+      const uint16_t rounded = rounding ? half_fma_narrow(bits, false) : result;
+      const uint16_t magnitude = rounded & 0x7fff;
+      if (magnitude == 0x7c00 || ((omod == 1 || omod == 2) && (magnitude >> 10) + omod >= 31)) {
+        *exceptions |= RJ_ARITH_EXCEPTION_OVERFLOW;
+      }
     }
   }
   if (saturate && (result & 0x7fff) == 0x7c00) {

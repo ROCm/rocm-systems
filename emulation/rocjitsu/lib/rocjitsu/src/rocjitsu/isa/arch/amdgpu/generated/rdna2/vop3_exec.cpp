@@ -1036,14 +1036,12 @@ void VRndneF16Vop3::execute_impl(amdgpu::Wavefront &wf) {
 }
 
 void VFractF16Vop3::execute_impl(amdgpu::Wavefront &wf) {
-
   const uint64_t modifiers =
       ((inst_.abs & 1) ? RJ_ARITH_ALU_ABS_A : 0u) | ((inst_.neg & 1) ? RJ_ARITH_ALU_NEG_A : 0u) |
       (uint64_t(inst_.omod) * RJ_ARITH_ALU_OMOD_2) | (inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u);
   amdgpu::arith::execute_float_unary16(wf, rj_arith_v_fract_f16_w32_gfx11,
                                        rj_arith_v_fract_f16_w64_gfx11, wf.cu().arithmetic_flags(),
-                                       modifiers, vdst, src0, true, /*guest_rounding=*/true,
-                                       /*zero_extend_low=*/false);
+                                       modifiers, vdst, src0, true, /*guest_rounding=*/true);
 }
 
 void VSinF16Vop3::execute_impl(amdgpu::Wavefront &wf) {

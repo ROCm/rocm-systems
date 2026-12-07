@@ -12478,7 +12478,7 @@ TEST(HwregTest, SetregImm32WritesModeFp16Ovfl) {
     ASSERT_NE(decoder, nullptr);
 
     constexpr uint32_t kHwregMode32 = encode_hwreg(1);
-    constexpr uint32_t kImm32Value = amdgpu::Wavefront::FP16_OVFL_BIT;
+    constexpr uint32_t kImm32Value = amdgpu::Wavefront::FP16_OVFL_BIT | 0x3a5u;
     const std::array<uint32_t, 2> words =
         encode_sopk(arch_case.setreg_imm_op, 0, kHwregMode32, kImm32Value);
 
@@ -12491,7 +12491,10 @@ TEST(HwregTest, SetregImm32WritesModeFp16Ovfl) {
     wf->set_mode_raw(0);
     wf->set_status_raw(0x12345678u);
     EXPECT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
-    EXPECT_EQ(wf->mode_raw(), amdgpu::Wavefront::FP16_OVFL_BIT);
+    const uint32_t expected = arch_case.arch == rocjitsu::IsaFamily::Rdna4
+                                  ? amdgpu::Wavefront::FP16_OVFL_BIT | 0xa5u
+                                  : kImm32Value;
+    EXPECT_EQ(wf->mode_raw(), expected);
     EXPECT_TRUE(wf->fp16_ovfl());
     EXPECT_EQ(wf->status_raw(), 0x12345678u);
 
@@ -12532,9 +12535,13 @@ TEST(HwregTest, SetregB32WritesModeFp16OvflFromSgpr) {
     const uint32_t sb = wf->sgpr_alloc().base;
     wf->set_mode_raw(0);
     wf->set_status_raw(0x12345678u);
-    cu->write_sgpr(sb + 4, amdgpu::Wavefront::FP16_OVFL_BIT);
+    constexpr uint32_t kSgprValue = amdgpu::Wavefront::FP16_OVFL_BIT | 0x3a5u;
+    cu->write_sgpr(sb + 4, kSgprValue);
     EXPECT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
-    EXPECT_EQ(wf->mode_raw(), amdgpu::Wavefront::FP16_OVFL_BIT);
+    const uint32_t expected = arch_case.arch == rocjitsu::IsaFamily::Rdna4
+                                  ? amdgpu::Wavefront::FP16_OVFL_BIT | 0xa5u
+                                  : kSgprValue;
+    EXPECT_EQ(wf->mode_raw(), expected);
     EXPECT_TRUE(wf->fp16_ovfl());
     EXPECT_EQ(wf->status_raw(), 0x12345678u);
 

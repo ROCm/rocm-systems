@@ -263,15 +263,22 @@ int rj_arith_v_cos_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t in
                                  uint32_t *const *d, const uint32_t *const *a,
                                  uint32_t *excp_flag_user);
 
-// FP32 fractional part: x - floor(x), capped below one before OMOD/CLAMP.
-// Supports A ABS/NEG, OMOD, CLAMP and guest input/output flushing. One numeric
-// model serves Loose and bit-exact semantics; the gfx1201 and gfx1100 captures match
-// it, so Compatibility resolves to bit_exact_strict. One VGPR per operand; infinite inputs
-// produce NaN. RDNA3 ignores OMOD with IEEE mode or preserved output denormals; RDNA4
-// does not. FP status reporting (bit_exact_strict_with_fp_status) is unsupported.
-// Ordinary RDNA FRACT. Pre-gfx12 DX10_CLAMP and encoded OMOD mute causes.
+// RDNA FRACT accepts ordinary encodings and DPP8/DPP16. Routed sources and the
+// filtered destination mask govern both results and causes. Pre-gfx12 DX10_CLAMP
+// and encoded OMOD mute causes.
 // Gfx1201 OMOD suppresses result UNDERFLOW and INEXACT; both profiles mute on CLAMP.
 // Compatibility with status storage accumulates the measured causes.
+// gfx10 also accepts SDWA on a preselected source. The VM handles destination
+// placement. Its operands have no true16 high-source or high-destination fields.
+int rj_arith_v_fract_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t mode,
+                                   uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts);
+int rj_arith_v_fract_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t mode,
+                                   uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts);
+int rj_arith_v_fract_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t mode,
+                                   uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts);
+int rj_arith_v_fract_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t mode,
+                                   uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts);
+
 int rj_arith_v_fract_f16_w32_gfx11(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                    uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts);
 int rj_arith_v_fract_f16_w32_gfx1201(uint64_t flags, uint32_t exec_mask, uint64_t mode,
@@ -293,6 +300,12 @@ int rj_arith_v_fract_f32_w64_gfx1201(uint64_t flags, uint64_t exec_mask, uint64_
                                      uint32_t *const *d, const uint32_t *const *a,
                                      uint32_t *excp_flag_user);
 
+// FP32 fractional part: x - floor(x), capped below one before OMOD/CLAMP.
+// Supports A ABS/NEG, OMOD, CLAMP and guest input/output flushing. One numeric
+// model serves Loose and bit-exact semantics; the gfx1201 and gfx1100 captures match
+// it, so Compatibility resolves to bit_exact_strict. One VGPR per operand; infinite inputs
+// produce NaN. RDNA3 ignores OMOD with IEEE mode or preserved output denormals; RDNA4
+// does not. FP status reporting (bit_exact_strict_with_fp_status) is unsupported.
 int rj_arith_v_fract_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                              uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts);
 int rj_arith_v_fract_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
