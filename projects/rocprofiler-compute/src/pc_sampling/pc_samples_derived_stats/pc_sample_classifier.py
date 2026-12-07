@@ -18,7 +18,7 @@ ARBITER_NOT_WIN = "ARBITER_NOT_WIN"
 PHYSICAL_PIPELINES = [pipeline for pipeline in Pipeline if pipeline != Pipeline.NONE]
 
 
-class SampleResult(enum.Enum):
+class SampleClass(enum.Enum):
     """What a PC sample says about the pipeline it was taken in."""
 
     LATENCY = enum.auto()
@@ -31,9 +31,9 @@ class PCSampleClassifier:
 
     def classify(self, samples: pd.DataFrame) -> pd.Series:
         """Return the result of each sample."""
-        results = pd.Series(SampleResult.LATENCY, index=samples.index, dtype=object)
-        results[self._is_issued(samples)] = SampleResult.ISSUED
-        results[self._is_indeterminate(samples)] = SampleResult.INDETERMINATE
+        results = pd.Series(SampleClass.LATENCY, index=samples.index, dtype=object)
+        results[self._is_issued(samples)] = SampleClass.ISSUED
+        results[self._is_indeterminate(samples)] = SampleClass.INDETERMINATE
         return results
 
     def _is_issued(self, samples: pd.DataFrame) -> pd.Series:

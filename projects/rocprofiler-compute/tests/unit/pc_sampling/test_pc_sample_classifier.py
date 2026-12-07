@@ -6,7 +6,7 @@ import pytest
 
 from pc_sampling.pc_samples_derived_stats.pc_sample_classifier import (
     PCSampleClassifier,
-    SampleResult,
+    SampleClass,
 )
 from pc_sampling.pc_samples_derived_stats.pc_sample_pipeline import Pipeline
 
@@ -39,7 +39,7 @@ class TestPCSampleClassifier:
 
         results = PCSampleClassifier().classify(samples)
 
-        assert results.tolist() == [SampleResult.ISSUED]
+        assert results.tolist() == [SampleClass.ISSUED]
 
     def test_when_internal_sample_and_no_pipe_issued_without_stall__result_is_latency(
         self,
@@ -53,21 +53,21 @@ class TestPCSampleClassifier:
 
         results = PCSampleClassifier().classify(samples)
 
-        assert results.tolist() == [SampleResult.LATENCY]
+        assert results.tolist() == [SampleClass.LATENCY]
 
     def test_when_pipe_of_sample_did_not_issue__result_is_latency(self):
         samples = make_samples(Pipeline.VALU, issuing=[Pipeline.SCALAR])
 
         results = PCSampleClassifier().classify(samples)
 
-        assert results.tolist() == [SampleResult.LATENCY]
+        assert results.tolist() == [SampleClass.LATENCY]
 
     def test_when_pipe_of_sample_issued_without_stall__result_is_issued(self):
         samples = make_samples(Pipeline.VALU, issuing=[Pipeline.VALU])
 
         results = PCSampleClassifier().classify(samples)
 
-        assert results.tolist() == [SampleResult.ISSUED]
+        assert results.tolist() == [SampleClass.ISSUED]
 
     def test_when_pipe_stalled_and_sample_has_no_instruction__result_is_indeterminate(
         self,
@@ -81,7 +81,7 @@ class TestPCSampleClassifier:
 
         results = PCSampleClassifier().classify(samples)
 
-        assert results.tolist() == [SampleResult.INDETERMINATE]
+        assert results.tolist() == [SampleClass.INDETERMINATE]
 
     def test_when_pipe_stalled_and_wave_lost_arbitration__result_is_indeterminate(
         self,
@@ -95,7 +95,7 @@ class TestPCSampleClassifier:
 
         results = PCSampleClassifier().classify(samples)
 
-        assert results.tolist() == [SampleResult.INDETERMINATE]
+        assert results.tolist() == [SampleClass.INDETERMINATE]
 
     def test_when_pipe_stalled_and_sample_waits_on_something_else__result_is_latency(
         self,
@@ -109,7 +109,7 @@ class TestPCSampleClassifier:
 
         results = PCSampleClassifier().classify(samples)
 
-        assert results.tolist() == [SampleResult.LATENCY]
+        assert results.tolist() == [SampleClass.LATENCY]
 
     @pytest.mark.parametrize("pipeline", PHYSICAL_PIPELINES)
     def test_when_any_pipeline_issued_without_stall__result_is_issued(self, pipeline):
@@ -117,4 +117,4 @@ class TestPCSampleClassifier:
 
         results = PCSampleClassifier().classify(samples)
 
-        assert results.tolist() == [SampleResult.ISSUED]
+        assert results.tolist() == [SampleClass.ISSUED]
