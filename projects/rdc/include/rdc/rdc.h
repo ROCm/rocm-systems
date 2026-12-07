@@ -1950,7 +1950,8 @@ rdc_status_t rdc_device_topology_get(rdc_handle_t p_rdc_handle, uint32_t gpu_ind
 /**
  *  @brief Get the link status
  *
- *  @details the link is up or down
+ *  @details the link is up or down. A GPU for which AMD SMI has no link state,
+ *  such as a GPU without XGMI, has no links.
  *
  *  @param[in] p_rdc_handle The RDC handler.
  *
