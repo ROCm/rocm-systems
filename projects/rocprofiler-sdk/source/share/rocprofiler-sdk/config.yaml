@@ -2298,8 +2298,8 @@ rocprofiler-sdk:
           expression: reduce(accumulate(SQ_LEVEL_WAVES, LOW_RES),sum)/reduce(SQ_BUSY_CU_CYCLES,sum)
     - name: MeanOccupancyPerCU
       description: >-
-        Mean occupancy per compute unit. On gfx1250, if any WGP's SQ_WAVE_CYCLES counter
-        saturates, the reported occupancy is a lower bound.
+        Mean occupancy per compute unit. If a counter used to measure wave residency saturates,
+        the reported occupancy can underestimate the actual occupancy.
       properties: []
       definitions:
         - architectures:
@@ -2334,8 +2334,8 @@ rocprofiler-sdk:
             HIGH_RES),sum)/reduce(GRBM_GUI_ACTIVE,max)/CU_NUM
     - name: OccupancyPercent
       description: >-
-        GPU Occupancy as % of maximum. On gfx1250, if any WGP's SQ_WAVE_CYCLES counter
-        saturates, the reported occupancy is a lower bound.
+        GPU occupancy as a percentage of the theoretical maximum. If a counter used to measure
+        wave residency saturates, the reported occupancy can underestimate the actual occupancy.
       properties: []
       definitions:
         - architectures:
@@ -4262,6 +4262,9 @@ rocprofiler-sdk:
       properties: []
       definitions:
         - architectures:
+            - gfx12
+            - gfx1200
+            - gfx1201
             - gfx1250
           block: SQG
           event: 44
@@ -7330,8 +7333,7 @@ rocprofiler-sdk:
         (aggregates of SIMD values) and is nondeterministic. Units are in quad-cycles (4 cycles) on
         gfx9 (gfx908, gfx90a, gfx94x, gfx950) and in cycles on gfx10 and later. On gfx1250 the value
         is reported per WGP in a 32-bit counter that saturates. Useful for determining how much time
-        is spent executing wave code vs overhead/waiting. Low cycle count relative to actual number
-        of cycles processed by the CU can indicate that the CU is stalling or is overloaded.
+        is spent executing wave code vs overhead/waiting.
       properties: []
       definitions:
         - architectures:
@@ -13607,7 +13609,9 @@ rocprofiler-sdk:
           expression: 
             100*reduce(SQ_THREAD_CYCLES_VALU,sum)/(reduce(SQ_ACTIVE_INST_VALU,sum)*MAX_WAVE_SIZE)
     - name: SIMD_UTILIZATION
-      description: Fraction of time the SIMDs are being utilized [0,1].
+      description: >-
+        Fraction of cycles with wave activity [0,1], averaged across compute units (CUs) or
+        workgroup processors (WGPs), depending on the architecture.
       properties: []
       definitions:
         - architectures:
@@ -13621,10 +13625,13 @@ rocprofiler-sdk:
             - gfx1153
             - gfx1170
             - gfx1171
+          expression: reduce(SQ_BUSY_CYCLES,sum)/reduce(GRBM_COUNT,max)/(SIMD_NUM/4)
+        - architectures:
             - gfx12
             - gfx1200
             - gfx1201
-          expression: reduce(SQ_BUSY_CYCLES,sum)/reduce(GRBM_COUNT,max)/(SIMD_NUM/4)
+          expression: >-
+            reduce(accumulate(SQG_LEVEL_WGP_ACTIVE,HIGH_RES),sum)/reduce(GRBM_COUNT,max)/(CU_NUM/2)
         - architectures:
             - gfx1250
           expression: >-
