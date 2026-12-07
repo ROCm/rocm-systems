@@ -20,10 +20,11 @@ export LD_LIBRARY_PATH="$library_dir"
 
 build_probe() {
   local source=$1 probe resolved
+  shift
   probe=$(basename "$source" .c)
   cc -std=gnu11 -O2 -Wall -Wextra -Werror \
     -I "$workspace_root/api-headers/include" \
-    "$source" \
+    "$source" "$@" \
     "$library_dir/libhsa_runtime64.so" \
     -Wl,-rpath,"$library_dir" \
     -o "$test_dir/$probe"
@@ -43,10 +44,16 @@ run() {
 
 build_probe "$script_dir/../abi/discovery.c"
 run discovery --gpu
-for probe in callback_shutdown_smoke callback_copy_smoke intercept_queue_smoke queue_contracts; do
+for probe in callback_shutdown_smoke callback_copy_smoke queue_contracts; do
   build_probe "$script_dir/$probe.c"
   run "$probe"
 done
+
+"${CXX:-c++}" -std=c++17 -shared -fPIC -O2 -Wall -Wextra -Werror \
+  -isystem "$workspace_root/api-headers/include" \
+  "$script_dir/../abi/intercept_tool.cpp" -o "$test_dir/intercept_tool.so"
+build_probe "$script_dir/intercept_queue_smoke.c" "$test_dir/intercept_tool.so"
+HSA_TOOLS_ROCPROFILER_V1_TOOLS=1 run intercept_queue_smoke
 
 build_probe "$script_dir/pc_sampling_smoke.c"
 case ${2-} in

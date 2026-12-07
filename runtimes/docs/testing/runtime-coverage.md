@@ -24,7 +24,7 @@ use it. Record the visible devices and environment when comparing results.
 Check `ctest.xml` for skipped ABI tests. CTest can succeed with skips.
 
 The device mode requires one visible GFX1201, Linux KFD and DRM access,
-host-visible VRAM, GNU `dd`, a C compiler, ROCm LLVM tools and the
+host-visible VRAM, GNU `dd`, C and C++17 compilers, ROCm LLVM tools and the
 facilities used by the [HSA probes](../../ddi/libhsa/tests/gpu/README.md)
 and [AMDF examples](../../ddi/libamdf/examples/README.md). It also runs the
 [listed ignored Rust tests](../../tools/gfx1201-tests.txt) in fresh

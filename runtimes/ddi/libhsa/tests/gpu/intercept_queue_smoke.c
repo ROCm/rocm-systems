@@ -14,6 +14,7 @@
 // Private tooling hook with the public descriptor ABI.
 extern hsa_status_t rocddi_hsa_queue_intercept_create_v1(
     hsa_agent_t agent, hsa_amd_queue_create_desc_t *descriptors, uint32_t count);
+extern bool intercepted_packets(uint64_t expected);
 
 static void check(const char *operation, hsa_status_t status) {
   if (status != HSA_STATUS_SUCCESS) {
@@ -56,7 +57,7 @@ static void publish(hsa_queue_t *queue, uint64_t id, hsa_signal_t done, bool loc
   hsa_signal_store_screlease(queue->doorbell_signal, (hsa_signal_value_t)id);
 }
 
-static void run(hsa_agent_t gpu, bool local) {
+static hsa_queue_t *descriptor_queue(hsa_agent_t gpu, bool local) {
   hsa_amd_queue_create_desc_t desc = {0};
   desc.version = HSA_AMD_QUEUE_CREATE_DESC_VERSION;
   desc.engine_type = HSA_AMD_QUEUE_ENGINE_COMPUTE;
@@ -66,7 +67,10 @@ static void run(hsa_agent_t gpu, bool local) {
   desc.flags = local ? HSA_AMD_QUEUE_CREATE_DEVICE_MEM_RING_BUF
                      : HSA_AMD_QUEUE_CREATE_SYSTEM_MEM;
   check("intercept create", rocddi_hsa_queue_intercept_create_v1(gpu, &desc, 1));
-  hsa_queue_t *queue = desc.queue;
+  return desc.queue;
+}
+
+static uint64_t run(hsa_queue_t *queue, bool local) {
   hsa_signal_t done;
   check("signal create", hsa_signal_create(0, 0, NULL, &done));
   // Publish each pair in reverse reservation order. Run through wrap so
@@ -86,14 +90,29 @@ static void run(hsa_agent_t gpu, bool local) {
   check("signal destroy", hsa_signal_destroy(done));
   printf("intercepted %s ring completed %llu packets\n", local ? "local" : "system",
          (unsigned long long)count);
+  return count;
 }
 
 int main(void) {
   hsa_agent_t gpu = {0};
   check("init", hsa_init());
   check("iterate agents", hsa_iterate_agents(find_gpu, &gpu));
-  run(gpu, false);
-  run(gpu, true);
+  run(descriptor_queue(gpu, false), false);
+  run(descriptor_queue(gpu, true), true);
+  // The linked legacy tool replaces the standard queue creation slot and
+  // registers a forwarding callback through the AMD table.
+  hsa_queue_t *queue = NULL;
+  check("tool queue create",
+        hsa_queue_create(gpu, 64, HSA_QUEUE_TYPE_MULTI, NULL, NULL, 0, 0, &queue));
+  if (!intercepted_packets(0)) {
+    fputs("Legacy tool did not register its callback\n", stderr);
+    return 1;
+  }
+  const uint64_t expected = run(queue, false);
+  if (!intercepted_packets(expected)) {
+    fputs("Legacy tool did not intercept every packet\n", stderr);
+    return 1;
+  }
   check("shutdown", hsa_shut_down());
   return 0;
 }
