@@ -131,7 +131,7 @@ Notes:
   builds with `amdclang++` across several Linux distributions and ROCm
   versions, and with `clang++` and `g++` on one distribution and ROCm
   version (the matrix is in `hipfile-ci-toplevel.yml`). Each job builds
-  `Debug` and `Release`, both with `-DCMAKE_CXX_FLAGS=-Werror`, runs the unit
+  `Debug` and `Release`, both with `-DHIPFILE_WERROR=ON`, runs the unit
   tests in each, then packages the Debug build with `cpack`, installs the
   package, and builds the installed examples against it
   ([`util/ci-build-installed-examples.sh`](util/ci-build-installed-examples.sh)).
@@ -506,10 +506,11 @@ warnings have their own suppression mechanism, described under
   on a long list of warnings
   ([`HipFileGNUCompilerOptions.cmake`](cmake/HipFileGNUCompilerOptions.cmake),
   [`HipFileClangCompilerOptions.cmake`](cmake/HipFileClangCompilerOptions.cmake))
-  but doesn't make them errors, so configure with
-  `-DCMAKE_CXX_FLAGS=-Werror`, as CI does, or read the build output. Build
-  both `Debug` and an optimized type: some warnings (and `_FORTIFY_SOURCE`)
-  only appear with optimization.
+  but doesn't make them errors unless you configure with
+  `-DHIPFILE_WERROR=ON`, as CI does. Turn it on, or read the build output.
+  It covers hipFile's own targets, including the HIP kernel, but not
+  third-party code. Build both `Debug` and an optimized type: some warnings
+  (and `_FORTIFY_SOURCE`) only appear with optimization.
 - **Suppress a warning only when it's unavoidable**, and then only with the
   macros in [`shared/hipfile-warnings.h`](shared/hipfile-warnings.h), never
   with raw `#pragma`s, `-Wno-…` flags, or changes to the warning lists. Add an

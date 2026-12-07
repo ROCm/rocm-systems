@@ -125,6 +125,14 @@ exist for sanitizers, clang-tidy, and documentation generation. Inspect
      - ``OFF``
      - Adds LLVM coverage instrumentation. Requires Clang as the C++
        compiler; configuring with any other compiler fails.
+   * - ``HIPFILE_WERROR``
+     - ``OFF``
+     - Treats compiler warnings as errors in hipFile's own targets (the
+       library, tests, examples, and tools), but not in third-party code. It
+       sets CMake's ``COMPILE_WARNING_AS_ERROR`` target property, so
+       ``cmake --compile-no-warning-as-error`` turns it off again. It's off
+       by default so that a compiler that hipFile hasn't been tested with
+       can't break the build with a new warning. CI turns it on.
    * - ``BUILD_TESTING``
      - ``ON`` unless you pass ``-DBUILD_TESTING=OFF``
      - Controls whether the hipFile test binaries are built.
