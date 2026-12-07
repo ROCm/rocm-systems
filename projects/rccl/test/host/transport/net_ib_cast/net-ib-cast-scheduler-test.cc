@@ -121,6 +121,19 @@ TEST_F(NetIbCastSchedulerMicrotest, UseQpSched_ExplicitParam_WinsOverByOrderSile
   EXPECT_FALSE(on);
 }
 
+// The scheme depends on castGlobalQpSchedParms.enable (AINIC: BY_ORDER unless the scheduler is on), so
+// InitParms must decide before it writes the global, or it would read its own transient enable.
+TEST_F(NetIbCastSchedulerMicrotest, InitParms_DecidesBeforeWritingTheGlobal) {
+  ScopedHook byOrder(g_ibCastByOrderRequested, [] { return !castGlobalQpSchedParms.enable; });
+  SetMicroEnv("NCCL_NET", "ib-cast");
+  ASSERT_EQ(IbCastQpSchedInitParms(&castGlobalQpSchedParms), ncclSuccess);
+  EXPECT_FALSE(castGlobalQpSchedParms.enable);
+
+  params_["RCCL_IB_QP_SCHED_ENABLE"] = 1;
+  ASSERT_EQ(IbCastQpSchedInitParms(&castGlobalQpSchedParms), ncclSuccess);
+  EXPECT_TRUE(castGlobalQpSchedParms.enable);
+}
+
 TEST_F(NetIbCastSchedulerMicrotest, UseQpSched_ByOrderByDefault_DisablesWithAWarning) {
   ScopedHook byOrder(g_ibCastByOrderRequested, [] { return true; });
   SetMicroEnv("NCCL_NET", "ib-cast");
