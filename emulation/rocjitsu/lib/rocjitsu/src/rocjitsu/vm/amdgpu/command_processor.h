@@ -30,6 +30,7 @@
 #include "rocjitsu/vm/amdgpu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/cpu_dispatch_pool.h"
 #include "rocjitsu/vm/amdgpu/dispatch_entry.h"
+#include "rocjitsu/vm/amdgpu/dispatch_observer.h"
 #include "rocjitsu/vm/amdgpu/interrupt_sink.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
 #include "rocjitsu/vm/amdgpu/pm4/pm4.h"
@@ -342,6 +343,33 @@ public:
   void startup() override;
   void shutdown() override;
   bool step() override;
+
+  /// @brief Report this CP's kernel dispatches to @p observer, which it shares.
+  /// @details Add observers during topology construction, before execution
+  /// starts. See DispatchObserver.
+  void add_dispatch_observer(std::shared_ptr<DispatchObserver> observer) {
+    dispatch_observers_.push_back(std::move(observer));
+  }
+
+  /// @brief The timestamp a dispatch profiling stamp taken now records.
+  /// @details In the GPU clock domain of gpu_timestamp() (hsa_clock.h), which
+  /// ROCr translates and HIP subtracts for event elapsed time. Functional
+  /// execution has no notion of device time, so it stamps the host clock.
+  /// Clocked execution stamps simulated time instead, so elapsed times are
+  /// the simulated durations:
+  ///
+  /// @code
+  ///   timestamp = gpu clock of (origin + simulated_ns)
+  ///   origin    = max(host clock, last stamp + 1) - simulated_ns,
+  ///               at the first clocked stamp after an engine starts up
+  /// @endcode
+  ///
+  /// One origin serves every CP of the process, so stamps of different queues
+  /// and XCDs compare. Rebasing it when an engine starts up keeps stamps from
+  /// going backwards when a rebuilt engine restarts its ticks at 0. A simulation
+  /// usually runs slower than real time, so stamps usually trail the host clock
+  /// that ROCr samples to translate them; idle skipping can move them ahead of it.
+  uint64_t profiling_timestamp() const;
   simdojo::Event *doorbell_event() { return &doorbell_event_; }
 
   /// @brief WG completion notification from CU refcount reaching zero.
@@ -662,6 +690,12 @@ private:
   uint64_t register_queue(ComputeQueueConfig queue, bool fanout_replica);
   [[nodiscard]] QueuePrepareCloseStatus
   prepare_close_queue_registration(uint64_t registration_id, QueueCloseMode mode) noexcept;
+  /// The simulated time of this CP's partition, or 0 before it joins an engine.
+  simdojo::Tick current_tick() const;
+  /// Tell every dispatch observer that @p info was admitted.
+  void notify_dispatch_admitted(const KernelDispatchInfo &info);
+  /// Tell every dispatch observer that dispatch @p dispatch_id has retired.
+  void notify_dispatch_retired(uint32_t dispatch_id);
   [[nodiscard]] QueuePrepareCloseStatus close_queue_registration(uint64_t registration_id,
                                                                  QueueCloseMode mode) noexcept;
 
@@ -1029,6 +1063,8 @@ private:
   size_t total_dispatched_ = 0;
   std::atomic<uint64_t> dispatched_workgroups_{0};
   simdojo::ExecMode exec_mode_ = simdojo::ExecMode::FUNCTIONAL;
+  /// Observers of this CP's kernel dispatches; fixed before execution starts.
+  std::vector<std::shared_ptr<DispatchObserver>> dispatch_observers_;
   uint32_t dispatch_threads_ = 1;
   /// Protected by hw_queue_mutex_; true only while the CU batch owns its workers.
   bool dispatch_workers_active_ = false;

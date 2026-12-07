@@ -141,6 +141,12 @@ concrete targets should specify the target explicitly.
 clocked mode. If the field is omitted, set to `"functional"`, or given any
 other value, the simulator runs in functional mode.
 
+In clocked mode, the command processor stamps dispatch profiling timestamps,
+which HIP events and profilers read, and the timestamps PM4 `RELEASE_MEM` and
+`COPY_DATA` packets write, with simulated time rather than the host clock.
+Their differences, such as hipEventElapsedTime(), are then simulated
+durations. Functional mode has no device time and keeps the host clock.
+
 ### Simulation threading
 
 `num_threads` controls Simdojo engine partitions and their worker threads.

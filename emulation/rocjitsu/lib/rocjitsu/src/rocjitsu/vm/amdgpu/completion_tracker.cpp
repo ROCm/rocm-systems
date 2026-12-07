@@ -36,6 +36,13 @@ RJ_DIAGNOSTIC_POP
 namespace rocjitsu {
 namespace amdgpu {
 
+uint64_t CompletionTracker::profiling_timestamp() const {
+  if (timestamp_source_) {
+    return timestamp_source_();
+  }
+  return gpu_timestamp(cus_.empty() ? rocjitsu::IsaFamily::Invalid : cus_.front()->arch());
+}
+
 void CompletionTracker::notify_wg_complete(uint32_t dispatch_id, uint32_t wg_id,
                                            std::vector<ComputeQueueRecord> &queues) {
   for (auto &qs : queues) {
@@ -498,6 +505,9 @@ VmAccessOutcome CompletionTracker::advance_signal_publication(DispatchEntry &ent
     case CompletionPublicationPhase::ExecutionEnd:
       if (!entry.is_non_kernel()) {
         plugin_group_->onAmdgpuDispatchExecutionEnd(entry.dispatch_id);
+        if (execution_end_cb_) {
+          execution_end_cb_(entry);
+        }
       }
       state.phase = entry.completion_signal == 0 ? CompletionPublicationPhase::Complete
                                                  : CompletionPublicationPhase::CaptureAccess;
@@ -507,12 +517,11 @@ VmAccessOutcome CompletionTracker::advance_signal_publication(DispatchEntry &ent
       if (!state.signal_access) {
         return VmAccessOutcome::Faulted;
       }
-      const auto arch = cus_.empty() ? rocjitsu::IsaFamily::Invalid : cus_.front()->arch();
       state.start_timestamp = entry.profiling_start_timestamp;
       if (state.start_timestamp == 0) {
-        state.start_timestamp = gpu_timestamp(arch);
+        state.start_timestamp = profiling_timestamp();
       }
-      state.end_timestamp = std::max(gpu_timestamp(arch), state.start_timestamp + 1);
+      state.end_timestamp = std::max(profiling_timestamp(), state.start_timestamp + 1);
       state.phase = CompletionPublicationPhase::ReadMailboxPointer;
       continue;
     }

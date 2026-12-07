@@ -7,7 +7,9 @@
 #include "rocjitsu/config/config_loader.h"
 #include "rocjitsu/vm/amdgpu/command_processor.h"
 #include "rocjitsu/vm/amdgpu/compute_queue_binding_factory.h"
+#include "rocjitsu/vm/amdgpu/dispatch_observer.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
+#include "rocjitsu/vm/amdgpu/hsa_clock.h"
 #include "rocjitsu/vm/amdgpu/wavefront.h"
 #include "rocjitsu/vm/plugins/execution_plugin.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
@@ -149,7 +151,7 @@ protected:
     ASSERT_TRUE(address_space);
     memory->store<uint32_t>(kReadPointer, 0);
     config::LoadedConfig loaded;
-    ASSERT_TRUE(test::load_valid_config_from_string(R"({"max_ticks":100000,"num_threads":1,
+    ASSERT_TRUE(test::load_valid_config_from_string("{" + engine_settings + R"(,
       "vm":{"arch":"cdna3"},"topology":{"root":{"name":"soc","type":"soc","children":[
       {"name":"vram","type":"gpu_memory"},{"name":"xcd0","type":"xcd","children":[
       {"name":"l2","type":"l2_cache"},{"name":"cp","type":"command_processor"},
@@ -194,6 +196,8 @@ protected:
   L2Cache *l2 = nullptr;
   GpuMemory *gpu_memory = nullptr;
   uint32_t next_queue_id = 1;
+  /// The configuration's engine settings; a derived fixture may change them before SetUp().
+  std::string engine_settings = R"("max_ticks":100000,"num_threads":1)";
 };
 
 TEST_F(Pm4ComputeQueueTest, RejectsSubmissionsForUnknownQueueOrProcess) {
@@ -613,6 +617,114 @@ TEST_F(Pm4DispatchFlushTest, RetirementPublishesDirtyLineUnderWaveProcessId) {
   EXPECT_EQ(plugin->ends, plugin->begins);
   EXPECT_EQ(plugin->wave_process_ids, std::vector<uint32_t>{kProcessId});
   EXPECT_EQ(memory->load<uint32_t>(kDirtyLine), 0xababababu);
+}
+
+/// Records what a command processor reports of its dispatches, and its
+/// profiling timestamp at each report.
+class RecordingDispatchObserver final : public DispatchObserver {
+public:
+  struct Report {
+    uint32_t dispatch_id;
+    simdojo::Tick tick;
+    uint64_t timestamp;
+  };
+
+  explicit RecordingDispatchObserver(CommandProcessor &cp) : cp_(cp) {}
+
+  void dispatch_admitted(const KernelDispatchInfo &info, simdojo::Tick tick) override {
+    admitted.push_back({info.dispatch_id, tick, cp_.profiling_timestamp()});
+    grid_size_x = info.grid_size_x;
+  }
+  void dispatch_retired(uint32_t dispatch_id, simdojo::Tick tick) override {
+    retired.push_back({dispatch_id, tick, cp_.profiling_timestamp()});
+  }
+
+  std::vector<Report> admitted, retired;
+  uint32_t grid_size_x = 0;
+
+private:
+  CommandProcessor &cp_;
+};
+
+using Pm4DispatchObserverTest = Pm4DispatchFlushTest;
+
+TEST_F(Pm4DispatchObserverTest, ObserverHearsAdmissionAndRetirementOnce) {
+  auto observer = std::make_shared<RecordingDispatchObserver>(*cp);
+  cp->add_dispatch_observer(observer);
+  expected_success = true;
+  ASSERT_NO_FATAL_FAILURE(submit_dispatch(true));
+  for (uint32_t i = 0; i < 10000 && !completions; ++i) {
+    service();
+  }
+  EXPECT_EQ(completions, 1u);
+  ASSERT_EQ(plugin->begins.size(), 1u);
+  ASSERT_EQ(observer->admitted.size(), 1u);
+  ASSERT_EQ(observer->retired.size(), 1u);
+  // The id is the one plugins and the dispatch's waves see.
+  EXPECT_EQ(observer->admitted.front().dispatch_id, plugin->begins.front());
+  EXPECT_EQ(observer->retired.front().dispatch_id, plugin->begins.front());
+  EXPECT_EQ(observer->grid_size_x, 1u);
+  EXPECT_LE(observer->admitted.front().tick, observer->retired.front().tick);
+}
+
+/// A dispatch executed in clocked mode.
+class Pm4ClockedDispatchObserverTest : public Pm4DispatchFlushTest {
+protected:
+  static constexpr simdojo::Tick kTicksPerNanosecond = simdojo::TICKS_PER_SECOND / 1'000'000'000;
+
+  Pm4ClockedDispatchObserverTest() {
+    engine_settings = R"("max_ticks":1000000000,"num_threads":1,"exec_mode":"clocked")";
+  }
+
+  simdojo::Tick now() const { return engine->context(cp->partition_id()).current_tick(); }
+
+  /// Admit one dispatch, then let a simulated microsecond pass, however long the
+  /// host takes to simulate it. Returns the admission report.
+  RecordingDispatchObserver::Report admit_and_wait_a_microsecond() {
+    auto observer = std::make_shared<RecordingDispatchObserver>(*cp);
+    cp->add_dispatch_observer(observer);
+    submit_dispatch(true);
+    for (uint32_t i = 0; i < 10000 && observer->admitted.empty(); ++i) {
+      service();
+    }
+    EXPECT_EQ(observer->admitted.size(), 1u);
+    if (observer->admitted.empty()) {
+      return {};
+    }
+    const RecordingDispatchObserver::Report admitted = observer->admitted.front();
+    const simdojo::Tick until = admitted.tick + 1000 * kTicksPerNanosecond;
+    for (uint32_t i = 0; i < 10'000'000 && now() < until; ++i) {
+      service();
+    }
+    EXPECT_GE(now(), until);
+    return admitted;
+  }
+};
+
+TEST_F(Pm4ClockedDispatchObserverTest, ProfilingTimestampsFollowSimulatedTime) {
+  const RecordingDispatchObserver::Report admitted = admit_and_wait_a_microsecond();
+  ASSERT_FALSE(HasFailure());
+  const simdojo::Tick later = now();
+  // The stamps differ by the simulated time between them, in GPU clock ticks;
+  // each stamp rounds down to a whole tick.
+  const uint64_t stamp = cp->profiling_timestamp();
+  const double simulated_ns =
+      static_cast<double>(later / kTicksPerNanosecond - admitted.tick / kTicksPerNanosecond);
+  EXPECT_NEAR(static_cast<double>(stamp - admitted.timestamp),
+              simulated_ns * gpu_clock_mhz(rocjitsu::IsaFamily::Cdna3) / 1000.0, 1.0);
+}
+
+TEST_F(Pm4ClockedDispatchObserverTest, ProfilingTimestampsStayMonotonicAcrossEngineGenerations) {
+  ASSERT_NO_FATAL_FAILURE(admit_and_wait_a_microsecond());
+  const simdojo::Tick before_tick = now();
+  const uint64_t before = cp->profiling_timestamp();
+  // A rebuilt engine restarts its ticks; the stamps must not follow them back.
+  engine->shutdown();
+  util::StringDiagnostic diagnostic;
+  ASSERT_TRUE(engine->create(diagnostic.emitter()).succeeded()) << diagnostic.message();
+  service();
+  ASSERT_LT(now(), before_tick);
+  EXPECT_GE(cp->profiling_timestamp(), before);
 }
 
 TEST_F(Pm4DispatchFlushTest, MismatchedProcessIdFaultsBeforeDispatch) {

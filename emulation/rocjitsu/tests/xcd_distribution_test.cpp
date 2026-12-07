@@ -22,6 +22,7 @@
 #include "rocjitsu/kmd/linux/kfd_process.h"
 #include "rocjitsu/kmd/linux/legacy_gpu_vm.h"
 #include "rocjitsu/vm/amdgpu/compute_unit.h"
+#include "rocjitsu/vm/amdgpu/dispatch_observer.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/gws_device.h"
 #include "rocjitsu/vm/amdgpu/partitioning.h"
@@ -981,6 +982,66 @@ TEST(XcdDistributionTest, FanoutQueueGridSpreadsOverAllXcds) {
   EXPECT_EQ(std::accumulate(counts.begin(), counts.end(), uint64_t{0}), kTotalCus);
   for (uint32_t xi = 0; xi < kTotalXcds; ++xi) {
     EXPECT_EQ(counts[xi], kTotalCus / kTotalXcds) << "xcd" << xi;
+  }
+}
+
+/// Records the kernel dispatches one command processor reports.
+class DispatchReportRecorder final : public amdgpu::DispatchObserver {
+public:
+  struct Report {
+    uint32_t dispatch_id = 0;
+    simdojo::Tick tick = 0;
+  };
+
+  void dispatch_admitted(const KernelDispatchInfo &info, simdojo::Tick tick) override {
+    admitted.push_back({info.dispatch_id, tick});
+  }
+  void dispatch_retired(uint32_t dispatch_id, simdojo::Tick tick) override {
+    retired.push_back({dispatch_id, tick});
+  }
+
+  std::vector<Report> admitted;
+  std::vector<Report> retired;
+};
+
+// An AQL kernel dispatch is reported once admitted and once retired, with one
+// dispatch id, by the command processor that read its packet. When its queue
+// fans the grid out, the peer XCDs that run a share of it report nothing.
+TEST(XcdDistributionTest, AqlDispatchIsReportedOnceByTheOwningCp) {
+  for (const bool fanout : {false, true}) {
+    SCOPED_TRACE(fanout ? "fan-out queue" : "single-XCD queue");
+    XcdDistributionFixture fx;
+    ASSERT_NO_FATAL_FAILURE(fx.initialize());
+    std::vector<std::shared_ptr<DispatchReportRecorder>> recorders;
+    for (uint32_t xi = 0; xi < kTotalXcds; ++xi) {
+      recorders.push_back(std::make_shared<DispatchReportRecorder>());
+      fx.soc->xcd(xi)->command_processor()->add_dispatch_observer(recorders.back());
+    }
+    auto *owner = fx.soc->assign_queue_owner_cp(/*queue_ordinal=*/0);
+    ASSERT_NE(owner, nullptr);
+    if (fanout) {
+      auto queue = test::make_fanout_queue(fx.memory, owner);
+      queue->dispatch(kKdAddr, kTotalCus * kWavefrontSize, kWavefrontSize);
+      fx.engine->run();
+    } else {
+      test::AqlQueue queue(fx.memory, owner);
+      queue.dispatch(kKdAddr, kTotalCus * kWavefrontSize, kWavefrontSize);
+      fx.engine->run();
+    }
+
+    for (uint32_t xi = 0; xi < kTotalXcds; ++xi) {
+      SCOPED_TRACE(xi);
+      const DispatchReportRecorder &recorder = *recorders[xi];
+      if (fx.soc->xcd(xi)->command_processor() != owner) {
+        EXPECT_TRUE(recorder.admitted.empty());
+        EXPECT_TRUE(recorder.retired.empty());
+        continue;
+      }
+      ASSERT_EQ(recorder.admitted.size(), 1u);
+      ASSERT_EQ(recorder.retired.size(), 1u);
+      EXPECT_EQ(recorder.retired.front().dispatch_id, recorder.admitted.front().dispatch_id);
+      EXPECT_LE(recorder.admitted.front().tick, recorder.retired.front().tick);
+    }
   }
 }
 
