@@ -134,6 +134,8 @@ foreach(_param
   rccl_assert_source_line("${CMAKE_CURRENT_LIST_DIR}/fakes/net_ib_cast_connect_fakes.cc"
     "${_param}" "the connect.cc default")
 endforeach()
+rccl_assert_source_line("${CMAKE_CURRENT_LIST_DIR}/diagnostics/diag-ib-write-bw-test.cc"
+  "NCCL_PARAM(IbCastQpsPerConn, \"IB_QPS_PER_CONNECTION\", 2)" "the net_ib_cast/connect.cc default")
 foreach(_param
     "RCCL_PARAM(IbCastQpSharingEnable, \"IB_QP_SHARING_ENABLE\", 0)"
     "RCCL_PARAM(IbCastCommNGroups, \"IB_COMM_NGROUPS\", 4)"
@@ -1254,6 +1256,14 @@ target_compile_options(rccl-UnitTestsMicroCollectives PRIVATE
   "SHELL:-Xclang -fcuda-include-gpubinary -Xclang ${CMAKE_CURRENT_BINARY_DIR}/empty_gpubinary")
 
 include("${CMAKE_CURRENT_LIST_DIR}/device/host_tests.cmake")
+
+# ---------------------------------------------------------------------------
+# rccl-UnitTestsMicroCollSizes -- src/include/coll_sizes.h and src/channel.cc's ncclCollTrafficPerChannel
+# ---------------------------------------------------------------------------
+rccl_add_unit_micro_binary(rccl-UnitTestsMicroCollSizes coll-sizes-test.cc
+  OBJECT_PREFIX rccl-root-obj
+  SOURCES
+    fakes/channel_fakes.cc)
 
 # ---------------------------------------------------------------------------
 # rccl-UnitTestsMicroCpuset -- src/include/cpuset.h

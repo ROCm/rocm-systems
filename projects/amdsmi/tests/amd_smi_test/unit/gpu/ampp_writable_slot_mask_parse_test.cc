@@ -1,10 +1,10 @@
 // Copyright Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-// Regression coverage for the AMPP config/writable_slot_mask hex bitmask
+// Regression coverage for the AMPP config/writable_profile_mask hex bitmask
 // parser.
 //
-// config/writable_slot_mask is driver-owned sysfs content, but must not be
+// config/writable_profile_mask is driver-owned sysfs content, but must not be
 // trusted blindly. This test exercises the pure-parsing logic directly --
 // no sysfs, root, or mock-sysfs overlay required -- to prove every
 // malformed/adversarial input is rejected promptly with

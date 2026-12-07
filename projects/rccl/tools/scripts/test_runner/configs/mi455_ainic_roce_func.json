@@ -2614,6 +2614,11 @@
           "test_filter": "Register.WindowRegisterGinOnly"
         },
         {
+          "name": "Register.CommRegisterHandleOutput",
+          "description": "ncclCommRegister rejects a NULL handle pointer and returns a NULL handle for a CPU-backed buffer (NCCL PR #2433)",
+          "test_filter": "Register.CommRegisterHandleOutput"
+        },
+        {
           "name": "SendRecv.SinglePairs",
           "description": "SendRecv single pairs",
           "test_filter": "SendRecv.SinglePairs"
@@ -2627,6 +2632,11 @@
           "name": "SendRecv.SingleRankGroupedSendRecvToSelf",
           "description": "1-rank grouped send/recv to self, default env and forced 256 P2P channels per peer",
           "test_filter": "SendRecv.SingleRankGroupedSendRecvToSelf"
+        },
+        {
+          "name": "P2pMaxCtas",
+          "description": "maxCTAs bounds P2P kernel grids (comm cap not a power of two, per-call Scatter/Gather and AlltoAll cap)",
+          "test_filter": "P2pMaxCtas.*"
         },
         {
           "name": "GroupCall.Identical",
@@ -2657,6 +2667,16 @@
           "name": "NonBlocking.SingleCalls",
           "description": "NonBlocking single calls",
           "test_filter": "NonBlocking.SingleCalls"
+        },
+        {
+          "name": "NonBlocking.InvalidArgumentLeavesCommUsable",
+          "description": "NonBlocking comm stays usable after a call returns ncclInvalidArgument",
+          "test_filter": "NonBlocking.InvalidArgumentLeavesCommUsable"
+        },
+        {
+          "name": "NonBlocking.SingleRankLifecycle",
+          "description": "NonBlocking single-rank comm init, AllReduce, finalize and destroy",
+          "test_filter": "NonBlocking.SingleRankLifecycle"
         },
         {
           "name": "Standalone.SplitComms_RankCheck",
@@ -2867,6 +2887,16 @@
           "name": "CollImplInfo.ReduceScatterSymkNotReportedWhenCuMemDisabled",
           "description": "With cuMem disabled, rcclSymKGetInfo falls back to the real ReduceScatter backend and never claims SYM",
           "test_filter": "CollImplInfo.ReduceScatterSymkNotReportedWhenCuMemDisabled"
+        },
+        {
+          "name": "NonuniformHostLayout.DuplicateGpuAfterNonuniformHost",
+          "description": "NCCL 71ef2f4: init peer checks run for every rank after hosts turn out nonuniform",
+          "test_filter": "NonuniformHostLayout.DuplicateGpuAfterNonuniformHost"
+        },
+        {
+          "name": "NonuniformHostLayout.DuplicateGpuUniformHosts",
+          "description": "Duplicate GPU on one host is refused with uniform hosts",
+          "test_filter": "NonuniformHostLayout.DuplicateGpuUniformHosts"
         }
       ]
     },
@@ -6234,7 +6264,7 @@
         },
         {
           "name": "DDA_Fabric_AllReduce_Registered_Eager",
-          "description": "Registered eager sum AllReduce with 1 MiB shards picks DDA LL128 within the CE-registered grid and returns exact sums; skips below 8 ranks",
+          "description": "Registered eager sum AllReduce with 1 MiB shards picks DDA LL128 within the CE-registered grid (the test opens it with RCCL_CE_AR_REG_MAX_MSG_BYTES) and returns exact sums; skips below 8 ranks",
           "test_filter": "DdaMPI_AllReduceRegistered.EagerSumsWithinCeGrid"
         }
       ]
@@ -7391,7 +7421,7 @@
       ]
     },
     "multisegment_stress_nightly": {
-      "extends": "default",
+      "extends": "net_ib_base",
       "is_gtest": true,
       "binary": "rccl-UnitTestsMPI",
       "num_ranks": 2,
@@ -7406,6 +7436,8 @@
         "NCCL_DEBUG": "INFO",
         "NCCL_DEBUG_SUBSYS": "ALL",
         "RCCL_MPI_LOG_ALL_RANKS": "1",
+        "UT_NET_IB_MSEG_REQUIRE_DMABUF": "1",
+        "RCCL_TEST_RMA_MSEG_REQUIRE": "1",
         "RCCL_MSEG_SQ_STRESS": "1",
         "NCCL_IB_QPS_PER_CONNECTION": "1"
       },
@@ -7443,7 +7475,7 @@
       ]
     },
     "multisegment_hybrid_stress_nightly": {
-      "extends": "default",
+      "extends": "net_ib_base",
       "is_gtest": true,
       "binary": "rccl-UnitTestsMPI",
       "num_ranks": 8,
@@ -7458,6 +7490,8 @@
         "NCCL_WIN_ENABLE": "1",
         "NCCL_MULTI_SEGMENT_REGISTER": "1",
         "NCCL_LOCAL_REGISTER": "1",
+        "RCCL_TEST_RMA_MSEG_REQUIRE": "1",
+        "RCCL_TEST_HYBRID_VMM_REQUIRE": "1",
         "NCCL_DEBUG": "INFO",
         "NCCL_DEBUG_SUBSYS": "ALL",
         "RCCL_MPI_LOG_ALL_RANKS": "1"
@@ -8618,15 +8652,15 @@
     },
     {
       "name": "Multi-Segment - Stress (nightly)",
-      "description": "Disabled queue-oversubscribe and boundary stress. Enable for a nightly run.",
+      "description": "Queue-oversubscribe and boundary stress.",
       "config": "multisegment_stress_nightly",
-      "enabled": false
+      "enabled": true
     },
     {
       "name": "Multi-Segment - Hybrid RMA stress (nightly)",
-      "description": "Disabled 8-rank hybrid IGet stress. Enable for a nightly run.",
+      "description": "8-rank hybrid IGet stress.",
       "config": "multisegment_hybrid_stress_nightly",
-      "enabled": false
+      "enabled": true
     }
   ]
 }

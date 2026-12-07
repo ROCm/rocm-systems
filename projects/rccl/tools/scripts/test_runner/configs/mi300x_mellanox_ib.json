@@ -1569,15 +1569,19 @@
         {"name": "Register.ProcessIsolatedRegisterTests", "description": "Process isolated buffer registration tests", "test_filter": "Register.ProcessIsolatedRegisterTests"},
         {"name": "Register.P2pIpcSegmentReuse", "description": "Verify a reused P2P IPC registration stays in bounds when the registered buffer spans multiple cuMem segments", "test_filter": "Register.P2pIpcSegmentReuse"},
         {"name": "Register.WindowRegisterGinOnly", "description": "Verify NCCL_WIN_GIN_ONLY is rejected with NCCL_WIN_COLL_SYMMETRIC and a GIN-only window refuses LSA and peer pointer queries", "test_filter": "Register.WindowRegisterGinOnly"},
+        {"name": "Register.CommRegisterHandleOutput", "description": "ncclCommRegister rejects a NULL handle pointer and returns a NULL handle for a CPU-backed buffer (NCCL PR #2433)", "test_filter": "Register.CommRegisterHandleOutput"},
         {"name": "SendRecv.SinglePairs", "description": "SendRecv single pairs", "test_filter": "SendRecv.SinglePairs"},
         {"name": "SendRecv.UserBufferRegister", "description": "SendRecv user buffer register", "test_filter": "SendRecv.UserBufferRegister"},
         {"name": "SendRecv.SingleRankGroupedSendRecvToSelf", "description": "1-rank grouped send/recv to self, default env and forced 256 P2P channels per peer", "test_filter": "SendRecv.SingleRankGroupedSendRecvToSelf"},
+        {"name": "P2pMaxCtas", "description": "maxCTAs bounds P2P kernel grids (comm cap not a power of two, per-call Scatter/Gather and AlltoAll cap)", "test_filter": "P2pMaxCtas.*"},
         {"name": "GroupCall.Identical", "description": "GroupCall identical", "test_filter": "GroupCall.Identical"},
         {"name": "GroupCall.Different", "description": "GroupCall different", "test_filter": "GroupCall.Different"},
         {"name": "GroupCall.Multistream", "description": "GroupCall multistream", "test_filter": "GroupCall.Multistream"},
         {"name": "GroupCall.MixedDataType", "description": "GroupCall mixed data type", "test_filter": "GroupCall.MixedDataType"},
         {"name": "GroupCall.MultiGroupCall", "description": "GroupCall multi group call", "test_filter": "GroupCall.MultiGroupCall"},
         {"name": "NonBlocking.SingleCalls", "description": "NonBlocking single calls", "test_filter": "NonBlocking.SingleCalls"},
+        {"name": "NonBlocking.InvalidArgumentLeavesCommUsable", "description": "NonBlocking comm stays usable after a call returns ncclInvalidArgument", "test_filter": "NonBlocking.InvalidArgumentLeavesCommUsable"},
+        {"name": "NonBlocking.SingleRankLifecycle", "description": "NonBlocking single-rank comm init, AllReduce, finalize and destroy", "test_filter": "NonBlocking.SingleRankLifecycle"},
         {"name": "Standalone.SplitComms_RankCheck", "description": "Verify device assignment for each rank using ncclCommSplit API", "test_filter": "Standalone.SplitComms_RankCheck"},
         {"name": "Standalone.SplitComms_OneColor", "description": "Creates communicator for each device with same color", "test_filter": "Standalone.SplitComms_OneColor"},
         {"name": "Standalone.SplitComms_Reduce", "description": "Reduces communicators into fewer ranks", "test_filter": "Standalone.SplitComms_Reduce"},
@@ -1621,7 +1625,9 @@
         {"name": "CollImplInfo.AllGatherSymkNotReportedWhenCuMemDisabled", "description": "With cuMem disabled, rcclSymKGetInfo falls back to the real AllGather backend and never claims SYM", "test_filter": "CollImplInfo.AllGatherSymkNotReportedWhenCuMemDisabled"},
         {"name": "CollImplInfo.ReduceScatterMatchesDispatchLog", "description": "rcclGetCollImplInfo reports the ReduceScatter algo/proto/channels the dispatch log recorded, at every size", "test_filter": "CollImplInfo.ReduceScatterMatchesDispatchLog"},
         {"name": "CollImplInfo.ReduceScatterSymmetricMatchesDispatchLog", "description": "Same for ReduceScatter with buffers registered as symmetric windows (-R 2 path)", "test_filter": "CollImplInfo.ReduceScatterSymmetricMatchesDispatchLog"},
-        {"name": "CollImplInfo.ReduceScatterSymkNotReportedWhenCuMemDisabled", "description": "With cuMem disabled, rcclSymKGetInfo falls back to the real ReduceScatter backend and never claims SYM", "test_filter": "CollImplInfo.ReduceScatterSymkNotReportedWhenCuMemDisabled"}
+        {"name": "CollImplInfo.ReduceScatterSymkNotReportedWhenCuMemDisabled", "description": "With cuMem disabled, rcclSymKGetInfo falls back to the real ReduceScatter backend and never claims SYM", "test_filter": "CollImplInfo.ReduceScatterSymkNotReportedWhenCuMemDisabled"},
+        {"name": "NonuniformHostLayout.DuplicateGpuAfterNonuniformHost", "description": "NCCL 71ef2f4: init peer checks run for every rank after hosts turn out nonuniform", "test_filter": "NonuniformHostLayout.DuplicateGpuAfterNonuniformHost"},
+        {"name": "NonuniformHostLayout.DuplicateGpuUniformHosts", "description": "Duplicate GPU on one host is refused with uniform hosts", "test_filter": "NonuniformHostLayout.DuplicateGpuUniformHosts"}
       ]
     },
     "collimplinfo_symmetric_cumem": {
@@ -5679,6 +5685,14 @@
           "test_filter": "GinMPIDeviceTests.AllGather_Symmetric*"
         },
         {
+          "name": "GIN_AllGather_RailRing_MultiChunk",
+          "description": "RailRing_LsaST AllGather of 787459 floats per rank on one CTA: rotated chunk start, wrap at the end of the block and a 4108-byte final chunk, two varied runs per placement",
+          "test_filter": "GinMPIDeviceTests.AllGather_RailRing_MultiChunk",
+          "env_variables": {
+            "NCCL_SYM_CTAS": "1"
+          }
+        },
+        {
           "name": "GIN_AllGather_RailRing_ByteTail",
           "description": "RailRing_LsaST AllGather on uint8 counts 17/1021/4101/12301, out of place and in place: the LSA broadcast's misaligned byte head and 1-byte tail must land exactly on every peer",
           "test_filter": "GinMPIDeviceTests.AllGather_RailRing_ByteTail"
@@ -6519,7 +6533,7 @@
       ]
     },
     "multisegment_stress_nightly": {
-      "extends": "default",
+      "extends": "net_ib_base",
       "is_gtest": true,
       "binary": "rccl-UnitTestsMPI",
       "num_ranks": 2,
@@ -6534,6 +6548,8 @@
         "NCCL_DEBUG": "INFO",
         "NCCL_DEBUG_SUBSYS": "ALL",
         "RCCL_MPI_LOG_ALL_RANKS": "1",
+        "UT_NET_IB_MSEG_REQUIRE_DMABUF": "1",
+        "RCCL_TEST_RMA_MSEG_REQUIRE": "1",
         "RCCL_MSEG_SQ_STRESS": "1",
         "NCCL_IB_QPS_PER_CONNECTION": "1"
       },
@@ -6571,7 +6587,7 @@
       ]
     },
     "multisegment_hybrid_stress_nightly": {
-      "extends": "default",
+      "extends": "net_ib_base",
       "is_gtest": true,
       "binary": "rccl-UnitTestsMPI",
       "num_ranks": 8,
@@ -6586,6 +6602,8 @@
         "NCCL_WIN_ENABLE": "1",
         "NCCL_MULTI_SEGMENT_REGISTER": "1",
         "NCCL_LOCAL_REGISTER": "1",
+        "RCCL_TEST_RMA_MSEG_REQUIRE": "1",
+        "RCCL_TEST_HYBRID_VMM_REQUIRE": "1",
         "NCCL_DEBUG": "INFO",
         "NCCL_DEBUG_SUBSYS": "ALL",
         "RCCL_MPI_LOG_ALL_RANKS": "1"
@@ -7776,15 +7794,15 @@
     },
     {
       "name": "Multi-Segment - Stress (nightly)",
-      "description": "Disabled queue-oversubscribe and boundary stress. Enable for a nightly run.",
+      "description": "Queue-oversubscribe and boundary stress.",
       "config": "multisegment_stress_nightly",
-      "enabled": false
+      "enabled": true
     },
     {
       "name": "Multi-Segment - Hybrid RMA stress (nightly)",
-      "description": "Disabled 8-rank hybrid IGet stress. Enable for a nightly run.",
+      "description": "8-rank hybrid IGet stress.",
       "config": "multisegment_hybrid_stress_nightly",
-      "enabled": false
+      "enabled": true
     }
   ]
 }

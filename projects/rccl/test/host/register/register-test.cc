@@ -312,8 +312,9 @@ class RegisterSysmemMicrotest : public RegisterMicrotestBase {
 
 TEST_F(RegisterSysmemMicrotest, HostMemory_SkipsRegistration) {
   g_hipPointerGetAttribute = ForceMemoryType(hipMemoryTypeHost);
-  void* handle = nullptr;
+  void* handle = Ptr(0xdead);  // the caller's stale value; the skip must still write NULL (NCCL PR #2433)
   EXPECT_EQ(ncclRegister(comm_.get(), Ptr(0x10000), kPage, false, &handle), ncclSuccess);
+  EXPECT_EQ(handle, nullptr);
   EXPECT_EQ(Population(), 0);
 }
 
@@ -562,6 +563,12 @@ TEST_F(RegisterCommRegisterMicrotest, GraphRegisterWithMemcpyP2p_ReturnsNullHand
   void* handle = Ptr(0xdead);
   EXPECT_EQ(micro_ncclCommGraphRegister(comm_.get(), Ptr(0x10000), kPage, &handle), ncclSuccess);
   EXPECT_EQ(handle, nullptr);
+  EXPECT_EQ(Population(), 0);
+}
+
+// NCCL v2.32.6-1 (PR #2433): graph registration rejects a NULL handle pointer instead of writing through it.
+TEST_F(RegisterCommRegisterMicrotest, GraphRegisterNullHandlePointer_ReturnsInvalidArgument) {
+  EXPECT_EQ(micro_ncclCommGraphRegister(comm_.get(), Ptr(0x10000), kPage, nullptr), ncclInvalidArgument);
   EXPECT_EQ(Population(), 0);
 }
 

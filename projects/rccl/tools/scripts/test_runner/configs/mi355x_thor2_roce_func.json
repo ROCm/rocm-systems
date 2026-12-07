@@ -149,6 +149,56 @@
           "test_filter": "RcclEpDispatchCombineTest.DataPathRejectsBadArguments"
         },
         {
+          "name": "RcclEp_InternodeDirectRoundTrip",
+          "description": "Internode direct round trip on two virtual nodes of four ranks",
+          "test_filter": "RcclEpDispatchCombineTest.InternodeDirectRoundTrip"
+        },
+        {
+          "name": "RcclEp_InternodeRoundTripBelowCapacity",
+          "description": "Internode round trip with fewer tokens than the window holds, rows and combine checked exactly",
+          "test_filter": "RcclEpDispatchCombineTest.InternodeRoundTripBelowCapacity"
+        },
+        {
+          "name": "RcclEp_InternodeRanksThatSendNothing",
+          "description": "Internode: ranks with zero tokens bind, dispatch and combine with null token buffers",
+          "test_filter": "RcclEpDispatchCombineTest.InternodeRanksThatSendNothing"
+        },
+        {
+          "name": "RcclEp_InternodeFp8AndWeightedCombines",
+          "description": "Internode fp8 rows, expanded layout and weighted combines",
+          "test_filter": "RcclEpDispatchCombineTest.InternodeFp8AndWeightedCombines"
+        },
+        {
+          "name": "RcclEp_InternodeBindIsRequiredAndBounded",
+          "description": "ep_inter_bind is required for internode calls and bounds its counts",
+          "test_filter": "RcclEpDispatchCombineTest.InternodeBindIsRequiredAndBounded"
+        },
+        {
+          "name": "RcclEp_InternodeSetupFailureFailsConfigureOnEveryRank",
+          "description": "Internode ep_configure: an allocation failure on one rank fails it on every rank without a hang",
+          "test_filter": "RcclEpDispatchCombineTest.InternodeSetupFailureFailsConfigureOnEveryRank"
+        },
+        {
+          "name": "RcclEp_InternodeWindowSetupFailureFailsConfigureOnEveryRank",
+          "description": "Internode ep_configure: a window, registration or devComm failure on one rank fails it on every rank",
+          "test_filter": "RcclEpDispatchCombineTest.InternodeWindowSetupFailureFailsConfigureOnEveryRank"
+        },
+        {
+          "name": "RcclEp_InternodeDispatchRefusesAPlanItWasNotBoundFor",
+          "description": "Internode dispatch and combine refuse a send list, token count or plan other than the bound one",
+          "test_filter": "RcclEpDispatchCombineTest.InternodeDispatchRefusesAPlanItWasNotBoundFor"
+        },
+        {
+          "name": "RcclEp_InternodeDispatchKeepsToTheBoundReceiveCounts",
+          "description": "Internode dispatch: a same-node count other than the bound one fails the call, nothing written past the outputs",
+          "test_filter": "RcclEpDispatchCombineTest.InternodeDispatchKeepsToTheBoundReceiveCounts"
+        },
+        {
+          "name": "RcclEp_InternodeCombineOfAnEarlierDispatch",
+          "description": "Internode combine of an earlier dispatch after a later one reduces the earlier dispatch's rows",
+          "test_filter": "RcclEpDispatchCombineTest.InternodeCombineOfAnEarlierDispatch"
+        },
+        {
           "name": "RcclEp_Fp8DispatchIsExact",
           "description": "fp8 payloads and scales arrive bit-exact",
           "test_filter": "RcclEpDispatchCombineTest.Fp8DispatchIsExact"
@@ -162,6 +212,35 @@
           "name": "RcclEp_TopkAboveEightReducesInOrder",
           "description": "num_topk 12: combines sum more than 8 rows of a token in ascending k",
           "test_filter": "RcclEpDispatchCombineTest.TopkAboveEightReducesInOrder"
+        },
+        {
+          "name": "RcclEp_InternodeTransferFailureBreaksTheHandle",
+          "description": "Internode: a failed dispatch transfer breaks the handle; later calls are refused and ep_destroy returns",
+          "test_filter": "RcclEpDispatchCombineTest.InternodeTransferFailureBreaksTheHandle"
+        },
+        {
+          "name": "RcclEp_InternodeCombineTransferFailureBreaksTheHandle",
+          "description": "Internode: a failed combine transfer breaks the handle; later calls are refused and ep_destroy returns",
+          "test_filter": "RcclEpDispatchCombineTest.InternodeCombineTransferFailureBreaksTheHandle"
+        }
+      ]
+    },
+    "rccl_ep_mpi_two_nodes": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 8,
+      "num_nodes": 2,
+      "num_gpus": 4,
+      "timeout": 180,
+      "env_variables": {
+        "NCCL_CUMEM_ENABLE": "1"
+      },
+      "tests": [
+        {
+          "name": "RcclEp_InternodeDirectRoundTrip_2Nodes",
+          "description": "Internode direct round trip on two nodes of four GPUs, its send/recv over the network",
+          "test_filter": "RcclEpDispatchCombineTest.InternodeDirectRoundTrip"
         }
       ]
     },
@@ -1658,6 +1737,30 @@
         }
       ]
     },
+    "symmetric_work_boundaries": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 8,
+      "num_nodes": 1,
+      "num_gpus": 8,
+      "timeout": 300,
+      "env_variables": {
+        "NCCL_SYM_CTAS": "4"
+      },
+      "tests": [
+        {
+          "name": "SymmetricKernelCorruptionTest.GroupedAllGather_ChannelBoundaries",
+          "description": "Check grouped AllGather data across exact and partial channel boundaries.",
+          "test_filter": "SymmetricKernelCorruptionTest.GroupedAllGather_ChannelBoundaries"
+        },
+        {
+          "name": "SymmetricKernelCorruptionTest.GroupedReduceScatter_ChannelBoundaries",
+          "description": "Check grouped ReduceScatter data across exact and partial channel boundaries.",
+          "test_filter": "SymmetricKernelCorruptionTest.GroupedReduceScatter_ChannelBoundaries"
+        }
+      ]
+    },
     "unit_tests_standard": {
       "is_gtest": true,
       "binary": "rccl-UnitTests",
@@ -2134,6 +2237,11 @@
           "test_filter": "Register.WindowRegisterGinOnly"
         },
         {
+          "name": "Register.CommRegisterHandleOutput",
+          "description": "ncclCommRegister rejects a NULL handle pointer and returns a NULL handle for a CPU-backed buffer (NCCL PR #2433)",
+          "test_filter": "Register.CommRegisterHandleOutput"
+        },
+        {
           "name": "SendRecv.SinglePairs",
           "description": "SendRecv single pairs",
           "test_filter": "SendRecv.SinglePairs"
@@ -2142,6 +2250,11 @@
           "name": "SendRecv.UserBufferRegister",
           "description": "SendRecv user buffer register",
           "test_filter": "SendRecv.UserBufferRegister"
+        },
+        {
+          "name": "P2pMaxCtas",
+          "description": "maxCTAs bounds P2P kernel grids (comm cap not a power of two, per-call Scatter/Gather and AlltoAll cap)",
+          "test_filter": "P2pMaxCtas.*"
         },
         {
           "name": "GroupCall.Identical",
@@ -2172,6 +2285,16 @@
           "name": "NonBlocking.SingleCalls",
           "description": "NonBlocking single calls",
           "test_filter": "NonBlocking.SingleCalls"
+        },
+        {
+          "name": "NonBlocking.InvalidArgumentLeavesCommUsable",
+          "description": "NonBlocking comm stays usable after a call returns ncclInvalidArgument",
+          "test_filter": "NonBlocking.InvalidArgumentLeavesCommUsable"
+        },
+        {
+          "name": "NonBlocking.SingleRankLifecycle",
+          "description": "NonBlocking single-rank comm init, AllReduce, finalize and destroy",
+          "test_filter": "NonBlocking.SingleRankLifecycle"
         },
         {
           "name": "Standalone.SplitComms_RankCheck",
@@ -2302,6 +2425,16 @@
           "name": "CollTraceUtils.getSizeMb",
           "description": "CollTrace utils get size MB",
           "test_filter": "CollTraceUtilsTest.getSizeMbTest"
+        },
+        {
+          "name": "NonuniformHostLayout.DuplicateGpuAfterNonuniformHost",
+          "description": "NCCL 71ef2f4: init peer checks run for every rank after hosts turn out nonuniform",
+          "test_filter": "NonuniformHostLayout.DuplicateGpuAfterNonuniformHost"
+        },
+        {
+          "name": "NonuniformHostLayout.DuplicateGpuUniformHosts",
+          "description": "Duplicate GPU on one host is refused with uniform hosts",
+          "test_filter": "NonuniformHostLayout.DuplicateGpuUniformHosts"
         }
       ]
     },
@@ -5262,7 +5395,7 @@
       ]
     },
     "multisegment_stress_nightly": {
-      "extends": "default",
+      "extends": "net_ib_base",
       "is_gtest": true,
       "binary": "rccl-UnitTestsMPI",
       "num_ranks": 2,
@@ -5277,6 +5410,8 @@
         "NCCL_DEBUG": "INFO",
         "NCCL_DEBUG_SUBSYS": "ALL",
         "RCCL_MPI_LOG_ALL_RANKS": "1",
+        "UT_NET_IB_MSEG_REQUIRE_DMABUF": "1",
+        "RCCL_TEST_RMA_MSEG_REQUIRE": "1",
         "RCCL_MSEG_SQ_STRESS": "1",
         "NCCL_IB_QPS_PER_CONNECTION": "1"
       },
@@ -5314,7 +5449,7 @@
       ]
     },
     "multisegment_hybrid_stress_nightly": {
-      "extends": "default",
+      "extends": "net_ib_base",
       "is_gtest": true,
       "binary": "rccl-UnitTestsMPI",
       "num_ranks": 8,
@@ -5329,6 +5464,8 @@
         "NCCL_WIN_ENABLE": "1",
         "NCCL_MULTI_SEGMENT_REGISTER": "1",
         "NCCL_LOCAL_REGISTER": "1",
+        "RCCL_TEST_RMA_MSEG_REQUIRE": "1",
+        "RCCL_TEST_HYBRID_VMM_REQUIRE": "1",
         "NCCL_DEBUG": "INFO",
         "NCCL_DEBUG_SUBSYS": "ALL",
         "RCCL_MPI_LOG_ALL_RANKS": "1"
@@ -5353,6 +5490,12 @@
       "name": "RCCL EP MPI Tests",
       "description": "Eight-rank single-node rccl_ep dispatch and combine tests, one test per process",
       "config": "rccl_ep_mpi",
+      "enabled": true
+    },
+    {
+      "name": "RCCL EP MPI Tests (Two Nodes)",
+      "description": "The rccl_ep internode round trip on two nodes of four ranks",
+      "config": "rccl_ep_mpi_two_nodes",
       "enabled": true
     },
     {
@@ -5755,6 +5898,12 @@
       "name": "Unit Tests - Fixtures (Debug)",
       "description": "Non-MPI unit tests accessing internal symbols (Debug only)",
       "config": "unit_tests_fixtures_debug",
+      "enabled": true
+    },
+    {
+      "name": "Symmetric Work Boundaries",
+      "description": "Grouped symmetric collectives on one gfx950 node with eight ranks, one MPI launch per case.",
+      "config": "symmetric_work_boundaries",
       "enabled": true
     },
     {
@@ -6161,15 +6310,15 @@
     },
     {
       "name": "Multi-Segment - Stress (nightly)",
-      "description": "Disabled queue-oversubscribe and boundary stress. Enable for a nightly run.",
+      "description": "Queue-oversubscribe and boundary stress.",
       "config": "multisegment_stress_nightly",
-      "enabled": false
+      "enabled": true
     },
     {
       "name": "Multi-Segment - Hybrid RMA stress (nightly)",
-      "description": "Disabled 8-rank hybrid IGet stress. Enable for a nightly run.",
+      "description": "8-rank hybrid IGet stress.",
       "config": "multisegment_hybrid_stress_nightly",
-      "enabled": false
+      "enabled": true
     }
   ]
 }
