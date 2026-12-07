@@ -354,8 +354,9 @@ void NullDevice::fillDeviceInfo(const Pal::DeviceProperties& palProp,
     localRAM = heaps[Pal::GpuHeapLocal].physicalSize + heaps[Pal::GpuHeapInvisible].physicalSize;
   }
 
-  info_.globalMemSize_ = (static_cast<uint64_t>(std::min(GPU_MAX_HEAP_SIZE, 100u)) *
-                          static_cast<uint64_t>(localRAM) / 100u);
+  dedicatedCapacity_ = (static_cast<uint64_t>(std::min(GPU_MAX_HEAP_SIZE, 100u)) *
+                        static_cast<uint64_t>(localRAM) / 100u);
+  info_.globalMemSize_ = dedicatedCapacity_;
 
   const uint64_t gartSize = static_cast<uint64_t>(heaps[Pal::GpuHeapGartUswc].logicalSize);
 
@@ -2029,6 +2030,29 @@ bool Device::unbindExternalDevice(uint flags, void* const pDevice[], void* pCont
       LogWarning("Failed glDissociate()");
       return false;
     }
+  }
+  return true;
+}
+
+bool Device::canAllocateBacking(uint64_t size, bool host) const {
+  size_t freeMemory[2] = {};
+  if (!PAL_ADMISSION_CHECK || !amd::IS_HIP || !settings().apuSystem_ ||
+      !settings().alwaysResident_ || !heapInitComplete_ || !globalFreeMemory(freeMemory)) {
+    return true;
+  }
+  uint64_t available = static_cast<uint64_t>(freeMemory[0]) * Ki;
+  if (host) {
+    const uint64_t local = allocedMem[Pal::GpuHeapLocal] + allocedMem[Pal::GpuHeapInvisible];
+    const uint64_t dedicatedFree = (dedicatedCapacity_ > local) ? dedicatedCapacity_ - local : 0;
+    available = (available > dedicatedFree) ? available - dedicatedFree : 0;
+    const uint64_t cache = resourceCache().cacheSize();
+    available = (available > cache) ? available - cache : 0;
+  }
+  if (size > available) {
+    LogPrintfError("%s backing admission: %llu bytes exceed available %llu bytes",
+                   host ? "Host" : "Device", static_cast<unsigned long long>(size),
+                   static_cast<unsigned long long>(available));
+    return false;
   }
   return true;
 }

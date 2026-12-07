@@ -45,6 +45,9 @@ Pal::Result GpuMemoryReference::MakeResident() const {
 // ================================================================================================
 GpuMemoryReference* GpuMemoryReference::Create(const Device& dev,
                                                const Pal::GpuMemoryCreateInfo& createInfo) {
+  if (!createInfo.flags.virtualAlloc && !createInfo.flags.sdiExternal) {
+    if (!dev.canAllocateBacking(createInfo.size)) return nullptr;
+  }
   Pal::Result result;
   size_t gpuMemSize = dev.iDev()->GetGpuMemorySize(createInfo, &result);
   if (result != Pal::Result::Success) {
@@ -79,6 +82,7 @@ GpuMemoryReference* GpuMemoryReference::Create(const Device& dev,
 // ================================================================================================
 GpuMemoryReference* GpuMemoryReference::Create(const Device& dev,
                                                const Pal::PinnedGpuMemoryCreateInfo& createInfo) {
+  if (!dev.canAllocateBacking(createInfo.size)) return nullptr;
   Pal::Result result;
   size_t gpuMemSize = dev.iDev()->GetPinnedGpuMemorySize(createInfo, &result);
   if (result != Pal::Result::Success) {
@@ -105,6 +109,7 @@ GpuMemoryReference* GpuMemoryReference::Create(const Device& dev,
 // ================================================================================================
 GpuMemoryReference* GpuMemoryReference::Create(const Device& dev,
                                                const Pal::SvmGpuMemoryCreateInfo& createInfo) {
+  if (!dev.canAllocateBacking(createInfo.size)) return nullptr;
   Pal::Result result;
   size_t gpuMemSize = dev.iDev()->GetSvmGpuMemorySize(createInfo, &result);
   if (result != Pal::Result::Success) {
@@ -1237,6 +1242,8 @@ bool Resource::CreatePinned(CreateParams* params) {
 
 // ================================================================================================
 bool Resource::CreateSvm(CreateParams* params, Pal::gpusize svmPtr) {
+  const bool hostAllocation = amd::IS_HIP && params != nullptr && params->owner_ != nullptr &&
+      (params->owner_->getMemFlags() & CL_MEM_SVM_FINE_GRAIN_BUFFER) != 0;
   const bool isFineGrain = (memoryType() == RemoteUSWC) || (memoryType() == Remote);
   size_t allocSize = amd::alignUp(desc().width_ * elementSize_, MaxGpuAlignment);
   if (isFineGrain) {
@@ -1258,6 +1265,9 @@ bool Resource::CreateSvm(CreateParams* params, Pal::gpusize svmPtr) {
                                                     createInfo.pReservedGpuVaOwner, &subOffset_);
     }
     if (memRef_ == nullptr) {
+      if (hostAllocation && !dev().canAllocateBacking(createInfo.size, true)) {
+        return false;
+      }
       memRef_ = GpuMemoryReference::Create(dev(), createInfo);
     }
   } else {
@@ -1278,6 +1288,9 @@ bool Resource::CreateSvm(CreateParams* params, Pal::gpusize svmPtr) {
     if (memRef_ == nullptr) {
       createInfo.alignment = dev().properties().gpuMemoryProperties.fragmentSize;
       createInfo.size = amd::alignUp(createInfo.size, createInfo.alignment);
+      if (hostAllocation && !dev().canAllocateBacking(createInfo.size, true)) {
+        return false;
+      }
       memRef_ = GpuMemoryReference::Create(dev(), createInfo);
     }
   }
@@ -2212,6 +2225,9 @@ bool FineMemorySubAllocator::CreateChunk(const Pal::IGpuMemory* reserved_va) {
     //set interprocess for IPC memory support
     createInfo.flags.interprocess = 1;
   }
+  if (!device_->canAllocateBacking(createInfo.size, true)) {
+    return false;
+  }
   GpuMemoryReference* mem_ref = GpuMemoryReference::Create(*device_, createInfo);
   if ((mem_ref != nullptr) && InitAllocator(mem_ref)) {
     // Workaround: some chunk memory are not guaranteed to be resident during initial allocation.
@@ -2235,6 +2251,9 @@ bool FineUncachedMemorySubAllocator::CreateChunk(const Pal::IGpuMemory* reserved
   if (amd::IS_HIP && PAL_HIP_IPC_FLAG) {
     //set interprocess for IPC memory support
     createInfo.flags.interprocess = 1;
+  }
+  if (!device_->canAllocateBacking(createInfo.size, true)) {
+    return false;
   }
   GpuMemoryReference* mem_ref = GpuMemoryReference::Create(*device_, createInfo);
   if ((mem_ref != nullptr) && InitAllocator(mem_ref)) {
