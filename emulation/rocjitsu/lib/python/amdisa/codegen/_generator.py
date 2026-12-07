@@ -7458,7 +7458,7 @@ class CodeGenerator:
             ):
                 rj_arith_body = handler(ctx)
                 if rj_arith_body is not None:
-                    return RjArithBody(rj_arith_body)
+                    return rj_arith_body if isinstance(rj_arith_body, RjArithBody) else RjArithBody(rj_arith_body)
 
         from amdisa.codegen.execute.scalar_state import gen_scalar_state
 
@@ -15133,6 +15133,11 @@ class CodeGenerator:
                             _modifier_markers.append('inst_.src0 == amdgpu::SRC_SDWA')
                         _modifier_marker_condition = ' || '.join(_modifier_markers)
                         assert bool(_modifier_marker_condition) == _has_dpp_encoding
+                        # The native handler consumes the encoded DPP fields and original
+                        # operands. Only SDWA still needs the generic source staging below.
+                        native_dpp = body.native_dpp if _rj_arith_arithmetic else ''
+                        if native_dpp:
+                            _supports_dpp_encoding = _supports_dpp8 = False
                         _modern_dpp_sources = False
                         _secondary_mask_dst_name = next(
                             (
@@ -15981,15 +15986,27 @@ class CodeGenerator:
                                     f'{_ordinary_local_execute_body}\n'
                                     '}'
                                 )
-                                modifier_exec_impl = cgen.Line(
-                                    f'RJ_NOINLINE void {inst.fmt_name}::execute_modifier_impl'
-                                    f'(amdgpu::Wavefront &wf) {{\n'
+                                modifier_body = (
                                     f'{_dpp_preamble}'
                                     f'{_result_commit_setup}'
                                     f'{_local_execute_body}\n'
                                     f'{_dpp_observation_restore}'
                                     f'{_dpp_cleanup}'
-                                    f'{_sdwa_postamble}}}'
+                                    f'{_sdwa_postamble}'
+                                )
+                                if native_dpp:
+                                    if _has_sdwa_encoding:
+                                        modifier_body = (
+                                            '  if (inst_.src0 != amdgpu::SRC_SDWA) {\n'
+                                            + textwrap.indent(native_dpp, '  ')
+                                            + '    return;\n  }\n'
+                                            + modifier_body
+                                        )
+                                    else:
+                                        modifier_body = native_dpp
+                                modifier_exec_impl = cgen.Line(
+                                    f'RJ_NOINLINE void {inst.fmt_name}::execute_modifier_impl'
+                                    f'(amdgpu::Wavefront &wf) {{\n{modifier_body}}}'
                                 )
                             else:
                                 exec_impl = cgen.Line(

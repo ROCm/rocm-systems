@@ -823,29 +823,35 @@ inline void execute_mixed_fma(Wavefront &wave, FloatTernaryWave32Function wave32
 }
 
 // Convert A to a byte, insert it at the per-lane position B in the preserved
-// word C, and write a full D word. These conversions ignore guest MODE.
+// word C. Only A is permuted by DPP. The library applies guest FP32 rounding.
 // Snapshot every source before committing D or optional exception causes.
 inline void execute_byte_pack(Wavefront &wave, FloatTernaryWave32Function wave32,
                               FloatTernaryWave64Function wave64, uint64_t flags, uint64_t modifiers,
                               const Operand &destination, const Operand &value,
-                              const Operand &selector, const Operand &preserved) {
-  const uint64_t exec_mask = wave.exec() & wave.vgpr_write_mask();
+                              const Operand &selector, const Operand &preserved,
+                              const NativeDpp *route = nullptr) {
+  const uint64_t eligible = route ? route->write_mask : wave.exec();
+  const uint64_t stores = eligible & wave.vgpr_write_mask();
   if (!wave.exec()) {
     return;
   }
   RegisterAccess registers(wave);
-  VectorInput32 a(registers, wave, value, wave.exec());
-  VectorInput32 b(registers, wave, selector, wave.exec());
-  VectorInput32 c(registers, wave, preserved, wave.exec());
+  VectorInput32 a(registers, wave, value, route ? route->source_mask : wave.exec());
+  VectorInput32 b(registers, wave, selector, eligible);
+  VectorInput32 c(registers, wave, preserved, eligible);
+  if (route) {
+    modifiers |= route->descriptor;
+  }
   uint32_t causes = 0;
   const bool success = write_vector32_result(
-      wave, registers, destination, exec_mask, [&](uint32_t *const *d, uint64_t write_mask) {
-        uint32_t *state = &causes;
+      wave, registers, destination, stores,
+      [&](uint32_t *const *d, uint64_t write_mask) {
+        const uint64_t exec = route ? wave.exec() : write_mask;
         return wave.wf_size() == 32
-                   ? wave32(flags, uint32_t(write_mask), modifiers, d, &a.data, &b.data, &c.data,
-                            state)
-                   : wave64(flags, write_mask, modifiers, d, &a.data, &b.data, &c.data, state);
-      });
+                   ? wave32(flags, uint32_t(exec), modifiers, d, &a.data, &b.data, &c.data, &causes)
+                   : wave64(flags, exec, modifiers, d, &a.data, &b.data, &c.data, &causes);
+      },
+      !route || stores == eligible);
   if (success) {
     wave.set_trapsts(wave.trapsts() | causes);
     wave.raise_alu_causes(causes);

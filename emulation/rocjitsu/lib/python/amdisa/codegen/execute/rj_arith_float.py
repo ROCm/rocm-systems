@@ -530,6 +530,9 @@ FLOAT_NAMES = (
 
 class RjArithBody(str):
     """An emitted body whose arithmetic and SIMD dispatch belong to rj-arith."""
+    native_dpp: str = ''
+    native_dpp_complete: bool = False
+
 
 
 def gen_pseudo_scalar(ctx: ExecuteContext) -> str | None:
@@ -2332,12 +2335,18 @@ def gen_bit_pack(ctx: ExecuteContext) -> str | None:
     lines += ['  const uint64_t modifiers = ' + ' | '.join(terms) + ';']
     helper = 'execute_float_pack' if half else 'execute_byte_pack'
     operands = ', '.join(dst + src) + (', /*half_sources=*/true' if half else '')
-    lines += [
+    call = [
         f'  amdgpu::arith::{helper}(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
-        f'      flags, modifiers,',
-        f'      {operands});',
+        '      flags, modifiers,',
     ]
-    return '\n'.join(lines)
+    body = RjArithBody('\n'.join([*lines, *call, f'      {operands});']))
+    if not half and arch in ('rdna3', 'rdna3_5', 'rdna4'):
+        body.native_dpp_complete = True
+        body.native_dpp = '\n'.join([
+            *lines, '  const auto route = amdgpu::arith::decode_native_dpp(*this, wf);',
+            *call, f'      {operands}, &route);', '',
+        ])
+    return body
 
 
 def gen_float_binary64(ctx: ExecuteContext) -> str | None:

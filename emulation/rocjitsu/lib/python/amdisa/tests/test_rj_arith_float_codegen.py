@@ -1176,6 +1176,11 @@ def test_bit_pack_input_layouts_and_state_policy(arch):
         half = name == 'V_PACK_B32_F16'
         sources = ['a', 'b'] if half else ['a', 'b', 'c']
         body = gen_bit_pack(context(arch, name, ['d'], sources, is_vop3=True))
+        routed = not half and arch in ('rdna3', 'rdna3_5', 'rdna4')
+        assert body.native_dpp_complete == routed
+        assert ('decode_native_dpp(*this, wf)' in body.native_dpp) == routed
+        if routed:
+            assert 'd, a, b, c, &route' in body.native_dpp
         assert_routes_to(body, 'rj_arith_' + name.lower(), CONVERSION_SUFFIX[arch])
         assert 'arithmetic_flags()' in body
         assert 'arithmetic_reports_fp_status' not in body
