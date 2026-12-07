@@ -222,6 +222,25 @@ TEST(GetFieldIdFromNameTest, NamesNullInvalid) {
               ::testing::ExitedWithCode(0), "");
 }
 
+// The name that field_id_string() returns, such as "GPU_TEMP", gives the field back; only
+// the enum name, such as "RDC_FI_GPU_TEMP", did.
+TEST(GetFieldIdFromNameTest, TakesTheNamesOfFieldIdString) {
+  int fields = 0;
+  for (uint32_t id = 1; id < 16384; id++) {  // rdc_field_t's values: every field is below 16384
+    const rdc_field_t field = static_cast<rdc_field_t>(id);
+    const std::string name = field_id_string(field);
+    if (name == "INVALID") {
+      continue;  // no such field
+    }
+    fields++;
+    EXPECT_EQ(get_field_id_from_name(name.c_str()), field) << name;
+  }
+  EXPECT_GT(fields, 200);
+  EXPECT_EQ(get_field_id_from_name("GPU_TEMP"), RDC_FI_GPU_TEMP);
+  EXPECT_EQ(get_field_id_from_name("RDC_FI_GPU_TEMP"), RDC_FI_GPU_TEMP);
+  EXPECT_EQ(get_field_id_from_name("gpu_temp"), RDC_FI_INVALID);
+}
+
 // A max_keep_age of NaN made the cache drop every sample of the field, also for later watches.
 TEST(FieldWatchTest, RefusesAMaxKeepAgeThatIsNotAFiniteNumberOfSecondsOrMore) {
   for (const double age :

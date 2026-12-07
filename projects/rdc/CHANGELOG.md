@@ -173,6 +173,8 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 - `field_id_string()` returns `INVALID` for a field ID that RDC does not know, for example one that a newer `rdcd` reports. It read past the end of RDC's field table, which could crash the program.
 
+- `get_field_id_from_name()` accepts the field names that `field_id_string()` returns, such as `GPU_TEMP`, as well as enum names such as `RDC_FI_GPU_TEMP`. It accepted only the enum names.
+
 - Log lines that several threads write at the same time no longer run into each other.
 
 - `rdc_group_gpu_create()` with `RDC_GROUP_DEFAULT` fails, and creates no group, when it cannot add one of the GPUs. It returned success with that GPU missing, or failed and left the group behind.

@@ -489,6 +489,12 @@ rdc_field_t get_field_id_from_name(const char* name) {
   if (amd::rdc::get_field_id_from_name(name, &value)) {
     return value;
   }
+  // The name that field_id_string() returns, such as "GPU_TEMP" for RDC_FI_GPU_TEMP.
+  for (const auto& field : amd::rdc::get_field_id_description_from_id()) {
+    if (field.second.label == name) {
+      return static_cast<rdc_field_t>(field.first);
+    }
+  }
   return RDC_FI_INVALID;
 }
 

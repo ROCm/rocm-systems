@@ -1692,7 +1692,8 @@ const char* field_id_string(rdc_field_t field_id);
  *
  *  @details return the field id from field name.
  *
- *  @param[in] name The field name.
+ *  @param[in] name The field name: its enum name, such as "RDC_FI_GPU_TEMP", or the
+ *  name that field_id_string() returns, such as "GPU_TEMP".
  *
  *  @retval return RDC_FI_INVALID if the field name is NULL or invalid.
  */
