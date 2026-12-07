@@ -92,7 +92,7 @@ inline void removeFromUnorderedList(std::vector<EventId> &list, EventId eventId)
 /// Status of a memory event in the race detection lifecycle.
 enum class EventStatus {
   ACTIVE,        // Pending; in flight.
-  WAVE_COMPLETE, // Owning-wave wait passed; retained until retirement if needed.
+  WAVE_COMPLETE, // Owning-wave wait passed; LDS evidence is retained for peer waves.
   RETIRED        // Fully retired; no longer referenced.
 };
 

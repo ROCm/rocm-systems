@@ -9,7 +9,22 @@
 
 #include <gtest/gtest.h>
 
+#if defined(__x86_64__) || defined(_M_X64)
 #include <cpuid.h>
+#endif
+#include <dirent.h>
+#include <limits.h>
+#include <unistd.h>
+
+#if defined(__x86_64__) || defined(_M_X64)
+#define NCCL_HOST_ARCH "x86_64"
+#elif defined(__PPC64__) || defined(__ppc64__) || defined(__powerpc64__)
+#define NCCL_HOST_ARCH "ppc64"
+#elif defined(__aarch64__)
+#define NCCL_HOST_ARCH "arm64"
+#else
+#define NCCL_HOST_ARCH "unknown"
+#endif
 
 #include <map>
 #include <string>
@@ -344,6 +359,15 @@ TEST_F(XmlMicrotest, FuseXml_MergesEqualNodesAndAppendsTheRest) {
   EXPECT_EQ(5, xml_->maxIndex);
 }
 
+// NCCL v2.32.6-1: fusing into an empty XML too small for the source returns the overflow instead of success.
+TEST_F(XmlMicrotest, FuseXml_IntoEmptyXmlTooSmallFails) {
+  XmlPtr src = MustParseXml(XgmiSystem(2));
+  XmlPtr small = NewXml(3);
+
+  EXPECT_EQ(ncclInternalError, ncclTopoFuseXml(small.get(), src.get()));
+  EXPECT_TRUE(Logged("too many XML nodes (max 3)"));
+}
+
 TEST_F(XmlMicrotest, FindNode_NeedsTheSameNameTypeAndEveryAttribute) {
   ASSERT_EQ(ncclSuccess, Parse("<system version=\"2\"><cpu numaid=\"0\" arch=\"x\"/><cpu numaid=\"1\"/></system>"));
   XmlPtr src = MustParseXml("<system version=\"2\"><cpu numaid=\"0\" arch=\"y\"/><cpu numaid=\"1\"></cpu>"
@@ -392,6 +416,35 @@ TEST_F(XmlMicrotest, GetXmlGraphFromFile_WrongVersionIsInvalidUsage) {
   EXPECT_EQ(ncclInvalidUsage, ncclTopoGetXmlGraphFromFile(file.path(), xml_.get()));
 
   EXPECT_TRUE(Logged("XML Graph has wrong version 2, 1 needed"));
+}
+
+// Number of this process's descriptors open on `path`.
+int OpenFdsOn(const char* path) {
+  char target[PATH_MAX];
+  if (realpath(path, target) == nullptr) return -1;
+  int n = 0;
+  DIR* dir = opendir("/proc/self/fd");
+  if (dir == nullptr) return -1;
+  while (struct dirent* e = readdir(dir)) {
+    char link[PATH_MAX];
+    std::string fdPath = std::string("/proc/self/fd/") + e->d_name;
+    ssize_t len = readlink(fdPath.c_str(), link, sizeof(link) - 1);
+    if (len > 0 && std::string(link, len) == target) n++;
+  }
+  closedir(dir);
+  return n;
+}
+
+// NCCL 2.32.6 (3aaf66f3d40, a63cbabbb99): a file that fails to parse is closed before the error returns.
+TEST_F(XmlMicrotest, GetXmlFromFile_ParseFailureClosesTheFile) {
+  TempFile topo("<system version=\"2\"><cpu>");
+  TempFile graph("<graphs version=\"1\"><graph");
+  ASSERT_EQ(0, OpenFdsOn(topo.path()));
+
+  EXPECT_EQ(ncclInternalError, ncclTopoGetXmlFromFile(topo.path(), xml_.get(), 1));
+  EXPECT_EQ(0, OpenFdsOn(topo.path()));
+  EXPECT_NE(ncclSuccess, ncclTopoGetXmlGraphFromFile(graph.path(), xml_.get()));
+  EXPECT_EQ(0, OpenFdsOn(graph.path()));
 }
 
 // --- Trimming
@@ -735,6 +788,7 @@ TEST_F(XmlMicrotest, CheckBDFFormat_NeedsTwelveHexCharsWithSeparators) {
 
 // --- Autodetection: CPU and sysfs
 
+#if defined(__x86_64__) || defined(_M_X64)
 struct CpuId {
   std::string vendor;
   int family;
@@ -755,6 +809,7 @@ CpuId HostCpuId() {
   if (family == 15) family += (eax >> 20) & 0xff;
   return {vendor, family, model};
 }
+#endif // defined(__x86_64__) || defined(_M_X64)
 
 class XmlSysfsMicrotest : public XmlMicrotest {
  protected:
@@ -791,16 +846,18 @@ TEST_F(XmlSysfsMicrotest, GetXmlFromCpu_FillsAffinityArchAndCpuid) {
   ncclXmlNode* cpu = Add(system_, "cpu", {{"numaid", "3"}});
   g_numaCpumap[3] = "0000ffff";
   g_numaCpuOffset = 64;
-  CpuId host = HostCpuId();
 
   ASSERT_EQ(ncclSuccess, ncclTopoGetXmlFromCpu(cpu, xml_.get()));
 
   EXPECT_EQ("0000ffff", Attr(cpu, "affinity"));
   EXPECT_EQ("64", Attr(cpu, "affinity_offset"));
-  EXPECT_EQ("x86_64", Attr(cpu, "arch"));
+  EXPECT_EQ(NCCL_HOST_ARCH, Attr(cpu, "arch"));
+#if defined(__x86_64__) || defined(_M_X64)
+  CpuId host = HostCpuId();
   EXPECT_EQ(host.vendor, Attr(cpu, "vendor"));
   EXPECT_EQ(std::to_string(host.family), Attr(cpu, "familyid"));
   EXPECT_EQ(std::to_string(host.model), Attr(cpu, "modelid"));
+#endif  // defined(__x86_64__) || defined(_M_X64)
 }
 
 TEST_F(XmlSysfsMicrotest, GetXmlFromCpu_KeepsWhatTheTopologyFileProvides) {
@@ -940,7 +997,7 @@ TEST_F(XmlSysfsMicrotest, GetXmlFromSys_NoSysfsAttachesToTheUnknownCpu) {
   ASSERT_NE(nullptr, cpu);
   EXPECT_EQ(cpu, b->parent);
   EXPECT_EQ("-1", Attr(cpu, "numaid"));
-  EXPECT_EQ("x86_64", Attr(cpu, "arch"));
+  EXPECT_EQ(NCCL_HOST_ARCH, Attr(cpu, "arch"));
   ASSERT_EQ(2, cpu->nSubs);
   EXPECT_EQ(a, cpu->subs[0]);  // ordered by bus id, not by arrival
   EXPECT_EQ(b, cpu->subs[1]);
@@ -1022,7 +1079,7 @@ TEST_F(XmlSysfsMicrotest, GetXmlFromSys_ExistingParentIsFilledInTurn) {
   ASSERT_EQ(ncclSuccess, ncclTopoGetXmlFromSys(pci, xml_.get()));
   ASSERT_EQ(ncclSuccess, ncclTopoGetXmlFromSys(orphan, xml_.get()));
 
-  EXPECT_EQ("x86_64", Attr(cpu, "arch"));
+  EXPECT_EQ(NCCL_HOST_ARCH, Attr(cpu, "arch"));
   EXPECT_EQ(system_, orphan->parent);
 }
 

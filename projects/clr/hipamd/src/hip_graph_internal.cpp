@@ -3531,12 +3531,22 @@ hipError_t Graph::RunOneNode(Node node) {
       // assumption does not hold.  Always treat them as cross-stream deps.
       if (depNode->stream_id_ != node->stream_id_ ||
           depNode->GetType() == hipGraphNodeTypeGraph) {
-        // If there is no wait node on the stream, then assign one
-        if ((wait_order_[depNode->stream_id_] == nullptr) ||
-            // If another node executed on the same stream, then use the latest launch only,
-            // since the same stream has in-order run
-            (wait_order_[depNode->stream_id_]->launch_id_ < depNode->launch_id_)) {
-          wait_order_[depNode->stream_id_] = depNode;
+        // Wait only on the latest launch per stream, since the stream runs in order. Each edge
+        // holds a reference on its dependency's commands, so release the one of the dependency
+        // dropped here (the queue keeps its own). E.g. C depends on A and B, both on stream 0
+        // with B launched later: C waits on B and releases A's reference for the A->C edge.
+        Node& kept = wait_order_[depNode->stream_id_];
+        if (kept == nullptr) {
+          kept = depNode;
+        } else {
+          Node dropped = depNode;
+          if (kept->launch_id_ < depNode->launch_id_) {
+            dropped = kept;
+            kept = depNode;
+          }
+          for (auto command : dropped->GetCommands()) {
+            command->release();
+          }
         }
       } else {
         // Release nodes that were enqueued on the same stream, since they are not included in the
@@ -3630,7 +3640,15 @@ hipError_t Graph::RunOneNode(Node node) {
   }
   if (node->GetEdges().size() == 0) {
     // Add a leaf node into the list for a wait.
-    // Always use the last node, since it's the latest for the particular queue
+    // Always use the last node, since it's the latest for the particular queue.
+    // RunNodes() releases only the last leaf per stream, so release the extra reference of
+    // the leaf replaced here. leafs_ holds only leaves of this launch: RunNodes() clears it
+    // before running the nodes and empties each slot once it releases that leaf.
+    if (leafs_[node->stream_id_] != nullptr) {
+      for (auto command : leafs_[node->stream_id_]->GetCommands()) {
+        command->release();
+      }
+    }
     leafs_[node->stream_id_] = node;
     // An extra retain is needed for the leaves in order to be able to later enqueue a marker
     // on the app stream that has these commands in the waitlist.
@@ -3709,6 +3727,8 @@ hipError_t Graph::RunNodes(int32_t base_stream, const std::vector<hip::Stream*>*
           command->release();
         }
       }
+      // Released here or after the end marker below; empty the slot so it is not released twice.
+      leafs_[i] = nullptr;
     }
   }
   // Wait for leafs in the graph's app stream

@@ -220,10 +220,10 @@ TEST(ConversionCvtPkRtzF16F32W64Gfx11, SdwaOutput) {
       const int error = rj_arith_v_cvt_pk_rtz_f16_f32_w64(
           cpu | semantics | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS, ~0ULL,
           RJ_ARITH_CVT_SDWA | RJ_ARITH_ALU_OMOD_HALF, regs.v + 2, regs.v, regs.v + 1, &status);
-      if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+      if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
         EXPECT_EQ(error, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
         regs.expect_preserved(before, 0, 0);
-      } else if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+      } else if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
         EXPECT_EQ(error, RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
         regs.expect_preserved(before, 0, 0);
       } else {

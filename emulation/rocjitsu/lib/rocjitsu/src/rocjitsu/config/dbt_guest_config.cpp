@@ -6,6 +6,7 @@
 #include "rocjitsu/vm/amdgpu/pci/gpu_generation_registry.h"
 
 #include "rocjitsu/config/config_common.h"
+#include "rocjitsu/config/json_fields.h"
 #include "rocjitsu/kmd/linux/rpc.h"
 
 #include "embedded_schema.h"
@@ -19,6 +20,7 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <unistd.h>
 #include <utility>
 #include <vector>
@@ -49,6 +51,15 @@ util::FailureOr<DbtSiliconRevision> silicon_revision_from_fb(fb::DbtSiliconRevis
     return DbtSiliconRevision::Gfx1250B0;
   }
   return emit_error.emit() << "dbt_guest silicon revision is invalid";
+}
+
+util::FailureOr<std::string>
+json_without_dbt_strict_ignored_top_level_fields(std::string_view json,
+                                                 util::DiagnosticEmitter emit_error) {
+  // The DBT strict pass catches misspelled dbt_guest keys before handoff. The
+  // plugin loader owns its top-level policy fields, so they bypass only this
+  // DBT-specific validation and are still parsed by the plugin layer.
+  return json_without_top_level_fields(json, kPluginOwnedTopLevelFields, emit_error);
 }
 
 util::Result validate_guest_device_geometry(const KfdDeviceConfig &device,
@@ -192,8 +203,11 @@ load_dbt_guest_config_from_file(const std::string &path, util::DiagnosticEmitter
   // Simulation configs remain forward-compatible with unknown fields, but a
   // DBT guest block selects execution behavior and must reject misspelled keys
   // instead of silently falling back to the hardware backend.
+  auto strict_json = json_without_dbt_strict_ignored_top_level_fields(json.value(), emit_error);
+  if (strict_json.failed())
+    return util::Result::failure();
   return with_parsed_simulation_config_json(
-      json.value(), rocjitsu::kEmbeddedSchema, emit_error,
+      strict_json.value(), rocjitsu::kEmbeddedSchema, emit_error,
       [emit_error](const fb::SimulationConfig *config) {
         return dbt_guest_from_fb(config->dbt_guest(), emit_error);
       },

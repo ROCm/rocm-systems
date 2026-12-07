@@ -686,7 +686,7 @@ public:
 
   bool observes_register_hazards() const { return observes_register_hazards_; }
 
-  bool observes_register_hazards(const amdgpu::Wavefront &wf) const {
+  [[gnu::cold]] RJ_NOINLINE bool observes_register_hazards(const amdgpu::Wavefront &wf) const {
     if (!observes_register_hazards_) {
       return false;
     }

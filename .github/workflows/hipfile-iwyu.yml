@@ -31,7 +31,7 @@ permissions:
 jobs:
   iwyu:
     name: include-what-you-use (advisory)
-    runs-on: [ubuntu-24.04]
+    runs-on: [ubuntu-26.04]
     steps:
       - name: Set AIS CI container name
         # On non-pull_request triggering workflows, AIS_PR_NUMBER may be empty.
@@ -98,8 +98,8 @@ jobs:
         # with its own, older clang, so the build leaves out the warning flags
         # when IWYU is on (see hipfile_set_compiler_flags()).
         #
-        # No -Werror: the build workflow checks for warnings, and this job is
-        # only about IWYU.
+        # HIPFILE_WERROR is off: the build workflow checks for warnings, and
+        # this job is only about IWYU.
         run: |
           docker exec \
             -t \

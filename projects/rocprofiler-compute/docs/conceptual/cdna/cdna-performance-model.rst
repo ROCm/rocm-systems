@@ -19,7 +19,7 @@ including:
 
 .. note::
 
-  * For AMD Ryzen™ / RDNA™ APUs (e.g. gfx115x/RDNA3.5), see :doc:`RDNA3 <../rdna/rdna-performance-model>`.
+  * For RDNA3.5 and RDNA4, see :doc:`RDNA3-RDNA4 <../rdna/rdna-performance-model>`.
 
   * For top-level metrics details on CDNA and RDNA architecture, see :doc:`../performance-model`.
 
@@ -34,7 +34,7 @@ The table provides key details and support available for the different CDNA arch
   :widths: 30 30 30 30 30
 
   +-----------------+-----------+---------------------------------+-------------------------------------+-------------------------+
-  |Architecture     |CDNA       |CDNA 2                           |CDNA 3                               |CDNA 4                   |
+  |Architecture     |CDNA       |CDNA2                            |CDNA3                                |CDNA4                    |
   +=================+===========+=================================+=====================================+=========================+
   |Chip packaging   |Single Die |Up to two graphics Compute Dies  |One logical processor with dozen     |Similar to CDNA3,        |
   |                 |           |(GCDs) into single package.      |chiplets, configurable with partition|Multi-Die chiplet, but   |
@@ -181,7 +181,7 @@ to use ROCm Compute Profiler to optimize your code.
    where the exact product at hand is not relevant. For product details, see `AMD Instinct GPUs <https://www.amd.com/en/products/accelerators/instinct.html>`_.
 
    For a comparison of AMD Instinct GPU specifications, refer to
-   :doc:`Hardware specifications <rocm:reference/gpu-arch-specs>`.
+   :doc:`Hardware specifications <rocm:reference/gpu-specs>`.
 
 Hardware blocks
 ================
