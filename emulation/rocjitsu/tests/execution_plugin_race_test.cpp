@@ -3639,9 +3639,11 @@ TEST_F(ClusterLoadRaceTest, TwoWavesOfOneWorkgroupRequestingIsAWaw) {
                   /*wave=*/1, /*lane=*/0);
 }
 
-// A pair of async loads may write LDS out of order (CDNA5 ISA 10.8), and a
-// cluster load is an async load with a mask, so a wave's second cluster load
-// to the same bytes is a WAW until s_wait_asynccnt completes the first.
+// Cluster loads are kept in order with other loads on their counter (CDNA5
+// ISA 10.7). The detector reads that as the order of completion, which async
+// loads also keep while a pair of them may write LDS out of order (10.8). So,
+// as a conservative rule, a wave's second cluster load to the same bytes is a
+// WAW until s_wait_asynccnt completes the first.
 TEST_F(ClusterLoadRaceTest, SameWaveClusterLoadsToTheSameBytes) {
   EXPECT_EQ(cluster_load(wave(0, 0), kBothRanks), "");
   expect_one_race(cluster_load(wave(0, 0), kBothRanks), kWaw, "write", /*workgroup=*/0, kTile,

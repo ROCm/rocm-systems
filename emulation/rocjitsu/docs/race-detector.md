@@ -397,7 +397,12 @@ LDS writes for those checks.
 
   One wave per workgroup is expected to make the request. When two waves of
   a workgroup both do, to the same bytes, that is an LDS write/write conflict
-  like any other, reported when `lds_waw` is enabled.
+  like any other, reported when `lds_waw` is enabled. Two cluster loads from
+  one wave to the same bytes are reported too, until `s_wait_asynccnt`
+  completes the first. That is a conservative rule: cluster loads are kept in
+  order with other loads on their counter (10.7), which the detector reads as
+  the order of completion, the order async loads keep while a pair of them
+  may still write LDS out of order (10.8).
 
 Detection is at byte granularity: D16 (half-register) loads only flag races on
 the affected bytes, and LDS races are tracked per byte.
