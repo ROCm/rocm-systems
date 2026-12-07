@@ -12294,7 +12294,7 @@ TEST(ArithBridgeTest, DualCommitsBothSlotsFpCauses) {
   EXPECT_EQ(fixture.wave->trapsts(), 0x2dU);
 }
 
-TEST(ArithBridgeTest, DualSecondSlotRejectionCommitsNeitherResultNorState) {
+TEST(ArithBridgeTest, DualDx9SecondSlotCommitsItsResultAndOverflow) {
   for (bool rdna3 : {false, true}) {
     ArithmeticPolicy policy{};
     policy.semantics = ArithmeticSemantics::BitExactStrictWithFpStatus;
@@ -12302,27 +12302,55 @@ TEST(ArithBridgeTest, DualSecondSlotRejectionCommitsNeitherResultNorState) {
     fixture.wave->set_mode_raw(0xf0);
     fixture.wave->set_exec(0xffffffff);
     fixture.wave->set_trapsts(0x20);
-    // MOV succeeds on gfx11; gfx12 MUL can report overflow/inexact.
-    // The DX9 MUL slot remains unqualified for explicit status.
+    // X is MOV on RDNA3 and MUL on RDNA4. Y is DX9 MUL on both.
     const std::array<uint32_t, 2> words = {(0x32U << 26) | ((rdna3 ? 8U : 3U) << 22) | (7U << 17) |
                                                (1U << 9) | 256U,
                                            (6U << 24) | (3U << 17) | (3U << 9) | 258U};
     for (unsigned lane = 0; lane < 32; ++lane) {
       fixture.cu->write_vgpr(fixture.base(), lane, 0x7f7fffff);
       fixture.cu->write_vgpr(fixture.base() + 1, lane, 0x40000000);
+      fixture.cu->write_vgpr(fixture.base() + 2, lane, 0x7f7fffff);
+      fixture.cu->write_vgpr(fixture.base() + 3, lane, 0x40000000);
     }
     auto instruction = fixture.decoder->decode_window(words);
     ASSERT_TRUE(instruction.succeeded());
     fixture.recorder->writes.clear();
-    EXPECT_FALSE(
+    ASSERT_TRUE(
         fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).succeeded());
-    EXPECT_TRUE(fixture.recorder->writes.empty());
+    EXPECT_EQ(fixture.recorder->writes.size(), 2u);
     for (unsigned lane = 0; lane < 32; ++lane) {
-      EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 6, lane), 0x3c003c00U);
-      EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 7, lane), 0x3c003c00U);
+      EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 6, lane), rdna3 ? 0x7f7fffffu : 0x7f800000u);
+      EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 7, lane), 0x7f800000u);
     }
-    EXPECT_EQ(fixture.wave->trapsts(), 0x20U);
-    EXPECT_EQ(fixture.wave->pending_alu_causes(), 0U);
+    EXPECT_EQ(fixture.wave->trapsts(), 0x28U);
+    EXPECT_EQ(fixture.wave->pending_alu_causes(), 0x28U);
+  }
+}
+
+TEST(ArithBridgeTest, Cdna5DualSecondSlotRejectionCommitsNeitherResultNorState) {
+  // A qualified MOV in X, followed by either a control MOV or an unsupported status MUL in Y.
+  for (bool multiply : {false, true}) {
+    BridgeFixture f(rocjitsu::IsaFamily::Cdna5, 32,
+                    ArithmeticPolicy{ArithmeticSemantics::BitExactStrictWithFpStatus});
+    f.wave->set_exec(1);
+    f.wave->set_mode_raw(0xf0);
+    f.wave->set_trapsts(0x20);
+    f.cu->write_vgpr(f.base(), 0, 0x3f800000);
+    f.cu->write_vgpr(f.base() + 2, 0, 0x7f7fffff);
+    f.cu->write_vgpr(f.base() + 3, 0, 0x40000000);
+    const std::array<uint32_t, 3> words = {0xcf000000U | (8U << 18) | ((multiply ? 3u : 8u) << 12) |
+                                               256U,
+                                           258U | (3U << 24), 6U | (9U << 24)};
+    auto inst = f.decoder->decode_window(words);
+    ASSERT_TRUE(inst.succeeded());
+    ASSERT_EQ(inst.value()->flags() & INVALID_VOPD_OPERANDS, 0U);
+    f.recorder->writes.clear();
+    EXPECT_EQ(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded(), !multiply);
+    EXPECT_EQ(f.recorder->writes.size(), multiply ? 0u : 2u);
+    EXPECT_EQ(f.cu->read_vgpr(f.base() + 6, 0), multiply ? 0x3c003c00U : 0x3f800000U);
+    EXPECT_EQ(f.cu->read_vgpr(f.base() + 9, 0), multiply ? 0x3c003c00U : 0x7f7fffffU);
+    EXPECT_EQ(f.wave->trapsts(), 0x20U);
+    EXPECT_EQ(f.wave->pending_alu_causes(), 0U);
   }
 }
 
