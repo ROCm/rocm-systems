@@ -57,12 +57,10 @@ class RcclEpArgumentConfigTest(unittest.TestCase):
         self.assertEqual(suite["num_gpus"], 8)
         self.assertEqual(suite["env_variables"]["NCCL_CUMEM_ENABLE"], "1")
         self.assertEqual(suite["timeout"], 180)
+        self.assertEqual(len(suite["tests"]), 1)
         self.assertEqual(
-            [test["test_filter"] for test in suite["tests"]],
-            [
-                "RcclEpDispatchCombineTest.CreateRejectsOutOfRangeArguments",
-                "RcclEpDispatchCombineTest.DispatchOutputsMatchHostRouting",
-            ],
+            suite["tests"][0]["test_filter"],
+            "RcclEpDispatchCombineTest.CreateRejectsOutOfRangeArguments",
         )
         enabled = [
             entry
@@ -71,9 +69,7 @@ class RcclEpArgumentConfigTest(unittest.TestCase):
         ]
         self.assertEqual(len(enabled), 1)
         source = (_RCCL / "test/RcclEpDispatchCombineMPITests.cpp").read_text(encoding="utf-8")
-        for test in suite["tests"]:
-            name = test["test_filter"].split(".", 1)[1]
-            self.assertIn(f"TEST_F(RcclEpDispatchCombineTest, {name})", source)
+        self.assertIn("TEST_F(RcclEpDispatchCombineTest, CreateRejectsOutOfRangeArguments)", source)
 
 
 if __name__ == "__main__":
