@@ -95,10 +95,51 @@ cache handles, names, callback order and public attributes remain frontend polic
 Generations with no selected GPU use host pages for ordinary signals and
 system-pool signal batches, including waits and asynchronous callbacks.
 
+When the GPU reports `HSA_AMD_AGENT_INFO_PCIE_STORES_NEED_FLUSH`, host
+copies and fills to known GPU mappings read back the last byte before
+reporting completion. This requires a readable CPU alias. For a write-only
+local mapping, synchronous copies and fills try GPU access. An asynchronous
+copy needs a GPU route or a readable host destination. If neither route is
+available, the operation fails before writing. Caller-owned ordinary host
+pointers and locked host memory receive no extra read. GPU consumers still
+need the acquire operation required by their memory protocol.
+
 The CMake build stages `libhsa-runtime64.so.1` with `ROCR_1` symbol versions.
 Its `libamdf.so` alias exports AMDF from the same image. The two ABIs have
 separate frontend lifecycles and rocddi sessions; process-lifetime KFD context
 resources are shared by rocddi. HSA calls do not route through AMDF.
+
+## Loader host-address queries
+
+The [AMD loader extension](../../api-headers/include/hsa/hsa_ven_amd_loader.h)
+lets an application supply the destination of a code object with
+`hsa_ven_amd_loader_executable_load_agent_code_object_at_address`. The
+application keeps the range mapped, writable and executable by the GPU until
+the executable is destroyed. The loader copies the relocated image there at
+freeze. It does not change the mapping's permissions or unmap it on destruction.
+If freeze fails and the runtime cannot confirm that GPU access has stopped,
+the application must keep the mapping until native teardown completes.
+
+`hsa_ven_amd_loader_query_host_address` accepts an address inside a loaded
+image. For a loader-owned image it returns the corresponding CPU address.
+For a caller-owned image it checks the current HSA memory registrations and
+CPU read permissions. If a readable alias is known, the result points to the
+same storage at the requested byte offset. This includes CPU-visible VRAM.
+When the CPU and GPU addresses coincide, the query returns the input address.
+
+If libhsa cannot establish CPU read access, the query succeeds with a pointer
+into the retained, relocated image. This includes device-only VRAM, write-only
+CPU mappings and unregistered ranges, even if an unregistered range happens
+to be readable on the CPU. The snapshot contains the bytes prepared for freeze
+and never reflects later writes. The status code does not distinguish a
+snapshot from a live alias. In these cases libhsa cannot guarantee the address
+or content equivalence specified by the extension.
+
+For live inspection of mutable globals, use a destination with a readable
+mapping known to HSA. For HSA virtual memory, grant a CPU agent read access
+with `hsa_amd_vmem_set_access`. Freeze the executable and synchronize with any
+writers before reading. Keep the executable, mapping and read permission live
+while using the returned pointer. Query again after a permission change.
 
 ## Debugger and trap ownership
 

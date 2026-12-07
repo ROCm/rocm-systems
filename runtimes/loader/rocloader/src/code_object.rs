@@ -459,7 +459,7 @@ pub struct Symbol {
     pub segment: VariableSegment,
     /// Alignment, saturated to the HSA ABI field width.
     pub alignment: u32,
-    /// HSA const-query value derived from the section write flag as in `ROCr`.
+    /// Whether the variable is defined in read-only storage.
     pub is_const: bool,
     /// Kernel argument segment size.
     pub kernarg_size: u32,
@@ -517,15 +517,6 @@ fn split_symbol_name(full_name: &str) -> (&str, &str) {
     })
 }
 
-fn variable_metadata(section_flags: u64) -> (VariableSegment, bool) {
-    let segment = if section_flags & SECTION_FLAG_AMDGPU_HSA_READONLY != 0 {
-        VariableSegment::Readonly
-    } else {
-        VariableSegment::Global
-    };
-    (segment, section_flags & SECTION_FLAG_WRITE != 0)
-}
-
 /// Interprets AMD HSA symbols from the first available preferred ELF table.
 ///
 /// # Errors
@@ -564,7 +555,6 @@ fn parse_symbols(
         let is_definition = symbol.section_index != SYMBOL_UNDEFINED
             && symbol.section_index != SYMBOL_COMMON
             && symbol.symbol_type != SYMBOL_TYPE_COMMON;
-        let (segment, is_const) = variable_metadata(symbol.section_flags);
         if kind == SymbolKind::Kernel
             && (symbol.symbol_type == crate::elf::constants::SYMBOL_TYPE_AMDGPU_HSA_KERNEL
                 || (is_definition && symbol.kernel_descriptor.is_none()))
@@ -601,9 +591,18 @@ fn parse_symbols(
             } else {
                 VariableAllocation::Program
             },
-            segment,
+            segment: if symbol.section_flags & SECTION_FLAG_AMDGPU_HSA_READONLY != 0 {
+                VariableSegment::Readonly
+            } else {
+                VariableSegment::Global
+            },
             alignment: u32::try_from(symbol.alignment).unwrap_or(0),
-            is_const,
+            // Declarations and symbols without a defining section have no
+            // storage permissions from which to infer constness.
+            is_const: kind == SymbolKind::Variable
+                && is_definition
+                && usize::from(symbol.section_index) < layout.section_count
+                && symbol.section_flags & SECTION_FLAG_WRITE == 0,
             kernarg_size,
             kernarg_alignment: 16,
             group_size,
@@ -745,19 +744,6 @@ mod tests {
                 .unwrap()
                 .validate_target(target(10, 3, 0))
                 .is_err()
-        );
-    }
-
-    #[test]
-    fn variable_metadata_interprets_section_flags() {
-        assert_eq!(variable_metadata(0), (VariableSegment::Global, false));
-        assert_eq!(
-            variable_metadata(SECTION_FLAG_WRITE),
-            (VariableSegment::Global, true)
-        );
-        assert_eq!(
-            variable_metadata(SECTION_FLAG_AMDGPU_HSA_READONLY),
-            (VariableSegment::Readonly, false)
         );
     }
 }

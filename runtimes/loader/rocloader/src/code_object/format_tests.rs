@@ -38,7 +38,42 @@ fn parses_gfx1201_code_object_metadata_and_symbols() {
     assert_eq!(variable.allocation, VariableAllocation::Agent);
     assert_eq!(variable.segment, VariableSegment::Global);
     assert_eq!(variable.alignment, 8);
-    assert!(variable.is_const);
+    assert!(!variable.is_const);
+}
+
+#[test]
+fn only_defined_variables_in_nonwritable_sections_are_constant() {
+    // Modern ELF .data has SHF_ALLOC | SHF_WRITE and .rodata has SHF_ALLOC.
+    // Segment selection is independent of the section write permission.
+    const ALLOC: u64 = 2;
+    for (section, flags, segment, is_const) in [
+        (
+            4,
+            ALLOC | SECTION_FLAG_WRITE,
+            VariableSegment::Global,
+            false,
+        ),
+        (4, ALLOC, VariableSegment::Global, true),
+        (
+            4,
+            ALLOC | SECTION_FLAG_AMDGPU_HSA_READONLY,
+            VariableSegment::Readonly,
+            true,
+        ),
+        (SYMBOL_UNDEFINED, 0, VariableSegment::Global, false),
+        (SYMBOL_COMMON, 0, VariableSegment::Global, false),
+        (SYMBOL_ABSOLUTE, 0, VariableSegment::Global, false),
+    ] {
+        let mut bytes = gfx1201_code_object();
+        write_u64(&mut bytes, 64 + 4 * 64 + 8, flags);
+        write_u16(&mut bytes, 448 + 2 * 24 + 6, section);
+        let symbols = CodeObject::parse(&bytes)
+            .unwrap()
+            .symbols(SymbolTableOrder::RegularFirst)
+            .unwrap();
+        assert_eq!(symbols[1].segment, segment);
+        assert_eq!(symbols[1].is_const, is_const);
+    }
 }
 
 #[test]
