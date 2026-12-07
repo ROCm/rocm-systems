@@ -788,6 +788,37 @@ TEST(ArithBridgeTest, FloatBinaryPreservesAliasedInputsModifiersAndMasks) {
   }
 }
 
+TEST(ArithBridgeTest, LegacyDx9ZeroProductSeparatesNanInfinityAndDenorm) {
+  using Family = rocjitsu::IsaFamily;
+  for (auto arch : {Family::Rdna1, Family::Rdna2, Family::Rdna3, Family::Rdna3_5, Family::Rdna4}) {
+    const bool gfx10 = arch == Family::Rdna1 || arch == Family::Rdna2;
+    for (auto semantics :
+         {ArithmeticSemantics::Compatibility, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+      BridgeFixture f(arch, 64, ArithmeticPolicy{semantics});
+      f.wave->set_mode_raw(arch == Family::Rdna4 ? 0xf0 : 0x2f0);
+      f.wave->set_exec(1ULL << 63);
+      const auto opcode = gfx10 ? rdna2::kVMulLegacyF32Vop3 : rdna3::kVMulDx9ZeroF32Vop3;
+      const auto words = gfx10 ? rdna2::build_vop3(opcode, {.vdst = 1, .src0 = 256, .src1 = 257})
+                               : rdna3::build_vop3(opcode, {.vdst = 1, .src0 = 256, .src1 = 257});
+      auto inst = f.decoder->decode_window(words);
+      ASSERT_TRUE(inst.succeeded());
+      struct Case {
+        uint32_t rhs, state;
+      };
+      for (auto [rhs, state] : {Case{1, 0x42}, Case{0x7f800123, 0x41}, Case{0x7f800000, 0x40}}) {
+        f.wave->set_trapsts(0x40);
+        f.cu->write_vgpr(f.base(), 63, 0);
+        f.cu->write_vgpr(f.base() + 1, 63, rhs);
+        f.cu->write_vgpr(f.base() + 1, 0, 0x7f800123);
+        ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded());
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 1, 63), 0u);
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 1, 0), 0x7f800123u);
+        EXPECT_EQ(f.wave->trapsts(), state);
+      }
+    }
+  }
+}
+
 TEST(ArithBridgeTest, DecodedFmaFormsPreserveAccumulatorLiteralOrderAndMasks) {
   for (bool rdna3 : {false, true}) {
     for (uint32_t lanes : {32u, 64u}) {
@@ -19499,21 +19530,23 @@ TEST(ArithBridgeTest, OlderLegacyMultiplyAndDx9Fma) {
             fixture.cu->write_vgpr(fixture.base() + 2, lane,
                                    (exec_mask >> lane) & 1 ? accumulator : 0xdeadbeefU);
           }
-          // A tiny exact product rounds to minimum normal before Legacy MUL flushes;
-          // DX9 FMA instead flushes the tiny fused result before rounding.
+          // Ordinary Radeon DX9 flushes this tiny product. CDNA and SDWA retain separate models.
           fixture.cu->write_vgpr(fixture.base(), 9, 0x3f7fffffU);
           fixture.cu->write_vgpr(fixture.base() + 1, 9, 0x00800000U);
           auto inst = fixture.decoder->decode_window(c.words);
           ASSERT_TRUE(inst.succeeded());
           ASSERT_FALSE(fixture.cu->execute_instruction(inst.value().get(), *fixture.wave).failed());
-          EXPECT_EQ(fixture.wave->trapsts(), 0x10U);
-          const bool dx9_rdna3 = c.arch == rocjitsu::IsaFamily::Rdna3_5;
+          const bool rdna_mul =
+              !c.fma && (c.words[0] & 0x1ff) != amdgpu::SRC_SDWA &&
+              (c.arch == rocjitsu::IsaFamily::Rdna1 || c.arch == rocjitsu::IsaFamily::Rdna2 ||
+               c.arch == rocjitsu::IsaFamily::Rdna3_5);
+          EXPECT_EQ(fixture.wave->trapsts(), rdna_mul ? 0x31U : 0x10U);
           for (uint32_t lane = 0; lane < lanes; ++lane) {
             const uint32_t expected =
                 !((exec_mask >> lane) & 1) ? 0xdeadbeefU
-                : lane == 7 ? ((c.fma || dx9_rdna3) && !ieee ? 0x7f812345U : 0x7fc12345U)
+                : lane == 7 ? ((c.fma || rdna_mul) && !ieee ? 0x7f812345U : 0x7fc12345U)
                 : lane == 8 ? (c.fma ? 0x3f000000U : 0U)
-                : lane == 9 ? (c.fma || dx9_rdna3 ? 0U : 0x00800000U)
+                : lane == 9 ? (c.fma || rdna_mul ? 0U : 0x00800000U)
                             : (c.fma ? 0x3fc00002U : 0x3f800002U) + uint32_t(upward);
             EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 2, lane), expected) << lane;
           }

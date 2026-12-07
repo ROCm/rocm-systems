@@ -26,6 +26,7 @@ namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE {
 // modifier suppresses only UNDERFLOW and INEXACT, and OVERFLOW is then raised when the
 // product overflows before or after scaling; INVALID and INPUT_DENORM describe the operands
 // and survive it. Finite FP32 products fit exactly in the FP64 intermediate.
+template <bool Dx9Zero = false>
 inline uint32_t mul_exceptions_f32(uint32_t a, uint32_t b, uint64_t flags, uint32_t modifiers) {
   if (modifiers & RJ_ARITH_ALU_CLAMP) {
     return 0;
@@ -59,7 +60,7 @@ inline uint32_t mul_exceptions_f32(uint32_t a, uint32_t b, uint64_t flags, uint3
     causes = RJ_ARITH_EXCEPTION_INPUT_DENORM;
   }
   if ((!ma && mb == 0x7f800000U) || (!mb && ma == 0x7f800000U)) {
-    return causes | RJ_ARITH_EXCEPTION_INVALID;
+    return Dx9Zero ? causes : causes | RJ_ARITH_EXCEPTION_INVALID;
   }
   if (ma >= 0x7f800000U || mb >= 0x7f800000U || !ma || !mb) {
     return causes;

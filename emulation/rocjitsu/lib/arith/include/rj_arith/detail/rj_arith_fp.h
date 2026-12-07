@@ -586,6 +586,21 @@ int rj_arith_v_fma_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t in
                                  const uint32_t *const *b, const uint32_t *const *c,
                                  uint32_t *excp_flag_user);
 
+// Ordinary RDNA legacy/DX9-zero FP32 operations. DX9 MUL reports invalid for
+// selected signaling NaNs but zero (including a flushed input) times infinity
+// is a valid zero product. DX9 FMA/FMAC preserves all incoming FP exception bits.
+int rj_arith_v_mul_dx9_zero_f32_w32_gfx11(uint64_t flags, uint32_t exec_mask, uint64_t mode,
+                                          uint32_t *const *d, const uint32_t *const *a,
+                                          const uint32_t *const *b, uint32_t *trapsts);
+int rj_arith_v_mul_dx9_zero_f32_w32_gfx1201(uint64_t flags, uint32_t exec_mask, uint64_t mode,
+                                            uint32_t *const *d, const uint32_t *const *a,
+                                            const uint32_t *const *b, uint32_t *excp_flag_user);
+int rj_arith_v_mul_dx9_zero_f32_w64_gfx11(uint64_t flags, uint64_t exec_mask, uint64_t mode,
+                                          uint32_t *const *d, const uint32_t *const *a,
+                                          const uint32_t *const *b, uint32_t *trapsts);
+int rj_arith_v_mul_dx9_zero_f32_w64_gfx1201(uint64_t flags, uint64_t exec_mask, uint64_t mode,
+                                            uint32_t *const *d, const uint32_t *const *a,
+                                            const uint32_t *const *b, uint32_t *excp_flag_user);
 // DX9 FMA: one VGPR per operand, all ALU source/output modifiers; exact guest rounding.
 // Flush source/result subnormals. If either modified factor is signed zero,
 // add a positive-zero product to modified C before output scaling/CLAMP;

@@ -1199,8 +1199,8 @@ void VMulLegacyF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
       ((inst_.abs & 1) ? RJ_ARITH_ALU_ABS_A : 0u) | ((inst_.abs & 2) ? RJ_ARITH_ALU_ABS_B : 0u) |
       ((inst_.neg & 1) ? RJ_ARITH_ALU_NEG_A : 0u) | ((inst_.neg & 2) ? RJ_ARITH_ALU_NEG_B : 0u) |
       (uint64_t(inst_.omod) * RJ_ARITH_ALU_OMOD_2) | (inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u);
-  amdgpu::arith::execute_legacy_multiply32(*this, wf, rj_arith_v_mul_legacy_f32_w32,
-                                           rj_arith_v_mul_legacy_f32_w64,
+  amdgpu::arith::execute_legacy_multiply32(*this, wf, rj_arith_v_mul_dx9_zero_f32_w32_gfx11,
+                                           rj_arith_v_mul_dx9_zero_f32_w64_gfx11,
                                            wf.cu().arithmetic_flags(), modifiers, vdst, src0, src1);
 }
 

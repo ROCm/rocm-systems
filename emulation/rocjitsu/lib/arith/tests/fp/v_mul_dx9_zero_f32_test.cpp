@@ -255,3 +255,25 @@ TEST(FpMulDx9ZeroF32W64Gfx12, Arithmetic) {
 TEST(FpMulDx9ZeroF32W64Gfx11, Arithmetic) {
   check_instruction<64>(rj_arith_v_mul_dx9_zero_f32_w64);
 }
+
+TEST(RdnaDx9Multiply, ZeroProductRetainsSelectedOperandCauses) {
+  for (bool legacy : {false, true}) {
+    const auto op =
+        legacy ? rj_arith_v_mul_dx9_zero_f32_w64_gfx11 : rj_arith_v_mul_dx9_zero_f32_w64_gfx1201;
+    const uint64_t flags = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                           (legacy ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0);
+    struct Case {
+      uint32_t rhs, state;
+    };
+    for (auto [rhs, state] : {Case{1, 0x42}, Case{0x7f800123, 0x41}, Case{0x7f800000, 0x40}}) {
+      uint32_t lhs[64]{0x7f800123}, input[64]{};
+      input[63] = rhs;
+      const uint32_t *a = lhs, *b = input;
+      uint32_t *d = input;
+      uint32_t status = 0x40;
+      ASSERT_EQ(op(flags, 1ULL << 63, 0, &d, &a, &b, &status), RJ_ARITH_SUCCESS);
+      EXPECT_EQ(input[63], 0u);
+      EXPECT_EQ(status, state);
+    }
+  }
+}

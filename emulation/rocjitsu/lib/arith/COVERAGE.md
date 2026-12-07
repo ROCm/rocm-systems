@@ -512,6 +512,16 @@ OVERFLOW, UNDERFLOW and INEXACT under the guest rounding and denormal controls.
 Wave32 dual MUL uses the pair's incoming EXEC in either slot. The dual pair
 accumulates both slots' causes into the incoming EXCP_FLAG_USER.
 
+## Ordinary FP32 DX9-zero multiplication and FMA
+
+Gfx1010/gfx1036 legacy multiply and gfx1100/gfx1201 DX9-zero multiply
+return zero for zero times infinity or signaling NaN. The signaling NaN
+raises INVALID. A preserved subnormal opposite zero raises INPUT_DENORM.
+Range, OMOD, CLAMP and pre-gfx12 DX10 gates follow ordinary MUL. Captured
+legacy FMA/FMAC on gfx1036, DX9 FMA/FMAC on gfx1100 and DX9 FMA on
+gfx1201 preserve the seven FP exception bits. They use the existing
+status-preserving FMA ABI, including gfx115x under the gfx1100 VALU proxy.
+
 ## Ordinary FP32 binary arithmetic and DPP
 
 Ordinary FP32 ADD/SUB/SUBREV/MUL on gfx1010, gfx1036 and gfx1100 use the

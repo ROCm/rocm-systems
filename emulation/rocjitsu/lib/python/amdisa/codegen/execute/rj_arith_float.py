@@ -2630,8 +2630,8 @@ def gen_float_binary32(ctx: ExecuteContext) -> str | None:
         ]
         modifiers = 'modifiers'
     if older_legacy_mul:
-        return '\n'.join(
-            lines
+        return rdna_ordinary_arithmetic_body(
+            ctx, api, lines
             + [
                 f'  amdgpu::arith::execute_legacy_multiply32(*this, wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
                 f'      wf.cu().arithmetic_flags(), {modifiers}, {dst[0]}, {src[0]}, {src[1]});',
@@ -2671,7 +2671,7 @@ def gen_float_binary32(ctx: ExecuteContext) -> str | None:
         f'      {dst[0]}, {src[0]}, {src[1]},',
         f'      {controls});',
     ]
-    body = RjArithBody('\n'.join(lines))
+    body = RjArithBody(rdna_ordinary_arithmetic_body(ctx, api, lines))
     if arch.startswith('rdna') and mnemonic in ordinary:
         native = 'rj_arith_' + mnemonic.lower() + ('_gfx12' if arch == 'rdna4' else '_gfx10')
         body.native_dpp = (
@@ -2842,7 +2842,7 @@ def gen_float_fma32(ctx: ExecuteContext) -> str | None:
         f'      {dst[0]}, {", ".join(inputs)},',
         f'      {str(arch in OLDER_NATIVE_FMA or arch in ("rdna2", "rdna3", "rdna3_5", "cdna3", "cdna4")).lower()});',
     ]
-    return '\n'.join(lines)
+    return rdna_ordinary_arithmetic_body(ctx, api, lines)
 
 
 def gen_mixed_fma(ctx: ExecuteContext) -> str | None:
@@ -2963,16 +2963,23 @@ def rdna_ordinary_arithmetic_body(ctx: ExecuteContext, numeric_api: str, lines: 
     if arch not in ('rdna1', 'rdna2', 'rdna3', 'rdna3_5', 'rdna4') or mnemonic not in {
         'V_ADD_F16', 'V_SUB_F16', 'V_SUBREV_F16', 'V_MUL_F16', 'V_FMA_F16',
         'V_PK_ADD_F16', 'V_PK_MUL_F16', 'V_PK_FMA_F16', 'V_FRACT_F16', 'V_FRACT_F32',
+        'V_MUL_LEGACY_F32', 'V_MUL_DX9_ZERO_F32', *GFX10_LEGACY_FMA,
     }:
         return body
-    new_api = 'rj_arith_' + mnemonic.lower() + ('_gfx1201' if arch == 'rdna4' else '_gfx11')
+    if mnemonic in GFX10_LEGACY_FMA:
+        # These guard-only gfx10 bindings reuse the already status-preserving DX9 FMA ABI.
+        new_api = numeric_api
+    else:
+        native_name = 'v_mul_dx9_zero_f32' if mnemonic == 'V_MUL_LEGACY_F32' else mnemonic.lower()
+        new_api = 'rj_arith_' + native_name + ('_gfx1201' if arch == 'rdna4' else '_gfx11')
     routed = ctx.enc_name in ('ENC_VOP1', 'ENC_VOP2') or arch in ('rdna3', 'rdna3_5', 'rdna4')
     guard = '\n'.join(unqualified_half_guard())
     if guard in body:
         body = body.replace(guard, '  if (routed) {\n' + guard + '\n  }' if routed else '')
     for width in (32, 64):
         old, new = wave_api(numeric_api, width), wave_api(new_api, width)
-        body = body.replace(old, f'(routed ? {old} : {new})' if routed else new)
+        if old != new:
+            body = body.replace(old, f'(routed ? {old} : {new})' if routed else new)
     if routed:
         body = ('  const bool routed = inst_.src0 == amdgpu::SRC_DPP || '
                 'amdgpu::dpp::is_src_dpp8(inst_.src0) || inst_.src0 == amdgpu::SRC_SDWA;\n') + body
