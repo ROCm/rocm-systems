@@ -387,31 +387,16 @@ protected:
   /// does, and report whether it produced a race. A nonzero `cluster_mcast_mask`
   /// makes it a cluster load with that M0 multicast mask.
   bool dtl_write(int wave, uint32_t address, uint32_t cluster_mcast_mask = 0) {
-    waves[wave]->pc += 16;
-    const size_t previous = sink->str().size();
-    auto state = std::make_unique<VectorMemState>(GLOBAL_MEM);
-    state->elem_size = sizeof(uint32_t);
-    state->num_elems = 1;
-    state->is_load = true;
-    state->lds_dst = true;
-    state->lds_per_lane_addr = true;
-    state->wf_size = waves[wave]->wf_size();
-    state->exec_mask = 1;
-    state->lane_mask = 1;
-    state->per_lane_lds_addr[0] = address;
-    state->cluster_multicast = cluster_mcast_mask != 0;
-    state->cluster_mcast_mask = cluster_mcast_mask;
-    TestMemoryInstruction inst(std::move(state),
-                               {{WaitCounterType::ASYNCCNT, MemoryCompletionClass::ASYNC_LOAD}});
-    fixture.plugin_group_->onAmdgpuBeforeExecuteInstruction(waves[wave]->pc, inst, *waves[wave]);
-    fixture.plugin_group_->onAmdgpuMemoryAccessRouted({}, inst, *waves[wave]);
-    return sink->str().find("RACE ", previous) != std::string::npos;
+    return dtl_write_lanes(wave, std::array{address}, cluster_mcast_mask);
   }
 
   /// Issue a Direct-to-LDS write of one dword per lane, as an async load to
   /// LDS does, and report whether it produced a race. Lane i writes at
-  /// addresses[i]; kInvalidLdsAddress is a lane with no LDS destination.
-  bool dtl_write_lanes(int wave, std::span<const uint32_t> addresses) {
+  /// addresses[i]; kInvalidLdsAddress is a lane with no LDS destination. A
+  /// nonzero `cluster_mcast_mask` makes it a cluster load with that M0
+  /// multicast mask.
+  bool dtl_write_lanes(int wave, std::span<const uint32_t> addresses,
+                       uint32_t cluster_mcast_mask = 0) {
     waves[wave]->pc += 16;
     const size_t previous = sink->str().size();
     auto state = std::make_unique<VectorMemState>(GLOBAL_MEM);
@@ -425,9 +410,13 @@ protected:
     for (size_t lane = 0; lane < addresses.size(); ++lane) {
       state->per_lane_lds_addr[lane] = addresses[lane];
     }
-    const uint64_t lanes = (uint64_t{1} << addresses.size()) - 1;
+    // A shift by the width of the type is undefined, so 64 lanes is all ones.
+    const uint64_t lanes =
+        addresses.size() == 64 ? ~uint64_t{0} : (uint64_t{1} << addresses.size()) - 1;
     state->exec_mask = lanes;
     state->lane_mask = lanes;
+    state->cluster_multicast = cluster_mcast_mask != 0;
+    state->cluster_mcast_mask = cluster_mcast_mask;
     TestMemoryInstruction inst(std::move(state),
                                {{WaitCounterType::ASYNCCNT, MemoryCompletionClass::ASYNC_LOAD}});
     fixture.plugin_group_->onAmdgpuBeforeExecuteInstruction(waves[wave]->pc, inst, *waves[wave]);
@@ -3910,7 +3899,11 @@ protected:
   static constexpr uint64_t kSource = 0x10000;
   static constexpr uint8_t kUntouched = 0xaa;
 
-  void SetUp() override {
+  void SetUp() override { ASSERT_NO_FATAL_FAILURE(start_workgroup()); }
+
+  /// Build the simulator and the race plugin in `fixture`, dispatch one
+  /// workgroup of two waves and fill its LDS and the loads' source.
+  void start_workgroup() {
     ASSERT_NO_FATAL_FAILURE(fixture.initialize(2, GetParam().arch));
     PluginSinkConfig sink_config;
     sink = &sink_config.emplace<StringSink>();
@@ -3925,7 +3918,7 @@ protected:
     const uint32_t lds_base = cu.allocate_lds(kLdsBytes);
     uint64_t pc = 0x1000;
     for (Wavefront *&wave : waves) {
-      wave = cu.dispatch_wf(0, pc, 104, 256);
+      wave = cu.dispatch_wf(/*wg_id=*/0, pc, /*sgprs=*/104, /*vgprs=*/256);
       ASSERT_NE(wave, nullptr);
       pc += 0x1000;
       wave->set_exec(1);
@@ -3977,6 +3970,9 @@ protected:
       cu.write_sgpr(sgprs + 5, 0);
       cu.write_sgpr(sgprs + 6, 64);
       cu.write_sgpr(sgprs + 7, 4u | (7u << 12) | (4u << 15));
+      // SRSRC names the resource's first SGPR in units of four, so 1 is
+      // s[4:7], and SOFFSET 128 is the constant-zero scalar operand, as in
+      // the buffer tests of tests/buffer_lds_transfer_test.cpp.
       words = cdna4::build_mubuf(cdna4::kBufferLoadDwordMubuf,
                                  {.offen = 1, .lds = 1, .vaddr = 0, .srsrc = 1, .soffset = 128});
     } else {
@@ -4007,10 +4003,9 @@ protected:
   /// Discard the workgroup and its history and dispatch a new one, so one
   /// test can run several independent scenarios.
   void reset() {
-    TearDown();
     fixture = PluginFixture{};
     next_generation = 0;
-    SetUp();
+    ASSERT_NO_FATAL_FAILURE(start_workgroup());
   }
 
   /// The LDS bytes, as offsets into the workgroup's allocation, that the
