@@ -264,7 +264,7 @@ rdc_status_t rdc_diag_test_case_run(rdc_diag_test_cases_t test_case,
     DiagText info;
     for (uint32_t i = 0; i < gpu_count; i++) {
       const uint32_t entity = gpu_index[i];
-      if (callback != nullptr && callback->callback != nullptr && callback->cookie != nullptr) {
+      if (callback != nullptr && callback->callback != nullptr) {
         // The GPU is named by its entity id, as its result is; an exception from the caller's
         // callback is the check's failure, not this GPU's.
         std::string line = "ROCR test on GPU " + std::to_string(entity);
