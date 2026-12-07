@@ -5,6 +5,7 @@ Testing infrastructure for ROCm Communication Collectives Library (RCCL).
 ## Table of Contents
 - [Overview](#overview)
 - [Testing Frameworks](#testing-frameworks)
+- [LL Cleanup Coverage](#ll-cleanup-coverage)
 
 ---
 
@@ -26,3 +27,22 @@ Base class for multi-process distributed tests using MPI. Logging: environment-d
 
 📄 **[Full Documentation](common/MPITestFramework.md)**
 
+## LL Cleanup Coverage
+
+The normal LL cleanup boundary requires about 2^31 steps on one connection.
+Measure the runtime before scheduling a full wrap run. If it exceeds the test
+budget, configure a separate Debug test build with `-DBUILD_TESTS=ON` and
+`-DRCCL_TEST_LL_CLEANUP=ON`. This enables the existing `TEST_LL_CLEANUP` variant:
+the cleanup mask is `0x78` and the flag period is `0x100`. The option is off by
+default and rejects non-Debug builds or builds without tests.
+
+This changes the LL wire flags. Every rank must load the same test-only library.
+Never mix it with a normal RCCL build or deploy it for production. Keep its
+build, profiles, and coverage report separate from the ordinary coverage build.
+
+On two nodes with eight GPU ranks each, run `all_reduce_perf` against that
+library with `NCCL_ALGO=Ring NCCL_PROTO=LL` and
+`-d int8 -o sum -b 8 -e 8 -n 500 -w 0 -c 1 -g 1`. Require correct data, Ring/LL
+selection, a clean exit, and positive matching device counters for the cleanup
+write in `incSend` and cleanup-size publication in `waitSend`. A short-mask run
+does not prove that the normal 32-bit flag period was crossed.
