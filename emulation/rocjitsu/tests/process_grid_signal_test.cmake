@@ -38,7 +38,9 @@ file(
     WRITE "${_driver_script}"
     [=[
 #!/bin/sh
-"$RJ_EXECUTABLE" --profile mi350x --num-nodes 1 --nproc-per-node 2 --env "RJ_GRID_OUT=$RJ_GRID_OUT" -- /bin/sh "$RJ_RANK_SCRIPT" > "$RJ_GRID_OUT/launcher.out" 2> "$RJ_GRID_OUT/launcher.err" &
+"$RJ_EXECUTABLE" --profile mi350x --gpus-per-node 2 --num-nodes 1 \
+    --nproc-per-node 2 --env "RJ_GRID_OUT=$RJ_GRID_OUT" \
+    -- /bin/sh "$RJ_RANK_SCRIPT" > "$RJ_GRID_OUT/launcher.out" 2> "$RJ_GRID_OUT/launcher.err" &
 launcher=$!
 
 i=0
@@ -183,7 +185,7 @@ file(
     WRITE "${_adopted_driver_script}"
     [=[
 #!/bin/sh
-"$RJ_EXECUTABLE" --profile mi350x --num-nodes 1 --nproc-per-node 2 \
+"$RJ_EXECUTABLE" --profile mi350x --gpus-per-node 2 --num-nodes 1 --nproc-per-node 2 \
     --env "RJ_GRID_OUT=$RJ_GRID_OUT" \
     --env "RJ_WORKER_SCRIPT=$RJ_WORKER_SCRIPT" \
     --env "PYTHON_EXECUTABLE=$PYTHON_EXECUTABLE" \
@@ -274,6 +276,7 @@ def write(name, value):
 
 
 def worker(index):
+    signal.alarm(60)
     count = 0
 
     def handle_int(_signum, _frame):
@@ -291,6 +294,7 @@ def worker(index):
 
 
 def manager():
+    signal.alarm(60)
     os.setsid()
     signal.signal(signal.SIGINT, lambda _signum, _frame: sys.exit(0))
     write("manager-ready", os.getpid())
@@ -549,6 +553,8 @@ cmd = [
     os.environ["RJ_EXECUTABLE"],
     "--profile",
     "mi350x",
+    "--gpus-per-node",
+    "2",
     "--num-nodes",
     "1",
     "--nproc-per-node",
@@ -696,6 +702,8 @@ cmd = [
     os.environ["RJ_EXECUTABLE"],
     "--profile",
     "mi350x",
+    "--gpus-per-node",
+    "2",
     "--num-nodes",
     "1",
     "--nproc-per-node",
@@ -871,6 +879,8 @@ cmd = [
     os.environ["RJ_EXECUTABLE"],
     "--profile",
     "mi350x",
+    "--gpus-per-node",
+    "2",
     "--num-nodes",
     "1",
     "--nproc-per-node",

@@ -65,9 +65,9 @@ execute_process(
     COMMAND
         "${CMAKE_COMMAND}" -E env
         "ROCJITSU_RUNTIME_DIR=${TEST_RUNTIME_DIR}/peer-failure"
-        "${TEST_EXECUTABLE}" --profile mi350x --num-nodes 1 --nproc-per-node 2
-        --env "RJ_GRID_OUT=${TEST_OUTPUT_DIR}" -- "${PYTHON_EXECUTABLE}"
-        "${_rank_script}"
+        "${TEST_EXECUTABLE}" --profile mi350x --gpus-per-node 2 --num-nodes 1
+        --nproc-per-node 2 --env "RJ_GRID_OUT=${TEST_OUTPUT_DIR}" --
+        "${PYTHON_EXECUTABLE}" "${_rank_script}"
     RESULT_VARIABLE _result
     OUTPUT_VARIABLE _stdout
     ERROR_VARIABLE _stderr
@@ -158,9 +158,9 @@ execute_process(
     COMMAND
         "${CMAKE_COMMAND}" -E env
         "ROCJITSU_RUNTIME_DIR=${TEST_RUNTIME_DIR}/leader-exit"
-        "${TEST_EXECUTABLE}" --profile mi350x --num-nodes 1 --nproc-per-node 2
-        --env "RJ_GRID_OUT=${_leader_exit_dir}" -- "${PYTHON_EXECUTABLE}"
-        "${_leader_exit_script}"
+        "${TEST_EXECUTABLE}" --profile mi350x --gpus-per-node 2 --num-nodes 1
+        --nproc-per-node 2 --env "RJ_GRID_OUT=${_leader_exit_dir}" --
+        "${PYTHON_EXECUTABLE}" "${_leader_exit_script}"
     RESULT_VARIABLE _leader_result
     OUTPUT_VARIABLE _leader_stdout
     ERROR_VARIABLE _leader_stderr
@@ -309,9 +309,9 @@ execute_process(
     COMMAND
         "${CMAKE_COMMAND}" -E env
         "ROCJITSU_RUNTIME_DIR=${TEST_RUNTIME_DIR}/adopted-child"
-        "${TEST_EXECUTABLE}" --profile mi350x --num-nodes 1 --nproc-per-node 2
-        --env "RJ_GRID_OUT=${_adopted_child_dir}" -- "${PYTHON_EXECUTABLE}"
-        "${_adopted_child_script}"
+        "${TEST_EXECUTABLE}" --profile mi350x --gpus-per-node 2 --num-nodes 1
+        --nproc-per-node 2 --env "RJ_GRID_OUT=${_adopted_child_dir}" --
+        "${PYTHON_EXECUTABLE}" "${_adopted_child_script}"
     RESULT_VARIABLE _adopted_result
     OUTPUT_VARIABLE _adopted_stdout
     ERROR_VARIABLE _adopted_stderr
@@ -360,6 +360,8 @@ os.execv(
         os.environ["RJ_EXECUTABLE"],
         "--profile",
         "mi350x",
+        "--gpus-per-node",
+        "2",
         "--num-nodes",
         "1",
         "--nproc-per-node",

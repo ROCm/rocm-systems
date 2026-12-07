@@ -24,9 +24,9 @@ set(_child_script
     [=[
 case "$RANK/$LOCAL_RANK/$ROCJITSU_LOCAL_RANK/$ROCJITSU_NODE_RANK/$WORLD_SIZE/$MASTER_ADDR/$ROCJITSU_HEAD_ADDR/$NCCL_HOSTID" in
     0/0/0/0/4/127.0.0.1/127.0.0.1/rocjitsu-rank-0) ;;
-    1/0/1/0/4/127.0.0.1/127.0.0.1/rocjitsu-rank-1) ;;
+    1/1/1/0/4/127.0.0.1/127.0.0.1/rocjitsu-rank-1) ;;
     2/0/0/1/4/127.0.0.1/127.0.0.1/rocjitsu-rank-2) ;;
-    3/0/1/1/4/127.0.0.1/127.0.0.1/rocjitsu-rank-3) ;;
+    3/1/1/1/4/127.0.0.1/127.0.0.1/rocjitsu-rank-3) ;;
     *) exit 31 ;;
 esac
 if [ "$MASTER_PORT" != "$ROCJITSU_HEAD_PORT" ]; then
@@ -49,8 +49,8 @@ execute_process(
         "${CMAKE_COMMAND}" -E env --unset=NCCL_P2P_DISABLE
         --unset=NCCL_SHM_DISABLE --unset=NCCL_SOCKET_IFNAME
         "ROCJITSU_RUNTIME_DIR=${TEST_RUNTIME_DIR}" "${TEST_EXECUTABLE}"
-        --profile mi350x --num-nodes 2 "${TEST_NPROC_FLAG}" 2 --env
-        "RJ_GRID_OUT=${TEST_OUTPUT_DIR}" -- /bin/sh -c "${_child_script}"
+        --profile mi350x --gpus-per-node 2 --num-nodes 2 "${TEST_NPROC_FLAG}" 2
+        --env "RJ_GRID_OUT=${TEST_OUTPUT_DIR}" -- /bin/sh -c "${_child_script}"
     RESULT_VARIABLE _result
     OUTPUT_VARIABLE _stdout
     ERROR_VARIABLE _stderr
@@ -78,11 +78,11 @@ foreach(_rank RANGE 0 3)
     if(_rank EQUAL 0)
         set(_expected "0/0/0/0/4/rocjitsu-rank-0")
     elseif(_rank EQUAL 1)
-        set(_expected "1/0/1/0/4/rocjitsu-rank-1")
+        set(_expected "1/1/1/0/4/rocjitsu-rank-1")
     elseif(_rank EQUAL 2)
         set(_expected "2/0/0/1/4/rocjitsu-rank-2")
     else()
-        set(_expected "3/0/1/1/4/rocjitsu-rank-3")
+        set(_expected "3/1/1/1/4/rocjitsu-rank-3")
     endif()
     if(NOT _content STREQUAL _expected)
         message(
@@ -105,6 +105,49 @@ foreach(_rank RANGE 0 3)
         message(
             FATAL_ERROR
             "rank ${_rank} wrote rendezvous port ${_port}, expected ${_shared_port}"
+        )
+    endif()
+endforeach()
+
+set(_helper_dir "${TEST_OUTPUT_DIR}/successful-helper")
+file(MAKE_DIRECTORY "${_helper_dir}")
+set(_helper_script
+    [=[
+printf "%s\n" "$RANK" > >(sleep 0.5; cat > "$RJ_GRID_OUT/helper-$RANK")
+]=]
+)
+execute_process(
+    COMMAND
+        "${CMAKE_COMMAND}" -E env
+        "ROCJITSU_RUNTIME_DIR=${TEST_RUNTIME_DIR}/successful-helper"
+        "${TEST_EXECUTABLE}" --profile mi350x --gpus-per-node 2
+        "${TEST_NPROC_FLAG}" 2 --env "RJ_GRID_OUT=${_helper_dir}" --
+        /usr/bin/env bash -c "${_helper_script}"
+    RESULT_VARIABLE _helper_result
+    OUTPUT_VARIABLE _helper_stdout
+    ERROR_VARIABLE _helper_stderr
+    TIMEOUT 10
+)
+if(NOT _helper_result EQUAL 0)
+    message(
+        FATAL_ERROR
+        "successful helper launch failed with ${_helper_result}\nstdout:\n${_helper_stdout}\nstderr:\n${_helper_stderr}"
+    )
+endif()
+foreach(_rank RANGE 0 1)
+    set(_helper_file "${_helper_dir}/helper-${_rank}")
+    if(NOT EXISTS "${_helper_file}")
+        message(
+            FATAL_ERROR
+            "helper ${_rank} did not finish after successful rank exit"
+        )
+    endif()
+    file(READ "${_helper_file}" _helper_content)
+    string(STRIP "${_helper_content}" _helper_content)
+    if(NOT _helper_content STREQUAL "${_rank}")
+        message(
+            FATAL_ERROR
+            "helper ${_rank} wrote '${_helper_content}', expected '${_rank}'"
         )
     endif()
 endforeach()

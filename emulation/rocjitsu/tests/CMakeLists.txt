@@ -385,6 +385,22 @@ add_test(
         ${_rj_cli_failure_script}
 )
 add_test(
+    NAME RocjitsuProcessGridRejectsInsufficientVisibleGpus
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ARGS=--profile;mi350x;--nproc-per-node;2;--;/usr/bin/true"
+        "-DTEST_REGEX=process grid requires at least 2 visible GPUs" -P
+        ${_rj_cli_failure_script}
+)
+add_test(
+    NAME RocjitsuProcessGridRejectsHiddenVisibleGpus
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ARGS=--profile;mi350x;--gpus-per-node;2;--nproc-per-node;2;--env;HIP_VISIBLE_DEVICES=0;--;/usr/bin/true"
+        "-DTEST_REGEX=selected config exposes 1 after ROCm visibility filtering"
+        -P ${_rj_cli_failure_script}
+)
+add_test(
     NAME RocjitsuProcessGridRejectsAttach
     COMMAND
         ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
@@ -6444,8 +6460,9 @@ if(RJ_ENABLE_HIP_TESTS)
             COMMAND
                 ${CMAKE_COMMAND} -E env
                 ROCJITSU_RUNTIME_DIR=${CMAKE_CURRENT_BINARY_DIR}/runtime/RocjitsuProcessGridLocalRankDevice
-                $<TARGET_FILE:rocjitsu_bin> --profile mi350x --nproc-per-node 2
-                -- ${CMAKE_CURRENT_BINARY_DIR}/hip_local_rank_device_test
+                $<TARGET_FILE:rocjitsu_bin> --profile mi350x --gpus-per-node 2
+                --nproc-per-node 2 --
+                ${CMAKE_CURRENT_BINARY_DIR}/hip_local_rank_device_test
                 --gtest_filter=HipLocalRankDeviceTest.LocalRankNamesVisibleDevice
             ENVIRONMENT ${RJ_HIP_ASAN_ENV} ${RJ_HIP_TSAN_ENV}
             TIMEOUT 120

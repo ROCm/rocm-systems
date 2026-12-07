@@ -1220,8 +1220,8 @@ rocjitsu::FailureOr<bool> config_requires_execution_plugins(const std::string &c
   return rocjitsu::config::json_requires_execution_plugins(json.value(), emit_error);
 }
 
-rocjitsu::FailureOr<uint32_t> selected_gpu_count_from_config(const std::string &config_path,
-                                                             util::DiagnosticEmitter emit_error) {
+rocjitsu::FailureOr<std::vector<rocjitsu::launcher::VisibleGpu>>
+selected_gpus_from_config(const std::string &config_path, util::DiagnosticEmitter emit_error) {
   rocjitsu::FailureOr<std::string> json =
       rocjitsu::config::read_config_file(config_path, emit_error);
   if (json.failed())
@@ -1243,6 +1243,23 @@ rocjitsu::FailureOr<uint32_t> selected_gpu_count_from_config(const std::string &
     return util::Result::failure();
   rocjitsu::FailureOr<std::span<const rocjitsu::config::SystemGpuInstance>> gpus =
       graph.value().local_gpus(emit_error, local_node.value());
+  if (gpus.failed())
+    return util::Result::failure();
+
+  std::vector<rocjitsu::launcher::VisibleGpu> visible_gpus;
+  visible_gpus.reserve(gpus.value().size());
+  for (uint32_t ordinal = 0; ordinal < gpus.value().size(); ++ordinal) {
+    const auto &gpu = gpus.value()[ordinal];
+    visible_gpus.push_back(
+        {ordinal, gpu.device.gpu_id, gpu.device.gfx_target_version, gpu.device.unique_id});
+  }
+  return visible_gpus;
+}
+
+rocjitsu::FailureOr<uint32_t> selected_gpu_count_from_config(const std::string &config_path,
+                                                             util::DiagnosticEmitter emit_error) {
+  rocjitsu::FailureOr<std::vector<rocjitsu::launcher::VisibleGpu>> gpus =
+      selected_gpus_from_config(config_path, emit_error);
   if (gpus.failed())
     return util::Result::failure();
   return static_cast<uint32_t>(gpus.value().size());
@@ -1302,9 +1319,10 @@ void print_usage() {
          "                    supervisor, sets rank env, and cannot combine with --gdb.\n"
          "                    Each process gets RANK, LOCAL_RANK, WORLD_SIZE,\n"
          "                    MASTER_ADDR/PORT, ROCJITSU_* rank vars, and NCCL_HOSTID.\n"
-         "                    LOCAL_RANK names a HIP device ordinal inside that rank's\n"
-         "                    private simulator; ROCJITSU_LOCAL_RANK records its launch\n"
-         "                    slot within the local rank group.\n"
+         "                    LOCAL_RANK is the rank slot within its local group; rocjitsu\n"
+         "                    requires at least that many visible GPUs so the slot is also\n"
+         "                    a valid HIP device ordinal. ROCJITSU_LOCAL_RANK mirrors it\n"
+         "                    for rocjitsu-specific consumers.\n"
          "  --daemon         Run a daemon, optionally launching an application.\n"
          "  --attach <id_or_path>\n"
          "                    Attach to an existing daemon target: default, an ID under\n"
@@ -1960,15 +1978,28 @@ int main(int argc, char *argv[]) {
   }
 
   if (process_grid.requested && !dbt_guest_mode && !abs_config.empty()) {
-    rocjitsu::FailureOr<uint32_t> selected_gpu_count =
-        selected_gpu_count_from_config(abs_config, launch_config_diagnostic.emitter());
-    if (selected_gpu_count.failed()) {
+    rocjitsu::FailureOr<std::vector<rocjitsu::launcher::VisibleGpu>> selected_gpus =
+        selected_gpus_from_config(abs_config, launch_config_diagnostic.emitter());
+    if (selected_gpus.failed()) {
       std::cerr << std::format("rocjitsu: failed to parse config: {}\n",
                                launch_config_diagnostic.message());
       cleanup_runtime_files(invocation_runtime_dir);
       return 1;
     }
-    process_grid.gpus_per_rank = std::max<uint32_t>(1, selected_gpu_count.value());
+    const std::vector<rocjitsu::launcher::VisibleGpu> visible_gpus =
+        rocjitsu::launcher::effective_visible_gpus(
+            selected_gpus.value(),
+            launch_environment_value(launch_environment, "ROCR_VISIBLE_DEVICES"),
+            launch_environment_value(launch_environment, "HIP_VISIBLE_DEVICES"),
+            launch_environment_value(launch_environment, "CUDA_VISIBLE_DEVICES"));
+    if (visible_gpus.size() < process_grid.nproc_per_node) {
+      std::cerr << std::format(
+          "rocjitsu: process grid requires at least {} visible GPUs for --nproc-per-node {}; "
+          "selected config exposes {} after ROCm visibility filtering\n",
+          process_grid.nproc_per_node, process_grid.nproc_per_node, visible_gpus.size());
+      cleanup_runtime_files(invocation_runtime_dir);
+      return 1;
+    }
   }
 
   if (daemon_mode && !has_app)

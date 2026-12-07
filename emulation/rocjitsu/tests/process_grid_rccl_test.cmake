@@ -28,7 +28,8 @@ execute_process(
         "${CMAKE_COMMAND}" -E env "ROCJITSU_RUNTIME_DIR=${TEST_RUNTIME_DIR}"
         "RJ_RCCL_EXECUTABLE=${TEST_RCCL_EXECUTABLE}"
         "RJ_RCCL_SHARED_DIR=${TEST_SHARED_DIR}" "${TEST_EXECUTABLE}" --profile
-        mi350x --num-nodes 1 --nproc-per-node 2 -- /bin/sh -c "${_rank_command}"
+        mi350x --gpus-per-node 2 --num-nodes 1 --nproc-per-node 2 -- /bin/sh -c
+        "${_rank_command}"
     RESULT_VARIABLE _result
     OUTPUT_VARIABLE _stdout
     ERROR_VARIABLE _stderr
