@@ -31,7 +31,7 @@ static inline uint64_t rcclIbAdapterGuid(const char* ibdevPath, uint64_t systemG
   int n = snprintf(path, sizeof(path), "%s/device/driver", ibdevPath);
   if (n < 0 || static_cast<size_t>(n) >= sizeof(path)) return systemGuid;
   ssize_t len = readlink(path, driver, sizeof(driver) - 1);
-  if (len <= 0 || len == (ssize_t)sizeof(driver) - 1) return systemGuid;
+  if (len <= 0 || len == static_cast<ssize_t>(sizeof(driver)) - 1) return systemGuid;
   driver[len] = 0;
   const char* name = strrchr(driver, '/');
   return strcmp(name ? name + 1 : driver, "hfi1") == 0 ? nodeGuid : systemGuid;
