@@ -61,8 +61,13 @@ BounceStreamPool::~BounceStreamPool()
 void
 BounceStreamPool::clear()
 {
-    std::lock_guard<std::mutex> lock(mtx);
-    stream_rings.clear();
+    // Destroy the streams after mtx is released, so that I/O can get new
+    // streams in the meantime
+    std::map<int, StreamRing> old_rings;
+    {
+        std::lock_guard<std::mutex> lock(mtx);
+        old_rings.swap(stream_rings);
+    }
 }
 
 std::shared_ptr<BounceStream>

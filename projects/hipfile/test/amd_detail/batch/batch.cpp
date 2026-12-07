@@ -1109,4 +1109,23 @@ TEST_F(HipFileBatchContext, ClearCancelsOutstandingOperationsAndRemovesHandle)
     ASSERT_THROW(batch_map.get(handle), InvalidBatchHandle);
 }
 
+TEST_F(HipFileBatchContext, DetachRemovesHandleWithoutCancelingOperations)
+{
+    auto op = std::make_shared<StrictMock<MBatchOperation>>();
+    EXPECT_CALL(*op, markPending()).Times(1);
+    submitMockOperations({op});
+    hipFileBatchHandle_t handle = _context.get();
+
+    auto detached = batch_map.detach();
+
+    ASSERT_THROW(batch_map.get(handle), InvalidBatchHandle);
+    ASSERT_EQ(detached.size(), 1U);
+    ASSERT_EQ(detached.at(handle), _context);
+
+    // Cancel the detached context, as detach()'s caller does
+    EXPECT_CALL(*op, tryCancel()).Times(1);
+    expectTaskQueueFlushed(mock_task_group);
+    detached.at(handle)->cancelOperationsAndWait();
+}
+
 HIPFILE_WARN_NO_GLOBAL_CTOR_ON
