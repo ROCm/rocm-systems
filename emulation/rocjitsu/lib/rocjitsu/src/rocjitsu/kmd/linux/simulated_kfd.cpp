@@ -4538,22 +4538,11 @@ uint32_t SimulatedKfd::open_process(pid_t client_pid) {
   return pid;
 }
 
-LinuxKfd::PrimaryInvalidation SimulatedKfd::invalidate_primary_fd(int fd) {
-  if (fd < 0) {
-    return PrimaryInvalidation::kNotPrimary;
-  }
-  // Serialize with open()/open_process(), which hold process_mutex_ across fd
-  // creation and the returned-fd load, so this cannot clear fd_ mid-open.
+bool SimulatedKfd::invalidate_primary_fd(int fd) {
+  // Serialize with private eventfd creation in open()/open_process(). The
+  // bootstrap reference belongs to the VM even if this number is replaced.
   std::lock_guard<std::mutex> lk(process_mutex_);
-  int expected = fd;
-  // The local primary fd holds one counted open reference, so on a successful
-  // clear the caller must drop it (kClearedDropRef). Report kNotPrimary if a
-  // concurrent overwrite already cleared fd_, so the caller does not double
-  // release.
-  if (fd_.compare_exchange_strong(expected, -1, std::memory_order_acq_rel)) {
-    return PrimaryInvalidation::kClearedDropRef;
-  }
-  return PrimaryInvalidation::kNotPrimary;
+  return fd >= 0 && fd_.compare_exchange_strong(fd, -1, std::memory_order_acq_rel);
 }
 
 bool SimulatedKfd::retain_local_open() {

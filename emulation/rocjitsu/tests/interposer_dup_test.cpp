@@ -69,6 +69,7 @@ RJ_DIAGNOSTIC_POP
 #include <thread>
 #include <time.h>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -919,7 +920,7 @@ TEST(InterposerDupTest, DupKeepsKfdRoutingAfterPrimaryClose) {
 }
 
 TEST(InterposerDupTest, ProcMapsNamesRemoteKfdMarker) {
-  // The marker only exists on the remote path: RemoteDriver::open() creates it,
+  // The marker only exists on the remote path. RemoteDriver creates it,
   // and in local mode there is no RemoteDriver at all. $ROCJITSU_INVOCATION_DIR
   // is set for every rocjitsu-launched process regardless of backend, so gate on
   // the daemon socket actually being there instead -- otherwise this skips
@@ -936,12 +937,32 @@ TEST(InterposerDupTest, ProcMapsNamesRemoteKfdMarker) {
   int kfd = open_kfd();
   ASSERT_GE(kfd, 0);
 
-  std::ifstream maps("/proc/self/maps");
-  ASSERT_TRUE(maps.is_open());
-  std::string contents((std::istreambuf_iterator<char>(maps)), std::istreambuf_iterator<char>());
-  EXPECT_NE(contents.find("/dev/kfd"), std::string::npos);
-  EXPECT_EQ(contents.find("rocjitsu_remote_kfd"), std::string::npos);
+  auto has_marker = [] {
+    std::ifstream maps("/proc/self/maps");
+    EXPECT_TRUE(maps.is_open());
+    std::string contents((std::istreambuf_iterator<char>(maps)), std::istreambuf_iterator<char>());
+    EXPECT_EQ(contents.find("rocjitsu_remote_kfd"), std::string::npos);
+    return contents.find("/dev/kfd") != std::string::npos;
+  };
+  EXPECT_TRUE(has_marker());
 
+  // The marker belongs to one connection. Keep it until the last reference
+  // is displaced, then check that a new connection has its own lifetime.
+  const int keeper = dup(kfd);
+  ASSERT_GE(keeper, 0);
+  const int ordinary = open("/dev/null", O_RDONLY | O_CLOEXEC);
+  ASSERT_GE(ordinary, 0);
+  ASSERT_EQ(dup2(ordinary, kfd), kfd);
+  EXPECT_TRUE(has_marker());
+  ASSERT_EQ(dup3(ordinary, keeper, O_CLOEXEC), keeper);
+  EXPECT_FALSE(has_marker());
+  const int reopened = open_kfd();
+  ASSERT_GE(reopened, 0);
+  EXPECT_TRUE(has_marker());
+  EXPECT_EQ(close(reopened), 0);
+  EXPECT_FALSE(has_marker());
+  EXPECT_EQ(close(ordinary), 0);
+  EXPECT_EQ(close(keeper), 0);
   EXPECT_EQ(close(kfd), 0);
 }
 
@@ -1348,7 +1369,19 @@ TEST(InterposerDupTest, Dup2OverPrimaryInvalidatesKfdIdentity) {
   // no longer succeed against it.
   EXPECT_FALSE(kfd_version_ok(kfd));
 
-  // Cleanup. Closing the overwritten number closes the pipe read-end dup.
+  // The last daemon reference was displaced. A new connection must leave
+  // the replacement usable, even when we later install KFD at the same slot.
+  int reopened = open_kfd();
+  ASSERT_GE(reopened, 0);
+  ASSERT_NE(reopened, kfd);
+  EXPECT_TRUE(kfd_version_ok(reopened));
+  ASSERT_EQ(write(pipefd[1], "x", 1), 1);
+  char value = 0;
+  ASSERT_EQ(read(kfd, &value, 1), 1);
+  EXPECT_EQ(value, 'x');
+  ASSERT_EQ(dup2(reopened, kfd), kfd);
+  EXPECT_EQ(close(reopened), 0);
+  EXPECT_TRUE(kfd_version_ok(kfd));
   EXPECT_EQ(close(kfd), 0);
   EXPECT_EQ(close(pipefd[0]), 0);
   EXPECT_EQ(close(pipefd[1]), 0);
@@ -1426,13 +1459,8 @@ TEST(InterposerDupTest, VforkChildCloseKeepsParentKfdRoutable) {
   EXPECT_EQ(close(kfd), 0);
 }
 
-// Overwriting the primary KFD fd number via dup2 while a dup keeps the backend
-// alive must (a) leave the dup routing, and (b) let a fresh open("/dev/kfd")
-// return a valid, routable KFD fd. This is the reopen-after-overwrite path that
-// re-mints the primary fd number (remote: reissue_synthetic_kfd_fd under
-// remote_mutex_; local: ensure_fd_created under process_mutex_) without
-// disturbing the still-live backend the dup holds. Runs identically on the local
-// and daemon (remote) harnesses.
+// A dup and a second open each own a live descriptor. Replacing the
+// original must leave both routable, even across another open.
 TEST(InterposerDupTest, ReopenAfterPrimaryOverwriteKeepsBackend) {
   int kfd = open_kfd();
   ASSERT_GE(kfd, 0);
@@ -1455,31 +1483,28 @@ TEST(InterposerDupTest, ReopenAfterPrimaryOverwriteKeepsBackend) {
   // The dup still routes: the backend stayed alive.
   EXPECT_TRUE(kfd_version_ok(keeper));
 
-  // A fresh open must return a valid, routable KFD fd (re-minted primary).
   int kfd2 = open_kfd();
   ASSERT_GE(kfd2, 0) << "reopen after primary overwrite returned " << kfd2;
   EXPECT_TRUE(kfd_version_ok(kfd2));
+  EXPECT_TRUE(kfd_version_ok(keeper));
 
+  int independent = open_kfd();
+  ASSERT_GE(independent, 0);
+  ASSERT_NE(independent, kfd2);
+  ASSERT_EQ(dup3(kfd, kfd2, O_CLOEXEC), kfd2);
+  EXPECT_FALSE(kfd_version_ok(kfd2));
+  EXPECT_TRUE(kfd_version_ok(independent));
+  EXPECT_TRUE(kfd_version_ok(keeper));
+
+  EXPECT_EQ(close(independent), 0);
   EXPECT_EQ(close(kfd2), 0);
   EXPECT_EQ(close(keeper), 0);
   EXPECT_EQ(close(kfd), 0); // closes the pipe-read dup installed over the number
   EXPECT_EQ(close(pipefd[1]), 0);
 }
 
-// Serialized reopen-after-overwrite under contention. The interposer keeps a
-// single primary KFD fd slot, so a distinct dup (keeper) holds the backend alive
-// while the main thread repeatedly overwrites the primary fd number and reopens
-// "/dev/kfd" — always exactly one primary at a time, matching how a real client
-// uses /dev/kfd. A background thread churns dup/close on the keeper so backend
-// retain/release runs concurrently with invalidation + reopen. With invalidation
-// and open serialized on the same lock (remote_mutex_ / process_mutex_), every
-// reopen must return a routable KFD fd — never -1 or a reused non-KFD descriptor
-// (the ENOTTY case the review reproduced). This is the invariant asserted here,
-// and it holds on both the local (process_mutex_) and daemon/remote
-// (remote_mutex_) harnesses. Note: the keeper's own routability is deliberately
-// not asserted after the loop — on the local backend a reopen rebinds the shared
-// backing fd and untracks existing dups (clear_dups), which is expected
-// local-only behavior unrelated to the reopen-routability invariant under test.
+// Repeated overwrite and reopen must preserve the keeper, including
+// while another thread duplicates it and closes its copies.
 TEST(InterposerDupTest, SerializedReopenUnderContentionStaysRoutable) {
   int primary = open_kfd();
   ASSERT_GE(primary, 0);
@@ -1513,8 +1538,7 @@ TEST(InterposerDupTest, SerializedReopenUnderContentionStaysRoutable) {
   bool setup_failed = false;
   for (int i = 0; i < kIters; ++i) {
     // Overwrite the current primary fd number with a pipe end, releasing the
-    // primary's reference (keeper keeps the backend alive). This drives
-    // invalidate_overwritten_kfd_fd() concurrently with the churn thread. After
+    // original reference (keeper keeps the backend alive). After
     // dup2 the primary number aliases the pipe read-end, so close both the
     // now-redundant pipefd[0] and the aliased primary number, plus pipefd[1].
     int pipefd[2];
@@ -1552,12 +1576,146 @@ TEST(InterposerDupTest, SerializedReopenUnderContentionStaysRoutable) {
   stop.store(true);
   churn.join();
 
+  EXPECT_TRUE(kfd_version_ok(keeper));
   EXPECT_FALSE(setup_failed) << "pipe()/dup2() failed under resource pressure";
   EXPECT_EQ(bad, 0) << "a reopen returned -1 or a non-routable fd under contention";
   if (primary >= 0) {
     EXPECT_EQ(close(primary), 0);
   }
   EXPECT_EQ(close(keeper), 0);
+}
+
+// Compare the route with the file the kernel actually installed. Either
+// thread may win. Check both the contested slot and a copy made during the
+// race, which may legitimately name a different file from the final slot.
+TEST(InterposerDupTest, KfdOverwriteRaceKeepsRoutingConsistent) {
+  const int slot = open_kfd();
+  ASSERT_GE(slot, 0);
+  const int kfd = dup(slot);
+  ASSERT_GE(kfd, 0);
+  const int ordinary = make_sized_memfd(4096);
+  ASSERT_GE(ordinary, 0);
+
+  auto identity = [](int fd) {
+    struct stat st {};
+    EXPECT_EQ(syscall(SYS_fstat, fd, &st), 0);
+    return std::pair{st.st_dev, st.st_ino};
+  };
+  const auto kfd_file = identity(kfd);
+  const auto ordinary_file = identity(ordinary);
+  ASSERT_NE(kfd_file, ordinary_file);
+  auto check = [&](int fd) {
+    const auto file = identity(fd);
+    ASSERT_TRUE(file == kfd_file || file == ordinary_file);
+    EXPECT_EQ(kfd_version_ok(fd), file == kfd_file);
+  };
+
+  for (int i = 0; i < 128; ++i) {
+    SCOPED_TRACE(i);
+    std::barrier start(2);
+    int worker_result = -1;
+    std::thread worker([&] {
+      start.arrive_and_wait();
+      worker_result = dup2((i & 1) ? ordinary : kfd, slot);
+    });
+    start.arrive_and_wait();
+    const int replaced = dup3((i & 1) ? kfd : ordinary, slot, O_CLOEXEC);
+    const int copy = (i & 2) ? dup(slot) : fcntl(slot, F_DUPFD_CLOEXEC, 0);
+    worker.join();
+    ASSERT_EQ(worker_result, slot);
+    ASSERT_EQ(replaced, slot);
+    ASSERT_GE(copy, 0);
+    check(slot);
+    check(copy);
+    EXPECT_EQ(close(copy), 0);
+  }
+  EXPECT_EQ(close(slot), 0);
+  EXPECT_EQ(close(kfd), 0);
+  EXPECT_EQ(close(ordinary), 0);
+}
+
+// The daemon prefers the top 64 fd numbers. Filling that range must
+// still allow new opens, and actual exhaustion must preserve errno and
+// every live descriptor without reconnecting or falling back to local KFD.
+TEST(InterposerDupTest, KfdOpenAndDupPreserveRoutingOnExhaustion) {
+  struct rlimit saved {};
+  ASSERT_EQ(getrlimit(RLIMIT_NOFILE, &saved), 0);
+  if (saved.rlim_cur < 128) {
+    GTEST_SKIP() << "requires room for 80 simultaneous opens";
+  }
+  std::array<int, 80> fds;
+  for (int &fd : fds) {
+    fd = open_kfd();
+    ASSERT_GE(fd, 0);
+    EXPECT_EQ(fcntl(fd, F_GETFD), FD_CLOEXEC);
+  }
+  std::sort(fds.begin(), fds.end());
+  ASSERT_EQ(std::adjacent_find(fds.begin(), fds.end()), fds.end());
+  std::vector<int> fillers;
+  {
+    RestoreLimit restore{saved};
+    auto limited = saved;
+    limited.rlim_cur = 32;
+    ASSERT_EQ(setrlimit(RLIMIT_NOFILE, &limited), 0);
+    for (;;) {
+      int fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
+      if (fd < 0) {
+        ASSERT_EQ(errno, EMFILE);
+        break;
+      }
+      fillers.push_back(fd);
+    }
+    EXPECT_EQ(dup(fds.front()), -1);
+    EXPECT_EQ(errno, EMFILE);
+    EXPECT_EQ(open_kfd(), -1);
+    EXPECT_EQ(errno, EMFILE);
+  }
+  for (int fd : fillers) {
+    EXPECT_EQ(close(fd), 0);
+  }
+  for (int fd : fds) {
+    EXPECT_TRUE(kfd_version_ok(fd));
+    EXPECT_EQ(close(fd), 0);
+  }
+}
+
+TEST(InterposerDupTest, KfdOverwriteBalancesReferences) {
+  auto ref_count =
+      reinterpret_cast<int (*)()>(dlsym(RTLD_DEFAULT, "rj_interposer_test_local_ref_count"));
+  ASSERT_NE(ref_count, nullptr);
+  const int first = open_kfd();
+  ASSERT_GE(first, 0);
+  const int refs = ref_count();
+  ASSERT_GT(refs, 0);
+  const int second = open_kfd();
+  ASSERT_GE(second, 0);
+  ASSERT_NE(first, second);
+  const int ordinary = open("/dev/null", O_RDONLY | O_CLOEXEC);
+  ASSERT_GE(ordinary, 0);
+
+  ASSERT_EQ(dup2(first, first), first);
+  ASSERT_EQ(dup2(-1, first), -1);
+  EXPECT_EQ(errno, EBADF);
+  ASSERT_EQ(dup3(second, first, O_NONBLOCK), -1);
+  EXPECT_EQ(errno, EINVAL);
+  ASSERT_EQ(fcntl(second, F_DUPFD, -1), -1);
+  EXPECT_EQ(errno, EINVAL);
+  EXPECT_TRUE(kfd_version_ok(first));
+  EXPECT_EQ(ref_count(), refs + 1);
+
+  ASSERT_EQ(dup3(second, first, O_CLOEXEC), first);
+  EXPECT_TRUE(kfd_version_ok(first));
+  EXPECT_EQ(ref_count(), refs + 1);
+  ASSERT_EQ(dup2(ordinary, first), first);
+  EXPECT_FALSE(kfd_version_ok(first));
+  EXPECT_EQ(ref_count(), refs);
+  ASSERT_EQ(dup2(second, first), first);
+  EXPECT_EQ(close(second), 0);
+  EXPECT_EQ(ref_count(), refs);
+  EXPECT_TRUE(kfd_version_ok(first));
+  EXPECT_EQ(close(first), 0);
+  EXPECT_EQ(ref_count(), refs - 1);
+  EXPECT_EQ(close(ordinary), 0);
 }
 
 TEST(InterposerDupTest, FcntlDupfdReplacesStaleDrmTracking) {

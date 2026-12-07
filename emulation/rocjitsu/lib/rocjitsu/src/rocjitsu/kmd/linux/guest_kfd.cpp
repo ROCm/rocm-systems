@@ -688,7 +688,11 @@ bool GuestKfd::ensure_app_fd_locked() {
   return true;
 }
 
-int GuestKfd::open() {
+int GuestKfd::open() { return open_impl(/*duplicate_backing=*/true); }
+
+int GuestKfd::open_app_backing() { return open_impl(/*duplicate_backing=*/false); }
+
+int GuestKfd::open_impl(bool duplicate_backing) {
   std::lock_guard lock(mutex_);
   if (!ensure_ready_locked()) {
     return -1;
@@ -736,8 +740,9 @@ int GuestKfd::open() {
     }
     return -1;
   }
+  const int backing = app_fd_.load(std::memory_order_acquire);
   const int app_fd =
-      libc_passthrough().fcntl(app_fd_.load(std::memory_order_acquire), F_DUPFD_CLOEXEC, 0);
+      duplicate_backing ? libc_passthrough().fcntl(backing, F_DUPFD_CLOEXEC, 0) : backing;
   if (app_fd < 0) {
     if (opened_execution_driver) {
       execution_driver_->close();
@@ -751,7 +756,10 @@ int GuestKfd::open() {
 
 bool GuestKfd::retain_local_open() {
   std::lock_guard lock(mutex_);
-  if (ready_.load(std::memory_order_acquire) && real_kfd_fd_.load(std::memory_order_acquire) >= 0) {
+  // A live application fd still pins the guest if a private fd was
+  // overwritten. The next ioctl or open lazily restores readiness.
+  if (open_refs_ != 0 || (ready_.load(std::memory_order_acquire) &&
+                          real_kfd_fd_.load(std::memory_order_acquire) >= 0)) {
     ++open_refs_;
     return true;
   }
@@ -784,9 +792,9 @@ void GuestKfd::begin_local_shutdown() {
   }
 }
 
-LinuxKfd::PrimaryInvalidation GuestKfd::invalidate_primary_fd(int fd) {
+bool GuestKfd::invalidate_primary_fd(int fd) {
   if (fd < 0) {
-    return PrimaryInvalidation::kNotPrimary;
+    return false;
   }
   std::lock_guard lock(mutex_);
   // The synthetic backing memfd is internal, like the real fd: app-facing dups
@@ -794,24 +802,17 @@ LinuxKfd::PrimaryInvalidation GuestKfd::invalidate_primary_fd(int fd) {
   // one. A later open() re-mints the backing.
   int expected_app = fd;
   if (app_fd_.compare_exchange_strong(expected_app, -1, std::memory_order_acq_rel)) {
-    return PrimaryInvalidation::kClearedKeepRefs;
+    return true;
   }
 
-  // Compare-and-clear the hidden real fd number. Do NOT close it: dup2/dup3
-  // already atomically replaced whatever this number named, so closing it here
-  // would close the app's replacement. A concurrent overwrite that already
-  // cleared it is reported as kNotPrimary.
   int expected = fd;
   if (!real_kfd_fd_.compare_exchange_strong(expected, -1, std::memory_order_acq_rel)) {
-    return PrimaryInvalidation::kNotPrimary;
+    return false;
   }
   if (execution_driver_) {
-    // Clear the simulator's stale primary-fd classification, but do not honor
-    // kClearedDropRef here. That counted reference is the execution-backend
-    // open GuestKfd owns and must keep pinned while app-facing dups are live.
-    // ensure_real_kfd_locked() balances the extra retain if a later open has to
-    // re-mint the simulator primary.
-    (void)execution_driver_->invalidate_primary_fd(fd);
+    // Keep the execution backend pinned. ensure_real_kfd_locked() balances
+    // the extra retain if a later open has to re-mint its primary.
+    execution_driver_->invalidate_primary_fd(fd);
   }
   // Also drop out of the ready state (mirroring close()'s teardown, minus the
   // fd close / overlay cleanup / ref decrement). This matters because GuestKfd
@@ -823,7 +824,7 @@ LinuxKfd::PrimaryInvalidation GuestKfd::invalidate_primary_fd(int fd) {
   ready_.store(false, std::memory_order_release);
   // The hidden real fd is kept alive by app-facing dup references, not by a
   // counted "primary" reference, so the caller must NOT drop an open reference.
-  return PrimaryInvalidation::kClearedKeepRefs;
+  return true;
 }
 
 GuestKfd::FinalCloseWork

@@ -54,6 +54,7 @@ public:
 
   /// @brief Open the execution KFD and lazily prepare guest discovery.
   int open() override;
+  [[nodiscard]] int open_app_backing() override;
 
   /// @brief Handle close for the /dev/kfd fd represented by this driver.
   int close() override;
@@ -131,21 +132,12 @@ public:
   /// Idempotent.
   void begin_local_shutdown() override;
 
-  /// @brief Stop classifying the hidden real /dev/kfd fd number as KFD after a
-  /// dup2/dup3 overwrote it.
-  /// @details GuestKfd hands applications ordinary dup fds and keeps the real
-  /// /dev/kfd fd internal (real_kfd_fd_). If a dup2/dup3 target reuses that hidden
-  /// fd number, fd()/owns_fd() must stop reporting it as KFD so later ioctl/mmap/
-  /// close are not routed to whatever now occupies the number. The real fd is NOT
-  /// counted in open_refs_ (only app-facing dups are), so a match returns
-  /// kClearedKeepRefs — the interposer must clear the classification WITHOUT
-  /// dropping an open reference. For simulator execution, the separately owned
-  /// backend open also stays pinned until the final app-facing close; a later
-  /// primary-fd re-mint is balanced so it does not add another backend reference.
-  /// Returns kNotPrimary if @p fd is not the current hidden real fd.
-  [[nodiscard]] PrimaryInvalidation invalidate_primary_fd(int fd) override;
+  /// Forget the private synthetic backing or host fd while preserving all
+  /// application references and the guest's execution-driver reference.
+  bool invalidate_primary_fd(int fd) override;
 
 private:
+  int open_impl(bool duplicate_backing);
   friend class GuestKfdTestAccess;
 
   class TopologyOverlay;

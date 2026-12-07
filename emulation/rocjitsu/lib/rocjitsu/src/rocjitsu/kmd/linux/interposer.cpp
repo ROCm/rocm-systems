@@ -487,8 +487,8 @@ void preallocate_backing_fd_table() {
 /// @brief All mutable interposer state.
 class InterposerContext {
 public:
-  /// @brief Which backend holds the open reference for a tracked KFD dup fd.
-  enum class DupBackend : uint8_t { Local, Remote };
+  /// @brief Which backend holds the open reference for an application KFD descriptor.
+  enum class KfdBackend : uint8_t { Local, Remote };
 
   static inline thread_local bool in_construction = false;
 
@@ -811,36 +811,42 @@ public:
     vm->vm->finish_statistics();
   }
 
-  /// @brief Create-if-needed and open the local backend as ONE atomic operation.
-  /// @details Holds init_mutex_ across backend creation, driver->open(), and the fd
-  /// bookkeeping. That is required, not merely tidy: the shutdown decision runs
-  /// under this same lock, so splitting create from open would let the finalizer
-  /// observe the driver at its baseline reference count and retire it in the window
-  /// after get_or_create() returns and before the application's reference exists —
-  /// handing the caller an fd whose backend is already being destroyed. The remote
-  /// path (get_or_create_remote) is combined for the same reason.
-  /// @returns The app-visible fd, or -1 with errno set.
-  struct LocalOpen {
-    int fd = -1;
-    bool clear_dups_needed = false;
-  };
-  LocalOpen open_local() {
-    std::lock_guard lock(init_mutex_);
-    auto drv = get_or_create_locked();
-    if (!drv) {
-      errno = ENODEV;
-      return {};
+  /// @brief Create the backend and retain the application reference under
+  /// the same lock as the finalizer's idle check.
+  int open_local() {
+    int fd;
+    std::optional<KfdBackend> displaced;
+    {
+      std::lock_guard lock(init_mutex_);
+      auto drv = get_or_create_locked();
+      if (!drv) {
+        errno = ENODEV;
+        return -1;
+      }
+      const int backing = drv->open_app_backing();
+      if (backing < 0) {
+        return -1;
+      }
+      {
+        // Allocate and publish the application slot in the same scope. The
+        // synthetic backing stays with the VM or guest across replacements.
+        auto lifecycle = lock_fd_lifecycle();
+        fd = real().fcntl(backing, F_DUPFD_CLOEXEC, 0);
+        if (fd >= 0) {
+          displaced = replace_kfd_fd(fd, KfdBackend::Local);
+        }
+      }
+      if (fd < 0) {
+        const int error = errno;
+        drv->close(); // Undo only the reference taken by open_app_backing().
+        errno = error;
+        return -1;
+      }
     }
-    LocalOpen result;
-    result.fd = drv->open();
-    if (result.fd < 0) {
-      return result;
+    if (displaced) {
+      release_backend(*displaced);
     }
-    if (result.fd != drv->fd()) {
-      track_open_fd(result.fd);
-    }
-    result.clear_dups_needed = !drv->owns_fd(drv->fd());
-    return result;
+    return fd;
   }
 
   /// @brief Release one app-facing local KFD reference (the close/dup teardown path).
@@ -921,15 +927,6 @@ public:
     return remote_;
   }
 
-  int remote_kfd_fd() const { return remote_kfd_fd_.load(std::memory_order_acquire); }
-
-  std::shared_ptr<RemoteDriver> remote_lookup(int fd) {
-    auto active_remote = remote();
-    return (fd >= 0 && fd == remote_kfd_fd_.load(std::memory_order_acquire) && active_remote)
-               ? active_remote
-               : nullptr;
-  }
-
   /// @brief The per-invocation runtime directory for this process image.
   /// @details Populated once in init() before any thread or app fork, so this is
   /// a lock-free immutable read. A forked app child inherits the parent's value
@@ -980,10 +977,6 @@ public:
     std::shared_ptr<RemoteDriver> dead;
     {
       std::lock_guard lock(remote_mutex_);
-      // Tolerate a spurious release after teardown already reset the count to 0:
-      // teardown_locked() clears kfd_dup_fds_ and zeroes the count together, so a
-      // dup close that lost the race can still land here. Only decrement a live
-      // reference.
       int prev = remote_open_refs_.load(std::memory_order_acquire);
       if (prev <= 0) {
         return 0;
@@ -993,101 +986,55 @@ public:
         dead = teardown_remote_locked();
       }
     }
-    // Perform the graceful RPC_CLOSE OUTSIDE remote_mutex_. The atomic shared_ptr
-    // already guarantees the driver's lifetime, so the (blocking) RPC shutdown
-    // does not need the lock; holding remote_mutex_ across a blocking send/recv
-    // would stall every other remote_mutex_ user behind an arbitrary-length RPC.
+    // The detached snapshot owns the connection through the blocking RPC.
     if (dead) {
       return dead->close();
     }
     return 0;
   }
 
-  /// @brief Result of get_or_create_remote(): the live driver plus the primary
-  /// KFD fd number captured under remote_mutex_.
-  /// @details Returning the fd snapshot (rather than making the caller re-read
-  /// remote_kfd_fd() after the lock drops) closes a race where a concurrent
-  /// dup2/dup3 clears remote_kfd_fd_ between the helper returning and the caller
-  /// reading it, making open("/dev/kfd") return -1 or a reused non-KFD fd.
-  struct RemoteOpenResult {
-    std::shared_ptr<RemoteDriver> driver;
-    int fd = -1;
-    explicit operator bool() const { return static_cast<bool>(driver); }
-  };
-
-  RemoteOpenResult get_or_create_remote() {
+  /// @brief Open a new application descriptor on the shared RPC connection.
+  /// An absent connection permits local fallback. Once connected, return
+  /// the fd or the allocation error without switching backends.
+  std::optional<int> get_or_create_remote() {
     backend_started_.store(true, std::memory_order_release);
-    std::lock_guard lock(remote_mutex_);
-    auto active_remote = remote();
-    if (active_remote) {
-      // The connection is already live: retain a reference and reuse it. Never
-      // re-open() a live RemoteDriver — that would re-handshake and leak a fresh
-      // socket/fd. remote_mutex_ is already held here, so increment directly
-      // (serialized with release).
-      remote_open_refs_.fetch_add(1, std::memory_order_acq_rel);
-      // If the cached primary fd number was lost (e.g. dup2 overwrote it while
-      // other refs kept the connection alive), mint a fresh synthetic primary fd
-      // WITHOUT reconnecting so open("/dev/kfd") still returns a valid fd.
-      int fd = remote_kfd_fd_.load(std::memory_order_acquire);
-      if (fd < 0) {
-        fd = active_remote->reissue_synthetic_kfd_fd();
-        if (fd < 0) {
-          // Roll back the reference taken above. remote_mutex_ is held, so
-          // decrement directly rather than via release_remote_open() (which would
-          // re-lock and deadlock).
-          remote_open_refs_.fetch_sub(1, std::memory_order_acq_rel);
-          return {};
+    int fd;
+    std::optional<KfdBackend> displaced;
+    {
+      std::lock_guard lock(remote_mutex_);
+      auto active_remote = remote();
+      const bool first = !active_remote;
+      if (first) {
+        int sock = connect_to_daemon(invocation_runtime_dir());
+        if (sock < 0) {
+          return std::nullopt;
         }
-        remote_kfd_fd_.store(fd, std::memory_order_release);
+        active_remote = std::make_shared<RemoteDriver>(sock, [] {
+          std::fprintf(stderr, "rocjitsu: daemon connection lost; exiting native process\n");
+          std::_Exit(EXIT_FAILURE);
+        });
+        if (active_remote->open_connection() < 0) {
+          return std::nullopt;
+        }
       }
-      // Return the fd captured under the lock so a concurrent invalidation
-      // cannot clear it before the caller uses it.
-      return {active_remote, fd};
-    }
-    int sock = connect_to_daemon(invocation_runtime_dir());
-    if (sock < 0) {
-      return {};
-    }
-    // Build the driver and open its KFD connection BEFORE publishing remote_.
-    // Publishing early (then returning on open()<0) would leave remote_ non-null
-    // with remote_kfd_fd_ == -1, so initialized() would report success and gate
-    // out local-VM creation / a later remote retry. Only a fully-open driver is
-    // ever visible to lock-free readers.
-    if (!active_remote) {
-      active_remote = std::make_shared<RemoteDriver>(sock, [] {
-        // The daemon has stopped servicing GPU work. Native signal waits can
-        // otherwise spin forever without touching the disconnected RPC stream.
-        std::fprintf(stderr, "rocjitsu: daemon connection lost; exiting native process\n");
-        std::_Exit(EXIT_FAILURE);
-      });
-    }
-    int fd = active_remote->open();
-    if (fd < 0) {
-      return {};
-    }
-    // Publish the fd and open refcount BEFORE remote_. initialized() and the
-    // lock-free readers gate on remote_, so making the remote_ release-store the
-    // LAST step guarantees any thread that observes a non-null remote_ also sees
-    // a valid remote_kfd_fd_ and a nonzero open refcount — never a half-published
-    // remote whose fd/ref state has not landed yet.
-    remote_kfd_fd_.store(fd, std::memory_order_release);
-    // The primary remote KFD fd holds the first open reference.
-    remote_open_refs_.store(1, std::memory_order_release);
-    publish_remote(active_remote);
-    return {active_remote, fd};
-  }
 
-  /// @brief The active local driver if @p fd is its primary fd, else null.
-  /// @details Returns a snapshot, so the caller's dereference is lifetime-safe on
-  /// its own — no separate guard to remember.
-  std::shared_ptr<LinuxKfd> lookup(int fd) {
-    auto d = driver();
-    return (d && fd >= 0 && fd == d->fd()) ? d : nullptr;
-  }
-
-  bool owns_fd(int fd) {
-    auto d = driver();
-    return d && d->owns_fd(fd);
+      // Only the synthetic fd allocation and publication need the fd lock.
+      // Never wait for the daemon while blocking descriptor operations.
+      auto lifecycle = lock_fd_lifecycle();
+      fd = active_remote->reissue_synthetic_kfd_fd();
+      if (fd < 0) {
+        return -1;
+      }
+      remote_open_refs_.fetch_add(1, std::memory_order_acq_rel);
+      if (first) {
+        publish_remote(active_remote);
+      }
+      displaced = replace_kfd_fd(fd, KfdBackend::Remote);
+    }
+    if (displaced) {
+      release_backend(*displaced);
+    }
+    return fd;
   }
 
   std::string redirect(const char *path) {
@@ -1106,9 +1053,6 @@ public:
       return {};
     }
 
-    // initialized() already covers a live remote (remote_ != nullptr), which is
-    // the stable signal independent of the primary fd number; only create a local
-    // VM when nothing is initialized yet.
     if (!initialized()) {
       get_or_create();
     }
@@ -1131,50 +1075,59 @@ public:
     return redirect(path);
   }
 
-  bool is_kfd_primary(int fd) {
-    return fd == driver_fd() || fd == remote_kfd_fd_.load(std::memory_order_acquire);
-  }
-
-  bool is_kfd_dup(int fd) {
+  /// @brief Look up an application descriptor, including the original open.
+  std::optional<KfdBackend> kfd_backend_of(int fd) {
     std::lock_guard lock(fd_mutex_);
-    return kfd_dup_fds_.count(fd) != 0;
-  }
-
-  void track_open_fd(int fd) {
-    if (fd < 0 || is_kfd_primary(fd)) {
-      return;
-    }
-    std::lock_guard lock(fd_mutex_);
-    // GuestKfd::open() already retained one driver (local) reference before
-    // returning this app-facing dup fd. Track it as a Local dup so ioctl/mmap/
-    // close route through the driver without incrementing the reference count a
-    // second time (unlike commit_dup(), which consumes a fresh reservation).
-    kfd_dup_fds_.emplace(fd, DupBackend::Local);
-  }
-
-  /// @brief Resolve which backend a tracked KFD fd belongs to.
-  /// @details Returns the backend of the local/remote primary fd, or the backend
-  /// recorded for a tracked dup, or nullopt if the fd is not a tracked KFD fd.
-  /// A dup must inherit the SOURCE fd's backend rather than guessing from global
-  /// state: when local mode was created first and the daemon later becomes
-  /// active, both driver() and remote_ are non-null, so guessing would mis-tag a
-  /// dup of the remote fd as Local and release the wrong backend on close.
-  std::optional<DupBackend> kfd_backend_of(int fd) {
-    if (fd < 0) {
+    auto it = kfd_fds_.find(fd);
+    if (it == kfd_fds_.end()) {
       return std::nullopt;
     }
-    if (fd == driver_fd()) {
-      return DupBackend::Local;
-    }
-    if (fd == remote_kfd_fd_.load(std::memory_order_acquire)) {
-      return DupBackend::Remote;
+    return it->second;
+  }
+
+  struct KfdRoute {
+    std::shared_ptr<LinuxKfd> local;
+    std::shared_ptr<RemoteDriver> remote;
+  };
+
+  /// Snapshot the backend while the fd entry still pins its generation.
+  /// Drop the table lock before dispatch, including blocking WAIT_EVENTS.
+  KfdRoute lookup_kfd(int fd) {
+    if (fd < 0) {
+      return {};
     }
     std::lock_guard lock(fd_mutex_);
-    auto it = kfd_dup_fds_.find(fd);
-    if (it != kfd_dup_fds_.end()) {
-      return it->second;
+    auto it = kfd_fds_.find(fd);
+    if (it == kfd_fds_.end()) {
+      return {};
     }
-    return std::nullopt;
+    if (it->second == KfdBackend::Remote) {
+      return {nullptr, remote()};
+    }
+    return {driver(), nullptr};
+  }
+
+  /// @brief Transfer one counted reference to the fd table, or remove the
+  /// entry on close or replacement with an ordinary descriptor.
+  /// @details Caller holds the fd lifecycle lock through the kernel operation
+  /// and this update. Release the displaced reference only after unlocking.
+  [[nodiscard]] std::optional<KfdBackend> replace_kfd_fd(int fd,
+                                                         std::optional<KfdBackend> backend) {
+    std::lock_guard lock(fd_mutex_);
+    auto it = kfd_fds_.find(fd);
+    if (it == kfd_fds_.end()) {
+      if (backend) {
+        kfd_fds_.emplace(fd, *backend);
+      }
+      return std::nullopt;
+    }
+    auto displaced = it->second;
+    if (backend) {
+      it->second = *backend;
+    } else {
+      kfd_fds_.erase(it);
+    }
+    return displaced;
   }
 
   /// @brief Retain one open reference on a specific backend.
@@ -1185,268 +1138,63 @@ public:
   /// concurrent teardown cannot free the driver between the load and
   /// retain_local_open(). retain_local_open() reports false if the local process
   /// was already torn down (a racing last-close).
-  bool retain_backend(DupBackend backend) {
-    if (backend == DupBackend::Local) {
+  bool retain_backend(KfdBackend backend) {
+    if (backend == KfdBackend::Local) {
       auto d = driver();
       return d && d->retain_local_open();
     }
     return retain_remote_open_if_active();
   }
 
-  /// @brief Release one open reference on the backend recorded for a dup.
+  /// @brief Release one open reference on the recorded backend.
   /// @details Local dups release the local process refcount; remote dups release
   /// the daemon connection refcount. release_remote_open() is a no-op when no
   /// remote reference is live, so a release that races a teardown is harmless.
-  int release_backend(DupBackend backend) {
-    if (backend == DupBackend::Local) {
+  int release_backend(KfdBackend backend) {
+    if (backend == KfdBackend::Local) {
       return release_local_open();
     }
     return release_remote_open();
   }
 
-  /// @brief Reserve (retain) a reference on the backend that owns @p src_fd,
-  /// before duplicating it, so the backend cannot be torn down by a racing
-  /// last-close between the dup syscall and tracking the new fd.
-  /// @details Acquires the open reference on the source fd's backend FIRST; the
-  /// caller then performs the dup syscall and, on success, hands the reserved
-  /// backend to commit_dup() (which records the new fd tagged with that same
-  /// backend). Reserving before the syscall keeps the invariant "every entry in
-  /// kfd_dup_fds_ holds exactly one reference on its recorded backend" and passing
-  /// the source backend through (rather than rediscovering it from global state)
-  /// prevents mis-tagging a remote-fd dup as Local when both backends are active.
-  /// @returns The reserved backend, or nullopt if @p src_fd is not a tracked KFD
-  /// fd or its backend is no longer active. On a non-nullopt return the caller
-  /// MUST consume the reservation exactly once: commit_dup() on syscall success,
-  /// or release_backend() on syscall failure.
-  [[nodiscard]] std::optional<DupBackend> reserve_dup_backend(int src_fd) {
-    // Classify once WITHOUT init_mutex_ first, purely to get out of the way. Every
-    // dup/dup2/dup3/fcntl(F_DUPFD*) in the process reaches here, on any descriptor,
-    // and init_mutex_ is held for the whole of VM bring-up and teardown -- so taking
-    // it unconditionally would queue an unrelated socket dup behind a simulator
-    // lifecycle, while that dup holds drm_fd_lifecycle_mutex_ and thereby blocks
-    // every close() too. kfd_backend_of() is safe to call unlocked: it snapshots the
-    // driver internally and takes only the fd table's own lock.
-    if (!kfd_backend_of(src_fd)) {
-      return std::nullopt;
+  /// @brief Pin a candidate backend before taking the fd lifecycle lock.
+  /// @details An ordinary dup should never have to wait for VM initialization.
+  /// The caller rechecks the source under the lifecycle lock even if the
+  /// preliminary lookup found no KFD descriptor.
+  [[nodiscard]] bool reserve_dup_backend(int src_fd, std::optional<KfdBackend> &reserved) {
+    reserved = kfd_backend_of(src_fd);
+    if (!reserved) {
+      return true;
     }
 
-    // Now the authoritative classify+retain, under init_mutex_ -- the SAME lock
-    // shutdown_local_vm_if_idle_locked() makes its idle decision under. That mutual
-    // exclusion is what removes the retain-vs-teardown race at the root: this either
-    // completes first (and teardown's idle check observes the new reference) or runs
-    // after teardown unpublished (and finds no driver, failing closed). Neither side
-    // needs to re-check the other or undo anything. The unlocked probe above is only
-    // a filter; it is deliberately re-done here rather than trusted.
+    // Serialize the retain with the local shutdown decision. Distinguish a
+    // retired backend from an ordinary fd, so a failed retain cannot spin.
     std::lock_guard lock(init_mutex_);
-    auto backend = kfd_backend_of(src_fd);
-    if (!backend) {
-      return std::nullopt;
-    }
-    if (!retain_backend(*backend)) {
-      return std::nullopt; // backend went away before we could reserve.
-    }
-    return backend;
+    reserved = kfd_backend_of(src_fd);
+    return !reserved || retain_backend(*reserved);
   }
 
-  /// @brief Record a dup fd whose backend reference was already reserved via
-  /// reserve_dup_backend(). Consumes exactly that one reserved reference.
-  void commit_dup(int fd, DupBackend backend) {
-    // Classify first, then release_backend(): the classification only reads the
-    // driver, while release_backend() may drop the last reference and free it.
-    bool aliases_primary = false;
-    if (fd < 0) {
-      aliases_primary = true;
-    } else {
-      aliases_primary = is_kfd_primary(fd);
+  /// Private driver fds are never in the application table. A fixed-target
+  /// replacement of one must exclude open_local() until the driver forgets
+  /// the old number. Ordinary replacements don't need this lock.
+  std::unique_lock<std::mutex> lock_private_kfd_target(int target) {
+    if (target < 0) {
+      return {};
     }
-    if (aliases_primary) {
-      // Cannot track this as a dup (invalid, or the number aliases a primary).
-      // Release the reserved reference to stay balanced.
-      release_backend(backend);
-      return;
+    // Don't carry the snapshot into init_mutex_. If it becomes the last
+    // owner, dropping it can run the VM deleter.
+    if (auto d = driver(); !d || (target != d->fd() && !d->owns_fd(target))) {
+      return {};
     }
-    bool inserted = false;
-    {
-      std::lock_guard lock(fd_mutex_);
-      inserted = kfd_dup_fds_.emplace(fd, backend).second;
-    }
-    if (!inserted) {
-      // fd already tracked (dup returned a recycled number we still hold): undo
-      // the reserved reference so the count stays balanced.
-      release_backend(backend);
-    }
+    return std::unique_lock(init_mutex_);
   }
 
-  int untrack_dup(int fd) {
-    if (fd < 0) {
-      return 0;
-    }
-    DupBackend backend;
-    bool was_tracked = false;
-    {
-      std::lock_guard lock(fd_mutex_);
-      auto it = kfd_dup_fds_.find(fd);
-      if (it != kfd_dup_fds_.end()) {
-        backend = it->second;
-        kfd_dup_fds_.erase(it);
-        was_tracked = true;
-      }
-    }
-    if (was_tracked) {
-      return release_backend(backend);
-    }
-    return 0;
-  }
-
-  /// @brief Drop all KFD identity/references for an fd number that dup2/dup3 is
-  /// about to reuse (the syscall already atomically closed whatever it was).
-  /// @details Covers three cases so the reused number cannot keep routing to a
-  /// stale backend:
-  ///   - tracked KFD dup: release its recorded backend and erase its entry;
-  ///   - remote primary: clear remote_kfd_fd_ and drop its open reference;
-  ///   - local primary: forget the primary fd number and drop its open reference.
-  /// The primary paths mirror close()'s handling of the primary fd, minus the
-  /// real close() (dup2/dup3 already replaced the descriptor).
-  void invalidate_overwritten_kfd_fd(int fd) {
-    if (fd < 0) {
-      return;
-    }
-    // Remote primary? Compare-and-clear remote_kfd_fd_ under remote_mutex_ so the
-    // "is this the primary?" test and the clear are atomic with respect to
-    // get_or_create_remote() (which retains/reissues the fd under the same lock).
-    // Without the lock a racing open could observe the old fd number after this
-    // cleared it, and hand back a stale/invalidated descriptor.
-    if (invalidate_remote_primary(fd)) {
-      return;
-    }
-    // Local primary? Let invalidate_primary_fd() decide under the driver's own
-    // lock rather than pre-filtering on an unlocked fd() load: fd() can change
-    // between the check and the lock (a concurrent open()/re-mint), which could
-    // skip invalidating the overwritten primary and leave the reused number
-    // misclassified as KFD. The under-lock compare-and-clear is authoritative,
-    // and its result tells us whether to drop an open reference:
-    //   - kClearedDropRef: the primary held one counted open reference (e.g.
-    //     SimulatedKfd) — drop it via close();
-    //   - kClearedKeepRefs: the classification was cleared but the primary fd is
-    //     internal and NOT counted in the open-reference bookkeeping (e.g.
-    //     GuestKfd's hidden real fd, kept alive by app dups) — do NOT close();
-    //   - kNotPrimary: fall through to dup tracking.
-    // The driver snapshot keeps the object alive across invalidate_primary_fd();
-    // it is released before release_local_open() only so the object can actually be
-    // freed there when this was the last reference.
-    LinuxKfd::PrimaryInvalidation invalidation = LinuxKfd::PrimaryInvalidation::kNotPrimary;
-    {
-      if (auto d = driver()) {
-        invalidation = d->invalidate_primary_fd(fd);
-      }
-    }
-    switch (invalidation) {
-    case LinuxKfd::PrimaryInvalidation::kClearedDropRef:
-      release_local_open(); // drop the primary open reference
-      return;
-    case LinuxKfd::PrimaryInvalidation::kClearedKeepRefs:
-      return; // classification cleared; no counted reference to drop
-    case LinuxKfd::PrimaryInvalidation::kNotPrimary:
-      break; // fall through to dup handling
-    }
-    // Otherwise, a tracked dup (or nothing).
-    untrack_dup(fd);
-  }
-
-  /// @brief If @p fd is the remote primary, clear it and drop its open reference.
-  /// @returns true if @p fd matched the remote primary (handled here); false so
-  /// the caller falls through to local-primary / dup handling.
-  /// @details The compare-and-clear and the reference drop run under
-  /// remote_mutex_, serialized with get_or_create_remote()'s retain/reissue. On
-  /// the last reference the connection is torn down and the (blocking) RPC_CLOSE
-  /// is run OUTSIDE the lock, mirroring release_remote_open().
-  bool invalidate_remote_primary(int fd) {
-    std::shared_ptr<RemoteDriver> dead;
-    {
-      std::lock_guard lock(remote_mutex_);
-      int expected = fd;
-      if (!remote_kfd_fd_.compare_exchange_strong(expected, -1, std::memory_order_acq_rel)) {
-        return false; // not the remote primary
-      }
-      // The number is being reused; it no longer names the synthetic remote KFD
-      // fd. Drop the primary's open reference (inlined from release_remote_open()
-      // because we already hold remote_mutex_). If other refs keep the connection
-      // alive, remote_ stays non-null with remote_kfd_fd_ == -1; routing then uses
-      // ctx.remote() (not the fd number) and a later open("/dev/kfd") re-mints a
-      // fresh primary fd via get_or_create_remote() without reconnecting.
-      int prev = remote_open_refs_.load(std::memory_order_acquire);
-      if (prev > 0) {
-        remote_open_refs_.store(prev - 1, std::memory_order_release);
-        if (prev == 1) {
-          dead = teardown_remote_locked();
-        }
-      }
-    }
-    if (dead) {
-      dead->close();
-    }
-    return true;
-  }
-
-  void clear_dups() {
-    std::vector<DupBackend> released;
-    {
-      std::lock_guard lock(fd_mutex_);
-      released.reserve(kfd_dup_fds_.size());
-      for (auto &[fd, backend] : kfd_dup_fds_) {
-        released.push_back(backend);
-      }
-      kfd_dup_fds_.clear();
-    }
-    // Drop the references the cleared dups were holding, each on the backend it
-    // was tracked against. Used when a fresh open() rebinds the local process;
-    // the just-opened reference is preserved because clear_dups runs before any
-    // new dups are tracked.
-    for (DupBackend backend : released) {
-      release_backend(backend);
-    }
-  }
-
-  /// @brief Tear down the remote connection state. Caller MUST hold remote_mutex_.
-  /// @details Only invoked from release_remote_open() on the last reference, which
-  /// already holds remote_mutex_. Keeping the lock across the decrement, the
-  /// pointer/refcount reset, and the fd/dup cleanup makes the whole "last release
-  /// destroys" decision atomic with respect to retain_remote_open_if_active() and
-  /// get_or_create_remote(). Any remaining Remote-tagged dup fds refer to the
-  /// now-closed synthetic fd; erasing them makes their later close()/ioctl fall
-  /// through to the real syscall instead of a dead RPC connection.
-  /// @returns The extracted RemoteDriver so the caller can run the (blocking)
-  /// RPC_CLOSE shutdown OUTSIDE remote_mutex_; the shared_ptr keeps it alive.
+  /// @brief Unpublish the connection on the last release under remote_mutex_.
+  /// Each live KFD fd and DRM lease pins the connection. No application fd
+  /// remains to close here, and a recycled number may already have a new owner.
   [[nodiscard]] std::shared_ptr<RemoteDriver> teardown_remote_locked() {
     auto active_remote = remote();
-    if (!active_remote) {
-      return nullptr;
-    }
-    // Clear the published pointer first so no new reader can pick this driver up.
-    // The RemoteDriver is destroyed by the last shared_ptr: if a racing reader
-    // still holds a snapshot mid-ioctl/mmap, destruction (and socket close in
-    // ~RemoteDriver) is deferred until it releases, so there is no use-after-free.
     publish_remote(nullptr);
-    // Reset the refcount to 0 under the lock. A concurrent
-    // retain_remote_open_if_active() serializes on remote_mutex_ and, seeing
-    // remote_ == nullptr, refuses to add a reference, so it cannot resurrect this
-    // torn-down connection.
-    remote_open_refs_.store(0, std::memory_order_release);
-    int fd = remote_kfd_fd_.exchange(-1, std::memory_order_acq_rel);
-    if (fd >= 0) {
-      InterposerContext::real().close(fd);
-    }
-    // Erase ONLY the Remote-tagged dups. kfd_dup_fds_ can hold Local entries too
-    // (local + daemon mode simultaneously active); clearing the whole map would
-    // drop a live local dup's tracking without releasing its local open
-    // reference, leaking it and breaking its later close. The remote refcount is
-    // zero here, so every remaining Remote entry has already had its reference
-    // released via untrack_dup()/clear_dups(); we only drop stale tracking.
-    {
-      std::lock_guard fd_lock(fd_mutex_);
-      std::erase_if(kfd_dup_fds_,
-                    [](const auto &entry) { return entry.second == DupBackend::Remote; });
-    }
     return active_remote;
   }
 
@@ -1772,7 +1520,7 @@ public:
 
   using DrmFileToken = std::shared_ptr<DrmFileState>;
 
-  /// @brief Serialize synthetic DRM fd-table mutations with kernel fd operations.
+  /// @brief Serialize KFD and DRM tracking with the corresponding kernel fd operations.
   /// @details The lock may cover only metadata operations and calls through the
   /// real-libc passthrough table. Backend teardown, RPC, GEM cleanup, and any
   /// interposed libc entry point must run after this lock is released.
@@ -1783,9 +1531,7 @@ public:
   /// which takes this lock for every descriptor -- so acquiring them in this order
   /// anywhere would close an ABBA cycle between a dup and a close. That is why the
   /// dup paths reserve their backend, which takes init_mutex_, BEFORE this scope.
-  std::unique_lock<std::mutex> lock_drm_fd_lifecycle() {
-    return std::unique_lock(drm_fd_lifecycle_mutex_);
-  }
+  std::unique_lock<std::mutex> lock_fd_lifecycle() { return std::unique_lock(fd_lifecycle_mutex_); }
 
   /// @brief What a final DRM-file release still owes, handed back to the caller.
   /// @details The GEM entries must be reaped while the backend is STILL open, and
@@ -1845,7 +1591,7 @@ public:
   /// throw. Owning it here across an allocation failure would destroy it during the
   /// unwind -- while the CALLER still holds the fd-lifecycle lock, since callee objects
   /// die first -- and releasing a lease reaches release_local_open() and so init_mutex_,
-  /// which is the one order lock_drm_fd_lifecycle() forbids. Leaving it with the caller
+  /// which is the one order lock_fd_lifecycle() forbids. Leaving it with the caller
   /// means a failure releases it at the caller's scope exit, after that lock is gone.
   [[nodiscard]] DrmFinalRelease track_drm(int fd, uint32_t render_minor, DrmBackendLease &lease) {
     auto state = std::make_shared<DrmFileState>();
@@ -3498,35 +3244,28 @@ public:
   /// stale flag that a later PRIME on the recycled fd number would apply, and ends
   /// the export's hold on the BO record that duplicate_gem_export extends to a
   /// duplicate. Call it, and the kernel close or replacement it pairs with, inside one
-  /// lock_drm_fd_lifecycle() scope, as duplicate_gem_export is.
-  /// @returns Whether @p fd was a dma-buf export.
-  bool drop_gem_export(int fd) {
+  /// lock_fd_lifecycle() scope, as duplicate_gem_export is.
+  void drop_gem_export(int fd) {
     std::lock_guard lock(fd_mutex_);
-    const bool flags = pending_gem_flags_.erase(fd) != 0;
-    const bool state = exported_gem_objects_.erase(fd) != 0;
-    return flags || state;
+    pending_gem_flags_.erase(fd);
+    exported_gem_objects_.erase(fd);
   }
 
   /// @brief Whether @p fd is a descriptor the interposer serves itself (a KFD, DRM or
   /// sync-file descriptor, or one of its private backing fds) and so cannot be a dma-buf.
   bool is_interposer_fd(int fd) {
-    if (lookup(fd) || owns_fd(fd) || PrivateDrmFd::owns(fd)) {
+    auto d = driver();
+    if ((d && (fd == d->fd() || d->owns_fd(fd))) || PrivateDrmFd::owns(fd)) {
       return true;
     }
     std::lock_guard lock(fd_mutex_);
-    return drm_fds_.count(fd) != 0 || sync_file_fds_.count(fd) != 0 || kfd_dup_fds_.count(fd) != 0;
-  }
-
-  /// @brief Whether the interposer holds an export record for @p fd.
-  bool has_gem_export(int fd) {
-    std::lock_guard lock(fd_mutex_);
-    return pending_gem_flags_.count(fd) != 0 || exported_gem_objects_.count(fd) != 0;
+    return drm_fds_.count(fd) != 0 || sync_file_fds_.count(fd) != 0 || kfd_fds_.count(fd) != 0;
   }
 
   /// @brief Keep the BO state a PRIME export retained for @p source on its duplicate @p target.
   /// @details The state must outlive the export fd's last close, and a duplicate is
   /// that same open file under another number. Called after a successful dup,
-  /// dup2, dup3 or fcntl(F_DUPFD*), in the lock_drm_fd_lifecycle() scope of that call so
+  /// dup2, dup3 or fcntl(F_DUPFD*), in the lock_fd_lifecycle() scope of that call so
   /// a racing close of @p source cannot drop the record between the kernel dup and
   /// this copy; a no-op when @p source is neither a PRIME export nor a KFD export awaiting its
   /// import.
@@ -4307,13 +4046,9 @@ private:
       active_driver->begin_local_shutdown();
     }
 
-    // Unpublish here, but hand the OWNERS back so they die after the caller drops
-    // init_mutex_. Destroying them runs the VM deleter -- engine exit, thread join,
-    // rj_vm_destroy -- and doing that under init_mutex_ makes every dup() of a
-    // tracked KFD fd wait out the whole teardown while itself holding
-    // drm_fd_lifecycle_mutex_, which blocks close() process-wide. Recreation in the
-    // gap is not a concern: both callers set shutdown_requested_ under this same
-    // lock first, and creation is refused while it is set.
+    // Destroy the owners after releasing init_mutex_. The VM deleter joins
+    // the engine and can re-enter the interposer. shutdown_requested_ keeps
+    // another open from recreating the VM while the deleter runs.
     publish_driver(nullptr);
     doomed.guest = std::move(guest_driver_);
     doomed.vm = std::move(local_vm_);
@@ -4368,7 +4103,7 @@ private:
   std::shared_ptr<LinuxKfd> active_driver_;
   /// @brief Active daemon-mode remote driver, or nullptr in local mode.
   /// @details Read and written ONLY through `remote()` / `publish_remote()`, which
-  /// hold `publish_mutex_`. Readers (`remote()`, `remote_lookup()`, `initialized()`,
+  /// hold `publish_mutex_`. Readers (`remote()`, `initialized()`,
   /// the AMDKFD ioctl fallback, the mmap path) each take a lifetime-extending
   /// snapshot: a racing `teardown_remote()` that publishes nullptr cannot free the
   /// object while another thread still holds a snapshot in
@@ -4388,36 +4123,22 @@ private:
   /// and auditable here rather than hidden in a library-internal pool. Innermost in
   /// the lock order, held only for a pointer copy.
   mutable std::mutex publish_mutex_;
-  std::atomic<int> remote_kfd_fd_{-1};
-  /// @brief Open-reference count for the remote (daemon-mode) KFD connection.
-  /// @details The primary remote fd and every dup of it each hold one
-  /// reference; the RPC connection is torn down only when the last reference is
-  /// released. Mirrors SimulatedKfd's local open refcount for daemon mode.
+  /// @brief One reference per remote KFD descriptor or DRM lease.
   std::atomic<int> remote_open_refs_{0};
 
   std::mutex init_mutex_;
   std::mutex fd_mutex_;
   std::unordered_map<int, std::shared_ptr<SyncFile>> sync_file_fds_;
   std::atomic<uint32_t> imported_syncobj_generation_{0};
-  /// Serializes synthetic DRM fd-table operations with tracking updates. The
-  /// kernel makes close and duplication atomic with respect to the process fd
-  /// table; this lock extends that atomicity through the interposer's drm_fds_
-  /// bookkeeping so a recycled integer fd cannot acquire an older DRM file's
-  /// namespaces. Its scope is deliberately limited to source lookup plus the
-  /// kernel fd operation and DRM tracking update. Backend teardown, RPC, GEM
-  /// cleanup, and other interposed libc calls must run after it is released.
-  std::mutex drm_fd_lifecycle_mutex_;
+  /// See lock_fd_lifecycle() for the required lock order.
+  std::mutex fd_lifecycle_mutex_;
   std::mutex remote_mutex_;
   std::unordered_map<int, std::string> sysfs_fds_;
   std::unordered_map<int, DrmFileToken> drm_fds_;
   uint64_t next_drm_file_id_ = 1;
-  /// @brief Tracked KFD dup fds → the backend that holds their open reference.
-  /// @details Each dup of a KFD fd retains one open reference. The backend is
-  /// captured at track time so untrack releases the SAME backend even if the
-  /// active backend changed (local↔remote) or was torn down in between; a dup is
-  /// recorded only if a reference was actually acquired, so track/untrack stay
-  /// balanced and can never over-release or resurrect the wrong connection.
-  std::unordered_map<int, DupBackend> kfd_dup_fds_;
+  /// Each application open and dup owns one backend reference. A reservation
+  /// or a displaced entry continues to own its reference outside this map.
+  std::unordered_map<int, KfdBackend> kfd_fds_;
   /// @brief Imported GEM buffer objects, keyed by a stable, minted GEM handle.
   /// @details The handle (never fd-derived) owns the mapping lifetime; entries live
   /// from PRIME_FD_TO_HANDLE until DRM_IOCTL_GEM_CLOSE, or until the owning DRM file
@@ -4924,9 +4645,7 @@ static SyntheticDrmOpenResult open_synthetic_drm_fd(const char *path) {
     InterposerContext::ctx.get_or_create();
   }
 
-  // Snapshot the remote once; a live snapshot (not remote_kfd_fd() >= 0) is the
-  // stable signal that a daemon connection can service this render node, even if
-  // a dup2/dup3 cleared the primary fd number while other refs keep it alive.
+  // A DRM file can keep the connection alive after the last KFD fd closes.
   auto remote = InterposerContext::ctx.remote();
 
   // Snapshot the driver for the driver_fd()/drm_path()/handles_drm_render_minor()
@@ -4970,7 +4689,7 @@ static SyntheticDrmOpenResult open_synthetic_drm_fd(const char *path) {
 
   InterposerContext::DrmFinalRelease displaced;
   {
-    auto drm_lifecycle = InterposerContext::ctx.lock_drm_fd_lifecycle();
+    auto drm_lifecycle = InterposerContext::ctx.lock_fd_lifecycle();
     // Release displaced state after dropping the lifecycle lock.
     displaced = InterposerContext::ctx.track_drm(drm_fd, render_minor, backend_lease);
   }
@@ -5318,11 +5037,8 @@ RJ_INTERPOSER_EXPORT int open(const char *path, int flags, ...) {
   }
 
   if (std::strcmp(path, "/dev/kfd") == 0) {
-    // Use the fd captured under remote_mutex_ (not a fresh remote_kfd_fd() read),
-    // so a concurrent dup2/dup3 that invalidates the primary fd cannot make this
-    // return -1 or a reused non-KFD descriptor.
-    if (auto remote = InterposerContext::ctx.get_or_create_remote()) {
-      return remote.fd;
+    if (auto fd = InterposerContext::ctx.get_or_create_remote()) {
+      return *fd;
     }
     if (require_selected_daemon()) {
       if (errno == 0) {
@@ -5331,19 +5047,7 @@ RJ_INTERPOSER_EXPORT int open(const char *path, int flags, ...) {
       return -1;
     }
 
-    // ONE combined operation under init_mutex_: creating the backend and taking the
-    // application's reference on it must not be separable, or the shutdown policy
-    // can retire the backend in between and hand back a dead fd.
-    auto opened = InterposerContext::ctx.open_local();
-    if (opened.fd < 0) {
-      return opened.fd;
-    }
-    // clear_dups() routes through release_local_open() (init_mutex_), so it must run
-    // after open_local() has released it.
-    if (opened.clear_dups_needed) {
-      InterposerContext::ctx.clear_dups();
-    }
-    return opened.fd;
+    return InterposerContext::ctx.open_local();
   }
 
   std::string redirected = InterposerContext::ctx.redirect_sysfs_path(path);
@@ -5463,48 +5167,33 @@ RJ_INTERPOSER_EXPORT int close(int fd) {
   if (!InterposerContext::ctx.owned_by_current_process()) {
     return static_cast<int>(InterposerContext::real().close(fd));
   }
-  if (InterposerContext::ctx.remote_lookup(fd)) {
-    // Closing the primary remote KFD fd drops one open reference; the synthetic
-    // fd and RPC connection are torn down only when the last reference is
-    // released (teardown_remote), mirroring local-mode primary close which also
-    // defers teardown to the last reference.
-    const int result = InterposerContext::ctx.release_remote_open();
-    if (result < 0) {
-      errno = -result;
-      return -1;
-    }
-    return 0;
-  }
-  InterposerContext::ctx.untrack_sysfs(fd);
-  // Drop any transient EXPORT_DMABUF flags for this fd: a dmabuf export fd closed
-  // before a PRIME_FD_TO_HANDLE would otherwise leave a stale fd→flags record that a
-  // later PRIME on the recycled fd number could misapply as the wrong PTE MTYPE.
-  // A PRIME export fd also releases the BO state it retained. No-op for
-  // non-dmabuf fds.
-  //
-  // A record does not prove the fd is a dmabuf: close_range or a raw SYS_close leaves
-  // it behind on a number the kernel then reuses. The descriptor's own cleanup below
-  // therefore still runs, and only a descriptor nothing else tracks is closed here.
-  const bool maybe_export = InterposerContext::ctx.has_gem_export(fd);
-  const bool tracked_elsewhere = maybe_export && (InterposerContext::ctx.lookup(fd) != nullptr ||
-                                                  InterposerContext::ctx.owns_fd(fd) ||
-                                                  InterposerContext::PrivateDrmFd::owns(fd));
-  bool dropped_export = false;
+  auto &ctx = InterposerContext::ctx;
   InterposerContext::DrmUntrackResult drm_close;
+  std::optional<InterposerContext::KfdBackend> kfd_close;
+  int result = 0;
+  int host_error = 0;
   {
-    // The record goes with the kernel close, inside the scope a dup of this fd holds
-    // from its syscall to duplicate_gem_export, so that dup sees both or neither.
-    auto drm_lifecycle = InterposerContext::ctx.lock_drm_fd_lifecycle();
-    dropped_export = InterposerContext::ctx.drop_gem_export(fd);
-    if (InterposerContext::ctx.close_sync_file(fd)) {
+    // Destroy the snapshot after unlocking, and before any backend release
+    // which may wait for the last snapshot to complete VM destruction.
+    std::shared_ptr<LinuxKfd> driver;
+    auto lifecycle = ctx.lock_fd_lifecycle();
+    ctx.untrack_sysfs(fd);
+    ctx.drop_gem_export(fd);
+    if (ctx.close_sync_file(fd)) {
       return 0;
     }
-    drm_close = InterposerContext::ctx.untrack_drm(fd);
-    if (drm_close.tracked) {
-      InterposerContext::real().close(fd);
-    } else if (dropped_export && !tracked_elsewhere && !InterposerContext::ctx.is_kfd_dup(fd)) {
-      return static_cast<int>(InterposerContext::real().close(fd));
+    drm_close = ctx.untrack_drm(fd);
+    kfd_close = ctx.replace_kfd_fd(fd, std::nullopt);
+    if (!drm_close.tracked && !kfd_close && fd >= 0) {
+      driver = ctx.driver();
+      if ((driver && (fd == driver->fd() || driver->owns_fd(fd))) ||
+          InterposerContext::PrivateDrmFd::owns(fd)) {
+        return 0;
+      }
     }
+    // Even an ordinary close can race a dup2 installing KFD at this number.
+    result = static_cast<int>(InterposerContext::real().close(fd));
+    host_error = errno;
   }
   // NOTE: a GEM/dmabuf mapping is NOT torn down when a transient dmabuf EXPORT fd
   // closes. ROCr closes that fd immediately after VMemorySetAccessPerHandle()
@@ -5513,52 +5202,16 @@ RJ_INTERPOSER_EXPORT int close(int fd) {
   // handler). Closing the DRM FILE itself, however, is the true backstop: reap any
   // handles still open on it (mirroring the kernel dropping a drm_file's GEM
   // objects) so a leaked/never-GEM_CLOSE'd handle cannot outlive its DRM file.
-  if (drm_close.tracked) {
-    // Reaps GEM while the backend is still open, then drops the lease. Releasing a
-    // local lease routes through release_local_open(), so a final DRM close can
-    // complete a pending process-exit shutdown exactly as a final KFD close does.
-    const int result = InterposerContext::ctx.complete_drm_release(std::move(drm_close.release));
-    if (result < 0) {
-      errno = -result;
-      return -1;
-    }
-    return 0;
+  const int drm_result = ctx.complete_drm_release(std::move(drm_close.release));
+  const int kfd_result = kfd_close ? ctx.release_backend(*kfd_close) : 0;
+  if (drm_result < 0 || kfd_result < 0) {
+    errno = drm_result < 0 ? -drm_result : -kfd_result;
+    return -1;
   }
-  if (InterposerContext::ctx.is_kfd_dup(fd)) {
-    const int backend_result = InterposerContext::ctx.untrack_dup(fd);
-    const int host_result = static_cast<int>(InterposerContext::real().close(fd));
-    if (backend_result < 0) {
-      errno = -backend_result;
-      return -1;
-    }
-    return host_result;
+  if (result < 0) {
+    errno = host_error;
   }
-  // Classify the fd against the local driver, then release the snapshot before
-  // release_local_open() so that call can actually free the driver when this was
-  // the last reference.
-  bool is_primary_local_fd = false;
-  bool is_owned_fd = false;
-  {
-    is_primary_local_fd = InterposerContext::ctx.lookup(fd) != nullptr;
-    if (!is_primary_local_fd) {
-      is_owned_fd = InterposerContext::ctx.owns_fd(fd);
-    }
-  }
-  if (is_primary_local_fd) {
-    // Route through release_local_open() (not a bare driver close) so the last
-    // app-facing close also completes a pending process-exit shutdown, letting the
-    // local VM be torn down once no KFD reference remains.
-    const int result = InterposerContext::ctx.release_local_open();
-    if (result < 0) {
-      errno = -result;
-      return -1;
-    }
-    return 0;
-  }
-  if (is_owned_fd || InterposerContext::PrivateDrmFd::owns(fd)) {
-    return 0;
-  }
-  return static_cast<int>(InterposerContext::real().close(fd));
+  return result;
 }
 
 // Runs at library finalization. As an LD_PRELOAD lib we may finalize before HIP
@@ -5604,7 +5257,7 @@ RJ_INTERPOSER_EXPORT int rj_ioctl(int fd, unsigned long request, ...) {
   }
 
   if (request == SYNC_IOC_MERGE && arg) {
-    auto lifecycle = InterposerContext::ctx.lock_drm_fd_lifecycle();
+    auto lifecycle = InterposerContext::ctx.lock_fd_lifecycle();
     if (auto result =
             InterposerContext::ctx.merge_sync_files(fd, *static_cast<sync_merge_data *>(arg))) {
       return kfd_ioctl_ret(*result);
@@ -5696,7 +5349,7 @@ RJ_INTERPOSER_EXPORT int rj_ioctl(int fd, unsigned long request, ...) {
           InterposerContext::ctx.export_syncobj(drm_file, *static_cast<drm_syncobj_handle *>(arg)));
     }
     if (type == kDrmIoctlType && nr == _IOC_NR(DRM_IOCTL_SYNCOBJ_FD_TO_HANDLE) && arg) {
-      auto lifecycle = InterposerContext::ctx.lock_drm_fd_lifecycle();
+      auto lifecycle = InterposerContext::ctx.lock_fd_lifecycle();
       return kfd_ioctl_ret(
           InterposerContext::ctx.import_syncobj(drm_file, *static_cast<drm_syncobj_handle *>(arg)));
     }
@@ -6119,99 +5772,37 @@ RJ_INTERPOSER_EXPORT int rj_ioctl(int fd, unsigned long request, ...) {
     }
     return kfd_ioctl_ret(result);
   };
-  if (auto remote = InterposerContext::ctx.remote_lookup(fd)) {
-    return dispatch_remote_ioctl(remote);
-  }
-  // Dispatch a tracked KFD fd by its RECORDED backend, not by "remote if any
-  // remote is live". In mixed local+daemon mode a Local-tagged dup must route to
-  // the local driver and a Remote-tagged dup to the remote connection; guessing
-  // remote would silently switch a local dup's backend.
+  // Dispatch only on the backend that owns this descriptor. A blocked
+  // daemon ioctl must never hold a snapshot of the local VM.
   {
-    // Lifetime here rests on shared_ptr snapshots, not on a lock: publication swaps
-    // the pointer under publish_mutex_ and a reader copies it, so holding a copy is
-    // what keeps a driver alive. Two separate snapshots are involved, and neither
-    // spans the other:
-    //   - the classification, kfd_backend_of() -> driver_fd(), dereferences the local
-    //     driver but takes its OWN snapshot internally, so it is safe on its own and
-    //     needs nothing held around it here;
-    //   - the Local branch takes its own snapshot (drv) and dispatches under it.
-    // This block takes no init_mutex_; it takes fd_mutex_ (track_gem_flags) only
-    // under the Local snapshot, matching the fd_mutex_ order.
-    //
-    // The Remote branch must NOT dispatch while holding a local snapshot:
-    // remote->ioctl() can block indefinitely (e.g. a daemon-side WAIT_EVENTS), which
-    // would keep an idle LOCAL VM alive and stall its teardown on an unrelated remote
-    // operation. So it only CAPTURES the remote snapshot here and dispatches after
-    // the classification scope has closed -- that snapshot keeps the remote alive by
-    // itself.
-    std::shared_ptr<RemoteDriver> remote_dispatch;
-    {
-      if (auto backend = InterposerContext::ctx.kfd_backend_of(fd)) {
-        if (*backend == InterposerContext::DupBackend::Remote) {
-          // kfd_backend_of() already established this fd is Remote-backed, so route
-          // via the remote snapshot directly rather than remote_lookup(remote_kfd_fd_):
-          // the primary fd number may have been invalidated/reused while a remote
-          // shared_ptr snapshot is still live, and this dup still belongs to it.
-          remote_dispatch = InterposerContext::ctx.remote();
-        } else if (auto drv = InterposerContext::ctx.driver()) {
-          int rc = drv->ioctl(request, arg);
-          // Capture the KFD allocation flags for a freshly exported dmabuf fd. The
-          // flags determine the GPU PTE MTYPE when the fd is later mapped via GEM_VA,
-          // and must be recorded now because the allocation may be freed first.
-          if (rc == 0 && request == AMDKFD_IOC_IMPORT_DMABUF && arg) {
-            if (auto *sim = dynamic_cast<SimulatedKfd *>(drv.get())) {
-              auto *import_args = static_cast<kfd_ioctl_import_dmabuf_args *>(arg);
-              InterposerContext::ctx.retain_kfd_import_state(import_args->dmabuf_fd, *sim);
-            }
-          }
-          if (rc == 0 && request == AMDKFD_IOC_EXPORT_DMABUF && arg) {
-            if (auto *sim = dynamic_cast<SimulatedKfd *>(drv.get())) {
-              auto *export_args = static_cast<kfd_ioctl_export_dmabuf_args *>(arg);
-              // mapping_flags_for_handle locks the process alloc mutex internally, so the
-              // interposer does not reach into driver-private per-process state.
-              InterposerContext::ctx.track_gem_flags(
-                  static_cast<int>(export_args->dmabuf_fd),
-                  sim->mapping_flags_for_handle(export_args->handle));
-            }
-          }
-          return kfd_ioctl_ret(rc);
+    auto route = InterposerContext::ctx.lookup_kfd(fd);
+    if (route.remote) {
+      return dispatch_remote_ioctl(route.remote);
+    }
+    if (const auto &drv = route.local) {
+      int rc = drv->ioctl(request, arg);
+      // Capture the KFD allocation flags for a freshly exported dmabuf fd. The
+      // flags determine the GPU PTE MTYPE when the fd is later mapped via GEM_VA,
+      // and must be recorded now because the allocation may be freed first.
+      if (rc == 0 && request == AMDKFD_IOC_IMPORT_DMABUF && arg) {
+        if (auto *sim = dynamic_cast<SimulatedKfd *>(drv.get())) {
+          auto *import_args = static_cast<kfd_ioctl_import_dmabuf_args *>(arg);
+          InterposerContext::ctx.retain_kfd_import_state(import_args->dmabuf_fd, *sim);
         }
       }
-    }
-    // Classification done and no local snapshot held: dispatch the remote op on the
-    // lifetime-extending snapshot captured above.
-    if (remote_dispatch) {
-      return dispatch_remote_ioctl(remote_dispatch);
+      if (rc == 0 && request == AMDKFD_IOC_EXPORT_DMABUF && arg) {
+        if (auto *sim = dynamic_cast<SimulatedKfd *>(drv.get())) {
+          auto *export_args = static_cast<kfd_ioctl_export_dmabuf_args *>(arg);
+          // mapping_flags_for_handle locks the process alloc mutex internally, so the
+          // interposer does not reach into driver-private per-process state.
+          InterposerContext::ctx.track_gem_flags(
+              static_cast<int>(export_args->dmabuf_fd),
+              sim->mapping_flags_for_handle(export_args->handle));
+        }
+      }
+      return kfd_ioctl_ret(rc);
     }
   }
-  // Late-ioctl safety net: an AMDKFD ('K') ioctl may arrive on a tracked KFD fd
-  // whose primary remote handle changed underneath it (e.g. a close/dup race in
-  // daemon mode). Forward only AMDKFD-typed ioctls, and only on fds whose backend
-  // is KNOWN to be Remote. Capture the backend once (a single locked lookup) and
-  // require it to hold a Remote value: this both excludes Local-backed fds (a
-  // Local dup whose driver() was transiently null above belongs to the local
-  // driver) and refuses to route when the backend is unknown/nullopt (e.g.
-  // tracking removed concurrently), so a type-'K' ioctl is never guessed onto the
-  // remote connection.
-  if (_IOC_TYPE(request) == AMDKFD_IOCTL_BASE) {
-    // kfd_backend_of() -> driver_fd() dereferences the local driver, but snapshots it
-    // internally, so the classification is lifetime-safe without holding anything
-    // here; the routed remote->ioctl is separately safe via its own snapshot.
-    InterposerContext::DupBackend backend;
-    bool have_backend = false;
-    {
-      if (auto b = InterposerContext::ctx.kfd_backend_of(fd)) {
-        backend = *b;
-        have_backend = true;
-      }
-    }
-    if (have_backend && backend == InterposerContext::DupBackend::Remote) {
-      if (auto remote = InterposerContext::ctx.remote()) {
-        return dispatch_remote_ioctl(remote);
-      }
-    }
-  }
-
   // A display server can lend us a real render fd through SCM_RIGHTS. Its
   // discovery identity is aliased below, but it must never submit to hardware.
   if (_IOC_TYPE(request) == kDrmIoctlType) {
@@ -6223,14 +5814,91 @@ RJ_INTERPOSER_EXPORT int rj_ioctl(int fd, unsigned long request, ...) {
     }
   }
 
-  // Every tracked KFD primary/dup is routed above by its recorded backend
-  // (remote_lookup / kfd_backend_of). Deliberately NO local-driver fallback for
-  // tracked dups here: a Remote-tagged dup observed during a remote teardown
-  // window (remote_ cleared but its kfd_dup_fds_ entry not yet erased) must fall
-  // through to the real ioctl, not be misrouted to a live local driver in mixed
-  // local+daemon mode.
   return InterposerContext::real().ioctl(fd, request, arg);
 }
+
+} // extern "C"
+
+namespace {
+// Only detached resources cross the unlock boundary. Never look up the
+// destination by number here: another dup or close may already have reused it.
+void reconcile_dup_target(InterposerContext::DrmFinalRelease drm,
+                          std::optional<InterposerContext::KfdBackend> kfd) {
+  auto &ctx = InterposerContext::ctx;
+  ctx.complete_drm_release(std::move(drm));
+  if (kfd) {
+    ctx.release_backend(*kfd);
+  }
+}
+
+template <typename Duplicate> int duplicate_fd(int source, int target, Duplicate &&invoke) {
+  auto &ctx = InterposerContext::ctx;
+  for (;;) {
+    // Reserve outside the fd lock. Backend initialization and teardown can
+    // themselves re-enter close(). A reservation pins the backend generation.
+    std::optional<InterposerContext::KfdBackend> reserved;
+    if (!ctx.reserve_dup_backend(source, reserved)) {
+      if (ctx.kfd_backend_of(source) != reserved) {
+        continue; // The last release retired the candidate during the retain.
+      }
+      errno = EBADF;
+      return -1;
+    }
+    InterposerContext::DrmFileToken drm_file;
+    InterposerContext::DrmFinalRelease displaced_drm;
+    std::optional<InterposerContext::KfdBackend> displaced_kfd;
+    int rc;
+    int error;
+    {
+      auto private_target = ctx.lock_private_kfd_target(target);
+      auto lifecycle = ctx.lock_fd_lifecycle();
+      // A close or replacement may have changed even an ordinary source into
+      // KFD. Retry before touching the kernel or the target in either direction.
+      if (ctx.kfd_backend_of(source) != reserved) {
+        lifecycle.unlock();
+        if (private_target) {
+          private_target.unlock();
+        }
+        if (reserved) {
+          ctx.release_backend(*reserved);
+        }
+        continue;
+      }
+      drm_file = ctx.reserve_drm_file(source);
+      rc = target >= 0 ? InterposerContext::PrivateDrmFd::replace(target, invoke) : invoke();
+      error = errno;
+      if (rc >= 0) {
+        ctx.untrack_sysfs(rc);
+        ctx.duplicate_sync_file(source, rc);
+        ctx.drop_gem_export(rc);
+        ctx.duplicate_gem_export(source, rc);
+        displaced_drm = ctx.commit_drm_dup(rc, drm_file);
+        displaced_kfd = ctx.replace_kfd_fd(rc, reserved);
+      }
+      lifecycle.unlock();
+      if (rc >= 0 && private_target) {
+        // The VM or guest owns the private backing's reference. The app's
+        // reference, if any, was transferred by replace_kfd_fd above.
+        if (auto d = ctx.driver()) {
+          d->invalidate_primary_fd(rc);
+        }
+      }
+    }
+    if (rc < 0) {
+      if (reserved) {
+        ctx.release_backend(*reserved);
+      }
+      ctx.release_drm_file_reservation(drm_file);
+      errno = error;
+      return rc;
+    }
+    reconcile_dup_target(std::move(displaced_drm), displaced_kfd);
+    return rc;
+  }
+}
+} // namespace
+
+extern "C" {
 
 RJ_INTERPOSER_EXPORT int dup(int oldfd) {
   assert(InterposerContext::real().ready());
@@ -6240,79 +5908,8 @@ RJ_INTERPOSER_EXPORT int dup(int oldfd) {
     }
     return InterposerContext::real().dup(oldfd);
   }
-  std::optional<InterposerContext::DupBackend> reserved;
-  InterposerContext::DrmFileToken drm_file;
-  InterposerContext::DrmFinalRelease drm_release;
-  int rc;
-  // Reserve the backend BEFORE the DRM lifecycle lock. reserve_dup_backend() takes
-  // init_mutex_ for a tracked KFD fd, while driver code running under init_mutex_
-  // reaches the interposed close() hook, which takes drm_fd_lifecycle_mutex_ --
-  // acquiring them in the other order here would close an ABBA cycle between a dup
-  // and a close. Only "reserve before the syscall" is load-bearing, and it still
-  // holds; the failure path below releases the reservation outside the lock too.
-  reserved = InterposerContext::ctx.reserve_dup_backend(oldfd);
-  {
-    auto drm_lifecycle = InterposerContext::ctx.lock_drm_fd_lifecycle();
-    // Keep the source kernel fd and its DRM identity paired until dup() and the
-    // tracking update complete. Backend and GEM cleanup run after this scope.
-    drm_file = InterposerContext::ctx.reserve_drm_file(oldfd);
-    rc = InterposerContext::real().dup(oldfd);
-    if (rc >= 0) {
-      InterposerContext::ctx.duplicate_sync_file(oldfd, rc);
-      InterposerContext::ctx.duplicate_gem_export(oldfd, rc);
-      drm_release = InterposerContext::ctx.commit_drm_dup(rc, drm_file);
-    }
-  }
-  if (rc < 0) {
-    const int saved_errno = errno;
-    if (reserved) {
-      InterposerContext::ctx.release_backend(*reserved);
-    }
-    InterposerContext::ctx.release_drm_file_reservation(drm_file);
-    errno = saved_errno;
-    return rc;
-  }
-  if (reserved) {
-    InterposerContext::ctx.commit_dup(rc, *reserved);
-  } else {
-    InterposerContext::ctx.untrack_dup(rc);
-  }
-  InterposerContext::ctx.complete_drm_release(std::move(drm_release));
-  return rc;
+  return duplicate_fd(oldfd, -1, [&] { return InterposerContext::real().dup(oldfd); });
 }
-
-namespace {
-// Reconcile interposer tracking after a successful dup2/dup3(oldfd -> newfd),
-// consuming a backend reservation taken (before the syscall) for oldfd.
-// dup2/dup3 atomically CLOSE newfd before installing the duplicate, so any
-// tracking/reference newfd previously held must be dropped before the
-// replacement is tracked:
-//   - stale sysfs tracking for newfd is removed;
-//   - if newfd was a tracked KFD dup, its reference is released and its stale
-//     kfd_dup_fds_ entry erased (otherwise commit_dup would see the stale entry
-//     and release the newly-reserved backend, leaving the OLD backend recorded);
-//   - if newfd was a PRIMARY KFD fd (local or remote), that primary identity is
-//     invalidated and its reference released, so the reused fd number no longer
-//     routes to the old backend.
-// Then the replacement is recorded on the reserved source backend.
-void reconcile_dup_target(int newfd, std::optional<InterposerContext::DupBackend> reserved,
-                          InterposerContext::DrmFinalRelease overwritten_release,
-                          InterposerContext::DrmFinalRelease displaced_release) {
-  InterposerContext::ctx.untrack_sysfs(newfd);
-  // dup2/dup3 atomically close whatever newfd was, bypassing the close() hook, so
-  // every per-fd cleanup close() performs must be mirrored here. The export record
-  // for newfd was dropped with the kernel replacement, in the lifecycle scope: a
-  // dmabuf export fd overwritten before a PRIME_FD_TO_HANDLE would otherwise leave a
-  // stale fd→flags record that a later PRIME on the recycled fd number could
-  // misapply as the wrong PTE MTYPE.
-  InterposerContext::ctx.complete_drm_release(std::move(overwritten_release));
-  InterposerContext::ctx.complete_drm_release(std::move(displaced_release));
-  InterposerContext::ctx.invalidate_overwritten_kfd_fd(newfd);
-  if (reserved) {
-    InterposerContext::ctx.commit_dup(newfd, *reserved);
-  }
-}
-} // namespace
 
 RJ_INTERPOSER_EXPORT int dup2(int oldfd, int newfd) {
   assert(InterposerContext::real().ready());
@@ -6327,44 +5924,7 @@ RJ_INTERPOSER_EXPORT int dup2(int oldfd, int newfd) {
   if (oldfd == newfd) {
     return InterposerContext::real().dup2(oldfd, newfd);
   }
-  std::optional<InterposerContext::DupBackend> reserved;
-  InterposerContext::DrmFileToken drm_file;
-  InterposerContext::DrmFinalRelease overwritten_release;
-  InterposerContext::DrmFinalRelease displaced_release;
-  int rc;
-  // Reserve the backend BEFORE the DRM lifecycle lock. reserve_dup_backend() takes
-  // init_mutex_ for a tracked KFD fd, while driver code running under init_mutex_
-  // reaches the interposed close() hook, which takes drm_fd_lifecycle_mutex_ --
-  // acquiring them in the other order here would close an ABBA cycle between a dup
-  // and a close. Only "reserve before the syscall" is load-bearing, and it still
-  // holds; the failure path below releases the reservation outside the lock too.
-  reserved = InterposerContext::ctx.reserve_dup_backend(oldfd);
-  {
-    auto drm_lifecycle = InterposerContext::ctx.lock_drm_fd_lifecycle();
-    drm_file = InterposerContext::ctx.reserve_drm_file(oldfd);
-    rc = InterposerContext::PrivateDrmFd::replace(
-        newfd, [&] { return InterposerContext::real().dup2(oldfd, newfd); });
-    if (rc >= 0) {
-      InterposerContext::ctx.duplicate_sync_file(oldfd, rc);
-      // The replaced target's export record goes with its descriptor.
-      InterposerContext::ctx.drop_gem_export(rc);
-      InterposerContext::ctx.duplicate_gem_export(oldfd, rc);
-      auto drm_close = InterposerContext::ctx.untrack_drm(rc);
-      overwritten_release = std::move(drm_close.release);
-      displaced_release = InterposerContext::ctx.commit_drm_dup(rc, drm_file);
-    }
-  }
-  if (rc < 0) {
-    const int saved_errno = errno;
-    if (reserved) {
-      InterposerContext::ctx.release_backend(*reserved);
-    }
-    InterposerContext::ctx.release_drm_file_reservation(drm_file);
-    errno = saved_errno;
-    return rc;
-  }
-  reconcile_dup_target(rc, reserved, std::move(overwritten_release), std::move(displaced_release));
-  return rc;
+  return duplicate_fd(oldfd, newfd, [&] { return InterposerContext::real().dup2(oldfd, newfd); });
 }
 
 #ifdef SYS_dup3
@@ -6376,46 +5936,11 @@ RJ_INTERPOSER_EXPORT int dup3(int oldfd, int newfd, int flags) {
     }
     return static_cast<int>(syscall(SYS_dup3, oldfd, newfd, flags));
   }
-  // dup3(fd, fd, ...) is required to fail with EINVAL without altering the
-  // descriptor; do not mutate tracking before the syscall confirms that.
-  std::optional<InterposerContext::DupBackend> reserved;
-  InterposerContext::DrmFileToken drm_file;
-  InterposerContext::DrmFinalRelease overwritten_release;
-  InterposerContext::DrmFinalRelease displaced_release;
-  int rc;
-  // Reserve the backend BEFORE the DRM lifecycle lock. reserve_dup_backend() takes
-  // init_mutex_ for a tracked KFD fd, while driver code running under init_mutex_
-  // reaches the interposed close() hook, which takes drm_fd_lifecycle_mutex_ --
-  // acquiring them in the other order here would close an ABBA cycle between a dup
-  // and a close. Only "reserve before the syscall" is load-bearing, and it still
-  // holds; the failure path below releases the reservation outside the lock too.
-  reserved = InterposerContext::ctx.reserve_dup_backend(oldfd);
-  {
-    auto drm_lifecycle = InterposerContext::ctx.lock_drm_fd_lifecycle();
-    drm_file = InterposerContext::ctx.reserve_drm_file(oldfd);
-    rc = InterposerContext::PrivateDrmFd::replace(
-        newfd, [&] { return InterposerContext::real().dup3(oldfd, newfd, flags); });
-    if (rc >= 0) {
-      InterposerContext::ctx.duplicate_sync_file(oldfd, rc);
-      // The replaced target's export record goes with its descriptor.
-      InterposerContext::ctx.drop_gem_export(rc);
-      InterposerContext::ctx.duplicate_gem_export(oldfd, rc);
-      auto drm_close = InterposerContext::ctx.untrack_drm(rc);
-      overwritten_release = std::move(drm_close.release);
-      displaced_release = InterposerContext::ctx.commit_drm_dup(rc, drm_file);
-    }
+  if (oldfd == newfd) {
+    return InterposerContext::real().dup3(oldfd, newfd, flags);
   }
-  if (rc < 0) {
-    const int saved_errno = errno;
-    if (reserved) {
-      InterposerContext::ctx.release_backend(*reserved);
-    }
-    InterposerContext::ctx.release_drm_file_reservation(drm_file);
-    errno = saved_errno;
-    return rc;
-  }
-  reconcile_dup_target(rc, reserved, std::move(overwritten_release), std::move(displaced_release));
-  return rc;
+  return duplicate_fd(oldfd, newfd,
+                      [&] { return InterposerContext::real().dup3(oldfd, newfd, flags); });
 }
 #endif
 
@@ -6518,67 +6043,18 @@ int fcntl_impl(int fd, int cmd, void *ptr_arg, int int_arg) {
     }
     return InterposerContext::real().fcntl(fd, cmd);
   }
-  // F_DUPFD/F_DUPFD_CLOEXEC create a new fd like dup(); reserve the source
-  // backend BEFORE the syscall so a racing last-close cannot tear it down
-  // between the dup and tracking the new fd. F_DUPFD does not overwrite an
-  // existing fd, so no primary/dup reconciliation of a target is needed.
-  const bool is_dupfd = (cmd == F_DUPFD || cmd == F_DUPFD_CLOEXEC);
-  std::optional<InterposerContext::DupBackend> reserved;
-  InterposerContext::DrmFileToken drm_file;
-  const auto invoke = [&]() -> long {
-    switch (kind) {
-    case FcntlArgKind::Int:
-      return InterposerContext::real().fcntl(fd, cmd, int_arg);
-    case FcntlArgKind::Ptr:
-      return InterposerContext::real().fcntl(fd, cmd, ptr_arg);
-    case FcntlArgKind::None:
-    default:
-      return InterposerContext::real().fcntl(fd, cmd, 0L);
-    }
-  };
-
-  InterposerContext::DrmFinalRelease drm_release;
-  long rc;
-  // Reserve the backend BEFORE the DRM lifecycle lock. reserve_dup_backend() takes
-  // init_mutex_ for a tracked KFD fd, while driver code running under init_mutex_
-  // reaches the interposed close() hook, which takes drm_fd_lifecycle_mutex_ --
-  // acquiring them in the other order here would close an ABBA cycle between a dup
-  // and a close. Only "reserve before the syscall" is load-bearing, and it still
-  // holds; the failure path below releases the reservation outside the lock too.
-  if (is_dupfd) {
-    reserved = InterposerContext::ctx.reserve_dup_backend(fd);
+  if (cmd == F_DUPFD || cmd == F_DUPFD_CLOEXEC) {
+    return duplicate_fd(fd, -1, [&] { return InterposerContext::real().fcntl(fd, cmd, int_arg); });
   }
-  if (is_dupfd) {
-    auto drm_lifecycle = InterposerContext::ctx.lock_drm_fd_lifecycle();
-    drm_file = InterposerContext::ctx.reserve_drm_file(fd);
-    rc = invoke();
-    if (rc >= 0) {
-      InterposerContext::ctx.duplicate_sync_file(fd, static_cast<int>(rc));
-      InterposerContext::ctx.duplicate_gem_export(fd, static_cast<int>(rc));
-      drm_release = InterposerContext::ctx.commit_drm_dup(static_cast<int>(rc), drm_file);
-    }
-  } else {
-    rc = invoke();
+  switch (kind) {
+  case FcntlArgKind::Int:
+    return InterposerContext::real().fcntl(fd, cmd, int_arg);
+  case FcntlArgKind::Ptr:
+    return InterposerContext::real().fcntl(fd, cmd, ptr_arg);
+  case FcntlArgKind::None:
+  default:
+    return InterposerContext::real().fcntl(fd, cmd, 0L);
   }
-
-  if (is_dupfd) {
-    if (rc < 0) {
-      const int saved_errno = errno;
-      if (reserved) {
-        InterposerContext::ctx.release_backend(*reserved);
-      }
-      InterposerContext::ctx.release_drm_file_reservation(drm_file);
-      errno = saved_errno;
-    } else {
-      if (reserved) {
-        InterposerContext::ctx.commit_dup(static_cast<int>(rc), *reserved);
-      } else {
-        InterposerContext::ctx.untrack_dup(static_cast<int>(rc));
-      }
-      InterposerContext::ctx.complete_drm_release(std::move(drm_release));
-    }
-  }
-  return static_cast<int>(rc);
 }
 } // namespace
 
@@ -6658,30 +6134,13 @@ static void *mmap_impl(void *addr, size_t length, int prot, int flags, int fd, o
   }
 
   assert(InterposerContext::real().ready());
-  if (auto remote = InterposerContext::ctx.remote_lookup(fd)) {
-    return remote->mmap(addr, length, prot, flags, offset, snapshot_local_driver);
-  }
-
-  // Classify and dispatch the LOCAL branches on a driver snapshot, which keeps the
-  // VM/GuestKfd alive for the duration. For a Remote-backed fd, capture a
-  // lifetime-extending remote snapshot and dispatch that instead.
-  std::shared_ptr<RemoteDriver> remote_mmap;
   {
-
-    if (auto drv = InterposerContext::ctx.lookup(fd)) {
-      return mmap_local_driver(drv, addr, length, prot, flags, offset);
+    auto route = InterposerContext::ctx.lookup_kfd(fd);
+    if (route.local) {
+      return mmap_local_driver(route.local, addr, length, prot, flags, offset);
     }
-
-    // Dispatch a tracked KFD dup by its RECORDED backend (as ioctl() does), not by
-    // "remote if any remote is live", so routing follows the reference the dup
-    // actually holds. For Remote, route via the remote snapshot directly so routing
-    // still works if the primary fd number changed.
-    if (auto backend = InterposerContext::ctx.kfd_backend_of(fd)) {
-      if (*backend == InterposerContext::DupBackend::Remote) {
-        remote_mmap = InterposerContext::ctx.remote();
-      } else if (auto drv = InterposerContext::ctx.driver()) {
-        return mmap_local_driver(drv, addr, length, prot, flags, offset);
-      }
+    if (route.remote) {
+      return route.remote->mmap(addr, length, prot, flags, offset, snapshot_local_driver);
     }
 
     // A tracked DRM fd routes by the backend ITS FILE leased, not by "remote if any
@@ -6689,7 +6148,7 @@ static void *mmap_impl(void *addr, size_t length, int prot, int flags, int fd, o
     // The reservation also keeps that lease alive and the file's identity pinned
     // across the dispatch, so a racing close cannot retire the backend or detach the
     // file mid-call.
-    if (!remote_mmap) {
+    if (fd >= 0) {
       if (auto drm_file = InterposerContext::ctx.reserve_drm_file(fd)) {
         InterposerContext::DrmFileReservation held(InterposerContext::ctx, drm_file);
         if (static_cast<uint64_t>(offset) >= InterposerContext::kGemMmapOffsetBase) {
@@ -6719,11 +6178,6 @@ static void *mmap_impl(void *addr, size_t length, int prot, int flags, int fd, o
         }
       }
     }
-  }
-  // Pin dropped: dispatch the remote op on the lifetime-extending snapshot so a
-  // stalled daemon cannot block local-VM teardown.
-  if (remote_mmap) {
-    return remote_mmap->mmap(addr, length, prot, flags, offset, snapshot_local_driver);
   }
 
   if (fd < 0 && (flags & MAP_FIXED) && prot != PROT_NONE && addr) {
@@ -7116,9 +6570,7 @@ RJ_INTERPOSER_EXPORT int munmap(void *addr, size_t length) {
     }
     return result;
   };
-  // Address-based unmap: try the live remote snapshot regardless of whether the
-  // primary fd number is currently valid (a dup2/dup3 may have cleared it while
-  // the connection stays alive via other refs).
+  // Try the daemon while any descriptor or DRM lease keeps it alive.
   if (auto remote = InterposerContext::ctx.remote()) {
     int ret = remote->munmap(addr, length, snapshot_local_driver);
     if (ret != -ENOENT) {

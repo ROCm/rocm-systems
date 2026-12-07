@@ -2926,8 +2926,12 @@ TEST_F(SimulatedKfdTest, GuestOpenSurvivesExecutionPrimaryOverwrite) {
   ASSERT_EQ(::dup2(pipefd[0], hidden_fd), hidden_fd);
   ASSERT_EQ(::close(pipefd[0]), 0);
 
-  EXPECT_EQ(guest.invalidate_primary_fd(hidden_fd),
-            rocjitsu::LinuxKfd::PrimaryInvalidation::kClearedKeepRefs);
+  EXPECT_TRUE(guest.invalidate_primary_fd(hidden_fd));
+  EXPECT_FALSE(guest.invalidate_primary_fd(hidden_fd));
+  // A dup can arrive before any ioctl has restored guest readiness.
+  ASSERT_TRUE(guest.retain_local_open());
+  EXPECT_EQ(guest.local_open_ref_count(), 2u);
+  EXPECT_EQ(guest.close(), 0);
   EXPECT_EQ(execution_driver->fd(), -1);
   EXPECT_EQ(execution_driver->local_open_ref_count(), 1u)
       << "hidden-fd overwrite must not release GuestKfd's backend open";

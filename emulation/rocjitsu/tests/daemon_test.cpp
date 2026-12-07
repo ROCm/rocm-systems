@@ -573,10 +573,19 @@ TEST_F(DaemonPluginTest, LoggingPluginDispatchLogged) {
 //
 // Runs the interposer dup/dup2/dup3 regression binary against a live daemon, so
 // open("/dev/kfd") is serviced by the RemoteDriver (Remote backend) rather than
-// the in-process SimulatedKfd. This gives the fd/backend state machine coverage
-// on the remote path — the primary-fd re-mint (reissue_synthetic_kfd_fd) and the
-// invalidation-vs-open serialization — which the CLI-launched (local) variant of
-// the same tests cannot reach.
+// the in-process SimulatedKfd.
+
+TEST_F(DaemonTest, InterposerKfdExhaustionRemote) {
+  auto r = run_hip_test(interposer_dup_bin(),
+                        "InterposerDupTest.KfdOpenAndDupPreserveRoutingOnExhaustion");
+  EXPECT_EQ(r.exit_code, 0) << r.output;
+}
+
+TEST_F(DaemonTest, InterposerKfdOverwriteRaceRemote) {
+  auto r = run_hip_test(interposer_dup_bin(),
+                        "InterposerDupTest.KfdOverwriteRaceKeepsRoutingConsistent");
+  EXPECT_EQ(r.exit_code, 0) << r.output;
+}
 
 TEST_F(DaemonTest, ForkserverChildrenInitializeIndependentBackends) {
   const ProcessResult result =
