@@ -44,6 +44,7 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <set>
 #include <string>
 #include <utility>
 
@@ -74,6 +75,15 @@
 #include "dev_runtime_internal.h"
 
 namespace {
+
+auto PlannerPicksTreeLL() {
+  return [](struct ncclComm*, struct ncclTaskColl* task, int, int, int, ncclSimInfo_t*) {
+    task->algorithm = NCCL_ALGO_TREE;
+    task->protocol = NCCL_PROTO_LL;
+    task->nMaxChannels = 6;
+    return ncclSuccess;
+  };
+}
 
 // Zero-initialized heap ncclComm, mirroring MockComm.hpp's
 // new-then-memset idiom (test/common/MockComm.hpp) without pulling in that
@@ -370,7 +380,7 @@ ncclTaskColl MakeTask(int protocol, bool hasAcc) {
 }
 }  // namespace
 
-// rccl-UnitTestsMicro always compiles this file with ENABLE_LL128
+// rccl-UnitTestsMicroWrap always compiles this file with ENABLE_LL128
 // (test/host/CMakeLists.txt), matching production librccl. The
 // *_LL128_DisabledAtCompileTime arms are not part of that binary.
 #if defined(ENABLE_LL128)
@@ -854,11 +864,8 @@ TEST(WrapMicrotest, SetP2pNetChunkSize_AlreadyCachedReturnsStoredValueUnchanged)
 // both arms as reached; NCCL_PROTO_LL's assignment is arch-independent and
 // IS a real oracle either way.
 //
-// The divergence tripwire is a RUNTIME check, not a static_assert: this is a
-// shared binary (p2p/rma/group/devcomm/enqueue all link it), and a
-// compile-time assert here would break every one of those builds over a
-// constant none of them read. One failing test names the problem without
-// taking the rest of the suite down with it.
+// The divergence tripwire is a RUNTIME check, not a static_assert: one failing
+// test names the problem without taking the rest of the suite down with it.
 TEST(WrapMicrotest, GetMaxNthreads_ConstantsStillEquivalent) {
   EXPECT_EQ(RCCL_GFX950_MAX_NTHREADS, RCCL_DEFAULT_MAX_NTHREADS)
       << "constants diverged -- GetMaxNthreads_Gfx950Arch/NonGfx950Arch below can now "
@@ -1116,7 +1123,7 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_Gfx950AllGatherSmallSizeUse
         ncclTaskColl info{};
         info.func = ncclFuncAllGather;
         info.protocol = NCCL_PROTO_SIMPLE;
-        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/1024, &info);
+        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/1024, &info, nullptr);
         EXPECT_EQ(NCCL_PROTO_LL, info.protocol);
         DeleteCommWithArch(comm);
       });
@@ -1138,13 +1145,13 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_Gfx950AllGatherLLCutoffBoun
         ncclTaskColl atCutoff{};
         atCutoff.func = ncclFuncAllGather;
         atCutoff.protocol = NCCL_PROTO_SIMPLE;
-        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/88448, &atCutoff);
+        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/88448, &atCutoff, nullptr);
         EXPECT_EQ(NCCL_PROTO_LL, atCutoff.protocol);
 
         ncclTaskColl pastCutoff{};
         pastCutoff.func = ncclFuncAllGather;
         pastCutoff.protocol = NCCL_PROTO_SIMPLE;
-        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/88449, &pastCutoff);
+        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/88449, &pastCutoff, nullptr);
         EXPECT_EQ(NCCL_PROTO_SIMPLE, pastCutoff.protocol);
         DeleteCommWithArch(comm);
       });
@@ -1171,12 +1178,12 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_Gfx950ReduceScatterSmallSiz
 #else
         constexpr size_t kThreshold = 1048576;
 #endif
-        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/kThreshold, &info);
+        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/kThreshold, &info, nullptr);
         EXPECT_EQ(NCCL_PROTO_LL, info.protocol);
         ncclTaskColl pastThreshold{};
         pastThreshold.func = ncclFuncReduceScatter;
         pastThreshold.protocol = NCCL_PROTO_SIMPLE;
-        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/kThreshold + 1, &pastThreshold);
+        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/kThreshold + 1, &pastThreshold, nullptr);
         EXPECT_EQ(NCCL_PROTO_SIMPLE, pastThreshold.protocol);
         DeleteCommWithArch(comm);
       });
@@ -1193,12 +1200,12 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_Gfx942ReduceScatterSmallSiz
         ncclTaskColl info{};
         info.func = ncclFuncReduceScatter;
         info.protocol = NCCL_PROTO_SIMPLE;
-        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/352128, &info); // exactly at the threshold
+        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/352128, &info, nullptr); // exactly at the threshold
         EXPECT_EQ(NCCL_PROTO_LL, info.protocol);
         ncclTaskColl pastThreshold{};
         pastThreshold.func = ncclFuncReduceScatter;
         pastThreshold.protocol = NCCL_PROTO_SIMPLE;
-        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/352129, &pastThreshold);
+        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/352129, &pastThreshold, nullptr);
         EXPECT_EQ(NCCL_PROTO_SIMPLE, pastThreshold.protocol);
         DeleteCommWithArch(comm);
       });
@@ -1215,7 +1222,7 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_UserOverrideLeavesProtocolU
         ncclTaskColl info{};
         info.func = ncclFuncAllGather;
         info.protocol = NCCL_PROTO_SIMPLE;
-        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/1024, &info);
+        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/1024, &info, nullptr);
         EXPECT_EQ(NCCL_PROTO_SIMPLE, info.protocol); // untouched
         DeleteCommWithArch(comm);
       });
@@ -1233,7 +1240,7 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_Gfx120xDelegatesThenP2pDisa
         ncclTaskColl info{};
         info.func = ncclFuncAllGather;
         info.protocol = NCCL_PROTO_LL; // whatever rcclGetProtoForGfx120x would pick, P2P_DISABLE overrides it
-        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/1024, &info);
+        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/1024, &info, nullptr);
         EXPECT_EQ(NCCL_PROTO_SIMPLE, info.protocol);
         DeleteCommWithArch(comm);
       });
@@ -1251,7 +1258,7 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_Gfx120xSingleNodeDelegatesT
         ncclTaskColl info{};
         info.func = ncclFuncAllGather;
         info.protocol = NCCL_PROTO_SIMPLE;
-        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/1024, &info);
+        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/1024, &info, nullptr);
         EXPECT_EQ(NCCL_PROTO_LL, info.protocol);
         DeleteCommWithArch(comm);
       });
@@ -1269,13 +1276,13 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_Gfx110xSingleNodeDelegatesT
         ncclTaskColl atCutoff{};
         atCutoff.func = ncclFuncAllReduce;
         atCutoff.protocol = NCCL_PROTO_SIMPLE;
-        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/65536, &atCutoff);
+        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/65536, &atCutoff, nullptr);
         EXPECT_EQ(NCCL_PROTO_LL, atCutoff.protocol);
 
         ncclTaskColl pastCutoff{};
         pastCutoff.func = ncclFuncAllReduce;
         pastCutoff.protocol = NCCL_PROTO_LL;
-        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/65537, &pastCutoff);
+        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/65537, &pastCutoff, nullptr);
         EXPECT_EQ(NCCL_PROTO_SIMPLE, pastCutoff.protocol);
         DeleteCommWithArch(comm);
       });
@@ -1302,7 +1309,7 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_Gfx120xMultiNodeGetsNoAutoT
         ncclTaskColl info{};
         info.func = ncclFuncAllGather;
         info.protocol = NCCL_PROTO_LL128;  // sentinel: not what rcclGetProtoForGfx120x nor the nNodes>=2 arm would pick
-        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/1024, &info);
+        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/1024, &info, nullptr);
         EXPECT_EQ(NCCL_PROTO_LL128, info.protocol)
             << "sentinel untouched -- confirms zero auto-tuning for multi-node gfx120x";
         DeleteCommWithArch(comm);
@@ -1324,7 +1331,7 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_MultiNodeUsesTunedLLRange) 
         info.protocol = NCCL_PROTO_SIMPLE;
         // AllReduce's sizePerRank is nBytes directly (rcclGetSizePerRank doesn't divide for AR).
         // Exactly at llMax: distinguishes the guard's <= from a plain <.
-        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/400, &info);
+        rcclUpdateCollectiveProtocol(comm, /*nBytes=*/400, &info, nullptr);
         EXPECT_EQ(NCCL_PROTO_LL, info.protocol);
         DeleteCommWithArch(comm);
       });
@@ -1682,7 +1689,7 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_ScaledLl128BufferReduceScat
           info.func = ncclFuncReduceScatter;
           info.algorithm = NCCL_ALGO_RING;
           info.protocol = NCCL_PROTO_SIMPLE;
-          rcclUpdateCollectiveProtocol(comm, perRank * comm->nRanks, &info);
+          rcclUpdateCollectiveProtocol(comm, perRank * comm->nRanks, &info, nullptr);
           return info.protocol;
         };
         const size_t k7M = (size_t)7 << 20;
@@ -1753,26 +1760,29 @@ namespace {
 constexpr size_t kKiB = 1024, kMiB = 1024 * 1024;
 
 // The gfx1250 arch-table entries this change reads (rccl_arch_thresholds.cc).
-// rccl-UnitTestsMicro links no real tables (the fake rcclGetArchThresholds returns
+// rccl-UnitTestsMicroWrap links no real tables (the fake rcclGetArchThresholds returns
 // null), so tests hand this copy to the comm; RcclDdaTierThresholds.* (GPU) checks
 // that the real table resolves to the same caps.
 rcclArchThresholds MakeRankScaledTable() {
   rcclArchThresholds t{};
   t.ddaLLMax[ncclFuncAllReduce] = 32 * kMiB;
   t.ddaLLMax[ncclFuncAllGather] = 128 * kKiB;
-  t.ddaLLMax[ncclFuncReduceScatter] = 4 * kMiB;
+  t.ddaLLMax[ncclFuncReduceScatter] = 1 * kMiB;
   t.ddaLL128Max[ncclFuncAllReduce] = 256 * kMiB;
   t.ddaLL128Max[ncclFuncAllGather] = 128 * kMiB;
   t.ddaLL128Max[ncclFuncReduceScatter] = 224 * kMiB;
   t.ddaVmmMax[ncclFuncAllReduce] = 16 * kMiB;
   t.ddaLLMaxPerRank[ncclFuncAllReduce] = 1 * kMiB;
   t.ddaLLMaxPerRank[ncclFuncAllGather] = 16 * kKiB;
-  t.ddaLLMaxPerRank[ncclFuncReduceScatter] = 1 * kMiB;
   t.ddaLL128MaxPerRank[ncclFuncAllGather] = 16 * kMiB;
-  t.ddaLL128MaxPerRank[ncclFuncReduceScatter] = 15 * kMiB / 2;
+  t.ddaLL128MaxPerRank[ncclFuncReduceScatter] = 32 * kMiB;
   t.ddaVmmMaxPerRank[ncclFuncReduceScatter] = 2 * kMiB;
   t.rankScaledMinRanks = 8;
   t.rankScaledMaxBytes = 256 * kMiB;
+  t.ddaRsLL128LargeCommMinRanks = 32;
+  t.ddaRsLL128LargeCommMaxBytes = 512 * kMiB;
+  t.ddaRsLLLargeCommMinRanks = 32;
+  t.ddaRsLLLargeCommMaxBytes = 2 * kMiB;
   t.ddaArVmmFirstMinRanks = 32;
   t.ddaArVmmFirstMinBytes = 2 * kMiB;
   t.ddaArVmmFirstMaxPerRank = 512 * kKiB;
@@ -1793,6 +1803,8 @@ rcclArchThresholds MakeRankScaledTable() {
   t.rsRingLL128MaxPerRank1B = 32 * kMiB;
   t.rsRingSimpleCappedMaxPerRank = 32 * kMiB;
   t.rsRingSimpleCappedChannels = 128;
+  t.rsSmallCommMaxRanks = 32;
+  t.rsSmallCommRingLL128MaxPerRank = 32 * kMiB;
   t.symTdmMinR2[ncclFuncAllGather] = 64 * kMiB;
   t.symTdmMaxR2[ncclFuncAllGather] = 128 * kMiB;
   t.symTdmMaxR2Graph[ncclFuncAllGather] = 4096 * kMiB;
@@ -1839,7 +1851,7 @@ int ProtocolAfterUpdate(ncclComm* comm, ncclFunc_t func, int algorithm, size_t b
   info.protocol = NCCL_PROTO_SIMPLE;
   info.datatype = dt;
   const size_t nBytes = func == ncclFuncAllReduce ? bytes : bytes * (size_t)comm->nRanks;
-  rcclUpdateCollectiveProtocol(comm, nBytes, &info);
+  rcclUpdateCollectiveProtocol(comm, nBytes, &info, nullptr);
   return info.protocol;
 }
 int ArProtocol(ncclComm* comm, int algorithm, size_t nBytes) {
@@ -1982,8 +1994,8 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_Gfx1250AllGatherRingLL128To
 }
 
 // ReduceScatter Ring on 8+ rank single-node gfx1250 comms: LL to 512 KiB per rank, LL128
-// to 8 MiB per rank (32 MiB for 1-byte types), Simple above. Two-node and 4-rank comms
-// keep the model ranges.
+// to 32 MiB per rank at 8-32 ranks and 8 MiB above (32 MiB for 1-byte types), Simple above.
+// Two-node and 4-rank comms keep the model ranges.
 TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_Gfx1250ReduceScatterRingRanges) {
   RUN_ISOLATED_TEST(
       "Wrap_UpdateCollectiveProtocol_Gfx1250ReduceScatterRingRanges",
@@ -1992,10 +2004,20 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_Gfx1250ReduceScatterRingRan
         ncclComm* comm = MakeGfx1250ProtocolComm(8);
         EXPECT_EQ(NCCL_PROTO_LL, RingProtocol(comm, ncclFuncReduceScatter, 512 * kKiB));
         EXPECT_EQ(NCCL_PROTO_LL128, RingProtocol(comm, ncclFuncReduceScatter, 512 * kKiB + 16));
-        EXPECT_EQ(NCCL_PROTO_LL128, RingProtocol(comm, ncclFuncReduceScatter, 8 * kMiB));
-        EXPECT_EQ(NCCL_PROTO_SIMPLE, RingProtocol(comm, ncclFuncReduceScatter, 8 * kMiB + 16));
+        EXPECT_EQ(NCCL_PROTO_LL128, RingProtocol(comm, ncclFuncReduceScatter, 32 * kMiB));
+        EXPECT_EQ(NCCL_PROTO_SIMPLE, RingProtocol(comm, ncclFuncReduceScatter, 32 * kMiB + 16));
         EXPECT_EQ(NCCL_PROTO_LL128, RingProtocol(comm, ncclFuncReduceScatter, 32 * kMiB, ncclFloat8e4m3));
         EXPECT_EQ(NCCL_PROTO_SIMPLE, RingProtocol(comm, ncclFuncReduceScatter, 32 * kMiB + 16, ncclFloat8e4m3));
+        comm->nRanks = 16;
+        EXPECT_EQ(NCCL_PROTO_LL128, RingProtocol(comm, ncclFuncReduceScatter, 32 * kMiB)) << "16 ranks";
+        EXPECT_EQ(NCCL_PROTO_SIMPLE, RingProtocol(comm, ncclFuncReduceScatter, 32 * kMiB + 16)) << "16 ranks";
+        comm->nRanks = 32;
+        EXPECT_EQ(NCCL_PROTO_LL128, RingProtocol(comm, ncclFuncReduceScatter, 32 * kMiB)) << "32 ranks";
+        EXPECT_EQ(NCCL_PROTO_SIMPLE, RingProtocol(comm, ncclFuncReduceScatter, 32 * kMiB + 16)) << "32 ranks";
+        comm->nRanks = 64;
+        EXPECT_EQ(NCCL_PROTO_LL128, RingProtocol(comm, ncclFuncReduceScatter, 8 * kMiB)) << "64 ranks";
+        EXPECT_EQ(NCCL_PROTO_SIMPLE, RingProtocol(comm, ncclFuncReduceScatter, 8 * kMiB + 16)) << "64 ranks";
+        comm->nRanks = 8;
         comm->nNodes = 2;
         EXPECT_EQ(NCCL_PROTO_LL, RingProtocol(comm, ncclFuncReduceScatter, 1 * kMiB)) << "two nodes";
         comm->nNodes = 1;
@@ -2039,12 +2061,15 @@ void SetModelBroadcastRanges(ncclComm* comm) {
   comm->minMaxLLRange[RCCL_BR_TUNABLE][NCCL_PROTO_LL128][RCCL_PROTOCOL_MAX_IDX] = 16 * kMiB;
 }
 
-int ProtocolOf(ncclComm* comm, ncclFunc_t func, size_t nBytes) {
+// The protocol rcclUpdateCollectiveProtocol leaves for Ring `func` when the model picked `seeded` from `table`.
+int ProtocolOf(ncclComm* comm, ncclFunc_t func, size_t nBytes, int seeded = NCCL_PROTO_UNDEF,
+               float (*table)[NCCL_NUM_PROTOCOLS] = nullptr) {
+  float availableCosts[NCCL_NUM_ALGORITHMS][NCCL_NUM_PROTOCOLS]{};
   ncclTaskColl info{};
   info.func = func;
   info.algorithm = NCCL_ALGO_RING;
-  info.protocol = NCCL_PROTO_UNDEF;
-  rcclUpdateCollectiveProtocol(comm, nBytes, &info);
+  info.protocol = seeded;
+  rcclUpdateCollectiveProtocol(comm, nBytes, &info, table != nullptr ? table : availableCosts);
   return info.protocol;
 }
 }  // namespace
@@ -2106,7 +2131,7 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_Gfx1250DpxBroadcastHonorsUs
         ncclTaskColl info{};
         info.func = ncclFuncBroadcast;
         info.protocol = NCCL_PROTO_SIMPLE;
-        rcclUpdateCollectiveProtocol(comm, 1024, &info);
+        rcclUpdateCollectiveProtocol(comm, 1024, &info, nullptr);
         EXPECT_EQ(NCCL_PROTO_SIMPLE, info.protocol);
         DeleteCommWithArch(comm);
       });
@@ -2142,9 +2167,9 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_UndefinedTuningWarnsOnceFor
         // minMaxLLRange left zero-initialized: both llMax and ll128Max read as RCCL_LL_LIMITS_UNDEFINED.
         ncclTaskColl info{};
         info.func = ncclFuncAllReduce;
-        std::string log1 = RcclUnitTesting::CaptureLog([&]() { rcclUpdateCollectiveProtocol(comm, 1024, &info); });
+        std::string log1 = RcclUnitTesting::CaptureLog([&]() { rcclUpdateCollectiveProtocol(comm, 1024, &info, nullptr); });
         EXPECT_NE(std::string::npos, log1.find("LL cutoff points not detected"));
-        std::string log2 = RcclUnitTesting::CaptureLog([&]() { rcclUpdateCollectiveProtocol(comm, 1024, &info); });
+        std::string log2 = RcclUnitTesting::CaptureLog([&]() { rcclUpdateCollectiveProtocol(comm, 1024, &info, nullptr); });
         EXPECT_EQ(std::string::npos, log2.find("LL cutoff points not detected")); // warn-once latch
         DeleteCommWithArch(comm);
       });
@@ -3181,6 +3206,35 @@ TEST(WrapMicrotestIsolated, UseReduceScatterDirect_ThresholdAboveHardLimitIsClam
       });
 }
 
+// A negative threshold gives the device a direct limit of 0, so host selection must reject Direct RS too.
+TEST(WrapMicrotestIsolated, UseReduceScatterDirect_NegativeOneThresholdMatchesDeviceLimit) {
+  RUN_ISOLATED_TEST(
+      "Wrap_UseReduceScatterDirect_NegativeOneThresholdMatchesDeviceLimit",
+      []() {
+        g_loadParam = ForceParam("RCCL_DIRECT_REDUCE_SCATTER_THRESHOLD", int64_t(-1));
+        ncclComm* comm = MakeCommWithArch("gfx950");
+        comm->nNodes = 8;
+        size_t msgSize = 1048576;
+        EXPECT_FALSE(rcclUseReduceScatterDirect(comm, msgSize))
+            << "threshold -1: the device limit is 0, so Direct RS must not be selected";
+        DeleteCommWithArch(comm);
+      });
+}
+
+TEST(WrapMicrotestIsolated, UseReduceScatterDirect_NegativeTwoThresholdMatchesDeviceLimit) {
+  RUN_ISOLATED_TEST(
+      "Wrap_UseReduceScatterDirect_NegativeTwoThresholdMatchesDeviceLimit",
+      []() {
+        g_loadParam = ForceParam("RCCL_DIRECT_REDUCE_SCATTER_THRESHOLD", int64_t(-2));
+        ncclComm* comm = MakeCommWithArch("gfx950");
+        comm->nNodes = 8;
+        size_t msgSize = 1048576;
+        EXPECT_FALSE(rcclUseReduceScatterDirect(comm, msgSize))
+            << "threshold -2: the device limit is 0, so Direct RS must not be selected";
+        DeleteCommWithArch(comm);
+      });
+}
+
 // ===========================================================================
 // rcclUseHierarchicalReduceScatter -- rccl_wrap.cc:1361-1368. Unlike its
 // AllGather sibling, rcclParamHierarchicalReduceScatter's real default is 0
@@ -3773,6 +3827,75 @@ TEST(WrapMicrotest, CommSetP2pShiftSize_BelowLog2UsesExactValue) {
   DeleteCommWithArch(comm);
 }
 
+TEST(WrapMicrotest, CommSetP2pShiftSize_NegativeNonDefaultUsesBitReversal) {
+  ScopedHook loadParam(g_loadParam, ForceParam("RCCL_P2P_SHIFT_SIZE", int64_t(-2)));
+  ncclComm* comm = MakeZeroedComm();
+  comm->p2pnChannels = 8;
+  comm->p2pnChannelsPerPeer = 4;
+  comm->nNodes = 3;
+  EXPECT_EQ(ncclSuccess, rcclCommSetP2pShiftSize(comm));
+  EXPECT_EQ(-1, comm->p2pChannelShiftSize);
+  DeleteCommWithArch(comm);
+}
+
+// Counts the distinct channels a peer's parts map to from base; each part needs its own.
+static size_t DistinctP2pChannels(const ncclComm* comm, int base) {
+  std::set<int> channels;
+  for (int part = 0; part < comm->p2pnChannelsPerPeer; part++) {
+    channels.insert(ncclP2pChannelForPart(comm->p2pnChannels, base, part, comm->p2pnChannelsPerPeer,
+                                          comm->nNodes, comm->p2pChannelShiftSize));
+  }
+  return channels.size();
+}
+
+TEST(WrapMicrotest, CommSetP2pShiftSize_TooFewChannelsPerShiftGivesEveryPartItsOwnChannel) {
+  ScopedHook loadParam(g_loadParam, ForceParam("RCCL_P2P_SHIFT_SIZE", int64_t(2)));
+  ncclComm* comm = MakeZeroedComm();
+  comm->p2pnChannels = 8;         // 8 >> 2 == 2 distinct channels per base...
+  comm->p2pnChannelsPerPeer = 4;  // ...for 4 parts
+  comm->nNodes = 3;               // the shift map is only used for nNodes > 2
+  RcclUnitTesting::ScopedDebugLogging logging(NCCL_LOG_INFO, NCCL_INIT);
+  const std::string log = RcclUnitTesting::CaptureLog(
+      [&]() { EXPECT_EQ(ncclSuccess, rcclCommSetP2pShiftSize(comm)); });
+  EXPECT_EQ(-1, comm->p2pChannelShiftSize);
+  EXPECT_NE(std::string::npos, log.find("leaves 2 channels for 4 parts per peer; using bit reversal"));
+  for (int base = 0; base < comm->p2pnChannels; base++) {
+    EXPECT_EQ(4u, DistinctP2pChannels(comm, base)) << "base " << base << " shift " << comm->p2pChannelShiftSize;
+  }
+  DeleteCommWithArch(comm);
+}
+
+TEST(WrapMicrotest, CommSetP2pShiftSize_TooFewChannelsOnTwoNodesFallsBackSilently) {
+  ScopedHook loadParam(g_loadParam, ForceParam("RCCL_P2P_SHIFT_SIZE", int64_t(2)));
+  ncclComm* comm = MakeZeroedComm();
+  comm->p2pnChannels = 8;
+  comm->p2pnChannelsPerPeer = 4;
+  comm->nNodes = 2;
+  RcclUnitTesting::ScopedDebugLogging logging(NCCL_LOG_INFO, NCCL_INIT);
+  const std::string log = RcclUnitTesting::CaptureLog(
+      [&]() { EXPECT_EQ(ncclSuccess, rcclCommSetP2pShiftSize(comm)); });
+  EXPECT_EQ(-1, comm->p2pChannelShiftSize);
+  EXPECT_EQ(std::string::npos, log.find("using bit reversal"));
+  for (int base = 0; base < comm->p2pnChannels; base++) {
+    EXPECT_EQ(4u, DistinctP2pChannels(comm, base)) << "base " << base;
+  }
+  DeleteCommWithArch(comm);
+}
+
+TEST(WrapMicrotest, CommSetP2pShiftSize_EnoughChannelsPerShiftKeepsExactValue) {
+  ScopedHook loadParam(g_loadParam, ForceParam("RCCL_P2P_SHIFT_SIZE", int64_t(1)));
+  ncclComm* comm = MakeZeroedComm();
+  comm->p2pnChannels = 8;         // 8 >> 1 == 4 distinct channels per base, one per part
+  comm->p2pnChannelsPerPeer = 4;
+  comm->nNodes = 3;
+  EXPECT_EQ(ncclSuccess, rcclCommSetP2pShiftSize(comm));
+  EXPECT_EQ(1, comm->p2pChannelShiftSize);
+  for (int base = 0; base < comm->p2pnChannels; base++) {
+    EXPECT_EQ(4u, DistinctP2pChannels(comm, base)) << "base " << base;
+  }
+  DeleteCommWithArch(comm);
+}
+
 // ===========================================================================
 // rcclOverrideChannels -- rccl_wrap.cc:214-276. rcclParamChannelTuningEnable's
 // real default is 1 ("enabled"), so the loop body is reachable without the
@@ -3979,26 +4102,28 @@ TEST(WrapMicrotest, OverrideChannels_ChannelCountAboveMaxNchannelsLeavesNcUntouc
   DeleteCommWithArch(comm);
 }
 
-// gfx1151 is the one arch where the "single GPU per node" skip is
-// deliberately NOT applied (the `!IsArchMatch(...,"gfx1151")` conjunct);
+// gfx1151 and gfx117x are the archs where the "single GPU per node" skip is
+// deliberately NOT applied (the `!rcclIsGfx1151Gfx117x(...)` conjunct);
 // every prior single-GPU-per-node test used gfx942, so this conjunct's own
 // false side (gfx1151 present) had never fired. Same threshold setup as
 // MatchedThresholdWithinBoundsOverridesNc above, just with nRanks==nNodes
-// and gfx1151 -- proving the guard doesn't early-return here.
+// and the gfx1151 family -- proving the guard doesn't early-return here.
 TEST(WrapMicrotest, OverrideChannels_Gfx1151SingleGpuPerNodeStillAppliesTuning) {
-  ncclComm* comm = MakeCommWithArch("gfx1151");
-  comm->nNodes = 8;
-  comm->nRanks = 8; // one GPU per node -- would skip on any other arch
-  comm->nChannels = 32;
-  comm->config.minCTAs = 1;
-  comm->config.maxCTAs = 64;
-  comm->minMaxChannelThresholds[RCCL_AR_TUNABLE][0][0] = 1;
-  comm->minMaxChannelThresholds[RCCL_AR_TUNABLE][0][1] = 2048;
-  comm->minMaxChannelThresholds[RCCL_AR_TUNABLE][0][2] = 8;
-  int nc = -100;
-  EXPECT_EQ(ncclSuccess, rcclOverrideChannels(comm, ncclFuncAllReduce, /*nBytes=*/16384, nc));
-  EXPECT_EQ(8, nc); // tuning applied -- proves the single-GPU-per-node skip didn't fire
-  DeleteCommWithArch(comm);
+  for (const char* arch : {"gfx1151", "gfx1170", "gfx1171"}) {
+    ncclComm* comm = MakeCommWithArch(arch);
+    comm->nNodes = 8;
+    comm->nRanks = 8; // one GPU per node -- would skip on any other arch
+    comm->nChannels = 32;
+    comm->config.minCTAs = 1;
+    comm->config.maxCTAs = 64;
+    comm->minMaxChannelThresholds[RCCL_AR_TUNABLE][0][0] = 1;
+    comm->minMaxChannelThresholds[RCCL_AR_TUNABLE][0][1] = 2048;
+    comm->minMaxChannelThresholds[RCCL_AR_TUNABLE][0][2] = 8;
+    int nc = -100;
+    EXPECT_EQ(ncclSuccess, rcclOverrideChannels(comm, ncclFuncAllReduce, /*nBytes=*/16384, nc)) << arch;
+    EXPECT_EQ(8, nc) << arch; // tuning applied -- proves the single-GPU-per-node skip didn't fire
+    DeleteCommWithArch(comm);
+  }
 }
 
 // The undefined-threshold `||` has two disjuncts; every prior test only
@@ -4238,10 +4363,10 @@ TEST(WrapMicrotestIsolated, UseCeAllReduce_SplitLsaTeamReturnsFalse) {
         comm->symmetricSupport = 1;
         comm->nNodes = 1;
         comm->nRanks = 4;
-        comm->devrState.bigSize = 1; // take computeLsaSize's cached path
-        comm->devrState.lsaSize = 2;
+        comm->devrState.bigSize = 1; // take computeLsaTeamSize's cached path
+        comm->devrState.lsaTeamSize = 2;
         EXPECT_FALSE(rcclUseCeAr2Shot(comm, 8, ncclFloat32, ncclSum, nullptr));
-        comm->devrState.lsaSize = 4;
+        comm->devrState.lsaTeamSize = 4;
         EXPECT_TRUE(rcclUseCeAr2Shot(comm, 8, ncclFloat32, ncclSum, nullptr));
         DeleteCommWithArch(comm);
       });
@@ -4356,23 +4481,21 @@ TEST(WrapMicrotest, DdaEnabled_DisabledByParamReturnsFalse) {
   DeleteCommWithArch(comm);
 }
 
-// Closes gap 1 of 3 flagged in the 3-way disable guard: only
-// rcclParamDdaEnable had a dedicated test proving it alone disables DDA.
-// This proves the second disjunct, comm->config.launchOrderImplicit == 1,
-// independently -- everything else here (arch/rank/size) is set up
-// identically to a case that would otherwise return true.
-TEST(WrapMicrotest, DdaEnabled_ImplicitLaunchOrderReturnsFalse) {
+// Implicit launch order leaves DDA eligible: rcclAddonLaunch joins the per-device
+// launch order (see the AddonLaunch_ImplicitOrder_* cases in enqueue-test.cc).
+// Everything else here (arch/rank/size) matches a case that returns true.
+TEST(WrapMicrotest, DdaEnabled_ImplicitLaunchOrderDoesNotDisable) {
   ncclComm* comm = MakeCommWithArch("gfx942");
   comm->nRanks = 8;
   comm->config.launchOrderImplicit = 1;
-  EXPECT_FALSE(rcclDdaEnabled(comm, /*totalBytes=*/1024, /*threshold=*/2048));
+  EXPECT_TRUE(rcclDdaEnabled(comm, /*totalBytes=*/1024, /*threshold=*/2048));
   DeleteCommWithArch(comm);
 }
 
-// Closes gap 2 of 3: proves the third disjunct, ncclGroupDepth != 0,
-// independently. ncclGroupDepth is the real thread_local global from
-// group.cc (already linked, see wrap-test.cc's file header comment) -- no
-// seam needed, just set and restore it directly around the call.
+// Proves the second disjunct of the disable guard, ncclGroupDepth != 0,
+// independently. ncclGroupDepth is a plain thread_local global
+// (fakes/dev_runtime_micro_fakes.cc) -- no seam needed, just set and
+// restore it directly around the call.
 TEST(WrapMicrotest, DdaEnabled_InsideGroupReturnsFalse) {
   ncclComm* comm = MakeCommWithArch("gfx942");
   comm->nRanks = 8;
@@ -5222,12 +5345,12 @@ TEST(WrapMicrotestIsolated, SelectAllReduce_ForceUnregisteredNeedsSpanningLsaTea
         comm->nRanks = 2;
         comm->symmetricSupport = 1;
         comm->config.CTAPolicy = NCCL_CTA_POLICY_DEFAULT;
-        comm->devrState.bigSize = 1; // take computeLsaSize's cached path
+        comm->devrState.bigSize = 1; // take computeLsaTeamSize's cached path
         uint8_t stagingBuf[16];
         for (uint8_t* staging : {static_cast<uint8_t*>(nullptr), stagingBuf}) {
           SCOPED_TRACE(staging ? "staging ready" : "staging not initialized");
           comm->ceColl.ceARTmpBuf = staging;
-          comm->devrState.lsaSize = 2;
+          comm->devrState.lsaTeamSize = 2;
           rcclCollDecision spanning{};
           EXPECT_EQ(ncclSuccess, rcclSelectAllReduce(comm, nullptr, nullptr, /*count=*/8, ncclFloat32, ncclSum,
                                                       /*stream=*/nullptr, /*query=*/true,
@@ -5235,7 +5358,7 @@ TEST(WrapMicrotestIsolated, SelectAllReduce_ForceUnregisteredNeedsSpanningLsaTea
           EXPECT_EQ((int)(staging ? rcclAddonAlgos_t::RCCL_CE_2SHOT : rcclAddonAlgos_t::RCCL_CE_REGISTERED),
                     spanning.algo);
 
-          comm->devrState.lsaSize = 1;
+          comm->devrState.lsaTeamSize = 1;
           rcclCollDecision split{};
           EXPECT_EQ(ncclSuccess, rcclSelectAllReduce(comm, nullptr, nullptr, /*count=*/8, ncclFloat32, ncclSum,
                                                       /*stream=*/nullptr, /*query=*/true,
@@ -5309,7 +5432,7 @@ TEST(WrapMicrotestIsolated, SelectAllReduce_CeTwoShotNotChosenWhenAboveTableMax)
         comm->nNodes           = 1;
         comm->symmetricSupport = 1;
         comm->devrState.bigSize = 1;
-        comm->devrState.lsaSize = comm->nRanks;
+        comm->devrState.lsaTeamSize = comm->nRanks;
         comm->config.CTAPolicy = NCCL_CTA_POLICY_ZERO;
         uint8_t stagingBuf[16];
         comm->ceColl.ceARTmpBuf = stagingBuf;
@@ -5353,7 +5476,7 @@ TEST(WrapMicrotestIsolated, SelectAllReduce_CeTwoShotNotChosenWhenAboveEnvMax) {
         comm->nNodes           = 1;
         comm->symmetricSupport = 1;
         comm->devrState.bigSize = 1;
-        comm->devrState.lsaSize = comm->nRanks;
+        comm->devrState.lsaTeamSize = comm->nRanks;
         comm->config.CTAPolicy = NCCL_CTA_POLICY_ZERO;
         uint8_t stagingBuf[16];
         comm->ceColl.ceARTmpBuf = stagingBuf;
@@ -5388,7 +5511,7 @@ TEST(WrapMicrotestIsolated, SelectAllReduce_CeTwoShotNotChosenWhenBelowEnvMin) {
         comm->nNodes           = 1;
         comm->symmetricSupport = 1;
         comm->devrState.bigSize = 1;
-        comm->devrState.lsaSize = comm->nRanks;
+        comm->devrState.lsaTeamSize = comm->nRanks;
         comm->config.CTAPolicy = NCCL_CTA_POLICY_ZERO;
         uint8_t stagingBuf[16];
         comm->ceColl.ceARTmpBuf = stagingBuf;
@@ -5425,7 +5548,7 @@ TEST(WrapMicrotestIsolated, SelectAllReduce_CeTwoShotChosenWhenWithinEnvWindow) 
         comm->nNodes           = 1;
         comm->symmetricSupport = 1;
         comm->devrState.bigSize = 1;
-        comm->devrState.lsaSize = comm->nRanks;
+        comm->devrState.lsaTeamSize = comm->nRanks;
         // RCCL_FORCE_CE_ALLREDUCE=1 (above) stands in for symReg=true since null
         // send/recv pointers mean ncclCeAvailable returns false in unit test context.
         // CTAPolicy=ZERO satisfies rcclUseCeAr2Shot; force satisfies ceAllReduceAllowed.
@@ -5559,7 +5682,7 @@ TEST(WrapMicrotestIsolated, SelectAllReduce_ZeroPolicyCeTwoShotBeatsEligibleDdaO
         comm->nNodes           = 1;
         comm->symmetricSupport = 1;
         comm->devrState.bigSize = 1;
-        comm->devrState.lsaSize = comm->nRanks;
+        comm->devrState.lsaTeamSize = comm->nRanks;
         comm->config.CTAPolicy = NCCL_CTA_POLICY_ZERO;
         uint8_t stagingBuf[16];
         comm->ceColl.ceARTmpBuf = stagingBuf;
@@ -5602,7 +5725,7 @@ TEST(WrapMicrotestIsolated, SelectAllReduce_CeTwoShotNotChosenWhenBelowEnvMinBou
         comm->nNodes           = 1;
         comm->symmetricSupport = 1;
         comm->devrState.bigSize = 1;
-        comm->devrState.lsaSize = comm->nRanks;
+        comm->devrState.lsaTeamSize = comm->nRanks;
         comm->config.CTAPolicy = NCCL_CTA_POLICY_ZERO;
         uint8_t stagingBuf[16];
         comm->ceColl.ceARTmpBuf = stagingBuf;
@@ -5638,7 +5761,7 @@ TEST(WrapMicrotestIsolated, SelectAllReduce_CeTwoShotChosenWhenAtEnvMinBound) {
         comm->nNodes           = 1;
         comm->symmetricSupport = 1;
         comm->devrState.bigSize = 1;
-        comm->devrState.lsaSize = comm->nRanks;
+        comm->devrState.lsaTeamSize = comm->nRanks;
         comm->config.CTAPolicy = NCCL_CTA_POLICY_ZERO;
         uint8_t stagingBuf[16];
         comm->ceColl.ceARTmpBuf = stagingBuf;
@@ -6143,10 +6266,11 @@ class RegisteredAr {
     comm_->rankToNode = rankToNode_.data();
   }
 
-  rcclCollDecision Select(size_t bytes, bool capturing, bool query = true, ncclRedOp_t op = ncclSum) {
+  rcclCollDecision Select(size_t bytes, bool capturing, bool query = true, ncclRedOp_t op = ncclSum,
+                          ncclDataType_t dtype = ncclFloat32) {
     capturing_ = capturing;
     rcclCollDecision decision{};
-    EXPECT_EQ(ncclSuccess, rcclSelectAllReduce(comm_, nullptr, nullptr, bytes / sizeof(float), ncclFloat32, op,
+    EXPECT_EQ(ncclSuccess, rcclSelectAllReduce(comm_, nullptr, nullptr, bytes / ncclTypeSize(dtype), dtype, op,
                                                 /*stream=*/nullptr, query, /*graphCapturingHint=*/capturing,
                                                 &decision));
     return decision;
@@ -6227,8 +6351,11 @@ class RegisteredAr {
   HookFor<decltype(g_allReduceDdaFabricLLBlocks)> llBlocks_{g_allReduceDdaFabricLLBlocks, CappedReport(113u)};
   HookFor<decltype(g_allReduceDdaFabricBlocks)> vmmBlocks_{g_allReduceDdaFabricBlocks, CappedReport(112u)};
   HookFor<decltype(g_getAlgoInfo)> ringInfo_{
-      g_getAlgoInfo, [this](struct ncclComm*, struct ncclTaskColl* task, int, int, int, ncclSimInfo_t*) {
-        task->algorithm = ringAlgo_;
+      g_getAlgoInfo, [this](struct ncclComm* comm, struct ncclTaskColl* task, int, int, int, ncclSimInfo_t*) {
+        // A penalized FP8 ring (factor > 1) loses to Tree, as in the real planner.
+        const float fp8Factor = rcclFp8RingCostFactor(task->datatype, task->func, comm->nRanks, comm->nNodes,
+                                                      rcclDdaLL128Threshold(comm, ncclFuncAllReduce), comm->archName);
+        task->algorithm = fp8Factor > 1.0f ? NCCL_ALGO_TREE : ringAlgo_;
         task->protocol = NCCL_PROTO_LL128;
         task->nMaxChannels = ringChannels_;
         task->nWarps = ringWarps_;
@@ -6461,7 +6588,7 @@ TEST(WrapMicrotestIsolated, SelectAllReduce_RegisteredEagerCeCapFollowsCeChunk) 
       });
 }
 
-// Capture re-routes only where the planner runs Ring (fp8 plans Tree); the cap is Ring's packed channels and
+// Capture re-routes only where the planner runs Ring (fp8 too); the cap is Ring's packed channels and
 // max(nWarps, 3) warps.
 TEST(WrapMicrotestIsolated, SelectAllReduce_RegisteredCaptureCapFollowsThePlannedKernel) {
   RUN_ISOLATED_TEST(
@@ -6482,6 +6609,10 @@ TEST(WrapMicrotestIsolated, SelectAllReduce_RegisteredCaptureCapFollowsThePlanne
         d = ar.Select(16 * kMiB, true);
         EXPECT_EQ(24u, d.ddaCap.blocks) << "the channels the packed plan launches";
         EXPECT_EQ(24u, d.nMaxChannels);
+        ar.SetRanks(16);
+        d = ar.Select(16 * kMiB, true, true, ncclSum, ncclFloat8e4m3);
+        EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_LL128, d.algo) << "fp8 re-routes like float32";
+        EXPECT_EQ(24u, d.ddaCap.blocks);
       });
 }
 
@@ -6873,6 +7004,30 @@ TEST(WrapMicrotestIsolated, SelectAllReduce_CTAPolicyZeroFallsBackWhenNoCeOrGinS
       });
 }
 
+#if defined(ENABLE_ROCSHMEM_GIN)
+// GIN is checked before symk. A true eligibility seam must win, and the CTA
+// fake's channel count must be the one the decision publishes.
+TEST(WrapMicrotestIsolated, SelectAllGather_GinSdmaPreemptsSymk) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectAllGather_GinSdmaPreemptsSymk",
+      []() {
+        ScopedHook ginEligible(g_allGatherGinSdmaEligible,
+                               [](ncclComm*, const void*, void*, size_t, ncclDataType_t) { return true; });
+        ScopedHook symRequested(g_isSymmetricKernelRequested,
+                                [](struct ncclComm*, ncclFunc_t, int, ncclDataType_t, size_t, const void*, void*,
+                                   bool) { return true; });
+        ncclComm* comm = MakeSelectComm();
+        rcclCollDecision decision{};
+        EXPECT_EQ(ncclSuccess, rcclSelectAllGather(comm, nullptr, nullptr, /*sendcount=*/8, ncclFloat32,
+                                                   /*stream=*/nullptr, /*query=*/true, /*graphCapturingHint=*/false,
+                                                   &decision));
+        EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_AG_GIN_SDMA, decision.algo);
+        EXPECT_EQ(4, decision.nMaxChannels);
+        DeleteCommWithArch(comm);
+      });
+}
+#endif
+
 // ===========================================================================
 // rcclSelectAllGather -- rccl_wrap.cc:1031-1202. Same overall shape as
 // rcclSelectAllReduce, different priority order: DDA -> Hierarchical -> CE
@@ -7095,6 +7250,34 @@ TEST(WrapMicrotestIsolated, SelectAllGather_TdmWindowAdmitsSymkOnlyForTdmKernel)
         EXPECT_FALSE(picksSymk(2048 * kMiB + 64, tdm, false, /*graph=*/true)) << "past the graph ceiling";
         EXPECT_FALSE(picksSymk(512 * kMiB + 64, tdm, /*spansTrays=*/true, /*graph=*/true))
           << "the cross-tray cap holds under capture";
+      });
+}
+
+// The hierarchical AllGather window applies only where the hierarchical kernel can run.
+TEST(WrapMicrotestIsolated, SelectAllGather_HierWindowOnlyWhereHierRuns) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectAllGather_HierWindowOnlyWhereHierRuns",
+      []() {
+        SymkRequestedHooks symk;
+        rcclArchThresholds table{};
+        table.symMinR2[ncclFuncAllGather] = 128 * kKiB;
+        table.symMaxR2[ncclFuncAllGather] = 2 * kMiB;
+        table.symMaxR2Graph[ncclFuncAllGather] = 2 * kMiB;
+        table.agHierSymMinR2 = 16 * kMiB;
+        table.agHierSymMaxR2 = kThreshUnlimited;
+        auto picksSymk = [&table](size_t totalBytes) {
+          return Gfx1250AllGatherPicksSymk(&table, totalBytes, ncclSymkKernelId_AllGather_HierLsaST,
+                                           /*spansTrays=*/false, /*graph=*/false);
+        };
+        EXPECT_FALSE(picksSymk(64 * kMiB)) << "no hierarchical kernel: the regular window";
+
+        ScopedHook hier(g_symkHierGroups, [](struct ncclComm*) { return 8; });
+        EXPECT_TRUE(picksSymk(64 * kMiB)) << "hierarchical kernel: the hierarchical window";
+
+        g_loadParam = ForceParam("RCCL_SYM_K_MAX_BYTES", 32 * kMiB);
+        EXPECT_FALSE(picksSymk(64 * kMiB)) << "RCCL_SYM_K_MAX_BYTES wins over the hierarchical window";
+        g_loadParam = ForceParam("RCCL_SYM_K_MIN_BYTES", 128 * kMiB);
+        EXPECT_FALSE(picksSymk(64 * kMiB)) << "RCCL_SYM_K_MIN_BYTES wins over the hierarchical window";
       });
 }
 
@@ -7746,7 +7929,7 @@ TEST(WrapMicrotestIsolated, SelectAllGather_CeForceScratchNotChosenWhenProbeSays
 }
 
 namespace {
-// rccl-UnitTestsMicro links no real arch tables (the host fake rcclGetArchThresholds
+// rccl-UnitTestsMicroWrap links no real arch tables (the host fake rcclGetArchThresholds
 // returns null), so each case hands the comm the table it wants to exercise.
 // Every other CE-Scratch gate is armed: scratch probe true, unregistered windows,
 // no sysmem, receive fits ddaScratch, and ceNonRegMax[AG] = 0 so the window
@@ -7946,6 +8129,76 @@ TEST(WrapMicrotestIsolated, DdaLL128TwoShotThreshold_EmptyEnvIsUnset) {
       });
 }
 
+// With the peer-parallel kernels the LL128 one-shot AllReduce runs to the arch table's ddaArLL128OneShotRankBytes over
+// nRanks, at most RCCL_DDA_LL128_ONESHOT_THRESHOLD's 4 MiB default; a table without the entry, or no table (as under
+// RCCL_IGNORE_ARCH_TABLE), keeps that default at every rank count.
+TEST(WrapMicrotestIsolated, DdaLL128OneShotThreshold_TableRankBytesOverNRanksElseEnvDefault) {
+  RUN_ISOLATED_TEST(
+      "Wrap_DdaLL128OneShotThreshold_TableRankBytesOverNRanksElseEnvDefault",
+      []() {
+        SetMicroEnvAbsent("RCCL_DDA_LL128_ONESHOT_THRESHOLD");
+        rcclArchThresholds table = MakeRankScaledTable();
+        table.ddaArLL128OneShotRankBytes = 4 * kMiB;
+        ncclComm* comm = MakeCommWithArch("gfx1250");
+        comm->archThresholds = &table;
+        const struct {
+          int nRanks;
+          size_t cap;
+        } cases[] = {{2, 2 * kMiB}, {3, 4 * kMiB / 3}, {4, 1 * kMiB}, {8, 512 * kKiB},
+                     {16, 256 * kKiB}, {32, 128 * kKiB}, {1, 4 * kMiB}};
+        for (const auto& c : cases) {
+          comm->nRanks = c.nRanks;
+          EXPECT_EQ(c.cap, rcclDdaLL128OneShotThreshold(comm)) << "nRanks " << c.nRanks;
+        }
+        comm->nRanks = 2;
+        table.ddaArLL128OneShotRankBytes = 16 * kMiB;
+        EXPECT_EQ(4 * kMiB, rcclDdaLL128OneShotThreshold(comm)) << "never past the env default";
+        comm->nRanks = 8;
+        table.ddaArLL128OneShotRankBytes = 0;
+        EXPECT_EQ(4 * kMiB, rcclDdaLL128OneShotThreshold(comm)) << "table without the entry";
+        comm->archThresholds = nullptr;
+        EXPECT_EQ(4 * kMiB, rcclDdaLL128OneShotThreshold(comm)) << "no table";
+        EXPECT_EQ(4 * kMiB, rcclDdaLL128OneShotThreshold(nullptr)) << "no comm";
+        DeleteCommWithArch(comm);
+      });
+}
+
+// RCCL_DDA_LL128_AR_PEER_PARALLEL=0 keeps the one-warp-per-slice kernels, and with them the flat 4 MiB one-shot cap.
+TEST(WrapMicrotestIsolated, DdaLL128OneShotThreshold_PeerParallelOffKeepsTheEnvDefault) {
+  RUN_ISOLATED_TEST(
+      "Wrap_DdaLL128OneShotThreshold_PeerParallelOffKeepsTheEnvDefault",
+      []() {
+        SetMicroEnvAbsent("RCCL_DDA_LL128_ONESHOT_THRESHOLD");
+        g_loadParam = ForceParam("RCCL_DDA_LL128_AR_PEER_PARALLEL", int64_t(0));
+        rcclArchThresholds table = MakeRankScaledTable();
+        table.ddaArLL128OneShotRankBytes = 4 * kMiB;
+        ncclComm* comm = MakeCommWithArch("gfx1250");
+        comm->archThresholds = &table;
+        comm->nRanks = 32;
+        EXPECT_EQ(4 * kMiB, rcclDdaLL128OneShotThreshold(comm));
+        DeleteCommWithArch(comm);
+      });
+}
+
+// A user-set RCCL_DDA_LL128_ONESHOT_THRESHOLD is the cap at every rank count.
+TEST(WrapMicrotestIsolated, DdaLL128OneShotThreshold_EnvIsTheCapAtEveryRankCount) {
+  RUN_ISOLATED_TEST(
+      "Wrap_DdaLL128OneShotThreshold_EnvIsTheCapAtEveryRankCount",
+      []() {
+        SetMicroEnv("RCCL_DDA_LL128_ONESHOT_THRESHOLD", "2097152");
+        g_loadParam = ForceParam("RCCL_DDA_LL128_ONESHOT_THRESHOLD", int64_t(2) << 20);
+        rcclArchThresholds table = MakeRankScaledTable();
+        table.ddaArLL128OneShotRankBytes = 4 * kMiB;
+        ncclComm* comm = MakeCommWithArch("gfx1250");
+        comm->archThresholds = &table;
+        for (int nRanks : {4, 8, 32}) {
+          comm->nRanks = nRanks;
+          EXPECT_EQ(2 * kMiB, rcclDdaLL128OneShotThreshold(comm)) << "nRanks " << nRanks;
+        }
+        DeleteCommWithArch(comm);
+      });
+}
+
 // ===========================================================================
 // AICOMRCCL-1756: rank-scaled gfx1250 DDA tiers, Tree for small AllReduce,
 // Ring protocol ranges and the ReduceScatter channel cap.
@@ -7960,35 +8213,72 @@ TEST(WrapMicrotestIsolated, DdaTierCaps_RankScaledFromMinRanks) {
         ncclComm* comm = MakeCommWithArch("gfx1250");
         comm->archThresholds = Gfx1250Table();
         comm->nRanks = 4;
-        EXPECT_EQ(4 * kMiB, rcclDdaLLThreshold(comm, ncclFuncReduceScatter));
+        EXPECT_EQ(1 * kMiB, rcclDdaLLThreshold(comm, ncclFuncReduceScatter));
         comm->nRanks = 7;
         EXPECT_EQ(32 * kMiB, rcclDdaLLThreshold(comm, ncclFuncAllReduce));
         EXPECT_EQ(128 * kKiB, rcclDdaLLThreshold(comm, ncclFuncAllGather));
-        EXPECT_EQ(4 * kMiB, rcclDdaLLThreshold(comm, ncclFuncReduceScatter));
+        EXPECT_EQ(1 * kMiB, rcclDdaLLThreshold(comm, ncclFuncReduceScatter));
         EXPECT_EQ(224 * kMiB, rcclDdaLL128Threshold(comm, ncclFuncReduceScatter));
         EXPECT_EQ(0u, rcclDdaVmmThreshold(comm, ncclFuncReduceScatter));
         comm->nRanks = 8;
         EXPECT_EQ(8 * kMiB, rcclDdaLLThreshold(comm, ncclFuncAllReduce));
         EXPECT_EQ(128 * kKiB, rcclDdaLLThreshold(comm, ncclFuncAllGather));
-        EXPECT_EQ(8 * kMiB, rcclDdaLLThreshold(comm, ncclFuncReduceScatter));
+        EXPECT_EQ(1 * kMiB, rcclDdaLLThreshold(comm, ncclFuncReduceScatter)) << "no per-rank entry";
         EXPECT_EQ(128 * kMiB, rcclDdaLL128Threshold(comm, ncclFuncAllGather));
-        EXPECT_EQ(60 * kMiB, rcclDdaLL128Threshold(comm, ncclFuncReduceScatter));
+        EXPECT_EQ(256 * kMiB, rcclDdaLL128Threshold(comm, ncclFuncReduceScatter));
         EXPECT_EQ(16 * kMiB, rcclDdaVmmThreshold(comm, ncclFuncReduceScatter));
         EXPECT_EQ(256 * kMiB, rcclDdaLL128Threshold(comm, ncclFuncAllReduce)) << "no per-rank entry";
         EXPECT_EQ(16 * kMiB, rcclDdaVmmThreshold(comm, ncclFuncAllReduce)) << "no per-rank entry";
         comm->nRanks = 16;
-        EXPECT_EQ(16 * kMiB, rcclDdaLLThreshold(comm, ncclFuncReduceScatter));
-        EXPECT_EQ(120 * kMiB, rcclDdaLL128Threshold(comm, ncclFuncReduceScatter));
+        EXPECT_EQ(1 * kMiB, rcclDdaLLThreshold(comm, ncclFuncReduceScatter));
+        EXPECT_EQ(256 * kMiB, rcclDdaLL128Threshold(comm, ncclFuncReduceScatter)) << "clipped";
         comm->nRanks = 32;
         EXPECT_EQ(256 * kMiB, rcclDdaLL128Threshold(comm, ncclFuncAllGather)) << "clipped";
         EXPECT_EQ(64 * kMiB, rcclDdaVmmThreshold(comm, ncclFuncReduceScatter));
-        // The entry gate admits the widest tier, so it scales too.
-        EXPECT_EQ(240 * kMiB, rcclDdaLL128Threshold(comm, ncclFuncReduceScatter));
-        EXPECT_EQ(240 * kMiB, rcclDdaEntryThreshold(comm, ncclFuncReduceScatter));
+        // From 32 ranks ReduceScatter LL and LL128 take large-comm caps. The entry gate admits the widest tier.
+        EXPECT_EQ(2 * kMiB, rcclDdaLLThreshold(comm, ncclFuncReduceScatter));
+        EXPECT_EQ(512 * kMiB, rcclDdaLL128Threshold(comm, ncclFuncReduceScatter));
+        EXPECT_EQ(512 * kMiB, rcclDdaEntryThreshold(comm, ncclFuncReduceScatter));
         comm->nRanks = 64;
-        EXPECT_EQ(64 * kMiB, rcclDdaLLThreshold(comm, ncclFuncReduceScatter));
-        EXPECT_EQ(256 * kMiB, rcclDdaLL128Threshold(comm, ncclFuncReduceScatter)) << "clipped";
+        EXPECT_EQ(2 * kMiB, rcclDdaLLThreshold(comm, ncclFuncReduceScatter));
+        EXPECT_EQ(512 * kMiB, rcclDdaLL128Threshold(comm, ncclFuncReduceScatter));
         EXPECT_EQ(128 * kMiB, rcclDdaVmmThreshold(comm, ncclFuncReduceScatter));
+        DeleteCommWithArch(comm);
+      });
+}
+
+// A ReduceScatter LL128 tier the table turns off stays off on large comms.
+TEST(WrapMicrotestIsolated, DdaTierCaps_RsLL128OffStaysOffOnLargeComms) {
+  RUN_ISOLATED_TEST(
+      "Wrap_DdaTierCaps_RsLL128OffStaysOffOnLargeComms",
+      []() {
+        rcclArchThresholds table = MakeRankScaledTable();
+        table.ddaLL128Max[ncclFuncReduceScatter] = 0;
+        table.ddaLL128MaxPerRank[ncclFuncReduceScatter] = 0;
+        ncclComm* comm = MakeCommWithArch("gfx1250");
+        comm->archThresholds = &table;
+        for (int nRanks : {32, 64}) {
+          comm->nRanks = nRanks;
+          EXPECT_EQ(0u, rcclDdaLL128Threshold(comm, ncclFuncReduceScatter)) << nRanks << " ranks";
+        }
+        DeleteCommWithArch(comm);
+      });
+}
+
+// A ReduceScatter LL tier the table turns off stays off on large comms.
+TEST(WrapMicrotestIsolated, DdaTierCaps_RsLLOffStaysOffOnLargeComms) {
+  RUN_ISOLATED_TEST(
+      "Wrap_DdaTierCaps_RsLLOffStaysOffOnLargeComms",
+      []() {
+        rcclArchThresholds table = MakeRankScaledTable();
+        table.ddaLLMax[ncclFuncReduceScatter] = 0;
+        table.ddaLLMaxPerRank[ncclFuncReduceScatter] = 0;
+        ncclComm* comm = MakeCommWithArch("gfx1250");
+        comm->archThresholds = &table;
+        for (int nRanks : {32, 64}) {
+          comm->nRanks = nRanks;
+          EXPECT_EQ(0u, rcclDdaLLThreshold(comm, ncclFuncReduceScatter)) << nRanks << " ranks";
+        }
         DeleteCommWithArch(comm);
       });
 }
@@ -8320,6 +8610,9 @@ TEST(WrapMicrotestIsolated, UpdateCollectiveAlgorithm_TreeOnlyWhenEveryGuardHold
         table.t[NCCL_ALGO_TREE][NCCL_PROTO_LL] = 2.0f;
         table.t[NCCL_ALGO_TREE][NCCL_PROTO_LL128] = NCCL_ALGO_PROTO_IGNORE;
         EXPECT_EQ(NCCL_ALGO_RING, AlgoAfterUpdate(comm, ncclFuncAllReduce, 1024, table)) << "no Tree LL128";
+        table.t[NCCL_ALGO_TREE][NCCL_PROTO_LL128] = 2.0f;
+        table.t[NCCL_ALGO_TREE][NCCL_PROTO_SIMPLE] = NCCL_ALGO_PROTO_IGNORE;
+        EXPECT_EQ(NCCL_ALGO_RING, AlgoAfterUpdate(comm, ncclFuncAllReduce, 1024, table)) << "no Tree Simple";
         DeleteCommWithArch(comm);
         CostTable full;
         comm = MakeTuningComm(8, "gfx950");
@@ -8434,7 +8727,7 @@ TEST(WrapMicrotestIsolated, SelectAllGather_CeRegisteredViaSymmetricWindowsChose
         comm->nRanks = 1;
         comm->nNodes = 1;
         // rccl_arch_thresholds_fakes.cc returns nullptr from rcclGetArchThresholds
-        // (the real .cc is not linked into rccl-UnitTestsMicro).  When the table is
+        // (the real .cc is not linked into rccl-UnitTestsMicroWrap).  When the table is
         // nullptr rcclCeRegMaxTab() returns 0, which makes rcclAllGatherCeRegisteredWindowTab
         // return false and prevents Branch #3 from firing.  Supply a minimal table
         // directly so extAlgoArchTable() short-circuits to comm->archThresholds.
@@ -8852,6 +9145,516 @@ namespace real_arch_thresholds {
 #include "rccl_arch_thresholds.cc"
 }  // namespace real_arch_thresholds
 
+namespace {
+// Single-node Broadcast Ring LL ceiling with gfx950's shape: min(kBcLLBase x nChannels x (nRanks - 1)^2, kBcLLCap),
+// exponents in halves 2 and 4.
+constexpr size_t kBcLLBase = 4096;
+constexpr unsigned int kBcLLChannelPowHalves = 2;
+constexpr unsigned int kBcLLHopPowHalves = 4;
+constexpr size_t kBcLLCap = 16 * kMiB;
+
+rcclArchThresholds MakeBcLLCeilingTable() {
+  rcclArchThresholds t{};
+  t.bcSingleNodeRingLLBaseBytes = kBcLLBase;
+  t.bcSingleNodeRingLLChannelPowHalves = kBcLLChannelPowHalves;
+  t.bcSingleNodeRingLLHopPowHalves = kBcLLHopPowHalves;
+  t.bcSingleNodeRingLLCapBytes = kBcLLCap;
+  return t;
+}
+
+// Peers for the comms below, all on unpartitioned GPUs; a test marks partitions with SetBcLLPartitions.
+constexpr int kBcLLMaxPeers = 64;
+ncclPeerInfo g_bcLLPeers[kBcLLMaxPeers];
+
+// A single-node comm on an all-pairs XGMI node, the domain the ceiling was measured on.
+ncclComm* MakeBcLLCeilingComm(const rcclArchThresholds* table, int nRanks, int nChannels,
+                              const char* arch = "gfx950") {
+  ncclComm* comm = MakeCommWithArch(arch);
+  comm->archThresholds = table;
+  comm->nRanks = nRanks;
+  comm->nChannels = nChannels;
+  comm->topo->type |= RCCL_TOPO_XGMI_ALL;
+  for (int rank = 0; rank < kBcLLMaxPeers; ++rank) {
+    g_bcLLPeers[rank].mloPart = NCCL_TOPO_UNDEF;
+    g_bcLLPeers[rank].hostHash = 1;
+    g_bcLLPeers[rank].busId = rank + 1;
+  }
+  comm->peerInfo = g_bcLLPeers;
+  return comm;
+}
+
+// Every peer becomes partition `mloPart` of its GPU.
+void SetBcLLPartitions(int mloPart) {
+  for (ncclPeerInfo& peer : g_bcLLPeers) {
+    peer.mloPart = mloPart;
+  }
+}
+
+size_t BcLLFormula(int nRanks, int nChannels) {
+  return kBcLLBase * nChannels * (size_t)(nRanks - 1) * (nRanks - 1);
+}
+
+size_t BcLLCeiling(int nRanks, int nChannels) {
+  return std::min(BcLLFormula(nRanks, nChannels), kBcLLCap);
+}
+}  // namespace
+
+// Ring Simple becomes Ring LL up to the ceiling and stays above it, for the ring channel counts gfx950 single-node
+// comms use. The model's LL and LL128 picks and other collectives keep their protocol.
+TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilingScalesWithChannelsAndHops) {
+  RUN_ISOLATED_TEST(
+      "Wrap_UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilingScalesWithChannelsAndHops",
+      []() {
+        SetMicroEnvAbsent("NCCL_PROTO");
+        const rcclArchThresholds table = MakeBcLLCeilingTable();
+        const struct {
+          int nRanks;
+          int nChannels;
+        } shapes[] = {{2, 32}, {3, 16}, {4, 48}, {5, 8}, {7, 8}, {8, 112}, {8, 8}};
+        for (const auto& sh : shapes) {
+          ncclComm* comm = MakeBcLLCeilingComm(&table, sh.nRanks, sh.nChannels);
+          const size_t llMax = BcLLCeiling(sh.nRanks, sh.nChannels);
+          SCOPED_TRACE(testing::Message() << sh.nRanks << " ranks, " << sh.nChannels << " channels");
+          EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, 0, NCCL_PROTO_SIMPLE));
+          EXPECT_EQ(NCCL_PROTO_LL, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_SIMPLE));
+          EXPECT_EQ(NCCL_PROTO_LL, ProtocolOf(comm, ncclFuncBroadcast, llMax, NCCL_PROTO_SIMPLE));
+          EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, llMax + 1, NCCL_PROTO_SIMPLE));
+          EXPECT_EQ(NCCL_PROTO_LL, ProtocolOf(comm, ncclFuncBroadcast, llMax + 1, NCCL_PROTO_LL));
+          EXPECT_EQ(NCCL_PROTO_LL128, ProtocolOf(comm, ncclFuncBroadcast, llMax, NCCL_PROTO_LL128));
+          EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncAllReduce, llMax, NCCL_PROTO_SIMPLE));
+          EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncReduce, llMax, NCCL_PROTO_SIMPLE));
+          DeleteCommWithArch(comm);
+        }
+        // The ceilings for the shapes above; the 8-rank, 112-channel formula is above the cap.
+        EXPECT_EQ(128 * kKiB, BcLLCeiling(2, 32));
+        EXPECT_EQ(1728 * kKiB, BcLLCeiling(4, 48));
+        EXPECT_EQ(21952 * kKiB, BcLLFormula(8, 112));
+        EXPECT_EQ(16 * kMiB, BcLLCeiling(8, 112));
+      });
+}
+
+// The ceiling is min(formula, cap), inclusive at the cap. Below the cap the formula rules; the cap bounds it at a high
+// channel count too, so a 7-rank comm is covered below and at the cap. A cap of 0 keeps the model.
+TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilingIsCapped) {
+  RUN_ISOLATED_TEST(
+      "Wrap_UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilingIsCapped",
+      []() {
+        SetMicroEnvAbsent("NCCL_PROTO");
+        const rcclArchThresholds table = MakeBcLLCeilingTable();
+
+        ncclComm* comm = MakeBcLLCeilingComm(&table, 8, 112);
+        EXPECT_EQ(NCCL_PROTO_LL, ProtocolOf(comm, ncclFuncBroadcast, kBcLLCap, NCCL_PROTO_SIMPLE)) << "at the cap";
+        EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, kBcLLCap + 1, NCCL_PROTO_SIMPLE));
+        EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, BcLLFormula(8, 112), NCCL_PROTO_SIMPLE))
+            << "the formula's ceiling is above the cap";
+        DeleteCommWithArch(comm);
+
+        comm = MakeBcLLCeilingComm(&table, 4, 48);
+        ASSERT_LT(BcLLFormula(4, 48), kBcLLCap);
+        EXPECT_EQ(NCCL_PROTO_LL, ProtocolOf(comm, ncclFuncBroadcast, BcLLFormula(4, 48), NCCL_PROTO_SIMPLE));
+        EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, BcLLFormula(4, 48) + 1, NCCL_PROTO_SIMPLE));
+        DeleteCommWithArch(comm);
+
+        comm = MakeBcLLCeilingComm(&table, 7, 8);
+        ASSERT_LT(BcLLFormula(7, 8), kBcLLCap);
+        EXPECT_EQ(NCCL_PROTO_LL, ProtocolOf(comm, ncclFuncBroadcast, BcLLFormula(7, 8), NCCL_PROTO_SIMPLE))
+            << "7 ranks, 8 channels";
+        EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, BcLLFormula(7, 8) + 1, NCCL_PROTO_SIMPLE))
+            << "7 ranks, 8 channels";
+        comm->nChannels = 128;
+        ASSERT_GT(BcLLFormula(7, 128), kBcLLCap);
+        EXPECT_EQ(NCCL_PROTO_LL, ProtocolOf(comm, ncclFuncBroadcast, kBcLLCap, NCCL_PROTO_SIMPLE))
+            << "7 ranks, 128 channels";
+        EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, kBcLLCap + 1, NCCL_PROTO_SIMPLE))
+            << "7 ranks, 128 channels";
+        DeleteCommWithArch(comm);
+
+        rcclArchThresholds uncapped = table;
+        uncapped.bcSingleNodeRingLLCapBytes = 0;
+        comm = MakeBcLLCeilingComm(&uncapped, 8, 112);
+        EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_SIMPLE)) << "cap 0";
+        DeleteCommWithArch(comm);
+      });
+}
+
+// On a 1-rank comm, on multi-node comms, on a table without the base and without an arch table, the model's
+// protocol stands.
+TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilingScope) {
+  RUN_ISOLATED_TEST(
+      "Wrap_UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilingScope",
+      []() {
+        SetMicroEnvAbsent("NCCL_PROTO");
+        const rcclArchThresholds table = MakeBcLLCeilingTable();
+        ncclComm* comm = MakeBcLLCeilingComm(&table, 1, 8);
+        EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_SIMPLE)) << "1 rank";
+        comm->nRanks = 4;
+        comm->nNodes = 2;
+        EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_SIMPLE)) << "2 nodes";
+        DeleteCommWithArch(comm);
+
+        const rcclArchThresholds unmeasured{};
+        comm = MakeBcLLCeilingComm(&unmeasured, 8, 112);
+        EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_SIMPLE)) << "base 0";
+        DeleteCommWithArch(comm);
+
+        comm = MakeBcLLCeilingComm(nullptr, 8, 112);  // the arch-table fake returns no table
+        EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_SIMPLE)) << "no table";
+        DeleteCommWithArch(comm);
+      });
+}
+
+// The fit covers 2 to 8 ranks (SPX nodes, one rank per GPU), so a single-node comm of more than 8 ranks keeps the
+// model even when it does not report a partition: 8 ranks is the last covered count, 9 the first that is not.
+TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilingKeepsTheModelPastEightRanks) {
+  RUN_ISOLATED_TEST(
+      "Wrap_UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilingKeepsTheModelPastEightRanks",
+      []() {
+        SetMicroEnvAbsent("NCCL_PROTO");
+        const rcclArchThresholds table = MakeBcLLCeilingTable();
+        ncclComm* comm = MakeBcLLCeilingComm(&table, 8, 8);
+        EXPECT_EQ(NCCL_PROTO_LL, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_SIMPLE)) << "8 ranks";
+        for (const int nRanks : {9, 16, 64}) {
+          comm->nRanks = nRanks;
+          EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_SIMPLE)) << nRanks << " ranks";
+          EXPECT_EQ(NCCL_PROTO_LL, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_LL)) << nRanks << " ranks";
+        }
+        DeleteCommWithArch(comm);
+
+        for (const char* arch : {"gfx950", "gfx942"}) {
+          const rcclArchThresholds* real =
+              real_arch_thresholds::rcclGetArchThresholds(arch, RCCL_TUNING_PARTITION_SPX);
+          ASSERT_NE(nullptr, real) << arch;
+          for (const int nRanks : {9, 16, 64}) {
+            comm = MakeBcLLCeilingComm(real, nRanks, 4, arch);
+            EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_SIMPLE))
+                << arch << ", " << nRanks << " ranks";
+            DeleteCommWithArch(comm);
+          }
+        }
+      });
+}
+
+// A comm with ranks on GPU partitions keeps the model at any rank count the fit covers, partition 0 alone included
+// (hasMloPart stays false there).
+TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilingKeepsTheModelOnPartitionedComms) {
+  RUN_ISOLATED_TEST(
+      "Wrap_UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilingKeepsTheModelOnPartitionedComms",
+      []() {
+        SetMicroEnvAbsent("NCCL_PROTO");
+        const rcclArchThresholds table = MakeBcLLCeilingTable();
+        ncclComm* comm = MakeBcLLCeilingComm(&table, 8, 8);
+        EXPECT_EQ(NCCL_PROTO_LL, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_SIMPLE)) << "unpartitioned";
+        g_bcLLPeers[7].mloPart = 1;
+        EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_SIMPLE)) << "one partition";
+        SetBcLLPartitions(0);
+        ASSERT_FALSE(comm->hasMloPart);
+        for (const int nRanks : {2, 4, 8}) {
+          comm->nRanks = nRanks;
+          EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_SIMPLE)) << nRanks << " ranks";
+          EXPECT_EQ(NCCL_PROTO_LL, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_LL)) << nRanks << " ranks";
+        }
+        DeleteCommWithArch(comm);
+
+        for (const char* arch : {"gfx950", "gfx942"}) {
+          const rcclArchThresholds* real =
+              real_arch_thresholds::rcclGetArchThresholds(arch, RCCL_TUNING_PARTITION_SPX);
+          ASSERT_NE(nullptr, real) << arch;
+          comm = MakeBcLLCeilingComm(real, 8, 8, arch);
+          SetBcLLPartitions(0);
+          EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_SIMPLE)) << arch;
+          DeleteCommWithArch(comm);
+        }
+      });
+}
+
+// The fit is all-pairs XGMI with P2P on: a node without it (e.g. PCIe) and NCCL_P2P_DISABLE=1 keep the model.
+TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilingNeedsXgmiAndP2p) {
+  RUN_ISOLATED_TEST(
+      "Wrap_UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilingNeedsXgmiAndP2p",
+      []() {
+        SetMicroEnvAbsent("NCCL_PROTO");
+        for (const char* arch : {"gfx950", "gfx942"}) {
+          SCOPED_TRACE(arch);
+          const rcclArchThresholds* real =
+              real_arch_thresholds::rcclGetArchThresholds(arch, RCCL_TUNING_PARTITION_SPX);
+          ASSERT_NE(nullptr, real);
+          ncclComm* comm = MakeBcLLCeilingComm(real, 8, 8, arch);
+          EXPECT_EQ(NCCL_PROTO_LL, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_SIMPLE)) << "XGMI, P2P on";
+          comm->topo->type &= ~RCCL_TOPO_XGMI_ALL;
+          EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_SIMPLE)) << "no XGMI_ALL";
+          comm->topo->type |= RCCL_TOPO_XGMI_ALL;
+          {
+            ScopedHook p2p(g_paramP2pDisable, []() -> int64_t { return 1; });
+            EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_SIMPLE)) << "P2P off";
+          }
+          DeleteCommWithArch(comm);
+        }
+      });
+}
+
+TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilingExcludesSharedGpus) {
+  RUN_ISOLATED_TEST(
+      "Wrap_UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilingExcludesSharedGpus",
+      []() {
+        SetMicroEnvAbsent("NCCL_PROTO");
+        for (const char* arch : {"gfx942", "gfx950"}) {
+          const rcclArchThresholds* table =
+              real_arch_thresholds::rcclGetArchThresholds(arch, RCCL_TUNING_PARTITION_SPX);
+          ASSERT_NE(nullptr, table);
+          for (int ranks : {2, 4, 8}) {
+            ncclComm* comm = MakeBcLLCeilingComm(table, ranks, 8, arch);
+            EXPECT_EQ(NCCL_PROTO_LL, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_SIMPLE));
+            g_bcLLPeers[ranks - 1].busId = g_bcLLPeers[ranks - 2].busId;
+            EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_SIMPLE));
+            EXPECT_EQ(NCCL_PROTO_LL, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_LL));
+            g_bcLLPeers[ranks - 1].hostHash = 2;
+            EXPECT_EQ(NCCL_PROTO_LL, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_SIMPLE));
+            DeleteCommWithArch(comm);
+          }
+        }
+      });
+}
+
+TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilingPreservesForcedLL) {
+  RUN_ISOLATED_TEST(
+      "Wrap_UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilingPreservesForcedLL",
+      []() {
+        SetMicroEnv("NCCL_PROTO", "LL");
+        const rcclArchThresholds table = MakeBcLLCeilingTable();
+        ncclComm* comm = MakeBcLLCeilingComm(&table, 8, 112);
+        EXPECT_EQ(NCCL_PROTO_LL, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_LL));
+        EXPECT_EQ(NCCL_PROTO_LL, ProtocolOf(comm, ncclFuncBroadcast, 64 * kMiB, NCCL_PROTO_LL));
+        DeleteCommWithArch(comm);
+      });
+}
+
+// gfx950 multi-node AllReduce with 8 ranks per node runs Tree up to nRanks x 4 MiB, 32 MiB per node, on any node
+// count; one node, other ranks-per-node counts and a cost table without Tree/Simple keep Ring.
+TEST(WrapMicrotestIsolated, UpdateCollectiveAlgorithm_Gfx950MultiNodeAllReduceTakesTree) {
+  RUN_ISOLATED_TEST(
+      "Wrap_UpdateCollectiveAlgorithm_Gfx950MultiNodeAllReduceTakesTree",
+      []() {
+        SetMicroEnvAbsent("NCCL_ALGO");
+        SetMicroEnvAbsent("NCCL_PROTO");
+        CostTable table;
+        ncclComm* comm = MakeTuningComm(8, "gfx950");
+        comm->archThresholds = real_arch_thresholds::rcclGetArchThresholds("gfx950", RCCL_TUNING_PARTITION_SPX);
+        EXPECT_EQ(NCCL_ALGO_RING, AlgoAfterUpdate(comm, ncclFuncAllReduce, 32 * kMiB, table)) << "1 node";
+        for (int nNodes : {2, 4, 6, 8, 16}) {
+          comm->nNodes = nNodes;
+          comm->nRanks = nNodes * 8;
+          const size_t cap = (size_t)nNodes * 32 * kMiB;
+          EXPECT_EQ(NCCL_ALGO_TREE, AlgoAfterUpdate(comm, ncclFuncAllReduce, cap, table)) << nNodes << " nodes";
+          EXPECT_EQ(NCCL_ALGO_RING, AlgoAfterUpdate(comm, ncclFuncAllReduce, cap + 1, table)) << nNodes << " nodes";
+          EXPECT_EQ(NCCL_ALGO_RING, AlgoAfterUpdate(comm, ncclFuncAllGather, cap, table)) << nNodes << " nodes";
+        }
+        comm->nNodes = 4;
+        for (int ranksPerNode : {1, 4, 16, 64}) {
+          comm->nRanks = 4 * ranksPerNode;
+          EXPECT_EQ(NCCL_ALGO_RING, AlgoAfterUpdate(comm, ncclFuncAllReduce, 4 * kMiB, table))
+              << ranksPerNode << " ranks per node";
+        }
+        comm->nRanks = 32;
+        EXPECT_EQ(NCCL_ALGO_TREE, AlgoAfterUpdate(comm, ncclFuncAllReduce, 4 * kMiB, table)) << "control";
+        table.t[NCCL_ALGO_TREE][NCCL_PROTO_SIMPLE] = NCCL_ALGO_PROTO_IGNORE;
+        EXPECT_EQ(NCCL_ALGO_RING, AlgoAfterUpdate(comm, ncclFuncAllReduce, 4 * kMiB, table)) << "no Tree Simple";
+        DeleteCommWithArch(comm);
+      });
+}
+
+TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilingHonorsUserProto) {
+  RUN_ISOLATED_TEST(
+      "Wrap_UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilingHonorsUserProto",
+      []() {
+        SetMicroEnv("NCCL_PROTO", "SIMPLE");
+        const rcclArchThresholds table = MakeBcLLCeilingTable();
+        ncclComm* comm = MakeBcLLCeilingComm(&table, 8, 112);
+        EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_SIMPLE));
+        DeleteCommWithArch(comm);
+      });
+}
+
+// A per-call algorithm mask that blanks Ring LL in the cost table keeps Ring Simple; a table that offers it does not.
+TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilingNeedsRingLLInTheCostTable) {
+  RUN_ISOLATED_TEST(
+      "Wrap_UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilingNeedsRingLLInTheCostTable",
+      []() {
+        SetMicroEnvAbsent("NCCL_PROTO");
+        const rcclArchThresholds table = MakeBcLLCeilingTable();
+        ncclComm* comm = MakeBcLLCeilingComm(&table, 8, 112);
+        CostTable cost;
+        EXPECT_EQ(NCCL_PROTO_LL, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_SIMPLE, cost.t));
+        cost.t[NCCL_ALGO_RING][NCCL_PROTO_LL] = NCCL_ALGO_PROTO_IGNORE;
+        EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_SIMPLE, cost.t));
+        ncclTaskColl info{};
+        info.func = ncclFuncBroadcast;
+        info.algorithm = NCCL_ALGO_RING;
+        info.protocol = NCCL_PROTO_SIMPLE;
+        rcclUpdateCollectiveProtocol(comm, 1, &info, nullptr);
+        EXPECT_EQ(NCCL_PROTO_SIMPLE, info.protocol);
+        DeleteCommWithArch(comm);
+      });
+}
+
+// gfx1250 DPX keeps its total-byte Broadcast ceilings even when the table also carries the single-node formula.
+TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilingYieldsToDpxCeilings) {
+  RUN_ISOLATED_TEST(
+      "Wrap_UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilingYieldsToDpxCeilings",
+      []() {
+        SetMicroEnvAbsent("NCCL_PROTO");
+        rcclArchThresholds dpx = MakeDpxBroadcastTable();
+        dpx.bcSingleNodeRingLLBaseBytes = kBcLLBase;
+        dpx.bcSingleNodeRingLLChannelPowHalves = kBcLLChannelPowHalves;
+        dpx.bcSingleNodeRingLLHopPowHalves = kBcLLHopPowHalves;
+        dpx.bcSingleNodeRingLLCapBytes = kBcLLCap;
+        // A comm inside the single-node domain, so only the DPX ceilings keep 1 MiB off LL; no LL128 to land on.
+        ncclComm* comm = MakeBcLLCeilingComm(&dpx, 8, 112, "gfx1250");
+        comm->topo->ll128Enabled = false;
+        // 1 MiB is far below the single-node ceiling (16 MiB) but above the DPX LL ceiling (16 KiB).
+        EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, kMiB, NCCL_PROTO_SIMPLE));
+        EXPECT_EQ(NCCL_PROTO_LL, ProtocolOf(comm, ncclFuncBroadcast, 16 * kKiB, NCCL_PROTO_SIMPLE));
+        // Without the DPX ceilings the same comm takes the single-node formula, so the check above can fail.
+        dpx.bcRingLL128MaxBytes = 0;
+        EXPECT_EQ(NCCL_PROTO_LL, ProtocolOf(comm, ncclFuncBroadcast, kMiB, NCCL_PROTO_SIMPLE));
+        DeleteCommWithArch(comm);
+      });
+}
+
+// Exponents in halves: an odd half is a square root. 768 B x (nChannels x (nRanks - 1))^1.5 (halves 3 and 3) on
+// 2 ranks / 32 channels is 768 x 32 x sqrt(32) = 139022.85 B, floored; each half alone, and 0 for a constant term.
+TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilingHalfPowers) {
+  RUN_ISOLATED_TEST(
+      "Wrap_UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilingHalfPowers",
+      []() {
+        SetMicroEnvAbsent("NCCL_PROTO");
+        rcclArchThresholds table = MakeBcLLCeilingTable();
+        table.bcSingleNodeRingLLBaseBytes = 768;
+        table.bcSingleNodeRingLLCapBytes = 5 * kMiB;
+        const struct {
+          unsigned int channelHalves;
+          unsigned int hopHalves;
+          int nRanks;
+          int nChannels;
+          size_t ceiling;
+        } cases[] = {
+            {3, 3, 2, 32, 139022},     // 768 x 32^1.5 x 1
+            {3, 3, 4, 24, 469202},     // 768 x 24^1.5 x 3^1.5 = 469202.12
+            {3, 3, 7, 8, 255401},      // 768 x 8^1.5 x 6^1.5 = 255401.28
+            {3, 3, 8, 56, 5 * kMiB},   // 5960604.70 is above the cap
+            {3, 2, 4, 24, 270893},     // 768 x 24^1.5 x 3 = 270893.97
+            {2, 3, 4, 24, 95775},      // 768 x 24 x 3^1.5 = 95775.48
+            {0, 0, 8, 56, 768},        // a constant ceiling
+            {1, 0, 2, 16, 3072},       // 768 x 16^0.5
+        };
+        for (const auto& c : cases) {
+          table.bcSingleNodeRingLLChannelPowHalves = c.channelHalves;
+          table.bcSingleNodeRingLLHopPowHalves = c.hopHalves;
+          ncclComm* comm = MakeBcLLCeilingComm(&table, c.nRanks, c.nChannels);
+          SCOPED_TRACE(testing::Message() << "halves " << c.channelHalves << "/" << c.hopHalves << ", " << c.nRanks
+                                          << " ranks, " << c.nChannels << " channels");
+          EXPECT_EQ(NCCL_PROTO_LL, ProtocolOf(comm, ncclFuncBroadcast, c.ceiling, NCCL_PROTO_SIMPLE));
+          EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, c.ceiling + 1, NCCL_PROTO_SIMPLE));
+          DeleteCommWithArch(comm);
+        }
+      });
+}
+
+namespace {
+// The real tables' ceiling at each single-node rank count, with the ring channel count measured on that shape.
+struct BcLLRealShape {
+  int nRanks;
+  int nChannels;
+  size_t ceiling;
+};
+
+// gfx950: 4 KiB x nChannels x (nRanks - 1)^2, at most 16 MiB (8 ranks: 22478848 B formula).
+constexpr BcLLRealShape kBcLLGfx950Shapes[] = {
+    {2, 32, 128 * kKiB}, {3, 16, 256 * kKiB}, {4, 48, 1728 * kKiB}, {5, 8, 512 * kKiB},
+    {6, 8, 800 * kKiB},  {7, 8, 1152 * kKiB}, {8, 112, 16 * kMiB},
+};
+// gfx942: 768 B x (nChannels x (nRanks - 1))^1.5, at most 5 MiB (8 ranks: 5960604.70 B formula).
+constexpr BcLLRealShape kBcLLGfx942Shapes[] = {
+    {2, 32, 139022}, {3, 8, 49152}, {4, 24, 469202}, {5, 4, 49152}, {6, 4, 68692}, {7, 4, 90297}, {8, 56, 5 * kMiB},
+};
+
+template <size_t N>
+void ExpectBcLLRealCeilings(const char* arch, const rcclArchThresholds* table, const BcLLRealShape (&shapes)[N]) {
+  for (const BcLLRealShape& sh : shapes) {
+    SCOPED_TRACE(testing::Message() << arch << ", " << sh.nRanks << " ranks, " << sh.nChannels << " channels");
+    ncclComm* comm = MakeBcLLCeilingComm(table, sh.nRanks, sh.nChannels, arch);
+    EXPECT_EQ(NCCL_PROTO_LL, ProtocolOf(comm, ncclFuncBroadcast, 1, NCCL_PROTO_SIMPLE));
+    EXPECT_EQ(NCCL_PROTO_LL, ProtocolOf(comm, ncclFuncBroadcast, sh.ceiling, NCCL_PROTO_SIMPLE));
+    EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, sh.ceiling + 1, NCCL_PROTO_SIMPLE));
+    DeleteCommWithArch(comm);
+  }
+}
+
+// The same boundaries with the comm's rank, local rank and device set to each rank's values in turn.
+template <size_t N>
+void ExpectBcLLIgnoresRankIndex(const char* arch, const BcLLRealShape (&shapes)[N]) {
+  const rcclArchThresholds* table = real_arch_thresholds::rcclGetArchThresholds(arch, RCCL_TUNING_PARTITION_SPX);
+  ASSERT_NE(nullptr, table) << arch;
+  for (const BcLLRealShape& sh : shapes) {
+    ncclComm* comm = MakeBcLLCeilingComm(table, sh.nRanks, sh.nChannels, arch);
+    for (int r = 0; r < sh.nRanks; ++r) {
+      comm->rank = r;
+      comm->localRank = r;
+      comm->cudaDev = sh.nRanks - 1 - r;
+      SCOPED_TRACE(testing::Message() << arch << ", " << sh.nRanks << " ranks, rank " << r);
+      EXPECT_EQ(NCCL_PROTO_LL, ProtocolOf(comm, ncclFuncBroadcast, sh.ceiling, NCCL_PROTO_SIMPLE));
+      EXPECT_EQ(NCCL_PROTO_SIMPLE, ProtocolOf(comm, ncclFuncBroadcast, sh.ceiling + 1, NCCL_PROTO_SIMPLE));
+    }
+    DeleteCommWithArch(comm);
+  }
+}
+}  // namespace
+
+// The real tables: gfx950 and gfx942 each carry their own fit, gfx1250 keeps the model. The boundary at every rank
+// count from 2 to 8, with the channel count each shape runs on.
+TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilingRealTables) {
+  RUN_ISOLATED_TEST(
+      "Wrap_UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilingRealTables",
+      []() {
+        SetMicroEnvAbsent("NCCL_PROTO");
+        const rcclArchThresholds* gfx950 =
+            real_arch_thresholds::rcclGetArchThresholds("gfx950", RCCL_TUNING_PARTITION_SPX);
+        ASSERT_NE(nullptr, gfx950);
+        EXPECT_EQ(kBcLLBase, gfx950->bcSingleNodeRingLLBaseBytes);
+        EXPECT_EQ(kBcLLChannelPowHalves, gfx950->bcSingleNodeRingLLChannelPowHalves);
+        EXPECT_EQ(kBcLLHopPowHalves, gfx950->bcSingleNodeRingLLHopPowHalves);
+        EXPECT_EQ(kBcLLCap, gfx950->bcSingleNodeRingLLCapBytes);
+        ExpectBcLLRealCeilings("gfx950", gfx950, kBcLLGfx950Shapes);
+
+        const rcclArchThresholds* gfx942 =
+            real_arch_thresholds::rcclGetArchThresholds("gfx942", RCCL_TUNING_PARTITION_SPX);
+        ASSERT_NE(nullptr, gfx942);
+        EXPECT_EQ(768u, gfx942->bcSingleNodeRingLLBaseBytes);
+        EXPECT_EQ(3u, gfx942->bcSingleNodeRingLLChannelPowHalves);
+        EXPECT_EQ(3u, gfx942->bcSingleNodeRingLLHopPowHalves);
+        EXPECT_EQ(5 * kMiB, gfx942->bcSingleNodeRingLLCapBytes);
+        ExpectBcLLRealCeilings("gfx942", gfx942, kBcLLGfx942Shapes);
+
+        for (const rcclTuningPartition mode : {RCCL_TUNING_PARTITION_SPX, RCCL_TUNING_PARTITION_DPX}) {
+          const rcclArchThresholds* t = real_arch_thresholds::rcclGetArchThresholds("gfx1250", mode);
+          ASSERT_NE(nullptr, t) << mode;
+          EXPECT_EQ(0u, t->bcSingleNodeRingLLBaseBytes) << mode;
+          EXPECT_EQ(0u, t->bcSingleNodeRingLLCapBytes) << mode;
+        }
+      });
+}
+
+// Tripwire: fails if the ceiling starts reading the rank's own index, local rank or device. Rank uniformity itself
+// rests on nChannels and the env being the same on every rank, which no host test can reach.
+TEST(WrapMicrotestIsolated, UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilingIgnoresRankLocalRankAndDevice) {
+  RUN_ISOLATED_TEST(
+      "Wrap_UpdateCollectiveProtocol_SingleNodeBroadcastLLCeilingIgnoresRankLocalRankAndDevice",
+      []() {
+        SetMicroEnvAbsent("NCCL_PROTO");
+        ExpectBcLLIgnoresRankIndex("gfx950", kBcLLGfx950Shapes);
+        ExpectBcLLIgnoresRankIndex("gfx942", kBcLLGfx942Shapes);
+      });
+}
+
 // The registered AllReduce re-route reads its bounds from the arch table: the gfx1250 SPX table re-routes, while the
 // DPX table, no table and RCCL_IGNORE_ARCH_TABLE=1 keep the choice symk's withdrawal leaves, with no grid cap.
 TEST(WrapMicrotestIsolated, SelectAllReduce_RegisteredRerouteFollowsTheArchTable) {
@@ -8898,6 +9701,98 @@ TEST(WrapMicrotestIsolated, SelectAllReduce_RegisteredRerouteFollowsTheArchTable
       });
 }
 
+// Only the SPX table sets the narrow DDA LL one-shot width, and only up to 16 ranks.
+TEST(WrapMicrotestIsolated, DdaFabricNarrowThreads_FromSpxTableUpTo16Ranks) {
+  RUN_ISOLATED_TEST(
+      "Wrap_DdaFabricNarrowThreads_FromSpxTableUpTo16Ranks",
+      []() {
+        ncclComm* comm = MakeCommWithArch("gfx1250");
+        comm->archThresholds = real_arch_thresholds::rcclGetArchThresholds("gfx1250", RCCL_TUNING_PARTITION_SPX);
+        ASSERT_NE(nullptr, comm->archThresholds);
+        for (const std::pair<int, int> c : {std::make_pair(2, 256), {4, 256}, {16, 256}, {17, 0}, {32, 0}, {64, 0}}) {
+          comm->nRanks = c.first;
+          EXPECT_EQ(c.second, rcclDdaFabricNarrowThreads(comm)) << c.first << " ranks";
+        }
+        comm->nRanks = 16;
+        comm->archThresholds = real_arch_thresholds::rcclGetArchThresholds("gfx1250", RCCL_TUNING_PARTITION_DPX);
+        EXPECT_EQ(0, rcclDdaFabricNarrowThreads(comm)) << "DPX";
+        comm->archThresholds = nullptr;
+        EXPECT_EQ(0, rcclDdaFabricNarrowThreads(comm)) << "no table";
+        DeleteCommWithArch(comm);
+      });
+}
+
+// The SPX table's small-comm ReduceScatter entry: Ring LL128 to 32M per rank on 8-32 ranks; 64 ranks keep 8M.
+TEST(WrapMicrotestIsolated, ReduceScatterSmallComm_FromSpxTable) {
+  RUN_ISOLATED_TEST(
+      "Wrap_ReduceScatterSmallComm_FromSpxTable",
+      []() {
+        SetMicroEnvAbsent("NCCL_PROTO");
+        ncclComm* comm = MakeGfx1250ProtocolComm(8);
+        comm->archThresholds = real_arch_thresholds::rcclGetArchThresholds("gfx1250", RCCL_TUNING_PARTITION_SPX);
+        ASSERT_NE(nullptr, comm->archThresholds);
+        for (const std::pair<int, size_t> c :
+             {std::make_pair(8, 32 * kMiB), {16, 32 * kMiB}, {32, 32 * kMiB}, {64, 8 * kMiB}}) {
+          comm->nRanks = c.first;
+          EXPECT_EQ(NCCL_PROTO_LL128, RingProtocol(comm, ncclFuncReduceScatter, c.second)) << c.first << " ranks";
+          EXPECT_EQ(NCCL_PROTO_SIMPLE, RingProtocol(comm, ncclFuncReduceScatter, c.second + 16)) << c.first << " ranks";
+        }
+        DeleteCommWithArch(comm);
+      });
+}
+
+// The SPX table's 32-rank DDA caps: AllReduce LL and its one-shot to 2M, and LL128 to 64M; ReduceScatter keeps its
+// own LL caps (1M, and 2M from 32 ranks through ddaRsLLLargeComm*). 16 and 64 ranks keep the 1M AllReduce LL tier and
+// the 1M one-shot default; the two-shot keeps its 2M default; DPX sets none.
+TEST(WrapMicrotestIsolated, DdaLargeComm_FromSpxTable) {
+  RUN_ISOLATED_TEST(
+      "Wrap_DdaLargeComm_FromSpxTable",
+      []() {
+        for (const char* v : {"RCCL_DDA_LL_THRESHOLD", "RCCL_DDA_LL128_THRESHOLD", "RCCL_DDA_LL_TWOSHOT_THRESHOLD",
+                              "RCCL_DDA_LL_ONESHOT_THRESHOLD"}) {
+          SetMicroEnvAbsent(v);
+        }
+        ncclComm* comm = MakeCommWithArch("gfx1250");
+        comm->archThresholds = real_arch_thresholds::rcclGetArchThresholds("gfx1250", RCCL_TUNING_PARTITION_SPX);
+        ASSERT_NE(nullptr, comm->archThresholds);
+        struct Case {
+          int nRanks;
+          size_t arLL, arTwoShot, arOneShot, arLL128, rsLL;
+        };
+        const Case cases[] = {{16, kMiB, 2 * kMiB, kMiB, 256 * kMiB, kMiB},
+                              {32, 2 * kMiB, 2 * kMiB, 2 * kMiB, 64 * kMiB, 2 * kMiB},
+                              {64, kMiB, 2 * kMiB, kMiB, 256 * kMiB, 2 * kMiB}};
+        for (const Case& c : cases) {
+          comm->nRanks = c.nRanks;
+          EXPECT_EQ(c.arLL, rcclDdaLLThreshold(comm, ncclFuncAllReduce)) << c.nRanks << " ranks";
+          EXPECT_EQ(c.arTwoShot, rcclDdaLLTwoShotThreshold(comm)) << c.nRanks << " ranks";
+          EXPECT_EQ(c.arOneShot, rcclDdaLLOneShotThreshold(comm)) << c.nRanks << " ranks";
+          EXPECT_EQ(c.arLL128, rcclDdaLL128Threshold(comm, ncclFuncAllReduce)) << c.nRanks << " ranks";
+          EXPECT_EQ(c.rsLL, rcclDdaLLThreshold(comm, ncclFuncReduceScatter)) << c.nRanks << " ranks";
+        }
+        comm->nRanks = 32;
+        comm->archThresholds = real_arch_thresholds::rcclGetArchThresholds("gfx1250", RCCL_TUNING_PARTITION_DPX);
+        EXPECT_EQ(kMiB, rcclDdaLLOneShotThreshold(comm)) << "DPX";
+        DeleteCommWithArch(comm);
+      });
+}
+
+// RCCL_DDA_LL_ONESHOT_THRESHOLD, when set, wins over the SPX table's 32-rank one-shot ceiling.
+TEST(WrapMicrotestIsolated, DdaLLOneShotThreshold_EnvOverridesLargeComm) {
+  RUN_ISOLATED_TEST(
+      "Wrap_DdaLLOneShotThreshold_EnvOverridesLargeComm",
+      []() {
+        SetMicroEnv("RCCL_DDA_LL_ONESHOT_THRESHOLD", "2097152");
+        g_loadParam = ForceParam("RCCL_DDA_LL_ONESHOT_THRESHOLD", int64_t(2) << 20);
+        ncclComm* comm = MakeCommWithArch("gfx1250");
+        comm->archThresholds = real_arch_thresholds::rcclGetArchThresholds("gfx1250", RCCL_TUNING_PARTITION_SPX);
+        ASSERT_NE(nullptr, comm->archThresholds);
+        comm->nRanks = 32;
+        EXPECT_EQ(2 * kMiB, rcclDdaLLOneShotThreshold(comm));
+        DeleteCommWithArch(comm);
+      });
+}
+
 // Only the DPX table sets the AllGather LL128 block size and block cap.
 TEST(WrapMicrotestIsolated, DdaFabricAgLL128Shape_FromDpxTable) {
   RUN_ISOLATED_TEST(
@@ -8925,6 +9820,125 @@ TEST(WrapMicrotestIsolated, DdaFabricAgLL128Shape_FromDpxTable) {
           comm->archThresholds = table;
           EXPECT_EQ(0, rcclDdaFabricAgLL128Threads(comm, 8 * kMiB));
           EXPECT_EQ(96, rcclDdaFabricAgLL128Blocks(comm, 8 * kMiB));
+        }
+        DeleteCommWithArch(comm);
+      });
+}
+
+// The gfx1250 tables run the batched ReduceScatter LL128 kernel on 256 threads. RCCL_IGNORE_ARCH_TABLE=1 and no comm
+// leave 0, which keeps 512.
+TEST(WrapMicrotestIsolated, DdaFabricRsLL128Threads_FromGfx1250Tables) {
+  RUN_ISOLATED_TEST(
+      "Wrap_DdaFabricRsLL128Threads_FromGfx1250Tables",
+      []() {
+        int64_t ignoreTable = 0;
+        g_loadParam = [&ignoreTable](const char* env, int64_t def) -> int64_t {
+          return std::strcmp(env, "RCCL_IGNORE_ARCH_TABLE") == 0 ? ignoreTable : def;
+        };
+        ncclComm* comm = MakeCommWithArch("gfx1250");
+        comm->archThresholds = real_arch_thresholds::rcclGetArchThresholds("gfx1250", RCCL_TUNING_PARTITION_DPX);
+        ASSERT_NE(nullptr, comm->archThresholds);
+        EXPECT_EQ(256, rcclDdaFabricRsLL128Threads(comm)) << "DPX";
+        comm->archThresholds = real_arch_thresholds::rcclGetArchThresholds("gfx1250", RCCL_TUNING_PARTITION_SPX);
+        ASSERT_NE(nullptr, comm->archThresholds);
+        EXPECT_EQ(256, rcclDdaFabricRsLL128Threads(comm)) << "SPX";
+        ignoreTable = 1;
+        EXPECT_EQ(0, rcclDdaFabricRsLL128Threads(comm)) << "RCCL_IGNORE_ARCH_TABLE=1";
+        EXPECT_EQ(0, rcclDdaFabricRsLL128Threads(nullptr));
+        DeleteCommWithArch(comm);
+      });
+}
+
+// The gfx1250 tables run the peer-parallel ReduceScatter LL128 kernel to 2M/4M/16M at 4/8/16 ranks and 32M from 32.
+// RCCL_IGNORE_ARCH_TABLE=1 and no comm leave 0, which keeps the batched kernel.
+TEST(WrapMicrotestIsolated, DdaFabricRsLL128PeerMaxBytes_FromGfx1250Tables) {
+  RUN_ISOLATED_TEST(
+      "Wrap_DdaFabricRsLL128PeerMaxBytes_FromGfx1250Tables",
+      []() {
+        int64_t ignoreTable = 0;
+        g_loadParam = [&ignoreTable](const char* env, int64_t def) -> int64_t {
+          return std::strcmp(env, "RCCL_IGNORE_ARCH_TABLE") == 0 ? ignoreTable : def;
+        };
+        ncclComm* comm = MakeCommWithArch("gfx1250");
+        const std::pair<rcclTuningPartition, const char*> tables[] = {{RCCL_TUNING_PARTITION_SPX, "SPX"},
+                                                                       {RCCL_TUNING_PARTITION_DPX, "DPX"}};
+        const std::pair<int, size_t> cases[] = {
+            {4, 2 * kMiB}, {8, 4 * kMiB}, {16, 16 * kMiB}, {32, 32 * kMiB}, {64, 32 * kMiB}};
+        for (const auto& t : tables) {
+          comm->archThresholds = real_arch_thresholds::rcclGetArchThresholds("gfx1250", t.first);
+          ASSERT_NE(nullptr, comm->archThresholds);
+          for (const auto& c : cases) {
+            comm->nRanks = c.first;
+            EXPECT_EQ(c.second, rcclDdaFabricRsLL128PeerMaxBytes(comm)) << t.second << " " << c.first;
+          }
+        }
+        ignoreTable = 1;
+        EXPECT_EQ(0u, rcclDdaFabricRsLL128PeerMaxBytes(comm)) << "RCCL_IGNORE_ARCH_TABLE=1";
+        EXPECT_EQ(0u, rcclDdaFabricRsLL128PeerMaxBytes(nullptr));
+        DeleteCommWithArch(comm);
+      });
+}
+
+// DDA IPC AllReduce tree kernel copy cap: 4 MiB on gfx942 and gfx950, also under RCCL_IGNORE_ARCH_TABLE=1.
+// gfx1250 and no comm give 0.
+TEST(WrapMicrotestIsolated, DdaIpcArTreeKernelCopyMaxBytes_FromTable) {
+  RUN_ISOLATED_TEST(
+      "Wrap_DdaIpcArTreeKernelCopyMaxBytes_FromTable",
+      []() {
+        int64_t ignoreTable = 0;
+        g_loadParam = [&ignoreTable](const char* env, int64_t def) -> int64_t {
+          return std::strcmp(env, "RCCL_IGNORE_ARCH_TABLE") == 0 ? ignoreTable : def;
+        };
+        for (const char* arch : {"gfx942", "gfx950"}) {
+          ncclComm* comm = MakeCommWithArch(arch);
+          comm->archThresholds = real_arch_thresholds::rcclGetArchThresholds(arch, RCCL_TUNING_PARTITION_SPX);
+          ASSERT_NE(nullptr, comm->archThresholds) << arch;
+          ignoreTable = 0;
+          EXPECT_EQ(4 * kMiB, rcclDdaIpcArTreeKernelCopyMaxBytes(comm)) << arch;
+          ignoreTable = 1;
+          EXPECT_EQ(4 * kMiB, rcclDdaIpcArTreeKernelCopyMaxBytes(comm)) << arch << " RCCL_IGNORE_ARCH_TABLE=1";
+          DeleteCommWithArch(comm);
+        }
+        ncclComm* comm = MakeCommWithArch("gfx1250");
+        comm->archThresholds = real_arch_thresholds::rcclGetArchThresholds("gfx1250", RCCL_TUNING_PARTITION_SPX);
+        ASSERT_NE(nullptr, comm->archThresholds);
+        ignoreTable = 0;
+        EXPECT_EQ(0u, rcclDdaIpcArTreeKernelCopyMaxBytes(comm)) << "gfx1250";
+        EXPECT_EQ(0u, rcclDdaIpcArTreeKernelCopyMaxBytes(nullptr));
+        DeleteCommWithArch(comm);
+      });
+}
+
+// The gfx1250 tables run ReduceScatter DDA LL to 1M, and to 2M from 32 ranks. LL128 runs to 224M on SPX and 4M on DPX
+// below 8 ranks, then to 256M on SPX (512M from 32 ranks) and to 1M per rank on DPX.
+TEST(WrapMicrotestIsolated, DdaRsTierCaps_FromGfx1250Tables) {
+  RUN_ISOLATED_TEST(
+      "Wrap_DdaRsTierCaps_FromGfx1250Tables",
+      []() {
+        for (const char* v : {"RCCL_DDA_LL", "RCCL_DDA_LL_THRESHOLD", "RCCL_DDA_LL128", "RCCL_DDA_LL128_THRESHOLD"}) {
+          SetMicroEnvAbsent(v);
+        }
+        ncclComm* comm = MakeCommWithArch("gfx1250");
+        struct Case {
+          int nRanks;
+          size_t ll, spxLL128, dpxLL128;
+        };
+        const Case cases[] = {{4, kMiB, 224 * kMiB, 4 * kMiB},
+                              {8, kMiB, 256 * kMiB, 8 * kMiB},
+                              {16, kMiB, 256 * kMiB, 16 * kMiB},
+                              {32, 2 * kMiB, 512 * kMiB, 32 * kMiB},
+                              {64, 2 * kMiB, 512 * kMiB, 64 * kMiB}};
+        for (const bool dpx : {false, true}) {
+          comm->archThresholds = real_arch_thresholds::rcclGetArchThresholds(
+              "gfx1250", dpx ? RCCL_TUNING_PARTITION_DPX : RCCL_TUNING_PARTITION_SPX);
+          ASSERT_NE(nullptr, comm->archThresholds);
+          const char* name = dpx ? "DPX" : "SPX";
+          for (const Case& c : cases) {
+            comm->nRanks = c.nRanks;
+            EXPECT_EQ(c.ll, rcclDdaLLThreshold(comm, ncclFuncReduceScatter)) << name << " " << c.nRanks;
+            EXPECT_EQ(dpx ? c.dpxLL128 : c.spxLL128, rcclDdaLL128Threshold(comm, ncclFuncReduceScatter))
+              << name << " " << c.nRanks;
+          }
         }
         DeleteCommWithArch(comm);
       });
@@ -9018,7 +10032,8 @@ TEST(WrapMicrotestIsolated, SelectReduceScatter_Gfx1250NeverPicksSymmetric) {
       });
 }
 
-// gfx1250 SPX ReduceScatter: DDA LL to its cap, LL128 to 224M below 8 ranks, nRanks x 7.5M to 256M, then Ring.
+// gfx1250 SPX ReduceScatter: DDA LL to 1M and 2M from 32 ranks, LL128 to 224M below 8 ranks, 256M from 8 and
+// 512M from 32, then Ring.
 TEST(WrapMicrotestIsolated, SelectReduceScatter_Gfx1250SpxLL128Caps) {
   RUN_ISOLATED_TEST(
       "Wrap_SelectReduceScatter_Gfx1250SpxLL128Caps",
@@ -9044,14 +10059,14 @@ TEST(WrapMicrotestIsolated, SelectReduceScatter_Gfx1250SpxLL128Caps) {
         };
         const int ll = (int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_LL;
         const int ll128 = (int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_LL128;
-        const std::pair<int, size_t> llCases[] = {{4, 4 * kMiB}, {8, 8 * kMiB}, {16, 16 * kMiB}};
+        const std::pair<int, size_t> llCases[] = {{4, 1 * kMiB}, {8, 1 * kMiB}, {16, 1 * kMiB}, {32, 2 * kMiB}};
         for (const auto& c : llCases) {
           comm->nRanks = c.first;
           EXPECT_EQ(ll, algo(c.second)) << c.first;
           EXPECT_EQ(ll128, algo(c.second + (size_t)c.first * sizeof(float))) << c.first;
         }
         const std::pair<int, size_t> cases[] = {
-            {4, 224 * kMiB}, {8, 60 * kMiB}, {16, 120 * kMiB}, {32, 240 * kMiB}, {64, 256 * kMiB}};
+            {4, 224 * kMiB}, {8, 256 * kMiB}, {16, 256 * kMiB}, {32, 512 * kMiB}, {64, 512 * kMiB}};
         for (const auto& c : cases) {
           comm->nRanks = c.first;
           EXPECT_EQ(ll128, algo(c.second)) << c.first;
@@ -9070,6 +10085,16 @@ TEST(WrapMicrotestIsolated, SelectReduceScatter_DdaFabricLLChosenOnGfx1250) {
                               [](ncclComm*, const void*, void*, size_t, ncclDataType_t, ncclRedOp_t) {
                                 return true;
                               });
+        ncclComm* blocksComm = nullptr;
+        size_t blocksCount = 0;
+        ncclDataType_t blocksType = ncclInt8;
+        ScopedHook llBlocks(g_reduceScatterDdaFabricLLBlocks,
+                            [&](ncclComm* c, size_t count, ncclDataType_t type) -> uint32_t {
+                              blocksComm = c;
+                              blocksCount = count;
+                              blocksType = type;
+                              return 133;
+                            });
         ncclComm* comm = MakeCommWithArch("gfx1250");
         comm->nRanks = 1;
         comm->nNodes = 1;
@@ -9079,6 +10104,10 @@ TEST(WrapMicrotestIsolated, SelectReduceScatter_DdaFabricLLChosenOnGfx1250) {
         EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_LL, decision.algo);
 
         EXPECT_EQ(NCCL_PROTO_LL, decision.protocol);
+        EXPECT_EQ(133u, decision.nMaxChannels);  // proves ncclReduceScatterDdaFabricLLBlocks ran, not a sibling
+        EXPECT_EQ(comm, blocksComm);
+        EXPECT_EQ(8u, blocksCount);
+        EXPECT_EQ(ncclFloat32, blocksType);
         DeleteCommWithArch(comm);
       });
 }
@@ -9097,6 +10126,16 @@ TEST(WrapMicrotestIsolated, SelectReduceScatter_DdaFabricLL128ChosenWhenLLNotEli
                                  [](ncclComm*, const void*, void*, size_t, ncclDataType_t, ncclRedOp_t) {
                                    return true;
                                  });
+        ncclComm* blocksComm = nullptr;
+        size_t blocksCount = 0;
+        ncclDataType_t blocksType = ncclInt8;
+        ScopedHook ll128Blocks(g_reduceScatterDdaFabricLL128Blocks,
+                               [&](ncclComm* c, size_t count, ncclDataType_t type) -> uint32_t {
+                                 blocksComm = c;
+                                 blocksCount = count;
+                                 blocksType = type;
+                                 return 134;
+                               });
         ncclComm* comm = MakeCommWithArch("gfx1250");
         comm->nRanks = 1;
         comm->nNodes = 1;
@@ -9106,6 +10145,10 @@ TEST(WrapMicrotestIsolated, SelectReduceScatter_DdaFabricLL128ChosenWhenLLNotEli
         EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_LL128, decision.algo);
 
         EXPECT_EQ(NCCL_PROTO_LL128, decision.protocol);
+        EXPECT_EQ(134u, decision.nMaxChannels);  // proves ncclReduceScatterDdaFabricLL128Blocks ran, not a sibling
+        EXPECT_EQ(comm, blocksComm);
+        EXPECT_EQ(8u, blocksCount);
+        EXPECT_EQ(ncclFloat32, blocksType);
         DeleteCommWithArch(comm);
       });
 }
@@ -9367,18 +10410,19 @@ int64_t EnabledCeReduceScatterParams(const char* env, int64_t deft) {
 
 // rcclUseCeReduceScatter requires ncclCeImplemented. Opt-in CE RS select tests
 // must flip the driver seam or every arm declines before CTA/staging checks run.
+
 void EnableCeReduceScatterForSelectTest() {
   g_loadParam = EnabledCeReduceScatterParams;
   g_ceImplemented = true;
 }
 
-// UnitTestsMicro links real computeLsaSize (dev_runtime.cc via
-// #include in dev-runtime-test.cc). Without a cached spanning team,
-// ncclDevrIsOneLsaTeam walks null rankToNode when nRanks > 1 (SIGSEGV).
+// This binary links the real computeLsaTeamSize (dev_runtime.cc, compiled as a
+// source). Without a cached spanning team, ncclDevrIsOneLsaTeam walks null
+// rankToNode when nRanks > 1 (SIGSEGV).
 // Call after the final nRanks assignment, matching the AllReduce CE select tests.
 void ArmSpanningLsaTeam(ncclComm* comm) {
   comm->devrState.bigSize = 1;
-  comm->devrState.lsaSize = comm->nRanks;
+  comm->devrState.lsaTeamSize = comm->nRanks;
 }
 
 constexpr int kCeRsRegisteredArmRanks = 4;
@@ -9466,7 +10510,7 @@ TEST(WrapMicrotestIsolated, SelectReduceScatter_CeAcceptsMessagePastAllReduceCap
       "Wrap_SelectReduceScatter_CeAcceptsMessagePastAllReduceCap",
       []() {
         g_loadParam = [](const char* env, int64_t deft) {
-          if (std::strcmp(env, "RCCL_CE_AR_MAX_MSG_BYTES") == 0) return int64_t(4096);
+          if (std::strcmp(env, "RCCL_CE_AR_2SHOT_MAX_BYTES") == 0) return int64_t(4096);
           return EnabledCeReduceScatterParams(env, deft);
         };
         g_ceImplemented = true;
@@ -9839,7 +10883,7 @@ TEST(WrapMicrotestIsolated, SelectReduceScatter_LateCeRegisteredPreemptsSymmetri
       });
 }
 
-// Late arm must reuse ceReduceScatterAllowed (incl. nNodes==1). On a multi-node
+// Late arm must reuse ceReduceScatterEligible (incl. nNodes==1). On a multi-node
 // CTA-ZERO comm where DDA/hier/Direct decline, CE must not be selected.
 TEST(WrapMicrotestIsolated, SelectReduceScatter_LateCeRegisteredDeclinedOnMultiNode) {
   RUN_ISOLATED_TEST(
@@ -9888,10 +10932,39 @@ TEST(WrapMicrotestIsolated, SelectReduceScatter_LateCeRegisteredRejectsFloat8) {
       });
 }
 
-// Both CE arms require ncclGroupDepth == 0.
-TEST(WrapMicrotestIsolated, SelectReduceScatter_InsideGroupExcludesCe) {
+// RCCL_CE_COLL_MIN_BYTES floors CE ReduceScatter the same way as other non-AR CE paths.
+TEST(WrapMicrotestIsolated, SelectReduceScatter_CeDeclinedBelowCollMinBytes) {
   RUN_ISOLATED_TEST(
-      "Wrap_SelectReduceScatter_InsideGroupExcludesCe",
+      "Wrap_SelectReduceScatter_CeDeclinedBelowCollMinBytes",
+      []() {
+        g_loadParam = [](const char* env, int64_t deft) {
+          if (std::strcmp(env, "RCCL_CE_COLL_MIN_BYTES") == 0) return int64_t(1024);
+          return EnabledCeReduceScatterParams(env, deft);
+        };
+        g_ceImplemented = true;
+        ncclComm* comm = MakeSelectComm();
+        comm->nRanks = 4;
+        ArmSpanningLsaTeam(comm);
+        comm->symmetricSupport = 1;
+        comm->config.CTAPolicy = NCCL_CTA_POLICY_ZERO;
+        uint8_t stagingBuf[16];
+        comm->ceColl.ceARTmpBuf = stagingBuf;
+        // totalBytes = 4 * 8 * 4 = 128 < 1024.
+        rcclCollDecision decision{};
+        EXPECT_EQ(ncclSuccess, rcclSelectReduceScatter(comm, nullptr, nullptr, /*recvcount=*/8, ncclFloat32,
+                                                       ncclSum, /*query=*/false, &decision));
+        EXPECT_NE((int)rcclAddonAlgos_t::RCCL_CE_2SHOT, decision.algo);
+        EXPECT_NE((int)rcclAddonAlgos_t::RCCL_CE_REGISTERED, decision.algo);
+        DeleteCommWithArch(comm);
+      });
+}
+
+// Eager CE_2SHOT requires ncclGroupDepth == 0; inside a group only BF16 Avg is
+// CE-eligible and must stay queued as CE_REGISTERED rather than falling through
+// to the ring.
+TEST(WrapMicrotestIsolated, SelectReduceScatter_InsideGroupSelectsRegisteredNotEager) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectReduceScatter_InsideGroupSelectsRegisteredNotEager",
       []() {
         EnableCeReduceScatterForSelectTest();
         ncclComm* comm = MakeSelectComm();
@@ -9901,11 +10974,66 @@ TEST(WrapMicrotestIsolated, SelectReduceScatter_InsideGroupExcludesCe) {
         comm->ceColl.ceARTmpBuf = stagingBuf;
         ncclGroupDepth = 1;
         rcclCollDecision decision{};
+        EXPECT_EQ(ncclSuccess, rcclSelectReduceScatter(comm, nullptr, nullptr, /*recvcount=*/8, ncclBfloat16,
+                                                       ncclAvg, /*query=*/false, &decision));
+        EXPECT_NE((int)rcclAddonAlgos_t::RCCL_CE_2SHOT, decision.algo);
+        EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_CE_REGISTERED, decision.algo);
+        // Grouped Sum is intentionally not CE-eligible.
         EXPECT_EQ(ncclSuccess, rcclSelectReduceScatter(comm, nullptr, nullptr, /*recvcount=*/8, ncclFloat32,
                                                        ncclSum, /*query=*/false, &decision));
         EXPECT_NE((int)rcclAddonAlgos_t::RCCL_CE_2SHOT, decision.algo);
         EXPECT_NE((int)rcclAddonAlgos_t::RCCL_CE_REGISTERED, decision.algo);
-        EXPECT_EQ(NCCL_ALGO_RING, decision.algo);
+        ncclGroupDepth = 0;
+        DeleteCommWithArch(comm);
+      });
+}
+
+
+// Primus coalesces the GPT-OSS gradient bucket into 139,370,448 BF16 values
+// per rank. CE ReduceScatter has no message-size cap and pipelines through
+// staging. With CTA_POLICY_ZERO the late CE arm still preempts an otherwise-
+// eligible symk path and accepts BF16 Avg. Inside ncclGroupStart/End the call
+// stays queued as CE_REGISTERED rather than eager CE_2SHOT or symk.
+TEST(WrapMicrotestIsolated, SelectReduceScatter_PipelinesPrimusBfloat16AvgAboveCap) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectReduceScatter_PipelinesPrimusBfloat16AvgAboveCap",
+      []() {
+        EnableCeReduceScatterForSelectTest();
+        ScopedHook symRequested(g_isSymmetricKernelRequested, [](struct ncclComm*, ncclFunc_t, int, ncclDataType_t,
+                                                                  size_t, const void*, void*, bool) { return true; });
+        alignas(16) static uint8_t staging;
+        ncclComm* comm = MakeSelectComm();
+        ArmSpanningLsaTeam(comm);
+        comm->nRanks = 8;
+        ArmSpanningLsaTeam(comm);
+        comm->nNodes = 1;
+        comm->symmetricSupport = true;
+        comm->config.CTAPolicy = NCCL_CTA_POLICY_ZERO;
+        comm->ceColl.graphModeSeen = false;
+        comm->ceColl.ceARTmpBuf = nullptr;
+        rcclCollDecision decision{};
+        constexpr size_t kPrimusRecvCount = 139370448;
+        EXPECT_EQ(ncclSuccess,
+                  rcclSelectReduceScatter(comm, nullptr, nullptr, kPrimusRecvCount, ncclBfloat16, ncclAvg,
+                                          /*query=*/false, &decision));
+        EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_CE_REGISTERED, decision.algo);
+
+        comm->ceColl.ceARTmpBuf = &staging;
+        EXPECT_EQ(ncclSuccess,
+                  rcclSelectReduceScatter(comm, nullptr, nullptr, kPrimusRecvCount, ncclBfloat16, ncclAvg,
+                                          /*query=*/false, &decision));
+        // Early arms defer to symk; the late CE arm still wins with staging ready.
+        EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_CE_REGISTERED, decision.algo);
+
+        // Primus issues the same collective between ncclGroupStart/End. Eager
+        // 2-shot is closed; queued CE_REGISTERED must win over symk.
+        ncclGroupDepth = 1;
+        EXPECT_EQ(ncclSuccess,
+                  rcclSelectReduceScatter(comm, nullptr, nullptr, kPrimusRecvCount, ncclBfloat16, ncclAvg,
+                                          /*query=*/false, &decision));
+        EXPECT_NE((int)rcclAddonAlgos_t::RCCL_CE_2SHOT, decision.algo);
+        EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_CE_REGISTERED, decision.algo);
+        ncclGroupDepth = 0;
         DeleteCommWithArch(comm);
       });
 }
@@ -10132,7 +11260,7 @@ TEST(WrapMicrotestIsolated, HierarchicalAlgoInfo_ReduceScatterIntraNeverUsesDire
 // RCCL_CE_REDUCESCATTER at 0 keeps every CE arm out even with every CE seam forced true, the exact
 // combination that WOULD give CE_REGISTERED in rcclSelectAllReduce/AllGather. The param does it,
 // not an absent call: rcclUseCeReduceScatter returns on its first guard, so
-// ceReduceScatterAllowed is false for both the early and late CE arms.
+// ceReduceScatterEligible is false for both the early and late CE arms.
 TEST(WrapMicrotestIsolated, SelectReduceScatter_DoesNotChooseCeWhenParamsDefaultOff) {
   RUN_ISOLATED_TEST(
       "Wrap_SelectReduceScatter_DoesNotChooseCeWhenParamsDefaultOff",
@@ -10163,7 +11291,7 @@ TEST(WrapMicrotestIsolated, SelectReduceScatter_CeOptInSelectsRegisteredThenEage
       []() {
         g_loadParam = [](const char* env, int64_t defaultValue) {
           if (std::strcmp(env, "RCCL_CE_REDUCESCATTER") == 0) return (int64_t)1;
-          if (std::strcmp(env, "RCCL_CE_AR_MAX_MSG_BYTES") == 0) return (int64_t)268435456;
+          if (std::strcmp(env, "RCCL_CE_AR_2SHOT_MAX_BYTES") == 0) return (int64_t)268435456;
           return defaultValue;
         };
         g_ceImplemented = true;
@@ -10189,11 +11317,87 @@ TEST(WrapMicrotestIsolated, SelectReduceScatter_CeOptInSelectsRegisteredThenEage
       });
 }
 
+// Primus' default gradient collective is BF16 Avg. CE implements that by
+// accumulating the BF16 sum and applying the reciprocal rank count once.
+TEST(WrapMicrotestIsolated, SelectReduceScatter_Bfloat16AvgSelectsCeRegistered) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectReduceScatter_Bfloat16AvgSelectsCeRegistered",
+      []() {
+        EnableCeReduceScatterForSelectTest();
+        ScopedHook ceAvailable(
+            g_ceAvailable,
+            [](struct ncclComm*, ncclFunc_t, int, ncclDataType_t, ncclSymRegType_t,
+               struct ncclDevrWindow*, struct ncclDevrWindow*) { return true; });
+        ncclComm* comm = MakeSelectComm();
+        comm->nRanks = 8;
+        ArmSpanningLsaTeam(comm);
+        comm->nNodes = 1;
+        comm->symmetricSupport = true;
+        comm->config.CTAPolicy = NCCL_CTA_POLICY_ZERO;
+        rcclCollDecision decision{};
+        EXPECT_EQ(ncclSuccess, rcclSelectReduceScatter(comm, nullptr, nullptr, /*recvcount=*/8, ncclBfloat16,
+                                                        ncclAvg, /*query=*/false, &decision));
+        EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_CE_REGISTERED, decision.algo);
+        DeleteCommWithArch(comm);
+      });
+}
 // symEligible's own query-mode reporting block (`if (query) { ... }` inside
 // `if (symEligible)`) had never been entered for ReduceScatter -- only
 // AllReduce/AllGather had a symmetric-reported query test. rcclSymkQuery
 // is scripted to return LL with a sentinel channel count so all three fields
 // written by the reporting block are pinned.
+
+// Host decisions that pick the finite per-chunk reducer and its staging-slot
+// pool. Without these, GroupedPipelinedBfloat16Average passes identically if
+// RCCL_CE_REDUCE_PER_CHUNK is ignored.
+TEST(WrapMicrotest, CeReduceScatterPerChunkHostDecisions) {
+  EXPECT_FALSE(ncclCeReduceScatterPerChunkReduce(/*totalSteps=*/1, /*perChunkParam=*/1));
+  EXPECT_FALSE(ncclCeReduceScatterPerChunkReduce(/*totalSteps=*/4, /*perChunkParam=*/0));
+  EXPECT_TRUE(ncclCeReduceScatterPerChunkReduce(/*totalSteps=*/4, /*perChunkParam=*/1));
+
+  EXPECT_EQ((size_t)NCCL_CE_NUM_SLOTS,
+            ncclCeReduceScatterNumStagingSlots(/*ceReduceScatterEnabled=*/false, /*perChunkParam=*/1,
+                                              /*perChunkSlotsParam=*/NCCL_CE_REDUCE_PER_CHUNK_SLOTS));
+  EXPECT_EQ((size_t)NCCL_CE_NUM_SLOTS,
+            ncclCeReduceScatterNumStagingSlots(/*ceReduceScatterEnabled=*/true, /*perChunkParam=*/0,
+                                              /*perChunkSlotsParam=*/NCCL_CE_REDUCE_PER_CHUNK_SLOTS));
+  EXPECT_EQ((size_t)NCCL_CE_REDUCE_PER_CHUNK_SLOTS,
+            ncclCeReduceScatterNumStagingSlots(/*ceReduceScatterEnabled=*/true, /*perChunkParam=*/1,
+                                              /*perChunkSlotsParam=*/NCCL_CE_REDUCE_PER_CHUNK_SLOTS));
+  EXPECT_EQ((size_t)8,
+            ncclCeReduceScatterNumStagingSlots(/*ceReduceScatterEnabled=*/true, /*perChunkParam=*/1,
+                                              /*perChunkSlotsParam=*/8));
+  EXPECT_EQ((size_t)NCCL_CE_NUM_SLOTS, ncclCeResolvePerChunkSlots(/*requested=*/1));
+  EXPECT_EQ((size_t)NCCL_CE_REDUCE_PER_CHUNK_SLOTS, ncclCeResolvePerChunkSlots(/*requested=*/0));
+  EXPECT_EQ((size_t)NCCL_CE_REDUCE_PER_CHUNK_SLOTS, ncclCeResolvePerChunkSlots(/*requested=*/-1));
+  EXPECT_EQ((size_t)NCCL_CE_REDUCE_PER_CHUNK_MAX_SLOTS,
+            ncclCeResolvePerChunkSlots(/*requested=*/NCCL_CE_REDUCE_PER_CHUNK_MAX_SLOTS));
+  EXPECT_EQ((size_t)NCCL_CE_REDUCE_PER_CHUNK_MAX_SLOTS,
+            ncclCeResolvePerChunkSlots(/*requested=*/NCCL_CE_REDUCE_PER_CHUNK_MAX_SLOTS + 1));
+  EXPECT_EQ((size_t)NCCL_CE_REDUCE_PER_CHUNK_MAX_SLOTS, ncclCeResolvePerChunkSlots(/*requested=*/INT64_MAX));
+
+  // Multi-node comms and CE ReduceScatter off keep the default layout, so the
+  // per-chunk knobs cannot make ranks size their windows differently there.
+  EXPECT_TRUE(ncclCeReduceScatterStagingEnabled(/*ceReduceScatterParam=*/1, /*nNodes=*/1));
+  EXPECT_TRUE(ncclCeReduceScatterStagingEnabled(/*ceReduceScatterParam=*/-1, /*nNodes=*/1));
+  EXPECT_FALSE(ncclCeReduceScatterStagingEnabled(/*ceReduceScatterParam=*/0, /*nNodes=*/1));
+  EXPECT_FALSE(ncclCeReduceScatterStagingEnabled(/*ceReduceScatterParam=*/1, /*nNodes=*/2));
+  EXPECT_FALSE(ncclCeReduceScatterPerChunkEnabled(/*ceReduceScatterEnabled=*/false, /*perChunkParam=*/1));
+  EXPECT_FALSE(ncclCeReduceScatterPerChunkEnabled(/*ceReduceScatterEnabled=*/true, /*perChunkParam=*/-1));
+  EXPECT_TRUE(ncclCeReduceScatterPerChunkEnabled(/*ceReduceScatterEnabled=*/true, /*perChunkParam=*/1));
+}
+
+// Pins the runtime block-cap clamp at both ends. CI uses 64 (strictly inside
+// [1, NCCL_CE_REDUCE_MAX_BLOCKS]) so a body that ignored the param and returned
+// the ceiling would still fail that config plus this test.
+TEST(WrapMicrotest, CeClampReduceMaxBlocks) {
+  EXPECT_EQ(1, ncclCeClampReduceMaxBlocks(0));
+  EXPECT_EQ(1, ncclCeClampReduceMaxBlocks(-1));
+  EXPECT_EQ(64, ncclCeClampReduceMaxBlocks(64));
+  EXPECT_EQ(NCCL_CE_REDUCE_MAX_BLOCKS, ncclCeClampReduceMaxBlocks(NCCL_CE_REDUCE_MAX_BLOCKS));
+  EXPECT_EQ(NCCL_CE_REDUCE_MAX_BLOCKS, ncclCeClampReduceMaxBlocks(NCCL_CE_REDUCE_MAX_BLOCKS + 1));
+}
+
 TEST(WrapMicrotestIsolated, SelectReduceScatter_SymmetricReportedWhenQueryAndEligible) {
   RUN_ISOLATED_TEST(
       "Wrap_SelectReduceScatter_SymmetricReportedWhenQueryAndEligible",
@@ -10489,9 +11693,11 @@ auto BroadcastDdaParams(int64_t llMax, int64_t ll128Max, int64_t ddaEnable = 1, 
   };
 }
 
+// gfx1250 comms get the fabric DDA handler, as after ncclDdaFabricCommInit.
 ncclComm* MakeBroadcastComm(const char* arch = "gfx1250") {
   ncclComm* comm = MakeCommWithArch(arch);
   comm->nRanks = 8;
+  if (std::strcmp(arch, "gfx1250") == 0) comm->ddaFabricMemHandler = reinterpret_cast<ncclFabricMemHandler*>(0x1);
   return comm;
 }
 
@@ -10639,6 +11845,36 @@ TEST(WrapMicrotestIsolated, SelectBroadcast_IpcAllowedNoIpcHandler_ReturnsRingPl
   });
 }
 
+// gfx1250 without the fabric handler is treated as IPC: no tier without the opt-in, never LL128.
+TEST(WrapMicrotestIsolated, SelectBroadcast_Gfx1250IpcScratch_NeedsOptInAndNeverChecksLL128) {
+  RUN_ISOLATED_TEST("Wrap_SelectBroadcast_Gfx1250IpcScratch_NeedsOptInAndNeverChecksLL128", []() {
+    int llCalls = 0, ll128Calls = 0;
+    ScopedHook ll(g_broadcastDdaFabricLLEligible, [&](ncclComm*, size_t, ncclDataType_t) { return ++llCalls > 0; });
+    ScopedHook ll128(g_broadcastDdaFabricLL128Eligible,
+                     [&](ncclComm*, size_t, ncclDataType_t) { return ++ll128Calls > 0; });
+    ncclComm* comm = MakeBroadcastComm();
+    comm->ddaFabricMemHandler = nullptr;
+    comm->ddaIpcMemHandler = reinterpret_cast<ncclIpcMemHandler*>(0x1);
+
+    g_loadParam = BroadcastDdaParams(INT64_MAX, INT64_MAX);
+    rcclCollDecision d = PoisonedDecision();
+    EXPECT_EQ(ncclSuccess, rcclSelectBroadcast(comm, 8, ncclFloat32, 0, false, &d));
+    EXPECT_EQ(NCCL_ALGO_RING, d.algo);
+    EXPECT_EQ(0, llCalls);
+
+    auto base = BroadcastDdaParams(INT64_MAX, INT64_MAX);
+    g_loadParam = [base](const char* env, int64_t def) -> int64_t {
+      return std::strcmp(env, "RCCL_DDA_BC_ALLOW_IPC") == 0 ? 1 : base(env, def);
+    };
+    d = PoisonedDecision();
+    EXPECT_EQ(ncclSuccess, rcclSelectBroadcast(comm, 8, ncclFloat32, 0, false, &d));
+    EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_LL, d.algo);
+    EXPECT_EQ(0, ll128Calls);
+    comm->ddaIpcMemHandler = nullptr;
+    DeleteCommWithArch(comm);
+  });
+}
+
 TEST(WrapMicrotestIsolated, SelectBroadcast_DdaDisabled_ReturnsRingPlaceholder) {
   RUN_ISOLATED_TEST("Wrap_SelectBroadcast_DdaDisabled_ReturnsRingPlaceholder", []() {
     g_loadParam = BroadcastDdaParams(INT64_MAX, INT64_MAX, /*ddaEnable=*/0);
@@ -10651,7 +11887,7 @@ TEST(WrapMicrotestIsolated, SelectBroadcast_DdaDisabled_ReturnsRingPlaceholder) 
   });
 }
 
-// A global DDA threshold alone must not turn Broadcast on: the gfx1250 table has no Broadcast tier.
+// A global DDA threshold alone must not turn Broadcast on when the table has no Broadcast tier.
 TEST(WrapMicrotestIsolated, SelectBroadcast_BcUnsetAndNoTableTier_ReturnsRingPlaceholder) {
   RUN_ISOLATED_TEST("Wrap_SelectBroadcast_BcUnsetAndNoTableTier_ReturnsRingPlaceholder", []() {
     g_loadParam = BroadcastDdaParams(INT64_MAX, INT64_MAX, /*ddaEnable=*/1, /*ddaBc=*/-1);
@@ -10659,11 +11895,15 @@ TEST(WrapMicrotestIsolated, SelectBroadcast_BcUnsetAndNoTableTier_ReturnsRingPla
     ScopedHook ll(g_broadcastDdaFabricLLEligible, [&](ncclComm*, size_t, ncclDataType_t) { return ++calls > 0; });
     ScopedHook ll128(g_broadcastDdaFabricLL128Eligible,
                      [&](ncclComm*, size_t, ncclDataType_t) { return ++calls > 0; });
+    // Use a local copy with Broadcast caps zeroed to isolate the no-tier case from real table values.
+    const rcclArchThresholds* real =
+        real_arch_thresholds::rcclGetArchThresholds("gfx1250", RCCL_TUNING_PARTITION_SPX);
+    ASSERT_NE(nullptr, real);
+    rcclArchThresholds table = *real;
+    table.ddaLLMax[ncclFuncBroadcast] = 0;
+    table.ddaLL128Max[ncclFuncBroadcast] = 0;
     ncclComm* comm = MakeBroadcastComm();
-    comm->archThresholds = real_arch_thresholds::rcclGetArchThresholds("gfx1250", RCCL_TUNING_PARTITION_SPX);
-    ASSERT_NE(nullptr, comm->archThresholds);
-    ASSERT_EQ(0u, comm->archThresholds->ddaLLMax[ncclFuncBroadcast]);
-    ASSERT_EQ(0u, comm->archThresholds->ddaLL128Max[ncclFuncBroadcast]);
+    comm->archThresholds = &table;
     rcclCollDecision d = PoisonedDecision();
     EXPECT_EQ(ncclSuccess, rcclSelectBroadcast(comm, 8, ncclFloat32, 0, false, &d));
     EXPECT_EQ(NCCL_ALGO_RING, d.algo);
@@ -10680,9 +11920,15 @@ TEST(WrapMicrotestIsolated, SelectBroadcast_BcOnAndNoTableTier_ReturnsRingPlaceh
     ScopedHook ll(g_broadcastDdaFabricLLEligible, [&](ncclComm*, size_t, ncclDataType_t) { return ++calls > 0; });
     ScopedHook ll128(g_broadcastDdaFabricLL128Eligible,
                      [&](ncclComm*, size_t, ncclDataType_t) { return ++calls > 0; });
+    // Use a local copy with Broadcast caps zeroed to isolate the no-tier case from real table values.
+    const rcclArchThresholds* real =
+        real_arch_thresholds::rcclGetArchThresholds("gfx1250", RCCL_TUNING_PARTITION_SPX);
+    ASSERT_NE(nullptr, real);
+    rcclArchThresholds table = *real;
+    table.ddaLLMax[ncclFuncBroadcast] = 0;
+    table.ddaLL128Max[ncclFuncBroadcast] = 0;
     ncclComm* comm = MakeBroadcastComm();
-    comm->archThresholds = real_arch_thresholds::rcclGetArchThresholds("gfx1250", RCCL_TUNING_PARTITION_SPX);
-    ASSERT_NE(nullptr, comm->archThresholds);
+    comm->archThresholds = &table;
     rcclCollDecision d = PoisonedDecision();
     EXPECT_EQ(ncclSuccess, rcclSelectBroadcast(comm, 8, ncclFloat32, 0, false, &d));
     EXPECT_EQ(NCCL_ALGO_RING, d.algo);
@@ -10728,6 +11974,134 @@ TEST(WrapMicrotestIsolated, SelectBroadcast_BcUnsetAndPerRankTableTier_PicksDdaL
     rcclCollDecision d = PoisonedDecision();
     EXPECT_EQ(ncclSuccess, rcclSelectBroadcast(comm, 8, ncclFloat32, 0, false, &d));
     EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_LL, d.algo);
+    DeleteCommWithArch(comm);
+  });
+}
+
+// Real SPX table with RCCL_DDA_BC unset: a non-zero ddaLL128Max[Broadcast] enables the two-shot
+// tier. 256 KiB (well below the cap) picks LL128; cap + 16 bytes (above the cap) falls back to Ring.
+TEST(WrapMicrotestIsolated, SelectBroadcast_BcUnsetSpxTable_PicksTwoShotByCap) {
+  RUN_ISOLATED_TEST("Wrap_SelectBroadcast_BcUnsetSpxTable_PicksTwoShotByCap", []() {
+    // llMax=-1 and ll128Max=-1 leave both RCCL_DDA_LL_THRESHOLD and RCCL_DDA_LL128_THRESHOLD
+    // unset so the selector uses the table caps rather than an env override.
+    g_loadParam = BroadcastDdaParams(/*llMax=*/-1, /*ll128Max=*/-1, /*ddaEnable=*/1, /*ddaBc=*/-1);
+    ScopedHook ll128(g_broadcastDdaFabricLL128Eligible,
+                     [](ncclComm*, size_t, ncclDataType_t) { return true; });
+    ncclComm* comm = MakeBroadcastComm();
+    comm->archThresholds =
+        real_arch_thresholds::rcclGetArchThresholds("gfx1250", RCCL_TUNING_PARTITION_SPX);
+    ASSERT_NE(nullptr, comm->archThresholds);
+    // ddaLLMax[Broadcast] is non-zero (LL tier active); test focuses on the LL128 cap.
+    const size_t ll128Cap = comm->archThresholds->ddaLL128Max[ncclFuncBroadcast];
+    ASSERT_GT(ll128Cap, 0u);
+
+    rcclCollDecision d = PoisonedDecision();
+    // 256 KiB is well below the cap: two-shot LL128 selected.
+    EXPECT_EQ(ncclSuccess,
+              rcclSelectBroadcast(comm, 256 * 1024 / sizeof(float), ncclFloat32, 0, false, &d));
+    EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_LL128, d.algo);
+
+    d = PoisonedDecision();
+    // cap + 16 bytes is above the cap: Ring.
+    EXPECT_EQ(ncclSuccess,
+              rcclSelectBroadcast(comm, (ll128Cap + 16) / sizeof(float), ncclFloat32,
+                                  0, false, &d));
+    EXPECT_EQ(NCCL_ALGO_RING, d.algo);
+    DeleteCommWithArch(comm);
+  });
+}
+
+// Out of the box on DPX: the real table's Broadcast caps pick LL to 16 KiB, LL128 to 128 KiB, then Ring.
+TEST(WrapMicrotestIsolated, SelectBroadcast_BcUnsetDpxTable_PicksTierByCap) {
+  RUN_ISOLATED_TEST("Wrap_SelectBroadcast_BcUnsetDpxTable_PicksTierByCap", []() {
+    g_loadParam = BroadcastDdaParams(/*llMax=*/-1, /*ll128Max=*/-1, /*ddaEnable=*/1, /*ddaBc=*/-1);
+    ScopedHook ll(g_broadcastDdaFabricLLEligible, [](ncclComm*, size_t, ncclDataType_t) { return true; });
+    ScopedHook ll128(g_broadcastDdaFabricLL128Eligible, [](ncclComm*, size_t, ncclDataType_t) { return true; });
+    ncclComm* comm = MakeBroadcastComm();
+    comm->archThresholds = real_arch_thresholds::rcclGetArchThresholds("gfx1250", RCCL_TUNING_PARTITION_DPX);
+    ASSERT_NE(nullptr, comm->archThresholds);
+    const size_t llCap    = comm->archThresholds->ddaLLMax[ncclFuncBroadcast];
+    const size_t ll128Cap = comm->archThresholds->ddaLL128Max[ncclFuncBroadcast];
+    ASSERT_GT(llCap, 0u);
+    ASSERT_GT(ll128Cap, llCap);
+    const struct {
+      size_t bytes;
+      int algo;
+    } cases[] = {
+      {llCap,         (int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_LL},
+      {llCap + 16,    (int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_LL128},
+      {ll128Cap,      (int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_LL128},
+      {ll128Cap + 16, NCCL_ALGO_RING},
+    };
+    for (const auto& c : cases) {
+      rcclCollDecision d = PoisonedDecision();
+      EXPECT_EQ(ncclSuccess, rcclSelectBroadcast(comm, c.bytes / 4, ncclFloat32, 0, false, &d)) << c.bytes;
+      EXPECT_EQ(c.algo, d.algo) << c.bytes;
+    }
+    DeleteCommWithArch(comm);
+  });
+}
+
+// Real DPX table with RCCL_DDA_BC unset: a non-zero ddaLL128Max[Broadcast] enables the two-shot
+// tier. 256 KiB (well below the cap) picks LL128; cap + 16 bytes (above the cap) falls back to Ring.
+TEST(WrapMicrotestIsolated, SelectBroadcast_BcUnsetDpxTable_PicksTwoShotByCap) {
+  RUN_ISOLATED_TEST("Wrap_SelectBroadcast_BcUnsetDpxTable_PicksTwoShotByCap", []() {
+    // llMax=-1 and ll128Max=-1 leave both RCCL_DDA_LL_THRESHOLD and RCCL_DDA_LL128_THRESHOLD
+    // unset so the selector uses the table caps rather than an env override.
+    g_loadParam = BroadcastDdaParams(/*llMax=*/-1, /*ll128Max=*/-1, /*ddaEnable=*/1, /*ddaBc=*/-1);
+    ScopedHook ll128(g_broadcastDdaFabricLL128Eligible,
+                     [](ncclComm*, size_t, ncclDataType_t) { return true; });
+    ncclComm* comm = MakeBroadcastComm();
+    comm->archThresholds =
+        real_arch_thresholds::rcclGetArchThresholds("gfx1250", RCCL_TUNING_PARTITION_DPX);
+    ASSERT_NE(nullptr, comm->archThresholds);
+    // ddaLLMax[Broadcast] is non-zero (LL tier active); test focuses on the LL128 cap.
+    const size_t ll128Cap = comm->archThresholds->ddaLL128Max[ncclFuncBroadcast];
+    ASSERT_GT(ll128Cap, 0u);
+
+    rcclCollDecision d = PoisonedDecision();
+    // 256 KiB is well below the cap: two-shot LL128 selected.
+    EXPECT_EQ(ncclSuccess,
+              rcclSelectBroadcast(comm, 256 * 1024 / sizeof(float), ncclFloat32, 0, false, &d));
+    EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_LL128, d.algo);
+
+    d = PoisonedDecision();
+    // cap + 16 bytes is above the cap: Ring.
+    EXPECT_EQ(ncclSuccess,
+              rcclSelectBroadcast(comm, (ll128Cap + 16) / sizeof(float), ncclFloat32,
+                                  0, false, &d));
+    EXPECT_EQ(NCCL_ALGO_RING, d.algo);
+    DeleteCommWithArch(comm);
+  });
+}
+
+// Out of the box on SPX: the real table's Broadcast caps pick LL to 16 KiB, LL128 to 128 KiB, then Ring.
+TEST(WrapMicrotestIsolated, SelectBroadcast_BcUnsetSpxTable_PicksTierByCap) {
+  RUN_ISOLATED_TEST("Wrap_SelectBroadcast_BcUnsetSpxTable_PicksTierByCap", []() {
+    g_loadParam = BroadcastDdaParams(/*llMax=*/-1, /*ll128Max=*/-1, /*ddaEnable=*/1, /*ddaBc=*/-1);
+    ScopedHook ll(g_broadcastDdaFabricLLEligible, [](ncclComm*, size_t, ncclDataType_t) { return true; });
+    ScopedHook ll128(g_broadcastDdaFabricLL128Eligible, [](ncclComm*, size_t, ncclDataType_t) { return true; });
+    ncclComm* comm = MakeBroadcastComm();
+    comm->archThresholds = real_arch_thresholds::rcclGetArchThresholds("gfx1250", RCCL_TUNING_PARTITION_SPX);
+    ASSERT_NE(nullptr, comm->archThresholds);
+    const size_t llCap    = comm->archThresholds->ddaLLMax[ncclFuncBroadcast];
+    const size_t ll128Cap = comm->archThresholds->ddaLL128Max[ncclFuncBroadcast];
+    ASSERT_GT(llCap, 0u);
+    ASSERT_GT(ll128Cap, llCap);
+    const struct {
+      size_t bytes;
+      int algo;
+    } cases[] = {
+      {llCap,         (int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_LL},
+      {llCap + 16,    (int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_LL128},
+      {ll128Cap,      (int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_LL128},
+      {ll128Cap + 16, NCCL_ALGO_RING},
+    };
+    for (const auto& c : cases) {
+      rcclCollDecision d = PoisonedDecision();
+      EXPECT_EQ(ncclSuccess, rcclSelectBroadcast(comm, c.bytes / 4, ncclFloat32, 0, false, &d)) << c.bytes;
+      EXPECT_EQ(c.algo, d.algo) << c.bytes;
+    }
     DeleteCommWithArch(comm);
   });
 }
@@ -10834,15 +12208,9 @@ TEST(WrapMicrotestIsolated, GetCollImplInfo_BroadcastMustEnqueue_FallsBackToGetA
   RUN_ISOLATED_TEST("Wrap_GetCollImplInfo_BroadcastMustEnqueue_FallsBackToGetAlgoInfo", []() {
     g_loadParam = BroadcastDdaParams(INT64_MAX, INT64_MAX);
     ScopedHook ll(g_broadcastDdaFabricLLEligible, [](ncclComm*, size_t, ncclDataType_t) { return true; });
-    ScopedHook enqueue(g_collectiveMustUseEnqueuePath, [](ncclComm*) { return true; });
-    ScopedHook getAlgo(g_getAlgoInfo, [](struct ncclComm*, struct ncclTaskColl* task, int, int, int,
-                                          ncclSimInfo_t*) {
-      task->algorithm = NCCL_ALGO_TREE;
-      task->protocol = NCCL_PROTO_LL;
-      task->nMaxChannels = 6;
-      return ncclSuccess;
-    });
+    ScopedHook getAlgo(g_getAlgoInfo, PlannerPicksTreeLL());
     ncclComm* comm = MakeBroadcastComm();
+    comm->checkMode = ncclCheckModeDebugLocal;
     int algo = -7, protocol = -7, maxChannels = -7;
     EXPECT_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncBroadcast, 8, ncclFloat32, ncclSum, nullptr, nullptr,
                                                 /*graphCapturing=*/0, &algo, &protocol, &maxChannels));
@@ -10853,16 +12221,31 @@ TEST(WrapMicrotestIsolated, GetCollImplInfo_BroadcastMustEnqueue_FallsBackToGetA
   });
 }
 
+TEST(WrapMicrotestIsolated, GetCollImplInfo_BroadcastSuspendedOrRevokedKeepsSelection) {
+  RUN_ISOLATED_TEST("Wrap_GetCollImplInfo_BroadcastSuspendedOrRevokedKeepsSelection", []() {
+    g_loadParam = BroadcastDdaParams(INT64_MAX, INT64_MAX);
+    ScopedHook ll(g_broadcastDdaFabricLLEligible, [](ncclComm*, size_t, ncclDataType_t) { return true; });
+    ScopedHook getAlgo(g_getAlgoInfo, PlannerPicksTreeLL());
+    ncclComm* comm = MakeBroadcastComm();
+    comm->checkMode = ncclCheckModeDebugLocal;
+    int algo = -7, protocol = -7, maxChannels = -7;
+    for (bool suspended : {true, false}) {
+      ScopedHook suspend(g_commIsSuspended, [suspended](ncclComm*) { return suspended; });
+      comm->revokedFlag = suspended ? 0 : 1;
+      EXPECT_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncBroadcast, 8, ncclFloat32, ncclSum, nullptr,
+                                                  nullptr, 0, &algo, &protocol, &maxChannels));
+      EXPECT_EQ((int)RCCL_DDA_FABRIC_LL, algo);
+      EXPECT_EQ(NCCL_PROTO_LL, protocol);
+      EXPECT_EQ(151, maxChannels);
+    }
+    DeleteCommWithArch(comm);
+  });
+}
+
 TEST(WrapMicrotestIsolated, GetCollImplInfo_BroadcastFallsBackWhenSelectorReturnsRing) {
   RUN_ISOLATED_TEST("Wrap_GetCollImplInfo_BroadcastFallsBackWhenSelectorReturnsRing", []() {
     g_loadParam = BroadcastDdaParams(INT64_MAX, INT64_MAX);
-    ScopedHook getAlgo(g_getAlgoInfo, [](struct ncclComm*, struct ncclTaskColl* task, int, int, int,
-                                          ncclSimInfo_t*) {
-      task->algorithm = NCCL_ALGO_TREE;
-      task->protocol = NCCL_PROTO_LL;
-      task->nMaxChannels = 6;
-      return ncclSuccess;
-    });
+    ScopedHook getAlgo(g_getAlgoInfo, PlannerPicksTreeLL());
     ncclComm* comm = MakeBroadcastComm();
     int algo = -7, protocol = -7, maxChannels = -7;
     EXPECT_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncBroadcast, 8, ncclFloat32, ncclSum, nullptr, nullptr,
@@ -10998,6 +12381,294 @@ TEST(WrapMicrotestIsolated, GetCollImplInfo_AllGatherReachesCeRegisteredUnlikeGe
       });
 }
 
+// Check mode runs the planner's kernel, not DDA, as for Broadcast.
+TEST(WrapMicrotestIsolated, GetCollImplInfo_AllGatherMustEnqueue_ReportsPlannerKernelNotDda) {
+  RUN_ISOLATED_TEST(
+      "Wrap_GetCollImplInfo_AllGatherMustEnqueue_ReportsPlannerKernelNotDda",
+      []() {
+        g_loadParam = ForceParam("RCCL_DDA_LL", int64_t(1));
+        ScopedHook llEligible(g_allGatherDdaFabricLLEligible,
+                              [](ncclComm*, const void*, void*, size_t, ncclDataType_t) { return true; });
+        ScopedHook getAlgo(g_getAlgoInfo, PlannerPicksTreeLL());
+        ncclComm* comm = MakeCommWithArch("gfx1250");
+        comm->nRanks = 1;
+        comm->nNodes = 1;
+        int algo = -7, protocol = -7, maxChannels = -7;
+        ASSERT_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncAllGather, 8, ncclFloat32, ncclSum, nullptr,
+                                                    nullptr, /*graphCapturing=*/0, &algo, &protocol, &maxChannels));
+        ASSERT_EQ((int)RCCL_DDA_FABRIC_LL, algo) << "setup must pick DDA outside check mode";
+        comm->checkMode = ncclCheckModeDebugLocal;
+        EXPECT_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncAllGather, 8, ncclFloat32, ncclSum, nullptr,
+                                                    nullptr, /*graphCapturing=*/0, &algo, &protocol, &maxChannels));
+        EXPECT_EQ(NCCL_ALGO_TREE, algo) << "the hooked planner kernel";
+        EXPECT_EQ(NCCL_PROTO_LL, protocol);
+        EXPECT_EQ(6, maxChannels);
+        DeleteCommWithArch(comm);
+      });
+}
+
+TEST(WrapMicrotestIsolated, GetCollImplInfo_AllReduceMustEnqueue_ReportsPlannerKernelNotDda) {
+  RUN_ISOLATED_TEST(
+      "Wrap_GetCollImplInfo_AllReduceMustEnqueue_ReportsPlannerKernelNotDda",
+      []() {
+        ScopedHook shouldTakeDda(g_allReduceShouldTakeDdaPath,
+                                 [](const struct ncclComm*, size_t, ncclDataType_t, bool, bool) { return true; });
+        ScopedHook llEligible(g_allReduceDdaFabricLLEligible,
+                              [](ncclComm*, const void*, void*, size_t, ncclDataType_t, ncclRedOp_t) { return true; });
+        ScopedHook getAlgo(g_getAlgoInfo, PlannerPicksTreeLL());
+        ncclComm* comm = MakeCommWithArch("gfx1250");
+        comm->nRanks = 1;
+        comm->nNodes = 1;
+        int algo = -7, protocol = -7, maxChannels = -7;
+        ASSERT_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncAllReduce, 8, ncclFloat32, ncclSum, nullptr,
+                                                    nullptr, /*graphCapturing=*/0, &algo, &protocol, &maxChannels));
+        ASSERT_EQ((int)RCCL_DDA_FABRIC_LL, algo) << "setup must pick DDA outside check mode";
+        comm->checkMode = ncclCheckModeDebugLocal;
+        EXPECT_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncAllReduce, 8, ncclFloat32, ncclSum, nullptr,
+                                                    nullptr, /*graphCapturing=*/0, &algo, &protocol, &maxChannels));
+        EXPECT_EQ(NCCL_ALGO_TREE, algo) << "the hooked planner kernel";
+        EXPECT_EQ(NCCL_PROTO_LL, protocol);
+        EXPECT_EQ(6, maxChannels);
+        DeleteCommWithArch(comm);
+      });
+}
+
+TEST(WrapMicrotestIsolated, GetCollImplInfo_ReduceScatterMustEnqueue_ReportsPlannerKernelNotDda) {
+  RUN_ISOLATED_TEST(
+      "Wrap_GetCollImplInfo_ReduceScatterMustEnqueue_ReportsPlannerKernelNotDda",
+      []() {
+        g_loadParam = ForceParam("RCCL_DDA_LL", int64_t(1));
+        ScopedHook llEligible(g_reduceScatterDdaFabricLLEligible,
+                              [](ncclComm*, const void*, void*, size_t, ncclDataType_t, ncclRedOp_t) {
+                                return true;
+                              });
+        ScopedHook getAlgo(g_getAlgoInfo, PlannerPicksTreeLL());
+        ncclComm* comm = MakeCommWithArch("gfx1250");
+        comm->nRanks = 1;
+        comm->nNodes = 1;
+        int algo = -7, protocol = -7, maxChannels = -7;
+        ASSERT_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncReduceScatter, 8, ncclFloat32, ncclSum, nullptr,
+                                                    nullptr, /*graphCapturing=*/0, &algo, &protocol, &maxChannels));
+        ASSERT_EQ((int)RCCL_DDA_FABRIC_LL, algo) << "setup must pick DDA outside check mode";
+        comm->checkMode = ncclCheckModeDebugLocal;
+        EXPECT_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncReduceScatter, 8, ncclFloat32, ncclSum, nullptr,
+                                                    nullptr, /*graphCapturing=*/0, &algo, &protocol, &maxChannels));
+        EXPECT_EQ(NCCL_ALGO_TREE, algo) << "the hooked planner kernel";
+        EXPECT_EQ(NCCL_PROTO_LL, protocol);
+        EXPECT_EQ(6, maxChannels);
+        DeleteCommWithArch(comm);
+      });
+}
+
+// Suspended/revoked comms never plan, so check mode keeps the selector's answer.
+TEST(WrapMicrotestIsolated, GetCollImplInfo_SuspendedOrRevokedCheckModeKeepsSelection) {
+  RUN_ISOLATED_TEST(
+      "Wrap_GetCollImplInfo_SuspendedOrRevokedCheckModeKeepsSelection",
+      []() {
+        g_loadParam = ForceParam("RCCL_DDA_LL", int64_t(1));
+        ScopedHook llEligible(g_allGatherDdaFabricLLEligible,
+                              [](ncclComm*, const void*, void*, size_t, ncclDataType_t) { return true; });
+        ncclComm* comm = MakeCommWithArch("gfx1250");
+        comm->nRanks = 1;
+        comm->nNodes = 1;
+        comm->checkMode = ncclCheckModeDebugLocal;
+        int algo = -7, protocol = -7, maxChannels = -7;
+        {
+          ScopedHook suspended(g_commIsSuspended, [](ncclComm*) { return true; });
+          EXPECT_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncAllGather, 8, ncclFloat32, ncclSum, nullptr,
+                                                      nullptr, /*graphCapturing=*/0, &algo, &protocol, &maxChannels));
+          EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_LL, algo) << "suspended";
+        }
+        comm->revokedFlag = 1;
+        EXPECT_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncAllGather, 8, ncclFloat32, ncclSum, nullptr,
+                                                    nullptr, /*graphCapturing=*/0, &algo, &protocol, &maxChannels));
+        EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_LL, algo) << "revoked";
+        comm->revokedFlag = 0;
+        DeleteCommWithArch(comm);
+      });
+}
+
+// The decisions ncclEnqueueCheck still honours (CE registered here) must stay.
+TEST(WrapMicrotestIsolated, GetCollImplInfo_AllGatherMustEnqueue_KeepsCeRegistered) {
+  RUN_ISOLATED_TEST(
+      "Wrap_GetCollImplInfo_AllGatherMustEnqueue_KeepsCeRegistered",
+      []() {
+        ScopedHook ceAvailable(
+            g_ceAvailable,
+            [](struct ncclComm*, ncclFunc_t, int, ncclDataType_t, ncclSymRegType_t,
+               struct ncclDevrWindow*, struct ncclDevrWindow*) { return true; });
+        ScopedHook regType(g_getSymRegType,
+            [](struct ncclDevrWindow*, struct ncclDevrWindow*, ncclSymRegType_t* out) {
+              *out = ncclSymSendNonregRecvReg;
+              return ncclSuccess;
+            });
+        g_loadParam = ForceParam("RCCL_CE_COLL_MAX_BYTES", int64_t(268435456));
+        ncclComm* comm = MakeCommWithArch("gfx950");
+        comm->nRanks = 1;
+        comm->nNodes = 1;
+        comm->config.CTAPolicy = 0;
+        comm->checkMode = ncclCheckModeDebugLocal;
+        int algo = -7, protocol = -7, maxChannels = -7;
+        EXPECT_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncAllGather, 8, ncclFloat32, ncclSum, nullptr,
+                                                    nullptr, /*graphCapturing=*/0, &algo, &protocol, &maxChannels));
+        EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_CE_REGISTERED, algo);
+        DeleteCommWithArch(comm);
+      });
+}
+
+// taskAppend() extracts the symmetric kernel from a diverted call too, so check mode keeps it.
+TEST(WrapMicrotestIsolated, GetCollImplInfo_SymmetricAllReduceCheckModeKeepsSymmetric) {
+  RUN_ISOLATED_TEST(
+      "Wrap_GetCollImplInfo_SymmetricAllReduceCheckModeKeepsSymmetric",
+      []() {
+        ScopedHook symRequested(g_isSymmetricKernelRequested, [](struct ncclComm*, ncclFunc_t, int, ncclDataType_t,
+                                                                  size_t, const void*, void*, bool) { return true; });
+        ScopedHook symkAvailable(g_symkAvailable,
+                                 [](struct ncclComm*, ncclFunc_t, int, ncclDataType_t, size_t) { return true; });
+        ScopedHook tuningCompute(g_tuningCompute,
+                                 SelectSymkTuning(ncclFuncAllReduce, ncclSymkKernelId_AllReduce_RSxLD_AGxST,
+                                                  /*maxChannels=*/6));
+        ncclComm* comm = MakeSelectComm();
+        comm->symmetricSupport = 1;
+        comm->checkMode = ncclCheckModeDebugLocal;
+        int algo = -7, protocol = -7, maxChannels = -7;
+        EXPECT_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncAllReduce, 8, ncclFloat32, ncclSum, nullptr,
+                                                    nullptr, /*graphCapturing=*/0, &algo, &protocol, &maxChannels));
+        EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_SYMMETRIC, algo);
+        DeleteCommWithArch(comm);
+      });
+}
+
+TEST(WrapMicrotestIsolated, GetCollImplInfo_AllGatherCheckModeKeepsCeScratch) {
+  RUN_ISOLATED_TEST("Wrap_GetCollImplInfo_AllGatherCheckModeKeepsCeScratch", []() {
+    ScopedHook forceCe(g_paramForceCe, []() { return int64_t(1); });
+    ScopedHook ceScratch(g_ceScratchAvailable,
+                         [](ncclComm*, ncclFunc_t, int, ncclDataType_t, ncclSymRegType_t) { return true; });
+    ScopedHook getAlgo(g_getAlgoInfo, PlannerPicksTreeLL());
+    rcclArchThresholds table = MakeCeScratchTable(true);
+    uint8_t scratch[256];
+    ncclComm* comm = MakeCeScratchComm("gfx950", &table, scratch, sizeof(scratch));
+    comm->config.CTAPolicy = NCCL_CTA_POLICY_ZERO;
+    int algo = -7, protocol = -7, maxChannels = -7;
+    for (auto mode : {ncclCheckModeDefault, ncclCheckModeDebugLocal}) {
+      comm->checkMode = mode;
+      ASSERT_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncAllGather, 8, ncclFloat32, ncclSum, nullptr,
+                                                  nullptr, 0, &algo, &protocol, &maxChannels));
+      EXPECT_EQ((int)RCCL_CE_SCRATCH, algo) << "check mode " << mode;
+      EXPECT_EQ(NCCL_PROTO_SIMPLE, protocol);
+    }
+    DeleteCommWithArch(comm);
+  });
+}
+
+TEST(WrapMicrotestIsolated, GetCollImplInfo_ReduceScatterCheckModeKeepsSymmetricTdm) {
+  RUN_ISOLATED_TEST("Wrap_GetCollImplInfo_ReduceScatterCheckModeKeepsSymmetricTdm", []() {
+    ScopedHook symRequested(g_isSymmetricKernelRequested,
+                            [](ncclComm*, ncclFunc_t, int, ncclDataType_t, size_t, const void*, void*, bool) {
+                              return true;
+                            });
+    ScopedHook symkAvailable(g_symkAvailable,
+                             [](ncclComm*, ncclFunc_t, int, ncclDataType_t, size_t) { return true; });
+    ScopedHook tuningCompute(g_tuningCompute,
+                             SelectSymkTuning(ncclFuncReduceScatter, ncclSymkKernelId_ReduceScatter_TmaLD, 6));
+    ScopedHook kernelIsTma(g_symkKernelIdIsTma, OnlyKernelIsTma(ncclSymkKernelId_ReduceScatter_TmaLD));
+    ScopedHook getAlgo(g_getAlgoInfo, PlannerPicksTreeLL());
+    ncclComm* comm = MakeSelectComm();
+    comm->symmetricSupport = 1;
+    int algo = -7, protocol = -7, maxChannels = -7;
+    for (auto mode : {ncclCheckModeDefault, ncclCheckModeDebugLocal}) {
+      comm->checkMode = mode;
+      ASSERT_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncReduceScatter, 8, ncclFloat32, ncclSum, nullptr,
+                                                  nullptr, 0, &algo, &protocol, &maxChannels));
+      EXPECT_EQ((int)RCCL_SYMMETRIC_TDM, algo) << "check mode " << mode;
+      EXPECT_EQ(NCCL_PROTO_SIMPLE, protocol);
+      EXPECT_EQ(6, maxChannels);
+    }
+    DeleteCommWithArch(comm);
+  });
+}
+
+// Direct AllGather sets up before the divert (rcclEnqueueSetupNeedsSwitch), so check mode keeps it.
+TEST(WrapMicrotestIsolated, GetCollImplInfo_DirectAllGatherCheckModeKeepsDirect) {
+  RUN_ISOLATED_TEST(
+      "Wrap_GetCollImplInfo_DirectAllGatherCheckModeKeepsDirect",
+      []() {
+        SetMicroEnvAbsent("RCCL_DIRECT_ALLGATHER_THRESHOLD");
+        ncclComm* comm = MakeCommWithArch("gfx950");
+        comm->nNodes = 1;  // auto threshold -> 8MiB
+        comm->nRanks = 8;
+        comm->p2pnChannels = 17;
+        comm->checkMode = ncclCheckModeDebugLocal;
+        int algo = -7, protocol = -7, maxChannels = -7;
+        EXPECT_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncAllGather, 8, ncclFloat32, ncclSum, nullptr,
+                                                    nullptr, /*graphCapturing=*/0, &algo, &protocol, &maxChannels));
+        EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DIRECT_ALLGATHER, algo);
+        EXPECT_EQ(17, maxChannels);
+        DeleteCommWithArch(comm);
+      });
+}
+
+// rcclGetAlgoInfo would re-pick hierarchical; check mode runs the plain kernel, packed channels included.
+TEST(WrapMicrotestIsolated, GetCollImplInfo_HierarchicalAllGatherMustEnqueue_ReportsPlannerKernel) {
+  RUN_ISOLATED_TEST(
+      "Wrap_GetCollImplInfo_HierarchicalAllGatherMustEnqueue_ReportsPlannerKernel",
+      []() {
+        ScopedHook getAlgo(g_getAlgoInfo, PlannerPicksTreeLL());
+        ScopedHook packed(g_kernelPackedChannels,
+                          [](struct ncclComm*, ncclFunc_t, size_t, ncclDataType_t, int, int) { return 3; });
+        ncclComm* interComm = MakeCommWithArch("gfx942");
+        interComm->nRanks = 8;
+        interComm->nNodes = 8;
+        ncclComm* intraComm = MakeCommWithArch("gfx942");
+        intraComm->nRanks = 1;
+        intraComm->nNodes = 1;
+        ncclComm* comm = MakeCommWithArch("gfx942");
+        comm->nNodes = 8;
+        comm->nRanks = 8;
+        comm->hierarchicalCommsInitialized = true;
+        comm->hierarchicalInterComm = interComm;
+        comm->hierarchicalIntraComm = intraComm;
+        int algo = -7, protocol = -7, maxChannels = -7;
+        ASSERT_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncAllGather, 8, ncclFloat32, ncclSum, nullptr,
+                                                    nullptr, /*graphCapturing=*/0, &algo, &protocol, &maxChannels));
+        ASSERT_EQ((int)rcclAddonAlgos_t::RCCL_HIERARCHICAL_ALLGATHER, algo) << "setup must pick hierarchical";
+        comm->checkMode = ncclCheckModeDebugLocal;
+        EXPECT_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncAllGather, 8, ncclFloat32, ncclSum, nullptr,
+                                                    nullptr, /*graphCapturing=*/0, &algo, &protocol, &maxChannels));
+        EXPECT_EQ(NCCL_ALGO_TREE, algo);
+        EXPECT_EQ(NCCL_PROTO_LL, protocol);
+        EXPECT_EQ(3, maxChannels) << "the plain kernel's packed channel count";
+        comm->hierarchicalInterComm = nullptr;
+        comm->hierarchicalIntraComm = nullptr;
+        DeleteCommWithArch(comm);
+        DeleteHierarchicalSubComms(interComm, intraComm);
+      });
+}
+
+// A diverted DDA AllGather never sets useDirect, so check mode must not report Direct AllGather.
+TEST(WrapMicrotestIsolated, GetCollImplInfo_AllGatherMustEnqueue_DdaNotRelabeledDirect) {
+  RUN_ISOLATED_TEST(
+      "Wrap_GetCollImplInfo_AllGatherMustEnqueue_DdaNotRelabeledDirect",
+      []() {
+        SetMicroEnvAbsent("RCCL_DIRECT_ALLGATHER_THRESHOLD");
+        ScopedHook ipcEligible(g_allGatherDdaIpcEligible,
+                               [](ncclComm*, const void*, void*, size_t, ncclDataType_t) { return true; });
+        ScopedHook getAlgo(g_getAlgoInfo, PlannerPicksTreeLL());
+        ncclComm* comm = MakeCommWithArch("gfx950");
+        comm->nNodes = 1;  // auto Direct threshold -> 8MiB
+        comm->nRanks = 8;
+        int algo = -7, protocol = -7, maxChannels = -7;
+        ASSERT_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncAllGather, 8, ncclFloat32, ncclSum, nullptr,
+                                                    nullptr, /*graphCapturing=*/0, &algo, &protocol, &maxChannels));
+        ASSERT_EQ((int)rcclAddonAlgos_t::RCCL_DDA_IPC, algo) << "setup must pick DDA outside check mode";
+        comm->checkMode = ncclCheckModeDebugLocal;
+        EXPECT_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncAllGather, 8, ncclFloat32, ncclSum, nullptr,
+                                                    nullptr, /*graphCapturing=*/0, &algo, &protocol, &maxChannels));
+        EXPECT_EQ(NCCL_ALGO_TREE, algo);
+        DeleteCommWithArch(comm);
+      });
+}
+
 TEST(WrapMicrotestIsolated, GetCollImplInfo_ReduceScatterDelegatesToSelectReduceScatter) {
   RUN_ISOLATED_TEST(
       "Wrap_GetCollImplInfo_ReduceScatterDelegatesToSelectReduceScatter",
@@ -11024,13 +12695,7 @@ TEST(WrapMicrotestIsolated, GetCollImplInfo_OtherCollFallsBackToGetAlgoInfo) {
   RUN_ISOLATED_TEST(
       "Wrap_GetCollImplInfo_OtherCollFallsBackToGetAlgoInfo",
       []() {
-        ScopedHook getAlgo(g_getAlgoInfo, [](struct ncclComm*, struct ncclTaskColl* task, int, int, int,
-                                              ncclSimInfo_t*) {
-          task->algorithm = NCCL_ALGO_TREE;
-          task->protocol = NCCL_PROTO_LL;
-          task->nMaxChannels = 6;
-          return ncclSuccess;
-        });
+        ScopedHook getAlgo(g_getAlgoInfo, PlannerPicksTreeLL());
         ncclComm* comm = MakeZeroedComm();
         comm->nRanks = 1;
         int algo, protocol, maxChannels;
@@ -12224,28 +13889,45 @@ TEST(WrapMicrotestIsolated, SelectAlltoAll_Gfx1250FabricTableOutOfPlace) {
       });
 }
 
-TEST(WrapMicrotestIsolated, SelectAlltoAll_Gfx1250FabricTableInPlace) {
+// In place, every size the fabric table sends to DDA LL, LL128 or VMM out of place takes Direct p2p instead, without
+// probing any fabric tier's eligibility.
+TEST(WrapMicrotestIsolated, SelectAlltoAll_Gfx1250InPlaceTakesDirect) {
   RUN_ISOLATED_TEST(
-      "Wrap_SelectAlltoAll_Gfx1250FabricTableInPlace",
+      "Wrap_SelectAlltoAll_Gfx1250InPlaceTakesDirect",
       []() {
         A2aGfx1250Comm a2a;
         ncclComm* const comm = a2a.comm;
+        a2a.tbl.ddaVmmMax[ncclFuncAlltoAll] = 256u << 20;
+        int fabricCalls = 0;
+        auto count = [&fabricCalls](ncclComm*, const void*, void*, size_t, ncclDataType_t) {
+          ++fabricCalls;
+          return true;
+        };
+        g_allToAllDdaFabricLLEligible = count;
+        g_allToAllDdaFabricLL128Eligible = count;
+        ScopedHook vmmEligible(g_allToAllDdaFabricEligible, count);
         struct Case {
           int n;
           size_t perPeer;
-          int algo;
+          int outOfPlace;
         } cases[] = {
             {8, 512, RCCL_DDA_FABRIC_LL},
             {8, 1u << 20, RCCL_DDA_FABRIC_LL128},
             {8, 2u << 20, RCCL_DDA_FABRIC_LL128},        // T = 16 MiB
             {16, 1u << 20, RCCL_DDA_FABRIC_LL128},
+            {8, 4u << 20, RCCL_DDA_FABRIC_VMM},          // T = 32 MiB
+            {8, 32u << 20, RCCL_DDA_FABRIC_VMM},         // T = 256 MiB == ddaVmmMax
         };
         for (const Case& c : cases) {
           comm->nRanks = c.n;
           for (bool query : {true, false}) {
             rcclCollDecision d{};
+            ASSERT_EQ(ncclSuccess, SelectA2aGfx1250(comm, c.perPeer, kA2aSend, kA2aRecv, query, &d));
+            EXPECT_EQ(c.outOfPlace, d.algo) << "n=" << c.n << " P=" << c.perPeer << " query=" << query;
+            fabricCalls = 0;
             ASSERT_EQ(ncclSuccess, SelectA2aGfx1250(comm, c.perPeer, kA2aRecv, kA2aRecv, query, &d));
-            EXPECT_EQ(c.algo, d.algo) << "n=" << c.n << " P=" << c.perPeer << " query=" << query;
+            EXPECT_EQ((int)RCCL_DIRECT_ALLTOALL, d.algo) << "n=" << c.n << " P=" << c.perPeer << " query=" << query;
+            EXPECT_EQ(0, fabricCalls) << "n=" << c.n << " P=" << c.perPeer << " query=" << query;
           }
         }
       });
@@ -12333,8 +14015,40 @@ TEST(WrapMicrotestIsolated, SelectAlltoAll_Gfx1250DdaLLOffFallsToLL128) {
       });
 }
 
-// Buffer alignment does not move a call off LL128, in or out of place, so ranks whose buffers differ
-// in alignment pick the same kernel. Live dispatch and the query report the same decision.
+// A diverted DDA AlltoAll runs as per-peer Send/Recv over the p2p channels.
+TEST(WrapMicrotestIsolated, GetCollImplInfo_AlltoAllCheckModeReportsPerPeerSendRecv) {
+  RUN_ISOLATED_TEST(
+      "Wrap_GetCollImplInfo_AlltoAllCheckModeReportsPerPeerSendRecv",
+      []() {
+        ScopedHook enqueuePath(g_collectiveMustUseEnqueuePath,
+                               [](ncclComm* c) { return c->checkMode != ncclCheckModeDefault; });
+        ScopedHook ipcEligible(g_allToAllDdaIpcEligible,
+                               [](ncclComm*, const void*, void*, size_t, ncclDataType_t) { return true; });
+        ncclComm* comm = MakeCommWithArch("gfx950");
+        comm->nRanks = 8;
+        comm->p2pnChannels = 13;
+        int algo = -7, protocol = -7, maxChannels = -7;
+        ASSERT_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncAlltoAll, /*count=*/512, ncclInt8, ncclSum,
+                                                    kA2aSend, kA2aRecv, /*graphCapturing=*/0, &algo, &protocol,
+                                                    &maxChannels));
+        ASSERT_EQ((int)RCCL_DDA_IPC, algo) << "setup must pick DDA outside check mode";
+        comm->checkMode = ncclCheckModeDebugLocal;
+        rcclCollDecision selected{};
+        ASSERT_EQ(ncclSuccess, rcclSelectAlltoAll(comm, kA2aSend, kA2aRecv, 512, ncclInt8, nullptr,
+                                                   /*query=*/true, /*graphCapturingHint=*/false, &selected));
+        ASSERT_EQ((int)RCCL_DDA_IPC, selected.algo) << "check mode must reach DDA before the enqueue divert";
+        EXPECT_EQ(ncclSuccess, rcclGetCollImplInfo(comm, ncclFuncAlltoAll, /*count=*/512, ncclInt8, ncclSum,
+                                                    kA2aSend, kA2aRecv, /*graphCapturing=*/0, &algo, &protocol,
+                                                    &maxChannels));
+        EXPECT_EQ((int)RCCL_DIRECT_ALLTOALL, algo);
+        EXPECT_EQ(NCCL_PROTO_SIMPLE, protocol);
+        EXPECT_EQ(13, maxChannels);
+        DeleteCommWithArch(comm);
+      });
+}
+
+// Buffer alignment does not move an out-of-place call off LL128, so ranks whose buffers differ in alignment
+// pick the same kernel; in place takes Direct at every alignment. Live dispatch and the query agree.
 TEST(WrapMicrotestIsolated, SelectAlltoAll_Gfx1250AnyAlignmentTakesLL128) {
   RUN_ISOLATED_TEST(
       "Wrap_SelectAlltoAll_Gfx1250AnyAlignmentTakesLL128",
@@ -12355,17 +14069,17 @@ TEST(WrapMicrotestIsolated, SelectAlltoAll_Gfx1250AnyAlignmentTakesLL128) {
               SCOPED_TRACE(testing::Message() << "query=" << query << " n=" << n << " P=" << perPeer);
               rcclCollDecision d{};
               ASSERT_EQ(ncclSuccess, SelectA2aGfx1250(comm, perPeer, inPlace4, inPlace4, query, &d));
+              EXPECT_EQ((int)RCCL_DIRECT_ALLTOALL, d.algo);
+              ASSERT_EQ(ncclSuccess, SelectA2aGfx1250(comm, perPeer, send4, kA2aRecv, query, &d));
               EXPECT_EQ((int)RCCL_DDA_FABRIC_LL128, d.algo);
               EXPECT_EQ(NCCL_PROTO_LL128, d.protocol);
               EXPECT_EQ(132u, d.nMaxChannels);
-              ASSERT_EQ(ncclSuccess, SelectA2aGfx1250(comm, perPeer, send4, kA2aRecv, query, &d));
-              EXPECT_EQ((int)RCCL_DDA_FABRIC_LL128, d.algo);
               ASSERT_EQ(ncclSuccess, SelectA2aGfx1250(comm, perPeer, send2, kA2aRecv, query, &d));
               EXPECT_EQ((int)RCCL_DDA_FABRIC_LL128, d.algo);
               ASSERT_EQ(ncclSuccess, SelectA2aGfx1250(comm, perPeer, kA2aSend, recv1, query, &d));
               EXPECT_EQ((int)RCCL_DDA_FABRIC_LL128, d.algo);
               ASSERT_EQ(ncclSuccess, SelectA2aGfx1250(comm, perPeer, inPlace2, inPlace2, query, &d));
-              EXPECT_EQ((int)RCCL_DDA_FABRIC_LL128, d.algo);
+              EXPECT_EQ((int)RCCL_DIRECT_ALLTOALL, d.algo);
             }
           }
         }

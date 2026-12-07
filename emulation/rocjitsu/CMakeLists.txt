@@ -18,6 +18,14 @@ include(CTest)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
+# Errors are propagated through results, including across runtime callbacks.
+if(
+    CMAKE_SYSTEM_NAME STREQUAL "Linux"
+    AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$"
+)
+    add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>")
+endif()
+
 # Hide symbols by default so the shared library (librocjitsu.so) exports only its
 # intended ABI.
 set(CMAKE_C_VISIBILITY_PRESET hidden)
@@ -68,7 +76,7 @@ include(GNUInstallDirs)
 
 include(rj_sanitizers)
 
-# Sanitizer and static analysis options.
+# Sanitizer options.
 option(RJ_ENABLE_ASAN "Enable AddressSanitizer" OFF)
 option(RJ_ENABLE_UBSAN "Enable UndefinedBehaviorSanitizer" OFF)
 option(RJ_ENABLE_TSAN "Enable ThreadSanitizer" OFF)
@@ -105,13 +113,28 @@ if(NOT RJ_SANITIZER_RUNTIME IN_LIST _rj_sanitizer_runtime_values)
     )
 endif()
 unset(_rj_sanitizer_runtime_values)
-option(RJ_CLANG_TIDY "Enable clang-tidy static analysis" OFF)
 option(
     RJ_ENABLE_EXPENSIVE_CHECKS
     "Enable expensive exhaustive test suites (MFMA/WMMA SIMD bit-exactness)"
     OFF
 )
 option(RJ_INSTALL_TESTS "Install rocjitsu test binaries" OFF)
+option(
+    ROCJITSU_ENABLE_INTERPOSER
+    "Include the Linux LD_PRELOAD interposer in librocjitsu"
+    ON
+)
+option(
+    RJ_ENABLE_HOST_FAULT_RECOVERY
+    "Recover invalid host memory accesses using SIGSEGV and SIGBUS handlers"
+    ON
+)
+# GNU-unique symbols make glibc retain a DSO after dlclose. All objects in
+# an unloadable explicit library, including its static dependencies, must use
+# ordinary C++ symbol binding instead.
+if(NOT ROCJITSU_ENABLE_INTERPOSER AND NOT RJ_ENABLE_HOST_FAULT_RECOVERY)
+    add_compile_options($<$<COMPILE_LANG_AND_ID:CXX,GNU>:-fno-gnu-unique>)
+endif()
 option(
     ROCJITSU_ENABLE_PERFSIM_PLUGIN
     "Build the optional RocJITsu adapter for an external Perfsim observer plugin"
@@ -333,23 +356,6 @@ endif()
 unset(_rj_sanitizer_count)
 unset(_rj_sanitizer_kinds)
 
-if(RJ_CLANG_TIDY)
-    find_program(CLANG_TIDY_EXE NAMES clang-tidy)
-    if(CLANG_TIDY_EXE)
-        message(STATUS "clang-tidy found: ${CLANG_TIDY_EXE}")
-        set(CMAKE_CXX_CLANG_TIDY "${CLANG_TIDY_EXE}")
-    else()
-        message(WARNING "clang-tidy not found, RJ_CLANG_TIDY ignored")
-    endif()
-endif()
-
-# Third-party dependencies (fetched into third_party/).
-# Third-party dependencies (fetched into third_party/).
-# Third-party dependencies (fetched into third_party/ by default).
-# Override with -DFETCHCONTENT_BASE_DIR=/path for container builds.
-if(NOT FETCHCONTENT_BASE_DIR)
-    set(FETCHCONTENT_BASE_DIR ${PROJECT_SOURCE_DIR}/third_party)
-endif()
 include(FetchContent)
 
 # Google Test
@@ -373,6 +379,13 @@ set(FLATBUFFERS_BUILD_FLATLIB ON CACHE BOOL "" FORCE)
 
 FetchContent_MakeAvailable(googletest flatbuffers)
 
+if(NOT ROCJITSU_ENABLE_INTERPOSER)
+    add_compile_definitions(RJ_DISABLE_INTERPOSER)
+endif()
+if(NOT RJ_ENABLE_HOST_FAULT_RECOVERY)
+    add_compile_definitions(RJ_DISABLE_HOST_FAULT_RECOVERY)
+endif()
+
 include(rj_flatbuffers)
 
 # Set include paths before adding subdirectories so all targets can find them.
@@ -386,6 +399,12 @@ if(ROCJITSU_ENABLE_VFIO)
             "ROCJITSU_ENABLE_VFIO=ON is Linux-only: the vfio-user protocol reuses the Linux VFIO uapi definitions and the transport relies on AF_UNIX file-descriptor passing."
         )
     endif()
+    if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+        message(
+            FATAL_ERROR
+            "ROCJITSU_ENABLE_VFIO=ON needs an x86-64 host: the front end shares guest memory with the VMM through util/shared_memory.h, which is implemented for x86-64 only."
+        )
+    endif()
     include(rj_libvfio_user)
 endif()
 
@@ -395,6 +414,7 @@ endif()
 
 # rj-arith selects its own baseline and runtime-dispatched SIMD implementations.
 # Configure it before rj_host_cpu so neither library nor tests inherit its -march policy.
+add_subdirectory(lib/cpu)
 add_subdirectory(lib/arith)
 
 # Apply the host CPU policy to rocjitsu targets, after configuring dependencies.
@@ -443,7 +463,7 @@ function(rj_configure_shared_interposer target)
     )
 
     # Linux-only: KMD interposer (LD_PRELOAD shim) and its dependencies.
-    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND ROCJITSU_ENABLE_INTERPOSER)
         target_sources(
             ${target}
             PRIVATE ${ROCJITSU_SRC_DIR}/rocjitsu/kmd/linux/interposer.cpp
@@ -506,6 +526,27 @@ install(
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
 )
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    option(
+        RJ_INSTALL_MINIDEBUGINFO
+        "Compress private symbols in the installed Release librocjitsu.so"
+        ON
+    )
+    if(
+        RJ_INSTALL_MINIDEBUGINFO
+        AND NOT THEROCK_SPLIT_DEBUG_INFO
+        AND CMAKE_OBJCOPY
+        AND CMAKE_READELF
+    )
+        configure_file(
+            cmake/rj_install_minidebuginfo.cmake.in
+            rj_install_minidebuginfo.cmake
+            @ONLY
+        )
+        install(
+            SCRIPT "${CMAKE_CURRENT_BINARY_DIR}/rj_install_minidebuginfo.cmake"
+        )
+    endif()
+
     # The translator ships alongside the hook: both must resolve to the SAME
     # shared object, or the cache identity they derive from it would differ and
     # neither could read what the other wrote.
@@ -514,6 +555,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     )
 endif()
+
+# Ship the standalone host CLI for offline code-object mutation workflows.
+install(TARGETS rj_code_mutate RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     # rj_pretranslate ships because the tier it fills is only worth having if an

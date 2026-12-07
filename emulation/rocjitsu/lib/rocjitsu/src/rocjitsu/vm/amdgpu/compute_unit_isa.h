@@ -3,6 +3,9 @@
 
 /// @file compute_unit_isa.h
 /// @brief Selecting a compute unit's ISA from its configured architecture.
+/// @details Includes every ISA, and each create_compute_unit() instantiation
+/// builds a compute unit class per ISA, so include it only where a model's
+/// compute units are created.
 
 #pragma once
 
@@ -16,6 +19,7 @@
 #include "rocjitsu/isa/arch/amdgpu/rdna3/isa.h"
 #include "rocjitsu/isa/arch/amdgpu/rdna3_5/isa.h"
 #include "rocjitsu/isa/arch/amdgpu/rdna4/isa.h"
+#include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/vm/amdgpu/compute_unit.h"
 #include "util/result.h"
 
@@ -30,29 +34,29 @@ namespace rocjitsu::amdgpu {
 /// @param fn Returns util::Result.
 /// @returns @p fn's result, or a diagnosed failure for an architecture with no compute unit.
 template <typename F>
-util::Result with_compute_unit_isa(rj_code_arch_t arch, F &&fn,
+util::Result with_compute_unit_isa(rocjitsu::IsaFamily arch, F &&fn,
                                    util::DiagnosticEmitter emit_error) {
   switch (arch) {
     // \NPI new ISA family: add its architecture-to-ISA mapping here.
-  case ROCJITSU_CODE_ARCH_CDNA1:
+  case rocjitsu::IsaFamily::Cdna1:
     return fn.template operator()<cdna1::Isa>();
-  case ROCJITSU_CODE_ARCH_CDNA2:
+  case rocjitsu::IsaFamily::Cdna2:
     return fn.template operator()<cdna2::Isa>();
-  case ROCJITSU_CODE_ARCH_CDNA3:
+  case rocjitsu::IsaFamily::Cdna3:
     return fn.template operator()<cdna3::Isa>();
-  case ROCJITSU_CODE_ARCH_CDNA4:
+  case rocjitsu::IsaFamily::Cdna4:
     return fn.template operator()<cdna4::Isa>();
-  case ROCJITSU_CODE_ARCH_RDNA1:
+  case rocjitsu::IsaFamily::Rdna1:
     return fn.template operator()<rdna1::Isa>();
-  case ROCJITSU_CODE_ARCH_RDNA2:
+  case rocjitsu::IsaFamily::Rdna2:
     return fn.template operator()<rdna2::Isa>();
-  case ROCJITSU_CODE_ARCH_RDNA3:
+  case rocjitsu::IsaFamily::Rdna3:
     return fn.template operator()<rdna3::Isa>();
-  case ROCJITSU_CODE_ARCH_RDNA3_5:
+  case rocjitsu::IsaFamily::Rdna3_5:
     return fn.template operator()<rdna3_5::Isa>();
-  case ROCJITSU_CODE_ARCH_RDNA4:
+  case rocjitsu::IsaFamily::Rdna4:
     return fn.template operator()<rdna4::Isa>();
-  case ROCJITSU_CODE_ARCH_CDNA5:
+  case rocjitsu::IsaFamily::Cdna5:
     return fn.template operator()<cdna5::Isa>();
   default:
     return emit_error.emit() << "Unsupported architecture for ComputeUnit";
@@ -65,6 +69,8 @@ util::Result with_compute_unit_isa(rj_code_arch_t arch, F &&fn,
 /// IsaExecComputeUnit<BaseComputeUnit::kExecMode, Isa, BaseComputeUnit>, so a
 /// model's CU class is a compute unit of any architecture rather than a wrapper
 /// around one.
+/// A functional @p BaseComputeUnit steps synchronously: unlike create(), this does
+/// not step asynchronous MMA work on the configuration's helper threads.
 /// @tparam BaseComputeUnit ExecComputeUnit<Mode>, or a class derived from it
 ///                         whose constructor takes @p base_args before
 ///                         ExecComputeUnit's arguments.

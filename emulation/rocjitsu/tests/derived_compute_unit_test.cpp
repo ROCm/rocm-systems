@@ -57,7 +57,7 @@ private:
   uint32_t schedule_work_calls_ = 0;
 };
 
-ComputeUnitCore::Config config_for(rj_code_arch_t arch, uint32_t slots = 2) {
+ComputeUnitCore::Config config_for(rocjitsu::IsaFamily arch, uint32_t slots = 2) {
   ComputeUnitCore::Config config{};
   config.arch = arch;
   config.num_wf_slots = slots;
@@ -77,7 +77,7 @@ protected:
 
 TEST_F(DerivedComputeUnitTest, CompletesTheModelWithTheConfiguredIsa) {
   std::unique_ptr<ClockedComputeUnit> cu = create_compute_unit<ClockedComputeUnit>(
-      "clocked_cu", config_for(ROCJITSU_CODE_ARCH_RDNA4), &memory, &l2, {}, 42u);
+      "clocked_cu", config_for(rocjitsu::IsaFamily::Rdna4), &memory, &l2, {}, 42u);
   ASSERT_NE(cu, nullptr);
   EXPECT_EQ(cu->tag(), 42u);
   // The core is complete before ClockedComputeUnit's own state is built.
@@ -90,7 +90,7 @@ TEST_F(DerivedComputeUnitTest, CompletesTheModelWithTheConfiguredIsa) {
 
 TEST_F(DerivedComputeUnitTest, ExecutesThroughTheModelClass) {
   std::unique_ptr<ClockedComputeUnit> cu = create_compute_unit<ClockedComputeUnit>(
-      "clocked_cu", config_for(ROCJITSU_CODE_ARCH_RDNA4), &memory, &l2, {}, 0u);
+      "clocked_cu", config_for(rocjitsu::IsaFamily::Rdna4), &memory, &l2, {}, 0u);
   memory.write32(kProgram, kMovS5);
   for (uint32_t i = 1; i <= 4; ++i)
     memory.write32(kProgram + i * 4, kEndpgm);
@@ -111,14 +111,15 @@ TEST_F(DerivedComputeUnitTest, ExecutesThroughTheModelClass) {
 
 TEST_F(DerivedComputeUnitTest, SelectsEachArchitecturesIsa) {
   std::unique_ptr<ClockedComputeUnit> cu = create_compute_unit<ClockedComputeUnit>(
-      "clocked_cu", config_for(ROCJITSU_CODE_ARCH_CDNA3), &memory, &l2, {}, 0u);
+      "clocked_cu", config_for(rocjitsu::IsaFamily::Cdna3), &memory, &l2, {}, 0u);
   using Cdna3Cu = IsaExecComputeUnit<simdojo::ExecMode::CLOCKED, cdna3::Isa, ClockedComputeUnit>;
   EXPECT_NE(dynamic_cast<Cdna3Cu *>(cu.get()), nullptr);
   EXPECT_EQ(cu->wf_size(), cdna3::Isa::WF_SIZE);
 }
 
 TEST_F(DerivedComputeUnitTest, ValidatesTheConfigurationLikeCreate) {
-  const auto too_many_slots = config_for(ROCJITSU_CODE_ARCH_RDNA4, rdna4::Isa::MAX_WF_SLOTS + 1);
+  const ComputeUnitCore::Config too_many_slots =
+      config_for(rocjitsu::IsaFamily::Rdna4, rdna4::Isa::MAX_WF_SLOTS + 1);
   util::StringDiagnostic derived;
   EXPECT_EQ(create_compute_unit<ClockedComputeUnit>("clocked_cu", too_many_slots, &memory, &l2,
                                                     derived.emitter(), 0u),

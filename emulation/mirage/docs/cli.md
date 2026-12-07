@@ -712,8 +712,14 @@ stored at all.
 Mirage ships one builtin profile per GPU RocJITsu has a config for, and
 **generates it on demand rather than writing it to disk** — there is no
 file for `mi350x`, and `mirage profile show mi350x` works anyway. Each is
-named after the agent it pins, targets `rocjitsu`, and describes one GPU
+based on the agent it pins, targets `rocjitsu`, and describes one GPU
 on one node; `--num-nodes` and `--gpus-per-node` widen that per run.
+
+The selected config's filename stem and its agent name both work with
+`--profile`. For example, `gfx950_mi350x` and `mi350x` select the same GPU.
+
+Use `mirage run --profile strix_halo -- <command>` to run on the 40-CU Radeon
+8060S. The names `gfx1151_8060s` and `gfx1151` select the same profile.
 
 Writing your own profile under a builtin's name still works: the file
 shadows the builtin, and deleting the file hands the name back to the
@@ -725,12 +731,18 @@ name would still resolve afterwards.
 $ mirage profile list -l
 NAME                     EMULATOR         DESCRIPTION
 gfx1100_w7900            rocjitsu         AMD Radeon Pro W7900 (rdna3), from RocJITsu's configs/gfx1100_w7900.json
-gfx1151                  rocjitsu         AMD Radeon Graphics (rdna3_5), from RocJITsu's configs/gfx1151.json
+gfx1151                  rocjitsu         AMD Radeon 8060S Graphics (rdna3_5), from rocjitsu's configs/gfx1151_8060s.json
+gfx1151_8060s            rocjitsu         AMD Radeon 8060S Graphics (rdna3_5), from rocjitsu's configs/gfx1151_8060s.json
 gfx1201_r9700            rocjitsu         AMD Radeon AI PRO R9700 (rdna4), from RocJITsu's configs/gfx1201_r9700.json
+gfx1250_mi455x           rocjitsu         AMD Instinct MI455X (cdna5), from rocjitsu's configs/gfx1250_mi455x.json
+gfx1251_synthetic        rocjitsu         Synthetic gfx1251 functional simulator target (cdna5), from rocjitsu's configs/gfx1251_synthetic.json
 gfx90a_mi210_kmd         rocjitsu         AMD Instinct MI210 (cdna2), from RocJITsu's configs/gfx90a_mi210_kmd.json
+gfx942_cdna3             rocjitsu         AMD Instinct MI300X (cdna3), from rocjitsu's configs/gfx942_cdna3.json
+gfx950_mi350x            rocjitsu         AMD Instinct MI350X (cdna4), from rocjitsu's configs/gfx950_mi350x.json
 mi300x                   rocjitsu         AMD Instinct MI300X (cdna3), from RocJITsu's configs/gfx942_cdna3.json
 mi350x                   rocjitsu         AMD Instinct MI350X (cdna4), from RocJITsu's configs/gfx950_mi350x.json
 mi450x                   rocjitsu         AMD Instinct MI455X (cdna5), from RocJITsu's configs/gfx1250_mi455x.json
+strix_halo               rocjitsu         AMD Radeon 8060S Graphics (rdna3_5), from rocjitsu's configs/gfx1151_8060s.json
 ```
 
 Under `--json`, `profile list --long` carries a `builtin` field, because
@@ -790,13 +802,18 @@ mirage topology delete <name> [-f|--force]
 
 Agents are hardware GPU definitions. Mirage ships one per GPU RocJITsu
 has a config for — `mi300x`, `mi350x`, `mi450x`, `gfx90a_mi210_kmd`,
-`gfx1100_w7900`, `gfx1151`, `gfx1201_r9700` — each being the `vm` and
+`gfx1100_w7900`, `gfx1151_8060s`, `gfx1201_r9700` — each being the `vm` and
 `topology` of the matching `rocjitsu/configs/*.json`, and each written to
 disk on first run. Where RocJITsu ships several configs for one GPU (a
 `_kmd` variant, an `_Ngpu` one), mirage takes the plainest: the GPU count
 is a mirage topology setting (`--gpus-per-node`) and would be overwritten
 anyway. `mirage agent list` is therefore a list of machines, not of
 files. Names are case-insensitive.
+
+For the Radeon 8060S, use `--agent gfx1151_8060s`. When importing a saved
+profile or topology that references the old `gfx1151` agent, change its
+`"agent"` value to `"gfx1151_8060s"`. The builtin profile still accepts
+`--profile gfx1151`.
 
 ```text
 mirage agent list
@@ -1268,11 +1285,17 @@ $ mirage --json profile list
 [
   "gfx1100_w7900",
   "gfx1151",
+  "gfx1151_8060s",
   "gfx1201_r9700",
+  "gfx1250_mi455x",
+  "gfx1251_synthetic",
   "gfx90a_mi210_kmd",
+  "gfx942_cdna3",
+  "gfx950_mi350x",
   "mi300x",
   "mi350x",
-  "mi450x"
+  "mi450x",
+  "strix_halo"
 ]
 $ mirage --json paths
 {

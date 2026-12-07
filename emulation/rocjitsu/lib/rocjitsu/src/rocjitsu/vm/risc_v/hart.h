@@ -6,7 +6,7 @@
 
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
 #include "rocjitsu/vm/risc_v/hart_state.h"
-#include "rocjitsu/vm/risc_v/memory.h"
+#include "simdojo/components/sparse_memory.h"
 #include "simdojo/sim/clock_domain.h"
 #include "simdojo/sim/clocked.h"
 
@@ -43,12 +43,8 @@ public:
   const HartState &state() const { return state_; }
 
   /// @brief Access the hart memory subsystem.
-  /// @returns Reference to the memory interface.
-  Memory &memory() { return memory_; }
-
-  /// @brief Access the hart memory subsystem.
-  /// @returns Const reference to the memory interface.
-  const Memory &memory() const { return memory_; }
+  simdojo::SparseMemory &memory() { return memory_; }
+  const simdojo::SparseMemory &memory() const { return memory_; }
 
   /// @brief Set the execution plugin group (shared ownership).
   void set_plugin_group(std::shared_ptr<ExecutionPluginGroup> pg) {
@@ -56,8 +52,8 @@ public:
   }
 
 private:
+  simdojo::SparseMemory memory_{"memory"};
   HartState state_;
-  Memory memory_{"memory"};
   std::shared_ptr<ExecutionPluginGroup> plugin_group_ = ExecutionPluginGroup::empty_group();
 };
 

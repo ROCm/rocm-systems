@@ -1,6 +1,6 @@
 .. meta::
-   :description: ROCm Compute Profiler RDNA3.5 GL0 (TCP vector cache) metrics
-   :keywords: ROCm Compute Profiler, RDNA, gfx115x, GL0, TCP, L0
+   :description: ROCm Compute Profiler RDNA3.5(gfx115x) and RDNA4 (gfx120x) GL0 (TCP vector cache) metrics.
+   :keywords: ROCm Compute Profiler, RDNA, RDNA3.5, gfx115x, GL0, TCP, L0, RDNA4, gfx120x
 
 .. _rdna-gl0:
 
@@ -8,15 +8,15 @@
 GL0 (TCP Vector Cache)
 =========================
 
-**GL0** is the vector-side TCP cache immediately in front of GL1, per CU (WGP-pair) in the shader datapath (hardware counters keep the ``TCP_*`` prefix on gfx115x).
+**GL0** is the vector L0 cache immediately in front of GL1. Hardware counters keep the ``TCP_*`` prefix.
+On RDNA4, each CU has one 32 KB GL0 with a 128-byte cache line. Each WGP also has a 128 KB LDS.
 
-For GL1 panels and the GL1 Cache Memory Chart table, see :doc:`gl1-cache`.
+For GL1 panels, see :doc:`gl1-cache`.
 The handoff toward GL2 cache is under :doc:`gl2-cache`.
 
 .. note::
 
-   On RDNA3.5, GL0 and TCP refer to the same cache. Hardware counter names
-   (for example, ``TCP_REQ_sum``) retain the TCP prefix.
+   On RDNA3.5, GL0 and TCP refer to the same cache. Hardware counter names (for example, ``TCP_REQ_sum``) retain the TCP prefix.
 
 GL0 cache panels
 ================
@@ -25,114 +25,93 @@ GL0 utilization
 ---------------
 
 .. tab-set::
+   :sync-group: rdna-arch
 
-   .. tab-item:: RDNA 3.5 (gfx115x)
+   .. tab-item:: RDNA3.5
+      :sync: gfx115x
       :selected:
 
       .. jinja:: rdna115x-gl0-utilization-gfx115x
          :file: _templates/metrics_table.j2
 
+   .. tab-item:: RDNA4
+      :sync: gfx120x
+
+      RDNA4 has no GL0 utilization table.
+
 GL0 request statistics
 ----------------------
 
 .. tab-set::
+   :sync-group: rdna-arch
 
-   .. tab-item:: RDNA 3.5 (gfx115x)
+   .. tab-item:: RDNA3.5
+      :sync: gfx115x
       :selected:
 
       .. jinja:: rdna115x-gl0-request-statistics-gfx115x
+         :file: _templates/metrics_table.j2
+
+   .. tab-item:: RDNA4
+      :sync: gfx120x
+
+      .. jinja:: rdna4-gl0-request-statistics-gfx120x
          :file: _templates/metrics_table.j2
 
 GL0 cache performance
 ---------------------
 
 .. tab-set::
+   :sync-group: rdna-arch
 
-   .. tab-item:: RDNA 3.5 (gfx115x)
+   .. tab-item:: RDNA3.5
+      :sync: gfx115x
       :selected:
 
       .. jinja:: rdna115x-gl0-cache-performance-gfx115x
+         :file: _templates/metrics_table.j2
+
+   .. tab-item:: RDNA4
+      :sync: gfx120x
+
+      .. jinja:: rdna4-gl0-cache-performance-gfx120x
          :file: _templates/metrics_table.j2
 
 GL0-GL1 interface
 -----------------
 
 .. tab-set::
+   :sync-group: rdna-arch
 
-   .. tab-item:: RDNA 3.5 (gfx115x)
+   .. tab-item:: RDNA3.5
+      :sync: gfx115x
       :selected:
 
       .. jinja:: rdna115x-gl0-gl1-interface-gfx115x
          :file: _templates/metrics_table.j2
 
+   .. tab-item:: RDNA4
+      :sync: gfx120x
+
+      RDNA4 has no GL0-GL1 interface table.
+
 GL0 stalls
 ----------
 
 .. tab-set::
+   :sync-group: rdna-arch
 
-   .. tab-item:: RDNA 3.5 (gfx115x)
+   .. tab-item:: RDNA3.5
+      :sync: gfx115x
       :selected:
 
       .. jinja:: rdna115x-gl0-stalls-gfx115x
          :file: _templates/metrics_table.j2
 
-Memory chart: path up to GL1
-============================
+   .. tab-item:: RDNA4
+      :sync: gfx120x
 
-The following Memory Chart tables align with the on-screen flow through instruction
-and scalar paths, GL0 (TCP), LDS, and the TCP-GL1 interface.
-
-Memory chart - instruction cache
----------------------------------
-
-.. tab-set::
-
-   .. tab-item:: RDNA 3.5 (gfx115x)
-      :selected:
-
-      .. jinja:: rdna115x-memory-chart-instruction-cache-gfx115x
+      .. jinja:: rdna4-gl0-stalls-gfx120x
          :file: _templates/metrics_table.j2
 
-Memory chart - scalar data cache
----------------------------------
-
-.. tab-set::
-
-   .. tab-item:: RDNA 3.5 (gfx115x)
-      :selected:
-
-      .. jinja:: rdna115x-memory-chart-scalar-data-cache-gfx115x
-         :file: _templates/metrics_table.j2
-
-Memory chart - TCP cache (GL0 vector cache)
---------------------------------------------
-
-.. tab-set::
-
-   .. tab-item:: RDNA 3.5 (gfx115x)
-      :selected:
-
-      .. jinja:: rdna115x-memory-chart-tcp-cache-gfx115x
-         :file: _templates/metrics_table.j2
-
-Memory chart - LDS (local data share)
---------------------------------------
-
-.. tab-set::
-
-   .. tab-item:: RDNA 3.5 (gfx115x)
-      :selected:
-
-      .. jinja:: rdna115x-memory-chart-lds-local-data-share-gfx115x
-         :file: _templates/metrics_table.j2
-
-Memory chart - TCP-GL1 interface
----------------------------------
-
-.. tab-set::
-
-   .. tab-item:: RDNA 3.5 (gfx115x)
-      :selected:
-
-      .. jinja:: rdna115x-memory-chart-tcp-gl1-interface-gfx115x
-         :file: _templates/metrics_table.j2
+See :doc:`memory-chart` for the Memory Chart metrics at this stage.

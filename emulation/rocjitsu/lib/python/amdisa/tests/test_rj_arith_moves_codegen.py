@@ -3,6 +3,7 @@
 
 from types import SimpleNamespace
 from amdisa.codegen.execute import ExecuteContext
+from amdisa.__main__ import _PROFILES
 
 
 from pathlib import Path
@@ -12,13 +13,14 @@ import pytest
 
 from amdisa.codegen.execute.rj_arith_scalar import MOVES, gen_scalar
 from amdisa.codegen.execute.rj_arith_vector import gen_vector32, gen_integer16
+from rj_arith_headers import assert_routes_symbol
 
 
 def context(arch, name, dst, src, *, is_vop3=False, result_writer=None):
     return ExecuteContext(
         inst=SimpleNamespace(name=name),
         sem=None,
-        profile=None,
+        profile=_PROFILES[arch.replace('rdna3_5', 'rdna3.5')](),
         arch_name=arch,
         dst_ops=dst,
         src_ops=src,
@@ -46,17 +48,19 @@ def test_scalar_moves_preserve_conditional_observation(name):
         assert body.index('status != RJ_ARITH_SUCCESS') < body.index(
             'registers.write_scalar'
         )
-    assert gen_scalar(context('cdna5', name, ['d'], ['a'])) is None
+    assert gen_scalar(context('cdna2', name, ['d'], ['a'])) is None
 
 
-@pytest.mark.parametrize('arch', ['rdna3', 'rdna4'])
+@pytest.mark.parametrize('arch', ['rdna3', 'rdna4', 'cdna5'])
 def test_vector_move_and_conditional_controls(arch):
     word = gen_vector32(context(arch, 'V_MOV_B32', ['d'], ['a'], is_vop3=True))
-    assert 'rj_arith_v_mov_b32_w64' in word
+    assert_routes_symbol(word, 'rj_arith_v_mov_b32_w64')
     assert 'inst_.clamp' not in word
-    assert 'RJ_ARITH_ALU_NEG_A' in word and 'RJ_ARITH_ALU_ABS_A' in word
+    # gfx942/gfx950 MOV preserves bits; RDNA and gfx1250 apply sign modifiers.
+    for modifier in ('RJ_ARITH_ALU_NEG_A', 'RJ_ARITH_ALU_ABS_A'):
+        assert (modifier in word) == (arch.startswith('rdna') or arch == 'cdna5')
     half = gen_integer16(context(arch, 'V_MOV_B16', ['d'], ['a'], is_vop3=True))
-    assert 'rj_arith_v_mov_b16_w64' in half
+    assert_routes_symbol(half, 'rj_arith_v_mov_b16_w64')
     assert 'RJ_ARITH_ALU_HIGH_A' in half and 'RJ_ARITH_ALU_HIGH_D' in half
     for bits in (16, 32):
         body = gen_vector32(
@@ -64,7 +68,7 @@ def test_vector_move_and_conditional_controls(arch):
                 arch, f'V_CNDMASK_B{bits}', ['d'], ['a', 'b', 'condition'], is_vop3=True
             )
         )
-        assert f'rj_arith_v_cndmask_b{bits}_w64' in body
+        assert_routes_symbol(body, f'rj_arith_v_cndmask_b{bits}_w64')
         assert 'read_wave_mask_scalar(condition, wf)' in body
         assert 'if (!wf.exec()) return;' in body
         assert 'vgpr_write_mask' not in body
@@ -74,6 +78,14 @@ def test_vector_move_and_conditional_controls(arch):
     assert 'wf.vcc_mask()' in gen_vector32(
         context(arch, 'V_CNDMASK_B32', ['d'], ['a', 'b'], is_vop3=False)
     )
+
+
+@pytest.mark.parametrize('arch', ['rdna3', 'rdna3_5', 'rdna4', 'cdna5'])
+def test_half_move_uses_encoding_specific_half_selectors(arch):
+    packed = gen_integer16(context(arch, 'V_MOV_B16', ['d'], ['a']))
+    assert 'try_move_vgpr_half(wf, d, a, halves)' in packed
+    vop3 = gen_integer16(context(arch, 'V_MOV_B16', ['d'], ['a'], is_vop3=True))
+    assert 'try_move_vgpr_half(wf, d, a, modifiers)' in vop3
 
 
 @pytest.mark.parametrize('arch', ['rdna3', 'rdna4'])
@@ -101,3 +113,13 @@ def test_all_move_and_selection_encodings_route_to_rj_arith(arch):
             assert 'amdgpu::execute_v_' not in body
             count += 1
     assert count == 20  # Six scalar methods, eight MOV and six CNDMASK methods.
+
+
+@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'cdna3', 'cdna4'])
+def test_accumulator_moves_reuse_raw_word_copy(arch):
+    from amdisa.codegen.execute.rj_arith_vector import ACCUMULATOR_MOVES
+
+    for name in ACCUMULATOR_MOVES:
+        body = gen_vector32(context(arch, name, ['acc_dst'], ['acc_src'], is_vop3=True))
+        assert 'execute_move32(*this, wf, acc_dst, acc_src)' in body
+        assert 'inst_.' not in body

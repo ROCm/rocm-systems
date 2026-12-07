@@ -34,12 +34,6 @@ string(
     "${FULL_VERSION_STRING}"
 )
 
-# string(REGEX REPLACE "(${ROCPROFCOMPUTE_VERSION})(.*)" "\\2"
-# ROCPROFCOMPUTE_VERSION_TWEAK
-# "${FULL_VERSION_STRING}")
-# string(REGEX REPLACE "^\\." "" ROCPROFCOMPUTE_VERSION_TWEAK
-# "${ROCPROFCOMPUTE_VERSION_TWEAK}")
-
 project(
     rocprofiler-compute
     VERSION ${ROCPROFCOMPUTE_VERSION}
@@ -412,6 +406,13 @@ add_test(
 )
 
 add_test(
+    NAME test_profile_jax_trace
+    COMMAND
+        ${PYTHON_TEST_COMMAND} -m pytest --junitxml=tests/test_profile_jax_trace.xml
+        ${COV_OPTION} tests/integration/test_profile_jax_trace.py ${WORKING_DIR_OPTION}
+)
+
+add_test(
     NAME test_profile_ml_api_trace
     COMMAND
         ${PYTHON_TEST_COMMAND} -m pytest --junitxml=tests/test_profile_ml_api_trace.xml
@@ -449,6 +450,7 @@ set_tests_properties(
     test_profile_iteration_multiplexing_stochastic
     test_profile_torch_trace
     test_profile_triton_trace
+    test_profile_jax_trace
     test_profile_ml_api_trace
     test_torch_trace_coverage
     test_profile_membw
@@ -565,13 +567,6 @@ add_test(
 )
 
 add_test(
-    NAME test_noise_clamper
-    COMMAND
-        ${PYTHON_TEST_COMMAND} -m pytest --junitxml=tests/test_noise_clamper.xml
-        ${COV_OPTION} tests/unit/utils/metrics/test_noise_clamper.py ${WORKING_DIR_OPTION}
-)
-
-add_test(
     NAME test_benchmark_base
     COMMAND
         ${PYTHON_TEST_COMMAND} -m pytest --junitxml=tests/test_benchmark_base.xml
@@ -608,6 +603,104 @@ add_test(
         ${PYTHON_TEST_COMMAND} -m pytest
         --junitxml=tests/test_rocprofv3_avail_interface.xml ${COV_OPTION}
         tests/unit/utils/test_rocprofv3_avail_interface.py ${WORKING_DIR_OPTION}
+)
+
+# ML API tracing unit tests
+
+add_test(
+    NAME test_ml_api_tracing_definitions
+    COMMAND
+        ${PYTHON_TEST_COMMAND} -m pytest
+        --junitxml=tests/test_ml_api_tracing_definitions.xml ${COV_OPTION}
+        tests/unit/ml_api_tracing/analyze/test_definitions.py ${WORKING_DIR_OPTION}
+)
+
+add_test(
+    NAME test_ml_api_tracing_operator_patterns
+    COMMAND
+        ${PYTHON_TEST_COMMAND} -m pytest
+        --junitxml=tests/test_ml_api_tracing_operator_patterns.xml ${COV_OPTION}
+        tests/unit/ml_api_tracing/analyze/test_operator_patterns.py ${WORKING_DIR_OPTION}
+)
+
+add_test(
+    NAME test_ml_api_tracing_trace_selection
+    COMMAND
+        ${PYTHON_TEST_COMMAND} -m pytest
+        --junitxml=tests/test_ml_api_tracing_trace_selection.xml ${COV_OPTION}
+        tests/unit/ml_api_tracing/profiling/test_trace_selection.py ${WORKING_DIR_OPTION}
+)
+
+add_test(
+    NAME test_ml_api_tracing_marker_format
+    COMMAND
+        ${PYTHON_TEST_COMMAND} -m pytest
+        --junitxml=tests/test_ml_api_tracing_marker_format.xml ${COV_OPTION}
+        tests/unit/ml_api_tracing/test_marker_format.py ${WORKING_DIR_OPTION}
+)
+
+add_test(
+    NAME test_ml_api_tracing_errors
+    COMMAND
+        ${PYTHON_TEST_COMMAND} -m pytest --junitxml=tests/test_ml_api_tracing_errors.xml
+        ${COV_OPTION} tests/unit/ml_api_tracing/analyze/test_errors.py
+        ${WORKING_DIR_OPTION}
+)
+
+add_test(
+    NAME test_ml_api_tracing_trace_csv
+    COMMAND
+        ${PYTHON_TEST_COMMAND} -m pytest
+        --junitxml=tests/test_ml_api_tracing_trace_csv.xml ${COV_OPTION}
+        tests/unit/ml_api_tracing/analyze/test_trace_csv.py ${WORKING_DIR_OPTION}
+)
+
+add_test(
+    NAME test_ml_api_tracing_pass_matching
+    COMMAND
+        ${PYTHON_TEST_COMMAND} -m pytest
+        --junitxml=tests/test_ml_api_tracing_pass_matching.xml ${COV_OPTION}
+        tests/unit/ml_api_tracing/analyze/test_pass_matching.py ${WORKING_DIR_OPTION}
+)
+
+add_test(
+    NAME test_ml_api_tracing_call_tree
+    COMMAND
+        ${PYTHON_TEST_COMMAND} -m pytest
+        --junitxml=tests/test_ml_api_tracing_call_tree.xml ${COV_OPTION}
+        tests/unit/ml_api_tracing/analyze/test_call_tree.py ${WORKING_DIR_OPTION}
+)
+
+add_test(
+    NAME test_ml_api_tracing_call_tree_walk
+    COMMAND
+        ${PYTHON_TEST_COMMAND} -m pytest
+        --junitxml=tests/test_ml_api_tracing_call_tree_walk.xml ${COV_OPTION}
+        tests/unit/ml_api_tracing/analyze/test_call_tree_walk.py ${WORKING_DIR_OPTION}
+)
+
+add_test(
+    NAME test_ml_api_tracing_output
+    COMMAND
+        ${PYTHON_TEST_COMMAND} -m pytest --junitxml=tests/test_ml_api_tracing_output.xml
+        ${COV_OPTION} tests/unit/ml_api_tracing/analyze/test_output.py
+        ${WORKING_DIR_OPTION}
+)
+
+add_test(
+    NAME test_ml_api_tracing_selection
+    COMMAND
+        ${PYTHON_TEST_COMMAND} -m pytest
+        --junitxml=tests/test_ml_api_tracing_selection.xml ${COV_OPTION}
+        tests/unit/ml_api_tracing/analyze/test_selection.py ${WORKING_DIR_OPTION}
+)
+
+add_test(
+    NAME test_ml_api_tracing_orchestrator
+    COMMAND
+        ${PYTHON_TEST_COMMAND} -m pytest
+        --junitxml=tests/test_ml_api_tracing_orchestrator.xml ${COV_OPTION}
+        tests/unit/ml_api_tracing/analyze/test_orchestrator.py ${WORKING_DIR_OPTION}
 )
 
 # Memory chart tests — no GPU required
@@ -715,6 +808,22 @@ add_test(
         ${WORKING_DIR_OPTION}
 )
 
+add_test(
+    NAME test_per_source_line_export
+    COMMAND
+        ${PYTHON_TEST_COMMAND} -m pytest --junitxml=tests/test_per_source_line_export.xml
+        ${COV_OPTION} tests/unit/pc_sampling/test_per_source_line_export.py
+        ${WORKING_DIR_OPTION}
+)
+
+add_test(
+    NAME test_pc_sampling_csv_export
+    COMMAND
+        ${PYTHON_TEST_COMMAND} -m pytest --junitxml=tests/test_pc_sampling_csv_export.xml
+        ${COV_OPTION} tests/unit/pc_sampling/test_pc_sampling_csv_export.py
+        ${WORKING_DIR_OPTION}
+)
+
 # -----------------------------------
 # Metrics unit tests
 # -----------------------------------
@@ -750,11 +859,105 @@ add_test(
 )
 
 add_test(
+    NAME test_allocator
+    COMMAND
+        ${PYTHON_TEST_COMMAND} -m pytest --junitxml=tests/test_allocator.xml ${COV_OPTION}
+        tests/unit/utils/counters/test_allocator.py ${WORKING_DIR_OPTION}
+)
+
+add_test(
+    NAME test_counter_file
+    COMMAND
+        ${PYTHON_TEST_COMMAND} -m pytest --junitxml=tests/test_counter_file.xml
+        ${COV_OPTION} tests/unit/utils/counters/test_counter_file.py ${WORKING_DIR_OPTION}
+)
+
+add_test(
     NAME test_utils_counter_defs
     COMMAND
         ${PYTHON_TEST_COMMAND} -m pytest --junitxml=tests/test_utils_counter_defs.xml
         ${COV_OPTION} tests/unit/utils/test_utils_counter_defs.py ${WORKING_DIR_OPTION}
 )
+
+add_test(
+    NAME test_metric_library_loader
+    COMMAND
+        ${PYTHON_TEST_COMMAND} -m pytest --junitxml=tests/test_metric_library_loader.xml
+        ${COV_OPTION} tests/unit/rocprof_compute_soc/metric_library/test_loader.py
+        ${WORKING_DIR_OPTION}
+)
+
+# Tests of tools/ scripts. An install tree has no tools/.
+if(NOT TEST_FROM_INSTALL)
+    add_test(
+        NAME test_counter_grouping_inspector
+        COMMAND
+            ${PYTHON_TEST_COMMAND} -m pytest
+            --junitxml=tests/test_counter_grouping_inspector.xml ${COV_OPTION}
+            tools/test_counter_grouping_inspector.py ${WORKING_DIR_OPTION}
+    )
+
+    add_test(
+        NAME test_format_yaml
+        COMMAND
+            ${PYTHON_TEST_COMMAND} -m pytest --junitxml=tests/test_format_yaml.xml
+            ${COV_OPTION} tools/test_format_yaml.py ${WORKING_DIR_OPTION}
+    )
+
+    add_test(
+        NAME test_generate_metric_health_report
+        COMMAND
+            ${PYTHON_TEST_COMMAND} -m pytest
+            --junitxml=tests/test_generate_metric_health_report.xml ${COV_OPTION}
+            tools/test_generate_metric_health_report.py ${WORKING_DIR_OPTION}
+    )
+
+    add_test(
+        NAME test_instruction_pipeline_generator
+        COMMAND
+            ${PYTHON_TEST_COMMAND} -m pytest
+            --junitxml=tests/test_instruction_pipeline_generator.xml ${COV_OPTION}
+            tools/test_instruction_pipeline_generator.py ${WORKING_DIR_OPTION}
+    )
+
+    add_test(
+        NAME test_memory_chart_layout_format
+        COMMAND
+            ${PYTHON_TEST_COMMAND} -m pytest
+            --junitxml=tests/test_memory_chart_layout_format.xml ${COV_OPTION}
+            tools/test_memory_chart_layout_format.py ${WORKING_DIR_OPTION}
+    )
+
+    add_test(
+        NAME test_memory_chart_preview
+        COMMAND
+            ${PYTHON_TEST_COMMAND} -m pytest
+            --junitxml=tests/test_memory_chart_preview.xml ${COV_OPTION}
+            tools/test_memory_chart_preview.py ${WORKING_DIR_OPTION}
+    )
+
+    add_test(
+        NAME test_metric_library_sync
+        COMMAND
+            ${PYTHON_TEST_COMMAND} -m pytest --junitxml=tests/test_metric_library_sync.xml
+            ${COV_OPTION} tools/test_metric_library_sync.py ${WORKING_DIR_OPTION}
+    )
+
+    add_test(
+        NAME test_schema_visualizer
+        COMMAND
+            ${PYTHON_TEST_COMMAND} -m pytest --junitxml=tests/test_schema_visualizer.xml
+            ${COV_OPTION} tools/test_schema_visualizer.py ${WORKING_DIR_OPTION}
+    )
+
+    add_test(
+        NAME test_validate_metric_library
+        COMMAND
+            ${PYTHON_TEST_COMMAND} -m pytest
+            --junitxml=tests/test_validate_metric_library.xml ${COV_OPTION}
+            tools/test_validate_metric_library.py ${WORKING_DIR_OPTION}
+    )
+endif()
 
 add_test(
     NAME test_parser
@@ -906,27 +1109,63 @@ add_test(
 )
 
 add_test(
-    NAME test_inject_roctx_package
-    COMMAND
-        ${PYTHON_TEST_COMMAND} -m pytest --junitxml=tests/test_inject_roctx_package.xml
-        ${COV_OPTION} tests/unit/utils/inject_roctx/test_inject_roctx_package.py
-        ${WORKING_DIR_OPTION}
-)
-
-add_test(
-    NAME test_inject_roctx_torch_trace_collector
+    NAME test_ml_api_tracing_inject_roctx_installer
     COMMAND
         ${PYTHON_TEST_COMMAND} -m pytest
-        --junitxml=tests/test_inject_roctx_torch_trace_collector.xml ${COV_OPTION}
-        tests/unit/utils/inject_roctx/_backends/test_torch_trace_collector.py
+        --junitxml=tests/test_ml_api_tracing_inject_roctx_installer.xml ${COV_OPTION}
+        tests/unit/ml_api_tracing/inject_roctx/test_installer.py ${WORKING_DIR_OPTION}
+)
+
+add_test(
+    NAME test_ml_api_tracing_inject_roctx_marker_ranges
+    COMMAND
+        ${PYTHON_TEST_COMMAND} -m pytest
+        --junitxml=tests/test_ml_api_tracing_inject_roctx_marker_ranges.xml ${COV_OPTION}
+        tests/unit/ml_api_tracing/inject_roctx/test_marker_ranges.py ${WORKING_DIR_OPTION}
+)
+
+add_test(
+    NAME test_ml_api_tracing_inject_roctx_launch
+    COMMAND
+        ${PYTHON_TEST_COMMAND} -m pytest
+        --junitxml=tests/test_ml_api_tracing_inject_roctx_launch.xml ${COV_OPTION}
+        tests/unit/ml_api_tracing/inject_roctx/test_launch.py ${WORKING_DIR_OPTION}
+)
+
+add_test(
+    NAME test_ml_api_tracing_inject_roctx_triton
+    COMMAND
+        ${PYTHON_TEST_COMMAND} -m pytest
+        --junitxml=tests/test_ml_api_tracing_inject_roctx_triton.xml ${COV_OPTION}
+        tests/unit/ml_api_tracing/inject_roctx/backends/test_triton.py
         ${WORKING_DIR_OPTION}
 )
 
 add_test(
-    NAME test_inject_roctx_torch
+    NAME test_ml_api_tracing_inject_roctx_jax
     COMMAND
-        ${PYTHON_TEST_COMMAND} -m pytest --junitxml=tests/test_inject_roctx_torch.xml
-        ${COV_OPTION} tests/unit/utils/inject_roctx/test_torch.py ${WORKING_DIR_OPTION}
+        ${PYTHON_TEST_COMMAND} -m pytest
+        --junitxml=tests/test_ml_api_tracing_inject_roctx_jax.xml ${COV_OPTION}
+        tests/unit/ml_api_tracing/inject_roctx/backends/test_jax.py ${WORKING_DIR_OPTION}
+)
+
+add_test(
+    NAME test_ml_api_tracing_inject_roctx_torch
+    COMMAND
+        ${PYTHON_TEST_COMMAND} -m pytest
+        --junitxml=tests/test_ml_api_tracing_inject_roctx_torch.xml ${COV_OPTION}
+        tests/unit/ml_api_tracing/inject_roctx/backends/test_torch.py
+        ${WORKING_DIR_OPTION}
+)
+
+add_test(
+    NAME test_ml_api_tracing_inject_roctx_torch_trace_collector
+    COMMAND
+        ${PYTHON_TEST_COMMAND} -m pytest
+        --junitxml=tests/test_ml_api_tracing_inject_roctx_torch_trace_collector.xml
+        ${COV_OPTION}
+        tests/unit/ml_api_tracing/inject_roctx/backends/test_torch_trace_collector.py
+        ${WORKING_DIR_OPTION}
 )
 
 add_test(
@@ -977,6 +1216,33 @@ add_test(
         ${PYTHON_TEST_COMMAND} -m pytest --junitxml=tests/test_profiler_base.xml
         ${COV_OPTION} tests/unit/rocprof_compute_profile/test_profiler_base.py
         ${WORKING_DIR_OPTION}
+)
+
+add_test(
+    NAME test_ml_api_tracing_profiling_orchestrator
+    COMMAND
+        ${PYTHON_TEST_COMMAND} -m pytest
+        --junitxml=tests/test_ml_api_tracing_profiling_orchestrator.xml ${COV_OPTION}
+        tests/unit/ml_api_tracing/profiling/test_orchestrator.py ${WORKING_DIR_OPTION}
+)
+
+add_test(
+    NAME test_ml_api_tracing_profiling_storage
+    COMMAND
+        ${PYTHON_TEST_COMMAND} -m pytest
+        --junitxml=tests/test_ml_api_tracing_profiling_storage.xml ${COV_OPTION}
+        tests/unit/ml_api_tracing/profiling/test_storage.py ${WORKING_DIR_OPTION}
+)
+
+# -----------------------------------
+# rocprof_compute_base unit tests
+# -----------------------------------
+
+add_test(
+    NAME test_rocprof_compute_base
+    COMMAND
+        ${PYTHON_TEST_COMMAND} -m pytest --junitxml=tests/test_rocprof_compute_base.xml
+        ${COV_OPTION} tests/unit/test_rocprof_compute_base.py ${WORKING_DIR_OPTION}
 )
 
 # -----------------------------------
@@ -1104,7 +1370,10 @@ if(${ENABLE_COVERAGE})
         test_expression
         test_evaluation_pipeline
         test_metric_evaluator
+        test_allocator
+        test_counter_file
         test_utils_counter_defs
+        test_metric_library_loader
         test_parser
         test_argparser
         test_L1_cache_counters
@@ -1114,10 +1383,21 @@ if(${ENABLE_COVERAGE})
         test_mi_gpu_spec
         test_utils_common
         test_utils_analysis
+        test_ml_api_tracing_marker_format
+        test_ml_api_tracing_definitions
+        test_ml_api_tracing_operator_patterns
+        test_ml_api_tracing_trace_selection
+        test_ml_api_tracing_errors
+        test_ml_api_tracing_trace_csv
+        test_ml_api_tracing_pass_matching
+        test_ml_api_tracing_call_tree
+        test_ml_api_tracing_call_tree_walk
+        test_ml_api_tracing_output
+        test_ml_api_tracing_selection
+        test_ml_api_tracing_orchestrator
         test_utils_profile
         test_common
         test_amdsmi_interface
-        test_noise_clamper
         test_benchmark_base
         test_analysis_cli
         test_pattern_matching
@@ -1138,11 +1418,18 @@ if(${ENABLE_COVERAGE})
         test_rocpd_data
         test_profile_torch_trace
         test_profile_triton_trace
+        test_profile_jax_trace
         test_profile_ml_api_trace
         test_torch_trace_coverage
-        test_inject_roctx_package
-        test_inject_roctx_torch
-        test_inject_roctx_torch_trace_collector
+        test_ml_api_tracing_inject_roctx_installer
+        test_ml_api_tracing_inject_roctx_marker_ranges
+        test_ml_api_tracing_inject_roctx_launch
+        test_ml_api_tracing_inject_roctx_triton
+        test_ml_api_tracing_inject_roctx_jax
+        test_ml_api_tracing_inject_roctx_torch
+        test_ml_api_tracing_inject_roctx_torch_trace_collector
+        test_ml_api_tracing_profiling_orchestrator
+        test_ml_api_tracing_profiling_storage
         test_inject_roctx_torch_gpu
         test_analysis_db
         test_analysis_base
@@ -1153,10 +1440,13 @@ if(${ENABLE_COVERAGE})
         test_pc_sampling_analyze_cli
         test_pc_sampling_profile
         test_per_kernel_isa_export
+        test_per_source_line_export
+        test_pc_sampling_csv_export
         test_metrics_common
         test_metric_validation
         test_native_tool_finder
         test_profiler_base
+        test_rocprof_compute_base
         test_rocprofv3_avail_interface
         test_soc_base
         test_tty
@@ -1276,6 +1566,12 @@ install(
 # src/membw_analysis
 install(
     DIRECTORY src/membw_analysis
+    DESTINATION ${CMAKE_INSTALL_LIBEXECDIR}/${PROJECT_NAME}
+    COMPONENT main
+    PATTERN "__pycache__" EXCLUDE
+)
+install(
+    DIRECTORY src/ml_api_tracing
     DESTINATION ${CMAKE_INSTALL_LIBEXECDIR}/${PROJECT_NAME}
     COMPONENT main
     PATTERN "__pycache__" EXCLUDE

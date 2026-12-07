@@ -50,7 +50,7 @@ uint64_t reference(int exponent, unsigned selector, unsigned mode, unsigned gues
     omod = 0;
   }
   if (omod) {
-    if (gfx12 && std::fpclassify(value) == FP_SUBNORMAL) {
+    if (std::fpclassify(value) == FP_SUBNORMAL) {
       value = 0;
     }
     value = static_cast<double>(
@@ -70,15 +70,19 @@ uint64_t reference(int exponent, unsigned selector, unsigned mode, unsigned gues
 
 // Check TRIG_PREOP results across selectors, gfx policies, and aliases for the supplied entry
 // point.
-template <int Lanes, bool Gfx12, typename Call> void check_preop(Call call) {
+template <int Lanes, bool Gfx12, typename Call>
+void check_preop_inputs(Call call, bool high_banks) {
   Registers<5, Lanes> input;
   std::minstd_rand random;
+  // The broad sweep reaches all 32 selectors with distinct Wave64 halves.
+  // The high-bank pass preserves the original Wave32 exponents and rotates
+  // the upper half's selectors, keeping nonzero results that expose bank reuse.
   for (int lane = 0; lane < Lanes; ++lane) {
-    int sample = lane % 32;
     input.v[0][lane] = random_word(random);
-    input.v[1][lane] =
-        (uint32_t((1023 + sample * 33) % 2048) << 20) | (random_word(random) & 0x800fffffU);
-    input.v[2][lane] = uint32_t(sample % 7) | 0xdeadbee0U;
+    input.v[1][lane] = (uint32_t((1023 + (high_banks ? lane % 32 : lane) * 33) % 2048) << 20) |
+                       (random_word(random) & 0x800fffffU);
+    input.v[2][lane] =
+        uint32_t(high_banks ? (lane % 32 + lane / 32) % 7 : (lane * 7 + 3) % 32) | 0xdeadbee0U;
   }
   for (auto cpu : supported_cpu_levels()) {
     for (auto semantics : semantics_modes()) {
@@ -90,7 +94,7 @@ template <int Lanes, bool Gfx12, typename Call> void check_preop(Call call) {
               (scenario & 1 ? RJ_ARITH_ALU_ABS_A : 0) | (scenario & 2 ? RJ_ARITH_ALU_NEG_A : 0) |
               (uint64_t((scenario >> 2) & 3) << 6) | (scenario & 16 ? RJ_ARITH_ALU_CLAMP : 0);
           uint32_t status = 0x80000000U;
-          int wanted = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL
+          int wanted = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
                            ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
                            : RJ_ARITH_SUCCESS;
           ASSERT_EQ(
@@ -129,6 +133,14 @@ template <int Lanes, bool Gfx12, typename Call> void check_preop(Call call) {
       },
       RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_OMOD_HALF | RJ_ARITH_ALU_CLAMP);
 }
+
+// Keep the all-selector sweep and a nonzero high-bank pass: shared-bank bugs
+// must not hide behind zero results in the out-of-table selector cases.
+template <int Lanes, bool Gfx12, typename Call> void check_preop(Call call) {
+  check_preop_inputs<Lanes, Gfx12>(call, false);
+  check_preop_inputs<Lanes, Gfx12>(call, true);
+}
+
 } // namespace
 
 // Check TRIG_PREOP results across selectors, gfx policies, and aliases.
@@ -161,7 +173,7 @@ TEST(TrigPreop, TableTailAndOutputFlushing) {
       uint32_t status = 0;
       hi[0] = 0x7b012345;
       selector[0] = 5;
-      const auto flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS;
+      const auto flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
       ASSERT_EQ(call(flags, 1, 0, d, a, b, &status), 0);
       EXPECT_EQ((uint64_t(dhi[0]) << 32) | dlo[0], 0x0000180cc1180000ULL);
       hi[0] = 0x00012345;
@@ -174,6 +186,49 @@ TEST(TrigPreop, TableTailAndOutputFlushing) {
       for (auto mode : {RJ_ARITH_ALU_OMOD_2, RJ_ARITH_ALU_OMOD_4, RJ_ARITH_ALU_OMOD_HALF}) {
         ASSERT_EQ(call(flags | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS, 1, mode, d, a, b, &status), 0);
         EXPECT_EQ((uint64_t(dhi[0]) << 32) | dlo[0], 0ULL);
+      }
+    }
+  }
+}
+
+// gfx1100 IEEE=0 capture (hw1100-noieee, MODE 0x00/0x50/0x800000): mul:2/mul:4 flush the
+// subnormal table tail before scaling, as gfx1201 does; scaling it first gives 0x19e839cfbc5294.
+TEST(TrigPreop, OmodFlushesSubnormalTableValueBeforeScaling) {
+  const struct {
+    uint64_t a;
+    uint32_t selector;
+    uint64_t omod;
+  } cases[] = {{0x68b6bd57cfd4edafULL, 0x2c808, RJ_ARITH_ALU_OMOD_2},
+               {0xdb611d249dc9626bULL, 0x864c654c, RJ_ARITH_ALU_OMOD_2},
+               {0x4790569f07e532c1ULL, 0xdc49732, RJ_ARITH_ALU_OMOD_4},
+               {0x5ec2448f9d586cc9ULL, 0x1e648b, RJ_ARITH_ALU_OMOD_4}};
+  for (auto cpu : supported_cpu_levels()) {
+    for (uint64_t input_flush : {uint64_t(0), RJ_ARITH_FP_FLUSH_INPUT_DENORMALS}) {
+      for (const auto &sample : cases) {
+        Registers<3, 64> r;
+        for (int lane = 0; lane < 64; ++lane) {
+          r.v[0][lane] = uint32_t(sample.a);
+          r.v[1][lane] = uint32_t(sample.a >> 32);
+          r.v[2][lane] = sample.selector;
+        }
+        const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT |
+                               RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | input_flush;
+        for (int call = 0; call < 3; ++call) {
+          SCOPED_TRACE(::testing::Message()
+                       << cpu << '/' << input_flush << '/' << call << '/' << std::hex << sample.a);
+          uint32_t lo[64], hi[64];
+          uint32_t *d[] = {lo, hi};
+          const uint32_t *a[] = {r.v[0], r.v[1]}, *b[] = {r.v[2]};
+          ASSERT_EQ(
+              call == 0 ? rj_arith_v_trig_preop_f64_w32(flags, ~0U, sample.omod, d, a, b, nullptr)
+              : call == 1
+                  ? rj_arith_v_trig_preop_f64_w64(flags, ~0ULL, sample.omod, d, a, b, nullptr)
+                  : rj_arith_v_trig_preop_f64_w32_gfx12(flags, ~0U, sample.omod, d, a, b, nullptr),
+              RJ_ARITH_SUCCESS);
+          for (int lane = 0; lane < (call == 1 ? 64 : 32); ++lane) {
+            EXPECT_EQ((uint64_t(hi[lane]) << 32) | lo[lane], 0ULL) << lane;
+          }
+        }
       }
     }
   }

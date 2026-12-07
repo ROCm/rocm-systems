@@ -1152,9 +1152,10 @@ void Vp9VideoParser::LoopFilterFrameInit(Vp9UncompressedHeader *p_uncomp_header)
             }
             lvl_seg = std::clamp(lvl_seg, 0, VP9_MAX_LOOP_FILTER);
         }
-        if (p_uncomp_header->loop_filter_params.loop_filter_delta_update == 0) {
-            memset(lvl_lookup_[seg_id], lvl_seg, VP9_MAX_REF_FRAMES * MAX_MODE_LF_DELTAS * sizeof(uint8_t));
-        }
+        // 8.8.1 leaves lvl_lookup_[seg_id][kVp9IntraFrame][1] unwritten when the deltas are
+        // enabled, and the whole table is copied into the segment parameters, so seed every
+        // entry here rather than ship one the previous frame left behind.
+        memset(lvl_lookup_[seg_id], lvl_seg, VP9_MAX_REF_FRAMES * MAX_MODE_LF_DELTAS * sizeof(uint8_t));
         if (p_uncomp_header->loop_filter_params.loop_filter_delta_enabled) {
             // The deltas are signed and the defaults alone include -1. Left shifting a
             // negative value is undefined, so scale by the equivalent multiplier instead.
