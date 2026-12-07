@@ -757,8 +757,13 @@ hsa_status_t KfdDriver::MapHostMemory(const core::DriverMemoryHandle& handle, ui
   HsaMemoryObjectHandle memhandle = reinterpret_cast<HsaMemoryObjectHandle>(handle.handle);
   switch (HSAKMT_CALL(hsaKmtMemoryCpuMapToVa(memhandle, va, static_cast<HSAuint64>(offset),
                                              static_cast<HSAuint64>(size)))) {
-    case HSAKMT_STATUS_SUCCESS:
-      return ProtectHostMemory(handle, va, size, perms);
+    case HSAKMT_STATUS_SUCCESS: {
+      hsa_status_t status = ProtectHostMemory(handle, va, size, perms);
+      /* The caller treats a failure here as "never mapped", so drop the view and its pin now;
+         nothing downstream tracks it. */
+      if (status != HSA_STATUS_SUCCESS) UnmapHostMemory(handle, va, size);
+      return status;
+    }
     case HSAKMT_STATUS_NOT_IMPLEMENTED:
       return core::Driver::MapHostMemory(handle, node_id, va, offset, size, perms);
     /* Granting access the driver cannot back would SIGSEGV on first touch. */
@@ -807,9 +812,10 @@ hsa_status_t KfdDriver::UnmapHostMemory(const core::DriverMemoryHandle& handle, 
 }
 
 /* WDDM decides CPU mappability when the allocation is created, so a device-local handle has to
-   be rebuilt before the host can be granted access to it. */
+   be rebuilt before the host can be granted access to it. Native Windows delivers no CPU view at
+   all, so rebuilding there would only precede a guaranteed failure: WSL only. */
 bool KfdDriver::HostGrantRequiresHostAccessibleAlloc() const {
-  return core::Runtime::runtime_singleton_->thunkLoader()->IsDXG();
+  return core::Runtime::runtime_singleton_->thunkLoader()->IsWslDxg();
 }
 
 /* WDDM has no DRM render node: nothing to mmap, and no kfd_peerdirect to park a mapping for. */

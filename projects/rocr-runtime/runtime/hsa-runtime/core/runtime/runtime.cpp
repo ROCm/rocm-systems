@@ -4768,6 +4768,8 @@ hsa_status_t Runtime::MappedHandleAllowedAgent::EnableAccess(hsa_access_permissi
     hsa_status_t status = targetAgent->driver().Map(driver_handle, va, mappedHandle->offset, size,
                                                     perms, targetAgent->node_id());
     if (status != HSA_STATUS_SUCCESS) return status;
+    /* The GPU can reach the backing store now, so a later rebuild must carry its contents over. */
+    mappedHandle->mem_handle->ever_gpu_mapped = true;
   }
   permissions = perms;
   return HSA_STATUS_SUCCESS;
@@ -4885,6 +4887,34 @@ Runtime::MemoryHandle::~MemoryHandle() {
   }
 }
 
+Runtime::ScratchMapping::ScratchMapping(DriverMemoryHandle handle, Agent* agent, size_t size,
+                                        size_t alignment)
+    : agent(agent), size(size) {
+  HsaMemFlags memFlags = {};
+  memFlags.ui32.OnlyAddress = 1;
+  if (HSAKMT_CALL(hsaKmtAllocMemoryAlign(0, size, alignment, memFlags, &va)) !=
+      HSAKMT_STATUS_SUCCESS) {
+    va = nullptr;
+    return;
+  }
+
+  if (agent->driver().ImportMemoryHandle(*agent, &driver_handle, ShareType::DMABUF_FD, &handle) !=
+      HSA_STATUS_SUCCESS)
+    return;
+  imported = true;
+
+  if (agent->driver().Map(driver_handle, va, 0, size, HSA_ACCESS_PERMISSION_RW,
+                          agent->node_id()) != HSA_STATUS_SUCCESS)
+    return;
+  mapped = true;
+}
+
+Runtime::ScratchMapping::~ScratchMapping() {
+  if (mapped) agent->driver().Unmap(driver_handle, va, 0, size, agent->node_id());
+  if (imported) agent->driver().DestroyMemoryHandle(&driver_handle);
+  if (va != nullptr) HSAKMT_CALL(hsaKmtFreeMemory(va, size));
+}
+
 /* Where CPU mappability is fixed at creation, the handle cannot move: rebuild and copy forward. */
 hsa_status_t Runtime::MigrateHandleToHostAccess(MemoryHandle* memHandle) {
   if (memHandle->host_accessible) return HSA_STATUS_SUCCESS;
@@ -4895,6 +4925,10 @@ hsa_status_t Runtime::MigrateHandleToHostAccess(MemoryHandle* memHandle) {
     memHandle->host_accessible = true;
     return HSA_STATUS_SUCCESS;
   }
+
+  /* An exported handle survives in whoever imported it; swapping the backing store here would
+     leave them on the old one. Refuse rather than diverge. */
+  if (memHandle->exported) return HSA_STATUS_ERROR_INVALID_ALLOCATION;
 
   Agent* owner = memHandle->drmAgent();
   if (owner == nullptr || owner->device_type() != Agent::DeviceType::kAmdGpuDevice)
@@ -4919,66 +4953,122 @@ hsa_status_t Runtime::MigrateHandleToHostAccess(MemoryHandle* memHandle) {
     mappings.push_back(std::move(mapping));
   }
 
-  /* Nothing to preserve unless a GPU could already reach the contents. */
-  const Mapping* source = nullptr;
-  for (const Mapping& mapping : mappings) {
-    for (const Grant& grant : mapping.grants) {
-      if (grant.agent->device_type() == Agent::DeviceType::kAmdGpuDevice &&
-          grant.perm != HSA_ACCESS_PERMISSION_NONE) {
-        source = &mapping;
-        break;
-      }
-    }
-    if (source != nullptr) break;
-  }
+  const size_t size = memHandle->driver_handle.size;
+  const size_t alignment = region->GetPageSize();
 
+  /* Grants come and go, so a handle with none may still hold data; stage whenever a GPU has ever
+     reached it. The live mappings are no help as a source: they may cover part of the handle, or
+     sit on an agent that cannot run the copy, so map the whole thing privately instead. */
   DriverMemoryHandle staging = {};
   bool staged = false;
   MAKE_SCOPE_GUARD([&]() {
     if (staged) region->Free(staging);
   });
 
-  if (source != nullptr) {
-    size_t stagingSize = source->mappedHandle->size;
+  if (memHandle->ever_gpu_mapped) {
+    size_t stagingSize = size;  // Allocate() takes size by reference and may round it up.
     hsa_status_t status =
         region->Allocate(stagingSize, MemoryRegion::AllocateNoFlags, 0, &staging);
     if (status != HSA_STATUS_SUCCESS) return status;
     staged = true;
-    status = owner->DmaCopy(staging.vaddr, source->va, source->mappedHandle->size);
+
+    /* Importing needs an fd, and a locally created handle keeps none. */
+    DriverMemoryHandle importable = memHandle->driver_handle;
+    bool created_fd = false;
+    if (importable.dmabuf_fd == -1) {
+      status = owner->driver().ExportMemoryHandle(*owner, memHandle->driver_handle,
+                                                  ShareType::DMABUF_FD, &importable.dmabuf_fd);
+      if (status != HSA_STATUS_SUCCESS) return status;
+      created_fd = true;
+    }
+    MAKE_SCOPE_GUARD([&]() {
+      if (created_fd) os::DmaBufClose(&importable.dmabuf_fd);
+    });
+
+    ScratchMapping source(importable, owner, size, alignment);
+    if (!source.valid()) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+    status = owner->DmaCopy(staging.vaddr, source.va, size);
     if (status != HSA_STATUS_SUCCESS) return status;
   }
 
-  /* Build the replacement first, so a failure here leaves the handle exactly as it was. */
-  MemoryRegion::AllocateFlags newFlags = memHandle->alloc_flag | MemoryRegion::AllocateHostAccess;
-  size_t newSize = memHandle->driver_handle.size;
+  /* Build and fill the replacement before touching the handle, so everything up to the swap
+     below unwinds by simply returning. */
+  const MemoryRegion::AllocateFlags oldFlags = memHandle->alloc_flag;
+  const MemoryRegion::AllocateFlags newFlags = oldFlags | MemoryRegion::AllocateHostAccess;
   DriverMemoryHandle newHandle = {};
+  bool newHandleOwned = false;
+  bool newHandleShareable = false;
+  MAKE_SCOPE_GUARD([&]() {
+    if (!newHandleOwned) return;
+    if (newHandleShareable)
+      owner->driver().DestroyMemoryHandle(&newHandle);
+    else
+      region->Free(newHandle);
+  });
+
+  size_t newSize = size;
   hsa_status_t status = region->Allocate(newSize, newFlags, 0, &newHandle);
   if (status != HSA_STATUS_SUCCESS) return status;
+  newHandleOwned = true;
   uint64_t offset;
   status = owner->driver().CreateShareableHandle(&newHandle, *owner, &offset);
-  if (status != HSA_STATUS_SUCCESS) {
-    region->Free(newHandle);
-    return status;
+  if (status != HSA_STATUS_SUCCESS) return status;
+  newHandleShareable = true;
+
+  if (staged) {
+    DriverMemoryHandle importable = newHandle;
+    status = owner->driver().ExportMemoryHandle(*owner, newHandle, ShareType::DMABUF_FD,
+                                                &importable.dmabuf_fd);
+    if (status != HSA_STATUS_SUCCESS) return status;
+    MAKE_SCOPE_GUARD([&]() { os::DmaBufClose(&importable.dmabuf_fd); });
+
+    ScratchMapping dest(importable, owner, size, alignment);
+    if (!dest.valid()) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+    status = owner->DmaCopy(dest.va, staging.vaddr, size);
+    if (status != HSA_STATUS_SUCCESS) return status;
   }
 
-  /* Drop every grant: each holds an import of the old backing store, which is about to go. */
-  for (Mapping& mapping : mappings) {
-    for (auto it = mapping.mappedHandle->allowed_agents.begin();
-         it != mapping.mappedHandle->allowed_agents.end();) {
-      status = it->second.RemoveAccess();
-      if (status != HSA_STATUS_SUCCESS) {
-        region->Free(newHandle);
-        return status;
+  /* From here the handle itself changes. Until the commit below, unwind back onto the old
+     backing store, which is still intact. */
+  const DriverMemoryHandle oldHandle = memHandle->driver_handle;
+  bool committed = false;
+  auto dropGrants = [&]() {
+    for (Mapping& mapping : mappings) {
+      auto& agents = mapping.mappedHandle->allowed_agents;
+      for (auto it = agents.begin(); it != agents.end();) {
+        it->second.RemoveAccess();
+        it = agents.erase(it);
       }
-      it = mapping.mappedHandle->allowed_agents.erase(it);
     }
-  }
+  };
+  auto restoreGrants = [&]() {
+    for (Mapping& mapping : mappings) {
+      for (const Grant& grant : mapping.grants) {
+        auto it = mapping.mappedHandle->allowed_agents
+                      .emplace(std::piecewise_construct, std::forward_as_tuple(grant.agent),
+                               std::forward_as_tuple(mapping.mappedHandle, grant.agent, mapping.va,
+                                                     mapping.mappedHandle->size, grant.perm))
+                      .first;
+        if (it->second.EnableAccess(grant.perm) != HSA_STATUS_SUCCESS)
+          mapping.mappedHandle->allowed_agents.erase(it);
+      }
+    }
+  };
+  MAKE_SCOPE_GUARD([&]() {
+    if (committed) return;
+    dropGrants();
+    memHandle->driver_handle = oldHandle;
+    memHandle->alloc_flag = oldFlags;
+    memHandle->host_accessible = false;
+    restoreGrants();
+  });
 
-  DriverMemoryHandle oldHandle = memHandle->driver_handle;
+  /* Drop every grant: each holds an import of the old backing store. */
+  dropGrants();
+
   memHandle->driver_handle = newHandle;
   memHandle->alloc_flag = newFlags;
   memHandle->host_accessible = true;
-  owner->driver().DestroyMemoryHandle(&oldHandle);
 
   /* Re-granting imports the handle, so the replacement needs an fd for the duration. */
   bool created_dmabuf_fd = false;
@@ -5009,10 +5099,11 @@ hsa_status_t Runtime::MigrateHandleToHostAccess(MemoryHandle* memHandle) {
     }
   }
 
-  if (staged) {
-    status = owner->DmaCopy(source->va, staging.vaddr, source->mappedHandle->size);
-    if (status != HSA_STATUS_SUCCESS) return status;
-  }
+  /* Everything the old backing store held has moved; only now is it safe to release. */
+  committed = true;
+  newHandleOwned = false;
+  DriverMemoryHandle retired = oldHandle;
+  owner->driver().DestroyMemoryHandle(&retired);
 
   return HSA_STATUS_SUCCESS;
 }
@@ -5272,8 +5363,11 @@ hsa_status_t Runtime::VMemoryExportShareableHandle(int* dmabuf_fd,
     }
   }
 
-  return agentOwner->driver().ExportMemoryHandle(*agentOwner, memoryHandle->driver_handle,
-                                                 ShareType::DMABUF_FD, dmabuf_fd);
+  hsa_status_t status = agentOwner->driver().ExportMemoryHandle(
+      *agentOwner, memoryHandle->driver_handle, ShareType::DMABUF_FD, dmabuf_fd);
+  /* The importer holds the backing store directly, so it can no longer be swapped. */
+  if (status == HSA_STATUS_SUCCESS) memoryHandle->exported = true;
+  return status;
 }
 
 /* Map a driver-reported placement onto a region ROCr can name. Returns nullptr
@@ -5340,8 +5434,11 @@ hsa_status_t Runtime::VMemoryExportFabricHandle(hsa_fabric_handle_t* fabric_hand
     return status;
   }
 
-  return agentOwner->driver().ExportMemoryHandle(*agentOwner, memoryHandle->driver_handle,
-                                                 ShareType::FABRIC_HANDLE, fabric_handle);
+  status = agentOwner->driver().ExportMemoryHandle(*agentOwner, memoryHandle->driver_handle,
+                                                   ShareType::FABRIC_HANDLE, fabric_handle);
+  /* The importer holds the backing store directly, so it can no longer be swapped. */
+  if (status == HSA_STATUS_SUCCESS) memoryHandle->exported = true;
+  return status;
 }
 
 hsa_status_t Runtime::VMemoryImportFabricHandle(hsa_fabric_handle_t fabric_handle,

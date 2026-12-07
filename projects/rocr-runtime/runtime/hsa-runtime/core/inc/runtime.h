@@ -1143,6 +1143,10 @@ class Runtime {
     core::Agent* drm_owner;  // Gpu agent used for import of host memory, NULL for device
                              // memory/imported handles
     bool host_accessible;    // Backing store needs nothing further for the CPU to map it
+    // A GPU grant existed at some point, so the backing store may hold data worth preserving.
+    bool ever_gpu_mapped = false;
+    // Handed out as a dmabuf/fabric handle, so the backing store cannot be swapped under it.
+    bool exported = false;
   };
   // hsa_amd_vmem_alloc_handle_t (MemoryHandle*) to MemoryHandle mapping. Owns MemoryHandle
   // lifetime. Uniqueness is guaranteed by the runtime, independent of any driver-supplied
@@ -1188,6 +1192,24 @@ class Runtime {
     std::map<Agent*, MappedHandleAllowedAgent> allowed_agents;
   };
   std::map<const void*, MappedHandle> mapped_handle_map_;  // Indexed by VA
+
+  /* A private, full-size, read-write mapping of a backing store on one GPU agent. Used to stage
+     contents across a swap; never registered in mapped_handle_map_. */
+  struct ScratchMapping {
+    ScratchMapping(DriverMemoryHandle handle, Agent* agent, size_t size, size_t alignment);
+    ~ScratchMapping();
+    ScratchMapping(const ScratchMapping&) = delete;
+    ScratchMapping& operator=(const ScratchMapping&) = delete;
+
+    __forceinline bool valid() const { return mapped; }
+
+    Agent* agent;
+    size_t size;
+    void* va = nullptr;
+    DriverMemoryHandle driver_handle = {};
+    bool imported = false;
+    bool mapped = false;
+  };
 
   AddressHandle* VMemoryFindReservedAddressHandle(const void* va);
   void MarkReservedAddressSvm(const void* ptr, size_t size);
