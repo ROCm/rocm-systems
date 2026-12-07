@@ -1797,6 +1797,44 @@ mod tests {
     }
 
     #[test]
+    fn missing_topology_is_empty_but_malformed_discovery_is_an_error() {
+        let fixture = Fixture::new();
+        let (root, drm) = fixture.roots();
+        let generation = fixture.0.join("topology/generation_id");
+        let id = [1, 0, 0, 0, 42, 0, 0, 0, 123, 0, 0, 0, 0, 0, 0, 0];
+        std::fs::remove_file(&generation).unwrap();
+        let mut visits = 0;
+        enumerate(&root, &drm, &mut |_| {
+            visits += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(visits, 0);
+        assert!(probe_endpoint(&root, &drm, id).unwrap().is_none());
+
+        std::fs::write(&generation, "invalid").unwrap();
+        assert_eq!(
+            enumerate(&root, &drm, &mut |_| Ok(())).unwrap_err().kind(),
+            ErrorKind::InvalidData
+        );
+        assert_eq!(
+            probe_endpoint(&root, &drm, id).unwrap_err().kind(),
+            ErrorKind::InvalidData
+        );
+
+        std::fs::write(&generation, "2").unwrap();
+        let node = fixture.0.join("topology/nodes/1");
+        std::fs::write(node.join("gpu_id"), "53").unwrap();
+        assert!(probe_endpoint(&root, &drm, id).unwrap().is_none());
+        std::fs::remove_dir_all(&node).unwrap();
+        std::fs::write(&node, "1").unwrap();
+        assert_eq!(
+            probe_endpoint(&root, &drm, id).unwrap_err().kind(),
+            ErrorKind::InvalidData
+        );
+    }
+
+    #[test]
     fn probe_distinguishes_unknown_ids_from_incomplete_known_nodes() {
         const ID: [u8; 16] = [1, 0, 0, 0, 42, 0, 0, 0, 123, 0, 0, 0, 0, 0, 0, 0];
         let fixture = Fixture::new();
@@ -1949,6 +1987,41 @@ mod tests {
             second.activate(&endpoint).err().unwrap().kind(),
             ErrorKind::InvalidArgument
         );
+    }
+
+    #[test]
+    fn host_atomics_require_coherent_xgmi_and_both_widths_from_cpu_to_gpu() {
+        let fixture = Fixture::new();
+        let (root, _) = fixture.roots();
+        let nodes = fixture.0.join("topology/nodes");
+        for node in [0, 1] {
+            std::fs::create_dir_all(nodes.join(format!("{node}/io_links/0"))).unwrap();
+        }
+        std::fs::write(nodes.join("0/gpu_id"), "0").unwrap();
+        std::fs::write(nodes.join("0/properties"), "io_links_count 1").unwrap();
+        std::fs::write(
+            nodes.join("1/io_links/0/properties"),
+            "type 11\nnode_from 1\nnode_to 0\nflags 1\n",
+        )
+        .unwrap();
+        let links = node_memory_links(&root, 1, 42, 1, 0).unwrap();
+        for (kind, flags, expected) in [
+            (11, 1, true),
+            (11, 1 | 2, false), // Noncoherent.
+            (11, 1 | 4, false), // No 32-bit atomics.
+            (11, 1 | 8, false), // No 64-bit atomics.
+            (2, 1, false),      // PCIe, even with both widths.
+        ] {
+            std::fs::write(
+                nodes.join("0/io_links/0/properties"),
+                format!("type {kind}\nnode_from 0\nnode_to 1\nflags {flags}\n"),
+            )
+            .unwrap();
+            assert_eq!(
+                host_local_atomics(&root, 1, Some(&links)).unwrap(),
+                expected
+            );
+        }
     }
 
     #[test]
@@ -2172,7 +2245,7 @@ mod tests {
             (3, 2, 256, 8),
             (1, 1, 32, 10),
             (0, 1, 32, 9),
-            (2, 3, 8192, 5),
+            (2, 3, 8192, 7),
             (4, 2, 128, 13),
         ] {
             let directory = fixture.0.join(format!("topology/nodes/1/caches/{ordinal}"));
@@ -2205,6 +2278,7 @@ mod tests {
         assert!(!crate::device::gpu::is_compute_data_cache(&caches[2]));
         assert!(crate::device::gpu::is_compute_data_cache(&caches[3]));
         assert_eq!(caches[2].associations, CacheAssociations::CPU);
+        assert_eq!(caches[2].kind, CacheKind::Unified);
         assert_eq!(
             caches[4].associations,
             CacheAssociations::CPU | CacheAssociations::GPU_COMPUTE_UNIT

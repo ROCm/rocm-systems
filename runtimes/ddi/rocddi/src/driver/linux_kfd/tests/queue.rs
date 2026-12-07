@@ -190,6 +190,14 @@ enum RingBacking {
     Local,
 }
 
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+enum DeviceLoss {
+    #[default]
+    None,
+    AfterCreate,
+    Pending,
+}
+
 #[derive(Default)]
 struct State {
     next_handle: u64,
@@ -206,6 +214,7 @@ struct State {
     destroy_errno: VecDeque<i32>,
     free_errno: VecDeque<i32>,
     doorbell_map_errno: Option<i32>,
+    omit_doorbell_handle: bool,
     completed_on_map_error: u32,
     doorbell_unmap_errno: VecDeque<Option<i32>>,
     doorbell_maps: usize,
@@ -214,7 +223,7 @@ struct State {
     unmaps: Vec<(u64, u32)>,
     peer_map_errno: VecDeque<i32>,
     peer_unmap_errno: VecDeque<i32>,
-    lost: bool,
+    loss: DeviceLoss,
     expected_scratch: Option<QueueScratch>,
     expected_inactive_signal: Option<u64>,
     expected_error_event: Option<QueueErrorEvent>,
@@ -270,7 +279,7 @@ impl Fixture {
                 let mut state = observed.lock().unwrap();
                 match call {
                     connection::Call::Wait(args, event) if event.event_id == 19 => {
-                        if state.lost {
+                        if state.loss == DeviceLoss::Pending {
                             event.payload[0] = 42;
                             event.payload[1] = 1;
                             args.result = uapi::WAIT_COMPLETE;
@@ -282,7 +291,7 @@ impl Fixture {
                         args.result = uapi::WAIT_TIMEOUT;
                     }
                     connection::Call::ResetEvent(args) if args.event_id == 19 => {
-                        state.lost = false;
+                        state.loss = DeviceLoss::None;
                     }
                     connection::Call::DestroyEvent(_) => {}
                     connection::Call::SetScratchBackingVa(args) => {
@@ -300,6 +309,9 @@ impl Fixture {
                             return Err(io::Error::from_raw_os_error(errno::EOPNOTSUPP));
                         }
                         state.next_handle += 1;
+                        if state.omit_doorbell_handle && args.flags & uapi::DOORBELL != 0 {
+                            return Ok(());
+                        }
                         if state.fail_allocation == Some(state.next_handle) {
                             return Err(io::Error::from_raw_os_error(errno::ENOMEM));
                         }
@@ -727,6 +739,9 @@ impl Fixture {
                             return Err(io::Error::from_raw_os_error(errno));
                         }
                         state.live = true;
+                        if state.loss == DeviceLoss::AfterCreate {
+                            state.loss = DeviceLoss::Pending;
+                        }
                         args.queue_id = 0;
                         args.doorbell_offset = 24;
                     }
@@ -1342,6 +1357,11 @@ fn sdma_priority_updates_reject_unsupported_scheduling_before_native_mutation() 
     assert!(fixture.state.lock().unwrap().updates.is_empty());
     queue.set_priority(QueuePriority::Normal).unwrap();
     assert_eq!(fixture.state.lock().unwrap().updates[0].priority, 7);
+    assert_eq!(
+        queue.set_cu_mask(&[1]).unwrap_err().kind(),
+        ErrorKind::Unsupported
+    );
+    assert!(fixture.state.lock().unwrap().cu_masks.is_empty());
     queue.destroy().unwrap();
     fixture.assert_released();
 }
@@ -1359,6 +1379,17 @@ fn queue_control_updates_forward_the_native_records() {
     queue.set_cu_mask(&mask).unwrap();
     queue.inactivate().unwrap();
     queue.inactivate().unwrap();
+    assert_eq!(
+        queue
+            .set_priority(QueuePriority::Normal)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::Unsupported
+    );
+    assert_eq!(
+        queue.enable_scratch_service(None).unwrap_err().kind(),
+        ErrorKind::Unsupported
+    );
 
     {
         let state = fixture.state.lock().unwrap();
@@ -1668,6 +1699,15 @@ fn caller_service_resumes_only_pure_cp_scratch_pauses() {
     let mut queue = fixture
         .create(descriptor(aql(QueueProducerMode::Single)))
         .unwrap();
+    for incomplete in [(0, 42), (0x1234_5000, 0)] {
+        assert_eq!(
+            queue
+                .enable_scratch_service(Some(incomplete))
+                .unwrap_err()
+                .kind(),
+            ErrorKind::InvalidArgument
+        );
+    }
     let address = queue
         .enable_scratch_service(Some((0x1234_5000, 42)))
         .unwrap();
@@ -2259,6 +2299,35 @@ fn doorbell_mapping_failure_destroys_known_queue_before_releasing_backing() {
 }
 
 #[test]
+fn loss_after_native_creation_releases_backing_only_after_confirmed_removal() {
+    for destroy_fails in [false, true] {
+        let fixture = Fixture::new(true);
+        {
+            let mut state = fixture.state.lock().unwrap();
+            state.loss = DeviceLoss::AfterCreate;
+            if destroy_fails {
+                state.destroy_errno.push_back(errno::EBUSY);
+            }
+        }
+        let error = fixture
+            .create(descriptor(QueueParameters::Sdma))
+            .err()
+            .unwrap();
+        let state = fixture.state.lock().unwrap();
+        assert_eq!((state.creates, state.destroys), (1, 1));
+        assert_eq!(state.live, destroy_fails);
+        if destroy_fails {
+            assert!(matches!(error, Error::QueueBackingMayBeLive { .. }));
+            assert_eq!(state.frees, 0);
+            assert!(!state.buffers.is_empty());
+        } else {
+            assert_eq!(error.kind(), ErrorKind::DeviceLost);
+            assert!(state.buffers.is_empty());
+        }
+    }
+}
+
+#[test]
 fn cleanup_resumes_without_replaying_a_released_native_id() {
     let fixture = Fixture::new(true);
     let mut queue = fixture
@@ -2272,6 +2341,14 @@ fn cleanup_resumes_without_replaying_a_released_native_id() {
         .push_back(errno::EBUSY);
     assert_eq!(queue.destroy().unwrap_err().kind(), ErrorKind::Busy);
     assert!(queue.info().is_err());
+    assert_eq!(
+        queue.inactivate().unwrap_err().kind(),
+        ErrorKind::Unsupported
+    );
+    assert_eq!(
+        queue.retire_execution().unwrap_err().kind(),
+        ErrorKind::Unsupported
+    );
     assert_eq!(fixture.state.lock().unwrap().frees, 0);
     fixture
         .state
@@ -2350,7 +2427,7 @@ fn reported_loss_rejects_transport_queries_without_preventing_cleanup() {
             .queue_word(queue.write_offset)
             .unwrap()
             .store(published, Ordering::Release);
-        fixture.state.lock().unwrap().lost = true;
+        fixture.state.lock().unwrap().loss = DeviceLoss::Pending;
         assert_eq!(queue.info().unwrap_err().kind(), ErrorKind::DeviceLost);
         assert_eq!(queue.progress().unwrap_err().kind(), ErrorKind::DeviceLost);
         assert_eq!(queue.publication_consumed(), published == 0);
@@ -2381,7 +2458,7 @@ fn cleanup_after_loss_does_not_read_device_local_indices() {
     fixture.state.lock().unwrap().expected_priority = request.priority;
     let mut queue =
         KfdQueue::create(fixture.vm.clone(), &request, DriverContextLifetime::Process).unwrap();
-    fixture.state.lock().unwrap().lost = true;
+    fixture.state.lock().unwrap().loss = DeviceLoss::Pending;
     assert_eq!(queue.info().unwrap_err().kind(), ErrorKind::DeviceLost);
     // Matching initial indices cannot establish consumption after loss.
     assert!(!queue.publication_consumed());
@@ -2902,6 +2979,33 @@ fn interrupted_peer_doorbell_rollback_blocks_republication_until_cleanup() {
 }
 
 #[test]
+fn doorbell_success_without_a_handle_prevents_reallocation_and_release() {
+    let mut fixture = Fixture::new(true);
+    fixture.state.lock().unwrap().omit_doorbell_handle = true;
+    let vm = &fixture.vm;
+    for _ in 0..2 {
+        assert_eq!(
+            vm.doorbells.addresses(vm, 0, true).err().unwrap().kind(),
+            ErrorKind::DriverContract
+        );
+    }
+    assert_eq!(
+        Shared::get_mut(&mut fixture.vm)
+            .unwrap()
+            .close()
+            .unwrap_err()
+            .kind(),
+        ErrorKind::DriverContract
+    );
+    let state = fixture.state.lock().unwrap();
+    assert_eq!(state.next_handle, 1);
+    assert_eq!(
+        (state.doorbell_maps, state.doorbell_unmaps, state.frees),
+        (0, 0, 0)
+    );
+}
+
+#[test]
 fn ambiguous_doorbell_maps_are_neither_replayed_nor_released() {
     for peer_failure in [false, true] {
         let fixture = Fixture::new(true);
@@ -3384,7 +3488,7 @@ fn core_snapshot_stops_before_wave_refresh_and_retains_real_extents_after_loss()
         let mut desc = descriptor(aql(QueueProducerMode::Multiple));
         desc.ring_size_bytes = 1024;
         let mut queue = fixture.create(desc).unwrap();
-        fixture.state.lock().unwrap().lost = true;
+        fixture.state.lock().unwrap().loss = DeviceLoss::Pending;
         assert!(queue.check().is_err());
         {
             let capture = queue.core_snapshot().unwrap();
