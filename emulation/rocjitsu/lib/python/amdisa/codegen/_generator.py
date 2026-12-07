@@ -14318,7 +14318,21 @@ class CodeGenerator:
                     )
                     from amdisa.codegen.execute.rj_arith_float import (
                         BINARY_ARITHMETIC_F16,
+                        FP8_NARROW_NAMES,
                     )
+
+                    if (
+                        self.isa_spec.arch_name == 'rdna4'
+                        and enc.enc_name == 'ENC_VOP3'
+                        and inst.name in FP8_NARROW_NAMES
+                    ):
+                        # Preserve every destination byte outside the selected
+                        # stochastic byte or packed half, including DPP.
+                        mask = (
+                            '1u << ((inst_.opsel >> 2) & 3)'
+                            if '_SR_' in inst.name else '(inst_.opsel & 8) ? 0xc : 0x3'
+                        )
+                        ctor_body_parts.append(f'vdst.set_register_byte_mask({mask});')
 
                     compare = FLOAT_COMPARISONS.get(
                         inst.name

@@ -606,7 +606,7 @@ inline void execute_float64_word(Wavefront &wave, FloatBinary32Function wave32,
 // Pack two converted values into a full destination word. Half sources read
 // only their selected bytes; these fixed-rounding conversions ignore guest MODE.
 // Commit vector results and optional state only after a successful rj-arith call.
-template <bool Routed = false, typename Narrow, typename Wide>
+template <bool Routed = false, bool ObserveIncomingRhs = false, typename Narrow, typename Wide>
 inline void execute_float_pack(Wavefront &wave, Narrow wave32, Wide wave64, uint64_t flags,
                                uint64_t modifiers, const Operand &destination, const Operand &lhs,
                                const Operand &rhs, bool half_sources,
@@ -620,7 +620,10 @@ inline void execute_float_pack(Wavefront &wave, Narrow wave32, Wide wave64, uint
   const uint8_t a_bytes = half_sources ? (modifiers & RJ_ARITH_ALU_HIGH_A ? 0xC : 0x3) : 0xF;
   const uint8_t b_bytes = half_sources ? (modifiers & RJ_ARITH_ALU_HIGH_B ? 0xC : 0x3) : 0xF;
   VectorInput32 a(registers, wave, lhs, Routed ? route.source_mask : wave.exec(), a_bytes);
-  VectorInput32 b(registers, wave, rhs, Routed ? route.write_mask : wave.exec(), b_bytes);
+  // GFX12 FP8 conversions observe their unpermuted B (including a uniform
+  // stochastic seed) under incoming EXEC. Arithmetic still filters its causes.
+  const uint64_t rhs_lanes = Routed && !ObserveIncomingRhs ? route.write_mask : wave.exec();
+  VectorInput32 b(registers, wave, rhs, rhs_lanes, b_bytes);
   if constexpr (Routed) {
     modifiers |= route.descriptor;
   }

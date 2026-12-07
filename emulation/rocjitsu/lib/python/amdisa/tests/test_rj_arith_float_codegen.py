@@ -871,6 +871,13 @@ def test_fp8_widen_selectors_and_pair_result(packed):
             body = gen_fp8_widen(context('rdna4', name, ['dst'], ['src'], is_vop3=vop3))
             assert_routes_symbol(body, 'rj_arith_' + name.lower() + '_w64')
             assert ('execute_widen32_to_pair' if packed else 'execute_unary32') in body
+            assert body.native_dpp_complete == (not packed)
+            if not packed:
+                assert 'execute_dpp_conversion<false>' in body.native_dpp
+                assert 'dst, src);' in body.native_dpp
+                assert 'uint64_t(byte) << 16' in body.native_dpp
+                assert_routes_symbol(body.native_dpp, 'rj_arith_' + name.lower() + '_w64')
+
             assert 'arithmetic_flags()' in body
             assert ('amdgpu::vop3_opsel(inst_)' in body) == vop3
             assert 'source_bytes' in body
@@ -890,6 +897,7 @@ def test_fp8_widen_selectors_and_pair_result(packed):
                     context(arch, name, ['dst'], ['src'], is_vop3=vop3)
                 )
                 assert_routes_symbol(body, f'rj_arith_{name.lower()}_w64_{suffix}')
+                assert not body.native_dpp_complete
                 assert ('inst_.clamp' in body) == (
                     vop3 and arch == 'cdna5' and name == 'V_CVT_F32_FP8'
                 )
@@ -907,7 +915,12 @@ def test_fp8_narrow_modes_and_partial_destination(stochastic):
         name = 'V_CVT_' + ('SR_' if stochastic else 'PK_') + kind + '_F32'
         body = gen_fp8_narrow(context('rdna4', name, ['dst'], ['a', 'b'], is_vop3=True))
         assert_routes_symbol(body, 'rj_arith_' + name.lower() + '_w64')
-        assert 'execute_binary32' in body
+        assert 'execute_float_pack(wf' in body
+        assert body.native_dpp_complete
+        assert 'execute_float_pack<true, true>' in body.native_dpp
+        assert 'decode_native_dpp(*this, wf)' in body.native_dpp
+        assert 'dst, a, b, /*half_sources=*/false, destination_bytes' in body.native_dpp
+        assert_routes_symbol(body.native_dpp, 'rj_arith_' + name.lower() + '_w64')
         assert 'arithmetic_flags()' in body
         assert 'RJ_ARITH_FP16_OVFL' in body
         assert 'RJ_ARITH_ALU_ABS_A' in body and 'RJ_ARITH_ALU_NEG_A' in body
@@ -1186,7 +1199,7 @@ def test_bit_pack_input_layouts_and_state_policy(arch):
         assert 'arithmetic_reports_fp_status' not in body
         if half and arch in ('rdna3', 'rdna3_5', 'rdna4'):
             assert body.native_dpp_complete
-            assert 'execute_float_pack<true>' in body.native_dpp
+            assert 'execute_float_pack<true, true>' in body.native_dpp
             assert 'decode_native_dpp(*this, wf)' in body.native_dpp
         assert ('execute_float_pack' in body) == half
         assert ('execute_byte_pack' in body) == (not half)

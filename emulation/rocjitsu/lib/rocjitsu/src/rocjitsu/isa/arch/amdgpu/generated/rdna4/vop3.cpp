@@ -16264,6 +16264,7 @@ VCvtPkFp8F32Vop3::VCvtPkFp8F32Vop3(const MachineInst *inst)
     dpp_bound_ctrl_ = dp->bound_ctrl;
     dpp_fi_ = dp->fi;
   }
+  vdst.set_register_byte_mask((inst_.opsel & 8) ? 0xc : 0x3);
   set_amdgpu_operation(amdgpu::Operation::V_CVT_PK_FP8_F32);
 }
 
@@ -16331,6 +16332,7 @@ VCvtPkBf8F32Vop3::VCvtPkBf8F32Vop3(const MachineInst *inst)
     dpp_bound_ctrl_ = dp->bound_ctrl;
     dpp_fi_ = dp->fi;
   }
+  vdst.set_register_byte_mask((inst_.opsel & 8) ? 0xc : 0x3);
   set_amdgpu_operation(amdgpu::Operation::V_CVT_PK_BF8_F32);
 }
 
@@ -16398,6 +16400,7 @@ VCvtSrFp8F32Vop3::VCvtSrFp8F32Vop3(const MachineInst *inst)
     dpp_bound_ctrl_ = dp->bound_ctrl;
     dpp_fi_ = dp->fi;
   }
+  vdst.set_register_byte_mask(1u << ((inst_.opsel >> 2) & 3));
   set_amdgpu_operation(amdgpu::Operation::V_CVT_SR_FP8_F32);
 }
 
@@ -16465,6 +16468,7 @@ VCvtSrBf8F32Vop3::VCvtSrBf8F32Vop3(const MachineInst *inst)
     dpp_bound_ctrl_ = dp->bound_ctrl;
     dpp_fi_ = dp->fi;
   }
+  vdst.set_register_byte_mask(1u << ((inst_.opsel >> 2) & 3));
   set_amdgpu_operation(amdgpu::Operation::V_CVT_SR_BF8_F32);
 }
 

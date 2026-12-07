@@ -6698,6 +6698,22 @@ TEST(MemoryWaitFootprintTest, Fp16ComparisonsTrackOnlyTheSelectedGfx10Bytes) {
   }
 }
 
+TEST(MemoryWaitFootprintTest, Rdna4DppFp8ConversionsObserveByteWritesAndRoutedWordReads) {
+  const std::vector<std::vector<uint32_t>> cases{
+      {0x7e28d8ea, 0xde54c114},             // Compact FP8 DPP8, D=A.
+      {0xd5ed1814, 0x000000fa, 0xff011114}, // BF8 byte 3, row shift and aliased D=A.
+      {0xd76a021e, 0x20003cfa, 0x7f0d1114}, // Packed BF8 low half, masked row, SGPR B.
+      {0xd769401e, 0x00003cea, 0xde54c114}, // Packed FP8 high half, DPP8.
+      {0xd76b011e, 0x00003cea, 0xde54c114}, // Stochastic destination byte 0.
+      {0xd76b201e, 0x00003cea, 0xde54c114}, // Byte 1, DPP8 with scalar seed.
+      {0xd76c4015, 0x00003cfa, 0xff051114}, // Byte 2, DPP16.
+      {0xd76c601e, 0x20003cfa, 0xff051114}, // Byte 3, negative input.
+  };
+  for (unsigned size : {32u, 64u}) {
+    check_vector_footprints(rocjitsu::IsaFamily::Rdna4, size, 32, cases);
+  }
+}
+
 TEST(MemoryWaitFootprintTest, DppCompareWaitsMatchUnpermutedReadsAndModifierStaging) {
   // Keep SRC0's modifier staging and compare SRC1's acquisition against
   // the applied row and bank masks, including each selected FP16 half.

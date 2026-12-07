@@ -106,8 +106,8 @@ int rj_arith_v_pack_b32_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask,
                                       const uint32_t *const *a, const uint32_t *const *b,
                                       uint32_t *trapsts);
 
-// DPP8/DPP16 permute A before modifiers; B remains in its original lane,
-// including when B is the stochastic seed.
+// DPP8/DPP16 permute A before modifiers. B remains in the destination lane,
+// including when B is a stochastic seed. Only writing lanes contribute FP causes.
 // Narrow FP32 to OCP E4M3FN (FP8) / E5M2 (BF8). Each operand is one VGPR.
 // PK rounds A/B to nearest-even into the low/high bytes of the destination half
 // selected by HIGH_D, preserving the other half. Supports A/B ABS/NEG.
@@ -700,6 +700,7 @@ constexpr uint32_t RJ_ARITH_CVT_BYTE_2 = 2U << 16;
 constexpr uint32_t RJ_ARITH_CVT_BYTE_3 = 3U << 16;
 
 // Single-result forms support DPP8/DPP16, permuting A before byte selection.
+// On RDNA4 all 256 byte encodings widen without contributing a guest FP cause.
 // Packed two-result forms have no RDNA4 DPP encoding and reject DPP flags.
 // FP8 (OCP E4M3FN) / BF8 (OCP E5M2) to FP32, exact in both semantics. A holds one
 // VGPR. Single-result forms select one byte with RJ_ARITH_CVT_BYTE_* and write D[0].

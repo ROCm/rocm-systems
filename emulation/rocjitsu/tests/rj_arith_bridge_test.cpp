@@ -7161,6 +7161,109 @@ TEST(ArithBridgeTest, Fp8WidenSelectorsAndPairAliases) {
   }
 }
 
+// Gfx1201 literals include source-byte selection after routing, a destination
+// alias, an integer SGPR seed and an FP32 SGPR observed even on a masked row.
+TEST(ArithBridgeTest, Rdna4Fp8DppRoutesOriginalWordsAndPreservesObservers) {
+  struct Case {
+    std::array<uint32_t, 3> instruction;
+    uint64_t exec;
+    uint32_t source, other, rhs, dest;
+    uint32_t expected63, expected62, seed, expected_status;
+    uint64_t read_a, written;
+    uint8_t written_bytes;
+    bool scalar_rhs;
+  };
+  const uint64_t hi = uint64_t{1} << 63;
+  const std::array<Case, 3> cases{{
+      // V_CVT_F32_BF8 byte_sel:3 row_shr:1 with D=A. Lane 62 has no
+      // active source. The pre-instruction word in lane 62 feeds lane 63.
+      {{0xd5ed1814, 0x000000fa, 0xff011114},
+       hi | (hi >> 1),
+       0xb47e2e1d,
+       0x23ed9d8c,
+       0,
+       20,
+       0xbe800000,
+       0xb47e2e1d,
+       0x55,
+       0x55,
+       hi >> 1,
+       hi,
+       0xf,
+       false},
+      // V_CVT_SR_FP8_F32 byte_sel:1 DPP8 FI=1 reads an inactive source.
+      {{0xd76b201e, 0x00003cea, 0xde54c114},
+       hi,
+       0x007fffff,
+       0xff800000,
+       1,
+       30,
+       0xdead00ef,
+       0xdeadbeef,
+       0,
+       2,
+       hi >> 1,
+       hi,
+       0x2,
+       true},
+      // V_CVT_PK_BF8_F32: masked row 3 suppresses its sNaN and all stores.
+      {{0xd76a021e, 0x20003cfa, 0x7f0d1114},
+       hi,
+       0x7f800001,
+       0,
+       0x7f800001,
+       30,
+       0xdeadbeef,
+       0xdeadbeef,
+       0x55,
+       0x55,
+       hi >> 1,
+       0,
+       0,
+       true},
+  }};
+  for (const auto semantics :
+       {ArithmeticSemantics::Compatibility, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+    for (const auto &c : cases) {
+      SCOPED_TRACE(testing::Message() << std::hex << c.instruction[0] << '/' << int(semantics));
+      BridgeFixture f(false, 64, ArithmeticPolicy{semantics});
+      f.wave->set_mode_raw(0xf0);
+      f.wave->set_exec(c.exec);
+      f.wave->set_trapsts(c.seed);
+      f.cu->write_sgpr(f.wave->sgpr_alloc().base + 30, c.rhs);
+      for (unsigned lane = 0; lane < 64; ++lane) {
+        f.cu->write_vgpr(f.base() + 20, lane, lane == 62 ? c.source : c.other);
+        f.cu->write_vgpr(f.base() + 30, lane, 0xdeadbeef);
+      }
+      auto inst = f.decoder->decode_window(c.instruction);
+      ASSERT_TRUE(inst.succeeded());
+      f.recorder->reads.clear();
+      f.recorder->writes.clear();
+      f.recorder->scalar_reads.clear();
+      ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded());
+      uint64_t read_a = 0, written = 0;
+      for (const auto &read : f.recorder->reads) {
+        EXPECT_EQ(read.reg, 20u);
+        EXPECT_EQ(read.bytes, 0xf);
+        read_a |= read.lanes;
+      }
+      for (const auto &write : f.recorder->writes) {
+        EXPECT_EQ(write.reg, c.dest);
+        EXPECT_EQ(write.bytes, c.written_bytes);
+        written |= write.lanes;
+      }
+      EXPECT_EQ(read_a, c.read_a);
+      EXPECT_EQ(written, c.written);
+      EXPECT_EQ(std::count(f.recorder->scalar_reads.begin(), f.recorder->scalar_reads.end(), 30u),
+                c.scalar_rhs ? 1 : 0);
+      EXPECT_EQ(f.cu->read_vgpr(f.base() + c.dest, 63), c.expected63);
+      EXPECT_EQ(f.cu->read_vgpr(f.base() + c.dest, 62), c.expected62);
+      EXPECT_EQ(f.wave->exec(), c.exec);
+      EXPECT_EQ(f.wave->trapsts(), c.expected_status);
+    }
+  }
+}
+
 TEST(ArithBridgeTest, Fp8NarrowPartialWritesModifiersAndSeeds) {
   const uint16_t opcodes[2][2] = {{rdna4::kVCvtPkFp8F32Vop3, rdna4::kVCvtPkBf8F32Vop3},
                                   {rdna4::kVCvtSrFp8F32Vop3, rdna4::kVCvtSrBf8F32Vop3}};

@@ -2172,10 +2172,18 @@ def gen_fp8_narrow(ctx: ExecuteContext) -> str | None:
         ]
     if arch == 'rdna4':
         operands = ', '.join(dst + src)
-        lines += [
-            f'  amdgpu::arith::execute_float_pack(wf, {wave_api(api, 32)}, {wave_api(api, 64)}, flags, modifiers,',
-            f'      {operands}, /*half_sources=*/false, destination_bytes);',
-        ]
+        def emit(routed: bool) -> str:
+            route = '<true, true>' if routed else ''
+            descriptor = ', amdgpu::arith::decode_native_dpp(*this, wf)' if routed else ''
+            return '\n'.join(lines + [
+                f'  amdgpu::arith::execute_float_pack{route}(wf, {wave_api(api, 32)}, {wave_api(api, 64)}, flags, modifiers,',
+                f'      {operands}, /*half_sources=*/false, destination_bytes{descriptor});',
+            ])
+
+        body = RjArithBody(emit(False))
+        body.native_dpp_complete = True
+        body.native_dpp = emit(True) + '\n'
+        return body
     else:
         adapter = 'execute_unary32' if half and not stochastic else 'execute_binary32'
         operands = ', '.join(dst + src)
@@ -2235,7 +2243,6 @@ def gen_fp8_widen(ctx: ExecuteContext) -> str | None:
     if packed:
         lines += [
             '  const uint64_t modifiers = (selector & 1) ? RJ_ARITH_ALU_HIGH_A : 0u;',
-            '  const uint8_t source_bytes = (selector & 1) ? 0xC : 0x3;',
         ]
     else:
         lines += [
@@ -2250,8 +2257,10 @@ def gen_fp8_widen(ctx: ExecuteContext) -> str | None:
             )
             + (' | ((selector & 8) ? RJ_ARITH_ALU_HIGH_D : 0u)' if half else '')
             + ';',
-            '  const uint8_t source_bytes = uint8_t(1u << byte);',
         ]
+    source_bytes = '(selector & 1) ? 0xC : 0x3' if packed else 'uint8_t(1u << byte)'
+    route_setup = list(lines)
+    lines += [f'  const uint8_t source_bytes = {source_bytes};']
     if not packed and not is_vop3 and arch in ('cdna3', 'cdna4'):
         lines += [
             '  if (inst_.src0 == amdgpu::SRC_SDWA) {',
@@ -2262,12 +2271,21 @@ def gen_fp8_widen(ctx: ExecuteContext) -> str | None:
         ]
     adapter = 'execute_widen32_to_pair' if packed and not half else 'execute_unary32'
     destination = ', (selector & 8) ? 0xC : 0x3' if half and not packed else ''
-    lines += [
+    operands = f'{destination_operand}, {source_operand}, source_bytes{destination}'
+    body = RjArithBody('\n'.join(lines + [
         f'  amdgpu::arith::{adapter}(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
         f'      {flags}, modifiers,',
-        f'      {destination_operand}, {source_operand}, source_bytes{destination});',
-    ]
-    return '\n'.join(lines)
+        f'      {operands});',
+    ]))
+    if arch == 'rdna4' and not packed:
+        # The physical DPP read observes the whole word. The byte selection
+        # occurs inside the conversion ABI after routing.
+        body.native_dpp_complete = True
+        body.native_dpp = '\n'.join(route_setup + [
+            '  amdgpu::arith::execute_dpp_conversion<false>(*this, wf,',
+            f'      {wave_api(api, 32)}, {wave_api(api, 64)}, {flags}, modifiers, {destination_operand}, {source_operand});',
+        ]) + '\n'
+    return body
 
 
 def gen_byte_nibble_conversion(ctx: ExecuteContext) -> str | None:
