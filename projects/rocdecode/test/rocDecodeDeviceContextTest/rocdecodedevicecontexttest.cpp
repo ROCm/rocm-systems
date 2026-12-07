@@ -29,13 +29,15 @@ THE SOFTWARE.
 // imports the surface itself. Every call must return imported planes and leave the calling
 // thread on device 0.
 //
-// The planes can't show which device imported them: hipPointerGetAttributes reports device 0 for
-// memory mapped with hipExternalMemoryGetMappedBuffer whatever device mapped it, because CLR does
-// not record that device. So on Linux the test defines the four HIP calls librocdecode imports and
-// frees the interop memory with, and each checks that the decoder's device is current before
-// forwarding to HIP (see the end of this file). Without a DeviceGuard these calls run on device 0
-// and fail the check. Windows can't redirect a DLL's imports this way, so there the test only
-// checks that the calls succeed, leave device 0 current and free the planes.
+// The planes can't show which device imported them: CLR does not record the device of memory
+// mapped with hipExternalMemoryGetMappedBuffer, so hipPointerGetAttributes reports device 0 for
+// it, and fails outright for memory mapped on another device. The planes are therefore checked
+// with hipMemPtrGetInfo, which only looks the allocation up. On Linux the test defines the four
+// HIP calls librocdecode imports and frees the interop memory with, and each checks that the
+// decoder's device is current before forwarding to HIP (see the end of this file). Without a
+// DeviceGuard these calls run on device 0 and fail the check. Windows can't redirect a DLL's
+// imports this way, so there the test only checks that the calls succeed, leave device 0 current
+// and free the planes.
 //
 // rocDecReconfigureDecoder and rocDecDestroyDecoder free the interop memory, so each runs with
 // imported frames: the clip is decoded, the decoder reconfigured, the clip decoded again and the
@@ -106,22 +108,21 @@ void GetFrameAndCheck(TestState &t, int pic_idx, const std::string &caller) {
     Check(t, CurrentDevice() == before, caller + ": current device changed from " + std::to_string(before) + " to " + std::to_string(CurrentDevice()));
     if (status != ROCDEC_SUCCESS) return;
     for (int i = 0; i < 3 && planes[i]; i++) {
-        hipPointerAttribute_t attributes = {};
-        hipError_t hip_status = hipPointerGetAttributes(&attributes, planes[i]);
-        Check(t, hip_status == hipSuccess && attributes.type != hipMemoryTypeUnregistered,
+        size_t size = 0;
+        Check(t, hipMemPtrGetInfo(planes[i], &size) == hipSuccess && size > 0,
               caller + ": plane " + std::to_string(i) + " is not HIP memory");
         t.planes.insert(planes[i]);
     }
 }
 
-// Checks that every plane returned since the last free has been released by `freed_by`. HIP
-// reports a freed pointer as unregistered memory.
+// Checks that every plane returned since the last free has been released by `freed_by`:
+// hipMemPtrGetInfo no longer finds a freed allocation.
 void CheckPlanesFreed(TestState &t, const std::string &freed_by) {
     Check(t, !t.planes.empty(), freed_by + ": no imported planes to free");
     int still_allocated = 0;
     for (void *plane : t.planes) {
-        hipPointerAttribute_t attributes = {};
-        if (hipPointerGetAttributes(&attributes, plane) == hipSuccess && attributes.type != hipMemoryTypeUnregistered) {
+        size_t size = 0;
+        if (hipMemPtrGetInfo(plane, &size) == hipSuccess && size > 0) {
             still_allocated++;
         }
     }
