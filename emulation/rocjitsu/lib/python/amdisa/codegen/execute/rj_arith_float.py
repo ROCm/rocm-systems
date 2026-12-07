@@ -1482,7 +1482,9 @@ def gen_conversion16(ctx: ExecuteContext) -> str | None:
             '    }',
             '  }',
         ] + lines
-    if arch not in ('rdna4', 'cdna5') and output.startswith('F'):
+    if arch in ('rdna1', 'rdna2', 'rdna3', 'rdna3_5') or (
+        arch not in ('rdna4', 'cdna5') and output.startswith('F')
+    ):
         lines += ['  if (!wf.dx10_clamp()) flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;']
     if output == 'F16':
         lines += ['  if (wf.fp16_ovfl()) flags |= RJ_ARITH_FP16_OVFL;']
@@ -1602,12 +1604,14 @@ def gen_conversion32(ctx: ExecuteContext) -> str | None:
     if not (fixed_round and arch == 'rdna4'):
         api += CONVERSION_ARCH_SUFFIX[arch]
     # Before gfx12, DX10_CLAMP suppresses integer-to-float conversion causes.
-    status_controls = pre_gfx12 and to_float
+    status_controls = pre_gfx12 and not fixed_round
     rdna_flags = status_controls or arch in ('cdna2', 'rdna3', 'cdna3', 'cdna4')
     ignored = 'RJ_ARITH_FP_DX10_CLAMP_OFF'
     if not to_float:
         ignored += ' | RJ_ARITH_FP_ROUND_MASK'
     mask = '' if status_controls else f' & ~({ignored})'
+    if status_controls and not to_float:
+        mask = ' & ~RJ_ARITH_FP_ROUND_MASK'
     lines = [
         '  const uint64_t flags = amdgpu::arith::float32_flags(',
         f'      wf, wf.cu().arithmetic_flags(), {str(rdna_flags).lower()}){mask};',
@@ -1695,7 +1699,9 @@ def gen_conversion64(ctx: ExecuteContext) -> str | None:
     if output.startswith('F'):
         rounding = 'fp_round_mode_f32' if output == 'F32' else 'fp_round_mode_f16_f64'
         lines += [f'  flags |= uint64_t(wf.{rounding}()) << 24;']
-    if arch not in ('rdna4', 'cdna5') and output.startswith('F'):
+    if arch in ('rdna1', 'rdna2', 'rdna3', 'rdna3_5') or (
+        arch not in ('rdna4', 'cdna5') and output.startswith('F')
+    ):
         lines += ['  if (!wf.dx10_clamp()) flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;']
     modifiers = '0u'
     if is_vop3:

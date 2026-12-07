@@ -108,6 +108,43 @@ TEST(ConversionCvtF32U32, RdnaIntegerRoundingAndStickyStatus) {
   }
 }
 
+TEST(ConversionCvtU32F32, ClassifiesOriginalAliasedHighWave64Lane) {
+  for (auto call : {rj_arith_v_cvt_u32_f32_w64_gfx10, rj_arith_v_cvt_u32_f32_w64,
+                    rj_arith_v_cvt_u32_f32_w64_gfx12}) {
+    struct Sample {
+      uint32_t input;
+      uint64_t control;
+      uint32_t result;
+      uint32_t causes;
+    };
+    const Sample samples[] = {
+        {0x3f000000, 0, 0, 0},
+        {0x3f000000, RJ_ARITH_ALU_CLAMP, 0, RJ_ARITH_EXCEPTION_INEXACT},
+        {0xbf000000, RJ_ARITH_ALU_CLAMP, 0, RJ_ARITH_EXCEPTION_INVALID},
+        {1, RJ_ARITH_ALU_CLAMP, 0, RJ_ARITH_EXCEPTION_INPUT_DENORM | RJ_ARITH_EXCEPTION_INEXACT},
+        {0x7f800001, 0, 0, RJ_ARITH_EXCEPTION_INVALID},
+    };
+    for (auto cpu : supported_cpu_levels()) {
+      for (auto semantics :
+           {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+        for (const auto &sample : samples) {
+          uint32_t lanes[64] = {0x7f800001};
+          const uint32_t *source = lanes;
+          uint32_t *dest = lanes;
+          lanes[63] = sample.input;
+          uint32_t status = 0x80000000;
+          ASSERT_EQ(call(cpu | semantics | RJ_ARITH_FP_DX10_CLAMP_OFF, uint64_t{1} << 63,
+                         sample.control, &dest, &source, &status),
+                    RJ_ARITH_SUCCESS);
+          EXPECT_EQ(lanes[63], sample.result);
+          EXPECT_EQ(lanes[0], 0x7f800001u);
+          EXPECT_EQ(status, 0x80000000u | sample.causes);
+        }
+      }
+    }
+  }
+}
+
 // Check FP32/integer conversion results, modifiers, and aliasing.
 TEST(ConversionCvtF32I32W32Gfx11, Arithmetic) {
   check_float32<32, false>(rj_arith_v_cvt_f32_i32_w32, Conversion32::SignedToFloat, true);
@@ -130,22 +167,22 @@ TEST(ConversionCvtF32U32W32Gfx12, Arithmetic) {
 
 // Check FP32/integer conversion results, modifiers, and aliasing.
 TEST(ConversionCvtI32F32W32Gfx11, Arithmetic) {
-  check_float32<32, false>(rj_arith_v_cvt_i32_f32_w32, Conversion32::FloatToSigned);
+  check_float32<32, false>(rj_arith_v_cvt_i32_f32_w32, Conversion32::FloatToSigned, true);
 }
 
 // Check FP32/integer conversion results, modifiers, and aliasing.
 TEST(ConversionCvtI32F32W32Gfx12, Arithmetic) {
-  check_float32<32, true>(rj_arith_v_cvt_i32_f32_w32_gfx12, Conversion32::FloatToSigned);
+  check_float32<32, true>(rj_arith_v_cvt_i32_f32_w32_gfx12, Conversion32::FloatToSigned, true);
 }
 
 // Check FP32/integer conversion results, modifiers, and aliasing.
 TEST(ConversionCvtU32F32W32Gfx11, Arithmetic) {
-  check_float32<32, false>(rj_arith_v_cvt_u32_f32_w32, Conversion32::FloatToUnsigned);
+  check_float32<32, false>(rj_arith_v_cvt_u32_f32_w32, Conversion32::FloatToUnsigned, true);
 }
 
 // Check FP32/integer conversion results, modifiers, and aliasing.
 TEST(ConversionCvtU32F32W32Gfx12, Arithmetic) {
-  check_float32<32, true>(rj_arith_v_cvt_u32_f32_w32_gfx12, Conversion32::FloatToUnsigned);
+  check_float32<32, true>(rj_arith_v_cvt_u32_f32_w32_gfx12, Conversion32::FloatToUnsigned, true);
 }
 
 // Check FP32/integer conversion results, modifiers, and aliasing.
@@ -180,22 +217,22 @@ TEST(ConversionCvtF32U32W64Gfx12, Arithmetic) {
 
 // Check FP32/integer conversion results, modifiers, and aliasing.
 TEST(ConversionCvtI32F32W64Gfx11, Arithmetic) {
-  check_float32<64, false>(rj_arith_v_cvt_i32_f32_w64, Conversion32::FloatToSigned);
+  check_float32<64, false>(rj_arith_v_cvt_i32_f32_w64, Conversion32::FloatToSigned, true);
 }
 
 // Check FP32/integer conversion results, modifiers, and aliasing.
 TEST(ConversionCvtI32F32W64Gfx12, Arithmetic) {
-  check_float32<64, true>(rj_arith_v_cvt_i32_f32_w64_gfx12, Conversion32::FloatToSigned);
+  check_float32<64, true>(rj_arith_v_cvt_i32_f32_w64_gfx12, Conversion32::FloatToSigned, true);
 }
 
 // Check FP32/integer conversion results, modifiers, and aliasing.
 TEST(ConversionCvtU32F32W64Gfx11, Arithmetic) {
-  check_float32<64, false>(rj_arith_v_cvt_u32_f32_w64, Conversion32::FloatToUnsigned);
+  check_float32<64, false>(rj_arith_v_cvt_u32_f32_w64, Conversion32::FloatToUnsigned, true);
 }
 
 // Check FP32/integer conversion results, modifiers, and aliasing.
 TEST(ConversionCvtU32F32W64Gfx12, Arithmetic) {
-  check_float32<64, true>(rj_arith_v_cvt_u32_f32_w64_gfx12, Conversion32::FloatToUnsigned);
+  check_float32<64, true>(rj_arith_v_cvt_u32_f32_w64_gfx12, Conversion32::FloatToUnsigned, true);
 }
 
 // Check FP32/integer conversion results, modifiers, and aliasing.
@@ -415,19 +452,23 @@ TEST(ConversionCvtF32U32W64Gfx10, Arithmetic) {
 }
 
 TEST(ConversionCvtI32F32W32Gfx10, Arithmetic) {
-  check_float32<32, false, false>(rj_arith_v_cvt_i32_f32_w32_gfx10, Conversion32::FloatToSigned);
+  check_float32<32, false, true>(rj_arith_v_cvt_i32_f32_w32_gfx10, Conversion32::FloatToSigned,
+                                 true);
 }
 
 TEST(ConversionCvtI32F32W64Gfx10, Arithmetic) {
-  check_float32<64, false, false>(rj_arith_v_cvt_i32_f32_w64_gfx10, Conversion32::FloatToSigned);
+  check_float32<64, false, true>(rj_arith_v_cvt_i32_f32_w64_gfx10, Conversion32::FloatToSigned,
+                                 true);
 }
 
 TEST(ConversionCvtU32F32W32Gfx10, Arithmetic) {
-  check_float32<32, false, false>(rj_arith_v_cvt_u32_f32_w32_gfx10, Conversion32::FloatToUnsigned);
+  check_float32<32, false, true>(rj_arith_v_cvt_u32_f32_w32_gfx10, Conversion32::FloatToUnsigned,
+                                 true);
 }
 
 TEST(ConversionCvtU32F32W64Gfx10, Arithmetic) {
-  check_float32<64, false, false>(rj_arith_v_cvt_u32_f32_w64_gfx10, Conversion32::FloatToUnsigned);
+  check_float32<64, false, true>(rj_arith_v_cvt_u32_f32_w64_gfx10, Conversion32::FloatToUnsigned,
+                                 true);
 }
 
 TEST(ConversionCvtFloorI32F32W32Gfx10, Arithmetic) {
