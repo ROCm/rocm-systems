@@ -35,7 +35,7 @@ template <int Bits, int Lanes, auto Unordered, auto Classify, typename Mask>
                                              const uint32_t *const *a, const uint32_t *const *b,
                                              uint32_t *trapsts, NumericCompare<Mask> numeric) {
   flags = (flags & ~(RJ_ARITH_FP_DX10_CLAMP_OFF | RJ_ARITH_SEMANTICS_MASK)) |
-          RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS;
+          RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
   // Classification is fixed by format; keep the numeric predicate an argument
   // so all predicates share one status implementation per format and wave size.
   Mask result = 0, invalid = 0;

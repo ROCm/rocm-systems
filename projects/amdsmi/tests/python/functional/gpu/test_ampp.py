@@ -56,12 +56,22 @@ class TestGpuAmpp(unittest.TestCase):
             self.assertIsInstance(version, str)
 
             active_count = 0
+            names = []
             for profile in profiles:
                 for key in ("name", "index", "is_active", "is_writable", "is_configured"):
                     self.assertIn(key, profile)
-                self.assertTrue(profile["name"].startswith("profile_"))
+                # name is the driver's readable name when published and
+                # unique, else the profile_<index> directory-name fallback.
+                # A readable name can itself look like "profile_<N>" for a
+                # different index, so checking the fallback form against
+                # this profile's own index is not a valid invariant -- only
+                # name uniqueness is, since name-based lookup depends on it.
+                self.assertTrue(profile["name"])
+                names.append(profile["name"])
                 if profile["is_active"]:
                     active_count += 1
+
+            self.assertEqual(len(names), len(set(names)))
 
             # Exactly one profile is active whenever any profiles exist.
             if profiles:

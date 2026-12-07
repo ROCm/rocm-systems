@@ -4,6 +4,7 @@
     {"dme": "GPU_POWER_USAGE", "rdc": "RDC_FI_POWER_USAGE", "status": "mapped"},
     {"dme": "GPU_PACKAGE_POWER", "rdc": "RDC_FI_POWER_USAGE", "status": "mapped", "note": "MI3xx variant"},
     {"dme": "GPU_AVERAGE_PACKAGE_POWER", "rdc": "RDC_FI_POWER_USAGE", "status": "mapped", "note": "MI2xx variant"},
+    {"dme": "GPU_UBB_POWER", "rdc": null, "status": "missing", "reason": "P3: node-wide UBB power (MI35x OAM); AMD SMI reports it as amdsmi_power_info_t.ubb_power, RDC has no field"},
     {"dme": "GPU_ENERGY_CONSUMED", "rdc": "RDC_FI_GPU_ENERGY", "status": "mapped"},
     {"dme": "GPU_EDGE_TEMPERATURE", "rdc": "RDC_FI_GPU_TEMP", "status": "mapped"},
     {"dme": "GPU_JUNCTION_TEMPERATURE", "rdc": "RDC_FI_GPU_JUNCTION_TEMP", "status": "mapped"},

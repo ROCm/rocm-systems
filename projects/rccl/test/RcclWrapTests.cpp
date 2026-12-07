@@ -202,7 +202,7 @@ TEST(Rcclwrap, RcclUpdateCollectiveProtocol_UsesLL128WhenInRange)
 
     size_t nBytes = 1024;
 
-    rcclUpdateCollectiveProtocol(comm, nBytes, &info);
+    rcclUpdateCollectiveProtocol(comm, nBytes, &info, nullptr);
     EXPECT_TRUE(info.protocol == NCCL_PROTO_LL128 || info.protocol == NCCL_PROTO_LL);
 
     CleanupMockComm(comm);
@@ -230,7 +230,7 @@ TEST(Rcclwrap, RcclUpdateCollectiveProtocol_WarnsOnGfx942Arch)
     info.protocol = NCCL_PROTO_UNDEF;
     size_t nBytes = 1024; // 1024 per rank for 4 ranks
 
-    rcclUpdateCollectiveProtocol(comm, nBytes, &info);
+    rcclUpdateCollectiveProtocol(comm, nBytes, &info, nullptr);
     EXPECT_EQ(info.protocol, NCCL_PROTO_UNDEF);
 
     CleanupMockComm(comm);
@@ -253,7 +253,7 @@ TEST(Rcclwrap, RcclUpdateCollectiveProtocol_HonorsUserProtocolEnv)
     info.protocol = NCCL_PROTO_UNDEF;
     size_t nBytes = 1024; // 1024 per rank for 4 ranks
 
-    rcclUpdateCollectiveProtocol(comm, nBytes, &info);
+    rcclUpdateCollectiveProtocol(comm, nBytes, &info, nullptr);
     EXPECT_EQ(info.protocol, NCCL_PROTO_UNDEF);
 
     CleanupMockComm(comm);
@@ -278,7 +278,7 @@ TEST(Rcclwrap, RcclUpdateCollectiveProtocol_SimpleFallbackWhenNoRanges)
     info.protocol     = NCCL_PROTO_UNDEF;
     size_t nBytes     = 2048; // 1024 per rank for 4 ranks
 
-    rcclUpdateCollectiveProtocol(comm, nBytes, &info);
+    rcclUpdateCollectiveProtocol(comm, nBytes, &info, nullptr);
     EXPECT_EQ(info.protocol, NCCL_PROTO_SIMPLE);
 
     CleanupMockComm(comm);
@@ -2487,8 +2487,9 @@ TEST(Rcclwrap, AdjustChannels_Enabled_DividesByMultiplier)
 // -> divided then doubled (the "reduced CU usage" special case).
 TEST(Rcclwrap, AdjustChannels_Gfx950SingleNode8Ranks_NonMainColl_Doubles)
 {
-    // Relies on default RCCL_MAX_NCHANNELS (-2, i.e. < 0). Isolate so the cached
-    // ncclParamMaxNchannels() value is deterministic regardless of test ordering.
+    // Relies on NCCL_MAX_NCHANNELS, NCCL_MAX_NRINGS and NCCL_WORK_ARGS_BYTES at their
+    // defaults, so ncclMaxNchannels() == MAXCHANNELS. Isolate so the cached params are
+    // deterministic regardless of test ordering.
     RUN_ISOLATED_TEST_WITH_ENV(
         "AdjustChannels_Gfx950SingleNode8Ranks_NonMainColl_Doubles",
         []()
@@ -2536,6 +2537,59 @@ TEST(Rcclwrap, AdjustChannels_Gfx950SingleNode8Ranks_MainColl_NoDouble)
             CleanupMockComm(comm);
         },
         {}
+    );
+}
+
+// NCCL_MAX_NRINGS skips the gfx950 halving, so the doubling is skipped too: 64/4 = 16.
+TEST(Rcclwrap, AdjustChannels_Gfx950SingleNode8Ranks_MaxNringsSkipsDoubling)
+{
+    RUN_ISOLATED_TEST_WITH_ENV(
+        "AdjustChannels_Gfx950SingleNode8Ranks_MaxNringsSkipsDoubling",
+        []()
+        {
+            ncclComm_t            comm = nullptr;
+            auto                  topo = std::make_unique<ncclTopoSystem>();
+            struct ncclTopoNode   gpu;
+            CreateMockComm(comm, *topo, gpu, "gfx950", /*nRanks=*/8);
+            comm->nNodes                     = 1;
+            comm->topo->warpSpeedEnabled     = true;
+            comm->warpSpeedChannelMultiplier = 4;
+
+            ncclTaskColl info = {};
+            info.func         = ncclFuncBroadcast;
+
+            EXPECT_EQ(rcclWarpSpeedAdjustChannels(comm, &info, /*nc=*/64), 16);
+
+            CleanupMockComm(comm);
+        },
+        {{"NCCL_MAX_NRINGS", "16"}}
+    );
+}
+
+// NCCL_MAX_NCHANNELS=MAXCHANNELS leaves ncclMaxNchannels() at its default, so the
+// halving ran and the doubling must restore it: 32/4 = 8, *2 = 16.
+TEST(Rcclwrap, AdjustChannels_Gfx950SingleNode8Ranks_MaxNchannelsAtDefaultKeepsDoubling)
+{
+    RUN_ISOLATED_TEST_WITH_ENV(
+        "AdjustChannels_Gfx950SingleNode8Ranks_MaxNchannelsAtDefaultKeepsDoubling",
+        []()
+        {
+            ncclComm_t            comm = nullptr;
+            auto                  topo = std::make_unique<ncclTopoSystem>();
+            struct ncclTopoNode   gpu;
+            CreateMockComm(comm, *topo, gpu, "gfx950", /*nRanks=*/8);
+            comm->nNodes                     = 1;
+            comm->topo->warpSpeedEnabled     = true;
+            comm->warpSpeedChannelMultiplier = 4;
+
+            ncclTaskColl info = {};
+            info.func         = ncclFuncBroadcast;
+
+            EXPECT_EQ(rcclWarpSpeedAdjustChannels(comm, &info, /*nc=*/32), 16);
+
+            CleanupMockComm(comm);
+        },
+        {{"NCCL_MAX_NCHANNELS", std::to_string(MAXCHANNELS)}}
     );
 }
 
@@ -3175,6 +3229,23 @@ TEST(RcclDdaTierThresholds, ForceCeScratchPerArch)
     EXPECT_FALSE(rcclGetArchThresholds("gfx1250")->forceCeScratch);
     EXPECT_TRUE(rcclGetArchThresholds("gfx950")->forceCeScratch);
     EXPECT_TRUE(rcclGetArchThresholds("gfx942")->forceCeScratch);
+}
+
+// The DDA IPC AllReduce tree kernel copies its own input up to 4 MiB on gfx942 and gfx950; gfx1250 keeps the host copy.
+TEST(RcclDdaTierThresholds, DdaArTreeKernelCopyMaxPerArch)
+{
+    constexpr size_t MiB = 1024 * 1024;
+    EXPECT_EQ(rcclGetArchThresholds("gfx1250")->ddaArTreeKernelCopyMaxBytes, 0u);
+    EXPECT_EQ(rcclGetArchThresholds("gfx1250", RCCL_TUNING_PARTITION_DPX)->ddaArTreeKernelCopyMaxBytes, 0u);
+    auto comm = std::make_unique<ncclComm>();
+    for (const char* arch : {"gfx942", "gfx950"})
+    {
+        EXPECT_EQ(rcclGetArchThresholds(arch)->ddaArTreeKernelCopyMaxBytes, 4 * MiB) << arch;
+        InitDdaDecisionComm(*comm, arch, 8, 1, /*symmetricSupport=*/false);
+        comm->archThresholds = rcclGetArchThresholds(arch);
+        EXPECT_EQ(rcclDdaIpcArTreeKernelCopyMaxBytes(comm.get()), 4 * MiB) << arch;
+    }
+    EXPECT_EQ(rcclDdaIpcArTreeKernelCopyMaxBytes(nullptr), 0u);
 }
 
 // Only the gfx1250 SPX table opens the AllGather TDM window.

@@ -34,6 +34,10 @@ VALID_MODES = frozenset({"pr", "nightly", "weekly", "monthly"})
 
 FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
 
+# The coco_ref reported when no harness was checked out: the permanent coco
+# install on each cluster is what runs, so there is no commit to resolve here.
+PERMANENT_COCO_REF = "permanent"
+
 # The coco harness CLI sources searched for the --baseline-sha option. Any file
 # and either quote style counts, so moving the declaration does not hide it.
 HARNESS_CLI_DIR = Path("coco") / "cli"
@@ -275,11 +279,33 @@ def main() -> None:
     pr_number = os.environ.get("PR_NUMBER", "")
     pr_sha = os.environ.get("PR_SHA", "")
     pr_repo = os.environ.get("PR_REPO", "")
+    # Set when the action skipped the harness checkout because no GitHub App
+    # id was given (a fork run). The harness source is then not there to probe.
+    no_harness = os.environ.get("NO_HARNESS_CHECKOUT", "false").lower() == "true"
     try:
         harness_dir = os.environ.get("HARNESS_DIR", "")
         if harness_dir == "":
             raise ValueError(
                 "HARNESS_DIR is not set; it names the checked-out coco harness."
+            )
+        if no_harness:
+            # The harness cannot be probed, so assume it has --baseline-sha and
+            # let the cluster job fail clearly if its install is too old.
+            coco_sha = PERMANENT_COCO_REF
+            baseline_sha = (
+                resolve_merge_base(pr_repo=pr_repo, pr_number=pr_number, pr_sha=pr_sha)
+                if pr_number
+                else ""
+            )
+        else:
+            coco_sha = None
+            baseline_sha = resolve_baseline_sha(
+                pr_number=pr_number,
+                pr_sha=pr_sha,
+                pr_repo=pr_repo,
+                harness_dir=Path(harness_dir),
+                require=os.environ.get("REQUIRE_BASELINE_SHA", "false").lower()
+                == "true",
             )
         resolved = resolve_run(
             pr_number=pr_number,
@@ -289,14 +315,8 @@ def main() -> None:
             schedule=os.environ.get("SCHEDULE", ""),
             periodic_mode=os.environ.get("PERIODIC_MODE", "nightly"),
             dry_run=dry_run,
-            baseline_sha=resolve_baseline_sha(
-                pr_number=pr_number,
-                pr_sha=pr_sha,
-                pr_repo=pr_repo,
-                harness_dir=Path(harness_dir),
-                require=os.environ.get("REQUIRE_BASELINE_SHA", "false").lower()
-                == "true",
-            ),
+            coco_sha=coco_sha,
+            baseline_sha=baseline_sha,
         )
     except (ValueError, GitHubApiError) as exc:
         print(f"::error::{exc}")

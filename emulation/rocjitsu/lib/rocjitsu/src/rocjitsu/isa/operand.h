@@ -14,9 +14,11 @@
 #include "util/diagnostic.h"
 #include "util/simd.h"
 
+#include <bit>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <optional>
 #include <string>
 
@@ -40,49 +42,81 @@ class Wavefront;
 class VgprStorage {
 public:
   VgprStorage() = default;
-  VgprStorage(uint32_t *data, uint32_t lane_count) : data_(data), lane_count_(lane_count) {}
+  VgprStorage(uint32_t *data, uint32_t lane_count, bool shared = false)
+      : data_(data), lane_count_(lane_count), shared_(shared) {}
 
   explicit operator bool() const { return data_ != nullptr; }
   uint32_t lane_count() const { return lane_count_; }
-  uint32_t &operator[](size_t lane) const {
+  uint32_t operator[](size_t lane) const {
     assert(lane < lane_count_);
     return data_[lane];
   }
 
-  template <typename T> util::native<T> simd_load(size_t lane_base) const {
-    assert(lane_base + util::native_width_v<T> <= lane_count_);
+  // Keep both halves addressable by the ordinary wave-wide SIMD read views.
+  void set_lane(size_t lane, uint32_t value) const {
+    assert(lane < lane_count_);
+    data_[lane] = value;
+    if (shared_) {
+      data_[lane ^ 32] = value;
+    }
+  }
+
+  void store_chunk(uint32_t lane_base, uint32_t count, const uint32_t *values,
+                   uint64_t mask) const {
+    assert(lane_base + count <= lane_count_);
+    const uint64_t full = util::mask<uint64_t>(static_cast<int>(count));
+    if (!shared_ && (mask & full) == full) {
+      std::memcpy(data_ + lane_base, values, count * sizeof(uint32_t));
+      return;
+    }
+    for (uint64_t lanes = mask & full; lanes; lanes &= lanes - 1) {
+      const unsigned i = std::countr_zero(lanes);
+      set_lane(lane_base + i, values[i]);
+    }
+  }
+
+  template <typename T> util::RegisterBlock<T> simd_load(size_t lane_base) const {
+    assert(lane_base + util::register_block_lanes_v<T> <= lane_count_);
     return util::load<T>(data_ + lane_base);
   }
   template <typename T>
-  void simd_store(size_t lane_base, util::native<T> value, uint64_t mask) const {
-    assert(lane_base + util::native_width_v<T> <= lane_count_);
+  void simd_store(size_t lane_base, util::RegisterBlock<T> value, uint64_t mask) const {
+    assert(lane_base + util::register_block_lanes_v<T> <= lane_count_);
     util::masked_store<T>(data_ + lane_base, value, mask);
+    mirror_block(lane_base, mask & util::mask<uint64_t>(util::register_block_lanes_v<T>));
   }
-  template <typename T> util::narrow32<T> simd_load_narrow(size_t lane_base) const {
-    assert(lane_base + util::native_width64 <= lane_count_);
-    return util::load_narrow<T>(data_ + lane_base);
-  }
+
   template <typename T>
-  void simd_store_narrow(size_t lane_base, util::narrow32<T> value, uint64_t mask) const {
-    assert(lane_base + util::native_width64 <= lane_count_);
-    util::masked_store_narrow<T>(data_ + lane_base, value, mask);
-  }
-  template <typename T> util::native<T> simd_load64(const VgprStorage &hi, size_t lane_base) const {
+  util::RegisterBlock<T> simd_load64(const VgprStorage &hi, size_t lane_base) const {
     assert(lane_count_ == hi.lane_count_);
-    assert(lane_base + util::native_width64 <= lane_count_);
+    assert(lane_base + util::register_block_lanes64 <= lane_count_);
     return util::load64<T>(data_ + lane_base, hi.data_ + lane_base);
   }
   template <typename T>
-  void simd_store64(const VgprStorage &hi, size_t lane_base, util::native<T> value,
+  void simd_store64(const VgprStorage &hi, size_t lane_base, util::RegisterBlock<T> value,
                     uint64_t mask) const {
     assert(lane_count_ == hi.lane_count_);
-    assert(lane_base + util::native_width64 <= lane_count_);
+    assert(lane_base + util::register_block_lanes64 <= lane_count_);
     util::masked_store64<T>(data_ + lane_base, hi.data_ + lane_base, value, mask);
+    // A register pair can straddle the private/shared boundary.
+    mask &= util::mask<uint64_t>(util::register_block_lanes64);
+    mirror_block(lane_base, mask);
+    hi.mirror_block(lane_base, mask);
   }
 
 private:
+  void mirror_block(size_t lane_base, uint64_t mask) const {
+    if (shared_) {
+      for (; mask; mask &= mask - 1) {
+        const size_t lane = lane_base + std::countr_zero(mask);
+        data_[lane ^ 32] = data_[lane];
+      }
+    }
+  }
+
   uint32_t *data_ = nullptr;
   uint32_t lane_count_ = 0;
+  bool shared_ = false;
 };
 
 /// @brief Non-owning read-only view of one physical VGPR.
@@ -98,18 +132,15 @@ public:
     assert(lane < lane_count_);
     return data_[lane];
   }
-  template <typename T> util::native<T> simd_load(size_t lane_base) const {
-    assert(lane_base + util::native_width_v<T> <= lane_count_);
+  template <typename T> util::RegisterBlock<T> simd_load(size_t lane_base) const {
+    assert(lane_base + util::register_block_lanes_v<T> <= lane_count_);
     return util::load<T>(data_ + lane_base);
   }
-  template <typename T> util::narrow32<T> simd_load_narrow(size_t lane_base) const {
-    assert(lane_base + util::native_width64 <= lane_count_);
-    return util::load_narrow<T>(data_ + lane_base);
-  }
+
   template <typename T>
-  util::native<T> simd_load64(const ConstVgprStorage &hi, size_t lane_base) const {
+  util::RegisterBlock<T> simd_load64(const ConstVgprStorage &hi, size_t lane_base) const {
     assert(lane_count_ == hi.lane_count_);
-    assert(lane_base + util::native_width64 <= lane_count_);
+    assert(lane_base + util::register_block_lanes64 <= lane_count_);
     return util::load64<T>(data_ + lane_base, hi.data_ + lane_base);
   }
 

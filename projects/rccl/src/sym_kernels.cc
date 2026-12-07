@@ -265,6 +265,7 @@ static ncclSymkKernelMask kernelMask_coll(ncclFunc_t coll) {
 NCCL_PARAM(SymGinKernelsEnable, "SYM_GIN_KERNELS_ENABLE", 1)
 NCCL_PARAM(SymkLLScratchSize, "SYMK_LL_SCRATCH_SIZE", 256 << 10)
 NCCL_PARAM(SymRsGinChunkSize, "SYM_RS_GIN_CHUNK_SIZE", -1)
+NCCL_PARAM(SymGinBuffMaxSize, "SYM_GINBUFF_MAX_SIZE", 0)
 
 // [RCCL] Anvil SDMA reaches a GIN peer only through its slot in this rank's LSA window, and every
 // rail peer of the GIN kernels is outside the LSA team.
@@ -396,6 +397,15 @@ static void getRequirements_gin(struct ncclComm* comm, int* out_nBlocks, size_t*
     // GIN could be throttled by LSA work
     double ginBwRenorm = std::min(lsaBw / lsaMul, ginBw / ginMul) * ginMul;
     size_t bufSize = ginBwRenorm * (ginLat + smLat);
+    if (ncclParamSymGinBuffMaxSize() > 0) {
+      // NCCL_SYM_GINBUFF_MAX_SIZE caps the staging estimate in bytes. It is rounded up to a power of two
+      // per block below and kept at or above two chunks so the kernel's pipeline depth holds.
+      size_t maxBufSize = std::max((size_t)ncclParamSymGinBuffMaxSize(), 2 * ncclSymkRsGinChunkBytes());
+      bufSize = std::min(bufSize, maxBufSize);
+      if (comm->rank == 0 && pow2Up(bufSize) > (size_t)ncclParamSymGinBuffMaxSize())
+        ATTN("NCCL_SYM_GINBUFF_MAX_SIZE=%ld: rounded to the next higher power of 2, %zu bytes per block",
+             (long)ncclParamSymGinBuffMaxSize(), pow2Up(bufSize));
+    }
     int nBlocks = ncclTuningCalcSatBlocksReduceScatterRailA2A(comm, ldmc);
     if (comm->rank == 0) {
       double minLsaGinEffBw = std::min(lsaBw / lsaMul, ginBw / ginMul);
@@ -648,6 +658,7 @@ ncclResult_t ncclSymkInitOnce(struct ncclComm* comm) {
                       "the LSA team (lsaSize=%d, nRanks=%d)",
            lsaRanks, comm->nRanks);
     }
+    struct ncclDevResourceRequirements* baseResourceList = reqs.resourceRequirementsList;
     if (ncclParamSymGinKernelsEnable() && needGin && !symk->ginBackendUnsupported) {
       ncclSymkKernelMask enabledGinKernels = kernelMask_GinOnly | kernelMask_A2A;
       bool needAlltoAllGin = (enabledGinKernels & kernelMask_A2A) != 0 &&
@@ -708,8 +719,32 @@ ncclResult_t ncclSymkInitOnce(struct ncclComm* comm) {
       }
     }
 
-    NCCLCHECK(ncclDevrCommCreateInternal(comm, &reqs, &symk->kcomm.devComm, /*isInternal=*/true,
-                                         /*deviceCodeVersion=*/NCCL_VERSION_CODE));
+    bool hadRmaProxy = comm->globalRmaProxySupport;
+    ncclResult_t devrRet = ncclDevrCommCreateInternal(comm, &reqs, &symk->kcomm.devComm, /*isInternal=*/true,
+                                                      /*deviceCodeVersion=*/NCCL_VERSION_CODE);
+    bool ginDisabled = reqs.ginConnectionType != NCCL_GIN_CONNECTION_NONE &&
+                       comm->globalGinSupport == NCCL_GIN_CONNECTION_NONE;
+    bool rmaDisabled = hadRmaProxy && !comm->globalRmaProxySupport;
+    if (devrRet == ncclInvalidUsage && (ginDisabled || rmaDisabled)) {
+      // [RCCL] All ranks agreed that a rank has no usable GIN/RMA NIC (e.g. cross-domain NIC on
+      // gfx1250) and disabled globalGinSupport / globalRmaProxySupport. Fall back to non-GIN,
+      // non-RMA symmetric init so NET-only jobs still complete ncclCommInitRank.
+      if (ginDisabled) {
+        symk->ginBackendUnsupported = true;
+        comm->globalRmaProxySupport = false;
+        INFO(NCCL_INIT,
+             "Symmetric GIN kernels disabled: GIN connect unavailable (no usable NIC); falling back to non-GIN");
+        reqs.ginConnectionType = NCCL_GIN_CONNECTION_NONE;
+        reqs.ginStrongSignalsRequired = false;
+        reqs.ginVaSignalsRequired = false;
+        reqs.barrierCount = 0;
+        reqs.resourceRequirementsList = baseResourceList;
+      }
+      NCCLCHECK(ncclDevrCommCreateInternal(comm, &reqs, &symk->kcomm.devComm, /*isInternal=*/true,
+                                           /*deviceCodeVersion=*/NCCL_VERSION_CODE));
+    } else {
+      NCCLCHECK(devrRet);
+    }
     symk->kcomm.workStarted = comm->profiler.symWorkStarted;
     symk->kcomm.workCompleted = comm->profiler.symWorkCompleted;
     symk->kcomm.workPhases = comm->profiler.symWorkPhases;

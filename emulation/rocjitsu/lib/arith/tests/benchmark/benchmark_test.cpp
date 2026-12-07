@@ -8,6 +8,7 @@
 #include "benchmark/sampling.h"
 #include "benchmark/workloads.h"
 #include "rj_arith/detail/rj_arith_fp.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -259,20 +260,20 @@ TEST(BenchmarkCsv, SemanticsCpuRowsAndBaselines) {
   for (const auto &row : registered) {
     ASSERT_TRUE(bool(row.sample)) << row.cpu << '/' << row.semantics;
     ASSERT_TRUE(row.sample(0).succeeded());
-    EXPECT_EQ(row.cpu, rj_arith_cpu_name(observed_flags & RJ_ARITH_CPU_MASK));
+    EXPECT_EQ(row.cpu, rj_cpu_name(observed_flags & RJ_CPU_LEVEL_MASK));
     const auto semantics = observed_flags & RJ_ARITH_SEMANTICS_MASK;
     if (row.semantics == "loose") {
       EXPECT_EQ(semantics, RJ_ARITH_SEMANTICS_LOOSE);
-    } else if (row.semantics == "bit_exact_empirical") {
-      EXPECT_EQ(semantics, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL);
+    } else if (row.semantics == "bit_exact_strict_with_fp_status") {
+      EXPECT_EQ(semantics, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS);
     } else {
-      ASSERT_EQ(row.semantics, "bit_exact_empirical_no_fp_status");
-      EXPECT_EQ(semantics, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+      ASSERT_EQ(row.semantics, "bit_exact_strict");
+      EXPECT_EQ(semantics, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
     }
   }
   std::vector<Benchmark> rows;
   int baseline = 100;
-  for (const char *semantics : {"loose", "bit_exact_empirical"}) {
+  for (const char *semantics : {"loose", "bit_exact_strict_with_fp_status"}) {
     for (const char *non_finite : {"", "one NaN lane"}) {
       for (const char *variant : {"", "OMOD x2"}) {
         Benchmark row;

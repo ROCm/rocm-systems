@@ -693,10 +693,11 @@ typedef enum {
   RSMI_POWER_STABILIZATION_PARAM_DELAY,               //!< Insertion delay, milliseconds
   RSMI_POWER_STABILIZATION_PARAM_INSERTION_PRIORITY,  //!< ::rsmi_hawk_insertion_priority_t value
   RSMI_POWER_STABILIZATION_PARAM_RAMP_ENABLE,         //!< Enable/disable Ramp Management (0/1)
-  RSMI_POWER_STABILIZATION_PARAM_RAMP_MAX_RAMP_UP_RATE,    //!< Max ramp-up rate, %PL/sec
-                                                           //!< (100 disables ramp-up management)
-  RSMI_POWER_STABILIZATION_PARAM_RAMP_MAX_RAMP_DOWN_RATE,  //!< Max ramp-down rate, %PL/sec
-                                                           //!< (100 disables ramp-down
+  RSMI_POWER_STABILIZATION_PARAM_RAMP_MAX_RAMP_UP_RATE,    //!< Max ramp-up rate, tenths of
+                                                           //!< %PL/sec (1000 disables ramp-up
+                                                           //!< management)
+  RSMI_POWER_STABILIZATION_PARAM_RAMP_MAX_RAMP_DOWN_RATE,  //!< Max ramp-down rate, tenths of
+                                                           //!< %PL/sec (1000 disables ramp-down
                                                            //!< management)
   RSMI_POWER_STABILIZATION_PARAM_RAMP_MIN_TIME_AT_POWER_FLOOR,  //!< Minimum time at Power Floor,
                                                                 //!< seconds
@@ -717,8 +718,8 @@ typedef struct {
   uint32_t delay;                                     //!< Insertion delay, milliseconds
   rsmi_hawk_insertion_priority_t insertion_priority;  //!< HAWK insertion priority
   bool ramp_enabled;                                  //!< Ramp Management enabled
-  uint32_t ramp_max_ramp_up_rate;                     //!< Max ramp-up rate, %PL/sec
-  uint32_t ramp_max_ramp_down_rate;                   //!< Max ramp-down rate, %PL/sec
+  uint32_t ramp_max_ramp_up_rate;                     //!< Max ramp-up rate, tenths of %PL/sec
+  uint32_t ramp_max_ramp_down_rate;                   //!< Max ramp-down rate, tenths of %PL/sec
   uint32_t ramp_min_time_at_power_floor;              //!< Minimum time at Power Floor, seconds
   uint32_t ramp_stop_delay;                           //!< Ramp stop delay, seconds
   uint64_t reserved[11];
@@ -3393,7 +3394,7 @@ rsmi_status_t rsmi_dev_power_stabilization_info_get(uint32_t dv_ind,
  *  @retval ::RSMI_STATUS_SUCCESS call was successful
  *  @retval ::RSMI_STATUS_NOT_SUPPORTED Power Stabilization is not implemented
  *  on this device, the device is multi-VF, or the driver rejects the write
- *  due to an unmet dependency
+ *  due to an unmet dependency (e.g. host_control_enabled is false)
  *  @retval ::RSMI_STATUS_INVALID_ARGS param_id is invalid
  */
 rsmi_status_t rsmi_dev_power_stabilization_param_set(uint32_t dv_ind,
