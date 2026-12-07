@@ -632,21 +632,15 @@ const char* get_rocm_path(const char* search_string) {
 
   std::string line;
   while (getline(file, line)) {
-    size_t index_end = line.find(search_string);
-    size_t index_start = index_end;
-    if (index_end == std::string::npos) {
-      // no library on this line
-      continue;
+    // The path is the last column and the only one with a '/'; it can hold spaces.
+    const size_t path_start = line.find('/');
+    if (path_start == std::string::npos ||
+        line.find(search_string, path_start) == std::string::npos) {
+      continue;  // no file, or not the file looked for
     }
-    // walk index backwards until it reaches a space
-    while ((index_start > 0) && (line[index_start - 1] != ' ')) {
-      index_start--;
-    }
-    // extract library path, drop library name
-    rocm_path = line.substr(index_start, index_end - index_start);
-    // appending "../" should result in "/opt/rocm/lib/.." or similar
-    rocm_path += "..";
-    RDC_LOG(RDC_DEBUG, "FOUND SOMETHING!");
+    // The file's directory with "..", such as "/opt/rocm/lib/..".
+    rocm_path = line.substr(path_start, line.rfind('/') - path_start + 1) + "..";
+    RDC_LOG(RDC_DEBUG, "Found " << search_string << " in " << line.substr(path_start));
     return intern_rocm_path(rocm_path);
   }
 
