@@ -23,6 +23,8 @@ once with only the fallback path. Subcommands:
                    fetch the PyTorch tests matching the installed wheel, run
                    TestGDS, and fail unless every test ran and passed. A run
                    that hangs is killed, after printing where it hung.
+  notify-failure   Post a failed nightly's job results and each run's errors
+                   to the team's Teams channel.
 
 A skipped test counts as a failure, unless its skip message is one of
 ALLOWED_SKIPS, which say the runner lacks hardware the test needs (a second
@@ -33,6 +35,7 @@ only skips would otherwise pass every night without testing anything.
 
 import argparse
 import hashlib
+import json
 import os
 import re
 import resource
@@ -42,6 +45,8 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -72,6 +77,16 @@ ALLOWED_SKIPS = frozenset(
         "only one GPU detected",
     }
 )
+
+# The environment variable holding the URL of the Teams workflow that posts
+# to the team's channel. Anyone with the URL can post there, so it's a secret.
+WEBHOOK_ENV = "HIPFILE_CI_TEAMS_WEBHOOK"
+# Teams rejects a message over about 28 KB. These keep a card well under it,
+# whatever the runs report; the run page has everything.
+MAX_ERRORS_PER_RUN = 10
+MAX_ERROR_CHARS = 400
+MAX_CARD_BYTES = 24000
+RESULTS_PREFIX = "hipfile-pytorch-gds-results-"
 
 
 # --- pure helpers -----------------------------------------------------------
@@ -209,6 +224,95 @@ def summary_markdown(
     else:
         lines.append("**PASSED**")
     return "\n".join(lines) + "\n"
+
+
+def clip(text: str, limit: int) -> str:
+    """text, cut to at most limit characters, marked if it was cut."""
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
+def failure_card(
+    run_url: str, commit: str, needs: dict, results: dict[str, dict | None]
+) -> dict:
+    """The Teams message, an Adaptive Card, for a failed nightly.
+
+    needs is the workflow's toJSON(needs). results maps each run (results
+    artifact) to its result.json, or to None if the run left none.
+    """
+    facts = [
+        {"title": "Run", "value": f"[{run_url}]({run_url})"},
+        {"title": "hipFile commit", "value": commit},
+    ]
+    facts += [
+        {"title": job, "value": str(needs[job].get("result", "?"))} for job in needs
+    ]
+    body: list[dict] = [
+        {
+            "type": "TextBlock",
+            "text": "hipFile PyTorch GDS nightly failed",
+            "weight": "Bolder",
+            "size": "Medium",
+            "color": "Attention",
+            "wrap": True,
+        },
+        {"type": "FactSet", "facts": facts},
+    ]
+    if not results:
+        body.append(
+            {
+                "type": "TextBlock",
+                "text": "No TestGDS run produced results.",
+                "wrap": True,
+            }
+        )
+    for name in sorted(results):
+        result = results[name]
+        errors = [] if result is None else result.get("errors", [])
+        if result is None:
+            status = "no results"
+        else:
+            status = "FAILED" if errors else "passed"
+        body.append(
+            {
+                "type": "TextBlock",
+                "text": f"{name.removeprefix(RESULTS_PREFIX)}: {status}",
+                "weight": "Bolder",
+                "spacing": "Medium",
+                "wrap": True,
+            }
+        )
+        shown = errors[:MAX_ERRORS_PER_RUN]
+        lines = [clip(e, MAX_ERROR_CHARS) for e in shown]
+        if len(errors) > len(shown):
+            lines.append(f"...and {len(errors) - len(shown)} more; see the run")
+        # One TextBlock per error, so that no client has to agree on how a
+        # newline inside a TextBlock renders.
+        body += [
+            {
+                "type": "TextBlock",
+                "text": f"- {line}",
+                "wrap": True,
+                "fontType": "Monospace",
+                "size": "Small",
+                "spacing": "None",
+            }
+            for line in lines
+        ]
+    return {
+        "type": "message",
+        "attachments": [
+            {
+                "contentType": "application/vnd.microsoft.card.adaptive",
+                "content": {
+                    "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+                    "type": "AdaptiveCard",
+                    "version": "1.4",
+                    "msteams": {"width": "Full"},
+                    "body": body,
+                },
+            }
+        ],
+    }
 
 
 # --- side effects -----------------------------------------------------------
@@ -419,8 +523,75 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     summary = summary_markdown(args.mode, info, cases, errors)
     (results / "summary.md").write_text(summary, encoding="utf-8")
+    # For notify-failure.
+    result = {"mode": args.mode, "info": info, "cases": cases, "errors": errors}
+    (results / "result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
     print(summary)
     return 1 if errors else 0
+
+
+def post_json(url: str, payload: dict, attempts: int = 3) -> None:
+    """POST payload to url as JSON, retrying a few times; raise if it fails.
+
+    The URL is a secret, so no message here includes it.
+    """
+    data = json.dumps(payload).encode("utf-8")
+    error = "no attempt made"
+    for attempt in range(1, attempts + 1):
+        request = urllib.request.Request(
+            url, data=data, headers={"Content-Type": "application/json"}
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                print(f"Teams accepted the message (HTTP {response.status})")
+                return
+        except urllib.error.HTTPError as e:
+            # A 4xx won't go away by retrying: a bad card, or a dead workflow.
+            if e.code < 500:
+                raise RuntimeError(
+                    f"Teams rejected the message: HTTP {e.code}"
+                ) from None
+            error = f"HTTP {e.code}"
+        except (urllib.error.URLError, OSError) as e:
+            error = str(getattr(e, "reason", e))
+        print(f"attempt {attempt}/{attempts} failed: {error}", file=sys.stderr)
+        if attempt < attempts:
+            time.sleep(10)
+    raise RuntimeError(f"couldn't post to Teams: {error}")
+
+
+def cmd_notify_failure(args: argparse.Namespace) -> int:
+    """Post the results of a failed nightly to Teams."""
+    needs = json.loads(args.needs_json)
+    results: dict[str, dict | None] = {}
+    results_dir = Path(args.results_dir)
+    if results_dir.is_dir():
+        for run in sorted(p for p in results_dir.iterdir() if p.is_dir()):
+            path = run / "result.json"
+            results[run.name] = (
+                json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+            )
+    card = failure_card(args.run_url, args.commit, needs, results)
+    if args.dry_run:
+        print(json.dumps(card, indent=2))
+        return 0
+
+    # Unlike RCCL's, a message that doesn't get through fails the job, so a
+    # nightly failure can't go unreported without the run showing it.
+    url = os.environ.get(WEBHOOK_ENV, "")
+    if not url:
+        print(
+            f"error: {WEBHOOK_ENV} isn't set. Add the URL of the Teams workflow "
+            "as a repository secret of that name.",
+            file=sys.stderr,
+        )
+        return 1
+    try:
+        post_json(url, card)
+    except RuntimeError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    return 0
 
 
 # --- self-test --------------------------------------------------------------
@@ -604,6 +775,70 @@ def cmd_selftest(_args: argparse.Namespace) -> int:
             judge([{"name": "a", "outcome": "passed"}], 1),
             ["pytest exited 1 but the JUnit XML records no failure"],
         ),
+        (
+            "card lists jobs and each run's errors",
+            [
+                b.get("text") or b.get("facts")
+                for b in failure_card(
+                    "https://run",
+                    "abc123",
+                    {
+                        "Precheck": {"result": "success"},
+                        "pytorch_gds": {"result": "failure"},
+                    },
+                    {
+                        RESULTS_PREFIX + "fastpath-ext4": {"errors": ["a failed: x"]},
+                        RESULTS_PREFIX + "fallback-tmpfs": {"errors": []},
+                        RESULTS_PREFIX + "lost": None,
+                    },
+                )["attachments"][0]["content"]["body"]
+            ],
+            [
+                "hipFile PyTorch GDS nightly failed",
+                [
+                    {"title": "Run", "value": "[https://run](https://run)"},
+                    {"title": "hipFile commit", "value": "abc123"},
+                    {"title": "Precheck", "value": "success"},
+                    {"title": "pytorch_gds", "value": "failure"},
+                ],
+                "fallback-tmpfs: passed",
+                "fastpath-ext4: FAILED",
+                "- a failed: x",
+                "lost: no results",
+            ],
+        ),
+        (
+            "card without results says so",
+            failure_card("u", "c", {"build_hipfile": {"result": "failure"}}, {})[
+                "attachments"
+            ][0]["content"]["body"][-1]["text"],
+            "No TestGDS run produced results.",
+        ),
+        (
+            "card caps errors per run",
+            [
+                b["text"]
+                for b in failure_card(
+                    "u", "c", {}, {"r": {"errors": [str(i) for i in range(12)]}}
+                )["attachments"][0]["content"]["body"][-2:]
+            ],
+            ["- 9", "- ...and 2 more; see the run"],
+        ),
+        (
+            "worst-case card fits in a Teams message",
+            len(
+                json.dumps(
+                    failure_card(
+                        "https://github.com/ROCm/rocm-systems/actions/runs/1" * 2,
+                        "0" * 40,
+                        {j: {"result": "failure"} for j in ("a", "b", "c")},
+                        {f"run{i}": {"errors": ["x" * 5000] * 50} for i in range(4)},
+                    )
+                ).encode("utf-8")
+            )
+            < MAX_CARD_BYTES,
+            True,
+        ),
     ]
     failed = 0
     for label, actual, expected in checks:
@@ -656,6 +891,22 @@ def main() -> int:
         help="seconds the whole pytest run may take before it's killed",
     )
     run.set_defaults(func=cmd_run)
+
+    notify = sub.add_parser("notify-failure")
+    notify.add_argument("--run-url", required=True)
+    notify.add_argument("--commit", required=True)
+    notify.add_argument(
+        "--needs-json", required=True, help="the workflow's toJSON(needs)"
+    )
+    notify.add_argument(
+        "--results-dir",
+        required=True,
+        help="a directory of downloaded results artifacts, one per run",
+    )
+    notify.add_argument(
+        "--dry-run", action="store_true", help="print the message; don't post it"
+    )
+    notify.set_defaults(func=cmd_notify_failure)
 
     args = parser.parse_args()
     return args.func(args)

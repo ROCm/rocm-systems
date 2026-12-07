@@ -28,7 +28,8 @@ Runs PyTorch's `TestGDS` suite against hipFile's develop branch: swaps a
 hipFile build into TheRock's nightly PyTorch wheels and runs the tests once
 with only the fastpath and once with only the fallback path. Fails unless
 every test ran and passed; a skip counts as a failure unless the test needs
-hardware the runner lacks. Used by the nightly CI workflow.
+hardware the runner lacks. Also posts to the team's Teams channel when the
+nightly fails. Used by the nightly CI workflow.
 
 ## codeql-filter-sarif.py
 

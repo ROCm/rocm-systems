@@ -344,3 +344,51 @@ jobs:
         run: |
           shopt -s dotglob
           rm -rf "${GITHUB_WORKSPACE:?}"/*
+
+  # Posts to the team's Teams channel when a scheduled run fails anywhere,
+  # from Precheck on. Manual runs are watched by whoever started them, so they
+  # don't post.
+  notify_failure:
+    needs: [Precheck, build_hipfile, pytorch_gds]
+    # A job that runs past its timeout-minutes is cancelled, not failed, and
+    # failure() ignores it; a hang has to be reported too. !cancelled() still
+    # keeps a run that someone cancelled from posting.
+    if: >-
+      ${{ !cancelled()
+      && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
+      && github.event_name == 'schedule' }}
+    # The webhook is ordinary HTTPS, so this needn't hold a lab runner.
+    runs-on: [ubuntu-26.04]
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Fetching code repository...
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: rocm-systems
+          sparse-checkout: |
+            projects/hipfile
+          persist-credentials: false
+      # Absent when the run failed before TestGDS ran.
+      - name: Download the results
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: hipfile-pytorch-gds-results-*
+          path: ${{ github.workspace }}/results
+      - name: Post the failure to Teams
+        env:
+          # The URL of a Teams workflow ("Send webhook alerts to a channel")
+          # that posts to the team's channel.
+          HIPFILE_CI_TEAMS_WEBHOOK: ${{ secrets.HIPFILE_CI_TEAMS_WEBHOOK }}
+          AIS_COMMIT: ${{ github.sha }}
+          AIS_NEEDS_JSON: ${{ toJSON(needs) }}
+          AIS_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 rocm-systems/projects/hipfile/util/ci-pytorch-gds.py \
+            notify-failure \
+            --run-url "${AIS_RUN_URL}" \
+            --commit "${AIS_COMMIT}" \
+            --needs-json "${AIS_NEEDS_JSON}" \
+            --results-dir "${GITHUB_WORKSPACE}/results"
