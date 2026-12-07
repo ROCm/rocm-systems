@@ -12,7 +12,7 @@ Full documentation for rocDecode is available at [https://rocm.docs.amd.com/proj
 * A `--mem_type` option for the `run_rocDecode_Conformance.py` and `run_rocDecodeSamples.py` test scripts, which passes the output surface memory type to the samples as `-m` so conformance and performance runs can cover the copied modes as well as the default.
 * A `--mem-type` option for `validate.sh` and matching `m0`, `m1` and `m2` arguments for the `/validate` skill, which run the conformance phase once per listed output surface memory type, so a copied-mode failure that passes the default run is reported.
 * Support for gfx1251
-* The `test/tools/streamProbe` tool, which runs only the rocDecode parser over video streams, without decoding or using the GPU, and reports per stream the sequence headers and the decoder reconfigures they cause, the pictures decoded and displayed, and (for AV1) pictures decoded into a separate film-grain surface, for example to pick conformance streams for targeted tests.
+* The `test/tools/streamProbe` tool, which runs only the rocDecode parser over video streams, without decoding or using the GPU, and reports per stream the sequence callbacks and the decoder reconfigures they cause, the pictures decoded and displayed, and (for AV1) pictures decoded into a separate film-grain surface, for example to pick conformance streams for targeted tests.
 
 ### Resolved issues
 
