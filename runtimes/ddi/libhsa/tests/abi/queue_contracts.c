@@ -34,6 +34,20 @@ static hsa_status_t find_region(hsa_region_t region, void *data) {
   return HSA_STATUS_SUCCESS;
 }
 
+static void check_closed_batch(void) {
+  hsa_queue_t sentinel = {0};
+  hsa_amd_queue_create_desc_t batch[2] = {0};
+  for (unsigned i = 0; i < 2; ++i) {
+    batch[i].version = HSA_AMD_QUEUE_CREATE_DESC_VERSION;
+    batch[i].priority = HSA_AMD_QUEUE_PRIORITY_NORMAL;
+    batch[i].queue_size_bytes = 4096;
+    batch[i].queue = &sentinel;
+  }
+  REQUIRE(hsa_amd_queue_create((hsa_agent_t){0}, batch, 2) ==
+          HSA_STATUS_ERROR_NOT_INITIALIZED);
+  REQUIRE(!batch[0].queue && !batch[1].queue);
+}
+
 static void check_rejections(hsa_agent_t cpu, hsa_queue_t *soft) {
   const hsa_status_t argument = HSA_STATUS_ERROR_INVALID_ARGUMENT;
   const hsa_status_t queue = HSA_STATUS_ERROR_INVALID_QUEUE;
@@ -90,6 +104,7 @@ static void check_indices(hsa_queue_t *queue) {
 }
 
 int main(void) {
+  check_closed_batch();
   if (hsa_init() != HSA_STATUS_SUCCESS)
     return 77;
   hsa_agent_t cpu = {0};
@@ -117,5 +132,6 @@ int main(void) {
   REQUIRE(hsa_queue_destroy(queue) == HSA_STATUS_SUCCESS);
   REQUIRE(hsa_signal_destroy(bell) == HSA_STATUS_SUCCESS);
   REQUIRE(hsa_shut_down() == HSA_STATUS_SUCCESS);
+  check_closed_batch();
   return 0;
 }
