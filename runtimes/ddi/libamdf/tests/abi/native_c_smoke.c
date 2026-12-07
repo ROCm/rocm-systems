@@ -68,7 +68,7 @@ static int check_short_final_reservation(const amdf_api_t *api,
   const uint64_t page = caps.mapping_granularity;
   amdf_memory_reservation_access_t access = {0};
   access.address_domain_ordinal = AMDF_ADDRESS_DOMAIN_ORDINAL_NONE;
-  access.access = AMDF_MEMORY_ACCESS_READ | AMDF_MEMORY_ACCESS_WRITE;
+  access.access = AMDF_MEMORY_ACCESS_READ;
   access.mapping_granularity = page * 4;
   amdf_memory_reservation_create_info_t create;
   INIT(create, AMDF_STRUCTURE_TYPE_MEMORY_RESERVATION_CREATE_INFO);
@@ -83,6 +83,18 @@ static int check_short_final_reservation(const amdf_api_t *api,
   CHECK(api->memory_reservation_query_access_info(reservation, 0, &info) ==
         AMDF_STATUS_OK);
   CHECK(info.byte_length == page * 5 && info.mapping_granularity == page * 4);
+  CHECK(api->memory_reservation_query_access_info(reservation, 1, &info) ==
+        API_ERROR(OUT_OF_RANGE));
+  amdf_memory_map_info_t map;
+  INIT(map, AMDF_STRUCTURE_TYPE_MEMORY_MAP_INFO);
+  amdf_host_mapping_t *view = NULL;
+  map.flags = AMDF_MEMORY_MAP_FLAG_WRITE;
+  CHECK(api->memory_reservation_map(reservation, 0, &map, &view) ==
+        API_ERROR(INVALID_ARGUMENT));
+  map.byte_length = page;
+  CHECK(api->memory_reservation_map(reservation, 0, &map, &view) ==
+        API_ERROR(UNSUPPORTED));
+  CHECK(!view);
   amdf_memory_mapping_update_t update = {0};
   update.byte_length = page;
   CHECK(api->memory_reservation_update(reservation, 0, 1, &update) ==
@@ -92,9 +104,151 @@ static int check_short_final_reservation(const amdf_api_t *api,
   CHECK(api->memory_reservation_update(reservation, 0, 1, &update) ==
         API_ERROR(INVALID_ARGUMENT));
   update.previous_source_byte_offset = 0;
+  update.access = AMDF_MEMORY_ACCESS_READ;
+  CHECK(api->memory_reservation_update(reservation, 0, 1, &update) ==
+        API_ERROR(INVALID_ARGUMENT));
+  update.access = 0;
+  CHECK(api->memory_reservation_update(reservation, 1, 1, &update) ==
+        API_ERROR(OUT_OF_RANGE));
   CHECK(api->memory_reservation_update(reservation, 0, 1, &update) ==
         AMDF_STATUS_OK);
   CHECK(api->memory_reservation_destroy(reservation) == AMDF_STATUS_OK);
+  return 0;
+}
+
+static int check_reservation_replacement(const amdf_api_t *api,
+                                         amdf_instance_t *instance,
+                                         amdf_memory_scope_t *scope) {
+  amdf_memory_reservation_capabilities_t caps;
+  INIT(caps, AMDF_STRUCTURE_TYPE_MEMORY_RESERVATION_CAPABILITIES);
+  CHECK(api->instance_query_host_memory_reservation_capabilities(
+            instance, &caps) == AMDF_STATUS_OK);
+  const uint64_t page = caps.mapping_granularity;
+  amdf_memory_create_info_t backing;
+  INIT(backing, AMDF_STRUCTURE_TYPE_MEMORY_CREATE_INFO);
+  backing.byte_length = 2 * page;
+  backing.required_flags = AMDF_MEMORY_FLAG_HOST_MAPPING_SOURCE;
+  amdf_memory_t *source = NULL;
+  CHECK(api->memory_create(scope, &backing, &source, NULL) == AMDF_STATUS_OK);
+
+  amdf_memory_reservation_access_t access = {0};
+  access.address_domain_ordinal = AMDF_ADDRESS_DOMAIN_ORDINAL_NONE;
+  access.access = AMDF_MEMORY_ACCESS_READ | AMDF_MEMORY_ACCESS_WRITE;
+  access.mapping_granularity = page;
+  amdf_memory_reservation_create_info_t create;
+  INIT(create, AMDF_STRUCTURE_TYPE_MEMORY_RESERVATION_CREATE_INFO);
+  create.byte_length = 2 * page;
+  create.access_count = 1;
+  create.accesses = &access;
+  amdf_memory_reservation_t *reservation = NULL;
+  create.minimum_alignment = 3;
+  CHECK(api->memory_reservation_create(instance, &create, &reservation) ==
+        API_ERROR(INVALID_ARGUMENT));
+  CHECK(!reservation);
+  create.minimum_alignment = 0;
+  CHECK(api->memory_reservation_create(instance, &create, &reservation) ==
+        AMDF_STATUS_OK);
+
+  /* Establish the borrowed view while both pages are still holes. */
+  amdf_memory_map_info_t map;
+  INIT(map, AMDF_STRUCTURE_TYPE_MEMORY_MAP_INFO);
+  map.byte_length = 2 * page;
+  map.flags = AMDF_MEMORY_MAP_FLAG_READ | AMDF_MEMORY_MAP_FLAG_WRITE;
+  amdf_host_mapping_t *view = NULL, *original = NULL;
+  CHECK(api->memory_reservation_map(reservation, 1, &map, &view) ==
+        API_ERROR(OUT_OF_RANGE));
+  CHECK(!view);
+  CHECK(api->memory_reservation_map(reservation, 0, &map, &view) ==
+        AMDF_STATUS_OK);
+  CHECK(api->memory_map(source, &map, &original) == AMDF_STATUS_OK);
+  amdf_host_mapping_info_t info;
+  INIT(info, AMDF_STRUCTURE_TYPE_HOST_MAPPING_INFO);
+  CHECK(api->host_mapping_query_info(original, &info) == AMDF_STATUS_OK);
+  volatile unsigned char *bytes = info.pointer;
+  bytes[0] = 0x35;
+  bytes[page] = 0x71;
+  CHECK(api->host_mapping_query_info(view, &info) == AMDF_STATUS_OK);
+  volatile unsigned char *alias = info.pointer;
+  CHECK(info.byte_length == 2 * page && alias != bytes);
+
+  /* A reverse-order batch exchanges the two pages. */
+  amdf_memory_mapping_update_t edits[2] = {0};
+  for (unsigned i = 0; i != 2; ++i) {
+    edits[i].target_byte_offset = (1 - i) * page;
+    edits[i].source_byte_offset = i * page;
+    edits[i].byte_length = page;
+    edits[i].memory = source;
+    edits[i].access = access.access;
+  }
+  amdf_memory_mapping_update_t duplicate[2] = {edits[0], edits[0]};
+  CHECK(api->memory_reservation_update(reservation, 0, 2, duplicate) ==
+        API_ERROR(INVALID_ARGUMENT));
+  edits[0].access = AMDF_MEMORY_ACCESS_WRITE;
+  CHECK(api->memory_reservation_update(reservation, 0, 2, edits) ==
+        API_ERROR(UNSUPPORTED));
+  edits[0].access = access.access;
+  CHECK(api->memory_reservation_update(reservation, 0, 2, edits) ==
+        AMDF_STATUS_OK);
+  CHECK(alias[0] == 0x71 && alias[page] == 0x35);
+  /* Ordinary views identify their own source. Reservation views need the
+   * caller's installed source even when both views address the same bytes. */
+  amdf_memory_site_t direct, projected;
+  INIT(direct, AMDF_STRUCTURE_TYPE_MEMORY_SITE);
+  INIT(projected, AMDF_STRUCTURE_TYPE_MEMORY_SITE);
+  direct.kind = projected.kind = AMDF_MEMORY_SITE_KIND_HOST;
+  direct.value.host.mapping = original;
+  projected.value.host.mapping = view;
+  amdf_memory_pair_info_t pair;
+  INIT(pair, AMDF_STRUCTURE_TYPE_MEMORY_PAIR_INFO);
+  CHECK(api->memory_query_pair_info(&direct, &projected, &pair) ==
+        API_ERROR(INVALID_ARGUMENT));
+  projected.value.host.source_memory = source;
+  CHECK(api->memory_query_pair_info(&direct, &projected, &pair) ==
+        AMDF_STATUS_OK);
+  CHECK(pair.flags & AMDF_MEMORY_PAIR_FLAG_SHARED_BACKING_REACHABLE);
+  direct.value.host.source_memory = source;
+  CHECK(api->memory_query_pair_info(&direct, &projected, &pair) ==
+        API_ERROR(INVALID_ARGUMENT));
+  alias[page] = 0x4d;
+  CHECK(api->host_mapping_cache_control(view, AMDF_HOST_CACHE_OPERATION_FLUSH,
+                                        page, 1) == AMDF_STATUS_OK);
+  CHECK(bytes[0] == 0x4d);
+
+  /* The first destination in sorted order is valid. An invalid later edit
+   * must reject the whole batch without changing either translation. */
+  for (unsigned i = 0; i != 2; ++i) {
+    edits[i].previous_memory = source;
+    edits[i].previous_source_byte_offset = edits[i].source_byte_offset;
+    edits[i].source_byte_offset = edits[i].target_byte_offset;
+  }
+  edits[0].reserved = 1;
+  CHECK(api->memory_reservation_update(reservation, 0, 2, edits) ==
+        API_ERROR(INVALID_ARGUMENT));
+  CHECK(alias[0] == 0x71 && alias[page] == 0x4d);
+  edits[0].reserved = 0;
+  edits[0].source_byte_offset = 2 * page;
+  CHECK(api->memory_reservation_update(reservation, 0, 2, edits) ==
+        API_ERROR(OUT_OF_RANGE));
+  CHECK(alias[0] == 0x71 && alias[page] == 0x4d);
+  edits[0].source_byte_offset = page;
+  CHECK(api->memory_reservation_update(reservation, 0, 2, edits) ==
+        AMDF_STATUS_OK);
+  CHECK(alias[0] == 0x4d && alias[page] == 0x71);
+
+  CHECK(api->memory_reservation_detach(reservation, 1) ==
+        API_ERROR(OUT_OF_RANGE));
+  CHECK(api->memory_reservation_detach(reservation, 0) == AMDF_STATUS_OK);
+  CHECK(api->memory_reservation_update(reservation, 0, 0, NULL) ==
+        AMDF_STATUS_OK);
+  edits[0].previous_memory = NULL;
+  edits[0].source_byte_offset = 0;
+  CHECK(api->memory_reservation_update(reservation, 0, 1, edits) ==
+        AMDF_STATUS_OK);
+  CHECK(alias[page] == 0x4d);
+  CHECK(api->host_mapping_destroy(view) == AMDF_STATUS_OK);
+  CHECK(api->memory_reservation_destroy(reservation) == AMDF_STATUS_OK);
+  CHECK(api->host_mapping_destroy(original) == AMDF_STATUS_OK);
+  CHECK(api->memory_destroy(source, NULL) == AMDF_STATUS_OK);
   return 0;
 }
 
@@ -221,8 +375,22 @@ int main(void) {
   CHECK(api->query_extension(AMDF_EXTENSION_GPU, 7, UINT32_MAX, &extension) ==
         API_ERROR(VERSION_MISMATCH));
   CHECK(extension == latest);
+  CHECK(api->query_extension(AMDF_EXTENSION_OBSERVATION, 2, 1, &extension) ==
+        API_ERROR(INVALID_ARGUMENT));
+  CHECK(api->query_extension(AMDF_EXTENSION_OBSERVATION, 2, UINT32_MAX, &extension) ==
+        API_ERROR(VERSION_MISMATCH));
+  CHECK(extension == latest);
   CHECK(api->query_extension(AMDF_EXTENSION_OBSERVATION, 1, 1, &extension) == AMDF_STATUS_OK);
-  CHECK(((const amdf_observation_api_t *)extension)->query_host_clock != NULL);
+  const amdf_observation_api_t *clocks = extension;
+  amdf_observation_clock_info_t clock;
+  CHECK(clocks->query_host_clock_info(NULL) == API_ERROR(INVALID_ARGUMENT));
+  CHECK(clocks->query_host_clock_info(&clock) == AMDF_STATUS_OK);
+  CHECK(clock.frequency_hz && clock.counter_bit_count <= 64 && !clock.reserved);
+  uint64_t first, second;
+  CHECK(clocks->query_host_clock(NULL) == API_ERROR(INVALID_ARGUMENT));
+  CHECK(clocks->query_host_clock(&first) == AMDF_STATUS_OK);
+  CHECK(clocks->query_host_clock(&second) == AMDF_STATUS_OK);
+  CHECK(second >= first);
 
   amdf_instance_create_info_t create;
   INIT(create, AMDF_STRUCTURE_TYPE_INSTANCE_CREATE_INFO);
@@ -256,6 +424,7 @@ int main(void) {
             API_ERROR(UNSUPPORTED));
     }
     CHECK(check_short_final_reservation(api, instance) == 0);
+    CHECK(check_reservation_replacement(api, instance, scope) == 0);
     info.type = AMDF_STRUCTURE_TYPE_MEMORY_INFO;
     amdf_memory_scope_info_t before;
     memcpy(&before, &info, sizeof(before));

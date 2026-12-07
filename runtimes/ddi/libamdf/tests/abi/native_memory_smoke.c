@@ -187,11 +187,48 @@ static int check_cpu_profile(const amdf_api_t *api, amdf_memory_scope_t *scope,
   CHECK(api->memory_query_address(memory, 0, AMDF_MEMORY_ADDRESS_GPU,
                                   &address) == API_ERROR(OUT_OF_RANGE));
   CHECK(address == UINT64_C(0xfeedface));
+  amdf_memory_map_info_t read_only;
+  INIT(read_only, AMDF_STRUCTURE_TYPE_MEMORY_MAP_INFO);
+  read_only.flags = AMDF_MEMORY_MAP_FLAG_READ;
+  amdf_host_mapping_t *view = NULL;
+  CHECK(api->memory_map(memory, &read_only, &view) == API_ERROR(INVALID_ARGUMENT));
+  CHECK(!view);
+  read_only.byte_length = 1;
+  CHECK(api->memory_map(memory, &read_only, &view) == AMDF_STATUS_OK);
+  CHECK(api->host_mapping_cache_control(view, UINT32_MAX, 0, 1) ==
+        API_ERROR(INVALID_ARGUMENT));
+  CHECK(api->host_mapping_cache_control(view, AMDF_HOST_CACHE_OPERATION_FLUSH, 0,
+                                        1) == API_ERROR(FAILED_PRECONDITION));
+  CHECK(api->host_mapping_cache_control(view, AMDF_HOST_CACHE_OPERATION_FLUSH, 0,
+                                        0) == AMDF_STATUS_OK);
+  CHECK(api->host_mapping_destroy(view) == AMDF_STATUS_OK);
+
+  amdf_memory_export_info_t export_info;
+  INIT(export_info, AMDF_STRUCTURE_TYPE_MEMORY_EXPORT_INFO);
+  export_info.external_memory_type = AMDF_EXTERNAL_MEMORY_TYPE_DMA_BUF_FD;
+  amdf_external_memory_t external = {0};
+  external.byte_length = UINT64_MAX;
+  CHECK(api->memory_export(memory, &export_info, &external) ==
+        API_ERROR(INVALID_ARGUMENT));
+  export_info.byte_length = 1;
+  CHECK(api->memory_export(memory, &export_info, &external) ==
+        API_ERROR(UNSUPPORTED));
+  CHECK(external.byte_length == UINT64_MAX);
   CHECK(api->memory_destroy(memory, NULL) == AMDF_STATUS_OK);
   if (registered) {
     host[1] = 0x7a;
     CHECK(host[1] == 0x7a);
     free(host);
+  }
+  if (!registered) {
+    create.placement.kind = AMDF_MEMORY_PLACEMENT_KIND_HOST_NUMA;
+    create.placement.node = UINT32_MAX;
+    amdf_memory_t *unplaced = NULL;
+    CHECK(api->memory_create(scope, &create, &unplaced, NULL) ==
+          API_ERROR(OUT_OF_RANGE));
+    CHECK(!unplaced);
+    create.placement.kind = AMDF_MEMORY_PLACEMENT_KIND_NONE;
+    create.placement.node = 0;
   }
   create.registered_host_pointer = NULL;
   create.byte_length = 0;
@@ -328,6 +365,148 @@ static int check_hsa_borrow(const amdf_api_t *api, amdf_memory_t *memory,
 }
 #endif
 
+/* Two activated handles can share one VM. Admission still uses exact handles,
+ * and each access record must name the requesting device. */
+static int check_shared_vm(const amdf_api_t *api, const amdf_gpu_api_t *gpu,
+                           amdf_endpoint_t *endpoint,
+                           amdf_memory_scope_t *scope,
+                           amdf_memory_device_access_t first,
+                           uint32_t allocation_profile,
+                           uint32_t registration_profile) {
+  amdf_gpu_device_create_info_t create_device;
+  INIT(create_device, AMDF_STRUCTURE_TYPE_GPU_DEVICE_CREATE_INFO);
+  amdf_device_t *second = NULL;
+  CHECK(gpu->device_create(endpoint, &create_device, &second) ==
+        AMDF_STATUS_OK);
+  amdf_memory_device_access_t access[] = {first, first};
+  amdf_memory_profile_t profile;
+  INIT(profile, AMDF_STRUCTURE_TYPE_MEMORY_PROFILE);
+  amdf_memory_access_capabilities_t caps[2];
+  for (unsigned i = 0; i != 2; ++i)
+    INIT(caps[i], AMDF_STRUCTURE_TYPE_MEMORY_ACCESS_CAPABILITIES);
+  profile.ordinal = UINT32_MAX;
+  CHECK(api->memory_scope_query_device_profile(scope, allocation_profile, 2,
+                                               access, &profile, caps) ==
+        API_ERROR(INVALID_ARGUMENT));
+  access[1].device = second;
+  access[1].requirements.access = AMDF_MEMORY_ACCESS_READ;
+  CHECK(api->memory_scope_query_device_profile(scope, allocation_profile, 2,
+                                               access, &profile,
+                                               caps) == API_ERROR(UNSUPPORTED));
+  CHECK(profile.ordinal == UINT32_MAX);
+  access[1].requirements = first.requirements;
+  CHECK(api->memory_scope_query_device_profile(scope, allocation_profile, 2,
+                                               access, &profile,
+                                               caps) == AMDF_STATUS_OK);
+  CHECK(profile.ordinal == allocation_profile);
+  amdf_memory_create_info_t create;
+  INIT(create, AMDF_STRUCTURE_TYPE_MEMORY_CREATE_INFO);
+  create.memory_profile_ordinal = allocation_profile;
+  create.access_count = 2;
+  create.accesses = access;
+  create.byte_length = profile.allocation.native_byte_length_granularity;
+  create.required_flags = AMDF_MEMORY_FLAG_HOST_VISIBLE;
+  amdf_memory_t *source = NULL;
+  CHECK(api->memory_create(scope, &create, &source, NULL) == AMDF_STATUS_OK);
+  amdf_memory_info_t source_info;
+  INIT(source_info, AMDF_STRUCTURE_TYPE_MEMORY_INFO);
+  CHECK(api->memory_query_info(source, &source_info) == AMDF_STATUS_OK);
+  CHECK(source_info.access_count == 2);
+  uint64_t address[2];
+  for (unsigned i = 0; i != 2; ++i) {
+    amdf_gpu_device_info_t device;
+    INIT(device, AMDF_STRUCTURE_TYPE_GPU_DEVICE_INFO);
+    CHECK(gpu->device_query_info(access[i].device, &device) == AMDF_STATUS_OK);
+    amdf_memory_access_info_t info;
+    INIT(info, AMDF_STRUCTURE_TYPE_MEMORY_ACCESS_INFO);
+    CHECK(api->memory_query_access_info(source, i, &info) == AMDF_STATUS_OK);
+    CHECK(info.ordinal == i &&
+          amdf_device_id_is_equal(&info.device_id, &device.id));
+    CHECK(api->memory_query_address(source, i, AMDF_MEMORY_ADDRESS_GPU,
+                                    &address[i]) == AMDF_STATUS_OK);
+  }
+  CHECK(address[0] == address[1]);
+  uint64_t unchanged = UINT64_MAX;
+  CHECK(api->memory_query_address(source, 0, UINT32_MAX, &unchanged) ==
+        API_ERROR(INVALID_ARGUMENT));
+  CHECK(api->memory_query_address(source, 0, AMDF_MEMORY_ADDRESS_XDNA_FIRMWARE,
+                                  &unchanged) == API_ERROR(UNSUPPORTED));
+  CHECK(unchanged == UINT64_MAX);
+
+  amdf_memory_map_info_t map;
+  INIT(map, AMDF_STRUCTURE_TYPE_MEMORY_MAP_INFO);
+  map.byte_offset = 37;
+  map.byte_length = 512;
+  map.flags = AMDF_MEMORY_MAP_FLAG_READ | AMDF_MEMORY_MAP_FLAG_WRITE;
+  amdf_host_mapping_t *mapping = NULL;
+  CHECK(api->memory_map(source, &map, &mapping) == AMDF_STATUS_OK);
+  amdf_host_mapping_info_t host;
+  INIT(host, AMDF_STRUCTURE_TYPE_HOST_MAPPING_INFO);
+  CHECK(api->host_mapping_query_info(mapping, &host) == AMDF_STATUS_OK);
+  CHECK(api->memory_scope_query_device_profile(scope, registration_profile, 1,
+                                               &access[1], &profile,
+                                               caps) == AMDF_STATUS_OK);
+  create.memory_profile_ordinal = registration_profile;
+  create.access_count = 1;
+  create.accesses = &access[1];
+  create.registered_host_pointer = host.pointer;
+  create.registered_host_properties =
+      profile.registration.registered_host_properties;
+  create.byte_length = map.byte_length;
+  amdf_memory_t *alias = NULL;
+  CHECK(api->memory_create(scope, &create, &alias, NULL) == AMDF_STATUS_OK);
+  amdf_memory_info_t alias_info;
+  INIT(alias_info, AMDF_STRUCTURE_TYPE_MEMORY_INFO);
+  CHECK(api->memory_query_info(alias, &alias_info) == AMDF_STATUS_OK);
+  CHECK(alias_info.byte_length == map.byte_length);
+  CHECK(alias_info.source_byte_offset ==
+        source_info.source_byte_offset + map.byte_offset);
+  CHECK(alias_info.native_allocation_byte_length ==
+        source_info.native_allocation_byte_length);
+  CHECK(memcmp(&alias_info.physical_backing_id,
+               &source_info.physical_backing_id,
+               sizeof(source_info.physical_backing_id)) == 0);
+  uint64_t alias_address;
+  CHECK(api->memory_query_address(alias, 0, AMDF_MEMORY_ADDRESS_GPU,
+                                  &alias_address) == AMDF_STATUS_OK);
+  CHECK(alias_address == address[1] + map.byte_offset);
+  CHECK(check_mapping(api, alias, host.pointer, 0) == 0);
+  CHECK(api->memory_destroy(alias, NULL) == AMDF_STATUS_OK);
+  CHECK(api->host_mapping_destroy(mapping) == AMDF_STATUS_OK);
+  CHECK(api->memory_destroy(source, NULL) == AMDF_STATUS_OK);
+  CHECK(api->device_destroy(second) == AMDF_STATUS_OK);
+  return 0;
+}
+
+static int check_rejected_imports(const amdf_api_t *api,
+                                  amdf_memory_scope_t *scope) {
+  amdf_memory_import_info_t info;
+  INIT(info, AMDF_STRUCTURE_TYPE_MEMORY_IMPORT_INFO);
+  amdf_external_memory_t cases[6] = {0};
+  cases[0].type = AMDF_EXTERNAL_MEMORY_TYPE_DMA_BUF_FD;
+  cases[0].payload.file_descriptor = -1;
+  cases[1].type = AMDF_EXTERNAL_MEMORY_TYPE_OPAQUE_FD;
+  cases[1].payload.file_descriptor = -1;
+  cases[2].type = AMDF_EXTERNAL_MEMORY_TYPE_HOST_POINTER;
+  cases[3].type = AMDF_EXTERNAL_MEMORY_TYPE_DEVICE_ADDRESS;
+  cases[4].type = AMDF_EXTERNAL_MEMORY_TYPE_DMA_BUF_FD;
+  cases[4].source_byte_offset = UINT64_MAX;
+  cases[5].type = UINT32_MAX;
+  for (unsigned i = 0; i != sizeof(cases) / sizeof(cases[0]); ++i) {
+    cases[i].byte_length = 1;
+    amdf_external_memory_t saved;
+    memcpy(&saved, &cases[i], sizeof(saved));
+    amdf_memory_release_info_t release = {UINT64_MAX, UINT64_MAX};
+    amdf_memory_t *memory = NULL;
+    CHECK(api->memory_import(scope, &info, &cases[i], &memory, &release) ==
+          API_ERROR(INVALID_ARGUMENT));
+    CHECK(!memory && memcmp(&saved, &cases[i], sizeof(saved)) == 0);
+    CHECK(release.status == AMDF_STATUS_OK &&
+          release.abandoned_byte_length == 0);
+  }
+  return 0;
+}
+
 static int check_gpu_memory(const amdf_api_t *api, amdf_instance_t *instance,
                             amdf_memory_scope_t *scope, uint32_t lifetime) {
 #ifndef ROCDDI_TEST_SHARED_HSA
@@ -366,6 +545,12 @@ static int check_gpu_memory(const amdf_api_t *api, amdf_instance_t *instance,
     CHECK(gpu->device_query_info(device, &device_info) == AMDF_STATUS_OK);
     CHECK((device_info.features & AMDF_GPU_DEVICE_FEATURE_HOST_REGISTRATION) !=
           0);
+    amdf_memory_reservation_capabilities_t unsupported;
+    INIT(unsupported, AMDF_STRUCTURE_TYPE_MEMORY_RESERVATION_CAPABILITIES);
+    unsupported.mapping_granularity = UINT64_MAX;
+    CHECK(api->device_query_memory_reservation_capabilities(device, 0, &unsupported) ==
+          API_ERROR(UNSUPPORTED));
+    CHECK(unsupported.mapping_granularity == UINT64_MAX);
     amdf_memory_device_access_t access;
     memset(&access, 0, sizeof(access));
     access.device = device;
@@ -377,6 +562,7 @@ static int check_gpu_memory(const amdf_api_t *api, amdf_instance_t *instance,
     INIT(scope_info, AMDF_STRUCTURE_TYPE_MEMORY_SCOPE_INFO);
     CHECK(api->memory_scope_query_info(scope, &scope_info) == AMDF_STATUS_OK);
     unsigned allocated = 0, registered = 0;
+    uint32_t allocation_profile = UINT32_MAX, registration_profile = UINT32_MAX;
     for (uint32_t ordinal = 0; ordinal < scope_info.memory_profile_count;
          ++ordinal) {
       amdf_memory_profile_t profile;
@@ -410,6 +596,7 @@ static int check_gpu_memory(const amdf_api_t *api, amdf_instance_t *instance,
       if (profile.roles & AMDF_MEMORY_PROFILE_ROLE_REGISTER) {
         CHECK(check_gpu_registration(api, scope, &profile, &caps, &access) ==
               0);
+        registration_profile = ordinal;
         ++registered;
         continue;
       }
@@ -472,10 +659,13 @@ static int check_gpu_memory(const amdf_api_t *api, amdf_instance_t *instance,
         CHECK(check_hsa_borrow(api, memory, identity, create.byte_length) == 0);
 #endif
       CHECK(api->memory_destroy(memory, NULL) == AMDF_STATUS_OK);
+      allocation_profile = ordinal;
       ++allocated;
     }
     CHECK(allocated != 0);
     CHECK(registered != 0);
+    CHECK(check_shared_vm(api, gpu, endpoint, scope, access, allocation_profile,
+                          registration_profile) == 0);
     CHECK(api->device_destroy(device) == AMDF_STATUS_OK);
     CHECK(api->endpoint_close(endpoint) == AMDF_STATUS_OK);
     ++tested;
@@ -535,6 +725,7 @@ int main(int argc, char **argv) {
         ++registrations;
     }
     CHECK(creates != 0 && registrations != 0);
+    CHECK(check_rejected_imports(api, scope) == 0);
     if (getenv("AMDF_REQUIRE_GPU") != NULL)
       CHECK(check_gpu_memory(api, instance, scope, lifetime) == 0);
     CHECK(api->instance_destroy(instance) == AMDF_STATUS_OK);
