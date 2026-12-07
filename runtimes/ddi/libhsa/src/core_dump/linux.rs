@@ -831,6 +831,91 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "run alone on GFX1201 with hard RLIMIT_CORE and soft RLIMIT_FSIZE large enough for the ELF"]
+    fn configured_outputs_preserve_existing_files_and_agree_on_elf() {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+
+        // The runtime samples configuration on initialization. Vary limits
+        // and output policy only in a child with a private working directory.
+        if let Ok(case) = std::env::var("LIBHSA_DUMP_OUTPUT_CHILD") {
+            let limit = match case.as_str() {
+                "zero" => 0,
+                "short" => 1,
+                _ => 16 << 20,
+            };
+            let mut limits = libc::rlimit {
+                rlim_cur: 0,
+                rlim_max: 0,
+            };
+            // SAFETY: Both calls use a live structure and keep the hard limit.
+            unsafe {
+                assert_eq!(libc::getrlimit(libc::RLIMIT_CORE, &raw mut limits), 0);
+                limits.rlim_cur = limit.min(limits.rlim_max);
+                assert_eq!(libc::setrlimit(libc::RLIMIT_CORE, &raw const limits), 0);
+            }
+            assert_eq!(crate::hsa_init(), crate::ffi::SUCCESS);
+            let output = format!("capture-{}.gpu", std::process::id());
+            let result = dump();
+            match case.as_str() {
+                "short" => assert!(result.is_err()),
+                "disabled" | "zero" => result.unwrap(),
+                _ => {
+                    result.unwrap();
+                    let elf = std::fs::read(&output).unwrap();
+                    assert_eq!(&elf[..6], b"\x7fELF\x02\x01");
+                    assert_eq!(u16::from_le_bytes([elf[16], elf[17]]), 4); // ET_CORE
+                    assert_eq!(u32::from_le_bytes(elf[64..68].try_into().unwrap()), 4); // PT_NOTE
+                    if case == "file" {
+                        let mode = std::fs::metadata(&output).unwrap().permissions().mode();
+                        assert_eq!(mode & 0o077, 0);
+                        assert_eq!(dump().unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+                        assert_eq!(std::fs::read(&output).unwrap(), elf);
+                    }
+                    std::fs::remove_file(&output).unwrap();
+                }
+            }
+            assert!(!std::path::Path::new(&output).exists());
+            assert_eq!(crate::hsa_shut_down(), crate::ffi::SUCCESS);
+            println!("checked output {case}");
+            return;
+        }
+        let path = std::env::temp_dir().join(format!("libhsa-output-{}", std::process::id()));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&path)
+            .unwrap();
+        for case in ["disabled", "zero", "short", "file", "pipe"] {
+            let pattern = if case == "pipe" {
+                "|/usr/bin/dd of=capture-%p.gpu status=none"
+            } else {
+                "capture-%p.gpu"
+            };
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--ignored",
+                    "configured_outputs_preserve_existing_files",
+                    "--nocapture",
+                ])
+                .current_dir(&path)
+                .env("LIBHSA_DUMP_OUTPUT_CHILD", case)
+                .env(
+                    "HSA_DISABLE_COREDUMP_ON_EXCEPTION",
+                    if case == "disabled" { "1" } else { "0" },
+                )
+                .env("HSA_COREDUMP_PATTERN", pattern)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout)
+                        .contains(&format!("checked output {case}")),
+                "{case}: {output:?}"
+            );
+        }
+        std::fs::remove_dir(path).unwrap();
+    }
+
+    #[test]
     fn patterns_preserve_quoted_arguments_and_expand_only_supported_specifiers() {
         assert_eq!(
             command_args("sh -c \"cat > /tmp/gpu core\" \"\" x\\ y").unwrap(),
