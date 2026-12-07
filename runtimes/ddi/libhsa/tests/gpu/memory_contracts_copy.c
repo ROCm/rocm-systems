@@ -235,6 +235,119 @@ static void fanout(unsigned char *first, unsigned char *second, bool compute) {
   CHECK(hsa_signal_destroy(gate));
 }
 
+// Use valid storage for every control and pointer slot even when the target
+// rejects the corresponding operation before publication.
+static void unsupported_batch(void *first, void *second, void *slots_memory,
+                              hsa_signal_t gate, hsa_signal_t done) {
+  char name[64];
+  CHECK(hsa_agent_get_info(device.agent, HSA_AGENT_INFO_NAME, name));
+  if (strcmp(name, "gfx1201"))
+    return;
+  void **slot = slots_memory;
+  slot[0] = first;
+  slot[1] = second;
+  hsa_amd_memory_copy_op_t op = {.version = HSA_AMD_MEMORY_COPY_OP_VERSION,
+                                 .type = HSA_AMD_MEMORY_COPY_OP_LINEAR_SWAP,
+                                 .completion_signal = done,
+                                 .src_agent = device.agent,
+                                 .dst_agent = device.agent,
+                                 .src = first,
+                                 .dst = second,
+                                 .src_size = 64,
+                                 .dst_size = 32};
+  EXPECT(hsa_amd_memory_async_batch_copy(&op, 1, 1, &gate),
+         HSA_STATUS_ERROR_INVALID_ARGUMENT);
+  op.dst_size = 64;
+  EXPECT(hsa_amd_memory_async_batch_copy(&op, 1, 1, &gate),
+         HSA_STATUS_ERROR_NOT_SUPPORTED);
+  op.unused_size = 0;
+  op.type = HSA_AMD_MEMORY_COPY_OP_LINEAR;
+  op.signal.operation = HSA_AMD_MEMORY_COPY_SIGNAL_WRITE;
+  op.signal.addr = slot + 2;
+  EXPECT(hsa_amd_memory_async_batch_copy(&op, 1, 1, &gate),
+         HSA_STATUS_ERROR_NOT_SUPPORTED);
+  op.signal.operation = HSA_AMD_MEMORY_COPY_SIGNAL_NONE;
+  op.signal.addr = NULL;
+  for (uint16_t type = HSA_AMD_MEMORY_COPY_OP_LINEAR_INDIRECT_SRC;
+       type <= HSA_AMD_MEMORY_COPY_OP_LINEAR_INDIRECT_SRCDST; ++type) {
+    op.type = type;
+    op.src = type == HSA_AMD_MEMORY_COPY_OP_LINEAR_INDIRECT_DST ? first : slot;
+    op.dst =
+        type == HSA_AMD_MEMORY_COPY_OP_LINEAR_INDIRECT_SRC ? second : slot + 1;
+    EXPECT(hsa_amd_memory_async_batch_copy(&op, 1, 1, &gate),
+           HSA_STATUS_ERROR_NOT_SUPPORTED);
+  }
+  void *sources[] = {slot};
+  void *destinations[] = {slot + 1};
+  size_t sizes[] = {64};
+  op.num_entries = 1;
+  op.src_list = sources;
+  op.dst_list = destinations;
+  op.dst_agent_list = &device.agent;
+  op.size_list = sizes;
+  EXPECT(hsa_amd_memory_async_batch_copy(&op, 1, 1, &gate),
+         HSA_STATUS_ERROR_NOT_SUPPORTED);
+}
+
+static void batch_boxes(void *first, void *second, bool compute) {
+  void *memory;
+  CHECK(hsa_amd_memory_pool_allocate(host.pool, bytes, 0, &memory));
+  CHECK(hsa_amd_agents_allow_access(1, &device.agent, NULL, memory));
+  hsa_signal_t deps[] = {signal_with_value(1), signal_with_value(1)};
+  hsa_signal_t done = signal_with_value(1);
+  if (!compute)
+    unsupported_batch(first, second, memory, deps[0], done);
+
+  unsigned char input[bytes], expected[bytes];
+  for (size_t i = 0; i < bytes; ++i)
+    input[i] = (unsigned char)(i * 17 + (i >> 6));
+  CHECK(hsa_memory_copy(first, input, bytes));
+  CHECK(hsa_amd_memory_fill(second, 0xe7e7e7e7, bytes / 4));
+  memset(memory, 0xaa, bytes);
+  memset(expected, 0xaa, bytes);
+  hsa_amd_memory_copy_rect_ptr_t sources[] = {{{first, 64, 256}, {12, 1, 0}},
+                                              {{second, 64, 256}, {0, 0, 0}}};
+  hsa_amd_memory_copy_rect_ptr_t destinations[] = {
+      {{memory, 80, 400}, {4, 1, 0}}, {{memory, 80, 400}, {48, 2, 0}}};
+  hsa_dim3_t ranges[] = {{28, 2, 2}, {16, 1, 0}};
+  hsa_agent_t agents[] = {host.agent, host.agent};
+  hsa_amd_memory_copy_op_t op = {.version = HSA_AMD_MEMORY_COPY_OP_VERSION,
+                                 .type = HSA_AMD_MEMORY_COPY_OP_RECT,
+                                 .completion_signal = done,
+                                 .src_agent = device.agent,
+                                 .dst_agent_list = agents,
+                                 .num_entries = 2,
+                                 .rect_src = sources,
+                                 .rect_dst = destinations,
+                                 .range_list = ranges};
+  // Invalid final depth rejects the entire batch. The accepted replacement
+  // must capture the arrays before return and wait on both dependencies.
+  EXPECT(hsa_amd_memory_async_batch_copy(&op, 1, 2, deps),
+         HSA_STATUS_ERROR_INVALID_ARGUMENT);
+  ranges[1].z = 2;
+  EXPECT(hsa_amd_memory_async_batch_copy(&op, 1, 2, deps),
+         compute ? HSA_STATUS_ERROR_NOT_SUPPORTED : HSA_STATUS_SUCCESS);
+  memset(ranges, 0, sizeof(ranges));
+  hsa_signal_store_screlease(deps[1], 0);
+  REQUIRE(hsa_signal_load_scacquire(done) == 1);
+  REQUIRE(!memcmp(memory, expected, bytes));
+  hsa_signal_store_screlease(deps[0], 0);
+  if (!compute) {
+    join(done);
+    for (unsigned z = 0; z < 2; ++z) {
+      for (unsigned y = 1; y <= 2; ++y)
+        memcpy(expected + z * 400 + y * 80 + 4, input + z * 256 + y * 64 + 12,
+               28);
+      memset(expected + z * 400 + 2 * 80 + 48, 0xe7, 16);
+    }
+  }
+  REQUIRE(!memcmp(memory, expected, bytes));
+  CHECK(hsa_amd_memory_pool_free(memory));
+  CHECK(hsa_signal_destroy(done));
+  CHECK(hsa_signal_destroy(deps[1]));
+  CHECK(hsa_signal_destroy(deps[0]));
+}
+
 int main(int argc, char **argv) {
   bool compute = argc == 2 && !strcmp(argv[1], "compute");
   REQUIRE(argc == 1 || compute);
@@ -261,6 +374,7 @@ int main(int argc, char **argv) {
   engines(first, second, compute);
   rectangular(first, compute);
   fanout(first, second, compute);
+  batch_boxes(first, second, compute);
   CHECK(hsa_amd_vmem_unmap(first, 2 * size));
   CHECK(hsa_amd_vmem_address_free(va, 2 * size));
   CHECK(hsa_shut_down());

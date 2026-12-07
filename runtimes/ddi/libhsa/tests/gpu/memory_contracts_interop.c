@@ -234,11 +234,34 @@ static void change_permissions(void *ptr, size_t size) {
   REQUIRE(access == HSA_ACCESS_PERMISSION_RW);
 }
 
+static void check_placement(hsa_amd_vmem_alloc_handle_t handle,
+                            struct endpoint owner, size_t size) {
+  hsa_amd_memory_pool_t pool;
+  hsa_amd_memory_type_t type;
+  CHECK(hsa_amd_vmem_get_alloc_properties_from_handle(handle, &pool, &type));
+  REQUIRE(type == MEMORY_TYPE_NONE);
+  uint32_t flags;
+  CHECK(hsa_amd_memory_pool_get_info(
+      pool, HSA_AMD_MEMORY_POOL_INFO_GLOBAL_FLAGS, &flags));
+  REQUIRE(flags & owner.flags);
+  hsa_amd_vmem_handle_info_t placement = {.size = sizeof(placement)};
+  CHECK(hsa_amd_vmem_get_vmem_info(handle, &placement));
+  REQUIRE(placement.alloc_size == size);
+  hsa_device_type_t location;
+  CHECK(hsa_agent_get_info(placement.agent, HSA_AGENT_INFO_DEVICE, &location));
+  if (owner.agent.handle == device.agent.handle)
+    REQUIRE(location == HSA_DEVICE_TYPE_GPU &&
+            placement.agent.handle == device.agent.handle);
+  else
+    REQUIRE(location == HSA_DEVICE_TYPE_CPU);
+}
+
 static void share_backing(struct endpoint owner) {
   size_t size = owner.granule;
   hsa_amd_vmem_alloc_handle_t original, imported, retained;
   CHECK(hsa_amd_vmem_handle_create(owner.pool, size, MEMORY_TYPE_NONE, 0,
                                    &original));
+  check_placement(original, owner, size);
   void *ptr;
   CHECK(hsa_amd_vmem_address_reserve(&ptr, size, 0, 0));
   struct notice notice = {0};
@@ -283,10 +306,9 @@ static void share_backing(struct endpoint owner) {
   CHECK(hsa_amd_vmem_set_access(ptr, size, &rw, 1));
   CHECK(hsa_amd_vmem_retain_alloc_handle(&retained, (char *)ptr + size - 1));
   REQUIRE(retained.handle == imported.handle);
-  hsa_amd_vmem_handle_info_t placement = {.size = sizeof(placement)};
-  CHECK(hsa_amd_vmem_get_vmem_info(retained, &placement));
-  REQUIRE(placement.alloc_size == size &&
-          placement.agent.handle == owner.agent.handle);
+  // A DMA-BUF import identifies placement class but cannot identify
+  // the exporting host NUMA node or its original memory grain.
+  check_placement(retained, owner, size);
   hsa_amd_pointer_info_t info = describe(ptr);
   REQUIRE(info.type == HSA_EXT_POINTER_TYPE_HSA_VMEM &&
           info.userData == &notice);
