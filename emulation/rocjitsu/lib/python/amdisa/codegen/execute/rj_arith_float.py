@@ -1318,7 +1318,7 @@ def gen_packed_conversion(ctx: ExecuteContext) -> str | None:
         lines += ['  const uint64_t modifiers = ' + ' | '.join(terms) + ';']
         modifiers = 'modifiers'
     if arch in ('rdna1', 'rdna2') and not is_vop3:
-        sdwa_api = 'rj_arith_' + mnemonic.lower()
+        sdwa_api = api
         lines += [
             '  if (inst_.src0 == amdgpu::SRC_SDWA) {',
             f'    amdgpu::arith::execute_packed_rtz_sdwa(*this, wf, {wave_api(sdwa_api, 32)}, {wave_api(sdwa_api, 64)},',
@@ -2890,8 +2890,6 @@ def gen_mixed_fma(ctx: ExecuteContext) -> str | None:
         '      wf.cu().arithmetic_flags(), modifiers,',
         f'      {dst[0]}, {", ".join(src)}, narrow_sources, {byte_mask}, {str(older_radeon or arch in ("rdna3", "rdna3_5", "cdna1", "cdna2", "cdna3", "cdna4")).lower()}, {str(arch == "cdna5").lower()}{", true" if arch == "cdna1" else ""});',
     ]
-    if older_radeon:
-        lines = inherited_half_qualification_guard(arch) + lines
     return '\n'.join(lines)
 
 

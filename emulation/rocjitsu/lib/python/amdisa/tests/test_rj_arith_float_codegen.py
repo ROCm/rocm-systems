@@ -1042,7 +1042,7 @@ def test_conversion16_halves_and_guest_modes(arch):
             assert 'arithmetic_reports_fp_status' not in body
             assert ('RJ_ARITH_FP16_OVFL' in body) == (output == 'F16')
             assert ('RJ_ARITH_FP_DX10_CLAMP_OFF' in body) == (
-                arch != 'rdna4' and output.startswith('F')
+                arch != 'rdna4'
             )
             if output.startswith('F'):
                 rounding = (
@@ -2862,7 +2862,7 @@ def test_older_packed_fma_uses_inherited_policy(arch, accumulate):
 @pytest.mark.parametrize(
     'name', ['V_FMA_MIX_F32', 'V_FMA_MIXLO_F16', 'V_FMA_MIXHI_F16']
 )
-def test_older_radeon_mixed_uses_preserved_half_policy(arch, name):
+def test_older_radeon_mixed_uses_guest_denormal_modes(arch, name):
     from amdisa.codegen.execute.rj_arith_float import gen_mixed_fma
 
     body = gen_mixed_fma(
@@ -2877,8 +2877,15 @@ def test_older_radeon_mixed_uses_preserved_half_policy(arch, name):
         )
     )
     assert_routes_to(body, f'rj_arith_{name.lower()}')
-    assert body.index('if (!wf.exec())') < body.index('UnsupportedOperandValue')
-    assert 'true, true);' in body
+    assert 'UnsupportedOperandValue' not in body
+    # The RDNA bridge consults the FP32 and FP16 denormal fields separately.
+    # Source preservation override is reserved for other architectures.
+    destination_bytes = {
+        'V_FMA_MIX_F32': '0xF',
+        'V_FMA_MIXLO_F16': '0x3',
+        'V_FMA_MIXHI_F16': '0xC',
+    }[name]
+    assert f'narrow_sources, {destination_bytes}, true, false);' in body
     assert 'RJ_ARITH_MIX_F16_C' in body
     assert 'is_inline_float_src(inst_.src2)' in body
 
@@ -3815,7 +3822,7 @@ def test_older_packed_rtz_routes_existing_kernels_and_sdwa(arch):
         sdwa = re.search(r'execute_packed_rtz_sdwa\(\*this, wf, ([^;]+);', body)
         if arch in ('rdna1', 'rdna2') and not vop3:
             assert sdwa is not None
-            assert_routes_to(sdwa.group(1), 'rj_arith_v_cvt_pk_rtz_f16_f32')
+            assert_routes_to(sdwa.group(1), 'rj_arith_v_cvt_pk_rtz_f16_f32', '_gfx10')
         else:
             assert sdwa is None
         assert 'RJ_ARITH_FP16_OVFL' in body

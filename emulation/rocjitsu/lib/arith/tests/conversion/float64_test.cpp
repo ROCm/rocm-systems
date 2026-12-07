@@ -26,7 +26,8 @@ enum class Conversion64 {
 // Check wide conversions and split-word destination aliases for the supplied entry point.
 // Exact is false for entry points that stay loose-only until their captures are reviewed.
 template <int Lanes, int InputWords, int OutputWords, bool Gfx12, bool Exact = true, typename Call>
-void check_float64(Call call, Conversion64 operation, bool reports = false) {
+void check_float64(Call call, Conversion64 operation, bool reports = false,
+                   bool status_free = false) {
   int op = int(operation);
   auto input = conversion_inputs<Lanes>(InputWords == 2 ? 64 : 32);
   if (op < 2) {
@@ -95,7 +96,7 @@ void check_float64(Call call, Conversion64 operation, bool reports = false) {
       modifiers, Exact,
       RJ_ARITH_FP_IEEE_MODE | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
           RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
-      /*separately_tested_modifiers=*/0, /*status_free=*/false, reports);
+      /*separately_tested_modifiers=*/0, status_free, reports);
 }
 
 } // namespace
@@ -502,23 +503,23 @@ TEST(ConversionCvtF64F32W64Gfx10, Arithmetic) {
 }
 
 TEST(ConversionCvtF64I32W32Gfx10, Arithmetic) {
-  check_float64<32, 1, 2, false, false>(rj_arith_v_cvt_f64_i32_w32_gfx10,
-                                        Conversion64::SignedToDouble);
+  check_float64<32, 1, 2, false>(rj_arith_v_cvt_f64_i32_w32_gfx10, Conversion64::SignedToDouble,
+                                 false, true);
 }
 
 TEST(ConversionCvtF64I32W64Gfx10, Arithmetic) {
-  check_float64<64, 1, 2, false, false>(rj_arith_v_cvt_f64_i32_w64_gfx10,
-                                        Conversion64::SignedToDouble);
+  check_float64<64, 1, 2, false>(rj_arith_v_cvt_f64_i32_w64_gfx10, Conversion64::SignedToDouble,
+                                 false, true);
 }
 
 TEST(ConversionCvtF64U32W32Gfx10, Arithmetic) {
-  check_float64<32, 1, 2, false, false>(rj_arith_v_cvt_f64_u32_w32_gfx10,
-                                        Conversion64::UnsignedToDouble);
+  check_float64<32, 1, 2, false>(rj_arith_v_cvt_f64_u32_w32_gfx10, Conversion64::UnsignedToDouble,
+                                 false, true);
 }
 
 TEST(ConversionCvtF64U32W64Gfx10, Arithmetic) {
-  check_float64<64, 1, 2, false, false>(rj_arith_v_cvt_f64_u32_w64_gfx10,
-                                        Conversion64::UnsignedToDouble);
+  check_float64<64, 1, 2, false>(rj_arith_v_cvt_f64_u32_w64_gfx10, Conversion64::UnsignedToDouble,
+                                 false, true);
 }
 
 TEST(ConversionCvtI32F64W32Gfx10, Arithmetic) {

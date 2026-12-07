@@ -45,10 +45,7 @@ int mixed_fma(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, ui
   if ((flags & RJ_ARITH_FP_INPUT_DENORMALS_F16_MASK) == RJ_ARITH_FP_INPUT_DENORMALS_F16_MASK) {
     return RJ_ARITH_ERROR_INVALID_FLAGS;
   }
-  if ((Rdna3 || Dst == rocjitsu::arith::MixedFma::Float) &&
-      rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
+  // The RDNA mixed FMA instructions preserve all seven sticky causes.
   if (!exec_mask) {
     return RJ_ARITH_SUCCESS;
   }

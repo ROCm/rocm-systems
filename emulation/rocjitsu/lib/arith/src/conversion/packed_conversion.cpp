@@ -45,7 +45,8 @@ uint16_t narrow(uint32_t raw, uint32_t mode, uint64_t flags) {
 
 // Pack two FP32 conversions into one word for the selected lanes. Reject invalid controls
 // before changing outputs.
-template <rocjitsu::arith::PackedConversion Op, bool AcceptExact = false, bool AllowSdwa = false>
+template <rocjitsu::arith::PackedConversion Op, bool AcceptExact = false, bool AllowSdwa = false,
+          bool ExactSdwa = false>
 int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
             const uint32_t *const *a, const uint32_t *const *b) {
   if ((mode >> 32) && (mode & RJ_ARITH_CVT_SDWA)) {
@@ -54,7 +55,7 @@ int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *
   if (mode >> 32) {
     return rocjitsu::arith::execute_dpp(flags, exec_mask, mode, a,
                                         [&](uint32_t exec_mask, const uint32_t *const *source) {
-                                          return convert<Op, AcceptExact, AllowSdwa>(
+                                          return convert<Op, AcceptExact, AllowSdwa, ExactSdwa>(
                                               flags, exec_mask, uint32_t(mode), d, source, b);
                                         });
   }
@@ -70,7 +71,7 @@ int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *
               (AllowSdwa && (mode & RJ_ARITH_CVT_SDWA) ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0))) {
     return error;
   }
-  if ((mode & RJ_ARITH_CVT_SDWA) &&
+  if (!ExactSdwa && (mode & RJ_ARITH_CVT_SDWA) &&
       (flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
@@ -120,11 +121,13 @@ int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *
 
 // Pack two FP32 conversions into one word for Wave64. Reject invalid controls before changing
 // outputs.
-template <rocjitsu::arith::PackedConversion Op, bool AcceptExact = false, bool AllowSdwa = false>
+template <rocjitsu::arith::PackedConversion Op, bool AcceptExact = false, bool AllowSdwa = false,
+          bool ExactSdwa = false>
 int convert_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d,
                    const uint32_t *const *a, const uint32_t *const *b) {
   // Validate before either Wave64 half can modify outputs, even when EXEC is empty.
-  if (int error = convert<Op, AcceptExact, AllowSdwa>(flags, 0, mode, nullptr, nullptr, nullptr)) {
+  if (int error = convert<Op, AcceptExact, AllowSdwa, ExactSdwa>(flags, 0, mode, nullptr, nullptr,
+                                                                 nullptr)) {
     return error;
   }
   if (!exec_mask) {
@@ -134,9 +137,9 @@ int convert_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *
     uint64_t half_instruction_flags = rocjitsu::arith::dpp_half_wave_instruction_flags(mode, half);
     uint32_t *dest = d[0] + half * 32;
     const uint32_t *source_a = a[0] + half * 32, *source_b = b[0] + half * 32;
-    if (int error = convert<Op, AcceptExact, AllowSdwa>(flags, uint32_t(exec_mask >> (half * 32)),
-                                                        half_instruction_flags, &dest, &source_a,
-                                                        &source_b)) {
+    if (int error = convert<Op, AcceptExact, AllowSdwa, ExactSdwa>(
+            flags, uint32_t(exec_mask >> (half * 32)), half_instruction_flags, &dest, &source_a,
+            &source_b)) {
       return error;
     }
   }
@@ -471,26 +474,21 @@ int rj_arith_v_cvt_pk_rtz_f16_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                                   trapsts);
 }
 
-// Older CDNA (gfx908/gfx90a) and RDNA1/2/3.5 inherit the RDNA3 numeric model; strict exact
-// stays unsupported pending per-architecture captures.
+// RDNA1/2 RTZ conversion preserves sticky status. SDWA has a separate encoding.
 int rj_arith_v_cvt_pk_rtz_f16_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *const *d,
                                             const uint32_t *const *a, const uint32_t *const *b,
-                                            uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
-    return error;
-  }
-  return rj_arith_v_cvt_pk_rtz_f16_f32_w32_gfx942(flags, exec_mask, instruction_flags, d, a, b,
-                                                  trapsts);
+                                            uint32_t *) {
+  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+  return convert<rocjitsu::arith::PackedConversion::HalfRtz, true, true, true>(
+      rocjitsu::arith::without_fp_status(flags), exec_mask, instruction_flags, d, a, b);
 }
 
 int rj_arith_v_cvt_pk_rtz_f16_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *const *d,
                                             const uint32_t *const *a, const uint32_t *const *b,
-                                            uint32_t *trapsts) {
-  if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
-    return error;
-  }
-  return rj_arith_v_cvt_pk_rtz_f16_f32_w64_gfx942(flags, exec_mask, instruction_flags, d, a, b,
-                                                  trapsts);
+                                            uint32_t *) {
+  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+  return convert_wave64<rocjitsu::arith::PackedConversion::HalfRtz, true, true, true>(
+      rocjitsu::arith::without_fp_status(flags), exec_mask, instruction_flags, d, a, b);
 }

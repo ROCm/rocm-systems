@@ -1881,9 +1881,9 @@ void VCvtPkrtzF16F32Vop2::execute_impl(amdgpu::Wavefront &wf) {
     flags |= RJ_ARITH_FP16_OVFL;
   }
   if (inst_.src0 == amdgpu::SRC_SDWA) {
-    amdgpu::arith::execute_packed_rtz_sdwa(*this, wf, rj_arith_v_cvt_pk_rtz_f16_f32_w32,
-                                           rj_arith_v_cvt_pk_rtz_f16_f32_w64, flags, vdst, src0,
-                                           vsrc1);
+    amdgpu::arith::execute_packed_rtz_sdwa(*this, wf, rj_arith_v_cvt_pk_rtz_f16_f32_w32_gfx10,
+                                           rj_arith_v_cvt_pk_rtz_f16_f32_w64_gfx10, flags, vdst,
+                                           src0, vsrc1);
     return;
   }
   amdgpu::arith::execute_float_pack(wf, rj_arith_v_cvt_pk_rtz_f16_f32_w32_gfx10,
@@ -1935,9 +1935,9 @@ RJ_NOINLINE void VCvtPkrtzF16F32Vop2::execute_modifier_impl(amdgpu::Wavefront &w
     flags |= RJ_ARITH_FP16_OVFL;
   }
   if (inst_.src0 == amdgpu::SRC_SDWA) {
-    amdgpu::arith::execute_packed_rtz_sdwa(*this, wf, rj_arith_v_cvt_pk_rtz_f16_f32_w32,
-                                           rj_arith_v_cvt_pk_rtz_f16_f32_w64, flags, vdst, src0,
-                                           vsrc1);
+    amdgpu::arith::execute_packed_rtz_sdwa(*this, wf, rj_arith_v_cvt_pk_rtz_f16_f32_w32_gfx10,
+                                           rj_arith_v_cvt_pk_rtz_f16_f32_w64_gfx10, flags, vdst,
+                                           src0, vsrc1);
     return;
   }
   amdgpu::arith::execute_float_pack(wf, rj_arith_v_cvt_pk_rtz_f16_f32_w32_gfx10,

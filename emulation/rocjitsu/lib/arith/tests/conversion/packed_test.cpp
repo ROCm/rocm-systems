@@ -24,7 +24,8 @@ enum class PackedConversion { HalfRtz, Signed, Unsigned };
 // Check paired 16-bit conversions and packed result ordering for the supplied entry point.
 // Exact is false for entry points that stay loose-only until their captures are reviewed.
 template <int Lanes, bool Exact = true, typename Call>
-void check_packed(Call call, PackedConversion operation, bool sdwa = false) {
+void check_packed(Call call, PackedConversion operation, bool sdwa = false,
+                  bool preserves_status = false) {
   int op = int(operation);
   uint64_t modifiers = RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_ABS_B |
                        RJ_ARITH_ALU_NEG_B | RJ_ARITH_ALU_CLAMP |
@@ -56,7 +57,7 @@ void check_packed(Call call, PackedConversion operation, bool sdwa = false) {
       modifiers, Exact,
       RJ_ARITH_FP_IEEE_MODE | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
           RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
-      sdwa ? RJ_ARITH_CVT_SDWA : 0);
+      sdwa ? RJ_ARITH_CVT_SDWA : 0, true, false, preserves_status);
 }
 
 } // namespace
@@ -175,13 +176,13 @@ TEST(ConversionCvtPkRtzF16F32W64Gfx950, Arithmetic) {
   check_packed<64, true>(rj_arith_v_cvt_pk_rtz_f16_f32_w64_gfx950, PackedConversion::HalfRtz);
 }
 
-// gfx10/gfx115x/gfx908/gfx90a share the RDNA3/gfx942 model via loose-only _gfx10 wrappers.
+// gfx10 RTZ preserves all sticky flags.
 TEST(ConversionCvtPkRtzF16F32W32Gfx10, Arithmetic) {
-  check_packed<32, false>(rj_arith_v_cvt_pk_rtz_f16_f32_w32_gfx10, PackedConversion::HalfRtz);
+  check_packed<32>(rj_arith_v_cvt_pk_rtz_f16_f32_w32_gfx10, PackedConversion::HalfRtz, true, true);
 }
 
 TEST(ConversionCvtPkRtzF16F32W64Gfx10, Arithmetic) {
-  check_packed<64, false>(rj_arith_v_cvt_pk_rtz_f16_f32_w64_gfx10, PackedConversion::HalfRtz);
+  check_packed<64>(rj_arith_v_cvt_pk_rtz_f16_f32_w64_gfx10, PackedConversion::HalfRtz, true, true);
 }
 
 // gfx1100 (W7900, mkm2) hw1100-noieee lanes (2026-09-25, MODE.IEEE clear): RTZ packing quiets a

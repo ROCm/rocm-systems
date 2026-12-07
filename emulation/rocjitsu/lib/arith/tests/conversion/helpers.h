@@ -204,7 +204,7 @@ template <int Lanes, int Operands, int InputWords, int OutputWords, bool Dpp, ty
 void check_conversion(Call call, const Registers<8, Lanes> &input, Reference reference,
                       Compare compare, uint64_t modifiers, bool exact, uint64_t guest_flags = 0,
                       uint64_t separately_tested_modifiers = 0, bool status_free = true,
-                      bool reports_status = false) {
+                      bool reports_status = false, bool reports_silent = false) {
   using Mask = WaveMask<Lanes>;
   using Source = const uint32_t *const *;
   constexpr bool status_parameter =
@@ -263,7 +263,8 @@ void check_conversion(Call call, const Registers<8, Lanes> &input, Reference ref
                                                    : scenario % 2                      ? 0
                                                                                        : 3);
         int error = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS &&
-                            !reports_status && (status_parameter || (exact && !status_free))
+                            !reports_status &&
+                            ((status_parameter && !reports_silent) || (exact && !status_free))
                         ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
                     : !exact && (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
                                  semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS)

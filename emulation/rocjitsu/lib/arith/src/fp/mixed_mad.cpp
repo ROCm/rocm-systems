@@ -162,6 +162,12 @@ int run_gfx950(MadCall mad_call, FmaCall fma_call, uint64_t flags, Mask exec_mas
   if (semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY || semantics == RJ_ARITH_SEMANTICS_LOOSE) {
     return mad_call(flags, exec_mask, instruction_flags, d, a, b, c, trapsts);
   }
+  if (rocjitsu::arith::reports_fp_status(flags)) {
+    const int error =
+        fma_call(rocjitsu::arith::without_fp_status(flags), 0, uint32_t(instruction_flags), nullptr,
+                 nullptr, nullptr, nullptr, nullptr);
+    return error ? error : RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+  }
   if (instruction_flags >> 32) {
     if (int error = fma_call(flags, 0, uint32_t(instruction_flags), nullptr, nullptr, nullptr,
                              nullptr, nullptr)) {
