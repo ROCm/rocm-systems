@@ -86,13 +86,15 @@ fn admitted_single_wait_reads_nonzero_signal_after_admission_closes() {
 
 /// Creates a signal batch and returns its live members.
 fn batch_fixture(count: usize) -> (SignalState, HsaAmdSignalBatch, Vec<HsaSignal>) {
-    let slots: Box<[AmdSignal]> = (0..count)
+    let mut slots: Vec<AmdSignal> = (0..count)
         .map(|index| AmdSignal::user(SignalValue::try_from(index).unwrap()))
         .collect();
-    let signals = slots
-        .iter()
-        .map(|slot| HsaSignal {
-            handle: std::ptr::from_ref(slot) as u64,
+    // Publish the allocation directly. Moving the vector into the registry
+    // does not reborrow its elements, and the fixture never resizes it.
+    let base = slots.as_mut_ptr();
+    let signals = (0..count)
+        .map(|index| HsaSignal {
+            handle: base.wrapping_add(index) as u64,
         })
         .collect::<Vec<_>>();
     let batch = HsaAmdSignalBatch { handle: 42 };

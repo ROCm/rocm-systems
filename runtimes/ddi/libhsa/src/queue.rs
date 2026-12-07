@@ -30,6 +30,7 @@ use rocddi::device::gpu::queue::{
     SdmaEngineSelection, plan_scratch,
 };
 use rocddi::memory::device::{Allocation, DeviceAccess, MemoryKind};
+use rocddi::memory::storage::{Allocator, Owned, UninitOwned};
 use rocddi::topology::GpuInfo;
 
 use crate::admission::InFlightTracker;
@@ -49,7 +50,7 @@ pub(crate) use scratch::{ScratchOptions, ScratchPolicy};
 mod create;
 mod lifecycle;
 pub(crate) use caps::aql_extensions;
-pub(crate) use lifecycle::{AqlQueueKind, AqlQueueRequest, create, destroy};
+pub(crate) use lifecycle::{AqlQueueKind, AqlQueueRequest, DispatchQueue, create, destroy};
 mod event;
 mod sdma_event;
 pub(crate) use create::{create_hardware_queue, create_sdma_queue};
@@ -71,6 +72,28 @@ const GPU_PAGE_BYTES: u64 = 4096;
 
 /// Serializes counted-pool decisions while native queue creation is unlocked.
 pub(crate) static COUNTED_CREATE_GATE: Mutex<()> = Mutex::new(());
+
+/// Reserves stable host storage for a queue control or doorbell. Moving the
+/// owner in a registry must not exclusively reborrow its published storage.
+/// HSA allocations must not inherit another frontend's callback allocator.
+fn reserve_host_control<T>() -> Result<UninitOwned<T>, Status> {
+    Allocator::system()
+        .with_scope(Owned::try_new_uninit)
+        .map_err(|_| OUT_OF_RESOURCES)
+}
+
+/// Publishes a doorbell address from the allocation retained by its queue.
+fn queue_doorbell(
+    storage: UninitOwned<AmdSignal>,
+    address: usize,
+    queue: usize,
+) -> (Owned<AmdSignal>, HsaSignal) {
+    let owner = storage.write(AmdSignal::doorbell(address, queue));
+    let signal = HsaSignal {
+        handle: owner.as_ptr() as usize as u64,
+    };
+    (owner, signal)
+}
 
 /// Dedicated device-visible signals used to stop a queue and report errors.
 struct QueueEventSignal {
@@ -225,7 +248,7 @@ pub(crate) struct Queue {
     /// Controls when profiler callbacks may mention this queue.
     scratch_event_visibility: ScratchEventVisibility,
     /// Retains the doorbell signal published in the HSA queue header.
-    _doorbell: Box<AmdSignal>,
+    _doorbell: Owned<AmdSignal>,
     /// Stop flag observed by the queue event worker.
     event_alive: Arc<AtomicBool>,
     /// Worker joined before the native queue is destroyed.
@@ -469,7 +492,7 @@ const _: () = assert!(std::mem::offset_of!(CountedQueuePublic, header) == COUNTE
 /// Logical counted-queue handle borrowing one pooled hardware queue.
 pub(crate) struct CountedQueue {
     /// Stable public header allocated for this logical handle.
-    public: Box<CountedQueuePublic>,
+    public: Owned<CountedQueuePublic>,
     /// Shared native queue borrowed from the counted pool.
     pub(crate) hardware_queue: usize,
     /// Agent and priority identifying the pool entry.
@@ -495,11 +518,11 @@ impl CountedQueue {
         pool_key: (u64, u32),
         callback: QueueErrorCallback,
         data: CallbackArg,
-    ) -> Self {
+    ) -> Result<Self, Status> {
         // SAFETY: The caller retains the native queue and its initialized
         // public header for the complete lifetime of this logical handle.
         let source = unsafe { &*(hardware_queue as *const HsaQueue) };
-        let mut public = Box::new(CountedQueuePublic {
+        let mut public = reserve_host_control()?.write(CountedQueuePublic {
             hardware_queue,
             _padding: [0; COUNTED_QUEUE_HANDLE_BIT - std::mem::size_of::<usize>()],
             header: [0; std::mem::size_of::<HsaQueue>()],
@@ -521,7 +544,7 @@ impl CountedQueue {
                     id: source.id,
                 });
         }
-        Self {
+        Ok(Self {
             public,
             hardware_queue,
             pool_key,
@@ -530,12 +553,16 @@ impl CountedQueue {
                 data,
                 inflight: Arc::new(InFlightTracker::new()),
             }),
-        }
+        })
     }
 
     /// Returns the stable address of the public HSA queue record.
-    pub(crate) fn public_pointer(&mut self) -> *mut HsaQueue {
-        self.public.header.as_mut_ptr().cast()
+    pub(crate) fn public_pointer(&self) -> *mut HsaQueue {
+        let base = self.public.as_ptr();
+        // SAFETY: Index operations also read the private prefix preceding the
+        // header. Project from the entire live allocation without borrowing
+        // just the header bytes. The public HSA queue structure is read-only.
+        unsafe { (&raw const (*base).header).cast_mut().cast() }
     }
 
     /// Keeps the public header and client data live through detached delivery.
@@ -563,7 +590,7 @@ pub(crate) struct SoftPacket(pub(crate) [u8; AQL_PACKET_BYTES]);
 /// Host-only queue whose indices remain valid without a native GPU transport.
 pub(crate) struct SoftQueue {
     /// Stable host-only control page.
-    pub(crate) _control: Box<SoftQueueControl>,
+    pub(crate) _control: Owned<SoftQueueControl>,
     /// Host-only AQL packet ring.
     pub(crate) _ring: Vec<SoftPacket>,
     /// Signal used as this queue's public doorbell.
@@ -574,7 +601,16 @@ pub(crate) struct SoftQueue {
 
 /// Fixed-size control page used by a host-only soft queue.
 #[repr(C, align(256))]
-pub(crate) struct SoftQueueControl(pub(crate) [u64; 32]);
+pub(crate) struct SoftQueueControl([u64; 32]);
+
+impl SoftQueueControl {
+    /// Allocates the queue prefix and both atomic index words together.
+    pub(crate) fn allocate() -> Result<(Owned<Self>, *mut HsaQueue), Status> {
+        let mut control = reserve_host_control()?.write(Self([0; 32]));
+        let public = control.as_mut_ptr().cast();
+        Ok((control, public))
+    }
+}
 
 impl SoftQueue {
     /// Marks the public queue inactive before native destruction.
@@ -604,13 +640,30 @@ enum SdmaControlStorage {
     /// Ordinary host descriptor with the SDMA handle tag alignment.
     System {
         /// Stable aligned host descriptor.
-        _backing: Box<SdmaQueueControl>,
+        _backing: Owned<SdmaQueueControl>,
     },
     /// Coherent CPU-visible device-local descriptor requested by the caller.
     DeviceLocal {
         /// Mapped allocation retaining the local descriptor.
         _backing: Allocation,
     },
+}
+
+impl SdmaQueueControl {
+    /// Initial descriptor before native queue addresses are available.
+    const EMPTY: Self = Self {
+        read_index_host_address: 0,
+        write_index_host_address: 0,
+        _padding: [0; SDMA_QUEUE_HANDLE_BIT - 2 * std::mem::size_of::<usize>()],
+        header: [0; std::mem::size_of::<HsaQueue>()],
+    };
+
+    /// Reserves host descriptor storage before creating the native queue.
+    fn system() -> Result<(SdmaControlStorage, *mut Self), Status> {
+        let mut backing = reserve_host_control()?.write(Self::EMPTY);
+        let control = backing.as_mut_ptr();
+        Ok((SdmaControlStorage::System { _backing: backing }, control))
+    }
 }
 
 /// One SDMA public handle borrowing the ring and indices of its native owner.
@@ -620,7 +673,7 @@ pub(crate) struct SdmaQueue {
     /// Public HSA control prefix and borrowed index addresses.
     _control: SdmaControlStorage,
     /// Doorbell signal retained while producers may use it.
-    _doorbell: Box<AmdSignal>,
+    _doorbell: Owned<AmdSignal>,
     /// Stops native event observation before the descriptor can be released.
     event_alive: Arc<AtomicBool>,
     /// Worker joined before queue teardown or callback data may expire.

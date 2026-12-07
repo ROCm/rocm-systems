@@ -213,7 +213,7 @@ fn counted_queue_pool_selects_the_first_least_used_hardware_queue() {
 
 #[test]
 /// Verifies that counted queue handles are unique copies of the hardware header.
-fn counted_queue_handles_are_unique_copies_of_the_hardware_header() {
+fn counted_queue_handles_are_unique_copies_of_the_hardware_header() -> Result<(), Status> {
     let hardware = Box::new(HsaQueue {
         queue_type: QUEUE_TYPE_MULTI,
         features: QUEUE_FEATURE_KERNEL_DISPATCH,
@@ -227,9 +227,9 @@ fn counted_queue_handles_are_unique_copies_of_the_hardware_header() {
     // SAFETY: Neither handle registers a handler or borrows client data.
     let data = unsafe { CallbackArg::new(std::ptr::null_mut()) };
     // SAFETY: hardware remains live while both public headers are copied.
-    let mut first = unsafe { CountedQueue::new(hardware_key, (1, 2), None, data) };
+    let first = unsafe { CountedQueue::new(hardware_key, (1, 2), None, data) }?;
     // SAFETY: hardware remains live while both public headers are copied.
-    let mut second = unsafe { CountedQueue::new(hardware_key, (1, 2), None, data) };
+    let second = unsafe { CountedQueue::new(hardware_key, (1, 2), None, data) }?;
     let first = first.public_pointer();
     let second = second.public_pointer();
     assert_ne!(first, second);
@@ -252,6 +252,7 @@ fn counted_queue_handles_are_unique_copies_of_the_hardware_header() {
         assert_eq!((*second).size, hardware.size);
         assert_eq!((*second).id, hardware.id);
     }
+    Ok(())
 }
 
 #[repr(C, align(256))]
@@ -263,9 +264,8 @@ struct PublicQueueStorage(
 
 #[test]
 /// Verifies that soft queue control uses the direct index path.
-fn soft_queue_control_uses_the_direct_index_path() {
-    let mut control = Box::new(SoftQueueControl([0; 32]));
-    let public = control.0.as_mut_ptr().cast::<HsaQueue>();
+fn soft_queue_control_uses_the_direct_index_path() -> Result<(), Status> {
+    let (control, public) = SoftQueueControl::allocate()?;
     assert_eq!(public as usize % 128, 0);
     // SAFETY: The aligned control allocation retains the read index word.
     unsafe {
@@ -274,15 +274,62 @@ fn soft_queue_control_uses_the_direct_index_path() {
             .add(READ_INDEX_OFFSET)
             .cast::<AtomicU64>()
             .write(AtomicU64::new(31));
-        assert_eq!(hsa_queue_load_read_index_relaxed(public), 31);
     }
+    let mut state = QueueState::new(1);
+    state.soft_queues.insert(
+        public as usize,
+        SoftQueue {
+            _control: control,
+            _ring: Vec::new(),
+            doorbell_signal: HsaSignal { handle: 0 },
+            active: true,
+        },
+    );
+    // SAFETY: The registry now owns the control and both atomic words.
+    unsafe {
+        assert_eq!(hsa_queue_load_read_index_relaxed(public), 31);
+        assert_eq!(hsa_queue_add_write_index_relaxed(public, 32), 0);
+        assert_eq!(hsa_queue_load_write_index_relaxed(public), 32);
+    }
+    Ok(())
+}
+
+#[test]
+fn system_sdma_indices_and_doorbell_survive_registry_moves() -> Result<(), Status> {
+    let read = AtomicU64::new(16);
+    let write = AtomicU64::new(32);
+    let (owner, control) = SdmaQueueControl::system()?;
+    // SAFETY: This descriptor is still exclusively owned and unpublished.
+    let public = unsafe { (&raw mut (*control).header).cast::<HsaQueue>() };
+    let key = public as usize;
+    let (doorbell, signal) = queue_doorbell(reserve_host_control()?, 0, key);
+    // SAFETY: The allocation spans the private prefix and the public header.
+    unsafe {
+        (*control).read_index_host_address = (&raw const read) as usize;
+        (*control).write_index_host_address = (&raw const write) as usize;
+        (*public).doorbell_signal = signal;
+    }
+    let mut registry = HashMap::new();
+    registry.insert(key, (owner, doorbell));
+    // SAFETY: All backing remains owned. Inspect the signal without MMIO.
+    unsafe {
+        assert_eq!(hsa_queue_load_read_index_relaxed(public), 16);
+        assert_eq!(hsa_queue_add_write_index_relaxed(public, 4), 32);
+        assert_eq!(write.load(Ordering::Relaxed), 36);
+        assert_eq!(
+            crate::signal::with_public_signal((*public).doorbell_signal, |slot| slot.queue_ptr),
+            Some(key)
+        );
+    }
+    Ok(())
 }
 
 #[test]
 /// Verifies counted inactivation rejects a handle without changing shared indices.
-fn counted_inactivation_rejects_without_stopping_shared_indices() {
+fn counted_inactivation_rejects_without_stopping_shared_indices() -> Result<(), Status> {
     let mut hardware = PublicQueueStorage([0; 256]);
-    let hardware_queue = hardware.0.as_mut_ptr().cast::<HsaQueue>();
+    let base = hardware.0.as_mut_ptr();
+    let hardware_queue = base.cast::<HsaQueue>();
     // SAFETY: The storage is aligned and retains the public header and
     // both atomic index words throughout this test.
     unsafe {
@@ -295,25 +342,17 @@ fn counted_inactivation_rejects_without_stopping_shared_indices() {
             reserved: 0,
             id: 7,
         });
-        let read = hardware
-            .0
-            .as_mut_ptr()
-            .add(READ_INDEX_OFFSET)
-            .cast::<AtomicU64>();
-        let write = hardware
-            .0
-            .as_mut_ptr()
-            .add(WRITE_INDEX_OFFSET)
-            .cast::<AtomicU64>();
+        let read = base.add(READ_INDEX_OFFSET).cast::<AtomicU64>();
+        let write = base.add(WRITE_INDEX_OFFSET).cast::<AtomicU64>();
         read.write(AtomicU64::new(19));
         write.write(AtomicU64::new(23));
 
-        let mut counted = CountedQueue::new(
+        let counted = CountedQueue::new(
             hardware_queue as usize,
             (1, 2),
             None,
             CallbackArg::new(std::ptr::null_mut()),
-        );
+        )?;
         let public = counted.public_pointer();
         assert_eq!(hardware_queue as usize % 128, 0);
         assert_eq!(public as usize % 128, COUNTED_QUEUE_HANDLE_BIT);
@@ -333,6 +372,7 @@ fn counted_inactivation_rejects_without_stopping_shared_indices() {
         assert_eq!(hsa_queue_add_write_index_relaxed(public, 1), 25);
         assert_eq!((*write).load(Ordering::Relaxed), 26);
     }
+    Ok(())
 }
 
 #[test]
@@ -479,21 +519,16 @@ fn kfd_queue_exceptions_preserve_public_status_codes() {
 /// Verifies that base atomic entry points preserve queue indices.
 fn base_atomic_entry_points_preserve_queue_indices() {
     let mut storage = PublicQueueStorage([0; 256]);
-    let queue = storage.0.as_mut_ptr().cast::<HsaQueue>();
+    let base = storage.0.as_mut_ptr();
+    let queue = base.cast::<HsaQueue>();
 
     // SAFETY: The aligned backing storage contains initialized atomic
     // index fields at the public amd_queue_v2_t offsets used below.
     unsafe {
-        storage
-            .0
-            .as_mut_ptr()
-            .add(WRITE_INDEX_OFFSET)
+        base.add(WRITE_INDEX_OFFSET)
             .cast::<AtomicU64>()
             .write(AtomicU64::new(0));
-        storage
-            .0
-            .as_mut_ptr()
-            .add(READ_INDEX_OFFSET)
+        base.add(READ_INDEX_OFFSET)
             .cast::<AtomicU64>()
             .write(AtomicU64::new(0));
 
@@ -522,17 +557,15 @@ fn repeated_queue_index_access_does_not_wait_for_the_registry_mutex() {
     use std::sync::mpsc;
 
     let mut storage = PublicQueueStorage([0; 256]);
+    let base = storage.0.as_mut_ptr();
     // SAFETY: This aligned storage contains a live atomic at the public
     // write-index offset until the scoped worker exits.
     unsafe {
-        storage
-            .0
-            .as_mut_ptr()
-            .add(WRITE_INDEX_OFFSET)
+        base.add(WRITE_INDEX_OFFSET)
             .cast::<AtomicU64>()
             .write(AtomicU64::new(42));
     }
-    let pointer = storage.0.as_ptr() as usize;
+    let pointer = base as usize;
     let (ready_tx, ready_rx) = mpsc::channel();
     let (go_tx, go_rx) = mpsc::channel();
     let (done_tx, done_rx) = mpsc::channel();
@@ -574,9 +607,10 @@ fn scratch_faults_decode_both_extended_dispatch_formats() {
     ] {
         packet.0[..2].copy_from_slice(&kind.to_ne_bytes());
         packet.0[2] = format;
-        // SAFETY: The complete aligned packet is initialized and unpublished.
+        // SAFETY: The aligned packet is complete and exclusively owned.
+        // The decoder borrows its header as an atomic, even for a load.
         assert_eq!(
-            unsafe { dispatch_scratch_requirements(packet.0.as_ptr() as usize) },
+            unsafe { dispatch_scratch_requirements(packet.0.as_mut_ptr() as usize) },
             expected
         );
     }
