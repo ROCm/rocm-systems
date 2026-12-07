@@ -47,6 +47,7 @@
  * for timeout cases — never on a precise cycle-to-wallclock mapping.
  */
 
+#include "DdaFabricMPITestFixture.hpp"  // DdaFabricMPI::waitStreamBounded, abortJobUnlessAllRanksDrained
 #include "MPIHelpers.hpp"
 #include "MPITestBase.hpp"
 #include "ResourceGuards.hpp"
@@ -233,7 +234,7 @@ int runGinBarrier(ncclDevComm devComm, hipStream_t stream, uint64_t timeoutCycle
 // --- Hybrid (LSA + rail GIN) barrier helpers ---
 
 // Covers a kHealthyTimeoutCycles run on any arch; a stuck stage fails here instead of hanging.
-constexpr int kHybridKernelWaitSeconds = 120;
+constexpr std::chrono::seconds kHybridKernelWait{120};
 
 struct HybridBarrierOut {
     int result;
@@ -246,8 +247,7 @@ __global__ void hybridBarrierTimeoutKernel(struct ncclDevComm devComm,
     {
         ncclBarrierSession<ncclCoopCta> bar{
             ncclCoopCta(), ncclTeamTagWorld(), gin, /*index=*/0u};
-        // clock64(), not wall_clock64(): sync() counts timeoutCycles in clock64() ticks, so elapsed
-        // must use the same arch-dependent unit to be compared against the budget.
+        // clock64() matches the unit sync() counts timeoutCycles in.
         const uint64_t start = clock64();
         ncclResult_t r = bar.sync(ncclCoopCta(), cuda::memory_order_relaxed,
                                   ncclGinFenceLevel::None, timeoutCycles);
@@ -258,17 +258,8 @@ __global__ void hybridBarrierTimeoutKernel(struct ncclDevComm devComm,
     }
     gin.flush(ncclCoopCta());
     __syncthreads();
-    // No thread saw a failure: report success. The host's -1 sentinel survives only if the kernel never ran.
+    // No thread saw a failure: report success.
     if (threadIdx.x == 0) atomicCAS(&out->result, -1, static_cast<int>(ncclSuccess));
-}
-
-bool waitStreamWithin(hipStream_t stream, int seconds) {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
-    while (hipStreamQuery(stream) == hipErrorNotReady) {
-        if (std::chrono::steady_clock::now() >= deadline) return false;
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    }
-    return true;
 }
 
 struct HybridBarrierRun {
@@ -277,7 +268,6 @@ struct HybridBarrierRun {
     bool finishedInTime = false;
     hipError_t launchError = hipSuccess;
     bool setupOk = false;  // every rank allocated and seeded its output
-    bool drained = false;  // the stream drained within the deadline, so the result was read
 };
 
 // Present ranks run first with a bounded wait; absent ranks then run a zero-budget
@@ -301,7 +291,7 @@ HybridBarrierRun runHybridBarrier(ncclDevComm devComm, hipStream_t stream,
     if (!isAbsent) {
         hybridBarrierTimeoutKernel<<<1, 256, 0, stream>>>(devComm, timeoutCycles, dOut);
         run.launchError = hipGetLastError();
-        run.finishedInTime = waitStreamWithin(stream, kHybridKernelWaitSeconds);
+        run.finishedInTime = DdaFabricMPI::waitStreamBounded(stream, kHybridKernelWait) == hipSuccess;
     }
     MPI_Barrier(MPI_COMM_WORLD);
     if (isAbsent) {
@@ -309,13 +299,13 @@ HybridBarrierRun runHybridBarrier(ncclDevComm devComm, hipStream_t stream,
         run.launchError = hipGetLastError();
         run.finishedInTime = true;
     }
-    // Bounded like the first wait, so a kernel that is still stuck fails the test instead of hanging it.
-    run.drained = waitStreamWithin(stream, kHybridKernelWaitSeconds);
+    // A kernel still running here would block teardown's ncclCommDestroy until the runner timeout, so abort
+    // the job instead.
+    DdaFabricMPI::abortJobUnlessAllRanksDrained(DdaFabricMPI::waitStreamBounded(stream, kHybridKernelWait),
+                                                "hybrid barrier kernel");
     HybridBarrierOut h{-1, 0};
-    if (run.drained) {
-        if (hipMemcpy(&h, dOut, sizeof(h), hipMemcpyDeviceToHost) != hipSuccess) h = init;
-        (void)hipFree(dOut);
-    }  // Otherwise dOut is leaked: the kernel may still write it.
+    if (hipMemcpy(&h, dOut, sizeof(h), hipMemcpyDeviceToHost) != hipSuccess) h = init;
+    (void)hipFree(dOut);
     run.result = h.result;
     run.elapsedCycles = h.elapsedCycles;
     MPI_Barrier(MPI_COMM_WORLD);
@@ -443,13 +433,15 @@ class LsaBarrierTimeoutMPITest : public MPITestBase {
     }
 };
 
-#define LSA_SETUP_OR_BAIL() \
+// Shared by the LSA, GIN and hybrid fixtures: a setUp*DevComm that returned false either set skipReason_ or
+// already recorded a failure.
+#define SETUP_OR_BAIL() \
     do { if (!skipReason_.empty()) GTEST_SKIP() << skipReason_; return; } while (0)
 
 TEST_F(LsaBarrierTimeoutMPITest, HealthyBarrierReturnsSuccess)
 {
     ncclComm_t comm{}; hipStream_t stream{}; ncclDevComm devComm{};
-    if (!setUpLsaDevComm(1, &comm, &stream, &devComm)) LSA_SETUP_OR_BAIL();
+    if (!setUpLsaDevComm(1, &comm, &stream, &devComm)) SETUP_OR_BAIL();
     SCOPE_EXIT((void)ncclDevCommDestroy(comm, &devComm));
     MPI_Barrier(MPI_COMM_WORLD);
     ASSERT_MPI_EQ(static_cast<int>(ncclSuccess), runLsaBarrier(devComm, stream, kHealthyTimeoutCycles));
@@ -458,7 +450,7 @@ TEST_F(LsaBarrierTimeoutMPITest, HealthyBarrierReturnsSuccess)
 TEST_F(LsaBarrierTimeoutMPITest, AbsentPeerProducesTimeout)
 {
     ncclComm_t comm{}; hipStream_t stream{}; ncclDevComm devComm{};
-    if (!setUpLsaDevComm(1, &comm, &stream, &devComm)) LSA_SETUP_OR_BAIL();
+    if (!setUpLsaDevComm(1, &comm, &stream, &devComm)) SETUP_OR_BAIL();
     SCOPE_EXIT((void)ncclDevCommDestroy(comm, &devComm));
     int rank = -1, nRanks = -1;
     ncclCommUserRank(comm, &rank); ncclCommCount(comm, &nRanks);
@@ -488,7 +480,7 @@ TEST_F(LsaBarrierTimeoutMPITest, AbsentPeerProducesTimeout)
 TEST_F(LsaBarrierTimeoutMPITest, ZeroBudgetAbsentPeerTimesOut)
 {
     ncclComm_t comm{}; hipStream_t stream{}; ncclDevComm devComm{};
-    if (!setUpLsaDevComm(1, &comm, &stream, &devComm)) LSA_SETUP_OR_BAIL();
+    if (!setUpLsaDevComm(1, &comm, &stream, &devComm)) SETUP_OR_BAIL();
     SCOPE_EXIT((void)ncclDevCommDestroy(comm, &devComm));
     int rank = -1, nRanks = -1;
     ncclCommUserRank(comm, &rank); ncclCommCount(comm, &nRanks);
@@ -514,7 +506,7 @@ TEST_F(LsaBarrierTimeoutMPITest, ZeroBudgetAbsentPeerTimesOut)
 TEST_F(LsaBarrierTimeoutMPITest, RepeatedHealthyBarriersSucceed)
 {
     ncclComm_t comm{}; hipStream_t stream{}; ncclDevComm devComm{};
-    if (!setUpLsaDevComm(1, &comm, &stream, &devComm)) LSA_SETUP_OR_BAIL();
+    if (!setUpLsaDevComm(1, &comm, &stream, &devComm)) SETUP_OR_BAIL();
     SCOPE_EXIT((void)ncclDevCommDestroy(comm, &devComm));
     constexpr int kIters = 64;
     int* dCount = nullptr;
@@ -533,7 +525,7 @@ TEST_F(LsaBarrierTimeoutMPITest, RepeatedHealthyBarriersSucceed)
 TEST_F(LsaBarrierTimeoutMPITest, RecoversAfterTimeout)
 {
     ncclComm_t comm{}; hipStream_t stream{}; ncclDevComm devComm{};
-    if (!setUpLsaDevComm(1, &comm, &stream, &devComm)) LSA_SETUP_OR_BAIL();
+    if (!setUpLsaDevComm(1, &comm, &stream, &devComm)) SETUP_OR_BAIL();
     SCOPE_EXIT((void)ncclDevCommDestroy(comm, &devComm));
     int rank = -1, nRanks = -1;
     ncclCommUserRank(comm, &rank); ncclCommCount(comm, &nRanks);
@@ -561,7 +553,7 @@ TEST_F(LsaBarrierTimeoutMPITest, RecoversAfterTimeout)
 TEST_F(LsaBarrierTimeoutMPITest, BackToBackTimeouts)
 {
     ncclComm_t comm{}; hipStream_t stream{}; ncclDevComm devComm{};
-    if (!setUpLsaDevComm(1, &comm, &stream, &devComm)) LSA_SETUP_OR_BAIL();
+    if (!setUpLsaDevComm(1, &comm, &stream, &devComm)) SETUP_OR_BAIL();
     SCOPE_EXIT((void)ncclDevCommDestroy(comm, &devComm));
     int rank = -1, nRanks = -1;
     ncclCommUserRank(comm, &rank); ncclCommCount(comm, &nRanks);
@@ -644,13 +636,10 @@ class GinBarrierTimeoutMPITest : public MPITestBase {
     }
 };
 
-#define GIN_SETUP_OR_BAIL() \
-    do { if (!skipReason_.empty()) GTEST_SKIP() << skipReason_; return; } while (0)
-
 TEST_F(GinBarrierTimeoutMPITest, HealthyBarrierReturnsSuccess)
 {
     ncclComm_t comm{}; hipStream_t stream{}; ncclDevComm devComm{};
-    if (!setUpGinDevComm(1, kAnyUniformRail, &comm, &stream, &devComm)) GIN_SETUP_OR_BAIL();
+    if (!setUpGinDevComm(1, kAnyUniformRail, &comm, &stream, &devComm)) SETUP_OR_BAIL();
     SCOPE_EXIT((void)ncclDevCommDestroy(comm, &devComm));
     MPI_Barrier(MPI_COMM_WORLD);
     ASSERT_MPI_EQ(static_cast<int>(ncclSuccess), runGinBarrier(devComm, stream, kHealthyTimeoutCycles));
@@ -659,7 +648,7 @@ TEST_F(GinBarrierTimeoutMPITest, HealthyBarrierReturnsSuccess)
 TEST_F(GinBarrierTimeoutMPITest, AbsentPeerProducesTimeout)
 {
     ncclComm_t comm{}; hipStream_t stream{}; ncclDevComm devComm{};
-    if (!setUpGinDevComm(1, kRequireTwoRankRail, &comm, &stream, &devComm)) GIN_SETUP_OR_BAIL();
+    if (!setUpGinDevComm(1, kRequireTwoRankRail, &comm, &stream, &devComm)) SETUP_OR_BAIL();
     SCOPE_EXIT((void)ncclDevCommDestroy(comm, &devComm));
     ncclTeam_t railTeam = ncclTeamRail(comm);
     const bool isAbsent = (railTeam.rank == railTeam.nRanks - 1);
@@ -683,7 +672,7 @@ TEST_F(GinBarrierTimeoutMPITest, AbsentPeerProducesTimeout)
 TEST_F(GinBarrierTimeoutMPITest, ZeroBudgetAbsentPeerTimesOut)
 {
     ncclComm_t comm{}; hipStream_t stream{}; ncclDevComm devComm{};
-    if (!setUpGinDevComm(1, kRequireTwoRankRail, &comm, &stream, &devComm)) GIN_SETUP_OR_BAIL();
+    if (!setUpGinDevComm(1, kRequireTwoRankRail, &comm, &stream, &devComm)) SETUP_OR_BAIL();
     SCOPE_EXIT((void)ncclDevCommDestroy(comm, &devComm));
     ncclTeam_t railTeam = ncclTeamRail(comm);
     const bool isAbsent = (railTeam.rank == railTeam.nRanks - 1);
@@ -707,7 +696,7 @@ TEST_F(GinBarrierTimeoutMPITest, ZeroBudgetAbsentPeerTimesOut)
 TEST_F(GinBarrierTimeoutMPITest, RepeatedHealthyBarriersSucceed)
 {
     ncclComm_t comm{}; hipStream_t stream{}; ncclDevComm devComm{};
-    if (!setUpGinDevComm(1, kAnyUniformRail, &comm, &stream, &devComm)) GIN_SETUP_OR_BAIL();
+    if (!setUpGinDevComm(1, kAnyUniformRail, &comm, &stream, &devComm)) SETUP_OR_BAIL();
     SCOPE_EXIT((void)ncclDevCommDestroy(comm, &devComm));
     constexpr int kIters = 32;
     int* dCount = nullptr;
@@ -726,7 +715,7 @@ TEST_F(GinBarrierTimeoutMPITest, RepeatedHealthyBarriersSucceed)
 TEST_F(GinBarrierTimeoutMPITest, RecoversAfterTimeout)
 {
     ncclComm_t comm{}; hipStream_t stream{}; ncclDevComm devComm{};
-    if (!setUpGinDevComm(1, kRequireTwoRankRail, &comm, &stream, &devComm)) GIN_SETUP_OR_BAIL();
+    if (!setUpGinDevComm(1, kRequireTwoRankRail, &comm, &stream, &devComm)) SETUP_OR_BAIL();
     SCOPE_EXIT((void)ncclDevCommDestroy(comm, &devComm));
     ncclTeam_t railTeam = ncclTeamRail(comm);
     const bool isAbsent = (railTeam.rank == railTeam.nRanks - 1);
@@ -752,7 +741,7 @@ TEST_F(GinBarrierTimeoutMPITest, RecoversAfterTimeout)
 TEST_F(GinBarrierTimeoutMPITest, BackToBackTimeouts)
 {
     ncclComm_t comm{}; hipStream_t stream{}; ncclDevComm devComm{};
-    if (!setUpGinDevComm(1, kRequireTwoRankRail, &comm, &stream, &devComm)) GIN_SETUP_OR_BAIL();
+    if (!setUpGinDevComm(1, kRequireTwoRankRail, &comm, &stream, &devComm)) SETUP_OR_BAIL();
     SCOPE_EXIT((void)ncclDevCommDestroy(comm, &devComm));
     ncclTeam_t railTeam = ncclTeamRail(comm);
     const bool isAbsent = (railTeam.rank == railTeam.nRanks - 1);
@@ -823,9 +812,7 @@ class HybridBarrierTimeoutMPITest : public MPITestBase {
         reqs.barrierCount      = 1;
         reqs.ginConnectionType = NCCL_GIN_CONNECTION_RAIL;
         ncclResult_t devRc = ncclDevCommCreate(comm, &reqs, devCommOut);
-        int anyFailed = devRc != ncclSuccess ? 1 : 0;
-        MPI_Allreduce(MPI_IN_PLACE, &anyFailed, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
-        if (anyFailed) {
+        if (MPIHelpers::anyRankTrue(devRc != ncclSuccess)) {
             if (devRc == ncclSuccess) (void)ncclDevCommDestroy(comm, devCommOut);
             skipReason_ = std::string("Hybrid devComm unavailable; ncclDevCommCreate returned ")
                         + ncclGetErrorString(devRc);
@@ -839,18 +826,14 @@ class HybridBarrierTimeoutMPITest : public MPITestBase {
     }
 };
 
-#define HYBRID_SETUP_OR_BAIL() \
-    do { if (!skipReason_.empty()) GTEST_SKIP() << skipReason_; return; } while (0)
-
 TEST_F(HybridBarrierTimeoutMPITest, HealthyBarrierReturnsSuccess)
 {
     ncclComm_t comm{}; hipStream_t stream{}; ncclDevComm devComm{}; HybridRoles roles;
-    if (!setUpHybridDevComm(&comm, &stream, &devComm, &roles)) HYBRID_SETUP_OR_BAIL();
+    if (!setUpHybridDevComm(&comm, &stream, &devComm, &roles)) SETUP_OR_BAIL();
     SCOPE_EXIT((void)ncclDevCommDestroy(comm, &devComm));
     HybridBarrierRun run = runHybridBarrier(devComm, stream, /*isAbsent=*/false, kHealthyTimeoutCycles);
     ASSERT_MPI_TRUE(run.setupOk);
     ASSERT_MPI_EQ(hipSuccess, run.launchError);
-    ASSERT_MPI_TRUE(run.drained);
     ASSERT_MPI_TRUE(run.finishedInTime);
     ASSERT_MPI_EQ(static_cast<int>(ncclSuccess), run.result);
 }
@@ -860,7 +843,7 @@ TEST_F(HybridBarrierTimeoutMPITest, HealthyBarrierReturnsSuccess)
 TEST_F(HybridBarrierTimeoutMPITest, AbsentLsaPeerStillSignalsRail)
 {
     ncclComm_t comm{}; hipStream_t stream{}; ncclDevComm devComm{}; HybridRoles roles;
-    if (!setUpHybridDevComm(&comm, &stream, &devComm, &roles)) HYBRID_SETUP_OR_BAIL();
+    if (!setUpHybridDevComm(&comm, &stream, &devComm, &roles)) SETUP_OR_BAIL();
     SCOPE_EXIT((void)ncclDevCommDestroy(comm, &devComm));
     static_assert(kHealthyTimeoutCycles >= 10 * kShortTimeoutCycles, "C needs >= 10x B's budget");
     const uint64_t budget = roles.isC ? kHealthyTimeoutCycles : kShortTimeoutCycles;
@@ -868,7 +851,6 @@ TEST_F(HybridBarrierTimeoutMPITest, AbsentLsaPeerStillSignalsRail)
     const int expected = static_cast<int>(roles.isC ? ncclSuccess : ncclTimeout);
     ASSERT_MPI_TRUE(run.setupOk);
     ASSERT_MPI_EQ(hipSuccess, run.launchError);
-    ASSERT_MPI_TRUE(run.drained);
     bool ok = roles.isA || (run.finishedInTime && run.result == expected);
     EXPECT_TRUE(ok) << (roles.isB ? "B" : roles.isC ? "C" : "D") << " expected "
                     << ncclGetErrorString(static_cast<ncclResult_t>(expected)) << ", got "
@@ -881,14 +863,13 @@ TEST_F(HybridBarrierTimeoutMPITest, AbsentLsaPeerStillSignalsRail)
 TEST_F(HybridBarrierTimeoutMPITest, AbsentLsaAndRailPeersShareOneBudget)
 {
     ncclComm_t comm{}; hipStream_t stream{}; ncclDevComm devComm{}; HybridRoles roles;
-    if (!setUpHybridDevComm(&comm, &stream, &devComm, &roles)) HYBRID_SETUP_OR_BAIL();
+    if (!setUpHybridDevComm(&comm, &stream, &devComm, &roles)) SETUP_OR_BAIL();
     SCOPE_EXIT((void)ncclDevCommDestroy(comm, &devComm));
     const bool isAbsent = roles.isA || roles.isC;
     HybridBarrierRun run = runHybridBarrier(devComm, stream, isAbsent, kShortTimeoutCycles);
     const unsigned long long maxCycles = kShortTimeoutCycles + kShortTimeoutCycles / 2;
     ASSERT_MPI_TRUE(run.setupOk);
     ASSERT_MPI_EQ(hipSuccess, run.launchError);
-    ASSERT_MPI_TRUE(run.drained);
     bool ok = isAbsent || (run.finishedInTime && run.result == static_cast<int>(ncclTimeout) &&
                            run.elapsedCycles >= kShortTimeoutCycles && run.elapsedCycles < maxCycles);
     EXPECT_TRUE(ok) << (roles.isB ? "B" : "D") << " expected ncclTimeout within ["
