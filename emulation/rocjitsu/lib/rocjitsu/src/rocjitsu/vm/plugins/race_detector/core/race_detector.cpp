@@ -644,6 +644,8 @@ IntervalSet RaceDetector::validateLaneWrites(std::span<const LaneWrite> lanes, W
   }
   accessed.finalize();
   const WriteConflicts conflicts = mayWriteConflict(accessed, wave, readOrder, writeOrder);
+  // The lanes' kept bytes are measured again below only for a direction that
+  // can conflict, so a load that conflicts with nothing measures them once.
   if (conflicts.withReads) {
     for (size_t lane = 0; lane < lanes.size(); ++lane) {
       if (const int bytes = trackedLdsBytes(lanes[lane].address, lanes[lane].bytes)) {

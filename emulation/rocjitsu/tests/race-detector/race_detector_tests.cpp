@@ -2175,7 +2175,8 @@ TEST(RaceDetector, Dtl_LaneWritesReportWhatTheUnconditionalLaneChecksReport) {
 
     RaceTestBuilder instructionWide = makeAsyncDtlTest();
     issuePendingAccess(instructionWide, c);
-    instructionWide.detector().validateLaneWrites(
+    // Only the violations are compared; the intervals are not registered.
+    (void)instructionWide.detector().validateLaneWrites(
         instructionWide.directToLdsLaneWrites(kLaneWriteAddresses, /*bytesPerLane=*/4,
                                               kLaneWriteExec),
         WaveId{0}, MemoryOrderClass::VMEM, MemoryOrderClass::VMEM);

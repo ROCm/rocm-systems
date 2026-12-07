@@ -227,8 +227,9 @@ public:
   /// is reported per instruction.
   /// @returns The bytes the lanes write, merged and finalized, for the
   /// instruction's event (WaveRaceState::registerEventWithIntervals()).
-  IntervalSet validateLaneWrites(std::span<const LaneWrite> lanes, WaveId wave,
-                                 MemoryOrderClass readOrder, MemoryOrderClass writeOrder) const;
+  [[nodiscard]] IntervalSet validateLaneWrites(std::span<const LaneWrite> lanes, WaveId wave,
+                                               MemoryOrderClass readOrder,
+                                               MemoryOrderClass writeOrder) const;
 
   /// SRC2 reads a second LDS operand and updates its first address atomically.
   /// Both ranges share the issuing instruction's wait and barrier lifetime.
