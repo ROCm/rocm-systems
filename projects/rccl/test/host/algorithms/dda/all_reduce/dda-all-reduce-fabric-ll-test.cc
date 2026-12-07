@@ -578,12 +578,19 @@ TEST_F(DdaAllReduceFabricLLMicrotest, LLOneShotEligible_IpcNeedsTheLLRegionAndEp
   }
 }
 
-// The IPC slot is a 4 MiB bank's per-rank share, 256 KiB of payload, whatever the Simple scratch below it holds.
+// The IPC slot is a 4 MiB bank's per-rank share, 256 KiB of payload, whatever the Simple scratch below it holds. The
+// fabric slot comes from that scratch, so on the fabric handler the same 4 KiB scratch takes the message out.
 TEST_F(DdaAllReduceFabricLLMicrotest, LLOneShotEligible_IpcSlotIsTheLLBank) {
   mock_.setIpcResourcesPresent();
   EXPECT_TRUE(Eligible(ddaLLArOneShotEligible, Floats(256u << 10)));
   EXPECT_FALSE(Eligible(ddaLLArOneShotEligible, Floats(256u << 10) + 4));
   comm().ddaScratchBytes = 4096;
+  EXPECT_TRUE(Eligible(ddaLLArOneShotEligible, Floats(256u << 10)));
+  EXPECT_FALSE(Eligible(ddaLLArOneShotEligible, Floats(256u << 10) + 4));
+  comm().ddaIpcMemHandler = nullptr;
+  comm().ddaFabricMemHandler = reinterpret_cast<ncclFabricMemHandler*>(0x1);
+  EXPECT_FALSE(Eligible(ddaLLArOneShotEligible, Floats(256u << 10)));
+  comm().ddaScratchBytes = DDA_IPC_BUFFER_SIZE;
   EXPECT_TRUE(Eligible(ddaLLArOneShotEligible, Floats(256u << 10)));
 }
 
