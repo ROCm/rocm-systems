@@ -53,9 +53,13 @@ pub enum QueueRingMemory {
 pub enum QueueParameters {
     /// A native PM4 compute queue. The initial profile is a directly published,
     /// host-only, single-producer queue with no scratch backing.
+    /// Keep the published frontier strictly less than one ring ahead of
+    /// observed native read-index writeback, even after a completion marker.
+    /// Progress and destruction use that window to disambiguate ring laps.
     Pm4,
     /// PM4 with a host-visible local ring. The host producer must publish
-    /// aperture stores before updating the separate write index.
+    /// aperture stores before updating the separate write index and follow
+    /// the same writeback window as [`Self::Pm4`].
     Pm4Local,
     /// An AQL compute queue. Dynamic scratch management, callback policy, and
     /// shared cooperative-queue acquisition are upper-runtime services, not

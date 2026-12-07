@@ -1016,6 +1016,10 @@ impl UserQueueResource for KfdQueue {
         KfdQueue::progress(self)
     }
 
+    fn publication_consumed(&self) -> bool {
+        KfdQueue::publication_consumed(self)
+    }
+
     fn inactivate(&mut self) -> Result<(), Error> {
         KfdQueue::inactivate(self)
     }

@@ -825,6 +825,17 @@ impl QueueState {
         }
     }
 
+    pub(crate) fn publication_consumed(&self) -> bool {
+        match self {
+            #[cfg(not(target_os = "linux"))]
+            Self::Unavailable(never, ..) => match *never {},
+            #[cfg(target_os = "linux")]
+            Self::LinuxKfd(queue) => queue.publication_consumed(),
+            #[cfg(test)]
+            Self::Test(queue) => queue.publication_consumed(),
+        }
+    }
+
     pub(crate) fn execution_status(&self) -> Result<(), Error> {
         match self {
             #[cfg(not(target_os = "linux"))]

@@ -38,6 +38,9 @@ cleanup cannot prove release. Public handle consumption and retry rules stay
 with the AMDF adapter. See the
 [frontend session model](../../docs/architecture.md#frontend-sessions).
 
+On Linux, passive instance creation records the creating process and retains
+one fork witness for the lifetime of the library image. This is shared process
+bookkeeping. Creation still performs no process-wide device initialization.
 An inherited AMDF instance and its children remain owned by their creating
 process. On Linux, stateful calls in a fork child return
 `AMDF_STATUS_CODE_FAILED_PRECONDITION` before entering copied frontend locks,
@@ -106,11 +109,16 @@ the published write index and a ring-relative native read index. The result
 is exact when publication is less than one ring ahead of native read-index
 writeback. A producer can observe a completed `RELEASE_MEM` before writeback
 catches up. If it reuses that prefix and laps the last writeback, the same
-two indices can denote a drained ring or outstanding work. The provider
-cannot distinguish them. Until the platform guarantees this window, keep
-publication less than one ring ahead of an observed native writeback when
-relying on status, wait or destruction. The PM4 example waits for writeback
-after every publication. Kernel queues use a separate retirement protocol.
+two indices can denote a drained ring or outstanding work. This provider
+therefore imposes a stricter publication rule than the mirrored format
+description. Start with a confirmed read frontier of zero. Before publishing
+each batch, including wrap padding, keep its end strictly less than one ring
+ahead of the last confirmed native writeback. Advance that frontier from
+the native index within the current window. A completion marker alone cannot
+advance it. The provider cannot detect a missed lap when sampling status,
+waiting for consumption or destroying the queue. The [PM4 example](examples/pm4-local-round-trip.c)
+waits for writeback after every publication. Kernel queues use a separate
+retirement protocol.
 
 **Direct local AQL ordering.** The x86-64 host mapping advertises
 `HOST_DIRECT`. Format v1 orders body stores with `SFENCE`, publishes the

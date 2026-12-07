@@ -2099,6 +2099,19 @@ impl KfdQueue {
         self.sample_indices()
     }
 
+    pub(crate) fn publication_consumed(&self) -> bool {
+        // retire_execution can lose the ID and its private flush page, but
+        // only destruction can release the control allocation. As for normal
+        // destruction, avoid a lost device's local aperture. Never query or
+        // remove the possibly recycled ID to check these retained words.
+        !self.destroying
+            && self.vm.kfd().check_process().is_ok()
+            && (self.control_memory == QueueRingMemory::System || !self.vm.has_latched_loss())
+            && self
+                .sample_indices()
+                .is_ok_and(|(read, write)| read == write)
+    }
+
     /// Called in the owning process while the control allocation is readable.
     fn sample_indices(&self) -> Result<(u64, u64), Error> {
         let pointers = self.backing[1]

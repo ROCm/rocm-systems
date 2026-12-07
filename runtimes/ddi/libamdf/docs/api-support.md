@@ -118,6 +118,16 @@ It does not establish successful execution. Existing user mappings still
 require destruction. Failed native removal grants no permission to reuse
 backing and is never retried by another inactivation call.
 
+After failed user queue inactivation, destruction checks consumption using
+the retained queue control words. API-domain BUSY keeps the queue and its
+device borrow live while a mapping remains or consumption cannot be confirmed.
+This can last until process exit if read-index writeback stops advancing,
+including after device loss. Once all mappings are gone
+and consumption is confirmed, destruction returns the recorded removal error,
+consumes the public handle and retains the native backing. It never submits
+the possibly reused native queue ID again. A native busy error carries its
+native domain and consumes the handle like other native errors.
+
 The separate [observation v1 extension](../src/observation.rs) provides
 `query_host_clock_info` and `query_host_clock` without a GPU.
 

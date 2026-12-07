@@ -57,6 +57,14 @@ impl NativeQueue {
         }
     }
 
+    fn publication_consumed(&self) -> bool {
+        match self {
+            Self::Provider(queue) => queue.publication_consumed(),
+            #[cfg(test)]
+            Self::Fixture(queue) => queue.publication_consumed(),
+        }
+    }
+
     fn execution_status(&self) -> Result<(), rocddi::Error> {
         match self {
             Self::Provider(queue) => queue.execution_status(),
@@ -1010,23 +1018,33 @@ pub(crate) unsafe extern "C" fn destroy(pointer: *mut amdf_user_queue_t) -> u64 
             let queue = exclusive(pointer.cast::<Queue>())?;
             let mut observation_error = queue.inactivation.and_then(Result::err);
             let mut lost = false;
+            // Failed removal freezes public status and may invalidate the
+            // native ID. Sample only the retained control allocation. A later
+            // destroy can observe consumption without replaying removal.
+            // API-domain BUSY always promises a live handle.
+            if observation_error
+                .is_some_and(|status| status == BUSY || !queue.native.publication_consumed())
+            {
+                return Err(BUSY);
+            }
             if queue.inactivation.is_none() && !queue.destroying.load(Ordering::Acquire) {
                 // A work-only BUSY rejection also leaves all public queue uses
                 // available. No producer remains after mapping preflight, so the
                 // published frontier cannot advance before native destruction.
                 match queue.native.progress() {
-                    Ok((consumed, published)) if consumed < published => return Err(BUSY),
-                    Ok((consumed, published)) if consumed > published => {
-                        observation_error = Some(INTERNAL);
-                    }
+                    Ok((consumed, published)) if consumed != published => return Err(BUSY),
                     Ok(_) => (),
-                    Err(error) if error.kind() == rocddi::ErrorKind::DeviceLost => {
-                        // The driver's destruction preflight still checks the
-                        // system-memory indices. BUSY must leave state intact.
-                        lost = true;
+                    Err(error) => {
+                        if native(&error) == BUSY || !queue.native.publication_consumed() {
+                            return Err(BUSY);
+                        }
+                        if error.kind() == rocddi::ErrorKind::DeviceLost {
+                            // Only record loss after the native BUSY preflight.
+                            lost = true;
+                        } else {
+                            observation_error = Some(queue.observe_error(&error));
+                        }
                     }
-                    Err(error) if native(&error) == BUSY => return Err(BUSY),
-                    Err(error) => observation_error = Some(queue.observe_error(&error)),
                 }
             }
             // After the BUSY preflight, every outcome consumes the public
