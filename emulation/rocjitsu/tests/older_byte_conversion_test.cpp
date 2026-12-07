@@ -35,7 +35,6 @@
 
 namespace rocjitsu::amdgpu {
 namespace {
-
 // Byte extraction and a signed-nibble offset are exactly representable in FP32.
 uint32_t reference(int operation, uint32_t raw, const Wavefront &wave, unsigned omod, bool clamp) {
   int value = operation < 4 ? int((raw >> (8 * operation)) & 0xffU) : int(raw & 0xfU);
@@ -159,7 +158,7 @@ TEST(OlderByteConversion, Arithmetic) {
       }
       for (bool scalar : {false, true}) {
         util::set_force_scalar_for_testing(scalar);
-        for (auto semantics : {ArithmeticSemantics::Compatibility, ArithmeticSemantics::Loose}) {
+        for (auto semantics : {ArithmeticSemantics::Loose}) {
           ComputeUnitCore::Config config{};
           config.arch = family.arch;
           config.arithmetic = {semantics};
@@ -260,6 +259,5 @@ TEST(OlderByteConversion, Arithmetic) {
     }
   }
 }
-
 } // namespace
 } // namespace rocjitsu::amdgpu

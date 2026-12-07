@@ -513,7 +513,7 @@ pub fn describe() -> EmulatorDescription {
         }, OptionDef {
             name: "arithmetic_semantics".to_owned(),
             dtype: mirage_core::common::SimpleType::String,
-            description: "CPU arithmetic: loose (default), bit_exact_best_effort (loose fallback), bit_exact_strict (fail if unsupported by rj-arith), bit_exact_strict_with_fp_status (also require FP status), compatibility (legacy policy).".to_owned(),
+            description: "CPU arithmetic: loose (default), bit_exact_best_effort (loose fallback), bit_exact_strict (fail if unsupported by rj-arith), bit_exact_strict_with_fp_status (also require FP status).".to_owned(),
             default: None,
         }])
         .collect(),
@@ -1358,7 +1358,6 @@ const ARITHMETIC_SEMANTICS: &[&str] = &[
     "bit_exact_best_effort",
     "bit_exact_strict",
     "bit_exact_strict_with_fp_status",
-    "compatibility",
 ];
 
 /// Validate launch options once for both profile and supplied-config paths.
@@ -2031,10 +2030,15 @@ mod tests {
         let config = tmp.path().join("config.json");
         std::fs::write(
             &config,
-            r#"{"arithmetic":{"semantics":"compatibility","typo":1},"future":7}"#,
+            r#"{"arithmetic":{"semantics":"bit_exact_strict","typo":1},"future":7}"#,
         )
         .unwrap();
-        for mode in ARITHMETIC_SEMANTICS {
+        for mode in [
+            "loose",
+            "bit_exact_best_effort",
+            "bit_exact_strict",
+            "bit_exact_strict_with_fp_status",
+        ] {
             let mut def = def_with_gpus(1);
             def.options.insert(
                 "config".into(),
@@ -2042,27 +2046,35 @@ mod tests {
             );
             def.options.insert(
                 "arithmetic_semantics".into(),
-                SimpleValue::String((*mode).into()),
+                SimpleValue::String(mode.into()),
             );
             let bytes =
                 supplied_config_with_overrides(&config, launch_overrides(&def.options).unwrap())
                     .unwrap();
             let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-            assert_eq!(json["arithmetic"]["semantics"], *mode);
+            assert_eq!(json["arithmetic"]["semantics"], mode);
             assert_eq!(json["arithmetic"]["typo"], 1);
             assert_eq!(json["future"], 7);
         }
         assert_eq!(
             std::fs::read_to_string(&config).unwrap(),
-            r#"{"arithmetic":{"semantics":"compatibility","typo":1},"future":7}"#
+            r#"{"arithmetic":{"semantics":"bit_exact_strict","typo":1},"future":7}"#
         );
         let mut def = def_with_gpus(1);
         for value in [
+            SimpleValue::String("compatibility".into()),
             SimpleValue::String("bit_exact_empirical".into()),
             SimpleValue::Number(2),
         ] {
             def.options.insert("arithmetic_semantics".into(), value);
-            assert!(launch_overrides(&def.options).is_err());
+            let error = launch_overrides(&def.options).unwrap_err().to_string();
+            assert!(
+                error.ends_with(concat!(
+                    "arithmetic_semantics must be one of: loose, bit_exact_best_effort, ",
+                    "bit_exact_strict, bit_exact_strict_with_fp_status"
+                )),
+                "{error}"
+            );
         }
     }
 

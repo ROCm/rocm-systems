@@ -281,8 +281,9 @@ PATH=/path/to/build/tools/rocjitsu:$PATH \
 
 Use the matching native installation in the Python environment, or put a source
 build on `PATH` when that environment has no native installation. CTest also
-registers `PythonApiTest`, skipped if its Python lacks cloudpickle. The required
-Release corpus CI lane installs the package and runs this script directly, so
+runs `PythonApiTest` in a temporary Python environment containing the checkout,
+with the built launcher on `PATH`. It skips the suite if cloudpickle is missing.
+The required Release corpus CI lane installs the package and runs this script directly, so
 missing dependencies fail that lane instead of skipping the suite.
 
 The same integration suite runs under pytest, including concurrent pytest-xdist

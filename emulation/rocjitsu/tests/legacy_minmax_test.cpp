@@ -39,7 +39,6 @@
 
 namespace rocjitsu {
 namespace {
-
 class LegacyMinMaxInstruction
     : public testing::TestWithParam<std::tuple<rocjitsu::IsaFamily, bool>> {
 protected:
@@ -513,8 +512,7 @@ TEST(OlderFloatingSelection, ControlsAliasesAndSdwa) {
       if (profile.cdna && lanes == 32) {
         continue;
       }
-      for (auto semantics :
-           {amdgpu::ArithmeticSemantics::Compatibility, amdgpu::ArithmeticSemantics::Loose}) {
+      {
         amdgpu::GpuMemory memory("older_selection");
         amdgpu::L2Cache cache("older_selection");
         amdgpu::ComputeUnitCore::Config config{};
@@ -523,7 +521,7 @@ TEST(OlderFloatingSelection, ControlsAliasesAndSdwa) {
         config.sgprs_per_wf = 104;
         config.vgprs_per_wf = 16;
         config.lds_size_kb = 64;
-        config.arithmetic.semantics = semantics;
+        config.arithmetic.semantics = amdgpu::ArithmeticSemantics::Loose;
         std::unique_ptr<amdgpu::ComputeUnitCore> cu;
         ASSERT_NO_FATAL_FAILURE(
             test::initialize_compute_unit(cu, "older_selection", config, &memory, &cache));
@@ -852,6 +850,5 @@ INSTANTIATE_TEST_SUITE_P(
     testing::Combine(testing::Values(rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Cdna2,
                                      rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4),
                      testing::Bool()));
-
 } // namespace
 } // namespace rocjitsu
