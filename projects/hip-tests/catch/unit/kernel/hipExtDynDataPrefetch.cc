@@ -486,6 +486,8 @@ constexpr uint32_t kUpdateAddsWorkgroup = 100;
 constexpr uint32_t kForkProducerWorkgroup = 101;
 constexpr uint32_t kForkConsumerWorkgroup = 102;
 constexpr uint32_t kForkPeerWorkgroup = 103;
+// The peer may run alongside the consumer, so it writes its own part of the output.
+constexpr size_t kForkPeerOutOffset = 1024;
 // amd_format of an ext kernel dispatch that carries a launch descriptor
 // (HSA_AMD_PACKET_TYPE_EXT_KERNEL_DISPATCH_LD).
 constexpr int kDispatchWithLaunchDescriptor = 4;
@@ -570,7 +572,8 @@ hipGraph_t captureFork(hipStream_t stream, hipStream_t side, hipEvent_t fork, hi
   launchWithPrefetch(stream, kForkProducerWorkgroup, in, out, regionBytes, false);
   HIP_CHECK(hipEventRecord(fork, stream));
   HIP_CHECK(hipStreamWaitEvent(side, fork, 0));
-  launchWithPrefetch(stream, kForkPeerWorkgroup, in, out, regionBytes, false);
+  launchWithPrefetch(stream, kForkPeerWorkgroup, in, out + kForkPeerOutOffset, regionBytes,
+                     false);
   launchWithPrefetch(side, kForkConsumerWorkgroup, in, out, regionBytes, consumerPrefetch);
   HIP_CHECK(hipEventRecord(join, side));
   HIP_CHECK(hipStreamWaitEvent(stream, join, 0));
@@ -656,14 +659,26 @@ std::string LineQueue(const std::string& line) {
   return end == std::string::npos ? std::string() : line.substr(pos, end - pos);
 }
 
-// Whether |consumer| waits for something: its own dep_signal, or a barrier with a dependency
-// on its queue logged between |producer| and |consumer|.
-bool WaitsAfter(const std::string& log, const std::string& producer,
-                const std::string& consumer) {
-  if (aqllog::FieldValue(consumer, "amd_format=").value_or(-1) !=
-          kDispatchWithLaunchDescriptor &&
-      consumer.find("dep_signal=0x0,") == std::string::npos &&
-      consumer.find("dep_signal=") != std::string::npos) {
+// The completion signal handle on a trace line ("0x..."), or an empty string when it is 0.
+std::string CompletionSignal(const std::string& line) {
+  constexpr char kKey[] = "completion_signal=";
+  const size_t pos = line.find(kKey);
+  if (pos == std::string::npos) {
+    return std::string();
+  }
+  const size_t begin = pos + sizeof(kKey) - 1;
+  const std::string signal = line.substr(begin, line.find(',', begin) - begin);
+  return signal == "0x0" ? std::string() : signal;
+}
+
+// Whether |consumer| waits on |producer|'s completion signal: in its own dep_signal, or in a
+// barrier on its queue logged between |producer| and |consumer|.
+bool WaitsOn(const std::string& log, const std::string& producer, const std::string& consumer) {
+  const std::string signal = CompletionSignal(producer);
+  if (signal.empty()) {
+    return false;
+  }
+  if (consumer.find("dep_signal=" + signal + ",") != std::string::npos) {
     return true;
   }
   const size_t begin = log.find(producer);
@@ -675,16 +690,16 @@ bool WaitsAfter(const std::string& log, const std::string& producer,
   std::istringstream stream(log.substr(begin, end - begin));
   std::string line;
   while (std::getline(stream, line)) {
-    const bool barrierAnd = line.find("Barrier-AND Header") != std::string::npos ||
-                            line.find("Barrier-OR Header") != std::string::npos;
-    const bool barrierValue = line.find("BarrierValue Header") != std::string::npos;
-    if ((!barrierAnd && !barrierValue) || LineQueue(line) != queue) {
+    const bool barrier = line.find("Barrier-AND Header") != std::string::npos ||
+                         line.find("Barrier-OR Header") != std::string::npos ||
+                         line.find("BarrierValue Header") != std::string::npos;
+    if (!barrier || LineQueue(line) != queue) {
       continue;
     }
-    if (barrierValue && line.find("), signal=0x0,") == std::string::npos) {
-      return true;
-    }
-    if (barrierAnd && line.find("dep_signal=[0x0, 0x0, 0x0, 0x0, 0x0]") == std::string::npos) {
+    // The signals a barrier waits on are logged before its own completion signal.
+    const std::string waits = line.substr(0, line.find("completion_signal="));
+    if (waits.find(signal + ",") != std::string::npos ||
+        waits.find(signal + "]") != std::string::npos) {
       return true;
     }
   }
@@ -865,17 +880,18 @@ HIP_TEST_CASE(Unit_hipExtDynDataPrefetch_GraphCaptureKeepsLaunchDescriptor) {
   REQUIRE(LaunchDescriptorPointer(added[1]).value_or(0) != 0);
   REQUIRE(LaunchDescriptorDump(log, added[1]) == baselineDump);
 
-  // The consumer of the fork waits for its producer before and after the update.
+  // The consumer of the fork waits on its producer's completion signal before and after the
+  // update.
   const std::vector<std::string> producer = DispatchLines(log, kForkProducerWorkgroup);
   const std::vector<std::string> consumer = DispatchLines(log, kForkConsumerWorkgroup);
   REQUIRE(producer.size() == 2);
   REQUIRE(consumer.size() == 2);
   INFO("fork consumer: " << consumer[0] << " -> " << consumer[1]);
-  REQUIRE(WaitsAfter(log, producer[0], consumer[0]));
+  REQUIRE(WaitsOn(log, producer[0], consumer[0]));
   REQUIRE(aqllog::FieldValue(consumer[1], "amd_format=").value_or(-1) ==
           kDispatchWithLaunchDescriptor);
   REQUIRE(LaunchDescriptorDump(log, consumer[1]) == baselineDump);
-  REQUIRE(WaitsAfter(log, producer[1], consumer[1]));
+  REQUIRE(WaitsOn(log, producer[1], consumer[1]));
 }
 
 #endif  // HT_AMD && HT_LINUX
