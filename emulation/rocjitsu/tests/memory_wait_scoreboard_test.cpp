@@ -6715,6 +6715,20 @@ TEST(MemoryWaitFootprintTest, DppCompareWaitsMatchUnpermutedReadsAndModifierStag
   }
 }
 
+TEST(MemoryWaitFootprintTest, PackedDppFmacRoutesOnlyTheHighSourceHalf) {
+  // v_pk_fmac_f16 v4, v2, v1 row_shr:1, or DPP8 pair swap.
+  const std::vector<std::vector<uint32_t>> cases{{0x780802fau, 0x1f011102u},
+                                                 {0x780802fau, 0xff051102u},
+                                                 {0x780802fau, 0xff091102u},
+                                                 {0x780802e9u, 0xde54c102u}};
+  for (auto arch :
+       {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5, rocjitsu::IsaFamily::Rdna4}) {
+    for (unsigned width : {32u, 64u}) {
+      check_vector_footprints(arch, width, 16, cases);
+    }
+  }
+}
+
 TEST(MemoryWaitFootprintTest, InterpolationReadsQuadCoefficients) {
   // These six VINTERP encodings share opcode, VGPR and modifier fields on GFX11 and GFX12.
   std::vector<std::vector<uint32_t>> cases;

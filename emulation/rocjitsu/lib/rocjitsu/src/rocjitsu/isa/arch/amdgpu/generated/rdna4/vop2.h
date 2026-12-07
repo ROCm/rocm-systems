@@ -603,6 +603,9 @@ public:
   Operand vdst;
   Operand src0;
   Operand vsrc1;
+
+private:
+  void execute_modifier_impl(amdgpu::Wavefront &wf);
 };
 
 } // namespace rdna4

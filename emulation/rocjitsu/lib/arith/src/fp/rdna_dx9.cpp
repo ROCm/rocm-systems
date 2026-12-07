@@ -3,6 +3,7 @@
 
 #include "common/alu.h"
 #include "fp/mul_exceptions.h"
+#include "register/dpp.h"
 #include "rj_arith/detail/rj_arith_fp.h"
 
 namespace {
@@ -15,11 +16,22 @@ int dx9_mul(uint64_t flags, Mask exec, uint64_t mode, uint32_t *const *d, const 
   if (rocjitsu::arith::missing_fp_status(flags, exec, status)) {
     return RJ_ARITH_ERROR_INVALID_FLAGS;
   }
-  if (mode >> 32 || (mode & RJ_ARITH_ALU_SDWA)) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
-  }
   flags = resolve_compatibility(flags, status ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
                                               : RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+  if (mode >> 32) {
+    if (mode & RJ_ARITH_ALU_SDWA) {
+      return RJ_ARITH_ERROR_INVALID_FLAGS;
+    }
+    return execute_routed_wave(
+        flags, exec, mode, a, status, [&](Mask lanes, const uint32_t *const *physical) {
+          return dx9_mul<Arch, Numeric>(flags, lanes, uint32_t(mode), d, physical, b, status);
+        });
+  }
+  if constexpr (Arch == FpArch::PreGfx12) {
+    mode &= ~uint64_t(RJ_ARITH_ALU_SDWA);
+  } else if (mode & RJ_ARITH_ALU_SDWA) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
   const uint64_t numeric_flags = without_fp_status(flags);
   if (!exec || !reports_fp_status(flags)) {
     return Numeric(numeric_flags, exec, mode, d, a, b, nullptr);

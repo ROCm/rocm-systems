@@ -560,7 +560,8 @@ int rj_arith_v_fma_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t in
 // _gfx10 covers measured ordinary pre-gfx12 FMA, FMAC and both literal forms. Compatibility
 // with state reports sticky causes on active lanes, with no state it selects
 // exact numeric evaluation. DX10, encoded OMOD, and CLAMP suppress every cause.
-// These entries reject DPP routing. Mode 3 requires a valid state pointer.
+// The register FMA and FMAC forms accept native DPP8/DPP16 with original EXEC and A.
+// Literal forms exclude DPP. Active mode 3 requires a valid state pointer.
 int rj_arith_v_fma_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                            uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
                            const uint32_t *const *c, uint32_t *trapsts);
@@ -3502,8 +3503,9 @@ int rj_arith_v_pk_fmac_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
 
 // Ordinary RDNA FP16 arithmetic and packed selection of arithmetic operands.
 // _gfx11 is the gfx1010/gfx1036/gfx1100 pre-gfx12 model; gfx115x uses gfx1100
-// as its VALU proxy. _gfx1201 uses independent RDNA4 MODE. DPP/SDWA take
-// separate entries. Compatibility with null storage resolves to numeric mode 2.
+// as its VALU proxy. _gfx1201 uses independent RDNA4 MODE. Unpacked arithmetic accepts
+// native DPP8/DPP16; GFX10 binary SDWA accepts selected operands, including raw OMOD and CLAMP.
+// Packed VOP3P arithmetic excludes DPP. Compatibility with null storage resolves to numeric mode 2.
 int rj_arith_v_add_f16_w32_gfx11(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                  uint32_t *const *d, const uint32_t *const *a,
                                  const uint32_t *const *b, uint32_t *trapsts);
@@ -3599,6 +3601,9 @@ int rj_arith_v_pk_mul_f16_w64_gfx1201(uint64_t flags, uint64_t exec_mask,
                                       const uint32_t *const *a, const uint32_t *const *b,
                                       uint32_t *excp_flag_user);
 // Ordinary VOP2 FMAC reads both packed halves of old D. This encoding has no modifiers.
+// Compact GFX11/GFX12 packed FMAC routes the high half of A through DPP8/DPP16. The low half
+// comes from each participating destination lane. Extension NEG_A/B and ABS_A/B negate the
+// respective low and high components; the other source and accumulator are unpermuted.
 int rj_arith_v_pk_fmac_f16_w32_gfx11(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                      uint32_t *const *d, const uint32_t *const *a,
                                      const uint32_t *const *b, uint32_t *trapsts);

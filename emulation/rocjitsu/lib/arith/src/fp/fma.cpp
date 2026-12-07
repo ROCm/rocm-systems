@@ -776,6 +776,18 @@ int rj_arith_v_fma_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t in
                                  uint32_t *const *d, const uint32_t *const *a,
                                  const uint32_t *const *b, const uint32_t *const *c,
                                  uint32_t *trapsts) {
+  if (instruction_flags >> 32) {
+    using namespace rocjitsu::arith;
+    flags =
+        resolve_compatibility(flags, trapsts ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
+                                             : RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+    return execute_routed_wave(flags, exec_mask, instruction_flags, a, trapsts,
+                               [&](uint32_t lanes, const uint32_t *const *physical) {
+                                 return rj_arith_v_fma_f32_w32_gfx10(flags, lanes,
+                                                                     uint32_t(instruction_flags), d,
+                                                                     physical, b, c, trapsts);
+                               });
+  }
   return gfx10_fma<rocjitsu::arith::FmaOperands::Registers>(
       flags, exec_mask, instruction_flags, d, a, b, c, 0, trapsts,
       [&](uint64_t numeric_flags, uint32_t lanes) {
@@ -787,6 +799,18 @@ int rj_arith_v_fma_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t in
                                  uint32_t *const *d, const uint32_t *const *a,
                                  const uint32_t *const *b, const uint32_t *const *c,
                                  uint32_t *trapsts) {
+  if (instruction_flags >> 32) {
+    using namespace rocjitsu::arith;
+    flags =
+        resolve_compatibility(flags, trapsts ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
+                                             : RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+    return execute_routed_wave(flags, exec_mask, instruction_flags, a, trapsts,
+                               [&](uint64_t lanes, const uint32_t *const *physical) {
+                                 return rj_arith_v_fma_f32_w64_gfx10(flags, lanes,
+                                                                     uint32_t(instruction_flags), d,
+                                                                     physical, b, c, trapsts);
+                               });
+  }
   return gfx10_fma<rocjitsu::arith::FmaOperands::Registers>(
       flags, exec_mask, instruction_flags, d, a, b, c, 0, trapsts,
       [&](uint64_t numeric_flags, uint64_t lanes) {
@@ -797,6 +821,9 @@ int rj_arith_v_fma_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t in
 int rj_arith_v_fmac_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a,
                                   const uint32_t *const *b, uint32_t *trapsts) {
+  if (instruction_flags >> 32) {
+    return rj_arith_v_fma_f32_w32_gfx10(flags, exec_mask, instruction_flags, d, a, b, d, trapsts);
+  }
   return gfx10_fma<rocjitsu::arith::FmaOperands::Registers>(
       flags, exec_mask, instruction_flags, d, a, b, d, 0, trapsts,
       [&](uint64_t numeric_flags, uint32_t lanes) {
@@ -807,6 +834,9 @@ int rj_arith_v_fmac_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t i
 int rj_arith_v_fmac_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a,
                                   const uint32_t *const *b, uint32_t *trapsts) {
+  if (instruction_flags >> 32) {
+    return rj_arith_v_fma_f32_w64_gfx10(flags, exec_mask, instruction_flags, d, a, b, d, trapsts);
+  }
   return gfx10_fma<rocjitsu::arith::FmaOperands::Registers>(
       flags, exec_mask, instruction_flags, d, a, b, d, 0, trapsts,
       [&](uint64_t numeric_flags, uint64_t lanes) {

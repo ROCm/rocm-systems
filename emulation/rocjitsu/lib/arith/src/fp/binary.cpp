@@ -487,9 +487,9 @@ int rdna_binary(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *
   if (mode >> 32) {
     return routed_binary(flags, exec_mask, mode, d, a, b, state, wave32);
   }
-  if (mode & RJ_ARITH_ALU_SDWA) {
-    return numeric(flags, exec_mask, mode, d, a, b, state);
-  }
+  // GFX10 SDWA source and destination selects belong to register access.
+  // Retain its encoded numeric and status controls on the qualified arithmetic.
+  mode &= ~uint64_t(RJ_ARITH_ALU_SDWA);
   flags = resolve_compatibility(flags, state ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
                                              : RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = validate_semantics(flags)) {

@@ -19524,16 +19524,15 @@ TEST(ArithBridgeTest, OlderLegacyMultiplyAndDx9Fma) {
             fixture.cu->write_vgpr(fixture.base() + 2, lane,
                                    (exec_mask >> lane) & 1 ? accumulator : 0xdeadbeefU);
           }
-          // Ordinary Radeon DX9 flushes this tiny product. CDNA and SDWA retain separate models.
+          // Radeon DX9 flushes this tiny product, including GFX10 SDWA.
           fixture.cu->write_vgpr(fixture.base(), 9, 0x3f7fffffU);
           fixture.cu->write_vgpr(fixture.base() + 1, 9, 0x00800000U);
           auto inst = fixture.decoder->decode_window(c.words);
           ASSERT_TRUE(inst.succeeded());
           ASSERT_FALSE(fixture.cu->execute_instruction(inst.value().get(), *fixture.wave).failed());
-          const bool rdna_mul =
-              !c.fma && (c.words[0] & 0x1ff) != amdgpu::SRC_SDWA &&
-              (c.arch == rocjitsu::IsaFamily::Rdna1 || c.arch == rocjitsu::IsaFamily::Rdna2 ||
-               c.arch == rocjitsu::IsaFamily::Rdna3_5);
+          const bool rdna_mul = !c.fma && (c.arch == rocjitsu::IsaFamily::Rdna1 ||
+                                           c.arch == rocjitsu::IsaFamily::Rdna2 ||
+                                           c.arch == rocjitsu::IsaFamily::Rdna3_5);
           EXPECT_EQ(fixture.wave->trapsts(), rdna_mul ? 0x31U : 0x10U);
           for (uint32_t lane = 0; lane < lanes; ++lane) {
             const uint32_t expected =
@@ -20870,8 +20869,8 @@ TEST(ArithBridgeTest, OlderBinaryFp32) {
         }
         run(ops[0], 3, 0x3fa00001, 0x3e800000, 0x00010001);
         run(ops[0], 4, 0x3fa00001, 0x3e800000, 0x00000001);
-        // Status describes arithmetic before the separate SDWA output scaling.
-        run(ops[3], 3, 0x3f800001, 0x3f800001, 0x00020001, RJ_ARITH_EXCEPTION_INEXACT);
+        // Encoded SDWA OMOD suppresses GFX10 status even when DX10_CLAMP is off.
+        run(ops[3], 3, 0x3f800001, 0x3f800001, 0x00020001, cdna ? RJ_ARITH_EXCEPTION_INEXACT : 0);
         run(ops[0], 6, 0x7f7fffff, 0, 0x7f800000);
         run(ops[0], 7, 0x7f7fffff, 0, 0x3f800000);
         // CDNA retains its inherited contribution for a DPP-suppressed destination.
@@ -21648,7 +21647,7 @@ TEST(ArithBridgeTest, Gfx950Fp8NarrowSplitOutputDenormAndGfx1250WidenQualificati
 
 namespace rocjitsu::amdgpu {
 namespace {
-TEST(ArithBridgeTest, OlderSdwaScalingRoundsToMinimumNormal) {
+TEST(ArithBridgeTest, OlderSdwaScalingAtMinimumNormal) {
   for (auto family :
        {rocjitsu::IsaFamily::Cdna1, rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2}) {
     for (bool legacy : {false, true}) {
@@ -21672,7 +21671,8 @@ TEST(ArithBridgeTest, OlderSdwaScalingRoundsToMinimumNormal) {
       auto instruction = f.decoder->decode_window(words);
       ASSERT_TRUE(instruction.succeeded());
       ASSERT_TRUE(f.cu->execute_instruction(instruction.value().get(), *f.wave).succeeded());
-      EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), 0x00800000U);
+      EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0),
+                family == rocjitsu::IsaFamily::Cdna1 ? 0x00800000U : 0U);
       // Keep the inherited gfx908 ADD classifier, evaluated before SDWA scaling.
       EXPECT_EQ(f.wave->trapsts(), legacy ? 0x100U : 0x130U);
     }

@@ -7,6 +7,7 @@
 #include "common/validation.h"
 #include "fp/half_binary.h"
 #include "fp/half_fma_scalar.h"
+#include "register/dpp.h"
 #include "rj_arith/detail/rj_arith_fp.h"
 
 namespace {
@@ -112,15 +113,64 @@ int ordinary(uint64_t flags, Mask exec, uint64_t modifiers, uint32_t *const *d,
   if (rocjitsu::arith::missing_fp_status(flags, exec, status)) {
     return RJ_ARITH_ERROR_INVALID_FLAGS;
   }
-  if ((modifiers >> 32) || (modifiers & RJ_ARITH_ALU_SDWA)) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
-  }
   flags = resolve_compatibility(flags, status ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
                                               : RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+  if (modifiers >> 32) {
+    if constexpr (!Packed) {
+      if (!(modifiers & RJ_ARITH_ALU_SDWA)) {
+        return execute_routed_wave(
+            flags, exec, modifiers, a, status, [&](Mask lanes, const uint32_t *const *physical) {
+              return ordinary<Op, Packed, Arch, Numeric>(flags, lanes, uint32_t(modifiers), d,
+                                                         physical, b, c, status);
+            });
+      }
+    }
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
+  if (modifiers & RJ_ARITH_ALU_SDWA) {
+    if constexpr (Packed || Arch != FpArch::PreGfx12 || Op == Operation::Fma) {
+      return RJ_ARITH_ERROR_INVALID_FLAGS;
+    }
+    // GFX10 SDWA supplies selected subregister operands. OMOD and CLAMP
+    // retain the same numeric and exception rules as the ordinary arithmetic.
+    modifiers &= ~uint64_t(RJ_ARITH_ALU_SDWA);
+  }
   if (!reports_fp_status(flags) || !exec) {
     return numeric_half<Op, Numeric>(without_fp_status(flags), exec, modifiers, d, a, b, c);
   }
   return reporting_half<Op, Packed, Arch, Numeric>(flags, exec, modifiers, d, a, b, c, status);
+}
+// Compact packed FMAC has a DPP route on GFX11/GFX12; its VOP3P relatives do not.
+template <auto Numeric, typename Mask>
+int packed_accumulate(uint64_t flags, Mask exec, uint64_t mode, uint32_t *const *d,
+                      const uint32_t *const *a, const uint32_t *const *b, uint32_t *status) {
+  using namespace rocjitsu::arith;
+  if (!mode) {
+    return Numeric(flags, exec, 0, d, a, b, d, status);
+  }
+  const uint32_t signs = uint32_t(mode);
+  if (!(mode >> 32) || (signs & ~(RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_ABS_B | RJ_ARITH_ALU_NEG_A |
+                                  RJ_ARITH_ALU_NEG_B))) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
+  flags = resolve_compatibility(flags, status ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
+                                              : RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+  return execute_routed_wave(
+      flags, exec, mode, a, status, [&](Mask active, const uint32_t *const *physical) {
+        // The compact NEG bits negate the low components, while its ABS bits
+        // encode high-component negation. Only A's high half follows DPP.
+        const uint32_t packed_signs = signs;
+        if (!active) {
+          return Numeric(flags, active, packed_signs, d, physical, b, d, status);
+        }
+        uint32_t words[sizeof(Mask) * 8]{};
+        for (Mask lanes = active; lanes; lanes &= lanes - 1) {
+          const unsigned lane = __builtin_ctzll(lanes);
+          words[lane] = (physical[0][lane] & 0xffff0000u) | (a[0][lane] & 0xffffu);
+        }
+        const uint32_t *x = words;
+        return Numeric(flags, active, packed_signs, d, &x, b, d, status);
+      });
 }
 } // namespace
 
@@ -365,35 +415,27 @@ int rj_arith_v_pk_fma_f16_w64_gfx1201(uint64_t flags, uint64_t exec_mask,
 int rj_arith_v_pk_fmac_f16_w32_gfx11(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                      uint32_t *const *d, const uint32_t *const *a,
                                      const uint32_t *const *b, uint32_t *trapsts) {
-  if (mode) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
-  }
-  return rj_arith_v_pk_fma_f16_w32_gfx11(flags, exec_mask, mode, d, a, b, d, trapsts);
+  return packed_accumulate<rj_arith_v_pk_fma_f16_w32_gfx11>(flags, exec_mask, mode, d, a, b,
+                                                            trapsts);
 }
 
 int rj_arith_v_pk_fmac_f16_w32_gfx1201(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                        uint32_t *const *d, const uint32_t *const *a,
                                        const uint32_t *const *b, uint32_t *excp_flag_user) {
-  if (mode) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
-  }
-  return rj_arith_v_pk_fma_f16_w32_gfx1201(flags, exec_mask, mode, d, a, b, d, excp_flag_user);
+  return packed_accumulate<rj_arith_v_pk_fma_f16_w32_gfx1201>(flags, exec_mask, mode, d, a, b,
+                                                              excp_flag_user);
 }
 
 int rj_arith_v_pk_fmac_f16_w64_gfx11(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                      uint32_t *const *d, const uint32_t *const *a,
                                      const uint32_t *const *b, uint32_t *trapsts) {
-  if (mode) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
-  }
-  return rj_arith_v_pk_fma_f16_w64_gfx11(flags, exec_mask, mode, d, a, b, d, trapsts);
+  return packed_accumulate<rj_arith_v_pk_fma_f16_w64_gfx11>(flags, exec_mask, mode, d, a, b,
+                                                            trapsts);
 }
 
 int rj_arith_v_pk_fmac_f16_w64_gfx1201(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                        uint32_t *const *d, const uint32_t *const *a,
                                        const uint32_t *const *b, uint32_t *excp_flag_user) {
-  if (mode) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
-  }
-  return rj_arith_v_pk_fma_f16_w64_gfx1201(flags, exec_mask, mode, d, a, b, d, excp_flag_user);
+  return packed_accumulate<rj_arith_v_pk_fma_f16_w64_gfx1201>(flags, exec_mask, mode, d, a, b,
+                                                              excp_flag_user);
 }
