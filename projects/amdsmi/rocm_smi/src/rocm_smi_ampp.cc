@@ -25,6 +25,8 @@
 #include <limits>
 #include <sstream>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "rocm_smi/rocm_smi.h"
@@ -47,6 +49,12 @@ using amd::smi::getRSMIStatusString;
 namespace {
 
 namespace fs = std::filesystem;
+
+// The raw profile name lives in this file, directly
+// under each profile_N/ directory. It is metadata about the profile, not a
+// stageable/reportable field, so it is excluded everywhere field files and
+// "is this slot configured" are enumerated.
+constexpr char kAmppNameFile[] = "name";
 
 // Maps an errno value observed while reading/writing an app_modes/ sysfs
 // file to the closest rsmi_status_t. ENOENT means the file/dir does not
@@ -82,16 +90,34 @@ rsmi_status_t convert_ampp_errno(int errno_val) {
   }
 }
 
+// read_sysfs_line() already cut at the first newline; trim() would build three
+// std::regex objects per call, which dominates enumerate_profiles().
+std::string strip_blanks(const std::string& s) {
+  constexpr char kBlanks[] = " \t\r\f\v";
+  const size_t first = s.find_first_not_of(kBlanks);
+  if (first == std::string::npos) {
+    return std::string();
+  }
+  return s.substr(first, ((s.find_last_not_of(kBlanks) - first) + 1));
+}
+
 bool app_modes_supported(const std::string& root) {
   std::error_code ec;
   return fs::exists(root, ec) && !ec;
 }
 
 // Reads a single line from a sysfs file. ENOENT is preserved so callers can
-// distinguish an optional file from a permission or I/O failure.
-rsmi_status_t read_sysfs_line(const std::string& path, std::string* out) {
+// distinguish an optional file from a permission or I/O failure. If
+// out_errno is non-null, it is filled with the raw errno whenever the
+// result is not RSMI_STATUS_SUCCESS, so callers that need to distinguish a
+// specific errno (e.g. EIO) from the rest of convert_ampp_errno()'s mapping
+// can do so without re-deriving it.
+rsmi_status_t read_sysfs_line(const std::string& path, std::string* out, int* out_errno = nullptr) {
   int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
-  if (fd < 0) return errno == ENOENT ? RSMI_STATUS_NO_DATA : convert_ampp_errno(errno);
+  if (fd < 0) {
+    if (out_errno != nullptr) *out_errno = errno;
+    return errno == ENOENT ? RSMI_STATUS_NO_DATA : convert_ampp_errno(errno);
+  }
 
   char buffer[4096];
   ssize_t bytes_read;
@@ -100,8 +126,14 @@ rsmi_status_t read_sysfs_line(const std::string& path, std::string* out) {
   } while (bytes_read < 0 && errno == EINTR);
   int read_errno = errno;
   int close_result = close(fd);
-  if (bytes_read < 0) return convert_ampp_errno(read_errno);
-  if (close_result != 0) return convert_ampp_errno(errno);
+  if (bytes_read < 0) {
+    if (out_errno != nullptr) *out_errno = read_errno;
+    return convert_ampp_errno(read_errno);
+  }
+  if (close_result != 0) {
+    if (out_errno != nullptr) *out_errno = errno;
+    return convert_ampp_errno(errno);
+  }
   buffer[bytes_read] = '\0';
   *out = std::string(buffer);
   size_t newline = out->find('\n');
@@ -150,6 +182,29 @@ rsmi_status_t read_profile_abi(const std::string& root, std::string* version) {
   return RSMI_STATUS_SUCCESS;
 }
 
+// <cctype> follows the process locale (Python sets LC_CTYPE), so tolower('I')
+// and isalnum(0xE9) differ in 8-bit locales such as tr_TR.ISO-8859-9.
+char to_lower_ascii(char c) {
+  const bool is_upper = ((c >= 'A') && (c <= 'Z'));
+  return (is_upper ? static_cast<char>((c - 'A') + 'a') : c);
+}
+
+// ASCII case-insensitive compare -- real driver field names (e.g.
+// "ppt0_limit") are a fixed string per driver generation that a caller
+// should not have to track the exact casing of, especially since
+// amd-smi's own human-readable renderer displays them uppercased
+// (AMDSMILogger._capitalize_keys()), which does not reflect what the
+// driver actually calls them on disk.
+bool iequals_ascii(const std::string& a, const std::string& b) {
+  if (a.size() != b.size()) return false;
+  for (size_t i = 0; i < a.size(); ++i) {
+    if (to_lower_ascii(a[i]) != to_lower_ascii(b[i])) {
+      return false;
+    }
+  }
+  return true;
+}
+
 // Parses "<value> <unit...>" sysfs field content generically: first
 // whitespace-delimited token is the numeric value, the remainder (verbatim,
 // trimmed) is an opaque unit string. Never enumerates known unit types.
@@ -172,16 +227,16 @@ bool parse_field_content(const std::string& content, int64_t* value, std::string
   return true;
 }
 
-// Reads and parses config/writable_slot_mask into the set of writable
+// Reads and parses config/writable_profile_mask into the set of writable
 // custom slot indices. The pure parsing logic (no filesystem I/O) lives in
 // amd::smi::parse_ampp_writable_slot_mask() (rocm_smi_ampp.h) so it can
 // be unit-tested directly with malformed/adversarial input, without
 // needing sysfs, root, or a mock-sysfs overlay.
 rsmi_status_t read_writable_slots(const std::string& root, std::vector<uint32_t>* out_slots) {
   std::string line;
-  rsmi_status_t status = read_sysfs_line(root + "config/writable_slot_mask", &line);
+  rsmi_status_t status = read_sysfs_line(root + "config/writable_profile_mask", &line);
   if (status == RSMI_STATUS_NO_DATA) {
-    // No config/writable_slot_mask file at all -- nothing is writable, not
+    // No config/writable_profile_mask file at all -- nothing is writable, not
     // a parse error.
     out_slots->clear();
     return RSMI_STATUS_SUCCESS;
@@ -195,27 +250,6 @@ bool is_writable_slot(const std::vector<uint32_t>& writable_slots, uint32_t inde
     if (s == index) return true;
   }
   return false;
-}
-
-// A profile_N directory is "configured" if it contains at least one
-// regular field file. Empty custom slots (before first configure)
-// enumerate to zero entries.
-bool directory_has_entries(const std::string& dir_path, bool* has_entries) {
-  *has_entries = false;
-  std::error_code ec;
-  if (!fs::exists(dir_path, ec) || !fs::is_directory(dir_path, ec)) {
-    return !ec;
-  }
-  for (const auto& entry : fs::directory_iterator(dir_path, ec)) {
-    if (ec) return false;
-    std::error_code entry_ec;
-    if (entry.is_regular_file(entry_ec)) {
-      *has_entries = true;
-      break;
-    }
-    if (entry_ec) return false;
-  }
-  return !ec;
 }
 
 // Resolves a profile_name (e.g. "profile_2") to its numeric slot index.
@@ -267,8 +301,9 @@ bool parse_active_profile(const std::string& content, uint32_t* index) {
 // results.
 struct AmppProfileInternal {
   uint32_t index;
-  std::string name;
-  bool configured;
+  std::string dir_name;      // e.g. "profile_2"
+  std::string raw_name;      // trimmed content of profile_N/name, empty if absent
+  std::string display_name;  // raw_name, or dir_name fallback -- filled in below
 };
 
 std::vector<AmppProfileInternal> enumerate_profiles(const std::string& root,
@@ -288,17 +323,25 @@ std::vector<AmppProfileInternal> enumerate_profiles(const std::string& root,
     if (!entry.is_directory()) {
       continue;
     }
-    std::string name = entry.path().filename().string();
+    std::string dir_name = entry.path().filename().string();
     uint32_t idx = 0;
-    if (!parse_profile_index(name, &idx)) {
+    if (!parse_profile_index(dir_name, &idx)) {
       continue;
     }
-    bool configured = false;
-    if (!directory_has_entries(entry.path().string(), &configured)) {
-      *status = RSMI_STATUS_FILE_ERROR;
-      return {};
+    // Pure structural enumeration (directory walk + name read) only --
+    // deliberately does not probe field content here. See
+    // rsmi_dev_ampp_profiles_get() for the only caller that needs
+    // is_configured, and probe_slot_configured() for how it gets it. A
+    // failing "name" read of any kind degrades only this slot's display
+    // name to its directory-name fallback; "name" is cosmetic metadata, so
+    // it must not abort resolving every other profile.
+    std::string raw_name;
+    std::string name_line;
+    if (read_sysfs_line(entry.path().string() + "/" + kAmppNameFile, &name_line) ==
+        RSMI_STATUS_SUCCESS) {
+      raw_name = strip_blanks(name_line);
     }
-    profiles.push_back({idx, name, configured});
+    profiles.push_back({idx, dir_name, raw_name, /*display_name=*/""});
   }
   if (ec) {
     *status = convert_ampp_errno(ec.value());
@@ -307,6 +350,19 @@ std::vector<AmppProfileInternal> enumerate_profiles(const std::string& root,
   std::sort(
       profiles.begin(), profiles.end(),
       [](const AmppProfileInternal& a, const AmppProfileInternal& b) { return a.index < b.index; });
+
+  std::vector<std::string> dir_names, raw_names;
+  dir_names.reserve(profiles.size());
+  raw_names.reserve(profiles.size());
+  for (const auto& p : profiles) {
+    dir_names.push_back(p.dir_name);
+    raw_names.push_back(p.raw_name);
+  }
+  std::vector<std::string> display_names =
+      amd::smi::resolve_ampp_profile_display_names(dir_names, raw_names);
+  for (size_t i = 0; i < profiles.size(); ++i) {
+    profiles[i].display_name = display_names[i];
+  }
   return profiles;
 }
 
@@ -328,7 +384,7 @@ std::vector<std::string> enumerate_field_names(const std::string& profile_dir,
       *status = convert_ampp_errno(ec.value());
       return {};
     }
-    if (entry.is_regular_file()) {
+    if (entry.is_regular_file() && entry.path().filename() != kAmppNameFile) {
       names.push_back(entry.path().filename().string());
     }
   }
@@ -340,14 +396,57 @@ std::vector<std::string> enumerate_field_names(const std::string& profile_dir,
   return names;
 }
 
+// Probes whether a writable custom slot has ever had a recipe committed to
+// it: a profile_N directory's field *files* always exist once published,
+// regardless of commit state, so file presence alone cannot tell "never
+// committed" apart from "committed" -- only actually reading one succeeds
+// or fails with -EIO (see amd::smi::is_ampp_uncommitted_slot_errno()).
+// field_names empty means trivially unconfigured, no read needed. Shared
+// by rsmi_dev_ampp_profiles_get() (is_configured, writable slots only) and
+// rsmi_dev_ampp_fields_get() (NO_DATA vs. a real file error), so both
+// agree on exactly the same slots and the same errno classification.
+rsmi_status_t probe_slot_configured(const std::string& profile_dir,
+                                    const std::vector<std::string>& field_names,
+                                    bool* out_configured) {
+  if (field_names.empty()) {
+    *out_configured = false;
+    return RSMI_STATUS_SUCCESS;
+  }
+  std::string probe_content;
+  int probe_errno = 0;
+  rsmi_status_t probe_status =
+      read_sysfs_line(profile_dir + "/" + field_names[0], &probe_content, &probe_errno);
+  if (probe_status == RSMI_STATUS_SUCCESS) {
+    *out_configured = true;
+    return RSMI_STATUS_SUCCESS;
+  }
+  if (amd::smi::is_ampp_uncommitted_slot_errno(probe_errno)) {
+    *out_configured = false;
+    return RSMI_STATUS_SUCCESS;
+  }
+  return probe_status;
+}
+
 // Shared prefix of rsmi_dev_ampp_fields_get/_profile_activate/_configure:
-// validates profile_name, resolves the app_modes root, and confirms the slot
-// exists on disk. Returns the parsed slot index via *out_index; any
-// non-success return means the caller should propagate the status without
-// touching sysfs.
+// resolves the app_modes root and matches the caller-supplied profile_name
+// against either a profile's directory name ("profile_<N>") or its resolved
+// display name (readable raw name, or the directory-name fallback), and
+// returns the matching slot index via *out_index (and, if requested, the
+// actual directory name via *out_dir_name for path construction). A
+// profile_name that does not parse as "profile_<N>" (see
+// parse_profile_index()) is never concatenated onto a filesystem path --
+// it is only compared against names already discovered by
+// enumerate_profiles() -- so an unmatched input like "../../etc" or a
+// control directory name (e.g. "config") simply fails to match and returns
+// INVALID_ARGS without touching anything on disk beyond the app_modes/
+// listing itself. A profile_name that does parse as "profile_<N>" is
+// digits-only after the fixed "profile_" prefix, so it is safe to probe
+// directly as a fast path below, skipping full enumeration; a display
+// name can never collide with that shape (resolve_ampp_profile_display_names()
+// rejects it).
 rsmi_status_t resolve_ampp_profile_dir(const std::shared_ptr<amd::smi::Device>& dev,
                                        const char* profile_name, std::string* out_root,
-                                       uint32_t* out_index) {
+                                       uint32_t* out_index, std::string* out_dir_name = nullptr) {
   if (profile_name == nullptr) {
     return RSMI_STATUS_INVALID_ARGS;
   }
@@ -357,23 +456,31 @@ rsmi_status_t resolve_ampp_profile_dir(const std::shared_ptr<amd::smi::Device>& 
     return RSMI_STATUS_NOT_SUPPORTED;
   }
 
-  // Reject anything that doesn't parse as "profile_<N>" before doing any
-  // path construction / filesystem lookups -- otherwise a caller-supplied
-  // profile_name like "../../etc" would be concatenated onto root and
-  // probed on disk, and control directories (e.g. "config", "limits")
-  // would be treated as pseudo-profiles.
-  if (!parse_profile_index(profile_name, out_index)) {
-    return RSMI_STATUS_INVALID_ARGS;
+  uint32_t literal_index = 0;
+  const bool has_literal_index = parse_profile_index(profile_name, &literal_index);
+  if (has_literal_index) {
+    std::error_code ec;
+    if (fs::is_directory(*out_root + profile_name, ec) && !ec) {
+      *out_index = literal_index;
+      if (out_dir_name != nullptr) *out_dir_name = profile_name;
+      return RSMI_STATUS_SUCCESS;
+    }
   }
 
-  std::string profile_dir = *out_root + profile_name;
-  std::error_code ec;
-  if (!fs::exists(profile_dir, ec) || !fs::is_directory(profile_dir, ec)) {
-    if (ec) return convert_ampp_errno(ec.value());
-    return RSMI_STATUS_INVALID_ARGS;
-  }
+  rsmi_status_t enumerate_status = RSMI_STATUS_SUCCESS;
+  std::vector<AmppProfileInternal> found = enumerate_profiles(*out_root, &enumerate_status);
+  if (enumerate_status != RSMI_STATUS_SUCCESS) return enumerate_status;
 
-  return RSMI_STATUS_SUCCESS;
+  const std::string requested(profile_name);
+  for (const auto& p : found) {
+    if ((p.dir_name == requested) || (p.display_name == requested) ||
+        (has_literal_index && (p.index == literal_index))) {
+      *out_index = p.index;
+      if (out_dir_name != nullptr) *out_dir_name = p.dir_name;
+      return RSMI_STATUS_SUCCESS;
+    }
+  }
+  return RSMI_STATUS_INVALID_ARGS;
 }
 
 // node_-scoped fields (see amd::smi::is_node_scoped_field below) are only
@@ -429,6 +536,55 @@ constexpr char kNodeScopedFieldPrefix[] = "node_";
 
 bool is_node_scoped_field(const std::string& name) {
   return name.rfind(kNodeScopedFieldPrefix, 0) == 0;
+}
+
+bool is_ampp_uncommitted_slot_errno(int err) { return err == EIO; }
+
+bool is_safe_ampp_profile_name(const std::string& name, size_t max_bytes) {
+  if (name.empty() || name.size() >= max_bytes) {
+    return false;
+  }
+  for (char c : name) {
+    const bool is_ascii_alnum =
+        (((c >= '0') && (c <= '9')) || ((c >= 'a') && (c <= 'z')) || ((c >= 'A') && (c <= 'Z')));
+    const bool is_allowed = (is_ascii_alnum || (c == '_') || (c == '-'));
+    if (!is_allowed) {
+      return false;
+    }
+  }
+  return true;
+}
+
+std::vector<std::string> resolve_ampp_profile_display_names(
+    const std::vector<std::string>& directory_names, const std::vector<std::string>& raw_names) {
+  std::unordered_map<std::string, uint32_t> occurrences;
+  for (const auto& name : raw_names) {
+    if (!name.empty()) ++occurrences[name];
+  }
+  // A raw name colliding with ANY profile's directory name (not just
+  // another raw name) must also fall back -- otherwise two different
+  // profiles could resolve to the same display name (one by raw name,
+  // the other by directory-name fallback), making resolve_ampp_profile_dir's
+  // first-match lookup ambiguous between them.
+  const std::unordered_set<std::string> directory_name_set(directory_names.begin(),
+                                                           directory_names.end());
+
+  std::vector<std::string> display_names;
+  display_names.reserve(directory_names.size());
+  for (size_t i = 0; i < directory_names.size(); ++i) {
+    const std::string& raw_name = i < raw_names.size() ? raw_names[i] : std::string();
+    // A raw name shaped like "profile_<N>" is rejected even if no such
+    // directory exists yet -- otherwise it could later collide with a
+    // real profile_<N> slot, or with resolve_ampp_profile_dir()'s own
+    // fast path for a literal directory-name lookup.
+    uint32_t unused_index = 0;
+    const bool usable = !raw_name.empty() && occurrences[raw_name] == 1 &&
+                        directory_name_set.count(raw_name) == 0 &&
+                        !parse_profile_index(raw_name, &unused_index) &&
+                        is_safe_ampp_profile_name(raw_name, RSMI_AMPP_MAX_STRING_LENGTH);
+    display_names.push_back(usable ? raw_name : directory_names[i]);
+  }
+  return display_names;
 }
 
 }  // namespace amd::smi
@@ -494,14 +650,41 @@ rsmi_status_t rsmi_dev_ampp_profiles_get(uint32_t dv_ind, char version[RSMI_AMPP
     return RSMI_STATUS_OUT_OF_RESOURCES;
   }
 
+  const bool primary = is_primary_gpu(dv_ind);
+
   for (uint32_t i = 0; i < required; ++i) {
     rsmi_ampp_profile_t& p = profiles[i];
     memset(&p, 0, sizeof(p));
-    snprintf(p.name, sizeof(p.name), "%s", found[i].name.c_str());
+    snprintf(p.name, sizeof(p.name), "%s", found[i].display_name.c_str());
     p.index = found[i].index;
     p.is_active = (found[i].index == active_index);
     p.is_writable = is_writable_slot(writable_slots, found[i].index);
-    p.is_configured = found[i].configured;
+
+    if (p.is_writable) {
+      // Only a writable custom slot can be "uncommitted" -- probing costs
+      // a directory listing plus a field read, so it is scoped to just
+      // these slots rather than every profile.
+      rsmi_status_t field_names_status = RSMI_STATUS_SUCCESS;
+      std::vector<std::string> field_names =
+          enumerate_field_names(root + found[i].dir_name, &field_names_status);
+      if (field_names_status != RSMI_STATUS_SUCCESS) return field_names_status;
+      // Match rsmi_dev_ampp_fields_get()'s node-scope filtering so both
+      // agree on which field the probe below reads first.
+      if (!primary) {
+        field_names.erase(
+            std::remove_if(field_names.begin(), field_names.end(), amd::smi::is_node_scoped_field),
+            field_names.end());
+      }
+      bool configured = false;
+      rsmi_status_t probe_status =
+          probe_slot_configured(root + found[i].dir_name, field_names, &configured);
+      if (probe_status != RSMI_STATUS_SUCCESS) return probe_status;
+      p.is_configured = configured;
+    } else {
+      // A driver-authored / PMFW-default profile is expected to always
+      // have its full field set already committed.
+      p.is_configured = true;
+    }
   }
 
   return RSMI_STATUS_SUCCESS;
@@ -524,12 +707,13 @@ rsmi_status_t rsmi_dev_ampp_fields_get(uint32_t dv_ind, const char* profile_name
 
   std::string root;
   uint32_t index = 0;
-  rsmi_status_t resolve_ret = resolve_ampp_profile_dir(dev, profile_name, &root, &index);
+  std::string dir_name;
+  rsmi_status_t resolve_ret = resolve_ampp_profile_dir(dev, profile_name, &root, &index, &dir_name);
   if (resolve_ret != RSMI_STATUS_SUCCESS) {
     return resolve_ret;
   }
 
-  std::string profile_dir = root + profile_name;
+  std::string profile_dir = root + dir_name;
 
   rsmi_status_t enumerate_status = RSMI_STATUS_SUCCESS;
   std::vector<std::string> field_names = enumerate_field_names(profile_dir, &enumerate_status);
@@ -541,20 +725,30 @@ rsmi_status_t rsmi_dev_ampp_fields_get(uint32_t dv_ind, const char* profile_name
         field_names.end());
   }
 
-  if (field_names.empty()) {
-    // Distinguish "writable but unconfigured" (NO_DATA) from a profile
-    // that is simply not writable and yet somehow has no fields (treat
-    // as INVALID_ARGS, since a driver-authored / PMFW-default profile is
-    // expected to always have its full field set).
-    std::vector<uint32_t> writable_slots;
-    rsmi_status_t writable_slots_ret = read_writable_slots(root, &writable_slots);
-    if (writable_slots_ret != RSMI_STATUS_SUCCESS) {
-      return writable_slots_ret;
-    }
-    if (is_writable_slot(writable_slots, index)) {
+  std::vector<uint32_t> writable_slots;
+  rsmi_status_t writable_slots_ret = read_writable_slots(root, &writable_slots);
+  if (writable_slots_ret != RSMI_STATUS_SUCCESS) {
+    return writable_slots_ret;
+  }
+  const bool writable = is_writable_slot(writable_slots, index);
+
+  if (writable) {
+    // Shares probe_slot_configured() with rsmi_dev_ampp_profiles_get() so
+    // both agree on exactly the same errno classification -- a writable
+    // slot's field files always exist once published, but reading them
+    // only succeeds once the slot has actually had a recipe committed
+    // (confirmed on real hardware to be independent of whether this slot
+    // is the currently active profile).
+    bool configured = false;
+    rsmi_status_t probe_status = probe_slot_configured(profile_dir, field_names, &configured);
+    if (probe_status != RSMI_STATUS_SUCCESS) return probe_status;
+    if (!configured) {
       *num_fields = 0;
       return RSMI_STATUS_NO_DATA;
     }
+  } else if (field_names.empty()) {
+    // A driver-authored / PMFW-default profile is expected to always have
+    // its full field set.
     return RSMI_STATUS_INVALID_ARGS;
   }
 
@@ -696,27 +890,46 @@ rsmi_status_t rsmi_dev_ampp_profile_configure(uint32_t dv_ind, const char* profi
   if (enumerate_status != RSMI_STATUS_SUCCESS) return enumerate_status;
   // config/ also contains non-field control files; filter those out.
   auto is_control_file = [](const std::string& name) {
-    return name == "profile" || name == "writable_slot_mask" || name == "commit";
+    return name == "profile" || name == "writable_profile_mask" || name == "commit";
   };
 
   // node_-scoped fields only belong to the primary GPU (see
   // amd::smi::is_node_scoped_field); on any other GPU they are not a
-  // recognized field for this profile, same as an unknown name.
+  // recognized field for this profile, same as an unknown name. Matching
+  // is case-insensitive (see iequals_ascii()), so the node-scope check
+  // below runs against the real (as-enumerated, always correctly
+  // cased) name, not the caller's input -- otherwise a caller typing e.g.
+  // "NODE_POWER_LIMIT" would bypass the primary-GPU gate entirely.
   const bool primary = is_primary_gpu(dv_ind);
-  auto field_is_stageable = [&](const std::string& name) {
-    if (is_control_file(name)) return false;
-    if (!primary && amd::smi::is_node_scoped_field(name)) return false;
+  auto resolve_stageable_field = [&](const std::string& name) -> const std::string* {
+    // An exact-case match wins over an earlier case-variant of the same name.
+    const std::string* match = nullptr;
     for (const auto& f : stageable_fields) {
-      if (!is_control_file(f) && f == name) return true;
+      if (is_control_file(f) || !iequals_ascii(f, name)) {
+        continue;
+      }
+      if (f == name) {
+        match = &f;
+        break;
+      }
+      if (match == nullptr) {
+        match = &f;
+      }
     }
-    return false;
+    if ((match != nullptr) && !primary && amd::smi::is_node_scoped_field(*match)) {
+      return nullptr;
+    }
+    return match;
   };
 
+  std::vector<std::string> canonical_names(num_fields);
   for (uint32_t i = 0; i < num_fields; ++i) {
     std::string name(fields[i].name, strnlen(fields[i].name, sizeof(fields[i].name)));
-    if (!field_is_stageable(name)) {
+    const std::string* canonical = resolve_stageable_field(name);
+    if (canonical == nullptr) {
       return RSMI_STATUS_INVALID_ARGS;
     }
+    canonical_names[i] = *canonical;
   }
 
   // Select the target slot.
@@ -726,11 +939,10 @@ rsmi_status_t rsmi_dev_ampp_profile_configure(uint32_t dv_ind, const char* profi
   // Stage only the fields the caller asked for -- partial staging is
   // intentional; do not force-write the full field set (the driver
   // resolves any unset fields from the active profile or this slot's
-  // last-committed values).
+  // last-committed values). Written through the real field
+  // name resolved above, not the caller's possibly-differently-cased input.
   for (uint32_t i = 0; i < num_fields; ++i) {
-    std::string field_path =
-        root + "config/" +
-        std::string(fields[i].name, strnlen(fields[i].name, sizeof(fields[i].name)));
+    std::string field_path = root + "config/" + canonical_names[i];
     write_status = write_sysfs_value(field_path, std::to_string(fields[i].value));
     if (write_status != RSMI_STATUS_SUCCESS) return write_status;
   }

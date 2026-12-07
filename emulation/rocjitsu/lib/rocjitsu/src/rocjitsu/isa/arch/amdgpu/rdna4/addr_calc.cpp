@@ -15,10 +15,13 @@
 #include "rocjitsu/vm/amdgpu/register_access.h"
 #include "rocjitsu/vm/amdgpu/wavefront.h"
 
+#include <algorithm>
 #include <array>
+#include <bit>
 #include <cassert>
 #include <cstdint>
 #include <optional>
+#include <span>
 
 namespace rocjitsu {
 namespace rdna4 {
@@ -144,7 +147,8 @@ void flat_calculate_addresses(const VglobalMachineInst &inst, amdgpu::Wavefront 
   int64_t offset = static_cast<int64_t>(static_cast<int32_t>(inst.ioffset << 8) >> 8);
   amdgpu::RegisterAccess regs(cu);
   uint64_t saddr_val = 0;
-  if (has_saddr(inst.saddr)) {
+  const bool scalar_base = has_saddr(inst.saddr);
+  if (scalar_base) {
     const uint32_t sb_sel = inst.saddr;
     auto saddr = amdgpu::try_read_scalar_selector64(wf, sb_sel);
     if (!saddr) {
@@ -153,19 +157,27 @@ void flat_calculate_addresses(const VglobalMachineInst &inst, amdgpu::Wavefront 
     }
     saddr_val = *saddr;
   }
-  uint32_t vbase = wf.vgpr_alloc().base + inst.vaddr;
-  auto vaddr_region = regs.read_vgpr_region(vbase, has_saddr(inst.saddr) ? 1 : 2, address_lanes);
-  for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
-    if (!(address_lanes & (1ULL << lane))) {
-      continue;
+  const uint32_t vbase = wf.vgpr_alloc().base + inst.vaddr;
+  const auto region = regs.read_vgpr_region(vbase, scalar_base ? 1 : 2, address_lanes);
+  const auto lo = region.lanes(0).value();
+  const auto hi = scalar_base ? std::span<const uint32_t>{} : region.lanes(1).value();
+  const auto store = [&](unsigned lane) {
+    uint64_t vaddr = lo[lane];
+    if (!scalar_base) {
+      vaddr |= uint64_t{hi[lane]} << 32;
     }
-    uint64_t vaddr;
-    if (has_saddr(inst.saddr)) {
-      vaddr = vaddr_region.lane(0, lane);
-    } else {
-      vaddr = vaddr_region.lane64(0, lane);
+    d.per_lane_addr[lane] = saddr_val + offset + vaddr;
+  };
+  // Even a full wave64 can request only the low 32 addresses for transpose.
+  if (address_lanes == UINT32_MAX || address_lanes == UINT64_MAX) {
+    const unsigned count = address_lanes == UINT32_MAX ? 32 : 64;
+    for (unsigned lane = 0; lane < count; ++lane) {
+      store(lane);
     }
-    d.per_lane_addr[lane] = saddr_val + vaddr + offset;
+  } else {
+    for (uint64_t pending = address_lanes; pending; pending &= pending - 1) {
+      store(std::countr_zero(pending));
+    }
   }
 }
 
@@ -217,9 +229,19 @@ void mubuf_calculate_addresses(const VbufferMachineInst &inst, amdgpu::Wavefront
     amdgpu::reject_vector_memory_access(d);
     return;
   }
-  const uint32_t srd1 = amdgpu::read_scalar_selector(wf, sb_sel + 1);
-  const uint32_t records = amdgpu::read_scalar_selector(wf, sb_sel + 2);
-  const uint32_t srd3 = amdgpu::read_scalar_selector(wf, sb_sel + 3);
+  amdgpu::RegisterAccess regs(wf);
+  // Group ordinary SGPR reads only when unobserved. Preserve the individual
+  // selector reads for special registers and their order for observers.
+  std::optional<amdgpu::RegisterAccess::SgprReadRegion> resource;
+  if (sb_sel + 3 < amdgpu::kFlatScratchSelectorFirst && !wf.cu().observes_register_access()) {
+    resource.emplace(regs.read_sgpr_region(wf.sgpr_alloc().base + sb_sel, 4));
+  }
+  const auto word = [&](uint32_t i) {
+    return resource ? resource->dword(i) : amdgpu::read_scalar_selector(wf, sb_sel + i);
+  };
+  const uint32_t srd1 = word(1);
+  const uint32_t records = word(2);
+  const uint32_t srd3 = word(3);
   if (srd3 >> 30) {
     // A non-buffer descriptor suppresses the entire operation, including writeback.
     d.exec_mask = d.lane_mask = 0;
@@ -229,8 +251,7 @@ void mubuf_calculate_addresses(const VbufferMachineInst &inst, amdgpu::Wavefront
     amdgpu::reject_vector_memory_access(d);
     return;
   }
-  const uint64_t base_addr =
-      (uint64_t{srd1 & 0xffff} << 32) | amdgpu::read_scalar_selector(wf, sb_sel);
+  const uint64_t base_addr = (uint64_t{srd1 & 0xffff} << 32) | word(0);
   constexpr uint32_t scales[] = {1, 4, 8, 32};
   const uint32_t stride = ((srd1 >> 16) & 0x3fff) * scales[(srd3 >> 18) & 3];
   auto soffset = read_optional_sreg_m0(inst.soffset, wf);
@@ -239,12 +260,8 @@ void mubuf_calculate_addresses(const VbufferMachineInst &inst, amdgpu::Wavefront
     return;
   }
   const int64_t ioff = static_cast<int32_t>(inst.ioffset << 8) >> 8;
-  amdgpu::RegisterAccess regs(wf);
-  std::optional<amdgpu::RegisterAccess::VgprReadRegion> vaddr;
-  if (inst.idxen || inst.offen) {
-    vaddr.emplace(regs.read_vgpr_region(wf.vgpr_alloc().base + inst.vaddr,
-                                        inst.idxen && inst.offen ? 2 : 1, d.exec_mask));
-  }
+  const auto vaddr = amdgpu::addr_calc::read_buffer_address_registers(
+      regs, wf.vgpr_alloc().base + inst.vaddr, inst.idxen, inst.offen, d.exec_mask);
   amdgpu::addr_calc::rdna_buffer_apply_swizzle(d, srd1, srd3, inst.idxen != 0, d.exec_mask,
                                                base_addr, *soffset);
   const bool per_element =
@@ -255,12 +272,51 @@ void mubuf_calculate_addresses(const VbufferMachineInst &inst, amdgpu::Wavefront
   }
   const amdgpu::addr_calc::RdnaBufferOobSelect mode =
       amdgpu::addr_calc::rdna_buffer_oob_select(srd3);
+  // Without an index source every lane has index zero and swizzling is disabled.
+  // For every RDNA4 bounds mode, a complete payload at the largest wrapped
+  // offset proves that all payloads fit. Otherwise retain per-element clamping.
+  const bool add_tid = (srd3 >> 23) & 1;
+  const uint64_t full_exec = d.wf_size == 32 ? uint64_t{UINT32_MAX} : UINT64_MAX;
+  if (inst.offen && !inst.idxen && !add_tid && d.exec_mask == full_exec &&
+      uint64_t{d.elem_size} * d.num_elems <= UINT32_MAX) {
+    uint32_t max_offset = 0;
+    for (uint32_t lane = 0; lane < d.wf_size; ++lane) {
+      const uint32_t offset = amdgpu::addr_calc::buffer_offset_part(vaddr.offsets[lane], ioff);
+      max_offset = std::max(max_offset, offset);
+      d.per_lane_addr[lane] =
+          amdgpu::addr_calc::buffer_virtual_address(base_addr + *soffset + offset);
+    }
+    if (amdgpu::addr_calc::rdna_buffer_range_check_lane(
+            d, 0, mode, stride, records, /*index=*/0, max_offset, *soffset, /*swizzle=*/false,
+            /*per_element=*/false, rocjitsu::IsaFamily::Rdna4)) {
+      return;
+    }
+
+    // If even the smallest offset requests no elements, zero the lane and
+    // element masks together. Keep EXEC for out-of-bounds load writeback.
+    uint32_t min_offset = UINT32_MAX;
+    for (uint32_t lane = 0; lane < d.wf_size; ++lane) {
+      const uint32_t offset = amdgpu::addr_calc::buffer_offset_part(vaddr.offsets[lane], ioff);
+      min_offset = std::min(min_offset, offset);
+    }
+    // Any element this check clears in lane zero fails for every lane.
+    if (!amdgpu::addr_calc::rdna_buffer_range_check_lane(d, 0, mode, stride, records, /*index=*/0,
+                                                         min_offset, *soffset, /*swizzle=*/false,
+                                                         per_element, rocjitsu::IsaFamily::Rdna4)) {
+      d.lane_mask = 0;
+      if (per_element) {
+        d.element_lane_masks.assign(d.num_elems, 0);
+      }
+      std::fill_n(d.per_lane_addr.begin(), d.wf_size, 0);
+      return;
+    }
+  }
   for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
     if (!(d.exec_mask & (1ULL << lane))) {
       continue;
     }
-    const uint32_t index = inst.idxen ? vaddr->lane(0, lane) : 0;
-    const uint32_t voffset = inst.offen ? vaddr->lane(inst.idxen ? 1 : 0, lane) : 0;
+    const uint32_t index = inst.idxen ? vaddr.indices[lane] : 0;
+    const uint32_t voffset = inst.offen ? vaddr.offsets[lane] : 0;
     const uint32_t offset = amdgpu::addr_calc::buffer_offset_part(voffset, ioff);
     const auto address = amdgpu::addr_calc::rdna_buffer_address(srd1, srd3, stride, inst.idxen != 0,
                                                                 index, offset, *soffset, lane);

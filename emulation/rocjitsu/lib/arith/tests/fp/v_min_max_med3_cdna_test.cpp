@@ -49,8 +49,8 @@ void check(Call call, int operation) {
         write_fp(r.v + source * 2, 1, Width, infinity | quiet | (source + 1));
         write_fp(r.v + source * 2, 2, Width, infinity | (source + 1));
       }
-      uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS |
-                       (ieee ? RJ_ARITH_FP_IEEE_MODE : 0);
+      uint64_t flags =
+          cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | (ieee ? RJ_ARITH_FP_IEEE_MODE : 0);
       ASSERT_EQ(call(flags, 7, 0, r.v + 6, r.v, r.v + 2, r.v + 4, nullptr), RJ_ARITH_SUCCESS);
       EXPECT_EQ(read_fp(r.v + 6, 0, Width),
                 Gfx950 ? (operation == 1 ? 0 : sign) : (operation == 0 ? sign : 0));
@@ -153,10 +153,10 @@ template <int Lanes, class Call> void check_propagating(Call call, bool maximum)
     r.v[3][0] = 0xdeadbeefU;
     const int status = call(semantics | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS, 1, RJ_ARITH_ALU_OMOD_2,
                             r.v + 3, r.v, r.v + 1, r.v + 2, nullptr);
-    if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+    if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
       EXPECT_EQ(status, RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
       EXPECT_EQ(r.v[3][0], 0xdeadbeefU);
-    } else if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+    } else if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
       EXPECT_EQ(status, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
     } else {
       EXPECT_EQ(status, RJ_ARITH_SUCCESS);

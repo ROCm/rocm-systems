@@ -102,6 +102,11 @@ KFD_TOPOLOGY_NODES = "/sys/class/kfd/kfd/topology/nodes"
 # "AMD Instinct MI300X VF"); see docs/troubleshooting/known-issues.rst.
 AMD_SMI = "amd-smi"
 
+# Seconds to wait for an external command (dkms, dmsetup, amd-smi) before
+# giving up on it. A command that times out is treated like one that is missing,
+# so a hung tool can't hang ais-check.
+SUBPROCESS_TIMEOUT = 30
+
 # MD personalities (as reported by /sys/block/md*/md/level) that remap the
 # original bio onto their member devices, keeping a P2P-DMA transfer on its way
 # to the NVMe. The parity personalities (raid4, raid5, raid6) copy it into the
@@ -137,8 +142,9 @@ def amdgpu_dkms_version():
             capture_output=True,
             text=True,
             check=False,
+            timeout=SUBPROCESS_TIMEOUT,
         )
-    except OSError:
+    except (OSError, subprocess.TimeoutExpired):
         return None
 
     running = os.uname().release
@@ -451,8 +457,8 @@ def sriov_vf_gpus():
     it works inside SR-IOV guests where the physical function isn't visible in
     sysfs. See docs/troubleshooting/known-issues.rst.
 
-    Returns [] when amd-smi is missing, exits non-zero, or emits output that
-    can't be parsed; VF status is treated as "not detected" rather than an error,
+    Returns [] when amd-smi is missing, times out, exits non-zero, or emits
+    output that can't be parsed; VF status is treated as "not detected" rather than an error,
     matching the tool's other best-effort probes.
     """
     try:
@@ -461,8 +467,9 @@ def sriov_vf_gpus():
             capture_output=True,
             text=True,
             check=False,
+            timeout=SUBPROCESS_TIMEOUT,
         )
-    except OSError:
+    except (OSError, subprocess.TimeoutExpired):
         return []
 
     if result.returncode != 0:
@@ -665,8 +672,8 @@ def dm_raid_segment_types(name):
     """
     Return the set of dm-raid target types a device-mapper device is built from
     (e.g. {"raid5_ls"}), empty when it has no dm-raid segment, or None when the
-    table can't be read (dmsetup missing, or running without the privileges it
-    needs).
+    table can't be read (dmsetup missing or timed out, or running without the
+    privileges it needs).
 
     "dmsetup table --target raid <name>" prints one line per dm-raid segment,
     whose third and fourth fields are the target type and the raid type:
@@ -679,8 +686,9 @@ def dm_raid_segment_types(name):
             capture_output=True,
             text=True,
             check=False,
+            timeout=SUBPROCESS_TIMEOUT,
         )
-    except OSError:
+    except (OSError, subprocess.TimeoutExpired):
         return None
 
     if result.returncode != 0:

@@ -173,6 +173,8 @@ public:
     /// @brief Decrement the driver's reference count
     ///
     /// When the count gets to 0, the buffer and file maps will be destroyed.
+    ///
+    /// @throws DriverNotInitialized if the count is already 0
     virtual void decrRefCount();
 
     /// @brief Get the driver's current reference count
