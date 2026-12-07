@@ -25,10 +25,32 @@ list(APPEND MINIMAL_EXAMPLES minimal-pthreads)
 
 # Minimal orphaned-region example: a worker exits with an open host region.
 add_executable(minimal-orphaned-worker ${CMAKE_CURRENT_SOURCE_DIR}/orphaned_worker.cpp)
-target_link_libraries(
-    minimal-orphaned-worker
-    PRIVATE Threads::Threads rocprofiler-systems::rocprofiler-systems-dl-library
-)
+target_link_libraries(minimal-orphaned-worker PRIVATE Threads::Threads)
+if(TARGET rocprofiler-systems::rocprofiler-systems-dl-library)
+    target_link_libraries(
+        minimal-orphaned-worker
+        PRIVATE rocprofiler-systems::rocprofiler-systems-dl-library
+    )
+else()
+    # Standalone build against an installed rocprofiler-systems: the dl library is not
+    # an exported target, so use the installed library and its header instead.
+    if(NOT rocprofiler-systems_INCLUDE_DIR)
+        find_package(rocprofiler-systems REQUIRED)
+    endif()
+    find_library(
+        ROCPROFSYS_DL_LIBRARY
+        NAMES rocprof-sys-dl
+        HINTS ${rocprofiler-systems_LIB_DIR}
+        REQUIRED
+    )
+    target_include_directories(
+        minimal-orphaned-worker
+        PRIVATE
+            ${rocprofiler-systems_INCLUDE_DIR}
+            ${rocprofiler-systems_INCLUDE_DIR}/rocprofiler-systems
+    )
+    target_link_libraries(minimal-orphaned-worker PRIVATE ${ROCPROFSYS_DL_LIBRARY})
+endif()
 list(APPEND MINIMAL_EXAMPLES minimal-orphaned-worker)
 
 add_executable(minimal-sleep-interrupts ${CMAKE_CURRENT_SOURCE_DIR}/sleep_interrupts.cpp)

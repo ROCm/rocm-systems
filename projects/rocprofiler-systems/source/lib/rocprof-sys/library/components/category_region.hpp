@@ -599,7 +599,7 @@ private:
     // Emits outstanding frames with the "[incomplete]" suffix, except the program-entry
     // frame (named after the executable), which is open by design
     static void emit_incomplete(
-        const typename Policy::region_sink_type& sink, std::uint64_t thread_id,
+        const Policy::region_sink_type& sink, std::uint64_t thread_id,
         const std::map<entry_key, std::vector<pending_cache_entry>>& entries,
         timestamp_t                                                  end_ts)
     {
