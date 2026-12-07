@@ -227,13 +227,13 @@ Notes:
 - **The public headers are C**, and C11 and C++11 consumers both have to be
   able to include them. Keep them free of C++-isms and of anything newer than
   C11 or C++11, and keep each one self-contained. Every build with
-  `BUILD_TESTING=ON`, including CI's, compiles `hipfile.h` as C11 and as
+  `BUILD_TESTING=ON`, including CI's, compiles both headers as C11 and as
   C++11 with `-Wall -Wextra -Werror -pedantic`
   ([`test/header`](test/header)), so a violation breaks the build. A macro is
   only checked where it's expanded, so when you add a macro to `hipfile.h`,
-  use it in [`test/header/header-check.c`](test/header/header-check.c).
-  The test doesn't include `hipfile-api-trace.h`, so check that one by hand
-  when you change it.
+  use it in [`test/header/header-check.c`](test/header/header-check.c),
+  and when you add one to `hipfile-api-trace.h`, use it in
+  [`test/header/api-trace-header-check.c`](test/header/api-trace-header-check.c).
 - **hipFile mirrors NVIDIA's cuFile API**, and HIPIFY maps cuFile calls onto
   it. Keep the two compatible, and update
   [docs/reference/hipFile-cuFile-compatibility.rst](docs/reference/hipFile-cuFile-compatibility.rst)
