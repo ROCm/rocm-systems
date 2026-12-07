@@ -34,8 +34,13 @@ THE SOFTWARE.
 #endif
 #endif
 
+#if defined(__HIPCC_RTC__)
+using __hip_uint32x4 = uint32_t __attribute__((ext_vector_type(4)));
+using __hip_uint32x8 = uint32_t __attribute__((ext_vector_type(8)));
+#else
 using __hip_uint32x4 = __NATIVE_VECTOR__(4, uint32_t);
 using __hip_uint32x8 = __NATIVE_VECTOR__(8, uint32_t);
+#endif
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored                                                                   \
