@@ -5,6 +5,7 @@
 #include "common/cpu.h"
 #include "common/semantics.h"
 #include "fp/fp64_impl.h"
+#include "fp/reference.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_fp.h"
 
@@ -32,17 +33,20 @@ template <int Lanes, bool Exact = false, typename Call> void check_variant(Call 
         uint32_t status = 0x1234;
         const int result = call(cpu | semantics | (uint64_t(rounding) << 24),
                                 Mask(1) << (Lanes - 1), d, a, b, &status);
-        if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+        if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
           EXPECT_EQ(result, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
           continue;
         }
-        if (!Exact && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+        if (!Exact && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
           EXPECT_EQ(result, RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
           continue;
         }
         ASSERT_EQ(result, RJ_ARITH_SUCCESS);
-        EXPECT_EQ(dv[0][Lanes - 1], rounding == 1 ? 1U : 0U);
-        EXPECT_EQ(dv[1][Lanes - 1], 0x3ff00000U);
+        // Loose may retain host nearest rounding; other modes retain the guest result.
+        rocjitsu::arith::test::expect_fp(
+            uint64_t(dv[0][Lanes - 1]) | (uint64_t(dv[1][Lanes - 1]) << 32),
+            0x3ff0000000000000ULL | (rounding == 1 ? 1U : 0U), 64, semantics,
+            /*atol=*/0, /*rtol=*/1e-15);
         EXPECT_EQ(status, 0x1234U);
         for (int lane = 0; lane < Lanes - 1; ++lane) {
           EXPECT_EQ(dv[0][lane], 0x12345678U);
@@ -121,12 +125,12 @@ TEST(FpFmacF64W64Gfx942, Arithmetic) {
   check_min_normal<64>(rj_arith_v_fmac_f64_w64_gfx942);
 }
 TEST(FpFmacF64W32Gfx950, Arithmetic) {
-  check_variant<32, false>(accumulating<32>(rj_arith_v_fmac_f64_w32_gfx950));
+  check_variant<32, true>(accumulating<32>(rj_arith_v_fmac_f64_w32_gfx950));
   check_accumulator_alias<32>(rj_arith_v_fmac_f64_w32_gfx950);
   check_min_normal<32>(rj_arith_v_fmac_f64_w32_gfx950);
 }
 TEST(FpFmacF64W64Gfx950, Arithmetic) {
-  check_variant<64, false>(accumulating<64>(rj_arith_v_fmac_f64_w64_gfx950));
+  check_variant<64, true>(accumulating<64>(rj_arith_v_fmac_f64_w64_gfx950));
   check_accumulator_alias<64>(rj_arith_v_fmac_f64_w64_gfx950);
   check_min_normal<64>(rj_arith_v_fmac_f64_w64_gfx950);
 }
@@ -183,7 +187,7 @@ TEST(FpF64Cdna, ProductRoundThenFlush) {
   });
 }
 
-// gfx942 FP64 entry points accept mode 2 against MI300X captures; gfx950 stays loose-only.
+// gfx942 and gfx950 FP64 entry points accept mode 2 against MI300X and MI350X captures.
 TEST(FpF64Cdna, ExactAndLooseOnlyQualification) {
   using Unary32 = decltype(&rj_arith_v_trunc_f64_w32_gfx942);
   using Unary64 = decltype(&rj_arith_v_trunc_f64_w64_gfx942);
@@ -216,14 +220,10 @@ TEST(FpF64Cdna, ExactAndLooseOnlyQualification) {
 
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
     for (uint64_t semantics : rocjitsu::arith::test::semantics_modes()) {
-      const int expected_942 = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL
+      const int expected_942 = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
                                    ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
                                    : RJ_ARITH_SUCCESS;
-      const int expected_950 = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL
-                                   ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
-                               : semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS
-                                   ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS
-                                   : RJ_ARITH_SUCCESS;
+      const int expected_950 = expected_942;
       uint32_t av[2][64]{}, bv[2][64]{}, cv[2][64]{}, dv[2][64]{};
       av[1][0] = 0x3ff80000U;
       bv[1][0] = 0x40000000U;

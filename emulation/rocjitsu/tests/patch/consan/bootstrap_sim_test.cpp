@@ -3,6 +3,7 @@
 
 #include "aql_queue.h"
 #include "config_test_util.h"
+#include "group_flat_oracle.h"
 #include "halt_snapshot_plugin.h"
 #include "native_d16_oracle.h"
 #include "rocjitsu/isa/isa_family.h"
@@ -36,6 +37,7 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <span>
 #include <tuple>
 
 namespace rocjitsu::consan {
@@ -150,7 +152,7 @@ protected:
            test::TargetMode target_mode = {"gfx1100", 32}, uint32_t threads = 64,
            bool target_fixture = false, uint32_t output_words_per_wave = 1,
            bool seed_counters = false, uint32_t workgroups = 1,
-           std::unique_ptr<ExecutionPlugin> observer = {}) {
+           std::unique_ptr<ExecutionPlugin> observer = {}, uint32_t input_value = 7) {
 #ifdef CONSAN_FIXTURE_DIR
     const std::vector<uint8_t> original =
         test::read_fixture(target_fixture ? test::target_fixture_path(target_mode, fixture)
@@ -247,7 +249,8 @@ protected:
       ASSERT_EQ(kernels.size(), 1u);
       CodeObjectPatcher redirect(moved);
       ASSERT_TRUE(redirect.redirect_kernel_entry(kernels[0].descriptor_file_offset,
-                                                 input.kernel.entry_text_offset, bootstrap_offset));
+                                                 input.kernel.entry_text_offset, bootstrap_offset,
+                                                 section.size(), arch));
       image = std::move(redirect).emit();
     }
 
@@ -259,6 +262,11 @@ protected:
     config::LoadedConfig loaded;
     ASSERT_TRUE(::rocjitsu::test::load_valid_config_from_string(topology, loaded));
     SoC *soc = loaded.soc();
+    if (fixture.starts_with("width-flat-")) {
+      // This bare AQL harness bypasses the KFD initialization of the shared aperture.
+      constexpr uint64_t shared = uint64_t{1} << 48;
+      soc->set_apertures(shared, shared + UINT32_MAX, 0, 0);
+    }
     amdgpu::GpuMemory *memory = loaded.memory();
     simdojo::SimulationEngine engine(loaded.engine_config);
     engine.topology().set_root(loaded.take_root());
@@ -294,7 +302,6 @@ protected:
     const uint64_t descriptor = object.kernel_descriptor_offset("lds_producer_consumer");
     ASSERT_NE(descriptor, 0u);
     std::array<uint8_t, 16> arguments{};
-    const uint32_t input_value = 7;
     std::memcpy(arguments.data(), &input_value, sizeof(input_value));
     std::memcpy(arguments.data() + 4, &waves_per_workgroup, sizeof(waves_per_workgroup));
     std::memcpy(arguments.data() + 8, &kOutput, sizeof(kOutput));
@@ -380,6 +387,7 @@ protected:
     (void)output_words_per_wave;
     (void)workgroups;
     (void)observer;
+    (void)input_value;
 #endif
   }
 };
@@ -585,7 +593,16 @@ TEST_F(ConSanBootstrapSim,
 }
 
 class ConSanTargetSim : public ConSanBootstrapSim,
-                        public ::testing::WithParamInterface<test::TargetMode> {};
+                        public ::testing::WithParamInterface<test::TargetMode> {
+protected:
+  void check_atomic_add(const std::string &form, uint32_t width,
+                        const std::vector<uint32_t> &expected_words);
+  void check_flat_width(std::string_view form, const std::vector<std::string> &expected_issues,
+                        const std::vector<uint32_t> &value_output);
+  void check_atomic_peers(const std::string &form, uint32_t width);
+  void check_uniform_store(std::string_view fixture, std::string_view mnemonic,
+                           std::span<const uint32_t> expected);
+};
 
 TEST_P(ConSanTargetSim, PublicationBarrierBlocksAnEarlyConsumer) {
   const test::TargetMode target = GetParam();
@@ -637,6 +654,20 @@ void expect_guest_state(const RunResult &before, const RunResult &after) {
   }
 }
 
+TEST_P(ConSanTargetSim, UniformStoreCollisionPreservesGuestRegistersAndWriterOutputs) {
+  const test::TargetMode target = GetParam();
+  const uint32_t threads = 2 * target.wave_size;
+  for (const char *fixture :
+       {"uniform_store_read", "uniform_store_write", "uniform_store_varying"}) {
+    SCOPED_TRACE(fixture);
+    RunResult before, after;
+    ASSERT_NO_FATAL_FAILURE(run(fixture, Bootstrap::None, before, target, threads, true));
+    ASSERT_NO_FATAL_FAILURE(run(fixture, Bootstrap::Instrumented, after, target, threads, true));
+    EXPECT_EQ(before.output, (std::array<uint32_t, 2>{7, 8}));
+    expect_guest_state(before, after);
+  }
+}
+
 struct ObservedAccess {
   uint32_t wave, site, offset;
   uint64_t mask;
@@ -680,6 +711,52 @@ std::vector<ObservedAccess> published_accesses(const RunResult &result, bool exh
     }
   }
   return accesses;
+}
+
+TEST_F(ConSanBootstrapSim, TerminalDeallocationCoversAccessAndBypassPathsOnce) {
+  const test::TargetMode target = {.target = "gfx1250", .wave_size = 32};
+  for (const uint32_t input : {0u, 7u}) {
+    SCOPED_TRACE(input);
+    RunResult before, after;
+    ASSERT_NO_FATAL_FAILURE(
+        run("native-47", Bootstrap::None, before, target, 64, true, 1, false, 1, {}, input));
+    ASSERT_NO_FATAL_FAILURE(
+        run("native-47", Bootstrap::Instrumented, after, target, 64, true, 1, false, 1, {}, input));
+    expect_guest_state(before, after);
+    const std::vector<ObservedAccess> records = published_accesses(after);
+    EXPECT_EQ(records.size(), input == 0 ? 0u : 2u);
+    const uint64_t stride = report_row_bytes(after.manifest.sites.size(), false);
+    for (uint32_t wave = 0; wave < 2; ++wave) {
+      const uint64_t row = kReportHeaderBytes + wave * stride;
+      EXPECT_EQ(wire::read_u32(after.report, row + wire::kRowStatus), kCompletedRowStatus);
+      EXPECT_EQ(wire::read_u32(after.report, row + wire::kRowFinalSequence), input == 0 ? 0u : 1u);
+    }
+  }
+}
+
+TEST_P(ConSanTargetSim, OriginalDrainDataflowPreservesSeparatedAndRepeatedBarriers) {
+  const test::TargetMode target = GetParam();
+  for (const uint32_t fixture : {43u, 45u}) {
+    for (const uint32_t input : {6u, 7u}) {
+      SCOPED_TRACE(fixture);
+      SCOPED_TRACE(input);
+      const std::string name = "native-" + std::to_string(fixture);
+      RunResult before, after;
+      ASSERT_NO_FATAL_FAILURE(run(name, Bootstrap::None, before, target, 2 * target.wave_size, true,
+                                  1, false, 1, {}, input));
+      ASSERT_NO_FATAL_FAILURE(run(name, Bootstrap::Instrumented, after, target,
+                                  2 * target.wave_size, true, 1, false, 1, {}, input));
+      expect_guest_state(before, after);
+      const uint64_t stride = report_row_bytes(after.manifest.sites.size(), true);
+      for (uint32_t wave = 0; wave < 2; ++wave) {
+        const uint64_t row = kReportHeaderBytes + wave * stride;
+        EXPECT_EQ(*wire::read_u32(after.report, row + wire::kRowStatus) & kCompletedRowStatus,
+                  kCompletedRowStatus);
+        EXPECT_EQ(wire::read_u32(after.report, row + wire::kRowFinalPhase),
+                  fixture == 43 ? 1u : input);
+      }
+    }
+  }
 }
 
 TEST_P(ConSanTargetSim, AssemblyAliasPreservesAllGuestRegistersAndPublishesBothWaves) {
@@ -1092,6 +1169,84 @@ TEST_P(ConSanTargetSim, RepeatedAddressGroupExhaustionIsSeparateFromOccupiedBank
 #endif
 }
 
+TEST_P(ConSanTargetSim, DualInstructionsPreserveAliasedAddressesAndEveryResultWord) {
+  const test::TargetMode target = GetParam();
+  const uint32_t threads = 2 * target.wave_size + 1;
+  for (const uint32_t width : {4u, 8u}) {
+    for (const std::string_view spacing : {"normal", "stride64"}) {
+      for (const bool high : {false, true}) {
+        const std::string fixture = "width-dual-b" + std::to_string(width * 8) + "-" +
+                                    std::string(spacing) + (high ? "-high" : "-values");
+        SCOPED_TRACE(fixture);
+        RunResult before, after;
+        ASSERT_NO_FATAL_FAILURE(run(fixture, Bootstrap::None, before, target, threads, true, 4));
+        ASSERT_NO_FATAL_FAILURE(
+            run(fixture, Bootstrap::Instrumented, after, target, threads, true, 4));
+        expect_guest_state(before, after);
+        std::vector<uint32_t> expected;
+        for (uint32_t wave = 0; wave < 3; ++wave) {
+          std::array<uint32_t, 4> words = {7u + wave, 0x89abcdefu,
+                                           width == 8 ? 0x13579bdfu : 0x76543210u,
+                                           width == 8 ? 0xfedcba98u : 0xa5a5a5a5u};
+          if (high && wave == 2)
+            words.fill(0);
+          expected.insert(expected.end(), words.begin(), words.end());
+        }
+        EXPECT_EQ(before.full_output, expected);
+        EXPECT_EQ(after.full_output, expected);
+        const std::vector<ObservedAccess> records = published_accesses(after);
+        EXPECT_EQ(records.size(), high ? 4u : 6u);
+        for (const ObservedAccess &record : records) {
+          EXPECT_EQ(record.offset, record.wave * 64u);
+          EXPECT_EQ(record.mask, high ? uint64_t{1} << (target.wave_size - 1) : 1u);
+        }
+        const uint32_t stride = static_cast<uint32_t>(report_row_bytes(2, false));
+        for (uint32_t wave = 0; wave < 3; ++wave)
+          EXPECT_EQ(wire::read_u32(after.report,
+                                   kReportHeaderBytes + wave * stride + wire::kRowFinalSequence),
+                    high && wave == 2 ? 0u : 2u);
+      }
+    }
+  }
+}
+
+#ifdef CONSAN_ANALYZER_ENABLED
+TEST_P(ConSanTargetSim, DualStoreCollisionHasTwoRealBaseGroupsAndOppositeOrdinals) {
+  const test::TargetMode target = GetParam();
+  for (const uint32_t width : {4u, 8u}) {
+    const std::string fixture =
+        "width-dual-b" + std::to_string(width * 8) + "-normal-cross-ordinal-collision";
+    SCOPED_TRACE(fixture);
+    RunResult before, after;
+    ASSERT_NO_FATAL_FAILURE(
+        run(fixture, Bootstrap::None, before, target, target.wave_size, true, 4));
+    ASSERT_NO_FATAL_FAILURE(
+        run(fixture, Bootstrap::Instrumented, after, target, target.wave_size, true, 4));
+    expect_guest_state(before, after);
+    const CapturedExecution execution = {
+        .serial = 41,
+        .dimensions = {{target.wave_size, 1, 1}, {target.wave_size, 1, 1}},
+        .group_bytes = after.manifest.entry.prepared_group_bytes,
+        .arguments = {},
+        .report = after.report};
+    const LdsRaceExecutionResult result = analyze_lds_race_execution(after.manifest, execution, 4);
+    EXPECT_TRUE(result.coverage_complete);
+    EXPECT_EQ(result.valid_observations, 4u);
+    EXPECT_EQ(result.cross_wave_pairs, 0u);
+    EXPECT_EQ(result.collision_groups, 1u);
+    EXPECT_EQ(result.collision_lane_pairs, 1u);
+    ASSERT_EQ(result.collision_examples.size(), 1u);
+    const LdsRaceFinding &finding = result.collision_examples.front();
+    EXPECT_EQ(finding.first.offset, 5u * width);
+    EXPECT_EQ(finding.second.offset, 5u * width);
+    EXPECT_EQ(finding.first.mask, 1u);
+    EXPECT_EQ(finding.second.mask, 2u);
+    EXPECT_EQ(finding.first.range_id, 1u);
+    EXPECT_EQ(finding.second.range_id, 0u);
+  }
+}
+#endif
+
 TEST_P(ConSanTargetSim, NativeWidthsPreserveEveryWordAndAllGuestState) {
   const test::TargetMode target = GetParam();
   const uint32_t wave_size = target.wave_size;
@@ -1148,6 +1303,435 @@ TEST_P(ConSanTargetSim, NativeWidthsPreserveEveryWordAndAllGuestState) {
 
 // The capture counts probes. Count the original memory operations independently,
 // including a second execution if instrumentation accidentally duplicates one.
+class GuestIssueTrace final : public ExecutionPlugin {
+public:
+  using Masks = std::array<std::vector<uint64_t>, 2>;
+
+  GuestIssueTrace(std::string_view mnemonic, Masks &masks)
+      : ExecutionPlugin("guest_issue_trace"), mnemonic_(mnemonic), masks_(masks) {}
+  bool requires_serial_hot_hooks() const override { return true; }
+  void onAmdgpuBeforeExecuteInstruction(uint64_t, const Instruction &instruction,
+                                        amdgpu::Wavefront &wave) override {
+    if (instruction.mnemonic() == mnemonic_ && wave.exec())
+      masks_.at(wave.wave_in_group()).push_back(wave.exec());
+  }
+
+private:
+  std::string_view mnemonic_;
+  Masks &masks_;
+};
+
+void ConSanTargetSim::check_uniform_store(std::string_view fixture, std::string_view mnemonic,
+                                          std::span<const uint32_t> expected) {
+  SCOPED_TRACE(std::string(fixture));
+  const test::TargetMode target = GetParam();
+  const uint32_t words = static_cast<uint32_t>(expected.size() / 2);
+  RunResult before, after;
+  GuestIssueTrace::Masks original_masks, prepared_masks;
+  ASSERT_NO_FATAL_FAILURE(run(fixture, Bootstrap::None, before, target, 2 * target.wave_size, true,
+                              words, false, 1,
+                              std::make_unique<GuestIssueTrace>(mnemonic, original_masks)));
+  ASSERT_NO_FATAL_FAILURE(run(fixture, Bootstrap::Instrumented, after, target, 2 * target.wave_size,
+                              true, words, false, 1,
+                              std::make_unique<GuestIssueTrace>(mnemonic, prepared_masks)));
+  EXPECT_EQ(original_masks[0],
+            (std::vector<uint64_t>{target.wave_size == 64 ? uint64_t{3} << 62 : 3}));
+  EXPECT_TRUE(original_masks[1].empty());
+  EXPECT_EQ(prepared_masks, original_masks);
+  expect_guest_state(before, after);
+  EXPECT_EQ(before.full_output, (std::vector<uint32_t>(expected.begin(), expected.end())));
+}
+
+TEST_P(ConSanTargetSim, UniformStoreSubwordSelectsTheProvenHalf) {
+  const test::TargetMode target = GetParam();
+  const std::string_view gpu = target.target;
+  const bool legacy = gpu == "gfx942" || gpu == "gfx950";
+  for (const unsigned bits : {8u, 16u}) {
+    for (const bool high : {false, true}) {
+      const std::string mnemonic = std::string(legacy ? "ds_write_b" : "ds_store_b") +
+                                   std::to_string(bits) + (high ? "_d16_hi" : "");
+      for (const char *variant : {"read", "varying"}) {
+        const std::string fixture =
+            "uniform_b" + std::to_string(bits) + (high ? "_high_" : "_low_") + variant;
+        check_uniform_store(fixture, mnemonic, test::uniform_subword_output(fixture, gpu));
+      }
+    }
+  }
+}
+
+TEST_P(ConSanTargetSim, UniformStoreWideTuplesIssueOnceAndPreserveEveryWord) {
+  const test::TargetMode target = GetParam();
+  const bool legacy =
+      std::string_view(target.target) == "gfx942" || std::string_view(target.target) == "gfx950";
+  for (uint32_t bits : {64u, 96u, 128u}) {
+    const std::string mnemonic =
+        std::string(legacy ? "ds_write_b" : "ds_store_b") + std::to_string(bits);
+    for (const char *variant : {"read", "varying"}) {
+      const std::string fixture = "uniform_b" + std::to_string(bits) + "_" + variant;
+      const uint32_t third = bits >= 96 ? 0x13579bdfu : 0x76543210u;
+      const uint32_t fourth = bits == 128 ? 0xfedcba98u : 0xa5a5a5a5u;
+      const std::array<uint32_t, 8> expected = {7, 0x89abcdefu, third, fourth,
+                                                8, 0x89abcdefu, third, fourth};
+      check_uniform_store(fixture, mnemonic, expected);
+    }
+  }
+}
+
+class GroupFlatIssues final : public ExecutionPlugin {
+public:
+  using Trace = std::array<std::vector<std::string>, 2>;
+  GroupFlatIssues(Trace &trace, uint32_t wave_size)
+      : ExecutionPlugin("group_flat_issues"), trace_(trace), wave_size_(wave_size) {}
+  bool requires_serial_hot_hooks() const override { return true; }
+  void onAmdgpuBeforeExecuteInstruction(uint64_t, const Instruction &instruction,
+                                        amdgpu::Wavefront &wave) override {
+    if (wave.exec() && instruction.amdgpu_memory_addressing() == amdgpu::MemoryAddressing::Flat) {
+      EXPECT_EQ(wave.exec(), uint64_t{1} << (wave_size_ - 1));
+      trace_.at(wave.wave_in_group()).emplace_back(instruction.mnemonic());
+    }
+  }
+
+private:
+  Trace &trace_;
+  uint32_t wave_size_;
+};
+
+void ConSanTargetSim::check_flat_width(std::string_view form,
+                                       const std::vector<std::string> &expected_issues,
+                                       const std::vector<uint32_t> &value_output) {
+  const test::TargetMode target = GetParam();
+  for (std::string_view scenario : {"values", "overlap", "adjacent"}) {
+    SCOPED_TRACE(std::string(form) + "-" + std::string(scenario));
+    const bool values = scenario == "values";
+    const std::string fixture = "width-flat-" + std::string(form) + "-" + std::string(scenario);
+    const uint32_t output_words = values ? static_cast<uint32_t>(value_output.size() / 2) : 1;
+    RunResult before, after;
+    GroupFlatIssues::Trace original_issues, prepared_issues;
+    ASSERT_NO_FATAL_FAILURE(
+        run(fixture, Bootstrap::None, before, target, 2 * target.wave_size, true, output_words,
+            false, 1, std::make_unique<GroupFlatIssues>(original_issues, target.wave_size)));
+    ASSERT_NO_FATAL_FAILURE(run(
+        fixture, Bootstrap::Instrumented, after, target, 2 * target.wave_size, true, output_words,
+        false, 1, std::make_unique<GroupFlatIssues>(prepared_issues, target.wave_size)));
+    expect_guest_state(before, after);
+    EXPECT_EQ(prepared_issues, original_issues);
+    EXPECT_EQ(original_issues[0], expected_issues);
+    EXPECT_EQ(original_issues[1], values ? expected_issues : std::vector<std::string>{});
+    EXPECT_EQ(before.full_output, (values ? value_output : std::vector<uint32_t>{7, 8}));
+  }
+}
+
+TEST_P(ConSanTargetSim, GroupFlatHalfwordFormsPreserveEveryResultAndIssueOnce) {
+  const test::TargetMode target = GetParam();
+  const std::string_view gpu = target.target;
+  const bool legacy = gpu == "gfx950" || gpu == "gfx942";
+  const std::vector<std::string> expected =
+      legacy ? std::vector<std::string>{"flat_store_short",       "flat_load_ushort",
+                                        "flat_load_sshort",       "flat_load_short_d16",
+                                        "flat_load_short_d16_hi", "flat_store_short_d16_hi"}
+             : std::vector<std::string>{"flat_store_b16",       "flat_load_u16",
+                                        "flat_load_i16",        "flat_load_d16_b16",
+                                        "flat_load_d16_hi_b16", "flat_store_d16_hi_b16"};
+  std::vector<uint32_t> words;
+  for (uint32_t wave = 0; wave < 2; ++wave) {
+    const std::vector<uint32_t> expected_words = test::flat_half_output(gpu, wave);
+    words.insert(words.end(), expected_words.begin(), expected_words.end());
+  }
+  ASSERT_NO_FATAL_FAILURE(check_flat_width("half", expected, words));
+}
+
+TEST_P(ConSanTargetSim, GroupFlatWideTuplesPreserveEveryWordAndIssueOnce) {
+  const std::string_view gpu = GetParam().target;
+  const bool legacy = gpu == "gfx950" || gpu == "gfx942";
+  for (uint32_t width : {8u, 16u}) {
+    const std::string form = width == 8 ? "b64" : "b128";
+    const std::string suffix = legacy ? (width == 8 ? "dwordx2" : "dwordx4") : form;
+    const std::vector<std::string> expected = {"flat_load_" + suffix, "flat_store_" + suffix};
+    std::vector<uint32_t> words;
+    for (uint32_t wave = 0; wave < 2; ++wave) {
+      const std::vector<uint32_t> expected_words = test::flat_wide_output(width, 7, wave);
+      words.insert(words.end(), expected_words.begin(), expected_words.end());
+    }
+    ASSERT_NO_FATAL_FAILURE(check_flat_width(form, expected, words));
+  }
+}
+
+class ConSanGroupFlatSim : public ConSanTargetSim {};
+
+TEST_P(ConSanGroupFlatSim, GroupFlatUsesTheOriginalPointerAndGuestBarrier) {
+  const test::TargetMode target = GetParam();
+  const uint32_t threads = 2 * target.wave_size;
+  const uint64_t high = uint64_t{1} << (target.wave_size - 1);
+  const bool cdna =
+      std::string_view(target.target) == "gfx942" || std::string_view(target.target) == "gfx950";
+  std::vector<std::string_view> forms{"load-overlap",       "load-adjacent", "load-ordered",
+                                      "load-empty",         "load-oob",      "load-offset",
+                                      "load-readread",      "store-overlap", "store-adjacent",
+                                      "store-ordered",      "store-tail",    "load-helper",
+                                      "load-helperordered", "store-helper",  "store-helperordered"};
+  if (std::string_view(target.target) == "gfx1250")
+    forms.insert(forms.end(), {"load-scalar", "store-scalar", "load-backward", "store-backward"});
+  for (const std::string_view form : forms) {
+    const bool store = form.starts_with("store-");
+    const std::string_view scenario = form.substr(form.find('-') + 1);
+    const std::string_view mnemonic = store ? (cdna ? "flat_store_dword" : "flat_store_b32")
+                                            : (cdna ? "flat_load_dword" : "flat_load_b32");
+    SCOPED_TRACE(form);
+    const bool empty = scenario == "empty";
+    const bool oob = scenario == "oob";
+    const std::string fixture = "width-flat-" + std::string(form);
+    RunResult before, after;
+    GuestIssueTrace::Masks before_masks, after_masks;
+    ASSERT_NO_FATAL_FAILURE(run(fixture, Bootstrap::None, before, target, threads, true, 1, false,
+                                1, std::make_unique<GuestIssueTrace>(mnemonic, before_masks)));
+    ASSERT_NO_FATAL_FAILURE(run(fixture, Bootstrap::Instrumented, after, target, threads, true, 1,
+                                false, 1,
+                                std::make_unique<GuestIssueTrace>(mnemonic, after_masks)));
+    expect_guest_state(before, after);
+    EXPECT_EQ(before.full_output, (std::vector<uint32_t>{7, 8}));
+    const uint64_t flat_mask =
+        form == "store-overlap" || form == "store-helper" ? high | (high >> 1) : high;
+    EXPECT_TRUE(before_masks[store ? 1 : 0].empty());
+    EXPECT_EQ(before_masks[store ? 0 : 1],
+              empty ? std::vector<uint64_t>{} : std::vector<uint64_t>{flat_mask});
+    EXPECT_EQ(after_masks, before_masks);
+    ASSERT_EQ(after.manifest.sites.size(), 2u);
+    EXPECT_EQ(after.manifest.sites[0].access,
+              scenario == "readread" ? AccessKind::Read : AccessKind::Write);
+    EXPECT_EQ(after.manifest.sites[1].access, AccessKind::Read);
+    const SiteFacts &flat = after.manifest.sites[store ? 0 : 1];
+    EXPECT_EQ(flat.origin, AccessOrigin::GroupFlat);
+    EXPECT_EQ(flat.owner_entry, after.manifest.entry.id);
+    EXPECT_EQ(flat.assumption,
+              scenario.starts_with("helper")
+                  ? (store ? FlatAssumption::HelperStoreAt : FlatAssumption::HelperLoadAt)
+                  : FlatAssumption::None);
+    const bool wide = std::string_view(target.target) == "gfx1201" ||
+                      std::string_view(target.target) == "gfx1250";
+    EXPECT_EQ(flat.original_size, wide ? 12u : 8u);
+    EXPECT_EQ(flat.prepared_guest_size, flat.original_size);
+    const auto records = published_accesses(after);
+    ASSERT_EQ(records.size(), empty ? 1u : 2u);
+    for (unsigned wave = 0; wave < records.size(); ++wave) {
+      EXPECT_EQ(after.manifest.sites[wave].width, wave && scenario == "tail" ? 8u : 4u);
+      EXPECT_EQ(records[wave].wave, wave);
+      EXPECT_EQ(records[wave].site, wave);
+      EXPECT_EQ(records[wave].mask, wave == 0 && store ? flat_mask : high);
+      const uint32_t second_offset =
+          oob ? 1024 : (scenario == "adjacent" || scenario == "tail" ? 1016 : 1020);
+      EXPECT_EQ(records[wave].offset, wave ? second_offset : 1020u);
+    }
+#ifdef CONSAN_ANALYZER_ENABLED
+    const CapturedExecution execution = {.serial = 41,
+                                         .dimensions = {{threads, 1, 1}, {threads, 1, 1}},
+                                         .group_bytes = after.manifest.entry.prepared_group_bytes,
+                                         .arguments = {},
+                                         .report = after.report};
+    const auto analysis = analyze_lds_race_execution(after.manifest, execution, 4);
+    EXPECT_EQ(analysis.coverage_complete, !oob);
+    EXPECT_EQ(analysis.rejected_records, oob ? 1u : 0u);
+    EXPECT_EQ(analysis.valid_observations, records.size() - (oob ? 1u : 0u));
+    EXPECT_EQ(analysis.cross_wave_pairs, scenario == "overlap" || scenario == "offset" ||
+                                                 scenario == "tail" || scenario == "scalar" ||
+                                                 scenario == "backward" || scenario == "helper"
+                                             ? 1u
+                                             : 0u);
+    EXPECT_EQ(analysis.ordered_pairs, scenario.ends_with("ordered") ? 1u : 0u);
+    EXPECT_EQ(analysis.ordering_unresolved_pairs, 0u);
+#endif
+  }
+}
+
+#ifdef CONSAN_ANALYZER_ENABLED
+void expect_atomic_analysis(const RunResult &run, uint32_t threads, size_t observations,
+                            unsigned cross_wave_pairs) {
+  const CapturedExecution execution = {.serial = 41,
+                                       .dimensions = {{threads, 1, 1}, {threads, 1, 1}},
+                                       .group_bytes = run.manifest.entry.prepared_group_bytes,
+                                       .arguments = {},
+                                       .report = run.report};
+  const LdsRaceExecutionResult analysis = analyze_lds_race_execution(run.manifest, execution, 8);
+  EXPECT_TRUE(analysis.coverage_complete);
+  EXPECT_EQ(analysis.valid_observations, observations);
+  EXPECT_EQ(analysis.rejected_records, 0u);
+  EXPECT_EQ(analysis.cross_wave_pairs, cross_wave_pairs);
+  EXPECT_EQ(analysis.collision_groups, 0u);
+  EXPECT_EQ(analysis.ordered_pairs, 0u);
+  EXPECT_EQ(analysis.ordering_unresolved_pairs, 0u);
+}
+#endif
+
+void ConSanTargetSim::check_atomic_add(const std::string &form, uint32_t width,
+                                       const std::vector<uint32_t> &expected_words) {
+  SCOPED_TRACE(form);
+  const std::string fixture = "width-atomic-" + form + "-count";
+  const std::string mnemonic = "ds_add_" + form;
+  const test::TargetMode target = GetParam();
+  const uint32_t threads = 2 * target.wave_size;
+  const uint64_t high = uint64_t{1} << (target.wave_size - 1);
+  const uint64_t atomic_mask = high | (high >> 1);
+  RunResult before, after;
+  GuestIssueTrace::Masks before_masks, after_masks;
+  ASSERT_NO_FATAL_FAILURE(run(fixture, Bootstrap::None, before, target, threads, true, width / 4,
+                              false, 1, std::make_unique<GuestIssueTrace>(mnemonic, before_masks)));
+  ASSERT_NO_FATAL_FAILURE(run(fixture, Bootstrap::Instrumented, after, target, threads, true,
+                              width / 4, false, 1,
+                              std::make_unique<GuestIssueTrace>(mnemonic, after_masks)));
+  expect_guest_state(before, after);
+  EXPECT_EQ(before.full_output, expected_words);
+  EXPECT_EQ(after_masks, before_masks);
+  EXPECT_EQ(after.manifest.scope, ScopeKind::NativeLdsNoSynchronization);
+  ASSERT_EQ(after.manifest.sites.size(), 3u);
+  const std::array roles{AccessKind::Write, AccessKind::Atomic, AccessKind::Read};
+  const auto records = published_accesses(after);
+  ASSERT_EQ(records.size(), 6u);
+  for (uint32_t wave = 0; wave < 2; ++wave) {
+    EXPECT_EQ(before_masks[wave], (std::vector<uint64_t>{atomic_mask}));
+    for (uint32_t site = 0; site < roles.size(); ++site) {
+      EXPECT_EQ(after.manifest.sites[site].access, roles[site]);
+      EXPECT_EQ(after.manifest.sites[site].width, width);
+      const auto &record = records[3 * wave + site];
+      EXPECT_EQ(record.wave, wave);
+      EXPECT_EQ(record.site, site);
+      EXPECT_EQ(record.offset, 1024 - 3 * width + 2 * width * wave);
+      EXPECT_EQ(record.mask, site == 1 ? atomic_mask : high);
+    }
+  }
+#ifdef CONSAN_ANALYZER_ENABLED
+  expect_atomic_analysis(after, threads, records.size(), 0);
+#endif
+}
+
+void ConSanTargetSim::check_atomic_peers(const std::string &form, uint32_t width) {
+  SCOPED_TRACE(form);
+  const test::TargetMode target = GetParam();
+  const uint32_t threads = 2 * target.wave_size;
+  const uint64_t high = uint64_t{1} << (target.wave_size - 1);
+  const uint32_t atomic_offset = 1024 - 2 * width;
+  const uint32_t overlap_offset = atomic_offset + width - 4;
+  for (const auto &[peer, role, offset, pairs] :
+       {std::tuple{"read", AccessKind::Read, overlap_offset, 1u},
+        std::tuple{"write", AccessKind::Write, overlap_offset, 1u},
+        std::tuple{"atomic", AccessKind::Atomic, atomic_offset, 0u},
+        std::tuple{"adjacent", AccessKind::Write, atomic_offset + width, 0u}}) {
+    SCOPED_TRACE(peer);
+    const std::string fixture = "width-atomic-" + form + "-" + peer;
+    RunResult before, after;
+    ASSERT_NO_FATAL_FAILURE(run(fixture, Bootstrap::None, before, target, threads, true));
+    ASSERT_NO_FATAL_FAILURE(run(fixture, Bootstrap::Instrumented, after, target, threads, true));
+    // The peer discards its racing load before publishing the output.
+    expect_guest_state(before, after);
+    EXPECT_EQ(before.full_output, (std::vector<uint32_t>{7, 8}));
+    ASSERT_EQ(after.manifest.sites.size(), 2u);
+    EXPECT_EQ(after.manifest.sites[0].access, AccessKind::Atomic);
+    EXPECT_EQ(after.manifest.sites[1].access, role);
+    const auto records = published_accesses(after);
+    ASSERT_EQ(records.size(), 2u);
+    for (uint32_t wave = 0; wave < 2; ++wave) {
+      EXPECT_EQ(after.manifest.sites[wave].width,
+                wave == 0 || role == AccessKind::Atomic ? width : 4u);
+      EXPECT_EQ(records[wave].wave, wave);
+      EXPECT_EQ(records[wave].site, wave);
+      EXPECT_EQ(records[wave].mask, high);
+      EXPECT_EQ(records[wave].offset, wave == 0 ? atomic_offset : offset);
+    }
+#ifdef CONSAN_ANALYZER_ENABLED
+    expect_atomic_analysis(after, threads, records.size(), pairs);
+#endif
+  }
+}
+
+#ifdef CONSAN_ANALYZER_ENABLED
+class ConSanVflatSim : public ConSanTargetSim {};
+
+TEST_P(ConSanVflatSim, GroupFlatSignedImmediateCannotWrapIntoValidLds) {
+  const test::TargetMode target = GetParam();
+  const uint32_t threads = 2 * target.wave_size;
+  for (std::string_view direction : {"underflow", "overflow"}) {
+    SCOPED_TRACE(direction);
+    RunResult result;
+    ASSERT_NO_FATAL_FAILURE(run("width-flat-load-" + std::string(direction),
+                                Bootstrap::Instrumented, result, target, threads, true));
+    const CapturedExecution execution = {.serial = 41,
+                                         .dimensions = {{threads, 1, 1}, {threads, 1, 1}},
+                                         .group_bytes = result.manifest.entry.prepared_group_bytes,
+                                         .arguments = {},
+                                         .report = result.report};
+    const auto analysis = analyze_lds_race_execution(result.manifest, execution, 4);
+    EXPECT_FALSE(analysis.coverage_complete);
+    EXPECT_EQ(analysis.rejected_records, 1u);
+    EXPECT_EQ(analysis.valid_observations, 1u);
+    EXPECT_EQ(analysis.cross_wave_pairs, 0u);
+  }
+}
+
+#endif
+
+TEST_P(ConSanTargetSim, AtomicU32AddsOnceAndConflictsWithOverlappingOrdinaryPeers) {
+  ASSERT_NO_FATAL_FAILURE(check_atomic_add("u32", 4, {9, 10}));
+  ASSERT_NO_FATAL_FAILURE(check_atomic_peers("u32", 4));
+}
+
+TEST_P(ConSanTargetSim, AtomicU64PropagatesCarryAndConflictsWithTheUpperDword) {
+  ASSERT_NO_FATAL_FAILURE(check_atomic_add("u64", 8, {0, 4, 0, 4}));
+  ASSERT_NO_FATAL_FAILURE(check_atomic_peers("u64", 8));
+}
+
+TEST_P(ConSanTargetSim, AtomicF32PerformsFloatingPointAddition) {
+  ASSERT_NO_FATAL_FAILURE(check_atomic_add("f32", 4, {0x40200000u, 0x40200000u}));
+  ASSERT_NO_FATAL_FAILURE(check_atomic_peers("f32", 4));
+}
+
+class ConSanAtomicF64Sim : public ConSanTargetSim {};
+
+TEST_P(ConSanAtomicF64Sim, AtomicF64PerformsFloatingPointAddition) {
+  ASSERT_NO_FATAL_FAILURE(check_atomic_add("f64", 8, {0, 0x40040000u, 0, 0x40040000u}));
+  ASSERT_NO_FATAL_FAILURE(check_atomic_peers("f64", 8));
+}
+
+TEST_P(ConSanTargetSim, AtomicCompareStorePreservesOldValueAndUsesThePreGuestAddress) {
+  const test::TargetMode target = GetParam();
+  const uint32_t threads = 2 * target.wave_size;
+  const uint64_t high = uint64_t{1} << (target.wave_size - 1);
+  const std::string_view gpu = target.target;
+  const std::string_view mnemonic =
+      gpu == "gfx942" || gpu == "gfx950" ? "ds_cmpst_rtn_b32" : "ds_cmpstore_rtn_b32";
+  RunResult before, after;
+  GuestIssueTrace::Masks before_masks, after_masks;
+  ASSERT_NO_FATAL_FAILURE(run("width-atomic-cas-count", Bootstrap::None, before, target, threads,
+                              true, 4, false, 1,
+                              std::make_unique<GuestIssueTrace>(mnemonic, before_masks)));
+  ASSERT_NO_FATAL_FAILURE(run("width-atomic-cas-count", Bootstrap::Instrumented, after, target,
+                              threads, true, 4, false, 1,
+                              std::make_unique<GuestIssueTrace>(mnemonic, after_masks)));
+  expect_guest_state(before, after);
+  // Both waves see the old value 7. Only wave zero matches the comparison.
+  // The neighboring inactive lane retains the original address in the aliased VGPR.
+  EXPECT_EQ(before.full_output, (std::vector<uint32_t>{7, 0x2468, 1008, 0, 7, 7, 1016, 0}));
+  EXPECT_EQ(after_masks, before_masks);
+  EXPECT_EQ(after.manifest.scope, ScopeKind::NativeLdsNoSynchronization);
+  const auto records = published_accesses(after);
+  ASSERT_EQ(records.size(), 6u);
+  const std::array roles{AccessKind::Write, AccessKind::Atomic, AccessKind::Read};
+  ASSERT_EQ(after.manifest.sites.size(), roles.size());
+  for (uint32_t wave = 0; wave < 2; ++wave) {
+    EXPECT_EQ(before_masks[wave], (std::vector<uint64_t>{high}));
+    for (uint32_t site = 0; site < roles.size(); ++site) {
+      EXPECT_EQ(after.manifest.sites[site].access, roles[site]);
+      EXPECT_EQ(after.manifest.sites[site].width, 4u);
+      const auto &record = records[3 * wave + site];
+      EXPECT_EQ(record.wave, wave);
+      EXPECT_EQ(record.site, site);
+      EXPECT_EQ(record.offset, 1012 + 8 * wave);
+      EXPECT_EQ(record.mask, high);
+    }
+  }
+#ifdef CONSAN_ANALYZER_ENABLED
+  expect_atomic_analysis(after, threads, records.size(), 0);
+#endif
+  ASSERT_NO_FATAL_FAILURE(check_atomic_peers("cas", 4));
+}
+
 class NativeWidthIssueCounter final : public ExecutionPlugin {
 public:
   explicit NativeWidthIssueCounter(std::vector<std::array<unsigned, 2>> &counts)
@@ -1641,6 +2225,17 @@ const auto target_name = [](const auto &info) {
   return std::string(info.param.target) + "Wave" + std::to_string(info.param.wave_size);
 };
 INSTANTIATE_TEST_SUITE_P(ConSanTargets, ConSanTargetSim, ::testing::ValuesIn(test::kTargetModes),
+                         target_name);
+#ifdef CONSAN_ANALYZER_ENABLED
+INSTANTIATE_TEST_SUITE_P(ConSanTargets, ConSanVflatSim,
+                         ::testing::ValuesIn(std::span(test::kTargetModes).last(3)), target_name);
+#endif
+INSTANTIATE_TEST_SUITE_P(ConSanTargets, ConSanGroupFlatSim, ::testing::ValuesIn(test::kTargetModes),
+                         target_name);
+INSTANTIATE_TEST_SUITE_P(ConSanTargets, ConSanAtomicF64Sim,
+                         ::testing::Values(test::TargetMode{"gfx942", 64},
+                                           test::TargetMode{"gfx950", 64},
+                                           test::TargetMode{"gfx1250", 32}),
                          target_name);
 INSTANTIATE_TEST_SUITE_P(ConSanTargets, ConSanHipSim,
                          ::testing::ValuesIn(std::span(test::kTargetModes).first(6)), target_name);

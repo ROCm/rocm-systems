@@ -27,14 +27,18 @@ using Digest = std::array<uint8_t, 32>;
 // and internal API changes alone do not require a new token; no negotiation is
 // performed between producers and consumers.
 inline constexpr std::array<uint8_t, 16> kProducerContract = {
-    0x8e, 0x0e, 0x82, 0xe9, 0xcf, 0xff, 0x4b, 0x43, 0x88, 0x29, 0x4e, 0x68, 0xad, 0x33, 0xce, 0xc8};
+    0x12, 0xcf, 0xd7, 0x9c, 0x4e, 0xc4, 0x46, 0x1f, 0xa6, 0x09, 0x8f, 0xbc, 0xb2, 0x44, 0x85, 0x37};
 // Canonical hash input for the manifest's options identity. Changing any byte
 // changes the identity required by artifact and capture admission.
 inline constexpr std::string_view kMvpOptions =
     "native-lds-widths=1,2,4,8,12,16;native-lds-epoch-workgroup-barriers;single-block-loop;"
     "loop-lane-bank=ctz-mod4;sync-"
     "quota=16;workgroup-id=entry-scalar;workgroups-1d=1..16;mask64;address-groups-per-"
-    "site=4;collision=on";
+    "site=4;collision=on;relaxed-lds-atomic=single-range-access;group-flat=";
+inline constexpr std::string_view kExecutionTraceOptions =
+    "execution-trace;entry-exit;complete-workgroups-1d;max-workgroups=512;lds-analysis=not-"
+    "performed";
+inline constexpr uint32_t kTraceMaxWorkgroups = 512;
 // Software record slots for distinct effective LDS address groups per wave/site.
 // Acyclic accesses fill sequential slots; lanes beyond four groups cause loss.
 // Repeated accesses instead claim immutable lane-based banks, where a collision
@@ -61,17 +65,43 @@ inline constexpr std::array<KernargExtensionPayloadLayout, 1> kContextPointerPay
 
 enum class AnalysisKind : uint32_t { Invalid = 0, LdsRaceDetection = 1 };
 enum class RecordKind : uint32_t { Access = 1 };
-enum class AccessKind : uint32_t { Read = 1, Write = 2 };
+// A GroupFlat site records the premise, if any, used to interpret the guest address.
+enum class FlatPolicy { Likely, Strict };
+enum class FlatAssumption : uint32_t { None, SelectedSharedHigh, HelperLoadAt, HelperStoreAt };
+constexpr std::string_view flat_assumption_text(FlatAssumption assumption) {
+  if (assumption == FlatAssumption::HelperLoadAt)
+    return "the terminal read uses the LDS pointer passed to "
+           "hip_moi::context::lds_load_at<unsigned>";
+  if (assumption == FlatAssumption::HelperStoreAt)
+    return "the terminal write uses the LDS pointer passed to "
+           "hip_moi::context::lds_store_at<unsigned>";
+  if (assumption == FlatAssumption::SelectedSharedHigh)
+    return "the selected pointer high word belongs to this workgroup's shared aperture";
+  return {};
+}
+enum class FlatExclusionReason : uint32_t { NonGroup = 1, Unresolved, Strict };
+struct FlatExclusion {
+  uint64_t original_offset = 0;
+  uint32_t original_size = 0;
+  FlatExclusionReason reason = FlatExclusionReason::Unresolved;
+  FlatAssumption assumption = FlatAssumption::None;
+  bool operator==(const FlatExclusion &) const = default;
+};
+enum class AccessOrigin : uint32_t { Native = 0, GroupFlat = 1 };
+enum class AccessKind : uint32_t { Read = 1, Write = 2, Atomic = 3 };
 enum class ScopeKind : uint32_t {
   NativeLdsNoSynchronization = 1,
   NativeLdsWorkgroupBarrier = 2,
-  NativeLdsWorkgroupBarrierLoop = 3
+  NativeLdsWorkgroupBarrierLoop = 3,
+  ExecutionTrace = 4
 };
+enum class BoundaryKind : uint32_t { Entry = 1, Exit = 2 };
 
 /// @brief GPU wire offsets; consumers never serialize native C++ struct layout.
 namespace wire {
 inline constexpr uint32_t kContextSerial = 0;
 inline constexpr uint32_t kContextEntry = 8;
+inline constexpr uint32_t kContextExcludedWorkgroups = 12;
 inline constexpr uint32_t kContextReportPointer = 16;
 inline constexpr uint32_t kContextReportBytes = 24;
 inline constexpr uint32_t kContextGrid = 32;
@@ -101,6 +131,13 @@ inline constexpr uint32_t kRowReservedBegin = 48;
 inline constexpr uint32_t kRowEntered = 1;
 inline constexpr uint32_t kRowExited = 2;
 inline constexpr uint32_t kRowExhausted = 4;
+// ExecutionTrace interprets words28..40 as boundary identity/counts and
+// reserves44..63. Q LDS rows retain phase/loss words28..40 and workgroup-X44.
+inline constexpr uint32_t kTraceRowWorkgroup = 28;
+inline constexpr uint32_t kTraceRowLocalWave = 32;
+inline constexpr uint32_t kTraceRowEntries = 36;
+inline constexpr uint32_t kTraceRowExits = 40;
+inline constexpr uint32_t kTraceRowReservedBegin = 44;
 
 // Acyclic groups retain slot=group, occurrence=1, phase=slot+1. Repeated
 // groups retain the first sixteen completion ordinals: group=slot%groups,
@@ -130,6 +167,7 @@ inline constexpr uint32_t kRecordPhase = 44;
 inline constexpr uint32_t kRecordReservedBegin = 48;
 // Transpose records use the first two reserved words for the pre-instruction EXEC.
 inline constexpr uint32_t kRecordAnchorExec = kRecordReservedBegin;
+inline constexpr uint32_t kRecordSelectedRequestMask = kRecordAnchorExec + 8;
 inline constexpr uint32_t kAccessCommitted = 0x43534143;
 inline constexpr uint32_t kExactGuestMask = 1;
 inline constexpr uint32_t kExactTransposeRequestMask = 4;
@@ -192,6 +230,9 @@ struct LdsRangeRecipe {
   bool operator==(const LdsRangeRecipe &) const = default;
 };
 
+// Static proof for the effective address and all stored data under the store EXEC.
+enum class UniformStoreProof : uint32_t { None = 0, BlockLocalBroadcast = 1 };
+
 /// @brief One physical native LDS instruction, owned by the sole entry.
 /// @details Offsets are .text-relative. A zero mapping size means missing,
 /// whereas offset zero is a valid location. Both checks share this reservation.
@@ -205,6 +246,8 @@ public:
   // Byte width of each range. Zero is unspecified/invalid.
   uint32_t width = 0;
   LdsRangeRecipe lds_ranges{};
+  AccessOrigin origin = AccessOrigin::Native;
+  FlatAssumption assumption = FlatAssumption::None;
   uint64_t original_offset = 0;
   uint32_t original_size = 0;
   uint64_t prepared_guest_offset = 0;
@@ -212,6 +255,7 @@ public:
   uint64_t probe_offset = 0;
   uint32_t probe_size = 0;
   uint32_t first_slot = 0;
+  UniformStoreProof uniform_store_proof = UniformStoreProof::None;
   bool operator==(const SiteFacts &) const = default;
 };
 
@@ -235,12 +279,34 @@ public:
   // Scalar operand selector for the original workgroup-X input: an ordinary
   // SGPR or TTMP9 on gfx12. UINT32_MAX means the descriptor does not request X.
   uint32_t workgroup_id_scalar = UINT32_MAX;
+  // All zero means no required shape; otherwise all dimensions are nonzero.
+  std::array<uint32_t, 3> required_workgroup_size{};
   bool operator==(const EntryFacts &) const = default;
+};
+
+struct BoundaryFacts {
+  BoundaryKind kind = BoundaryKind::Entry;
+  uint64_t original_offset = 0;
+  uint64_t prepared_guest_offset = 0;
+  uint32_t prepared_guest_size = 0;
+  uint64_t probe_offset = 0;
+  uint32_t probe_size = 0;
+  bool operator==(const BoundaryFacts &) const = default;
+};
+
+/// @brief Check an optional required shape without overflowing its flat size.
+[[nodiscard]] bool valid_workgroup_requirement(const std::array<uint32_t, 3> &shape,
+                                               uint32_t maximum);
+
+enum class BarrierDrainProof : uint32_t {
+  AdjacentZeroWait = 0,
+  NoOutstandingLds = 1,
 };
 
 /// @brief A qualified full-workgroup barrier with an implicit identity.
 /// @details Legacy barriers use the same signal/wait position; split barriers use identity -1.
-/// The original drain precedes signal; signal/wait share a block without
+/// An adjacent original zero wait or CFG dataflow proves that no LDS remains pending.
+/// For NoOutstandingLds, original_drain is zero. Signal/wait share a block without
 /// intervening memory operations or barriers. Acyclic groups dominate every exit and execute once
 /// per wave. Loop groups execute once per iteration of the qualified block, which may be bypassed.
 /// Completion follows the unchanged scalar wait, independently of EXEC; access positions refer to
@@ -255,7 +321,53 @@ public:
   uint64_t completion_probe = 0;
   uint32_t probe_size = 0;
   uint32_t identity = UINT32_MAX;
+  BarrierDrainProof drain_proof = BarrierDrainProof::AdjacentZeroWait;
   bool operator==(const BarrierFacts &) const = default;
+};
+
+/// @brief Select eligible access ordinals in original text order within each entry.
+struct SiteSelection {
+  uint32_t stride = 1;
+  uint32_t offset = 0;
+  bool operator==(const SiteSelection &) const = default;
+};
+
+/// Independent runtime selectors use bounded power-of-two strides.
+constexpr bool valid_sampling_residue(uint32_t stride, uint32_t offset) {
+  return stride && stride <= (1u << 24) && !(stride & (stride - 1)) && offset < stride;
+}
+
+struct CellSelection {
+  uint32_t stride = 1;
+  uint32_t offset = 0;
+  bool operator==(const CellSelection &) const = default;
+  constexpr bool valid() const { return valid_sampling_residue(stride, offset); }
+  constexpr bool selects(uint64_t byte_address) const {
+    return ((byte_address >> 2) & (stride - 1)) == offset;
+  }
+};
+
+/// Dispatch-rotating sampling of complete 1-D workgroups.
+struct WorkgroupSelection {
+  uint32_t stride = 1;
+  uint32_t offset = 0;
+  bool operator==(const WorkgroupSelection &) const = default;
+  constexpr bool valid() const { return valid_sampling_residue(stride, offset); }
+  constexpr bool selects(uint64_t serial, uint32_t group) const {
+    // Adapt the prototype's in-probe workgroup mix to a 1-D grid. The serial
+    // rotates the sample, and the shift and multiply match the start of
+    // MurmurHash3's fmix32. Replay recomputes the mask, so keep this mapping stable.
+    uint32_t hash = static_cast<uint32_t>(serial) ^ static_cast<uint32_t>(serial >> 32) ^ group;
+    hash ^= hash >> 16;
+    return ((hash * 0x85ebca6bu) & (stride - 1)) == offset;
+  }
+  uint32_t excluded_mask(uint64_t serial, uint32_t workgroups) const;
+};
+
+struct ExcludedAccessSite {
+  uint64_t original_offset = 0;
+  uint32_t original_size = 0;
+  bool operator==(const ExcludedAccessSite &) const = default;
 };
 
 /// @brief Owning static handoff shared by AOT, runtime and offline readers.
@@ -276,7 +388,13 @@ public:
   uint64_t prepared_text_bytes = 0;
   EntryFacts entry;
   std::vector<SiteFacts> sites;
+  std::vector<FlatExclusion> flat_exclusions;
   std::vector<BarrierFacts> barriers;
+  std::vector<BoundaryFacts> boundaries;
+  SiteSelection site_selection{};
+  WorkgroupSelection workgroup_selection{};
+  CellSelection cell_selection{};
+  std::vector<ExcludedAccessSite> excluded_sites{};
   bool operator==(const Manifest &) const = default;
 };
 
@@ -313,7 +431,10 @@ initialize_transport(const Manifest &manifest, const LaunchDimensions &dimension
                      uint64_t report_address, util::DiagnosticEmitter diagnostic = {});
 
 [[nodiscard]] Digest digest(std::span<const uint8_t> bytes);
-[[nodiscard]] Digest mvp_options_digest();
+[[nodiscard]] Digest mvp_options_digest(FlatPolicy policy = FlatPolicy::Likely);
+[[nodiscard]] std::optional<FlatPolicy> saved_flat_policy(const Digest &options);
+[[nodiscard]] Digest profile_options_digest(ScopeKind scope,
+                                            FlatPolicy policy = FlatPolicy::Likely);
 
 [[nodiscard]] Result validate_manifest(const Manifest &manifest,
                                        util::DiagnosticEmitter diagnostic = {},

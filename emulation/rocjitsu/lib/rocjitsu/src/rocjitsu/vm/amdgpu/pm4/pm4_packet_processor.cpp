@@ -321,11 +321,9 @@ void process_pm4_packets(ComputeQueueRecord &queue, GpuVm *gpu_vm,
         const uint32_t command = words[0];
         const bool reset = command == 0 || command == 3;
         const bool push = command == 1 || command == 3;
-        // GFX12 has push/pop only. Reset values are qualified for GFX11.
-        if (!submission.graphics_engine || command > 3 ||
-            (reset && (context.arch == rocjitsu::IsaFamily::Invalid ||
-                       (context.arch != rocjitsu::IsaFamily::Rdna3 &&
-                        context.arch != rocjitsu::IsaFamily::Rdna3_5)))) {
+        const bool gfx10 = context.arch == IsaFamily::Rdna1 || context.arch == IsaFamily::Rdna2;
+        const bool gfx11 = context.arch == IsaFamily::Rdna3 || context.arch == IsaFamily::Rdna3_5;
+        if (!submission.graphics_engine || command > 3 || (reset && !gfx10 && !gfx11)) {
           return fail("unsupported CLEAR_STATE mode or engine");
         }
         if (push) {
@@ -342,7 +340,7 @@ void process_pm4_packets(ComputeQueueRecord &queue, GpuVm *gpu_vm,
           state.context_registers = *state.saved_context_registers;
           state.saved_context_registers.reset();
         } else if (reset) {
-          reset_gfx11_context_registers(state.context_registers);
+          reset_context_registers(state.context_registers, gfx10);
         }
         break;
       }
@@ -451,12 +449,11 @@ void process_pm4_packets(ComputeQueueRecord &queue, GpuVm *gpu_vm,
                                                  : tc_operations[operation - 15];
         const auto mutate = [&]<typename T>() {
           return access->atomic_modify(address(1), sizeof(T), [&](std::span<std::byte> bytes) {
-            T value;
-            std::memcpy(&value, bytes.data(), sizeof(value));
-            value = apply_int_atomic(atomic, value, static_cast<T>(address(3)),
-                                     static_cast<T>(address(5)))
-                        .value();
-            std::memcpy(bytes.data(), &value, sizeof(value));
+            atomic_update<T>(bytes.data(), [&](T value) {
+              return apply_int_atomic(atomic, value, static_cast<T>(address(3)),
+                                      static_cast<T>(address(5)))
+                  .value();
+            });
           });
         };
         const auto outcome = width == 8 ? mutate.template operator()<uint64_t>()

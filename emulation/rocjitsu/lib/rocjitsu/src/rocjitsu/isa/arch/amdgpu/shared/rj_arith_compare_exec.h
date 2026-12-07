@@ -12,7 +12,6 @@
 
 #include <bit>
 #include <cstdint>
-#include <type_traits>
 
 namespace rocjitsu::amdgpu::arith {
 
@@ -88,6 +87,13 @@ using FloatCompare64Function = int (*)(uint64_t, uint64_t, uint64_t, uint64_t *,
                                        const uint32_t *const *, const uint32_t *const *,
                                        uint32_t *);
 
+// Gfx950 constant predicates (F/TRU) read operands when reporting TRAPSTS with DX10_CLAMP == 0.
+inline bool gfx950_constant_compare_reads_inputs(uint64_t flags, bool dx10_clamp) {
+  const uint64_t semantics = flags & RJ_ARITH_SEMANTICS_MASK;
+  return !dx10_clamp && (semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY ||
+                         semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS);
+}
+
 // Report fresh causes separately from sticky state so repeated exceptions still
 // reach trap delivery. A rejected call commits neither its mask nor its causes.
 // Gfx12 observes full EXEC for its signaling policy; older targets may limit
@@ -109,31 +115,6 @@ inline void execute_float_compare(Wavefront &wave, FloatCompare32Function wave32
   uint64_t result = 0;
   uint32_t causes = 0;
   auto invoke = [&](const uint32_t *const *a, const uint32_t *const *b) {
-    // GFX10 uses CLAMP to request a signaling compare, including quiet NaNs.
-    if constexpr (Gfx10Signaling) {
-      if (modifiers & RJ_ARITH_ALU_CLAMP) {
-        using F =
-            std::conditional_t<Bits == 16, fp_format::F16,
-                               std::conditional_t<Bits == 32, fp_format::F32, fp_format::F64>>;
-        auto is_nan = [&](const uint32_t *const *source, uint64_t high, unsigned lane) {
-          uint64_t bits = source[0][lane];
-          if constexpr (Bits == 64) {
-            bits |= uint64_t{source[1][lane]} << 32;
-          }
-          if constexpr (Bits == 16) {
-            bits >>= (modifiers & high) ? 16 : 0;
-          }
-          return (bits & F::kMagnitude) > F::kInfinity;
-        };
-        for (uint64_t lanes = exec_mask; lanes; lanes &= lanes - 1) {
-          const unsigned lane = std::countr_zero(lanes);
-          if (is_nan(a, RJ_ARITH_ALU_HIGH_A, lane) || is_nan(b, RJ_ARITH_ALU_HIGH_B, lane)) {
-            causes |= RJ_ARITH_EXCEPTION_INVALID;
-            break;
-          }
-        }
-      }
-    }
     uint32_t *state = &causes;
     // Arithmetic/status policy stays in the selected library entry point.
     if (wave.wf_size() == 64) {

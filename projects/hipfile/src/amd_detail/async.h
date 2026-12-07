@@ -12,6 +12,7 @@
 #include <atomic>
 #include <cstddef>
 #include <memory>
+#include <stdexcept>
 #include <sys/types.h>
 #include <variant>
 
@@ -20,6 +21,13 @@ class IBuffer;
 class IFile;
 class IStream;
 struct Backend;
+
+/// @brief Asynchronous IO doesn't support host buffers
+struct AsyncHostBufferNotSupported : public std::invalid_argument {
+    AsyncHostBufferNotSupported() : std::invalid_argument("Asynchronous IO doesn't support host buffers")
+    {
+    }
+};
 
 enum class AsyncOpState {
     Pending,   // Queued on the stream; the pool hasn't picked it up.

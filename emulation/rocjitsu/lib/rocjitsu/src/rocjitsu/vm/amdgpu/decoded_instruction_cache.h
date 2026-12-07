@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cassert>
 #include <cstdint>
 #include <memory>
 #include <span>
@@ -57,22 +58,22 @@ public:
       auto &entry = entries_->slots[pc_index(pc)];
       if (entry.instruction && entry.vmid == vmid &&
           std::equal(words.begin(), words.end(), entry.words.begin())) {
-        from_pc_slot_ = true;
+        primary_hit_ = reinterpret_cast<uintptr_t>(entry.instruction.get());
         return std::move(entry.instruction);
       }
-      from_pc_slot_ = false;
+      primary_hit_ = 0;
       auto &shared = entries_->slots[entries_->content_slots[content_index(words)]];
       if (shared.instruction && shared.vmid == vmid &&
           std::equal(words.begin(), words.end(), shared.words.begin())) {
         return std::move(shared.instruction);
       }
     }
-    from_pc_slot_ = false;
     return decode_miss(decoder, words, emit_error, enabled);
   }
 
-  /// Return an instruction after issue finishes. A deferred pipeline may already
-  /// own it, and tensor DMA retains its continuation outside this cache.
+  /// Return an instruction with the PC, VMID and words passed to decode().
+  /// A deferred pipeline may already own it, and tensor DMA retains its
+  /// continuation outside this cache.
   [[gnu::always_inline]] void return_completed(uint64_t pc, uint32_t vmid, Words words,
                                                DecodeResult &decoded) {
     if (decoded.failed()) {
@@ -81,13 +82,24 @@ public:
     auto &instruction = decoded.value();
     if (instruction->amdgpu_memory_addressing() != MemoryAddressing::Tensor &&
         !instruction->data() && !borrows_fetch_buffer(*instruction, words)) {
-      put(pc, vmid, words, instruction, from_pc_slot_);
+      if (primary_hit_ == reinterpret_cast<uintptr_t>(instruction.get())) {
+        // decode() validated this key and took the sole instruction owner.
+        // A nested decode, installation or clear replaces the hint, so no
+        // intervening operation could have reused the empty slot.
+        auto &entry = entries_->slots[pc_index(pc)];
+        assert(!entry.instruction && entry.vmid == vmid &&
+               std::equal(words.begin(), words.end(), entry.words.begin()));
+        entry.instruction.swap(instruction);
+        return;
+      }
+      put(pc, vmid, words, instruction);
     }
   }
 
   /// @brief Drop entries before replacing the decoder/target, or destroying this CU.
   void clear() {
     Instruction::ScopedHeapAllocation heap_allocation;
+    primary_hit_ = 0;
     entries_.reset();
   }
 
@@ -124,7 +136,10 @@ private:
       entries_ = std::make_unique<Table>();
     }
     Instruction::ScopedHeapAllocation heap_allocation;
-    return decoder.decode(words.data(), emit_error);
+    auto decoded = decoder.decode(words.data(), emit_error);
+    // The decoder or its diagnostic callback may have reentered this cache.
+    primary_hit_ = 0;
+    return decoded;
   }
 
   static bool borrows_fetch_buffer(const Instruction &instruction, Words words) {
@@ -133,25 +148,15 @@ private:
     return raw >= begin && raw - begin < words.size_bytes();
   }
 
-  [[gnu::always_inline]] void put(uint64_t pc, uint32_t vmid, Words words,
-                                  std::unique_ptr<Instruction> &instruction,
-                                  bool from_pc_slot = false) {
+  RJ_NOINLINE void put(uint64_t pc, uint32_t vmid, Words words,
+                       std::unique_ptr<Instruction> &instruction) {
+    primary_hit_ = 0;
     // A callback can clear the table during issue.
     if (!entries_) {
       return;
     }
     const auto slot = pc_index(pc);
     auto &entry = entries_->slots[slot];
-    // An instruction taken from this PC's slot goes back where its key still
-    // is, so the common return is one pointer store. The key check covers a
-    // nested issue that reused the slot meanwhile. The content hint is not
-    // refreshed: only a colliding encoding can have moved it, which loses a
-    // sharing opportunity, not correctness. Relocated hits still take it below.
-    if (from_pc_slot && !entry.instruction && entry.vmid == vmid &&
-        std::equal(words.begin(), words.end(), entry.words.begin())) {
-      entry.instruction = std::move(instruction);
-      return;
-    }
     if (entry.instruction) {
       evict(entry);
     }
@@ -167,8 +172,8 @@ private:
   }
 
   std::unique_ptr<Table> entries_;
-  /// Placement hint from the most recent decode. put() rechecks the key after nested issues.
-  bool from_pc_slot_ = false;
+  /// Identity only. A caller can destroy a borrowed instruction without returning it.
+  uintptr_t primary_hit_ = 0;
 };
 
 } // namespace rocjitsu::amdgpu

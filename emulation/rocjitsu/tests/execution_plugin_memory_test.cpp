@@ -623,6 +623,40 @@ TEST(ExecutionPluginTest, ScalarMemoryCompletionDoesNotObserveInstructionWrite) 
       plugin->events, [](const HookEvent &event) { return event.kind == HookEvent::WRITE_SGPR; }));
 }
 
+TEST(ExecutionPluginTest, ScalarMemoryCompletionRequiresTheWholeSgprTuple) {
+  constexpr uint16_t kBlock = 104;
+  PluginFixture f;
+  ASSERT_NO_FATAL_FAILURE(f.initialize(2, "rdna4", 32, kBlock));
+  auto *cu = f.cu();
+  auto *first = cu->dispatch_wf(0, 0, kBlock, 32);
+  auto *second = cu->dispatch_wf(1, 0, kBlock, 32);
+  ASSERT_NE(first, nullptr);
+  ASSERT_NE(second, nullptr);
+  ASSERT_EQ(second->sgpr_alloc().base, first->sgpr_alloc().base + kBlock);
+
+  constexpr uint64_t kAddress = 0x8200;
+  constexpr uint32_t payload[] = {11, 12, 13, 14};
+  f.mem->load_image(reinterpret_cast<const uint8_t *>(payload), sizeof(payload), kAddress);
+  TestScalarMemPipeline pipeline(&cu->l1_scalar());
+  const auto load = [&](uint16_t index) {
+    auto state = std::make_unique<ScalarMemState>();
+    state->addr = kAddress;
+    state->dst_register = {ScalarRegisterStorage::SGPR, index, 4};
+    state->num_dwords = 4;
+    state->is_load = true;
+    return pipeline.issue(new TestMemoryInstruction(std::move(state)), *first);
+  };
+
+  const uint32_t base = first->sgpr_alloc().base + kBlock - 4;
+  cu->write_sgpr(base + 4, 99);
+  ASSERT_EQ(load(kBlock - 4), VmAccessOutcome::Complete);
+  ASSERT_EQ(load(kBlock - 3), VmAccessOutcome::Complete);
+  for (uint32_t i = 0; i < 4; ++i) {
+    EXPECT_EQ(cu->read_sgpr_storage(base + i), payload[i]);
+  }
+  EXPECT_EQ(cu->read_sgpr_storage(base + 4), 99u);
+}
+
 TEST(ExecutionPluginTest, Gfx1250ScalarMemoryRoutesSpecialSelectorsAtNonzeroSgprBase) {
   constexpr uint32_t kSgprsPerWave = 128;
   PluginFixture f;
@@ -2180,7 +2214,8 @@ TEST(RoutedMemoryObservationTest, AnUnroutableAccessIsReportedRatherThanDropped)
 TEST(ExecutionPluginTest, MemoryPipelineFlatCountersFollowTargetIssuePolicy) {
   enum class Operation { Load, Store, ReturningAtomic, Atomic };
   enum class Space { Global, Lds, Scratch, GlobalAndScratch };
-  for (const std::string_view arch : {"cdna2", "cdna4", "rdna1", "rdna2", "rdna4", "cdna5"}) {
+  for (const std::string_view arch :
+       {"cdna1", "cdna2", "cdna3", "cdna4", "rdna1", "rdna2", "rdna4", "cdna5"}) {
     const bool gfx10 = arch == "rdna1" || arch == "rdna2";
     for (const auto operation :
          {Operation::Load, Operation::Store, Operation::ReturningAtomic, Operation::Atomic}) {
@@ -2194,7 +2229,7 @@ TEST(ExecutionPluginTest, MemoryPipelineFlatCountersFollowTargetIssuePolicy) {
           SCOPED_TRACE(static_cast<int>(operation));
           SCOPED_TRACE(static_cast<int>(space));
           SCOPED_TRACE(exec);
-          const bool cdna_legacy = arch == "cdna2" || arch == "cdna4";
+          const bool cdna_legacy = arch.starts_with("cdna") && arch != "cdna5";
           const bool split = arch == "rdna4" || arch == "cdna5";
           const uint32_t wave_size = cdna_legacy ? 64 : 32;
           PluginFixture f;
@@ -2239,7 +2274,8 @@ TEST(ExecutionPluginTest, MemoryPipelineFlatCountersFollowTargetIssuePolicy) {
           const auto decode = [&](const auto &words) {
             inst.reset(decode_valid(*decoder, words.data()));
           };
-          if (arch == "cdna2") {
+          if (cdna_legacy && arch != "cdna4") {
+            // CDNA1–3 share these generic FLAT encodings.
             decode(cdna2::build_flat(
                 load    ? cdna2::kFlatLoadDwordFlat
                 : store ? cdna2::kFlatStoreDwordFlat
@@ -2293,10 +2329,8 @@ TEST(ExecutionPluginTest, MemoryPipelineFlatCountersFollowTargetIssuePolicy) {
               : gfx10 && !result ? WaitCounterType::VSCNT
                                  : WaitCounterType::VMCNT;
           const auto ds_counter = split ? WaitCounterType::DSCNT : WaitCounterType::LGKMCNT;
-          EXPECT_EQ(std::ranges::count(counters, vm_counter),
-                    !cdna_legacy || (exec && space != Space::Lds) ? 1 : 0);
-          EXPECT_EQ(std::ranges::count(counters, ds_counter),
-                    !cdna_legacy || (exec && space == Space::Lds) ? 1 : 0);
+          EXPECT_EQ(std::ranges::count(counters, vm_counter), !cdna_legacy || exec ? 1 : 0);
+          EXPECT_EQ(std::ranges::count(counters, ds_counter), !cdna_legacy || exec ? 1 : 0);
           EXPECT_EQ(std::ranges::count(counters, WaitCounterType::EXPCNT), exports);
         }
       }

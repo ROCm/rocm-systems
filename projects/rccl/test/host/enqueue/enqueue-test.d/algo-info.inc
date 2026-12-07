@@ -17,36 +17,6 @@
 // defaults leave the selection unchanged.
 // ===========================================================================
 
-namespace {
-// topoGetAlgoInfo needs slightly more comm state than updateCollCostTable: it
-// reads archName for the arch-specific overrides and the maxThreads table when
-// it converts an algorithm choice into a warp count.
-struct AlgoInfoComm {
-  // Holds a CostComm for the comm/topo pair, the rank counts and the XGMI_ALL
-  // stamp; adds only what topoGetAlgoInfo needs beyond updateCollCostTable.
-  //
-  // NOT parameterised, deliberately, even though topoGetAlgoInfo reads nRanks and
-  // nNodes. CostComm hardcodes maxLocalRanks and localRanks to 8 regardless of
-  // nRanks (:1387-1392), so CostComm(64, 8) would describe 64 ranks over 8 nodes
-  // with 8 local ranks and one GPU node -- a comm that cannot exist. Exposing a
-  // pair of parameters that produce an incoherent fixture is worse than the fixed
-  // 8/1 here. Varying either one needs CostComm to derive the local counts first,
-  // and that changes what the existing CostComm tests cover (e.g. :1582).
-  CostComm base{8, 1};
-  AlgoInfoComm() {
-    ncclComm* comm = base.get();
-    comm->WarpSize = 32;
-    SetSingleGpuArch(&base.topo(), "gfx942");
-    for (int a = 0; a < NCCL_NUM_ALGORITHMS; ++a) {
-      for (int p = 0; p < NCCL_NUM_PROTOCOLS; ++p) {
-        comm->maxThreads[a][p] = 256;
-      }
-    }
-  }
-  ncclComm* get() { return base.get(); }
-};
-}  // namespace
-
 TEST_F(EnqueueMicrotest, TopoGetAlgoInfo_ConsultsEveryRcclTuningHookExactlyOnce) {
   // Pins that each hook is actually reached. Without these assertions the
   // counters are decorative: production could stop calling rcclSetPipelining
@@ -81,6 +51,29 @@ TEST_F(EnqueueMicrotest, TopoGetAlgoInfo_ConsultsEveryRcclTuningHookExactlyOnce)
   EXPECT_TRUE(g_rcclUpdateRemoteFlushAlgoProtoAfterProtocol)
       << "rcclUpdateRemoteFlushAlgoProto must run after rcclUpdateCollectiveProtocol so its choice stands";
   EXPECT_EQ(1, g_rcclUpdateCollectiveChannelsCalls) << "rcclUpdateCollectiveChannels";
+}
+
+// rcclUpdateCollectiveProtocol gets the cost table the choice came from, so its single-node Broadcast Ring LL
+// ceiling can see that a per-call mask blanked Ring LL. A tuner match never reaches it, so the tuner's pick stands.
+TEST_F(EnqueueMicrotest, TopoGetAlgoInfo_ProtocolHookGetsTheCostTableAndATunerMatchSkipsIt) {
+  AlgoInfoComm cc;
+  auto task = CostTask(ncclFuncBroadcast);
+  CostTable tbl;
+  tbl.t[NCCL_ALGO_RING][NCCL_PROTO_SIMPLE] = 0.5f;
+  ASSERT_EQ(ncclSuccess, topoGetAlgoInfo(cc.get(), &task, 1 << 20, tbl.ptr(), /*simInfo=*/nullptr));
+  EXPECT_EQ(1, g_rcclUpdateCollectiveProtocolCalls);
+  float (*const expected)[NCCL_NUM_PROTOCOLS] = tbl.t;
+  EXPECT_EQ(expected, g_rcclUpdateCollectiveProtocolTable);
+
+  ncclTuner_t tuner{};
+  cc.get()->tuner = &tuner;
+  CostTable tuned;
+  tuned.t[NCCL_ALGO_RING][NCCL_PROTO_SIMPLE] = 0.0f;  // a tuner match sets its cell to 0
+  task = CostTask(ncclFuncBroadcast);
+  ASSERT_EQ(ncclSuccess, topoGetAlgoInfo(cc.get(), &task, 1 << 20, tuned.ptr(), /*simInfo=*/nullptr));
+  EXPECT_EQ(1, g_rcclUpdateCollectiveProtocolCalls) << "a tuner match must not reach the protocol hook";
+  EXPECT_EQ(NCCL_PROTO_SIMPLE, task.protocol);
+  cc.get()->tuner = nullptr;
 }
 
 // LATENT BUG (enqueue.cc:2659): rcclOverrideChannels returns ncclResult_t, but
@@ -392,4 +385,120 @@ TEST_F(EnqueueMicrotest, TopoGetAlgoInfo_Nvls_UsesNvlsChannelsCappedByCommOnlyFo
     EXPECT_EQ(c.algo, task.algorithm);
     EXPECT_EQ(c.nMaxChannels, task.nMaxChannels) << c.algo << " nNodes=" << c.nNodes;
   }
+}
+
+// ===========================================================================
+// ncclGroupSimulateEnd estimatedTime: a tuner-forced 0 reports the cost-model
+// time of the chosen algorithm, and a direct AllGather is still costed.
+// ===========================================================================
+
+namespace {
+constexpr float kOtherModelUs = 100.0f;
+
+// The CSV tuner writes 0 into the cell it wants. The 0 selects; it is not a time.
+ncclResult_t ZeroTreeLlCell(void*, ncclFunc_t, size_t, int, float** collCostTable, int, int, int, int* nChannels) {
+  float (*table)[NCCL_NUM_PROTOCOLS] = (float (*)[NCCL_NUM_PROTOCOLS])collCostTable;
+  table[NCCL_ALGO_TREE][NCCL_PROTO_LL] = 0.0f;
+  if (nChannels) *nChannels = 0;
+  return ncclSuccess;
+}
+
+void AttachZeroTuner(ncclComm* comm, ncclTuner_t* tuner) {
+  *tuner = ncclTuner_t{};
+  tuner->getCollInfo = ZeroTreeLlCell;
+  comm->tuner = tuner;
+  // An empty registration cache makes regBuff false once the graph is invalid,
+  // so getAlgoInfo does not consult graph registration.
+  comm->planner.capturingGraph = ncclCudaGraphNone(comm->config.graphUsageMode);
+}
+}  // namespace
+
+TEST_F(EnqueueMicrotest, GetAlgoInfo_TunerZero_ReportsCostModelTimeOfTheChosenAlgo) {
+  AlgoInfoComm cc;
+  ncclTuner_t tuner{};
+  AttachZeroTuner(cc.get(), &tuner);
+  ScriptCellTime(NCCL_ALGO_TREE, NCCL_PROTO_LL, kChosenModelUs, kOtherModelUs);
+  ncclTaskColl task = CostTask(ncclFuncAllReduce);
+  task.count = 1024;
+  ncclSimInfo_t sim = NCCL_SIM_INFO_INITIALIZER;
+
+  ASSERT_EQ(ncclSuccess, getAlgoInfo(cc.get(), &task, /*collNetSupport=*/0, /*nvlsSupport=*/0,
+                                     /*numPipeOps=*/1, &sim));
+  EXPECT_EQ(NCCL_ALGO_TREE, task.algorithm) << "the 0 must still win selection";
+  EXPECT_EQ(NCCL_PROTO_LL, task.protocol);
+  EXPECT_FLOAT_EQ(kChosenModelUs, sim.estimatedTime)
+      << "estimatedTime must be the cost-model time, not the tuner's 0";
+}
+
+TEST_F(EnqueueMicrotest, GetAlgoInfo_TunerZero_NullSimInfoSucceeds) {
+  // A real launch passes a null simulation. The tuner branch must not
+  // dereference it, and the 0 must still select TREE/LL.
+  AlgoInfoComm cc;
+  ncclTuner_t tuner{};
+  AttachZeroTuner(cc.get(), &tuner);
+  ScriptCellTime(NCCL_ALGO_TREE, NCCL_PROTO_LL, kChosenModelUs, kOtherModelUs);
+  ncclTaskColl task = CostTask(ncclFuncAllReduce);
+  task.count = 1024;
+
+  ASSERT_EQ(ncclSuccess, getAlgoInfo(cc.get(), &task, 0, 0, 1, nullptr));
+  EXPECT_EQ(NCCL_ALGO_TREE, task.algorithm);
+  EXPECT_EQ(NCCL_PROTO_LL, task.protocol);
+}
+
+TEST_F(EnqueueMicrotest, GetAlgoInfo_TunerZero_KeepsZeroWhenCostModelHasNoPositiveTime) {
+  AlgoInfoComm cc;
+  ncclTuner_t tuner{};
+  AttachZeroTuner(cc.get(), &tuner);
+  ScriptCellTime(NCCL_ALGO_TREE, NCCL_PROTO_LL, NCCL_ALGO_PROTO_IGNORE, kOtherModelUs);
+  ncclTaskColl task = CostTask(ncclFuncAllReduce);
+  task.count = 1024;
+  ncclSimInfo_t sim = NCCL_SIM_INFO_INITIALIZER;
+
+  ASSERT_EQ(ncclSuccess, getAlgoInfo(cc.get(), &task, 0, 0, 1, &sim));
+  EXPECT_EQ(NCCL_ALGO_TREE, task.algorithm);
+  EXPECT_EQ(NCCL_PROTO_LL, task.protocol);
+  EXPECT_FLOAT_EQ(0.0f, sim.estimatedTime)
+      << "a non-positive model time must not be reported in place of the sentinel";
+}
+
+TEST_F(EnqueueMicrotest, GetAlgoInfo_TunerZero_ShortCircuitDoesNotQueryTheCostModel) {
+  // These 0s come from updateCollCostTable, not from a tuner choice. AlltoAllPivot
+  // is past NCCL_NUM_FUNCTIONS, so ncclTopoGetAlgoTime would read off the end of
+  // comm->bandwidths. One rank is the other arm of that same short circuit.
+  struct {
+    int nRanks;
+    ncclFunc_t func;
+  } const cases[] = {{8, ncclFuncAlltoAllPivot}, {1, ncclFuncAllReduce}};
+  for (const auto& c : cases) {
+    AlgoInfoComm cc;
+    cc.get()->nRanks = c.nRanks;
+    ncclTuner_t tuner{};
+    AttachZeroTuner(cc.get(), &tuner);
+    ScriptCellTime(NCCL_ALGO_RING, NCCL_PROTO_SIMPLE, kChosenModelUs, kOtherModelUs);
+    g_topoGetAlgoTimeCalls = 0;
+    ncclTaskColl task = CostTask(c.func);
+    task.count = 1024;
+    ncclSimInfo_t sim = NCCL_SIM_INFO_INITIALIZER;
+
+    ASSERT_EQ(ncclSuccess, getAlgoInfo(cc.get(), &task, 0, 0, 1, &sim)) << c.func;
+    EXPECT_EQ(0, g_topoGetAlgoTimeCalls) << c.func;
+    EXPECT_FLOAT_EQ(0.0f, sim.estimatedTime) << c.func;
+  }
+}
+
+TEST_F(EnqueueMicrotest, GetAlgoInfo_SingleRankZeroCost_StaysZeroWithoutATuner) {
+  // nRanks == 1 writes RING/SIMPLE = 0 and never asks the cost model. That 0 is
+  // a real cost, and there is no tuner sentinel to replace.
+  AlgoInfoComm cc;
+  cc.get()->nRanks = 1;
+  ScriptCellTime(NCCL_ALGO_RING, NCCL_PROTO_SIMPLE, kChosenModelUs, kOtherModelUs);
+  ncclTaskColl task = CostTask(ncclFuncAllReduce);
+  task.count = 1024;
+  ncclSimInfo_t sim = NCCL_SIM_INFO_INITIALIZER;
+
+  ASSERT_EQ(ncclSuccess, getAlgoInfo(cc.get(), &task, 0, 0, 1, &sim));
+  EXPECT_EQ(0, g_topoGetAlgoTimeCalls) << "the single-rank short circuit must not query the model";
+  EXPECT_EQ(NCCL_ALGO_RING, task.algorithm);
+  EXPECT_EQ(NCCL_PROTO_SIMPLE, task.protocol);
+  EXPECT_FLOAT_EQ(0.0f, sim.estimatedTime);
 }

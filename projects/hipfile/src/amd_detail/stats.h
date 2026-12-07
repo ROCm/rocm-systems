@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <numeric>
@@ -21,6 +22,9 @@
 #include <tuple>
 #include <type_traits>
 #include <utility>
+
+// The opaque stats context handle from include_internal/hipfile-stats.h
+struct hipFileStatsContext;
 
 namespace hipFile {
 
@@ -400,6 +404,28 @@ public:
     virtual bool generateReport(std::ostream &stream) const = 0;
 };
 
+// Convert between a stats client and the opaque handle the stats API hands
+// out. Every handle is made from, and converted back to, an IStatsClient *, so
+// the round trip returns the pointer it started with. Passing a derived client
+// converts it to IStatsClient * first, adjusting the address if needed.
+inline hipFileStatsContext *
+to_stats_context(IStatsClient *client) noexcept
+{
+    return reinterpret_cast<hipFileStatsContext *>(client);
+}
+
+inline IStatsClient *
+from_stats_context(hipFileStatsContext *context) noexcept
+{
+    return reinterpret_cast<IStatsClient *>(context);
+}
+
+inline const IStatsClient *
+from_stats_context(const hipFileStatsContext *context) noexcept
+{
+    return reinterpret_cast<const IStatsClient *>(context);
+}
+
 class StatsClient : public IStatsClient {
 public:
     explicit StatsClient(pid_t p);
@@ -407,6 +433,9 @@ public:
     bool connectServer() override;
     bool generateReport(std::ostream &stream) const override;
 
+    // Map the stats shared memory from statsFd and write a report from it to stream.
+    // Returns false if the stream fails, since the report may then be incomplete.
+    static bool generateReportFromFd(std::ostream &stream, int statsFd);
     static void generateReportV1(std::ostream &stream, const StatsV1 *stats);
 
 private:
@@ -434,7 +463,8 @@ public:
         m_aligned &= dio_offset_align && !(size & (dio_offset_align - 1));
 
         const uint32_t dio_mem_align{file->dioMemAlign()};
-        const auto     mem_addr{reinterpret_cast<intptr_t>(buffer->getBuffer()) + buffer_offset};
+        const auto     mem_addr{reinterpret_cast<uintptr_t>(buffer->getBuffer()) +
+                            static_cast<uintptr_t>(buffer_offset)};
         m_aligned &= dio_mem_align && !(mem_addr & (dio_mem_align - 1));
     }
     ~StatsIoTracker();

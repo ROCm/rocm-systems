@@ -20,7 +20,12 @@ template <int Lanes, class Call> void check_older_half_unary(Call call, int op) 
   const uint16_t expected[][5] = {
       {0x3c00, 0xbc00, 0x7f23, 0xfc00, 0x8000}, {0x4000, 0xbc00, 0x7f23, 0xfc00, 0x8000},
       {0x4000, 0xc000, 0x7f23, 0xfc00, 0x8000}, {0x3c00, 0xc000, 0x7f23, 0xfc00, 0xbc00},
-      {0x3a00, 0xba00, 0x7f23, 0xfc00, 0xb800}, {0x3800, 0x3800, 0x7f23, 0xfe00, 0x3bff}};
+      {0x3a00, 0xba00, 0x7f23, 0xfc00, 0xb800}, {0x3955, 0xb955, 0x7d23, 0x8000, 0xfc00},
+      {0x3a88, 0xfe00, 0x7d23, 0xfe00, 0xfe00}, {0x3ce6, 0xfe00, 0x7d23, 0xfe00, 0xfe00},
+      {0x41a8, 0x35a8, 0x7d23, 0x0000, 0x3c00}, {0x38ae, 0xfe00, 0x7d23, 0xfe00, 0xfe00},
+      {0x0000, 0x0000, 0x7d23, 0xfe00, 0x8006}, {0xbc00, 0xbc00, 0x7d23, 0xfe00, 0x3c00},
+      {0x3800, 0x3800, 0x7f23, 0xfe00, 0x3bff},
+  };
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics : semantics_modes()) {
       uint32_t data[Lanes], original[Lanes];
@@ -33,8 +38,8 @@ template <int Lanes, class Call> void check_older_half_unary(Call call, int op) 
       const auto exec_mask = WaveMask<Lanes>(0x8000000380000005ULL);
       const int error = call(cpu | semantics, exec_mask, RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_D,
                              &d, &a, &status);
-      const bool strict = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||
-                          semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL;
+      const bool strict = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+                          semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
       EXPECT_EQ(error == RJ_ARITH_SUCCESS, !strict);
       for (int lane = 0; lane < Lanes; ++lane) {
         const uint32_t want = !strict && ((exec_mask >> lane) & 1)
@@ -42,7 +47,7 @@ template <int Lanes, class Call> void check_older_half_unary(Call call, int op) 
                                   : original[lane];
         // This target's unqualified fallback has Loose's numerical contract too.
         const bool loose = semantics == RJ_ARITH_SEMANTICS_LOOSE ||
-                           semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE;
+                           semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT;
         if (loose && ((exec_mask >> lane) & 1)) {
           EXPECT_EQ(data[lane] & 0xffffU, original[lane] & 0xffffU);
           expect_f32(std::bit_cast<uint32_t>(f16_value(uint16_t(data[lane] >> 16))),
