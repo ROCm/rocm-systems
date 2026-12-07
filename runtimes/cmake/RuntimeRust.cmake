@@ -279,6 +279,23 @@ function(runtime_rust_finalize)
     )
     set(_runtime_cargo_command "${_command}" PARENT_SCOPE)
     add_custom_target(
+        rocm_runtime_rust_format
+        COMMAND ${_command} fmt --all --check
+        COMMENT "Checking runtime Rust formatting"
+        WORKING_DIRECTORY "${_runtime_source_dir}"
+        VERBATIM
+        USES_TERMINAL
+    )
+    add_custom_target(
+        rocm_runtime_rust_clippy
+        COMMAND ${_command} clippy --workspace --all-targets --all-features
+            --frozen -- -D warnings
+        COMMENT "Checking runtime Rust lints"
+        WORKING_DIRECTORY "${_runtime_source_dir}"
+        VERBATIM
+        USES_TERMINAL
+    )
+    add_custom_target(
         rocm_runtime_rust
         ALL
         COMMAND
