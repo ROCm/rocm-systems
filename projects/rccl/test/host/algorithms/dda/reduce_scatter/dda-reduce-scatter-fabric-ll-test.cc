@@ -312,7 +312,9 @@ TEST_F(DdaReduceScatterFabricLLMicrotest, SlotPkts_FixedStrideElseTheBankShare) 
   EXPECT_EQ(ddaLLRsSlotPkts(dda::common::ddaLLRsBankBytes(8) - 16, 8), kDdaLLRsSlotStridePkts - 16);
 }
 
-// IPC: the shard fits a 4 MiB bank's 256 KiB slot whatever the Simple scratch, reads no pointer, and needs epoch cells.
+// IPC: the shard fits a 4 MiB bank's 256 KiB slot whatever the Simple scratch, reads no pointer, and needs epoch cells
+// and gfx942/gfx950.
+// The fabric banks live in that scratch, so on the fabric handler the same 4 KiB scratch takes even a 16 B shard out.
 TEST_F(DdaReduceScatterFabricLLMicrotest, Eligible_IpcNeedsTheLLRegionAndFitsItsBank) {
   mock_.setIpcResourcesPresent();
   EXPECT_TRUE(Eligible(4));
@@ -320,9 +322,21 @@ TEST_F(DdaReduceScatterFabricLLMicrotest, Eligible_IpcNeedsTheLLRegionAndFitsIts
   EXPECT_FALSE(Eligible((256u << 10) / 4 + 4));
   comm().ddaScratchBytes = 4096;
   EXPECT_TRUE(Eligible((256u << 10) / 4));
+  EXPECT_FALSE(Eligible((256u << 10) / 4 + 4));
+  comm().ddaIpcMemHandler = nullptr;
+  comm().ddaFabricMemHandler = reinterpret_cast<ncclFabricMemHandler*>(0x1);
+  EXPECT_FALSE(Eligible(4));
+  comm().ddaScratchBytes = 8 * kScratchPerRank;
+  EXPECT_TRUE(Eligible((256u << 10) / 4));
+  mock_.setIpcResourcesPresent();
   EXPECT_TRUE(ncclReduceScatterDdaFabricLLEligible(mock_.get(), reinterpret_cast<void*>(0x1002),
                                                    reinterpret_cast<void*>(0x1002), 8, ncclBfloat16, ncclSum));
   comm().ddaLLEpochDev = nullptr;
+  EXPECT_FALSE(Eligible(4));
+  mock_.setIpcResourcesPresent();
+  comm().archName = const_cast<char*>("gfx942");
+  EXPECT_TRUE(Eligible(4));
+  comm().archName = const_cast<char*>("gfx1250");
   EXPECT_FALSE(Eligible(4));
 }
 

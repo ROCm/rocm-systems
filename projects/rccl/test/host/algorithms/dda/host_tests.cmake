@@ -130,7 +130,9 @@ rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaReduceScatterFabric reduce_scatt
 rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaReduceScatterFabricLl
     reduce_scatter/dda-reduce-scatter-fabric-ll-test.cc
   KERNELS
-  SOURCES ${_MICRO_DDA_COLL_SOURCES})
+  SOURCES
+    ${_MICRO_DDA_COLL_SOURCES}
+    ${RCCL_HOST_HIPIFY_DIR}/src/misc/archinfo.cc)
 
 rccl_add_dda_micro_binary(rccl-UnitTestsMicroDdaReduceScatterFabricLl128
     reduce_scatter/dda-reduce-scatter-fabric-ll128-test.cc
