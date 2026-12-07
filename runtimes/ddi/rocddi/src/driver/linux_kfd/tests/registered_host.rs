@@ -7,6 +7,7 @@
 
 use super::super::{LinuxAllocation, connection, memory, sysfs, uapi};
 use super::*;
+use crate::memory::host::HostAllocation;
 use drm::TestCall::{self, *};
 use std::fs::File;
 use std::sync::Arc;
@@ -251,6 +252,67 @@ fn uncertain_unmap_quarantines_only_that_vm_and_never_replays_the_request() {
             registration.mappings.clear();
         },
     );
+}
+
+#[test]
+fn uncertain_peer_acquisition_retains_the_page_lease_but_detaches_the_first_vm() {
+    let page = os_memory::page_size().unwrap() as u64;
+    for registration_failed in [true, false] {
+        let [owner, peer, _] = devices();
+        let mut backing = HostAllocation::allocate(page, page).unwrap();
+        let address = backing.info().host_address;
+        let register_page = |handle, errno| RegisterUserptr {
+            address: address as u64,
+            size: page,
+            handle,
+            errno,
+        };
+        let mut calls = vec![
+            register_page(11, None),
+            CreateSyncobj(1),
+            Map(Ok(())),
+            Wait(Ok(())),
+        ];
+        if registration_failed {
+            calls.push(register_page(0, Some(errno::EFAULT)));
+        } else {
+            calls.extend([
+                register_page(12, None),
+                CreateSyncobj(2),
+                Map(Err(errno::EIO)),
+            ]);
+        }
+        calls.extend(release());
+        drm::with_script(calls, || {
+            // SAFETY: The registration owns a lease on the entire page,
+            // including when the simulated peer operation cannot be undone.
+            let result = unsafe {
+                DrmRegisteredHost::create(
+                    owner.clone(),
+                    std::iter::once(peer.clone()),
+                    AllocationDesc {
+                        size: page,
+                        alignment: page,
+                    },
+                    address,
+                    DeviceAccess::READ,
+                    false,
+                    Some(backing.registration_lease().unwrap()),
+                )
+            };
+            let expected = if registration_failed {
+                errno::EFAULT
+            } else {
+                errno::EIO
+            };
+            assert_eq!(
+                result.err().unwrap().native_status().unwrap().errno_code(),
+                Some(expected)
+            );
+        });
+        assert_eq!(backing.free().unwrap_err().kind(), ErrorKind::Busy);
+        assert!(Shared::strong_count(&peer) > 1);
+    }
 }
 
 #[test]

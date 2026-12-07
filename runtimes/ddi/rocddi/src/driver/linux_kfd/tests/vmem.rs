@@ -11,7 +11,7 @@ use crate::driver::VirtualMemoryOperations;
 use std::fs::{File, OpenOptions};
 use std::os::fd::{AsRawFd, IntoRawFd};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
 static FILE_ID: AtomicUsize = AtomicUsize::new(0);
 
@@ -82,16 +82,21 @@ fn fixture() -> (
 #[test]
 fn imported_vmem_placement_comes_from_kfd_dma_buf_info() {
     let source = backing_file();
-    for (flags, expected) in [
-        (uapi::GTT, Some(VirtualMemoryPlacement::System)),
-        (uapi::VRAM, Some(VirtualMemoryPlacement::Device([42; 16]))),
-        (uapi::GTT | uapi::VRAM, None),
+    for (flags, size, expected) in [
+        (uapi::GTT, page(), Some(VirtualMemoryPlacement::System)),
+        (
+            uapi::VRAM,
+            page(),
+            Some(VirtualMemoryPlacement::Device([42; 16])),
+        ),
+        (uapi::GTT | uapi::VRAM, page(), None),
+        (uapi::GTT, 2 * page(), None),
     ] {
         let kfd = connection::Kfd::with_hook(
             File::open("/dev/null").unwrap(),
             Arc::new(move |call| {
                 if let connection::Call::DmaBufInfo(args, _) = call {
-                    args.size = page();
+                    args.size = size;
                     args.gpu_id = 42;
                     args.flags = flags;
                 }
@@ -103,6 +108,7 @@ fn imported_vmem_placement_comes_from_kfd_dma_buf_info() {
         })
         .unwrap();
         assert_eq!(imported.info().placement, expected);
+        assert_eq!(imported.info().size, page());
     }
 
     let old_kfd = connection::Kfd::with_hook(
@@ -137,9 +143,69 @@ fn imported_vmem_placement_comes_from_kfd_dma_buf_info() {
 }
 
 #[test]
-fn detached_allocation_flags_reach_kfd_and_release_the_handle() {
+fn detached_allocation_retains_only_uncertain_native_owners() {
     use connection::Call;
-    use std::sync::atomic::AtomicU32;
+
+    // A missing output handle and a failed copyout both leave ownership
+    // uncertain. A mismatched export extent still leaves a known freeable BO.
+    for (handle, errno, expected_frees) in
+        [(0, None, 0), (17, Some(errno::EFAULT), 0), (17, None, 1)]
+    {
+        let frees = Arc::new(AtomicUsize::new(0));
+        let observed = frees.clone();
+        let kfd = Shared::new(connection::Kfd::with_hook(
+            File::open("/dev/null").unwrap(),
+            Arc::new(move |call| {
+                match call {
+                    Call::Wait(args, _) => args.result = uapi::WAIT_TIMEOUT,
+                    Call::DestroyEvent(_) => (),
+                    Call::Allocate(args) => {
+                        args.handle = handle;
+                        if let Some(code) = errno {
+                            return Err(io::Error::from_raw_os_error(code));
+                        }
+                    }
+                    Call::ExportDmaBuf(args) => {
+                        assert_eq!(args.handle, 17);
+                        assert!(errno.is_none());
+                        let file = backing_file();
+                        file.set_len(2 * page()).unwrap();
+                        args.descriptor = u32::try_from(file.into_raw_fd()).unwrap();
+                    }
+                    Call::Free(args) => {
+                        assert_eq!(args.handle, 17);
+                        observed.fetch_add(1, Ordering::Relaxed);
+                    }
+                    _ => return Err(io::Error::from_raw_os_error(errno::EINVAL)),
+                }
+                Ok(())
+            }),
+        ))
+        .unwrap();
+        let vm = memory::queue_fixture(kfd, backing_file(), node());
+        let error = KfdVirtualMemory::create(
+            vm.clone(),
+            MemoryKind::System,
+            page(),
+            VirtualMemoryOptions::default(),
+        )
+        .err()
+        .unwrap();
+        if let Some(code) = errno {
+            assert_eq!(error.native_status().unwrap().errno_code(), Some(code));
+        } else {
+            assert_eq!(error.kind(), ErrorKind::DriverContract);
+        }
+        assert_eq!(frees.load(Ordering::Relaxed), expected_frees);
+        assert_eq!(
+            Shared::strong_count(&vm),
+            if expected_frees == 0 { 2 } else { 1 }
+        );
+    }
+}
+
+fn detached_vm() -> (Shared<DeviceVm>, Arc<AtomicU32>) {
+    use connection::Call;
 
     let live_flags = Arc::new(AtomicU32::new(0));
     let observed = live_flags.clone();
@@ -169,7 +235,48 @@ fn detached_allocation_flags_reach_kfd_and_release_the_handle() {
         }),
     ))
     .unwrap();
-    let vm = memory::queue_fixture(kfd, backing_file(), node());
+    (
+        memory::queue_fixture(kfd, backing_file(), node()),
+        live_flags,
+    )
+}
+
+#[test]
+fn detached_release_retries_only_the_reservation_after_kfd_free() {
+    let (vm, live_flags) = detached_vm();
+    let mut memory = KfdVirtualMemory::create(
+        vm.clone(),
+        MemoryKind::System,
+        page(),
+        VirtualMemoryOptions::default(),
+    )
+    .unwrap();
+    memory
+        .reservation
+        .as_mut()
+        .unwrap()
+        .fail_release_once(errno::ENOMEM);
+    assert_eq!(
+        memory.free().unwrap_err().kind(),
+        ErrorKind::ResourceExhausted
+    );
+    assert_eq!(live_flags.load(Ordering::Relaxed), 0);
+    assert_eq!(Shared::strong_count(&vm), 2);
+    assert_eq!(
+        memory.export_dma_buf().err().unwrap().kind(),
+        ErrorKind::InvalidArgument
+    );
+    assert_eq!(
+        memory.dma_buf().unwrap_err().kind(),
+        ErrorKind::InvalidArgument
+    );
+    memory.free().unwrap();
+    assert_eq!(Shared::strong_count(&vm), 1);
+}
+
+#[test]
+fn detached_allocation_flags_reach_kfd_and_release_the_handle() {
+    let (vm, live_flags) = detached_vm();
     let local = |contiguous| MemoryKind::DeviceLocal {
         host_visible: false,
         coherent: false,
@@ -221,6 +328,29 @@ fn detached_allocation_flags_reach_kfd_and_release_the_handle() {
         );
         memory.free().unwrap();
         assert_eq!(live_flags.load(Ordering::Relaxed), 0);
+    }
+}
+
+#[test]
+fn invalid_detached_requests_fail_before_native_acquisition() {
+    let (vm, live_flags) = detached_vm();
+    for (kind, size, expected) in [
+        (MemoryKind::System, page() - 1, ErrorKind::InvalidArgument),
+        (
+            MemoryKind::OwnedHost {
+                policy: crate::memory::HostMappingPolicy::Fine,
+            },
+            page(),
+            ErrorKind::Unsupported,
+        ),
+    ] {
+        let error =
+            KfdVirtualMemory::create(vm.clone(), kind, size, VirtualMemoryOptions::default())
+                .err()
+                .unwrap();
+        assert_eq!(error.kind(), expected);
+        assert_eq!(live_flags.load(Ordering::Relaxed), 0);
+        assert_eq!(Shared::strong_count(&vm), 1);
     }
 }
 
