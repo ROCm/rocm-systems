@@ -85,9 +85,9 @@ constexpr int kCuCount = 40;
 void* const kBootstrap = reinterpret_cast<void*>(0xB007);
 char kGfx950[] = "gfx950";
 hipStream_t const kZeroStream = reinterpret_cast<hipStream_t>(0x5);
-
 // Device peer table: the scratch bases, then the LL region bases.
 constexpr size_t kPeerTableBytes = 2 * kNRanks * sizeof(void*);
+
 const size_t kEpochBytes =
     nccl_dda_detail::ddaLLEpochCount(kNRanks, nccl_dda_detail::ddaFabricMaxNBlocksForScratch(kCuCount, nullptr)) *
     sizeof(uint32_t);
@@ -235,7 +235,7 @@ class IpcInitMicrotest : public ::testing::Test {
   };
 
   bool failScratchAlloc_ = false;
-  int failCopyKind_ = -1;  // hipMemcpyKind of the peer-table copy to fail
+  int failCopyKind_ = -1;
   bool failEpochAlloc_ = false;
   bool failPeerTableAlloc_ = false;
   bool failEpochFill_ = false;
@@ -378,57 +378,6 @@ TEST_F(IpcInitMicrotest, CommInit_ZeroFillCoversTheLLRegion) {
   EXPECT_EQ(0, std::memcmp(zeros.data(), region, zeros.size()));
 }
 
-// A failure after the pointer exchange still joins the barrier exchange and the ready gather, so no peer hangs.
-TEST_F(IpcInitMicrotest, CommInit_PeerTableAllocFails_StillJoinsTheCollectives) {
-  failPeerTableAlloc_ = true;
-
-  EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
-
-  EXPECT_EQ(1, g_ipcBarrierInits);
-  EXPECT_EQ(std::vector<int>{0}, published_);
-  ExpectNoDda();
-}
-
-TEST_F(IpcInitMicrotest, CommInit_ScratchAllocFails_StillJoinsTheCollectives) {
-  failScratchAlloc_ = true;
-
-  EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
-
-  EXPECT_EQ(1, g_exchanges);
-  EXPECT_EQ(1, g_ipcBarrierInits);
-  EXPECT_EQ(std::vector<int>{0}, published_);
-  ExpectNoDda();
-}
-
-TEST_F(IpcInitMicrotest, CommInit_ExchangeFails_StillJoinsTheCollectives) {
-  g_exchangeFails = true;
-
-  EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
-
-  EXPECT_EQ(1, g_ipcBarrierInits);
-  EXPECT_EQ(std::vector<int>{0}, published_);
-  ExpectNoDda();
-}
-
-// A failed peer-table copy publishes 0, not a junk table.
-TEST_F(IpcInitMicrotest, CommInit_DevicePeerTableCopyFails_PublishesItAndSkipsDdaIpc) {
-  failCopyKind_ = hipMemcpyHostToDevice;
-
-  EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
-
-  EXPECT_EQ(std::vector<int>{0}, published_);
-  ExpectNoDda();
-}
-
-TEST_F(IpcInitMicrotest, CommInit_HostPeerTableCopyFails_PublishesItAndSkipsDdaIpc) {
-  failCopyKind_ = hipMemcpyHostToHost;
-
-  EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
-
-  EXPECT_EQ(std::vector<int>{0}, published_);
-  ExpectNoDda();
-}
-
 TEST_F(IpcInitMicrotest, CommInit_LocalEpochAllocFails_PublishesItAndDropsOnlyTheCells) {
   failEpochAlloc_ = true;
 
@@ -491,6 +440,55 @@ TEST_F(IpcInitMicrotest, CommInit_CloseGatherFails_RetainsExportAndReportsSystem
     std::free(allocation);
   }
   live_.clear();
+}
+
+TEST_F(IpcInitMicrotest, CommInit_PeerTableAllocFails_StillJoinsTheCollectives) {
+  failPeerTableAlloc_ = true;
+
+  EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+
+  EXPECT_EQ(1, g_ipcBarrierInits);
+  EXPECT_EQ(std::vector<int>{0}, published_);
+  ExpectNoDda();
+}
+
+TEST_F(IpcInitMicrotest, CommInit_ScratchAllocFails_StillJoinsTheCollectives) {
+  failScratchAlloc_ = true;
+
+  EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+
+  EXPECT_EQ(1, g_exchanges);
+  EXPECT_EQ(1, g_ipcBarrierInits);
+  EXPECT_EQ(std::vector<int>{0}, published_);
+  ExpectNoDda();
+}
+
+TEST_F(IpcInitMicrotest, CommInit_ExchangeFails_StillJoinsTheCollectives) {
+  g_exchangeFails = true;
+
+  EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+
+  EXPECT_EQ(1, g_ipcBarrierInits);
+  EXPECT_EQ(std::vector<int>{0}, published_);
+  ExpectNoDda();
+}
+
+TEST_F(IpcInitMicrotest, CommInit_DevicePeerTableCopyFails_PublishesItAndSkipsDdaIpc) {
+  failCopyKind_ = hipMemcpyHostToDevice;
+
+  EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+
+  EXPECT_EQ(std::vector<int>{0}, published_);
+  ExpectNoDda();
+}
+
+TEST_F(IpcInitMicrotest, CommInit_HostPeerTableCopyFails_PublishesItAndSkipsDdaIpc) {
+  failCopyKind_ = hipMemcpyHostToHost;
+
+  EXPECT_EQ(ncclSuccess, ncclDdaIpcCommInit(comm_.get()));
+
+  EXPECT_EQ(std::vector<int>{0}, published_);
+  ExpectNoDda();
 }
 
 }  // namespace

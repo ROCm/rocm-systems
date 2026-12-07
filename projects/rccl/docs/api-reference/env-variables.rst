@@ -1787,23 +1787,18 @@ threshold table introduced for gfx1250.
 
     * - | ``RCCL_DDA_BC``
         | Controls DDA ``ncclBroadcast`` on the gfx1250 fabric path and the
-          single-node 8-rank IPC path. When ``-1`` (default), Broadcast follows
-          the per-architecture table. On gfx1250 the table sets the DDA LL ceiling
-          to 16 KiB and the DDA LL128 ceiling to 128 KiB on both SPX and DPX, and on
-          gfx950 and gfx942 the DDA LL ceiling to 256 KiB (the IPC path runs LL
-          only), so DDA Broadcast is on by default there; the other tables have no
-          Broadcast DDA tier, so Broadcast keeps its previous path. The DDA LL and
-          LL128 tier ceilings always apply, and ``RCCL_DDA_LL_THRESHOLD`` and
+          single-node 8-rank IPC path on gfx950 and gfx942. The DDA LL and LL128
+          tier ceilings always apply, and ``RCCL_DDA_LL_THRESHOLD`` and
           ``RCCL_DDA_LL128_THRESHOLD`` apply to every collective: when set they
           replace the table ceilings, so setting them for another collective also
-          changes the Broadcast ceilings. Where the table has no Broadcast tier,
-          enabling DDA Broadcast also needs one of those thresholds. Ignored when
-          ``NCCL_ALGO`` is set or ``RCCL_DDA_ENABLE=0``. ``NCCL_PROTO`` does not
-          apply to the DDA tiers.
-      - | ``-1``: Follow the per-arch table; on for gfx1250, gfx950 and gfx942, off elsewhere (default).
+          changes the Broadcast ceilings. Ignored when ``NCCL_ALGO`` is set or
+          ``RCCL_DDA_ENABLE=0``. ``NCCL_PROTO`` does not apply to the DDA tiers.
+      - | ``-1``: Follow the per-arch table: on where it has a Broadcast DDA tier
+          (gfx1250, gfx950 and gfx942), off elsewhere (default).
         | ``0``: Disable DDA Broadcast.
         | ``1`` (or any positive value): Enable DDA Broadcast, subject to the tier
           ceilings and eligibility checks.
+
     * - | ``RCCL_DDA_IPC_LL_THRESHOLD``
         | Ceiling in total message bytes of the DDA LL one-shot for ``ncclAllReduce``
           and ``ncclReduceScatter`` on the single-node 8-rank IPC path (gfx950 and
@@ -1820,6 +1815,7 @@ threshold table introduced for gfx1250.
           messages take the previous IPC path whatever ``N`` is.
           ``ncclAllReduce`` also remains limited by ``RCCL_DDA_LL_ONESHOT_THRESHOLD``;
           raising the IPC ceiling does not override that limit.
+
     * - | ``RCCL_DDA_LL128_A2A_THREADS``
         | Threads per block for the gfx1250 DDA fabric LL128 ``ncclAlltoAll`` kernel.
           When ``0`` (default), resolved from ``ddaA2aLL128Threads`` in the arch
