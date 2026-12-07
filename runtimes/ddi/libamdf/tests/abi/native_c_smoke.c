@@ -127,7 +127,25 @@ static int check_reservation_replacement(const amdf_api_t *api,
   amdf_memory_create_info_t backing;
   INIT(backing, AMDF_STRUCTURE_TYPE_MEMORY_CREATE_INFO);
   backing.byte_length = 2 * page;
-  backing.required_flags = AMDF_MEMORY_FLAG_HOST_MAPPING_SOURCE;
+  backing.required_flags = AMDF_MEMORY_FLAG_HOST_VISIBLE;
+  /* The direct view can be planned with HOST_VISIBLE alone. The alias also
+   * requires the backing to support reservation mappings. */
+  amdf_memory_profile_pair_query_t query;
+  INIT(query, AMDF_STRUCTURE_TYPE_MEMORY_PROFILE_PAIR_QUERY);
+  query.required_flags = backing.required_flags;
+  query.producer.kind = query.consumer.kind = AMDF_MEMORY_SITE_KIND_HOST;
+  query.producer.value.host_access = AMDF_MEMORY_MAP_FLAG_WRITE;
+  query.consumer.value.host_access = AMDF_MEMORY_MAP_FLAG_READ;
+  query.consumer.flags = AMDF_MEMORY_PROFILE_SITE_FLAG_HOST_RESERVATION;
+  amdf_memory_pair_info_t plan;
+  INIT(plan, AMDF_STRUCTURE_TYPE_MEMORY_PAIR_INFO);
+  plan.flags = UINT64_MAX;
+  CHECK(api->memory_scope_query_pair_info(scope, &query, &plan) ==
+        API_ERROR(UNSUPPORTED));
+  CHECK(plan.flags == UINT64_MAX);
+  backing.required_flags |= AMDF_MEMORY_FLAG_HOST_MAPPING_SOURCE;
+  query.required_flags = backing.required_flags;
+  CHECK(api->memory_scope_query_pair_info(scope, &query, &plan) == AMDF_STATUS_OK);
   amdf_memory_t *source = NULL;
   CHECK(api->memory_create(scope, &backing, &source, NULL) == AMDF_STATUS_OK);
 
@@ -206,6 +224,8 @@ static int check_reservation_replacement(const amdf_api_t *api,
   CHECK(api->memory_query_pair_info(&direct, &projected, &pair) ==
         AMDF_STATUS_OK);
   CHECK(pair.flags & AMDF_MEMORY_PAIR_FLAG_SHARED_BACKING_REACHABLE);
+  CHECK(pair.flags == plan.flags && pair.release.kind == plan.release.kind &&
+        pair.acquire.kind == plan.acquire.kind);
   direct.value.host.source_memory = source;
   CHECK(api->memory_query_pair_info(&direct, &projected, &pair) ==
         API_ERROR(INVALID_ARGUMENT));
@@ -226,6 +246,10 @@ static int check_reservation_replacement(const amdf_api_t *api,
         API_ERROR(INVALID_ARGUMENT));
   CHECK(alias[0] == 0x71 && alias[page] == 0x4d);
   edits[0].reserved = 0;
+  edits[0].source_byte_offset = 1;
+  CHECK(api->memory_reservation_update(reservation, 0, 2, edits) ==
+        API_ERROR(UNSUPPORTED));
+  CHECK(alias[0] == 0x71 && alias[page] == 0x4d);
   edits[0].source_byte_offset = 2 * page;
   CHECK(api->memory_reservation_update(reservation, 0, 2, edits) ==
         API_ERROR(OUT_OF_RANGE));
