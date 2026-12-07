@@ -197,29 +197,27 @@ def load_pc_sample_records(tool_data: dict[str, Any]) -> pd.DataFrame:
     return df
 
 
-def add_sample_weight(
-    records_df: pd.DataFrame, sys_info: dict[str, Any]
-) -> pd.DataFrame:
-    """Add the weight of each sample: the share of a CU's wave slots in use."""
+def add_sample_weight(records_df: pd.DataFrame, sys_info: dict[str, Any]) -> None:
+    """Add the weight of each sample, the share of a CU's wave slots in use."""
     max_waves_per_cu = pd.to_numeric(sys_info.get("max_waves_per_cu"), errors="coerce")
     # A spec that is missing or not positive leaves the weight unknown, like
     # the other percentages that depend on it.
     if not max_waves_per_cu > 0:
-        unknown = pd.Series(pd.NA, index=records_df.index, dtype="Float64")
-        return records_df.assign(weight=unknown)
-    weights = PCSampleWeight(max_waves_per_cu).calculate(records_df["wave_cnt"])
-    return records_df.assign(weight=weights)
+        records_df["weight"] = pd.Series(pd.NA, index=records_df.index, dtype="Float64")
+        return
+    records_df["weight"] = PCSampleWeight(max_waves_per_cu).calculate(
+        records_df["wave_cnt"]
+    )
 
 
-def add_sample_pipeline(records_df: pd.DataFrame) -> pd.DataFrame:
+def add_sample_pipeline(records_df: pd.DataFrame) -> None:
     """Add the pipeline that runs the instruction of each sample.
 
     A sample without an instruction type, such as a host-trap sample, gets none.
     An instruction type that has no pipeline raises a ValueError.
     """
     has_inst_type = records_df["inst_type"].notna()
-    pipelines = PCSamplePipeline().calculate(records_df[has_inst_type])
-    return records_df.assign(pipeline=pipelines)
+    records_df["pipeline"] = PCSamplePipeline().calculate(records_df[has_inst_type])
 
 
 def aggregate_pc_sample_records(
@@ -359,9 +357,9 @@ def load_aggregated_pc_sampling(
     (code_object_id, offset, kernel_id) so each line is attributed to the kernel
     its dispatch ran, then joins the code object catalog (load_base).
     """
-    records_df = add_sample_pipeline(
-        add_sample_weight(load_pc_sample_records(tool_data), sys_info)
-    )
+    records_df = load_pc_sample_records(tool_data)
+    add_sample_weight(records_df, sys_info)
+    add_sample_pipeline(records_df)
     aggregated_df = aggregate_pc_sample_records(
         records_df,
         group_by=["code_object_id", "code_object_offset", "kernel_id"],

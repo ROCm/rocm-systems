@@ -1138,22 +1138,31 @@ def load_records_with_wave_counts(*wave_counts: int | None) -> pd.DataFrame:
 def test_when_max_waves_per_cu_is_known__weight_is_wave_count_over_it() -> None:
     """A sample that saw 8 of 32 wave slots in use weighs 0.25."""
     records = load_records_with_wave_counts(8, 32)
-    weighted = add_sample_weight(records, {"max_waves_per_cu": 32})
-    assert weighted["weight"].tolist() == [0.25, 1.0]
+    add_sample_weight(records, {"max_waves_per_cu": 32})
+    assert records["weight"].tolist() == [0.25, 1.0]
 
 
 def test_when_max_waves_per_cu_is_known__weight_is_a_nullable_float() -> None:
     """Float64 keeps a missing weight missing through later arithmetic."""
     records = load_records_with_wave_counts(8)
-    weighted = add_sample_weight(records, {"max_waves_per_cu": 32})
-    assert weighted["weight"].dtype == "Float64"
+    add_sample_weight(records, {"max_waves_per_cu": 32})
+    assert records["weight"].dtype == "Float64"
 
 
 def test_when_max_waves_per_cu_is_a_string__it_is_read_as_a_number() -> None:
     """sysinfo.csv values can arrive as text."""
     records = load_records_with_wave_counts(8)
-    weighted = add_sample_weight(records, {"max_waves_per_cu": "32"})
-    assert weighted["weight"].tolist() == [0.25]
+    add_sample_weight(records, {"max_waves_per_cu": "32"})
+    assert records["weight"].tolist() == [0.25]
+
+
+def test_when_weight_is_added__records_are_changed_in_place() -> None:
+    """The weight is the only new column, and nothing is returned."""
+    records = load_records_with_wave_counts(8)
+    columns_before = list(records.columns)
+    result = add_sample_weight(records, {"max_waves_per_cu": 32})
+    assert result is None
+    assert list(records.columns) == [*columns_before, "weight"]
 
 
 @pytest.mark.parametrize(
@@ -1164,8 +1173,8 @@ def test_when_max_waves_per_cu_is_unknown__weights_are_missing(
 ) -> None:
     """An unknown spec leaves the weight unknown instead of failing."""
     records = load_records_with_wave_counts(8)
-    weighted = add_sample_weight(records, sys_info)
-    assert weighted["weight"].isna().all()
+    add_sample_weight(records, sys_info)
+    assert records["weight"].isna().all()
 
 
 @pytest.mark.parametrize("max_waves_per_cu", [0, -1])
@@ -1174,15 +1183,15 @@ def test_when_max_waves_per_cu_is_not_positive__weights_are_missing(
 ) -> None:
     """A bad spec leaves the weight unknown instead of raising."""
     records = load_records_with_wave_counts(8)
-    weighted = add_sample_weight(records, {"max_waves_per_cu": max_waves_per_cu})
-    assert weighted["weight"].isna().all()
+    add_sample_weight(records, {"max_waves_per_cu": max_waves_per_cu})
+    assert records["weight"].isna().all()
 
 
 def test_when_wave_count_is_missing__weight_is_missing() -> None:
     """A sample without a wave count has no weight."""
     records = load_records_with_wave_counts(None, 8)
-    weighted = add_sample_weight(records, {"max_waves_per_cu": 32})
-    assert weighted["weight"].isna().tolist() == [True, False]
+    add_sample_weight(records, {"max_waves_per_cu": 32})
+    assert records["weight"].isna().tolist() == [True, False]
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -1210,29 +1219,29 @@ def load_records_with_inst_types(
 def test_when_instruction_type_is_valu__pipeline_is_valu() -> None:
     """The pipeline that runs the sampled instruction is added to each sample."""
     records = load_records_with_inst_types((0x10, "VALU"))
-    piped = add_sample_pipeline(records)
-    assert piped["pipeline"].tolist() == [Pipeline.VALU]
+    add_sample_pipeline(records)
+    assert records["pipeline"].tolist() == [Pipeline.VALU]
 
 
 def test_when_sample_has_no_instruction__pipeline_is_taken_from_same_offset() -> None:
     """A NO_INST sample takes the pipeline of the real instruction at its offset."""
     records = load_records_with_inst_types((0x10, "NO_INST"), (0x10, "VALU"))
-    piped = add_sample_pipeline(records)
-    assert piped["pipeline"].tolist() == [Pipeline.VALU, Pipeline.VALU]
+    add_sample_pipeline(records)
+    assert records["pipeline"].tolist() == [Pipeline.VALU, Pipeline.VALU]
 
 
 def test_when_no_sample_at_offset_has_instruction__pipeline_is_none() -> None:
     """An offset that only ever shows NO_INST is an internal instruction."""
     records = load_records_with_inst_types((0x10, "NO_INST"))
-    piped = add_sample_pipeline(records)
-    assert piped["pipeline"].tolist() == [Pipeline.NONE]
+    add_sample_pipeline(records)
+    assert records["pipeline"].tolist() == [Pipeline.NONE]
 
 
 def test_when_instruction_type_is_missing__pipeline_is_missing() -> None:
     """A sample without an instruction type gets no pipeline, and no error."""
     records = load_records_with_inst_types((0x10, None), (0x20, "VALU"))
-    piped = add_sample_pipeline(records)
-    assert piped["pipeline"].isna().tolist() == [True, False]
+    add_sample_pipeline(records)
+    assert records["pipeline"].isna().tolist() == [True, False]
 
 
 def test_when_instruction_type_is_unknown__value_error_names_it() -> None:
@@ -1242,20 +1251,20 @@ def test_when_instruction_type_is_unknown__value_error_names_it() -> None:
         add_sample_pipeline(records)
 
 
-def test_when_pipeline_is_added__records_keep_their_columns_and_are_not_changed() -> (
-    None
-):
-    """The pipeline is the only new column, and the given records stay as they were."""
+def test_when_pipeline_is_added__records_are_changed_in_place() -> None:
+    """The pipeline is the only new column, and nothing is returned."""
     records = load_records_with_inst_types((0x10, "VALU"))
-    piped = add_sample_pipeline(records)
-    assert list(piped.columns) == [*records.columns, "pipeline"]
-    assert "pipeline" not in records.columns
+    columns_before = list(records.columns)
+    result = add_sample_pipeline(records)
+    assert result is None
+    assert list(records.columns) == [*columns_before, "pipeline"]
 
 
 def test_when_there_are_no_records__pipeline_column_is_empty() -> None:
     """An empty frame, as a run without samples gives, passes through."""
-    piped = add_sample_pipeline(load_pc_sample_records(make_tool_data()))
-    assert piped["pipeline"].empty
+    records = load_pc_sample_records(make_tool_data())
+    add_sample_pipeline(records)
+    assert records["pipeline"].empty
 
 
 # ═══════════════════════════════════════════════════════════════
