@@ -26,7 +26,6 @@ THE SOFTWARE.
 
 #include <algorithm>
 #include <atomic>
-#include <type_traits>
 
 #include "amd_smi/amdsmi.h"
 #include "common/rdc_fields_supported.h"
@@ -251,13 +250,6 @@ rdc_status_t RdcEmbeddedHandler::rdc_device_get_component_version(
 rdc_status_t RdcEmbeddedHandler::rdc_group_gpu_create(rdc_group_type_t type, const char* group_name,
                                                       rdc_gpu_group_t* p_rdc_group_id) {
   if (!group_name || !p_rdc_group_id) {
-    return RDC_ST_BAD_PARAMETER;
-  }
-  // Any other value made a group of all GPUs. Compare it as an integer: loading a value
-  // outside the enum through it is undefined.
-  std::underlying_type_t<rdc_group_type_t> value;
-  memcpy(&value, &type, sizeof(value));
-  if (value != RDC_GROUP_DEFAULT && value != RDC_GROUP_EMPTY) {
     return RDC_ST_BAD_PARAMETER;
   }
 

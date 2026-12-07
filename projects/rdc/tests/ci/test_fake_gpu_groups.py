@@ -49,7 +49,7 @@ types = [lib.rdc_group_gpu_create(handle, ctypes.c_int(t), b"typed", ctypes.byre
 groups = len(group_ids()) - len(before)
 temp = (ctypes.c_uint32 * 1)(lib.get_field_id_from_name(b"RDC_FI_GPU_TEMP"))
 creates = []
-while not creates or creates[-1] == 0:
+while len(creates) < 65 and (not creates or creates[-1] == 0):  # the 65th must fail
     name = b"fields%d" % len(creates)
     creates.append(lib.rdc_group_field_create(handle, 1, temp, name, ctypes.byref(field_group)))
 clock_max = lib.get_field_id_from_name(b"RDC_FI_GPU_CLOCK_MAX")

@@ -167,6 +167,7 @@ TEST(NullArgumentTest, IsABadParameterNotABadHandle) {
   rdc_field_value value;
   uint64_t since = 0;
   rdc_group_info_t group_info;
+  uint32_t count = 0;
 
   EXPECT_EQ(rdc_device_get_all(nullptr, gpus, nullptr), RDC_ST_BAD_PARAMETER);
   EXPECT_EQ(rdc_device_get_attributes(nullptr, 0, nullptr), RDC_ST_BAD_PARAMETER);
@@ -191,6 +192,10 @@ TEST(NullArgumentTest, IsABadParameterNotABadHandle) {
   // These two crashed through rdcd: the client wrote through the NULL results.
   EXPECT_EQ(rdc_device_topology_get(nullptr, 0, nullptr), RDC_ST_BAD_PARAMETER);
   EXPECT_EQ(rdc_link_status_get(nullptr, nullptr), RDC_ST_BAD_PARAMETER);
+  // These three wrote through a NULL list once there was a GPU or a group to list.
+  EXPECT_EQ(rdc_device_get_all(nullptr, nullptr, &count), RDC_ST_BAD_PARAMETER);
+  EXPECT_EQ(rdc_group_get_all_ids(nullptr, nullptr, &count), RDC_ST_BAD_PARAMETER);
+  EXPECT_EQ(rdc_group_field_get_all_ids(nullptr, nullptr, &count), RDC_ST_BAD_PARAMETER);
   // A NULL handle alone is still a bad handle.
   EXPECT_EQ(rdc_group_gpu_get_info(nullptr, 0, &group_info), RDC_ST_INVALID_HANDLER);
 }

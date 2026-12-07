@@ -27,6 +27,7 @@ THE SOFTWARE.
 #include <mutex>
 #include <set>
 #include <string>
+#include <type_traits>
 
 #include "common/rdc_fields_supported.h"
 #include "rdc/rdc.h"
@@ -175,6 +176,13 @@ rdc_status_t rdc_group_gpu_create(rdc_handle_t p_rdc_handle, rdc_group_type_t ty
   if (!p_rdc_handle) {
     return RDC_ST_INVALID_HANDLER;
   }
+  // Any other value made a group of all GPUs. Compare it as an integer before it goes on:
+  // loading a value outside the enum through the enum type is undefined.
+  std::underlying_type_t<rdc_group_type_t> value;
+  memcpy(&value, &type, sizeof(value));
+  if (value != RDC_GROUP_DEFAULT && value != RDC_GROUP_EMPTY) {
+    return RDC_ST_BAD_PARAMETER;
+  }
 
   return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)
       ->rdc_group_gpu_create(type, group_name, p_rdc_group_id);
@@ -192,7 +200,7 @@ rdc_status_t rdc_group_gpu_add(rdc_handle_t p_rdc_handle, rdc_gpu_group_t groupI
 // TODO: rewrite get_all to allow different types
 rdc_status_t rdc_device_get_all(rdc_handle_t p_rdc_handle,
                                 uint32_t gpu_index_list[RDC_MAX_NUM_DEVICES], uint32_t* count) {
-  if (!count) {
+  if (!gpu_index_list || !count) {
     return RDC_ST_BAD_PARAMETER;  // a NULL argument, not a bad handle
   }
   if (!p_rdc_handle) {
@@ -279,7 +287,7 @@ rdc_status_t rdc_group_gpu_get_info(rdc_handle_t p_rdc_handle, rdc_gpu_group_t p
 
 rdc_status_t rdc_group_get_all_ids(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id_list[],
                                    uint32_t* count) {
-  if (!count) {
+  if (!group_id_list || !count) {
     return RDC_ST_BAD_PARAMETER;  // a NULL argument, not a bad handle
   }
   if (!p_rdc_handle) {
@@ -292,7 +300,7 @@ rdc_status_t rdc_group_get_all_ids(rdc_handle_t p_rdc_handle, rdc_gpu_group_t gr
 
 rdc_status_t rdc_group_field_get_all_ids(rdc_handle_t p_rdc_handle,
                                          rdc_field_grp_t field_group_id_list[], uint32_t* count) {
-  if (!count) {
+  if (!field_group_id_list || !count) {
     return RDC_ST_BAD_PARAMETER;  // a NULL argument, not a bad handle
   }
   if (!p_rdc_handle) {
