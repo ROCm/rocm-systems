@@ -113,8 +113,7 @@ template <bool Half, typename Call> static void check_guest_controls(Call call) 
       Registers<4, 32> r;
       r.v[0][0] = r.v[1][0] = 1;
       r.v[2][0] = 0x007fffff;
-      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS |
-                         RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
+      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
                      1, 0, r.v + 3, r.v, r.v + 1, r.v + 2, nullptr),
                 RJ_ARITH_SUCCESS);
       EXPECT_EQ(r.v[3][0], 0U);
@@ -124,8 +123,8 @@ template <bool Half, typename Call> static void check_guest_controls(Call call) 
       r.v[1][0] = r.v[0][1] = 0x7f800000;
       r.v[2][0] = r.v[2][1] = 0x7fc12345;
       for (uint64_t flush : {uint64_t{0}, RJ_ARITH_FP_FLUSH_INPUT_DENORMALS}) {
-        ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS | flush, 3, 0,
-                       r.v + 3, r.v, r.v + 1, r.v + 2, nullptr),
+        ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | flush, 3, 0, r.v + 3, r.v,
+                       r.v + 1, r.v + 2, nullptr),
                   RJ_ARITH_SUCCESS);
         const uint32_t expected = flush ? 0xffc00000U : 0x7fc12345U;
         EXPECT_EQ(r.v[3][0], expected);
@@ -141,7 +140,7 @@ template <bool Half, typename Call> static void check_guest_controls(Call call) 
         boundary.v[0][0] = 0x80000001;
         boundary.v[1][0] = 1;
         boundary.v[2][0] = 0x00800000;
-        ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS | rounding |
+        ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | rounding |
                            RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
                        1, 0, boundary.v + 3, boundary.v, boundary.v + 1, boundary.v + 2, nullptr),
                   RJ_ARITH_SUCCESS);
@@ -152,8 +151,8 @@ template <bool Half, typename Call> static void check_guest_controls(Call call) 
       r.v[0][0] = r.v[1][0] = one;
       r.v[2][0] = half_ulp;
       r.v[3][0] = 0;
-      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS | rounding, 1, 0,
-                     r.v + 3, r.v, r.v + 1, r.v + 2, nullptr),
+      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | rounding, 1, 0, r.v + 3, r.v,
+                     r.v + 1, r.v + 2, nullptr),
                 RJ_ARITH_SUCCESS);
       EXPECT_EQ(r.v[3][0], one + (rounding == RJ_ARITH_FP_ROUND_UP));
       // Loose may keep host nearest rounding under the same guest control word.
@@ -165,8 +164,7 @@ template <bool Half, typename Call> static void check_guest_controls(Call call) 
     }
     for (uint64_t flushing :
          {uint64_t(0), RJ_ARITH_FP_FLUSH_INPUT_DENORMALS, RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS}) {
-      for (uint64_t semantics :
-           {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS}) {
+      for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
         Registers<4, 32> r;
         r.v[0][0] = 1;
         r.v[1][0] = one;
@@ -267,8 +265,8 @@ template <int Lanes, typename Call> static void check_fma16_status(Call call) {
       r.v[1][Lanes - 1] = sample.b;
       r.v[2][Lanes - 1] = sample.c;
       uint32_t status = preserved;
-      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL | sample.flags, high_lane,
-                     sample.instruction_flags, r.v + 3, r.v, r.v + 1, r.v + 2, &status),
+      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | sample.flags,
+                     high_lane, sample.instruction_flags, r.v + 3, r.v, r.v + 1, r.v + 2, &status),
                 RJ_ARITH_SUCCESS);
       EXPECT_EQ(uint16_t(r.v[3][Lanes - 1]), sample.expected);
       EXPECT_EQ(status, preserved | sample.causes);
@@ -285,8 +283,8 @@ template <int Lanes, typename Call> static void check_fma16_status(Call call) {
         r.v[1][Lanes - 1] = 0x4000;
         r.v[2][Lanes - 1] = 0;
         uint32_t status = preserved;
-        ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL, exec_mask, instruction_flags,
-                       r.v + 3, r.v, r.v + 1, r.v + 2, &status),
+        ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, exec_mask,
+                       instruction_flags, r.v + 3, r.v, r.v + 1, r.v + 2, &status),
                   RJ_ARITH_SUCCESS);
         uint32_t expected = preserved;
         if (exec_mask & 1) {
@@ -349,7 +347,7 @@ template <int Lanes, typename Call> void check_fma16_rounding_boundaries(Call ca
           ASSERT_EQ(call(cpu | semantics | fp_flags, 1, 0, r.v + 3, r.v, r.v + 1, r.v + 2, &status),
                     RJ_ARITH_SUCCESS);
           EXPECT_EQ(uint16_t(r.v[3][0]), fp_flags ? sample.saturated : sample.expected);
-          if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+          if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
             EXPECT_EQ(status, sample.expected_status);
           }
         }
@@ -394,10 +392,9 @@ void check_fma16_exact_encodings(Call call) {
   };
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE,
-          RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS,
-          RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL, RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
-      if (Rdna3 && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+         {RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+          RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+      if (Rdna3 && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
         continue;
       }
       for (const auto &sample : cases) {
@@ -453,8 +450,8 @@ void check_fma32_exact_encodings(Call call) {
       {3, 0x3f000000, 0, 2},                            // Subnormal halfway rounds to even.
   };
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE,
-                               RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS}) {
+    for (uint64_t semantics :
+         {RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
       for (uint64_t fp_flags : {uint64_t{0}, RJ_ARITH_FP16_OVFL}) {
         for (const auto &sample : cases) {
           SCOPED_TRACE(testing::Message()
@@ -515,9 +512,8 @@ void check_omod_rounding(Call call, bool gfx12, const OmodCase (&cases)[N]) {
         regs.v[0][Lanes - 1] = sample[0];
         regs.v[1][Lanes - 1] = sample[1];
         regs.v[2][Lanes - 1] = sample[2];
-        ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS | rounding,
-                       Mask(1) << (Lanes - 1), 0, regs.v + 3, regs.v, regs.v + 1, regs.v + 2,
-                       nullptr),
+        ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | rounding, Mask(1) << (Lanes - 1),
+                       0, regs.v + 3, regs.v, regs.v + 1, regs.v + 2, nullptr),
                   RJ_ARITH_SUCCESS);
         EXPECT_EQ(regs.v[3][Lanes - 1] & (Half ? 0xffffU : 0xffffffffU), sample[3]);
       }
@@ -528,8 +524,7 @@ void check_omod_rounding(Call call, bool gfx12, const OmodCase (&cases)[N]) {
         Registers<4, Lanes> regs;
         regs.v[0][0] = regs.v[1][0] = one;
         regs.v[2][0] = 0;
-        ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS |
-                           RJ_ARITH_FP_IEEE_MODE | flushing,
+        ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | RJ_ARITH_FP_IEEE_MODE | flushing,
                        1, RJ_ARITH_ALU_OMOD_2, regs.v + 3, regs.v, regs.v + 1, regs.v + 2, nullptr),
                   RJ_ARITH_SUCCESS);
         EXPECT_EQ(regs.v[3][0] & (Half ? 0xffffU : 0xffffffffU), Half ? 0x4000U : 0x40000000U);
@@ -541,7 +536,7 @@ void check_omod_rounding(Call call, bool gfx12, const OmodCase (&cases)[N]) {
       regs.v[1][Lanes - 1] = sample.b;
       regs.v[2][Lanes - 1] = sample.c;
       uint64_t guest = sample.guest | (gfx12 ? 0 : RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS);
-      uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS | guest;
+      uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | guest;
       ASSERT_EQ(call(flags, Mask(1) << (Lanes - 1), sample.instruction_flags, regs.v + 3, regs.v,
                      regs.v + 1, regs.v + 2, nullptr),
                 RJ_ARITH_SUCCESS);
@@ -613,7 +608,7 @@ template <bool Half, typename Call> static void check_fma_invalid_controls(Call 
       Registers<4, 32> input;
       auto r = input;
       uint32_t status = 0x80000000U;
-      uint64_t flags = RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL;
+      uint64_t flags = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
       EXPECT_EQ(call(flags, exec_mask, instruction_flags, r.v + 3, r.v, r.v + 1, r.v + 2, &status),
                 RJ_ARITH_ERROR_INVALID_FLAGS);
       r.expect_preserved(input, 0, 0);
@@ -625,8 +620,8 @@ template <bool Half, typename Call> static void check_fma_invalid_controls(Call 
   }
   for (uint64_t invalid_flags : {uint64_t(1) << 63, RJ_ARITH_FP_FLUSH_INPUT_DENORMALS_F16,
                                  RJ_ARITH_FP_PRESERVE_INPUT_DENORMALS_F16}) {
-    EXPECT_EQ(call(RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL | invalid_flags, 0, 0, nullptr, nullptr,
-                   nullptr, nullptr, nullptr),
+    EXPECT_EQ(call(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | invalid_flags, 0, 0,
+                   nullptr, nullptr, nullptr, nullptr, nullptr),
               RJ_ARITH_ERROR_INVALID_FLAGS);
   }
   EXPECT_EQ(call(RJ_ARITH_FP_DX10_CLAMP_OFF, 0, 0, nullptr, nullptr, nullptr, nullptr, nullptr),
@@ -668,9 +663,8 @@ template <bool Half, int Lanes, typename Call> static void check_gfx11_controls(
       r.v[1][Lanes - 1] = one;
       r.v[2][Lanes - 1] = r.v[3][Lanes - 1] = 0;
       using Mask = std::conditional_t<Lanes == 32, uint32_t, uint64_t>;
-      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS | test.flags,
-                     Mask(1) << (Lanes - 1), test.instruction_flags, r.v + 3, r.v, r.v + 1, r.v + 2,
-                     nullptr),
+      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | test.flags, Mask(1) << (Lanes - 1),
+                     test.instruction_flags, r.v + 3, r.v, r.v + 1, r.v + 2, nullptr),
                 RJ_ARITH_SUCCESS);
       EXPECT_EQ(r.v[3][Lanes - 1], test.expected);
     }
@@ -1019,7 +1013,7 @@ TEST(FpFmaF16, TinyProductAndOutputFlush) {
       Registers<4, 32> r{};
       r.v[0][0] = r.v[1][0] = 1;
       r.v[2][0] = 0x7bff;
-      const uint64_t flags = cpu | rounding | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS;
+      const uint64_t flags = cpu | rounding | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT;
       ASSERT_EQ(rj_arith_v_fma_f16_w32_gfx12(flags, 1, 0, r.v + 3, r.v, r.v + 1, r.v + 2, nullptr),
                 RJ_ARITH_SUCCESS);
       EXPECT_EQ(uint16_t(r.v[3][0]), rounding == RJ_ARITH_FP_ROUND_UP ? 0x7c00U : 0x7bffU);

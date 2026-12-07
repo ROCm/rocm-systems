@@ -172,7 +172,8 @@ TEST(WmmaF16F16W32Gfx12, ExactPackedHalfway) {
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
     SCOPED_TRACE(cpu);
     ASSERT_EQ(rj_arith_v_wmma_f16_16x16x16_f16_w32_gfx12(
-                  cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL, 0, r.v + 12, r.v, r.v + 4, r.v + 8),
+                  cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 0, r.v + 12, r.v,
+                  r.v + 4, r.v + 8),
               RJ_ARITH_SUCCESS);
     // Row 0 is the low half of D[0]. The four exact ties round to even.
     EXPECT_EQ(uint16_t(r.v[12][0]), 0x0000);
@@ -201,7 +202,8 @@ TEST(WmmaF16F16W32Gfx12, ExactPackedDoubleRounding) {
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
     SCOPED_TRACE(cpu);
     ASSERT_EQ(rj_arith_v_wmma_f16_16x16x16_f16_w32_gfx12(
-                  cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL, 0, r.v + 12, r.v, r.v + 4, r.v + 8),
+                  cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 0, r.v + 12, r.v,
+                  r.v + 4, r.v + 8),
               RJ_ARITH_SUCCESS);
     // Adding 2^-11 ± 2^-26 puts column 0 just above its midpoint and column 1
     // just below its midpoint. Both round to the same odd FP16 significand.

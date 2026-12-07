@@ -194,6 +194,11 @@ public:
 
     size_t getContentLength() const { return m_content.size(); }
 
+    bool hasLocalHostOwnerFd() const
+    {
+        return hasPattern("NIC registration uses the local host allocation fd");
+    }
+
 private:
     bool hasPattern(const std::string& pattern) const
     {
@@ -2110,6 +2115,12 @@ TEST_F(UBR_MultiSegment, Symmetric_Elastic_Lsa)
          << "Expected 'numSegments " << kNumSegments
          << "' in log - the symmetric-window multi-segment LSA registration "
             "(symMemoryMapLsaTeam) did not fire for the elastic (host-backed) buffer";
+    // RCCL: under NCCL_SYM_REUSE_SYSMEM_HANDLES=1 every rank owns its host segment, so each keeps its own fd.
+    const char* reuseSysmem = getenv("NCCL_SYM_REUSE_SYSMEM_HANDLES");
+    if (reuseSysmem != nullptr && atoi(reuseSysmem) == 1) {
+        ASSERT_TRUE(checker.hasLocalHostOwnerFd())
+            << "Expected each host owner to keep its exported fd for NIC registration";
+    }
  }
  
  /**

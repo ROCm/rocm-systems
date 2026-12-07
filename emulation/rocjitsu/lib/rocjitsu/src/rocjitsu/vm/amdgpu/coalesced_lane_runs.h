@@ -49,13 +49,23 @@ inline void gather_lane_run(uint64_t address, uint64_t lane_mask, uint32_t size,
 inline void scatter_lane_run(uint64_t address, uint64_t lane_mask, uint32_t size,
                              const uint64_t *addrs, const uint8_t *bytes, uint32_t stride,
                              uint8_t *lanes) {
-  const bool whole_lanes = std::popcount(lane_mask) * stride == size;
+  if (std::popcount(lane_mask) * stride == size) {
+    const auto scatter = [&](uint32_t width) {
+      for (uint64_t remaining = lane_mask; remaining; remaining &= remaining - 1) {
+        const uint32_t lane = std::countr_zero(remaining);
+        std::memcpy(lanes + lane * width, bytes + (addrs[lane] - address), width);
+      }
+    };
+    // Keep a fixed-size copy for whole 128-bit operands.
+    if (stride == 16) {
+      scatter(16);
+    } else {
+      scatter(stride);
+    }
+    return;
+  }
   for (uint64_t remaining = lane_mask; remaining; remaining &= remaining - 1) {
     const uint32_t lane = std::countr_zero(remaining);
-    if (whole_lanes) {
-      std::memcpy(lanes + lane * stride, bytes + (addrs[lane] - address), stride);
-      continue;
-    }
     const uint32_t lane_offset = address > addrs[lane] ? address - addrs[lane] : 0;
     const uint32_t run_offset = addrs[lane] > address ? addrs[lane] - address : 0;
     const uint32_t count = std::min(stride - lane_offset, size - run_offset);
@@ -73,6 +83,11 @@ struct CoalescedLaneAddress {
 
 /// Share the standard address sort across callback instantiations and keep it out of line.
 RJ_NOINLINE void sort_lane_addresses(CoalescedLaneAddress *lanes, uint32_t count);
+
+/// Return the lane mask of the first row of a dense, column-major tile.
+/// Rows must occupy distinct transactions. Return zero for other layouts.
+uint64_t interleaved_row_mask(const uint64_t *addrs, uint32_t rows, uint32_t wf_size,
+                              uint32_t stride, MemoryTransactionPolicy transactions);
 
 /// Visit maximal runs of adjacent active lanes whose addresses are contiguous.
 template <typename F>
@@ -239,20 +254,19 @@ RJ_NOINLINE bool for_each_reordered_lane_run(const uint64_t *addrs, uint64_t lan
   if (address_ordered) {
     return visit_runs(fn);
   }
+  // With no split operands, a physical lane belongs to just one run.
+  // Index by the first participating lane to visit transactions in lane
+  // order without sorting the run records a second time.
   std::array<CoalescedLaneRun, 64> runs;
-  uint32_t run_count = 0;
+  uint64_t first_lanes = 0;
   visit_runs([&](const CoalescedLaneRun &run) {
-    runs[run_count++] = run;
+    const auto first = std::countr_zero(run.lane_mask);
+    runs[first] = run;
+    first_lanes |= uint64_t{1} << first;
     return true;
   });
-  // Keep independent transactions in first-participating-lane order. Only the
-  // lanes within a contiguous transaction need gathering or scattering.
-  std::ranges::sort(runs.begin(), runs.begin() + run_count,
-                    [](const CoalescedLaneRun &a, const CoalescedLaneRun &b) {
-                      return std::countr_zero(a.lane_mask) < std::countr_zero(b.lane_mask);
-                    });
-  for (uint32_t i = 0; i < run_count; ++i) {
-    if (!fn(runs[i])) {
+  for (; first_lanes; first_lanes &= first_lanes - 1) {
+    if (!fn(runs[std::countr_zero(first_lanes)])) {
       return false;
     }
   }
@@ -274,9 +288,9 @@ bool for_each_coalesced_lane_run(const uint64_t *addrs, uint64_t lane_mask, uint
   if (!lane_mask) {
     return true;
   }
+  const bool full_wave =
+      (wf_size == 32 && lane_mask == UINT32_MAX) || (wf_size == 64 && lane_mask == UINT64_MAX);
   if constexpr (detail::kVectorizedStrideCheck) {
-    const bool full_wave =
-        (wf_size == 32 && lane_mask == UINT32_MAX) || (wf_size == 64 && lane_mask == UINT64_MAX);
     if (full_wave && detail::is_strided_lane_addresses(addrs, wf_size, stride)) {
       return fn(CoalescedLaneRun{.address = addrs[0],
                                  .lane_mask = lane_mask,
@@ -311,6 +325,26 @@ bool for_each_coalesced_lane_run(const uint64_t *addrs, uint64_t lane_mask, uint
     if (addrs[previous] > std::numeric_limits<uint64_t>::max() - stride ||
         addrs[lane] < addrs[previous] + stride ||
         (lane != previous + 1 && addrs[lane] == addrs[previous] + stride)) {
+      // When a wave reads a tile by columns, the first break in ascending
+      // order starts the next column. Validate the entire tile before
+      // emitting any row. Its leftmost lane is its first participating lane.
+      if (full_wave && lane > 1 && addrs[lane] == addrs[0] + stride) {
+        const uint64_t mask =
+            detail::interleaved_row_mask(addrs, lane, wf_size, stride, transactions);
+        if (mask) {
+          const uint32_t size = std::popcount(mask) * stride;
+          for (uint32_t row = 0; row < lane; ++row) {
+            if (!fn(CoalescedLaneRun{.address = addrs[row],
+                                     .lane_mask = mask << row,
+                                     .first_lane = row,
+                                     .size = size,
+                                     .lane_ordered = false})) {
+              return false;
+            }
+          }
+          return true;
+        }
+      }
       if (!detail::proves_lane_overlap(addrs, lane_mask, previous, lane, stride)) {
         return detail::for_each_reordered_lane_run(addrs, lane_mask, wf_size, stride, transactions,
                                                    fn);

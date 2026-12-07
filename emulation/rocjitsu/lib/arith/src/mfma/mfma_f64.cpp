@@ -7,6 +7,7 @@
 #include "common/internal.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_mfma.h"
+#include "rj_cpu/rj_cpu.h"
 namespace {
 // Validate the inherited approximate model before accessing operands.
 template <int M, int Batch>
@@ -18,17 +19,17 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
           validate(flags, controls & ~7ULL, kMatrixIgnoredFpFlags | RJ_ARITH_FP_DX10_CLAMP_OFF)) {
     return error;
   }
-  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     dense_f64_x86_64_v4<M, Batch>(controls, d, a, b, c);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     dense_f64_x86_64_v3<M, Batch>(controls, d, a, b, c);
     return RJ_ARITH_SUCCESS;
   }
@@ -133,13 +134,13 @@ template <int M, int Batch>
   const uint32_t *const *pb = (abs_mask & 2) ? abs_b_ptrs : b;
   const uint32_t *const *pc = (abs_mask & 4) ? abs_c_ptrs : c;
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     dense_f64_x86_64_v4<M, Batch>(neg, d, pa, pb, pc);
     return;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     dense_f64_x86_64_v3<M, Batch>(neg, d, pa, pb, pc);
     return;
   }
@@ -213,20 +214,19 @@ int evaluate_gfx950(uint64_t flags, uint64_t controls, uint32_t *const *d, const
   const uint64_t neg = controls & 7ULL;
   const uint64_t abs_mask = (controls >> 3) & 7ULL;
   const bool qualified = neg == 0 && abs_mask <= 4;
-  if (!qualified &&
-      (flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+  if (!qualified && (flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   if (!is_exact(flags) || !qualified) {
     if (abs_mask == 0) {
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-      if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+      if (cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
         dense_f64_x86_64_v4<M, Batch>(neg, d, a, b, c);
         return RJ_ARITH_SUCCESS;
       }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-      if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+      if (cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
         dense_f64_x86_64_v3<M, Batch>(neg, d, a, b, c);
         return RJ_ARITH_SUCCESS;
       }
