@@ -76,16 +76,15 @@ inline void transpose_wmma_tr_b8(std::vector<uint8_t> &response_data, uint32_t &
   for (uint32_t source_lane = 0; source_lane < source_lanes; ++source_lane) {
     const uint32_t k_lo = source_lane & 7u;
     const uint32_t k_hi = source_lane >> 4;
-    const uint32_t matrix_row_base = 8u * ((source_lane >> 3) & 1u);
+    const uint32_t row_half = (source_lane >> 3) & 1u;
     for (uint32_t byte = 0; byte < source_bytes_per_lane; ++byte) {
-      const uint32_t matrix_row = matrix_row_base + byte;
       uint32_t dest_lane;
       uint32_t dest_byte;
       if (wf_size == 64) {
-        dest_lane = matrix_row + 16u * k_hi + 32u * ((k_lo >> 2) & 1u);
+        dest_lane = byte + 8u * (k_lo >> 2) + 16u * k_hi + 32u * row_half;
         dest_byte = k_lo & 3u;
       } else {
-        dest_lane = matrix_row + 16u * k_hi;
+        dest_lane = byte + 8u * row_half + 16u * k_hi;
         dest_byte = k_lo;
       }
 
