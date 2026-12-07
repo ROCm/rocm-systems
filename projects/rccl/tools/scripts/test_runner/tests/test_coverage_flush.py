@@ -1,0 +1,53 @@
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+
+class CoverageFlushTests(unittest.TestCase):
+    def test_forked_children_write_distinct_profiles(self):
+        compiler = shutil.which("clang++")
+        if compiler is None:
+            self.skipTest("Clang with the LLVM profile runtime is required")
+        source = Path(__file__).resolve().parents[4] / "src/misc/coverage_flush.cc"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            program = root / "fork.cpp"
+            program.write_text("""
+#include <cstdio>
+#include <sys/wait.h>
+#include <unistd.h>
+extern "C" int rcclCoverageWriteFile(void);
+int main() {
+  pid_t children[2];
+  for (int childIndex = 0; childIndex < 2; ++childIndex) {
+    children[childIndex] = fork();
+    if (children[childIndex] < 0) return 2;
+    if (children[childIndex] == 0) _exit(rcclCoverageWriteFile());
+  }
+  for (pid_t child : children) {
+    int status = 0;
+    if (waitpid(child, &status, 0) != child || !WIFEXITED(status) || WEXITSTATUS(status) != 0) return 3;
+    std::printf("%d\\n", static_cast<int>(child));
+  }
+  return 0;
+}
+""")
+            binary = root / "fork-test"
+            subprocess.run([compiler, "-std=c++17", "-fprofile-instr-generate",
+                            str(source), str(program), "-o", str(binary)], check=True,
+                           capture_output=True, text=True)
+            result = subprocess.run([str(binary)], check=True, capture_output=True, text=True,
+                                    env=dict(os.environ, LLVM_PROFILE_FILE=str(root / "child-%p.profraw")))
+            children = result.stdout.splitlines()
+            self.assertEqual(len(children), 2)
+            for child in children:
+                profile = root / f"child-{child}.profraw"
+                self.assertTrue(profile.is_file(), f"missing profile for child {child}")
+                self.assertGreater(profile.stat().st_size, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

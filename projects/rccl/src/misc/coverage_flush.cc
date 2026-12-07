@@ -14,8 +14,13 @@
 // process-isolated test harness explicitly flush librccl's coverage before
 // calling _exit().
 
+#include <cstdlib>
+
 extern "C" int __llvm_profile_write_file(void);
+extern "C" void __llvm_profile_set_filename(const char*);
 
 extern "C" __attribute__((visibility("default"))) int rcclCoverageWriteFile(void) {
+  const char* filename = std::getenv("LLVM_PROFILE_FILE");
+  if (filename != nullptr) __llvm_profile_set_filename(filename);
   return __llvm_profile_write_file();
 }
