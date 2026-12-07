@@ -22,6 +22,7 @@
 
 #include "../../../common/LogCapture.hpp"
 #include "../../../common/ProcessIsolatedTestRunner.hpp"
+#include "ScopedDir.h"
 #include "fakes/env_fakes.h"
 #include "fakes/gdr_peermem_fakes.h"
 #include "fakes/gdr_probe_fakes.h"
@@ -861,6 +862,27 @@ TEST_F(NetIbCastInitDevicesMicrotest, InitDevices_AsyncThreadsStartOnTheSortedDe
   ASSERT_EQ(IbCastNDevs, 2);
   EXPECT_STREQ(IbCastDevs[0].devName, "ionic_1");
   EXPECT_EQ(atStart, (std::vector<std::string>{IbCastDevs[0].devName, IbCastDevs[1].devName}));
+}
+
+TEST_F(NetIbCastInitDevicesMicrotest, InitDevices_SharedSystemGuidPublishesEachHfiAdapterGuid) {
+  ScopedDir sysfs("rccl-ib-cast-hfi");
+  for (int i = 0; i < 2; ++i) {
+    const std::string name = "hfi1_" + std::to_string(i);
+    FakeHca& hca = World().AddHca(name.c_str());
+    hca.attr.sys_image_guid = 0xabc;
+    hca.attr.node_guid = 0x100 + i;
+    hca.ports[0] = FakeIbWorld::ActivePort(IBV_LINK_LAYER_INFINIBAND);
+    const auto path = std::filesystem::path(sysfs.path()) / name;
+    ASSERT_LT(path.string().size(), sizeof(hca.device.ibdev_path));
+    std::strcpy(hca.device.ibdev_path, path.c_str());
+    std::filesystem::create_directories(path / "device");
+    std::filesystem::create_symlink("/sys/bus/pci/drivers/hfi1", path / "device/driver");
+  }
+  PciPaths({{"hfi1_0", "/sys/devices/pci0000:00/0000:01:00.0"}, {"hfi1_1", "/sys/devices/pci0000:80/0000:81:00.0"}});
+  ASSERT_EQ(Init(), ncclSuccess);
+  ASSERT_EQ(IbCastNDevs, 2);
+  EXPECT_EQ(IbCastDevs[0].guid, 0x100u);
+  EXPECT_EQ(IbCastDevs[1].guid, 0x101u);
 }
 
 TEST_F(NetIbCastInitDevicesMicrotest, InitDevices_TwoPortsOfOneNic_GetDistinctRealPorts) {
