@@ -128,13 +128,18 @@ uint32_t nextLLFlag(uint32_t epoch) {
   return epoch + 1 == 0 ? 2 : epoch + 1;
 }
 
-// gfx950 or gfx942 with the LL epoch cells, and no env var that moves Broadcast off its table tier.
-bool bcDdaIpcExpected(const ncclComm* comm) {
+// gfx950 or gfx942 with no env var that moves Broadcast off its table tier, so init allocates the LL epoch cells.
+bool bcDdaIpcLLWanted(const ncclComm* comm) {
   const char* bc = std::getenv("RCCL_DDA_BC");
   const std::string arch = comm->archName != nullptr ? comm->archName : "";
   return !ddaRoutingOverridden(comm) && (arch.rfind("gfx950", 0) == 0 || arch.rfind("gfx942", 0) == 0) &&
-         comm->ddaLLEpochDev != nullptr && (bc == nullptr || std::string(bc) != "0") &&
-         std::getenv("RCCL_DDA_LL") == nullptr && std::getenv("RCCL_DDA_LL_THRESHOLD") == nullptr;
+         (bc == nullptr || std::string(bc) != "0") && std::getenv("RCCL_DDA_LL") == nullptr &&
+         std::getenv("RCCL_DDA_LL_THRESHOLD") == nullptr;
+}
+
+// bcDdaIpcLLWanted, and init did allocate the LL epoch cells.
+bool bcDdaIpcExpected(const ncclComm* comm) {
+  return bcDdaIpcLLWanted(comm) && comm->ddaLLEpochDev != nullptr;
 }
 
 template <typename T>
@@ -428,9 +433,15 @@ protected:
   }
 };
 
-// ncclDdaIpcCommInit allocates the LL epoch cells DDA Broadcast LL runs on.
+// ncclDdaIpcCommInit allocates the LL epoch cells DDA Broadcast LL runs on, and only when that tier can run.
 TEST_F(DdaIpcMPI_IndexData, InitSetsLLEpochCells) {
   const ncclComm* comm = getActiveCommunicator();
+  ASSERT_MPI_TRUE(rcclDdaIpcLLWanted(comm) || (comm->ddaLLEpochDev == nullptr && comm->ddaLLEpochLen == 0));
+  const std::string skip =
+    mpiCoordinatedSkipReason(!bcDdaIpcLLWanted(comm), "env turns DDA Broadcast LL off, so init skips its epoch cells");
+  if (!skip.empty()) {
+    GTEST_SKIP() << skip;
+  }
   ASSERT_MPI_TRUE(comm->ddaLLEpochDev != nullptr);
   ASSERT_MPI_TRUE(comm->ddaLLEpochLen > 0);
 }
