@@ -395,6 +395,12 @@ LDS writes for those checks.
   - Outside a cluster the load is downgraded to a global load, so the mask is
     ignored and the load is treated as an async load.
 
+  Waves requesting the same data should carry the same mask; with differing
+  masks the loads may not be combined (10.7), and which workgroups then
+  receive the data is not specified. The detector models such requests as
+  the simulator executes them: each writes only its own workgroup's LDS, and
+  only when its own mask bit is set.
+
   One wave per workgroup is expected to make the request. When two waves of
   a workgroup both do, to the same bytes, that is an LDS write/write conflict
   like any other, reported when `lds_waw` is enabled. Two cluster loads from

@@ -1247,7 +1247,10 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
       // request is checked in its own workgroup. A mask of zero is a
       // non-multicast load, and a cluster load outside a cluster is an
       // ordinary global load (10.7), so the mask selects targets only when the
-      // wave is in a cluster, as in the memory pipeline.
+      // wave is in a cluster, as in the memory pipeline. Requests for the same
+      // data with differing masks may not be combined (10.7); what each then
+      // receives is not specified, and they are modeled as the simulator
+      // executes them, each by its own mask bit.
       if (d.cluster_multicast && d.cluster_mcast_mask != 0 && wf.cluster_size() > 1) {
         const uint32_t selfMask = amdgpu::cluster_multicast_rank_mask(wf.cluster_rank());
         if ((d.cluster_mcast_mask & selfMask) == 0) {
