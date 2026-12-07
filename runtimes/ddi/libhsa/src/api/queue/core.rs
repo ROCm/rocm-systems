@@ -446,21 +446,27 @@ pub(crate) unsafe fn create_amd_queues(
         if descriptors.is_null() || descriptor_count == 0 {
             return INVALID_ARGUMENT;
         }
-        let generation = {
-            let guard = match lock() {
-                Ok(guard) => guard,
-                Err(status) => return status,
-            };
-            let Some(runtime) = guard.as_ref() else {
-                return NOT_INITIALIZED;
-            };
+        let generation = lock().and_then(|guard| {
+            let runtime = guard.as_ref().ok_or(NOT_INITIALIZED)?;
             if runtime.agents.gpu_index(agent).is_none() {
-                return INVALID_AGENT;
+                return Err(INVALID_AGENT);
             }
-            let Some(generation) = guard.active_generation() else {
-                return INVALID_RUNTIME_STATE;
-            };
-            generation
+            guard.active_generation().ok_or(INVALID_RUNTIME_STATE)
+        });
+        let generation = match generation {
+            Ok(generation) => generation,
+            Err(status) => {
+                // A rejected batch has no successful outputs. Do not clear
+                // these eagerly on the success path, where a CU mask can
+                // alias an output that has not been consumed yet.
+                for index in 0..descriptor_count as usize {
+                    // SAFETY: Each descriptor has a writable output field.
+                    unsafe {
+                        (&raw mut (*descriptors.add(index)).queue).write(std::ptr::null_mut())
+                    };
+                }
+                return status;
+            }
         };
         let mut first_error = SUCCESS;
         let mut logs = Vec::new();
@@ -779,9 +785,6 @@ pub unsafe extern "C" fn hsa_amd_queue_set_priority(queue: *mut HsaQueue, priori
             Ok(runtime) => runtime,
             Err(status) => return status,
         };
-        if queue.is_null() {
-            return INVALID_ARGUMENT;
-        }
         if runtime
             .queue_state
             .sdma_queues
@@ -934,6 +937,9 @@ pub unsafe extern "C" fn hsa_amd_profiling_set_profiler_enabled(
             Some(runtime) => runtime,
             None => return NOT_INITIALIZED,
         };
+        if queue.is_null() {
+            return INVALID_ARGUMENT;
+        }
         if !queue_known(&runtime.queue_state, queue) {
             return INVALID_QUEUE;
         }
