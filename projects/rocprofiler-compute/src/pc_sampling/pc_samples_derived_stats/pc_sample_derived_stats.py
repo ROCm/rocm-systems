@@ -28,13 +28,13 @@ class PCSampleDerivedStats:
         """Return the percent of the total sample weight that is latency."""
         return self._percent_of_total_weight(self._is_latency())
 
-    def pipe_hole(self, pipe: Pipeline) -> float:
-        """Return the percent of the total sample weight that is latency in a pipe."""
-        return self._percent_of_total_weight(self._is_pipe_hole(pipe))
-
     def active(self) -> float:
         """Return the percent of the total sample weight where the wave issued."""
         return self._percent_of_total_weight(self.samples["wave_issued"])
+
+    def pipe_hole(self, pipe: Pipeline) -> float:
+        """Return the percent of the total sample weight that is latency in a pipe."""
+        return self._percent_of_total_weight(self._is_pipe_hole(pipe))
 
     def pipe_active(self, pipe: Pipeline) -> float:
         """Return the percent of the total sample weight where a pipe issued."""
@@ -45,19 +45,6 @@ class PCSampleDerivedStats:
     def pipe_hotspot(self, pipe: Pipeline) -> float:
         """Return the percent of the total sample weight that is in a pipe."""
         return self._percent_of_total_weight(self._is_in_pipe(pipe))
-
-    def average_ipc(self) -> float:
-        """Return the average number of instructions issued per sample."""
-        issued_pipes = sum(
-            self.samples[issue_column_name(pipe)]
-            & ~self.samples[stall_column_name(pipe)]
-            for pipe in PHYSICAL_PIPELINES
-        )
-        dual_issued_valu = (
-            self.samples[issue_column_name(Pipeline.VALU)]
-            & self.samples["dual_issue_valu"]
-        )
-        return self._weighted_average(issued_pipes + dual_issued_valu)
 
     def dual_issue_valu_hole(self) -> float:
         """Return the percent of total weight where VALU failed to dual-issue."""
@@ -77,6 +64,19 @@ class PCSampleDerivedStats:
         return self._percent_of_total_weight(
             self._is_pipe_hole(pipe) & self._did_not_issue(other_pipe)
         )
+
+    def average_ipc(self) -> float:
+        """Return the average number of instructions issued per sample."""
+        issued_pipes = sum(
+            self.samples[issue_column_name(pipe)]
+            & ~self.samples[stall_column_name(pipe)]
+            for pipe in PHYSICAL_PIPELINES
+        )
+        dual_issued_valu = (
+            self.samples[issue_column_name(Pipeline.VALU)]
+            & self.samples["dual_issue_valu"]
+        )
+        return self._weighted_average(issued_pipes + dual_issued_valu)
 
     def _is_latency(self) -> pd.Series:
         return self.samples["sample_class"] == SampleClass.LATENCY
