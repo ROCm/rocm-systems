@@ -1761,7 +1761,7 @@
         },
         {
           "name": "NetIB_RMA_MultiSeg_PostPath",
-          "description": "Post path at the default WR batch size (64): chains up to 34 WRs, ops wider than one 64-WR round with ops queued behind them, aggregated and unaggregated requests in any wait order, interleaved single/multi-segment puts and gets, zero-size ops, per-context batches, rejected ops that must not leak request slots or sequence ids, and 100 registration cycles (RCCL_TEST_RMA_REG_CYCLES)",
+          "description": "Post path at the default WR batch size (64): ops up to 34 WRs, ops wider than one round of 15 data WRs with ops queued behind them, aggregated and unaggregated requests in any wait order, interleaved single/multi-segment puts and gets, zero-size ops, per-context batches, rejected ops that must not leak request slots or sequence ids, and 100 registration cycles (RCCL_TEST_RMA_REG_CYCLES)",
           "test_filter": "RmaMultiSegmentPostMPITest.*:-RmaMultiSegmentPostMPITest.IPutSignalSendQueueOversubscribe"
         },
         {
@@ -1782,7 +1782,7 @@
         },
         {
           "name": "NetIB_RMA_MultiSeg_SendQueueOversubscribe",
-          "description": "Twice the RMA send queue's worth of 32-WR putSignals without test() on context 0: overflow is fatal for that context, so rejected posts must return no request, every accepted request must end in success or an error rather than hang, and context 1 must still deliver a multi-segment put",
+          "description": "Twice the RMA send queue's worth of full-round putSignals without test() on context 0: overflow is fatal for that context, so rejected posts must return no request, every accepted request must end in success or an error rather than hang, and context 1 must still deliver a multi-segment put",
           "test_filter": "RmaMultiSegmentPostMPITest.IPutSignalSendQueueOversubscribe",
           "env_variables": {
             "RCCL_MSEG_SQ_STRESS": "1"

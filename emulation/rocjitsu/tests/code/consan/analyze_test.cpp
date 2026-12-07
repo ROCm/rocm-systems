@@ -3040,7 +3040,7 @@ TEST_F(ConSanAnalysis, GroupFlatPremisesAndCoverageBelongToTheirSelectedEntry) {
 }
 
 #if defined(CONSAN_ANALYZER_FIXTURE)
-TEST_F(ConSanAnalysis, FreshCliDistinguishesAbsentExecutionsFromZeroObservationAnalysis) {
+TEST_F(ConSanAnalysis, FreshCliSeparatesResultsFromRequestedExitPolicies) {
   std::string pattern = (std::filesystem::temp_directory_path() / "consan-lds-cli-XXXXXX").string();
   std::vector<char> temporary(pattern.begin(), pattern.end());
   temporary.push_back(0);
@@ -3048,44 +3048,103 @@ TEST_F(ConSanAnalysis, FreshCliDistinguishesAbsentExecutionsFromZeroObservationA
   const std::filesystem::path directory = temporary.data();
   const std::filesystem::path capture_path = directory / "capture.bin";
   const std::filesystem::path output_path = directory / "analysis.json";
-  const auto execute = [&](std::string_view performed, bool covered) {
+  const auto execute = [&](std::string_view performed, bool covered, uint64_t observations,
+                           bool findings) {
     const FailureOr<std::vector<uint8_t>> encoded = encode();
     ASSERT_TRUE(encoded.succeeded()) << error_.message();
     std::ofstream file(capture_path, std::ios::binary);
     file.write(reinterpret_cast<const char *>(encoded.value().data()), encoded.value().size());
     file.close();
     ASSERT_TRUE(file);
-    const pid_t child = ::fork();
-    ASSERT_GE(child, 0);
-    if (child == 0) {
-      const int output = ::open(output_path.c_str(), O_CREAT | O_TRUNC | O_WRONLY, 0600);
-      if (output < 0 || ::dup2(output, STDOUT_FILENO) < 0 || ::chdir(directory.c_str()) != 0)
-        std::_Exit(90);
-      ::close(output);
-      ::execl(CONSAN_ANALYZER_FIXTURE, CONSAN_ANALYZER_FIXTURE, "capture.bin", nullptr);
-      std::_Exit(91);
-    }
-    int status = 0;
-    ASSERT_EQ(::waitpid(child, &status, 0), child);
-    ASSERT_TRUE(WIFEXITED(status));
-    EXPECT_EQ(WEXITSTATUS(status), 0);
-    std::ifstream output(output_path);
-    const std::string rendered{std::istreambuf_iterator<char>(output),
-                               std::istreambuf_iterator<char>()};
-    EXPECT_NE(rendered.find(std::string("\"lds_analysis\":\"") + std::string(performed) + "\""),
-              std::string::npos);
-    EXPECT_NE(rendered.find(std::string("\"provided_entry_coverage_complete\":") +
-                            (covered ? "true" : "false")),
-              std::string::npos);
-    if (covered)
-      EXPECT_NE(rendered.find("\"valid_observations\":0"), std::string::npos);
-    else
-      EXPECT_NE(rendered.find("\"executions\":[]"), std::string::npos);
+    std::string baseline;
+    for (const bool fail_on_findings : {false, true})
+      for (const bool require_complete : {false, true}) {
+        SCOPED_TRACE(fail_on_findings);
+        SCOPED_TRACE(require_complete);
+        std::vector<std::string> command = {CONSAN_ANALYZER_FIXTURE, "capture.bin"};
+        if (fail_on_findings)
+          command.emplace_back("--fail-on-findings");
+        if (require_complete)
+          command.emplace_back("--require-complete");
+        std::vector<char *> arguments;
+        for (std::string &argument : command)
+          arguments.push_back(argument.data());
+        arguments.push_back(nullptr);
+        const pid_t child = ::fork();
+        ASSERT_GE(child, 0);
+        if (child == 0) {
+          const int output = ::open(output_path.c_str(), O_CREAT | O_TRUNC | O_WRONLY, 0600);
+          if (output < 0 || ::dup2(output, STDOUT_FILENO) < 0 || ::chdir(directory.c_str()) != 0)
+            std::_Exit(90);
+          ::close(output);
+          ::execv(arguments.front(), arguments.data());
+          std::_Exit(91);
+        }
+        int status = 0;
+        ASSERT_EQ(::waitpid(child, &status, 0), child);
+        ASSERT_TRUE(WIFEXITED(status));
+        EXPECT_EQ(WEXITSTATUS(status),
+                  int((fail_on_findings && findings) || (require_complete && !covered)));
+        std::ifstream output(output_path);
+        const std::string rendered{std::istreambuf_iterator<char>(output),
+                                   std::istreambuf_iterator<char>()};
+        EXPECT_NE(rendered.find(std::string("\"lds_analysis\":\"") + std::string(performed) + "\""),
+                  std::string::npos);
+        EXPECT_NE(rendered.find(std::string("\"provided_entry_coverage_complete\":") +
+                                (covered ? "true" : "false")),
+                  std::string::npos);
+        EXPECT_NE(rendered.find(std::string("\"verdict\":\"") +
+                                (findings ? "findings" : "no_observed_findings") + "\""),
+                  std::string::npos);
+        if (performed == "performed")
+          EXPECT_NE(rendered.find("\"valid_observations\":" + std::to_string(observations)),
+                    std::string::npos);
+        else
+          EXPECT_NE(rendered.find("\"executions\":[]"), std::string::npos);
+        if (!fail_on_findings && !require_complete)
+          baseline = rendered;
+        else
+          EXPECT_EQ(rendered, baseline);
+      }
   };
   // An executed dispatch with no committed LDS observations still ran analysis.
-  execute("performed", true);
+  execute("performed", true, 0, false);
+  access(0, 0, 1);
+  access(1, 1, 1);
+  execute("performed", true, 2, true);
+  wire::write_u32(capture_.executions[0].report, row(0) + wire::kRowLoss, 1);
+  wire::write_u32(capture_.executions[0].report, row(0) + wire::kRowStatus, 7);
+  execute("performed", false, 2, true);
   capture_.executions.clear();
-  execute("not_performed", false);
+  append_execution();
+  wire::write_u32(capture_.executions[0].report, row(0) + wire::kRowLoss, 1);
+  wire::write_u32(capture_.executions[0].report, row(0) + wire::kRowStatus, 7);
+  execute("performed", false, 0, false);
+  capture_.executions.clear();
+  append_execution();
+  ImageEntryFacts native;
+  native.key = 192;
+  native.original_sgprs = 16;
+  native.original_vgprs = 8;
+  native.binding = {.name = "native_uncovered",
+                    .original_descriptor_offset = 192,
+                    .prepared_descriptor_offset = 864,
+                    .original_entry_offset = 96,
+                    .prepared_entry_offset = 640,
+                    .original_kernarg_bytes = 16,
+                    .kernarg_alignment = 8,
+                    .prepared_sgprs = 16,
+                    .prepared_vgprs = 8};
+  native.native_code = {{.original_offset = 96, .prepared_offset = 640, .bytes = 4}};
+  capture_.header.image.entries.push_back(native);
+  // Complete selected execution transport cannot close an owning inventory gap.
+  execute("performed", false, 0, false);
+  NoProbesNeededProof proof = {.instruction_count = 1, .code_bytes = 4};
+  proof.code_sha256[0] = 1;
+  capture_.header.image.entries.back().no_probes_needed = proof;
+  execute("performed", true, 0, false);
+  capture_.executions.clear();
+  execute("not_performed", false, 0, false);
   std::filesystem::remove_all(directory);
 }
 #endif
@@ -3141,6 +3200,112 @@ TEST_F(ConSanAnalysis, UnexecutedSelectedSiblingKeepsProvidedEntryCoverageIncomp
   EXPECT_TRUE(result.value().coverage_complete);
   EXPECT_FALSE(result.value().provided_entry_coverage_complete);
   ASSERT_EQ(result.value().executions.size(), 1u);
+}
+
+TEST_F(ConSanAnalysis, MixedLdsScopesReplayWithPerEntryOrderingAndRenderIdentity) {
+  access(0, 0, 1);
+  access(1, 1, 1);
+  barrier();
+
+  ImageEntryFacts sibling = test::multi_entry_header().image.entries[1];
+  Manifest &unsynchronized = *sibling.selected;
+  unsynchronized.target = capture_.header.image.target;
+  unsynchronized.sites[0].access = AccessKind::Write;
+  // Keep the sibling's prepared sites clear of the first entry's barrier probe.
+  for (SiteFacts &site : unsynchronized.sites) {
+    site.prepared_guest_offset += 128;
+    site.probe_offset += 128;
+  }
+  capture_.header.image.entries.push_back(std::move(sibling));
+  capture_.header.image.selection_profile = image_selection_profile_digest(capture_.header.image);
+  ASSERT_FALSE(selected_scope(capture_.header.image));
+  const Manifest *second = selected_manifest(capture_.header.image, 192);
+  ASSERT_NE(second, nullptr);
+  CapturedExecution execution = test::execution(*second, 2, 2);
+  const FailureOr<LaunchLayout> layout =
+      plan_launch(*second, execution.dimensions, execution.group_bytes, 0);
+  ASSERT_TRUE(layout.succeeded());
+  ASSERT_EQ(layout.value().wave_count, 2u);
+  // Each execution uses its own scope-dependent row layout.
+  EXPECT_LT(layout.value().row_stride, stride_);
+  stride_ = layout.value().row_stride;
+  for (uint32_t wave = 0; wave < layout.value().wave_count; ++wave)
+    wire::write_u32(execution.report, row(wave) + wire::kRowStatus,
+                    wire::kRowEntered | wire::kRowExited);
+  capture_.executions.push_back(std::move(execution));
+  access(0, 0, 1, 0, 1, 0, 1);
+  access(1, 1, 1, 0, 1, 0, 1);
+
+  // Encode directly: the single-scope fixture helper refreshes a homogeneous digest.
+  util::StringDiagnostic error;
+  CaptureEncoder encoder;
+  FailureOr<std::vector<uint8_t>> bytes = encoder.start(capture_.header, error.emitter());
+  ASSERT_TRUE(bytes.succeeded()) << error.message();
+  for (const CapturedExecution &captured : capture_.executions) {
+    const FailureOr<std::vector<uint8_t>> frame = encoder.append(captured, error.emitter());
+    ASSERT_TRUE(frame.succeeded()) << error.message();
+    bytes.value().insert(bytes.value().end(), frame.value().begin(), frame.value().end());
+  }
+  const FailureOr<std::vector<uint8_t>> end = encoder.finish(error.emitter());
+  ASSERT_TRUE(end.succeeded()) << error.message();
+  bytes.value().insert(bytes.value().end(), end.value().begin(), end.value().end());
+  const FailureOr<Capture> decoded = decode_capture(bytes.value(), error.emitter());
+  ASSERT_TRUE(decoded.succeeded()) << error.message();
+  EXPECT_EQ(decoded.value().header, capture_.header);
+  ASSERT_EQ(decoded.value().executions.size(), capture_.executions.size());
+  for (size_t index = 0; index < capture_.executions.size(); ++index) {
+    const CapturedExecution &before = capture_.executions[index];
+    const CapturedExecution &after = decoded.value().executions[index];
+    EXPECT_EQ(after.serial, before.serial);
+    EXPECT_EQ(after.entry_key, before.entry_key);
+    EXPECT_EQ(after.context, before.context);
+    EXPECT_EQ(after.arguments, before.arguments);
+    EXPECT_EQ(after.report, before.report);
+  }
+  const Manifest *barrier_facts = selected_manifest(decoded.value().header.image, 128);
+  const Manifest *no_sync_facts = selected_manifest(decoded.value().header.image, 192);
+  ASSERT_NE(barrier_facts, nullptr);
+  ASSERT_NE(no_sync_facts, nullptr);
+  EXPECT_EQ(barrier_facts->scope, ScopeKind::NativeLdsWorkgroupBarrier);
+  EXPECT_EQ(no_sync_facts->scope, ScopeKind::NativeLdsNoSynchronization);
+  EXPECT_FALSE(selected_scope(decoded.value().header.image));
+
+  const FailureOr<LdsRaceResult> result = analyze_capture(decoded.value(), {}, error.emitter());
+  ASSERT_TRUE(result.succeeded()) << error.message();
+  EXPECT_FALSE(result.value().scope);
+  EXPECT_TRUE(result.value().coverage_complete);
+  EXPECT_TRUE(result.value().provided_entry_coverage_complete);
+  EXPECT_EQ(result.value().ordered_pairs, 1u);
+  EXPECT_EQ(result.value().cross_wave_pairs, 1u);
+  EXPECT_EQ(result.value().ordering_unresolved_pairs, 0u);
+  ASSERT_EQ(result.value().executions.size(), 2u);
+  const LdsRaceExecutionResult &ordered = result.value().executions[0];
+  EXPECT_EQ(ordered.entry_key, 128u);
+  EXPECT_EQ(ordered.valid_observations, 2u);
+  EXPECT_EQ(ordered.ordered_pairs, 1u);
+  EXPECT_EQ(ordered.cross_wave_pairs, 0u);
+  EXPECT_EQ(ordered.required_barrier_waves, 2u);
+  EXPECT_EQ(ordered.completed_barrier_waves, 2u);
+  EXPECT_TRUE(ordered.issues.empty());
+  ASSERT_EQ(ordered.ordered_examples.size(), 1u);
+  EXPECT_EQ(ordered.ordered_examples.front().ordering, LdsRaceOrdering::Ordered);
+  const LdsRaceExecutionResult &racy = result.value().executions[1];
+  EXPECT_EQ(racy.entry_key, 192u);
+  EXPECT_EQ(racy.valid_observations, 2u);
+  EXPECT_EQ(racy.ordered_pairs, 0u);
+  EXPECT_EQ(racy.cross_wave_pairs, 1u);
+  EXPECT_EQ(racy.required_barrier_waves, 0u);
+  EXPECT_EQ(racy.completed_barrier_waves, 0u);
+  EXPECT_TRUE(racy.issues.empty());
+  ASSERT_EQ(racy.cross_wave_examples.size(), 1u);
+  EXPECT_EQ(racy.cross_wave_examples.front().ordering, LdsRaceOrdering::Unordered);
+  const std::string rendered = render_lds_race_analysis(result.value());
+  EXPECT_NE(rendered.find("\"scope\":\"native_lds_single_range_mixed_scopes\""), std::string::npos);
+  EXPECT_NE(rendered.find("\"verdict\":\"findings\""), std::string::npos);
+  EXPECT_NE(rendered.find("\"serial\":1,\"entry_key\":128,\"entry\":\"synthetic_codec_fixture\""),
+            std::string::npos);
+  EXPECT_NE(rendered.find("\"serial\":2,\"entry_key\":192,\"entry\":\"second_codec_fixture\""),
+            std::string::npos);
 }
 
 TEST_F(ConSanAnalysis, SameImageEntriesUseTheirOwnFactsAndRepeatAttribution) {

@@ -211,17 +211,20 @@ TEST_F(RmaMultiSegmentMPITest, IPutSignalMultiSegment)
     ASSERT_EQ(ncclSuccess, RegMr(sigBuf, kSignalSize, &sigMh));
 
     Barrier();
+    bool ok = true;
     if (worldRank_ == 0)
     {
         void* req = nullptr;
-        ASSERT_EQ(ncclSuccess,
-                  rma_->iputSignal(rmaCtx_, 0,
-                                   /*srcOff=*/0, sendMh, kSize,
-                                   /*dstOff=*/0, recvMh, /*peerRank=*/1,
-                                   /*signalOff=*/0, sigMh, /*signalValue=*/0,
-                                   NCCL_NET_SIGNAL_OP_INC, /*isStrongSignal=*/false, ncclRmaOptFlagsDefault, &req));
-        ASSERT_TRUE(PollUntilDone(req));
+        const ncclResult_t r =
+            rma_->iputSignal(rmaCtx_, 0,
+                             /*srcOff=*/0, sendMh, kSize,
+                             /*dstOff=*/0, recvMh, /*peerRank=*/1,
+                             /*signalOff=*/0, sigMh, /*signalValue=*/0,
+                             NCCL_NET_SIGNAL_OP_INC, /*isStrongSignal=*/false, ncclRmaOptFlagsDefault, &req);
+        EXPECT_EQ(ncclSuccess, r) << "iputSignal post failed";
+        ok = r == ncclSuccess && PollUntilDone(req);
     }
+    ASSERT_TRUE(MPIHelpers::allRanksTrue(ok)) << "iputSignal failed on at least one rank";
     Barrier();
 
     if (worldRank_ == 1)
@@ -287,19 +290,21 @@ TEST_F(RmaMultiSegmentMPITest, IPutSignalInLaterSegment)
         {seg - 8,      NCCL_NET_SIGNAL_OP_ADD, 5, 5},
         {seg,          NCCL_NET_SIGNAL_OP_ADD, 7, 7},
     };
+    bool ok = true;
     if (worldRank_ == 0)
     {
         for (const auto& c : cases)
         {
             void* req = nullptr;
-            ASSERT_EQ(ncclSuccess,
-                      rma_->iputSignal(rmaCtx_, 0, 0, sendMh, kSize, 0, recvMh, 1,
-                                       c.off, sigMh, c.value, c.op,
-                                       /*isStrongSignal=*/false, ncclRmaOptFlagsDefault, &req))
-                << "signal at offset " << c.off;
-            ASSERT_TRUE(PollUntilDone(req));
+            const ncclResult_t r = rma_->iputSignal(rmaCtx_, 0, 0, sendMh, kSize, 0, recvMh, 1,
+                                                    c.off, sigMh, c.value, c.op,
+                                                    /*isStrongSignal=*/false, ncclRmaOptFlagsDefault, &req);
+            EXPECT_EQ(ncclSuccess, r) << "signal at offset " << c.off;
+            ok = r == ncclSuccess && PollUntilDone(req);
+            if (!ok) break;
         }
     }
+    ASSERT_TRUE(MPIHelpers::allRanksTrue(ok)) << "iputSignal failed on at least one rank";
     Barrier();
 
     if (worldRank_ == 1)
@@ -686,8 +691,10 @@ protected:
 
     static constexpr uint8_t kSentinel       = 0xD3;
     static constexpr int     kIbRequestSlots = RCCL_RMA_MAX_REQUESTS;
-    // Send-queue depth of an RMA queue pair.
-    static constexpr int     kSendQueueWrs   = RCCL_RMA_SEND_QP_WRS;
+    // Send-queue depth of an RMA queue pair: the plugin's 2 * NET_IB_MAX_REQUESTS.
+    static constexpr int     kSendQueueWrs   = 2 * RCCL_RMA_MAX_REQUESTS;
+    // Data WRs of the longest chain that posts as one round; a wider op queues and posts round by round.
+    static constexpr int     kRoundDataWrs   = RCCL_RMA_MAX_DATA_WRS;
 
     int numContexts_ = 1;
     int GetNumContexts() const override { return numContexts_; }
@@ -984,7 +991,8 @@ protected:
 };
 
 // Chains up to NCCL_RMA_IB_WR_BATCHSIZE WRs go through the batch; longer ones
-// drain it and post directly. Both sides of that limit must land intact.
+// drain it and post directly, and past one round they post round by round.
+// Both sides of those limits must land intact.
 TEST_F(RmaMultiSegmentPostMPITest, ChainsAroundWrBatchSizeLandIntact)
 {
     if (!SetUpFixture(/*minProcesses=*/2)) return;
@@ -997,7 +1005,8 @@ TEST_F(RmaMultiSegmentPostMPITest, ChainsAroundWrBatchSizeLandIntact)
         for (OpKind kind : {OpKind::Put, OpKind::PutSignal})
         {
             const int signalWrs = kind == OpKind::PutSignal ? 1 : 0;
-            for (int total : {1, 2, batch - 1, batch, batch + 1, maxWrs, maxWrs + 1})
+            for (int total : {1, 2, batch - 1, batch, batch + 1, kRoundDataWrs, kRoundDataWrs + 1, kRoundDataWrs + 2,
+                              maxWrs, maxWrs + 1})
             {
                 const int dataWrs = total - signalWrs;
                 if (dataWrs < 1 || dataWrs > maxWrs) continue;
@@ -1007,7 +1016,7 @@ TEST_F(RmaMultiSegmentPostMPITest, ChainsAroundWrBatchSizeLandIntact)
                 ASSERT_EQ(chains.size(), 1u);
                 RunAndVerify({MakeOp(kind, srcMh_, dstMh_, chains[0], 0, aggregate)}, {0},
                              {IntoDst(chains)}, static_cast<uint64_t>(signalWrs));
-                if (HasFailure()) return;
+                if (AnyRankFailed(HasFailure())) return;
             }
         }
     }
@@ -1037,7 +1046,7 @@ TEST_F(RmaMultiSegmentPostMPITest, QueuedRequestsCompleteInAnyWaitOrder)
             SCOPED_TRACE(::testing::Message() << "aggregate=" << aggregate << " order=" << int(order));
             RunAndVerify(ops, WaitOrderFor(ops.size(), order), {IntoDst(chains)}, signals,
                          /*flushAfter=*/1);
-            if (HasFailure()) return;
+            if (AnyRankFailed(HasFailure())) return;
         }
     }
 }
@@ -1088,7 +1097,7 @@ TEST_F(RmaMultiSegmentPostMPITest, InterleavedSingleAndMultiSegmentOps)
             {getBuf->ptr, getBuf->totalSize, {GetRegion(gets[0]), GetRegion(gets[1])}, SeedOf(SendPeer())},
         };
         RunAndVerify(ops, WaitOrderFor(ops.size(), WaitOrder::Shuffled), expects, /*signals=*/2);
-        if (HasFailure()) return;
+        if (AnyRankFailed(HasFailure())) return;
     }
 }
 
@@ -1134,7 +1143,7 @@ TEST_F(RmaMultiSegmentPostMPITest, OpsWiderThanOneRoundLandIntact)
         };
         RunAndVerify(ops, WaitOrderFor(ops.size(), WaitOrder::Reversed), expects,
                      /*signals=*/wide == OpKind::PutSignal ? 1u : 0u);
-        if (HasFailure()) return;
+        if (AnyRankFailed(HasFailure())) return;
     }
 }
 
@@ -1179,7 +1188,7 @@ TEST_F(RmaMultiSegmentPostMPITest, ZeroSizeOpsCompleteWithQueuedPredecessor)
         ExpectRegions(IntoDst(chains));
         EXPECT_EQ(ReadSignal(sig_), 1u) << "signal-only put from rank " << RecvPeer();
         Barrier();
-        if (HasFailure()) return;
+        if (AnyRankFailed(HasFailure())) return;
     }
 }
 
@@ -1314,7 +1323,7 @@ TEST_F(RmaMultiSegmentPostMPITest, RejectedOpsLeaveNoSlotOrSequenceGap)
         Barrier();
         ExpectRegions(IntoDst(chains));
         Barrier();
-        if (HasFailure()) return;
+        if (AnyRankFailed(HasFailure())) return;
     }
 }
 
@@ -1351,45 +1360,50 @@ TEST_F(RmaMultiSegmentPostMPITest, RegistrationChurnKeepsTransfersIntact)
                      {{l.dst->ptr, l.dst->totalSize, {PutRegion(c)}, SeedOf(RecvPeer())}}, 0);
         EXPECT_EQ(ncclSuccess, DeregMr(srcMh));
         EXPECT_EQ(ncclSuccess, DeregMr(dstMh));
-        if (HasFailure()) return;
+        if (AnyRankFailed(HasFailure())) return;
     }
 }
 
 // Only a chain's last WR is signaled, so its WRs hold send-queue slots until a
-// test() polls the CQ. Max-length putSignals filling the queue must all land.
+// test() polls the CQ. Full-round putSignals filling the queue must all land.
 TEST_F(RmaMultiSegmentPostMPITest, IPutSignalFillsSendQueueWithoutTest)
 {
     if (!SetUpFixture(/*minProcesses=*/2)) return;
     RMA_MSEG_PREPARE_OR_SKIP(PrepareWindows());
 
-    const int maxWrs = 2 * src_->nSegments - 1;
-    const std::vector<Chain> chains = PlanChains(*src_, {maxWrs});
+    // A wider op would queue behind its own first round and never fill the queue.
+    const std::vector<Chain> chains = PlanChains(*src_, {kRoundDataWrs});
     ASSERT_EQ(chains.size(), 1u);
     // Without test() each putSignal also holds one of the comm's request slots.
-    const int inflight = std::min(kSendQueueWrs / (maxWrs + 1), kIbRequestSlots);
+    const int inflight = std::min(kSendQueueWrs / (kRoundDataWrs + 1), kIbRequestSlots);
     const std::vector<Op> ops(inflight, MakeOp(OpKind::PutSignal, srcMh_, dstMh_, chains[0], 0, false));
     RunAndVerify(ops, WaitOrderFor(ops.size(), WaitOrder::Reversed), {IntoDst(chains)},
                  static_cast<uint64_t>(inflight));
 }
 
-// The proxies keep RCCL_RMA_MAX_INFLIGHT_REQUESTS per peer: that many worst-case putSignals without test() all land.
+// The proxies keep RCCL_RMA_MAX_INFLIGHT_REQUESTS per peer: that many putSignals without test() all land, as full
+// rounds that fill the send queue and as wider ops that queue round by round.
 TEST_F(RmaMultiSegmentPostMPITest, IPutSignalAtProxyInflightCapFitsSendQueue)
 {
     if (!SetUpFixture(/*minProcesses=*/2)) return;
     RMA_MSEG_PREPARE_OR_SKIP(PrepareWindows());
 
     const int maxWrs = 2 * src_->nSegments - 1;
-    const std::vector<Chain> chains = PlanChains(*src_, {maxWrs});
-    ASSERT_EQ(chains.size(), 1u);
+    ASSERT_GT(maxWrs, kRoundDataWrs) << "the wide window must hold an op wider than one round";
     const int inflight = RCCL_RMA_MAX_INFLIGHT_REQUESTS;
     ASSERT_LE(inflight * RCCL_RMA_MAX_SIGNAL_WRS, kSendQueueWrs) << "the proxy cap must fit the send queue";
-    for (bool aggregate : {false, true})
+    for (int dataWrs : {kRoundDataWrs, maxWrs})
     {
-        SCOPED_TRACE(::testing::Message() << "aggregate=" << aggregate);
-        const std::vector<Op> ops(inflight, MakeOp(OpKind::PutSignal, srcMh_, dstMh_, chains[0], 0, aggregate));
-        RunAndVerify(ops, WaitOrderFor(ops.size(), WaitOrder::Reversed), {IntoDst(chains)},
-                     static_cast<uint64_t>(inflight));
-        if (HasFailure()) return;
+        const std::vector<Chain> chains = PlanChains(*src_, {dataWrs});
+        ASSERT_EQ(chains.size(), 1u);
+        for (bool aggregate : {false, true})
+        {
+            SCOPED_TRACE(::testing::Message() << "dataWrs=" << dataWrs << " aggregate=" << aggregate);
+            const std::vector<Op> ops(inflight, MakeOp(OpKind::PutSignal, srcMh_, dstMh_, chains[0], 0, aggregate));
+            RunAndVerify(ops, WaitOrderFor(ops.size(), WaitOrder::Reversed), {IntoDst(chains)},
+                         static_cast<uint64_t>(inflight));
+            if (AnyRankFailed(HasFailure())) return;
+        }
     }
 }
 
@@ -1406,15 +1420,15 @@ TEST_F(RmaMultiSegmentPostMPITest, IPutSignalSendQueueOversubscribe)
     RMA_MSEG_PREPARE_OR_SKIP(PrepareWindows());
 
     constexpr int kWaitMs = 15000;
-    const int maxWrs = 2 * src_->nSegments - 1;
-    const std::vector<Chain> chains = PlanChains(*src_, {maxWrs});
+    // Full rounds: a wider op would queue and not flood.
+    const std::vector<Chain> chains = PlanChains(*src_, {kRoundDataWrs});
     ASSERT_EQ(chains.size(), 1u);
     const Op op = MakeOp(OpKind::PutSignal, srcMh_, dstMh_, chains[0], 0, false);
     Barrier();
 
     int rejected = 0, failed = 0;
     std::vector<void*> reqs;
-    for (int i = 0; i < 2 * kSendQueueWrs / (maxWrs + 1); i++)
+    for (int i = 0; i < 2 * kSendQueueWrs / (kRoundDataWrs + 1); i++)
     {
         void* req = nullptr;
         if (Post(op, &req) == ncclSuccess)
@@ -1490,7 +1504,7 @@ TEST_F(RmaMultiSegmentPostMPITest, AllPairsPutAndGetLandInOwnSlots)
             intoGet.regions.push_back(got);
         }
         RunAndVerify(ops, WaitOrderFor(ops.size(), WaitOrder::Shuffled), {intoDst, intoGet}, 0);
-        if (HasFailure()) return;
+        if (AnyRankFailed(HasFailure())) return;
     }
 }
 

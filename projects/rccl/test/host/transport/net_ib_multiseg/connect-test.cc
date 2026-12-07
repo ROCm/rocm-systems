@@ -157,8 +157,8 @@ TEST_F(NetIbMsegConnectMultiSegMicrotest, Connect_GinCommKeepsTheLegacyFifo) {
   EXPECT_EQ(IbMsegCloseSend(comm), ncclSuccess);
 }
 
-// Only GIN/RMA connects pass nQpsPerDev, and those QPs get the deeper RMA send queue.
-TEST_F(NetIbMsegConnectMultiSegMicrotest, Connect_NQpsPerDevMarksRmaAndSizesSendQueue) {
+// Only GIN/RMA connects pass nQpsPerDev. Their QPs keep the base send queue: RMA rounds are sized to fit it.
+TEST_F(NetIbMsegConnectMultiSegMicrotest, Connect_NQpsPerDevMarksRmaAndKeepsBaseSendQueue) {
   auto baseCreate = g_ibvCreateQp;
   std::vector<uint32_t> depths;
   ScopedHook create(g_ibvCreateQp, [&](ibv_qp** out, ibv_pd* pd, ibv_qp_init_attr* attr) {
@@ -177,8 +177,7 @@ TEST_F(NetIbMsegConnectMultiSegMicrotest, Connect_NQpsPerDevMarksRmaAndSizesSend
     ASSERT_NE(comm, nullptr);
     EXPECT_EQ(comm->base.isRma, nQpsPerDev > 0);
     ASSERT_FALSE(depths.empty());
-    const uint32_t expected = nQpsPerDev > 0 ? RCCL_RMA_SEND_QP_WRS : 2 * NET_IB_MAX_REQUESTS;
-    for (uint32_t depth : depths) EXPECT_EQ(depth, expected);
+    for (uint32_t depth : depths) EXPECT_EQ(depth, 2u * NET_IB_MAX_REQUESTS);
 
     EXPECT_EQ(IbMsegCloseSend(comm), ncclSuccess);
   }
@@ -364,9 +363,8 @@ TEST_F(NetIbMsegConnectMultiSegMicrotest, ConnectAndAccept_PeerWithTheOtherSetti
   }
 }
 
-// Branch: with multi-segment on (rcclMultiSegOn) a GIN/RMA comm's sender QP holds a full chain per in-flight
-// request; NET comms and multi-segment off keep the base.
-TEST_F(NetIbMsegConnectMicrotest, SenderQps_MultiSegmentRegisterSetsSendQueueDepth) {
+// The sender QP keeps the base depth for NET and GIN/RMA comms, with multi-segment (rcclMultiSegOn) on or off.
+TEST_F(NetIbMsegConnectMicrotest, SenderQps_KeepBaseSendQueueDepthWithMultiSegmentRegister) {
   ConfigureSingleDevice();
   InstallSingleDeviceResourceFakes();
   auto baseCreate = g_ibvCreateQp;
@@ -387,7 +385,7 @@ TEST_F(NetIbMsegConnectMicrotest, SenderQps_MultiSegmentRegisterSetsSendQueueDep
       comm.devs[0].base.cq = &cq_;
       comm.devs[0].base.gidInfo = IbMsegDevs[0].gidInfo;
       IbMsegConnectionMetadata local{};
-      const int expected = multiSeg && isRma ? RCCL_RMA_SEND_QP_WRS : 2 * NET_IB_MAX_REQUESTS;
+      const int expected = 2 * NET_IB_MAX_REQUESTS;
 
       ASSERT_EQ(IbMsegSenderQpsCreate(&comm, &local), ncclSuccess);
       ASSERT_FALSE(depths.empty());

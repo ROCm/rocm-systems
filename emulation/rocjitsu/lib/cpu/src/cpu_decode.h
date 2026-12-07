@@ -6,7 +6,7 @@
 
 #include <stdint.h>
 
-namespace rocjitsu::arith {
+namespace rocjitsu::cpu {
 
 // Snapshot of CPUID and XCR0 for deterministic OS-state/feature decoder tests.
 struct CpuState {
@@ -18,4 +18,4 @@ struct CpuState {
 // queries.
 uint64_t decode_cpu(const CpuState &s);
 
-} // namespace rocjitsu::arith
+} // namespace rocjitsu::cpu

@@ -100,6 +100,16 @@ CHECK_NO_ILLEGAL(rdna4_to_cdna4)
 
 #undef CHECK_NO_ILLEGAL
 
+TEST(LegalizationTable, L2WritebackAndL1InvalidateAreNotInterchangeable) {
+  const auto *wb = lookup(kLegalization_cdna2_to_rdna3, /*enc=*/448, /*op=*/40); // buffer_wbl2
+  ASSERT_NE(wb, nullptr);
+  EXPECT_EQ(wb->action, Action::Expand);
+
+  const auto *inv = lookup(kLegalization_rdna3_to_cdna4, /*enc=*/448, /*op=*/44); // buffer_gl1_inv
+  ASSERT_NE(inv, nullptr);
+  EXPECT_EQ(inv->action, Action::Expand);
+}
+
 // Cross-ISA legalization of the literal FMA-K / MAD-K family. The fieldless
 // OPR_SIMM32 literal participates in the operand signature with its size
 // canonicalized to the 32-bit encoding word, so identical literal FMAs match

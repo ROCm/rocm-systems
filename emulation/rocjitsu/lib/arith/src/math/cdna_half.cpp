@@ -24,8 +24,8 @@ int inherited_half_math(Call call, uint64_t flags, Mask exec_mask, uint64_t mode
       return error;
     }
   }
-  if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||
-      semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+  if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+      semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   if constexpr (AllowSdwa) {
@@ -48,13 +48,13 @@ int gfx950_half_math(Call call, uint64_t flags, Mask exec_mask, uint64_t mode, u
       flags, exec_mask, mode, d, [&](uint64_t core_mode) {
         uint64_t call_flags = flags;
         if (active_omod) {
-          if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+          if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
             if (int error = call(call_flags, 0, core_mode, nullptr, nullptr, nullptr)) {
               return error;
             }
             return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
           }
-          if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE) {
+          if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT) {
             call_flags = (flags & ~RJ_ARITH_SEMANTICS_MASK) | RJ_ARITH_SEMANTICS_LOOSE;
           }
         }

@@ -169,7 +169,7 @@ protected:
   void acquire_wait_counters(Wavefront &wf, const WaitCounterTokens &counters);
   void release_wait_counters(Wavefront &wf, const WaitCounterTokens &counters);
   bool cancel_wait_check_issue(const PipelineEntry &entry);
-  VmAccessOutcome complete_entry(PipelineEntry entry, std::unique_ptr<Instruction> &inst);
+  VmAccessOutcome complete_entry(const PipelineEntry &entry, std::unique_ptr<Instruction> &inst);
   void begin_statistics(Instruction *inst, const Wavefront &wf);
   void finish_statistics(Instruction *inst, MemoryPipelineStatistics::Terminal terminal);
 

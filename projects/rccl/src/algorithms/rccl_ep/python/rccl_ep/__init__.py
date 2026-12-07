@@ -271,9 +271,10 @@ class ElasticBuffer:
         t = t.cpu()
         raw = bytes(bytearray(t.tolist()))
 
+        # The window, its views and the devComm live on this device (see _check_device).
+        self._device = torch.cuda.current_device()
         self._h = lib.ep_create(self.rank_idx, self.num_ranks, raw,
-                                num_max_tokens_per_rank, hidden,
-                                torch.cuda.current_device())
+                                num_max_tokens_per_rank, hidden, self._device)
         if not self._h:
             raise RuntimeError("ep_create failed")
 
@@ -303,6 +304,7 @@ class ElasticBuffer:
         # Before the first dispatch the handle is unconfigured, so the C side
         # returns -1 without launching anything. Swallowing that would let the
         # caller believe the ranks had rendezvoused.
+        self._check_device()
         if _lib().ep_barrier(self._h, torch.cuda.current_stream().cuda_stream) != 0:
             raise RuntimeError("ep_barrier failed")
 
@@ -312,6 +314,18 @@ class ElasticBuffer:
             self._h = None
 
     # ---- internals -------------------------------------------------------
+    def _check_device(self):
+        """RuntimeError unless the current device is the one this buffer was built on.
+
+        The window, its peer views and the devComm live on that device, and the data path
+        launches on the current device's stream, so from another device it would run against
+        another GPU's window. Checked first, it also makes the input checks' current device the
+        buffer's own."""
+        cur = torch.cuda.current_device()
+        if cur != self._device:
+            raise RuntimeError(f"this buffer was built on cuda:{self._device}, but the current device "
+                               f"is cuda:{cur}; call torch.cuda.set_device({self._device}) first")
+
     def _check_tokens(self, x, x_sf, topk_idx, topk_weights):
         """Check a dispatch's inputs before anything is allocated or launched; ValueError if not.
 
@@ -404,6 +418,7 @@ class ElasticBuffer:
                  cumulative_local_expert_recv_stats=None,
                  previous_event=None, **kwargs):
         lib = _lib()
+        self._check_device()
         use_fp8 = isinstance(x, tuple)
         x, x_sf = x if use_fp8 else (x, None)
         if use_fp8 and x_sf is None:
@@ -617,6 +632,7 @@ class ElasticBuffer:
     def combine(self, x, handle, topk_weights=None, bias=None,
                 num_sms=0, num_qps=0, async_with_compute_stream=0,
                 allocate_on_comm_stream=0, previous_event=None, **kwargs):
+        self._check_device()
         if handle is None:
             raise ValueError("combine requires the handle returned by dispatch")
         # The plan addresses the window by its expert-to-rank map and top-k width, so a window
