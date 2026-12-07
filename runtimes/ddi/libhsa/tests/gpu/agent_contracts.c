@@ -6,6 +6,7 @@
 #include <hsa/hsa_ext_image.h>
 #include <hsa/hsa_ven_amd_loader.h>
 #include <hsa/hsa_ven_amd_pc_sampling.h>
+#include <stdatomic.h>
 
 /* This tools entry point is declared by the C++ header hsa_api_trace.h. */
 extern hsa_status_t hsa_amd_enable_high_precision_timestamps(void);
@@ -180,7 +181,19 @@ static void spm_arguments(void) {
   REQUIRE(timeout == 3 && copied == 5 && loss);
 }
 
+static atomic_uint shutdowns;
+
+static hsa_status_t system_event(const hsa_amd_event_t *event, void *data) {
+  REQUIRE(event && data == &shutdowns);
+  if (event->event_type != HSA_AMD_SYSTEM_SHUTDOWN_EVENT)
+    return HSA_STATUS_ERROR;
+  atomic_fetch_add(&shutdowns, 1);
+  return HSA_STATUS_SUCCESS;
+}
+
 int main(void) {
+  EXPECT(hsa_amd_register_system_event_handler(system_event, &shutdowns),
+         HSA_STATUS_ERROR_NOT_INITIALIZED);
   start();
   controls();
   clocks();
@@ -188,6 +201,19 @@ int main(void) {
   sampling_table();
   image_table();
   spm_arguments();
+
+  /* Only the last reference retires the callback. Registration belongs to
+     that session and must not survive reinitialization. */
+  EXPECT(hsa_amd_register_system_event_handler(NULL, NULL),
+         HSA_STATUS_ERROR_INVALID_ARGUMENT);
+  CHECK(hsa_amd_register_system_event_handler(system_event, &shutdowns));
+  CHECK(hsa_init());
   CHECK(hsa_shut_down());
+  REQUIRE(atomic_load(&shutdowns) == 0);
+  CHECK(hsa_shut_down());
+  REQUIRE(atomic_load(&shutdowns) == 1);
+  CHECK(hsa_init());
+  CHECK(hsa_shut_down());
+  REQUIRE(atomic_load(&shutdowns) == 1);
   return 0;
 }
