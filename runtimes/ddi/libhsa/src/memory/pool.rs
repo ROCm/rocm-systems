@@ -75,20 +75,47 @@ pub(super) fn effective_global_flags(pool_flags: u32, uncached: bool, pcie: bool
     }
 }
 
+/// Returns the owner and backing used by both public access queries.
+pub(crate) fn pool_identity(
+    runtime: &HsaSession,
+    pool: HsaMemoryPool,
+) -> Option<(HsaAgent, PoolStorage)> {
+    if let Some((index, _)) = runtime.agents.decode_cpu_pool(pool) {
+        return Some((
+            HsaAgent {
+                handle: CPU_AGENT + index as u64,
+            },
+            PoolStorage::System,
+        ));
+    }
+    let (index, kind) = runtime.agents.decode_gpu_pool(pool)?;
+    let owner = HsaAgent {
+        handle: GPU_AGENT_BASE + index as u64,
+    };
+    let storage = match kind {
+        GpuPoolKind::Group => PoolStorage::Group,
+        GpuPoolKind::Fine => PoolStorage::LocalFine,
+        GpuPoolKind::Coarse | GpuPoolKind::ExtendedFine => PoolStorage::LocalCoarse,
+    };
+    Some((owner, storage))
+}
+
 /// Returns the agent that owns a memory pool handle.
 pub(crate) fn pool_owner(runtime: &HsaSession, pool: HsaMemoryPool) -> Option<HsaAgent> {
-    if let Some((index, _)) = runtime.agents.decode_cpu_pool(pool) {
-        Some(HsaAgent {
-            handle: CPU_AGENT + index as u64,
-        })
-    } else {
-        runtime
-            .agents
-            .decode_gpu_pool(pool)
-            .map(|(index, _)| HsaAgent {
-                handle: GPU_AGENT_BASE + index as u64,
-            })
-    }
+    pool_identity(runtime, pool).map(|(owner, _)| owner)
+}
+
+/// A pool is accessible by all if no exposed agent reports `NEVER_ALLOWED`.
+/// This includes agents that need an explicit grant before use.
+fn accessible_by_all(runtime: &HsaSession, pool: HsaMemoryPool) -> bool {
+    let Some((owner, storage)) = pool_identity(runtime, pool) else {
+        return false;
+    };
+    let cpus = (0..runtime.agents.cpus.len()).map(|index| CPU_AGENT + index as u64);
+    let gpus = (0..runtime.agents.gpus.len()).map(|index| GPU_AGENT_BASE + index as u64);
+    cpus.chain(gpus).all(|handle| {
+        agent_pool_relationship(runtime, HsaAgent { handle }, owner, storage).0 != POOL_ACCESS_NEVER
+    })
 }
 
 /// Returns the global flags advertised by a memory pool.
@@ -443,18 +470,61 @@ pub(crate) fn agent_regions(
     Ok(regions)
 }
 
+/// Regions and pools share handles but expose different allocation limits.
+#[derive(Clone, Copy)]
+pub(crate) enum AllocationApi {
+    /// Core HSA limits apply to one region at a time.
+    Region,
+    /// AMD pools advertise aggregate allocation limits.
+    Pool,
+}
+
+impl AllocationApi {
+    /// Reports a bad handle in the caller’s namespace.
+    pub(super) const fn invalid_handle(self) -> Status {
+        match self {
+            Self::Region => INVALID_REGION,
+            Self::Pool => INVALID_MEMORY_POOL,
+        }
+    }
+
+    /// Bounds a whole-page host request by its region or by the aggregate bank limit.
+    pub(super) const fn system_maximum(
+        self,
+        region: usize,
+        aggregate: usize,
+        page: usize,
+    ) -> usize {
+        match self {
+            Self::Region => region & !(page - 1),
+            Self::Pool => aggregate,
+        }
+    }
+
+    /// Returns the applicable local memory or per-workgroup dispatch limit.
+    pub(super) const fn gpu_maximum(self, kind: GpuPoolKind, bytes: usize, page: usize) -> usize {
+        match (self, kind) {
+            // Core HSA describes the dispatch's per-workgroup LDS limit.
+            // Neither allocation API accepts runtime requests for group storage.
+            (Self::Region, GpuPoolKind::Group) => bytes,
+            (Self::Pool, GpuPoolKind::Group) => 0,
+            _ => bytes & !(page - 1),
+        }
+    }
+}
+
 /// Writes a requested pool attribute to the caller’s output.
 pub(crate) unsafe fn memory_pool_get_info(
     runtime: &HsaSession,
     pool: HsaMemoryPool,
     attribute: u32,
     value: *mut c_void,
-    invalid_pool: Status,
+    api: AllocationApi,
 ) -> Status {
     let cpu_pool = runtime.agents.decode_cpu_pool(pool);
     let gpu_pool = runtime.agents.decode_gpu_pool(pool);
     if cpu_pool.is_none() && gpu_pool.is_none() {
-        return invalid_pool;
+        return api.invalid_handle();
     }
     let group = matches!(gpu_pool, Some((_, GpuPoolKind::Group)));
     // CPU agents describe host topology. Even system pool allocations need
@@ -467,7 +537,7 @@ pub(crate) unsafe fn memory_pool_get_info(
     } else if let Some((index, _)) = cpu_pool {
         runtime.agents.cpus[index].memory_bytes
     } else {
-        return invalid_pool;
+        return api.invalid_handle();
     };
     // SAFETY: Each arm writes the public value type for the attribute.
     unsafe {
@@ -479,17 +549,21 @@ pub(crate) unsafe fn memory_pool_get_info(
             }
             POOL_INFO_GLOBAL_FLAGS => value.cast::<u32>().write(flags),
             POOL_INFO_SIZE => value.cast::<usize>().write(size),
-            POOL_INFO_ALLOC_MAX_SIZE => value.cast::<usize>().write(if !allocatable {
-                0
-            } else if cpu_pool.is_some() {
-                runtime.agents.system_alloc_max_bytes
-            } else {
-                size & !(page - 1)
-            }),
-            POOL_INFO_RUNTIME_ALLOC_ALLOWED => value.cast::<bool>().write(allocatable),
-            POOL_INFO_RUNTIME_ALLOC_GRANULE | POOL_INFO_RUNTIME_ALLOC_ALIGNMENT => {
-                value.cast::<usize>().write(if allocatable { page } else { 0 })
+            POOL_INFO_ALLOC_MAX_SIZE => {
+                value
+                    .cast::<usize>()
+                    .write(if let Some((_, kind)) = gpu_pool {
+                        api.gpu_maximum(kind, size, page)
+                    } else if allocatable {
+                        api.system_maximum(size, runtime.agents.system_alloc_max_bytes, page)
+                    } else {
+                        0
+                    })
             }
+            POOL_INFO_RUNTIME_ALLOC_ALLOWED => value.cast::<bool>().write(allocatable),
+            POOL_INFO_RUNTIME_ALLOC_GRANULE | POOL_INFO_RUNTIME_ALLOC_ALIGNMENT => value
+                .cast::<usize>()
+                .write(if allocatable { page } else { 0 }),
             POOL_INFO_RUNTIME_ALLOC_REC_GRANULE => value.cast::<usize>().write(if !allocatable {
                 0
             } else if gpu_pool.is_some() && !runtime.config.disable_fragment_allocator {
@@ -497,7 +571,9 @@ pub(crate) unsafe fn memory_pool_get_info(
             } else {
                 page
             }),
-            POOL_INFO_ACCESSIBLE_BY_ALL => value.cast::<bool>().write(cpu_pool.is_some()),
+            POOL_INFO_ACCESSIBLE_BY_ALL => {
+                value.cast::<bool>().write(accessible_by_all(runtime, pool))
+            }
             POOL_INFO_SIGNAL_CAPABLE => value
                 .cast::<bool>()
                 .write(signal_batch_pool(runtime, pool).is_some()),

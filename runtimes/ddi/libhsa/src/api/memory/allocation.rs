@@ -32,7 +32,7 @@ pub unsafe extern "C" fn hsa_memory_allocate(
             size,
             0,
             pointer,
-            INVALID_REGION,
+            AllocationApi::Region,
         )
     }
 }
@@ -162,17 +162,9 @@ pub unsafe extern "C" fn hsa_amd_agent_memory_pool_get_info(
         if !runtime.agents.is_agent(agent) {
             return INVALID_AGENT;
         }
-        let Some(owner) = pool_owner(runtime, pool) else {
+        let Some((owner, storage)) = pool_identity(runtime, pool) else {
             return INVALID_MEMORY_POOL;
         };
-        let storage = runtime.agents.decode_gpu_pool(pool).map_or(
-            PoolStorage::System,
-            |(_, kind)| match kind {
-                GpuPoolKind::Group => PoolStorage::Group,
-                GpuPoolKind::Fine => PoolStorage::LocalFine,
-                _ => PoolStorage::LocalCoarse,
-            },
-        );
         let (access, link) = agent_pool_relationship(runtime, agent, owner, storage);
         let link = link
             .filter(|link| owner != agent && access != POOL_ACCESS_NEVER && link.hop_count() != 0);
@@ -209,7 +201,7 @@ pub unsafe extern "C" fn hsa_amd_memory_pool_allocate(
     pointer: *mut *mut c_void,
 ) -> Status {
     // SAFETY: This forwards the public ABI arguments to the common allocator.
-    unsafe { memory_pool_allocate(pool, size, flags, pointer, INVALID_MEMORY_POOL) }
+    unsafe { memory_pool_allocate(pool, size, flags, pointer, AllocationApi::Pool) }
 }
 
 #[cfg_attr(
