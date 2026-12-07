@@ -417,3 +417,26 @@ TEST_F(EnqueueMicrotest, P2pBatchEligible_UnsetThresholdOtherArchsKeepNodeScoped
   BatchComm gfx1250At8(/*nNodes=*/8, "gfx1250");
   EXPECT_TRUE(rcclP2pBatchEligible(gfx1250At8.get(), perPeer, perPeer));
 }
+
+// ===========================================================================
+// computeP2pChannels / computeP2pChunkSize / p2pPayloadPerChunk (enqueue.cc:1476, :1495, :1507)
+//
+// addP2pToPlan plans channels twice: once from the SIMPLE connector step to pick
+// a protocol, and again from the legacy-LL FIFO step once LL wins. Both calls go
+// through computeP2pChannels, so the step size is the only thing that separates
+// the two plans. The addP2pToPlan tests in p2p-add-to-plan.inc hold nChannelsMax
+// at 1 to isolate the protocol decision, which leaves these three pure helpers
+// -- and the step-size dependence that makes the second plan worth doing -- with
+// no coverage of their own.
+// ===========================================================================
+
+// A larger step size means fewer, fatter parts. The same message therefore gets a different channel
+// count under SIMPLE (connector step) than under legacy LL (buffSizes[LL] / NCCL_STEPS), which is
+// what the second planning pass exists for.
+TEST_F(EnqueueMicrotest, ComputeP2pChannels_StepSizeAloneChangesThePlan) {
+  constexpr ssize_t kBytes = 1 << 20;
+  // 1 MiB step: maxPartSize is 32 MiB, so one channel already fits.
+  EXPECT_EQ(1, computeP2pChannels(kBytes, /*min=*/1, /*max=*/8, /*stepSize=*/1 << 20, /*nNodes=*/1));
+  // 16 KiB LL step: maxPartSize is 512 KiB, so the message needs two.
+  EXPECT_EQ(2, computeP2pChannels(kBytes, /*min=*/1, /*max=*/8, /*stepSize=*/16 << 10, /*nNodes=*/1));
+}
