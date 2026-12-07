@@ -354,9 +354,9 @@ GpuAgent::~GpuAgent() {
   regions_.clear();
 }
 
-void GpuAgent::AssembleShader(const char* func_name, AssembleTarget assemble_target,
-                              void*& code_buf, size_t& code_buf_size) const {
-  // Select precompiled shader implementation from name/target.
+namespace {
+
+  // Precompiled shader implementation, selected by name and agent ISA.
   struct ASICShader {
     const void* code;
     size_t size;
@@ -373,17 +373,12 @@ void GpuAgent::AssembleShader(const char* func_name, AssembleTarget assemble_tar
     ASICShader compute_11;
     ASICShader compute_12;
     ASICShader compute_1250;
-    // Only populated where a gfx1250 revision 0 part needs a different blob.
-    // Left zeroed elsewhere, in which case compute_1250 is used for every
-    // revision.  Note that compute_1250 is the blob WITHOUT the revision 0
-    // instruction fixup, so any entry that supplies a gfx1250 trap handler
-    // must fill this slot as well; leaving it zeroed hands a revision 0 part
-    // a handler that is missing the fixup it requires.
+    // Blob for gfx1250 revision 0 when it differs from compute_1250; zeroed otherwise.
     ASICShader compute_1250_rev0;
     ASICShader compute_13;
   };
 
-  std::map<std::string, CompiledShader> compiled_shaders = {
+  const std::map<std::string, CompiledShader> compiled_shaders = {
       {"TrapHandler",
        {
            {kCodeTrapHandler9, sizeof(kCodeTrapHandler9), 2, 4},            // gfx9
@@ -450,68 +445,102 @@ void GpuAgent::AssembleShader(const char* func_name, AssembleTarget assemble_tar
            {kCodeFill1250, sizeof(kCodeFill1250), 19, 8},                   // gfx1250
            {NULL, 0, 0, 0},                                                 // gfx1250_rev0 (no revision-specific blob)
            {kCodeFill13, sizeof(kCodeFill13), 19, 8},                       // gfx13
+       }},
+      {"SwapCopy",
+       {
+           {kCodeSwapCopy9, sizeof(kCodeSwapCopy9), 19, 16},          // gfx9
+           {kCodeSwapCopy9, sizeof(kCodeSwapCopy9), 19, 16},          // gfx90a
+           {kCodeSwapCopy9, sizeof(kCodeSwapCopy9), 19, 16},          // gfx942
+           {kCodeSwapCopy1010, sizeof(kCodeSwapCopy1010), 19, 16},    // gfx1010
+           {kCodeSwapCopy10, sizeof(kCodeSwapCopy10), 19, 16},        // gfx10
+           {kCodeSwapCopy11, sizeof(kCodeSwapCopy11), 19, 16},        // gfx11
+           {kCodeSwapCopy12, sizeof(kCodeSwapCopy12), 19, 16},        // gfx12
+           {kCodeSwapCopy1250, sizeof(kCodeSwapCopy1250), 19, 16},    // gfx1250
+           {NULL, 0, 0, 0},                                           // gfx1250_rev0 (no revision-specific blob)
+           // The gfx13 build of blit_swapCopy.s assembles but has not run on
+           // gfx13 hardware. Left unsupported until it does.
+           {NULL, 0, 0, 0},                                           // gfx13 (not supported)
        }}};
 
-  auto compiled_shader_it = compiled_shaders.find(func_name);
-  assert(compiled_shader_it != compiled_shaders.end() &&
-         "Precompiled shader unavailable");
+  // @brief Returns the shader named func_name built for isa, or NULL when this
+  // generation has no build of it. Single source of truth for both
+  // GpuAgent::AssembleShader and GpuAgent::IsShaderAvailable.
+  const ASICShader* SelectASICShader(const char* func_name, const core::Isa& isa,
+                                     uint32_t asic_revision) {
+    auto compiled_shader_it = compiled_shaders.find(func_name);
+    assert(compiled_shader_it != compiled_shaders.end() &&
+           "Precompiled shader unavailable");
 
-  ASICShader* asic_shader = NULL;
+    const ASICShader* asic_shader = NULL;
 
-  switch (supported_isas()[0]->GetMajorVersion()) {
-    case 9:
-      if((supported_isas()[0]->GetMinorVersion() == 0) && (supported_isas()[0]->GetStepping() == 10)) {
-        asic_shader = &compiled_shader_it->second.compute_90a;
-      } else if(supported_isas()[0]->GetMinorVersion() == 4 || supported_isas()[0]->GetMinorVersion() == 5) {
-        asic_shader = &compiled_shader_it->second.compute_942;
-      } else {
-        asic_shader = &compiled_shader_it->second.compute_9;
-      }
-      break;
-    case 10:
-      if(supported_isas()[0]->GetMinorVersion() == 1)
-        asic_shader = &compiled_shader_it->second.compute_1010;
-      else
-        asic_shader = &compiled_shader_it->second.compute_10;
-      break;
-    case 11:
-        asic_shader = &compiled_shader_it->second.compute_11;
-      break;
-    case 12:
-        if (supported_isas()[0]->GetMinorVersion() == 5 &&
-            supported_isas()[0]->GetStepping() == 0 &&
-            properties_.Capability.ui32.ASICRevision == 0) {
-          // The trap-during-VOP3PX PC fixup in the second-level trap handler
-          // applies to gfx1250 (12.5.0) revision 0 only.  Later 12.5 steppings
-          // such as gfx1251 always use compute_1250, even when KFD reports
-          // ASICRevision 0.  Every later gfx1250 revision uses the blob
-          // assembled without the fixup.  Shaders that do not vary by
-          // revision leave this slot zeroed.
-          ASICShader& rev0 = compiled_shader_it->second.compute_1250_rev0;
-          // An entry that supplies the later-revision blob must supply the
-          // revision 0 blob too.  Falling back would hand a revision 0 part
-          // the blob assembled without the fixup, and the check below cannot
-          // catch it because the fallback pointer is valid.
-          assert((rev0.code != NULL ||
-                  compiled_shader_it->second.compute_1250.code == NULL) &&
-                 "Incomplete shader table entry for this revision");
-          asic_shader =
-              (rev0.code != NULL) ? &rev0 : &compiled_shader_it->second.compute_1250;
-        } else if (supported_isas()[0]->GetMinorVersion() >= 5) {
-          asic_shader = &compiled_shader_it->second.compute_1250;
+    switch (isa.GetMajorVersion()) {
+      case 9:
+        if((isa.GetMinorVersion() == 0) && (isa.GetStepping() == 10)) {
+          asic_shader = &compiled_shader_it->second.compute_90a;
+        } else if(isa.GetMinorVersion() == 4 || isa.GetMinorVersion() == 5) {
+          asic_shader = &compiled_shader_it->second.compute_942;
         } else {
-          asic_shader = &compiled_shader_it->second.compute_12;
+          asic_shader = &compiled_shader_it->second.compute_9;
         }
-      break;
-    case 13:
-      asic_shader = &compiled_shader_it->second.compute_13;
-      break;
-    default:
-      assert(false && "Precompiled shader unavailable for target");
+        break;
+      case 10:
+        if(isa.GetMinorVersion() == 1)
+          asic_shader = &compiled_shader_it->second.compute_1010;
+        else
+          asic_shader = &compiled_shader_it->second.compute_10;
+        break;
+      case 11:
+          asic_shader = &compiled_shader_it->second.compute_11;
+        break;
+      case 12:
+          if (isa.GetMinorVersion() == 5 && isa.GetStepping() == 0 && asic_revision == 0) {
+            // gfx1250 revision 0 uses the trap handler built with the VOP3PX PC fixup.
+            const ASICShader& rev0 = compiled_shader_it->second.compute_1250_rev0;
+            // Revision 0 must not fall back to the handler built without the fixup.
+            assert((rev0.code != NULL ||
+                    std::strcmp(func_name, "TrapHandlerKfdExceptions") != 0) &&
+                   "Incomplete shader table entry for this revision");
+            asic_shader =
+                (rev0.code != NULL) ? &rev0 : &compiled_shader_it->second.compute_1250;
+          } else if (isa.GetMinorVersion() >= 5) {
+            asic_shader = &compiled_shader_it->second.compute_1250;
+          } else {
+            asic_shader = &compiled_shader_it->second.compute_12;
+          }
+        break;
+      case 13:
+        asic_shader = &compiled_shader_it->second.compute_13;
+        break;
+      default:
+        assert(false && "Precompiled shader unavailable for target");
+        return NULL;
+    }
+
+    if (asic_shader->code == NULL || asic_shader->size == 0 ||
+        asic_shader->num_sgprs == 0 || asic_shader->num_vgprs == 0) {
+      return NULL;
+    }
+
+    return asic_shader;
   }
 
-  assert((asic_shader->code && asic_shader->size && asic_shader->num_sgprs && asic_shader->num_vgprs)
-          && "Invalid shader");
+}  // namespace
+
+bool GpuAgent::IsShaderAvailable(const char* func_name) const {
+  return SelectASICShader(func_name, *supported_isas()[0],
+                          properties_.Capability.ui32.ASICRevision) != NULL;
+}
+
+void GpuAgent::AssembleShader(const char* func_name, AssembleTarget assemble_target,
+                              void*& code_buf, size_t& code_buf_size) const {
+  const ASICShader* asic_shader = SelectASICShader(func_name, *supported_isas()[0],
+                                                   properties_.Capability.ui32.ASICRevision);
+  assert(asic_shader != NULL && "Invalid shader");
+  if (asic_shader == NULL) {
+    code_buf = NULL;
+    code_buf_size = 0;
+    return;
+  }
 
   // Allocate a GPU-visible buffer for the shader.
   size_t header_size =
@@ -1082,8 +1111,14 @@ void GpuAgent::InitDma() {
     queue->SetProfiling(true);
     return queue;
   });
-  // Share utility queue with device-to-host blits.
+  // Utility queue: cache management and host-waited runtime blits only.
   queues_[QueueUtility].reset([queue_lambda]() {
+    auto queue = queue_lambda();
+    queue->SetProfiling(true);
+    return queue;
+  });
+  // Async device-to-{host,device} kernel blits, which may carry user dependency barriers.
+  queues_[QueueBlitDevice].reset([queue_lambda]() {
     auto queue = queue_lambda();
     queue->SetProfiling(true);
     return queue;
@@ -1154,7 +1189,7 @@ void GpuAgent::InitDma() {
   // -- Blit at index DefaultBlitCount(3) and beyond deal exclusively P2P. These can be over xGMI engines or SDMA
   //    engines when number of SDMA engines > 2
   blits_[BlitDevToDev].reset([this]() {
-    auto ret = CreateBlitKernel((*queues_[QueueUtility]).get());
+    auto ret = CreateBlitKernel((*queues_[QueueBlitDevice]).get());
     if (ret == nullptr)
       throw AMD::hsa_exception(HSA_STATUS_ERROR_OUT_OF_RESOURCES, "Blit creation failed.");
     return ret;
@@ -1162,14 +1197,21 @@ void GpuAgent::InitDma() {
   blits_[BlitHostToDev].reset(
       [blit_lambda, this]() { return blit_lambda(false, queues_[QueueBlitOnly], true, 0); });
   blits_[BlitDevToHost].reset(
-      [blit_lambda, this]() { return blit_lambda(false, queues_[QueueUtility], false, 1); });
+      [blit_lambda, this]() { return blit_lambda(false, queues_[QueueBlitDevice], false, 1); });
 
   // XGMI engines.
   for (uint32_t idx = DefaultBlitCount; idx < blit_cnt_; idx++) {
     const int eng = idx - 1;
     blits_[idx].reset(
-        [blit_lambda, this, eng]() { return blit_lambda(true, queues_[QueueUtility], false, eng); });
+        [blit_lambda, this, eng]() { return blit_lambda(true, queues_[QueueBlitDevice], false, eng); });
   }
+
+  sync_blit_.reset([this]() {
+    auto ret = CreateBlitKernel((*queues_[QueueUtility]).get());
+    if (ret == nullptr)
+      throw AMD::hsa_exception(HSA_STATUS_ERROR_OUT_OF_RESOURCES, "Blit creation failed.");
+    return ret;
+  });
 
   // GWS queues.
   InitGWS();
@@ -1217,6 +1259,10 @@ void GpuAgent::ReleaseResources() {
         [[maybe_unused]] hsa_status_t destroy_st = blit->Destroy();
         assert(destroy_st == HSA_STATUS_SUCCESS);
       }
+    }
+    if (!sync_blit_.empty()) {
+      [[maybe_unused]] hsa_status_t destroy_st = sync_blit_->Destroy();
+      assert(destroy_st == HSA_STATUS_SUCCESS);
     }
     // SDMA queues are gone; free wait/signal chains while the signal pool is alive.
     RetireWaitSignalChains(true);
@@ -1278,7 +1324,7 @@ hsa_status_t GpuAgent::PostToolsInit() {
 }
 
 hsa_status_t GpuAgent::DmaCopy(void* dst, const void* src, size_t size) {
-  return blits_[BlitDevToDev]->SubmitLinearCopyCommand(dst, src, size);
+  return sync_blit_->SubmitLinearCopyCommand(dst, src, size);
 }
 
 // Assign direct peer gang factor to GPU
@@ -2219,12 +2265,26 @@ hsa_status_t GpuAgent::DmaCopyBroadcast(
 }
 
 
+bool GpuAgent::SwapUsesShaderBlit() {
+  lazy_ptr<core::Blit>& sdma_blit = GetBlitObject(BlitHostToDev);
+  BlitSdmaBase* const sdma_base = sdma_blit->isSDMA()
+      ? static_cast<BlitSdmaBase*>((*sdma_blit).get())
+      : nullptr;
+  return sdma_base == nullptr || !(sdma_base->SwapSupported() || sdma_base->IsGfx125Plus());
+}
+
 hsa_status_t GpuAgent::DmaCopySwap(
     const hsa_amd_memory_copy_op_t& op,
     std::vector<core::Signal*>& dep_signals) {
 
   core::Signal* out_signal_obj = core::Signal::Convert(op.completion_signal);
   core::Signal& out_signal = *out_signal_obj;
+
+  // Route by capability: where SDMA has no usable swap sub-op, the shader
+  // blit serves the op instead. gfx125+ reaches the swap packet through its
+  // own condition and stays on the native path.
+  if (SwapUsesShaderBlit())
+    return DmaCopyBatchFallback(op, dep_signals);
 
   if (op.num_entries == 0) {
     const void* src_arr[1] = { op.src };
@@ -2279,45 +2339,72 @@ hsa_status_t GpuAgent::DmaCopyBatchFallback(
 
   switch (op.type) {
   case HSA_AMD_MEMORY_COPY_OP_LINEAR: {
-    // BlitDevToDev linear copy shader, one entry at a time. Covers both the
-    // multi-entry batch (hipMemcpyBatchAsync H2D/D2H) and the single scalar op.
-    // The 3-arg DmaCopy issues blits_[BlitDevToDev] synchronously; under SDMA=0
+    // BlitDevToDev linear copy shader. Covers both the multi-entry batch
+    // (hipMemcpyBatchAsync H2D/D2H) and the single scalar op. Under SDMA=0
     // this is the same shader the single-entry LINEAR path lands on, since
     // DmaCopyOnEngine forces engine_offset = BlitDevToDev when SDMA is disabled
     // (covering local H2D/D2H as well as peer entries the copy agent can map).
-    for (core::Signal* sig : dep_signals)
-      sig->WaitRelaxed(HSA_SIGNAL_CONDITION_EQ, 0, UINT64_MAX,
-                       HSA_WAIT_STATE_BLOCKED);
+    lazy_ptr<core::Blit>& blit_dev = GetBlitObject(BlitDevToDev);
+
     if (op.num_entries > 0) {
+      // One synchronous dispatch per entry; abort on the first failure
+      // before touching the completion signal.
+      for (core::Signal* sig : dep_signals)
+        sig->WaitRelaxed(HSA_SIGNAL_CONDITION_EQ, 0, UINT64_MAX,
+                         HSA_WAIT_STATE_BLOCKED);
       for (uint16_t d = 0; d < op.num_entries; ++d) {
         hsa_status_t status =
             DmaCopy(op.dst_list[d], op.src_list[d], op.size_list[d]);
-        // On error, leave the completion signal untouched and return, matching
-        // the normal DmaCopyBatch switch (callee resolves the signal only on
-        // success; the caller propagates the error). Decrementing here would
-        // signal completion for a copy that did not happen.
         if (status != HSA_STATUS_SUCCESS) return status;
       }
-    } else {
-      hsa_status_t status = DmaCopy(op.dst, op.src, op.size);
-      if (status != HSA_STATUS_SUCCESS) return status;
+      // GPU barrier, not host SubRelease: out_signal may be device-pool/HDP
+      // backed and shared with a concurrent GPU decrement from the same batch.
+      return blit_dev->SubmitCompletionBarrier(out_signal);
     }
-    // Release edge so a consumer waiting on the completion signal with
-    // scacquire is guaranteed to observe the copied bytes (mirrors the
-    // synchronous copy-then-signal pattern in CpuAgent::DmaCopy).
-    out_signal.SubRelease(1);
-    return HSA_STATUS_SUCCESS;
+
+    // Scalar form: same shape as the list form above, including the GPU
+    // barrier decrement; the decrement may still be pending on return.
+    for (core::Signal* sig : dep_signals)
+      sig->WaitRelaxed(HSA_SIGNAL_CONDITION_EQ, 0, UINT64_MAX,
+                       HSA_WAIT_STATE_BLOCKED);
+    hsa_status_t status = DmaCopy(op.dst, op.src, op.size);
+    if (status != HSA_STATUS_SUCCESS) return status;
+    return blit_dev->SubmitCompletionBarrier(out_signal);
+  }
+  case HSA_AMD_MEMORY_COPY_OP_LINEAR_SWAP: {
+    // Swap shader fallback: bidirectional exchange via BlitKernel. No
+    // alignment gate, unlike the native path - the shader handles any
+    // alignment via a 16-byte chunk plus byte tail.
+    if (op.num_entries == 0 && op.src_size != op.dst_size) {
+      return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+    }
+
+    lazy_ptr<core::Blit>& blit_dev = GetBlitObject(BlitDevToDev);
+
+    // Route by capability rather than assuming the fallback blit implements
+    // swap; if it does not, reject rather than silently no-op.
+    if (!blit_dev->SupportsSwapCopyCommand())
+      return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+
+    // async_copy_agent() is set inside SubmitSwapCopyCommand once the
+    // dispatch count is known, not here: a multi-dispatch submission's
+    // completion does not time the copy (see the comment there).
+
+    if (op.num_entries == 0) {
+      return blit_dev->SubmitSwapCopyCommand(const_cast<void*>(op.src), op.dst, op.src_size,
+                                             dep_signals, out_signal);
+    }
+
+    // List form: src_list / dst_list hold the two sides of each exchange.
+    return blit_dev->SubmitSwapCopyCommand(op.num_entries, op.src_list, op.dst_list,
+                                           op.size_list, dep_signals, out_signal);
   }
   case HSA_AMD_MEMORY_COPY_OP_LINEAR_BROADCAST:
-  case HSA_AMD_MEMORY_COPY_OP_LINEAR_SWAP:
   case HSA_AMD_MEMORY_COPY_OP_LINEAR_INDIRECT_SRC:
   case HSA_AMD_MEMORY_COPY_OP_LINEAR_INDIRECT_DST:
   case HSA_AMD_MEMORY_COPY_OP_LINEAR_INDIRECT_SRCDST:
   case HSA_AMD_MEMORY_COPY_OP_RECT:
-    // No shader-blit equivalent for broadcast/swap/indirect/rect yet; these are the
-    // slots for the 1-to-N / swap / indirect / rect blit shaders once added. Until
-    // then, reject under SDMA=0 (same as the SDMA fan-out path would), leaving
-    // the completion signal untouched as above.
+    // No shader-blit equivalent yet for broadcast, indirect or rect.
     return HSA_STATUS_ERROR_INVALID_ARGUMENT;
   }
 
@@ -2343,6 +2430,101 @@ void GpuAgent::RetireWaitSignalChains(bool all) {
       if (s) s->DestroySignal();
     it = ws_retire_.erase(it);
   }
+}
+
+bool GpuAgent::BatchOpUsesShaderFallback(const hsa_amd_memory_copy_op_t& op) {
+  return (op.type == HSA_AMD_MEMORY_COPY_OP_RECT)
+      ? core::Runtime::runtime_singleton_->flag().enable_sdma() == Flag::SDMA_DISABLE
+      : !GetBlitObject(BlitHostToDev)->isSDMA();
+}
+
+hsa_status_t GpuAgent::PlanSwapShaderBlit(const hsa_amd_memory_copy_op_t& op, size_t num_deps) {
+  lazy_ptr<core::Blit>& blit_dev = GetBlitObject(BlitDevToDev);
+  if (op.num_entries == 0 && op.src_size != op.dst_size) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+  if (!blit_dev->SupportsSwapCopyCommand()) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+  const core::Signal& out_signal = *core::Signal::Convert(op.completion_signal);
+  if (op.num_entries == 0) {
+    void* a[1] = {const_cast<void*>(op.src)};
+    void* b[1] = {op.dst};
+    const size_t sizes[1] = {op.src_size};
+    return blit_dev->PlanSwapCopyCommand(1, a, b, sizes, num_deps, out_signal);
+  }
+  return blit_dev->PlanSwapCopyCommand(op.num_entries, op.src_list, op.dst_list, op.size_list,
+                                       num_deps, out_signal);
+}
+
+hsa_status_t GpuAgent::PlanDmaCopyBatchFallback(const hsa_amd_memory_copy_op_t& op,
+                                                std::vector<core::Signal*>& dep_signals) {
+  lazy_ptr<core::Blit>& blit_dev = GetBlitObject(BlitDevToDev);
+  switch (op.type) {
+  case HSA_AMD_MEMORY_COPY_OP_LINEAR: {
+    // The fallback host-waits its dependencies; that wait must come before any reservation, so
+    // an unwritten reserved range is never held across it.
+    BlitQueueBudget* budget = BlitQueueBudget::Current();
+    if (budget != nullptr) {
+      budget->WaitBeforeReserve(&dep_signals);
+    } else {
+      for (core::Signal* sig : dep_signals)
+        sig->WaitRelaxed(HSA_SIGNAL_CONDITION_EQ, 0, UINT64_MAX, HSA_WAIT_STATE_BLOCKED);
+    }
+    return blit_dev->PlanCompletionBarrier();
+  }
+  case HSA_AMD_MEMORY_COPY_OP_LINEAR_SWAP:
+    return PlanSwapShaderBlit(op, dep_signals.size());
+  default:
+    // DmaCopyBatchFallback rejects every other type.
+    return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+  }
+}
+
+hsa_status_t GpuAgent::PlanDmaCopyBatch(const hsa_amd_memory_copy_op_t* ops, uint32_t num_ops,
+                                        std::vector<core::Signal*>& dep_signals) {
+  // Mirrors the routing of DmaCopyBatch for every op that can reach a shader blit.
+  for (uint32_t i = 0; i < num_ops; ++i) {
+    const hsa_amd_memory_copy_op_t& op = ops[i];
+    const bool has_wait = op.wait.function != HSA_AMD_MEMORY_COPY_WAIT_ALWAYS;
+    const bool has_signal = op.signal.operation != HSA_AMD_MEMORY_COPY_SIGNAL_NONE;
+    const bool has_ws = has_wait || has_signal;
+    hsa_status_t status = HSA_STATUS_SUCCESS;
+
+    if (BatchOpUsesShaderFallback(op)) {
+      if (has_ws) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+      status = PlanDmaCopyBatchFallback(op, dep_signals);
+      if (status != HSA_STATUS_SUCCESS) return status;
+      continue;
+    }
+
+    if (has_ws) {
+      lazy_ptr<core::Blit>& h2d = GetBlitObject(BlitHostToDev);
+      if (!h2d->isSDMA() ||
+          !static_cast<BlitSdmaBase*>((*h2d).get())->MemoryWaitSignalSupported(has_signal))
+        return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+      // A single linear copy with a wait or signal runs on SDMA only.
+      if (op.type == HSA_AMD_MEMORY_COPY_OP_LINEAR && op.num_entries == 0) continue;
+    }
+
+    // An op with a wait runs behind the wait command's signal alone.
+    const size_t num_deps = has_wait ? 1 : dep_signals.size();
+    if (op.type == HSA_AMD_MEMORY_COPY_OP_LINEAR_SWAP) {
+      if (SwapUsesShaderBlit()) status = PlanSwapShaderBlit(op, num_deps);
+    } else if (op.type == HSA_AMD_MEMORY_COPY_OP_LINEAR && op.num_entries == 0) {
+      core::Agent* dst_agent = core::Agent::Convert(op.dst_agent);
+      core::Agent* src_agent = core::Agent::Convert(op.src_agent);
+      uint32_t rec_mask = 0;
+      DmaPreferredEngine(*dst_agent, *src_agent, &rec_mask);
+      int engine_offset = int(NthSdmaEngine(rec_mask, 0));
+      if (!engine_offset) {
+        bool is_h2d = (src_agent->device_type() == core::Agent::kAmdCpuDevice &&
+                       dst_agent->device_type() == core::Agent::kAmdGpuDevice);
+        engine_offset = is_h2d ? BlitHostToDev : BlitDevToHost;
+      }
+      status = ResolveDmaEngine(*dst_agent, *src_agent, true, &engine_offset);
+      if (status != HSA_STATUS_SUCCESS) return status;
+      status = GetBlitObject(engine_offset)->PlanLinearCopyCommand(num_deps, op.size);
+    }
+    if (status != HSA_STATUS_SUCCESS) return status;
+  }
+  return HSA_STATUS_SUCCESS;
 }
 
 hsa_status_t GpuAgent::DmaCopyBatch(const hsa_amd_memory_copy_op_t* ops,
@@ -2373,11 +2555,7 @@ hsa_status_t GpuAgent::DmaCopyBatch(const hsa_amd_memory_copy_op_t* ops,
     // those queues are few and shared by every process (8 per host-facing engine). A process
     // that finds none would get a shader blit and have every RECT op rejected, though the op
     // would not use that queue. DmaCopyRect checks the engine it does use.
-    const bool sdma_off =
-        (ops[i].type == HSA_AMD_MEMORY_COPY_OP_RECT)
-            ? core::Runtime::runtime_singleton_->flag().enable_sdma() == Flag::SDMA_DISABLE
-            : !GetBlitObject(BlitHostToDev)->isSDMA();
-    if (sdma_off) {
+    if (BatchOpUsesShaderFallback(ops[i])) {
       // Shader blits cannot poll or signal user memory.
       if (has_wait || has_signal) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
       status = DmaCopyBatchFallback(ops[i], dep_signals);
@@ -2613,7 +2791,7 @@ hsa_status_t GpuAgent::DmaCopyRect(const hsa_amd_memory_copy_rect_ptr_t* srcs,
 }
 
 hsa_status_t GpuAgent::DmaFill(void* ptr, uint32_t value, size_t count) {
-  return blits_[BlitDevToDev]->SubmitLinearFillCommand(ptr, value, count);
+  return sync_blit_->SubmitLinearFillCommand(ptr, value, count);
 }
 
 hsa_status_t GpuAgent::EnableDmaProfiling(bool enable) {
@@ -2624,6 +2802,10 @@ hsa_status_t GpuAgent::EnableDmaProfiling(bool enable) {
         return stat;
       }
     }
+  }
+  if (!sync_blit_.empty()) {
+    const hsa_status_t stat = sync_blit_->EnableProfiling(enable);
+    if (stat != HSA_STATUS_SUCCESS) return stat;
   }
 
   if (enable) CheckClockTicks();

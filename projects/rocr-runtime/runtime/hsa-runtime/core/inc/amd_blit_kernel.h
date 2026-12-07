@@ -43,16 +43,105 @@
 #ifndef HSA_RUNTIME_CORE_INC_AMD_BLIT_KERNEL_H_
 #define HSA_RUNTIME_CORE_INC_AMD_BLIT_KERNEL_H_
 
+#include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <vector>
 #include <atomic>
 #include <stdint.h>
 
 #include "core/inc/blit.h"
+#include "core/inc/signal.h"
 
 namespace rocr {
 namespace AMD {
+class BlitKernel;
+
+/// @brief Reserves, before any is written, every blit queue packet a batch copy call with
+/// dependencies writes on a queue that carries one of its dependency barriers. Those barriers
+/// stop the queue until the caller releases them after return, so later packets of the call
+/// must not wait for room behind them.
+class BlitQueueBudget {
+ public:
+  explicit BlitQueueBudget(bool engaged);
+  /// Fills reserved slots no submission took with no-op packets, so the queue never stalls.
+  ~BlitQueueBudget();
+  BlitQueueBudget(const BlitQueueBudget&) = delete;
+  BlitQueueBudget& operator=(const BlitQueueBudget&) = delete;
+
+  /// @brief The budget engaged on the calling thread, or nullptr.
+  static BlitQueueBudget* Current();
+
+  /// @brief Records one op's @p num_packet packets, @p num_kernarg of them dispatches, that
+  /// @p blit will write. @p gated marks packets queued behind the call's dependencies.
+  hsa_status_t Plan(BlitKernel* blit, uint64_t num_packet, uint32_t num_kernarg, uint64_t bytes,
+                    bool gated);
+
+  /// @brief Has Reserve host-wait on @p deps once the call is known to fit, before it reserves.
+  void WaitBeforeReserve(const std::vector<core::Signal*>* deps) { wait_deps_ = deps; }
+
+  /// @brief Reserves the planned packets of each queue holding a gated one. Fails, reserving
+  /// nothing, when a queue's packets from more than one op exceed one reservation.
+  hsa_status_t Reserve();
+
+  enum class TakeResult {
+    kUnreserved,  ///< The queue has no reservation; write the packets unreserved.
+    kTaken,       ///< @p index and @p kernarg_first hold the reserved slots.
+    kMismatch     ///< The plan missed this submission; fail it rather than wait for room.
+  };
+
+  /// @brief Hands @p blit the next @p num_packet reserved slots on its queue and @p num_kernarg
+  /// kernarg slots.
+  TakeResult Take(BlitKernel* blit, uint64_t num_packet, uint32_t num_kernarg, uint64_t* index,
+                  uint32_t* kernarg_first);
+
+  /// @brief Take on the calling thread's engaged budget; kUnreserved when none is engaged.
+  static TakeResult TakeFrom(BlitKernel* blit, uint64_t num_packet, uint32_t num_kernarg,
+                             uint64_t* index, uint32_t* kernarg_first);
+
+  /// @brief Suspends the engaged budget for a submission the host waits on before returning.
+  class Pause {
+   public:
+    Pause();
+    ~Pause();
+    Pause(const Pause&) = delete;
+    Pause& operator=(const Pause&) = delete;
+
+   private:
+    BlitQueueBudget* saved_;
+  };
+
+ private:
+  struct Participant {
+    BlitKernel* blit;
+    uint32_t kernargs;
+    uint64_t bytes;
+    uint32_t kernarg_first;
+    uint32_t kernargs_taken;
+  };
+
+  struct Queue {
+    const hsa_queue_t* queue;
+    std::vector<Participant> participants;
+    uint64_t packets;
+    uint32_t ops;
+    bool gated;
+    bool reserved;
+    bool failed;
+    uint64_t start;
+    uint64_t cursor;
+  };
+
+  /// Writes no-op packets into the queue's untaken reserved slots and releases them.
+  static void Seal(Queue& queue) noexcept;
+
+  BlitQueueBudget* prev_;
+  bool engaged_;
+  const std::vector<core::Signal*>* wait_deps_ = nullptr;
+  std::vector<Queue> queues_;
+};
+
 class BlitKernel : public core::Blit {
  public:
   explicit BlitKernel(core::Queue* queue);
@@ -115,9 +204,88 @@ class BlitKernel : public core::Blit {
   virtual void GangLeader(bool gang_leader) override {}
   virtual bool GangLeader() const override { return false; }
 
+  /// @brief The compute-shader blit is the swap fallback wherever the matching
+  /// shader is built for the agent's ISA. Initialize() registers a kernel only
+  /// when its shader exists, so presence is the capability.
+  bool SupportsSwapCopyCommand() const override {
+    return kernels_.count(KernelType::SwapCopy) != 0;
+  }
+
+  /// @brief Submit a batch of swap copy commands. Entries and oversized
+  /// entries are split across dispatches; all of them share @p out_signal.
+  virtual hsa_status_t SubmitSwapCopyCommand(
+      uint32_t num_entries, void* const* addr_a_list, void* const* addr_b_list,
+      const size_t* size_list, std::vector<core::Signal*>& dep_signals,
+      core::Signal& out_signal) override;
+
+  /// Keep the base class' single-pair convenience overload visible; declaring
+  /// the N-entry override above would otherwise hide it for callers holding a
+  /// BlitKernel rather than a core::Blit.
+  using core::Blit::SubmitSwapCopyCommand;
+
+  /// @brief Decrement @p out_signal on the GPU via a dependency-free BARRIER_AND,
+  /// avoiding a host read-modify-write that could race a concurrent GPU decrement.
+  virtual hsa_status_t SubmitCompletionBarrier(core::Signal& out_signal) override;
+
+  hsa_status_t PlanLinearCopyCommand(size_t num_dep_signals, size_t size) override;
+
+  hsa_status_t PlanSwapCopyCommand(uint32_t num_entries, void* const* addr_a_list,
+                                   void* const* addr_b_list, const size_t* size_list,
+                                   size_t num_dep_signals, const core::Signal& out_signal) override;
+
+  hsa_status_t PlanCompletionBarrier() override;
+
   const uint16_t kInvalidPacketHeader = HSA_PACKET_TYPE_INVALID;
 
+  /// Work-items per workgroup in a blit dispatch, and the bytes one work-item
+  /// exchanges in the swap shader's vectorized phase.
+  static constexpr uint32_t kBlitWorkgroupSize = 64;
+  static constexpr uint32_t kSwapBytesPerWorkitem = 16;
+
+  /// Bytes one swap dispatch exchanges, rounded down to a 16-byte chunk and
+  /// leaving room for the tail and workgroup-rounded work-items.
+  static constexpr size_t kMaxSwapBytesPerDispatch =
+      (size_t(UINT32_MAX) - size_t(kSwapBytesPerWorkitem) *
+                                (kBlitWorkgroupSize + kSwapBytesPerWorkitem - 1)) &
+      ~size_t(kSwapBytesPerWorkitem - 1);
+
+  /// Largest flat work-item index the cap above can produce, after the two
+  /// phases are summed and the grid is rounded up to a whole workgroup.
+  static constexpr size_t kMaxSwapGridSize =
+      ((kMaxSwapBytesPerDispatch / kSwapBytesPerWorkitem + kSwapBytesPerWorkitem - 1 +
+        kBlitWorkgroupSize - 1) /
+       kBlitWorkgroupSize) *
+      kBlitWorkgroupSize;
+
+  static_assert((kMaxSwapGridSize - 1) * uint64_t(kSwapBytesPerWorkitem) <= uint64_t(UINT32_MAX),
+                "swap shader indexes bytes with a 32-bit global_id * chunk product");
+
  private:
+  friend class BlitQueueBudget;
+
+  /// Caps a reservation to half the ring, since other traffic shares it. See
+  /// MaxReservationPackets.
+  static constexpr uint32_t kReservationRingDivisor = 2;
+
+  /// Packet layout of one swap submission; see ShapeSwapCopy.
+  struct SwapShape {
+    uint64_t dispatches;
+    uint64_t bytes;
+    uint32_t barriers;
+    /// Dispatches complete into a private counter and a trailing barrier completes the op.
+    bool counter;
+    uint64_t packets;
+  };
+
+  /// Validates a swap submission and computes its layout; Plan and Submit share it.
+  hsa_status_t ShapeSwapCopy(uint32_t num_entries, void* const* addr_a_list,
+                             void* const* addr_b_list, const size_t* size_list,
+                             size_t num_dep_signals, const core::Signal& out_signal,
+                             SwapShape* shape) const;
+
+  /// Writes @p count no-op barrier packets from @p index on; the caller rings the doorbell.
+  void WriteNoOpBarriers(uint64_t index, uint64_t count);
+
   union KernelArgs {
     struct __ALIGNED__(16) {
       uint64_t phase1_src_start;
@@ -150,6 +318,12 @@ class BlitKernel : public core::Blit {
       uint32_t fill_value;
       uint32_t num_workitems;
     } fill;
+
+    struct __ALIGNED__(16) {
+      uint64_t addr_a;     // First buffer address
+      uint64_t addr_b;     // Second buffer address
+      uint32_t swap_size;  // Size to swap in bytes
+    } swap;
   };
 
   // Index after which bytes will have been written.
@@ -158,9 +332,20 @@ class BlitKernel : public core::Blit {
     uint64_t bytes;
   };
 
+  /// True when the ring can hold num_packet packets at once; a reservation
+  /// that fails this is rejected rather than waited on.
+  bool ReservationFits(uint32_t num_packet) const;
+
   /// Reserve a slot in the queue buffer. The call will wait until the queue
-  /// buffer has a room.
+  /// buffer has a room. Must only be called for a reservation that satisfies
+  /// ReservationFits.
   uint64_t AcquireWriteIndex(uint32_t num_packet);
+
+  /// Like AcquireWriteIndex, but returns false instead of waiting when the ring lacks room.
+  bool TryAcquireWriteIndex(uint32_t num_packet, uint64_t* write_index);
+
+  /// Waits, holding nothing, until @p num_packet slots are free on the ring.
+  void WaitForRoom(uint32_t num_packet);
 
   /// Update the queue doorbell register with ::write_index. This
   /// function also serializes concurrent doorbell update to ensure that the
@@ -170,7 +355,34 @@ class BlitKernel : public core::Blit {
   void PopulateQueue(uint64_t index, uint64_t code_handle, void* args,
                      uint32_t grid_size_x, hsa_signal_t completion_signal);
 
-  KernelArgs* ObtainAsyncKernelCopyArg();
+  /// Emit BARRIER_AND packets gating the following dispatch on @p dep_signals,
+  /// starting at @p barrier_start_index. @p completion_signal rides the last
+  /// barrier packet; pass a zero handle when a dispatch carries it instead.
+  void SubmitDependentSignalBarriers(uint64_t barrier_start_index,
+                                     std::vector<core::Signal*>& dep_signals,
+                                     hsa_signal_t completion_signal = {0},
+                                     hsa_fence_scope_t scope = HSA_FENCE_SCOPE_NONE);
+
+  /// Complete a zero-byte copy. Still honors @p dep_signals: @p out_signal is
+  /// only released once they have fired.
+  hsa_status_t SubmitEmptyCopyCommand(std::vector<core::Signal*>& dep_signals,
+                                      core::Signal& out_signal);
+
+  /// Largest reservation, in packets, a splittable submission may take; at
+  /// most half the ring, since other queue traffic shares it. Never zero.
+  uint32_t MaxReservationPackets() const;
+
+  /// Dispatch packets that still fit after @p num_barrier_packet barrier
+  /// packets, bounded by MaxReservationPackets. Never zero.
+  uint32_t MaxDispatchesPerReservation(uint32_t num_barrier_packet) const;
+
+  /// Claim @p count consecutive kernarg ring slots, returning the first's
+  /// counter value. Call only while holding reservation_lock_.
+  uint32_t ClaimAsyncKernelArgs(uint32_t count);
+
+  /// Arguments for dispatch @p offset of a ClaimAsyncKernelArgs claim that
+  /// started at @p first; @p index receives the ring slot.
+  KernelArgs* AsyncKernelArgAt(uint32_t first, uint32_t offset, uint32_t& index);
 
   void RecordBlitHistory(uint64_t size, uint64_t index);
 
@@ -179,6 +391,7 @@ class BlitKernel : public core::Blit {
     CopyAligned,
     CopyMisaligned,
     Fill,
+    SwapCopy,
   };
 
   struct KernelCode {
@@ -220,6 +433,30 @@ class BlitKernel : public core::Blit {
 
   /// Lock to synchronize access to kernarg_ and completion_signal_
   std::mutex lock_;
+
+  /// Private counting signal for a multi-dispatch swap/broadcast submission
+  /// (see MakeInternalDispatchCounter); barrier_index gates reclaim on the
+  /// queue read index, since value==0 alone races the trailing barrier's read.
+  struct InternalCounter {
+    core::Signal* signal;
+    uint64_t barrier_index;
+  };
+  std::mutex internal_counters_lock_;
+  std::vector<InternalCounter> internal_counters_;
+
+  /// Allocate a private counting signal for a multi-dispatch submission.
+  /// Returns nullptr on allocation failure.
+  core::Signal* MakeInternalDispatchCounter(uint64_t total_dispatches);
+
+  /// Takes ownership of @p counter before any packet using it is written, and is the only step
+  /// that can fail; on failure ownership stays with the caller.
+  bool RegisterInternalDispatchCounter(core::unique_signal_ptr& counter);
+
+  /// Records the index of @p counter's trailing barrier once it is queued, so it can be reclaimed.
+  void SetInternalCounterBarrier(const core::Signal* counter, uint64_t barrier_index);
+
+  /// Reclaim counters whose trailing barrier has retired and value is zero.
+  void ReclaimRetiredInternalCounters();
 
   /// Number of CUs on the underlying agent.
   int num_cus_;

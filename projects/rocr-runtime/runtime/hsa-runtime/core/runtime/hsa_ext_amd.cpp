@@ -55,6 +55,7 @@
 #include "core/inc/agent.h"
 #include "core/inc/amd_aie_agent.h"
 #include "core/inc/amd_aql_queue.h"
+#include "core/inc/amd_blit_kernel.h"
 #include "core/inc/amd_cpu_agent.h"
 #include "core/inc/amd_gpu_agent.h"
 #include "core/inc/amd_memory_region.h"
@@ -790,12 +791,30 @@ hsa_status_t hsa_amd_memory_async_batch_copy(const hsa_amd_memory_copy_op_t* cop
     }
   }
 
-  // Dispatch each agent's batch via DmaCopyBatch.
+  // Shader blit packets queued behind this call's own dependencies or waits must fit together.
+  bool gated = num_dep_signals > 0;
+  for (uint32_t i = 0; i < num_copy_ops; ++i)
+    gated = gated || copy_ops[i].wait.function != HSA_AMD_MEMORY_COPY_WAIT_ALWAYS;
   for (auto& [copy_agent, ops] : agent_batches) {
     if (copy_agent->device_type() != core::Agent::DeviceType::kAmdGpuDevice) {
       return HSA_STATUS_ERROR_INVALID_AGENT;
     }
+  }
 
+  // All or nothing: every gated packet is reserved, or the call fails, before any op is submitted.
+  AMD::BlitQueueBudget blit_budget(gated);
+  if (gated) {
+    for (auto& [copy_agent, ops] : agent_batches) {
+      hsa_status_t status = copy_agent->PlanDmaCopyBatch(
+          ops.data(), static_cast<uint32_t>(ops.size()), dep_signal_list);
+      if (status != HSA_STATUS_SUCCESS) return status;
+    }
+    hsa_status_t status = blit_budget.Reserve();
+    if (status != HSA_STATUS_SUCCESS) return status;
+  }
+
+  // Dispatch each agent's batch via DmaCopyBatch.
+  for (auto& [copy_agent, ops] : agent_batches) {
     hsa_status_t status = copy_agent->DmaCopyBatch(ops.data(),
                                                     static_cast<uint32_t>(ops.size()),
                                                     dep_signal_list);

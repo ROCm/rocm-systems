@@ -292,6 +292,9 @@ class SignalBatch {
   /// @brief The host maps the arena write-back, so a host read leaves the line in the CPU cache.
   bool host_caches_arena() const { return host_caches_arena_; }
 
+  /// @brief The GPU whose memory holds the arena, or nullptr for system memory.
+  const Agent* value_owner() const { return value_owner_; }
+
   /// @brief Releases the batch handle. Members stay valid until each is destroyed.
   void ReleaseHandle();
 
@@ -311,12 +314,13 @@ class SignalBatch {
 
  private:
   SignalBatch(void* arena, uint32_t count, bool host_access_via_hdp, bool host_access_across_link,
-              bool host_caches_arena)
+              bool host_caches_arena, const Agent* value_owner)
       : arena_(arena),
         count_(count),
         host_access_via_hdp_(host_access_via_hdp),
         host_access_across_link_(host_access_across_link),
         host_caches_arena_(host_caches_arena),
+        value_owner_(value_owner),
         references_(1),
         destroyed_(false) {}
   ~SignalBatch();
@@ -338,6 +342,7 @@ class SignalBatch {
   const bool host_access_via_hdp_;
   const bool host_access_across_link_;
   const bool host_caches_arena_;
+  const Agent* const value_owner_;
 
   /// Host copy of each slot's core_signal, cleared when the member is destroyed. Only
   /// allocated when host_access_across_link_.
@@ -617,6 +622,9 @@ class Signal {
 
   __forceinline core::Agent* async_copy_agent() { return async_copy_agent_; }
 
+  /// @brief The GPU whose memory holds the value, or nullptr when it is in system memory.
+  const core::Agent* value_owner() const { return value_owner_; }
+
   void GetSdmaTsAddresses(uint64_t*& start, uint64_t*& end) {
     core::SharedSignal::Convert(Convert(this))->GetSdmaTsAddresses(start, end);
   }
@@ -702,6 +710,9 @@ class Signal {
   /// copy a host load leaves in the CPU cache delays the agent that next updates the value and
   /// every agent waiting on it, by microseconds, so loads evict it.
   bool evict_after_host_load_ = false;
+
+  /// @variable The GPU whose memory holds the value; nullptr for system memory.
+  const core::Agent* value_owner_ = nullptr;
 
   /// @brief One pause of a polling wait on the value. Where the host can monitor the value,
   /// MWAITX returns once it changes from @p value_on_last_check or after @p timeout MWAITX

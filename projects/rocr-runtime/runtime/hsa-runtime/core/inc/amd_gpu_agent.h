@@ -257,6 +257,10 @@ class GpuAgent : public GpuAgentInt {
   void AssembleShader(const char* func_name, AssembleTarget assemble_target, void*& code_buf,
                       size_t& code_buf_size) const;
 
+  // @brief Whether a precompiled shader named func_name exists for this agent's ISA.
+  // @param [in] func_name Name of the shader, as passed to AssembleShader.
+  bool IsShaderAvailable(const char* func_name) const;
+
   // @brief Frees code object created by AssembleShader.
   //
   // @param [in] code_buf Code object buffer.
@@ -325,6 +329,10 @@ class GpuAgent : public GpuAgentInt {
   hsa_status_t DmaCopyBatch(const hsa_amd_memory_copy_op_t* ops,
                             uint32_t num_ops,
                             std::vector<core::Signal*>& dep_signals) override;
+
+  // @brief Override from core::Agent.
+  hsa_status_t PlanDmaCopyBatch(const hsa_amd_memory_copy_op_t* ops, uint32_t num_ops,
+                                std::vector<core::Signal*>& dep_signals) override;
 
   // @brief Override from core::Agent.
   // @p peer_agent, if not null, is the GPU every rect is copied to; a copy with a peer in the
@@ -712,6 +720,10 @@ class GpuAgent : public GpuAgentInt {
   // Blit objects managed by an instance of GpuAgent
   std::vector<lazy_ptr<core::Blit>> blits_;
 
+  // Blit kernel for host-waited runtime copies and fills. It sits on QueueUtility, which never
+  // carries user dependency barriers, so those barriers cannot stall runtime-internal work.
+  lazy_ptr<core::Blit> sync_blit_;
+
   // List of agents connected via xGMI
   std::vector<const core::Agent*> xgmi_peer_list_;
 
@@ -731,9 +743,10 @@ class GpuAgent : public GpuAgentInt {
 
   // @brief AQL queues for cache management and blit compute usage.
   enum QueueEnum {
-    QueueUtility,     // Cache management and device to {host,device} blit compute
+    QueueUtility,     // Cache management and host-waited runtime blits; no user dependencies
     QueueBlitOnly,    // Host to device blit
     QueuePCSampling,  // Dedicated high priority queue for PC Sampling
+    QueueBlitDevice,  // Async device to {host,device} blit compute
     QueueCount
   };
 
@@ -902,17 +915,29 @@ class GpuAgent : public GpuAgentInt {
   hsa_status_t ResolveDmaEngine(core::Agent& dst_agent, core::Agent& src_agent,
                                 bool force_copy_on_sdma, int* engine_offset);
 
-  // SDMA-disabled shader-blit fallback for a single DmaCopyBatch op.  Selects
-  // the blit shader based on op type: plain LINEAR uses the BlitDevToDev linear
-  // copy shader (one entry at a time).  Broadcast/swap/indirect have no shader
-  // equivalent yet and are rejected until those shaders are added.
+  // True when DmaCopyBatch serves @p op through DmaCopyBatchFallback.
+  bool BatchOpUsesShaderFallback(const hsa_amd_memory_copy_op_t& op);
+
+  // True when a swap op with SDMA enabled is still served by the swap shader blit.
+  bool SwapUsesShaderBlit();
+
+  // Plans the swap shader blit of @p op behind @p num_deps dependency signals.
+  hsa_status_t PlanSwapShaderBlit(const hsa_amd_memory_copy_op_t& op, size_t num_deps);
+
+  // Plans DmaCopyBatchFallback for @p op on the engaged blit queue budget. Waits for
+  // @p dep_signals on the host for a LINEAR op, as the fallback does.
+  hsa_status_t PlanDmaCopyBatchFallback(const hsa_amd_memory_copy_op_t& op,
+                                        std::vector<core::Signal*>& dep_signals);
+
+  // SDMA-disabled shader-blit fallback for a single DmaCopyBatch op.  LINEAR and
+  // swap use their own blit shaders; broadcast/indirect/rect have no shader
+  // equivalent and are rejected.
   hsa_status_t DmaCopyBatchFallback(
       const hsa_amd_memory_copy_op_t& op,
       std::vector<core::Signal*>& dep_signals);
 
-  // Linear swap: exchanges the contents of src and dst buffers.
-  // Only supported on gfx94X / gfx95X.  Uses DmaCopyFanOutOp with
-  // HSA_AMD_MEMORY_COPY_OP_LINEAR_SWAP.
+  // Linear swap: exchanges the contents of src and dst buffers.  Uses the SDMA
+  // swap sub-op where the engine has one, else the swap shader blit.
   hsa_status_t DmaCopySwap(
       const hsa_amd_memory_copy_op_t& op,
       std::vector<core::Signal*>& dep_signals);

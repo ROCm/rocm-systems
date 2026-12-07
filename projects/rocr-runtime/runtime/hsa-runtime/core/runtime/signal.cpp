@@ -539,8 +539,10 @@ hsa_status_t SignalBatch::Create(uint32_t count, const hsa_signal_value_t* initi
   assert(IsMultipleOf(arena, alignof(SharedSignal)) && "Pool allocations are page aligned.");
   memset(arena, 0, arena_bytes);
 
+  const bool device_pool = region->owner()->device_type() == Agent::DeviceType::kAmdGpuDevice;
+  const Agent* value_owner = device_pool ? region->owner() : nullptr;
   SignalBatch* new_batch = new SignalBatch(arena, count, host_access_via_hdp,
-                                           host_access_across_link, host_caches_arena);
+                                           host_access_across_link, host_caches_arena, value_owner);
   arenaGuard.Dismiss();
   if (host_access_across_link) {
     new_batch->shadow_members_.reset(new std::atomic<Signal*>[count]());
