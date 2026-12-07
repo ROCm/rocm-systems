@@ -10,20 +10,15 @@ namespace {
 using rocjitsu::arith::FpArch;
 
 template <unsigned Width, FpArch Arch, auto Numeric, typename Mask>
-int fract(uint64_t flags, Mask exec, uint64_t mode, uint32_t *const *d, const uint32_t *const *a,
-          uint32_t *status) {
+[[gnu::noinline]] int report_fract(uint64_t flags, Mask exec, uint64_t mode, uint32_t *const *d,
+                                   const uint32_t *const *a, uint32_t *status) {
   using namespace rocjitsu::arith;
-  if (mode >> 32 || (mode & RJ_ARITH_ALU_SDWA)) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
-  }
-  flags = resolve_compatibility(flags, status ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
-                                              : RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   const uint64_t numeric_flags = without_fp_status(flags);
   constexpr bool legacy = Arch == FpArch::PreGfx12;
   const bool muted =
       (mode & RJ_ARITH_ALU_CLAMP) ||
       (legacy && ((mode & RJ_ARITH_ALU_OMOD_MASK) || !(flags & RJ_ARITH_FP_DX10_CLAMP_OFF)));
-  if (!exec || !reports_fp_status(flags) || muted) {
+  if (!exec || muted) {
     return Numeric(numeric_flags, exec, mode, d, a, nullptr);
   }
   if (const int error = Numeric(numeric_flags, Mask{0}, mode, nullptr, nullptr, nullptr)) {
@@ -68,6 +63,21 @@ int fract(uint64_t flags, Mask exec, uint64_t mode, uint32_t *const *d, const ui
     *status |= causes;
   }
   return error;
+}
+
+template <unsigned Width, FpArch Arch, auto Numeric, typename Mask>
+int fract(uint64_t flags, Mask exec, uint64_t mode, uint32_t *const *d, const uint32_t *const *a,
+          uint32_t *status) {
+  using namespace rocjitsu::arith;
+  if (mode >> 32 || (mode & RJ_ARITH_ALU_SDWA)) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
+  flags = resolve_compatibility(flags, status ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
+                                              : RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+  if (!reports_fp_status(flags)) {
+    return Numeric(flags, exec, mode, d, a, nullptr);
+  }
+  return report_fract<Width, Arch, Numeric>(flags, exec, mode, d, a, status);
 }
 } // namespace
 
