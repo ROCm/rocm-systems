@@ -23,6 +23,8 @@
 namespace rocjitsu {
 namespace amdgpu {
 
+class Wgp;
+
 /// @brief A shader engine containing compute units.
 ///
 /// @details Mirrors the AMDGPU hardware hierarchy where each shader engine is an
@@ -57,7 +59,12 @@ public:
     set_weight(0);
   }
 
-  void add_compute_unit(ComputeUnitCore *cu) { cus_.push_back(cu); }
+  /// @brief Append @p cu, which the topology declares in @p wgp, or directly in
+  /// this shader engine when null.
+  void add_compute_unit(ComputeUnitCore *cu, const Wgp *wgp = nullptr) {
+    cus_.push_back(cu);
+    declared_wgps_.push_back(wgp);
+  }
 
   /// @brief Set the execution plugin group on all CUs (shared ownership).
   void set_plugin_group(std::shared_ptr<ExecutionPluginGroup> pg) {
@@ -90,7 +97,7 @@ public:
   /// @brief Get or create the SPI for this shader engine.
   ShaderProcessorInput &spi() {
     if (!spi_) {
-      spi_ = std::make_unique<ShaderProcessorInput>(cus_);
+      spi_ = std::make_unique<ShaderProcessorInput>(cus_, declared_wgps_);
     }
     return *spi_;
   }
@@ -101,6 +108,9 @@ private:
                          util::DiagnosticEmitter emit_error);
 
   std::vector<ComputeUnitCore *> cus_;
+  /// For each of cus_, the WGP the topology declares it in, or null. The SPI
+  /// pairs compute units within these boundaries.
+  std::vector<const Wgp *> declared_wgps_;
   std::unique_ptr<ShaderProcessorInput> spi_;
 };
 

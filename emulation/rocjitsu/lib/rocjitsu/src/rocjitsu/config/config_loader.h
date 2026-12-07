@@ -21,6 +21,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
@@ -443,6 +444,14 @@ util::FailureOr<LoadedConfig> load_config_from_string_for_node(const std::string
                                                                const std::string &schema_text,
                                                                std::string_view node_id,
                                                                util::DiagnosticEmitter emit_error);
+
+/// @brief Call @p visit on each compute unit of @p shader_engine, in the
+/// order the command processor numbers them: its own compute units and those
+/// of its WGPs, in declaration order.
+/// @details A validation build's compute units are placeholders that hold
+/// their parsed settings but no execution state; @p visit sees those too.
+void for_each_shader_engine_compute_unit(simdojo::CompositeComponent &shader_engine,
+                                         const std::function<void(simdojo::Component &)> &visit);
 
 } // namespace config
 } // namespace rocjitsu

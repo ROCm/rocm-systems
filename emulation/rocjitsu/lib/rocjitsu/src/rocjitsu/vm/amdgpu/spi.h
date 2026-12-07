@@ -37,6 +37,8 @@
 namespace rocjitsu {
 namespace amdgpu {
 
+class Wgp;
+
 /// @brief Shader Processor Input — queues workgroups and dispatches to CUs.
 class ShaderProcessorInput {
 public:
@@ -59,13 +61,29 @@ public:
     uint32_t lds_base = 0;
   };
 
-  explicit ShaderProcessorInput(std::vector<ComputeUnitCore *> cus) : cus_(std::move(cus)) {
+  /// @param cus The shader engine's compute units, in order.
+  /// @param declared_wgps For each of @p cus, the WGP the topology declares it
+  /// in, or null. Empty when none is declared.
+  /// @details WGP-mode workgroups run on pairs of compute units that share
+  /// their LDS. Two adjacent compute units pair when the topology declares
+  /// them in the same WGP, or, for compute units it places directly in the
+  /// shader engine, as consecutive pairs. A pair never spans a declared WGP
+  /// boundary, and a WGP of one compute unit has no pair.
+  explicit ShaderProcessorInput(std::vector<ComputeUnitCore *> cus,
+                                std::vector<const Wgp *> declared_wgps = {})
+      : cus_(std::move(cus)) {
+    declared_wgps.resize(cus_.size(), nullptr);
     cu_to_wgp_.assign(cus_.size(), std::numeric_limits<size_t>::max());
-    for (size_t i = 0; i + 1 < cus_.size(); i += 2) {
+    for (size_t i = 0; i + 1 < cus_.size();) {
+      if (declared_wgps[i] != declared_wgps[i + 1]) {
+        ++i;
+        continue;
+      }
       auto wgp = std::make_unique<WgpResource>(cus_[i], cus_[i + 1]);
       cu_to_wgp_[i] = wgps_.size();
       cu_to_wgp_[i + 1] = wgps_.size();
       wgps_.push_back(std::move(wgp));
+      i += 2;
     }
   }
 

@@ -19,7 +19,8 @@ execution.
 | `rj_vm.cpp` | C API: create, step, run, checkpoint |
 | `amdgpu/command_processor.h/cpp` | CP: dispatch packets, doorbell loop |
 | `amdgpu/compute_unit.h/cpp` | CU: wavefront slots, register files, execution |
-| `amdgpu/shader_engine.h/cpp` | SE: container of compute units |
+| `amdgpu/shader_engine.h/cpp` | SE: container of compute units, directly or in WGPs |
+| `amdgpu/wgp.h` | WGP: one or two CUs of an SE that share caches and LDS; a model of what they share may derive from it |
 | `amdgpu/xcd.h/cpp` | XCD: CP + shader engines |
 | `amdgpu/wavefront.h/cpp` | Wavefront: ISA-specific thread state |
 | `amdgpu/gpu_vm.h/cpp` | GpuVm: address-space identity, translation, permissions, lifetime, and physical-access routing |

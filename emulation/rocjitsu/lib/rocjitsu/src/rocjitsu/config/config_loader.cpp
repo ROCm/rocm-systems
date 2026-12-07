@@ -11,6 +11,7 @@
 
 #include "rocjitsu/config/config_common.h"
 #include "rocjitsu/config/system_graph.h"
+#include "rocjitsu/config/wgp_model.h"
 #include "rocjitsu/isa/target_registry.h"
 #include "rocjitsu/vm/virtual_machine.h"
 
@@ -24,6 +25,7 @@
 #include "rocjitsu/vm/amdgpu/memory_side_cache.h"
 #include "rocjitsu/vm/amdgpu/partitioning.h"
 #include "rocjitsu/vm/amdgpu/shader_engine.h"
+#include "rocjitsu/vm/amdgpu/wgp.h"
 #include "rocjitsu/vm/amdgpu/xcd.h"
 #include "rocjitsu/vm/soc.h"
 
@@ -804,6 +806,20 @@ parse_compute_unit_config(const CfgMap &cfg, rocjitsu::IsaFamily arch, rj_code_t
   return cc;
 }
 
+/// Parse a compute unit's settings @p cfg and check them as constructing it would.
+util::FailureOr<amdgpu::ComputeUnitCore::Config>
+parse_valid_compute_unit_config(const CfgMap &cfg, rocjitsu::IsaFamily arch,
+                                rj_code_target_id_t target, const AsyncResources &resources,
+                                uint32_t image_config, util::DiagnosticEmitter emit_error) {
+  util::FailureOr<amdgpu::ComputeUnitCore::Config> cu_config =
+      parse_compute_unit_config(cfg, arch, target, resources, image_config, emit_error);
+  if (cu_config.failed() ||
+      amdgpu::ComputeUnitCore::validate(cu_config.value(), emit_error).failed()) {
+    return util::Result::failure();
+  }
+  return cu_config;
+}
+
 using ComponentResult = util::FailureOr<std::unique_ptr<simdojo::Component>>;
 using FactoryFn = std::function<ComponentResult(
     const std::string &name, const CfgMap &cfg, simdojo::ExecMode mode, rocjitsu::IsaFamily arch,
@@ -929,18 +945,14 @@ const FactoryMap &factories(BuildMode build_mode) {
         [](const std::string &name, const CfgMap &cfg, simdojo::ExecMode, rocjitsu::IsaFamily arch,
            rj_code_target_id_t target, amdgpu::GpuMemory *, const AsyncResources &resources,
            uint32_t image_config, util::DiagnosticEmitter emit_error) -> ComponentResult {
-      auto maybe_cu_config =
-          parse_compute_unit_config(cfg, arch, target, resources, image_config, emit_error);
-      if (maybe_cu_config.failed()) {
-        return util::Result::failure();
-      }
-      const auto &cu_config = maybe_cu_config.value();
-      if (amdgpu::ComputeUnitCore::validate(cu_config, emit_error).failed()) {
+      util::FailureOr<amdgpu::ComputeUnitCore::Config> cu_config =
+          parse_valid_compute_unit_config(cfg, arch, target, resources, image_config, emit_error);
+      if (cu_config.failed()) {
         return util::Result::failure();
       }
       // Preserve the parsed CU config and declarative children without execution state.
       return std::unique_ptr<simdojo::Component>(
-          std::make_unique<ValidatedComputeUnit>(name, cu_config));
+          std::make_unique<ValidatedComputeUnit>(name, std::move(cu_config).value()));
     };
     return result;
   }();
@@ -992,6 +1004,175 @@ util::Result apply_cu_overrides(CfgMap &cfg, const CfgMap &overrides,
   return util::Result::success();
 }
 
+/// The settings a topology declares for @p component, with @p cu_overrides
+/// applied to a compute unit.
+util::FailureOr<CfgMap> declared_settings(const fb::ComponentDef &component,
+                                          const CfgMap &cu_overrides,
+                                          util::DiagnosticEmitter emit_error) {
+  if (validate_cu_arithmetic_entries(component, emit_error).failed()) {
+    return util::Result::failure();
+  }
+  CfgMap cfg;
+  if (component.config()) {
+    for (const auto *entry : *component.config()) {
+      if (entry->key() && entry->value()) {
+        cfg[entry->key()->str()] = entry->value()->str();
+      }
+    }
+  }
+  if (component.type() && component.type()->str() == "compute_unit" &&
+      apply_cu_overrides(cfg, cu_overrides, emit_error).failed()) {
+    return util::Result::failure();
+  }
+  return cfg;
+}
+
+const amdgpu::ComputeUnitCore::Config *
+topology_compute_unit_config(const simdojo::Component *component) {
+  if (const auto *cu = dynamic_cast<const amdgpu::ComputeUnitCore *>(component)) {
+    return &cu->config();
+  }
+  if (const auto *cu = dynamic_cast<const ValidatedComputeUnit *>(component)) {
+    return &cu->config();
+  }
+  return nullptr;
+}
+
+std::unordered_map<std::string, WgpModel> &wgp_models() {
+  static std::unordered_map<std::string, WgpModel> models;
+  return models;
+}
+
+/// The WGP build_wgp() added, and whether the caller builds its children.
+struct BuiltWgp {
+  amdgpu::Wgp *wgp = nullptr;
+  bool build_children = false;
+};
+
+/// Build the WGP @p name that @p wgp_def declares, with settings @p cfg, in @p parent.
+/// A functional WGP is added empty, for the caller to build its compute units
+/// like any others; a registered model's WGP is added complete.
+util::FailureOr<BuiltWgp> build_wgp(simdojo::CompositeComponent *parent,
+                                    const fb::ComponentDef &wgp_def, const CfgMap &cfg,
+                                    const std::string &name, simdojo::ExecMode mode,
+                                    rocjitsu::IsaFamily arch, rj_code_target_id_t target,
+                                    amdgpu::GpuMemory *mem, const AsyncResources &resources,
+                                    uint32_t image_config, const CfgMap &cu_overrides,
+                                    BuildMode build_mode, util::DiagnosticEmitter emit_error) {
+  const std::string path = parent->full_path() + "." + name;
+  if (!dynamic_cast<amdgpu::ShaderEngine *>(parent)) {
+    return emit_error.emit() << path << ": a wgp must be a child of a shader_engine";
+  }
+  const CfgMap::const_iterator model_setting = cfg.find("model");
+  const std::string model = model_setting == cfg.end() ? "functional" : model_setting->second;
+  CfgMap settings = cfg;
+  settings.erase("model");
+  const WgpModel *registered = nullptr;
+  if (model != "functional") {
+    const auto found = wgp_models().find(model);
+    if (found == wgp_models().end()) {
+      return emit_error.emit() << path << ": unknown wgp model " << model;
+    }
+    registered = &found->second;
+  } else if (!settings.empty()) {
+    return emit_error.emit() << path << ": unknown setting " << settings.begin()->first
+                             << " for the functional wgp model";
+  }
+
+  WgpDeclaration declaration{.path = path,
+                             .name = name,
+                             .settings = std::move(settings),
+                             .compute_units = {},
+                             .mode = mode,
+                             .arch = arch,
+                             .memory = mem};
+  size_t num_cus = 0;
+  if (wgp_def.children()) {
+    for (const auto *cu_def : *wgp_def.children()) {
+      const std::string type = cu_def->type() ? cu_def->type()->str() : "composite";
+      if (type != "compute_unit") {
+        return emit_error.emit() << path << ": a wgp holds only compute_unit children, not "
+                                 << type;
+      }
+      util::FailureOr<std::vector<std::string>> cu_names =
+          expand_range(cu_def->name() ? cu_def->name()->str() : "", emit_error);
+      if (cu_names.failed()) {
+        return util::Result::failure();
+      }
+      num_cus += cu_names.value().size();
+      if (!registered) {
+        continue; // Built below like any other compute unit.
+      }
+      if (cu_def->children() && cu_def->children()->size() > 0) {
+        return emit_error.emit() << path << ": compute units of a " << model
+                                 << " wgp cannot have children";
+      }
+      util::FailureOr<CfgMap> cu_cfg = declared_settings(*cu_def, cu_overrides, emit_error);
+      if (cu_cfg.failed()) {
+        return util::Result::failure();
+      }
+      for (std::string &cu_name : cu_names.value()) {
+        util::FailureOr<amdgpu::ComputeUnitCore::Config> cu_config =
+            parse_valid_compute_unit_config(cu_cfg.value(), arch, target, resources, image_config,
+                                            emit_error);
+        if (cu_config.failed()) {
+          return util::Result::failure();
+        }
+        declaration.compute_units.push_back({.name = std::move(cu_name),
+                                             .config = std::move(cu_config).value(),
+                                             .settings = cu_cfg.value()});
+      }
+    }
+  }
+  if (num_cus == 0 || num_cus > amdgpu::Wgp::kMaxComputeUnits) {
+    return emit_error.emit() << path << ": a wgp holds one or two compute units, not " << num_cus;
+  }
+
+  if (!registered) {
+    auto wgp = std::make_unique<amdgpu::Wgp>(name);
+    amdgpu::Wgp *raw = wgp.get();
+    parent->add_child(std::move(wgp));
+    return BuiltWgp{.wgp = raw, .build_children = true};
+  }
+  // Report the model's diagnostic against the WGP it rejects.
+  auto model_diagnostic = [&](std::string_view message) {
+    (void)(emit_error.emit() << path << ": " << message).emit();
+  };
+  if (registered->validate(declaration, util::DiagnosticEmitter(model_diagnostic)).failed()) {
+    return util::Result::failure();
+  }
+  std::unique_ptr<amdgpu::Wgp> wgp;
+  if (build_mode == BuildMode::Full) {
+    wgp = registered->build(declaration);
+    if (!wgp || wgp->name() != name) {
+      return emit_error.emit() << path << ": wgp model " << model << " did not build the wgp";
+    }
+  } else {
+    // Validation builds no execution state: placeholders stand in for the CUs.
+    wgp = std::make_unique<amdgpu::Wgp>(name);
+    for (const WgpComputeUnit &cu : declaration.compute_units) {
+      wgp->add_child(std::make_unique<ValidatedComputeUnit>(cu.name, cu.config));
+    }
+  }
+  std::vector<simdojo::Component *> built;
+  for (const auto &child : wgp->children()) {
+    if (topology_compute_unit_config(child.get())) {
+      built.push_back(child.get());
+    }
+  }
+  bool as_declared = built.size() == declaration.compute_units.size();
+  for (size_t i = 0; as_declared && i < built.size(); ++i) {
+    as_declared = built[i]->name() == declaration.compute_units[i].name;
+  }
+  if (!as_declared) {
+    return emit_error.emit() << path << ": wgp model " << model
+                             << " did not build the declared compute units";
+  }
+  amdgpu::Wgp *raw = wgp.get();
+  parent->add_child(std::move(wgp));
+  return BuiltWgp{.wgp = raw, .build_children = false};
+}
+
 util::Result
 build_children(simdojo::CompositeComponent *parent,
                const flatbuffers::Vector<flatbuffers::Offset<fb::ComponentDef>> *children,
@@ -1005,26 +1186,32 @@ build_children(simdojo::CompositeComponent *parent,
   for (auto *cd : *children) {
     auto np = cd->name() ? cd->name()->str() : "";
     auto tp = cd->type() ? cd->type()->str() : "composite";
-    if (validate_cu_arithmetic_entries(*cd, emit_error).failed()) {
+    util::FailureOr<CfgMap> declared = declared_settings(*cd, cu_overrides, emit_error);
+    if (declared.failed()) {
       return util::Result::failure();
     }
-    CfgMap cfg;
-    if (cd->config()) {
-      for (auto *e : *cd->config()) {
-        if (e->key() && e->value()) {
-          cfg[e->key()->str()] = e->value()->str();
-        }
-      }
-    }
-    if (tp == "compute_unit" && apply_cu_overrides(cfg, cu_overrides, emit_error).failed()) {
-      return util::Result::failure();
-    }
+    const CfgMap &cfg = declared.value();
 
     auto names = expand_range(np, emit_error);
     if (names.failed()) {
       return util::Result::failure();
     }
     for (auto &n : names.value()) {
+      if (tp == "wgp") {
+        util::FailureOr<BuiltWgp> built =
+            build_wgp(parent, *cd, cfg, n, mode, arch, target, mem, resources, image_config,
+                      cu_overrides, build_mode, emit_error);
+        if (built.failed()) {
+          return util::Result::failure();
+        }
+        if (built.value().build_children &&
+            build_children(built.value().wgp, cd->children(), mode, arch, target, mem, resources,
+                           image_config, cu_overrides, build_mode, emit_error)
+                .failed()) {
+          return util::Result::failure();
+        }
+        continue;
+      }
       auto &fmap = factories(build_mode);
       auto it = fmap.find(tp);
       if (it == fmap.end()) {
@@ -1054,17 +1241,6 @@ build_children(simdojo::CompositeComponent *parent,
   return util::Result::success();
 }
 
-const amdgpu::ComputeUnitCore::Config *
-topology_compute_unit_config(const simdojo::Component *component) {
-  if (const auto *cu = dynamic_cast<const amdgpu::ComputeUnitCore *>(component)) {
-    return &cu->config();
-  }
-  if (const auto *cu = dynamic_cast<const ValidatedComputeUnit *>(component)) {
-    return &cu->config();
-  }
-  return nullptr;
-}
-
 // Match CP wiring in both build modes, including direct CUs when no SE exists.
 template <typename Fn> void for_each_compute_unit(simdojo::CompositeComponent *parent, Fn &&fn) {
   uint32_t shader_engine_id = 0;
@@ -1076,11 +1252,8 @@ template <typename Fn> void for_each_compute_unit(simdojo::CompositeComponent *p
     }
     found_shader_engine = true;
     uint32_t cu_index = 0;
-    for (auto &se_child : se->children()) {
-      if (topology_compute_unit_config(se_child.get())) {
-        fn(se_child.get(), shader_engine_id, cu_index++);
-      }
-    }
+    for_each_shader_engine_compute_unit(
+        *se, [&](simdojo::Component &cu) { fn(&cu, shader_engine_id, cu_index++); });
     ++shader_engine_id;
   }
   if (!found_shader_engine) {
@@ -1106,13 +1279,19 @@ void set_cu_locations(simdojo::CompositeComponent *root, uint32_t cus_per_shader
   const uint64_t expected_cus = uint64_t{cus_per_shader_array} * shader_arrays_per_engine;
   for (auto *comp : all) {
     auto *group = dynamic_cast<simdojo::CompositeComponent *>(comp);
-    if (!group) {
+    // A WGP's compute units belong to its shader engine, which counts them.
+    if (!group || dynamic_cast<amdgpu::Wgp *>(group)) {
       continue;
     }
-    const uint64_t num_cus =
-        std::count_if(group->children().begin(), group->children().end(), [](const auto &child) {
-          return dynamic_cast<amdgpu::ComputeUnitCore *>(child.get());
-        });
+    uint64_t num_cus = 0;
+    if (dynamic_cast<amdgpu::ShaderEngine *>(group)) {
+      for_each_shader_engine_compute_unit(*group, [&](simdojo::Component &) { ++num_cus; });
+    } else {
+      num_cus =
+          std::count_if(group->children().begin(), group->children().end(), [](const auto &child) {
+            return dynamic_cast<amdgpu::ComputeUnitCore *>(child.get());
+          });
+    }
     if ((num_cus || dynamic_cast<amdgpu::ShaderEngine *>(group)) && num_cus != expected_cus) {
       if (cus_per_shader_array) {
         util::Logger::warn("Shader-array geometry mismatch: ", group->full_path(), " has ", num_cus,
@@ -1131,7 +1310,8 @@ void set_cu_locations(simdojo::CompositeComponent *root, uint32_t cus_per_shader
   // scoreboard slot, so a flat CU ordinal is not enough.
   for (auto *comp : all) {
     auto *group = dynamic_cast<simdojo::CompositeComponent *>(comp);
-    if (!group || (group != root && dynamic_cast<amdgpu::ShaderEngine *>(group))) {
+    if (!group || (group != root && dynamic_cast<amdgpu::ShaderEngine *>(group)) ||
+        dynamic_cast<amdgpu::Wgp *>(group)) {
       continue;
     }
     for_each_compute_unit(
@@ -1196,6 +1376,10 @@ void set_cu_l2(simdojo::CompositeComponent *root) {
       continue;
     }
     auto *se = cu->parent();
+    // A WGP's compute units share their shader engine's L2.
+    if (dynamic_cast<amdgpu::Wgp *>(se)) {
+      se = se->parent();
+    }
     if (!se) {
       continue;
     }
@@ -1330,11 +1514,11 @@ util::FailureOr<TopologyBuildResult> build_topology(
             xcd_l2 = l2;
           } else if (auto *se = dynamic_cast<amdgpu::ShaderEngine *>(ch.get())) {
             xcd->add_shader_engine(se);
-            for (auto &sch : se->children()) {
-              if (auto *cu = dynamic_cast<amdgpu::ComputeUnitCore *>(sch.get())) {
-                se->add_compute_unit(cu);
+            for_each_shader_engine_compute_unit(*se, [&](simdojo::Component &component) {
+              if (auto *cu = dynamic_cast<amdgpu::ComputeUnitCore *>(&component)) {
+                se->add_compute_unit(cu, dynamic_cast<const amdgpu::Wgp *>(cu->parent()));
               }
-            }
+            });
           }
         }
         // Register the XCD's L2 with its CP so SDMA cache maintenance
@@ -1426,14 +1610,26 @@ util::FailureOr<ExecutionTopology> execution_topology(const fb::ComponentDef *ro
       }
       if (type(child) == "shader_engine" && n) {
         has_se = true;
+        // The shader engine's compute units, directly or in its WGPs, as
+        // for_each_shader_engine_compute_unit() numbers them.
         if (child->children()) {
-          for (auto *cu : *child->children()) {
-            if (type(cu) == "compute_unit") {
-              auto cu_count = count(cu);
-              if (cu_count.failed()) {
-                return util::Result::failure();
+          for (auto *member : *child->children()) {
+            auto member_count = count(member);
+            if (member_count.failed()) {
+              return util::Result::failure();
+            }
+            if (type(member) == "compute_unit") {
+              se_cus += n * member_count.value();
+            } else if (type(member) == "wgp" && member->children()) {
+              for (auto *cu : *member->children()) {
+                if (type(cu) == "compute_unit") {
+                  auto cu_count = count(cu);
+                  if (cu_count.failed()) {
+                    return util::Result::failure();
+                  }
+                  se_cus += n * member_count.value() * cu_count.value();
+                }
               }
-              se_cus += n * cu_count.value();
             }
           }
         }
@@ -2105,6 +2301,32 @@ util::FailureOr<LoadedConfig> load_config_from_string(
                                                  BuildMode::Full,
                                                  std::optional{std::move(async_resources)});
                           });
+}
+
+util::Result register_wgp_model(std::string name, WgpModel model,
+                                util::DiagnosticEmitter emit_error) {
+  if (name.empty() || name == "functional" || !model.validate || !model.build) {
+    return emit_error.emit() << "wgp model '" << name << "' requires a new name and both callables";
+  }
+  if (!wgp_models().emplace(name, std::move(model)).second) {
+    return emit_error.emit() << "wgp model '" << name << "' is already registered";
+  }
+  return util::Result::success();
+}
+
+void for_each_shader_engine_compute_unit(simdojo::CompositeComponent &shader_engine,
+                                         const std::function<void(simdojo::Component &)> &visit) {
+  for (const auto &child : shader_engine.children()) {
+    if (topology_compute_unit_config(child.get())) {
+      visit(*child);
+    } else if (auto *wgp = dynamic_cast<amdgpu::Wgp *>(child.get())) {
+      for (const auto &cu : wgp->children()) {
+        if (topology_compute_unit_config(cu.get())) {
+          visit(*cu);
+        }
+      }
+    }
+  }
 }
 
 } // namespace config

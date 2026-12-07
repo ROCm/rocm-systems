@@ -21,6 +21,7 @@
 #include "rocjitsu/config/json_fields.h"
 #include "rocjitsu/config/pci_device_config.h"
 #include "rocjitsu/config/system_graph.h"
+#include "rocjitsu/config/wgp_model.h"
 #include "rocjitsu/isa/arch/amdgpu/cdna3/isa.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna1/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna1/opcodes.h"
@@ -39,6 +40,10 @@
 #include "rocjitsu/vm/amdgpu/partitioning.h"
 #include "rocjitsu/vm/amdgpu/pci/gpu_pci_device_spec.h"
 #include "rocjitsu/vm/amdgpu/register_access.h"
+#include "rocjitsu/vm/amdgpu/shader_engine.h"
+#include "rocjitsu/vm/amdgpu/spi.h"
+#include "rocjitsu/vm/amdgpu/wgp.h"
+#include "rocjitsu/vm/amdgpu/xcd.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
 #include "rocjitsu/vm/rj_vm.h"
 #include "rocjitsu/vm/rj_vm_impl.h"
@@ -57,9 +62,11 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -9585,6 +9592,400 @@ TEST(ConfigTestUtilTest, FailurePreservesLoadedOutputAndDiagnostic) {
   EXPECT_EQ(loaded.execution_threads.dispatch, threads);
   EXPECT_EQ(loaded.engine_config.num_threads, engine_threads);
   EXPECT_EQ(loaded.target, target);
+}
+
+/// Compute unit settings for the WGP tests.
+constexpr std::string_view kWgpCuSettings =
+    R"("config":[{"key":"num_wf_slots","value":"4"},{"key":"sgprs_per_wf","value":"104"},
+                 {"key":"vgprs_per_wf","value":"256"},{"key":"lds_size_kb","value":"64"}])";
+
+/// An RDNA4 XCD whose second shader engine holds @p se1_children; the first
+/// holds one compute unit.
+std::string wgp_topology(std::string_view se1_children) {
+  return std::string(R"({"num_threads":1,"vm":{"arch":"rdna4"},
+    "topology":{"root":{"name":"soc","type":"soc","children":[
+      {"name":"vram","type":"gpu_memory"},
+      {"name":"xcd0","type":"xcd","children":[
+        {"name":"l2","type":"l2_cache"},
+        {"name":"cp","type":"command_processor"},
+        {"name":"se0","type":"shader_engine","children":[
+          {"name":"cu0","type":"compute_unit",)") +
+         std::string(kWgpCuSettings) + R"(}]},
+        {"name":"se1","type":"shader_engine","children":[)" +
+         std::string(se1_children) + "]}]}]}}}";
+}
+
+/// A compute unit, or a range of them, named @p name with the WGP tests' settings.
+std::string wgp_test_cu(std::string_view name) {
+  return std::string(R"({"name":")") + std::string(name) + R"(","type":"compute_unit",)" +
+         std::string(kWgpCuSettings) + "}";
+}
+
+/// A WGP named @p name holding compute units @p cus, with extra settings @p settings.
+std::string wgp(std::string_view name, std::string_view cus, std::string_view settings = "") {
+  return std::string(R"({"name":")") + std::string(name) + R"(","type":"wgp","config":[)" +
+         std::string(settings) + R"(],"children":[)" + wgp_test_cu(cus) + "]}";
+}
+
+/// The "model" setting selecting the WGP model @p model.
+std::string wgp_model_setting(std::string_view model) {
+  return std::string(R"({"key":"model","value":")") + std::string(model) + R"("})";
+}
+
+/// Validate @p json the way the launcher does before starting an application.
+util::Result validate_json(const std::string &json, util::StringDiagnostic &diagnostic) {
+  test::ScopedTempFile file;
+  EXPECT_TRUE(write_temp_config(file, json));
+  return config::validate_config(file.path(), kEmbeddedSchema, diagnostic.emitter());
+}
+
+/// The WGP models the tests register, and what they saw.
+struct TestWgpModels {
+  std::vector<config::WgpDeclaration> validated;
+  int built = 0;
+};
+
+TestWgpModels &test_wgp_models() {
+  static TestWgpModels seen;
+  return seen;
+}
+
+/// A WGP holding @p declaration's compute units, in @p order.
+std::unique_ptr<amdgpu::Wgp> build_test_wgp(const config::WgpDeclaration &declaration,
+                                            std::span<const size_t> order) {
+  auto wgp = std::make_unique<amdgpu::Wgp>(declaration.name);
+  for (size_t index : order) {
+    const config::WgpComputeUnit &cu = declaration.compute_units[index];
+    util::StringDiagnostic error;
+    std::unique_ptr<amdgpu::ComputeUnitCore> unit = amdgpu::ComputeUnitCore::create(
+        cu.name, cu.config, declaration.memory, nullptr, declaration.mode, error.emitter());
+    EXPECT_NE(unit, nullptr) << error.message();
+    if (unit) {
+      wgp->add_child(std::move(unit));
+    }
+  }
+  return wgp;
+}
+
+/// Register the test WGP models once:
+///   test-wgp            builds the declaration; rejects a "reject" setting
+///   test-wgp-null       builds nothing
+///   test-wgp-renamed    builds a WGP of another name
+///   test-wgp-first-cu   builds only the first declared compute unit
+///   test-wgp-reordered  builds the declared compute units in reverse order
+void register_test_wgp_models() {
+  static const bool registered = [] {
+    auto validate = [](const config::WgpDeclaration &declaration,
+                       util::DiagnosticEmitter emit_error) -> util::Result {
+      test_wgp_models().validated.push_back(declaration);
+      if (declaration.settings.contains("reject")) {
+        return emit_error.emit() << "rejected by model";
+      }
+      return util::Result::success();
+    };
+    auto in_order = [](const config::WgpDeclaration &declaration) {
+      std::vector<size_t> order(declaration.compute_units.size());
+      for (size_t index = 0; index < order.size(); ++index) {
+        order[index] = index;
+      }
+      return order;
+    };
+    const std::pair<std::string,
+                    std::function<std::unique_ptr<amdgpu::Wgp>(const config::WgpDeclaration &)>>
+        models[] = {
+            {"test-wgp",
+             [in_order](const config::WgpDeclaration &declaration) {
+               ++test_wgp_models().built;
+               return build_test_wgp(declaration, in_order(declaration));
+             }},
+            {"test-wgp-null",
+             [](const config::WgpDeclaration &) { return std::unique_ptr<amdgpu::Wgp>(); }},
+            {"test-wgp-renamed",
+             [](const config::WgpDeclaration &) {
+               return std::make_unique<amdgpu::Wgp>("another");
+             }},
+            {"test-wgp-first-cu",
+             [](const config::WgpDeclaration &declaration) {
+               const size_t first[] = {0};
+               return build_test_wgp(declaration, first);
+             }},
+            {"test-wgp-reordered",
+             [in_order](const config::WgpDeclaration &declaration) {
+               std::vector<size_t> order = in_order(declaration);
+               std::reverse(order.begin(), order.end());
+               return build_test_wgp(declaration, order);
+             }},
+        };
+    for (const auto &[name, build] : models) {
+      util::StringDiagnostic error;
+      EXPECT_TRUE(
+          config::register_wgp_model(name, {.validate = validate, .build = build}, error.emitter())
+              .succeeded())
+          << error.message();
+    }
+    return true;
+  }();
+  (void)registered;
+}
+
+TEST(ConfigLoaderTest, WgpComputeUnitsBelongToTheirShaderEngine) {
+  const std::string json = wgp_topology(wgp_test_cu("cu1") + "," + wgp("wgp0", "cu[2:4]"));
+  util::StringDiagnostic validated;
+  EXPECT_TRUE(validate_json(json, validated).succeeded()) << validated.message();
+  config::LoadedConfig loaded;
+  ASSERT_TRUE(test::load_valid_config_from_string(json, loaded));
+  amdgpu::Xcd *xcd = loaded.soc()->xcd(0);
+  amdgpu::ShaderEngine *se1 = xcd->shader_engine(1);
+  // The WGP's compute units are the shader engine's own, after its direct one.
+  ASSERT_EQ(se1->num_compute_units(), 3u);
+  EXPECT_EQ(se1->compute_unit(0)->name(), "cu1");
+  EXPECT_EQ(se1->compute_unit(1)->full_path(), "soc.xcd0.se1.wgp0.cu2");
+  EXPECT_EQ(se1->compute_unit(2)->full_path(), "soc.xcd0.se1.wgp0.cu3");
+  EXPECT_NE(dynamic_cast<amdgpu::Wgp *>(se1->compute_unit(1)->parent()), nullptr);
+  // The command processor numbers them in the same order, after se0's.
+  const std::vector<amdgpu::ComputeUnitCore *> &cp_cus = xcd->command_processor()->compute_units();
+  ASSERT_EQ(cp_cus.size(), 4u);
+  for (uint32_t index = 0; index < 3; ++index) {
+    EXPECT_EQ(cp_cus[index + 1], se1->compute_unit(index));
+    EXPECT_EQ(se1->compute_unit(index)->l2(), xcd->l2_cache());
+    // Located in se1, not renumbered as a shader engine of their own.
+    EXPECT_EQ(se1->compute_unit(index)->shader_engine_id(), 1u) << se1->compute_unit(index)->name();
+  }
+}
+
+TEST(ConfigLoaderTest, WgpDeclarationErrorsMatchInValidationAndLoading) {
+  register_test_wgp_models();
+  const std::string cu_with_child =
+      R"({"name":"cu1","type":"compute_unit","children":[{"name":"x","type":"composite"}],)" +
+      std::string(kWgpCuSettings) + "}";
+  const std::pair<std::string, std::string> cases[] = {
+      {wgp_topology(wgp("wgp0", "cu[1:4]")), "soc.xcd0.se1.wgp0: a wgp holds one or two compute "
+                                             "units, not 3"},
+      {wgp_topology(R"({"name":"wgp0","type":"wgp","children":[{"name":"l1","type":"l2_cache"}]})"),
+       "soc.xcd0.se1.wgp0: a wgp holds only compute_unit children, not l2_cache"},
+      {wgp_topology(R"({"name":"wgp0","type":"wgp"})"),
+       "soc.xcd0.se1.wgp0: a wgp holds one or two compute units, not 0"},
+      {wgp_topology(wgp("wgp0", "cu1", wgp_model_setting("nope"))),
+       "soc.xcd0.se1.wgp0: unknown wgp model nope"},
+      {wgp_topology(wgp("wgp0", "cu1", R"({"key":"clock_hz","value":"1"})")),
+       "soc.xcd0.se1.wgp0: unknown setting clock_hz for the functional wgp model"},
+      {wgp_topology(R"({"name":"group","type":"composite","children":[)" + wgp("wgp0", "cu1") +
+                    "]}"),
+       "soc.xcd0.se1.group.wgp0: a wgp must be a child of a shader_engine"},
+      {wgp_topology(R"({"name":"wgp0","type":"wgp","config":[)" + wgp_model_setting("test-wgp") +
+                    R"(],"children":[)" + cu_with_child + "]}"),
+       "soc.xcd0.se1.wgp0: compute units of a test-wgp wgp cannot have children"},
+  };
+  for (const auto &[json, expected] : cases) {
+    util::StringDiagnostic validated;
+    EXPECT_TRUE(validate_json(json, validated).failed()) << expected;
+    EXPECT_THAT(validated.message(), testing::HasSubstr(expected));
+    util::StringDiagnostic loaded;
+    EXPECT_TRUE(config::load_config_from_string(json, kEmbeddedSchema, loaded.emitter()).failed());
+    EXPECT_EQ(loaded.message(), validated.message());
+  }
+}
+
+TEST(ConfigLoaderTest, WgpModeWorkgroupsRunOnADeclaredWgpPair) {
+  // A 32-KiB CU placed directly in the shader engine, then a WGP of two 64-KiB
+  // CUs. The SPI must pair the WGP's CUs, not the first two of the flattened
+  // list, so a WGP-mode workgroup lands in the declared pair's 128-KiB LDS.
+  const std::string direct = R"({"name":"cu1","type":"compute_unit","config":[
+      {"key":"num_wf_slots","value":"4"},{"key":"sgprs_per_wf","value":"104"},
+      {"key":"vgprs_per_wf","value":"256"},{"key":"lds_size_kb","value":"32"}]})";
+  config::LoadedConfig loaded;
+  ASSERT_TRUE(test::load_valid_config_from_string(
+      wgp_topology(direct + "," + wgp("wgp0", "cu[2:4]")), loaded));
+  amdgpu::ShaderEngine *se1 = loaded.soc()->xcd(0)->shader_engine(1);
+  ASSERT_EQ(se1->num_compute_units(), 3u);
+  amdgpu::ShaderProcessorInput &spi = se1->spi();
+  EXPECT_EQ(spi.max_wgp_lds_bytes(), 128u * 1024);
+
+  amdgpu::DispatchEntry entry{};
+  entry.dispatch_id = 1;
+  entry.wgp_mode = true;
+  entry.group_segment_fixed_size = 64 * 1024;
+  const std::optional<amdgpu::ShaderProcessorInput::WorkgroupPlacement> placement =
+      spi.allocate_workgroup(entry, /*global_wg_id=*/0);
+  ASSERT_TRUE(placement.has_value());
+  EXPECT_NE(placement->cu, se1->compute_unit(0)) << "the direct CU is not in the pair";
+  EXPECT_NE(dynamic_cast<amdgpu::Wgp *>(placement->cu->parent()), nullptr);
+  EXPECT_EQ(placement->lds->size_bytes(), 128u * 1024);
+  EXPECT_TRUE(spi.release_wgp_workgroup(entry.dispatch_id, /*global_wg_id=*/0));
+}
+
+TEST(ConfigLoaderTest, SpiPairsComputeUnitsOnlyWithinDeclaredWgps) {
+  struct Case {
+    const char *description;
+    std::string se1_children;
+    uint32_t pairs; ///< Compute unit pairs the SPI forms; each holds two 64-KiB workgroups.
+  };
+  const Case cases[] = {
+      {"direct compute units pair in order", wgp_test_cu("cu[1:5]"), 2},
+      {"a shader engine's first WGP", wgp("wgp0", "cu[1:3]"), 1},
+      {"two single-CU WGPs", wgp("wgp0", "cu1") + "," + wgp("wgp1", "cu2"), 0},
+      {"a single-CU WGP before a direct pair", wgp("wgp0", "cu1") + "," + wgp_test_cu("cu[2:4]"),
+       1},
+      {"a direct compute unit before a single-CU WGP",
+       wgp_test_cu("cu1") + "," + wgp("wgp0", "cu2"), 0},
+      {"a WGP between direct compute units",
+       wgp_test_cu("cu1") + "," + wgp("wgp0", "cu[2:4]") + "," + wgp_test_cu("cu4"), 1},
+  };
+  for (const Case &test_case : cases) {
+    SCOPED_TRACE(test_case.description);
+    config::LoadedConfig loaded;
+    ASSERT_TRUE(test::load_valid_config_from_string(wgp_topology(test_case.se1_children), loaded));
+    amdgpu::ShaderProcessorInput &spi = loaded.soc()->xcd(0)->shader_engine(1)->spi();
+    EXPECT_EQ(spi.max_wgp_lds_bytes(), test_case.pairs ? 128u * 1024 : 0u);
+    amdgpu::DispatchEntry entry{};
+    entry.dispatch_id = 1;
+    entry.wgp_mode = true;
+    // The largest RDNA workgroup, so a pair's LDS holds exactly two.
+    entry.group_segment_fixed_size = 64 * 1024;
+    const uint32_t workgroups = 2 * test_case.pairs;
+    for (uint32_t workgroup = 0; workgroup < workgroups; ++workgroup) {
+      const std::optional<amdgpu::ShaderProcessorInput::WorkgroupPlacement> placement =
+          spi.allocate_workgroup(entry, workgroup);
+      ASSERT_TRUE(placement.has_value()) << workgroup;
+      const auto *wgp = dynamic_cast<const amdgpu::Wgp *>(placement->cu->parent());
+      if (wgp != nullptr) {
+        EXPECT_EQ(wgp->children().size(), 2u) << "paired across a declared WGP boundary";
+      }
+    }
+    EXPECT_FALSE(spi.allocate_workgroup(entry, workgroups).has_value());
+  }
+}
+
+TEST(ConfigLoaderTest, CheckpointRejectsATopologyThatDeclaresWgps) {
+  // Restore would rebuild the WGP's compute units directly in their shader
+  // engine, losing the WGP; save refuses before writing anything.
+  config::LoadedConfig loaded;
+  ASSERT_TRUE(test::load_valid_config_from_string(wgp_topology(wgp("wgp0", "cu[1:3]")), loaded));
+  const std::filesystem::path path =
+      std::filesystem::temp_directory_path() / "rocjitsu-wgp-checkpoint-rejected.ckpt";
+  std::error_code ignored;
+  std::filesystem::remove(path, ignored);
+  util::StringDiagnostic diagnostic;
+  EXPECT_TRUE(config::save_checkpoint(path.string(), *loaded.soc(), 0, loaded.engine_config,
+                                      loaded.cpu_dispatch_threads, diagnostic.emitter())
+                  .failed());
+  EXPECT_EQ(diagnostic.message(),
+            "Cannot checkpoint a topology that declares WGPs: soc.xcd0.se1.wgp0");
+  EXPECT_FALSE(std::filesystem::exists(path));
+}
+
+TEST(ConfigLoaderTest, WgpComputeUnitsCountTowardDispatchCapacity) {
+  // Four CUs, directly in the shader engine or paired in two WGPs, support the
+  // same CP dispatch width.
+  const auto topology = [](std::string_view se_children) {
+    return std::string(R"({"num_threads":1,"cpu_dispatch_threads":8,"vm":{"arch":"rdna4"},
+      "topology":{"root":{"name":"soc","type":"soc","children":[
+        {"name":"vram","type":"gpu_memory"},
+        {"name":"xcd0","type":"xcd","children":[
+          {"name":"l2","type":"l2_cache"},
+          {"name":"cp","type":"command_processor"},
+          {"name":"se0","type":"shader_engine","children":[)") +
+           std::string(se_children) + "]}]}]}}}";
+  };
+  std::vector<std::vector<uint32_t>> resolved;
+  std::vector<uint32_t> applied;
+  for (const std::string &json :
+       {topology(wgp_test_cu("cu[0:4]")), topology(wgp("wgp[0:2]", "cu[0:2]"))}) {
+    config::LoadedConfig loaded;
+    ASSERT_TRUE(test::load_valid_config_from_string(json, loaded));
+    resolved.push_back(loaded.execution_threads.dispatch);
+    loaded.apply_cpu_dispatch_threads();
+    applied.push_back(loaded.soc()->xcd(0)->command_processor()->dispatch_threads());
+  }
+  ASSERT_EQ(resolved.size(), 2u);
+  ASSERT_EQ(resolved[0].size(), 1u);
+  // More than one CU's worth: the requested width is not clamped to a single CU.
+  EXPECT_GT(resolved[0][0], 1u);
+  EXPECT_EQ(resolved[1], resolved[0]);
+  EXPECT_EQ(applied[1], applied[0]);
+}
+
+TEST(ConfigLoaderTest, RegisteredWgpModelBuildsItsComputeUnits) {
+  register_test_wgp_models();
+  const std::string json = wgp_topology(
+      wgp("wgp0", "cu[1:3]", wgp_model_setting("test-wgp") + R"(,{"key":"latency","value":"3"})"));
+  TestWgpModels &seen = test_wgp_models();
+  seen = {};
+  util::StringDiagnostic validated;
+  EXPECT_TRUE(validate_json(json, validated).succeeded()) << validated.message();
+  EXPECT_EQ(seen.built, 0) << "a validation build constructs no compute units";
+  ASSERT_EQ(seen.validated.size(), 1u);
+  const config::WgpDeclaration &declaration = seen.validated[0];
+  EXPECT_EQ(declaration.path, "soc.xcd0.se1.wgp0");
+  EXPECT_EQ(declaration.settings, (config::WgpSettings{{"latency", "3"}}));
+  EXPECT_EQ(declaration.arch, rocjitsu::IsaFamily::Rdna4);
+  ASSERT_EQ(declaration.compute_units.size(), 2u);
+  EXPECT_EQ(declaration.compute_units[0].name, "cu1");
+  EXPECT_EQ(declaration.compute_units[1].name, "cu2");
+  EXPECT_EQ(declaration.compute_units[1].config.num_wf_slots, 4u);
+  EXPECT_EQ(declaration.compute_units[1].settings.at("num_wf_slots"), "4");
+
+  config::LoadedConfig loaded;
+  ASSERT_TRUE(test::load_valid_config_from_string(json, loaded));
+  EXPECT_EQ(seen.built, 1);
+  amdgpu::ShaderEngine *se1 = loaded.soc()->xcd(0)->shader_engine(1);
+  ASSERT_EQ(se1->num_compute_units(), 2u);
+  EXPECT_EQ(se1->compute_unit(1)->full_path(), "soc.xcd0.se1.wgp0.cu2");
+  EXPECT_EQ(se1->compute_unit(1)->l2(), loaded.soc()->xcd(0)->l2_cache());
+
+  const std::string rejected = wgp_topology(
+      wgp("wgp0", "cu1", wgp_model_setting("test-wgp") + R"(,{"key":"reject","value":"1"})"));
+  util::StringDiagnostic validation_error;
+  EXPECT_TRUE(validate_json(rejected, validation_error).failed());
+  EXPECT_THAT(validation_error.message(),
+              testing::HasSubstr("soc.xcd0.se1.wgp0: rejected by model"));
+  util::StringDiagnostic load_error;
+  EXPECT_TRUE(
+      config::load_config_from_string(rejected, kEmbeddedSchema, load_error.emitter()).failed());
+  EXPECT_EQ(load_error.message(), validation_error.message());
+}
+
+TEST(ConfigLoaderTest, LoadingRejectsAWgpModelThatBuildsOtherThanTheDeclaration) {
+  register_test_wgp_models();
+  const std::pair<std::string, std::string> cases[] = {
+      {"test-wgp-null", "did not build the wgp"},
+      {"test-wgp-renamed", "did not build the wgp"},
+      {"test-wgp-first-cu", "did not build the declared compute units"},
+      {"test-wgp-reordered", "did not build the declared compute units"},
+  };
+  for (const auto &[model, expected] : cases) {
+    const std::string json = wgp_topology(wgp("wgp0", "cu[1:3]", wgp_model_setting(model)));
+    // Validation does not build, so only loading sees what the model builds.
+    util::StringDiagnostic validated;
+    EXPECT_TRUE(validate_json(json, validated).succeeded()) << model << ": " << validated.message();
+    util::StringDiagnostic loaded;
+    EXPECT_TRUE(config::load_config_from_string(json, kEmbeddedSchema, loaded.emitter()).failed())
+        << model;
+    EXPECT_THAT(loaded.message(),
+                testing::HasSubstr("soc.xcd0.se1.wgp0: wgp model " + model + " " + expected));
+  }
+}
+
+TEST(ConfigLoaderTest, RegisterWgpModelRejectsReservedIncompleteAndDuplicateNames) {
+  register_test_wgp_models();
+  const config::WgpModel complete{
+      .validate = [](const config::WgpDeclaration &,
+                     util::DiagnosticEmitter) { return util::Result::success(); },
+      .build = [](const config::WgpDeclaration &) { return std::unique_ptr<amdgpu::Wgp>(); }};
+  const std::pair<std::string, config::WgpModel> cases[] = {
+      {"", complete},
+      {"functional", complete},
+      {"test-wgp-incomplete", {.validate = complete.validate, .build = {}}},
+      {"test-wgp-incomplete", {.validate = {}, .build = complete.build}},
+  };
+  for (const auto &[name, model] : cases) {
+    util::StringDiagnostic error;
+    EXPECT_TRUE(config::register_wgp_model(name, model, error.emitter()).failed()) << name;
+    EXPECT_THAT(error.message(), testing::HasSubstr("wgp model '" + name + "'"));
+  }
+  util::StringDiagnostic duplicate;
+  EXPECT_TRUE(config::register_wgp_model("test-wgp", complete, duplicate.emitter()).failed());
+  EXPECT_EQ(duplicate.message(), "wgp model 'test-wgp' is already registered");
 }
 
 } // namespace
