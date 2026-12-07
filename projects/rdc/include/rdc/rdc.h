@@ -1075,7 +1075,12 @@ rdc_status_t rdc_stop_embedded(rdc_handle_t p_rdc_handle);
  *  @param [in] client_key The client key stored in the string in pem format.
  *  Set it as nullptr if the communication is not encrypted.
  *
+ *  root_ca, client_cert and client_key go together: pass all three for an
+ *  encrypted connection, or none for a plain text one.
+ *
  *  @retval ::RDC_ST_OK is returned upon successful call.
+ *  @retval ::RDC_ST_BAD_PARAMETER is returned, with *p_rdc_handle set to NULL,
+ *  when one or two of root_ca, client_cert and client_key are NULL.
  *  @retval ::RDC_ST_FAIL_LOAD_MODULE is returned when ipAndPort or
  *  p_rdc_handle is NULL, or librdc_client cannot be loaded (also when a
  *  librdc_client from another RDC build needs a function that is missing).

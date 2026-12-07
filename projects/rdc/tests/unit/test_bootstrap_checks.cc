@@ -61,6 +61,25 @@ TEST(FieldIdStringTest, NamesAnUnknownFieldInvalid) {
 
 // Both ROCM_PATH values are short enough for one std::string's own buffer, so a result that
 // shares storage with a later call's shows the later value.
+// With one or two of the three TLS strings, rdc_connect() connected over plain text.
+// Each combination runs in a child process: a connection, if one is made, is not cleaned up.
+TEST(ConnectTest, RefusesAPartialTlsSetup) {
+  const char* const kPem = "not a pem";
+  static int sentinel;  // the handle's value before the call
+  for (int mask = 1; mask < 7; mask++) {
+    SCOPED_TRACE(mask);
+    EXPECT_EXIT(
+        {
+          rdc_handle_t handle = &sentinel;
+          const rdc_status_t status =
+              rdc_connect("localhost:1", &handle, (mask & 1) ? kPem : nullptr,
+                          (mask & 2) ? kPem : nullptr, (mask & 4) ? kPem : nullptr);
+          _exit(status == RDC_ST_BAD_PARAMETER && handle == nullptr ? 0 : 1);
+        },
+        ::testing::ExitedWithCode(0), "");
+  }
+}
+
 TEST(GetRocmPathTest, ResultsKeepTheirValues) {
   ASSERT_EQ(setenv("ROCM_PATH", "/first/rocm", 1), 0);
   const char* first = get_rocm_path(kNoLibrary);

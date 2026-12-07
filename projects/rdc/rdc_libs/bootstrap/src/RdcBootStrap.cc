@@ -59,6 +59,14 @@ rdc_status_t rdc_connect(const char* ipAddress, rdc_handle_t* p_rdc_handle, cons
     return RDC_ST_FAIL_LOAD_MODULE;
   }
 
+  // TLS needs all three. The client used a plain text channel unless it had all of them,
+  // so a caller that passed one or two connected without encryption.
+  const int tls_parts = (root_ca != nullptr) + (client_cert != nullptr) + (client_key != nullptr);
+  if (tls_parts != 0 && tls_parts != 3) {
+    *p_rdc_handle = nullptr;
+    return RDC_ST_BAD_PARAMETER;
+  }
+
   // gRPC worker threads in librdc_client.so keep running after the channel is
   // destroyed, so rdc_shutdown() must not unmap the code they execute. With RTLD_NOW
   // a library from another build that needs a missing function fails to load here,

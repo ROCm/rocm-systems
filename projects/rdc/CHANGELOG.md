@@ -92,6 +92,8 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 - `rdci group -l` lists 64 groups, the most RDC holds; it reported `The max limit reached`.
 
+- **`rdc_connect()` no longer connects without encryption when it is given only part of a TLS setup**. With one or two of `root_ca`, `client_cert` and `client_key`, it returns `RDC_ST_BAD_PARAMETER`; it used a plain text channel.
+
 - `rdc_job_get_stats()` and `rdc_policy_get()` with `rdcd` no longer report more GPUs, processes, or policies than the `rdcd` reply carries, or read past the entries it carries.
 
 - `rdci topo` and `rdc_device_topology_get()` now report the links of the requested GPU. They reported links between other GPU pairs, which showed the wrong link types on systems where GPU pairs are not all linked the same way, such as XGMI hives joined by PCIe.
