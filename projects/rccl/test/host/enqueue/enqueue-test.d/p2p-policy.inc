@@ -440,3 +440,11 @@ TEST_F(EnqueueMicrotest, ComputeP2pChannels_StepSizeAloneChangesThePlan) {
   // 16 KiB LL step: maxPartSize is 512 KiB, so the message needs two.
   EXPECT_EQ(2, computeP2pChannels(kBytes, /*min=*/1, /*max=*/8, /*stepSize=*/16 << 10, /*nNodes=*/1));
 }
+
+// -1 is the no-op encoding addP2pToPlan uses for a direction with no task; 0 bytes still needs one
+// channel so the proxy emits its single empty step.
+TEST_F(EnqueueMicrotest, ComputeP2pChannels_NoOpAndEmptyTransfersBypassThePlan) {
+  EXPECT_EQ(0, computeP2pChannels(/*bytes=*/-1, /*min=*/4, /*max=*/8, /*stepSize=*/1024, /*nNodes=*/1));
+  EXPECT_EQ(1, computeP2pChannels(/*bytes=*/0, /*min=*/4, /*max=*/8, /*stepSize=*/1024, /*nNodes=*/1));
+}
+
