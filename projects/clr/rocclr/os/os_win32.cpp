@@ -9,6 +9,8 @@
 #include "os/os.hpp"
 #include "thread/thread.hpp"
 #include <windows.h>
+#include <winternl.h>
+#include <d3dkmthk.h>
 #include <process.h>
 #include <tchar.h>
 #include <time.h>
@@ -549,6 +551,38 @@ size_t Os::getPhysicalMemSize() {
   }
 
   return (size_t)statex.ullTotalPhys;
+}
+
+bool Os::getGpuMemUsage(int32_t luidHighPart, uint32_t luidLowPart, uint64_t* localUsage,
+                        uint64_t* sharedUsage) {
+  static const auto query = reinterpret_cast<PFND3DKMT_QUERYSTATISTICS>(
+      GetProcAddress(GetModuleHandleW(L"gdi32.dll"), "D3DKMTQueryStatistics"));
+  if (query == nullptr) {
+    return false;
+  }
+  D3DKMT_QUERYSTATISTICS adapter = {};
+  adapter.Type = D3DKMT_QUERYSTATISTICS_ADAPTER;
+  adapter.AdapterLuid.LowPart = luidLowPart;
+  adapter.AdapterLuid.HighPart = luidHighPart;
+  if (query(&adapter) < 0) {
+    return false;
+  }
+  uint64_t localResident = 0;
+  uint64_t sharedResident = 0;
+  for (ULONG id = 0; id < adapter.QueryResult.AdapterInformation.NbSegments; ++id) {
+    D3DKMT_QUERYSTATISTICS segment = {};
+    segment.Type = D3DKMT_QUERYSTATISTICS_SEGMENT;
+    segment.AdapterLuid = adapter.AdapterLuid;
+    segment.QuerySegment.SegmentId = id;
+    if (query(&segment) < 0) {
+      return false;
+    }
+    const auto& info = segment.QueryResult.SegmentInformation;
+    (info.Aperture ? sharedResident : localResident) += info.BytesResident;
+  }
+  *localUsage = localResident;
+  *sharedUsage = sharedResident;
+  return true;
 }
 
 void Os::getAppPathAndFileName(std::string& appName, std::string& appPathAndName) {

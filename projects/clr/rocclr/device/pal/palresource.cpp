@@ -44,7 +44,11 @@ Pal::Result GpuMemoryReference::MakeResident() const {
 
 // ================================================================================================
 GpuMemoryReference* GpuMemoryReference::Create(const Device& dev,
-                                               const Pal::GpuMemoryCreateInfo& createInfo) {
+                                               const Pal::GpuMemoryCreateInfo& createInfo,
+                                               bool host) {
+  if (!createInfo.flags.virtualAlloc && !createInfo.flags.sdiExternal) {
+    if (!dev.canAllocateBacking(createInfo.size, host)) return nullptr;
+  }
   Pal::Result result;
   size_t gpuMemSize = dev.iDev()->GetGpuMemorySize(createInfo, &result);
   if (result != Pal::Result::Success) {
@@ -79,6 +83,7 @@ GpuMemoryReference* GpuMemoryReference::Create(const Device& dev,
 // ================================================================================================
 GpuMemoryReference* GpuMemoryReference::Create(const Device& dev,
                                                const Pal::PinnedGpuMemoryCreateInfo& createInfo) {
+  if (!dev.canAllocateBacking(createInfo.size)) return nullptr;
   Pal::Result result;
   size_t gpuMemSize = dev.iDev()->GetPinnedGpuMemorySize(createInfo, &result);
   if (result != Pal::Result::Success) {
@@ -104,7 +109,9 @@ GpuMemoryReference* GpuMemoryReference::Create(const Device& dev,
 
 // ================================================================================================
 GpuMemoryReference* GpuMemoryReference::Create(const Device& dev,
-                                               const Pal::SvmGpuMemoryCreateInfo& createInfo) {
+                                               const Pal::SvmGpuMemoryCreateInfo& createInfo,
+                                               bool host) {
+  if (!dev.canAllocateBacking(createInfo.size, host)) return nullptr;
   Pal::Result result;
   size_t gpuMemSize = dev.iDev()->GetSvmGpuMemorySize(createInfo, &result);
   if (result != Pal::Result::Success) {
@@ -1237,6 +1244,8 @@ bool Resource::CreatePinned(CreateParams* params) {
 
 // ================================================================================================
 bool Resource::CreateSvm(CreateParams* params, Pal::gpusize svmPtr) {
+  const bool hostAllocation = amd::IS_HIP && params != nullptr && params->owner_ != nullptr &&
+      (params->owner_->getMemFlags() & CL_MEM_SVM_FINE_GRAIN_BUFFER) != 0;
   const bool isFineGrain = (memoryType() == RemoteUSWC) || (memoryType() == Remote);
   size_t allocSize = amd::alignUp(desc().width_ * elementSize_, MaxGpuAlignment);
   if (isFineGrain) {
@@ -1258,7 +1267,7 @@ bool Resource::CreateSvm(CreateParams* params, Pal::gpusize svmPtr) {
                                                     createInfo.pReservedGpuVaOwner, &subOffset_);
     }
     if (memRef_ == nullptr) {
-      memRef_ = GpuMemoryReference::Create(dev(), createInfo);
+      memRef_ = GpuMemoryReference::Create(dev(), createInfo, hostAllocation);
     }
   } else {
     Pal::GpuMemoryCreateInfo createInfo = {};
@@ -1278,7 +1287,7 @@ bool Resource::CreateSvm(CreateParams* params, Pal::gpusize svmPtr) {
     if (memRef_ == nullptr) {
       createInfo.alignment = dev().properties().gpuMemoryProperties.fragmentSize;
       createInfo.size = amd::alignUp(createInfo.size, createInfo.alignment);
-      memRef_ = GpuMemoryReference::Create(dev(), createInfo);
+      memRef_ = GpuMemoryReference::Create(dev(), createInfo, hostAllocation);
     }
   }
   if (nullptr == memRef_) {
@@ -2212,7 +2221,7 @@ bool FineMemorySubAllocator::CreateChunk(const Pal::IGpuMemory* reserved_va) {
     //set interprocess for IPC memory support
     createInfo.flags.interprocess = 1;
   }
-  GpuMemoryReference* mem_ref = GpuMemoryReference::Create(*device_, createInfo);
+  GpuMemoryReference* mem_ref = GpuMemoryReference::Create(*device_, createInfo, true);
   if ((mem_ref != nullptr) && InitAllocator(mem_ref)) {
     // Workaround: some chunk memory are not guaranteed to be resident during initial allocation.
     forceResident(mem_ref);
@@ -2236,7 +2245,7 @@ bool FineUncachedMemorySubAllocator::CreateChunk(const Pal::IGpuMemory* reserved
     //set interprocess for IPC memory support
     createInfo.flags.interprocess = 1;
   }
-  GpuMemoryReference* mem_ref = GpuMemoryReference::Create(*device_, createInfo);
+  GpuMemoryReference* mem_ref = GpuMemoryReference::Create(*device_, createInfo, true);
   if ((mem_ref != nullptr) && InitAllocator(mem_ref)) {
     // Workaround: some chunk memory are not guaranteed to be resident during initial allocation.
     forceResident(mem_ref);
