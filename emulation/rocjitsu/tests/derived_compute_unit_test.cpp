@@ -132,4 +132,96 @@ TEST_F(DerivedComputeUnitTest, ValidatesTheConfigurationLikeCreate) {
   EXPECT_EQ(derived.message(), created.message());
 }
 
+/// A clocked CU model whose four SIMDs each own a VGPR file of 512.
+class SimdFileCu : public ExecComputeUnit<simdojo::ExecMode::CLOCKED> {
+public:
+  template <typename... CoreArgs>
+  explicit SimdFileCu(CoreArgs &&...core)
+      : ExecComputeUnit<simdojo::ExecMode::CLOCKED>(std::forward<CoreArgs>(core)...) {}
+
+  uint32_t capacity = 512;
+
+protected:
+  uint32_t simd_vgpr_capacity() const override { return capacity; }
+  uint32_t wave_slot_simd(uint32_t slot) const override { return slot % 4; }
+};
+
+TEST_F(DerivedComputeUnitTest, PerSimdVgprFileLimitsAdmission) {
+  std::unique_ptr<SimdFileCu> cu = create_compute_unit<SimdFileCu>(
+      "simd_file_cu", config_for(rocjitsu::IsaFamily::Cdna3, 8), &memory, &l2, {});
+  ASSERT_NE(cu, nullptr);
+  // Eight slots, two a SIMD: two 256-VGPR waves fit a SIMD, two of 264 do not.
+  EXPECT_TRUE(cu->can_accept_workgroup(8, 0, UINT32_MAX, 256));
+  EXPECT_TRUE(cu->can_accept_workgroup(4, 0, UINT32_MAX, 264));
+  EXPECT_FALSE(cu->can_accept_workgroup(5, 0, UINT32_MAX, 264));
+  EXPECT_FALSE(cu->can_accept_workgroup(5, 0, UINT32_MAX, 512));
+  // Without a VGPR count only slots and register blocks are checked.
+  EXPECT_TRUE(cu->can_accept_workgroup(8));
+
+  for (uint32_t slot = 0; slot < 4; ++slot) {
+    Wavefront *wave = cu->dispatch_wf(0, kProgram, 104, 512);
+    ASSERT_NE(wave, nullptr);
+    EXPECT_EQ(wave->wf_id(), slot);
+  }
+  // Slots 4 to 7 are idle, but every SIMD's file is full.
+  EXPECT_FALSE(cu->can_accept_workgroup(1, 0, UINT32_MAX, 8));
+  EXPECT_EQ(cu->dispatch_wf(0, kProgram, 104, 8), nullptr);
+
+  // A halted wave frees its SIMD's file; the next waves fill SIMD 2 only.
+  cu->wf(2)->halt();
+  EXPECT_TRUE(cu->can_accept_workgroup(2, 0, UINT32_MAX, 256));
+  EXPECT_FALSE(cu->can_accept_workgroup(3, 0, UINT32_MAX, 256));
+  Wavefront *first = cu->dispatch_wf(0, kProgram, 104, 256);
+  ASSERT_NE(first, nullptr);
+  EXPECT_EQ(first->wf_id(), 2u);
+  Wavefront *second = cu->dispatch_wf(0, kProgram, 104, 256);
+  ASSERT_NE(second, nullptr);
+  EXPECT_EQ(second->wf_id(), 6u);
+  EXPECT_EQ(cu->dispatch_wf(0, kProgram, 104, 256), nullptr);
+}
+
+TEST_F(DerivedComputeUnitTest, PerSimdVgprFileAndScratchLimitBothApply) {
+  std::unique_ptr<SimdFileCu> cu = create_compute_unit<SimdFileCu>(
+      "simd_file_cu", config_for(rocjitsu::IsaFamily::Cdna3, 8), &memory, &l2, {});
+  ASSERT_NE(cu, nullptr);
+  // Scratch IDs 6 to 13 belong to this CU, so a limit of 12 leaves slots 0 to 5.
+  cu->set_scratch_slots_per_cu(6);
+  cu->set_shader_engine_location(0, 1);
+  constexpr uint32_t kScratchLimit = 12;
+  EXPECT_TRUE(cu->can_accept_workgroup(6, 0, kScratchLimit, 256));
+  EXPECT_FALSE(cu->can_accept_workgroup(7, 0, kScratchLimit, 256));
+  // Slots 4 and 5 share SIMDs 0 and 1 with slots 0 and 1.
+  EXPECT_TRUE(cu->can_accept_workgroup(4, 0, kScratchLimit, 264));
+  EXPECT_FALSE(cu->can_accept_workgroup(5, 0, kScratchLimit, 264));
+
+  for (uint32_t slot = 0; slot < 4; ++slot) {
+    Wavefront *wave = cu->dispatch_wf(0, kProgram, 104, 264, 0, kScratchLimit);
+    ASSERT_NE(wave, nullptr);
+    EXPECT_EQ(wave->wf_id(), slot);
+  }
+  // Every SIMD has room for 248 more VGPRs, but only slots 4 and 5 are eligible.
+  EXPECT_TRUE(cu->can_accept_workgroup(2, 0, kScratchLimit, 248));
+  EXPECT_FALSE(cu->can_accept_workgroup(3, 0, kScratchLimit, 248));
+  EXPECT_TRUE(cu->can_accept_workgroup(3, 0, UINT32_MAX, 248));
+  for (uint32_t slot = 4; slot < 6; ++slot) {
+    Wavefront *wave = cu->dispatch_wf(0, kProgram, 104, 248, 0, kScratchLimit);
+    ASSERT_NE(wave, nullptr);
+    EXPECT_EQ(wave->wf_id(), slot);
+  }
+  EXPECT_EQ(cu->dispatch_wf(0, kProgram, 104, 248, 0, kScratchLimit), nullptr);
+}
+
+TEST_F(DerivedComputeUnitTest, ZeroSimdVgprCapacityAdmitsBySlots) {
+  std::unique_ptr<SimdFileCu> cu = create_compute_unit<SimdFileCu>(
+      "simd_file_cu", config_for(rocjitsu::IsaFamily::Cdna3, 8), &memory, &l2, {});
+  ASSERT_NE(cu, nullptr);
+  cu->capacity = 0;
+  EXPECT_TRUE(cu->can_accept_workgroup(8, 0, UINT32_MAX, 512));
+  for (uint32_t slot = 0; slot < 8; ++slot) {
+    Wavefront *wave = cu->dispatch_wf(0, kProgram, 104, 512);
+    ASSERT_NE(wave, nullptr);
+    EXPECT_EQ(wave->wf_id(), slot);
+  }
+}
+
 } // namespace

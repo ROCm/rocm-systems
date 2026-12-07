@@ -446,7 +446,7 @@ bool plan_cluster_workgroups(const DispatchEntry &entry, uint32_t cluster_base_l
       }
       if (!cu->can_accept_workgroup(static_cast<uint32_t>(reserved_wfs),
                                     static_cast<uint32_t>(reserved_lds),
-                                    entry.scratch_wave_limit_per_se)) {
+                                    entry.scratch_wave_limit_per_se, entry.vgprs_per_wf)) {
         continue;
       }
 
@@ -3043,9 +3043,9 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
         if (!entry.allows_cu(cus_[cu_idx])) {
           continue;
         }
-        if (cus_[cu_idx]->can_accept_workgroup(entry.wfs_per_workgroup,
-                                               entry.group_segment_fixed_size,
-                                               entry.scratch_wave_limit_per_se)) {
+        if (cus_[cu_idx]->can_accept_workgroup(
+                entry.wfs_per_workgroup, entry.group_segment_fixed_size,
+                entry.scratch_wave_limit_per_se, entry.vgprs_per_wf)) {
           auto *cu = cus_[cu_idx];
           placement = ShaderProcessorInput::WorkgroupPlacement{
               cu, &cu->lds(), cu->allocate_lds(entry.group_segment_fixed_size)};
