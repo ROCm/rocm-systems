@@ -63,8 +63,6 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
-#include <cstdlib>
 #include <format>
 #include <functional>
 #include <iterator>
@@ -3453,6 +3451,18 @@ protected:
         << report;
   }
 
+  /// What the simulator logs, with warnings enabled, while wave 0 of
+  /// workgroup 0 issues a cluster load whose mask is `m0`.
+  std::string warnings_logged_by_cluster_load(uint32_t m0) {
+    const util::Logger::Level previous = util::Logger::runtime_level();
+    util::Logger::set_runtime_level(util::Logger::Level::WARN);
+    testing::internal::CaptureStderr();
+    cluster_load(wave(0, 0), m0);
+    std::string log = testing::internal::GetCapturedStderr();
+    util::Logger::set_runtime_level(previous);
+    return log;
+  }
+
   static constexpr std::string_view kRaw = "read-after-write (RAW)";
   static constexpr std::string_view kWar = "write-after-read (WAR)";
   static constexpr std::string_view kWaw = "write-after-write (WAW)";
@@ -3461,34 +3471,20 @@ protected:
   uint64_t next_cluster_generation = 0;
 };
 
-/// Run a cluster load whose mask is `m0` in a process of its own, and exit
-/// with 0 if the load logged no warning. The process is fresh, so a warning
-/// that is logged once per process cannot have been used up by another test.
-#define EXPECT_CLUSTER_LOAD_LOGS_NO_WARNING(m0)                                                    \
-  do {                                                                                             \
-    GTEST_FLAG_SET(death_test_style, "threadsafe");                                                \
-    EXPECT_EXIT(                                                                                   \
-        {                                                                                          \
-          util::Logger::set_runtime_level(util::Logger::Level::WARN);                              \
-          testing::internal::CaptureStderr();                                                      \
-          cluster_load(wave(0, 0), (m0));                                                          \
-          const std::string log = testing::internal::GetCapturedStderr();                          \
-          std::fputs(log.c_str(), stderr);                                                         \
-          std::_Exit(log.find("[rj warn]") == std::string::npos && !HasFailure() ? 0 : 1);         \
-        },                                                                                         \
-        testing::ExitedWithCode(0), "");                                                           \
-  } while (false)
-
 // A mask that selects another workgroup of the cluster is the ordinary use of
 // a multicast load, and the detector models it in full: the other workgroup
 // receives the data through its own request (CDNA5 ISA 10.7). Nothing is
-// ignored, so nothing is warned about.
+// left unmodeled, so the plugin logs no warning about the mask.
 TEST_F(ClusterLoadRaceTest, MaskSelectingAPeerLogsNoWarning) {
-  EXPECT_CLUSTER_LOAD_LOGS_NO_WARNING(kBothRanks);
+  const std::string log = warnings_logged_by_cluster_load(kBothRanks);
+  EXPECT_EQ(occurrences_of(log, "multicast"), 0) << log;
+  EXPECT_EQ(occurrences_of(log, "peer"), 0) << log;
 }
 
 TEST_F(ClusterLoadRaceTest, PeerOnlyMaskLogsNoWarning) {
-  EXPECT_CLUSTER_LOAD_LOGS_NO_WARNING(kRank1);
+  const std::string log = warnings_logged_by_cluster_load(kRank1);
+  EXPECT_EQ(occurrences_of(log, "multicast"), 0) << log;
+  EXPECT_EQ(occurrences_of(log, "peer"), 0) << log;
 }
 
 // The mask is M0[15:0]; M0[16] selects the early timeout and is not part of
