@@ -7,6 +7,7 @@
 #include <linux/perf_event.h>
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -68,13 +69,11 @@ class Event {
   int32_t get_event_type(uint32_t* ev_type);
 };
 
-// Event handles given to callers are Event pointers. Track the live ones so a
-// stale, destroyed or made-up handle is rejected instead of dereferenced.
-void RegisterEventHandle(rsmi_event_handle_t handle);
-// Returns the Event for a live handle, or nullptr when the handle is unknown.
-Event* LookupEventHandle(rsmi_event_handle_t handle);
-// Forgets a live handle. Returns false when the handle was not live.
-bool UnregisterEventHandle(rsmi_event_handle_t handle);
+// Never-reused IDs: a destroyed handle never refers to a newer Event; unknown IDs return nullptr.
+rsmi_event_handle_t AddEvent(std::shared_ptr<Event> event);
+std::shared_ptr<Event> FindEvent(rsmi_event_handle_t handle);
+std::shared_ptr<Event> RemoveEvent(rsmi_event_handle_t handle);
+void ClearEvents();
 
 }  // namespace amd::smi::evt
 

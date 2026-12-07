@@ -5151,12 +5151,7 @@ rsmi_status_t rsmi_dev_counter_create(uint32_t dv_ind, rsmi_event_type_t type,
   // the success of this call doesn't depend on a sysfs file existing.
   CHK_SUPPORT_NAME_ONLY(evnt_handle)
   DEVICE_MUTEX
-  *evnt_handle = reinterpret_cast<uintptr_t>(new amd::smi::evt::Event(type, dv_ind));
-  amd::smi::evt::RegisterEventHandle(*evnt_handle);
-
-  if (evnt_handle == nullptr) {
-    return RSMI_STATUS_OUT_OF_RESOURCES;
-  }
+  *evnt_handle = amd::smi::evt::AddEvent(std::make_shared<amd::smi::evt::Event>(type, dv_ind));
 
   return RSMI_STATUS_SUCCESS;
   CATCH
@@ -5172,7 +5167,7 @@ rsmi_status_t rsmi_dev_counter_destroy(rsmi_event_handle_t evnt_handle) {
   }
 
   int ret = 0;
-  amd::smi::evt::Event* evt = amd::smi::evt::LookupEventHandle(evnt_handle);
+  auto evt = amd::smi::evt::FindEvent(evnt_handle);
   if (evt == nullptr) {
     return RSMI_STATUS_INVALID_ARGS;
   }
@@ -5181,12 +5176,11 @@ rsmi_status_t rsmi_dev_counter_destroy(rsmi_event_handle_t evnt_handle) {
   REQUIRE_ROOT_ACCESS
 
   // Another thread may have destroyed it while this one waited for the mutex.
-  if (!amd::smi::evt::UnregisterEventHandle(evnt_handle)) {
+  if (amd::smi::evt::RemoveEvent(evnt_handle) == nullptr) {
     return RSMI_STATUS_INVALID_ARGS;
   }
   ret = evt->stopCounter();
 
-  delete evt;
   return amd::smi::ErrnoToRsmiStatus(ret);
   ;
   CATCH
@@ -5199,7 +5193,7 @@ rsmi_status_t rsmi_counter_control(rsmi_event_handle_t evt_handle, rsmi_counter_
   }
   TRY
 
-      amd::smi::evt::Event* evt = amd::smi::evt::LookupEventHandle(evt_handle);
+      auto evt = amd::smi::evt::FindEvent(evt_handle);
   if (evt == nullptr) {
     return RSMI_STATUS_INVALID_ARGS;
   }
@@ -5235,7 +5229,7 @@ rsmi_status_t rsmi_counter_read(rsmi_event_handle_t evt_handle, rsmi_counter_val
     return RSMI_STATUS_INVALID_ARGS;
   }
 
-  amd::smi::evt::Event* evt = amd::smi::evt::LookupEventHandle(evt_handle);
+  auto evt = amd::smi::evt::FindEvent(evt_handle);
   if (evt == nullptr) {
     return RSMI_STATUS_INVALID_ARGS;
   }
