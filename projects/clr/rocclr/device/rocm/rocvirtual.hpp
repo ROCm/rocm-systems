@@ -947,8 +947,9 @@ class VirtualGPU : public device::VirtualDevice {
   //! Set the active HW queue and keep the metadata preloader in sync.
   void SetGpuQueue(hsa_queue_t* queue);
 
-  //! Ensure a HW queue is held, acquiring one (with the last_hwq_ affinity hint) if a
-  //! dynamic-queue reclaim released it. No-op for dedicated queues or when one is already held.
+  //! Ensure a HW queue is held after dynamic-queue reclaim. Pipe-aware ordinary
+  //! reacquisition ignores last_hwq_; explicit graph preferences retain affinity.
+  //! No-op for dedicated queues or when one is already held.
   //! Caller must hold the execution() lock.
   void AcquireHwQueueIfNeeded();
 
@@ -959,6 +960,7 @@ class VirtualGPU : public device::VirtualDevice {
     if (gpu_queue_ != nullptr) {
       last_hwq_ = gpu_queue_;
     }
+    graph_queue_preference_ = last_hwq_ != nullptr;
   }
   //! Acquire a HW queue using the preferred hint, then clear the hint
   void AcquireQueueWithPreference() override;
@@ -1345,6 +1347,7 @@ class VirtualGPU : public device::VirtualDevice {
   amd::CommandQueue::Priority priority_;  //!< The priority for the hsa queue
   bool dedicated_queue_;                  //!< TRUE if this VirtualGPU has a dedicated queue (e.g., null stream)
   bool queue_pinned_ = false;             //!< TRUE if queue is pinned by graph (blocks ReleaseHwQueue)
+  bool graph_queue_preference_ = false;   //!< Explicit graph affinity, preserved across idle release
   hsa_queue_t* last_hwq_ = nullptr;       //!< Last HW queue used, for preferred re-acquisition hint
 
   cl_command_type copy_command_type_;  //!< Type of the copy command, used for ROC profiler

@@ -3693,14 +3693,15 @@ void Device::getHwEventTime(const amd::Event& event, uint64_t* start, uint64_t* 
 // ================================================================================================
 hsa_queue_t* Device::getQueueFromPool(const uint qIndex, bool force_reuse,
                                       hsa_queue_t* preferred,
-                                      const std::unordered_set<uint64_t>* excluded_ids) {
-  // Only reuse queues when we've reached the maximum limit, unless forced
-  // Below the limit, return nullptr to allow creating new queues
-  if (!force_reuse && queuePool_[qIndex].size() < settings().max_hw_queues_) {
+                                      const std::unordered_set<uint64_t>* excluded_ids, bool idle_only) {
+  // Initial allocation grows the pool to its limit. Managed reacquisition may
+  // request an unshared regular queue below that limit through idle_only.
+  if (!force_reuse && !idle_only &&
+      queuePool_[qIndex].size() < settings().max_hw_queues_) {
     return nullptr;
   }
 
-  // We've hit the limit, must reuse - find the queue with lowest load metric
+  // Select a queue using the existing priority-pool and load constraints.
   if (qIndex < QueuePriority::Total && queuePool_[qIndex].size() > 0) {
     // Best-effort preferred queue hint: for graph stream stability
     // Skip preferred if it's in the excluded set
@@ -3708,7 +3709,8 @@ hsa_queue_t* Device::getQueueFromPool(const uint qIndex, bool force_reuse,
       bool preferred_excluded = excluded_ids && excluded_ids->count(preferred->id) > 0;
       if (!preferred_excluded) {
         auto it = queuePool_[qIndex].find(preferred);
-        if (it != queuePool_[qIndex].end()) {
+        if (it != queuePool_[qIndex].end() &&
+            (!idle_only || (it->second.refCount == 0 && !it->second.hasDedicatedQueue_))) {
           it->second.refCount++;
           ClPrint(amd::LOG_INFO, amd::LOG_QUEUE,
                   "Reusing preferred queue: %p refCount: %d",
@@ -3805,6 +3807,13 @@ hsa_queue_t* Device::getQueueFromPool(const uint qIndex, bool force_reuse,
           }
         });
 
+    // Below the pool limit, never share a queue or ignore an exclusion just to avoid
+    // allocating one. The comparator ranks an eligible unshared queue first.
+    if (idle_only && (lowest->second.refCount != 0 || lowest->second.hasDedicatedQueue_ ||
+                      (excluded_ids && excluded_ids->count(lowest->first->id) != 0))) {
+      return nullptr;
+    }
+
     const int selected_pipe_busy = pipe_aware ? static_cast<int>(other_busy_on_pipe(*lowest)) : -1;
     lowest->second.refCount++;
     ClPrint(amd::LOG_INFO, amd::LOG_QUEUE,
@@ -3894,9 +3903,14 @@ hsa_queue_t* Device::acquireQueue(uint32_t queue_size_hint, bool coop_queue,
     // queues. 'managed' streams do not increment num_queues_, allowing them to use the
     // pool without permanently consuming slots. ReleaseActiveQueue() uses this counter to
     // decide when to start reclaiming queues.
-    if (!coop_queue && (cuMask.size() == 0) &&
-        (queuePool_[qIndex].size() >= settings().max_hw_queues_)) {
-      hsa_queue_t* queue = getQueueFromPool(qIndex, false, preferred, excluded_ids);
+    const bool pool_full = queuePool_[qIndex].size() >= settings().max_hw_queues_;
+    const bool reuse_idle = managed && settings().queue_pipe_dist_ &&
+                            numHwPipes_ > 0 && DEBUG_HIP_QUEUE_PIPE_AWARE;
+    // Initial stream allocation still grows the pool. A managed reacquisition can
+    // use an unshared queue below the limit after idle streams returned their queues.
+    if (!coop_queue && cuMask.empty() && (pool_full || reuse_idle)) {
+      hsa_queue_t* queue = getQueueFromPool(qIndex, false, preferred, excluded_ids,
+                                           !pool_full);
       if (queue != nullptr) {
         if (!managed) {
           num_queues_[qIndex]++;
@@ -4109,8 +4123,15 @@ bool Device::ReleaseActiveQueue(hsa_queue_t* queue, amd::CommandQueue::Priority 
       qIndex = QueuePriority::Normal;
       break;
   }
-  // Release a queue if the total number of allocated queues exceeds the max possible
-  if (num_queues_[qIndex].load() > settings().max_hw_queues_) {
+  // Use the same effective priority as acquireQueue() for pressure accounting.
+  if (DEBUG_HIP_IGNORE_STREAM_PRIORITY) {
+    qIndex = QueuePriority::Normal;
+  }
+  // Eligible idle streams also return queues below the limit so their next
+  // submission can avoid a pipe that has become busy in another priority pool.
+  const bool reuse_idle = settings().queue_pipe_dist_ && numHwPipes_ > 0 &&
+                          DEBUG_HIP_QUEUE_PIPE_AWARE;
+  if (reuse_idle || num_queues_[qIndex].load() > settings().max_hw_queues_) {
     releaseQueue(queue, std::vector<uint32_t>{}, false, true);
     return true;
   } else {
