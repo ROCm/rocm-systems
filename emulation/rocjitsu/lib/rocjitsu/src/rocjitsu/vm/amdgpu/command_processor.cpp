@@ -943,7 +943,10 @@ VmAccessOutcome CommandProcessor::init_wavefront_regs(ComputeUnitCore *cu, Wavef
               scratch_wave_stride_per_se +
           scoreboard_id;
     } else {
-      // Legacy CWSR records use the dispatch-wide logical scratch slot.
+      // Legacy CWSR records use the dispatch-wide logical scratch slot. A wave
+      // that took a shader-engine scratch ID (shares_shader_engine_scratch_ids())
+      // still holds that ID against its engine's free IDs, so on this path the
+      // ID it reports and the ID it holds disagree.
       wf->set_scratch_scoreboard_id(static_cast<uint32_t>(global_wave_idx));
     }
     if (scratch_slot > (std::numeric_limits<uint64_t>::max() - scratch_pool) / per_wave_size) {

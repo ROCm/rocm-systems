@@ -327,6 +327,7 @@ public:
     }
     cu->set_queue_fault_sink(&queue_fault_sink_);
     cu->set_cluster_operations(&cluster_operations_);
+    cu->set_command_processor(this);
     bind_retirement(*cu);
     cu->set_gpu_vm(gpu_vm_);
     // Forward the shared GWS store (like set_gpu_vm above) so a CU added after the
@@ -539,6 +540,10 @@ public:
 
   const std::vector<simdojo::Port *> &dispatch_ports() const { return dispatch_ports_; }
   const std::vector<ComputeUnitCore *> &compute_units() const { return cus_; }
+
+  /// @brief Exclusive bound on a shader engine's scratch scoreboard IDs: the
+  /// extent of the CUs' fixed ID ranges (set_scratch_slots_per_cu()).
+  uint32_t scratch_waves_per_se() const { return scratch_waves_per_se_; }
 
   /// @brief Return LDS targets selected by a cluster multicast mask.
   /// @details Resolve targets only after all cluster peers have been admitted.

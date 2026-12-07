@@ -5,6 +5,7 @@
 /// @brief create_compute_unit(): a model's class derived from ExecComputeUnit,
 /// completed with the ISA of the configured architecture.
 
+#include "rocjitsu/vm/amdgpu/command_processor.h"
 #include "rocjitsu/vm/amdgpu/compute_unit.h"
 #include "rocjitsu/vm/amdgpu/compute_unit_isa.h"
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
@@ -15,9 +16,13 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <array>
 #include <cstdint>
 #include <memory>
+#include <optional>
+#include <string>
 #include <utility>
+#include <vector>
 
 namespace {
 using namespace rocjitsu;
@@ -221,6 +226,161 @@ TEST_F(DerivedComputeUnitTest, ZeroSimdVgprCapacityAdmitsBySlots) {
     Wavefront *wave = cu->dispatch_wf(0, kProgram, 104, 512);
     ASSERT_NE(wave, nullptr);
     EXPECT_EQ(wave->wf_id(), slot);
+  }
+}
+
+/// A clocked CU model whose waves take scratch IDs from their shader engine.
+class SharedScratchCu : public ExecComputeUnit<simdojo::ExecMode::CLOCKED> {
+public:
+  template <typename... CoreArgs>
+  explicit SharedScratchCu(CoreArgs &&...core)
+      : ExecComputeUnit<simdojo::ExecMode::CLOCKED>(std::forward<CoreArgs>(core)...) {}
+
+  bool shared = true;
+
+protected:
+  bool shares_shader_engine_scratch_ids() const override { return shared; }
+};
+
+/// Three CUs of four slots and four scratch slots each: CUs 0 and 1 in shader
+/// engine 0 (fixed IDs 0..3 and 4..7), CU 2 in shader engine 1 (IDs 0..3).
+class ShaderEngineScratchTest : public DerivedComputeUnitTest {
+protected:
+  void SetUp() override {
+    DerivedComputeUnitTest::SetUp();
+    constexpr std::array<uint32_t, 3> engine = {0, 0, 1};
+    constexpr std::array<uint32_t, 3> index = {0, 1, 0};
+    for (uint32_t i = 0; i < 3; ++i) {
+      cus.push_back(create_compute_unit<SharedScratchCu>("scratch_cu" + std::to_string(i),
+                                                         config_for(rocjitsu::IsaFamily::Cdna3, 4),
+                                                         &memory, &l2, {}));
+      ASSERT_NE(cus.back(), nullptr);
+      cus.back()->set_shader_engine_location(engine[i], index[i]);
+      cp.add_compute_unit(cus.back().get());
+    }
+    cp.set_scratch_slots_per_cu(4);
+  }
+
+  CommandProcessor cp{"scratch_cp"};
+  std::vector<std::unique_ptr<SharedScratchCu>> cus;
+};
+
+TEST_F(ShaderEngineScratchTest, AnyCuOfTheEngineHostsScratchWaves) {
+  ASSERT_EQ(cp.scratch_waves_per_se(), 8u);
+  constexpr uint32_t kLimit = 4;
+  // CU 1's fixed IDs start at the limit, but it may take the engine's IDs.
+  EXPECT_TRUE(cus[1]->can_accept_workgroup(4, 0, kLimit));
+  for (uint32_t id = 0; id < 3; ++id) {
+    Wavefront *wave = cus[1]->dispatch_wf(0, kProgram, 104, 32, 0, kLimit);
+    ASSERT_NE(wave, nullptr);
+    EXPECT_EQ(wave->scratch_scoreboard_id(), id);
+  }
+  // One ID is left in engine 0, whichever CU asks; engine 1 has all four.
+  EXPECT_TRUE(cus[0]->can_accept_workgroup(1, 0, kLimit));
+  EXPECT_FALSE(cus[0]->can_accept_workgroup(2, 0, kLimit));
+  EXPECT_FALSE(cus[1]->can_accept_workgroup(2, 0, kLimit));
+  EXPECT_TRUE(cus[2]->can_accept_workgroup(4, 0, kLimit));
+  Wavefront *last = cus[0]->dispatch_wf(1, kProgram, 104, 32, 0, kLimit);
+  ASSERT_NE(last, nullptr);
+  EXPECT_EQ(last->scratch_scoreboard_id(), 3u);
+  EXPECT_EQ(cus[0]->dispatch_wf(1, kProgram, 104, 32, 0, kLimit), nullptr);
+  Wavefront *other_engine = cus[2]->dispatch_wf(2, kProgram, 104, 32, 0, kLimit);
+  ASSERT_NE(other_engine, nullptr);
+  EXPECT_EQ(other_engine->scratch_scoreboard_id(), 0u);
+
+  // A halted wave frees its ID, the lowest free one, to any CU of its engine.
+  cus[1]->wf(1)->halt();
+  EXPECT_TRUE(cus[0]->can_accept_workgroup(1, 0, kLimit));
+  Wavefront *reuse = cus[0]->dispatch_wf(1, kProgram, 104, 32, 0, kLimit);
+  ASSERT_NE(reuse, nullptr);
+  EXPECT_EQ(reuse->scratch_scoreboard_id(), 1u);
+
+  // A dispatch without a scratch limit keeps the fixed IDs and holds none of
+  // the engine's: CU 0's next slot is 2, its fixed ID 2.
+  Wavefront *unlimited = cus[0]->dispatch_wf(3, kProgram, 104, 32);
+  ASSERT_NE(unlimited, nullptr);
+  EXPECT_EQ(unlimited->scratch_scoreboard_id(), 2u);
+  cus[0]->wf(0)->halt();
+  Wavefront *after = cus[1]->dispatch_wf(4, kProgram, 104, 32, 0, kLimit);
+  ASSERT_NE(after, nullptr);
+  EXPECT_EQ(after->scratch_scoreboard_id(), 3u);
+}
+
+TEST_F(ShaderEngineScratchTest, WaveIsAnnouncedWithItsEngineId) {
+  constexpr uint32_t kLimit = 4;
+  std::vector<uint32_t> announced;
+  cus[1]->set_wave_reservation_handler(
+      [&](Wavefront &wave) { announced.push_back(wave.scratch_scoreboard_id()); });
+  // CU 1's slot 0 has fixed ID 4; the handler sees the engine ID 0 instead.
+  Wavefront *wave = cus[1]->dispatch_wf(0, kProgram, 104, 32, 0, kLimit);
+  ASSERT_NE(wave, nullptr);
+  EXPECT_THAT(announced, ::testing::ElementsAre(0u));
+  EXPECT_EQ(cus[1]->shader_engine_scratch_id(0), std::optional<uint32_t>{0u});
+  wave->halt();
+  EXPECT_EQ(cus[1]->shader_engine_scratch_id(0), std::nullopt);
+}
+
+TEST_F(ShaderEngineScratchTest, RestoredWaveKeepsItsEngineId) {
+  constexpr uint32_t kLimit = 4;
+  // Restore a wave into CU 1's slot 2 holding engine ID 1, as a checkpoint
+  // that saved it would.
+  Wavefront *restored = cus[1]->dispatch_wf_at(2, 0, kProgram, 104, 32, 0, std::nullopt, 1u);
+  ASSERT_NE(restored, nullptr);
+  EXPECT_EQ(restored->scratch_scoreboard_id(), 1u);
+  EXPECT_EQ(cus[1]->shader_engine_scratch_id(2), std::optional<uint32_t>{1u});
+  // The engine counts the restored ID as held: CU 0 takes 0, 2 and 3.
+  std::vector<uint32_t> ids;
+  for (uint32_t i = 0; i < 3; ++i) {
+    Wavefront *wave = cus[0]->dispatch_wf(0, kProgram, 104, 32, 0, kLimit);
+    ASSERT_NE(wave, nullptr);
+    ids.push_back(wave->scratch_scoreboard_id());
+  }
+  EXPECT_THAT(ids, ::testing::ElementsAre(0u, 2u, 3u));
+  EXPECT_EQ(cus[0]->dispatch_wf(0, kProgram, 104, 32, 0, kLimit), nullptr);
+  // Without an ID the restored wave takes the slot's fixed ID and holds none.
+  Wavefront *fixed = cus[2]->dispatch_wf_at(1, 0, kProgram, 104, 32, 0, std::nullopt);
+  ASSERT_NE(fixed, nullptr);
+  EXPECT_EQ(fixed->scratch_scoreboard_id(), 1u);
+  EXPECT_EQ(cus[2]->shader_engine_scratch_id(1), std::nullopt);
+}
+
+TEST_F(ShaderEngineScratchTest, IdsStayBelowTheEnginesScratchWaves) {
+  // Two scratch slots a CU: engine 0's fixed ranges end at ID 4, which bounds
+  // a larger limit, and each CU still hosts two scratch waves at most.
+  cp.set_scratch_slots_per_cu(2);
+  ASSERT_EQ(cp.scratch_waves_per_se(), 4u);
+  std::vector<uint32_t> ids;
+  for (uint32_t i = 0; i < 2; ++i) {
+    for (uint32_t cu = 0; cu < 2; ++cu) {
+      Wavefront *wave = cus[cu]->dispatch_wf(0, kProgram, 104, 32, 0, 100);
+      ASSERT_NE(wave, nullptr);
+      ids.push_back(wave->scratch_scoreboard_id());
+    }
+  }
+  EXPECT_THAT(ids, ::testing::ElementsAre(0u, 1u, 2u, 3u));
+  EXPECT_FALSE(cus[0]->can_accept_workgroup(1, 0, 100));
+  EXPECT_EQ(cus[0]->dispatch_wf(0, kProgram, 104, 32, 0, 100), nullptr);
+  // CU 1's slot 0 frees ID 1, which CU 0 cannot take: its two scratch slots
+  // are in use. CU 1 takes it back.
+  cus[1]->wf(0)->halt();
+  EXPECT_FALSE(cus[0]->can_accept_workgroup(1, 0, 100));
+  Wavefront *again = cus[1]->dispatch_wf(0, kProgram, 104, 32, 0, 100);
+  ASSERT_NE(again, nullptr);
+  EXPECT_EQ(again->scratch_scoreboard_id(), 1u);
+}
+
+TEST_F(ShaderEngineScratchTest, FixedIdsConfineScratchWavesToTheirCus) {
+  for (auto &cu : cus)
+    cu->shared = false;
+  constexpr uint32_t kLimit = 4;
+  // CU 1's fixed IDs 4..7 all lie past the limit; CU 0 holds 0..3.
+  EXPECT_FALSE(cus[1]->can_accept_workgroup(1, 0, kLimit));
+  EXPECT_EQ(cus[1]->dispatch_wf(0, kProgram, 104, 32, 0, kLimit), nullptr);
+  EXPECT_TRUE(cus[0]->can_accept_workgroup(4, 0, kLimit));
+  for (uint32_t slot = 0; slot < 4; ++slot) {
+    Wavefront *wave = cus[0]->dispatch_wf(0, kProgram, 104, 32, 0, kLimit);
+    ASSERT_NE(wave, nullptr);
+    EXPECT_EQ(wave->scratch_scoreboard_id(), slot);
   }
 }
 

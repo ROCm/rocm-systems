@@ -735,6 +735,9 @@ util::Result save_checkpoint(const std::string &path, const SoC &soc, uint64_t t
           }
           record.add_wf_id(w->wf_id());
           record.add_wg_id(w->wg_id());
+          if (const std::optional<uint32_t> scratch_id = cu->shader_engine_scratch_id(i)) {
+            record.add_shader_engine_scratch_id(*scratch_id);
+          }
           record.add_dispatch_id(w->dispatch_id());
           if (groups_supported) {
             record.add_process_id(w->process_id());
@@ -1269,9 +1272,11 @@ util::FailureOr<LoadedConfig> restore_checkpoint(const std::string &path,
 
           const uint32_t wave_size =
               wf_state->kernel_wave_size() == 0 ? cu->wf_size() : wf_state->kernel_wave_size();
+          const flatbuffers::Optional<uint32_t> scratch_id = wf_state->shader_engine_scratch_id();
           auto *wf = cu->dispatch_wf_at(wf_state->wf_id(), wf_state->wg_id(), wf_state->pc(),
                                         num_sgprs, num_vgprs, wave_size,
-                                        blocks ? std::optional{blocks->Get(wi)} : std::nullopt);
+                                        blocks ? std::optional{blocks->Get(wi)} : std::nullopt,
+                                        scratch_id ? std::optional{*scratch_id} : std::nullopt);
           if (!wf) {
             return emit_error.emit()
                    << (blocks
