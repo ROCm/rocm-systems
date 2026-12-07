@@ -59,10 +59,12 @@ pub(crate) fn vmem_mapping_bases(
         bases.push(cursor);
         cursor = cursor.checked_add(mapping.size).ok_or(INVALID_ALLOCATION)?;
     }
+    // Each base names a live mapping. Ending inside the final mapping
+    // makes the requested size invalid for both unmap and set_access.
     if cursor == end {
         Ok(bases)
     } else {
-        Err(INVALID_ALLOCATION)
+        Err(INVALID_ARGUMENT)
     }
 }
 
