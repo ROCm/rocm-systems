@@ -39,6 +39,12 @@ target_link_libraries(
         rocprofiler-systems::rocprofiler-systems-bin-common
         rocprofiler-systems::rocprofiler-systems-json
 )
+if(ROCPROFSYS_USE_PAPI)
+    target_link_libraries(
+        rocprofiler-systems-avail
+        PRIVATE rocprofiler-systems::rocprofiler-systems-cpu-hw-counter-service
+    )
+endif()
 set_target_properties(
     rocprofiler-systems-avail
     PROPERTIES

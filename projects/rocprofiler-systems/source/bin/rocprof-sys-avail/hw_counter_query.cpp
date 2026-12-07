@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "hw_counter_query.hpp"
+#include "services/cpu_hw_counter/probe_interface.hpp"
 
 #include "core/agent_manager.hpp"
 
@@ -240,6 +241,18 @@ query_gpu_hw_counters()
         }
     }
 
+    return result;
+}
+
+std::vector<tim::hardware_counters::info>
+query_cpu_hw_counters(const services::cpu_hw_counter::probe_interface& probe)
+{
+    auto result = std::vector<tim::hardware_counters::info>{};
+    for(const auto& event : probe.probe())
+    {
+        result.emplace_back(true, tim::hardware_counters::api::papi, result.size(), 0,
+                            event.name, std::string{}, event.title, event.description);
+    }
     return result;
 }
 }  // namespace rocprofsys::avail

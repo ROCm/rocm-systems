@@ -17,12 +17,16 @@
 #include <fmt/format.h>
 
 #include "hw_counter_query.hpp"
+#if defined(ROCPROFSYS_USE_PAPI)
+#    include "services/cpu_hw_counter/cpu_hw_counters.hpp"
+#endif
 
 #include "core/amd_smi.hpp"
 #include "core/config.hpp"
 #include "core/gpu.hpp"
 #include "core/state.hpp"
 
+#include <timemory/backends/hardware_counters.hpp>
 #include <timemory/components.hpp>
 #include <timemory/components/definition.hpp>
 #include <timemory/components/placeholder.hpp>
@@ -97,6 +101,7 @@ write_settings_info(std::ostream&, format_options& fmt_opts, const array_t<bool,
 template <size_t N = num_hw_counter_options>
 void
 write_hw_counter_info(std::ostream&, format_options& fmt_opts,
+                      std::vector<tim::hardware_counters::info> cpu_events,
                       const array_t<bool, N>& = {}, const array_t<bool, N>& = {},
                       const array_t<string_t, N>& = {});
 
@@ -826,7 +831,13 @@ main(int argc, char** argv)
 
     if(include_hw_counters)
     {
-        write_hw_counter_info(*os, fmt_opts,
+        // avail runs outside any profiled process, so it owns its service.
+        auto cpu_events = std::vector<tim::hardware_counters::info>{};
+#if defined(ROCPROFSYS_USE_PAPI)
+        const rocprofsys::services::cpu_hw_counter::cpu_hw_counters cpu_counters;
+        cpu_events = rocprofsys::avail::query_cpu_hw_counters(cpu_counters.service);
+#endif
+        write_hw_counter_info(*os, fmt_opts, std::move(cpu_events),
                               { true, true,
                                 !fmt_opts.force_brief && !fmt_opts.available_only,
                                 !fmt_opts.force_brief && !options[DESC], options[DESC] });
@@ -1358,6 +1369,7 @@ write_settings_info(std::ostream& os, format_options& fmt_opts,
 template <size_t N>
 void
 write_hw_counter_info(std::ostream& os, format_options& fmt_opts,
+                      std::vector<tim::hardware_counters::info> cpu_events,
                       const array_t<bool, N>& options, const array_t<bool, N>&,
                       const array_t<string_t, N>&)
 {
@@ -1368,7 +1380,7 @@ write_hw_counter_info(std::ostream& os, format_options& fmt_opts,
     using width_bool       = array_t<bool, N>;
     using hwcounter_info_t = std::vector<tim::hardware_counters::info>;
 
-    auto _papi_events = tim::papi::available_events_info({ "perf_event_uncore" });
+    auto papi_events = std::move(cpu_events);
     auto _rocm_events =
         (gpu_count > 0) ? rocprofsys::avail::query_gpu_hw_counters() : hwcounter_info_t{};
 
@@ -1378,7 +1390,7 @@ write_hw_counter_info(std::ostream& os, format_options& fmt_opts,
         auto const _regex =
             std::regex{ "^(perf::|)PERF_COUNT_(HW|SW|HW_CACHE)_([A-Z_]+)(|:[A-Z]+)$",
                         regex_const::optimize };
-        for(auto& itr : _papi_events)
+        for(auto& itr : papi_events)
         {
             if(std::regex_match(itr.symbol(), _regex))
             {
@@ -1392,7 +1404,7 @@ write_hw_counter_info(std::ostream& os, format_options& fmt_opts,
     auto const _sorter = [](const auto& lhs, const auto& rhs) {
         return (lhs.symbol() < rhs.symbol());
     };
-    std::sort(_papi_events.begin(), _papi_events.end(), _sorter);
+    std::sort(papi_events.begin(), papi_events.end(), _sorter);
     std::sort(_rocm_events.begin(), _rocm_events.end(), _sorter);
 
     auto const _process_counters = [](auto& _events_v, std::int32_t _offset_v) {
@@ -1404,11 +1416,11 @@ write_hw_counter_info(std::ostream& os, format_options& fmt_opts,
     };
 
     std::int32_t _offset = 0;
-    _offset += _process_counters(_papi_events, _offset);
+    _offset += _process_counters(papi_events, _offset);
     _offset += _process_counters(_rocm_events, _offset);
 
     auto fields =
-        std::vector<std::pair<std::string, hwcounter_info_t>>{ { "CPU", _papi_events },
+        std::vector<std::pair<std::string, hwcounter_info_t>>{ { "CPU", papi_events },
                                                                { "GPU", _rocm_events } };
     array_t<string_t, N> _labels = { "HARDWARE COUNTER", "DEVICE", "AVAILABLE", "SUMMARY",
                                      "DESCRIPTION" };
