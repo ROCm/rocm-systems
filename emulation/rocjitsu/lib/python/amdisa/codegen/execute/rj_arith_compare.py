@@ -223,7 +223,7 @@ def gen_float_compare(ctx: ExecuteContext) -> str | None:
             semantics = '(wf.cu().arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK)'
             reports = f'{semantics} == RJ_ARITH_SEMANTICS_COMPATIBILITY'
             if arch in ('rdna1', 'rdna2'):
-                reports += f' || {semantics} == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL'
+                reports += f' || {semantics} == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS'
             skip_inputs = f'!(inst_.clamp && ({reports}))'
         if arch == 'cdna1':
             call = (

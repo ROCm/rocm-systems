@@ -77,6 +77,10 @@ in practice.
 
           * :doc:`conceptual/rdna/system-speed-of-light`
 
+          * :doc:`conceptual/rdna/roofline`
+
+          * :doc:`conceptual/rdna/memory-chart`
+
           * :doc:`conceptual/rdna/shader-engine`
 
             * :doc:`conceptual/rdna/spi`

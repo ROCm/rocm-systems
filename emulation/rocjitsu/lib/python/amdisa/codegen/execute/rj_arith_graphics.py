@@ -15,13 +15,13 @@ INTERP_NAMES = {
     'V_INTERP_P2_RTZ_F16_F32',
 }
 
-# Architecture suffix of the MULLIT entry points. RDNA3 owns the unsuffixed entry and RDNA4
-# the _gfx12 entry; both accept bit-exact semantics. gfx1250 inherits the same model through a
-# loose-only entry until its captures are reviewed.
+# Architecture suffix of the MULLIT entry points. RDNA3 and RDNA3.5 own the unsuffixed entry
+# and RDNA4 the _gfx12 entry; all three accept bit-exact semantics. gfx1250 inherits the same
+# model through a loose-only entry until its captures are reviewed.
 MULLIT_ARCH_SUFFIX = {
     'rdna1': '_gfx10',
     'rdna2': '_gfx10',
-    'rdna3_5': '_gfx1150',
+    'rdna3_5': '',
     'rdna3': '',
     'rdna4': '_gfx12',
     'cdna5': '_gfx1250',
@@ -53,10 +53,6 @@ def gen_interp(ctx: ExecuteContext) -> str | None:
         ]
     controls = 'wf.cu().arithmetic_flags()'
     wave32, wave64 = wave_api(api, 32), wave_api(api, 64)
-    if arch == 'rdna3_5':
-        p2_half_rtz = ', '.join(str(b).lower() for b in (p2, half, '_RTZ_' in mnemonic))
-        kernel = f'amdgpu::arith::gfx115_interp<{p2_half_rtz}, '
-        wave32, wave64 = kernel + 'uint32_t>', kernel + 'uint64_t>'
     return '\n'.join(
         [
             '  const uint64_t modifiers = ' + ' | '.join(terms) + ';',
