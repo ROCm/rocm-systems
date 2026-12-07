@@ -75,6 +75,20 @@ cmake --build build/runtimes
 ctest --test-dir build/runtimes --output-on-failure
 ```
 
+Run the Rust quality checks through the same configured toolchain and dependency
+environment:
+
+```sh
+cmake --build build/runtimes --target rocm_runtime_rust_format
+cmake --build build/runtimes --target rocm_runtime_rust_clippy
+```
+
+These targets require rustfmt and Clippy from the pinned Rust toolchain. They
+are explicit checks and are not part of the default build. CI can invoke these
+targets and the host CTest selection from its CPU build jobs. TheRock's
+subproject build-test integration can use these same commands; native GPU tests
+retain their separate execution requirements.
+
 Use `ROCM_RUNTIMES_CARGO`, `ROCM_RUNTIMES_RUSTC`, and `ROCM_RUNTIMES_LLD` to
 provide explicit executable paths. An already-installed rustup toolchain also
 works; configure disables implicit toolchain installation. The selected LLD
