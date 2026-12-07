@@ -3599,10 +3599,10 @@ class AMDSMIHelpers:
         if pm_dev_attr is not None and not pm_dev_attr & self.PM_DEV_ATTR_SYS_METRICS_MANAGER:
             return {
                 temp_type.name.replace("BASEBOARD_", ""): "N/A"
-                for temp_type in base_board_temp_types
+                for temp_type in base_board_temp_types()
             }
 
-        for temp_type in base_board_temp_types:
+        for temp_type in base_board_temp_types():
             type_name = temp_type.name.replace("BASEBOARD_", "")
             try:
                 base_board_temp_holder = amdsmi_interface.amdsmi_get_temp_metric(

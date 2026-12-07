@@ -165,6 +165,8 @@ def _build_fake_amdsmi_modules(wrapper):
         amdsmi_init=lambda _flag: None,
         amdsmi_shut_down=lambda: None,
         amdsmi_get_processor_handles=lambda: [],
+        # No drm_card -> get_pm_dev_attr() returns None -> baseboard sensors are probed.
+        amdsmi_get_gpu_enumeration_info=lambda *_a, **_k: {},
         # Replaced per-test via amdsmi_interface.amdsmi_get_temp_metric = ...
         amdsmi_get_temp_metric=lambda *_a, **_k: "N/A",
     )
