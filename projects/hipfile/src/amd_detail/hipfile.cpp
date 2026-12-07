@@ -3,7 +3,6 @@
  * SPDX-License-Identifier: MIT
  */
 
-#include "async.h"
 #include "backend.h"
 #include "backend/fallback.h"
 #include "batch/batch.h"
@@ -554,6 +553,43 @@ catch (...) {
     return;
 }
 
+// The default streams (the null stream, hipStreamPerThread, and hipStreamLegacy) run the transfer
+// synchronously, as cuFile does: the stream is drained, then the IO runs before the call returns.
+static void
+defaultStreamIo(IoType io_type, shared_ptr<IFile> file, shared_ptr<IBuffer> buffer, const size_t *size_p,
+                const hoff_t *file_offset_p, const hoff_t *buffer_offset_p, ssize_t *bytes_transferred_p,
+                hipStream_t hip_stream, const vector<shared_ptr<Backend>> &backends)
+{
+    const size_t size          = std::min(*size_p, hipFile::getMaxRwCount());
+    const hoff_t file_offset   = *file_offset_p;
+    const hoff_t buffer_offset = *buffer_offset_p;
+
+    if (buffer->getType() == hipMemoryTypeHost) {
+        throw AsyncHostBufferNotSupported{};
+    }
+    if (!paramsValid(buffer, size, file_offset, buffer_offset)) {
+        throw std::invalid_argument("The selected file or buffer region is invalid");
+    }
+
+    // hipStreamLegacy names the current device's null stream. hipStreamGetDevice() dereferences it.
+    auto hip    = Context<Hip>::get();
+    int  device = hip_stream == hipStreamLegacy ? hip->hipGetDevice() : hip->hipStreamGetDevice(hip_stream);
+    if (buffer->getGpuId() != device) {
+        throw std::invalid_argument("Buffer GPU ID does not match Stream GPU ID");
+    }
+
+    *bytes_transferred_p = 0;
+    hip->hipStreamSynchronize(hip_stream);
+
+    try {
+        *bytes_transferred_p = hipFileIo(io_type, std::move(file), std::move(buffer), size, file_offset,
+                                         buffer_offset, backends);
+    }
+    catch (...) {
+        *bytes_transferred_p = -hipFileInternalError;
+    }
+}
+
 static hipFileError_t
 hipFileIOAsync(IoType io_type, hipFileHandle_t fh, void *buffer_base, size_t *size_p, hoff_t *file_offset_p,
                hoff_t *buffer_offset_p, ssize_t *bytes_transferred_p, hipStream_t hipStream,
@@ -566,21 +602,29 @@ try {
 
     checkNull({buffer_base, size_p, file_offset_p, buffer_offset_p, bytes_transferred_p});
 
+    if (isDefaultStream(hipStream)) {
+        auto [file, buffer] = Context<DriverState>::get()->getFileAndBuffer(fh, buffer_base);
+        defaultStreamIo(io_type, std::move(file), std::move(buffer), size_p, file_offset_p, buffer_offset_p,
+                        bytes_transferred_p, hipStream, backends);
+        return {hipFileSuccess, hipSuccess};
+    }
+
     auto [file, buffer, stream] =
         Context<DriverState>::get()->getFileBufferAndStream(fh, buffer_base, hipStream);
+
+    if (buffer->getType() == hipMemoryTypeHost) {
+        throw AsyncHostBufferNotSupported{};
+    }
 
     checkIoParams(buffer, *size_p, *file_offset_p, *buffer_offset_p);
 
     std::shared_ptr<Backend> backend{
         selectBackend(backends, file, buffer, *size_p, *file_offset_p, *buffer_offset_p)};
 
-    enqueueAsync(std::move(backend), io_type, std::move(file), std::move(buffer), size_p, file_offset_p,
-                 buffer_offset_p, bytes_transferred_p, std::move(stream));
+    backend->async_io(io_type, file, buffer, size_p, file_offset_p, buffer_offset_p, bytes_transferred_p,
+                      stream);
 
     return {hipFileSuccess, hipSuccess};
-}
-catch (const ReservedStreamPriority &) {
-    return {.err = hipFileAsyncNotSupported, .hip_drv_err = hipSuccess};
 }
 catch (const AsyncHostBufferNotSupported &) {
     return {.err = hipFileAsyncNotSupported, .hip_drv_err = hipSuccess};

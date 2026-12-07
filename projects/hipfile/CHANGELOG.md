@@ -21,11 +21,7 @@
 * Building with `HIPFILE_USE_IWYU` no longer runs include-what-you-use on a GoogleTest that the build downloads, so its suggestions now cover only hipFile's own code. Neither include-what-you-use nor clang-tidy runs on a downloaded GoogleTest when set directly through the `CMAKE_C_INCLUDE_WHAT_YOU_USE`, `CMAKE_CXX_INCLUDE_WHAT_YOU_USE`, or `CMAKE_CXX_CLANG_TIDY` cache variables, either.
 * After a fastpath I/O fails with `ENOTTY` because the amdgpu kernel driver doesn't support AIS, hipFile now disables the fastpath for the rest of the process, and later I/O goes straight to the fallback path. Previously, every I/O tried the fastpath first, failed with `ENOTTY`, and was then retried on the fallback path. `ais-stats` now counts I/O submitted after the fastpath is disabled under "Fastpath Rejections". If the fallback path is disabled with `HIPFILE_ALLOW_COMPAT_MODE=false`, later `hipFileRead()` and `hipFileWrite()` calls will return `-hipFileInternalError` instead of `-1` with `errno` set to `ENOTTY`.
 * `hipFileStreamRegister()` and `hipFileStreamDeregister()` now treat the default stream (a null stream handle or `hipStreamPerThread`) as a no-op that returns success, matching cuFile. Previously, deregistering the default stream returned `hipFileInvalidValue`.
-* `hipFileReadAsync()` and `hipFileWriteAsync()` now hand each transfer to an internal thread pool and use stream wait values to keep stream order, so on devices that support stream wait values, transfers on different streams can run at the same time. Queuing a request no longer waits for the stream.
-* `hipFileReadAsync()` and `hipFileWriteAsync()` run on any stream, registered or not; calling `hipFileStreamRegister()` first is optional and only an optimization, as in cuFile. An unregistered stream runs the transfer on the blocking path without being registered, so only streams you explicitly registered need to be deregistered before they are destroyed.
 * `hipFileReadAsync()` and `hipFileWriteAsync()` on `hipStreamPerThread` now run synchronously, like the null stream.
-* `hipFileStreamDeregister()` now synchronizes the stream before freeing its resources, so it waits for all work queued on the stream, including asynchronous I/O in flight. If the stream processed any asynchronous I/O, deregistering it also calls `hipFree` on the stream's signal memory, which synchronizes all streams on the device; do not deregister a stream that has processed I/O while another stream on the same device is blocked.
-* hipFile now reserves the device's greatest stream priority for its fallback I/O streams. For a stream at that priority, `hipFileStreamRegister()` returns `hipFileInvalidValue`, and `hipFileReadAsync()` and `hipFileWriteAsync()` return `hipFileAsyncNotSupported`. Use a lower priority for streams used for asynchronous I/O. Devices with a single stream priority level are not affected.
 * Other hipFile calls, including I/O, no longer wait while `hipFileStreamRegister()` queries the HIP Runtime about the stream being registered.
 * The `HIPFILE_WARN_UNSAFE_BUFFER_OPS` CMake option now also hardens the C++ standard library, by defining `_GLIBCXX_ASSERTIONS` (libstdc++) and `_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST` (libc++), so that standard library containers and views check their bounds at run time. The option no longer applies to the example programs, which are also built as C++17 when installed.
 * Renamed the CMake target for building API documentation with Doxygen from doc to `hipfile-doc` to avoid naming conflicts when hipFile is integrated into larger CMake projects. When `HIPFILE_BUILD_DOCS` is enabled, build the documentation using `cmake --build <build-dir> --target hipfile-doc`.
@@ -71,12 +67,9 @@
 
 ### Removed
 
-* Removed the `HIPFILE_ASYNC_BUFFER_SIZE` environment variable. It sized a per-stream host bounce buffer that asynchronous I/O no longer uses.
-
 ### Known issues
 
-* Asynchronous transfers on an unregistered stream, or on any stream on a device that doesn't support stream wait values, run one at a time, because the ROCm runtime runs stream host functions on a single thread, and a running transfer also delays host functions queued on other streams. Register a stream on a wait-value-capable device to avoid this.
-* A hipFile call that uses the fallback path can hang if the application has blocked one of its own greatest-priority HIP streams until that call returns. Don't block a greatest-priority stream on hipFile I/O.
+* Asynchronous fastpath I/O, added in hipFile 0.5.0 for ROCm 10.1.0, performs poorly. The ROCm runtime serializes all stream host functions onto a single thread, so asynchronous fastpath operations cannot run concurrently.
 
 ## hipFile 0.6.0 for ROCm 10.2.0
 
