@@ -8,6 +8,7 @@
 #include <elf.h>
 #include <hsa/hsa_ven_amd_loader.h>
 #include <inttypes.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -210,13 +211,38 @@ static void exercise(hsa_code_object_reader_t reader, const unsigned char *elf,
   CHECK(hsa_agent_get_info(gpu, HSA_AGENT_INFO_PROFILE, &profile));
   CHECK(hsa_executable_create_alt(profile, HSA_DEFAULT_FLOAT_ROUNDING_MODE_NEAR,
                                   NULL, &visit.owner));
-  if (destination)
+  if (destination) {
+    // Each rejected load leaves the executable empty and available for retry.
+    EXPECT(
+        api.hsa_ven_amd_loader_executable_load_agent_code_object_at_address(
+            (hsa_executable_t){0}, gpu, reader, NULL, destination, span, NULL),
+        HSA_STATUS_ERROR_INVALID_EXECUTABLE);
+    EXPECT(api.hsa_ven_amd_loader_executable_load_agent_code_object_at_address(
+               visit.owner, host.agent, reader, NULL, destination, span, NULL),
+           HSA_STATUS_ERROR_INVALID_AGENT);
+    EXPECT(api.hsa_ven_amd_loader_executable_load_agent_code_object_at_address(
+               visit.owner, gpu, (hsa_code_object_reader_t){0}, NULL,
+               destination, span, NULL),
+           HSA_STATUS_ERROR_INVALID_CODE_OBJECT_READER);
+    EXPECT(api.hsa_ven_amd_loader_executable_load_agent_code_object_at_address(
+               visit.owner, gpu, reader, NULL, destination, span - 1, NULL),
+           HSA_STATUS_ERROR_INVALID_ARGUMENT);
+    EXPECT(api.hsa_ven_amd_loader_executable_load_agent_code_object_at_address(
+               visit.owner, gpu, reader, NULL, (unsigned char *)destination + 1,
+               span, NULL),
+           HSA_STATUS_ERROR_INVALID_ARGUMENT);
+    REQUIRE(segment_count() == 0);
     CHECK(api.hsa_ven_amd_loader_executable_load_agent_code_object_at_address(
         visit.owner, gpu, reader, NULL, destination, span, &visit.object));
-  else
+  } else {
     CHECK(hsa_executable_load_agent_code_object(visit.owner, gpu, reader, NULL,
                                                 &visit.object));
+  }
   CHECK(hsa_executable_freeze(visit.owner, NULL));
+  if (destination)
+    EXPECT(api.hsa_ven_amd_loader_executable_load_agent_code_object_at_address(
+               visit.owner, gpu, reader, NULL, destination, span, NULL),
+           HSA_STATUS_ERROR_FROZEN_EXECUTABLE);
   CHECK(api.hsa_ven_amd_loader_iterate_executables(visit_executable, &visit));
   REQUIRE(visit.count == 1);
   uint64_t key = check_image(&visit, elf, bytes, span);
@@ -384,6 +410,12 @@ static void check_legacy(unsigned char *elf, size_t bytes) {
   CHECK(hsa_code_object_deserialize(elf, bytes, NULL, &object));
   size_t size;
   void *snapshot;
+  EXPECT(hsa_code_object_serialize(object, NULL, (hsa_callback_data_t){0}, NULL,
+                                   &snapshot, &size),
+         HSA_STATUS_ERROR_INVALID_ARGUMENT);
+  EXPECT(hsa_code_object_serialize(object, allocate_bytes,
+                                   (hsa_callback_data_t){0}, NULL, NULL, &size),
+         HSA_STATUS_ERROR_INVALID_ARGUMENT);
   REQUIRE(hsa_code_object_serialize(
               object, allocate_bytes, (hsa_callback_data_t){0}, NULL, &snapshot,
               &size) == HSA_STATUS_ERROR_OUT_OF_RESOURCES);
@@ -485,6 +517,271 @@ static hsa_status_t check_definition(hsa_executable_t executable,
   return HSA_STATUS_INFO_BREAK;
 }
 
+// A data-only program image. Its one word is relocated to the address of an
+// external program variable. No kernel or dispatch is needed to check it.
+struct program_image {
+  Elf64_Ehdr header;
+  Elf64_Phdr load;
+  Elf64_Shdr sections[5];
+  Elf64_Sym symbols[3];
+  Elf64_Rela relocation;
+  char names[32];
+  uint64_t pointer;
+};
+
+static struct program_image program_image(void) {
+  struct program_image image = {0};
+  image.header =
+      (Elf64_Ehdr){.e_ident = {ELFMAG0, ELFMAG1, ELFMAG2, ELFMAG3, ELFCLASS64,
+                               ELFDATA2LSB, EV_CURRENT, 64, 4}, // AMD HSA V6
+                   .e_type = ET_DYN,
+                   .e_machine = EM_AMDGPU,
+                   .e_version = EV_CURRENT,
+                   .e_flags = 0x4e, // gfx1201
+                   .e_ehsize = sizeof(Elf64_Ehdr),
+                   .e_phoff = offsetof(struct program_image, load),
+                   .e_phentsize = sizeof(Elf64_Phdr),
+                   .e_phnum = 1,
+                   .e_shoff = offsetof(struct program_image, sections),
+                   .e_shentsize = sizeof(Elf64_Shdr),
+                   .e_shnum = COUNT(image.sections)};
+  image.load = (Elf64_Phdr){.p_type = PT_LOAD,
+                            .p_flags = PF_R | PF_W,
+                            .p_offset = offsetof(struct program_image, pointer),
+                            .p_vaddr = 0x1000,
+                            .p_filesz = 8,
+                            .p_memsz = 8,
+                            .p_align = 8};
+  image.sections[1] = (Elf64_Shdr){.sh_type = SHT_PROGBITS,
+                                   .sh_flags = SHF_ALLOC | SHF_WRITE,
+                                   .sh_addr = image.load.p_vaddr,
+                                   .sh_offset = image.load.p_offset,
+                                   .sh_size = 8,
+                                   .sh_addralign = 8};
+  image.sections[2] =
+      (Elf64_Shdr){.sh_type = SHT_STRTAB,
+                   .sh_offset = offsetof(struct program_image, names),
+                   .sh_size = sizeof(image.names)};
+  image.sections[3] =
+      (Elf64_Shdr){.sh_type = SHT_SYMTAB,
+                   .sh_link = 2,
+                   .sh_info = 2,
+                   .sh_offset = offsetof(struct program_image, symbols),
+                   .sh_size = sizeof(image.symbols),
+                   .sh_entsize = sizeof(Elf64_Sym)};
+  image.sections[4] =
+      (Elf64_Shdr){.sh_type = SHT_RELA,
+                   .sh_link = 3,
+                   .sh_offset = offsetof(struct program_image, relocation),
+                   .sh_size = sizeof(Elf64_Rela),
+                   .sh_entsize = sizeof(Elf64_Rela)};
+  static const char names[] = "\0mod::ptr\0external";
+  memcpy(image.names, names, sizeof(names));
+  image.symbols[1] =
+      (Elf64_Sym){.st_name = 1,
+                  .st_info = ELF64_ST_INFO(STB_LOCAL, STT_OBJECT),
+                  .st_shndx = 1,
+                  .st_value = image.load.p_vaddr,
+                  .st_size = 8};
+  image.symbols[2] =
+      (Elf64_Sym){.st_name = sizeof("\0mod::ptr"),
+                  .st_info = ELF64_ST_INFO(STB_GLOBAL, STT_OBJECT),
+                  .st_shndx = SHN_UNDEF};
+  image.relocation.r_offset = image.load.p_vaddr;
+  image.relocation.r_info = ELF64_R_INFO(2, 3); // R_AMDGPU_ABS64
+  return image;
+}
+
+static void check_program_symbols(struct program_image *image) {
+  hsa_code_object_t object;
+  CHECK(hsa_code_object_deserialize(image, sizeof(*image), NULL, &object));
+  hsa_code_symbol_t symbol;
+  CHECK(hsa_code_object_get_symbol_from_name(object, "mod", "ptr", &symbol));
+#define CODE(attr, value)                                                      \
+  CHECK(hsa_code_symbol_get_info(symbol, HSA_CODE_SYMBOL_INFO_##attr, value))
+  uint32_t length, size, alignment;
+  char module[] = "???";
+  bool constant, defined;
+  hsa_variable_allocation_t allocation;
+  hsa_variable_segment_t segment;
+  hsa_symbol_linkage_t linkage;
+  CODE(MODULE_NAME_LENGTH, &length);
+  REQUIRE(length == 3);
+  CODE(MODULE_NAME, module);
+  REQUIRE(!strcmp(module, "mod"));
+  CODE(LINKAGE, &linkage);
+  CODE(VARIABLE_ALLOCATION, &allocation);
+  CODE(VARIABLE_SEGMENT, &segment);
+  CODE(VARIABLE_ALIGNMENT, &alignment);
+  CODE(VARIABLE_SIZE, &size);
+  CODE(VARIABLE_IS_CONST, &constant);
+  REQUIRE(linkage == HSA_SYMBOL_LINKAGE_MODULE &&
+          allocation == HSA_VARIABLE_ALLOCATION_PROGRAM);
+  REQUIRE(segment == HSA_VARIABLE_SEGMENT_GLOBAL && alignment == 8 &&
+          size == 8 && !constant);
+  CHECK(hsa_code_object_get_symbol(object, "external", &symbol));
+  CODE(IS_DEFINITION, &defined);
+  REQUIRE(!defined);
+#undef CODE
+  CHECK(hsa_code_object_destroy(object));
+}
+
+static void check_incompatible_program(struct program_image image) {
+  // An unknown machine and a GFX1201 object requiring unsupported XNACK
+  // must both fail even when other GPU families are visible.
+  const uint32_t machines[] = {0xff, 0x4e | 0x300};
+  for (size_t i = 0; i < COUNT(machines); ++i) {
+    image.header.e_flags = machines[i];
+    hsa_code_object_t object;
+    CHECK(hsa_code_object_deserialize(&image, sizeof(image), NULL, &object));
+    hsa_isa_t isa;
+    EXPECT(hsa_code_object_get_info(object, HSA_CODE_OBJECT_INFO_ISA, &isa),
+           HSA_STATUS_ERROR_INVALID_ISA_NAME);
+    CHECK(hsa_code_object_destroy(object));
+    hsa_code_object_reader_t reader;
+    CHECK(hsa_code_object_reader_create_from_memory(&image, sizeof(image),
+                                                    &reader));
+    hsa_executable_t owner;
+    CHECK(hsa_executable_create_alt(
+        HSA_PROFILE_BASE, HSA_DEFAULT_FLOAT_ROUNDING_MODE_NEAR, NULL, &owner));
+    EXPECT(hsa_executable_load_program_code_object(owner, reader, NULL, NULL),
+           HSA_STATUS_ERROR_INCOMPATIBLE_ARGUMENTS);
+    REQUIRE(segment_count() == 0);
+    CHECK(hsa_executable_destroy(owner));
+    CHECK(hsa_code_object_reader_destroy(reader));
+  }
+}
+
+static void check_program_load(void *storage) {
+  struct program_image image = program_image();
+  check_program_symbols(&image);
+  check_incompatible_program(image);
+  char path[] = "/tmp/hsa-loader-XXXXXX";
+  int fd = mkstemp(path);
+  REQUIRE(fd >= 0);
+  REQUIRE(write(fd, "prefix", 6) == 6);
+  REQUIRE(write(fd, &image, sizeof(image)) == (ssize_t)sizeof(image));
+  REQUIRE(lseek(fd, 2, SEEK_SET) == 2);
+  hsa_code_object_reader_t reader;
+  CHECK(
+      api.hsa_ven_amd_loader_code_object_reader_create_from_file_with_offset_size(
+          fd, 6, sizeof(image), &reader));
+  REQUIRE(lseek(fd, 0, SEEK_CUR) == 2);
+  REQUIRE(unlink(path) == 0);
+  hsa_executable_t owner;
+  CHECK(hsa_executable_create_alt(
+      HSA_PROFILE_BASE, HSA_DEFAULT_FLOAT_ROUNDING_MODE_ZERO, NULL, &owner));
+  EXPECT(hsa_executable_load_program_code_object(owner, reader, NULL, NULL),
+         HSA_STATUS_ERROR_INCOMPATIBLE_ARGUMENTS);
+  REQUIRE(segment_count() == 0);
+  CHECK(hsa_executable_destroy(owner));
+  CHECK(hsa_executable_create_alt(
+      HSA_PROFILE_BASE, HSA_DEFAULT_FLOAT_ROUNDING_MODE_NEAR, NULL, &owner));
+  hsa_loaded_code_object_t loaded;
+  // A failed resolution leaves the single program slot available for retry.
+  EXPECT(hsa_executable_load_program_code_object(owner, reader, NULL, &loaded),
+         HSA_STATUS_ERROR_VARIABLE_UNDEFINED);
+  REQUIRE(segment_count() == 0);
+  CHECK(hsa_executable_global_variable_define(owner, "external", storage));
+  CHECK(hsa_executable_load_program_code_object(owner, reader, NULL, &loaded));
+  EXPECT(hsa_executable_load_program_code_object(owner, reader, NULL, NULL),
+         HSA_STATUS_ERROR_INCOMPATIBLE_ARGUMENTS);
+  hsa_executable_symbol_t symbol, same;
+  CHECK(hsa_executable_get_symbol(owner, "mod", "ptr", (hsa_agent_t){0}, 0,
+                                  &symbol));
+  CHECK(hsa_executable_get_symbol_by_name(owner, "mod::ptr", NULL, &same));
+  REQUIRE(same.handle == symbol.handle);
+  char module[] = "???";
+  uint32_t length, alignment, size;
+  CHECK(hsa_executable_symbol_get_info(
+      symbol, HSA_EXECUTABLE_SYMBOL_INFO_MODULE_NAME_LENGTH, &length));
+  REQUIRE(length == 3);
+  CHECK(hsa_executable_symbol_get_info(
+      symbol, HSA_EXECUTABLE_SYMBOL_INFO_MODULE_NAME, module));
+  REQUIRE(!strcmp(module, "mod"));
+  CHECK(hsa_executable_symbol_get_info(
+      symbol, HSA_EXECUTABLE_SYMBOL_INFO_VARIABLE_ALIGNMENT, &alignment));
+  CHECK(hsa_executable_symbol_get_info(
+      symbol, HSA_EXECUTABLE_SYMBOL_INFO_VARIABLE_SIZE, &size));
+  REQUIRE(alignment == 8 && size == 8);
+  uint64_t address = UINT64_MAX;
+  CHECK(hsa_executable_symbol_get_info(
+      symbol, HSA_EXECUTABLE_SYMBOL_INFO_VARIABLE_ADDRESS, &address));
+  REQUIRE(!address);
+  CHECK(hsa_executable_freeze(owner, NULL));
+  CHECK(hsa_executable_symbol_get_info(
+      symbol, HSA_EXECUTABLE_SYMBOL_INFO_VARIABLE_ADDRESS, &address));
+  uint64_t base, relocated;
+  uint32_t kind;
+  INFO(KIND, &kind);
+  INFO(LOAD_BASE, &base);
+  REQUIRE(kind == HSA_VEN_AMD_LOADER_LOADED_CODE_OBJECT_KIND_PROGRAM &&
+          address == base);
+  const void *mapped;
+  CHECK(api.hsa_ven_amd_loader_query_host_address(
+      (const void *)(uintptr_t)address, &mapped));
+  memcpy(&relocated, mapped, sizeof(relocated));
+  REQUIRE(relocated == (uintptr_t)storage);
+  char expected[128], uri[128];
+  int n = snprintf(expected, sizeof(expected), "file://%s#offset=6&size=%zu",
+                   path, sizeof(image));
+  INFO(URI_LENGTH, &length);
+  REQUIRE(n > 0 && length == (uint32_t)n && length < sizeof(uri));
+  INFO(URI, uri);
+  REQUIRE(!strcmp(uri, expected));
+  CHECK(hsa_executable_destroy(owner));
+  REQUIRE(segment_count() == 0);
+  CHECK(hsa_code_object_reader_destroy(reader));
+  REQUIRE(close(fd) == 0);
+}
+
+static hsa_status_t find_device_region(hsa_region_t region, void *data) {
+  // This provider shares a handle between the GPU pool and its core region.
+  if (region.handle == device.pool.handle)
+    *(hsa_region_t *)data = region;
+  return HSA_STATUS_SUCCESS;
+}
+
+static hsa_status_t check_agent_symbol(hsa_executable_t owner,
+                                       hsa_agent_t agent,
+                                       hsa_executable_symbol_t symbol,
+                                       void *data) {
+  hsa_executable_symbol_t same;
+  CHECK(hsa_executable_get_symbol_by_name(owner, "local", &agent, &same));
+  REQUIRE(agent.handle == gpu.handle && same.handle == symbol.handle);
+  uint64_t address;
+  hsa_variable_allocation_t allocation;
+  CHECK(hsa_executable_symbol_get_info(
+      symbol, HSA_EXECUTABLE_SYMBOL_INFO_VARIABLE_ALLOCATION, &allocation));
+  CHECK(hsa_executable_symbol_get_info(
+      symbol, HSA_EXECUTABLE_SYMBOL_INFO_VARIABLE_ADDRESS, &address));
+  REQUIRE(allocation == HSA_VARIABLE_ALLOCATION_AGENT &&
+          address == (uintptr_t)data);
+  return HSA_STATUS_INFO_BREAK;
+}
+
+static void check_agent_definition(void) {
+  hsa_region_t region = {0};
+  CHECK(hsa_agent_iterate_regions(gpu, find_device_region, &region));
+  REQUIRE(region.handle);
+  void *storage;
+  CHECK(hsa_memory_allocate(region, device.granule, &storage));
+  hsa_executable_t owner;
+  CHECK(hsa_executable_create_alt(
+      HSA_PROFILE_BASE, HSA_DEFAULT_FLOAT_ROUNDING_MODE_NEAR, NULL, &owner));
+  CHECK(hsa_executable_agent_global_variable_define(owner, gpu, "local",
+                                                    storage));
+  EXPECT(
+      hsa_executable_agent_global_variable_define(owner, gpu, "local", storage),
+      HSA_STATUS_ERROR_VARIABLE_ALREADY_DEFINED);
+  CHECK(hsa_executable_freeze(owner, NULL));
+  EXPECT(hsa_executable_iterate_agent_symbols(owner, gpu, check_agent_symbol,
+                                              storage),
+         HSA_STATUS_INFO_BREAK);
+  CHECK(hsa_executable_destroy(owner));
+  CHECK(hsa_memory_free(storage));
+}
+
 static void check_program_definition(void) {
   struct definition variable = {0};
   CHECK(hsa_amd_memory_pool_allocate(host.pool, host.granule, 0,
@@ -508,6 +805,7 @@ static void check_program_definition(void) {
          HSA_STATUS_INFO_BREAK);
   REQUIRE(variable.visits == 1);
   CHECK(hsa_executable_destroy(executable));
+  check_program_load(variable.storage);
   CHECK(hsa_amd_memory_pool_free(variable.storage));
 }
 
@@ -515,8 +813,9 @@ int main(int argc, char **argv) {
   REQUIRE(argc == 2);
   start();
   gpu = device.agent;
-  check_program_definition();
   CHECK(hsa_system_get_extension_table(HSA_EXTENSION_AMD_LOADER, 1, 4, &api));
+  check_program_definition();
+  check_agent_definition();
   REQUIRE(gpu.handle && segment_count() == 0);
 
   FILE *file = fopen(argv[1], "rb");
@@ -548,8 +847,10 @@ int main(int argc, char **argv) {
   REQUIRE(pool.handle);
   exercise(reader, elf, bytes, span, NULL, pool);
   void *destination = NULL;
+  // Preserve a complete span even for the alignment rejection at base + 1.
+  REQUIRE(span < SIZE_MAX);
   CHECK(hsa_amd_memory_pool_allocate(
-      pool, span, HSA_AMD_MEMORY_POOL_EXECUTABLE_FLAG, &destination));
+      pool, span + 1, HSA_AMD_MEMORY_POOL_EXECUTABLE_FLAG, &destination));
   REQUIRE(destination && (uintptr_t)destination % 256 == 0);
   check_allocation(destination, span);
   exercise(reader, elf, bytes, span, destination, pool);
