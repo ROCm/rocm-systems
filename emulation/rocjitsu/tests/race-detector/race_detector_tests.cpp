@@ -2026,6 +2026,8 @@ TEST(RaceDetector, Dtl_AsyncPartialWaitCompletesTheOlder) {
   expectOneLdsRace(b, LdsRaceKind::Raw, /*addr=*/64, /*wave=*/0, /*lane=*/0);
 }
 
+namespace {
+
 /// A pending LDS access for a four-lane load to race with. The load's lanes
 /// write [64, 68), [72, 76), [80, 84) and [96, 100).
 struct LaneWriteCase {
@@ -2103,6 +2105,8 @@ void issuePendingAccess(RaceTestBuilder &b, const LaneWriteCase &c) {
     break;
   }
 }
+
+} // namespace
 
 TEST(RaceDetector, Dtl_InstructionWideCheckAgreesWithTheLaneChecks) {
   // RaceDetector::mayWriteConflict() over a load's merged lane ranges, asked
