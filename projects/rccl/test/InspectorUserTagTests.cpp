@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -52,6 +53,10 @@ constexpr size_t kCount = 1 << 16;  // 256 KiB of floats, above the 8 KiB tracki
 constexpr char kDumpIntervalUsecs[] = "5000";
 constexpr auto kDumpPollInterval = std::chrono::milliseconds(20);
 constexpr auto kDumpDeadline = std::chrono::seconds(60);
+
+// MAX_STR_LEN in src/plugin/plugin_open.cc: NCCL_PROFILER_PLUGIN is copied into a buffer of this
+// size, so a longer path is silently truncated and never loads.
+constexpr size_t kPluginPathLimit = 255;
 
 // Above 2^53, so a tag that went through a double would not print back the same, and with the
 // most-significant bit clear because nccl.h.in:229-232 reserves values >= 0x8000000000000000 for
@@ -96,8 +101,6 @@ std::string inspectorSkipReason() {
       return "requires " + std::to_string(kNumGpus) + " GPUs";
     }
   }
-  // No length check on the path: runTaggedAllReduces hands RCCL only the short /tmp symlink,
-  // so MAX_STR_LEN in src/plugin/plugin_open.cc never sees this one.
   if (inspectorPluginPath().empty()) return "Inspector plugin not built";
   return "";
 }
@@ -115,6 +118,17 @@ std::vector<std::string> readCollLines(const std::filesystem::path& dump) {
   return lines;
 }
 
+bool allTagsSeen(const std::vector<std::string>& collLines) {
+  for (int it = 0; it < kIterations; it++) {
+    const std::string field = collUserTagField(userTagFor(it));
+    const bool seen = std::any_of(collLines.begin(), collLines.end(), [&field](const std::string& line) {
+      return line.find(field) != std::string::npos;
+    });
+    if (!seen) return false;
+  }
+  return true;
+}
+
 // Runs one tagged AllReduce per iteration on two ranks and returns the "coll_perf" lines the
 // Inspector wrote for them. The profiler thread turns kernel completions into records
 // asynchronously, so this waits for every tag to appear rather than for a fixed duration; a slow
@@ -125,14 +139,23 @@ void runTaggedAllReduces(std::vector<std::string>& collLines) {
 
   char tmpl[] = "/tmp/rccl_inspector_tag_XXXXXX";
   ASSERT_NE(mkdtemp(tmpl), nullptr);
-  const std::filesystem::path dir(tmpl), dump = dir / "dump", plugin = dir / "inspector.so";
-  // NCCL_PROFILER_PLUGIN is cut at 254 bytes; a short link loads the plugin from any build path.
+  const std::filesystem::path dir(tmpl), dump = dir / "dump";
   std::error_code ec;
-  std::filesystem::create_symlink(pluginPath, plugin, ec);
-  ASSERT_FALSE(ec) << ec.message();
   std::filesystem::create_directories(dump, ec);
   ASSERT_FALSE(ec) << ec.message();
-  setenv("NCCL_PROFILER_PLUGIN", plugin.c_str(), 1);
+
+  // RCCL gets the real path: the plugin resolves $ORIGIN, and so the libamdhip64 it dlopens by
+  // name, from the path it was opened by, and a packaged plugin (RUNPATH=$ORIGIN) has no HIP next
+  // to a link in /tmp. A path over the limit gets the short link anyway, which loads only where
+  // the plugin finds HIP without $ORIGIN, as in a build tree.
+  std::string pluginEnv = pluginPath;
+  const bool viaLink = pluginPath.size() >= kPluginPathLimit;
+  if (viaLink) {
+    pluginEnv = (dir / "inspector.so").string();
+    std::filesystem::create_symlink(pluginPath, pluginEnv, ec);
+    ASSERT_FALSE(ec) << ec.message();
+  }
+  setenv("NCCL_PROFILER_PLUGIN", pluginEnv.c_str(), 1);
   setenv("NCCL_INSPECTOR_ENABLE", "1", 1);
   setenv("NCCL_INSPECTOR_DUMP_DIR", dump.c_str(), 1);
   setenv("NCCL_INSPECTOR_DUMP_THREAD_INTERVAL_MICROSECONDS", kDumpIntervalUsecs, 1);
@@ -167,15 +190,15 @@ void runTaggedAllReduces(std::vector<std::string>& collLines) {
   const auto deadline = std::chrono::steady_clock::now() + kDumpDeadline;
   while (std::chrono::steady_clock::now() < deadline) {
     collLines = readCollLines(dump);
-    bool everyTagSeen = true;
-    for (int it = 0; it < kIterations && everyTagSeen; it++) {
-      const std::string field = collUserTagField(userTagFor(it));
-      everyTagSeen = std::any_of(collLines.begin(), collLines.end(), [&field](const std::string& line) {
-        return line.find(field) != std::string::npos;
-      });
-    }
-    if (everyTagSeen) break;
+    if (allTagsSeen(collLines)) break;
     std::this_thread::sleep_for(kDumpPollInterval);
+  }
+  if (!allTagsSeen(collLines)) {
+    // A plugin that fails to initialise stays loaded but inert, and says nothing at the default log level.
+    fprintf(stderr,
+            "InspectorUserTag: not every tag reached the dump (%zu coll_perf records). Plugin: %s%s. "
+            "Rerun with NCCL_DEBUG=INFO NCCL_DEBUG_SUBSYS=INIT,PROFILE and look for 'Inspector Init Failed'.\n",
+            collLines.size(), pluginEnv.c_str(), viaLink ? " (link to the real path)" : "");
   }
 
   for (int i = 0; i < kNumGpus; i++) {
