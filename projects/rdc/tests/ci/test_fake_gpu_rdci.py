@@ -666,6 +666,9 @@ def test_rdci_shows_control_characters_in_values_and_results_escaped(rdcd, clien
             assert r.returncode == RDC_ST_OK, (command, _text(r))
             assert b"\x1b" not in r.stdout and b"\xc2\x9b" not in r.stdout, (command, r.stdout)
             assert NAME_IN_TEXT in r.stdout, (command, r.stdout)
+            if command[0] == "diag":
+                # Also the progress line, which rdci's callback prints.
+                assert b"LOG: " + NAME_IN_TEXT + b"\n" in r.stdout, r.stdout
             if not json_too:
                 continue
             r = _rdci(rdcd, *command, "--json", client=client, RDC_FAKE_CLIENT_TEXT=NAME)
