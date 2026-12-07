@@ -171,3 +171,95 @@ fn nested_writers_preserve_markers_across_lower_ring_wrap() {
         expected
     );
 }
+
+#[test]
+#[ignore = "requires a qualified GPU and KFD runtime; run in isolation"]
+fn cooperative_queue_keeps_the_first_published_handle() {
+    static NOTIFIED: AtomicBool = AtomicBool::new(false);
+    unsafe extern "C" fn hidden(_: *const HsaQueue, _: HsaAgent, _: *mut c_void) {
+        NOTIFIED.store(true, Ordering::Release);
+    }
+
+    assert_eq!(crate::hsa_init(), SUCCESS);
+    let agent = HsaAgent {
+        handle: GPU_AGENT_BASE,
+    };
+    let mut supported = false;
+    let mut first = ptr::null_mut();
+    let mut second = ptr::null_mut();
+    // SAFETY: Callback storage is static. Each successful creation contributes
+    // one public reference and each lookup occurs while a reference is live.
+    unsafe {
+        assert_eq!(
+            crate::hsa_agent_get_info(
+                agent,
+                AMD_AGENT_INFO_COOPERATIVE_QUEUES,
+                (&raw mut supported).cast()
+            ),
+            SUCCESS
+        );
+        assert_eq!(
+            hsa_amd_runtime_queue_create_register(Some(hidden), ptr::null_mut()),
+            SUCCESS
+        );
+        assert_eq!(
+            hsa_amd_runtime_queue_create_register(Some(hidden), ptr::null_mut()),
+            ERROR
+        );
+
+        let plain = |out| {
+            hsa_queue_create(
+                agent,
+                64,
+                QUEUE_TYPE_COOPERATIVE,
+                None,
+                ptr::null_mut(),
+                0,
+                0,
+                out,
+            )
+        };
+        let proxy = |out| {
+            hsa_amd_queue_intercept_create(
+                agent,
+                64,
+                QUEUE_TYPE_COOPERATIVE,
+                None,
+                ptr::null_mut(),
+                0,
+                0,
+                out,
+            )
+        };
+        if supported {
+            // A live plain handle cannot be replaced by a proxy.
+            assert_eq!(plain(&raw mut first), SUCCESS);
+            assert_eq!(proxy(&raw mut second), INVALID_QUEUE_CREATION);
+            assert_eq!(
+                hsa_amd_queue_intercept_register(first, Some(annotate), ptr::null_mut()),
+                INVALID_QUEUE
+            );
+            assert_eq!(hsa_queue_destroy(first), SUCCESS);
+
+            // A proxy created first can serve both callers. Final teardown
+            // must release the cooperative slot for another plain queue.
+            assert_eq!(proxy(&raw mut first), SUCCESS);
+            assert_eq!(plain(&raw mut second), SUCCESS);
+            assert_eq!(first, second);
+            assert_eq!(hsa_queue_destroy(first), SUCCESS);
+            assert_eq!(
+                hsa_amd_queue_intercept_register(second, Some(annotate), ptr::null_mut()),
+                SUCCESS
+            );
+            assert_eq!(hsa_queue_destroy(second), SUCCESS);
+            assert_eq!(plain(&raw mut first), SUCCESS);
+            assert_eq!(hsa_queue_destroy(first), SUCCESS);
+        } else {
+            assert_eq!(proxy(&raw mut first), INVALID_QUEUE_CREATION);
+            assert_eq!(plain(&raw mut second), INVALID_QUEUE_CREATION);
+        }
+    }
+    // These are public queues. The runtime notifier is reserved for hidden queues.
+    assert!(!NOTIFIED.load(Ordering::Acquire));
+    assert_eq!(crate::hsa_shut_down(), SUCCESS);
+}
