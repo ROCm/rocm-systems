@@ -163,9 +163,6 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 
 ### Resolved Issues
 
-- **Fixed duplicate and stale AI NIC handles after reinitializing the library**.  
-  - After a shut down, a NIC-only session listed every AI NIC one extra time for each earlier session and grew its memory use. AI NIC handles from before the shut down also kept working, and an init that followed one failing during GPU discovery could hang. Each init now lists every AI NIC once, rejects old handles, and no longer hangs.
-
 - **Fixed Go bindings build, linking and GPU monitoring**.
   - Restored builds and linking without CPU-management support, prevented crashes in GPU queries and discovery, and enabled shutdown of GPU-only sessions. Systems with more than 24 GPUs retain the first 24 and report the limit.
 
