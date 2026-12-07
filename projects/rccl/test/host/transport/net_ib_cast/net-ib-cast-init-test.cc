@@ -1193,6 +1193,18 @@ TEST_F(NetIbCastInitDevicesMicrotest, InitDevices_ByOrderAlone_OnlyReportsTheSch
   EXPECT_EQ(g_ibCastReportMatchingSchemeCalls, 1);
 }
 
+TEST_F(NetIbCastInitDevicesMicrotest, InitDevices_SchedulerOnWithByOrder_WarnsItIsUnsupported) {
+  World().AddHca("ionic_0");
+  ScopedHook byOrder(g_ibCastByOrderRequested, [] { return true; });
+  ScopedHook sched(g_ibCastQpSchedInitParms, [](struct ncclIbQpSchedParms* p) {
+    p->enable = true;
+    return ncclSuccess;
+  });
+  std::string log = CaptureLog([&] { ASSERT_EQ(Init(), ncclSuccess); });
+  EXPECT_TRUE(LogHas(log, "unsupported combination")) << log;
+  EXPECT_TRUE(castGlobalQpSchedParms.enable);
+}
+
 class NetIbCastInitMicrotestIsolated : public NetIbCastInitMicrotest {};
 
 TEST_F(NetIbCastInitMicrotestIsolated, InitDevices_IbHca_IsAnnouncedOncePerProcess) {
