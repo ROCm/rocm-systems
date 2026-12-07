@@ -7349,10 +7349,9 @@ TEST(ArithBridgeTest, DoubleConversionsLayoutsModesAndPolicies) {
                   ASSERT_TRUE(instruction.succeeded());
                   fixture.recorder->reads.clear();
                   fixture.recorder->writes.clear();
-                  const bool success =
+                  ASSERT_TRUE(
                       fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
-                          .succeeded();
-                  ASSERT_EQ(success, policy_kind < 3 || op < 4);
+                          .succeeded());
                   uint64_t read_lanes[2] = {}, written[2] = {};
                   for (const auto &read : fixture.recorder->reads) {
                     ASSERT_GE(read.reg, 2u);
@@ -7368,8 +7367,8 @@ TEST(ArithBridgeTest, DoubleConversionsLayoutsModesAndPolicies) {
                     EXPECT_EQ(write.bytes, 0xf);
                     written[write.reg - destination] |= write.lanes;
                   }
-                  EXPECT_EQ(written[0], success ? exec_mask : 0u);
-                  EXPECT_EQ(written[1], success && to_double ? exec_mask : 0u);
+                  EXPECT_EQ(written[0], exec_mask);
+                  EXPECT_EQ(written[1], to_double ? exec_mask : 0u);
                   for (unsigned lane = 0; lane < lanes; ++lane) {
                     for (unsigned reg = 0; reg < 8; ++reg) {
                       uint32_t want = 0xdead0000u + reg;
@@ -7379,7 +7378,7 @@ TEST(ArithBridgeTest, DoubleConversionsLayoutsModesAndPolicies) {
                       if (reg == 3 && !to_double) {
                         want = uint32_t(inputs[lane % 4] >> 32);
                       }
-                      if (success && ((exec_mask >> lane) & 1) && reg >= destination &&
+                      if (((exec_mask >> lane) & 1) && reg >= destination &&
                           reg < destination + (to_double ? 2u : 1u)) {
                         want = uint32_t(expected[lane % 4] >> ((reg - destination) * 32));
                       }
@@ -7502,10 +7501,9 @@ TEST(ArithBridgeTest, WordConversionsRoundingSaturationAndPolicies) {
                   ASSERT_TRUE(instruction.succeeded());
                   fixture.recorder->reads.clear();
                   fixture.recorder->writes.clear();
-                  const bool success =
+                  ASSERT_TRUE(
                       fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
-                          .succeeded();
-                  ASSERT_TRUE(success);
+                          .succeeded());
                   uint64_t read_lanes = 0, written = 0;
                   for (const auto &read : fixture.recorder->reads) {
                     EXPECT_EQ(read.reg, 0u);
@@ -7518,11 +7516,11 @@ TEST(ArithBridgeTest, WordConversionsRoundingSaturationAndPolicies) {
                     EXPECT_EQ(write.bytes, 0xf);
                     written |= write.lanes;
                   }
-                  EXPECT_EQ(written, success ? exec_mask : 0u);
+                  EXPECT_EQ(written, exec_mask);
                   for (unsigned lane = 0; lane < lanes; ++lane) {
                     const uint32_t old = destination == 0 ? inputs[lane % 8] : 0xdeadbeef;
                     EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + destination, lane),
-                              success && ((exec_mask >> lane) & 1) ? expected[lane % 8] : old);
+                              ((exec_mask >> lane) & 1) ? expected[lane % 8] : old);
                   }
                 }
               }
@@ -7708,11 +7706,9 @@ TEST(ArithBridgeTest, HalfConversionsSelectedBytesModesAndPolicies) {
                     ASSERT_TRUE(instruction.succeeded());
                     fixture.recorder->reads.clear();
                     fixture.recorder->writes.clear();
-                    const bool accepted = !required || op < 4;
-                    ASSERT_EQ(
+                    ASSERT_TRUE(
                         fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
-                            .succeeded(),
-                        accepted);
+                            .succeeded());
                     // Packed E32 halves must use one bulk read, not a per-lane
                     // fallback.
                     EXPECT_EQ(fixture.recorder->reads.size(), 1u);
@@ -7728,10 +7724,10 @@ TEST(ArithBridgeTest, HalfConversionsSelectedBytesModesAndPolicies) {
                       EXPECT_EQ(write.bytes, destination_half ? (high_d ? 0xc : 0x3) : 0xf);
                       written |= write.lanes;
                     }
-                    EXPECT_EQ(written, accepted ? exec_mask : 0u);
+                    EXPECT_EQ(written, exec_mask);
                     for (unsigned lane = 0; lane < lanes; ++lane) {
                       uint32_t want = destination == 0 ? inputs[lane % 4] : 0x12345678;
-                      if (accepted && ((exec_mask >> lane) & 1)) {
+                      if ((exec_mask >> lane) & 1) {
                         const unsigned shift = high_d ? 16 : 0;
                         want = destination_half
                                    ? (want & ~(0xffffu << shift)) | (expected[lane % 4] << shift)

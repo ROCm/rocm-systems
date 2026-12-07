@@ -175,8 +175,9 @@ int truncate_rdna(uint64_t flags, Mask exec, uint64_t mode, uint32_t *const *d,
   };
   using Format = rocjitsu::arith::conversion_model::fp_format::F32;
   return rocjitsu::arith::report_rdna_conversion<false>(
-      flags, exec, mode, d, a, status, numeric,
-      rocjitsu::arith::truncation_causes<Format, Int, Gfx12>);
+      flags, exec, mode, d, a, status,
+      rocjitsu::arith::conversion_status_enabled<Gfx12>(flags, mode), numeric,
+      rocjitsu::arith::truncation_causes<Format, Int>);
 }
 
 } // namespace
