@@ -3742,56 +3742,81 @@ TEST_F(ClusterLoadRaceTest, ClusterBarrierDoesNotOrderALoadLeftInFlight) {
 
 // A cluster load is checked against pending LDS reads when it issues, as any
 // direct-to-LDS write is.
-// A multicast cluster load is "kept in order with other loads which use the
-// same memory-dependency counter ... but [is] not ordered with other types of
-// instructions" (CDNA5 ISA 10.7). ds_atomic_async_barrier_arrive_b64 is an LDS
-// instruction, so the detector does not take the wave's async arrive as
-// ordered after its pending multicast load: the arrive hands the load off only
-// once s_wait_asynccnt has completed it.
-TEST_F(ClusterLoadRaceTest, AsyncArriveDoesNotHandOffAPendingMulticastLoad) {
+TEST_F(ClusterLoadRaceTest, OverAPendingDsReadOfAnotherWave) {
+  EXPECT_EQ(ds(wave(0, 1), kTile + 8), ""); // Under lane 2.
+  expect_one_race(cluster_load(wave(0, 0), kBothRanks, kTile, /*lanes=*/4), kWar, "write",
+                  /*workgroup=*/0, kTile + 8, /*wave=*/0, /*lane=*/2);
+}
+
+// ds_atomic_async_barrier_arrive_b64 is an async operation for ordering
+// (CDNA5 ISA 5.3), kept in order with async loads (10.8, 11.2.2), and the
+// multicast loads "work like GLOBAL loads" (10.7). The detector reads that as
+// covering a multicast cluster load: the wave's async arrive hands a pending
+// one off, as it does a global async load, whichever ranks the mask selects.
+// (10.7 also says multicast loads are in order with "other loads" on their
+// counter and "not ordered with other types of instructions"; the detector
+// does not take the arrive to be one of those.)
+TEST_F(ClusterLoadRaceTest, AsyncArriveHandsOffAPendingClusterLoad) {
+  for (uint32_t mask : {kBothRanks, kRank0, uint32_t{0}}) {
+    SCOPED_TRACE(mask);
+    const uint32_t tile = kTile + 16 * mask; // Bytes of this pass only.
+    const uint32_t cell = kCell + 16 * mask;
+    EXPECT_EQ(cluster_load(wave(0, 0), mask, tile), "");
+    EXPECT_EQ(async_arrive(/*index=*/0, cell), "");
+    EXPECT_EQ(poll(wave(0, 1), cell), "");
+    EXPECT_EQ(ds(wave(0, 1), tile), "");
+  }
+}
+
+// A consumer that reads the tile without reading the cell acquired nothing.
+TEST_F(ClusterLoadRaceTest, HandedOffClusterLoadWithoutAReadOfTheCellRaces) {
   EXPECT_EQ(cluster_load(wave(0, 0), kBothRanks), "");
-  EXPECT_EQ(async_arrive(/*wave=*/0, kCell), "");
+  EXPECT_EQ(async_arrive(/*index=*/0, kCell), "");
+  expect_one_race(ds(wave(0, 1), kTile), kRaw, "read", /*workgroup=*/0, kTile, /*wave=*/1,
+                  /*lane=*/0);
+}
+
+// The arrive hands off only what was issued before it.
+TEST_F(ClusterLoadRaceTest, ClusterLoadIssuedAfterTheAsyncArriveRaces) {
+  EXPECT_EQ(async_arrive(/*index=*/0, kCell), "");
+  EXPECT_EQ(cluster_load(wave(0, 0), kBothRanks), "");
   EXPECT_EQ(poll(wave(0, 1), kCell), "");
   expect_one_race(ds(wave(0, 1), kTile), kRaw, "read", /*workgroup=*/0, kTile, /*wave=*/1,
                   /*lane=*/0);
 }
 
-TEST_F(ClusterLoadRaceTest, AsyncArriveHandsOffAWaitedMulticastLoad) {
+// A load the wave waited for is complete, so the arrival releases it.
+TEST_F(ClusterLoadRaceTest, AsyncArriveReleasesAWaitedClusterLoad) {
   EXPECT_EQ(cluster_load(wave(0, 0), kBothRanks), "");
   wait_asynccnt_of(wave(0, 0), 0);
-  EXPECT_EQ(async_arrive(/*wave=*/0, kCell), "");
+  EXPECT_EQ(async_arrive(/*index=*/0, kCell), "");
   EXPECT_EQ(poll(wave(0, 1), kCell), "");
   EXPECT_EQ(ds(wave(0, 1), kTile), "");
 }
 
-// A mask of zero is a global async load (CDNA5 ISA 10.7), which the arrive
-// executes after (11.2.2), so the arrive hands it off without a wait.
-TEST_F(ClusterLoadRaceTest, AsyncArriveHandsOffAPendingMaskZeroLoad) {
-  EXPECT_EQ(cluster_load(wave(0, 0), /*m0=*/0), "");
-  EXPECT_EQ(async_arrive(/*wave=*/0, kCell), "");
+// A wait after the arrive completes the load, but only the arrive's own
+// arrival carried it to the consumer, so the result is the same.
+TEST_F(ClusterLoadRaceTest, ClusterLoadWaitedAfterTheAsyncArriveIsHandedOff) {
+  EXPECT_EQ(cluster_load(wave(0, 0), kBothRanks), "");
+  EXPECT_EQ(async_arrive(/*index=*/0, kCell), "");
+  wait_asynccnt_of(wave(0, 0), 0);
   EXPECT_EQ(poll(wave(0, 1), kCell), "");
   EXPECT_EQ(ds(wave(0, 1), kTile), "");
 }
 
-// For the same reason a multicast load that writes the cell of the wave's own
-// pending async arrival is not in order with the arrival, and is reported as
-// a write over the arrival's read of the cell. A mask of zero is in order
-// with it, as a global async load is.
-TEST_F(ClusterLoadRaceTest, MulticastLoadOverTheWavesOwnPendingArriveCellRaces) {
-  EXPECT_EQ(async_arrive(/*wave=*/0, kCell), "");
-  expect_one_race(cluster_load(wave(0, 0), kBothRanks, kCell), kWar, "write", /*workgroup=*/0,
-                  kCell, /*wave=*/0, /*lane=*/0);
-}
-
-TEST_F(ClusterLoadRaceTest, MaskZeroLoadOverTheWavesOwnPendingArriveCellIsOrdered) {
-  EXPECT_EQ(async_arrive(/*wave=*/0, kCell), "");
-  EXPECT_EQ(cluster_load(wave(0, 0), /*m0=*/0, kCell), "");
-}
-
-TEST_F(ClusterLoadRaceTest, OverAPendingDsReadOfAnotherWave) {
-  EXPECT_EQ(ds(wave(0, 1), kTile + 8), ""); // Under lane 2.
-  expect_one_race(cluster_load(wave(0, 0), kBothRanks, kTile, /*lanes=*/4), kWar, "write",
-                  /*workgroup=*/0, kTile + 8, /*wave=*/0, /*lane=*/2);
+// The wave's own async arrival at a cell and its cluster load to the cell's
+// bytes are in order with each other, whichever issues first, for a multicast
+// mask and for a mask of zero alike.
+TEST_F(ClusterLoadRaceTest, ClusterLoadAndTheWavesOwnAsyncArriveOnOneCellAreOrdered) {
+  for (uint32_t mask : {kBothRanks, uint32_t{0}}) {
+    SCOPED_TRACE(mask);
+    const uint32_t first_cell = kCell + 32 * mask; // Bytes of this pass only.
+    const uint32_t second_cell = first_cell + 16;
+    EXPECT_EQ(async_arrive(/*index=*/0, first_cell), "");
+    EXPECT_EQ(cluster_load(wave(0, 0), mask, first_cell), "");
+    EXPECT_EQ(cluster_load(wave(0, 0), mask, second_cell), "");
+    EXPECT_EQ(async_arrive(/*index=*/0, second_cell), "");
+  }
 }
 
 TEST_F(ClusterLoadRaceTest, OverAPendingTensorStoreSource) {

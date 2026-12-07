@@ -384,12 +384,10 @@ LDS writes for those checks.
   no request has nothing written. Each requesting wave is checked in its own
   workgroup, where the load follows the async load rules above: the same
   `s_wait_asynccnt`, and for the other waves of the workgroup the same
-  barrier. One rule differs: a multicast load, one with a nonzero mask in a
-  cluster, is not handed off by the wave's later
-  `ds_atomic_async_barrier_arrive_b64`, and is checked against the wave's own
-  pending arrival as unordered (see LDS barrier cells). Workgroups of a
-  cluster share no LDS, so no ordering between them is needed for a cluster
-  load. Three cases follow from 10.7:
+  barrier. That includes the wave's `ds_atomic_async_barrier_arrive_b64`,
+  which hands a cluster load off as it does an async load (see LDS barrier
+  cells). Workgroups of a cluster share no LDS, so no ordering between them
+  is needed for a cluster load. Three cases follow from 10.7:
   - A mask that leaves out the issuing workgroup (`M0[n] = 0` for its index
     `n` in the cluster) writes no LDS there. The instruction still issues, so
     it is registered with no LDS bytes and occupies its `asynccnt` slot in
@@ -599,18 +597,34 @@ clock as barriers:
   `ds_atomic_async_barrier_arrive_b64` hands it off, and a transfer's own
   arrival does not hand off the wave's earlier async loads.
 
-  For a multicast cluster load at an async arrive the ISA is not consistent
-  either. A cluster load counts on `asynccnt`, the multicast instructions
-  "work like GLOBAL loads" (10.7), and the arrive executes after "all
-  previously issued asynchronous loads" (15.15). But 10.7 also says multicast
-  cluster loads "are kept in order with other loads which use the same
-  memory-dependency counter (LOADcnt or ASYNCcnt), but are not ordered with
-  other types of instructions", and the arrive is an LDS instruction. The
-  detector again takes the reading that hides no race: a multicast cluster
-  load needs `s_wait_asynccnt` before an async arrive hands it off, and one
-  that writes the cell of the wave's own pending async arrival is reported. A
-  cluster load with a mask of zero, or outside a cluster, is a global async
-  load (10.7) and is handed off like one.
+  The detector treats a multicast cluster load, one with a nonzero mask in a
+  cluster, as an async load for the async arrive: the arrive hands it off,
+  and the load and the wave's own arrival at the same cell are in order with
+  each other, whichever issues first. That is a reading of the ISA, which
+  does not state it in one place. For it:
+  - Instruction clauses class the arrive with async operations: "Async
+    includes DS_ATOMIC_ASYNC_BARRIER_ARRIVE" (5.3).
+  - The multicast instructions "work like GLOBAL loads", and "other waves can
+    be informed of the completion via barriers or memory atomics initiated
+    from the requesting wave" (10.7).
+  - "ASYNCcnt is also used for DS_ATOMIC_ASYNC_BARRIER_ARRIVE_B64 and is kept
+    in-order with async-loads" (10.8).
+  - The arrive "follows (and stays in order with) other ASYNC ops" and "Stays
+    in order with ASYNC loads to LDS" (11.2.2), and executes "only when all
+    previously issued asynchronous loads have completed" (15.15).
+  - A tensor transfer with a workgroup mask moves its data with
+    "CLUSTER_LOAD_ASYNC ops instead of the usual GLOBAL_LOAD_ASYNC" and still
+    sends its arrival "to keep ordering of operations between descriptors of
+    the same wave" (10.11.3).
+
+  Against it, 10.7 says multicast cluster loads "are kept in order with other
+  loads which use the same memory-dependency counter (LOADcnt or ASYNCcnt),
+  but are not ordered with other types of instructions", and the arrive is
+  not a load; and 11.2.2 has the barrier advance after "all previous
+  GLOBAL_ASYNC_LOAD ops". If hardware does not keep a multicast cluster load
+  in order with the arrive, a consumer that reads the load's bytes after
+  polling the cell races with the load, and the detector does not report it
+  (see Limitations).
 - **A read of the cell acquires.** A wave that loads any byte of the cell's low
   dword, which holds the phase, acquires every phase of that cell that has
   completed, when the load issues. So does `ds_atomic_barrier_arrive_rtn_b64`,
@@ -1026,6 +1040,13 @@ The original
   mode except unaligned (CDNA5 ISA 3.3.4.1), but the ISA does not say whether
   async copies follow that rule, so neither the emulator nor the detector
   applies it to them.
+
+- **Cluster loads at an async arrive**: a multicast cluster load is taken to
+  be in order with the wave's `ds_atomic_async_barrier_arrive_b64`, as a
+  global async load is. The ISA supports that reading without stating it
+  outright (see LDS barrier cells). If hardware does not keep that order, a
+  producer that issues the arrive without first waiting on `asynccnt` races
+  with the consumers of the cell, and the detector does not report it.
 
 - **LDS barrier cells**:
   - A wave acquires a cell's completed phases when it reads the cell, whether

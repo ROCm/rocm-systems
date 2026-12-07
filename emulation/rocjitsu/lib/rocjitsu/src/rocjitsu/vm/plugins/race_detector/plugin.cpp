@@ -1251,9 +1251,7 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
       // data with differing masks may not be combined (10.7); what each then
       // receives is not specified, and they are modeled as the simulator
       // executes them, each by its own mask bit.
-      const bool multicast =
-          d.cluster_multicast && d.cluster_mcast_mask != 0 && wf.cluster_size() > 1;
-      if (multicast) {
+      if (d.cluster_multicast && d.cluster_mcast_mask != 0 && wf.cluster_size() > 1) {
         const uint32_t selfMask = amdgpu::cluster_multicast_rank_mask(wf.cluster_rank());
         if ((d.cluster_mcast_mask & selfMask) == 0) {
           // A peer-only multicast writes no local LDS, but the issuing wave still
@@ -1292,20 +1290,18 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
       // overlap is reported until a DS wait completes the read. An async
       // barrier arrival, tracked as a read of its cell, stays in order with the
       // same wave's async loads to LDS (CDNA5 ISA 11.2.2), so reads are checked
-      // in the load's own order class. A multicast load is the exception: it
-      // is "not ordered with other types of instructions" (10.7), and the
-      // arrive is an LDS instruction, so the load is checked against the
-      // wave's pending arrival as unordered and no later arrive hands it off.
-      // A load that conflicts with nothing skips the lane checks.
+      // in the load's own order class. A multicast cluster load is checked the
+      // same way: the arrive is an async operation for ordering (5.3) and is
+      // kept in order with async loads (10.8), and the detector reads that as
+      // covering the multicast loads that count on ASYNCcnt. A load that
+      // conflicts with nothing skips the lane checks.
       IntervalSet intervals = detector->validateLaneWrites(
-          std::span(laneWrites).first(wf.wf_size()), waveId,
-          multicast ? MemoryOrderClass::UNORDERED : memoryOrder, ldsWriteOrder);
+          std::span(laneWrites).first(wf.wf_size()), waveId, memoryOrder, ldsWriteOrder);
       if (obligations.empty()) {
         return;
       }
       rs->registerEventWithIntervals(instruction, MemoryEventType::GLOBAL_TO_LDS,
-                                     std::move(intervals), obligations, memoryOrder,
-                                     LdsAccess{.cluster_multicast = multicast});
+                                     std::move(intervals), obligations, memoryOrder);
     } else if (d.lds_src) {
       // An async store reads its LDS source, which stays an LDS read until a
       // wait retires the store. Async copies may access LDS out of order with
