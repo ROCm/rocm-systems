@@ -1086,7 +1086,7 @@ TEST_F(AqlProfileV2ApiTest, PmcGfx12AccumulatesWgpResidency)
     for(const char* gfxip : {"gfx1200", "gfx1201", "gfx1250"})
     {
         SCOPED_TRACE(gfxip);
-        auto       info    = test_agent_info_v1_;
+        auto info          = test_agent_info_v1_;
         info.agent_gfxip   = gfxip;
         const auto agent   = aql_profile::RegisterAgent(&info);
         auto*      factory = aql_profile::Pm4Factory::Create(agent);
@@ -1094,8 +1094,8 @@ TEST_F(AqlProfileV2ApiTest, PmcGfx12AccumulatesWgpResidency)
 
         constexpr auto sqg_block =
             static_cast<hsa_ven_amd_aqlprofile_block_name_t>(AQLPROFILE_BLOCK_NAME_SQG);
-        constexpr uint32_t level_wgp_active = 0x2c;
-        constexpr uint32_t accum_prev       = 0x0d;
+        constexpr uint32_t     level_wgp_active = 0x2c;
+        constexpr uint32_t     accum_prev       = 0x0d;
         aqlprofile_pmc_event_t events[2]{};
         events[0].block_name           = sqg_block;
         events[0].event_id             = level_wgp_active;
@@ -1107,16 +1107,16 @@ TEST_F(AqlProfileV2ApiTest, PmcGfx12AccumulatesWgpResidency)
         ASSERT_TRUE(valid);
 
         std::vector<std::vector<uint8_t>> copies{};
-        aqlprofile_handle_t             handle{};
-        aqlprofile_pmc_aql_packets_t    packets{};
-        const aqlprofile_pmc_profile_t  profile{agent, events, 2};
+        aqlprofile_handle_t               handle{};
+        aqlprofile_pmc_aql_packets_t      packets{};
+        const aqlprofile_pmc_profile_t    profile{agent, events, 2};
         ASSERT_EQ(aqlprofile_pmc_create_packets(&handle,
-                                               &packets,
-                                               profile,
-                                               memory_alloc_mock,
-                                               memory_dealloc_mock,
-                                               record_memory_copy,
-                                               &copies),
+                                                &packets,
+                                                profile,
+                                                memory_alloc_mock,
+                                                memory_dealloc_mock,
+                                                record_memory_copy,
+                                                &copies),
                   HSA_STATUS_SUCCESS);
         aqlprofile_pmc_delete_packets(handle);
         ASSERT_EQ(copies.size(), 3u);
