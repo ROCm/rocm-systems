@@ -376,18 +376,21 @@ LDS writes for those checks.
   copy early. Either way, the instruction occupies its `asynccnt` slot.
 - **Cluster loads** (gfx1250): a `cluster_load_async_to_lds_*` returns its
   data only to the waves that request it. Each workgroup that the multicast
-  mask in `M0[15:0]` selects is expected to make the same request, from one
-  of its own waves, and receives the data in its own LDS (CDNA5 ISA 10.7). So a cluster
-  load is an LDS write in the workgroup of the wave that issues it, at that
-  wave's LDS addresses, and nowhere else: the detector registers no event in
-  the other workgroups the mask selects, and a selected workgroup that makes
-  no request has nothing written. Each requesting wave is checked in its own
-  workgroup, where the load follows the async load rules above: the same
-  `s_wait_asynccnt`, and for the other waves of the workgroup the same
-  barrier. That includes the wave's `ds_atomic_async_barrier_arrive_b64`,
-  which hands a cluster load off as it does an async load (see LDS barrier
-  cells). Workgroups of a cluster share no LDS, so no ordering between them
-  is needed for a cluster load. Three cases follow from 10.7:
+  mask in `M0[15:0]` selects is expected to make the same request, from one of
+  its own waves, and receives the data in its own LDS (CDNA5 ISA 10.7). So a
+  cluster load is an LDS write in the workgroup of the wave that issues it, at
+  that wave's LDS addresses, and nowhere else: the detector registers no event
+  in the other workgroups the mask selects, and a selected workgroup that
+  makes no request has nothing written. That is how the simulator's default
+  multicast engine performs a cluster load; the detector assumes it, and does
+  not model an engine that writes another workgroup's LDS. Each requesting
+  wave is checked in its own workgroup, where the load follows the async load
+  rules above: the same `s_wait_asynccnt`, and for the other waves of the
+  workgroup the same barrier. That includes the wave's
+  `ds_atomic_async_barrier_arrive_b64`, which hands a cluster load off as it
+  does an async load (see LDS barrier cells). Workgroups of a cluster share no
+  LDS, so no ordering between them is needed for a cluster load. Three cases
+  follow from 10.7:
   - A mask that leaves out the issuing workgroup (`M0[n] = 0` for its index
     `n` in the cluster) writes no LDS there. The instruction still issues, so
     it is registered with no LDS bytes and occupies its `asynccnt` slot in

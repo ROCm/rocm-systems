@@ -3634,6 +3634,17 @@ TEST_F(ClusterLoadRaceTest, OutsideAClusterIsAnOrdinaryLoad) {
                   /*lane=*/0);
 }
 
+// So the wave's async arrive hands it off, as it does any async load.
+TEST_F(ClusterLoadRaceTest, AsyncArriveHandsOffAPendingLoadOutsideACluster) {
+  for (Wavefront *member : waves) {
+    member->set_cluster_info(/*rank=*/0, /*size=*/1);
+  }
+  EXPECT_EQ(cluster_load(wave(0, 0), kRank1), "");
+  EXPECT_EQ(async_arrive(/*index=*/0, kCell), "");
+  EXPECT_EQ(poll(wave(0, 1), kCell), "");
+  EXPECT_EQ(ds(wave(0, 1), kTile), "");
+}
+
 // The wave's own bit is the bit of its rank, not bit 0.
 TEST_F(ClusterLoadRaceTest, RankOneIsSelectedByBitOne) {
   EXPECT_EQ(cluster_load(wave(1, 0), kRank0), "");

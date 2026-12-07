@@ -1244,7 +1244,9 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
       // (CDNA5 ISA 10.7). So a
       // cluster load writes LDS only in the issuing wave's workgroup, and the
       // other workgroups the mask selects need no event here: each one's
-      // request is checked in its own workgroup. A mask of zero is a
+      // request is checked in its own workgroup. This assumes the simulator's
+      // default multicast engine, which writes only the issuing workgroup's
+      // LDS. A mask of zero is a
       // non-multicast load, and a cluster load outside a cluster is an
       // ordinary global load (10.7), so the mask selects targets only when the
       // wave is in a cluster, as in the memory pipeline. Requests for the same
