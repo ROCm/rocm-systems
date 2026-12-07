@@ -309,6 +309,7 @@ public:
     std::lock_guard stripe_lock(cache.stripes_[cache.stripe_index(line_address)]);
     simdojo::CacheTag *tag = cache.cache_.allocate(line_address, vmid);
     cache.cache_.write_line(line_address, data.data(), 0, MemorySideCache::LINE_SIZE, vmid);
+    tag->coherence_epoch = cache.coherence_->current_epoch();
     tag->cache_identity = cache_identity;
     tag->admission_generation = generation;
     tag->coherence = simdojo::CoherenceState::MODIFIED;
@@ -9240,6 +9241,34 @@ TEST(PeerCacheTest, DirectProbeAndFillRequireMatchingRawKeyAndValidBytes) {
   exercise(memory_side);
   EXPECT_EQ(l2.backing_read_transactions(), 0u);
   EXPECT_EQ(l2.backing_write_transactions(), 0u);
+}
+
+// The address, VMID and grant can all survive a device-wide backing
+// change. A partial refill must leave bytes from the old epoch absent.
+TEST(PeerCacheTest, MemorySidePeerRefillDoesNotReviveInvalidatedBytes) {
+  using namespace rocjitsu::amdgpu;
+  auto coherence = std::make_shared<DeviceCacheCoherence>();
+  MemorySideCache msc("msc", coherence);
+  constexpr uint64_t address = 0x403f;
+  constexpr uint32_t vmid = 7;
+  constexpr uint64_t generation = 19;
+  constexpr uint64_t identity = 23;
+  const std::array<uint8_t, 2> original{0x11, 0x22};
+  const std::array<uint8_t, 1> updated{0x33};
+  std::array<uint8_t, 2> observed{};
+  ASSERT_TRUE(msc.try_fill_peer_cached(address, original, vmid, generation, identity));
+  ASSERT_TRUE(msc.try_read_peer_cached(address, observed, vmid, generation, identity));
+  ASSERT_EQ(observed, original);
+  {
+    auto lease = coherence->acquire_cache_maintenance(DeviceCacheOperation::Invalidate);
+    ASSERT_FALSE(lease.failed());
+  }
+  EXPECT_FALSE(msc.try_read_peer_cached(address, observed, vmid, generation, identity));
+  ASSERT_TRUE(msc.try_fill_peer_cached(address, updated, vmid, generation, identity));
+  EXPECT_FALSE(msc.try_read_peer_cached(address, observed, vmid, generation, identity));
+  EXPECT_TRUE(
+      msc.try_read_peer_cached(address, std::span(observed).first(1), vmid, generation, identity));
+  EXPECT_EQ(observed.front(), updated.front());
 }
 
 TEST(PeerCacheTest, L2PeerProbesRecoverAfterMaintenanceWithoutOrdinaryAccess) {
