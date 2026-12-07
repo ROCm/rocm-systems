@@ -20,7 +20,6 @@
 #include "rocjitsu/kmd/linux/amdgpu_properties.h"
 #include "rocjitsu/kmd/linux/guest_kfd.h"
 #include "rocjitsu/kmd/linux/host_access_guard.h"
-#include "rocjitsu/kmd/linux/host_futex.h"
 #include "rocjitsu/kmd/linux/host_mapping_lock.h"
 #include "rocjitsu/kmd/linux/host_signal_wait.h"
 #include "rocjitsu/kmd/linux/libc_passthrough.h"
@@ -156,6 +155,21 @@ static_assert(std::atomic<uint32_t>::is_always_lock_free,
   constexpr unsigned kDrmMajor = 226;
   return S_ISCHR(info.st_mode) &&
          (major(info.st_rdev) == kDrmMajor || (host_kfd != 0 && info.st_rdev == host_kfd));
+}
+
+/// @brief Sleep while @p word still equals @p expected, until @p deadline or a signal.
+long futex_wait_until(std::atomic<uint32_t> &word, uint32_t expected, const timespec *deadline) {
+  // Wine may call pthread_exit from a signal handler during this wait. Use the
+  // resolved pointer to avoid libc's noexcept declaration of syscall, which
+  // would terminate forced unwinding instead of releasing the waiter's state.
+  return rocjitsu::libc_passthrough().syscall(SYS_futex, &word, FUTEX_WAIT_BITSET_PRIVATE, expected,
+                                              deadline, nullptr, FUTEX_BITSET_MATCH_ANY);
+}
+
+/// @brief Wake every waiter sleeping on @p word.
+void futex_wake_all(std::atomic<uint32_t> &word) {
+  (void)syscall(SYS_futex, &word, FUTEX_WAKE_PRIVATE, std::numeric_limits<int>::max(), nullptr,
+                nullptr, 0);
 }
 
 /// @brief Attempt to connect @p sock to the AF_UNIX socket at @p path.
@@ -2248,8 +2262,7 @@ public:
           return -EINVAL;
         }
         lock.unlock();
-        const long rc =
-            rocjitsu::host_futex_wait_until(file->syncobj_generation, generation, &deadline);
+        const long rc = futex_wait_until(file->syncobj_generation, generation, &deadline);
         const int wait_errno = errno;
         lock.lock();
         if (rc == 0 || wait_errno == EAGAIN) {
@@ -2543,7 +2556,7 @@ public:
         // so it cannot apply the kernel ioctl layer's SA_RESTART decision. Surface
         // EINTR consistently and let callers retry; the focused regression pins
         // that documented difference from the in-kernel DRM implementation.
-        const long rc = rocjitsu::host_futex_wait_until(generation_word, generation, &deadline);
+        const long rc = futex_wait_until(generation_word, generation, &deadline);
         const int wait_errno = errno;
         lock.lock();
         if (rc == 0 || wait_errno == EAGAIN) {
@@ -2601,9 +2614,9 @@ public:
       return;
     }
     file->syncobj_generation.fetch_add(1, std::memory_order_release);
-    rocjitsu::host_futex_wake_all(file->syncobj_generation);
+    futex_wake_all(file->syncobj_generation);
     imported_syncobj_generation_.fetch_add(1, std::memory_order_release);
-    rocjitsu::host_futex_wake_all(imported_syncobj_generation_);
+    futex_wake_all(imported_syncobj_generation_);
     std::lock_guard lock(fd_mutex_);
     for (const auto &[fd, object] : sync_file_fds_) {
       object->refresh();
@@ -3285,9 +3298,8 @@ public:
       const timespec deadline{static_cast<time_t>(request.timeout / 1'000'000'000),
                               static_cast<long>(request.timeout % 1'000'000'000)};
       lock.unlock();
-      const long rc =
-          rocjitsu::host_futex_wait_until(file->syncobj_generation, generation,
-                                          request.timeout == UINT64_MAX ? nullptr : &deadline);
+      const long rc = futex_wait_until(file->syncobj_generation, generation,
+                                       request.timeout == UINT64_MAX ? nullptr : &deadline);
       const int wait_errno = errno;
       lock.lock();
       if (rc == 0 || wait_errno == EAGAIN || wait_errno == ETIMEDOUT) {

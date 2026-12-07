@@ -3,19 +3,12 @@
 
 #include "rocjitsu/kmd/linux/host_signal_wait.h"
 
-#include "rocjitsu/kmd/linux/host_futex.h"
-
 #include <algorithm>
-#include <ctime>
 #include <dlfcn.h>
 #include <limits>
 
 namespace rocjitsu {
 namespace {
-
-// Trivially destructible and constant-initialized: usable from completions
-// that arrive before main() or after static destructors have started.
-constinit HostSignalWaitNotifier g_host_signal_wait_notifier;
 
 /// @brief Context for load_hsa_signal(): ROCr's load of the wait's order and the signal.
 struct HsaSignalLoadContext {
@@ -50,30 +43,31 @@ host_signal_wait_mode_from_value(const char *value, util::DiagnosticEmitter diag
   return parse_host_signal_wait_mode(value, diagnostic);
 }
 
-HostSignalWaitNotifier &HostSignalWaitNotifier::instance() { return g_host_signal_wait_notifier; }
+HostSignalWaitNotifier &HostSignalWaitNotifier::instance() {
+  // Never destroyed: usable from completions that arrive before main() or
+  // after static destructors have started.
+  static HostSignalWaitNotifier *const notifier = new HostSignalWaitNotifier();
+  return *notifier;
+}
 
 void HostSignalWaitNotifier::notify() {
   generation_.fetch_add(1, std::memory_order_seq_cst);
-  if (waiters_.load(std::memory_order_seq_cst) != 0) {
-    host_futex_wake_all(generation_);
+  if (waiters_.load(std::memory_order_seq_cst) == 0) {
+    return;
   }
+  // A waiter checks the generation and starts sleeping under the mutex, so
+  // taking it here orders the bump either before that check or after the
+  // waiter sleeps, where notify_all() reaches it.
+  { const std::lock_guard<std::mutex> lock(wake_mutex_); }
+  wake_.notify_all();
 }
 
 void HostSignalWaitNotifier::sleep_until(uint32_t observed,
                                          std::chrono::steady_clock::time_point deadline) {
-  // std::chrono::steady_clock is CLOCK_MONOTONIC, the clock FUTEX_WAIT_BITSET
-  // interprets absolute timeouts against.
-  const std::chrono::steady_clock::duration since_epoch = deadline.time_since_epoch();
-  if (since_epoch <= std::chrono::nanoseconds::zero()) {
-    return;
-  }
-  const std::chrono::seconds seconds =
-      std::chrono::duration_cast<std::chrono::seconds>(since_epoch);
-  timespec absolute{};
-  absolute.tv_sec = static_cast<time_t>(seconds.count());
-  absolute.tv_nsec = static_cast<long>(
-      std::chrono::duration_cast<std::chrono::nanoseconds>(since_epoch - seconds).count());
-  static_cast<void>(host_futex_wait_until(generation_, observed, &absolute));
+  std::unique_lock<std::mutex> lock(wake_mutex_);
+  static_cast<void>(wake_.wait_until(lock, deadline, [this, observed] {
+    return generation_.load(std::memory_order_seq_cst) != observed;
+  }));
 }
 
 std::optional<bool> host_signal_condition_met(HostSignalCondition condition, int64_t value,
@@ -113,7 +107,7 @@ sleep_until_signal(HostSignalWaitNotifier &notifier, HostSignalLoad load, void *
   const std::chrono::nanoseconds interval = std::max(poll_interval, std::chrono::nanoseconds(1));
   for (;;) {
     // Generation before value: a completion published after this read either
-    // changes the generation (the futex wait returns at once) or happened
+    // changes the generation (the sleep returns at once) or happened
     // before the load below.
     const uint32_t observed = notifier.generation();
     HostSignalWaitResult result;

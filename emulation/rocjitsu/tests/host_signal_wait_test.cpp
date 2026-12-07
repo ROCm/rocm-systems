@@ -77,6 +77,16 @@ TEST(HostSignalWaitConditionTest, MatchesHsaConditions) {
       rocjitsu::host_signal_condition_met(static_cast<HostSignalCondition>(4), 0, 0).has_value());
 }
 
+// wait_hsa_signal() forwards any condition this check rejects to ROCr, which
+// reports it, instead of sleeping on a condition the override cannot evaluate.
+TEST(HostSignalWaitConditionTest, ValidatesNumericConditions) {
+  for (uint32_t condition = 0; condition <= 3; ++condition) {
+    EXPECT_TRUE(rocjitsu::is_valid_host_signal_condition(condition)) << condition;
+  }
+  EXPECT_FALSE(rocjitsu::is_valid_host_signal_condition(4));
+  EXPECT_FALSE(rocjitsu::is_valid_host_signal_condition(std::numeric_limits<uint32_t>::max()));
+}
+
 TEST(HostSignalWaitDeadlineTest, ConvertsTimestampTicks) {
   const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
   EXPECT_FALSE(
@@ -139,7 +149,7 @@ TEST(HostSignalWaitTest, NotifyWakesSleepingWaiter) {
   EXPECT_EQ(result.value, 0);
   EXPECT_LT(elapsed, 30s);
   // Slept rather than spun: one sample before the sleep, one after the wake,
-  // plus slack for spurious futex wake-ups.
+  // plus slack for spurious wake-ups.
   EXPECT_LE(signal.loads.load(), 8u);
 }
 
@@ -341,30 +351,20 @@ TEST(HsaSignalWaitTest, ForwardsUnchangedWhenNotSleeping) {
   }
 }
 
-// ROCr reports an invalid handle or condition itself; the override must not
-// sample through a null handle or hang on a condition it cannot evaluate.
-TEST(HsaSignalWaitTest, ForwardsZeroHandleAndInvalidCondition) {
+// ROCr reports an invalid handle itself; the override must not sample
+// through a null handle.
+TEST(HsaSignalWaitTest, ForwardsZeroHandle) {
   HostSignalWaitNotifier notifier;
-  FakeSignal signal;
-  struct Case {
-    const char *name;
-    hsa_signal_t signal;
-    hsa_signal_condition_t condition;
-  };
-  for (const Case &test_case : {Case{"ZeroHandle", hsa_signal_t{0}, HSA_SIGNAL_CONDITION_LT},
-                                Case{"InvalidCondition", fake_hsa_signal(signal),
-                                     static_cast<hsa_signal_condition_t>(4)}}) {
-    SCOPED_TRACE(test_case.name);
-    FakeRocr rocr;
-    EXPECT_EQ(rocjitsu::wait_hsa_signal(FakeRocr::entry_points(), sleeping_settings(notifier),
-                                        rocjitsu::HsaSignalWaitOrder::Acquire, test_case.signal,
-                                        test_case.condition, 1, UINT64_MAX, HSA_WAIT_STATE_BLOCKED),
-              FakeRocr::kForwardedResult);
-    ASSERT_EQ(FakeRocr::waits.size(), 1u);
-    EXPECT_EQ(FakeRocr::waits.front().handle, test_case.signal.handle);
-    EXPECT_EQ(FakeRocr::waits.front().condition, test_case.condition);
-    EXPECT_TRUE(FakeRocr::loads.empty());
-  }
+  FakeRocr rocr;
+  EXPECT_EQ(rocjitsu::wait_hsa_signal(FakeRocr::entry_points(), sleeping_settings(notifier),
+                                      rocjitsu::HsaSignalWaitOrder::Acquire, hsa_signal_t{0},
+                                      HSA_SIGNAL_CONDITION_LT, 1, UINT64_MAX,
+                                      HSA_WAIT_STATE_BLOCKED),
+            FakeRocr::kForwardedResult);
+  ASSERT_EQ(FakeRocr::waits.size(), 1u);
+  EXPECT_EQ(FakeRocr::waits.front().handle, 0u);
+  EXPECT_EQ(FakeRocr::waits.front().condition, HSA_SIGNAL_CONDITION_LT);
+  EXPECT_TRUE(FakeRocr::loads.empty());
 }
 
 // Without the timestamp frequency a finite timeout cannot be converted, so

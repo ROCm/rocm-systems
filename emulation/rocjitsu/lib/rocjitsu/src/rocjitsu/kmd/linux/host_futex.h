@@ -8,15 +8,12 @@
 
 #include "rocjitsu/kmd/linux/libc_passthrough.h"
 
-#include <atomic>
 #include <chrono>
-#include <climits>
 #include <cstdint>
 #include <ctime>
 #include <linux/futex.h>
 #include <sys/syscall.h>
 #include <thread>
-#include <unistd.h>
 
 namespace rocjitsu {
 
@@ -26,38 +23,7 @@ struct HostFutexSyscallProvider {
   static auto get() noexcept { return libc_passthrough().syscall; }
 };
 
-/// @brief Issue futex(2) through the resolved libc wrapper, or libc before it is resolved.
-/// @details Wine may call pthread_exit from a signal handler during a wait. The
-/// resolved pointer avoids libc's noexcept declaration of syscall, which would
-/// terminate forced unwinding instead of releasing the waiter's state.
-inline long host_futex(std::atomic<uint32_t> &word, int operation, uint32_t value,
-                       const timespec *deadline, uint32_t mask) {
-  static_assert(sizeof(std::atomic<uint32_t>) == sizeof(uint32_t) &&
-                    std::atomic<uint32_t>::is_always_lock_free,
-                "a futex word must be a plain lock-free 32-bit integer");
-  long (*const resolved)(long, ...) = libc_passthrough().syscall;
-  if (resolved != nullptr) {
-    return resolved(SYS_futex, &word, operation, value, deadline, nullptr, mask);
-  }
-  return ::syscall(SYS_futex, &word, operation, value, deadline, nullptr, mask);
-}
-
 } // namespace detail
-
-/// @brief Sleep while @p word still equals @p expected, until @p deadline or a signal.
-/// @param deadline Absolute CLOCK_MONOTONIC time, or nullptr to wait without one.
-/// @returns The futex(2) result: 0 after a wake, or -1 with errno set to
-/// EAGAIN, ETIMEDOUT or EINTR. Callers re-check their condition either way.
-inline long host_futex_wait_until(std::atomic<uint32_t> &word, uint32_t expected,
-                                  const timespec *deadline) {
-  return detail::host_futex(word, FUTEX_WAIT_BITSET_PRIVATE, expected, deadline,
-                            FUTEX_BITSET_MATCH_ANY);
-}
-
-/// @brief Wake every thread sleeping on @p word.
-inline void host_futex_wake_all(std::atomic<uint32_t> &word) {
-  static_cast<void>(detail::host_futex(word, FUTEX_WAKE_PRIVATE, INT_MAX, nullptr, 0));
-}
 
 /// @brief Parking policy for runtime-owned synchronization words.
 /// @details The interposer resolves the native table before starting workers.

@@ -508,19 +508,19 @@ simulated kernel, competing with the engine threads for the same cores.
 
 The interposer exports `hsa_signal_wait_scacquire`, `hsa_signal_wait_relaxed`
 and the deprecated `hsa_signal_wait_acquire`. When the active driver is the
-in-process `SimulatedKfd`, these waits sleep on a process-wide futex
-(`HostSignalWaitNotifier`). The simulated KFD bumps that futex on every
-interrupt and on every SDMA signal decrement. The command processor raises an
-interrupt after every signal-decrementing AQL completion (dispatch, barrier),
-including GPU-only signals whose event id is zero. SDMA interrupts only for
-signals with an event id, so its packet processor reports each signal
-decrement separately. A 1 ms poll interval bounds the latency for values that
-another host thread stores, which never notify. Remote (daemon) and guest
-drivers complete signals in another process, so those modes always forward
-to ROCr. ROCr's internal waits, such as its async event handler and internal
-blit copies, call ROCr directly and keep ROCr's own wait, as do
-`hsa_amd_signal_wait_any` and `hsa_amd_signal_wait_all`, which are not
-overridden.
+in-process `SimulatedKfd`, these waits sleep on a process-wide notifier
+(`HostSignalWaitNotifier`), a generation counter with a condition variable.
+The simulated KFD bumps that notifier on every interrupt and on every SDMA
+signal decrement. The command processor raises an interrupt after every
+signal-decrementing AQL completion (dispatch, barrier), including GPU-only
+signals whose event id is zero. SDMA interrupts only for signals with an event
+id, so its packet processor reports each signal decrement separately. A 1 ms
+poll interval bounds the latency for values that another host thread stores,
+which never notify. Remote (daemon) and guest drivers complete signals in
+another process, so those modes always forward to ROCr. ROCr's internal waits,
+such as its async event handler and internal blit copies, call ROCr directly
+and keep ROCr's own wait, as do `hsa_amd_signal_wait_any` and
+`hsa_amd_signal_wait_all`, which are not overridden.
 
 The `RJ_HOST_SIGNAL_WAIT` environment variable selects the behaviour:
 

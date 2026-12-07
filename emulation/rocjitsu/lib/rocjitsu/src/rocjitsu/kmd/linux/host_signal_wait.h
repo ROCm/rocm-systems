@@ -34,7 +34,9 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
+#include <mutex>
 #include <optional>
 #include <string_view>
 
@@ -70,15 +72,15 @@ host_signal_wait_mode_from_value(const char *value, util::DiagnosticEmitter diag
 
 /// @brief Process-wide wake source for host threads waiting on GPU completions.
 ///
-/// @details A 32-bit futex generation word plus a waiter count. notify() is
-/// called by the simulated KFD on simulator threads. It bumps the generation
-/// and issues a futex wake only when a waiter is registered, so a completion
-/// with nobody waiting costs a few atomic operations. The object is trivially
-/// destructible and is never torn down, so late completions during process
-/// exit never touch freed memory.
+/// @details A 32-bit generation counter, a waiter count, and a condition
+/// variable. notify() is called by the simulated KFD on simulator threads. It
+/// bumps the generation and wakes the condition variable only when a waiter is
+/// registered, so a completion with nobody waiting costs a few atomic
+/// operations. The process instance is never destroyed, so late completions
+/// during process exit never touch freed memory.
 class HostSignalWaitNotifier {
 public:
-  constexpr HostSignalWaitNotifier() = default;
+  HostSignalWaitNotifier() = default;
   HostSignalWaitNotifier(const HostSignalWaitNotifier &) = delete;
   HostSignalWaitNotifier &operator=(const HostSignalWaitNotifier &) = delete;
 
@@ -103,12 +105,15 @@ public:
   void end_wait() { waiters_.fetch_sub(1, std::memory_order_seq_cst); }
 
   /// @brief Sleep while the generation equals @p observed, until @p deadline.
-  /// @details May return early on a spurious wake or a signal; callers re-check.
+  /// @details May return early on a spurious wake; callers re-check.
   void sleep_until(uint32_t observed, std::chrono::steady_clock::time_point deadline);
 
 private:
   std::atomic<uint32_t> generation_{0};
   std::atomic<uint32_t> waiters_{0};
+  /// Orders a waiter's generation check before its sleep against notify().
+  std::mutex wake_mutex_;
+  std::condition_variable wake_;
 };
 
 /// @brief HSA signal wait conditions, numerically equal to hsa_signal_condition_t.
