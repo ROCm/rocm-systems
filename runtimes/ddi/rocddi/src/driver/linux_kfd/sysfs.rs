@@ -1492,6 +1492,10 @@ fn target_memory(gfx: u32, device: u32) -> Option<(u32, bool)> {
 }
 
 pub(super) fn open_render(minor: u32) -> io::Result<File> {
+    #[cfg(test)]
+    if let Some(result) = super::drm::scripted_render(minor) {
+        return result;
+    }
     let path = StackPath::new(format_args!("/dev/dri/renderD{minor}"))
         .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?;
     OpenOptions::new().read(true).write(true).open(path.path())
@@ -2498,6 +2502,82 @@ mod tests {
             ErrorKind::InvalidData
         );
         assert!(!visited);
+    }
+
+    #[test]
+    fn inconsistent_node_and_render_facts_prevent_publication() {
+        let fixture = Fixture::new();
+        let (root, drm) = fixture.roots();
+        let node = fixture.0.join("topology/nodes/1");
+        let render = fixture.0.join("drm/renderD128/device");
+        let reject = |kind| {
+            let mut visits = 0;
+            let error = enumerate(&root, &drm, &mut |_| {
+                visits += 1;
+                Ok(())
+            })
+            .unwrap_err();
+            assert_eq!(error.kind(), kind);
+            assert_eq!(visits, 0);
+        };
+        let path = node.join("properties");
+        let original = std::fs::read_to_string(&path).unwrap();
+        for (key, replacement) in [
+            ("simd_count 64", "simd_count 63"),
+            ("num_xcc 1", "num_xcc 4294967295"),
+            ("array_count 4", "array_count 3"),
+            ("max_waves_per_simd 16", "max_waves_per_simd 2147483648"),
+            ("wave_front_size 32", "wave_front_size 16"),
+            ("location_id 256", "location_id 65536"),
+            ("ctl_stack_size 4096\n", ""),
+            ("num_sdma_engines 2\n", ""),
+        ] {
+            std::fs::write(&path, original.replace(key, replacement)).unwrap();
+            reject(ErrorKind::InvalidData);
+        }
+        std::fs::write(&path, vec![b' '; 16384]).unwrap();
+        reject(ErrorKind::InvalidData);
+        std::fs::write(&path, original).unwrap();
+
+        for (path, replacement, kind) in [
+            (node.join("name"), &b"test\0GPU"[..], ErrorKind::InvalidData),
+            (node.join("name"), &[0xff], ErrorKind::InvalidData),
+            (
+                render.join("mem_info_vram_total"),
+                b"0",
+                ErrorKind::InvalidData,
+            ),
+            (render.join("device"), b"0x7551", ErrorKind::DeviceLost),
+        ] {
+            let saved = std::fs::read(&path).unwrap();
+            std::fs::write(&path, replacement).unwrap();
+            reject(kind);
+            std::fs::write(&path, saved).unwrap();
+        }
+        enumerate(&root, &drm, &mut |_| Ok(())).unwrap();
+    }
+
+    #[test]
+    fn memory_bank_ordinals_must_cover_the_declared_range_once() {
+        let fixture = Fixture::new();
+        let (root, _) = fixture.roots();
+        let banks = fixture.0.join("topology/nodes/1/mem_banks");
+        let bank = banks.join("1");
+        std::fs::create_dir_all(&bank).unwrap();
+        std::fs::write(
+            bank.join("properties"),
+            "heap_type 1\nsize_in_bytes 65536\n",
+        )
+        .unwrap();
+        // Ordinal 1 exceeds a single-bank declaration and leaves a gap for two.
+        for count in [1, 2] {
+            assert_eq!(
+                memory_banks(&root, 1, count).err().unwrap().kind(),
+                ErrorKind::InvalidData
+            );
+        }
+        std::fs::rename(&bank, banks.join("0")).unwrap();
+        assert_eq!(memory_banks(&root, 1, 1).unwrap().len(), 1);
     }
 
     #[test]
