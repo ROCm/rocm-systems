@@ -2855,10 +2855,10 @@ int rj_arith_v_pk_maximum_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
 // gfx1030 retains the gfx11 numeric model. Guest rounding/denormal controls,
 // FP16 overflow, ABS/NEG, OMOD/CLAMP, DPP and overlap are supported. Operands
 // occupy low halves of one VGPR each; the upper destination half is preserved.
-// Loose and bit_exact_best_effort leave trapsts unused. Compatibility accumulates legacy
-// TRAPSTS causes for gfx1010 ADD and all four gfx1030 operations; those calls
-// require a valid trapsts pointer. gfx1010 SUB/SUBREV/MUL leave it unused.
-// bit_exact_strict and bit_exact_strict_with_fp_status remain unsupported.
+// Loose and bit_exact_best_effort retain the chip's numeric behavior without reporting.
+// Both exact modes use the measured RDNA half arithmetic. Compatibility reports with
+// status storage and uses strict numeric results without it. Encoded high-half selectors
+// are invalid on GFX10. Active strict-with-status calls require storage.
 int rj_arith_v_add_f16_w32_gfx1010(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    const uint32_t *const *b, uint32_t *trapsts);
@@ -3059,8 +3059,8 @@ int rj_arith_v_subrev_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
                                       const uint32_t *const *a, const uint32_t *const *b,
                                       uint32_t *excp_flag_user);
 
-// RDNA2 F16 ADD/SUB/SUBREV/MUL share the RDNA3 numeric model; strict exact is unsupported
-// pending gfx10 captures. Compatibility keeps the inherited hardware rules.
+// RDNA2 exact and Compatibility modes share the qualified GFX10 low-half arithmetic.
+// The generic gfx10 aliases retain their existing Loose and BestEffort controls.
 int rj_arith_v_add_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                  uint32_t *const *d, const uint32_t *const *a,
                                  const uint32_t *const *b, uint32_t *trapsts);
