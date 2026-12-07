@@ -34,6 +34,7 @@
 #include "rocjitsu/vm/plugins/race_detector/core/common_register.h"
 #include "rocjitsu/vm/plugins/race_detector/core/interval_set.h"
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <gtest/gtest.h>
 #include <initializer_list>
@@ -2130,6 +2131,37 @@ TEST(RaceDetector, Dtl_InstructionWideCheckFollowsLdsWaw) {
                                             MemoryOrderClass::UNORDERED);
   EXPECT_TRUE(conflicts.withReads);
   EXPECT_FALSE(conflicts.withWrites);
+}
+
+TEST(RaceDetector, TrackedLdsBytes) {
+  // The bytes of a lane's access that LDS tracking keeps: its complete
+  // elements inside the LDS backing.
+  constexpr uint32_t kLdsBytes = 64 * 1024;
+  RaceTestBuilder b = makeAsyncDtlTest();
+  const RaceDetector &detector = b.detector();
+  EXPECT_EQ(detector.trackedLdsBytes(0, 4), 4);
+  EXPECT_EQ(detector.trackedLdsBytes(kLdsBytes - 4, 4), 4);
+  // One element that straddles the end is dropped whole.
+  EXPECT_EQ(detector.trackedLdsBytes(kLdsBytes - 2, 4), 0);
+  // As four one-byte elements, the two that fit are kept.
+  EXPECT_EQ(detector.trackedLdsBytes(kLdsBytes - 2, 4, /*elementBytes=*/1), 2);
+  EXPECT_EQ(detector.trackedLdsBytes(kLdsBytes, 4), 0);
+  EXPECT_EQ(detector.trackedLdsBytes(0, 0), 0);
+  EXPECT_EQ(detector.trackedLdsBytes(0, -1), 0);
+  EXPECT_EQ(detector.trackedLdsBytes(0, 4, /*elementBytes=*/-1), 0);
+}
+
+TEST(RaceDetector, TrackedLdsBytesFitTheSignedByteIndex) {
+  // Intervals index LDS bytes with int, so in a backing larger than INT_MAX
+  // bytes a range is kept only when its end fits: [0x7ffffffb, 0x7fffffff) is
+  // the last four-byte range that does.
+  RaceDetector detector(/*nWaves=*/
+                        1, /*vgprCount=*/4, /*sgprCount=*/4, Dim3d(0), [](RaceViolation) {},
+                        counterCapacitiesForArch(rocjitsu::IsaFamily::Cdna5),
+                        /*ldsSizeBytes=*/size_t{1} << 32);
+  EXPECT_EQ(detector.trackedLdsBytes(0x7ffffffbu, 4), 4);
+  EXPECT_EQ(detector.trackedLdsBytes(0x7ffffffcu, 4), 0);
+  EXPECT_EQ(detector.trackedLdsBytes(0x80000000u, 4), 0);
 }
 
 // ---- Two LDS address sets per lane ----
