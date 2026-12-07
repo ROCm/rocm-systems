@@ -106,6 +106,9 @@ template <int Width, bool Rdna3, bool Cdna, bool Gfx950>
 int run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
         const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c,
         uint32_t *excp_flag_user) {
+  if (!Cdna && exec_mask && !excp_flag_user && rocjitsu::arith::reports_fp_status(flags)) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
   if (int error = validate_controls<Width, Rdna3>(flags, mode)) {
     return error;
   }
@@ -247,6 +250,9 @@ template <int Width, bool Rdna3 = false, bool Cdna = false>
 int run_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *d,
                const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c,
                uint32_t *excp_flag_user) {
+  if (!Cdna && exec_mask && !excp_flag_user && rocjitsu::arith::reports_fp_status(flags)) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
   constexpr auto instruction =
       Cdna          ? (Width == 16   ? rj_arith_v_div_fixup_f16_w32_gfx942
                        : Width == 32 ? rj_arith_v_div_fixup_f32_w32_gfx942

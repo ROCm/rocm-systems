@@ -93,6 +93,9 @@ template <int Width, bool Rdna3, bool Cdna = false>
 int run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
         const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c,
         uint32_t condition, uint32_t *fp_status, bool preserve_compatibility = false) {
+  if (!Cdna && exec_mask && !fp_status && rocjitsu::arith::reports_fp_status(flags)) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
   if constexpr (!Cdna) {
     if (rocjitsu::arith::reports_fp_status(flags) &&
         ((mode & RJ_ARITH_ALU_CLAMP) ||
@@ -179,6 +182,9 @@ template <int Width, bool Rdna3, bool Cdna = false>
 int run_wave64(uint64_t flags, uint64_t exec_mask, uint32_t mode, uint32_t *const *d,
                const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c,
                uint64_t condition, uint32_t *fp_status, bool preserve_compatibility = false) {
+  if (!Cdna && exec_mask && !fp_status && rocjitsu::arith::reports_fp_status(flags)) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
   if (int error = run<Width, Rdna3, Cdna>(flags, 0, mode, nullptr, nullptr, nullptr, nullptr, 0,
                                           fp_status, preserve_compatibility)) {
     return error;
