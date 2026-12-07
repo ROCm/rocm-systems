@@ -107,13 +107,14 @@ TEST_F(NetIbCastSchedulerMicrotest, UseQpSched_ExplicitParamOverridesNetAndAinic
   EXPECT_TRUE(rcclUseIbCastQpSched());
 }
 
-TEST_F(NetIbCastSchedulerMicrotest, UseQpSched_ForcedOnWithByOrder_WarnsButStaysOn) {
+// The AINIC default reads BY_ORDER until the scheduler is on, so an explicit enable must not warn on it here;
+// IbCastInit warns once the final scheme is known.
+TEST_F(NetIbCastSchedulerMicrotest, UseQpSched_ExplicitParam_WinsOverByOrderSilently) {
   ScopedHook byOrder(g_ibCastByOrderRequested, [] { return true; });
   params_["RCCL_IB_QP_SCHED_ENABLE"] = 1;
   bool on = false;
-  const std::string log = CaptureLog([&] { on = rcclUseIbCastQpSched(); });
+  EXPECT_TRUE(CaptureLog([&] { on = rcclUseIbCastQpSched(); }).empty());
   EXPECT_TRUE(on);
-  EXPECT_TRUE(LogHas(log, "unsupported combination")) << log;
 
   params_["RCCL_IB_QP_SCHED_ENABLE"] = 0;
   EXPECT_TRUE(CaptureLog([&] { on = rcclUseIbCastQpSched(); }).empty());
