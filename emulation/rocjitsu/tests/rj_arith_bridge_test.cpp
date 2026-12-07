@@ -19567,7 +19567,12 @@ TEST(ArithBridgeTest, OlderNativeFp32Fma) {
                     EXPECT_NEAR(std::bit_cast<float>(actual), std::bit_cast<float>(expected), 1e-6);
                   }
                 }
-                EXPECT_EQ(f.wave->trapsts(), 0x100U);
+                const bool report =
+                    !cdna && form != 2 && semantics == ArithmeticSemantics::Compatibility;
+                const uint32_t expected_cause = nan                 ? RJ_ARITH_EXCEPTION_INVALID
+                                                : c.a == 0x3f800000 ? RJ_ARITH_EXCEPTION_INEXACT
+                                                                    : 0u;
+                EXPECT_EQ(f.wave->trapsts(), 0x100U | (report ? expected_cause : 0u));
               }
             }
           }
@@ -21533,8 +21538,9 @@ TEST(ArithBridgeTest, OlderFp32FmaMadQualification) {
                                        {.vdst = 3, .src0 = 256, .src1 = 257, .src2 = 258});
           auto instruction = f.decoder->decode_window(words);
           ASSERT_TRUE(instruction.succeeded());
-          const bool qualified = mad && family == rocjitsu::IsaFamily::Rdna1 &&
-                                 semantics == ArithmeticSemantics::BitExactStrict;
+          const bool qualified =
+              (!mad && !cdna) || (mad && family == rocjitsu::IsaFamily::Rdna1 &&
+                                  semantics == ArithmeticSemantics::BitExactStrict);
           EXPECT_EQ(f.cu->execute_instruction(instruction.value().get(), *f.wave).succeeded(),
                     !active || qualified);
         }

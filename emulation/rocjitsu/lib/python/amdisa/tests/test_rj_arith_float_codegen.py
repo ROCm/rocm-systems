@@ -4386,7 +4386,12 @@ def test_older_native_fma_bindings(arch):
                 end += 1
             body = ' '.join(source[match.end() : end - 1].split())
             for wave in (32, 64):
-                assert f'rj_arith_v_fma_f32_w{wave},' in body
+                qualified = arch.startswith('rdna') and match[1] != 'VFmacF32Vop3'
+                symbol = f'rj_arith_v_fma_f32_w{wave}'
+                assert symbol + ('_gfx10' if qualified else ',') in body
+                if qualified and match[1] == 'VFmacF32Vop2':
+                    assert f'routed ? {symbol} : {symbol}_gfx10' in body
+                    assert 'UnsupportedOperandValue' in body
             assert 'arith::execute_' in body
             assert 'amdgpu::execute_v_' not in body
             assert 'ScopedEnvironment' not in body
@@ -4421,12 +4426,14 @@ def test_older_native_fma_bindings(arch):
 def test_older_fp32_fma_and_mad_reject_active_unqualified_strict_modes(arch):
     from amdisa.codegen.execute.rj_arith_float import gen_float_mad32
 
-    cases = [(gen_float_fma32, 'V_FMA_F32')]
+    # gfx10 VOP3 FMAC remains inherited. CDNA's unqualified FMA remains guarded.
+    cases = [(gen_float_fma32, 'V_FMAC_F32' if arch.startswith('rdna') else 'V_FMA_F32')]
     if arch in ('cdna1', 'cdna2'):
         cases.append((gen_float_mad32, 'V_MAD_F32'))
     for generate, name in cases:
         body = generate(
-            context(arch, name, ['vdst'], ['src0', 'src1', 'src2'], is_vop3=True)
+            context(arch, name, ['vdst'], ['src0', 'src1'] if name == 'V_FMAC_F32'
+                    else ['src0', 'src1', 'src2'], is_vop3=True)
         )
         assert body.index('if (!wf.exec())') < body.index('const uint64_t semantics')
         assert re.search(r'\bRJ_ARITH_SEMANTICS_BIT_EXACT_STRICT\b', body) is not None

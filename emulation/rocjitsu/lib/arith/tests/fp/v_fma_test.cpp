@@ -1089,3 +1089,34 @@ TEST(FpFmaF32Gfx12, UnderflowInUpperWave64Lane) {
     }
   }
 }
+
+TEST(FpFmaF32Gfx10, StatusReadsActiveAliasesBeforeWriteback) {
+  uint32_t av[64]{}, bv[64]{}, cv[64]{};
+  const uint32_t *a = av, *b = bv, *c = cv;
+  uint32_t *d = av;
+  constexpr uint64_t last = 1ULL << 63;
+  for (auto policy :
+       {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+    for (bool dx10_off : {false, true}) {
+      for (uint32_t modifiers : {0u, uint32_t(RJ_ARITH_ALU_CLAMP), uint32_t(RJ_ARITH_ALU_OMOD_2)}) {
+        av[63] = 0x7f800001;
+        av[0] = bv[0] = 1;
+        uint32_t state = 0x100;
+        const uint64_t flags =
+            policy | RJ_ARITH_FP_IEEE_MODE | (dx10_off ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0);
+        ASSERT_EQ(rj_arith_v_fma_f32_w64_gfx10(flags, last, modifiers, &d, &a, &b, &c, &state),
+                  RJ_ARITH_SUCCESS);
+        EXPECT_EQ(state, 0x100u | (dx10_off && !modifiers ? RJ_ARITH_EXCEPTION_INVALID : 0u));
+        EXPECT_EQ(av[0], 1u);
+      }
+    }
+  }
+  // A direct request for DPP must preserve D and the caller's sticky seed.
+  av[63] = 0x7f800001;
+  uint32_t state = 0x100;
+  EXPECT_EQ(rj_arith_v_fma_f32_w64_gfx10(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, last,
+                                         1ULL << 32, &d, &a, &b, &c, &state),
+            RJ_ARITH_ERROR_INVALID_FLAGS);
+  EXPECT_EQ(av[63], 0x7f800001u);
+  EXPECT_EQ(state, 0x100u);
+}

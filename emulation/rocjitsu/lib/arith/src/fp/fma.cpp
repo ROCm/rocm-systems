@@ -377,6 +377,44 @@ int literal_fma_wave64(uint64_t flags, uint64_t exec_mask, uint32_t instruction_
   return RJ_ARITH_SUCCESS;
 }
 
+// GFX10 reports ordinary fused arithmetic only with DX10 disabled and no encoded
+// output modifier. The numeric API validates controls and computes with guest rounding.
+template <rocjitsu::arith::FmaOperands Form, typename Mask, typename Numeric>
+int gfx10_fma(uint64_t flags, Mask exec, uint64_t modifiers, const uint32_t *const *a,
+              const uint32_t *const *b, const uint32_t *const *c, uint32_t literal, uint32_t *state,
+              Numeric numeric) {
+  using namespace rocjitsu::arith;
+  // These entries describe ordinary instructions. A routed FMAC uses a separate contract.
+  if (modifiers >> 32) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
+  flags = resolve_compatibility(flags, state ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
+                                             : RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+  const uint64_t numeric_flags = without_fp_status(flags);
+  if (!reports_fp_status(flags) || !exec || !(flags & RJ_ARITH_FP_DX10_CLAMP_OFF) ||
+      (modifiers & (RJ_ARITH_ALU_CLAMP | RJ_ARITH_ALU_OMOD_MASK))) {
+    return numeric(numeric_flags, exec);
+  }
+  if (const int error = numeric(numeric_flags, Mask(0))) {
+    return error;
+  }
+  // The destination can alias any source, including the implicit FMAC accumulator.
+  uint32_t causes = 0;
+  for (Mask lanes = exec; lanes; lanes &= lanes - 1) {
+    const unsigned lane = __builtin_ctzll(lanes);
+    const uint32_t y = Form == FmaOperands::MultiplyLiteral ? literal : b[0][lane];
+    const uint32_t z = Form == FmaOperands::Registers    ? c[0][lane]
+                       : Form == FmaOperands::AddLiteral ? literal
+                                                         : b[0][lane];
+    causes |= fma_exceptions_f32(a[0][lane], y, z, flags, uint32_t(modifiers));
+  }
+  const int error = numeric(numeric_flags, exec);
+  if (!error) {
+    *state |= causes;
+  }
+  return error;
+}
+
 } // namespace
 
 // Compute fused A*B+C for selected lanes.
@@ -663,4 +701,90 @@ int rj_arith_v_fmaak_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instru
   }
   return literal_fma_wave64<rocjitsu::arith::FmaOperands::AddLiteral, true>(
       flags, exec_mask, instruction_flags, d, a, b, literal);
+}
+
+int rj_arith_v_fma_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                 uint32_t *const *d, const uint32_t *const *a,
+                                 const uint32_t *const *b, const uint32_t *const *c,
+                                 uint32_t *trapsts) {
+  return gfx10_fma<rocjitsu::arith::FmaOperands::Registers>(
+      flags, exec_mask, instruction_flags, a, b, c, 0, trapsts,
+      [&](uint64_t numeric_flags, uint32_t lanes) {
+        return rj_arith_v_fma_f32_w32(numeric_flags, lanes, instruction_flags, d, a, b, c, nullptr);
+      });
+}
+
+int rj_arith_v_fma_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                 uint32_t *const *d, const uint32_t *const *a,
+                                 const uint32_t *const *b, const uint32_t *const *c,
+                                 uint32_t *trapsts) {
+  return gfx10_fma<rocjitsu::arith::FmaOperands::Registers>(
+      flags, exec_mask, instruction_flags, a, b, c, 0, trapsts,
+      [&](uint64_t numeric_flags, uint64_t lanes) {
+        return rj_arith_v_fma_f32_w64(numeric_flags, lanes, instruction_flags, d, a, b, c, nullptr);
+      });
+}
+
+int rj_arith_v_fmac_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                  uint32_t *const *d, const uint32_t *const *a,
+                                  const uint32_t *const *b, uint32_t *trapsts) {
+  return gfx10_fma<rocjitsu::arith::FmaOperands::Registers>(
+      flags, exec_mask, instruction_flags, a, b, d, 0, trapsts,
+      [&](uint64_t numeric_flags, uint32_t lanes) {
+        return rj_arith_v_fmac_f32_w32(numeric_flags, lanes, instruction_flags, d, a, b, nullptr);
+      });
+}
+
+int rj_arith_v_fmac_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                  uint32_t *const *d, const uint32_t *const *a,
+                                  const uint32_t *const *b, uint32_t *trapsts) {
+  return gfx10_fma<rocjitsu::arith::FmaOperands::Registers>(
+      flags, exec_mask, instruction_flags, a, b, d, 0, trapsts,
+      [&](uint64_t numeric_flags, uint64_t lanes) {
+        return rj_arith_v_fmac_f32_w64(numeric_flags, lanes, instruction_flags, d, a, b, nullptr);
+      });
+}
+
+int rj_arith_v_fmaak_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                   uint32_t *const *d, const uint32_t *const *a,
+                                   const uint32_t *const *b, uint32_t literal, uint32_t *trapsts) {
+  return gfx10_fma<rocjitsu::arith::FmaOperands::AddLiteral>(
+      flags, exec_mask, instruction_flags, a, b, nullptr, literal, trapsts,
+      [&](uint64_t numeric_flags, uint32_t lanes) {
+        return rj_arith_v_fmaak_f32_w32(numeric_flags, lanes, instruction_flags, d, a, b, literal,
+                                        nullptr);
+      });
+}
+
+int rj_arith_v_fmaak_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                   uint32_t *const *d, const uint32_t *const *a,
+                                   const uint32_t *const *b, uint32_t literal, uint32_t *trapsts) {
+  return gfx10_fma<rocjitsu::arith::FmaOperands::AddLiteral>(
+      flags, exec_mask, instruction_flags, a, b, nullptr, literal, trapsts,
+      [&](uint64_t numeric_flags, uint64_t lanes) {
+        return rj_arith_v_fmaak_f32_w64(numeric_flags, lanes, instruction_flags, d, a, b, literal,
+                                        nullptr);
+      });
+}
+
+int rj_arith_v_fmamk_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                   uint32_t *const *d, const uint32_t *const *a, uint32_t literal,
+                                   const uint32_t *const *b, uint32_t *trapsts) {
+  return gfx10_fma<rocjitsu::arith::FmaOperands::MultiplyLiteral>(
+      flags, exec_mask, instruction_flags, a, b, nullptr, literal, trapsts,
+      [&](uint64_t numeric_flags, uint32_t lanes) {
+        return rj_arith_v_fmamk_f32_w32(numeric_flags, lanes, instruction_flags, d, a, literal, b,
+                                        nullptr);
+      });
+}
+
+int rj_arith_v_fmamk_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                   uint32_t *const *d, const uint32_t *const *a, uint32_t literal,
+                                   const uint32_t *const *b, uint32_t *trapsts) {
+  return gfx10_fma<rocjitsu::arith::FmaOperands::MultiplyLiteral>(
+      flags, exec_mask, instruction_flags, a, b, nullptr, literal, trapsts,
+      [&](uint64_t numeric_flags, uint64_t lanes) {
+        return rj_arith_v_fmamk_f32_w64(numeric_flags, lanes, instruction_flags, d, a, literal, b,
+                                        nullptr);
+      });
 }
