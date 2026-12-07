@@ -33,6 +33,7 @@
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/vm/plugins/race_detector/core/common_register.h"
 #include "rocjitsu/vm/plugins/race_detector/core/interval_set.h"
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -41,6 +42,7 @@
 #include <limits>
 #include <span>
 #include <stdexcept>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -2086,6 +2088,44 @@ TEST(RaceDetector, Dtl_InstructionWideCheckAgreesWithTheLaneChecks) {
       EXPECT_EQ(ldsRaceKind(b, violation), c.pendingWrite ? LdsRaceKind::Waw : LdsRaceKind::War);
     }
     EXPECT_EQ(races, c.races);
+  }
+}
+
+TEST(RaceDetector, Dtl_LaneWritesReportWhatTheUnconditionalLaneChecksReport) {
+  // The instruction-wide check only skips work: validateLaneWrites() raises
+  // the violations that validateWrite(), which checks a lane unconditionally,
+  // raises for each lane in turn. Both are asked in one order class, VMEM,
+  // as a VMcnt direct-to-LDS load is checked; the two differ only in the
+  // order of the violations, since validateWrite() checks one lane's reads
+  // and writes before the next lane's.
+  using Violation = std::tuple<int, int, LdsRaceKind>; // Byte, lane, kind.
+  const auto violationsOf = [](const RaceTestBuilder &b) {
+    std::vector<Violation> violations;
+    for (const RaceViolation &violation : b.violations()) {
+      violations.emplace_back(violation.index, violation.lane, ldsRaceKind(b, violation));
+    }
+    std::ranges::sort(violations);
+    return violations;
+  };
+  for (const LaneWriteCase &c : kLaneWriteCases) {
+    SCOPED_TRACE(c.name);
+    RaceTestBuilder perLane = makeAsyncDtlTest();
+    issuePendingAccess(perLane, c);
+    for (size_t lane = 0; lane < kLaneWriteAddresses.size(); ++lane) {
+      perLane.checkLdsWrite(/*wave=*/0, static_cast<int>(lane),
+                            static_cast<int>(kLaneWriteAddresses[lane]), /*bytes=*/4,
+                            MemoryOrderClass::VMEM);
+    }
+
+    RaceTestBuilder instructionWide = makeAsyncDtlTest();
+    issuePendingAccess(instructionWide, c);
+    instructionWide.detector().validateLaneWrites(
+        instructionWide.directToLdsLaneWrites(kLaneWriteAddresses, /*bytesPerLane=*/4,
+                                              kLaneWriteExec),
+        WaveId{0}, MemoryOrderClass::VMEM, MemoryOrderClass::VMEM);
+
+    EXPECT_EQ(violationsOf(instructionWide).size(), c.races.size());
+    EXPECT_EQ(violationsOf(instructionWide), violationsOf(perLane));
   }
 }
 
