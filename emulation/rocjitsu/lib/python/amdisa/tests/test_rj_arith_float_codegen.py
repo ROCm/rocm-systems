@@ -1184,6 +1184,7 @@ def test_bit_pack_input_layouts_and_state_policy(arch):
         assert ('RJ_ARITH_ALU_HIGH_B' in body) == half
         assert ('RJ_ARITH_ALU_ABS_B' in body) == half
         assert ('RJ_ARITH_ALU_CLAMP' in body) == (not half)
+        assert ('RJ_ARITH_FP_DX10_CLAMP_OFF' in body) == (half and arch in ('rdna1', 'rdna2', 'rdna3', 'rdna3_5'))
         assert 'RJ_ARITH_ALU_OMOD' not in body
         assert 'RJ_ARITH_ALU_NEG_C' not in body
         assert 'RJ_ARITH_ALU_HIGH_D' not in body

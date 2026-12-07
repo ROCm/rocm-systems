@@ -2313,6 +2313,8 @@ def gen_bit_pack(ctx: ExecuteContext) -> str | None:
     ]
     if half:
         lines += ['  if (wf.ieee_mode()) flags |= RJ_ARITH_FP_IEEE_MODE;']
+        if arch in ('rdna1', 'rdna2', 'rdna3', 'rdna3_5'):
+            lines += ['  if (!wf.dx10_clamp()) flags |= RJ_ARITH_FP_DX10_CLAMP_OFF;']
     if not half:
         lines += ['  flags |= uint64_t(wf.fp_round_mode_f32()) << 24;']
     terms = []

@@ -8087,8 +8087,8 @@ TEST(ArithBridgeTest, BitPackingSelectorsAliasingAndPolicies) {
                 ASSERT_TRUE(instruction.succeeded());
                 fixture.recorder->reads.clear();
                 fixture.recorder->writes.clear();
-                // Both architectures accept strict exact numeric requests; neither reports status.
-                const bool success = policy_kind < 3;
+                // Half packing reports causes on both target architectures.
+                const bool success = policy_kind < 3 || half;
                 ASSERT_EQ(fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
                               .succeeded(),
                           success);
@@ -8609,11 +8609,9 @@ TEST(ArithBridgeTest, MixedFmaFormatsInlineConstantsAndPartialAliases) {
                   ASSERT_TRUE(instruction.succeeded());
                   fixture.recorder->reads.clear();
                   fixture.recorder->writes.clear();
-                  const bool rejected = policy_kind == 3 && (rdna3 || op == 0);
-                  EXPECT_EQ(
+                  ASSERT_TRUE(
                       fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
-                          .failed(),
-                      rejected);
+                          .succeeded());
                   uint64_t written = 0;
                   const uint8_t bytes = op == 0 ? 0xf : op == 1 ? 3 : 0xc;
                   for (const auto &write : fixture.recorder->writes) {
@@ -8621,7 +8619,7 @@ TEST(ArithBridgeTest, MixedFmaFormatsInlineConstantsAndPartialAliases) {
                     EXPECT_EQ(write.bytes, bytes);
                     written |= write.lanes;
                   }
-                  EXPECT_EQ(written, rejected ? 0 : exec_mask);
+                  EXPECT_EQ(written, exec_mask);
                   for (const auto &read : fixture.recorder->reads) {
                     EXPECT_LT(read.reg, 3u);
                     EXPECT_EQ(read.bytes, (formats & (1u << read.reg)) ? (high ? 0xc : 3) : 0xf);
@@ -8649,8 +8647,7 @@ TEST(ArithBridgeTest, MixedFmaFormatsInlineConstantsAndPartialAliases) {
                                                       (uint32_t(util::f32_to_f16(result)) << shift);
                   for (unsigned lane = 0; lane < lanes; ++lane) {
                     EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + destination, lane),
-                              !rejected && ((exec_mask >> lane) & 1) ? expected
-                                                                     : initial[destination])
+                              ((exec_mask >> lane) & 1) ? expected : initial[destination])
                         << rdna3 << '/' << op << '/' << formats << '/' << high << '/' << inline_a
                         << '/' << destination;
                   }
@@ -8839,13 +8836,12 @@ TEST(ArithBridgeTest, MixedFmaGuestControlsAndReportingPolicy) {
         auto instruction = fixture.decoder->decode_window(words);
         ASSERT_TRUE(instruction.succeeded());
         fixture.recorder->writes.clear();
-        const bool rejected = policy_kind == 4;
-        EXPECT_EQ(
-            fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).failed(),
-            rejected);
-        EXPECT_EQ(fixture.recorder->writes.empty(), rejected);
-        EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 3, 0),
-                  rejected ? 0x3c003c00u : 0x3f800000u);
+        fixture.wave->set_trapsts(0x55);
+        ASSERT_TRUE(
+            fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).succeeded());
+        EXPECT_FALSE(fixture.recorder->writes.empty());
+        EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 3, 0), 0x3f800000u);
+        EXPECT_EQ(fixture.wave->trapsts(), 0x55u);
       }
     }
   }
