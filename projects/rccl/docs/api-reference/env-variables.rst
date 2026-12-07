@@ -729,6 +729,16 @@ internal slot.
         | ``0``: Disable GIN whenever any rank runs on a partition.
         | A communicator with no partitioned rank is unaffected by any value.
 
+    * - | ``RCCL_ALLOW_CROSS_DOMAIN_NIC``
+        | On gfx1250, a NIC can only access the memory of the GPU in its own
+          PCI domain, and using a NIC from another domain can hang the host.
+          GIN and RMA pick the NIC in the GPU's domain. If the only NIC left is
+          in another domain (for example because of ``NCCL_IB_HCA``), RCCL
+          fails with ``ncclInvalidUsage`` and a warning that names the NIC and
+          the GPU. Other architectures are not checked.
+      - | ``0``: Refuse a GIN or RMA NIC outside the GPU's PCI domain (default).
+        | ``1``: Skip the check.
+
     * - | ``NCCL_SOCKET_IFNAME``
         | Specifies which IP interfaces to use for communication.
         | When unset, RCCL auto-selects an interface in this order:
@@ -1164,6 +1174,16 @@ internal slot.
       - | Unset or ``0``: off (default). Anvil SDMA serves single-host
           communicators only.
         | ``1``: on.
+
+    * - | ``NCCL_GIN_ANVIL_SDMA_SPLIT_MIN_BYTES``
+        | Smallest Anvil SDMA GIN put, in bytes, that is split across SDMA
+          queues. Puts are split only when peers share queues, as in a
+          fabric pod with more remote GPUs than SDMA engines (for example 4
+          hosts with 4 GPUs each). A split put spreads over up to 4 queues,
+          so an all-to-all puts the same bytes on every queue. Layouts with a
+          queue per peer, and puts with a fused signal, are never split.
+      - | ``4194304`` (4 MiB, default)
+        | ``0``: never split
 
     * - | ``NCCL_RMA_PLUGIN``
         | Selects external one-sided RMA plugins, which are also the backend
