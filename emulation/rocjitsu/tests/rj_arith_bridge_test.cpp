@@ -8121,6 +8121,46 @@ TEST(ArithBridgeTest, NormalizedConversionsLayoutsRoundingAndPolicies) {
   }
 }
 
+TEST(ArithBridgeTest, PackF16DppMaskedRowObservesRhsWithoutPublishingCauses) {
+  // V_PACK_B32_F16 with row_mask:0, FI=1, A high and B low.
+  const std::array<uint32_t, 3> words{0xd7110814, 0x00022afa, 0x0f051114};
+  for (const auto arch : {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5,
+                          rocjitsu::IsaFamily::Rdna4}) {
+    for (const unsigned width : {32u, 64u}) {
+      BridgeFixture f(arch, width, ArithmeticPolicy{ArithmeticSemantics::BitExactStrictWithFpStatus});
+      const uint64_t exec = uint64_t{1} << (width - 1);
+      f.wave->set_exec(exec);
+      f.wave->set_mode_raw(0xf0);
+      f.wave->set_trapsts(0);
+      f.cu->write_vgpr(f.base() + 20, width - 1, 0x76543210);
+      f.cu->write_vgpr(f.base() + 20, width - 2, 0x7c010000);
+      f.cu->write_vgpr(f.base() + 21, width - 1, 0x00007c01);
+      auto inst = f.decoder->decode_window(words);
+      ASSERT_TRUE(inst.succeeded());
+      f.recorder->reads.clear();
+      f.recorder->writes.clear();
+      ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded());
+      uint64_t a_lanes = 0, b_lanes = 0;
+      for (const auto &read : f.recorder->reads) {
+        if (read.reg == 20) {
+          EXPECT_EQ(read.bytes, 0xc);
+          a_lanes |= read.lanes;
+        } else {
+          EXPECT_EQ(read.reg, 21u);
+          EXPECT_EQ(read.bytes, 0x3);
+          b_lanes |= read.lanes;
+        }
+      }
+      EXPECT_EQ(a_lanes, exec >> 1);
+      EXPECT_EQ(b_lanes, exec);
+      EXPECT_TRUE(f.recorder->writes.empty());
+      EXPECT_EQ(f.wave->trapsts(), 0u);
+      EXPECT_EQ(f.wave->pending_alu_causes(), 0u);
+      EXPECT_EQ(f.cu->read_vgpr(f.base() + 20, width - 1), 0x76543210u);
+    }
+  }
+}
+
 // v_pack_b32_f16_e64_dpp v20, v20, v21 op_sel:[1,0] row_shr:1 fi:1.
 TEST(ArithBridgeTest, PackF16DppUsesRoutedAAndDestinationLaneB) {
   constexpr std::array<uint32_t, 3> words = {0xd7110814, 0x00022afa, 0xff051114};

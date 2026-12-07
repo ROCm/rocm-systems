@@ -6698,6 +6698,19 @@ TEST(MemoryWaitFootprintTest, Fp16ComparisonsTrackOnlyTheSelectedGfx10Bytes) {
   }
 }
 
+TEST(MemoryWaitFootprintTest, RdnaDppPackF16WaitsOnRhsUnderIncomingExec) {
+  const std::vector<std::vector<uint32_t>> cases{
+      {0xd7110814, 0x00022afa, 0x0f051114}, // Row mask excludes all destinations.
+      {0xd7110814, 0x00022afa, 0xff011114}, // FI=0, BC=0 excludes inactive shifted sources.
+  };
+  for (const auto arch : {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5,
+                          rocjitsu::IsaFamily::Rdna4}) {
+    for (unsigned width : {32u, 64u}) {
+      check_vector_footprints(arch, width, 32, cases);
+    }
+  }
+}
+
 TEST(MemoryWaitFootprintTest, MixedFmaDppReadsRoutedAAndSelectedBCBytes) {
   const std::vector<std::vector<uint32_t>> cases{
       {0xcc207716, 0xbbca2afa, 0xff051114}, // Three FP16 inputs, high inline C.

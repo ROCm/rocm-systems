@@ -14846,6 +14846,17 @@ class CodeGenerator:
                                 f'vdst.set_register_byte_mask({mask});'
                             )
 
+                    # The FP16 pack reads each selected source half, including routed A.
+                    if (
+                        inst.name == 'V_PACK_B32_F16'
+                        and self.isa_spec.arch_name in ('rdna3', 'rdna3_5', 'rdna4')
+                        and enc.enc_name == 'ENC_VOP3'
+                    ):
+                        for index, name in enumerate(('src0', 'src1')):
+                            ctor_body_parts.append(
+                                f'if ({name}.is_vgpr()) {name}.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), {index}));'
+                            )
+
                     # Exact byte masks for the first qualified true16 move
                     # plan, using the same selector helper as execution.
                     if (

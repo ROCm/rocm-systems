@@ -621,8 +621,8 @@ inline void execute_float_pack(Wavefront &wave, Narrow wave32, Wide wave64, uint
   const uint8_t a_bytes = half_sources ? (modifiers & RJ_ARITH_ALU_HIGH_A ? 0xC : 0x3) : 0xF;
   const uint8_t b_bytes = half_sources ? (modifiers & RJ_ARITH_ALU_HIGH_B ? 0xC : 0x3) : 0xF;
   VectorInput32 a(registers, wave, lhs, Routed ? route.source_mask : wave.exec(), a_bytes);
-  // GFX12 FP8 conversions observe their unpermuted B (including a uniform
-  // stochastic seed) under incoming EXEC. Arithmetic still filters its causes.
+  // V_PACK_B32_F16 and GFX12 FP8 narrow observe unpermuted B under incoming
+  // EXEC. Only writing lanes contribute arithmetic causes.
   const uint64_t rhs_lanes = Routed && !ObserveIncomingRhs ? route.write_mask : wave.exec();
   VectorInput32 b(registers, wave, rhs, rhs_lanes, b_bytes);
   if constexpr (Routed) {
