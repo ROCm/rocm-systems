@@ -14,59 +14,62 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <memory>
 #include <span>
 #include <vector>
 
 #include <cpu_snap/core/records.hpp>
-#include <cpu_snap/core/types.hpp>
 
 namespace rocprofsys::callstack
 {
 
 /**
- * @brief Symmetric counterpart of chunk_framer.
+ * @brief Receives the records that reader::feed() decodes, one call per record, in
+ *        stream order. The reader keeps NEW_NODE records itself (see
+ *        reader::resolve_stack()).
+ */
+class record_handler_interface
+{
+public:
+    virtual ~record_handler_interface() = default;
+
+    /// One sample; its leaf is a node the reader already knows.
+    virtual void on_sample(const ::cpu_snap::core::sample_record& record) = 0;
+    /// Modules loaded when sampling started.
+    virtual void on_maps_init(const ::cpu_snap::core::maps_init_record& record) = 0;
+    /// A module loaded or unloaded later.
+    virtual void on_maps_delta(const ::cpu_snap::core::maps_delta_record& record) = 0;
+
+protected:
+    record_handler_interface()                                           = default;
+    record_handler_interface(const record_handler_interface&)            = default;
+    record_handler_interface& operator=(const record_handler_interface&) = default;
+};
+
+/**
+ * @brief Symmetric counterpart of chunk_framer: decodes one process's stream.
  *
- * feed() is the sole mutating entry point. It decodes one unit and
- * synchronously invokes the event callback for each record in it.
+ * Holds the frame trie that NEW_NODE records build, so a sample's leaf can be
+ * turned back into its frames.
  */
 class reader
 {
 public:
-    reader();
-    ~reader();
-
-    reader(const reader&)            = delete;
-    reader& operator=(const reader&) = delete;
-    reader(reader&&)                 = delete;
-    reader& operator=(reader&&)      = delete;
-
-    /**
-     * @brief Install or replace the event callback.
-     *
-     * The record_variant reference passed to @p fn is valid only for
-     * the duration of the call; copy out if the host needs it longer.
-     * @param fn Callback to install, or a null function to silence
-     *           emissions.
-     */
-    void on_event(::cpu_snap::core::event_fn fn);
-
     /**
      * @brief Decode the next unit of the stream.
      *
-     * @param unit One whole unit, exactly as one sink call wrote it. Units must
-     *             come in the order the writer wrote them, starting with the first.
+     * @param unit    One whole unit, exactly as one sink call wrote it. Units must
+     *                come in the order the writer wrote them, starting with the first.
+     * @param handler Receives each SAMPLE, MAPS_INIT and MAPS_DELTA record of the unit.
      * @throws std::runtime_error if the unit is malformed; the message starts with
      *         "call-stack stream: " and names the broken rule.
-     * @throws Whatever the event callback throws.
+     * @throws Whatever @p handler throws.
      */
-    void feed(std::span<const std::byte> unit);
+    void feed(std::span<const std::byte> unit, record_handler_interface& handler);
 
     /**
      * @brief Resolve a leaf node id back to its IP chain.
      *
-     * Walks parent pointers in the trie view assembled from NEW_NODE
-     * records seen so far.
+     * Walks parent pointers in the trie built from NEW_NODE records seen so far.
      * @param leaf_id Leaf node identifier, a node received so far.
      * @return Innermost-first frames matching raw_sample order.
      * @throws std::logic_error if @p leaf_id is not a node received so far.
@@ -74,8 +77,19 @@ public:
     [[nodiscard]] std::vector<std::uint64_t> resolve_stack(std::uint32_t leaf_id) const;
 
 private:
-    struct impl;
-    std::unique_ptr<impl> m_impl;
+    struct node
+    {
+        std::uint32_t parent_id = 0;
+        std::uint64_t ip        = 0;
+    };
+
+    void               dispatch(std::uint8_t type_byte, std::span<const std::byte> body,
+                                record_handler_interface& handler);
+    [[nodiscard]] bool is_node(std::uint32_t node_id) const noexcept;
+
+    // Node id n is at index n - 1; the writer sends ids 1, 2, 3, ... in order.
+    std::vector<node> m_nodes;
+    std::uint64_t     m_next_seq = 0;
 };
 
 }  // namespace rocprofsys::callstack

@@ -22,7 +22,6 @@
 #include <memory>
 #include <ranges>
 #include <span>
-#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -59,45 +58,26 @@ get_cpu_snap_skipped_module_prefixes()
     return { std::string{ k_rocprof_sys_library_prefix } };
 }
 
-struct cpu_snap_decoder::impl
+struct cpu_snap_decoder::impl : callstack::record_handler_interface
 {
     impl(on_slice_fn on_slice_in, std::vector<std::string> skipped_module_prefixes_in,
          std::vector<std::uint64_t> sampling_resumes_in)
     : on_slice{ std::move(on_slice_in) }
     , skipped_module_prefixes{ std::move(skipped_module_prefixes_in) }
     , sampling_resumes{ std::move(sampling_resumes_in) }
+    {}
+
+    void on_maps_init(const ::cpu_snap::core::maps_init_record& record) override
     {
-        reader.on_event([this](const ::cpu_snap::core::record_variant& record) {
-            on_record(record);
-        });
+        modules.apply(record);
     }
 
-    void on_record(const ::cpu_snap::core::record_variant& record)
+    void on_maps_delta(const ::cpu_snap::core::maps_delta_record& record) override
     {
-        using ::cpu_snap::core::record_type;
-
-        const auto type = ::cpu_snap::core::type_of(record);
-        switch(type)
-        {
-            case record_type::sample:
-                on_sample(std::get<::cpu_snap::core::sample_record>(record));
-                return;
-            case record_type::maps_init:
-                modules.apply(std::get<::cpu_snap::core::maps_init_record>(record));
-                return;
-            case record_type::maps_delta:
-                modules.apply(std::get<::cpu_snap::core::maps_delta_record>(record));
-                return;
-            // The reader keeps the frame trie itself.
-            case record_type::new_node: return;
-            default:
-                throw std::logic_error(
-                    fmt::format("cpu_snap::core::record_type {} not handled",
-                                static_cast<int>(type)));
-        }
+        modules.apply(record);
     }
 
-    void on_sample(const ::cpu_snap::core::sample_record& sample)
+    void on_sample(const ::cpu_snap::core::sample_record& sample) override
     {
         auto const [previous, is_first] =
             previous_timestamp.try_emplace(sample.tid, sample.timestamp_ns);
@@ -211,6 +191,6 @@ cpu_snap_decoder::~cpu_snap_decoder() = default;
 void
 cpu_snap_decoder::feed(const cpu_snap_sample& chunk)
 {
-    m_impl->reader.feed(std::as_bytes(std::span{ chunk.bytes }));
+    m_impl->reader.feed(std::as_bytes(std::span{ chunk.bytes }), *m_impl);
 }
 }  // namespace rocprofsys::trace_cache
