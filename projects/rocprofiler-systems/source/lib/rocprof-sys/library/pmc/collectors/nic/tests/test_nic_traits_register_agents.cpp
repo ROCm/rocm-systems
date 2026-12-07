@@ -13,10 +13,12 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <set>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -30,7 +32,6 @@ using ::rocprofsys::pmc::device_selection_mode;
 using ::rocprofsys::pmc::nic_device_filter;
 
 using namespace rocprofsys::pmc::collectors::nic;
-using ::testing::AtLeast;
 using ::testing::ElementsAre;
 using ::testing::Return;
 using ::testing::StrictMock;
@@ -53,6 +54,21 @@ constexpr size_t k_hw_nic_device_id_110 = 110;
 constexpr size_t k_hw_nic_device_id_111 = 111;
 constexpr size_t k_hw_nic_device_id_112 = 112;
 constexpr size_t k_hw_nic_device_id_120 = 120;
+constexpr size_t k_hw_nic_device_id_130 = 130;
+constexpr size_t k_hw_nic_device_id_131 = 131;
+
+constexpr auto k_rdma_stats = std::to_array<stat_view>({
+    { .name = "rx_rdma_ucast_bytes", .value = 0 },
+});
+
+// What a test NIC reports before discovery.
+struct nic_identity
+{
+    std::string port_name;
+    std::string product_name;
+    std::string vendor_name;
+    pci_address address;
+};
 
 // Records the agent type index each NIC's PMC metadata is registered under.
 struct stub_cache
@@ -162,51 +178,60 @@ protected:
         EXPECT_EQ(agent.device_type_index, expected_type_index);
     }
 
-    void expect_supported_nic_backend(mock_backend& backend, const std::string& port_name,
-                                      const std::string& product_name,
-                                      const std::string& vendor_name,
-                                      const pci_address& address)
+    // Construction reads each of these exactly once.
+    static void expect_nic_identity(mock_backend& backend, const nic_identity& nic)
     {
         EXPECT_CALL(backend, get_nic_asic_info())
-            .Times(AtLeast(1))
-            .WillRepeatedly(Return(
-                asic_info{ .product_name = product_name, .vendor_name = vendor_name }));
+            .Times(1)
+            .WillOnce(Return(asic_info{ .product_name = nic.product_name,
+                                        .vendor_name  = nic.vendor_name }));
 
         EXPECT_CALL(backend, get_nic_port_info())
-            .Times(AtLeast(1))
-            .WillRepeatedly(Return(port_info{ .device_name = port_name }));
-
-        EXPECT_CALL(backend, get_nic_pci_address()).Times(1).WillOnce(Return(address));
-
-        EXPECT_CALL(backend, get_nic_rdma_info())
-            .Times(AtLeast(1))
-            .WillRepeatedly(Return(rdma_info{ .port_count = 1 }));
-
-        EXPECT_CALL(backend, get_nic_rdma_port_statistics(0))
-            .Times(AtLeast(1))
-            .WillRepeatedly(Return(std::vector<stat_entry>{
-                { .name = "rx_rdma_ucast_bytes", .value = 0 } }));
-    }
-
-    void expect_unsupported_nic_backend(mock_backend&      backend,
-                                        const std::string& port_name)
-    {
-        EXPECT_CALL(backend, get_nic_asic_info())
-            .Times(AtLeast(1))
-            .WillRepeatedly(
-                Return(asic_info{ .product_name = "No RDMA NIC", .vendor_name = "AMD" }));
-
-        EXPECT_CALL(backend, get_nic_port_info())
-            .Times(AtLeast(1))
-            .WillRepeatedly(Return(port_info{ .device_name = port_name }));
+            .Times(1)
+            .WillOnce(Return(port_info{ .device_name = nic.port_name }));
 
         EXPECT_CALL(backend, get_nic_pci_address())
             .Times(1)
-            .WillOnce(Return(unique_pci_address()));
+            .WillOnce(Return(nic.address));
+    }
+
+    static void expect_supported_nic_backend(mock_backend&       backend,
+                                             const nic_identity& nic)
+    {
+        expect_nic_identity(backend, nic);
 
         EXPECT_CALL(backend, get_nic_rdma_info())
-            .Times(AtLeast(1))
-            .WillRepeatedly(Return(rdma_info{ .port_count = 0 }));
+            .Times(1)
+            .WillOnce(Return(rdma_info{ .port_count = 1 }));
+
+        EXPECT_CALL(backend, read_nic_rdma_port_statistics(0))
+            .Times(1)
+            .WillOnce(Return(std::span<const stat_view>{ k_rdma_stats }));
+    }
+
+    static void expect_unsupported_nic_backend(mock_backend&      backend,
+                                               const std::string& port_name)
+    {
+        expect_nic_identity(backend, { .port_name    = port_name,
+                                       .product_name = "No RDMA NIC",
+                                       .vendor_name  = "AMD",
+                                       .address      = unique_pci_address() });
+
+        EXPECT_CALL(backend, get_nic_rdma_info())
+            .Times(1)
+            .WillOnce(Return(rdma_info{ .port_count = 0 }));
+    }
+
+    // A NIC that is never discovered: StrictMock fails the test on any RDMA read.
+    static std::shared_ptr<test_device_t> make_undiscovered_nic_device(
+        size_t hardware_index, const std::string& port_name)
+    {
+        auto backend = std::make_shared<mock_backend>();
+        expect_nic_identity(*backend, { .port_name    = port_name,
+                                        .product_name = "AMD AINIC Test",
+                                        .vendor_name  = "AMD",
+                                        .address      = unique_pci_address() });
+        return std::make_shared<test_device_t>(backend, hardware_index);
     }
 
     std::shared_ptr<test_device_t> make_nic_device(
@@ -216,8 +241,10 @@ protected:
         const pci_address& address      = unique_pci_address())
     {
         auto backend = std::make_shared<mock_backend>();
-        expect_supported_nic_backend(*backend, port_name, product_name, vendor_name,
-                                     address);
+        expect_supported_nic_backend(*backend, { .port_name    = port_name,
+                                                 .product_name = product_name,
+                                                 .vendor_name  = vendor_name,
+                                                 .address      = address });
         return std::make_shared<test_device_t>(backend, hardware_index);
     }
 
@@ -281,7 +308,7 @@ TEST_F(nic_traits_register_agents_test_interface,
     const auto nic_before      = nic_agent_count();
     stub_settings::filter.mode = device_selection_mode::none;
 
-    auto       provider = make_provider({ make_nic_device(0, "rdma0") });
+    auto       provider = make_provider({ make_undiscovered_nic_device(0, "rdma0") });
     const auto entries  = enumerate_nics(provider);
 
     EXPECT_TRUE(entries.empty());
@@ -308,7 +335,7 @@ TEST_F(nic_traits_register_agents_test_interface,
     stub_settings::filter.names.insert("rdma1");
 
     auto       provider = make_provider({
-        make_nic_device(k_hw_nic_device_id_2, "rdma0"),
+        make_undiscovered_nic_device(k_hw_nic_device_id_2, "rdma0"),
         make_nic_device(k_hw_nic_device_id_5, "rdma1", "AINIC-5"),
     });
     const auto entries  = enumerate_nics(provider);
@@ -494,7 +521,7 @@ TEST_F(nic_traits_register_agents_test_interface,
     stub_settings::filter.names = { "rdma111", "rdma112" };
 
     const auto entries = enumerate_nics(make_provider({
-        make_nic_device(k_hw_nic_device_id_110, "rdma110"),
+        make_undiscovered_nic_device(k_hw_nic_device_id_110, "rdma110"),
         make_nic_device(k_hw_nic_device_id_111, "rdma111"),
         make_nic_device(k_hw_nic_device_id_112, "rdma112"),
     }));
@@ -511,10 +538,26 @@ TEST_F(nic_traits_register_agents_test_interface,
 TEST_F(nic_traits_register_agents_test_interface,
        init_pmc_metadata_throws_for_nic_without_agent)
 {
-    const auto unregistered = make_nic_device(k_hw_nic_device_id_120, "rdma120");
+    const auto unregistered =
+        make_undiscovered_nic_device(k_hw_nic_device_id_120, "rdma120");
 
     EXPECT_THROW(traits_t::init_pmc_metadata<stub_cache>(unregistered), std::logic_error);
     EXPECT_TRUE(stub_cache::agent_type_indices.empty());
+}
+
+TEST_F(nic_traits_register_agents_test_interface,
+       filtered_out_nic_reads_no_rdma_information)
+{
+    stub_settings::filter.mode = device_selection_mode::specific;
+    stub_settings::filter.names.insert("rdma131");
+
+    // StrictMock: an RDMA read on the filtered-out NIC fails the test.
+    const auto entries = enumerate_nics(make_provider({
+        make_undiscovered_nic_device(k_hw_nic_device_id_130, "rdma130"),
+        make_nic_device(k_hw_nic_device_id_131, "rdma131"),
+    }));
+
+    EXPECT_EQ(entry_indices(entries), (std::set<size_t>{ k_hw_nic_device_id_131 }));
 }
 
 }  // namespace rocprofsys::pmc::collectors::nic::testing

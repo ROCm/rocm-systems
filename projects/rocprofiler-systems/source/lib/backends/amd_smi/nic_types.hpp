@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 
 namespace rocprofsys::backends::amd_smi::nic
 {
@@ -44,12 +45,15 @@ struct rdma_info
 };
 
 /**
- * @brief Single RDMA port statistic entry.
+ * @brief One counter of an RDMA port read.
+ *
+ * @c name points into the buffer of the device that made the read and is valid until
+ * that device reads again.
  */
-struct stat_entry
+struct stat_view
 {
-    std::string   name;
-    std::uint64_t value = 0;
+    std::string_view name;
+    std::uint64_t    value = 0;
 };
 
 }  // namespace rocprofsys::backends::amd_smi::nic

@@ -130,7 +130,7 @@ struct nic_traits
 
             if(should_include)
             {
-                if(!device->is_supported())
+                if(!device->discover())
                 {
                     // Warn only when the user explicitly requested this device; under
                     // ALL an unsupported (e.g. non-RDMA) NIC is expected, not an error.

@@ -8,10 +8,16 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <span>
 #include <stdexcept>
+#include <string>
 
 using namespace rocprofsys::pmc::collectors::nic;
-using ::testing::AtLeast;
 using ::testing::Return;
 using ::testing::StrictMock;
 using ::testing::Throw;
@@ -22,6 +28,60 @@ namespace rocprofsys::pmc::collectors::nic::testing
 {
 
 constexpr pci_address k_pci_address{ .domain = 0x0001, .location_id = 0x8601 };
+
+constexpr auto k_zero_stats = std::to_array<stat_view>({
+    { .name = "rx_rdma_ucast_bytes", .value = 0 },
+    { .name = "tx_rdma_ucast_bytes", .value = 0 },
+    { .name = "rx_rdma_ucast_pkts", .value = 0 },
+    { .name = "tx_rdma_ucast_pkts", .value = 0 },
+    { .name = "rx_rdma_cnp_pkts", .value = 0 },
+    { .name = "tx_rdma_cnp_pkts", .value = 0 },
+    { .name = "tx_rdma_ack_timeout", .value = 0 },
+    { .name = "resp_tx_pkt_seq_err", .value = 0 },
+    { .name = "req_rx_pkt_seq_err", .value = 0 },
+    { .name = "req_rx_impl_nak_seq_err", .value = 0 },
+});
+
+// Distinct per-counter values, so a counter copied into the wrong field shows.
+constexpr std::uint64_t k_rx_bytes           = 1000000;
+constexpr std::uint64_t k_tx_bytes           = 2000000;
+constexpr std::uint64_t k_rx_pkts            = 5000;
+constexpr std::uint64_t k_tx_pkts            = 6000;
+constexpr std::uint64_t k_rx_cnp_pkts        = 100;
+constexpr std::uint64_t k_tx_cnp_pkts        = 200;
+constexpr std::uint64_t k_tx_ack_timeout     = 50;
+constexpr std::uint64_t k_resp_tx_seq_err    = 150;
+constexpr std::uint64_t k_req_rx_seq_err     = 250;
+constexpr std::uint64_t k_req_rx_nak_seq_err = 350;
+
+constexpr auto k_sample_stats = std::to_array<stat_view>({
+    { .name = "rx_rdma_ucast_bytes", .value = k_rx_bytes },
+    { .name = "tx_rdma_ucast_bytes", .value = k_tx_bytes },
+    { .name = "rx_rdma_ucast_pkts", .value = k_rx_pkts },
+    { .name = "tx_rdma_ucast_pkts", .value = k_tx_pkts },
+    { .name = "rx_rdma_cnp_pkts", .value = k_rx_cnp_pkts },
+    { .name = "tx_rdma_cnp_pkts", .value = k_tx_cnp_pkts },
+    { .name = "tx_rdma_ack_timeout", .value = k_tx_ack_timeout },
+    { .name = "resp_tx_pkt_seq_err", .value = k_resp_tx_seq_err },
+    { .name = "req_rx_pkt_seq_err", .value = k_req_rx_seq_err },
+    { .name = "req_rx_impl_nak_seq_err", .value = k_req_rx_nak_seq_err },
+});
+
+constexpr auto k_stats_with_unknown_names = std::to_array<stat_view>({
+    { .name = "rx_rdma_ucast_bytes", .value = k_rx_bytes },
+    { .name = "unknown_stat_1", .value = 9999 },
+    { .name = "tx_rdma_ucast_bytes", .value = k_tx_bytes },
+    { .name = "some_other_counter", .value = 8888 },
+});
+
+constexpr auto k_partial_stats = std::to_array<stat_view>({
+    { .name = "rx_rdma_ucast_bytes", .value = k_rx_bytes },
+    { .name = "tx_rdma_cnp_pkts", .value = k_tx_cnp_pkts },
+});
+
+constexpr auto k_single_stat = std::to_array<stat_view>({
+    { .name = "rx_rdma_ucast_bytes", .value = 0 },
+});
 
 /**
  * @brief Test fixture for NIC device tests.
@@ -34,106 +94,65 @@ protected:
 
     void SetUp() override { mock_backend = std::make_shared<MockBackend>(); }
 
-    void expect_pci_address()
+    // Construction reads each of these exactly once.
+    void expect_identity(const std::string& netdev       = "enp226s0",
+                         const std::string& product_name = "AMD AINIC Test",
+                         const std::string& vendor_name  = "AMD")
     {
+        EXPECT_CALL(*mock_backend, get_nic_asic_info())
+            .Times(1)
+            .WillOnce(Return(
+                asic_info{ .product_name = product_name, .vendor_name = vendor_name }));
+        EXPECT_CALL(*mock_backend, get_nic_port_info())
+            .Times(1)
+            .WillOnce(Return(port_info{ .device_name = netdev }));
         EXPECT_CALL(*mock_backend, get_nic_pci_address())
             .Times(1)
             .WillOnce(Return(k_pci_address));
     }
 
-    void SetupBaseNicInfo()
+    void expect_rdma_ports(std::uint8_t port_count)
     {
-        EXPECT_CALL(*mock_backend, get_nic_asic_info())
-            .Times(AtLeast(1))
-            .WillRepeatedly(Return(
-                asic_info{ .product_name = "AMD AINIC Test", .vendor_name = "AMD" }));
-
-        EXPECT_CALL(*mock_backend, get_nic_port_info())
-            .Times(AtLeast(1))
-            .WillRepeatedly(Return(port_info{ "enp226s0" }));
-
-        expect_pci_address();
-
         EXPECT_CALL(*mock_backend, get_nic_rdma_info())
-            .Times(AtLeast(1))
-            .WillRepeatedly(Return(rdma_info{ 1 }));
+            .Times(1)
+            .WillOnce(Return(rdma_info{ .port_count = port_count }));
     }
 
-    void SetupFullRdmaSupport()
+    void expect_port_reads(int times, std::span<const stat_view> stats)
     {
-        SetupBaseNicInfo();
-
-        EXPECT_CALL(*mock_backend, get_nic_rdma_port_statistics(0))
-            .Times(AtLeast(1))
-            .WillRepeatedly(Return(std::vector<stat_entry>{
-                { .name = "rx_rdma_ucast_bytes", .value = 0 },
-                { .name = "tx_rdma_ucast_bytes", .value = 0 },
-                { .name = "rx_rdma_ucast_pkts", .value = 0 },
-                { .name = "tx_rdma_ucast_pkts", .value = 0 },
-                { .name = "rx_rdma_cnp_pkts", .value = 0 },
-                { .name = "tx_rdma_cnp_pkts", .value = 0 },
-                { .name = "tx_rdma_ack_timeout", .value = 0 },
-                { .name = "resp_tx_pkt_seq_err", .value = 0 },
-                { .name = "req_rx_pkt_seq_err", .value = 0 },
-                { .name = "req_rx_impl_nak_seq_err", .value = 0 },
-            }));
-    }
-
-    void SetupStatisticsData()
-    {
-        SetupBaseNicInfo();
-
-        EXPECT_CALL(*mock_backend, get_nic_rdma_port_statistics(0))
-            .Times(AtLeast(1))
-            .WillRepeatedly(Return(std::vector<stat_entry>{
-                { .name = "rx_rdma_ucast_bytes", .value = 1000000 },
-                { .name = "tx_rdma_ucast_bytes", .value = 2000000 },
-                { .name = "rx_rdma_ucast_pkts", .value = 5000 },
-                { .name = "tx_rdma_ucast_pkts", .value = 6000 },
-                { .name = "rx_rdma_cnp_pkts", .value = 100 },
-                { .name = "tx_rdma_cnp_pkts", .value = 200 },
-                { .name = "tx_rdma_ack_timeout", .value = 50 },
-                { .name = "resp_tx_pkt_seq_err", .value = 150 },
-                { .name = "req_rx_pkt_seq_err", .value = 250 },
-                { .name = "req_rx_impl_nak_seq_err", .value = 350 },
-            }));
-    }
-
-    /**
-     * @brief Configure mock to simulate no RDMA support.
-     */
-    void SetupNoRdmaSupport()
-    {
-        EXPECT_CALL(*mock_backend, get_nic_asic_info())
-            .Times(AtLeast(1))
-            .WillRepeatedly(Return(
-                asic_info{ .product_name = "Generic NIC", .vendor_name = "Unknown" }));
-
-        EXPECT_CALL(*mock_backend, get_nic_port_info())
-            .Times(AtLeast(1))
-            .WillRepeatedly(Return(port_info{ "eth0" }));
-
-        expect_pci_address();
-
-        EXPECT_CALL(*mock_backend, get_nic_rdma_info())
-            .Times(AtLeast(1))
-            .WillRepeatedly(Throw(std::runtime_error("get_nic_rdma_dev_info failed: 2")));
+        EXPECT_CALL(*mock_backend, read_nic_rdma_port_statistics(0))
+            .Times(times)
+            .WillRepeatedly(Return(stats));
     }
 };
 
 TEST_F(NicDeviceTest, DeviceIsSupported_WhenRdmaAvailable)
 {
-    SetupFullRdmaSupport();
+    expect_identity();
+    expect_rdma_ports(1);
+    expect_port_reads(1, k_zero_stats);
 
-    const device<MockBackend> dev(mock_backend, test_index);
+    device<MockBackend> dev(mock_backend, test_index);
 
-    EXPECT_TRUE(dev.is_supported());
+    EXPECT_TRUE(dev.discover());
     EXPECT_EQ(dev.get_index(), test_index);
     EXPECT_EQ(dev.get_name(), "enp226s0");
     EXPECT_EQ(dev.get_product_name(), "AMD AINIC Test");
     EXPECT_EQ(dev.get_vendor_name(), "AMD");
     EXPECT_EQ(dev.get_pci_address().domain, k_pci_address.domain);
     EXPECT_EQ(dev.get_pci_address().location_id, k_pci_address.location_id);
+}
+
+TEST_F(NicDeviceTest, Construction_ReadsOnlyIdentity)
+{
+    // StrictMock: reading RDMA information or counters here fails the test.
+    expect_identity();
+
+    const device<MockBackend> dev(mock_backend, test_index);
+
+    EXPECT_EQ(dev.get_name(), "enp226s0");
+    EXPECT_EQ(dev.get_product_name(), "AMD AINIC Test");
+    EXPECT_EQ(dev.get_vendor_name(), "AMD");
 }
 
 TEST_F(NicDeviceTest, DeviceIsNotSupported_WhenPciAddressThrows)
@@ -149,26 +168,33 @@ TEST_F(NicDeviceTest, DeviceIsNotSupported_WhenPciAddressThrows)
         .Times(1)
         .WillOnce(Throw(std::runtime_error("amdsmi_get_nic_bus_info failed")));
 
-    const device<MockBackend> dev(mock_backend, test_index);
+    device<MockBackend> dev(mock_backend, test_index);
 
-    EXPECT_FALSE(dev.is_supported());
+    EXPECT_FALSE(dev.discover());
+    EXPECT_THROW(static_cast<void>(dev.get_pci_address()), std::bad_optional_access);
 }
 
 TEST_F(NicDeviceTest, DeviceIsNotSupported_WhenNoRdma)
 {
-    SetupNoRdmaSupport();
+    expect_identity("eth0", "Generic NIC", "Unknown");
+    EXPECT_CALL(*mock_backend, get_nic_rdma_info())
+        .Times(1)
+        .WillOnce(Throw(std::runtime_error("get_nic_rdma_dev_info failed: 2")));
 
-    const device<MockBackend> dev(mock_backend, test_index);
+    device<MockBackend> dev(mock_backend, test_index);
 
-    EXPECT_FALSE(dev.is_supported());
+    EXPECT_FALSE(dev.discover());
 }
 
 TEST_F(NicDeviceTest, GetSupportedMetrics_AllEnabled)
 {
-    SetupFullRdmaSupport();
+    expect_identity();
+    expect_rdma_ports(1);
+    expect_port_reads(1, k_zero_stats);
 
-    const device<MockBackend> dev(mock_backend, test_index);
-    auto const                supported = dev.get_supported_metrics();
+    device<MockBackend> dev(mock_backend, test_index);
+    ASSERT_TRUE(dev.discover());
+    auto const supported = dev.get_supported_metrics();
 
     EXPECT_TRUE(supported.bits.rx_rdma_ucast_bytes);
     EXPECT_TRUE(supported.bits.tx_rdma_ucast_bytes);
@@ -184,167 +210,126 @@ TEST_F(NicDeviceTest, GetSupportedMetrics_AllEnabled)
 
 TEST_F(NicDeviceTest, GetNicMetrics_ReturnsCorrectValues)
 {
-    SetupStatisticsData();
+    expect_identity();
+    expect_rdma_ports(1);
+    expect_port_reads(2, k_sample_stats);
 
-    const device<MockBackend> dev(mock_backend, test_index);
-    auto const                m = dev.get_nic_metrics();
+    device<MockBackend> dev(mock_backend, test_index);
+    ASSERT_TRUE(dev.discover());
+    auto const sampled = dev.get_nic_metrics();
 
-    EXPECT_EQ(m.rx_rdma_ucast_bytes, 1000000ULL);
-    EXPECT_EQ(m.tx_rdma_ucast_bytes, 2000000ULL);
-    EXPECT_EQ(m.rx_rdma_ucast_pkts, 5000ULL);
-    EXPECT_EQ(m.tx_rdma_ucast_pkts, 6000ULL);
-    EXPECT_EQ(m.rx_rdma_cnp_pkts, 100ULL);
-    EXPECT_EQ(m.tx_rdma_cnp_pkts, 200ULL);
-    EXPECT_EQ(m.tx_rdma_ack_timeout, 50ULL);
-    EXPECT_EQ(m.resp_tx_pkt_seq_err, 150ULL);
-    EXPECT_EQ(m.req_rx_pkt_seq_err, 250ULL);
-    EXPECT_EQ(m.req_rx_impl_nak_seq_err, 350ULL);
+    EXPECT_EQ(sampled.rx_rdma_ucast_bytes, k_rx_bytes);
+    EXPECT_EQ(sampled.tx_rdma_ucast_bytes, k_tx_bytes);
+    EXPECT_EQ(sampled.rx_rdma_ucast_pkts, k_rx_pkts);
+    EXPECT_EQ(sampled.tx_rdma_ucast_pkts, k_tx_pkts);
+    EXPECT_EQ(sampled.rx_rdma_cnp_pkts, k_rx_cnp_pkts);
+    EXPECT_EQ(sampled.tx_rdma_cnp_pkts, k_tx_cnp_pkts);
+    EXPECT_EQ(sampled.tx_rdma_ack_timeout, k_tx_ack_timeout);
+    EXPECT_EQ(sampled.resp_tx_pkt_seq_err, k_resp_tx_seq_err);
+    EXPECT_EQ(sampled.req_rx_pkt_seq_err, k_req_rx_seq_err);
+    EXPECT_EQ(sampled.req_rx_impl_nak_seq_err, k_req_rx_nak_seq_err);
 }
 
 TEST_F(NicDeviceTest, GetNicMetrics_ReturnsZeros_WhenNoRdmaPorts)
 {
-    EXPECT_CALL(*mock_backend, get_nic_asic_info())
-        .Times(AtLeast(1))
-        .WillRepeatedly(Return(
-            asic_info{ .product_name = "Test NIC", .vendor_name = "Test Vendor" }));
+    expect_identity("enp226s0", "Test NIC", "Test Vendor");
+    expect_rdma_ports(0);
 
-    EXPECT_CALL(*mock_backend, get_nic_port_info())
-        .Times(AtLeast(1))
-        .WillRepeatedly(Return(port_info{ "enp226s0" }));
+    device<MockBackend> dev(mock_backend, test_index);
 
-    expect_pci_address();
+    EXPECT_FALSE(dev.discover());
 
-    EXPECT_CALL(*mock_backend, get_nic_rdma_info())
-        .Times(AtLeast(1))
-        .WillRepeatedly(Return(rdma_info{ 0 }));
-
-    const device<MockBackend> dev(mock_backend, test_index);
-
-    EXPECT_FALSE(dev.is_supported());
-
-    auto const m = dev.get_nic_metrics();
-    EXPECT_EQ(m.rx_rdma_ucast_bytes, 0ULL);
-    EXPECT_EQ(m.tx_rdma_ucast_bytes, 0ULL);
+    auto const sampled = dev.get_nic_metrics();
+    EXPECT_EQ(sampled.rx_rdma_ucast_bytes, 0ULL);
+    EXPECT_EQ(sampled.tx_rdma_ucast_bytes, 0ULL);
 }
 
 TEST_F(NicDeviceTest, GetNicMetrics_ReturnsZeros_WhenStatisticsQueryThrows)
 {
-    EXPECT_CALL(*mock_backend, get_nic_asic_info())
-        .WillOnce(
-            Return(asic_info{ .product_name = "AMD AINIC Test", .vendor_name = "AMD" }));
-
-    EXPECT_CALL(*mock_backend, get_nic_port_info())
-        .WillOnce(Return(port_info{ "enp226s0" }));
-
-    expect_pci_address();
-
-    EXPECT_CALL(*mock_backend, get_nic_rdma_info()).WillOnce(Return(rdma_info{ 1 }));
-
-    EXPECT_CALL(*mock_backend, get_nic_rdma_port_statistics(0))
-        .WillOnce(Return(std::vector<stat_entry>{
-            { .name = "rx_rdma_ucast_bytes", .value = 0 },
-            { .name = "tx_rdma_ucast_bytes", .value = 0 },
-            { .name = "rx_rdma_ucast_pkts", .value = 0 },
-            { .name = "tx_rdma_ucast_pkts", .value = 0 },
-            { .name = "rx_rdma_cnp_pkts", .value = 0 },
-            { .name = "tx_rdma_cnp_pkts", .value = 0 },
-            { .name = "tx_rdma_ack_timeout", .value = 0 },
-            { .name = "resp_tx_pkt_seq_err", .value = 0 },
-            { .name = "req_rx_pkt_seq_err", .value = 0 },
-            { .name = "req_rx_impl_nak_seq_err", .value = 0 },
-        }))
+    expect_identity();
+    expect_rdma_ports(1);
+    EXPECT_CALL(*mock_backend, read_nic_rdma_port_statistics(0))
+        .Times(2)
+        .WillOnce(Return(std::span<const stat_view>{ k_zero_stats }))
         .WillOnce(Throw(std::runtime_error("stats query failed")));
 
-    const device<MockBackend> dev(mock_backend, test_index);
-    EXPECT_TRUE(dev.is_supported());
+    device<MockBackend> dev(mock_backend, test_index);
+    EXPECT_TRUE(dev.discover());
 
-    auto const m = dev.get_nic_metrics();
-    EXPECT_EQ(m.rx_rdma_ucast_bytes, 0ULL);
-    EXPECT_EQ(m.tx_rdma_ucast_bytes, 0ULL);
-    EXPECT_EQ(m.rx_rdma_ucast_pkts, 0ULL);
-    EXPECT_EQ(m.tx_rdma_ucast_pkts, 0ULL);
-    EXPECT_EQ(m.rx_rdma_cnp_pkts, 0ULL);
-    EXPECT_EQ(m.tx_rdma_cnp_pkts, 0ULL);
-    EXPECT_EQ(m.tx_rdma_ack_timeout, 0ULL);
-    EXPECT_EQ(m.resp_tx_pkt_seq_err, 0ULL);
-    EXPECT_EQ(m.req_rx_pkt_seq_err, 0ULL);
-    EXPECT_EQ(m.req_rx_impl_nak_seq_err, 0ULL);
+    auto const sampled = dev.get_nic_metrics();
+    EXPECT_EQ(sampled.rx_rdma_ucast_bytes, 0ULL);
+    EXPECT_EQ(sampled.tx_rdma_ucast_bytes, 0ULL);
+    EXPECT_EQ(sampled.rx_rdma_ucast_pkts, 0ULL);
+    EXPECT_EQ(sampled.tx_rdma_ucast_pkts, 0ULL);
+    EXPECT_EQ(sampled.rx_rdma_cnp_pkts, 0ULL);
+    EXPECT_EQ(sampled.tx_rdma_cnp_pkts, 0ULL);
+    EXPECT_EQ(sampled.tx_rdma_ack_timeout, 0ULL);
+    EXPECT_EQ(sampled.resp_tx_pkt_seq_err, 0ULL);
+    EXPECT_EQ(sampled.req_rx_pkt_seq_err, 0ULL);
+    EXPECT_EQ(sampled.req_rx_impl_nak_seq_err, 0ULL);
 }
 
 TEST_F(NicDeviceTest, GetNicMetrics_IgnoresUnknownStatNames)
 {
-    SetupBaseNicInfo();
+    expect_identity();
+    expect_rdma_ports(1);
+    expect_port_reads(2, k_stats_with_unknown_names);
 
-    EXPECT_CALL(*mock_backend, get_nic_rdma_port_statistics(0))
-        .Times(AtLeast(1))
-        .WillRepeatedly(Return(std::vector<stat_entry>{
-            { .name = "rx_rdma_ucast_bytes", .value = 1000 },
-            { .name = "unknown_stat_1", .value = 9999 },
-            { .name = "tx_rdma_ucast_bytes", .value = 2000 },
-            { .name = "some_other_counter", .value = 8888 },
-        }));
+    device<MockBackend> dev(mock_backend, test_index);
+    ASSERT_TRUE(dev.discover());
+    auto const sampled = dev.get_nic_metrics();
 
-    const device<MockBackend> dev(mock_backend, test_index);
-    auto const                m = dev.get_nic_metrics();
-
-    EXPECT_EQ(m.rx_rdma_ucast_bytes, 1000ULL);
-    EXPECT_EQ(m.tx_rdma_ucast_bytes, 2000ULL);
-    EXPECT_EQ(m.rx_rdma_ucast_pkts, 0ULL);
-    EXPECT_EQ(m.tx_rdma_ucast_pkts, 0ULL);
-    EXPECT_EQ(m.rx_rdma_cnp_pkts, 0ULL);
-    EXPECT_EQ(m.tx_rdma_cnp_pkts, 0ULL);
-    EXPECT_EQ(m.tx_rdma_ack_timeout, 0ULL);
-    EXPECT_EQ(m.resp_tx_pkt_seq_err, 0ULL);
-    EXPECT_EQ(m.req_rx_pkt_seq_err, 0ULL);
-    EXPECT_EQ(m.req_rx_impl_nak_seq_err, 0ULL);
+    EXPECT_EQ(sampled.rx_rdma_ucast_bytes, k_rx_bytes);
+    EXPECT_EQ(sampled.tx_rdma_ucast_bytes, k_tx_bytes);
+    EXPECT_EQ(sampled.rx_rdma_ucast_pkts, 0ULL);
+    EXPECT_EQ(sampled.tx_rdma_ucast_pkts, 0ULL);
+    EXPECT_EQ(sampled.rx_rdma_cnp_pkts, 0ULL);
+    EXPECT_EQ(sampled.tx_rdma_cnp_pkts, 0ULL);
+    EXPECT_EQ(sampled.tx_rdma_ack_timeout, 0ULL);
+    EXPECT_EQ(sampled.resp_tx_pkt_seq_err, 0ULL);
+    EXPECT_EQ(sampled.req_rx_pkt_seq_err, 0ULL);
+    EXPECT_EQ(sampled.req_rx_impl_nak_seq_err, 0ULL);
 }
 
 TEST_F(NicDeviceTest, GetNicMetrics_HandlesPartialStats)
 {
-    SetupBaseNicInfo();
+    expect_identity();
+    expect_rdma_ports(1);
+    expect_port_reads(2, k_partial_stats);
 
-    EXPECT_CALL(*mock_backend, get_nic_rdma_port_statistics(0))
-        .Times(AtLeast(1))
-        .WillRepeatedly(Return(std::vector<stat_entry>{
-            { .name = "rx_rdma_ucast_bytes", .value = 500 },
-            { .name = "tx_rdma_cnp_pkts", .value = 10 },
-        }));
+    device<MockBackend> dev(mock_backend, test_index);
+    ASSERT_TRUE(dev.discover());
+    auto const sampled = dev.get_nic_metrics();
 
-    const device<MockBackend> dev(mock_backend, test_index);
-    auto const                m = dev.get_nic_metrics();
-
-    EXPECT_EQ(m.rx_rdma_ucast_bytes, 500ULL);
-    EXPECT_EQ(m.tx_rdma_cnp_pkts, 10ULL);
-    EXPECT_EQ(m.tx_rdma_ucast_bytes, 0ULL);
-    EXPECT_EQ(m.rx_rdma_ucast_pkts, 0ULL);
-    EXPECT_EQ(m.tx_rdma_ucast_pkts, 0ULL);
-    EXPECT_EQ(m.rx_rdma_cnp_pkts, 0ULL);
-    EXPECT_EQ(m.tx_rdma_ack_timeout, 0ULL);
-    EXPECT_EQ(m.resp_tx_pkt_seq_err, 0ULL);
-    EXPECT_EQ(m.req_rx_pkt_seq_err, 0ULL);
-    EXPECT_EQ(m.req_rx_impl_nak_seq_err, 0ULL);
+    EXPECT_EQ(sampled.rx_rdma_ucast_bytes, k_rx_bytes);
+    EXPECT_EQ(sampled.tx_rdma_cnp_pkts, k_tx_cnp_pkts);
+    EXPECT_EQ(sampled.tx_rdma_ucast_bytes, 0ULL);
+    EXPECT_EQ(sampled.rx_rdma_ucast_pkts, 0ULL);
+    EXPECT_EQ(sampled.tx_rdma_ucast_pkts, 0ULL);
+    EXPECT_EQ(sampled.rx_rdma_cnp_pkts, 0ULL);
+    EXPECT_EQ(sampled.tx_rdma_ack_timeout, 0ULL);
+    EXPECT_EQ(sampled.resp_tx_pkt_seq_err, 0ULL);
+    EXPECT_EQ(sampled.req_rx_pkt_seq_err, 0ULL);
+    EXPECT_EQ(sampled.req_rx_impl_nak_seq_err, 0ULL);
 }
 
 TEST_F(NicDeviceTest, DeviceInitializes_WhenAsicInfoThrows)
 {
     EXPECT_CALL(*mock_backend, get_nic_asic_info())
+        .Times(1)
         .WillOnce(Throw(std::runtime_error("get_nic_asic_info failed")));
-
     EXPECT_CALL(*mock_backend, get_nic_port_info())
+        .Times(1)
         .WillOnce(Return(port_info{ "enp226s0" }));
+    EXPECT_CALL(*mock_backend, get_nic_pci_address())
+        .Times(1)
+        .WillOnce(Return(k_pci_address));
+    expect_rdma_ports(1);
+    expect_port_reads(1, k_single_stat);
 
-    expect_pci_address();
+    device<MockBackend> dev(mock_backend, test_index);
 
-    EXPECT_CALL(*mock_backend, get_nic_rdma_info()).WillOnce(Return(rdma_info{ 1 }));
-
-    EXPECT_CALL(*mock_backend, get_nic_rdma_port_statistics(0))
-        .WillOnce(Return(std::vector<stat_entry>{
-            { .name = "rx_rdma_ucast_bytes", .value = 0 },
-        }));
-
-    const device<MockBackend> dev(mock_backend, test_index);
-
-    EXPECT_TRUE(dev.is_supported());
+    EXPECT_TRUE(dev.discover());
     EXPECT_TRUE(dev.get_product_name().empty());
     EXPECT_TRUE(dev.get_vendor_name().empty());
     EXPECT_EQ(dev.get_name(), "enp226s0");
@@ -353,24 +338,21 @@ TEST_F(NicDeviceTest, DeviceInitializes_WhenAsicInfoThrows)
 TEST_F(NicDeviceTest, DeviceInitializes_WhenPortInfoThrows)
 {
     EXPECT_CALL(*mock_backend, get_nic_asic_info())
+        .Times(1)
         .WillOnce(
             Return(asic_info{ .product_name = "AMD AINIC Test", .vendor_name = "AMD" }));
-
     EXPECT_CALL(*mock_backend, get_nic_port_info())
+        .Times(1)
         .WillOnce(Throw(std::runtime_error("get_nic_port_info failed")));
+    EXPECT_CALL(*mock_backend, get_nic_pci_address())
+        .Times(1)
+        .WillOnce(Return(k_pci_address));
+    expect_rdma_ports(1);
+    expect_port_reads(1, k_single_stat);
 
-    expect_pci_address();
+    device<MockBackend> dev(mock_backend, test_index);
 
-    EXPECT_CALL(*mock_backend, get_nic_rdma_info()).WillOnce(Return(rdma_info{ 1 }));
-
-    EXPECT_CALL(*mock_backend, get_nic_rdma_port_statistics(0))
-        .WillOnce(Return(std::vector<stat_entry>{
-            { .name = "rx_rdma_ucast_bytes", .value = 0 },
-        }));
-
-    const device<MockBackend> dev(mock_backend, test_index);
-
-    EXPECT_TRUE(dev.is_supported());
+    EXPECT_TRUE(dev.discover());
     EXPECT_TRUE(dev.get_name().empty());
     EXPECT_EQ(dev.get_product_name(), "AMD AINIC Test");
     EXPECT_EQ(dev.get_vendor_name(), "AMD");
@@ -378,15 +360,13 @@ TEST_F(NicDeviceTest, DeviceInitializes_WhenPortInfoThrows)
 
 TEST_F(NicDeviceTest, DeviceNotSupported_WhenStatsEmpty)
 {
-    SetupBaseNicInfo();
+    expect_identity();
+    expect_rdma_ports(1);
+    expect_port_reads(1, {});
 
-    EXPECT_CALL(*mock_backend, get_nic_rdma_port_statistics(0))
-        .Times(AtLeast(1))
-        .WillRepeatedly(Return(std::vector<stat_entry>{}));
+    device<MockBackend> dev(mock_backend, test_index);
 
-    const device<MockBackend> dev(mock_backend, test_index);
-
-    EXPECT_FALSE(dev.is_supported());
+    EXPECT_FALSE(dev.discover());
 }
 
 }  // namespace rocprofsys::pmc::collectors::nic::testing

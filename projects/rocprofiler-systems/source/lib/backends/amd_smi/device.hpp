@@ -12,7 +12,10 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <memory>
+#include <span>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -250,32 +253,53 @@ public:
         return { raw->rdma_dev_info[0].num_rdma_ports };
     }
 
-    [[nodiscard]] std::vector<nic::stat_entry> get_nic_rdma_port_statistics(
-        std::uint8_t rdma_port_idx) const
+    /**
+     * @brief Read the counters of one RDMA port with one AMD SMI call.
+     * @return One entry per counter, valid until the next read on this device.
+     * @throws std::runtime_error on AMD SMI failure, or when the count grows again
+     *         during the repeated read.
+     */
+    [[nodiscard]] std::span<const nic::stat_view> read_nic_rdma_port_statistics(
+        std::uint8_t rdma_port_idx)
     {
-        std::uint32_t count = 0;
-        m_session->get_nic_rdma_port_statistics(m_handle, rdma_port_idx, &count, nullptr);
-
-        if(count == 0)
+        m_raw_nic_stats.clear();
+        auto count = read_raw_nic_stats(rdma_port_idx);
+        if(count > m_raw_nic_stats.size())
         {
-            return {};
+            m_raw_nic_stats.resize(count);
+            count = read_raw_nic_stats(rdma_port_idx);
+            if(count > m_raw_nic_stats.size())
+            {
+                throw std::runtime_error(
+                    "amdsmi_get_nic_rdma_port_statistics: the counter count grew from " +
+                    std::to_string(m_raw_nic_stats.size()) + " to " +
+                    std::to_string(count) + " between two reads");
+            }
         }
 
-        std::vector<typename Backend::nic_stat_t> raw_stats(count);
-        m_session->get_nic_rdma_port_statistics(m_handle, rdma_port_idx, &count,
-                                                raw_stats.data());
-
-        std::vector<nic::stat_entry> result;
-        result.reserve(count);
-        for(const auto& stat : raw_stats)
-        {
-            result.emplace_back(nic::stat_entry{ stat.name, stat.value });
-        }
-        return result;
+        m_nic_stat_views.clear();
+        std::ranges::transform(std::span{ m_raw_nic_stats }.first(count),
+                               std::back_inserter(m_nic_stat_views), [](const auto& raw) {
+                                   return nic::stat_view{ .name  = raw.name,
+                                                          .value = raw.value };
+                               });
+        return m_nic_stat_views;
     }
 #endif
 
 private:
+#if defined(ROCPROFSYS_BUILD_AINIC) && ROCPROFSYS_BUILD_AINIC == 1
+    // Without a buffer yet, the call only asks AMD SMI for the counter count.
+    [[nodiscard]] std::uint32_t read_raw_nic_stats(std::uint8_t rdma_port_idx)
+    {
+        auto count = static_cast<std::uint32_t>(m_raw_nic_stats.size());
+        m_session->get_nic_rdma_port_statistics(
+            m_handle, rdma_port_idx, &count,
+            m_raw_nic_stats.empty() ? nullptr : m_raw_nic_stats.data());
+        return count;
+    }
+#endif
+
     using gpu_metrics_t = Backend::gpu_metrics_t;
 
     // ── Metric conversion ─────────────────────────────────────────────────────
@@ -356,6 +380,11 @@ private:
 
     std::shared_ptr<Backend>  m_session;
     Backend::processor_handle m_handle;
+
+#if defined(ROCPROFSYS_BUILD_AINIC) && ROCPROFSYS_BUILD_AINIC == 1
+    std::vector<typename Backend::nic_stat_t> m_raw_nic_stats;
+    std::vector<nic::stat_view>               m_nic_stat_views;
+#endif
 };
 
 }  // namespace rocprofsys::backends::amd_smi

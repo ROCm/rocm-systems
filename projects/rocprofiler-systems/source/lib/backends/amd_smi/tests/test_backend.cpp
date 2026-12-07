@@ -712,6 +712,21 @@ TEST_F(BackendTest, get_nic_rdma_port_statistics_calls_backend_method)
     EXPECT_EQ(out.value, 12345U);
 }
 
+TEST_F(BackendTest, get_nic_rdma_port_statistics_does_not_throw_on_insufficient_size)
+{
+    constexpr std::uint32_t  k_available = 3;
+    std::uint32_t            count       = 1;
+    testing::mock_nic_stat_t out{};
+    EXPECT_CALL(*testing::g_mock_backend,
+                get_nic_rdma_port_statistics(k_handle, std::uint8_t{ 0 }, &count, &out))
+        .Times(1)
+        .WillOnce(DoAll(SetArgPointee<2>(k_available),
+                        Return(testing::mock_backend::STATUS_INSUFFICIENT_SIZE)));
+
+    EXPECT_NO_THROW(m_session.get_nic_rdma_port_statistics(k_handle, 0, &count, &out));
+    EXPECT_EQ(count, k_available);
+}
+
 TEST_F(BackendTest, get_nic_rdma_port_statistics_throws_on_backend_error)
 {
     std::uint32_t            count = 0;
