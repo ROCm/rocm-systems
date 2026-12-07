@@ -136,6 +136,15 @@ TEST_F(InstructionTimingTest, CopyRelocatedToOtherCodeSharesTheInstruction) {
   EXPECT_EQ(copy.writes, timing.writes);
 }
 
+TEST_F(InstructionTimingTest, SequencerTagDefaultsToZeroAndSurvivesCopy) {
+  ASSERT_NE(decoder, nullptr);
+  InstructionTiming timing = classify({kAddV2V1V0, 0, 0, 0});
+  EXPECT_EQ(timing.sequencer_tag, 0u);
+  timing.sequencer_tag = 0x1234u;
+  const InstructionTiming copy = timing;
+  EXPECT_EQ(copy.sequencer_tag, 0x1234u);
+}
+
 TEST_F(InstructionTimingTest, WaveMaskOperandsFollowTheWaveSize) {
   ASSERT_NE(decoder, nullptr);
   // The mask is s4 in Wave32 and s[4:5] in Wave64: a fixed width would add a

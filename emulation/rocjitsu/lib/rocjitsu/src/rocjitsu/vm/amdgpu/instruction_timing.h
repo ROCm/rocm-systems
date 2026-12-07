@@ -45,6 +45,10 @@ struct InstructionTiming {
   /// the counters actually charged are known only once the CU routes the
   /// addresses, and may be fewer (see WavefrontSlot::issued_memory()).
   MemoryPipeline::WaitCounterTokens counters;
+  /// Free for the sequencer that decoded the record, to keep what it derives
+  /// from the instruction once instead of at every issue, such as how it
+  /// counts it. classify() leaves it 0, and a copy keeps it.
+  uint32_t sequencer_tag = 0;
 
   /// @brief The decoded instruction.
   const Instruction &instruction() const { return *inst; }
