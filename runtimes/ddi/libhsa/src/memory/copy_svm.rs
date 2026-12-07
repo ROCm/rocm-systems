@@ -1939,6 +1939,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn failed_copy_releases_only_its_own_duplicate_operands() {
+        use crate::session::testing::session_without_devices;
+        use rocddi::session::{DriverContextLifetime, Session};
+
+        let session = Session::new(DriverContextLifetime::Session).unwrap();
+        let mut runtime = session_without_devices(session);
+        let signal = runtime.create_signal(1, false).unwrap();
+        let handles = Arc::new(vec![signal, signal]);
+        let signals = &mut runtime.signal_state;
+        let memory = &mut runtime.memory_state;
+        {
+            let mut first = PendingAsyncRetention::new(signals, memory, handles.clone()).unwrap();
+            first.retain_memory(0x1000).unwrap();
+            first.transfer_to_worker();
+        }
+
+        // A second submission uses the same operands. Fail its final retain
+        // after it has acquired both shared and previously unborrowed memory.
+        memory.async_copy_borrows.insert(0x3000, usize::MAX);
+        {
+            let mut second = PendingAsyncRetention::new(signals, memory, handles).unwrap();
+            second.retain_memory(0x1000).unwrap();
+            second.retain_memory(0x1000).unwrap();
+            second.retain_memory(0x2000).unwrap();
+            assert_eq!(second.retain_memory(0x3000), Err(OUT_OF_RESOURCES));
+        }
+        assert_eq!(memory.async_copy_borrows.remove(&0x3000), Some(usize::MAX));
+        assert_eq!(memory.async_copy_borrows, HashMap::from([(0x1000, 1)]));
+        memory.release_copy_borrow(0x1000);
+        assert!(memory.async_copy_borrows.is_empty());
+
+        // Public destruction retires the slot. Only the first worker's final
+        // reference can return it to this session's empty free list.
+        assert_eq!(signals.destroy_signal(signal), SUCCESS);
+        signals.release_async_signal(signal);
+        let other = runtime.create_signal(1, false).unwrap();
+        assert_ne!(other.handle, signal.handle);
+        runtime.signal_state.release_async_signal(signal);
+        let recycled = runtime.create_signal(1, false).unwrap();
+        assert_eq!(recycled.handle, signal.handle);
+        assert_eq!(runtime.signal_state.destroy_signal(other), SUCCESS);
+        assert_eq!(runtime.signal_state.destroy_signal(recycled), SUCCESS);
+    }
+
+    #[test]
     fn posted_readback_requires_readable_and_writable_host_grants() {
         let mut mapping = VmemMapping {
             handle: 1,
