@@ -142,6 +142,7 @@ test_categories:
       - "Diagnostics.*"
       - "HipProbe.*"
       - "NonuniformHostLayout.*"
+      - "P2pMaxCtas.*"
     exclude_windows:
       - "*"
     labels:

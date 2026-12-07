@@ -216,13 +216,14 @@ NCCL_DEVICE_INLINE bool isPeerQueue(ncclGinAnvilSdmaGPUContext* rsCtx, int peer,
 // The SDMA linear-copy count field is 30 bits (max 1 GiB), and a single fused copy+signal >=256 MiB
 // stalls the engine on MI355X, so a put goes out in <= kGinPutSegBytes (128 MiB) segments on one
 // in-order queue. A fused signal (finalSignal) rides the final segment, so it still means the whole
-// put landed. See gin_anvil_sdma_put_policy.h.
+// put landed. The first segment gives up `lead` bytes (gin_sdma::ginPutLeadBytes, 0 for none). See
+// gin_anvil_sdma_put_policy.h.
 NCCL_DEVICE_INLINE void putSegmented(::sdma_anvil::SdmaQueueDeviceHandle* h, char* dst, char* src, size_t bytes,
-                                     uint64_t* finalSignal = nullptr) {
+                                     uint64_t* finalSignal = nullptr, size_t lead = 0) {
   const size_t segMax = gin_sdma::kGinPutSegBytes;
-  const size_t nSeg = gin_sdma::ginPutSegmentCount(bytes, segMax);
+  const size_t nSeg = gin_sdma::ginPutLeadSegmentCount(bytes, segMax, lead);
   for (size_t si = 0; si < nSeg; ++si) {
-    const gin_sdma::PutSegment seg = gin_sdma::ginPutSegmentAt(bytes, segMax, si);
+    const gin_sdma::PutSegment seg = gin_sdma::ginPutLeadSegmentAt(bytes, segMax, lead, si);
     if (seg.isFinal && finalSignal != nullptr) {
       ::sdma_anvil::putSignal(*h, dst + seg.offset, src + seg.offset, seg.bytes, finalSignal);
     } else {
@@ -639,9 +640,13 @@ struct ncclGinApi_Put<NCCL_NET_DEVICE_GIN_ANVIL_SDMA> {
           } else {
             issuedSdmaThisCall = true;
             // numChannels is forced to 1, so the peer's queue is in order and the explicit
-            // SignalInc below (when the copy is not fused) also follows the whole put.
+            // SignalInc below (when the copy is not fused) also follows the whole put. The lead shortens
+            // a longer put's first segment so one sender's queues cross segment boundaries at different
+            // times; split pieces are staggered by splitPut instead.
+            const size_t lead = gin_sdma::ginPutLeadBytes(bytes, gin_sdma::kGinPutSegBytes, peer,
+                                                          loadConst(&rsCtx->rank), loadConst(&rsCtx->nRanks));
             putSegmented(handle, static_cast<char*>(dstAddr), static_cast<char*>(srcAddr), bytes,
-                         sdmaFusedSignal ? remoteSig : nullptr);
+                         sdmaFusedSignal ? remoteSig : nullptr, lead);
             markSdmaDirty(rsCtx, peer, loadConst(&rsCtx->numChannels), effectiveChannel(rsCtx, blockId));
           }
         }
