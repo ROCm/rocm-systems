@@ -7,6 +7,22 @@
 #include "math/unary_test.h"
 #include "rj_arith/detail/rj_arith_math.h"
 
+TEST(RdnaSqrtF32, ExplicitStatusRequiresStorageForNonemptyExec) {
+  constexpr uint64_t flags = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+  constexpr uint64_t no_rows = RJ_ARITH_DPP16 | (uint64_t{0xe4} << RJ_ARITH_DPP_CTRL_SHIFT);
+  auto check = [&](auto sqrt) {
+    EXPECT_EQ(sqrt(flags, 1, 0, nullptr, nullptr, nullptr), RJ_ARITH_ERROR_INVALID_FLAGS);
+    EXPECT_EQ(sqrt(flags, 1, no_rows, nullptr, nullptr, nullptr), RJ_ARITH_ERROR_INVALID_FLAGS);
+    EXPECT_EQ(sqrt(flags, 0, 0, nullptr, nullptr, nullptr), RJ_ARITH_SUCCESS);
+  };
+  check(rj_arith_v_sqrt_f32_w32);
+  check(rj_arith_v_sqrt_f32_w32_gfx10);
+  check(rj_arith_v_sqrt_f32_w32_gfx12);
+  check(rj_arith_v_sqrt_f32_w64);
+  check(rj_arith_v_sqrt_f32_w64_gfx10);
+  check(rj_arith_v_sqrt_f32_w64_gfx12);
+}
+
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathSqrtF32W32Gfx11, Arithmetic) {
   rocjitsu::arith::test::check_unary<32, false, false>(rj_arith_v_sqrt_f32_w32, 4);

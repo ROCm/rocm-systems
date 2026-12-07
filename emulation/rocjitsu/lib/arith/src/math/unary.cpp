@@ -643,6 +643,9 @@ int rj_arith_v_sqrt_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruc
                             uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts) {
   flags = rocjitsu::arith::resolve_compatibility(
       flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS);
+  if (exec_mask && !trapsts && rocjitsu::arith::reports_fp_status(flags)) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -655,6 +658,9 @@ int rj_arith_v_sqrt_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t i
   flags = rocjitsu::arith::resolve_compatibility(
       flags, trapsts ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
                      : RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+  if (exec_mask && !trapsts && rocjitsu::arith::reports_fp_status(flags)) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
   // Native SDWA applies encoded output controls after the fixed-rounding SQRT core.
   const bool suppressed = (instruction_flags & RJ_ARITH_ALU_SDWA) &&
                           (instruction_flags & (RJ_ARITH_ALU_OMOD_MASK | RJ_ARITH_ALU_CLAMP));
@@ -674,6 +680,9 @@ int rj_arith_v_sqrt_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t i
                                   uint32_t *excp_flag_user) {
   flags = rocjitsu::arith::resolve_compatibility(
       flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS);
+  if (exec_mask && !excp_flag_user && rocjitsu::arith::reports_fp_status(flags)) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -984,6 +993,9 @@ int rj_arith_v_sqrt_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruc
                             uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts) {
   flags = rocjitsu::arith::resolve_compatibility(
       flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS);
+  if (exec_mask && !trapsts && rocjitsu::arith::reports_fp_status(flags)) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -996,6 +1008,9 @@ int rj_arith_v_sqrt_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t i
   flags = rocjitsu::arith::resolve_compatibility(
       flags, trapsts ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
                      : RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+  if (exec_mask && !trapsts && rocjitsu::arith::reports_fp_status(flags)) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
   // Native SDWA applies encoded output controls after the fixed-rounding SQRT core.
   const bool suppressed = (instruction_flags & RJ_ARITH_ALU_SDWA) &&
                           (instruction_flags & (RJ_ARITH_ALU_OMOD_MASK | RJ_ARITH_ALU_CLAMP));
@@ -1015,6 +1030,9 @@ int rj_arith_v_sqrt_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t i
                                   uint32_t *excp_flag_user) {
   flags = rocjitsu::arith::resolve_compatibility(
       flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS);
+  if (exec_mask && !excp_flag_user && rocjitsu::arith::reports_fp_status(flags)) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
