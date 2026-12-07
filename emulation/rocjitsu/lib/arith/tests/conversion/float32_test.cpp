@@ -26,7 +26,8 @@ enum class Conversion32 {
 // Check FP32/integer conversion results, modifiers, and aliasing for the supplied entry point.
 // Exact is false for entry points that stay loose-only until their captures are reviewed.
 template <int Lanes, bool Gfx12, bool Exact = true, typename Call>
-void check_float32(Call call, Conversion32 operation, bool reports = false) {
+void check_float32(Call call, Conversion32 operation, bool reports = false,
+                   bool status_free = false) {
   int op = int(operation);
   auto input = conversion_inputs<Lanes>(32);
   if (op < 2) {
@@ -81,7 +82,7 @@ void check_float32(Call call, Conversion32 operation, bool reports = false) {
       modifiers, Exact,
       (reports ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0) | RJ_ARITH_FP_IEEE_MODE |
           RJ_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
-      /*separately_tested_modifiers=*/0, /*status_free=*/false, reports);
+      /*separately_tested_modifiers=*/0, status_free, reports);
 }
 
 } // namespace
@@ -430,19 +431,23 @@ TEST(ConversionCvtU32F32W64Gfx10, Arithmetic) {
 }
 
 TEST(ConversionCvtFloorI32F32W32Gfx10, Arithmetic) {
-  check_float32<32, false, false>(rj_arith_v_cvt_floor_i32_f32_w32_gfx10, Conversion32::Floor);
+  check_float32<32, false>(rj_arith_v_cvt_floor_i32_f32_w32_gfx10, Conversion32::Floor,
+                           /*reports=*/false, /*status_free=*/true);
 }
 
 TEST(ConversionCvtFloorI32F32W64Gfx10, Arithmetic) {
-  check_float32<64, false, false>(rj_arith_v_cvt_floor_i32_f32_w64_gfx10, Conversion32::Floor);
+  check_float32<64, false>(rj_arith_v_cvt_floor_i32_f32_w64_gfx10, Conversion32::Floor,
+                           /*reports=*/false, /*status_free=*/true);
 }
 
 TEST(ConversionCvtNearestI32F32W32Gfx10, Arithmetic) {
-  check_float32<32, false, false>(rj_arith_v_cvt_nearest_i32_f32_w32_gfx10, Conversion32::Nearest);
+  check_float32<32, false>(rj_arith_v_cvt_nearest_i32_f32_w32_gfx10, Conversion32::Nearest,
+                           /*reports=*/false, /*status_free=*/true);
 }
 
 TEST(ConversionCvtNearestI32F32W64Gfx10, Arithmetic) {
-  check_float32<64, false, false>(rj_arith_v_cvt_nearest_i32_f32_w64_gfx10, Conversion32::Nearest);
+  check_float32<64, false>(rj_arith_v_cvt_nearest_i32_f32_w64_gfx10, Conversion32::Nearest,
+                           /*reports=*/false, /*status_free=*/true);
 }
 
 // gfx1100 (W7900, mkm2) lanes: hw1100-noieee (2026-09-25, MODE.IEEE clear) for 0x1f0/0x100 and

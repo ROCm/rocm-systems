@@ -811,35 +811,31 @@ int rj_arith_v_cvt_u32_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_
 int rj_arith_v_cvt_floor_i32_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask,
                                            uint64_t instruction_flags, uint32_t *const *d,
                                            const uint32_t *const *a) {
-  if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/false)) {
-    return error;
-  }
-  return rj_arith_v_cvt_floor_i32_f32_w32(flags, exec_mask, instruction_flags, d, a);
+  // FLR and RPI leave every guest exception bit unchanged.
+  return rj_arith_v_cvt_floor_i32_f32_w32(rocjitsu::arith::without_fp_status(flags), exec_mask,
+                                          instruction_flags, d, a);
 }
 
 int rj_arith_v_cvt_floor_i32_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask,
                                            uint64_t instruction_flags, uint32_t *const *d,
                                            const uint32_t *const *a) {
-  if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/false)) {
-    return error;
-  }
-  return rj_arith_v_cvt_floor_i32_f32_w64(flags, exec_mask, instruction_flags, d, a);
+  // FLR and RPI leave every guest exception bit unchanged.
+  return rj_arith_v_cvt_floor_i32_f32_w64(rocjitsu::arith::without_fp_status(flags), exec_mask,
+                                          instruction_flags, d, a);
 }
 
 int rj_arith_v_cvt_nearest_i32_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *const *d,
                                              const uint32_t *const *a) {
-  if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/false)) {
-    return error;
-  }
-  return rj_arith_v_cvt_nearest_i32_f32_w32(flags, exec_mask, instruction_flags, d, a);
+  // FLR and RPI leave every guest exception bit unchanged.
+  return rj_arith_v_cvt_nearest_i32_f32_w32(rocjitsu::arith::without_fp_status(flags), exec_mask,
+                                            instruction_flags, d, a);
 }
 
 int rj_arith_v_cvt_nearest_i32_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *const *d,
                                              const uint32_t *const *a) {
-  if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/false)) {
-    return error;
-  }
-  return rj_arith_v_cvt_nearest_i32_f32_w64(flags, exec_mask, instruction_flags, d, a);
+  // FLR and RPI leave every guest exception bit unchanged.
+  return rj_arith_v_cvt_nearest_i32_f32_w64(rocjitsu::arith::without_fp_status(flags), exec_mask,
+                                            instruction_flags, d, a);
 }

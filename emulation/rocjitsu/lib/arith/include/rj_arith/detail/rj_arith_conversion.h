@@ -1596,6 +1596,7 @@ int rj_arith_v_cvt_u32_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_
 int rj_arith_v_cvt_u32_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                      uint32_t *const *d, const uint32_t *const *a,
                                      uint32_t *trapsts);
+// Fixed-rounding FLR/RPI conversions support strict-with-status and leave all sticky bits intact.
 int rj_arith_v_cvt_floor_i32_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask,
                                            uint64_t instruction_flags, uint32_t *const *d,
                                            const uint32_t *const *a);
