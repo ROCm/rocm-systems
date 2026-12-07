@@ -132,6 +132,14 @@ TEST(GetRocmPathTest, AcceptsANullSearchString) {
 }
 
 // Calls from several threads at once; ThreadSanitizer checks how they share state.
+// rdc_config_get() left total_settings as the caller had it when the call failed.
+TEST(ConfigGetTest, ReportsNoSettingWhenItFails) {
+  rdc_config_setting_list_t settings;
+  memset(&settings, 0xA5, sizeof(settings));
+  EXPECT_EQ(rdc_config_get(nullptr, 1, &settings), RDC_ST_INVALID_HANDLER);
+  EXPECT_EQ(settings.total_settings, 0u);
+}
+
 TEST(GetRocmPathTest, ConcurrentCallsAgree) {
   ASSERT_EQ(setenv("ROCM_PATH", "/concurrent/rocm", 1), 0);
   constexpr int kThreads = 8;

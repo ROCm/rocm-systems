@@ -451,7 +451,12 @@ rdc_status_t rdc_config_set(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
 
 rdc_status_t rdc_config_get(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
                             rdc_config_setting_list_t* settings) {
-  if (!p_rdc_handle || settings == nullptr) {
+  if (settings == nullptr) {
+    return RDC_ST_INVALID_HANDLER;
+  }
+  // A call that fails reports no setting. total_settings was left as the caller had it.
+  settings->total_settings = 0;
+  if (!p_rdc_handle) {
     return RDC_ST_INVALID_HANDLER;
   }
 

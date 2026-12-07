@@ -99,6 +99,9 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 - RDC checks GPU policy conditions every 500 ms, as intended. It checked them every 0.5 ms, which read every GPU in a policy group thousands of times per second and kept `rdcd` busy on a CPU core.
 
+- **RDC drops the configuration settings of a destroyed GPU group**. `rdc_config_get()` and `rdc_config_clear()` return `RDC_ST_GROUP_NOT_FOUND` for such a group. `rdc_config_get()` reported its settings as set, and `rdc_config_clear()` failed and kept them.
+  - `rdc_config_get()` sets `total_settings` to 0 when it fails. It left the caller's value.
+
 - Deleting a GPU group stops its policies. RDC kept checking the policies of a deleted group on whatever GPUs an uninitialized group record held, and with the GPU reset action could reset those GPUs.
 
 - Setting or deleting policies while RDC checks them, and registering for policy notifications with `rdcd`, are now thread-safe.
