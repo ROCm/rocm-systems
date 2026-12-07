@@ -18,9 +18,11 @@
 #include "ResourceGuards.hpp"
 #include "SymmetricMemPrereq.hpp"
 #include "TestChecks.hpp"
+#include "algorithms/gin/gin_all_reduce_policy.h"
 #include "comm.h"
 #include "gin/gin_anvil_reach.h"
 #include "graph/topo.h"
+#include "rccl_common.h"
 
 #include "nccl_device.h"
 // GIN-only backend header; the macro is pinned by test/CMakeLists.txt (see there).
@@ -45,6 +47,7 @@
 #include <cstring>
 #include <hip/hip_runtime.h>
 #include <ios>
+#include <numeric>
 #include <string>
 #include <thread>
 #include <vector>
@@ -391,6 +394,26 @@ std::string fabricPodMissingReason(ncclComm_t comm) {
       return "fabric pod requires cross-NIC GIN on every rank (NCCL_CROSS_NIC=0 makes it rail-connected)";
   }
   return "";
+}
+
+std::string sdmaGinAllReduceEnvSkipReason() {
+  if (requestedGinType() != NCCL_NET_DEVICE_GIN_ANVIL_SDMA)
+    return "GIN-SDMA AllReduce requires NCCL_GIN_TYPE=" +
+           std::to_string(NCCL_NET_DEVICE_GIN_ANVIL_SDMA);
+  if (const char* e = std::getenv("NCCL_GIN_ALLREDUCE_ENABLE"); e && std::strcmp(e, "0") == 0)
+    return "GIN-SDMA AllReduce disabled (NCCL_GIN_ALLREDUCE_ENABLE=0)";
+  if (std::getenv("NCCL_ALGO"))
+    return "NCCL_ALGO bypasses the GIN-SDMA AllReduce selection";
+  return "";
+}
+
+// Comm-side subset of ginAllReduceBaseEligible in gin_all_reduce_sdma.cu. The arch gate is the
+// library's, not the test's: RCCL only routes AllReduce to the GIN-SDMA kernels on gfx950, so other
+// archs (e.g. the MI450/MI455 runners) skip here. Widen this together with the library gate.
+std::string sdmaGinAllReduceCommSkipReason(ncclComm_t comm) {
+  if (comm->archName == nullptr || std::strstr(comm->archName, "gfx950") == nullptr)
+    return "GIN-SDMA AllReduce is gfx950-only (ginAllReduceBaseEligible)";
+  return sdmaInternalA2ACommSkipReason(comm);
 }
 
 // Initialized reqs with ginConnectionType=FULL; default for all tests here.
@@ -5558,6 +5581,178 @@ TEST_F(GinMPIDeviceTests, Allgather_SdmaInternal) {
   }
 }
 #undef EXPECT_GIN_SDMA
+
+// 4 floats (16 bytes) times lcm(1..kGinAllReduceMaxRanks), so every rank count the GIN-SDMA
+// AllReduce accepts gets a whole, 16-byte aligned slice.
+constexpr size_t ginArTwoShotQuantum() {
+  size_t l = 1;
+  for (size_t n = 2; n <= static_cast<size_t>(kGinAllReduceMaxRanks); n++) l = std::lcm(l, n);
+  return 4 * l;
+}
+// The smallest such count at or above the GIN two-shot floor.
+constexpr size_t kGinArTwoShotCount =
+    (kGinAllReduceGinTwoShotMinBytes / sizeof(float) + ginArTwoShotQuantum() - 1) / ginArTwoShotQuantum() *
+    ginArTwoShotQuantum();
+static_assert(kGinArTwoShotCount * sizeof(float) >= kGinAllReduceGinTwoShotMinBytes,
+              "count must reach the GIN two-shot floor");
+
+// Small integers, so every sum is exact; differs per run, rank and index.
+float ginArTwoShotFill(int run, int rank, size_t i) {
+  return run == 0 ? static_cast<float>((rank + 1) * 7 + static_cast<int>(i % 65521))
+                  : static_cast<float>((rank + 1) * 11 + static_cast<int>((i * 3 + 1) % 65519));
+}
+
+// Called by members of `comm` only. Every failure is voted on `mpiComm` before an early return, so one
+// rank's failure cannot leave its peers in a window registration, the kernel or the next vote. Checks are
+// plain gtest EXPECTs; the caller votes on MPI_COMM_WORLD afterwards.
+void runGinSdmaTwoShotAllReduce(ncclComm_t comm, hipStream_t stream, MPI_Comm mpiComm) {
+  auto anyFailed = [&](bool localOk) { return !MPIHelpers::allRanksTrue(localOk, mpiComm); };
+
+  int rank = -1, nRanks = -1;
+  const bool idOk =
+      ncclCommUserRank(comm, &rank) == ncclSuccess && ncclCommCount(comm, &nRanks) == ncclSuccess;
+  EXPECT_TRUE(idOk) << "ncclCommUserRank or ncclCommCount failed";
+  if (anyFailed(idOk)) return;
+  SCOPED_TRACE(::testing::Message() << "nRanks=" << nRanks);
+  const size_t count = kGinArTwoShotCount;
+  const size_t bytes = count * sizeof(float);
+
+  // Each guard follows its acquisition, so a later failure still releases what came before it.
+  // Cleanup failures are test failures too.
+  void* dSend = nullptr;
+  const ncclResult_t sendAlloc = ncclMemAlloc(&dSend, bytes);
+  EXPECT_EQ(ncclSuccess, sendAlloc);
+  if (sendAlloc != ncclSuccess) dSend = nullptr;
+  auto sendMemCleanup = makeScopeGuard([&]() {
+    if (dSend) EXPECT_EQ(ncclSuccess, ncclMemFree(dSend));
+  });
+  void* dRecv = nullptr;
+  const ncclResult_t recvAlloc = ncclMemAlloc(&dRecv, bytes);
+  EXPECT_EQ(ncclSuccess, recvAlloc);
+  if (recvAlloc != ncclSuccess) dRecv = nullptr;
+  auto recvMemCleanup = makeScopeGuard([&]() {
+    if (dRecv) EXPECT_EQ(ncclSuccess, ncclMemFree(dRecv));
+  });
+  if (anyFailed(dSend != nullptr && dRecv != nullptr)) return;
+
+  // Registration is collective, so vote after each one before the next.
+  ncclWindow_t sendWin = nullptr;
+  const ncclResult_t sendReg = ncclCommWindowRegister(comm, dSend, bytes, &sendWin, NCCL_WIN_COLL_SYMMETRIC);
+  EXPECT_EQ(ncclSuccess, sendReg);
+  if (sendReg != ncclSuccess) sendWin = nullptr;
+  auto sendWinCleanup = makeScopeGuard([&]() {
+    if (sendWin) EXPECT_EQ(ncclSuccess, ncclCommWindowDeregister(comm, sendWin));
+  });
+  if (anyFailed(sendReg == ncclSuccess)) return;
+  ncclWindow_t recvWin = nullptr;
+  const ncclResult_t recvReg = ncclCommWindowRegister(comm, dRecv, bytes, &recvWin, NCCL_WIN_COLL_SYMMETRIC);
+  EXPECT_EQ(ncclSuccess, recvReg);
+  if (recvReg != ncclSuccess) recvWin = nullptr;
+  auto recvWinCleanup = makeScopeGuard([&]() {
+    if (recvWin) EXPECT_EQ(ncclSuccess, ncclCommWindowDeregister(comm, recvWin));
+  });
+  if (anyFailed(recvReg == ncclSuccess)) return;
+
+  int algo = -1, protocol = -1, maxChannels = -1;
+  const ncclResult_t infoRes = rcclGetCollImplInfo(comm, ncclFuncAllReduce, count, ncclFloat32, ncclSum, dSend,
+                                                   dRecv, /*graphCapturing=*/0, &algo, &protocol, &maxChannels);
+  EXPECT_EQ(ncclSuccess, infoRes);
+  const char* algoName = nullptr;
+  if (infoRes == ncclSuccess) EXPECT_EQ(ncclSuccess, rcclGetAlgoName(algo, &algoName));
+  EXPECT_EQ(static_cast<int>(RCCL_GIN_SDMA), algo) << "selected " << (algoName ? algoName : "?");
+  if (anyFailed(infoRes == ncclSuccess && algo == static_cast<int>(RCCL_GIN_SDMA))) return;
+
+  std::vector<float> host(count);
+  for (int run = 0; run < 2; run++) {
+    SCOPED_TRACE(::testing::Message() << "run=" << run);
+    for (size_t i = 0; i < count; i++) host[i] = ginArTwoShotFill(run, rank, i);
+    // All-ones bits are NaN, so an unwritten element never matches.
+    const bool seeded = hipMemcpy(dSend, host.data(), bytes, hipMemcpyHostToDevice) == hipSuccess &&
+                        hipMemset(dRecv, 0xFF, bytes) == hipSuccess;
+    EXPECT_TRUE(seeded) << "seeding the send or recv buffer failed";
+    // The vote also orders every rank's seeding before any launch.
+    if (anyFailed(seeded)) return;
+
+    const ncclResult_t launched = ncclAllReduce(dSend, dRecv, count, ncclFloat32, ncclSum, comm, stream);
+    EXPECT_EQ(ncclSuccess, launched);
+    // No peer barrier before the readback: a put that lands after the kernel returns shows as NaN.
+    const hipError_t drain =
+        launched == ncclSuccess ? syncStreamWithinTimeout(stream, /*seconds=*/120) : hipSuccess;
+    EXPECT_EQ(hipSuccess, drain) << (drain == hipErrorNotReady ? "AllReduce did not finish within 120 s"
+                                                               : hipGetErrorString(drain));
+    // A kernel still running on any rank can write into every peer's windows, so all ranks leak their
+    // buffers and windows instead of freeing them under it.
+    if (anyFailed(drain != hipErrorNotReady)) {
+      recvWinCleanup.dismiss();
+      sendWinCleanup.dismiss();
+      recvMemCleanup.dismiss();
+      sendMemCleanup.dismiss();
+      return;
+    }
+    if (anyFailed(launched == ncclSuccess && drain == hipSuccess)) return;
+
+    const bool readOk = hipMemcpy(host.data(), dRecv, bytes, hipMemcpyDeviceToHost) == hipSuccess;
+    EXPECT_TRUE(readOk) << "reading back the recv buffer failed";
+    if (anyFailed(readOk)) return;
+    size_t mismatches = 0, firstBad = 0;
+    float firstExpected = 0.0f;
+    for (size_t i = 0; i < count; i++) {
+      float expected = 0.0f;
+      for (int r = 0; r < nRanks; r++) expected += ginArTwoShotFill(run, r, i);
+      if (host[i] != expected && mismatches++ == 0) {
+        firstBad = i;
+        firstExpected = expected;
+      }
+    }
+    EXPECT_EQ(size_t{0}, mismatches) << "rank " << rank << ": first mismatch at " << firstBad
+                                     << " expected " << firstExpected << " got " << host[firstBad];
+  }
+}
+
+// ncclAllReduce takes ginAllReduceTwoShotKernel at >= 256 MiB on gfx950 with
+// Anvil SDMA. The 3-rank sub-comm reaches the odd-rank final add of the
+// reduce-scatter double buffer; two runs with different data catch stale signals.
+TEST_F(GinMPIDeviceTests, AllReduce_SdmaGinTwoShot) {
+  if (auto reason = ginProxyTestSkipReason(); !reason.empty())
+    GTEST_SKIP() << reason;
+  if (auto reason = sdmaGinAllReduceEnvSkipReason(); !reason.empty())
+    GTEST_SKIP() << reason;
+  if (!validateTestPrerequisites(/*min_processes=*/3, /*max_processes=*/8))
+    GTEST_SKIP() << "Requires 3-8 ranks";
+
+  ASSERT_EQ(ncclSuccess, createTestCommunicator());
+  SKIP_IF_GIN_UNSUPPORTED();
+  ncclComm_t  comm   = getActiveCommunicator();
+  hipStream_t stream = getActiveStream();
+
+  std::string reason = sdmaGinAllReduceCommSkipReason(comm);
+  int anySkip = reason.empty() ? 0 : 1;
+  MPI_Allreduce(MPI_IN_PLACE, &anySkip, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
+  if (anySkip) GTEST_SKIP() << (reason.empty() ? "a peer rank is not eligible" : reason);
+
+  const int rank = getTestMpiRank();
+
+  runGinSdmaTwoShotAllReduce(comm, stream, MPI_COMM_WORLD);
+  ASSERT_MPI_TRUE(!::testing::Test::HasFailure());
+
+  for (int subSize : {3, 2}) {
+    SCOPED_TRACE(::testing::Message() << "subComm=" << subSize);
+    const bool member = rank < subSize;
+    ncclComm_t sub = nullptr;
+    ASSERT_MPI_EQ(ncclSuccess,
+        ncclCommSplit(comm, member ? 0 : NCCL_SPLIT_NOCOLOR, rank, &sub, nullptr));
+    MPI_Comm subMpi = MPI_COMM_NULL;
+    MPI_Comm_split(MPI_COMM_WORLD, member ? 0 : MPI_UNDEFINED, rank, &subMpi);
+    if (member) {
+      EXPECT_NE(nullptr, sub);
+      // The helper votes on subMpi, so every member must enter it or none.
+      if (MPIHelpers::allRanksTrue(sub != nullptr, subMpi)) runGinSdmaTwoShotAllReduce(sub, stream, subMpi);
+    }
+    if (sub) EXPECT_EQ(ncclSuccess, ncclCommDestroy(sub));
+    if (subMpi != MPI_COMM_NULL) MPI_Comm_free(&subMpi);
+    ASSERT_MPI_TRUE(!::testing::Test::HasFailure());
+  }
+}
 
 // Producer: one block per GIN context. Block b uses ginContext=b, puts into
 // its own slot, and signals signal[b] in that context.
