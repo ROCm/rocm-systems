@@ -8851,8 +8851,8 @@ TEST(ArithBridgeTest, MixedFmaGuestControlsAndReportingPolicy) {
   }
 }
 
-// Legacy classifiers use EXEC; DPP row masks only suppress destination writes.
-TEST(ArithBridgeTest, CompatibilityUnaryStatusIncludesDppSuppressedLanes) {
+// RCP_IFLAG retains its inherited EXEC policy. SQRT excludes row-masked lanes.
+TEST(ArithBridgeTest, CompatibilityUnaryStatusFollowsInstructionDppPolicy) {
   for (bool sqrt : {false, true}) {
     for (bool status_only : {false, true}) {
       for (const char *policy : {"compatibility", "loose"}) {
@@ -8880,10 +8880,174 @@ TEST(ArithBridgeTest, CompatibilityUnaryStatusIncludesDppSuppressedLanes) {
         ASSERT_FALSE(fixture.wave->instruction_execution_failed());
         const bool report = (fixture.cu->arithmetic_flags() & RJ_ARITH_SEMANTICS_MASK) ==
                             RJ_ARITH_SEMANTICS_COMPATIBILITY;
-        EXPECT_EQ(fixture.wave->trapsts(), report ? (sqrt ? 1U : 64U) : 0U);
+        EXPECT_EQ(fixture.wave->trapsts(), report && !sqrt ? 64U : 0U);
         EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 1, 0), 0x3c003c00U);
         EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 1, 16),
                   status_only ? 0x3c003c00U : 0x3f800000U);
+      }
+    }
+  }
+}
+
+// Real decoder entry points. D and A alias and lane 3 lies outside the DPP16
+// destination bank. It can still supply lane 4, depending on incoming EXEC and FI.
+TEST(ArithBridgeTest, SqrtDppUsesRoutedSourceAndQualifyingDestination) {
+  using Family = rocjitsu::IsaFamily;
+  struct Target {
+    Family arch;
+    uint16_t vop1;
+    uint16_t vop3; // Zero when VOP3-DPP is unavailable.
+  };
+  const Target targets[] = {
+      {Family::Rdna1, rdna1::kVSqrtF32Vop1, 0},
+      {Family::Rdna2, rdna2::kVSqrtF32Vop1, 0},
+      {Family::Rdna3, rdna3::kVSqrtF32Vop1, rdna3::kVSqrtF32Vop3},
+      {Family::Rdna3_5, rdna3_5::kVSqrtF32Vop1, rdna3_5::kVSqrtF32Vop3},
+      {Family::Rdna4, rdna4::kVSqrtF32Vop1, rdna4::kVSqrtF32Vop3},
+  };
+  constexpr uint32_t snan = 0x7f800001, quieted = 0x7fc00001;
+  constexpr uint32_t nine = 0x41100000, three = 0x40400000;
+  struct Case {
+    const char *name;
+    uint32_t ctrl = 0xe4; // Identity quad permutation.
+    bool dpp8 = false;
+    bool source_active = true;
+    bool fi = false;
+    bool bc = false;
+    bool alias_chain = false;
+    bool suppressed = false;
+    bool negate = false; // DPP16 NEG and, on VOP3, primary NEG as well.
+    uint32_t lane3 = snan;
+    uint32_t lane4 = nine;
+    uint32_t result4 = three;
+    uint32_t causes = 0;
+  };
+  const Case cases[] = {
+      {.name = "excluded sNaN and sqrt(9) raises INEXACT", .causes = RJ_ARITH_EXCEPTION_INEXACT},
+      {.name = "excluded nine does not raise INEXACT",
+       .lane3 = nine,
+       .lane4 = 0x40800000,
+       .result4 = 0x40000000},
+      {.name = "active source in excluded bank",
+       .ctrl = amdgpu::dpp::ROW_SHR1,
+       .lane3 = nine,
+       .lane4 = snan,
+       .causes = RJ_ARITH_EXCEPTION_INEXACT},
+      {.name = "aliased source is read before lane 4 writes",
+       .ctrl = amdgpu::dpp::ROW_SHR1,
+       .alias_chain = true,
+       .lane3 = 0x40800000,
+       .result4 = 0x40000000,
+       .causes = RJ_ARITH_EXCEPTION_INEXACT},
+      {.name = "FI reads inactive signaling source",
+       .ctrl = amdgpu::dpp::ROW_SHR1,
+       .source_active = false,
+       .fi = true,
+       .result4 = quieted,
+       .causes = 1},
+      {.name = "inactive source with BC clear",
+       .ctrl = amdgpu::dpp::ROW_SHR1,
+       .source_active = false,
+       .suppressed = true},
+      {.name = "inactive source with BC set",
+       .ctrl = amdgpu::dpp::ROW_SHR1,
+       .source_active = false,
+       .bc = true,
+       .result4 = 0},
+      {.name = "NEG applied once to BC-injected zero",
+       .ctrl = amdgpu::dpp::ROW_SHR1,
+       .source_active = false,
+       .bc = true,
+       .negate = true,
+       .result4 = 0x80000000},
+      {.name = "NEG applied once to a routed positive source",
+       .ctrl = amdgpu::dpp::ROW_SHR1,
+       .negate = true,
+       .lane3 = 0x3f800000,
+       .result4 = 0xffc00000,
+       .causes = RJ_ARITH_EXCEPTION_INVALID},
+      {.name = "DPP8 FI reads inactive signaling source",
+       .dpp8 = true,
+       .source_active = false,
+       .fi = true,
+       .result4 = quieted,
+       .causes = 1},
+      {.name = "DPP8 FI clear supplies zero", .dpp8 = true, .source_active = false, .result4 = 0},
+  };
+  for (const auto &target : targets) {
+    for (bool vop3 : {false, true}) {
+      if (vop3 && !target.vop3) {
+        continue;
+      }
+      for (uint32_t width : {32U, 64U}) {
+        const unsigned row = width - 16; // The upper wave half participates for W64.
+        for (auto policy : {ArithmeticSemantics::BitExactStrictWithFpStatus,
+                            ArithmeticSemantics::Compatibility}) {
+          BridgeFixture f(target.arch, width, ArithmeticPolicy{policy});
+          ASSERT_FALSE(::testing::Test::HasFatalFailure());
+          for (const auto &sample : cases) {
+            SCOPED_TRACE(::testing::Message() << int(target.arch) << '/' << width << '/' << vop3
+                                              << '/' << int(policy) << '/' << sample.name);
+            constexpr uint32_t canary = 0xdeadbeef, seed = 0x12;
+            const uint64_t lane3 = 1ULL << (row + 3), lane4 = lane3 << 1, lane5 = lane4 << 1;
+            const uint64_t exec =
+                lane4 | (sample.source_active ? lane3 : 0) | (sample.alias_chain ? lane5 : 0);
+            // Write the MODE observed for the native 0xf0 probe.
+            f.wave->set_mode_raw(target.arch == Family::Rdna4 ? 0xf0 : 0x2f0);
+            f.wave->set_exec(exec);
+            // This fixture invokes the decoded instruction below the issue loop.
+            f.wave->clear_pending_alu_causes();
+            f.wave->set_trapsts(seed);
+            for (unsigned lane = 0; lane < width; ++lane) {
+              f.cu->write_vgpr(f.base(), lane,
+                               lane == row + 3   ? sample.lane3
+                               : lane == row + 4 ? sample.lane4
+                                                 : canary);
+            }
+            const uint16_t selector =
+                sample.dpp8 ? (sample.fi ? amdgpu::SRC_DPP8_FI_1 : amdgpu::SRC_DPP8_FI_0)
+                            : amdgpu::SRC_DPP;
+            // DPP8 lane 4 reads lane 3. DPP16 enables only bank 1 in each row.
+            const uint32_t extension = sample.dpp8
+                                           ? (3u << (8 + 3 * 4))
+                                           : (0xf2u << 24) | (uint32_t(sample.negate) << 20) |
+                                                 (uint32_t(sample.bc) << 19) |
+                                                 (uint32_t(sample.fi) << 18) | (sample.ctrl << 8);
+            std::array<uint32_t, 3> words{};
+            if (vop3) {
+              auto base = rdna4::build_vop3(
+                  target.vop3, {.vdst = 0, .src0 = selector, .neg = uint8_t(sample.negate)});
+              words = {base[0], base[1], extension};
+            } else {
+              words = {rdna4::build_vop1(target.vop1, {.src0 = selector, .vdst = 0})[0], extension,
+                       0};
+            }
+            auto inst = f.decoder->decode_window(words);
+            ASSERT_TRUE(inst.succeeded());
+            f.recorder->writes.clear();
+            ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded());
+            const uint64_t expected_writes =
+                (sample.suppressed ? 0 : lane4) | (sample.alias_chain ? lane5 : 0);
+            uint64_t written = 0;
+            for (const auto &write : f.recorder->writes) {
+              EXPECT_EQ(write.reg, f.base());
+              EXPECT_EQ(write.bytes, 0xf);
+              written |= write.lanes;
+            }
+            EXPECT_EQ(written, expected_writes);
+            for (unsigned lane = 0; lane < width; ++lane) {
+              const uint32_t expected = lane == row + 3 ? sample.lane3
+                                        : lane == row + 4
+                                            ? (sample.suppressed ? sample.lane4 : sample.result4)
+                                        : lane == row + 5 && sample.alias_chain ? three
+                                                                                : canary;
+              EXPECT_EQ(f.cu->read_vgpr(f.base(), lane), expected) << lane;
+            }
+            EXPECT_EQ(f.wave->exec(), exec);
+            EXPECT_EQ(f.wave->trapsts(), seed | sample.causes);
+            EXPECT_EQ(f.wave->pending_alu_causes(), sample.causes);
+          }
+        }
       }
     }
   }

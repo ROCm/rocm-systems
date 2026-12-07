@@ -366,8 +366,47 @@ inline void execute_float_conversion(Wavefront &wave, FloatUnary32Function wave3
   }
 }
 
-// Execute with guest FP modes and routed operands. Compatibility preserves the
-// legacy RCP_IFLAG/SQRT status from all EXEC lanes, including suppressed writes.
+// RDNA SQRT passes the original EXEC and the encoded route to rj-arith.
+// Register observation and writeback use the physical source and destination masks.
+template <typename Inst>
+inline void execute_dpp_sqrt_f32(const Inst &inst, Wavefront &wave, FloatUnary32Function wave32,
+                                 FloatUnary64Function wave64, const Operand &destination,
+                                 const Operand &source, bool pre_gfx12) {
+  const uint64_t exec = wave.exec();
+  if (!exec) {
+    return;
+  }
+  const auto route = decode_native_dpp(inst, wave);
+  uint64_t modifiers = route.descriptor;
+  if constexpr (requires { inst.inst_.omod; }) {
+    modifiers |= ((inst.inst_.abs & 1) ? RJ_ARITH_ALU_ABS_A : 0u) |
+                 ((inst.inst_.neg & 1) ? RJ_ARITH_ALU_NEG_A : 0u) |
+                 (uint64_t{inst.inst_.omod} * RJ_ARITH_ALU_OMOD_2) |
+                 (inst.inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u);
+  } else {
+    modifiers |= ((inst.dpp_modifiers_.absolute & 1) ? RJ_ARITH_ALU_ABS_A : 0u) |
+                 ((inst.dpp_modifiers_.negate & 1) ? RJ_ARITH_ALU_NEG_A : 0u);
+  }
+  const uint64_t flags =
+      float32_flags(wave, wave.cu().arithmetic_flags(), pre_gfx12) & ~RJ_ARITH_FP_ROUND_MASK;
+  RegisterAccess registers(wave);
+  VectorInput32 a(registers, wave, source, route.source_mask);
+  const uint64_t stores = route.write_mask & wave.vgpr_write_mask();
+  uint32_t causes = 0;
+  const bool success = write_vector32_result(
+      wave, registers, destination, stores,
+      [&](uint32_t *const *d, uint64_t) {
+        return wave.wf_size() == 32 ? wave32(flags, uint32_t(exec), modifiers, d, &a.data, &causes)
+                                    : wave64(flags, exec, modifiers, d, &a.data, &causes);
+      },
+      /*allow_direct=*/stores == route.write_mask);
+  if (success) {
+    wave.set_trapsts(wave.trapsts() | causes);
+    wave.raise_alu_causes(causes);
+  }
+}
+
+// Compatibility preserves full-EXEC status for RCP_IFLAG and legacy CDNA SQRT.
 // Rejected calls commit neither results nor state.
 // Exponent extraction returns an integer and ignores guest arithmetic rounding.
 template <typename Write>

@@ -531,6 +531,8 @@ FLOAT_NAMES = (
 class RjArithBody(str):
     """An emitted body whose arithmetic and SIMD dispatch belong to rj-arith."""
 
+    native_dpp: str = ''
+
 
 def gen_pseudo_scalar(ctx: ExecuteContext) -> str | None:
     arch = ctx.arch_name
@@ -650,10 +652,10 @@ def gen_float_unary32_existing(ctx: ExecuteContext) -> str | None:
         'RNDNE',
         'FRACT',
     }
-    # These legacy classifiers run on EXEC even when DPP suppresses the destination.
+    rdna_sqrt = mnemonic == 'V_SQRT_F32' and arch.startswith('rdna')
     status_scope = (
         ', /*compatibility_all_exec=*/true'
-        if mnemonic in {'V_RCP_IFLAG_F32', 'V_SQRT_F32'}
+        if mnemonic in {'V_RCP_IFLAG_F32', 'V_SQRT_F32'} and not rdna_sqrt
         else ''
     )
     helper = 'execute_float_unary32'
@@ -670,7 +672,13 @@ def gen_float_unary32_existing(ctx: ExecuteContext) -> str | None:
         f'      wf.cu().arithmetic_flags(), {modifiers},',
         f'      {dst[0]}, {src[0]}, {str(older or arch in ("rdna3", "rdna3_5", "cdna3", "cdna4")).lower()}, /*guest_rounding=*/{str(guest_rounding).lower()}{status_scope});',
     ]
-    return '\n'.join(lines)
+    body = RjArithBody('\n'.join(lines))
+    if rdna_sqrt:
+        body.native_dpp = (
+            f'  amdgpu::arith::execute_dpp_sqrt_f32(*this, wf, {wave_api(api, 32)}, {wave64},\n'
+            f'      {dst[0]}, {src[0]}, {str(arch != "rdna4").lower()});\n'
+        )
+    return body
 
 
 def gen_float_unary32_rounding(ctx: ExecuteContext) -> str | None:

@@ -603,7 +603,15 @@ flushing (`FP_DENORM` `1` or `2`), or split `F16`/`F32` input-denormal flags in
 `bit_exact_strict` (falling back to Loose in `bit_exact_best_effort`). `bit_exact_strict_with_fp_status` returns
 `UNSUPPORTED_FP_STATUS` on the DOT2 and mixed FMA entry points.
 
-### RDNA3.5 decoded RCP_IFLAG/SQRT qualification
+### RDNA FP32 SQRT with DPP and RDNA3.5 RCP_IFLAG
+
+Decoded `V_SQRT_F32` passes the DPP8 or DPP16 descriptor and original EXEC to the
+Wave32 or Wave64 SQRT entry. In mode 3 and Compatibility with status storage, only
+eligible destinations contribute causes. A source in a disabled destination bank
+can still supply an enabled lane. For DPP16, an inactive source with FI=0 and BC=0
+preserves the old destination. With BC=1 it supplies +0 before source modifiers.
+Destination values, sticky flags and MODE were checked on gfx1010, gfx1036, gfx1100
+and gfx1201, including VOP3-DPP on gfx1100 and gfx1201.
 
 RDNA3.5 uses the gfx1100 numerical and status model for `V_SQRT_F32` under the family
 equivalence assumption. Native gfx115x status was not measured. `V_RCP_IFLAG_F32`

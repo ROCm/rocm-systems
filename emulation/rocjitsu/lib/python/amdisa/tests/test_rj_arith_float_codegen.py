@@ -92,12 +92,16 @@ def test_generated_float_methods_use_policy_and_no_legacy_fast_path(arch):
                 depth += (source[end] == '{') - (source[end] == '}')
                 end += 1
             body = source[match.end() : end - 1]
-            if 'arith::execute_float_unary32' not in body:
+            native_sqrt = 'arith::execute_dpp_sqrt_f32(' in body
+            if 'arith::execute_float_unary32' not in body and not native_sqrt:
                 continue
             assert 'RJ_SIMD' not in body, match[1]
             assert 'try_execute_' not in body, match[1]
             assert 'amdgpu::execute_v_' not in body, match[1]
-            assert 'arithmetic_flags()' in body, match[1]
+            if native_sqrt:
+                assert match[1] in ('VSqrtF32Vop1', 'VSqrtF32Vop3')
+            else:
+                assert 'arithmetic_flags()' in body, match[1]
             checked += 1
     assert checked == 60
 
@@ -1473,7 +1477,27 @@ def test_unary_status_scope_dispatch(arch, name):
         inst, derive_semantics(name, 'ENC_VOP1'), 'ENC_VOP1'
     )
     assert 'arith::execute_float_unary32' in body
-    assert ('/*compatibility_all_exec=*/true' in body) == (name != 'V_RCP_F32')
+    assert ('/*compatibility_all_exec=*/true' in body) == (name == 'V_RCP_IFLAG_F32')
+
+
+@pytest.mark.parametrize('arch', ['rdna1', 'rdna2', 'rdna3', 'rdna3_5', 'rdna4'])
+def test_generated_sqrt_f32_dpp_passes_encoded_route_to_arithmetic(arch):
+    generated = (
+        Path(__file__).resolve().parents[3]
+        / 'rocjitsu/src/rocjitsu/isa/arch/amdgpu/generated'
+        / arch
+    )
+    gfx10 = arch in ('rdna1', 'rdna2')
+    suffix = '_gfx10' if gfx10 else '_gfx12' if arch == 'rdna4' else ''
+    for encoding in (['vop1'] if gfx10 else ['vop1', 'vop3']):
+        source = (generated / f'{encoding}_exec.cpp').read_text()
+        method = f'VSqrtF32{encoding.capitalize()}::execute_modifier_impl'
+        body = source.split(method, 1)[1].split('\n}', 1)[0]
+        assert 'arith::execute_dpp_sqrt_f32(' in body
+        assert 'dpp::apply_dpp' not in body
+        assert 'compatibility_all_exec' not in body
+        for width in (32, 64):
+            assert f'rj_arith_v_sqrt_f32_w{width}{suffix},' in body
 
 
 @pytest.mark.parametrize('arch', ['rdna3', 'rdna4', 'cdna5'])
@@ -4529,11 +4553,13 @@ def test_older_native_f64_reuses_raw_host_model(arch):
 @pytest.mark.parametrize('vop3', [False, True])
 def test_older_root_architecture_routes(arch, name, vop3):
     body = gen_float_unary32(context(arch, name, ['dst'], ['src'], is_vop3=vop3))
-    suffix = '_gfx10' if arch in ('rdna1', 'rdna2') and name == 'V_SQRT_F32' else '_gfx942'
+    suffix = (
+        '_gfx10' if arch in ('rdna1', 'rdna2') and name == 'V_SQRT_F32' else '_gfx942'
+    )
     assert_routes_to(body, 'rj_arith_' + name.lower(), suffix)
     assert 'guest_rounding=*/false' in body
     assert ('compatibility_all_exec=*/true' in body) == (
-        name in {'V_RCP_IFLAG_F32', 'V_SQRT_F32'}
+        name == 'V_RCP_IFLAG_F32' or (name == 'V_SQRT_F32' and arch.startswith('cdna'))
     )
     if not vop3:
         assert 'execute_cdna_float_unary(' in body
