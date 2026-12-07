@@ -37,6 +37,7 @@ class TestPerfCntrReadWrite : public TestBase {
   void testEventsSimultaneously(amdsmi_processor_handle dv_ind);
   void testDestroyedHandle(amdsmi_processor_handle dv_ind);
   void testConcurrentDestroy(amdsmi_processor_handle dv_ind);
+  void testUseRacingDestroy(amdsmi_processor_handle dv_ind);
   void testHandleAfterShutdown(amdsmi_processor_handle dv_ind);
 };
 
