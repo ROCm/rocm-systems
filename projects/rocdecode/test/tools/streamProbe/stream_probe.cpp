@@ -195,6 +195,9 @@ bool ProbeStream(const char *path) {
         }
     } while (size);
     rocDecDestroyVideoParser(parser);
+    // Nothing to decode, e.g. a truncated or corrupted stream: videoDecode fails such a stream
+    // with "No frames were decoded!", so report it instead of exiting 0.
+    if (error.empty() && stats.pictures == 0) error = "no_pictures";
 
     printf("%s sequences=%d format_changes=%d decoder_reconfigs=%d coded_sizes=%zu size_changes=%d display_changes=%d depth_changes=%d "
            "surface_changes=%d chroma_changes=%d format=%s surfaces=%u pictures=%d displayed=%d grain=%d "

@@ -38,7 +38,7 @@ cmake --build test/tools/streamProbe/build
 test/tools/streamProbe/build/stream_probe <stream> [<stream> ...]
 ```
 
-It exits with 1 if any stream could not be opened or parsed (the line then ends with `error=...`), and 0 otherwise. It takes stream files, not directories: pass a directory's files with a shell glob (`<dir>/*`) or `find`.
+It exits with 1 if any stream could not be opened or parsed or has no picture to decode (the line then ends with `error=...`), with 2 when run without arguments, and 0 otherwise. It takes stream files, not directories: pass a directory's files with a shell glob (`<dir>/*`) or `find`.
 
 Examples, with `ROCDECODE_CONFORMANCE_DIR` pointing at the conformance streams:
 
