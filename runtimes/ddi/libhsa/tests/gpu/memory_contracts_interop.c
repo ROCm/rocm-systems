@@ -164,7 +164,7 @@ static void file_io(void *ptr, size_t size) {
   REQUIRE(!fclose(file));
 }
 
-static void share_pool(void) {
+static bool share_pool(void) {
   size_t bytes = device.granule;
   void *ptr;
   CHECK(hsa_amd_memory_pool_allocate(device.pool, bytes, 0, &ptr));
@@ -178,9 +178,17 @@ static void share_pool(void) {
   EXPECT(hsa_amd_portable_export_dmabuf((char *)ptr + 1, bytes, &fd, &offset),
          HSA_STATUS_ERROR_INVALID_ALLOCATION);
   REQUIRE(fd == -1 && offset == UINT64_MAX);
-  CHECK(hsa_amd_portable_export_dmabuf_v2((char *)ptr + 4, bytes - 4, &fd,
-                                          &offset,
-                                          HSA_AMD_DMABUF_MAPPING_TYPE_NONE));
+  unsigned status = hsa_amd_portable_export_dmabuf_v2(
+      (char *)ptr + 4, bytes - 4, &fd, &offset,
+      HSA_AMD_DMABUF_MAPPING_TYPE_PCIE);
+  bool pcie = status == HSA_STATUS_SUCCESS;
+  if (!pcie) {
+    REQUIRE(status == HSA_STATUS_ERROR_NOT_SUPPORTED);
+    REQUIRE(fd == -1 && offset == UINT64_MAX);
+    puts("PCIe DMA-BUF mapping unavailable, checking default export");
+    CHECK(hsa_amd_portable_export_dmabuf_v2((char *)ptr + 4, bytes - 4, &fd,
+                                            &offset, 0));
+  }
   REQUIRE(offset == 4);
   CHECK(hsa_amd_portable_close_dmabuf(fd));
   CHECK(hsa_amd_portable_export_dmabuf(ptr, bytes, &fd, &offset));
@@ -204,6 +212,7 @@ static void share_pool(void) {
   REQUIRE(!notice.calls);
   CHECK(hsa_amd_memory_pool_free(ptr));
   REQUIRE(notice.calls == 1);
+  return pcie;
 }
 
 static void change_permissions(void *ptr, size_t size) {
@@ -293,20 +302,42 @@ static void deferred_fabric_import(void) {
   CHECK(hsa_amd_vmem_handle_release(retained));
 }
 
-static void share_backing(struct endpoint owner) {
-  size_t size = owner.granule;
+static void *unexpected_allocation(size_t bytes) {
+  fprintf(stderr, "Empty agent list requested %zu bytes\n", bytes);
+  exit(EXIT_FAILURE);
+}
+
+static void share_backing(struct endpoint owner, bool pcie) {
+  REQUIRE(owner.granule <= SIZE_MAX / 2);
+  size_t size = 2 * owner.granule;
   hsa_amd_vmem_alloc_handle_t original, imported, retained;
   CHECK(hsa_amd_vmem_handle_create(owner.pool, size, MEMORY_TYPE_NONE, 0,
                                    &original));
   check_placement(original, owner, size);
-  void *ptr;
+  void *ptr = NULL;
+  EXPECT(hsa_amd_vmem_address_reserve_align(&ptr, size, 0, 1, 0),
+         HSA_STATUS_ERROR_INVALID_ARGUMENT);
+  REQUIRE(!ptr);
   CHECK(hsa_amd_vmem_address_reserve(&ptr, size, 0, 0));
   struct notice notice = {0};
   watch(ptr, &notice);
   CHECK(hsa_amd_pointer_info_set_userdata(ptr, &notice));
+  // Neither a misaligned start nor an aligned range extending past the
+  // reservation may consume any part of it.
+  EXPECT(hsa_amd_vmem_map((char *)ptr + 1, size, 0, original, 0),
+         HSA_STATUS_ERROR_INVALID_ARGUMENT);
+  EXPECT(hsa_amd_vmem_map((char *)ptr + owner.granule, size, 0, original, 0),
+         HSA_STATUS_ERROR_INVALID_ARGUMENT);
   EXPECT(hsa_amd_vmem_map(ptr, size, size, original, 0),
          HSA_STATUS_ERROR_INVALID_ARGUMENT);
   CHECK(hsa_amd_vmem_map(ptr, size, 0, original, 0));
+  hsa_amd_pointer_info_t initial = {.size = sizeof(initial)};
+  uint32_t count = UINT32_MAX;
+  hsa_agent_t *agents = &host.agent;
+  CHECK(hsa_amd_pointer_info(ptr, &initial, unexpected_allocation, &count,
+                             &agents));
+  REQUIRE(initial.type == HSA_EXT_POINTER_TYPE_HSA_VMEM &&
+          !initial.hostBaseAddress && !count && !agents);
   EXPECT(hsa_amd_vmem_map(ptr, size, 0, original, 0),
          HSA_STATUS_ERROR_INVALID_ARGUMENT);
   bool fabric;
@@ -327,18 +358,41 @@ static void share_backing(struct endpoint owner) {
   CHECK(hsa_amd_vmem_set_access(ptr, size, &rw, 1));
   CHECK(hsa_amd_memory_fill(ptr, 42, 1));
   CHECK(hsa_amd_vmem_unmap(ptr, size));
+  retained = original;
+  EXPECT(hsa_amd_vmem_retain_alloc_handle(&retained, ptr),
+         HSA_STATUS_ERROR_INVALID_ALLOCATION);
+  REQUIRE(retained.handle == original.handle);
+  hsa_access_permission_t grant = HSA_ACCESS_PERMISSION_RO;
+  EXPECT(hsa_amd_vmem_get_access(ptr, &grant, device.agent),
+         HSA_STATUS_ERROR_INVALID_ALLOCATION);
+  REQUIRE(grant == HSA_ACCESS_PERMISSION_RO);
 
   // The exported descriptor now becomes the sole owner. Close it after
   // import, then drop the public import while the new mapping is live.
-  int fd;
-  CHECK(hsa_amd_vmem_export_shareable_handle(&fd, original, 0));
+  int fd = -1;
+  if (owner.agent.handle == device.agent.handle) {
+    // Portable and VM exports must agree about this GPU's PCIe support.
+    EXPECT(hsa_amd_vmem_export_shareable_handle(
+               &fd, original, HSA_AMD_DMABUF_MAPPING_TYPE_PCIE),
+           pcie ? HSA_STATUS_SUCCESS : HSA_STATUS_ERROR_NOT_SUPPORTED);
+    REQUIRE(pcie ? fd >= 0 : fd == -1);
+  }
+  if (fd == -1)
+    CHECK(hsa_amd_vmem_export_shareable_handle(&fd, original, 0));
   CHECK(hsa_amd_vmem_handle_release(original));
+  EXPECT(hsa_amd_vmem_map(ptr, size, 0, original, 0),
+         HSA_STATUS_ERROR_INVALID_ARGUMENT);
+  EXPECT(hsa_amd_vmem_import_shareable_handle(fd, NULL),
+         HSA_STATUS_ERROR_INVALID_ARGUMENT);
   CHECK(hsa_amd_vmem_import_shareable_handle(fd, &imported));
   REQUIRE(close(fd) == 0);
   EXPECT(hsa_amd_vmem_export_shareable_handle(&fd, imported, 0),
          HSA_STATUS_ERROR_INCOMPATIBLE_ARGUMENTS);
   CHECK(hsa_amd_vmem_map(ptr, size, 0, imported, 0));
   CHECK(hsa_amd_vmem_handle_release(imported));
+  // Only the mapping remains. A second release cannot consume its reference.
+  EXPECT(hsa_amd_vmem_handle_release(imported),
+         HSA_STATUS_ERROR_INVALID_ALLOCATION);
   EXPECT(hsa_amd_vmem_address_free(ptr, size), HSA_STATUS_ERROR_RESOURCE_FREE);
   REQUIRE(!notice.calls);
   CHECK(hsa_amd_vmem_set_access(ptr, size, &rw, 1));
@@ -391,9 +445,9 @@ int main(int argc, char **argv) {
   } else {
     REQUIRE(argc == 1);
     unavailable_semaphore();
-    share_pool();
-    share_backing(device);
-    share_backing(host);
+    bool pcie = share_pool();
+    share_backing(device, pcie);
+    share_backing(host, pcie);
     puts("Graphics, IPC and virtual memory ownership checks passed");
   }
   CHECK(hsa_shut_down());
