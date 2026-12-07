@@ -24,7 +24,7 @@ if(BUILD_TESTING)
     add_test(
         NAME amdf.layout
         COMMAND
-            "${CMAKE_COMMAND}" -E env "RUSTC=${ROCM_RUNTIMES_RUSTC}"
+            "${CMAKE_COMMAND}" -E env ${_runtime_rust_environment}
             "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/abi/check_layout.py" --c-probe
             "$<TARGET_FILE:amdf_layout>"
