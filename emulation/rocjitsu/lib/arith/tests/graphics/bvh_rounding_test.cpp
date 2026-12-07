@@ -6,6 +6,7 @@
 // changes host controls; the vector operations execute under the default state.
 #include "common/cpu.h"
 #include "graphics/x86_64/bvh_rounding.h"
+#include "rj_cpu/rj_cpu.h"
 #include <immintrin.h>
 
 #include <gtest/gtest.h>
@@ -35,11 +36,11 @@ namespace {
 TEST(BvhRounding, RoundTowardZero) {
   if (!rocjitsu::arith::test::cpu_level_supported(
 #if defined(RJ_ARITH_BVH_AVX512)
-          RJ_ARITH_CPU_X86_64_V4,
+          RJ_CPU_X86_64_V4,
 #else
-          RJ_ARITH_CPU_X86_64_V3,
+          RJ_CPU_X86_64_V3,
 #endif
-          rj_arith_init_cpu_flags())) {
+          rj_cpu_init_flags())) {
     GTEST_SKIP();
   }
   ASSERT_EQ(std::fegetround(), FE_TONEAREST);

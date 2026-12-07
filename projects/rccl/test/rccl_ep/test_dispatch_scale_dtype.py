@@ -29,6 +29,7 @@ def _make_buffer():
     buf.num_experts = 4
     buf.num_topk = TOPK
     buf._h = 0
+    buf._device = torch.cuda.current_device()
     buf._configured = (4, TOPK)
     return buf
 

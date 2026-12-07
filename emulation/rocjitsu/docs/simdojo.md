@@ -253,11 +253,12 @@ following dimensions:
 | Complete vector backing   | 1,280 MiB                                  |
 
 `RegisterFile` divides the physical VGPR index space into fixed 4 KiB chunks.
-An untouched chunk is represented by a null entry and reads as zero; its
-storage is allocated and zero-initialized on the first mutable access. Retiring
-a wave makes wholly covered chunks logically absent and clears any shared
-boundary chunk. Each lazy register file retains up to 64 KiB of retired chunks,
-which are zeroed when reused; excess chunks release their allocations.
+An untouched chunk is represented by a null entry and reads as zero. Its
+first mutable access takes a cleared spare or allocates a new, zeroed chunk.
+Retiring a wave makes wholly covered chunks logically absent and clears any
+shared boundary chunk. Each lazy register file clears and retains up to
+128 KiB of retired chunks, enough to initialize work-item IDs for 32 waves
+without allocating new storage. Excess chunks release their allocations.
 `materialized_chunk_count()` excludes these retained spares.
 The implementation uses only portable C++ allocation and does not require
 virtual-memory APIs. Mutable handles and handles into materialized registers
