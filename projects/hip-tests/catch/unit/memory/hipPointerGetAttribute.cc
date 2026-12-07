@@ -450,20 +450,34 @@ HIP_TEST_CASE(Unit_hipPointerGetAttribute_ipc_capable_Array) {
 }
 #endif
 
-/* A size of 4 GiB or more does not fit in the old 32-bit store. 4 GiB + 4096
-   keeps the low half nonzero, so a truncated store cannot match the full size. */
+/* The all-ones preset catches a 4-byte store at either size. 5 GiB also catches a
+   value truncated to 32 bits, which reads back as 1 GiB. Querying ptr + 4096 checks
+   that an interior pointer still reports the whole allocation. */
 HIP_TEST_CASE(Unit_hipPointerGetAttribute_Positive_RangeSizeOver4GiB) {
   HIP_CHECK(hipSetDevice(0));
-  constexpr size_t kBytes = (size_t{4} << 30) + 4096;
-  void* ptr = nullptr;
-  hipError_t alloc = hipMalloc(&ptr, kBytes);
-  if (alloc == hipErrorOutOfMemory) {
-    HIP_SKIP_TEST("Device cannot allocate 4 GiB plus 4096 bytes");
+  constexpr size_t kGiB = size_t{1} << 30;
+  size_t free_mem = 0;
+  size_t total_mem = 0;
+  HIP_CHECK(hipMemGetInfo(&free_mem, &total_mem));
+  if (free_mem < 7 * kGiB) {
+    HIP_SKIP_TEST("hipMemGetInfo free " << free_mem << " bytes, skip threshold " << (7 * kGiB)
+                                        << " bytes");
   }
-  HIP_CHECK(alloc);
-  size_t range = ~size_t{0};
-  HIP_CHECK(hipPointerGetAttribute(&range, HIP_POINTER_ATTRIBUTE_RANGE_SIZE,
-                                   reinterpret_cast<hipDeviceptr_t>(ptr)));
-  REQUIRE(range == kBytes);
-  HIP_CHECK(hipFree(ptr));
+  const size_t sizes[] = {kGiB, 5 * kGiB};
+  for (size_t size : sizes) {
+    char* ptr = nullptr;
+    hipError_t alloc = hipMalloc(&ptr, size);
+    if (alloc == hipErrorOutOfMemory) {
+      (void)hipGetLastError();
+      HIP_SKIP_TEST("hipMalloc(" << size << " bytes) returned hipErrorOutOfMemory");
+    }
+    HIP_CHECK(alloc);
+    size_t range = ~size_t{0};
+    hipError_t query = hipPointerGetAttribute(&range, HIP_POINTER_ATTRIBUTE_RANGE_SIZE,
+                                              reinterpret_cast<hipDeviceptr_t>(ptr + 4096));
+    hipError_t freed = hipFree(ptr);
+    HIP_CHECK(query);
+    HIP_CHECK(freed);
+    REQUIRE(range == size);
+  }
 }
