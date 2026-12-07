@@ -91,6 +91,10 @@ pub fn descriptor_for(
     if desc.geometry == Geometry::Buffer {
         words[3] &= !0x001f_f000;
         words[3] |= match generation {
+            // GFX9 buffer descriptors have narrower data and numeric
+            // fields than textures. Reject values that would spill into
+            // the next field (packed 555/565 and sRGBA).
+            Generation::Gfx9 if data_format > 15 || numeric > 7 => return Err(ImageError::Format),
             Generation::Gfx9 => (data_format << 15) | (numeric << 12),
             Generation::Gfx10 | Generation::Gfx103 => (gfx10 << 12) | (1 << 24),
             _ => format.code << 12,
