@@ -178,6 +178,9 @@ public:
   /// aligned atomic of that width, as validateRead and validateWrite take it
   /// for one lane. With zero no event is exempted as an atomic of matching
   /// width, so true can be returned for an access whose lanes all pass.
+  /// A write is checked against pending reads and pending writes in the one
+  /// class `currentMemoryOrder`; for a write whose two directions use
+  /// different classes, use mayWriteConflict().
   bool mayConflict(const IntervalSet &accessed, WaveId wave, bool isWrite,
                    MemoryOrderClass currentMemoryOrder, uint8_t atomicBytes = 0) const;
 
@@ -191,8 +194,11 @@ public:
   /// @brief Check a write's LDS intervals for conflicts once for all its
   /// lanes, against pending reads under `readOrder` and against pending
   /// writes under `writeOrder`.
-  /// @details As mayConflict() for a write whose two directions are checked in
-  /// different order classes. An async load to LDS is one: it stays in order
+  /// @details As mayConflict() for a non-atomic write whose two directions
+  /// are checked in different order classes; with one class for both, the
+  /// two members are what mayConflict() ORs together. It takes no atomic
+  /// width, so no event is exempted as an atomic. An async load to LDS is one
+  /// such write: it stays in order
   /// with the wave's async barrier arrivals, which are tracked as reads (CDNA5
   /// ISA 11.2.2), but can write LDS out of order with other async loads
   /// (10.8). The intervals must describe valid LDS byte ranges. A false member
