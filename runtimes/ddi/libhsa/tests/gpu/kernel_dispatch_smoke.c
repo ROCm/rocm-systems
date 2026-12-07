@@ -180,7 +180,7 @@ static void check_kernargs(hsa_code_object_t code, hsa_executable_t executable,
 static uint32_t run_kernel(hsa_executable_t executable, const char *name,
                            hsa_queue_t *queue, hsa_signal_t completion,
                            unsigned *output, void *args, unsigned count,
-                           bool needs_scratch) {
+                           bool needs_scratch, uint64_t *previous_end) {
   hsa_executable_symbol_t symbol;
   check(api.hsa_executable_get_symbol_by_name(executable, name, &gpu, &symbol),
         "kernel lookup");
@@ -236,9 +236,12 @@ static uint32_t run_kernel(hsa_executable_t executable, const char *name,
     __atomic_store_n(&packet->header, header, __ATOMIC_RELEASE);
     api.hsa_signal_store_screlease(queue->doorbell_signal,
                                    (hsa_signal_value_t)index);
-    hsa_signal_value_t value =
-        api.hsa_signal_wait_scacquire(completion, HSA_SIGNAL_CONDITION_EQ, 0,
-                                      UINT64_MAX, HSA_WAIT_STATE_BLOCKED);
+    hsa_signal_value_t value;
+    do {
+      value = api.hsa_signal_wait_scacquire(
+          completion, HSA_SIGNAL_CONDITION_LT, 1, UINT64_MAX,
+          HSA_WAIT_STATE_BLOCKED);
+    } while (value > 0);
     if (value != 0 || output[0] != iteration) {
       fprintf(stderr, "dispatch %u: completion=%" PRId64 " output=%u\n",
               iteration, value, output[0]);
@@ -247,10 +250,13 @@ static uint32_t run_kernel(hsa_executable_t executable, const char *name,
     hsa_amd_profiling_dispatch_time_t time = {0};
     check(api.hsa_amd_profiling_get_dispatch_time(gpu, completion, &time),
           "dispatch timestamps");
-    if (!time.start || time.end < time.start) {
+    // Each dispatch is submitted only after the previous one completed.
+    // Reusing a signal must not expose the previous dispatch's timestamps.
+    if (!time.start || time.end < time.start || time.end <= *previous_end) {
       fprintf(stderr, "%s invalid dispatch timestamps\n", name);
       exit(2);
     }
+    *previous_end = time.end;
   }
   return kernarg_size;
 }
@@ -302,8 +308,10 @@ int main(int argc, char **argv) {
   check(api.hsa_amd_profiling_set_profiler_enabled(queue, 1), "enable profiling");
   hsa_signal_t completion;
   check(api.hsa_signal_create(1, 0, NULL, &completion), "signal create");
-  uint32_t kernarg_size = run_kernel(executable, "rocddi_increment.kd", queue,
-                                     completion, output, args, 16, false);
+  uint64_t previous_end = 0;
+  uint32_t kernarg_size =
+      run_kernel(executable, "rocddi_increment.kd", queue, completion, output,
+                 args, 16, false, &previous_end);
   // Some reference versions expose the raw payload. Preserve the actual
   // measurement in the log and compare the corresponding allocation sizes.
   if (reference) {
@@ -312,7 +320,7 @@ int main(int argc, char **argv) {
   }
   printf("gpu_increment=%u kernarg_allocation_size=%u\n", output[0], kernarg_size);
   run_kernel(executable, "rocddi_scratch_increment.kd", queue, completion,
-             output, args, 2, true);
+             output, args, 2, true, &previous_end);
   printf("gpu_scratch_increment=%u\n", output[0]);
   check(api.hsa_signal_destroy(completion), "signal destroy");
   check(api.hsa_queue_destroy(queue), "queue destroy");
