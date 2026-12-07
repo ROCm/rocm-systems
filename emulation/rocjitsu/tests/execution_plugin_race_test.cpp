@@ -3958,11 +3958,14 @@ protected:
     }
     std::array<uint32_t, 2> words{};
     if (buffer) {
-      // s[4:7]: a raw buffer of 64 bytes at kSource. The words are the base
-      // address (low, then high with no stride), the size in bytes, and the
-      // format word of a one-component 32-bit buffer in this target's
-      // resource layout: destination select X (4) in bits [2:0], a number
-      // format (7) in bits [14:12] and the 32-bit data format (4) from bit 15.
+      // s[4:7]: a raw buffer of 64 bytes at kSource. The resource layout is
+      // the gfx942/gfx950 target's, which the CDNA5 ISA does not describe;
+      // the fields are where the simulator reads them for these targets
+      // (amdgpu::gfx9_buffer_resource()). The words are the base address
+      // (low, then high with no stride), the size in bytes, and the format
+      // word of a one-component 32-bit buffer: destination select X (4) in
+      // bits [2:0], a number format (7) in bits [14:12] and the 32-bit data
+      // format (4) from bit 15.
       cu.write_sgpr(sgprs + 4, static_cast<uint32_t>(kSource));
       cu.write_sgpr(sgprs + 5, 0);
       cu.write_sgpr(sgprs + 6, 64);
@@ -3975,7 +3978,9 @@ protected:
           : GetParam().load == LegacyLdsLoad::GlobalUbyte ? cdna4::kGlobalLoadLdsUbyteFlat
                                                           : cdna4::kGlobalLoadLdsSshortFlat;
       // The global form of the FLAT encoding (segment 2), addressed by v0:v1
-      // with no SGPR base: 0x7f in the SGPR field selects none.
+      // with no SGPR base: 0x7f in the SGPR field selects none. These are the
+      // fields of the gfx942/gfx950 encoding that cdna4::build_flat() packs,
+      // not the CDNA5 one.
       words = cdna4::build_flat(opcode, {.seg = 2, .addr = 0, .saddr = 0x7f});
     }
     wave.set_exec(kExec);
@@ -4105,7 +4110,8 @@ TEST_P(LegacyDirectToLdsRaceTest, ReadOfTheDestinationNeedsVmcntAndABarrier) {
         ASSERT_NO_FATAL_FAILURE(load());
         const uint64_t load_pc = producer().pc;
         // A field of s_waitcnt at its maximum waits for nothing: 63 for the
-        // six bits of vmcnt and 15 for the four bits of lgkmcnt.
+        // six bits of vmcnt and 15 for the four bits of lgkmcnt, the widths
+        // of the gfx942/gfx950 instruction as legacy_wait_word() encodes it.
         if (mode == Wait::LgkmcntZero) {
           wait(producer(), /*vmcnt=*/63, /*lgkmcnt=*/0);
         } else if (mode == Wait::VmcntZero || mode == Wait::VmcntZeroBarrier) {
