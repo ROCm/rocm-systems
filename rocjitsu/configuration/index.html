@@ -203,7 +203,7 @@
       ROCm/rocm-systems
       <ul class="md-source__facts">
         <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 582 · build snapshot" aria-label="Stars: 582">582</li>
-        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 529 · build snapshot" aria-label="Forks: 529">529</li>
+        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 530 · build snapshot" aria-label="Forks: 530">530</li>
       </ul>
     </div>
   </a>
@@ -256,7 +256,7 @@
       ROCm/rocm-systems
       <ul class="md-source__facts">
         <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 582 · build snapshot" aria-label="Stars: 582">582</li>
-        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 529 · build snapshot" aria-label="Forks: 529">529</li>
+        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 530 · build snapshot" aria-label="Forks: 530">530</li>
       </ul>
     </div>
   </a>
@@ -2654,9 +2654,40 @@ and VOP3 floating-point comparisons.</p>
 </tbody>
 </table>
 <p>These names map directly to the corresponding <code>RJ_ARITH_SEMANTICS_*</code> constants.
-Modes 4–6 are reserved and unavailable. Strict requests fail through the
+Modes 4–6 are reserved and unavailable. For instructions handled by rj-arith, strict requests fail through the
 instruction-execution error mechanism when exact arithmetic or required FP
 status is unavailable for that instruction or guest mode.</p>
+<p>For one invocation, both launchers provide the shorthand <code>--bit-exact</code>:</p>
+<div class="highlight"><pre><span></span><code>rocjitsu<span class="w"> </span>--config<span class="w"> </span>gpu.json<span class="w"> </span>--bit-exact<span class="w"> </span>--<span class="w"> </span>./program
+mirage<span class="w"> </span>run<span class="w"> </span>--profile<span class="w"> </span>mi350x<span class="w"> </span>--bit-exact<span class="w"> </span>--<span class="w"> </span>python3<span class="w"> </span>program.py
+</code></pre></div>
+<p>This boolean flag selects <code>bit_exact_best_effort</code>, overriding the JSON/profile
+policy on every CU and GPU without changing the source file. It prefers exact
+arithmetic where supported by rj-arith, with approximate fallback otherwise; it
+neither guarantees exactness nor requests FP status. Omission (or
+<code>--bit-exact=false</code>) leaves the configured policy unchanged. Use the JSON setting
+for the complete expert choice, including strict modes.</p>
+<p>The flag composes with <code>--cpu-thread-budget</code> and <code>--wait-checking</code>. Mirage also
+accepts the persistent profile option <code>arithmetic_semantics</code>; <code>--bit-exact</code> takes
+precedence over that option and <code>-o arithmetic_semantics=MODE</code> when enabled.
+The native launcher rejects it with <code>--attach</code>: select the policy when starting
+the daemon. Both launchers reject an explicit CPU policy override with hardware
+DBT execution, which does not execute CPU arithmetic, or an enabled DBT guest
+using an external <code>dbt_guest.simulator_config</code>, which requires configuring
+<code>arithmetic.semantics</code> in the host simulator's file instead. When DBT uses the CPU simulator, strict
+mode checks the translated instructions that execute on the simulated host.
+For example, one gfx950 BF16 16×16×32 MFMA can lower to two gfx942 16×16×16
+MFMAs. Strict support for those two instructions does not establish exactness
+for the original gfx950 operation.</p>
+<p>Loose permits numerical differences, including NaN handling and intermediate
+rounding, and skips FP status reporting. For instructions handled by rj-arith,
+strict modes reject unsupported requests rather than silently weakening their
+contract; FP status is required only for instructions to which it applies.</p>
+<p>The shared rocjitsu library logs the effective arithmetic policies once per VM
+initialization at info level. This includes per-CU policies, checkpoint restores
+and all GPUs. The log defaults to warn, so no arithmetic message is printed in
+normal launches; use <code>RJ_LOG=info</code> to see it. Neither launcher prints its own
+arithmetic-semantics message.</p>
 <p>A supplied top-level object overrides every CU's policy; an omitted <code>semantics</code>
 field uses mode 7. Without that object, CU topology <code>config</code> entries may set
 <code>arithmetic_semantics</code> individually. Unknown semantics names and per-CU keys starting with <code>arithmetic_</code> other than

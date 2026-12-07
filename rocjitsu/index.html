@@ -201,7 +201,7 @@
       ROCm/rocm-systems
       <ul class="md-source__facts">
         <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 582 · build snapshot" aria-label="Stars: 582">582</li>
-        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 529 · build snapshot" aria-label="Forks: 529">529</li>
+        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 530 · build snapshot" aria-label="Forks: 530">530</li>
       </ul>
     </div>
   </a>
@@ -254,7 +254,7 @@
       ROCm/rocm-systems
       <ul class="md-source__facts">
         <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 582 · build snapshot" aria-label="Stars: 582">582</li>
-        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 529 · build snapshot" aria-label="Forks: 529">529</li>
+        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 530 · build snapshot" aria-label="Forks: 530">530</li>
       </ul>
     </div>
   </a>
@@ -2129,6 +2129,12 @@ rocjitsu<span class="w"> </span>--config<span class="w"> </span>configs/gfx950_m
 <span class="c1"># Daemon mode (separate daemon process)</span>
 rocjitsu<span class="w"> </span>--daemon<span class="w"> </span>--config<span class="w"> </span>configs/gfx950_mi350x_kmd.json<span class="w"> </span>--<span class="w"> </span>./my_hip_app
 </code></pre></div>
+<p>If you encounter numerical discrepancies, try <code>rocjitsu --bit-exact</code> (also
+available with <code>mirage run</code>). This selects <code>bit_exact_best_effort</code>: bit-exact
+arithmetic where supported by rj-arith, with approximate fallback elsewhere.
+The expert JSON setting also offers strict guarantees for instructions handled
+by rj-arith; see <a href="configuration/#cpu-arithmetic-policy">CPU arithmetic policy</a>
+for the modes and default. <code>RJ_LOG=info</code> reports the effective policy at VM initialization.</p>
 <p>See <a href="rocjitsu-cli/">docs/rocjitsu-cli.md</a> for all CLI modes.</p>
 <h2 id="vgpr-observation-contract">VGPR observation contract<a class="headerlink" href="#vgpr-observation-contract" title="Permanent link">&para;</a></h2>
 <p>Execution plugins observe architectural instruction-level VGPR reads and

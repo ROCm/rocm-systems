@@ -203,7 +203,7 @@
       ROCm/rocm-systems
       <ul class="md-source__facts">
         <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 582 · build snapshot" aria-label="Stars: 582">582</li>
-        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 529 · build snapshot" aria-label="Forks: 529">529</li>
+        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 530 · build snapshot" aria-label="Forks: 530">530</li>
       </ul>
     </div>
   </a>
@@ -256,7 +256,7 @@
       ROCm/rocm-systems
       <ul class="md-source__facts">
         <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 582 · build snapshot" aria-label="Stars: 582">582</li>
-        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 529 · build snapshot" aria-label="Forks: 529">529</li>
+        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 530 · build snapshot" aria-label="Forks: 530">530</li>
       </ul>
     </div>
   </a>
@@ -2566,6 +2566,9 @@ the simulated GPU. It operates in four modes:</p>
   external VMM through its own AF_UNIX socket. This mode is available only in
   builds configured with <code>ROCJITSU_ENABLE_VFIO=ON</code>.</li>
 </ul>
+<p>Use <code>--bit-exact</code> to prefer bit-exact CPU arithmetic with approximate fallback
+(<code>bit_exact_best_effort</code>). For strict policies and the default, see
+<a href="../configuration/#cpu-arithmetic-policy">CPU arithmetic policy</a>.</p>
 <p>Daemon mode supports vLLM's multiprocessing spawn, torchrun, torch.distributed,
 and NCCL --- workloads where multiple processes share a single simulated GPU.</p>
 <p>Daemon mode transfers KFD dma-buf exports to clients. HIP VMM allocation,
