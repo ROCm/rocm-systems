@@ -48,6 +48,14 @@ static void staged(unsigned char *first, unsigned char *second, size_t span) {
   REQUIRE(grant == HSA_ACCESS_PERMISSION_RW);
   REQUIRE(hsa_signal_load_scacquire(uploaded) == 1);
   REQUIRE(hsa_signal_load_scacquire(downloaded) == 1);
+  // A pending operation has no timestamps to publish. The same query
+  // succeeds below after completion.
+  hsa_amd_profiling_async_copy_time_t pending = {17, 23};
+  EXPECT(hsa_amd_profiling_get_async_copy_time(uploaded, &pending),
+         HSA_STATUS_ERROR);
+  REQUIRE(pending.start == 17 && pending.end == 23);
+  EXPECT(hsa_amd_profiling_get_async_copy_time(uploaded, NULL),
+         HSA_STATUS_ERROR_INVALID_ARGUMENT);
   input[17] ^= 0xff;
   hsa_signal_store_screlease(gate, 0);
   join(uploaded);
