@@ -166,8 +166,15 @@ DriverState::getFile(hipFileHandle_t fh)
 void
 DriverState::registerStream(const hipStream_t hip_stream, uint32_t flags)
 {
+    // Built outside state_mutex: it makes HIP calls. Two threads registering the same stream both build one,
+    // and the second to insert it gets "already registered".
+    auto stream = StreamMap::makeRegisteredStream(hip_stream, flags);
+    if (!stream) {
+        return;
+    }
+
     unique_lock<shared_mutex> ulock{state_mutex};
-    stream_map->registerStream(hip_stream, flags);
+    stream_map->registerStream(std::move(stream));
 }
 
 void
