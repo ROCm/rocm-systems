@@ -24,29 +24,27 @@ uint16_t operand(uint32_t word, uint32_t mode, unsigned index) {
   return value;
 }
 
-// All finite half products/sums can use the existing integer FMA rounder. The
-// two packed results have independent selectors and both accumulate sticky bits.
+template <Operation Op, auto Numeric, typename Mask>
+int numeric_half(uint64_t flags, Mask active, uint64_t modifiers, uint32_t *const *d,
+                 const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
+  if constexpr (Op == Operation::Fma) {
+    return Numeric(flags, active, modifiers, d, a, b, c, nullptr);
+  } else {
+    return Numeric(flags, active, modifiers, d, a, b, nullptr);
+  }
+}
+
+// Keep the reporting frame off the numeric-only entry. Packed halves select
+// operands independently and contribute to the same sticky register.
 template <Operation Op, bool Packed, FpArch Arch, auto Numeric, typename Mask>
-int ordinary(uint64_t flags, Mask exec, uint64_t modifiers, uint32_t *const *d,
-             const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c,
-             uint32_t *status) {
+[[gnu::noinline]] int reporting_half(uint64_t flags, Mask exec, uint64_t modifiers,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     const uint32_t *const *b, const uint32_t *const *c,
+                                     uint32_t *status) {
   using namespace rocjitsu::arith;
-  if ((modifiers >> 32) || (modifiers & RJ_ARITH_ALU_SDWA)) {
-    return RJ_ARITH_ERROR_INVALID_FLAGS;
-  }
-  flags = resolve_compatibility(flags, status ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
-                                              : RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
-  const uint64_t numeric_flags = without_fp_status(flags);
   auto numeric = [&](Mask active) {
-    if constexpr (Op == Operation::Fma) {
-      return Numeric(numeric_flags, active, modifiers, d, a, b, c, nullptr);
-    } else {
-      return Numeric(numeric_flags, active, modifiers, d, a, b, nullptr);
-    }
+    return numeric_half<Op, Numeric>(without_fp_status(flags), active, modifiers, d, a, b, c);
   };
-  if (!reports_fp_status(flags) || !exec) {
-    return numeric(exec);
-  }
   if (int error = numeric(Mask{0})) {
     return error;
   }
@@ -104,6 +102,22 @@ int ordinary(uint64_t flags, Mask exec, uint64_t modifiers, uint32_t *const *d,
     *status |= causes;
   }
   return error;
+}
+
+template <Operation Op, bool Packed, FpArch Arch, auto Numeric, typename Mask>
+int ordinary(uint64_t flags, Mask exec, uint64_t modifiers, uint32_t *const *d,
+             const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c,
+             uint32_t *status) {
+  using namespace rocjitsu::arith;
+  if ((modifiers >> 32) || (modifiers & RJ_ARITH_ALU_SDWA)) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
+  flags = resolve_compatibility(flags, status ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
+                                              : RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+  if (!reports_fp_status(flags) || !exec) {
+    return numeric_half<Op, Numeric>(without_fp_status(flags), exec, modifiers, d, a, b, c);
+  }
+  return reporting_half<Op, Packed, Arch, Numeric>(flags, exec, modifiers, d, a, b, c, status);
 }
 } // namespace
 
