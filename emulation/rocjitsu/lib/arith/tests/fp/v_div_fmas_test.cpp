@@ -169,7 +169,9 @@ namespace {
 // product is 1.25 or 1.75 normal-precision ulps there, or far below one under round-down.
 struct TinyCase {
   uint64_t a, b, c, flags, expected;
-  bool post_scale = false; // VCC set: the result is scaled by 2^-64 (F32) before rounding.
+  // VCC set: the result is scaled before rounding, by 2^64 (F32) when C's encoded exponent
+  // exceeds its bias and by 2^-64 otherwise. Every case here has C below two, so all scale down.
+  bool post_scale = false;
 };
 
 constexpr uint64_t flush = RJ_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
@@ -537,4 +539,98 @@ TEST(FpDivFmasGfx12, DirectedTinyResultAndExactFlushAtLane63) {
     EXPECT_EQ(r.v[2][63], 0x80000000u);
     EXPECT_EQ(status, RJ_ARITH_EXCEPTION_UNDERFLOW | RJ_ARITH_EXCEPTION_INEXACT);
   }
+}
+
+namespace {
+
+// V_DIV_FMAS_F32 conditional post-scaling witnesses.
+//
+// Captured on mkm2 (shark-mkm-2) on 2026-12-07 with scratch/divfmas-vcc/divfmas_vcc.hip,
+// V_DIV_FMAS_F32, MODE = 0x0f0 (round-to-nearest-even, all four denormal controls enabled,
+// DX10_CLAMP off, IEEE off), VCC uniform across the wave. gfx1201 and gfx1100 agreed
+// bit-for-bit on every row, values and status alike, so both entry points are checked
+// against the same table. Status was read from HW_REG_EXCP_FLAG_USER[0:6] on gfx1201 and
+// HW_REG_TRAPSTS[0:6] on gfx1100; those seven bits are ordered exactly like
+// RJ_ARITH_EXCEPTION_*, so the captured byte is named rather than translated here.
+//
+// What these rows pin, and what they do not:
+//
+//  - The VCC=1 scale has magnitude 2^64 for F32. Rows 1, 2 and 8 move 1.0, FLT_MAX and
+//    2^62 by exactly that factor, so the magnitude is a constant and not a function of the
+//    result's exponent. The direction is chosen per lane from C: an encoded exponent above
+//    the bias scales up, anything else scales down. Every row below has C = 0, so these
+//    witness the downward direction only. The upward direction is not captured.
+//  - Post-scaling raises status that the unscaled result does not. Rows 3 and 4 are exact
+//    and silent at VCC=0 and become UNDERFLOW|INEXACT at VCC=1: the scale participates in
+//    the single rounding rather than being applied to an already-rounded result. This is
+//    the case that had never been captured.
+//  - inf*0+0 returns a negative quiet NaN and raises nothing at all (row 7). DIV_FMAS
+//    reports no INVALID even for an invalid multiplication. This row is the evidence for
+//    that; no claim is made here about where in the implementation it is suppressed.
+struct VccWitness {
+  uint32_t a, b, c;
+  uint32_t value[2], status[2]; // Indexed by VCC.
+};
+
+constexpr uint32_t inexact = RJ_ARITH_EXCEPTION_INEXACT;                             // 0x20
+constexpr uint32_t tiny = RJ_ARITH_EXCEPTION_UNDERFLOW | RJ_ARITH_EXCEPTION_INEXACT; // 0x30
+
+const VccWitness vcc_witnesses_f32[] = {
+    // 1*1+0: the control. Only the value moves, by 2^-64.
+    {0x3f800000U, 0x3f800000U, 0x00000000U, {0x3f800000U, 0x1f800000U}, {0, 0}},
+    // FLT_MAX*1+0: the same 2^-64 from the top binade.
+    {0x7f7fffffU, 0x3f800000U, 0x00000000U, {0x7f7fffffU, 0x5f7fffffU}, {0, 0}},
+    // 2^-126*1+0: exact and silent unscaled, flushed to zero and tiny when scaled.
+    {0x00800000U, 0x3f800000U, 0x00000000U, {0x00800000U, 0x00000000U}, {0, tiny}},
+    // Smallest subnormal*1+0: the same status change one binade further down.
+    {0x00000001U, 0x3f800000U, 0x00000000U, {0x00000001U, 0x00000000U}, {0, tiny}},
+    // (1+2^-23)^2: INEXACT is raised either way, and scaling does not add to it.
+    {0x3f800001U, 0x3f800001U, 0x00000000U, {0x3f800002U, 0x1f800002U}, {inexact, inexact}},
+    // (2^-103)^2: already underflowed unscaled, so VCC changes neither value nor status.
+    {0x0c000000U, 0x0c000000U, 0x00000000U, {0x00000000U, 0x00000000U}, {tiny, tiny}},
+    // inf*0+0: a negative quiet NaN with no INVALID, scaled or not.
+    {0x7f800000U, 0x00000000U, 0x00000000U, {0xffc00000U, 0xffc00000U}, {0, 0}},
+    // (2^31)^2: exact at 2^62 and still exact at 2^-2.
+    {0x4f000000U, 0x4f000000U, 0x00000000U, {0x5e800000U, 0x3e800000U}, {0, 0}},
+};
+
+// MODE 0x0f0 leaves DX10_CLAMP clear, which is what lets the RDNA3 entry points report.
+template <int Lanes, typename Call> void check_vcc_witnesses(Call call, uint64_t mode_flags) {
+  using namespace rocjitsu::arith::test;
+  using Mask = WaveMask<Lanes>;
+  for (uint64_t cpu : supported_cpu_levels()) {
+    for (const auto &row : vcc_witnesses_f32) {
+      for (int vcc = 0; vcc < 2; ++vcc) {
+        SCOPED_TRACE(::testing::Message() << std::hex << cpu << " a=" << row.a << " b=" << row.b
+                                          << " c=" << row.c << std::dec << " vcc=" << vcc);
+        Registers<8, Lanes> r;
+        for (int lane = 0; lane < Lanes; ++lane) {
+          r.v[0][lane] = row.a;
+          r.v[2][lane] = row.b;
+          r.v[4][lane] = row.c;
+        }
+        uint32_t status = 0;
+        ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | mode_flags,
+                       ~Mask(0), 0, r.v + 6, r.v, r.v + 2, r.v + 4, vcc ? ~Mask(0) : Mask(0),
+                       &status),
+                  RJ_ARITH_SUCCESS);
+        EXPECT_EQ(status, row.status[vcc]);
+        for (int lane = 0; lane < Lanes; ++lane) {
+          EXPECT_EQ(r.v[6][lane], row.value[vcc]) << lane;
+        }
+      }
+    }
+  }
+}
+
+} // namespace
+
+TEST(FpDivFmasGfx12, ConditionalScalingWitnesses) {
+  check_vcc_witnesses<32>(rj_arith_v_div_fmas_f32_w32_gfx12, 0);
+  check_vcc_witnesses<64>(rj_arith_v_div_fmas_f32_w64_gfx12, 0);
+}
+
+TEST(FpDivFmasGfx11, ConditionalScalingWitnesses) {
+  check_vcc_witnesses<32>(rj_arith_v_div_fmas_f32_w32, RJ_ARITH_FP_DX10_CLAMP_OFF);
+  check_vcc_witnesses<64>(rj_arith_v_div_fmas_f32_w64, RJ_ARITH_FP_DX10_CLAMP_OFF);
 }
