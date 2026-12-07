@@ -39,7 +39,9 @@ admission and retire HSA objects. A shutdown
 invoked from an admitted callback or runtime worker uses a helper to finish
 teardown after that caller returns. Application code must avoid holding a lock needed by a
 worker callback while calling `hsa_shut_down`, since shutdown joins workers.
-Each admitted-work drain waits up to five seconds. A timeout retains the
+For synchronous shutdown, each admitted-work drain waits up to five seconds.
+A deferred helper keeps responsibility for both drains until admitted work
+finishes, even when a callback takes longer. A synchronous timeout retains the
 session at that checkpoint and reports `HSA_STATUS_ERROR_RESOURCE_BUSY`.
 Public admission stays closed, while already-admitted operations and their
 nested calls retain access to their HSA session. Another `hsa_shut_down` resumes

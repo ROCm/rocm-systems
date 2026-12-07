@@ -234,8 +234,11 @@ pub unsafe extern "C" fn hsa_amd_counted_queue_acquire(
         };
         // SAFETY: The selected hardware queue remains owned by the pool until
         // shutdown. The caller retains the callback and data through release.
-        let mut counted = unsafe {
+        let counted = match unsafe {
             CountedQueue::new(hardware_queue, pool_key, callback, CallbackArg::new(data))
+        } {
+            Ok(counted) => counted,
+            Err(status) => return status,
         };
         let public = counted.public_pointer();
         let key = public as usize;
@@ -372,8 +375,10 @@ pub unsafe extern "C" fn hsa_soft_queue_create(
         for _ in 0..count {
             ring.push(SoftPacket(invalid_packet));
         }
-        let mut control = Box::new(SoftQueueControl([0_u64; 32]));
-        let public = control.0.as_mut_ptr().cast::<HsaQueue>();
+        let (control, public) = match SoftQueueControl::allocate() {
+            Ok(storage) => storage,
+            Err(status) => return status,
+        };
         let id = match runtime.queue_state.allocate_id() {
             Ok(id) => id,
             Err(status) => return status,
@@ -383,7 +388,7 @@ pub unsafe extern "C" fn hsa_soft_queue_create(
         if let Err(status) = runtime.signal_state.retain_async_signal(doorbell_signal) {
             return status;
         }
-        // SAFETY: The boxed control record is aligned for HsaQueue and the
+        // SAFETY: The owned control record is aligned for HsaQueue and the
         // fixed index offsets used by the base queue atomics.
         unsafe {
             public.write(HsaQueue {

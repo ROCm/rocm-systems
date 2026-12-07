@@ -163,8 +163,8 @@ pub(crate) fn batch_needs_flush(address: usize) -> bool {
 fn flush_device_write(value: &AtomicI64) {
     // KFD's public VRAM mapping can post PCIe writes through HDP. Read back
     // the existing store; repeating it could overwrite an agent's update.
-    fence(Ordering::SeqCst);
-    let _ = value.load(Ordering::Relaxed);
+    rocddi::device::gpu::queue::order_host_readback();
+    let _ = value.load(Ordering::Acquire);
 }
 
 /// Stores a signal value and flushes posted device writes.
@@ -355,7 +355,7 @@ enum SignalBacking {
     Host(HostAllocation),
     #[cfg(test)]
     /// In-memory signal records used to test batch ownership without KFD.
-    Test(Box<[AmdSignal]>),
+    Test(Vec<AmdSignal>),
 }
 
 impl SignalBacking {

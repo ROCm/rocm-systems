@@ -234,7 +234,10 @@ pub(crate) unsafe fn create_hardware_queue(
                 Err(status) => return status,
             }
         };
-    let mut doorbell = Box::new(AmdSignal::doorbell(0, 0));
+    let doorbell = match reserve_host_control() {
+        Ok(storage) => storage,
+        Err(status) => return status,
+    };
     let event_alive = Arc::new(AtomicBool::new(true));
     let worker_alive = event_alive.clone();
     let worker_signal = inactive_signal.clone();
@@ -318,8 +321,7 @@ pub(crate) unsafe fn create_hardware_queue(
         return abandon_unpublished_retained(pending, ERROR, &mut creation_guard);
     }
     let public = control.host_base();
-    *doorbell = AmdSignal::doorbell(info.doorbell_host_address, public);
-    let doorbell_handle = (&raw mut *doorbell) as usize as u64;
+    let (doorbell, doorbell_signal) = queue_doorbell(doorbell, info.doorbell_host_address, public);
     let mut guard = match lock() {
         Ok(guard) => guard,
         Err(status) => {
@@ -348,9 +350,7 @@ pub(crate) unsafe fn create_hardware_queue(
         (*header).queue_type = queue_type;
         (*header).features = QUEUE_FEATURE_KERNEL_DISPATCH;
         (*header).base_address = info.ring_host_address as *mut c_void;
-        (*header).doorbell_signal = HsaSignal {
-            handle: doorbell_handle,
-        };
+        (*header).doorbell_signal = doorbell_signal;
         (*header).size = size;
         (*header).reserved = 0;
         (*header).id = prepared.id;
@@ -610,7 +610,10 @@ pub(crate) unsafe fn create_sdma_queue(
     } else {
         None
     };
-    let mut doorbell = Box::new(AmdSignal::doorbell(0, 0));
+    let doorbell = match reserve_host_control() {
+        Ok(storage) => storage,
+        Err(status) => return status,
+    };
     let mut creation_guard = UnpublishedQueueGuard::new(&health);
     let native = match device.gpu().and_then(|gpu| {
         // SAFETY: SDMA creation passes no external GPU addresses. The queue
@@ -657,7 +660,8 @@ pub(crate) unsafe fn create_sdma_queue(
         (*control).read_index_host_address = info.read_index_host_address;
         (*control).write_index_host_address = info.write_index_host_address;
     }
-    *doorbell = AmdSignal::doorbell(info.doorbell_host_address, public_key);
+    let (doorbell, doorbell_signal) =
+        queue_doorbell(doorbell, info.doorbell_host_address, public_key);
     // SAFETY: The public header has HsaQueue alignment and remains owned by
     // the SDMA record until successful native queue destruction.
     unsafe {
@@ -665,9 +669,7 @@ pub(crate) unsafe fn create_sdma_queue(
             queue_type: QUEUE_TYPE_SINGLE,
             features: 0,
             base_address: info.ring_host_address as *mut c_void,
-            doorbell_signal: HsaSignal {
-                handle: (&raw mut *doorbell) as usize as u64,
-            },
+            doorbell_signal,
             size: size_bytes,
             reserved: 0,
             id,
@@ -745,16 +747,8 @@ fn sdma_control_storage(
     device: &Device,
     placement: QueueRingMemory,
 ) -> Result<(SdmaControlStorage, *mut SdmaQueueControl), Status> {
-    let initial = SdmaQueueControl {
-        read_index_host_address: 0,
-        write_index_host_address: 0,
-        _padding: [0; SDMA_QUEUE_HANDLE_BIT - 2 * std::mem::size_of::<usize>()],
-        header: [0; std::mem::size_of::<HsaQueue>()],
-    };
     if placement == QueueRingMemory::System {
-        let mut backing = Box::new(initial);
-        let address = &raw mut *backing;
-        return Ok((SdmaControlStorage::System { _backing: backing }, address));
+        return SdmaQueueControl::system();
     }
     let backing = device
         .allocate(
@@ -786,7 +780,7 @@ fn sdma_control_storage(
     let control = address as *mut SdmaQueueControl;
     // SAFETY: The owned coherent allocation is aligned, writable, and large
     // enough for this descriptor, and no producer has observed it yet.
-    unsafe { control.write(initial) };
+    unsafe { control.write(SdmaQueueControl::EMPTY) };
     Ok((
         SdmaControlStorage::DeviceLocal { _backing: backing },
         control,

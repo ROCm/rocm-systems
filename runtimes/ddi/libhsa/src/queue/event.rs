@@ -684,16 +684,19 @@ mod tests {
             queue: 0,
             in_callback: false,
         });
-        let handles = probes.each_mut().map(|probe| {
+        // The test inspects the probes between deliveries. Derive callback
+        // pointers directly from storage without retaining mutable reborrows.
+        let handles = [&raw mut probes[0], &raw mut probes[1]].map(|probe| {
             // SAFETY: Hardware and probes remain live through delivery and release.
-            let mut counted = unsafe {
+            let counted = unsafe {
                 CountedQueue::new(
                     key,
                     (1, 0),
                     Some(record_error),
-                    CallbackArg::new(std::ptr::from_mut(probe).cast()),
+                    CallbackArg::new(probe.cast()),
                 )
-            };
+            }
+            .unwrap();
             let public = counted.public_pointer() as usize;
             state.counted_queues.insert(public, counted);
             public

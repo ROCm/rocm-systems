@@ -5,11 +5,22 @@
 
 After the [CMake build](../../../../README.md#build-with-cmake), run
 `./run_gpu_smokes.sh /path/to/build/lib` on a machine with a GFX1201
-GPU, accessible `/dev/kfd` and DRM render node, a C compiler, and GNU
-`timeout`. The script verifies with `ldd` that each C probe resolves the
-staged image. The callback probe performs ten cycles where one async
+GPU with host-visible local memory, accessible `/dev/kfd` and DRM render
+node, a C compiler and GNU `timeout`. Expose only the intended GFX1201 to
+the probes on a multi-GPU host. The script verifies with `ldd` that each
+C probe resolves the staged image. The shutdown probe performs ten cycles where one async
 signal handler shuts down HSA while another registration remains active,
 then waits for successful reinitialization.
+
+The copy probe runs a synchronous copy between two words in a GPU-only
+mapping from an HSA asynchronous function. It checks the copied data,
+release of the mapping and shutdown. It also checks that public queue
+destruction is rejected inside the callback and succeeds on the main thread.
+
+The interception probe creates system and local MULTI rings through the
+private tooling hook. It notifies each pair in reverse reservation order
+and reuses every slot once. It checks both GPU completion and public ring
+consumption before reusing a signal.
 
 The PC sampling probe checks extension and configuration queries. When
 sampling is unavailable, it also checks that session creation preserves the
