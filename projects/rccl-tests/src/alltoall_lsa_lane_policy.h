@@ -87,18 +87,14 @@ ALLTOALL_LSA_LANE_HD inline Algo select(bool laneOn, int nRanks, size_t bytesPer
   return laneOn && sizeOk(nRanks, bytesPerPeer, threshold) ? Algo::Lsa : Algo::Put;
 }
 
-// Default total-size threshold. On MI450 the lane's crossover with gin.put
-// grows with the rank count: between 4 and 8 MiB total at 2 ranks, 16 MiB at 4
-// (1P4G) and 64 MiB at 8 (2P8G), which nRanks^2 MiB follows. At 16 ranks
-// (4P16G) the lane beats gin.put at every size measured, up to 4 GiB, so there
-// is no cap at uncappedRanks. Above it each peer gets fewer of the lane's 64
-// CTAs (64 / nRanks), and no larger clique has been measured, so those keep
-// nRanks^2 MiB.
+// Default total-size threshold, nRanks^2 MiB. On MI450 the lane's crossover
+// with gin.put grows with the rank count: between 4 and 8 MiB total at 2 ranks,
+// 16 MiB at 4 (1P4G) and 64 MiB at 8 (2P8G). At 16 ranks (4P16G) it lies
+// between 64 and 128 MiB, below the 256 MiB this gives, so 4P16G sizes from
+// 128 to 256 MiB take the lane although gin.put is faster there.
 constexpr size_t defaultThresholdUnit = (size_t)1024 * 1024;
-constexpr int uncappedRanks = 16;
 
 ALLTOALL_LSA_LANE_HD inline size_t defaultThreshold(int nRanks) {
-  if (nRanks == uncappedRanks) return ~(size_t)0;
   return (size_t)nRanks * (size_t)nRanks * defaultThresholdUnit;
 }
 

@@ -164,7 +164,9 @@ testResult_t AlltoAllGetDevCommRequirements(int deviceImpl, ncclDevCommRequireme
       // AlltoAllRunTest turns the lane off on every rank unless every rank has
       // these flags. ncclDevCommCreate is collective, so every rank must ask for
       // the same requirements: they depend only on the communicator, never on
-      // the per-process opt-in.
+      // the per-process opt-in. Runs that do not opt in still pay for the flags:
+      // flagBlocks * (1 + 2 * nRanks) * 16 bytes of devComm memory, 33 KiB at
+      // 16 ranks and 129 KiB at the 64-rank limit.
       g_alltoallLaneFlags = {};
       if (alltoall_lsa::capable(commProperties.nRanks, ncclTeamLsa(comm).nRanks)) {
         NCCLCHECK(ncclLLA2ACreateRequirement(alltoall_lsa::flagBlocks(commProperties.nRanks),

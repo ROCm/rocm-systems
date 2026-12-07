@@ -91,12 +91,12 @@ TEST(AlltoAllLsaLanePolicy, FlagBlocksCapAt64) {
 TEST(AlltoAllLsaLanePolicy, ThresholdIsZeroUnlessOptedIn) {
   EXPECT_EQ(threshold(false, -1, 4), 0u);
   EXPECT_EQ(threshold(false, 65536, 4), 0u);
-  // A total size of nRanks^2 MiB, except no cap at 16 ranks, the largest count measured.
+  // A total size of nRanks^2 MiB.
   EXPECT_EQ(threshold(true, -1, 2), 4 * MiB);
   EXPECT_EQ(threshold(true, -1, 4), 16 * MiB);
   EXPECT_EQ(threshold(true, -1, 8), 64 * MiB);
   EXPECT_EQ(threshold(true, -1, 15), 225 * MiB);
-  EXPECT_EQ(threshold(true, -1, 16), ~(size_t)0);
+  EXPECT_EQ(threshold(true, -1, 16), 256 * MiB);
   EXPECT_EQ(threshold(true, -1, 17), 289 * MiB);
   EXPECT_EQ(threshold(true, -1, 32), 1024 * MiB);
   EXPECT_EQ(threshold(true, -1, 64), 4096 * MiB);
@@ -104,6 +104,13 @@ TEST(AlltoAllLsaLanePolicy, ThresholdIsZeroUnlessOptedIn) {
   EXPECT_EQ(threshold(true, -1, 1), 0u);
   EXPECT_EQ(threshold(true, 65536, 4), 65536u);
   EXPECT_EQ(threshold(true, 0, 4), 0u);
+}
+
+// More ranks never lower the default: a size the lane takes at n ranks it also takes at n + 1.
+TEST(AlltoAllLsaLanePolicy, DefaultThresholdGrowsWithRanks) {
+  for (int n = 2; n < 64; ++n) {
+    EXPECT_LT(defaultThreshold(n), defaultThreshold(n + 1)) << "nRanks=" << n;
+  }
 }
 
 TEST(AlltoAllLsaLanePolicy, LsaWhenOnAndUnderThresholdElsePut) {
@@ -120,9 +127,9 @@ TEST(AlltoAllLsaLanePolicy, LsaWhenOnAndUnderThresholdElsePut) {
   // 8 ranks: 8 MiB/peer (64 MiB total) is LSA, one more vector per peer gin.put
   EXPECT_EQ(select(true, 8, 8 * MiB, defaultThreshold(8)), Algo::Lsa);
   EXPECT_EQ(select(true, 8, 8 * MiB + 16, defaultThreshold(8)), Algo::Put);
-  // 16 ranks: no cap, so 32 MiB/peer (512 MiB total) and 256 MiB/peer (4 GiB) stay on LSA
-  EXPECT_EQ(select(true, 16, 32 * MiB, defaultThreshold(16)), Algo::Lsa);
-  EXPECT_EQ(select(true, 16, 256 * MiB, defaultThreshold(16)), Algo::Lsa);
+  // 16 ranks: 16 MiB/peer (256 MiB total) is LSA, one more vector per peer gin.put
+  EXPECT_EQ(select(true, 16, 16 * MiB, defaultThreshold(16)), Algo::Lsa);
+  EXPECT_EQ(select(true, 16, 16 * MiB + 16, defaultThreshold(16)), Algo::Put);
   // Lane off (a rank did not opt in, is not capable, or disagrees on the threshold): put
   EXPECT_EQ(select(false, 4, 32 * 1024, thr4), Algo::Put);
   // Rank count above the 64-CTA pool falls through to put even when the lane is on.
