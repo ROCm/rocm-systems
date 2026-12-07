@@ -38,6 +38,9 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 
 ### Resolved issues
 
+* Fixed missing per-cycle metric values and `num_xcd` warnings in CSV and database
+  analysis on gfx115x and gfx120x.
+
 * Fixed vL1D cache bandwidth on gfx942 and gfx950, which showed twice the actual
   value.
 

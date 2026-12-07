@@ -37,7 +37,7 @@ class TestCollectables:
             == "GRBM_GUI_ACTIVE_sum / $num_xcd"
         )
 
-    @pytest.mark.parametrize("gpu_arch", ["gfx942", "gfx1151"])
+    @pytest.mark.parametrize("gpu_arch", ["gfx942"])
     def test_other_archs_read_gui_active(self, gpu_arch):
         assert (
             Collectables.of_arch(gpu_arch)["GRBM_GUI_ACTIVE_PER_XCD"]

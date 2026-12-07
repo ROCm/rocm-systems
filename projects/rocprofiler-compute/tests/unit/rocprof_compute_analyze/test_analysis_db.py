@@ -695,6 +695,35 @@ def test_calc_builtin_vars_uses_gfx1250_gui_active_sum():
     )
 
 
+@pytest.mark.parametrize(
+    ("gpu_arch", "num_xcd", "expected"),
+    [
+        ("gfx1150", None, 0.04),
+        ("gfx1151", None, 0.04),
+        ("gfx1152", None, 0.04),
+        ("gfx1200", None, 0.04),
+        ("gfx1201", None, 0.04),
+        ("gfx942", 2, 0.08),
+    ],
+)
+def test_per_cycle_metric_uses_arch_cycle_count(gpu_arch, num_xcd, expected):
+    pmc_df = pd.DataFrame({"GRBM_GUI_ACTIVE": [100, 200], "SQ_WAVES": [8, 4]})
+    sys_info = {"gpu_arch": gpu_arch}
+    if num_xcd is not None:
+        sys_info["num_xcd"] = num_xcd
+    expression_df = pd.DataFrame({
+        "metric_id": ["wave_dispatches"],
+        "value_name": ["Avg"],
+        "value": [
+            "to_sum(raw_pmc_df['SQ_WAVES']) / to_sum(ammolite__GRBM_GUI_ACTIVE_PER_XCD)"
+        ],
+    })
+
+    values = db_analysis.calc_dataframe_expressions(pmc_df, sys_info, expression_df)
+
+    assert values.iloc[0] == pytest.approx(expected)
+
+
 # =============================================================================
 # db_analysis.calc_dataframe_expressions() tests
 # =============================================================================
