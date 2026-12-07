@@ -25,6 +25,7 @@ ASSERT_HOOK_MATCHES_PROD(g_ncclStreamAdvanceToStream, ncclStreamAdvanceToStream)
 ASSERT_HOOK_MATCHES_PROD(g_ncclStrongStreamAcquiredWorkStream, ncclStrongStreamAcquiredWorkStream);
 ASSERT_HOOK_MATCHES_PROD(g_ncclCudaGraphRecordEvent, ncclCudaGraphRecordEvent);
 ASSERT_HOOK_MATCHES_PROD(g_cudaGraphAddDestructor, ncclCudaGraphAddDestructor);
+ASSERT_HOOK_MATCHES_PROD(g_ncclStrongStreamSynchronize, ncclStrongStreamSynchronize);
 #undef ASSERT_HOOK_MATCHES_PROD
 
 struct ncclCudaContext;
@@ -84,7 +85,9 @@ ncclResult_t ncclStrongStreamDestruct(struct ncclStrongStream*) { return ncclSuc
 
 ncclResult_t g_ncclStrongStreamResult = ncclSuccess;
 ncclResult_t ncclStrongStreamConstruct(struct ncclStrongStream*) { return g_ncclStrongStreamResult; }
-ncclResult_t ncclStrongStreamSynchronize(struct ncclStrongStream*) { return g_ncclStrongStreamResult; }
+static ncclResult_t DefaultStrongStreamSynchronize(struct ncclStrongStream*) { return g_ncclStrongStreamResult; }
+std::function<ncclResult_t(struct ncclStrongStream*)> g_ncclStrongStreamSynchronize = DefaultStrongStreamSynchronize;
+ncclResult_t ncclStrongStreamSynchronize(struct ncclStrongStream* ss) { return g_ncclStrongStreamSynchronize(ss); }
 
 // Controllable (was fail-loud in nccl_stubs.cc).
 ncclResult_t g_ncclCudaContextTrackResult = ncclSuccess;
@@ -102,6 +105,7 @@ void ResetStrongStreamStubs() {
   g_ncclStrongStreamAcquiredWorkStream = DefaultStrongStreamAcquiredWorkStream;
   g_ncclCudaGraphRecordEvent = DefaultCudaGraphRecordEvent;
   g_cudaGraphAddDestructor = DefaultCudaGraphAddDestructor;
+  g_ncclStrongStreamSynchronize = DefaultStrongStreamSynchronize;
   g_ncclStrongStreamResult = ncclSuccess;
   g_ncclCudaContextTrackResult = ncclSuccess;
   g_ncclCudaContextTrackCalls = 0;

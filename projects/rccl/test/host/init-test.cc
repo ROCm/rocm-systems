@@ -36,6 +36,7 @@
 #include "fakes/rccl_wrap_fakes.h"                   // g_rcclScaleCollLl128BuffSize{Calls,Factor}
 #include "fakes/mgmt_task_enq_fakes.h"               // g_ncclMgmtTaskEnqueue
 #include "fakes/hier_host_fakes.h"                   // g_hostHierChildren
+#include "fakes/dev_runtime_fakes.h"                 // g_computeLsaTeamSize
 #include "../common/LogCapture.hpp"                 // CaptureLog: assert on WARN/INFO text
 #include "../common/ProcessIsolatedTestRunner.hpp"  // fork+execv process isolation
 
@@ -379,6 +380,161 @@ TEST_F(InitMicrotest, UniformRanksPerHost_SingleRank_ReturnsTrue) {
 TEST_F(InitMicrotest, UniformRanksPerHost_ZeroRanks_ReturnsFalse) {
   HostPattern p{};
   EXPECT_FALSE(uniformRanksPerHost(p.comm(), 0));
+}
+
+// ---------------------------------------------------------------------------
+// rcclResolveRmaStrides: the host-RMA stride rules of NCCL 2.32.6 "host RMA rail connections" (AICOMRCCL-3725),
+// plus RCCL's fallback that turns host RMA off when the derived default user stride does not fit.
+// ---------------------------------------------------------------------------
+namespace {
+// The comm state rcclResolveRmaStrides reads. Defaults: 8 ranks, 2 per host, this is rank 5, RMA plugin and
+// cuMem GDR on, one user RMA context, NCCL_RMA_RANK_STRIDE unset on every rank, LSA team of 2.
+class RmaStrideComm {
+ public:
+  explicit RmaStrideComm(int nRanks = 8) : peers_(nRanks), comm_(new ncclComm{}) {
+    comm_->nRanks = nRanks;
+    comm_->rank = 5;
+    comm_->contiguousRanksPerHost = 2;
+    comm_->cuMemGdrSupport = 1;
+    comm_->config.numRmaCtx = 1;
+    for (auto& p : peers_) p.rmaRankStride = NCCL_CONFIG_UNDEF_INT;
+    comm_->peerInfo = peers_.data();
+  }
+  ncclComm* comm() { return comm_.get(); }
+  ncclPeerInfo& peer(int i) { return peers_[i]; }
+  int lsaTeamSize = 2;
+  int64_t envStride = NCCL_CONFIG_UNDEF_INT;  // NCCL_RMA_RANK_STRIDE; UNDEF means unset
+
+  // Runs the resolver with WARNs captured into log().
+  ncclResult_t Run(bool rmaPlugin, bool crossNic) {
+    ScopedHook lsa(g_computeLsaTeamSize, [this](ncclComm*) { return lsaTeamSize; });
+    ScopedHook param(g_loadParam, [this](const char* env, int64_t deft) {
+      return std::strcmp(env, "RMA_RANK_STRIDE") == 0 ? envStride : deft;
+    });
+    ncclResult_t res = ncclNumResults;
+    log_ = RcclUnitTesting::CaptureLog([&] { res = rcclResolveRmaStrides(comm_.get(), rmaPlugin, crossNic); });
+    return res;
+  }
+  const std::string& log() const { return log_; }
+  bool logHas(const char* text) const { return log_.find(text) != std::string::npos; }
+
+ private:
+  std::vector<ncclPeerInfo> peers_;
+  std::unique_ptr<ncclComm> comm_;
+  std::string log_;
+};
+}  // namespace
+
+TEST_F(InitMicrotest, RmaStrides_CrossNic_BaseStrideOneAndUserStrideOne) {
+  RmaStrideComm c;
+  ASSERT_EQ(ncclSuccess, c.Run(/*rmaPlugin=*/true, /*crossNic=*/true)) << c.log();
+  EXPECT_EQ(1, c.comm()->rmaBaseStride);
+  EXPECT_EQ(idivRcp32(1u), c.comm()->rmaBaseStride_rcp32);
+  EXPECT_EQ(1, c.comm()->rmaUserCtxStride) << "cross-NIC default ignores the LSA team";
+  EXPECT_TRUE(c.comm()->globalRmaProxySupport);
+}
+
+TEST_F(InitMicrotest, RmaStrides_RailOnly_BaseStrideIsRanksPerHostAndUserStrideIsLsaTeam) {
+  RmaStrideComm c;
+  c.lsaTeamSize = 4;
+  ASSERT_EQ(ncclSuccess, c.Run(/*rmaPlugin=*/true, /*crossNic=*/false)) << c.log();
+  EXPECT_EQ(2, c.comm()->rmaBaseStride);
+  EXPECT_EQ(idivRcp32(2u), c.comm()->rmaBaseStride_rcp32);
+  EXPECT_EQ(4, c.comm()->rmaUserCtxStride);
+  EXPECT_TRUE(c.comm()->globalRmaProxySupport);
+  EXPECT_FALSE(c.logHas("WARN")) << c.log();
+}
+
+TEST_F(InitMicrotest, RmaStrides_NoRmaPluginOrNoCuMemGdr_HostRmaOff) {
+  {
+    RmaStrideComm c;
+    ASSERT_EQ(ncclSuccess, c.Run(/*rmaPlugin=*/false, /*crossNic=*/true));
+    EXPECT_EQ(0, c.comm()->rmaBaseStride);
+    EXPECT_EQ(0u, c.comm()->rmaBaseStride_rcp32);
+    EXPECT_FALSE(c.comm()->globalRmaProxySupport) << "no RMA plugin on some rank";
+  }
+  {
+    RmaStrideComm c;
+    c.comm()->cuMemGdrSupport = 0;
+    ASSERT_EQ(ncclSuccess, c.Run(/*rmaPlugin=*/true, /*crossNic=*/true));
+    EXPECT_EQ(0, c.comm()->rmaBaseStride);
+    EXPECT_FALSE(c.comm()->globalRmaProxySupport) << "no cuMem GDR";
+  }
+}
+
+TEST_F(InitMicrotest, RmaStrides_RailOnlyWithUnevenHosts_HostRmaOff) {
+  RmaStrideComm c;
+  c.comm()->contiguousRanksPerHost = INT_MAX;  // init.cc's marker for "ranks are not contiguous per host"
+  ASSERT_EQ(ncclSuccess, c.Run(/*rmaPlugin=*/true, /*crossNic=*/false)) << c.log();
+  EXPECT_EQ(0, c.comm()->rmaBaseStride);
+  EXPECT_FALSE(c.comm()->globalRmaProxySupport);
+}
+
+// [RCCL] divergence: upstream fails init here; RCCL runs without host RMA and says why.
+TEST_F(InitMicrotest, RmaStrides_DefaultStrideDoesNotFit_DisablesHostRmaWithWarn) {
+  RmaStrideComm c;
+  c.lsaTeamSize = 1;  // an LSA team smaller than the 2-rank rail base stride
+  ASSERT_EQ(ncclSuccess, c.Run(/*rmaPlugin=*/true, /*crossNic=*/false)) << c.log();
+  EXPECT_EQ(2, c.comm()->rmaBaseStride);
+  EXPECT_FALSE(c.comm()->globalRmaProxySupport);
+  EXPECT_TRUE(c.logHas("Default RMA user context stride 1 does not fit nRanks 8 and baseStride 2; disabling host RMA"))
+      << c.log();
+}
+
+TEST_F(InitMicrotest, RmaStrides_DefaultStrideDoesNotDivideRanks_DisablesHostRma) {
+  RmaStrideComm c(/*nRanks=*/6);
+  c.lsaTeamSize = 4;  // a multiple of the base stride 2, but 6 % 4 != 0
+  ASSERT_EQ(ncclSuccess, c.Run(/*rmaPlugin=*/true, /*crossNic=*/false)) << c.log();
+  EXPECT_FALSE(c.comm()->globalRmaProxySupport);
+  EXPECT_TRUE(c.logHas("disabling host RMA")) << c.log();
+}
+
+TEST_F(InitMicrotest, RmaStrides_ExplicitStrideThatDoesNotFit_FailsInit) {
+  struct { int64_t env; int ranksPerHost; const char* why; } const cases[] = {
+      {3, 2, "8 ranks % 3 != 0"},
+      {2, 4, "2 % base stride 4 != 0"},
+      {0, 2, "zero"},
+      {-2, 2, "negative"},
+  };
+  for (const auto& tc : cases) {
+    RmaStrideComm c;
+    c.comm()->contiguousRanksPerHost = tc.ranksPerHost;
+    c.envStride = tc.env;
+    for (int i = 0; i < 8; i++) c.peer(i).rmaRankStride = static_cast<int>(tc.env);
+    EXPECT_EQ(ncclInvalidArgument, c.Run(/*rmaPlugin=*/true, /*crossNic=*/false)) << tc.why;
+    EXPECT_TRUE(c.logHas("Invalid RMA user context stride")) << tc.why << "\n" << c.log();
+    EXPECT_FALSE(c.logHas("disabling host RMA")) << "an explicit stride must not fall back: " << tc.why;
+  }
+}
+
+TEST_F(InitMicrotest, RmaStrides_ExplicitStrideThatFits_OverridesDefault) {
+  RmaStrideComm c;
+  c.lsaTeamSize = 1;  // a default that would not fit; the explicit stride must win over it
+  c.envStride = 4;
+  for (int i = 0; i < 8; i++) c.peer(i).rmaRankStride = 4;
+  ASSERT_EQ(ncclSuccess, c.Run(/*rmaPlugin=*/true, /*crossNic=*/false)) << c.log();
+  EXPECT_EQ(2, c.comm()->rmaBaseStride);
+  EXPECT_EQ(4, c.comm()->rmaUserCtxStride);
+  EXPECT_TRUE(c.comm()->globalRmaProxySupport);
+}
+
+TEST_F(InitMicrotest, RmaStrides_RankStrideDiffersAcrossRanks_FailsInit) {
+  RmaStrideComm c;
+  c.envStride = 4;
+  for (int i = 0; i < 8; i++) c.peer(i).rmaRankStride = 4;
+  c.peer(2).rmaRankStride = 2;  // one rank was launched with a different NCCL_RMA_RANK_STRIDE
+  EXPECT_EQ(ncclInvalidArgument, c.Run(/*rmaPlugin=*/true, /*crossNic=*/false));
+  EXPECT_TRUE(c.logHas("RMA_RANK_STRIDE mismatch: rank 5 has 4, rank 2 has 2")) << c.log();
+}
+
+TEST_F(InitMicrotest, RmaStrides_NoUserRmaContexts_SkipsStrideValidation) {
+  RmaStrideComm c;
+  c.comm()->config.numRmaCtx = 0;
+  c.envStride = 3;  // would fail init with a user context
+  c.peer(2).rmaRankStride = 2;  // and so would this mismatch
+  ASSERT_EQ(ncclSuccess, c.Run(/*rmaPlugin=*/true, /*crossNic=*/false)) << c.log();
+  EXPECT_EQ(3, c.comm()->rmaUserCtxStride);
+  EXPECT_TRUE(c.comm()->globalRmaProxySupport) << "internal contexts use the rail at stride 1";
 }
 
 namespace {
@@ -4853,6 +5009,34 @@ class AbortFlagsComm {
   uint32_t slots_[4] = {kParentSentinel, kParentDevSentinel, kChildSentinel, kChildDevSentinel};
   std::unique_ptr<ncclComm> comm_;
 };
+
+// Host-hierarchical children of parent with their own deviceStreams. Records the child's abort flag at each sync of
+// a child's deviceStream.
+struct HostHierSyncedChildren {
+  explicit HostHierSyncedChildren(ncclComm* parent)
+      : children(g_hostHierChildren,
+                 [this, parent](const ncclComm* comm, ncclComm_t* out) {
+                   if (comm != parent) return 0;
+                   out[0] = intra.get();
+                   out[1] = inter.get();
+                   return 2;
+                 }),
+        sync(g_ncclStrongStreamSynchronize, [this](ncclStrongStream* ss) {
+          if (ss == &intraRes->deviceStream) flagAtSync.push_back(intra.parent());
+          if (ss == &interRes->deviceStream) flagAtSync.push_back(inter.parent());
+          return ss == &interRes->deviceStream ? interSyncResult : ncclSuccess;
+        }) {
+    intra.get()->sharedRes = intraRes.get();
+    inter.get()->sharedRes = interRes.get();
+  }
+  AbortFlagsComm intra, inter;
+  std::unique_ptr<ncclSharedResources> intraRes{new ncclSharedResources{}};
+  std::unique_ptr<ncclSharedResources> interRes{new ncclSharedResources{}};
+  std::vector<uint32_t> flagAtSync;
+  ncclResult_t interSyncResult = ncclSuccess;
+  ScopedHook<int(const ncclComm*, ncclComm_t*)> children;
+  ScopedHook<ncclResult_t(ncclStrongStream*)> sync;
+};
 }  // namespace
 
 // Arm: childAbortFlag != nullptr TRUE -- all four flags written. The distinctness check is load-bearing:
@@ -7621,6 +7805,35 @@ TEST_F(InitMicrotest, CommRevokeAsync_StreamSyncFails_LeavesAbortFlagsRaisedAndR
   EXPECT_EQ(ncclSystemError, c.get()->asyncResult);
 }
 
+TEST_F(InitMicrotest, CommRevokeAsync_SynchronizesTheHostHierChildrenBeforeLoweringTheirFlags) {
+  Teardown_AllowStreamCaptureExchange();
+  Teardown_LifecycleComm c;
+  HostHierSyncedChildren h(c.get());
+  ASSERT_EQ(ncclSuccess, setCommAbortFlags(c.get(), 1));
+  ScopedHook proxyStop(g_ncclProxyStop, [](ncclComm*) { return ncclSuccess; });
+
+  EXPECT_EQ(ncclSuccess, Teardown_RunRevokeAsync(c.get()));
+  EXPECT_EQ((std::vector<uint32_t>{1u, 1u}), h.flagAtSync) << "each child is synchronized once, with its flag raised";
+  EXPECT_EQ(0u, h.intra.parent());
+  EXPECT_EQ(0u, h.inter.parent());
+  EXPECT_EQ(0, c.get()->hostHierLock);
+}
+
+TEST_F(InitMicrotest, CommRevokeAsync_HostHierChildSyncFails_LeavesTheAbortFlagsRaised) {
+  Teardown_LifecycleComm c;
+  HostHierSyncedChildren h(c.get());
+  h.interSyncResult = ncclSystemError;
+  ASSERT_EQ(ncclSuccess, setCommAbortFlags(c.get(), 1));
+  ScopedHook proxyStop(g_ncclProxyStop, [](ncclComm*) { return ncclSuccess; });
+
+  EXPECT_EQ(ncclSystemError, Teardown_RunRevokeAsync(c.get()));
+  EXPECT_EQ(0, proxyStop.calls);
+  EXPECT_EQ(1u, c.abortFlag());
+  EXPECT_EQ(1u, h.intra.parent());
+  EXPECT_EQ(1u, h.inter.parent());
+  EXPECT_EQ(ncclSystemError, c.get()->asyncResult);
+}
+
 TEST_F(InitMicrotest, CommRevokeAsync_NullComm_ReportsTheArgumentCheckAndStopsNoProxy) {
   ScopedHook proxyStop(g_ncclProxyStop, [](ncclComm*) { return ncclSuccess; });
   ncclResult_t ret = ncclSuccess;
@@ -10131,6 +10344,36 @@ TEST_F(InitMicrotest, CommShrink_AbortRequested_DisablesDdaOnTheHostHierChildren
   EXPECT_TRUE(c.get()->ddaDisabledAfterAbort);
   EXPECT_TRUE(intra.get()->ddaDisabledAfterAbort);
   EXPECT_TRUE(inter.get()->ddaDisabledAfterAbort);
+}
+
+// The children were split with splitShare = 0, so the parent's deviceStream sync does not wait for their kernels.
+TEST_F(InitMicrotest, CommShrink_AbortRequested_SynchronizesTheHostHierChildrenBeforeLoweringTheirFlags) {
+  Teardown_LifecycleComm c(/*cudaDev=*/1, /*rank=*/1);
+  HostHierSyncedChildren h(c.get());
+  ncclComm_t out = nullptr;
+  int exclude[1] = {0};
+
+  (void)ncclCommShrink_impl(c.get(), exclude, /*excludeRanksCount=*/0, &out, /*config=*/nullptr, NCCL_SHRINK_ABORT);
+  EXPECT_EQ((std::vector<uint32_t>{1u, 1u}), h.flagAtSync) << "each child is synchronized once, with its flag raised";
+  EXPECT_EQ(0u, h.intra.parent());
+  EXPECT_EQ(0u, h.inter.parent());
+  EXPECT_EQ(0, c.get()->hostHierLock);
+}
+
+TEST_F(InitMicrotest, CommShrink_AbortRequestedAndAHostHierChildSyncFails_LeavesTheAbortFlagsRaised) {
+  Teardown_LifecycleComm c(/*cudaDev=*/1, /*rank=*/1);
+  HostHierSyncedChildren h(c.get());
+  h.interSyncResult = ncclSystemError;
+  ncclComm_t out = nullptr;
+  int exclude[1] = {0};
+
+  EXPECT_EQ(ncclSystemError, ncclCommShrink_impl(c.get(), exclude, /*excludeRanksCount=*/1, &out,
+                                                 /*config=*/nullptr, NCCL_SHRINK_ABORT));
+  EXPECT_EQ(1u, c.abortFlag());
+  EXPECT_EQ(1u, h.intra.parent());
+  EXPECT_EQ(1u, h.inter.parent());
+  EXPECT_EQ(0, c.get()->hostHierLock);
+  EXPECT_EQ(nullptr, out);
 }
 
 TEST_F(InitMicrotest, CommShrink_RevokedHeldGraph_KeepsDeviceAbortFlag) {

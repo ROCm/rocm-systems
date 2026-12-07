@@ -27,6 +27,8 @@ extern std::function<ncclResult_t(struct ncclCudaGraph, hipEvent_t, hipStream_t)
 extern std::function<ncclResult_t(struct ncclCudaGraph, hipHostFn_t, void*)> g_cudaGraphAddDestructor;
 
 extern ncclResult_t g_ncclStrongStreamResult;
+// Returns g_ncclStrongStreamResult by default.
+extern std::function<ncclResult_t(struct ncclStrongStream*)> g_ncclStrongStreamSynchronize;
 
 // init.cc:778, gated on NCCL_LAUNCH_ORDER_IMPLICIT.
 extern ncclResult_t g_ncclCudaContextTrackResult;

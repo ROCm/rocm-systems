@@ -1845,6 +1845,77 @@ static bool uniformRanksPerHost(const struct ncclComm* comm, int nranks) {
   return total == nranks && ranksPerHost > 0;
 }
 
+// [RCCL] Resolve the host-RMA network strides: the base (rail) stride, the user context stride and whether host
+// RMA is on. Pulled out of initTransportsRank so test/host can drive every arm, including RCCL's fallback that
+// turns host RMA off when the derived default stride does not fit (upstream fails init there).
+static ncclResult_t rcclResolveRmaStrides(struct ncclComm* comm, bool globalRmaPluginSupport,
+                                          bool globalCrossNicSupport) {
+  comm->rmaBaseStride = 0;
+  comm->rmaBaseStride_rcp32 = 0;
+  comm->rmaUserCtxStride = 0;
+
+  // baseStride calculation
+  if (globalRmaPluginSupport && comm->cuMemGdrSupport) {
+    if (globalCrossNicSupport) {
+      // if crossNice enabled, we can reach any other rank. So the baseStride is 1.
+      comm->rmaBaseStride = 1;
+    } else if (comm->contiguousRanksPerHost != INT_MAX) {
+      comm->rmaBaseStride = comm->contiguousRanksPerHost;
+    }
+  }
+  if (comm->rmaBaseStride > 0) comm->rmaBaseStride_rcp32 = idivRcp32((uint32_t)comm->rmaBaseStride);
+  // host RMA only makes sense when we have a nonzero baseStride
+  comm->globalRmaProxySupport = (comm->rmaBaseStride != 0);
+
+  // contextStride calculation
+  {
+    int defaultUserStride = globalCrossNicSupport ? 1 : computeLsaTeamSize(comm);
+    int64_t envUserStride = ncclParamRmaRankStride();
+    comm->rmaUserCtxStride =
+      envUserStride != NCCL_CONFIG_UNDEF_INT ?
+        (int)envUserStride :
+        defaultUserStride;      // contextStride is either set by environment variable OR comes from default
+
+    if (comm->globalRmaProxySupport && comm->config.numRmaCtx > 0) {
+      if (comm->rmaUserCtxStride <= 0 || comm->nRanks % comm->rmaUserCtxStride != 0 ||
+          comm->rmaUserCtxStride % comm->rmaBaseStride != 0) {
+        if (envUserStride == NCCL_CONFIG_UNDEF_INT) {
+          // [RCCL] The default stride is derived, not asked for (for example an LSA team smaller than a node with
+          // NCCL_CROSS_NIC=0), and every rank derives the same one: run without host RMA instead of failing init.
+          // WARN, not INFO: a user who expects host RMA must be able to see why it is off.
+          WARN("Default RMA user context stride %d does not fit nRanks %d and baseStride %d; disabling host RMA "
+               "(set NCCL_RMA_RANK_STRIDE to choose a stride)",
+               comm->rmaUserCtxStride, comm->nRanks, comm->rmaBaseStride);
+          comm->globalRmaProxySupport = false;
+        } else {
+          WARN("Invalid RMA user context stride %d (nRanks=%d, baseStride=%d)", comm->rmaUserCtxStride, comm->nRanks,
+               comm->rmaBaseStride);
+          return ncclInvalidArgument;
+        }
+      }
+
+      // Same NCCL_RMA_RANK_STRIDE on every rank (carried in AllGather1 peerInfo).
+      // The default (env unset) is computed locally from already-agreed state.
+      for (int i = 0; i < comm->nRanks; i++) {
+        if (comm->peerInfo[i].rmaRankStride != comm->peerInfo[comm->rank].rmaRankStride) {
+          WARN("RMA_RANK_STRIDE mismatch: rank %d has %d, rank %d has %d", comm->rank,
+               comm->peerInfo[comm->rank].rmaRankStride, i, comm->peerInfo[i].rmaRankStride);
+          return ncclInvalidArgument;
+        }
+      }
+    }
+
+    // at this point in the code, we now have a validated Base Stride (comm->rmaBaseStride) and User/Context Stride (comm->rmaUserCtxStride)!
+    // [RCCL] Unless the default stride did not fit above: then networkRmaSupport is 0 and userCtxStride is unused.
+    INFO(NCCL_INIT,
+         "Rank %d RMA strides: baseStride %d userCtxStride %d defaultUserStride %d networkRmaSupport %d "
+         "(crossNic %d contiguousRanksPerHost %d numRmaCtx %d)",
+         comm->rank, comm->rmaBaseStride, comm->rmaUserCtxStride, defaultUserStride, comm->globalRmaProxySupport,
+         globalCrossNicSupport, comm->contiguousRanksPerHost, comm->config.numRmaCtx);
+  }
+  return ncclSuccess;
+}
+
 NCCL_PARAM(GroupSize, "P2P_SCHEDULE_GROUP_SIZE", NCCL_MAX_DEV_WORK_P2P_PER_BATCH);
 
 static ncclResult_t ncclP2pSchedule(struct ncclComm* comm) {
@@ -3172,71 +3243,7 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
   }
 
   // Resolve host-RMA network strides for rail and non-rail cases.
-  comm->rmaBaseStride = 0;
-  comm->rmaBaseStride_rcp32 = 0;
-  comm->rmaUserCtxStride = 0;
-
-  // baseStride calculation
-  if (globalRmaPluginSupport && comm->cuMemGdrSupport) {
-    if (globalCrossNicSupport) {
-      // if crossNice enabled, we can reach any other rank. So the baseStride is 1.
-      comm->rmaBaseStride = 1;
-    } else if (comm->contiguousRanksPerHost != INT_MAX) {
-      comm->rmaBaseStride = comm->contiguousRanksPerHost;
-    }
-  }
-  if (comm->rmaBaseStride > 0) comm->rmaBaseStride_rcp32 = idivRcp32((uint32_t)comm->rmaBaseStride);
-  // host RMA only makes sense when we have a nonzero baseStride
-  comm->globalRmaProxySupport = (comm->rmaBaseStride != 0);
-
-  // contextStride calculation
-  {
-    int defaultUserStride = globalCrossNicSupport ? 1 : computeLsaTeamSize(comm);
-    int64_t envUserStride = ncclParamRmaRankStride();
-    comm->rmaUserCtxStride =
-      envUserStride != NCCL_CONFIG_UNDEF_INT ?
-        (int)envUserStride :
-        defaultUserStride;      // contextStride is either set by environment variable OR comes from default
-
-    if (comm->globalRmaProxySupport && comm->config.numRmaCtx > 0) {
-      if (comm->rmaUserCtxStride <= 0 || comm->nRanks % comm->rmaUserCtxStride != 0 ||
-          comm->rmaUserCtxStride % comm->rmaBaseStride != 0) {
-        if (envUserStride == NCCL_CONFIG_UNDEF_INT) {
-          // [RCCL] The default stride is derived, not asked for (for example an LSA team smaller than a node with
-          // NCCL_CROSS_NIC=0), and every rank derives the same one: run without host RMA instead of failing init.
-          // WARN, not INFO: a user who expects host RMA must be able to see why it is off.
-          WARN("Default RMA user context stride %d does not fit nRanks %d and baseStride %d; disabling host RMA "
-               "(set NCCL_RMA_RANK_STRIDE to choose a stride)",
-               comm->rmaUserCtxStride, comm->nRanks, comm->rmaBaseStride);
-          comm->globalRmaProxySupport = false;
-        } else {
-          WARN("Invalid RMA user context stride %d (nRanks=%d, baseStride=%d)", comm->rmaUserCtxStride, comm->nRanks,
-               comm->rmaBaseStride);
-          ret = ncclInvalidArgument;
-          goto fail;
-        }
-      }
-
-      // Same NCCL_RMA_RANK_STRIDE on every rank (carried in AllGather1 peerInfo).
-      // The default (env unset) is computed locally from already-agreed state.
-      for (int i = 0; i < comm->nRanks; i++) {
-        if (comm->peerInfo[i].rmaRankStride != comm->peerInfo[comm->rank].rmaRankStride) {
-          WARN("RMA_RANK_STRIDE mismatch: rank %d has %d, rank %d has %d", comm->rank,
-               comm->peerInfo[comm->rank].rmaRankStride, i, comm->peerInfo[i].rmaRankStride);
-          ret = ncclInvalidArgument;
-          goto fail;
-        }
-      }
-    }
-
-    // at this point in the code, we now have a validated Base Stride (comm->rmaBaseStride) and User/Context Stride (comm->rmaUserCtxStride)!
-    // [RCCL] Unless the default stride did not fit above: then networkRmaSupport is 0 and userCtxStride is unused.
-    INFO(NCCL_INIT,
-         "Rank %d RMA strides: baseStride %d userCtxStride %d defaultUserStride %d networkRmaSupport %d "
-         "(crossNic %d contiguousRanksPerHost %d numRmaCtx %d)",
-         comm->rank, comm->rmaBaseStride, comm->rmaUserCtxStride, defaultUserStride, comm->globalRmaProxySupport,
-         globalCrossNicSupport, comm->contiguousRanksPerHost, comm->config.numRmaCtx);
-  }
+  NCCLCHECKGOTO(rcclResolveRmaStrides(comm, globalRmaPluginSupport, globalCrossNicSupport), ret, fail);
 
   isOneLsaTeams = ncclDevrIsOneLsaTeam(comm);
   comm->spansTrays = commSpansTrays(comm, isOneLsaTeams); // [RCCL]
@@ -5144,6 +5151,21 @@ static ncclResult_t setCommAbortFlags(ncclComm_t comm, int value) {
   return ncclSuccess;
 }
 
+// The host-hierarchical children were split with splitShare = 0, so a sync of the comm's deviceStream does not wait
+// for their kernels. Their abort flags must stay raised until these syncs return.
+static ncclResult_t syncHostHierChildren(ncclComm_t comm) {
+  ncclResult_t ret = ncclSuccess;
+  ncclComm_t hierChildren[2];
+  rcclHostHierLock(comm);
+  const int nHierChildren = rcclHostHierChildren(comm, hierChildren);
+  for (int i = 0; i < nHierChildren; i++) {
+    const ncclResult_t res = ncclStrongStreamSynchronize(&hierChildren[i]->sharedRes->deviceStream);
+    if (res != ncclSuccess && ret == ncclSuccess) ret = res;
+  }
+  rcclHostHierUnlock(comm);
+  return ret;
+}
+
 static ncclResult_t commRevokeAsync(struct ncclAsyncJob* job_) {
   struct ncclCommRevokeAsyncJob* job = (struct ncclCommRevokeAsyncJob*)job_;
   ncclComm_t comm = job->comm;
@@ -5155,6 +5177,7 @@ static ncclResult_t commRevokeAsync(struct ncclAsyncJob* job_) {
 
   NCCLCHECKGOTO(ncclStrongStreamSynchronize(&comm->sharedRes->hostStream), res, exit);
   NCCLCHECKGOTO(ncclStrongStreamSynchronize(&comm->sharedRes->deviceStream), res, exit);
+  NCCLCHECKGOTO(syncHostHierChildren(comm), res, exit);
 
   NCCLCHECKGOTO(ncclCommPollEventCallbacks(comm, /*waitSome=*/true), res, exit);
   NCCLCHECKGOTO(ncclCommPollCallbacks(comm, /*waitSome=*/false), res, exit);
@@ -5458,6 +5481,7 @@ ncclResult_t ncclCommShrink_impl(ncclComm_t comm, int* excludeRanksList, int exc
     for (int i = 0; i < nHierChildren; i++) hierChildren[i]->ddaDisabledAfterAbort = true;
     NCCLCHECKGOTO(setCommAbortFlags(comm, 1), res, exit);
     NCCLCHECKGOTO(ncclStrongStreamSynchronize(&comm->sharedRes->deviceStream), res, exit);
+    NCCLCHECKGOTO(syncHostHierChildren(comm), res, exit);
     if (__atomic_load_n(&comm->revokedFlag, __ATOMIC_ACQUIRE) && comm->localPersistentRefs != 0) {
       setChildAbortFlags(comm, 0u);
       COMPILER_ATOMIC_STORE(comm->abortFlag, 0u, std::memory_order_release);
