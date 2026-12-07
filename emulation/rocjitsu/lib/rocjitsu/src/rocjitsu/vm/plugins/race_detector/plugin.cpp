@@ -1265,8 +1265,9 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
         }
       }
       // The bytes each lane writes: its whole element when that fits the LDS
-      // backing, and nothing otherwise. One interval set describes the
-      // instruction for the conflict checks and for its event.
+      // backing, and nothing otherwise, by the rule event registration uses.
+      // One interval set describes the instruction for the conflict checks and
+      // for its event.
       const uint64_t validLaneMask = amdgpu::lds_destination_write_mask(d, wf.cu().arch());
       uint32_t ldsAddrs[64];
       uint32_t laneBytes[64] = {};
@@ -1277,14 +1278,13 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
         if (!(validLaneMask & (1ULL << lane))) {
           continue;
         }
-        const auto bytes = detector->ldsBytesInRange(ldsAddrs[lane], perLaneBytes, perLaneBytes);
-        if (bytes == 0 || !detector->validLdsRange(ldsAddrs[lane], bytes) ||
-            ldsAddrs[lane] > static_cast<uint64_t>(std::numeric_limits<int>::max()) - bytes) {
+        const int bytes = detector->trackedLdsBytes(ldsAddrs[lane], static_cast<int>(perLaneBytes));
+        if (bytes == 0) {
           continue;
         }
         laneBytes[lane] = static_cast<uint32_t>(bytes);
         intervals.append(static_cast<int>(ldsAddrs[lane]),
-                         static_cast<int>(ldsAddrs[lane] + bytes));
+                         static_cast<int>(ldsAddrs[lane]) + bytes);
       }
       intervals.finalize();
       // Two async loads can write LDS out of order even though they decrement

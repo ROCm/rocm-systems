@@ -21,19 +21,12 @@ namespace rocjitsu::plugins::race_detector {
 namespace {
 void appendLdsInterval(IntervalSet &intervals, uint32_t address, int bytes,
                        const RaceDetector &detector, int elementBytes = 0) {
-  if (bytes <= 0 || elementBytes < 0) {
-    return;
-  }
-  bytes = static_cast<int>(
-      detector.ldsBytesInRange(address, bytes, elementBytes ? elementBytes : bytes));
   // Intervals must fit the CU's logical LDS backing and the signed index type.
   // Rejected addresses retain their counter positions.
-  if (bytes <= 0 || !detector.validLdsRange(address, bytes) ||
-      address > static_cast<uint32_t>(std::numeric_limits<int>::max() - bytes)) {
-    return;
+  if (const int kept = detector.trackedLdsBytes(address, bytes, elementBytes)) {
+    const int start = static_cast<int>(address);
+    intervals.append(start, start + kept);
   }
-  const int start = static_cast<int>(address);
-  intervals.append(start, start + bytes);
 }
 } // namespace
 

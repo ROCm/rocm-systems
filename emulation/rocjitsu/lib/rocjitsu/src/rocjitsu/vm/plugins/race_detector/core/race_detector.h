@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <span>
 #include <utility>
@@ -235,6 +236,22 @@ public:
   /// can retain a valid prefix when later elements are dropped as out of bounds.
   uint64_t ldsBytesInRange(uint64_t address, uint64_t bytes, uint64_t elementBytes) const {
     return amdgpu::whole_element_bytes_in_range(address, bytes, elementBytes, ldsSizeBytes_);
+  }
+
+  /// Bytes of an access at `address` that LDS tracking keeps: its complete
+  /// elements that fit the LDS backing, or zero when none fits or the range
+  /// does not fit the signed byte index of an interval. `elementBytes` zero
+  /// treats the whole access as one element.
+  int trackedLdsBytes(uint32_t address, int bytes, int elementBytes = 0) const {
+    if (bytes <= 0 || elementBytes < 0) {
+      return 0;
+    }
+    const uint64_t kept = ldsBytesInRange(address, bytes, elementBytes ? elementBytes : bytes);
+    if (kept == 0 || !validLdsRange(address, kept) ||
+        address > static_cast<uint64_t>(std::numeric_limits<int>::max()) - kept) {
+      return 0;
+    }
+    return static_cast<int>(kept);
   }
 
   void restoreRoutedChanges(const EventRegistry::RoutedChanges &changes) {
