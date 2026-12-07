@@ -3,6 +3,7 @@
 #ifndef RCCL_DEVICE_LINKER
 #define RCCL_DEVICE_LINKER
 #endif
+#include "device.h"
 #include "primitives.h"
 
 #include <array>
