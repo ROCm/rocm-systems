@@ -204,10 +204,12 @@ test_categories:
       category is still the only place HSA_ENABLE_SDMA=0 is set.
     test_patterns:
       - "SwapDeviceSignalRaceRegression.*"
+      - "BroadcastDeviceSignalRaceRegression.*"
       - "SwapCopyTest.TC_SWAP_011_ShaderFallbackPath"
       - "SwapCopyTest.TC_SWAP_012_MultiDispatchProfilingReportsNoWindow"
       - "SwapCopyTest.TC_SWAP_013_EntryCountSweepNeverLosesTheTrailingBarrier"
       - "SwapCopyTest.TC_SWAP_014_ReusedSignalDoesNotLeakAPriorProfilingWindow"
+      - "KernargClaimRaceRegression.*"
     env_variables:
       - "HSA_ENABLE_SDMA=0"
     labels:

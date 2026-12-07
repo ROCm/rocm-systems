@@ -262,6 +262,27 @@ inline bool PoolReachableOverXgmi(hsa_agent_t accessing_agent, hsa_amd_memory_po
   return true;
 }
 
+// Whether the compute-shader blit that serves a broadcast is built for this
+// agent's ISA, per the runtime's own availability table.
+inline bool BroadcastShaderBuiltForAgent(hsa_agent_t agent) {
+  char name[64] = {0};
+  if (hsa_agent_get_info(agent, HSA_AGENT_INFO_NAME, name) != HSA_STATUS_SUCCESS) {
+    return false;
+  }
+
+  int major = 0;
+  int minor = 0;
+  if (!ParseGfxVersion(name, &major, &minor)) return false;
+
+  return major >= 9 && major <= 12;
+}
+
+// True when the broadcast shader exists for this agent, independent of the
+// MAX_BROADCAST_DESTINATIONS query so a removed shader fails red, not SKIP.
+inline bool BroadcastCopyIndependentlySupported(hsa_agent_t agent) {
+  return BroadcastShaderBuiltForAgent(agent);
+}
+
 // Bound every device wait, so a path that never completes fails the test at
 // a named call site instead of wedging a shared device for the run. Shared
 // by every copy-operation test fixture rather than reimplemented per file.
