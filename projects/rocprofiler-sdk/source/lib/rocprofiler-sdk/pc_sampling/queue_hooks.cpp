@@ -49,25 +49,39 @@ is_configured_on_agent(rocprofiler_agent_id_t agent_id)
 #endif
 }
 
+std::optional<rocprofiler_context_id_t>
+configured_context_id_on_agent(rocprofiler_agent_id_t agent_id)
+{
+#if ROCPROFILER_SDK_HSA_PC_SAMPLING > 0
+    if(is_hsa_initialized().load())
+    {
+        if(const auto* session = get_agent_session(agent_id)) return session->context_id;
+    }
+#else
+    (void) agent_id;
+#endif
+    return std::nullopt;
+}
+
 void
 kernel_dispatch_phase_exit_hook(const ::rocprofiler::hsa::Queue*              queue,
                                 const ::rocprofiler::hsa::rocprofiler_packet& kernel_packet,
                                 std::shared_ptr<::rocprofiler::hsa::queue_info_session_t>& session,
-                                ::rocprofiler::hsa::packet_data_t& /*packet*/,
+                                ::rocprofiler::hsa::packet_data_t&                         packet,
                                 ::rocprofiler::hsa::inst_pkt_t& /*inst_pkt*/,
                                 kernel_dispatch::profiling_time /*dispatch_time*/)
 {
 #if ROCPROFILER_SDK_HSA_PC_SAMPLING > 0
-    if(!session) return;
+    if(!session || !packet.owns_pc_sampling_ref) return;
     CHECK(queue);
     const auto* agent = queue->get_agent().get_rocp_agent();
     CHECK(agent);
-    if(!is_pc_sample_service_configured(agent->id)) return;
     hsa::kernel_completion_cb(agent, kernel_packet, *session);
 #else
     (void) queue;
     (void) kernel_packet;
     (void) session;
+    (void) packet;
 #endif
 }
 }  // namespace pc_sampling

@@ -977,11 +977,16 @@ WriteInterceptor(const void* packets,
             }
 
 #if ROCPROFILER_SDK_HSA_PC_SAMPLING > 0
-            if(pc_sampling::is_pc_sample_service_configured(queue.get_agent().get_rocp_agent()->id))
+            if(auto pcs_id = pc_sampling::configured_context_id_on_agent(
+                   queue.get_agent().get_rocp_agent()->id))
             {
                 transformed_packets.emplace_back(
                     pc_sampling::hsa::generate_marker_packet_for_kernel(
-                        corr_id, _packet_data.tracing_data.external_correlation_ids, dispatch_id));
+                        context::get_registered_context(*pcs_id),
+                        corr_id,
+                        _packet_data.tracing_data.external_correlation_ids,
+                        dispatch_id));
+                _packet_data.owns_pc_sampling_ref = true;
             }
 #endif
 

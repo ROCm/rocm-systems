@@ -52,7 +52,6 @@
 #include "lib/rocprofiler-sdk/kfd/signal_less.hpp"
 #include "lib/rocprofiler-sdk/pc_sampling/hsa_adapter.hpp"
 #include "lib/rocprofiler-sdk/pc_sampling/queue_hooks.hpp"
-#include "lib/rocprofiler-sdk/pc_sampling/service.hpp"
 #include "lib/rocprofiler-sdk/registration.hpp"
 #include "lib/rocprofiler-sdk/tracing/tracing.hpp"
 
@@ -531,14 +530,6 @@ ring_buffer_writer(const void* pkts, uint64_t pkt_count)
 
 namespace
 {
-bool
-context_filter(const context::context* ctx)
-{
-    return (ctx->pc_sampler != nullptr ||
-            ctx->is_tracing_one_of(ROCPROFILER_BUFFER_TRACING_KERNEL_DISPATCH,
-                                   ROCPROFILER_CALLBACK_TRACING_KERNEL_DISPATCH));
-}
-
 template <typename Integral>
 Integral
 bit_extract(Integral x, int first, int last)
@@ -916,9 +907,6 @@ signal_less_batch_eligible(Queue*                                            que
     // Cheapest gate first: with the feature off this is one relaxed load.
     if(kfd::signal_less_child_stale()) return false;
     if(!kfd::signal_less_feature_enabled()) return false;
-    // PC sampling retires its correlation ids from the signal path's completion session.
-    if(pc_sampling::is_configured_on_agent(queue->get_agent().get_rocp_agent()->id)) return false;
-
     const auto _gpu_id = queue->get_agent().get_rocp_agent()->gpu_id;
     if(!kfd::ensure_reader_session(static_cast<uint32_t>(_gpu_id))) return false;
     const auto _gpu = static_cast<uint32_t>(_gpu_id);
@@ -1220,22 +1208,13 @@ write_interceptor(Queue*                                queue,
 
     // `> 0` catches only the tail after finalize completes; the wrapper's wider `!= 0` is what
     // turns producers away during the teardown window itself.
-    if(registration::get_fini_status() > 0)
+    if(registration::get_fini_status() > 0 || pkt_count == 0)
     {
         writer(packets, pkt_count);
         return;
     }
 
     ROCP_INFO << fmt::format("write_interceptor called with pkt_count={}", pkt_count);
-
-    auto _contexts = context::get_active_contexts(context_filter);
-
-    // We have no packets or no one who needs to be notified, do nothing.
-    if(pkt_count == 0 || _contexts.empty())
-    {
-        writer(packets, pkt_count);
-        return;
-    }
 
     // unique sequence id for the dispatch (global across all queues, matches SDK contract)
     static auto sequence_counter = std::atomic<rocprofiler_dispatch_id_t>{0};
@@ -1278,6 +1257,18 @@ write_interceptor(Queue*                                queue,
     tracing::populate_contexts(ROCPROFILER_CALLBACK_TRACING_KERNEL_DISPATCH,
                                ROCPROFILER_BUFFER_TRACING_KERNEL_DISPATCH,
                                tracing_data_v);
+    // Sampled agents need dispatch correlation even before the sampling context starts.
+    const auto pcs_id =
+        pc_sampling::configured_context_id_on_agent(queue->get_agent().get_rocp_agent()->id);
+    if(!pcs_id && tracing_data_v.callback_contexts.empty() &&
+       tracing_data_v.buffered_contexts.empty())
+    {
+        writer(packets, pkt_count);
+        return;
+    }
+
+    const auto* pcs_ctx = pcs_id ? context::get_active_context(*pcs_id) : nullptr;
+    if(pcs_ctx) tracing_data_v.external_correlation_ids.emplace(pcs_ctx, tracing::empty_user_data);
 
     // all packets should have the same correlation id so we can just look at the first one to
     // get the correlation id for the entire batch of packets
@@ -1314,8 +1305,7 @@ write_interceptor(Queue*                                queue,
 
     using packet_writer_fn_t = std::function<void(packet_vector_t &&)>;
 
-    auto process_packet_batch = [&queue, &corr_id, tracing_data_v, &deferred_completions](
-                                    const rocprofiler_packet* _packets,
+    auto process_packet_batch = [&](const rocprofiler_packet* _packets,
                                     uint64_t                  _num_packets,
                                     uint64_t                  _base_pkt_index,
                                     const packet_writer_fn_t& _writer) {
@@ -1341,12 +1331,13 @@ write_interceptor(Queue*                                queue,
         kfd::window_ptr _signal_less_window = {};
         // Non-const: the register_batch refusal path clears it so the post-loop
         // signal-path block runs and builds the async waiter for the fallback.
-        bool _signal_less_batch = signal_less_batch_eligible(queue,
-                                                             _packets,
-                                                             _num_packets,
-                                                             _base_pkt_index,
-                                                             &_signal_less_keys,
-                                                             &_signal_less_window);
+        // Use the same sampling decision for the completion path and reference acquisition.
+        bool _signal_less_batch = !pcs_id && signal_less_batch_eligible(queue,
+                                                                        _packets,
+                                                                        _num_packets,
+                                                                        _base_pkt_index,
+                                                                        &_signal_less_keys,
+                                                                        &_signal_less_window);
         auto _signal_less_regs  = std::vector<kfd::signal_less_hub_t::registration>{};
 
         // Parallel to _info_session.packet_data: for each dispatch packet, the index
@@ -1542,14 +1533,17 @@ write_interceptor(Queue*                                queue,
 
 #if ROCPROFILER_SDK_HSA_PC_SAMPLING > 0
             // packets are forwarded 1:1, so packet i lands at _base_pkt_index + i in the ring
-            if(pc_sampling::is_pc_sample_service_configured(
-                   queue->get_agent().get_rocp_agent()->id))
+            if(pcs_id)
+            {
                 pc_sampling::hsa::notify_inline_dispatch(
                     queue->intercept_queue(),
                     _base_pkt_index + i,
+                    pcs_ctx,
                     corr_id,
                     _packet_data.tracing_data.external_correlation_ids,
                     dispatch_id);
+                _packet_data.owns_pc_sampling_ref = true;
+            }
 #endif
 
             if(_signal_less_batch && _signal_less_keys[i].has_value())
@@ -2291,8 +2285,12 @@ absorb_bypass_into_shadow()
 void
 notify_queue_interposition_consumer_context_started(const context::context* ctx)
 {
-    if(!context_needs_queue_interposition_tracing(ctx)) return;
+    if(context_needs_queue_interposition_tracing(ctx)) add_queue_interposition_consumer();
+}
 
+void
+add_queue_interposition_consumer()
+{
     const auto prev = s_active_queue_interposition_consumers.load(std::memory_order_acquire);
 
     // First consumer: bring shadow up to hardware before intercept is trusted.
