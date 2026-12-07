@@ -448,6 +448,39 @@ def test_discovery_shows_each_partition_once_with_its_id(tools, tmp_path):
     assert code == 0, f"rdcd exited with {code}\n{d.output()}"
 
 
+# Three GPUs in DPX, listed as GPU indexes 0-5: partition p of GPU s is GPU index 2s + p. AMD SMI
+# cannot identify the GPU indexes in `unidentified`, which rdci lists as unavailable; every other
+# GPU index shows the ID of its own partition.
+@pytest.mark.parametrize("unidentified", [[1], [0, 1], [2, 3]])
+def test_discovery_ids_after_an_unidentified_gpu_index(tools, tmp_path, unidentified):
+    d = Rdcd(
+        tools,
+        tmp_path,
+        gpus=3,
+        RDC_FAKE_PARTITIONS=2,
+        RDC_FAKE_FAIL=",".join(f"amdsmi_get_processor_type@{p}" for p in unidentified),
+    )
+    d.arm()  # rdcd lists the GPUs when it starts
+    d.start()
+    try:
+        out = d.ok("discovery", "-i")
+        rows, index = {}, None
+        for line in out.splitlines():
+            if m := re.match(r"^(\d+)\s{2,}(.*)$", line):
+                index = int(m.group(1))
+                rows[index] = (m.group(2).strip() == "unavailable", [])
+            elif m := re.match(r"^\s+(g\d+\.\d+)\s", line):
+                rows[index][1].append(m.group(1))
+        want = {
+            i: (True, []) if i in unidentified else (False, [f"g{i // 2}.{i % 2}"])
+            for i in range(6)
+        }
+        assert rows == want, out
+    finally:
+        code = d.stop()
+    assert code == 0, f"rdcd exited with {code}\n{d.output()}"
+
+
 def test_discovery_shows_na_for_a_failed_profile_lookup(tools, tmp_path):
     # The partition counts come from another call, so only the profiles fail.
     d = Rdcd(

@@ -25,8 +25,11 @@ THE SOFTWARE.
 #define COMMON_RDC_UTILS_H_
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
+
+#include "rdc/rdc.h"
 
 namespace amd {
 namespace rdc {
@@ -57,16 +60,19 @@ struct GpuPartition {
   int32_t partition;
 };
 
-// RDC lists GPU indexes socket by socket, a partitioned socket's partitions in order, and
-// reports no index's socket. `counts` holds rdc_get_num_partition() for each GPU index: its
-// socket's partition count, 1 for a socket in SPX mode, UINT16_MAX for a GPU that cannot be
-// partitioned. An index whose count n is above 1 starts a socket that takes the indexes after
-// it while they report the same n, up to n of them, the k-th being partition k; any other
-// index is a socket of its own. A socket that lists fewer indexes than its count, followed by
-// a socket with the same count, reads as one socket. The socket numbers are AMD SMI's, which
+// rdc_get_num_partition() of a socket's first partition instance: the socket's partition count.
+using SocketPartitionCount = std::function<rdc_status_t(uint32_t socket, uint16_t* count)>;
+
+// Each GPU index's socket and partition. RDC lists GPU indexes socket by socket, a partitioned
+// socket's partitions in a row, and reports no index's socket. `counts` holds
+// rdc_get_num_partition() for each GPU index (1 for each partition on an rdcd that lists them;
+// an older rdcd gives each its socket's count) and `available`, of the same length, whether AMD
+// SMI identifies it (if not, its count is not read). The socket numbers are AMD SMI's, which
 // partition IDs (gS.P) use: AMD SMI lists the GPUs' sockets first, in this order, and any CPU
 // sockets after them.
-std::vector<GpuPartition> GpuPartitions(const std::vector<uint16_t>& counts);
+std::vector<GpuPartition> GpuPartitions(const std::vector<uint16_t>& counts,
+                                        const std::vector<bool>& available,
+                                        const SocketPartitionCount& socket_count);
 
 }  // namespace rdc
 }  // namespace amd

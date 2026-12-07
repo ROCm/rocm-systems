@@ -213,61 +213,18 @@ void RdciDiscoverySubSystem::show_attributes_with_partitions() {
     }
   }
 
-  // RDC lists GPU indexes GPU by GPU, a GPU's partitions in a row, including those AMD SMI
-  // cannot identify (count 0 here). This rdcd counts each partition 1, so give each partition
-  // the count of its GPU, read from the GPU's first partition instance; `gpu` is the GPU's place
-  // in AMD SMI's list of sockets, taken to follow the order of the GPU indexes. An older rdcd
-  // gives each partition its GPU's count already, and a GPU that cannot be partitioned
-  // (UINT16_MAX) is listed once. A GPU that AMD SMI cannot identify at all has no count to read.
-  // If its GPU indexes are at i, the walk passes them. If, at an identified GPU index i, the read
-  // finds no identified GPU on socket `gpu` (its GPU was passed already, AMD SMI cannot identify
-  // it, or RDC leaves the socket out of its list), the walk tries the next socket at the same i.
-  // When the GPUs are in different modes or one cannot be partitioned, a GPU index can still end
-  // with a wrong count if AMD SMI cannot identify a GPU at all, or if two GPUs next to each other
-  // are each listed once with the same count. `gpu < RDC_MAX_NUM_DEVICES` only bounds the loop:
-  // AMD SMI numbers the GPU sockets before its CPU sockets, and a system with that many GPU
-  // sockets is not expected.
-  for (uint32_t i = 0, gpu = 0; i < count && gpu < RDC_MAX_NUM_DEVICES; gpu++) {
-    const uint16_t own = num_partitions[i];
-    uint32_t indexes = 1;  // the GPU indexes this step passes
-    if (own > 1 && own != UINT16_MAX) {
-      // A GPU listed once, or an older rdcd's partitions of one GPU
-      while (indexes < own && i + indexes < count &&
-             (num_partitions[i + indexes] == own || !available[i + indexes])) {
-        indexes++;
-      }
-    } else if (own <= 1) {
-      rdc_entity_info_t first_instance = {};
-      first_instance.device_index = gpu;
-      first_instance.instance_index = 0;
-      first_instance.entity_role = RDC_DEVICE_ROLE_PARTITION_INSTANCE;
-      first_instance.device_type = RDC_DEVICE_TYPE_GPU;
-      uint16_t gpu_count = 0;
-      const rdc_status_t status = rdc_get_num_partition(
-          rdc_handle_, rdc_get_entity_index_from_info(first_instance), &gpu_count);
-      if (status == RDC_ST_OK && gpu_count > 1 && gpu_count != UINT16_MAX) {
-        // Its partitions: the GPU indexes that count 1 or cannot be read, up to its count (at
-        // least index i)
-        indexes = 0;
-        while (indexes < gpu_count && i + indexes < count && num_partitions[i + indexes] <= 1) {
-          if (available[i + indexes]) {
-            num_partitions[i + indexes] = gpu_count;
-          }
-          indexes++;
-        }
-      } else if (!available[i]) {
-        while (i + indexes < count && !available[i + indexes]) {
-          indexes++;
-        }
-      } else if (status == RDC_ST_NOT_FOUND) {
-        continue;  // read the next socket for index i
-      }
-      // Any other result keeps the counts read above instead of failing discovery: an rdcd from
-      // ROCm 10.1 or 10.2 fails this read for a socket on which it lists no GPU, as
-      // RDC_ST_UNKNOWN_ERROR.
-    }
-    i += indexes;
-  }
+  // Each GPU index's socket and partition; a socket's count is read through its first
+  // partition instance
+  const std::vector<GpuPartition> partitions =
+      GpuPartitions(num_partitions, available, [this](uint32_t socket, uint16_t* socket_count) {
+        rdc_entity_info_t first_instance = {};
+        first_instance.device_index = socket;
+        first_instance.instance_index = 0;
+        first_instance.entity_role = RDC_DEVICE_ROLE_PARTITION_INSTANCE;
+        first_instance.device_type = RDC_DEVICE_TYPE_GPU;
+        return rdc_get_num_partition(rdc_handle_, rdc_get_entity_index_from_info(first_instance),
+                                     socket_count);
+      });
 
   // Print header.
   if (!is_json_output()) {
@@ -290,9 +247,6 @@ void RdciDiscoverySubSystem::show_attributes_with_partitions() {
     }
     return std::to_string(profile->partition_resource);
   };
-  // Each GPU index's socket and partition
-  const std::vector<GpuPartition> partitions = GpuPartitions(num_partitions);
-
   // Loop over each GPU.
   for (uint32_t i = 0; i < count; i++) {
     const rdc_device_attributes_t& attribute = attributes[i];
