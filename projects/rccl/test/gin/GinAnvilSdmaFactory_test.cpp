@@ -594,6 +594,10 @@ TEST_F(GinAnvilSdmaFactoryTest, Create_PeersTimesChannelsBoundedByTheDirtyMask) 
   CreateOut out{};
   ASSERT_EQ(tryCreate(kBits, 0, 0, mockAllgatherRemoteHost, 1, &out, /*remoteHostsOk=*/1), 0);
   EXPECT_EQ(gin_anvil_sdma_get_n_ranks(out.handle), kBits);
+  std::vector<uint64_t> dirty(NCCL_GIN_ANVIL_SDMA_DIRTY_WORDS, ~0ULL);
+  ASSERT_EQ(hipMemcpy(dirty.data(), out.sdma_dirty, dirty.size() * sizeof(uint64_t), hipMemcpyDeviceToHost),
+            hipSuccess);
+  EXPECT_EQ(dirty, std::vector<uint64_t>(NCCL_GIN_ANVIL_SDMA_DIRTY_WORDS, 0)) << "every word of the mask starts clean";
   destroyOut(&out);
   ASSERT_EQ(tryCreate(kBits / 2, 0, 0, mockAllgatherRemoteHost, 2, &out, /*remoteHostsOk=*/1), 0);
   destroyOut(&out);
@@ -913,9 +917,11 @@ TEST_F(GinAnvilSdmaFactoryTest, Create_RemoteGpusShareQueuesPastTheEngineCount) 
   EXPECT_EQ(std::unique(pooled.begin(), pooled.end()), pooled.end());
   uint64_t* splitPeersDev = gin_anvil_sdma_get_split_peers(out.handle);
   ASSERT_NE(splitPeersDev, nullptr);
-  uint64_t splitPeers = ~0ULL;
-  ASSERT_EQ(hipMemcpy(&splitPeers, splitPeersDev, sizeof(splitPeers), hipMemcpyDeviceToHost), hipSuccess);
-  EXPECT_EQ(splitPeers, 0ULL) << "no peer has been split to yet";
+  std::vector<uint64_t> splitPeers(NCCL_GIN_ANVIL_SDMA_DIRTY_WORDS, ~0ULL);
+  ASSERT_EQ(
+    hipMemcpy(splitPeers.data(), splitPeersDev, splitPeers.size() * sizeof(uint64_t), hipMemcpyDeviceToHost),
+    hipSuccess);
+  EXPECT_EQ(splitPeers, std::vector<uint64_t>(NCCL_GIN_ANVIL_SDMA_DIRTY_WORDS, 0)) << "no peer has been split to yet";
 
   // The same remote GPUs in reverse rank order, then each GPU on the shared queue alone. Planned
   // afresh, a lone GPU would get a set of its own; only the recorded placement keeps the one that

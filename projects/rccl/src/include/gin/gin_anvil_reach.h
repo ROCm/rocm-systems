@@ -7,10 +7,10 @@
 #ifndef _GIN_ANVIL_REACH_H_
 #define _GIN_ANVIL_REACH_H_
 
-// Cross-host rank cap: one dirty-mask bit per peer at one SDMA channel
-// (NCCL_GIN_ANVIL_SDMA_DIRTY_BITS). Restated for builds without that header;
-// gin_plugin_anvil_sdma.cc asserts they match.
-constexpr int kGinAnvilMaxRanks = 64;
+// Cross-host rank cap: an 18-host, 72-GPU pod. It has to fit the dirty mask, one bit per peer at one
+// SDMA channel (NCCL_GIN_ANVIL_SDMA_DIRTY_BITS); restated for builds without that header,
+// gin_plugin_anvil_sdma.cc asserts it fits.
+constexpr int kGinAnvilMaxRanks = 72;
 
 // Which peers the Anvil SDMA GIN backend can serve: see src/gin/README.md.
 enum class GinAnvilSdmaReach : int {

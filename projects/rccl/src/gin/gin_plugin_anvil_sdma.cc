@@ -41,8 +41,8 @@
 #include <unordered_map>
 #include <vector>
 
-static_assert(kGinAnvilMaxRanks == NCCL_GIN_ANVIL_SDMA_DIRTY_BITS,
-              "the cross-host rank cap must match the GIN context's dirty mask");
+static_assert(kGinAnvilMaxRanks <= NCCL_GIN_ANVIL_SDMA_DIRTY_BITS,
+              "the cross-host rank cap must fit the GIN context's dirty mask");
 
 // Anvil's IPC table holds NCCL_GIN_ANVIL_IPC_MAX_RANKS peers per buffer. A wider
 // fabric pod leaves its signal span out: the device reaches its signals through

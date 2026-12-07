@@ -236,13 +236,14 @@ extern "C" int gin_anvil_sdma_create(int nRanks, int myRank, int my_device_id, u
     return abandon();
   }
 
+  constexpr size_t maskBytes = NCCL_GIN_ANVIL_SDMA_DIRTY_WORDS * sizeof(uint64_t);
   uint64_t* dirty = nullptr;
-  if (checkHip(hipExtMallocWithFlags((void**)&dirty, sizeof(uint64_t), hipDeviceMallocFinegrained),
+  if (checkHip(hipExtMallocWithFlags((void**)&dirty, maskBytes, hipDeviceMallocFinegrained),
                "hipExtMallocWithFlags sdmaDirty") != 0) {
     checkHip(hipFree(dev_row), "hipFree handles (cleanup)");
     return abandon();
   }
-  if (checkHip(hipMemset(dirty, 0, sizeof(uint64_t)), "hipMemset sdmaDirty") != 0) {
+  if (checkHip(hipMemset(dirty, 0, maskBytes), "hipMemset sdmaDirty") != 0) {
     checkHip(hipFree(dev_row), "hipFree handles (cleanup)");
     checkHip(hipFree(dirty), "hipFree dirty (cleanup)");
     return abandon();
@@ -258,9 +259,9 @@ extern "C" int gin_anvil_sdma_create(int nRanks, int myRank, int my_device_id, u
     if (checkHip(hipMalloc(&splitSlots_d, slotBytes), "hipMalloc split slots") != 0 ||
         checkHip(hipMemcpy(splitSlots_d, splitSlots.data(), slotBytes, hipMemcpyHostToDevice),
                  "hipMemcpy split slots") != 0 ||
-        checkHip(hipExtMallocWithFlags((void**)&splitPeers_d, sizeof(uint64_t), hipDeviceMallocFinegrained),
+        checkHip(hipExtMallocWithFlags((void**)&splitPeers_d, maskBytes, hipDeviceMallocFinegrained),
                  "hipExtMallocWithFlags split peers") != 0 ||
-        checkHip(hipMemset(splitPeers_d, 0, sizeof(uint64_t)), "hipMemset split peers") != 0) {
+        checkHip(hipMemset(splitPeers_d, 0, maskBytes), "hipMemset split peers") != 0) {
       if (splitPeers_d) checkHip(hipFree(splitPeers_d), "hipFree split peers (cleanup)");
       if (splitSlots_d) checkHip(hipFree(splitSlots_d), "hipFree split slots (cleanup)");
       checkHip(hipFree(dev_row), "hipFree handles (cleanup)");

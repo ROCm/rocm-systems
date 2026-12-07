@@ -134,13 +134,14 @@ can address, so how far the backend reaches depends on the system:
 | System | Single-host communicator | Multi-host communicator |
 |--------|--------------------------|-------------------------|
 | MI300X (gfx942), MI350 (gfx950) | Anvil SDMA over xGMI or PCIe | Not available: no scale-up fabric between hosts, so PROXY or rocSHMEM GDA serves the communicator |
-| MI450 (gfx1250) | Anvil SDMA | Anvil SDMA when every rank is in one fabric pod (MNNVL, one clique covering the communicator, cuMem), the communicator has at most 64 ranks, GIN connects every rank to every other (not `NCCL_CROSS_NIC=0`), and every rank sets `RCCL_GIN_ANVIL_FABRIC_POD=1` and `RCCL_GIN_ANVIL_FABRIC_MEM=1`; otherwise PROXY or rocSHMEM GDA |
+| MI450 (gfx1250) | Anvil SDMA | Anvil SDMA when every rank is in one fabric pod (MNNVL, one clique covering the communicator, cuMem), the communicator has at most 72 ranks, GIN connects every rank to every other (not `NCCL_CROSS_NIC=0`), and every rank sets `RCCL_GIN_ANVIL_FABRIC_POD=1` and `RCCL_GIN_ANVIL_FABRIC_MEM=1`; otherwise PROXY or rocSHMEM GDA |
 
 The code does not list systems: a multi-host communicator keeps Anvil SDMA only
 when its ranks form a fabric pod (`ginAnvilFabricMemCapable`), which MI300X and
-MI350 never do. The 64-rank bound is the width of a GIN context's flush mask
-(`NCCL_GIN_ANVIL_SDMA_DIRTY_BITS`, one bit per peer at one SDMA channel), not of
-the pod. Anvil's IPC table holds 16 peers per buffer (`NCCL_GIN_ANVIL_IPC_MAX_RANKS`).
+MI350 never do. The 72-rank bound is an 18-host, 72-GPU pod. It fits a GIN
+context's flush mask (`NCCL_GIN_ANVIL_SDMA_DIRTY_BITS`: two 64-bit words, one bit
+per peer at one SDMA channel), and a communicator of up to 64 ranks only uses the
+first word. Anvil's IPC table holds 16 peers per buffer (`NCCL_GIN_ANVIL_IPC_MAX_RANKS`).
 A pod's windows never use it, and a larger pod leaves its signals out of it: the
 device reaches them through the context's `signal_remote_addrs`. A single-host
 communicator still registers every buffer in the table, so on one host Anvil SDMA
