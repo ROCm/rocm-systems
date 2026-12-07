@@ -20,9 +20,11 @@ DUAL_ISSUE_VALU_HOLE_STATE = {
 }
 
 
-def make_samples(weights, sample_classes, pipelines=None, **columns):
+def make_samples(weights, sample_classes=None, pipelines=None, **columns):
     """Build a dataframe of samples with their weight, class, pipeline and more."""
-    samples = pd.DataFrame({"weight": weights, "sample_class": sample_classes})
+    samples = pd.DataFrame({"weight": weights})
+    if sample_classes is not None:
+        samples["sample_class"] = sample_classes
     if pipelines is not None:
         samples["pipeline"] = pipelines
     for name, values in columns.items():
@@ -235,3 +237,50 @@ class TestPCSampleDerivedStats:
         hole = PCSampleDerivedStats(samples).dual_issue_valu_hole()
 
         assert math.isnan(hole)
+
+    def test_when_waves_issued__active_is_their_percent_of_total_weight(self):
+        samples = make_samples(weights=[0.25, 0.75], wave_issued=[True, False])
+
+        active = PCSampleDerivedStats(samples).active()
+
+        assert active == 25.0
+
+    @pytest.mark.filterwarnings("error")
+    def test_when_there_are_no_samples__active_is_nan(self):
+        samples = make_samples(weights=[], wave_issued=[])
+
+        active = PCSampleDerivedStats(samples).active()
+
+        assert math.isnan(active)
+
+    def test_when_waves_issued_in_pipe__pipe_active_is_their_percent_of_total_weight(
+        self,
+    ):
+        samples = make_samples(
+            weights=[0.25, 0.75],
+            pipelines=[Pipeline.VALU, Pipeline.VALU],
+            wave_issued=[True, False],
+        )
+
+        pipe_active = PCSampleDerivedStats(samples).pipe_active(Pipeline.VALU)
+
+        assert pipe_active == 25.0
+
+    def test_when_waves_issued_in_another_pipe__they_are_not_in_pipe_active(self):
+        samples = make_samples(
+            weights=[0.25, 0.75],
+            pipelines=[Pipeline.VALU, Pipeline.SCALAR],
+            wave_issued=[True, True],
+        )
+
+        pipe_active = PCSampleDerivedStats(samples).pipe_active(Pipeline.VALU)
+
+        assert pipe_active == 25.0
+
+    @pytest.mark.filterwarnings("error")
+    def test_when_there_are_no_samples__pipe_active_is_nan(self):
+        samples = make_samples(weights=[], pipelines=[], wave_issued=[])
+
+        pipe_active = PCSampleDerivedStats(samples).pipe_active(Pipeline.VALU)
+
+        assert math.isnan(pipe_active)
