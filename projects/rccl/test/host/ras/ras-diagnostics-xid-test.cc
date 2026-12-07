@@ -230,11 +230,23 @@ TEST(RasDiagnosticsXidMicrotest, AmdgpuSetupAndNonFaultLinesAreRejected) {
   }
 }
 
+TEST(RasDiagnosticsXidMicrotest, AmdgpuPageFaultProcessDetailsAreNotEvents) {
+  bool ok;
+  for (const char* line : {"amdgpu 0000:08:00.0: amdgpu: for process GPU reset( pid 42 thread ) failed pid 43)",
+                           "amdgpu 0000:08:00.0: amdgpu:   for process worker pid 42 thread ring a timeout pid 43)",
+                           "amdgpu 0000:08:00.0: for process Xid 13 pid 42 thread worker pid 43)"}) {
+    Parse(line, &ok);
+    EXPECT_FALSE(ok) << line;
+  }
+}
+
 // A process name is at most 15 characters, so a segfault line can carry amdgpu text only after its own prefix.
 TEST(RasDiagnosticsXidMicrotest, AmdgpuTextAfterAProcessNameIsRejected) {
   bool ok;
   for (const char* line :
        {"amdgpu 0000:08:[4242]: segfault at 0 error 4 in amdgpu 0000:08:00.0: GPU Recovery Failed[400000+1000]",
+        // "abcdef[1234]" has the length of a PCI address and is followed by the same ": " delimiter.
+        "amdgpu abcdef[1234]: segfault at 0 error 4 in GPU Recovery Failed[400000+1000]",
         "amdgpu 0:0:0: [4242]: segfault at 0 ip 0 sp 0 error 4 in amdgpu: ring gfx timeout[400000+1000]",
         "[drm:[amdgpu]] [4242]: segfault at 0 ip 0 sp 0 error 4 in ring gfx timeout[400000+1000]",
         "a.out[4242]: segfault at 0 ip 0 sp 0 error 4 in amdgpu 0000:08:00.0: GPU reset begin![400000+1000]"}) {

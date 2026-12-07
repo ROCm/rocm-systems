@@ -232,6 +232,14 @@ static bool rasDiagnosticsAmdgpuRingTimeout(const char* line) {
 // [RCCL] Matches the amdgpu messages that report a GPU fault. Messages that only describe the RAS setup or repeat a
 // running total, such as "RAS INFO" or "... errors detected in total in ...", are not events.
 static bool rasDiagnosticsAmdgpuClassifyMessage(const char* line, uint8_t* kind) {
+  // Page-fault continuation lines identify the process and thread; their names can contain fault text.
+  const char* message = line + strspn(line, " \t");
+  if (strncmp(message, "amdgpu:", strlen("amdgpu:")) == 0) {
+    message += strlen("amdgpu:");
+    message += strspn(message, " \t");
+  }
+  if (strncmp(message, "for process ", strlen("for process ")) == 0) return false;
+
   if (strstr(line, "GPU reset begin!") != nullptr) {
     *kind = RAS_DIAG_AMDGPU_GPU_RESET;
     return true;
@@ -286,20 +294,6 @@ static const char* rasDiagnosticsAmdgpuMessageText(const char* line, struct rasD
   }
   return nullptr;
 }
-
-// [RCCL] For example "amdgpu 0000:08:00.0: amdgpu: GPU reset begin!. Source:  1".
-static bool rasDiagnosticsAmdgpuParseLine(const char* line, struct rasDiagnosticsXidEvent* event) {
-  struct rasDiagnosticsXidEvent parsed = *event;
-  const char* text = rasDiagnosticsAmdgpuMessageText(line, &parsed);
-  uint8_t kind;
-
-  if (text == nullptr || !rasDiagnosticsAmdgpuClassifyMessage(text, &kind)) return false;
-  *event = parsed;
-  event->type = RAS_DIAG_EVENT_AMDGPU;
-  event->code = kind;
-  event->sxidClass = RAS_DIAG_SXID_CLASS_UNKNOWN;
-  return true;
-}
 #endif
 
 static bool rasDiagnosticsXidParseLine(const char* line, struct rasDiagnosticsXidEvent* event) {
@@ -311,7 +305,14 @@ static bool rasDiagnosticsXidParseLine(const char* line, struct rasDiagnosticsXi
   memset(event, 0, sizeof(*event));
   event->link = -1;
 #if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
-  if (rasDiagnosticsAmdgpuParseLine(line, event)) return true;
+  const char* amdgpuText = rasDiagnosticsAmdgpuMessageText(line, event);
+  if (amdgpuText != nullptr) {
+    uint8_t kind;
+    if (!rasDiagnosticsAmdgpuClassifyMessage(amdgpuText, &kind)) return false;
+    event->type = RAS_DIAG_EVENT_AMDGPU;
+    event->code = kind;
+    return true;
+  }
 #endif
 
   start = strstr(line, "SXid");
