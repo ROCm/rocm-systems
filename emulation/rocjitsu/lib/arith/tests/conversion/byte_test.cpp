@@ -35,7 +35,8 @@ template <int Lanes, int Byte, bool Gfx12, typename Call> void check_byte(Call c
 // Check selected-byte packing and preservation of untouched bytes for the supplied entry point.
 // Exact is false for PKACCUM and for entry points that stay loose-only until their captures
 // are reviewed.
-template <int Lanes, bool Accumulate = false, bool Exact = !Accumulate, typename Call>
+template <int Lanes, bool Accumulate = false, bool Exact = !Accumulate, bool Rdna = false,
+          bool DppEncoding = true, typename Call>
 void check_byte_pack(Call call) {
   auto input = conversion_inputs<Lanes>(32);
   // Ties, saturation around 255, and all four insertion positions.
@@ -63,7 +64,8 @@ void check_byte_pack(Call call) {
           (Accumulate ? RJ_ARITH_ALU_OMOD_MASK : 0),
       Exact,
       RJ_ARITH_FP_IEEE_MODE | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
-          RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS);
+          RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
+      0, true, false, Rdna, !Accumulate && DppEncoding);
 }
 
 } // namespace
@@ -80,12 +82,12 @@ TEST(ConversionCvtOffF32I4W32Gfx12, Arithmetic) {
 
 // Check selected-byte packing and preservation of untouched bytes.
 TEST(ConversionCvtPkU8F32W32Gfx11, Arithmetic) {
-  check_byte_pack<32>(rj_arith_v_cvt_pk_u8_f32_w32);
+  check_byte_pack<32, false, true, true>(rj_arith_v_cvt_pk_u8_f32_w32);
 }
 
 // Check selected-byte packing and preservation of untouched bytes.
 TEST(ConversionCvtPkU8F32W32Gfx12, Arithmetic) {
-  check_byte_pack<32>(rj_arith_v_cvt_pk_u8_f32_w32_gfx12);
+  check_byte_pack<32, false, true, true>(rj_arith_v_cvt_pk_u8_f32_w32_gfx12);
 }
 
 // Check selected-byte conversion and its gfx-specific modifiers.
@@ -180,12 +182,12 @@ TEST(ConversionCvtOffF32I4W64Gfx12, Arithmetic) {
 
 // Check selected-byte packing and preservation of untouched bytes.
 TEST(ConversionCvtPkU8F32W64Gfx11, Arithmetic) {
-  check_byte_pack<64>(rj_arith_v_cvt_pk_u8_f32_w64);
+  check_byte_pack<64, false, true, true>(rj_arith_v_cvt_pk_u8_f32_w64);
 }
 
 // Check selected-byte packing and preservation of untouched bytes.
 TEST(ConversionCvtPkU8F32W64Gfx12, Arithmetic) {
-  check_byte_pack<64>(rj_arith_v_cvt_pk_u8_f32_w64_gfx12);
+  check_byte_pack<64, false, true, true>(rj_arith_v_cvt_pk_u8_f32_w64_gfx12);
 }
 
 TEST(ConversionCvtPkaccumU8F32W32, Arithmetic) {
@@ -232,13 +234,13 @@ TEST(ConversionCvtPkU8F32W64Gfx950, Arithmetic) {
   check_byte_pack<64, false, true>(rj_arith_v_cvt_pk_u8_f32_w64_gfx950);
 }
 
-// gfx10/gfx115x/gfx908/gfx90a share the RDNA3 numeric model via loose-only _gfx10 wrappers.
+// Both wave sizes qualify the ordinary GFX10 encoding.
 TEST(ConversionCvtPkU8F32W32Gfx10, Arithmetic) {
-  check_byte_pack<32, false, false>(rj_arith_v_cvt_pk_u8_f32_w32_gfx10);
+  check_byte_pack<32, false, true, true, false>(rj_arith_v_cvt_pk_u8_f32_w32_gfx10);
 }
 
 TEST(ConversionCvtPkU8F32W64Gfx10, Arithmetic) {
-  check_byte_pack<64, false, false>(rj_arith_v_cvt_pk_u8_f32_w64_gfx10);
+  check_byte_pack<64, false, true, true, false>(rj_arith_v_cvt_pk_u8_f32_w64_gfx10);
 }
 
 namespace {
@@ -311,4 +313,15 @@ TEST(ConversionBytePackGfx11, ExactMatchesHardware) {
       rj_arith_v_cvt_pk_u8_f32_w32, 0x1f0, 0, 0x7f7fffff, 0, 0, 0, 0xffU);
   rocjitsu::arith::test::expect_captured_conversion_gfx11<3, 1, 32>(
       rj_arith_v_cvt_pk_u8_f32_w32, 0x150, 0, 0x3fc00000, 0, 0, 0, 2);
+}
+
+TEST(ConversionBytePackGfx10, SyntheticDppRetainsLegacyPolicy) {
+  const uint64_t mode = RJ_ARITH_DPP8;
+  for (auto policy :
+       {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+    EXPECT_EQ(rj_arith_v_cvt_pk_u8_f32_w32_gfx10(policy, 0, mode, nullptr, nullptr, nullptr,
+                                                 nullptr, nullptr),
+              policy == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS
+                                                            : RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+  }
 }
