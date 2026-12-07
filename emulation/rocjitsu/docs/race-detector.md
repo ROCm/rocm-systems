@@ -616,18 +616,24 @@ clock as barriers:
     in order with ASYNC loads to LDS" (11.2.2), and executes "only when all
     previously issued asynchronous loads have completed" (15.15).
   - A tensor transfer with a workgroup mask moves its data with
-    "CLUSTER_LOAD_ASYNC ops instead of the usual GLOBAL_LOAD_ASYNC" and still
-    sends its arrival "to keep ordering of operations between descriptors of
-    the same wave" (10.11.3).
+    "CLUSTER_LOAD_ASYNC ops instead of the usual GLOBAL_LOAD_ASYNC", and a
+    transfer that requests an arrival sends it "to keep ordering of
+    operations between descriptors of the same wave" (10.11.3).
 
-  Against it, 10.7 says multicast cluster loads "are kept in order with other
-  loads which use the same memory-dependency counter (LOADcnt or ASYNCcnt),
-  but are not ordered with other types of instructions", and the arrive is
-  not a load; and 11.2.2 has the barrier advance after "all previous
-  GLOBAL_ASYNC_LOAD ops". If hardware does not keep a multicast cluster load
-  in order with the arrive, a consumer that reads the load's bytes after
-  polling the cell races with the load, and the detector does not report it
-  (see Limitations).
+  Against it:
+  - 10.7 says multicast cluster loads "are kept in order with other loads
+    which use the same memory-dependency counter (LOADcnt or ASYNCcnt), but
+    are not ordered with other types of instructions", and the arrive is not
+    a load.
+  - Where the ISA names the loads the arrive waits for, it names global ones:
+    the barrier is advanced "after all previous GLOBAL_ASYNC_LOAD ops have
+    completed" and the pseudo-code reads "Wait for all previous
+    GLOBAL_ASYNC_LOADs" (11.2.2), and the instruction's expression is "wait
+    for prior global async loads to return" (15.15).
+
+  If hardware does not keep a multicast cluster load in order with the
+  arrive, a consumer that reads the load's bytes after polling the cell races
+  with the load, and the detector does not report it (see Limitations).
 - **A read of the cell acquires.** A wave that loads any byte of the cell's low
   dword, which holds the phase, acquires every phase of that cell that has
   completed, when the load issues. So does `ds_atomic_barrier_arrive_rtn_b64`,
