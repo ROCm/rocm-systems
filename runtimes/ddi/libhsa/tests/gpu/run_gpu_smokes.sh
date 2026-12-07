@@ -61,3 +61,10 @@ if [[ "$logging_output" != *"created AQL queue"* ]]; then
   printf 'stderr logging did not emit the queue creation record\n' >&2
   exit 1
 fi
+for probe in memory_contracts_interop memory_contracts_svm; do
+  build_probe "$script_dir/$probe.c"
+  run "$probe"
+done
+build_probe "$script_dir/memory_contracts_copy.c"
+HSA_ENABLE_SDMA=1 run memory_contracts_copy
+HSA_ENABLE_SDMA=0 run memory_contracts_copy compute

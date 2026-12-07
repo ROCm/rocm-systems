@@ -1,0 +1,213 @@
+// Copyright (c) 2026 Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
+// Each importer starts in a fresh process with its own GPU address space.
+// The parent keeps exported storage alive and checks writes after the child
+// has released every import and shut down its independent HSA session.
+#include "memory_contracts.h"
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+extern char **environ;
+
+static void child(char *mode, int input) {
+  posix_spawn_file_actions_t actions;
+  REQUIRE(posix_spawn_file_actions_init(&actions) == 0);
+  REQUIRE(posix_spawn_file_actions_adddup2(&actions, input, STDIN_FILENO) == 0);
+  char *args[] = {"/proc/self/exe", mode, NULL};
+  pid_t pid;
+  REQUIRE(posix_spawn(&pid, args[0], &actions, NULL, args, environ) == 0);
+  REQUIRE(posix_spawn_file_actions_destroy(&actions) == 0);
+  int status;
+  REQUIRE(waitpid(pid, &status, 0) == pid);
+  REQUIRE(WIFEXITED(status) && WEXITSTATUS(status) == EXIT_SUCCESS);
+}
+
+struct notice {
+  uintptr_t expected;
+  unsigned calls;
+};
+
+static void released(void *ptr, void *arg) {
+  struct notice *notice = arg;
+  REQUIRE((uintptr_t)ptr == notice->expected);
+  ++notice->calls;
+  // Re-enter a read-only API. Notification must run outside the registry lock.
+  uint64_t frequency;
+  CHECK(hsa_system_get_info(HSA_SYSTEM_INFO_TIMESTAMP_FREQUENCY, &frequency));
+  REQUIRE(frequency);
+}
+
+static void watch(unsigned char *ptr, struct notice *notice) {
+  notice->expected = (uintptr_t)(ptr + 1);
+  CHECK(hsa_amd_register_deallocation_callback(ptr, released, notice));
+  CHECK(hsa_amd_register_deallocation_callback(ptr + 1, released, notice));
+  CHECK(hsa_amd_deregister_deallocation_callback(ptr, released));
+  EXPECT(hsa_amd_deregister_deallocation_callback(ptr, released),
+         HSA_STATUS_ERROR_INVALID_ARGUMENT);
+}
+
+static void check_word(void *ptr, uint32_t expected) {
+  uint32_t observed = 0;
+  CHECK(hsa_memory_copy(&observed, ptr, sizeof(observed)));
+  REQUIRE(observed == expected);
+}
+
+static void check_import(void *ptr, hsa_amd_pointer_type_t type,
+                         uint32_t before, uint32_t after) {
+  CHECK(hsa_amd_pointer_info_set_userdata(ptr, &device));
+  hsa_amd_pointer_info_t info = describe((unsigned char *)ptr + 1);
+  REQUIRE(info.type == type && info.userData == &device);
+  REQUIRE(info.agentBaseAddress == ptr && info.sizeInBytes >= device.granule);
+  EXPECT(hsa_amd_agents_allow_access(1, &device.agent, NULL, ptr),
+         HSA_STATUS_ERROR_INVALID_ALLOCATION);
+  check_word(ptr, before);
+  CHECK(hsa_amd_memory_fill(ptr, after, 1));
+  check_word(ptr, after);
+}
+
+static void import_graphics(void) {
+  void *ptr = NULL;
+  size_t size = 0, metadata_size = SIZE_MAX;
+  const void *metadata = NULL;
+  EXPECT(hsa_amd_interop_map_buffer(1, &host.agent, STDIN_FILENO, 0, &size,
+                                    &ptr, NULL, NULL),
+         HSA_STATUS_ERROR_INVALID_AGENT);
+  REQUIRE(!ptr && !size);
+  CHECK(hsa_amd_interop_map_buffer(1, &device.agent, STDIN_FILENO, 0, &size,
+                                   &ptr, &metadata_size, &metadata));
+  REQUIRE(size >= device.granule && metadata_size != SIZE_MAX);
+  REQUIRE(!metadata_size || metadata);
+  check_import(ptr, HSA_EXT_POINTER_TYPE_GRAPHICS, 10, 11);
+  CHECK(hsa_amd_interop_unmap_buffer(ptr));
+  CHECK(hsa_amd_interop_map_buffer_with_size(1, &device.agent, STDIN_FILENO, 0,
+                                             size, &size, &ptr, NULL, NULL));
+  REQUIRE(close(STDIN_FILENO) == 0);
+  check_import(ptr, HSA_EXT_POINTER_TYPE_GRAPHICS, 11, 12);
+  CHECK(hsa_amd_interop_unmap_buffer(ptr));
+}
+
+static void import_ipc(void) {
+  hsa_amd_ipc_memory_t handle;
+  REQUIRE(read(STDIN_FILENO, &handle, sizeof(handle)) ==
+          (ssize_t)sizeof(handle));
+  hsa_agent_t invalid = {0};
+  void *ptr = NULL;
+  EXPECT(hsa_amd_ipc_memory_attach(&handle, device.granule, 1, &invalid, &ptr),
+         HSA_STATUS_ERROR_INVALID_AGENT);
+  REQUIRE(!ptr);
+  CHECK(hsa_amd_ipc_memory_attach(&handle, device.granule, 0, NULL, &ptr));
+  check_import(ptr, HSA_EXT_POINTER_TYPE_IPC, 12, 13);
+  CHECK(hsa_amd_ipc_memory_detach(ptr));
+  CHECK(hsa_amd_ipc_memory_attach(&handle, device.granule, 1, &device.agent,
+                                  &ptr));
+  check_import(ptr, HSA_EXT_POINTER_TYPE_IPC, 13, 14);
+  CHECK(hsa_amd_ipc_memory_detach(ptr));
+}
+
+static void share_pool(void) {
+  size_t bytes = device.granule;
+  void *ptr;
+  CHECK(hsa_amd_memory_pool_allocate(device.pool, bytes, 0, &ptr));
+  struct notice notice = {0};
+  watch(ptr, &notice);
+  CHECK(hsa_amd_memory_fill(ptr, 10, 1));
+
+  int fd = -1;
+  uint64_t offset = UINT64_MAX;
+  EXPECT(hsa_amd_portable_export_dmabuf((char *)ptr + 1, bytes, &fd, &offset),
+         HSA_STATUS_ERROR_INVALID_ALLOCATION);
+  REQUIRE(fd == -1 && offset == UINT64_MAX);
+  CHECK(hsa_amd_portable_export_dmabuf_v2((char *)ptr + 4, bytes - 4, &fd,
+                                          &offset,
+                                          HSA_AMD_DMABUF_MAPPING_TYPE_NONE));
+  REQUIRE(offset == 4);
+  CHECK(hsa_amd_portable_close_dmabuf(fd));
+  CHECK(hsa_amd_portable_export_dmabuf(ptr, bytes, &fd, &offset));
+  REQUIRE(!offset);
+  child("graphics", fd);
+  CHECK(hsa_amd_portable_close_dmabuf(fd));
+  check_word(ptr, 12);
+
+  hsa_amd_ipc_memory_t handle;
+  EXPECT(hsa_amd_ipc_memory_create(ptr, bytes - 1, &handle),
+         HSA_STATUS_ERROR_INVALID_ARGUMENT);
+  CHECK(hsa_amd_ipc_memory_create(ptr, bytes, &handle));
+  int channel[2];
+  REQUIRE(pipe(channel) == 0);
+  REQUIRE(write(channel[1], &handle, sizeof(handle)) ==
+          (ssize_t)sizeof(handle));
+  REQUIRE(close(channel[1]) == 0);
+  child("ipc", channel[0]);
+  REQUIRE(close(channel[0]) == 0);
+  check_word(ptr, 14);
+  REQUIRE(!notice.calls);
+  CHECK(hsa_amd_memory_pool_free(ptr));
+  REQUIRE(notice.calls == 1);
+}
+
+static void share_backing(struct endpoint owner) {
+  size_t size = owner.granule;
+  hsa_amd_vmem_alloc_handle_t original, imported, retained;
+  CHECK(hsa_amd_vmem_handle_create(owner.pool, size, MEMORY_TYPE_NONE, 0,
+                                   &original));
+  void *ptr;
+  CHECK(hsa_amd_vmem_address_reserve(&ptr, size, 0, 0));
+  struct notice notice = {0};
+  watch(ptr, &notice);
+  CHECK(hsa_amd_pointer_info_set_userdata(ptr, &notice));
+  CHECK(hsa_amd_vmem_map(ptr, size, 0, original, 0));
+  hsa_amd_memory_access_desc_t rw = {HSA_ACCESS_PERMISSION_RW, device.agent};
+  CHECK(hsa_amd_vmem_set_access(ptr, size, &rw, 1));
+  CHECK(hsa_amd_memory_fill(ptr, 42, 1));
+  CHECK(hsa_amd_vmem_unmap(ptr, size));
+
+  // The exported descriptor now becomes the sole owner. Close it after
+  // import, then drop the public import while the new mapping is live.
+  int fd;
+  CHECK(hsa_amd_vmem_export_shareable_handle(&fd, original, 0));
+  CHECK(hsa_amd_vmem_handle_release(original));
+  CHECK(hsa_amd_vmem_import_shareable_handle(fd, &imported));
+  REQUIRE(close(fd) == 0);
+  EXPECT(hsa_amd_vmem_export_shareable_handle(&fd, imported, 0),
+         HSA_STATUS_ERROR_INCOMPATIBLE_ARGUMENTS);
+  CHECK(hsa_amd_vmem_map(ptr, size, 0, imported, 0));
+  CHECK(hsa_amd_vmem_handle_release(imported));
+  EXPECT(hsa_amd_vmem_address_free(ptr, size), HSA_STATUS_ERROR_RESOURCE_FREE);
+  REQUIRE(!notice.calls);
+  CHECK(hsa_amd_vmem_set_access(ptr, size, &rw, 1));
+  CHECK(hsa_amd_vmem_retain_alloc_handle(&retained, (char *)ptr + size - 1));
+  REQUIRE(retained.handle == imported.handle);
+  hsa_amd_vmem_handle_info_t placement = {.size = sizeof(placement)};
+  CHECK(hsa_amd_vmem_get_vmem_info(retained, &placement));
+  REQUIRE(placement.alloc_size == size &&
+          placement.agent.handle == owner.agent.handle);
+  hsa_amd_pointer_info_t info = describe(ptr);
+  REQUIRE(info.type == HSA_EXT_POINTER_TYPE_HSA_VMEM &&
+          info.userData == &notice);
+  REQUIRE(!info.agentOwner.handle && !info.global_flags && !info.alloc_flags);
+  check_word(ptr, 42);
+  CHECK(hsa_amd_vmem_handle_release(retained));
+  CHECK(hsa_amd_vmem_unmap(ptr, size));
+  REQUIRE(!notice.calls);
+  CHECK(hsa_amd_vmem_address_free(ptr, size));
+  REQUIRE(notice.calls == 1);
+}
+
+int main(int argc, char **argv) {
+  start();
+  if (argc == 2 && !strcmp(argv[1], "graphics")) {
+    import_graphics();
+  } else if (argc == 2 && !strcmp(argv[1], "ipc")) {
+    import_ipc();
+  } else {
+    REQUIRE(argc == 1);
+    share_pool();
+    share_backing(device);
+    share_backing(host);
+    puts("Graphics, IPC and virtual memory ownership checks passed");
+  }
+  CHECK(hsa_shut_down());
+  return 0;
+}
