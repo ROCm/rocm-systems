@@ -218,6 +218,10 @@ class VirtualGPU : public device::VirtualDevice {
           num_chunk_signals_(num_signals) {}
     ~ManagedBuffer();
 
+    //! The pool has one owner: it is freed, or given to the device's idle list, exactly once
+    ManagedBuffer(const ManagedBuffer&) = delete;
+    ManagedBuffer& operator=(const ManagedBuffer&) = delete;
+
     //! Allocates all necessary resources to manage memory
     bool Create(amd::Device::MemorySegment mem_segment);
 
@@ -239,6 +243,7 @@ class VirtualGPU : public device::VirtualDevice {
     uint32_t pool_cur_offset_ = 0;           //!< Current active offset for update
     std::vector<hsa_signal_t> pool_signal_;  //!< Pool of HSA signals to manage multiple chunks
     uint32_t num_chunk_signals_;                   //!< Number of signals used per chunk
+    amd::Device::MemorySegment mem_segment_ = amd::Device::MemorySegment::kNoAtomics;
   };
   class MemoryDependency : public amd::EmbeddedObject {
    public:

@@ -3776,6 +3776,34 @@ bool VirtualGPU::create() {
 
 // ================================================================================================
 VirtualGPU::ManagedBuffer::~ManagedBuffer() {
+  // The ~VirtualGPU body drained the queue before this member destructor, so nothing reads the
+  // pool any more. That drain is the only proof for the chunk in use, whose signal was never
+  // armed: the signals below only show that no earlier chunk's barrier is outstanding, and such a
+  // pool is freed instead of cached. After a GPU error the drain gives up early
+  // (HIP_SKIP_ABORT_ON_GPU_ERROR) and the GPU may still run, so that pool is not cached either.
+  if (pool_base_ != nullptr && ROC_STREAM_POOL_CACHE_SIZE != 0 && !pool_signal_.empty() &&
+      !amd::Device::IsGPUInError()) {
+    bool idle = true;
+    for (const auto& it : pool_signal_) {
+      if (it.handle == 0 || Hsa::signal_load_relaxed(it) != 0) {
+        idle = false;
+        break;
+      }
+    }
+    if (idle) {
+      Device::IdlePool pool;
+      pool.base = pool_base_;
+      pool.size = pool_size_;
+      pool.segment = mem_segment_;
+      pool.signals = std::move(pool_signal_);
+      if (gpu_.dev().GiveIdlePool(std::move(pool))) {
+        pool_base_ = nullptr;
+        pool_signal_.clear();
+        return;
+      }
+      pool_signal_ = std::move(pool.signals);
+    }
+  }
   for (auto& it : pool_signal_) {
     if (it.handle != 0) {
       Hsa::signal_destroy(it);
@@ -3790,6 +3818,17 @@ VirtualGPU::ManagedBuffer::~ManagedBuffer() {
 bool VirtualGPU::ManagedBuffer::Create(Device::MemorySegment mem_segment) {
   pool_chunk_end_ = pool_size_ / num_chunk_signals_;
   active_chunk_ = 0;
+  mem_segment_ = mem_segment;
+  // Reuse the pool of a destroyed stream: its block is mapped and its chunk signals are idle
+  if (ROC_STREAM_POOL_CACHE_SIZE != 0) {
+    Device::IdlePool pool;
+    if (gpu_.dev().TakeIdlePool(mem_segment, pool_size_, num_chunk_signals_, &pool)) {
+      pool_base_ = pool.base;
+      pool_signal_ = std::move(pool.signals);
+      pool_cur_offset_ = 0;
+      return true;
+    }
+  }
   // Allocate memory for managed buffer
   if (mem_segment == Device::MemorySegment::kKernArg &&
       (gpu_.dev().settings().kernel_arg_impl_ != KernelArgImpl::HostKernelArgs) &&
