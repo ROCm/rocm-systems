@@ -2074,14 +2074,6 @@ TEST_F(Gfx1250CounterCapacityRaceTest, GlobalWriteBacksAdvanceStorecnt) {
   }
 }
 
-// GLOBAL_INV also holds its LOADcnt slot afterwards, in order with loads, as
-// LLVM orders it with VMEM reads. A load, 61 younger loads, GLOBAL_INV at issue
-// 63 and a load at issue 64 fill LOADcnt, so the last issue completes the
-// oldest load and only that one.
-
-// A load, then GLOBAL_INV: LOADcnt holds two, so waiting for one to remain
-// completes the load.
-
 // GLOBAL_WB and GLOBAL_WBINV hold their STOREcnt slot in order with stores.
 TEST_F(Gfx1250CounterCapacityRaceTest, GlobalWriteBacksHoldAStorecntSlot) {
   for (const WriteBack write_back : kWriteBacks) {
