@@ -104,6 +104,11 @@ available, the operation fails before writing. Caller-owned ordinary host
 pointers and locked host memory receive no extra read. GPU consumers still
 need the acquire operation required by their memory protocol.
 
+Both `HSA_CACHE_INFO_NAME_LENGTH` and `HSA_ISA_INFO_NAME_LENGTH` exclude
+the NUL terminator. Allocate `length + 1` bytes for `HSA_CACHE_INFO_NAME`,
+which writes the terminator. `HSA_ISA_INFO_NAME` writes exactly `length`
+bytes. Reserve an extra byte and append a NUL when using it as a C string.
+
 The CMake build stages `libhsa-runtime64.so.1` with `ROCR_1` symbol versions.
 Its `libamdf.so` alias exports AMDF from the same image. The two ABIs have
 separate frontend lifecycles and rocddi sessions; process-lifetime KFD context
