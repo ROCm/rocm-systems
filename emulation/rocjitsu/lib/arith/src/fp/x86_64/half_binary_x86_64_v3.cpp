@@ -16,9 +16,7 @@
 #include <stdint.h>
 
 namespace rocjitsu::arith {
-
 namespace {
-
 // SIMD equivalent of half_rounds_below for a positive power-of-two FP32 limit.
 // On the lower side of the boundary, an FP16 ULP is 0x2000 FP32 encodings.
 // The +1 on away rounding includes its boundary in the integer comparison.
@@ -77,7 +75,6 @@ __m256 add(__m256 x, __m256 y, unsigned rounding) {
   auto high = add_directed4(_mm256_extractf128_ps(x, 1), _mm256_extractf128_ps(y, 1), rounding);
   return _mm256_insertf128_ps(_mm256_castps128_ps256(low), high, 1);
 }
-
 } // namespace
 
 // Evaluate FP16 binary arithmetic. Preserve destination lanes outside exec_mask.
@@ -151,7 +148,6 @@ void half_binary_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t instruct
         value = minmax<true, true>(x, y);
       }
 
-      // Use guest rounding on the unrounded result, before Compatibility narrowing.
       auto tiny = _mm256_setzero_si256();
       if (arithmetic &&
           ((flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) || (m & RJ_ARITH_ALU_OMOD_MASK))) {
@@ -170,7 +166,6 @@ void half_binary_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t instruct
       }
       if (m & RJ_ARITH_ALU_OMOD_MASK) {
         if (arithmetic && !output.scale_before_rounding) {
-          // OMOD turns a tiny result into +0, before Compatibility rounds the others.
           value = _mm256_andnot_ps(_mm256_castsi256_ps(tiny), value);
         }
         if (arithmetic && exact && !Packed && !output.scale_before_rounding) {
@@ -336,5 +331,4 @@ template void half_binary_x86_64_v3<Binary::MaxLegacyCdna, true>(uint64_t, uint3
                                                                  uint32_t *, const uint32_t *,
                                                                  const uint32_t *, bool, bool,
                                                                  HalfOutputPolicy);
-
 } // namespace rocjitsu::arith

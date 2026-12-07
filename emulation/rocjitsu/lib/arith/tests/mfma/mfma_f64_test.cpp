@@ -105,33 +105,6 @@ template <int M, int Batch> void arithmetic(Entry entry) {
             RJ_ARITH_ERROR_INVALID_FLAGS);
 }
 // Fused cancellation must survive both intermediate overflow and product rounding.
-TEST(MfmaF64, FusedCompatibility) {
-  for (uint64_t cpu : supported_cpu_levels()) {
-    for (bool overflow : {false, true}) {
-      uint32_t storage[20][64] = {};
-      auto set = [&](int reg, int lane, double value) {
-        uint64_t bits = std::bit_cast<uint64_t>(value);
-        storage[reg][lane] = uint32_t(bits);
-        storage[reg + 1][lane] = uint32_t(bits >> 32);
-      };
-      set(0, 0, overflow ? 0x1.fffffffffffffp1023 : 1 + 0x1p-27);
-      set(2, 0, overflow ? 2 : 1 - 0x1p-27);
-      set(4, 0, overflow ? -0x1.fffffffffffffp1023 : -1);
-      const uint32_t *a[] = {storage[0], storage[1]}, *b[] = {storage[2], storage[3]};
-      const uint32_t *c[8];
-      uint32_t *d[8];
-      for (int reg = 0; reg < 8; ++reg) {
-        c[reg] = storage[4 + reg];
-        d[reg] = storage[12 + reg];
-      }
-      ASSERT_EQ(rj_arith_v_mfma_f64_16x16x4_f64_w64(cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY, 0, d, a,
-                                                    b, c),
-                RJ_ARITH_SUCCESS);
-      EXPECT_EQ(std::bit_cast<double>(uint64_t(d[0][0]) | (uint64_t(d[1][0]) << 32)),
-                overflow ? 0x1.fffffffffffffp1023 : -0x1p-54);
-    }
-  }
-}
 TEST(MfmaF64, mfma_f64_16x16x4_f64_w64) { arithmetic<16, 1>(rj_arith_v_mfma_f64_16x16x4_f64_w64); }
 TEST(MfmaF64, mfma_f64_4x4x4_4b_f64_w64) { arithmetic<4, 4>(rj_arith_v_mfma_f64_4x4x4_4b_f64_w64); }
 
@@ -156,9 +129,9 @@ TEST(MfmaF64, Gfx950ExactControlsAndGuards) {
     c[r] = storage[4 + r];
     d[r] = storage[12 + r];
   }
-  // CBSZ abs mask (controls[5:3] in 0..4) with BLGP=0 succeeds in mode 2 (and Compatibility /
-  // Loose / bit_exact_best_effort), while mode 3 returns UNSUPPORTED_FP_STATUS without touching D:
-  // cbsz=1 (|A|): 4 * (|+2| * -3) + (-5) = -29; cbsz=4 (|C|): 4 * (-2 * -3) + |+5| = 29.
+  // CBSZ abs mask (controls[5:3] in 0..4) with BLGP=0 succeeds in mode 2 (and Loose /
+  // bit_exact_best_effort), while mode 3 returns UNSUPPORTED_FP_STATUS without touching D: cbsz=1
+  // (|A|): 4 * (|+2| * -3) + (-5) = -29; cbsz=4 (|C|): 4 * (-2 * -3) + |+5| = 29.
   for (uint64_t cpu : levels) {
     for (uint64_t sem : semantics_modes()) {
       for (int r = 0; r < 8; ++r) {
@@ -184,9 +157,9 @@ TEST(MfmaF64, Gfx950ExactControlsAndGuards) {
         EXPECT_EQ(std::bit_cast<double>(uint64_t(d[0][0]) | (uint64_t(d[1][0]) << 32)), 29.0);
       }
     }
-    // BLGP != 0 or CBSZ >= 5 works in Loose/Compatibility/mode 1 and rejects strict mode 2.
-    ASSERT_EQ(rj_arith_v_mfma_f64_4x4x4_4b_f64_w64_gfx950(cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY,
-                                                          7ULL, d, a, b, c),
+    // BLGP != 0 or CBSZ >= 5 works in Loose/mode 1 and rejects strict mode 2.
+    ASSERT_EQ(rj_arith_v_mfma_f64_4x4x4_4b_f64_w64_gfx950(
+                  cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT, 7ULL, d, a, b, c),
               RJ_ARITH_SUCCESS);
     // 4 * (+2 * +3) + (+5) = 29.
     EXPECT_EQ(std::bit_cast<double>(uint64_t(d[0][0]) | (uint64_t(d[1][0]) << 32)), 29.0);
@@ -289,5 +262,4 @@ TEST(MfmaF64, LooseAbsoluteSourcesAndAliasing) {
     }
   }
 }
-
 } // namespace

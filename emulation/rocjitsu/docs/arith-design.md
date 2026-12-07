@@ -72,8 +72,7 @@ gives their JSON spellings and the simulator default.
 | 1 | `BIT_EXACT_BEST_EFFORT` | Bit-exact where supported, otherwise Loose | Unused |
 | 2 | `BIT_EXACT_STRICT` | Bit-exact or error | Unused |
 | 3 | `BIT_EXACT_STRICT_WITH_FP_STATUS` | Bit-exact or error | Required where applicable, or error |
-| 4–6 | Reserved | Rejected | |
-| 7 | `COMPATIBILITY` | Instruction-specific | Instruction-specific |
+| 4–7 | Reserved | Rejected | |
 
 Modes 0–3 are ordered by guarantee. Loose can use native CPU arithmetic with
 different intermediate rounding, overflow or accumulation order. It still
@@ -82,13 +81,6 @@ integer results, masks and side effects where specified. Bit-exact means
 matching the target GPU, including its approximations, for **all** input bit
 patterns under the supported guest controls. Signed zeros, subnormals,
 infinities and NaN payloads are part of that contract.
-
-### Compatibility mode
-
-Compatibility is outside the ordering. Each entry point selects the numerical
-and status behavior specified for that instruction. For example, it may round
-an FP16 result before applying the output multiplier, or report an exception
-without having enough evidence to offer strict FP status.
 
 ### Guest and host FP state
 

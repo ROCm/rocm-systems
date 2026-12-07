@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 // AVX-512 BF16 (vdpbf16ps) pair-dot backends for loose gfx1250 BF16, FP8/BF8, and mixed f8f6f4
-// WMMA. Compatibility screens VDPBF16PS range, subnormal, signed-zero and nonfinite cases. An
-// out-of-line AVX-512 FP32 FMA fallback reuses the already-loaded/decoded BF16 pairs directly so
-// fallback waves avoid redundant operand loads and decodes. Loose uses native pair dots throughout.
+// WMMA. An out-of-line AVX-512 FP32 FMA fallback reuses the already-loaded/decoded BF16 pairs
+// directly so fallback waves avoid redundant operand loads and decodes. Loose uses native pair dots
+// throughout.
 #include "common/compiler.h"
 #include "common/x86_64/bf16_broadcast.h"
 #include "mfma/mixed_formats.h"
@@ -19,28 +19,14 @@
 
 namespace rocjitsu::arith {
 namespace {
-
 using namespace RJ_ARITH_IMPL_NAMESPACE;
 
 // Return a nonzero mask if any 16-bit BF16 element is subnormal, nonfinite, or outside
 // biased exponent interval [96, 159] (zeros are accepted). Within [96, 159], every
 // product lies in [2^-62, 2^64] and sums of <=32 products cannot underflow or overflow.
-inline __mmask32 bf16_outside_safe_range(__m512i words) {
-  const __m512i mag = _mm512_and_si512(words, _mm512_set1_epi16(0x7fff));
-  const __mmask32 nonzero = _mm512_test_epi16_mask(words, _mm512_set1_epi16(0x7fff));
-  return _mm512_mask_cmpge_epu16_mask(nonzero, _mm512_sub_epi16(mag, _mm512_set1_epi16(96 << 7)),
-                                      _mm512_set1_epi16(64 << 7));
-}
 
 // Return a nonzero mask if any FP32 lane is subnormal or -0.0f.
 // VDPBF16PS flushes subnormal accumulators and can canonicalize -0.0f sums.
-inline __mmask16 f32_needs_fallback(__m512i bits) {
-  const __m512i mag = _mm512_and_si512(bits, _mm512_set1_epi32(INT32_MAX));
-  const __mmask16 subnormal = _mm512_cmplt_epu32_mask(_mm512_sub_epi32(mag, _mm512_set1_epi32(1)),
-                                                      _mm512_set1_epi32(0x7fffff));
-  const __mmask16 neg_zero = _mm512_cmpeq_epi32_mask(bits, _mm512_set1_epi32(INT32_MIN));
-  return subnormal | neg_zero;
-}
 
 // Check if any packed byte in 16 dwords is nonfinite (0x7f for FP8, >=0x7c for BF8).
 template <bool Bf8> inline __mmask64 fp8_has_nonfinite(__m512i words) {
@@ -276,9 +262,8 @@ gfx1250_mixed_pairs_fma_fallback(uint64_t controls, uint32_t *const *d, const ui
   gfx1250_mixed_store_d<16>(d, result);
 }
 
-// Decode a 16-row gfx1250 f8f6f4 operand directly to K-paired BF16 (high half = even K,
-// low half = odd K so VDPBF16PS preserves guest K order without extra rotations).
-// When preserve_nan is set, nonfinite FP8/BF8 requests FMA fallback for Compatibility.
+// Decode a 16-row gfx1250 f8f6f4 operand directly to K-paired BF16 (high half = even K, low half =
+// odd K so VDPBF16PS preserves guest K order without extra rotations).
 bool gfx1250_mixed_decode_bf16_16(const uint32_t *const *input, int format, bool interleave_four,
                                   uint32_t out[64][16], bool preserve_nan) {
   if (format == RJ_ARITH_MATRIX_FORMAT_FP8 || format == RJ_ARITH_MATRIX_FORMAT_BF8) {
@@ -403,7 +388,6 @@ bool gfx1250_mixed_decode_bf16_16(const uint32_t *const *input, int format, bool
   }
   return true;
 }
-
 } // namespace
 
 // Loose gfx1250 16x16x32 BF16 WMMA using native VDPBF16PS directly on packed VGPR pairs.
@@ -413,10 +397,9 @@ void wmma_gfx1250_half_x86_64_v4_bf16(uint64_t flags, uint64_t controls, uint32_
                                       const uint32_t *const *c) {
   static_assert(Form == Wmma1250Form::F32Bf16 || Form == Wmma1250Form::Bf16 ||
                 Form == Wmma1250Form::Bf16F32);
-  const bool compatibility = (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY;
+
   constexpr bool DotFirst = Form != Wmma1250Form::Bf16;
 
-  // Load A/B once; only Compatibility qualifies the native dot against its FMA model.
   alignas(64) uint32_t left[16][16], right[16][16];
   __mmask32 bad = 0;
   for (int step = 0; step < 16; ++step) {
@@ -424,9 +407,7 @@ void wmma_gfx1250_half_x86_64_v4_bf16(uint64_t flags, uint64_t controls, uint32_
     const int lane = 16 * ((step / 4) % 2);
     const __m512i aw = _mm512_loadu_si512(a[reg] + lane);
     const __m512i bw = _mm512_loadu_si512(b[reg] + lane);
-    if (compatibility) {
-      bad |= bf16_outside_safe_range(aw) | bf16_outside_safe_range(bw);
-    }
+
     // Rotate 16-bit pairs so vdpbf16ps evaluates the low K element before the high K element.
     _mm512_store_si512(left[step], _mm512_rol_epi32(aw, 16));
     _mm512_store_si512(right[step], _mm512_rol_epi32(bw, 16));
@@ -442,41 +423,8 @@ void wmma_gfx1250_half_x86_64_v4_bf16(uint64_t flags, uint64_t controls, uint32_
     for (int row = 0; row < 16; ++row) {
       acc[row] = _mm512_setzero_ps();
     }
-  } else if (compatibility && !(controls & RJ_ARITH_WMMA_INLINE_C)) {
-    // Check packed BF16 C directly at 16-bit width (8 ZMMs) while widening into acc[16].
-    const __m512i keep16 =
-        _mm512_set1_epi16((controls & RJ_ARITH_WMMA_ABS_C) ? 0x7fff : static_cast<int16_t>(0xffff));
-    const __m512i neg16 =
-        _mm512_set1_epi16((controls & RJ_ARITH_WMMA_NEG_C) ? static_cast<int16_t>(0x8000) : 0);
-    const __m512i mask7fff = _mm512_set1_epi16(0x7fff);
-    const __m512i min_norm = _mm512_set1_epi16(0x0080);
-    const __m512i neg_zero = _mm512_set1_epi16(static_cast<int16_t>(0x8000));
-    const __m512i hi_mask = _mm512_set1_epi32(int(0xffff0000U));
-    __mmask32 bad_c = 0;
-    RJ_ARITH_UNROLL(4)
-    for (int reg = 0; reg < 4; ++reg) {
-      RJ_ARITH_UNROLL(2)
-      for (int g = 0; g < 2; ++g) {
-        const __m512i raw = _mm512_loadu_si512(c[reg] + 16 * g);
-        const __m512i w = _mm512_xor_si512(_mm512_and_si512(raw, keep16), neg16);
-        const __m512i mag = _mm512_and_si512(w, mask7fff);
-        const __mmask32 nz = _mm512_test_epi16_mask(w, mask7fff);
-        bad_c |=
-            _mm512_mask_cmplt_epu16_mask(nz, mag, min_norm) | _mm512_cmpeq_epi16_mask(w, neg_zero);
-        acc[2 * reg + 8 * g] = _mm512_castsi512_ps(_mm512_slli_epi32(w, 16));
-        acc[2 * reg + 1 + 8 * g] = _mm512_castsi512_ps(_mm512_and_si512(w, hi_mask));
-      }
-    }
-    if (bad_c) [[unlikely]] {
-      gfx1250_half_bf16_fma_fallback<Form>(flags, controls, d, left, right, c);
-      return;
-    }
   } else {
     gfx1250_load_acc_zmm<Form>(c, controls, acc);
-    if (compatibility && f32_needs_fallback(_mm512_castps_si512(acc[0]))) [[unlikely]] {
-      gfx1250_half_bf16_fma_fallback<Form>(flags, controls, d, left, right, c);
-      return;
-    }
   }
 
   for (int step = 0; step < 16; ++step) {
@@ -500,9 +448,6 @@ void wmma_gfx1250_half_x86_64_v4_bf16(uint64_t flags, uint64_t controls, uint32_
         const __m512i init_bits = _mm512_xor_si512(_mm512_and_si512(bits, keep), negate);
         acc[reg + 8 * group] = _mm512_add_ps(acc[reg + 8 * group], _mm512_castsi512_ps(init_bits));
         if constexpr (Form == Wmma1250Form::Bf16F32) {
-          if (compatibility) {
-            nan_c |= _mm512_cmp_ps_mask(acc[reg + 8 * group], acc[reg + 8 * group], _CMP_UNORD_Q);
-          }
         }
       }
     }
@@ -529,7 +474,6 @@ template <int K, bool Bf8A, bool Bf8B, bool Packed>
 void wmma_gfx1250_fp8_x86_64_v4_bf16(uint64_t flags, uint64_t controls, uint32_t *const *d,
                                      const uint32_t *const *a, const uint32_t *const *b,
                                      const uint32_t *const *c) {
-  const bool compatibility = (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY;
   constexpr Wmma1250Form form = Packed ? Wmma1250Form::F16 : Wmma1250Form::F32F16;
   // Decode A/B first while all 32 ZMMs are available for the vpermi2w LUT tables.
   alignas(64) uint32_t left[K / 2][16], right[K / 2][16];
@@ -539,9 +483,7 @@ void wmma_gfx1250_fp8_x86_64_v4_bf16(uint64_t flags, uint64_t controls, uint32_t
     const int lane = 16 * ((k / 16) % 2);
     const __m512i aw = _mm512_loadu_si512(a[reg] + lane);
     const __m512i bw = _mm512_loadu_si512(b[reg] + lane);
-    if (compatibility) {
-      bad_ab |= fp8_has_nonfinite<Bf8A>(aw) | fp8_has_nonfinite<Bf8B>(bw);
-    }
+
     _mm512_store_si512(
         left[k / 2],
         _mm512_rol_epi32(gfx1250_fp8_to_bf16_pairs<Bf8A>(_mm512_cvtepi32_epi16(aw)), 16));
@@ -567,9 +509,6 @@ void wmma_gfx1250_fp8_x86_64_v4_bf16(uint64_t flags, uint64_t controls, uint32_t
   __mmask16 bad_c = 0;
   RJ_ARITH_UNROLL(16)
   for (int row = 0; row < 16; ++row) {
-    if (compatibility) {
-      bad_c |= f32_needs_fallback(_mm512_castps_si512(acc[row]));
-    }
   }
   if (bad_c) [[unlikely]] {
     gfx1250_fp8_pairs_fma_fallback<K, form>(flags, controls, d, left, right, c);
@@ -594,7 +533,7 @@ void wmma_gfx1250_fp8_x86_64_v4_bf16(uint64_t flags, uint64_t controls, uint32_t
 // -0.0f without affecting any other sum (x + (-0.0f) == x). Scales and C (including
 // subnormal/Inf/NaN) are applied in exact FP32.
 template <int Block>
-void wmma_gfx1250_mixed_x86_64_v4_bf16(uint64_t flags, uint64_t controls, uint32_t *const *d,
+void wmma_gfx1250_mixed_x86_64_v4_bf16(uint64_t, uint64_t controls, uint32_t *const *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
                                        const uint32_t *const *c, const uint32_t *const *scale_a,
                                        const uint32_t *const *scale_b) {
@@ -603,9 +542,9 @@ void wmma_gfx1250_mixed_x86_64_v4_bf16(uint64_t flags, uint64_t controls, uint32
   const bool interleave_four = Block == 0 && fa >= 2 && fb >= 2;
 
   alignas(64) uint32_t left[64][16], right[64][16];
-  const bool compatibility = (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY;
-  const bool ok_a = gfx1250_mixed_decode_bf16_16(a, fa, interleave_four, left, compatibility);
-  const bool ok_b = gfx1250_mixed_decode_bf16_16(b, fb, interleave_four, right, compatibility);
+
+  const bool ok_a = gfx1250_mixed_decode_bf16_16(a, fa, interleave_four, left, false);
+  const bool ok_b = gfx1250_mixed_decode_bf16_16(b, fb, interleave_four, right, false);
   if (!ok_a || !ok_b) [[unlikely]] {
     gfx1250_mixed_pairs_fma_fallback<Block>(controls, d, left, right, c, scale_a, scale_b);
     return;
@@ -733,5 +672,4 @@ template void wmma_gfx1250_mixed_x86_64_v4_bf16<16>(
 template void wmma_gfx1250_mixed_x86_64_v4_bf16<32>(
     uint64_t, uint64_t, uint32_t *const *, const uint32_t *const *, const uint32_t *const *,
     const uint32_t *const *, const uint32_t *const *, const uint32_t *const *);
-
 } // namespace rocjitsu::arith

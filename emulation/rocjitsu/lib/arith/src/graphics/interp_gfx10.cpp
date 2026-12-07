@@ -74,22 +74,20 @@ inline uint32_t unfused_mad_f32_gfx1010(uint32_t a, uint32_t b, uint32_t c, unsi
       double_bits(graphics_rounding::round_to_odd(sum)), false, rounding));
 }
 
-// Evaluate a staged wave, preserving inactive lanes and arbitrary operand overlap.
-// Qualified entry points resolve Compatibility to mode 2. Only gfx1010 FP32
-// P1/P2 accept mode 3 with unchanged status; other qualified entries reject it.
-// unqualified entries remain loose-only until target captures are wired.
+// Evaluate a staged wave, preserving inactive lanes and arbitrary operand overlap. Only gfx1010
+// FP32 P1/P2 accept mode 3 with unchanged status; other qualified entries reject it. unqualified
+// entries remain loose-only until target captures are wired.
 template <Stage Op, int Lanes, bool Qualified, bool Unfused = false>
 int interpolate(uint64_t flags, ExecMask<Lanes> exec_mask, uint64_t mode, uint32_t *const *d,
                 const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
   bool loose = false;
   if constexpr (Qualified) {
-    flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
     if (int error = validate_semantics(flags)) {
       return error;
     }
     loose = !is_exact(flags);
   } else {
-    loose = (flags & RJ_ARITH_SEMANTICS_MASK) != RJ_ARITH_SEMANTICS_COMPATIBILITY;
+    loose = true;
     if (int error = loose_only(flags, false)) {
       return error;
     }

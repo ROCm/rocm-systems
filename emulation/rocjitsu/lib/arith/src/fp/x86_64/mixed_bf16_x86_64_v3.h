@@ -12,7 +12,6 @@
 #include <stdint.h>
 
 namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE {
-
 // Decode eight raw mixed operands, then apply their source ABS/NEG modifiers.
 inline __m256 mixed_bf16_input8(const uint32_t *source, uint32_t mode) {
   auto bits = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(source));
@@ -31,8 +30,8 @@ inline __m256 mixed_bf16_input8(const uint32_t *source, uint32_t mode) {
   return _mm256_castsi256_ps(bits);
 }
 
-// Narrow eight FP32 results to BF16 with nearest-even rounding and quiet NaNs.
-// Loose permits the preceding FP32 rounding; Compatibility uses compensated sums below.
+// Narrow eight FP32 results to BF16 with nearest-even rounding and quiet NaNs. Loose permits the
+// preceding FP32 rounding; uses compensated sums below.
 inline __m256i mixed_bf16_loose_narrow8(__m256 value) {
   auto bits = _mm256_castps_si256(value);
   auto increment =
@@ -166,5 +165,4 @@ inline __m256i mixed_bf16_merge8(MixedFma destination, __m256i result, const uin
   }
   return _mm256_or_si256(_mm256_and_si256(original, _mm256_set1_epi32(-65536)), result);
 }
-
 } // namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE
