@@ -134,6 +134,62 @@ GIN_SDMA_HD inline PutSegment ginPutLeadSegmentAt(size_t bytes, size_t maxSeg, s
   return s;
 }
 
+// ---------------------- splitting across shared queues ----------------------
+//
+// Once ranks share SDMA queues (more peers than engines), a put at or above the
+// split threshold is cut into `parts` pieces, each posted to its own queue, so an
+// all-to-all loads every queue with the same bytes (see ginAnvilPlanSplitPut).
+// Each piece is then segmented to kGinPutSegBytes like any other copy.
+
+// Piece boundaries are rounded to this so no piece starts mid-page.
+static constexpr size_t kGinSplitAlignBytes = 4096;
+
+// The i-th (0-based, i < parts) of `parts` pieces tiling [0,bytes). Pieces are
+// ceil(bytes/parts) rounded up to kGinSplitAlignBytes, so trailing pieces of a
+// small put can be empty; callers skip those.
+GIN_SDMA_HD inline PutSegment ginSplitPartAt(size_t bytes, size_t parts, size_t i) {
+  PutSegment s{0, 0, false};
+  if (parts == 0) return s;
+  size_t chunk = (bytes + parts - 1) / parts;
+  chunk = (chunk + kGinSplitAlignBytes - 1) / kGinSplitAlignBytes * kGinSplitAlignBytes;
+  s.offset = i * chunk < bytes ? i * chunk : bytes;
+  const size_t rem = bytes - s.offset;
+  s.bytes = rem > chunk ? chunk : rem;
+  s.isFinal = (s.offset + s.bytes >= bytes);
+  return s;
+}
+
+// How many ranks `peer` is ahead of `rank`, in [0, nRanks).
+GIN_SDMA_HD inline int ginSplitRel(int peer, int rank, int nRanks) {
+  return ((peer - rank) % nRanks + nRanks) % nRanks;
+}
+
+// Pool index of piece `part` of a put from `rank` to `peer`. Counting peers from the sender, not by
+// absolute peer, keeps the queues of one round on distinct receivers.
+GIN_SDMA_HD inline int ginSplitQueueIndex(int peer, int rank, int nRanks, int queues, int part) {
+  const int rel = ginSplitRel(peer, rank, nRanks);
+  return static_cast<int>((static_cast<long long>(part) * nRanks + rel) % queues);
+}
+
+// Each piece posts in ceil(nRanks / queues) sub-rounds, the put rel ranks ahead in sub-round rel / queues,
+// so the lanes of one wave fill each queue in the same rel order on every sender.
+GIN_SDMA_HD inline int ginSplitPostRounds(int nRanks, int queues) {
+  return (nRanks + queues - 1) / queues;
+}
+
+GIN_SDMA_HD inline int ginSplitPostRound(int peer, int rank, int nRanks, int queues) {
+  return ginSplitRel(peer, rank, nRanks) / queues;
+}
+
+// Tail of piece 0 that the put rel < queues ranks ahead posts last on the same queue (rel / queues of the
+// piece, page-aligned), so a sender's queues don't cross piece boundaries together. 0 for rel >= queues.
+GIN_SDMA_HD inline size_t ginSplitStaggerBytes(int peer, int rank, int nRanks, int queues, size_t pieceBytes) {
+  const int rel = ginSplitRel(peer, rank, nRanks);
+  if (queues <= 0 || rel >= queues) return 0;
+  return pieceBytes / static_cast<size_t>(queues) * static_cast<size_t>(rel) / kGinSplitAlignBytes *
+         kGinSplitAlignBytes;
+}
+
 }  // namespace gin_sdma
 
 #endif  // _NCCL_DEVICE_GIN_ANVIL_SDMA_PUT_POLICY_H_

@@ -92,7 +92,7 @@ TEST(FpPackedBinaryF16, TinyAfterRounding) {
   const uint32_t kept[] = {0x43ff0400U, 0x43ff0400U, 0x43ff03ffU, 0x43ff03ffU};
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_COMPATIBILITY,
-                               RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS}) {
+                               RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
       for (unsigned rounding = 0; rounding < 4; ++rounding) {
         for (bool flush : {true, false}) {
           Registers<3, 32> r;
@@ -400,8 +400,8 @@ void check_packed_captures(Call call, const PackedCapture (&captures)[N], bool i
   using namespace rocjitsu::arith::test;
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE,
-          RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS}) {
+         {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
+          RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
       for (const auto &test : captures) {
         const uint32_t denorm = (test.mode >> 6) & 3;
         const uint64_t flags = cpu | semantics | (uint64_t((test.mode >> 2) & 3) << 24) |

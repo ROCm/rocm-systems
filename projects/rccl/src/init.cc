@@ -354,6 +354,8 @@ static void initOnceFunc() {
   initEnv();
   // [RCCL] setCpuStackSize() is RCCL's wrapper around upstream's ncclOsInitialize().
   NCCLCHECKGOTO(setCpuStackSize(), initResult, exit);
+  // [RCCL] bootstrapRoot() raises this only in the process that hosts the root thread. Best effort.
+  (void)ncclOsSetFilesLimit();
   NCCLCHECKGOTO(initGdrCopy(), initResult, exit);
   // Always initialize bootstrap network
   NCCLCHECKGOTO(bootstrapNetInit(), initResult, exit);
@@ -1419,8 +1421,9 @@ static void rcclSetIbGdrFlushFlag(struct ncclComm* comm, struct ncclComm* parent
   int nCapable = 0;
   for (int i = 0; i < comm->nRanks; i++) nCapable += comm->peerInfo[i].ibGdrFlushFlag;
   comm->ibGdrFlushFlag = nCapable == comm->nRanks;
-  if (comm->ncclNet == &ncclNetIb && !(parent && comm->netContext == parent->netContext)) {
-    ncclIbSetGdrFlushFlag(comm->netContext, comm->ibGdrFlushFlag);
+  const struct rcclIbGdrFlushOps* gdrFlush = rcclIbGdrFlushOpsFor(comm->ncclNet);
+  if (gdrFlush && !(parent && comm->netContext == parent->netContext)) {
+    gdrFlush->setFlag(comm->netContext, comm->ibGdrFlushFlag);
   }
   if (comm->rank == 0 && nCapable > 0 && !comm->ibGdrFlushFlag) {
     ATTN("RCCL_IB_GDR_FLUSH_FLAG: %d of %d ranks can use it, using the RDMA read flush on every rank", nCapable,
@@ -1454,7 +1457,8 @@ static ncclResult_t fillInfo(struct ncclComm* comm, struct ncclPeerInfo* info, u
   CUDACHECK(cudaGetDeviceProperties(&prop, comm->cudaDev));
   info->totalGlobalMem = ROUNDUP(prop.totalGlobalMem, (1ULL << 32));
   // The proxy writes the GDR flush flags through the CPU mapping of fine-grained VRAM (gfx942/gfx950).
-  info->ibGdrFlushFlag = comm->ncclNet == &ncclNetIb && ncclIbGdrFlushFlagLocalSupport() &&
+  const struct rcclIbGdrFlushOps* gdrFlush = rcclIbGdrFlushOpsFor(comm->ncclNet);
+  info->ibGdrFlushFlag = gdrFlush && gdrFlush->localSupport() &&
                          (IsArchMatch(prop.gcnArchName, "gfx942") || IsArchMatch(prop.gcnArchName, "gfx950"));
   NCCLCHECK(ncclCudaDriverVersion(&info->cudaDriverVersion));
   const char* mlopartStr = strstr(prop.name, "MLOPart");
@@ -4112,9 +4116,20 @@ static ncclResult_t envConfigOverride(ncclComm_t comm) {
   return ret;
 }
 
+// [RCCL] The graph-mixing fallback, shared by ncclParseCommConfig and copyCommConfig so the two cannot drift apart.
+static void rcclGraphMixingFallback(ncclComm_t comm) {
+  if (comm->config.graphStreamOrdering == 0 && comm->config.graphUsageMode == 2) {
+    INFO(NCCL_INIT, "graphStreamOrdering=0 with graphUsageMode=2 (graph mixing) is not supported; "
+                    "falling back to graphStreamOrdering=1 for this communicator");
+    comm->config.graphStreamOrdering = 1;
+  }
+}
+
 static ncclResult_t copyCommConfig(ncclComm_t childComm, ncclComm_t parnet) {
   memcpy(&childComm->config, &parnet->config, sizeof(ncclConfig_t));
   NCCLCHECK(envConfigOverride(childComm));
+  // [RCCL] envConfigOverride can turn graphStreamOrdering back to 0, so apply ncclParseCommConfig's fallback too.
+  rcclGraphMixingFallback(childComm);
   return ncclSuccess;
 }
 
@@ -4393,11 +4408,7 @@ ncclResult_t ncclParseCommConfig(ncclComm_t comm, ncclConfig_t* config) {
   }
 
   // Warn and fall back when graphStreamOrdering=0 is combined with graphUsageMode=2 (unsupported).
-  if (comm->config.graphStreamOrdering == 0 && comm->config.graphUsageMode == 2) {
-    INFO(NCCL_INIT, "graphStreamOrdering=0 with graphUsageMode=2 (graph mixing) is not supported; "
-                    "falling back to graphStreamOrdering=1 for this communicator");
-    comm->config.graphStreamOrdering = 1;
-  }
+  rcclGraphMixingFallback(comm); // [RCCL]
 
 exit:
   return ret;

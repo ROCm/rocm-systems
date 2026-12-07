@@ -39,8 +39,8 @@ template <int Lanes, bool Gfx90a = false, typename Call> void check_mad(Call cal
       uint32_t status = 0x80000000;
       int result = call(cpu | semantics, Mask(1), 0, actual.v + 3, actual.v, actual.v + 1,
                         actual.v + 2, &status);
-      if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||
-          semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+      if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+          semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
         EXPECT_EQ(result, RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
         actual.expect_preserved(input, 0, 0);
       } else {
