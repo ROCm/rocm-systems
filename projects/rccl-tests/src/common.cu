@@ -1067,7 +1067,15 @@ static size_t layoutSegmentBytes(const LayoutGeometry& g, size_t minBytes) {
   return segSize == 0 ? g.gran : segSize;
 }
 
-static testResult_t allocVmmRange(size_t minBytes, void** out) {
+// Where HIP reports the mapped layout segments of one GPU are backed, read back from each handle.
+struct LayoutBacking {
+  size_t ranges = 0;
+  size_t gpuSegs = 0;
+  size_t hostSegs = 0;
+  bool lastHost = false;
+};
+
+static testResult_t allocVmmRange(size_t minBytes, void** out, LayoutBacking* backing) {
   int dev = 0;
   CUDACHECK(cudaGetDevice(&dev));
   LayoutGeometry g;
@@ -1109,7 +1117,16 @@ static testResult_t allocVmmRange(size_t minBytes, void** out) {
       releaseVmmRange(range);
       return testCudaError;
     }
+    hipMemAllocationProp got = {};
+    if (hipMemGetAllocationPropertiesFromHandle(&got, range.handles[s]) != hipSuccess) {
+      fprintf(stderr, "failed to read back the location of segment %d/%d\n", s, nSeg);
+      releaseVmmRange(range);
+      return testCudaError;
+    }
+    backing->lastHost = got.location.type != hipMemLocationTypeDevice;
+    if (backing->lastHost) backing->hostSegs++; else backing->gpuSegs++;
   }
+  backing->ranges++;
   if (hipMemSetAccess(base, totalSize, &accessDesc, 1) != hipSuccess) {
     fprintf(stderr, "hipMemSetAccess failed\n");
     releaseVmmRange(range);
@@ -1233,14 +1250,15 @@ static testResult_t allocLayoutGpu(ncclComm_t comm, void** sendbuff, void** recv
   pool.slots.reserve(sizes.size());
   const size_t pad = 8 * (size_t)unalign;
   size_t expectBytes = 0;
+  LayoutBacking backing;
   for (size_t size : sizes) {
     size_t sendBytes = 0, recvBytes = 0;
     ncclTestEngine.getBuffSize(&sendBytes, &recvBytes, size, nranks);
     if (recvBytes > expectBytes) expectBytes = recvBytes;
     LayoutSlot slot = {};
     slot.bytes = size;
-    TESTCHECK(allocVmmRange(sendBytes + pad, &slot.send));
-    TESTCHECK(allocVmmRange(recvBytes + pad, &slot.recv));
+    TESTCHECK(allocVmmRange(sendBytes + pad, &slot.send, &backing));
+    TESTCHECK(allocVmmRange(recvBytes + pad, &slot.recv, &backing));
     CUDACHECK(hipMemset(slot.send, 1, sendBytes + pad));
     CUDACHECK(hipMemset(slot.recv, 1, recvBytes + pad));
     pool.slots.push_back(slot);
@@ -1254,6 +1272,8 @@ static testResult_t allocLayoutGpu(ncclComm_t comm, void** sendbuff, void** recv
     (void)recvReg;
 #endif
   }
+  printf("# buffer_layout_backing ranges %zu gpu_segments %zu host_segments %zu last_segment %s\n",
+         backing.ranges, backing.gpuSegs, backing.hostSegs, backing.lastHost ? "host" : "device");
   if (datacheck && expected) TESTCHECK(allocDefaultOne(expected, expectBytes + pad));
   if (bias && test_bias) {
     TESTCHECK(allocDefaultOne(bias, maxBytes + pad));

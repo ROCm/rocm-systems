@@ -89,6 +89,17 @@ def test_BufferLayoutRuns(layout, register):
                 (re.search(r"segment_bytes (\d+) .*message_bytes (\d+)", l) for l in lines)
                 if m and m.group(2) == str(2 << 20)][0]
     assert msg > 3 * seg, "2 MiB does not reach the last segment"
+    # What HIP reports for the mapped handles, one line per GPU: every range has 4 segments, the last one host
+    # memory for elastic.
+    backing = [l for l in out.splitlines() if l.startswith("# buffer_layout_backing ")]
+    assert len(backing) == int(layout_gpus)
+    for l in backing:
+        ranges, gpu, hst, last = re.search(
+            r"ranges (\d+) gpu_segments (\d+) host_segments (\d+) last_segment (\w+)$", l).groups()
+        assert int(ranges) > 0
+        assert int(gpu) == (4 - int(host)) * int(ranges), l
+        assert int(hst) == int(host) * int(ranges), l
+        assert last == ("host" if layout == "elastic" else "device"), l
     assert "# Out of bounds values : 0 OK" in out
 
 
