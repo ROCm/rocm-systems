@@ -916,12 +916,14 @@ static void runReportWorker(bool destroyAfterInit)
     if(res != ncclSuccess && capture)
         capture->restore();
     ASSERT_EQ(res, ncclSuccess) << "ncclCommInitRank: " << ncclGetErrorString(res);
-    if(destroyAfterInit && rank == 1)
+    auto commGuard = RCCLTestGuards::makeCommAutoGuard(comm);
+    if(destroyAfterInit)
     {
-        ASSERT_EQ(ncclCommDestroy(comm), ncclSuccess);
-        return;
+        // Holding rank 0's communicator while waiting for the report can keep rank 1 alive through its proxy.
+        ASSERT_EQ(ncclCommDestroy(commGuard.release()), ncclSuccess);
+        if(rank == 1)
+            return;
     }
-    const auto commGuard = RCCLTestGuards::makeCommAutoGuard(comm);
     if(rank == 0)
     {
         const RasReport report = capture->waitForReports(1);

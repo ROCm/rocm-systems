@@ -1962,6 +1962,13 @@ static bool willEnableWarpSpeed(struct ncclComm* parent, struct ncclComm* comm, 
 }
 #endif
 
+// [RCCL] Every rank registers for the init-time report. Only rank 0 sends the request.
+static void startInitRasDiagnostics(struct ncclComm* comm) {
+  if (!ncclParamRasDiagnostics()) return;
+  ncclRasCommExpectDiagnostics(comm);
+  if (comm->rank == 0) ncclRunRasDiagnostics(comm);
+}
+
 static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* parent,
                                        uint64_t timers[TIMERS_INIT_COUNT]) {
   // We use 2 AllGathers
@@ -2986,10 +2993,7 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
   }
   NCCLCHECKGOTO(ncclCalloc(&comm->gproxyConn, comm->nRanks), ret, fail);
 
-  if (ncclParamRasDiagnostics()) {
-    ncclRasCommExpectDiagnostics(comm); // [RCCL]
-    if (comm->rank == 0) ncclRunRasDiagnostics(comm);
-  }
+  startInitRasDiagnostics(comm);
   if (ncclParamDiagnostics()) NCCLCHECKGOTO(ncclRunDiagnostics(comm), ret, fail);
 
   timers[TIMER_INIT_CONNECT] = clockNano();

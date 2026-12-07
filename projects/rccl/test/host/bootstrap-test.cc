@@ -706,6 +706,7 @@ TEST_F(BootstrapMicrotest, Init_FourRanks_AllGathersEveryRanksAddresses) {
   auto* p2p = static_cast<struct bootstrapState*>(State(0))->peerP2pAddresses;
   for (int r = 0; r < 4; r++) {
     EXPECT_EQ(0, std::memcmp(addrs.data(), g_proxyInits[Comm(r)].addrs.data(), 4 * sizeof(ncclSocketAddress)));
+    EXPECT_FALSE(Comm(r)->rasInitRootUnavailable) << r;
     EXPECT_EQ(uds, g_proxyInits[Comm(r)].uds);
     EXPECT_EQ(0, std::memcmp(&addrs[r], &g_proxyInits[Comm(r)].own, sizeof(ncclSocketAddress))) << r;
     auto* state = static_cast<struct bootstrapState*>(State(r));
@@ -757,6 +758,19 @@ TEST_F(BootstrapMicrotest, Init_StaggeredRanksStillMeetAtTheRoot) {
   ExpectAllGather(2);
 }
 
+TEST_F(BootstrapMicrotest, Init_ReportsTheRasAddressOfRankZeroToEveryRank) {
+  g_rasCommInitResult = ncclSystemError;
+  for (int failedRank : {0, 1}) {
+    SCOPED_TRACE(failedRank);
+    g_rasCommInitFailRank = failedRank;
+    ASSERT_EQ(ncclSuccess, InitRanks(2));
+    EXPECT_EQ(failedRank == 0, Comm(0)->rasInitRootUnavailable);
+    EXPECT_EQ(failedRank == 0, Comm(1)->rasInitRootUnavailable);
+    ASSERT_TRUE(AllOk(CloseRanks()));
+    ranks_.clear();
+  }
+}
+
 TEST_F(BootstrapMicrotest, Init_RasOffOrFailingIsSkippedWithoutFailingInit) {
   params_["RAS_ENABLE"] = 0;
   ASSERT_EQ(ncclSuccess, InitRanks(2));
@@ -770,7 +784,6 @@ TEST_F(BootstrapMicrotest, Init_RasOffOrFailingIsSkippedWithoutFailingInit) {
   ASSERT_EQ(ncclSuccess, InitRanks(2));
   EXPECT_EQ(2, g_rasCommInits);
   EXPECT_TRUE(g_rasAdded.empty());
-  EXPECT_TRUE(Comm(1)->rasInitRootUnavailable);
   EXPECT_TRUE(AllOk(CloseRanks()));
 
   ranks_.clear();

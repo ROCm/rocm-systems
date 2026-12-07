@@ -6860,6 +6860,21 @@ TEST_F(InitMicrotest, CommDestroySync_AbortedCommStillClosesDdaIpcPeerMappingsLo
   EXPECT_EQ(1, closeMappings.calls);
 }
 
+TEST_F(InitMicrotest, InitRasDiagnostics_RegistersNonRootWhenEnabled) {
+  auto comm = std::make_unique<ncclComm>();
+  comm->rank = 1;
+  ScopedHook expect(g_ncclRasCommExpectDiagnostics,
+                    [&](const ncclComm* registered) { EXPECT_EQ(comm.get(), registered); });
+
+  SetParams({{"RUN_RAS_DIAGNOSTICS", 0}});
+  startInitRasDiagnostics(comm.get());
+  EXPECT_EQ(0, expect.calls);
+
+  SetParams({{"RUN_RAS_DIAGNOSTICS", 1}});
+  startInitRasDiagnostics(comm.get());
+  EXPECT_EQ(1, expect.calls);
+}
+
 TEST_F(InitMicrotest, CommDestroySync_WaitsForInitTimeRasDiagnosticsBeforeTeardown) {
   Teardown_LifecycleComm c;
   Teardown_AllowStreamCaptureExchange();
