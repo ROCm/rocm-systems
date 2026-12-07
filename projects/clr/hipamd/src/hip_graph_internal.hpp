@@ -605,6 +605,11 @@ class GraphNode : public hipGraphNodeDOTAttribute {
   int32_t stream_id_ = -1;  //! Stream ID on which this node will be executed
   int hw_queue_id_ = -1; //! Hardware queue ID on which this node will be executed
   int32_t segment_id_ = -1;  //! Segment ID on which this node will be executed
+  //! Where an instantiated graph keeps this node's packets: the index of its packet batch in the
+  //! segment's SegmentBatch::packet_batches, or -1 when the node is not in a packet batch, and
+  //! the node's index in that batch's nodeRanges.
+  int32_t packet_batch_index_ = -1;
+  uint32_t packet_range_index_ = 0;
   int32_t launch_id_ = -1;  //! Launch ID of this node in the entire graph execution sequence
   Graph* parentGraph_;
   static std::unordered_set<GraphNode*> nodeSet_;
@@ -894,6 +899,16 @@ class Graph {
   //! Create segments from hierarchical execution paths
   hipError_t CreateSegmentsFromPaths(const GraphExecutionPaths& exec_paths);
 
+  //! The clone in this graph of |node|, or nullptr when |node| is not a node of the graph this
+  //! one was cloned from.
+  Node GetClonedNode(Node node) const {
+    if (node == nullptr || node->id_ >= clonedNodes_.size()) {
+      return nullptr;
+    }
+    Node cloned = clonedNodes_[node->id_];
+    return (cloned != nullptr && cloned->originalNode_ == node) ? cloned : nullptr;
+  }
+
   //! Resolve dependencies between segments
   void ResolveSegmentDependencies();
 
@@ -1072,14 +1087,14 @@ class Graph {
 
   //! Segment information for batch scheduling
   std::vector<Segment> segments_;
-  //! Map of node to segment ID
-  std::unordered_map<Node, int> node_to_segment_id_;
   //! Maximum dependency level in the segment graph
   int max_dependency_level_ = -1;
   //!< Map of dependency level to list of segment IDs at that level
   std::unordered_map<int, std::vector<int>> segments_per_level_;
 
-  std::unordered_map<Node, Node> clonedNodes_;
+  //! Clones of the nodes of the graph this one was cloned from, indexed by node ID. Node IDs are
+  //! unique within a graph and below nextNodeID_; an ID without a node holds nullptr.
+  std::vector<Node> clonedNodes_;
 
  public:
   //! The child graph node holding this graph, or null for a standalone graph. Lets a node
@@ -1208,11 +1223,6 @@ class GraphExecBase : public amd::ReferenceCountedObject, public Graph {
   // Completion callback for a graph launch: re-arms and returns the launch's
   // pooled signals, then drops the launch's reference on the GraphExecBase.
   static void OnLaunchComplete(cl_event event, cl_int command_exec_status, void* user_data);
-
-  Node GetClonedNode(Node node) {
-    auto it = clonedNodes_.find(node);
-    return (it != clonedNodes_.end()) ? it->second : nullptr;
-  }
 
   //! A node of this instantiated graph, paired with the exec object that owns its
   //! segment/packet state. For a top-level node that is this graphExec; for a node
@@ -1418,8 +1428,7 @@ class GraphExecSegmented : public GraphExecBase {
       bool enabled;         // Node enabled state (checked during dispatch)
       bool captured;        // Whether this node was AQL-captured (false = individual execution)
     };
-    std::vector<NodeRange> nodeRanges;
-    std::unordered_map<GraphNode*, size_t> nodeToRangeIndex;  // O(1) lookup
+    std::vector<NodeRange> nodeRanges;  // Indexed by GraphNode::packet_range_index_
     int disabledNodeCount = 0;  // Count of currently disabled nodes
     bool updatePending = false;
     // Standalone barrier reserved (at BuildSyncPlan) for the last batch of a
@@ -1453,8 +1462,8 @@ class GraphExecSegmented : public GraphExecBase {
     // which has no slot. A packet that is not in the batch is a broken patch, and the search
     // asserts.
     size_t findAndCachePacketSlot(OwnedPatch& owned, const uint8_t* packet);
-    // O(1) enable/disable operations - just update state
-    void setEnabled(GraphNode* node, bool enabled);
+    // O(1) enable/disable of the node at |rangeIndex| in nodeRanges - just update state
+    void setEnabled(size_t rangeIndex, bool enabled);
     // Rebuild cached filtered lists if cache is stale.
     // Updates flat_packet pointers in patch_list to point into filteredFlatPacketData.
     void rebuildFilteredLists(std::vector<amd::Device::HwEventPatch>& patch_list);
@@ -1504,8 +1513,9 @@ class GraphExecSegmented : public GraphExecBase {
   //! Batches of accumulated packets and kernel names for batch dispatch optimization
   //! Map from segment ID to SegmentBatch for O(1) lookup
   std::unordered_map<int, SegmentBatch> segmentBatches_;
-  //! Packet batch holding each captured node. Rebuilt by CaptureAndFormPacketsForGraph.
-  std::unordered_map<GraphNode*, PacketBatch*> nodeToPacketBatch_;
+  //! Packet batch holding |node|, a node of this graph, or nullptr when the node is not in a
+  //! packet batch. Valid until the next CaptureAndFormPacketsForGraph.
+  PacketBatch* FindPacketBatch(const GraphNode* node);
   bool batchAQLPacketUpdates_ = false;
   bool reuseKernargSlots_ = false;
   std::vector<PacketBatch*> updatedPacketBatches_;

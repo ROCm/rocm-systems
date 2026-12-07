@@ -1154,7 +1154,9 @@ hipError_t Graph::CreateSegmentsFromPaths(
     const hip::Graph::GraphExecutionPaths& exec_paths) {
   // Clear previous segments
   segments_.clear();
-  node_to_segment_id_.clear();
+  for (Node node : vertices_) {
+    node->segment_id_ = -1;
+  }
 
   // Process child graphs first so their segment priorities are cached before
   // parent segments read them.
@@ -1218,7 +1220,6 @@ hipError_t Graph::CreateSegmentsFromPaths(
 
     // Map each node in this segment to the segment ID (local to this graph).
     for (const auto& node : segment.nodes) {
-      node_to_segment_id_[node] = segment_id;
       node->segment_id_ = segment_id;
     }
 
@@ -1274,6 +1275,9 @@ void Graph::clone(Graph* newGraph, bool cloneNodes) const {
   newGraph->nextNodeID_ = nextNodeID_;
   // Child graph nodes copied into an exec need an exec of their own; elsewhere a plain graph.
   const bool forExec = newGraph->IsExec();
+  // Clone of each node, by node ID
+  std::vector<Node>& clones = newGraph->clonedNodes_;
+  clones.assign(nextNodeID_, nullptr);
   for (hip::GraphNode* entry : vertices_) {
     GraphNode* node = (forExec && entry->GetType() == hipGraphNodeTypeGraph)
         ? static_cast<const ChildGraphNode*>(entry)->CloneForExec()
@@ -1281,7 +1285,7 @@ void Graph::clone(Graph* newGraph, bool cloneNodes) const {
     node->originalNode_ = entry;
     node->SetParentGraph(newGraph);
     newGraph->vertices_.push_back(node);
-    newGraph->clonedNodes_[entry] = node;
+    clones[entry->id_] = node;
   }
 
   std::vector<Node> clonedEdges;
@@ -1290,17 +1294,17 @@ void Graph::clone(Graph* newGraph, bool cloneNodes) const {
     const std::vector<Node>& edges = node->GetEdges();
     clonedEdges.clear();
     for (auto edge : edges) {
-      clonedEdges.push_back(newGraph->clonedNodes_[edge]);
+      clonedEdges.push_back(newGraph->GetClonedNode(edge));
     }
-    newGraph->clonedNodes_[node]->SetEdges(clonedEdges);
+    clones[node->id_]->SetEdges(clonedEdges);
   }
   for (auto node : vertices_) {
     const std::vector<Node>& dependencies = node->GetDependencies();
     clonedDependencies.clear();
     for (auto dep : dependencies) {
-      clonedDependencies.push_back(newGraph->clonedNodes_[dep]);
+      clonedDependencies.push_back(newGraph->GetClonedNode(dep));
     }
-    newGraph->clonedNodes_[node]->SetDependencies(clonedDependencies);
+    clones[node->id_]->SetDependencies(clonedDependencies);
   }
   for (auto& userObj : graphUserObj_) {
     userObj.first->retain();
@@ -1313,16 +1317,7 @@ void Graph::clone(Graph* newGraph, bool cloneNodes) const {
   // Map original root node pointers to their cloned counterparts
   if (roots_.size() > 0) {
     for (size_t i = 0; i < roots_.size(); ++i) {
-      if (roots_[i] != nullptr) {
-        auto it = newGraph->clonedNodes_.find(roots_[i]);
-        if (it != newGraph->clonedNodes_.end()) {
-          newGraph->roots_[i] = it->second;
-        } else {
-          newGraph->roots_[i] = nullptr;
-        }
-      } else {
-        newGraph->roots_[i] = nullptr;
-      }
+      newGraph->roots_[i] = newGraph->GetClonedNode(roots_[i]);
     }
   }
   newGraph->memAllocNodePtrs_ = memAllocNodePtrs_;
@@ -2259,12 +2254,11 @@ void GraphExecSegmented::GetKernelArgSizeForGraph(std::unordered_map<int, size_t
 // ================================================================================================
 // Enable or disable a graph node's packets in the batch
 // Simply updates the enabled state and count of disabled nodes
-void GraphExecSegmented::PacketBatch::setEnabled(GraphNode* node, bool enabled) {
-  auto it = nodeToRangeIndex.find(node);
-  if (it == nodeToRangeIndex.end()) {
+void GraphExecSegmented::PacketBatch::setEnabled(size_t rangeIndex, bool enabled) {
+  if (rangeIndex >= nodeRanges.size()) {
     return;
   }
-  NodeRange& range = nodeRanges[it->second];
+  NodeRange& range = nodeRanges[rangeIndex];
   // Early return if state hasn't changed
   if (range.enabled == enabled) {
     return;
@@ -2438,7 +2432,9 @@ hipError_t GraphExecSegmented::CaptureAndFormPacketsForGraph(bool reuseKernargSl
 
   // Clear previous batches
   segmentBatches_.clear();
-  nodeToPacketBatch_.clear();
+  for (Node node : vertices_) {
+    node->packet_batch_index_ = -1;
+  }
 
   // Process nodes from segments
   for (const auto& segment : segments_) {
@@ -2499,13 +2495,11 @@ hipError_t GraphExecSegmented::CaptureAndFormPacketsForGraph(bool reuseKernargSl
         newBatch.dispatchKernelNames.reserve(batchNodeCount);
         newBatch.dispatchMetadataPackets.reserve(batchNodeCount);
         newBatch.nodeRanges.reserve(batchNodeCount);
-        newBatch.nodeToRangeIndex.reserve(batchNodeCount);
 
         // Collect packets from consecutive captured nodes
         const size_t batchEnd = i + batchNodeCount;
         for (size_t j = i; j < batchEnd; ++j) {
           auto& currentNode = segment.nodes[j];
-          const size_t rangeIndex = newBatch.nodeRanges.size();
           const size_t startIndex = newBatch.dispatchPackets.size();
           const bool nodeEnabled = currentNode->GetEnabled() != 0;
           if (!nodeEnabled) {
@@ -2538,7 +2532,6 @@ hipError_t GraphExecSegmented::CaptureAndFormPacketsForGraph(bool reuseKernargSl
 
           // Store node mapping with range info
           newBatch.nodeRanges.push_back({startIndex, packetCount, nodeEnabled});
-          newBatch.nodeToRangeIndex[currentNode] = rangeIndex;
           if (!nodeEnabled) {
             ++newBatch.disabledNodeCount;
           }
@@ -2547,7 +2540,14 @@ hipError_t GraphExecSegmented::CaptureAndFormPacketsForGraph(bool reuseKernargSl
           currentSegBatch.node_capture_status[j] = true;
         }
 
+        // Record where each node's packets are. Batches are only appended to a segment, so the
+        // batch index stays valid.
+        const auto batchIndex = static_cast<int32_t>(currentSegBatch.packet_batches.size());
         currentSegBatch.packet_batches.push_back(std::move(newBatch));
+        for (size_t j = i; j < batchEnd; ++j) {
+          segment.nodes[j]->packet_batch_index_ = batchIndex;
+          segment.nodes[j]->packet_range_index_ = static_cast<uint32_t>(j - i);
+        }
         i = batchEnd;
       } else {
         // Non-capturable node
@@ -2563,13 +2563,6 @@ hipError_t GraphExecSegmented::CaptureAndFormPacketsForGraph(bool reuseKernargSl
         !segment.nodes.empty() && !currentSegBatch.node_capture_status.back();
     if (last_node_uncaptured) {
       currentSegBatch.packet_batches.emplace_back();
-    }
-
-    // No batch is added to this segment after this point, so the pointers stay valid.
-    for (auto& batch : currentSegBatch.packet_batches) {
-      for (const auto& entry : batch.nodeToRangeIndex) {
-        nodeToPacketBatch_[entry.first] = &batch;
-      }
     }
   }
 
@@ -2705,6 +2698,20 @@ hipError_t GraphExecSegmented::CaptureAQLPackets() {
 }
 
 // ================================================================================================
+GraphExecSegmented::PacketBatch* GraphExecSegmented::FindPacketBatch(const GraphNode* node) {
+  if (node->parentGraph_ != this || node->packet_batch_index_ < 0) {
+    return nullptr;
+  }
+  auto segBatchIt = segmentBatches_.find(node->segment_id_);
+  if (segBatchIt == segmentBatches_.end()) {
+    return nullptr;
+  }
+  auto& batches = segBatchIt->second.packet_batches;
+  const auto batchIndex = static_cast<size_t>(node->packet_batch_index_);
+  return batchIndex < batches.size() ? &batches[batchIndex] : nullptr;
+}
+
+// ================================================================================================
 hipError_t GraphExecSegmented::UpdateAQLPacket(hip::GraphNode* node) {
   if (node->GetType() == hipGraphNodeTypeGraph) {
     return hipSuccess;
@@ -2717,19 +2724,18 @@ hipError_t GraphExecSegmented::UpdateAQLPacket(hip::GraphNode* node) {
     return CaptureAndFormPacketsForGraph(reuseKernargSlots_);
   };
   // Todo: Add batching support for multi-device linear graph
-  auto batchIt = nodeToPacketBatch_.find(node);
-  if (batchIt == nodeToPacketBatch_.end()) {
+  PacketBatch* batch = FindPacketBatch(node);
+  if (batch == nullptr) {
     // Node not captured into any packet batch. Rebuild if the update moved a leading
     // uncaptured copy across the blit/SDMA threshold.
-    auto segIdIt = node_to_segment_id_.find(node);
-    if (segIdIt == node_to_segment_id_.end()) {
+    if (node->segment_id_ < 0) {
       return hipSuccess;
     }
-    auto segBatchIt = segmentBatches_.find(segIdIt->second);
+    auto segBatchIt = segmentBatches_.find(node->segment_id_);
     if (segBatchIt == segmentBatches_.end()) {
       return hipSuccess;
     }
-    const auto& segment = segments_[segIdIt->second];
+    const auto& segment = segments_[node->segment_id_];
     if (!segment.nodes.empty() && segment.nodes[0] == node && !node->GraphCaptureEnabled() &&
         IsUncapturedSdmaMemcpy(segBatchIt->second.node_capture_status, segment.nodes, 0) !=
             segment.leads_with_uncaptured_sdma) {
@@ -2737,15 +2743,15 @@ hipError_t GraphExecSegmented::UpdateAQLPacket(hip::GraphNode* node) {
     }
     return hipSuccess;
   }
-  PacketBatch& packetBatch = *batchIt->second;
-  auto it = packetBatch.nodeToRangeIndex.find(node);
-  if (it == packetBatch.nodeToRangeIndex.end()) {
+  PacketBatch& packetBatch = *batch;
+  const size_t rangeIdx = node->packet_range_index_;
+  if (rangeIdx >= packetBatch.nodeRanges.size()) {
     return hipSuccess;
   }
   if (!node->GraphCaptureEnabled()) {
     return rebuildPackets();
   }
-  PacketBatch::NodeRange& range = packetBatch.nodeRanges[it->second];
+  PacketBatch::NodeRange& range = packetBatch.nodeRanges[rangeIdx];
 
   // A disabled node's CreateCommand returns early without emitting any
   // command, so CaptureAndFormPacket would yield zero packets and the
@@ -2771,7 +2777,6 @@ hipError_t GraphExecSegmented::UpdateAQLPacket(hip::GraphNode* node) {
   const size_t newPacketCount = newPackets.size();
 
   if (newPacketCount != oldPacketCount) {
-    const size_t rangeIdx = it->second;
     const int64_t packetDelta =
         static_cast<int64_t>(newPacketCount) - static_cast<int64_t>(oldPacketCount);
 
@@ -3038,12 +3043,12 @@ hipError_t GraphExecSegmented::UpdatePacketBatchesForNodeEnableDisable(hip::Grap
     return hipSuccess;
   }
 
-  auto batchIt = nodeToPacketBatch_.find(node);
-  if (batchIt == nodeToPacketBatch_.end()) {
+  PacketBatch* batch = FindPacketBatch(node);
+  if (batch == nullptr) {
     return hipSuccess;  // Node not captured into any packet batch
   }
-  PacketBatch& packetBatch = *batchIt->second;
-  packetBatch.setEnabled(node, isEnabled);
+  PacketBatch& packetBatch = *batch;
+  packetBatch.setEnabled(node->packet_range_index_, isEnabled);
   if (packetBatch.disabledNodeCount > 0) {
     // Eagerly rebuild filtered lists and re-resolve patch_list flat_packet
     // pointers so the launch path doesn't need to scan all segment batches.
@@ -3574,9 +3579,8 @@ GraphExecBase::ResolvedExecNode GraphExecBase::ResolveClonedNode(Node node) {
     return {};
   }
   // Depth 0: the node belongs directly to the graph this exec was instantiated from.
-  auto it = clonedNodes_.find(node);
-  if (it != clonedNodes_.end()) {
-    return {it->second, this};
+  if (Node cloned = GetClonedNode(node)) {
+    return {cloned, this};
   }
   // Depth >= 1: the node may live inside a child graph. Its parent graph is then the
   // caller-visible ChildGraphNode; resolve that one level up, then translate within it.
