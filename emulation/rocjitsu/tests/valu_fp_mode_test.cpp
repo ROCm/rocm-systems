@@ -794,9 +794,11 @@ std::vector<ArithmeticCase> adjacent_fp_cases() {
         0xf0u);
     add("FixupF16ProvisionalNaN", 6, {{0, 0x7e2au}, {1, 0xbc00u}, {2, 0x3c00u}}, {{6, 0xfc00u}},
         0xf0u);
-    // gfx1100, gfx1150, and gfx950 preserve the selected signaling NaN with IEEE mode clear.
+    // RDNA1-3.5 and gfx950 preserve the selected signaling NaN with IEEE mode clear.
     add("FixupF16NaNPayload", 6, {{0, 0u}, {1, 0x3c00u}, {2, 0xfc2au}},
-        {{6, encoding.arch == rocjitsu::IsaFamily::Rdna3 ||
+        {{6, encoding.arch == rocjitsu::IsaFamily::Rdna1 ||
+                     encoding.arch == rocjitsu::IsaFamily::Rdna2 ||
+                     encoding.arch == rocjitsu::IsaFamily::Rdna3 ||
                      encoding.arch == rocjitsu::IsaFamily::Rdna3_5 ||
                      encoding.arch == rocjitsu::IsaFamily::Cdna4
                  ? 0xfc2au
