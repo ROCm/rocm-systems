@@ -107,14 +107,6 @@ const InstructionSnapshot *current_instruction(const RaceWavefrontState &state,
   return &state.trace[state.trace.size() - 1];
 }
 
-void warn_cluster_peer_writes_ignored_once() {
-  static std::once_flag warned;
-  std::call_once(warned, [] {
-    util::Logger::warn(
-        "race detector does not model cluster LDS multicast peer writes; peer writes are ignored");
-  });
-}
-
 bool exec_zero_memory_issue_counts(rocjitsu::IsaFamily arch) {
   return arch == rocjitsu::IsaFamily::Cdna1 || arch == rocjitsu::IsaFamily::Cdna2 ||
          arch == rocjitsu::IsaFamily::Cdna3 || arch == rocjitsu::IsaFamily::Cdna4 ||
@@ -1247,15 +1239,17 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
       uint32_t perLaneBytes = d.buffer_components
                                   ? 4u * d.destination_vgpr_count()
                                   : d.num_elems * (d.lds_dword_extend ? 4u : d.elem_size);
-      // A cluster load outside a cluster is an ordinary global load (CDNA5 ISA
-      // 10.7), so the mask selects targets only when the wave is in a cluster,
-      // as in the memory pipeline.
+      // A multicast load returns its data only to the waves that request it:
+      // each workgroup the mask selects makes the same request, from one of its
+      // own waves, and receives the data in its own LDS (CDNA5 ISA 10.7). So a
+      // cluster load writes LDS only in the issuing wave's workgroup, and the
+      // other workgroups the mask selects need no event here: each one's
+      // request is checked in its own workgroup. A mask of zero is a
+      // non-multicast load, and a cluster load outside a cluster is an
+      // ordinary global load (10.7), so the mask selects targets only when the
+      // wave is in a cluster, as in the memory pipeline.
       if (d.cluster_multicast && d.cluster_mcast_mask != 0 && wf.cluster_size() > 1) {
-        uint32_t selfMask = amdgpu::cluster_multicast_rank_mask(wf.cluster_rank());
-        uint32_t peerMask = d.cluster_mcast_mask & ~selfMask;
-        if (peerMask != 0) {
-          warn_cluster_peer_writes_ignored_once();
-        }
+        const uint32_t selfMask = amdgpu::cluster_multicast_rank_mask(wf.cluster_rank());
         if ((d.cluster_mcast_mask & selfMask) == 0) {
           // A peer-only multicast writes no local LDS, but the issuing wave still
           // gets its completion (CDNA5 ISA 10.7), in issue order with its other
@@ -1270,51 +1264,72 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
           return;
         }
       }
-      uint32_t ldsAddrs[64];
+      // The bytes each lane writes: its whole element when that fits the LDS
+      // backing, and nothing otherwise. One interval set describes the
+      // instruction for the conflict checks and for its event.
       const uint64_t validLaneMask = amdgpu::lds_destination_write_mask(d, wf.cu().arch());
+      uint32_t ldsAddrs[64];
+      uint32_t laneBytes[64] = {};
+      IntervalSet intervals;
       for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
         ldsAddrs[lane] =
             d.lds_per_lane_addr ? d.per_lane_lds_addr[lane] : d.lds_base + lane * perLaneBytes;
-        // Check each written lane against pending LDS accesses, such as a tensor
-        // store's source or a DS read, as the DS write path does. That includes
-        // the wave's own pending DS reads: the ISA does not establish that a
-        // direct-to-LDS write waits for them, so as a conservative rule the
-        // overlap is reported until a DS wait completes the read.
         if (!(validLaneMask & (1ULL << lane))) {
           continue;
         }
         const auto bytes = detector->ldsBytesInRange(ldsAddrs[lane], perLaneBytes, perLaneBytes);
-        if (bytes != 0) {
-          // An async barrier arrival, tracked as a read of its cell, stays in
-          // order with the same wave's async loads to LDS (CDNA5 ISA 11.2.2).
-          detector->validateWriteAfterRead(static_cast<int>(ldsAddrs[lane]), waveId,
-                                           static_cast<int>(lane), static_cast<int>(bytes),
-                                           memoryOrder);
+        if (bytes == 0 || !detector->validLdsRange(ldsAddrs[lane], bytes) ||
+            ldsAddrs[lane] > static_cast<uint64_t>(std::numeric_limits<int>::max()) - bytes) {
+          continue;
+        }
+        laneBytes[lane] = static_cast<uint32_t>(bytes);
+        intervals.append(static_cast<int>(ldsAddrs[lane]),
+                         static_cast<int>(ldsAddrs[lane] + bytes));
+      }
+      intervals.finalize();
+      // Two async loads can write LDS out of order even though they decrement
+      // ASYNCcnt in order (CDNA5 ISA 10.8).
+      const auto ldsWriteOrder =
+          memoryOrder == MemoryOrderClass::ASYNC_LOAD ? MemoryOrderClass::UNORDERED : memoryOrder;
+      // Ask once for the whole instruction whether any pending read, and any
+      // pending write, can conflict with it, each in the order its lanes are
+      // checked in. A load that conflicts with nothing skips the lane checks.
+      const bool checkReads = detector->mayConflictWith(intervals, waveId, /*pendingWrites=*/false,
+                                                        memoryOrder, /*atomicBytes=*/0);
+      const bool checkWrites =
+          lds_waw_ && detector->mayConflictWith(intervals, waveId, /*pendingWrites=*/true,
+                                                ldsWriteOrder, /*atomicBytes=*/0);
+      // Check each written lane against pending LDS accesses, such as a tensor
+      // store's source or a DS read, as the DS write path does. That includes
+      // the wave's own pending DS reads: the ISA does not establish that a
+      // direct-to-LDS write waits for them, so as a conservative rule the
+      // overlap is reported until a DS wait completes the read. Every lane's
+      // read conflicts are reported before any write conflict.
+      if (checkReads) {
+        for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
+          if (laneBytes[lane] != 0) {
+            // An async barrier arrival, tracked as a read of its cell, stays in
+            // order with the same wave's async loads to LDS (CDNA5 ISA 11.2.2).
+            detector->validateWriteAfterRead(static_cast<int>(ldsAddrs[lane]), waveId,
+                                             static_cast<int>(lane),
+                                             static_cast<int>(laneBytes[lane]), memoryOrder);
+          }
         }
       }
-      if (lds_waw_) {
-        // Two async loads can write LDS out of order even though they decrement
-        // ASYNCcnt in order (CDNA5 ISA 10.8).
-        const auto ldsWriteOrder =
-            memoryOrder == MemoryOrderClass::ASYNC_LOAD ? MemoryOrderClass::UNORDERED : memoryOrder;
+      if (checkWrites) {
         for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
-          if (!(validLaneMask & (1ULL << lane))) {
-            continue;
-          }
-          const auto bytes = detector->ldsBytesInRange(ldsAddrs[lane], perLaneBytes, perLaneBytes);
-          if (bytes != 0) {
+          if (laneBytes[lane] != 0) {
             detector->validateWriteAfterWrite(static_cast<int>(ldsAddrs[lane]), waveId,
-                                              static_cast<int>(lane), static_cast<int>(bytes),
-                                              ldsWriteOrder);
+                                              static_cast<int>(lane),
+                                              static_cast<int>(laneBytes[lane]), ldsWriteOrder);
           }
         }
       }
       if (obligations.empty()) {
         return;
       }
-      rs->registerLdsEvent(instruction, MemoryEventType::GLOBAL_TO_LDS, validLaneMask, wf.wf_size(),
-                           std::span<const uint32_t>(ldsAddrs, wf.wf_size()), perLaneBytes,
-                           obligations, memoryOrder);
+      rs->registerEventWithIntervals(instruction, MemoryEventType::GLOBAL_TO_LDS,
+                                     std::move(intervals), obligations, memoryOrder);
     } else if (d.lds_src) {
       // An async store reads its LDS source, which stays an LDS read until a
       // wait retires the store. Async copies may access LDS out of order with

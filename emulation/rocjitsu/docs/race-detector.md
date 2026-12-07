@@ -374,6 +374,30 @@ LDS writes for those checks.
   `asynccnt`; the hardware may skip it only when no load, store, async or
   tensor operation is pending (3.2.2.1), and counting it then retires no later
   copy early. Either way, the instruction occupies its `asynccnt` slot.
+- **Cluster loads** (gfx1250): a `cluster_load_async_to_lds_*` returns its
+  data only to the waves that request it. Each workgroup that the multicast
+  mask in `M0[15:0]` selects makes the same request, from one of its own
+  waves, and receives the data in its own LDS (CDNA5 ISA 10.7). So a cluster
+  load is an LDS write in the workgroup of the wave that issues it, at that
+  wave's LDS addresses, and nowhere else: the detector registers no event in
+  the other workgroups the mask selects, and a selected workgroup that makes
+  no request has nothing written. Each requesting wave is checked in its own
+  workgroup, where the load follows the async load rules above: the same
+  `s_wait_asynccnt`, and for the other waves of the workgroup the same
+  barrier. Workgroups of a cluster share no LDS, so no ordering between them
+  is needed for a cluster load. Three cases follow from 10.7:
+  - A mask that leaves out the issuing workgroup (`M0[n] = 0` for its index
+    `n` in the cluster) writes no LDS there. The instruction still issues, so
+    it is registered with no LDS bytes and occupies its `asynccnt` slot in
+    order with the wave's other async loads.
+  - A mask of zero is a non-multicast load that returns to the requesting
+    workgroup, and is treated as an async load.
+  - Outside a cluster the load is downgraded to a global load, so the mask is
+    ignored and the load is treated as an async load.
+
+  One wave per workgroup is expected to make the request. When two waves of
+  a workgroup both do, to the same bytes, that is an LDS write/write conflict
+  like any other, reported when `lds_waw` is enabled.
 
 Detection is at byte granularity: D16 (half-register) loads only flag races on
 the affected bytes, and LDS races are tracked per byte.
@@ -457,7 +481,10 @@ complete without its end, so it orders only what that signal released. A named
 round orders events only for the waves that joined it. A cluster round counts
 one signal from each workgroup, so within a workgroup it releases what the
 signalling wave had completed or acquired, for example through an earlier
-workgroup barrier; ordering between workgroups is not modeled. The simulator
+workgroup barrier; ordering between workgroups is not modeled. That covers a
+cluster load as it does any other event: a wave that waited for its cluster
+load before signalling the cluster barrier releases it to the waves of its own
+workgroup that pass the barrier. The simulator
 reports each counted signal, each completed round and each passed wait to
 plugins.
 
@@ -785,12 +812,16 @@ wave can bypass the interval scan because those operations are ordered. A
 mixed chunk uses the scan until its count drains. The history remains available
 for checks by other waves until a barrier orders it for all of them. Direct-to-LDS and unordered
 memory operations still require their own completion checks.
-For a DS or FLAT instruction, the plugin first merges the active lanes' byte
-ranges into intervals and checks the chunk counts under them. When a chunk can
-hold a conflict, it scans the events once for the instruction, against all of
-its intervals. The per-lane checks, which report each conflicting lane, run
-only when that scan finds an event that conflicts. The same intervals become
-the instruction's event.
+For a DS or FLAT instruction, and for a direct-to-LDS load, the plugin first
+merges the active lanes' byte ranges into intervals and checks the chunk counts
+under them. When a chunk can hold a conflict, it scans the events once for the
+instruction, against all of its intervals. The per-lane checks, which report
+each conflicting lane, run only when that scan finds an event that conflicts.
+The same intervals become the instruction's event. A direct-to-LDS load asks
+separately about pending reads and, when `lds_waw` is enabled, pending writes,
+because an async load is checked against other async loads' writes as
+unordered (CDNA5 ISA 10.8); every lane's read conflicts are reported before
+any write conflict.
 
 For indexed RDNA1/2 LDS instructions, the byte checks use the same workgroup
 allocation bounds as execution. The two addresses of a dual operation are
@@ -885,13 +916,17 @@ Tests are part of the rocjitsu test suite (`emulation/rocjitsu/tests/`):
   for the combined counters before GFX12 and the gfx1250 split counters.
 - `interval_set_tests.cpp` — unit tests for `IntervalSet`.
 - `execution_plugin_race_test.cpp` — drives the plugin's hooks, including
-  tensor DMA transfers, async copies and LDS barrier cells on gfx1250.
+  tensor DMA transfers, async copies and LDS barrier cells on gfx1250, cluster
+  loads across the workgroups of a cluster, and the direct-to-LDS loads of the
+  targets before GFX12, whose tracked bytes are compared with the bytes the
+  simulator writes.
 - `wait_hazard_test.cpp` — wait/readiness tests shared with the core checker.
 - The `race` suite in
   [ROCm/rocjitsu-test-corpus](https://github.com/ROCm/rocjitsu-test-corpus)
   owns the gfx942, gfx950, gfx1151 and gfx1250 end-to-end HIP programs; the
-  gfx1250 program covers tensor DMA, counter capacity, split barriers and LDS
-  barrier cells. The
+  gfx1250 program covers tensor DMA, counter capacity, split barriers, LDS
+  barrier cells and cluster loads; the gfx942 and gfx950 programs cover the
+  direct-to-LDS loads of those targets. The
   `rocjitsu-test-corpus` workflow builds them with the corpus HIP toolchain and
   runs each case under the emulator with the `race` plugin enabled.
 
