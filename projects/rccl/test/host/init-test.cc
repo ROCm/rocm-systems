@@ -35,6 +35,7 @@
 #include "fakes/sym_kernels_fakes.h"                 // g_symkFinalize, g_symkHierAvailable
 #include "fakes/rccl_wrap_fakes.h"                   // g_rcclScaleCollLl128BuffSize{Calls,Factor}
 #include "fakes/mgmt_task_enq_fakes.h"               // g_ncclMgmtTaskEnqueue
+#include "fakes/dev_runtime_fakes.h"                 // g_computeLsaTeamSize
 #include "../common/LogCapture.hpp"                 // CaptureLog: assert on WARN/INFO text
 #include "../common/ProcessIsolatedTestRunner.hpp"  // fork+execv process isolation
 
@@ -378,6 +379,161 @@ TEST_F(InitMicrotest, UniformRanksPerHost_SingleRank_ReturnsTrue) {
 TEST_F(InitMicrotest, UniformRanksPerHost_ZeroRanks_ReturnsFalse) {
   HostPattern p{};
   EXPECT_FALSE(uniformRanksPerHost(p.comm(), 0));
+}
+
+// ---------------------------------------------------------------------------
+// rcclResolveRmaStrides: the host-RMA stride rules of NCCL 2.32.6 "host RMA rail connections" (AICOMRCCL-3725),
+// plus RCCL's fallback that turns host RMA off when the derived default user stride does not fit.
+// ---------------------------------------------------------------------------
+namespace {
+// The comm state rcclResolveRmaStrides reads. Defaults: 8 ranks, 2 per host, this is rank 5, RMA plugin and
+// cuMem GDR on, one user RMA context, NCCL_RMA_RANK_STRIDE unset on every rank, LSA team of 2.
+class RmaStrideComm {
+ public:
+  explicit RmaStrideComm(int nRanks = 8) : peers_(nRanks), comm_(new ncclComm{}) {
+    comm_->nRanks = nRanks;
+    comm_->rank = 5;
+    comm_->contiguousRanksPerHost = 2;
+    comm_->cuMemGdrSupport = 1;
+    comm_->config.numRmaCtx = 1;
+    for (auto& p : peers_) p.rmaRankStride = NCCL_CONFIG_UNDEF_INT;
+    comm_->peerInfo = peers_.data();
+  }
+  ncclComm* comm() { return comm_.get(); }
+  ncclPeerInfo& peer(int i) { return peers_[i]; }
+  int lsaTeamSize = 2;
+  int64_t envStride = NCCL_CONFIG_UNDEF_INT;  // NCCL_RMA_RANK_STRIDE; UNDEF means unset
+
+  // Runs the resolver with WARNs captured into log().
+  ncclResult_t Run(bool rmaPlugin, bool crossNic) {
+    ScopedHook lsa(g_computeLsaTeamSize, [this](ncclComm*) { return lsaTeamSize; });
+    ScopedHook param(g_loadParam, [this](const char* env, int64_t deft) {
+      return std::strcmp(env, "RMA_RANK_STRIDE") == 0 ? envStride : deft;
+    });
+    ncclResult_t res = ncclNumResults;
+    log_ = RcclUnitTesting::CaptureLog([&] { res = rcclResolveRmaStrides(comm_.get(), rmaPlugin, crossNic); });
+    return res;
+  }
+  const std::string& log() const { return log_; }
+  bool logHas(const char* text) const { return log_.find(text) != std::string::npos; }
+
+ private:
+  std::vector<ncclPeerInfo> peers_;
+  std::unique_ptr<ncclComm> comm_;
+  std::string log_;
+};
+}  // namespace
+
+TEST_F(InitMicrotest, RmaStrides_CrossNic_BaseStrideOneAndUserStrideOne) {
+  RmaStrideComm c;
+  ASSERT_EQ(ncclSuccess, c.Run(/*rmaPlugin=*/true, /*crossNic=*/true)) << c.log();
+  EXPECT_EQ(1, c.comm()->rmaBaseStride);
+  EXPECT_EQ(idivRcp32(1u), c.comm()->rmaBaseStride_rcp32);
+  EXPECT_EQ(1, c.comm()->rmaUserCtxStride) << "cross-NIC default ignores the LSA team";
+  EXPECT_TRUE(c.comm()->globalRmaProxySupport);
+}
+
+TEST_F(InitMicrotest, RmaStrides_RailOnly_BaseStrideIsRanksPerHostAndUserStrideIsLsaTeam) {
+  RmaStrideComm c;
+  c.lsaTeamSize = 4;
+  ASSERT_EQ(ncclSuccess, c.Run(/*rmaPlugin=*/true, /*crossNic=*/false)) << c.log();
+  EXPECT_EQ(2, c.comm()->rmaBaseStride);
+  EXPECT_EQ(idivRcp32(2u), c.comm()->rmaBaseStride_rcp32);
+  EXPECT_EQ(4, c.comm()->rmaUserCtxStride);
+  EXPECT_TRUE(c.comm()->globalRmaProxySupport);
+  EXPECT_FALSE(c.logHas("WARN")) << c.log();
+}
+
+TEST_F(InitMicrotest, RmaStrides_NoRmaPluginOrNoCuMemGdr_HostRmaOff) {
+  {
+    RmaStrideComm c;
+    ASSERT_EQ(ncclSuccess, c.Run(/*rmaPlugin=*/false, /*crossNic=*/true));
+    EXPECT_EQ(0, c.comm()->rmaBaseStride);
+    EXPECT_EQ(0u, c.comm()->rmaBaseStride_rcp32);
+    EXPECT_FALSE(c.comm()->globalRmaProxySupport) << "no RMA plugin on some rank";
+  }
+  {
+    RmaStrideComm c;
+    c.comm()->cuMemGdrSupport = 0;
+    ASSERT_EQ(ncclSuccess, c.Run(/*rmaPlugin=*/true, /*crossNic=*/true));
+    EXPECT_EQ(0, c.comm()->rmaBaseStride);
+    EXPECT_FALSE(c.comm()->globalRmaProxySupport) << "no cuMem GDR";
+  }
+}
+
+TEST_F(InitMicrotest, RmaStrides_RailOnlyWithUnevenHosts_HostRmaOff) {
+  RmaStrideComm c;
+  c.comm()->contiguousRanksPerHost = INT_MAX;  // init.cc's marker for "ranks are not contiguous per host"
+  ASSERT_EQ(ncclSuccess, c.Run(/*rmaPlugin=*/true, /*crossNic=*/false)) << c.log();
+  EXPECT_EQ(0, c.comm()->rmaBaseStride);
+  EXPECT_FALSE(c.comm()->globalRmaProxySupport);
+}
+
+// [RCCL] divergence: upstream fails init here; RCCL runs without host RMA and says why.
+TEST_F(InitMicrotest, RmaStrides_DefaultStrideDoesNotFit_DisablesHostRmaWithWarn) {
+  RmaStrideComm c;
+  c.lsaTeamSize = 1;  // an LSA team smaller than the 2-rank rail base stride
+  ASSERT_EQ(ncclSuccess, c.Run(/*rmaPlugin=*/true, /*crossNic=*/false)) << c.log();
+  EXPECT_EQ(2, c.comm()->rmaBaseStride);
+  EXPECT_FALSE(c.comm()->globalRmaProxySupport);
+  EXPECT_TRUE(c.logHas("Default RMA user context stride 1 does not fit nRanks 8 and baseStride 2; disabling host RMA"))
+      << c.log();
+}
+
+TEST_F(InitMicrotest, RmaStrides_DefaultStrideDoesNotDivideRanks_DisablesHostRma) {
+  RmaStrideComm c(/*nRanks=*/6);
+  c.lsaTeamSize = 4;  // a multiple of the base stride 2, but 6 % 4 != 0
+  ASSERT_EQ(ncclSuccess, c.Run(/*rmaPlugin=*/true, /*crossNic=*/false)) << c.log();
+  EXPECT_FALSE(c.comm()->globalRmaProxySupport);
+  EXPECT_TRUE(c.logHas("disabling host RMA")) << c.log();
+}
+
+TEST_F(InitMicrotest, RmaStrides_ExplicitStrideThatDoesNotFit_FailsInit) {
+  struct { int64_t env; int ranksPerHost; const char* why; } const cases[] = {
+      {3, 2, "8 ranks % 3 != 0"},
+      {2, 4, "2 % base stride 4 != 0"},
+      {0, 2, "zero"},
+      {-2, 2, "negative"},
+  };
+  for (const auto& tc : cases) {
+    RmaStrideComm c;
+    c.comm()->contiguousRanksPerHost = tc.ranksPerHost;
+    c.envStride = tc.env;
+    for (int i = 0; i < 8; i++) c.peer(i).rmaRankStride = static_cast<int>(tc.env);
+    EXPECT_EQ(ncclInvalidArgument, c.Run(/*rmaPlugin=*/true, /*crossNic=*/false)) << tc.why;
+    EXPECT_TRUE(c.logHas("Invalid RMA user context stride")) << tc.why << "\n" << c.log();
+    EXPECT_FALSE(c.logHas("disabling host RMA")) << "an explicit stride must not fall back: " << tc.why;
+  }
+}
+
+TEST_F(InitMicrotest, RmaStrides_ExplicitStrideThatFits_OverridesDefault) {
+  RmaStrideComm c;
+  c.lsaTeamSize = 1;  // a default that would not fit; the explicit stride must win over it
+  c.envStride = 4;
+  for (int i = 0; i < 8; i++) c.peer(i).rmaRankStride = 4;
+  ASSERT_EQ(ncclSuccess, c.Run(/*rmaPlugin=*/true, /*crossNic=*/false)) << c.log();
+  EXPECT_EQ(2, c.comm()->rmaBaseStride);
+  EXPECT_EQ(4, c.comm()->rmaUserCtxStride);
+  EXPECT_TRUE(c.comm()->globalRmaProxySupport);
+}
+
+TEST_F(InitMicrotest, RmaStrides_RankStrideDiffersAcrossRanks_FailsInit) {
+  RmaStrideComm c;
+  c.envStride = 4;
+  for (int i = 0; i < 8; i++) c.peer(i).rmaRankStride = 4;
+  c.peer(2).rmaRankStride = 2;  // one rank was launched with a different NCCL_RMA_RANK_STRIDE
+  EXPECT_EQ(ncclInvalidArgument, c.Run(/*rmaPlugin=*/true, /*crossNic=*/false));
+  EXPECT_TRUE(c.logHas("RMA_RANK_STRIDE mismatch: rank 5 has 4, rank 2 has 2")) << c.log();
+}
+
+TEST_F(InitMicrotest, RmaStrides_NoUserRmaContexts_SkipsStrideValidation) {
+  RmaStrideComm c;
+  c.comm()->config.numRmaCtx = 0;
+  c.envStride = 3;  // would fail init with a user context
+  c.peer(2).rmaRankStride = 2;  // and so would this mismatch
+  ASSERT_EQ(ncclSuccess, c.Run(/*rmaPlugin=*/true, /*crossNic=*/false)) << c.log();
+  EXPECT_EQ(3, c.comm()->rmaUserCtxStride);
+  EXPECT_TRUE(c.comm()->globalRmaProxySupport) << "internal contexts use the rail at stride 1";
 }
 
 namespace {
@@ -5639,6 +5795,38 @@ TEST_F(InitMicrotestIsolated, NcclInit_NumaBalancingOffAndIommuPassthrough_Warns
         ASSERT_FALSE(LogHas(log, Dtor_kIommuWarning)) << "actual log:\n" << log;
         // Anchors the iommu leg: the probe sits inside the non-cray block, the INFO above does not.
         ASSERT_EQ(1, iommu.calls);
+      });
+}
+
+// Every process raises its own limit, once.
+TEST_F(InitMicrotestIsolated, NcclInit_RaisesTheFilesLimitOncePerProcess) {
+  RUN_ISOLATED_TEST(
+      "Init_NcclInit_FilesLimitOnce",
+      []() {
+        ScopedHook sysText(g_microTopoGetStrFromSys,
+                           [](const char*, const char* file, char* out, int maxLen) {
+                             return SysFileText(file, "0", out, maxLen);
+                           });
+        ASSERT_EQ(ncclSuccess, ncclInit());
+        ASSERT_EQ(1, g_ncclOsSetFilesLimitCalls.load());
+        ASSERT_EQ(ncclSuccess, ncclInit());
+        ASSERT_EQ(1, g_ncclOsSetFilesLimitCalls.load());
+      });
+}
+
+// A refused setrlimit does not fail ncclInit(), and init goes on: the error returned is the later step's.
+TEST_F(InitMicrotestIsolated, NcclInit_FilesLimitRefused_InitGoesOn) {
+  RUN_ISOLATED_TEST(
+      "Init_NcclInit_FilesLimitRefused",
+      []() {
+        ScopedHook sysText(g_microTopoGetStrFromSys,
+                           [](const char*, const char* file, char* out, int maxLen) {
+                             return SysFileText(file, "0", out, maxLen);
+                           });
+        g_ncclOsSetFilesLimitResult = ncclInternalError;
+        g_bootstrapNetInitFail = true;
+        ASSERT_EQ(ncclSystemError, ncclInit());
+        ASSERT_EQ(1, g_ncclOsSetFilesLimitCalls.load());
       });
 }
 

@@ -33,7 +33,8 @@ void expect_wmma_exact_simd(Call call) {
   constexpr uint32_t fraction = Bf16 ? 0x7f : 0x3ff;
   constexpr uint32_t one = Bf16 ? 0x3f80 : 0x3c00;
   constexpr int dest_regs = !Rdna3 && Packed ? 128 / Lanes : 256 / Lanes;
-  for (int sample = 0; sample < 256; ++sample) {
+  for (int trial = 0; trial < 258; ++trial) {
+    const int sample = trial % 256;
     Registers<32, Lanes> input;
     int kind = (sample / 8) % 8;
     for (int reg = 0; reg < 32; ++reg) {
@@ -103,6 +104,13 @@ void expect_wmma_exact_simd(Call call) {
       input.v[8][sample % 16] = infinity | (infinity << 16);
       input.v[9][(sample + 3) % 16] = (infinity + 1) | ((infinity + fraction) << 16);
       input.v[16][(sample + 5) % 16] = Packed ? infinity : 0x7f800001U;
+    }
+    if (trial >= 256) {
+      // Keep B finite so an exceptional A reaches only its own row. Cover
+      // either half at the edges of the tile, with and without infinity.
+      const uint32_t high = trial == 256 ? infinity + 1 : infinity;
+      input.v[0][0] = (infinity + fraction) | (one << 16);
+      input.v[0][15] = one | (high << 16);
     }
     // gfx11 requires replicated source fragments; enforce that layout before comparing backends.
     if constexpr (Rdna3) {

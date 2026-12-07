@@ -2145,13 +2145,23 @@ rdc_status_t rdc_instance_profile_get(rdc_handle_t p_rdc_handle, uint32_t entity
 /**
  * @brief Get the number of partitions for the specified GPU index.
  *
+ * @details In a partition mode such as DPX or CPX, rdc_device_get_all() lists
+ * each partition of a GPU as a GPU of its own, and the count of such a GPU index
+ * is 1. A partitioned GPU that is listed once counts its partitions. For a
+ * partition instance index (::RDC_DEVICE_ROLE_PARTITION_INSTANCE), whose
+ * device_index numbers the physical GPUs (sockets) rather than the listed ones,
+ * the count is the number of partitions of that physical GPU.
+ * ::RDC_FI_GPU_PARTITION_COUNT reports the partition count of the physical GPU
+ * of any GPU index.
+ *
  * @param[in] p_rdc_handle The RDC handler.
- * @param[in] index The GPU index to query.
+ * @param[in] index The GPU index or partition instance index to query.
  * @param[out] num_partition Pointer to a variable to receive the number of partitions.
  *
  * @retval ::RDC_ST_OK on success.
  * @retval ::RDC_ST_NOT_FOUND for a GPU that AMD SMI cannot identify, unless
- * it can identify another partition of the same GPU (see rdc_device_get_all()).
+ * it can identify another partition of the same GPU (see rdc_device_get_all()),
+ * and for a partition instance index of a physical GPU that does not exist.
  */
 rdc_status_t rdc_get_num_partition(rdc_handle_t p_rdc_handle, uint32_t index,
                                    uint16_t* num_partition);

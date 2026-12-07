@@ -661,7 +661,16 @@ numerical captures are separate from the later FP-status probes. The earlier
 Compatibility resolves to mode 2
 (`RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT`), mode 2 succeeds across
 scalar, AVX2 (`V3`), and AVX-512 (`V4`); mode 3 returns
-`RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS` (no FP status output). `V_INTERP_P1_F32`
+`RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS` except `_gfx1010` FP32 P1/P2, which
+accept mode 3 and preserve status. The retained no-status hardware probe covers
+Wave32 (64 MODE settings, seven inputs, three status seeds). The Dec 3
+`rdna-full-silicon-audit-1203` probe5A adds normal-input product underflow,
+add-only overflow, addend signaling NaN/denormal and Inf cancellation, with
+arithmetic positive controls. Probe6C independently covers Wave64 partial EXEC
+at lane 1 and lane 33, MODE `0x2f0`, initial status zero: P1/P2 leave status zero
+while MUL raises INVALID for lane 33. This does not extend the Wave32 seeded
+sweep to every Wave64 configuration. These probes record status; value checks
+use the separate numerical witnesses or exact arithmetic expectations. `V_INTERP_P1_F32`
 and `V_INTERP_P2_F32` use fused FMA honoring guest `MODE.FP_DENORM` on RDNA2
 (`_gfx1030`) and unfused multiply-round-add with unconditional input/product/sum
 denormal flushing (honoring `MODE.FP_ROUND` and `MODE.IEEE`) on RDNA1

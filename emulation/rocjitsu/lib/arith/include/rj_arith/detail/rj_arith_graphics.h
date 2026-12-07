@@ -97,7 +97,9 @@ int rj_arith_image_bvh_intersect_ray_w64(uint64_t flags, uint64_t exec_mask,
 // gfx1030), fused P1_F32/P2_F32 (_gfx1030), and unfused flush-always
 // P1_F32/P2_F32 (_gfx1010) are qualified against hardware captures:
 // Compatibility resolves to mode 2 (bit-exact without FP status) and mode 3
-// returns RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS. On _gfx1010, exact modes
+// is supported for _gfx1010 FP32 P1/P2 with unchanged status (Wave32 hardware
+// sweeps and Wave64 partial-EXEC witnesses). Other qualified entries
+// return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS. On _gfx1010, exact modes
 // perform separately rounded A*B then +C while unconditionally flushing
 // subnormal inputs, products, and sums regardless of guest FP denormal flags.
 // Product tininess is judged after 24-bit rounding with an unbounded exponent,

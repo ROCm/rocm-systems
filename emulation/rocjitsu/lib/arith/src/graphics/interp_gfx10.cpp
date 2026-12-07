@@ -75,7 +75,8 @@ inline uint32_t unfused_mad_f32_gfx1010(uint32_t a, uint32_t b, uint32_t c, unsi
 }
 
 // Evaluate a staged wave, preserving inactive lanes and arbitrary operand overlap.
-// Qualified entry points resolve Compatibility to mode 2 and reject mode 3;
+// Qualified entry points resolve Compatibility to mode 2. Only gfx1010 FP32
+// P1/P2 accept mode 3 with unchanged status; other qualified entries reject it.
 // unqualified entries remain loose-only until target captures are wired.
 template <Stage Op, int Lanes, bool Qualified, bool Unfused = false>
 int interpolate(uint64_t flags, ExecMask<Lanes> exec_mask, uint64_t mode, uint32_t *const *d,
@@ -108,7 +109,8 @@ int interpolate(uint64_t flags, ExecMask<Lanes> exec_mask, uint64_t mode, uint32
   if ((flags & RJ_ARITH_FP_INPUT_DENORMALS_F16_MASK) == RJ_ARITH_FP_INPUT_DENORMALS_F16_MASK) {
     return RJ_ARITH_ERROR_INVALID_FLAGS;
   }
-  if constexpr (Qualified) {
+  // gfx1010 FP32 P1/P2 preserve TRAPSTS in the retained Wave32 captures.
+  if constexpr (Qualified && !Unfused) {
     if (reports_fp_status(flags)) {
       return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
     }

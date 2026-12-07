@@ -209,7 +209,8 @@ TEST(Gfx10Interpolation, Arithmetic) {
           std::fill_n(output, 32, 0xdeadbeef);
           int expected = RJ_ARITH_SUCCESS;
           if (qualified[op]) {
-            if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+            if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS && op != 6 &&
+                op != 7) {
               expected = RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
             }
           } else if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS ||
@@ -833,7 +834,8 @@ TEST(Gfx10Interpolation, Rdna1UnfusedF32HardwareCaptures) {
       {false, kFlushIeee, RJ_ARITH_ALU_NEG_B, 0x00800001u, 0xff7fffffu, 0x3ccd0c7du, 0x4080cd0cu},
   }};
 
-  for (uint64_t semantics : test::hardware_semantics()) {
+  for (uint64_t semantics : {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                             RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
     for (uint64_t cpu : test::supported_cpu_levels()) {
       for (const auto &tc : cases) {
         alignas(64) uint32_t a[64], b[64], c[64], d[64];
@@ -869,12 +871,6 @@ TEST(Gfx10Interpolation, Rdna1UnfusedF32HardwareCaptures) {
             EXPECT_EQ(d[lane], tc.expected) << "w32 lane=" << lane << " cpu=" << cpu;
           }
         }
-        // Mode 3 must be rejected without touching D.
-        std::fill_n(d, 64, 0x13579bdfu);
-        EXPECT_EQ(call64(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | tc.fp_flags,
-                         mask64, tc.mode, &dp, &ap, &bp, &cp),
-                  RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
-        EXPECT_EQ(d[0], 0x13579bdfu);
       }
     }
   }

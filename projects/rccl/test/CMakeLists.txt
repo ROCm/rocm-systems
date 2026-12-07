@@ -303,6 +303,7 @@ if(BUILD_TESTS)
     GroupCallTests.cpp
     LaunchCompletionEventTests.cpp
     NonBlockingTests.cpp
+    NonuniformHostLayoutTests.cpp
     RasClientHelpersTests.cpp
     RasDiagnosticsTests.cpp
     RasJsonTests.cpp
@@ -316,6 +317,7 @@ if(BUILD_TESTS)
     TeamTopologyTests.cpp
     UniqueIdHexTests.cpp
     P2pChannelScalingTests.cpp
+    P2pMaxCtasTests.cpp
     PipeUtilsTests.cpp
     VersionGateTests.cpp
     HipProbeTests.cpp

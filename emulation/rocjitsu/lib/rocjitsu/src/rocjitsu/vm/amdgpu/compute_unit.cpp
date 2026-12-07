@@ -2890,8 +2890,23 @@ void ComputeUnitCore::update_wf_states() {
     assert((!wfs_[slot] || wfs_[slot]->is_halted()) &&
            "excluded wavefront slot must be halted or empty");
   }
+  assert(waiting_wfs_ == std::ranges::count_if(wfs_, [](const auto &wf) {
+           return wf && !wf->is_halted() && wf->state() != WfState::RUNNING;
+         }));
 #endif
 
+  // RDNA3.5 must check FATAL_HALT even on running waves. GWS progress
+  // depends on peers and must be polled independently of local waiters.
+  if (waiting_wfs_ != 0 || arch() == rocjitsu::IsaFamily::Rdna3_5) {
+    update_waiting_wfs();
+  }
+  if (gws_device_->any_parked()) {
+    poll_gws_waits();
+  }
+  gws_step_progress_processes_.clear();
+}
+
+void ComputeUnitCore::update_waiting_wfs() {
   for (uint32_t slot = 0; slot < active_slot_limit_; ++slot) {
     auto &wf = wfs_[slot];
     if (!wf) {
@@ -2922,6 +2937,10 @@ void ComputeUnitCore::update_wf_states() {
     }
   }
 
+  // The first pass can retire the last waiter. No barrier can be pending then.
+  if (waiting_wfs_ == 0) {
+    return;
+  }
   for (uint32_t slot = 0; slot < active_slot_limit_; ++slot) {
     auto &wf = wfs_[slot];
     if (!wf) {
@@ -2972,14 +2991,9 @@ void ComputeUnitCore::update_wf_states() {
       }
     }
   }
+}
 
-  // Ordinary kernels have no GWS waiters. Avoid an extra wavefront scan on
-  // every step until a synchronization operation actually parks a wave.
-  if (!gws_device_->any_parked()) {
-    gws_step_progress_processes_.clear();
-    return;
-  }
-
+void ComputeUnitCore::poll_gws_waits() {
   // Poll real releases before charging the wait budget. Neither quiescence nor
   // insufficient residency is permission to release a synchronization operation.
   gws_device_->poll_waits(*this);
@@ -3005,7 +3019,6 @@ void ComputeUnitCore::update_wf_states() {
       fail_gws_wait(*wave, "GWS inactivity limit exceeded");
     }
   }
-  gws_step_progress_processes_.clear();
   if (has_waiter && !has_other_wave) {
     // Return even for unlimited quanta, without shortening a co-resident producer's
     // quantum. The drivers poll a stalled CU at the normal quantum cadence.
@@ -3106,7 +3119,7 @@ void ComputeUnitCore::issue_async_instruction(Wavefront *active, MmaAdmissionCac
       active->vgpr_msb_mode() != 0 || active->gpr_idx_en() || debug_active() ||
       active->debug_single_step() || active->in_trap_handler() ||
       !plugin_group_->supports_async_instructions()) {
-    issue_instruction_impl<true>(active);
+    issue_instruction_impl<true>(active, instruction_vm_snapshot_);
     return;
   }
   AsyncInstructionWindowStorage storage;
@@ -3114,7 +3127,8 @@ void ComputeUnitCore::issue_async_instruction(Wavefront *active, MmaAdmissionCac
   storage.has_accvgprs = has_accvgprs;
   unsigned issued = 0;
   do {
-    issue_instruction_impl<true>(active, storage.window ? &*storage.window : nullptr, &storage);
+    issue_instruction_impl<true>(active, instruction_vm_snapshot_,
+                                 storage.window ? &*storage.window : nullptr, &storage);
     if (!storage.window) {
       if (active->is_halted()) {
         async_execution::stats.flush();
@@ -3134,10 +3148,10 @@ constinit thread_local ComputeUnitCore::InstructionVmSnapshot
     *ComputeUnitCore::instruction_vm_snapshot_ = nullptr;
 
 template <bool EnableAsync>
-[[gnu::always_inline]] inline ComputeUnitCore::IssueOutcome
-ComputeUnitCore::issue_instruction_impl(Wavefront *active, MaybeAsyncWindow<EnableAsync> window,
-                                        MaybeAsyncWindowStorage<EnableAsync> storage) {
-  uint32_t vmid = active->process_id();
+[[gnu::always_inline]] inline ComputeUnitCore::IssueOutcome ComputeUnitCore::issue_instruction_impl(
+    Wavefront *const active, InstructionVmSnapshot *&snapshot_slot,
+    MaybeAsyncWindow<EnableAsync> window, MaybeAsyncWindowStorage<EnableAsync> storage) {
+  const uint32_t vmid = active->process_id();
   const auto drain_async_window = [&]() {
     if constexpr (EnableAsync) {
       if (window) {
@@ -3183,11 +3197,14 @@ ComputeUnitCore::issue_instruction_impl(Wavefront *active, MaybeAsyncWindow<Enab
   std::optional<GpuVmAccess> fresh_vm_access;
   const GpuVmAccess *vm_access = active->vm_access();
   const bool using_retained_vm_access = vm_access != nullptr;
-  InstructionVmSnapshot *snapshot = instruction_vm_snapshot_;
+  InstructionVmSnapshot *snapshot = snapshot_slot;
   // A callback may recursively issue another wave. Keep its fetch from
   // replacing the snapshot borrowed by this instruction's later debug probes.
-  ScopedInstructionVmSnapshot nested_scope(nullptr);
-  if (active->address_space() || vmid != 0) {
+  ScopedInstructionVmSnapshot nested_scope(snapshot_slot, nullptr);
+  // Retained waves with a VM can fetch directly. The cache still checks
+  // admission on each fetch, including revocation of the retained snapshot.
+  const bool retained_fetch = using_retained_vm_access && gpu_vm_ != nullptr;
+  if (!retained_fetch && (vmid != 0 || active->address_space())) [[unlikely]] {
     if (gpu_vm_ == nullptr) {
       drain_async_window();
       util::Logger::vm("CU ", this->name(), ": wf", active->wf_id(), " HALT(MissingGpuVm) pc=0x",
@@ -3196,27 +3213,25 @@ ComputeUnitCore::issue_instruction_impl(Wavefront *active, MaybeAsyncWindow<Enab
                                "translated wave has no GPU VM");
       return IssueOutcome::NotIssued;
     }
-    if (vm_access == nullptr) {
-      const AddressSpaceHandle address_space = active->address_space();
-      if (snapshot && snapshot->compute_unit == this) {
-        auto &cached = *snapshot;
-        if (cached.owner != gpu_vm_ || cached.address_space != address_space ||
-            cached.vmid != vmid || !cached.access || !cached.access->is_current()) {
-          cached.access =
-              address_space ? gpu_vm_->snapshot(address_space) : gpu_vm_->snapshot_vmid(vmid);
-          cached.owner = gpu_vm_;
-          cached.address_space = address_space;
-          cached.vmid = vmid;
-        }
-        if (cached.access) {
-          vm_access = &*cached.access;
-        }
-      } else {
-        fresh_vm_access =
+    const AddressSpaceHandle address_space = active->address_space();
+    if (snapshot && snapshot->compute_unit == this) {
+      auto &cached = *snapshot;
+      if (cached.owner != gpu_vm_ || cached.address_space != address_space || cached.vmid != vmid ||
+          !cached.access || !cached.access->is_current()) {
+        cached.access =
             address_space ? gpu_vm_->snapshot(address_space) : gpu_vm_->snapshot_vmid(vmid);
-        if (fresh_vm_access) {
-          vm_access = &*fresh_vm_access;
-        }
+        cached.owner = gpu_vm_;
+        cached.address_space = address_space;
+        cached.vmid = vmid;
+      }
+      if (cached.access) {
+        vm_access = &*cached.access;
+      }
+    } else {
+      fresh_vm_access =
+          address_space ? gpu_vm_->snapshot(address_space) : gpu_vm_->snapshot_vmid(vmid);
+      if (fresh_vm_access) {
+        vm_access = &*fresh_vm_access;
       }
     }
     if (!vm_access) {
@@ -3228,7 +3243,7 @@ ComputeUnitCore::issue_instruction_impl(Wavefront *active, MaybeAsyncWindow<Enab
                                "address space retired before fetch");
       return IssueOutcome::NotIssued;
     }
-    if (!using_retained_vm_access && !active->same_execution_root(*vm_access)) {
+    if (!active->same_execution_root(*vm_access)) {
       drain_async_window();
       handle_terminal_vm_fault(*active, VmAccessOutcome::Revoked, active->pc,
                                "address space root replaced before fetch");
@@ -3263,7 +3278,12 @@ ComputeUnitCore::issue_instruction_impl(Wavefront *active, MaybeAsyncWindow<Enab
     }
     return VmAccessOutcome::Complete;
   };
-  VmAccessOutcome fetch_outcome = fetch(fetch_pc, words.data(), kFirstFetchBytes);
+  // Keep the normal translated window's length visible at the cache hit.
+  // The general fetch also handles debugger reads and single-word probes.
+  VmAccessOutcome fetch_outcome =
+      vm_access && !debugger_active
+          ? inst_cache_.fetch(*vm_access, fetch_pc, reinterpret_cast<uint8_t *>(words.data()))
+          : fetch(fetch_pc, words.data(), kFirstFetchBytes);
   if (active->prefetch_lines_ && !debugger_active && fetch_outcome == VmAccessOutcome::Complete) {
     constexpr uint64_t line = InstructionCache::kLineSize;
     const uint64_t current = fetch_pc & ~(line - 1);
@@ -3291,7 +3311,7 @@ ComputeUnitCore::issue_instruction_impl(Wavefront *active, MaybeAsyncWindow<Enab
     fetch_outcome = fetch(fetch_pc + kFirstFetchBytes, &words.back(), sizeof(words.back()));
   }
 
-  if (fetch_outcome != VmAccessOutcome::Complete) {
+  if (fetch_outcome != VmAccessOutcome::Complete) [[unlikely]] {
     drain_async_window();
     if (fetch_outcome == VmAccessOutcome::Revoked) {
       // Invalidation deliberately revokes pinned snapshots. Drop this wave's
@@ -3321,7 +3341,7 @@ ComputeUnitCore::issue_instruction_impl(Wavefront *active, MaybeAsyncWindow<Enab
   const bool reuse_decoded = !debugger_active;
   DecodeResult decoded = decoded_inst_cache_.decode(*decoder_, active->pc, vmid, words,
                                                     decode_error_.emitter(), reuse_decoded);
-  if (decoded.failed()) {
+  if (decoded.failed()) [[unlikely]] {
     ++active->trace_inst_count_;
     drain_async_window();
     // Preserve debugger-first handling of illegal instructions. PM4 failures
@@ -3344,7 +3364,7 @@ ComputeUnitCore::issue_instruction_impl(Wavefront *active, MaybeAsyncWindow<Enab
     handle_instruction_failure(*active, failure, exception_claimed);
     return IssueOutcome::NotIssued;
   }
-  Instruction *inst = decoded.value().get();
+  Instruction *const inst = decoded.value().get();
   const uint64_t instruction_pc = active->pc;
   const auto finish_issue = [&](IssueOutcome outcome) {
     if (reuse_decoded) {
@@ -3352,8 +3372,11 @@ ComputeUnitCore::issue_instruction_impl(Wavefront *active, MaybeAsyncWindow<Enab
     }
     return outcome;
   };
-  const std::string_view instruction_mnemonic = inst->mnemonic();
-  const auto fail_current_instruction = [&]() {
+  // Only pipeline transfers can consume the decoded object before the failure
+  // check. Save its mnemonic at those transfers and read it lazily otherwise.
+  const auto fail_current_instruction = [&](std::string_view transferred_mnemonic = {}) {
+    const auto instruction_mnemonic =
+        decoded.succeeded() ? decoded.value()->mnemonic() : transferred_mnemonic;
     // A completion observer can reject the tensor's first attempt before the
     // outcome branch below. Other callers may have transferred the instruction
     // to a pipeline already, so inspect only the still-owned decoded object.
@@ -3384,11 +3407,15 @@ ComputeUnitCore::issue_instruction_impl(Wavefront *active, MaybeAsyncWindow<Enab
 
   const bool gfx10 =
       config_.arch == rocjitsu::IsaFamily::Rdna1 || config_.arch == rocjitsu::IsaFamily::Rdna2;
+  // Generated decodes carry the operation. A synthetic decoder can still
+  // identify the code-end marker by name.
+  const auto operation = inst->amdgpu_operation();
   const bool code_end =
+      (operation == Operation::S_CODE_END ||
+       (operation == Operation::Unknown && inst->mnemonic() == "s_code_end")) &&
       (gfx10 || config_.arch == rocjitsu::IsaFamily::Rdna3 ||
        config_.arch == rocjitsu::IsaFamily::Rdna3_5 || config_.arch == rocjitsu::IsaFamily::Rdna4 ||
-       config_.arch == rocjitsu::IsaFamily::Cdna5) &&
-      inst->mnemonic() == "s_code_end";
+       config_.arch == rocjitsu::IsaFamily::Cdna5);
   const bool software_trap = inst->flags() & SOFTWARE_TRAP;
   const auto trap_config =
       (code_end || software_trap) && !active->in_trap_handler() && trap_handler_resolver_
@@ -3396,7 +3423,7 @@ ComputeUnitCore::issue_instruction_impl(Wavefront *active, MaybeAsyncWindow<Enab
           : std::nullopt;
   const bool enters_trap = trap_config && trap_config->tba != 0;
   const bool ordered_end = gfx10 && inst->mnemonic() == "s_endpgm_ordered_ps_done";
-  if (enters_trap || code_end || ordered_end) {
+  if (enters_trap || code_end || ordered_end) [[unlikely]] {
     // Drain older requests before publishing the trap or ordered pixel completion.
     drain_async_window();
     active->set_wait_all();
@@ -3408,7 +3435,7 @@ ComputeUnitCore::issue_instruction_impl(Wavefront *active, MaybeAsyncWindow<Enab
 
   int inst_size_signed = inst->size();
   assert(inst_size_signed > 0 && "instruction size must be positive");
-  auto inst_size = static_cast<uint64_t>(inst_size_signed);
+  const auto inst_size = static_cast<uint64_t>(inst_size_signed);
   // Skipped vector instructions never issue: no register/plugin effects, wait
   // counter changes, or async matrix submission. Scalar instructions still run.
   if ((active->mode_raw() & Wavefront::VSKIP_BIT) && inst->is_vskip_affected()) {
@@ -3428,8 +3455,8 @@ ComputeUnitCore::issue_instruction_impl(Wavefront *active, MaybeAsyncWindow<Enab
   }
   // A held export has not issued or consumed its source registers. Recheck
   // its decoded target and DONE/EXEC rules after the frontend grants storage.
-  if (has_typed_export_waits(config_.arch) && !active->export_ready() &&
-      inst->is_memory_wait_producer()) {
+  if (inst->is_memory_wait_producer() && has_typed_export_waits(config_.arch) &&
+      !active->export_ready()) {
     RegisterModifiers modifiers;
     inst->amdgpu_register_modifiers(modifiers);
     if (modifiers.shader_export &&
@@ -3470,8 +3497,8 @@ ComputeUnitCore::issue_instruction_impl(Wavefront *active, MaybeAsyncWindow<Enab
       inst->mnemonic() != "s_endpgm") {
     active->note_potential_execution_effect();
   }
-  auto *wait_state =
-      config_.memory_wait_checks_enabled() ? active->memory_wait_scoreboard() : nullptr;
+  const bool wait_checks_enabled = config_.memory_wait_checks_enabled();
+  auto *wait_state = wait_checks_enabled ? active->memory_wait_scoreboard() : nullptr;
   if (wait_state) {
     // GFX10 split waits retire dependencies after the SGPR read, once their true
     // modulo threshold is available. The read itself can have a dependency.
@@ -3484,10 +3511,10 @@ ComputeUnitCore::issue_instruction_impl(Wavefront *active, MaybeAsyncWindow<Enab
     bind_memory_wait(*wait_state, *inst, *active);
   }
   const bool deferred_texel_feedback =
-      config_.memory_wait_checks_enabled() && (inst->flags() & CONDITIONAL_LAST_VGPR_DEF);
+      wait_checks_enabled && (inst->flags() & CONDITIONAL_LAST_VGPR_DEF);
   const bool check_prepared_memory =
       deferred_texel_feedback ||
-      (wait_state && !wait_state->empty() && inst->is_memory_wait_producer() &&
+      (inst->is_memory_wait_producer() && wait_state && !wait_state->empty() &&
        MemoryWaitScoreboard::needs_prepared_payload_lanes(*inst, config_.arch));
   bool wait_checked = false;
 
@@ -3529,6 +3556,7 @@ ComputeUnitCore::issue_instruction_impl(Wavefront *active, MaybeAsyncWindow<Enab
         }
         wait_checked = true;
       }
+      const auto submitted_mnemonic = inst->mnemonic();
       const bool submitted = may_submit && window->submit_mma(decoded.value());
       if (submitted) {
         check_static_isa_diagnostics(*inst, *active);
@@ -3542,7 +3570,7 @@ ComputeUnitCore::issue_instruction_impl(Wavefront *active, MaybeAsyncWindow<Enab
           plugin_group_->onAmdgpuAsyncInstructionIssued(active->pc, *inst, *active);
         }
         if (active->instruction_execution_failed()) [[unlikely]] {
-          fail_current_instruction();
+          fail_current_instruction(submitted_mnemonic);
           return IssueOutcome::Issued;
         }
         active->pc += inst_size;
@@ -3552,17 +3580,23 @@ ComputeUnitCore::issue_instruction_impl(Wavefront *active, MaybeAsyncWindow<Enab
     }
   }
 
+  bool gfx10_sopk_wait = false;
   if (wait_state) {
     if (!wait_checked && !check_prepared_memory) {
-      wait_state->check_instruction(*inst, *active);
+      if (!wait_state->empty()) {
+        wait_state->check_instruction(*inst, *active);
+      }
       if (active->instruction_execution_failed()) [[unlikely]] {
         fail_current_instruction();
         return IssueOutcome::Issued;
       }
     }
     // An explicit wait reads its threshold operands before it can retire producers.
-    if (inst->is_waitcnt() && !WaitCounterPolicy::is_gfx10_sopk_wait(*inst, config_.arch)) {
-      wait_state->before(*inst, config_.arch, active->exec());
+    if (inst->is_waitcnt()) {
+      gfx10_sopk_wait = gfx10 && WaitCounterPolicy::is_gfx10_sopk_wait(*inst, config_.arch);
+      if (!gfx10_sopk_wait) {
+        wait_state->before(*inst, config_.arch, active->exec());
+      }
     }
   }
 
@@ -3573,7 +3607,7 @@ ComputeUnitCore::issue_instruction_impl(Wavefront *active, MaybeAsyncWindow<Enab
   };
   std::optional<ProbeWaitIssue> probe_wait_issue;
   uint64_t deferred_gds_sources = 0;
-  if (inst->is_memory_wait_producer() && config_.memory_wait_checks_enabled()) {
+  if (inst->is_memory_wait_producer() && wait_checks_enabled) {
     if (debugger_active) {
       probe_wait_issue = ProbeWaitIssue{active->ensure_memory_wait_scoreboard().issue_snapshot(),
                                         active->pc, active->dispatch_generation()};
@@ -3614,8 +3648,8 @@ ComputeUnitCore::issue_instruction_impl(Wavefront *active, MaybeAsyncWindow<Enab
     }
   }
 
-  const auto observe_before_execute = [&] {
-    if (observes_before_execute_instruction_) {
+  const auto observe_before_execute = [&]() __attribute__((always_inline)) {
+    if (observes_before_execute_instruction_) [[unlikely]] {
       plugin_group_->onAmdgpuBeforeExecuteInstruction(
           active->pc, *inst, *active,
           std::span(words).first(std::max<size_t>(kFirstFetchWords, inst_size / 4)));
@@ -3631,7 +3665,7 @@ ComputeUnitCore::issue_instruction_impl(Wavefront *active, MaybeAsyncWindow<Enab
   // hardware saves the interrupted PC/status in TTMPs and begins fetching at
   // TBA. The handler advances TTMP0:1 for software traps, sends the KFD
   // interrupt message, restores STATUS, and returns through s_rfe_b64.
-  if (code_end || software_trap) {
+  if (code_end || software_trap) [[unlikely]] {
     if (code_end) {
       active->set_trapsts(active->trapsts() | (1u << 11)); // EXCP_FLAG_PRIV.ILLEGAL_INST
     }
@@ -3702,7 +3736,6 @@ ComputeUnitCore::issue_instruction_impl(Wavefront *active, MaybeAsyncWindow<Enab
   }
 
   if (!gfx10 && (inst->flags() & (INDIRECT_BRANCH | INDIRECT_CALL))) {
-    const Operation operation = inst->amdgpu_operation();
     if (operation == Operation::S_SETPC_B64 || operation == Operation::S_SWAPPC_B64 ||
         operation == Operation::S_SET_PC_I64 || operation == Operation::S_SWAP_PC_I64) {
       const Operand *target_operand = inst->src_operand(0);
@@ -3748,7 +3781,7 @@ ComputeUnitCore::issue_instruction_impl(Wavefront *active, MaybeAsyncWindow<Enab
     return IssueOutcome::Issued;
   }
 
-  if (wait_state && WaitCounterPolicy::is_gfx10_sopk_wait(*inst, config_.arch)) {
+  if (gfx10_sopk_wait) {
     wait_state->wait(active->wait_target().gfx10_wait_fields());
   }
 
@@ -3780,7 +3813,7 @@ ComputeUnitCore::issue_instruction_impl(Wavefront *active, MaybeAsyncWindow<Enab
     }
   }
 
-  if (observes_after_execute_instruction_) {
+  if (observes_after_execute_instruction_) [[unlikely]] {
     plugin_group_->onAmdgpuAfterExecuteInstruction(active->pc, *inst, *active);
   }
   if (active->instruction_execution_failed()) [[unlikely]] {
@@ -3830,6 +3863,14 @@ ComputeUnitCore::issue_instruction_impl(Wavefront *active, MaybeAsyncWindow<Enab
     return IssueOutcome::Issued;
   }
 
+  // Ordinary non-memory instructions have no memory probe or fault to
+  // process. Keep trap returns and new ALU causes on the delivery path.
+  if (!inst->is_memory_op() && !was_in_trap_handler &&
+      !(active->pending_alu_causes() & kAluExceptionTrapstsMask)) [[likely]] {
+    active->pc += inst_size;
+    return finish_issue(IssueOutcome::Issued);
+  }
+
   // Capture debugger probe info before the pipeline consumes the instruction.
   // The checks run after the PC advances (below) so that a wave stopped on a
   // watchpoint or memory fault resumes past the access instead of re-executing
@@ -3845,7 +3886,7 @@ ComputeUnitCore::issue_instruction_impl(Wavefront *active, MaybeAsyncWindow<Enab
   std::vector<DebugMemoryRange> debug_ranges;
   bool dbg_is_write = false;
   bool dbg_is_atomic = false;
-  if (debug_probe) {
+  if (debug_probe) [[unlikely]] {
     const uint64_t shared_base =
         active->use_wave_apertures() ? active->shared_aperture_base() : shared_aperture_base_;
     const uint64_t shared_limit =
@@ -4009,7 +4050,7 @@ ComputeUnitCore::issue_instruction_impl(Wavefront *active, MaybeAsyncWindow<Enab
   // normally. A declining handler may itself have changed the PC.
   const uint64_t issue_pc = active->pc;
   bool fault_claimed = false;
-  if (debug_memory_fault && !active->debug_halted()) {
+  if (debug_memory_fault && !active->debug_halted()) [[unlikely]] {
     active->pc += inst_size;
     // first_fault is already known to fault, so it is reported without a second
     // range walk; only the lanes after it still have to be tested.
@@ -4059,10 +4100,11 @@ ComputeUnitCore::issue_instruction_impl(Wavefront *active, MaybeAsyncWindow<Enab
         }
         d->issue_pc = active->pc;
       }
+      const auto routed_mnemonic = inst->mnemonic();
       const VmAccessOutcome memory_outcome =
           route_prepared_memory_inst(decoded.value(), *active, deferred_gds_sources);
       if (active->instruction_execution_failed()) [[unlikely]] {
-        fail_current_instruction();
+        fail_current_instruction(routed_mnemonic);
         return IssueOutcome::Issued;
       }
       if (memory_outcome != VmAccessOutcome::Complete) {
@@ -4125,7 +4167,7 @@ ComputeUnitCore::issue_instruction_impl(Wavefront *active, MaybeAsyncWindow<Enab
   // serialized wave resumes at the next instruction). A memory fault is more
   // severe than a watchpoint and wins if both would fire on the same
   // instruction, which it does by returning above before reaching here.
-  if (debug_probe && !active->debug_halted() && watchpoint_handler_) {
+  if (debug_probe && !active->debug_halted() && watchpoint_handler_) [[unlikely]] {
     for (const auto range : debug_ranges) {
       if (watchpoint_handler_(*active, range.address, range.bytes, dbg_is_write, dbg_is_atomic)) {
         break;
@@ -4137,8 +4179,9 @@ ComputeUnitCore::issue_instruction_impl(Wavefront *active, MaybeAsyncWindow<Enab
 
 // Keep ordinary issue and step as concrete entry points. Async execution
 // uses a separate entry selected when constructing the CU.
-ComputeUnitCore::IssueOutcome ComputeUnitCore::issue_instruction(Wavefront *active) {
-  return issue_instruction_impl<false>(active);
+ComputeUnitCore::IssueOutcome
+ComputeUnitCore::issue_instruction(Wavefront *active, InstructionVmSnapshot *&snapshot_slot) {
+  return issue_instruction_impl<false>(active, snapshot_slot);
 }
 
 void ComputeUnitCore::set_statistics(const stats::ScopeHandle &scope) {
@@ -4169,12 +4212,15 @@ ComputeUnitCore::step_impl(MmaAdmissionCache *admission, uint32_t async_wave_siz
   update_wf_states();
   statistics_.step();
 
+  // Resolve the calling thread's slot once for all waves in this step.
+  // Each issue still hides and restores its value around callbacks.
+  auto &snapshot_slot = instruction_vm_snapshot_;
   for (uint32_t slot = 0; slot < active_slot_limit_; ++slot) {
-    auto &wf = wfs_[slot];
+    auto *wf = wfs_[slot].get();
     if (!wf) {
       continue;
     }
-    if (statistics_.observes_waves() && !wf->is_halted()) {
+    if (statistics_.observes_waves() && !wf->is_halted()) [[unlikely]] {
       statistics_.active_wave();
       using Reason = ComputeStatistics::BlockedReason;
       if (wf->debug_stopped())
@@ -4250,11 +4296,11 @@ ComputeUnitCore::step_impl(MmaAdmissionCache *admission, uint32_t async_wave_siz
       if (single_step) {
         // A single-step wave must report the result of this attempt, including
         // clause admission stalls where the wave remains runnable at the same PC.
-        retired = issue_instruction(wf.get()) == IssueOutcome::Issued;
+        retired = issue_instruction(wf, snapshot_slot) == IssueOutcome::Issued;
       } else if constexpr (EnableAsync) {
-        issue_async_instruction(wf.get(), admission, async_wave_size, has_accvgprs);
+        issue_async_instruction(wf, admission, async_wave_size, has_accvgprs);
       } else {
-        retired = issue_instruction(wf.get()) == IssueOutcome::Issued;
+        retired = issue_instruction(wf, snapshot_slot) == IssueOutcome::Issued;
       }
       if constexpr (EnableAsync) {
         if (admission && wf->is_halted()) {

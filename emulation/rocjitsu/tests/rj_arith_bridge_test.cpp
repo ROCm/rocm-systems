@@ -1275,6 +1275,33 @@ TEST(ArithBridgeTest, UnobservedVectorWritesPreserveAliasesMasksAndRejectedOutpu
   }
 }
 
+TEST(ArithBridgeTest, UnobservedVop3ReadsFollowCurrentIndexAndAllocation) {
+  BridgeFixture fixture(rocjitsu::IsaFamily::Cdna4, 64, {}, 16);
+  ASSERT_FALSE(::testing::Test::HasFatalFailure());
+  fixture.cu->set_plugin_group(nullptr);
+  fixture.recorder = nullptr;
+  auto &wave = *fixture.wave;
+  auto &cu = *fixture.cu;
+  wave.set_exec(1ULL << 63);
+  cu.write_sgpr(wave.sgpr_alloc().base + 5, 7);
+  for (unsigned reg : {0u, 2u, 3u, 17u}) {
+    cu.write_vgpr(fixture.base() + reg, 63, 10 + reg);
+  }
+  const auto words = cdna4::build_vop3(cdna4::kVMulLoU32Vop3, {.vdst = 1, .src0 = 258, .src1 = 5});
+  auto inst = fixture.decoder->decode_window(words);
+  ASSERT_TRUE(inst.succeeded());
+  for (unsigned index : {0u, 1u, 15u}) {
+    SCOPED_TRACE(index);
+    wave.set_mode_raw(index ? Wavefront::GPR_IDX_EN_BIT : 0u);
+    wave.set_m0((1u << 12) | index); // Index SRC0 only.
+    ASSERT_TRUE(cu.execute_instruction(inst.value().get(), wave).succeeded());
+    // The indexed V17 is physically backed but outside the allocation, so reads V0.
+    const unsigned reg = index == 15 ? 0 : 2 + index;
+    EXPECT_EQ(cu.read_vgpr(fixture.base() + 1, 63), 7u * (10 + reg));
+    EXPECT_EQ(cu.read_vgpr(fixture.base() + 1, 0), 0x3c003c00u);
+  }
+}
+
 // SUBREV routes its minuend (VSRC1), including the carry form, on both ISAs.
 TEST(ArithBridgeTest, DecodedReverseSubtractRoutesSecondSource) {
   for (bool gfx11 : {false, true}) {
@@ -22075,9 +22102,10 @@ TEST(ArithBridgeTest, Gfx10InterpRdna2AndRdna1Qualification) {
                 : rdna1::build_vintrp(rdna1::kVInterpP1F32Vintrp, {.vsrc = 1, .vdst = 4});
       auto p1_inst = f.decoder->decode_window(p1_w);
       ASSERT_TRUE(p1_inst.succeeded());
-      EXPECT_EQ(f.cu->execute_instruction(p1_inst.value().get(), *f.wave).succeeded(), !mode3)
+      EXPECT_EQ(f.cu->execute_instruction(p1_inst.value().get(), *f.wave).succeeded(),
+                (!mode3 || !rdna2))
           << "rdna2=" << rdna2 << " mode2=" << mode2 << " mode3=" << mode3;
-      if (!mode3) {
+      if (!mode3 || !rdna2) {
         EXPECT_EQ(f.cu->read_vgpr(f.base() + 4, 0), rdna2 ? 0x4080cd0du : 0x4080cd0cu);
       }
 
@@ -22086,9 +22114,10 @@ TEST(ArithBridgeTest, Gfx10InterpRdna2AndRdna1Qualification) {
                 : rdna1::build_vintrp(rdna1::kVInterpP2F32Vintrp, {.vsrc = 2, .vdst = 3});
       auto p2_inst = f.decoder->decode_window(p2_w);
       ASSERT_TRUE(p2_inst.succeeded());
-      EXPECT_EQ(f.cu->execute_instruction(p2_inst.value().get(), *f.wave).succeeded(), !mode3)
+      EXPECT_EQ(f.cu->execute_instruction(p2_inst.value().get(), *f.wave).succeeded(),
+                (!mode3 || !rdna2))
           << "rdna2=" << rdna2 << " mode2=" << mode2 << " mode3=" << mode3;
-      if (!mode3) {
+      if (!mode3 || !rdna2) {
         EXPECT_EQ(f.cu->read_vgpr(f.base() + 3, 0), rdna2 ? 0x3e363fb8u : 0x3e363fb9u);
       }
 
@@ -22146,6 +22175,104 @@ TEST(ArithBridgeTest, Gfx10InterpRdna2AndRdna1Qualification) {
       EXPECT_EQ(f.cu->execute_instruction(p2f16_inst.value().get(), *f.wave).succeeded(), !mode3);
       if (!mode3) {
         EXPECT_EQ(f.cu->read_vgpr(f.base() + 7, 0), 0xa5a57f46u);
+      }
+    }
+  }
+}
+
+// Retained Wave32 probe: scratch/interp-status-audit-1202, gfx1010, MODE 0x2f0.
+// Both VINTRP and VOP3 P1/P2 preserve seeds 0, all FP bits, and integer DIV0.
+TEST(ArithBridgeTest, Gfx1010InterpMode3PreservesTrapsts) {
+  struct Case {
+    uint32_t coefficient, coordinate, expected;
+    uint32_t addend = 0;
+  };
+  const Case cases[] = {
+      {0x3f800000u, 0x40000000u, 0x40000000u}, // exact
+      {0x7f800000u, 0x00000000u, 0xffc00000u}, // invalid
+      {0x7f800001u, 0x3f800000u, 0x7fc00001u}, // signaling NaN
+      {0x40000000u, 0x7f7fffffu, 0x7f800000u}, // overflow
+      {0x3f000000u, 0x00000001u, 0x00000000u}, // denormal/underflow
+      {0x3fc00000u, 0x3f800001u, 0x3fc00002u}, // inexact
+      {0x3f800000u, 0x00000001u, 0x00000000u}, // input denormal
+      // Dec 3 probe5A isolates these conditions; it captures status, not result bits.
+      {0x3f000000u, 0x00800001u, 0x00000000u},              // normal-input product underflow
+      {0x7f7fffffu, 0x3f800000u, 0x7f800000u, 0x7f7fffffu}, // add-only overflow
+      {0, 0x3f800000u, 0x7fc00001u, 0x7f800001u},           // addend signaling NaN
+      {0, 0x3f800000u, 0, 1},                               // addend denormal
+      {0x7f800000u, 0x3f800000u, 0xffc00000u, 0xff800000u}, // Inf + -Inf
+  };
+  for (bool p2 : {false, true}) {
+    for (bool vop3 : {false, true}) {
+      for (uint32_t seed : {0u, 0x3fu, 0x40u}) {
+        for (const Case &tc : cases) {
+          BridgeFixture f(rocjitsu::IsaFamily::Rdna1, 32,
+                          ArithmeticPolicy{ArithmeticSemantics::BitExactStrictWithFpStatus});
+          ASSERT_FALSE(::testing::Test::HasFatalFailure());
+          f.wave->set_exec(0xffffffffu);
+          f.wave->set_mode_raw(0x2f0u);
+          f.wave->set_trapsts(seed);
+          f.wave->set_m0(0);
+          f.wave->set_lds_base(0);
+          f.wave->set_lds_size(4096);
+          f.wave->lds().write32(0, tc.addend);
+          f.wave->lds().write32(4, tc.coefficient);
+          f.wave->lds().write32(32, tc.coefficient);
+          for (int lane = 0; lane < 32; ++lane) {
+            f.cu->write_vgpr(f.base() + 1, lane, tc.coordinate);
+            f.cu->write_vgpr(f.base() + 2, lane, tc.addend);
+          }
+          const auto vintrp_words = rdna1::build_vintrp(
+              p2 ? rdna1::kVInterpP2F32Vintrp : rdna1::kVInterpP1F32Vintrp, {.vsrc = 1, .vdst = 2});
+          const auto vop3_words =
+              rdna1::build_vop3(p2 ? rdna1::kVInterpP2F32Vop3 : rdna1::kVInterpP1F32Vop3,
+                                {.vdst = 2, .src0 = 0, .src1 = 257, .src2 = 258});
+          auto instruction =
+              vop3 ? f.decoder->decode_window(vop3_words) : f.decoder->decode_window(vintrp_words);
+          ASSERT_TRUE(instruction.succeeded());
+          ASSERT_TRUE(f.cu->execute_instruction(instruction.value().get(), *f.wave).succeeded());
+          EXPECT_EQ(f.wave->trapsts(), seed);
+          for (int lane = 0; lane < 32; ++lane) {
+            EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, lane), tc.expected);
+          }
+        }
+      }
+    }
+  }
+}
+// RX 5700 XT probe6C: Wave64, MODE 0x2f0, status seed zero. Lane 1 is
+// Inf * 1; lane 33 is Inf * 0. The hardware MUL positive control raises INVALID
+// for lane 33; its simulator status policy is outside this interpolation test.
+TEST(ArithBridgeTest, Gfx1010InterpMode3Wave64PartialExecStatus) {
+  for (uint32_t active_lane : {1u, 33u}) {
+    for (bool p2 : {false, true}) {
+      BridgeFixture f(rocjitsu::IsaFamily::Rdna1, 64,
+                      {ArithmeticSemantics::BitExactStrictWithFpStatus});
+      ASSERT_NE(f.wave, nullptr);
+      f.wave->set_exec(UINT64_C(1) << active_lane);
+      f.wave->set_mode_raw(0x2f0u);
+      f.wave->set_trapsts(0);
+      f.wave->set_m0(0);
+      f.wave->set_lds_base(0);
+      f.wave->set_lds_size(4096);
+      f.wave->lds().write32(0, 0);
+      f.wave->lds().write32(4, 0x7f800000u);
+      f.wave->lds().write32(32, 0x7f800000u);
+      for (uint32_t lane = 0; lane < 64; ++lane) {
+        f.cu->write_vgpr(f.base() + 1, lane, lane == 1 ? 0x3f800000u : 0);
+        f.cu->write_vgpr(f.base() + 2, lane, lane == active_lane ? 0 : 0xdeadbeefu);
+      }
+      const auto interp = rdna1::build_vintrp(
+          p2 ? rdna1::kVInterpP2F32Vintrp : rdna1::kVInterpP1F32Vintrp, {.vsrc = 1, .vdst = 2});
+      auto inst = f.decoder->decode_window(interp);
+      ASSERT_TRUE(inst.succeeded());
+      ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded());
+      EXPECT_EQ(f.wave->trapsts(), 0u);
+      for (uint32_t lane = 0; lane < 64; ++lane) {
+        // Probe6 captured status; these arithmetic values also have Wave32 witnesses.
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, lane), lane != active_lane ? 0xdeadbeefu
+                                                       : active_lane == 1  ? 0x7f800000u
+                                                                           : 0xffc00000u);
       }
     }
   }

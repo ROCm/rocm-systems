@@ -3617,6 +3617,52 @@ struct MemoryWaitOrderingTest : ::testing::Test {
   }
 };
 
+TEST_F(MemoryWaitOrderingTest, Rdna4ScalarChecksIncludeWholeTuplesAndSpecialRegisters) {
+  ASSERT_NO_FATAL_FAILURE(setup(IsaFamily::Rdna4));
+  auto decoder = Decoder::create(cu->arch());
+  auto &state = wf->ensure_memory_wait_scoreboard();
+  const auto check = [&](const auto &words, RegisterRef pending, bool hazard) {
+    auto decoded = decoder->decode_window(words);
+    ASSERT_TRUE(decoded.succeeded());
+    SCOPED_TRACE(decoded.value()->mnemonic());
+    SCOPED_TRACE(pending.index);
+    state.clear();
+    bool reported = false;
+    state.bind(0x200, &reported, [](void *p, const auto &) { *static_cast<bool *>(p) = true; });
+    state.add(
+        {state.issue(WaitCounterKind::Km, true), 0x100, ~0ull, pending, WaitCounterKind::Km, 0xf});
+    if (pending.cls == RegClass::VGPR) {
+      state.add({state.issue(WaitCounterKind::Km, true),
+                 0x104,
+                 ~0ull,
+                 {RegClass::SGPR, 7, 1},
+                 WaitCounterKind::Km,
+                 0xf});
+    }
+    state.check_instruction(*decoded.value(), *wf);
+    EXPECT_EQ(reported, hazard);
+  };
+
+  const auto add = rdna4::build_sop2(rdna4::kSAddNcU64, {.ssrc0 = 0, .ssrc1 = 2, .sdst = 8});
+  check(add, {RegClass::SGPR, 3, 1}, true);
+  check(add, {RegClass::SGPR, 9, 1}, true);
+  check(add, {RegClass::SGPR, 4, 1}, false);
+  const auto load = rdna4::build_smem(rdna4::kSLoadB96, {.sbase = 2, .sdata = 8, .soffset = 6});
+  check(load, {RegClass::SGPR, 5, 1}, true);
+  check(load, {RegClass::SGPR, 6, 1}, true);
+  check(load, {RegClass::SGPR, 10, 1}, true);
+  check(load, {RegClass::SGPR, 11, 1}, false);
+  check(rdna4::build_sop2(rdna4::kSCselectB32), {RegClass::SCC, 0, 1}, true);
+  check(rdna4::build_sop1(rdna4::kSMovB32, {.ssrc0 = 107}), {RegClass::VCC, 1, 1}, true);
+  // A scalar miss must still check the vector operands and implicit EXEC read.
+  const auto vadd = rdna4::build_vop2(rdna4::kVAddNcU32Vop2, {.src0 = 1, .vsrc1 = 2, .vdst = 4});
+  check(vadd, {RegClass::SGPR, 1, 1}, true);
+  check(vadd, {RegClass::EXEC, 0, 1}, true);
+  check(vadd, {RegClass::VGPR, 2, 1}, true);
+  check(vadd, {RegClass::VGPR, 4, 1}, true);
+  check(vadd, {RegClass::VGPR, 3, 1}, false);
+}
+
 TEST_F(MemoryWaitOrderingTest, Gfx10FetchesShareVmcntButOrderWritesByType) {
   for (const auto arch : {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2}) {
     SCOPED_TRACE(arch);
