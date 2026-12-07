@@ -2964,6 +2964,7 @@ def rdna_ordinary_arithmetic_body(ctx: ExecuteContext, numeric_api: str, lines: 
         'V_ADD_F16', 'V_SUB_F16', 'V_SUBREV_F16', 'V_MUL_F16', 'V_FMA_F16',
         'V_PK_ADD_F16', 'V_PK_MUL_F16', 'V_PK_FMA_F16', 'V_FRACT_F16', 'V_FRACT_F32',
         'V_MUL_LEGACY_F32', 'V_MUL_DX9_ZERO_F32', *GFX10_LEGACY_FMA,
+        'V_FMAC_F16', 'V_FMAAK_F16', 'V_FMAMK_F16', 'V_PK_FMAC_F16',
     }:
         return body
     if mnemonic in GFX10_LEGACY_FMA:
@@ -2971,6 +2972,8 @@ def rdna_ordinary_arithmetic_body(ctx: ExecuteContext, numeric_api: str, lines: 
         new_api = numeric_api
     else:
         native_name = 'v_mul_dx9_zero_f32' if mnemonic == 'V_MUL_LEGACY_F32' else mnemonic.lower()
+        if mnemonic in ('V_FMAC_F16', 'V_FMAAK_F16', 'V_FMAMK_F16'):
+            native_name = 'v_fma_f16'
         new_api = 'rj_arith_' + native_name + ('_gfx1201' if arch == 'rdna4' else '_gfx11')
     routed = ctx.enc_name in ('ENC_VOP1', 'ENC_VOP2') or arch in ('rdna3', 'rdna3_5', 'rdna4')
     guard = '\n'.join(unqualified_half_guard())

@@ -90,7 +90,8 @@ negative fraction are discarded. A flushed positive subnormal result also
 raises UNDERFLOW. CLAMP mutes all causes. Encoded OMOD and DX10_CLAMP mute
 pre-gfx12 causes; gfx1201 OMOD suppresses only result UNDERFLOW and INEXACT.
 
-The ordinary RDNA FP16 ADD/SUB/SUBREV/MUL/FMA and PK_ADD/PK_MUL/PK_FMA
+The ordinary RDNA FP16 ADD/SUB/SUBREV/MUL/FMA/FMAC/FMAAK/FMAMK and
+PK_ADD/PK_MUL/PK_FMA/PK_FMAC
 entries use the `_gfx11` pre-gfx12 model (gfx1010, gfx1036, gfx1100; gfx115x
 VALU proxy) or the `_gfx1201` model. The evaluated controls include guest
 rounding, denormals, FP16_OVFL, source and destination half selection, packed

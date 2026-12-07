@@ -260,8 +260,7 @@ def test_packed_fma_routes_modes_and_inline_sources(arch):
         )
     )
     for wave in (32, 64):
-        numeric_suffix = '_gfx12' if arch == 'rdna4' else ''
-        assert f'rj_arith_v_pk_fmac_f16_w{wave}{numeric_suffix},' in body
+        assert_routes_symbol(body, f'rj_arith_v_pk_fmac_f16_w{wave}{suffix}')
     assert 'execute_packed_fma16<true>' in body
     assert 'd, a, b, d' in body
     assert 'dot2_src_needs_half_replication(inst_.src0)' in body
@@ -621,9 +620,7 @@ def test_half_fma_explicit_accumulator_literal_order_and_modifiers(arch, name):
     body = gen_float_fma16(
         context(arch, name, ['d'], inputs, is_vop3=name in ('V_FMA_F16', 'V_FMAC_F16'))
     )
-    arch_suffix = '_gfx12' if arch == 'rdna4' else ''
-    if name == 'V_FMA_F16':
-        arch_suffix = '_gfx1201' if arch == 'rdna4' else '_gfx11'
+    arch_suffix = '_gfx1201' if arch == 'rdna4' else '_gfx11'
     api = 'rj_arith_v_fma_f16'
     assert_routes_to(body, api, arch_suffix)
     assert 'd, ' + ', '.join(inputs + ['d'] if accumulate else inputs) in body
@@ -2858,11 +2855,11 @@ def test_older_packed_fma_uses_inherited_policy(arch, accumulate):
             )
         )
         suffix = '_gfx942' if accumulate and cdna else ''
-        qualified = not accumulate and not cdna
+        qualified = not cdna
         if qualified:
             suffix = '_gfx11'
         assert_routes_to(body, f'rj_arith_{name.lower()}', suffix)
-        assert ('UnsupportedOperandValue' in body) == (not qualified)
+        assert ('UnsupportedOperandValue' in body) == (not qualified or (accumulate and enc == 'ENC_VOP2'))
         assert 'pk16_src_needs_narrowing' in body
         assert ('execute_packed_fmac_sdwa' in body) == (
             accumulate and cdna and enc == 'ENC_VOP2'
@@ -2966,7 +2963,7 @@ def test_older_native_half_fma_routes_and_qualification(arch):
             continue
         body = gen_float_fma16(context(arch, name, ['d'], inputs, is_vop3=True))
         assert 'execute_float_ternary16' in body
-        if not arch.startswith('cdna') and name == 'V_FMA_F16':
+        if not arch.startswith('cdna') and name in ('V_FMA_F16', 'V_FMAC_F16'):
             assert_routes_to(body, 'rj_arith_v_fma_f16', '_gfx11')
             assert 'UnsupportedOperandValue' not in body
             continue
@@ -3219,12 +3216,12 @@ def test_gfx1150_half_fma_and_mixed_match_rdna3_qualification():
                 op_sel_hi_2_expr='hi_c',
             )
         )
-        assert_routes_to(body, f'rj_arith_{name.lower()}', '_gfx11' if name == 'V_PK_FMA_F16' else '')
+        assert_routes_to(body, f'rj_arith_{name.lower()}', '_gfx11')
         assert 'UnsupportedOperandValue' not in body
         assert 'if (!wf.exec())' not in body
     for name, inputs in (('V_FMA_F16', ['a', 'b', 'c']), ('V_FMAC_F16', ['a', 'b'])):
         body = gen_float_fma16(context('rdna3_5', name, ['d'], inputs, is_vop3=True))
-        assert_routes_to(body, 'rj_arith_v_fma_f16', '_gfx11' if name == 'V_FMA_F16' else '')
+        assert_routes_to(body, 'rj_arith_v_fma_f16', '_gfx11')
         assert 'UnsupportedOperandValue' not in body
         assert 'if (!wf.exec())' not in body
 

@@ -3478,10 +3478,9 @@ TEST(ArithBridgeTest, HalfFmaFormsRoundingPartialAccumulatorsAndState) {
               }
               auto instruction = fixture.decoder->decode_window(words);
               ASSERT_TRUE(instruction.succeeded());
-              const bool rejected = form != 0 && policy_index == 2 && (rdna3 || rounding != 0);
               EXPECT_EQ(fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
                             .failed(),
-                        rejected);
+                        false);
               // VOP2's delegated half operands report individual lane writes;
               // native VOP3 operands report the combined lane mask.
               uint64_t written = 0;
@@ -3491,20 +3490,18 @@ TEST(ArithBridgeTest, HalfFmaFormsRoundingPartialAccumulatorsAndState) {
                 EXPECT_EQ(written & write.lanes, 0U);
                 written |= write.lanes;
               }
-              EXPECT_EQ(written, rejected ? 0 : exec_mask);
+              EXPECT_EQ(written, exec_mask);
               for (uint32_t lane = 0; lane < lanes; ++lane) {
                 const uint32_t half =
-                    !rejected && ((exec_mask >> lane) & 1) ? (rounding == 1 ? 0x3c01 : 0x3c00) : 1;
+                    ((exec_mask >> lane) & 1) ? (rounding == 1 ? 0x3c01 : 0x3c00) : 1;
                 expect_half_arithmetic(fixture.cu->read_vgpr(fixture.base() + 2, lane),
                                        packed(half), 0xffffU << shift,
-                                       policy_index == 1 && !rejected && ((exec_mask >> lane) & 1));
+                                       policy_index == 1 && ((exec_mask >> lane) & 1));
               }
-              const bool reporting =
-                  form == 0 ? (!rdna3 && policy_index != 1)
-                            : policy_index == 2 || (!rdna3 && policy_index == 0 && rounding == 0);
-              const uint32_t causes = reporting && !rejected ? RJ_ARITH_EXCEPTION_INPUT_DENORM |
-                                                                   RJ_ARITH_EXCEPTION_INEXACT
-                                                             : 0;
+              const uint32_t causes =
+                  !rdna3 && policy_index != 1
+                      ? RJ_ARITH_EXCEPTION_INPUT_DENORM | RJ_ARITH_EXCEPTION_INEXACT
+                      : 0;
               EXPECT_EQ(fixture.wave->trapsts(), 0x10U | causes);
             }
           }
@@ -4266,15 +4263,12 @@ TEST(ArithBridgeTest, PackedFmaRequiredStateAndRejectedCommit) {
           auto instruction = accumulate ? fixture.decoder->decode_window(fmac)
                                         : fixture.decoder->decode_window(fma);
           ASSERT_TRUE(instruction.succeeded());
-          const bool rejected = accumulate && (is_rdna3 || unsupported_rounding);
           EXPECT_EQ(
               fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).failed(),
-              rejected);
-          EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 2, 0),
-                    rejected ? 0x3c003c00u : 0xfe00fe00u);
-          EXPECT_EQ(fixture.wave->trapsts(),
-                    rejected || is_rdna3 ? 0x10u : 0x10u | RJ_ARITH_EXCEPTION_INVALID);
-          EXPECT_EQ(fixture.recorder->writes.size(), rejected ? 0u : 1u);
+              false);
+          EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 2, 0), 0xfe00fe00u);
+          EXPECT_EQ(fixture.wave->trapsts(), is_rdna3 ? 0x10u : 0x10u | RJ_ARITH_EXCEPTION_INVALID);
+          EXPECT_EQ(fixture.recorder->writes.size(), 1u);
         }
       }
     }

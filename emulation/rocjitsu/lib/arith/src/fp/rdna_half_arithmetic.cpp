@@ -317,3 +317,39 @@ int rj_arith_v_pk_fma_f16_w64_gfx1201(uint64_t flags, uint64_t exec_mask,
   return ordinary<Operation::Fma, true, FpArch::Gfx12, rj_arith_v_pk_fma_f16_w64_gfx12>(
       flags, exec_mask, instruction_flags, d, a, b, c, excp_flag_user);
 }
+
+int rj_arith_v_pk_fmac_f16_w32_gfx11(uint64_t flags, uint32_t exec_mask, uint64_t mode,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     const uint32_t *const *b, uint32_t *trapsts) {
+  if (mode) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
+  return rj_arith_v_pk_fma_f16_w32_gfx11(flags, exec_mask, mode, d, a, b, d, trapsts);
+}
+
+int rj_arith_v_pk_fmac_f16_w32_gfx1201(uint64_t flags, uint32_t exec_mask, uint64_t mode,
+                                       uint32_t *const *d, const uint32_t *const *a,
+                                       const uint32_t *const *b, uint32_t *excp_flag_user) {
+  if (mode) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
+  return rj_arith_v_pk_fma_f16_w32_gfx1201(flags, exec_mask, mode, d, a, b, d, excp_flag_user);
+}
+
+int rj_arith_v_pk_fmac_f16_w64_gfx11(uint64_t flags, uint64_t exec_mask, uint64_t mode,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     const uint32_t *const *b, uint32_t *trapsts) {
+  if (mode) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
+  return rj_arith_v_pk_fma_f16_w64_gfx11(flags, exec_mask, mode, d, a, b, d, trapsts);
+}
+
+int rj_arith_v_pk_fmac_f16_w64_gfx1201(uint64_t flags, uint64_t exec_mask, uint64_t mode,
+                                       uint32_t *const *d, const uint32_t *const *a,
+                                       const uint32_t *const *b, uint32_t *excp_flag_user) {
+  if (mode) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
+  return rj_arith_v_pk_fma_f16_w64_gfx1201(flags, exec_mask, mode, d, a, b, d, excp_flag_user);
+}

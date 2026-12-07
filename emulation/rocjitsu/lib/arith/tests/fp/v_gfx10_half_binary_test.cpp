@@ -222,3 +222,24 @@ TEST(OrdinaryRdnaHalf, PackedSelectedCausesAndLane63) {
     }
   }
 }
+
+TEST(OrdinaryRdnaHalf, PackedFmacUsesBothHalvesOfOldDestination) {
+  for (auto op : {rj_arith_v_pk_fmac_f16_w64_gfx11, rj_arith_v_pk_fmac_f16_w64_gfx1201}) {
+    uint32_t aa[64]{}, bb[64]{}, dd[64]{};
+    aa[63] = 0x7bff0000;
+    bb[63] = 0x40007c00;
+    dd[63] = 0x00013c00;
+    const uint32_t *a = aa, *b = bb;
+    uint32_t *d = dd, status = 0x40;
+    const uint64_t flags =
+        RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+        (op == rj_arith_v_pk_fmac_f16_w64_gfx11 ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0);
+    ASSERT_EQ(op(flags, 1ULL << 63, RJ_ARITH_PK_NEG_LO_C, &d, &a, &b, &status),
+              RJ_ARITH_ERROR_INVALID_FLAGS);
+    EXPECT_EQ(status, 0x40u);
+    EXPECT_EQ(dd[63], 0x00013c00u);
+    ASSERT_EQ(op(flags, 1ULL << 63, 0, &d, &a, &b, &status), RJ_ARITH_SUCCESS);
+    EXPECT_EQ(dd[63], 0x7c00fe00u);
+    EXPECT_EQ(status, 0x6bu);
+  }
+}
