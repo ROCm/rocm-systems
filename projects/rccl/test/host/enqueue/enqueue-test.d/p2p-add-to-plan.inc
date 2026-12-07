@@ -738,3 +738,9 @@ TEST_F(EnqueueMicrotest, AddP2pToPlan_AlltoAll_ProxyOpsCarryTheCommsA2aPeerEnvel
 TEST_F(EnqueueMicrotest, AddP2pToPlan_SendRecv_ProxyOpsLeaveThePeerEnvelopeUndefined) {
   ExpectA2aEnvelope(ncclFuncSend, ncclFuncSend, NCCL_NET_ATTR_UNDEF, NCCL_NET_ATTR_UNDEF);
 }
+
+// The gate reads the SEND task (p2pTasks[1]). A round whose send half is not AlltoAll gets no envelope even
+// though its recv half is: the two halves of a p2p round are independent tasks and need not agree.
+TEST_F(EnqueueMicrotest, AddP2pToPlan_AlltoAllOnTheRecvHalfOnly_LeavesThePeerEnvelopeUndefined) {
+  ExpectA2aEnvelope(ncclFuncAlltoAll, ncclFuncSend, NCCL_NET_ATTR_UNDEF, NCCL_NET_ATTR_UNDEF);
+}
