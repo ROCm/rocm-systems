@@ -956,7 +956,7 @@ int rj_arith_v_div_fixup_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,
                                        const uint32_t *const *c, uint32_t *fp_status) {
   if (instruction_flags >> 32 && !rocjitsu::arith::uses_inherited_gfx10_numeric(flags)) {
     return rj_arith_v_div_fixup_f16_w32_numeric(flags, exec_mask, instruction_flags, d, a, b, c,
-                                                 fp_status);
+                                                fp_status);
   }
   const auto execute = rocjitsu::arith::uses_inherited_gfx10_numeric(flags)
                            ? rj_arith_v_div_fixup_f16_w32_gfx942
@@ -970,7 +970,7 @@ int rj_arith_v_div_fixup_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask,
                                        const uint32_t *const *c, uint32_t *fp_status) {
   if (instruction_flags >> 32 && !rocjitsu::arith::uses_inherited_gfx10_numeric(flags)) {
     return rj_arith_v_div_fixup_f16_w64_numeric(flags, exec_mask, instruction_flags, d, a, b, c,
-                                                 fp_status);
+                                                fp_status);
   }
   const auto execute = rocjitsu::arith::uses_inherited_gfx10_numeric(flags)
                            ? rj_arith_v_div_fixup_f16_w64_gfx942

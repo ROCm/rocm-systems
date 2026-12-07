@@ -2451,19 +2451,19 @@ void add_fp(std::vector<Benchmark> &cases) {
   });
   add(cases, "fp", "v_div_fmas_f32_w32_gfx10", [](Operands &r, uint64_t flags) {
     return rj_arith_v_div_fmas_f32_w32_gfx10(flags, UINT32_MAX, 0, r.d, r.a, r.b, r.c, 0,
-                                              &r.status);
+                                             &r.status);
   });
   add(cases, "fp", "v_div_fmas_f32_w64_gfx10", [](Operands &r, uint64_t flags) {
     return rj_arith_v_div_fmas_f32_w64_gfx10(flags, UINT64_MAX, 0, r.d, r.a, r.b, r.c, 0,
-                                              &r.status);
+                                             &r.status);
   });
   add(cases, "fp", "v_div_fmas_f64_w32_gfx10", [](Operands &r, uint64_t flags) {
     return rj_arith_v_div_fmas_f64_w32_gfx10(flags, UINT32_MAX, 0, r.d, r.a, r.b, r.c, 0,
-                                              &r.status);
+                                             &r.status);
   });
   add(cases, "fp", "v_div_fmas_f64_w64_gfx10", [](Operands &r, uint64_t flags) {
     return rj_arith_v_div_fmas_f64_w64_gfx10(flags, UINT64_MAX, 0, r.d, r.a, r.b, r.c, 0,
-                                              &r.status);
+                                             &r.status);
   });
 }
 

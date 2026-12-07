@@ -3790,7 +3790,10 @@ class CodeGenerator:
                     inactive = str(
                         self.isa_spec.profile.dpp_bound_ctrl_applies_to_inactive_sources
                     ).lower()
-                    if self.isa_spec.arch_name in ('rdna1', 'rdna2') and enc_upper == 'ENC_VOP2':
+                    if (
+                        self.isa_spec.arch_name in ('rdna1', 'rdna2')
+                        and enc_upper == 'ENC_VOP2'
+                    ):
                         for inst in inst_enc.insts:
                             if inst.name == 'V_LDEXP_F16':
                                 inactive = f'(inst_.op == {inst.opcode})'

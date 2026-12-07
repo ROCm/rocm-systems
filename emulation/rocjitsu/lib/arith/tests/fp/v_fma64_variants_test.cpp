@@ -372,8 +372,8 @@ TEST(FpF64Rdna, TininessAtMinimumNormalAndSeededFlags) {
     words[1][63] = uint32_t(below_one >> 32);
     words[3][63] = uint32_t(smallest_normal >> 32);
     words[6][0] = 0xdeadbeef;
-    for (auto semantics : {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
-                           RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+    for (auto semantics :
+         {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
       uint32_t status = 0x80000001u;
       ASSERT_EQ(rj_arith_v_fma_f64_w64_gfx12(cpu | semantics, 1ULL << 63, 0, d, a, b, c, &status),
                 RJ_ARITH_SUCCESS);

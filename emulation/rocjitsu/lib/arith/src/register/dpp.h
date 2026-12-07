@@ -95,8 +95,8 @@ int execute_dpp(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
 // destination lanes used for its numeric result. Snapshot both halves before
 // handing control to an arbitrary aliased Wave32/Wave64 arithmetic operation.
 template <typename Mask, typename Execute>
-int execute_routed_wave(uint64_t flags, Mask exec, uint64_t descriptor,
-                        const uint32_t *const *a, uint32_t *status, Execute execute) {
+int execute_routed_wave(uint64_t flags, Mask exec, uint64_t descriptor, const uint32_t *const *a,
+                        uint32_t *status, Execute execute) {
   if (!valid_dpp(descriptor)) {
     return RJ_ARITH_ERROR_INVALID_FLAGS;
   }

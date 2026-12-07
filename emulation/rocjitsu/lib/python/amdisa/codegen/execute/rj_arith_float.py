@@ -528,6 +528,7 @@ FLOAT_NAMES = (
 
 class RjArithBody(str):
     """An emitted body whose arithmetic and SIMD dispatch belong to rj-arith."""
+
     native_dpp: str = ''
 
 
@@ -535,7 +536,11 @@ def with_division_dpp(ctx: ExecuteContext, body: str) -> RjArithBody:
     result = RjArithBody(body)
     mnemonic = ctx.inst.name
     arch = ctx.arch_name
-    if not arch.startswith('rdna') or mnemonic not in {'V_LDEXP_F16', 'V_LDEXP_F32', 'V_DIV_FIXUP_F16'}:
+    if not arch.startswith('rdna') or mnemonic not in {
+        'V_LDEXP_F16',
+        'V_LDEXP_F32',
+        'V_DIV_FIXUP_F16',
+    }:
         return result
     if arch in ('rdna1', 'rdna2') and (ctx.is_vop3 or mnemonic != 'V_LDEXP_F16'):
         return result
@@ -551,7 +556,6 @@ def with_division_dpp(ctx: ExecuteContext, body: str) -> RjArithBody:
         f'{ctx.dst_ops[0]}, {", ".join(ctx.src_ops)});\n'
     )
     return result
-
 
 
 def gen_pseudo_scalar(ctx: ExecuteContext) -> str | None:

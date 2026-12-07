@@ -4,13 +4,13 @@
 // FP16 scaling by powers of two and integer exponent extraction.
 // Owns public entry points and their validation/dispatch policy.
 
-#include "fp/ldexp_status.h"
 #include "fp/half_exponent.h"
 #include "common/alu.h"
 #include "common/float_encoding.h"
 #include "common/math.h"
 #include "common/validation.h"
 #include "fp/half_fma_scalar.h"
+#include "fp/ldexp_status.h"
 #include "register/dpp.h"
 #include "rj_arith/detail/rj_arith_fp.h"
 #include "rj_cpu/rj_cpu.h"
@@ -279,9 +279,9 @@ int half_exponent_wave64(uint64_t flags, uint64_t exec_mask, uint64_t instructio
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_arith_v_ldexp_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                   uint32_t *const *d, const uint32_t *const *a,
-                                   const uint32_t *const *b,
-                                   [[maybe_unused]] uint32_t *excp_flag_user) {
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     const uint32_t *const *b,
+                                     [[maybe_unused]] uint32_t *excp_flag_user) {
   flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -294,9 +294,9 @@ int rj_arith_v_ldexp_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask, uint64_
 
 int rj_arith_v_ldexp_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
-                                   const uint32_t *const *b,
-                                   uint32_t *excp_flag_user) {
-  return rocjitsu::arith::rdna_ldexp<16, false>(flags, exec_mask, instruction_flags, d, a, b, excp_flag_user, rj_arith_v_ldexp_f16_w32_gfx1250);
+                                   const uint32_t *const *b, uint32_t *excp_flag_user) {
+  return rocjitsu::arith::rdna_ldexp<16, false>(flags, exec_mask, instruction_flags, d, a, b,
+                                                excp_flag_user, rj_arith_v_ldexp_f16_w32_gfx1250);
 }
 
 // Extract the integer exponent for selected lanes.
@@ -320,9 +320,9 @@ int rj_arith_v_frexp_exp_i16_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
 int rj_arith_v_ldexp_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                   uint32_t *const *d, const uint32_t *const *a,
-                                   const uint32_t *const *b,
-                                   [[maybe_unused]] uint32_t *excp_flag_user) {
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     const uint32_t *const *b,
+                                     [[maybe_unused]] uint32_t *excp_flag_user) {
   flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -335,9 +335,9 @@ int rj_arith_v_ldexp_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask, uint64_
 
 int rj_arith_v_ldexp_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
-                                   const uint32_t *const *b,
-                                   uint32_t *excp_flag_user) {
-  return rocjitsu::arith::rdna_ldexp<16, false>(flags, exec_mask, instruction_flags, d, a, b, excp_flag_user, rj_arith_v_ldexp_f16_w64_gfx1250);
+                                   const uint32_t *const *b, uint32_t *excp_flag_user) {
+  return rocjitsu::arith::rdna_ldexp<16, false>(flags, exec_mask, instruction_flags, d, a, b,
+                                                excp_flag_user, rj_arith_v_ldexp_f16_w64_gfx1250);
 }
 
 // Extract the integer exponent for selected lanes.
@@ -360,9 +360,10 @@ int rj_arith_v_frexp_exp_i16_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 // Scale A by a power of two specified by B for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-static int rj_arith_v_ldexp_f16_w32_numeric(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                             uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
-                             [[maybe_unused]] uint32_t *trapsts) {
+static int rj_arith_v_ldexp_f16_w32_numeric(uint64_t flags, uint32_t exec_mask,
+                                            uint64_t instruction_flags, uint32_t *const *d,
+                                            const uint32_t *const *a, const uint32_t *const *b,
+                                            [[maybe_unused]] uint32_t *trapsts) {
   flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -377,15 +378,17 @@ static int rj_arith_v_ldexp_f16_w32_numeric(uint64_t flags, uint32_t exec_mask, 
 int rj_arith_v_ldexp_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                              uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
                              uint32_t *trapsts) {
-  return rocjitsu::arith::rdna_ldexp<16, true>(flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_ldexp_f16_w32_numeric);
+  return rocjitsu::arith::rdna_ldexp<16, true>(flags, exec_mask, instruction_flags, d, a, b,
+                                               trapsts, rj_arith_v_ldexp_f16_w32_numeric);
 }
 
 // Scale A by a power of two specified by B for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-static int rj_arith_v_ldexp_f16_w64_numeric(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                             uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
-                             [[maybe_unused]] uint32_t *trapsts) {
+static int rj_arith_v_ldexp_f16_w64_numeric(uint64_t flags, uint64_t exec_mask,
+                                            uint64_t instruction_flags, uint32_t *const *d,
+                                            const uint32_t *const *a, const uint32_t *const *b,
+                                            [[maybe_unused]] uint32_t *trapsts) {
   flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -400,7 +403,8 @@ static int rj_arith_v_ldexp_f16_w64_numeric(uint64_t flags, uint64_t exec_mask, 
 int rj_arith_v_ldexp_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                              uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
                              uint32_t *trapsts) {
-  return rocjitsu::arith::rdna_ldexp<16, true>(flags, exec_mask, instruction_flags, d, a, b, trapsts, rj_arith_v_ldexp_f16_w64_numeric);
+  return rocjitsu::arith::rdna_ldexp<16, true>(flags, exec_mask, instruction_flags, d, a, b,
+                                               trapsts, rj_arith_v_ldexp_f16_w64_numeric);
 }
 
 // Extract the integer exponent for selected lanes.

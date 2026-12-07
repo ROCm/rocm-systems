@@ -736,8 +736,8 @@ TEST(FpLdexpF64, SimdMatchesInheritedScalar) {
 TEST(FpLdexpF32, Gfx12ReportsOriginalOperandsOnAliasedWave64) {
   using namespace rocjitsu::arith::test;
   for (auto cpu : supported_cpu_levels()) {
-    for (uint64_t policy : {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
-                            RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+    for (uint64_t policy :
+         {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
       uint32_t a[64]{}, exponent[64]{};
       a[0] = 0x7f800001; // Inactive signaling NaN.
       a[32] = 1;         // Gradual and inexact after halving.
@@ -746,8 +746,9 @@ TEST(FpLdexpF32, Gfx12ReportsOriginalOperandsOnAliasedWave64) {
       exponent[63] = 1;
       const uint32_t *ap = a, *bp = exponent;
       uint32_t *d = a, status = 0x80;
-      ASSERT_EQ(rj_arith_v_ldexp_f32_w64_gfx12(cpu | policy, (1ULL << 32) | (1ULL << 63), 0,
-                                               &d, &ap, &bp, &status), RJ_ARITH_SUCCESS);
+      ASSERT_EQ(rj_arith_v_ldexp_f32_w64_gfx12(cpu | policy, (1ULL << 32) | (1ULL << 63), 0, &d,
+                                               &ap, &bp, &status),
+                RJ_ARITH_SUCCESS);
       EXPECT_EQ(a[0], 0x7f800001u);
       EXPECT_EQ(a[32], 0u);
       EXPECT_EQ(a[63], 0x7f800000u);
@@ -761,8 +762,8 @@ TEST(FpLdexpF32, Gfx12ReportsOriginalOperandsOnAliasedWave64) {
 // and all three half selectors choose the high word. A aliases the destination.
 TEST(FpLdexpDpp, UpperRowReadsOriginalSourceAndReportsOverflow) {
   for (auto cpu : rocjitsu::arith::test::supported_cpu_levels()) {
-    for (auto policy : {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
-                        RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+    for (auto policy :
+         {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
       uint32_t a[64]{}, b[64]{};
       a[62] = 0x04000000;
       a[63] = 0xdeadbeef;
@@ -773,8 +774,8 @@ TEST(FpLdexpDpp, UpperRowReadsOriginalSourceAndReportsOverflow) {
                             (UINT64_C(8) << RJ_ARITH_DPP_ROW_SHIFT) | RJ_ARITH_DPP_BANK_MASK |
                             RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_B | RJ_ARITH_ALU_HIGH_D;
       auto call = [&](uint64_t descriptor) {
-        return rj_arith_v_ldexp_f16_w64_gfx12(cpu | policy, UINT64_C(1) << 63, descriptor,
-                                              &dest, &source, &exponent, &status);
+        return rj_arith_v_ldexp_f16_w64_gfx12(cpu | policy, UINT64_C(1) << 63, descriptor, &dest,
+                                              &source, &exponent, &status);
       };
       ASSERT_EQ(call(mode | (UINT64_C(1) << 63)), RJ_ARITH_ERROR_INVALID_FLAGS);
       ASSERT_EQ(call(mode), RJ_ARITH_SUCCESS);
@@ -791,23 +792,25 @@ TEST(FpLdexpDpp, UpperRowReadsOriginalSourceAndReportsOverflow) {
 // The decoded SDWA adapter supplies the extracted exponent and source prior to LDEXP.
 TEST(FpLdexpSdwa, NormalizedGfx10HalfOperandsRetainRawOmodStatusGate) {
   for (auto cpu : rocjitsu::arith::test::supported_cpu_levels()) {
-    for (auto policy : {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
-                        RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+    for (auto policy :
+         {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
       uint32_t a[64]{}, b[64]{};
       a[63] = 0x7bff;
       b[63] = 2;
       uint32_t *dest = a, status = 0x40;
       const uint32_t *source = a, *exponent = b;
       uint64_t flags = cpu | policy | RJ_ARITH_FP_DX10_CLAMP_OFF;
-      ASSERT_EQ(rj_arith_v_ldexp_f16_w64_gfx10(flags, UINT64_C(1) << 63, RJ_ARITH_ALU_SDWA,
-                                              &dest, &source, &exponent, &status), RJ_ARITH_SUCCESS);
+      ASSERT_EQ(rj_arith_v_ldexp_f16_w64_gfx10(flags, UINT64_C(1) << 63, RJ_ARITH_ALU_SDWA, &dest,
+                                               &source, &exponent, &status),
+                RJ_ARITH_SUCCESS);
       EXPECT_EQ(a[63], 0x7c00u);
       EXPECT_EQ(status, 0x68u);
       a[63] = 0x7bff;
       status = 0x40;
       ASSERT_EQ(rj_arith_v_ldexp_f16_w64_gfx10(flags, UINT64_C(1) << 63,
-                                              RJ_ARITH_ALU_SDWA | RJ_ARITH_ALU_OMOD_HALF,
-                                              &dest, &source, &exponent, &status), RJ_ARITH_SUCCESS);
+                                               RJ_ARITH_ALU_SDWA | RJ_ARITH_ALU_OMOD_HALF, &dest,
+                                               &source, &exponent, &status),
+                RJ_ARITH_SUCCESS);
       EXPECT_EQ(a[63], 0x7c00u);
       EXPECT_EQ(status, 0x40u);
     }

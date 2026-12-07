@@ -161,7 +161,8 @@ void check_fma(Call entry_point, bool gfx12, bool exact = true) {
               continue;
             }
             // FP32 and FP64 support exact numeric results on this domain on both
-            // architectures; loose-only entry points reject them. FP64 has separate captured status goldens.
+            // architectures; loose-only entry points reject them. FP64 has separate captured status
+            // goldens.
             if (!exact && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
               EXPECT_EQ(result, RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
               r.expect_preserved(input, 0, 0);

@@ -64,15 +64,15 @@ uint64_t reference(uint64_t bits, bool wide, const Wavefront &wave, unsigned omo
   flags |= (denorm & 2) ? 0 : RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
   flags |= wave.ieee_mode() ? RJ_ARITH_FP_IEEE_MODE : 0;
   flags |= !modern && !wave.dx10_clamp() ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0;
-  const auto call = wide                   ? rdna_status ? rj_arith_v_fract_f64_w32_gfx10
-                                             : modern ? rj_arith_v_fract_f64_w32_gfx1250
-                                             : gfx950 ? rj_arith_v_fract_f64_w32_gfx950
-                                             : cdna   ? rj_arith_v_fract_f64_w32_gfx942
-                                                      : rj_arith_v_fract_f64_w32_gfx908
-                    : modern               ? rj_arith_v_fract_f32_w32_gfx12
-                    : gfx950               ? rj_arith_v_fract_f32_w32_gfx950
-                    : cdna                 ? rj_arith_v_fract_f32_w32_gfx942
-                                           : rj_arith_v_fract_f32_w32_gfx908;
+  const auto call = wide     ? rdna_status ? rj_arith_v_fract_f64_w32_gfx10
+                               : modern    ? rj_arith_v_fract_f64_w32_gfx1250
+                               : gfx950    ? rj_arith_v_fract_f64_w32_gfx950
+                               : cdna      ? rj_arith_v_fract_f64_w32_gfx942
+                                           : rj_arith_v_fract_f64_w32_gfx908
+                    : modern ? rj_arith_v_fract_f32_w32_gfx12
+                    : gfx950 ? rj_arith_v_fract_f32_w32_gfx950
+                    : cdna   ? rj_arith_v_fract_f32_w32_gfx942
+                             : rj_arith_v_fract_f32_w32_gfx908;
   const uint64_t modifiers = uint64_t(omod) * RJ_ARITH_ALU_OMOD_2 |
                              (clamp ? RJ_ARITH_ALU_CLAMP : 0) | (sdwa ? RJ_ARITH_ALU_SDWA : 0);
   return rocjitsu::test::evaluate_unary32(call, flags, modifiers, bits, rdna_status);
@@ -282,8 +282,8 @@ TEST(FractionalPart, Bindings) {
                 ASSERT_NE(instruction, nullptr);
                 ASSERT_TRUE(cu->execute_instruction(instruction.get(), *wave).succeeded());
                 uint32_t expected_status = 0x100;
-                const bool reports = wide && !cdna &&
-                                     semantics == ArithmeticSemantics::Compatibility;
+                const bool reports =
+                    wide && !cdna && semantics == ArithmeticSemantics::Compatibility;
                 for (int lane = 0; lane < lanes; ++lane) {
                   uint64_t expected = 0;
                   for (int word = 0; word < (wide ? 2 : 1); ++word) {

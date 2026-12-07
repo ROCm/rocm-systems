@@ -517,7 +517,11 @@ def test_half_binary_arithmetic_modes_and_selectors(arch, name):
     vop2 = gen_float_binary16(context(arch, name, ['d'], ['a', 'b'], is_vop3=False))
     assert 'inst_.op' not in vop2 and 'RJ_ARITH_ALU_HIGH' not in vop2
     older = gen_float_binary16(context('rdna1', name, ['d'], ['a', 'b'], is_vop3=True))
-    assert_routes_to(older, 'rj_arith_' + name.lower(), '_gfx10' if name == 'V_LDEXP_F16' else '_gfx1010')
+    assert_routes_to(
+        older,
+        'rj_arith_' + name.lower(),
+        '_gfx10' if name == 'V_LDEXP_F16' else '_gfx1010',
+    )
 
 
 @pytest.mark.parametrize('arch', ['rdna3', 'rdna4'])

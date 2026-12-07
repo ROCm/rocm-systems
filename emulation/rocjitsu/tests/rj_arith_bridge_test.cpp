@@ -2402,13 +2402,38 @@ TEST(ArithBridgeTest, RdnaLdexpAndFixupDppUpperLane) {
     uint32_t source, exponent, numerator, result, causes;
   };
   const Sample samples[] = {
-      {rocjitsu::IsaFamily::Rdna1, {0x763c2afa, 0xff011114, 0}, 0x04000000, 0x007fffff, 0, 0xdeadbeef, 0},
-      {rocjitsu::IsaFamily::Rdna2, {0x763c2afa, 0xff191114, 0}, 0x04000000, 0x007fffff, 0, 0xdead8000, 0},
-      {rocjitsu::IsaFamily::Rdna4, {0xd53b581e, 0x00022afa, 0xff051114}, 0x04000000, 0x007fffff, 0, 0x7c00beef, 0x28},
-      {rocjitsu::IsaFamily::Rdna4, {0xd654001e, 0x045a2aea, 0xde54c114}, 0x04000000, 0x00010000, 0x04000000, 0xdeadfe00, 0x01},
+      {rocjitsu::IsaFamily::Rdna1,
+       {0x763c2afa, 0xff011114, 0},
+       0x04000000,
+       0x007fffff,
+       0,
+       0xdeadbeef,
+       0},
+      {rocjitsu::IsaFamily::Rdna2,
+       {0x763c2afa, 0xff191114, 0},
+       0x04000000,
+       0x007fffff,
+       0,
+       0xdead8000,
+       0},
+      {rocjitsu::IsaFamily::Rdna4,
+       {0xd53b581e, 0x00022afa, 0xff051114},
+       0x04000000,
+       0x007fffff,
+       0,
+       0x7c00beef,
+       0x28},
+      {rocjitsu::IsaFamily::Rdna4,
+       {0xd654001e, 0x045a2aea, 0xde54c114},
+       0x04000000,
+       0x00010000,
+       0x04000000,
+       0xdeadfe00,
+       0x01},
   };
   for (const auto &sample : samples) {
-    for (auto semantics : {ArithmeticSemantics::BitExactStrictWithFpStatus, ArithmeticSemantics::Compatibility}) {
+    for (auto semantics :
+         {ArithmeticSemantics::BitExactStrictWithFpStatus, ArithmeticSemantics::Compatibility}) {
       ArithmeticPolicy policy{};
       policy.semantics = semantics;
       BridgeFixture f(sample.arch, 64, policy);
@@ -2509,8 +2534,9 @@ TEST(ArithBridgeTest, HalfLdexpGuestRoundingSelectorsAndIntegerExponent) {
                 }
                 auto instruction = fixture.decoder->decode_window(words);
                 ASSERT_TRUE(instruction.succeeded());
-                ASSERT_TRUE(fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
-                              .succeeded());
+                ASSERT_TRUE(
+                    fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
+                        .succeeded());
                 uint64_t written = 0;
                 for (const auto &write : fixture.recorder->writes) {
                   EXPECT_EQ(write.reg, 1u);
@@ -2527,8 +2553,9 @@ TEST(ArithBridgeTest, HalfLdexpGuestRoundingSelectorsAndIntegerExponent) {
                           : original;
                   EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 1, lane), expected);
                 }
-                const uint32_t causes = c.omod ? (rdna3 ? 0 : RJ_ARITH_EXCEPTION_OVERFLOW)
-                                               : (RJ_ARITH_EXCEPTION_UNDERFLOW | RJ_ARITH_EXCEPTION_INEXACT);
+                const uint32_t causes =
+                    c.omod ? (rdna3 ? 0 : RJ_ARITH_EXCEPTION_OVERFLOW)
+                           : (RJ_ARITH_EXCEPTION_UNDERFLOW | RJ_ARITH_EXCEPTION_INEXACT);
                 EXPECT_EQ(fixture.wave->trapsts(), 0x10u | (policy_index == 1 ? 0 : causes));
               }
             }
@@ -2842,7 +2869,8 @@ TEST(ArithBridgeTest, DoubleLdexpGuestRoundingIntegerExponentAndState) {
             auto instruction = fixture.decoder->decode_window(words);
             ASSERT_TRUE(instruction.succeeded());
             fixture.recorder->writes.clear();
-            ASSERT_TRUE(fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).succeeded());
+            ASSERT_TRUE(fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
+                            .succeeded());
             uint64_t written[2] = {};
             for (const auto &write : fixture.recorder->writes) {
               ASSERT_GE(write.reg, 2u);
@@ -2916,7 +2944,8 @@ TEST(ArithBridgeTest, FloatLdexpGuestRoundingIntegerExponentAndState) {
             auto instruction = fixture.decoder->decode_window(words);
             ASSERT_TRUE(instruction.succeeded());
             fixture.recorder->writes.clear();
-            ASSERT_TRUE(fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).succeeded());
+            ASSERT_TRUE(fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
+                            .succeeded());
             uint64_t written = 0;
             for (const auto &write : fixture.recorder->writes) {
               EXPECT_EQ(write.reg, 1u);
@@ -2925,9 +2954,8 @@ TEST(ArithBridgeTest, FloatLdexpGuestRoundingIntegerExponentAndState) {
             }
             EXPECT_EQ(written, exec_mask);
             for (unsigned lane = 0; lane < lanes; ++lane) {
-              const uint32_t expected = ((exec_mask >> lane) & 1)
-                                            ? results[lane % 4][rounding]
-                                            : uint32_t(exponents[lane % 4]);
+              const uint32_t expected = ((exec_mask >> lane) & 1) ? results[lane % 4][rounding]
+                                                                  : uint32_t(exponents[lane % 4]);
               EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 1, lane), expected)
                   << rdna3 << '/' << lanes << '/' << rounding << '/' << policy_index << '/' << lane;
             }
@@ -19706,9 +19734,11 @@ TEST(ArithBridgeTest, OlderFp32LdexpModesAndAliases) {
           ASSERT_FALSE(fixture.cu->execute_instruction(inst.value().get(), *fixture.wave).failed());
           const bool rdna = encoding.arch == rocjitsu::IsaFamily::Rdna1 ||
                             encoding.arch == rocjitsu::IsaFamily::Rdna2;
-          const uint32_t causes = c.input == 0x7f812345U ? RJ_ARITH_EXCEPTION_INVALID
-                                : c.input == 0x00ffffffU ? RJ_ARITH_EXCEPTION_UNDERFLOW | RJ_ARITH_EXCEPTION_INEXACT
-                                : c.input == 1 && (c.mode & 0x10) ? RJ_ARITH_EXCEPTION_INPUT_DENORM : 0;
+          const uint32_t causes =
+              c.input == 0x7f812345U   ? RJ_ARITH_EXCEPTION_INVALID
+              : c.input == 0x00ffffffU ? RJ_ARITH_EXCEPTION_UNDERFLOW | RJ_ARITH_EXCEPTION_INEXACT
+              : c.input == 1 && (c.mode & 0x10) ? RJ_ARITH_EXCEPTION_INPUT_DENORM
+                                                : 0;
           EXPECT_EQ(fixture.wave->trapsts(), 0x10U | (rdna ? causes : 0));
           // With IEEE clear, GFX10 forwards the signaling payload unchanged.
           const uint32_t value = rdna && c.input == 0x7f812345U ? c.input : c.expected;
@@ -19865,7 +19895,9 @@ TEST(ArithBridgeTest, OlderRadeonFp64Arithmetic) {
                 operation == 3 ? uint64_t(rounding == 1)
                                : 0x3ff0000000000000ULL + (operation == 1 ? 2 : 0) + (rounding == 1);
             execute(operation, 0, 0xf0 | (rounding << 2), a, b, 0x3ff0000000000000ULL, expected, 0,
-                    false, RJ_ARITH_EXCEPTION_INEXACT | (operation == 3 ? RJ_ARITH_EXCEPTION_UNDERFLOW : 0));
+                    false,
+                    RJ_ARITH_EXCEPTION_INEXACT |
+                        (operation == 3 ? RJ_ARITH_EXCEPTION_UNDERFLOW : 0));
           }
         }
         for (int operation = 0; operation < 3; ++operation) {
@@ -19882,8 +19914,8 @@ TEST(ArithBridgeTest, OlderRadeonFp64Arithmetic) {
           for (unsigned rounding = 0; rounding < 4; ++rounding) {
             // Silicon flushes this div:2 result to +0 in every rounding mode.
             // The legacy RDNA1 Loose FMA can round it up to the minimum normal.
-            const bool fused_rounding = semantics == ArithmeticSemantics::Loose &&
-                                        operation == 2 && profile.arch == rocjitsu::IsaFamily::Rdna1;
+            const bool fused_rounding = semantics == ArithmeticSemantics::Loose && operation == 2 &&
+                                        profile.arch == rocjitsu::IsaFamily::Rdna1;
             execute(operation, 6, 0x40 | (rounding << 2), 0x001fffffffffffffULL,
                     operation == 0 ? 0 : 0x3ff0000000000000ULL, 0,
                     fused_rounding && rounding <= 1 ? 0x0010000000000000ULL : 0, 3);
