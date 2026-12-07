@@ -86,10 +86,15 @@ rdma_stats()
     return k_rdma_stats;
 }
 
-/** A NIC with one RDMA port; `port_count` 0 makes it unsupported. */
+/** A NIC with `port_count` RDMA ports; 0 makes it unsupported. */
 std::shared_ptr<mock_backend>
-make_backend(std::uint8_t port_count = 1)
+make_backend(std::uint32_t port_count = 1)
 {
+    std::vector<nic_api::rdma_port> ports;
+    for(std::uint32_t port = 0; port < port_count; ++port)
+    {
+        ports.push_back(nic_api::rdma_port{ .index = port, .netdev = "rdma" });
+    }
     const auto backend = std::make_shared<mock_backend>();
     EXPECT_CALL(*backend, get_nic_asic_info())
         .WillOnce(Return(
@@ -98,7 +103,7 @@ make_backend(std::uint8_t port_count = 1)
         .WillOnce(Return(nic_api::port_info{ .device_name = "rdma" }));
     EXPECT_CALL(*backend, get_nic_pci_address()).WillOnce(Return(unique_pci_address()));
     EXPECT_CALL(*backend, get_nic_rdma_info())
-        .WillOnce(Return(nic_api::rdma_info{ .port_count = port_count }));
+        .WillOnce(Return(nic_api::rdma_info{ .ports = std::move(ports) }));
     return backend;
 }
 

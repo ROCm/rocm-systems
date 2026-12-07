@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace rocprofsys::backends::amd_smi::nic
 {
@@ -41,11 +42,20 @@ struct pci_address
 };
 
 /**
- * @brief NIC RDMA device info.
+ * @brief One RDMA port of a NIC, addressed by AMD SMI's flat RDMA port index.
+ */
+struct rdma_port
+{
+    std::uint32_t index = 0;  ///< flat index for read_nic_rdma_port_statistics()
+    std::string   netdev;
+};
+
+/**
+ * @brief RDMA ports of a NIC, in AMD SMI's flat RDMA port order.
  */
 struct rdma_info
 {
-    std::uint8_t port_count = 0;
+    std::vector<rdma_port> ports;
 };
 
 /**
