@@ -861,3 +861,27 @@ TEST(FpBinaryF32Gfx10, DppSourceRoutingAndCausesUseTheOriginalWave64Exec) {
     }
   }
 }
+
+TEST(FpBinaryF32, WideExponentGapAndStickyInvalidOnUpperWave64Lane) {
+  using namespace rocjitsu::arith::test;
+  for (auto call : {rj_arith_v_add_f32_w64_gfx10, rj_arith_v_add_f32_w64_gfx12}) {
+    const uint64_t profile = call == rj_arith_v_add_f32_w64_gfx10 ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0;
+    for (uint64_t cpu : supported_cpu_levels()) {
+      for (uint64_t policy :
+           {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+        Registers<2, 64> r{};
+        r.v[0][0] = 0x7f800001;
+        r.v[0][63] = 0x3f800000;
+        r.v[1][63] = 0x00800000;
+        uint32_t status = 0x100;
+        ASSERT_EQ(call(cpu | profile | policy, 1ULL << 63, 0, r.v, r.v, r.v + 1, &status),
+                  RJ_ARITH_SUCCESS);
+        EXPECT_EQ(r.v[0][63], 0x3f800000u);
+        EXPECT_EQ(r.v[0][0], 0x7f800001u);
+        EXPECT_EQ(status, 0x100u | RJ_ARITH_EXCEPTION_INEXACT);
+        ASSERT_EQ(call(cpu | profile | policy, 1, 0, r.v, r.v, r.v + 1, &status), RJ_ARITH_SUCCESS);
+        EXPECT_EQ(status, 0x100u | RJ_ARITH_EXCEPTION_INEXACT | RJ_ARITH_EXCEPTION_INVALID);
+      }
+    }
+  }
+}

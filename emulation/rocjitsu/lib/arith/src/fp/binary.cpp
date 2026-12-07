@@ -372,6 +372,16 @@ int binary_policy(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *c
   if constexpr (Rdna3) {
     modifiers = uint32_t(rdna3_output_modifiers(numeric_flags, modifiers));
   }
+#if defined(RJ_ARITH_HAVE_X86_64_V3)
+  if constexpr (reports_arithmetic_gfx12) {
+    if (!(flags & RJ_ARITH_FP_ROUND_MASK) &&
+        !(modifiers & (RJ_ARITH_ALU_CLAMP | RJ_ARITH_ALU_OMOD_MASK)) &&
+        cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
+      binary_status_x86_64_v3(Op, flags, write_mask, modifiers, d[0], source, b[0], state, false);
+      return RJ_ARITH_SUCCESS;
+    }
+  }
+#endif
   const uint32_t causes = compatibility_binary_causes<Op, Rdna3, Gfx1250>(
       numeric_flags, exec_mask, write_mask, modifiers, source, b[0]);
   int error = binary<Op, Rdna3>(numeric_flags, write_mask, uint32_t(mode), d, &source, b);
@@ -485,6 +495,18 @@ int rdna_binary(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *
   if (int error = numeric(numeric_flags, 0, mode, nullptr, nullptr, nullptr, nullptr)) {
     return error;
   }
+#if defined(RJ_ARITH_HAVE_X86_64_V3)
+  if (!(flags & RJ_ARITH_FP_ROUND_MASK) && cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
+    for (unsigned first = 0; first < sizeof(Mask) * 8; first += 32) {
+      const auto active = uint32_t(uint64_t(exec_mask) >> first);
+      if (active) {
+        binary_status_x86_64_v3(Op, flags, active, mode, d[0] + first, a[0] + first, b[0] + first,
+                                state, true);
+      }
+    }
+    return RJ_ARITH_SUCCESS;
+  }
+#endif
   uint32_t raised = 0;
   for (Mask lanes = exec_mask; lanes; lanes &= lanes - 1) {
     const int lane = __builtin_ctzll(lanes);
@@ -530,7 +552,8 @@ int rj_arith_v_add_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t in
                                  uint32_t *const *d, const uint32_t *const *a,
                                  const uint32_t *const *b, uint32_t *trapsts) {
   return rdna_binary<rocjitsu::arith::Binary::Add>(flags, exec_mask, instruction_flags, d, a, b,
-                                                   trapsts, rj_arith_v_add_f32_w32, rj_arith_v_add_f32_w32_gfx10);
+                                                   trapsts, rj_arith_v_add_f32_w32,
+                                                   rj_arith_v_add_f32_w32_gfx10);
 }
 
 int rj_arith_v_add_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
@@ -783,7 +806,8 @@ int rj_arith_v_add_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t in
                                  uint32_t *const *d, const uint32_t *const *a,
                                  const uint32_t *const *b, uint32_t *trapsts) {
   return rdna_binary<rocjitsu::arith::Binary::Add>(flags, exec_mask, instruction_flags, d, a, b,
-                                                   trapsts, rj_arith_v_add_f32_w64, rj_arith_v_add_f32_w32_gfx10);
+                                                   trapsts, rj_arith_v_add_f32_w64,
+                                                   rj_arith_v_add_f32_w32_gfx10);
 }
 
 int rj_arith_v_add_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,

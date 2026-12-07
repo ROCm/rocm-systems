@@ -9,6 +9,7 @@
 #include "fp/fma_scalar.h"
 #include "fp/half_fma_scalar.h"
 #include "fp/mixed_fma_scalar.h"
+#include "fp/mul_exceptions.h"
 
 namespace rocjitsu::arith {
 
@@ -21,6 +22,25 @@ namespace rocjitsu::arith {
 [[gnu::noinline]] uint32_t repair_fma_f32(uint32_t a, uint32_t b, uint32_t c, uint64_t flags,
                                           uint32_t instruction_flags, bool rdna3, bool dx9_zero) {
   return fma_instruction_value(a, b, c, flags, instruction_flags, rdna3, dx9_zero);
+}
+
+uint32_t repair_binary_f32(Binary op, uint32_t a, uint32_t b, uint64_t flags, uint32_t mode,
+                           bool rdna3, uint32_t &causes) {
+  uint32_t x = alu_input_bits(a, mode), y = alu_input_bits(b, mode >> 1);
+  if (op == Binary::Mul) {
+    causes |= mul_exceptions_f32(a, b, flags, mode);
+    return fma_instruction_value(x, y, (x ^ y) & 0x80000000, flags, 0, rdna3, false);
+  }
+  if (op == Binary::Subrev) {
+    x ^= 0x80000000;
+    causes |= add_exceptions_f32<Binary::Subrev>(a, b, flags, mode);
+  } else if (op == Binary::Sub) {
+    y ^= 0x80000000;
+    causes |= add_exceptions_f32<Binary::Sub>(a, b, flags, mode);
+  } else {
+    causes |= add_exceptions_f32<Binary::Add>(a, b, flags, mode);
+  }
+  return fma_instruction_value(x, 0x3f800000, y, flags, 0, rdna3, false);
 }
 
 // Apply the scalar FP16 model after the SIMD caller selects operand halves.

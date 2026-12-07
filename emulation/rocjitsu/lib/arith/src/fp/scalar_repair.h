@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include "fp/binary.h"
 #include "fp/mixed_fma.h"
 
 #include <stdint.h>
@@ -20,6 +21,10 @@ uint32_t repair_fma_f32(uint32_t a, uint32_t b, uint32_t c, uint64_t flags,
 // Classify an exceptional FP32 FMA lane while the SIMD backend retains the other lanes.
 uint32_t repair_fma_f32_status(uint32_t a, uint32_t b, uint32_t c, uint64_t flags,
                                uint32_t modifiers);
+
+// Evaluate a single exceptional FP32 binary lane, preserving guest NaN, rounding and status rules.
+uint32_t repair_binary_f32(Binary op, uint32_t a, uint32_t b, uint64_t flags, uint32_t mode,
+                           bool rdna3, uint32_t &causes);
 
 // Return one selected FP16 FMA lane, accumulating status when requested.
 uint16_t repair_fma_f16(uint16_t a, uint16_t b, uint16_t c, uint64_t flags,

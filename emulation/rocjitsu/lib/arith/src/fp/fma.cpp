@@ -137,6 +137,19 @@ bool can_report_fma_avx2(uint64_t flags, uint32_t modifiers) {
          !(flags & RJ_ARITH_FP_ROUND_MASK) &&
          !(modifiers & (RJ_ARITH_ALU_CLAMP | RJ_ARITH_ALU_OMOD_MASK));
 }
+// Present the immediate as an existing FMA operand. Reuse the register kernel's status,
+// operand ordering and alias-safe writeback for both literal encodings.
+template <rocjitsu::arith::FmaOperands Form>
+uint32_t literal_fma_status_avx2(uint64_t flags, uint32_t exec, uint32_t *d, const uint32_t *a,
+                                 const uint32_t *b, uint32_t literal, bool rdna3) {
+  uint32_t broadcast[32];
+  for (auto &value : broadcast) {
+    value = literal;
+  }
+  constexpr bool multiply = Form == rocjitsu::arith::FmaOperands::MultiplyLiteral;
+  return rocjitsu::arith::fma_exact_status_x86_64_v3(flags, exec, 0, d, a, multiply ? broadcast : b,
+                                                     multiply ? b : broadcast, rdna3);
+}
 #endif
 
 // Validate and evaluate FP32 FMA, including supported DPP source routing; errors preserve D.
@@ -260,6 +273,13 @@ int literal_fma(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, 
   uint32_t causes = 0;
   if constexpr (!Rdna3) {
     if (report) {
+#if defined(RJ_ARITH_HAVE_X86_64_V3)
+      if (can_report_fma_avx2(flags, 0)) {
+        *excp_flag_user |=
+            literal_fma_status_avx2<Operands>(flags, exec_mask, d[0], a[0], b[0], literal, false);
+        return RJ_ARITH_SUCCESS;
+      }
+#endif
       for (int lane = 0; lane < 32; ++lane) {
         if ((exec_mask >> lane) & 1) {
           const uint32_t bv =
@@ -416,17 +436,20 @@ int gfx10_fma(uint64_t flags, Mask exec, uint64_t modifiers, uint32_t *const *d,
     return error;
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if constexpr (Form == FmaOperands::Registers) {
-    if (can_report_fma_avx2(flags, modifiers)) {
-      for (unsigned first = 0; first < sizeof(Mask) * 8; first += 32) {
-        const auto active = uint32_t(uint64_t(exec) >> first);
-        if (active) {
+  if (can_report_fma_avx2(flags, modifiers)) {
+    for (unsigned first = 0; first < sizeof(Mask) * 8; first += 32) {
+      const auto active = uint32_t(uint64_t(exec) >> first);
+      if (active) {
+        if constexpr (Form == FmaOperands::Registers) {
           *state |= fma_exact_status_x86_64_v3(flags, active, modifiers, d[0] + first, a[0] + first,
                                                b[0] + first, c[0] + first, true);
+        } else {
+          *state |= literal_fma_status_avx2<Form>(flags, active, d[0] + first, a[0] + first,
+                                                  b[0] + first, literal, true);
         }
       }
-      return RJ_ARITH_SUCCESS;
     }
+    return RJ_ARITH_SUCCESS;
   }
 #endif
   // The destination can alias any source, including the implicit FMAC accumulator.

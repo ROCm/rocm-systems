@@ -32,6 +32,12 @@ enum class Binary {
 void binary_x86_64_v3(Binary op, uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags,
                       uint32_t *d, const uint32_t *a, const uint32_t *b);
 
+// Exact nearest-even RDNA ADD/SUB/SUBREV/MUL without output modifiers. Accumulate only active
+// lanes.
+void binary_status_x86_64_v3(Binary op, uint64_t flags, uint32_t exec, uint32_t modifiers,
+                             uint32_t *d, const uint32_t *a, const uint32_t *b, uint32_t *state,
+                             bool rdna3);
+
 // Attempts finite nearest-even ADD/SUB/SUBREV; leaves outputs untouched on decline.
 bool binary_exact_x86_64_v3(Binary op, uint64_t flags, uint32_t exec_mask,
                             uint32_t instruction_flags, uint32_t *d, const uint32_t *a,
