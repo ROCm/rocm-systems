@@ -8,6 +8,7 @@ import math
 import pandas as pd
 
 from pc_sampling.pc_samples_derived_stats.pc_sample_classifier import SampleClass
+from pc_sampling.pc_samples_derived_stats.pc_sample_pipeline import Pipeline
 
 
 class PCSampleDerivedStats:
@@ -18,9 +19,36 @@ class PCSampleDerivedStats:
 
     def hole(self) -> float:
         """Return the percent of the total sample weight that is latency."""
+        return self._percent_of_total_weight(self._is_latency())
+
+    def pipe_hole(self, pipe: Pipeline) -> float:
+        """Return the percent of the total sample weight that is latency in a pipe."""
+        return self._percent_of_total_weight(self._is_pipe_hole(pipe))
+
+    def other_pipe_availability(self, pipe: Pipeline, other_pipe: Pipeline) -> float:
+        """Return the percent of total weight in holes where another pipe was free."""
+        if other_pipe == pipe:
+            msg = f"Other pipe must differ from the pipe, got {pipe.name} twice"
+            raise ValueError(msg)
+        return self._percent_of_total_weight(
+            self._is_pipe_hole(pipe) & self._did_not_issue(other_pipe)
+        )
+
+    def _is_latency(self) -> pd.Series:
+        return self.samples["sample_class"] == SampleClass.LATENCY
+
+    def _did_not_issue(self, pipe: Pipeline) -> pd.Series:
+        return ~self.samples[f"issue_{pipe.name.lower()}"]
+
+    def _is_pipe_hole(self, pipe: Pipeline) -> pd.Series:
+        return self._is_latency() & self._is_in_pipe(pipe)
+
+    def _is_in_pipe(self, pipe: Pipeline) -> pd.Series:
+        return self.samples["pipeline"].map(lambda pipeline: bool(pipeline & pipe))
+
+    def _percent_of_total_weight(self, is_selected: pd.Series) -> float:
         weights = self.samples["weight"]
         total_weight = weights.sum()
         if total_weight == 0:
             return math.nan
-        is_latency = self.samples["sample_class"] == SampleClass.LATENCY
-        return 100 * weights[is_latency].sum() / total_weight
+        return 100 * weights[is_selected].sum() / total_weight
