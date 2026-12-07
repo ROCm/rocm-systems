@@ -15,6 +15,7 @@
 #include <array>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <hip/hip_runtime_api.h>
@@ -330,11 +331,7 @@ thread_function(int id)
                     hipStream_t hip_stream;
                     hipError_t  err = hipStreamCreateWithFlags(&hip_stream, hipStreamNonBlocking);
                     if (err != hipSuccess) {
-                        {
-                            lock_guard<mutex> guard{io_mutex};
-                            cerr << "hipStreamCreateWithFlags() failed!" << endl;
-                        }
-                        exit(EXIT_FAILURE);
+                        fail("hipStreamCreateWithFlags() failed!");
                     }
 
                     uniform_int_distribution<size_t> file_dist{0, files.size() - 1};
@@ -348,17 +345,12 @@ thread_function(int id)
                     // The stream isn't registered, so it isn't tracked for deregistration; destroy it here.
                     err = hipStreamDestroy(hip_stream);
                     if (err != hipSuccess) {
-                        {
-                            lock_guard<mutex> guard{io_mutex};
-                            cerr << "hipStreamDestroy() failed!" << endl;
-                        }
-                        exit(EXIT_FAILURE);
+                        fail("hipStreamDestroy() failed!");
                     }
                 } break;
 
-                default: {
+                default:
                     fail("ERROR: Tried to pick a non-existent case");
-                }
             }
         }
     }
@@ -440,7 +432,7 @@ main()
         threads[i] = thread{thread_function, i};
     }
 
-    sleep(RUNTIME_S);
+    this_thread::sleep_for(chrono::seconds{RUNTIME_S});
     run_flag = false;
 
     for (size_t i{0}; i < N_THREADS; i++) {

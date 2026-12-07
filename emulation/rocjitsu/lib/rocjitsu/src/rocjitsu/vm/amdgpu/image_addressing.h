@@ -46,14 +46,15 @@ public:
   /// @brief Return no value when the allocation layout is unsupported.
   static std::optional<ImageAddressing> prepare(const ImageAddressConfig &config,
                                                 const ImageLayout &layout, uint32_t mip = 0);
-  /// @brief Reject tiled bases carrying unimplemented pipe/bank XOR selectors.
-  bool has_supported_base(uint64_t base) const {
-    return (base & ((uint64_t{1} << block_bits_) - 1)) == 0;
-  }
+  /// @brief Check alignment and whether tiled base XOR bits are supported.
+  bool has_supported_base(uint64_t base) const;
   /// @brief Check coordinates against the selected mip view, preserving array layers.
   bool contains(uint32_t x, uint32_t y, uint32_t z) const;
   /// @brief Address a texel whose coordinates satisfy contains().
   uint64_t byte_offset(uint32_t x, uint32_t y, uint32_t z, uint32_t sample = 0) const;
+  /// @brief Address a texel using the encoded base, including any tiled base XOR bits.
+  uint64_t byte_address(uint64_t base, uint32_t x, uint32_t y, uint32_t z,
+                        uint32_t sample = 0) const;
 
 private:
   ImageAddressing() = default;
@@ -64,6 +65,7 @@ private:
   uint32_t height_ = 1;         ///< Selected mip height in texels.
   uint32_t depth_ = 1;          ///< Selected mip depth, or unchanged array layer count.
   uint32_t block_bits_ = 0;     ///< Log2 storage-block size in bytes.
+  uint32_t base_xor_mask_ = 0;  ///< Address bits used as a within-block XOR in the image base.
   uint32_t block_width_ = 1;    ///< Storage-block width in texels.
   uint32_t block_height_ = 1;   ///< Storage-block height in texels.
   uint32_t pitch_ = 0;          ///< Resolved texel row pitch.

@@ -3,6 +3,7 @@
 
 #include "rocjitsu/vm/amdgpu/gpu_vm.h"
 
+#include "rocjitsu/base/rj_compiler.h"
 #include "rocjitsu/vm/amdgpu/device_cache_coherence.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm_transfer_batch.h"
 #include "rocjitsu/vm/amdgpu/vm_local_grants.h"
@@ -112,7 +113,7 @@ public:
       : translator(std::move(translator)), physical_memory(std::move(physical_memory)),
         fixed_execute_admission(this->translator && this->translator->execute_admission_is_fixed()),
         local_grants(this->translator ? this->translator->local_grants() : nullptr),
-        fault_reporter(std::move(fault_reporter)), cache_identity(allocate_vm_access_state_id()),
+        cache_identity(allocate_vm_access_state_id()), fault_reporter(std::move(fault_reporter)),
         cache_write_sequence(cache_write_sequence ? std::move(cache_write_sequence)
                                                   : std::make_shared<CacheWriteSequence>()),
         root_lineage(root_lineage ? std::move(root_lineage)
@@ -123,7 +124,11 @@ public:
   const std::shared_ptr<AddressSpaceTranslator> translator;
   const std::shared_ptr<PhysicalMemoryAccess> physical_memory;
   const bool fixed_execute_admission;
+  // Keep the retirement flag alongside the identity and grants checked on
+  // policy hits. Writers hold mutex, but readers of copied policy take no lease.
+  std::atomic<bool> valid{true};
   const VmLocalGrants *const local_grants;
+  const uint64_t cache_identity;
 
   std::optional<uint64_t> local_generation(uint64_t address, size_t size) const {
     if (!local_grants) {
@@ -136,7 +141,6 @@ public:
   // Generations share the callable too: pinning must not copy its target while
   // a fault callback is running under another generation's shared lease.
   const std::shared_ptr<const FaultReporter> fault_reporter;
-  const uint64_t cache_identity;
   const std::shared_ptr<CacheWriteSequence> cache_write_sequence;
   // Invalidation retains this identity; an explicit backing/root replacement
   // rotates it even if the caller reuses the same translator objects.
@@ -144,8 +148,6 @@ public:
   const std::shared_ptr<VmTransferEffectGate> effect_gate =
       std::make_shared<VmTransferEffectGate>();
   mutable util::DistributedSharedMutex mutex;
-  // Written under mutex; atomic so copied policy hits can check retirement without a lease.
-  std::atomic<bool> valid{true};
 };
 
 class GpuVmBindingState {
@@ -362,12 +364,11 @@ void VmTransferEffectGate::revoke() {
 }
 
 VmTransferToken::VmTransferToken(std::unique_ptr<VmDeferredTransfer> operation, std::size_t bytes,
-                                 VmDeferredWriteMaintenance write_maintenance, bool peer_origin)
+                                 VmDeferredWriteMaintenance write_maintenance)
     : operation_(std::move(operation)) {
   if (operation_) {
     operation_->read_result_.resize(bytes);
     operation_->write_maintenance_ = write_maintenance;
-    operation_->peer_origin_ = peer_origin;
   }
 }
 
@@ -375,7 +376,6 @@ VmTransferToken &VmTransferToken::operator=(VmTransferToken &&other) noexcept {
   if (this != &other) {
     cancel();
     operation_ = std::move(other.operation_);
-    completed_read_ = std::move(other.completed_read_);
   }
   return *this;
 }
@@ -385,7 +385,6 @@ void VmTransferToken::cancel() noexcept {
     operation_->cancel();
   }
   operation_.reset();
-  completed_read_.reset();
 }
 
 VmTransferStep AddressSpaceTranslator::read_step(PhysicalMemoryAccess &memory, uint64_t address,
@@ -412,16 +411,30 @@ public:
     GpuVmAccess access;
     // Whether this snapshot was captured through the VM's VMID routing.
     bool routed = false;
+
+    bool matches_vmid(const GpuVm *owner, uint32_t vmid) const {
+      return vm == owner && vm_instance == owner->instance_id_ && routed &&
+             access.info().vmid == vmid && access.is_current();
+    }
   };
 
   // Stable storage for snapshots borrowed within the outer execution batch.
   std::deque<Snapshot> snapshots;
+
+  // Consecutive requests usually share a VMID. This hint borrows a stable
+  // deque entry until the current batch ends or the host-call scope changes.
+  inline static thread_local const Snapshot *last_routed = nullptr;
 };
 
 GpuVmAccessBatchGuard::ScopedCache::ScopedCache()
-    : previous_(std::exchange(scoped_cache_, &cache_)) {}
+    : previous_(std::exchange(scoped_cache_, &cache_)) {
+  Cache::last_routed = nullptr;
+}
 
-GpuVmAccessBatchGuard::ScopedCache::~ScopedCache() { scoped_cache_ = previous_; }
+GpuVmAccessBatchGuard::ScopedCache::~ScopedCache() {
+  Cache::last_routed = nullptr;
+  scoped_cache_ = previous_;
+}
 
 GpuVmAccessBatchGuard::Cache &GpuVmAccessBatchGuard::thread_cache() {
   if (scoped_cache_) {
@@ -449,6 +462,7 @@ GpuVmAccessBatchGuard::~GpuVmAccessBatchGuard() {
   if (--vm_access_batch_depth != 0) {
     return;
   }
+  Cache::last_routed = nullptr;
   thread_cache().snapshots.clear();
 }
 
@@ -472,11 +486,20 @@ const GpuVmAccess *GpuVmAccessBatchGuard::find_snapshot_vmid(const GpuVm *vm, ui
     return nullptr;
   }
   auto &snapshots = thread_cache().snapshots;
-  const auto entry = std::ranges::find_if(snapshots, [&](const auto &candidate) {
-    return candidate.vm == vm && candidate.vm_instance == vm->instance_id_ && candidate.routed &&
-           candidate.access.info().vmid == vmid && candidate.access.is_current();
-  });
-  return entry != snapshots.end() ? &entry->access : nullptr;
+  const auto entry = std::ranges::find_if(
+      snapshots, [&](const auto &candidate) { return candidate.matches_vmid(vm, vmid); });
+  if (entry != snapshots.end()) {
+    Cache::last_routed = &*entry;
+  } else {
+    const auto access = vm->snapshot_vmid(vmid);
+    if (!access) {
+      return nullptr;
+    }
+    retain_snapshot(vm, access->cache_namespace().address_space, *access, true);
+    // A concurrent revocation makes this access retryable, not an absent binding.
+    Cache::last_routed = &snapshots.back();
+  }
+  return &Cache::last_routed->access;
 }
 
 void GpuVmAccessBatchGuard::retain_snapshot(const GpuVm *vm, AddressSpaceHandle handle,
@@ -639,13 +662,26 @@ VmTranslationResult IdentityAddressSpaceTranslator::translate(uint64_t address, 
                           .permissions = {.readable = true, .writable = true, .executable = true}}};
 }
 
+GpuVmAccess GpuVmAccess::share_for_worker() const {
+  // Keep the original owner alive for the VM's weak list of pinned states.
+  // The alias points directly to the same state, including its revocation
+  // gate and cache identity. Align owners to separate reference-count traffic.
+  struct alignas(64) Owner {
+    std::shared_ptr<GpuVmAccessState> state;
+  };
+  auto owner = std::make_shared<Owner>(access_state_);
+  return GpuVmAccess(address_space_, info_, {std::move(owner), access_state_.get()});
+}
+
 bool GpuVmAccess::is_current() const {
   return access_state_ != nullptr && access_state_->valid.load(std::memory_order_acquire);
 }
 
-uint64_t GpuVmAccess::cache_identity() const {
-  return access_state_ != nullptr ? access_state_->cache_identity : 0;
-}
+GpuVmAccess::GpuVmAccess(AddressSpaceHandle address_space, AddressSpaceInfo info,
+                         std::shared_ptr<GpuVmAccessState> access_state)
+    : address_space_(address_space), info_(info),
+      cache_identity_(access_state ? access_state->cache_identity : 0),
+      access_state_(std::move(access_state)) {}
 
 bool GpuVmAccess::execute_admission_is_fixed() const {
   return access_state_ != nullptr && access_state_->fixed_execute_admission;
@@ -910,8 +946,61 @@ bool GpuVmAccess::try_read_uncached_ram(uint64_t address, std::span<std::byte> b
                                                           bytes);
 }
 
+VmAccessOutcome
+GpuVmAccess::try_read_local_uc_words(const VmLocalGrantView &grant, uint64_t address,
+                                     std::span<uint32_t> dst, Mtype instruction_mtype,
+                                     const std::function<void(uint64_t)> &count_word) const {
+  if (!access_state_ || grant.identity() != cache_identity() ||
+      !grant.covers(address, dst.size_bytes())) {
+    return VmAccessOutcome::Complete;
+  }
+  MemoryIngressAdmission pt_admitted = admit_pt_rewalk();
+  if (pt_admitted.outcome != VmAccessOutcome::Complete) {
+    return VmAccessOutcome::Complete;
+  }
+  std::shared_lock state_lock(access_state_->mutex);
+  if (!access_state_->valid || !access_state_->translator || !access_state_->physical_memory) {
+    return VmAccessOutcome::Complete;
+  }
+  return access_state_->translator->try_read_local_uc_words(
+      *access_state_->physical_memory, grant, address, dst, instruction_mtype, count_word);
+}
+
 bool GpuVmAccess::revoked() const {
   return access_state_ != nullptr && !access_state_->valid.load(std::memory_order_acquire);
+}
+
+size_t GpuVmAccess::try_read_rows(uint64_t address, uint64_t stride, size_t row_bytes,
+                                  std::span<std::byte> dst) const {
+  // Adjacent rows can share a backing transaction in the contiguous path.
+  // Only batch disjoint rows with a gap, whose original transfers end at each row.
+  if (!row_bytes || stride <= row_bytes || row_bytes > kMaxContiguousBytes ||
+      dst.size() % row_bytes) {
+    return 0;
+  }
+  const size_t rows = dst.size() / row_bytes;
+  if (rows < 2 || rows > kMaxReadRows || row_bytes - 1 > UINT64_MAX - address ||
+      stride > (UINT64_MAX - address - (row_bytes - 1)) / (rows - 1)) {
+    return 0;
+  }
+  const uint64_t last_offset = stride * (rows - 1) + (row_bytes - 1);
+  if (last_offset >= SIZE_MAX) {
+    return 0;
+  }
+  const VmLocalGrantView grant = local_grant_view(address, static_cast<size_t>(last_offset + 1));
+  if (!grant) {
+    return 0;
+  }
+  MemoryIngressAdmission pt_admitted = admit_pt_rewalk();
+  if (pt_admitted.outcome != VmAccessOutcome::Complete) {
+    return 0;
+  }
+  std::shared_lock state_lock(access_state_->mutex);
+  if (!access_state_->valid || !access_state_->translator || !access_state_->physical_memory) {
+    return 0;
+  }
+  return access_state_->translator->try_read_rows(*access_state_->physical_memory, grant, address,
+                                                  stride, row_bytes, dst);
 }
 
 bool GpuVmAccess::try_read_contiguous(uint64_t address, std::span<std::byte> bytes) const {
@@ -969,42 +1058,53 @@ std::optional<Mtype> GpuVmAccess::query_mtype(uint64_t address) const {
   return access_state_->translator->query_mtype(address);
 }
 
+namespace {
+
+// Keep the leases and snapshot construction off the stack of policy hits.
+template <typename Snapshots>
+RJ_NOINLINE std::optional<Mtype>
+refill_mtype(const GpuVmAccess &access, uint64_t address, GpuVmAccessState &state,
+             std::size_t index, uint64_t &cache_identity, std::unique_ptr<Snapshots> &snapshots) {
+  MemoryIngressAdmission pt_admitted = access.admit_pt_rewalk();
+  if (pt_admitted.outcome != VmAccessOutcome::Complete) {
+    return std::nullopt;
+  }
+  std::shared_lock state_lock(state.mutex);
+  if (!state.valid || state.translator == nullptr) {
+    return std::nullopt;
+  }
+  if (!snapshots) {
+    snapshots = std::make_unique<Snapshots>();
+  } else if (cache_identity != state.cache_identity) {
+    // Release the old tokens without materializing another table on the stack.
+    for (auto &snapshot : *snapshots) {
+      snapshot = {};
+    }
+  }
+  cache_identity = state.cache_identity;
+  auto &snapshot = (*snapshots)[index];
+  snapshot = state.translator->snapshot_mtype(address);
+  return snapshot.mtype;
+}
+
+} // namespace
+
 std::optional<Mtype> GpuVmAccess::query_mtype(uint64_t address, VmMtypeCache &cache) const {
   if (access_state_ == nullptr) {
     return std::nullopt;
   }
   // A hit uses copied policy only. Retirement invalidates the snapshot's state
   // before releasing any frontend storage; misses remain under its lease.
-  const bool same_generation =
-      cache.snapshots_ && cache.cache_identity_ == access_state_->cache_identity;
   const std::size_t index = VmMtypeCache::snapshot_index(address);
-  if (same_generation && access_state_->valid.load(std::memory_order_acquire)) {
+  if (cache.snapshots_ && cache.cache_identity_ == access_state_->cache_identity &&
+      access_state_->valid.load(std::memory_order_acquire)) {
     const auto &snapshot = (*cache.snapshots_)[index];
     if (snapshot.unchanged(address)) {
       return snapshot.mtype;
     }
   }
-  MemoryIngressAdmission pt_admitted = admit_pt_rewalk();
-  if (pt_admitted.outcome != VmAccessOutcome::Complete) {
-    return std::nullopt;
-  }
-  std::shared_lock state_lock(access_state_->mutex);
-  if (!access_state_->valid || access_state_->translator == nullptr) {
-    return std::nullopt;
-  }
-  if (!same_generation) {
-    // Complete first-use allocation before publishing the generation. Reuse the
-    // existing table on generation changes, dropping every old mutation token.
-    if (!cache.snapshots_) {
-      cache.snapshots_ = std::make_unique<VmMtypeCache::Snapshots>();
-    } else {
-      *cache.snapshots_ = {};
-    }
-    cache.cache_identity_ = access_state_->cache_identity;
-  }
-  auto &snapshot = (*cache.snapshots_)[index];
-  snapshot = access_state_->translator->snapshot_mtype(address);
-  return snapshot.mtype;
+  return refill_mtype(*this, address, *access_state_, index, cache.cache_identity_,
+                      cache.snapshots_);
 }
 
 bool GpuVmAccess::cached_private_uc_hint(uint64_t address, const VmMtypeCache &cache) const {
@@ -1189,7 +1289,7 @@ VmAccessOutcome GpuVmAccess::transfer_tokenized(
     uint64_t address, Span bytes, std::size_t &completed_bytes, VmTransferToken &token,
     VmAccessKind access, bool allow_deferred, const VmTransferMaintenance &maintenance,
     const VmTransferIngress &ingress, const VmPrivateUcGttCopySource &copy_source,
-    GpuVmTransferBatch *batch) const {
+    GpuVmTransferBatch *batch, std::shared_ptr<const PendingCacheFill> *fill) const {
   const auto release_batch = [&] {
     if (batch) {
       batch->release();
@@ -1241,7 +1341,8 @@ VmAccessOutcome GpuVmAccess::transfer_tokenized(
       // polling holds the VM revocation lease or caller-owned data pointers.
       if (valid && !operation.submitted_) {
         operation.submitted_ = true;
-        operation.submit();
+        operation.submit(fill ? VmDeferredTransfer::CacheAllocation::RequestFill
+                              : VmDeferredTransfer::CacheAllocation::Bypass);
       }
       const VmAccessOutcome outcome = valid
                                           ? operation.poll(operation.read_result_)
@@ -1256,14 +1357,11 @@ VmAccessOutcome GpuVmAccess::transfer_tokenized(
       }
       if constexpr (!std::is_const_v<typename Span::element_type>) {
         std::ranges::copy(operation.read_result_, bytes.begin() + completed_bytes);
-      }
-      if constexpr (!std::is_const_v<typename Span::element_type>) {
-        if (std::optional<CanonicalLineFreshness::ReadStamp> stamp =
-                operation.completed_read_stamp()) {
-          token.completed_read_ =
-              VmCompletedRead{.stamp = std::move(*stamp), .peer_origin = operation.peer_origin_};
-        } else {
-          token.completed_read_.reset();
+        if (fill) {
+          auto sampled = operation.pending_cache_fill();
+          if (sampled && sampled->size == operation.read_result_.size()) {
+            *fill = std::move(sampled);
+          }
         }
       }
       completed_bytes += operation.read_result_.size();
@@ -1488,6 +1586,14 @@ VmAccessOutcome GpuVmAccess::read(uint64_t address, std::span<std::byte> bytes,
   }
   return transfer_tokenized(address, bytes, completed_bytes, token, access, allow_deferred,
                             maintenance, ingress, copy_source);
+}
+
+VmAccessOutcome GpuVmAccess::read_for_cache(uint64_t address, std::span<std::byte> bytes,
+                                            std::size_t &completed_bytes, VmTransferToken &token,
+                                            std::shared_ptr<const PendingCacheFill> &fill) const {
+  fill.reset();
+  return transfer_tokenized(address, bytes, completed_bytes, token, VmAccessKind::Read, true, {},
+                            {}, {}, nullptr, &fill);
 }
 
 VmAccessOutcome GpuVmAccess::write(uint64_t address, std::span<const std::byte> bytes,
@@ -2548,16 +2654,11 @@ const GpuVmAccess *GpuVm::borrow_snapshot(AddressSpaceHandle handle) const {
 
 const GpuVmAccess *GpuVm::borrow_snapshot_vmid(uint32_t vmid) const {
   assert(GpuVmAccessBatchGuard::active());
-  if (const GpuVmAccess *cached = GpuVmAccessBatchGuard::find_snapshot_vmid(this, vmid)) {
-    return cached;
+  if (const auto *last = GpuVmAccessBatchGuard::Cache::last_routed;
+      last && last->matches_vmid(this, vmid)) {
+    return &last->access;
   }
-  if (const std::optional<GpuVmAccess> access = snapshot_vmid(vmid)) {
-    GpuVmAccessBatchGuard::retain_snapshot(this, access->cache_namespace().address_space, *access,
-                                           true);
-    // A concurrent revocation makes this access retryable, not an absent binding.
-    return &GpuVmAccessBatchGuard::thread_cache().snapshots.back().access;
-  }
-  return nullptr;
+  return GpuVmAccessBatchGuard::find_snapshot_vmid(this, vmid);
 }
 
 VmTranslationResult GpuVm::translate(AddressSpaceHandle handle, uint64_t address, std::size_t size,

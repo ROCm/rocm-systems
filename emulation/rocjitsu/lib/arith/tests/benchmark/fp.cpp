@@ -138,51 +138,116 @@ void add_fp(std::vector<Benchmark> &cases) {
   add(cases, "fp", "v_mad_legacy_f32_w64", [](Operands &r, uint64_t flags) {
     return rj_arith_v_mad_legacy_f32_w64(flags, UINT64_MAX, 0, r.d, r.a, r.b, r.c, &r.status);
   });
-  add(cases, "fp", "v_fma_mix_f32_bf16_w32", [](Operands &r, uint64_t flags) {
-    return rj_arith_v_fma_mix_f32_bf16_w32(flags, UINT32_MAX, 0, r.d, r.a, r.b, r.c, &r.status);
+  add(cases, "fp", "v_mad_f32_w32_gfx1010", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_mad_f32_w32_gfx1010(flags, UINT32_MAX, 0, r.d, r.a, r.b, r.c, &r.status);
   });
-  add(cases, "fp", "v_fma_mixlo_bf16_w32", [](Operands &r, uint64_t flags) {
-    return rj_arith_v_fma_mixlo_bf16_w32(flags, UINT32_MAX, 0, r.d, r.a, r.b, r.c, &r.status);
+  add(cases, "fp", "v_mad_f32_w64_gfx1010", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_mad_f32_w64_gfx1010(flags, UINT64_MAX, 0, r.d, r.a, r.b, r.c, &r.status);
   });
-  add(cases, "fp", "v_fma_mixhi_bf16_w32", [](Operands &r, uint64_t flags) {
-    return rj_arith_v_fma_mixhi_bf16_w32(flags, UINT32_MAX, 0, r.d, r.a, r.b, r.c, &r.status);
+  add(cases, "fp", "v_mad_legacy_f32_w32_gfx1010", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_mad_legacy_f32_w32_gfx1010(flags, UINT32_MAX, 0, r.d, r.a, r.b, r.c,
+                                                 &r.status);
   });
-  add(cases, "fp", "v_mad_mix_f32_w32", [](Operands &r, uint64_t flags) {
-    return rj_arith_v_mad_mix_f32_w32(flags, UINT32_MAX, 0, r.d, r.a, r.b, r.c, &r.status);
+  add(cases, "fp", "v_mad_legacy_f32_w64_gfx1010", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_mad_legacy_f32_w64_gfx1010(flags, UINT64_MAX, 0, r.d, r.a, r.b, r.c,
+                                                 &r.status);
   });
-  add(cases, "fp", "v_mad_mix_f32_w64", [](Operands &r, uint64_t flags) {
-    return rj_arith_v_mad_mix_f32_w64(flags, UINT64_MAX, 0, r.d, r.a, r.b, r.c, &r.status);
-  });
-  add(cases, "fp", "v_mad_mixlo_f16_w32", [](Operands &r, uint64_t flags) {
-    return rj_arith_v_mad_mixlo_f16_w32(flags, UINT32_MAX, 0, r.d, r.a, r.b, r.c, &r.status);
-  });
-  add(cases, "fp", "v_mad_mixlo_f16_w64", [](Operands &r, uint64_t flags) {
-    return rj_arith_v_mad_mixlo_f16_w64(flags, UINT64_MAX, 0, r.d, r.a, r.b, r.c, &r.status);
-  });
-  add(cases, "fp", "v_mad_mixhi_f16_w32", [](Operands &r, uint64_t flags) {
-    return rj_arith_v_mad_mixhi_f16_w32(flags, UINT32_MAX, 0, r.d, r.a, r.b, r.c, &r.status);
-  });
-  add(cases, "fp", "v_mad_mixhi_f16_w64", [](Operands &r, uint64_t flags) {
-    return rj_arith_v_mad_mixhi_f16_w64(flags, UINT64_MAX, 0, r.d, r.a, r.b, r.c, &r.status);
-  });
-  add(cases, "fp", "v_mad_mix_f32_w32_gfx908", [](Operands &r, uint64_t flags) {
-    return rj_arith_v_mad_mix_f32_w32_gfx908(flags, UINT32_MAX, 0, r.d, r.a, r.b, r.c, &r.status);
-  });
-  add(cases, "fp", "v_mad_mix_f32_w64_gfx908", [](Operands &r, uint64_t flags) {
-    return rj_arith_v_mad_mix_f32_w64_gfx908(flags, UINT64_MAX, 0, r.d, r.a, r.b, r.c, &r.status);
-  });
-  add(cases, "fp", "v_mad_mixlo_f16_w32_gfx908", [](Operands &r, uint64_t flags) {
-    return rj_arith_v_mad_mixlo_f16_w32_gfx908(flags, UINT32_MAX, 0, r.d, r.a, r.b, r.c, &r.status);
-  });
-  add(cases, "fp", "v_mad_mixlo_f16_w64_gfx908", [](Operands &r, uint64_t flags) {
-    return rj_arith_v_mad_mixlo_f16_w64_gfx908(flags, UINT64_MAX, 0, r.d, r.a, r.b, r.c, &r.status);
-  });
-  add(cases, "fp", "v_mad_mixhi_f16_w32_gfx908", [](Operands &r, uint64_t flags) {
-    return rj_arith_v_mad_mixhi_f16_w32_gfx908(flags, UINT32_MAX, 0, r.d, r.a, r.b, r.c, &r.status);
-  });
-  add(cases, "fp", "v_mad_mixhi_f16_w64_gfx908", [](Operands &r, uint64_t flags) {
-    return rj_arith_v_mad_mixhi_f16_w64_gfx908(flags, UINT64_MAX, 0, r.d, r.a, r.b, r.c, &r.status);
-  });
+  add(
+      cases, "fp", "v_fma_mix_f32_bf16_w32",
+      [](Operands &r, uint64_t flags) {
+        return rj_arith_v_fma_mix_f32_bf16_w32(flags, UINT32_MAX, 0, r.d, r.a, r.b, r.c, &r.status);
+      },
+      OperandLayout::Float32Inputs);
+  add(
+      cases, "fp", "v_fma_mixlo_bf16_w32",
+      [](Operands &r, uint64_t flags) {
+        return rj_arith_v_fma_mixlo_bf16_w32(flags, UINT32_MAX, 0, r.d, r.a, r.b, r.c, &r.status);
+      },
+      OperandLayout::Float32Inputs);
+  add(
+      cases, "fp", "v_fma_mixhi_bf16_w32",
+      [](Operands &r, uint64_t flags) {
+        return rj_arith_v_fma_mixhi_bf16_w32(flags, UINT32_MAX, 0, r.d, r.a, r.b, r.c, &r.status);
+      },
+      OperandLayout::Float32Inputs);
+  add(
+      cases, "fp", "v_mad_mix_f32_w32",
+      [](Operands &r, uint64_t flags) {
+        return rj_arith_v_mad_mix_f32_w32(flags, UINT32_MAX, 0, r.d, r.a, r.b, r.c, &r.status);
+      },
+      OperandLayout::Float32Inputs);
+  add(
+      cases, "fp", "v_mad_mix_f32_w64",
+      [](Operands &r, uint64_t flags) {
+        return rj_arith_v_mad_mix_f32_w64(flags, UINT64_MAX, 0, r.d, r.a, r.b, r.c, &r.status);
+      },
+      OperandLayout::Float32Inputs);
+  add(
+      cases, "fp", "v_mad_mixlo_f16_w32",
+      [](Operands &r, uint64_t flags) {
+        return rj_arith_v_mad_mixlo_f16_w32(flags, UINT32_MAX, 0, r.d, r.a, r.b, r.c, &r.status);
+      },
+      OperandLayout::Float32Inputs);
+  add(
+      cases, "fp", "v_mad_mixlo_f16_w64",
+      [](Operands &r, uint64_t flags) {
+        return rj_arith_v_mad_mixlo_f16_w64(flags, UINT64_MAX, 0, r.d, r.a, r.b, r.c, &r.status);
+      },
+      OperandLayout::Float32Inputs);
+  add(
+      cases, "fp", "v_mad_mixhi_f16_w32",
+      [](Operands &r, uint64_t flags) {
+        return rj_arith_v_mad_mixhi_f16_w32(flags, UINT32_MAX, 0, r.d, r.a, r.b, r.c, &r.status);
+      },
+      OperandLayout::Float32Inputs);
+  add(
+      cases, "fp", "v_mad_mixhi_f16_w64",
+      [](Operands &r, uint64_t flags) {
+        return rj_arith_v_mad_mixhi_f16_w64(flags, UINT64_MAX, 0, r.d, r.a, r.b, r.c, &r.status);
+      },
+      OperandLayout::Float32Inputs);
+  add(
+      cases, "fp", "v_mad_mix_f32_w32_gfx908",
+      [](Operands &r, uint64_t flags) {
+        return rj_arith_v_mad_mix_f32_w32_gfx908(flags, UINT32_MAX, 0, r.d, r.a, r.b, r.c,
+                                                 &r.status);
+      },
+      OperandLayout::Float32Inputs);
+  add(
+      cases, "fp", "v_mad_mix_f32_w64_gfx908",
+      [](Operands &r, uint64_t flags) {
+        return rj_arith_v_mad_mix_f32_w64_gfx908(flags, UINT64_MAX, 0, r.d, r.a, r.b, r.c,
+                                                 &r.status);
+      },
+      OperandLayout::Float32Inputs);
+  add(
+      cases, "fp", "v_mad_mixlo_f16_w32_gfx908",
+      [](Operands &r, uint64_t flags) {
+        return rj_arith_v_mad_mixlo_f16_w32_gfx908(flags, UINT32_MAX, 0, r.d, r.a, r.b, r.c,
+                                                   &r.status);
+      },
+      OperandLayout::Float32Inputs);
+  add(
+      cases, "fp", "v_mad_mixlo_f16_w64_gfx908",
+      [](Operands &r, uint64_t flags) {
+        return rj_arith_v_mad_mixlo_f16_w64_gfx908(flags, UINT64_MAX, 0, r.d, r.a, r.b, r.c,
+                                                   &r.status);
+      },
+      OperandLayout::Float32Inputs);
+  add(
+      cases, "fp", "v_mad_mixhi_f16_w32_gfx908",
+      [](Operands &r, uint64_t flags) {
+        return rj_arith_v_mad_mixhi_f16_w32_gfx908(flags, UINT32_MAX, 0, r.d, r.a, r.b, r.c,
+                                                   &r.status);
+      },
+      OperandLayout::Float32Inputs);
+  add(
+      cases, "fp", "v_mad_mixhi_f16_w64_gfx908",
+      [](Operands &r, uint64_t flags) {
+        return rj_arith_v_mad_mixhi_f16_w64_gfx908(flags, UINT64_MAX, 0, r.d, r.a, r.b, r.c,
+                                                   &r.status);
+      },
+      OperandLayout::Float32Inputs);
   add(cases, "fp", "v_pk_fma_f32_w32_gfx942", [](Operands &r, uint64_t flags) {
     return rj_arith_v_pk_fma_f32_w32_gfx942(flags, UINT32_MAX, 0, r.d, r.a, r.b, r.c, &r.status);
   });
@@ -2075,6 +2140,228 @@ void add_fp(std::vector<Benchmark> &cases) {
   });
   add(cases, "fp", "v_mul_f32_w64_gfx1250", [](Operands &r, uint64_t flags) {
     return rj_arith_v_mul_f32_w64_gfx1250(flags, UINT64_MAX, 0, r.d, r.a, r.b, &r.status);
+  });
+  add(cases, "fp", "v_div_fixup_legacy_f16_w32_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_div_fixup_legacy_f16_w32_gfx950(flags, UINT32_MAX, 0, r.d, r.a, r.b, r.c,
+                                                      &r.status);
+  });
+  add(cases, "fp", "v_div_fixup_legacy_f16_w64_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_div_fixup_legacy_f16_w64_gfx950(flags, UINT64_MAX, 0, r.d, r.a, r.b, r.c,
+                                                      &r.status);
+  });
+  add(cases, "fp", "v_div_fixup_f16_w32_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_div_fixup_f16_w32_gfx950(flags, UINT32_MAX, 0, r.d, r.a, r.b, r.c, &r.status);
+  });
+  add(cases, "fp", "v_div_fixup_f16_w64_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_div_fixup_f16_w64_gfx950(flags, UINT64_MAX, 0, r.d, r.a, r.b, r.c, &r.status);
+  });
+  add(cases, "fp", "v_div_fixup_f32_w32_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_div_fixup_f32_w32_gfx950(flags, UINT32_MAX, 0, r.d, r.a, r.b, r.c, &r.status);
+  });
+  add(cases, "fp", "v_div_fixup_f32_w64_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_div_fixup_f32_w64_gfx950(flags, UINT64_MAX, 0, r.d, r.a, r.b, r.c, &r.status);
+  });
+  add(cases, "fp", "v_div_fixup_f64_w32_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_div_fixup_f64_w32_gfx950(flags, UINT32_MAX, 0, r.d, r.a, r.b, r.c, &r.status);
+  });
+  add(cases, "fp", "v_div_fixup_f64_w64_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_div_fixup_f64_w64_gfx950(flags, UINT64_MAX, 0, r.d, r.a, r.b, r.c, &r.status);
+  });
+  add(cases, "fp", "v_div_scale_f32_w32_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_div_scale_f32_w32_gfx950(flags, UINT32_MAX, 0, r.d, &r.condition32, r.a, r.b,
+                                               r.c);
+  });
+  add(cases, "fp", "v_div_scale_f32_w64_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_div_scale_f32_w64_gfx950(flags, UINT64_MAX, 0, r.d, &r.condition64, r.a, r.b,
+                                               r.c);
+  });
+  add(cases, "fp", "v_div_scale_f64_w32_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_div_scale_f64_w32_gfx950(flags, UINT32_MAX, 0, r.d, &r.condition32, r.a, r.b,
+                                               r.c);
+  });
+  add(cases, "fp", "v_div_scale_f64_w64_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_div_scale_f64_w64_gfx950(flags, UINT64_MAX, 0, r.d, &r.condition64, r.a, r.b,
+                                               r.c);
+  });
+  add(cases, "fp", "v_div_fmas_f32_w32_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_div_fmas_f32_w32_gfx950(flags, UINT32_MAX, 0, r.d, r.a, r.b, r.c, 0,
+                                              &r.status);
+  });
+  add(cases, "fp", "v_div_fmas_f32_w64_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_div_fmas_f32_w64_gfx950(flags, UINT64_MAX, 0, r.d, r.a, r.b, r.c, 0,
+                                              &r.status);
+  });
+  add(cases, "fp", "v_div_fmas_f64_w32_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_div_fmas_f64_w32_gfx950(flags, UINT32_MAX, 0, r.d, r.a, r.b, r.c, 0,
+                                              &r.status);
+  });
+  add(cases, "fp", "v_div_fmas_f64_w64_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_div_fmas_f64_w64_gfx950(flags, UINT64_MAX, 0, r.d, r.a, r.b, r.c, 0,
+                                              &r.status);
+  });
+  add(cases, "fp", "v_rcp_f64_w32_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_rcp_f64_w32_gfx950(flags, UINT32_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(cases, "fp", "v_rcp_f64_w64_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_rcp_f64_w64_gfx950(flags, UINT64_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(cases, "fp", "v_rsq_f64_w32_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_rsq_f64_w32_gfx950(flags, UINT32_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(cases, "fp", "v_rsq_f64_w64_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_rsq_f64_w64_gfx950(flags, UINT64_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(cases, "fp", "v_sqrt_f64_w32_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_sqrt_f64_w32_gfx950(flags, UINT32_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(cases, "fp", "v_sqrt_f64_w64_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_sqrt_f64_w64_gfx950(flags, UINT64_MAX, 0, r.d, r.a, &r.status);
+  });
+  add(
+      cases, "fp", "v_mad_mix_f32_w32_gfx950",
+      [](Operands &r, uint64_t flags) {
+        return rj_arith_v_mad_mix_f32_w32_gfx950(flags | RJ_ARITH_FP_IEEE_MODE, UINT32_MAX, 0, r.d,
+                                                 r.a, r.b, r.c, &r.status);
+      },
+      OperandLayout::Float32Inputs);
+  add(
+      cases, "fp", "v_mad_mix_f32_w64_gfx950",
+      [](Operands &r, uint64_t flags) {
+        return rj_arith_v_mad_mix_f32_w64_gfx950(flags | RJ_ARITH_FP_IEEE_MODE, UINT64_MAX, 0, r.d,
+                                                 r.a, r.b, r.c, &r.status);
+      },
+      OperandLayout::Float32Inputs);
+  add(
+      cases, "fp", "v_mad_mixlo_f16_w32_gfx950",
+      [](Operands &r, uint64_t flags) {
+        return rj_arith_v_mad_mixlo_f16_w32_gfx950(flags | RJ_ARITH_FP_IEEE_MODE, UINT32_MAX, 0,
+                                                   r.d, r.a, r.b, r.c, &r.status);
+      },
+      OperandLayout::Float32Inputs);
+  add(
+      cases, "fp", "v_mad_mixlo_f16_w64_gfx950",
+      [](Operands &r, uint64_t flags) {
+        return rj_arith_v_mad_mixlo_f16_w64_gfx950(flags | RJ_ARITH_FP_IEEE_MODE, UINT64_MAX, 0,
+                                                   r.d, r.a, r.b, r.c, &r.status);
+      },
+      OperandLayout::Float32Inputs);
+  add(
+      cases, "fp", "v_mad_mixhi_f16_w32_gfx950",
+      [](Operands &r, uint64_t flags) {
+        return rj_arith_v_mad_mixhi_f16_w32_gfx950(flags | RJ_ARITH_FP_IEEE_MODE, UINT32_MAX, 0,
+                                                   r.d, r.a, r.b, r.c, &r.status);
+      },
+      OperandLayout::Float32Inputs);
+  add(
+      cases, "fp", "v_mad_mixhi_f16_w64_gfx950",
+      [](Operands &r, uint64_t flags) {
+        return rj_arith_v_mad_mixhi_f16_w64_gfx950(flags | RJ_ARITH_FP_IEEE_MODE, UINT64_MAX, 0,
+                                                   r.d, r.a, r.b, r.c, &r.status);
+      },
+      OperandLayout::Float32Inputs);
+  add(cases, "fp", "v_mul_legacy_f32_w32_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_mul_legacy_f32_w32_gfx950(flags, UINT32_MAX, 0, r.d, r.a, r.b, &r.status);
+  });
+  add(cases, "fp", "v_mul_legacy_f32_w64_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_mul_legacy_f32_w64_gfx950(flags, UINT64_MAX, 0, r.d, r.a, r.b, &r.status);
+  });
+  add(cases, "fp", "v_mad_f16_w32_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_mad_f16_w32_gfx950(flags, UINT32_MAX, 0, r.d, r.a, r.b, r.c, &r.status);
+  });
+  add(cases, "fp", "v_mad_f16_w64_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_mad_f16_w64_gfx950(flags, UINT64_MAX, 0, r.d, r.a, r.b, r.c, &r.status);
+  });
+  add(cases, "fp", "v_mad_legacy_f16_w32_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_mad_legacy_f16_w32_gfx950(flags, UINT32_MAX, 0, r.d, r.a, r.b, r.c,
+                                                &r.status);
+  });
+  add(cases, "fp", "v_mad_legacy_f16_w64_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_mad_legacy_f16_w64_gfx950(flags, UINT64_MAX, 0, r.d, r.a, r.b, r.c,
+                                                &r.status);
+  });
+  add(cases, "fp", "v_pk_fma_f16_w32_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_pk_fma_f16_w32_gfx950(flags, UINT32_MAX, 0, r.d, r.a, r.b, r.c, &r.status);
+  });
+  add(cases, "fp", "v_pk_fma_f16_w64_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_pk_fma_f16_w64_gfx950(flags, UINT64_MAX, 0, r.d, r.a, r.b, r.c, &r.status);
+  });
+  add(cases, "fp", "v_pk_fmac_f16_w32_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_pk_fmac_f16_w32_gfx950(flags, UINT32_MAX, 0, r.d, r.a, r.b, &r.status);
+  });
+  add(cases, "fp", "v_pk_fmac_f16_w64_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_pk_fmac_f16_w64_gfx950(flags, UINT64_MAX, 0, r.d, r.a, r.b, &r.status);
+  });
+  add(cases, "fp", "v_pk_fma_f32_w32_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_pk_fma_f32_w32_gfx950(flags, UINT32_MAX, 0, r.d, r.a, r.b, r.c, &r.status);
+  });
+  add(cases, "fp", "v_pk_fma_f32_w64_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_pk_fma_f32_w64_gfx950(flags, UINT64_MAX, 0, r.d, r.a, r.b, r.c, &r.status);
+  });
+  add(cases, "fp", "v_pk_add_f32_w32_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_pk_add_f32_w32_gfx950(flags, UINT32_MAX, 0, r.d, r.a, r.b, &r.status);
+  });
+  add(cases, "fp", "v_pk_add_f32_w64_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_pk_add_f32_w64_gfx950(flags, UINT64_MAX, 0, r.d, r.a, r.b, &r.status);
+  });
+  add(cases, "fp", "v_pk_mul_f32_w32_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_pk_mul_f32_w32_gfx950(flags, UINT32_MAX, 0, r.d, r.a, r.b, &r.status);
+  });
+  add(cases, "fp", "v_pk_mul_f32_w64_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_pk_mul_f32_w64_gfx950(flags, UINT64_MAX, 0, r.d, r.a, r.b, &r.status);
+  });
+  add(cases, "fp", "v_add_f16_w32_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_add_f16_w32_gfx950(flags, UINT32_MAX, 0, r.d, r.a, r.b, &r.status);
+  });
+  add(cases, "fp", "v_add_f16_w64_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_add_f16_w64_gfx950(flags, UINT64_MAX, 0, r.d, r.a, r.b, &r.status);
+  });
+  add(cases, "fp", "v_sub_f16_w32_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_sub_f16_w32_gfx950(flags, UINT32_MAX, 0, r.d, r.a, r.b, &r.status);
+  });
+  add(cases, "fp", "v_sub_f16_w64_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_sub_f16_w64_gfx950(flags, UINT64_MAX, 0, r.d, r.a, r.b, &r.status);
+  });
+  add(cases, "fp", "v_subrev_f16_w32_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_subrev_f16_w32_gfx950(flags, UINT32_MAX, 0, r.d, r.a, r.b, &r.status);
+  });
+  add(cases, "fp", "v_subrev_f16_w64_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_subrev_f16_w64_gfx950(flags, UINT64_MAX, 0, r.d, r.a, r.b, &r.status);
+  });
+  add(cases, "fp", "v_mul_f16_w32_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_mul_f16_w32_gfx950(flags, UINT32_MAX, 0, r.d, r.a, r.b, &r.status);
+  });
+  add(cases, "fp", "v_mul_f16_w64_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_mul_f16_w64_gfx950(flags, UINT64_MAX, 0, r.d, r.a, r.b, &r.status);
+  });
+  add(cases, "fp", "v_pk_add_f16_w32_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_pk_add_f16_w32_gfx950(flags, UINT32_MAX, 0, r.d, r.a, r.b, &r.status);
+  });
+  add(cases, "fp", "v_pk_add_f16_w64_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_pk_add_f16_w64_gfx950(flags, UINT64_MAX, 0, r.d, r.a, r.b, &r.status);
+  });
+  add(cases, "fp", "v_pk_mul_f16_w32_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_pk_mul_f16_w32_gfx950(flags, UINT32_MAX, 0, r.d, r.a, r.b, &r.status);
+  });
+  add(cases, "fp", "v_pk_mul_f16_w64_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_pk_mul_f16_w64_gfx950(flags, UINT64_MAX, 0, r.d, r.a, r.b, &r.status);
+  });
+  add(cases, "fp", "v_ldexp_f16_w32_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_ldexp_f16_w32_gfx950(flags, UINT32_MAX, 0, r.d, r.a, r.b, &r.status);
+  });
+  add(cases, "fp", "v_ldexp_f16_w64_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_ldexp_f16_w64_gfx950(flags, UINT64_MAX, 0, r.d, r.a, r.b, &r.status);
+  });
+  add(cases, "fp", "v_ldexp_f32_w32_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_ldexp_f32_w32_gfx950(flags, UINT32_MAX, 0, r.d, r.a, r.b, &r.status);
+  });
+  add(cases, "fp", "v_ldexp_f32_w64_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_ldexp_f32_w64_gfx950(flags, UINT64_MAX, 0, r.d, r.a, r.b, &r.status);
+  });
+  add(cases, "fp", "v_ldexp_f64_w32_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_ldexp_f64_w32_gfx950(flags, UINT32_MAX, 0, r.d, r.a, r.b, &r.status);
+  });
+  add(cases, "fp", "v_ldexp_f64_w64_gfx950", [](Operands &r, uint64_t flags) {
+    return rj_arith_v_ldexp_f64_w64_gfx950(flags, UINT64_MAX, 0, r.d, r.a, r.b, &r.status);
   });
 }
 

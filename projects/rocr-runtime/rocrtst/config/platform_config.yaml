@@ -77,6 +77,7 @@ groups:
     - rocrtstFunc.Memory_Fragment_Overlap_Test
     - rocrtstFunc.Memory_Fragment_ZeroInit_Test
     - rocrtstFunc.Memory_Fragment_Coherence_Test
+    - rocrtstFunc.Memory_Fragment_Device_Kernarg_Test
     - rocrtstFunc.Device_Mem_No_Host_Access_Default_Test
     - rocrtstFunc.Device_Mem_No_Host_Access_Enabled_Test
     - rocrtstFunc.Loader_ReservedAddress_Test
@@ -97,6 +98,7 @@ groups:
     - rocrtstNeg.Queue_Validation_InvalidGroupMemory
     - rocrtstNeg.Queue_Validation_InvalidKernelObject
     - rocrtstNeg.Queue_Validation_InvalidPacket
+    - rocrtstNeg.System_Error_Handler_Signal_Exhaustion
 
   Atomics:
     - rocrtstFunc.Memory_Atomic_Add_Test
@@ -192,6 +194,7 @@ platforms:
       - rocrtstFunc.VirtMemory_GPUtoHostAccess_Test
       - rocrtstFunc.VirtMemory_Interprocess_DevicePool_Test
       - rocrtstFunc.VirtMemory_Interprocess_HostPool_Test
+      - rocrtstFunc.VirtMemory_Interprocess_PeerGpu_HostAccess_Test
       - rocrtstFunc.Filter_Devices_Test
       - rocrtstFunc.GpuCoreDump_DefaultPattern
       - rocrtstFunc.GpuCoreDump_CustomPattern
@@ -212,12 +215,17 @@ platforms:
       - rocrtstNeg.Queue_Validation_InvalidGroupMemory
       - rocrtstNeg.Queue_Validation_InvalidKernelObject
       - rocrtstNeg.Queue_Validation_InvalidPacket
+      - rocrtstNeg.System_Error_Handler_Signal_Exhaustion
       - rocrtstStress.Memory_Concurrent_Allocate_Test
       - rocrtstStress.Memory_Concurrent_Free_Test
       - rocrtstStress.Memory_Concurrent_Pool_Info_Test
       - rocrtstStress.Queue_Add_Write_Index_ConcurrentTest
       - rocrtstStress.Queue_CAS_Write_Index_ConcurrentTest
       - rocrtstStress.Queue_LoadStore_Write_Index_ConcurrentTest
+      # Multi-megabyte copies and scratch allocations sized to every CU of
+      # the device, which is too slow on an emulator.
+      - rocrtstFunc.MemoryCopyEngine_*
+      - rocrtstFunc.Scratch_*
       # Exercises the WSL/DXG thunk's heap VA reservations; that backend does
       # not exist here, so the test would only ever report itself skipped.
       - rocrtstFunc.Heap_Reservation
