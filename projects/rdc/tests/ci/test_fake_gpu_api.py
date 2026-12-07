@@ -227,16 +227,26 @@ def _gpu_index_calls(tools, tmp_path, indexes, **fake):
     return {int(k): v for k, v in json.loads(r.stdout.strip().splitlines()[-1]).items()}
 
 
+def _has_cpu_support(fake_amdsmi):
+    # A build with CPU support (-DBUILD_ESMI=ON) gives the fake amd-smi its CPU calls.
+    with open(fake_amdsmi, "rb") as f:
+        return b"amdsmi_get_cpu_socket_count" in f.read()
+
+
 def test_an_index_that_names_no_gpu_is_not_found(tools, tmp_path):
     # Two GPUs, 0 and 1. The others name no GPU: GPU 2; device 1024 (bit 10) and
-    # instance 1024 (bit 21), which RDC read as GPU 0; an unused bit (26); role 3; a CPU,
-    # which this build cannot watch; type 7; and instance 1 of a physical GPU.
+    # instance 1024 (bit 21), which RDC read as GPU 0; an unused bit (26); role 3; a CPU;
+    # type 7; and instance 1 of a physical GPU.
     no_gpu = [2, 1 << 10, 1 << 21, 1 << 26, 3 << 27, 1 << 29, 7 << 29, 1 << 11]
     result = _gpu_index_calls(tools, tmp_path, [0, 1] + no_gpu)
     for gpu in (0, 1):
         assert result[gpu][:3] == [0, 0, 0] and result[gpu][4] == 0, result
+    cpu_support = _has_cpu_support(tools[2])
     for index in no_gpu:
-        assert result[index] == [RDC_ST_NOT_FOUND] * 5, f"index {index:#x}: {result[index]}"
+        expected = [RDC_ST_NOT_FOUND] * 5
+        if index == 1 << 29 and cpu_support:
+            expected[4] = 0  # a build with CPU support adds a CPU to a group, as before
+        assert result[index] == expected, f"index {index:#x}: {result[index]}"
 
 
 def test_a_partition_is_found_if_its_gpu_has_it(tools, tmp_path):
