@@ -327,7 +327,7 @@ pub(super) fn timestamp_posting_read(file: &File) -> io::Result<()> {
 
 /// Original GEM creation parameters reported by DRM.
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 pub(super) struct GemCreateInfo {
     pub(super) size: u64,
     pub(super) alignment: u64,
@@ -518,6 +518,7 @@ pub(super) enum TestCall {
     ReadTimestamp(Result<(), i32>),
     SetPersistingL2CacheSize(u32, Result<(), i32>),
     CreateSyncobj(u32),
+    FailCreateSyncobj(i32),
     DestroySyncobj,
     FailDestroySyncobj(i32),
     CreateContext(u32),
@@ -529,6 +530,23 @@ pub(super) enum TestCall {
     WaitSubmission(Result<bool, i32>),
     WaitSubmissionOnRing(u32, Result<bool, i32>),
     WaitTimeline(Result<bool, i32>),
+    RegisterUserptr {
+        address: u64,
+        size: u64,
+        handle: u32,
+        errno: Option<i32>,
+    },
+    ExportFabric {
+        gem: u32,
+        value: [u8; 16],
+    },
+    ImportFabric {
+        value: [u8; 16],
+        file: File,
+    },
+    OpenRender(u32),
+    GemInfo(u32, GemCreateInfo),
+    ListGems(&'static [(u32, bool)]),
     ImportGem(u32),
     CloseGem(Result<(), i32>),
     Map(Result<(), i32>),
@@ -540,6 +558,21 @@ pub(super) enum TestCall {
 thread_local! {
     static SCRIPT: std::cell::RefCell<Option<std::collections::VecDeque<TestCall>>> =
         const { std::cell::RefCell::new(None) };
+}
+
+/// A qualification import opens a fresh GEM namespace. Never open the
+/// machine's actual render node while its DRM calls are scripted.
+#[cfg(test)]
+pub(super) fn scripted_render(minor: u32) -> Option<io::Result<File>> {
+    SCRIPT.with(|script| {
+        let mut script = script.borrow_mut();
+        let next = script.as_mut()?.pop_front();
+        assert!(
+            matches!(next, Some(TestCall::OpenRender(expected)) if expected == minor),
+            "unexpected renderD{minor} open for {next:?}"
+        );
+        Some(File::open("/dev/null"))
+    })
 }
 
 /// Run a native-owner test with a typed, ordered DRM reply script. Every
@@ -706,7 +739,8 @@ fn scripted_call<T: 'static>(request: u64, body: &mut T) -> Option<io::Result<()
                 Ok(())
             }
             (SYNCOBJ_DESTROY, TestCall::DestroySyncobj) => Ok(()),
-            (SYNCOBJ_DESTROY, TestCall::FailDestroySyncobj(errno)) => {
+            (SYNCOBJ_CREATE, TestCall::FailCreateSyncobj(errno))
+            | (SYNCOBJ_DESTROY, TestCall::FailDestroySyncobj(errno)) => {
                 Err(io::Error::from_raw_os_error(errno))
             }
             (AMDGPU_CTX, TestCall::CreateContext(context_id))
@@ -789,6 +823,83 @@ fn scripted_call<T: 'static>(request: u64, body: &mut T) -> Option<io::Result<()
             }
             (SYNCOBJ_TIMELINE_WAIT, TestCall::WaitTimeline(reply)) => {
                 reply.map(|_| ()).map_err(io::Error::from_raw_os_error)
+            }
+            (
+                AMDGPU_GEM_USERPTR,
+                TestCall::RegisterUserptr {
+                    address,
+                    size,
+                    handle,
+                    errno,
+                },
+            ) => {
+                let request = body.downcast_mut::<GemUserptr>().expect("DRM USERPTR body");
+                assert_eq!((request.address, request.size), (address, size));
+                assert_eq!(
+                    request.flags,
+                    AMDGPU_GEM_USERPTR_REGISTER | AMDGPU_GEM_USERPTR_VALIDATE
+                );
+                assert_eq!(request.handle, 0);
+                request.handle = handle;
+                errno.map_or(Ok(()), |code| Err(io::Error::from_raw_os_error(code)))
+            }
+            (AMDGPU_UALINK_HANDLE, TestCall::ExportFabric { gem, value }) => {
+                let args = body
+                    .downcast_mut::<UalinkHandle>()
+                    .expect("DRM fabric export");
+                assert_eq!(
+                    (args.operation, args.flags, args.handle),
+                    (0, 0, [u64::from(gem), 0])
+                );
+                // The UAPI returns 16 opaque bytes at the start of the union.
+                args.operation = u32::from_ne_bytes(value[..4].try_into().expect("first word"));
+                args.flags = u32::from_ne_bytes(value[4..8].try_into().expect("second word"));
+                args.handle[0] = u64::from_ne_bytes(value[8..].try_into().expect("upper half"));
+                Ok(())
+            }
+            (AMDGPU_UALINK_HANDLE, TestCall::ImportFabric { value, file }) => {
+                use std::os::fd::IntoRawFd;
+                let args = body
+                    .downcast_mut::<UalinkHandle>()
+                    .expect("DRM fabric import");
+                assert_eq!((args.operation, args.flags), (1, 0));
+                assert_eq!(args.handle[0].to_ne_bytes(), value[..8]);
+                assert_eq!(args.handle[1].to_ne_bytes(), value[8..]);
+                args.operation = u32::try_from(file.into_raw_fd()).expect("owned descriptor");
+                Ok(())
+            }
+            (AMDGPU_GEM_OP, TestCall::GemInfo(handle, info)) => {
+                let args = body.downcast_ref::<GemOp>().expect("DRM GEM query");
+                assert_eq!(args.operation, AMDGPU_GEM_OP_GET_GEM_CREATE_INFO);
+                assert_eq!(args.handle, handle);
+                // SAFETY: gem_create_info lends its local output record for this call.
+                unsafe { (args.value as *mut GemCreateInfo).write(info) };
+                Ok(())
+            }
+            (AMDGPU_GEM_LIST_HANDLES, TestCall::ListGems(entries)) => {
+                let args = body.downcast_mut::<GemListHandles>().expect("DRM GEM list");
+                if entries.len() <= args.count as usize {
+                    for (index, &(handle, imported)) in entries.iter().enumerate() {
+                        let flags = if imported {
+                            GEM_LIST_HANDLES_IS_IMPORT
+                        } else {
+                            0
+                        };
+                        // SAFETY: list_gem_handles lends count writable entries.
+                        // The size check excludes a null query buffer for every write.
+                        unsafe {
+                            (args.entries as *mut GemHandleInfo)
+                                .add(index)
+                                .write(GemHandleInfo {
+                                    handle,
+                                    flags,
+                                    ..GemHandleInfo::default()
+                                });
+                        }
+                    }
+                }
+                args.count = u32::try_from(entries.len()).expect("scripted GEM count");
+                Ok(())
             }
             (PRIME_FD_TO_HANDLE, TestCall::ImportGem(handle)) => {
                 body.downcast_mut::<PrimeHandle>()
