@@ -54,6 +54,17 @@ pub fn complete_host_stores() {
     std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
 }
 
+/// Orders host writes before a read that completes posted device stores.
+///
+/// The caller must still read through a live, readable device aperture.
+/// Unlike a store-only fence, this also orders the following load.
+#[inline]
+pub fn order_host_readback() {
+    #[cfg(target_arch = "aarch64")]
+    complete_host_stores();
+    std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+}
+
 /// Drains host packet stores before notifying a GPU queue through its doorbell.
 ///
 /// # Safety
