@@ -45,10 +45,11 @@ static hsa_status_t find_cpu_pool(hsa_agent_t agent, void *data) {
 }
 
 static hsa_status_t find_queue_region(hsa_region_t region, void *data) {
-  bool allowed = false;
+  // A software queue uses host storage even without a GPU allocator.
+  hsa_region_segment_t segment;
   hsa_status_t status =
-      hsa_region_get_info(region, HSA_REGION_INFO_RUNTIME_ALLOC_ALLOWED, &allowed);
-  if (status == HSA_STATUS_SUCCESS && allowed)
+      hsa_region_get_info(region, HSA_REGION_INFO_SEGMENT, &segment);
+  if (status == HSA_STATUS_SUCCESS && segment == HSA_REGION_SEGMENT_GLOBAL)
     *(hsa_region_t *)data = region;
   return status;
 }

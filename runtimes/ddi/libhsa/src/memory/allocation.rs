@@ -47,6 +47,9 @@ pub(crate) unsafe fn memory_pool_allocate(
             };
             let cpu_pool_index = runtime.agents.decode_cpu_pool(pool).map(|(index, _)| index);
             let (device_index, kind) = if let Some(cpu_index) = cpu_pool_index {
+                let Some(device_index) = runtime.agents.gpu_for_cpu(cpu_index) else {
+                    return INVALID_ALLOCATION;
+                };
                 let Some(lifetime) = runtime
                     .native_session()
                     .map(Session::driver_context_lifetime)
@@ -54,7 +57,7 @@ pub(crate) unsafe fn memory_pool_allocate(
                     return ERROR;
                 };
                 (
-                    runtime.agents.gpu_for_cpu(cpu_index),
+                    device_index,
                     cpu_pool_memory_kind(pool, lifetime, flags),
                 )
             } else if let Some((index, pool_kind)) = runtime.agents.decode_gpu_pool(pool) {

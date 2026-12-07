@@ -351,8 +351,8 @@ impl Agents {
         }
     }
 
-    /// Selects a native GPU allocation path nearest the CPU pool owner.
-    pub(crate) fn gpu_for_cpu(&self, cpu_index: usize) -> usize {
+    /// Selects the nearest native allocation path, if any GPU is visible.
+    pub(crate) fn gpu_for_cpu(&self, cpu_index: usize) -> Option<usize> {
         let cpu_node = self.cpus[cpu_index].node;
         self.gpus
             .iter()
@@ -377,7 +377,7 @@ impl Agents {
                     *index,
                 )
             })
-            .map_or(0, |(index, _)| index)
+            .map(|(index, _)| index)
     }
 
     /// Directed KFD route from the nearest CPU node to a GPU agent.
