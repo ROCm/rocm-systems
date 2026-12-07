@@ -67,6 +67,25 @@ def ranges(numbers):
         yield str(run[0]) if len(run) == 1 else f"{run[0]}-{run[-1]}"
 
 
+def report_hsa_entries(directory: Path) -> None:
+    """Count distinct instrumented HSA implementations reached by native clients."""
+    entries = {}
+    with (directory / "native.lcov").open() as records:
+        for line in records:
+            if line.startswith("FNDA:"):
+                count, name = line[5:].rstrip("\n").split(",", 1)
+                if name.startswith("__hsa_impl_"):
+                    entries[name] = entries.get(name, False) or int(count) > 0
+    if not entries:
+        raise ValueError("Missing HSA implementation counters in native.lcov")
+    with (directory / "hsa-entries.csv").open("w", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["implementation", "reached"])
+        for name, reached in sorted(entries.items()):
+            writer.writerow([name, int(reached)])
+    print(f"Native HSA implementations reached: {sum(entries.values())}/{len(entries)}")
+
+
 def summarize(directory: Path, root: Path) -> None:
     mapped, native = read_lines(directory / "native.lcov", root)
     if not native:
@@ -130,7 +149,9 @@ def profile_env(env: dict, raw: Path) -> dict:
     return env | {"LLVM_PROFILE_FILE": str(raw / "%m-%p.profraw")}
 
 
-def export(binary: Path, raw: Path, report: Path, label: str = "") -> None:
+def export(
+    binary: Path, raw: Path, report: Path, label: str = "", *, functions: bool = False
+) -> None:
     profiles = sorted(raw.rglob("*.profraw"))
     if not profiles:
         raise ValueError(f"No profiles from {label or binary}")
@@ -141,7 +162,7 @@ def export(binary: Path, raw: Path, report: Path, label: str = "") -> None:
             "llvm-cov",
             "export",
             "-format=lcov",
-            "-skip-functions",
+            *([] if functions else ["-skip-functions"]),
             f"-instr-profile={merged}",
             binary,
             stdout=output,
@@ -345,7 +366,8 @@ def collect(
         for workload in workloads:
             with individual_profile(image, raw, staged, str(workload)) as custom:
                 run(workload, lib, env=custom)
-        export(image, raw, directory / "native.lcov")
+        export(image, raw, directory / "native.lcov", functions=True)
+        report_hsa_entries(directory)
     rust_tests(directory, env, device_cases(gpu, ais is not None))
 
 
