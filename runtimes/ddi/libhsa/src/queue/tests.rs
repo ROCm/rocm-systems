@@ -13,6 +13,35 @@ const WRITE_INDEX_OFFSET: usize = 56;
 const READ_INDEX_OFFSET: usize = 128;
 
 #[test]
+fn public_queue_ids_span_hardware_software_and_runtime_generations() -> Result<(), Status> {
+    let mut first = QueueState::new(1);
+    let (aql, _) = first.allocate_hardware_queue_ids()?;
+    let soft = allocate_queue_id()?;
+    let (sdma, _) = first.allocate_hardware_queue_ids()?;
+    drop(first);
+    let mut second = QueueState::new(1);
+    let (later, _) = second.allocate_hardware_queue_ids()?;
+    assert_eq!(HashSet::from([aql, soft, sdma, later]).len(), 4);
+    Ok(())
+}
+
+#[test]
+fn queue_id_exhaustion_never_wraps_or_aliases() -> Result<(), Status> {
+    let next = AtomicU64::new(u64::MAX - 1);
+    assert_eq!(take_public_id(&next)?, u64::MAX - 1);
+    assert_eq!(take_public_id(&next), Err(OUT_OF_RESOURCES));
+    assert_eq!(take_public_id(&next), Err(OUT_OF_RESOURCES));
+
+    let mut state = QueueState::new(1);
+    state.next_hardware_id = Some(u32::MAX - 1);
+    assert_eq!(state.allocate_hardware_queue_ids()?.1, u32::MAX - 1);
+    assert_eq!(state.allocate_hardware_queue_ids()?.1, u32::MAX);
+    assert_eq!(state.allocate_hardware_queue_ids(), Err(OUT_OF_RESOURCES));
+    assert_eq!(state.allocate_hardware_queue_ids(), Err(OUT_OF_RESOURCES));
+    Ok(())
+}
+
+#[test]
 /// Verifies a fault deferred to the system worker falls back only once.
 fn deferred_fault_uses_queue_callback_after_system_failure() {
     let mut delivery = VmFaultCallbackState::Unseen;

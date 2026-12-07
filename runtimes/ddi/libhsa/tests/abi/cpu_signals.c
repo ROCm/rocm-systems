@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-/* CPU-only signal lifetime, pool queries, and prefetch completion rejection. */
+/* CPU-only signal and queue lifetimes, pool queries, and prefetch rejection. */
 #include <hsa/hsa.h>
 #include <hsa/hsa_ext_amd.h>
 #include <hsa/hsa_ext_image.h>
@@ -42,6 +42,32 @@ static hsa_status_t find_cpu_pool(hsa_agent_t agent, void *data) {
   struct cpu_info *cpu = data;
   cpu->agent = agent;
   return hsa_amd_agent_iterate_memory_pools(agent, find_pool, &cpu->pool);
+}
+
+static hsa_status_t find_queue_region(hsa_region_t region, void *data) {
+  bool allowed = false;
+  hsa_status_t status =
+      hsa_region_get_info(region, HSA_REGION_INFO_RUNTIME_ALLOC_ALLOWED, &allowed);
+  if (status == HSA_STATUS_SUCCESS && allowed)
+    *(hsa_region_t *)data = region;
+  return status;
+}
+
+static int soft_queue_id(hsa_agent_t cpu, uint64_t *id) {
+  hsa_region_t region = {0};
+  REQUIRE(hsa_agent_iterate_regions(cpu, find_queue_region, &region) ==
+          HSA_STATUS_SUCCESS);
+  REQUIRE(region.handle != 0);
+  hsa_signal_t doorbell;
+  REQUIRE(hsa_signal_create(0, 0, NULL, &doorbell) == HSA_STATUS_SUCCESS);
+  hsa_queue_t *queue = NULL;
+  REQUIRE(hsa_soft_queue_create(region, 16, HSA_QUEUE_TYPE_SINGLE,
+                                HSA_QUEUE_FEATURE_AGENT_DISPATCH, doorbell,
+                                &queue) == HSA_STATUS_SUCCESS);
+  *id = queue->id;
+  REQUIRE(hsa_queue_destroy(queue) == HSA_STATUS_SUCCESS);
+  REQUIRE(hsa_signal_destroy(doorbell) == HSA_STATUS_SUCCESS);
+  return 0;
 }
 
 /* CPU agents report zero for each image attribute. Check the exact number of
@@ -123,6 +149,7 @@ static int check_group(hsa_agent_t cpu) {
 }
 
 int main(void) {
+  uint64_t queue_ids[4];
   for (unsigned generation = 0; generation < 4; ++generation) {
     hsa_status_t initialized = hsa_init();
     if (generation == 0 && initialized != HSA_STATUS_SUCCESS) {
@@ -144,6 +171,10 @@ int main(void) {
     struct cpu_info cpu = {0};
     REQUIRE(hsa_iterate_agents(find_cpu_pool, &cpu) == HSA_STATUS_SUCCESS);
     REQUIRE(cpu.pool.handle != 0);
+    /* Only the numeric ID survives final shutdown. It must remain unique. */
+    REQUIRE(soft_queue_id(cpu.agent, &queue_ids[generation]) == 0);
+    for (unsigned earlier = 0; earlier < generation; ++earlier)
+      REQUIRE(queue_ids[earlier] != queue_ids[generation]);
     REQUIRE(check_image_attributes(cpu.agent) == 0);
     uint16_t minor = 0;
     REQUIRE(hsa_system_get_info(HSA_AMD_SYSTEM_INFO_EXT_VERSION_MINOR, &minor) ==
