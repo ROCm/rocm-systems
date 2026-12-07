@@ -311,6 +311,13 @@ static void check_invalid_descriptors(hsa_agent_t gpu) {
   desc = compute;
   desc.flags = HSA_AMD_QUEUE_CREATE_DEVICE_MEM_QUEUE_DESCRIPTOR;
   rejected(gpu, desc, unsupported);
+  /* Both SDMA ring placements require a coherent mapping when the
+     descriptor itself is local. Neither can supply one on this GPU. */
+  desc = sdma;
+  desc.flags = HSA_AMD_QUEUE_CREATE_DEVICE_MEM_QUEUE_DESCRIPTOR;
+  rejected(gpu, desc, unsupported);
+  desc.flags |= HSA_AMD_QUEUE_CREATE_DEVICE_MEM_RING_BUF;
+  rejected(gpu, desc, unsupported);
   desc = sdma;
   desc.priority = HSA_AMD_QUEUE_PRIORITY_LOW;
   rejected(gpu, desc, unsupported);
