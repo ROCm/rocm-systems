@@ -6,40 +6,56 @@ set -euo pipefail
 # Opt-in GFX1201 hardware checks. Probe artifacts stay outside the checkout.
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 workspace_root=$(cd -- "$script_dir/../../../.." && pwd)
-if [[ $# -ne 1 || ! -d "$1" ]]; then
-  printf 'usage: %s LIBRARY_DIRECTORY\n' "$0" >&2
+if [[ $# -lt 1 || $# -gt 2 || ! -d "$1" ||
+      ( $# -eq 2 && $2 != --skip-pc-sampling ) ]]; then
+  printf 'usage: %s LIBRARY_DIRECTORY [--skip-pc-sampling]\n' "$0" >&2
   exit 2
 fi
 library_dir=$(cd -- "$1" && pwd)
 test_dir=$(mktemp -d /tmp/rocddi-pcs-gpu.XXXXXX)
 trap 'rm -rf -- "$test_dir"' EXIT
 
-for probe in pc_sampling_smoke callback_shutdown_smoke callback_copy_smoke \
-             intercept_queue_smoke file_logging_smoke; do
+unset LD_PRELOAD HSA_TOOLS_LIB
+export LD_LIBRARY_PATH="$library_dir"
+
+build_probe() {
+  local source=$1 probe resolved
+  probe=$(basename "$source" .c)
   cc -std=gnu11 -O2 -Wall -Wextra -Werror \
     -I "$workspace_root/api-headers/include" \
-    "$script_dir/$probe.c" \
+    "$source" \
     "$library_dir/libhsa_runtime64.so" \
     -Wl,-rpath,"$library_dir" \
     -o "$test_dir/$probe"
-  resolved=$(env -u LD_PRELOAD LD_LIBRARY_PATH="$library_dir" \
-    ldd "$test_dir/$probe" | awk '$1 == "libhsa-runtime64.so.1" { print $3 }')
+  resolved=$(ldd "$test_dir/$probe" | awk '$1 == "libhsa-runtime64.so.1" { print $3 }')
   if [[ "$resolved" != "$library_dir/libhsa-runtime64.so.1" ]]; then
     printf 'wrong HSA library for %s: %s\n' "$probe" "$resolved" >&2
     exit 1
   fi
+}
+
+run() {
+  local probe=$1
+  shift
+  printf 'Running %s %s\n' "$probe" "$*"
+  timeout 30s "$test_dir/$probe" "$@"
+}
+
+build_probe "$script_dir/../abi/discovery.c"
+run discovery --gpu
+for probe in callback_shutdown_smoke callback_copy_smoke intercept_queue_smoke queue_contracts; do
+  build_probe "$script_dir/$probe.c"
+  run "$probe"
 done
 
-env -u LD_PRELOAD LD_LIBRARY_PATH="$library_dir" \
-  timeout 30s "$test_dir/callback_shutdown_smoke"
-env -u LD_PRELOAD LD_LIBRARY_PATH="$library_dir" \
-  timeout 30s "$test_dir/callback_copy_smoke"
-env -u LD_PRELOAD LD_LIBRARY_PATH="$library_dir" \
-  timeout 30s "$test_dir/intercept_queue_smoke"
-env -u LD_PRELOAD LD_LIBRARY_PATH="$library_dir" \
-  timeout 30s "$test_dir/pc_sampling_smoke"
-logging_output=$(env -u LD_PRELOAD LD_LIBRARY_PATH="$library_dir" \
-  timeout 30s "$test_dir/file_logging_smoke" 2>&1)
+if [[ ${2-} != --skip-pc-sampling ]]; then
+  build_probe "$script_dir/pc_sampling_smoke.c"
+  run pc_sampling_smoke
+else
+  printf 'Skipping live PC sampling by request\n'
+fi
+build_probe "$script_dir/file_logging_smoke.c"
+logging_output=$(run file_logging_smoke 2>&1)
 printf '%s\n' "$logging_output"
 if [[ "$logging_output" != *"created AQL queue"* ]]; then
   printf 'stderr logging did not emit the queue creation record\n' >&2

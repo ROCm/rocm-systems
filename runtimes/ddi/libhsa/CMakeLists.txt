@@ -23,7 +23,7 @@ if(BUILD_TESTING)
             LABELS "host;abi" SKIP_RETURN_CODE 77 TIMEOUT 30
             ENVIRONMENT "ROCR_VISIBLE_DEVICES="
             ENVIRONMENT_MODIFICATION "HSA_TOOLS_LIB=unset:")
-        foreach(probe IN ITEMS cpu_signals signal_lifetimes memory_contracts queue_contracts)
+        foreach(probe IN ITEMS cpu_signals discovery signal_lifetimes memory_contracts queue_contracts)
             add_executable(hsa_${probe} tests/abi/${probe}.c)
             target_compile_features(hsa_${probe} PRIVATE c_std_11)
             target_link_libraries(hsa_${probe} PRIVATE rocm_runtime::hsa_shared)
