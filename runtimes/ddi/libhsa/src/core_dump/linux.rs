@@ -147,7 +147,7 @@ fn capture(writer: &mut dyn Write, size_limit: u64) -> io::Result<()> {
         }
     }
     for mapping in runtime.memory_state.vmem_mappings.values() {
-        memory.push(if let Some(host) = &mapping.host_mapping {
+        memory.push(if let Some(host) = mapping.readable_host_mapping() {
             host.diagnostic_memory().map_err(native)?
         } else {
             // SAFETY: No CPU address is read; the registry retains this GPU

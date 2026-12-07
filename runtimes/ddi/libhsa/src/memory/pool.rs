@@ -5,6 +5,19 @@
 
 use super::*;
 
+/// KFD has no physical-contiguity guarantee for system memory. Its VRAM
+/// request is best effort, with no confirmation of the resulting layout.
+pub(super) fn checked_allocation_flags(flags: u64) -> Result<u32, Status> {
+    let flags = u32::try_from(flags).map_err(|_| INVALID_ARGUMENT)?;
+    if flags & !ALLOC_FLAGS != 0 {
+        return Err(INVALID_ARGUMENT);
+    }
+    if flags & ALLOC_CONTIGUOUS != 0 {
+        return Err(INVALID_ALLOCATION);
+    }
+    Ok(flags)
+}
+
 /// Checks whether a memory pool handle names a host CPU pool.
 pub(super) fn cpu_pool(pool: HsaMemoryPool) -> bool {
     cpu_pool_kind(pool).is_some()
@@ -183,6 +196,30 @@ pub(crate) enum SignalBatchPool {
     },
 }
 
+impl SignalBatchPool {
+    /// Selects the owner, native cache policy, and host flush requirement.
+    pub(crate) fn allocation(self, attributes: u64) -> (usize, MemoryKind, bool) {
+        match self {
+            Self::System => (0, MemoryKind::System, false),
+            Self::Device {
+                index,
+                extended,
+                flush,
+            } => {
+                let uncached = attributes & AMD_SIGNAL_UNCACHED != 0;
+                let kind = MemoryKind::DeviceLocal {
+                    host_visible: true,
+                    coherent: extended || uncached,
+                    extended_coherent: extended && !uncached,
+                    uncached,
+                    contiguous: false,
+                };
+                (index, kind, flush)
+            }
+        }
+    }
+}
+
 /// Selects a host or device pool for allocating signal batches.
 pub(crate) fn signal_batch_pool(
     runtime: &HsaSession,
@@ -201,19 +238,23 @@ pub(crate) fn signal_batch_pool(
         && matches!(gpu.info().gfx_minor, 4 | 5);
     let coarse =
         kind == GpuPoolKind::Coarse && gpu.info().gfx_major == 12 && gpu.info().gfx_minor >= 5;
-    let host_atomic_link = runtime
-        .agents
-        .route_from_nearest_cpu(index)
-        .is_some_and(|link| {
-            link.kind == MemoryLinkType::Xgmi && link.coherent_support && link.atomic_support_64bit
-        });
     (gpu_pool_fully_host_visible(runtime, index) && (extended || coarse)).then_some(
         SignalBatchPool::Device {
             index,
             extended,
-            flush: !host_atomic_link,
+            flush: local_stores_need_flush(runtime, index),
         },
     )
+}
+
+/// A coherent host xGMI link bypasses the posted `PCIe` store protocol.
+pub(super) fn local_stores_need_flush(runtime: &HsaSession, index: usize) -> bool {
+    !runtime
+        .agents
+        .route_from_nearest_cpu(index)
+        .is_some_and(|link| {
+            link.kind == MemoryLinkType::Xgmi && link.coherent_support && link.atomic_support_64bit
+        })
 }
 
 /// Checks DMA-BUF support for `PCIe` memory on a GPU.
@@ -227,9 +268,36 @@ pub(crate) fn gpu_pcie_dmabuf_supported(runtime: &HsaSession, index: usize) -> b
             .is_some_and(|link| link.kind == MemoryLinkType::Xgmi)
 }
 
-/// Checks whether a GPU pool provides coherent access.
-pub(crate) fn gpu_pool_coherent(pool_kind: GpuPoolKind, uncached: bool, pcie: bool) -> bool {
-    matches!(pool_kind, GpuPoolKind::Fine | GpuPoolKind::ExtendedFine) || uncached || pcie
+/// Apply the same local placement and cache policy to pool and VMM allocations.
+pub(crate) fn gpu_pool_memory_kind(
+    pool_kind: GpuPoolKind,
+    host_visible: bool,
+    flags: u32,
+) -> MemoryKind {
+    let uncached = flags & ALLOC_UNCACHED != 0;
+    MemoryKind::DeviceLocal {
+        host_visible,
+        coherent: matches!(pool_kind, GpuPoolKind::Fine | GpuPoolKind::ExtendedFine)
+            || uncached
+            || flags & ALLOC_PCIE != 0,
+        extended_coherent: pool_kind == GpuPoolKind::ExtendedFine && !uncached,
+        uncached,
+        contiguous: false,
+    }
+}
+
+/// Allocation properties independent of individual virtual mappings.
+pub(super) fn allocation_properties(pool_flags: u32, flags: u32) -> u32 {
+    let mut properties = 0;
+    if flags & ALLOC_EXECUTABLE != 0 {
+        properties |= POINTER_ALLOC_EXECUTABLE;
+    }
+    if pool_flags & POOL_FLAG_FINE != 0 && flags & ALLOC_UNCACHED == 0 {
+        properties |= POINTER_ALLOC_ATOMIC_FULL;
+    } else if flags & ALLOC_PCIE != 0 {
+        properties |= POINTER_ALLOC_ATOMIC_PARTIAL;
+    }
+    properties
 }
 
 /// Builds an agent-to-pool access and link description.
@@ -301,20 +369,7 @@ pub(crate) fn agent_pool_relationship(
 }
 
 /// Converts native memory-link metadata to the HSA link record.
-pub(crate) fn pool_link_info(link: Option<MemoryLinkInfo>) -> PoolLinkInfo {
-    let Some(link) = link else {
-        return PoolLinkInfo {
-            min_latency: 0,
-            max_latency: 0,
-            min_bandwidth: 0,
-            max_bandwidth: 0,
-            atomic_support_32bit: false,
-            atomic_support_64bit: false,
-            coherent_support: false,
-            link_type: 0,
-            numa_distance: 0,
-        };
-    };
+pub(crate) fn pool_link_info(link: MemoryLinkInfo) -> PoolLinkInfo {
     PoolLinkInfo {
         min_latency: link.minimum_latency,
         max_latency: link.maximum_latency,
