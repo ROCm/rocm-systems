@@ -389,6 +389,7 @@ These rules cover how sentences read in documentation, code comments, docstrings
   - When a file uses a registered-trademark term, add a disclaimer at the end of the file: `.. rubric:: Disclaimer` followed by the appropriate notice (for example, `PCIe® is a registered trademark of PCI-SIG Corporation.`).
 - Copyright symbols (©) are allowed in code blocks and profiler output.
 - Math symbols (such as `≈`) are allowed inside `.. math::` directives.
+- Markdown design documents in `docs/design/` are excluded from the symbol and dash rules above, because they commonly contain these characters.
 
 ### Examples
 
