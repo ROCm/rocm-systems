@@ -718,6 +718,107 @@ private:
   std::unique_ptr<rocjitsu::Decoder> decoder_;
 };
 
+TEST(DecodedInstructionCacheCuTest, AluHintsIssueIndividuallyAndPreserveMemoryDependencies) {
+  using rocjitsu::IsaFamily;
+  for (auto arch : {IsaFamily::Rdna3, IsaFamily::Rdna3_5, IsaFamily::Rdna4, IsaFamily::Cdna5}) {
+    SCOPED_TRACE(static_cast<unsigned>(arch));
+    CuFixture fixture("alu_hint_issue", 1, false, arch);
+    ASSERT_NE(fixture.cu(), nullptr);
+    // S_DELAY_ALU and S_WAIT_ALU (S_WAITCNT_DEPCTR on GFX11).
+    constexpr std::array<uint32_t, 4> hints{0xbf870000u, 0xbf87ffffu, 0xbf880000u, 0xbf88ffffu};
+    fixture.write_program(hints);
+    auto *wave = fixture.launch(1, 0);
+    ASSERT_NE(wave, nullptr);
+    auto &scoreboard = wave->ensure_memory_wait_scoreboard();
+    scoreboard.issue(amdgpu::WaitCounterKind::Load);
+    auto effect = std::make_shared<std::atomic_bool>(false);
+    wave->set_execution_effect_guard(effect);
+    for (size_t index = 0; index < hints.size(); ++index) {
+      wave->arm_setreg_vgpr_msb_hazard();
+      wave->raise_alu_causes(1);
+      fixture.cu()->step();
+      ASSERT_EQ(wave->pc, kCodeBase + sizeof(uint32_t) * (index + 1));
+      EXPECT_EQ(wave->trace_inst_count_, index + 1);
+      EXPECT_FALSE(wave->setreg_vgpr_msb_hazard());
+      EXPECT_EQ(wave->pending_alu_causes(), 0u);
+      EXPECT_EQ(scoreboard.outstanding(amdgpu::WaitCounterKind::Load), 1u);
+      EXPECT_TRUE(effect->load());
+    }
+  }
+}
+
+TEST(DecodedInstructionCacheCuTest, AluHintEncodingsKeepTheirBranchSemanticsOnOlderTargets) {
+  using rocjitsu::IsaFamily;
+  for (auto arch : {IsaFamily::Rdna1, IsaFamily::Rdna2, IsaFamily::Cdna1, IsaFamily::Cdna2,
+                    IsaFamily::Cdna3, IsaFamily::Cdna4}) {
+    SCOPED_TRACE(static_cast<unsigned>(arch));
+    CuFixture fixture("alu_hint_branches", 1, false, arch);
+    ASSERT_NE(fixture.cu(), nullptr);
+    // S_CBRANCH_VCCNZ and S_CBRANCH_EXECZ each skip the following word.
+    fixture.write_program(std::array<uint32_t, 4>{0xbf870001u, 0, 0xbf880001u, 0});
+    auto *wave = fixture.launch(1, 0);
+    ASSERT_NE(wave, nullptr);
+    wave->set_vcc(1);
+    wave->set_exec(0);
+    fixture.cu()->step();
+    ASSERT_EQ(wave->pc, kCodeBase + 8);
+    fixture.cu()->step();
+    EXPECT_EQ(wave->pc, kCodeBase + 16);
+  }
+}
+
+TEST(DecodedInstructionCacheCuTest, AluHintsReachObserversAndReplacementDecoders) {
+  class Observer final : public rocjitsu::ExecutionPlugin {
+  public:
+    explicit Observer(bool before) : ExecutionPlugin("alu_hint_observer"), before_(before) {}
+    bool observes_before_execute_instruction() const override { return before_; }
+    bool observes_after_execute_instruction() const override { return !before_; }
+    void onAmdgpuBeforeExecuteInstruction(uint64_t, const rocjitsu::Instruction &inst,
+                                          amdgpu::Wavefront &) override {
+      EXPECT_TRUE(before_);
+      seen.push_back(inst.amdgpu_operation());
+    }
+    void onAmdgpuAfterExecuteInstruction(uint64_t, const rocjitsu::Instruction &inst,
+                                         amdgpu::Wavefront &) override {
+      EXPECT_FALSE(before_);
+      seen.push_back(inst.amdgpu_operation());
+    }
+    std::vector<amdgpu::Operation> seen;
+
+  private:
+    bool before_;
+  };
+  constexpr auto arch = rocjitsu::IsaFamily::Rdna4;
+  constexpr std::array<uint32_t, 2> hints{0xbf870001u, 0xbf88fffeu};
+  for (bool before : {true, false}) {
+    SCOPED_TRACE(before ? "before only" : "after only");
+    CuFixture fixture("alu_hint_observer", 1, false, arch);
+    ASSERT_NE(fixture.cu(), nullptr);
+    auto plugins = std::make_shared<rocjitsu::ExecutionPluginGroup>(rocjitsu::PluginSinkConfig{});
+    auto observer = std::make_unique<Observer>(before);
+    auto *observed = observer.get();
+    ASSERT_TRUE(plugins->add(std::move(observer)));
+    fixture.cu()->set_plugin_group(plugins);
+    fixture.write_program(hints);
+    ASSERT_NE(fixture.launch(1, 0), nullptr);
+    fixture.cu()->step();
+    fixture.cu()->step();
+    EXPECT_EQ(observed->seen,
+              (std::vector{amdgpu::Operation::S_DELAY_ALU, amdgpu::Operation::S_WAIT_ALU}));
+  }
+
+  CuFixture replaced("alu_hint_decoder", 1, false, arch);
+  ASSERT_NE(replaced.cu(), nullptr);
+  auto decoder = std::make_unique<CountingDecoder>(arch);
+  auto *counter = decoder.get();
+  replaced.cu()->replace_decoder_for_test(std::move(decoder));
+  replaced.write_program(hints);
+  ASSERT_NE(replaced.launch(1, 0), nullptr);
+  replaced.cu()->step();
+  replaced.cu()->step();
+  EXPECT_EQ(counter->calls, 2u);
+}
+
 TEST(DecodedInstructionCacheCuTest, FetchesFifthGfx10NsaWordAcrossCacheLines) {
   class RecordingDecoder : public CountingDecoder {
   public:

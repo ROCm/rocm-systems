@@ -3242,6 +3242,43 @@ TEST(RegisterAccessTest, PhysicalWriteStatusAtInstructionBoundary) {
   }
 }
 
+TEST(RegisterAccessTest, DecodedScalarWindowTracksWaveReuseAndTupleRedirection) {
+  Fixture fx(IsaFamily::Cdna4, 17);
+  ASSERT_NE(fx.wf, nullptr);
+  const cdna4::Operand source(64, cdna4::OperandType::OPR_SSRC, 15);
+  const cdna4::Operand destination(64, cdna4::OperandType::OPR_SDST, 15);
+  RegisterAccess registers(*fx.wf);
+  EXPECT_TRUE(resolve_scalar_storage_range(*fx.wf, 15, 2));
+  EXPECT_FALSE(resolve_scalar_storage_range(*fx.wf, 0, 0));
+  EXPECT_FALSE(resolve_scalar_storage_range(*fx.wf, UINT32_MAX, 2));
+  registers.write_scalar64(destination, 0x1122334455667788ull);
+  EXPECT_EQ(registers.read_scalar64(source), 0x1122334455667788ull);
+
+  fx.cu->free_wavefront_resources(*fx.wf);
+  EXPECT_FALSE(resolve_scalar_storage_range(*fx.wf, 0, 1));
+  fx.plugin->scalar_reads.clear();
+  fx.plugin->scalar_writes.clear();
+  registers.write_scalar64(destination, UINT64_MAX);
+  EXPECT_EQ(registers.read_scalar64(source), 0u);
+  EXPECT_TRUE(fx.plugin->scalar_reads.empty());
+  EXPECT_TRUE(fx.plugin->scalar_writes.empty());
+
+  ASSERT_EQ(fx.cu->dispatch_wf(1, 0, 9, kVgprsPerWave), fx.wf);
+  EXPECT_EQ(fx.wf->num_sgprs(), 9u);
+  EXPECT_TRUE(resolve_scalar_storage_range(*fx.wf, 15, 1));
+  EXPECT_FALSE(resolve_scalar_storage_range(*fx.wf, 15, 2));
+  fx.cu->write_sgpr(fx.sgpr_base(), 42);
+  fx.cu->write_sgpr(fx.sgpr_base() + 1, 0);
+  registers.write_scalar(cdna4::Operand(32, cdna4::OperandType::OPR_SDST, 15), 7);
+  fx.plugin->scalar_reads.clear();
+  fx.plugin->scalar_writes.clear();
+  registers.write_scalar64(destination, UINT64_MAX);
+  EXPECT_TRUE(fx.plugin->scalar_writes.empty());
+  EXPECT_EQ(registers.read_scalar64(source), 42u);
+  EXPECT_EQ(fx.plugin->scalar_reads, (std::vector<RegisterRef>{{RegClass::SGPR, 0, 2}}));
+  EXPECT_EQ(registers.read_scalar(cdna4::Operand(32, cdna4::OperandType::OPR_SSRC, 15)), 7u);
+}
+
 TEST(RegisterAccessTest, DecodedSgprDestinationOutsideStorageBlockIsIgnored) {
   // This artificial 104-SGPR RDNA4 block is smaller than the 106 normal SGPRs
   // specified by RDNA4 ISA section 3.3.1.1, so s104 is valid on hardware.
