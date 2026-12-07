@@ -34,6 +34,7 @@
 #include <hip/hip_runtime.h>
 #include <mpi.h>
 
+#include <algorithm>
 #include <chrono>
 #include <sstream>
 #include <string>
@@ -48,7 +49,8 @@ namespace
 constexpr size_t kMiB          = 1024 * 1024;
 constexpr size_t kWindowMin    = 64 * kMiB;  // symTdmMinR2[AllGather], gfx1250 SPX
 constexpr size_t kEagerMax     = 128 * kMiB; // symTdmMaxR2[AllGather]
-constexpr size_t kCrossTrayMax = 512 * kMiB; // symTdmCrossTrayMaxR2[AllGather]
+constexpr size_t kCrossTrayMax   = 512 * kMiB; // symTdmCrossTrayMaxR2[AllGather]
+constexpr size_t kCrossTrayShard = 32 * kMiB;  // symTdmCrossTrayMaxShardR2[AllGather]
 constexpr int    kIterations   = 2;
 constexpr auto   kDrainTimeout = std::chrono::seconds(120);
 
@@ -69,6 +71,11 @@ size_t perRankAtLeast(size_t total)
 size_t perRankBelow(size_t total)
 {
     return ((total / static_cast<size_t>(MPIEnvironment::world_size)) & ~size_t{15}) - 16;
+}
+// The cross-tray graph edge: symTdmCrossTrayMaxR2, raised to nRanks x symTdmCrossTrayMaxShardR2 when higher.
+size_t crossTrayMax()
+{
+    return std::max(kCrossTrayMax, static_cast<size_t>(MPIEnvironment::world_size) * kCrossTrayShard);
 }
 } // namespace
 
@@ -218,13 +225,13 @@ TEST_F(SymWin_AllGatherTdm, PastEagerCeiling)
 
 TEST_F(SymWin_AllGatherTdm, GraphCrossTrayCeiling)
 {
-    runAllGather(perRankBelow(kCrossTrayMax) + 16, false, true, Expect::kTdm);
+    runAllGather(perRankBelow(crossTrayMax()) + 16, false, true, Expect::kTdm);
 }
 
-// Under capture the window passes 512 MiB in one tray and ends there across trays.
+// Under capture the window passes the cross-tray edge in one tray and ends there across trays.
 TEST_F(SymWin_AllGatherTdm, GraphPastCrossTrayCeiling)
 {
-    runAllGather(perRankAtLeast(kCrossTrayMax) + 16, false, true, Expect::kTdmWithinTrayOnly);
+    runAllGather(perRankAtLeast(crossTrayMax()) + 16, false, true, Expect::kTdmWithinTrayOnly);
 }
 
 // Below the window, across trays AllGather stays off the symmetric kernels.

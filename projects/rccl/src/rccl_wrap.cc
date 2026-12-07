@@ -200,7 +200,7 @@ int32_t rcclGetProtoForGfx110x(ncclFunc_t collectiveFunc, size_t sizePerRank) {
 namespace {
 inline const rcclArchThresholds* extAlgoArchTable(const ncclComm* comm);
 inline bool rcclSymTdmWindowContains(const rcclArchThresholds* table, ncclFunc_t func, size_t totalBytes,
-                                     bool spansTrays, bool graphMode);
+                                     int nRanks, bool spansTrays, bool graphMode);
 }
 
 // True when the user set `name` to a non-empty value.
@@ -1052,8 +1052,8 @@ ncclResult_t rcclSymKGetInfo(struct ncclComm* comm, ncclFunc_t coll, uint64_t co
     if (coll != ncclFuncAllGather || !comm->spansTrays) return ncclSuccess;
     const size_t totalBytes = (size_t)comm->nRanks * count * ncclTypeSize(dataType);
     if (*algo == (int)rcclAddonAlgos_t::RCCL_SYMMETRIC_TDM &&
-        rcclSymTdmWindowContains(extAlgoArchTable(comm), ncclFuncAllGather, totalBytes, /*spansTrays=*/true,
-                                 /*graphMode=*/false)) {
+        rcclSymTdmWindowContains(extAlgoArchTable(comm), ncclFuncAllGather, totalBytes, comm->nRanks,
+                                 /*spansTrays=*/true, /*graphMode=*/false)) {
       return ncclSuccess;
     }
   }
@@ -1212,13 +1212,20 @@ inline size_t rcclAgSymMinR2Cap(struct ncclComm* comm, const rcclArchThresholds*
 }
 
 // True when totalBytes is in the TDM window. RCCL_SYM_K_MIN_BYTES / RCCL_SYM_K_MAX_BYTES narrow it.
+// Across trays the window stops at symTdmCrossTrayMaxR2, raised to nRanks x symTdmCrossTrayMaxShardR2 when that is
+// higher: Ring's cost grows with its step count and TDM's does not, so on large comms their crossover is a shard size.
+// The eager / graph ceiling still bounds the raised edge.
 inline bool rcclSymTdmWindowContains(const rcclArchThresholds* table, ncclFunc_t func, size_t totalBytes,
-                                     bool spansTrays, bool graphMode) {
+                                     int nRanks, bool spansTrays, bool graphMode) {
   if (table == nullptr) return false;
   size_t windowMin = funcThresholdFromTable(table->symTdmMinR2, func);
   size_t windowMax = funcThresholdFromTable(graphMode ? table->symTdmMaxR2Graph : table->symTdmMaxR2, func);
   if (windowMin == 0 || windowMax == 0) return false;
-  const size_t crossTrayMax = funcThresholdFromTable(table->symTdmCrossTrayMaxR2, func);
+  size_t crossTrayMax = funcThresholdFromTable(table->symTdmCrossTrayMaxR2, func);
+  const size_t crossTrayShardMax = funcThresholdFromTable(table->symTdmCrossTrayMaxShardR2, func);
+  if (crossTrayMax != 0 && crossTrayShardMax != 0 && nRanks > 0) {
+    crossTrayMax = std::max(crossTrayMax, static_cast<size_t>(nRanks) * crossTrayShardMax);
+  }
   if (spansTrays && crossTrayMax != 0) windowMax = std::min(windowMax, crossTrayMax);
   const int64_t userMin = rcclParamSymKMinBytes();
   const int64_t userMax = rcclParamSymKMaxBytes();
@@ -2536,7 +2543,8 @@ ncclResult_t rcclSelectAllGather(struct ncclComm* comm, const void* sendbuff, vo
     // The TDM window admits symk when the model picks a TDM kernel. Across trays it is the only way in.
     bool agTdmWindowAdmitsSymk = false;
     if (agSymkRequested &&
-        rcclSymTdmWindowContains(archTable, ncclFuncAllGather, totalBytes, comm->spansTrays, ceCapturing)) {
+        rcclSymTdmWindowContains(archTable, ncclFuncAllGather, totalBytes, comm->nRanks, comm->spansTrays,
+                                 ceCapturing)) {
       int symkAlgo, symkProto, symkChannels;
       agTdmWindowAdmitsSymk =
         rcclSymkQuery(comm, ncclFuncAllGather, sendcount, datatype, ncclSum, &symkAlgo, &symkProto, &symkChannels,
