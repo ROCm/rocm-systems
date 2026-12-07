@@ -25,6 +25,9 @@ on:
     # because GitHub delays scheduled runs the most at the start of an hour.
     - cron: "17 10 * * *"
   workflow_dispatch:
+  push: # TEMP: test the workflow from this branch; drop before PR
+    branches:
+      - users/john00003/hipfile-pytorch-gds-nightly-ci
 
 concurrency:
   group: ${{ github.workflow }}
@@ -356,7 +359,8 @@ jobs:
     if: >-
       ${{ !cancelled()
       && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
-      && github.event_name == 'schedule' }}
+      && (github.event_name == 'schedule' || github.event_name == 'push') }}
+    # TEMP: report push-triggered test runs too; drop before PR
     # The webhook is ordinary HTTPS, so this needn't hold a lab runner.
     runs-on: [ubuntu-26.04]
     timeout-minutes: 15
