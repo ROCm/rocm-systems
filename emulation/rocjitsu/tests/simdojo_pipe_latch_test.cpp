@@ -116,6 +116,24 @@ private:
   bool back_to_front_;
 };
 
+/// A component that is its own clock source: it counts its edges.
+class SelfClocked : public Clocked<Component> {
+public:
+  SelfClocked(uint64_t frequency_hz, int edges)
+      : Clocked<Component>("self_clocked", ClockDomain::create("own", frequency_hz).value()),
+        remaining_(edges) {}
+
+  bool advance(Tick now) override {
+    ticks.push_back(now);
+    return --remaining_ > 0;
+  }
+
+  std::vector<Tick> ticks; ///< The tick of each edge it saw.
+
+private:
+  int remaining_;
+};
+
 std::vector<std::pair<uint64_t, int>> run_pipeline(int count, bool back_to_front) {
   util::StringDiagnostic diagnostic;
   auto maybe_domain = ClockDomain::create("clk", 1'000'000'000, 0, diagnostic.emitter());
@@ -137,6 +155,34 @@ std::vector<std::pair<uint64_t, int>> run_pipeline(int count, bool back_to_front
   const ExitStatus exit = engine.run();
   EXPECT_EQ(exit.reason, ExitReason::COMPLETED);
   return pipeline->arrivals;
+}
+
+TEST(ClockedTest, BorrowsADomainPassedByReference) {
+  // A named domain selects the borrowing constructor, so the component clocks
+  // from the caller's domain rather than a copy.
+  util::StringDiagnostic diagnostic;
+  auto maybe_domain = ClockDomain::create("shared", 1'000'000'000, 0, diagnostic.emitter());
+  ASSERT_TRUE(maybe_domain.succeeded()) << diagnostic.message();
+  const ClockDomain &domain = maybe_domain.value();
+  ThreeStagePipeline component(domain, 0, false);
+  EXPECT_EQ(&component.clock_domain(), &domain);
+}
+
+TEST(ClockedTest, OwnsADomainPassedByValue) {
+  // The domain is a temporary that is gone once construction returns; the
+  // component must clock from its own copy.
+  util::StringDiagnostic diagnostic;
+  SimulationEngine engine({.num_threads = 1});
+  auto root = std::make_unique<CompositeComponent>("root");
+  auto *clocked =
+      static_cast<SelfClocked *>(root->add_child(std::make_unique<SelfClocked>(500'000'000, 3)));
+  EXPECT_EQ(clocked->frequency(), 500'000'000u);
+  EXPECT_EQ(clocked->clock_domain().name(), "own");
+  engine.topology().set_root(std::move(root));
+  ASSERT_TRUE(engine.create(diagnostic.emitter()).succeeded()) << diagnostic.message();
+  EXPECT_EQ(engine.run().reason, ExitReason::COMPLETED);
+  const Tick period = TICKS_PER_SECOND / 500'000'000;
+  EXPECT_EQ(clocked->ticks, (std::vector<Tick>{period, 2 * period, 3 * period}));
 }
 
 TEST(PipeLatchTest, ClockedPipelineMovesOneStagePerCycleInEitherOrder) {

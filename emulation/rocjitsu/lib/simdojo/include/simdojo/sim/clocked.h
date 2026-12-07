@@ -11,6 +11,7 @@
 #include "simdojo/sim/component.h"
 #include "simdojo/sim/event_queue.h"
 
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -22,6 +23,13 @@ namespace simdojo {
 /// override advance() which is called on each rising edge. Owns a
 /// reusable Event that is enqueued into the engine at each cycle.
 ///
+/// A component either shares a domain that outlives it, passed by reference,
+/// or is its own clock source and owns its domain, passed by value:
+/// @code
+///   Clocked<Component>("shared", domain);                         // borrows domain
+///   Clocked<Component>("own", ClockDomain::create(...).value());  // owns it
+/// @endcode
+///
 /// @tparam Base A Component-derived type (i.e., Component, CompositeComponent).
 template <typename Base> class Clocked : public Base {
 public:
@@ -29,6 +37,15 @@ public:
   /// @param name Human-readable component name.
   /// @param domain Clock domain that provides period and phase.
   Clocked(std::string name, const ClockDomain &domain) : Base(std::move(name)), domain_(domain) {}
+
+  /// @brief Construct a clocked component that owns its clock domain.
+  /// @details For a component that is its own clock source. A temporary
+  /// domain binds here rather than to the borrowing constructor, so it cannot
+  /// dangle.
+  /// @param name Human-readable component name.
+  /// @param domain Clock domain that provides period and phase.
+  Clocked(std::string name, ClockDomain &&domain)
+      : Base(std::move(name)), owned_domain_(std::move(domain)), domain_(*owned_domain_) {}
 
   /// @brief Schedule the first clock-edge event when the simulation starts.
   void startup() override {
@@ -81,6 +98,9 @@ public:
   virtual bool advance(Tick now) = 0;
 
 private:
+  /// The domain this component owns, if it is its own clock source. Declared
+  /// before domain_, which may refer to it.
+  std::optional<ClockDomain> owned_domain_;
   const ClockDomain &domain_; ///< Clock source for period/phase.
   /// @brief Reusable clock edge event. Handler re-enqueues on the next edge
   /// if advance() returns true, otherwise stops the clock.
