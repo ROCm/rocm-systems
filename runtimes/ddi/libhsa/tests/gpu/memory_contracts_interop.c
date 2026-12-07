@@ -7,6 +7,7 @@
 #include "memory_contracts.h"
 #include <errno.h>
 #include <spawn.h>
+#include <sys/eventfd.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -321,6 +322,27 @@ static void share_backing(struct endpoint owner) {
   REQUIRE(notice.calls == 1);
 }
 
+// Linux/KFD rejects external semaphore import before interpreting the OS
+// object. Use a live, caller-owned descriptor to check that rejection leaves
+// ownership with the caller.
+static void unavailable_semaphore(void) {
+  int fd = eventfd(0, EFD_CLOEXEC | EFD_SEMAPHORE);
+  REQUIRE(fd >= 0);
+  hsa_amd_external_semaphore_handle_descriptor_t descriptor = {
+      .type = HSA_AMD_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD,
+      .handle.fd = fd};
+  hsa_amd_external_semaphore_t result = {0};
+  EXPECT(
+      hsa_amd_external_semaphore_handle_open(host.agent, &descriptor, &result),
+      HSA_STATUS_ERROR_INVALID_AGENT);
+  EXPECT(hsa_amd_external_semaphore_handle_open(device.agent, NULL, &result),
+         HSA_STATUS_ERROR_INVALID_ARGUMENT);
+  EXPECT(hsa_amd_external_semaphore_handle_open(device.agent, &descriptor,
+                                                &result),
+         HSA_STATUS_ERROR_NOT_SUPPORTED);
+  REQUIRE(!result.handle && !close(fd));
+}
+
 int main(int argc, char **argv) {
   start();
   if (argc == 2 && !strcmp(argv[1], "graphics")) {
@@ -329,6 +351,7 @@ int main(int argc, char **argv) {
     import_ipc();
   } else {
     REQUIRE(argc == 1);
+    unavailable_semaphore();
     share_pool();
     share_backing(device);
     share_backing(host);
