@@ -55,6 +55,7 @@ const std::vector<std::string> kUnclean = {
     "\xff",              // never in UTF-8
     "\xc0\x80",          // overlong NUL
     "\xe0\x80\x9b",      // overlong CSI
+    "\xf0\x8f\xbf\xbf",  // overlong U+FFFF
     "\xed\xa0\x80",      // a UTF-16 surrogate
     "\xf4\x90\x80\x80",  // above U+10FFFF
     "\xf5\x80\x80\x80",  // a lead byte past U+10FFFF
@@ -67,6 +68,8 @@ TEST(RdcEscapeText, KeepsPrintableText) {
   EXPECT_EQ(escape("\xc2\xa0"), "\xc2\xa0");                  // U+00A0 is no control
   EXPECT_EQ(escape("\xe2\x82\xac 5"), "\xe2\x82\xac 5");      // U+20AC, three bytes
   EXPECT_EQ(escape("\xf0\x9f\x98\x80"), "\xf0\x9f\x98\x80");  // U+1F600, four bytes
+  EXPECT_EQ(escape("\xf0\x90\x80\x80"), "\xf0\x90\x80\x80");  // U+10000, the first of them
+  EXPECT_EQ(escape("\xf4\x8f\xbf\xbf"), "\xf4\x8f\xbf\xbf");  // U+10FFFF, the last
   EXPECT_EQ(escape("a\"b\\c"), "a\"b\\c");  // quotes and backslashes are text outside JSON
 }
 
@@ -90,6 +93,7 @@ TEST(RdcEscapeText, EscapesC1ControlsAndEachByteOfInvalidUtf8) {
   EXPECT_EQ(escape("\xff"), "\\xff");
   EXPECT_EQ(escape("\xc0\x80"), "\\xc0\\x80");
   EXPECT_EQ(escape("\xe0\x80\x9b"), "\\xe0\\x80\\x9b");
+  EXPECT_EQ(escape("\xf0\x8f\xbf\xbf"), "\\xf0\\x8f\\xbf\\xbf");
   EXPECT_EQ(escape("\xed\xa0\x80"), "\\xed\\xa0\\x80");
   EXPECT_EQ(escape("\xf4\x90\x80\x80"), "\\xf4\\x90\\x80\\x80");
   EXPECT_EQ(escape("\xf5\x80\x80\x80"), "\\xf5\\x80\\x80\\x80");
@@ -113,6 +117,7 @@ TEST(RdcIsCleanText, AcceptsPrintableUtf8) {
   EXPECT_TRUE(clean(""));
   EXPECT_TRUE(clean("rdci-dmon-group"));
   EXPECT_TRUE(clean("calf\xc3\xa9 \xc2\xa0 \xe2\x82\xac \xf0\x9f\x98\x80"));
+  EXPECT_TRUE(clean("\xf0\x90\x80\x80 \xf4\x8f\xbf\xbf"));  // U+10000 and U+10FFFF
   EXPECT_TRUE(clean("a\"b\\c"));
 }
 
