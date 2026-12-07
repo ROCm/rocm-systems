@@ -59,19 +59,19 @@ class TestAmdSmiNameValuePairs(unittest.TestCase):
     def test_zero_count_returns_empty(self):
         self.assertEqual(_decode([]), [])
 
-    def test_the_new_layout_starts_at_library_27_4(self):
-        self.assertEqual(_FIXED, (27, 4))
+    def test_the_new_layout_starts_at_library_27_5(self):
+        self.assertEqual(_FIXED, (27, 5))
         pairs = [("clk_gfxclk", 1500), ("b" * 255, 7)]
-        for version in ((27, 4), (27, 5), (28, 0)):
+        for version in ((27, 5), (27, 6), (28, 0)):
             with self.subTest(version=version):
                 self.assertEqual(
                     _decode(pairs, version), [{"name": n, "value": v} for n, v in pairs]
                 )
 
     def test_older_library_records_use_the_old_layout(self):
-        # Libraries before 27.4 return rocm_smi's 72-byte records under the same SONAME.
+        # Libraries before 27.5 return rocm_smi's 72-byte records under the same SONAME.
         pairs = [("clk_gfxclk", 1500), ("a" * 63, 0xFFFFFFFFFFFFFFFF), ("next", 8)]
-        for version in ((27, 3), (27, 0), (26, 9)):
+        for version in ((27, 4), (27, 3), (27, 0), (26, 9)):
             with self.subTest(version=version):
                 decoded = _decode(pairs, version, _utils._RsmiNameValue)
                 self.assertEqual(decoded, [{"name": n, "value": v} for n, v in pairs])

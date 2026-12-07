@@ -197,7 +197,7 @@ class _RsmiNameValue(ctypes.Structure):
 # amdsmi_name_value_t records; the same change bumped the library to it. The
 # system-library fallback can load an older library, which still returns
 # _RsmiNameValue records under the same SONAME.
-_NAME_VALUE_RECORDS_SINCE = (27, 4)
+_NAME_VALUE_RECORDS_SINCE = (27, 5)
 
 
 def _library_version():
