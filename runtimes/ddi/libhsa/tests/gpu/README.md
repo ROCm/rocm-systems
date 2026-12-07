@@ -22,6 +22,12 @@ mapping from an HSA asynchronous function. It checks the copied data,
 release of the mapping and shutdown. It also checks that public queue
 destruction is rejected inside the callback and succeeds on the main thread.
 
+The memory probes check imported and shared mappings, SVM policy, and
+copies spanning GPU-only mappings. They run the copy cases with SDMA
+enabled and disabled. The interop probe launches child processes through
+`/proc/self/exe`. Checked migration and discard depend on kernel support
+and the active XNACK mode.
+
 The interception probe creates system and local MULTI rings through the
 private tooling hook. It notifies each pair in reverse reservation order
 and reuses every slot once. It checks both GPU completion and public ring
