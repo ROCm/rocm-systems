@@ -21,6 +21,8 @@
 #include "rocjitsu/vm/thread_context.h"
 #include "util/diagnostic.h"
 
+#include "simdojo/sim/sim_types.h"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -349,6 +351,16 @@ public:
   /// @details Used by the debugger path to correlate a stopped wave with the
   /// queue whose context-save-restore area holds its saved state.
   void set_queue_id(uint32_t id) { queue_id_ = id; }
+
+  /// @brief The simulated tick, in simdojo ticks, through which a timing model
+  /// holds this wave: it may issue only after this tick.
+  /// @details Set at placement to the placement tick. A WaveLaunchTiming
+  /// installed on the command processor may then hold the wave longer.
+  /// Functional execution ignores it.
+  simdojo::Tick launch_tick() const { return launch_tick_; }
+
+  /// @brief Hold this wave through @p tick (see launch_tick()).
+  void set_launch_tick(simdojo::Tick tick) { launch_tick_ = tick; }
 
   /// @brief Return the dispatch's VMID or PASID, according to its identity kind.
   uint32_t process_id() const { return process_id_; }
@@ -1369,6 +1381,7 @@ public:
     queue_packet_id_ = 0;
     code_load_bias_ = 0;
     wave_in_group_ = 0;
+    launch_tick_ = 0;
     address_space_ = {};
     vm_access_.reset();
     execution_root_access_.reset();
@@ -1508,7 +1521,8 @@ protected:
   bool drm_shader_addresses_ = false;
   std::shared_ptr<Pm4FailureState> pm4_failure_; ///< Null for AQL launches.
   std::shared_ptr<uint32_t> scratch_lease_;      ///< Resident PM4 scratch slot.
-  uint32_t queue_id_ = 0; ///< KFD queue ID that launched this wave (debugger correlation).
+  uint32_t queue_id_ = 0;         ///< KFD queue ID that launched this wave (debugger correlation).
+  simdojo::Tick launch_tick_ = 0; ///< See launch_tick().
   mutable InstructionExecutionError instruction_execution_error_ = InstructionExecutionError::None;
   uint8_t exec_written_words_ = 0;
   mutable const char *instruction_execution_error_detail_ = nullptr;

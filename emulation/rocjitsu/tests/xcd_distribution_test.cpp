@@ -26,6 +26,7 @@
 #include "rocjitsu/vm/amdgpu/gws_device.h"
 #include "rocjitsu/vm/amdgpu/partitioning.h"
 #include "rocjitsu/vm/amdgpu/register_access.h"
+#include "rocjitsu/vm/amdgpu/wave_launch_timing.h"
 #include "rocjitsu/vm/amdgpu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/xcd.h"
 #include "rocjitsu/vm/plugins/execution_plugin.h"
@@ -2455,4 +2456,235 @@ TEST(XcdDistributionTest, CrossXcdGwsPWaitsForLaterProducerDispatch) {
   if (!consumer->is_halted()) {
     consumer->halt();
   }
+}
+
+/// Records what the command processors tell a WaveLaunchTiming, and holds wave
+/// w of every workgroup until kHold + w ticks after its placement.
+class RecordingLaunchTiming final : public amdgpu::WaveLaunchTiming {
+public:
+  static constexpr simdojo::Tick kHold = 1000;
+
+  struct Launch {
+    amdgpu::WorkgroupLaunch launch;
+    size_t waves = 0;
+  };
+
+  struct Completion {
+    uint32_t dispatch_id = 0;
+    uint32_t workgroup_id = 0;
+    simdojo::Tick tick = 0;
+  };
+
+  void launch_workgroup(const amdgpu::WorkgroupLaunch &launch,
+                        std::span<simdojo::Tick> ready) override {
+    const std::lock_guard lock(mutex_);
+    for (size_t w = 0; w < ready.size(); ++w) {
+      EXPECT_EQ(ready[w], launch.tick) << "a wave's default is its placement tick";
+      ready[w] = launch.tick + kHold + w;
+    }
+    launches_.push_back({launch, ready.size()});
+  }
+
+  void workgroup_completed(uint32_t dispatch_id, uint32_t workgroup_id,
+                           simdojo::Tick tick) override {
+    const std::lock_guard lock(mutex_);
+    completions_.push_back({dispatch_id, workgroup_id, tick});
+  }
+
+  void workgroup_aborted(uint32_t dispatch_id, uint32_t workgroup_id, simdojo::Tick tick) override {
+    const std::lock_guard lock(mutex_);
+    aborts_.push_back({dispatch_id, workgroup_id, tick});
+  }
+
+  const std::vector<Launch> &launches() const { return launches_; }
+  const std::vector<Completion> &completions() const { return completions_; }
+  const std::vector<Completion> &aborts() const { return aborts_; }
+
+private:
+  std::mutex mutex_;
+  std::vector<Launch> launches_;
+  std::vector<Completion> completions_;
+  std::vector<Completion> aborts_;
+};
+
+/// Records the launch tick of every wave dispatched.
+class LaunchTickPlugin final : public ExecutionPlugin {
+public:
+  LaunchTickPlugin() : ExecutionPlugin("xcd-launch-tick") {}
+
+  void onAmdgpuWavefrontDispatched(amdgpu::Wavefront &wf) override {
+    const std::lock_guard lock(mutex_);
+    ticks_.push_back(wf.launch_tick());
+  }
+
+  std::vector<simdojo::Tick> ticks() const {
+    const std::lock_guard lock(mutex_);
+    return ticks_;
+  }
+
+private:
+  mutable std::mutex mutex_;
+  std::vector<simdojo::Tick> ticks_;
+};
+
+// Every workgroup a fanned-out dispatch places reaches the command processors'
+// WaveLaunchTiming once, with its barrier bit, XCD count and XCD share, and
+// completes once, no earlier than its placement. The ticks the timing returns
+// are what the dispatched waves carry.
+void check_wave_launch_timing(Threading threading) {
+  XcdDistributionFixture fx;
+  ASSERT_NO_FATAL_FAILURE(fx.initialize(threading));
+  auto timing = std::make_shared<RecordingLaunchTiming>();
+  for (uint32_t xi = 0; xi < kTotalXcds; ++xi) {
+    fx.soc->xcd(xi)->command_processor()->set_wave_launch_timing(timing);
+  }
+  auto plugin = std::make_unique<LaunchTickPlugin>();
+  auto *recorder = plugin.get();
+  auto group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+  ASSERT_TRUE(group->add(std::move(plugin)));
+  fx.soc->set_plugin_group(group);
+
+  auto *cp = fx.soc->assign_queue_owner_cp(/*queue_ordinal=*/0);
+  ASSERT_NE(cp, nullptr);
+  constexpr uint32_t kQueueId = 7;
+  auto queue = test::make_fanout_queue(fx.memory, cp, kQueueId);
+  constexpr uint32_t kWorkgroups = 2 * kTotalCus;
+  // Two waves per workgroup, then one, behind the barrier bit.
+  queue->dispatch(kKdAddr, kWorkgroups * 2 * kWavefrontSize, 2 * kWavefrontSize);
+  queue->dispatch_with_barrier(kKdAddr, kWorkgroups * kWavefrontSize, kWavefrontSize);
+  fx.engine->run();
+
+  const auto &launches = timing->launches();
+  ASSERT_EQ(launches.size(), 2 * kWorkgroups);
+  std::map<std::pair<uint32_t, uint32_t>, simdojo::Tick> placed;
+  std::vector<simdojo::Tick> expected_ticks;
+  for (const auto &[launch, waves] : launches) {
+    EXPECT_EQ(launch.xcds, kTotalXcds);
+    EXPECT_EQ(launch.shard_workgroups, kWorkgroups / kTotalXcds);
+    EXPECT_NE(launch.cu, nullptr);
+    ASSERT_TRUE(waves == 1 || waves == 2) << waves;
+    EXPECT_EQ(launch.wait_for_predecessors, waves == 1) << "dispatch " << launch.dispatch_id;
+    EXPECT_TRUE(
+        placed.emplace(std::pair{launch.dispatch_id, launch.workgroup_id}, launch.tick).second)
+        << "workgroup " << launch.workgroup_id << " placed twice";
+    for (size_t w = 0; w < waves; ++w) {
+      expected_ticks.push_back(launch.tick + RecordingLaunchTiming::kHold + w);
+    }
+  }
+
+  const auto &completions = timing->completions();
+  ASSERT_EQ(completions.size(), placed.size());
+  std::set<std::pair<uint32_t, uint32_t>> completed;
+  for (const auto &completion : completions) {
+    const std::pair key{completion.dispatch_id, completion.workgroup_id};
+    const auto found = placed.find(key);
+    ASSERT_NE(found, placed.end()) << "completion of a workgroup never placed";
+    EXPECT_GE(completion.tick, found->second);
+    EXPECT_TRUE(completed.insert(key).second) << "workgroup completed twice";
+  }
+  EXPECT_TRUE(timing->aborts().empty());
+
+  std::vector<simdojo::Tick> ticks = recorder->ticks();
+  std::ranges::sort(ticks);
+  std::ranges::sort(expected_ticks);
+  EXPECT_EQ(ticks, expected_ticks);
+}
+
+TEST(XcdDistributionTest, WaveLaunchTimingTimesEveryWorkgroup) {
+  check_wave_launch_timing(Threading::Single);
+}
+
+TEST(XcdDistributionTest, WaveLaunchTimingTimesEveryWorkgroupThreaded) {
+  check_wave_launch_timing(Threading::ThreadPerXcd);
+}
+
+// The workgroups of a cluster reach the WaveLaunchTiming once each, and their
+// waves carry the ticks it returns by the time plugins hear of them.
+TEST(XcdDistributionTest, WaveLaunchTimingTimesClusterWorkgroups) {
+  Cdna5ScratchTopologyFixture fx;
+  ASSERT_NO_FATAL_FAILURE(fx.initialize());
+  auto *cp = fx.soc->xcd(0)->command_processor();
+  ASSERT_NE(cp, nullptr);
+  auto timing = std::make_shared<RecordingLaunchTiming>();
+  cp->set_wave_launch_timing(timing);
+  auto plugin = std::make_unique<LaunchTickPlugin>();
+  auto *recorder = plugin.get();
+  auto group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+  ASSERT_TRUE(group->add(std::move(plugin)));
+  fx.soc->set_plugin_group(group);
+
+  constexpr uint8_t kClusterSize = 2;
+  constexpr uint32_t kClusters = 4;
+  test::AqlQueue queue(fx.memory, cp);
+  queue.dispatch_clustered(kCdna5PlainKdAddr, kClusters, kClusterSize, kCdna5WavefrontSize);
+  fx.engine->run();
+
+  std::set<uint32_t> launched;
+  std::vector<simdojo::Tick> expected_ticks;
+  for (const auto &[launch, waves] : timing->launches()) {
+    EXPECT_TRUE(launched.insert(launch.workgroup_id).second)
+        << "workgroup " << launch.workgroup_id << " launched twice";
+    for (size_t w = 0; w < waves; ++w) {
+      expected_ticks.push_back(launch.tick + RecordingLaunchTiming::kHold + w);
+    }
+  }
+  EXPECT_EQ(launched.size(), kClusters * kClusterSize);
+  std::set<uint32_t> completed;
+  for (const auto &completion : timing->completions()) {
+    EXPECT_TRUE(completed.insert(completion.workgroup_id).second);
+  }
+  EXPECT_EQ(completed, launched);
+  EXPECT_TRUE(timing->aborts().empty());
+
+  std::vector<simdojo::Tick> ticks = recorder->ticks();
+  std::ranges::sort(ticks);
+  std::ranges::sort(expected_ticks);
+  EXPECT_EQ(ticks, expected_ticks);
+}
+
+/// Records, for every wave dispatched, its launch tick and the command
+/// processor's tick at the time.
+class PlacementTickPlugin final : public ExecutionPlugin {
+public:
+  explicit PlacementTickPlugin(std::function<simdojo::Tick()> now)
+      : ExecutionPlugin("xcd-placement-tick"), now_(std::move(now)) {}
+
+  void onAmdgpuWavefrontDispatched(amdgpu::Wavefront &wf) override {
+    waves_.push_back({wf.launch_tick(), now_()});
+  }
+
+  /// Launch tick and placement tick of each wave, in dispatch order.
+  const std::vector<std::pair<simdojo::Tick, simdojo::Tick>> &waves() const { return waves_; }
+
+private:
+  std::function<simdojo::Tick()> now_;
+  std::vector<std::pair<simdojo::Tick, simdojo::Tick>> waves_;
+};
+
+// Without a WaveLaunchTiming, every wave's launch tick is its placement tick.
+TEST(XcdDistributionTest, WaveLaunchTickDefaultsToPlacementTick) {
+  XcdDistributionFixture fx;
+  ASSERT_NO_FATAL_FAILURE(fx.initialize());
+  auto *cp = fx.soc->xcd(0)->command_processor();
+  ASSERT_NE(cp, nullptr);
+  auto plugin = std::make_unique<PlacementTickPlugin>(
+      [&] { return fx.engine->context(cp->partition_id()).current_tick(); });
+  auto *recorder = plugin.get();
+  auto group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
+  ASSERT_TRUE(group->add(std::move(plugin)));
+  fx.soc->set_plugin_group(group);
+
+  // The barrier bit holds the second dispatch until the first completes, so
+  // its waves are placed after tick 0.
+  test::AqlQueue queue(fx.memory, cp);
+  queue.dispatch(kKdAddr, kCusPerXcd * kWavefrontSize, kWavefrontSize);
+  queue.dispatch_with_barrier(kKdAddr, kCusPerXcd * kWavefrontSize, kWavefrontSize);
+  fx.engine->run();
+
+  const auto &waves = recorder->waves();
+  ASSERT_EQ(waves.size(), 2 * kCusPerXcd);
+  for (const auto &[launch_tick, placement_tick] : waves) {
+    EXPECT_EQ(launch_tick, placement_tick);
+  }
+  EXPECT_GT(waves.back().second, 0u) << "every wave was placed at tick 0";
 }
