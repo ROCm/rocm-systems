@@ -32,6 +32,7 @@ pub(crate) unsafe fn create_hardware_queue(
     struct Prepared {
         generation: u64,
         id: u64,
+        hardware_id: u32,
         device: Device,
         gpu: GpuInfo,
         scratch_policy: Arc<ScratchPolicy>,
@@ -179,13 +180,13 @@ pub(crate) unsafe fn create_hardware_queue(
                 return SUCCESS;
             }
         }
-        let id = match runtime.queue_state.allocate_id() {
-            Ok(id) => id,
-            Err(status) => return status,
-        };
         if private_segment_size != u32::MAX && private_segment_size > MAX_PRIVATE_SEGMENT_BYTES {
             return OUT_OF_RESOURCES;
         }
+        let (id, hardware_id) = match runtime.queue_state.allocate_hardware_queue_ids() {
+            Ok(ids) => ids,
+            Err(status) => return status,
+        };
         let event = match QueueEventSignal::shared_event(runtime) {
             Ok(event) => event,
             Err(status) => return status,
@@ -200,6 +201,7 @@ pub(crate) unsafe fn create_hardware_queue(
         Prepared {
             generation,
             id,
+            hardware_id,
             device: runtime.agents.gpus[index].device.clone(),
             gpu: runtime.agents.gpus[index].info(),
             scratch_policy: runtime.agents.gpus[index].scratch.clone(),
@@ -388,7 +390,7 @@ pub(crate) unsafe fn create_hardware_queue(
             event_alive,
             event_worker: None,
             agent,
-            hardware_id: u32::try_from(prepared.id).unwrap_or(u32::MAX),
+            hardware_id: prepared.hardware_id,
             counted_pool_key: None,
             cooperative_refs: u32::from(cooperative),
             ring_memory,
@@ -554,7 +556,7 @@ pub(crate) unsafe fn create_sdma_queue(
     queue: *mut *mut HsaQueue,
     created_log: &mut Option<(u64, usize, u32)>,
 ) -> Status {
-    let (generation, id, device, health, stop, _token) = {
+    let (generation, id, hardware_id, device, health, stop, _token) = {
         let mut guard = match lock() {
             Ok(guard) => guard,
             Err(status) => return status,
@@ -575,8 +577,8 @@ pub(crate) unsafe fn create_sdma_queue(
         let Some(index) = runtime.agents.gpu_index(agent) else {
             return INVALID_AGENT;
         };
-        let id = match runtime.queue_state.allocate_id() {
-            Ok(id) => id,
+        let (id, hardware_id) = match runtime.queue_state.allocate_hardware_queue_ids() {
+            Ok(ids) => ids,
             Err(status) => return status,
         };
         if runtime.queue_state.sdma_queues.try_reserve(1).is_err() {
@@ -589,6 +591,7 @@ pub(crate) unsafe fn create_sdma_queue(
         (
             generation,
             id,
+            hardware_id,
             runtime.agents.gpus[index].device.clone(),
             runtime.control.health.clone(),
             runtime.control.stop_workers.clone(),
@@ -704,7 +707,7 @@ pub(crate) unsafe fn create_sdma_queue(
             callback,
             callback_data: data,
             agent,
-            hardware_id: u32::try_from(id).unwrap_or(u32::MAX),
+            hardware_id,
             teardown_started: false,
         },
     );

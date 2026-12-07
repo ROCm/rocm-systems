@@ -234,6 +234,12 @@ initialization error rather than an assumed mode.
   `HSA_AMD_AGENT_INFO_MAX_BROADCAST_DESTINATIONS` on the source GPU for
   its configured SDMA limit. Zero means broadcast is unavailable. A nonzero
   limit does not reserve DMA resources.
+- Each new queue has a distinct `hsa_queue_t.id` across shutdown and
+  reinitialization in the resident Linux runtime. Counted handles that
+  reference one queue share its ID. The separate 32-bit
+  `HSA_QUEUE_INFO_HW_ID` identifies the backing hardware queue within a
+  runtime generation and may differ from the public ID. Creation can skip
+  IDs and returns `HSA_STATUS_ERROR_OUT_OF_RESOURCES` on exhaustion.
 - Counted queues deliver hardware errors to the explicit callbacks registered
   on active logical handles. Release waits for pending callbacks on that handle.
   As with ordinary queue destruction, a release from an asynchronous callback

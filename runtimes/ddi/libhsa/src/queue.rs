@@ -73,6 +73,20 @@ const GPU_PAGE_BYTES: u64 = 4096;
 /// Serializes counted-pool decisions while native queue creation is unlocked.
 pub(crate) static COUNTED_CREATE_GATE: Mutex<()> = Mutex::new(());
 
+/// Public HSA queue IDs remain unique across final shutdown and reinitialization.
+/// Counted handles and other aliases keep the identity of the queue they share.
+pub(crate) fn allocate_queue_id() -> Result<u64, Status> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    take_public_id(&NEXT)
+}
+
+/// The counter only assigns identities. Queue publication synchronizes separately.
+/// Leave it exhausted on overflow, even if earlier creations failed.
+fn take_public_id(next: &AtomicU64) -> Result<u64, Status> {
+    next.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+        .map_err(|_| OUT_OF_RESOURCES)
+}
+
 /// Reserves stable host storage for a queue control or doorbell. Moving the
 /// owner in a registry must not exclusively reborrow its published storage.
 /// HSA allocations must not inherit another frontend's callback allocator.
@@ -255,7 +269,7 @@ pub(crate) struct Queue {
     event_worker: Option<JoinHandle<()>>,
     /// HSA agent that owns the queue.
     pub(crate) agent: HsaAgent,
-    /// Native queue ID used by KFD event reporting.
+    /// Identity returned by the AMD hardware queue query, shared by aliases.
     pub(crate) hardware_id: u32,
     /// Counted-queue pool to which this queue may be returned.
     pub(crate) counted_pool_key: Option<(u64, u32)>,
@@ -684,7 +698,7 @@ pub(crate) struct SdmaQueue {
     callback_data: CallbackArg,
     /// HSA GPU agent that owns this queue.
     pub(crate) agent: HsaAgent,
-    /// Native queue ID used for error reporting.
+    /// Identity returned by the AMD hardware queue query.
     pub(crate) hardware_id: u32,
     /// Native destruction progress retained across retries.
     pub(crate) teardown_started: bool,
@@ -695,8 +709,8 @@ pub(crate) struct SdmaQueue {
 /// Native queue execution and transport backing live in rocddi. This state
 /// tracks the public HSA headers, optional interception, and counted handles.
 pub(crate) struct QueueState {
-    /// Next public queue identity.
-    next_queue_id: u64,
+    /// Next AMD hardware resource ID, or none when the 32-bit space is exhausted.
+    next_hardware_id: Option<u32>,
     /// Shared native event used for queue error notifications.
     queue_event: Option<Arc<QueueEventOwner>>,
     /// Public AQL queues keyed by queue pointer.
@@ -724,10 +738,10 @@ pub(crate) struct QueueState {
 }
 
 impl QueueState {
-    /// Initializes empty queue registries and the next queue ID.
+    /// Initializes empty queue registries for one HSA generation.
     pub(crate) fn new(counted_queue_limit: usize) -> Self {
         Self {
-            next_queue_id: 0,
+            next_hardware_id: Some(0),
             queue_event: None,
             queues: HashMap::new(),
             intercept_queues: HashMap::new(),
@@ -743,11 +757,13 @@ impl QueueState {
         }
     }
 
-    /// Allocates ID for runtime use.
-    pub(crate) fn allocate_id(&mut self) -> Result<u64, Status> {
-        let id = self.next_queue_id;
-        self.next_queue_id = id.checked_add(1).ok_or(OUT_OF_RESOURCES)?;
-        Ok(id)
+    /// AQL and SDMA share a 32-bit resource namespace within this generation.
+    /// Its IDs distinguish hardware queues even after public IDs exceed 32 bits.
+    fn allocate_hardware_queue_ids(&mut self) -> Result<(u64, u32), Status> {
+        let hardware_id = self.next_hardware_id.ok_or(OUT_OF_RESOURCES)?;
+        let id = allocate_queue_id()?;
+        self.next_hardware_id = hardware_id.checked_add(1);
+        Ok((id, hardware_id))
     }
 
     /// Stops callback admission and detaches queue workers while queue backing

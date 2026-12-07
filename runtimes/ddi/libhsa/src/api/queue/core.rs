@@ -379,7 +379,7 @@ pub unsafe extern "C" fn hsa_soft_queue_create(
             Ok(storage) => storage,
             Err(status) => return status,
         };
-        let id = match runtime.queue_state.allocate_id() {
+        let id = match allocate_queue_id() {
             Ok(id) => id,
             Err(status) => return status,
         };
