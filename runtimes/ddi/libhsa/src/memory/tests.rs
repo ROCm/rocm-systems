@@ -905,6 +905,34 @@ fn gpu_pool_handle_classes_are_stable() {
 }
 
 #[test]
+fn allocation_limits_distinguish_regions_from_aggregate_pools() {
+    const PAGE: usize = 4096;
+    // Two unequal CPU banks share the AMD limit. A legacy allocation must
+    // fit entirely in its selected region after rounding to whole pages.
+    let banks = [2 * PAGE + 1, 3 * PAGE];
+    let aggregate = 5 * PAGE;
+    for (bank, pages) in banks.into_iter().zip([2, 3]) {
+        assert_eq!(
+            AllocationApi::Region.system_maximum(bank, aggregate, PAGE),
+            pages * PAGE
+        );
+        assert_eq!(
+            AllocationApi::Pool.system_maximum(bank, aggregate, PAGE),
+            aggregate
+        );
+    }
+    let lds = 64 * 1024;
+    assert_eq!(
+        AllocationApi::Region.gpu_maximum(GpuPoolKind::Group, lds, PAGE),
+        lds
+    );
+    assert_eq!(
+        AllocationApi::Pool.gpu_maximum(GpuPoolKind::Group, lds, PAGE),
+        0
+    );
+}
+
+#[test]
 /// Verifies that agent pool access matches `ROCr` relationships.
 fn agent_pool_access_matches_rocr_relationships() {
     assert_eq!(
