@@ -267,6 +267,7 @@ set(SRC_FILES
   include/ib_gid_utils.h
   include/ibvcore.h
   include/ibvsymbols.h
+  include/ib_adapter_guid.h
   include/ibvwrap.h
   include/info.h
   include/ionic/ionicdvcore.h

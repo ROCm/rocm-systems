@@ -15,9 +15,11 @@
 #include <cstring>
 #include <functional>
 #include <future>
+#include <map>
 #include <mutex>
 
 #include "IbVerbsWorld.h"
+#include "ScopedDir.h"
 #include "ScopedHook.h"
 #include "fakes/env_fakes.h"
 #include "fakes/ibvwrap_fakes.h"
@@ -663,6 +665,43 @@ TEST_F(NetIbInitMicrotest, InitDevices_OneActivePortPublishesPhysicalAndMergedDe
   EXPECT_EQ(dmaProbe.alloc.calls, 1);
   EXPECT_EQ(dmaProbe.probe.calls, 1);
   EXPECT_EQ(dmaProbe.dealloc.calls, 1);
+}
+
+TEST_F(NetIbInitMicrotest, InitDevices_SharedSystemGuidPreservesAdapterAndPortIdentity) {
+  ScopedDir sysfs("rccl-ib-adapter");
+  IbVerbsWorld world;
+  constexpr uint64_t systemGuid = 0xabc;
+  const char* drivers[] = {"hfi1", "hfi1", "mlx5_core", "hfi1"};
+  for (int i = 0; i < 4; ++i) {
+    std::string name = "rdma" + std::to_string(i);
+    FakeHca& hca = world.AddHca(name.c_str());
+    hca.attr.sys_image_guid = systemGuid;
+    hca.attr.node_guid = i == 3 ? 0 : 0x100 + i;
+    hca.ports[0] = IbVerbsWorld::ActivePort(IBV_LINK_LAYER_INFINIBAND);
+    if (i == 0) hca.ports.push_back(hca.ports.front());
+    std::filesystem::path path = std::filesystem::path(sysfs.path()) / name;
+    ASSERT_LT(path.string().size(), sizeof(hca.device.ibdev_path));
+    std::strcpy(hca.device.ibdev_path, path.c_str());
+    std::filesystem::create_directories(path / "device");
+    std::filesystem::create_symlink(std::filesystem::path("/sys/bus/pci/drivers") / drivers[i], path / "device/driver");
+  }
+
+  ScopedHook gid(g_ncclIbGidInfoQuery, [](ibv_context*, uint8_t, ibv_port_attr* attr, ncclIbGidInfo* info) {
+    info->link_layer = attr->link_layer;
+    return ncclSuccess;
+  });
+  ASSERT_EQ(ncclIbInitDevices(nullptr, nullptr), ncclSuccess);
+  ASSERT_EQ(ncclNIbDevs, 5);
+  std::map<std::pair<std::string, int>, uint64_t> guids;
+  for (int i = 0; i < ncclNIbDevs; ++i) {
+    const auto& dev = ncclIbDevs[i];
+    guids[{dev.devName, dev.portNum}] = dev.guid;
+  }
+  EXPECT_EQ(guids.at({"rdma0", 1}), 0x100u);
+  EXPECT_EQ(guids.at({"rdma0", 2}), 0x100u);
+  EXPECT_EQ(guids.at({"rdma1", 1}), 0x101u);
+  EXPECT_EQ(guids.at({"rdma2", 1}), systemGuid);
+  EXPECT_EQ(guids.at({"rdma3", 1}), systemGuid);
 }
 
 TEST_F(NetIbInitMicrotest, InitDevices_InfinibandDefaultsArOnAndOooRqKeepsArThreshold) {
