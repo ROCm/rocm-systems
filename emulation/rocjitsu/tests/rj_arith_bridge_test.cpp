@@ -7812,10 +7812,9 @@ TEST(ArithBridgeTest, PackedConversionsFixedRoundingModifiersAliasesAndPolicies)
                 ASSERT_TRUE(instruction.succeeded());
                 fixture.recorder->reads.clear();
                 fixture.recorder->writes.clear();
-                const bool success = policy_kind < 3;
-                ASSERT_EQ(fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
-                              .succeeded(),
-                          success);
+
+                ASSERT_TRUE(fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
+                              .succeeded());
                 uint64_t read_lanes[2] = {}, written = 0;
                 for (const auto &read : fixture.recorder->reads) {
                   ASSERT_LT(read.reg, 2u);
@@ -7829,10 +7828,10 @@ TEST(ArithBridgeTest, PackedConversionsFixedRoundingModifiersAliasesAndPolicies)
                   EXPECT_EQ(write.bytes, 0xf);
                   written |= write.lanes;
                 }
-                EXPECT_EQ(written, success ? exec_mask : 0);
+                EXPECT_EQ(written, exec_mask);
                 for (unsigned lane = 0; lane < lanes; ++lane) {
                   uint32_t expected = destination < 2 ? inputs[destination][lane % 4] : 0x12345678;
-                  if (success && ((exec_mask >> lane) & 1)) {
+                  if ((exec_mask >> lane) & 1) {
                     expected = 0;
                     for (unsigned operand = 0; operand < 2; ++operand) {
                       float value = std::bit_cast<float>(inputs[operand][lane % 4]);
@@ -7955,12 +7954,10 @@ TEST(ArithBridgeTest, NormalizedConversionsLayoutsRoundingAndPolicies) {
                     ASSERT_TRUE(instruction.succeeded());
                     fixture.recorder->reads.clear();
                     fixture.recorder->writes.clear();
-                    const bool success = policy_kind < 3;
-                    ASSERT_EQ(
-                        fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
-                            .succeeded(),
-                        success);
-                    if (success && form == 0) {
+
+                    ASSERT_TRUE(fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave)
+                            .succeeded());
+                    if (form == 0) {
                       EXPECT_EQ(fixture.recorder->reads.size(), 1u);
                       EXPECT_EQ(fixture.recorder->writes.size(), 1u);
                     }
@@ -7978,11 +7975,11 @@ TEST(ArithBridgeTest, NormalizedConversionsLayoutsRoundingAndPolicies) {
                       EXPECT_EQ(write.bytes, packed ? 0xf : high_d ? 0xc : 3);
                       written |= write.lanes;
                     }
-                    EXPECT_EQ(written, success ? exec_mask : 0);
+                    EXPECT_EQ(written, exec_mask);
                     for (unsigned lane = 0; lane < lanes; ++lane) {
                       uint32_t expected =
                           destination < 2 ? inputs[destination][lane % 4] : 0x12345678;
-                      if (success && ((exec_mask >> lane) & 1)) {
+                      if ((exec_mask >> lane) & 1) {
                         uint32_t result = 0;
                         for (unsigned operand = 0; operand < (packed ? 2u : 1u); ++operand) {
                           float value = std::bit_cast<float>(values[operand][lane % 4]);

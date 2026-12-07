@@ -1021,67 +1021,47 @@ int rj_arith_v_cvt_f32_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
 int rj_arith_v_cvt_f16_i16_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                      uint32_t *const *d, const uint32_t *const *a,
                                      uint32_t *trapsts) {
-  if (instruction_flags & RJ_ARITH_CVT_SDWA) {
-    if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
-      return error;
-    }
-    return rj_arith_v_cvt_f16_i16_w32_gfx942(flags, exec_mask, instruction_flags, d, a, trapsts);
-  }
   flags = rocjitsu::arith::resolve_compatibility(
       flags, trapsts ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
                      : RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   return convert<rocjitsu::arith::Conversion16::SignedToHalf, true, false, true, FpArch::PreGfx12>(
-      flags, exec_mask, instruction_flags, d, a, true, (instruction_flags >> 32) != 0, trapsts);
+      flags, exec_mask, instruction_flags, d, a, true, (instruction_flags >> 32) != 0, trapsts,
+      /*exact_sdwa=*/true);
 }
 
 int rj_arith_v_cvt_f16_i16_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                      uint32_t *const *d, const uint32_t *const *a,
                                      uint32_t *trapsts) {
-  if (instruction_flags & RJ_ARITH_CVT_SDWA) {
-    if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
-      return error;
-    }
-    return rj_arith_v_cvt_f16_i16_w64_gfx942(flags, exec_mask, instruction_flags, d, a, trapsts);
-  }
   flags = rocjitsu::arith::resolve_compatibility(
       flags, trapsts ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
                      : RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   return convert_wave64<rocjitsu::arith::Conversion16::SignedToHalf, true, false, true,
-                        FpArch::PreGfx12>(flags, exec_mask, instruction_flags, d, a, true, (instruction_flags >> 32) != 0,
-                                          trapsts);
+                        FpArch::PreGfx12>(flags, exec_mask, instruction_flags, d, a, true,
+                                          (instruction_flags >> 32) != 0, trapsts,
+                                          /*exact_sdwa=*/true);
 }
 
 int rj_arith_v_cvt_f16_u16_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                      uint32_t *const *d, const uint32_t *const *a,
                                      uint32_t *trapsts) {
-  if (instruction_flags & RJ_ARITH_CVT_SDWA) {
-    if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
-      return error;
-    }
-    return rj_arith_v_cvt_f16_u16_w32_gfx942(flags, exec_mask, instruction_flags, d, a, trapsts);
-  }
   flags = rocjitsu::arith::resolve_compatibility(
       flags, trapsts ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
                      : RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   return convert<rocjitsu::arith::Conversion16::UnsignedToHalf, true, false, true,
-                 FpArch::PreGfx12>(flags, exec_mask, instruction_flags, d, a, true, (instruction_flags >> 32) != 0, trapsts);
+                 FpArch::PreGfx12>(flags, exec_mask, instruction_flags, d, a, true,
+                                   (instruction_flags >> 32) != 0, trapsts, /*exact_sdwa=*/true);
 }
 
 int rj_arith_v_cvt_f16_u16_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                      uint32_t *const *d, const uint32_t *const *a,
                                      uint32_t *trapsts) {
-  if (instruction_flags & RJ_ARITH_CVT_SDWA) {
-    if (int error = rocjitsu::arith::loose_only(flags, /*status_operand=*/true)) {
-      return error;
-    }
-    return rj_arith_v_cvt_f16_u16_w64_gfx942(flags, exec_mask, instruction_flags, d, a, trapsts);
-  }
   flags = rocjitsu::arith::resolve_compatibility(
       flags, trapsts ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
                      : RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   return convert_wave64<rocjitsu::arith::Conversion16::UnsignedToHalf, true, false, true,
-                        FpArch::PreGfx12>(flags, exec_mask, instruction_flags, d, a, true, (instruction_flags >> 32) != 0,
-                                          trapsts);
+                        FpArch::PreGfx12>(flags, exec_mask, instruction_flags, d, a, true,
+                                          (instruction_flags >> 32) != 0, trapsts,
+                                          /*exact_sdwa=*/true);
 }
 
 int rj_arith_v_cvt_i16_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,

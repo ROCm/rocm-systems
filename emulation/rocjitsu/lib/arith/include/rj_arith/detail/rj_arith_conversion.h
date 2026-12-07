@@ -266,12 +266,11 @@ int rj_arith_v_cvt_pk_u16_u32_w64(uint64_t flags, uint64_t exec_mask, uint64_t i
 // semantics, with Compatibility resolving to bit_exact_strict, all EXEC masks and
 // whole-register aliases. Host FP exception flags may change.
 
-// Packed-half forms use RDNA3 TRAPSTS by default and RDNA4 EXCP_FLAG_USER with
-// _gfx12. Other normalized forms use the same API without an architecture suffix on both
-// architectures. Half sources honor input-denormal flushing. Guest IEEE and
-// output-denormal flags have no numerical effect.
-// bit_exact_strict_with_fp_status returns UNSUPPORTED_FP_STATUS, also for forms without a status
-// operand.
+// RDNA packed normalized conversions leave FP status unchanged. Unary normalized
+// conversion reports INVALID for a selected signaling NaN and INPUT_DENORM for an
+// unflushed subnormal. An encoded CLAMP or OMOD suppresses both. Before gfx12,
+// DX10_CLAMP also suppresses both. Strict-with-status requires writable storage
+// for an active unary operation. Compatibility(null) selects its numeric mode.
 
 int rj_arith_v_cvt_pk_norm_i16_f32_w32(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *const *d,
@@ -367,7 +366,11 @@ int rj_arith_v_cvt_pk_norm_u16_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mas
                                                uint32_t *excp_flag_user);
 
 int rj_arith_v_cvt_norm_i16_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                    uint32_t *const *d, const uint32_t *const *a);
+                                    uint32_t *const *d, const uint32_t *const *a, uint32_t *status);
+
+int rj_arith_v_cvt_norm_i16_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
+                                          uint64_t instruction_flags, uint32_t *const *d,
+                                          const uint32_t *const *a, uint32_t *status);
 
 // gfx1250 inherits the shared RDNA numeric model; strict exact is unsupported pending gfx1250
 // captures.
@@ -376,7 +379,11 @@ int rj_arith_v_cvt_norm_i16_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                             const uint32_t *const *a);
 
 int rj_arith_v_cvt_norm_u16_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                    uint32_t *const *d, const uint32_t *const *a);
+                                    uint32_t *const *d, const uint32_t *const *a, uint32_t *status);
+
+int rj_arith_v_cvt_norm_u16_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
+                                          uint64_t instruction_flags, uint32_t *const *d,
+                                          const uint32_t *const *a, uint32_t *status);
 
 // gfx1250 inherits the shared RDNA numeric model; strict exact is unsupported pending gfx1250
 // captures.
@@ -385,7 +392,10 @@ int rj_arith_v_cvt_norm_u16_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                             const uint32_t *const *a);
 
 // Wave64 normalized conversions use the same VGPR layouts, modifiers and
-// semantics. FP status reporting remains unsupported.
+// semantics. On RDNA, packed normalization is silent. Unary F16 normalization can report
+// INVALID for a signaling NaN and INPUT_DENORM for a retained subnormal. Pre-gfx12 needs
+// DX10_CLAMP_OFF. Encoded CLAMP or OMOD suppresses both causes. Active mode 3 requires
+// writable storage. For the unary exports Compatibility(null) selects strict numeric mode.
 int rj_arith_v_cvt_pk_norm_i16_f32_w64(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *const *d,
                                        const uint32_t *const *a, const uint32_t *const *b);
@@ -477,7 +487,11 @@ int rj_arith_v_cvt_pk_norm_u16_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mas
                                                uint32_t *excp_flag_user);
 
 int rj_arith_v_cvt_norm_i16_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                    uint32_t *const *d, const uint32_t *const *a);
+                                    uint32_t *const *d, const uint32_t *const *a, uint32_t *status);
+
+int rj_arith_v_cvt_norm_i16_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
+                                          uint64_t instruction_flags, uint32_t *const *d,
+                                          const uint32_t *const *a, uint32_t *status);
 
 // gfx1250 inherits the shared RDNA numeric model; strict exact is unsupported pending gfx1250
 // captures.
@@ -485,7 +499,11 @@ int rj_arith_v_cvt_norm_i16_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *const *d,
                                             const uint32_t *const *a);
 int rj_arith_v_cvt_norm_u16_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                    uint32_t *const *d, const uint32_t *const *a);
+                                    uint32_t *const *d, const uint32_t *const *a, uint32_t *status);
+
+int rj_arith_v_cvt_norm_u16_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
+                                          uint64_t instruction_flags, uint32_t *const *d,
+                                          const uint32_t *const *a, uint32_t *status);
 
 // gfx1250 inherits the shared RDNA numeric model; strict exact is unsupported pending gfx1250
 // captures.
@@ -493,8 +511,7 @@ int rj_arith_v_cvt_norm_u16_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *const *d,
                                             const uint32_t *const *a);
 
-// RDNA1/2 inherit the RDNA3 packed normalized model;
-// strict exact stays unsupported pending per-architecture captures.
+// Packed normalized conversions on RDNA1/2 are status-silent.
 int rj_arith_v_cvt_pk_norm_i16_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *const *d,
                                              const uint32_t *const *a, const uint32_t *const *b,
@@ -1026,9 +1043,9 @@ int rj_arith_v_cvt_f32_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
 // and accept CLAMP/OMOD without numeric effect; GPU exceptions are not modeled.
 // APIs without _gfx12 select RDNA3 and use TRAPSTS where applicable; _gfx12 APIs
 // use EXCP_FLAG_USER. In strict status mode the signed and unsigned integer-to-FP64 entries
-// preserve all sticky causes. Other conversions in this family retain their own gates. RDNA3 ignores OMOD when
-// IEEE is set or output denormals are preserved. RDNA4 applies it independently. Guest IEEE and
-// input/output-denormal and destination rounding flags are accepted. Narrowing
+// preserve all sticky causes. Other conversions in this family retain their own gates. RDNA3
+// ignores OMOD when IEEE is set or output denormals are preserved. RDNA4 applies it independently.
+// Guest IEEE and input/output-denormal and destination rounding flags are accepted. Narrowing
 // quiets NaNs and retains leading payload bits; widening quiets on RDNA4 and
 // on RDNA3 with IEEE set. Source denormals flush before conversion; destination
 // tininess is evaluated before subnormal rounding.
@@ -2097,21 +2114,20 @@ int rj_arith_v_cvt_norm_u16_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                            uint64_t instruction_flags, uint32_t *const *d,
                                            const uint32_t *const *a);
 
-// RDNA1/2 inherit the zero-extending unary normalized
-// model (the VM masks destination bytes on RDNA); strict exact stays unsupported pending
-// per-architecture captures.
+// RDNA1/2 strict unary normalization preserves the unselected half. Loose and BestEffort
+// retain their earlier zero-extending low-half model.
 int rj_arith_v_cvt_norm_i16_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,
                                           uint64_t instruction_flags, uint32_t *const *d,
-                                          const uint32_t *const *a);
+                                          const uint32_t *const *a, uint32_t *status);
 int rj_arith_v_cvt_norm_i16_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask,
                                           uint64_t instruction_flags, uint32_t *const *d,
-                                          const uint32_t *const *a);
+                                          const uint32_t *const *a, uint32_t *status);
 int rj_arith_v_cvt_norm_u16_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,
                                           uint64_t instruction_flags, uint32_t *const *d,
-                                          const uint32_t *const *a);
+                                          const uint32_t *const *a, uint32_t *status);
 int rj_arith_v_cvt_norm_u16_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask,
                                           uint64_t instruction_flags, uint32_t *const *d,
-                                          const uint32_t *const *a);
+                                          const uint32_t *const *a, uint32_t *status);
 
 // gfx942/gfx950: saturate two signed INT16 values to U8, then zero-extend the packed
 // result for low-half destinations. HIGH_D instead replaces the high half and preserves

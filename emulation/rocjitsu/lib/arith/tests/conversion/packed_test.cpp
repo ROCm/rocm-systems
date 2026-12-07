@@ -77,22 +77,22 @@ TEST(ConversionCvtPkRtzF16F32W32Gfx12, Arithmetic) {
 
 // Check paired 16-bit conversions and packed result ordering.
 TEST(ConversionCvtPkI16F32W32Gfx11, Arithmetic) {
-  check_packed<32>(rj_arith_v_cvt_pk_i16_f32_w32, PackedConversion::Signed);
+  check_packed<32>(rj_arith_v_cvt_pk_i16_f32_w32, PackedConversion::Signed, false, true);
 }
 
 // Check paired 16-bit conversions and packed result ordering.
 TEST(ConversionCvtPkI16F32W32Gfx12, Arithmetic) {
-  check_packed<32>(rj_arith_v_cvt_pk_i16_f32_w32_gfx12, PackedConversion::Signed);
+  check_packed<32>(rj_arith_v_cvt_pk_i16_f32_w32_gfx12, PackedConversion::Signed, false, true);
 }
 
 // Check paired 16-bit conversions and packed result ordering.
 TEST(ConversionCvtPkU16F32W32Gfx11, Arithmetic) {
-  check_packed<32>(rj_arith_v_cvt_pk_u16_f32_w32, PackedConversion::Unsigned);
+  check_packed<32>(rj_arith_v_cvt_pk_u16_f32_w32, PackedConversion::Unsigned, false, true);
 }
 
 // Check paired 16-bit conversions and packed result ordering.
 TEST(ConversionCvtPkU16F32W32Gfx12, Arithmetic) {
-  check_packed<32>(rj_arith_v_cvt_pk_u16_f32_w32_gfx12, PackedConversion::Unsigned);
+  check_packed<32>(rj_arith_v_cvt_pk_u16_f32_w32_gfx12, PackedConversion::Unsigned, false, true);
 }
 
 // Check paired 16-bit conversions and packed result ordering.
@@ -109,22 +109,22 @@ TEST(ConversionCvtPkRtzF16F32W64Gfx12, Arithmetic) {
 
 // Check paired 16-bit conversions and packed result ordering.
 TEST(ConversionCvtPkI16F32W64Gfx11, Arithmetic) {
-  check_packed<64>(rj_arith_v_cvt_pk_i16_f32_w64, PackedConversion::Signed);
+  check_packed<64>(rj_arith_v_cvt_pk_i16_f32_w64, PackedConversion::Signed, false, true);
 }
 
 // Check paired 16-bit conversions and packed result ordering.
 TEST(ConversionCvtPkI16F32W64Gfx12, Arithmetic) {
-  check_packed<64>(rj_arith_v_cvt_pk_i16_f32_w64_gfx12, PackedConversion::Signed);
+  check_packed<64>(rj_arith_v_cvt_pk_i16_f32_w64_gfx12, PackedConversion::Signed, false, true);
 }
 
 // Check paired 16-bit conversions and packed result ordering.
 TEST(ConversionCvtPkU16F32W64Gfx11, Arithmetic) {
-  check_packed<64>(rj_arith_v_cvt_pk_u16_f32_w64, PackedConversion::Unsigned);
+  check_packed<64>(rj_arith_v_cvt_pk_u16_f32_w64, PackedConversion::Unsigned, false, true);
 }
 
 // Check paired 16-bit conversions and packed result ordering.
 TEST(ConversionCvtPkU16F32W64Gfx12, Arithmetic) {
-  check_packed<64>(rj_arith_v_cvt_pk_u16_f32_w64_gfx12, PackedConversion::Unsigned);
+  check_packed<64>(rj_arith_v_cvt_pk_u16_f32_w64_gfx12, PackedConversion::Unsigned, false, true);
 }
 
 // gfx1201 capture: RTZ packing quiets a signaling NaN.

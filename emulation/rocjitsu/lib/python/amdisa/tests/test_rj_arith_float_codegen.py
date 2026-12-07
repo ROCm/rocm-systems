@@ -1112,12 +1112,12 @@ def test_normalized_conversion_layouts_and_state_contract(arch):
         sources = ['a', 'b'] if packed else ['a']
         for vop3 in (False, True):
             body = gen_normalized(context(arch, name, ['d'], sources, is_vop3=vop3))
-            # Packed-half forms have an RDNA4-specific entry; the other RDNA forms share
+            # Half-input forms have an RDNA4-specific entry; the other RDNA forms share
             # one entry. Every CDNA form reaches its own loose-only wrapper.
             arch_suffix = (
                 CONVERSION_SUFFIX[arch]
                 if arch not in ('rdna3', 'rdna4')
-                else '_gfx12' if packed and half and arch == 'rdna4' else ''
+                else '_gfx12' if half and arch == 'rdna4' else ''
             )
             assert_routes_to(body, 'rj_arith_' + name.lower(), arch_suffix)
             assert 'arithmetic_flags()' in body
@@ -1126,7 +1126,7 @@ def test_normalized_conversion_layouts_and_state_contract(arch):
             assert ('RJ_ARITH_ALU_HIGH_B' in body) == (packed and half and vop3)
             assert ('RJ_ARITH_ALU_HIGH_D' in body) == (not packed)
             assert 'RJ_ARITH_ALU_OMOD_2' not in body
-            assert ('RJ_ARITH_ALU_CLAMP' in body) == (packed and vop3)
+            assert ('RJ_ARITH_ALU_CLAMP' in body) == (vop3 and (packed or arch.startswith('rdna')))
             assert 'fp_round_mode' not in body
         if packed and arch in ('cdna3', 'cdna4'):
             assert gen_normalized(
@@ -4648,3 +4648,29 @@ def test_rdna35_root_mode3_refuses_before_operand_staging(arch, name, vop3):
     assert execute.index('UnsupportedOperandValue') < execute.index(
         'amdgpu::arith::execute_'
     )
+
+@pytest.mark.parametrize('arch', ['rdna1', 'rdna2', 'rdna3', 'rdna3_5', 'rdna4'])
+def test_rdna_conversion_routes_pass_original_operands(arch):
+    from amdisa.codegen.execute.rj_arith_float import (
+        CONVERSION16_NAMES, CONVERSION32_NAMES, gen_conversion16, gen_conversion32,
+        gen_normalized, gen_packed_conversion, gen_byte_nibble_conversion,
+    )
+
+    modern = arch in ('rdna3', 'rdna3_5', 'rdna4')
+    cases = [(gen_conversion16, name, ['a']) for name in CONVERSION16_NAMES]
+    cases += [(gen_conversion32, name, ['a']) for name in CONVERSION32_NAMES]
+    cases += [
+        (gen_normalized, 'V_CVT_NORM_I16_F16', ['a']),
+        (gen_packed_conversion, 'V_CVT_PK_RTZ_F16_F32', ['a', 'b']),
+        (gen_byte_nibble_conversion, 'V_CVT_F32_UBYTE2', ['a']),
+    ]
+    for vop3 in ([False, True] if modern else [False]):
+        for generate, name, inputs in cases:
+            body = generate(context(arch, name, ['d'], inputs, is_vop3=vop3))
+            assert body.native_dpp_complete
+            assert 'execute_dpp_conversion' in body.native_dpp or 'execute_float_pack<true>' in body.native_dpp
+            assert 'StagedOperand' not in body.native_dpp
+    if modern:
+        body = gen_normalized(context(arch, 'V_CVT_PK_NORM_I16_F32', ['d'], ['a', 'b'], is_vop3=True))
+        assert body.native_dpp_complete
+        assert 'execute_float_pack<true>' in body.native_dpp

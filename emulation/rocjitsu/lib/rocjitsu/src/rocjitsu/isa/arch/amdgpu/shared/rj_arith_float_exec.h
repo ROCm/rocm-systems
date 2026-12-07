@@ -299,10 +299,10 @@ inline void execute_conversion32_sdwa(Inst &inst, Wavefront &wave, Wave32 wave32
 
 // Convert staged normalized inputs before SDWA destination byte placement.
 // Arithmetic modifiers are already staged; integer outputs ignore OMOD and clamp.
-template <typename Inst>
-inline void execute_normalized_sdwa(Inst &inst, Wavefront &wave, Unary32Function wave32,
-                                    Unary64Function wave64, uint64_t flags,
-                                    const Operand &destination, const Operand &source) {
+template <typename Inst, typename Narrow, typename Wide>
+inline void execute_normalized_sdwa(Inst &inst, Wavefront &wave, Narrow wave32, Wide wave64,
+                                    uint64_t flags, const Operand &destination,
+                                    const Operand &source) {
   if (!wave.exec()) {
     return;
   }
@@ -314,8 +314,16 @@ inline void execute_normalized_sdwa(Inst &inst, Wavefront &wave, Unary32Function
   uint32_t result[64]{};
   uint32_t *d = result;
   const uint64_t exec_mask = wave.exec() & wave.vgpr_write_mask();
-  const int error = wave.wf_size() == 32 ? wave32(flags, uint32_t(exec_mask), 0, &d, &a.data)
-                                         : wave64(flags, exec_mask, 0, &d, &a.data);
+  uint32_t causes = 0;
+  auto convert = [&](auto function, auto active) {
+    if constexpr (requires { function(flags, active, 0, &d, &a.data, &causes); }) {
+      return function(flags, active, sdwa_float_modifiers(inst), &d, &a.data, &causes);
+    } else {
+      return function(flags, active, 0, &d, &a.data);
+    }
+  };
+  const int error =
+      wave.wf_size() == 32 ? convert(wave32, uint32_t(exec_mask)) : convert(wave64, exec_mask);
   if (error != RJ_ARITH_SUCCESS) {
     wave.report_instruction_execution_error(InstructionExecutionError::UnsupportedOperandValue);
     return;
@@ -325,6 +333,8 @@ inline void execute_normalized_sdwa(Inst &inst, Wavefront &wave, Unary32Function
       sdwa::write_lane(inst, wave, destination, lane, result[lane]);
     }
   }
+  wave.set_trapsts(wave.trapsts() | causes);
+  wave.raise_alu_causes(causes);
 }
 
 // The conversion ABI consumes original lane words, guest format controls and DPP.
@@ -596,12 +606,11 @@ inline void execute_float64_word(Wavefront &wave, FloatBinary32Function wave32,
 // Pack two converted values into a full destination word. Half sources read
 // only their selected bytes; these fixed-rounding conversions ignore guest MODE.
 // Commit vector results and optional state only after a successful rj-arith call.
-template <bool Routed = false>
-inline void execute_float_pack(Wavefront &wave, FloatBinary32Function wave32,
-                               FloatBinary64Function wave64, uint64_t flags, uint64_t modifiers,
-                               const Operand &destination, const Operand &lhs, const Operand &rhs,
-                               bool half_sources, uint8_t destination_bytes = 0xF,
-                               const NativeDpp &route = {}) {
+template <bool Routed = false, typename Narrow, typename Wide>
+inline void execute_float_pack(Wavefront &wave, Narrow wave32, Wide wave64, uint64_t flags,
+                               uint64_t modifiers, const Operand &destination, const Operand &lhs,
+                               const Operand &rhs, bool half_sources,
+                               uint8_t destination_bytes = 0xF, const NativeDpp &route = {}) {
   // DPP routes only A. B and the full packed result belong to the writing lane.
   const uint64_t writes = (Routed ? route.write_mask : wave.exec()) & wave.vgpr_write_mask();
   if (!wave.exec()) {
@@ -620,10 +629,16 @@ inline void execute_float_pack(Wavefront &wave, FloatBinary32Function wave32,
       wave, registers, destination, writes,
       [&](uint32_t *const *d, uint64_t write_mask) {
         const uint64_t exec = Routed ? wave.exec() : write_mask;
-        uint32_t *state = &causes;
-        return wave.wf_size() == 32
-                   ? wave32(flags, uint32_t(exec), modifiers, d, &a.data, &b.data, state)
-                   : wave64(flags, exec, modifiers, d, &a.data, &b.data, state);
+        auto pack = [&](auto function, auto active) {
+          if constexpr (requires {
+                          function(flags, active, modifiers, d, &a.data, &b.data, &causes);
+                        }) {
+            return function(flags, active, modifiers, d, &a.data, &b.data, &causes);
+          } else {
+            return function(flags, active, modifiers, d, &a.data, &b.data);
+          }
+        };
+        return wave.wf_size() == 32 ? pack(wave32, uint32_t(exec)) : pack(wave64, exec);
       },
       /*allow_direct=*/destination_bytes == 0xF && (!Routed || writes == route.write_mask),
       destination_bytes);
