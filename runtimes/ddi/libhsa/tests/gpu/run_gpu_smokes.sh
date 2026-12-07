@@ -48,11 +48,11 @@ for probe in callback_shutdown_smoke callback_copy_smoke intercept_queue_smoke q
   run "$probe"
 done
 
+build_probe "$script_dir/pc_sampling_smoke.c"
 if [[ ${2-} != --skip-pc-sampling ]]; then
-  build_probe "$script_dir/pc_sampling_smoke.c"
   run pc_sampling_smoke
 else
-  printf 'Skipping live PC sampling by request\n'
+  run pc_sampling_smoke --query-only
 fi
 build_probe "$script_dir/file_logging_smoke.c"
 logging_output=$(run file_logging_smoke 2>&1)

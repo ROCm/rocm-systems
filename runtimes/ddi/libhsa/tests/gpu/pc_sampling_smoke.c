@@ -8,6 +8,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
 static hsa_agent_t gpu;
 static hsa_ven_amd_pcs_configuration_t available;
@@ -25,7 +26,13 @@ static hsa_status_t visit_agent(hsa_agent_t agent, void *data) {
 
 static hsa_status_t visit_configuration(
     const hsa_ven_amd_pcs_configuration_t *configuration, void *data) {
-  (void)data;
+  if (data) {
+    ++*(unsigned *)data;
+    return HSA_STATUS_INFO_BREAK;
+  }
+  if (!configuration->min_interval ||
+      configuration->min_interval > configuration->max_interval)
+    return HSA_STATUS_ERROR;
   if (!available.min_interval) available = *configuration;
   return HSA_STATUS_SUCCESS;
 }
@@ -39,7 +46,31 @@ static void ready(void *client_data, size_t data_size, size_t lost,
   (void)copy_data;
 }
 
-int main(void) {
+static bool rejects_invalid_requests(void) {
+  const hsa_status_t invalid = HSA_STATUS_ERROR_INVALID_ARGUMENT;
+  const hsa_ven_amd_pcs_method_kind_t method = HSA_VEN_AMD_PCS_METHOD_HOSTTRAP_V1;
+  const hsa_ven_amd_pcs_units_t units = HSA_VEN_AMD_PCS_INTERVAL_UNITS_MICRO_SECONDS;
+  hsa_ven_amd_pcs_t unknown = {.handle = UINT64_MAX};
+  hsa_ven_amd_pcs_t empty = {0};
+  return hsa_ven_amd_pcs_iterate_configuration(gpu, NULL, NULL) == invalid &&
+         hsa_ven_amd_pcs_create(gpu, method, units, 0, 0, 4096, ready, NULL,
+                                &unknown) == invalid &&
+         hsa_ven_amd_pcs_create_from_id(0, gpu, method, units, 512, 0, 4096,
+                                        ready, NULL, &unknown) == invalid &&
+         unknown.handle == UINT64_MAX &&
+         hsa_ven_amd_pcs_start(empty) == invalid &&
+         hsa_ven_amd_pcs_stop(empty) == invalid &&
+         hsa_ven_amd_pcs_flush(empty) == invalid &&
+         hsa_ven_amd_pcs_destroy(empty) == invalid &&
+         hsa_ven_amd_pcs_start(unknown) == invalid &&
+         hsa_ven_amd_pcs_stop(unknown) == invalid &&
+         hsa_ven_amd_pcs_flush(unknown) == invalid &&
+         hsa_ven_amd_pcs_destroy(unknown) == invalid;
+}
+
+int main(int argc, char **argv) {
+  bool query_only = argc == 2 && !strcmp(argv[1], "--query-only");
+  if (argc != 1 && !query_only) return 1;
   if (hsa_init() != HSA_STATUS_SUCCESS) return 1;
   if (hsa_iterate_agents(visit_agent, NULL) != HSA_STATUS_SUCCESS ||
       gpu.handle == 0) {
@@ -67,6 +98,26 @@ int main(void) {
             system_supported, agent_supported, iterate_status);
     hsa_shut_down();
     return 3;
+  }
+  if (!rejects_invalid_requests()) {
+    fprintf(stderr, "PC sampling accepted an invalid request\n");
+    hsa_shut_down();
+    return 4;
+  }
+  if (agent_supported && available.min_interval) {
+    unsigned visits = 0;
+    if (hsa_ven_amd_pcs_iterate_configuration(
+            gpu, visit_configuration, &visits) != HSA_STATUS_SUCCESS ||
+        visits != 1) {
+      fprintf(stderr, "PC sampling iteration did not stop after one visit\n");
+      hsa_shut_down();
+      return 4;
+    }
+  }
+  if (query_only) {
+    printf("PC sampling queries passed (supported=%d, available=%d)\n",
+           agent_supported, available.min_interval != 0);
+    return hsa_shut_down() == HSA_STATUS_SUCCESS ? 0 : 4;
   }
   if (agent_supported) {
     if (!available.min_interval) {

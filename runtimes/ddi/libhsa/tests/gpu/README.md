@@ -43,8 +43,9 @@ The PC sampling probe checks extension and configuration queries. On a
 supported agent it needs an available sampling session. It checks creation,
 repeated start and stop, flush, restart and destruction while active.
 Run it on an idle GPU. On a busy machine pass `--skip-pc-sampling`
-after the library directory to run the other probes without starting a
-sampling session. It does not require sample delivery. See the
+after the library directory. This retains configuration queries, early
+callback exit and invalid request checks without acquiring a session.
+Neither mode requires sample delivery. See the
 [observed GFX1201 dispatch stall](../../README.md#debugger-and-trap-ownership)
 before enabling sampling under load. When sampling is unsupported, the
 probe checks that creation preserves the output handle.
