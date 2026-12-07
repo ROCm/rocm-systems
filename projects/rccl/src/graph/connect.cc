@@ -13,6 +13,9 @@
 #include "rings.h"
 #include "topo.h"
 #include "bootstrap.h"
+#if !defined(TOPO_EXPL)
+#include "bootstrap_agree.h"
+#endif
 #include "rccl_graph_gen.h"
 
 #include <stdio.h>      // For NULL and
@@ -30,14 +33,7 @@ ncclResult_t ncclTopoReconcileGrowChannels(struct ncclComm* comm, int* value) {
   (void)value;
   return ncclSuccess;
 #else
-  int* perRank = NULL;
-  NCCLCHECK(ncclCalloc(&perRank, comm->nRanks));
-  perRank[comm->rank] = *value;
-  ncclResult_t ret = bootstrapAllGather(comm->bootstrap, perRank, sizeof(int));
-  if (ret == ncclSuccess)
-    for (int r = 0; r < comm->nRanks; r++) *value = std::min(*value, perRank[r]);
-  free(perRank);
-  return ret;
+  return ncclBootstrapAllReduceMin(comm, value);
 #endif
 }
 
@@ -1176,7 +1172,7 @@ ncclResult_t ncclTopoPostset(struct ncclComm* comm, int* firstRanks, int* treePa
    * The following if/else assumes cluster is homogeneous w.r.t gfx arch
    * Ideally All the ranks should have consensus on to graphs.
    */
-  if (IsArchMatch(comm->topo->nodes[GPU].nodes[0].gpu.gcn, "gfx1151") || rcclParamInterGraphGen()) {
+  if (rcclIsGfx1151Gfx117x(comm->topo->nodes[GPU].nodes[0].gpu.gcn) || rcclParamInterGraphGen()) {
     NCCLCHECKGOTO(connectRingsLoadBalanced(comm, ringRecv, ringSend, ringPrev, ringNext), ret, fail);
   } else {
     // Connect rings and trees. This should also duplicate the channels.

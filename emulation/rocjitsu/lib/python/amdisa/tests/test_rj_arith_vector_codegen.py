@@ -7,7 +7,12 @@ from amdisa.codegen.execute import ExecuteContext
 from amdisa.__main__ import _PROFILES
 import re
 
-from rj_arith_headers import public_headers
+from rj_arith_headers import (
+    assert_routes_symbol,
+    assert_routes_to,
+    public_headers,
+    routes_symbol,
+)
 
 import pytest
 
@@ -61,7 +66,7 @@ def test_binary_bindings_have_both_wave_apis_and_clamp(arch, name):
     api = 'rj_arith_' + name.lower()
     header = public_headers()
     for function in (api + '_w32', api + '_w64'):
-        assert function in body
+        assert_routes_symbol(body, function)
         assert re.search(r'\bint ' + function + r'\(', header)
     assert ('inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u' in body) == (
         name not in UNMODIFIED_MULTIPLIES and name != 'V_MOV_B32'
@@ -71,6 +76,20 @@ def test_binary_bindings_have_both_wave_apis_and_clamp(arch, name):
     assert 'inst_.clamp' not in gen_vector32(
         context(arch, name, ['dst'], ['a', 'b'], False)
     )
+
+
+@pytest.mark.parametrize(
+    'arch', ['rdna1', 'rdna2', 'rdna3', 'rdna3_5', 'rdna4', 'cdna5', 'cdna3', 'cdna4']
+)
+def test_wave32_vop3_operand_specializations(arch):
+    add = gen_vector32(context(arch, 'V_ADD_LSHL_U32', ['d'], ['a', 'b', 's'], True))
+    select = gen_vector32(context(arch, 'V_CNDMASK_B32', ['d'], ['a', 'b', 's'], True))
+    wave32 = arch.startswith('rdna') or arch == 'cdna5'
+    assert ('try_add_shift2(wf, d, a, b)' in add) == wave32
+    assert ('try_cndmask_inplace_ones(wf, d, b, condition_mask)' in select) == wave32
+    assert select.count('read_wave_mask_scalar(s, wf)') == 1
+    assert_routes_symbol(add, 'rj_arith_v_add_lshl_u32_w64')
+    assert_routes_symbol(select, 'rj_arith_v_cndmask_b32_w64')
 
 
 def test_unmigrated_routing_and_operand_shapes_keep_existing_path():
@@ -192,7 +211,9 @@ def test_generated_rj_arith_bodies_cannot_be_bypassed_by_legacy_simd(arch):
             mnemonic = expected[instruction]
             api = 'rj_arith_' + mnemonic.lower()
             for wave in ('w32', 'w64'):
-                assert api + '_' + wave in body, (path.name, match[1], wave)
+                assert_routes_symbol(
+                    body, api + '_' + wave, f'{path.name} {match[1]} {wave}'
+                )
             assert 'RJ_SIMD' not in body, match[1]
             # SDWA placement still invokes rj-arith; reject legacy SIMD probes.
             assert 'try_execute_' not in body.replace(
@@ -231,7 +252,7 @@ def test_carry_bindings_keep_decoder_commit_and_snapshot_input(arch, name, vop3)
         ', false' if arch.startswith('cdna') or arch in ('rdna1', 'rdna2') else ''
     )
     assert f'execute_carry32<{str(with_carry).lower()}{carry_policy}>' in body
-    assert 'rj_arith_' + name.lower() + '_w64' in body
+    assert_routes_symbol(body, 'rj_arith_' + name.lower() + '_w64')
     assert 'input_carry, commit_result' in body
     assert ('inst_.clamp' in body) == vop3
     if with_carry:
@@ -265,7 +286,7 @@ def test_wide_integer_bindings_and_generated_routing(arch):
     for name in SHIFT64_NAMES:
         body = gen_wide_integer(context(arch, name, ['d'], ['a', 'b'], True))
         assert 'execute_shift64(wf, rj_arith_' + name.lower() in body
-        assert 'rj_arith_' + name.lower() + '_w64' in body
+        assert_routes_to(body, 'rj_arith_' + name.lower())
         assert 'inst_.clamp' in body
         assert (
             gen_wide_integer(context(arch, name, ['d'], ['a', 'b'], True, 'commit'))
@@ -276,7 +297,7 @@ def test_wide_integer_bindings_and_generated_routing(arch):
             context(arch, name, ['d', 'sdst'], ['a', 'b', 'c'], True, 'commit')
         )
         assert 'execute_mad64(wf, rj_arith_' + name.lower() in body
-        assert 'rj_arith_' + name.lower() + '_w64' in body
+        assert_routes_to(body, 'rj_arith_' + name.lower())
         assert 'd, a, b, c, commit' in body
 
     root = (
@@ -311,7 +332,9 @@ def test_wide_integer_bindings_and_generated_routing(arch):
             mnemonic = expected[instruction]
             api = 'rj_arith_' + mnemonic.lower()
             for wave in ('w32', 'w64'):
-                assert api + '_' + wave in body, (path.name, match[1], wave)
+                assert_routes_symbol(
+                    body, api + '_' + wave, f'{path.name} {match[1]} {wave}'
+                )
             assert 'RJ_SIMD' not in body, match[1]
             # SDWA placement still invokes rj-arith; reject legacy SIMD probes.
             assert 'try_execute_' not in body.replace(
@@ -342,7 +365,7 @@ def test_integer16_bindings_own_arithmetic_but_not_dpp_routing(arch):
             assert (
                 f'execute_integer16<{count}>(wf, rj_arith_{name.lower()}_w32,' in body
             )
-            assert f'rj_arith_{name.lower()}_w64' in body
+            assert_routes_to(body, f'rj_arith_{name.lower()}')
             assert 'RJ_ARITH_ALU_CLAMP' in body and 'RJ_ARITH_ALU_HIGH_D' in body
             for index, selector in enumerate('ABC'):
                 assert (f'RJ_ARITH_ALU_HIGH_{selector}' in body) == (index < count)
@@ -396,7 +419,7 @@ def test_widening_integer_keeps_full_word_accumulator_and_destination(arch):
         mad = 'MAD' in name
         sources = ['a', 'b', 'c'] if mad else ['a', 'b']
         body = gen_widening_integer(context(arch, name, ['d'], sources, True))
-        assert 'rj_arith_' + name.lower() + '_w64' in body
+        assert_routes_symbol(body, 'rj_arith_' + name.lower() + '_w64')
         assert 'RJ_ARITH_ALU_HIGH_C' not in body and 'RJ_ARITH_ALU_HIGH_D' not in body
         assert ('RJ_ARITH_ALU_HIGH_A' in body) == mad
         assert ('RJ_ARITH_ALU_CLAMP' in body) == mad
@@ -436,7 +459,7 @@ def test_packed_integer_selector_mapping_and_compatibility(arch):
         if name in CDNA5_PACKED_TERNARY:
             assert body is None
             continue
-        assert 'rj_arith_' + name.lower() + '_w64' in body
+        assert_routes_symbol(body, 'rj_arith_' + name.lower() + '_w64')
         assert '(high & 1) ? 0u : RJ_ARITH_PK_HI_A_LOW' in body
         assert ('high_c ? 0u : RJ_ARITH_PK_HI_C_LOW' in body) == (count == 3)
         assert 'packed_integer_negations(wf.cu().arch(), inst_)' in body
@@ -463,7 +486,7 @@ def test_integer_dot_signedness_bits_are_not_negation_or_half_selectors(arch):
                 opsel_exprs=('low', 'high'),
             )
         )
-        assert 'rj_arith_' + name.lower() + '_w64' in body
+        assert_routes_symbol(body, 'rj_arith_' + name.lower() + '_w64')
         assert 'RJ_ARITH_DOT_CLAMP' in body
         assert ('RJ_ARITH_DOT_SIGNED_A' in body) == ('_I32_' in name)
         assert ('RJ_ARITH_DOT_SIGNED_B' in body) == ('_I32_' in name)
@@ -489,7 +512,7 @@ def test_integer_dot_signedness_bits_are_not_negation_or_half_selectors(arch):
 def test_integer_widening_half_selection_and_ignored_modifiers(arch, name):
     for vop3 in (False, True):
         body = gen_vector32(context(arch, name, ['dst'], ['src'], vop3))
-        assert 'rj_arith_' + name.lower() + '_w64' in body
+        assert_routes_symbol(body, 'rj_arith_' + name.lower() + '_w64')
         assert 'execute_unary32' in body
         assert ('vop3_opsel' in body) == vop3
         assert 'RJ_ARITH_ALU_HIGH_A ? 0xC : 0x3' in body
@@ -502,7 +525,7 @@ def test_integer_widening_half_selection_and_ignored_modifiers(arch, name):
 def test_packed_saturation_reads_word_and_writes_selected_half(arch):
     for vop3 in (False, True):
         body = gen_vector32(context(arch, 'V_SAT_PK_U8_I16', ['dst'], ['src'], vop3))
-        assert 'rj_arith_v_sat_pk_u8_i16_w64' in body
+        assert_routes_symbol(body, 'rj_arith_v_sat_pk_u8_i16_w64')
         assert 'execute_unary32' in body
         assert ('vop3_opsel(inst_) & 8' in body) == vop3
         assert '0xF, modifiers & RJ_ARITH_ALU_HIGH_D ? 0xC : 0x3' in body
@@ -537,7 +560,7 @@ def test_qsad_register_layouts_and_no_legacy_bypass(arch):
     for name in QSAD_NAMES:
         body = gen_wide_integer(context(arch, name, ['d'], ['a', 'b', 'c'], True))
         assert 'execute_qsad' in body
-        assert 'rj_arith_' + name.lower() + '_w64' in body
+        assert_routes_symbol(body, 'rj_arith_' + name.lower() + '_w64')
         assert 'RJ_ARITH_ALU_CLAMP' in body
         assert 'RJ_ARITH_ALU_ABS' not in body and 'RJ_ARITH_ALU_NEG' not in body
         assert ', ' + str(name != 'V_MQSAD_U32_U8').lower() + ');' in body
@@ -566,7 +589,7 @@ def test_qsad_register_layouts_and_no_legacy_bypass(arch):
 def test_cdna_saturation_writes_full_word_and_retains_sdwa(arch):
     for vop3 in (False, True):
         body = gen_vector32(context(arch, 'V_SAT_PK_U8_I16', ['dst'], ['src'], vop3))
-        assert 'rj_arith_v_sat_pk_u8_i16_w64_gfx942' in body
+        assert_routes_symbol(body, 'rj_arith_v_sat_pk_u8_i16_w64_gfx942')
         assert ('vop3_opsel(inst_) & 8' in body) == vop3
         assert ('execute_saturating_pack_sdwa' in body) == (not vop3)
         assert 'arithmetic_flags(), modifiers, dst, src' in body
@@ -584,7 +607,7 @@ def test_gfx1250_integer_conversion_bindings(name):
     generator = gen_widening_integer if packed else gen_vector32
     src = ['a', 'b'] if packed else ['a']
     body = generator(context('cdna5', name, ['d'], src, True))
-    assert 'rj_arith_' + name.lower() + '_w32' in body
+    assert_routes_symbol(body, 'rj_arith_' + name.lower() + '_w32')
     assert ('vop3_opsel' in body) == (not packed)
     for ignored in ('inst_.abs', 'inst_.neg', 'inst_.omod', 'inst_.clamp'):
         assert ignored not in body
@@ -592,7 +615,7 @@ def test_gfx1250_integer_conversion_bindings(name):
         Path(__file__).resolve().parents[3]
         / 'rocjitsu/src/rocjitsu/isa/arch/amdgpu/generated/cdna5/vop3_exec_cvt.cpp'
     ).read_text()
-    assert 'rj_arith_' + name.lower() + '_w32' in generated
+    assert_routes_symbol(generated, 'rj_arith_' + name.lower() + '_w32')
     for arch in ('cdna3', 'cdna4'):
         assert (generator(context(arch, name, ['d'], src, True)) is not None) == packed
     assert (generator(context('cdna5', name, ['d'], src, False)) is None) == packed
@@ -603,7 +626,7 @@ def test_gfx1250_integer_conversion_bindings(name):
 @pytest.mark.parametrize('vop3', [False, True])
 def test_gfx1250_nibble_pack_placement(name, vop3):
     body = gen_vector32(context('cdna5', name, ['dst'], ['src'], vop3))
-    assert 'rj_arith_' + name.lower() + '_w32' in body
+    assert_routes_symbol(body, 'rj_arith_' + name.lower() + '_w32')
     assert '0xF, modifiers & RJ_ARITH_ALU_HIGH_D ? 0xC : 0x3' in body
     if vop3:
         assert '(amdgpu::vop3_opsel(inst_) & 8) ? RJ_ARITH_ALU_HIGH_D : 0u' in body
@@ -620,7 +643,12 @@ def test_routing_migration_preserves_integer_conversions(arch, name):
     for vop3 in (False, True):
         body = gen_vector32(context(arch, name, ['dst'], ['src'], vop3))
         if name == 'V_SAT_PK_U8_I16' or arch == 'cdna5':
-            assert 'rj_arith_' + name.lower() + '_w32' in body
+            suffix = (
+                '_gfx942'
+                if name == 'V_SAT_PK_U8_I16' and arch in ('cdna3', 'cdna4')
+                else ''
+            )
+            assert_routes_symbol(body, 'rj_arith_' + name.lower() + '_w32' + suffix)
         else:
             assert body is None
 
@@ -658,7 +686,7 @@ def test_cdna_integer_aliases_preserve_arithmetic_and_carry_snapshot(arch):
         else:
             src = ['a'] if name.startswith('V_FFB') else ['a', 'b']
             body = gen_vector32(context(arch, name, ['d'], src, True))
-        assert 'rj_arith_' + api.lower() + '_w64' in body
+        assert_routes_symbol(body, 'rj_arith_' + api.lower() + '_w64')
         assert 'wf.cu().arithmetic_flags()' in body
 
 
@@ -686,11 +714,11 @@ def test_cdna_halfword_destination_policy_and_packed_dispatch(arch):
             opsel_exprs=('inst_.op_sel', 'inst_.op_sel_hi'),
         )
     )
-    assert 'rj_arith_v_pk_add_u16_w64' in body
+    assert_routes_symbol(body, 'rj_arith_v_pk_add_u16_w64')
     body = gen_widening_integer(
         context(arch, 'V_MAD_U32_U16', ['d'], ['a', 'b', 'c'], True)
     )
-    assert 'rj_arith_v_mad_u32_u16_w64' in body
+    assert_routes_symbol(body, 'rj_arith_v_mad_u32_u16_w64')
 
 
 @pytest.mark.parametrize('arch', ['cdna4', 'cdna5'])
@@ -712,7 +740,7 @@ def test_noncarry_mad64_has_no_scalar_result_callback():
     for name in ('V_MAD_NC_U64_U32', 'V_MAD_NC_I64_I32'):
         body = gen_wide_integer(context('cdna5', name, ['d'], ['a', 'b', 'c'], True))
         assert 'execute_mad64_nc' in body
-        assert f'rj_arith_{name.lower()}_w32' in body
+        assert_routes_symbol(body, f'rj_arith_{name.lower()}_w32')
         assert 'RJ_ARITH_ALU_CLAMP' in body
         assert 'read_wave_mask_scalar' not in body
         assert 'write_wave_mask_scalar' not in body
@@ -733,7 +761,7 @@ def test_wide_binary_and_shift_add_bindings(arch):
         sources = ['a', 'b', 'c'] if shift_add else ['a', 'b']
         body = gen_wide_integer(context(arch, name, ['d'], sources, True))
         assert ('execute_shift_add64' if shift_add else 'execute_binary64') in body
-        assert f'rj_arith_{name.lower()}_w64' in body
+        assert_routes_symbol(body, f'rj_arith_{name.lower()}_w64')
         assert 'RJ_ARITH_ALU_CLAMP' in body
         assert 'write_wave_mask_scalar' not in body
 
@@ -742,8 +770,7 @@ def test_wide_binary_and_shift_add_bindings(arch):
 def test_cdna_prng_reuses_unary_bridge(arch):
     body = gen_vector32(context(arch, 'V_PRNG_B32', ['dst'], ['src'], True))
     assert 'execute_unary32' in body
-    assert 'rj_arith_v_prng_b32_w32' in body
-    assert 'rj_arith_v_prng_b32_w64' in body
+    assert_routes_to(body, 'rj_arith_v_prng_b32')
     assert gen_vector32(context('cdna3', 'V_PRNG_B32', ['dst'], ['src'], True)) is None
 
 
@@ -756,8 +783,7 @@ def test_bitop3_truth_table_and_destination_contract(arch, bits):
         context(arch, f'V_BITOP3_B{bits}', ['dst'], ['a', 'b', 'c'], True)
     )
     assert '(inst_.omod << 6) | (inst_.abs << 3) | inst_.neg' in body
-    assert f'rj_arith_v_bitop3_b{bits}_w32' in body
-    assert f'rj_arith_v_bitop3_b{bits}_w64' in body
+    assert_routes_to(body, f'rj_arith_v_bitop3_b{bits}')
     assert ('RJ_ARITH_ALU_HIGH_A' in body) == (arch == 'cdna5' and bits == 16)
     if bits == 16:
         assert f'execute_integer16<3, {str(arch == "cdna4").lower()}>' in body
@@ -772,8 +798,7 @@ def test_bitop3_truth_table_and_destination_contract(arch, bits):
 def test_cdna5_combined_integer_bindings(name):
     body = gen_vector32(context('cdna5', name, ['dst'], ['a', 'b', 'c'], True))
     assert 'execute_ternary32' in body
-    assert f'rj_arith_{name.lower()}_w32' in body
-    assert f'rj_arith_{name.lower()}_w64' in body
+    assert_routes_to(body, f'rj_arith_{name.lower()}')
     for arch in ('cdna3', 'cdna4'):
         assert gen_vector32(context(arch, name, ['dst'], ['a', 'b', 'c'], True)) is None
 
@@ -797,8 +822,7 @@ def test_cdna5_packed_ternary_bindings(op, dtype):
         )
     )
     assert 'execute_ternary32' in body
-    assert f'rj_arith_{name.lower()}_w32' in body
-    assert f'rj_arith_{name.lower()}_w64' in body
+    assert_routes_to(body, f'rj_arith_{name.lower()}')
     assert 'inst_.opsel_hi_2' in body
     assert 'RJ_ARITH_PK_CLAMP' in body
     for arch in ('cdna3', 'cdna4'):
@@ -879,137 +903,23 @@ def test_gfx942_half_multiply_forwards_sdwa_clamp():
         context('cdna3', 'V_MUL_LO_U16', ['d'], ['a', 'b'], False, enc_name='ENC_VOP2')
     )
     assert 'inst_.src0 == amdgpu::SRC_SDWA && sdwa_clamp_' in body
-    assert 'rj_arith_v_mul_lo_u16_w64_gfx942' in body
+    assert_routes_symbol(body, 'rj_arith_v_mul_lo_u16_w64_gfx942')
 
 
-@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna2', 'rdna3_5'])
-def test_older_integer_dot_routes_preserve_modifiers(arch):
-    from amdisa.codegen.execute.rj_arith_vector import gen_integer_dot
-
-    names = (
-        ('V_DOT4_I32_IU8', 'V_DOT4_U32_U8', 'V_DOT8_I32_IU4')
-        if arch == 'rdna3_5'
-        else ('V_DOT4_I32_I8', 'V_DOT4_U32_U8', 'V_DOT8_I32_I4')
-    )
+@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'cdna3', 'cdna4'])
+def test_accumulator_transfers_keep_bank_resolution_in_operands(arch):
+    names = ['V_ACCVGPR_READ', 'V_ACCVGPR_WRITE']
+    if arch != 'cdna1':
+        names.append('V_ACCVGPR_MOV_B32')
     for name in names:
-        body = gen_integer_dot(
-            context(
-                arch,
-                name,
-                ['d'],
-                ['a', 'b', 'c'],
-                False,
-                enc_name='ENC_VOP3P',
-                opsel_exprs=('low', 'high'),
-            )
+        body = gen_vector32(context(arch, name, ['d'], ['a'], True))
+        assert body == '  amdgpu::arith::execute_move32(*this, wf, d, a);'
+        assert gen_vector32(context('rdna3', name, ['d'], ['a'], True)) is None
+    if arch in ('cdna1', 'cdna2'):
+        assert (
+            gen_vector32(context(arch, 'V_AND_B32', ['d'], ['a', 'b'], False))
+            is not None
         )
-        assert f'rj_arith_{name.lower()}_w64' in body
-        assert 'RJ_ARITH_DOT_CLAMP' in body
-        assert 'RJ_ARITH_DOT_LO_A_HIGH' in body
-        assert 'RJ_ARITH_DOT_HI_B_LOW' in body
-        assert ('RJ_ARITH_DOT_SIGNED' in body) == ('_I32_IU' in name)
-    if arch != 'rdna3_5':
-        for encoding in ('ENC_VOP2', 'ENC_VOP3'):
-            body = gen_integer_dot(
-                context(
-                    arch,
-                    'V_DOT4C_I32_I8',
-                    ['d'],
-                    ['a', 'b'],
-                    encoding == 'ENC_VOP3',
-                    enc_name=encoding,
-                )
-            )
-            assert 'rj_arith_v_dot4_i32_i8_w64' in body
-            assert '0, d, a, b, d' in body
-
-
-@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna2', 'rdna3_5'])
-def test_older_integer_dot_generated_methods_have_no_legacy_route(arch):
-    import re
-    from pathlib import Path
-
-    root = (
-        Path(__file__).resolve().parents[3]
-        / 'rocjitsu/src/rocjitsu/isa/arch/amdgpu/generated'
-        / arch
-    )
-    count = 0
-    for source in root.glob('*_exec.cpp'):
-        text = source.read_text()
-        for match in re.finditer(
-            r'void (VDot[248]c?(?:I32|U32)\w*)::execute(?:_modifier)?_impl\([^)]*\)\s*\{',
-            text,
-        ):
-            end, depth = match.end(), 1
-            while depth:
-                depth += (text[end] == '{') - (text[end] == '}')
-                end += 1
-            body = text[match.end() : end - 1]
-            assert 'execute_ternary32' in body, match[1]
-            assert 'amdgpu::execute_v_' not in body, match[1]
-            assert 'try_execute_' not in body, match[1]
-            assert 'shared/rj_arith_vector_exec.h"' in text
-            count += 1
-    assert count > 0
-
-
-@pytest.mark.parametrize(
-    'name',
-    [
-        'V_MIN3_I16',
-        'V_MIN3_U16',
-        'V_MAX3_I16',
-        'V_MAX3_U16',
-        'V_MED3_I16',
-        'V_MED3_U16',
-    ],
-)
-def test_gfx1030_native_half_selection_keeps_opsel(name):
-    from amdisa.codegen.execute.rj_arith_vector import gen_integer16
-
-    ctx = context('rdna2', name, ['d'], ['a', 'b', 'c'], is_vop3=True)
-    ctx.uses_vop3_half_selectors = True
-    body = gen_integer16(ctx)
-    assert 'RJ_ARITH_ALU_HIGH_D' in body
-    assert all(f'RJ_ARITH_ALU_HIGH_{letter}' in body for letter in 'ABC')
-    assert 'execute_integer16<3>' in body
-
-
-@pytest.mark.parametrize('name', ['V_ADD_NC_U16', 'V_SUB_NC_U16', 'V_MUL_LO_U16'])
-def test_gfx1030_native_binary_uses_decoder_half_policy(name):
-    from amdisa.codegen.execute.rj_arith_vector import gen_integer16
-
-    ctx = context('rdna2', name, ['d'], ['a', 'b'], is_vop3=True)
-    ctx.uses_vop3_half_selectors = True
-    body = gen_integer16(ctx)
-    assert all(f'RJ_ARITH_ALU_HIGH_{letter}' in body for letter in 'ABD')
-    assert 'execute_integer16<2>' in body
-
-
-@pytest.mark.parametrize('arch', ['cdna1', 'cdna2'])
-def test_native_half_metadata_keeps_cdna_word_valued_result(arch):
-    from amdisa.codegen.execute.rj_arith_vector import gen_integer16
-
-    ctx = context(arch, 'V_ADD_U16', ['d'], ['a', 'b'], is_vop3=True)
-    ctx.uses_vop3_half_selectors = True
-    assert 'execute_integer16<2, true>' in gen_integer16(ctx)
-
-
-@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2', 'rdna3_5'])
-def test_older_saturation_retains_word_or_selected_half_policy(arch):
-    for vop3 in (False, True):
-        body = gen_vector32(context(arch, 'V_SAT_PK_U8_I16', ['dst'], ['a'], vop3))
-        legacy = arch != 'rdna3_5'
-        assert ('rj_arith_v_sat_pk_u8_i16_w64_gfx942' in body) == legacy
-        assert ('execute_saturating_pack_sdwa' in body) == (legacy and not vop3)
-        assert ('vop3_opsel' in body) == (vop3 and arch not in ('rdna1', 'rdna2'))
-        assert ('word_destination' in body) == (not legacy and not vop3)
-    # Word-integer routing is already supplied by develop.
-    assert (
-        gen_vector32(context(arch, 'V_ADD_NC_U32', ['dst'], ['a', 'b'], True))
-        is not None
-    )
 
 
 def test_gfx1150_half_conditional_keeps_selected_half_controls():
@@ -1046,17 +956,133 @@ def test_older_word_routing_reuses_apis_without_enabling_neighboring_arithmetic(
     assert gen_vector32(context(arch, 'V_AND_B32', ['d'], ['a', 'b'], vop3)) is not None
 
 
-@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'cdna3', 'cdna4'])
-def test_accumulator_transfers_keep_bank_resolution_in_operands(arch):
-    names = ['V_ACCVGPR_READ', 'V_ACCVGPR_WRITE']
-    if arch != 'cdna1':
-        names.append('V_ACCVGPR_MOV_B32')
+@pytest.mark.parametrize(
+    'name',
+    [
+        'V_MIN3_I16',
+        'V_MIN3_U16',
+        'V_MAX3_I16',
+        'V_MAX3_U16',
+        'V_MED3_I16',
+        'V_MED3_U16',
+    ],
+)
+@pytest.mark.parametrize('arch', ['rdna1', 'rdna2'])
+def test_gfx10_native_half_selection_keeps_opsel(arch, name):
+    from amdisa.codegen.execute.rj_arith_vector import gen_integer16
+
+    ctx = context(arch, name, ['d'], ['a', 'b', 'c'], is_vop3=True)
+    ctx.uses_vop3_half_selectors = True
+    body = gen_integer16(ctx)
+    assert 'RJ_ARITH_ALU_HIGH_D' in body
+    assert all(f'RJ_ARITH_ALU_HIGH_{letter}' in body for letter in 'ABC')
+    assert 'execute_integer16<3>' in body
+
+
+@pytest.mark.parametrize('name', ['V_ADD_NC_U16', 'V_SUB_NC_U16', 'V_MUL_LO_U16'])
+@pytest.mark.parametrize('arch', ['rdna1', 'rdna2'])
+def test_gfx10_native_binary_uses_decoder_half_policy(arch, name):
+    from amdisa.codegen.execute.rj_arith_vector import gen_integer16
+
+    ctx = context(arch, name, ['d'], ['a', 'b'], is_vop3=True)
+    ctx.uses_vop3_half_selectors = True
+    body = gen_integer16(ctx)
+    assert all(f'RJ_ARITH_ALU_HIGH_{letter}' in body for letter in 'ABD')
+    assert 'execute_integer16<2>' in body
+
+
+@pytest.mark.parametrize('arch', ['cdna1', 'cdna2'])
+def test_native_half_metadata_keeps_cdna_word_valued_result(arch):
+    from amdisa.codegen.execute.rj_arith_vector import gen_integer16
+
+    ctx = context(arch, 'V_ADD_U16', ['d'], ['a', 'b'], is_vop3=True)
+    ctx.uses_vop3_half_selectors = True
+    assert 'execute_integer16<2, true>' in gen_integer16(ctx)
+
+
+@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna2', 'rdna3_5'])
+def test_older_integer_dot_routes_preserve_modifiers(arch):
+    from amdisa.codegen.execute.rj_arith_vector import gen_integer_dot
+
+    names = (
+        ('V_DOT4_I32_IU8', 'V_DOT4_U32_U8', 'V_DOT8_I32_IU4')
+        if arch == 'rdna3_5'
+        else ('V_DOT4_I32_I8', 'V_DOT4_U32_U8', 'V_DOT8_I32_I4')
+    )
     for name in names:
-        body = gen_vector32(context(arch, name, ['d'], ['a'], True))
-        assert body == '  amdgpu::arith::execute_move32(*this, wf, d, a);'
-        assert gen_vector32(context('rdna3', name, ['d'], ['a'], True)) is None
-    if arch in ('cdna1', 'cdna2'):
-        assert (
-            gen_vector32(context(arch, 'V_AND_B32', ['d'], ['a', 'b'], False))
-            is not None
+        body = gen_integer_dot(
+            context(
+                arch,
+                name,
+                ['d'],
+                ['a', 'b', 'c'],
+                False,
+                enc_name='ENC_VOP3P',
+                opsel_exprs=('low', 'high'),
+            )
         )
+        assert_routes_symbol(body, f'rj_arith_{name.lower()}_w64')
+        assert 'RJ_ARITH_DOT_CLAMP' in body
+        assert 'RJ_ARITH_DOT_LO_A_HIGH' in body
+        assert 'RJ_ARITH_DOT_HI_B_LOW' in body
+        assert ('RJ_ARITH_DOT_SIGNED' in body) == ('_I32_IU' in name)
+    if arch != 'rdna3_5':
+        for encoding in ('ENC_VOP2', 'ENC_VOP3'):
+            body = gen_integer_dot(
+                context(
+                    arch,
+                    'V_DOT4C_I32_I8',
+                    ['d'],
+                    ['a', 'b'],
+                    encoding == 'ENC_VOP3',
+                    enc_name=encoding,
+                )
+            )
+            assert_routes_symbol(body, 'rj_arith_v_dot4_i32_i8_w64')
+            assert '0, d, a, b, d' in body
+
+
+@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna2', 'rdna3_5'])
+def test_older_integer_dot_generated_methods_have_no_legacy_route(arch):
+    import re
+    from pathlib import Path
+
+    root = (
+        Path(__file__).resolve().parents[3]
+        / 'rocjitsu/src/rocjitsu/isa/arch/amdgpu/generated'
+        / arch
+    )
+    count = 0
+    for source in root.glob('*_exec.cpp'):
+        text = source.read_text()
+        for match in re.finditer(
+            r'void (VDot[248]c?(?:I32|U32)\w*)::execute(?:_modifier)?_impl\([^)]*\)\s*\{',
+            text,
+        ):
+            end, depth = match.end(), 1
+            while depth:
+                depth += (text[end] == '{') - (text[end] == '}')
+                end += 1
+            body = text[match.end() : end - 1]
+            assert 'execute_ternary32' in body, match[1]
+            assert 'amdgpu::execute_v_' not in body, match[1]
+            assert 'try_execute_' not in body, match[1]
+            assert 'shared/rj_arith_vector_exec.h"' in text
+            count += 1
+    assert count > 0
+
+
+@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2', 'rdna3_5'])
+def test_older_saturation_retains_word_or_selected_half_policy(arch):
+    for vop3 in (False, True):
+        body = gen_vector32(context(arch, 'V_SAT_PK_U8_I16', ['dst'], ['a'], vop3))
+        legacy = arch != 'rdna3_5'
+        assert routes_symbol(body, 'rj_arith_v_sat_pk_u8_i16_w64_gfx942') == legacy
+        assert ('execute_saturating_pack_sdwa' in body) == (legacy and not vop3)
+        assert ('vop3_opsel' in body) == (vop3 and arch not in ('rdna1', 'rdna2'))
+        assert ('word_destination' in body) == (not legacy and not vop3)
+    # The independent word-integer migration remains separate.
+    assert (
+        gen_vector32(context(arch, 'V_ADD_NC_U32', ['dst'], ['a', 'b'], True))
+        is not None
+    )

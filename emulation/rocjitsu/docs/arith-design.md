@@ -17,6 +17,11 @@ and results are written through destination pointers supplied by the caller.
 The user explicitly chooses between loose and bit-exact semantics through the
 [semantics control](#one-semantics-control).
 
+Graphics arithmetic includes interpolation, BVH intersection and image LOD queries.
+Rocjitsu supplies decoded operands, fetched node bytes or captured quad gradients;
+resource validation, image-memory operations, texture sampling and format decoding
+remain in the VM. LOD footprint arithmetic is shared with the sampler.
+
 Entry points are reentrant. Concurrent calls may share read-only operands, but
 execution is not guaranteed to be correct if one call writes storage that another
 concurrent call reads or writes.
@@ -24,7 +29,8 @@ concurrent call reads or writes.
 Calls use no threading or synchronization primitives, allocate no dynamic memory,
 and make no system calls. They never explicitly change the CPU FP environment,
 including rounding modes, denormal flushing, or exception controls. Ordinary
-arithmetic may raise sticky exception flags.
+arithmetic may raise sticky exception flags. The same no-mutation contract applies
+to all rocjitsu production code; see [the host FP contract](style.md#host-floating-point-environment).
 
 The library assumes the CPU's default floating-point environment: nearest-even
 rounding, denormal flushing disabled, and exceptions masked. Results are not
@@ -33,8 +39,8 @@ the same assumption.
 
 The caller explicitly selects the CPU feature level through each entry point's
 `flags` argument, enabling internal SIMD paths such as AVX-512. Instruction calls
-never detect CPU features. Only the convenience function
-`rj_arith_init_cpu_flags()` performs detection; callers can cache its result.
+never detect CPU features. The shared [`lib/cpu/`](../lib/cpu/) convenience function
+`rj_cpu_init_flags()` performs detection; callers can cache its result.
 
 ## Public API
 
@@ -117,7 +123,8 @@ The [common header](../lib/arith/include/rj_arith/detail/rj_arith_common.h) defi
 
 Calls return `RJ_ARITH_SUCCESS` or an error distinguishing invalid controls,
 unsupported numerical semantics, unsupported FP status, and unsupported register
-effects. Errors leave all outputs unchanged, including FP status storage.
+effects. Host `errno` is not part of this interface. Errors leave all outputs
+unchanged, including FP status storage.
 Reserved semantics are rejected even for empty EXEC. Valid operand storage is
 an unchecked caller precondition unless the instruction explicitly permits null.
 
@@ -132,9 +139,9 @@ and guest FP controls.
 | Mode | Constant | Requirement |
 |---|---|---|
 | 0 | `RJ_ARITH_SEMANTICS_LOOSE` | Loose arithmetic; no FP status reporting |
-| 1 | `RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE` | Prefer empirical bit-exact arithmetic, allow loose fallback; no FP status reporting |
-| 2 | `RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS` | Require empirical bit-exact arithmetic; no FP status reporting |
-| 3 | `RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL` | Require empirical bit-exact arithmetic and FP status reporting |
+| 1 | `RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT` | Prefer bit-exact arithmetic, allow loose fallback; no FP status reporting |
+| 2 | `RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT` | Require bit-exact arithmetic; no FP status reporting |
+| 3 | `RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS` | Require bit-exact arithmetic and FP status reporting |
 | 4–6 | Reserved | Rejected |
 | 7 | `RJ_ARITH_SEMANTICS_COMPATIBILITY` | Instruction-specific policy, outside the ordering |
 
@@ -240,6 +247,17 @@ outside a fast path without unnecessarily discarding SIMD work for other lanes.
 Reporting and non-reporting modes share arithmetic, with FP status calculations
 performed only when requested. EXEC masks generally control stores, not computation.
 
+### ISA-specific implementation boundaries
+
+CPU backends are compiled separately. Externally linkable implementation helpers
+carry their CPU tier in a namespace or name; runtime standard-library definitions
+must not be emitted from these objects. The Debug symbol audit checks both rules.
+
+Models shared with VM memory operations stay behind an out-of-line arithmetic
+interface, such as the internal sampler helpers in
+[`image_footprint.h`](../lib/arith/include/rj_arith/detail/image_footprint.h).
+The VM does not instantiate the library's ISA-specific implementation headers.
+
 ### When a speedup justifies more code
 
 An extra code path must earn its size and complexity through speedup. The same
@@ -247,8 +265,8 @@ trade-off applies within a path, for example when unrolling a loop.
 
 #### CPU paths
 
-`RJ_ARITH_CPU_*` paths implement equivalent behavior. Always keep
-`RJ_ARITH_CPU_BASELINE` as a simple reference for even the oldest supported
+`RJ_CPU_*` paths implement equivalent behavior. Always keep
+`RJ_CPU_BASELINE` as a simple reference for even the oldest supported
 CPUs. Its speed is secondary, and it never needs extra complexity for speed.
 
 Benchmark each additional path against the implementation dispatch would select
@@ -274,12 +292,12 @@ discussion.
   in real workloads. For rarely performance-critical operations such as sine
   and cosine, use at least 2x.
 
-`RJ_ARITH_CPU_X86_64_V3` is the effective baseline for many older CPUs. With
+`RJ_CPU_X86_64_V3` is the effective baseline for many older CPUs. With
 no feature level between V3 and baseline x86-64, V3 should readily clear the
 usual thresholds.
 
-`RJ_ARITH_CPU_X86_64_V4` plays a narrower role between V3 and
-`RJ_ARITH_CPU_X86_64_ZEN4`. Use V4 when it lets older CPUs run the same
+`RJ_CPU_X86_64_V4` plays a narrower role between V3 and
+`RJ_CPU_X86_64_ZEN4`. Use V4 when it lets older CPUs run the same
 AVX-512 code. Require Zen 4 features when they help. Keeping both paths for
 the same instruction and semantics should be rare and warrants discussion.
 

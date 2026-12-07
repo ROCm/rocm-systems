@@ -11,6 +11,7 @@
 
 #include "compute_unit_test_util.h"
 #include "execution_plugin_test_util.h"
+#include "float_format_reference.h"
 #include "mfma_f32_test_dispatch.h"
 #include "mfma_f64_test_dispatch.h"
 #include "mfma_f8_test_dispatch.h"
@@ -22,12 +23,12 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/mma_exec.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_selectors.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/simd_glue.h"
-#include "rocjitsu/isa/arch/amdgpu/shared/simd_path_test_hooks.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/vm/amdgpu/arithmetic_policy.h"
 #include "rocjitsu/vm/amdgpu/hwreg.h"
 #include "rocjitsu/vm/amdgpu/matrix_coexecution.h"
 #include "rocjitsu/vm/amdgpu/memory_wait_scoreboard.h"
+#include "scoped_fp_environment.h"
 #include "util/host_target.h"
 #include "util/simd.h"
 #include "util/simd_test_hooks.h"
@@ -35,6 +36,7 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna2/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna2/opcodes.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna3/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna3/execution_backend.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna3/machine_insts.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna3/opcodes.h"
@@ -180,10 +182,7 @@ TEST(ExecutionPluginTest, Gfx11TfeRequiresTheWholeDestinationBeforeReadingAddres
 }
 
 TEST(ExecutionPluginTest, ValuSimdReadObservationUsesActiveExecMask) {
-  if constexpr (!util::has_stdx_simd) {
-    GTEST_SKIP() << "<experimental/simd> unavailable";
-    return;
-  } else {
+  {
     ForceScalarOverride force_simd(false);
     PluginFixture f;
     ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));
@@ -825,7 +824,7 @@ TEST(ExecutionPluginTest, Gfx115WmmaUsesPerWaveAccumulatorAndDestinationTuples) 
 TEST(ExecutionPluginTest, Gfx115ConstantCompareAndDppAddObserveTheirPendingSourceLanes) {
   for (auto semantics :
        {amdgpu::ArithmeticSemantics::Compatibility, amdgpu::ArithmeticSemantics::Loose,
-        amdgpu::ArithmeticSemantics::BitExactEmpiricalNoFpStatus}) {
+        amdgpu::ArithmeticSemantics::BitExactStrict}) {
     Wave32PluginFixture f(rocjitsu::IsaFamily::Rdna3_5, amdgpu::MemoryWaitDiagnostics::Warn, 32,
                           semantics);
     auto *observed = f.attach_ordering_plugin();
@@ -1133,10 +1132,7 @@ TEST(ExecutionPluginTest, StreamoutDoesNotAcquireDataForUnallocatedReturnTuple) 
 }
 
 TEST(ExecutionPluginTest, ValuSimdWriteObservationUsesActiveExecMask) {
-  if constexpr (!util::has_stdx_simd) {
-    GTEST_SKIP() << "<experimental/simd> unavailable";
-    return;
-  } else {
+  {
     ForceScalarOverride force_simd(false);
     PluginFixture f;
     ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));
@@ -1171,10 +1167,7 @@ TEST(ExecutionPluginTest, ValuSimdWriteObservationUsesActiveExecMask) {
 // shared_infra_test.cpp; these tests prove that decoded instructions carry the
 // resulting source and destination lane sets through to plugin callbacks.
 TEST(ExecutionPluginTest, DppObservationReportsExactSourceAndDestinationLanes) {
-  if constexpr (!util::has_stdx_simd) {
-    GTEST_SKIP() << "<experimental/simd> unavailable";
-    return;
-  } else {
+  {
     PluginFixture f;
     ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));
     auto *plugin = f.attach_ordering_plugin();
@@ -1196,8 +1189,8 @@ TEST(ExecutionPluginTest, DppObservationReportsExactSourceAndDestinationLanes) {
 
     // V_MOV_B32 with a partial row/bank mask. Only lane 0 survives EXEC and the
     // destination mask. Source observation is determined from every active
-    // destination before row/bank commit filtering; dpp_ctrl=0 selects the
-    // first source lane of each active quad.
+    // destination before row/bank commit filtering; on CDNA4, DPP16 with
+    // bound_ctrl=0 does not fetch inactive source lanes.
     auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna4);
     uint32_t words[2] = {
         vop1_encode(/*opcode=*/1, kDst, amdgpu::SRC_DPP),
@@ -1226,7 +1219,7 @@ TEST(ExecutionPluginTest, DppObservationReportsExactSourceAndDestinationLanes) {
       const auto reads = vgpr_read_events(*plugin);
       ASSERT_EQ(reads.size(), 1u);
       EXPECT_EQ(reads[0].physical_reg, vb + kSrc);
-      EXPECT_EQ(reads[0].lane_mask, 0x1111'1010'1111'1001ULL);
+      EXPECT_EQ(reads[0].lane_mask, 0x0101'1010'1010'0001ULL);
       EXPECT_EQ(reads[0].byte_mask, ExecutionPlugin::kFullByteMask);
 
       const auto writes = vgpr_write_events(*plugin);
@@ -1439,9 +1432,6 @@ TEST(ExecutionPluginTest, True16InstructionsReportSelectedSourceAndDestinationHa
 }
 
 TEST(ExecutionPluginTest, Rdna2F16TernaryPreservesDestinationWithoutObservingAnExtraRead) {
-  if constexpr (!util::has_stdx_simd) {
-    GTEST_SKIP() << "<experimental/simd> unavailable";
-  }
   ForceScalarOverride force_simd(false);
   Wave32PluginFixture f(rocjitsu::IsaFamily::Rdna2);
   ASSERT_FALSE(::testing::Test::HasFatalFailure());
@@ -1504,10 +1494,7 @@ TEST(ExecutionPluginTest, Rdna2F16TernaryPreservesDestinationWithoutObservingAnE
 }
 
 TEST(ExecutionPluginTest, Gfx1250Simd64BitWriteReportsBothDestinationRegisters) {
-  if constexpr (!util::has_stdx_simd) {
-    GTEST_SKIP() << "<experimental/simd> unavailable";
-    return;
-  } else {
+  {
     ForceScalarOverride force_simd(false);
     Wave32PluginFixture f;
     ASSERT_FALSE(::testing::Test::HasFatalFailure());
@@ -1646,10 +1633,6 @@ TEST(ExecutionPluginTest, Rdna4DppTrue16SourceReportsOpSelHalf) {
 }
 
 TEST(ExecutionPluginTest, Dpp64BitSourceSimdStagesBothPhysicalDwords) {
-  if constexpr (!util::has_stdx_simd) {
-    GTEST_SKIP() << "<experimental/simd> unavailable";
-    return;
-  }
   ForceScalarOverride force_simd(false);
   ScopedIsaExecutionBackend execution_backend_scope{&cdna4::execution_backend()};
   PluginFixture f;
@@ -1658,7 +1641,7 @@ TEST(ExecutionPluginTest, Dpp64BitSourceSimdStagesBothPhysicalDwords) {
   auto *cu = f.cu();
   auto *wf = cu->dispatch_wf(0, 0, /*sgprs=*/104, /*vgprs=*/256);
   ASSERT_NE(wf, nullptr);
-  wf->set_exec(1);
+  wf->set_exec(0x3);
 
   constexpr uint32_t kSrc = 2;
   constexpr uint32_t kDst = 5;
@@ -2091,10 +2074,7 @@ TEST(ExecutionPluginTest, SgprWriteObservationUsesExplicitWavePhysicalBlock) {
 // bytes are storage bookkeeping, while pad/sign-extension and clamp can widen
 // the architectural write mask.
 TEST(ExecutionPluginTest, SdwaObservationReportsExactSourceAndDestinationBytes) {
-  if constexpr (!util::has_stdx_simd) {
-    GTEST_SKIP() << "<experimental/simd> unavailable";
-    return;
-  } else {
+  {
     ForceScalarOverride force_simd(false);
     PluginFixture f;
     ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));
@@ -2604,47 +2584,6 @@ TEST(ExecutionPluginTest, SgprBlockOwnersTrackPhysicalAllocationAndSlotReuseAcro
   }
 }
 
-TEST(ExecutionPluginTest, VopdIntegerSimdRejectsUnsupportedWaveAndModifiers) {
-  ForceScalarOverride execution_mode(false);
-  ScopedIsaExecutionBackend execution_backend_scope{&cdna5::execution_backend()};
-  cdna5::Operand operand(32, cdna5::OperandType::OPR_VGPR, 0);
-  struct Slot {
-    uint16_t op = 8;
-    Operand *dst;
-    Operand *src0;
-    Operand *src1;
-    uint8_t neg = 0;
-    bool has_src2_operand = false;
-    bool src2_is_imm = false;
-  } slot{8, &operand, &operand, &operand};
-  const auto try_pair = [](Wavefront &wf, const Slot &x, const Slot &y) {
-    return try_execute_vopd_integer_pair_simd<8, 16, 17>(wf, x, y);
-  };
-
-  PluginFixture wave64;
-  ASSERT_NO_FATAL_FAILURE(wave64.initialize(/*num_wf_slots=*/1));
-  auto *wide = wave64.cu()->dispatch_wf(0, 0, /*sgprs=*/104, /*vgprs=*/32);
-  ASSERT_NE(wide, nullptr);
-  ASSERT_EQ(wide->wf_size(), 64u);
-  wide->set_exec(0);
-  EXPECT_FALSE(try_pair(*wide, slot, slot));
-
-  Wave32PluginFixture wave32;
-  ASSERT_FALSE(::testing::Test::HasFatalFailure());
-  auto *wf = wave32.cu->dispatch_wf(0, 0, /*sgprs=*/104, /*vgprs=*/32);
-  ASSERT_NE(wf, nullptr);
-  wf->set_exec(0);
-  EXPECT_EQ(try_pair(*wf, slot, slot), util::has_stdx_simd);
-  for (uint32_t modifier = 0; modifier < 3; ++modifier) {
-    Slot unsupported = slot;
-    unsupported.neg = modifier == 0 ? 1 : 0;
-    unsupported.has_src2_operand = modifier == 1;
-    unsupported.src2_is_imm = modifier == 2;
-    EXPECT_FALSE(try_pair(*wf, unsupported, slot));
-    EXPECT_FALSE(try_pair(*wf, slot, unsupported));
-  }
-}
-
 TEST(ExecutionPluginTest, VopdIntegerPairsPreserveMasksAliasesAndObservation) {
   constexpr uint32_t kMov = 8;
   constexpr uint32_t kAdd = 16;
@@ -2763,7 +2702,7 @@ TEST(ExecutionPluginTest, VopdIntegerPairsPreserveMasksAliasesAndObservation) {
                 uint32_t observed_write_lanes = 0;
                 for (const auto &event : vgpr_read_events(*plugin)) {
                   EXPECT_EQ(event.byte_mask, ExecutionPlugin::kFullByteMask);
-                  if (util::has_stdx_simd && !force_scalar) {
+                  if (!force_scalar) {
                     EXPECT_EQ(event.lane_mask, exec);
                   }
                   reads[event.physical_reg - base] |= event.lane_mask;
@@ -2771,7 +2710,7 @@ TEST(ExecutionPluginTest, VopdIntegerPairsPreserveMasksAliasesAndObservation) {
                 }
                 for (const auto &event : vgpr_write_events(*plugin)) {
                   EXPECT_EQ(event.byte_mask, ExecutionPlugin::kFullByteMask);
-                  if (util::has_stdx_simd && !force_scalar) {
+                  if (!force_scalar) {
                     EXPECT_EQ(event.lane_mask, exec);
                   }
                   writes[event.physical_reg - base] |= event.lane_mask;
@@ -2794,7 +2733,7 @@ TEST(ExecutionPluginTest, VopdIntegerPairsPreserveMasksAliasesAndObservation) {
                   }
                   expected_writes = {{kDstX, exec}, {kDstY, exec}};
                 }
-                if (util::has_stdx_simd && !force_scalar) {
+                if (!force_scalar) {
                   // SIMD views report once per operand, not once per active lane.
                   EXPECT_EQ(vgpr_read_events(*plugin).size(), expected_reads.size());
                   EXPECT_EQ(vgpr_write_events(*plugin).size(), expected_writes.size());
@@ -3024,13 +2963,7 @@ TEST(ExecutionPluginTest, F32ModeArithmeticObserversSeeCallerRounding) {
 #endif
         plugin->read_roundings.clear();
         plugin->read_mxcsrs.clear();
-        bool succeeded = false;
-        {
-          amdgpu::ScopedSimdFastPathTracker tracker;
-          succeeded = f.cu->execute_instruction(inst.get(), *wf).succeeded();
-          // rj-arith does not use the legacy SIMD tracker.
-          EXPECT_TRUE(tracker.no_tracked_path_executed());
-        }
+        const bool succeeded = f.cu->execute_instruction(inst.get(), *wf).succeeded();
 #if RJ_HOST_ARCH_X86
         const uint32_t after_mxcsr = _mm_getcsr();
         _mm_setcsr(saved_mxcsr);
@@ -3084,9 +3017,6 @@ TEST(ExecutionPluginTest, VopdArithmeticObserversSeeCallerFpState) {
        {{8, 1u}, {9, 0x3ff00000u}, {10, 0x3f800001u}}},
   };
   for (const Case &test : cases) {
-    const bool uses_arith = test.arch == rocjitsu::IsaFamily::Rdna3 ||
-                            test.arch == rocjitsu::IsaFamily::Rdna4 ||
-                            test.arch == rocjitsu::IsaFamily::Cdna5;
     const uint32_t observed_bits = ~uint32_t(_MM_EXCEPT_MASK);
     for (bool force_scalar : {false, true}) {
       SCOPED_TRACE(
@@ -3124,21 +3054,16 @@ TEST(ExecutionPluginTest, VopdArithmeticObserversSeeCallerFpState) {
         observer->read_mxcsrs.clear();
         {
           // Restore the original host environment even after a fatal assertion.
-          fp_mode::ScopedEnvironment environment(0);
+          rocjitsu::ScopedDefaultFpEnvironment environment;
           _mm_setcsr((_mm_getcsr() & ~_MM_EXCEPT_MASK) | _MM_EXCEPT_UNDERFLOW);
           const uint32_t host_mxcsr = _mm_getcsr();
-          ScopedSimdFastPathTracker tracker;
+
           const bool succeeded =
               fixture.cu->execute_instruction(instruction.get(), *wave).succeeded();
           const uint32_t restored_mxcsr = _mm_getcsr();
           ASSERT_TRUE(succeeded);
           EXPECT_EQ(restored_mxcsr & observed_bits, host_mxcsr & observed_bits);
           EXPECT_NE(restored_mxcsr & _MM_EXCEPT_UNDERFLOW, 0u);
-          if (uses_arith || force_scalar || !util::has_stdx_simd) {
-            EXPECT_TRUE(tracker.no_tracked_path_executed());
-          } else {
-            EXPECT_TRUE(tracker.only_tracked_path_executed(SimdFastPath::VOPD));
-          }
           std::set<uint32_t> expected_reads;
           for (const auto &[reg, bits] : test.sources) {
             expected_reads.insert(base + reg);
@@ -3233,10 +3158,6 @@ TEST(ExecutionPluginTest, Vop3CompareObservesOnlyArchitecturalDestinationReads) 
 }
 
 TEST(ExecutionPluginTest, Vop3DppCarryWritesScalarDestinationWithoutReadingIt) {
-  if constexpr (!util::has_stdx_simd) {
-    GTEST_SKIP() << "<experimental/simd> unavailable";
-    return;
-  }
 
   Wave32PluginFixture f;
   ASSERT_NE(f.cu, nullptr);
@@ -3293,10 +3214,7 @@ TEST(ExecutionPluginTest, Vop3DppCarryWritesScalarDestinationWithoutReadingIt) {
 }
 
 TEST(ExecutionPluginTest, F64SourceReadObservationReportsBothHalves) {
-  if constexpr (!util::has_stdx_simd) {
-    GTEST_SKIP() << "<experimental/simd> unavailable";
-    return;
-  } else {
+  {
     ForceScalarOverride force_simd(false);
     PluginFixture f;
     ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));
@@ -3331,12 +3249,9 @@ TEST(ExecutionPluginTest, F64SourceReadObservationReportsBothHalves) {
 }
 
 TEST(ExecutionPluginTest, Vop3FmacSimdReadObservationReportsAccumulator) {
-  if constexpr (!util::has_stdx_simd) {
-    GTEST_SKIP() << "<experimental/simd> unavailable";
-    return;
-  } else {
+  {
     ForceScalarOverride force_simd(false);
-    amdgpu::fp_mode::detail::ScopedFenv floating_environment(0);
+    rocjitsu::ScopedDefaultFpEnvironment floating_environment;
     PluginFixture f;
     ASSERT_NO_FATAL_FAILURE(f.initialize(/*num_wf_slots=*/1));
     auto *plugin = f.attach_ordering_plugin();
@@ -3384,6 +3299,69 @@ TEST(ExecutionPluginTest, MfmaReadObservationUsesLaneMasks) {
                        {S0 + 0, S0 + 1, S0 + 2, S0 + 3, S1 + 0, S1 + 1, S1 + 2, S1 + 3, ACC + 0,
                         ACC + 1, ACC + 2, ACC + 3},
                        ~uint64_t{0});
+}
+
+TEST(ExecutionPluginTest, BatchedMfmaBroadcastReadObservationMatchesHardware) {
+  for (const auto &[arch, name] : {std::pair{rocjitsu::IsaFamily::Cdna3, "cdna3"},
+                                   std::pair{rocjitsu::IsaFamily::Cdna4, "cdna4"}}) {
+    SCOPED_TRACE(name);
+    PluginFixture fixture;
+    ASSERT_NO_FATAL_FAILURE(fixture.initialize(/*num_wf_slots=*/1, name));
+    OrderingPlugin *plugin = fixture.attach_ordering_plugin();
+    amdgpu::ComputeUnitCore *cu = fixture.cu();
+    amdgpu::Wavefront *wf = cu->dispatch_wf(0, 0, /*sgprs=*/104, /*vgprs=*/256);
+    ASSERT_NE(wf, nullptr);
+    ASSERT_EQ(wf->wf_size(), 64u);
+    const uint32_t vb = wf->vgpr_alloc().base;
+    std::unique_ptr<Decoder> decoder = Decoder::create(arch);
+    ASSERT_NE(decoder, nullptr);
+    // CBSZ=2, ABID=1 selects these A lanes on both MI300X and MI355X.
+    constexpr uint64_t a_lanes = 0x00f0'00f0'00f0'00f0;
+    for (bool integer : {false, true}) {
+      const auto words =
+          arch == rocjitsu::IsaFamily::Cdna3
+              ? cdna3::build_vop3p_mfma(
+                    integer ? cdna3::kVMfmaI324x4x416bI8Vop3pMfma
+                            : cdna3::kVMfmaF324x4x116bF32Vop3pMfma,
+                    {.vdst = 32, .cbsz = 2, .abid = 1, .src0 = 256, .src1 = 257, .src2 = 128})
+              : cdna4::build_vop3p_mfma(
+                    integer ? cdna4::kVMfmaI324x4x416bI8Vop3pMfma
+                            : cdna4::kVMfmaF324x4x116bF32Vop3pMfma,
+                    {.vdst = 32, .cbsz = 2, .abid = 1, .src0 = 256, .src1 = 257, .src2 = 128});
+      for (uint32_t lane = 0; lane < 64; ++lane) {
+        wf->debug_write_vgpr(
+            0, lane, integer ? (lane + 1) * 0x01010101u : std::bit_cast<uint32_t>(float(lane + 1)));
+        wf->debug_write_vgpr(1, lane, integer ? 0x01010101u : 0x3f80'0000u);
+      }
+      for (uint64_t exec : {~uint64_t{0}, uint64_t{1}, uint64_t{0}}) {
+        SCOPED_TRACE(std::format("integer={} exec={:#x}", integer, exec));
+        wf->set_exec(exec);
+        for (uint32_t lane = 0; lane < 64; ++lane)
+          for (uint32_t reg = 0; reg < 4; ++reg)
+            wf->debug_write_vgpr(32 + reg, lane, 0xdeadbeef);
+        std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
+        ASSERT_NE(inst, nullptr);
+        plugin->events.clear();
+        ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
+
+        const std::vector<HookEvent> reads = vgpr_read_events(*plugin);
+        ASSERT_EQ(reads.size(), 2u);
+        EXPECT_NE(reads[0].physical_reg, reads[1].physical_reg);
+        for (const HookEvent &read : reads) {
+          ASSERT_TRUE(read.physical_reg == vb || read.physical_reg == vb + 1);
+          EXPECT_EQ(read.lane_mask, read.physical_reg == vb ? a_lanes : ~uint64_t{0});
+          EXPECT_EQ(read.byte_mask, ExecutionPlugin::kFullByteMask);
+        }
+        for (uint32_t lane = 0; lane < 64; ++lane) {
+          for (uint32_t reg = 0; reg < 4; ++reg) {
+            const uint32_t value = 16 * (lane / 16) + 5 + reg;
+            EXPECT_EQ(wf->debug_read_vgpr(32 + reg, lane),
+                      integer ? 4 * value : std::bit_cast<uint32_t>(float(value)));
+          }
+        }
+      }
+    }
+  }
 }
 
 TEST(ExecutionPluginTest, MfmaReadObservationSkipsConstantAccumulator) {
@@ -3740,9 +3718,6 @@ TEST(ExecutionPluginTest, MfmaF32NativeWidthFastPathUsesRegionReads) {
 }
 
 TEST(ExecutionPluginTest, MfmaSnapshotsReadBeforeFullWaveWritesAndSkipConstantAccumulators) {
-  if constexpr (!util::has_stdx_simd) {
-    GTEST_SKIP() << "<experimental/simd> unavailable";
-  }
   ForceScalarOverride force_simd(false);
   struct Case {
     const char *name;
@@ -3825,9 +3800,6 @@ TEST(ExecutionPluginTest, MfmaSnapshotsReadBeforeFullWaveWritesAndSkipConstantAc
 // cbsz/abid or blgp broadcast part of a register. The snapshot path writes each destination
 // register once.
 TEST(ExecutionPluginTest, MfmaSnapshotObservationsMatchForcedScalar) {
-  if constexpr (!util::has_stdx_simd) {
-    GTEST_SKIP() << "<experimental/simd> unavailable";
-  }
   ForceScalarOverride restore(util::force_scalar());
   constexpr uint32_t A = 0, B = 16, C = 32, D = 64;
   using Run = std::function<void(ComputeUnitCore &, uint32_t)>;

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 
 # Define instruction-family test binaries and discover their individual GoogleTest cases.
-# Shared test utilities, standalone header checks, and cpuinfo are wired here.
+# Shared test utilities, standalone header checks, are wired here.
 
 include(GoogleTest)
 
@@ -21,10 +21,16 @@ function(rj_arith_add_test target source)
 endfunction()
 
 rj_arith_add_test(rj_arith_gfx1250_binary_test fp/gfx1250_binary_test.cpp)
+rj_arith_add_test(rj_arith_inherited_math_goldens_test math/inherited_goldens_test.cpp)
+
 rj_arith_add_test(rj_arith_separately_rounded_mad_test fp/separately_rounded_mad_test.cpp)
+rj_arith_add_test(rj_arith_valu_gfx950_test fp/valu_gfx950_test.cpp)
+
+rj_arith_add_test(rj_arith_packed_f64_gfx1251_test fp/packed_f64_gfx1251_test.cpp)
+rj_arith_add_test(rj_arith_older_cdna_conversion_policy_test conversion/older_cdna_policy_test.cpp)
+rj_arith_add_test(rj_arith_conversion_inherited_goldens_test conversion/inherited_goldens_test.cpp)
 
 rj_arith_add_test(rj_arith_packed_u64_gfx1251_test integer/packed_u64_gfx1251_test.cpp)
-rj_arith_add_test(rj_arith_packed_f64_gfx1251_test fp/packed_f64_gfx1251_test.cpp)
 rj_arith_add_test(rj_arith_sparse_matrix_i8_test mfma/sparse_matrix_i8_test.cpp)
 rj_arith_add_test(rj_arith_matrix_i8_test mfma/matrix_i8_test.cpp)
 rj_arith_add_test(rj_arith_mfma_f64_test mfma/mfma_f64_test.cpp)
@@ -198,6 +204,14 @@ foreach(
     rj_arith_add_test(${target} dot/${family}_test.cpp)
 endforeach()
 
+# Match the dispatcher's independently optional BF16 backend, not just the host tier.
+if(RJ_ARITH_ENABLE_X86_64 AND RJ_ARITH_COMPILER_X86_64_V4_BF16)
+    target_compile_definitions(
+        rj_arith_dot_dot2_test
+        PRIVATE RJ_ARITH_HAVE_X86_64_V4_BF16=1
+    )
+endif()
+
 # Graphics families retain their independent interpolation and selection references.
 foreach(family IN ITEMS cube interp mullit)
     set(target "rj_arith_graphics_${family}_test")
@@ -267,7 +281,6 @@ add_subdirectory(headers)
 
 # Standalone utilities.
 add_subdirectory(benchmark)
-add_subdirectory(cpuinfo)
 
 if(UNIX AND CMAKE_NM AND RJ_ARITH_ENABLE_X86_64)
     add_test(
@@ -306,6 +319,7 @@ foreach(
         float_native_gfx10
         float_half_gfx10
         float_ordered
+        float_gfx950
         float_gfx1150
         float_unordered
 )
@@ -367,3 +381,24 @@ foreach(
     set(target "rj_arith_scalar_${family}_test")
     rj_arith_add_test(${target} scalar/${family}_test.cpp)
 endforeach()
+
+rj_arith_add_test(rj_arith_interp_gfx10_test graphics/interp_gfx10_test.cpp)
+
+if(RJ_ARITH_ENABLE_X86_64)
+    foreach(tier IN ITEMS v3 v4)
+        set(target rj_arith_bvh_rounding_${tier}_test)
+        rj_arith_add_test(${target} graphics/bvh_rounding_test.cpp)
+        target_compile_options(${target} PRIVATE -march=x86-64-${tier})
+        target_compile_definitions(
+            ${target}
+            PRIVATE RJ_ARITH_IMPL_NAMESPACE=test_bvh_${tier}
+        )
+        if(tier STREQUAL "v4")
+            target_compile_definitions(${target} PRIVATE RJ_ARITH_BVH_AVX512=1)
+        endif()
+    endforeach()
+endif()
+
+rj_arith_add_test(rj_arith_bvh_test graphics/bvh_test.cpp)
+
+rj_arith_add_test(rj_arith_image_lod_test graphics/image_lod_test.cpp)

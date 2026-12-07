@@ -6,6 +6,7 @@
 
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna4/vglobal.h"
 #include "rocjitsu/isa/arch/amdgpu/rdna4/addr_calc.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/dot_packed16.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/gfx12_cache_flags.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_read.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/simd_glue.h"
@@ -480,9 +481,15 @@ void GlobalStoreAddtidB32Vglobal::execute_impl(amdgpu::Wavefront &wf) {
 }
 
 void GlobalInvVglobal::execute_impl(amdgpu::Wavefront &wf) {
+  if (inst_.scope == 0) {
+    return;
+  }
   wf.cu().l1_vector().invalidate_all();
+  if (inst_.scope < 2) {
+    return;
+  }
   if (auto *l2 = wf.cu().l2()) {
-    l2->flush_all(wf.process_id());
+    l2->invalidate_for_scope(inst_.scope == 3);
   }
 }
 

@@ -9,13 +9,14 @@
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_mfma.h"
 #include "rj_arith/detail/rj_arith_wmma.h"
+#include "rj_cpu/rj_cpu.h"
 namespace {
 // Validate metadata controls before reading operands; integer arithmetic is exact in every mode.
 template <int M, int K, bool Wmma, bool Gfx950 = false>
 int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32_t *const *a,
              const uint32_t *const *b, const uint32_t *const *index) {
   using namespace rocjitsu::arith;
-  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL);
+  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS);
   constexpr uint64_t allowed = Wmma ? RJ_ARITH_WMMA_SIGNED_A | RJ_ARITH_WMMA_SIGNED_B |
                                           RJ_ARITH_WMMA_CLAMP | RJ_ARITH_SWMMAC_INDEX_KEY_1
                                     : 0x7fULL;
@@ -43,14 +44,25 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
     return RJ_ARITH_SUCCESS;
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  // The 16-column K=128 tile reduces faster in two AVX2 halves.
-  if (K != 128 && cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
-    sparse_matrix_i8_x86_64_v4<M, K, Wmma>(controls, clamp, clamp_per_pass, d, a, b, index);
-    return RJ_ARITH_SUCCESS;
+  // The 32-column forms use the dedicated x86-64-v4 kernel; 16-column forms
+  // use Zen4 VNNI (single-pass) or x86-64-v3 (both single-pass and per-pass).
+  if constexpr (!Wmma && M == 32) {
+    if (cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
+      sparse_matrix_i8_x86_64_v4<M, K, Wmma>(controls, clamp, clamp_per_pass, d, a, b, index);
+      return RJ_ARITH_SUCCESS;
+    }
+  }
+#endif
+#if defined(RJ_ARITH_HAVE_AVX512VNNI)
+  if constexpr (!Wmma && M == 16) {
+    if (!clamp_per_pass && cpu_level_at_least(flags, RJ_CPU_X86_64_ZEN4)) {
+      sparse_matrix_i8_avx512vnni<M, K>(controls, clamp, d, a, b, index);
+      return RJ_ARITH_SUCCESS;
+    }
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     sparse_matrix_i8_x86_64_v3<M, K, Wmma>(controls, clamp, clamp_per_pass, d, a, b, index);
     return RJ_ARITH_SUCCESS;
   }

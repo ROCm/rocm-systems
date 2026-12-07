@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "rocjitsu/code/patch/instrumentor.h"
+#include "rocjitsu/code/relocation_function_table.h"
 #include "rocjitsu/isa/isa_family.h"
 
 #include "rocjitsu/code/amdgpu_code_object.h"
@@ -85,6 +86,7 @@ struct Instrumentor::ResolvedPoints {
   std::vector<ProbeCallable> probes;
   std::vector<std::string> errors;
   std::optional<TextEditError> edit_error;
+  std::optional<CallableCapabilityError> callable_capability_error;
   // The object's kernel descriptors and the wave size they share. A probe-call
   // site is resolved only when there is at least one kernel and one wave size.
   std::vector<KernelDescriptorInfo> kernels;
@@ -123,14 +125,6 @@ std::optional<uint64_t> kernarg_preload_firmware_entry(const KernelDescriptorInf
     return std::nullopt;
   }
   return kernel.entry_text_offset + kFirmwareSkip;
-}
-
-bool requires_cdna5_valu_follower(const Instruction &inst) {
-  // These gfx1250/1251 permutes need an immediately issuing safe VALU.
-  // https://github.com/llvm/llvm-project/commit/0c8e5777423c2e657d7e5c61b2cc812253f9b3ec
-  const std::string_view mnemonic = inst.mnemonic();
-  return mnemonic == "v_perm_pk16_b4_u4" || mnemonic == "v_perm_pk16_b6_u4" ||
-         mnemonic == "v_perm_pk16_b8_u4";
 }
 
 // Ownership requires a complete descriptor inventory. The shared scanner and
@@ -330,6 +324,30 @@ callable_state_write(const Instruction &inst, std::span<const uint8_t> text,
 
 using HelperEntryLinks = std::unordered_map<uint64_t, std::optional<uint16_t>>;
 using CalleeReturns = std::unordered_map<const BasicBlock *, std::vector<const Instruction *>>;
+
+// A call-only block is a known internal entry only when one direct instruction
+// supplies its return link and the whole straight-line body has a unique local symbol.
+const BasicBlock *sole_local_caller(const AmdGpuCodeObject &object,
+                                    const std::vector<std::unique_ptr<BasicBlock>> &blocks) {
+  const BasicBlock *caller = nullptr;
+  for (const auto &block : blocks) {
+    const Instruction *term = block->terminator();
+    if (!term || !(term->flags() & INDIRECT_CALL))
+      continue;
+    const auto &calls = block->call_edges();
+    if (caller || calls.size() != 1 || calls.front().kind != BasicBlock::CallEdgeKind::DirectCall ||
+        !calls.front().callee || !calls.front().continuation)
+      return nullptr;
+    caller = block.get();
+  }
+  if (!caller)
+    return nullptr;
+  const BasicBlock *body = caller->call_edges().front().callee;
+  if (!body->predecessors().empty() || !body->successors().empty() ||
+      !local_text_function_name(object, body->start_offset(), body->end_offset()))
+    return nullptr;
+  return caller;
+}
 
 bool preserves_helper_link(const Instruction &inst, RegisterRef link, uint32_t ordinary_bound) {
   // A numeric SGPR in the special-register tail can also be defined through a
@@ -947,13 +965,33 @@ validate_anchor(const Instruction &anchor, uint64_t anchor_offset,
       return std::nullopt;
     }
     if (pt.kind == InstrumentationKind::KernelExit &&
-        anchor.amdgpu_operation() != amdgpu::Operation::S_ENDPGM) {
-      fail("KernelExit must name s_endpgm");
+        anchor.amdgpu_operation() != amdgpu::Operation::S_ENDPGM &&
+        !(arch == rocjitsu::IsaFamily::Cdna5 && anchor.mnemonic() == "s_sendmsg" &&
+          anchor.size() == 4 && (anchor.raw_encoding()[0] & 0xffff) == 3)) {
+      fail("KernelExit must name s_endpgm or a terminal CDNA5 VGPR deallocation bundle");
       return std::nullopt;
     }
   }
 
-  const auto size = static_cast<uint32_t>(anchor.size());
+  uint32_t size = static_cast<uint32_t>(anchor.size());
+  if (pt.kind == InstrumentationKind::KernelExit &&
+      anchor.amdgpu_operation() != amdgpu::Operation::S_ENDPGM) {
+    // The allocation is needed by the callback. Replay the original release and
+    // endpgm together after it: a return branch between the pair is forbidden.
+    const util::FailureOr<uint32_t> endpgm = build_s_endpgm(arch);
+    uint32_t following = 0;
+    if (anchor_offset > text_bytes.size() || text_bytes.size() - anchor_offset < 8 ||
+        endpgm.failed()) {
+      fail("KernelExit deallocation bundle requires an adjacent canonical s_endpgm");
+      return std::nullopt;
+    }
+    std::memcpy(&following, text_bytes.data() + anchor_offset + 4, 4);
+    if (following != endpgm.value()) {
+      fail("KernelExit deallocation bundle requires an adjacent canonical s_endpgm");
+      return std::nullopt;
+    }
+    size = 8;
+  }
   ResolvedInstrumentationSite site;
   site.kind = pt.kind;
   site.anchor_offset = anchor_offset;
@@ -1874,8 +1912,10 @@ cdna3_probe_sgpr_counts(const std::vector<std::unique_ptr<BasicBlock>> &blocks,
 std::optional<Instrumentor::EntryProloguePatch> Instrumentor::plan_entry_prologue(
     const std::vector<KernelDescriptorInfo> &kernels, std::optional<uint32_t> kernel_sgpr_count,
     const std::vector<BasicBlock *> &scope, const std::vector<ProbeCallable> &probes,
-    const std::vector<ProbeClobberSummary> &summaries, uint64_t cave_offset,
-    std::string *error_out) {
+    const std::vector<ProbeClobberSummary> &summaries, uint64_t cave_offset, std::string *error_out,
+    TrampolineBuildErrorCode *error_code) {
+  if (error_code)
+    *error_code = TrampolineBuildErrorCode::InvalidPlan;
   // DBI does not support multiple kernels, so neither does the prologue. Every
   // site that can ask for the storage passes an argument, and that path already
   // requires a single kernel to bound VGPR selection; this gate reports it
@@ -1928,9 +1968,11 @@ std::optional<Instrumentor::EntryProloguePatch> Instrumentor::plan_entry_prologu
           : original_scalar_bound;
   for (const InstrumentationPoint &point : points_) {
     for (const ProbeArgValue &arg : point.probe_args) {
-      if (arg.source == ProbeArgSource::EntrySgpr) {
+      if (arg.source == ProbeArgSource::AnchorSgpr || arg.source == ProbeArgSource::EntrySgpr) {
         if (arg.register_index >= scalar_bound) {
-          report(error_out, "entry SGPR capture exceeds the original guest allocation");
+          report(error_out, arg.source == ProbeArgSource::EntrySgpr
+                                ? "entry SGPR capture exceeds the original guest allocation"
+                                : "anchor SGPR exceeds the original guest allocation");
           return std::nullopt;
         }
         reserved.expand(RegisterRef{RegClass::SGPR, arg.register_index, 1});
@@ -2035,9 +2077,12 @@ std::optional<Instrumentor::EntryProloguePatch> Instrumentor::plan_entry_prologu
           {.source_index = source_index, .sgpr = destination, .source_class = source_class});
     }
   }
-  const uint64_t branch_pc = patch.stub_offset + patch.words.size() * sizeof(uint32_t);
-  const auto simm16 = compute_sopp_branch_simm16(branch_pc, entry_offset);
+  EntryPrologueErrorCode branch_error = EntryPrologueErrorCode::InvalidPlan;
+  const std::optional<int16_t> simm16 =
+      plan_dbi_entry_branch(patch.stub_offset, patch.words.size(), entry_offset, &branch_error);
   if (!simm16) {
+    if (error_code && branch_error == EntryPrologueErrorCode::UnsupportedControlTransferRange)
+      *error_code = TrampolineBuildErrorCode::UnsupportedControlTransferRange;
     report(error_out, ("the entry-prologue stub is out of branch range of the kernel entry; the "
                        "entry prologue is required by " +
                        entry_storage_reader_list(probes))
@@ -2051,6 +2096,8 @@ std::optional<Instrumentor::EntryProloguePatch> Instrumentor::plan_entry_prologu
     return std::nullopt;
   }
   patch.words.push_back(branch.value());
+  if (error_code)
+    *error_code = TrampolineBuildErrorCode::None;
   return patch;
 }
 
@@ -2061,7 +2108,7 @@ public:
   CallableStateAnalysis(const std::vector<std::unique_ptr<BasicBlock>> &blocks,
                         std::span<const KernelDescriptorInfo> kernels,
                         std::span<const uint8_t> text, rocjitsu::IsaFamily arch,
-                        uint64_t source_text_size) {
+                        uint64_t source_text_size, const BasicBlock *local_caller) {
     const uint64_t entry_text_size = std::min<uint64_t>(text.size(), source_text_size);
     std::unordered_set<uint64_t> entries;
     // A return is bounded only if every entry into its helper supplies the
@@ -2112,6 +2159,8 @@ public:
         has_mfma_producer_ |= inst.is_mfma();
         has_cdna5_producer_ |=
             arch == rocjitsu::IsaFamily::Cdna5 && may_require_cdna5_valu_spacing(inst);
+        unknown_cdna5_producer_ |=
+            arch == rocjitsu::IsaFamily::Cdna5 && is_unsupported_cdna5_valu_producer(inst);
         has_cdna5_packed_permute_ |=
             arch == rocjitsu::IsaFamily::Cdna5 && requires_cdna5_valu_follower(inst);
       }
@@ -2155,13 +2204,14 @@ public:
          {CallableState::GprIndexing, CallableState::Vskip, CallableState::UnavailableStorage}) {
       if (has_callable_state(arch, state)) {
         analyze_state(blocks, kernels, text, arch, state, entries, reachable, entry_links,
-                      entry_text_size);
+                      entry_text_size, local_caller);
       }
     }
   }
 
   [[nodiscard]] bool has_mfma_producer() const { return has_mfma_producer_; }
   [[nodiscard]] bool has_cdna5_producer() const { return has_cdna5_producer_; }
+  [[nodiscard]] bool unknown_cdna5_producer() const { return unknown_cdna5_producer_; }
   [[nodiscard]] bool has_cdna5_packed_permute() const { return has_cdna5_packed_permute_; }
 
   [[nodiscard]] bool may_be_unsafe(const Instruction &anchor, bool after,
@@ -2186,6 +2236,7 @@ private:
   bool missing_firmware_entry_ = false;
   bool has_mfma_producer_ = false;
   bool has_cdna5_producer_ = false;
+  bool unknown_cdna5_producer_ = false;
   bool has_cdna5_packed_permute_ = false;
 
   static uint8_t state_bit(CallableState state) { return 1u << static_cast<unsigned>(state); }
@@ -2195,7 +2246,8 @@ private:
                      rocjitsu::IsaFamily arch, CallableState state,
                      const std::unordered_set<uint64_t> &entries,
                      const std::unordered_set<const BasicBlock *> &reachable,
-                     const HelperEntryLinks &entry_links, uint64_t entry_text_size) {
+                     const HelperEntryLinks &entry_links, uint64_t entry_text_size,
+                     const BasicBlock *local_caller) {
     CalleeReturns preserving_returns;
     const uint32_t sgpr_count = AmdGpuCodeObject::min_kernel_sgpr_count(arch, kernels).value_or(0);
     const uint32_t ordinary_bound = ordinary_sgpr_bound(arch, sgpr_count);
@@ -2230,6 +2282,12 @@ private:
         }
       }
     }
+    // A direct call into a uniquely owned local body inherits the caller's state.
+    // Its proven return preserves that state at the ordinary continuation.
+    const BasicBlock *local_body = local_caller && reachable.contains(local_caller) &&
+                                           preserving_calls.contains(local_caller->terminator())
+                                       ? local_caller->call_edges().front().callee
+                                       : nullptr;
     // Unknown transfers can introduce incoming MODE/storage state at every
     // ordinary observation. Bounded closed text can preserve its initial state.
     const bool storage = state == CallableState::UnavailableStorage;
@@ -2284,6 +2342,9 @@ private:
       summary.incoming = entries.contains(block->start_offset())
                              ? kSafe
                              : (block->predecessors().empty() ? kUnsafe : 0);
+      if (block == local_body) {
+        summary.incoming = summaries.at(local_caller).outgoing;
+      }
       for (const BasicBlock *predecessor : block->predecessors()) {
         if (reachable.contains(predecessor)) {
           summary.incoming |= summaries.at(predecessor).outgoing;
@@ -2294,6 +2355,9 @@ private:
         continue;
       }
       summary.outgoing = outgoing;
+      if (block == local_caller && local_body && queued.insert(local_body).second) {
+        work.push_back(local_body);
+      }
       for (const BasicBlock *successor : block->successors()) {
         if (reachable.contains(successor) && queued.insert(successor).second) {
           work.push_back(successor);
@@ -2803,7 +2867,7 @@ bool Instrumentor::prepare_mutation_analysis(
     append_words(text, bytes->trampoline_words);
   }
   const CheckedTextEdits transaction(obj_, *decoder_, source_facts_->boundaries,
-                                     source_facts_->references);
+                                     source_facts_->references, arch_);
   if (transaction.apply(edits, std::span(text).first(original_size), error).failed()) {
     return false;
   }
@@ -2837,6 +2901,13 @@ bool Instrumentor::prepare_mutation_analysis(
 
 Instrumentor::ResolvedPoints Instrumentor::resolve_points() {
   ResolvedPoints out;
+  if ((options_.cdna5_spacing != Cdna5CallableSpacing::Default &&
+       options_.cdna5_spacing != Cdna5CallableSpacing::ConservativeKnownProducers) ||
+      (options_.cdna5_spacing != Cdna5CallableSpacing::Default &&
+       arch_ != rocjitsu::IsaFamily::Cdna5)) {
+    out.errors.emplace_back("invalid CDNA5 callable spacing policy or target");
+    return out;
+  }
   const bool has_replacements = std::ranges::any_of(points_, [](const InstrumentationPoint &point) {
     return point.kind == InstrumentationKind::ReplaceWithInst;
   });
@@ -2890,7 +2961,7 @@ Instrumentor::ResolvedPoints Instrumentor::resolve_points() {
                               .probe_args = {}});
     }
     const CheckedTextEdits transaction(obj_, *decoder_, source_facts_->boundaries,
-                                       source_facts_->references);
+                                       source_facts_->references, arch_);
     if (transaction.validate_source_edits(source_edits, error).failed()) {
       out.errors.push_back(error.message);
       out.edit_error = std::move(error);
@@ -3251,6 +3322,10 @@ Instrumentor::ResolvedPoints Instrumentor::resolve_points() {
       return out;
     }
   }
+  const BasicBlock *local_caller =
+      has_probe_requests && out.kernels.size() == 1
+          ? sole_local_caller(analysis_object_ ? *analysis_object_ : obj_, blocks_)
+          : nullptr;
   if (has_probe_requests && arch_ == rocjitsu::IsaFamily::Cdna5 && out.wave_size) {
     if (out.kernels.size() == 1) {
       bool has_call = false;
@@ -3259,7 +3334,15 @@ Instrumentor::ResolvedPoints Instrumentor::resolve_points() {
           has_call |= (instruction.flags() & INDIRECT_CALL) != 0;
         }
       }
-      if (!has_call) {
+      // A validated single local return is already represented by liveness's scoped
+      // call and return edges. The callee must also preserve the bank state.
+      const bool preserves_banks =
+          local_caller &&
+          std::ranges::none_of(local_caller->call_edges().front().callee->instructions(),
+                               [&](const Instruction &inst) {
+                                 return may_change_vgpr_msb(inst, arch_, setreg_vgpr_msb_fixup);
+                               });
+      if (!has_call || preserves_banks) {
         bool bank_analysis_failed = false;
         const bool zero = std::ranges::all_of(requests, [&](const InstrumentationPoint &point) {
           if (!point.probe_obj) {
@@ -3398,6 +3481,13 @@ Instrumentor::ResolvedPoints Instrumentor::resolve_points() {
   };
 
   // All-or-nothing: per-point errors accumulate
+  size_t capability_errors = 0;
+  std::optional<CallableCapabilityError> first_capability_error;
+  const auto record_capability = [&](CallableCapabilityError code) {
+    ++capability_errors;
+    if (!first_capability_error)
+      first_capability_error = code;
+  };
   std::vector<ResolvedInstrumentationSite> sites;
   std::unordered_set<uint64_t> site_offsets;
   std::unordered_set<uint64_t> entry_offsets;
@@ -3487,6 +3577,13 @@ Instrumentor::ResolvedPoints Instrumentor::resolve_points() {
                              "per code object");
         continue;
       }
+      // Validate the callback itself before a guest capability can qualify for
+      // native fallback. An invalid callback must never be hidden by that gate.
+      const std::optional<size_t> index = resolve_probe_index(pt, perr);
+      if (!index) {
+        out.errors.push_back(std::move(perr));
+        continue;
+      }
       if (pt.kind == InstrumentationKind::KernelEntry) {
         // Only dispatch executes the entry stub. Guest backedges to the original
         // entry do not change the storage available to this callback.
@@ -3506,7 +3603,7 @@ Instrumentor::ResolvedPoints Instrumentor::resolve_points() {
         }
         if (!callable_state_analysis_) {
           callable_state_analysis_ = std::make_unique<CallableStateAnalysis>(
-              blocks_, out.kernels, analysis_text_bytes, arch_, text->size());
+              blocks_, out.kernels, analysis_text_bytes, arch_, text->size(), local_caller);
         }
         // A scalar anchor does not discharge dependencies left by earlier VALUs.
         // Until spacing is proven, exclude the entire decoded object, including
@@ -3517,8 +3614,22 @@ Instrumentor::ResolvedPoints Instrumentor::resolve_points() {
                                   "object containing MFMA or SMFMAC producers");
           continue;
         }
+        const bool cdna5_spacing =
+            options_.cdna5_spacing == Cdna5CallableSpacing::ConservativeKnownProducers;
+        if (cdna5_spacing && callable_state_analysis_->has_cdna5_packed_permute()) {
+          out.errors.emplace_back(
+              "CDNA5 callable spacing cannot preserve packed permute adjacency");
+          record_capability(CallableCapabilityError::UnsupportedSpacing);
+          continue;
+        }
+        if (cdna5_spacing && callable_state_analysis_->unknown_cdna5_producer()) {
+          out.errors.emplace_back(
+              "CDNA5 callable spacing does not admit an unknown matrix producer");
+          record_capability(CallableCapabilityError::UnsupportedProducer);
+          continue;
+        }
         if (pt.kind == InstrumentationKind::AfterInst &&
-            callable_state_analysis_->has_cdna5_producer()) {
+            callable_state_analysis_->has_cdna5_producer() && !cdna5_spacing) {
           out.errors.emplace_back("AfterInst requires proven VALU spacing in a CDNA5 code object "
                                   "containing matrix or transcendental producers");
           continue;
@@ -3551,11 +3662,6 @@ Instrumentor::ResolvedPoints Instrumentor::resolve_points() {
           continue;
         }
       }
-      auto index = resolve_probe_index(pt, perr);
-      if (!index) {
-        out.errors.push_back(std::move(perr));
-        continue;
-      }
       site->probe_index = *index;
       site->probe_args = pt.probe_args;
     }
@@ -3567,6 +3673,8 @@ Instrumentor::ResolvedPoints Instrumentor::resolve_points() {
   if (out.errors.empty()) {
     out.sites = std::move(sites);
   } else {
+    if (capability_errors == out.errors.size())
+      out.callable_capability_error = first_capability_error;
     out.probes.clear(); // all-or-nothing: no partial registry on failure.
   }
   return out;
@@ -3575,7 +3683,8 @@ Instrumentor::ResolvedPoints Instrumentor::resolve_points() {
 InstrumentedCodeObjectDebug Instrumentor::patch_entries() {
   InstrumentedCodeObjectDebug result;
   if (options_.register_growth || options_.kernarg_binding != DbiKernargBinding::None ||
-      options_.preservation != GuestStatePreservation::LiveRegisters) {
+      options_.preservation != GuestStatePreservation::LiveRegisters ||
+      options_.cdna5_spacing != Cdna5CallableSpacing::Default) {
     result.errors.emplace_back("explicit entry requests cannot be combined with legacy options");
     return result;
   }
@@ -3698,7 +3807,9 @@ InstrumentedCodeObjectDebug Instrumentor::patch_entries() {
         result.errors.emplace_back("selected entry request has no instrumentation points");
         return result;
       }
-      Instrumentor validator(obj_, arch_);
+      Instrumentor validator(
+          obj_, arch_,
+          {.register_growth = std::nullopt, .cdna5_spacing = requests[index].cdna5_spacing});
       validator.planning_descriptor_offset_ = requests[index].descriptor_file_offset;
       for (InstrumentationPoint &point : entry_points[index]) {
         validator.add_point(std::move(point));
@@ -3706,6 +3817,7 @@ InstrumentedCodeObjectDebug Instrumentor::patch_entries() {
       ValidationResult validation = validator.validate_points();
       if (!validation.errors.empty()) {
         result.errors = std::move(validation.errors);
+        result.callable_capability_error = validation.callable_capability_error;
         return result;
       }
       sites.insert(sites.end(), std::make_move_iterator(validation.sites.begin()),
@@ -3736,7 +3848,8 @@ InstrumentedCodeObjectDebug Instrumentor::patch_entries() {
     Instrumentor planner(obj_, arch_,
                          {.kernarg_binding = request.kernarg_binding,
                           .preservation = request.preservation,
-                          .register_growth = request.register_growth});
+                          .register_growth = request.register_growth,
+                          .cdna5_spacing = request.cdna5_spacing});
     planner.skip_patch_gates_ = skip_patch_gates_;
     planner.planning_descriptor_offset_ = request.descriptor_file_offset;
     planner.planning_cave_offset_ = cursor;
@@ -3748,6 +3861,8 @@ InstrumentedCodeObjectDebug Instrumentor::patch_entries() {
     if (!planned.errors.empty()) {
       result.errors = std::move(planned.errors);
       result.edit_error = std::move(planned.edit_error);
+      result.trampoline_error = planned.trampoline_error;
+      result.callable_capability_error = planned.callable_capability_error;
       return result;
     }
     cursor = plans[index].cave_end;
@@ -3755,25 +3870,30 @@ InstrumentedCodeObjectDebug Instrumentor::patch_entries() {
 
   std::vector<CheckedTextEdit> edits;
   std::vector<KernargExtensionMetadata> extensions;
+  // Every kernel's code is followed by the later kernels' caves, so the code
+  // ends where the last cave does, before the code-end padding.
   for (EntryPatchPlan &plan : plans) {
-    if (plan.prologue &&
-        !patcher.redirect_kernel_entry(plan.kernel.descriptor_file_offset,
-                                       plan.kernel.entry_text_offset, plan.prologue->stub_offset)) {
+    if (plan.prologue && !patcher.redirect_kernel_entry(
+                             plan.kernel.descriptor_file_offset, plan.kernel.entry_text_offset,
+                             plan.prologue->stub_offset, cursor, arch_)) {
       result.errors.emplace_back("failed to redirect a selected kernel entry");
       return result;
     }
     for (const AppliedSite &site : plan.applied) {
       if (site.site->kind == InstrumentationKind::KernelEntry) {
-        if (!plan.prologue) {
+        if (!plan.prologue || plan.prologue->words.empty()) {
           result.errors.emplace_back("kernel entry callback has no entry stub");
           return result;
         }
-        const uint64_t branch_pc =
-            plan.prologue->stub_offset + (plan.prologue->words.size() - 1) * sizeof(uint32_t);
+        EntryPrologueErrorCode branch_error = EntryPrologueErrorCode::InvalidPlan;
         const std::optional<int16_t> displacement =
-            compute_sopp_branch_simm16(branch_pc, site.trampoline_offset);
+            plan_dbi_entry_branch(plan.prologue->stub_offset, plan.prologue->words.size() - 1,
+                                  site.trampoline_offset, &branch_error);
         if (!displacement) {
           result.errors.emplace_back("kernel entry callback is outside its stub's branch range");
+          if (result.errors.size() == 1 &&
+              branch_error == EntryPrologueErrorCode::UnsupportedControlTransferRange)
+            result.trampoline_error = TrampolineBuildErrorCode::UnsupportedControlTransferRange;
           return result;
         }
         const util::FailureOr<uint32_t> branch = build_s_branch(*displacement, arch_);
@@ -3787,7 +3907,11 @@ InstrumentedCodeObjectDebug Instrumentor::patch_entries() {
             {.offset = site.site->anchor_offset,
              .expected = site.site->original_bytes,
              .replacement = {site.bytes.patched_anchor_bytes.begin(),
-                             site.bytes.patched_anchor_bytes.begin() + site.site->original_size}});
+                             site.bytes.patched_anchor_bytes.begin() + site.site->original_size},
+             .kind =
+                 site.site->kind == InstrumentationKind::KernelExit && site.site->original_size == 8
+                     ? CheckedTextEditKind::Cdna5TerminalExit
+                     : CheckedTextEditKind::Instruction});
       }
     }
     if (plan.prologue && plan.prologue->storage_base) {
@@ -3831,7 +3955,7 @@ InstrumentedCodeObjectDebug Instrumentor::patch_entries() {
     }
     const TextEditReferences &references =
         source_facts_ ? source_facts_->references : *local_references;
-    const CheckedTextEdits transaction(obj_, *decoder_, source_boundaries, references);
+    const CheckedTextEdits transaction(obj_, *decoder_, source_boundaries, references, arch_);
     if (transaction.apply(edits, new_text, edit_error).failed()) {
       result.errors.push_back("anchor edit transaction: " + edit_error.message);
       result.edit_error = std::move(edit_error);
@@ -3852,6 +3976,13 @@ InstrumentedCodeObjectDebug Instrumentor::patch_entries() {
     for (const AppliedSite &site : plan.applied) {
       append_words(new_text, site.bytes.trampoline_words);
     }
+  }
+  assert(new_text.size() == cursor && "the caves are assembled as they were laid out");
+  // As in patch_with_debug_summaries(): the instruction prefetcher runs ahead
+  // of the last trampoline, so the caves end with the compiler's padding.
+  if (append_code_end_padding(new_text, arch_).failed()) {
+    result.errors.emplace_back("cannot encode code-end padding");
+    return result;
   }
   if (!patcher.replace_text(new_text)) {
     result.errors.emplace_back("failed to replace whole-image instrumented text");
@@ -4028,12 +4159,14 @@ Instrumentor::ValidationResult Instrumentor::validate_points() {
     const InstrumentedCodeObjectDebug validation = patch_entries();
     entry_validation_ = nullptr;
     result.errors = validation.errors;
+    result.callable_capability_error = validation.callable_capability_error;
     return result;
   }
   ResolvedPoints resolved = resolve_points();
   ValidationResult result;
   result.errors = std::move(resolved.errors);
   result.edit_error = std::move(resolved.edit_error);
+  result.callable_capability_error = resolved.callable_capability_error;
   result.sites = std::move(resolved.sites);
   return result;
 }
@@ -4099,6 +4232,7 @@ InstrumentedCodeObjectDebug Instrumentor::patch_with_debug_summaries() {
   if (!resolved.errors.empty()) {
     result.errors = std::move(resolved.errors);
     result.edit_error = std::move(resolved.edit_error);
+    result.callable_capability_error = resolved.callable_capability_error;
     return result;
   }
 
@@ -4192,20 +4326,28 @@ InstrumentedCodeObjectDebug Instrumentor::patch_with_debug_summaries() {
                                      : KernelVgprBounds{};
   // Keep source bounds and growth reservations tied to the original allocation.
   // Per-site preservation instead follows observation reads in the effective CFG.
-  RegisterSet observed_vgprs;
+  RegisterSet observed_registers;
   const uint32_t source_vgpr_bound = std::min(vgpr_bounds.ordinary_bound, 256u);
   for (const ResolvedInstrumentationSite &site : sites) {
     if (!site.is_probe_call()) {
       continue;
     }
     for (const ProbeArgValue &arg : site.probe_args) {
+      if (arg.source == ProbeArgSource::AnchorSgpr &&
+          (!kernel_sgpr_count ||
+           arg.register_index >= ordinary_sgpr_bound(arch_, *kernel_sgpr_count) ||
+           (options_.register_growth && arg.register_index >= options_.register_growth->sgprs))) {
+        result.errors.emplace_back(
+            "guest SGPR argument exceeds the kernel's ordinary SGPR allocation");
+        return result;
+      }
       if (arg.source == ProbeArgSource::AnchorVgpr && arg.register_index >= source_vgpr_bound) {
         result.errors.emplace_back(
             "guest VGPR argument exceeds the kernel's ordinary VGPR allocation");
         return result;
       }
     }
-    observed_vgprs |= probe_argument_registers(site.probe_args);
+    observed_registers |= probe_argument_registers(site.probe_args);
   }
   // What each probe body overwrites. Keyed on the probe, not the site, so it is
   // decoded once per distinct body and indexed alongside resolved.probes.
@@ -4293,7 +4435,7 @@ InstrumentedCodeObjectDebug Instrumentor::patch_with_debug_summaries() {
     }
     // Inputs may occupy physical padding beyond the original metadata counts.
     // Keep growth's backup destinations above those observed registers too.
-    include_registers(observed_vgprs);
+    include_registers(observed_registers);
     sgpr_save_base = result.resources.sgprs + kDbiEntryStorageRegisters;
     vgpr_save_base = result.resources.vgprs;
     kernel_sgpr_count = REGISTER_SET_ALLOCATABLE_SGPRS +
@@ -4309,10 +4451,14 @@ InstrumentedCodeObjectDebug Instrumentor::patch_with_debug_summaries() {
       sites, [](const auto &site) { return site.kind == InstrumentationKind::KernelEntry; });
   if (probes_read_entry_storage(resolved.probes) || has_entry_callback) {
     std::string err;
+    TrampolineBuildErrorCode entry_error = TrampolineBuildErrorCode::InvalidPlan;
     entry_patch = plan_entry_prologue(kernels, kernel_sgpr_count, liveness_scope, resolved.probes,
-                                      probe_summaries, cave_cursor, &err);
+                                      probe_summaries, cave_cursor, &err, &entry_error);
     if (!entry_patch) {
       result.errors.push_back(std::move(err));
+      if (result.errors.size() == 1 &&
+          entry_error == TrampolineBuildErrorCode::UnsupportedControlTransferRange)
+        result.trampoline_error = entry_error;
       return result;
     }
     entry_storage_base = entry_patch->storage_base;
@@ -4342,6 +4488,7 @@ InstrumentedCodeObjectDebug Instrumentor::patch_with_debug_summaries() {
 
   std::vector<AppliedSite> applied;
   applied.reserve(sites.size());
+  size_t range_errors = 0;
   // Allocate offsets for each site. Trampoline size is highly dependent on the
   // plan (inlined assembly? spills? arguments passed?) so set up the plan first.
   // Then build the trampoline based on the plan.
@@ -4349,6 +4496,7 @@ InstrumentedCodeObjectDebug Instrumentor::patch_with_debug_summaries() {
     const uint64_t trampoline_offset = cave_cursor;
     std::string err;
     std::optional<TrampolineBytes> bytes;
+    TrampolineBuildErrorCode build_error = TrampolineBuildErrorCode::InvalidPlan;
     AppliedSite record{&site, trampoline_offset, {}};
 
     // If this site calls a probe, then we need to know what registers it will
@@ -4501,6 +4649,8 @@ InstrumentedCodeObjectDebug Instrumentor::patch_with_debug_summaries() {
       plan.kernel_vgpr_count = vgpr_bounds.ordinary_bound;
       plan.probe_args = site.probe_args;
       plan.force_full_exec = probe.force_full_exec;
+      plan.cdna5_valu_spacing =
+          options_.cdna5_spacing == Cdna5CallableSpacing::ConservativeKnownProducers;
       // Set on every site of a kernel that has a prologue, not only the ones
       // passing the pointer on: the pair has to reach them all, so the envelope
       // has to stay off it everywhere.
@@ -4608,7 +4758,7 @@ InstrumentedCodeObjectDebug Instrumentor::patch_with_debug_summaries() {
       }
 
       // Get trampoline from TrampolineBuilder
-      bytes = TrampolineBuilder::emit_probe_call(plan, &err);
+      bytes = TrampolineBuilder::emit_probe_call(plan, &err, &build_error);
       if (plan.returns_to_kernel) {
         record.return_target = plan.return_target;
       }
@@ -4632,13 +4782,15 @@ InstrumentedCodeObjectDebug Instrumentor::patch_with_debug_summaries() {
         result.errors.push_back(std::move(err));
         continue;
       }
-      bytes = TrampolineBuilder::build(plan, &err);
+      bytes = TrampolineBuilder::build(plan, &err, &build_error);
       if (plan.returns_to_kernel) {
         record.return_target = plan.return_target;
       }
     }
 
     if (!bytes) {
+      if (build_error == TrampolineBuildErrorCode::UnsupportedControlTransferRange)
+        ++range_errors;
       result.errors.push_back(std::move(err));
       continue;
     }
@@ -4651,6 +4803,9 @@ InstrumentedCodeObjectDebug Instrumentor::patch_with_debug_summaries() {
 
   // All-or-nothing: bail before mutating the patcher if any site failed.
   if (!result.errors.empty()) {
+    if (range_errors == result.errors.size()) {
+      result.trampoline_error = TrampolineBuildErrorCode::UnsupportedControlTransferRange;
+    }
     return result;
   }
 
@@ -4670,10 +4825,11 @@ InstrumentedCodeObjectDebug Instrumentor::patch_with_debug_summaries() {
 
   // Redirect at the original descriptor offset; replace_text then shifts the
   // entry field with everything else. Resource sizes are committed together
-  // with their metadata after text replacement.
-  if (entry_patch &&
-      !patcher.redirect_kernel_entry(kernels.front().descriptor_file_offset,
-                                     kernels.front().entry_text_offset, entry_patch->stub_offset)) {
+  // with their metadata after text replacement. The code ends where the cave
+  // cursor stopped, before the code-end padding.
+  if (entry_patch && !patcher.redirect_kernel_entry(kernels.front().descriptor_file_offset,
+                                                    kernels.front().entry_text_offset,
+                                                    entry_patch->stub_offset, cave_cursor, arch_)) {
     result.errors.emplace_back("failed to redirect the kernel entry to the entry-prologue stub");
     return result;
   }
@@ -4687,12 +4843,19 @@ InstrumentedCodeObjectDebug Instrumentor::patch_with_debug_summaries() {
   anchor_edits.reserve(applied.size());
   for (const AppliedSite &applied_site : applied) {
     if (applied_site.site->kind == InstrumentationKind::KernelEntry) {
-      const uint64_t branch_pc =
-          entry_patch->stub_offset + (entry_patch->words.size() - 1) * sizeof(uint32_t);
+      if (!entry_patch || entry_patch->words.empty()) {
+        result.errors.emplace_back("kernel-entry callback has no entry stub");
+        return result;
+      }
+      EntryPrologueErrorCode branch_error = EntryPrologueErrorCode::InvalidPlan;
       const std::optional<int16_t> target =
-          compute_sopp_branch_simm16(branch_pc, applied_site.trampoline_offset);
+          plan_dbi_entry_branch(entry_patch->stub_offset, entry_patch->words.size() - 1,
+                                applied_site.trampoline_offset, &branch_error);
       if (!target) {
         result.errors.emplace_back("kernel-entry callback is outside the stub's branch range");
+        if (result.errors.size() == 1 &&
+            branch_error == EntryPrologueErrorCode::UnsupportedControlTransferRange)
+          result.trampoline_error = TrampolineBuildErrorCode::UnsupportedControlTransferRange;
         return result;
       }
       auto record_error = [&](std::string_view message) { result.errors.emplace_back(message); };
@@ -4707,7 +4870,11 @@ InstrumentedCodeObjectDebug Instrumentor::patch_with_debug_summaries() {
                               .expected = applied_site.site->original_bytes,
                               .replacement = {applied_site.bytes.patched_anchor_bytes.begin(),
                                               applied_site.bytes.patched_anchor_bytes.begin() +
-                                                  applied_site.site->original_size}});
+                                                  applied_site.site->original_size},
+                              .kind = applied_site.site->kind == InstrumentationKind::KernelExit &&
+                                              applied_site.site->original_size == 8
+                                          ? CheckedTextEditKind::Cdna5TerminalExit
+                                          : CheckedTextEditKind::Instruction});
     }
   }
   // Entry-only callbacks patch the appended stub, leaving original text intact.
@@ -4746,7 +4913,7 @@ InstrumentedCodeObjectDebug Instrumentor::patch_with_debug_summaries() {
     }
     const TextEditReferences &references =
         source_facts_ ? source_facts_->references : *local_references;
-    const CheckedTextEdits transaction(obj_, *decoder_, source_boundaries, references);
+    const CheckedTextEdits transaction(obj_, *decoder_, source_boundaries, references, arch_);
     if (transaction.apply(anchor_edits, new_text, edit_error).failed()) {
       result.errors.emplace_back("anchor edit transaction: " + edit_error.message);
       result.edit_error = std::move(edit_error);
@@ -4755,19 +4922,25 @@ InstrumentedCodeObjectDebug Instrumentor::patch_with_debug_summaries() {
   }
   // Append in the laid-out order: probe bodies first (one per distinct probe),
   // then the padding and the entry stub, then the per-site trampolines.
+  auto record_append_error = [&](std::string_view message) { result.errors.emplace_back(message); };
+  const util::DiagnosticEmitter append_error(record_append_error);
   for (const ProbeCallable &probe : resolved.probes) {
     append_words(new_text, probe.body_words);
   }
   if (entry_patch) {
-    auto record_error = [&](std::string_view message) { result.errors.emplace_back(message); };
-    const util::DiagnosticEmitter error(record_error);
-    if (append_nop_padding(new_text, entry_patch->padding_bytes, arch_, &error).failed()) {
+    if (append_nop_padding(new_text, entry_patch->padding_bytes, arch_, &append_error).failed()) {
       return result;
     }
     append_words(new_text, entry_patch->words);
   }
   for (const auto &a : applied) {
     append_words(new_text, a.bytes.trampoline_words);
+  }
+  assert(new_text.size() == cave_cursor && "the cave is assembled as it was laid out");
+  // The cave follows the original code's end padding, so it ends with the same:
+  // the instruction prefetcher runs ahead of the last trampoline.
+  if (append_code_end_padding(new_text, arch_, &append_error).failed()) {
+    return result;
   }
   if (!patcher.replace_text(new_text)) {
     result.errors.emplace_back("failed to replace .text with the instrumented code");
