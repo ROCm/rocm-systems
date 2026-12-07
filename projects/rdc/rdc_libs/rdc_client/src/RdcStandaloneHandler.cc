@@ -384,6 +384,10 @@ rdc_status_t RdcStandaloneHandler::rdc_device_get_attributes(uint32_t gpu_index,
 
   strncpy_with_null(p_rdc_attr->device_name, reply.attributes().device_name().c_str(),
                     RDC_MAX_STR_LENGTH);
+  // An rdcd from before these fields sends none, which read as 0.
+  p_rdc_attr->device_id = reply.attributes().device_id();
+  p_rdc_attr->num_of_compute_units = reply.attributes().num_of_compute_units();
+  p_rdc_attr->target_graphics_version = reply.attributes().target_graphics_version();
 
   return RDC_ST_OK;
 }

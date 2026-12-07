@@ -86,6 +86,8 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 - `RDC_FI_PCIE_TX` and `RDC_FI_PCIE_RX` are read again a second after a failed read, instead of staying N/A for 30 seconds.
 
+- **`rdc_device_get_attributes()` reports the device ID, the number of compute units and the target graphics version**. These fields were always 0.
+
 - `rdc_instance_profile_get()` sets the profile's `resource_type` to the resource asked for. It left whatever the caller's structure held.
 
 - RDC's log reports a field that fails to read with its AMD SMI status, and with the RDC status converted once, as `rdc.h` now documents for `rdc_field_value.status`. Some lines printed an RDC status as an AMD SMI one, or a status converted twice.
