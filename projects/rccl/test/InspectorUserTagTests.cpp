@@ -4,9 +4,9 @@
  * See LICENSE.txt for license information
  ************************************************************************/
 
-// InspectorUserTag: the Inspector profiler plugin records the per-call tag a caller sets
-// in ncclCollConfig_t::userProfilerTag and writes it into each "coll_perf" record as the
-// decimal string "coll_user_tag" (plugins/profiler/inspector, NCCL 2.32.6, profiler v7).
+// InspectorUserTag: coll_perf records carry ncclCollConfig_t::userProfilerTag as the decimal
+// string "coll_user_tag" (plugins/profiler/inspector, NCCL 2.32.6; the in-tree plugin exports
+// ncclProfiler_v8).
 
 #include <gtest/gtest.h>
 #include <rccl/rccl.h>
@@ -14,16 +14,30 @@
 
 #include <unistd.h>
 
+#include <algorithm>
+#include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
+#include "common/GpuCountProbe.hpp"
 #include "common/ProcessIsolatedTestRunner.hpp"
 
 #ifndef RCCL_INSPECTOR_PLUGIN_SO
 #define RCCL_INSPECTOR_PLUGIN_SO ""  // no in-tree Inspector build: the tests skip
+#endif
+
+#ifndef RCCL_INSPECTOR_PLUGIN_NAME
+#define RCCL_INSPECTOR_PLUGIN_NAME ""
+#endif
+
+#ifndef RCCL_TEST_INSTALL_LIBDIR
+#define RCCL_TEST_INSTALL_LIBDIR "lib"
 #endif
 
 namespace RcclUnitTesting {
@@ -32,16 +46,86 @@ namespace {
 constexpr int kNumGpus = 2;         // a one-rank AllReduce is a local copy with no profiler events
 constexpr int kIterations = 4;
 constexpr size_t kCount = 1 << 16;  // 256 KiB of floats, above the 8 KiB tracking floor
-// Above 2^53, so a tag that went through a double would not print back the same.
-constexpr uint64_t kUserTag = 0xFEDCBA9876543210ULL;
 
-// Runs tagged AllReduces on two ranks and returns the "coll_perf" lines the Inspector
-// wrote at communicator teardown.
+// MAX_STR_LEN in src/plugin/plugin_open.cc: NCCL_PROFILER_PLUGIN is copied into a buffer of this
+// size, so a longer path is silently truncated and never loads.
+constexpr size_t kPluginPathLimit = 255;
+
+// Dump often enough that the records are on disk while the communicators are still up, so the test
+// waits for the data it needs instead of for a fixed duration.
+constexpr char kDumpIntervalUsecs[] = "5000";
+constexpr auto kDumpPollInterval = std::chrono::milliseconds(20);
+constexpr auto kDumpDeadline = std::chrono::seconds(60);
+
+// Above 2^53, so a tag that went through a double would not print back the same, and with the
+// most-significant bit clear because nccl.h.in:229-232 reserves values >= 0x8000000000000000 for
+// possible future predefined tags.
+constexpr uint64_t kUserTagBase = 0x7EDCBA9876543210ULL;
+
+// A tag of its own per iteration: a record that carried a sticky per-communicator value, or the
+// previous call's tag, then matches no expected tag or leaves one unseen.
+uint64_t userTagFor(int iteration) {
+  return kUserTagBase + (static_cast<uint64_t>(iteration) << 8);
+}
+
+std::string collUserTagField(uint64_t tag) {
+  return "\"coll_user_tag\":\"" + std::to_string(tag) + "\"";
+}
+
+// In the build tree the plugin is at the path CMake compiled in; in an install it is in the library
+// directory beside the test binary. Check both so the test runs from either layout.
+std::string inspectorPluginPath() {
+  const std::filesystem::path built(RCCL_INSPECTOR_PLUGIN_SO);
+  std::error_code ec;
+  if (!built.empty() && std::filesystem::exists(built, ec)) return built.string();
+
+  const std::filesystem::path exe = std::filesystem::read_symlink("/proc/self/exe", ec);
+  if (ec) return "";
+  const std::filesystem::path installed =
+      exe.parent_path().parent_path() / RCCL_TEST_INSTALL_LIBDIR / RCCL_INSPECTOR_PLUGIN_NAME;
+  std::error_code exists_ec;
+  if (std::filesystem::exists(installed, exists_ec)) return installed.string();
+  return "";
+}
+
+// Call in the parent before RUN_ISOLATED_TEST: a GTEST_SKIP inside the isolated child is scored as
+// a pass, so a skip decided there would report both tests as PASSED without running them.
+std::string inspectorSkipReason() {
+  if (std::getenv(ProcessIsolatedTestRunner::kReexecMarkerEnvVar) == nullptr) {
+    const int nGpus = gpuCountViaFreshImage();
+    if (nGpus != kGpuCountProbeFailed && nGpus < kNumGpus) {
+      return "requires " + std::to_string(kNumGpus) + " GPUs";
+    }
+  }
+  const std::string path = inspectorPluginPath();
+  if (path.empty()) return "Inspector plugin not built";
+  if (path.size() >= kPluginPathLimit) {
+    return "Inspector plugin path exceeds the " + std::to_string(kPluginPathLimit) +
+           " byte plugin path limit: " + path;
+  }
+  return "";
+}
+
+// Every "coll_perf" line the Inspector has written to @p dump so far.
+std::vector<std::string> readCollLines(const std::filesystem::path& dump) {
+  std::vector<std::string> lines;
+  std::error_code ec;
+  for (const auto& entry : std::filesystem::directory_iterator(dump, ec)) {
+    std::ifstream in(entry.path());
+    for (std::string line; std::getline(in, line);) {
+      if (line.find("\"coll_perf\":") != std::string::npos) lines.push_back(line);
+    }
+  }
+  return lines;
+}
+
+// Runs one tagged AllReduce per iteration on two ranks and returns the "coll_perf" lines the
+// Inspector wrote for them. The profiler thread turns kernel completions into records
+// asynchronously, so this waits for every tag to appear rather than for a fixed duration; a slow
+// node takes longer instead of losing records to teardown.
 void runTaggedAllReduces(std::vector<std::string>& collLines) {
-  const char* pluginPath = RCCL_INSPECTOR_PLUGIN_SO;
-  int nGpus = 0;
-  if (hipGetDeviceCount(&nGpus) != hipSuccess || nGpus < kNumGpus) GTEST_SKIP() << "requires 2 GPUs";
-  if (access(pluginPath, R_OK) != 0) GTEST_SKIP() << "Inspector plugin not built: " << pluginPath;
+  const std::string pluginPath = inspectorPluginPath();
+  ASSERT_FALSE(pluginPath.empty()) << "Inspector plugin not found";
 
   char tmpl[] = "/tmp/rccl_inspector_tag_XXXXXX";
   ASSERT_NE(mkdtemp(tmpl), nullptr);
@@ -50,10 +134,12 @@ void runTaggedAllReduces(std::vector<std::string>& collLines) {
   std::error_code ec;
   std::filesystem::create_symlink(pluginPath, plugin, ec);
   ASSERT_FALSE(ec) << ec.message();
+  std::filesystem::create_directories(dump, ec);
+  ASSERT_FALSE(ec) << ec.message();
   setenv("NCCL_PROFILER_PLUGIN", plugin.c_str(), 1);
   setenv("NCCL_INSPECTOR_ENABLE", "1", 1);
   setenv("NCCL_INSPECTOR_DUMP_DIR", dump.c_str(), 1);
-  setenv("NCCL_INSPECTOR_DUMP_THREAD_INTERVAL_MICROSECONDS", "-1", 1);
+  setenv("NCCL_INSPECTOR_DUMP_THREAD_INTERVAL_MICROSECONDS", kDumpIntervalUsecs, 1);
   setenv("NCCL_INSPECTOR_REQUIRE_KERNEL_TIMING", "0", 1);
 
   int devs[kNumGpus] = {0, 1};
@@ -66,31 +152,43 @@ void runTaggedAllReduces(std::vector<std::string>& collLines) {
     ASSERT_EQ(hipMalloc(&bufs[i], kCount * sizeof(float)), hipSuccess);
     ASSERT_EQ(hipStreamCreate(&streams[i]), hipSuccess);
   }
-  ncclCollConfig_t config = NCCL_COLLCONFIG_INITIALIZER;
-  config.userProfilerTag = kUserTag;
   // Grouped: RCCL's DDA, CE 2-shot and GIN SDMA AllReduce paths, which emit no
   // collective profiler events, only run ungrouped.
   for (int it = 0; it < kIterations; it++) {
+    ncclCollConfig_t config = NCCL_COLLCONFIG_INITIALIZER;
+    config.userProfilerTag = userTagFor(it);
     ASSERT_EQ(ncclGroupStart(), ncclSuccess);
-    for (int i = 0; i < kNumGpus; i++)
+    for (int i = 0; i < kNumGpus; i++) {
       ASSERT_EQ(ncclAllReduceConfig(bufs[i], bufs[i], kCount, ncclFloat, ncclSum, comms[i], streams[i], &config),
                 ncclSuccess);
+    }
     ASSERT_EQ(ncclGroupEnd(), ncclSuccess);
     for (int i = 0; i < kNumGpus; i++) ASSERT_EQ(hipStreamSynchronize(streams[i]), hipSuccess);
   }
-  // The profiler thread turns kernel completions into records asynchronously, and
-  // teardown discards any it has not reached yet.
-  usleep(500 * 1000);
+
+  // Poll while the communicators are still up: teardown discards records the profiler thread has
+  // not reached yet, so waiting for them here is what keeps a slow node from losing them.
+  const auto deadline = std::chrono::steady_clock::now() + kDumpDeadline;
+  while (std::chrono::steady_clock::now() < deadline) {
+    collLines = readCollLines(dump);
+    bool everyTagSeen = true;
+    for (int it = 0; it < kIterations && everyTagSeen; it++) {
+      const std::string field = collUserTagField(userTagFor(it));
+      everyTagSeen = std::any_of(collLines.begin(), collLines.end(), [&field](const std::string& line) {
+        return line.find(field) != std::string::npos;
+      });
+    }
+    if (everyTagSeen) break;
+    std::this_thread::sleep_for(kDumpPollInterval);
+  }
+
   for (int i = 0; i < kNumGpus; i++) {
     ASSERT_EQ(ncclCommDestroy(comms[i]), ncclSuccess);
     EXPECT_EQ(hipFree(bufs[i]), hipSuccess);
     EXPECT_EQ(hipStreamDestroy(streams[i]), hipSuccess);
   }
-  for (const auto& entry : std::filesystem::directory_iterator(dump, ec)) {
-    std::ifstream in(entry.path());
-    for (std::string line; std::getline(in, line);)
-      if (line.find("\"coll_perf\":") != std::string::npos) collLines.push_back(line);
-  }
+  // Teardown flushes whatever the last periodic dump did not cover.
+  collLines = readCollLines(dump);
   std::filesystem::remove_all(dir, ec);
 }
 
@@ -99,22 +197,42 @@ void runTaggedAllReduces(std::vector<std::string>& collLines) {
 // Isolated because the profiler plugin and its settings are latched by the first
 // communicator a process creates.
 TEST(InspectorUserTag, WritesCollRecords) {
+  if (const std::string reason = inspectorSkipReason(); !reason.empty()) GTEST_SKIP() << reason;
   RUN_ISOLATED_TEST("InspectorUserTag.WritesCollRecords", []() {
     std::vector<std::string> collLines;
     runTaggedAllReduces(collLines);
-    if (::testing::Test::IsSkipped() || ::testing::Test::HasFatalFailure()) return;
+    if (::testing::Test::HasFatalFailure()) return;
     EXPECT_FALSE(collLines.empty()) << "no coll_perf record in the Inspector output";
   });
 }
 
 TEST(InspectorUserTag, CollRecordsCarryUserTag) {
+  if (const std::string reason = inspectorSkipReason(); !reason.empty()) GTEST_SKIP() << reason;
   RUN_ISOLATED_TEST("InspectorUserTag.CollRecordsCarryUserTag", []() {
     std::vector<std::string> collLines;
     runTaggedAllReduces(collLines);
-    if (::testing::Test::IsSkipped() || ::testing::Test::HasFatalFailure()) return;
+    if (::testing::Test::HasFatalFailure()) return;
     ASSERT_FALSE(collLines.empty()) << "no coll_perf record in the Inspector output";
-    const std::string expected = "\"coll_user_tag\":\"" + std::to_string(kUserTag) + "\"";
-    for (const std::string& line : collLines) EXPECT_NE(line.find(expected), std::string::npos) << line;
+
+    // Every record carries one of the tags the test set, and every tag reaches a record: a value
+    // latched per communicator, or carried over from the previous call, fails one or the other.
+    std::set<uint64_t> seen;
+    for (const std::string& line : collLines) {
+      bool matched = false;
+      for (int it = 0; it < kIterations; it++) {
+        const uint64_t tag = userTagFor(it);
+        if (line.find(collUserTagField(tag)) == std::string::npos) continue;
+        seen.insert(tag);
+        matched = true;
+        break;
+      }
+      EXPECT_TRUE(matched) << "coll_perf record carries no tag this test set: " << line;
+    }
+    for (int it = 0; it < kIterations; it++) {
+      EXPECT_TRUE(seen.count(userTagFor(it)) != 0)
+          << "no coll_perf record carries the tag of iteration " << it << " ("
+          << collUserTagField(userTagFor(it)) << ") in " << collLines.size() << " records";
+    }
   });
 }
 
