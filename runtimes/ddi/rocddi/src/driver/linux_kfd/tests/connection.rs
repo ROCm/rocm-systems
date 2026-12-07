@@ -535,6 +535,9 @@ fn export_owns_the_returned_descriptor_on_success_and_failure() {
         }
         // EOF observes closure independently of descriptor-number reuse.
         // Concurrent forks can retain a peer copy until their child exits.
+        observer
+            .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .unwrap();
         let mut byte = [0];
         assert_eq!(observer.read(&mut byte).unwrap(), 0);
     }
