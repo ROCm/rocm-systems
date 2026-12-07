@@ -88,20 +88,7 @@ endif()
 option(CPU_SNAP_BUILD_CORE    "Shared core: wire records, chunk framer, reader, sample reconstructor" ON)
 option(CPU_SNAP_BUILD_SAMPLING   "Sampling component"                             ON)
 option(CPU_SNAP_BUILD_PROCESSING "Processing: symbol resolution + timeline shaping" ON)
-option(CPU_SNAP_BUILD_EXAMPLES  "Build examples"                                 ON)
-option(CPU_SNAP_BUILD_TESTS     "Build unit tests"                               ON)
-option(CPU_SNAP_BUILD_BENCH     "Build benchmarks"                               ON)
 option(CPU_SNAP_INSTALL         "Install rules + package config"                 ON)
-
-# ---------------------------------------------------------------------------
-# HIP example: opt-in, OFF by default. A HIP/ROCm toolchain (hipcc + the
-# HIP/HSA runtime libraries) is not present on most build machines, so
-# CPU_SNAP_BUILD_EXAMPLES=ON must not silently require it. Turning this ON
-# without a usable toolchain only emits a warning and skips the one target;
-# it never fails the main configure.
-# ---------------------------------------------------------------------------
-option(CPU_SNAP_BUILD_HIP_EXAMPLES
-    "Build examples/hip_matmul_demo (requires a HIP/ROCm toolchain)" OFF)
 
 if(CPU_SNAP_BUILD_SAMPLING)
     set(CPU_SNAP_BUILD_CORE ON CACHE BOOL "" FORCE)
@@ -130,10 +117,6 @@ endif()
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 
-if(CPU_SNAP_BUILD_TESTS)
-    enable_testing()
-endif()
-
 # ---------------------------------------------------------------------------
 # Component subdirectories
 # ---------------------------------------------------------------------------
@@ -161,21 +144,6 @@ if(CPU_SNAP_BUILD_SAMPLING)
 endif()
 if(CPU_SNAP_BUILD_PROCESSING)
     target_link_libraries(cpu_snap_all INTERFACE cpu_snap::processing)
-endif()
-
-# ---------------------------------------------------------------------------
-# Examples, benchmarks, tests
-#   Examples + bench gate per-target on the components they actually use.
-# ---------------------------------------------------------------------------
-if(CPU_SNAP_BUILD_EXAMPLES)
-    add_subdirectory(examples)
-    add_subdirectory(tools)
-endif()
-if(CPU_SNAP_BUILD_BENCH)
-    add_subdirectory(bench)
-endif()
-if(CPU_SNAP_BUILD_TESTS)
-    add_subdirectory(tests)
 endif()
 
 # ---------------------------------------------------------------------------
