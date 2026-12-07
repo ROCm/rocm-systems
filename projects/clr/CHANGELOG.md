@@ -29,8 +29,6 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
 
 ### Resolved issues
 
-* Fixed an issue where calling `hiprtcCompileProgram` more than once on the same `hiprtcProgram` failed with `HIPRTC_ERROR_COMPILATION` due to duplicate symbol linker errors. Repeated compilation of the same program is now supported as expected.
-* Fixed excessive VRAM usage by `hipGraphExec_t` objects, where each instantiated graph executable consumed approximately 2 MiB of VRAM regardless of graph size. This change significantly reduces memory overhead for workloads that create large numbers of HIP graphs.
 * Fixed `hipGetSymbolAddress`, `hipGetSymbolSize`, `hipMemcpyToSymbol`, and `hipMemcpyFromSymbol` incorrectly returning `hipErrorInvalidSymbol` for `__managed__` variables. These APIs now correctly resolve and access managed variables, including triggering deferred allocation when required, enabling full support for `__managed__` variables across HIP symbol APIs.
 * Fixed a use-after-free issue that could cause intermittent hangs, segmentation faults, or other runtime failures when `hipEventQuery` or `hipEventSynchronize` were called on events recorded to a stream that had subsequently been destroyed. The fix removes a stale stream dependency during event state validation, improving the reliability of event query and synchronization operations and aligning behavior with CUDA.
 * Fixed `hip/hip_fp8.h` (OCP `FP8`) compilation failures in host-side `C++17` code caused by narrowing conversion errors in FP8-to-half conversion paths. The updated implementation compiles in standard `C++17` translation units and preserves accurate FP8-to-half conversion results.
