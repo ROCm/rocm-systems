@@ -5,6 +5,7 @@
 // Input/output flushing, exceptional operands and instruction modifiers belong to callers.
 #pragma once
 
+#include "common/bits.h"
 #include "common/uint128.h"
 #include <stdint.h>
 
@@ -24,30 +25,10 @@ inline uint64_t fma_overflow_ieee(bool negative, unsigned rounding) {
 }
 
 // Return the index of the highest set bit. Value must be nonzero.
+// One hardware bit-scan per half: a nonzero Uint128 always has a nonzero half to scan.
 inline int fma_top_bit128(Uint128 value) {
-  uint64_t high = uint64_t(value >> 64), word = high ? high : uint64_t(value);
-  int top = high ? 64 : 0;
-  if (word >> 32) {
-    word >>= 32;
-    top += 32;
-  }
-  if (word >> 16) {
-    word >>= 16;
-    top += 16;
-  }
-  if (word >> 8) {
-    word >>= 8;
-    top += 8;
-  }
-  if (word >> 4) {
-    word >>= 4;
-    top += 4;
-  }
-  if (word >> 2) {
-    word >>= 2;
-    top += 2;
-  }
-  return top + int(word >> 1);
+  const uint64_t high = uint64_t(value >> 64), low = uint64_t(value);
+  return high ? 127 - rocjitsu::arith::countl_zero(high) : 63 - rocjitsu::arith::countl_zero(low);
 }
 
 // Shift right, retaining a sticky bit for every discarded nonzero bit.
