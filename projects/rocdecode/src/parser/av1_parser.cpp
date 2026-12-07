@@ -772,12 +772,10 @@ ParserResult Av1VideoParser::ParseObuHeader(const uint8_t *p_stream, size_t size
             return PARSER_INVALID_ARG;
         }
     } else {
-        // 6.2.1: both are inferred to be 0 when the extension header is absent.
+        // 6.2.3: both are inferred to be 0 when the extension header is absent.
         obu_header_.temporal_id = 0;
         obu_header_.spatial_id = 0;
     }
-    temporal_id_ = obu_header_.temporal_id;
-    spatial_id_ = obu_header_.spatial_id;
     return PARSER_OK;
 }
 
@@ -1156,8 +1154,8 @@ ParserResult Av1VideoParser::ParseUncompressedHeader(uint8_t *p_stream, size_t s
             for (int op_num = 0; op_num <= p_seq_header->operating_points_cnt_minus_1; op_num++) {
                 if (p_seq_header->decoder_model_present_for_this_op[op_num]) {
                     uint32_t op_pt_idc = p_seq_header->operating_point_idc[op_num];
-                    uint32_t in_temporal_layer = (op_pt_idc >> temporal_id_) & 1;
-                    uint32_t in_spatial_layer = (op_pt_idc >> (spatial_id_ + 8)) & 1;
+                    uint32_t in_temporal_layer = (op_pt_idc >> obu_header_.temporal_id) & 1;
+                    uint32_t in_spatial_layer = (op_pt_idc >> (obu_header_.spatial_id + 8)) & 1;
                     if (op_pt_idc == 0 || (in_temporal_layer && in_spatial_layer)) {
                         p_frame_header->buffer_removal_time[op_num] = Parser::ReadBits(p_stream, offset, p_seq_header->decoder_model_info.buffer_removal_time_length_minus_1 + 1);
                     }
