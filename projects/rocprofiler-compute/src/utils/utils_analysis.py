@@ -11,7 +11,7 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 
-from utils import csv_compression, schema
+from utils import csv_compression, metric_views, schema
 from utils.inject_roctx.constants import (
     KNOWN_ML_API_BACKENDS,
     OPERATOR_BACKENDS,
@@ -1955,6 +1955,7 @@ def process_rocpd_csv(
     if df.empty:
         return df, {}
 
+    capture_context = df.attrs.get("metric_capture")
     data: list[dict[str, Any]] = []
     slot_to_id: dict[tuple, int] = {}
 
@@ -1985,6 +1986,7 @@ def process_rocpd_csv(
     df = pd.DataFrame(data)
     # Reset dispatch IDs
     df["Dispatch_ID"] = range(1, len(df) + 1)
+    metric_views.annotate_wide_frame(df, capture_context)
     return df, slot_to_id
 
 
@@ -2021,7 +2023,7 @@ def split_counters_by_pass(
             columns="Counter_Name",
             values="Counter_Value",
             aggfunc="first",
-        )
+        ).reindex(columns=rows["Counter_Name"].unique())
         timestamps = rows.groupby("Merged_Row")[["Start_Timestamp", "End_Timestamp"]]
         pass_counters = timestamps.first().join(counters).reindex(merged_df.index)
         pass_tables[str(pass_key)] = ChainMap(pass_counters, dispatches)

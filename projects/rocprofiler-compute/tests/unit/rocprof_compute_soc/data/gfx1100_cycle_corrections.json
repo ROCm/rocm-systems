@@ -1,0 +1,29 @@
+{
+  "ALUStalledByLDS": {
+    "previous": {
+      "expression": "400*reduce(SQ_WAIT_INST_LDS,sum)/reduce(SQ_WAVES,sum)/reduce(GRBM_GUI_ACTIVE,max)"
+    },
+    "definition": {
+      "expression": "100*reduce(SQ_WAIT_INST_LDS,sum)/reduce(SQ_WAVES,sum)/reduce(GRBM_GUI_ACTIVE,max)"
+    },
+    "evidence": "gfx1100_cycle_inputs.json; full-cycle native controls, ROCm 10 SDK 1.5.2 private V3"
+  },
+  "VALUBusy": {
+    "previous": {
+      "expression": "100*reduce(SQ_INST_CYCLES_VALU,sum)/(SIMD_NUM/4)/reduce(GRBM_GUI_ACTIVE,max)"
+    },
+    "definition": {
+      "expression": "100*reduce(SQ_INST_CYCLES_VALU,sum)/SIMD_NUM/reduce(GRBM_GUI_ACTIVE,max)"
+    },
+    "evidence": "gfx1100_cycle_inputs.json; full-cycle native controls, ROCm 10 SDK 1.5.2 private V3"
+  },
+  "ValuPipeIssueUtil": {
+    "previous": {
+      "expression": "100*reduce(SQ_INST_CYCLES_VALU,sum)/(reduce(GRBM_GUI_ACTIVE,max)*(SIMD_NUM/4))"
+    },
+    "definition": {
+      "expression": "100*reduce(SQ_INST_CYCLES_VALU,sum)/SIMD_NUM/reduce(GRBM_GUI_ACTIVE,max)"
+    },
+    "evidence": "gfx1100_cycle_inputs.json; full-cycle native controls, ROCm 10 SDK 1.5.2 private V3"
+  }
+}

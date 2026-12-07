@@ -42,6 +42,8 @@ test_categories:
       - test_specs
       - test_mi_gpu_spec
       - test_file_io
+      - test_metric_contracts
+      - test_gfx1100_capture_exports
       - test_utils_profile_csv
       - test_csv_compression
       - test_inject_roctx_package
@@ -62,15 +64,18 @@ test_categories:
       - test_tty
       - test-rocprofiler-compute-tool
       - test_soc_base
+      - test_sdk_config
       - test-pc-sampling-collector
       - test-compression
       - test-csv
       - test-torch-trace-collector
       - test-torch-trace-collector-before-install
     therock_ci_exclude:
+      - test_sdk_config
       - test_profile_live_attach_detach
       - test_metric_validation
     rocprofiler_compute_ci_exclude:
+      - test_sdk_config
       - test_profile_live_attach_detach
     labels:
       - "quick"
@@ -132,6 +137,8 @@ test_categories:
       - test_pc_sampling_analysis
       - test_pc_sampling_analyze_cli
       - test_file_io
+      - test_metric_contracts
+      - test_gfx1100_capture_exports
       - test_utils_profile_csv
       - test_csv_compression
       - test_inject_roctx_package
@@ -156,6 +163,7 @@ test_categories:
       - test_tty
       - test-rocprofiler-compute-tool
       - test_soc_base
+      - test_sdk_config
       - test-pc-sampling-collector
       - test-compression
       - test-csv
@@ -168,9 +176,11 @@ test_categories:
       - test_profile_live_attach_detach
       - test_metric_validation
     therock_ci_exclude:
+      - test_sdk_config
       - test_profile_live_attach_detach
       - test_metric_validation
     rocprofiler_compute_ci_exclude:
+      - test_sdk_config
       - test_profile_live_attach_detach
     labels:
       - "standard"
@@ -240,6 +250,8 @@ test_categories:
       - test_pc_sampling_analysis
       - test_pc_sampling_analyze_cli
       - test_file_io
+      - test_metric_contracts
+      - test_gfx1100_capture_exports
       - test_utils_profile_csv
       - test_csv_compression
       - test_inject_roctx_package
@@ -264,6 +276,7 @@ test_categories:
       - test_tty
       - test-rocprofiler-compute-tool
       - test_soc_base
+      - test_sdk_config
       - test-pc-sampling-collector
       - test-compression
       - test-csv
@@ -276,9 +289,11 @@ test_categories:
       - test_profile_live_attach_detach
       - test_metric_validation
     therock_ci_exclude:
+      - test_sdk_config
       - test_profile_live_attach_detach
       - test_metric_validation
     rocprofiler_compute_ci_exclude:
+      - test_sdk_config
       - test_profile_live_attach_detach
     labels:
       - "comprehensive"
@@ -348,6 +363,8 @@ test_categories:
       - test_pc_sampling_analysis
       - test_pc_sampling_analyze_cli
       - test_file_io
+      - test_metric_contracts
+      - test_gfx1100_capture_exports
       - test_utils_profile_csv
       - test_csv_compression
       - test_inject_roctx_package
@@ -372,6 +389,7 @@ test_categories:
       - test_tty
       - test-rocprofiler-compute-tool
       - test_soc_base
+      - test_sdk_config
       - test-pc-sampling-collector
       - test-compression
       - test-csv
@@ -384,9 +402,11 @@ test_categories:
       - test_profile_live_attach_detach
       - test_metric_validation
     therock_ci_exclude:
+      - test_sdk_config
       - test_profile_live_attach_detach
       - test_metric_validation
     rocprofiler_compute_ci_exclude:
+      - test_sdk_config
       - test_profile_live_attach_detach
     labels:
       - "full"
