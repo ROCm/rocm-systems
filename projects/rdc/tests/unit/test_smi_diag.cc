@@ -1258,6 +1258,18 @@ TEST(SmiDiagModule, TheTestCasesGatheredStayInTheCallersArray) {
   for (auto g : out.guard) EXPECT_EQ(g, RDC_DIAG_TEST_LAST);
 }
 
+// Runs the diagnostics with a level as a client can send it: the value is copied into the
+// enum's bytes, not converted. Loading a value outside the enum is undefined, here as in such
+// a client, so UBSan's enum check is off for this call.
+__attribute__((no_sanitize("enum"))) static rdc_status_t run_with_level(
+    amd::rdc::RdcDiagnosticModule& diag, const rdc_group_info_t& gpus, uint32_t value,
+    rdc_diag_response_t* response) {
+  rdc_diag_level_t level;
+  static_assert(sizeof(level) == sizeof(value), "rdc_diag_level_t has 32 bits");
+  std::memcpy(&level, &value, sizeof(level));
+  return diag.rdc_diagnostic_run(gpus, level, nullptr, 0, response, nullptr);
+}
+
 // A level other than the three ran no test (RDC_DIAG_LVL_INVALID, or a value that does not
 // fit in a signed int) or the short run (above RDC_DIAG_LVL_LONG), and returned RDC_ST_OK.
 TEST(SmiDiagModule, ALevelOtherThanShortMediumOrLongIsABadParameter) {
@@ -1267,12 +1279,7 @@ TEST(SmiDiagModule, ALevelOtherThanShortMediumOrLongIsABadParameter) {
   auto response = std::make_unique<rdc_diag_response_t>();
   rdc_group_info_t gpus = group_of(1);
   for (uint32_t value : {0u, 4u, 99u, 0xFFFFFFFFu}) {
-    // As a client can send it: the value is copied into the enum's bytes, not converted.
-    rdc_diag_level_t level;
-    static_assert(sizeof(level) == sizeof(value), "rdc_diag_level_t has 32 bits");
-    std::memcpy(&level, &value, sizeof(level));
-    EXPECT_EQ(diag.rdc_diagnostic_run(gpus, level, nullptr, 0, response.get(), nullptr),
-              RDC_ST_BAD_PARAMETER)
+    EXPECT_EQ(run_with_level(diag, gpus, value, response.get()), RDC_ST_BAD_PARAMETER)
         << "level " << value;
   }
   EXPECT_TRUE(module->gpu_counts.empty());
