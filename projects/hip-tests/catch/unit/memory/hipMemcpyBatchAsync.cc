@@ -1990,6 +1990,408 @@ HIP_TEST_CASE(Unit_hipMemcpyBatchAsync_D2D_BroadcastsWithShaderCopy) {
 }
 #endif
 
+namespace {
+
+constexpr size_t kMergeBufBytes = 1024 * kOneKiB;
+constexpr int kMergeBufCount = 4;  // 0 and 1: sources, 2 and 3: destinations (on the peer device)
+
+// Peer access between the first accessible device pair, enabled for the scope.
+struct PeerScope {
+  std::vector<std::pair<int, int>> pairs{GetPeerAccessibleDevicePairs().front()};
+  int src_device = pairs.front().first;
+  int dst_device;
+  // `same_device` puts the destinations on the source device, so the copies are intra-device.
+  explicit PeerScope(bool same_device = false)
+      : dst_device(same_device ? pairs.front().first : pairs.front().second) {
+    EnablePeerAccess(pairs);
+    HIP_CHECK(hipSetDevice(src_device));
+  }
+  ~PeerScope() {
+    DisablePeerAccess(pairs);
+    static_cast<void>(hipSetDevice(src_device));
+  }
+};
+
+LinearAllocGuard<uint8_t> AllocOn(int device, size_t bytes) {
+  HIP_CHECK(hipSetDevice(device));
+  return LinearAllocGuard<uint8_t>(LinearAllocs::hipMalloc, bytes);
+}
+
+// One entry of a batch, as buffer indexes and offsets into the four buffers.
+struct MergeEntry {
+  int src;
+  size_t src_off;
+  int dst;
+  size_t dst_off;
+  size_t size;
+};
+
+uint8_t MergeByte(int buf, size_t i) { return static_cast<uint8_t>(i * 31 + buf * 17 + 5); }
+
+// Runs `entries` as one batch and checks every byte of the four allocations against a host model.
+// The destination ranges must be disjoint from each other and from every source range.
+void RunMergeBatch(const PeerScope& peers, const std::vector<MergeEntry>& entries,
+                   std::vector<hipMemcpyAttributes> attrs, std::vector<size_t> attrs_idxs) {
+  std::vector<LinearAllocGuard<uint8_t>> bufs;
+  std::vector<std::vector<uint8_t>> expected(kMergeBufCount, std::vector<uint8_t>(kMergeBufBytes));
+  for (int b = 0; b < kMergeBufCount; ++b) {
+    bufs.push_back(AllocOn(b < 2 ? peers.src_device : peers.dst_device, kMergeBufBytes));
+    for (size_t i = 0; i < kMergeBufBytes; ++i) {
+      expected[b][i] = MergeByte(b, i);
+    }
+    HIP_CHECK(hipMemcpy(bufs[b].ptr(), expected[b].data(), kMergeBufBytes, hipMemcpyHostToDevice));
+  }
+  HIP_CHECK(hipSetDevice(peers.src_device));
+  StreamGuard stream_guard(Streams::created);
+
+  std::vector<void*> dsts;
+  std::vector<void*> srcs;
+  std::vector<size_t> sizes;
+  for (const MergeEntry& e : entries) {
+    srcs.push_back(bufs[e.src].ptr() + e.src_off);
+    dsts.push_back(bufs[e.dst].ptr() + e.dst_off);
+    sizes.push_back(e.size);
+    for (size_t i = 0; i < e.size; ++i) {
+      expected[e.dst][e.dst_off + i] = MergeByte(e.src, e.src_off + i);
+    }
+  }
+
+  size_t fail_idx = ~size_t{0};
+  HIP_CHECK(hipMemcpyBatchAsync(dsts.data(), srcs.data(), sizes.data(), entries.size(),
+                                attrs.data(), attrs_idxs.data(), attrs.size(), &fail_idx,
+                                stream_guard.stream()));
+  HIP_CHECK(hipStreamSynchronize(stream_guard.stream()));
+
+  std::vector<uint8_t> got(kMergeBufBytes);
+  for (int b = 0; b < kMergeBufCount; ++b) {
+    HIP_CHECK(hipMemcpy(got.data(), bufs[b].ptr(), kMergeBufBytes, hipMemcpyDeviceToHost));
+    for (size_t i = 0; i < kMergeBufBytes; ++i) {
+      if (got[i] != expected[b][i]) {
+        INFO("buffer " << b << ", byte " << i);
+        REQUIRE(got[i] == expected[b][i]);
+      }
+    }
+  }
+}
+
+}  // namespace
+
+/**
+ * Test Description
+ * ------------------------
+ * - The runtime merges a batch entry into the previous copy when both ranges continue it inside the
+ * same two allocations and the attributes match. A merge only changes how many copies are issued, so
+ * the data shows whether it was right.
+ * - Verifies every byte of four allocations after batches that are adjacent or not in source and
+ * destination, cross allocations, interleave allocation pairs, change attributes mid-run, mix sizes,
+ * or are randomized, for intra-device and peer-to-peer copies, on the shader and on SDMA.
+ * Test source
+ * ------------------------
+ * - catch/unit/memory/hipMemcpyBatchAsync.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.1
+ *  - Two GPUs with peer access
+ */
+HIP_TEST_CASE(Unit_hipMemcpyBatchAsync_AdjacentEntries) {
+  const PeerScope peers(GENERATE(false, true));
+  constexpr size_t kChunk = 64;
+  constexpr size_t kChunks = 2560;
+#if HT_AMD
+  const hipMemcpyFlags flag = GENERATE(hipMemcpyFlagDefault, hipMemcpyFlagExtPreferCE);
+#else
+  const hipMemcpyFlags flag = hipMemcpyFlagDefault;
+#endif
+  const std::vector<hipMemcpyAttributes> attrs = {
+      {hipMemcpySrcAccessOrderAny, {}, {}, static_cast<unsigned int>(flag)}};
+  const std::vector<size_t> attrs_idxs = {0};
+
+  // `stride_src` and `stride_dst` are the distances between entries: kChunk makes them adjacent.
+  const auto chunked = [&](size_t stride_src, size_t stride_dst) {
+    std::vector<MergeEntry> entries;
+    for (size_t i = 0; i < kChunks; ++i) {
+      entries.push_back({0, 1 * kOneKiB + i * stride_src, 2, 3 * kOneKiB + i * stride_dst, kChunk});
+    }
+    return entries;
+  };
+
+  SECTION("Adjacent in source and destination") {
+    RunMergeBatch(peers, chunked(kChunk, kChunk), attrs, attrs_idxs);
+  }
+  SECTION("Adjacent in source, gaps in destination") {
+    RunMergeBatch(peers, chunked(kChunk, 2 * kChunk), attrs, attrs_idxs);
+  }
+  SECTION("Adjacent in destination, gaps in source") {
+    RunMergeBatch(peers, chunked(2 * kChunk, kChunk), attrs, attrs_idxs);
+  }
+  SECTION("Gaps in source and destination") {
+    RunMergeBatch(peers, chunked(2 * kChunk, 2 * kChunk), attrs, attrs_idxs);
+  }
+  SECTION("Adjacent offsets in a different source allocation") {
+    // Every seventh entry reads allocation 1 at the offset where the previous entry stopped
+    // reading allocation 0.
+    std::vector<MergeEntry> entries = chunked(kChunk, kChunk);
+    for (size_t i = 3; i < kChunks; i += 7) {
+      entries[i].src = 1;
+    }
+    RunMergeBatch(peers, entries, attrs, attrs_idxs);
+  }
+  SECTION("Adjacent offsets in a different destination allocation") {
+    std::vector<MergeEntry> entries = chunked(kChunk, kChunk);
+    for (size_t i = 2; i < kChunks; i += 5) {
+      entries[i].dst = 3;
+    }
+    RunMergeBatch(peers, entries, attrs, attrs_idxs);
+  }
+  SECTION("Source and destination in the same allocation") {
+    // Sources in the lower half of allocation 1, destinations in its upper half.
+    std::vector<MergeEntry> entries;
+    for (size_t i = 0; i < kChunks; ++i) {
+      entries.push_back({1, i * kChunk, 1, kMergeBufBytes / 2 + i * kChunk, kChunk});
+    }
+    RunMergeBatch(peers, entries, attrs, attrs_idxs);
+  }
+  SECTION("Entries of different sizes") {
+    std::vector<MergeEntry> entries;
+    size_t offset = 0;
+    const size_t cycle[] = {1, 7, 64, 3, 300, 16};
+    for (size_t i = 0; i < kChunks; ++i) {
+      const size_t size = cycle[i % std::size(cycle)];
+      entries.push_back({0, offset, 2, offset + 100, size});
+      offset += size;
+    }
+    RunMergeBatch(peers, entries, attrs, attrs_idxs);
+  }
+  SECTION("Two allocation pairs interleaved, each adjacent in itself") {
+    // Entries alternate between source 0 -> destination 2 and source 1 -> destination 3, so the
+    // neighbours of an entry are in the other pair; every second entry continues the one before it.
+    std::vector<MergeEntry> entries;
+    for (size_t i = 0; i < kChunks; ++i) {
+      const int pair = static_cast<int>(i % 2);
+      const size_t k = i / 2;
+      entries.push_back({pair, 1 * kOneKiB + k * kChunk, 2 + pair, 3 * kOneKiB + k * kChunk, kChunk});
+    }
+    RunMergeBatch(peers, entries, attrs, attrs_idxs);
+  }
+  SECTION("Interleaved pairs with a gap in one of them") {
+    std::vector<MergeEntry> entries;
+    for (size_t i = 0; i < kChunks; ++i) {
+      const int pair = static_cast<int>(i % 2);
+      const size_t k = i / 2;
+      entries.push_back({pair, 1 * kOneKiB + k * kChunk * (pair + 1), 2 + pair,
+                         3 * kOneKiB + k * kChunk, kChunk});
+    }
+    RunMergeBatch(peers, entries, attrs, attrs_idxs);
+  }
+  SECTION("Attributes change in the middle of an adjacent run") {
+    // The first half uses the first attribute and the second half the second, so the run is cut.
+    const std::vector<hipMemcpyAttributes> two_attrs = {
+        {hipMemcpySrcAccessOrderAny, {}, {}, hipMemcpyFlagDefault},
+        {hipMemcpySrcAccessOrderStream, {}, {}, static_cast<unsigned int>(flag)}};
+    RunMergeBatch(peers, chunked(kChunk, kChunk), two_attrs, {0, kChunks / 2});
+  }
+  SECTION("Attribute records differing only in a flag CopyMetadata does not carry") {
+    // PreferOverlapWithCompute is not part of the runtime's copy metadata; the two records must still
+    // not merge across their boundary, so that a consumer of the flag sees every entry's own record.
+    const std::vector<hipMemcpyAttributes> two_attrs = {
+        {hipMemcpySrcAccessOrderAny, {}, {}, static_cast<unsigned int>(flag)},
+        {hipMemcpySrcAccessOrderAny, {}, {}, static_cast<unsigned int>(flag) |
+                                                 hipMemcpyFlagPreferOverlapWithCompute}};
+    RunMergeBatch(peers, chunked(kChunk, kChunk), two_attrs, {0, kChunks / 2});
+  }
+  SECTION("Small batch, adjacent") {
+    std::vector<MergeEntry> entries = chunked(kChunk, kChunk);
+    entries.resize(8);
+    RunMergeBatch(peers, entries, attrs, attrs_idxs);
+  }
+  SECTION("Randomized runs") {
+    uint32_t state = 12345;
+    const auto next = [&state](size_t bound) {
+      state = state * 1664525u + 1013904223u;
+      return static_cast<size_t>(state >> 8) % bound;
+    };
+    // Per destination allocation, the next unwritten offset; destinations never overlap.
+    size_t cursor[2] = {0, 0};
+    std::vector<MergeEntry> entries;
+    for (size_t i = 0; i < 4000; ++i) {
+      const size_t size = 16 + next(112);
+      MergeEntry e{};
+      const bool continue_src = !entries.empty() && next(100) < 75 &&
+                                entries.back().src_off + entries.back().size + size <= kMergeBufBytes;
+      if (continue_src) {
+        e.src = entries.back().src;
+        e.src_off = entries.back().src_off + entries.back().size;
+      } else {
+        e.src = static_cast<int>(next(2));
+        e.src_off = next(kMergeBufBytes - size);
+      }
+      const bool continue_dst = !entries.empty() && next(100) < 75;
+      e.dst = continue_dst ? entries.back().dst : static_cast<int>(2 + next(2));
+      size_t& cur = cursor[e.dst - 2];
+      e.dst_off = cur + (next(2) != 0 ? 0 : 16 + next(48));
+      e.size = size;
+      cur = e.dst_off + size;
+      entries.push_back(e);
+    }
+    RunMergeBatch(peers, entries, attrs, attrs_idxs);
+  }
+}
+
+#if HT_AMD  // CUDA 13+ has no failIdx, and the swap flag is AMD-only
+namespace {
+constexpr size_t kFailEntry = 64;
+constexpr size_t kFailEntries = 2560;
+constexpr size_t kFailBytes = kFailEntries * kFailEntry;
+}  // namespace
+
+/**
+ * Test Description
+ * ------------------------
+ * - Entries are validated before any copy is enqueued, and a failure reports the entry's own index
+ * whatever merging the runtime does.
+ * - Verifies, for 2560 peer-to-peer entries adjacent in source and destination, that an invalid entry
+ * at several positions fails with its own index, nothing is copied, and the repaired batch copies
+ * everything.
+ * Test source
+ * ------------------------
+ * - catch/unit/memory/hipMemcpyBatchAsync.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.1
+ *  - Two GPUs with peer access
+ */
+HIP_TEST_CASE(Unit_hipMemcpyBatchAsync_AdjacentEntries_FailIdx) {
+  const size_t bad = GENERATE(size_t{0}, size_t{1}, kFailEntries / 2, kFailEntries - 2, kFailEntries - 1);
+  enum class Defect { kZeroSize, kNullDst, kNullSrc, kPastEnd };
+  const Defect defect = GENERATE(Defect::kZeroSize, Defect::kNullDst, Defect::kNullSrc,
+                                 Defect::kPastEnd);
+
+  const PeerScope peers;
+  auto src = AllocOn(peers.src_device, kFailBytes);
+  auto dst = AllocOn(peers.dst_device, kFailBytes);
+  HIP_CHECK(hipSetDevice(peers.src_device));
+  StreamGuard stream_guard(Streams::created);
+  hipMemcpyAttributes prefer_ce{hipMemcpySrcAccessOrderAny, {}, {}, hipMemcpyFlagExtPreferCE};
+  size_t attrs_idx = 0;
+  std::vector<uint8_t> pattern(kFailBytes);
+  for (size_t i = 0; i < kFailBytes; ++i) {
+    pattern[i] = MergeByte(0, i);
+  }
+  HIP_CHECK(hipMemcpy(src.ptr(), pattern.data(), kFailBytes, hipMemcpyHostToDevice));
+  HIP_CHECK(hipMemset(dst.ptr(), 0xEE, kFailBytes));
+
+  std::vector<void*> srcs(kFailEntries);
+  std::vector<void*> dsts(kFailEntries);
+  std::vector<size_t> sizes(kFailEntries, kFailEntry);
+  for (size_t i = 0; i < kFailEntries; ++i) {
+    srcs[i] = src.ptr() + i * kFailEntry;
+    dsts[i] = dst.ptr() + i * kFailEntry;
+  }
+  switch (defect) {
+    case Defect::kZeroSize:
+      sizes[bad] = 0;
+      break;
+    case Defect::kNullDst:
+      dsts[bad] = nullptr;
+      break;
+    case Defect::kNullSrc:
+      srcs[bad] = nullptr;
+      break;
+    case Defect::kPastEnd:
+      // Starts inside the allocation and runs past its end.
+      sizes[bad] = kFailBytes + 1;
+      break;
+  }
+
+  size_t fail_idx = ~size_t{0};
+  HIP_CHECK_ERROR(hipMemcpyBatchAsync(dsts.data(), srcs.data(), sizes.data(), kFailEntries,
+                                      &prefer_ce, &attrs_idx, 1, &fail_idx,
+                                      stream_guard.stream()),
+                  hipErrorInvalidValue);
+  consumeLastError();
+  REQUIRE(fail_idx == bad);
+
+  HIP_CHECK(hipStreamSynchronize(stream_guard.stream()));
+  std::vector<uint8_t> got(kFailBytes);
+  HIP_CHECK(hipMemcpy(got.data(), dst.ptr(), kFailBytes, hipMemcpyDeviceToHost));
+  REQUIRE(std::all_of(got.begin(), got.end(), [](uint8_t b) { return b == 0xEE; }));
+
+  // The same batch with the defect repaired copies everything.
+  srcs[bad] = src.ptr() + bad * kFailEntry;
+  dsts[bad] = dst.ptr() + bad * kFailEntry;
+  sizes[bad] = kFailEntry;
+  fail_idx = ~size_t{0};
+  HIP_CHECK(hipMemcpyBatchAsync(dsts.data(), srcs.data(), sizes.data(), kFailEntries, &prefer_ce,
+                                &attrs_idx, 1, &fail_idx, stream_guard.stream()));
+  HIP_CHECK(hipStreamSynchronize(stream_guard.stream()));
+  HIP_CHECK(hipMemcpy(got.data(), dst.ptr(), kFailBytes, hipMemcpyDeviceToHost));
+  REQUIRE(got == pattern);
+}
+
+/**
+ * Test Description
+ * ------------------------
+ * - A swap entry with misaligned addresses comes after peer-to-peer entries that merge. The failure
+ * reports the swap entry's own index and nothing is copied.
+ * Test source
+ * ------------------------
+ * - catch/unit/memory/hipMemcpyBatchAsync.cc
+ * Test requirements
+ * ------------------------
+ *  - HIP_VERSION >= 7.1
+ *  - Two GPUs with peer access
+ *  - SDMA swap support (the case is skipped otherwise)
+ */
+HIP_TEST_CASE(Unit_hipMemcpyBatchAsync_AdjacentEntries_FailIdx_Swap) {
+  const size_t bad = GENERATE(size_t{1}, kFailEntries / 2, kFailEntries - 1);
+
+  const PeerScope peers;
+  auto src = AllocOn(peers.src_device, kFailBytes + 8);
+  auto dst = AllocOn(peers.dst_device, kFailBytes + 8);
+  HIP_CHECK(hipSetDevice(peers.src_device));
+  StreamGuard stream_guard(Streams::created);
+  HIP_CHECK(hipMemset(src.ptr(), 0x11, kFailBytes + 8));
+  HIP_CHECK(hipMemset(dst.ptr(), 0xEE, kFailBytes + 8));
+
+  // Entries are 64-byte steps from an aligned base; the swap entry is moved one byte off.
+  std::vector<void*> srcs(kFailEntries);
+  std::vector<void*> dsts(kFailEntries);
+  std::vector<size_t> sizes(kFailEntries, kFailEntry);
+  for (size_t i = 0; i < kFailEntries; ++i) {
+    srcs[i] = src.ptr() + i * kFailEntry;
+    dsts[i] = dst.ptr() + i * kFailEntry;
+  }
+  srcs[bad] = src.ptr() + bad * kFailEntry + 1;
+  dsts[bad] = dst.ptr() + bad * kFailEntry + 1;
+  sizes[bad] = kFailEntry - 1;
+
+  // PreferCE everywhere except the swap entry.
+  hipMemcpyAttributes attrs[3] = {
+      {hipMemcpySrcAccessOrderAny, {}, {}, hipMemcpyFlagExtPreferCE},
+      {hipMemcpySrcAccessOrderAny, {}, {}, hipMemcpyFlagExtOpSwap},
+      {hipMemcpySrcAccessOrderAny, {}, {}, hipMemcpyFlagExtPreferCE}};
+  size_t attrs_idxs[3] = {0, bad, bad + 1};
+  const size_t num_attrs = bad + 1 < kFailEntries ? 3 : 2;
+
+  size_t fail_idx = ~size_t{0};
+  const hipError_t status =
+      hipMemcpyBatchAsync(dsts.data(), srcs.data(), sizes.data(), kFailEntries, attrs, attrs_idxs,
+                          num_attrs, &fail_idx, stream_guard.stream());
+  consumeLastError();
+  if (status == hipErrorNotSupported && fail_idx == ~size_t{0}) {
+    HIP_SKIP_TEST("Skipping because SDMA swap is not supported on this device");
+  }
+  REQUIRE(status == hipErrorInvalidValue);
+  REQUIRE(fail_idx == bad);
+
+  HIP_CHECK(hipStreamSynchronize(stream_guard.stream()));
+  std::vector<uint8_t> got(kFailBytes + 8);
+  HIP_CHECK(hipMemcpy(got.data(), dst.ptr(), kFailBytes + 8, hipMemcpyDeviceToHost));
+  REQUIRE(std::all_of(got.begin(), got.end(), [](uint8_t b) { return b == 0xEE; }));
+}
+
+#endif  // HT_AMD
+
 #if HT_AMD && !defined(_WIN32)
 
 namespace {

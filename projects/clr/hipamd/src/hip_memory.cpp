@@ -3083,6 +3083,142 @@ static bool validateBatchWaitSignal(const hipExtMemcpyWait* wait,
 }
 
 // ================================================================================================
+// Merges adjacent copies of a batch into one op, since the host cost is per copy (the engine planner for
+// SDMA copies, the dispatch descriptors for shader copies). Only copies whose path (shader or SDMA) is
+// known here merge: peer-to-peer and device-to-device ones, not imported (IPC/VMM) memory, swap or
+// indirect entries, nor batches with waits or signals. The part, the copy and the result must take the
+// same path. Shader copies merge only from kMinEntriesToMergeShader entries: in a smaller batch the
+// larger copies leave the GPU fewer work groups. ROCr sends copies with the same source and size to
+// several destinations as one broadcast packet, which merged copies lose, so its SDMA batch copy merges
+// only from kMinEntriesToMergeRocr entries; ABCE merges at any size.
+class BatchCopyMerger {
+ public:
+  BatchCopyMerger(size_t count, size_t maxSize, const hipExtMemcpyAttributes* attrs,
+                  size_t numAttrs, bool hasWaitSignal)
+      : p2pSdmaThreshold_(size_t{ROC_P2P_SDMA_SIZE} * Ki),
+        blitThreshold_(size_t{GPU_FORCE_BLIT_COPY_SIZE} * Ki),
+        shaderBatch_(count >= kMinEntriesToMergeShader),
+        sdmaBatch_(DEBUG_CLR_ENABLE_ABCE || count >= kMinEntriesToMergeRocr) {
+    // Skip the per-entry work if no copy can merge.
+    bool anySdma = sdmaBatch_ && maxSize > std::max(p2pSdmaThreshold_, blitThreshold_);
+    for (size_t a = 0; a < numAttrs && sdmaBatch_ && !anySdma; ++a) {
+      anySdma = (attrs[a].flags & hipMemcpyFlagExtPreferCE) != 0;
+    }
+    enabled_ = !hasWaitSignal && (shaderBatch_ || anySdma);
+  }
+
+  // Merges the copy into an op of `ops` (the executing device's) that it continues, and returns true;
+  // otherwise the caller appends it, as entry `entry` of attribute record `attrRecord`.
+  bool merge(std::vector<amd::BatchCopyOp>& ops, int device, size_t entry, size_t attrRecord,
+             bool isP2P, amd::Memory* src, amd::Memory* dst, size_t srcOffset, size_t dstOffset,
+             size_t size, const amd::CopyMetadata& metadata) {
+    if (!enabled_) return false;
+    const bool sdma = onSdma(isP2P, size, metadata);
+    if (!(sdma ? sdmaBatch_ : shaderBatch_) || (interleaved_ && !sdma)) return false;
+    if (imported(*src) || imported(*dst) ||
+        !(isP2P || (getMemoryType(src) == hipMemoryTypeDevice &&
+                    getMemoryType(dst) == hipMemoryTypeDevice))) {
+      return false;
+    }
+    if (!ops.empty() && extend(ops.back(), attrRecord, isP2P, sdma, src, dst, srcOffset, dstOffset,
+                               size, metadata)) {
+      return true;
+    }
+    if (!decided_) {
+      if (entry < kProbes) {
+        ++misses_;
+        return false;
+      }
+      decided_ = true;
+      interleaved_ = misses_ * 4 >= kProbes * 3;
+    } else if (interleaved_ && !reviewed_ && entry >= 3 * kProbes) {
+      reviewed_ = true;
+      interleaved_ = hits_ != 0;
+    }
+    return interleaved_ && sdma && mergeThroughTable(ops, device, attrRecord, isP2P, src, dst,
+                                                     srcOffset, dstOffset, size, metadata);
+  }
+
+ private:
+  static constexpr size_t kMinEntriesToMergeShader = 2048;
+  static constexpr size_t kMinEntriesToMergeRocr = 128;
+  static constexpr size_t kSlots = 64;
+  static constexpr size_t kProbes = 32;
+
+  struct Slot {
+    const amd::Memory* src = nullptr;
+    const amd::Memory* dst = nullptr;
+    int device = -1;
+    size_t op = 0;  //!< Index of the pair's last op in the device's vector
+  };
+
+  // Imported memory can have another physical owner than its device view, which changes the copy path.
+  static bool imported(const amd::Memory& mem) { return mem.ipcShared() || mem.vmmImported(); }
+
+  // Mirrors KernelBlitManager::useShaderCopyBufferPath for a non-imported copy between device memory:
+  // a device-to-device copy takes the shader unless SDMA is preferred, a peer-to-peer copy by size.
+  bool onSdma(bool isP2P, size_t size, const amd::CopyMetadata& metadata) const {
+    switch (metadata.copyEnginePreference_) {
+      case amd::CopyMetadata::CopyEnginePreference::SDMA:
+        return true;
+      case amd::CopyMetadata::CopyEnginePreference::BLIT:
+        return false;
+      default:
+        return isP2P && size > p2pSdmaThreshold_ && size > blitThreshold_;
+    }
+  }
+
+  // Extends `last` if the copy continues it: same memory objects, attribute record and linear copy
+  // attributes, adjacent ranges, and the part, the copy and the result all take the copy's path.
+  bool extend(amd::BatchCopyOp& last, size_t attrRecord, bool isP2P, bool sdma,
+              const amd::Memory* src, const amd::Memory* dst, size_t srcOffset, size_t dstOffset,
+              size_t size, const amd::CopyMetadata& metadata) const {
+    if (last.srcMemory != src || last.dstMemory != dst || last.attrRecord != attrRecord ||
+        last.metadata.flags_ != metadata.flags_ ||
+        metadata.copyOpType_ != amd::CopyMetadata::kCopyOpLinear ||
+        last.srcOffset + last.size != srcOffset || last.dstOffset + last.size != dstOffset ||
+        onSdma(isP2P, last.size, metadata) != sdma ||
+        onSdma(isP2P, last.size + size, metadata) != sdma) {
+      return false;
+    }
+    last.size += size;
+    return true;
+  }
+
+  // Entries of one pair need not be consecutive (token-major order interleaves the destinations). If
+  // at least 3/4 of the first kProbes entries do not continue the last op, the batch is interleaved: a
+  // direct-mapped table then keeps the last op per pair so SDMA copies can still merge, and shader
+  // copies, which gain little in this order and lose to the lookups, do not merge. The table is dropped
+  // from entry 3 * kProbes on if it has not hit.
+  bool mergeThroughTable(std::vector<amd::BatchCopyOp>& ops, int device, size_t attrRecord,
+                         bool isP2P, amd::Memory* src, amd::Memory* dst, size_t srcOffset,
+                         size_t dstOffset, size_t size, const amd::CopyMetadata& metadata) {
+    Slot& slot = slots_[((reinterpret_cast<uintptr_t>(src) >> 6) ^
+                         (reinterpret_cast<uintptr_t>(dst) >> 5)) % kSlots];
+    if (slot.src == src && slot.dst == dst && slot.device == device &&
+        extend(ops[slot.op], attrRecord, isP2P, true, src, dst, srcOffset, dstOffset, size,
+               metadata)) {
+      ++hits_;
+      return true;
+    }
+    slot = {src, dst, device, ops.size()};  // the op the caller appends next
+    return false;
+  }
+
+  const size_t p2pSdmaThreshold_;  //!< ROC_P2P_SDMA_SIZE in bytes
+  const size_t blitThreshold_;     //!< GPU_FORCE_BLIT_COPY_SIZE in bytes
+  const bool shaderBatch_;         //!< The batch is large enough to merge shader copies
+  const bool sdmaBatch_;           //!< The batch is large enough to merge SDMA copies
+  bool enabled_ = false;
+  bool decided_ = false;      //!< `interleaved_` was set, at the first call from kProbes on
+  bool reviewed_ = false;     //!< The zero-hit shutoff was checked, at the first call from 3 * kProbes on
+  bool interleaved_ = false;  //!< Entries do not continue the last op
+  size_t misses_ = 0;  //!< Entries among the first kProbes that did not continue the last op
+  size_t hits_ = 0;    //!< Entries merged through the table
+  Slot slots_[kSlots];
+};
+
+// ================================================================================================
 hipError_t ihipMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t* sizesDst,
                            hipExtMemcpyWait* waits, hipExtMemcpySignal* signals,
                            size_t count,
@@ -3158,10 +3294,12 @@ hipError_t ihipMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t* size
   }
 
   size_t sizeAttrIdx = 0;
+  size_t maxSize = 0;
   for (size_t i = 0; i < count; ++i) {
     if (sizes[i] == 0) {
       return fail(i, hipErrorInvalidValue);
     }
+    maxSize = std::max(maxSize, sizes[i]);
     // sizesDst applies to swap entries only (0 < sizesDst[i] <= sizes[i]); it must be 0 otherwise.
     if (sizesDst != nullptr) {
       const bool isSwap = getBatchCopyFlags(attrs, attrsIdxs, numAttrs, i, sizeAttrIdx) &
@@ -3308,6 +3446,7 @@ hipError_t ihipMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t* size
   const unsigned int kExtOpFlagMask =
       hipMemcpyFlagExtOpSwap | hipMemcpyFlagExtOpIndirectSrc | hipMemcpyFlagExtOpIndirectDst;
   size_t attrIdx = 0;
+  BatchCopyMerger merger(count, maxSize, attrs, numAttrs, waits != nullptr || signals != nullptr);
 
   auto classifyEntries = [&](auto waitSignalTag) -> hipError_t {
     constexpr bool withWaitSignal = decltype(waitSignalTag)::value;
@@ -3465,9 +3604,13 @@ hipError_t ihipMemcpyBatch(void** dsts, void** srcs, size_t* sizes, size_t* size
             tailMeta.copyOpType_ = amd::CopyMetadata::kCopyOpLinear;
             ops.emplace_back(srcMemories[i], dstMemories[i], srcOffsets[i] + sizeB,
                              dstOffsets[i] + sizeB, sizes[i] - sizeB, tailMeta);
-          } else {
+            ops[ops.size() - 2].attrRecord = ops.back().attrRecord = attrIdx;
+          } else if (!merger.merge(ops, device_id, i, attrIdx, type == hipCopyBufferP2P,
+                                   srcMemories[i], dstMemories[i], srcOffsets[i], dstOffsets[i],
+                                   sizes[i], metadata)) {
             ops.emplace_back(srcMemories[i], dstMemories[i], srcOffsets[i], dstOffsets[i], sizes[i],
                              metadata, sizeB);
+            ops.back().attrRecord = attrIdx;
             if constexpr (withWaitSignal) ops.back().wait = wait;
             if constexpr (withWaitSignal) ops.back().signal = signal;
           }

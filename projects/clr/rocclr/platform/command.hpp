@@ -1278,6 +1278,7 @@ struct BatchCopyOp {
   CopyMetadata metadata;   //!< Copy metadata for this operation
   BatchCopyWait wait;      //!< Optional wait before the copy
   BatchCopySignal signal;  //!< Optional signal after the copy
+  uint32_t attrRecord{0};  //!< Attribute record of the entry; only ops of one record merge
 
   bool hasWaitSignal() const { return wait.function != 0 || signal.operation != 0; }
 
