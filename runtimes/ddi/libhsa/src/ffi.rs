@@ -570,8 +570,6 @@ pub(crate) const POINTER_TYPE_HSA_VMEM: u32 = 6;
 pub(crate) const POINTER_TYPE_SVM: u32 = 7;
 /// Allocation property bit permitting executable memory.
 pub(crate) const POINTER_ALLOC_EXECUTABLE: u32 = 1 << 0;
-/// Allocation property bit requesting contiguous memory.
-pub(crate) const POINTER_ALLOC_CONTIGUOUS: u32 = 1 << 1;
 /// Allocation property bit requesting nonpaged memory.
 pub(crate) const POINTER_ALLOC_NONPAGED: u32 = 1 << 2;
 /// Allocation property bit allowing host access.

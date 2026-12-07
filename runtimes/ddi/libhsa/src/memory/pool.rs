@@ -5,6 +5,19 @@
 
 use super::*;
 
+/// KFD has no physical-contiguity guarantee for system memory. Its VRAM
+/// request is best effort, with no confirmation of the resulting layout.
+pub(super) fn checked_allocation_flags(flags: u64) -> Result<u32, Status> {
+    let flags = u32::try_from(flags).map_err(|_| INVALID_ARGUMENT)?;
+    if flags & !ALLOC_FLAGS != 0 {
+        return Err(INVALID_ARGUMENT);
+    }
+    if flags & ALLOC_CONTIGUOUS != 0 {
+        return Err(INVALID_ALLOCATION);
+    }
+    Ok(flags)
+}
+
 /// Checks whether a memory pool handle names a host CPU pool.
 pub(super) fn cpu_pool(pool: HsaMemoryPool) -> bool {
     cpu_pool_kind(pool).is_some()
@@ -255,9 +268,36 @@ pub(crate) fn gpu_pcie_dmabuf_supported(runtime: &HsaSession, index: usize) -> b
             .is_some_and(|link| link.kind == MemoryLinkType::Xgmi)
 }
 
-/// Checks whether a GPU pool provides coherent access.
-pub(crate) fn gpu_pool_coherent(pool_kind: GpuPoolKind, uncached: bool, pcie: bool) -> bool {
-    matches!(pool_kind, GpuPoolKind::Fine | GpuPoolKind::ExtendedFine) || uncached || pcie
+/// Apply the same local placement and cache policy to pool and VMM allocations.
+pub(crate) fn gpu_pool_memory_kind(
+    pool_kind: GpuPoolKind,
+    host_visible: bool,
+    flags: u32,
+) -> MemoryKind {
+    let uncached = flags & ALLOC_UNCACHED != 0;
+    MemoryKind::DeviceLocal {
+        host_visible,
+        coherent: matches!(pool_kind, GpuPoolKind::Fine | GpuPoolKind::ExtendedFine)
+            || uncached
+            || flags & ALLOC_PCIE != 0,
+        extended_coherent: pool_kind == GpuPoolKind::ExtendedFine && !uncached,
+        uncached,
+        contiguous: false,
+    }
+}
+
+/// Allocation properties independent of individual virtual mappings.
+pub(super) fn allocation_properties(pool_flags: u32, flags: u32) -> u32 {
+    let mut properties = 0;
+    if flags & ALLOC_EXECUTABLE != 0 {
+        properties |= POINTER_ALLOC_EXECUTABLE;
+    }
+    if pool_flags & POOL_FLAG_FINE != 0 && flags & ALLOC_UNCACHED == 0 {
+        properties |= POINTER_ALLOC_ATOMIC_FULL;
+    } else if flags & ALLOC_PCIE != 0 {
+        properties |= POINTER_ALLOC_ATOMIC_PARTIAL;
+    }
+    properties
 }
 
 /// Builds an agent-to-pool access and link description.
