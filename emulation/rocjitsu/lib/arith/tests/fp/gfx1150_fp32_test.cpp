@@ -1,8 +1,7 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-// gfx1150 ordinary FP32 arithmetic shares numerical kernels, with its inherited
-// pre-CLAMP Compatibility causes and DX10_CLAMP reporting gate.
+// Gfx115x VALU uses the measured gfx1100 arithmetic and exception gates.
 
 #include "common/cpu.h"
 #include "common/registers.h"
@@ -29,7 +28,8 @@ template <int Lanes, typename Call> void check_causes(Call call, bool fused, boo
   } cases[] = {
       {0x3f800000, 0x3f800000, 0, 0, 0, 0},
       {0x7f800001, 0x3f800000, 0, RJ_ARITH_EXCEPTION_INVALID, 0, 0},
-      {0x00000001, 0x7fc00000, 0, RJ_ARITH_EXCEPTION_INPUT_DENORM, 0, 0},
+      {0x00000001, 0x7fc00000, 0, 0, 0, 0}, // Quiet NaN suppresses DEN.
+      {0x00000001, 0, 0, RJ_ARITH_EXCEPTION_INPUT_DENORM, 0, 0},
       {0x00000001, 0x7fc00000, 0, 0, RJ_ARITH_FP_FLUSH_INPUT_DENORMALS, 0},
       {0x7f7fffff, 0x40000000, 0,
        fused || multiply ? RJ_ARITH_EXCEPTION_OVERFLOW | RJ_ARITH_EXCEPTION_INEXACT
@@ -65,17 +65,12 @@ template <int Lanes, typename Call> void check_causes(Call call, bool fused, boo
             uint32_t status = 0x80000000;
             const int error = call(flags, exec_mask, sample.modifiers, result.v + aliasing_offset,
                                    result.v, result.v + 1, result.v + 2, &status);
-            if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-              EXPECT_EQ(error, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
-              result.expect_preserved(input, 0, 0);
-              EXPECT_EQ(status, 0x80000000U);
-              continue;
-            }
             ASSERT_EQ(error, RJ_ARITH_SUCCESS);
-            EXPECT_EQ(status,
-                      0x80000000U | (semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY && !dx10_clamp
-                                         ? sample.causes
-                                         : 0));
+            const bool report = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS ||
+                                semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY;
+            const bool muted =
+                dx10_clamp || (sample.modifiers & (RJ_ARITH_ALU_CLAMP | RJ_ARITH_ALU_OMOD_MASK));
+            EXPECT_EQ(status, 0x80000000U | (report && !muted ? sample.causes : 0));
             result.expect_preserved(input, aliasing_offset, 1);
             for (int lane = 1; lane < Lanes - 1; ++lane) {
               EXPECT_EQ(result.v[aliasing_offset][lane], input.v[aliasing_offset][lane]);
@@ -85,10 +80,17 @@ template <int Lanes, typename Call> void check_causes(Call call, bool fused, boo
             EXPECT_EQ(call(cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY | RJ_ARITH_FP_DX10_CLAMP_OFF,
                            Mask(0), 0, nullptr, nullptr, nullptr, nullptr, nullptr),
                       RJ_ARITH_SUCCESS);
-            if (semantics != RJ_ARITH_SEMANTICS_COMPATIBILITY || dx10_clamp) {
-              EXPECT_EQ(call(flags, exec_mask, sample.modifiers, result.v + 3, input.v, input.v + 1,
-                             input.v + 2, nullptr),
-                        RJ_ARITH_SUCCESS);
+            auto null_result = input;
+            const int null_error = call(flags, exec_mask, sample.modifiers, null_result.v + 3,
+                                        input.v, input.v + 1, input.v + 2, nullptr);
+            if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+              EXPECT_EQ(null_error, RJ_ARITH_ERROR_INVALID_FLAGS);
+              null_result.expect_preserved(input, 0, 0);
+            } else {
+              ASSERT_EQ(null_error, RJ_ARITH_SUCCESS);
+              for (int lane : {0, Lanes - 1}) {
+                EXPECT_EQ(null_result.v[3][lane], result.v[aliasing_offset][lane]);
+              }
             }
           }
         }
@@ -125,10 +127,11 @@ template <int Lanes, typename Call> void check_causes(Call call, bool fused, boo
 
 } // namespace
 
-// Check the numeric API contract and inherited optional Compatibility causes.
+// Check the numeric contract, optional Compatibility and required explicit reporting.
 TEST(FpAddF32W32Gfx1150, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<32, 32>(
-      rj_arith_v_add_f32_w32_gfx1150, [](double x, double y) { return x + y; }, /*gfx12=*/false);
+      rj_arith_v_add_f32_w32_gfx1150, [](double x, double y) { return x + y; }, /*gfx12=*/false,
+      true, {.compatibility_reports_status = true, .full_status_domain = true});
   check_causes<32>(
       [](auto flags, auto exec_mask, auto modifiers, auto d, auto a, auto b,
          const uint32_t *const *, auto status) {
@@ -137,10 +140,11 @@ TEST(FpAddF32W32Gfx1150, Arithmetic) {
       /*fused=*/false, /*multiply=*/false);
 }
 
-// Check the numeric API contract and inherited optional Compatibility causes.
+// Check the numeric contract, optional Compatibility and required explicit reporting.
 TEST(FpAddF32W64Gfx1150, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<32, 64>(
-      rj_arith_v_add_f32_w64_gfx1150, [](double x, double y) { return x + y; }, /*gfx12=*/false);
+      rj_arith_v_add_f32_w64_gfx1150, [](double x, double y) { return x + y; }, /*gfx12=*/false,
+      true, {.compatibility_reports_status = true, .full_status_domain = true});
   check_causes<64>(
       [](auto flags, auto exec_mask, auto modifiers, auto d, auto a, auto b,
          const uint32_t *const *, auto status) {
@@ -149,10 +153,11 @@ TEST(FpAddF32W64Gfx1150, Arithmetic) {
       /*fused=*/false, /*multiply=*/false);
 }
 
-// Check the numeric API contract and inherited optional Compatibility causes.
+// Check the numeric contract, optional Compatibility and required explicit reporting.
 TEST(FpSubF32W32Gfx1150, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<32, 32>(
-      rj_arith_v_sub_f32_w32_gfx1150, [](double x, double y) { return x - y; }, /*gfx12=*/false);
+      rj_arith_v_sub_f32_w32_gfx1150, [](double x, double y) { return x - y; }, /*gfx12=*/false,
+      true, {.compatibility_reports_status = true, .full_status_domain = true});
   check_causes<32>(
       [](auto flags, auto exec_mask, auto modifiers, auto d, auto a, auto b,
          const uint32_t *const *, auto status) {
@@ -161,10 +166,11 @@ TEST(FpSubF32W32Gfx1150, Arithmetic) {
       /*fused=*/false, /*multiply=*/false);
 }
 
-// Check the numeric API contract and inherited optional Compatibility causes.
+// Check the numeric contract, optional Compatibility and required explicit reporting.
 TEST(FpSubF32W64Gfx1150, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<32, 64>(
-      rj_arith_v_sub_f32_w64_gfx1150, [](double x, double y) { return x - y; }, /*gfx12=*/false);
+      rj_arith_v_sub_f32_w64_gfx1150, [](double x, double y) { return x - y; }, /*gfx12=*/false,
+      true, {.compatibility_reports_status = true, .full_status_domain = true});
   check_causes<64>(
       [](auto flags, auto exec_mask, auto modifiers, auto d, auto a, auto b,
          const uint32_t *const *, auto status) {
@@ -173,10 +179,11 @@ TEST(FpSubF32W64Gfx1150, Arithmetic) {
       /*fused=*/false, /*multiply=*/false);
 }
 
-// Check the numeric API contract and inherited optional Compatibility causes.
+// Check the numeric contract, optional Compatibility and required explicit reporting.
 TEST(FpSubrevF32W32Gfx1150, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<32, 32>(
-      rj_arith_v_subrev_f32_w32_gfx1150, [](double x, double y) { return y - x; }, /*gfx12=*/false);
+      rj_arith_v_subrev_f32_w32_gfx1150, [](double x, double y) { return y - x; }, /*gfx12=*/false,
+      true, {.compatibility_reports_status = true, .full_status_domain = true});
   check_causes<32>(
       [](auto flags, auto exec_mask, auto modifiers, auto d, auto a, auto b,
          const uint32_t *const *, auto status) {
@@ -185,10 +192,11 @@ TEST(FpSubrevF32W32Gfx1150, Arithmetic) {
       /*fused=*/false, /*multiply=*/false);
 }
 
-// Check the numeric API contract and inherited optional Compatibility causes.
+// Check the numeric contract, optional Compatibility and required explicit reporting.
 TEST(FpSubrevF32W64Gfx1150, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<32, 64>(
-      rj_arith_v_subrev_f32_w64_gfx1150, [](double x, double y) { return y - x; }, /*gfx12=*/false);
+      rj_arith_v_subrev_f32_w64_gfx1150, [](double x, double y) { return y - x; }, /*gfx12=*/false,
+      true, {.compatibility_reports_status = true, .full_status_domain = true});
   check_causes<64>(
       [](auto flags, auto exec_mask, auto modifiers, auto d, auto a, auto b,
          const uint32_t *const *, auto status) {
@@ -197,10 +205,11 @@ TEST(FpSubrevF32W64Gfx1150, Arithmetic) {
       /*fused=*/false, /*multiply=*/false);
 }
 
-// Check the numeric API contract and inherited optional Compatibility causes.
+// Check the numeric contract, optional Compatibility and required explicit reporting.
 TEST(FpMulF32W32Gfx1150, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<32, 32>(
-      rj_arith_v_mul_f32_w32_gfx1150, [](double x, double y) { return x * y; }, /*gfx12=*/false);
+      rj_arith_v_mul_f32_w32_gfx1150, [](double x, double y) { return x * y; }, /*gfx12=*/false,
+      true, {.compatibility_reports_status = true, .full_status_domain = true});
   check_causes<32>(
       [](auto flags, auto exec_mask, auto modifiers, auto d, auto a, auto b,
          const uint32_t *const *, auto status) {
@@ -209,10 +218,11 @@ TEST(FpMulF32W32Gfx1150, Arithmetic) {
       /*fused=*/false, /*multiply=*/true);
 }
 
-// Check the numeric API contract and inherited optional Compatibility causes.
+// Check the numeric contract, optional Compatibility and required explicit reporting.
 TEST(FpMulF32W64Gfx1150, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<32, 64>(
-      rj_arith_v_mul_f32_w64_gfx1150, [](double x, double y) { return x * y; }, /*gfx12=*/false);
+      rj_arith_v_mul_f32_w64_gfx1150, [](double x, double y) { return x * y; }, /*gfx12=*/false,
+      true, {.compatibility_reports_status = true, .full_status_domain = true});
   check_causes<64>(
       [](auto flags, auto exec_mask, auto modifiers, auto d, auto a, auto b,
          const uint32_t *const *, auto status) {
@@ -223,12 +233,14 @@ TEST(FpMulF32W64Gfx1150, Arithmetic) {
 
 // Check fused arithmetic and its gfx1150 Compatibility reporting policy.
 TEST(FpFmaF32W32Gfx1150, Arithmetic) {
-  rocjitsu::arith::test::check_fma<32, 32>(rj_arith_v_fma_f32_w32_gfx1150, /*gfx12=*/false);
+  rocjitsu::arith::test::check_fma<32, 32>(rj_arith_v_fma_f32_w32_gfx1150, /*gfx12=*/false, true,
+                                           true);
   check_causes<32>(rj_arith_v_fma_f32_w32_gfx1150, /*fused=*/true, /*multiply=*/false);
 }
 
 // Check fused arithmetic and its gfx1150 Compatibility reporting policy.
 TEST(FpFmaF32W64Gfx1150, Arithmetic) {
-  rocjitsu::arith::test::check_fma<32, 64>(rj_arith_v_fma_f32_w64_gfx1150, /*gfx12=*/false);
+  rocjitsu::arith::test::check_fma<32, 64>(rj_arith_v_fma_f32_w64_gfx1150, /*gfx12=*/false, true,
+                                           true);
   check_causes<64>(rj_arith_v_fma_f32_w64_gfx1150, /*fused=*/true, /*multiply=*/false);
 }

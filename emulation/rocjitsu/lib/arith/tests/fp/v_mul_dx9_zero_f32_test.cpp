@@ -8,6 +8,7 @@
 #include "common/semantics.h"
 #include "fp/elementwise.h"
 #include "fp/reference.h"
+#include "rj_arith/detail/rj_arith_dual.h"
 #include "rj_arith/detail/rj_arith_fp.h"
 
 #include <algorithm>
@@ -104,14 +105,15 @@ template <int Lanes, typename Call> void check_instruction(Call call) {
 
             int result = call(flags, exec_mask, instruction_flags, r.v + aliasing_offset, r.v,
                               r.v + 2, &fp_status);
-            if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-              EXPECT_EQ(result, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
-              r.expect_preserved(input, 0, 0);
-              EXPECT_EQ(fp_status, 0x80000000U);
-              continue;
-            }
             ASSERT_EQ(result, RJ_ARITH_SUCCESS);
-            EXPECT_EQ(fp_status, 0x80000000U);
+            const bool reporting =
+                semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS ||
+                semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY;
+            if (reporting && exec_mask) {
+              EXPECT_EQ(fp_status & 0x80000000U, 0x80000000U);
+            } else {
+              EXPECT_EQ(fp_status, 0x80000000U);
+            }
             compute_expected(input, exec_mask, instruction_flags, aliasing_offset,
                              expected_registers);
 
@@ -276,4 +278,51 @@ TEST(RdnaDx9Multiply, ZeroProductRetainsSelectedOperandCauses) {
       EXPECT_EQ(status, state);
     }
   }
+}
+
+namespace {
+template <int Lanes, typename Call>
+void check_dx9_storage(Call operation, bool pre_gfx12, bool legacy_gfx1150 = false) {
+  using Mask = std::conditional_t<Lanes == 32, uint32_t, uint64_t>;
+  constexpr Mask last = Mask{1} << (Lanes - 1);
+  for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+    for (uint64_t semantics : rocjitsu::arith::test::semantics_modes()) {
+      const bool accepts_dx10 =
+          pre_gfx12 && !(legacy_gfx1150 && semantics <= RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT);
+      const uint64_t flags = cpu | semantics | (accepts_dx10 ? RJ_ARITH_FP_DX10_CLAMP_OFF : 0);
+      SCOPED_TRACE(::testing::Message()
+                   << Lanes << '/' << cpu << '/' << semantics << '/' << pre_gfx12);
+      uint32_t x[Lanes]{}, y[Lanes]{}, output[Lanes]{};
+      x[Lanes - 1] = 0;
+      y[Lanes - 1] = 0x7f800123;
+      const uint32_t *a = x, *b = y;
+      uint32_t *d = output;
+      output[0] = 0xfeed1234;
+      output[Lanes - 1] = 0xdeadbeef;
+      ASSERT_EQ(operation(flags, Mask{0}, 0, nullptr, nullptr, nullptr, nullptr), RJ_ARITH_SUCCESS);
+      const int null_error = operation(flags, last, 0, &d, &a, &b, nullptr);
+      const bool required = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+      EXPECT_EQ(null_error, required ? RJ_ARITH_ERROR_INVALID_FLAGS : RJ_ARITH_SUCCESS);
+      EXPECT_EQ(output[Lanes - 1], required ? 0xdeadbeefu : 0u);
+      uint32_t sticky = 0x42;
+      for (int repeat = 0; repeat < 2; ++repeat) {
+        ASSERT_EQ(operation(flags, last, 0, &d, &a, &b, &sticky), RJ_ARITH_SUCCESS);
+        EXPECT_EQ(sticky,
+                  required || semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY ? 0x43u : 0x42u);
+        EXPECT_EQ(output[Lanes - 1], 0u);
+        EXPECT_EQ(output[0], 0xfeed1234u);
+      }
+    }
+  }
+}
+} // namespace
+
+TEST(RdnaDx9Multiply, HistoricPublicEntriesPreserveZeroOverrideAndReportRawSignalingNan) {
+  check_dx9_storage<32>(rj_arith_v_mul_dx9_zero_f32_w32, true);
+  check_dx9_storage<64>(rj_arith_v_mul_dx9_zero_f32_w64, true);
+  check_dx9_storage<32>(rj_arith_v_mul_dx9_zero_f32_w32_gfx12, false);
+  check_dx9_storage<64>(rj_arith_v_mul_dx9_zero_f32_w64_gfx12, false);
+  check_dx9_storage<32>(rj_arith_v_dual_mul_dx9_zero_f32_w32, true);
+  check_dx9_storage<32>(rj_arith_v_dual_mul_dx9_zero_f32_w32_gfx1150, true, true);
+  check_dx9_storage<32>(rj_arith_v_dual_mul_dx9_zero_f32_w32_gfx12, false);
 }

@@ -38,6 +38,7 @@ def gen_vopd_execution(
             'v_dual_fmaak_f32',
             'v_dual_fmamk_f32',
             'v_dual_mul_f32',
+            'v_dual_mul_dx9_zero_f32',
             'v_dual_add_f32',
             'v_dual_sub_f32',
             'v_dual_subrev_f32',

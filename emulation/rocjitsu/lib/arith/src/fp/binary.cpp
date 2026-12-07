@@ -12,6 +12,7 @@
 #include "fp/compatibility_binary_status.h"
 #include "fp/minmax_impl.h"
 #include "fp/mul_exceptions.h"
+#include "fp/rdna_dx9.h"
 #include "register/dpp.h"
 #include "rj_arith/detail/rj_arith_fp.h"
 #include "rj_arith/internal/compatibility.h"
@@ -719,16 +720,16 @@ int rj_arith_v_maximum_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t inst
 // require it.
 int rj_arith_v_mul_dx9_zero_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                     uint32_t *const *d, const uint32_t *const *a,
-                                    const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
+                                    const uint32_t *const *b, uint32_t *trapsts) {
+  using namespace rocjitsu::arith;
+  if (instruction_flags & RJ_ARITH_ALU_SDWA) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
   }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+  if ((flags & RJ_ARITH_SEMANTICS_MASK) <= RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT) {
+    return binary<Binary::MulDx9Zero, true>(flags, exec_mask, instruction_flags, d, a, b, nullptr);
   }
-  return binary<rocjitsu::arith::Binary::MulDx9Zero, true>(flags, exec_mask, instruction_flags, d,
-                                                           a, b);
+  return dx9_mul<FpArch::PreGfx12, binary<Binary::MulDx9Zero, true>>(
+      flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
 
 // Multiply the operands with DX9 zero-product rules for selected lanes.
@@ -737,15 +738,13 @@ int rj_arith_v_mul_dx9_zero_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t
 int rj_arith_v_mul_dx9_zero_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                           uint64_t instruction_flags, uint32_t *const *d,
                                           const uint32_t *const *a, const uint32_t *const *b,
-                                          [[maybe_unused]] uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
+                                          uint32_t *excp_flag_user) {
+  using namespace rocjitsu::arith;
+  if ((flags & RJ_ARITH_SEMANTICS_MASK) <= RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT) {
+    return binary<Binary::MulDx9Zero, false>(flags, exec_mask, instruction_flags, d, a, b, nullptr);
   }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
-  return binary<rocjitsu::arith::Binary::MulDx9Zero>(flags, exec_mask, instruction_flags, d, a, b);
+  return dx9_mul<FpArch::Gfx12, binary<Binary::MulDx9Zero, false>>(
+      flags, exec_mask, instruction_flags, d, a, b, excp_flag_user);
 }
 
 // Select the minimum for selected lanes.
@@ -975,16 +974,17 @@ int rj_arith_v_maximum_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t inst
 // require it.
 int rj_arith_v_mul_dx9_zero_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                     uint32_t *const *d, const uint32_t *const *a,
-                                    const uint32_t *const *b, [[maybe_unused]] uint32_t *trapsts) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
+                                    const uint32_t *const *b, uint32_t *trapsts) {
+  using namespace rocjitsu::arith;
+  if (instruction_flags & RJ_ARITH_ALU_SDWA) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
   }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+  if ((flags & RJ_ARITH_SEMANTICS_MASK) <= RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT) {
+    return binary_wave64<Binary::MulDx9Zero, true>(flags, exec_mask, instruction_flags, d, a, b,
+                                                   nullptr);
   }
-  return binary_wave64<rocjitsu::arith::Binary::MulDx9Zero, true>(flags, exec_mask,
-                                                                  instruction_flags, d, a, b);
+  return dx9_mul<FpArch::PreGfx12, binary_wave64<Binary::MulDx9Zero, true>>(
+      flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
 
 // Multiply the operands with DX9 zero-product rules for selected lanes.
@@ -993,16 +993,14 @@ int rj_arith_v_mul_dx9_zero_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t
 int rj_arith_v_mul_dx9_zero_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                           uint64_t instruction_flags, uint32_t *const *d,
                                           const uint32_t *const *a, const uint32_t *const *b,
-                                          [[maybe_unused]] uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
+                                          uint32_t *excp_flag_user) {
+  using namespace rocjitsu::arith;
+  if ((flags & RJ_ARITH_SEMANTICS_MASK) <= RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT) {
+    return binary_wave64<Binary::MulDx9Zero, false>(flags, exec_mask, instruction_flags, d, a, b,
+                                                    nullptr);
   }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
-  return binary_wave64<rocjitsu::arith::Binary::MulDx9Zero>(flags, exec_mask, instruction_flags, d,
-                                                            a, b);
+  return dx9_mul<FpArch::Gfx12, binary_wave64<Binary::MulDx9Zero, false>>(
+      flags, exec_mask, instruction_flags, d, a, b, excp_flag_user);
 }
 
 // Select the minimum for selected lanes.

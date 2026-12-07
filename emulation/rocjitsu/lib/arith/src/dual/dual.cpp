@@ -210,10 +210,6 @@ int rj_arith_v_dual_mul_dx9_zero_f32_w32(uint64_t flags, uint32_t exec_mask,
                                          uint64_t instruction_flags, uint32_t *const *d,
                                          const uint32_t *const *a, const uint32_t *const *b,
                                          uint32_t *trapsts) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags) {
     int error = rj_arith_v_mul_dx9_zero_f32_w32(flags, 0, 0, d, a, b, trapsts);
     return error ? error : RJ_ARITH_ERROR_INVALID_FLAGS;
@@ -228,10 +224,6 @@ int rj_arith_v_dual_mul_dx9_zero_f32_w32_gfx12(uint64_t flags, uint32_t exec_mas
                                                uint64_t instruction_flags, uint32_t *const *d,
                                                const uint32_t *const *a, const uint32_t *const *b,
                                                uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
   if (instruction_flags) {
     int error = rj_arith_v_mul_dx9_zero_f32_w32_gfx12(flags, 0, 0, d, a, b, excp_flag_user);
     return error ? error : RJ_ARITH_ERROR_INVALID_FLAGS;

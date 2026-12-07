@@ -65,7 +65,7 @@ int rj_arith_v_dual_fmamk_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                        trapsts);
 }
 
-// Retain native legacy MUL's post-round flushing and absence of Compatibility status.
+// Keep the inherited Loose/BestEffort pipeline; exact requests use the gfx1100 VALU proxy.
 int rj_arith_v_dual_mul_dx9_zero_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                                  uint64_t instruction_flags, uint32_t *const *d,
                                                  const uint32_t *const *a, const uint32_t *const *b,
@@ -75,8 +75,9 @@ int rj_arith_v_dual_mul_dx9_zero_f32_w32_gfx1150(uint64_t flags, uint32_t exec_m
   }
   const uint64_t semantics = flags & RJ_ARITH_SEMANTICS_MASK;
   if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
-      semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+      semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS ||
+      semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY) {
+    return rj_arith_v_dual_mul_dx9_zero_f32_w32(flags, exec_mask, 0, d, a, b, trapsts);
   }
   // Loose multiplication already flushes rounded results in the ordinary SIMD path.
   if (semantics == RJ_ARITH_SEMANTICS_LOOSE || !(flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS)) {

@@ -112,7 +112,7 @@ void Vopd::execute_impl(amdgpu::Wavefront &wf) {
         }
         case kVopdMulDx9ZeroF32: {
           uint64_t flags = wf.cu().arithmetic_flags();
-          flags = amdgpu::arith::float32_flags(wf, flags, true) & ~RJ_ARITH_FP_DX10_CLAMP_OFF;
+          flags = amdgpu::arith::float32_flags(wf, flags, true);
           amdgpu::arith::VectorInput32 a(registers, wf, *slot.src0, wf.exec());
           amdgpu::arith::VectorInput32 b(registers, wf, *slot.src1, wf.exec());
           return rj_arith_v_dual_mul_dx9_zero_f32_w32(flags, exec_mask, 0, &result, &a.data,

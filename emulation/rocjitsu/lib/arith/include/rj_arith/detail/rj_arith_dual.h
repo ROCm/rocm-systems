@@ -263,13 +263,9 @@ int rj_arith_v_dual_cndmask_b32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *const *d,
                                             const uint32_t *const *a, const uint32_t *const *b,
                                             uint32_t condition);
-// gfx1150 uses the gfx1100 VALU proxy for ADD/SUB/SUBREV/MUL and FMA slots,
-// including explicit and Compatibility status under FP_DX10_CLAMP_OFF.
-// DX9 multiplication leaves status unused.
-// DX9 retains native post-round output flushing; bit_exact_strict and
-// bit_exact_strict_with_fp_status are unqualified. Its legacy two-NaN payload priority remains
-// backend-dependent. FMAC reads old D. Literal FMA arguments contain raw FP32 bits. Pair-wide
-// source staging and Wave32 register-bank constraints remain the caller's preconditions.
+// gfx115x VOPD uses the gfx1100 VALU profile for exact numerics and FP status,
+// including DX9 multiply. Active explicit reporting requires valid status storage.
+// Loose and BestEffort retain their original DX9 rounding and flushing policies.
 int rj_arith_v_dual_add_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *const *d,
                                         const uint32_t *const *a, const uint32_t *const *b,

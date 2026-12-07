@@ -1078,7 +1078,8 @@ int rj_arith_v_mul_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t in
 // DX9 multiply without _gfx12 uses RDNA3's conditional OMOD rule; _gfx12 applies OMOD
 // regardless of guest IEEE/output-denormal mode. Both accept guest input/output
 // flushing. Loose execution retains SIMD. All modes assume the default host FP
-// environment. FP status reporting remains unsupported.
+// environment. Exact reporting accumulates causes on writing lanes. Compatibility with
+// null storage is numeric-only; active explicit reporting requires storage.
 int rj_arith_v_mul_dx9_zero_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                     uint32_t *const *d, const uint32_t *const *a,
                                     const uint32_t *const *b, uint32_t *trapsts);
@@ -3373,11 +3374,9 @@ int rj_arith_v_mul_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t in
                                  uint32_t *const *d, const uint32_t *const *a,
                                  const uint32_t *const *b, uint32_t *trapsts);
 
-// gfx1150 ordinary FP32 arithmetic: one VGPR per operand; inactive lanes are preserved.
-// Compatibility with FP_DX10_CLAMP_OFF accumulates inherited causes before CLAMP
-// and after effective OMOD. trapsts must then be valid; otherwise it is unused.
-// Numeric semantics reuse existing models. Explicit FP-status semantics are unsupported.
-// Sources may alias D. FMAC and literal forms retain their existing numeric-only APIs.
+// gfx115x FP32 VALU uses the gfx1100 proxy for exact results, status and DPP routing.
+// Active explicit status requires storage. Compatibility reports with storage and is
+// numeric-only with a null pointer. Inactive lanes are preserved; D may alias sources.
 int rj_arith_v_add_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    const uint32_t *const *b, uint32_t *trapsts);

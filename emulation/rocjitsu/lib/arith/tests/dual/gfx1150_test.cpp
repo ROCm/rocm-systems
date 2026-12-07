@@ -76,23 +76,23 @@ TEST(DualGfx1150, Fmamk) {
       0x40000000U, 0x40400000U, 0x40800000U, 0x41300000U);
 }
 
-// Legacy native multiplication flushes after rounding, so a rounded minimum normal survives.
-TEST(DualGfx1150, Dx9PostRoundFlushing) {
+// The gfx1100 slot flushes a tiny unrounded product before publishing a normal boundary result.
+TEST(DualGfx1150, Dx9ExactUsesGfx1100ValuBoundary) {
   struct Case {
     uint32_t a, b, expected[4];
   };
   const Case cases[] = {
-      {0x00800000, 0x3f7fffff, {0x00800000, 0x00800000, 0, 0}},
-      {0x80800000, 0x3f7fffff, {0x80800000, 0x80000000, 0x80800000, 0x80000000}},
+      {0x00800000, 0x3f7fffff, {0, 0, 0, 0}},
+      {0x80800000, 0x3f7fffff, {0x80000000, 0x80000000, 0x80000000, 0x80000000}},
       {0x80000000, 0x7f800123, {0, 0, 0, 0}},
-      {0x7f800123, 0x3f800000, {0x7fc00123, 0x7fc00123, 0x7fc00123, 0x7fc00123}},
+      {0x7f800123, 0x3f800000, {0x7f800123, 0x7f800123, 0x7f800123, 0x7f800123}},
   };
   for (uint64_t semantics :
        {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
     uint32_t status = 0x100;
     EXPECT_EQ(rj_arith_v_dual_mul_dx9_zero_f32_w32_gfx1150(semantics, 0, 0, nullptr, nullptr,
                                                            nullptr, &status),
-              RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+              RJ_ARITH_SUCCESS);
     EXPECT_EQ(status, 0x100U);
   }
   for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
