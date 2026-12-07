@@ -105,8 +105,8 @@ void check(Call call) {
         uint64_t mode = ByteScale ? uint64_t(scenario % 4) << 16 : 0;
         auto actual = input;
         int error = call(flags, exec_mask, mode, actual.v + destination, actual.v, actual.v + 6);
-        bool exact = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||
-                     semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL;
+        bool exact = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+                     semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
         bool rejected = ByteScale && exact;
         ASSERT_EQ(error, rejected ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS : RJ_ARITH_SUCCESS);
         auto expected = input;

@@ -1,6 +1,7 @@
 """RDC API calls against the fake amd-smi: a group of all GPUs when a GPU cannot be
-added, the amd-smi version without a build string, and rdctst next to another
-process named rdcd.
+added, the partition count of the GPUs that rdc_device_get_all() lists, the
+amd-smi version without a build string, and rdctst next to another process named
+rdcd.
 
 Runs like test_fake_gpu.py (same environment variables and helpers).
 """
@@ -87,6 +88,90 @@ def test_all_gpu_group_is_not_created_without_a_gpu(tools, tmp_path, gpu):
     result = json.loads(r.stdout.strip().splitlines()[-1])
     assert result["status"] != 0, f"rdc_group_gpu_create() returned RDC_ST_OK without GPU {gpu}"
     assert result["after"] == result["before"], "the group was left behind"
+
+
+RDC_ST_NOT_FOUND = 6
+
+# dynolog's partition discovery through embedded RDC (RdcWrapper::listPartitionIds_() in
+# dynolog/src/gpumon/amd/RdcWrapper.cpp): the partition instances gN.0 to gN.(count - 1) of
+# each listed GPU N whose rdc_get_num_partition() count is above 1, each added to a group.
+# Prints [status, count] for each listed GPU, the statuses of the adds, and [status, count]
+# for the first partition instance of physical GPUs 0 to (listed GPUs - 1).
+_DYNOLOG_PARTITIONS = r"""
+import ctypes, json, sys
+class EntityInfo(ctypes.Structure):
+    _fields_ = [("device_index", ctypes.c_uint32), ("instance_index", ctypes.c_uint32),
+                ("entity_role", ctypes.c_int), ("device_type", ctypes.c_int)]
+RDC_DEVICE_ROLE_PARTITION_INSTANCE, RDC_DEVICE_TYPE_GPU, RDC_GROUP_EMPTY = 1, 0, 1
+lib = ctypes.CDLL(sys.argv[1])
+lib.rdc_get_entity_index_from_info.argtypes = [EntityInfo]
+lib.rdc_get_entity_index_from_info.restype = ctypes.c_uint32
+lib.rdc_get_num_partition.argtypes = [ctypes.c_void_p, ctypes.c_uint32,
+                                      ctypes.POINTER(ctypes.c_uint16)]
+lib.rdc_group_gpu_add.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32]
+def call(name, *args):
+    st = getattr(lib, name)(*args)
+    if st != 0:
+        sys.exit(f"{name} returned {st}")
+def count(index):
+    n = ctypes.c_uint16(0)
+    st = lib.rdc_get_num_partition(handle, index, ctypes.byref(n))
+    return [st, n.value]
+def instance(device, partition):
+    info = EntityInfo(device, partition, RDC_DEVICE_ROLE_PARTITION_INSTANCE, RDC_DEVICE_TYPE_GPU)
+    return lib.rdc_get_entity_index_from_info(info)
+handle, group = ctypes.c_void_p(), ctypes.c_uint32()
+call("rdc_init", ctypes.c_uint64(0))
+call("rdc_start_embedded", 0, ctypes.byref(handle))
+gpus, n = (ctypes.c_uint32 * 128)(), ctypes.c_uint32(0)  # RDC_MAX_NUM_DEVICES
+call("rdc_device_get_all", handle, gpus, ctypes.byref(n))
+listed = list(gpus[: n.value])
+counts = [count(g) for g in listed]
+partitions = [instance(g, p) for g, (st, c) in zip(listed, counts) if st == 0 and c > 1
+              for p in range(c)]
+call("rdc_group_gpu_create", handle, RDC_GROUP_EMPTY, b"partitions", ctypes.byref(group))
+adds = [lib.rdc_group_gpu_add(handle, group, e) for e in partitions]
+physical = [count(instance(s, 0)) for s in range(len(listed))]
+call("rdc_stop_embedded", handle)
+call("rdc_shutdown")
+print(json.dumps({"listed": listed, "counts": counts, "adds": adds, "physical": physical}))
+"""
+
+
+@pytest.mark.parametrize("parts", [1, 2, 8], ids=["spx", "dpx", "cpx"])
+def test_listed_partition_counts_one(tools, tmp_path, parts):
+    bootstrap = _first_file(os.path.join(PREFIX, "lib", "librdc_bootstrap.so"))
+    if bootstrap is None:
+        _missing("librdc_bootstrap.so")
+    gpus = 2
+    env = dict(
+        os.environ,
+        LD_PRELOAD=tools[2],
+        RDC_FAKE_GPUS=str(gpus),
+        RDC_FAKE_PARTITIONS=str(parts),
+        RDC_DISABLE_ROCP="yes",
+    )
+    try:
+        r = subprocess.run(
+            [sys.executable, "-c", _DYNOLOG_PARTITIONS, bootstrap],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60 * FACTOR,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("partition child hung (killed)")
+    assert r.returncode == 0, f"partition child exited {r.returncode}\n{r.stdout}{r.stderr[-3000:]}"
+    result = json.loads(r.stdout.strip().splitlines()[-1])
+    listed = gpus * parts
+    assert result["listed"] == list(range(listed)), result
+    # Each listed GPU is one partition, so dynolog adds no partition instances.
+    assert result["counts"] == [[0, 1]] * listed, result
+    assert result["adds"] == [], result
+    # Physical GPUs 0 and 1 keep their partition count; there is no physical GPU 2 or
+    # later.
+    missing = [RDC_ST_NOT_FOUND, 0]
+    assert result["physical"] == [[0, parts]] * gpus + [missing] * (listed - gpus), result
 
 
 def test_amdsmi_version_without_a_build_string(tools, tmp_path):

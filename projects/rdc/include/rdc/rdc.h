@@ -1323,15 +1323,18 @@ rdc_status_t rdc_device_get_component_version(rdc_handle_t p_rdc_handle, rdc_com
  *  @param[in] type The type of the group. RDC_GROUP_DEFAULT includes all the
  *  GPUs on the node, and RDC_GROUP_EMPTY creates an empty group.
  *
- *  @param[in] group_name The group name specified as NULL terminated C String
+ *  @param[in] group_name The group name specified as NULL terminated C String.
+ *  A name must be valid UTF-8 (RFC 3629) and hold no control character: no C0
+ *  control (0x00-0x1F), DEL (0x7F) or C1 control (U+0080-U+009F).
  *
  *  @param[inout] p_rdc_group_id Caller provided pointer to rdc_gpu_group_t.
  *  Upon successful call, the value will contain the group id for following
  *  group API calls.
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
- *  @retval ::RDC_ST_BAD_PARAMETER is returned if group_name is NULL or has
- *  no NUL in its first RDC_MAX_STR_LENGTH bytes, or if p_rdc_group_id is NULL.
+ *  @retval ::RDC_ST_BAD_PARAMETER is returned if group_name is NULL, has no NUL
+ *  in its first RDC_MAX_STR_LENGTH bytes or is not such a name, or if
+ *  p_rdc_group_id is NULL.
  *  @retval For RDC_GROUP_DEFAULT, the first error from listing the GPUs or adding one
  *  of them to the group. No group is created then.
  */
@@ -1425,12 +1428,14 @@ rdc_status_t rdc_group_gpu_destroy(rdc_handle_t p_rdc_handle, rdc_gpu_group_t p_
  *  field group.
  *
  *  @param[in] field_group_name Unique name for this group of fields.
+ *  A name must be valid UTF-8 (RFC 3629) and hold no control character: no C0
+ *  control (0x00-0x1F), DEL (0x7F) or C1 control (U+0080-U+009F).
  *
  *  @param[out] rdc_field_group_id Handle to the newly-created field group
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
  *  @retval ::RDC_ST_BAD_PARAMETER is returned if field_group_name has no NUL
- *  in its first RDC_MAX_STR_LENGTH bytes.
+ *  in its first RDC_MAX_STR_LENGTH bytes or is not such a name.
  */
 rdc_status_t rdc_group_field_create(rdc_handle_t p_rdc_handle, uint32_t num_field_ids,
                                     rdc_field_t* field_ids, const char* field_group_name,
@@ -1792,6 +1797,8 @@ rdc_status_t rdc_policy_get(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
  *  @param[in] condition_type The condition type to delete
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
+ *  @retval ::RDC_ST_BAD_PARAMETER is returned when condition_type is not one of the values
+ *  rdc_policy_condition_type_t defines.
  */
 
 rdc_status_t rdc_policy_delete(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
@@ -2184,13 +2191,23 @@ rdc_status_t rdc_instance_profile_get(rdc_handle_t p_rdc_handle, uint32_t entity
 /**
  * @brief Get the number of partitions for the specified GPU index.
  *
+ * @details In a partition mode such as DPX or CPX, rdc_device_get_all() lists
+ * each partition of a GPU as a GPU of its own, and the count of such a GPU index
+ * is 1. A partitioned GPU that is listed once counts its partitions. For a
+ * partition instance index (::RDC_DEVICE_ROLE_PARTITION_INSTANCE), whose
+ * device_index numbers the physical GPUs (sockets) rather than the listed ones,
+ * the count is the number of partitions of that physical GPU.
+ * ::RDC_FI_GPU_PARTITION_COUNT reports the partition count of the physical GPU
+ * of any GPU index.
+ *
  * @param[in] p_rdc_handle The RDC handler.
- * @param[in] index The GPU index to query.
+ * @param[in] index The GPU index or partition instance index to query.
  * @param[out] num_partition Pointer to a variable to receive the number of partitions.
  *
  * @retval ::RDC_ST_OK on success.
  * @retval ::RDC_ST_NOT_FOUND for a GPU that AMD SMI cannot identify, unless
- * it can identify another partition of the same GPU (see rdc_device_get_all()).
+ * it can identify another partition of the same GPU (see rdc_device_get_all()),
+ * and for a partition instance index of a physical GPU that does not exist.
  * @retval ::RDC_ST_CLIENT_ERROR On a handle from rdc_connect(): rdcd cannot be
  * reached, does not answer in time, or reported more partitions than a
  * uint16_t holds.

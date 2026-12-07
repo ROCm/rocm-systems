@@ -12,6 +12,7 @@ import pytest
 
 
 from amdisa.codegen.execute.rj_arith_ds import DS_ARCHITECTURES, DS_NAMES, gen_ds
+from rj_arith_headers import assert_routes_symbol
 
 
 def context(arch, name, dst, src):
@@ -47,7 +48,7 @@ def test_ds_routing_preserves_offsets_and_selects_wave64_architecture(arch, name
             if arch not in ('rdna1', 'rdna2', 'rdna3', 'rdna3_5') and '_FI_' not in name
             else '_w64'
         )
-        assert 'rj_arith_' + name.lower() + suffix in body
+        assert_routes_symbol(body, 'rj_arith_' + name.lower() + suffix)
     assert gen_ds(context('unknown', name, ['vdst'], sources)) is None
 
 

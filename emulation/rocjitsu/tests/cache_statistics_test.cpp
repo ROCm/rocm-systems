@@ -274,6 +274,19 @@ TEST(CacheStatisticsTest, CurrentLegacyGrantFastPathsCountVectorAndScalarChunks)
   EXPECT_EQ(read_statistic(scalar_scope->value, "cache.read_miss_chunks"), 1u);
   EXPECT_EQ(read_statistic(scalar_scope->value, "cache.read_hit_chunks"), 7u);
   EXPECT_EQ(l2.backing_read_transactions(), 1u);
+
+  // An uncached load from a fresh line shares one set lock, but each dword
+  // still issues a separate L2 request under the local grant.
+  const auto l2_scope = make_cache_scope("l2");
+  l2.set_statistics(l2_scope);
+  std::array<uint32_t, 4> words{};
+  ASSERT_EQ(scalar.load(kAddress + L2Cache::LINE_SIZE, words.size(), words.data(), kVmid,
+                        /*allow_private_batch=*/true, Mtype::UC),
+            VmAccessOutcome::Complete);
+  EXPECT_EQ(read_statistic(scalar_scope->value, "cache.read_bypass_chunks"), 4u);
+  EXPECT_EQ(read_statistic(l2_scope->value, "cache.read_requests"), 4u);
+  EXPECT_EQ(read_statistic(l2_scope->value, "cache.read_bytes"), 16u);
+  EXPECT_EQ(read_statistic(l2_scope->value, "cache.read_bypass_chunks"), 4u);
 }
 
 class StatisticsLocalTranslator final : public AddressSpaceTranslator {
