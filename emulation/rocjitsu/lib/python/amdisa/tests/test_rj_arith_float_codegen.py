@@ -2477,14 +2477,10 @@ def test_cdna_packed_half_arithmetic(arch):
             )
         )
         suffix = (
-            '_gfx950'
-            if arch == 'cdna4'
-            else (
-                ('_gfx1250' if arch == 'cdna5' else '_gfx942')
-                if name == 'V_PK_MUL_F16' or (fma and arch == 'cdna5')
-                or (name == 'V_PK_ADD_F16' and arch != 'cdna5')
-                else ('_gfx12' if arch == 'cdna5' else '')
-            )
+            '_gfx1250' if arch == 'cdna5'
+            else '_gfx950' if arch == 'cdna4'
+            else '' if fma
+            else '_gfx942'
         )
         for lanes in (32, 64):
             assert f'rj_arith_{name.lower()}_w{lanes}{suffix},' in body
@@ -3356,7 +3352,7 @@ def test_cdna_half_unary_uses_the_decoded_route(arch):
     for name in ('FLOOR', 'FREXP_MANT', 'FRACT'):
         assert gen_float_unary16(context(arch, f'V_{name}_F16', ['d'], ['a'])) is None
         api = f'rj_arith_v_{name.lower()}_f16_w' + (
-            '32_gfx12'
+            ('32_gfx1250' if name == 'FRACT' else '32_gfx12')
             if arch == 'cdna5'
             else '64_gfx950' if arch == 'cdna4' else '64_gfx942'
         )

@@ -17,7 +17,9 @@
 // Check arithmetic results, modifiers, masks, aliases, and supported FP status.
 TEST(FpMulF16W32Gfx12, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<16, 32>(
-      rj_arith_v_mul_f16_w32_gfx12, [](double x, double y) { return x * y; }, /*gfx12=*/true);
+      rj_arith_v_mul_f16_w32_gfx12, [](double x, double y) { return x * y; }, /*gfx12=*/true,
+      /*fp_status_supported=*/true,
+      {.compatibility_reports_status = true, .full_status_domain = true});
 }
 
 // Check arithmetic results, modifiers, masks, aliases, and supported FP status.
@@ -29,7 +31,9 @@ TEST(FpMulF16W32Gfx11, Arithmetic) {
 // Check arithmetic results, modifiers, masks, aliases, and supported FP status.
 TEST(FpMulF16W64Gfx12, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<16, 64>(
-      rj_arith_v_mul_f16_w64_gfx12, [](double x, double y) { return x * y; }, /*gfx12=*/true);
+      rj_arith_v_mul_f16_w64_gfx12, [](double x, double y) { return x * y; }, /*gfx12=*/true,
+      /*fp_status_supported=*/true,
+      {.compatibility_reports_status = true, .full_status_domain = true});
 }
 
 // Check arithmetic results, modifiers, masks, aliases, and supported FP status.
@@ -38,20 +42,20 @@ TEST(FpMulF16W64Gfx11, Arithmetic) {
       rj_arith_v_mul_f16_w64, [](double x, double y) { return x * y; }, /*gfx12=*/false);
 }
 
-// RDNA2 keeps the RDNA3 model but refuses strict exact until its captures are reviewed.
+// GFX10 arithmetic preserves the unselected destination half and reports the active-lane causes.
 TEST(FpMulF16W32Gfx10, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<16, 32>(
       rj_arith_v_mul_f16_w32_gfx10, [](double x, double y) { return x * y; },
-      /*gfx12=*/false, /*fp_status_supported=*/false,
-      /*options=*/{.compatibility_reports_status = false, .half_exact = false});
+      /*gfx12=*/false, /*fp_status_supported=*/true,
+      {.half_selectors = false, .compatibility_reports_status = true, .full_status_domain = true});
 }
 
-// RDNA2 keeps the RDNA3 model but refuses strict exact until its captures are reviewed.
+// GFX10 arithmetic preserves the unselected destination half and reports the active-lane causes.
 TEST(FpMulF16W64Gfx10, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<16, 64>(
       rj_arith_v_mul_f16_w64_gfx10, [](double x, double y) { return x * y; },
-      /*gfx12=*/false, /*fp_status_supported=*/false,
-      /*options=*/{.compatibility_reports_status = false, .half_exact = false});
+      /*gfx12=*/false, /*fp_status_supported=*/true,
+      {.half_selectors = false, .compatibility_reports_status = true, .full_status_domain = true});
 }
 
 namespace {
@@ -434,7 +438,9 @@ TEST(FpMulF16, OmodRounding) {
               : rounding == RJ_ARITH_FP_ROUND_DOWN || rounding == RJ_ARITH_FP_ROUND_ZERO ? 0x77ffU
                                                                                          : 0x7c00U;
           EXPECT_EQ(r.v[2][0] & 0xffffU, expected);
-          EXPECT_EQ(status, 0U);
+          const bool report =
+              call == rj_arith_v_mul_f16_w32_gfx12 && semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY;
+          EXPECT_EQ(status, report ? RJ_ARITH_EXCEPTION_OVERFLOW : 0U);
         }
       }
     }

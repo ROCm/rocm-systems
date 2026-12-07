@@ -261,7 +261,7 @@ void VPkAddF16Vop3p::execute_impl(amdgpu::Wavefront &wf) {
       (amdgpu::pk16_src_needs_narrowing(inst_.src0, src0.size_bits()) ? 1u : 0u) |
       (amdgpu::pk16_src_needs_narrowing(inst_.src1, src1.size_bits()) ? 2u : 0u);
   amdgpu::arith::execute_packed_binary16(
-      wf, rj_arith_v_pk_add_f16_w32_gfx12, rj_arith_v_pk_add_f16_w64_gfx12,
+      wf, rj_arith_v_pk_add_f16_w32_gfx1250, rj_arith_v_pk_add_f16_w64_gfx1250,
       wf.cu().arithmetic_flags(), modifiers, vdst, src0, src1, false, narrow_sources);
 }
 

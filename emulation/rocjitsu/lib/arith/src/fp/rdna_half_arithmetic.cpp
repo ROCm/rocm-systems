@@ -5,6 +5,7 @@
 #include "common/packed_alu.h"
 #include "common/simd.h"
 #include "common/validation.h"
+#include "fp/fma.h"
 #include "fp/half_binary.h"
 #include "fp/half_fma_scalar.h"
 #include "register/dpp.h"
@@ -56,13 +57,14 @@ template <Operation Op, bool Packed, FpArch Arch, auto Numeric, typename Mask>
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
   if (!suppressed && (Packed || !(modifiers & RJ_ARITH_ALU_OMOD_MASK)) &&
       cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
+    uint32_t causes = 0;
     for (unsigned first = 0; first < sizeof(Mask) * 8; first += 32) {
       const auto active = uint32_t(uint64_t(exec) >> first);
       if (!active) {
         continue;
       }
       if constexpr (Op == Operation::Fma) {
-        *status |=
+        causes |=
             half_fma_status_x86_64_v3(flags, active, modifiers, d[0] + first, a[0] + first,
                                       b[0] + first, c[0] + first, Arch == FpArch::PreGfx12, Packed);
       } else {
@@ -70,11 +72,12 @@ template <Operation Op, bool Packed, FpArch Arch, auto Numeric, typename Mask>
                                      : Op == Operation::Sub    ? Binary::Sub
                                      : Op == Operation::Subrev ? Binary::Subrev
                                                                : Binary::Add;
-        *status |= half_binary_status_x86_64_v3(operation, flags, active, modifiers, d[0] + first,
-                                                a[0] + first, b[0] + first,
-                                                Arch == FpArch::PreGfx12, Packed);
+        causes |= half_binary_status_x86_64_v3(operation, flags, active, modifiers, d[0] + first,
+                                               a[0] + first, b[0] + first, Arch == FpArch::PreGfx12,
+                                               Packed);
       }
     }
+    *status |= causes;
     return RJ_ARITH_SUCCESS;
   }
 #endif
@@ -191,14 +194,14 @@ int rj_arith_v_add_f16_w64_gfx11(uint64_t flags, uint64_t exec_mask, uint64_t in
 int rj_arith_v_add_f16_w32_gfx1201(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    const uint32_t *const *b, uint32_t *excp_flag_user) {
-  return ordinary<Operation::Add, false, FpArch::Gfx12, rj_arith_v_add_f16_w32_gfx12>(
+  return ordinary<Operation::Add, false, FpArch::Gfx12, rocjitsu::arith::gfx12_add_f16_w32_numeric>(
       flags, exec_mask, instruction_flags, d, a, b, nullptr, excp_flag_user);
 }
 
 int rj_arith_v_add_f16_w64_gfx1201(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    const uint32_t *const *b, uint32_t *excp_flag_user) {
-  return ordinary<Operation::Add, false, FpArch::Gfx12, rj_arith_v_add_f16_w64_gfx12>(
+  return ordinary<Operation::Add, false, FpArch::Gfx12, rocjitsu::arith::gfx12_add_f16_w64_numeric>(
       flags, exec_mask, instruction_flags, d, a, b, nullptr, excp_flag_user);
 }
 
@@ -219,14 +222,14 @@ int rj_arith_v_sub_f16_w64_gfx11(uint64_t flags, uint64_t exec_mask, uint64_t in
 int rj_arith_v_sub_f16_w32_gfx1201(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    const uint32_t *const *b, uint32_t *excp_flag_user) {
-  return ordinary<Operation::Sub, false, FpArch::Gfx12, rj_arith_v_sub_f16_w32_gfx12>(
+  return ordinary<Operation::Sub, false, FpArch::Gfx12, rocjitsu::arith::gfx12_sub_f16_w32_numeric>(
       flags, exec_mask, instruction_flags, d, a, b, nullptr, excp_flag_user);
 }
 
 int rj_arith_v_sub_f16_w64_gfx1201(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    const uint32_t *const *b, uint32_t *excp_flag_user) {
-  return ordinary<Operation::Sub, false, FpArch::Gfx12, rj_arith_v_sub_f16_w64_gfx12>(
+  return ordinary<Operation::Sub, false, FpArch::Gfx12, rocjitsu::arith::gfx12_sub_f16_w64_numeric>(
       flags, exec_mask, instruction_flags, d, a, b, nullptr, excp_flag_user);
 }
 
@@ -248,7 +251,8 @@ int rj_arith_v_subrev_f16_w32_gfx1201(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *const *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
                                       uint32_t *excp_flag_user) {
-  return ordinary<Operation::Subrev, false, FpArch::Gfx12, rj_arith_v_subrev_f16_w32_gfx12>(
+  return ordinary<Operation::Subrev, false, FpArch::Gfx12,
+                  rocjitsu::arith::gfx12_subrev_f16_w32_numeric>(
       flags, exec_mask, instruction_flags, d, a, b, nullptr, excp_flag_user);
 }
 
@@ -256,7 +260,8 @@ int rj_arith_v_subrev_f16_w64_gfx1201(uint64_t flags, uint64_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *const *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
                                       uint32_t *excp_flag_user) {
-  return ordinary<Operation::Subrev, false, FpArch::Gfx12, rj_arith_v_subrev_f16_w64_gfx12>(
+  return ordinary<Operation::Subrev, false, FpArch::Gfx12,
+                  rocjitsu::arith::gfx12_subrev_f16_w64_numeric>(
       flags, exec_mask, instruction_flags, d, a, b, nullptr, excp_flag_user);
 }
 
@@ -277,14 +282,14 @@ int rj_arith_v_mul_f16_w64_gfx11(uint64_t flags, uint64_t exec_mask, uint64_t in
 int rj_arith_v_mul_f16_w32_gfx1201(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    const uint32_t *const *b, uint32_t *excp_flag_user) {
-  return ordinary<Operation::Mul, false, FpArch::Gfx12, rj_arith_v_mul_f16_w32_gfx12>(
+  return ordinary<Operation::Mul, false, FpArch::Gfx12, rocjitsu::arith::gfx12_mul_f16_w32_numeric>(
       flags, exec_mask, instruction_flags, d, a, b, nullptr, excp_flag_user);
 }
 
 int rj_arith_v_mul_f16_w64_gfx1201(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    const uint32_t *const *b, uint32_t *excp_flag_user) {
-  return ordinary<Operation::Mul, false, FpArch::Gfx12, rj_arith_v_mul_f16_w64_gfx12>(
+  return ordinary<Operation::Mul, false, FpArch::Gfx12, rocjitsu::arith::gfx12_mul_f16_w64_numeric>(
       flags, exec_mask, instruction_flags, d, a, b, nullptr, excp_flag_user);
 }
 
@@ -308,7 +313,7 @@ int rj_arith_v_fma_f16_w32_gfx1201(uint64_t flags, uint32_t exec_mask, uint64_t 
                                    uint32_t *const *d, const uint32_t *const *a,
                                    const uint32_t *const *b, const uint32_t *const *c,
                                    uint32_t *excp_flag_user) {
-  return ordinary<Operation::Fma, false, FpArch::Gfx12, rj_arith_v_fma_f16_w32_gfx12>(
+  return ordinary<Operation::Fma, false, FpArch::Gfx12, rocjitsu::arith::gfx12_fma_f16_w32_numeric>(
       flags, exec_mask, instruction_flags, d, a, b, c, excp_flag_user);
 }
 
@@ -316,7 +321,7 @@ int rj_arith_v_fma_f16_w64_gfx1201(uint64_t flags, uint64_t exec_mask, uint64_t 
                                    uint32_t *const *d, const uint32_t *const *a,
                                    const uint32_t *const *b, const uint32_t *const *c,
                                    uint32_t *excp_flag_user) {
-  return ordinary<Operation::Fma, false, FpArch::Gfx12, rj_arith_v_fma_f16_w64_gfx12>(
+  return ordinary<Operation::Fma, false, FpArch::Gfx12, rocjitsu::arith::gfx12_fma_f16_w64_numeric>(
       flags, exec_mask, instruction_flags, d, a, b, c, excp_flag_user);
 }
 
@@ -338,7 +343,8 @@ int rj_arith_v_pk_add_f16_w32_gfx1201(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *const *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
                                       uint32_t *excp_flag_user) {
-  return ordinary<Operation::Add, true, FpArch::Gfx12, rj_arith_v_pk_add_f16_w32_gfx12>(
+  return ordinary<Operation::Add, true, FpArch::Gfx12,
+                  rocjitsu::arith::gfx12_pk_add_f16_w32_numeric>(
       flags, exec_mask, instruction_flags, d, a, b, nullptr, excp_flag_user);
 }
 
@@ -346,7 +352,8 @@ int rj_arith_v_pk_add_f16_w64_gfx1201(uint64_t flags, uint64_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *const *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
                                       uint32_t *excp_flag_user) {
-  return ordinary<Operation::Add, true, FpArch::Gfx12, rj_arith_v_pk_add_f16_w64_gfx12>(
+  return ordinary<Operation::Add, true, FpArch::Gfx12,
+                  rocjitsu::arith::gfx12_pk_add_f16_w64_numeric>(
       flags, exec_mask, instruction_flags, d, a, b, nullptr, excp_flag_user);
 }
 
@@ -368,7 +375,8 @@ int rj_arith_v_pk_mul_f16_w32_gfx1201(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *const *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
                                       uint32_t *excp_flag_user) {
-  return ordinary<Operation::Mul, true, FpArch::Gfx12, rj_arith_v_pk_mul_f16_w32_gfx12>(
+  return ordinary<Operation::Mul, true, FpArch::Gfx12,
+                  rocjitsu::arith::gfx12_pk_mul_f16_w32_numeric>(
       flags, exec_mask, instruction_flags, d, a, b, nullptr, excp_flag_user);
 }
 
@@ -376,7 +384,8 @@ int rj_arith_v_pk_mul_f16_w64_gfx1201(uint64_t flags, uint64_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *const *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
                                       uint32_t *excp_flag_user) {
-  return ordinary<Operation::Mul, true, FpArch::Gfx12, rj_arith_v_pk_mul_f16_w64_gfx12>(
+  return ordinary<Operation::Mul, true, FpArch::Gfx12,
+                  rocjitsu::arith::gfx12_pk_mul_f16_w64_numeric>(
       flags, exec_mask, instruction_flags, d, a, b, nullptr, excp_flag_user);
 }
 
@@ -400,7 +409,8 @@ int rj_arith_v_pk_fma_f16_w32_gfx1201(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *const *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
                                       const uint32_t *const *c, uint32_t *excp_flag_user) {
-  return ordinary<Operation::Fma, true, FpArch::Gfx12, rj_arith_v_pk_fma_f16_w32_gfx12>(
+  return ordinary<Operation::Fma, true, FpArch::Gfx12,
+                  rocjitsu::arith::gfx12_pk_fma_f16_w32_numeric>(
       flags, exec_mask, instruction_flags, d, a, b, c, excp_flag_user);
 }
 
@@ -408,7 +418,8 @@ int rj_arith_v_pk_fma_f16_w64_gfx1201(uint64_t flags, uint64_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *const *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
                                       const uint32_t *const *c, uint32_t *excp_flag_user) {
-  return ordinary<Operation::Fma, true, FpArch::Gfx12, rj_arith_v_pk_fma_f16_w64_gfx12>(
+  return ordinary<Operation::Fma, true, FpArch::Gfx12,
+                  rocjitsu::arith::gfx12_pk_fma_f16_w64_numeric>(
       flags, exec_mask, instruction_flags, d, a, b, c, excp_flag_user);
 }
 

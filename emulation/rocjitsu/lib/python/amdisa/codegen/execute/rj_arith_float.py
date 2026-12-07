@@ -3304,6 +3304,8 @@ def gen_packed_binary16(ctx: ExecuteContext) -> str | None:
         + mnemonic.lower()
         + ('_gfx12' if arch in ('rdna4', 'cdna5') and arithmetic else '')
     )
+    if arch == 'cdna5' and mnemonic == 'V_PK_ADD_F16':
+        api = 'rj_arith_v_pk_add_f16_gfx1250'
     if not arithmetic and arch in ('cdna1', 'cdna2', 'cdna3', 'cdna4'):
         api += '_gfx950' if arch == 'cdna4' else '_gfx942'
     if arch == 'cdna5' and mnemonic in ('V_PK_MINIMUM_F16', 'V_PK_MAXIMUM_F16'):

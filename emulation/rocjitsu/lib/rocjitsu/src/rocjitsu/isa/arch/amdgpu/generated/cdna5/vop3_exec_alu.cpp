@@ -318,7 +318,7 @@ void VFractF32Vop3::execute_impl(amdgpu::Wavefront &wf) {
       ((inst_.abs & 1) ? RJ_ARITH_ALU_ABS_A : 0u) | ((inst_.neg & 1) ? RJ_ARITH_ALU_NEG_A : 0u) |
       (uint64_t(inst_.omod) * RJ_ARITH_ALU_OMOD_2) | (inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u);
   amdgpu::arith::execute_cdna_integral_unary<false, false>(
-      *this, wf, rj_arith_v_fract_f32_w32_gfx12, rj_arith_v_fract_f32_w64_gfx12,
+      *this, wf, rj_arith_v_fract_f32_w32_gfx1250, rj_arith_v_fract_f32_w64_gfx1250,
       wf.cu().arithmetic_flags(), modifiers, vdst, src0);
 }
 
@@ -356,7 +356,7 @@ RJ_NOINLINE void VFractF32Vop3::execute_modifier_impl(amdgpu::Wavefront &wf) {
       ((inst_.abs & 1) ? RJ_ARITH_ALU_ABS_A : 0u) | ((inst_.neg & 1) ? RJ_ARITH_ALU_NEG_A : 0u) |
       (uint64_t(inst_.omod) * RJ_ARITH_ALU_OMOD_2) | (inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u);
   amdgpu::arith::execute_cdna_integral_unary<false, false>(
-      *this, wf, rj_arith_v_fract_f32_w32_gfx12, rj_arith_v_fract_f32_w64_gfx12,
+      *this, wf, rj_arith_v_fract_f32_w32_gfx1250, rj_arith_v_fract_f32_w64_gfx1250,
       wf.cu().arithmetic_flags(), modifiers, vdst, src0);
   dpp_write_mask_scope_.restore();
 }
@@ -1939,7 +1939,7 @@ void VFractF16Vop3::execute_impl(amdgpu::Wavefront &wf) {
       ((amdgpu::vop3_opsel(inst_) & 1) ? RJ_ARITH_ALU_HIGH_A : 0u) |
       ((amdgpu::vop3_opsel(inst_) & 8) ? RJ_ARITH_ALU_HIGH_D : 0u);
   amdgpu::arith::execute_cdna_integral_unary<true, false>(
-      *this, wf, rj_arith_v_fract_f16_w32_gfx12, rj_arith_v_fract_f16_w64_gfx12,
+      *this, wf, rj_arith_v_fract_f16_w32_gfx1250, rj_arith_v_fract_f16_w64_gfx1250,
       wf.cu().arithmetic_flags(), modifiers, vdst, src0);
 }
 
@@ -1981,7 +1981,7 @@ RJ_NOINLINE void VFractF16Vop3::execute_modifier_impl(amdgpu::Wavefront &wf) {
       ((amdgpu::vop3_opsel(inst_) & 1) ? RJ_ARITH_ALU_HIGH_A : 0u) |
       ((amdgpu::vop3_opsel(inst_) & 8) ? RJ_ARITH_ALU_HIGH_D : 0u);
   amdgpu::arith::execute_cdna_integral_unary<true, false>(
-      *this, wf, rj_arith_v_fract_f16_w32_gfx12, rj_arith_v_fract_f16_w64_gfx12,
+      *this, wf, rj_arith_v_fract_f16_w32_gfx1250, rj_arith_v_fract_f16_w64_gfx1250,
       wf.cu().arithmetic_flags(), modifiers, vdst, src0);
   dpp_write_mask_scope_.restore();
 }

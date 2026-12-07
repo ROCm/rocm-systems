@@ -213,7 +213,7 @@ void check_unary(Call call, int op, bool iflag = false, uint64_t extra_modifiers
   // FRACT accepts exact requests but has no goldens; its captured results are pinned by
   // literal cases, so every mode is checked against the loose reference here.
   const bool goldens = op != 9;
-  const bool reporting = !Half && (op == 4 || iflag);
+  const bool reporting = (!Half && (op == 4 || iflag)) || (Gfx12 && op == 9);
   Registers<2, Lanes> random_input;
   std::minstd_rand random;
   for (int reg = 0; reg < 2; ++reg) {
@@ -372,7 +372,7 @@ void check_unary(Call call, int op, bool iflag = false, uint64_t extra_modifiers
         }
       }
     }
-  } else if (reporting && !iflag) {
+  } else if (op == 4 && !iflag) {
     // Inherited rocjitsu SQRT classification reports INVALID for negative
     // inputs; it does not report arithmetic INEXACT for sqrt(2).
     const struct {

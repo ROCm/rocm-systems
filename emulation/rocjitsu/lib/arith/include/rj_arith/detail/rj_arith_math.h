@@ -311,6 +311,10 @@ int rj_arith_v_fract_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instru
 int rj_arith_v_fract_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    uint32_t *excp_flag_user);
+// Retain the CDNA5 arithmetic and status contract.
+int rj_arith_v_fract_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     uint32_t *excp_flag_user);
 
 // Binary-significand extraction: finite nonzero inputs produce magnitude in
 // [0.5,1); zeros and infinities pass through before output modifiers. FP32
@@ -389,6 +393,10 @@ int rj_arith_v_fract_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instru
 int rj_arith_v_fract_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    uint32_t *excp_flag_user);
+// Retain the CDNA5 arithmetic and status contract.
+int rj_arith_v_fract_f32_w64_gfx1250(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     uint32_t *excp_flag_user);
 
 int rj_arith_v_frexp_mant_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts);
@@ -408,7 +416,7 @@ int rj_arith_v_frexp_mant_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 // Supports DPP8/DPP16 on A. Loose semantics require host nearest-even arithmetic
 // with denormals enabled. Compatibility/exact RCP, RSQ, SQRT, EXP, LOG and FRACT
 // round to FP16 before OMOD.
-// All forms except FRACT support exact results. EXP/LOG use rocjitsu's FP64 libm
+// The Radeon FRACT entry points support exact results. EXP/LOG use rocjitsu's FP64 libm
 // model with integer narrowing and explicit NaN policy; no host controls are changed.
 // All forms accept
 // guest input/output-denormal flags and IEEE. EXP/LOG flush rounded half results
@@ -416,11 +424,10 @@ int rj_arith_v_frexp_mant_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 // RDNA3: OMOD is disabled when IEEE is set or output denormals are preserved.
 // RDNA4 OMOD is independent of these modes. Exact RDNA3 unary operations retain
 // signaling NaNs unless IEEE is set; RDNA4 quiets them. FP16_OVFL saturates
-// zero-input RCP/RSQ infinities. bit_exact_strict_with_fp_status FP status reporting is unsupported
-// on both architectures. Loose paths leave FP status unchanged. RDNA3 accepts
-// RJ_ARITH_FP_DX10_CLAMP_OFF to preserve arithmetic NaNs through CLAMP, after the operation's
-// quieting policy. By default CLAMP maps them to +0. RDNA4 rejects this flag and always clamps NaNs
-// to +0.
+// zero-input RCP/RSQ infinities. The _gfx12 FRACT API also reports active-lane causes. Loose paths
+// leave FP status unchanged. RDNA3 accepts RJ_ARITH_FP_DX10_CLAMP_OFF to preserve arithmetic NaNs
+// through CLAMP, after the operation's quieting policy. By default CLAMP maps them to +0. RDNA4
+// rejects this flag and always clamps NaNs to +0.
 int rj_arith_v_trunc_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                              uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts);
 
@@ -490,6 +497,10 @@ int rj_arith_v_fract_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instru
 int rj_arith_v_fract_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    uint32_t *excp_flag_user);
+// Retain the CDNA5 arithmetic and status contract.
+int rj_arith_v_fract_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     uint32_t *excp_flag_user);
 
 // FREXP flushes half subnormal inputs when guest input flushing is enabled.
 // Exact NaNs retain their sign/payload; gfx11 preserves signaling NaNs with
@@ -572,6 +583,10 @@ int rj_arith_v_fract_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instru
 int rj_arith_v_fract_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    uint32_t *excp_flag_user);
+// Retain the CDNA5 arithmetic and status contract.
+int rj_arith_v_fract_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     uint32_t *excp_flag_user);
 
 int rj_arith_v_frexp_mant_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts);

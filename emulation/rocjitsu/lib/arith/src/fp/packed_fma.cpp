@@ -9,6 +9,7 @@
 #include "common/packed_alu.h"
 #include "common/sdwa_output.h"
 #include "common/validation.h"
+#include "fp/fma.h"
 #include "fp/half_fma_scalar.h"
 #include "rj_arith/detail/rj_arith_fp.h"
 #include "rj_cpu/rj_cpu.h"
@@ -173,15 +174,57 @@ inline uint64_t resolve_gfx12_compatibility(uint64_t flags, uint32_t *excp_flag_
   return rocjitsu::arith::resolve_compatibility(flags, target);
 }
 
+// The public promoted FMAC form applies each source sign modifier to both components.
+// DPP compact FMAC has independent low/high signs and its own lane-routing contract.
+template <auto Fma, auto Compact, typename Mask>
+int gfx12_accumulate(uint64_t flags, Mask exec, uint64_t mode, uint32_t *const *d,
+                     const uint32_t *const *a, const uint32_t *const *b, uint32_t *status) {
+  if (!mode || mode >> 32) {
+    return Compact(flags, exec, mode, d, a, b, status);
+  }
+  constexpr uint32_t allowed = RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B | RJ_ARITH_ALU_ABS_A |
+                               RJ_ARITH_ALU_ABS_B | RJ_ARITH_ALU_CLAMP;
+  if (mode & ~allowed) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
+  const uint32_t signs = mode & (RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B);
+  const uint32_t packed =
+      signs | (signs << 3) | ((mode & RJ_ARITH_ALU_CLAMP) ? RJ_ARITH_PK_CLAMP : 0u);
+  if (!(mode & (RJ_ARITH_ALU_ABS_A | RJ_ARITH_ALU_ABS_B))) {
+    return Fma(flags, exec, packed, d, a, b, d, status);
+  }
+  if (rocjitsu::arith::missing_fp_status(flags, exec, status)) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
+  if (int error = Fma(flags, Mask{0}, packed, nullptr, nullptr, nullptr, nullptr, status)) {
+    return error;
+  }
+  if (!exec) {
+    return RJ_ARITH_SUCCESS;
+  }
+  uint32_t x[sizeof(Mask) * 8]{}, y[sizeof(Mask) * 8]{};
+  const uint32_t xmask = (mode & RJ_ARITH_ALU_ABS_A) ? 0x7fff7fffu : ~0u;
+  const uint32_t ymask = (mode & RJ_ARITH_ALU_ABS_B) ? 0x7fff7fffu : ~0u;
+  for (Mask lanes = exec; lanes; lanes &= lanes - 1) {
+    const unsigned lane = __builtin_ctzll(lanes);
+    x[lane] = a[0][lane] & xmask;
+    y[lane] = b[0][lane] & ymask;
+  }
+  const uint32_t *xp = x, *yp = y;
+  return Fma(flags, exec, packed, d, &xp, &yp, d, status);
+}
+
 } // namespace
 
 // Compute fused A*B+C with packed elements for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_arith_v_pk_fma_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                    uint32_t *const *d, const uint32_t *const *a,
-                                    const uint32_t *const *b, const uint32_t *const *c,
-                                    uint32_t *excp_flag_user) {
+int rocjitsu::arith::gfx12_pk_fma_f16_w32_numeric(uint64_t flags, uint32_t exec_mask,
+                                                  uint64_t instruction_flags, uint32_t *const *d,
+                                                  const uint32_t *const *a,
+                                                  const uint32_t *const *b,
+                                                  const uint32_t *const *c,
+                                                  uint32_t *excp_flag_user) {
   flags = resolve_gfx12_compatibility(flags, excp_flag_user);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -192,12 +235,22 @@ int rj_arith_v_pk_fma_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t
   return run<false>(flags, exec_mask, instruction_flags, d, a, b, c, excp_flag_user);
 }
 
+int rj_arith_v_pk_fma_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    const uint32_t *const *b, const uint32_t *const *c,
+                                    uint32_t *excp_flag_user) {
+  return rj_arith_v_pk_fma_f16_w32_gfx1201(flags, exec_mask, instruction_flags, d, a, b, c,
+                                           excp_flag_user);
+}
+
 // Accumulate fused A*B into D with packed elements for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_arith_v_pk_fmac_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                     uint32_t *const *d, const uint32_t *const *a,
-                                     const uint32_t *const *b, uint32_t *excp_flag_user) {
+int rocjitsu::arith::gfx12_pk_fmac_f16_w32_numeric(uint64_t flags, uint32_t exec_mask,
+                                                   uint64_t instruction_flags, uint32_t *const *d,
+                                                   const uint32_t *const *a,
+                                                   const uint32_t *const *b,
+                                                   uint32_t *excp_flag_user) {
   flags = resolve_gfx12_compatibility(flags, excp_flag_user);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -208,13 +261,22 @@ int rj_arith_v_pk_fmac_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_
   return run<false, true>(flags, exec_mask, instruction_flags, d, a, b, d, excp_flag_user);
 }
 
+int rj_arith_v_pk_fmac_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     const uint32_t *const *b, uint32_t *excp_flag_user) {
+  return gfx12_accumulate<rj_arith_v_pk_fma_f16_w32_gfx1201, rj_arith_v_pk_fmac_f16_w32_gfx1201>(
+      flags, exec_mask, instruction_flags, d, a, b, excp_flag_user);
+}
+
 // Compute fused A*B+C with packed elements for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_arith_v_pk_fma_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                    uint32_t *const *d, const uint32_t *const *a,
-                                    const uint32_t *const *b, const uint32_t *const *c,
-                                    uint32_t *excp_flag_user) {
+int rocjitsu::arith::gfx12_pk_fma_f16_w64_numeric(uint64_t flags, uint64_t exec_mask,
+                                                  uint64_t instruction_flags, uint32_t *const *d,
+                                                  const uint32_t *const *a,
+                                                  const uint32_t *const *b,
+                                                  const uint32_t *const *c,
+                                                  uint32_t *excp_flag_user) {
   flags = resolve_gfx12_compatibility(flags, excp_flag_user);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -225,12 +287,22 @@ int rj_arith_v_pk_fma_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t
   return run_wave64<false>(flags, exec_mask, instruction_flags, d, a, b, c, excp_flag_user);
 }
 
+int rj_arith_v_pk_fma_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                    uint32_t *const *d, const uint32_t *const *a,
+                                    const uint32_t *const *b, const uint32_t *const *c,
+                                    uint32_t *excp_flag_user) {
+  return rj_arith_v_pk_fma_f16_w64_gfx1201(flags, exec_mask, instruction_flags, d, a, b, c,
+                                           excp_flag_user);
+}
+
 // Accumulate fused A*B into D with packed elements for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_arith_v_pk_fmac_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                     uint32_t *const *d, const uint32_t *const *a,
-                                     const uint32_t *const *b, uint32_t *excp_flag_user) {
+int rocjitsu::arith::gfx12_pk_fmac_f16_w64_numeric(uint64_t flags, uint64_t exec_mask,
+                                                   uint64_t instruction_flags, uint32_t *const *d,
+                                                   const uint32_t *const *a,
+                                                   const uint32_t *const *b,
+                                                   uint32_t *excp_flag_user) {
   flags = resolve_gfx12_compatibility(flags, excp_flag_user);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
@@ -239,6 +311,13 @@ int rj_arith_v_pk_fmac_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_
     return RJ_ARITH_ERROR_INVALID_FLAGS;
   }
   return run_wave64<false, true>(flags, exec_mask, instruction_flags, d, a, b, d, excp_flag_user);
+}
+
+int rj_arith_v_pk_fmac_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     const uint32_t *const *b, uint32_t *excp_flag_user) {
+  return gfx12_accumulate<rj_arith_v_pk_fma_f16_w64_gfx1201, rj_arith_v_pk_fmac_f16_w64_gfx1201>(
+      flags, exec_mask, instruction_flags, d, a, b, excp_flag_user);
 }
 
 // Compute fused A*B+C with packed elements for selected lanes.

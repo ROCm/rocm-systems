@@ -70,6 +70,9 @@ template <unsigned Width, FpArch Arch, auto Numeric, bool Gfx10 = false, typenam
 int fract(uint64_t flags, Mask exec, uint64_t mode, uint32_t *const *d, const uint32_t *const *a,
           uint32_t *status) {
   using namespace rocjitsu::arith;
+  if (missing_fp_status(flags, exec, status)) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
   if constexpr (Gfx10) {
     if (mode & (RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_D)) {
       return RJ_ARITH_ERROR_INVALID_FLAGS;
@@ -109,8 +112,8 @@ int rj_arith_v_fract_f16_w32_gfx11(uint64_t flags, uint32_t exec_mask, uint64_t 
 int rj_arith_v_fract_f16_w32_gfx1201(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                      uint32_t *const *d, const uint32_t *const *a,
                                      uint32_t *excp_flag_user) {
-  return fract<16, FpArch::Gfx12, rj_arith_v_fract_f16_w32_gfx12>(flags, exec_mask, mode, d, a,
-                                                                  excp_flag_user);
+  return fract<16, FpArch::Gfx12, rocjitsu::arith::gfx12_fract_f16_w32_numeric>(
+      flags, exec_mask, mode, d, a, excp_flag_user);
 }
 
 int rj_arith_v_fract_f16_w64_gfx11(uint64_t flags, uint64_t exec_mask, uint64_t mode,
@@ -123,8 +126,8 @@ int rj_arith_v_fract_f16_w64_gfx11(uint64_t flags, uint64_t exec_mask, uint64_t 
 int rj_arith_v_fract_f16_w64_gfx1201(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                      uint32_t *const *d, const uint32_t *const *a,
                                      uint32_t *excp_flag_user) {
-  return fract<16, FpArch::Gfx12, rj_arith_v_fract_f16_w64_gfx12>(flags, exec_mask, mode, d, a,
-                                                                  excp_flag_user);
+  return fract<16, FpArch::Gfx12, rocjitsu::arith::gfx12_fract_f16_w64_numeric>(
+      flags, exec_mask, mode, d, a, excp_flag_user);
 }
 
 int rj_arith_v_fract_f32_w32_gfx11(uint64_t flags, uint32_t exec_mask, uint64_t mode,
@@ -137,8 +140,8 @@ int rj_arith_v_fract_f32_w32_gfx11(uint64_t flags, uint32_t exec_mask, uint64_t 
 int rj_arith_v_fract_f32_w32_gfx1201(uint64_t flags, uint32_t exec_mask, uint64_t mode,
                                      uint32_t *const *d, const uint32_t *const *a,
                                      uint32_t *excp_flag_user) {
-  return fract<32, FpArch::Gfx12, rj_arith_v_fract_f32_w32_gfx12>(flags, exec_mask, mode, d, a,
-                                                                  excp_flag_user);
+  return fract<32, FpArch::Gfx12, rocjitsu::arith::gfx12_fract_f32_w32_numeric>(
+      flags, exec_mask, mode, d, a, excp_flag_user);
 }
 
 int rj_arith_v_fract_f32_w64_gfx11(uint64_t flags, uint64_t exec_mask, uint64_t mode,
@@ -151,8 +154,8 @@ int rj_arith_v_fract_f32_w64_gfx11(uint64_t flags, uint64_t exec_mask, uint64_t 
 int rj_arith_v_fract_f32_w64_gfx1201(uint64_t flags, uint64_t exec_mask, uint64_t mode,
                                      uint32_t *const *d, const uint32_t *const *a,
                                      uint32_t *excp_flag_user) {
-  return fract<32, FpArch::Gfx12, rj_arith_v_fract_f32_w64_gfx12>(flags, exec_mask, mode, d, a,
-                                                                  excp_flag_user);
+  return fract<32, FpArch::Gfx12, rocjitsu::arith::gfx12_fract_f32_w64_numeric>(
+      flags, exec_mask, mode, d, a, excp_flag_user);
 }
 
 int rj_arith_v_fract_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t mode,

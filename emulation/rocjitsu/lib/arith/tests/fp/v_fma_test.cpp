@@ -1138,11 +1138,11 @@ TEST(FpFmaF32Gfx10, StatusReadsActiveAliasesBeforeWriteback) {
       }
     }
   }
-  // A direct request for DPP must preserve D and the caller's sticky seed.
+  // Simultaneous DPP8 and DPP16 selectors are invalid before writeback.
   av[63] = 0x7f800001;
   uint32_t state = 0x100;
   EXPECT_EQ(rj_arith_v_fma_f32_w64_gfx10(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, last,
-                                         1ULL << 32, &d, &a, &b, &c, &state),
+                                         RJ_ARITH_DPP8 | RJ_ARITH_DPP16, &d, &a, &b, &c, &state),
             RJ_ARITH_ERROR_INVALID_FLAGS);
   EXPECT_EQ(av[63], 0x7f800001u);
   EXPECT_EQ(state, 0x100u);

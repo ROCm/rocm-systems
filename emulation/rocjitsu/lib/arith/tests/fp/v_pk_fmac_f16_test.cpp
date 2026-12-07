@@ -26,7 +26,8 @@ TEST(RdnaPackedFmac, SourceRouteDependsOnGenerationAndAbsBitsNegateHighComponent
   b[63] = 0x40003c00; // 2, 1
   const uint32_t *ap = a, *bp = b;
   uint32_t *dp = dest;
-  for (auto api : {rj_arith_v_pk_fmac_f16_w64_gfx11, rj_arith_v_pk_fmac_f16_w64_gfx1201}) {
+  for (auto api : {rj_arith_v_pk_fmac_f16_w64_gfx11, rj_arith_v_pk_fmac_f16_w64_gfx12,
+                   rj_arith_v_pk_fmac_f16_w64_gfx1201}) {
     for (auto [signs, expected] :
          {std::pair{0u, 0x4e004400u}, std::pair{RJ_ARITH_ALU_NEG_A, 0x4e00c000u},
           std::pair{RJ_ARITH_ALU_ABS_A, 0x48004400u}}) {

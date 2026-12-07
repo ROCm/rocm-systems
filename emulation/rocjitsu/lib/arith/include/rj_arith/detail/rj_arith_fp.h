@@ -511,18 +511,16 @@ int rj_arith_v_div_fixup_f64_w64_gfx950(uint64_t flags, uint64_t exec_mask,
 // selected signaling NaNs when IEEE is clear. RDNA4 always quiets them and
 // applies OMOD independently of these guest settings. Literal forms have no OMOD.
 // RDNA3 also accepts RJ_ARITH_FP_DX10_CLAMP_OFF; loose NaN preservation retains SIMD.
-// RDNA3 reporting, and RDNA4 reporting with guest flushing or directed rounding, currently
-// return UNSUPPORTED_FP_STATUS for bit_exact_strict_with_fp_status requests. Opting out keeps
-// the adapted rocjitsu exact result model available. Loose calls skip reporting.
+// The unsuffixed RDNA3 ABI retains its inherited status policy. Radeon _gfx11 and
+// _gfx12 aliases report guest exceptions for all supported rounding and denormal modes.
 // All semantics require the default host FP environment. Host controls are never
 // explicitly changed; ordinary arithmetic may raise sticky host flags.
 // OPSEL maps to RJ_ARITH_ALU_HIGH_A/B/C/D; zero selects the low half.
 // FP flags are translated from MODE: FP16 uses FP_ROUND[3:2]/FP_DENORM[3:2].
 // bit_exact_strict_with_fp_status ORs active-lane FP exception causes into excp_flag_user,
 // preserving existing bits. OMOD suppresses UNDERFLOW/INEXACT, retains INVALID/INPUT_DENORM and
-// reports overflow of the scaled result. CLAMP suppresses all new causes. Reporting requires
-// nearest-even guest rounding and preserved denormals; other guest policies return
-// RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS without writes.
+// reports overflow of the scaled result. CLAMP suppresses all new causes. With valid status
+// storage, gfx12 Compatibility reports the same sticky causes as explicit mode 3.
 int rj_arith_v_fma_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                            uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
                            const uint32_t *const *c, uint32_t *trapsts);
@@ -762,9 +760,9 @@ int rj_arith_v_fmaak_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t 
 // supports RJ_ARITH_FP_DX10_CLAMP_OFF; that mode also uses the scalar path to preserve NaNs under
 // CLAMP. RDNA3 preserves selected signaling NaNs with IEEE mode off; RDNA4 quiets them. Both halves
 // use the original inputs, including when D aliases A/B/C. RDNA3 FP status reporting is
-// unsupported; RDNA4 reporting requires nearest-even rounding and preserved denormals.
-// gfx12 Compatibility reports with those controls and valid status storage. With null
-// storage or any other supported controls it computes only the numeric result.
+// unsupported on the unsuffixed API. The Radeon _gfx11 and _gfx12 APIs report both halves
+// for every supported guest rounding and denormal mode. Compatibility reports with valid
+// storage and computes the numeric result with null storage.
 int rj_arith_v_pk_fma_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                               uint32_t *const *d, const uint32_t *const *a,
                               const uint32_t *const *b, const uint32_t *const *c,
@@ -922,6 +920,11 @@ int rj_arith_v_pk_add_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instr
 int rj_arith_v_pk_add_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                     uint32_t *const *d, const uint32_t *const *a,
                                     const uint32_t *const *b, uint32_t *excp_flag_user);
+// Retain the CDNA5 arithmetic and status contract.
+int rj_arith_v_pk_add_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
+                                      uint64_t instruction_flags, uint32_t *const *d,
+                                      const uint32_t *const *a, const uint32_t *const *b,
+                                      uint32_t *excp_flag_user);
 
 int rj_arith_v_pk_add_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                               uint32_t *const *d, const uint32_t *const *a,
@@ -930,6 +933,11 @@ int rj_arith_v_pk_add_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instr
 int rj_arith_v_pk_add_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                     uint32_t *const *d, const uint32_t *const *a,
                                     const uint32_t *const *b, uint32_t *excp_flag_user);
+// Retain the CDNA5 arithmetic and status contract.
+int rj_arith_v_pk_add_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
+                                      uint64_t instruction_flags, uint32_t *const *d,
+                                      const uint32_t *const *a, const uint32_t *const *b,
+                                      uint32_t *excp_flag_user);
 
 int rj_arith_v_pk_mul_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                               uint32_t *const *d, const uint32_t *const *a,
@@ -2850,10 +2858,8 @@ int rj_arith_v_pk_maximum_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
                                           const uint32_t *const *a, const uint32_t *const *b,
                                           uint32_t *excp_flag_user);
 
-// gfx1010/gfx1030 preserve their inherited FP16 arithmetic policies. gfx1010
-// quiets input NaNs and judges output tininess after destination rounding;
-// gfx1030 retains the gfx11 numeric model. Guest rounding/denormal controls,
-// FP16 overflow, ABS/NEG, OMOD/CLAMP, DPP and overlap are supported. Operands
+// GFX10 supports guest rounding/denormal controls, FP16 overflow, ABS/NEG, OMOD/CLAMP,
+// original DPP inputs, and aliased destination registers. The operands
 // occupy low halves of one VGPR each; the upper destination half is preserved.
 // Loose and bit_exact_best_effort retain the chip's numeric behavior without reporting.
 // Both exact modes use the measured RDNA half arithmetic. Compatibility reports with

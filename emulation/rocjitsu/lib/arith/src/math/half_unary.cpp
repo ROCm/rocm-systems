@@ -9,6 +9,7 @@
 #include "common/float_encoding.h"
 #include "common/sdwa_dispatch.h"
 #include "common/validation.h"
+#include "math/fract.h"
 #include "math/half_unary_exact.h"
 #include "math/unary_impl.h"
 #include "register/dpp.h"
@@ -689,15 +690,30 @@ int rj_arith_v_fract_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instru
 // Compute the fractional part for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_arith_v_fract_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
-                                   uint32_t *const *d, const uint32_t *const *a,
-                                   uint32_t *excp_flag_user) {
+int rocjitsu::arith::gfx12_fract_f16_w32_numeric(uint64_t flags, uint32_t exec_mask,
+                                                 uint64_t instruction_flags, uint32_t *const *d,
+                                                 const uint32_t *const *a,
+                                                 uint32_t *excp_flag_user) {
   flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   return run<rocjitsu::arith::Unary::Fract, false, false, true>(flags, exec_mask, instruction_flags,
                                                                 d, a, excp_flag_user);
+}
+
+int rj_arith_v_fract_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                   uint32_t *const *d, const uint32_t *const *a,
+                                   uint32_t *excp_flag_user) {
+  return rj_arith_v_fract_f16_w32_gfx1201(flags, exec_mask, instruction_flags, d, a,
+                                          excp_flag_user);
+}
+
+int rj_arith_v_fract_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     uint32_t *excp_flag_user) {
+  return rocjitsu::arith::gfx12_fract_f16_w32_numeric(flags, exec_mask, instruction_flags, d, a,
+                                                      excp_flag_user);
 }
 
 // Extract the requested exponent or mantissa component for selected lanes.
@@ -960,15 +976,30 @@ int rj_arith_v_fract_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instru
 // Compute the fractional part for selected lanes.
 // Return errors before changing outputs. FP status is accumulated only when resolved semantics
 // require it.
-int rj_arith_v_fract_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
-                                   uint32_t *const *d, const uint32_t *const *a,
-                                   uint32_t *excp_flag_user) {
+int rocjitsu::arith::gfx12_fract_f16_w64_numeric(uint64_t flags, uint64_t exec_mask,
+                                                 uint64_t instruction_flags, uint32_t *const *d,
+                                                 const uint32_t *const *a,
+                                                 uint32_t *excp_flag_user) {
   flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
   return unary_wave64<rocjitsu::arith::Unary::Fract, false, false, true>(
       flags, exec_mask, instruction_flags, d, a, excp_flag_user);
+}
+
+int rj_arith_v_fract_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                   uint32_t *const *d, const uint32_t *const *a,
+                                   uint32_t *excp_flag_user) {
+  return rj_arith_v_fract_f16_w64_gfx1201(flags, exec_mask, instruction_flags, d, a,
+                                          excp_flag_user);
+}
+
+int rj_arith_v_fract_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                     uint32_t *const *d, const uint32_t *const *a,
+                                     uint32_t *excp_flag_user) {
+  return rocjitsu::arith::gfx12_fract_f16_w64_numeric(flags, exec_mask, instruction_flags, d, a,
+                                                      excp_flag_user);
 }
 
 // Extract the requested exponent or mantissa component for selected lanes.
