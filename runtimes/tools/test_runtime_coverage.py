@@ -54,6 +54,27 @@ class CoverageTest(unittest.TestCase):
             rows[1:], [["libhsa", "5", "1", "2", "3"], ["total", "5", "1", "2", "3"]]
         )
 
+    def test_native_implementation_hits_are_distinct_from_exports(self):
+        self.native.write_text(
+            "FNDA:1,hsa_init\nFNDA:0,__hsa_impl_hsa_init\n"
+            "FNDA:3,__hsa_impl_hsa_init\nFNDA:0,__hsa_impl_hsa_init\n"
+            "FNDA:0,__hsa_impl_hsa_shut_down\n"
+        )
+        with contextlib.redirect_stdout(io.StringIO()):
+            coverage.report_hsa_entries(self.root)
+        with (self.root / "hsa-entries.csv").open() as stream:
+            self.assertEqual(
+                list(csv.reader(stream)),
+                [
+                    ["implementation", "reached"],
+                    ["__hsa_impl_hsa_init", "1"],
+                    ["__hsa_impl_hsa_shut_down", "0"],
+                ],
+            )
+        self.native.write_text("FNDA:1,hsa_init\n")
+        with self.assertRaisesRegex(ValueError, "Missing HSA"):
+            coverage.report_hsa_entries(self.root)
+
     def test_missing_or_empty_report_fails(self):
         self.native.write_text(f"SF:{self.source}\nDA:1,0\n")
         with self.assertRaisesRegex(ValueError, "No runtime hits"):

@@ -66,6 +66,12 @@ Run custom workloads in a separate measurement if comparing in-tree tests.
 `components.csv` gives component totals. `files.csv` also lists inclusive
 missed line ranges. Keep the log and the source revision with each report.
 
+`hsa-entries.csv` records which instrumented `__hsa_impl_*` functions the
+native clients reached. These include tool table entries and legacy aliases.
+An unsupported request or argument rejection also counts as a call. Check
+the probe assertions for the actual outcome. Use the public headers and
+export map to determine which operations the library exposes.
+
 - **Mapped** counts distinct Rust source file and line pairs emitted by
   LLVM for the staged shared image under the runtime source directories.
   This includes mapped error paths. Uncompiled targets, functions omitted
