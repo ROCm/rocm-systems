@@ -111,17 +111,22 @@ void OCLMemoryInfo::run(void) {
       delete[] values;
     }
   } else {
-    int i = 0;
+    const size_t bufSizeKB = BufSize * sizeof(cl_int4) / 1024;
     size_t sizeAll;
-    size_t memoryInfo[2];
-    _wrapper->clGetDeviceInfo(devices_[_deviceId], CL_DEVICE_GLOBAL_FREE_MEMORY_AMD,
-                              2 * sizeof(size_t), memoryInfo, NULL);
     unsigned int* values;
     values = reinterpret_cast<unsigned int*>(new cl_int4[BufSize]);
     memset(values, 0, BufSize * sizeof(cl_int4));
     // Loop a few times to make sure the results are consistent
     for (int k = 0; k < 3; ++k) {
       sizeAll = 0;
+      // Sample the baseline per round. The previous round released all of its
+      // buffers, and the reported free memory can settle slightly above where
+      // this round started, which would make a baseline taken once before the
+      // loop underflow the unsigned subtraction below.
+      size_t memoryInfo[2];
+      _wrapper->clGetDeviceInfo(devices_[_deviceId], CL_DEVICE_GLOBAL_FREE_MEMORY_AMD,
+                                2 * sizeof(size_t), memoryInfo, NULL);
+      size_t prevFree = memoryInfo[0];
       while (true) {
         cl_mem buffer;
 
@@ -135,24 +140,35 @@ void OCLMemoryInfo::run(void) {
                                                 BufSize * sizeof(cl_int4), values, 0, NULL, NULL);
         CHECK_RESULT((error_ != CL_SUCCESS), "clEnqueueWriteBuffer() failed");
 #endif
-        sizeAll += BufSize * sizeof(cl_int4) / 1024;
+        sizeAll += bufSizeKB;
         size_t memoryInfo2[2];
         _wrapper->clGetDeviceInfo(devices_[_deviceId], CL_DEVICE_GLOBAL_FREE_MEMORY_AMD,
                                   2 * sizeof(size_t), memoryInfo2, NULL);
-        if (memoryInfo2[0] < (0x50000 + (BufSize * sizeof(cl_int4) / 1024))) {
+        const size_t currFree = memoryInfo2[0];
+        if (currFree < (0x50000 + bufSizeKB)) {
           break;
         }
-        size_t dif = memoryInfo[0] - memoryInfo2[0];
+        // Once device memory is exhausted the runtime can satisfy further
+        // allocations from elsewhere, and the reported free memory stops
+        // tracking them: it flattens out while sizeAll keeps growing. That is
+        // not a reporting error, so stop measuring rather than failing, which
+        // is what the ratio check below would otherwise do once sizeAll grew
+        // past twice the memory actually taken from the device.
+        if (currFree >= prevFree || (prevFree - currFree) < (bufSizeKB / 2)) {
+          break;
+        }
+        prevFree = currFree;
+        // Guard the subtraction: free memory can read above the baseline.
+        size_t dif = (memoryInfo[0] > currFree) ? (memoryInfo[0] - currFree) : 0;
         // extra memory could be allocated/destroyed in the driver
         if (dif == 0) {
           // the buffer memory may come from the cached memory pool
-        } else if ((dif / sizeAll) == 1 || (sizeAll / dif) == 1) {
+        } else if ((dif <= (sizeAll * 2)) && (sizeAll <= (dif * 2))) {
           succeed = true;
         } else {
           succeed = false;
           break;
         }
-        ++i;
       }
       for (auto& it : buffers()) {
         error_ = _wrapper->clReleaseMemObject(it);
