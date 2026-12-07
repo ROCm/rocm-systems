@@ -2335,17 +2335,22 @@ def gen_bit_pack(ctx: ExecuteContext) -> str | None:
     lines += ['  const uint64_t modifiers = ' + ' | '.join(terms) + ';']
     helper = 'execute_float_pack' if half else 'execute_byte_pack'
     operands = ', '.join(dst + src) + (', /*half_sources=*/true' if half else '')
-    call = [
-        f'  amdgpu::arith::{helper}(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
-        '      flags, modifiers,',
-    ]
-    body = RjArithBody('\n'.join([*lines, *call, f'      {operands});']))
-    if not half and arch in ('rdna3', 'rdna3_5', 'rdna4'):
-        body.native_dpp_complete = True
-        body.native_dpp = '\n'.join([
-            *lines, '  const auto route = amdgpu::arith::decode_native_dpp(*this, wf);',
-            *call, f'      {operands}, &route);', '',
+    def emit(call: str, arguments: str, setup: tuple[str, ...] = ()) -> str:
+        return '\n'.join([
+            *lines, *setup,
+            f'  amdgpu::arith::{call}(wf, {wave_api(api, 32)}, {wave_api(api, 64)},',
+            '      flags, modifiers,',
+            f'      {arguments});',
         ])
+
+    body = RjArithBody(emit(helper, operands))
+    if arch in ('rdna3', 'rdna3_5', 'rdna4'):
+        body.native_dpp_complete = True
+        body.native_dpp = emit(
+            'execute_float_pack<true>' if half else helper,
+            operands + (', 0xf, route' if half else ', &route'),
+            ('  const auto route = amdgpu::arith::decode_native_dpp(*this, wf);',),
+        ) + '\n'
     return body
 
 

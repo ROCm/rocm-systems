@@ -8021,6 +8021,41 @@ TEST(ArithBridgeTest, NormalizedConversionsLayoutsRoundingAndPolicies) {
   }
 }
 
+// v_pack_b32_f16_e64_dpp v20, v20, v21 op_sel:[1,0] row_shr:1 fi:1.
+TEST(ArithBridgeTest, PackF16DppUsesRoutedAAndDestinationLaneB) {
+  constexpr std::array<uint32_t, 3> words = {0xd7110814, 0x00022afa, 0xff051114};
+  for (auto arch :
+       {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5, rocjitsu::IsaFamily::Rdna4}) {
+    for (unsigned width : {32, 64}) {
+      for (auto policy :
+           {ArithmeticSemantics::BitExactStrictWithFpStatus, ArithmeticSemantics::Compatibility}) {
+        BridgeFixture f(arch, width, ArithmeticPolicy{policy});
+        const uint64_t exec = 1ull << (width - 1);
+        f.wave->set_mode_raw(0xf0);
+        f.wave->set_exec(exec);
+        f.wave->clear_pending_alu_causes();
+        f.wave->set_trapsts(0x55);
+        for (unsigned i = 0; i < width; ++i) {
+          f.cu->write_vgpr(f.base() + 20, i, i == width - 2 ? 0x7c01bc00 : 0x80013000);
+          f.cu->write_vgpr(f.base() + 21, i, i == width - 2 ? 0x7c003555 : 0xbc000001);
+        }
+        auto inst = f.decoder->decode_window(words);
+        ASSERT_TRUE(inst.succeeded());
+        ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded());
+        const uint32_t packed = arch == rocjitsu::IsaFamily::Rdna4 ? 0x00017e01 : 0x00017c01;
+        for (unsigned i = 0; i < width; ++i) {
+          EXPECT_EQ(f.cu->read_vgpr(f.base() + 20, i), i == width - 1   ? packed
+                                                       : i == width - 2 ? 0x7c01bc00u
+                                                                        : 0x80013000u);
+        }
+        EXPECT_EQ(f.wave->exec(), exec);
+        EXPECT_EQ(f.wave->trapsts(), 0x55u);
+        EXPECT_EQ(f.wave->pending_alu_causes(), RJ_ARITH_EXCEPTION_INVALID);
+      }
+    }
+  }
+}
+
 TEST(ArithBridgeTest, BitPackingSelectorsAliasingAndPolicies) {
   const uint32_t half_inputs[2][4] = {{0x7c013c00, 0xfc018001, 0x7e55bc00, 0x00010000},
                                       {0x3e00fc01, 0x80017c01, 0xfe550400, 0x80003c00}};

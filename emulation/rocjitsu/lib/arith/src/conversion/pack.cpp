@@ -184,6 +184,34 @@ int run_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *cons
   return RJ_ARITH_SUCCESS;
 }
 
+// Resolve the reporting policy before DPP filters the original EXEC. The
+// pre-GFX12 DX10 control mutes delivery without changing the packed word.
+template <bool Gfx12, typename Mask>
+int rdna_pack_f16(uint64_t flags, Mask exec, uint64_t mode, uint32_t *const *d,
+                  const uint32_t *const *a, const uint32_t *const *b, uint32_t *status) {
+  flags = rocjitsu::arith::resolve_compatibility(
+      flags, status ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
+                    : RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+    return error;
+  }
+  if (exec && rocjitsu::arith::reports_fp_status(flags) && !status) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
+  if constexpr (!Gfx12) {
+    if (!(flags & RJ_ARITH_FP_DX10_CLAMP_OFF)) {
+      flags = rocjitsu::arith::without_fp_status(flags);
+    }
+    flags &= ~RJ_ARITH_FP_DX10_CLAMP_OFF;
+  }
+  const bool quiet_nan = Gfx12 || (flags & RJ_ARITH_FP_IEEE_MODE);
+  if constexpr (sizeof(Mask) == 4) {
+    return run<false, true>(flags, exec, mode, d, a, b, quiet_nan, true, status);
+  } else {
+    return run_wave64<false, true>(flags, exec, mode, d, a, b, quiet_nan, true, status);
+  }
+}
+
 } // namespace
 
 // Saturate packed INT16 values to unsigned bytes with packed elements for selected lanes.
@@ -204,13 +232,7 @@ int rj_arith_v_pack_b32_f16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *const *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
                                       uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, excp_flag_user ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
-                            : RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
-  return run<false, true>(flags, exec_mask, instruction_flags, d, a, b, true, true, excp_flag_user);
+  return rdna_pack_f16<true>(flags, exec_mask, instruction_flags, d, a, b, excp_flag_user);
 }
 
 // Saturate packed INT16 values to unsigned bytes with packed elements for selected lanes.
@@ -231,14 +253,7 @@ int rj_arith_v_pack_b32_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *const *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
                                       uint32_t *excp_flag_user) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, excp_flag_user ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
-                            : RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
-  if (int error = rocjitsu::arith::validate_semantics(flags)) {
-    return error;
-  }
-  return run_wave64<false, true>(flags, exec_mask, instruction_flags, d, a, b, true, true,
-                                 excp_flag_user);
+  return rdna_pack_f16<true>(flags, exec_mask, instruction_flags, d, a, b, excp_flag_user);
 }
 
 // Pack the selected source halfwords for selected lanes.
@@ -247,17 +262,7 @@ int rj_arith_v_pack_b32_f16_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 int rj_arith_v_pack_b32_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                 uint32_t *const *d, const uint32_t *const *a,
                                 const uint32_t *const *b, uint32_t *trapsts) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, trapsts ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
-                     : RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
-  const bool dx10_off = flags & RJ_ARITH_FP_DX10_CLAMP_OFF;
-  flags &= ~RJ_ARITH_FP_DX10_CLAMP_OFF;
-  // DX10_CLAMP suppresses exception delivery, including sNaN, on pre-gfx12 hardware.
-  if (!dx10_off) {
-    flags = rocjitsu::arith::without_fp_status(flags);
-  }
-  return run<false, true>(flags, exec_mask, instruction_flags, d, a, b,
-                          bool(flags & RJ_ARITH_FP_IEEE_MODE), true, trapsts);
+  return rdna_pack_f16<false>(flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
 
 // Pack the selected source halfwords for selected lanes.
@@ -266,17 +271,7 @@ int rj_arith_v_pack_b32_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t ins
 int rj_arith_v_pack_b32_f16_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                 uint32_t *const *d, const uint32_t *const *a,
                                 const uint32_t *const *b, uint32_t *trapsts) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, trapsts ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
-                     : RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
-  const bool dx10_off = flags & RJ_ARITH_FP_DX10_CLAMP_OFF;
-  flags &= ~RJ_ARITH_FP_DX10_CLAMP_OFF;
-  // DX10_CLAMP suppresses exception delivery, including sNaN, on pre-gfx12 hardware.
-  if (!dx10_off) {
-    flags = rocjitsu::arith::without_fp_status(flags);
-  }
-  return run_wave64<false, true>(flags, exec_mask, instruction_flags, d, a, b,
-                                 bool(flags & RJ_ARITH_FP_IEEE_MODE), true, trapsts);
+  return rdna_pack_f16<false>(flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
 
 // Saturate two signed halfwords to bytes. Low-half writes zero-extend; HIGH_D preserves the low

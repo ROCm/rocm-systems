@@ -92,6 +92,40 @@ TEST(ConversionSatPkU8I16W32, Arithmetic) {
 }
 
 // Check byte/halfword packing with modifiers and aliases.
+// Native gfx1100/gfx1201 at MODE 0xf0. FI reads a high-half sNaN from
+// inactive lane 62. Only B's low subnormal in destination lane 63 participates.
+TEST(ConversionPackB32F16, DppRoutesOnlyAAndPreservesInactiveLanes) {
+  constexpr uint64_t exec = 1ull << 63;
+  const uint64_t route = RJ_ARITH_DPP16 | RJ_ARITH_DPP_FI |
+                         (uint64_t{0x111} << RJ_ARITH_DPP_CTRL_SHIFT) | RJ_ARITH_DPP_ROW_MASK |
+                         RJ_ARITH_DPP_BANK_MASK | RJ_ARITH_ALU_HIGH_A;
+  for (bool gfx12 : {false, true}) {
+    auto call = gfx12 ? rj_arith_v_pack_b32_f16_w64_gfx12 : rj_arith_v_pack_b32_f16_w64;
+    for (auto cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+      const auto flags = cpu | (gfx12 ? 0 : RJ_ARITH_FP_DX10_CLAMP_OFF);
+      for (auto policy :
+           {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+        std::array<uint32_t, 64> a, b;
+        a.fill(0x80013000);
+        a[62] = 0x7c01bc00;
+        b.fill(0xbc000001);
+        b[62] = 0x7c003555;
+        auto expected = a;
+        expected[63] = gfx12 ? 0x00017e01 : 0x00017c01;
+        auto *out = a.data();
+        const auto *x = a.data(), *y = b.data();
+        uint32_t state = 0x10;
+        ASSERT_EQ(call(flags | policy, exec, route, &out, &x, &y, &state), RJ_ARITH_SUCCESS);
+        EXPECT_EQ(a, expected);
+        EXPECT_EQ(state, 0x11u);
+      }
+      EXPECT_EQ(call(flags | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, exec, route,
+                     nullptr, nullptr, nullptr, nullptr),
+                RJ_ARITH_ERROR_INVALID_FLAGS);
+    }
+  }
+}
+
 TEST(ConversionPackB32F16W32Gfx11, Arithmetic) {
   check_pack<32, false, true, true>(rj_arith_v_pack_b32_f16_w32);
 }

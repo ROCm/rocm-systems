@@ -31,11 +31,13 @@ int rj_arith_v_sat_pk_u8_i16_w32(uint64_t flags, uint32_t exec_mask, uint64_t in
 // Other payload bits are preserved; input-denormal flushing applies before packing.
 // DPP8/DPP16 permutes A before half selection; B stays in its original lane.
 // No other instruction modifiers apply. Each operand uses one VGPR. Exact
-// result semantics are supported on both architectures (Compatibility resolves to
-// bit_exact_strict); the gfx1100 captures match the RDNA3 model at both IEEE settings. Host FP
-// controls are never changed; arithmetic may raise sticky host flags. Output-denormal
-// flags have no effect. RDNA3 APIs take trapsts; RDNA4 APIs take excp_flag_user.
-// bit_exact_strict_with_fp_status FP status reporting is unsupported on both.
+// result semantics are supported on both architectures; the gfx1100 captures match the RDNA3 model
+// at both IEEE settings. Host FP controls are never changed; arithmetic may raise sticky host
+// flags. Output-denormal flags have no effect. RDNA3 APIs take trapsts; RDNA4 APIs take
+// excp_flag_user. On RDNA4, and pre-GFX12 with DX10_CLAMP clear, an sNaN reports INVALID.
+// A finite pair with a preserved subnormal reports INPUT_DENORM. Either input being infinite
+// or NaN suppresses that lane's INPUT_DENORM. Explicit strict status requires storage for
+// nonempty EXEC. Compatibility resolves to numeric-only when storage is null.
 int rj_arith_v_pack_b32_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                 uint32_t *const *d, const uint32_t *const *a,
                                 const uint32_t *const *b, uint32_t *trapsts);

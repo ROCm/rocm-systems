@@ -555,27 +555,51 @@ inline void execute_float64_word(Wavefront &wave, FloatBinary32Function wave32,
 // Pack two converted values into a full destination word. Half sources read
 // only their selected bytes; these fixed-rounding conversions ignore guest MODE.
 // Commit vector results and optional state only after a successful rj-arith call.
+template <bool Routed = false>
 inline void execute_float_pack(Wavefront &wave, FloatBinary32Function wave32,
                                FloatBinary64Function wave64, uint64_t flags, uint64_t modifiers,
                                const Operand &destination, const Operand &lhs, const Operand &rhs,
+<<<<<<< HEAD
                                bool half_sources) {
   const uint64_t exec_mask = wave.exec() & wave.vgpr_write_mask();
+=======
+                               bool half_sources, uint8_t destination_bytes = 0xF,
+                               const NativeDpp &route = {}) {
+  // DPP routes only A. B and the full packed result belong to the writing lane.
+  const uint64_t writes = (Routed ? route.write_mask : wave.exec()) & wave.vgpr_write_mask();
+>>>>>>> 08aae99d8a (Route RDNA V_PACK_B32_F16 from original A lanes and observe B at writes)
   if (!wave.exec()) {
     return;
   }
   RegisterAccess registers(wave);
   const uint8_t a_bytes = half_sources ? (modifiers & RJ_ARITH_ALU_HIGH_A ? 0xC : 0x3) : 0xF;
   const uint8_t b_bytes = half_sources ? (modifiers & RJ_ARITH_ALU_HIGH_B ? 0xC : 0x3) : 0xF;
-  VectorInput32 a(registers, wave, lhs, wave.exec(), a_bytes);
-  VectorInput32 b(registers, wave, rhs, wave.exec(), b_bytes);
+  VectorInput32 a(registers, wave, lhs, Routed ? route.source_mask : wave.exec(), a_bytes);
+  VectorInput32 b(registers, wave, rhs, Routed ? route.write_mask : wave.exec(), b_bytes);
+  if constexpr (Routed) {
+    modifiers |= route.descriptor;
+  }
   uint32_t causes = 0;
   const bool success = write_vector32_result(
+<<<<<<< HEAD
       wave, registers, destination, exec_mask, [&](uint32_t *const *d, uint64_t write_mask) {
         uint32_t *state = &causes;
         return wave.wf_size() == 32
                    ? wave32(flags, uint32_t(write_mask), modifiers, d, &a.data, &b.data, state)
                    : wave64(flags, write_mask, modifiers, d, &a.data, &b.data, state);
       });
+=======
+      wave, registers, destination, writes,
+      [&](uint32_t *const *d, uint64_t write_mask) {
+        const uint64_t exec = Routed ? wave.exec() : write_mask;
+        uint32_t *state = &causes;
+        return wave.wf_size() == 32
+                   ? wave32(flags, uint32_t(exec), modifiers, d, &a.data, &b.data, state)
+                   : wave64(flags, exec, modifiers, d, &a.data, &b.data, state);
+      },
+      /*allow_direct=*/destination_bytes == 0xF && (!Routed || writes == route.write_mask),
+      destination_bytes);
+>>>>>>> 08aae99d8a (Route RDNA V_PACK_B32_F16 from original A lanes and observe B at writes)
   if (success) {
     wave.set_trapsts(wave.trapsts() | causes);
     wave.raise_alu_causes(causes);
