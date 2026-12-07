@@ -1,6 +1,9 @@
+// Copyright (c) Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 /**
  * @file reader.cpp
- * @brief Implementation of cpu_snap::core::reader.
+ * @brief Implementation of rocprofsys::callstack::reader.
  *
  * The state machine cycles through EXPECT_FILE_HEADER ->
  * EXPECT_CHUNK_HEADER -> EXPECT_CHUNK_BODY -> (back to header).
@@ -18,7 +21,7 @@
  *     leaf_id back to a frame array on demand.
  */
 
-#include "cpu_snap/core/reader.hpp"
+#include "services/callstack/reader.hpp"
 
 #include <algorithm>
 #include <array>
@@ -36,11 +39,30 @@
 static_assert(std::endian::native == std::endian::little,
               "cpu_snap wire format is little-endian only");
 
-#include "cpu_snap/core/records.hpp"
-#include "cpu_snap/core/types.hpp"
+#include <cpu_snap/core/records.hpp>
+#include <cpu_snap/core/types.hpp>
 
-namespace cpu_snap::core
+namespace rocprofsys::callstack
 {
+
+// The wire records stay in cpu-snap until they move here (L1).
+using ::cpu_snap::core::checkpoint_record;
+using ::cpu_snap::core::chunk_header;
+using ::cpu_snap::core::eof_record;
+using ::cpu_snap::core::event_fn;
+using ::cpu_snap::core::file_header;
+using ::cpu_snap::core::k_default_chunk_bytes;
+using ::cpu_snap::core::k_per_tid_checkpoint_entry_bytes;
+using ::cpu_snap::core::k_record_format_version_major;
+using ::cpu_snap::core::lost_record;
+using ::cpu_snap::core::maps_delta_record;
+using ::cpu_snap::core::maps_init_record;
+using ::cpu_snap::core::module_info;
+using ::cpu_snap::core::new_node_record;
+using ::cpu_snap::core::per_tid_checkpoint_entry;
+using ::cpu_snap::core::record_type;
+using ::cpu_snap::core::record_variant;
+using ::cpu_snap::core::sample_record;
 
 namespace
 {
@@ -189,11 +211,11 @@ decode_checkpoint(const std::byte* body, std::uint16_t body_size, checkpoint_rec
     for(std::uint32_t i = 0; i < n_entries; ++i)
     {
         per_tid_checkpoint_entry entry{};
-        entry.tid          = load_le<std::uint32_t>(cur);
-        entry.leaf_id      = load_le<std::uint32_t>(cur + 4);
-        entry.samples      = load_le<std::uint64_t>(cur + 8);
-        entry.lost         = load_le<std::uint64_t>(cur + 16);
-        out.entries[i]     = entry;
+        entry.tid      = load_le<std::uint32_t>(cur);
+        entry.leaf_id  = load_le<std::uint32_t>(cur + 4);
+        entry.samples  = load_le<std::uint64_t>(cur + 8);
+        entry.lost     = load_le<std::uint64_t>(cur + 16);
+        out.entries[i] = entry;
         cur += k_per_tid_checkpoint_entry_bytes;
     }
     return true;
@@ -237,7 +259,7 @@ decode_module(const std::byte*& cur, const std::byte* end, module_info& out)
                     reinterpret_cast<const char*>(cur) + path_len);
     cur += path_len;
 
-    const auto written = static_cast<std::uint32_t>(cur - start);
+    const auto          written = static_cast<std::uint32_t>(cur - start);
     const std::uint32_t padded  = align4(written);
     if(static_cast<std::size_t>(end - cur) < padded - written) return false;
     cur += padded - written;
@@ -265,7 +287,8 @@ decode_maps_init(std::span<const std::byte> body, maps_init_record& out)
 
     // Each module entry is at least k_min_module_bytes.
     constexpr std::size_t k_min_module_bytes = 32;
-    const std::size_t     need = std::size_t{ 16 } + (std::size_t{ n_mods } * k_min_module_bytes);
+    const std::size_t     need =
+        std::size_t{ 16 } + (std::size_t{ n_mods } * k_min_module_bytes);
     if(need > body.size()) return false;
 
     const std::byte* cur = body.data() + 16;
@@ -407,9 +430,9 @@ public:
         std::size_t   pos          = 0;
         while(pos + k_record_header_bytes <= body.size())
         {
-            const auto type_byte = static_cast<std::uint8_t>(body[pos]);
-            const auto body_size = load_le<std::uint16_t>(body.data() + pos + 2);
-            const std::size_t body_off = pos + k_record_header_bytes;
+            const auto        type_byte = static_cast<std::uint8_t>(body[pos]);
+            const auto        body_size = load_le<std::uint16_t>(body.data() + pos + 2);
+            const std::size_t body_off  = pos + k_record_header_bytes;
             if(body_off + body_size > body.size())
             {
                 ++parse_errors;
@@ -441,7 +464,10 @@ public:
 
     /** @return count of records skipped for carrying an unrecognized type
      *          tag since this walker's construction. */
-    [[nodiscard]] std::uint64_t unknown_records() const noexcept { return m_unknown_records; }
+    [[nodiscard]] std::uint64_t unknown_records() const noexcept
+    {
+        return m_unknown_records;
+    }
 
 private:
     [[nodiscard]] dispatch_result dispatch_record(record_type type, const std::byte* body,
@@ -454,7 +480,8 @@ private:
                 case record_type::new_node:
                 {
                     new_node_record rec{};
-                    if(!decode_new_node(body, body_size, rec)) return dispatch_result::decode_error;
+                    if(!decode_new_node(body, body_size, rec))
+                        return dispatch_result::decode_error;
                     switch(m_trie->try_insert(rec.node_id, rec.parent_id, rec.ip))
                     {
                         case trie_resolver::insert_result::invalid:
@@ -463,8 +490,7 @@ private:
                         case trie_resolver::insert_result::full:
                             return dispatch_result::rejected;
                         case trie_resolver::insert_result::inserted:
-                        case trie_resolver::insert_result::identical:
-                            break;
+                        case trie_resolver::insert_result::identical: break;
                     }
                     m_emit(rec);
                     return dispatch_result::ok;
@@ -472,35 +498,40 @@ private:
                 case record_type::sample:
                 {
                     sample_record rec{};
-                    if(!decode_sample(body, body_size, rec)) return dispatch_result::decode_error;
+                    if(!decode_sample(body, body_size, rec))
+                        return dispatch_result::decode_error;
                     m_emit(rec);
                     return dispatch_result::ok;
                 }
                 case record_type::lost:
                 {
                     lost_record rec{};
-                    if(!decode_lost(body, body_size, rec)) return dispatch_result::decode_error;
+                    if(!decode_lost(body, body_size, rec))
+                        return dispatch_result::decode_error;
                     m_emit(rec);
                     return dispatch_result::ok;
                 }
                 case record_type::eof:
                 {
                     eof_record rec{};
-                    if(!decode_eof(body, body_size, rec)) return dispatch_result::decode_error;
+                    if(!decode_eof(body, body_size, rec))
+                        return dispatch_result::decode_error;
                     m_emit(rec);
                     return dispatch_result::ok;
                 }
                 case record_type::checkpoint:
                 {
                     checkpoint_record rec{};
-                    if(!decode_checkpoint(body, body_size, rec)) return dispatch_result::decode_error;
+                    if(!decode_checkpoint(body, body_size, rec))
+                        return dispatch_result::decode_error;
                     m_emit(rec);
                     return dispatch_result::ok;
                 }
                 case record_type::maps_init:
                 {
                     maps_init_record rec{};
-                    if(!decode_maps_init(std::span<const std::byte>(body, body_size), rec))
+                    if(!decode_maps_init(std::span<const std::byte>(body, body_size),
+                                         rec))
                     {
                         return dispatch_result::decode_error;
                     }
@@ -510,7 +541,8 @@ private:
                 case record_type::maps_delta:
                 {
                     maps_delta_record rec{};
-                    if(!decode_maps_delta(body, body_size, rec)) return dispatch_result::decode_error;
+                    if(!decode_maps_delta(body, body_size, rec))
+                        return dispatch_result::decode_error;
                     m_emit(rec);
                     return dispatch_result::ok;
                 }
@@ -554,8 +586,7 @@ public:
     , m_on_chunk{ std::move(on_chunk) }
     {}
 
-    [[nodiscard]] const file_header& header() const noexcept { return m_hdr; }
-    [[nodiscard]] bool               is_fatal() const noexcept { return m_fatal; }
+    [[nodiscard]] bool is_fatal() const noexcept { return m_fatal; }
 
     void feed(std::span<const std::byte> data) noexcept
     {
@@ -636,7 +667,8 @@ private:
                               m_hdr.magic[2] == 'N' && m_hdr.magic[3] == 'P';
         const bool chunk_bytes_ok = m_hdr.chunk_bytes >= k_reader_min_chunk_bytes &&
                                     m_hdr.chunk_bytes <= k_reader_max_chunk_bytes;
-        if(!magic_ok || m_hdr.version_major != k_record_format_version_major || !chunk_bytes_ok)
+        if(!magic_ok || m_hdr.version_major != k_record_format_version_major ||
+           !chunk_bytes_ok)
         {
             ++m_counters->parse_errors;
             m_fatal = true;
@@ -659,7 +691,8 @@ private:
         if(m_first_chunk_seen)
         {
             if(ch.chunk_seq <= m_counters->last_seen_seq) return false;
-            if(ch.chunk_seq - m_counters->last_seen_seq > k_max_resync_seq_jump) return false;
+            if(ch.chunk_seq - m_counters->last_seen_seq > k_max_resync_seq_jump)
+                return false;
         }
         return true;
     }
@@ -669,14 +702,15 @@ private:
     void resync_from_pending() noexcept
     {
         ++m_counters->resyncs;
-        constexpr std::array<std::byte, 2> k_chunk_magic{ std::byte{ 'C' }, std::byte{ 'H' } };
+        constexpr std::array<std::byte, 2> k_chunk_magic{ std::byte{ 'C' },
+                                                          std::byte{ 'H' } };
 
         std::size_t drop = m_pending.size();
         if(m_pending.size() > 1)
         {
             const auto search_from = m_pending.begin() + 1;
-            const auto found        = std::search(search_from, m_pending.end(),
-                                                   k_chunk_magic.begin(), k_chunk_magic.end());
+            const auto found       = std::search(search_from, m_pending.end(),
+                                                 k_chunk_magic.begin(), k_chunk_magic.end());
             if(found != m_pending.end())
             {
                 drop = static_cast<std::size_t>(found - m_pending.begin());
@@ -688,7 +722,8 @@ private:
             }
         }
         m_counters->bytes_skipped += drop;
-        m_pending.erase(m_pending.begin(), m_pending.begin() + static_cast<std::ptrdiff_t>(drop));
+        m_pending.erase(m_pending.begin(),
+                        m_pending.begin() + static_cast<std::ptrdiff_t>(drop));
     }
 
     void finish_chunk_header() noexcept
@@ -740,12 +775,12 @@ private:
         {
             if(m_on_chunk)
             {
-                m_on_chunk(std::span<const std::byte>{ m_chunk_buf.data(),
-                                                       m_chunk_buf.size() });
+                m_on_chunk(
+                    std::span<const std::byte>{ m_chunk_buf.data(), m_chunk_buf.size() });
             }
-        } catch(...)  // NOLINT(bugprone-empty-catch): host chunk callback failures are not stream errors
-        {
-        }
+        } catch(...)  // NOLINT(bugprone-empty-catch): host chunk callback failures are
+                      // not stream errors
+        {}
         m_chunk_buf.clear();
         m_chunk_body_filled = 0;
         m_state             = state::expect_chunk_header;
@@ -844,12 +879,6 @@ reader::resolve_stack(std::uint32_t leaf_id) const
     return m_impl->resolve_stack(leaf_id);
 }
 
-const file_header&
-reader::header() const noexcept
-{
-    return m_impl->assembler.header();
-}
-
 const reader_counters&
 reader::counters() const noexcept
 {
@@ -862,4 +891,4 @@ reader::is_fatal() const noexcept
     return m_impl->assembler.is_fatal();
 }
 
-}  // namespace cpu_snap::core
+}  // namespace rocprofsys::callstack

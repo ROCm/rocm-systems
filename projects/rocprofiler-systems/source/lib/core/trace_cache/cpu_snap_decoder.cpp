@@ -7,9 +7,9 @@
 #include "core/trace_cache/sample_type.hpp"
 #include "logger/debug.hpp"
 #include "rocprofiler-systems/categories.h"
+#include "services/callstack/reader.hpp"
 
 #include <cpu_snap/core/module_map.hpp>
-#include <cpu_snap/core/reader.hpp>
 #include <cpu_snap/core/records.hpp>
 #include <cpu_snap/processing/symbols/symbolizer.hpp>
 
@@ -192,7 +192,7 @@ struct cpu_snap_decoder::impl
     on_slice_fn                on_slice;
     std::vector<std::string>   skipped_module_prefixes;
     std::vector<std::uint64_t> sampling_resumes;
-    ::cpu_snap::core::reader   reader;
+    callstack::reader          reader;
     // Modules loaded over time, from the stream's maps records; read by the symbolizer.
     ::cpu_snap::core::module_map                modules;
     ::cpu_snap::processing::symbols::symbolizer symbols{

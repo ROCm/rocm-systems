@@ -1,3 +1,6 @@
+// Copyright (c) Advanced Micro Devices, Inc.
+// SPDX-License-Identifier: MIT
+
 #pragma once
 
 /**
@@ -18,34 +21,34 @@
 #include <span>
 #include <vector>
 
-#include "cpu_snap/core/records.hpp"
-#include "cpu_snap/core/types.hpp"
+#include <cpu_snap/core/records.hpp>
+#include <cpu_snap/core/types.hpp>
 
-namespace cpu_snap::core
+namespace rocprofsys::callstack
 {
 
 /** @brief Stream-health counters exposed by reader. */
 struct reader_counters
 {
     /** Total bytes accepted via @ref reader::feed. */
-    std::uint64_t bytes_fed       = 0;
+    std::uint64_t bytes_fed = 0;
     /** Records that fired the event callback. */
     std::uint64_t records_emitted = 0;
     /** Per-record parse errors absorbed inside an otherwise valid chunk. */
-    std::uint64_t parse_errors    = 0;
+    std::uint64_t parse_errors = 0;
     /** Number of detected gaps in the chunk_seq sequence. */
-    std::uint64_t gap_count       = 0;
+    std::uint64_t gap_count = 0;
     /** Highest chunk_seq observed so far. */
-    std::uint64_t last_seen_seq   = 0;
+    std::uint64_t last_seen_seq = 0;
     /** Records skipped because their type tag was unrecognized. */
     std::uint64_t unknown_records = 0;
     /** Chunk headers rejected for an out-of-budget records_byte_count. */
     std::uint64_t chunks_rejected = 0;
     /** Number of times the reader forward-scanned for the next plausible
      *  chunk header after rejecting one. */
-    std::uint64_t resyncs         = 0;
+    std::uint64_t resyncs = 0;
     /** Total bytes discarded while resyncing after a rejected chunk header. */
-    std::uint64_t bytes_skipped   = 0;
+    std::uint64_t bytes_skipped = 0;
 };
 
 /**
@@ -76,7 +79,7 @@ public:
      * @param fn Callback to install, or a null function to silence
      *           emissions without affecting counters.
      */
-    void on_event(event_fn fn);
+    void on_event(::cpu_snap::core::event_fn fn);
 
     /**
      * @brief Feed the next slice of bytes.
@@ -101,13 +104,6 @@ public:
     [[nodiscard]] std::vector<std::uint64_t> resolve_stack(std::uint32_t leaf_id) const;
 
     /**
-     * @brief The file_header captured from the stream prefix.
-     * @return Parsed header. Zero-initialised (magic == {0,0,0,0})
-     *         until the first 64 bytes have been parsed.
-     */
-    [[nodiscard]] const file_header& header() const noexcept;
-
-    /**
      * @brief Snapshot of the stream-health counters.
      * @return Reference to the counter block, valid until the next feed() call.
      */
@@ -127,4 +123,4 @@ private:
     std::unique_ptr<impl> m_impl;
 };
 
-}  // namespace cpu_snap::core
+}  // namespace rocprofsys::callstack

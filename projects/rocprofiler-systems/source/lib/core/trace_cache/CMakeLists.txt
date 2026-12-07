@@ -19,6 +19,11 @@ target_sources(rocprofiler-systems-core-library PRIVATE ${trace_cache_sources})
 
 target_link_libraries(rocprofiler-systems-core-library PRIVATE cpu_snap::processing)
 
+target_link_libraries(
+    rocprofiler-systems-core-library
+    PRIVATE rocprofiler-systems::rocprofiler-systems-callstack-service
+)
+
 target_include_directories(
     rocprofiler-systems-core-library
     PUBLIC ${CMAKE_CURRENT_LIST_DIR}

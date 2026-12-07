@@ -1,7 +1,5 @@
 add_library(core STATIC
-    module_map.cpp
-    reader.cpp
-    sample_reconstructor.cpp)
+    module_map.cpp)
 add_library(cpu_snap::core ALIAS core)
 
 target_include_directories(core PUBLIC
