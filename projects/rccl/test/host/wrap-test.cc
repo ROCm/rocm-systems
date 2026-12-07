@@ -8481,6 +8481,52 @@ TEST(WrapMicrotestIsolated, SelectAllGather_Gfx1250RankScaledLL128) {
       });
 }
 
+// The hierarchical DDA AllGather window: from 32 MiB up to 16 ranks and from 16 MiB above, up to 1 GiB below 4
+// nodes and up to 512 MiB from 4 nodes.
+TEST(WrapMicrotestIsolated, SelectAllGather_DdaFabricHierWindow) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectAllGather_DdaFabricHierWindow",
+      []() {
+        ScopedHook hierEligible(g_allGatherDdaFabricHierEligible,
+                                [](ncclComm*, const void*, void*, size_t, ncclDataType_t) { return true; });
+        rcclArchThresholds table = *Gfx1250Table();
+        table.ddaAgHierMinBytes = 32 * kMiB;
+        table.ddaAgHierMaxBytes = 1024 * kMiB;
+        table.ddaAgHierSmallCommMaxRanks = 16;
+        table.ddaAgHierLargeCommMinBytes = 16 * kMiB;
+        table.ddaAgHierManyNodes = 4;
+        table.ddaAgHierManyNodesMaxBytes = 512 * kMiB;
+        ncclComm* comm = MakeArDdaComm(16);
+        comm->archThresholds = &table;
+        auto isHier = [&](int nRanks, int nNodes, size_t totalBytes) {
+          comm->nRanks = nRanks;
+          comm->nNodes = nNodes;
+          rcclCollDecision decision{};
+          EXPECT_EQ(ncclSuccess, rcclSelectAllGather(comm, nullptr, nullptr,
+                                                      totalBytes / sizeof(float) / (size_t)nRanks, ncclFloat32,
+                                                      /*stream=*/nullptr, /*query=*/true,
+                                                      /*graphCapturingHint=*/false, &decision));
+          return decision.algo == (int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_HIER;
+        };
+        // Up to 16 ranks the window starts at 32 MiB, and fewer than 4 nodes it runs to 1 GiB.
+        EXPECT_TRUE(isHier(16, 1, 32 * kMiB));
+        EXPECT_FALSE(isHier(16, 1, 32 * kMiB - 16 * 4));
+        EXPECT_TRUE(isHier(16, 3, 1024 * kMiB));
+        EXPECT_FALSE(isHier(16, 3, 1024 * kMiB + 16 * 4));
+        // From 4 nodes it runs to 512 MiB.
+        EXPECT_TRUE(isHier(16, 4, 512 * kMiB));
+        EXPECT_FALSE(isHier(16, 4, 512 * kMiB + 16 * 4));
+        // Above 16 ranks the window starts at 16 MiB.
+        EXPECT_TRUE(isHier(32, 4, 16 * kMiB));
+        EXPECT_FALSE(isHier(32, 4, 16 * kMiB - 32 * 4));
+        // A table without a hierarchical window never takes it.
+        table.ddaAgHierMaxBytes = 0;
+        table.ddaAgHierManyNodesMaxBytes = 0;
+        EXPECT_FALSE(isHier(16, 1, 64 * kMiB));
+        DeleteCommWithArch(comm);
+      });
+}
+
 // An explicit RCCL_FORCE_CE=1 still forces CE-Scratch where the table does not.
 TEST(WrapMicrotestIsolated, SelectAllGather_ExplicitForceCeForcesCeScratch) {
   RUN_ISOLATED_TEST(
