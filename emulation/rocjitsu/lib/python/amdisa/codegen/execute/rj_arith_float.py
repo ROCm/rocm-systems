@@ -1204,7 +1204,7 @@ def gen_float_unary64_fract(ctx: ExecuteContext) -> str | None:
     )
     if mnemonic == 'V_FRACT_F64':
         if arch in ('rdna1', 'rdna2'):
-            api = 'rj_arith_v_fract_f64'
+            api = 'rj_arith_v_fract_f64_gfx10'
         elif arch == 'cdna5':
             api = 'rj_arith_v_fract_f64_gfx1250'
     lines = []
@@ -2473,7 +2473,7 @@ def gen_float64_word(ctx: ExecuteContext) -> str | None:
         )
     )
     if ldexp and arch in ('rdna1', 'rdna2', 'cdna5'):
-        suffix = '_gfx1250' if arch == 'cdna5' else ''
+        suffix = '_gfx1250' if arch == 'cdna5' else '_gfx10'
     api = 'rj_arith_' + mnemonic.lower() + suffix
     wave64 = 'nullptr' if arch == 'cdna5' and legacy_preop else wave_api(api, 64)
     rounding = ', /*preop_rounding=*/true' if legacy_preop else ''
@@ -2508,7 +2508,7 @@ def gen_older_ldexp32(ctx: ExecuteContext) -> str | None:
     ):
         return None
     # The inherited LDEXP operation ignores source modifiers on its integer exponent.
-    suffix = '' if ctx.arch_name.startswith('rdna') else '_gfx942'
+    suffix = '_gfx10' if ctx.arch_name.startswith('rdna') else '_gfx942'
     return '\n'.join(
         [
             '  const uint64_t modifiers = ((inst_.abs & 1) ? RJ_ARITH_ALU_ABS_A : 0u) |',
@@ -3396,6 +3396,8 @@ def gen_float_binary16(ctx: ExecuteContext) -> str | None:
                 else '_gfx942' if arch.startswith('cdna') else ''
             )
         )
+    if arch in ('rdna1', 'rdna2') and mnemonic == 'V_LDEXP_F16':
+        api = 'rj_arith_v_ldexp_f16_gfx10'
     if arch == 'cdna5' and mnemonic == 'V_LDEXP_F16':
         api = 'rj_arith_v_ldexp_f16_gfx1250'
     lines = (

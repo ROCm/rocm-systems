@@ -514,7 +514,7 @@ def test_half_binary_arithmetic_modes_and_selectors(arch, name):
     vop2 = gen_float_binary16(context(arch, name, ['d'], ['a', 'b'], is_vop3=False))
     assert 'inst_.op' not in vop2 and 'RJ_ARITH_ALU_HIGH' not in vop2
     older = gen_float_binary16(context('rdna1', name, ['d'], ['a', 'b'], is_vop3=True))
-    assert_routes_to(older, 'rj_arith_' + name.lower(), '' if name == 'V_LDEXP_F16' else '_gfx1010')
+    assert_routes_to(older, 'rj_arith_' + name.lower(), '_gfx10' if name == 'V_LDEXP_F16' else '_gfx1010')
 
 
 @pytest.mark.parametrize('arch', ['rdna3', 'rdna4'])
@@ -3593,7 +3593,7 @@ def test_gfx10_half_arithmetic_policy_and_sdwa(arch, suffix, vop3):
 
     for name in sorted(BINARY_ARITHMETIC_F16):
         body = gen_float_binary16(context(arch, name, ['d'], ['a', 'b'], is_vop3=vop3))
-        model = '' if name == 'V_LDEXP_F16' else f'_{suffix}'
+        model = '_gfx10' if name == 'V_LDEXP_F16' else f'_{suffix}'
         assert_routes_to(body, f'rj_arith_{name.lower()}', model)
         assert ('execute_float_binary16_sdwa' in body) == (not vop3)
         assert 'execute_sdwa_float_binary16' not in body
@@ -3930,7 +3930,7 @@ def test_older_radeon_fp64_routes_and_policy(arch):
             end += 1
         body = source[match.end() : end - 1]
         suffix = (
-            ''
+            '_gfx10'
             if match[1] == 'VLdexpF64'
             else '_gfx10' if arch == 'rdna2' and match[1] == 'VFmaF64' else '_gfx950'
         )
@@ -4091,7 +4091,7 @@ def test_inherited_fract_preserves_guest_rounding_and_legacy_output_policy(arch)
                 )
             )
             if bits == 64 and arch in ('rdna1', 'rdna2', 'cdna5'):
-                suffix = '_gfx1250' if arch == 'cdna5' else ''
+                suffix = '_gfx1250' if arch == 'cdna5' else '_gfx10'
             assert_routes_symbol(body, f'rj_arith_v_fract_f{bits}_w32{suffix}')
             assert ('execute_float_unary_sdwa' in body) == (bits == 32 and not vop3)
             if bits == 32:
@@ -4112,7 +4112,7 @@ def test_older_ldexp32_binding(arch):
     body = gen_older_ldexp32(
         context(arch, 'V_LDEXP_F32', ['dst'], ['a', 'b'], is_vop3=True)
     )
-    suffix = '' if arch.startswith('rdna') else '_gfx942'
+    suffix = '_gfx10' if arch.startswith('rdna') else '_gfx942'
     assert_routes_to(body, 'rj_arith_v_ldexp_f32', suffix)
     assert 'RJ_ARITH_ALU_ABS_B' not in body
     assert 'RJ_ARITH_ALU_NEG_B' not in body

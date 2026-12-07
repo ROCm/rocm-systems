@@ -41,6 +41,13 @@ inline double as_double(uint64_t bits) { return rocjitsu::arith::bit_cast<double
 // Return the FP64 representation without numeric conversion.
 inline uint64_t double_bits(double value) { return rocjitsu::arith::bit_cast<uint64_t>(value); }
 
+// GFX10 routes that were historically backed by CDNA keep that implementation
+// for explicitly requested Loose and BestEffort. Compatibility selects the
+// qualified RDNA entry, which resolves status according to its own contract.
+inline bool uses_inherited_gfx10_numeric(uint64_t flags) {
+  return (flags & RJ_ARITH_SEMANTICS_MASK) <= RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT;
+}
+
 // Resolve only the semantics field for validation; explicit modes are unchanged.
 // Callers preserve any additional Compatibility policy before calling this helper.
 inline uint64_t resolve_compatibility(uint64_t flags, uint64_t semantics) {

@@ -939,11 +939,9 @@ int rj_arith_v_div_fixup_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *const *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
                                        const uint32_t *const *c, uint32_t *fp_status) {
-  const uint64_t semantics = flags & RJ_ARITH_SEMANTICS_MASK;
-  const auto execute =
-      semantics == RJ_ARITH_SEMANTICS_LOOSE || semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT
-          ? rj_arith_v_div_fixup_f16_w32_gfx942
-          : rj_arith_v_div_fixup_f16_w32;
+  const auto execute = rocjitsu::arith::uses_inherited_gfx10_numeric(flags)
+                           ? rj_arith_v_div_fixup_f16_w32_gfx942
+                           : rj_arith_v_div_fixup_f16_w32;
   return execute(flags, exec_mask, instruction_flags, d, a, b, c, fp_status);
 }
 
@@ -951,11 +949,9 @@ int rj_arith_v_div_fixup_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *const *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
                                        const uint32_t *const *c, uint32_t *fp_status) {
-  const uint64_t semantics = flags & RJ_ARITH_SEMANTICS_MASK;
-  const auto execute =
-      semantics == RJ_ARITH_SEMANTICS_LOOSE || semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT
-          ? rj_arith_v_div_fixup_f16_w64_gfx942
-          : rj_arith_v_div_fixup_f16_w64;
+  const auto execute = rocjitsu::arith::uses_inherited_gfx10_numeric(flags)
+                           ? rj_arith_v_div_fixup_f16_w64_gfx942
+                           : rj_arith_v_div_fixup_f16_w64;
   return execute(flags, exec_mask, instruction_flags, d, a, b, c, fp_status);
 }
 
@@ -963,11 +959,9 @@ int rj_arith_v_div_fixup_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *const *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
                                        const uint32_t *const *c, uint32_t *fp_status) {
-  const uint64_t semantics = flags & RJ_ARITH_SEMANTICS_MASK;
-  const auto execute =
-      semantics == RJ_ARITH_SEMANTICS_LOOSE || semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT
-          ? rj_arith_v_div_fixup_f32_w32_gfx942
-          : rj_arith_v_div_fixup_f32_w32;
+  const auto execute = rocjitsu::arith::uses_inherited_gfx10_numeric(flags)
+                           ? rj_arith_v_div_fixup_f32_w32_gfx942
+                           : rj_arith_v_div_fixup_f32_w32;
   return execute(flags, exec_mask, instruction_flags, d, a, b, c, fp_status);
 }
 
@@ -975,11 +969,9 @@ int rj_arith_v_div_fixup_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *const *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
                                        const uint32_t *const *c, uint32_t *fp_status) {
-  const uint64_t semantics = flags & RJ_ARITH_SEMANTICS_MASK;
-  const auto execute =
-      semantics == RJ_ARITH_SEMANTICS_LOOSE || semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT
-          ? rj_arith_v_div_fixup_f32_w64_gfx942
-          : rj_arith_v_div_fixup_f32_w64;
+  const auto execute = rocjitsu::arith::uses_inherited_gfx10_numeric(flags)
+                           ? rj_arith_v_div_fixup_f32_w64_gfx942
+                           : rj_arith_v_div_fixup_f32_w64;
   return execute(flags, exec_mask, instruction_flags, d, a, b, c, fp_status);
 }
 
@@ -987,11 +979,9 @@ int rj_arith_v_div_fixup_f64_w32_gfx10(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *const *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
                                        const uint32_t *const *c, uint32_t *fp_status) {
-  const uint64_t semantics = flags & RJ_ARITH_SEMANTICS_MASK;
-  const auto execute =
-      semantics == RJ_ARITH_SEMANTICS_LOOSE || semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT
-          ? rj_arith_v_div_fixup_f64_w32_gfx942
-          : rj_arith_v_div_fixup_f64_w32;
+  const auto execute = rocjitsu::arith::uses_inherited_gfx10_numeric(flags)
+                           ? rj_arith_v_div_fixup_f64_w32_gfx942
+                           : rj_arith_v_div_fixup_f64_w32;
   return execute(flags, exec_mask, instruction_flags, d, a, b, c, fp_status);
 }
 
@@ -999,10 +989,8 @@ int rj_arith_v_div_fixup_f64_w64_gfx10(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *const *d,
                                        const uint32_t *const *a, const uint32_t *const *b,
                                        const uint32_t *const *c, uint32_t *fp_status) {
-  const uint64_t semantics = flags & RJ_ARITH_SEMANTICS_MASK;
-  const auto execute =
-      semantics == RJ_ARITH_SEMANTICS_LOOSE || semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT
-          ? rj_arith_v_div_fixup_f64_w64_gfx942
-          : rj_arith_v_div_fixup_f64_w64;
+  const auto execute = rocjitsu::arith::uses_inherited_gfx10_numeric(flags)
+                           ? rj_arith_v_div_fixup_f64_w64_gfx942
+                           : rj_arith_v_div_fixup_f64_w64;
   return execute(flags, exec_mask, instruction_flags, d, a, b, c, fp_status);
 }

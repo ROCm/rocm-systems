@@ -16,6 +16,15 @@
 
 #include <stdint.h>
 
+static int rj_arith_v_ldexp_f32_w32_numeric(uint64_t flags, uint32_t exec_mask,
+                                            uint64_t instruction_flags, uint32_t *const *d,
+                                            const uint32_t *const *a, const uint32_t *const *b,
+                                            [[maybe_unused]] uint32_t *trapsts);
+static int rj_arith_v_ldexp_f64_w32_numeric(uint64_t flags, uint32_t exec_mask,
+                                            uint64_t instruction_flags, uint32_t *const *d,
+                                            const uint32_t *const *a, const uint32_t *const *b,
+                                            [[maybe_unused]] uint32_t *trapsts);
+
 namespace {
 
 // Adapted from rocjitsu shared/fp_mode.h::ldexp and division.h::div_round.
@@ -264,8 +273,8 @@ int ldexp_wave64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                  const uint32_t *const *a, const uint32_t *const *b, uint32_t *excp_flag_user) {
   constexpr auto instruction =
       Cdna   ? (Fp64 ? rj_arith_v_ldexp_f64_w32_gfx942 : rj_arith_v_ldexp_f32_w32_gfx942)
-      : Fp64 ? (Rdna3 ? rj_arith_v_ldexp_f64_w32 : rj_arith_v_ldexp_f64_w32_gfx12)
-             : (Rdna3 ? rj_arith_v_ldexp_f32_w32 : rj_arith_v_ldexp_f32_w32_gfx12);
+      : Fp64 ? (Rdna3 ? rj_arith_v_ldexp_f64_w32_numeric : rj_arith_v_ldexp_f64_w32_gfx1250)
+             : (Rdna3 ? rj_arith_v_ldexp_f32_w32_numeric : rj_arith_v_ldexp_f32_w32_gfx1250);
 
   // Validate before either Wave64 half can modify outputs, even when EXEC is empty.
   if (int error =
@@ -631,4 +640,58 @@ int rj_arith_v_ldexp_f64_w64_gfx950(uint64_t flags, uint64_t exec_mask, uint64_t
                                     uint32_t *const *d, const uint32_t *const *a,
                                     const uint32_t *const *b, uint32_t *trapsts) {
   return rj_arith_v_ldexp_f64_w64_numeric(flags, exec_mask, instruction_flags, d, a, b, trapsts);
+}
+
+int rj_arith_v_ldexp_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                   uint32_t *const *d, const uint32_t *const *a,
+                                   const uint32_t *const *b, uint32_t *trapsts) {
+  const auto execute = rocjitsu::arith::uses_inherited_gfx10_numeric(flags)
+                           ? rj_arith_v_ldexp_f16_w32_gfx942
+                           : rj_arith_v_ldexp_f16_w32;
+  return execute(flags, exec_mask, instruction_flags, d, a, b, trapsts);
+}
+
+int rj_arith_v_ldexp_f16_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                   uint32_t *const *d, const uint32_t *const *a,
+                                   const uint32_t *const *b, uint32_t *trapsts) {
+  const auto execute = rocjitsu::arith::uses_inherited_gfx10_numeric(flags)
+                           ? rj_arith_v_ldexp_f16_w64_gfx942
+                           : rj_arith_v_ldexp_f16_w64;
+  return execute(flags, exec_mask, instruction_flags, d, a, b, trapsts);
+}
+
+int rj_arith_v_ldexp_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                   uint32_t *const *d, const uint32_t *const *a,
+                                   const uint32_t *const *b, uint32_t *trapsts) {
+  const auto execute = rocjitsu::arith::uses_inherited_gfx10_numeric(flags)
+                           ? rj_arith_v_ldexp_f32_w32_gfx942
+                           : rj_arith_v_ldexp_f32_w32;
+  return execute(flags, exec_mask, instruction_flags, d, a, b, trapsts);
+}
+
+int rj_arith_v_ldexp_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                   uint32_t *const *d, const uint32_t *const *a,
+                                   const uint32_t *const *b, uint32_t *trapsts) {
+  const auto execute = rocjitsu::arith::uses_inherited_gfx10_numeric(flags)
+                           ? rj_arith_v_ldexp_f32_w64_gfx942
+                           : rj_arith_v_ldexp_f32_w64;
+  return execute(flags, exec_mask, instruction_flags, d, a, b, trapsts);
+}
+
+int rj_arith_v_ldexp_f64_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
+                                   uint32_t *const *d, const uint32_t *const *a,
+                                   const uint32_t *const *b, uint32_t *trapsts) {
+  const auto execute = rocjitsu::arith::uses_inherited_gfx10_numeric(flags)
+                           ? rj_arith_v_ldexp_f64_w32_gfx942
+                           : rj_arith_v_ldexp_f64_w32;
+  return execute(flags, exec_mask, instruction_flags, d, a, b, trapsts);
+}
+
+int rj_arith_v_ldexp_f64_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
+                                   uint32_t *const *d, const uint32_t *const *a,
+                                   const uint32_t *const *b, uint32_t *trapsts) {
+  const auto execute = rocjitsu::arith::uses_inherited_gfx10_numeric(flags)
+                           ? rj_arith_v_ldexp_f64_w64_gfx942
+                           : rj_arith_v_ldexp_f64_w64;
+  return execute(flags, exec_mask, instruction_flags, d, a, b, trapsts);
 }
