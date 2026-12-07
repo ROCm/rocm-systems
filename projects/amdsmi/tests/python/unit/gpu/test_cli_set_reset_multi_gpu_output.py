@@ -8,11 +8,15 @@ Drives the real ``set_gpu``/``reset`` handlers and the real ``AMDSMILogger`` ove
 fake GPUs, with the compiled ``amdsmi`` package stubbed.
 """
 
+import collections
 import contextlib
 import csv
+import enum
 import io
 import json
 import os
+import sys
+import tempfile
 import types
 import unittest
 
@@ -70,9 +74,10 @@ _RESET_OPTIONS = (
     "perf_determinism",
     "power_cap",
     "clean_local_data",
-    "mem_carveout",
     "gtt",
 )
+_AmppConfigure = collections.namedtuple("_AmppConfigure", "file_path profile_name fields")
+_ClkLevel = collections.namedtuple("_ClkLevel", "clk_type perf_levels")
 
 
 class _FakeLibraryException(Exception):
@@ -100,14 +105,14 @@ def _fake_amdsmi():
         AMDSMI_STATUS_INVAL=_STATUS_INVAL,
         AMDSMI_STATUS_NOT_SUPPORTED=_STATUS_NOT_SUPPORTED,
         AMDSMI_STATUS_NO_PERM=_STATUS_NO_PERM,
-        AMDSMI_STATUS_SETTING_UNAVAILABLE=99,
     )
     interface = fake_module(
         "amdsmi.amdsmi_interface",
         AMDSMI_MAX_PPT_LIMIT=0,
         AMDSMI_MAX_UTIL=100,
         amdsmi_wrapper=wrapper,
-        AmdSmiDevPerfLevel={"AUTO": "AUTO", "LOW": "LOW", "HIGH": "HIGH"},
+        AmdSmiDevPerfLevel=enum.Enum("AmdSmiDevPerfLevel", "AUTO MANUAL"),
+        AmdSmiClkType=enum.Enum("AmdSmiClkType", "SYS MEM PCIE DF SOC"),
         AmdSmiMemoryPartitionType={"NPS1": "NPS1"},
         amdsmi_get_gpu_device_bdf=lambda handle: f"0000:0{handle[-1]}:00.0",
     )
@@ -119,7 +124,15 @@ def _fake_amdsmi():
         "amdsmi.amdsmi_exception": exception,
         "amdsmi.amdsmi_wrapper": wrapper,
         "amdsmi_helpers": fake_module(
-            "amdsmi_helpers", AMDSMIHelpers=type("AMDSMIHelpers", (), {})
+            "amdsmi_helpers",
+            AMDSMIHelpers=type(
+                "AMDSMIHelpers",
+                (),
+                {
+                    "is_valid_ampp_field_name": staticmethod(lambda name: isinstance(name, str)),
+                    "parse_ampp_field_value": staticmethod(lambda value: value),
+                },
+            ),
         ),
     }
 
@@ -136,10 +149,12 @@ class _ErrorCollector:
 
 
 class _Helpers:
-    """Stands in for ``AMDSMIHelpers``; ``handle_gpus`` mirrors the real device loop."""
+    """Stands in for ``AMDSMIHelpers``. ``handle_gpus`` reproduces the multi-GPU loop's
+    error routing: a DEVICE-severity CLI error is recorded and the loop goes on; others abort."""
 
-    def __init__(self):
+    def __init__(self, exceptions):
         self.error_collector = _ErrorCollector()
+        self._exceptions = exceptions
 
     def check_required_groups(self):
         pass
@@ -149,9 +164,6 @@ class _Helpers:
 
     def get_gpu_id_from_device_handle(self, handle):
         return int(handle[len("gpu") :])
-
-    def get_perf_levels(self):
-        return (["AUTO", "LOW", "HIGH", "UNKNOWN"], "")
 
     def increment_set_count(self):
         pass
@@ -171,11 +183,30 @@ class _Helpers:
         if isinstance(args.gpu, list):
             if len(args.gpu) > 1:
                 for handle in args.gpu:
-                    subcommand(args, multiple_devices=True, gpu=handle)
+                    try:
+                        subcommand(args, multiple_devices=True, gpu=handle)
+                    except self._exceptions.AmdSmiException as e:
+                        if e.severity != self._exceptions.AmdSmiErrorSeverity.DEVICE:
+                            raise
+                        self.error_collector.record(e.value)
                 logger.print_output(multiple_device_enabled=True)
                 return True, args.gpu
             args.gpu = args.gpu[0]
         return False, args.gpu
+
+
+_AMPP_SECTION = {
+    "profiles": [{"name": "p0", "is_writable": True, "fields": [{"name": "f0", "value": 1}]}]
+}
+
+
+def _ampp_file(test, sections):
+    """Write an ``amd-smi static --ampp --json``-shaped file with one ``ampp`` section per GPU."""
+    gpu_data = [{"gpu": gpu_id, "ampp": section} for gpu_id, section in enumerate(sections)]
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as handle:
+        json.dump({"gpu_data": gpu_data}, handle)
+    test.addCleanup(os.unlink, handle.name)
+    return handle.name
 
 
 def _args(options, gpu, **values):
@@ -204,9 +235,11 @@ class _HandlerCase(unittest.TestCase):
         cls.reset_module = load_cli_module(
             "reset_under_test", os.path.join(subcommands, "reset.py"), sys_path_dir=_CLI_DIR
         )
+        cls.exceptions = sys.modules[cls.set_module.AmdSmiInvalidFilePathException.__module__]
 
     def _run(self, commands_cls, method, output_format, args, stdout=None):
-        helpers = _Helpers()
+        helpers = _Helpers(self.exceptions)
+        self.helpers = helpers
         commands = commands_cls()
         commands.logger = self.logger_module.AMDSMILogger(
             format=output_format, destination="stdout", helpers=helpers
@@ -231,23 +264,39 @@ class _HandlerCase(unittest.TestCase):
         return self._run(self.reset_module.ResetCommands, "reset", output_format, args)
 
 
-class TestMultiGpuSetOneDocument(_HandlerCase):
-    def test_error_on_every_gpu_prints_one_json_array(self):
-        self.interface.amdsmi_set_soc_pstate = _raise(_STATUS_NOT_SUPPORTED)
-        stdout, _ = self._set("json", soc_pstate=99)
-        self.assertEqual([entry["gpu"] for entry in json.loads(stdout)], [0, 1, 2])
+class TestMultiGpuOneJsonDocument(_HandlerCase):
+    def test_every_gpu_prints_one_json_array(self):
+        ampp_file = _ampp_file(self, [_AMPP_SECTION] * len(_GPUS))
+        not_supported = [_STATUS_NOT_SUPPORTED] * len(_GPUS)
+        cases = (
+            # (name, command, stubbed call, stub, option values, expected recorded codes)
+            ("set soc_pstate error", self._set, "amdsmi_set_soc_pstate",
+             _raise(_STATUS_NOT_SUPPORTED), {"soc_pstate": 99}, not_supported),
+            ("set perf_level", self._set, "amdsmi_set_gpu_perf_level",
+             lambda *_: None, {"perf_level": "AUTO"}, []),
+            ("set perf_determinism", self._set, "amdsmi_set_gpu_perf_determinism_mode",
+             lambda *_: None, {"perf_determinism": 1000}, []),
+            ("set ampp_configure @file", self._set, "amdsmi_configure_ampp_profile",
+             lambda *_: None, {"ampp_configure": _AmppConfigure(ampp_file, None, None)}, []),
+            ("reset fans", self._reset, "amdsmi_reset_gpu_fan",
+             lambda *_: None, {"fans": True}, []),
+        )  # fmt: skip
+        for name, command, call, stub, values, codes in cases:
+            with self.subTest(name):
+                setattr(self.interface, call, stub)
+                stdout, _ = command("json", **values)
+                self.assertEqual([entry["gpu"] for entry in json.loads(stdout)], [0, 1, 2])
+                self.assertEqual(self.helpers.error_collector.codes, codes)
 
+
+class TestMultiGpuSetOneDocument(_HandlerCase):
     def test_error_on_every_gpu_prints_one_csv_table(self):
         self.interface.amdsmi_set_soc_pstate = _raise(_STATUS_NOT_SUPPORTED)
         stdout, _ = self._set("csv", soc_pstate=99)
         rows = [row for row in csv.reader(io.StringIO(stdout)) if row]
         self.assertEqual(rows[0][0], "gpu")
         self.assertEqual([row[0] for row in rows[1:]], ["0", "1", "2"])
-
-    def test_success_on_every_gpu_prints_one_json_array(self):
-        self.interface.amdsmi_set_gpu_perf_level = lambda _handle, _level: None
-        stdout, _ = self._set("json", perf_level="AUTO")
-        self.assertEqual([entry["gpu"] for entry in json.loads(stdout)], [0, 1, 2])
+        self.assertEqual(self.helpers.error_collector.codes, [_STATUS_NOT_SUPPORTED] * 3)
 
     def test_single_gpu_still_prints_its_result(self):
         self.interface.amdsmi_set_gpu_perf_level = lambda _handle, _level: None
@@ -260,10 +309,14 @@ class TestMultiGpuSetOneDocument(_HandlerCase):
             "mp_mode": "NPS1",
         }
         self.interface.amdsmi_set_gpu_memory_partition_mode = _raise(_STATUS_NO_PERM)
-        stdout = io.StringIO()
-        with self.assertRaises(PermissionError):
-            self._set("json", stdout=stdout, memory_partition="NPS1")
-        self.assertEqual(stdout.getvalue(), "")
+        self.interface.AmdSmiAcceleratorPartitionMemAllocModeType = {"MODE0": 0}
+        self.interface.amdsmi_set_gpu_accelerator_partition_mem_alloc_mode = _raise(_STATUS_NO_PERM)
+        for values in ({"memory_partition": "NPS1"}, {"compute_partition_mem_alloc_mode": "MODE0"}):
+            with self.subTest(**values):
+                stdout = io.StringIO()
+                with self.assertRaises(PermissionError):
+                    self._set("json", stdout=stdout, **values)
+                self.assertEqual(stdout.getvalue(), "")
 
 
 class TestMultiGpuResetOneDocument(_HandlerCase):
@@ -271,6 +324,7 @@ class TestMultiGpuResetOneDocument(_HandlerCase):
         self.interface.amdsmi_reset_gpu_fan = _raise(_STATUS_NOT_SUPPORTED)
         stdout, _ = self._reset("json", fans=True)
         self.assertEqual([entry["gpu"] for entry in json.loads(stdout)], [0, 1, 2])
+        self.assertEqual(self.helpers.error_collector.codes, [_STATUS_NOT_SUPPORTED] * 3)
 
     def test_error_on_every_gpu_prints_one_csv_table(self):
         self.interface.amdsmi_reset_gpu_fan = _raise(_STATUS_NOT_SUPPORTED)
@@ -278,6 +332,7 @@ class TestMultiGpuResetOneDocument(_HandlerCase):
         rows = [row for row in csv.reader(io.StringIO(stdout)) if row]
         self.assertEqual(rows[0][0], "gpu")
         self.assertEqual([row[0] for row in rows[1:]], ["0", "1", "2"])
+        self.assertEqual(self.helpers.error_collector.codes, [_STATUS_NOT_SUPPORTED] * 3)
 
 
 class TestSetHints(_HandlerCase):
@@ -297,6 +352,18 @@ class TestSetHints(_HandlerCase):
         stdout, stderr = self._set("json", soc_pstate=99)
         self.assertEqual(len(json.loads(stdout)), 3)
         self.assertNotIn("Valid SOC P-State Policies", stderr)
+
+    def test_each_gpu_hint_reports_its_own_valid_levels(self):
+        self.interface.amdsmi_set_gpu_perf_level = lambda *_: None
+        levels = {"gpu0": 2, "gpu1": 3, "gpu2": 4}
+        self.interface.amdsmi_get_gpu_pci_bandwidth = lambda handle: {
+            "transfer_rate": {"num_supported": levels[handle]}
+        }
+        _, stderr = self._set("human_readable", clk_level=_ClkLevel("pcie", [7]))
+        for gpu_id in (0, 1, 2):
+            self.assertIn(f"GPU {gpu_id}: Valid levels for pcie: 0-{gpu_id + 1}\n", stderr)
+        invalid_value = int(self.exceptions.AmdSmiExitCode.INVALID_PARAMETER_VALUE)
+        self.assertEqual(self.helpers.error_collector.codes, [invalid_value] * 3)
 
     def test_single_gpu_hint_is_prefixed(self):
         _, stderr = self._set("human_readable", gpu=["gpu0"], soc_pstate=99)
