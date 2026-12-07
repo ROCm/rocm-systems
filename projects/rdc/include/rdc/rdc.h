@@ -1401,7 +1401,8 @@ rdc_status_t rdc_group_gpu_destroy(rdc_handle_t p_rdc_handle, rdc_gpu_group_t p_
  *  @param[in] p_rdc_handle The RDC handler.
  *
  *  @param[in] num_field_ids Number of field IDs that are being provided
- *  in field_ids.
+ *  in field_ids, at most ::RDC_MAX_FIELD_IDS_PER_FIELD_GROUP. For more, the call
+ *  returns ::RDC_ST_MAX_LIMIT and does not read field_ids.
  *
  *  @param[in] field_ids Field IDs to be added to the newly-created
  *  field group.
@@ -1411,8 +1412,6 @@ rdc_status_t rdc_group_gpu_destroy(rdc_handle_t p_rdc_handle, rdc_gpu_group_t p_
  *  @param[out] rdc_field_group_id Handle to the newly-created field group
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
- *  @retval ::RDC_ST_MAX_LIMIT is returned if num_field_ids is more than
- *  ::RDC_MAX_FIELD_IDS_PER_FIELD_GROUP; field_ids is not read then.
  */
 rdc_status_t rdc_group_field_create(rdc_handle_t p_rdc_handle, uint32_t num_field_ids,
                                     rdc_field_t* field_ids, const char* field_group_name,
