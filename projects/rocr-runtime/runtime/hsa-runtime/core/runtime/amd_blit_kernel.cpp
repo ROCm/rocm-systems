@@ -533,6 +533,7 @@ BlitKernel::BlitKernel(core::Queue* queue)
       kernarg_async_(NULL),
       kernarg_async_mask_(0),
       kernarg_async_counter_(0),
+      kernarg_payload_(NULL),
       bytes_queued_(0),
       last_queued_(0),
       pending_search_index_(0),
@@ -575,7 +576,8 @@ hsa_status_t BlitKernel::Initialize(const core::Agent& agent) {
       {KernelType::CopyAligned, "CopyAligned", false},
       {KernelType::CopyMisaligned, "CopyMisaligned", false},
       {KernelType::Fill, "Fill", false},
-      {KernelType::SwapCopy, "SwapCopy", true}};
+      {KernelType::SwapCopy, "SwapCopy", true},
+      {KernelType::BroadcastCopy, "BroadcastCopy", true}};
 
   for (const KernelShader& kernel_shader : kernel_shaders) {
     if (kernel_shader.optional && !gpuAgent->IsShaderAvailable(kernel_shader.name)) continue;
@@ -628,6 +630,12 @@ hsa_status_t BlitKernel::Destroy() {
 
   if (kernarg_async_ != NULL) {
     gpuAgent->system_deallocator()(kernarg_async_);
+  }
+
+  void* kernarg_payload = kernarg_payload_.load(std::memory_order_relaxed);
+  if (kernarg_payload != NULL) {
+    gpuAgent->system_deallocator()(kernarg_payload);
+    kernarg_payload_.store(NULL, std::memory_order_relaxed);
   }
 
   if (completion_signal_.handle != 0) {
@@ -843,7 +851,7 @@ hsa_status_t BlitKernel::SubmitLinearCopyCommand(
     kernel_code = &kernels_[KernelType::CopyAligned];
 
     // Compute the size of each copy phase.
-    num_workitems = 64 * 4 * num_cus_;
+    num_workitems = kBlitWorkgroupSize * kBlitWorkgroupsPerCU * num_cus_;
 
     // Phase 1 (byte copy) ends when destination is 0x100-aligned.
     uintptr_t src_start = uintptr_t(src);
@@ -879,7 +887,7 @@ hsa_status_t BlitKernel::SubmitLinearCopyCommand(
     kernel_code = &kernels_[KernelType::CopyMisaligned];
 
     // Compute the size of each copy phase.
-    num_workitems = 64 * 4 * num_cus_;
+    num_workitems = kBlitWorkgroupSize * kBlitWorkgroupsPerCU * num_cus_;
 
     // Phase 1 (unrolled byte copy) ends when last whole block fits.
     uintptr_t src_start = uintptr_t(src);
@@ -1013,6 +1021,12 @@ hsa_status_t BlitQueueBudget::Plan(BlitKernel* blit, uint64_t num_packet, uint32
     return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
   }
   return HSA_STATUS_SUCCESS;
+}
+
+bool BlitQueueBudget::Gates(const hsa_queue_t* queue) const {
+  for (const Queue& q : queues_)
+    if (q.queue == queue && q.gated) return true;
+  return false;
 }
 
 hsa_status_t BlitQueueBudget::Reserve() {
@@ -1541,6 +1555,253 @@ hsa_status_t BlitKernel::ShapeSwapCopy(uint32_t num_entries, void* const* addr_a
   return HSA_STATUS_SUCCESS;
 }
 
+hsa_status_t BlitKernel::ShapeBroadcastCopy(const void* src, void* const* dst_list,
+                                           uint32_t num_destinations, size_t size,
+                                           size_t num_dep_signals, BroadcastShape* shape) const {
+  // Initialize() registers a kernel only where its shader is built for this
+  // ISA, so presence is the capability.
+  if (kernels_.count(KernelType::BroadcastCopy) == 0) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+
+  if (src == NULL || dst_list == NULL || num_destinations == 0 ||
+      num_destinations > kMaxBroadcastDestinations || size == 0) {
+    return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+  }
+
+  for (uint32_t i = 0; i < num_destinations; ++i) {
+    if (dst_list[i] == NULL) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+  }
+
+  // A dispatch covers at most kMaxBroadcastDstPerDispatch destinations and
+  // kMaxBroadcastBytesPerDispatch bytes of each, so a request is split along
+  // both axes rather than rejected.
+  const uint64_t dst_groups =
+      (uint64_t(num_destinations) + kMaxBroadcastDstPerDispatch - 1) / kMaxBroadcastDstPerDispatch;
+  shape->size_slices =
+      (uint64_t(size) + kMaxBroadcastBytesPerDispatch - 1) / kMaxBroadcastBytesPerDispatch;
+  shape->dispatches = dst_groups * shape->size_slices;
+  // Dispatch count is carried in 32-bit quantities elsewhere and must not wrap.
+  if (shape->dispatches > UINT32_MAX) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+  shape->bytes = uint64_t(size) > UINT64_MAX / num_destinations
+                     ? UINT64_MAX
+                     : uint64_t(size) * num_destinations;
+
+  if (num_dep_signals > uint64_t(UINT32_MAX) * 5) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+  shape->barriers = uint32_t((num_dep_signals + 4) / 5);
+
+  // Multi-dispatch: complete into a private counter and let a trailing GPU barrier decrement
+  // out_signal, since a host write isn't atomic against a concurrent GPU decrement when
+  // out_signal is device-pool/HDP-backed.
+  shape->counter = shape->dispatches > 1;
+  shape->packets = shape->barriers + shape->dispatches + (shape->counter ? 1 : 0);
+
+  if (num_dep_signals != 0) {
+    // A gated op is written as one reservation; nothing of it may wait for room behind its own
+    // barriers. A single dispatch keeps the old limit of the whole ring.
+    if (shape->dispatches > 1 && shape->packets > MaxReservationPackets())
+      return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+    if (shape->packets > UINT32_MAX || !ReservationFits(uint32_t(shape->packets)))
+      return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+  }
+  return HSA_STATUS_SUCCESS;
+}
+
+hsa_status_t BlitKernel::EnsureKernargPayloadRing(void*& ring) {
+  ring = kernarg_payload_.load(std::memory_order_acquire);
+  if (ring != NULL) return HSA_STATUS_SUCCESS;
+
+  std::lock_guard<std::mutex> guard(kernarg_payload_lock_);
+  ring = kernarg_payload_.load(std::memory_order_relaxed);
+  if (ring != NULL) return HSA_STATUS_SUCCESS;
+
+  // Allocated on first use: most agents never run an operation needing a
+  // payload, and the ring is not small.
+  const size_t ring_size = size_t(kernarg_async_mask_ + 1) * kKernargPayloadBytesPerSlot;
+
+  const AMD::GpuAgent* gpuAgent = static_cast<const AMD::GpuAgent*>(agent_);
+  void* buf = gpuAgent->system_allocator()(ring_size, 16, core::MemoryRegion::AllocateNoFlags);
+  if (buf == NULL) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+
+  ring = buf;
+  kernarg_payload_.store(ring, std::memory_order_release);
+  return HSA_STATUS_SUCCESS;
+}
+
+hsa_status_t BlitKernel::SubmitBroadcastCopyCommand(const void* src, void* const* dst_list,
+                                                    uint32_t num_destinations, size_t size,
+                                                    std::vector<core::Signal*>& dep_signals,
+                                                    core::Signal& out_signal) {
+  BroadcastShape shape;
+  hsa_status_t err =
+      ShapeBroadcastCopy(src, dst_list, num_destinations, size, dep_signals.size(), &shape);
+  if (err != HSA_STATUS_SUCCESS) return err;
+
+  void* payload_ring = NULL;
+  err = EnsureKernargPayloadRing(payload_ring);
+  if (err != HSA_STATUS_SUCCESS) return err;
+
+  // Only a dispatch completing out_signal directly reports its timestamps, so profiling is
+  // claimed for that shape alone; always set explicitly so a reused signal reports no stale agent.
+  out_signal.async_copy_agent(!shape.counter && agent_->profiling_enabled()
+                                  ? core::Agent::Convert(agent_->public_handle())
+                                  : nullptr);
+
+  // Dispatches complete into a private counter and a trailing GPU barrier decrements out_signal:
+  // a host write is not atomic against a concurrent GPU decrement of a device-pool signal, and a
+  // device-memory out_signal must not be released ahead of this GPU's data. See ShapeBroadcastCopy.
+  core::unique_signal_ptr counter;
+  hsa_signal_t dispatch_signal = core::Signal::Convert(&out_signal);
+  // Built before any packet, so a failure never leaves a written but unpublished reservation.
+  std::vector<core::Signal*> counter_dep;
+  if (shape.counter) {
+    ReclaimRetiredInternalCounters();
+    counter.reset(MakeInternalDispatchCounter(shape.dispatches));
+    if (counter == nullptr) return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+    try {
+      counter_dep.push_back(counter.get());
+    } catch (const std::bad_alloc&) {
+      return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+    }
+    dispatch_signal = core::Signal::Convert(counter.get());
+  }
+  core::Signal* const counter_signal = counter.get();
+
+  uint64_t slab_index;
+  uint32_t slab_kernarg;
+  const BlitQueueBudget::TakeResult taken = BlitQueueBudget::TakeFrom(
+      this, shape.packets, uint32_t(shape.dispatches), &slab_index, &slab_kernarg);
+  if (taken == BlitQueueBudget::TakeResult::kMismatch) return HSA_STATUS_ERROR;
+  if (shape.counter && !RegisterInternalDispatchCounter(counter)) {
+    // Taken slots are this submission's to fill; no-ops keep the queue moving.
+    if (taken == BlitQueueBudget::TakeResult::kTaken) {
+      WriteNoOpBarriers(slab_index, shape.packets);
+      ReleaseWriteIndex(slab_index, uint32_t(shape.packets));
+    }
+    return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+  }
+
+  // Dispatch g drives destination group (g / size_slices) over slice (g % size_slices).
+  struct Slice {
+    uint32_t first_dst;
+    uint32_t dst_count;
+    size_t offset;
+    size_t bytes;
+  };
+  const auto slice_at = [&](uint64_t g) {
+    Slice s;
+    s.first_dst = uint32_t(g / shape.size_slices) * kMaxBroadcastDstPerDispatch;
+    s.dst_count = std::min(kMaxBroadcastDstPerDispatch, num_destinations - s.first_dst);
+    s.offset = size_t(g % shape.size_slices) * kMaxBroadcastBytesPerDispatch;
+    s.bytes = std::min(kMaxBroadcastBytesPerDispatch, size - s.offset);
+    return s;
+  };
+
+  uint64_t dispatched = 0;
+  uint64_t trailer_barrier_index = UINT64_MAX;
+
+  // Writes barriers_now dependency barriers, dispatches_now dispatches starting at dispatch
+  // index first_dispatch and, if requested, the trailing barrier from write_index on, then
+  // rings the doorbell.
+  auto emit = [&](uint64_t write_index, uint32_t kernarg_first, uint32_t barriers_now,
+                  uint64_t first_dispatch, uint32_t dispatches_now, bool trailer) {
+    if (barriers_now != 0) SubmitDependentSignalBarriers(write_index, dep_signals);
+
+    for (uint32_t d = 0; d < dispatches_now; ++d) {
+      const Slice slice = slice_at(first_dispatch + d);
+
+      // Split each destination over 2^log2_parts workgroups, up to the linear copy's
+      // per-CU density and never below kMinBroadcastChunkBytes per part.
+      const uint64_t saturating_workgroups =
+          uint64_t(kBlitWorkgroupsPerCU) * uint64_t(std::max(num_cus_, 1));
+      uint32_t log2_parts = 0;
+      while ((uint64_t(slice.dst_count) << (log2_parts + 1)) <= saturating_workgroups &&
+             (uint64_t(slice.bytes) >> (log2_parts + 1)) >= kMinBroadcastChunkBytes) {
+        ++log2_parts;
+      }
+      const uint32_t total_workitems =
+          kBlitWorkgroupSize * slice.dst_count * (1u << log2_parts);
+
+      // The destination list travels in the slot of the kernarg ring that this
+      // dispatch owns, so it stays alive exactly as long as the kernarg does
+      // and needs no completion callback to reclaim it.
+      uint32_t kernarg_index;
+      KernelArgs* args = AsyncKernelArgAt(kernarg_first, d, kernarg_index);
+      static_assert(size_t(kMaxBroadcastDstPerDispatch) * sizeof(uint64_t) <=
+                        kKernargPayloadBytesPerSlot,
+                    "a broadcast destination list must fit one payload slot");
+      uint64_t* dst_list_gpu = static_cast<uint64_t*>(KernargPayload(payload_ring, kernarg_index));
+
+      // Each address is advanced to this slice's byte range, which is what
+      // lets the shader keep describing a slice with a 32-bit copy_size.
+      for (uint32_t i = 0; i < slice.dst_count; ++i) {
+        dst_list_gpu[i] = reinterpret_cast<uint64_t>(dst_list[slice.first_dst + i]) + slice.offset;
+      }
+
+      args->broadcast.src_addr = reinterpret_cast<uint64_t>(src) + slice.offset;
+      args->broadcast.dst_list_addr = reinterpret_cast<uint64_t>(dst_list_gpu);
+      args->broadcast.num_destinations = slice.dst_count;
+      args->broadcast.copy_size = static_cast<uint32_t>(slice.bytes);
+      args->broadcast.log2_parts = log2_parts;
+
+      PopulateQueue(write_index + barriers_now + d,
+                    uintptr_t(kernels_[KernelType::BroadcastCopy].code_buf_), args,
+                    total_workitems, dispatch_signal);
+    }
+
+    const uint32_t total_num_packet = barriers_now + dispatches_now + (trailer ? 1 : 0);
+    if (trailer) {
+      trailer_barrier_index = write_index + barriers_now + dispatches_now;
+      SubmitDependentSignalBarriers(trailer_barrier_index, counter_dep,
+                                    core::Signal::Convert(&out_signal));
+    }
+    ReleaseWriteIndex(write_index, total_num_packet);
+  };
+
+  if (taken == BlitQueueBudget::TakeResult::kTaken) {
+    // The batch call reserved this op's packets as one contiguous range.
+    emit(slab_index, slab_kernarg, shape.barriers, 0, uint32_t(shape.dispatches), shape.counter);
+  } else if (!dep_signals.empty()) {
+    // ShapeBroadcastCopy bounded a gated op to one reservation.
+    uint64_t write_index;
+    uint32_t kernarg_first;
+    {
+      std::unique_lock<std::mutex> lock(reservation_lock_, std::defer_lock);
+      write_index = AcquireWriteIndexUnreserved(uint32_t(shape.packets), &lock);
+      kernarg_first = ClaimAsyncKernelArgs(uint32_t(shape.dispatches));
+      RecordBlitHistory(shape.bytes, write_index + shape.packets - 1);
+    }
+    emit(write_index, kernarg_first, shape.barriers, 0, uint32_t(shape.dispatches), shape.counter);
+  } else {
+    while (dispatched < shape.dispatches) {
+      const uint64_t remaining = shape.dispatches - dispatched;
+      // Keep one slot free in every reservation for the trailing barrier.
+      const uint32_t dispatch_cap = MaxDispatchesPerReservation(shape.counter ? 1u : 0u);
+      const uint32_t dispatches_now = uint32_t(std::min<uint64_t>(remaining, dispatch_cap));
+      const bool trailer = shape.counter && dispatches_now == remaining;
+      const uint32_t total_num_packet = dispatches_now + (trailer ? 1u : 0u);
+
+      uint64_t write_index;
+      uint32_t kernarg_first;
+      {
+        std::unique_lock<std::mutex> lock(reservation_lock_, std::defer_lock);
+        write_index = AcquireWriteIndexUnreserved(total_num_packet, &lock);
+        kernarg_first = ClaimAsyncKernelArgs(dispatches_now);
+        // Attribute the bytes to the first reservation only; later ones extend the packet range
+        // those same bytes are pending behind.
+        RecordBlitHistory(dispatched == 0 ? shape.bytes : 0, write_index + total_num_packet - 1);
+      }
+      emit(write_index, kernarg_first, 0, dispatched, dispatches_now, trailer);
+      dispatched += dispatches_now;
+    }
+  }
+
+  assert(shape.counter == (trailer_barrier_index != UINT64_MAX) &&
+         "a counter-completed submission must queue exactly one trailing barrier");
+
+  if (counter_signal != nullptr) SetInternalCounterBarrier(counter_signal, trailer_barrier_index);
+
+  return HSA_STATUS_SUCCESS;
+}
+
 hsa_status_t BlitKernel::PlanLinearCopyCommand(size_t num_dep_signals, size_t size) {
   if (core::Runtime::runtime_singleton_->flag().enable_dtif_fast_copy() && num_dep_signals == 0)
     return HSA_STATUS_SUCCESS;
@@ -1559,6 +1820,23 @@ hsa_status_t BlitKernel::PlanSwapCopyCommand(uint32_t num_entries, void* const* 
   SwapShape shape;
   hsa_status_t err = ShapeSwapCopy(num_entries, addr_a_list, addr_b_list, size_list,
                                    num_dep_signals, out_signal, &shape);
+  if (err != HSA_STATUS_SUCCESS) return err;
+  BlitQueueBudget* budget = BlitQueueBudget::Current();
+  if (budget == nullptr) return HSA_STATUS_SUCCESS;
+  return budget->Plan(this, shape.packets, uint32_t(shape.dispatches), shape.bytes,
+                      num_dep_signals != 0);
+}
+
+hsa_status_t BlitKernel::PlanBroadcastCopyCommand(const void* src, void* const* dst_list,
+                                                  uint32_t num_destinations, size_t size,
+                                                  size_t num_dep_signals) {
+  BroadcastShape shape;
+  hsa_status_t err =
+      ShapeBroadcastCopy(src, dst_list, num_destinations, size, num_dep_signals, &shape);
+  if (err != HSA_STATUS_SUCCESS) return err;
+  // Allocated before Reserve, so the submit cannot fail on it after earlier ops are written.
+  void* payload_ring = NULL;
+  err = EnsureKernargPayloadRing(payload_ring);
   if (err != HSA_STATUS_SUCCESS) return err;
   BlitQueueBudget* budget = BlitQueueBudget::Current();
   if (budget == nullptr) return HSA_STATUS_SUCCESS;
