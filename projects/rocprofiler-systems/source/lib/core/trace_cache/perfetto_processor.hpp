@@ -53,7 +53,7 @@ public:
     void prepare_for_processing() override;
     // Cached-mode drain runs at cache_manager scope (engine.stop()); per-pid
     // finalize only reports cpu-snap data losses.
-    void finalize_processing() override { m_cpu_snap_decoder.report_losses(); }
+    void finalize_processing() override {}
 
     void handle(const kernel_dispatch_sample& sample) override;
     void handle(const scratch_memory_sample& sample) override;

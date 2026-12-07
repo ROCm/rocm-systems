@@ -13,8 +13,9 @@
  *   * Records never span a chunk: if appending the next record would
  *     overflow chunk_bytes, the current chunk is sealed and a new one
  *     started first.
- *   * Each record is [u8 type | u16 body_size | body], with no padding;
- *     records_byte_count in the chunk header equals the body length.
+ *   * Each record is [u8 type | u16 body_size | body], with no padding.
+ *   * The chunk header is only chunk_seq; one sink call carries one
+ *     whole chunk, so the body runs to the end of the emitted bytes.
  *
  * Threading: not reentrant. Sink callbacks are invoked synchronously
  * from inside write() / flush(). An exception thrown by the sink
@@ -239,14 +240,8 @@ private:
 
     void seal_and_emit_chunk()
     {
-        const auto body_bytes =
-            static_cast<std::uint32_t>(m_chunk_pos) - sizeof(chunk_header);
-
         chunk_header hdr{};
-        hdr.magic              = { 'C', 'H' };
-        hdr.version            = 0;
-        hdr.records_byte_count = body_bytes;
-        hdr.chunk_seq          = m_chunk_seq++;
+        hdr.chunk_seq = m_chunk_seq++;
         std::memcpy(m_chunk_buf.data(), &hdr, sizeof(hdr));
 
         emit_to_sink(std::span<const std::byte>(m_chunk_buf.data(), m_chunk_pos));

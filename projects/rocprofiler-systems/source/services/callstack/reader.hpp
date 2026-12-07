@@ -5,14 +5,11 @@
 
 /**
  * @file reader.hpp
- * @brief Push-based decoder for the cpu_snap v1 wire byte stream.
+ * @brief Decoder for the call-stack sampler's stream.
  *
- * Consumers feed bytes in any granularity via feed(); the reader
- * buffers partial chunks internally and invokes the host event
- * callback for every successfully parsed record. Parse failures are
- * absorbed into counters (never thrown). Rejected chunk headers trigger
- * a forward scan for the next plausible header instead of aborting.
- * See docs/wire-format.md for the full resync/rejection contract.
+ * The stream is a sequence of units, one per sink call of the writer: an
+ * 8-byte chunk_seq, then the chunk's records. The reader takes one whole
+ * unit per feed() and throws on anything the writer cannot produce.
  */
 
 #include <cstddef>
@@ -27,36 +24,11 @@
 namespace rocprofsys::callstack
 {
 
-/** @brief Stream-health counters exposed by reader. */
-struct reader_counters
-{
-    /** Total bytes accepted via @ref reader::feed. */
-    std::uint64_t bytes_fed = 0;
-    /** Records that fired the event callback. */
-    std::uint64_t records_emitted = 0;
-    /** Per-record parse errors absorbed inside an otherwise valid chunk. */
-    std::uint64_t parse_errors = 0;
-    /** Number of detected gaps in the chunk_seq sequence. */
-    std::uint64_t gap_count = 0;
-    /** Highest chunk_seq observed so far. */
-    std::uint64_t last_seen_seq = 0;
-    /** Records skipped because their type tag was unrecognized. */
-    std::uint64_t unknown_records = 0;
-    /** Chunk headers rejected for an out-of-budget records_byte_count. */
-    std::uint64_t chunks_rejected = 0;
-    /** Number of times the reader forward-scanned for the next plausible
-     *  chunk header after rejecting one. */
-    std::uint64_t resyncs = 0;
-    /** Total bytes discarded while resyncing after a rejected chunk header. */
-    std::uint64_t bytes_skipped = 0;
-};
-
 /**
  * @brief Symmetric counterpart of chunk_framer.
  *
- * feed(span) is the sole mutating entry point and never throws;
- * partial buffers carry across calls. On unknown record types the
- * reader bumps parse_errors and stops walking the current chunk.
+ * feed() is the sole mutating entry point. It decodes one unit and
+ * synchronously invokes the event callback for each record in it.
  */
 class reader
 {
@@ -75,37 +47,31 @@ public:
      * The record_variant reference passed to @p fn is valid only for
      * the duration of the call; copy out if the host needs it longer.
      * @param fn Callback to install, or a null function to silence
-     *           emissions without affecting counters.
+     *           emissions.
      */
     void on_event(::cpu_snap::core::event_fn fn);
 
     /**
-     * @brief Feed the next slice of bytes.
+     * @brief Decode the next unit of the stream.
      *
-     * Buffers partial records / chunks internally and synchronously
-     * invokes the event callback for every full record that becomes
-     * available. Never throws.
-     * @param data Span of bytes from the wire stream.
+     * @param unit One whole unit, exactly as one sink call wrote it. Units must
+     *             come in the order the writer wrote them, starting with the first.
+     * @throws std::runtime_error if the unit is malformed; the message starts with
+     *         "call-stack stream: " and names the broken rule.
+     * @throws Whatever the event callback throws.
      */
-    void feed(std::span<const std::byte> data) noexcept;
+    void feed(std::span<const std::byte> unit);
 
     /**
      * @brief Resolve a leaf node id back to its IP chain.
      *
      * Walks parent pointers in the trie view assembled from NEW_NODE
      * records seen so far.
-     * @param leaf_id Leaf node identifier.
-     * @return Innermost-first frames matching raw_sample order, or an
-     *         empty vector if @p leaf_id is unknown (for example, it
-     *         was declared in a chunk skipped after a resync).
+     * @param leaf_id Leaf node identifier, a node received so far.
+     * @return Innermost-first frames matching raw_sample order.
+     * @throws std::logic_error if @p leaf_id is not a node received so far.
      */
     [[nodiscard]] std::vector<std::uint64_t> resolve_stack(std::uint32_t leaf_id) const;
-
-    /**
-     * @brief Snapshot of the stream-health counters.
-     * @return Reference to the counter block, valid until the next feed() call.
-     */
-    [[nodiscard]] const reader_counters& counters() const noexcept;
 
 private:
     struct impl;

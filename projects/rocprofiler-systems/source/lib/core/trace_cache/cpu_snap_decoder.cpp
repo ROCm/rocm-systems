@@ -104,18 +104,12 @@ struct cpu_snap_decoder::impl
         auto const previous_ns = std::exchange(previous->second, sample.timestamp_ns);
         auto const start =
             slice_start(sampling_resumes, previous_ns, sample.timestamp_ns);
-        // Leaf 0 is an intentionally empty stack.
-        if(is_first || sample.leaf_node_id == 0)
+        if(is_first)
         {
             return;
         }
 
         auto const frames = reader.resolve_stack(sample.leaf_node_id);
-        if(frames.empty())
-        {
-            ++unresolved_samples;
-            return;
-        }
 
         symbolize(frames, sample.timestamp_ns);
 
@@ -166,9 +160,14 @@ struct cpu_snap_decoder::impl
             call_stack["name"] = name;
             call_stack["pc"]   = fmt::format("{:X}", address);
             call_stack["file"] = module ? module->path : std::string{};
-            frame_cache.emplace(address, frame_strings{ .name       = std::move(name),
-                                                        .call_stack = call_stack.dump(),
-                                                        .skipped    = skipped });
+            // A path or symbol name that is not valid UTF-8 gets U+FFFD instead of a
+            // throw.
+            frame_cache.emplace(
+                address, frame_strings{ .name       = std::move(name),
+                                        .call_stack = call_stack.dump(
+                                            -1, ' ', false,
+                                            nlohmann::json::error_handler_t::replace),
+                                        .skipped = skipped });
         }
     }
 
@@ -198,7 +197,6 @@ struct cpu_snap_decoder::impl
     std::vector<address_at> pending;
     // Timestamp of each thread's previous sample, by tid.
     std::unordered_map<std::uint32_t, std::uint64_t> previous_timestamp;
-    std::uint64_t                                    unresolved_samples = 0;
 };
 
 cpu_snap_decoder::cpu_snap_decoder(on_slice_fn                on_slice,
@@ -214,24 +212,5 @@ void
 cpu_snap_decoder::feed(const cpu_snap_sample& chunk)
 {
     m_impl->reader.feed(std::as_bytes(std::span{ chunk.bytes }));
-}
-
-void
-cpu_snap_decoder::report_losses() const
-{
-    if(m_impl->unresolved_samples > 0)
-    {
-        LOG_WARNING("{}: {} samples dropped, their call stack is unknown",
-                    k_cpu_snap_display_name, m_impl->unresolved_samples);
-    }
-    const auto& counters = m_impl->reader.counters();
-    if(counters.parse_errors > 0 || counters.gap_count > 0 ||
-       counters.chunks_rejected > 0)
-    {
-        LOG_WARNING("{}: damaged stream: {} parse errors, {} chunk gaps, {} rejected "
-                    "chunks",
-                    k_cpu_snap_display_name, counters.parse_errors, counters.gap_count,
-                    counters.chunks_rejected);
-    }
 }
 }  // namespace rocprofsys::trace_cache

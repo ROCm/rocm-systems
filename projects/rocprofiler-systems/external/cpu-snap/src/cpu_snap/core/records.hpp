@@ -159,19 +159,13 @@ type_of(const record_variant& variant) noexcept
 
 #pragma pack(push, 1)
 
-/** @brief Chunk header. Precedes every chunk body. */
+/** @brief Chunk header. Precedes every chunk body; the body runs to the end of the unit. */
 struct chunk_header
 {
-    /** ASCII magic 'CH'. */
-    std::array<char, 2> magic;
-    /** Chunk-header version (currently 0). */
-    std::uint16_t       version;
-    /** Unpadded length of the records body that follows, in bytes. */
-    std::uint32_t       records_byte_count;
-    /** Monotonic chunk sequence number; gaps signal dropped chunks. */
-    std::uint64_t       chunk_seq;
+    /** Chunk sequence number: 0, 1, 2, ... in the order the writer emits chunks. */
+    std::uint64_t chunk_seq;
 };
-static_assert(sizeof(chunk_header) == 16, "chunk_header must be 16 bytes");
+static_assert(sizeof(chunk_header) == 8, "chunk_header must be 8 bytes");
 
 #pragma pack(pop)
 

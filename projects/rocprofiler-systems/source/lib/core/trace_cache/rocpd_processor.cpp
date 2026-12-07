@@ -1095,9 +1095,6 @@ void
 rocpd_processor_t::finalize_processing()
 {
     LOG_DEBUG("Finalizing rocpd processor");
-    // Losses in the recording, not in the database: report them before the flush, which
-    // can throw.
-    m_cpu_snap_decoder.report_losses();
     m_writer->flush_in_memory_data_to_disk();
     output::registry::instance().register_file(m_db_output_path, m_pid);
 

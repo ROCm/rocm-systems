@@ -90,10 +90,8 @@ public:
     cpu_snap_decoder& operator=(cpu_snap_decoder&&)      = delete;
 
     /// Decodes @p chunk and emits the slices it completes.
+    /// @throws std::runtime_error if the chunk is malformed (see callstack::reader).
     void feed(const cpu_snap_sample& chunk);
-
-    /// Logs a warning for each kind of data loss seen so far.
-    void report_losses() const;
 
 private:
     struct impl;
