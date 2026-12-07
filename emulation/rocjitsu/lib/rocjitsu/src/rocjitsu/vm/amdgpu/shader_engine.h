@@ -23,7 +23,7 @@
 namespace rocjitsu {
 namespace amdgpu {
 
-class Wgp;
+class WorkgroupProcessor;
 
 /// @brief A shader engine containing compute units.
 ///
@@ -61,7 +61,7 @@ public:
 
   /// @brief Append @p cu, which the topology declares in @p wgp, or directly in
   /// this shader engine when null.
-  void add_compute_unit(ComputeUnitCore *cu, const Wgp *wgp = nullptr) {
+  void add_compute_unit(ComputeUnitCore *cu, const WorkgroupProcessor *wgp = nullptr) {
     cus_.push_back(cu);
     declared_wgps_.push_back(wgp);
   }
@@ -110,7 +110,7 @@ private:
   std::vector<ComputeUnitCore *> cus_;
   /// For each of cus_, the WGP the topology declares it in, or null. The SPI
   /// pairs compute units within these boundaries.
-  std::vector<const Wgp *> declared_wgps_;
+  std::vector<const WorkgroupProcessor *> declared_wgps_;
   std::unique_ptr<ShaderProcessorInput> spi_;
 };
 

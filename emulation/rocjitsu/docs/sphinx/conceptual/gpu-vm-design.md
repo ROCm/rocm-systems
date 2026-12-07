@@ -34,7 +34,7 @@ flowchart LR
   XCD --> SE[ShaderEngine]
   XCD --> L2[L2 Cache]
   SE --> CU[ComputeUnit]
-  SE --> WGP[Wgp]
+  SE --> WGP[WorkgroupProcessor]
   WGP --> CU
 ```
 
@@ -42,9 +42,10 @@ A shader engine holds its compute units directly or in WGPs, which pair
 compute units that share an instruction cache, a scalar data cache and
 LDS. A `wgp` component declares one or two `compute_unit` children, and
 the shader engine and command processor number them as the shader
-engine's own. Its `model` setting selects its implementation: the
-default, `functional`, only groups the compute units, and a model
-registered with `config::register_wgp_model()` builds them itself.
+engine's own. The functional model only groups them. A model of what
+they share derives from `amdgpu::WorkgroupProcessor`, is built by the
+factory of its own component type, and builds the compute units the
+topology declares in it.
 
 The JSON configuration defines this hierarchy declaratively. Range
 expansion syntax (for example, `xcd[0:8]`) creates multiple instances,

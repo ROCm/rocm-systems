@@ -13,8 +13,8 @@
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/vm/amdgpu/matrix_coexecution.h"
 #include "rocjitsu/vm/amdgpu/partitioning.h"
-#include "rocjitsu/vm/amdgpu/wgp.h"
 #include "rocjitsu/vm/amdgpu/workgroup_key.h"
+#include "rocjitsu/vm/amdgpu/workgroup_processor.h"
 #include "rocjitsu/vm/virtual_machine.h"
 
 #include "checkpoint_generated.h"
@@ -471,12 +471,12 @@ util::Result save_checkpoint(const std::string &path, const SoC &soc, uint64_t t
                              std::span<const ExecutionThreadChoice> thread_allocations,
                              bool legacy_auto_dispatch, int32_t async_helper_threads) {
   // The format restores compute units directly in their shader engines, so it
-  // cannot restore a WGP: neither a registered WGP model that builds and drives
-  // its compute units, nor the membership the SPI pairs compute units by.
+  // cannot restore a WGP: neither a derived WGP that builds and drives its
+  // compute units, nor the membership the SPI pairs compute units by.
   for (const auto *xcd : soc.xcds()) {
     for (const auto *se : xcd->shader_engines()) {
       for (const auto *cu : se->compute_units()) {
-        if (const auto *wgp = dynamic_cast<const amdgpu::Wgp *>(cu->parent())) {
+        if (const auto *wgp = dynamic_cast<const amdgpu::WorkgroupProcessor *>(cu->parent())) {
           return emit_error.emit()
                  << "Cannot checkpoint a topology that declares WGPs: " << wgp->full_path();
         }

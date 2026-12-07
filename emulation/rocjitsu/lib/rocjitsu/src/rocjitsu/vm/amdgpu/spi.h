@@ -37,7 +37,7 @@
 namespace rocjitsu {
 namespace amdgpu {
 
-class Wgp;
+class WorkgroupProcessor;
 
 /// @brief Shader Processor Input — queues workgroups and dispatches to CUs.
 class ShaderProcessorInput {
@@ -70,7 +70,7 @@ public:
   /// shader engine, as consecutive pairs. A pair never spans a declared WGP
   /// boundary, and a WGP of one compute unit has no pair.
   explicit ShaderProcessorInput(std::vector<ComputeUnitCore *> cus,
-                                std::vector<const Wgp *> declared_wgps = {})
+                                std::vector<const WorkgroupProcessor *> declared_wgps = {})
       : cus_(std::move(cus)) {
     declared_wgps.resize(cus_.size(), nullptr);
     cu_to_wgp_.assign(cus_.size(), std::numeric_limits<size_t>::max());
