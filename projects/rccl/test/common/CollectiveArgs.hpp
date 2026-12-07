@@ -95,6 +95,7 @@ namespace RcclUnitTesting
     void*           biasPtr = nullptr;      // Pointer to bias buffer (GPU memory)
     size_t          biasNumElements = 0;    // Number of elements in bias buffer
     int             biasConstantValue = -1; // If >= 0, use constant value for all bias elements (instead of incremental pattern)
+    int             biasPatternPeriod = 0;
 
     // Input data pattern control (useful for ncclProd to avoid overflow at high rank counts)
     int             inputConstantValue = -1; // If >= 0, use constant value for all input elements (instead of rank-based pattern)

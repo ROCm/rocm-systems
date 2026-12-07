@@ -403,7 +403,8 @@ namespace RcclUnitTesting
                    std::vector<int> numElements,
                    int              biasConstVal  = BiasTestConstants::BIAS_INCREMENTAL_PATTERN,
                    int              inputConstVal = BiasTestConstants::INPUT_RANK_BASED_PATTERN,
-                   bool             gfx1250Only   = false)
+                   bool             gfx1250Only   = false,
+                   int              biasPatternPeriod = 0)
   {
       // Create TestBed first (doesn't create child processes yet)
       TestBed testBed;
@@ -427,6 +428,7 @@ namespace RcclUnitTesting
       options.useBias            = true;
       options.redOp              = redOp;
       options.biasConstantValue  = biasConstVal;
+      options.biasPatternPeriod  = biasPatternPeriod;
       options.inputConstantValue = inputConstVal;
 
       bool isCorrect = true;
@@ -493,7 +495,9 @@ namespace RcclUnitTesting
   {
       ScopedEnv algo("NCCL_ALGO", "Ring");
       ScopedEnv proto("NCCL_PROTO", "Simple");
-      RunBiasTest(ncclFloat32, ncclSum, BiasTestConstants::SIMPLE_TAIL_ELEM_COUNTS);
+      using namespace BiasTestConstants;
+      RunBiasTest(ncclFloat32, ncclSum, SIMPLE_TAIL_ELEM_COUNTS,
+                  BIAS_INCREMENTAL_PATTERN, INPUT_RANK_BASED_PATTERN, false, 251);
   }
 
   TEST(AllReduce, BiasSimpleTail_Int8)
@@ -507,7 +511,9 @@ namespace RcclUnitTesting
   {
       ScopedEnv algo("NCCL_ALGO", "Ring");
       ScopedEnv proto("NCCL_PROTO", "Simple");
-      RunBiasTest(ncclFloat64, ncclSum, BiasTestConstants::SIMPLE_TAIL_ELEM_COUNTS);
+      using namespace BiasTestConstants;
+      RunBiasTest(ncclFloat64, ncclSum, SIMPLE_TAIL_ELEM_COUNTS,
+                  BIAS_INCREMENTAL_PATTERN, INPUT_RANK_BASED_PATTERN, false, 251);
   }
 
   // Int8 Tests
