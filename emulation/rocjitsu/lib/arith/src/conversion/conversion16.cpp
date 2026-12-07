@@ -109,16 +109,14 @@ int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *
     quiet_nan = quiet_nan || ((mode & RJ_ARITH_CVT_SDWA) && (mode & RJ_ARITH_ALU_OMOD_MASK));
   }
   uint32_t causes = 0;
-  if constexpr (ReportStatus && from_integer) {
-    if (report && (Arch == FpArch::Gfx12 ||
-                   ((flags & RJ_ARITH_FP_DX10_CLAMP_OFF) && !(mode & RJ_ARITH_ALU_OMOD_MASK)))) {
-      for (int lane = 0; lane < 32; ++lane) {
-        if ((exec_mask >> lane) & 1) {
-          causes |= int_to_f16_causes<Op>(a[0][lane], flags, uint32_t(mode));
-        }
-      }
-    }
-  }
+  // Decide suppression once per wave, before the pre-gfx12 rewrite below can clear OMOD out
+  // of the numeric mode. CLAMP suppresses integer-to-half causes on every architecture, and
+  // the vector classifier does not model that, so it never sees a CLAMP wave.
+  const bool classify =
+      ReportStatus && from_integer && report && !(mode & RJ_ARITH_ALU_CLAMP) &&
+      (Arch == FpArch::Gfx12 ||
+       ((flags & RJ_ARITH_FP_DX10_CLAMP_OFF) && !(mode & RJ_ARITH_ALU_OMOD_MASK)));
+  const uint32_t encoded_mode = uint32_t(mode);
   if constexpr (ReportStatus && Arch == FpArch::PreGfx12) {
     // The encoded OMOD suppresses status even when guest controls disable scaling.
     mode = rocjitsu::arith::rdna3_output_modifiers(flags, mode);
@@ -126,7 +124,7 @@ int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
   if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     rocjitsu::arith::conversion16_x86_64_v4<Op>(flags, exec_mask, mode, d[0], a[0], quiet_nan,
-                                                preserve_half);
+                                                preserve_half, classify ? &causes : nullptr);
     if constexpr (ReportStatus) {
       if (report) {
         *excp_flag_user |= causes;
@@ -138,7 +136,7 @@ int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
   if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     rocjitsu::arith::conversion16_x86_64_v3<Op>(flags, exec_mask, mode, d[0], a[0], quiet_nan,
-                                                preserve_half);
+                                                preserve_half, classify ? &causes : nullptr);
     if constexpr (ReportStatus) {
       if (report) {
         *excp_flag_user |= causes;
@@ -147,6 +145,15 @@ int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *
     return RJ_ARITH_SUCCESS;
   }
 #endif
+  if constexpr (ReportStatus && from_integer) {
+    if (classify) {
+      for (int lane = 0; lane < 32; ++lane) {
+        if ((exec_mask >> lane) & 1) {
+          causes |= int_to_f16_causes<Op>(a[0][lane], flags, encoded_mode);
+        }
+      }
+    }
+  }
   unsigned sd = mode & RJ_ARITH_ALU_HIGH_D ? 16 : 0;
   uint32_t result[32];
   for (int lane = 0; lane < 32; ++lane) {
@@ -229,6 +236,40 @@ int truncate_rdna(uint64_t flags, Mask exec, uint64_t mode, uint32_t *const *d,
       rocjitsu::arith::truncation_causes<Format, Int>);
 }
 
+// Classify a whole routed wave with the vector FP-status kernel instead of the per-lane
+// classifier. Differential-checked against floating_conversion_causes over every rounding mode,
+// input-denormal setting and modifier. SDWA is excluded because it changes byte placement, and
+// CLAMP never arrives here: report_rdna_conversion disables status for it.
+template <rocjitsu::arith::Conversion16 Op> struct WaveFloatCauses {
+#if defined(RJ_ARITH_HAVE_X86_64_V3) || defined(RJ_ARITH_HAVE_X86_64_V4)
+  static constexpr bool kAvailable = true;
+#else
+  static constexpr bool kAvailable = false;
+#endif
+  bool usable(uint64_t flags, uint32_t mode) const {
+    return !(mode & RJ_ARITH_CVT_SDWA) &&
+           rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3);
+  }
+  uint32_t operator()(uint32_t active, const uint32_t *source, uint64_t flags,
+                      uint32_t mode) const {
+    uint32_t causes = 0;
+    // The kernel writes results it does not own here; give it scratch and keep only the status.
+    uint32_t scratch[32] = {};
+#if defined(RJ_ARITH_HAVE_X86_64_V4)
+    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
+      rocjitsu::arith::conversion16_x86_64_v4<Op>(flags, active, mode, scratch, source, true, false,
+                                                  &causes);
+      return causes;
+    }
+#endif
+#if defined(RJ_ARITH_HAVE_X86_64_V3)
+    rocjitsu::arith::conversion16_x86_64_v3<Op>(flags, active, mode, scratch, source, true, false,
+                                                &causes);
+#endif
+    return causes;
+  }
+};
+
 template <rocjitsu::arith::Conversion16 Op, bool Gfx12, bool Gfx10, typename Mask>
 int convert_float_rdna(uint64_t flags, Mask exec, uint64_t mode, uint32_t *const *d,
                        const uint32_t *const *a, uint32_t *status) {
@@ -283,7 +324,8 @@ int convert_float_rdna(uint64_t flags, Mask exec, uint64_t mode, uint32_t *const
   return report_rdna_conversion<false>(flags, exec, mode, d, a, status,
                                        conversion_status_enabled<Gfx12>(flags, mode) &&
                                            !(mode & RJ_ARITH_ALU_CLAMP),
-                                       numeric, floating_conversion_causes<From, To>);
+                                       numeric, floating_conversion_causes<From, To>,
+                                       WaveFloatCauses<Op>{});
 }
 
 } // namespace

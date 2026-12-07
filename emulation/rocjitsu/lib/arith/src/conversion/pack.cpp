@@ -72,21 +72,13 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
   }
   const bool report = ReportStatus && rocjitsu::arith::reports_fp_status(flags);
   uint32_t causes = 0;
-  if constexpr (ReportStatus && !Saturate) {
-    if (report) {
-      for (int lane = 0; lane < 32; ++lane) {
-        if ((exec_mask >> lane) & 1) {
-          causes |= pack_f16_causes(a[0][lane], bp[lane], flags, uint32_t(mode));
-        }
-      }
-    }
-  }
+  const bool classify = ReportStatus && !Saturate && report;
   // The SIMD kernels implement the unclamped half pack.
   const bool simd = Saturate || !(mode & RJ_ARITH_ALU_CLAMP);
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
   if (simd && rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     rocjitsu::arith::pack_x86_64_v4<Saturate>(flags, exec_mask, mode, d[0], a[0], bp, quiet_nan,
-                                              preserve_half);
+                                              preserve_half, classify ? &causes : nullptr);
     if (report) {
       *excp_flag_user |= causes;
     }
@@ -96,13 +88,22 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
   if (simd && rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     rocjitsu::arith::pack_x86_64_v3<Saturate>(flags, exec_mask, mode, d[0], a[0], bp, quiet_nan,
-                                              preserve_half);
+                                              preserve_half, classify ? &causes : nullptr);
     if (report) {
       *excp_flag_user |= causes;
     }
     return RJ_ARITH_SUCCESS;
   }
 #endif
+  if constexpr (ReportStatus && !Saturate) {
+    if (classify) {
+      for (int lane = 0; lane < 32; ++lane) {
+        if ((exec_mask >> lane) & 1) {
+          causes |= pack_f16_causes(a[0][lane], bp[lane], flags, uint32_t(mode));
+        }
+      }
+    }
+  }
   uint32_t result[32];
   for (int lane = 0; lane < 32; ++lane) {
     uint32_t x = a[0][lane];

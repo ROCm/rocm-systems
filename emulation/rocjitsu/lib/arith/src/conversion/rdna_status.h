@@ -22,10 +22,22 @@ template <bool Gfx12> bool conversion_status_enabled(uint64_t flags, uint64_t mo
 // Conversion result kernels can write aliased inputs. Read causes from the incoming wave,
 // then publish them after the numeric kernel succeeds. Compatibility without a status
 // destination retains its numeric-only ABI. Nonreporting modes use the existing SIMD path.
-template <bool PairSource, typename Mask, typename Numeric, typename Classify>
+// A whole-wave classifier may replace the per-lane loop. It receives the routed 32-lane source
+// and the active mask and returns the same accumulated causes the per-lane classifier would.
+// Supplying one keeps the read-before-write ordering above: it still runs before the numeric
+// kernel, so an aliased destination cannot perturb what it reads.
+struct NoWaveClassify {
+  static constexpr bool kAvailable = false;
+  bool usable(uint64_t, uint32_t) const { return false; }
+  uint32_t operator()(uint32_t, const uint32_t *, uint64_t, uint32_t) const { return 0; }
+};
+
+template <bool PairSource, typename Mask, typename Numeric, typename Classify,
+          typename WaveClassify = NoWaveClassify>
 int report_rdna_conversion(uint64_t flags, Mask exec, uint64_t mode, uint32_t *const *d,
                            const uint32_t *const *a, uint32_t *status, bool enabled,
-                           Numeric numeric, Classify classify) {
+                           Numeric numeric, Classify classify,
+                           WaveClassify wave_classify = NoWaveClassify{}) {
   flags = resolve_compatibility(flags, status ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
                                               : RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (exec && reports_fp_status(flags) && !status) {
@@ -46,6 +58,12 @@ int report_rdna_conversion(uint64_t flags, Mask exec, uint64_t mode, uint32_t *c
     }
     const uint32_t *source = a[0] + 32 * half;
     auto collect = [&](uint32_t active, const uint32_t *const *routed) {
+      if constexpr (WaveClassify::kAvailable && !PairSource) {
+        if (wave_classify.usable(flags, uint32_t(mode))) {
+          causes |= wave_classify(active, routed[0], flags, uint32_t(mode));
+          return RJ_ARITH_SUCCESS;
+        }
+      }
       while (active) {
         const unsigned lane = unsigned(__builtin_ctz(active));
         uint64_t raw = routed[0][lane];

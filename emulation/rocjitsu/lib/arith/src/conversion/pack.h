@@ -11,15 +11,19 @@
 namespace rocjitsu::arith {
 
 // Pack saturated bytes or selected FP16 halves. Preserve destination lanes outside exec_mask.
+// When fp_status is non-null (Saturate == false), accumulate unsuppressed active-lane causes.
 // Requires the named CPU features and validated instruction controls.
 template <bool Saturate>
 void pack_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d,
-                    const uint32_t *a, const uint32_t *b, bool quiet_nan, bool preserve_half);
+                    const uint32_t *a, const uint32_t *b, bool quiet_nan, bool preserve_half,
+                    uint32_t *fp_status = nullptr);
 
 // Pack saturated bytes or selected FP16 halves. Preserve destination lanes outside exec_mask.
+// When fp_status is non-null (Saturate == false), accumulate unsuppressed active-lane causes.
 // Requires the named CPU features and validated instruction controls.
 template <bool Saturate>
 void pack_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d,
-                    const uint32_t *a, const uint32_t *b, bool quiet_nan, bool preserve_half);
+                    const uint32_t *a, const uint32_t *b, bool quiet_nan, bool preserve_half,
+                    uint32_t *fp_status = nullptr);
 
 } // namespace rocjitsu::arith

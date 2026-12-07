@@ -79,23 +79,19 @@ int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *
     return RJ_ARITH_SUCCESS;
   }
   uint32_t causes = 0;
-  if constexpr (ReportStatus && to_float) {
-    if (report && (Arch == FpArch::Gfx12 || (flags & RJ_ARITH_FP_DX10_CLAMP_OFF)) &&
-        !(mode & (RJ_ARITH_ALU_CLAMP | RJ_ARITH_ALU_OMOD_MASK))) {
-      for (int lane = 0; lane < 32; ++lane) {
-        if ((exec_mask >> lane) & 1) {
-          causes |= int_to_f32_causes<Op>(a[0][lane], flags);
-        }
-      }
-    }
-  }
+  // CLAMP and the encoded OMOD suppress integer-to-float causes entirely. Decide once per
+  // wave, before the pre-gfx12 rewrite below can clear OMOD out of the numeric mode.
+  const bool classify = ReportStatus && to_float && report &&
+                        (Arch == FpArch::Gfx12 || (flags & RJ_ARITH_FP_DX10_CLAMP_OFF)) &&
+                        !(mode & (RJ_ARITH_ALU_CLAMP | RJ_ARITH_ALU_OMOD_MASK));
   if constexpr (ReportStatus && Arch == FpArch::PreGfx12) {
     // The encoded OMOD suppresses status even when guest controls disable scaling.
     mode = rocjitsu::arith::rdna3_output_modifiers(flags, mode);
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
   if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
-    rocjitsu::arith::conversion32_x86_64_v4<Op>(flags, exec_mask, mode, d[0], a[0]);
+    rocjitsu::arith::conversion32_x86_64_v4<Op>(flags, exec_mask, mode, d[0], a[0],
+                                                classify ? &causes : nullptr);
     if constexpr (ReportStatus) {
       if (report) {
         *excp_flag_user |= causes;
@@ -106,7 +102,8 @@ int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
   if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
-    rocjitsu::arith::conversion32_x86_64_v3<Op>(flags, exec_mask, mode, d[0], a[0]);
+    rocjitsu::arith::conversion32_x86_64_v3<Op>(flags, exec_mask, mode, d[0], a[0],
+                                                classify ? &causes : nullptr);
     if constexpr (ReportStatus) {
       if (report) {
         *excp_flag_user |= causes;
@@ -115,6 +112,15 @@ int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *
     return RJ_ARITH_SUCCESS;
   }
 #endif
+  if constexpr (ReportStatus && to_float) {
+    if (classify) {
+      for (int lane = 0; lane < 32; ++lane) {
+        if ((exec_mask >> lane) & 1) {
+          causes |= int_to_f32_causes<Op>(a[0][lane], flags);
+        }
+      }
+    }
+  }
   uint32_t result[32];
   for (int lane = 0; lane < 32; ++lane) {
     result[lane] = rocjitsu::arith::conversion_detail::convert32<Op>(a[0][lane], flags, mode);

@@ -20,15 +20,17 @@ enum class Conversion32 {
 };
 
 // Convert FP32 and 32-bit integers. Preserve destination lanes outside exec_mask.
+// When fp_status is non-null, accumulate unsuppressed active-lane causes into *fp_status.
 // Requires the named CPU features and validated instruction controls.
 template <Conversion32 Op>
 void conversion32_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d,
-                            const uint32_t *a);
+                            const uint32_t *a, uint32_t *fp_status = nullptr);
 
 // Convert FP32 and 32-bit integers. Preserve destination lanes outside exec_mask.
+// When fp_status is non-null, accumulate unsuppressed active-lane causes into *fp_status.
 // Requires the named CPU features and validated instruction controls.
 template <Conversion32 Op>
 void conversion32_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d,
-                            const uint32_t *a);
+                            const uint32_t *a, uint32_t *fp_status = nullptr);
 
 } // namespace rocjitsu::arith

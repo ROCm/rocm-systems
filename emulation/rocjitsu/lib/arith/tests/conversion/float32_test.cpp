@@ -8,7 +8,9 @@
 #include "rj_arith/detail/rj_arith_conversion.h"
 
 #include <gtest/gtest.h>
+#include <random>
 #include <stdint.h>
+#include <vector>
 
 namespace {
 
@@ -624,6 +626,102 @@ TEST(ConversionCvtF32I32W64Gfx12, Lane63Status) {
           RJ_ARITH_SUCCESS);
       EXPECT_EQ(r.v[1][63], 0x4b800000U);
       EXPECT_EQ(status, 0xa0U);
+    }
+  }
+}
+
+// The vector FP-status kernels must publish exactly what the baseline per-lane classifier
+// publishes. Compare the baseline against every supported CPU level over the integer and FP32
+// boundary neighbourhoods, both wave widths, aliased and disjoint destinations, sparse EXEC and
+// the controls these entry points accept. A lane the vector classifier mis-bands, or a lane it
+// reads after the numeric kernel has already written it, shows up here as a status difference.
+TEST(ConversionFloat32FpStatus, VectorStatusMatchesBaselineAcrossCpuLevels) {
+  using namespace rocjitsu::arith::test;
+  const auto levels = supported_cpu_levels();
+  std::minstd_rand engine;
+
+  // Integer boundaries where the 24-bit significand first rounds, and their neighbours.
+  std::vector<uint32_t> sources;
+  for (int shift = 23; shift <= 31; ++shift) {
+    const uint32_t power = 1U << shift;
+    for (uint32_t delta : {0U, 1U, 2U, (1U << (shift - 23)) >> 1, 1U << (shift - 23)}) {
+      sources.push_back(power + delta);
+      sources.push_back(0U - (power + delta));
+    }
+  }
+  // FP32 boundaries for the truncating direction: zeroes, subnormals, the signed and unsigned
+  // integer limits, infinities and both NaN kinds.
+  for (uint32_t edge : {0x00000000U, 0x80000000U, 0x00000001U, 0x007fffffU, 0x00800000U,
+                        0x3f800000U, 0x4effffffU, 0x4f000000U, 0x4f800000U, 0x7f7fffffU,
+                        0x7f800000U, 0x7f800001U, 0x7fc00000U, 0xcf000000U, 0xcf000001U}) {
+    sources.push_back(edge);
+  }
+
+  auto compare = [&](auto call, uint64_t flags, uint64_t mode, uint64_t exec, bool alias,
+                     int lanes) {
+    uint32_t initial[64], source[64];
+    for (int lane = 0; lane < lanes; ++lane) {
+      source[lane] = sources[engine() % sources.size()];
+      initial[lane] = uint32_t(engine());
+    }
+    uint32_t reference[64], baseline_status = 0x80000040U;
+    for (int lane = 0; lane < lanes; ++lane) {
+      reference[lane] = alias ? source[lane] : initial[lane];
+    }
+    const uint32_t *reference_a = alias ? reference : source;
+    uint32_t *reference_d = reference;
+    if (call(flags, exec, mode, &reference_d, &reference_a, &baseline_status) !=
+        RJ_ARITH_SUCCESS) {
+      return; // These controls are not qualified on this entry point; nothing to compare.
+    }
+    for (uint64_t cpu : levels) {
+      SCOPED_TRACE(::testing::Message() << "cpu=" << cpu << " flags=" << flags << " mode=" << mode
+                                        << " alias=" << alias);
+      uint32_t actual[64], status = 0x80000040U;
+      for (int lane = 0; lane < lanes; ++lane) {
+        actual[lane] = alias ? source[lane] : initial[lane];
+      }
+      const uint32_t *actual_a = alias ? actual : source;
+      uint32_t *actual_d = actual;
+      ASSERT_EQ(call(cpu | flags, exec, mode, &actual_d, &actual_a, &status), RJ_ARITH_SUCCESS);
+      EXPECT_EQ(status, baseline_status);
+      for (int lane = 0; lane < lanes; ++lane) {
+        ASSERT_EQ(actual[lane], reference[lane]) << "lane " << lane;
+      }
+    }
+  };
+
+  constexpr uint64_t kReport = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+  for (uint64_t rounding :
+       {uint64_t(0), uint64_t(1) << 24, uint64_t(2) << 24, uint64_t(3) << 24}) {
+    for (uint64_t denormals : {uint64_t(0), uint64_t(RJ_ARITH_FP_FLUSH_INPUT_DENORMALS),
+                               uint64_t(RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS)}) {
+      const uint64_t flags = kReport | rounding | denormals;
+      for (uint64_t mode : {uint64_t(0), uint64_t(RJ_ARITH_ALU_CLAMP),
+                            uint64_t(RJ_ARITH_ALU_OMOD_2), uint64_t(RJ_ARITH_ALU_ABS_A),
+                            uint64_t(RJ_ARITH_ALU_NEG_A)}) {
+        for (uint64_t exec : {~0ULL, 0x5555555555555555ULL, 1ULL << 63, 1ULL}) {
+          for (bool alias : {false, true}) {
+            compare(rj_arith_v_cvt_f32_i32_w64_gfx12, flags, mode, exec, alias, 64);
+            compare(rj_arith_v_cvt_f32_u32_w64_gfx12, flags, mode, exec, alias, 64);
+            compare(rj_arith_v_cvt_i32_f32_w64_gfx12, flags, mode, exec, alias, 64);
+            compare(rj_arith_v_cvt_u32_f32_w64_gfx12, flags, mode, exec, alias, 64);
+            // The FP16 narrowing and integer-to-half routes share the same vector kernels.
+            compare(rj_arith_v_cvt_f16_f32_w64_gfx12, flags, mode, exec, alias, 64);
+            compare(rj_arith_v_cvt_f16_i16_w64_gfx12, flags, mode, exec, alias, 64);
+            compare(rj_arith_v_cvt_f16_u16_w64_gfx12, flags, mode, exec, alias, 64);
+            compare(rj_arith_v_cvt_f32_f16_w64_gfx12, flags, mode, exec, alias, 64);
+          }
+        }
+        for (uint32_t exec : {~0U, 0x5555'5555U, 1U << 31, 1U}) {
+          for (bool alias : {false, true}) {
+            compare(rj_arith_v_cvt_f32_i32_w32_gfx12, flags, mode, exec, alias, 32);
+            compare(rj_arith_v_cvt_i32_f32_w32_gfx12, flags, mode, exec, alias, 32);
+            compare(rj_arith_v_cvt_f16_f32_w32_gfx12, flags, mode, exec, alias, 32);
+            compare(rj_arith_v_cvt_f16_i16_w32_gfx12, flags, mode, exec, alias, 32);
+          }
+        }
+      }
     }
   }
 }
