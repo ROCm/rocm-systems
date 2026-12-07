@@ -917,7 +917,7 @@ def test_fp8_narrow_modes_and_partial_destination(stochastic):
         assert_routes_symbol(body, 'rj_arith_' + name.lower() + '_w64')
         assert 'execute_float_pack(wf' in body
         assert body.native_dpp_complete
-        assert 'execute_float_pack<true, true>' in body.native_dpp
+        assert 'execute_float_pack<true>' in body.native_dpp
         assert 'decode_native_dpp(*this, wf)' in body.native_dpp
         assert 'dst, a, b, /*half_sources=*/false, destination_bytes' in body.native_dpp
         assert_routes_symbol(body.native_dpp, 'rj_arith_' + name.lower() + '_w64')
@@ -1199,7 +1199,7 @@ def test_bit_pack_input_layouts_and_state_policy(arch):
         assert 'arithmetic_reports_fp_status' not in body
         if half and arch in ('rdna3', 'rdna3_5', 'rdna4'):
             assert body.native_dpp_complete
-            assert 'execute_float_pack<true, true>' in body.native_dpp
+            assert 'execute_float_pack<true>' in body.native_dpp
             assert 'decode_native_dpp(*this, wf)' in body.native_dpp
         assert ('execute_float_pack' in body) == half
         assert ('execute_byte_pack' in body) == (not half)

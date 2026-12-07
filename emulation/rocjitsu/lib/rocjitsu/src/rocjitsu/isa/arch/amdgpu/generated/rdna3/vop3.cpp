@@ -12812,6 +12812,12 @@ VCvtPkNormI16F16Vop3::VCvtPkNormI16F16Vop3(const MachineInst *inst)
     dpp_bound_ctrl_ = dp->bound_ctrl;
     dpp_fi_ = dp->fi;
   }
+  if (src0.is_vgpr()) {
+    src0.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 0));
+  }
+  if (src1.is_vgpr()) {
+    src1.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 1));
+  }
   set_amdgpu_operation(amdgpu::Operation::V_CVT_PK_NORM_I16_F16);
 }
 
@@ -12879,6 +12885,12 @@ VCvtPkNormU16F16Vop3::VCvtPkNormU16F16Vop3(const MachineInst *inst)
     dpp_bank_mask_ = dp->bank_mask;
     dpp_bound_ctrl_ = dp->bound_ctrl;
     dpp_fi_ = dp->fi;
+  }
+  if (src0.is_vgpr()) {
+    src0.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 0));
+  }
+  if (src1.is_vgpr()) {
+    src1.set_register_byte_mask(amdgpu::true16_source_byte_mask(amdgpu::vop3_opsel(inst_), 1));
   }
   set_amdgpu_operation(amdgpu::Operation::V_CVT_PK_NORM_U16_F16);
 }

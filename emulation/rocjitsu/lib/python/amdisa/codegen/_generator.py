@@ -14846,9 +14846,9 @@ class CodeGenerator:
                                 f'vdst.set_register_byte_mask({mask});'
                             )
 
-                    # The FP16 pack reads each selected source half, including routed A.
+                    # Packed half conversions read each selected source half, including routed A.
                     if (
-                        inst.name == 'V_PACK_B32_F16'
+                        inst.name in ('V_PACK_B32_F16', 'V_CVT_PK_NORM_I16_F16', 'V_CVT_PK_NORM_U16_F16')
                         and self.isa_spec.arch_name in ('rdna3', 'rdna3_5', 'rdna4')
                         and enc.enc_name == 'ENC_VOP3'
                     ):

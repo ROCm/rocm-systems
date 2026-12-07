@@ -20370,8 +20370,11 @@ TEST(ArithBridgeTest, PackedFmacSdwaOutput) {
 TEST(ArithBridgeTest, PackedRtzSdwaOutput) {
   const uint32_t a[] = {0x3f800000U, 0x80000000U, 0x33800000U, 0x7fc02000U};
   const uint32_t b[] = {0x40000000U, 0x33800000U, 0xb3800000U, 0x7f800000U};
-  const uint32_t golden[] = {0x40003c00U, 0, 0, 0x7c007e01U};
-  for (auto semantics : {ArithmeticSemantics::Compatibility, ArithmeticSemantics::Loose}) {
+  const uint32_t loose[] = {0x40003c00U, 0, 0, 0x7c007e01U};
+  // gfx1036 Wave32 and Wave64. SDWA CLAMP preserves the signed zero of each flushed half.
+  const uint32_t exact[] = {0x40003c00U, 0x00008000U, 0x80000000U, 0x7c007e01U};
+  for (auto semantics : {ArithmeticSemantics::BitExactStrictWithFpStatus,
+                         ArithmeticSemantics::Compatibility, ArithmeticSemantics::Loose}) {
     for (int lanes : {32, 64}) {
       for (bool clamped : {false, true}) {
         ArithmeticPolicy policy{};
@@ -20396,8 +20399,8 @@ TEST(ArithBridgeTest, PackedRtzSdwaOutput) {
             fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).succeeded());
         EXPECT_EQ(fixture.wave->trapsts(), 0x100U);
         for (int lane = 0; lane < lanes; ++lane) {
-          uint32_t expected = golden[lane % 4];
-          if (clamped) {
+          uint32_t expected = (semantics == ArithmeticSemantics::Loose ? loose : exact)[lane % 4];
+          if (clamped && semantics == ArithmeticSemantics::Loose) {
             uint32_t packed = 0;
             for (int shift : {0, 16}) {
               const uint32_t half = (expected >> shift) & 0xffffU;

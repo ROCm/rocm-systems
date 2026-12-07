@@ -2173,7 +2173,7 @@ def gen_fp8_narrow(ctx: ExecuteContext) -> str | None:
     if arch == 'rdna4':
         operands = ', '.join(dst + src)
         def emit(routed: bool) -> str:
-            route = '<true, true>' if routed else ''
+            route = '<true>' if routed else ''
             descriptor = ', amdgpu::arith::decode_native_dpp(*this, wf)' if routed else ''
             return '\n'.join(lines + [
                 f'  amdgpu::arith::execute_float_pack{route}(wf, {wave_api(api, 32)}, {wave_api(api, 64)}, flags, modifiers,',
@@ -2449,7 +2449,7 @@ def gen_bit_pack(ctx: ExecuteContext) -> str | None:
     if arch in ('rdna3', 'rdna3_5', 'rdna4'):
         body.native_dpp_complete = True
         body.native_dpp = emit(
-            'execute_float_pack<true, true>' if half else helper,
+            'execute_float_pack<true>' if half else helper,
             operands + (', 0xf, route' if half else ', &route'),
             ('  const auto route = amdgpu::arith::decode_native_dpp(*this, wf);',),
         ) + '\n'

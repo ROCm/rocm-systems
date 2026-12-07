@@ -8550,9 +8550,9 @@ RJ_NOINLINE void VPackB32F16Vop3::execute_modifier_impl(amdgpu::Wavefront &wf) {
       ((opsel & 1) ? RJ_ARITH_ALU_HIGH_A : 0u) | ((inst_.abs & 2) ? RJ_ARITH_ALU_ABS_B : 0u) |
       ((inst_.neg & 2) ? RJ_ARITH_ALU_NEG_B : 0u) | ((opsel & 2) ? RJ_ARITH_ALU_HIGH_B : 0u);
   const auto route = amdgpu::arith::decode_native_dpp(*this, wf);
-  amdgpu::arith::execute_float_pack<true, true>(
-      wf, rj_arith_v_pack_b32_f16_w32_gfx12, rj_arith_v_pack_b32_f16_w64_gfx12, flags, modifiers,
-      vdst, src0, src1, /*half_sources=*/true, 0xf, route);
+  amdgpu::arith::execute_float_pack<true>(wf, rj_arith_v_pack_b32_f16_w32_gfx12,
+                                          rj_arith_v_pack_b32_f16_w64_gfx12, flags, modifiers, vdst,
+                                          src0, src1, /*half_sources=*/true, 0xf, route);
 }
 
 void VCvtPkNormI16F16Vop3::execute_impl(amdgpu::Wavefront &wf) {
@@ -9578,10 +9578,10 @@ RJ_NOINLINE void VCvtPkFp8F32Vop3::execute_modifier_impl(amdgpu::Wavefront &wf) 
                ((inst_.neg & 2) ? RJ_ARITH_ALU_NEG_B : 0u) |
                ((inst_.opsel & 8) ? RJ_ARITH_ALU_HIGH_D : 0u);
   const uint8_t destination_bytes = (inst_.opsel & 8) ? 0xC : 0x3;
-  amdgpu::arith::execute_float_pack<true, true>(
-      wf, rj_arith_v_cvt_pk_fp8_f32_w32, rj_arith_v_cvt_pk_fp8_f32_w64, flags, modifiers, vdst,
-      src0, src1, /*half_sources=*/false, destination_bytes,
-      amdgpu::arith::decode_native_dpp(*this, wf));
+  amdgpu::arith::execute_float_pack<true>(wf, rj_arith_v_cvt_pk_fp8_f32_w32,
+                                          rj_arith_v_cvt_pk_fp8_f32_w64, flags, modifiers, vdst,
+                                          src0, src1, /*half_sources=*/false, destination_bytes,
+                                          amdgpu::arith::decode_native_dpp(*this, wf));
 }
 
 void VCvtPkBf8F32Vop3::execute_impl(amdgpu::Wavefront &wf) {
@@ -9621,10 +9621,10 @@ RJ_NOINLINE void VCvtPkBf8F32Vop3::execute_modifier_impl(amdgpu::Wavefront &wf) 
                ((inst_.neg & 2) ? RJ_ARITH_ALU_NEG_B : 0u) |
                ((inst_.opsel & 8) ? RJ_ARITH_ALU_HIGH_D : 0u);
   const uint8_t destination_bytes = (inst_.opsel & 8) ? 0xC : 0x3;
-  amdgpu::arith::execute_float_pack<true, true>(
-      wf, rj_arith_v_cvt_pk_bf8_f32_w32, rj_arith_v_cvt_pk_bf8_f32_w64, flags, modifiers, vdst,
-      src0, src1, /*half_sources=*/false, destination_bytes,
-      amdgpu::arith::decode_native_dpp(*this, wf));
+  amdgpu::arith::execute_float_pack<true>(wf, rj_arith_v_cvt_pk_bf8_f32_w32,
+                                          rj_arith_v_cvt_pk_bf8_f32_w64, flags, modifiers, vdst,
+                                          src0, src1, /*half_sources=*/false, destination_bytes,
+                                          amdgpu::arith::decode_native_dpp(*this, wf));
 }
 
 void VCvtSrFp8F32Vop3::execute_impl(amdgpu::Wavefront &wf) {
@@ -9662,10 +9662,10 @@ RJ_NOINLINE void VCvtSrFp8F32Vop3::execute_modifier_impl(amdgpu::Wavefront &wf) 
   const unsigned byte = (inst_.opsel >> 2) & 3;
   modifiers |= uint64_t(byte) << 16;
   const uint8_t destination_bytes = uint8_t(1u << byte);
-  amdgpu::arith::execute_float_pack<true, true>(
-      wf, rj_arith_v_cvt_sr_fp8_f32_w32, rj_arith_v_cvt_sr_fp8_f32_w64, flags, modifiers, vdst,
-      src0, src1, /*half_sources=*/false, destination_bytes,
-      amdgpu::arith::decode_native_dpp(*this, wf));
+  amdgpu::arith::execute_float_pack<true>(wf, rj_arith_v_cvt_sr_fp8_f32_w32,
+                                          rj_arith_v_cvt_sr_fp8_f32_w64, flags, modifiers, vdst,
+                                          src0, src1, /*half_sources=*/false, destination_bytes,
+                                          amdgpu::arith::decode_native_dpp(*this, wf));
 }
 
 void VCvtSrBf8F32Vop3::execute_impl(amdgpu::Wavefront &wf) {
@@ -9703,10 +9703,10 @@ RJ_NOINLINE void VCvtSrBf8F32Vop3::execute_modifier_impl(amdgpu::Wavefront &wf) 
   const unsigned byte = (inst_.opsel >> 2) & 3;
   modifiers |= uint64_t(byte) << 16;
   const uint8_t destination_bytes = uint8_t(1u << byte);
-  amdgpu::arith::execute_float_pack<true, true>(
-      wf, rj_arith_v_cvt_sr_bf8_f32_w32, rj_arith_v_cvt_sr_bf8_f32_w64, flags, modifiers, vdst,
-      src0, src1, /*half_sources=*/false, destination_bytes,
-      amdgpu::arith::decode_native_dpp(*this, wf));
+  amdgpu::arith::execute_float_pack<true>(wf, rj_arith_v_cvt_sr_bf8_f32_w32,
+                                          rj_arith_v_cvt_sr_bf8_f32_w64, flags, modifiers, vdst,
+                                          src0, src1, /*half_sources=*/false, destination_bytes,
+                                          amdgpu::arith::decode_native_dpp(*this, wf));
 }
 
 void VCmpLtF16Vop3::execute_impl(amdgpu::Wavefront &wf) {

@@ -6700,6 +6700,7 @@ TEST(MemoryWaitFootprintTest, Fp16ComparisonsTrackOnlyTheSelectedGfx10Bytes) {
 
 TEST(MemoryWaitFootprintTest, RdnaDppPackF16WaitsOnRhsUnderIncomingExec) {
   const std::vector<std::vector<uint32_t>> cases{
+      {0xd7120804, 0x000202fa, 0x0f051100}, // Packed normalized conversion, selected high A.
       {0xd7110814, 0x00022afa, 0x0f051114}, // Row mask excludes all destinations.
       {0xd7110814, 0x00022afa, 0xff011114}, // FI=0, BC=0 excludes inactive shifted sources.
   };
