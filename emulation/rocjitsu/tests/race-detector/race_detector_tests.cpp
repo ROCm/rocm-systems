@@ -2029,9 +2029,17 @@ TEST(RaceDetector, Dtl_AsyncPartialWaitCompletesTheOlder) {
 /// A pending LDS access for a four-lane load to race with. The load's lanes
 /// write [64, 68), [72, 76), [80, 84) and [96, 100).
 struct LaneWriteCase {
+  enum class Pending {
+    None,
+    DsRead,    ///< A DS read of `bytes` bytes at `addr`.
+    AsyncLoad, ///< Another async load, writing `bytes` bytes at `addr`.
+    /// A tensor load elsewhere whose completion arrives at the barrier cell
+    /// at `addr`: the cell is a read attached to the transfer's event.
+    TensorArriveCell,
+  };
   const char *name;
-  bool pendingWrite; ///< The pending event is another async load; else a DS read.
-  int owner;         ///< The wave whose access is pending, or -1 for none.
+  Pending pending;
+  int owner; ///< The wave whose access is pending.
   int addr;
   int bytes;
   /// The {lane, byte} of each race the load reports, in order.
@@ -2042,23 +2050,57 @@ const std::vector<uint32_t> kLaneWriteAddresses{64, 72, 80, 96};
 constexpr uint64_t kLaneWriteExec = 0xF;
 
 const std::vector<LaneWriteCase> kLaneWriteCases{
-    {"nothing pending", false, -1, 0, 0, {}},
-    {"read under lane 2", false, 1, 80, 4, {{2, 80}}},
-    {"write under lane 3", true, 1, 96, 4, {{3, 96}}},
-    {"own async write under lane 1", true, 0, 72, 4, {{1, 72}}},
-    {"read of one byte of lane 0", false, 1, 67, 1, {{0, 67}}},
-    {"read spanning lanes 0 and 1", false, 1, 66, 8, {{0, 66}, {1, 72}}},
-    {"read in the gap after lane 0, same 16-byte chunk", false, 1, 68, 4, {}},
-    {"write in the gap after lane 2, same 16-byte chunk", true, 1, 84, 12, {}},
-    {"read in another chunk", false, 1, 128, 4, {}},
+    {"nothing pending", LaneWriteCase::Pending::None, 1, 0, 0, {}},
+    {"read under lane 2", LaneWriteCase::Pending::DsRead, 1, 80, 4, {{2, 80}}},
+    {"write under lane 3", LaneWriteCase::Pending::AsyncLoad, 1, 96, 4, {{3, 96}}},
+    {"own async write under lane 1", LaneWriteCase::Pending::AsyncLoad, 0, 72, 4, {{1, 72}}},
+    {"read of one byte of lane 0", LaneWriteCase::Pending::DsRead, 1, 67, 1, {{0, 67}}},
+    {"read spanning lanes 0 and 1", LaneWriteCase::Pending::DsRead, 1, 66, 8, {{0, 66}, {1, 72}}},
+    {"read in the gap after lane 0, same 16-byte chunk",
+     LaneWriteCase::Pending::DsRead,
+     1,
+     68,
+     4,
+     {}},
+    {"write in the gap after lane 2, same 16-byte chunk",
+     LaneWriteCase::Pending::AsyncLoad,
+     1,
+     84,
+     12,
+     {}},
+    {"read in another chunk", LaneWriteCase::Pending::DsRead, 1, 128, 4, {}},
+    // A barrier cell is 8 bytes (CDNA5 ISA 11.2.2): [80, 88) holds lane 2's
+    // dword, and [104, 112) is beside lane 3's, in its 16-byte chunk.
+    {"tensor arrival's cell under lane 2",
+     LaneWriteCase::Pending::TensorArriveCell,
+     1,
+     80,
+     8,
+     {{2, 80}}},
+    {"tensor arrival's cell beside lane 3, same 16-byte chunk",
+     LaneWriteCase::Pending::TensorArriveCell,
+     1,
+     104,
+     8,
+     {}},
 };
 
 /// Issue the case's pending access.
 void issuePendingAccess(RaceTestBuilder &b, const LaneWriteCase &c) {
-  if (c.owner >= 0 && c.pendingWrite) {
-    b.asyncGlobalToLds(c.owner, {static_cast<uint32_t>(c.addr)}, c.bytes, /*exec=*/0x1);
-  } else if (c.owner >= 0) {
+  switch (c.pending) {
+  case LaneWriteCase::Pending::None:
+    break;
+  case LaneWriteCase::Pending::DsRead:
     b.ldsRead(c.owner, /*lane=*/0, c.addr, c.bytes, /*vgprDst=*/0, /*byteMask=*/0xF, kDscnt);
+    break;
+  case LaneWriteCase::Pending::AsyncLoad:
+    b.asyncGlobalToLds(c.owner, {static_cast<uint32_t>(c.addr)}, c.bytes, /*exec=*/0x1);
+    break;
+  case LaneWriteCase::Pending::TensorArriveCell:
+    // The transfer's own bytes are away from every lane of the load.
+    b.tensorLoadToLds(c.owner, {{.address = 200, .bytes = 4}});
+    b.cellArrive(c.owner, c.addr, BarrierCellArrival::Tensor, /*completes=*/true);
+    break;
   }
 }
 
@@ -2077,8 +2119,10 @@ TEST(RaceDetector, Dtl_InstructionWideCheckAgreesWithTheLaneChecks) {
         b.directToLdsIntervals(kLaneWriteAddresses, /*bytesPerLane=*/4, kLaneWriteExec);
     const RaceDetector::WriteConflicts conflicts = b.detector().mayWriteConflict(
         intervals, WaveId{0}, MemoryOrderClass::ASYNC_LOAD, MemoryOrderClass::UNORDERED);
-    EXPECT_EQ(conflicts.withReads, !c.races.empty() && !c.pendingWrite);
-    EXPECT_EQ(conflicts.withWrites, !c.races.empty() && c.pendingWrite);
+    const bool pendingWrite = c.pending == LaneWriteCase::Pending::AsyncLoad;
+    const bool attachedRead = c.pending == LaneWriteCase::Pending::TensorArriveCell;
+    EXPECT_EQ(conflicts.withReads, !c.races.empty() && !pendingWrite);
+    EXPECT_EQ(conflicts.withWrites, !c.races.empty() && pendingWrite);
 
     b.asyncGlobalToLds(/*wave=*/0, kLaneWriteAddresses, /*bytesPerLane=*/4, kLaneWriteExec);
     std::vector<std::pair<int, int>> races;
@@ -2086,7 +2130,12 @@ TEST(RaceDetector, Dtl_InstructionWideCheckAgreesWithTheLaneChecks) {
       races.emplace_back(violation.lane, violation.index);
       EXPECT_EQ(violation.space, RaceViolation::Space::LDS);
       EXPECT_EQ(violation.wave, 0);
-      EXPECT_EQ(ldsRaceKind(b, violation), c.pendingWrite ? LdsRaceKind::Waw : LdsRaceKind::War);
+      // A race with the arrival's cell names the transfer's event and says
+      // which of its bytes conflict; the others are told apart by their event.
+      EXPECT_EQ(violation.conflictsWithBarrierArrive, attachedRead);
+      if (!attachedRead) {
+        EXPECT_EQ(ldsRaceKind(b, violation), pendingWrite ? LdsRaceKind::Waw : LdsRaceKind::War);
+      }
     }
     EXPECT_EQ(races, c.races);
   }
@@ -2099,11 +2148,13 @@ TEST(RaceDetector, Dtl_LaneWritesReportWhatTheUnconditionalLaneChecksReport) {
   // as a VMcnt direct-to-LDS load is checked; the two differ only in the
   // order of the violations, since validateWrite() checks one lane's reads
   // and writes before the next lane's.
-  using Violation = std::tuple<int, int, LdsRaceKind>; // Byte, lane, kind.
+  // Byte, lane, kind, and whether the conflict is with an arrival's cell.
+  using Violation = std::tuple<int, int, LdsRaceKind, bool>;
   const auto violationsOf = [](const RaceTestBuilder &b) {
     std::vector<Violation> violations;
     for (const RaceViolation &violation : b.violations()) {
-      violations.emplace_back(violation.index, violation.lane, ldsRaceKind(b, violation));
+      violations.emplace_back(violation.index, violation.lane, ldsRaceKind(b, violation),
+                              violation.conflictsWithBarrierArrive);
     }
     std::ranges::sort(violations);
     return violations;
