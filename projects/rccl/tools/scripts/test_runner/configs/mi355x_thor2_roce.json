@@ -6854,7 +6854,7 @@
       ]
     },
     "multisegment_stress_nightly": {
-      "extends": "default",
+      "extends": "net_ib_base",
       "is_gtest": true,
       "binary": "rccl-UnitTestsMPI",
       "num_ranks": 2,
@@ -6869,6 +6869,8 @@
         "NCCL_DEBUG": "INFO",
         "NCCL_DEBUG_SUBSYS": "ALL",
         "RCCL_MPI_LOG_ALL_RANKS": "1",
+        "UT_NET_IB_MSEG_REQUIRE_DMABUF": "1",
+        "RCCL_TEST_RMA_MSEG_REQUIRE": "1",
         "RCCL_MSEG_SQ_STRESS": "1",
         "NCCL_IB_QPS_PER_CONNECTION": "1"
       },
@@ -6906,7 +6908,7 @@
       ]
     },
     "multisegment_hybrid_stress_nightly": {
-      "extends": "default",
+      "extends": "net_ib_base",
       "is_gtest": true,
       "binary": "rccl-UnitTestsMPI",
       "num_ranks": 8,
@@ -6921,6 +6923,8 @@
         "NCCL_WIN_ENABLE": "1",
         "NCCL_MULTI_SEGMENT_REGISTER": "1",
         "NCCL_LOCAL_REGISTER": "1",
+        "RCCL_TEST_RMA_MSEG_REQUIRE": "1",
+        "RCCL_TEST_HYBRID_VMM_REQUIRE": "1",
         "NCCL_DEBUG": "INFO",
         "NCCL_DEBUG_SUBSYS": "ALL",
         "RCCL_MPI_LOG_ALL_RANKS": "1"
@@ -7951,15 +7955,15 @@
     },
     {
       "name": "Multi-Segment - Stress (nightly)",
-      "description": "Disabled queue-oversubscribe and boundary stress. Enable for a nightly run.",
+      "description": "Queue-oversubscribe and boundary stress.",
       "config": "multisegment_stress_nightly",
-      "enabled": false
+      "enabled": true
     },
     {
       "name": "Multi-Segment - Hybrid RMA stress (nightly)",
-      "description": "Disabled 8-rank hybrid IGet stress. Enable for a nightly run.",
+      "description": "8-rank hybrid IGet stress.",
       "config": "multisegment_hybrid_stress_nightly",
-      "enabled": false
+      "enabled": true
     }
   ]
 }
