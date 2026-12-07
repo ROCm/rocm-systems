@@ -61,8 +61,7 @@ static inline size_t ddaAllReduceTreeIpcMaxBlocks(const rcclDdaArIpcBlocks& bloc
   return dda::common::divRoundUp(need, passes);
 }
 
-// Launch grid/block for `count` elements; with a grid table the tree grid is sized on this rank's count/kDdaNranks
-// slice, the only part its kernel strides.
+// Launch grid/block for `count` elements; the tree grid is sized on this rank's count/kDdaNranks slice.
 static inline std::pair<dim3, dim3> ddaAllReduceIpcGeom(const ncclComm* comm, size_t count, int typeSize) {
   const auto* barrierState = comm == nullptr ? nullptr : static_cast<DdaIpcBarrierState*>(comm->ddaIpcBarrierState);
   if (barrierState == nullptr || barrierState->arBlocks.flatMaxBlocks == 0) {
