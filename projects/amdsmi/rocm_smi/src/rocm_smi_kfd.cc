@@ -1315,14 +1315,15 @@ int KFDNode::get_used_memory_orig(uint64_t* used) {
   static const char* kPathKFDIoctl = "/dev/kfd";
 
   int kfd_fd = open(kPathKFDIoctl, O_RDWR | O_CLOEXEC);
-  if (kfd_fd <= 0) {
-    return 1;
+  if (kfd_fd < 0) {
+    return errno;
   }
   struct kfd_ioctl_get_available_memory_args mem = {0, 0, 0};
   mem.gpu_id = static_cast<uint32_t>(gpu_id_);
   if (ioctl(kfd_fd, AMDKFD_IOC_AVAILABLE_MEMORY, &mem) != 0) {
+    int err = errno;
     close(kfd_fd);
-    return 1;
+    return err;
   }
   close(kfd_fd);
 
@@ -1342,7 +1343,7 @@ int KFDNode::get_used_memory_orig(uint64_t* used) {
 }
 
 // Order of logic:
-// If AMDSMI_KFD_USE_ORIG_VRAM is set, use original ioctl method
+// Unless AMDSMI_KFD_USE_ORIG_VRAM=0, use the in-process ioctl (default)
 // else if AMDSMI_KFD_CACHE_TTL_MS > 0, use batched KFD fork with caching
 //           |-- this one gives best performance when monitoring multiple devices
 // else use 1 KFD fork per device
