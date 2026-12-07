@@ -7,6 +7,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod sampling;
+
 use super::*;
 use crate::driver::AllocationOperations;
 use crate::driver::linux_kfd::target::KfdTargetProfile;
