@@ -202,18 +202,27 @@ public:
   WriteConflicts mayWriteConflict(const IntervalSet &accessed, WaveId wave,
                                   MemoryOrderClass readOrder, MemoryOrderClass writeOrder) const;
 
+  /// One lane's LDS write: `bytes` bytes at `address`. Zero bytes is a lane
+  /// that writes nothing.
+  struct LaneWrite {
+    uint32_t address = 0;
+    int bytes = 0;
+  };
+
   /// @brief Validate an instruction that writes LDS at one address per lane,
-  /// and report each conflicting lane.
-  /// @details Lane i writes laneBytes[i] bytes at addresses[i]; zero bytes is
-  /// a lane that writes nothing. `accessed` holds the same bytes, merged, as
-  /// the instruction's event will. Asks mayWriteConflict() once and runs the
-  /// lane checks only for a direction that can conflict. Every lane is checked
-  /// against pending reads before any lane is checked against pending writes,
-  /// so a write-after-write cannot hide a write-after-read when only one
-  /// conflict is reported per instruction.
-  void validateLaneWrites(const IntervalSet &accessed, std::span<const uint32_t> addresses,
-                          std::span<const uint32_t> laneBytes, WaveId wave,
-                          MemoryOrderClass readOrder, MemoryOrderClass writeOrder) const;
+  /// and raise a violation for each conflicting lane.
+  /// @details `lanes` is indexed by lane. A lane is checked, and tracked, for
+  /// the bytes trackedLdsBytes() keeps of its write taken as one element: all
+  /// of it, or nothing when it does not fit the LDS backing. Asks
+  /// mayWriteConflict() once for the merged bytes and runs the lane checks
+  /// only for a direction that can conflict. Every lane is checked against
+  /// pending reads before any lane is checked against pending writes, so a
+  /// write-after-write cannot hide a write-after-read when only one conflict
+  /// is reported per instruction.
+  /// @returns The bytes the lanes write, merged and finalized, for the
+  /// instruction's event (WaveRaceState::registerEventWithIntervals()).
+  IntervalSet validateLaneWrites(std::span<const LaneWrite> lanes, WaveId wave,
+                                 MemoryOrderClass readOrder, MemoryOrderClass writeOrder) const;
 
   /// SRC2 reads a second LDS operand and updates its first address atomically.
   /// Both ranges share the issuing instruction's wait and barrier lifetime.

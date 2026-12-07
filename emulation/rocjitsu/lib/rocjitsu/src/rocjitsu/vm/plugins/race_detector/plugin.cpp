@@ -1266,29 +1266,20 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
           return;
         }
       }
-      // The bytes each lane writes: its whole element when that fits the LDS
-      // backing, and nothing otherwise, by the rule event registration uses.
-      // One interval set describes the instruction for the conflict checks and
-      // for its event.
+      // Each lane the instruction writes, with its whole element. The detector
+      // keeps a lane's element when it fits the LDS backing, and nothing of it
+      // otherwise, and returns the kept bytes as one interval set for the
+      // instruction's event.
       const uint64_t validLaneMask = amdgpu::lds_destination_write_mask(d, wf.cu().arch());
-      uint32_t ldsAddrs[64];
-      uint32_t laneBytes[64] = {};
-      IntervalSet intervals;
+      std::array<RaceDetector::LaneWrite, std::tuple_size_v<decltype(d.per_lane_lds_addr)>>
+          laneWrites{};
       for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
-        ldsAddrs[lane] =
-            d.lds_per_lane_addr ? d.per_lane_lds_addr[lane] : d.lds_base + lane * perLaneBytes;
-        if (!(validLaneMask & (1ULL << lane))) {
-          continue;
+        if (validLaneMask & (1ULL << lane)) {
+          laneWrites[lane] = {.address = d.lds_per_lane_addr ? d.per_lane_lds_addr[lane]
+                                                             : d.lds_base + lane * perLaneBytes,
+                              .bytes = static_cast<int>(perLaneBytes)};
         }
-        const int bytes = detector->trackedLdsBytes(ldsAddrs[lane], static_cast<int>(perLaneBytes));
-        if (bytes == 0) {
-          continue;
-        }
-        laneBytes[lane] = static_cast<uint32_t>(bytes);
-        intervals.append(static_cast<int>(ldsAddrs[lane]),
-                         static_cast<int>(ldsAddrs[lane]) + bytes);
       }
-      intervals.finalize();
       // Two async loads can write LDS out of order even though they decrement
       // ASYNCcnt in order (CDNA5 ISA 10.8).
       const auto ldsWriteOrder =
@@ -1305,10 +1296,9 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
       // arrive is an LDS instruction, so the load is checked against the
       // wave's pending arrival as unordered and no later arrive hands it off.
       // A load that conflicts with nothing skips the lane checks.
-      detector->validateLaneWrites(intervals, std::span<const uint32_t>(ldsAddrs, wf.wf_size()),
-                                   std::span<const uint32_t>(laneBytes, wf.wf_size()), waveId,
-                                   multicast ? MemoryOrderClass::UNORDERED : memoryOrder,
-                                   ldsWriteOrder);
+      IntervalSet intervals = detector->validateLaneWrites(
+          std::span(laneWrites).first(wf.wf_size()), waveId,
+          multicast ? MemoryOrderClass::UNORDERED : memoryOrder, ldsWriteOrder);
       if (obligations.empty()) {
         return;
       }

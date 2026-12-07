@@ -633,29 +633,34 @@ RaceDetector::WriteConflicts RaceDetector::mayWriteConflict(const IntervalSet &a
                                                         writeOrder, /*atomicBytes=*/0)};
 }
 
-void RaceDetector::validateLaneWrites(const IntervalSet &accessed,
-                                      std::span<const uint32_t> addresses,
-                                      std::span<const uint32_t> laneBytes, WaveId wave,
-                                      MemoryOrderClass readOrder,
-                                      MemoryOrderClass writeOrder) const {
-  assert(addresses.size() == laneBytes.size() && "one byte count per lane address");
+IntervalSet RaceDetector::validateLaneWrites(std::span<const LaneWrite> lanes, WaveId wave,
+                                             MemoryOrderClass readOrder,
+                                             MemoryOrderClass writeOrder) const {
+  IntervalSet accessed;
+  for (const LaneWrite &write : lanes) {
+    if (const int bytes = trackedLdsBytes(write.address, write.bytes)) {
+      accessed.append(static_cast<int>(write.address), static_cast<int>(write.address) + bytes);
+    }
+  }
+  accessed.finalize();
   const WriteConflicts conflicts = mayWriteConflict(accessed, wave, readOrder, writeOrder);
   if (conflicts.withReads) {
-    for (size_t lane = 0; lane < addresses.size(); ++lane) {
-      if (laneBytes[lane] != 0) {
-        validateWriteAfterRead(static_cast<int>(addresses[lane]), wave, static_cast<int>(lane),
-                               static_cast<int>(laneBytes[lane]), readOrder);
+    for (size_t lane = 0; lane < lanes.size(); ++lane) {
+      if (const int bytes = trackedLdsBytes(lanes[lane].address, lanes[lane].bytes)) {
+        validateWriteAfterRead(static_cast<int>(lanes[lane].address), wave, static_cast<int>(lane),
+                               bytes, readOrder);
       }
     }
   }
   if (conflicts.withWrites) {
-    for (size_t lane = 0; lane < addresses.size(); ++lane) {
-      if (laneBytes[lane] != 0) {
-        validateWriteAfterWrite(static_cast<int>(addresses[lane]), wave, static_cast<int>(lane),
-                                static_cast<int>(laneBytes[lane]), writeOrder);
+    for (size_t lane = 0; lane < lanes.size(); ++lane) {
+      if (const int bytes = trackedLdsBytes(lanes[lane].address, lanes[lane].bytes)) {
+        validateWriteAfterWrite(static_cast<int>(lanes[lane].address), wave, static_cast<int>(lane),
+                                bytes, writeOrder);
       }
     }
   }
+  return accessed;
 }
 
 bool RaceDetector::mayConflictWith(const IntervalSet &accessed, WaveId wave, bool pendingWrites,

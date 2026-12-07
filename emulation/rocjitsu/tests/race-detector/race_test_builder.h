@@ -85,19 +85,32 @@ public:
   /// Every lane of the wave, as an EXEC mask.
   uint64_t allLanes() const { return defaultExec_; }
 
-  /// The LDS bytes a direct-to-LDS load writes: one range of `bytesPerLane`
-  /// bytes at each active lane's address. A lane whose range does not lie
-  /// wholly inside the LDS backing writes nothing, as in the plugin.
-  /// `ldsAddrs` is indexed by lane; lanes past its end are at address 0.
+  /// A direct-to-LDS load's lane writes, as the plugin passes them to
+  /// RaceDetector::validateLaneWrites(): `bytesPerLane` bytes at each active
+  /// lane's address, and nothing for an inactive lane. `ldsAddrs` is indexed
+  /// by lane; lanes past its end are at address 0.
+  std::vector<RaceDetector::LaneWrite>
+  directToLdsLaneWrites(std::vector<uint32_t> ldsAddrs, int bytesPerLane, uint64_t exec) const {
+    ldsAddrs.resize(waveSize_, 0);
+    std::vector<RaceDetector::LaneWrite> writes(waveSize_);
+    for (int lane = 0; lane < waveSize_; ++lane) {
+      if (exec & (1ULL << lane)) {
+        writes[lane] = {.address = ldsAddrs[lane], .bytes = bytesPerLane};
+      }
+    }
+    return writes;
+  }
+
+  /// The LDS bytes a direct-to-LDS load writes, merged: each active lane's
+  /// range that RaceDetector::trackedLdsBytes() keeps. A lane whose range
+  /// does not lie wholly inside the LDS backing writes nothing.
   IntervalSet directToLdsIntervals(std::vector<uint32_t> ldsAddrs, int bytesPerLane,
                                    uint64_t exec) const {
-    ldsAddrs.resize(waveSize_, 0);
     IntervalSet intervals;
-    for (int lane = 0; lane < waveSize_; ++lane) {
-      if ((exec & (1ULL << lane)) &&
-          detector_->ldsBytesInRange(ldsAddrs[lane], bytesPerLane, bytesPerLane) != 0) {
-        intervals.append(static_cast<int>(ldsAddrs[lane]),
-                         static_cast<int>(ldsAddrs[lane]) + bytesPerLane);
+    for (const RaceDetector::LaneWrite &write :
+         directToLdsLaneWrites(std::move(ldsAddrs), bytesPerLane, exec)) {
+      if (const int bytes = detector_->trackedLdsBytes(write.address, write.bytes)) {
+        intervals.append(static_cast<int>(write.address), static_cast<int>(write.address) + bytes);
       }
     }
     intervals.finalize();
@@ -109,30 +122,20 @@ public:
   /// address per lane. `exec` is taken as given: zero is a load that writes no
   /// lane and still takes its ASYNCcnt slot.
   ///
-  /// The load follows the plugin's sequence for a direct-to-LDS load: the
-  /// written lanes' bytes become one interval set, RaceDetector::
-  /// validateLaneWrites() checks them, and the event is registered from the
-  /// same intervals. Pending reads are checked in the async-load class, in
-  /// which the wave's own async barrier arrival is ordered (CDNA5 ISA 11.2.2),
-  /// and pending writes as unordered, because a pair of async loads may write
-  /// LDS out of order (10.8).
+  /// The load follows the plugin's sequence for a direct-to-LDS load:
+  /// RaceDetector::validateLaneWrites() checks the lanes' writes, and the
+  /// event is registered from the intervals it returns. Pending reads are checked in the async-load
+  /// class, in which the wave's own async barrier arrival is ordered (CDNA5 ISA 11.2.2), and
+  /// pending writes as unordered, because a pair of async loads may write LDS out of order (10.8).
   /// @returns The load's event.
   EventId asyncGlobalToLds(int wave, std::vector<uint32_t> ldsAddrs, int bytesPerLane,
                            uint64_t exec) {
     constexpr MemoryOrderClass memoryOrder = MemoryOrderClass::ASYNC_LOAD;
     EXPECT_TRUE(
         waves_[wave]->prepareForCounterIncrement(amdgpu::WaitCounterType::ASYNCCNT).succeeded());
-    ldsAddrs.resize(waveSize_, 0);
-    std::vector<uint32_t> laneBytes(waveSize_, 0);
-    for (int lane = 0; lane < waveSize_; ++lane) {
-      if ((exec & (1ULL << lane)) &&
-          detector_->ldsBytesInRange(ldsAddrs[lane], bytesPerLane, bytesPerLane) != 0) {
-        laneBytes[lane] = static_cast<uint32_t>(bytesPerLane);
-      }
-    }
-    IntervalSet intervals = directToLdsIntervals(ldsAddrs, bytesPerLane, exec);
-    detector_->validateLaneWrites(intervals, ldsAddrs, laneBytes, WaveId{wave}, memoryOrder,
-                                  MemoryOrderClass::UNORDERED);
+    IntervalSet intervals = detector_->validateLaneWrites(
+        directToLdsLaneWrites(std::move(ldsAddrs), bytesPerLane, exec), WaveId{wave}, memoryOrder,
+        MemoryOrderClass::UNORDERED);
     const std::array obligations{
         amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::ASYNCCNT, memoryOrder}};
     return waves_[wave]->registerEventWithIntervals(
