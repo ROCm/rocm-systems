@@ -2769,17 +2769,14 @@ hipError_t GraphExecSegmented::UpdateAQLPacket(hip::GraphNode* node) {
   const std::vector<uint8_t*>& newMetadataPackets = node->GetMetadataPackets();
   const std::string* newKernelName = node->GetKernelName();
 
-  // BuildSyncPlan embeds a single dependency only in a format-3 ext dispatch's dep_signal.
-  // Format 4 keeps its launch descriptor in those dwords, so when the update changes that
-  // packet's format, rebuild the plan to wait with a barrier instead.
-  for (const auto& owned : packetBatch.ownedPatches) {
-    const auto& patch = sync_plan_.patch_list[owned.patch];
-    if (patch.dep_slot != amd::Device::HwEventPatch::kExtDispatchDepSignal) {
-      continue;
-    }
-    for (size_t i = 0; i < range.packetCount; ++i) {
-      if (patch.packet == packetBatch.dispatchPackets[range.startIndex + i] &&
-          (i >= newPackets.size() || !IsExtDispatchFormat3(newPackets[i]))) {
+  // BuildSyncPlan embeds a single dependency only in the first packet of a batch, and only
+  // when it is a format-3 ext dispatch. Format 4 keeps its launch descriptor in those dwords,
+  // so when an update changes that packet's format, rebuild the plan to wait with a barrier.
+  if (range.startIndex == 0 && (newPackets.empty() || !IsExtDispatchFormat3(newPackets[0]))) {
+    for (const auto& owned : packetBatch.ownedPatches) {
+      const auto& patch = sync_plan_.patch_list[owned.patch];
+      if (patch.dep_slot == amd::Device::HwEventPatch::kExtDispatchDepSignal &&
+          patch.packet == packetBatch.dispatchPackets[0]) {
         return rebuildPackets();
       }
     }
