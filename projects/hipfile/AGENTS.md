@@ -722,6 +722,19 @@ Python code must run on **Python 3.10**. Don't use anything newer, such as
   CI: [hipfile-codespell.yml](../../.github/workflows/hipfile-codespell.yml),
   which uses [`.codespellignore`](.codespellignore) as its word list; keep
   that file and `ignore-words-list` in `.codespellrc` in step.
+- **doc8** over the reStructuredText files. It checks that they're valid
+  reStructuredText, and for lines longer than 80 characters, trailing
+  whitespace, tab indentation, Windows line endings, and a missing final
+  newline:
+
+  ```bash
+  git ls-files -z '*.rst' | xargs -0 doc8 --max-line-length 80
+  ```
+
+  Pass it the tracked files, not `docs/`: a local Sphinx build leaves copies
+  of the sources in `docs/_build` that it would check too.
+  CI: [hipfile-doc8.yml](../../.github/workflows/hipfile-doc8.yml), when a
+  `.rst` file or the workflow file changes.
 - **The documentation must build.** Read the Docs builds it
   ([`.readthedocs.yaml`](.readthedocs.yaml)) by running doxygen in
   `docs/doxygen` and then Sphinx on `docs/conf.py`. To build it locally
