@@ -95,6 +95,11 @@ receive the HSA display fallback. These projections do not activate CPU devices;
 cache handles, names, callback order and public attributes remain frontend policy.
 Generations with no selected GPU use host pages for ordinary signals and
 system-pool signal batches, including waits and asynchronous callbacks.
+Software queues can still use a global CPU region. General pool, region and
+virtual memory allocations require a native GPU provider. Without one, CPU
+pools and regions report that runtime allocation is unavailable, with a
+maximum allocation size of zero. Allocation requests return
+`HSA_STATUS_ERROR_INVALID_ALLOCATION` and leave the runtime usable.
 
 When the GPU reports `HSA_AMD_AGENT_INFO_PCIE_STORES_NEED_FLUSH`, host
 copies and fills to known GPU mappings read back the last byte before

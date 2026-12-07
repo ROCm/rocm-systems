@@ -457,6 +457,9 @@ pub(crate) unsafe fn memory_pool_get_info(
         return invalid_pool;
     }
     let group = matches!(gpu_pool, Some((_, GpuPoolKind::Group)));
+    // CPU agents describe host topology. Even system pool allocations need
+    // a native GPU provider, independently of host-backed signal storage.
+    let allocatable = !group && !runtime.agents.gpus.is_empty();
     let flags = pool_global_flags(runtime, pool).unwrap_or(0);
     let page = runtime.agents.host_page_size;
     let size = if let Some((index, kind)) = gpu_pool {
@@ -476,18 +479,18 @@ pub(crate) unsafe fn memory_pool_get_info(
             }
             POOL_INFO_GLOBAL_FLAGS => value.cast::<u32>().write(flags),
             POOL_INFO_SIZE => value.cast::<usize>().write(size),
-            POOL_INFO_ALLOC_MAX_SIZE => value.cast::<usize>().write(if group {
+            POOL_INFO_ALLOC_MAX_SIZE => value.cast::<usize>().write(if !allocatable {
                 0
             } else if cpu_pool.is_some() {
                 runtime.agents.system_alloc_max_bytes
             } else {
                 size & !(page - 1)
             }),
-            POOL_INFO_RUNTIME_ALLOC_ALLOWED => value.cast::<bool>().write(!group),
+            POOL_INFO_RUNTIME_ALLOC_ALLOWED => value.cast::<bool>().write(allocatable),
             POOL_INFO_RUNTIME_ALLOC_GRANULE | POOL_INFO_RUNTIME_ALLOC_ALIGNMENT => {
-                value.cast::<usize>().write(if group { 0 } else { page })
+                value.cast::<usize>().write(if allocatable { page } else { 0 })
             }
-            POOL_INFO_RUNTIME_ALLOC_REC_GRANULE => value.cast::<usize>().write(if group {
+            POOL_INFO_RUNTIME_ALLOC_REC_GRANULE => value.cast::<usize>().write(if !allocatable {
                 0
             } else if gpu_pool.is_some() && !runtime.config.disable_fragment_allocator {
                 2 * 1024 * 1024
