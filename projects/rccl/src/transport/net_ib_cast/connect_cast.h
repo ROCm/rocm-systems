@@ -36,6 +36,7 @@ struct ncclIbHandle {
   uint64_t magic; // random number to help debugging
   int isP2p;
   bool isRMA;
+  bool isRmaWriteOnly;
   // GIDs of the listener's device PFs, used by the connector to find a local
   // NIC on the same subnet (for multi-subnet RoCE direct-connect topologies).
   // Zero-valued slots are ignored (validGid() returns false).
@@ -122,6 +123,7 @@ struct ncclIbConnectionMetadata {
   int sl;
   int isP2p;
   bool isRMA;
+  bool isRmaWriteOnly;
 
   // QP Sharing metadata
   int      sharedGroupIdx;      // QP sharing group index (-1 = not shared)

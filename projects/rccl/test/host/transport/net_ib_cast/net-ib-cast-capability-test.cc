@@ -40,6 +40,7 @@ class NetIbCastCapabilityMicrotest : public ::testing::Test {
     dev_->portAttr.flags = 3;
     dev_->udSupported = -1;
     dev_->rdmaReadSupported = -1;
+    dev_->atomicSupported = -1;
     IbCastNDevs = 1;
     qp_.qp_num = 77;
     qp_.context = &ctx_;
@@ -79,7 +80,8 @@ class NetIbCastCapabilityMicrotest : public ::testing::Test {
       }};
   HookOf<decltype(g_ibvRegMr)> regMr_{g_ibvRegMr, [this](struct ibv_mr** ret, struct ibv_pd*, void* addr, size_t,
                                                          int access) {
-                                        EXPECT_EQ(access, IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_READ);
+                                        EXPECT_TRUE(access == (IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_READ) ||
+                                                    access == (IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_ATOMIC));
                                         mr_.addr = addr;
                                         mr_.lkey = 0x11;
                                         mr_.rkey = 0x22;
@@ -136,11 +138,12 @@ class NetIbCastCapabilityMicrotest : public ::testing::Test {
                                         }};
 };
 
-TEST_F(NetIbCastCapabilityMicrotest, ProbeDevices_NoResiliencyFeature_ProbesNothing) {
+TEST_F(NetIbCastCapabilityMicrotest, ProbeDevices_NoResiliencyFeature_ProbesReadAndAtomicNotUd) {
   ASSERT_EQ(IbCastCapProbeDevices(), ncclSuccess);
-  EXPECT_EQ(allocPd_.calls, 0);
   EXPECT_EQ(dev_->udSupported, -1);
-  EXPECT_EQ(dev_->rdmaReadSupported, -1);
+  EXPECT_NE(dev_->rdmaReadSupported, -1);
+  EXPECT_NE(dev_->atomicSupported, -1);
+  EXPECT_GE(allocPd_.calls, 2);
 }
 
 
@@ -149,6 +152,9 @@ class NetIbCastCapabilityUdMicrotest : public NetIbCastCapabilityMicrotest {
   void SetUp() override {
     NetIbCastCapabilityMicrotest::SetUp();
     params_.Set("IB_RESILIENCY_PORT_RECOVERY", 1);
+    // Skip READ/ATOMIC probes so this fixture only drives the UD path.
+    dev_->rdmaReadSupported = 1;
+    dev_->atomicSupported = 1;
   }
   HookOf<decltype(g_ibCastPortRecoveryQpUdToRts)> udToRts_{g_ibCastPortRecoveryQpUdToRts,
                                                            [this](struct ncclIbQp* qp, int port) {
@@ -215,6 +221,8 @@ class NetIbCastCapabilityReadMicrotest : public NetIbCastCapabilityMicrotest {
   void SetUp() override {
     NetIbCastCapabilityMicrotest::SetUp();
     params_.Set("IB_RESILIENCY_PORT_FAILOVER", 1);
+    // Skip the FETCH_ADD probe so this fixture only drives the READ path.
+    dev_->atomicSupported = 1;
   }
   // The loopback READ: copies the source word into the destination, as the NIC would.
   HookOf<decltype(g_fakePostSend)> postSend_{g_fakePostSend, [this](struct ibv_qp* qp, struct ibv_send_wr* wr,
@@ -348,8 +356,73 @@ INSTANTIATE_TEST_SUITE_P(NetIbCastCapability, NetIbCastCapabilityReadFailMicrote
                                            Fail::GidIndex, Fail::QueryGid, Fail::Init, Fail::Rtr, Fail::Rts,
                                            Fail::PostSend));
 
+class NetIbCastCapabilityAtomicMicrotest : public NetIbCastCapabilityMicrotest {
+ protected:
+  void SetUp() override {
+    NetIbCastCapabilityMicrotest::SetUp();
+    // Skip the READ probe so this fixture only drives FETCH_ADD.
+    dev_->rdmaReadSupported = 1;
+  }
+  HookOf<decltype(g_fakePostSend)> postSend_{g_fakePostSend, [this](struct ibv_qp* qp, struct ibv_send_wr* wr,
+                                                                    struct ibv_send_wr**) {
+                                               EXPECT_EQ(qp, &qp_);
+                                               posted_ = *wr;
+                                               postedSge_ = *wr->sg_list;
+                                               if (Stops(Fail::PostSend)) return EIO;
+                                               if (applyAdd_ && wr->opcode == IBV_WR_ATOMIC_FETCH_AND_ADD) {
+                                                 auto* cell = reinterpret_cast<volatile uint64_t*>(wr->wr.atomic.remote_addr);
+                                                 auto* dump = reinterpret_cast<uint64_t*>(wr->sg_list->addr);
+                                                 *dump = *cell;
+                                                 *cell += wr->wr.atomic.compare_add;
+                                               }
+                                               return 0;
+                                             }};
+  HookOf<decltype(g_fakePollCq)> pollCq_{g_fakePollCq, [this](struct ibv_cq* cq, int n, struct ibv_wc* wc) {
+                                           EXPECT_EQ(cq, &cq_);
+                                           EXPECT_EQ(n, 1);
+                                           if (pollResult_ <= 0) return pollResult_;
+                                           memset(wc, 0, sizeof(*wc));
+                                           wc->status = status_;
+                                           wc->vendor_err = 0x55;
+                                           return 1;
+                                         }};
+  bool applyAdd_ = true;
+  int pollResult_ = 1;
+  enum ibv_wc_status status_ = IBV_WC_SUCCESS;
+  struct ibv_send_wr posted_ {};
+  struct ibv_sge postedSge_ {};
+};
+
+TEST_F(NetIbCastCapabilityAtomicMicrotest, ProbeAtomic_LoopbackFetchAddCompletes_IsSupported) {
+  ASSERT_EQ(IbCastCapProbeDevices(), ncclSuccess);
+  EXPECT_EQ(dev_->atomicSupported, 1);
+  EXPECT_TRUE(IbCastCapAtomicSupported(dev_));
+  EXPECT_EQ(created_.type, IBV_QPT_RC);
+  EXPECT_EQ(configured_.initAttr.qpAccessFlags, IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_ATOMIC);
+  EXPECT_EQ(posted_.opcode, IBV_WR_ATOMIC_FETCH_AND_ADD);
+  EXPECT_EQ(posted_.wr.atomic.compare_add, 1u);
+  EXPECT_EQ(posted_.wr.atomic.rkey, 0x22u);
+  EXPECT_EQ(destroyedQps_, 1);
+  EXPECT_EQ(deregs_, 1);
+}
+
+TEST_F(NetIbCastCapabilityAtomicMicrotest, ProbeAtomic_CompletionError_IsUnsupportedAndReportsTheStatus) {
+  status_ = IBV_WC_REM_ACCESS_ERR;
+  ScopedDebugLogging info(NCCL_LOG_INFO, NCCL_ALL);
+  std::string log = CaptureLog([&] { ASSERT_EQ(IbCastCapProbeDevices(), ncclSuccess); });
+  EXPECT_EQ(dev_->atomicSupported, 0);
+  EXPECT_TRUE(LogHas(log, "vendor_err 85")) << log;
+}
+
+TEST_F(NetIbCastCapabilityAtomicMicrotest, ProbeAtomic_SuccessWithoutTheAdd_IsUnsupported) {
+  applyAdd_ = false;
+  ASSERT_EQ(IbCastCapProbeDevices(), ncclSuccess);
+  EXPECT_EQ(dev_->atomicSupported, 0);
+}
+
 TEST_F(NetIbCastCapabilityReadMicrotest, ProbeDevices_AlreadyProbed_IsNotProbedAgain) {
   dev_->rdmaReadSupported = 0;
+  dev_->atomicSupported = 0;
   dev_->udSupported = 1;
   params_.Set("IB_RESILIENCY_PORT_RECOVERY", 1);
   ASSERT_EQ(IbCastCapProbeDevices(), ncclSuccess);
@@ -362,8 +435,10 @@ TEST_F(NetIbCastCapabilityMicrotest, GetDeviceCaps_AMergedDeviceHasOnlyWhatEvery
   IbCastNMergedDevs = 2;
   IbCastDevs[0].udSupported = 1;
   IbCastDevs[0].rdmaReadSupported = 1;
+  IbCastDevs[0].atomicSupported = 1;
   IbCastDevs[1].udSupported = 1;
   IbCastDevs[1].rdmaReadSupported = 0;
+  IbCastDevs[1].atomicSupported = 1;
   IbCastMergedDevs[0].vProps.ndevs = 1;
   IbCastMergedDevs[0].vProps.devs[0] = 0;
   IbCastMergedDevs[1].vProps.ndevs = 2;
@@ -373,12 +448,17 @@ TEST_F(NetIbCastCapabilityMicrotest, GetDeviceCaps_AMergedDeviceHasOnlyWhatEvery
   ASSERT_EQ(ncclIbCastGetDeviceCaps(0, &caps), ncclSuccess);
   EXPECT_TRUE(caps.udSupported);
   EXPECT_TRUE(caps.rdmaReadSupported);
+  EXPECT_TRUE(caps.atomicSupported);
   ASSERT_EQ(ncclIbCastGetDeviceCaps(1, &caps), ncclSuccess);
   EXPECT_TRUE(caps.udSupported);
   EXPECT_FALSE(caps.rdmaReadSupported);
+  EXPECT_TRUE(caps.atomicSupported);
   IbCastDevs[0].udSupported = -1;  // not probed counts as missing
   ASSERT_EQ(ncclIbCastGetDeviceCaps(0, &caps), ncclSuccess);
   EXPECT_FALSE(caps.udSupported);
+  IbCastDevs[1].atomicSupported = 0;
+  ASSERT_EQ(ncclIbCastGetDeviceCaps(1, &caps), ncclSuccess);
+  EXPECT_FALSE(caps.atomicSupported);
 }
 
 TEST_F(NetIbCastCapabilityMicrotest, GetDeviceCaps_BadArguments_AreRejected) {

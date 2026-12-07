@@ -60,6 +60,7 @@ enable GIN plugins.
 | `NCCL_DMABUF_ENABLE` | `0` | Recommended: enables dmabuf-based MR registration |
 | `NCCL_P2P_DISABLE` | `0` | Set to `1` to force inter-GPU traffic over the network (useful for single-node GIN testing) |
 | `NCCL_IB_MERGE_NICS` | `1` | No effect on GIN: every backend keeps using physical devices and never receives a fused vNIC. Fusion applies to the regular transport only, so it does not need to be disabled |
+| `RCCL_IB_CAST_WRITE_ONLY` | `-1` | IB-CAST GIN PROXY only. `-1` auto (write-only if a READ or FETCH_ADD probe failed), `0` force native verbs, `1` force WRITE_WITH_IMM emulation of Get/Signal. See [ib-cast-write-only-protocol](../../docs/contrib/GIN/ib-cast-write-only-protocol.md). |
 
 ### Example: AlltoAll with SDMA backend (8 GPUs, single node)
 
@@ -230,6 +231,7 @@ as ordinary whole-program device code — no `-fgpu-rdc`/`--hip-link` required.
 |------|------|
 | `gin_host.cc` | GIN framework: backend selection, type negotiation |
 | `gin_host_proxy.cc` | IB proxy backend (upstream, type 2) |
+| `../transport/net_ib_cast/gin.cc` | IB-CAST RMA PROXY, including the write-only Signal/Get path |
 | `gin_plugin_rocshmem_gda.cc` | rocSHMEM GDA plugin vtable (`NCCL_GIN_TYPE=6`) |
 | `gin_plugin_anvil_sdma.cc` | Anvil SDMA plugin vtable (`NCCL_GIN_TYPE=7`) |
 | `gin_rocshmem_gda_factory.cc` | QueuePair creation, MR registration, topology discovery |

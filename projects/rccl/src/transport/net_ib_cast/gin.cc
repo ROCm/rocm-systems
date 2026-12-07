@@ -6,12 +6,14 @@
  *************************************************************************/
 
 #include <atomic>
+#include <endian.h>
 
 #include "common_cast.h"
 #include "connect_cast.h"
 
 #include "gin/gin_host.h"
 #include "gin_cast.h"
+#include "capability_cast.h"
 
 const int IBCAST_GIN_IB_ALLGATHER_TAG = 0xa0;
 const int IBCAST_GIN_IB_ALLTOALL_TAG = 0xa1;
@@ -58,6 +60,7 @@ static ncclResult_t IbCastGinIbGdrGpuSupport(bool gdaki) {
 
 NCCL_PARAM(CastGinType, "GIN_TYPE", -1);
 NCCL_PARAM(CastGinIbTc, "GIN_IB_TC", -1);
+RCCL_PARAM(IbCastWriteOnly, "IB_CAST_WRITE_ONLY", -1);
 extern int64_t ncclParamIbCastTc();
 
 #ifdef RCCL_NET_IB_CAST_ENABLE_GDAKI
@@ -404,6 +407,38 @@ struct IbCastRmaProxyMrHandle {
   struct ncclIbMrHandle* mrHandle;
   uintptr_t* base_vas;
   uint32_t* rkeys;
+  void* data;
+  size_t size;
+  int type;
+  struct IbCastRmaProxyMrHandle* next;
+};
+
+struct IbCastGinPeerCtrl {
+  uint64_t writePos;
+  uint64_t readPos;
+  uint64_t lastPublished;
+  volatile uint64_t remoteReadPos;
+  struct IbCastGinMailboxSlot* rxMailbox;
+  struct IbCastGinMailboxSlot* txStaging;
+  struct ibv_mr* rxMr;
+  struct ibv_mr* txMr;
+  struct ibv_mr* readPosMr;
+  struct ibv_mr* remoteReadPosMr;
+  uint64_t peerMailboxAddr;
+  uint32_t peerMailboxRkey;
+  uint64_t peerReadPosAddr;
+  uint32_t peerReadPosRkey;
+  uint32_t outstandingGetData;
+  struct ncclIbRequest* getFifo[IBCAST_GIN_MAILBOX_DEPTH];
+  int getFifoHead;
+  int getFifoCount;
+};
+
+struct IbCastGinWriteOnlyXchg {
+  uint64_t mailboxAddr;
+  uint64_t readPosAddr;
+  uint32_t mailboxRkey;
+  uint32_t readPosRkey;
 };
 
 ncclResult_t IbCastRmaIbProxyInit(void** ctx, uint64_t commId, ncclDebugLogger_t logFunction) {
@@ -440,10 +475,21 @@ struct IbCastRmaIbProxyCtx {
   void** fullSendComm;
   int rank, nranks;
   int nContexts;
+  bool writeOnly;
+  struct CastIbGinCollComm* cComm;
+  struct IbCastGinPeerCtrl* peers;
 };
 
 // [RCCL] Each RMA context takes its own top-half chId, so on AINIC it gets its own uDMA pipeline; never sent to peer.
 static std::atomic<unsigned> ibCastRmaContextChIds{0};
+
+static ncclResult_t IbCastRmaProgressContext(struct IbCastRmaIbProxyCtx* gc);
+static ncclResult_t IbCastRmaSetupWriteOnly(struct IbCastRmaIbProxyCtx* gc, struct CastIbGinCollComm* cComm);
+static void IbCastRmaTeardownWriteOnly(struct IbCastRmaIbProxyCtx* gc);
+static bool IbCastRmaLocalWriteOnly(int mergedDev);
+static ncclResult_t IbCastRmaAgreeWriteOnly(struct CastIbGinCollComm* cComm, char* handles, bool* writeOnly);
+static void IbCastRmaBindWriteOnly();
+static void IbCastRmaBindNative();
 
 ncclResult_t IbCastRmaIbProxyCreateContext(void* collComm, ncclRmaConfig_t* config, void** ginCtx) {
   ncclResult_t ret = ncclSuccess;
@@ -452,6 +498,7 @@ ncclResult_t IbCastRmaIbProxyCreateContext(void* collComm, ncclRmaConfig_t* conf
   IbCastSetTrafficClass(cComm->ctx, config->trafficClass);
 
   int nranks;
+  bool writeOnly = false;
   struct IbCastRmaIbProxyCtx* ginProxyCtx = NULL;
   *ginCtx = NULL;
   NCCLCHECK(ncclCalloc(&ginProxyCtx, config->nContexts));
@@ -468,14 +515,20 @@ ncclResult_t IbCastRmaIbProxyCreateContext(void* collComm, ncclRmaConfig_t* conf
   // Mark communicator as RMA communicator: 1QP, Flush enabled, no CTS offload.
   // Must be set after listen() which memsets the handle, but before allGather().
   ((struct ncclIbHandle*)handle)->isRMA = true;
+  ((struct ncclIbHandle*)handle)->isRmaWriteOnly = IbCastRmaLocalWriteOnly(cComm->dev);
 
   NCCLCHECKGOTO(cComm->allGather(cComm, handle, handles, NCCL_NET_HANDLE_MAXSIZE), ret, end);
+
+  NCCLCHECKGOTO(IbCastRmaAgreeWriteOnly(cComm, handles, &writeOnly), ret, end);
+  if (writeOnly) IbCastRmaBindWriteOnly();
 
   for (int c = 0; c < config->nContexts; c++) {
     struct IbCastRmaIbProxyCtx* gc = ginProxyCtx + c;
     NCCLCHECKGOTO(ncclIbMalloc((void**)&gc->fullSendComm, sizeof(void*) * nranks), ret, end);
     NCCLCHECKGOTO(ncclIbMalloc((void**)&gc->fullRecvComm, sizeof(void*) * nranks), ret, end);
     gc->rank = cComm->rank;
+    gc->writeOnly = writeOnly;
+    gc->cComm = cComm;
     ncclNet_ctxt_t chCtxt = {};
     chCtxt.chId =
       (MAXCHANNELS - 1) - (int)(ibCastRmaContextChIds.fetch_add(1, std::memory_order_relaxed) % (MAXCHANNELS / 2));
@@ -510,13 +563,20 @@ ncclResult_t IbCastRmaIbProxyCreateContext(void* collComm, ncclRmaConfig_t* conf
                (wantAccept && gc->fullRecvComm[acceptPeer] == NULL));
       NCCLCHECKGOTO(IbCastGinIbP2PBarrier(cComm), ret, end);
     }
+    if (writeOnly) NCCLCHECKGOTO(IbCastRmaSetupWriteOnly(gc, cComm), ret, end);
   }
 
 end:
   free(handles);
   if (lComm) netIbCast.closeListen(lComm);
-  if (ret != ncclSuccess) free(ginProxyCtx);
-  else *ginCtx = ginProxyCtx;
+  if (ret != ncclSuccess) {
+    if (ginProxyCtx) {
+      for (int c = 0; c < config->nContexts; c++) IbCastRmaTeardownWriteOnly(&ginProxyCtx[c]);
+    }
+    free(ginProxyCtx);
+  } else {
+    *ginCtx = ginProxyCtx;
+  }
   return ret;
 }
 
@@ -525,6 +585,7 @@ ncclResult_t IbCastRmaIbProxyDestroyContext(void* ginCtx) {
   int nContexts = gc[0].nContexts;
   int nranks = gc[0].nranks;
   for (int c = 0; c < nContexts; c++) {
+    IbCastRmaTeardownWriteOnly(&gc[c]);
     if (gc[c].fullRecvComm) {
       for (int i = 0; i < nranks; i++) {
         NCCLCHECK(netIbCast.closeRecv(gc[c].fullRecvComm[i]));
@@ -560,6 +621,12 @@ ncclResult_t IbCastRmaIbProxyRegMrSymDmaBuf(void* collComm, void* data, size_t s
   NCCLCHECK(cComm->allGather(cComm, &data, ginMrHandle->base_vas, sizeof(uintptr_t)));
   NCCLCHECK(cComm->allGather(cComm, &ginMrHandle->mrHandle->mrs[0]->rkey, ginMrHandle->rkeys, sizeof(uint32_t)));
 
+  ginMrHandle->data = data;
+  ginMrHandle->size = size;
+  ginMrHandle->type = type;
+  ginMrHandle->next = (struct IbCastRmaProxyMrHandle*)cComm->rmaMrHead;
+  cComm->rmaMrHead = ginMrHandle;
+
   *mhandle = ginMrHandle;
 
   return ncclSuccess;
@@ -575,6 +642,14 @@ ncclResult_t IbCastRmaIbProxyDeregMrSym(void* collComm, void* mhandle) {
   struct IbCastRmaProxyMrHandle* ginMrHandle = (struct IbCastRmaProxyMrHandle*)mhandle;
 
   NCCLCHECK(netIbCast.deregMr(cComm->recvComm, ginMrHandle->mrHandle));
+  struct IbCastRmaProxyMrHandle** slot = (struct IbCastRmaProxyMrHandle**)&cComm->rmaMrHead;
+  while (*slot) {
+    if (*slot == ginMrHandle) {
+      *slot = ginMrHandle->next;
+      break;
+    }
+    slot = &(*slot)->next;
+  }
   free(ginMrHandle->base_vas);
   free(ginMrHandle->rkeys);
   free(ginMrHandle);
@@ -586,9 +661,11 @@ ncclResult_t IbCastRmaIbProxyCloseColl(void* collComm) {
   return ncclSuccess;
 }
 
+extern ncclRma_t IbCastRmaIbProxy;
+
 static ncclResult_t IbCastPostDataChunks(struct ibv_qp* qp, struct ibv_send_wr* wr_template, uint32_t lkey,
                                          uintptr_t localAddr, uint64_t remoteAddr, size_t size,
-                                         int sendFlagsLast, struct ibv_send_wr* tail) {
+                                         int sendFlagsLast, struct ibv_send_wr* tail, uint32_t lastImmBe = 0) {
   struct ibv_send_wr stackWrs[IB_CAST_MAX_STACK_WRS];
   struct ibv_sge stackSges[IB_CAST_MAX_STACK_WRS];
   struct ibv_send_wr* extraWrs = NULL;
@@ -623,6 +700,10 @@ static ncclResult_t IbCastPostDataChunks(struct ibv_qp* qp, struct ibv_send_wr* 
     chunkWr->num_sge = 1;
     chunkWr->send_flags = 0;
     chunkWr->wr.rdma.remote_addr = remoteAddr;
+    if (i + 1 == nChunks && lastImmBe) {
+      chunkWr->opcode = IBV_WR_RDMA_WRITE_WITH_IMM;
+      chunkWr->imm_data = lastImmBe;
+    }
     chunkWr->next = NULL;
     if (prev) prev->next = chunkWr;
     else head = chunkWr;
@@ -878,6 +959,8 @@ ncclResult_t IbCastRmaIbProxyTest(void* collComm, void* request, int* done) {
   return ncclSuccess;
 }
 
+// GDR visibility fence: loopback RDMA READ of local GPU memory. Write-only
+// mode does not replace this with WRITE_WITH_IMM (that cannot snoop shader L2).
 ncclResult_t IbCastRmaIbProxyIFlush(void* ginCtx, int context, void* mhandle, uint32_t rank, void** request) {
   struct IbCastRmaIbProxyCtx* ginProxyCtx = &((struct IbCastRmaIbProxyCtx*)ginCtx)[context];
   struct ncclIbRecvComm* comm = (struct ncclIbRecvComm*)ginProxyCtx->fullRecvComm[rank];
@@ -922,12 +1005,426 @@ ncclResult_t IbCastRmaIbProxyIFlush(void* ginCtx, int context, void* mhandle, ui
   return ncclSuccess;
 }
 
+#define IBCAST_GIN_READPOS_BATCH (IBCAST_GIN_MAILBOX_DEPTH / 4)
+
+static bool IbCastRmaLocalWriteOnly(int mergedDev) {
+  int64_t pref = rcclParamIbCastWriteOnly();
+  if (pref == 0) return false;
+  if (pref == 1) return true;
+  if (mergedDev < 0 || mergedDev >= IbCastNMergedDevs) return false;
+  const ncclNetVDeviceProps_t* vProps = &IbCastMergedDevs[mergedDev].vProps;
+  for (int i = 0; i < vProps->ndevs; i++) {
+    int phys = vProps->devs[i];
+    if (phys < 0 || phys >= IbCastNDevs) continue;
+    if (IbCastDevs[phys].rdmaReadSupported == 0 || IbCastDevs[phys].atomicSupported == 0) return true;
+  }
+  return false;
+}
+
+static ncclResult_t IbCastRmaAgreeWriteOnly(struct CastIbGinCollComm* cComm, char* handles, bool* writeOnly) {
+  int nWo = 0, nNat = 0;
+  for (int r = 0; r < cComm->nranks; r++) {
+    struct ncclIbHandle* h = (struct ncclIbHandle*)(handles + (size_t)r * NCCL_NET_HANDLE_MAXSIZE);
+    if (h->isRmaWriteOnly) nWo++;
+    else nNat++;
+  }
+  if (nWo && nNat) {
+    WARN("NET/IB/GIN: mixed RCCL_IB_CAST_WRITE_ONLY across ranks (%d write-only, %d native); every rank must use the same mode",
+         nWo, nNat);
+    return ncclInvalidUsage;
+  }
+  *writeOnly = nWo > 0;
+  return ncclSuccess;
+}
+
+static struct ibv_pd* IbCastRmaPeerPd(struct IbCastRmaIbProxyCtx* gc, struct CastIbGinCollComm* cComm) {
+  if (cComm && cComm->ib.pd) return cComm->ib.pd;
+  for (int p = 0; p < gc->nranks; p++) {
+    struct ncclIbRecvComm* rComm = (struct ncclIbRecvComm*)gc->fullRecvComm[p];
+    if (rComm && rComm->devs[0].base.pd) return rComm->devs[0].base.pd;
+  }
+  return NULL;
+}
+
+static void IbCastRmaTeardownWriteOnly(struct IbCastRmaIbProxyCtx* gc) {
+  if (gc->peers == NULL) return;
+  for (int p = 0; p < gc->nranks; p++) {
+    struct IbCastGinPeerCtrl* peer = &gc->peers[p];
+    if (peer->rxMr) (void)wrap_ibv_dereg_mr(peer->rxMr);
+    if (peer->txMr) (void)wrap_ibv_dereg_mr(peer->txMr);
+    if (peer->readPosMr) (void)wrap_ibv_dereg_mr(peer->readPosMr);
+    if (peer->remoteReadPosMr) (void)wrap_ibv_dereg_mr(peer->remoteReadPosMr);
+    free(peer->rxMailbox);
+    free(peer->txStaging);
+  }
+  free(gc->peers);
+  gc->peers = NULL;
+  gc->writeOnly = false;
+}
+
+static ncclResult_t IbCastRmaSetupWriteOnly(struct IbCastRmaIbProxyCtx* gc, struct CastIbGinCollComm* cComm) {
+  ncclResult_t ret = ncclSuccess;
+  struct ibv_pd* pd = IbCastRmaPeerPd(gc, cComm);
+  struct IbCastGinWriteOnlyXchg *mine = NULL, *theirs = NULL;
+  if (pd == NULL) {
+    WARN("NET/IB/GIN: write-only setup has no protection domain");
+    return ncclInternalError;
+  }
+  NCCLCHECKGOTO(ncclCalloc(&gc->peers, gc->nranks), ret, fail);
+  NCCLCHECKGOTO(ncclCalloc(&mine, gc->nranks), ret, fail);
+  NCCLCHECKGOTO(ncclCalloc(&theirs, gc->nranks), ret, fail);
+  for (int p = 0; p < gc->nranks; p++) {
+    if (gc->fullSendComm[p] == NULL || gc->fullRecvComm[p] == NULL) continue;
+    struct IbCastGinPeerCtrl* peer = &gc->peers[p];
+    NCCLCHECKGOTO(ncclIbMalloc((void**)&peer->rxMailbox, sizeof(*peer->rxMailbox) * IBCAST_GIN_MAILBOX_DEPTH), ret,
+                  fail);
+    NCCLCHECKGOTO(ncclIbMalloc((void**)&peer->txStaging, sizeof(*peer->txStaging) * IBCAST_GIN_MAILBOX_DEPTH), ret,
+                  fail);
+    memset(peer->rxMailbox, 0, sizeof(*peer->rxMailbox) * IBCAST_GIN_MAILBOX_DEPTH);
+    memset(peer->txStaging, 0, sizeof(*peer->txStaging) * IBCAST_GIN_MAILBOX_DEPTH);
+    NCCLCHECKGOTO(wrap_ibv_reg_mr(&peer->rxMr, pd, peer->rxMailbox, sizeof(*peer->rxMailbox) * IBCAST_GIN_MAILBOX_DEPTH,
+                                  IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_WRITE),
+                  ret, fail);
+    NCCLCHECKGOTO(wrap_ibv_reg_mr(&peer->txMr, pd, peer->txStaging, sizeof(*peer->txStaging) * IBCAST_GIN_MAILBOX_DEPTH,
+                                  IBV_ACCESS_LOCAL_WRITE),
+                  ret, fail);
+    NCCLCHECKGOTO(wrap_ibv_reg_mr(&peer->readPosMr, pd, (void*)&peer->readPos, sizeof(peer->readPos),
+                                  IBV_ACCESS_LOCAL_WRITE),
+                  ret, fail);
+    NCCLCHECKGOTO(wrap_ibv_reg_mr(&peer->remoteReadPosMr, pd, (void*)&peer->remoteReadPos, sizeof(peer->remoteReadPos),
+                                  IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_WRITE),
+                  ret, fail);
+    mine[p].mailboxAddr = (uint64_t)(uintptr_t)peer->rxMailbox;
+    mine[p].mailboxRkey = peer->rxMr->rkey;
+    mine[p].readPosAddr = (uint64_t)(uintptr_t)&peer->remoteReadPos;
+    mine[p].readPosRkey = peer->remoteReadPosMr->rkey;
+  }
+  NCCLCHECKGOTO(cComm->allToAll(cComm, mine, theirs, sizeof(*mine)), ret, fail);
+  for (int p = 0; p < gc->nranks; p++) {
+    if (gc->fullSendComm[p] == NULL || gc->fullRecvComm[p] == NULL) continue;
+    gc->peers[p].peerMailboxAddr = theirs[p].mailboxAddr;
+    gc->peers[p].peerMailboxRkey = theirs[p].mailboxRkey;
+    gc->peers[p].peerReadPosAddr = theirs[p].readPosAddr;
+    gc->peers[p].peerReadPosRkey = theirs[p].readPosRkey;
+  }
+  free(mine);
+  free(theirs);
+  return ncclSuccess;
+fail:
+  free(mine);
+  free(theirs);
+  IbCastRmaTeardownWriteOnly(gc);
+  return ret;
+}
+
+static struct IbCastRmaProxyMrHandle* IbCastRmaFindMr(struct CastIbGinCollComm* cComm, uint64_t addr, size_t size) {
+  if (cComm == NULL) return NULL;
+  for (struct IbCastRmaProxyMrHandle* h = (struct IbCastRmaProxyMrHandle*)cComm->rmaMrHead; h; h = h->next) {
+    uintptr_t base = (uintptr_t)h->data;
+    if (addr >= base && addr + size <= base + h->size) return h;
+  }
+  return NULL;
+}
+
+static ncclResult_t IbCastRmaPostCtrlWrite(struct ncclIbSendComm* comm, uint64_t localAddr, uint32_t lkey, uint32_t len,
+                                           uint64_t remoteAddr, uint32_t rkey, uint64_t wrId, uint32_t immBe,
+                                           bool signaled) {
+  struct ibv_sge sge;
+  memset(&sge, 0, sizeof(sge));
+  sge.addr = localAddr;
+  sge.length = len;
+  sge.lkey = lkey;
+  struct ibv_send_wr wr;
+  memset(&wr, 0, sizeof(wr));
+  wr.wr_id = wrId;
+  wr.opcode = immBe ? IBV_WR_RDMA_WRITE_WITH_IMM : IBV_WR_RDMA_WRITE;
+  if (immBe) wr.imm_data = immBe;
+  wr.send_flags = signaled ? IBV_SEND_SIGNALED : 0;
+  wr.wr.rdma.remote_addr = remoteAddr;
+  wr.wr.rdma.rkey = rkey;
+  wr.sg_list = &sge;
+  wr.num_sge = 1;
+  struct ibv_send_wr* bad_wr;
+  return wrap_ibv_post_send(comm->base.qps[0].qp, &wr, &bad_wr);
+}
+
+static ncclResult_t IbCastRmaPublishReadPos(struct IbCastRmaIbProxyCtx* gc, int peerRank, bool force) {
+  struct IbCastGinPeerCtrl* peer = &gc->peers[peerRank];
+  if (!force && (peer->readPos - peer->lastPublished) < IBCAST_GIN_READPOS_BATCH) return ncclSuccess;
+  if (peer->readPos == peer->lastPublished) return ncclSuccess;
+  if (peer->peerReadPosAddr == 0 || peer->readPosMr == NULL) return ncclSuccess;
+  struct ncclIbSendComm* comm = (struct ncclIbSendComm*)gc->fullSendComm[peerRank];
+  if (comm == NULL) return ncclSuccess;
+  NCCLCHECK(IbCastRmaPostCtrlWrite(comm, (uint64_t)(uintptr_t)&peer->readPos, peer->readPosMr->lkey, sizeof(uint64_t),
+                                   peer->peerReadPosAddr, peer->peerReadPosRkey, NCCL_IB_RECV_WR_ID_DUMMY, 0, true));
+  peer->lastPublished = peer->readPos;
+  return ncclSuccess;
+}
+
+static ncclResult_t IbCastRmaCpuSignalAdd(uint64_t cellAddr, uint64_t addend, uint32_t isCuda) {
+  if (isCuda) {
+    uint64_t tmp = 0;
+    CUDACHECK(cudaMemcpy(&tmp, (void*)(uintptr_t)cellAddr, sizeof(tmp), cudaMemcpyDeviceToHost));
+    tmp += addend;
+    CUDACHECK(cudaMemcpy((void*)(uintptr_t)cellAddr, &tmp, sizeof(tmp), cudaMemcpyHostToDevice));
+    return ncclSuccess;
+  }
+  COMPILER_ATOMIC_FETCH_ADD((uint64_t*)(uintptr_t)cellAddr, addend, std::memory_order_release);
+  return ncclSuccess;
+}
+
+static ncclResult_t IbCastRmaHandleGet(struct IbCastRmaIbProxyCtx* gc, int originRank, struct IbCastGinMailboxSlot* slot) {
+  struct IbCastRmaProxyMrHandle* srcMr = IbCastRmaFindMr(gc->cComm, slot->srcAddr, slot->size);
+  if (srcMr == NULL || srcMr->mrHandle == NULL || srcMr->mrHandle->mrs[0] == NULL) {
+    WARN("NET/IB/GIN: write-only GET has no local MR covering src=%lx size=%lu", (unsigned long)slot->srcAddr,
+         (unsigned long)slot->size);
+    return ncclInvalidUsage;
+  }
+  struct ncclIbSendComm* comm = (struct ncclIbSendComm*)gc->fullSendComm[originRank];
+  if (comm == NULL) return ncclInternalError;
+  struct ibv_send_wr wr_template;
+  memset(&wr_template, 0, sizeof(wr_template));
+  wr_template.opcode = IBV_WR_RDMA_WRITE;
+  wr_template.wr_id = NCCL_IB_RECV_WR_ID_DUMMY;
+  wr_template.wr.rdma.rkey = slot->dstRkey;
+  wr_template.sg_list = NULL;
+  wr_template.num_sge = 1;
+  return IbCastPostDataChunks(comm->base.qps[0].qp, &wr_template, srcMr->mrHandle->mrs[0]->lkey,
+                              (uintptr_t)slot->srcAddr, slot->dstAddr, slot->size, IBV_SEND_SIGNALED, NULL,
+                              htobe32(IBCAST_GIN_IMM_GET_DATA));
+}
+
+static ncclResult_t IbCastRmaHandleImm(struct IbCastRmaIbProxyCtx* gc, int peerRank, uint32_t immHost) {
+  struct IbCastGinPeerCtrl* peer = &gc->peers[peerRank];
+  struct ncclIbRecvComm* rComm = (struct ncclIbRecvComm*)gc->fullRecvComm[peerRank];
+  if (immHost == IBCAST_GIN_IMM_GET_DATA) {
+    struct ncclIbRequest* req = NULL;
+    if (peer->getFifoCount == 0) {
+      WARN("NET/IB/GIN: GET_DATA with no outstanding get from peer %d", peerRank);
+      return ncclInternalError;
+    }
+    req = peer->getFifo[peer->getFifoHead];
+    peer->getFifoHead = (peer->getFifoHead + 1) % IBCAST_GIN_MAILBOX_DEPTH;
+    peer->getFifoCount--;
+    if (peer->outstandingGetData) peer->outstandingGetData--;
+    if (req && req->events[0] > 0) req->events[0]--;
+    if (rComm && rComm->base.qps[0].qp)
+      NCCLCHECK(IbCastPostRecvWorkRequest(rComm->base.qps[0].qp, &rComm->ibRecvWorkRequest));
+    return ncclSuccess;
+  }
+  struct IbCastGinMailboxSlot* slot = &peer->rxMailbox[peer->readPos % IBCAST_GIN_MAILBOX_DEPTH];
+  if (immHost == IBCAST_GIN_IMM_ATOMIC) {
+    NCCLCHECK(IbCastRmaCpuSignalAdd(slot->cellAddr, slot->addend, slot->isCuda));
+  } else if (immHost == IBCAST_GIN_IMM_GET) {
+    NCCLCHECK(IbCastRmaHandleGet(gc, peerRank, slot));
+  } else {
+    WARN("NET/IB/GIN: unknown write-only IMM %u from peer %d", immHost, peerRank);
+    return ncclInternalError;
+  }
+  if (rComm && rComm->base.qps[0].qp)
+    NCCLCHECK(IbCastPostRecvWorkRequest(rComm->base.qps[0].qp, &rComm->ibRecvWorkRequest));
+  peer->readPos++;
+  NCCLCHECK(IbCastRmaPublishReadPos(gc, peerRank, /*force=*/false));
+  return ncclSuccess;
+}
+
+static ncclResult_t IbCastRmaPollOneCq(struct IbCastRmaIbProxyCtx* gc, int peerRank, struct ibv_cq* cq, bool recvCq) {
+  if (cq == NULL) return ncclSuccess;
+  struct ibv_wc wc[4];
+  int wrDone = 0;
+  NCCLCHECK(wrap_ibv_poll_cq(cq, 4, wc, &wrDone));
+  for (int i = 0; i < wrDone; i++) {
+    if (wc[i].status != IBV_WC_SUCCESS) {
+      WARN("NET/IB/GIN: write-only %s CQE status=%d opcode=%d vendor_err=%u peer=%d", recvCq ? "recv" : "send",
+           wc[i].status, wc[i].opcode, wc[i].vendor_err, peerRank);
+      return ncclRemoteError;
+    }
+    if (recvCq && wc[i].opcode == IBV_WC_RECV_RDMA_WITH_IMM) {
+      NCCLCHECK(IbCastRmaHandleImm(gc, peerRank, be32toh(wc[i].imm_data)));
+      continue;
+    }
+    if (wc[i].wr_id == NCCL_IB_RECV_WR_ID_DUMMY) continue;
+    struct ncclIbSendComm* sComm = (struct ncclIbSendComm*)gc->fullSendComm[peerRank];
+    if (sComm == NULL) continue;
+    if (wc[i].wr_id >= (uint64_t)NET_IB_MAX_REQUESTS) continue;
+    struct ncclIbRequest* req = sComm->base.reqs + wc[i].wr_id;
+    if (req->events[0] > 0) req->events[0]--;
+  }
+  return ncclSuccess;
+}
+
+static ncclResult_t IbCastRmaProgressContext(struct IbCastRmaIbProxyCtx* gc) {
+  if (gc == NULL || gc->peers == NULL) return ncclSuccess;
+  for (int p = 0; p < gc->nranks; p++) {
+    if (gc->fullRecvComm[p]) {
+      struct ncclIbRecvComm* rComm = (struct ncclIbRecvComm*)gc->fullRecvComm[p];
+      NCCLCHECK(IbCastRmaPollOneCq(gc, p, rComm->devs[0].base.cq, true));
+    }
+    if (gc->fullSendComm[p]) {
+      struct ncclIbSendComm* sComm = (struct ncclIbSendComm*)gc->fullSendComm[p];
+      NCCLCHECK(IbCastRmaPollOneCq(gc, p, sComm->devs[0].base.cq, false));
+    }
+    if (gc->fullSendComm[p]) NCCLCHECK(IbCastRmaPublishReadPos(gc, p, /*force=*/true));
+  }
+  return ncclSuccess;
+}
+
+ncclResult_t IbCastRmaIbProxyProgress(void* ginCtx) {
+  struct IbCastRmaIbProxyCtx* gc = (struct IbCastRmaIbProxyCtx*)ginCtx;
+  if (gc == NULL) return ncclSuccess;
+  int nContexts = gc[0].nContexts ? gc[0].nContexts : 1;
+  for (int c = 0; c < nContexts; c++) NCCLCHECK(IbCastRmaProgressContext(&gc[c]));
+  return ncclSuccess;
+}
+
+static ncclResult_t IbCastRmaWaitMailbox(struct IbCastRmaIbProxyCtx* gc, int peerRank) {
+  struct IbCastGinPeerCtrl* peer = &gc->peers[peerRank];
+  while ((peer->writePos - peer->remoteReadPos) >= IBCAST_GIN_MAILBOX_DEPTH) {
+    NCCLCHECK(IbCastRmaProgressContext(gc));
+  }
+  return ncclSuccess;
+}
+
+static ncclResult_t IbCastRmaFillAndPostMailbox(struct IbCastRmaIbProxyCtx* gc, int rank,
+                                                struct IbCastGinMailboxSlot* slot, uint32_t immTag, uint64_t wrId) {
+  struct IbCastGinPeerCtrl* peer = &gc->peers[rank];
+  NCCLCHECK(IbCastRmaWaitMailbox(gc, rank));
+  uint64_t slotIdx = peer->writePos % IBCAST_GIN_MAILBOX_DEPTH;
+  peer->txStaging[slotIdx] = *slot;
+  struct ncclIbSendComm* comm = (struct ncclIbSendComm*)gc->fullSendComm[rank];
+  uint64_t remote = peer->peerMailboxAddr + slotIdx * sizeof(*slot);
+  NCCLCHECK(IbCastRmaPostCtrlWrite(comm, (uint64_t)(uintptr_t)&peer->txStaging[slotIdx], peer->txMr->lkey,
+                                   sizeof(*slot), remote, peer->peerMailboxRkey, wrId, htobe32(immTag), true));
+  peer->writePos++;
+  return ncclSuccess;
+}
+
+ncclResult_t IbCastRmaIbProxyIPutSignalWriteOnly(void* ginCtx, int context, uint64_t srcOff, void* srcMhandle,
+                                                 size_t size, uint64_t dstOff, void* dstMhandle, uint32_t rank,
+                                                 uint64_t signalOff, void* signalMhandle, uint64_t signalValue,
+                                                 uint32_t signalOp, bool isStrongSignal, uint32_t optFlags,
+                                                 void** request) {
+  (void)isStrongSignal;
+  (void)optFlags;
+  if (signalOp != NCCL_NET_SIGNAL_OP_INC && signalOp != NCCL_NET_SIGNAL_OP_ADD) {
+    WARN("IbCastRmaIbProxyIPutSignalWriteOnly: Unsupported signalOp %u", signalOp);
+    return ncclInvalidArgument;
+  }
+
+  struct IbCastRmaIbProxyCtx* ginProxyCtx = &((struct IbCastRmaIbProxyCtx*)ginCtx)[context];
+  struct IbCastRmaProxyMrHandle* srcMrHandle = (struct IbCastRmaProxyMrHandle*)srcMhandle;
+  struct IbCastRmaProxyMrHandle* dstMrHandle = (struct IbCastRmaProxyMrHandle*)dstMhandle;
+  struct IbCastRmaProxyMrHandle* signalMrHandle = (struct IbCastRmaProxyMrHandle*)signalMhandle;
+  struct ncclIbSendComm* comm = (struct ncclIbSendComm*)ginProxyCtx->fullSendComm[rank];
+  struct ncclIbQp* qp = &comm->base.qps[0];
+
+  struct ncclIbRequest* req;
+  NCCLCHECK(IbCastGetRequest(&comm->base, &req));
+  req->ginProxyCtx = ginProxyCtx;
+  req->type = NCCL_NET_IB_REQ_GIN_IPUT;
+  req->sock = &comm->base.sock;
+  req->iput.rank = rank;
+  for (int i = 0; i < comm->base.vProps.ndevs; i++) req->devBases[i] = &comm->devs[i].base;
+
+  const bool postData = size > 0 && dstMrHandle;
+  if (postData) {
+    struct ibv_send_wr wr_template;
+    memset(&wr_template, 0, sizeof(wr_template));
+    wr_template.opcode = IBV_WR_RDMA_WRITE;
+    wr_template.wr_id = req - comm->base.reqs;
+    wr_template.wr.rdma.rkey = dstMrHandle->rkeys[rank];
+    wr_template.sg_list = NULL;
+    wr_template.num_sge = 1;
+    void* srcPtr = (void*)(srcMrHandle->base_vas[ginProxyCtx->rank] + srcOff);
+    void* dstPtr = (void*)(dstMrHandle->base_vas[rank] + dstOff);
+    NCCLCHECK(IbCastPostDataChunks(qp->qp, &wr_template, srcMrHandle->mrHandle->mrs[0]->lkey, (uintptr_t)srcPtr,
+                                   (uint64_t)dstPtr, size, 0, NULL));
+  }
+
+  struct IbCastGinMailboxSlot slot = {};
+  slot.cellAddr = signalMrHandle->base_vas[rank] + signalOff;
+  slot.addend = signalOp == NCCL_NET_SIGNAL_OP_INC ? 1 : signalValue;
+  slot.signalOp = signalOp;
+  slot.isCuda = (signalMrHandle->type == NCCL_PTR_CUDA);
+  NCCLCHECK(IbCastRmaFillAndPostMailbox(ginProxyCtx, rank, &slot, IBCAST_GIN_IMM_ATOMIC, req - comm->base.reqs));
+  IbCastAddEvent(req, qp->devIndex);
+  *request = req;
+  return ncclSuccess;
+}
+
+ncclResult_t IbCastRmaIbProxyIGetWriteOnly(void* ginCtx, int context, uint64_t remoteOffset, void* remoteMhandle,
+                                           size_t size, uint64_t localOffset, void* localMhandle, uint32_t rank,
+                                           uint32_t optFlags, void** request) {
+  (void)optFlags;
+  struct IbCastRmaIbProxyCtx* ginProxyCtx = &((struct IbCastRmaIbProxyCtx*)ginCtx)[context];
+  struct IbCastRmaProxyMrHandle* remoteMrHandle = (struct IbCastRmaProxyMrHandle*)remoteMhandle;
+  struct IbCastRmaProxyMrHandle* localMrHandle = (struct IbCastRmaProxyMrHandle*)localMhandle;
+  struct ncclIbSendComm* comm = (struct ncclIbSendComm*)ginProxyCtx->fullSendComm[rank];
+  struct IbCastGinPeerCtrl* peer = &ginProxyCtx->peers[rank];
+
+  while (peer->outstandingGetData >= IBCAST_GIN_MAILBOX_DEPTH) {
+    NCCLCHECK(IbCastRmaProgressContext(ginProxyCtx));
+  }
+
+  struct ncclIbRequest* req;
+  NCCLCHECK(IbCastGetRequest(&comm->base, &req));
+  req->ginProxyCtx = ginProxyCtx;
+  req->type = NCCL_NET_IB_REQ_GIN_IGET;
+  req->sock = &comm->base.sock;
+  req->iget.rank = rank;
+  req->iput.rank = rank;
+  for (int i = 0; i < comm->base.vProps.ndevs; i++) req->devBases[i] = &comm->devs[i].base;
+  req->events[0] = 1;
+
+  struct IbCastGinMailboxSlot slot = {};
+  slot.srcAddr = remoteMrHandle->base_vas[rank] + remoteOffset;
+  slot.dstAddr = localMrHandle->base_vas[ginProxyCtx->rank] + localOffset;
+  slot.size = size;
+  slot.dstRkey = localMrHandle->rkeys[ginProxyCtx->rank];
+  NCCLCHECK(IbCastRmaFillAndPostMailbox(ginProxyCtx, rank, &slot, IBCAST_GIN_IMM_GET, NCCL_IB_RECV_WR_ID_DUMMY));
+  peer->getFifo[(peer->getFifoHead + peer->getFifoCount) % IBCAST_GIN_MAILBOX_DEPTH] = req;
+  peer->getFifoCount++;
+  peer->outstandingGetData++;
+  *request = req;
+  return ncclSuccess;
+}
+
+ncclResult_t IbCastRmaIbProxyTestWriteOnly(void* collComm, void* request, int* done) {
+  struct ncclIbRequest* req = (struct ncclIbRequest*)request;
+  struct IbCastRmaIbProxyCtx* ginProxyCtx = (struct IbCastRmaIbProxyCtx*)req->ginProxyCtx;
+  NCCLCHECK(IbCastRmaProgressContext(ginProxyCtx));
+  if (req->type == NCCL_NET_IB_REQ_GIN_IGET) {
+    *done = 0;
+    if (req->events[0] == 0) {
+      *done = 1;
+      NCCLCHECK(IbCastFreeRequest(req));
+    }
+    return ncclSuccess;
+  }
+  return IbCastRmaIbProxyTest(collComm, request, done);
+}
+
+static void IbCastRmaBindWriteOnly() {
+  IbCastRmaIbProxy.iputSignal = IbCastRmaIbProxyIPutSignalWriteOnly;
+  IbCastRmaIbProxy.iget = IbCastRmaIbProxyIGetWriteOnly;
+  IbCastRmaIbProxy.test = IbCastRmaIbProxyTestWriteOnly;
+  IbCastRmaIbProxy.rmaProgress = IbCastRmaIbProxyProgress;
+  INFO(NCCL_NET, "NET/IB/GIN: write-only protocol enabled (RDMA READ/FETCH_ADD emulated with WRITE_WITH_IMM)");
+}
+
+static void IbCastRmaBindNative() {
+  IbCastRmaIbProxy.iputSignal = IbCastRmaIbProxyIPutSignal;
+  IbCastRmaIbProxy.iget = IbCastRmaIbProxyIGet;
+  IbCastRmaIbProxy.test = IbCastRmaIbProxyTest;
+  IbCastRmaIbProxy.rmaProgress = NULL;
+}
+
 // No support for NCCL_IB_SPLIT_DATA_ON_QPS or NCCL_IB_MERGE_NICS
 // RMA_IB_PROXY: host/proxy-initiated RMA backend for the IB-CAST transport.
 // Under the v14 GIN/RMA split, the iput/iputSignal/iget/iflush/test data-path ops
 // live in the ncclRma_t vtable (they were part of the old v13 ncclGin_t vtable).
 // GIN over IB-CAST is provided by the generic ncclGinProxy layered on top of this
-// backend (see gin_host_proxy.cc). rmaProgress/queryLastError stay NULL.
+// backend (see gin_host_proxy.cc). rmaProgress is bound in write-only mode.
 ncclRma_t IbCastRmaIbProxy = {"RMA_IB_PROXY",
                               IbCastRmaIbProxyInit,
                               IbCastDevices,
