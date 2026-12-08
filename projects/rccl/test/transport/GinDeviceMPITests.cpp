@@ -384,8 +384,8 @@ std::string fabricPodMissingReason(ncclComm_t comm) {
     return "fabric pod requires gfx1250";
   if (!comm->cuMemSupport)
     return "fabric pod requires cuMem on every rank";
-  if (comm->nRanks > kGinAnvilIpcMaxRanks)
-    return "fabric pod is capped at " + std::to_string(kGinAnvilIpcMaxRanks) + " ranks";
+  if (comm->nRanks > kGinAnvilMaxRanks)
+    return "fabric pod is capped at " + std::to_string(kGinAnvilMaxRanks) + " ranks";
   for (int r = 0; r < comm->nRanks; ++r) {
     if (!comm->peerInfo[r].crossNicSupport)
       return "fabric pod requires cross-NIC GIN on every rank (NCCL_CROSS_NIC=0 makes it rail-connected)";
