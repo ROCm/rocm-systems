@@ -52,8 +52,10 @@ jobs:
       changed_dockerfile: ${{ steps.ci-flags.outputs.changed_dockerfile }}
       ci_matrix: ${{ steps.matrices.outputs.ci_matrix }}
       build_CI_images_matrix: ${{ steps.build-ci-images-matrix.outputs.build_CI_images_matrix }}
-      ci_images: ${{ steps.ci-images.outputs.ci_images }}
+      ci_images: ${{ steps.build-ci-images-matrix.outputs.ci_images }}
       default_ci_image: ${{ steps.default-ci-image.outputs.default_ci_image }}
+      default_ci_image_artifact: ${{ steps.default-ci-image.outputs.default_ci_image_artifact }}
+      codeql_ci_image: ${{ steps.default-ci-image.outputs.codeql_ci_image }}
       nightly_build: ${{ steps.nightly.outputs.nightly_build }}
       nightly_rocm_version: ${{ steps.nightly.outputs.nightly_rocm_version }}
     env:
@@ -134,6 +136,7 @@ jobs:
           util/ci-images.sh --test
           util/resolve-rocm-nightly.sh --test
           util/build-ci-images-matrix.sh --test
+          util/ci-get-image.sh --test
       - name: Compute matrix configurations
         id: matrices
         working-directory: rocm-systems/projects/hipfile
@@ -162,8 +165,11 @@ jobs:
               | jq -e '.include[]? | select(.rocm_versions == "nightly")' >/dev/null; then
             ./util/resolve-rocm-nightly.sh | tee -a "${GITHUB_OUTPUT}"
           else
-            echo "nightly_build=" >> "${GITHUB_OUTPUT}"
-            echo "nightly_rocm_version=" >> "${GITHUB_OUTPUT}"
+            {
+              echo "nightly_build="
+              echo "nightly_rocm_version="
+              echo "nightly_recent_builds="
+            } >> "${GITHUB_OUTPUT}"
           fi
       - name: Compute CI image names
         id: ci-images
@@ -175,7 +181,9 @@ jobs:
           NIGHTLY_BUILD: ${{ steps.nightly.outputs.nightly_build }}
         # ci_images is computed by util/ci-images.sh. Sourcing it sets ci_images
         # from REGISTRY_URL, tag, FULL_CI_IMAGES_MATRIX, and NIGHTLY_BUILD in
-        # the environment.
+        # the environment. published_ci_images names the same images as
+        # hipfile-image-update*.yml publish them, for the jobs that can only
+        # use a published image when a fork's run can't push its own.
         run: |
           if [ "${CHANGED_DOCKERFILE}" = "1" ] && [ "${GITHUB_EVENT_NAME}" = "push" ]; then
             # Runs for pushes to develop share a ref and can run at the same
@@ -189,48 +197,88 @@ jobs:
           fi
           export tag
           source ./util/ci-images.sh
+          published_ci_images=$(compute_ci_images "${REGISTRY_URL}" latest-rocm \
+            "${NIGHTLY_BUILD}" "${FULL_CI_IMAGES_MATRIX}")
           echo "List of CI Images: "
           echo "${ci_images}" | jq .
           echo "ci_images=${ci_images}" >> "${GITHUB_OUTPUT}"
+          echo "published_ci_images=${published_ci_images}" >> "${GITHUB_OUTPUT}"
+      - name: Compute images to build
+        id: build-ci-images-matrix
+        working-directory: rocm-systems/projects/hipfile
+        env:
+          # A pull request from a fork gets a read-only GITHUB_TOKEN, whatever
+          # the permissions below ask for, so it can't push images.
+          CAN_PUSH_IMAGES: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+          CHANGED_DOCKERFILE: ${{ steps.ci-flags.outputs.changed_dockerfile }}
+          FULL_CI_IMAGES_MATRIX: ${{ steps.matrices.outputs.full_CI_images_matrix }}
+          CI_IMAGES: ${{ steps.ci-images.outputs.ci_images }}
+          PUBLISHED_CI_IMAGES: ${{ steps.ci-images.outputs.published_ci_images }}
+          NIGHTLY_BUILD: ${{ steps.nightly.outputs.nightly_build }}
+          NIGHTLY_RECENT_BUILDS: ${{ steps.nightly.outputs.nightly_recent_builds }}
+        # build_CI_images_matrix, ci_images, and published_ci_images are
+        # computed by util/build-ci-images-matrix.sh (see plan_ci_images).
+        # Sourcing it sets the shell vars from the env vars above: a Dockerfile
+        # change rebuilds the whole catalog, otherwise only nightly rows whose
+        # images aren't already published in GHCR (querying the registry) are
+        # kept -- so in the common case the set is empty and build_CI_image is
+        # skipped. A run that can't push images (a fork's) builds no nightly
+        # image, and uses the newest published one instead, which is about a
+        # day old. If it changes a Dockerfile, it builds every image and passes
+        # them to the jobs as run artifacts, which is much slower;
+        # ci_image_artifact in each ci_images entry names the artifact.
+        run: |
+          source ./util/build-ci-images-matrix.sh
+          echo "hipFile Build CI Images Matrix: "
+          echo "${build_CI_images_matrix}" | jq .
+          echo "CI Images to use: "
+          echo "${ci_images}" | jq .
+          {
+            echo "build_CI_images_matrix=${build_CI_images_matrix}"
+            echo "ci_images=${ci_images}"
+            echo "published_ci_images=${published_ci_images}"
+          } >> "${GITHUB_OUTPUT}"
       - name: Resolve default CI image
         id: default-ci-image
         env:
-          CI_IMAGES: ${{ steps.ci-images.outputs.ci_images }}
-        # Looks up AIS_DEFAULT_CI_IMAGE_KEY in ci_images. Fails here if the key
-        # isn't in the map rather than handing downstream jobs an empty image.
+          CI_IMAGES: ${{ steps.build-ci-images-matrix.outputs.ci_images }}
+          PUBLISHED_CI_IMAGES: ${{ steps.build-ci-images-matrix.outputs.published_ci_images }}
+        # Looks up AIS_DEFAULT_CI_IMAGE_KEY in ci_images, and in
+        # published_ci_images for CodeQL's job container, which has to be
+        # pulled. Fails here if the key isn't in the map rather than handing
+        # downstream jobs an empty image.
         run: |
           if ! default_ci_image=$(printf '%s' "${CI_IMAGES}" \
               | jq -er --arg k "${AIS_DEFAULT_CI_IMAGE_KEY}" '.[$k].ci_image'); then
             echo "::error::AIS_DEFAULT_CI_IMAGE_KEY '${AIS_DEFAULT_CI_IMAGE_KEY}' is not in the CI image map"
             exit 1
           fi
+          default_ci_image_artifact=$(printf '%s' "${CI_IMAGES}" \
+            | jq -r --arg k "${AIS_DEFAULT_CI_IMAGE_KEY}" '.[$k].ci_image_artifact')
+          codeql_ci_image=$(printf '%s' "${PUBLISHED_CI_IMAGES}" \
+            | jq -er --arg k "${AIS_DEFAULT_CI_IMAGE_KEY}" '.[$k].ci_image')
           echo "Default CI Image: ${default_ci_image}"
-          echo "default_ci_image=${default_ci_image}" >> "${GITHUB_OUTPUT}"
-      - name: Compute images to build
-        id: build-ci-images-matrix
-        working-directory: rocm-systems/projects/hipfile
-        env:
-          CHANGED_DOCKERFILE: ${{ steps.ci-flags.outputs.changed_dockerfile }}
-          FULL_CI_IMAGES_MATRIX: ${{ steps.matrices.outputs.full_CI_images_matrix }}
-          CI_IMAGES: ${{ steps.ci-images.outputs.ci_images }}
-        # build_CI_images_matrix is computed by util/build-ci-images-matrix.sh.
-        # Sourcing it sets the shell var from CHANGED_DOCKERFILE,
-        # FULL_CI_IMAGES_MATRIX and CI_IMAGES: a Dockerfile change rebuilds the
-        # whole catalog, otherwise only nightly rows whose images aren't
-        # already published in GHCR (querying the registry) are kept -- so
-        # in the common case the set is empty and build_CI_image is skipped.
-        run: |
-          source ./util/build-ci-images-matrix.sh
-          echo "hipFile Build CI Images Matrix: "
-          echo "${build_CI_images_matrix}" | jq .
-          echo "build_CI_images_matrix=${build_CI_images_matrix}" >> "${GITHUB_OUTPUT}"
+          echo "Default CI Image artifact: ${default_ci_image_artifact:-(none, pulled)}"
+          echo "CodeQL CI Image: ${codeql_ci_image}"
+          {
+            echo "default_ci_image=${default_ci_image}"
+            echo "default_ci_image_artifact=${default_ci_image_artifact}"
+            echo "codeql_ci_image=${codeql_ci_image}"
+          } >> "${GITHUB_OUTPUT}"
 
   build_CI_image:
     # build_CI_images_matrix is empty when there's nothing to (re)build (no
     # Dockerfile change and every nightly image already published). An empty
     # include yields zero matrix jobs, so this job is skipped.
+    #
+    # A pull request from a fork can't push images. If it changes a
+    # Dockerfile, this job saves each image as a run artifact instead (named
+    # by ci_image_artifact), and every job that uses it downloads and loads
+    # it. That makes the run much slower than a same-repo pull request's:
+    # each image is several GB, and dozens of jobs load one.
     if: ${{ fromJSON(needs.Precheck.outputs.build_CI_images_matrix).include[0] != null }}
     needs: Precheck
+    # packages: write is ignored in a fork's run, whose token is read-only.
     permissions:
       contents: read
       packages: write
@@ -241,6 +289,7 @@ jobs:
     with:
       ci_image_name: ${{ fromJSON(needs.Precheck.outputs.ci_images)[format('{0}-{1}', matrix.supported_platforms, matrix.rocm_versions)].ci_image }}
       ci_image_cache: ${{ fromJSON(needs.Precheck.outputs.ci_images)[format('{0}-{1}', matrix.supported_platforms, matrix.rocm_versions)].ci_image_cache }}
+      artifact_name: ${{ fromJSON(needs.Precheck.outputs.ci_images)[format('{0}-{1}', matrix.supported_platforms, matrix.rocm_versions)].ci_image_artifact }}
       platform: ${{ matrix.supported_platforms }}
       # Nightly passes the resolved clean version (e.g. 10.3.0) as ROCM_VERSION
       # and the build id separately; other versions pass the matrix value.
@@ -271,6 +320,7 @@ jobs:
     uses: ./.github/workflows/hipfile-ci.yml
     with:
       ci_image: ${{ fromJSON(needs.Precheck.outputs.ci_images)[format('{0}-{1}', matrix.supported_platforms, matrix.rocm_versions)].ci_image }}
+      ci_image_artifact: ${{ fromJSON(needs.Precheck.outputs.ci_images)[format('{0}-{1}', matrix.supported_platforms, matrix.rocm_versions)].ci_image_artifact }}
       cxx_compiler: ${{ matrix.cxx_compiler }}
       cxx_standard: ${{ matrix.cxx_standard }}
       platform: ${{ matrix.supported_platforms }}
@@ -295,7 +345,9 @@ jobs:
       security-events: write
     uses: ./.github/workflows/hipfile-codeql.yml
     with:
-      ci_image: ${{ needs.Precheck.outputs.default_ci_image }}
+      # A job container has to be pulled, so this is always a published
+      # image, even when a fork's run passes its own images as artifacts.
+      ci_image: ${{ needs.Precheck.outputs.codeql_ci_image }}
 
   # Sanitizer-instrumented unit tests are platform/standard independent, so
   # run them once per compiler and build type against a single fixed image
@@ -315,6 +367,7 @@ jobs:
     uses: ./.github/workflows/hipfile-sanitizers.yml
     with:
       ci_image: ${{ needs.Precheck.outputs.default_ci_image }}
+      ci_image_artifact: ${{ needs.Precheck.outputs.default_ci_image_artifact }}
 
   # clang-tidy findings are compiler- and standard-independent, so run the
   # analysis exactly once against a single fixed image rather than fanning out
@@ -338,6 +391,7 @@ jobs:
     uses: ./.github/workflows/hipfile-clang-tidy.yml
     with:
       ci_image: ${{ fromJSON(needs.Precheck.outputs.ci_images)['ubuntu-10.2.0'].ci_image }}
+      ci_image_artifact: ${{ fromJSON(needs.Precheck.outputs.ci_images)['ubuntu-10.2.0'].ci_image_artifact }}
 
   # Checks that building with include-what-you-use still works. IWYU's
   # suggestions are advisory and don't fail the job. Compiler- and
@@ -357,6 +411,7 @@ jobs:
     uses: ./.github/workflows/hipfile-iwyu.yml
     with:
       ci_image: ${{ needs.Precheck.outputs.default_ci_image }}
+      ci_image_artifact: ${{ needs.Precheck.outputs.default_ci_image_artifact }}
 
   # Builds the API documentation with Doxygen, which fails on any Doxygen
   # warning, and checks that the PDF builds. Compiler- and
@@ -376,6 +431,7 @@ jobs:
     uses: ./.github/workflows/hipfile-doxygen.yml
     with:
       ci_image: ${{ needs.Precheck.outputs.default_ci_image }}
+      ci_image_artifact: ${{ needs.Precheck.outputs.default_ci_image_artifact }}
 
   # Compile-only check that hipFile's dispatch-table ABI still satisfies the
   # rocprofiler-sdk profiler's static_asserts. Guards against the profiler build
@@ -397,3 +453,4 @@ jobs:
     uses: ./.github/workflows/hipfile-profiler-abi.yml
     with:
       ci_image: ${{ needs.Precheck.outputs.default_ci_image }}
+      ci_image_artifact: ${{ needs.Precheck.outputs.default_ci_image_artifact }}

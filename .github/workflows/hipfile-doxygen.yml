@@ -12,6 +12,13 @@ on:
         description: "Full CI image name & tag"
         required: true
         type: string
+      ci_image_artifact:
+        description: >-
+          Run artifact holding ci_image, for a run that can't push its images
+          (see hipfile-image-build.yml). Empty to pull ci_image.
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -44,15 +51,38 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Download the CI image this run built
+        # Only in a fork's run that changes a Dockerfile, which can't push its
+        # images (see hipfile-image-build.yml).
+        if: ${{ inputs.ci_image_artifact != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.ci_image_artifact }}
+          path: ${{ runner.temp }}/hipfile-ci-image
+      - name: Get the CI image
+        # Pulls the image, or loads the one downloaded above and tags it for
+        # this job alone (see util/ci-get-image.sh). The container runs
+        # AIS_CI_IMAGE_REF.
+        env:
+          AIS_CI_IMAGE_ARTIFACT: ${{ inputs.ci_image_artifact }}
+          AIS_CI_IMAGE_ARCHIVE_DIR: ${{ runner.temp }}/hipfile-ci-image
+        run: |
+          if [ -n "${AIS_CI_IMAGE_ARTIFACT}" ]; then
+            ref=$(rocm-systems/projects/hipfile/util/ci-get-image.sh "${AIS_INPUT_CI_IMAGE}" \
+              "${AIS_CI_IMAGE_ARCHIVE_DIR}" "hipfile-ci-image:${AIS_CONTAINER_NAME}")
+          else
+            ref=$(rocm-systems/projects/hipfile/util/ci-get-image.sh "${AIS_INPUT_CI_IMAGE}")
+          fi
+          echo "AIS_CI_IMAGE_REF=${ref}" >> "${GITHUB_ENV}"
       - name: Starting Docker Container
         run: |
           docker run \
             -dt \
             --rm \
-            --pull always \
+            --pull never \
             -v "${GITHUB_WORKSPACE}:/mnt/ais:ro" \
             --name "${AIS_CONTAINER_NAME}" \
-            "${AIS_INPUT_CI_IMAGE}"
+            "${AIS_CI_IMAGE_REF}"
       - name: Make copy of the code repository and create build directories
         # Single quotes necessary to ensure string/command substitutions happen
         # in the container and not on the host.
