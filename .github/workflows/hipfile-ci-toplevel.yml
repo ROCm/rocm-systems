@@ -273,9 +273,9 @@ jobs:
     with:
       ci_image: ${{ needs.Precheck.outputs.default_ci_image }}
 
-  # Sanitizer-instrumented unit tests are clang-only and platform/standard
-  # independent, so run them exactly once against a single fixed image rather
-  # than fanning out across the build matrix.
+  # Sanitizer-instrumented unit tests are platform/standard independent, so
+  # run them once per compiler and build type against a single fixed image
+  # rather than fanning out across the build matrix.
   sanitizers:
     if: >-
       ${{

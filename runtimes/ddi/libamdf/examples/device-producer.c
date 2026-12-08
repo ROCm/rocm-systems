@@ -124,7 +124,8 @@ static int create_buffer(struct workload *w, struct buffer *b,
   CALL(w->api->memory_map(b->memory, &map, &b->mapping));
   INIT(b->host, AMDF_STRUCTURE_TYPE_HOST_MAPPING_INFO);
   CALL(w->api->host_mapping_query_info(b->mapping, &b->host));
-  REQUIRE(b->host.cacheability == AMDF_HOST_CACHEABILITY_WRITE_BACK);
+  REQUIRE(b->host.properties == (AMDF_HOST_MEMORY_PROPERTY_READ_CACHED |
+                                 AMDF_HOST_MEMORY_PROPERTY_WRITE_BACK));
   CALL(w->api->memory_query_address(b->memory, 0, AMDF_MEMORY_ADDRESS_GPU,
                                     &b->address));
   return 0;
@@ -365,7 +366,7 @@ static int select_aql_family(struct workload *w, uint32_t *ordinal) {
     CALL(w->api->endpoint_query_queue_family_info(w->endpoint, candidate,
                                                   &info));
     if (info.command_type == AMDF_QUEUE_COMMAND_TYPE_GPU_AQL &&
-        info.format_version == 1 && info.format_features == 0 &&
+        info.format_version == AMDF_GPU_AQL_QUEUE_FORMAT_VERSION_1 &&
         (info.producer_modes & AMDF_QUEUE_PRODUCER_MODE_BIT_SINGLE) &&
         (info.user_queue_capabilities &
          AMDF_USER_QUEUE_CAPABILITY_HOST_PRODUCER) &&

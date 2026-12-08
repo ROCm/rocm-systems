@@ -579,29 +579,37 @@ def test_rdcd_refuses_names_with_control_characters(rdcd):
     assert r.returncode == RDC_ST_OK, _text(r)
 
 
-# RDC keeps 255 bytes of a name. A longer name ends before the character that byte 255 is in,
-# so it stays valid UTF-8, which the replies need.
+# RDC keeps a name in 256 bytes with its NUL: it refuses a name longer than 255 bytes and keeps
+# one of 255 bytes whole.
 @pytest.mark.parametrize(
-    "name, kept",
+    "name",
     [
+        # 256 bytes
+        b"e" * 256,
         # Byte 255 is the second byte of a two-byte character.
-        (b"a" * 254 + "\u00e9".encode() + b"b", b"a" * 254),
+        b"a" * 254 + "\u00e9".encode() + b"b",
         # Bytes 254 and 255 are the second and third bytes of a four-byte character.
-        (b"c" * 253 + "\U0001d11e".encode() + b"b", b"c" * 253),
-        # 255 bytes that end with a two-byte character are kept whole.
-        (b"d" * 253 + "\u00e9".encode(), b"d" * 253 + "\u00e9".encode()),
+        b"c" * 253 + "\U0001d11e".encode() + b"b",
     ],
 )
-def test_rdcd_cuts_a_long_name_between_characters(rdcd, name, kept):
+def test_rdcd_refuses_a_name_longer_than_255_bytes(rdcd, name):
+    assert _rdci(rdcd, "group", "-c", name).returncode == RDC_ST_BAD_PARAMETER
+    assert _rdci(rdcd, "fieldgroup", "-c", name, "-f", "100").returncode == RDC_ST_BAD_PARAMETER
+    for command in ("group", "fieldgroup"):
+        r = _rdci(rdcd, command, "-l")
+        assert r.returncode == RDC_ST_OK, _text(r)
+        assert name[:253] not in r.stdout, _text(r)
+
+
+def test_rdcd_keeps_a_name_of_255_bytes_whole(rdcd):
+    name = b"d" * 253 + "\u00e9".encode()  # 255 bytes that end with a two-byte character
     assert _rdci(rdcd, "group", "-c", name).returncode == RDC_ST_OK
     assert _rdci(rdcd, "fieldgroup", "-c", name, "-f", "100").returncode == RDC_ST_OK
     for command in ("group", "fieldgroup"):
         r = _rdci(rdcd, command, "-l")
         assert r.returncode == RDC_ST_OK, _text(r)
-        # The kept name, whole, and no part of the character after it, raw or escaped as \xHH.
-        assert kept in r.stdout and b"\\x" not in r.stdout, _text(r)
-        if kept != name:
-            assert kept + name[len(kept) : len(kept) + 1] not in r.stdout, _text(r)
+        # The name, whole, and nothing escaped as \xHH
+        assert name in r.stdout and b"\\x" not in r.stdout, _text(r)
 
 
 # ---------------------------------------------------------------------------

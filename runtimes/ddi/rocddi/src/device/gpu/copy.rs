@@ -2008,3 +2008,183 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(
+    test,
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
+#[allow(unsafe_code, clippy::unwrap_used)]
+mod user_ring_tests {
+    use super::*;
+    use crate::driver::DriverInstance;
+    use crate::driver::test_driver::{TestDriver, TestSdmaRing};
+    use crate::memory::storage::Shared;
+    use crate::session::{DriverContextLifetime, Session};
+    use crate::topology::{
+        EndpointKind, GpuCopyTransport, GpuInfo, GpuQueueCapabilities, GpuUserQueueCapabilities,
+    };
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    const ID: [u8; 16] = [0x74; 16];
+
+    fn session_with_ring(
+        profile: GpuTargetProfile,
+        major: u32,
+        minor: u32,
+        ring: &Arc<TestSdmaRing>,
+    ) -> (Session, Arc<std::sync::atomic::AtomicUsize>) {
+        let info = GpuInfo {
+            target_profile: profile,
+            gfx_major: major,
+            gfx_minor: minor,
+            queues: GpuQueueCapabilities {
+                sdma: Some(GpuUserQueueCapabilities::default()),
+                copy: Some(GpuCopyTransport::User),
+                ..GpuQueueCapabilities::default()
+            },
+            ..GpuInfo::default()
+        };
+        let lifetime = DriverContextLifetime::Session;
+        let mut driver =
+            TestDriver::new(ID, EndpointKind::Gpu { info }, lifetime).with_owned_allocation();
+        driver.sdma_ring = Some(Arc::clone(ring));
+        let destroys = Arc::clone(&driver.queue_destroys);
+        let session = Session::from_drivers(
+            vec![DriverInstance::Test(Shared::new(driver).unwrap())],
+            lifetime,
+        )
+        .unwrap();
+        (session, destroys)
+    }
+
+    fn observe_publication(
+        ring: &TestSdmaRing,
+        fence: &AtomicU32,
+        cancel: &AtomicBool,
+        retire: bool,
+    ) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let next = ring.write.load(Ordering::Acquire);
+            if next != 4088 {
+                if retire {
+                    ring.read.store(next, Ordering::Release);
+                    fence.store(1, Ordering::Release);
+                } else {
+                    cancel.store(true, Ordering::Release);
+                }
+                return;
+            }
+            if Instant::now() >= deadline {
+                cancel.store(true, Ordering::Release);
+                return;
+            }
+            std::thread::yield_now();
+        }
+    }
+
+    // Drive the actual producer through the test driver. The observer models
+    // only retirement. No GPU executes the packet or touches the operands.
+    #[test]
+    fn publication_wraps_and_retirement_requires_both_fence_and_read_index() {
+        for (profile, major, minor) in [
+            (GpuTargetProfile::Gfx9, 9, 4),
+            (GpuTargetProfile::Gfx10, 10, 1),
+            (GpuTargetProfile::Gfx11, 11, 0),
+        ] {
+            let swap = profile == GpuTargetProfile::Gfx9;
+            let ring = Arc::new(TestSdmaRing {
+                claimed: AtomicBool::new(false),
+                words: std::array::from_fn(|_| AtomicU32::new(u32::MAX)),
+                read: AtomicU64::new(4088),
+                write: AtomicU64::new(4088),
+                doorbell: AtomicU64::new(0),
+            });
+            let (session, destroys) = session_with_ring(profile, major, minor, &ring);
+            let device = session
+                .activate(&session.open_endpoint(ID).unwrap())
+                .unwrap();
+            let gpu = device.gpu().unwrap();
+            let page = crate::memory::host_page_size().unwrap().max(4096);
+            let operands = device
+                .allocate(
+                    MemoryKind::System,
+                    page,
+                    page,
+                    DeviceAccess::READ | DeviceAccess::WRITE,
+                )
+                .unwrap();
+            let a = operands.device_address(&device).unwrap();
+            let b = a + 64;
+            let cancel = AtomicBool::new(false);
+            let mut sequence = GpuCopySequence::begin(gpu, &cancel).unwrap();
+            if !swap {
+                sequence.enable_timing().unwrap();
+            }
+
+            // SAFETY: The live sequence owns the aligned host command page.
+            // Only atomic fence operations access this word while the observer
+            // runs. The scoped join precedes any teardown of the sequence.
+            let fence = unsafe { &*(sequence.resources.host_address as *const AtomicU32) };
+            let result = std::thread::scope(|scope| {
+                scope.spawn(|| observe_publication(&ring, fence, &cancel, swap));
+                // SAFETY: Both disjoint, 64-byte aligned ranges belong to
+                // operands, which remains live through simulated retirement.
+                unsafe {
+                    if swap {
+                        sequence.swap_linear(a, b, 64)
+                    } else {
+                        sequence.copy_linear_with_options(b, a, 64, GpuCopyOptions::default())
+                    }
+                }
+            });
+            let words = ring
+                .words
+                .each_ref()
+                .map(|word| word.load(Ordering::Acquire));
+            assert_eq!(&words[1022..], &[0, 0]);
+            let (copy, fence_index) = if swap { (0, 7) } else { (8, 23) };
+            assert_eq!(words[copy], if swap { 0x901 } else { 1 });
+            assert_eq!(words[copy + 1], 63);
+            let address = |i: usize| u64::from(words[i]) | (u64::from(words[i + 1]) << 32);
+            assert_eq!(address(copy + 3), a);
+            assert_eq!(address(copy + 5), b);
+            assert_eq!(words[fence_index], if swap { 5 } else { 0x30005 });
+            assert_eq!(address(fence_index + 1), sequence.resources.command_address);
+            assert_eq!(words[fence_index + 3], 1);
+            assert_eq!(words[fence_index + 4], u32::MAX);
+            let next = 4096 + u64::try_from((fence_index + 4) * 4).unwrap();
+            assert_eq!(ring.write.load(Ordering::Acquire), next);
+            assert_eq!(ring.doorbell.load(Ordering::Acquire), next);
+            if swap {
+                result.unwrap();
+            } else {
+                let failure = result.unwrap_err();
+                assert_eq!(failure.error.kind(), ErrorKind::Busy);
+                assert!(failure.operands_may_be_live);
+                assert!(sequence.active().unwrap_err().operands_may_be_live);
+                assert_eq!(words[5], 0x20d);
+                assert_eq!(words[15], 0x20d);
+                assert_eq!(address(16), address(6) + 8);
+                if profile == GpuTargetProfile::Gfx10 {
+                    ring.read.store(next, Ordering::Release);
+                } else {
+                    fence.store(1, Ordering::Release);
+                }
+                sequence.resources.refresh_retirement();
+                assert_eq!(sequence.resources.pending, Some(next));
+                ring.read.store(next, Ordering::Release);
+                fence.store(1, Ordering::Release);
+                sequence.resources.refresh_retirement();
+            }
+            assert_eq!(sequence.resources.pending, None);
+            drop(sequence);
+            drop(operands);
+            drop(device);
+            drop(session);
+            assert_eq!(destroys.load(Ordering::Acquire), 1);
+        }
+    }
+}

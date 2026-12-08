@@ -386,6 +386,10 @@ rdc_status_t RdcStandaloneHandler::rdc_device_get_attributes(uint32_t gpu_index,
 
   strncpy_with_null(p_rdc_attr->device_name, reply.attributes().device_name().c_str(),
                     RDC_MAX_STR_LENGTH);
+  // An rdcd from before these fields sends none, which read as 0.
+  p_rdc_attr->device_id = reply.attributes().device_id();
+  p_rdc_attr->num_of_compute_units = reply.attributes().num_of_compute_units();
+  p_rdc_attr->target_graphics_version = reply.attributes().target_graphics_version();
 
   return RDC_ST_OK;
 }
@@ -1335,7 +1339,10 @@ rdc_status_t RdcStandaloneHandler::rdc_health_check(rdc_gpu_group_t group_id,
   request.set_group_id(group_id);
   ::grpc::Status status = stub_->CheckHealth(&context, request, &reply);
   rdc_status_t err_status = error_handle(status, reply.status());
-  if (err_status != RDC_ST_OK) return err_status;
+  // A full response (RDC_ST_MAX_LIMIT) holds the incidents found until then.
+  if (err_status != RDC_ST_OK && (err_status != RDC_ST_MAX_LIMIT || !reply.has_response())) {
+    return err_status;
+  }
 
   auto res = reply.response();
   if (res.incidents_size() > HEALTH_MAX_ERROR_ITEMS) {
@@ -1358,7 +1365,7 @@ rdc_status_t RdcStandaloneHandler::rdc_health_check(rdc_gpu_group_t group_id,
     strncpy_with_null(to_result.error.msg, result.error().msg().c_str(), MAX_HEALTH_MSG_LENGTH);
   }
 
-  return RDC_ST_OK;
+  return err_status;
 }
 
 rdc_status_t RdcStandaloneHandler::rdc_health_clear(rdc_gpu_group_t group_id) {
