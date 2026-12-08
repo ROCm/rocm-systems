@@ -1,0 +1,19 @@
+# Sanitizer ignore list for HIPFILE_USE_SANITIZERS builds (see
+# HipFileSanitizers.cmake). Each section turns off the named checks for
+# the matching source files. The format is described in:
+#
+# https://clang.llvm.org/docs/SanitizerSpecialCaseList.html
+
+# The C++ standard library headers contain implicit integer conversions
+# that change the value on purpose. For example, libstdc++ 16 and later
+# decrement a shared_ptr's reference count by converting -1 to unsigned
+# and adding it, so that the arithmetic can't overflow. These
+# conversions are defined behavior, but -fsanitize=integer reports them.
+# A conversion in hipFile's own code is still reported, even when it
+# happens in a call to the standard library.
+#
+# Clang 17 and earlier read the patterns as regular expressions rather
+# than globs, and reject "c++" as a malformed regex. "c[+][+]" matches
+# the literal "c++" in both formats.
+[implicit-conversion]
+src:*/include/c[+][+]/*

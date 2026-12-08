@@ -268,7 +268,8 @@ typedef struct {
 	uint32_t alignment_order;
 
 	/* Whether to perform the SVM host unregister. Decided once, while the
-	 * apertures are initialised: hsaKmtGetXNACKModeCtx() first, then
+	 * apertures are initialised: hsaKmtGetXNACKModeCtx() and the GPU
+	 * versions first (off by default if any GPU is gfx12.0), then
 	 * HSA_SVM_HOST_UNREGISTER_DEBUG if the user set it. Forced off when the
 	 * kernel's KFD ioctl version is older than 1.24, the first ABI that
 	 * unmaps an SVM range on NO_ACCESS. When it is on, the NO_ACCESS revoke
@@ -2753,7 +2754,9 @@ void *hsakmt_fmm_allocate_device(HsaKFDContext *ctx,
 		ioc_flags |= KFD_IOC_ALLOC_MEM_FLAGS_CONTIGUOUS_BEST_EFFORT;
 
 	mem = NULL;
-	if (hsakmt_udmabuf_dev_fd > 0 && aperture == fmm_ctx->svm.dgpu_aperture
+	/* udmabuf mappings are always host RW; skip them when host access is denied */
+	if (hsakmt_udmabuf_dev_fd > 0 && mflags.ui32.HostAccess
+		 && aperture == fmm_ctx->svm.dgpu_aperture
 		 && hsakmt_device_is_apu_by_node_id(ctx, node_id)
 		 && aperture->ops == &mmap_aperture_ops) {
 
@@ -3877,6 +3880,7 @@ HSAKMT_STATUS hsakmt_fmm_init_process_apertures(HsaKFDContext *ctx,
 	uint64_t svm_base = 0, svm_limit = 0;
 	uint32_t svm_alignment = 0, mfma_high_precision_mode = 0;
 	HSAint32 xnack = 1;
+	bool has_gfx120x = false;
 	struct hsa_kfd_fmm_context *fmm_ctx = ctx->fmm_context;
 
 	/* If HSA_DISABLE_CACHE is set to a non-0 value, disable caching */
@@ -3922,10 +3926,27 @@ HSAKMT_STATUS hsakmt_fmm_init_process_apertures(HsaKFDContext *ctx,
 	 * after the query, overrides that. Kernels older than KFD ioctl 1.24
 	 * cannot unmap on NO_ACCESS, so the path stays off there; that is
 	 * silent unless the user set HSA_SVM_HOST_UNREGISTER_DEBUG.
+	 *
+	 * The path also defaults off when any GPU is gfx12.0 (gfx1200,
+	 * gfx1201). There, GPU writes to reused host memory are lost: after
+	 * the NO_ACCESS revoke the GPU still translates to DMA addresses the
+	 * IOMMU has unmapped (DMAR faults, no GPU VM fault), which breaks the
+	 * OpenCL CTS pipes test and many of the image tests. Keep it off there
+	 * until that is fixed in KFD.
 	 */
 	xnack = 1;
 	if (hsaKmtGetXNACKModeCtx(ctx, &xnack) != HSAKMT_STATUS_SUCCESS)
 		xnack = 1;
+
+	for (i = 0; i < NumNodes; i++) {
+		uint32_t gfxv = hsakmt_get_gfxv_by_node_id(ctx, i);
+
+		if (HSA_GET_GFX_VERSION_HEX_MAJOR(gfxv) == 12 &&
+		    HSA_GET_GFX_VERSION_HEX_MINOR(gfxv) == 0) {
+			has_gfx120x = true;
+			break;
+		}
+	}
 
 	svmHostUnregisterStr = getenv("HSA_SVM_HOST_UNREGISTER_DEBUG");
 	if (!kfd_supports_svm_no_access()) {
@@ -3939,11 +3960,11 @@ HSAKMT_STATUS hsakmt_fmm_init_process_apertures(HsaKFDContext *ctx,
 	} else if (svmHostUnregisterStr) {
 		fmm_ctx->svm.svm_host_unregister = !!strcmp(svmHostUnregisterStr, "0");
 	} else {
-		fmm_ctx->svm.svm_host_unregister = !xnack;
+		fmm_ctx->svm.svm_host_unregister = !xnack && !has_gfx120x;
 	}
-	pr_debug("SVM host unregister %s (XNACK %s)\n",
+	pr_debug("SVM host unregister %s (XNACK %s%s)\n",
 		 fmm_ctx->svm.svm_host_unregister ? "on" : "off",
-		 xnack ? "on" : "off");
+		 xnack ? "on" : "off", has_gfx120x ? ", gfx12.0 present" : "");
 
 	mfmaHighPrecisionModeStr = getenv("HSA_HIGH_PRECISION_MODE");
 	mfma_high_precision_mode = (mfmaHighPrecisionModeStr &&
@@ -5493,8 +5514,10 @@ HSAKMT_STATUS hsakmt_fmm_register_shared_memory(HsaKFDContext *ctx,
 	}
 
 	if (importArgs.mmap_offset) {
+		struct kfd_ioctl_export_dmabuf_args exportArgs = {0};
 		int32_t gpu_mem_id = gpu_mem_find_by_gpu_id(fmm_ctx, importArgs.gpu_id);
 		void *ret;
+		int dmabuf_fd;
 
 		if (gpu_mem_id < 0) {
 			vm_remove_object(aperture, obj);
@@ -5506,9 +5529,40 @@ HSAKMT_STATUS hsakmt_fmm_register_shared_memory(HsaKFDContext *ctx,
 		obj->node_id = fmm_ctx->gpu_mem[gpu_mem_id].node_id;
 		pthread_mutex_unlock(&aperture->fmm_mutex);
 
-		ret = fmm_map_to_cpu(reservedMem, (SizeInPages << PAGE_SHIFT),
-				true, fmm_ctx->gpu_mem[gpu_mem_id].drm_render_fd,
-				importArgs.mmap_offset);
+		if (hsakmt_kfd_version_info.KernelInterfaceMajorVersion > 1 ||
+		    (hsakmt_kfd_version_info.KernelInterfaceMajorVersion == 1 &&
+		     hsakmt_kfd_version_info.KernelInterfaceMinorVersion >= 12)) {
+			/*
+			 * Map through the dma-buf fd, not the render-node fake offset.
+			 * IPC import of a foreign dma-buf (memfd/udmabuf) creates an
+			 * EXTERNAL SG BO; CPU fault via the render node SIGBUSes.
+			 * EXPORT_DMABUF re-exports the original dma-buf (udmabuf or
+			 * amdgpu). mmap on that fd uses the exporter's vm_ops
+			 * (mmap_udmabuf / drm_gem_dmabuf_mmap).
+			 */
+			exportArgs.handle = importArgs.handle;
+			exportArgs.flags = O_CLOEXEC;
+			r = hsakmt_ioctl(ctx->fd, AMDKFD_IOC_EXPORT_DMABUF,
+					 (void *)&exportArgs);
+			if (r) {
+				pthread_mutex_lock(&aperture->fmm_mutex);
+				vm_remove_object(aperture, obj);
+				aperture_release_area(aperture, reservedMem,
+						(SizeInPages << PAGE_SHIFT));
+				err = HSAKMT_STATUS_ERROR;
+				goto err_free_mem_handle;
+			}
+			dmabuf_fd = exportArgs.dmabuf_fd;
+
+			ret = fmm_map_to_cpu(reservedMem, (SizeInPages << PAGE_SHIFT),
+					    true, dmabuf_fd, 0);
+			close(dmabuf_fd);
+		} else {
+			ret = fmm_map_to_cpu(reservedMem, (SizeInPages << PAGE_SHIFT),
+					    true,
+					    fmm_ctx->gpu_mem[gpu_mem_id].drm_render_fd,
+					    importArgs.mmap_offset);
+		}
 
 		if (ret == MAP_FAILED) {
 			pthread_mutex_lock(&aperture->fmm_mutex);
