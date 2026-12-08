@@ -193,7 +193,8 @@ typedef enum hipFileOpError {
  *
  * @param [in] status Return code provided by hipFile
  *
- * @return Description of the error encountered
+ * @return Description of the error encountered, or "Unknown hipFile error"
+ *         if @p status isn't one of the hipFileOpError_t values
  */
 HIPFILE_API
 const char *hipFileGetOpErrorString(hipFileOpError_t status);
