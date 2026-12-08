@@ -2828,7 +2828,7 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
     // release_wf() when the waves halt. Committing them first and then failing
     // mid-workgroup would orphan the refcount and pin, permanently blocking
     // maybe_reset_lds_alloc() on this CU. Two failure modes are covered by doing all
-    // fallible work up front: a dispatch_wf() null (placement gating makes this
+    // fallible work up front: a short reservation (placement gating makes this
     // unreachable, but the assert is compiled out in release), and a terminal
     // register-initialization result (for example malformed launch metadata).
     // On either, release the reserved-but-uncommitted waves. Use
@@ -2859,7 +2859,9 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
       large_wavefronts.resize(entry.wfs_per_workgroup);
       wg_wavefronts = large_wavefronts;
     }
-    uint32_t reserved_wavefronts = 0;
+    const size_t reserved_wavefronts = cu->dispatch_wfs(
+        wg_wavefronts, global_wg_id, entry.kernel_entry_pc, entry.sgprs_per_wf, entry.vgprs_per_wf,
+        entry.kernel_wave_size, entry.scratch_wave_limit_per_se);
     const auto free_reserved = [&]() {
       for (auto *claimed : wg_wavefronts.first(reserved_wavefronts)) {
         cu->free_wavefront_resources(*claimed);
@@ -2873,16 +2875,10 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
       }
       cu->maybe_reset_lds_alloc();
     };
-    for (uint32_t w = 0; w < entry.wfs_per_workgroup; ++w) {
-      Wavefront *wf = cu->dispatch_wf(global_wg_id, entry.kernel_entry_pc, entry.sgprs_per_wf,
-                                      entry.vgprs_per_wf, entry.kernel_wave_size,
-                                      entry.scratch_wave_limit_per_se);
-      if (!wf) {
-        assert(false && "dispatch_wf failed after placement was reserved");
-        free_reserved();
-        return VmAccessOutcome::Malformed;
-      }
-      wg_wavefronts[reserved_wavefronts++] = wf;
+    if (reserved_wavefronts != wg_wavefronts.size()) {
+      assert(false && "wave reservation failed after placement was reserved");
+      free_reserved();
+      return VmAccessOutcome::Malformed;
     }
     for (uint32_t w = 0; w < entry.wfs_per_workgroup; ++w) {
       Wavefront *wf = wg_wavefronts[w];

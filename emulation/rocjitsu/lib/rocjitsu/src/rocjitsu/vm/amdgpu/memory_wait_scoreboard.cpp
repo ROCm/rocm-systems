@@ -560,8 +560,9 @@ void MemoryWaitScoreboard::check_instruction(const Instruction &inst, Wavefront 
     };
     bool hit = false;
     for (int i = 0; i < inst.num_src_operands(); ++i) {
-      // An implicit use replacing a decoded source also requires the detailed check.
-      if (!inst.tracks_explicit_source(i) || pending(*inst.src_operand(i))) {
+      // DIRECT_REGISTER_ACCESSES lists every possible VGPR. Checking even
+      // unused sources is conservative. Only the detailed check reports hazards.
+      if (pending(*inst.src_operand(i))) {
         hit = true;
         break;
       }
@@ -1907,6 +1908,7 @@ void MemoryWaitScoreboard::clear() {
   unordered_.fill(false);
   ordering_kinds_.fill(0);
   orders_.clear();
+  may_need_backpressure_ = false;
   last_order_.fill(kUnordered);
   xcnt_scalar_ = false;
   translations_.clear();
@@ -1980,6 +1982,8 @@ bool MemoryWaitScoreboard::cancel_issue_units(uint64_t pc,
     }
     return true;
   });
+  // Rewound sequences resume with the exact capacity scan.
+  may_need_backpressure_ = true;
   // Rebuild all shadow bytes so overlapping, unrelated producers survive.
   pending_.reset();
   pending_scalar_ = false;
@@ -2000,18 +2004,42 @@ uint64_t MemoryWaitScoreboard::issue(WaitCounterKind counter, bool unordered,
   ordering_kinds_[i] |= ordering_kind;
   unordered_[i] |= unordered || std::popcount(ordering_kinds_[i]) > 1;
   issued_[i] += units;
-  last_order_[i] = kUnordered;
-  if (!unordered && backpressure_ordered) {
+  if (unordered || !backpressure_ordered) {
+    last_order_[i] = kUnordered;
+    return issued_[i];
+  }
+  auto slot = last_order_[i];
+  if (slot == kUnordered || orders_[slot].kind != ordering_kind) {
     const auto it = std::ranges::find_if(orders_, [&](const Order &order) {
       return order.counter == counter && order.kind == ordering_kind;
     });
-    const auto slot = static_cast<uint16_t>(it - orders_.begin());
+    slot = static_cast<uint16_t>(it - orders_.begin());
     if (it == orders_.end()) {
       orders_.push_back({counter, VmemWriteback::Ordinary, ordering_kind});
     }
-    orders_[slot].last_writeback = VmemWriteback::Ordinary;
-    orders_[slot].issued += units;
     last_order_[i] = slot;
+  }
+  auto &order = orders_[slot];
+  order.last_writeback = VmemWriteback::Ordinary;
+  order.issued += units;
+  // Only issue grows a FIFO. Use the smallest capacity across wait models
+  // since the model is supplied separately at admission.
+  static constexpr auto minimum_capacity = [] {
+    std::array<uint32_t, kCounters> capacities;
+    for (size_t n = 0; n < kCounters; ++n) {
+      const auto capacity = [n](WaitcntModel model) {
+        return WaitCounterPolicy::maximum_dependency_wait(model, static_cast<WaitCounterKind>(n)) +
+               1;
+      };
+      capacities[n] =
+          std::min({capacity(WaitcntModel::LegacyNoVscnt), capacity(WaitcntModel::LegacyVscnt),
+                    capacity(WaitcntModel::SplitGfx12)});
+    }
+    return capacities;
+  }();
+  if (order.issued - order.retired + MemoryCounterObligation::MAX_COUNTER_INCREMENT >
+      minimum_capacity[i]) [[unlikely]] {
+    may_need_backpressure_ = true;
   }
   return issued_[i];
 }
@@ -2451,7 +2479,7 @@ void MemoryWaitScoreboard::before(const Instruction &inst, rocjitsu::IsaFamily a
   // incoming instruction twice unless some ordered class can force progress.
   const auto model = waitcnt_model(arch);
   const bool full =
-      inst.is_memory_wait_producer() && model.succeeded() &&
+      may_need_backpressure_ && inst.is_memory_wait_producer() && model.succeeded() &&
       std::ranges::any_of(orders_, [&](const Order &order) {
         const auto maximum =
             WaitCounterPolicy::maximum_dependency_wait(model.value(), order.counter);
