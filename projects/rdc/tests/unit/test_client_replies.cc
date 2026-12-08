@@ -250,10 +250,19 @@ TEST_F(RdcClientRepliesTest, DiagnosticProgressGoesToTheCallbackNotToStdout) {
   EXPECT_EXIT(check_diagnostic_progress(), ::testing::ExitedWithCode(0), "");
 }
 
+TEST_F(RdcClientRepliesTest, InvalidDiagnosticLevelIsNotSent) {
+  Session session;
+  ASSERT_NE(session.handle(), nullptr);
+  auto response = std::make_unique<rdc_diag_response_t>();
+  EXPECT_EQ(rdc_diagnostic_run(session.handle(), 1, RDC_DIAG_LVL_INVALID, nullptr, 0,
+                               response.get(), nullptr),
+            RDC_ST_BAD_PARAMETER);
+  EXPECT_TRUE(session.configs().empty());
+}
+
 // The client sent the configuration up to its first NUL byte, whatever config_size said: it
 // read past a configuration without one, and sent one with a size of 0, which embedded RDC
-// takes as no configuration. It now sends config_size bytes. Runs in the child process of
-// the test below.
+// takes as no configuration. Only single tests accept nonempty configurations.
 void check_config_size() {
   bool ok = false;
   {
@@ -276,9 +285,9 @@ void check_config_size() {
                                                16, result.get(), nullptr);
     const rdc_status_t empty = rdc_diagnostic_run(session.handle(), 1, RDC_DIAG_LVL_SHORT, "abc", 0,
                                                   response.get(), nullptr);
-    const std::vector<std::string> want = {std::string(16, 'x'), std::string(16, 'x'), ""};
+    const std::vector<std::string> want = {std::string(16, 'x'), ""};
     const std::vector<std::string> sent = session.configs();
-    ok = run == RDC_ST_OK && one == RDC_ST_OK && empty == RDC_ST_OK && sent == want;
+    ok = run == RDC_ST_NOT_SUPPORTED && one == RDC_ST_OK && empty == RDC_ST_OK && sent == want;
     if (!ok) {
       fprintf(stderr, "status %d, %d and %d; %zu configurations sent\n", run, one, empty,
               sent.size());
@@ -289,6 +298,21 @@ void check_config_size() {
 
 TEST_F(RdcClientRepliesTest, DiagnosticsSendConfigSizeBytesOfTheConfiguration) {
   EXPECT_EXIT(check_config_size(), ::testing::ExitedWithCode(0), "");
+}
+
+TEST_F(RdcClientRepliesTest, ConfigEndingInsideAUtf8Character) {
+  Session session;
+  ASSERT_NE(session.handle(), nullptr);
+  auto response = std::make_unique<rdc_diag_response_t>();
+  auto result = std::make_unique<rdc_diag_test_result_t>();
+  const char config[] = "\xc3\xa9";
+  EXPECT_EQ(rdc_diagnostic_run(session.handle(), 1, RDC_DIAG_LVL_SHORT, config, 1, response.get(),
+                               nullptr),
+            RDC_ST_NOT_SUPPORTED);
+  EXPECT_EQ(rdc_test_case_run(session.handle(), 1, RDC_DIAG_NODE_TOPOLOGY, config, 1, result.get(),
+                              nullptr),
+            RDC_ST_CLIENT_ERROR);
+  EXPECT_TRUE(session.configs().empty());
 }
 
 TEST_F(RdcClientRepliesTest, JobStatsCountWhatTheReplyCarries) {

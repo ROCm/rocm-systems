@@ -735,17 +735,15 @@ rdc_status_t RdcStandaloneHandler::rdc_diagnostic_run(rdc_gpu_group_t group_id,
   if (!response) {
     return RDC_ST_BAD_PARAMETER;
   }
+  if (config != nullptr && config_size != 0) {
+    return RDC_ST_NOT_SUPPORTED;
+  }
   ::rdc::DiagnosticRunRequest request;
   ::rdc::DiagnosticRunResponse reply;
   ::grpc::ClientContext context;
 
   request.set_group_id(group_id);
   request.set_level(level);
-  if (config != nullptr) {
-    // config_size bytes, as in embedded mode: the configuration needs no terminating NUL.
-    request.set_config(config, config_size);
-  }
-  request.set_config_size(config_size);
 
   auto reader = stub_->DiagnosticRun(&context, request);
   // for the duration of the DiagnosticRun (multiple tests) - we're stuck in this loop

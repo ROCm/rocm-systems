@@ -1647,7 +1647,8 @@ rdc_status_t rdc_field_unwatch(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
  *  @retval ::RDC_ST_GROUP_NOT_FOUND The GPU group does not exist.
- *  @retval ::RDC_ST_NOT_SUPPORTED config is a custom configuration.
+ *  @retval ::RDC_ST_NOT_SUPPORTED config is a custom configuration, regardless
+ *  of its contents. On a handle from rdc_connect(), RDC does not send it to rdcd.
  *  @retval ::RDC_ST_MAX_LIMIT On a handle from rdc_connect(): rdcd already
  *  runs two diagnostics.
  *  @retval ::RDC_ST_CLIENT_ERROR On a handle from rdc_connect(): rdcd cannot
@@ -1675,7 +1676,8 @@ rdc_status_t rdc_diagnostic_run(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group
  *
  *  @param[in] config  Implementation specific configuration, which needs no
  *  terminating NUL. On a handle from rdc_connect(), NULL is the same as an
- *  empty configuration.
+ *  empty configuration, and the config_size bytes sent to rdcd must be valid
+ *  UTF-8.
  *
  *  @param[in] config_size  Length of the configuration: RDC reads at most
  *  config_size bytes of config.
@@ -1690,7 +1692,8 @@ rdc_status_t rdc_diagnostic_run(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group
  *  @retval ::RDC_ST_MAX_LIMIT On a handle from rdc_connect(): rdcd already
  *  runs two diagnostics.
  *  @retval ::RDC_ST_CLIENT_ERROR On a handle from rdc_connect(): rdcd cannot
- *  be reached, or the connection failed during the run.
+ *  be reached, the connection failed during the run, or the configuration is
+ *  not valid UTF-8.
  *  @retval ::RDC_ST_BAD_PARAMETER result is NULL, or, on a handle from
  *  rdc_connect(), the run reported more GPU results than rdc_diag_test_result_t
  *  holds.
