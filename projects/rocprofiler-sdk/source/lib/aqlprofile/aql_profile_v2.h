@@ -722,7 +722,6 @@ typedef enum
                                                     ///< dependent.
     AQLPROFILE_SPM_PARAMETER_TYPE_TIMEOUT,
     AQLPROFILE_SPM_PARAMETER_TYPE_SAMPLE_MODE,
-    AQLPROFILE_SPM_PARAMETER_TYPE_EMIT_WAIT_BEFORE_STOP,
     AQLPROFILE_SPM_PARAMETER_TYPE_LAST,
 } aqlprofile_spm_parameter_type_t;
 

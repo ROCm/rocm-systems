@@ -168,14 +168,10 @@ get_spm_packet(std::unique_ptr<rocprofiler::hsa::AQLPacket>& ret_pkt,
     if(!ret_pkt)
     {
         // If we do not have a packet in the cache, create one.
-        auto spm_parameters = profile->spm_parameters;
-        spm_parameters.push_back({.size  = sizeof(rocprofiler_spm_parameters_t),
-                                  .type  = ROCPROFILER_SPM_PARAMETER_TYPE_EMIT_WAIT_BEFORE_STOP,
-                                  .value = 1});
         ret_pkt = rocprofiler::aql::spm_construct_packet(
             CHECK_NOTNULL(profile->agent)->id,
             std::vector<counters::Metric>{profile->metrics.begin(), profile->metrics.end()},
-            spm_parameters);
+            profile->spm_parameters);
         if(!ret_pkt)
         {
             ROCP_ERROR << "SPM packet construction failed";
