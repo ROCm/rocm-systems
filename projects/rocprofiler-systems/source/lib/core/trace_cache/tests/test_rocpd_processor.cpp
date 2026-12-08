@@ -17,7 +17,6 @@
 #include "library/pmc/collectors/gpu_perf_counter/sample.hpp"
 #include "library/pmc/collectors/gpu_perf_counter/types.hpp"
 #include "library/pmc/collectors/nic/sample.hpp"
-#include "library/pmc/collectors/nic/types.hpp"
 #include "library/thread_info.hpp"
 
 #include <nlohmann/json_fwd.hpp>
@@ -33,7 +32,6 @@
 #include <timemory/settings/settings.hpp>
 
 #include <algorithm>
-#include <array>
 #include <cctype>
 #include <cstddef>
 #include <cstdint>
@@ -178,88 +176,16 @@ make_nic_metadata_pmc(const nic_pmc_spec& spec)
     return row;
 }
 
-constexpr size_t k_nic_pmc_rx_ucast_bytes_idx = 4;
-constexpr size_t k_nic_pmc_tx_ucast_bytes_idx = 5;
-
-constexpr std::array k_nic_pmcs{
-    nic_pmc_spec{ .name = "nic_rx_ucast_pkts", .units = "packets" },
-    nic_pmc_spec{ .name = "nic_tx_ucast_pkts", .units = "packets" },
-    nic_pmc_spec{ .name = "nic_rx_cnp_pkts", .units = "packets" },
-    nic_pmc_spec{ .name = "nic_tx_cnp_pkts", .units = "packets" },
-    nic_pmc_spec{ .name = "nic_rx_ucast_bytes", .units = "bytes" },
-    nic_pmc_spec{ .name = "nic_tx_ucast_bytes", .units = "bytes" },
-    nic_pmc_spec{ .name = "nic_tx_rdma_ack_timeout", .units = "timeouts" },
-    nic_pmc_spec{ .name = "nic_resp_tx_pkt_seq_err", .units = "errors" },
-    nic_pmc_spec{ .name = "nic_req_rx_pkt_seq_err", .units = "errors" },
-    nic_pmc_spec{ .name = "nic_req_rx_impl_nak_seq_err", .units = "errors" },
+struct nic_counter_spec
+{
+    std::size_t   agent_type_index = 0;
+    std::uint64_t counter_id       = 0;
+    const char*   name             = nullptr;  ///< "<counter>[port=<k>]"
+    const char*   symbol           = nullptr;  ///< "<netdev> <counter>"
 };
 
-template <typename PmcRow>
-void
-expect_nic_pmc_row(const PmcRow& pmc_row)
-{
-    EXPECT_EQ(pmc_row->target_arch, "NIC") << pmc_row->name;
-    ASSERT_NE(pmc_row->agent_info, nullptr) << pmc_row->name;
-    EXPECT_EQ(pmc_row->agent_info->agent_type, "NIC") << pmc_row->name;
-}
-
-template <typename PmcList>
-void
-expect_nic_pmc_rows(const PmcList& pmc_infos)
-{
-    for(const auto& pmc_row : pmc_infos)
-    {
-        expect_nic_pmc_row(pmc_row);
-    }
-}
-
-[[nodiscard]] const nic_pmc_spec*
-find_nic_pmc_spec(std::string_view name)
-{
-    for(const auto& entry : k_nic_pmcs)
-    {
-        if(entry.name == name)
-        {
-            return &entry;
-        }
-    }
-    return nullptr;
-}
-
-template <typename PmcRow>
-void
-expect_nic_pmc_matches_catalog_entry(const PmcRow& pmc_row)
-{
-    expect_nic_pmc_row(pmc_row);
-    const nic_pmc_spec* spec = find_nic_pmc_spec(pmc_row->name);
-    ASSERT_NE(spec, nullptr) << pmc_row->name;
-    EXPECT_EQ(pmc_row->symbol, spec->name);
-    EXPECT_EQ(pmc_row->units, spec->units);
-}
-
-void
-expect_all_nic_pmc_names_present(const std::unordered_set<std::string>& seen)
-{
-    for(const auto& spec : k_nic_pmcs)
-    {
-        EXPECT_TRUE(seen.count(spec.name)) << "missing PMC " << spec.name;
-    }
-}
-
-template <typename PmcList>
-void
-expect_nic_pmc_catalog(const PmcList& pmc_infos)
-{
-    ASSERT_EQ(pmc_infos.size(), k_nic_pmcs.size());
-
-    std::unordered_set<std::string> seen;
-    for(const auto& pmc_row : pmc_infos)
-    {
-        expect_nic_pmc_matches_catalog_entry(pmc_row);
-        seen.insert(pmc_row->name);
-    }
-    expect_all_nic_pmc_names_present(seen);
-}
+// One counter row as the NIC cache policy names it.
+constexpr nic_pmc_spec k_nic_tx_bytes{ .name = "tx_bytes[port=0]", .units = "bytes" };
 
 struct named_pmc_expect
 {
@@ -417,6 +343,18 @@ protected:
         add_process_scoped_track(metadata, pmc_name);
     }
 
+    static void seed_nic_counter(const std::shared_ptr<metadata_registry>& metadata,
+                                 const nic_counter_spec&                   spec)
+    {
+        auto row = make_nic_metadata_pmc({ .name = spec.name, .units = "count" });
+        row.agent_type_index = spec.agent_type_index;
+        row.event_code       = spec.counter_id;
+        row.symbol           = spec.symbol;
+        metadata->add_pmc_info(row);
+        add_process_scoped_track(metadata, rocprofsys::pmc::collectors::nic::track_name(
+                                               spec.agent_type_index, spec.symbol));
+    }
+
     [[nodiscard]] size_t count_timeline_events(
         profiler_hub::reader_types::event_type_t type) const
     {
@@ -446,6 +384,55 @@ protected:
             EXPECT_TRUE(names.count(expected))
                 << "track not found in reader: " << expected;
         }
+    }
+
+    // The reader derives one pmc_agent track, named after the PMC, per (agent, PMC) that
+    // received events, so its count and value range show what reached that PMC.
+    [[nodiscard]] profiler_hub::reader_types::track_info_list_t pmc_tracks() const
+    {
+        const auto                                    tracks = m_reader->get_all_tracks();
+        profiler_hub::reader_types::track_info_list_t result;
+        std::ranges::copy_if(tracks, std::back_inserter(result), [](const auto& track) {
+            return track->category == profiler_hub::reader_types::track_kind_t::pmc_agent;
+        });
+        return result;
+    }
+
+    [[nodiscard]] profiler_hub::reader_types::track_info_list_t pmc_tracks_named(
+        std::string_view pmc_name) const
+    {
+        const auto                                    tracks = pmc_tracks();
+        profiler_hub::reader_types::track_info_list_t result;
+        std::ranges::copy_if(tracks, std::back_inserter(result),
+                             [&](const auto& track) { return track->name == pmc_name; });
+        return result;
+    }
+
+    void expect_one_pmc_value(std::string_view pmc_name, std::uint64_t timestamp,
+                              double value) const
+    {
+        const auto tracks = pmc_tracks_named(pmc_name);
+        ASSERT_EQ(tracks.size(), 1U) << pmc_name;
+        const auto& track = *tracks.front();
+        EXPECT_EQ(track.event_count, 1U) << pmc_name;
+        EXPECT_EQ(track.start_ts, timestamp) << pmc_name;
+        const auto range = require_optional(track.value_range, "PMC track has no values");
+        EXPECT_DOUBLE_EQ(range.min, value) << pmc_name;
+        EXPECT_DOUBLE_EQ(range.max, value) << pmc_name;
+    }
+
+    /// rocpd_info_agent.id of a NIC, which is what a PMC track's agent_id holds.
+    [[nodiscard]] std::size_t nic_agent_row_id(std::size_t type_index) const
+    {
+        const auto agents   = m_reader->get_all_agents();
+        const auto agent_it = std::ranges::find_if(agents, [&](const auto& agent_ptr) {
+            return agent_ptr->agent_type == "NIC" && agent_ptr->type_index == type_index;
+        });
+        if(agent_it == agents.end())
+        {
+            throw std::runtime_error("NIC agent not in read-back");
+        }
+        return (*agent_it)->id;
     }
 
     // reader_t queue_id/stream_id are SQLite row ids, not ROCm queue/stream handles.
@@ -1069,14 +1056,6 @@ protected:
         metadata->ensure_thread(thread_info.thread_id, [&] { return thread_info; });
     }
 
-    static void seed_nic_pmc_catalog(const std::shared_ptr<metadata_registry>& metadata)
-    {
-        for(const auto& spec : k_nic_pmcs)
-        {
-            metadata->add_pmc_info(make_nic_metadata_pmc(spec));
-        }
-    }
-
     static constexpr std::uint64_t k_managed_gpu_handle = 1;
     static constexpr std::uint64_t k_managed_cpu_handle = 2;
 
@@ -1215,75 +1194,6 @@ TEST_F(rocpd_write_read_test_interface, agents_round_trip_all_types)
                                    .product_name = "AI NIC" });
 }
 
-TEST_F(rocpd_write_read_test_interface, DISABLED_handle_ainic_pmc_sample_pathway)
-{
-    // Prepare: seed metadata/agents/samples and run rocpd_processor_t (opens reader).
-    static constexpr double k_rx_ucast_bytes   = 1048576.0;
-    static constexpr double k_tx_ucast_bytes   = 524288.0;
-    static constexpr size_t k_sample_timestamp = 12000;
-
-    run_processor_and_open_reader(
-        { nic_agent() },
-        [](const std::shared_ptr<metadata_registry>& metadata) {
-            metadata->add_pmc_info(
-                make_nic_metadata_pmc(k_nic_pmcs[k_nic_pmc_rx_ucast_bytes_idx]));
-            metadata->add_pmc_info(
-                make_nic_metadata_pmc(k_nic_pmcs[k_nic_pmc_tx_ucast_bytes_idx]));
-            add_process_scoped_track(metadata, "ainic_rx_rdma_ucast_bytes");
-            add_process_scoped_track(metadata, "ainic_tx_rdma_ucast_bytes");
-        },
-        [](rocpd_processor_t& processor) {
-            rocprofsys::pmc::collectors::nic::enabled_metrics enabled{};
-            enabled.bits.rx_rdma_ucast_bytes = 1;
-            enabled.bits.tx_rdma_ucast_bytes = 1;
-            rocprofsys::pmc::collectors::nic::metrics metrics{};
-            metrics.rx_rdma_ucast_bytes = static_cast<std::uint64_t>(k_rx_ucast_bytes);
-            metrics.tx_rdma_ucast_bytes = static_cast<std::uint64_t>(k_tx_ucast_bytes);
-            const ainic_pmc_sample sample{ enabled, 0, "NIC0", k_sample_timestamp,
-                                           metrics };
-            processor.handle(sample);
-        });
-
-    // Validate: profiler_hub::reader_t read-back matches inserted values.
-    ASSERT_EQ(m_reader->get_all_agents().size(), 1U);
-    expect_readback_agent_fields({ .agent_type   = "NIC",
-                                   .name         = "NIC0",
-                                   .model_name   = "CX7",
-                                   .vendor_name  = "AI NIC",
-                                   .product_name = "AI NIC" });
-
-    const auto pmc_infos = m_reader->get_all_pmc_info();
-    ASSERT_EQ(pmc_infos.size(), 2U);
-    expect_named_pmc_arch(
-        pmc_infos, { .name                = "nic_rx_ucast_bytes",
-                     .expected_arch       = "NIC",
-                     .expected_agent_type = "NIC",
-                     .expected_symbol     = "nic_rx_ucast_bytes",
-                     .expected_units = k_nic_pmcs[k_nic_pmc_rx_ucast_bytes_idx].units });
-    expect_named_pmc_arch(
-        pmc_infos, { .name                = "nic_tx_ucast_bytes",
-                     .expected_arch       = "NIC",
-                     .expected_agent_type = "NIC",
-                     .expected_symbol     = "nic_tx_ucast_bytes",
-                     .expected_units = k_nic_pmcs[k_nic_pmc_tx_ucast_bytes_idx].units });
-
-    expect_reader_has_tracks(
-        { "ainic_rx_rdma_ucast_bytes", "ainic_tx_rdma_ucast_bytes" });
-}
-
-// Mirrors tests/rocpd-validation-rules/ainic/ainic-rdma-rules.json: every
-// cache_policy.hpp NIC PMC name is registered with target_arch NIC.
-TEST_F(rocpd_write_read_test_interface, nic_rdma_pmc_catalog_target_arch)
-{
-    // Prepare: seed metadata/agents/samples and run rocpd_processor_t (opens reader).
-    run_processor_and_open_reader({ nic_agent() },
-                                  [](const std::shared_ptr<metadata_registry>& metadata) {
-                                      seed_nic_pmc_catalog(metadata);
-                                  });
-    // Validate: profiler_hub::reader_t read-back matches inserted values.
-    expect_nic_pmc_catalog(m_reader->get_all_pmc_info());
-}
-
 TEST_F(rocpd_write_read_test_interface, nic_pmc_info_invalid_target_arch_rejected)
 {
     const scoped_force_rocpd_metadata_registration force_rocpd;
@@ -1296,7 +1206,7 @@ TEST_F(rocpd_write_read_test_interface, nic_pmc_info_invalid_target_arch_rejecte
     const scoped_restore_output_path restore_out{ prev_out };
 
     auto metadata       = make_seeded_metadata({});
-    auto bad_pmc        = make_nic_metadata_pmc(k_nic_pmcs[0]);
+    auto bad_pmc        = make_nic_metadata_pmc(k_nic_tx_bytes);
     bad_pmc.target_arch = "AINIC";
     metadata->add_pmc_info(bad_pmc);
 
@@ -1320,8 +1230,7 @@ TEST_F(rocpd_write_read_test_interface, gpu_and_nic_pmc_keep_distinct_target_arc
         [](const std::shared_ptr<metadata_registry>& metadata) {
             metadata->add_pmc_info(make_agent_pmc_row(
                 { .type = agent_type::gpu, .name = "gfx_busy", .target_arch = "GPU" }));
-            metadata->add_pmc_info(
-                make_nic_metadata_pmc(k_nic_pmcs[k_nic_pmc_rx_ucast_bytes_idx]));
+            metadata->add_pmc_info(make_nic_metadata_pmc(k_nic_tx_bytes));
         });
 
     // Validate: profiler_hub::reader_t read-back matches inserted values.
@@ -1331,12 +1240,11 @@ TEST_F(rocpd_write_read_test_interface, gpu_and_nic_pmc_keep_distinct_target_arc
                                        .expected_arch       = "GPU",
                                        .expected_agent_type = "GPU",
                                        .expected_symbol     = "gfx_busy" });
-    expect_named_pmc_arch(
-        pmc_infos, { .name                = "nic_rx_ucast_bytes",
-                     .expected_arch       = "NIC",
-                     .expected_agent_type = "NIC",
-                     .expected_symbol     = "nic_rx_ucast_bytes",
-                     .expected_units = k_nic_pmcs[k_nic_pmc_rx_ucast_bytes_idx].units });
+    expect_named_pmc_arch(pmc_infos, { .name                = k_nic_tx_bytes.name,
+                                       .expected_arch       = "NIC",
+                                       .expected_agent_type = "NIC",
+                                       .expected_symbol     = k_nic_tx_bytes.name,
+                                       .expected_units      = k_nic_tx_bytes.units });
 }
 
 // ---------------------------------------------------------------------------
@@ -1767,12 +1675,15 @@ TEST_F(rocpd_write_read_test_interface, flush_creates_nonempty_file)
 //  gpu_pmc_sample           → handle_gpu_pmc_sample_pathway
 //  gpu_perf_counter_sample  → handle_gpu_perf_counter_sample_pathway,
 //                             handle_gpu_perf_counter_sample_empty_entries_noop
-//  ainic_pmc_sample         → handle_ainic_pmc_sample_pathway
+//  ainic_pmc_sample           → handle_ainic_pmc_sample_pathway,
+//                             handle_ainic_pmc_sample_binds_entries_to_its_nic,
+//                             handle_ainic_pmc_sample_drops_entries_without_pmc_info,
+//                             handle_ainic_pmc_sample_skips_an_unknown_nic
 //  cpu_pmc_sample           → handle_cpu_pmc_sample_pathway
 //  kfd_sample               → handle_kfd_sample_pathway
 //
 //  multiple_event_types_in_single_db — several handle() paths in one DB flush.
-//  agents_round_trip / metadata_round_trip / nic_rdma_pmc_catalog — metadata-only
+//  agents_round_trip / metadata_round_trip — metadata-only
 //  finalize (no handle) still writes a rocpd database.
 // ═══════════════════════════════════════════════════════════════════════════
 
@@ -2105,6 +2016,151 @@ TEST_F(rocpd_write_read_test_interface, handle_gpu_perf_counter_sample_empty_ent
     // Validate: profiler_hub::reader_t read-back matches inserted values.
     auto pmc_infos = m_reader->get_all_pmc_info();
     EXPECT_TRUE(pmc_infos.empty());
+}
+
+// ---------------------------------------------------------------------------
+// handle(ainic_pmc_sample): one PMC event per entry, on the NIC the sample names
+// ---------------------------------------------------------------------------
+
+TEST_F(rocpd_write_read_test_interface, handle_ainic_pmc_sample_pathway)
+{
+    // Prepare: seed metadata/agents/samples and run rocpd_processor_t (opens reader).
+    static constexpr std::uint64_t k_timestamp = 14000;
+    static constexpr std::uint64_t k_tx_bytes  = 1048576;
+    static constexpr std::uint64_t k_rx_pkts   = 42;
+    // A sample names its NIC by type index, which is not the AMD SMI index.
+    static constexpr std::uint64_t k_amd_smi_index = 5;
+
+    auto nic      = nic_agent();
+    nic.device_id = k_amd_smi_index;
+    std::string handle_output;
+    run_processor_and_open_reader(
+        { nic },
+        [](const std::shared_ptr<metadata_registry>& metadata) {
+            seed_nic_counter(metadata, { .counter_id = 0,
+                                         .name       = "tx_bytes[port=0]",
+                                         .symbol     = "eth0 tx_bytes" });
+            seed_nic_counter(
+                metadata,
+                { .counter_id = 1, .name = "rx_pkts[port=0]", .symbol = "eth0 rx_pkts" });
+        },
+        [&](rocpd_processor_t& processor) {
+            const ainic_pmc_sample sample{
+                .device_id = 0,
+                .timestamp = k_timestamp,
+                .entries   = { { .counter_id = 0, .value = k_tx_bytes },
+                               { .counter_id = 1, .value = k_rx_pkts } }
+            };
+            ::testing::internal::CaptureStdout();
+            processor.handle(sample);
+            handle_output = ::testing::internal::GetCapturedStdout();
+        });
+
+    // Validate: profiler_hub::reader_t read-back matches inserted values.
+    EXPECT_EQ(handle_output.find("skipped"), std::string::npos) << handle_output;
+    expect_one_pmc_value("tx_bytes[port=0]", k_timestamp,
+                         static_cast<double>(k_tx_bytes));
+    expect_one_pmc_value("rx_pkts[port=0]", k_timestamp, static_cast<double>(k_rx_pkts));
+}
+
+TEST_F(rocpd_write_read_test_interface, handle_ainic_pmc_sample_binds_entries_to_its_nic)
+{
+    // Prepare: seed metadata/agents/samples and run rocpd_processor_t (opens reader).
+    static constexpr std::uint64_t k_timestamp = 14100;
+    static constexpr std::uint64_t k_value     = 7;
+
+    // The device ids cross the type indexes, so a lookup by device id finds the other
+    // NIC.
+    auto first_nic       = nic_agent();
+    first_nic.device_id  = 1;
+    auto second_nic      = nic_agent();
+    second_nic.name      = "NIC1";
+    second_nic.device_id = 0;
+    run_processor_and_open_reader(
+        { first_nic, second_nic },
+        [](const std::shared_ptr<metadata_registry>& metadata) {
+            seed_nic_counter(metadata, { .agent_type_index = 0,
+                                         .name             = "tx_bytes[port=0]",
+                                         .symbol           = "eth0 tx_bytes" });
+            seed_nic_counter(metadata, { .agent_type_index = 1,
+                                         .name             = "tx_bytes[port=0]",
+                                         .symbol           = "eth1 tx_bytes" });
+        },
+        [](rocpd_processor_t& processor) {
+            processor.handle(
+                ainic_pmc_sample{ .device_id = 1,
+                                  .timestamp = k_timestamp,
+                                  .entries = { { .counter_id = 0, .value = k_value } } });
+        });
+
+    // Validate: profiler_hub::reader_t read-back matches inserted values.
+    const auto tracks = pmc_tracks_named("tx_bytes[port=0]");
+    ASSERT_EQ(tracks.size(), 1U);
+    EXPECT_EQ(tracks.front()->agent_id, nic_agent_row_id(1));
+}
+
+TEST_F(rocpd_write_read_test_interface,
+       handle_ainic_pmc_sample_drops_entries_without_pmc_info)
+{
+    // Prepare: seed metadata/agents/samples and run rocpd_processor_t (opens reader).
+    static constexpr std::uint64_t k_timestamp       = 14200;
+    static constexpr std::uint64_t k_value           = 9;
+    static constexpr std::uint64_t k_unknown_counter = 5;
+
+    std::string handle_output;
+    run_processor_and_open_reader(
+        { nic_agent() },
+        [](const std::shared_ptr<metadata_registry>& metadata) {
+            seed_nic_counter(metadata, { .counter_id = 0,
+                                         .name       = "tx_bytes[port=0]",
+                                         .symbol     = "eth0 tx_bytes" });
+        },
+        [&](rocpd_processor_t& processor) {
+            ::testing::internal::CaptureStdout();
+            processor.handle(ainic_pmc_sample{
+                .device_id = 0,
+                .timestamp = k_timestamp,
+                .entries   = { { .counter_id = k_unknown_counter, .value = k_value },
+                               { .counter_id = 0, .value = k_value } } });
+            handle_output = ::testing::internal::GetCapturedStdout();
+        });
+
+    // Validate: profiler_hub::reader_t read-back matches inserted values.
+    EXPECT_NE(handle_output.find("no pmc_info for NIC agent 0, counter id 5"),
+              std::string::npos)
+        << handle_output;
+    EXPECT_EQ(pmc_tracks().size(), 1U);
+    expect_one_pmc_value("tx_bytes[port=0]", k_timestamp, static_cast<double>(k_value));
+}
+
+TEST_F(rocpd_write_read_test_interface, handle_ainic_pmc_sample_skips_an_unknown_nic)
+{
+    // Prepare: seed metadata/agents/samples and run rocpd_processor_t (opens reader).
+    static constexpr std::uint32_t k_unknown_nic = 3;
+    static constexpr std::uint64_t k_timestamp   = 14300;
+
+    std::string handle_output;
+    run_processor_and_open_reader(
+        { nic_agent() },
+        [](const std::shared_ptr<metadata_registry>& metadata) {
+            seed_nic_counter(metadata, { .counter_id = 0,
+                                         .name       = "tx_bytes[port=0]",
+                                         .symbol     = "eth0 tx_bytes" });
+        },
+        [&](rocpd_processor_t& processor) {
+            ::testing::internal::CaptureStdout();
+            processor.handle(
+                ainic_pmc_sample{ .device_id = k_unknown_nic,
+                                  .timestamp = k_timestamp,
+                                  .entries   = { { .counter_id = 0, .value = 1 } } });
+            handle_output = ::testing::internal::GetCapturedStdout();
+        });
+
+    // Validate: profiler_hub::reader_t read-back matches inserted values.
+    EXPECT_NE(handle_output.find("agent lookup failed for device_id=3"),
+              std::string::npos)
+        << handle_output;
+    EXPECT_TRUE(pmc_tracks().empty());
 }
 
 // ---------------------------------------------------------------------------

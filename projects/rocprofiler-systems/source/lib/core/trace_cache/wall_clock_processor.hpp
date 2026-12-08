@@ -6,6 +6,7 @@
 #include "core/trace_cache/sample_processor_interface.hpp"
 #include "core/trace_cache/sample_type.hpp"
 #include "core/wall_clock_report.hpp"
+#include "library/pmc/collectors/nic/sample.hpp"
 
 #include <sys/types.h>
 

@@ -18,6 +18,8 @@
 #include "core/utility.hpp"
 #include "library/pmc/collectors/hipfile/sample.hpp"
 #include "library/pmc/collectors/hipfile/types.hpp"
+#include "library/pmc/collectors/nic/sample.hpp"
+#include "library/pmc/collectors/nic/types.hpp"
 #include "library/thread_info.hpp"
 #include "rocprofiler-systems/categories.h"
 #include "trace_cache/metadata_registry.hpp"
@@ -26,6 +28,7 @@
 #include "logger/debug.hpp"
 #include <charconv>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <nlohmann/json.hpp>
@@ -219,26 +222,7 @@ using amd_smi_gfx_clock_track =
     core::perfetto::counter_track<category::amd_smi_gfx_clock>;
 using amd_smi_mem_clock_track =
     core::perfetto::counter_track<category::amd_smi_mem_clock>;
-using amd_smi_nic_rx_cnp_pkts_track =
-    core::perfetto::counter_track<category::amd_smi_nic_rx_cnp_pkts>;
-using amd_smi_nic_tx_cnp_pkts_track =
-    core::perfetto::counter_track<category::amd_smi_nic_tx_cnp_pkts>;
-using amd_smi_nic_rx_ucast_bytes_track =
-    core::perfetto::counter_track<category::amd_smi_nic_rx_ucast_bytes>;
-using amd_smi_nic_tx_ucast_bytes_track =
-    core::perfetto::counter_track<category::amd_smi_nic_tx_ucast_bytes>;
-using amd_smi_nic_rx_ucast_pkts_track =
-    core::perfetto::counter_track<category::amd_smi_nic_rx_ucast_pkts>;
-using amd_smi_nic_tx_ucast_pkts_track =
-    core::perfetto::counter_track<category::amd_smi_nic_tx_ucast_pkts>;
-using amd_smi_nic_tx_rdma_ack_timeout_track =
-    core::perfetto::counter_track<category::amd_smi_nic_tx_rdma_ack_timeout>;
-using amd_smi_nic_resp_tx_pkt_seq_err_track =
-    core::perfetto::counter_track<category::amd_smi_nic_resp_tx_pkt_seq_err>;
-using amd_smi_nic_req_rx_pkt_seq_err_track =
-    core::perfetto::counter_track<category::amd_smi_nic_req_rx_pkt_seq_err>;
-using amd_smi_nic_req_rx_impl_nak_seq_err_track =
-    core::perfetto::counter_track<category::amd_smi_nic_req_rx_impl_nak_seq_err>;
+using amd_smi_nic_track = core::perfetto::counter_track<category::amd_smi_nic>;
 
 // Unified Memory counter tracks
 using unified_memory_migration_throughput_track =
@@ -1438,135 +1422,36 @@ perfetto_processor_t::handle([[maybe_unused]] const gpu_pmc_sample& _gpu_pmc)
 }
 
 void
-perfetto_processor_t::handle([[maybe_unused]] const ainic_pmc_sample& _nic_sample)
+perfetto_processor_t::handle(const ainic_pmc_sample& nic_sample)
 {
-    auto _ts        = _nic_sample.timestamp;
-    auto _device_id = _nic_sample.device_id;
+    // Counter ids are dense per NIC, so they fit in the low half of a track key.
+    constexpr auto k_agent_shift = 32U;
 
-    // Helper to create track names
-    auto const make_track_name = [&](const char* metric) {
-        return fmt::format("NIC [{}] {} (S)", _device_id, metric);
-    };
-
-    if(_nic_sample.enabled_metric.bits.rx_rdma_ucast_bytes)
+    if(!m_nic_pmc_index)
     {
-        if(!amd_smi_nic_rx_ucast_bytes_track::exists(_device_id))
-        {
-            amd_smi_nic_rx_ucast_bytes_track::emplace(
-                _device_id, make_track_name("RX RDMA BYTES"), "bytes");
-        }
-        TRACE_COUNTER(trait::name<category::amd_smi_nic_rx_ucast_bytes>::value,
-                      amd_smi_nic_rx_ucast_bytes_track::at(_device_id, 0), _ts,
-                      static_cast<double>(_nic_sample.metric_values.rx_rdma_ucast_bytes));
+        m_nic_pmc_index.emplace(m_metadata.get_pmc_info_list());
     }
 
-    if(_nic_sample.enabled_metric.bits.tx_rdma_ucast_bytes)
+    for(const auto& entry : nic_sample.entries)
     {
-        if(!amd_smi_nic_tx_ucast_bytes_track::exists(_device_id))
+        const auto* row = m_nic_pmc_index->find(nic_sample.device_id, entry.counter_id);
+        if(row == nullptr)
         {
-            amd_smi_nic_tx_ucast_bytes_track::emplace(
-                _device_id, make_track_name("TX RDMA BYTES"), "bytes");
+            continue;
         }
-        TRACE_COUNTER(trait::name<category::amd_smi_nic_tx_ucast_bytes>::value,
-                      amd_smi_nic_tx_ucast_bytes_track::at(_device_id, 0), _ts,
-                      static_cast<double>(_nic_sample.metric_values.tx_rdma_ucast_bytes));
-    }
 
-    if(_nic_sample.enabled_metric.bits.rx_rdma_ucast_pkts)
-    {
-        if(!amd_smi_nic_rx_ucast_pkts_track::exists(_device_id))
+        const auto key =
+            (static_cast<std::size_t>(nic_sample.device_id) << k_agent_shift) |
+            entry.counter_id;
+        if(!amd_smi_nic_track::exists(key))
         {
-            amd_smi_nic_rx_ucast_pkts_track::emplace(
-                _device_id, make_track_name("RX RDMA PACKETS"), "packets");
+            amd_smi_nic_track::emplace(
+                key, pmc::collectors::nic::track_name(nic_sample.device_id, row->symbol),
+                row->units.c_str());
         }
-        TRACE_COUNTER(trait::name<category::amd_smi_nic_rx_ucast_pkts>::value,
-                      amd_smi_nic_rx_ucast_pkts_track::at(_device_id, 0), _ts,
-                      static_cast<double>(_nic_sample.metric_values.rx_rdma_ucast_pkts));
-    }
-
-    if(_nic_sample.enabled_metric.bits.tx_rdma_ucast_pkts)
-    {
-        if(!amd_smi_nic_tx_ucast_pkts_track::exists(_device_id))
-        {
-            amd_smi_nic_tx_ucast_pkts_track::emplace(
-                _device_id, make_track_name("TX RDMA PACKETS"), "packets");
-        }
-        TRACE_COUNTER(trait::name<category::amd_smi_nic_tx_ucast_pkts>::value,
-                      amd_smi_nic_tx_ucast_pkts_track::at(_device_id, 0), _ts,
-                      static_cast<double>(_nic_sample.metric_values.tx_rdma_ucast_pkts));
-    }
-
-    if(_nic_sample.enabled_metric.bits.rx_rdma_cnp_pkts)
-    {
-        if(!amd_smi_nic_rx_cnp_pkts_track::exists(_device_id))
-        {
-            amd_smi_nic_rx_cnp_pkts_track::emplace(
-                _device_id, make_track_name("RX CNP PACKETS"), "packets");
-        }
-        TRACE_COUNTER(trait::name<category::amd_smi_nic_rx_cnp_pkts>::value,
-                      amd_smi_nic_rx_cnp_pkts_track::at(_device_id, 0), _ts,
-                      static_cast<double>(_nic_sample.metric_values.rx_rdma_cnp_pkts));
-    }
-
-    if(_nic_sample.enabled_metric.bits.tx_rdma_cnp_pkts)
-    {
-        if(!amd_smi_nic_tx_cnp_pkts_track::exists(_device_id))
-        {
-            amd_smi_nic_tx_cnp_pkts_track::emplace(
-                _device_id, make_track_name("TX CNP PACKETS"), "packets");
-        }
-        TRACE_COUNTER(trait::name<category::amd_smi_nic_tx_cnp_pkts>::value,
-                      amd_smi_nic_tx_cnp_pkts_track::at(_device_id, 0), _ts,
-                      static_cast<double>(_nic_sample.metric_values.tx_rdma_cnp_pkts));
-    }
-
-    if(_nic_sample.enabled_metric.bits.tx_rdma_ack_timeout)
-    {
-        if(!amd_smi_nic_tx_rdma_ack_timeout_track::exists(_device_id))
-        {
-            amd_smi_nic_tx_rdma_ack_timeout_track::emplace(
-                _device_id, make_track_name("TX ACK TIMEOUT"), "timeouts");
-        }
-        TRACE_COUNTER(trait::name<category::amd_smi_nic_tx_rdma_ack_timeout>::value,
-                      amd_smi_nic_tx_rdma_ack_timeout_track::at(_device_id, 0), _ts,
-                      static_cast<double>(_nic_sample.metric_values.tx_rdma_ack_timeout));
-    }
-
-    if(_nic_sample.enabled_metric.bits.resp_tx_pkt_seq_err)
-    {
-        if(!amd_smi_nic_resp_tx_pkt_seq_err_track::exists(_device_id))
-        {
-            amd_smi_nic_resp_tx_pkt_seq_err_track::emplace(
-                _device_id, make_track_name("RESP TX PKT SEQ ERR"), "errors");
-        }
-        TRACE_COUNTER(trait::name<category::amd_smi_nic_resp_tx_pkt_seq_err>::value,
-                      amd_smi_nic_resp_tx_pkt_seq_err_track::at(_device_id, 0), _ts,
-                      static_cast<double>(_nic_sample.metric_values.resp_tx_pkt_seq_err));
-    }
-
-    if(_nic_sample.enabled_metric.bits.req_rx_pkt_seq_err)
-    {
-        if(!amd_smi_nic_req_rx_pkt_seq_err_track::exists(_device_id))
-        {
-            amd_smi_nic_req_rx_pkt_seq_err_track::emplace(
-                _device_id, make_track_name("REQ RX PKT SEQ ERR"), "errors");
-        }
-        TRACE_COUNTER(trait::name<category::amd_smi_nic_req_rx_pkt_seq_err>::value,
-                      amd_smi_nic_req_rx_pkt_seq_err_track::at(_device_id, 0), _ts,
-                      static_cast<double>(_nic_sample.metric_values.req_rx_pkt_seq_err));
-    }
-
-    if(_nic_sample.enabled_metric.bits.req_rx_impl_nak_seq_err)
-    {
-        if(!amd_smi_nic_req_rx_impl_nak_seq_err_track::exists(_device_id))
-        {
-            amd_smi_nic_req_rx_impl_nak_seq_err_track::emplace(
-                _device_id, make_track_name("REQ RX IMPL NAK SEQ ERR"), "errors");
-        }
-        TRACE_COUNTER(
-            trait::name<category::amd_smi_nic_req_rx_impl_nak_seq_err>::value,
-            amd_smi_nic_req_rx_impl_nak_seq_err_track::at(_device_id, 0), _ts,
-            static_cast<double>(_nic_sample.metric_values.req_rx_impl_nak_seq_err));
+        TRACE_COUNTER(trait::name<category::amd_smi_nic>::value,
+                      amd_smi_nic_track::at(key, 0), nic_sample.timestamp,
+                      static_cast<double>(entry.value));
     }
 }
 

@@ -7,6 +7,7 @@
 #include "core/trace_cache/sample_processor_interface.hpp"
 #include "core/trace_cache/sample_type.hpp"
 #include "library/pmc/collectors/hipfile/sample.hpp"
+#include "library/pmc/collectors/nic/sample.hpp"
 
 #include <algorithm>
 #include <sys/types.h>

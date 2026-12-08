@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "argparse.hpp"
+#include "common/env_vars.hpp"
 #include "common/environment.hpp"
 #include "common/path.hpp"
 #include "common/string_utility.hpp"
@@ -947,6 +948,24 @@ add_core_arguments(parser_t& _parser, parser_data& _data)
 
         _data.reg.processed_environs.emplace("ai-nics");
         _data.reg.processed_environs.emplace("sampling_ainics");
+    }
+
+    if(_data.reg.environ_filter("ai-nic-metrics", _data))
+    {
+        _parser
+            .add_argument({ "--ai-nic-metrics" },
+                          "AI NIC RDMA counters to sample: counter names or globs, "
+                          "comma-separated and case-insensitive, or 'all'")
+            .dtype("list of strings")
+            .action([&](parser_t& parser) {
+                update_env(
+                    _data, env_vars::AINIC_METRICS,
+                    fmt::format("{}",
+                                fmt::join(parser.get<strvec_t>("ai-nic-metrics"), ",")));
+            });
+
+        _data.reg.processed_environs.emplace("ai-nic-metrics");
+        _data.reg.processed_environs.emplace("ainic_metrics");
     }
 #endif
 

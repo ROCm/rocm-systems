@@ -14,6 +14,7 @@
 #include <memory>
 #include <span>
 #include <stdexcept>
+#include <vector>
 
 using ::testing::_;
 using ::testing::AnyNumber;
@@ -23,6 +24,7 @@ using ::testing::InSequence;
 using ::testing::IsNull;
 using ::testing::NotNull;
 using ::testing::Pointee;
+using ::testing::Pointwise;
 using ::testing::Return;
 using ::testing::SetArgPointee;
 using ::testing::SetArrayArgument;
@@ -605,29 +607,71 @@ TEST_F(DeviceBackendTest, get_nic_port_info_throws_on_backend_error)
     EXPECT_THROW(static_cast<void>(sut.get_nic_port_info()), std::runtime_error);
 }
 
-TEST_F(DeviceBackendTest, get_nic_rdma_info_returns_zero_when_no_rdma_devices)
+// Compares an (actual, expected) pair of nic::rdma_port field by field.
+MATCHER(same_rdma_port, "")
+{
+    const auto& actual   = std::get<0>(arg);
+    const auto& expected = std::get<1>(arg);
+    return actual.index == expected.index && actual.rdma_device == expected.rdma_device &&
+           actual.port_number == expected.port_number && actual.netdev == expected.netdev;
+}
+
+TEST_F(DeviceBackendTest, get_nic_rdma_info_returns_no_ports_when_no_rdma_devices)
 {
     testing::mock_nic_rdma_devices_info_t raw{};
     raw.num_rdma_dev = 0;
     EXPECT_CALL(*testing::g_mock_backend, get_nic_rdma_dev_info(k_handle, NotNull()))
+        .Times(1)
         .WillOnce(DoAll(SetArgPointee<1>(raw), Return(k_ok)));
 
     const DeviceSut sut{ m_session, k_handle };
-    const auto      info = sut.get_nic_rdma_info();
-    EXPECT_EQ(info.port_count, 0U);
+    EXPECT_TRUE(sut.get_nic_rdma_info().ports.empty());
 }
 
-TEST_F(DeviceBackendTest, get_nic_rdma_info_returns_port_count)
+TEST_F(DeviceBackendTest, get_nic_rdma_info_lists_each_rdma_devices_ports_in_turn)
+{
+    testing::mock_nic_rdma_devices_info_t raw{};
+    raw.num_rdma_dev     = 2;
+    raw.rdma_dev_info[0] = testing::mock_rdma_dev_info_t{
+        .rdma_dev       = "rdma_a",
+        .num_rdma_ports = 2,
+        .rdma_port_info = std::to_array<testing::mock_nic_rdma_port_info_t>(
+            { { .netdev = "eth_a1", .rdma_port = 1 },
+              { .netdev = "eth_a2", .rdma_port = 2 } })
+    };
+    raw.rdma_dev_info[1] = testing::mock_rdma_dev_info_t{
+        .rdma_dev       = "rdma_b",
+        .num_rdma_ports = 2,
+        .rdma_port_info = std::to_array<testing::mock_nic_rdma_port_info_t>(
+            { { .netdev = "eth_b1", .rdma_port = 1 },
+              { .netdev = "eth_b2", .rdma_port = 2 } })
+    };
+    EXPECT_CALL(*testing::g_mock_backend, get_nic_rdma_dev_info(k_handle, NotNull()))
+        .Times(1)
+        .WillOnce(DoAll(SetArgPointee<1>(raw), Return(k_ok)));
+
+    const std::vector<nic::rdma_port> expected{
+        { .index = 0, .rdma_device = "rdma_a", .port_number = 1, .netdev = "eth_a1" },
+        { .index = 1, .rdma_device = "rdma_a", .port_number = 2, .netdev = "eth_a2" },
+        { .index = 2, .rdma_device = "rdma_b", .port_number = 1, .netdev = "eth_b1" },
+        { .index = 3, .rdma_device = "rdma_b", .port_number = 2, .netdev = "eth_b2" },
+    };
+
+    const DeviceSut sut{ m_session, k_handle };
+    EXPECT_THAT(sut.get_nic_rdma_info().ports, Pointwise(same_rdma_port(), expected));
+}
+
+TEST_F(DeviceBackendTest, get_nic_rdma_info_throws_when_count_exceeds_the_struct)
 {
     testing::mock_nic_rdma_devices_info_t raw{};
     raw.num_rdma_dev                    = 1;
-    raw.rdma_dev_info[0].num_rdma_ports = 4;
+    raw.rdma_dev_info[0].num_rdma_ports = 3;  // the mock struct holds 2 ports
     EXPECT_CALL(*testing::g_mock_backend, get_nic_rdma_dev_info(k_handle, NotNull()))
+        .Times(1)
         .WillOnce(DoAll(SetArgPointee<1>(raw), Return(k_ok)));
 
     const DeviceSut sut{ m_session, k_handle };
-    const auto      info = sut.get_nic_rdma_info();
-    EXPECT_EQ(info.port_count, 4U);
+    EXPECT_THROW(static_cast<void>(sut.get_nic_rdma_info()), std::runtime_error);
 }
 
 TEST_F(DeviceBackendTest, get_nic_rdma_info_throws_on_backend_error)
@@ -660,12 +704,12 @@ protected:
     {
         const auto count = static_cast<std::uint32_t>(stats.size());
         EXPECT_CALL(*testing::g_mock_backend,
-                    get_nic_rdma_port_statistics(k_handle, std::uint8_t{ 0 }, NotNull(),
+                    get_nic_rdma_port_statistics(k_handle, std::uint32_t{ 0 }, NotNull(),
                                                  IsNull()))
             .Times(1)
             .WillOnce(DoAll(SetArgPointee<2>(count), Return(k_ok)));
         EXPECT_CALL(*testing::g_mock_backend,
-                    get_nic_rdma_port_statistics(k_handle, std::uint8_t{ 0 },
+                    get_nic_rdma_port_statistics(k_handle, std::uint32_t{ 0 },
                                                  Pointee(count), NotNull()))
             .Times(1)
             .WillOnce(
@@ -679,7 +723,7 @@ protected:
         const auto capacity  = static_cast<std::uint32_t>(k_port_stats.size());
         const auto available = static_cast<std::uint32_t>(k_grown_port_stats.size());
         EXPECT_CALL(*testing::g_mock_backend,
-                    get_nic_rdma_port_statistics(k_handle, std::uint8_t{ 0 },
+                    get_nic_rdma_port_statistics(k_handle, std::uint32_t{ 0 },
                                                  Pointee(capacity), NotNull()))
             .Times(1)
             .WillOnce(DoAll(SetArgPointee<2>(available),
@@ -687,7 +731,7 @@ protected:
                                                 k_grown_port_stats.begin() + capacity),
                             Return(status)));
         EXPECT_CALL(*testing::g_mock_backend,
-                    get_nic_rdma_port_statistics(k_handle, std::uint8_t{ 0 },
+                    get_nic_rdma_port_statistics(k_handle, std::uint32_t{ 0 },
                                                  Pointee(available), NotNull()))
             .Times(1)
             .WillOnce(DoAll(
@@ -729,7 +773,7 @@ TEST_F(nic_stats_read_test_interface, later_read_makes_one_data_call)
     expect_first_read(k_port_stats);
     EXPECT_CALL(*testing::g_mock_backend,
                 get_nic_rdma_port_statistics(
-                    k_handle, std::uint8_t{ 0 },
+                    k_handle, std::uint32_t{ 0 },
                     Pointee(static_cast<std::uint32_t>(k_port_stats.size())), NotNull()))
         .Times(1)
         .WillOnce(DoAll(SetArrayArgument<3>(k_later_stats.begin(), k_later_stats.end()),
@@ -776,13 +820,13 @@ TEST_F(nic_stats_read_test_interface, throws_when_count_grows_again_during_repea
     const InSequence seq;
     expect_first_read(k_port_stats);
     EXPECT_CALL(*testing::g_mock_backend,
-                get_nic_rdma_port_statistics(k_handle, std::uint8_t{ 0 },
+                get_nic_rdma_port_statistics(k_handle, std::uint32_t{ 0 },
                                              Pointee(capacity), NotNull()))
         .Times(1)
         .WillOnce(DoAll(SetArgPointee<2>(capacity + 1),
                         Return(testing::mock_backend::STATUS_INSUFFICIENT_SIZE)));
     EXPECT_CALL(*testing::g_mock_backend,
-                get_nic_rdma_port_statistics(k_handle, std::uint8_t{ 0 },
+                get_nic_rdma_port_statistics(k_handle, std::uint32_t{ 0 },
                                              Pointee(capacity + 1), NotNull()))
         .Times(1)
         .WillOnce(DoAll(SetArgPointee<2>(capacity + 2),
@@ -799,7 +843,7 @@ TEST_F(nic_stats_read_test_interface, returns_empty_when_port_has_no_counters)
 {
     EXPECT_CALL(
         *testing::g_mock_backend,
-        get_nic_rdma_port_statistics(k_handle, std::uint8_t{ 0 }, NotNull(), IsNull()))
+        get_nic_rdma_port_statistics(k_handle, std::uint32_t{ 0 }, NotNull(), IsNull()))
         .Times(1)
         .WillOnce(DoAll(SetArgPointee<2>(0U), Return(k_ok)));
 
@@ -811,7 +855,7 @@ TEST_F(nic_stats_read_test_interface, throws_on_count_error)
 {
     EXPECT_CALL(
         *testing::g_mock_backend,
-        get_nic_rdma_port_statistics(k_handle, std::uint8_t{ 0 }, NotNull(), IsNull()))
+        get_nic_rdma_port_statistics(k_handle, std::uint32_t{ 0 }, NotNull(), IsNull()))
         .Times(1)
         .WillOnce(Return(k_err));
 
@@ -825,12 +869,12 @@ TEST_F(nic_stats_read_test_interface, throws_on_data_error)
     const InSequence seq;
     EXPECT_CALL(
         *testing::g_mock_backend,
-        get_nic_rdma_port_statistics(k_handle, std::uint8_t{ 0 }, NotNull(), IsNull()))
+        get_nic_rdma_port_statistics(k_handle, std::uint32_t{ 0 }, NotNull(), IsNull()))
         .Times(1)
         .WillOnce(DoAll(SetArgPointee<2>(1U), Return(k_ok)));
-    EXPECT_CALL(
-        *testing::g_mock_backend,
-        get_nic_rdma_port_statistics(k_handle, std::uint8_t{ 0 }, Pointee(1U), NotNull()))
+    EXPECT_CALL(*testing::g_mock_backend,
+                get_nic_rdma_port_statistics(k_handle, std::uint32_t{ 0 }, Pointee(1U),
+                                             NotNull()))
         .Times(1)
         .WillOnce(Return(k_err));
 

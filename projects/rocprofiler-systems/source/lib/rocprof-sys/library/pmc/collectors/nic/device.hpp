@@ -3,18 +3,27 @@
 
 #pragma once
 
+#include "common/clocks.hpp"
+#include "library/pmc/collectors/nic/counter_selection.hpp"
+#include "library/pmc/collectors/nic/sample.hpp"
 #include "library/pmc/collectors/nic/types.hpp"
 #include "logger/debug.hpp"
 
+#include <fmt/format.h>
+
+#include <algorithm>
 #include <concepts>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <unordered_map>
+#include <utility>
+#include <vector>
 
 namespace rocprofsys::pmc::collectors::nic
 {
@@ -22,7 +31,7 @@ namespace rocprofsys::pmc::collectors::nic
 // Contract the NIC collector requires of its backend (the data producer).
 template <typename Backend>
 concept nic_backend_contract =
-    requires(const Backend& const_backend, Backend& backend, std::uint8_t port) {
+    requires(const Backend& const_backend, Backend& backend, std::uint32_t port) {
         { const_backend.get_nic_asic_info() } -> std::same_as<asic_info>;
         { const_backend.get_nic_pci_address() } -> std::same_as<pci_address>;
         { const_backend.get_nic_port_info() } -> std::same_as<port_info>;
@@ -32,18 +41,34 @@ concept nic_backend_contract =
         } -> std::same_as<std::span<const stat_view>>;
     };
 
+// Contract of the clock that stamps each port read.
+template <typename Clock>
+concept nic_clock_contract = requires {
+    { Clock::now_ns() } -> std::same_as<std::uint64_t>;
+};
+
 /**
- * @brief NIC device wrapper for collecting RDMA statistics.
+ * @brief The trace timeline's clock, which stamps NIC samples outside of tests.
+ */
+struct timeline_clock
+{
+    [[nodiscard]] static std::uint64_t now_ns() noexcept
+    {
+        return clocks::timeline::now_ns();
+    }
+};
+
+/**
+ * @brief NIC device wrapper for sampling RDMA port counters.
  *
- * Wraps a NIC backend and provides methods to query RDMA port statistics
- * including bytes, packets, and CNP metrics. Has zero AMD SMI dependency.
- *
- * Construction reads only what identifies the NIC. discover() reads the device
- * itself, so it is called only for NICs that pass the NIC filter.
+ * Wraps a NIC backend and has zero AMD SMI dependency. Construction reads only what
+ * identifies the NIC. discover() reads the device itself, so it is called only for
+ * NICs that pass the NIC filter.
  *
  * @tparam Backend The NIC backend type (nic_backend or mock_nic_backend)
+ * @tparam Clock   Stamps each port read
  */
-template <nic_backend_contract Backend>
+template <nic_backend_contract Backend, nic_clock_contract Clock = timeline_clock>
 class device
 {
 public:
@@ -65,57 +90,120 @@ public:
     }
 
     /**
-     * @brief Read the RDMA information and the counters of the first RDMA port.
+     * @brief Find the counters to sample: those of each port that @p selection selects.
      *
-     * @return true if the NIC can be sampled
+     * Lists the RDMA ports once and reads each of the first @p max_ports ports once. A
+     * port whose read fails is left out with a warning. Counter ids are dense, in port
+     * order and then name order, so the same NIC and selection always get the same ids.
      */
-    [[nodiscard]] bool discover()
+    [[nodiscard]] discovery_result discover(const counter_selection& selection,
+                                            std::size_t              max_ports)
     {
         if(!m_pci_address)
         {
-            return false;
+            return { .outcome = discovery_outcome::no_pci_address };
         }
 
+        std::vector<rdma_port> rdma_ports;
         try
         {
-            auto const rdma   = m_backend->get_nic_rdma_info();
-            m_rdma_port_count = rdma.port_count;
+            rdma_ports = m_backend->get_nic_rdma_info().ports;
         } catch(const std::runtime_error& e)
         {
-            LOG_DEBUG("NIC device [{}]: {}", m_index, e.what());
-            return false;
+            return { .outcome = discovery_outcome::no_rdma_port, .error = e.what() };
         }
-
-        if(m_rdma_port_count == 0)
+        if(rdma_ports.empty())
         {
-            LOG_DEBUG("NIC device [{}] has no RDMA ports", m_index);
-            return false;
+            return { .outcome = discovery_outcome::no_rdma_port };
         }
+        rdma_ports.resize(std::min(rdma_ports.size(), max_ports));
 
-        try
+        auto             ports = read_counter_names(std::move(rdma_ports));
+        discovery_result result{ .counter_names = unique_counter_names(ports) };
+        m_ports = select_counters(std::move(ports), selection);
+        m_samples.resize(m_ports.size());
+
+        if(result.counter_names.empty())
         {
-            if(m_backend->read_nic_rdma_port_statistics(0).empty())
-            {
-                LOG_DEBUG("NIC device [{}] has no RDMA statistics available", m_index);
-                return false;
-            }
-        } catch(const std::runtime_error& e)
-        {
-            LOG_DEBUG("NIC device [{}]: {}", m_index, e.what());
-            return false;
+            result.outcome = discovery_outcome::no_rdma_counters;
         }
-
-        m_supported_metrics.value = ALL_NIC_METRICS;
-
-        LOG_DEBUG("NIC device [{}] ({}) initialized with {} RDMA port(s)", m_index,
-                  m_device_name, m_rdma_port_count);
-
-        return true;
+        else if(m_ports.empty())
+        {
+            result.outcome = discovery_outcome::no_selected_counters;
+        }
+        return result;
     }
 
-    [[nodiscard]] enabled_metrics get_supported_metrics() const noexcept
+    /**
+     * @brief Record the NIC's agent, whose type index names the NIC in trace data.
+     */
+    void bind_agent(std::size_t agent_type_index) noexcept
     {
-        return m_supported_metrics;
+        m_agent_type_index = agent_type_index;
+    }
+
+    /**
+     * @brief Type index of the NIC's agent.
+     *
+     * @throws std::logic_error before bind_agent()
+     */
+    [[nodiscard]] std::size_t get_agent_type_index() const
+    {
+        if(!m_agent_type_index)
+        {
+            throw std::logic_error(
+                fmt::format("NIC device [{}] ({}) has no agent", m_index, m_device_name));
+        }
+        return *m_agent_type_index;
+    }
+
+    /**
+     * @brief The counters discover() selected, in id order.
+     */
+    [[nodiscard]] std::vector<counter> get_counters() const
+    {
+        std::vector<counter> counters;
+        for(const auto& port : m_ports)
+        {
+            auto selected = port.counters | std::views::filter(&known_counter::selected) |
+                            std::views::transform([&port](const known_counter& known) {
+                                return counter{ .id   = known.id,
+                                                .name = known.name,
+                                                .port = port.port };
+                            });
+            counters.insert(counters.end(), selected.begin(), selected.end());
+        }
+        return counters;
+    }
+
+    /**
+     * @brief Read each port once; one sample per port.
+     *
+     * Each sample is stamped when its port's read returns. A port whose read fails gets
+     * a sample with no entries, which stores nothing, and its failure is logged once.
+     *
+     * @throws std::runtime_error when every port read fails
+     * @throws std::logic_error before bind_agent()
+     */
+    [[nodiscard]] const std::vector<port_sample>& sample_ports()
+    {
+        const auto  agent_index  = static_cast<std::uint32_t>(get_agent_type_index());
+        std::size_t failed_reads = 0;
+        for(std::size_t i = 0; i < m_ports.size(); ++i)
+        {
+            m_samples[i].device_id = agent_index;
+            if(!read_port(m_ports[i], m_samples[i]))
+            {
+                ++failed_reads;
+            }
+        }
+        if(failed_reads == m_ports.size())
+        {
+            throw std::runtime_error(
+                fmt::format("NIC device [{}] ({}): every RDMA port read failed", m_index,
+                            m_device_name));
+        }
+        return m_samples;
     }
 
     [[nodiscard]] size_t get_index() const noexcept { return m_index; }
@@ -140,58 +228,139 @@ public:
      */
     [[nodiscard]] pci_address get_pci_address() const { return m_pci_address.value(); }
 
-    /**
-     * @brief Collect current NIC RDMA metrics.
-     *
-     * Reads the first RDMA port once and copies the counters that @c metrics has a
-     * field for.
-     *
-     * @return Collected metrics (zeros if query fails)
-     */
-    [[nodiscard]] metrics get_nic_metrics()
+private:
+    // A counter that its port reported at discovery.
+    struct known_counter
     {
-        if(m_rdma_port_count == 0)
-        {
-            return {};
-        }
+        std::string   name;
+        bool          selected = false;
+        std::uint64_t id       = 0;  ///< valid when selected
+    };
 
-        try
+    struct sampled_port
+    {
+        rdma_port                  port;
+        std::vector<known_counter> counters;  ///< sorted by name, searched on every read
+        bool                       failure_reported = false;
+    };
+
+    // Reads each port once, for the names of its counters. A port whose read fails is
+    // left out.
+    [[nodiscard]] std::vector<sampled_port> read_counter_names(
+        std::vector<rdma_port> rdma_ports)
+    {
+        std::vector<sampled_port> ports;
+        ports.reserve(rdma_ports.size());
+        for(auto& rdma : rdma_ports)
         {
-            return to_metrics(m_backend->read_nic_rdma_port_statistics(0));
-        } catch(const std::runtime_error& e)
-        {
-            LOG_DEBUG("NIC device [{}] metrics query failed: {}", m_index, e.what());
-            return {};
+            std::span<const stat_view> stats;
+            try
+            {
+                stats = m_backend->read_nic_rdma_port_statistics(rdma.index);
+            } catch(const std::runtime_error& e)
+            {
+                LOG_WARNING("NIC device [{}] ({}): RDMA port {} is not sampled: {}",
+                            m_index, m_device_name, rdma.index, e.what());
+                continue;
+            }
+            auto names = stats | std::views::transform([](const stat_view& stat) {
+                             return known_counter{ .name = std::string{ stat.name } };
+                         });
+
+            std::vector<known_counter> counters(names.begin(), names.end());
+            std::ranges::sort(counters, {}, &known_counter::name);
+            ports.push_back({ .port = std::move(rdma), .counters = std::move(counters) });
         }
+        return ports;
     }
 
-private:
-    // Counters that metrics has no field for are ignored.
-    [[nodiscard]] static metrics to_metrics(std::span<const stat_view> stats)
+    [[nodiscard]] static std::vector<std::string> unique_counter_names(
+        const std::vector<sampled_port>& ports)
     {
-        static const std::unordered_map<std::string_view, std::uint64_t metrics::*>
-            k_metric_fields = { { "rx_rdma_ucast_bytes", &metrics::rx_rdma_ucast_bytes },
-                                { "tx_rdma_ucast_bytes", &metrics::tx_rdma_ucast_bytes },
-                                { "rx_rdma_ucast_pkts", &metrics::rx_rdma_ucast_pkts },
-                                { "tx_rdma_ucast_pkts", &metrics::tx_rdma_ucast_pkts },
-                                { "rx_rdma_cnp_pkts", &metrics::rx_rdma_cnp_pkts },
-                                { "tx_rdma_cnp_pkts", &metrics::tx_rdma_cnp_pkts },
-                                { "tx_rdma_ack_timeout", &metrics::tx_rdma_ack_timeout },
-                                { "resp_tx_pkt_seq_err", &metrics::resp_tx_pkt_seq_err },
-                                { "req_rx_pkt_seq_err", &metrics::req_rx_pkt_seq_err },
-                                { "req_rx_impl_nak_seq_err",
-                                  &metrics::req_rx_impl_nak_seq_err } };
-
-        metrics nic_metrics{};
-        for(const auto& stat : stats)
+        std::vector<std::string> names;
+        for(const auto& port : ports)
         {
-            if(auto const field = k_metric_fields.find(stat.name);
-               field != k_metric_fields.end())
+            auto port_names = port.counters | std::views::transform(&known_counter::name);
+            names.insert(names.end(), port_names.begin(), port_names.end());
+        }
+        std::ranges::sort(names);
+        const auto duplicates = std::ranges::unique(names);
+        names.erase(duplicates.begin(), duplicates.end());
+        return names;
+    }
+
+    // Gives each selected counter its id, and drops the ports that have none: they are
+    // never read again.
+    [[nodiscard]] static std::vector<sampled_port> select_counters(
+        std::vector<sampled_port> ports, const counter_selection& selection)
+    {
+        std::uint64_t next_id = 0;
+        for(auto& port : ports)
+        {
+            for(auto& known :
+                port.counters |
+                    std::views::filter([&selection](const known_counter& item) {
+                        return selection.selects(item.name);
+                    }))
             {
-                nic_metrics.*field->second = stat.value;
+                known.selected = true;
+                known.id       = next_id++;
             }
         }
-        return nic_metrics;
+        std::erase_if(ports, [](const sampled_port& port) {
+            return std::ranges::none_of(port.counters, &known_counter::selected);
+        });
+        return ports;
+    }
+
+    // Fills @p sample with the selected counters of one read of @p port. False, with no
+    // entries, when the read fails.
+    bool read_port(sampled_port& port, port_sample& sample)
+    {
+        sample.entries.clear();
+        std::span<const stat_view> stats;
+        try
+        {
+            stats = m_backend->read_nic_rdma_port_statistics(port.port.index);
+        } catch(const std::runtime_error& e)
+        {
+            if(!std::exchange(port.failure_reported, true))
+            {
+                LOG_WARNING("NIC device [{}] ({}): reading RDMA port {} failed, so the "
+                            "port has gaps in its samples: {}",
+                            m_index, m_device_name, port.port.index, e.what());
+            }
+            return false;
+        }
+        sample.timestamp = Clock::now_ns();
+        for(const auto& stat : stats)
+        {
+            if(const auto sampled_id = counter_id(port, stat.name))
+            {
+                sample.entries.push_back(
+                    { .counter_id = *sampled_id, .value = stat.value });
+            }
+        }
+        return true;
+    }
+
+    // The id of a counter of @p port, or nullopt when it is not sampled. A counter the
+    // port did not report at discovery logs one warning, then counts as not selected:
+    // its pmc_info was never registered.
+    [[nodiscard]] std::optional<std::uint64_t> counter_id(sampled_port&    port,
+                                                          std::string_view counter_name)
+    {
+        const auto found = std::ranges::lower_bound(port.counters, counter_name, {},
+                                                    &known_counter::name);
+        if(found != port.counters.end() && found->name == counter_name)
+        {
+            return found->selected ? std::optional{ found->id } : std::nullopt;
+        }
+        LOG_WARNING("NIC device [{}] ({}): RDMA port {} reports counter '{}', which it "
+                    "did not report at discovery; the counter is not sampled",
+                    m_index, m_device_name, port.port.index, counter_name);
+        port.counters.insert(found, known_counter{ .name = std::string{ counter_name } });
+        return std::nullopt;
     }
 
     // AMD SMI answers these from data cached at initialization, so reading them for
@@ -232,13 +401,14 @@ private:
     }
 
     std::shared_ptr<Backend>   m_backend;
-    enabled_metrics            m_supported_metrics;
     const size_t               m_index;
     std::string                m_device_name;
     std::string                m_product_name;
     std::string                m_vendor_name;
     std::optional<pci_address> m_pci_address;
-    std::uint8_t               m_rdma_port_count = 0;
+    std::optional<std::size_t> m_agent_type_index;
+    std::vector<sampled_port>  m_ports;    ///< the ports that have a selected counter
+    std::vector<port_sample>   m_samples;  ///< one per port of m_ports, reused
 };
 
 }  // namespace rocprofsys::pmc::collectors::nic

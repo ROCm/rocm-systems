@@ -21,6 +21,7 @@
 #if defined(ROCPROFSYS_BUILD_AINIC) && ROCPROFSYS_BUILD_AINIC == 1
 #    include "library/pmc/collectors/nic/cache_policy.hpp"
 #    include "library/pmc/collectors/nic/collector.hpp"
+#    include "library/pmc/collectors/nic/device.hpp"
 #endif
 
 #if defined(ROCPROFSYS_BUILD_HIPFILE)
@@ -43,6 +44,7 @@
 #include "core/agent.hpp"
 #include "core/common.hpp"
 #include "core/components/fwd.hpp"
+#include "core/config.hpp"
 #include "core/state.hpp"
 #if ROCPROFILER_VERSION >= 600
 #    include "backends/rocprofiler_sdk/backend.hpp"
@@ -332,13 +334,13 @@ setup()
             g_device_provider = provider_factory_t::create();
 
             g_gpu_collector = std::make_unique<gpu_collector_t>(g_device_provider);
-#if defined(ROCPROFSYS_BUILD_AINIC) && ROCPROFSYS_BUILD_AINIC == 1
-            g_nic_collector = std::make_unique<nic_collector_t>(g_device_provider);
-#endif
-
             g_collector_slices.emplace_back(*g_gpu_collector);
 #if defined(ROCPROFSYS_BUILD_AINIC) && ROCPROFSYS_BUILD_AINIC == 1
-            g_collector_slices.emplace_back(*g_nic_collector);
+            if(config::get_use_ainic())
+            {
+                g_nic_collector = std::make_unique<nic_collector_t>(g_device_provider);
+                g_collector_slices.emplace_back(*g_nic_collector);
+            }
 #endif
         }
 

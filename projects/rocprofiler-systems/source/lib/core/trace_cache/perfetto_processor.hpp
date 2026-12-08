@@ -9,6 +9,7 @@
 #include "core/trace_cache/metadata_registry.hpp"
 #include "core/trace_cache/sample_processor_interface.hpp"
 #include "library/pmc/collectors/hipfile/sample.hpp"
+#include "library/pmc/collectors/nic/sample.hpp"
 #include <cstdint>
 
 #include "core/perfetto/category_registry.hpp"
@@ -91,6 +92,7 @@ private:
     // No synchronization is required for instance-local state below.
     std::unordered_map<std::uint64_t, ::perfetto::Track>       m_track_cache;
     std::unordered_map<std::uint64_t, ::perfetto::ThreadTrack> m_thread_track_cache;
+    std::optional<nic_pmc_index>                               m_nic_pmc_index;
     std::unordered_map<std::uint32_t, agent_type>              m_kfd_node_type_cache;
     // KFD node_id -> per-type GPU index matching kfd_sample.device_id.
     std::unordered_map<std::uint32_t, std::uint32_t> m_kfd_node_to_gpu_index_cache;

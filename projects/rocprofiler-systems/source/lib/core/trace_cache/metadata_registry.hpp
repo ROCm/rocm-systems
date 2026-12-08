@@ -346,4 +346,31 @@ private:
         m_gpu_perf_counter_index{};
 };
 
+/**
+ * @brief The NIC pmc_info rows of a metadata registry, by NIC agent and counter id.
+ *
+ * A NIC sample entry carries the counter id that the collector stored as its row's
+ * event_code, so this index is what a processor resolves each entry through.
+ */
+class nic_pmc_index
+{
+public:
+    explicit nic_pmc_index(const std::vector<info::pmc>& pmc_rows);
+
+    /**
+     * @brief The row of @p counter_id on the NIC agent @p agent_type_index, or null.
+     *
+     * A miss means the sample and the metadata disagree, so the first miss of each
+     * (agent, counter id) logs an error.
+     */
+    [[nodiscard]] const info::pmc* find(std::size_t   agent_type_index,
+                                        std::uint64_t counter_id);
+
+private:
+    using key_t = std::pair<std::size_t, std::uint64_t>;
+
+    std::map<key_t, info::pmc> m_rows;
+    std::set<key_t>            m_reported_misses;
+};
+
 }  // namespace rocprofsys::trace_cache

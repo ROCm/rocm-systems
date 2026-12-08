@@ -13,6 +13,7 @@
 #include <timemory/backends/threading.hpp>
 
 #include <fstream>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -41,6 +42,32 @@ settings_are_configured() ROCPROFSYS_HOT;
 
 void
 configure_settings(bool _init = true);
+
+/**
+ * @brief Whether AI NIC sampling runs, and the WARNING to log when the user's settings
+ * contradict each other.
+ */
+struct ainic_switch
+{
+    bool                       enabled = false;
+    std::optional<std::string> warning;
+};
+
+/**
+ * @brief Resolve ROCPROFSYS_USE_AINIC against ROCPROFSYS_SAMPLING_AINICS.
+ *
+ * Each argument is empty unless the user set that setting, in the environment or in a
+ * config file. A switch the user set decides. Otherwise a NIC list the user set turns
+ * sampling on, unless the list is "none" or "off". An OFF switch with a NIC list, and an
+ * ON switch with a list that selects no NIC, each give a warning.
+ */
+[[nodiscard]] ainic_switch
+resolve_ainic_switch(std::optional<bool>             use_ainic,
+                     std::optional<std::string_view> sampling_ainics);
+
+/// Applies resolve_ainic_switch() to ROCPROFSYS_USE_AINIC.
+void
+configure_ainic_settings(const std::shared_ptr<settings>&);
 
 void
 configure_mode_settings(const std::shared_ptr<settings>&);
@@ -211,6 +238,11 @@ get_use_amd_smi() ROCPROFSYS_HOT;
 
 bool
 get_use_hipfile() ROCPROFSYS_HOT;
+
+/// AI NIC sampling switch, after configure_ainic_settings(); false without AI NIC
+/// support.
+bool
+get_use_ainic() ROCPROFSYS_HOT;
 
 bool&
 get_use_sampling() ROCPROFSYS_HOT;
