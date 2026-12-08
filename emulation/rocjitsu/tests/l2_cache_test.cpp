@@ -70,7 +70,7 @@ public:
     std::lock_guard set_lock(cache.set_mutex(line_address));
     simdojo::CacheTag *tag = cache.cache_.allocate(line_address, vmid);
     cache.cache_.write_line(line_address, data.data(), 0, L2Cache::LINE_SIZE, vmid);
-    tag->cache_identity = cache_identity;
+    cache.set_tag_identity(*tag, cache_identity);
     tag->admission_generation = generation;
     tag->dirty = true;
     tag->coherence = simdojo::CoherenceState::MODIFIED;
@@ -88,7 +88,7 @@ public:
     std::lock_guard set_lock(cache.set_mutex(line_address));
     simdojo::CacheTag *tag = cache.cache_.allocate(line_address, vmid);
     cache.cache_.write_line(line_address, data.data(), 0, L2Cache::LINE_SIZE, vmid);
-    tag->cache_identity = cache_identity;
+    cache.set_tag_identity(*tag, cache_identity);
     tag->admission_generation = generation;
     tag->coherence = simdojo::CoherenceState::SHARED;
   }
@@ -104,7 +104,7 @@ public:
     ASSERT_TRUE(cache.cache_.lookup(line_address, &tag, vmid));
     ASSERT_NE(tag, nullptr);
     cache.cache_.write_line(line_address, data.data(), 0, L2Cache::LINE_SIZE, vmid);
-    tag->cache_identity = cache_identity;
+    cache.set_tag_identity(*tag, cache_identity);
     tag->admission_generation = generation;
   }
 
@@ -6533,6 +6533,39 @@ TEST_F(L1CacheMtypeTest, VectorLoadKeepsPageSpecificMtypeAcrossBoundary) {
   EXPECT_EQ(result[1], kSecondReplacement);
 }
 
+TEST_F(L1CacheMtypeTest, GrantedVectorFillMergesPartialL2LineBeforeReuse) {
+  using Outcome = rocjitsu::amdgpu::VmAccessOutcome;
+  ASSERT_NO_FATAL_FAILURE(map_granted_page(Mtype::RW));
+  L1VectorCache l1(&l2_);
+  l1.set_gpu_vm(&gpu_vm_);
+  rocjitsu::amdgpu::GpuVmAccessBatchGuard batch;
+
+  // The first half is dirty in L2. Only backing has the last word.
+  std::array<uint32_t, L2Cache::LINE_SIZE / (2 * sizeof(uint32_t))> prefix{};
+  prefix.front() = kFirst;
+  constexpr size_t tail = L2Cache::LINE_SIZE - sizeof(kSecond);
+  std::memcpy(first_page_.data() + tail, &kSecond, sizeof(kSecond));
+  ASSERT_EQ(l2_.writeback_line(kBase, reinterpret_cast<const uint8_t *>(prefix.data()),
+                               /*dirty_offset=*/0, sizeof(prefix), Mtype::RW, kVmid),
+            Outcome::Complete);
+  uint32_t backing;
+  std::memcpy(&backing, first_page_.data(), sizeof(backing));
+  ASSERT_EQ(backing, 0u);
+  ASSERT_EQ(l2_.backing_read_transactions(), 0u);
+
+  const uint64_t addrs[] = {kBase, kBase + tail};
+  for (unsigned pass = 0; pass < 2; ++pass) {
+    std::array<uint32_t, 2> result{};
+    ASSERT_EQ(l1.load(addrs, /*lane_mask=*/3, sizeof(uint32_t), /*num_elems=*/1,
+                      reinterpret_cast<uint8_t *>(result.data()), Mtype::RW, /*non_temporal=*/false,
+                      /*request_l1_bypass=*/false, /*wf_size=*/2, kVmid),
+              Outcome::Complete);
+    EXPECT_EQ(result, kValues);
+    EXPECT_EQ(l2_.backing_read_transactions(), 1u);
+    l1.invalidate_all();
+  }
+}
+
 TEST_F(L1CacheMtypeTest, GrantedVectorFillsRefreshAfterVmidReuseInOneBatch) {
   using Outcome = rocjitsu::amdgpu::VmAccessOutcome;
   ASSERT_NO_FATAL_FAILURE(map_granted_page(Mtype::RW));
@@ -7247,6 +7280,40 @@ TEST(L2CacheThreadingTest, ConcurrentDifferentSetWritesArePreserved) {
       l2.read(addr, actual.data(), actual.size());
       EXPECT_EQ(actual, expected) << "addr=0x" << std::hex << addr;
     }
+  }
+}
+
+TEST(L2CacheThreadingTest, FetchLineReconcilesConcurrentAtomicEpochs) {
+  using namespace rocjitsu::amdgpu;
+  GpuMemory memory("memory");
+  L2Cache l2("l2");
+  l2.set_backing_memory(&memory);
+  constexpr uint64_t address = 0x180000;
+  constexpr unsigned rounds = 64;
+  memory.write32(address, 0);
+  std::barrier start(2);
+  std::jthread writer([&] {
+    for (unsigned i = 0; i < rounds; ++i) {
+      start.arrive_and_wait();
+      EXPECT_EQ(l2.atomic_rmw(address, sizeof(uint32_t), increment_u32), VmAccessOutcome::Complete);
+      start.arrive_and_wait();
+    }
+  });
+  std::array<uint8_t, L2Cache::LINE_SIZE> line{};
+  auto fetch = [&] {
+    EXPECT_EQ(l2.fetch_line(address, line.data()), VmAccessOutcome::Complete);
+    uint32_t value;
+    std::memcpy(&value, line.data(), sizeof(value));
+    return value;
+  };
+  EXPECT_EQ(fetch(), 0u);
+  for (unsigned i = 0; i < rounds; ++i) {
+    start.arrive_and_wait();
+    const uint32_t concurrent = fetch();
+    EXPECT_GE(concurrent, i);
+    EXPECT_LE(concurrent, i + 1);
+    start.arrive_and_wait();
+    EXPECT_EQ(fetch(), i + 1);
   }
 }
 
@@ -8575,6 +8642,55 @@ TEST(L2CacheTest, CompletionFlushSelectsExactVmidAndCacheIdentity) {
   EXPECT_TRUE(L2CacheTestAccess::resident(l2, kOtherClean, kOtherVmid));
 }
 
+TEST(L2CacheTest, RepeatedCleanCompletionPreservesForeignAndRevokedLines) {
+  using rocjitsu::amdgpu::L2CacheTestAccess;
+  using rocjitsu::amdgpu::VmAccessOutcome;
+  constexpr uint32_t vmid = 73;
+  constexpr uint64_t selected = 0x800, foreign = 0x900;
+  auto translator = std::make_shared<IdentityAddressSpace>(0x2000);
+  auto physical = std::make_shared<ConfigurablePhysicalMemory>(0x2000);
+  GpuMemory memory("memory");
+  rocjitsu::amdgpu::GpuVm vm;
+  const auto handle = vm.register_translated(vmid, translator, physical);
+  ASSERT_TRUE(handle);
+  const auto access = vm.snapshot(handle);
+  ASSERT_TRUE(access);
+  L2Cache l2("l2");
+  l2.set_backing_memory(&memory);
+  l2.set_gpu_vm(&vm);
+
+  const uint64_t identity = access->cache_identity();
+  const std::array<uint8_t, 1> data{0x5a};
+  const auto pinned = vm.snapshot_pinned(handle);
+  ASSERT_TRUE(pinned);
+  EXPECT_TRUE(vm.try_acquire_current_namespace(*access));
+  EXPECT_FALSE(vm.try_acquire_current_namespace(*pinned));
+  ASSERT_EQ(l2.flush_for_completion(*access), VmAccessOutcome::Complete);
+  ASSERT_TRUE(l2.try_fill_peer_cached(selected, data, vmid, 1, identity));
+  ASSERT_EQ(l2.flush_for_completion(*access), VmAccessOutcome::Complete);
+  EXPECT_FALSE(L2CacheTestAccess::resident(l2, selected, vmid));
+
+  // Either component of the key can differ. Start each case with an
+  // empty cache and the same completing owner.
+  for (const auto &[other_vmid, other_identity] :
+       {std::pair{vmid, identity + 1}, std::pair{vmid + 1, identity}}) {
+    ASSERT_TRUE(l2.try_fill_peer_cached(selected, data, vmid, 1, identity));
+    ASSERT_TRUE(l2.try_fill_peer_cached(foreign, data, other_vmid, 1, other_identity));
+    ASSERT_EQ(l2.flush_for_completion(*access), VmAccessOutcome::Complete);
+    EXPECT_FALSE(L2CacheTestAccess::resident(l2, selected, vmid));
+    ASSERT_EQ(l2.flush_for_completion(*access), VmAccessOutcome::Complete);
+    EXPECT_TRUE(L2CacheTestAccess::resident(l2, foreign, other_vmid));
+    l2.invalidate_all();
+    ASSERT_EQ(l2.flush_for_completion(*access), VmAccessOutcome::Complete);
+  }
+
+  ASSERT_TRUE(l2.try_fill_peer_cached(selected, data, vmid, 1, identity));
+  ASSERT_TRUE(vm.unregister_address_space(handle));
+  EXPECT_FALSE(vm.try_acquire_current_namespace(*access));
+  ASSERT_EQ(l2.flush_for_completion(*access), VmAccessOutcome::Revoked);
+  EXPECT_TRUE(L2CacheTestAccess::resident(l2, selected, vmid));
+}
+
 TEST(L2CacheTest, CompletionRetiresOnlyTheSelectedRootsCuLines) {
   using rocjitsu::amdgpu::CompletionTracker;
   using rocjitsu::amdgpu::ComputeQueueRecord;
@@ -8779,6 +8895,8 @@ TEST(L2CacheTest, CompletionFlushRetiresOnlyCommittedPrefixAcrossTranslations) {
   l2.set_gpu_vm(&vm);
   std::array<uint8_t, L2Cache::LINE_SIZE> bytes{};
   bytes.fill(0x6b);
+  // A previous clean completion must not suppress later dirty publication.
+  ASSERT_EQ(l2.flush_for_completion(*access), VmAccessOutcome::Complete);
   const std::array<std::pair<uint32_t, uint32_t>, 1> dirty_range{{{48, 32}}};
   L2CacheTestAccess::store_prepared_dirty_line(l2, kAddress, bytes, kVmid, access->cache_identity(),
                                                0, dirty_range);

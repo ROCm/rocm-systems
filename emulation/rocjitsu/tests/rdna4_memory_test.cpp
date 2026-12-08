@@ -249,6 +249,31 @@ TEST_F(Rdna4MemoryTest, FlatSelectsItsSegmentBeforeAddingTheImmediate) {
   }
 }
 
+TEST_F(Rdna4MemoryTest, FlatDenseWaveWithAnInteriorPrivatePointer) {
+  // flat_load_b32 v0, v[2:3], offset:4
+  constexpr std::array words{0xec05007cu, 0u, 0x00000402u};
+  constexpr unsigned private_lane = 17;
+  constexpr uint64_t global = 0x70000;
+  wf_->set_exec(UINT32_MAX);
+  for (unsigned lane = 0; lane < 32; ++lane) {
+    const uint64_t pointer = lane == private_lane ? kPrivate : global + 4 * lane;
+    write_vector(2, uint32_t(pointer), lane);
+    write_vector(3, uint32_t(pointer >> 32), lane);
+    memory_.write32(global + 4 * (lane + 1), 100 + lane);
+  }
+  memory_.write32(wf_->scratch_base() + 4 * (32 + private_lane), 42);
+  ASSERT_NO_FATAL_FAILURE(issue(words));
+  for (unsigned lane = 0; lane < 32; ++lane) {
+    EXPECT_EQ(read_vector(0, lane), lane == private_lane ? 42u : 100 + lane);
+  }
+
+  // The private pointer remains in the source but no longer participates.
+  wf_->set_exec(UINT32_MAX ^ (1u << private_lane));
+  write_vector(0, 99, private_lane);
+  ASSERT_NO_FATAL_FAILURE(issue(words));
+  EXPECT_EQ(read_vector(0, private_lane), 99u);
+}
+
 TEST_F(Rdna4MemoryTest, PrivateScratchInterleavesDwordsAndRejectsMixedB64Atomic) {
   wf_->set_exec(2);
   memory_.write32(0x20000 + 132, 0x12345678);

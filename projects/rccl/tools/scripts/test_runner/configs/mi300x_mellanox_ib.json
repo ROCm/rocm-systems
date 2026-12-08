@@ -3722,6 +3722,11 @@
           "name": "CE_AllReduce_MinOp_2Ranks",
           "description": "128 MiB Min AllReduce: CE registered on the first call, CE 2-shot after, exact data and pipelined chunking",
           "test_filter": "CeMPI_AllReduce.MinOp128MiB"
+        },
+        {
+          "name": "CE_AllReduce_ProdOp_2Ranks",
+          "description": "128 MiB Prod AllReduce: CE registered on the first call, CE 2-shot after, exact data and pipelined chunking",
+          "test_filter": "CeMPI_AllReduce.ProdOp"
         }
       ]
     },
@@ -3881,6 +3886,15 @@
           "env_variables": {
             "RCCL_CE_REDUCE_PER_CHUNK": "1",
             "RCCL_CE_REDUCE_MAX_BLOCKS": "64"
+          }
+        },
+        {
+          "name": "CE_ReduceScatter_OneBlock_GroupedPipelinedBfloat16Average",
+          "description": "ReduceScatter CE multi-chunk BF16 Avg on a one-block reduce grid, so the block barrier runs with gridDim.x == 1 (8 ranks)",
+          "test_filter": "CeMPI_ReduceScatter.GroupedPipelinedBfloat16Average",
+          "timeout": 300,
+          "env_variables": {
+            "RCCL_CE_REDUCE_MAX_BLOCKS": "1"
           }
         },
         {
@@ -5705,6 +5719,14 @@
           "test_filter": "SymmetricKernelCorruptionTest.MisalignedBuffers_FourBytePackTier"
         },
         {
+          "name": "Symk_AllReduceSubWordSkew",
+          "description": "Forced AllReduce_RSxLD_AGxST at 2 CTAs on fp16 and fp8 inputs skewed 1-4 bytes: per-element head and tail, 4-byte tier, guard bytes",
+          "test_filter": "SymmetricKernelCorruptionTest.AllReduceSubWord_SkewedHeadAndFourByteTier",
+          "env_variables": {
+            "NCCL_SYM_CTAS": "2"
+          }
+        },
+        {
           "name": "Symk_AllGatherStoreCrossover",
           "description": "AllGather switches from LL to the store kernel at 1 MB on gfx950, skipped on other architectures",
           "test_filter": "SymmetricKernelCorruptionTest.AllGather_StoreKernelFrom1MB"
@@ -5713,6 +5735,14 @@
           "name": "Symk_AllGatherStoreData",
           "description": "Forced AllGather_ST with position-dependent data across its byte, 4-byte and 16-byte tiers and in-place",
           "test_filter": "SymmetricKernelCorruptionTest.AllGatherST_PositionDependentData"
+        },
+        {
+          "name": "Symk_AllReduceLLTailWave",
+          "description": "Forced AllReduce_AGxLL_R at 1 CTA: multi-epoch counts with a short last epoch, odd counts and a one-float input skew (unaligned arm), guard elements, bounded wait",
+          "test_filter": "SymmetricKernelCorruptionTest.AllReduceLL_PinnedTailWave",
+          "env_variables": {
+            "NCCL_SYM_CTAS": "1"
+          }
         },
         {
           "name": "Symk_GroupedAllGatherVaryingSizes",

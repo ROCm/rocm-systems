@@ -727,13 +727,9 @@ impl AllocationOperations for LinuxKfdDriver {
                 "secondary KFD contexts cannot bind host-owned pages",
             ));
         }
-        if let MemoryKind::DeviceLocal {
-            coherent,
-            extended_coherent: true,
-            uncached,
-            ..
-        } = kind
-            && (!coherent || uncached)
+        if matches!(kind, MemoryKind::DeviceLocal {
+            coherent, extended_coherent: true, uncached, ..
+        } if !coherent || uncached)
         {
             return Err(error(
                 ErrorKind::InvalidArgument,
@@ -1020,8 +1016,31 @@ impl UserQueueResource for KfdQueue {
         KfdQueue::progress(self)
     }
 
+    fn publication_consumed(&self) -> bool {
+        KfdQueue::publication_consumed(self)
+    }
+
     fn inactivate(&mut self) -> Result<(), Error> {
         KfdQueue::inactivate(self)
+    }
+
+    fn execution_status(&self) -> Result<(), Error> {
+        KfdQueue::execution_status(self)
+    }
+
+    fn query_vm_fault(&self) -> Result<bool, Error> {
+        KfdQueue::query_vm_fault(self)
+    }
+
+    #[allow(unsafe_code)]
+    unsafe fn retire_execution(&mut self) -> Result<(), Error> {
+        KfdQueue::retire_execution(self)
+    }
+
+    #[allow(unsafe_code)]
+    unsafe fn set_dispatch_timestamps(&self, enabled: bool) -> Result<(), Error> {
+        // SAFETY: The caller joined all work and serialized reconfiguration.
+        unsafe { KfdQueue::set_dispatch_timestamps(self, enabled) }
     }
 
     fn set_priority(&mut self, priority: QueuePriority) -> Result<(), Error> {
@@ -1035,6 +1054,17 @@ impl UserQueueResource for KfdQueue {
     #[allow(unsafe_code)]
     unsafe fn set_scratch(&mut self, scratch: Option<QueueScratch>) -> Result<(), Error> {
         KfdQueue::set_scratch(self, scratch)
+    }
+
+    #[allow(unsafe_code)]
+    unsafe fn enable_scratch_service(&mut self, event: Option<(u64, u32)>) -> Result<usize, Error> {
+        KfdQueue::enable_scratch_service(self, event)
+    }
+
+    #[allow(unsafe_code)]
+    unsafe fn update_serviced_scratch(&self, scratch: Option<QueueScratch>) -> Result<(), Error> {
+        // SAFETY: The caller serializes service and keeps backing live.
+        unsafe { KfdQueue::update_serviced_scratch(self, scratch) }
     }
 
     fn enable_async_scratch(&mut self) -> Result<(), Error> {
@@ -1133,3 +1163,7 @@ mod sampling_tests {
         assert!(PcSamplingIntervalRestriction::PowerOfTwo.permits(8));
     }
 }
+
+#[cfg(test)]
+#[path = "tests/operations.rs"]
+mod tests;
