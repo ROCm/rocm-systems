@@ -218,7 +218,8 @@ jobs:
           NIGHTLY_RECENT_BUILDS: ${{ steps.nightly.outputs.nightly_recent_builds }}
         # build_CI_images_matrix, ci_images, and published_ci_images are
         # computed by util/build-ci-images-matrix.sh (see plan_ci_images).
-        # Sourcing it sets the shell vars from the env vars above: a Dockerfile
+        # Sourcing it sets the shell vars from the env vars above, and
+        # AIS_DEFAULT_CI_IMAGE_KEY from the workflow's env: a Dockerfile
         # change rebuilds the whole catalog, otherwise only nightly rows whose
         # images aren't already published in GHCR (querying the registry) are
         # kept -- so in the common case the set is empty and build_CI_image is
