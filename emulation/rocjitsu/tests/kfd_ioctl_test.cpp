@@ -166,7 +166,7 @@ public:
     std::lock_guard set_lock(cache.set_mutex(line_address));
     simdojo::CacheTag *tag = cache.cache_.allocate(line_address, vmid);
     cache.cache_.write_line(line_address, bytes.data(), 0, L2Cache::LINE_SIZE, vmid);
-    tag->cache_identity = cache_identity;
+    cache.set_tag_identity(*tag, cache_identity);
     tag->admission_generation = generation;
     tag->dirty = true;
     tag->coherence = simdojo::CoherenceState::MODIFIED;
@@ -13553,6 +13553,11 @@ TEST_F(KfdIoctlTest, KfdGpuMapGrantsGatePinnedVmAccess) {
     ASSERT_TRUE(first_grant);
     const auto view = first->local_grant_view(allocation.va_addr, 1);
     EXPECT_TRUE(view.covers(allocation.va_addr, host.size()));
+    EXPECT_TRUE(view.covers(allocation.va_addr + host.size() - 1, 1));
+    EXPECT_FALSE(view.covers(allocation.va_addr - 1, 1));
+    EXPECT_FALSE(view.covers(allocation.va_addr + host.size(), 1));
+    EXPECT_FALSE(view.covers(UINT64_MAX, 1));
+    EXPECT_FALSE(view.covers(allocation.va_addr, SIZE_MAX));
     EXPECT_FALSE(view.covers(allocation.va_addr, 0));
     EXPECT_FALSE(view.covers(allocation.va_addr + host.size() - 1, 2));
     EXPECT_FALSE(first->local_admission(allocation.va_addr + host.size() - 1, 2));
@@ -19207,7 +19212,8 @@ TEST_P(KfdInstructionRejectionTest, RoutesFailureToQueueOwner) {
   auto group = std::make_shared<rocjitsu::ExecutionPluginGroup>(rocjitsu::PluginSinkConfig{});
   ASSERT_TRUE(group->add(std::move(lifecycle)));
   soc_->set_plugin_group(group);
-  auto *cu = soc_->xcd(0)->command_processor()->compute_units().front();
+  auto *queue_owner = soc_->xcd(0)->command_processor();
+  auto *cu = queue_owner->compute_units().front();
   if (GetParam().registered) {
     void *doorbell = driver_->mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED,
                                    static_cast<off_t>(create.doorbell_offset));
@@ -19241,11 +19247,12 @@ TEST_P(KfdInstructionRejectionTest, RoutesFailureToQueueOwner) {
       for (auto *candidate : cp->compute_units()) {
         if (candidate->wf(observed->waves.front()->wf_id()) == observed->waves.front()) {
           cu = candidate;
+          queue_owner = cp;
         }
       }
     });
-    EXPECT_TRUE(cu->command_processor()->has_dispatch_for_test(
-        create.queue_id, driver_->local_process_id(), observed->waves.front()->dispatch_id()));
+    EXPECT_TRUE(queue_owner->has_dispatch_for_test(create.queue_id, driver_->local_process_id(),
+                                                   observed->waves.front()->dispatch_id()));
   } else {
     auto *unregistered = cu->dispatch_wf(0, entry_pc, /*sgprs=*/96, /*vgprs=*/4);
     ASSERT_NE(unregistered, nullptr);
@@ -19336,8 +19343,7 @@ TEST_P(KfdInstructionRejectionTest, RoutesFailureToQueueOwner) {
   for (auto *resident : observed->waves) {
     EXPECT_TRUE(resident->is_halted());
   }
-  EXPECT_TRUE(cu->command_processor()->queue_faulted_for_test(create.queue_id,
-                                                              driver_->local_process_id()));
+  EXPECT_TRUE(queue_owner->queue_faulted_for_test(create.queue_id, driver_->local_process_id()));
 }
 
 INSTANTIATE_TEST_SUITE_P(
@@ -19550,7 +19556,8 @@ TEST_F(KfdIoctlCdna5Test, RuntimeTrapInterruptSignalsQueueExceptionFromM0) {
   pending_peer.total_wgs = 1;
   pending_peer.kind = rocjitsu::amdgpu::DispatchPacketKind::Kernel;
   const uint64_t peer_workgroups = peer_cp->dispatched_workgroups();
-  peer_cp->accept_fanout_shard(std::move(pending_peer));
+  // GCC 13 warns about moving the vector in the disengaged enabled_cus optional.
+  peer_cp->accept_fanout_shard(pending_peer);
 
   cu->step(); // Enter the configured trap handler.
   cu->step(); // Load a doorbell-only M0 value.

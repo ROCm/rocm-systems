@@ -4,6 +4,7 @@
 set(_target_fixtures)
 set(_recording_cases
     recording_distinct_lanes
+    recording_repeated_lane_four
     recording_repeated_disjoint
     recording_repeated_same_lane
     recording_fourth_address
@@ -89,13 +90,30 @@ foreach(
             38
             39
             42
+            43
+            44
+            45
+            46
             barrier-max${_barrier_max_below}
             barrier-max${_wave_size}
             barrier-max${_barrier_max_above}
             no-barrier-max${_wave_size}
         )
         if(_gpu STREQUAL "gfx1250")
-            list(APPEND _barrier_cases 9 40 41)
+            list(
+                APPEND _barrier_cases
+                9
+                40
+                41
+                47
+                48
+                49
+                50
+            )
+        endif()
+        set(_target_recording_cases ${_recording_cases})
+        if(_gpu STREQUAL "gfx942")
+            list(APPEND _target_recording_cases recording_full_wave)
         endif()
         foreach(
             _case
@@ -116,7 +134,7 @@ foreach(
                 dense-sites
                 ${_names}
                 ${_barrier_cases}
-                ${_recording_cases}
+                ${_target_recording_cases}
                 ${_uniform_store_cases}
         )
             set(_case_number ${_case})
@@ -144,7 +162,7 @@ foreach(
                     -DCONSAN_METADATA_TARGET="amdgcn-amd-amdhsa-unknown-${_gpu}"
                 )
             endif()
-            if(_case IN_LIST _recording_cases)
+            if(_case IN_LIST _target_recording_cases)
                 set(_case_number 1)
                 set(_fixture_name ${_case})
                 if(_case MATCHES "^recording_(distinct_lanes|repeated_)")
@@ -154,8 +172,13 @@ foreach(
                 endif()
                 if(_case STREQUAL "recording_repeated_same_lane")
                     list(APPEND _layout_options -DCONSAN_RECORD_SAME_LANE=1)
+                elseif(_case STREQUAL "recording_repeated_lane_four")
+                    list(APPEND _layout_options -DCONSAN_RECORD_LANE_FOUR=1)
                 elseif(_case STREQUAL "recording_fifth_address")
                     list(APPEND _layout_options -DCONSAN_RECORD_FIFTH=1)
+                elseif(_case STREQUAL "recording_full_wave")
+                    list(APPEND _layout_options -DCONSAN_RECORD_FULL_WAVE=1)
+                    set(_group_options -DCONSAN_GROUP_BYTES=256)
                 endif()
                 if(_case MATCHES "_disjoint$")
                     list(APPEND _layout_options -DCONSAN_RECORD_DISJOINT=1)
@@ -512,6 +535,35 @@ foreach(
                         -DCONSAN_DUAL_WRITE=${_dual_write}
                         -DCONSAN_DUAL_SCALE=${_scale}
                         -DCONSAN_DUAL_PEER=${_peer}
+                    )
+                endforeach()
+                foreach(
+                    _regression
+                    IN
+                    ITEMS values high cross-ordinal-collision
+                )
+                    if(
+                        _regression STREQUAL "cross-ordinal-collision"
+                        AND NOT _spacing STREQUAL "normal"
+                    )
+                        continue()
+                    endif()
+                    set(_name dual-b${_bits}-${_spacing}-${_regression})
+                    set(_high 0)
+                    set(_colliding 0)
+                    if(_regression STREQUAL "high")
+                        set(_high 1)
+                    elseif(_regression STREQUAL "cross-ordinal-collision")
+                        set(_colliding 1)
+                    endif()
+                    list(
+                        APPEND _dual_specs
+                        ${_name}:${_bits}:0:${_high}:0:${_colliding}
+                    )
+                    set(_dual_options_${_name}
+                        -DCONSAN_DUAL_READ=${_dual_read}
+                        -DCONSAN_DUAL_WRITE=${_dual_write}
+                        -DCONSAN_DUAL_REGRESSION=1
                     )
                 endforeach()
             endforeach()

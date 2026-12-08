@@ -62,11 +62,6 @@ UNREACHED_APIS = {
     "amdsmi_get_afids_from_cper": "needs CPER records; the fake reports none by default",
     "amdsmi_get_gpu_accelerator_partition_profile_config": "partition profile query",
     "amdsmi_get_gpu_compute_process_gpus": "needs processes; the fake reports none by default",
-    "amdsmi_get_lib_version": "component version query, not exposed by rdci",
-    "amdsmi_get_power_cap_info": "rdci config has no --host option",
-    "amdsmi_set_power_cap": "rdci config has no --host option",
-    "amdsmi_set_gpu_clk_limit": "rdci config has no --host option",
-    "amdsmi_set_gpu_perf_level": "rdci config has no --host option",
     "amdsmi_reset_gpu": "policy reset action needs a breached threshold",
 }
 
@@ -399,6 +394,92 @@ def test_discovery_shows_each_partitions_resources(tools, tmp_path, parts, xcc, 
     assert code == 0, f"rdcd exited with {code}\n{d.output()}"
 
 
+@pytest.mark.parametrize("parts", [2, 8])
+def test_discovery_shows_the_partitions_of_listed_partitions(tools, tmp_path, parts):
+    # Two partitioned GPUs: rdc_device_get_all() lists every partition, each counting 1 in
+    # rdc_get_num_partition(). rdci discovery -i still finds that GPU 0 and GPU 1 have parts
+    # partitions each, g0.0 to g1.(parts - 1). The checks hold for develop's display, which shows
+    # under GPU index i the partitions of physical GPU i, and for one that shows each partition
+    # once: every GPU index shows partitions, no label twice, none past a GPU's partitions.
+    d = Rdcd(tools, tmp_path, gpus=2, RDC_FAKE_PARTITIONS=parts).start()
+    try:
+        out = d.ok("discovery", "-i")
+        assert f"{2 * parts} GPUs found" in out, out
+        rows = {}
+        index = None
+        for line in out.splitlines():
+            if m := re.match(r"^(\d+)\s{2,}", line):
+                index = int(m.group(1))
+                rows[index] = []
+            elif m := re.match(r"^\s+g(\d+)\.(\d+)\s", line):
+                assert index is not None, out
+                rows[index].append((int(m.group(1)), int(m.group(2))))
+        assert sorted(rows) == list(range(2 * parts)), out
+        labels = [label for partitions in rows.values() for label in partitions]
+        assert all(rows.values()), out
+        assert len(labels) == len(set(labels)), out
+        assert all(p < parts for _, p in labels), out
+        assert {(g, p) for g in range(2) for p in range(parts)} <= set(labels), out
+    finally:
+        code = d.stop()
+    assert code == 0, f"rdcd exited with {code}\n{d.output()}"
+
+
+# Three or four GPUs in DPX, each listed as two GPU indexes. AMD SMI cannot identify either
+# partition of fake GPU 0, or of fake GPUs 0 and 1 (next to each other). rdci discovery -i
+# still shows partitions for every other GPU index.
+@pytest.mark.parametrize("gpus, unidentified", [(3, 1), (4, 2)])
+def test_discovery_shows_the_partitions_after_an_unidentified_gpu(
+    tools, tmp_path, gpus, unidentified
+):
+    d = Rdcd(
+        tools,
+        tmp_path,
+        gpus=gpus,
+        RDC_FAKE_PARTITIONS=2,
+        RDC_FAKE_FAIL=",".join(f"amdsmi_get_processor_type@{p}" for p in range(2 * unidentified)),
+    )
+    d.arm()  # rdcd lists the GPUs when it starts
+    d.start()
+    try:
+        out = d.ok("discovery", "-i")
+        assert f"{2 * gpus} GPUs found" in out, out
+        rows = {}
+        for line in out.splitlines():
+            if m := re.match(r"^(\d+)\s{2,}(.*)$", line):
+                index = int(m.group(1))
+                rows[index] = (m.group(2).strip(), [])
+            elif m := re.match(r"^\s+(g\d+\.\d+)\s", line):
+                rows[index][1].append(m.group(1))
+        assert sorted(rows) == list(range(2 * gpus)), out
+        for index, (device, partitions) in rows.items():
+            if index < 2 * unidentified:
+                assert device == "unavailable", out
+            else:
+                assert partitions, out
+    finally:
+        code = d.stop()
+    assert code == 0, f"rdcd exited with {code}\n{d.output()}"
+
+
+def test_dmon_takes_the_partitions_of_physical_gpus(tools, tmp_path):
+    # Two GPUs in DPX, listed as four: g1.1 is partition 1 of physical GPU 1 (fake GPU 1),
+    # not of the GPU listed as 1 (a partition of fake GPU 0).
+    d = Rdcd(tools, tmp_path, gpus=2, RDC_FAKE_PARTITIONS=2).start()
+    try:
+        out = d.ok("dmon", "-e", "100", "-i", "g1.1", "-c", "1")
+        assert re.search(rf"^g1\.1\s+{golden.expected(100, 1)}\s*$", out, re.M), out
+        r = d.rdci("dmon", "-e", "100", "-i", "g1.2", "-c", "1")
+        # RDC_ST_BAD_PARAMETER
+        assert r.returncode == 5 and "supports only 2 partitions" in r.stdout + r.stderr, r
+        r = d.rdci("dmon", "-e", "100", "-i", "g2.0", "-c", "1")
+        # RDC_ST_NOT_FOUND
+        assert r.returncode == 6 and "physical GPU 2 of partition g2.0" in r.stdout + r.stderr, r
+    finally:
+        code = d.stop()
+    assert code == 0, f"rdcd exited with {code}\n{d.output()}"
+
+
 def test_dmon_reports_each_gpus_own_values(rdcd):
     names = _field_names(rdcd)
     gpus = ",".join(str(g) for g in range(NUM_GPUS))
@@ -461,7 +542,8 @@ def test_policy_lifecycle(rdcd):
     out = rdcd.ok("policy", "-g", gid, "--get")
     assert re.search(r"Temperature Limit\s*\|\s*95\s*\|\s*Notify", out), out
     rdcd.ok("policy", "-g", gid, "--clear")
-    assert "Temperature Limit" not in rdcd.ok("policy", "-g", gid, "--get")
+    out = rdcd.ok("policy", "-g", gid, "--get")
+    assert out.strip() == f"No policy is set on GPU group {gid}", out
 
 
 # ---------------------------------------------------------------------------
@@ -636,6 +718,9 @@ def _workload_commands(field_ids):
         ("policy", "-g", "{gid}", "-T", "95", "-A", "0"),
         ("policy", "-g", "{gid}", "--get"),
         ("policy", "-g", "{gid}", "--clear"),
+        ("config", "-g", "{gid}", "-s", "-p", "400", "-x", "1500", "-m", "1200"),
+        ("config", "-g", "{gid}", "-c"),
+        ("discovery", "-v"),
         ("diag", "-g", "{gid}", "-r", "1"),
     ]
 

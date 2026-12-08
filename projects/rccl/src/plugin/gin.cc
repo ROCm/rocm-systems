@@ -14,7 +14,7 @@
 #include "nccl_gin.h"
 #include "graph/topo.h"
 #include "gin/gin_anvil_reach.h"
-#include "gin/gin_bootstrap_agree.h"
+#include "bootstrap_agree.h"
 #include "gin/gin_host_proxy.h"
 #include "gin/gin_type_env.h"
 #ifdef ENABLE_ROCSHMEM_GIN
@@ -513,8 +513,8 @@ ncclResult_t ncclGinSetDefaultBackend(struct ncclComm* comm, uint64_t globalBitM
   if ((BIT(NCCL_GIN_TYPE_ANVIL_SDMA) & globalBitMask) &&
       ginAnvilFabricPodVotePredicate(comm->topo->nHosts, comm->nRanks, ginAnvilCrossNic(comm))) {
     const int localPod = ginAnvilUseFabricPod(comm) ? 1 : 0;
-    int allPod = 0;
-    NCCLCHECK(ncclGinBootstrapAgreeAll(comm, localPod, &allPod));
+    int allPod = localPod;
+    NCCLCHECK(ncclBootstrapAllReduceMin(comm, &allPod));
     if (localPod && !allPod) {
       WARN("GIN backend ANVIL_SDMA: not every rank is in the fabric pod with RCCL_GIN_ANVIL_FABRIC_POD=1 and "
            "RCCL_GIN_ANVIL_FABRIC_MEM=1; keeping it off across hosts");

@@ -72,14 +72,13 @@ void check_loose_unary_f64(Call call, Reference reference, bool gfx12, bool chec
             uint32_t fp_status = 0x80000000U;
 
             int result = call(flags, exec_mask, mode, r.v + aliasing_offset, r.v, &fp_status);
-            if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+            if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
               EXPECT_EQ(result, RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
               r.expect_preserved(input, 0, 0);
               EXPECT_EQ(fp_status, 0x80000000U);
               continue;
             }
-            if (!accepts_exact &&
-                semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+            if (!accepts_exact && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
               EXPECT_EQ(result, RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
               r.expect_preserved(input, 0, 0);
               EXPECT_EQ(fp_status, 0x80000000U);

@@ -7,6 +7,30 @@ use super::*;
 #[cfg(all(hsa_tool_dispatch, not(test)))]
 use crate::api_trace;
 
+/// Only a synchronous caller can receive BUSY and resume a paused shutdown.
+#[derive(Clone, Copy)]
+enum ShutdownExecutor {
+    /// A public call whose caller can observe a timeout and retry.
+    Caller,
+    /// A deferred executor that must finish both drains independently.
+    Helper,
+}
+
+impl ShutdownExecutor {
+    /// Waits for all generation leases using this executor's timeout policy.
+    fn drain(self, inflight: &InFlightTracker) -> bool {
+        match self {
+            Self::Caller => inflight.wait_idle_for(Duration::from_secs(5)),
+            Self::Helper => {
+                // The originating callback has already received SUCCESS. Keep
+                // this executor responsible for both drains until its leases end.
+                inflight.wait_idle();
+                inflight.is_closed_and_idle()
+            }
+        }
+    }
+}
+
 /// Keeps a completed checkpoint owned and makes its executor available to retry.
 fn pause_shutdown(number: u64, transition: &mut LifecycleTransition) -> Status {
     let mut registry = match lock() {
@@ -23,7 +47,7 @@ fn pause_shutdown(number: u64, transition: &mut LifecycleTransition) -> Status {
 }
 
 /// Retires one HSA session, resuming only its last incomplete drain checkpoint.
-fn finish_prepared_shutdown(number: u64) -> Status {
+fn finish_prepared_shutdown(number: u64, executor: ShutdownExecutor) -> Status {
     let _entry = LifecycleCallScope::enter_helper();
     let mut transition = LifecycleTransition::preparing(number);
     let (stage, inflight, logging) = {
@@ -47,7 +71,7 @@ fn finish_prepared_shutdown(number: u64) -> Status {
     if stage == ShutdownStage::Calls {
         // A borrowed FILE may reenter HSA; its drain stays outside the registry.
         logging.stop();
-        if !inflight.wait_idle_for(Duration::from_secs(5)) {
+        if !executor.drain(&inflight) {
             return pause_shutdown(number, &mut transition);
         }
         #[cfg(all(hsa_tool_dispatch, not(test)))]
@@ -73,7 +97,7 @@ fn finish_prepared_shutdown(number: u64) -> Status {
     }
     // Successful preparation is recorded before this timeout. A retry cannot
     // replay SDK preparation or reopen delegation for additional tool work.
-    if !inflight.wait_idle_for(Duration::from_secs(5)) {
+    if !executor.drain(&inflight) {
         return pause_shutdown(number, &mut transition);
     }
     let callbacks = {
@@ -255,7 +279,9 @@ pub(crate) fn shutdown() -> Status {
                 let (send, receive) = std::sync::mpsc::channel::<u64>();
                 if defer_cleanup(receive, |receive| {
                     if let Ok(number) = receive.recv() {
-                        let _ = plain_boundary(|| finish_prepared_shutdown(number));
+                        let _ = plain_boundary(|| {
+                            finish_prepared_shutdown(number, ShutdownExecutor::Helper)
+                        });
                     }
                 })
                 .is_err()
@@ -297,5 +323,5 @@ pub(crate) fn shutdown() -> Status {
         }
         return SUCCESS;
     }
-    finish_prepared_shutdown(number)
+    finish_prepared_shutdown(number, ShutdownExecutor::Caller)
 }

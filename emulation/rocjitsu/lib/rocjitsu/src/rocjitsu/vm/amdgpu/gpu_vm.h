@@ -100,6 +100,11 @@ public:
   virtual bool local_ingress_mapped(std::span<const MemoryIngressSpan>, uint64_t, uint64_t) const {
     return false;
   }
+  /// A nonzero generation certifies that copied read mappings with this
+  /// generation still satisfy local_ingress_mapped() and that the given
+  /// transport needs no separate page-table walk permit. Must be safe without
+  /// a state lease. Backing transfers always retain their own leases.
+  virtual uint64_t read_mapping_generation(const PhysicalMemoryAccess *) const { return 0; }
   /// @brief Read a live write grant for cache-tag freshness without authorizing
   /// a backing write. The returned direct-write flag remains advisory here.
   [[nodiscard]] virtual VmAccessAdmission query_cache_write_grant(uint64_t address,
@@ -211,8 +216,10 @@ public:
   /// @details Cacheable snapshots capture the policy and token under the same
   /// lease and invalidate that token before every policy mutation. Retain only
   /// copied policy, never a backing pointer. The default remains uncached.
-  [[nodiscard]] virtual VmMtypeSnapshot snapshot_mtype(uint64_t address) const {
-    return {.mtype = query_mtype(address)};
+  /// A refill may keep the slot's token if it still identifies the same
+  /// mutation counter. All policy fields and the captured epoch must be fresh.
+  virtual void snapshot_mtype(uint64_t address, VmMtypeSnapshot &slot) const {
+    slot = {.mtype = query_mtype(address)};
   }
 
   /// @brief Translate one span for a non-mutating address-validity probe.
@@ -230,6 +237,15 @@ public:
                                              uint64_t, uint64_t, size_t,
                                              std::span<std::byte>) const {
     return 0;
+  }
+
+  /// Optional independent UC dword reads under a shared mapping lease.
+  /// Only an ordinary local backing may handle the request. See
+  /// GpuVmAccess::try_read_local_uc_words for prefix and observer semantics.
+  [[nodiscard]] virtual VmAccessOutcome
+  try_read_local_uc_words(PhysicalMemoryAccess &, const VmLocalGrantView &, uint64_t,
+                          std::span<uint32_t>, Mtype, const std::function<void(uint64_t)> &) const {
+    return VmAccessOutcome::Complete;
   }
 };
 
@@ -379,7 +395,7 @@ public:
   [[nodiscard]] bool controlled_cache_backing_overlaps(uint32_t vmid, uint64_t address,
                                                        uint64_t size) const noexcept;
 
-  /// Short registry authority proving that a fill still targets the current
+  /// Short registry authority proving that a cache operation targets the current
   /// address-space generation. Release it on the acquiring thread before any
   /// VM callback or before destroying the GpuVm.
   class CurrentNamespaceLease {
@@ -406,6 +422,11 @@ public:
   [[nodiscard]] CurrentNamespaceLease
   try_acquire_current_namespace(AddressSpaceHandle handle,
                                 VmCacheNamespace expected) const noexcept;
+
+  /// Require the exact ordinary snapshot as well. A clean tag invalidation
+  /// may hold this lease until every selected tag is discarded.
+  [[nodiscard]] CurrentNamespaceLease
+  try_acquire_current_namespace(const GpuVmAccess &access) const noexcept;
 
   /// @brief Register one complete frontend-provided address-space binding.
   /// @details The VM retains the shared translator and backing in every access

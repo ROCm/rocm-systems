@@ -184,8 +184,8 @@ TEST(ScaledFp4NarrowCapturedCorners, Mi350xExponentOnlyScaleAndSpecialExponent) 
       {0x490d81cdU, 0x80000000U, 0x00000000U, 0xffc01234U, 0x490d817fU},
   };
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t sem : {RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS,
-                         RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL}) {
+    for (uint64_t sem : {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                         RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
       for (const auto &row : rows) {
         uint32_t d[64]{}, a[64]{}, b[64]{}, s[64]{};
         d[0] = row.d_init;

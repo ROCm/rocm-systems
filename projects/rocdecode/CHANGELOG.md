@@ -2,7 +2,17 @@
 
 Full documentation for rocDecode is available at [https://rocm.docs.amd.com/projects/rocDecode/en/latest/](https://rocm.docs.amd.com/projects/rocDecode/en/latest/)
 
-## (Unreleased) rocDecode 1.13.0
+## (Unreleased) rocDecode 1.14.0
+
+### Added
+
+### Resolved issues
+
+* Fixed a failed decoder initialization for a GPU on Linux persisting for the rest of the process. Later `rocDecGetDecoderCaps` calls reported the codec as unsupported instead of returning the error, and `rocDecCreateDecoder` kept failing with `ROCDEC_NOT_SUPPORTED`, even after the cause was fixed. Each call now retries the initialization, and a failed attempt no longer leaves the GPU's render node open. 
+* Fixed an unpaired H.264 field shifting field pairing for the rest of the stream, merging later fields into unrelated pictures. Whether a field completes a pair is now derived from the buffer holding the previous first field rather than from a count of the fields seen, and a first field that is never completed is released instead of holding its decoded picture buffer slot.
+* Fixed an AV1 tile group wrapping the remaining tile group size past zero when its coded tile size left no room for the tile size field, so the remaining tile sizes and offsets were read from past the end of the OBU and passed to the decoder. The tile size field and the tile data it describes are now both required to fit in the remaining tile group bytes.
+
+## rocDecode 1.13.0 for ROCm 10.3.0
 
 ### Added
 
@@ -12,6 +22,7 @@ Full documentation for rocDecode is available at [https://rocm.docs.amd.com/proj
 * A `--mem_type` option for the `run_rocDecode_Conformance.py` and `run_rocDecodeSamples.py` test scripts, which passes the output surface memory type to the samples as `-m` so conformance and performance runs can cover the copied modes as well as the default.
 * A `--mem-type` option for `validate.sh` and matching `m0`, `m1` and `m2` arguments for the `/validate` skill, which run the conformance phase once per listed output surface memory type, so a copied-mode failure that passes the default run is reported.
 * Support for gfx1251
+* The `test/tools/streamProbe` tool, which runs only the rocDecode parser over video streams, without decoding or using the GPU, and reports per stream the sequence callbacks and the decoder reconfigures they cause, the pictures decoded and displayed, and (for AV1) pictures decoded into a separate film-grain surface, for example to pick conformance streams for targeted tests.
 
 ### Resolved issues
 
@@ -33,6 +44,8 @@ Full documentation for rocDecode is available at [https://rocm.docs.amd.com/proj
 * Fixed HEVC streams that signal hypothetical reference decoder parameters in the video parameter set failing to decode at all. The first set of these parameters carries the common information even though the flag selecting it is not coded, and the parser was reading it as absent, so the rest of the video parameter set was parsed from the wrong bit position and the parameter set was rejected. Streams carrying these parameters only in the sequence parameter set, which is what most encoders emit, were never affected.
 * Fixed HEVC picture parameter sets being validated against the most recently parsed sequence parameter set instead of the one they reference. The slice header now derives its coding tree block geometry from the active sequence parameter set.
 * Fixed a rejected H.264 sequence parameter set discarding the valid one already stored under the same id, which stopped the stream decoding until a later sequence parameter set arrived.
+* Fixed a packet carrying two H.264 coded pictures, such as a complementary field pair, decoding the first picture with the second one's picture and sequence parameter sets, dimensions and decoded picture buffer state when the second picture refers to a picture parameter set with a different id. The parameter sets a slice refers to are now activated only once the picture accumulated before it has been submitted, so a sequence change takes effect on the picture that begins at the boundary rather than one picture early.
+* Fixed AVC streams losing every picture after a memory management control operation 5, an end of stream, a sequence re-activation or a decoded picture buffer resize. Emptying the decoded picture buffer left its occupancy count unchanged, so once the count reached the buffer's size no later picture could be bumped out of it.
 * Fixed the VP9 loop filter level table being rebuilt based on `loop_filter_delta_update` instead of `loop_filter_delta_enabled`, so a frame that disables the deltas could pass the previous frame's levels to the decoder.
 
 ## rocDecode 1.12.0 for ROCm 10.2.0

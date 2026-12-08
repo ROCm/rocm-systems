@@ -391,8 +391,17 @@ impl DrmRegisteredHost {
             return Ok(());
         }
         let address = self.address()?;
+        // Each render VM owns independent handles. Finish every possible
+        // detach before reporting the first error. The common VA and pages
+        // stay live until every mapping has confirmed release.
+        let mut first_error = None;
         for mapping in self.mappings.iter_mut().rev() {
-            mapping.free(address, self.native_size)?;
+            if let Err(error) = mapping.free(address, self.native_size) {
+                first_error.get_or_insert(error);
+            }
+        }
+        if let Some(error) = first_error {
+            return Err(error);
         }
         if let Some(reservation) = self.reservation.as_mut() {
             reservation
@@ -432,3 +441,7 @@ impl Drop for DrmRegisteredHost {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tests/registered_host.rs"]
+mod tests;

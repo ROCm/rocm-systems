@@ -57,6 +57,10 @@
 #include <vector>
 #include <memory>
 #include <sys/socket.h>
+#include <sys/wait.h>
+#include <csignal>
+#include <setjmp.h>
+#include <ctime>
 
 #include "suites/functional/virtual_memory.h"
 #include "common/base_rocr_utils.h"
@@ -2066,8 +2070,10 @@ void VirtMemoryTestBasic::Close() {
 }
 
 VirtMemoryTestInterProcess::VirtMemoryTestInterProcess(PoolType pool_type) : TestBase(), pool_type_(pool_type) {
-  const char* pool_name = (pool_type == PoolType::kCpuPool) ? "CPU" : "Device";
-  set_title((std::string("ROCr Virtual Memory Test - InterProcess (") + pool_name + " pool)").c_str());
+  const char* pool_name = "Device pool";
+  if (pool_type == PoolType::kCpuPool) pool_name = "CPU pool";
+  if (pool_type == PoolType::kPeerGpuHostAccess) pool_name = "peer GPU Host access";
+  set_title((std::string("ROCr Virtual Memory Test - InterProcess (") + pool_name + ")").c_str());
   set_description(" Tests Virtual Memory API with memory shared between two processes");
 }
 
@@ -2267,6 +2273,11 @@ int VirtMemoryTestInterProcess::ReceiveDmaBufFd(int socket) {
 }
 
 void VirtMemoryTestInterProcess::ParentProcessImpl() {
+  if (pool_type_ == PoolType::kPeerGpuHostAccess) {
+    ParentProcessPeerGpuHostAccess();
+    return;
+  }
+
   hsa_status_t err;
 
   void* addrRange = NULL;
@@ -2328,6 +2339,11 @@ void VirtMemoryTestInterProcess::ParentProcessImpl() {
 }
 
 void VirtMemoryTestInterProcess::ChildProcessImpl() {
+  if (pool_type_ == PoolType::kPeerGpuHostAccess) {
+    ChildProcessPeerGpuHostAccess();
+    return;
+  }
+
   int dmabuf_fd = -1;
   bool supp = false;
   hsa_status_t err;
@@ -2400,6 +2416,347 @@ void VirtMemoryTestInterProcess::ChildProcessImpl() {
   ASSERT_SUCCESS(hsa_amd_vmem_handle_release(imported_handle));
 
   PROCESS_LOG("Child: Virtual Memory test PASSED\n");
+}
+
+/*
+ * Peer-GPU Host access on imported VMM handles (ROCM-35365).
+ *
+ * Runtime::MappedHandleAllowedAgent::EnableAccess imports an imported dmabuf handle a second time
+ * when a CPU agent is granted access, so that it has a DRM fd to mmap through. It used to pick the
+ * first GPU agent for that import whatever GPU owned the memory. With the memory on any other GPU,
+ * the first GPU ended up holding a second import of a peer GPU's VRAM, and GPU to GPU copies
+ * between the owning GPUs stopped completing once two such buffers existed.
+ *
+ * The buffers have to live on two GPUs that are not the first GPU agent: with the owner equal to
+ * the first GPU the wrong choice is also the right one. Hence this test needs three GPUs. The
+ * exporter shares one VMM buffer from each of the second and third GPU, the importer grants
+ * {owner GPU, CPU} access on both, and the exporter runs large GPU to GPU copies between the two
+ * owning GPUs while the importer still holds the imports.
+ */
+namespace {
+
+// Phases of the peer-GPU Host access test, carried in SharedVirtMem::count.
+enum PeerPhase {
+  kPeerStart = 0,
+  kPeerFdsSent = 1,        // exporter: both dmabuf fds are in the socket
+  kPeerImportsReady = 2,   // importer: both buffers imported, mapped and CPU accessible
+  kPeerExporterDone = 3,   // exporter: copies finished, importer may release
+};
+
+constexpr size_t kPeerNumBufs = 2;               // one exported buffer on each of two GPUs
+constexpr size_t kPeerMinGpus = kPeerNumBufs + 1;  // plus the first GPU agent
+constexpr size_t kPeerMaxBufSize = 1ull << 30;
+constexpr size_t kPeerMinBufSize = 64ull << 20;
+constexpr size_t kPeerPatternBytes = 4096;       // written by the importer through its CPU mapping
+constexpr int kPeerCopyRounds = 3;
+constexpr uint64_t kPeerPhaseTimeoutNs = 120ull * 1000000000ull;
+constexpr uint64_t kPeerCopyTimeoutNs = 60ull * 1000000000ull;
+
+uint64_t NowNs() {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return static_cast<uint64_t>(ts.tv_sec) * 1000000000ull + ts.tv_nsec;
+}
+
+// Wait for the other process to reach 'phase'. False on timeout or when that process failed.
+bool WaitForPeerPhase(SharedVirtMem* shared, int phase, const std::atomic<int>& peer_status) {
+  const uint64_t deadline = NowNs() + kPeerPhaseTimeoutNs;
+  while (shared->count < phase) {
+    if (peer_status < 0 || NowNs() > deadline) return false;
+    sched_yield();
+  }
+  return true;
+}
+
+// Both processes derive the owning GPUs from the same enumeration order. The first GPU agent is
+// the one the runtime used for the second import.
+bool PickPeerGpus(std::vector<hsa_agent_t>* owners, size_t* min_avail) {
+  std::vector<hsa_agent_t> gpus;
+  if (hsa_iterate_agents(rocrtst::IterateGPUAgents, &gpus) != HSA_STATUS_SUCCESS) return false;
+  if (gpus.size() < kPeerMinGpus) return false;
+
+  *min_avail = SIZE_MAX;
+  for (size_t i = 1; i <= kPeerNumBufs; ++i) {
+    size_t avail = 0;
+    if (hsa_agent_get_info(gpus[i], static_cast<hsa_agent_info_t>(HSA_AMD_AGENT_INFO_MEMORY_AVAIL),
+                           &avail) != HSA_STATUS_SUCCESS) {
+      return false;
+    }
+    *min_avail = std::min(*min_avail, avail);
+    owners->push_back(gpus[i]);
+  }
+  return true;
+}
+
+sigjmp_buf g_peer_fault_env;
+
+void PeerFaultHandler(int) { siglongjmp(g_peer_fault_env, 1); }
+
+// Fill the first kPeerPatternBytes of a buffer through its CPU mapping. False if the mapping
+// faults, instead of killing the process.
+bool WritePatternThroughCpuMapping(void* va, size_t index) {
+  struct sigaction sa = {}, old_bus = {}, old_segv = {};
+  sa.sa_handler = PeerFaultHandler;
+  sigemptyset(&sa.sa_mask);
+  sigaction(SIGBUS, &sa, &old_bus);
+  sigaction(SIGSEGV, &sa, &old_segv);
+
+  bool ok = true;
+  if (sigsetjmp(g_peer_fault_env, 1) == 0) {
+    volatile uint32_t* words = static_cast<volatile uint32_t*>(va);
+    for (size_t w = 0; w < kPeerPatternBytes / sizeof(uint32_t); ++w) {
+      words[w] = 0xC0DE0000u + static_cast<uint32_t>(index) * 0x100 + static_cast<uint32_t>(w);
+    }
+    // Push the write-combined stores out before the exporter looks.
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+  } else {
+    ok = false;
+  }
+
+  sigaction(SIGBUS, &old_bus, nullptr);
+  sigaction(SIGSEGV, &old_segv, nullptr);
+  return ok;
+}
+
+}  // namespace
+
+void VirtMemoryTestInterProcess::ParentProcessPeerGpuHostAccess() {
+  hsa_status_t err;
+
+  bool supp = false;
+  ASSERT_SUCCESS(hsa_system_get_info(HSA_AMD_SYSTEM_INFO_VIRTUAL_MEM_API_SUPPORTED, (void*)&supp));
+  std::vector<hsa_agent_t> owners;
+  size_t min_avail = 0;
+  if (!supp || !PickPeerGpus(&owners, &min_avail)) {
+    if (verbosity() > 0) {
+      std::cout << "    Needs the Virtual Memory API and at least " << kPeerMinGpus
+                << " GPUs - Skipping." << std::endl;
+      std::cout << kSubTestSeparator << std::endl;
+    }
+    return;
+  }
+
+  hsa_amd_memory_pool_t pools[kPeerNumBufs] = {};
+  size_t granule = rec_mem_granule;
+  for (size_t i = 0; i < kPeerNumBufs; ++i) {
+    ASSERT_SUCCESS(hsa_amd_agent_iterate_memory_pools(owners[i], rocrtst::GetGlobalMemoryPool,
+                                                      &pools[i]));
+    rocrtst::pool_info_t pool_i;
+    if (pools[i].handle == 0 || rocrtst::AcquirePoolInfo(pools[i], &pool_i) != HSA_STATUS_SUCCESS ||
+        !pool_i.alloc_allowed) {
+      if (verbosity() > 0) std::cout << "    No allocatable GPU pool - Skipping." << std::endl;
+      shared_->parent_status = -1;  // Tell the importer to exit instead of waiting out the phase.
+      return;
+    }
+    granule = std::max(granule, pool_i.alloc_rec_granule);
+  }
+
+  // Leave room on every GPU for the exported buffer and two copy buffers.
+  size_t buf_size = std::min(kPeerMaxBufSize, min_avail / 8) / granule * granule;
+  if (buf_size < kPeerMinBufSize) {
+    if (verbosity() > 0) std::cout << "    Not enough free GPU memory - Skipping." << std::endl;
+    shared_->parent_status = -1;  // Tell the importer to exit instead of waiting out the phase.
+    return;
+  }
+  shared_->size = buf_size;
+  PROCESS_LOG("Parent: owners are GPU agents 1 and 2, buffer size %zu MiB\n", buf_size >> 20);
+
+  std::vector<hsa_agent_t> cpus;
+  ASSERT_SUCCESS(hsa_iterate_agents(rocrtst::IterateCPUAgents, &cpus));
+  ASSERT_FALSE(cpus.empty());
+
+  hsa_amd_vmem_alloc_handle_t handles[kPeerNumBufs] = {};
+  void* exported_va[kPeerNumBufs] = {};
+  void* copy_src[kPeerNumBufs] = {};
+  void* copy_dst[kPeerNumBufs] = {};
+
+  close(shared_->sv[1]);
+  for (size_t i = 0; i < kPeerNumBufs; ++i) {
+    // The exported VMM buffer, as PyTorch's expandable segments would create it.
+    ASSERT_SUCCESS(hsa_amd_vmem_handle_create(pools[i], buf_size, MEMORY_TYPE_NONE, 0, &handles[i]));
+    ASSERT_SUCCESS(hsa_amd_vmem_address_reserve(&exported_va[i], buf_size, 0, 0));
+    ASSERT_SUCCESS(hsa_amd_vmem_map(exported_va[i], buf_size, 0, handles[i], 0));
+    hsa_amd_memory_access_desc_t desc = {HSA_ACCESS_PERMISSION_RW, owners[i]};
+    ASSERT_SUCCESS(hsa_amd_vmem_set_access(exported_va[i], buf_size, &desc, 1));
+
+    int dmabuf_fd = -1;
+    ASSERT_SUCCESS(hsa_amd_vmem_export_shareable_handle(&dmabuf_fd, handles[i], 0));
+    ASSERT_GE(dmabuf_fd, 0);
+    ASSERT_EQ(SendDmaBufFd(shared_->sv[0], dmabuf_fd), 0);
+    close(dmabuf_fd);
+
+    // The buffers the "broadcast" moves between the two GPUs.
+    ASSERT_SUCCESS(hsa_amd_memory_pool_allocate(pools[i], buf_size, 0, &copy_src[i]));
+    ASSERT_SUCCESS(hsa_amd_memory_pool_allocate(pools[i], buf_size, 0, &copy_dst[i]));
+    ASSERT_SUCCESS(hsa_amd_agents_allow_access(owners.size(), owners.data(), nullptr, copy_src[i]));
+    ASSERT_SUCCESS(hsa_amd_agents_allow_access(owners.size(), owners.data(), nullptr, copy_dst[i]));
+    ASSERT_SUCCESS(hsa_amd_memory_fill(copy_src[i], 0xA5A50000u + static_cast<uint32_t>(i),
+                                       buf_size / sizeof(uint32_t)));
+  }
+  shared_->count = kPeerFdsSent;
+
+  PROCESS_LOG("Parent: waiting for the importer to grant Host access\n");
+  FORK_ASSERT_EQ(true, WaitForPeerPhase(shared_, kPeerImportsReady, shared_->child_status),
+                 "Parent: importer did not finish importing\n");
+
+  // The importer wrote a pattern through its CPU mapping. The owning GPU must see it.
+  void* host_buf = nullptr;
+  ASSERT_SUCCESS(hsa_amd_memory_pool_allocate(cpu_pool(), kPeerPatternBytes, 0, &host_buf));
+  ASSERT_SUCCESS(hsa_amd_agents_allow_access(owners.size(), owners.data(), nullptr, host_buf));
+  hsa_signal_t sig;
+  ASSERT_SUCCESS(hsa_signal_create(1, 0, nullptr, &sig));
+  for (size_t i = 0; i < kPeerNumBufs; ++i) {
+    memset(host_buf, 0, kPeerPatternBytes);
+    hsa_signal_store_screlease(sig, 1);
+    ASSERT_SUCCESS(hsa_amd_memory_async_copy(host_buf, cpus[0], exported_va[i], owners[i],
+                                             kPeerPatternBytes, 0, nullptr, sig));
+    ASSERT_EQ(0, hsa_signal_wait_scacquire(sig, HSA_SIGNAL_CONDITION_LT, 1, kPeerCopyTimeoutNs,
+                                           HSA_WAIT_STATE_BLOCKED));
+    const uint32_t* words = static_cast<const uint32_t*>(host_buf);
+    for (size_t w = 0; w < kPeerPatternBytes / sizeof(uint32_t); ++w) {
+      ASSERT_EQ(0xC0DE0000u + static_cast<uint32_t>(i) * 0x100 + w, words[w])
+          << "Importer CPU write not visible to the owning GPU, buffer " << i << " word " << w;
+    }
+  }
+
+  // GPU to GPU traffic between the owners while the importer holds the two imports.
+  for (int round = 0; round < kPeerCopyRounds; ++round) {
+    hsa_signal_t sigs[kPeerNumBufs];
+    for (size_t i = 0; i < kPeerNumBufs; ++i) {
+      const size_t j = (i + 1) % kPeerNumBufs;
+      ASSERT_SUCCESS(hsa_signal_create(1, 0, nullptr, &sigs[i]));
+      ASSERT_SUCCESS(hsa_amd_memory_async_copy(copy_dst[j], owners[j], copy_src[i], owners[i],
+                                               buf_size, 0, nullptr, sigs[i]));
+    }
+    for (size_t i = 0; i < kPeerNumBufs; ++i) {
+      const hsa_signal_value_t v = hsa_signal_wait_scacquire(
+          sigs[i], HSA_SIGNAL_CONDITION_LT, 1, kPeerCopyTimeoutNs, HSA_WAIT_STATE_BLOCKED);
+      if (v != 0) {
+        // The GPUs are wedged. Tearing down the runtime would block as well, so stop here and let
+        // the importer exit.
+        std::cout << "Parent: GPU to GPU copy " << i << " in round " << round
+                  << " did not complete in " << kPeerCopyTimeoutNs / 1000000000ull
+                  << " s: HANG (ROCM-35365)" << std::endl;
+        shared_->count = kPeerExporterDone;
+        ADD_FAILURE() << "GPU to GPU copy hung after Host access was granted on imported handles";
+        fflush(stdout);
+        kill(child_, SIGKILL);
+        _exit(EXIT_FAILURE);
+      }
+    }
+    for (size_t i = 0; i < kPeerNumBufs; ++i) hsa_signal_destroy(sigs[i]);
+  }
+
+  // The data must have arrived.
+  for (size_t i = 0; i < kPeerNumBufs; ++i) {
+    const size_t j = (i + 1) % kPeerNumBufs;
+    memset(host_buf, 0, kPeerPatternBytes);
+    hsa_signal_store_screlease(sig, 1);
+    ASSERT_SUCCESS(hsa_amd_memory_async_copy(host_buf, cpus[0], copy_dst[j], owners[j],
+                                             kPeerPatternBytes, 0, nullptr, sig));
+    ASSERT_EQ(0, hsa_signal_wait_scacquire(sig, HSA_SIGNAL_CONDITION_LT, 1, kPeerCopyTimeoutNs,
+                                           HSA_WAIT_STATE_BLOCKED));
+    const uint32_t expected = 0xA5A50000u + static_cast<uint32_t>(i);
+    for (size_t w = 0; w < kPeerPatternBytes / sizeof(uint32_t); ++w) {
+      ASSERT_EQ(expected, static_cast<const uint32_t*>(host_buf)[w]);
+    }
+  }
+
+  shared_->count = kPeerExporterDone;
+  int child_exit = 0;
+  ASSERT_EQ(child_, waitpid(child_, &child_exit, 0));
+  child_ = 0;
+  ASSERT_EQ(0, shared_->child_status) << "Importer reported an error";
+
+  ASSERT_SUCCESS(hsa_signal_destroy(sig));
+  ASSERT_SUCCESS(hsa_amd_memory_pool_free(host_buf));
+  for (size_t i = 0; i < kPeerNumBufs; ++i) {
+    ASSERT_SUCCESS(hsa_amd_memory_pool_free(copy_src[i]));
+    ASSERT_SUCCESS(hsa_amd_memory_pool_free(copy_dst[i]));
+    ASSERT_SUCCESS(hsa_amd_vmem_unmap(exported_va[i], buf_size));
+    ASSERT_SUCCESS(hsa_amd_vmem_handle_release(handles[i]));
+    ASSERT_SUCCESS(hsa_amd_vmem_address_free(exported_va[i], buf_size));
+  }
+  PROCESS_LOG("Parent: peer GPU Host access test PASSED\n");
+}
+
+void VirtMemoryTestInterProcess::ChildProcessPeerGpuHostAccess() {
+  // Fatal for this process: tell the exporter and leave. There is nothing to clean up that
+  // process exit does not do.
+#define CHILD_CHECK(expr)                                                                          \
+  do {                                                                                             \
+    const hsa_status_t status_ = (expr);                                                           \
+    if (status_ != HSA_STATUS_SUCCESS) {                                                           \
+      std::cerr << "Child: " #expr " failed with " << status_ << " at line " << __LINE__           \
+                << std::endl;                                                                      \
+      shared_->child_status = -1;                                                                  \
+      return;                                                                                      \
+    }                                                                                              \
+  } while (0)
+
+  bool supp = false;
+  CHILD_CHECK(hsa_system_get_info(HSA_AMD_SYSTEM_INFO_VIRTUAL_MEM_API_SUPPORTED, (void*)&supp));
+  std::vector<hsa_agent_t> owners;
+  size_t min_avail = 0;
+  // The exporter takes the same decision from the same data and does not wait for us when it skips.
+  if (!supp || !PickPeerGpus(&owners, &min_avail)) return;
+
+  if (!WaitForPeerPhase(shared_, kPeerFdsSent, shared_->parent_status)) {
+    // The exporter skipped, or died.
+    return;
+  }
+  const size_t buf_size = shared_->size;
+
+  std::vector<hsa_agent_t> cpus;
+  CHILD_CHECK(hsa_iterate_agents(rocrtst::IterateCPUAgents, &cpus));
+
+  close(shared_->sv[0]);
+  hsa_amd_vmem_alloc_handle_t imported[kPeerNumBufs] = {};
+  void* va[kPeerNumBufs] = {};
+  for (size_t i = 0; i < kPeerNumBufs; ++i) {
+    const int dmabuf_fd = ReceiveDmaBufFd(shared_->sv[1]);
+    if (dmabuf_fd < 0) {
+      std::cerr << "Child: failed to receive dmabuf fd " << i << std::endl;
+      shared_->child_status = -1;
+      return;
+    }
+    CHILD_CHECK(hsa_amd_vmem_import_shareable_handle(dmabuf_fd, &imported[i]));
+    close(dmabuf_fd);
+    CHILD_CHECK(hsa_amd_vmem_address_reserve(&va[i], buf_size, 0, 0));
+    CHILD_CHECK(hsa_amd_vmem_map(va[i], buf_size, 0, imported[i], 0));
+
+    // What hipMemSetAccess({Device, Host}) asks for: the owning GPU plus the CPU.
+    std::vector<hsa_amd_memory_access_desc_t> desc;
+    desc.push_back({HSA_ACCESS_PERMISSION_RW, owners[i]});
+    for (const auto& cpu : cpus) desc.push_back({HSA_ACCESS_PERMISSION_RW, cpu});
+    CHILD_CHECK(hsa_amd_vmem_set_access(va[i], buf_size, desc.data(), desc.size()));
+
+    // The CPU mapping must be usable. A mapping made through the wrong GPU's DRM fd faults.
+    if (!WritePatternThroughCpuMapping(va[i], i)) {
+      std::cerr << "Child: SIGBUS writing through the CPU mapping of imported buffer " << i
+                << ": the mapping was made through a GPU that does not own the memory"
+                << std::endl;
+      shared_->child_status = -1;
+      return;
+    }
+  }
+  PROCESS_LOG("Child: imported both buffers with Host access\n");
+  shared_->count = kPeerImportsReady;
+
+  // Keep the imports alive while the exporter's GPUs copy.
+  if (!WaitForPeerPhase(shared_, kPeerExporterDone, shared_->parent_status)) {
+    std::cerr << "Child: exporter did not finish" << std::endl;
+    shared_->child_status = -1;
+    return;
+  }
+
+  for (size_t i = 0; i < kPeerNumBufs; ++i) {
+    CHILD_CHECK(hsa_amd_vmem_unmap(va[i], buf_size));
+    CHILD_CHECK(hsa_amd_vmem_handle_release(imported[i]));
+    CHILD_CHECK(hsa_amd_vmem_address_free(va[i], buf_size));
+  }
+  PROCESS_LOG("Child: peer GPU Host access test PASSED\n");
+#undef CHILD_CHECK
 }
 
 void VirtMemoryTestBasic::TestGpuAccessToHostMemoryAllocation(hsa_agent_t cpu_agent,

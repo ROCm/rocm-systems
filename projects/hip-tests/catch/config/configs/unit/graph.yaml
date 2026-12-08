@@ -1088,12 +1088,21 @@ graph:
   Unit_hipGraphExecNodeSetParams_Positive:
     <<: *level_default
     tags: [exec]
+  Unit_hipGraphExecNodeSetParams_Positive_NestedChildGraph:
+    <<: *level_default
+    tags: [exec, child]
   Unit_hipGraphNodeSetParams_Negative_Parameters:
     <<: *level_default
     tags: [node]
   Unit_hipGraphNodeSetParams_Positive:
     <<: *level_default
     tags: [node]
+  Unit_hipGraphNodeSetParams_Positive_ChildGraph:
+    <<: *level_default
+    tags: [node, child]
+  Unit_hipGraphNodeSetParams_Positive_NestedChildGraph:
+    <<: *level_default
+    tags: [node, child]
   Unit_hipGraphExecGetFlags_Negative:
     <<: *level_default
     tags: [exec]

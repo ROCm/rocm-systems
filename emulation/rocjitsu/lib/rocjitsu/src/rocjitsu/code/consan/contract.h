@@ -9,6 +9,7 @@
 #include "util/diagnostic.h"
 
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <span>
 #include <string>
@@ -27,24 +28,27 @@ using Digest = std::array<uint8_t, 32>;
 // and internal API changes alone do not require a new token; no negotiation is
 // performed between producers and consumers.
 inline constexpr std::array<uint8_t, 16> kProducerContract = {
-    0xb0, 0xc9, 0x94, 0xf8, 0xa2, 0xa9, 0x40, 0x91, 0xb7, 0xb0, 0x1c, 0xa0, 0xc6, 0x9f, 0x79, 0xf7};
+    0xc1, 0x7b, 0x97, 0x3e, 0x5c, 0xf0, 0x4e, 0x18, 0x88, 0xd8, 0x5b, 0x1f, 0xd8, 0x35, 0x90, 0x5b};
 // Canonical hash input for the manifest's options identity. Changing any byte
 // changes the identity required by artifact and capture admission.
 inline constexpr std::string_view kMvpOptions =
     "native-lds-widths=1,2,4,8,12,16;native-lds-epoch-workgroup-barriers;single-block-loop;"
-    "loop-lane-bank=ctz-mod4;sync-"
-    "quota=16;workgroup-id=entry-scalar;workgroups-1d=1..16;mask64;address-groups-per-"
-    "site=4;collision=on;relaxed-lds-atomic=single-range-access;group-flat=";
+    "loop-lane-bank=ctz-mod-quota;sync-quota=16;workgroup-id=entry-scalar;workgroups-1d=1..16;"
+    "mask64;collision=on;relaxed-lds-atomic=single-range-access;group-flat=";
 inline constexpr std::string_view kExecutionTraceOptions =
     "execution-trace;entry-exit;complete-workgroups-1d;max-workgroups=512;lds-analysis=not-"
     "performed";
 inline constexpr uint32_t kTraceMaxWorkgroups = 512;
-// Software record slots for distinct effective LDS address groups per wave/site.
-// Acyclic accesses fill sequential slots; lanes beyond four groups cause loss.
+// Default number of software record slots for distinct effective LDS address groups per wave/site.
+// Acyclic accesses fill sequential slots; lanes beyond the quota cause loss.
 // Repeated accesses instead claim immutable lane-based banks, where a collision
 // can lose a representative before every bank is occupied. Neither policy
 // describes the GPU's hardware LDS banks.
 inline constexpr uint32_t kAddressGroupsPerSite = 4;
+inline constexpr uint32_t kMaxAddressGroupsPerSite = 64;
+constexpr bool supported_address_quota(uint32_t quota, uint32_t wave_size) {
+  return std::has_single_bit(quota) && quota <= wave_size;
+}
 inline constexpr uint32_t kReportHeaderBytes = 64;
 inline constexpr uint32_t kRowHeaderBytes = 64;
 inline constexpr uint32_t kAccessRecordBytes = 64;
@@ -54,11 +58,12 @@ inline constexpr uint32_t kSyncCapacity = 16;
 inline constexpr uint32_t kWorkgroupCapacity = 16;
 inline constexpr uint32_t kWorkgroupIdTtmp9Selector = 108 + 9;
 
-constexpr uint64_t sync_offset(uint64_t sites) {
-  return kRowHeaderBytes + sites * kAddressGroupsPerSite * kAccessRecordBytes;
+constexpr uint64_t sync_offset(uint64_t sites, uint32_t quota = kAddressGroupsPerSite) {
+  return kRowHeaderBytes + sites * quota * kAccessRecordBytes;
 }
-constexpr uint64_t report_row_bytes(uint64_t sites, bool has_barriers) {
-  return sync_offset(sites) + (has_barriers ? kSyncCapacity * kSyncRecordBytes : 0);
+constexpr uint64_t report_row_bytes(uint64_t sites, bool has_barriers,
+                                    uint32_t quota = kAddressGroupsPerSite) {
+  return sync_offset(sites, quota) + (has_barriers ? kSyncCapacity * kSyncRecordBytes : 0);
 }
 inline constexpr std::array<KernargExtensionPayloadLayout, 1> kContextPointerPayloads = {
     {{.size = sizeof(uint64_t), .alignment = alignof(uint64_t)}}};
@@ -298,9 +303,15 @@ struct BoundaryFacts {
 [[nodiscard]] bool valid_workgroup_requirement(const std::array<uint32_t, 3> &shape,
                                                uint32_t maximum);
 
+enum class BarrierDrainProof : uint32_t {
+  AdjacentZeroWait = 0,
+  NoOutstandingLds = 1,
+};
+
 /// @brief A qualified full-workgroup barrier with an implicit identity.
 /// @details Legacy barriers use the same signal/wait position; split barriers use identity -1.
-/// The original drain precedes signal; signal/wait share a block without
+/// An adjacent original zero wait or CFG dataflow proves that no LDS remains pending.
+/// For NoOutstandingLds, original_drain is zero. Signal/wait share a block without
 /// intervening memory operations or barriers. Acyclic groups dominate every exit and execute once
 /// per wave. Loop groups execute once per iteration of the qualified block, which may be bypassed.
 /// Completion follows the unchanged scalar wait, independently of EXEC; access positions refer to
@@ -315,6 +326,7 @@ public:
   uint64_t completion_probe = 0;
   uint32_t probe_size = 0;
   uint32_t identity = UINT32_MAX;
+  BarrierDrainProof drain_proof = BarrierDrainProof::AdjacentZeroWait;
   bool operator==(const BarrierFacts &) const = default;
 };
 
@@ -384,6 +396,8 @@ public:
   std::vector<FlatExclusion> flat_exclusions;
   std::vector<BarrierFacts> barriers;
   std::vector<BoundaryFacts> boundaries;
+  // The resolved number of access slots per site in each wave row.
+  uint32_t address_groups_per_site = kAddressGroupsPerSite;
   SiteSelection site_selection{};
   WorkgroupSelection workgroup_selection{};
   CellSelection cell_selection{};

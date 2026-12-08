@@ -223,9 +223,8 @@ TEST(FpLdexp, RoundingAndOutputStages) {
       {64, 0x001fffffffffffffULL, -1, RJ_ARITH_ALU_OMOD_2, 0, 0},
   };
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS,
-          RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                               RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
       for (const auto &test : cases) {
         SCOPED_TRACE(::testing::Message() << cpu << '/' << semantics << '/' << test.width << '/'
                                           << test.instruction_flags << '/' << test.fp);
@@ -266,8 +265,7 @@ TEST(FpFrexpF64, PairedSubnormal) {
 TEST(FpLdexpF32, Rdna3OmodGate) {
   using namespace rocjitsu::arith::test;
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS}) {
+    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
       for (uint64_t fp : {uint64_t(0), RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
                           RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_ARITH_FP_IEEE_MODE}) {
         Registers<3, 32> r;
@@ -539,9 +537,9 @@ TEST(FpLdexpF16Cdna, Qualification) {
     uint32_t input[64] = {0x7c01}, exponent[64] = {}, result[64] = {};
     const uint32_t *a = input, *b = exponent;
     uint32_t *d = result, status = 0x80;
-    const int expected = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS
+    const int expected = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT
                              ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS
-                         : semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL
+                         : semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
                              ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
                              : RJ_ARITH_SUCCESS;
     for (bool wave64 : {false, true}) {
@@ -567,9 +565,9 @@ TEST(FpLdexpCdna, Qualification) {
         r.v[1][0] = 0x7ff00000U;
         r.v[4][0] = r.v[5][0] = 0xdeadbeefU;
         uint32_t status = 0x80;
-        const int expected = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS
+        const int expected = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT
                                  ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS
-                             : semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL
+                             : semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
                                  ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
                                  : RJ_ARITH_SUCCESS;
         const uint64_t flags = cpu | semantics;
@@ -691,9 +689,9 @@ TEST(FpLdexpF64, SimdMatchesInheritedScalar) {
       RJ_ARITH_FP_ROUND_ZERO | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_ARITH_FP_IEEE_MODE};
   for (Call call : functions) {
     for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS}) {
+         {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
       if (call == rj_arith_v_ldexp_f64_w64_gfx942 &&
-          semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+          semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
         continue; // The inherited CDNA model is exercised through Compatibility.
       }
       for (uint64_t fp : fp_cases) {
