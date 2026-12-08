@@ -21,6 +21,7 @@
 #include "rocjitsu/vm/amdgpu/pm4/pm4_packet_types.h"
 #include "rocjitsu/vm/amdgpu/queue_doorbell.h"
 #include "rocjitsu/vm/amdgpu/xcd_shard.h"
+#include "util/bit.h"
 
 #include <algorithm>
 #include <array>
@@ -32,6 +33,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -329,6 +331,9 @@ struct DispatchEntry {
   /// Immutable VM snapshot captured when this packet was admitted. Kernel
   /// waves and completion publication share its backing generation.
   util::IntrusiveSharedPtr<const GpuVmAccessSnapshot> execution_access;
+  /// CU-local owners of the admission snapshot while placing parallel workgroups.
+  std::unordered_map<ComputeUnitCore *, util::IntrusiveSharedPtr<const GpuVmAccessSnapshot>>
+      cu_execution_access{};
   /// VM generation selected for execution and completion. A revoked snapshot
   /// can be refreshed after invalidation; root replacement leaves it pinned.
   uint64_t execution_translation_epoch = 0;
@@ -714,8 +719,19 @@ inline constexpr uint32_t kPackedTidZShift = 20;
   const uint32_t workgroup_size_y = nonzero_dim(entry.workgroup_size_y);
   const uint32_t workgroup_size_z = nonzero_dim(entry.workgroup_size_z);
 
-  uint64_t mask = 0;
   const uint32_t lanes = wave_size > 64 ? 64 : wave_size;
+  // A complete wave in a workgroup wholly inside the grid needs no per-lane
+  // coordinate checks. Either the grid boundary or the workgroup tail can
+  // truncate a wave independently.
+  if ((uint64_t{wg_x} + 1) * workgroup_size_x <= entry.grid_size_x &&
+      (uint64_t{wg_y} + 1) * workgroup_size_y <= entry.grid_size_y &&
+      (uint64_t{wg_z} + 1) * workgroup_size_z <= entry.grid_size_z &&
+      (uint64_t{wf_index_in_wg} + 1) * wave_size <=
+          uint64_t{workgroup_size_x} * workgroup_size_y * workgroup_size_z) {
+    return util::mask<uint64_t>(static_cast<int>(lanes));
+  }
+
+  uint64_t mask = 0;
   for (uint32_t lane = 0; lane < lanes; ++lane) {
     const WorkitemCoord id = workitem_local_coord(entry, wf_index_in_wg, lane, wave_size);
     if (id.z >= workgroup_size_z) {
