@@ -807,7 +807,8 @@ bool GuestKfd::invalidate_primary_fd(int fd) {
 
   int expected = fd;
   if (!real_kfd_fd_.compare_exchange_strong(expected, -1, std::memory_order_acq_rel)) {
-    return false;
+    // The simulator keeps its eventfd between guest opens.
+    return execution_driver_ && execution_driver_->invalidate_primary_fd(fd);
   }
   if (execution_driver_) {
     // Keep the execution backend pinned. ensure_real_kfd_locked() balances
@@ -1483,7 +1484,7 @@ bool GuestKfd::owns_fd(int fd) const {
   if (fd == real_kfd_fd_.load(std::memory_order_acquire)) {
     return true;
   }
-  return execution_driver_ && execution_driver_->owns_fd(fd);
+  return execution_driver_ && (fd == execution_driver_->fd() || execution_driver_->owns_fd(fd));
 }
 
 int GuestKfd::fd() const { return real_kfd_fd_.load(std::memory_order_acquire); }

@@ -2957,6 +2957,20 @@ TEST_F(SimulatedKfdTest, GuestOpenSurvivesExecutionPrimaryOverwrite) {
   EXPECT_EQ(guest.close(), 0);
   EXPECT_EQ(execution_driver->local_open_ref_count(), 0u);
 
+  // The simulator retains its private descriptor between guest opens.
+  const int idle_fd = execution_driver->fd();
+  ASSERT_GE(idle_fd, 0);
+  EXPECT_TRUE(guest.owns_fd(idle_fd));
+  ASSERT_EQ(::dup2(pipefd[1], idle_fd), idle_fd);
+  EXPECT_TRUE(guest.invalidate_primary_fd(idle_fd));
+  EXPECT_FALSE(guest.owns_fd(idle_fd));
+  const int next = guest.open();
+  ASSERT_GE(next, 0);
+  EXPECT_NE(execution_driver->fd(), idle_fd);
+  EXPECT_EQ(::close(next), 0);
+  EXPECT_EQ(guest.close(), 0);
+  EXPECT_EQ(::close(idle_fd), 0);
+
   EXPECT_EQ(::close(hidden_fd), 0);
   EXPECT_EQ(::close(pipefd[1]), 0);
 }

@@ -79,6 +79,7 @@ RJ_DIAGNOSTIC_POP
 #include <thread>
 #include <unistd.h>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -3295,6 +3296,25 @@ const SimulatedKfd::GpuDevice *SimulatedKfd::find_gpu(uint32_t gpu_id) const {
   return nullptr;
 }
 
+namespace {
+struct PrimaryFds {
+  std::mutex mutex;
+  std::unordered_set<int> live;
+};
+
+// Interposed close can run before driver publication and during DSO teardown.
+PrimaryFds &primary_fds() {
+  static auto *fds = new PrimaryFds;
+  return *fds;
+}
+} // namespace
+
+bool SimulatedKfd::owns_primary_fd(int fd) {
+  auto &fds = primary_fds();
+  std::lock_guard lock(fds.mutex);
+  return fds.live.contains(fd);
+}
+
 SimulatedKfd::~SimulatedKfd() {
   {
     // Revoke both kinds of callback before waiting for outstanding effects.
@@ -3325,6 +3345,12 @@ SimulatedKfd::~SimulatedKfd() {
   {
     std::lock_guard lock(cu_ingress_access_->mutex);
     cu_ingress_access_->standalone_after_shutdown = close_result == 0;
+  }
+  if (int fd = fd_.exchange(-1); fd >= 0) {
+    auto &fds = primary_fds();
+    std::lock_guard lock(fds.mutex);
+    fds.live.erase(fd);
+    libc_passthrough().close(fd);
   }
 }
 
@@ -3605,6 +3631,8 @@ bool SimulatedKfd::ensure_fd_created() {
   if (fd_.load(std::memory_order_acquire) >= 0) {
     return true;
   }
+  auto &fds = primary_fds();
+  std::lock_guard lock(fds.mutex);
   int new_fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
   if (new_fd < 0) {
     return false;
@@ -3615,6 +3643,8 @@ bool SimulatedKfd::ensure_fd_created() {
   if (!fd_.compare_exchange_strong(expected, new_fd, std::memory_order_acq_rel,
                                    std::memory_order_acquire)) {
     libc_passthrough().close(new_fd);
+  } else {
+    fds.live.insert(new_fd);
   }
   return true;
 }
@@ -4542,7 +4572,13 @@ bool SimulatedKfd::invalidate_primary_fd(int fd) {
   // Serialize with private eventfd creation in open()/open_process(). The
   // bootstrap reference belongs to the VM even if this number is replaced.
   std::lock_guard<std::mutex> lk(process_mutex_);
-  return fd >= 0 && fd_.compare_exchange_strong(fd, -1, std::memory_order_acq_rel);
+  auto &fds = primary_fds();
+  std::lock_guard lock(fds.mutex);
+  if (fd < 0 || !fd_.compare_exchange_strong(fd, -1, std::memory_order_acq_rel)) {
+    return false;
+  }
+  fds.live.erase(fd);
+  return true;
 }
 
 bool SimulatedKfd::retain_local_open() {

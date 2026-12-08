@@ -118,6 +118,7 @@ void noop_signal_handler(int) {}
 } // namespace
 
 namespace {
+uint32_t configured_drm_render_minor();
 int open_drm_render();
 int make_sized_memfd(size_t size);
 int gem_close(int drm_fd, uint32_t handle);
@@ -1677,6 +1678,92 @@ TEST(InterposerDupTest, KfdOpenAndDupPreserveRoutingOnExhaustion) {
     EXPECT_TRUE(kfd_version_ok(fd));
     EXPECT_EQ(close(fd), 0);
   }
+}
+
+TEST(InterposerDupTest, PrivateKfdOverwriteDuringStartupPreservesRouting) {
+  auto starting_fd =
+      reinterpret_cast<int (*)()>(dlsym(RTLD_DEFAULT, "rj_interposer_test_starting_kfd_fd"));
+  ASSERT_NE(starting_fd, nullptr);
+  int ends[2];
+  ASSERT_EQ(pipe2(ends, O_NONBLOCK | O_CLOEXEC), 0);
+  std::atomic<bool> done{false};
+  int kfd = -1;
+  std::thread opener([&] {
+    kfd = open_kfd();
+    done.store(true);
+  });
+  // The hook exposes only the private number, before the driver is published.
+  while (!done.load() && starting_fd() < 0) {
+    std::this_thread::yield();
+  }
+  const int target = starting_fd();
+  EXPECT_EQ(close(target), 0); // Descriptor cleanup must leave the private slot live.
+  EXPECT_GE(fcntl(target, F_GETFD), 0);
+  const int result = dup2(ends[1], target);
+  opener.join();
+  ASSERT_GE(target, 0);
+  ASSERT_EQ(result, target);
+  ASSERT_GE(kfd, 0);
+  ASSERT_NE(kfd, target);
+  struct stat backing {};
+  ASSERT_EQ(syscall(SYS_fstat, kfd, &backing), 0);
+  EXPECT_FALSE(S_ISFIFO(backing.st_mode));
+  EXPECT_TRUE(kfd_version_ok(kfd));
+  // A live VM must still provide synthetic DRM before any KFD reopen.
+  const int drm = open_drm_render();
+  EXPECT_GE(drm, 0);
+  if (drm >= 0) {
+    EXPECT_EQ(close(drm), 0);
+  }
+  EXPECT_EQ(close(target), 0);
+  EXPECT_EQ(close(ends[1]), 0);
+  char byte;
+  EXPECT_EQ(read(ends[0], &byte, 1), 0);
+  EXPECT_EQ(close(ends[0]), 0);
+  EXPECT_EQ(close(kfd), 0);
+}
+
+TEST(InterposerDupTest, KfdOpenReplacesStaleDrmTracking) {
+  const int keeper = open_kfd();
+  ASSERT_GE(keeper, 0);
+  const int drm = open_drm_render();
+  ASSERT_GE(drm, 0);
+  // Use a slot from the backend's own allocation range, also on the daemon.
+  const int slot = open_kfd();
+  ASSERT_GE(slot, 0);
+  ASSERT_EQ(dup2(drm, slot), slot);
+  ASSERT_EQ(syscall(SYS_close, slot), 0);
+  const int reopened = open_kfd();
+  ASSERT_EQ(reopened, slot);
+  EXPECT_TRUE(kfd_version_ok(reopened));
+  EXPECT_EQ(close(reopened), 0);
+  EXPECT_EQ(close(drm), 0);
+  // Reverse the reuse. An old KFD entry would intercept the GEM mmap.
+  const std::string path = "/dev/dri/renderD" + std::to_string(configured_drm_render_minor());
+  const int stale = dup(keeper);
+  ASSERT_GE(stale, 0);
+  ASSERT_EQ(syscall(SYS_close, stale), 0);
+  const int render = open(path.c_str(), O_RDWR | O_CLOEXEC);
+  ASSERT_EQ(render, stale);
+  struct stat backing {};
+  ASSERT_EQ(syscall(SYS_fstat, render, &backing), 0);
+  ASSERT_TRUE(S_ISREG(backing.st_mode));
+  const int buffer = make_sized_memfd(4096);
+  ASSERT_GE(buffer, 0);
+  drm_prime_handle prime{};
+  prime.fd = buffer;
+  ASSERT_EQ(ioctl(render, DRM_IOCTL_PRIME_FD_TO_HANDLE, &prime), 0);
+  EXPECT_EQ(close(buffer), 0);
+  drm_amdgpu_gem_mmap mapping{};
+  mapping.in.handle = prime.handle;
+  ASSERT_EQ(ioctl(render, DRM_IOCTL_AMDGPU_GEM_MMAP, &mapping), 0);
+  void *mapped =
+      mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, render, mapping.out.addr_ptr);
+  ASSERT_NE(mapped, MAP_FAILED);
+  EXPECT_EQ(munmap(mapped, 4096), 0);
+  EXPECT_EQ(gem_close(render, prime.handle), 0);
+  EXPECT_EQ(close(render), 0);
+  EXPECT_EQ(close(keeper), 0);
 }
 
 TEST(InterposerDupTest, KfdOverwriteBalancesReferences) {

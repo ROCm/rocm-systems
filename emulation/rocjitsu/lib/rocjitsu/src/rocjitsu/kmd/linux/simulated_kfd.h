@@ -501,6 +501,8 @@ public:
   [[nodiscard]] int fd() const override { return fd_.load(std::memory_order_acquire); }
   [[nodiscard]] uint32_t local_process_id() const { return local_process_id_; }
 
+  // Covers private eventfds even before a new driver is ready for dispatch.
+  static bool owns_primary_fd(int fd);
   [[nodiscard]] int open_app_backing() override { return open(); }
   bool invalidate_primary_fd(int fd) override;
 
