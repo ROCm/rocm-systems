@@ -11,6 +11,9 @@
 
 // Limits
 #define ACCL_MAX_CHANNELS 256
+// Largest value the uint8_t nChannels descriptor field can carry. RCCL reports it for any count
+// that does not fit, so it means "this many or more" (plugins/profiler/README.md).
+#define ACCL_DESCR_NCHANNELS_CAP 255
 
 static inline uint64_t acclGetTimeUs() {
   struct timespec ts;
