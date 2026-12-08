@@ -4150,6 +4150,11 @@
           }
         },
         {
+          "name": "DDA_IpcAlltoAllIndexData_8Ranks",
+          "description": "DDA IPC AlltoAll from one block to multi-pass grids, fp32/bf16, out-of-place and in-place, three back-to-back calls with new data each, every word checked on every rank",
+          "test_filter": "DdaIpcMPI_IndexData.AlltoAll"
+        },
+        {
           "name": "DDA_IpcCommLifecycle_8Ranks",
           "description": "DDA IPC must come up, with no HIP error pending, on communicators created after another one is destroyed; needs cuMem, which is cached per process",
           "test_filter": "DdaIpcMPI_CommLifecycle.*",
