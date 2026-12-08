@@ -690,7 +690,7 @@ except ImportError as e:
     node = Node
     process = Process
     thread = Thread
-    # purposely omit nid alias for Node, it will be removed in next major version
+    Node.nid = property(lambda self: self.id)
 
     def write_perfetto(*args, **kwargs):
         raise RuntimeError(
