@@ -107,8 +107,8 @@ jobs:
         # RelWithDebInfo, the default build type, so valgrind checks optimized
         # code, with the debug information that its reports need.
         #
-        # No -Werror: the build workflow checks for warnings, and this job is
-        # only about valgrind.
+        # HIPFILE_WERROR is off: the build workflow checks for warnings, and
+        # this job is only about valgrind.
         run: |
           docker exec \
             -t \
