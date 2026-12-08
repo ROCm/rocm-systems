@@ -1202,6 +1202,12 @@ void installStopHandler()
     sigaction(SIGCHLD, &child, nullptr);
 }
 
+// Send *signal* to the process group *group* only; false when the group has no members left.
+bool signalGroupOnly(pid_t group, int signal)
+{
+    return ::kill(-group, signal) == 0 || errno != ESRCH;
+}
+
 // Send *signal* to *pid*'s process group, or to *pid* alone when there is no group.
 void signalChildGroup(pid_t pid, int signal)
 {
@@ -1662,6 +1668,11 @@ using SpawnFn = std::function<pid_t(const std::string &path, const std::vector<s
 using ReapFn = std::function<pid_t(ChildExit &exit, std::optional<std::chrono::milliseconds> within,
                                    bool returnOnStop)>;
 using KillFn = std::function<void(pid_t pid, int signal)>;
+// Sends *signal* to the process group *group* and never to a lone process of that number, and
+// returns whether the group still had a member. Signal 0 asks without sending anything.
+using GroupKillFn = std::function<bool(pid_t group, int signal)>;
+// Sleeps until *until*, or until something (e.g. a stop) wakes it sooner.
+using WaitFn = std::function<void(std::chrono::steady_clock::time_point until)>;
 using NowFn = std::function<std::chrono::steady_clock::time_point()>;
 using ReportPathFn = std::function<std::string(const std::string &qualifier, size_t part)>;
 
@@ -1672,6 +1683,9 @@ struct SchedulerOperations {
     NowFn now;
     ReportPathFn reportPath;
     TerminatedFn terminated;  // unset: cannot be stopped
+    // Either unset: what a SIGTERMed binary leaves in its group is not killed after the grace.
+    GroupKillFn killGroup;
+    WaitFn wait;
 };
 
 struct ScheduleOptions {
@@ -1788,6 +1802,18 @@ std::vector<SuiteFragment> runSelections(const std::vector<Selection> &selection
         ready.push_back(index);
     }
     std::vector<RunningChild> running;
+    // The groups of binaries that exited on their SIGTERM with something still in the group:
+    // a descendant that ignored the signal. Each is sent SIGKILL when its grace runs out, as
+    // the binary's would have been had it held out too.
+    //
+    // The group is held only by its number. If it empties during the grace and the number is
+    // reused by a new group leader, that group is killed instead. That needs the pid allocator
+    // to wrap within the grace; closing it needs pidfd group signals (Linux 6.9) or a subreaper.
+    struct LingeringGroup {
+        pid_t group;
+        std::chrono::steady_clock::time_point due;
+    };
+    std::vector<LingeringGroup> lingering;
 
     // Report every selection still queued as failed with *reason*.
     const auto failQueued = [&](const char *reason) {
@@ -1799,7 +1825,7 @@ std::vector<SuiteFragment> runSelections(const std::vector<Selection> &selection
         ready.clear();
     };
 
-    while (!ready.empty() || !running.empty()) {
+    while (!ready.empty() || !running.empty() || !lingering.empty()) {
         // Stop: start nothing more and terminate what is running.
         if (!stopping && ops.terminated && ops.terminated()) {
             stopping = true;
@@ -1858,6 +1884,19 @@ std::vector<SuiteFragment> runSelections(const std::vector<Selection> &selection
                                Escalation{deadlineAfter(ops.now(), schedule.childTimeout)}});
         }
 
+        {
+            const std::chrono::steady_clock::time_point now = ops.now();
+            lingering.erase(std::remove_if(lingering.begin(), lingering.end(),
+                                           [&](const LingeringGroup &group) {
+                                               if (now < group.due) {
+                                                   return false;
+                                               }
+                                               ops.killGroup(group.group, SIGKILL);
+                                               return true;
+                                           }),
+                            lingering.end());
+        }
+
         // Bounded by the nearest deadline, if any.
         Deadline nearest;
         for (const RunningChild &child : running) {
@@ -1865,6 +1904,19 @@ std::vector<SuiteFragment> runSelections(const std::vector<Selection> &selection
             if (due && (!nearest || *due < *nearest)) {
                 nearest = due;
             }
+        }
+        for (const LingeringGroup &group : lingering) {
+            if (!nearest || group.due < *nearest) {
+                nearest = group.due;
+            }
+        }
+
+        // Nothing left to reap, only groups to kill once their grace runs out.
+        if (running.empty()) {
+            if (nearest) {
+                ops.wait(*nearest);
+            }
+            continue;
         }
 
         ChildExit exit;
@@ -1920,12 +1972,20 @@ std::vector<SuiteFragment> runSelections(const std::vector<Selection> &selection
         if (verdict.skipRemainingParts) {
             nextPart[index] = filters[index].size();
         }
+        if (slot->escalation.termed() && !slot->escalation.killed() && ops.killGroup && ops.wait &&
+            ops.killGroup(slot->pid, 0)) {
+            lingering.push_back({slot->pid, *slot->escalation.due()});
+        }
         std::error_code ec;
         fs::remove(slot->reportPath, ec);
         running.erase(slot);
         if (nextPart[index] < filters[index].size()) {
             ready.push_back(index);
         }
+    }
+    // Only a failed reap leaves the loop with groups still waiting out their grace.
+    for (const LingeringGroup &group : lingering) {
+        ops.killGroup(group.group, SIGKILL);
     }
 
     std::vector<SuiteFragment> fragments;
@@ -2134,6 +2194,8 @@ int main(int argc, char **argv)
             return reportDir.reportPath(qualifier, part, options.outputFormat);
         },
         terminated,
+        signalGroupOnly,
+        [](std::chrono::steady_clock::time_point until) { waitForWake(until); },
     };
     std::vector<SuiteFragment> ranFragments =
         runSelections(selections, filters, schedule, ops, failures);

@@ -2250,6 +2250,10 @@ public:
     // The child started *index*-th leaves no report behind, as a binary dying partway does.
     void silenceChild(size_t index) { silent_.insert(static_cast<pid_t>(100 + index)); }
 
+    // The child started *index*-th leaves something behind in its process group when it exits,
+    // a descendant that ignored the SIGTERM the binary itself died of.
+    void leaveGroupBehind(size_t index) { leftBehind_.insert(static_cast<pid_t>(100 + index)); }
+
     // The run is asked to stop once *spawns* children have been started, standing in for the
     // SIGTERM an outer watchdog sends partway through.
     void stopAfter(size_t spawns) { stopAfter_ = spawns; }
@@ -2288,10 +2292,33 @@ public:
         return [this] { return now_; };
     }
 
+    // Signals to a whole group: true while the group has a member, which a group the test has
+    // left behind (leaveGroupBehind) does until it is sent SIGKILL.
+    GroupKillFn killGroup()
+    {
+        return [this](pid_t group, int signal) {
+            groupSignals_.push_back({group, signal});
+            const bool alive = leftBehind_.count(group) != 0;
+            if (signal == SIGKILL) {
+                leftBehind_.erase(group);
+            }
+            return alive;
+        };
+    }
+
+    // A wait advances the clock to its end, as nothing in the fake wakes it sooner.
+    WaitFn wait()
+    {
+        return [this](std::chrono::steady_clock::time_point until) {
+            ++waits_;
+            now_ = std::max(now_, until);
+        };
+    }
+
     SchedulerOperations ops()
     {
-        return SchedulerOperations{spawn(),  reapNewestFirst(), kill(),
-                                   now(),    reportPaths(),     terminated()};
+        return SchedulerOperations{spawn(),        reapNewestFirst(), kill(), now(),
+                                   reportPaths(),  terminated(),      killGroup(), wait()};
     }
 
     const std::vector<Started> &started() const { return started_; }
@@ -2299,6 +2326,12 @@ public:
     size_t inFlightHighWater() const { return inFlightHighWater_; }
     // Every signal the scheduler sent, in order, as (pid, signal).
     const std::vector<std::pair<pid_t, int>> &signals() const { return signals_; }
+    // Every signal the scheduler sent to a group alone, in order, as (group, signal).
+    const std::vector<std::pair<pid_t, int>> &groupSignals() const { return groupSignals_; }
+    // How many times the scheduler slept with nothing to reap.
+    size_t waits() const { return waits_; }
+    std::chrono::steady_clock::time_point clock() const { return now_; }
+
     // How many reaps were given a deadline to wait until rather than left to block.
     size_t boundedReaps() const { return boundedReaps_; }
     // The returnOnStop each reap was given, in order.
@@ -2335,6 +2368,9 @@ private:
     std::optional<size_t> stopAfter_;
     size_t strayReaps_ = 0;
     std::optional<size_t> failReapAfter_;
+    std::set<pid_t> leftBehind_;
+    std::vector<std::pair<pid_t, int>> groupSignals_;
+    size_t waits_ = 0;
     pid_t nextPid_ = 100;
 };
 
@@ -2618,6 +2654,101 @@ TEST(HostDispatchSchedulerMicrotest, AChildStillRunningAtItsDeadlineIsTermedThen
     ASSERT_EQ(fake.signals().size(), 2u);
     EXPECT_EQ(fake.signals()[0], std::make_pair(pid_t{100}, SIGTERM));
     EXPECT_EQ(fake.signals()[1], std::make_pair(pid_t{100}, SIGKILL));
+}
+
+TEST(HostDispatchSchedulerMicrotest, WhatABinaryLeavesInItsGroupIsKilledWhenTheGraceRunsOut)
+{
+    // A binary that dies of its SIGTERM is reaped at once, but a descendant that ignored the
+    // signal is still in its group. Tracking ended with the reap, so that descendant used to
+    // outlive the run; the grace the binary was given has to be honoured for its group too.
+    const ScopedDir dir("rccl-host-dispatch-scheduler");
+    FakeScheduler fake(dir.path());
+    const Selection selection = schedulerSelection("Alpha", 1);
+    fake.hangChild(0);
+    fake.outrunSignal(0);   // exits on the SIGTERM, so the escalation never reaches its SIGKILL
+    fake.leaveGroupBehind(0);
+
+    int failures = 0;
+    runSelections({selection}, {childFilters(selection)},
+                  ScheduleOptions{1, ReportFormat::Xml, {}, "", std::chrono::seconds{30}},
+                  fake.ops(), failures);
+
+    ASSERT_EQ(fake.signals().size(), 1u);
+    EXPECT_EQ(fake.signals()[0], std::make_pair(pid_t{100}, SIGTERM));
+    ASSERT_EQ(fake.groupSignals().size(), 2u);
+    EXPECT_EQ(fake.groupSignals()[0], std::make_pair(pid_t{100}, 0));
+    EXPECT_EQ(fake.groupSignals()[1], std::make_pair(pid_t{100}, SIGKILL));
+    // Not sooner: the grace is the descendants' chance to act on the SIGTERM too.
+    EXPECT_EQ(fake.waits(), 1u);
+    EXPECT_GE(fake.clock() - std::chrono::steady_clock::time_point{},
+              std::chrono::seconds{30} + kTerminateGrace);
+}
+
+TEST(HostDispatchSchedulerMicrotest, AnEmptiedGroupIsNeitherKilledNorWaitedFor)
+{
+    // The usual case: the SIGTERM took the whole group. Waiting out its grace would add 5 s to
+    // every stop for nothing.
+    const ScopedDir dir("rccl-host-dispatch-scheduler");
+    FakeScheduler fake(dir.path());
+    const Selection selection = schedulerSelection("Alpha", 1);
+    fake.hangChild(0);
+    fake.outrunSignal(0);
+
+    int failures = 0;
+    runSelections({selection}, {childFilters(selection)},
+                  ScheduleOptions{1, ReportFormat::Xml, {}, "", std::chrono::seconds{30}},
+                  fake.ops(), failures);
+
+    ASSERT_EQ(fake.groupSignals().size(), 1u);
+    EXPECT_EQ(fake.groupSignals()[0], std::make_pair(pid_t{100}, 0));
+    EXPECT_EQ(fake.waits(), 0u);
+}
+
+TEST(HostDispatchSchedulerMicrotest, AGroupAlreadySentItsSigkillIsNotChased)
+{
+    // A binary that held out to its SIGKILL took its group with it: kill(-pid) reaches every
+    // member, so there is nothing left to ask about.
+    const ScopedDir dir("rccl-host-dispatch-scheduler");
+    FakeScheduler fake(dir.path());
+    const Selection selection = schedulerSelection("Alpha", 1);
+    fake.hangChild(0);
+    fake.leaveGroupBehind(0);
+
+    int failures = 0;
+    runSelections({selection}, {childFilters(selection)},
+                  ScheduleOptions{1, ReportFormat::Xml, {}, "", std::chrono::seconds{30}},
+                  fake.ops(), failures);
+
+    EXPECT_TRUE(fake.groupSignals().empty());
+    EXPECT_EQ(fake.waits(), 0u);
+}
+
+TEST(HostDispatchSchedulerMicrotest, AFailedReapStillKillsWhatABinaryLeftInItsGroup)
+{
+    // A failed reap ends the loop before a lingering group's grace runs out. Leaving the group
+    // alive there would let its descendant outlive the run, so it is killed on the way out.
+    const ScopedDir dir("rccl-host-dispatch-scheduler");
+    FakeScheduler fake(dir.path());
+    const std::vector<Selection> selections = {schedulerSelection("Alpha", 1),
+                                               schedulerSelection("Beta", 1)};
+    fake.hangChild(0);
+    fake.outrunSignal(0);   // exits on its SIGTERM, leaving its group to linger
+    fake.leaveGroupBehind(0);
+    fake.hangChild(1);      // holds out to its SIGKILL, so the reap loop is still running
+    fake.failReapAfter(2);  // the timed-out wait, then Alpha; the next reap fails
+
+    int failures = 0;
+    runSelections(selections, {childFilters(selections[0]), childFilters(selections[1])},
+                  ScheduleOptions{2, ReportFormat::Xml, {}, "", std::chrono::seconds{30}},
+                  fake.ops(), failures);
+
+    ASSERT_EQ(fake.groupSignals().size(), 2u);
+    EXPECT_EQ(fake.groupSignals()[0], std::make_pair(pid_t{100}, 0));
+    EXPECT_EQ(fake.groupSignals()[1], std::make_pair(pid_t{100}, SIGKILL));
+    // At once, not after the grace: nothing is left to wait for it.
+    EXPECT_EQ(fake.waits(), 0u);
+    EXPECT_LT(fake.clock() - std::chrono::steady_clock::time_point{},
+              std::chrono::seconds{30} + kTerminateGrace);
 }
 
 TEST(HostDispatchSchedulerMicrotest, ATimedOutChildIsReportedAsATimeoutNotAMissingReport)

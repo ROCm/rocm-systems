@@ -808,6 +808,37 @@ its failure message names the binary's log, which shows the cases it got
 through. The run still fails; only the merged totals stop being the sum of that
 binary's real cases.
 
+### What a stop or a kill cleans up
+
+Each binary the front door starts (and each shell it runs for the coverage
+export) is put in a process group of its own. How much of what that binary
+started in turn is cleaned up depends on how the front door ends:
+
+- **A timeout or a stop** (SIGTERM or SIGINT to the front door): the binary's
+  whole process group is sent SIGTERM, then SIGKILL 5 seconds later if anything
+  in it is still running, whether that is the binary or a descendant that
+  ignored the SIGTERM the binary itself died of. That reaches the binary's own
+  children and grandchildren, but not one that left the group with `setsid()`
+  or `setpgid()`. A group the SIGTERM emptied is not waited for.
+- **The front door is SIGKILLed**: it runs no more code, so it cleans up
+  nothing itself. Every binary it started was given `PR_SET_PDEATHSIG(SIGKILL)`,
+  so the kernel kills the binaries, but not what *they* started: their
+  children are reparented to the nearest subreaper or to init, and keep
+  running.
+
+That last case is left to whoever sent the SIGKILL, as it is for any process a
+CI system runs. A process can do nothing once it is SIGKILLed, so a CI system
+cleans up after the job itself. GitHub's runner kills every process still
+carrying the `RUNNER_TRACKING_ID` it put in the job's environment. Jenkins's
+ProcessTreeKiller does the same with `JENKINS_NODE_COOKIE`, and a container
+job takes everything with it when the container is removed. The front door
+only strips `GTEST_*` variables, so those markers reach every process the
+binaries start, including any that left the process group. Run by hand, stop
+the front door with SIGTERM or Ctrl-C rather than `kill -9`, and give it the
+full 5-second grace before escalating, e.g. `timeout --kill-after=10 ...`.
+Killing the front door's own process group does not help: each binary is in a
+group of its own.
+
 ### What the children inherit
 
 gtest configures itself from `GTEST_*` variables as well as from flags, and that
