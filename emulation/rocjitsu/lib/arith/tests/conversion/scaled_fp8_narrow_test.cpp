@@ -242,8 +242,8 @@ TEST(ScaledNarrowBF16BF8SRW64, Arithmetic) {
 // FP16_OVFL and PK scale exponent 0 (E8M0 divisor 2^-127) across strict modes.
 TEST(ScaledFp8NarrowCapturedCorners, Mi350xInfOvflAndZeroScaleExponent) {
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t sem : {RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS,
-                         RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL}) {
+    for (uint64_t sem : {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                         RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
       // MI350X gfx950_cvt_valu.bin v_cvt_scalef32_sr_fp8_f32_b0:
       // idx=327: D=0x605fc89d, A=+Inf, seed=1, scale=0x3f000000 -> 0x7f (OVFL=0), 0x7e (OVFL=1).
       // idx=328: D=0x5a5aa5a5, A=-Inf, seed=1, scale=0x3f800000 -> 0xff (OVFL=0), 0xfe (OVFL=1).

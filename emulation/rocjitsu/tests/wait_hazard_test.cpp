@@ -444,6 +444,21 @@ TYPED_TEST(WaitHazardTest, UpperImmediateBitsAreIgnoredBeforeCheckingTheSentinel
   }
 }
 
+TYPED_TEST(WaitHazardTest, AluDependencyWaitLeavesMemoryLoadPending) {
+  for (auto arch :
+       {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna4, rocjitsu::IsaFamily::Cdna5}) {
+    SCOPED_TRACE(static_cast<unsigned>(arch));
+    const bool legacy = arch == rocjitsu::IsaFamily::Rdna3;
+    TypeParam backend(arch);
+    ASSERT_TRUE(backend.ready());
+    backend.load(kLoad, 5);
+    backend.wait(0xbf880000u); // s_waitcnt_depctr 0 or s_wait_alu 0
+    EXPECT_TRUE(backend.reports(5));
+    backend.wait(legacy ? 0xbf890000u : 0xbfc00000u);
+    backend.expect_drained();
+  }
+}
+
 TYPED_TEST(WaitHazardTest, PartialWaitCountsOperationsWithoutRegisterResults) {
   TypeParam backend(rocjitsu::IsaFamily::Cdna5);
   ASSERT_TRUE(backend.ready());

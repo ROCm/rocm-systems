@@ -80,8 +80,7 @@ bool LegacyAddressSpace::local_ingress_mapped(
         break;
       }
       const auto &extent = entry->second.host_extents.front();
-      if (!extent.host_ptr || extent.gpu_page_offset != 0 ||
-          extent.host_backed_bytes != PAGE_SIZE) {
+      if (!backs_full_page(extent)) {
         break;
       }
       const uintptr_t host = reinterpret_cast<uintptr_t>(extent.host_ptr);

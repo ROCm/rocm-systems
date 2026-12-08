@@ -746,19 +746,23 @@ std::shared_ptr<FieldSMIData> RdcMetricFetcherImpl::get_smi_data(RdcFieldKey key
 rdc_status_t RdcMetricFetcherImpl::fetch_gpu_field_(uint32_t gpu_index, rdc_field_t field_id,
                                                     rdc_field_value* value,
                                                     amdsmi_processor_handle& processor_handle) {
-  std::shared_ptr<FieldSMIData> smi_data;
+  amdsmi_counter_value_t counter_val = {};
   amdsmi_status_t ret = AMDSMI_STATUS_INVAL;
 
   auto read_smi_counter = [&](void) {
     RdcFieldKey f_key(gpu_index, field_id);
-    smi_data = get_smi_data(f_key);
+    std::shared_ptr<FieldSMIData> smi_data = get_smi_data(f_key);
     if (smi_data == nullptr) {
       value->status = AMDSMI_STATUS_NOT_SUPPORTED;
       return;
     }
 
-    value->status = amdsmi_gpu_read_counter(smi_data->evt_handle, &smi_data->counter_val);
-    value->value.l_int = smi_data->counter_val.value;
+    value->status = amdsmi_gpu_read_counter(smi_data->evt_handle, &counter_val);
+    // Only a read that succeeds gives a value.
+    if (value->status != AMDSMI_STATUS_SUCCESS) {
+      return;
+    }
+    value->value.l_int = counter_val.value;
     value->type = INTEGER;
   };
 
@@ -1201,7 +1205,12 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_field_(uint32_t gpu_index, rdc_fiel
           value->value.l_int = asic_info.oam_id;
         }
       } else if (field_id == RDC_FI_DEV_ID) {
-        value->value.l_int = asic_info.device_id;
+        // amd-smi reports a device ID that it cannot read as UINT64_MAX.
+        if (asic_info.device_id == 0xFFFFFFFFFFFFFFFF) {
+          value->status = AMDSMI_STATUS_NOT_SUPPORTED;
+        } else {
+          value->value.l_int = asic_info.device_id;
+        }
       } else if (field_id == RDC_FI_REV_ID) {
         value->value.l_int = asic_info.rev_id;
       } else if (field_id == RDC_FI_TARGET_GRAPHICS_VERSION) {
@@ -1339,8 +1348,8 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_field_(uint32_t gpu_index, rdc_fiel
       double coll_time_sec = 0;
       read_smi_counter();
       if (value->status == AMDSMI_STATUS_SUCCESS) {
-        if (smi_data->counter_val.time_running > 0) {
-          coll_time_sec = static_cast<double>(smi_data->counter_val.time_running) / kGig;
+        if (counter_val.time_running > 0) {
+          coll_time_sec = static_cast<double>(counter_val.time_running) / kGig;
           value->value.l_int = (value->value.l_int * 32) / coll_time_sec;
         } else {
           value->value.l_int = 0;
@@ -2104,6 +2113,23 @@ rdc_status_t RdcMetricFetcherImpl::read_smi_field_(uint32_t gpu_index, rdc_field
   return value->status == AMDSMI_STATUS_SUCCESS ? RDC_ST_OK : RDC_ST_SMI_ERROR;
 }
 
+// Stops an event counter if it started, and destroys it, also when it did not stop. Logs
+// each call that fails; returns the stop's failure, else the destroy's.
+static amdsmi_status_t release_smi_counter(amdsmi_event_handle_t handle, bool started) {
+  amdsmi_status_t stopped = AMDSMI_STATUS_SUCCESS;
+  if (started) {
+    stopped = amdsmi_gpu_control_counter(handle, AMDSMI_CNTR_CMD_STOP, nullptr);
+    if (stopped != AMDSMI_STATUS_SUCCESS) {
+      RDC_LOG(RDC_ERROR, "Error in stopping event counter: " << Smi2RdcError(stopped));
+    }
+  }
+  const amdsmi_status_t destroyed = amdsmi_gpu_destroy_counter(handle);
+  if (destroyed != AMDSMI_STATUS_SUCCESS) {
+    RDC_LOG(RDC_ERROR, "Error in destroying event counter: " << Smi2RdcError(destroyed));
+  }
+  return stopped != AMDSMI_STATUS_SUCCESS ? stopped : destroyed;
+}
+
 static rdc_status_t init_smi_counter(RdcFieldKey fk, amdsmi_event_group_t grp,
                                      amdsmi_event_handle_t* handle) {
   amdsmi_status_t ret = AMDSMI_STATUS_INVAL;
@@ -2155,17 +2181,20 @@ static rdc_status_t init_smi_counter(RdcFieldKey fk, amdsmi_event_group_t grp,
   // Release DAC capability
   sc.Relinquish();
 
+  rdc_status_t result = Smi2RdcError(ret);
   if (sc.error()) {
     RDC_LOG(RDC_ERROR, "Failed to relinquish capabilities. Errno " << sc.error());
-    return RDC_ST_PERM_ERROR;
+    result = RDC_ST_PERM_ERROR;
   }
-
-  return Smi2RdcError(ret);
+  if (result != RDC_ST_OK) {
+    // The caller keeps no handle of a counter that failed: stop it if it started, and
+    // destroy it.
+    release_smi_counter(*handle, ret == AMDSMI_STATUS_SUCCESS);
+  }
+  return result;
 }
 
 rdc_status_t RdcMetricFetcherImpl::delete_smi_handle(RdcFieldKey fk) {
-  amdsmi_status_t ret = AMDSMI_STATUS_INVAL;
-
   switch (fk.second) {
     case RDC_EVNT_XGMI_0_NOP_TX:
     case RDC_EVNT_XGMI_0_REQ_TX:
@@ -2187,22 +2216,11 @@ rdc_status_t RdcMetricFetcherImpl::delete_smi_handle(RdcFieldKey fk) {
       }
 
       h = smi_data_[fk]->evt_handle;
-
-      // Stop counting.
-      ret = amdsmi_gpu_control_counter(h, AMDSMI_CNTR_CMD_STOP, nullptr);
-      if (ret != AMDSMI_STATUS_SUCCESS) {
-        smi_data_.erase(fk);
-
-        RDC_LOG(RDC_ERROR, "Error in stopping event counter: " << Smi2RdcError(ret));
-        return Smi2RdcError(ret);
-      }
-
-      // Release all resources (e.g., counter and memory resources) associated
-      // with evnt_handle.
-      ret = amdsmi_gpu_destroy_counter(h);
-
       smi_data_.erase(fk);
-      return Smi2RdcError(ret);
+
+      // Stop counting, and release all resources (e.g., counter and memory resources)
+      // associated with evnt_handle, also when it did not stop: the field is no longer watched.
+      return Smi2RdcError(release_smi_counter(h, true));
     }
     default:
       return RDC_ST_OK;  // not an event field: no counter

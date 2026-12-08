@@ -34,15 +34,15 @@ class TestMIGPUSpecs:
         soc_dir = Path(common.SRC) / "rocprof_compute_soc"
         soc_archs = {f.stem.removeprefix("soc_") for f in soc_dir.glob("soc_gfx*.py")}
 
-        supported = set(common.SUPPORTED_ARCHS)
+        supported = set(MIGPUSpecs.get_gpu_series_dict())
         missing_from_supported = soc_archs - supported
         missing_soc_file = supported - soc_archs
         assert not missing_from_supported, (
-            f"SoC files exist but missing from SUPPORTED_ARCHS:"
+            f"SoC files exist but missing from mi_gpu_spec.yaml:"
             f" {missing_from_supported}"
         )
         assert not missing_soc_file, (
-            f"SUPPORTED_ARCHS entries have no SoC file: {missing_soc_file}"
+            f"mi_gpu_spec.yaml archs have no SoC file: {missing_soc_file}"
         )
 
     # -- get_gpu_series ------------------------------------------------------
@@ -81,7 +81,7 @@ class TestMIGPUSpecs:
             assert isinstance(result, dict)
 
     def test_every_supported_arch_has_nonempty_perfmon_config(self):
-        for arch in common.SUPPORTED_ARCHS:
+        for arch in MIGPUSpecs.get_gpu_series_dict():
             config = MIGPUSpecs.get_perfmon_config(arch)
             assert config, (
                 f"perfmon_config for {arch} is missing or empty in mi_gpu_spec.yaml"

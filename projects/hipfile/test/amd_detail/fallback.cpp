@@ -29,7 +29,6 @@
 #include <climits>
 #include <cstdint>
 #include <cstring>
-#include <fcntl.h>
 #include <future>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -40,7 +39,7 @@
 #include <sys/mman.h>
 #include <system_error>
 #include <thread>
-#include <unistd.h>
+#include <sys/types.h>
 #include <vector>
 
 using namespace hipFile;
@@ -50,63 +49,6 @@ using namespace std;
 // Put tests inside the macros to suppress the global constructor
 // warnings
 HIPFILE_WARN_NO_GLOBAL_CTOR_OFF
-
-// Fills vector with random data
-static void
-rand_fill(std::vector<uint8_t> &v)
-{
-    // *Quickly* fill the vector with data. Reading from /dev/urandom is
-    // faster than C++'s prngs and C's rand.
-    auto fd{open("/dev/urandom", O_RDONLY)};
-    if (fd == -1) {
-        throw std::runtime_error("Can't open /dev/urandom");
-    }
-    size_t total_bytes_read{0};
-    while (total_bytes_read < v.size()) {
-        auto bytes_read{read(fd, v.data() + total_bytes_read, v.size() - total_bytes_read)};
-        if (bytes_read == -1) {
-            throw std::runtime_error("Can't read from /dev/urandom");
-        }
-        total_bytes_read += static_cast<size_t>(bytes_read);
-    }
-    if (close(fd) == -1) {
-        throw std::runtime_error("Can't close /dev/urandom");
-    }
-}
-
-// Checks that count bytes in buffer starting at buffer_offset, match count
-// bytes in expected starting at expected offset. Also ensure that all other
-// bytes in buffer are zero.
-static bool
-contains_expected_data(std::vector<uint8_t> &buffer, hoff_t buffer_offset, std::vector<uint8_t> &expected,
-                       hoff_t expected_offset, size_t count)
-{
-    if (buffer_offset < 0 || buffer.size() < static_cast<size_t>(buffer_offset) + count) {
-        throw std::invalid_argument("out of bounds: buffer");
-    }
-
-    if (expected_offset < 0 || expected.size() < static_cast<size_t>(expected_offset) + count) {
-        throw std::invalid_argument("out of bounds: expected");
-    }
-
-    for (hoff_t i{0}; i < buffer_offset; i++) {
-        if (buffer.data()[i] != 0) {
-            return false;
-        }
-    }
-
-    if (count > 0 && memcmp(buffer.data() + buffer_offset, expected.data() + expected_offset, count)) {
-        return false;
-    }
-
-    for (size_t i{static_cast<size_t>(buffer_offset) + count}; i < buffer.size(); i++) {
-        if (buffer.data()[i] != 0) {
-            return false;
-        }
-    }
-
-    return true;
-}
 
 static void
 expect_bounce_stream_pool(MHip &mhip, MConfiguration &mcfg)

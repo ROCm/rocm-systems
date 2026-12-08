@@ -386,6 +386,22 @@ TEST(CpuDispatchPoolTest, ReusedBatchesRunEachCuOnceAtRequestedThreadCounts) {
   }
 }
 
+TEST(CpuDispatchPoolTest, ChangingBatchSizeRunsExactlyTheRequestedPrefix) {
+  DispatchPoolFixture fixture;
+  ASSERT_NO_FATAL_FAILURE(fixture.initialize(/*cu_count=*/65));
+  amdgpu::CpuDispatchPool pool(/*threads=*/65);
+  std::array<unsigned, 65> expected{};
+  // Exercise the highest task bit, preferences past the end of a shorter
+  // batch, and the counter fallback when the batch exceeds the bitmap.
+  for (unsigned count : {64u, 8u, 8u, 2u, 1u, 0u, 17u, 63u, 65u}) {
+    pool.run(std::span(fixture.tasks).first(count), pool.thread_count());
+    for (unsigned i = 0; i < expected.size(); ++i) {
+      expected[i] += i < count;
+      EXPECT_EQ(fixture.wfs[i]->trace_inst_count_, expected[i]) << "CU " << i;
+    }
+  }
+}
+
 TEST(CpuDispatchPoolTest, ZeroThreadsFallsBackToCallingThread) {
   DispatchPoolFixture fixture;
   ASSERT_NO_FATAL_FAILURE(fixture.initialize(/*cu_count=*/1));

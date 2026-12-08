@@ -23,7 +23,7 @@ constexpr uint64_t kNativeCodeRangeBytes = 24;
 constexpr uint64_t kNoProbesNeededProofBytes = 56;
 constexpr uint64_t kManifestFixedBytes = 64 + 248;
 constexpr uint64_t kSiteBytes = 68;
-constexpr uint64_t kBarrierBytes = 56;
+constexpr uint64_t kBarrierBytes = 60;
 constexpr uint64_t kBoundaryBytes = 36;
 
 bool add_extent(uint64_t &total, uint64_t amount, uint64_t limit) {
@@ -33,6 +33,32 @@ bool add_extent(uint64_t &total, uint64_t amount, uint64_t limit) {
   total += amount;
   return true;
 }
+
+void hash_sampling_selection(util::Sha256 &hash, SiteSelection sites, WorkgroupSelection workgroups,
+                             CellSelection cells) {
+  if (sites != SiteSelection{}) {
+    hash.update("site-selection");
+    std::array<uint8_t, 8> policy{};
+    wire::write_u32(policy, 0, sites.stride);
+    wire::write_u32(policy, 4, sites.offset);
+    hash.update(policy.data(), policy.size());
+  }
+  if (workgroups != WorkgroupSelection{}) {
+    hash.update("workgroup-selection");
+    std::array<uint8_t, 8> policy{};
+    wire::write_u32(policy, 0, workgroups.stride);
+    wire::write_u32(policy, 4, workgroups.offset);
+    hash.update(policy.data(), policy.size());
+  }
+  if (cells != CellSelection{}) {
+    hash.update("cell-selection");
+    std::array<uint8_t, 8> policy{};
+    wire::write_u32(policy, 0, cells.stride);
+    wire::write_u32(policy, 4, cells.offset);
+    hash.update(policy.data(), policy.size());
+  }
+}
+
 } // namespace
 
 Digest selection_profile_digest(std::span<const EntryKey> selected_keys, ScopeKind scope) {
@@ -56,27 +82,7 @@ Digest selection_profile_digest(std::span<const EntryKey> selected_keys, ScopeKi
     wire::write_u64(bytes, 0, key);
     hash.update(bytes.data(), bytes.size());
   }
-  if (sites != SiteSelection{}) {
-    hash.update("site-selection");
-    std::array<uint8_t, 8> policy{};
-    wire::write_u32(policy, 0, sites.stride);
-    wire::write_u32(policy, 4, sites.offset);
-    hash.update(policy.data(), policy.size());
-  }
-  if (workgroups != WorkgroupSelection{}) {
-    hash.update("workgroup-selection");
-    std::array<uint8_t, 8> policy{};
-    wire::write_u32(policy, 0, workgroups.stride);
-    wire::write_u32(policy, 4, workgroups.offset);
-    hash.update(policy.data(), policy.size());
-  }
-  if (cells != CellSelection{}) {
-    hash.update("cell-selection");
-    std::array<uint8_t, 8> policy{};
-    wire::write_u32(policy, 0, cells.stride);
-    wire::write_u32(policy, 4, cells.offset);
-    hash.update(policy.data(), policy.size());
-  }
+  hash_sampling_selection(hash, sites, workgroups, cells);
   return hash.finish();
 }
 
@@ -92,6 +98,42 @@ std::optional<ScopeKind> selected_scope(const ImageFacts &image) {
     scope = entry.selected->scope;
   }
   return scope;
+}
+
+Digest image_selection_profile_digest(const ImageFacts &image) {
+  const std::optional<ScopeKind> scope = selected_scope(image);
+  std::vector<EntryKey> keys;
+  const Manifest *selected = nullptr;
+  for (const ImageEntryFacts &entry : image.entries) {
+    if (entry.selected) {
+      keys.push_back(entry.key);
+      selected = &*entry.selected;
+    }
+  }
+  if (scope) {
+    return selection_profile_digest(keys, *scope, selected->options, selected->site_selection,
+                                    selected->workgroup_selection, selected->cell_selection);
+  }
+  util::Sha256 hash;
+  hash.update("consan-image-mixed-lds-selection-v1");
+  std::array<uint8_t, 4> count{};
+  wire::write_u32(count, 0, static_cast<uint32_t>(keys.size()));
+  hash.update(count.data(), count.size());
+  for (const ImageEntryFacts &entry : image.entries) {
+    if (!entry.selected) {
+      continue;
+    }
+    std::array<uint8_t, 12> identity{};
+    wire::write_u64(identity, 0, entry.key);
+    wire::write_u32(identity, 8, static_cast<uint32_t>(entry.selected->scope));
+    hash.update(identity.data(), identity.size());
+    hash.update(entry.selected->options.data(), entry.selected->options.size());
+  }
+  if (selected != nullptr) {
+    hash_sampling_selection(hash, selected->site_selection, selected->workgroup_selection,
+                            selected->cell_selection);
+  }
+  return hash.finish();
 }
 
 const ImageEntryFacts *find_image_entry(const ImageFacts &image, EntryKey key) {
@@ -150,11 +192,8 @@ Result validate_image_facts(const ImageFacts &image, util::DiagnosticEmitter dia
           : isa_properties(target->arch).max_addressable_vgprs_per_wf;
   uint64_t encoded_bytes = kEnvelopeBytes + kImageFixedBytes;
   uint64_t total_sites = 0;
-  std::vector<EntryKey> selected_keys;
-  SiteSelection site_selection;
-  WorkgroupSelection workgroup_selection;
-  CellSelection cell_selection;
-  const Digest *selected_options = nullptr;
+  const Manifest *previous_manifest = nullptr;
+  bool same_options = true;
   std::set<std::string> names;
   std::set<uint64_t> original_entries;
   std::set<uint64_t> prepared_entries;
@@ -303,7 +342,10 @@ Result validate_image_facts(const ImageFacts &image, util::DiagnosticEmitter dia
         original_sites.emplace_back(excluded.original_offset,
                                     excluded.original_offset + excluded.original_size);
       for (const BarrierFacts &barrier : manifest.barriers) {
-        original_sites.emplace_back(barrier.original_drain, barrier.original_wait + 4);
+        original_sites.emplace_back(barrier.drain_proof == BarrierDrainProof::AdjacentZeroWait
+                                        ? barrier.original_drain
+                                        : barrier.original_signal,
+                                    barrier.original_wait + 4);
         if (barrier.prepared_signal != barrier.prepared_wait) {
           prepared_observations.emplace_back(barrier.prepared_signal, barrier.prepared_signal + 4);
         }
@@ -324,17 +366,14 @@ Result validate_image_facts(const ImageFacts &image, util::DiagnosticEmitter dia
         prepared_observations.emplace_back(boundary.probe_offset,
                                            boundary.probe_offset + boundary.probe_size);
       }
-      if (selected_options &&
-          (*selected_options != manifest.options || site_selection != manifest.site_selection ||
-           workgroup_selection != manifest.workgroup_selection ||
-           cell_selection != manifest.cell_selection)) {
-        return diagnostic.emit() << "selected entries must share one options profile";
+      if (previous_manifest &&
+          (previous_manifest->options != manifest.options ||
+           previous_manifest->site_selection != manifest.site_selection ||
+           previous_manifest->workgroup_selection != manifest.workgroup_selection ||
+           previous_manifest->cell_selection != manifest.cell_selection)) {
+        same_options = false;
       }
-      cell_selection = manifest.cell_selection;
-      workgroup_selection = manifest.workgroup_selection;
-      site_selection = manifest.site_selection;
-      selected_options = &manifest.options;
-      selected_keys.push_back(entry.key);
+      previous_manifest = &manifest;
     } else {
       return diagnostic.emit() << "unknown entry disposition";
     }
@@ -349,19 +388,24 @@ Result validate_image_facts(const ImageFacts &image, util::DiagnosticEmitter dia
     }
   }
   const std::optional<ScopeKind> scope = selected_scope(image);
-  if (!scope) {
+  if (previous_manifest == nullptr) {
     return diagnostic.emit() << "selected entries must share one qualified scope";
   }
-  if (*scope == ScopeKind::ExecutionTrace &&
-      std::ranges::any_of(image.entries, [](const ImageEntryFacts &entry) {
+  const bool has_trace = std::ranges::any_of(image.entries, [](const ImageEntryFacts &entry) {
+    return entry.selected && entry.selected->scope == ScopeKind::ExecutionTrace;
+  });
+  if (!scope && has_trace) {
+    return diagnostic.emit() << "trace and LDS entries cannot share one prepared image";
+  }
+  if (has_trace && std::ranges::any_of(image.entries, [](const ImageEntryFacts &entry) {
         return entry.no_probes_needed.has_value();
       })) {
     return diagnostic.emit() << "LDS no-probes-needed certificate cannot qualify execution trace";
   }
-  if (!selected_options ||
-      image.selection_profile != selection_profile_digest(selected_keys, *scope, *selected_options,
-                                                          site_selection, workgroup_selection,
-                                                          cell_selection)) {
+  if (!same_options) {
+    return diagnostic.emit() << "selected entries must share one options profile";
+  }
+  if (image.selection_profile != image_selection_profile_digest(image)) {
     return diagnostic.emit() << "image selection profile differs from entries";
   }
   return Result::success();

@@ -672,3 +672,225 @@ mod rdna_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod packet_contracts {
+    use super::super::{
+        GFX1250_CONTROLLED_COMMAND_BYTES, GpuCopySignal, GpuCopyWait, MAX_COPY_PACKET_BYTES,
+        MAX_INDIRECT_PACKET_BYTES,
+    };
+    use super::*;
+
+    // Consume the wire stream in order, independently of the encoder's
+    // offsets. The field layouts are the GFX125PLUS records in
+    // api-headers/include/abce/sdma_packets.h. The provider implements HSA
+    // atomic WRITE by GL2 exchange, which has its own opcode.
+    struct Stream<'a>(&'a [u32]);
+
+    impl Stream<'_> {
+        fn word(&mut self) -> u32 {
+            let value = self.0[0];
+            self.0 = &self.0[1..];
+            value
+        }
+
+        fn pair(&mut self) -> u64 {
+            u64::from(self.word()) | (u64::from(self.word()) << 32)
+        }
+
+        fn gcr(&mut self, control: u32) {
+            assert_eq!(&self.0[..6], &[0x111, 0, 0, control, 0, 0]);
+            self.0 = &self.0[6..];
+        }
+
+        fn timestamp(&mut self, expected: u64) {
+            assert_eq!(self.word(), 0x0300_020d);
+            assert_eq!(self.pair(), expected);
+        }
+    }
+
+    const A: u64 = 0x1122_3344_5560;
+    const B: u64 = 0x6655_4433_2200;
+
+    fn check_transfer(
+        swap: bool,
+        options: GpuCopyOptions,
+        size: u32,
+        timing: Option<TimingAddresses>,
+    ) {
+        let command = if swap {
+            SdmaCommand::Swap {
+                address_a: A,
+                address_b: B,
+                size,
+                options,
+            }
+        } else {
+            SdmaCommand::Copy {
+                source: A,
+                destination: B,
+                size,
+                options,
+            }
+        };
+        let mut words = [u32::MAX; GFX1250_CONTROLLED_COMMAND_BYTES / 4];
+        let bytes = command.encode(&mut words, timing, SdmaProtocol::Gfx12_5);
+        assert_eq!(bytes % 4, 0);
+        let mut stream = Stream(&words[..usize::try_from(bytes / 4).unwrap()]);
+        stream.gcr(0x4010);
+        if let Some(start) = timing.and_then(|addresses| addresses.start) {
+            stream.timestamp(start);
+        }
+        let header = stream.word();
+        assert_eq!(header & 0xffff, if swap { 0x901 } else { 1 });
+        assert_eq!(header & 0x2fcf_0000, 0);
+        assert_eq!(header & (1 << 20) != 0, options.indirect_source);
+        assert_eq!(header & (1 << 21) != 0, options.indirect_destination);
+        let indirect = options.indirect_source || options.indirect_destination;
+        let plain_copy = !swap && !indirect && options.wait.is_none() && options.signal.is_none();
+        assert_eq!(header & (1 << 28) != 0, plain_copy);
+        assert_eq!(header & (1 << 30) != 0, options.wait.is_some());
+        assert_eq!(header & (1 << 31) != 0, options.signal.is_some());
+        if let Some(wait) = options.wait {
+            assert_eq!(stream.word(), 0x000c_0000 | u32::from(wait.function));
+            assert_eq!(stream.pair(), wait.address);
+            assert_eq!(stream.pair(), wait.reference);
+            assert_eq!(stream.pair(), wait.mask);
+        }
+        assert_eq!(stream.word() + 1, size);
+        assert_eq!(
+            stream.word(),
+            if indirect { 0x0c0c_0c00 } else { 0x0c0c_0000 }
+        );
+        assert_eq!(stream.pair(), A);
+        assert_eq!(stream.pair(), B);
+        if let Some(signal) = options.signal {
+            let opcode = match signal.operation {
+                GpuCopySignalOperation::Write => 0x67,
+                GpuCopySignalOperation::Add => 0x6f,
+                GpuCopySignalOperation::Subtract => 0x70,
+            };
+            assert_eq!(stream.word(), 0x000c_0000 | opcode);
+            assert_eq!(stream.pair(), signal.address);
+            assert_eq!(stream.pair(), signal.data);
+        }
+        if let Some(timing) = timing {
+            stream.timestamp(timing.end);
+        }
+        stream.gcr(0x8010);
+        assert!(stream.0.is_empty());
+    }
+
+    #[test]
+    fn every_gfx1250_transfer_shape_decodes_within_the_published_length() {
+        use GpuCopySignalOperation::{Add, Subtract, Write};
+        let end = 0x7700_1234_5000;
+        for timing in [
+            None,
+            Some(TimingAddresses { start: None, end }),
+            Some(TimingAddresses {
+                start: Some(0x8800_9876_5000),
+                end,
+            }),
+        ] {
+            for function in 0..=6 {
+                for operation in [None, Some(Write), Some(Add), Some(Subtract)] {
+                    for (swap, indirect_source, indirect_destination) in [
+                        (true, false, false),
+                        (false, false, false),
+                        (false, false, true),
+                        (false, true, false),
+                        (false, true, true),
+                    ] {
+                        let options = GpuCopyOptions {
+                            wait: (function != 0).then_some(GpuCopyWait {
+                                address: 0x1234_5678_9000,
+                                function,
+                                reference: 0xf00d_babe_dead_beef,
+                                mask: 0x8000_0000_ffff_00ff,
+                            }),
+                            signal: operation.map(|operation| GpuCopySignal {
+                                address: 0x2222_3333_4400,
+                                operation,
+                                data: 0xcafe_0123_fedc_4567,
+                            }),
+                            indirect_source,
+                            indirect_destination,
+                        };
+                        assert!(options.validate().is_ok());
+                        let maximum = if indirect_source || indirect_destination {
+                            MAX_INDIRECT_PACKET_BYTES
+                        } else {
+                            MAX_COPY_PACKET_BYTES
+                        };
+                        for size in [1, u32::try_from(maximum).unwrap()] {
+                            check_transfer(swap, options, size, timing);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn control_slots_are_nonzero_aligned_and_use_a_defined_comparison() {
+        for address in [0, 1, 4, 7, 8, u64::MAX - 7, u64::MAX] {
+            let aligned = address != 0 && address % 8 == 0;
+            let options = GpuCopyOptions {
+                signal: Some(GpuCopySignal {
+                    address,
+                    operation: GpuCopySignalOperation::Write,
+                    data: 0,
+                }),
+                ..GpuCopyOptions::default()
+            };
+            assert_eq!(options.validate().is_ok(), aligned);
+            for function in u8::MIN..=u8::MAX {
+                let options = GpuCopyOptions {
+                    wait: Some(GpuCopyWait {
+                        address,
+                        function,
+                        reference: 0,
+                        mask: u64::MAX,
+                    }),
+                    ..GpuCopyOptions::default()
+                };
+                assert_eq!(
+                    options.validate().is_ok(),
+                    aligned && (1..=6).contains(&function)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn fill_and_fence_have_generation_specific_scope_and_lengths() {
+        for (protocol, fence, fill, offset, bytes) in [
+            (SdmaProtocol::Gfx9, 5, 0x8000_000b, 0, 20),
+            (SdmaProtocol::Gfx10, 0x0003_0005, 0x8000_000b, 5, 60),
+            (SdmaProtocol::Gfx11, 0x0003_0005, 0x8000_000b, 5, 60),
+            (SdmaProtocol::Gfx12_0, 0x0013_0005, 0x8000_000b, 5, 60),
+            (SdmaProtocol::Gfx12_5, 0x0313_0005, 0xa300_000b, 6, 68),
+        ] {
+            let mut words = [u32::MAX; 32];
+            encode_fence(&mut words, A, protocol);
+            assert_eq!(&words[..4], &[fence, 0x3344_5560, 0x1122, 1]);
+            assert_eq!(words[4], u32::MAX);
+            let command = SdmaCommand::Fill {
+                destination: B,
+                value: 0xfeed_beef,
+                count: 13,
+            };
+            assert_eq!(command.encode(&mut words, None, protocol), bytes);
+            assert_eq!(
+                &words[offset..offset + 5],
+                &[fill, 0x4433_2200, 0x6655, 0xfeed_beef, 48]
+            );
+            if matches!(protocol, SdmaProtocol::Gfx12_5) {
+                Stream(&words).gcr(0x4010);
+                Stream(&words[11..]).gcr(0x8010);
+            }
+        }
+    }
+}

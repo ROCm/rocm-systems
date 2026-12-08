@@ -1,0 +1,46 @@
+# Host array operations
+
+`rj_array` implements optimized operations on caller-owned arrays. Its
+[public C23/C++ header](include/rj_array/rj_array.h) exposes pointers, counts,
+masks and scalar results. Classes, architectural register meanings, access
+observers and allocation remain in their callers.
+
+Pass cached capabilities from [`rj_cpu_init_flags()`](../cpu/README.md) to each
+operation. The library dispatches among its compiled scalar and SIMD kernels;
+it does not query CPU features, allocate memory, synchronize, or change FP
+controls during a call. Inputs need only natural element alignment and their
+logical extent: vector alignment and extra padding are not required.
+
+The stride scan returns the number of consecutive addresses matching the given
+stride before the first mismatch or overflow. The LDS pipeline uses that length
+to choose a power-of-two access. The memory coalescer reuses the validated prefix after checking
+whether later lanes require reordering. A callback may stop after any emitted run.
+
+## Implementation boundaries
+
+Compile the dispatcher for baseline x86-64 and specialized kernels in separate
+files with private target options. Every linkable specialized helper carries
+its ISA tier in its name or namespace. Public headers never vary definitions
+with host ISA macros. Specialized objects must not emit runtime `std::` symbols;
+Debug and Release symbol audits enforce this, including misleading names in
+parameter types. This prevents the linker from retaining a different ISA's
+inline definition. Keep intrinsics and any shared templates behind this boundary.
+
+Each operation keeps a simple scalar reference. Additional paths must earn their
+complexity against the fallback actually replaced, using GCC and Clang timings
+and assembly inspection. On the local Zen4 host, roughly 1.05x is sufficient to
+justify an AVX-512 path given the priority placed on future Zen5 performance.
+Use one useful AVX-512 variant rather than duplicating V4 and Zen4 kernels.
+
+## Tests and measurements
+
+`rj_array_stride_test` checks all runnable compiled backends, not only the one
+production would choose. Linker-wrapped witnesses verify that those implementations
+actually execute. Bounds tests place arrays against an inaccessible page;
+standalone checks compile the public header as C++ and, when supported, C23.
+The VM's separate coalescing tests verify publication/run behavior and runtime
+selection through its scalar-override seam.
+
+`rj_array_benchmark` emits CSV for the requested host-supported CPU levels.
+Higher levels can share a lower-level specialization. Pass `--min-ms 0` for a
+process smoke check; the default is five samples with a 1 ms minimum calibration.

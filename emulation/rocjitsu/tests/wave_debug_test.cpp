@@ -3653,13 +3653,17 @@ TEST(WaveDebugTest, Gfx10ShaderHaltHonorsPrivilegeAndKeepsTheWaveResident) {
 }
 
 TEST(WaveDebugTest, IllegalInstructionStopsWaveUnderDebugger) {
-  // RDNA2 S_CODE_END is a valid encoding that raises the same illegal-instruction interrupt.
-  for (const auto &[arch, word] : {std::pair{rocjitsu::IsaFamily::Cdna4, 0xffffffffu},
-                                   std::pair{rocjitsu::IsaFamily::Rdna2, 0xbf9f0000u}}) {
+  // The S_CODE_END marker decodes successfully and sets TRAPSTS.ILLEGAL_INST
+  // before arriving at the same debugger stop as a decode failure.
+  for (auto arch :
+       {rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Cdna5, rocjitsu::IsaFamily::Rdna1,
+        rocjitsu::IsaFamily::Rdna2, rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5,
+        rocjitsu::IsaFamily::Rdna4}) {
+    const bool code_end = arch != rocjitsu::IsaFamily::Cdna4;
     SCOPED_TRACE(arch);
     WaveDebugFixture fx(arch);
     ASSERT_FALSE(::testing::Test::HasFatalFailure());
-    fx.gpu_mem.write32(kKernelAddr, word);
+    fx.gpu_mem.write32(kKernelAddr, code_end ? 0xbf9f0000u : 0xffffffffu);
     uint32_t illegal_count = 0;
     fx.cu->set_illegal_inst_handler([&](amdgpu::Wavefront &wave) {
       ++illegal_count;
@@ -3674,6 +3678,9 @@ TEST(WaveDebugTest, IllegalInstructionStopsWaveUnderDebugger) {
     EXPECT_TRUE(wave->debug_halted());
     EXPECT_TRUE(wave->fatal_exception_pending());
     EXPECT_EQ(wave->pc, kKernelAddr);
+    if (code_end) {
+      EXPECT_NE(wave->trapsts() & (1u << 11), 0u);
+    }
     wave->reset();
     EXPECT_FALSE(wave->fatal_exception_pending());
   }

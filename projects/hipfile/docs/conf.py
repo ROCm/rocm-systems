@@ -70,5 +70,9 @@ html_theme_options = {
 
 external_toc_path = "sphinx/_toc.yml"
 external_projects_current_project = "hipfile"
+# rocm_docs points intersphinx at every ROCm project's inventory by default,
+# and some of those inventories don't exist, which Sphinx warns about. Load
+# only the ones the documentation links to.
+external_projects = ["rocm"]
 # Generate llms.txt and llms-full.txt
 rocm_docs_generate_llms = True
