@@ -190,6 +190,8 @@ discover_module_variables(hsa_agent_t agent)
     }
 
     code_object::iterate_loaded_code_objects([&](const code_object::hsa::code_object& co) {
+        // Skip externally notified (non-HSA) code objects, which carry a zero hsa_executable.
+        if(co.hsa_executable.handle == 0) return;
         // Iterating for `agent` naturally scopes to executables loaded on this agent (others yield
         // no symbols), matching snap()'s per-agent contract.
         if(core->hsa_executable_iterate_agent_symbols_fn(

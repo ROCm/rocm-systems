@@ -29,8 +29,63 @@
 #include <stddef.h>
 #include <stdint.h>
 
+typedef struct rocprofiler_external_agent_id_t         ext_agent_c_t;
 typedef struct rocprofiler_external_kernel_symbol_t    ext_sym_c_t;
 typedef struct rocprofiler_external_code_object_load_t ext_load_c_t;
+
+size_t
+rocprofiler_test_c_ext_agent_size(void)
+{
+    return sizeof(ext_agent_c_t);
+}
+
+size_t
+rocprofiler_test_c_ext_agent_align(void)
+{
+    return _Alignof(ext_agent_c_t);
+}
+
+size_t
+rocprofiler_test_c_ext_agent_offset_type(void)
+{
+    return offsetof(ext_agent_c_t, type);
+}
+
+size_t
+rocprofiler_test_c_ext_agent_offset_reserved(void)
+{
+    return offsetof(ext_agent_c_t, reserved);
+}
+
+size_t
+rocprofiler_test_c_ext_agent_offset_value(void)
+{
+    return offsetof(ext_agent_c_t, value);
+}
+
+size_t
+rocprofiler_test_c_ext_agent_value_size(void)
+{
+    return sizeof(((ext_agent_c_t*) 0)->value);
+}
+
+size_t
+rocprofiler_test_c_ext_agent_offset_win_luid(void)
+{
+    return offsetof(ext_agent_c_t, value.windows_adapter.luid);
+}
+
+size_t
+rocprofiler_test_c_ext_agent_offset_win_phys_idx(void)
+{
+    return offsetof(ext_agent_c_t, value.windows_adapter.physical_adapter_index);
+}
+
+size_t
+rocprofiler_test_c_ext_agent_offset_win_reserved(void)
+{
+    return offsetof(ext_agent_c_t, value.windows_adapter.reserved);
+}
 
 size_t
 rocprofiler_test_c_ext_sym_size(void)
@@ -141,15 +196,9 @@ rocprofiler_test_c_ext_load_offset_size(void)
 }
 
 size_t
-rocprofiler_test_c_ext_load_offset_drm_render_minor(void)
+rocprofiler_test_c_ext_load_offset_agent_id(void)
 {
-    return offsetof(ext_load_c_t, drm_render_minor);
-}
-
-size_t
-rocprofiler_test_c_ext_load_offset_reserved(void)
-{
-    return offsetof(ext_load_c_t, reserved);
+    return offsetof(ext_load_c_t, agent_id);
 }
 
 size_t

@@ -492,6 +492,16 @@ invoke_external_code_object_callbacks(hsa::code_object& obj, rocprofiler_callbac
     }
 }
 
+bool
+unused_bytes_are_zero(const uint8_t* raw, size_t used_size, size_t total_size)
+{
+    for(size_t i = used_size; i < total_size; ++i)
+    {
+        if(raw[i] != 0) return false;
+    }
+    return true;
+}
+
 void
 erase_external_symbols_from_kernel_map(const hsa::code_object& obj)
 {
@@ -1640,6 +1650,8 @@ finalize()
 
     is_shutdown.store(true, std::memory_order_release);
 
+    // thread_trace::finalize() runs before code_object::finalize() in registration.cpp,
+    // so thread-trace registries are already torn down and do not need unload markers here.
     for(auto it = external_objects.rbegin(); it != external_objects.rend(); ++it)
     {
         erase_external_symbols_from_kernel_map(**it);
@@ -1692,7 +1704,35 @@ rocprofiler_notify_code_object_load(const rocprofiler_external_code_object_load_
     if(!info) return ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT;
     if(info->size < sizeof(rocprofiler_external_code_object_load_t))
         return ROCPROFILER_STATUS_ERROR_INCOMPATIBLE_ABI;
-    if(info->reserved != 0) return ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT;
+    if(info->agent_id.reserved != 0) return ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT;
+
+    switch(info->agent_id.type)
+    {
+        case ROCPROFILER_EXTERNAL_AGENT_ID_ROCPROFILER:
+            if(info->agent_id.value.agent_id.handle == 0 ||
+               !unused_bytes_are_zero(info->agent_id.value.raw,
+                                      sizeof(info->agent_id.value.agent_id),
+                                      sizeof(info->agent_id.value.raw)))
+                return ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT;
+            break;
+        case ROCPROFILER_EXTERNAL_AGENT_ID_DRM_RENDER_MINOR:
+#if defined(_WIN32)
+            return ROCPROFILER_STATUS_ERROR_NOT_IMPLEMENTED;
+#else
+            if(info->agent_id.value.drm_render_minor == 0 ||
+               !unused_bytes_are_zero(info->agent_id.value.raw,
+                                      sizeof(info->agent_id.value.drm_render_minor),
+                                      sizeof(info->agent_id.value.raw)))
+                return ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT;
+            break;
+#endif
+        case ROCPROFILER_EXTERNAL_AGENT_ID_WINDOWS_ADAPTER:
+            if(info->agent_id.value.windows_adapter.reserved != 0)
+                return ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT;
+            return ROCPROFILER_STATUS_ERROR_NOT_IMPLEMENTED;
+        default: return ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT;
+    }
+
     if(info->memory_size > 0 && !info->memory_base)
         return ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT;
     if(info->symbol_count > 0 && !info->symbols) return ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT;
@@ -1717,11 +1757,23 @@ rocprofiler_notify_code_object_load(const rocprofiler_external_code_object_load_
     const rocprofiler_agent_t* matched_agent = nullptr;
     for(const auto* ag : agent::get_agents())
     {
-        if(ag && ag->type == ROCPROFILER_AGENT_TYPE_GPU &&
-           ag->drm_render_minor == info->drm_render_minor)
+        if(!ag || ag->type != ROCPROFILER_AGENT_TYPE_GPU) continue;
+        if(info->agent_id.type == ROCPROFILER_EXTERNAL_AGENT_ID_ROCPROFILER)
         {
-            matched_agent = ag;
-            break;
+            if(ag->id.handle == info->agent_id.value.agent_id.handle)
+            {
+                matched_agent = ag;
+                break;
+            }
+        }
+        else if(info->agent_id.type == ROCPROFILER_EXTERNAL_AGENT_ID_DRM_RENDER_MINOR)
+        {
+            if(ag->drm_render_minor != 0 &&
+               ag->drm_render_minor == info->agent_id.value.drm_render_minor)
+            {
+                matched_agent = ag;
+                break;
+            }
         }
     }
     if(!matched_agent) return ROCPROFILER_STATUS_ERROR_AGENT_NOT_FOUND;
@@ -1807,9 +1859,12 @@ rocprofiler_notify_code_object_load(const rocprofiler_external_code_object_load_
     if(!obj->contexts.empty())
         invoke_external_code_object_callbacks(*obj, ROCPROFILER_CALLBACK_PHASE_LOAD);
 
-    // Clear host ELF buffer pointer once synchronous LOAD callbacks complete.
-    obj->rocp_data.memory_base = 0;
-    obj->rocp_data.memory_size = 0;
+    // Clear borrowed host ELF buffer pointer once synchronous LOAD callbacks complete
+    // and reset storage_type to NONE so unload callbacks / later inspections never see
+    // STORAGE_TYPE_MEMORY with a null base.
+    obj->rocp_data.storage_type = ROCPROFILER_CODE_OBJECT_STORAGE_TYPE_NONE;
+    obj->rocp_data.memory_base  = 0;
+    obj->rocp_data.memory_size  = 0;
 
     if(auto* kmap = get_kernel_object_map(); kmap && !obj->symbols.empty())
     {

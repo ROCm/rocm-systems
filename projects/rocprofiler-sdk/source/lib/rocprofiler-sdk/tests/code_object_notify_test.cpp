@@ -36,6 +36,7 @@
 #include "lib/rocprofiler-sdk/thread_trace/core.hpp"
 
 #include <gtest/gtest.h>
+#include <hsa/hsa.h>
 
 #include <unistd.h>
 #include <array>
@@ -49,6 +50,25 @@
 #include <vector>
 
 extern "C" {
+size_t
+rocprofiler_test_c_ext_agent_size(void);
+size_t
+rocprofiler_test_c_ext_agent_align(void);
+size_t
+rocprofiler_test_c_ext_agent_offset_type(void);
+size_t
+rocprofiler_test_c_ext_agent_offset_reserved(void);
+size_t
+rocprofiler_test_c_ext_agent_offset_value(void);
+size_t
+rocprofiler_test_c_ext_agent_value_size(void);
+size_t
+rocprofiler_test_c_ext_agent_offset_win_luid(void);
+size_t
+rocprofiler_test_c_ext_agent_offset_win_phys_idx(void);
+size_t
+rocprofiler_test_c_ext_agent_offset_win_reserved(void);
+
 size_t
 rocprofiler_test_c_ext_sym_size(void);
 size_t
@@ -87,9 +107,7 @@ rocprofiler_test_c_ext_load_align(void);
 size_t
 rocprofiler_test_c_ext_load_offset_size(void);
 size_t
-rocprofiler_test_c_ext_load_offset_drm_render_minor(void);
-size_t
-rocprofiler_test_c_ext_load_offset_reserved(void);
+rocprofiler_test_c_ext_load_offset_agent_id(void);
 size_t
 rocprofiler_test_c_ext_load_offset_load_base(void);
 size_t
@@ -117,9 +135,41 @@ find_first_gpu_agent()
 {
     for(const auto* ag : agent::get_agents())
     {
-        if(ag && ag->type == ROCPROFILER_AGENT_TYPE_GPU) return ag;
+        if(ag && ag->type == ROCPROFILER_AGENT_TYPE_GPU && ag->runtime_visibility.hsa != 0 &&
+           ag->drm_render_minor != 0)
+            return ag;
     }
     return nullptr;
+}
+
+const rocprofiler_agent_t*
+find_first_cpu_agent()
+{
+    for(const auto* ag : agent::get_agents())
+    {
+        if(ag && ag->type == ROCPROFILER_AGENT_TYPE_CPU) return ag;
+    }
+    return nullptr;
+}
+
+rocprofiler_external_agent_id_t
+make_drm_agent_id(uint32_t drm_render_minor)
+{
+    auto id                   = rocprofiler_external_agent_id_t{};
+    id.type                   = ROCPROFILER_EXTERNAL_AGENT_ID_DRM_RENDER_MINOR;
+    id.reserved               = 0;
+    id.value.drm_render_minor = drm_render_minor;
+    return id;
+}
+
+rocprofiler_external_agent_id_t
+make_rocp_agent_id(rocprofiler_agent_id_t agent_id)
+{
+    auto id           = rocprofiler_external_agent_id_t{};
+    id.type           = ROCPROFILER_EXTERNAL_AGENT_ID_ROCPROFILER;
+    id.reserved       = 0;
+    id.value.agent_id = agent_id;
+    return id;
 }
 
 rocprofiler_external_kernel_symbol_t
@@ -150,18 +200,17 @@ make_load_info(uint32_t                                     drm_render_minor,
                uint64_t                                     symbol_count,
                const char*                                  uri = nullptr)
 {
-    auto info             = rocprofiler_external_code_object_load_t{};
-    info.size             = sizeof(rocprofiler_external_code_object_load_t);
-    info.drm_render_minor = drm_render_minor;
-    info.reserved         = 0;
-    info.load_base        = 0x7000000000ULL;
-    info.load_size        = 0x4000ULL;
-    info.load_delta       = 0x6fffff0000LL;
-    info.memory_base      = memory_base;
-    info.memory_size      = memory_size;
-    info.uri              = uri;
-    info.symbols          = symbols;
-    info.symbol_count     = symbol_count;
+    auto info         = rocprofiler_external_code_object_load_t{};
+    info.size         = sizeof(rocprofiler_external_code_object_load_t);
+    info.agent_id     = make_drm_agent_id(drm_render_minor);
+    info.load_base    = 0x7000000000ULL;
+    info.load_size    = 0x4000ULL;
+    info.load_delta   = 0x6fffff0000LL;
+    info.memory_base  = memory_base;
+    info.memory_size  = memory_size;
+    info.uri          = uri;
+    info.symbols      = symbols;
+    info.symbol_count = symbol_count;
     return info;
 }
 
@@ -281,6 +330,24 @@ create_and_start_code_object_context(callback_collector_t& collector)
 
 TEST(code_object_notify, c_abi_layout_matches_cpp)
 {
+    EXPECT_EQ(rocprofiler_test_c_ext_agent_size(), sizeof(rocprofiler_external_agent_id_t));
+    EXPECT_EQ(rocprofiler_test_c_ext_agent_size(), 24u);
+    EXPECT_EQ(rocprofiler_test_c_ext_agent_align(), alignof(rocprofiler_external_agent_id_t));
+    EXPECT_EQ(rocprofiler_test_c_ext_agent_offset_type(),
+              offsetof(rocprofiler_external_agent_id_t, type));
+    EXPECT_EQ(rocprofiler_test_c_ext_agent_offset_reserved(),
+              offsetof(rocprofiler_external_agent_id_t, reserved));
+    EXPECT_EQ(rocprofiler_test_c_ext_agent_offset_value(),
+              offsetof(rocprofiler_external_agent_id_t, value));
+    EXPECT_EQ(rocprofiler_test_c_ext_agent_value_size(), 16u);
+    EXPECT_EQ(rocprofiler_test_c_ext_agent_offset_win_luid(),
+              offsetof(rocprofiler_external_agent_id_t, value.windows_adapter.luid));
+    EXPECT_EQ(
+        rocprofiler_test_c_ext_agent_offset_win_phys_idx(),
+        offsetof(rocprofiler_external_agent_id_t, value.windows_adapter.physical_adapter_index));
+    EXPECT_EQ(rocprofiler_test_c_ext_agent_offset_win_reserved(),
+              offsetof(rocprofiler_external_agent_id_t, value.windows_adapter.reserved));
+
     EXPECT_EQ(rocprofiler_test_c_ext_sym_size(), sizeof(rocprofiler_external_kernel_symbol_t));
     EXPECT_EQ(rocprofiler_test_c_ext_sym_align(), alignof(rocprofiler_external_kernel_symbol_t));
     EXPECT_EQ(rocprofiler_test_c_ext_sym_offset_size(),
@@ -311,14 +378,13 @@ TEST(code_object_notify, c_abi_layout_matches_cpp)
               offsetof(rocprofiler_external_kernel_symbol_t, reserved));
 
     EXPECT_EQ(rocprofiler_test_c_ext_load_size(), sizeof(rocprofiler_external_code_object_load_t));
+    EXPECT_EQ(rocprofiler_test_c_ext_load_size(), 96u);
     EXPECT_EQ(rocprofiler_test_c_ext_load_align(),
               alignof(rocprofiler_external_code_object_load_t));
     EXPECT_EQ(rocprofiler_test_c_ext_load_offset_size(),
               offsetof(rocprofiler_external_code_object_load_t, size));
-    EXPECT_EQ(rocprofiler_test_c_ext_load_offset_drm_render_minor(),
-              offsetof(rocprofiler_external_code_object_load_t, drm_render_minor));
-    EXPECT_EQ(rocprofiler_test_c_ext_load_offset_reserved(),
-              offsetof(rocprofiler_external_code_object_load_t, reserved));
+    EXPECT_EQ(rocprofiler_test_c_ext_load_offset_agent_id(),
+              offsetof(rocprofiler_external_code_object_load_t, agent_id));
     EXPECT_EQ(rocprofiler_test_c_ext_load_offset_load_base(),
               offsetof(rocprofiler_external_code_object_load_t, load_base));
     EXPECT_EQ(rocprofiler_test_c_ext_load_offset_load_size(),
@@ -352,11 +418,57 @@ TEST(code_object_notify, argument_and_abi_validation)
               ROCPROFILER_STATUS_ERROR_INCOMPATIBLE_ABI);
     info.size = sizeof(rocprofiler_external_code_object_load_t);
 
-    // Non-zero reserved field on load struct
-    info.reserved = 1;
+    // Non-zero reserved field on agent_id
+    info.agent_id.reserved = 1;
     EXPECT_EQ(rocprofiler_notify_code_object_load(&info, &id),
               ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT);
-    info.reserved = 0;
+    info.agent_id.reserved = 0;
+
+    // Invalid / unset agent_id.type values
+    info.agent_id.type = ROCPROFILER_EXTERNAL_AGENT_ID_NONE;
+    EXPECT_EQ(rocprofiler_notify_code_object_load(&info, &id),
+              ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT);
+    info.agent_id.type = ROCPROFILER_EXTERNAL_AGENT_ID_LAST;
+    EXPECT_EQ(rocprofiler_notify_code_object_load(&info, &id),
+              ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT);
+    info.agent_id.type = 999u;
+    EXPECT_EQ(rocprofiler_notify_code_object_load(&info, &id),
+              ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT);
+
+    // Zero handle for ROCPROFILER agent id
+    info.agent_id = make_rocp_agent_id(rocprofiler_agent_id_t{0});
+    EXPECT_EQ(rocprofiler_notify_code_object_load(&info, &id),
+              ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT);
+
+    // Non-zero unused union bytes for ROCPROFILER agent id
+    info.agent_id              = make_rocp_agent_id(rocprofiler_agent_id_t{1});
+    info.agent_id.value.raw[8] = 0x55;
+    EXPECT_EQ(rocprofiler_notify_code_object_load(&info, &id),
+              ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT);
+
+    // Zero DRM render minor
+    info.agent_id = make_drm_agent_id(0);
+    EXPECT_EQ(rocprofiler_notify_code_object_load(&info, &id),
+              ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT);
+
+    // Non-zero unused union bytes for DRM render minor
+    info.agent_id              = make_drm_agent_id(128);
+    info.agent_id.value.raw[4] = 0xAA;
+    EXPECT_EQ(rocprofiler_notify_code_object_load(&info, &id),
+              ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT);
+    // Windows adapter: non-zero reserved rejected, valid returns NOT_IMPLEMENTED
+    info.agent_id                            = rocprofiler_external_agent_id_t{};
+    info.agent_id.type                       = ROCPROFILER_EXTERNAL_AGENT_ID_WINDOWS_ADAPTER;
+    info.agent_id.value.windows_adapter.luid = 0x1122334455667788ULL;
+    info.agent_id.value.windows_adapter.physical_adapter_index = 0;
+    info.agent_id.value.windows_adapter.reserved               = 1;
+    EXPECT_EQ(rocprofiler_notify_code_object_load(&info, &id),
+              ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT);
+    info.agent_id.value.windows_adapter.reserved = 0;
+    EXPECT_EQ(rocprofiler_notify_code_object_load(&info, &id),
+              ROCPROFILER_STATUS_ERROR_NOT_IMPLEMENTED);
+
+    info.agent_id = make_drm_agent_id(0x7fffffffu);
 
     // Non-zero memory_size with null memory_base
     info.memory_size = 64;
@@ -403,10 +515,46 @@ TEST(code_object_notify, argument_and_abi_validation)
     EXPECT_EQ(rocprofiler_notify_code_object_load(&info, &id),
               ROCPROFILER_STATUS_ERROR_AGENT_NOT_FOUND);
 
+    // Unknown ROCPROFILER agent handle
+    info.agent_id = make_rocp_agent_id(rocprofiler_agent_id_t{0xdeadbeefcafebabeULL});
+    EXPECT_EQ(rocprofiler_notify_code_object_load(&info, &id),
+              ROCPROFILER_STATUS_ERROR_AGENT_NOT_FOUND);
+
+    // CPU agent handle must not match a GPU code object load
+    if(const auto* cpu = find_first_cpu_agent())
+    {
+        info.agent_id = make_rocp_agent_id(cpu->id);
+        EXPECT_EQ(rocprofiler_notify_code_object_load(&info, &id),
+                  ROCPROFILER_STATUS_ERROR_AGENT_NOT_FOUND);
+    }
+
     // Invalid unload IDs
     EXPECT_EQ(rocprofiler_notify_code_object_unload(0), ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT);
     EXPECT_EQ(rocprofiler_notify_code_object_unload(0x12345678ULL),
               ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT);
+}
+
+TEST(code_object_notify, resolve_by_rocprofiler_agent_id)
+{
+    const auto* gpu = find_first_gpu_agent();
+    if(!gpu) GTEST_SKIP() << "no GPU agent available";
+
+    callback_collector_t collector{};
+    auto                 ctx = create_and_start_code_object_context(collector);
+
+    auto info     = make_load_info(gpu->drm_render_minor, nullptr, 0, nullptr, 0);
+    info.agent_id = make_rocp_agent_id(gpu->id);
+
+    uint64_t id = 0;
+    ASSERT_EQ(rocprofiler_notify_code_object_load(&info, &id), ROCPROFILER_STATUS_SUCCESS);
+    ASSERT_NE(id, 0u);
+    {
+        auto lk = std::unique_lock{collector.mtx};
+        ASSERT_EQ(collector.events.size(), 1u);
+        EXPECT_EQ(collector.events[0].agent_id.handle, gpu->id.handle);
+    }
+    ASSERT_EQ(rocprofiler_notify_code_object_unload(id), ROCPROFILER_STATUS_SUCCESS);
+    EXPECT_EQ(rocprofiler_stop_context(ctx), ROCPROFILER_STATUS_SUCCESS);
 }
 
 TEST(code_object_notify, load_unload_callbacks_and_symbol_lookup)
@@ -503,6 +651,7 @@ TEST(code_object_notify, load_unload_callbacks_and_symbol_lookup)
         EXPECT_EQ(co_unld.operation, ROCPROFILER_CODE_OBJECT_LOAD);
         EXPECT_EQ(co_unld.phase, ROCPROFILER_CALLBACK_PHASE_UNLOAD);
         EXPECT_EQ(co_unld.code_object_id, code_object_id);
+        EXPECT_EQ(co_unld.storage_type, ROCPROFILER_CODE_OBJECT_STORAGE_TYPE_NONE);
         EXPECT_EQ(co_unld.memory_base, 0u);
         EXPECT_EQ(co_unld.memory_size, 0u);
         EXPECT_EQ(co_unld.user_data_in, 101u);
@@ -626,7 +775,7 @@ TEST(code_object_notify, thread_trace_registry_and_iterate_loaded)
     EXPECT_EQ(unloads[0], id);
 }
 
-TEST(code_object_notify, device_thread_trace_code_object_mode_without_hsa)
+TEST(code_object_notify, device_thread_trace_code_object_shell_without_hsa)
 {
     const auto* gpu = find_first_gpu_agent();
     if(!gpu) GTEST_SKIP() << "no GPU agent available";
@@ -657,7 +806,39 @@ TEST(code_object_notify, device_thread_trace_code_object_mode_without_hsa)
     tracer.add_agent(gpu->id, hsa_params);
     EXPECT_EQ(tracer.get_agents().count(gpu->id), 0u);
 
-    // Re-configure back to CODE_OBJECT mode, start context, then notify an external code object.
+    // Re-configure back to CODE_OBJECT mode, verify start/stop keep allocation deferred.
+    tracer.add_agent(gpu->id, codeobj_params);
+    ASSERT_EQ(tracer.get_agents().count(gpu->id), 1u);
+    tracer.start_context();
+    EXPECT_EQ(tracer.get_agents().at(gpu->id)->factory, nullptr);
+    tracer.stop_context();
+    tracer.resource_deinit();
+}
+
+TEST(code_object_notify, device_thread_trace_notify_triggers_kfd_start)
+{
+    // Bootstrap the process KFD VM via hsa_init() without registering HSA tables with
+    // rocprofiler-sdk (thread_trace::initialize(HsaApiTable*) is never called), matching
+    // non-ROCr runtimes like HRX that acquire the KFD VM before loading code objects.
+    ASSERT_EQ(hsa_init(), HSA_STATUS_SUCCESS);
+
+    const auto* gpu = find_first_gpu_agent();
+    if(!gpu) GTEST_SKIP() << "no GPU agent available";
+    if(common::get_env("ROCPROFILER_SQTT_FORCE_HSA", false) ||
+       !kfd::kfd_copy_queue_t::is_supported(gpu->gfx_target_version) ||
+       !common::filesystem::exists("/dev/kfd"))
+    {
+        GTEST_SKIP() << "Direct KFD thread trace not supported on this agent";
+    }
+
+    auto shader_cb = [](rocprofiler_thread_trace_shader_data_t, rocprofiler_user_data_t) {};
+
+    thread_trace::thread_trace_parameter_pack codeobj_params{};
+    codeobj_params.shader_cb_fn  = shader_cb;
+    codeobj_params.buffer_size   = 0x1000000;
+    codeobj_params.resource_mode = ROCPROFILER_THREAD_TRACE_PARAMETER_RESOURCE_MODE_CODE_OBJECT;
+
+    thread_trace::DeviceThreadTracer tracer{};
     tracer.add_agent(gpu->id, codeobj_params);
     ASSERT_EQ(tracer.get_agents().count(gpu->id), 1u);
     tracer.start_context();

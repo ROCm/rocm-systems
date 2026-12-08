@@ -35,6 +35,45 @@ ROCPROFILER_EXTERN_C_INIT
  */
 
 /**
+ * @brief Platform-neutral identifier namespace for locating the target GPU agent.
+ */
+typedef enum rocprofiler_external_agent_id_type_t
+{
+    ROCPROFILER_EXTERNAL_AGENT_ID_NONE             = 0,  ///< Invalid / unset
+    ROCPROFILER_EXTERNAL_AGENT_ID_ROCPROFILER      = 1,  ///< ::rocprofiler_agent_id_t handle
+    ROCPROFILER_EXTERNAL_AGENT_ID_DRM_RENDER_MINOR = 2,  ///< Linux /dev/dri/renderD* minor number
+    ROCPROFILER_EXTERNAL_AGENT_ID_WINDOWS_ADAPTER =
+        3,  ///< Windows/WSL adapter LUID and physical adapter index
+    ROCPROFILER_EXTERNAL_AGENT_ID_LAST,
+} rocprofiler_external_agent_id_type_t;
+
+/**
+ * @brief Tagged GPU agent identifier for ::rocprofiler_external_code_object_load_t.
+ *
+ * The union payload is fixed at 16 bytes (8-byte aligned) so future 16-byte
+ * identifiers (such as a device UUID) can be added without changing the layout
+ * of subsequent fields in ::rocprofiler_external_code_object_load_t. Callers
+ * must zero-initialize @c value (all unused bytes in @c value.raw must be 0).
+ */
+typedef struct rocprofiler_external_agent_id_t
+{
+    uint32_t type;      ///< ::rocprofiler_external_agent_id_type_t selecting the active member
+    uint32_t reserved;  ///< Reserved for 8-byte alignment (must be 0)
+    union
+    {
+        rocprofiler_agent_id_t agent_id;  ///< ::ROCPROFILER_EXTERNAL_AGENT_ID_ROCPROFILER
+        uint32_t drm_render_minor;        ///< ::ROCPROFILER_EXTERNAL_AGENT_ID_DRM_RENDER_MINOR
+        struct
+        {
+            uint64_t luid;  ///< Adapter LUID: ((uint64_t)(uint32_t)HighPart << 32) | LowPart
+            uint32_t physical_adapter_index;  ///< Physical adapter index within logical adapter
+            uint32_t reserved;                ///< Reserved for 8-byte alignment (must be 0)
+        } windows_adapter;                    ///< ::ROCPROFILER_EXTERNAL_AGENT_ID_WINDOWS_ADAPTER
+        uint8_t raw[16];                      ///< Fixes union size at 16 bytes
+    } value;
+} rocprofiler_external_agent_id_t;
+
+/**
  * @brief Kernel symbol descriptor supplied by a non-ROCr GPU runtime when
  * notifying rocprofiler-sdk of a loaded code object.
  *
@@ -72,15 +111,14 @@ typedef struct rocprofiler_external_kernel_symbol_t
  */
 typedef struct rocprofiler_external_code_object_load_t
 {
-    uint64_t    size;              ///< sizeof(rocprofiler_external_code_object_load_t)
-    uint32_t    drm_render_minor;  ///< Linux DRM render minor (matches rocprofiler_agent_t)
-    uint32_t    reserved;          ///< Reserved for 8-byte alignment (must be 0)
-    uint64_t    load_base;         ///< GPU VA of lowest loaded segment
-    uint64_t    load_size;         ///< Contiguous loaded GPU VA extent in bytes
-    int64_t     load_delta;        ///< load_base - ELF virtual_base
-    const void* memory_base;       ///< Optional host pointer to raw ELF/HSACO image bytes
-    uint64_t    memory_size;       ///< Byte length of raw ELF/HSACO image (0 if none)
-    const char* uri;               ///< Optional URI (synthesized if NULL or empty)
+    uint64_t                        size;       ///< sizeof(rocprofiler_external_code_object_load_t)
+    rocprofiler_external_agent_id_t agent_id;   ///< Target GPU agent identifier
+    uint64_t                        load_base;  ///< GPU VA of lowest loaded segment
+    uint64_t                        load_size;  ///< Contiguous loaded GPU VA extent in bytes
+    int64_t                         load_delta;   ///< load_base - ELF virtual_base
+    const void*                     memory_base;  ///< Optional host pointer to raw ELF/HSACO bytes
+    uint64_t                        memory_size;  ///< Byte length of raw ELF/HSACO (0 if none)
+    const char*                     uri;          ///< Optional URI (synthesized if NULL or empty)
     const rocprofiler_external_kernel_symbol_t**
              symbols;       ///< Array of @c symbol_count symbol pointers
     uint64_t symbol_count;  ///< Number of entries in @c symbols
@@ -93,17 +131,25 @@ typedef struct rocprofiler_external_code_object_load_t
  * ::ROCPROFILER_CODE_OBJECT_DEVICE_KERNEL_SYMBOL_REGISTER callbacks and triggers
  * device thread-trace code-object registration / lazy initialization.
  *
+ * The first call in a process where rocprofiler-sdk has not yet initialized may
+ * synchronously run lazy tool discovery and invoke registered tool
+ * initialization (`rocprofiler_configure()`) on the calling thread. Callers
+ * should avoid holding runtime locks across this call that could block or
+ * re-enter tool initialization.
+ *
  * @param [in] info Descriptor for the loaded code object and its kernel symbols.
  * @param [out] out_code_object_id Optional output receiving the assigned code object ID
  * (zeroed on entry and left 0 on failure).
  * @return ::rocprofiler_status_t
  * @retval ::ROCPROFILER_STATUS_SUCCESS Code object was registered and callbacks were delivered.
  * @retval ::ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT @p info is NULL, @c reserved is non-zero,
+ * @c agent_id.type is invalid, @c agent_id payload is zero/invalid or has non-zero unused bytes,
  * @c memory_size > 0 with NULL @c memory_base, or a symbol pointer / @c kernel_name is NULL.
  * @retval ::ROCPROFILER_STATUS_ERROR_INCOMPATIBLE_ABI @c info->size or any @c symbols[i]->size is
  * smaller than the struct size expected by this build of rocprofiler-sdk.
- * @retval ::ROCPROFILER_STATUS_ERROR_AGENT_NOT_FOUND No GPU agent matches @c
- * info->drm_render_minor.
+ * @retval ::ROCPROFILER_STATUS_ERROR_NOT_IMPLEMENTED @c agent_id.type is a recognized namespace
+ * that is not implemented on this platform/build.
+ * @retval ::ROCPROFILER_STATUS_ERROR_AGENT_NOT_FOUND No GPU agent matches @c info->agent_id.
  * @retval ::ROCPROFILER_STATUS_ERROR_FINALIZED rocprofiler-sdk has already finalized.
  */
 ROCPROFILER_SDK_EXPERIMENTAL rocprofiler_status_t
