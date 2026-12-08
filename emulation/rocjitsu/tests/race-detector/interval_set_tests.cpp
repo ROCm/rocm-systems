@@ -1,10 +1,10 @@
 // Copyright Advanced Micro Devices, Inc., or its affiliates.
 // SPDX-License-Identifier: MIT
 
-#include "rocjitsu/vm/plugins/race_detector/core/interval_set.h"
+#include "rocjitsu/vm/plugins/interval_set.h"
 #include <gtest/gtest.h>
 
-using namespace rocjitsu::plugins::race_detector;
+using rocjitsu::plugins::IntervalSet;
 
 TEST(IntervalSet, EmptyByDefault) {
   IntervalSet s;

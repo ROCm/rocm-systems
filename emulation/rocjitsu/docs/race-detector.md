@@ -864,7 +864,6 @@ race_detector/
     ├── race_detector.h/.cpp  main detector: event allocation, validation, retirement
     ├── wave_race_state.h/.cpp  per-wave LDS events and wait-counter resolution
     ├── event_registry.h      append-only event store with prefix trimming
-    ├── interval_set.h        half-open byte range tracking for LDS
     ├── types.h               core enum types and structs
     ├── common_register.h     memory event types and ordering
     └── dim3d.h               3D coordinate helpers
@@ -872,6 +871,7 @@ race_detector/
 
 Explicit wait decoding is shared with the core checker in
 `lib/rocjitsu/src/rocjitsu/isa/arch/amdgpu/shared/wait_counter_policy.h`.
+LDS byte range tracking is shared with the trace plugin in `vm/plugins/interval_set.h`.
 
 ## Tests
 

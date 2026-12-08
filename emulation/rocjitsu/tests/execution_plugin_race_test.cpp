@@ -26,7 +26,7 @@
 #include "rocjitsu/vm/amdgpu/memory_wait_scoreboard.h"
 #include "rocjitsu/vm/amdgpu/register_access.h"
 #include "rocjitsu/vm/plugins/execution_plugin.h"
-#include "rocjitsu/vm/plugins/race_detector/core/interval_set.h"
+#include "rocjitsu/vm/plugins/interval_set.h"
 #include "rocjitsu/vm/plugins/race_detector/plugin.h"
 #include "util/diagnostic.h"
 #include "util/result.h"
@@ -82,6 +82,7 @@ namespace {
 using namespace rocjitsu;
 using namespace rocjitsu::amdgpu;
 using namespace rocjitsu::plugins::race_detector;
+using rocjitsu::plugins::IntervalSet;
 using namespace rocjitsu::test::execution_plugin;
 using mma_test::make_cdna4_mfma_scale_words;
 

@@ -18,7 +18,6 @@
 
 namespace rocjitsu::plugins::race_detector {
 
-class IntervalSet;
 class RaceDetector;
 
 /// The number of tokens each wait counter holds before issuing another

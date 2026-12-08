@@ -14,6 +14,8 @@
 #include <vector>
 
 using namespace rocjitsu::plugins::race_detector;
+using rocjitsu::plugins::Interval;
+using rocjitsu::plugins::IntervalSet;
 namespace amdgpu = rocjitsu::amdgpu;
 
 namespace {

@@ -31,8 +31,8 @@
 #include "race_test_instruction.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/memory_issue.h"
 #include "rocjitsu/isa/isa_family.h"
+#include "rocjitsu/vm/plugins/interval_set.h"
 #include "rocjitsu/vm/plugins/race_detector/core/common_register.h"
-#include "rocjitsu/vm/plugins/race_detector/core/interval_set.h"
 #include <array>
 #include <cstdint>
 #include <gtest/gtest.h>
@@ -44,6 +44,8 @@
 #include <vector>
 
 using namespace rocjitsu::plugins::race_detector;
+using rocjitsu::plugins::Interval;
+using rocjitsu::plugins::IntervalSet;
 namespace amdgpu = rocjitsu::amdgpu;
 
 namespace {

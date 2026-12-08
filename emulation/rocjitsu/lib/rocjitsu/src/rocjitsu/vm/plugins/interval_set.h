@@ -7,7 +7,7 @@
 #include <optional>
 #include <vector>
 
-namespace rocjitsu::plugins::race_detector {
+namespace rocjitsu::plugins {
 
 /// A half-open byte range [start, end).
 struct Interval {
@@ -128,4 +128,4 @@ private:
   std::vector<Interval> intervals;
 };
 
-} // namespace rocjitsu::plugins::race_detector
+} // namespace rocjitsu::plugins

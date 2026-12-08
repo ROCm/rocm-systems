@@ -11,6 +11,12 @@ rj_add_object_library(
 )
 
 rj_add_object_library(
+    rocjitsu_plugin_trace
+    trace/plugin.cpp
+)
+target_link_libraries(rocjitsu_plugin_trace PRIVATE flatbuffers)
+
+rj_add_object_library(
     rocjitsu_plugin_race_detector
     race_detector/plugin.cpp
     race_detector/core/race_detector.cpp
@@ -155,6 +161,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 
     rj_add_plugin_so(logging rocjitsu_plugin_logging
         ${CMAKE_CURRENT_SOURCE_DIR}/logging/plugin_export.cpp
+    )
+    rj_add_plugin_so(trace rocjitsu_plugin_trace
+        ${CMAKE_CURRENT_SOURCE_DIR}/trace/plugin_export.cpp
     )
     rj_add_plugin_so(race rocjitsu_plugin_race_detector
         ${CMAKE_CURRENT_SOURCE_DIR}/race_detector/plugin_export.cpp

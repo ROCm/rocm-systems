@@ -30,6 +30,7 @@ namespace {
 using namespace rocjitsu::plugins::race_detector;
 using rocjitsu::InstructionSnapshot;
 using rocjitsu::amdgpu::WaitCounterType;
+using rocjitsu::plugins::IntervalSet;
 namespace cdna4 = rocjitsu::cdna4;
 
 using Trace = RingBuffer<InstructionSnapshot, kTraceHistorySize>;

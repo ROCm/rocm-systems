@@ -132,6 +132,7 @@ set(RJ_OBJECT_LIBS
     rocjitsu_vm
     rocjitsu_vm_amdgpu
     rocjitsu_plugin_logging
+    rocjitsu_plugin_trace
     rocjitsu_plugin_race_detector
     rocjitsu_plugin_throughput
     rocjitsu_plugin_instruction_mix
@@ -2003,6 +2004,7 @@ add_executable(
     simd_correctness/vop3p_mov_b32_simd_correctness_test.cpp
     simd_correctness/vop3p_dot_simd_correctness_test.cpp
     execution_plugin_test.cpp
+    execution_plugin_trace_test.cpp
     execution_plugin_register_hazard_test.cpp
     race_detector_register_test.cpp
     execution_plugin_register_test.cpp

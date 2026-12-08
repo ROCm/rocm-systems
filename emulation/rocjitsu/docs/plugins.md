@@ -10,6 +10,7 @@ wavefront dispatches, memory instructions, register reads, barriers, etc.
 |---|---|---|
 | `RaceDetectorPlugin` | `race_detector/` | Reports register hazards from the core wait checker and checks LDS accesses within each workgroup. Reports violations with disassembly traces. See [race-detector.md](race-detector.md). |
 | `KernelLoggingPlugin` | `logging/` | Logs kernel dispatches and detects MMA instruction usage. |
+| `TracePlugin` | `trace/` | Records selected instruction and memory events across the waves of one dispatch and workgroup. |
 | `ThroughputPlugin` | `throughput/` | Reports per-dispatch and aggregate wave-instruction MIPS with an exclusive instruction-family breakdown. |
 | `InstructionMixPlugin` | `instruction_mix/` | Records which ISA mnemonics a run executed and how often, per dispatch and in aggregate, for instruction-mix and instruction-coverage reporting. |
 | `PerfsimPlugin` | `perfsim/` | Adapts gfx1250 execution observations to an external Perfsim backend implementing FFM observer APIs v8 through v13. Built only when explicitly enabled. See the [Perfsim adapter README](../lib/rocjitsu/src/rocjitsu/vm/plugins/perfsim/README.md). |
@@ -185,10 +186,47 @@ for the other borrowed parts of an `Instruction`.
 The logging plugin records kernel dispatch metadata and detects MMA
 (matrix multiply-accumulate) instruction usage:
 
-- **Kernel dispatches**: entry PC, grid dimensions, workgroup dimensions,
-  register counts, and kernel name (when available from the code object).
+- **Kernel dispatches**: launch count, entry PC, grid dimensions, workgroup
+  dimensions, and register counts.
 - **MMA detection**: reports the first MFMA or WMMA instruction seen in
   each dispatch.
+
+### Execution Trace Plugin
+
+Configure `trace` with a dispatch ID and a zero-based linear workgroup ID.
+Both IDs are unsigned 32-bit integers. Use the `dispatch` field of a
+`RACE` report to inspect a reported workgroup. The kernel logging plugin's
+`Kernel #` counts the launches it observed. The trace uses rocjitsu's dispatch
+ID, which is also available as `d=` in the command processor's VM log.
+
+```json
+{
+  "require_all_plugins": true,
+  "plugins": {
+    "trace": { "dispatch": 2, "workgroup": 0, "events": ["lds", "wait", "barrier"] }
+  }
+}
+```
+
+The trace uses the standard plugin sinks, including `trace.log` when file
+sinks are configured. It can run on its own or alongside other plugins.
+The dispatch record gives the kernel name and symbol when available.
+Instruction records give the workgroup-local wave index, PC, EXEC, and
+disassembly. The `events` array accepts:
+
+- `instruction` to record each instruction as it reaches execution.
+- `memory` to record routed memory requests with the selected pipeline,
+  request lane mask, and effective addresses by lane.
+- `lds` to record half-open byte ranges in the CU's LDS backing, including
+  tensor DMA. Disjoint accesses retain their gaps. Routed ranges describe
+  the requested LDS bytes at issue.
+- `wait` to record explicit waits and instructions with embedded waits.
+- `barrier` to record barrier instructions and the barrier rounds that waves
+  signal or finish waiting for.
+
+The default event selection is `["lds", "wait", "barrier"]`. Like the race
+plugin, the trace requests synchronous instruction callbacks by leaving
+asynchronous instruction execution disabled while it is active.
 
 ### Perfsim compatibility plugin
 
@@ -230,7 +268,7 @@ cannot be loaded. With strict loading, `plugins` must be an object when present,
 though omitting it is valid and creates an empty plugin group.
 
 The default bundled plugins are `race` (`RaceDetectorPlugin`), `logging`
-(`KernelLoggingPlugin`), `throughput` (`ThroughputPlugin`), and
+(`KernelLoggingPlugin`), `trace` (`TracePlugin`), `throughput` (`ThroughputPlugin`), and
 `instruction-mix` (`InstructionMixPlugin`). `perfsim` (`PerfsimPlugin`) is
 available only in builds configured with `ROCJITSU_ENABLE_PERFSIM_PLUGIN=ON`.
 
