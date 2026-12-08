@@ -1565,11 +1565,22 @@ TEST_F(NetIbCastGinWriteOnlyMicrotest, IGet_PostsWriteWithImmNotRead) {
   EXPECT_EQ(peers_[1].outstandingGetData, 1u);
 }
 
-TEST_F(NetIbCastGinWriteOnlyMicrotest, IFlush_StillPostsALoopbackRead) {
+// ROCM-35349: the NIC rejects RDMA READ in write-only mode, so iflush posts no work request. The request carries no
+// events and completes on its first test. (dst_ is a host window here, so the GPU touch is not taken.)
+TEST_F(NetIbCastGinWriteOnlyMicrotest, IFlush_PostsNoReadAndCompletesOnTheFirstTest) {
   void* request = nullptr;
   ASSERT_EQ(IbCastRmaIbProxy.iflush(proxyCtx_, 0, &dst_, 1, &request), ncclSuccess);
-  ASSERT_EQ(posted_.size(), 1u);
-  EXPECT_EQ(Posted(0).opcode, IBV_WR_RDMA_READ);
+  ASSERT_NE(request, nullptr);
+  EXPECT_TRUE(posted_.empty());
+  auto* req = static_cast<struct ncclIbRequest*>(request);
+  EXPECT_EQ(req->type, NCCL_NET_IB_REQ_FLUSH);
+  EXPECT_EQ(req->events[0], 0);
+  int done = -1;
+  // test() runs the context progress first, which polls the CQs; nothing is pending.
+  ScopedHook poll(g_fakePollCq, [&](struct ibv_cq*, int, struct ibv_wc*) { return 0; });
+  ASSERT_EQ(IbCastRmaIbProxy.test(&cComm_, request, &done), ncclSuccess);
+  EXPECT_EQ(done, 1);
+  EXPECT_TRUE(posted_.empty());
 }
 
 TEST_F(NetIbCastGinWriteOnlyMicrotest, Progress_AtomicImm_AddsOnTheHostCell) {

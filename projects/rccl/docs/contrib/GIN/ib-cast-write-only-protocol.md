@@ -16,9 +16,9 @@ Put as a remote WRITE and turns Signal/Get into WRITE_WITH_IMM plus that
 progress thread.
 
 Flush (`iflush`) is a local GDR visibility fence (loopback READ of GPU memory).
-WRITE_WITH_IMM cannot replace it. Leave `iflush` as loopback READ; measure on
-the target NIC (`GinMPIDeviceTests.GetFlush_*`) before considering a CPU GDR
-load.
+WRITE_WITH_IMM cannot replace it, and the NICs that need write-only mode reject
+that READ as well, so in write-only mode `iflush` posts no work request. See
+[Flush](#flush).
 
 ## Native vs write-only verbs
 
@@ -27,7 +27,7 @@ load.
 | Put | `IBV_WR_RDMA_WRITE` | unchanged |
 | Signal / putSignal | unsignaled WRITE (payload) + `ATOMIC_FETCH_AND_ADD` | unsignaled WRITE (payload) + `WRITE_WITH_IMM` mailbox `ATOMIC`; target CPU `atomic_fetch_add` |
 | Get | `IBV_WR_RDMA_READ` | `WRITE_WITH_IMM` mailbox `GET`; target reverse-WRITEs payload; last chunk `WRITE_WITH_IMM` `GET_DATA` |
-| Flush | loopback `IBV_WR_RDMA_READ` of the signals MR | unchanged |
+| Flush | loopback `IBV_WR_RDMA_READ` of the signals MR | no work request; one-byte device-to-host copy of the local GPU window on a private stream (see [Flush](#flush)) |
 
 All-or-nothing: if **either** remote READ **or** FETCH_ADD is missing on any
 rank, **both** Get and Signal take the write-only path. Do not mix native
@@ -145,14 +145,39 @@ On agreement, bind `IbCastRmaIbProxy.iputSignal` / `iget` / `test` /
 `NET/IB/GIN: write-only protocol enabled (RDMA READ/FETCH_ADD emulated with WRITE_WITH_IMM)`
 
 Write-only data QPs request `REMOTE_WRITE` only and prepost zero-length recvs
-(`max_recv_wr` is already `NET_IB_MAX_REQUESTS` on recv QPs). Flush QP may still
-have `REMOTE_READ`.
+(`max_recv_wr` is already `NET_IB_MAX_REQUESTS` on recv QPs). The loopback flush
+QP is not used in write-only mode.
 
-## Flush non-goals
+## Completion
 
-`iflush` stays a loopback READ. Candidates if that also fails on a given NIC
-(measure first): CPU GDR load of one GPU word. Not a dummy RO=0 WRITE CQE, and
-not WRITE_WITH_IMM.
+In write-only mode every completion is drained by the context progress
+(`IbCastRmaProgressContext`); `test` only runs that progress and then checks the
+request's own `events[0]`. The stock `test` is not used: it polls the same CQs
+and indexes `reqs[wr_id]`, but write-only mode also posts signaled WRs with
+`wr_id == NCCL_IB_RECV_WR_ID_DUMMY` (read-position publish, `GET` data), which
+would make it decrement `events[]` far outside the request array.
+
+## Flush
+
+In write-only mode `iflush` posts no work request, because the NIC rejects the
+loopback READ. For a GPU window it copies the first byte of the local window to
+the host with `cudaMemcpyAsync` on a private non-blocking stream and waits for
+it; the request carries no events and completes on its first `test`. Host
+windows need no touch.
+
+This is **not** equivalent to the READ fence: it does not order earlier inbound
+PCIe writes, it only provides what is available without an RDMA READ. Not a
+dummy RO=0 WRITE CQE, and not WRITE_WITH_IMM.
+
+## CPU signal apply
+
+The target's progress thread applies a `ATOMIC` mailbox slot to the signal cell.
+For a GPU cell it does a read-modify-write with `cudaMemcpyAsync` on a private
+non-blocking stream (one per progress thread and device), under a process-wide
+mutex because two contexts can signal the same cell. A blocking `cudaMemcpy`
+would go through the legacy default stream and be ordered behind the kernel that
+is polling the cell, so the kernel would wait for the signal and the signal
+would wait for the kernel.
 
 ## Source
 

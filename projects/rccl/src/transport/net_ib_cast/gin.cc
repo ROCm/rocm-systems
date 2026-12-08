@@ -7,6 +7,8 @@
 
 #include <atomic>
 #include <endian.h>
+#include <mutex>
+#include <unordered_map>
 
 #include "common_cast.h"
 #include "connect_cast.h"
@@ -528,6 +530,7 @@ ncclResult_t IbCastRmaIbProxyCreateContext(void* collComm, ncclRmaConfig_t* conf
     NCCLCHECKGOTO(ncclIbMalloc((void**)&gc->fullSendComm, sizeof(void*) * nranks), ret, end);
     NCCLCHECKGOTO(ncclIbMalloc((void**)&gc->fullRecvComm, sizeof(void*) * nranks), ret, end);
     gc->rank = cComm->rank;
+    gc->nranks = nranks;
     gc->writeOnly = writeOnly;
     gc->cComm = cComm;
     ncclNet_ctxt_t chCtxt = {};
@@ -960,8 +963,11 @@ ncclResult_t IbCastRmaIbProxyTest(void* collComm, void* request, int* done) {
   return ncclSuccess;
 }
 
-// GDR visibility fence: loopback RDMA READ of local GPU memory. Write-only
-// mode does not replace this with WRITE_WITH_IMM (that cannot snoop shader L2).
+// GDR visibility fence: loopback RDMA READ of local GPU memory. Write-only mode
+// posts no READ (the NIC rejects it) and WRITE_WITH_IMM cannot replace it (it
+// cannot snoop shader L2); it touches the window with a device-to-host copy instead.
+static ncclResult_t IbCastRmaFlushReadGpu(void* ptr);
+
 ncclResult_t IbCastRmaIbProxyIFlush(void* ginCtx, int context, void* mhandle, uint32_t rank, void** request) {
   struct IbCastRmaIbProxyCtx* ginProxyCtx = &((struct IbCastRmaIbProxyCtx*)ginCtx)[context];
   struct ncclIbRecvComm* comm = (struct ncclIbRecvComm*)ginProxyCtx->fullRecvComm[rank];
@@ -974,6 +980,15 @@ ncclResult_t IbCastRmaIbProxyIFlush(void* ginCtx, int context, void* mhandle, ui
   req->sock = &comm->base.sock;
   req->iput.rank = rank;
   req->ginProxyCtx = ginProxyCtx;
+
+  if (ginProxyCtx->writeOnly) {
+    // The NIC rejects RDMA READ, so no WR is posted: the request carries no events and completes on its first test.
+    if (ginMrHandle->type == NCCL_PTR_CUDA) {
+      NCCLCHECK(IbCastRmaFlushReadGpu((void*)ginMrHandle->base_vas[ginProxyCtx->rank]));
+    }
+    *request = req;
+    return ncclSuccess;
+  }
 
   struct ibv_send_wr wr;
   memset(&wr, 0, sizeof(wr));
@@ -1162,13 +1177,90 @@ static ncclResult_t IbCastRmaPublishReadPos(struct IbCastRmaIbProxyCtx* gc, int 
   return ncclSuccess;
 }
 
+// Signal cells in GPU memory are usually being polled by a kernel that is still running when the CPU applies the
+// update. A blocking cudaMemcpy goes through the legacy default stream and is ordered behind that kernel, so the
+// kernel waits for the signal and the signal waits for the kernel. Copy on a private non-blocking stream instead.
+// One stream per (progress thread, device), created on first use and destroyed when the thread exits.
+struct IbCastRmaSignalStreams {
+  std::unordered_map<int, cudaStream_t> streams;
+  ~IbCastRmaSignalStreams() {
+    for (auto& kv : streams) (void)cudaStreamDestroy(kv.second);
+  }
+};
+
+// Returns the calling thread's private non-blocking stream for 'dev', creating it on first use.
+static ncclResult_t IbCastRmaPrivateStream(int dev, cudaStream_t* stream) {
+  static thread_local IbCastRmaSignalStreams signalStreams;
+  auto it = signalStreams.streams.find(dev);
+  if (it == signalStreams.streams.end()) {
+    cudaStream_t s;
+    CUDACHECK(cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking));
+    signalStreams.streams.emplace(dev, s);
+    *stream = s;
+  } else {
+    *stream = it->second;
+  }
+  return ncclSuccess;
+}
+
+// Write-only flush: the NIC rejects the loopback RDMA READ, so touch the first byte of the local window with a
+// device-to-host copy on the private stream instead. This is NOT equivalent to the READ fence (it does not order
+// earlier inbound PCIe writes); it only provides what is available without an RDMA READ.
+static ncclResult_t IbCastRmaFlushReadGpu(void* ptr) {
+  int prevDev = -1;
+  CUDACHECK(cudaGetDevice(&prevDev));
+  int dev = prevDev;
+  cudaPointerAttributes attr;
+  if (cudaPointerGetAttributes(&attr, ptr) == cudaSuccess) {
+    dev = attr.device;
+  } else {
+    (void)cudaGetLastError();
+  }
+  if (dev != prevDev) CUDACHECK(cudaSetDevice(dev));
+  ncclResult_t res = ncclSuccess;
+  cudaStream_t stream;
+  uint8_t sink = 0;
+  NCCLCHECKGOTO(IbCastRmaPrivateStream(dev, &stream), res, restore);
+  CUDACHECKGOTO(cudaMemcpyAsync(&sink, ptr, sizeof(sink), cudaMemcpyDeviceToHost, stream), res, restore);
+  CUDACHECKGOTO(cudaStreamSynchronize(stream), res, restore);
+restore:
+  if (dev != prevDev) (void)cudaSetDevice(prevDev);
+  return res;
+}
+
 static ncclResult_t IbCastRmaCpuSignalAdd(uint64_t cellAddr, uint64_t addend, uint32_t isCuda) {
   if (isCuda) {
-    uint64_t tmp = 0;
-    CUDACHECK(cudaMemcpy(&tmp, (void*)(uintptr_t)cellAddr, sizeof(tmp), cudaMemcpyDeviceToHost));
-    tmp += addend;
-    CUDACHECK(cudaMemcpy((void*)(uintptr_t)cellAddr, &tmp, sizeof(tmp), cudaMemcpyHostToDevice));
-    return ncclSuccess;
+    // Serialize the read-modify-write across progress threads: two contexts can signal the same cell.
+    static std::mutex signalMutex;
+    std::lock_guard<std::mutex> lock(signalMutex);
+
+    void* cell = (void*)(uintptr_t)cellAddr;
+    int prevDev = -1;
+    CUDACHECK(cudaGetDevice(&prevDev));
+    // The progress thread has no device of its own; use the one that owns the cell.
+    int dev = prevDev;
+    cudaPointerAttributes attr;
+    if (cudaPointerGetAttributes(&attr, cell) == cudaSuccess) {
+      dev = attr.device;
+    } else {
+      (void)cudaGetLastError();
+    }
+    if (dev != prevDev) CUDACHECK(cudaSetDevice(dev));
+
+    ncclResult_t res = ncclSuccess;
+    cudaStream_t stream;
+    NCCLCHECKGOTO(IbCastRmaPrivateStream(dev, &stream), res, restore);
+    {
+      uint64_t tmp = 0;
+      CUDACHECKGOTO(cudaMemcpyAsync(&tmp, cell, sizeof(tmp), cudaMemcpyDeviceToHost, stream), res, restore);
+      CUDACHECKGOTO(cudaStreamSynchronize(stream), res, restore);
+      tmp += addend;
+      CUDACHECKGOTO(cudaMemcpyAsync(cell, &tmp, sizeof(tmp), cudaMemcpyHostToDevice, stream), res, restore);
+      CUDACHECKGOTO(cudaStreamSynchronize(stream), res, restore);
+    }
+  restore:
+    if (dev != prevDev) (void)cudaSetDevice(prevDev);
+    return res;
   }
   COMPILER_ATOMIC_FETCH_ADD((uint64_t*)(uintptr_t)cellAddr, addend, std::memory_order_release);
   return ncclSuccess;
@@ -1393,16 +1485,17 @@ ncclResult_t IbCastRmaIbProxyIGetWriteOnly(void* ginCtx, int context, uint64_t r
 ncclResult_t IbCastRmaIbProxyTestWriteOnly(void* collComm, void* request, int* done) {
   struct ncclIbRequest* req = (struct ncclIbRequest*)request;
   struct IbCastRmaIbProxyCtx* ginProxyCtx = (struct IbCastRmaIbProxyCtx*)req->ginProxyCtx;
+  (void)collComm;
   NCCLCHECK(IbCastRmaProgressContext(ginProxyCtx));
-  if (req->type == NCCL_NET_IB_REQ_GIN_IGET) {
-    *done = 0;
-    if (req->events[0] == 0) {
-      *done = 1;
-      NCCLCHECK(IbCastFreeRequest(req));
-    }
-    return ncclSuccess;
+  // Completions are drained only by IbCastRmaProgressContext. The stock Test polls the same CQs and indexes
+  // reqs[wr_id]; write-only mode also posts signaled WRs with wr_id == NCCL_IB_RECV_WR_ID_DUMMY (read-position
+  // publish, GET data), which would make it decrement events[] far outside the request array.
+  *done = 0;
+  if (req->events[0] == 0) {
+    *done = 1;
+    NCCLCHECK(IbCastFreeRequest(req));
   }
-  return IbCastRmaIbProxyTest(collComm, request, done);
+  return ncclSuccess;
 }
 
 static void IbCastRmaBindWriteOnly() {
