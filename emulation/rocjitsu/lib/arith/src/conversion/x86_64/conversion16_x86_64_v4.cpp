@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 // SIMD conversion with guest rounding and denormal policies shared with scalar execution.
-#include "conversion/conversion16_status.h"
 #include "conversion/float_conversion.h"
+#include "conversion/rdna_status.h"
 #include "conversion/x86_64/half_widen.h"
 #include "conversion/x86_64/lanes.h"
 #include "conversion/x86_64/native.h"
@@ -14,14 +14,19 @@
 namespace rocjitsu::arith {
 namespace {
 
-// Classify active boundary or non-normal lanes using the shared scalar model.
+// Classify active boundary or non-normal lanes with the baseline per-lane classifiers.
 template <Conversion16 Op>
 [[gnu::noinline]] uint32_t repair_causes(uint32_t bad_mask, const uint32_t *a, uint64_t flags,
                                          uint32_t mode) {
+  using namespace conversion_model::fp_format;
   uint32_t causes = 0;
   for (; bad_mask; bad_mask &= bad_mask - 1) {
     const int i = __builtin_ctz(bad_mask);
-    causes |= conversion16_lane_causes<Op>(a[i], flags, mode);
+    if constexpr (Op == Conversion16::FloatToHalf) {
+      causes |= floating_conversion_causes<F32, F16>(a[i], flags, mode);
+    } else {
+      causes |= int_to_f16_causes<Op>(a[i], flags, mode);
+    }
   }
   return causes;
 }

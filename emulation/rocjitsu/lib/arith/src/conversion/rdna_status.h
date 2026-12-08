@@ -4,6 +4,7 @@
 #pragma once
 
 #include "common/validation.h"
+#include "conversion/conversion16.h"
 #include "conversion/float_conversion.h"
 #include "conversion/model/fp_format.h"
 #include "fp/rounding_status.h"
@@ -134,6 +135,33 @@ uint32_t floating_conversion_causes(uint64_t input, uint64_t flags, uint32_t mod
     causes |= numeric_causes;
   }
   return causes;
+}
+
+// Classify one selected I16/U16 source for FP16 conversion. CLAMP suppresses every cause;
+// an encoded OMOD keeps only overflow of the unscaled or scaled result.
+template <Conversion16 Op> uint32_t int_to_f16_causes(uint64_t raw, uint64_t flags, uint32_t mode) {
+  if (mode & RJ_ARITH_ALU_CLAMP) {
+    return 0;
+  }
+  const uint16_t bits = uint16_t(raw >> (mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0));
+  if (!bits) {
+    return 0;
+  }
+  const double exact = Op == Conversion16::SignedToHalf ? double(int16_t(bits)) : double(bits);
+  const uint64_t exact_bits = double_bits(exact);
+  const unsigned rounding = unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24);
+  const unsigned omod = (mode & RJ_ARITH_ALU_OMOD_MASK) >> RJ_ARITH_ALU_OMOD_SHIFT;
+  if (omod) {
+    uint32_t status = rounding_causes<true>(exact_bits, 0, rounding) & RJ_ARITH_EXCEPTION_OVERFLOW;
+    if (!status && omod != 3) {
+      status = rounding_causes<true>(exact_bits + (uint64_t(omod) << 52), 0, rounding) &
+               RJ_ARITH_EXCEPTION_OVERFLOW;
+    }
+    return status;
+  }
+  const uint32_t rounded =
+      conversion_detail::convert16<Op>(uint32_t(raw), flags, mode & RJ_ARITH_ALU_HIGH_A, true);
+  return rounding_causes<true>(exact_bits, rounded, rounding);
 }
 
 // Truncations raise INVALID outside [-2^n, 2^n) for signed results or [0, 2^n)

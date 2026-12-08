@@ -21,35 +21,6 @@ namespace {
 
 using rocjitsu::arith::FpArch;
 
-template <rocjitsu::arith::Conversion16 Op>
-inline uint32_t int_to_f16_causes(uint32_t raw, uint64_t flags, uint32_t mode) {
-  if (mode & RJ_ARITH_ALU_CLAMP) {
-    return 0;
-  }
-  const uint16_t bits = uint16_t(raw >> (mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0));
-  if (!bits) {
-    return 0;
-  }
-  const double exact =
-      Op == rocjitsu::arith::Conversion16::SignedToHalf ? double(int16_t(bits)) : double(bits);
-  const uint64_t exact_bits = rocjitsu::arith::double_bits(exact);
-  const unsigned rounding = unsigned((flags & RJ_ARITH_FP_ROUND_MASK) >> 24);
-  const unsigned omod = (mode >> 6) & 3;
-  if (omod) {
-    uint32_t status = rocjitsu::arith::rounding_causes<true>(exact_bits, 0, rounding) &
-                      RJ_ARITH_EXCEPTION_OVERFLOW;
-    if (!status && omod != 3) {
-      status =
-          rocjitsu::arith::rounding_causes<true>(exact_bits + (uint64_t(omod) << 52), 0, rounding) &
-          RJ_ARITH_EXCEPTION_OVERFLOW;
-    }
-    return status;
-  }
-  const uint32_t rounded = rocjitsu::arith::conversion_detail::convert16<Op>(
-      raw, flags, mode & RJ_ARITH_ALU_HIGH_A, true);
-  return rocjitsu::arith::rounding_causes<true>(exact_bits, rounded, rounding);
-}
-
 // Convert FP16, FP32, or 16-bit integers for the selected lanes. Reject invalid controls
 // before changing outputs.
 template <rocjitsu::arith::Conversion16 Op, bool AcceptExact = false, bool AllowSdwaWiden = false,
@@ -148,7 +119,7 @@ int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *
     if (classify) {
       for (int lane = 0; lane < 32; ++lane) {
         if ((exec_mask >> lane) & 1) {
-          causes |= int_to_f16_causes<Op>(a[0][lane], flags, encoded_mode);
+          causes |= rocjitsu::arith::int_to_f16_causes<Op>(a[0][lane], flags, encoded_mode);
         }
       }
     }
