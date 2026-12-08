@@ -1282,7 +1282,7 @@ void print_usage() {
          "  rocjitsu --exec-mode clocked --thread-budget-table\n"
          "                                               Inspect clocked launch planning\n"
          "  rocjitsu --gpus-per-node 2 -- ./app         Set a legacy config GPU count\n"
-         "  rocjitsu --num-nodes 2 --nproc-per-node 4 -- ./app\n"
+         "  rocjitsu --gpus-per-node 4 --num-nodes 2 --nproc-per-node 4 -- ./app\n"
          "                                               Run a local process grid\n"
          "  rocjitsu --daemon --config foo.json -- ./app Daemon mode (fork daemon + launch app)\n"
          "  rocjitsu --daemon --config foo.json          Daemon-only (run server)\n"
@@ -1906,6 +1906,11 @@ int main(int argc, char *argv[]) {
   }
   if (reject_dbt_guest_launch_overrides(overrides, dbt_guest_config))
     return 1;
+  if (process_grid.requested && dbt_guest_mode && process_grid.nproc_per_node > 1) {
+    std::cerr << "rocjitsu: dbt_guest process grids support only one rank per local group; "
+                 "use --num-nodes for multiple DBT ranks\n";
+    return 1;
+  }
   if (!write_config_for_this_launch())
     return 1;
 

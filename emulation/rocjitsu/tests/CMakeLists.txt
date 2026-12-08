@@ -311,6 +311,12 @@ set_tests_properties(
             "--cpu-thread-budget cannot be combined with --attach"
 )
 
+set(_rj_process_grid_unset_visibility
+    "ROCR_VISIBLE_DEVICES=unset:"
+    "HIP_VISIBLE_DEVICES=unset:"
+    "CUDA_VISIBLE_DEVICES=unset:"
+)
+
 if(ROCJITSU_ENABLE_INTERPOSER)
     add_test(
         NAME RocjitsuProcessGrid
@@ -358,6 +364,15 @@ if(ROCJITSU_ENABLE_INTERPOSER)
     set_tests_properties(
         RocjitsuProcessGridRunsAsPidOne
         PROPERTIES SKIP_REGULAR_EXPRESSION "ROCJITSU_PROCESS_GRID_PID1_SKIP"
+    )
+    set_tests_properties(
+        RocjitsuProcessGrid
+        RocjitsuProcessGridUnderscoreAlias
+        RocjitsuProcessGridTerminatesPeersOnFailure
+        RocjitsuProcessGridTerminatesRanksOnSignal
+        RocjitsuProcessGridRunsAsPidOne
+        PROPERTIES
+            ENVIRONMENT_MODIFICATION "${_rj_process_grid_unset_visibility}"
     )
 endif()
 add_test(
@@ -453,9 +468,17 @@ add_test(
     NAME RocjitsuProcessGridRejectsDbtSimulatorFileSink
     COMMAND
         ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
-        "-DTEST_ARGS=--config;${CMAKE_CURRENT_SOURCE_DIR}/fixtures/process_grid_dbt_file_sink_guest.json;--nproc-per-node;2;--;/usr/bin/true"
+        "-DTEST_ARGS=--config;${CMAKE_CURRENT_SOURCE_DIR}/fixtures/process_grid_dbt_file_sink_guest.json;--num-nodes;2;--nproc-per-node;1;--;/usr/bin/true"
         "-DTEST_REGEX=process grid does not support config file sinks" -P
         ${_rj_cli_failure_script}
+)
+add_test(
+    NAME RocjitsuProcessGridRejectsDbtMultiLocalRank
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ARGS=--config;${PROJECT_SOURCE_DIR}/configs/guest_gfx950_on_simulated_gfx942.json;--nproc-per-node;2;--;/usr/bin/true"
+        "-DTEST_REGEX=dbt_guest process grids support only one rank per local group"
+        -P ${_rj_cli_failure_script}
 )
 add_test(
     NAME RocjitsuProcessGridRejectsThreadBudgetTable
@@ -6467,6 +6490,11 @@ if(RJ_ENABLE_HIP_TESTS)
             ENVIRONMENT ${RJ_HIP_ASAN_ENV} ${RJ_HIP_TSAN_ENV}
             TIMEOUT 120
         )
+        set_tests_properties(
+            RocjitsuProcessGridLocalRankDevice
+            PROPERTIES
+                ENVIRONMENT_MODIFICATION "${_rj_process_grid_unset_visibility}"
+        )
         if(TARGET rocjitsu_plugin_instruction-mix_so)
             add_dependencies(
                 hip_vector_add_test_target
@@ -6790,7 +6818,11 @@ if(RJ_ENABLE_HIP_TESTS)
                 )
                 set_tests_properties(
                     RocjitsuProcessGridRcclAllReduce
-                    PROPERTIES TIMEOUT 180 LABELS "rccl;process-grid"
+                    PROPERTIES
+                        TIMEOUT 180
+                        LABELS "rccl;process-grid"
+                        ENVIRONMENT_MODIFICATION
+                            "${_rj_process_grid_unset_visibility}"
                 )
                 set(_rj_process_grid_rccl_environment ${RJ_RCCL_ASAN_ENV})
                 if(_rj_process_grid_rccl_environment)

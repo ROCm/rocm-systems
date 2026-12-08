@@ -114,6 +114,7 @@ file(MAKE_DIRECTORY "${_helper_dir}")
 set(_helper_script
     [=[
 printf "%s\n" "$RANK" > >(sleep 0.5; cat > "$RJ_GRID_OUT/helper-$RANK")
+printf "%s\n" "$RANK" > >(setsid /bin/sh -c 'sleep 0.5; cat > "$RJ_GRID_OUT/detached-helper-$RANK"')
 ]=]
 )
 execute_process(
@@ -148,6 +149,21 @@ foreach(_rank RANGE 0 1)
         message(
             FATAL_ERROR
             "helper ${_rank} wrote '${_helper_content}', expected '${_rank}'"
+        )
+    endif()
+    set(_detached_helper_file "${_helper_dir}/detached-helper-${_rank}")
+    if(NOT EXISTS "${_detached_helper_file}")
+        message(
+            FATAL_ERROR
+            "detached helper ${_rank} did not finish after successful rank exit"
+        )
+    endif()
+    file(READ "${_detached_helper_file}" _detached_helper_content)
+    string(STRIP "${_detached_helper_content}" _detached_helper_content)
+    if(NOT _detached_helper_content STREQUAL "${_rank}")
+        message(
+            FATAL_ERROR
+            "detached helper ${_rank} wrote '${_detached_helper_content}', expected '${_rank}'"
         )
     endif()
 endforeach()

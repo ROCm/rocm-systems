@@ -536,8 +536,8 @@ void adopt_process_grid_children(const std::vector<ProcessGridRank> &ranks,
 
 bool process_grid_rank_success_drain_pending(const ProcessGridRank &rank,
                                              std::chrono::steady_clock::time_point now) {
-  return !rank.leader_running && rank.group_present && !rank.cleanup_started &&
-         rank.exit_code == 0 && rank.leader_finished_at &&
+  return !rank.leader_running && !rank.cleanup_started && rank.exit_code == 0 &&
+         rank.leader_finished_at &&
          now - *rank.leader_finished_at < kProcessGridSuccessfulRankDrain;
 }
 

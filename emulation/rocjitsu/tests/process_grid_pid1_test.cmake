@@ -29,7 +29,7 @@ set(_rocjitsu_command
 execute_process(
     COMMAND
         "${CMAKE_COMMAND}" -E env "ROCJITSU_RUNTIME_DIR=${TEST_RUNTIME_DIR}/pid"
-        "${_unshare_EXECUTABLE}" --fork --pid ${_rocjitsu_command}
+        "${_unshare_EXECUTABLE}" --fork --pid --mount-proc ${_rocjitsu_command}
     RESULT_VARIABLE _result
     OUTPUT_VARIABLE _stdout
     ERROR_VARIABLE _stderr
@@ -41,8 +41,9 @@ if(_result EQUAL 0)
 endif()
 
 set(_first_error "${_stderr}")
+set(_last_stderr "${_stderr}")
 if(
-    _stderr
+    _last_stderr
         MATCHES
         "unshare:.*(Operation not permitted|not permitted|permission denied)"
 )
@@ -51,7 +52,7 @@ if(
             "${CMAKE_COMMAND}" -E env
             "ROCJITSU_RUNTIME_DIR=${TEST_RUNTIME_DIR}/user-pid"
             "${_unshare_EXECUTABLE}" --user --map-root-user --fork --pid
-            ${_rocjitsu_command}
+            --mount-proc ${_rocjitsu_command}
         RESULT_VARIABLE _user_result
         OUTPUT_VARIABLE _user_stdout
         ERROR_VARIABLE _user_stderr
@@ -62,6 +63,8 @@ if(
     endif()
     set(_result "${_user_result}")
     string(APPEND _stdout "\nuser namespace stdout:\n${_user_stdout}")
+    set(_last_stderr "${_user_stderr}")
+    set(_stderr "${_user_stderr}")
     string(
         APPEND _stderr
         "\nfirst stderr:\n${_first_error}\nuser namespace stderr:\n${_user_stderr}"
@@ -69,7 +72,7 @@ if(
 endif()
 
 if(
-    _stderr
+    _last_stderr
         MATCHES
         "unshare:.*(Operation not permitted|not permitted|permission denied|invalid option|unrecognized option)"
 )
