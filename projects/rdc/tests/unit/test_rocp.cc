@@ -188,7 +188,8 @@ TEST(Rocp, AFailedStopFailsTheReadAndTheNextReadWorks) {
   });
 }
 
-// A start that fails fails the read and leaves nothing counting, and the next read works.
+// A start that fails fails the read, and the read stops the context that the failed start left
+// active, so that nothing counts until the next read, which works.
 TEST(Rocp, AFailedStartFailsTheReadAndTheNextReadWorks) {
   rdc_fake_rocp::Config config;
   config.failures = {{Call::Start, 0, 1, 1}};
@@ -255,7 +256,7 @@ TEST(Rocp, AGpuWhoseReadFailsReachesTheCallback) {
     EXPECT_EQ(got[0].field_value.status, RDC_ST_OK);
     EXPECT_EQ(got[1].gpu_index, 1u);
     EXPECT_EQ(got[1].field_value.field_id, RDC_FI_PROF_ELAPSED_CYCLES);
-    EXPECT_NE(got[1].field_value.status, RDC_ST_OK);
+    EXPECT_EQ(got[1].field_value.status, RDC_ST_BAD_PARAMETER);  // no profiler agent for GPU 1
     EXPECT_EQ(rdc_module_destroy(), RDC_ST_OK);
   });
 }
@@ -314,21 +315,35 @@ TEST(Rocp, AToolInitThatCannotListTheAgentsThrowsNothing) {
       RdcRocpBase rocp;
       Read r;
       EXPECT_NO_THROW(r = bulk(rocp, 0, RDC_FI_PROF_ELAPSED_CYCLES));
-      EXPECT_EQ(r.status, RDC_ST_NOT_SUPPORTED);
-      EXPECT_EQ(r.field_status, RDC_ST_NOT_SUPPORTED);
+      EXPECT_EQ(r.status, RDC_ST_FAIL_LOAD_MODULE);
+      EXPECT_EQ(r.field_status, RDC_ST_FAIL_LOAD_MODULE);
     }
     EXPECT_EQ(rdc_fake_rocp::hsa_inits(), 1u);
     EXPECT_EQ(rdc_fake_rocp::hsa_shut_downs(), 1u);
   });
 }
 
-// The module keeps its own GPU table, which stays loaded across rdc_shutdown() and rdc_init():
-// each module init lists the GPUs again.
+// A tool_init() that makes the first GPU's sampler and cannot make the second's keeps neither,
+// and the start fails: the profiler has no sampler for each GPU agent.
+TEST(Rocp, AToolInitThatCannotMakeEverySamplerKeepsNone) {
+  rdc_fake_rocp::Config config;
+  config.agents = 2;
+  config.failures = {{Call::CreateContext, -1, 2, 1}};  // the second sampler's context
+  in_child(2, config, [] {
+    RdcRocpBase rocp;
+    Read r;
+    EXPECT_NO_THROW(r = bulk(rocp, 0, RDC_FI_PROF_ELAPSED_CYCLES));
+    EXPECT_EQ(r.status, RDC_ST_FAIL_LOAD_MODULE);
+    EXPECT_TRUE(amd::rdc::CounterSampler::get_samplers().empty());
+  });
+}
+
+// The module keeps its own GPU table, which stays loaded across rdc_shutdown() and rdc_init(),
+// and RDC does not destroy the module: each module init lists the GPUs again.
 TEST(Rocp, EachModuleInitListsTheGpusAgain) {
   in_child(1, {}, [] {
     ASSERT_EQ(rdc_module_init(0), RDC_ST_OK);
     const auto first = amd::rdc::get_flat_gpu_table();
-    ASSERT_EQ(rdc_module_destroy(), RDC_ST_OK);
     ASSERT_EQ(rdc_module_init(0), RDC_ST_OK);
     EXPECT_NE(amd::rdc::get_flat_gpu_table(), first);
     EXPECT_EQ(rdc_module_destroy(), RDC_ST_OK);

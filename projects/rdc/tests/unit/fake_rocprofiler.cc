@@ -183,6 +183,7 @@ rocprofiler_status_t rocprofiler_query_available_agents(rocprofiler_agent_versio
 
 rocprofiler_status_t rocprofiler_create_context(rocprofiler_context_id_t* ctx) {
   State& s = state();
+  if (fails(Call::CreateContext, -1)) return ROCPROFILER_STATUS_ERROR;
   ctx->handle = s.next_context++;
   s.contexts[ctx->handle] = Context{};
   return ROCPROFILER_STATUS_SUCCESS;
@@ -200,11 +201,15 @@ rocprofiler_status_t rocprofiler_configure_device_counting_service(
 }
 
 // Starting a context asks its service for the counter config, as rocprofiler-sdk does. As
-// there, a start of a context that counts succeeds and changes nothing: its counters stay.
+// there, a start of a context that counts succeeds and changes nothing: its counters stay; and
+// a start that fails can leave the context active, as the SDK makes it active first.
 rocprofiler_status_t rocprofiler_start_context(rocprofiler_context_id_t ctx) {
   Context* c = find_context(ctx);
   if (c == nullptr) return ROCPROFILER_STATUS_ERROR_CONTEXT_NOT_FOUND;
-  if (fails(Call::Start, c->agent)) return ROCPROFILER_STATUS_ERROR;
+  if (fails(Call::Start, c->agent)) {
+    c->active = true;
+    return ROCPROFILER_STATUS_ERROR;
+  }
   if (c->active) return ROCPROFILER_STATUS_SUCCESS;
   c->active = true;
   if (c->service != nullptr) {

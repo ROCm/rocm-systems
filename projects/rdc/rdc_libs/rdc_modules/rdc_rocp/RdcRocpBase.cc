@@ -263,10 +263,14 @@ rdc_status_t RdcRocpBase::init_rocp_if_not() {
 
     // tool_init() made one sampler per GPU agent when hsa_init() registered this module,
     // and the reads index both by the agent's position.
-    if (agents.empty() || samplers.size() != agents.size()) {
+    if (agents.empty()) {
+      RDC_LOG(RDC_ERROR, "Profiler finds no GPU agent");
+      m_init_status = RDC_ST_NOT_SUPPORTED;
+      return m_init_status;
+    }
+    if (samplers.size() != agents.size()) {
       RDC_LOG(RDC_ERROR, "Profiler has " << agents.size() << " GPU agents and " << samplers.size()
                                          << " counter samplers");
-      m_init_status = RDC_ST_NOT_SUPPORTED;
       return m_init_status;
     }
 

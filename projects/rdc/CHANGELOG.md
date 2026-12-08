@@ -119,9 +119,9 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 - `rdci policy --help` and `rdci topo --help` print their help and exit successfully, and the topo help lists the options `rdci topo` accepts.
 
-- A profiling field no longer gets another GPU's value, or an earlier sample's, when a counter sample of its GPU fails or the size of a counter cannot be read. The field keeps its last value until that value ages out.
+- A failed counter sample of a GPU no longer gives its profiling fields the values of an earlier read, which could be another GPU's or another field's. The fields keep their last good value until it ages out.
 
-- The profiling FLOPS percent fields (`RDC_FI_PROF_EVAL_FLOPS_16_PERCENT`, `RDC_FI_PROF_EVAL_FLOPS_32_PERCENT` and `RDC_FI_PROF_EVAL_FLOPS_64_PERCENT`) are not supported on a GPU that reports no SIMD per compute unit. They were 0.
+- The profiling FLOPS percent fields (`RDC_FI_PROF_EVAL_FLOPS_16_PERCENT`, `RDC_FI_PROF_EVAL_FLOPS_32_PERCENT` and `RDC_FI_PROF_EVAL_FLOPS_64_PERCENT`) have no value on a GPU that reports no SIMD per compute unit, instead of 0.
 
 - `rdcd` no longer crashes at its first read of a profiling field when the profiler finds no GPU, and a profiler that fails to start fails each profiling field instead of stopping the updates of every field.
 

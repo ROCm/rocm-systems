@@ -35,7 +35,7 @@ THE SOFTWARE.
 namespace rdc_fake_rocp {
 
 // The calls a test can fail.
-enum class Call { HsaInit, QueryAgents, Start, Sample, Stop, CounterInfoV1 };
+enum class Call { HsaInit, QueryAgents, CreateContext, Start, Sample, Stop, CounterInfoV1 };
 
 // Fails the calls of one agent (every agent with agent -1): `count` calls from the `from`-th
 // one (1 = the first), or every call from it with count 0.

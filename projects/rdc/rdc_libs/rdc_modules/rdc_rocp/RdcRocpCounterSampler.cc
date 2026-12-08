@@ -183,8 +183,13 @@ void CounterSampler::sample_context(std::vector<rocprofiler_record_counter_t>& o
     RocprofilerCall([&]() { return rocprofiler_stop_context(ctx_); },
                     "stop of a context left counting", __FILE__, __LINE__);
   }
-  RocprofilerCall([&]() { return rocprofiler_start_context(ctx_); }, "start context", __FILE__,
-                  __LINE__);
+  const rocprofiler_status_t started = rocprofiler_start_context(ctx_);
+  if (started != ROCPROFILER_STATUS_SUCCESS) {
+    // rocprofiler-sdk makes a context active before it starts its counting, and a start that
+    // fails there leaves it active: stop it, so that it holds nothing until the next read.
+    rocprofiler_stop_context(ctx_);
+  }
+  RocprofilerCall([&]() { return started; }, "start context", __FILE__, __LINE__);
   size_t out_size = out.size();
   // Wait for sampling window to collect metrics
   usleep(duration);

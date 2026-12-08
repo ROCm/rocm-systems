@@ -167,7 +167,6 @@ rdc_status_t rdc_module_init(uint64_t /*flags*/) {
 }
 rdc_status_t rdc_module_destroy() {
   rocp_p.reset();
-  amd::rdc::reset_flat_gpu_table();
   return RDC_ST_OK;
 }
 
