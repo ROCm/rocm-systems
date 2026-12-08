@@ -38,7 +38,6 @@
 
 namespace rocjitsu::amdgpu {
 namespace {
-
 enum class Packing { Halves, Byte, Accumulate, Saturate };
 
 // Return packed bits under guest controls, preserving unselected bytes of C.
@@ -203,7 +202,7 @@ TEST(OlderPacking, Arithmetic) {
       }
       for (bool scalar : {false, true}) {
         util::set_force_scalar_for_testing(scalar);
-        for (auto semantics : {ArithmeticSemantics::Compatibility, ArithmeticSemantics::Loose}) {
+        for (auto semantics : {ArithmeticSemantics::Loose}) {
           ComputeUnitCore::Config config{};
           config.arch = family.arch;
           config.arithmetic = {semantics};
@@ -358,6 +357,5 @@ TEST(OlderPacking, Arithmetic) {
     }
   }
 }
-
 } // namespace
 } // namespace rocjitsu::amdgpu

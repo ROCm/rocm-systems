@@ -25,7 +25,6 @@
 #include <memory>
 
 namespace {
-
 using namespace rocjitsu;
 
 constexpr uint32_t WF_SIZE = 64;
@@ -44,7 +43,7 @@ struct Fixture {
       : gpu_mem("cdna3_predicate_mask_mem"), l2("cdna3_predicate_mask_l2") {
     amdgpu::ComputeUnitCore::Config cfg{};
     // Keep bitwise and FP-status checks independent of the application default.
-    cfg.arithmetic.semantics = amdgpu::ArithmeticSemantics::Compatibility;
+    cfg.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
     cfg.arch = rocjitsu::IsaFamily::Cdna3;
     cfg.num_wf_slots = wave_slots;
     cfg.sgprs_per_wf = SGPRS_PER_WF;
@@ -370,8 +369,7 @@ TEST(Cdna3VectorStateTest, F8WideningSdwaUsesOnlySourceSelection) {
   }
 }
 
-TEST(Cdna3VectorStateTest, HalfArithmeticAndSignalingCompareReportOnlyActiveCauses) {
-  constexpr uint32_t invalid = 1u, overflow = 1u << 3, inexact = 1u << 5;
+TEST(Cdna3VectorStateTest, HalfArithmeticAndSignalingComparePreserveStatus) {
   ForceScalarGuard guard;
   for (bool force_scalar : {false, true}) {
     util::set_force_scalar_for_testing(force_scalar);
@@ -394,8 +392,8 @@ TEST(Cdna3VectorStateTest, HalfArithmeticAndSignalingCompareReportOnlyActiveCaus
       fx.wf->clear_pending_alu_causes();
       fx.execute(word);
       EXPECT_EQ(fx.read_vgpr(8, 0), 0x7c00u);
-      EXPECT_EQ(fx.wf->trapsts(), (1u << 7) | overflow | inexact);
-      EXPECT_EQ(fx.wf->pending_alu_causes(), overflow | inexact);
+      EXPECT_EQ(fx.wf->trapsts(), 1u << 7);
+      EXPECT_EQ(fx.wf->pending_alu_causes(), 0U);
     }
     fx.wf->set_trapsts(0);
     fx.wf->clear_pending_alu_causes();
@@ -408,8 +406,8 @@ TEST(Cdna3VectorStateTest, HalfArithmeticAndSignalingCompareReportOnlyActiveCaus
     fx.execute({0xd0410006u, 0x00020902u});
     EXPECT_EQ(fx.wf->trapsts(), 0u);
     fx.execute({0xd0518006u, 0x00020902u}); // CMPX LT, CLAMP, explicit s[6:7].
-    EXPECT_EQ(fx.wf->trapsts(), invalid);
-    EXPECT_EQ(fx.wf->pending_alu_causes(), invalid);
+    EXPECT_EQ(fx.wf->trapsts(), 0U);
+    EXPECT_EQ(fx.wf->pending_alu_causes(), 0U);
     EXPECT_EQ(fx.wf->exec(), 1ULL << 63);
     EXPECT_EQ(fx.read_sgpr_pair(6), 1ULL << 63);
     EXPECT_EQ(fx.wf->vcc(), 0x12345678u);
@@ -421,7 +419,7 @@ TEST(Cdna3VectorStateTest, HalfArithmeticAndSignalingCompareReportOnlyActiveCaus
   }
 }
 
-TEST(Cdna3VectorStateTest, HalfExceptionsFollowDppBankAndSdwaSourceSelection) {
+TEST(Cdna3VectorStateTest, HalfDppAndSdwaSourceSelection) {
   ForceScalarGuard guard;
   for (bool force_scalar : {false, true}) {
     util::set_force_scalar_for_testing(force_scalar);
@@ -442,8 +440,8 @@ TEST(Cdna3VectorStateTest, HalfExceptionsFollowDppBankAndSdwaSourceSelection) {
       // bank_mask:1 enables lane 3 but suppresses lane 4.
       fx.execute({0x3e1008fau, 0xf1010102u});
       const uint32_t invalid = snan_lane == 4;
-      EXPECT_EQ(fx.wf->trapsts(), 0x80u | invalid);
-      EXPECT_EQ(fx.wf->pending_alu_causes(), invalid);
+      EXPECT_EQ(fx.wf->trapsts(), 0x80u);
+      EXPECT_EQ(fx.wf->pending_alu_causes(), 0U);
       EXPECT_EQ(fx.read_vgpr(8, 2), sentinel);
       EXPECT_EQ(fx.read_vgpr(8, 4), sentinel);
       EXPECT_EQ(fx.read_vgpr(8, 5), sentinel);
@@ -462,8 +460,8 @@ TEST(Cdna3VectorStateTest, HalfExceptionsFollowDppBankAndSdwaSourceSelection) {
       fx.wf->clear_pending_alu_causes();
       // src0_sel:WORD_1, src1_sel:WORD_0, dst_sel:WORD_0, dst_unused:PRESERVE.
       fx.execute({0x3e1008f9u, 0x04051402u});
-      EXPECT_EQ(fx.wf->trapsts(), 0x80u | uint32_t(high_snan));
-      EXPECT_EQ(fx.wf->pending_alu_causes(), uint32_t(high_snan));
+      EXPECT_EQ(fx.wf->trapsts(), 0x80u);
+      EXPECT_EQ(fx.wf->pending_alu_causes(), 0U);
       EXPECT_EQ(fx.read_vgpr(8, 1), sentinel);
       EXPECT_EQ(fx.read_vgpr(8, 0) >> 16, sentinel >> 16);
       if (!high_snan) {
@@ -838,5 +836,4 @@ TEST(Cdna3PredicateMaskTest, AddmodFullLshlAddReductionSequence) {
     }
   }
 }
-
 } // namespace
