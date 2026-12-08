@@ -568,6 +568,16 @@ if (NOT BUILD_TESTS_ONLY)
       $<INSTALL_INTERFACE:include>
   )
 
+  # ld.lld does not follow transitive NEEDED entries from absolute-path
+  # libraries. libmpi.so has NEEDED libopen_mpi.so.40 (defined there) which
+  # ld.lld won't pull in automatically. Add the dir to the search path AND
+  # link libopen_mpi explicitly so all ompi_mpi_* symbols resolve.
+  if (HAVE_EXTERNAL_MPI AND MPI_mpi_LIBRARY)
+    get_filename_component(_mpi_lib_dir "${MPI_mpi_LIBRARY}" DIRECTORY)
+    target_link_directories(${PROJECT_NAME} PUBLIC "${_mpi_lib_dir}")
+    target_link_libraries(${PROJECT_NAME} PUBLIC open_mpi)
+  endif()
+
   target_link_libraries(
     ${PROJECT_NAME}
     PUBLIC
