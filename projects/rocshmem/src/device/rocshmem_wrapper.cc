@@ -45,8 +45,15 @@
 #include <hip/hip_runtime.h>
 #include <rocshmem/rocshmem.hpp>
 
-#define ROCSHMEM_DEVICE_API \
-  __device__ __attribute__((visibility("default")))
+// No visibility("default"): consumers bind these by their unmangled names when
+// they link IR (llvm-link) or objects (ld.lld), and hidden symbols resolve
+// there. Visibility only decides what stays in the final code object's dynamic
+// symbol table, and device functions cannot be called through it. Exporting
+// them kept every wrapper (and everything it calls) alive and un-internalizable
+// in each consumer's link: LTO could not prove the library's backend functions
+// `norecurse`, so every kernel calling rocSHMEM got uses_dynamic_stack=true
+// (ROCM-35690).
+#define ROCSHMEM_DEVICE_API __device__
 
 // Forward declarations for tile API namespace functions (implemented in rocshmem_tile_gpu.cpp)
 namespace rocshmem {
