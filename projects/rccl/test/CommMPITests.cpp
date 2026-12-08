@@ -12,6 +12,7 @@
 #include "ResourceGuards.hpp"
 #include "SymmetricMemPrereq.hpp"
 #include "DeviceBufferHelpers.hpp"
+#include "GdrFlushFlagTestHelpers.hpp"
 
 #include "nccl_device.h"
 #include "comm.h"
@@ -447,6 +448,12 @@ TEST_F(PatSharedConnectionMPITest, AlternatingReduceScatterAndAllGatherOnOneComm
     ncclComm_t comm = getActiveCommunicator();
     ASSERT_MPI_TRUE(comm != nullptr);
     ASSERT_MPI_FALSE(comm->initAlgoChannels[NCCL_ALGO_PAT]);
+    const bool checkFlushFlag = RcclUnitTesting::gdrFlushFlagRequested();
+    if(auto reason = mpiCoordinatedSkipReason(checkFlushFlag && (!comm->useGdr || !comm->ibGdrFlushFlag),
+            "Requires GPU RDMA and the requested GDR flush flag"); !reason.empty())
+    {
+        GTEST_SKIP() << reason;
+    }
 
     // Doubles because the check below needs nranks * value to be exact, and the values have to
     // stay distinct across a buffer far larger than float can index exactly.
@@ -539,6 +546,7 @@ TEST_F(PatSharedConnectionMPITest, AlternatingReduceScatterAndAllGatherOnOneComm
         }
         ASSERT_MPI_EQ(size_t{0}, all_gather_mismatches);
     }
+    ASSERT_MPI_TRUE(!checkFlushFlag || RcclUnitTesting::hasPublishedGdrFlushFlag(comm));
 }
 
 /**

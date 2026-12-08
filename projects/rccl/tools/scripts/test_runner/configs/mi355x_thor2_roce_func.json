@@ -4370,6 +4370,114 @@
         }
       ]
     },
+    "simple_allgatherv": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTests",
+      "num_ranks": 1,
+      "num_nodes": 1,
+      "num_gpus": 4,
+      "timeout": 300,
+      "env_variables": {
+        "NCCL_ALLGATHERV_ENABLE": "1",
+        "NCCL_PROTO": "Simple",
+        "RCCL_DDA_ENABLE": "0",
+        "NCCL_ENV_PLUGIN": "none",
+        "UT_MIN_GPUS": "4",
+        "UT_MAX_GPUS": "4",
+        "UT_PROCESS_MASK": "2",
+        "NCCL_DEBUG": "INFO",
+        "NCCL_DEBUG_SUBSYS": "INIT,TUNING,COLL"
+      },
+      "tests": [
+        {
+          "name": "MultiRootBroadcast",
+          "test_filter": "GroupCall.MultiRootBroadcast"
+        },
+        {
+          "name": "MultiRootBroadcastUnalignedSizes",
+          "test_filter": "GroupCall.MultiRootBroadcastUnalignedSizes"
+        },
+        {
+          "name": "MultiRootBroadcastChannelCounts",
+          "test_filter": "GroupCall.MultiRootBroadcastChannelCounts"
+        }
+      ]
+    },
+    "simple_net_registration": {
+      "extends": "simple_net_base",
+      "tests": [
+        {
+          "name": "RingSimpleNetRegistration_MultiNode",
+          "test_filter": "UBR_AllGather.RingSimpleNetRegistration_MultiNode"
+        }
+      ]
+    },
+    "simple_net_broadcast": {
+      "extends": "simple_net_base",
+      "num_nodes": 4,
+      "num_ranks": 4,
+      "tests": [
+        {
+          "name": "RingSimpleNetRegistration_MultiNode",
+          "test_filter": "UBR_Broadcast.RingSimpleNetRegistration_MultiNode"
+        }
+      ]
+    },
+    "simple_cheap_fence": {
+      "extends": "simple_net_base",
+      "env_variables": {
+        "RCCL_CHEAP_POST_SEND_FENCE_OFF": "2"
+      },
+      "tests": [
+        {
+          "name": "CheapPostSendFence_MultiNode",
+          "test_filter": "Simple_AllGather.CheapPostSendFence_MultiNode"
+        }
+      ]
+    },
+    "simple_gdr_flush_base": {
+      "extends": "simple_net_base",
+      "env_variables": {
+        "RCCL_IB_GDR_FLUSH_FLAG": "1",
+        "NCCL_IB_ADAPTIVE_ROUTING": "0",
+        "NCCL_IB_MERGE_NICS": "1",
+        "NCCL_IB_MERGE_VFS": "1",
+        "HSA_NO_SCRATCH_RECLAIM": "1"
+      }
+    },
+    "simple_gdr_flush": {
+      "extends": "simple_gdr_flush_base",
+      "env_variables": {
+        "NCCL_ALGO": "Ring",
+        "NCCL_PROTO": "Simple"
+      },
+      "tests": [
+        {
+          "name": "AllGatherUnregistered_MultiNode",
+          "test_filter": "GdrFlush_CuMem.AllGatherUnregistered_MultiNode"
+        }
+      ]
+    },
+    "simple_pat": {
+      "extends": "simple_gdr_flush_base",
+      "num_nodes": 8,
+      "num_ranks": 8,
+      "env_variables": {
+        "NCCL_CUMEM_ENABLE": "0",
+        "NCCL_PAT_ENABLE": "1",
+        "NCCL_PAT_LAZY_INIT": "1",
+        "NCCL_ALGO": "PAT",
+        "NCCL_PROTO": "Simple",
+        "RCCL_HIERARCHICAL_ALLGATHER": "0"
+      },
+      "tests": [
+        {
+          "name": "AlternatingReduceScatterAndAllGatherOnOneCommunicator",
+          "test_filter": "PatSharedConnectionMPITest.AlternatingReduceScatterAndAllGatherOnOneCommunicator"
+        }
+      ]
+    },
     "gin_device_get_flush": {
       "extends": "default",
       "is_gtest": true,
@@ -4428,6 +4536,28 @@
       "description": "Same GIN get/flush tests with RCCL_IB_MAX_MSG_SIZE at 1 MiB, below the 4 MiB get.",
       "env_variables": {
         "RCCL_IB_MAX_MSG_SIZE": "1048576"
+      }
+    },
+    "simple_net_base": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_nodes": 2,
+      "num_ranks": 2,
+      "num_gpus": 1,
+      "timeout": 300,
+      "env_variables": {
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_DMABUF_ENABLE": "1",
+        "NCCL_ENV_PLUGIN": "none",
+        "NCCL_LOCAL_REGISTER": "1",
+        "NCCL_PXN_DISABLE": "1",
+        "NCCL_DEBUG": "INFO",
+        "NCCL_DEBUG_SUBSYS": "INIT,REG,TUNING",
+        "RCCL_MPI_LOG_ALL_RANKS": "1",
+        "RCCL_DDA_ENABLE": "0",
+        "RCCL_DIRECT_ALLGATHER_DISABLE": "1",
+        "RCCL_DIRECT_REDUCE_SCATTER_DISABLE": "1"
       }
     }
   },
@@ -5174,6 +5304,42 @@
       "name": "GIN Device MPI - Get/Flush Visibility (1 MiB post cap)",
       "description": "GIN get/flush tests with RCCL_IB_MAX_MSG_SIZE=1 MiB",
       "config": "gin_device_get_flush_max_msg",
+      "enabled": true
+    },
+    {
+      "name": "Simple AllGatherV",
+      "description": "Run grouped broadcasts through Ring/Simple AllGatherV on four GPUs",
+      "config": "simple_allgatherv",
+      "enabled": true
+    },
+    {
+      "name": "Simple NET AllGather",
+      "description": "Check Ring/Simple AllGather data and NET registration on two nodes",
+      "config": "simple_net_registration",
+      "enabled": true
+    },
+    {
+      "name": "Simple NET Broadcast",
+      "description": "Check Ring/Simple Broadcast data and NET registration on four nodes",
+      "config": "simple_net_broadcast",
+      "enabled": true
+    },
+    {
+      "name": "Simple Cheap Fence",
+      "description": "Check AllGather data with the cheap post-send fence enabled",
+      "config": "simple_cheap_fence",
+      "enabled": true
+    },
+    {
+      "name": "Simple GDR Flush",
+      "description": "Check unregistered Ring/Simple AllGather with GDR flush flags enabled",
+      "config": "simple_gdr_flush",
+      "enabled": true
+    },
+    {
+      "name": "Simple PAT GDR Flush",
+      "description": "Check alternating PAT ReduceScatter and AllGather with GDR flush flags enabled",
+      "config": "simple_pat",
       "enabled": true
     }
   ]

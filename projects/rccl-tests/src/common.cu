@@ -11,6 +11,7 @@
 #include "rccl_float8.h"
 #include <hip/hip_bfloat16.h>
 #include "common.h"
+#include "coverage.h"
 #include <algorithm>
 #include <cstdio>
 #include <type_traits>
@@ -161,6 +162,7 @@ static int ncclop = ncclSum;
 static int nccltype = ncclFloat;
 static int ncclroot = 0;
 int parallel_init = 0;
+static int coverageStatus = 0;
 int blocking_coll = 0;
 int per_iter_timing = 0;
 int per_iter_skip = 0;
@@ -1922,6 +1924,9 @@ testResult_t threadInit(struct threadArgs* args) {
   // (ncclDevrFinalize drains windows), then ncclMemFree. Skip explicit
   // SYMMETRIC_REGISTER window deregister — it races cuMemAddressFree on MI455.
   TESTCHECK(testStreamSynchronize(args->nGpus, args->streams, args->comms));
+  Barrier(args);
+  if (args->thread == 0) coverageStatus = flushRcclCoverage();
+  Barrier(args);
 #if defined(ENABLE_DEVICE_API) && NCCL_VERSION_CODE >= NCCL_VERSION(2,28,0)
   if (deviceImpl) {
     TESTCHECK(destroyTestDevComms(args->comms, args->nGpus, args->devComms, args->nDevComms));
@@ -2729,13 +2734,15 @@ testResult_t run() {
         }
         free(initFreeGpuMem);
         free(comms);
+        int coverageStatus = flushRcclCoverage();
 #ifdef MPI_SUPPORT
+        MPI_Allreduce(MPI_IN_PLACE, &coverageStatus, 1, MPI_INT, MPI_MAX, mpi_comm);
         MPI_Barrier(mpi_comm);
         MPI_Comm_free(&mpi_comm);
         MPI_Finalize();
 #endif
         cudaDeviceReset();
-        return testSuccess;
+        return coverageStatus ? testInternalError : testSuccess;
       }
     }
 
@@ -2898,6 +2905,7 @@ testResult_t run() {
     // (ncclDevrFinalize drains windows), then ncclMemFree. Skip explicit
     // SYMMETRIC_REGISTER window deregister — it races cuMemAddressFree on MI455.
     TESTCHECK(testStreamSynchronize(nGpus*nThreads, streams.data(), comms));
+    coverageStatus = flushRcclCoverage();
 #if defined(ENABLE_DEVICE_API) && NCCL_VERSION_CODE >= NCCL_VERSION(2,28,0)
     if (deviceImpl) {
       TESTCHECK(destroyTestDevComms(comms, nGpus*nThreads, devComms.data(), nDevComms));
@@ -2933,6 +2941,7 @@ testResult_t run() {
   finalizeFooter();
 
 #ifdef MPI_SUPPORT
+  MPI_Allreduce(MPI_IN_PLACE, &coverageStatus, 1, MPI_INT, MPI_MAX, mpi_comm);
   MPI_Barrier(mpi_comm);   // Synchronize all ranks
   MPI_Comm_free(&mpi_comm);
   MPI_Finalize();
@@ -2950,6 +2959,7 @@ testResult_t run() {
     cudaDeviceReset();
   }
 
+  if (coverageStatus) return testInternalError;
   if (errors[0] || bw[0] < check_avg_bw*(0.9))
     return testNumResults;
   else
