@@ -210,6 +210,10 @@ int main() {
 
   uint64_t state = 0xfeedfacecafebeefULL;
   long cases = 0;
+  // Successful calls per guest configuration: gfx1150, the plain/gfx12/gfx1250 MUL exports,
+  // and the gfx12/gfx10 ordinary exports. An entry that never succeeds hashes only an error.
+  constexpr int kGuests = int(sizeof(guest) / sizeof(guest[0]));
+  long successes[6][kGuests] = {};
 
   for (int round = 0; round < 14; ++round) {
     alignas(64) uint32_t a[64], b[64], c[64], d[64], initial_d[64];
@@ -219,7 +223,8 @@ int main() {
     }
     for (Op op : {Op::Add, Op::Sub, Op::Subrev, Op::Mul, Op::Fma}) {
       for (uint64_t mode : semantics) {
-        for (uint64_t extra : guest) {
+        for (int g = 0; g < kGuests; ++g) {
+          const uint64_t extra = guest[g];
           for (uint64_t modifiers : modifier_set) {
             for (uint32_t exec : exec_set) {
               for (uint64_t cpu : levels) {
@@ -232,6 +237,7 @@ int main() {
                 memcpy(d, initial_d, sizeof(d));
                 uint32_t status = 0x00000080U;
                 int error = call32(op, flags, exec, modifiers, &pd, &pa, &pb, &pc, &status);
+                successes[0][g] += error == RJ_ARITH_SUCCESS;
                 feed(&error, sizeof(error));
                 feed(&status, sizeof(status));
                 feed(d, 32 * sizeof(uint32_t));
@@ -279,7 +285,9 @@ int main() {
     }
     for (int variant = 0; variant < 3; ++variant) {
       for (uint64_t mode : semantics) {
-        for (uint64_t extra : guest) {
+        for (int g = 0; g < kGuests; ++g) {
+          // gfx12 and gfx1250 MODE have no DX10_CLAMP bit, so their exports reject the flag.
+          const uint64_t extra = variant ? guest[g] & ~RJ_ARITH_FP_DX10_CLAMP_OFF : guest[g];
           for (uint64_t modifiers : modifier_set) {
             for (uint32_t exec : exec_set) {
               for (uint64_t cpu : levels) {
@@ -302,6 +310,7 @@ int main() {
                                                          &status);
                   break;
                 }
+                successes[1 + variant][g] += error == RJ_ARITH_SUCCESS;
                 feed(&error, sizeof(error));
                 feed(&status, sizeof(status));
                 feed(d, 32 * sizeof(uint32_t));
@@ -359,7 +368,9 @@ int main() {
     const uint32_t literals[] = {0x3f800000U, 0x00000001U, 0x7f7fffffU, 0x7fc00000U};
     for (int variant = 0; variant < 2; ++variant) { // 0 = gfx12, 1 = gfx10
       for (uint64_t mode : semantics) {
-        for (uint64_t extra : guest) {
+        for (int g = 0; g < kGuests; ++g) {
+          // gfx12 MODE has no DX10_CLAMP bit, so its exports reject the flag.
+          const uint64_t extra = variant == 0 ? guest[g] & ~RJ_ARITH_FP_DX10_CLAMP_OFF : guest[g];
           for (uint64_t modifiers : modifier_set) {
             for (uint32_t exec : exec_set) {
               for (uint64_t cpu : levels) {
@@ -373,6 +384,7 @@ int main() {
                 // destination array including the lanes the call must preserve.
                 const auto record = [&](int error, uint32_t status, const uint32_t *dest,
                                         int lanes) {
+                  successes[4 + variant][g] += error == RJ_ARITH_SUCCESS;
                   feed(&error, sizeof(error));
                   feed(&status, sizeof(status));
                   feed(dest, size_t(lanes) * sizeof(uint32_t));
@@ -557,5 +569,31 @@ int main() {
   }
 
   std::printf("cases=%ld hash=%016llx\n", cases, (unsigned long long)hash_state);
-  return 0;
+  // Guest input flushing must reach the gfx12 exports: 0x1p-149 * FLT_MAX + 1.0.
+  int failed = 0;
+  for (uint64_t cpu : levels) {
+    for (bool flush : {false, true}) {
+      uint32_t a[32] = {0x00000001U}, b[32] = {0x7f7fffffU}, c[32] = {0x3f800000U}, d[32] = {};
+      const uint32_t *pa = a, *pb = b, *pc = c;
+      uint32_t *pd = d, status = 0;
+      const uint64_t flags = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | cpu |
+                             (flush ? RJ_ARITH_FP_FLUSH_INPUT_DENORMALS : 0);
+      const int error = rj_arith_v_fma_f32_w32_gfx12(flags, 1, 0, &pd, &pa, &pb, &pc, &status);
+      const uint32_t expected = flush ? 0x3f800000U : 0x3f800004U;
+      if (error != RJ_ARITH_SUCCESS || d[0] != expected) {
+        std::printf("gfx12 FMA flush=%d cpu=%llx: error %d result %08x, expected %08x\n", flush,
+                    (unsigned long long)cpu, error, d[0], expected);
+        failed = 1;
+      }
+    }
+  }
+  static const char *const sections[] = {"gfx1150",     "mul",   "mul_gfx12",
+                                         "mul_gfx1250", "gfx12", "gfx10"};
+  for (int section = 0; section < 6; ++section) {
+    for (int g = 0; g < kGuests; ++g) {
+      std::printf("%-12s guest %d successes=%ld\n", sections[section], g, successes[section][g]);
+      failed |= successes[section][g] == 0;
+    }
+  }
+  return failed;
 }
