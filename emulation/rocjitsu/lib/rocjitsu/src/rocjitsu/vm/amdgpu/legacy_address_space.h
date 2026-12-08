@@ -791,24 +791,33 @@ public:
 
   /// @brief Look up PTE MTYPE through an already validated request lease.
   Mtype pte_mtype(uint64_t addr, const PageTableRequestGuard &guard,
-                  bool *may_batch_private_uc = nullptr,
-                  bool *may_batch_private_ram = nullptr) const {
+                  VmMtypeSnapshot *policy = nullptr,
+                  const LegacyPageTableCacheState *policies = nullptr) const {
     assert(guard.owns_lock());
     assert(guard.page_table_ != nullptr && guard.page_table_mutex_ != nullptr);
     std::shared_lock page_table_lock(*guard.page_table_mutex_);
     auto pte = guard.page_table_->find(addr >> PAGE_SHIFT);
-    if (may_batch_private_uc) {
-      *may_batch_private_uc =
-          pte != guard.page_table_->end() && pte->second.mtype == Mtype::UC &&
-          pte->second.host_extents.size() == 1 &&
-          pte->second.host_extents.front().owner == LegacyHostExtentOwner::DriverSealedRam;
+    const Mtype mtype = pte != guard.page_table_->end() ? pte->second.mtype : Mtype::RW;
+    if (policy) {
+      const auto *extent = pte != guard.page_table_->end() && pte->second.host_extents.size() == 1
+                               ? &pte->second.host_extents.front()
+                               : nullptr;
+      policy->may_batch_private_ram =
+          extent && extent->owner == LegacyHostExtentOwner::DriverSealedRam;
+      policy->may_batch_private_uc = policy->may_batch_private_ram && mtype == Mtype::UC;
+      policy->read_mapping_generation = 0;
+      // Match the full-page coverage test in local_ingress_mapped(). The
+      // compact field fits in the policy slot's padding. Larger generations
+      // and sanitized mappings continue to use the ordinary probe.
+      if (!kCheckAsanBacking && policies && policies == guard.policies_ && extent &&
+          backs_full_page(*extent)) {
+        const uint64_t generation = policies->generation();
+        if (generation <= UINT32_MAX) {
+          policy->read_mapping_generation = static_cast<uint32_t>(generation);
+        }
+      }
     }
-    if (may_batch_private_ram) {
-      *may_batch_private_ram =
-          pte != guard.page_table_->end() && pte->second.host_extents.size() == 1 &&
-          pte->second.host_extents.front().owner == LegacyHostExtentOwner::DriverSealedRam;
-    }
-    return pte != guard.page_table_->end() ? pte->second.mtype : Mtype::RW;
+    return mtype;
   }
 
   /// @brief Try a small mapped copy without fault publication or partial stores.
@@ -3262,6 +3271,10 @@ private:
   /// @brief Test-only callback invoked while page-table and VMID locks are released.
   using AsanPageTableUnlockedHook = std::function<void()>;
 #endif
+
+  static bool backs_full_page(const LegacyHostExtent &extent) {
+    return extent.host_ptr && extent.gpu_page_offset == 0 && extent.host_backed_bytes == PAGE_SIZE;
+  }
 
   static const LegacyHostExtent *host_extent_at(const LegacyPageTableEntry &pte,
                                                 size_t page_offset) {

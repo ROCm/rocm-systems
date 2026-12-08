@@ -2547,6 +2547,22 @@ TEST(CacheStorageTest, InitialBytesAreZeroAndInvalidationRetainsData) {
   }
 }
 
+TEST(CacheStorageTest, IndexedSetLocksSurviveReplacementAndInvalidation) {
+  using Indexed = Cache<7, 2, 16, IndexedLRU16<2, std::atomic_flag>>;
+  Indexed cache;
+  auto &first = cache.set_mutex(0);
+  EXPECT_FALSE(first.test_and_set());
+  for (uint32_t tag = 0; tag < 17; ++tag) {
+    cache.allocate_with_data(tag * 2 * Indexed::LINE_SIZE);
+  }
+  EXPECT_EQ(cache.peek(0), nullptr);
+  cache.invalidate_all();
+  cache.allocate_with_data(0);
+  ASSERT_EQ(&first, &cache.set_mutex(0));
+  EXPECT_TRUE(first.test());
+  EXPECT_FALSE(cache.set_mutex(1).test());
+}
+
 TEST(CacheStorageTest, IndexedLruMatchesIndependentRecencyOrder) {
   IndexedLRU16<1> policy;
   std::array<uint32_t, 16> order = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
@@ -2561,6 +2577,45 @@ TEST(CacheStorageTest, IndexedLruMatchesIndependentRecencyOrder) {
       copy.access(0, expected);
     }
   }
+}
+
+TEST(CacheStorageTest, IndexedAllocationReusesHolesBeforeEvictingTheLruWay) {
+  using IndexedCache = Cache<7, 8, 16, IndexedLRU16<8>>;
+  IndexedCache cache;
+  // Fill the last set with distinct owners. Keep a dirty LRU line in way zero.
+  constexpr auto addr = [](unsigned i) { return (i * 8 + 7) * IndexedCache::LINE_SIZE; };
+  std::array<CacheTag *, 16> ways{};
+  for (unsigned i = 0; i < ways.size(); ++i) {
+    ways[i] = cache.allocate(addr(i), i);
+  }
+  ways[0]->dirty = true;
+  ASSERT_EQ(cache.full_set_victim(addr(16)), ways[0]);
+  ASSERT_EQ(cache.allocate_clean_victim_with_data(addr(16)).tag, nullptr);
+
+  // Exercise the different invalidation paths, leaving nonconsecutive holes.
+  cache.invalidate_tag(*ways[3]);
+  cache.invalidate_all(/*vmid=*/11);
+  cache.invalidate_all_vmids(addr(13));
+  cache.invalidate(addr(1), /*vmid=*/1);
+  cache.invalidate_clean_if([](const CacheTag &tag) { return tag.vmid == 7; });
+  cache.for_each_valid_line([&](CacheTag &tag, uint64_t, uint8_t *) {
+    if (tag.vmid == 15) {
+      cache.invalidate_tag(tag);
+    }
+  });
+
+  for (unsigned i : {1u, 3u, 7u, 11u, 13u, 15u}) {
+    ASSERT_EQ(cache.peek(addr(i), i), nullptr);
+    ASSERT_EQ(cache.full_set_victim(addr(i)), nullptr);
+    const auto line = cache.allocate_clean_victim_with_data(addr(i + 16));
+    ASSERT_EQ(line.tag, ways[i]);
+    EXPECT_EQ(cache.peek(addr(i + 16)), ways[i]);
+  }
+  EXPECT_EQ(cache.full_set_victim(addr(16)), ways[0]);
+  EXPECT_EQ(cache.allocate_clean_victim_with_data(addr(16)).tag, nullptr);
+  cache.invalidate_all();
+  EXPECT_EQ(cache.full_set_victim(addr(16)), nullptr);
+  EXPECT_EQ(cache.allocate(addr(16)), ways[0]);
 }
 
 TEST(CacheStorageTest, CopyIsIndependentAndMoveRetainsContents) {
