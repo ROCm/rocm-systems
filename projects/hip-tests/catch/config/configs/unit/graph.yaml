@@ -438,6 +438,15 @@ graph:
   Unit_hipGraphAddChildGraphNode_CmplxGrph_SchedLogic:
     <<: *level_default
     tags: [node]
+  Unit_hipGraphChildMultiStream_ParentChildBoundarySync:
+    <<: *level_2
+    tags: [node, child, multistream]
+  Unit_hipGraphChildMultiStream_SiblingChildren:
+    <<: *level_2
+    tags: [node, child, multistream]
+  Unit_hipGraphChildMultiStream_NestedChild:
+    <<: *level_2
+    tags: [node, child, multistream]
   Unit_hipGraphNodeGetType_Negative:
     <<: *level_default
     tags: [query]
@@ -1079,12 +1088,21 @@ graph:
   Unit_hipGraphExecNodeSetParams_Positive:
     <<: *level_default
     tags: [exec]
+  Unit_hipGraphExecNodeSetParams_Positive_NestedChildGraph:
+    <<: *level_default
+    tags: [exec, child]
   Unit_hipGraphNodeSetParams_Negative_Parameters:
     <<: *level_default
     tags: [node]
   Unit_hipGraphNodeSetParams_Positive:
     <<: *level_default
     tags: [node]
+  Unit_hipGraphNodeSetParams_Positive_ChildGraph:
+    <<: *level_default
+    tags: [node, child]
+  Unit_hipGraphNodeSetParams_Positive_NestedChildGraph:
+    <<: *level_default
+    tags: [node, child]
   Unit_hipGraphExecGetFlags_Negative:
     <<: *level_default
     tags: [exec]

@@ -30,7 +30,7 @@
 #include "rocjitsu/vm/plugins/execution_plugin.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
 #include "util/host_target.h"
-#include "util/simd.h"
+#include "util/simd_control.h"
 
 #include <array>
 #include <bit>
@@ -43,8 +43,11 @@
 #include <utility>
 #include <vector>
 
-namespace {
+#if RJ_HOST_ARCH_X86
+#include <xmmintrin.h>
+#endif
 
+namespace {
 using namespace rocjitsu;
 
 constexpr uint32_t WF_SIZE = 64;
@@ -210,6 +213,8 @@ struct Fixture {
                    std::shared_ptr<ExecutionPluginGroup> plugins = {})
       : gpu_mem("vop3_bin_simd_mem"), l2("vop3_bin_simd_l2") {
     amdgpu::ComputeUnitCore::Config cfg{};
+    // Keep bitwise and FP-status checks independent of the application default.
+    cfg.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
     cfg.arch = arch;
     cfg.num_wf_slots = 1;
     cfg.sgprs_per_wf = SGPRS_PER_WF;
@@ -479,10 +484,6 @@ void check_f32_all_mods(const Case &c, uint64_t exec) {
 }
 
 TEST(Vop3BinarySimdCorrectness, F32_AllModifiers_FullExec) {
-  if constexpr (!util::has_stdx_simd) {
-    GTEST_SKIP() << "<experimental/simd> unavailable — scalar fallback in use";
-    return;
-  }
   for (const auto &c : kCases) {
     if (c.kind == Kind::F32) {
       check_f32_all_mods(c, /*exec=*/~0ULL);
@@ -491,10 +492,6 @@ TEST(Vop3BinarySimdCorrectness, F32_AllModifiers_FullExec) {
 }
 
 TEST(Vop3BinarySimdCorrectness, F32_AllModifiers_PartialExec) {
-  if constexpr (!util::has_stdx_simd) {
-    GTEST_SKIP() << "<experimental/simd> unavailable — scalar fallback in use";
-    return;
-  }
   for (const auto &c : kCases) {
     if (c.kind == Kind::F32) {
       check_f32_all_mods(c, /*exec=*/0xA5A5'F0F0'1234'8001ULL);
@@ -536,10 +533,6 @@ TEST(Vop3BinarySimdCorrectness, F32OmodHonorsOutputDenormAndIeeeMode) {
 }
 
 TEST(Vop3BinarySimdCorrectness, Int_FullAndPartialExec) {
-  if constexpr (!util::has_stdx_simd) {
-    GTEST_SKIP() << "<experimental/simd> unavailable — scalar fallback in use";
-    return;
-  }
   for (const auto &c : kCases) {
     if (c.kind != Kind::INT) {
       continue;
@@ -615,10 +608,6 @@ void check_f16_all_mods(const Case &c, uint64_t exec) {
 }
 
 TEST(Vop3BinarySimdCorrectness, F16_AllModifiers_FullExec) {
-  if constexpr (!util::has_stdx_simd) {
-    GTEST_SKIP() << "<experimental/simd> unavailable — scalar fallback in use";
-    return;
-  }
   for (const auto &c : kCases) {
     if (c.kind == Kind::F16) {
       check_f16_all_mods(c, /*exec=*/~0ULL);
@@ -627,15 +616,10 @@ TEST(Vop3BinarySimdCorrectness, F16_AllModifiers_FullExec) {
 }
 
 TEST(Vop3BinarySimdCorrectness, F16_AllModifiers_PartialExec) {
-  if constexpr (!util::has_stdx_simd) {
-    GTEST_SKIP() << "<experimental/simd> unavailable — scalar fallback in use";
-    return;
-  }
   for (const auto &c : kCases) {
     if (c.kind == Kind::F16) {
       check_f16_all_mods(c, /*exec=*/0xA5A5'F0F0'1234'8001ULL);
     }
   }
 }
-
 } // namespace

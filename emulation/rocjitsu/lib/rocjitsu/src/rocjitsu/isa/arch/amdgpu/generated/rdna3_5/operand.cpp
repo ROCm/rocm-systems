@@ -189,7 +189,8 @@ Operand::Operand(int size_bits, OperandType opr_type, int encoding_value)
     break;
   case OperandType::OPR_SSRC_LANESEL:
     if (!((encoding_value >= 0 && encoding_value <= 125) ||
-          (encoding_value >= 128 && encoding_value <= 192))) {
+          (encoding_value >= 128 && encoding_value <= 192) ||
+          (encoding_value >= 255 && encoding_value <= 255))) {
       defer_encoding_error(EncodingError::InvalidLaneSelector);
     }
     break;
@@ -228,6 +229,9 @@ Operand::Operand(int size_bits, OperandType opr_type, int encoding_value)
     break;
   }
   is_vgpr_ = is_vgpr_operand_type(opr_type);
+  if (execution_backend_) {
+    initialize_scalar_encoding(is_immediate_type(opr_type), has_register_selector());
+  }
 }
 
 Operand::Operand(int size_bits, OperandType opr_type, int encoding_value, bool packed_16bit_source,
@@ -353,7 +357,8 @@ Operand::Operand(int size_bits, OperandType opr_type, int encoding_value, bool p
     break;
   case OperandType::OPR_SSRC_LANESEL:
     if (!((encoding_value >= 0 && encoding_value <= 125) ||
-          (encoding_value >= 128 && encoding_value <= 192))) {
+          (encoding_value >= 128 && encoding_value <= 192) ||
+          (encoding_value >= 255 && encoding_value <= 255))) {
       defer_encoding_error(EncodingError::InvalidLaneSelector);
     }
     break;
@@ -392,6 +397,9 @@ Operand::Operand(int size_bits, OperandType opr_type, int encoding_value, bool p
     break;
   }
   is_vgpr_ = is_vgpr_operand_type(opr_type);
+  if (execution_backend_) {
+    initialize_scalar_encoding(is_immediate_type(opr_type), has_register_selector());
+  }
 }
 
 Operand::Operand(int size_bits, OperandType opr_type, unsigned short encoding_value,
@@ -1580,26 +1588,10 @@ void Operand::simd_notify_read_impl(const amdgpu::Wavefront &wf, uint64_t lane_m
   }
 }
 
-void Operand::simd_notify_read_mut_impl(amdgpu::Wavefront &wf, uint64_t lane_mask,
-                                        uint8_t byte_mask) const {
-  if (decltype(ExecutionBackend::simd_notify_read_mut) callback =
-          execution_backend_ ? execution_backend_->simd_notify_read_mut : nullptr) {
-    (this->*callback)(wf, lane_mask, byte_mask);
-  }
-}
-
 void Operand::simd_notify_read64_impl(const amdgpu::Wavefront &wf, uint64_t lane_mask,
                                       uint8_t byte_mask) const {
   if (decltype(ExecutionBackend::simd_notify_read64) callback =
           execution_backend_ ? execution_backend_->simd_notify_read64 : nullptr) {
-    (this->*callback)(wf, lane_mask, byte_mask);
-  }
-}
-
-void Operand::simd_notify_read64_mut_impl(amdgpu::Wavefront &wf, uint64_t lane_mask,
-                                          uint8_t byte_mask) const {
-  if (decltype(ExecutionBackend::simd_notify_read64_mut) callback =
-          execution_backend_ ? execution_backend_->simd_notify_read64_mut : nullptr) {
     (this->*callback)(wf, lane_mask, byte_mask);
   }
 }

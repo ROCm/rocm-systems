@@ -33,10 +33,13 @@ template <int Lanes> Registers<12, Lanes> make_integer_inputs() {
                             0x7fffffffU, 0xffff0000U, 0x0000ffffU, 0x80008000U,
                             0x7fff7fffU, 0xaaaaaaaaU, 0x55555555U, 15,
                             16,          31,          32,          63};
+  // Edge encodings appear in every 16-lane group, rotated per group, with the
+  // rest of each group arbitrary. Confining them to lanes 0-15 would let a
+  // backend that is only right in its first lane group pass.
   for (int reg = 0; reg < 12; ++reg) {
     for (int lane = 0; lane < Lanes; ++lane) {
       uint32_t bits = random_word(random);
-      input.v[reg][lane] = lane < 16 ? edges[(lane + 3 * reg) % 16] : bits;
+      input.v[reg][lane] = (lane % 16) < 10 ? edges[(lane + lane / 16 * 7 + 3 * reg) % 16] : bits;
     }
   }
   return input;

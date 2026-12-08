@@ -6,7 +6,7 @@
 /// binary (add/mul/max/min) and unary (ceil/floor/trunc/rndne/sqrt) ops on
 /// CDNA4. Reads src0/src1 as native<double> via split lo/hi VGPR pairs, applies
 /// per-source abs/neg and result omod/clamp in the f64 domain (the new
-/// apply_vop3_*_mod_f64 helpers), then op. Bit-exact for finite/Inf on the
+/// source/destination modifiers), then op. Bit-exact for finite/Inf on the
 /// add/mul/cvt/sqrt ops; the min/max ops accept the standard ±0 / NaN payload
 /// divergences. Each (case, mods, rot) runs TWICE in the same process -- once
 /// forcing the scalar body, once the SIMD fast path, with identical inputs/EXEC
@@ -30,7 +30,7 @@
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
 #include "rocjitsu/vm/amdgpu/wavefront.h"
 
-#include "util/simd.h"
+#include "util/simd_control.h"
 
 #include <array>
 #include <bit>
@@ -242,20 +242,12 @@ void check_all_mods(const Case &c, uint64_t exec) {
 }
 
 TEST(Vop3Fp64SimdCorrectness, FullExec) {
-  if constexpr (!util::has_stdx_simd) {
-    GTEST_SKIP() << "<experimental/simd> unavailable — scalar fallback in use";
-    return;
-  }
   for (const auto &c : kCases) {
     check_all_mods(c, /*exec=*/~0ULL);
   }
 }
 
 TEST(Vop3Fp64SimdCorrectness, PartialExec) {
-  if constexpr (!util::has_stdx_simd) {
-    GTEST_SKIP() << "<experimental/simd> unavailable — scalar fallback in use";
-    return;
-  }
   for (const auto &c : kCases) {
     check_case(c, /*abs=*/0, /*neg=*/0, /*omod=*/0, /*clamp=*/0, /*exec=*/0xA5A5'F0F0'1234'8001ULL);
   }

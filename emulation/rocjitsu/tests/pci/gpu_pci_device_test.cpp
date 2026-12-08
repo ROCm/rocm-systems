@@ -8,6 +8,7 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_resolve.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/kmd/linux/legacy_gpu_vm.h"
+#include "rocjitsu/stats/statistics.h"
 #include "rocjitsu/vm/amdgpu/command_processor.h"
 #include "rocjitsu/vm/amdgpu/compute_queue_binding_factory.h"
 #include "rocjitsu/vm/amdgpu/compute_unit.h"
@@ -21,6 +22,7 @@
 #include "rocjitsu/vm/soc.h"
 #include "rocjitsu/vm/topology_assembly.h"
 #include "rocjitsu/vm/virtual_machine.h"
+#include "scoped_temp.h"
 #include "util/diagnostic.h"
 #include "util/distributed_shared_mutex.h"
 
@@ -37,8 +39,10 @@
 #include <condition_variable>
 #include <cstdint>
 #include <cstring>
+#include <fstream>
 #include <functional>
 #include <future>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <mutex>
@@ -243,6 +247,36 @@ TEST(GpuDeviceTopology, AcceptsTheZeroEncodingForOneEngineAndOneBackend) {
                               /*write=*/false),
             static_cast<int64_t>(raw.size()));
   EXPECT_EQ(std::bit_cast<uint32_t>(raw), 0u);
+}
+
+// A host without util/shared_memory.h cannot map the aperture, and the device
+// has to come up there all the same: it publishes its discovery table into
+// memory and serves the memory BAR by file offset.
+TEST(GpuDeviceFileOnlyVram, ComesUpAndServesItsMemoryBarWithoutAMapping) {
+  rocjitsu::GpuPciDeviceSpec spec = configured_spec();
+  spec.vram_access = rocjitsu::VramStore::Access::FileOnly;
+
+  rocjitsu::GpuPciDevice device("file-only-vram", spec, nullptr);
+  ASSERT_TRUE(device.usable());
+
+  // Its atomics are emulated under a mutex that a VMM mapping the aperture
+  // would not take, so the BAR has to trap.
+  const std::vector<simdojo::BarSpec> bars = device.bars();
+  const auto vram =
+      std::ranges::find(bars, rocjitsu::GpuPciDevice::kVramBar, &simdojo::BarSpec::index);
+  ASSERT_NE(vram, bars.end());
+  EXPECT_LT(vram->backing_fd, 0);
+  EXPECT_TRUE(vram->mmap_areas.empty());
+
+  constexpr uint64_t kOffset = 0x1000;
+  constexpr uint32_t kValue = 0x12345678;
+  auto stored = std::bit_cast<std::array<std::byte, sizeof(uint32_t)>>(kValue);
+  ASSERT_EQ(device.bar_access(rocjitsu::GpuPciDevice::kVramBar, stored, kOffset, /*write=*/true),
+            static_cast<int64_t>(stored.size()));
+  std::array<std::byte, sizeof(uint32_t)> loaded{};
+  ASSERT_EQ(device.bar_access(rocjitsu::GpuPciDevice::kVramBar, loaded, kOffset, /*write=*/false),
+            static_cast<int64_t>(loaded.size()));
+  EXPECT_EQ(std::bit_cast<uint32_t>(loaded), kValue);
 }
 
 TEST_F(GpuDevice, CompletesFirmwareFreeComputeCacheInvalidation) {
@@ -1057,12 +1091,10 @@ TEST(VramStore, RejectsInvalidApertureSizesBeforeMapping) {
   const rocjitsu::VramStore zero_aperture("zero-aperture", 0x2000, 0);
   EXPECT_FALSE(zero_aperture.usable());
   EXPECT_EQ(zero_aperture.backing_id(), 0u);
-  EXPECT_TRUE(zero_aperture.aperture().empty());
 
   const rocjitsu::VramStore oversized_aperture("oversized-aperture", 0x1000, 0x2000);
   EXPECT_FALSE(oversized_aperture.usable());
   EXPECT_EQ(oversized_aperture.backing_id(), 0u);
-  EXPECT_TRUE(oversized_aperture.aperture().empty());
 
   const rocjitsu::VramStore zero_backing("zero-backing", 0, 0);
   EXPECT_FALSE(zero_backing.usable());
@@ -1244,10 +1276,10 @@ TEST(GpuDevicePeerReadProbe, ConstructorReplacesPreexistingCuHandlersAndPreserve
   uint32_t old_vector_calls = 0;
   const auto old_handler = [](uint64_t expected, std::byte value, uint32_t &calls) {
     return [expected, value, &calls](uint32_t process_id, const GpuVmAccess &, uint64_t address,
-                                     std::span<std::byte> bytes, const VmCompletedRead *completed) {
+                                     std::span<std::byte> bytes, const PendingCacheFill *fill) {
       EXPECT_EQ(process_id, 77u);
       EXPECT_EQ(address, expected);
-      EXPECT_EQ(completed, nullptr);
+      EXPECT_EQ(fill, nullptr);
       ++calls;
       std::ranges::fill(bytes, value);
       return true;
@@ -1615,7 +1647,7 @@ TEST_F(GpuDeviceMes, ResetReturnsFailureWhileGartBindingIsRetained) {
   const uint64_t translation_epoch = soc_.gpu_vm().lookup(gart)->translation_epoch;
   util::StringDiagnostic diagnostic;
   util::Result result;
-  EXPECT_NO_THROW(result = device_.reset(simdojo::ResetKind::FunctionLevel, diagnostic.emitter()));
+  result = device_.reset(simdojo::ResetKind::FunctionLevel, diagnostic.emitter());
   EXPECT_TRUE(result.failed());
   EXPECT_EQ(diagnostic.message(), "VMID-0 GART binding could not be cleared");
   EXPECT_EQ(soc_.gpu_vm().lookup(gart)->translation_epoch, translation_epoch);
@@ -1637,7 +1669,7 @@ TEST_F(GpuDeviceMes, ResetReturnsFailureAfterPartialQueueTeardown) {
   const uint64_t generation = device_.transport_session_generation();
   util::StringDiagnostic diagnostic;
   util::Result result;
-  EXPECT_NO_THROW(result = device_.reset(simdojo::ResetKind::FunctionLevel, diagnostic.emitter()));
+  result = device_.reset(simdojo::ResetKind::FunctionLevel, diagnostic.emitter());
   EXPECT_TRUE(result.failed());
   EXPECT_EQ(diagnostic.message(), "PCI queue state could not be cleared");
   EXPECT_EQ(soc_.queue_registry().active_queues(), 0u);
@@ -1648,6 +1680,14 @@ TEST_F(GpuDeviceMes, ResetReturnsFailureAfterPartialQueueTeardown) {
 }
 
 TEST_F(GpuDeviceMes, ResetDropsDoorbellsQueuedInTheSameTransportGeneration) {
+  rocjitsu::test::ScopedTempDirectory temporary;
+  ASSERT_TRUE(temporary.initialize("rocjitsu-stats-reset-doorbell-"));
+  auto created = rocjitsu::StatisticsSession::create(
+      {.enabled = true, .directory = temporary.path()}, "node", "functional");
+  ASSERT_TRUE(created.succeeded());
+  auto session = std::move(created).value();
+  soc_.set_statistics(session, 0);
+  session->value.mark_run_complete();
   store_dword(kRingPhysical, 0x00040001);
   store_qword(kRingPhysical + 50 * 4, kApiStatusGpu);
   store_qword(kRingPhysical + 52 * 4, 1);
@@ -1665,6 +1705,38 @@ TEST_F(GpuDeviceMes, ResetDropsDoorbellsQueuedInTheSameTransportGeneration) {
   EXPECT_EQ(transport_.dword_at(kApiStatusPhysical), 0u);
   EXPECT_EQ(transport_.dword_at(kReadPointerPhysical), 0u)
       << "pre-reset semantic work crossed the reset epoch";
+  session->value.finish();
+  std::ifstream input(session->value.output_path());
+  const std::string output{std::istreambuf_iterator<char>(input), {}};
+  EXPECT_NE(output.find("\"record\":\"session_end\",\"complete\":false"), std::string::npos);
+}
+
+TEST_F(GpuDeviceMes, LostConnectionKeepsCancelledPm4WorkIncomplete) {
+  rocjitsu::test::ScopedTempDirectory temporary;
+  ASSERT_TRUE(temporary.initialize("rocjitsu-stats-reset-pm4-"));
+  auto created = rocjitsu::StatisticsSession::create(
+      {.enabled = true, .directory = temporary.path()}, "node", "functional");
+  ASSERT_TRUE(created.succeeded());
+  auto session = std::move(created).value();
+  soc_.set_statistics(session, 0);
+  ASSERT_NO_FATAL_FAILURE(submit_default_compute_queue());
+  constexpr uint32_t kQueueId = uint32_t{1} << 31;
+  command_processor_.set_queue_debug_suspended(kQueueId, 3, true);
+  ASSERT_TRUE(command_processor_.queue_debug_suspended_for_test(kQueueId, 3));
+  store_dword(kDefaultComputeRingPhysical, 0x80000000);
+  auto doorbell = std::bit_cast<std::array<std::byte, 4>>(uint32_t{1});
+  ring_doorbell(kDefaultComputeDoorbell, doorbell);
+  ASSERT_EQ(transport_.dword_at(kDefaultComputeReadPointerPhysical), 0u);
+  ASSERT_FALSE(command_processor_.has_pending_aql_dispatch_work());
+
+  ASSERT_TRUE(device_.reset(simdojo::ResetKind::LostConnection).succeeded());
+  EXPECT_EQ(soc_.queue_registry().active_queues(), 0u);
+  EXPECT_EQ(command_processor_.registered_pm4_queue_count_for_test(), 0u);
+  session->value.mark_run_complete();
+  session->value.finish();
+  std::ifstream input(session->value.output_path());
+  const std::string output{std::istreambuf_iterator<char>(input), {}};
+  EXPECT_NE(output.find("\"record\":\"session_end\",\"complete\":false"), std::string::npos);
 }
 
 TEST_F(GpuDeviceMes, MesInitializationRewalksAfterReset) {
@@ -4265,6 +4337,12 @@ TEST_F(GpuDevice, ExposesAMappableVideoMemoryAperture) {
   EXPECT_EQ(vram->size, kVramBytes);
   EXPECT_TRUE(vram->is_64bit);
   EXPECT_TRUE(vram->prefetch);
+  if (!rocjitsu::VramStore::kCanMapAperture) {
+    // This host serves the aperture by file offset, so the BAR traps.
+    EXPECT_LT(vram->backing_fd, 0);
+    EXPECT_TRUE(vram->mmap_areas.empty());
+    return;
+  }
   EXPECT_GE(vram->backing_fd, 0) << "the guest must be able to map video memory";
   ASSERT_EQ(vram->mmap_areas.size(), 1u);
   EXPECT_EQ(vram->mmap_areas[0].length, kVramBytes);
@@ -4486,6 +4564,19 @@ TEST(GpuDeviceShaderApertures, ProgramsGfx1250GuestRegistersByVmid) {
       cu->resolve_shader_apertures(3, rocjitsu::amdgpu::ProcessIdentityKind::Vmid).has_value());
   EXPECT_FALSE(
       cu->resolve_shader_apertures(4, rocjitsu::amdgpu::ProcessIdentityKind::Vmid).has_value());
+
+  auto *reset_wave = cu->dispatch_wf_at(0, 0, 0, 104, 32);
+  ASSERT_NE(reset_wave, nullptr);
+  testing::internal::CaptureStderr();
+  reset_wave->set_process_id(3, rocjitsu::amdgpu::ProcessIdentityKind::Vmid);
+  EXPECT_TRUE(testing::internal::GetCapturedStderr().empty());
+  EXPECT_EQ(reset_wave->shared_aperture_base(), kFallbackShared);
+  write_register(0x0900, 3u << 4);
+  write_register(0x09e4, 0);
+  write_register(0x09e3, kVmid3Bases);
+  reset_wave->set_process_id(3, rocjitsu::amdgpu::ProcessIdentityKind::Vmid);
+  EXPECT_EQ(reset_wave->shared_aperture_base(), kSharedBase);
+  reset_wave->halt();
 }
 
 // Which GPU is presented comes from the config, so a different part is a

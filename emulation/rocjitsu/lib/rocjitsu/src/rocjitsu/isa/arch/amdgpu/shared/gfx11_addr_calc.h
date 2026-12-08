@@ -57,8 +57,9 @@ std::optional<uint64_t> gfx11_smem_calculate_address(const Encoding &inst, Wavef
     if (state) {
       state->memviol = immediate < 0;
     }
+    // Physical gfx1100 rounds NUM_RECORDS down to whole DWORDs.
     return scalar_buffer_address(wf, sbase_sel, aligned_base, offset, state,
-                                 /*align_mask=*/3, /*size_align_mask=*/0);
+                                 /*align_mask=*/3, /*size_align_mask=*/3);
   }
   if (offset < 0) {
     wf.report_undefined_behavior("negative combined scalar-memory offset");
@@ -126,21 +127,11 @@ void gfx11_flat_calculate_addresses(const Encoding &inst, Wavefront &wf, VectorM
   }
   uint32_t vbase = wf.vgpr_alloc().base + inst.addr;
   auto vaddr_region = regs.read_vgpr_region(vbase, gfx11_has_saddr(inst.saddr) ? 1 : 2, exec);
-  for (uint32_t lane = 0; lane < wf.wf_size(); ++lane) {
-    if (!(exec & (1ULL << lane))) {
-      continue;
-    }
-    uint64_t vaddr;
-    if (gfx11_has_saddr(inst.saddr)) {
-      vaddr = vaddr_region.lane(0, lane);
-    } else {
-      vaddr = vaddr_region.lane64(0, lane);
-    }
-    uint64_t addr = saddr_val + vaddr + offset;
-    if (inst.seg == 0) {
-      addr = capture_flat_private_address(wf, d, saddr_val + vaddr, lane, d.flat_aperture_offset);
-    }
-    d.per_lane_addr[lane] = addr;
+  if (inst.seg == 0) {
+    capture_vector_addresses<true>(wf, d, vaddr_region, saddr_val, d.flat_aperture_offset, exec);
+  } else {
+    capture_vector_addresses<false>(wf, d, vaddr_region, saddr_val, static_cast<int32_t>(offset),
+                                    exec);
   }
 }
 

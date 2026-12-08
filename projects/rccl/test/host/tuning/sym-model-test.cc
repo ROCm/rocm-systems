@@ -477,6 +477,66 @@ TEST_F(SymModelTdmHierTest, TmaForced_TdmKernelsSplitAllGatherLikeTheirVectorTwi
   }
 }
 
+// gfx1250 partition mode runs ReduceScatter on LL up to 1 MiB of bus bytes, then on the hierarchical kernel. avg has
+// no hierarchical kernel, so LD takes its range.
+TEST_F(SymModelTdmTest, Gfx1250PartitionMode_ReduceScatterOrder) {
+  comm_->hasMloPart = true;
+  comm_->symkState.kcomm.hierScaleInSize = 2;  // the fixture's four ranks make two packages
+  struct {
+    size_t nBytes;  // per rank; the crossover counts bus bytes, four times this
+    bool avg;
+    ncclSymkKernelId expected;
+  } const cases[] = {
+      {size_t(256) << 10, false, ncclSymkKernelId_ReduceScatter_LL},
+      {size_t(512) << 10, false, ncclSymkKernelId_ReduceScatter_HierLsaLDST},
+      {size_t(256) << 10, true, ncclSymkKernelId_ReduceScatter_LL},
+      {size_t(512) << 10, true, ncclSymkKernelId_ReduceScatter_LD},
+  };
+  for (const auto& c : cases) {
+    ncclTuningInput_t in = Input(ncclFuncReduceScatter, c.nBytes);
+    if (c.avg) {
+      in.redOp = ncclAvg;
+      in.devRedOp = ncclDevSumPostDiv;
+    }
+    Pick p = Select(in);
+    EXPECT_EQ(p.kernelId, c.expected) << c.nBytes << " B " << (c.avg ? "avg" : "sum") << " picked "
+                                      << ncclSymkKernelIdToString(p.kernelId);
+  }
+}
+
+// Where the preferred ReduceScatter kernel can't run, the next one takes its range: LD for a grouped launch below the
+// crossover, LL for an unregistered send above it, and TmaLD for a selection that allows it but not LD. A forced
+// choice skips the ordering.
+TEST_F(SymModelTdmTest, Gfx1250PartitionMode_ReduceScatterFallbacks) {
+  comm_->hasMloPart = true;
+  comm_->symkState.kcomm.hierScaleInSize = 2;  // the fixture's four ranks make two packages
+  constexpr ncclSymkKernelId ll = ncclSymkKernelId_ReduceScatter_LL;
+  constexpr ncclSymkKernelId tmaLd = ncclSymkKernelId_ReduceScatter_TmaLD;
+
+  ncclTuningInput_t grouped = Input(ncclFuncReduceScatter, size_t(256) << 10);
+  grouped.nWorks = 2;
+  EXPECT_EQ(Select(grouped).kernelId, ncclSymkKernelId_ReduceScatter_LD) << "grouped, below the crossover";
+
+  ncclTuningInput_t unregistered = Input(ncclFuncReduceScatter, size_t(512) << 10);
+  unregistered.winRegType = ncclSymSendNonregRecvReg;
+  EXPECT_EQ(Select(unregistered).kernelId, ll) << "unregistered send, above the crossover";
+
+  // Select() ignores the selection, so check the two kernels it allows directly.
+  if (TmaReachableOnThisBuild()) {
+    ncclTuningInput_t tdmOnly = Input(ncclFuncReduceScatter, size_t(512) << 10);
+    tdmOnly.tuningMask = rcclTuningMask::bit(NCCL_TUNING_SYM_KERNEL_ID_OFFSET + ll) |
+                         rcclTuningMask::bit(NCCL_TUNING_SYM_KERNEL_ID_OFFSET + tmaLd);
+    EXPECT_TRUE(Evaluate(tdmOnly, tmaLd).valid) << "TmaLD takes LD's place";
+    EXPECT_FALSE(Evaluate(tdmOnly, ll).valid);
+  }
+
+  ncclTuningInput_t forced = Input(ncclFuncReduceScatter, size_t(512) << 10);
+  EXPECT_TRUE(rcclSymkReduceScatterYieldsInPartitionMode(&forced, ll, ~ncclSymkKernelMask(0)));
+  comm_->tuningContext.forced[ncclFuncReduceScatter] = 1;
+  EXPECT_FALSE(rcclSymkReduceScatterYieldsInPartitionMode(&forced, ll, ~ncclSymkKernelMask(0)))
+    << "a forced choice leaves the kernel to the cost model";
+}
+
 // An algorithm selection naming only the TDM hierarchical kernel reaches it without NCCL_SYM_KERNEL.
 TEST_F(SymModelTdmHierTest, SelectionOfOnlyHierTma_KeepsItValid) {
   ncclTuningInput_t in = Input(ncclFuncAllGather, size_t(1) << 20);
@@ -561,6 +621,116 @@ TEST_F(SymModelLsaCtaTest, AllGatherST_ChargesThePerCtaPenaltyOnlyToSelectionTim
     EXPECT_NEAR(choice.timeUs, c.unpenalizedTimeUs, 0.001f) << c.nBlocks << " CTAs";
     EXPECT_FLOAT_EQ(choice.selectionTimeUs, choice.timeUs * (1.0f + kSelectionCostPerCta * c.nBlocks));
   }
+}
+
+// The CTA search prices each candidate from setup computed once per search. That must give exactly what the base
+// model's ncclSoftMin/ncclSoftPlus formula gives from the same setup, for every kernel and CTA count.
+TEST_F(SymModelLsaCtaTest, BaseEstimateFromSetupMatchesTheFormulaForEveryKernelAndCtaCount) {
+  for (ncclFunc_t func : {ncclFuncAllReduce, ncclFuncAllGather, ncclFuncReduceScatter}) {
+    for (size_t nBytes : {size_t(1) << 10, size_t(64) << 10, size_t(1) << 20, size_t(64) << 20}) {
+      ncclTuningInput_t in = Input(func, nBytes);
+      for (int k = 0; k < ncclSymkKernelId_Count; ++k) {
+        ncclSymkKernelId kernelId = static_cast<ncclSymkKernelId>(k);
+        ncclSymkLsaBaseParams p{};
+        ncclSymkLsaBaseParamsFor(&in, kernelId, nBytes, &p);
+        ASSERT_EQ(p.softMinExpM1, std::exp(p.peakBw / p.smBw) - 1) << ncclSymkKernelIdToString(kernelId);
+        for (int nBlocks = 1; nBlocks <= ncclSymkMaxBlocks; ++nBlocks) {
+          ncclSymkLsaEstimate e;
+          bool modeled = false;
+          ncclSymkLsaBaseEstimate(&p, nBlocks, &e, &modeled);
+          double bw = ncclSoftMin(nBlocks * p.smBw * p.busMultiplier, p.peakBw, p.smBw);
+          double expected = p.baseLat + ncclSoftPlus(p.busBytes / bw - 1, 1);
+          ASSERT_EQ(e.ctaSelectionTimeUs, expected) << ncclSymkKernelIdToString(kernelId) << " " << nBlocks << " CTAs";
+          EXPECT_EQ(e.timeUs, static_cast<float>(expected));
+        }
+      }
+    }
+  }
+}
+
+// The setup half, as the CTA search uses it: timeUs for one LL and one Simple kernel of each collective the AllGather
+// ST tests above leave out, at 1 CTA (below the peak) and 64 (at it). The values were worked out outside the code under
+// test, from rcclSymkTuningModel_0 and the busBytes rules in lsa_base.cc, so a wrong table entry, byte count or LL
+// rescale moves only the result.
+TEST_F(SymModelLsaCtaTest, BaseSetupPricesEachCollectiveAndProtocolFromItsTableEntries) {
+  const struct {
+    ncclFunc_t func;
+    ncclSymkKernelId kernelId;
+    size_t nBytes;
+    int nBlocks;
+    float timeUs;
+  } cases[] = {
+    {ncclFuncAllReduce, ncclSymkKernelId_AllReduce_AGxLL_R, size_t(64) << 10, 1, 244.3750f},
+    {ncclFuncAllReduce, ncclSymkKernelId_AllReduce_AGxLL_R, size_t(64) << 10, 64, 17.3260f},
+    {ncclFuncAllReduce, ncclSymkKernelId_AllReduce_RSxLD_AGxST, size_t(1) << 20, 1, 360.2969f},
+    {ncclFuncAllReduce, ncclSymkKernelId_AllReduce_RSxLD_AGxST, size_t(1) << 20, 64, 23.8535f},
+    {ncclFuncAllGather, ncclSymkKernelId_AllGather_LL, size_t(64) << 10, 1, 96.2784f},
+    {ncclFuncAllGather, ncclSymkKernelId_AllGather_LL, size_t(64) << 10, 64, 9.5554f},
+    {ncclFuncReduceScatter, ncclSymkKernelId_ReduceScatter_LL, size_t(64) << 10, 1, 156.4844f},
+    {ncclFuncReduceScatter, ncclSymkKernelId_ReduceScatter_LL, size_t(64) << 10, 64, 12.5322f},
+    {ncclFuncReduceScatter, ncclSymkKernelId_ReduceScatter_LD, size_t(1) << 20, 1, 355.7969f},
+    {ncclFuncReduceScatter, ncclSymkKernelId_ReduceScatter_LD, size_t(1) << 20, 64, 19.7074f},
+  };
+  for (const auto& c : cases) {
+    ncclTuningInput_t in = Input(c.func, c.nBytes);
+    ncclSymkLsaBaseParams p{};
+    ncclSymkLsaBaseParamsFor(&in, c.kernelId, c.nBytes, &p);
+    ncclSymkLsaEstimate e;
+    bool modeled = false;
+    ncclSymkLsaBaseEstimate(&p, c.nBlocks, &e, &modeled);
+    ASSERT_TRUE(modeled) << ncclSymkKernelIdToString(c.kernelId) << " " << c.nBlocks << " CTAs";
+    EXPECT_NEAR(e.timeUs, c.timeUs, 0.001f) << ncclSymkKernelIdToString(c.kernelId) << " " << c.nBlocks << " CTAs";
+  }
+}
+
+// ---- Window-optional symmetric LL kernels (NCCL 2.32.6 "Make the new cost model work with genkernels") ----
+
+// The model itself drops the symmetric LL kernels for unregistered buffers, so tuning.cc can pick the next-best
+// kernel, unless NCCL_SYM_NOWIN_ENABLE asks for them.
+class SymModelNoWinTest : public SymModelTdmTest {
+ protected:
+  void SetUp() override {
+    SymModelTdmTest::SetUp();
+    SetArch("gfx950", 95, /*warpSize=*/64);
+    comm_->intraRanks = 1;
+  }
+
+  bool LlValid(ncclSymRegType_t reg) {
+    ncclTuningInput_t in = Input(ncclFuncAllReduce, 4 << 10);
+    in.winRegType = reg;
+    return Evaluate(in, ncclSymkKernelId_AllReduce_AGxLL_R).valid != 0;
+  }
+};
+
+TEST_F(SymModelNoWinTest, DefaultParam_UnregisteredBuffers_SymkLlInvalid) {
+  ScopedHook loadParam(g_loadParam, ParamOverride({{"SYM_NOWIN_ENABLE", 0}}));
+  ASSERT_TRUE(LlValid(ncclSymSendRegRecvReg)) << "precondition: the LL kernel is valid with both windows registered";
+  EXPECT_TRUE(LlValid(ncclSymSendRegRecvNonreg)) << "one registered window is enough";
+  EXPECT_FALSE(LlValid(ncclSymSendNonregRecvNonreg));
+}
+
+TEST_F(SymModelNoWinTest, NoWinEnabled_UnregisteredBuffers_SymkLlValid) {
+  ScopedHook loadParam(g_loadParam, ParamOverride({{"SYM_NOWIN_ENABLE", 1}}));
+  EXPECT_TRUE(LlValid(ncclSymSendNonregRecvNonreg));
+}
+
+// With several GPUs per thread the LL kernel can only run once the internal symk devComm exists.
+TEST_F(SymModelNoWinTest, NoWinEnabled_MultipleGpusPerThread_SymkLlNeedsInitializedDevComm) {
+  ScopedHook loadParam(g_loadParam, ParamOverride({{"SYM_NOWIN_ENABLE", 1}}));
+  comm_->intraRanks = 2;
+  comm_->symkState.initialized = false;
+  EXPECT_FALSE(LlValid(ncclSymSendNonregRecvNonreg)) << "devComm not yet created";
+  EXPECT_TRUE(LlValid(ncclSymSendRegRecvReg)) << "registered windows are not gated";
+  comm_->symkState.initialized = true;
+  EXPECT_TRUE(LlValid(ncclSymSendNonregRecvNonreg)) << "devComm already created";
+}
+
+// NCCL_SINGLE_PROC_MEM_REG_ENABLE lifts the several-GPUs-per-thread gate before the devComm exists.
+TEST_F(SymModelNoWinTest, NoWinEnabled_MultipleGpusPerThreadWithSingleProcMemReg_SymkLlValid) {
+  ScopedHook loadParam(g_loadParam, ParamOverride({{"SYM_NOWIN_ENABLE", 1}, {"SINGLE_PROC_MEM_REG_ENABLE", 1}}));
+  comm_->intraRanks = 2;
+  comm_->symkState.initialized = false;
+  EXPECT_TRUE(LlValid(ncclSymSendNonregRecvNonreg));
 }
 
 }  // namespace

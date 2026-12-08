@@ -24,13 +24,19 @@ struct LdsRaceParticipant {
   AccessKind access = AccessKind::Read;
   uint32_t phase = 0;
   uint32_t workgroup = 0;
+  uint32_t range_id = 0;
+  // For transpose reads, mask identifies physical request lanes and this
+  // preserves the distinct guest EXEC at the instruction.
+  std::optional<uint64_t> transpose_exec = std::nullopt;
+  AccessOrigin origin = AccessOrigin::Native;
+  FlatAssumption assumption = FlatAssumption::None;
   bool operator==(const LdsRaceParticipant &) const = default;
 };
 
 struct LdsRaceFinding {
   LdsRaceFindingKind kind = LdsRaceFindingKind::CrossWave;
   LdsRaceParticipant first;
-  // Collision participants are the lanes in first.mask; second is unused.
+  // A collision between two range ordinals carries a second participant.
   LdsRaceParticipant second;
   uint64_t lane_pairs = 0;
   LdsRaceOrdering ordering = LdsRaceOrdering::Unordered;
@@ -52,10 +58,19 @@ struct LdsRaceExecutionResult {
   std::string entry = {};
   uint32_t workgroup_count = 1;
   uint32_t waves_per_workgroup = 0;
+  WorkgroupSelection workgroup_selection{};
+  std::vector<uint32_t> selected_workgroups{};
+  std::vector<uint32_t> observed_workgroups{};
+  // Addressable starting cells per local LDS instance. These bounds describe
+  // the launch extent, independently of how many cells were actually touched.
+  uint32_t lds_extent_bytes = 0;
+  uint32_t addressable_cells = 0;
+  uint32_t selected_addressable_cells = 0;
   uint64_t valid_observations = 0;
   uint64_t rejected_records = 0;
   // Legacy access-loss total: dropped representatives plus occurrences that
-  // exceed the four-address-group limit. Saturated counts are lower bounds.
+  // exceed the configured address-group quota (four by default). Saturated
+  // counts are lower bounds.
   uint64_t lost_occurrences = 0;
   uint64_t dropped_representatives = 0;
   uint64_t synchronization_loss = 0;
@@ -70,8 +85,11 @@ struct LdsRaceExecutionResult {
   // Read/read pairs contribute to neither count.
   uint64_t cross_wave_pairs = 0;
   uint64_t cross_wave_lane_pairs = 0;
-  // Each write observation with multiple lanes sharing its address contributes
-  // one group; lane pairs count the unordered lane combinations within it.
+  // Suppressed groups are excluded from the finding totals below.
+  uint64_t suppressed_collision_groups = 0;
+  uint64_t suppressed_collision_lane_pairs = 0;
+  // A write observation with multiple lanes sharing an address, or two
+  // cross-range base groups reaching one address in a store, contributes a group.
   uint64_t collision_groups = 0;
   uint64_t collision_lane_pairs = 0;
   bool coverage_complete = true;
@@ -93,6 +111,16 @@ public:
   EntryKey key = 0;
   std::string name;
   EntryDisposition disposition = EntryDisposition::Native;
+  std::optional<NoProbesNeededProof> no_probes_needed = {};
+  uint32_t observed_sites = 0;
+  uint32_t address_groups_per_site = kAddressGroupsPerSite;
+  SiteSelection site_selection{};
+  CellSelection cell_selection{};
+  std::vector<uint64_t> selected_offsets{};
+  std::vector<uint64_t> excluded_offsets{};
+  std::vector<SiteFacts> flat_sites{};
+  std::vector<SiteFacts> uniform_store_sites{};
+  std::vector<FlatExclusion> flat_exclusions{};
   bool operator==(const LdsRaceImageEntry &) const = default;
 };
 
@@ -106,13 +134,25 @@ struct LdsRaceResult {
   uint32_t execution_conditions = 0;
   uint32_t target = 0;
   uint32_t wave_size = 0;
-  ScopeKind scope = ScopeKind::NativeLdsNoSynchronization;
+  // nullopt means the image mixes qualified LDS scopes; executions retain exact manifests.
+  std::optional<ScopeKind> scope = ScopeKind::NativeLdsNoSynchronization;
+  std::optional<FlatPolicy> flat_policy;
+  bool has_group_flat = false;
+  bool has_dual_ranges = false;
+  bool has_transpose = false;
   // Totals over executions, using the same record-pair/group units as above.
   uint64_t ordered_pairs = 0;
   uint64_t cross_wave_pairs = 0;
   uint64_t ordering_unresolved_pairs = 0;
+  // Suppressed groups are excluded from the finding totals below.
+  uint64_t suppressed_collision_groups = 0;
+  uint64_t suppressed_collision_lane_pairs = 0;
   uint64_t collision_groups = 0;
+  uint64_t collision_lane_pairs = 0;
+  bool suppress_uniform_store_collisions = false;
   bool coverage_complete = false;
+  // Adds original entry inventory to selected-execution observation coverage.
+  bool provided_entry_coverage_complete = false;
   std::vector<LdsRaceExecutionResult> executions;
   bool operator==(const LdsRaceResult &) const = default;
 };
@@ -121,9 +161,9 @@ struct LdsRaceResult {
 /// @details The coordinator validates static facts, conditions and example budget.
 /// Malformed local evidence produces gaps rather than discarding other findings.
 /// See docs/consan.md#analysis-and-admission.
-[[nodiscard]] LdsRaceExecutionResult analyze_lds_race_execution(const Manifest &facts,
-                                                                const CapturedExecution &execution,
-                                                                uint32_t examples);
+[[nodiscard]] LdsRaceExecutionResult
+analyze_lds_race_execution(const Manifest &facts, const CapturedExecution &execution,
+                           uint32_t examples, bool suppress_uniform_store_collisions = false);
 
 /// @brief Render the concrete LDS result as deterministic JSON.
 [[nodiscard]] std::string render_lds_race_analysis(const LdsRaceResult &result);

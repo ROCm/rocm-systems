@@ -4,7 +4,7 @@
 #include "compute_unit_test_util.h"
 #include "decode_test_util.h"
 #include "rocjitsu/isa/isa_family.h"
-#include "util/simd.h"
+#include "util/simd_control.h"
 #include "util/simd_test_hooks.h"
 
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/builders.h"
@@ -61,9 +61,6 @@ protected:
     saved_force_scalar_ = util::force_scalar();
     // Reference computations include SCC=1, the smallest positive FP32 subnormal.
     ASSERT_EQ(std::fesetenv(FE_DFL_ENV), 0);
-    if (!std::get<2>(GetParam()) && !util::has_stdx_simd) {
-      GTEST_SKIP() << "SIMD execution is unavailable";
-    }
 
     amdgpu::ComputeUnitCore::Config config{};
     config.arch = rocjitsu::IsaFamily::Cdna5;

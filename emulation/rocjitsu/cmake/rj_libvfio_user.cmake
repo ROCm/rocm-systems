@@ -9,7 +9,7 @@
 # pinned revision. json-c is the library's only dependency and is a CMake
 # project, so it is fetched the same way.
 #
-# Everything lands under FETCHCONTENT_BASE_DIR (third_party/ by default),
+# Everything lands under FETCHCONTENT_BASE_DIR (_deps/ in the build tree by default),
 # matching how googletest and flatbuffers are handled.
 
 include(FetchContent)

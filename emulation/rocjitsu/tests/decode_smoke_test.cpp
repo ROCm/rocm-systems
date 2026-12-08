@@ -33,6 +33,7 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna2/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna3/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna3/opcodes.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna3/operand.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/operand.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna5/execution_backend.h"
@@ -209,6 +210,40 @@ TEST(OperandLayoutTest, DecodedVectorIdentityCoversEverySelectorType) {
   check.operator()<cdna5::Operand>(cdna5::OperandType::OPR_WAIT_MEM_DS);
   check.operator()<rdna3::Operand>(rdna3::OperandType::OPR_WAITCNT_DEPCTR);
   check.operator()<rdna4::Operand>(rdna4::OperandType::OPR_WAITCNT);
+}
+
+// The VALU destination allocation check of GFX9 compute targets uses the decoded identity in
+// place of the register reference. They must name the same register and width for every
+// operand that has a width; a zero-width operand has no register reference.
+TEST(OperandLayoutTest, DecodedVectorIdentityMatchesRegisterRefAtEveryWidth) {
+  auto check = []<typename Op, typename Type>(Type last_type) {
+    for (int bits : {8, 16, 32, 48, 64, 96, 128}) {
+      for (int type = 0; type <= static_cast<int>(last_type); ++type) {
+        for (int selector = 0; selector < 1024; ++selector) {
+          Op operand(bits, static_cast<Type>(type), selector);
+          auto expected = operand.to_register_ref();
+          if (expected && expected->cls == RegClass::ACC_VGPR) {
+            expected->cls = RegClass::VGPR;
+            expected->index += 256;
+          }
+          if (expected && expected->cls != RegClass::VGPR) {
+            expected.reset();
+          }
+          ASSERT_EQ(operand.decoded_vgpr(), expected)
+              << "bits=" << bits << " type=" << type << " selector=" << selector;
+        }
+      }
+    }
+    for (int type = 0; type <= static_cast<int>(last_type); ++type) {
+      for (int selector = 0; selector < 1024; ++selector) {
+        Op zero_width(0, static_cast<Type>(type), selector);
+        ASSERT_FALSE(zero_width.to_register_ref()) << "type=" << type << " selector=" << selector;
+      }
+    }
+  };
+  check.operator()<cdna1::Operand>(cdna1::OperandType::OPR_WAITCNT);
+  check.operator()<cdna3::Operand>(cdna3::OperandType::OPR_WAITCNT);
+  check.operator()<cdna4::Operand>(cdna4::OperandType::OPR_WAITCNT);
 }
 
 struct DecodeCase {
@@ -3133,7 +3168,7 @@ TEST_P(VopdExecutionFailureTest, UnsupportedSlotCommitsNeitherDestination) {
         }
       }
       wf->clear_instruction_execution_error();
-      ASSERT_NO_THROW(inst->execute(*inst, wf));
+      inst->execute(*inst, wf);
       EXPECT_EQ(wf->instruction_execution_error(),
                 exec ? amdgpu::InstructionExecutionError::UnimplementedInstruction
                      : amdgpu::InstructionExecutionError::None);
@@ -3459,6 +3494,43 @@ TEST(Cdna3DecodeTest, AccVgprMovesDoNotRenderPackedSourceModifiers) {
   std::unique_ptr<Instruction> inst(decode_valid(*decoder, words));
   ASSERT_NE(inst, nullptr);
   EXPECT_EQ(inst->disassemble(), "v_accvgpr_write acc15, 0");
+}
+
+TEST(Cdna1DecodeTest, MfmaAccumulatorSourceHasCanonicalRegisterIdentity) {
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna1);
+  ASSERT_NE(decoder, nullptr);
+  for (uint16_t index : {0, 32, 252}) {
+    const auto words = cdna1::build_vop3p_mfma(
+        cdna1::kVMfmaF324x4x1f32Vop3pMfma,
+        {.vdst = 64, .src0 = 256, .src1 = 272, .src2 = static_cast<uint16_t>(256 + index)});
+    std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
+    ASSERT_NE(inst, nullptr);
+    const auto &source = *inst->src_operand(2);
+    EXPECT_EQ(source.to_register_ref(), (RegisterRef{RegClass::ACC_VGPR, index, 4}));
+    EXPECT_EQ(source.decoded_vgpr(),
+              (RegisterRef{RegClass::VGPR, static_cast<uint16_t>(256 + index), 4}));
+    EXPECT_EQ(source.name(), std::format("acc[{}:{}]", index, index + 3));
+    InstDefUse def_use(*inst, 64);
+    EXPECT_TRUE(def_use.uses.contains({RegClass::ACC_VGPR, index, 4}));
+    EXPECT_FALSE(def_use.uses.contains({RegClass::VGPR, index, 4}));
+    EXPECT_TRUE(def_use.defs.contains({RegClass::ACC_VGPR, 64, 4}));
+  }
+}
+
+TEST(Cdna1DecodeTest, MfmaAccumulatorCanonicalizationPreservesInlineConstants) {
+  auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna1);
+  ASSERT_NE(decoder, nullptr);
+  for (uint16_t selector : {128, 192, 193, 208, 240, 248}) {
+    const auto words =
+        cdna1::build_vop3p_mfma(cdna1::kVMfmaF324x4x1f32Vop3pMfma,
+                                {.vdst = 64, .src0 = 256, .src1 = 272, .src2 = selector});
+    std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
+    ASSERT_NE(inst, nullptr);
+    const auto &source = *inst->src_operand(2);
+    EXPECT_EQ(source.encoding_value(), selector);
+    EXPECT_FALSE(source.to_register_ref());
+    EXPECT_FALSE(source.decoded_vgpr());
+  }
 }
 
 TEST(Cdna3DecodeTest, MfmaAccCdUsesAccumulatorRegisterClassForCAndD) {

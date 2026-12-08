@@ -42,7 +42,7 @@
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
 #include "rocjitsu/vm/amdgpu/wavefront.h"
 
-#include "util/simd.h"
+#include "util/simd_control.h"
 
 #include <array>
 #include <cstdint>
@@ -287,7 +287,7 @@ TEST(Vop3pPkInlineConstantCorrectness, AddF16InlineOneOnSixteenBitSourceOperand)
 }
 
 // v_dot2_f16_f16 is VOP3, not VOP3P, but src0/src1 are still 32-bit operands
-// consumed as packed v2 halves -- only src2 goes through read_vop3_true16_src,
+// consumed as packed v2 halves -- only src2 goes through the selected source half,
 // which is already 16-bit -- so it needs the same narrowing.
 //
 // v_dot2_f16_f16 v4, v0, 1.0, 0 with v0 = {1.0h, 0} is 1.0*1.0 + 0*0 + 0 = 1.0h.
@@ -326,6 +326,19 @@ TEST(Vop3pPkInlineConstantCorrectness, AddF16LiteralValuedLikeInlineConstantIsVe
   fx.wf->set_mode_raw(0xf0);
   const auto out = fx.run(words.data(), 0x08000800u);
   expect_all_active(out, 0x08790879u, "v_pk_add_f16 v4, v0, lit(0xF2) op_sel_hi:[1,0]");
+}
+
+TEST(Vop3pPkInlineConstantCorrectness, Gfx10PackedFmacUsesTheEncodedHighHalf) {
+  // v_pk_fmac_f16 v4, 2.0, v1. LLVM encodes 0x00004000 inline here,
+  // while 0x40004000 requires the 32-bit literal extension.
+  constexpr std::array words{0x780802f4u};
+  for (auto arch : {IsaFamily::Rdna1, IsaFamily::Rdna2}) {
+    Fixture fx(arch);
+    ASSERT_NE(fx.wf, nullptr);
+    const auto result = fx.run(words.data(), 0, 0x3c003c00u);
+    // 0xcdcd is -23.203125h. Only the low half accumulates 2.0.
+    expect_all_active(result, 0xcdcdcd4du, "GFX10 packed FMAC inline 2.0");
+  }
 }
 
 // Control: inline INTEGER constants are not float constants. v_pk_add_i16 with
