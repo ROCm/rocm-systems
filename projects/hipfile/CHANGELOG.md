@@ -32,6 +32,7 @@
 * The API reference now documents the `HIPFILE_API` and `HIPFILE_NODISCARD` macros.
 * The installed `batch-roundtrip` example now builds as C++17, like the other installed examples. Previously, its `CMakeLists.txt` required C++20.
 * hipFile now writes a message to the system log when `hipFileGetStatsL3()` can't get a GPU's UUID, which it still reports as zeros, and when cleaning up after the last `hipFileDriverClose()` fails. Previously, it ignored both errors without reporting them.
+* The `HIPFILE_USE_SANITIZERS` and `HIPFILE_USE_THREAD_SANITIZER` CMake options now work with GCC as well as Clang. Previously, configuring with either option and a C++ compiler other than Clang failed. GCC has no equivalent of some of Clang's checks, so with GCC, `HIPFILE_USE_SANITIZERS` turns on AddressSanitizer (which includes LeakSanitizer) and UndefinedBehaviorSanitizer, including its `float-divide-by-zero` and `float-cast-overflow` checks, but not Clang's `integer`, `local-bounds`, or `nullability` checks. With GCC, targets that contain HIP sources are linked by the C++ compiler, so that they use GCC's sanitizer runtime.
 
 ### Fixed
 

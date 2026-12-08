@@ -19,8 +19,8 @@
 #include "state.h"
 #include "stats.h"
 #include "sys.h"
+#include "util.h"
 
-#include <bit>
 #include <cerrno>
 #include <cstdint>
 #include <cstring>
@@ -29,7 +29,6 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
-#include <type_traits>
 #include <utility>
 #include <vector>
 #include <sys/types.h>
@@ -91,8 +90,8 @@ try {
 
     // A C caller may pass a type outside the enum's valid range, and an
     // lvalue-to-rvalue load of such a value as the enum type is undefined
-    // behavior. Reinterpret the bits as the underlying integer type instead.
-    auto type = std::bit_cast<std::underlying_type_t<hipFileFileHandleType_t>>(descr->type);
+    // behavior. Read the bits as the underlying integer type instead.
+    auto type = enumBits(descr->type);
     switch (type) {
         case hipFileHandleTypeOpaqueFD: {
             UnregisteredFile uf{descr->handle.fd};
