@@ -2,15 +2,15 @@
 # SPDX-License-Identifier:  MIT
 
 """
-Unit tests for counter allocation pipeline in soc_base.py.
+Tests for counter selection, allocation, SDK definitions and post-profiling.
 
-Tests the bin-packing helpers used by perfmon_coalesce. No GPU hardware
-required.
+No test needs GPU hardware.
 """
 
+import ast
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, List, Optional
+from typing import Any, Dict, List, Optional, Set
 from unittest.mock import MagicMock, patch
 
 import common
@@ -27,8 +27,10 @@ from utils.mi_gpu_spec import mi_gpu_specs
 from utils.utils_common import (
     MEMBW_ANALYSIS_PANEL_ID,
     canonical_config_arch,
+    select_arch_counter_definitions,
 )
 from utils.utils_counter_defs import Collectables, extract_counters_and_variables
+from vendored import yaml
 
 # =============================================================================
 # Fixtures
@@ -97,6 +99,66 @@ CONFIG_ARCHS = sorted(
         canonical_config_arch(arch): arch for arch in mi_gpu_specs.get_gpu_series_dict()
     }.values()
 )
+
+SDK_REDUCTION_NAMES = {"reduce", "sum", "avr", "min", "max"}
+
+
+@pytest.fixture
+def gfx1201_sdk_config() -> Dict[str, Any]:
+    """Load the SDK counter definitions selected for Navi48."""
+    sdk_config_path = (
+        config.rocprof_compute_home
+        / "rocprof_compute_soc"
+        / "profile_configs"
+        / "sdk_config.yaml"
+    )
+    return select_arch_counter_definitions(
+        yaml.safe_load(sdk_config_path.read_text(encoding="utf-8")), "gfx1201"
+    )
+
+
+def sdk_expression_dependencies(expression: str) -> Set[str]:
+    """Find references in the Python-compatible reductions used by gfx1201.
+
+    This checks counter references, not the full SDK expression grammar.
+    """
+    return {
+        node.id
+        for node in ast.walk(ast.parse(expression, mode="eval"))
+        if isinstance(node, ast.Name)
+    } - SDK_REDUCTION_NAMES
+
+
+def unresolved_sdk_dependencies(
+    definitions: Dict[str, Dict[str, Any]],
+) -> Dict[str, Set[str]]:
+    """Return dependencies that cannot terminate at hardware definitions."""
+    resolved = {
+        name for name, definition in definitions.items() if "block" in definition
+    }
+    pending = {
+        name: sdk_expression_dependencies(definition["expression"])
+        for name, definition in definitions.items()
+        if "expression" in definition
+    }
+    while pending:
+        # Each derived counter needs a hardware dependency, possibly indirect.
+        ready = {
+            name
+            for name, dependencies in pending.items()
+            if dependencies and dependencies <= resolved
+        }
+        if not ready:
+            return {
+                name: dependencies - resolved for name, dependencies in pending.items()
+            }
+        resolved.update(ready)
+        pending = {
+            name: dependencies
+            for name, dependencies in pending.items()
+            if name not in ready
+        }
+    return {}
 
 
 def offline_soc(
@@ -573,6 +635,37 @@ def test_every_metric_reads_one_pass(gpu_arch: str) -> None:
     assert spanning == [], (
         f"{gpu_arch}: split these metrics into collectables "
         "(see the metric library README and tools/counter_grouping_inspector.py)"
+    )
+
+
+# =============================================================================
+# SDK counter definitions
+# =============================================================================
+
+
+def test_gfx1201_sdk_derived_counters_resolve_to_hardware(
+    gfx1201_sdk_config: Dict[str, Any],
+) -> None:
+    """Navi48 derived counters must terminate at defined hardware counters."""
+    definitions = {}
+    for counter in gfx1201_sdk_config["rocprofiler-sdk"]["counters"]:
+        name = counter["name"]
+        assert name not in definitions, f"gfx1201: duplicate SDK counter {name}"
+        assert len(counter["definitions"]) == 1, (
+            f"gfx1201: expected one SDK definition for {name}"
+        )
+        definitions[name] = counter["definitions"][0]
+    assert any("expression" in definition for definition in definitions.values()), (
+        "gfx1201: SDK configuration has no derived counters"
+    )
+
+    unresolved = unresolved_sdk_dependencies(definitions)
+    unresolved_names = {
+        name: sorted(dependencies) for name, dependencies in unresolved.items()
+    }
+    assert not unresolved, (
+        "gfx1201: unresolved SDK counter dependencies "
+        f"(empty lists mean no hardware dependency): {unresolved_names}"
     )
 
 
