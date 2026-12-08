@@ -39,8 +39,9 @@ All commands are shown relative to the rocDecode project root (the directory con
 
 ## `build_samples.sh` — build all sample apps
 
-Configures and cleanly rebuilds every sample app under `samples/` (a `clean` target build
-followed by a fresh build) into its own `build/` subdirectory. Uses `cmake --build`, so it
+Configures and cleanly rebuilds every sample app under `samples/`, and the
+[`tools/streamProbe`](#toolsstreamprobe--report-how-each-stream-drives-the-decoder) tool (a
+`clean` target build followed by a fresh build), each into its own `build/` subdirectory. Uses `cmake --build`, so it
 works regardless of the configured CMake generator (Make, Ninja, etc.).
 
 ```shell
@@ -212,6 +213,17 @@ Baseline selection:
   warning, because those numbers are decode-only.
 - With no usable baseline, the run is measure-only (see above) and prints the
   `--save-baseline` command to record one.
+
+## `tools/streamProbe` — report how each stream drives the decoder
+
+`stream_probe` runs only the rocDecode parser over video streams (no decoding, no GPU) and
+prints one line per stream: the sequence callbacks, how many of them change the format and
+which parameter changed (coded size, display area, bit depth, decode surfaces, chroma
+format), how many make the decoder replace its surfaces, the first sequence's format and
+decode surfaces, the pictures decoded and displayed, and for AV1 whether pictures are
+decoded into a separate film-grain surface. Use it to pick conformance streams for targeted
+tests, such as resolution-change or film-grain streams.
+See [`tools/streamProbe/README.md`](tools/streamProbe/README.md).
 
 ## Claude Code Skills
 
