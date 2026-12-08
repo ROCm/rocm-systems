@@ -293,9 +293,10 @@ ComputeUnitCore::Config cu_config(IsaFamily arch, rj_code_target_id_t target) {
 
 class StandaloneEngineTest : public ::testing::Test {
 protected:
-  void configure(IsaFamily arch, rj_code_target_id_t target) {
+  void configure(IsaFamily arch, rj_code_target_id_t target, ArithmeticPolicy arithmetic = {}) {
     l2.set_backing_memory(&memory);
     ShaderEngine::Config config{2, cu_config(arch, target), 2};
+    config.compute_unit.arithmetic = arithmetic;
     engine = ShaderEngine::create("se", config, arch, &memory, &l2);
     ASSERT_NE(engine, nullptr);
     entry.kernel_entry_pc = kProgram;
@@ -307,8 +308,11 @@ protected:
   }
 
   bool dispatch() {
-    return engine->spi().try_dispatch([&](ComputeUnitCore *, Wavefront *wf, const DispatchEntry &,
-                                          uint32_t wg, uint32_t) { waves[wg] = wf; });
+    return engine->spi().try_dispatch(
+        [&](ComputeUnitCore *, Wavefront *wf, const DispatchEntry &entry, uint32_t wg, uint32_t) {
+          wf->set_mode_raw(entry.initial_mode_raw);
+          waves[wg] = wf;
+        });
   }
 
   GpuMemory memory{"memory"};
@@ -317,6 +321,24 @@ protected:
   std::unique_ptr<ShaderEngine> engine;
   std::array<Wavefront *, 2> waves{};
 };
+
+TEST_F(StandaloneEngineTest, DispatchModeRoundsFp32AddUp) {
+  entry.initial_mode_raw = 0xf1;
+  ASSERT_NO_FATAL_FAILURE(configure(IsaFamily::Rdna4, ROCJITSU_CODE_TARGET_GFX1201,
+                                    {.semantics = ArithmeticSemantics::BitExactBestEffort}));
+  memory.write32(kProgram, 0x060c0300u); // v_add_f32_e32 v6, v0, v1
+  memory.write32(kProgram + 4, kEndpgm);
+  ASSERT_TRUE(dispatch());
+  auto &wave = *waves[0];
+  EXPECT_EQ(wave.mode_raw(), entry.initial_mode_raw);
+  // 1 + 2^-24 is halfway between adjacent FP32 values.
+  wave.debug_write_vgpr(0, 0, 0x3f800000u);
+  wave.debug_write_vgpr(1, 0, 0x33800000u);
+  engine->compute_unit(0)->step();
+  EXPECT_EQ(wave.debug_read_vgpr(6, 0), 0x3f800001u);
+  engine->compute_unit(0)->step();
+  EXPECT_TRUE(wave.is_halted());
+}
 
 TEST_F(StandaloneEngineTest, CuIdsAndScratchSlotsAreDistinct) {
   ASSERT_NO_FATAL_FAILURE(configure(IsaFamily::Cdna3, ROCJITSU_CODE_TARGET_GFX942));
