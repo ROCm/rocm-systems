@@ -849,3 +849,18 @@ TEST_F(EnqueueMicrotest, AddP2pToPlan_LlSelected_EmittedChannelsFollowTheLlStepN
 }
 
 // Control at the same channel bounds, one byte above the widened window: SIMPLE is selected and the
+// emitted plan is the SIMPLE-step one. Without this, a plan frozen at the LL count would still pass above.
+TEST_F(EnqueueMicrotest, AddP2pToPlan_SimpleSelected_EmittedChannelsFollowTheSimpleStep) {
+  PinP2pLlThreshold(/*userSet=*/false);
+  constexpr ssize_t kBytes = (64 << 10) + 1;
+  constexpr int kMin = 4, kMax = 8;
+
+  Gfx94P2pLlChannelScene sc;
+  ASSERT_EQ(ncclSuccess, sc.add(kBytes, kMin, kMax));
+  auto* work = sc.p2pWork();
+  ASSERT_NE(nullptr, work);
+
+  EXPECT_EQ(0, int(work->recvProtoLL)) << "precondition: one byte over the window must drop to SIMPLE";
+  EXPECT_EQ(computeP2pChannels(kBytes, kMin, kMax, sc.bp.c()->p2pChunkSize, /*nNodes=*/1),
+            int(work->nRecvChannels));
+}
