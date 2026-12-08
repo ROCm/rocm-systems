@@ -131,8 +131,8 @@ INSTANTIATE_TEST_SUITE_P(
         AnvilReachCase{"Mi450TwoCliques", "gfx1250", 1, 2, 8, 4, 1, GinAnvilSdmaReach::None},
         AnvilReachCase{"Mi450NoCuMem", "gfx1250", 1, 2, 8, 8, 0, GinAnvilSdmaReach::None},
         AnvilReachCase{"Mi450NoMnnvl", "gfx1250", 0, 2, 8, 8, 1, GinAnvilSdmaReach::None},
-        AnvilReachCase{"Mi450PodAboveRankCap", "gfx1250", 1, 4, kGinAnvilIpcMaxRanks + 1,
-                       kGinAnvilIpcMaxRanks + 1, 1, GinAnvilSdmaReach::None},
+        AnvilReachCase{"Mi450PodAboveRankCap", "gfx1250", 1, 4, kGinAnvilMaxRanks + 1,
+                       kGinAnvilMaxRanks + 1, 1, GinAnvilSdmaReach::None},
         AnvilReachCase{"OtherArchMultiHost", "gfx90a", 1, 2, 8, 8, 1, GinAnvilSdmaReach::None}),
     [](const ::testing::TestParamInfo<AnvilReachCase>& info) { return std::string(info.param.name); });
 
@@ -174,11 +174,12 @@ TEST_F(GinAnvilReachMicrotest, FabricPodVote_IgnoresThisRanksMnnvl) {
   EXPECT_TRUE(ginAnvilFabricPodVotePredicate(rc.topo->nHosts, rc.comm->nRanks, ginAnvilCrossNic(rc.comm.get())));
 }
 
-TEST(GinAnvilReachMicrotestPredicate, FabricPodVoteOnlyAcrossHostsWithinPeerTableOverAFullConnection) {
+TEST(GinAnvilReachMicrotestPredicate, FabricPodVoteOnlyAcrossHostsWithinRankCapOverAFullConnection) {
   EXPECT_FALSE(ginAnvilFabricPodVotePredicate(1, 8, true));
   EXPECT_TRUE(ginAnvilFabricPodVotePredicate(2, 8, true));
-  EXPECT_TRUE(ginAnvilFabricPodVotePredicate(4, kGinAnvilIpcMaxRanks, true));
-  EXPECT_FALSE(ginAnvilFabricPodVotePredicate(4, kGinAnvilIpcMaxRanks + 1, true));
+  EXPECT_TRUE(ginAnvilFabricPodVotePredicate(8, 32, true));
+  EXPECT_TRUE(ginAnvilFabricPodVotePredicate(4, kGinAnvilMaxRanks, true));
+  EXPECT_FALSE(ginAnvilFabricPodVotePredicate(4, kGinAnvilMaxRanks + 1, true));
   EXPECT_FALSE(ginAnvilFabricPodVotePredicate(2, 8, false));
 }
 
@@ -187,12 +188,12 @@ TEST(GinAnvilReachMicrotestPredicate, SingleHostAlwaysReached) {
   EXPECT_EQ(ginAnvilSdmaReachPredicate(1, 64, true, true), GinAnvilSdmaReach::Host);
 }
 
-TEST(GinAnvilReachMicrotestPredicate, CrossesHostsOnlyInCrossNicFabricPodWithinPeerTable) {
+TEST(GinAnvilReachMicrotestPredicate, CrossesHostsOnlyInCrossNicFabricPodWithinRankCap) {
   EXPECT_EQ(ginAnvilSdmaReachPredicate(2, 8, true, true), GinAnvilSdmaReach::FabricPod);
-  EXPECT_EQ(ginAnvilSdmaReachPredicate(4, kGinAnvilIpcMaxRanks, true, true), GinAnvilSdmaReach::FabricPod);
+  EXPECT_EQ(ginAnvilSdmaReachPredicate(4, kGinAnvilMaxRanks, true, true), GinAnvilSdmaReach::FabricPod);
   EXPECT_EQ(ginAnvilSdmaReachPredicate(2, 8, false, true), GinAnvilSdmaReach::None);
   EXPECT_EQ(ginAnvilSdmaReachPredicate(2, 8, true, false), GinAnvilSdmaReach::None);
-  EXPECT_EQ(ginAnvilSdmaReachPredicate(4, kGinAnvilIpcMaxRanks + 1, true, true), GinAnvilSdmaReach::None);
+  EXPECT_EQ(ginAnvilSdmaReachPredicate(4, kGinAnvilMaxRanks + 1, true, true), GinAnvilSdmaReach::None);
 }
 
 // Each reason the reach is None logs a different line, and a pod the topology
@@ -200,7 +201,7 @@ TEST(GinAnvilReachMicrotestPredicate, CrossesHostsOnlyInCrossNicFabricPodWithinP
 TEST(GinAnvilReachMicrotestPredicate, NoReachReasonNamesTheCause) {
   const std::string noPod = ginAnvilSdmaNoReachReason(false, true, 8);
   const std::string rail = ginAnvilSdmaNoReachReason(true, false, 8);
-  const std::string tooMany = ginAnvilSdmaNoReachReason(true, true, kGinAnvilIpcMaxRanks + 1);
+  const std::string tooMany = ginAnvilSdmaNoReachReason(true, true, kGinAnvilMaxRanks + 1);
   const std::string noOptIn = ginAnvilSdmaNoReachReason(true, true, 8);
   for (const std::string& other : {rail, tooMany, noOptIn}) EXPECT_NE(noPod, other);
   EXPECT_NE(rail, tooMany);

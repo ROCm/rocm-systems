@@ -587,21 +587,49 @@ int rj_arith_v_cvt_pk_u8_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
   return rj_arith_v_cvt_pk_u8_f32_w64(flags, exec_mask, instruction_flags, d, a, b, c, trapsts);
 }
 
-// gfx950 shares the gfx942 numeric model; empirically exact on MI350X.
+// gfx950 shares the gfx942 numeric model and leaves TRAPSTS unchanged across all 8 Wave 4A
+// guest MODE presets on MI350X; DPP has no CDNA4 encoding and returns UNSUPPORTED_FP_STATUS in
+// mode 3.
 int rj_arith_v_cvt_pk_u8_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *const *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
-                                        const uint32_t *const *c, uint32_t *trapsts) {
-  return rj_arith_v_cvt_pk_u8_f32_w32_gfx942(flags, exec_mask, instruction_flags, d, a, b, c,
-                                             trapsts);
+                                        const uint32_t *const *c,
+                                        [[maybe_unused]] uint32_t *trapsts) {
+  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+    return error;
+  }
+  const uint64_t numeric_flags = rocjitsu::arith::without_fp_status(flags);
+  if ((instruction_flags >> 32) && rocjitsu::arith::reports_fp_status(flags)) {
+    if (int error = rj_arith_v_cvt_pk_u8_f32_w32_gfx942(
+            numeric_flags, 0, instruction_flags, nullptr, nullptr, nullptr, nullptr, nullptr)) {
+      return error;
+    }
+    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+  }
+  return rj_arith_v_cvt_pk_u8_f32_w32_gfx942(numeric_flags, exec_mask, instruction_flags, d, a, b,
+                                             c, nullptr);
 }
 
 int rj_arith_v_cvt_pk_u8_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                         uint64_t instruction_flags, uint32_t *const *d,
                                         const uint32_t *const *a, const uint32_t *const *b,
-                                        const uint32_t *const *c, uint32_t *trapsts) {
-  return rj_arith_v_cvt_pk_u8_f32_w64_gfx942(flags, exec_mask, instruction_flags, d, a, b, c,
-                                             trapsts);
+                                        const uint32_t *const *c,
+                                        [[maybe_unused]] uint32_t *trapsts) {
+  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+    return error;
+  }
+  const uint64_t numeric_flags = rocjitsu::arith::without_fp_status(flags);
+  if ((instruction_flags >> 32) && rocjitsu::arith::reports_fp_status(flags)) {
+    if (int error = rj_arith_v_cvt_pk_u8_f32_w64_gfx942(
+            numeric_flags, 0, instruction_flags, nullptr, nullptr, nullptr, nullptr, nullptr)) {
+      return error;
+    }
+    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+  }
+  return rj_arith_v_cvt_pk_u8_f32_w64_gfx942(numeric_flags, exec_mask, instruction_flags, d, a, b,
+                                             c, nullptr);
 }
 
 // Older CDNA (gfx908/gfx90a) and RDNA1/2/3.5 inherit the RDNA3 numeric model; strict exact
@@ -680,19 +708,33 @@ int rj_arith_v_cvt_pkaccum_u8_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
   return rj_arith_v_cvt_pk_u8_f32_w64_gfx12(flags, exec_mask, 0, d, a, b, c, nullptr);
 }
 
-// gfx950 shares the gfx942 PKACCUM model; empirically exact on MI350X without VOP3 modifiers.
+// gfx950 shares the gfx942 PKACCUM model and leaves TRAPSTS unchanged across all 8 Wave 4A
+// guest MODE presets on MI350X; VOP3 modifiers remain loose-only (UNSUPPORTED_SEMANTICS in modes
+// 2/3).
 int rj_arith_v_cvt_pkaccum_u8_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *const *d,
                                              const uint32_t *const *a, const uint32_t *const *b,
-                                             const uint32_t *const *c, uint32_t *trapsts) {
-  return rj_arith_v_cvt_pkaccum_u8_f32_w32_gfx942(flags, exec_mask, instruction_flags, d, a, b, c,
-                                                  trapsts);
+                                             const uint32_t *const *c,
+                                             [[maybe_unused]] uint32_t *trapsts) {
+  flags = rocjitsu::arith::resolve_compatibility(
+      flags, instruction_flags ? RJ_ARITH_SEMANTICS_LOOSE : RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+    return error;
+  }
+  return rj_arith_v_cvt_pkaccum_u8_f32_w32_gfx942(
+      rocjitsu::arith::without_fp_status(flags), exec_mask, instruction_flags, d, a, b, c, nullptr);
 }
 
 int rj_arith_v_cvt_pkaccum_u8_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *const *d,
                                              const uint32_t *const *a, const uint32_t *const *b,
-                                             const uint32_t *const *c, uint32_t *trapsts) {
-  return rj_arith_v_cvt_pkaccum_u8_f32_w64_gfx942(flags, exec_mask, instruction_flags, d, a, b, c,
-                                                  trapsts);
+                                             const uint32_t *const *c,
+                                             [[maybe_unused]] uint32_t *trapsts) {
+  flags = rocjitsu::arith::resolve_compatibility(
+      flags, instruction_flags ? RJ_ARITH_SEMANTICS_LOOSE : RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+    return error;
+  }
+  return rj_arith_v_cvt_pkaccum_u8_f32_w64_gfx942(
+      rocjitsu::arith::without_fp_status(flags), exec_mask, instruction_flags, d, a, b, c, nullptr);
 }

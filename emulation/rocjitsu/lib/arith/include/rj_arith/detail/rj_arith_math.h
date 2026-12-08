@@ -45,8 +45,9 @@ int rj_arith_v_trig_preop_f64_w64_gfx942(uint64_t flags, uint64_t exec_mask,
                                          const uint32_t *const *a, const uint32_t *const *b,
                                          uint32_t *state);
 // MI350X (gfx950) TRIG_PREOP: uses the 1184-bit hardware table and output-flush/OMOD rules,
-// calibrated against MI350X captures in Compatibility and bit_exact_strict
-// (bit_exact_strict_with_fp_status unsupported).
+// calibrated against MI350X captures in Compatibility, bit_exact_strict, and
+// bit_exact_strict_with_fp_status (leaving state unchanged, as MI350X V_TRIG_PREOP_F64 never
+// raises TRAPSTS).
 int rj_arith_v_trig_preop_f64_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                          uint64_t instruction_flags, uint32_t *const *d,
                                          const uint32_t *const *a, const uint32_t *const *b,

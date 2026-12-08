@@ -393,6 +393,27 @@ public:
     }
   }
 
+  /// @brief Share one retired allocation across decoded instructions.
+  /// @details Only transfer ownership of hidden storage. acquire_data() checks
+  /// its concrete type and resets it before the next preparation.
+  class RetiredStorage {
+  public:
+    void offer(Instruction &inst) noexcept {
+      if (!inst.data_) {
+        data_.swap(inst.data_);
+      }
+    }
+
+    void collect(Instruction &inst) noexcept {
+      if (inst.data_ && !inst.data_->active_) {
+        data_ = std::move(inst.data_);
+      }
+    }
+
+  private:
+    std::unique_ptr<DynamicInstState> data_;
+  };
+
   /// @brief Human-readable instruction identity for textual interfaces and diagnostics.
   /// @details Behavior is described by decoded metadata. The spelling can include
   /// encoding decorations and is not a semantic classification interface.
