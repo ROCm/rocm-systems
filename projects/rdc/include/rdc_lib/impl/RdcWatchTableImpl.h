@@ -160,6 +160,9 @@ class RdcWatchTableImpl : public RdcWatchTable {
   std::vector<rdc_gpu_group_t> health_watches_holding(uint32_t gpu_index,
                                                       rdc_field_t field_id) const;
 
+  //!< rdc_health_clear() for a caller that holds health_mutex_.
+  rdc_status_t health_clear(rdc_gpu_group_t group_id);
+
   rdc_status_t rdc_notif_update_cache(rdc_evnt_notification_t* events, uint32_t num_events);
   //!< The function will be pass as the callback for bulk fetch
   static rdc_status_t handle_fields(rdc_gpu_field_value_t* values, uint32_t num_values,
@@ -221,6 +224,11 @@ class RdcWatchTableImpl : public RdcWatchTable {
   //!< its entries and their rollback do not interleave with another job call.
   //!< Taken before watch_mutex_.
   std::mutex job_mutex_;
+
+  //!< Health sets and clears run one at a time, so a set's rollback does not clear the
+  //!< watch of another set, and no set or clear destroys the field group of a set in
+  //!< progress. Taken before watch_mutex_.
+  std::mutex health_mutex_;
 
   //!< The start_order of the next job start. Guarded by job_mutex_.
   uint64_t next_start_order_ = 0;

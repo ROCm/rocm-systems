@@ -64,7 +64,10 @@ impl SignalWaitState {
         let result = kfd.create_exception_event(event_type, &mut args);
         *uncertain = false;
         if let Err(source) = result {
-            if args.event_id != 0 {
+            if source.raw_os_error() == Some(errno::EFAULT) {
+                // Copyout may have returned only part of the new ID.
+                *uncertain = true;
+            } else if args.event_id != 0 {
                 *id = Some(args.event_id);
                 *uncertain = true;
                 if kfd.destroy_event(args.event_id).is_ok() {
@@ -125,7 +128,9 @@ impl KfdSignalEvent {
                 .0
                 .create_signal_event(event_page_handle, &mut args, page_offered)
         {
-            if args.event_id == 0 || pending.0.destroy_event(args.event_id).is_ok() {
+            if source.raw_os_error() != Some(errno::EFAULT)
+                && (args.event_id == 0 || pending.0.destroy_event(args.event_id).is_ok())
+            {
                 drop(ManuallyDrop::into_inner(pending));
             }
             return Err(signal_event_error("KFD signal event creation", source));
@@ -176,29 +181,44 @@ impl KfdSignalEvent {
         self.info
     }
 
-    pub(crate) fn signal(&self) -> Result<(), Error> {
-        let event_id = self.event_id.ok_or_else(|| {
+    fn live_id(&self) -> Result<u32, Error> {
+        // A fork may have copied a wait mutex owned by a vanished thread.
+        self.kfd
+            .check_process()
+            .map_err(|source| signal_event_error("KFD signal event process check", source))?;
+        if self.uncertain {
+            return Err(error(
+                ErrorKind::DriverContract,
+                "KFD signal event ownership is uncertain",
+            ));
+        }
+        self.event_id.ok_or_else(|| {
             error(
                 ErrorKind::InvalidArgument,
                 "KFD signal event has been destroyed",
             )
-        })?;
+        })
+    }
+
+    pub(crate) fn signal(&self) -> Result<(), Error> {
+        let event_id = self.live_id()?;
         self.kfd
             .set_event(event_id)
             .map_err(|source| signal_event_error("KFD signal event set", source))
     }
 
     pub(crate) fn wait(&self, timeout_ns: u64) -> Result<bool, Error> {
-        let event_id = self.event_id.ok_or_else(|| {
-            error(
-                ErrorKind::InvalidArgument,
-                "KFD signal event has been destroyed",
-            )
-        })?;
+        let event_id = self.live_id()?;
         let mut state = self
             .wait_state
             .lock()
             .map_err(|_| error(ErrorKind::Internal, "KFD signal wait state lock poisoned"))?;
+        if state.memory_uncertain || state.hardware_uncertain {
+            return Err(error(
+                ErrorKind::DriverContract,
+                "KFD fault event ownership is uncertain",
+            ));
+        }
         let memory_id = state
             .memory_id
             .ok_or_else(|| error(ErrorKind::Internal, "KFD memory fault event is missing"))?;
@@ -591,6 +611,7 @@ mod tests {
         let mut event = KfdSignalEvent::create(kfd, lease, None, &mut page_offered).unwrap();
         assert!(!page_offered);
         assert_eq!(event.destroy().unwrap_err().kind(), ErrorKind::Driver);
+        assert_eq!(event.wait(0).unwrap_err().kind(), ErrorKind::DriverContract);
         assert_eq!(
             event.destroy().unwrap_err().kind(),
             ErrorKind::DriverContract
@@ -647,6 +668,53 @@ mod tests {
             uapi::MEMORY_EXCEPTION => args.event_id = 20,
             uapi::HW_EXCEPTION => args.event_id = 21,
             _ => panic!("unexpected event type"),
+        }
+    }
+
+    #[test]
+    fn interrupted_signal_destruction_blocks_signaling_a_recycled_id() {
+        let kfd = endpoint(Arc::new(|call| match call {
+            Call::CreateEvent(args) => {
+                successful_create(args);
+                Ok(())
+            }
+            Call::DestroyEvent(args) if args.event_id == 19 => {
+                Err(std::io::Error::from_raw_os_error(errno::EINTR))
+            }
+            Call::DestroyEvent(_) => Ok(()),
+            _ => panic!("uncertain signal ID must not be used"),
+        }));
+        let session = session();
+        let lease = session.admission().lease().unwrap();
+        let mut offered = false;
+        let mut event = KfdSignalEvent::create(kfd, lease, None, &mut offered).unwrap();
+        assert!(event.destroy().is_err());
+        assert_eq!(
+            event.signal().unwrap_err().kind(),
+            ErrorKind::DriverContract
+        );
+    }
+
+    #[test]
+    fn event_copyout_failure_cannot_authorize_rollback_of_a_partial_id() {
+        for event_type in [uapi::SIGNAL_EVENT, uapi::MEMORY_EXCEPTION] {
+            let kfd = endpoint(Arc::new(move |call| match call {
+                Call::CreateEvent(args) => {
+                    successful_create(args);
+                    if args.event_type == event_type {
+                        Err(std::io::Error::from_raw_os_error(errno::EFAULT))
+                    } else {
+                        Ok(())
+                    }
+                }
+                _ => panic!("partial event ID must not be destroyed"),
+            }));
+            let mut session = session();
+            let lease = session.admission().lease().unwrap();
+            let mut offered = false;
+            assert!(KfdSignalEvent::create(kfd, lease, None, &mut offered).is_err());
+            session.begin_retirement().unwrap();
+            assert!(matches!(session.try_close(), RetirementOutcome::Busy));
         }
     }
 

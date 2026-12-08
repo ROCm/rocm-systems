@@ -78,6 +78,7 @@ def exercise_timeout(
     assert tool.test_count(4) == 2 and tool.test_count(2) == 2
     assert tool.test_count(7) == 2 and tool.test_count(8) == 2
     assert tool.test_count(9) == 0, "legacy unload lost cleanup admission after reinit"
+    assert tool.test_retained_tables(), "retained table changed after legacy unload"
     print(f"profiler {stage} drain timeout: retry and reinitialization passed")
     return 0
 
@@ -106,6 +107,8 @@ def exercise(
         return status, value.value
 
     assert query() == (0, 111), query()
+    assert tool.test_update(3) == 6, "failed updater unexpectedly succeeded"
+    assert query() == (0, 111), "failed updater changed live dispatch"
     if timeout_stage is not None:
         return exercise_timeout(hsa, tool, query, timeout_stage)
     if failure:
@@ -169,6 +172,7 @@ def exercise(
         assert tool.test_count(0) == 1
         assert tool.test_count(1) == generation
         assert tool.test_count(2) == generation + 1
+    assert tool.test_retained_tables(), "retained table changed across generations"
     print("profiler publication: concurrent reads, staged update, shutdown fence, 24 generations passed")
     return 0
 

@@ -113,16 +113,14 @@ void check_captured_gfx11(Fn fn, const CapturedGfx11 (&lanes)[N],
 template <int Lanes, int Width, typename Fn, size_t N>
 void check_captured_gfx11_exact(Fn fn, const CapturedGfx11 (&lanes)[N]) {
   check_captured_gfx11<Lanes, Width>(
-      fn, lanes,
-      {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS});
+      fn, lanes, {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT});
 }
 
 // The gfx1201 form of check_captured_gfx11_exact.
 template <int Lanes, int Width, typename Fn, size_t N>
 void check_captured_gfx12_exact(Fn fn, const CapturedGfx11 (&lanes)[N]) {
   check_captured_gfx11<Lanes, Width, true>(
-      fn, lanes,
-      {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS});
+      fn, lanes, {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT});
 }
 
 } // namespace rocjitsu::arith::test

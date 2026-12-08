@@ -15,8 +15,8 @@ extern "C" {
 #endif
 
 // On the observed gfx1201, FP8/BF8 DOT4 and FP32-output DOT2 leave EXCP_FLAG_USER
-// unchanged, including invalid and inexact cases. Mode 3 accepts these operations
-// without producing FP status; this is an instruction policy, not missing reporting.
+// unchanged, including invalid and inexact cases. bit_exact_strict_with_fp_status accepts these
+// operations without producing FP status; this is an instruction policy, not missing reporting.
 
 // DPP8/DPP16 permute the complete A word before modifiers; B/C stay in their
 // original lanes.
@@ -108,7 +108,7 @@ int rj_arith_v_dot2_f32_bf16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 
 // RDNA3 DOT2 has the same register layout, sign/half selection and ignored
 // CLAMP as qualified above, but different empirical accumulation. Exact result bits are supported;
-// mode 3 requests return UNSUPPORTED_FP_STATUS.
+// bit_exact_strict_with_fp_status requests return UNSUPPORTED_FP_STATUS.
 // Loose semantics share the RDNA4 SIMD path and leave optional state unchanged.
 int rj_arith_v_dot2_f32_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                 uint32_t *const *d, const uint32_t *const *a,
@@ -344,8 +344,8 @@ int rj_arith_v_dot2c_f32_f16_w64_gfx942(uint64_t flags, uint64_t exec_mask,
 
 // MI350X (gfx950) FP16 DOT2 retains fast pair-sum SIMD arithmetic in Compatibility and
 // Loose, and uses the 2-product 24-bit aligned fixed-point dot with nearest-even
-// normalization and canonical -qNaN (0xffc00000) in empirical exact modes without FP
-// status; mode 3 returns UNSUPPORTED_FP_STATUS.
+// normalization and canonical -qNaN (0xffc00000) in bit_exact_best_effort and bit_exact_strict.
+// bit_exact_strict_with_fp_status returns UNSUPPORTED_FP_STATUS without writing D.
 int rj_arith_v_dot2_f32_f16_w32_gfx950(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *const *d,
                                        const uint32_t *const *a, const uint32_t *const *b,

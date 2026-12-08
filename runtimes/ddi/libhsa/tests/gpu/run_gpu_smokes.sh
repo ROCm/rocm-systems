@@ -14,28 +14,14 @@ library_dir=$(cd -- "$1" && pwd)
 test_dir=$(mktemp -d /tmp/rocddi-pcs-gpu.XXXXXX)
 trap 'rm -rf -- "$test_dir"' EXIT
 
-cc -std=gnu11 -O2 -Wall -Wextra -Werror \
-  -I "$workspace_root/api-headers/include" \
-  "$script_dir/pc_sampling_smoke.c" \
-  "$library_dir/libhsa_runtime64.so" \
-  -Wl,-rpath,"$library_dir" \
-  -o "$test_dir/pc_sampling_smoke"
-
-cc -std=gnu11 -O2 -Wall -Wextra -Werror \
-  -I "$workspace_root/api-headers/include" \
-  "$script_dir/callback_shutdown_smoke.c" \
-  "$library_dir/libhsa_runtime64.so" \
-  -Wl,-rpath,"$library_dir" \
-  -o "$test_dir/callback_shutdown_smoke"
-
-cc -std=gnu11 -O2 -Wall -Wextra -Werror \
-  -I "$workspace_root/api-headers/include" \
-  "$script_dir/file_logging_smoke.c" \
-  "$library_dir/libhsa_runtime64.so" \
-  -Wl,-rpath,"$library_dir" \
-  -o "$test_dir/file_logging_smoke"
-
-for probe in pc_sampling_smoke callback_shutdown_smoke file_logging_smoke; do
+for probe in pc_sampling_smoke callback_shutdown_smoke callback_copy_smoke \
+             intercept_queue_smoke file_logging_smoke; do
+  cc -std=gnu11 -O2 -Wall -Wextra -Werror \
+    -I "$workspace_root/api-headers/include" \
+    "$script_dir/$probe.c" \
+    "$library_dir/libhsa_runtime64.so" \
+    -Wl,-rpath,"$library_dir" \
+    -o "$test_dir/$probe"
   resolved=$(env -u LD_PRELOAD LD_LIBRARY_PATH="$library_dir" \
     ldd "$test_dir/$probe" | awk '$1 == "libhsa-runtime64.so.1" { print $3 }')
   if [[ "$resolved" != "$library_dir/libhsa-runtime64.so.1" ]]; then
@@ -46,6 +32,10 @@ done
 
 env -u LD_PRELOAD LD_LIBRARY_PATH="$library_dir" \
   timeout 30s "$test_dir/callback_shutdown_smoke"
+env -u LD_PRELOAD LD_LIBRARY_PATH="$library_dir" \
+  timeout 30s "$test_dir/callback_copy_smoke"
+env -u LD_PRELOAD LD_LIBRARY_PATH="$library_dir" \
+  timeout 30s "$test_dir/intercept_queue_smoke"
 env -u LD_PRELOAD LD_LIBRARY_PATH="$library_dir" \
   timeout 30s "$test_dir/pc_sampling_smoke"
 logging_output=$(env -u LD_PRELOAD LD_LIBRARY_PATH="$library_dir" \

@@ -33,6 +33,20 @@ fn wrapping_index_snapshot_returns_a_stable_window() {
 }
 
 #[test]
+fn pm4_expands_every_read_writeback_in_the_last_producer_window() {
+    let capacity = u64::from(PM4_RING_SIZE / 4);
+    for published in [capacity, capacity + 8, 3 * capacity - 8, 3 * capacity] {
+        for lag in 0..capacity {
+            let consumed = published - lag;
+            let sample =
+                sample_wrapping_indices(capacity - 1, || published, || consumed % capacity)
+                    .unwrap();
+            assert_eq!(sample, (consumed, published));
+        }
+    }
+}
+
+#[test]
 fn wrapping_index_snapshot_stops_when_producer_never_pauses() {
     let mut write = 0_u64;
     let result = sample_wrapping_indices(
@@ -192,6 +206,7 @@ struct State {
     destroy_errno: VecDeque<i32>,
     free_errno: VecDeque<i32>,
     doorbell_map_errno: Option<i32>,
+    doorbell_unmap_errno: VecDeque<Option<i32>>,
     doorbell_maps: usize,
     doorbell_unmaps: usize,
     maps: Vec<(u64, u32)>,
@@ -324,6 +339,9 @@ impl Fixture {
                         }
                         if doorbell {
                             state.doorbell_unmaps += 1;
+                            if let Some(Some(errno)) = state.doorbell_unmap_errno.pop_front() {
+                                return Err(io::Error::from_raw_os_error(errno));
+                            }
                         } else if devices.contains(&43) {
                             if let Some(errno) = state.peer_unmap_errno.pop_front() {
                                 return Err(io::Error::from_raw_os_error(errno));
@@ -431,7 +449,7 @@ impl Fixture {
                                         | uapi::UNCACHED
                                         | uapi::NO_SUBSTITUTE
                                 }
-                                (2 | 4, RingBacking::Local) => {
+                                (0..=2 | 4, RingBacking::Local) => {
                                     uapi::VRAM
                                         | uapi::PUBLIC
                                         | uapi::WRITABLE
@@ -535,8 +553,14 @@ impl Fixture {
                             assert_eq!(read_u32(offset_of!(AqlControlLayout, max_wave_id)), 31);
                             assert_eq!(
                                 read_u64(offset_of!(AqlControlLayout, queue_inactive_signal)),
-                                state.expected_inactive_signal.unwrap_or(0)
+                                state
+                                    .expected_inactive_signal
+                                    .unwrap_or(pointers.va + AQL_INACTIVE_SIGNAL as u64)
                             );
+                            if state.expected_inactive_signal.is_none() {
+                                assert_eq!(read_u64(AQL_INACTIVE_SIGNAL), 1);
+                                assert_eq!(read_u64(AQL_INACTIVE_VALUE), 0);
+                            }
                             assert_eq!(
                                 read_u32(offset_of!(AqlControlLayout, queue_properties)),
                                 1 << 1
@@ -637,6 +661,10 @@ impl Fixture {
                                     &u32::try_from(error_event.native_event_token)
                                         .unwrap()
                                         .to_ne_bytes(),
+                                );
+                            } else if state.expected_inactive_signal.is_none() {
+                                expected[24..32].copy_from_slice(
+                                    &(pointers.va + AQL_ERROR_PAYLOAD as u64).to_ne_bytes(),
                                 );
                             }
                             assert_eq!(header, expected);
@@ -791,7 +819,9 @@ impl Fixture {
             | QueueParameters::SdmaByEngine {
                 ring_memory: QueueRingMemory::HostVisibleLocal,
                 ..
-            } => RingBacking::Local,
+            }
+            | QueueParameters::Pm4Local
+            | QueueParameters::SdmaLocal => RingBacking::Local,
             QueueParameters::Aql { .. } if lifetime == DriverContextLifetime::Process => {
                 RingBacking::Userptr
             }
@@ -806,9 +836,11 @@ impl Fixture {
                 producer_mode: QueueProducerMode::Multiple,
                 ..
             } => Some(0),
-            QueueParameters::Pm4 | QueueParameters::Sdma | QueueParameters::SdmaByEngine { .. } => {
-                None
-            }
+            QueueParameters::Pm4
+            | QueueParameters::Pm4Local
+            | QueueParameters::Sdma
+            | QueueParameters::SdmaLocal
+            | QueueParameters::SdmaByEngine { .. } => None,
         };
         state.expected_priority = match desc.priority {
             QueuePriority::Low => 0,
@@ -998,6 +1030,20 @@ fn all_formats_and_priorities_reach_native_queue_creation() {
             true,
         ),
         (
+            QueueParameters::Pm4Local,
+            QueuePriority::Normal,
+            4,
+            QueueAccessWidth::Bits64,
+            true,
+        ),
+        (
+            QueueParameters::SdmaLocal,
+            QueuePriority::Normal,
+            1,
+            QueueAccessWidth::Bits64,
+            false,
+        ),
+        (
             aql(QueueProducerMode::Single),
             QueuePriority::Low,
             64,
@@ -1033,7 +1079,9 @@ fn all_formats_and_priorities_reach_native_queue_creation() {
             false,
         ),
     ] {
-        if matches!(parameters, QueueParameters::Pm4) && !supports_pm4(&native_node()) {
+        if matches!(parameters, QueueParameters::Pm4 | QueueParameters::Pm4Local)
+            && !supports_pm4(&native_node())
+        {
             continue;
         }
         let fixture = Fixture::new(true);
@@ -1161,7 +1209,7 @@ fn targeted_sdma_queues_retain_backing_after_ambiguous_native_calls() {
     assert_eq!(state.creates, 1);
     assert_eq!(state.destroys, 0);
     assert_eq!(state.frees, 0);
-    assert_eq!(state.buffers.len(), 2);
+    assert_eq!(state.buffers.len(), 3);
     drop(state);
 
     let fixture = Fixture::new(true);
@@ -1182,7 +1230,7 @@ fn targeted_sdma_queues_retain_backing_after_ambiguous_native_calls() {
     let state = fixture.state.lock().unwrap();
     assert_eq!(state.destroys, 1);
     assert_eq!(state.frees, 0);
-    assert_eq!(state.buffers.len(), 2);
+    assert_eq!(state.buffers.len(), 3);
 }
 
 #[test]
@@ -1195,7 +1243,7 @@ fn dropping_a_live_queue_keeps_native_backing_for_process_teardown() {
     assert!(state.live);
     assert_eq!(state.destroys, 0);
     assert_eq!(state.frees, 0);
-    assert_eq!(state.buffers.len(), 2);
+    assert_eq!(state.buffers.len(), 3);
 }
 
 #[test]
@@ -1354,6 +1402,183 @@ fn inactive_queue_destruction_ignores_unmatched_indices() {
 }
 
 #[test]
+fn execution_retirement_removes_a_busy_queue_and_flushes_only_the_private_page() {
+    let fixture = Fixture::new(true);
+    let mut queue = fixture.create(descriptor(QueueParameters::Sdma)).unwrap();
+    queue.backing[1]
+        .as_mut()
+        .unwrap()
+        .write_bytes(SDMA_WRITE_OFFSET, &4096_u64.to_ne_bytes())
+        .unwrap();
+    assert_eq!(queue.destroy().unwrap_err().kind(), ErrorKind::Busy);
+    let trigger = queue.retirement_flush.as_ref().unwrap();
+    assert!(trigger.host_address().is_err());
+    let address = trigger.device_address(&fixture.vm).unwrap();
+    let handle = {
+        let state = fixture.state.lock().unwrap();
+        state
+            .buffers
+            .values()
+            .find(|bo| bo.va == address)
+            .unwrap()
+            .handle
+    };
+
+    queue.retire_execution().unwrap();
+    queue.retire_execution().unwrap();
+    assert!(queue.check().is_err());
+    {
+        let state = fixture.state.lock().unwrap();
+        assert_eq!(state.destroys, 1);
+        assert!(state.updates.is_empty());
+        assert_eq!(state.unmaps, [(handle, 42)]);
+        assert_eq!(state.frees, 1);
+        assert_eq!(state.buffers.len(), 2);
+    }
+    queue.destroy().unwrap();
+    assert_eq!(fixture.state.lock().unwrap().destroys, 1);
+    fixture.assert_released();
+}
+
+#[test]
+fn failed_execution_retirement_never_retries_removal_or_releases_transport() {
+    for flush_failure in [false, true] {
+        let fixture = Fixture::new(true);
+        let mut queue = fixture.create(descriptor(QueueParameters::Sdma)).unwrap();
+        queue.backing[1]
+            .as_ref()
+            .unwrap()
+            .queue_word(queue.write_offset)
+            .unwrap()
+            .store(if flush_failure { 0 } else { 8 }, Ordering::Release);
+        {
+            let mut state = fixture.state.lock().unwrap();
+            if flush_failure {
+                state.free_errno.push_back(errno::EBUSY);
+            } else {
+                state.destroy_errno.push_back(errno::EBUSY);
+            }
+        }
+        assert_eq!(
+            queue.retire_execution().unwrap_err().kind(),
+            ErrorKind::Busy
+        );
+        // Both removal and retirement-flush failures leave the control BO
+        // mapped, even though ordinary progress queries must reject the ID.
+        assert!(queue.progress().is_err());
+        if !flush_failure {
+            assert!(!queue.publication_consumed());
+            queue.backing[1]
+                .as_ref()
+                .unwrap()
+                .queue_word(queue.read_offset)
+                .unwrap()
+                .store(8, Ordering::Release);
+        }
+        assert!(queue.publication_consumed());
+        assert!(queue.retire_execution().is_err());
+        assert!(
+            queue
+                .destroy_with_retained_transport(&mut || {
+                    panic!("callback must not run without proven retirement")
+                })
+                .is_err()
+        );
+        assert!(!queue.publication_consumed());
+        drop(queue);
+        let state = fixture.state.lock().unwrap();
+        assert_eq!(state.destroys, 1);
+        assert_eq!(state.frees, usize::from(flush_failure));
+        assert_eq!(state.buffers.len(), 3);
+    }
+}
+
+#[test]
+#[allow(unsafe_code)]
+fn timestamps_reload_only_after_publication_and_preserve_other_properties() {
+    let fixture = Fixture::new(true);
+    let mut desc = descriptor(aql(QueueProducerMode::Single));
+    desc.priority = QueuePriority::High;
+    let mut queue = fixture.create(desc).unwrap();
+    let info = queue.info().unwrap();
+    let properties = info.aql_control.unwrap().properties_host_address() as *const u32;
+    // SAFETY: The fake queue has no producers or native execution.
+    unsafe {
+        let original = properties.read_volatile();
+        assert_eq!(original & AQL_DISPATCH_TIMESTAMPS, 0);
+        queue.set_dispatch_timestamps(true).unwrap();
+        assert_eq!(
+            properties.read_volatile(),
+            original | AQL_DISPATCH_TIMESTAMPS
+        );
+        let backing = queue.backing[1].as_mut().unwrap();
+        backing
+            .write_bytes(AQL_READ_OFFSET, &1_u64.to_ne_bytes())
+            .unwrap();
+        backing
+            .write_bytes(AQL_WRITE_OFFSET, &1_u64.to_ne_bytes())
+            .unwrap();
+        queue.set_dispatch_timestamps(true).unwrap();
+        assert!(fixture.state.lock().unwrap().updates.is_empty());
+        queue.set_dispatch_timestamps(false).unwrap();
+        assert_eq!(properties.read_volatile(), original);
+    }
+    {
+        let state = fixture.state.lock().unwrap();
+        assert_eq!(state.updates.len(), 2);
+        assert_eq!(state.updates[0].percentage, 0);
+        assert_eq!(state.updates[1].percentage, 100);
+        assert!(state.updates.iter().all(|update| update.priority == 15
+            && update.ring_address == info.ring_device_address
+            && u64::from(update.ring_size) == info.ring_size_bytes));
+    }
+    queue.destroy().unwrap();
+    fixture.assert_released();
+}
+
+#[test]
+#[allow(unsafe_code)]
+fn timestamp_reconfiguration_failures_block_replay_but_allow_removal() {
+    for reconnect in [false, true] {
+        let fixture = Fixture::new(true);
+        let mut queue = fixture
+            .create(descriptor(aql(QueueProducerMode::Single)))
+            .unwrap();
+        let backing = queue.backing[1].as_mut().unwrap();
+        backing
+            .write_bytes(AQL_READ_OFFSET, &1_u64.to_ne_bytes())
+            .unwrap();
+        backing
+            .write_bytes(AQL_WRITE_OFFSET, &1_u64.to_ne_bytes())
+            .unwrap();
+        {
+            let mut state = fixture.state.lock().unwrap();
+            if reconnect {
+                state.update_errno.push_back(None);
+            }
+            state.update_errno.push_back(Some(errno::EIO));
+        }
+        // SAFETY: The fake queue has no producers or native execution.
+        unsafe {
+            let error = queue.set_dispatch_timestamps(true).unwrap_err();
+            assert_eq!(
+                error.native_status().unwrap().errno_code(),
+                Some(errno::EIO)
+            );
+            assert!(queue.set_dispatch_timestamps(false).is_err());
+        }
+        assert_eq!(
+            fixture.state.lock().unwrap().updates.len(),
+            1 + usize::from(reconnect)
+        );
+        assert!(queue.check().is_err());
+        queue.retire_execution().unwrap();
+        queue.destroy().unwrap();
+        fixture.assert_released();
+    }
+}
+
+#[test]
 fn gfx1201_scratch_populates_the_firmware_queue_control_fields() {
     for lanes_per_wave in [32, 64] {
         let fixture = Fixture::new(true);
@@ -1396,6 +1621,154 @@ fn gfx1201_queue_publishes_its_event_signals() {
     let mut queue = fixture.create(desc).unwrap();
     queue.destroy().unwrap();
     fixture.assert_released();
+}
+
+#[test]
+fn polled_aql_faults_remain_visible_when_ring_indices_match() {
+    let fixture = Fixture::new(true);
+    let mut queue = fixture
+        .create(descriptor(aql(QueueProducerMode::Single)))
+        .unwrap();
+    queue.execution_status().unwrap();
+    let backing = queue.backing[1].as_ref().unwrap();
+    let inactive = backing.queue_word(AQL_INACTIVE_VALUE).unwrap();
+    let payload = backing.queue_word(AQL_ERROR_PAYLOAD).unwrap();
+    for (word, reason) in [(inactive, 0x401_u32), (payload, 1 << 3)] {
+        word.store(u64::from(reason), Ordering::Release);
+        assert_eq!(queue.progress().unwrap(), (0, 0));
+        let status = queue
+            .execution_status()
+            .unwrap_err()
+            .native_status()
+            .unwrap();
+        assert_eq!(status.domain, crate::NativeStatusDomain::Firmware);
+        assert_eq!(status.code, reason);
+    }
+    payload.store(1 << 32, Ordering::Release);
+    assert_eq!(
+        queue.execution_status().unwrap_err().kind(),
+        ErrorKind::DeviceLost
+    );
+    payload.store(1 << 63, Ordering::Release);
+    assert_eq!(
+        queue.execution_status().unwrap_err().kind(),
+        ErrorKind::Internal
+    );
+    queue.destroy().unwrap();
+    fixture.assert_released();
+}
+
+#[test]
+#[allow(unsafe_code)]
+fn caller_service_resumes_only_pure_cp_scratch_pauses() {
+    let fixture = Fixture::new(true);
+    let mut queue = fixture
+        .create(descriptor(aql(QueueProducerMode::Single)))
+        .unwrap();
+    let address = queue
+        .enable_scratch_service(Some((0x1234_5000, 42)))
+        .unwrap();
+    let backing = queue.backing[1].as_ref().unwrap();
+    let word = |offset| backing.queue_word(offset).unwrap();
+    let inactive = word(AQL_INACTIVE_VALUE);
+    assert_eq!(inactive.as_ptr() as usize, address);
+    assert_eq!(
+        word(AQL_INACTIVE_SIGNAL + 16).load(Ordering::Acquire),
+        0x1234_5000
+    );
+    assert_eq!(word(AQL_INACTIVE_SIGNAL + 24).load(Ordering::Acquire), 42);
+    for reason in [1, 0x400, 0x401] {
+        inactive.store(reason, Ordering::Release);
+        queue.execution_status().unwrap();
+    }
+    word(AQL_ERROR_PAYLOAD).store(1, Ordering::Release);
+    assert!(queue.execution_status().is_err());
+    word(AQL_ERROR_PAYLOAD).store(0, Ordering::Release);
+    inactive.store(0x403, Ordering::Release);
+    assert_eq!(
+        queue
+            .execution_status()
+            .unwrap_err()
+            .native_status()
+            .unwrap()
+            .code,
+        0x403
+    );
+    inactive.store(0x401, Ordering::Release);
+    let scratch = QueueScratch {
+        device_address: 0x1234_0000,
+        byte_length: 64 * 1024,
+        maximum_private_segment_byte_length: 16,
+        lanes_per_wave: 32,
+        maximum_wave_count: 128,
+    };
+    let invalid = QueueScratch {
+        byte_length: 256,
+        ..scratch
+    };
+    let location = offset_of!(AqlControlLayout, scratch_backing_memory_location);
+    // SAFETY: The scripted queue has no producers or device execution.
+    unsafe {
+        assert!(queue.update_serviced_scratch(Some(invalid)).is_err());
+        assert_eq!(inactive.load(Ordering::Acquire), 0x401);
+        assert_eq!(fixture.read_aql_u64(&queue, location), 0);
+        queue.update_serviced_scratch(Some(scratch)).unwrap();
+        assert_eq!(inactive.load(Ordering::Acquire), 0);
+        assert_eq!(
+            fixture.read_aql_u64(&queue, location),
+            scratch.device_address
+        );
+        assert!(fixture.state.lock().unwrap().updates.is_empty());
+        queue.update_serviced_scratch(None).unwrap();
+        assert_eq!(fixture.read_aql_u64(&queue, location), 0);
+        queue.update_serviced_scratch(None).unwrap();
+        assert_eq!(fixture.state.lock().unwrap().updates.len(), 2);
+        assert_eq!(
+            word(AQL_INACTIVE_SIGNAL + 16).load(Ordering::Acquire),
+            0x1234_5000
+        );
+    }
+    queue.destroy().unwrap();
+    fixture.assert_released();
+}
+
+#[test]
+#[allow(unsafe_code)]
+fn failed_scratch_disconnect_or_reconnect_cannot_be_replayed() {
+    for reconnect in [false, true] {
+        let fixture = Fixture::new(true);
+        let mut queue = fixture
+            .create(descriptor(aql(QueueProducerMode::Single)))
+            .unwrap();
+        queue
+            .set_scratch(Some(QueueScratch {
+                device_address: 0x1234_0000,
+                byte_length: 64 * 1024,
+                maximum_private_segment_byte_length: 16,
+                lanes_per_wave: 32,
+                maximum_wave_count: 128,
+            }))
+            .unwrap();
+        queue.enable_scratch_service(None).unwrap();
+        {
+            let mut state = fixture.state.lock().unwrap();
+            if reconnect {
+                state.update_errno.push_back(None);
+            }
+            state.update_errno.push_back(Some(errno::EIO));
+        }
+        // SAFETY: The scripted queue has no producers or device execution.
+        unsafe {
+            assert!(queue.update_serviced_scratch(None).is_err());
+            assert!(queue.update_serviced_scratch(None).is_err());
+        }
+        assert_eq!(
+            fixture.state.lock().unwrap().updates.len(),
+            1 + usize::from(reconnect)
+        );
+        queue.destroy().unwrap();
+        fixture.assert_released();
+    }
 }
 
 #[test]
@@ -1622,7 +1995,7 @@ fn unsupported_options_and_missing_context_sizes_fail_before_acquisition() {
 #[test]
 fn backing_and_create_failures_release_only_resources_that_were_acquired() {
     let desc = descriptor(aql(QueueProducerMode::Single));
-    for failed in 1..=3 {
+    for failed in 1..=4 {
         let fixture = Fixture::new(true);
         fixture.state.lock().unwrap().fail_allocation = Some(failed);
         assert!(fixture.create(desc).is_err());
@@ -1655,7 +2028,7 @@ fn backing_and_create_failures_release_only_resources_that_were_acquired() {
     assert_eq!(state.creates, 1);
     assert_eq!(state.destroys, 0);
     assert_eq!(state.frees, 0);
-    assert_eq!(state.buffers.len(), 3);
+    assert_eq!(state.buffers.len(), 4);
 }
 
 #[test]
@@ -1822,7 +2195,7 @@ fn compute_queue_falls_back_to_gtt_when_svm_registration_fails() {
     {
         let state = fixture.state.lock().unwrap();
         assert_eq!(state.svm_attempts, 1);
-        assert_eq!(state.buffers.len(), 4);
+        assert_eq!(state.buffers.len(), 5);
     }
     queue.destroy().unwrap();
     fixture.assert_released();
@@ -1849,7 +2222,7 @@ fn doorbell_mapping_failure_destroys_known_queue_before_releasing_backing() {
         assert_eq!(state.destroys, 1);
         assert_eq!(
             state.buffers.len(),
-            if destroy_errno.is_some() { 3 } else { 0 }
+            if destroy_errno.is_some() { 4 } else { 0 }
         );
         assert_eq!(state.live, destroy_errno.is_some());
     }
@@ -1902,16 +2275,88 @@ fn ambiguous_destroy_errors_never_replay_ids_or_release_dependencies() {
         let state = fixture.state.lock().unwrap();
         assert_eq!(state.destroys, 1);
         assert_eq!(state.frees, 0);
-        assert_eq!(state.buffers.len(), 3);
+        assert_eq!(state.buffers.len(), 4);
     }
 }
 
 #[test]
-fn reported_loss_rejects_transport_queries_without_preventing_cleanup() {
+fn vm_fault_query_is_separate_from_mapped_queue_observation() {
+    use drm::TestCall::QueryVmFault;
+
     let fixture = Fixture::new(true);
     let mut queue = fixture.create(descriptor(QueueParameters::Sdma)).unwrap();
+    drm::with_script([], || {
+        assert_eq!(queue.progress().unwrap(), (0, 0));
+        queue.execution_status().unwrap();
+    });
+    drm::with_script(
+        [
+            QueryVmFault(Err(errno::ENOTTY)),
+            QueryVmFault(Err(errno::EINTR)),
+            QueryVmFault(Ok(0)),
+            QueryVmFault(Ok(0x80_0830)),
+        ],
+        || {
+            for code in [errno::ENOTTY, errno::EINTR] {
+                let failure = queue.query_vm_fault().unwrap_err();
+                assert_eq!(failure.native_status().unwrap().errno_code(), Some(code));
+            }
+            assert!(!queue.query_vm_fault().unwrap());
+            assert!(queue.query_vm_fault().unwrap());
+        },
+    );
+    queue.destroy().unwrap();
+    fixture.assert_released();
+}
+
+#[test]
+fn reported_loss_rejects_transport_queries_without_preventing_cleanup() {
+    for published in [0, 8] {
+        let fixture = Fixture::new(true);
+        let mut queue = fixture.create(descriptor(QueueParameters::Sdma)).unwrap();
+        queue.backing[1]
+            .as_ref()
+            .unwrap()
+            .queue_word(queue.write_offset)
+            .unwrap()
+            .store(published, Ordering::Release);
+        fixture.state.lock().unwrap().lost = true;
+        assert_eq!(queue.info().unwrap_err().kind(), ErrorKind::DeviceLost);
+        assert_eq!(queue.progress().unwrap_err().kind(), ErrorKind::DeviceLost);
+        assert_eq!(queue.publication_consumed(), published == 0);
+        assert_eq!(
+            queue.query_vm_fault().unwrap_err().kind(),
+            ErrorKind::DeviceLost
+        );
+        if published != 0 {
+            assert_eq!(queue.destroy().unwrap_err().kind(), ErrorKind::Busy);
+            assert!(!queue.destroying);
+            assert_eq!(fixture.state.lock().unwrap().destroys, 0);
+            assert_eq!(fixture.state.lock().unwrap().frees, 0);
+            queue.retire_execution().unwrap();
+        }
+        queue.destroy().unwrap();
+        fixture.assert_released();
+    }
+}
+
+#[test]
+fn cleanup_after_loss_does_not_read_device_local_indices() {
+    let fixture = Fixture::new(true);
+    let mut native = native_node();
+    native.host_atomics = true;
+    let mut desc = descriptor(QueueParameters::Sdma);
+    desc.control_memory = QueueRingMemory::HostVisibleLocal;
+    let request = Request::validate(&native, desc).unwrap();
+    fixture.state.lock().unwrap().expected_priority = request.priority;
+    let mut queue =
+        KfdQueue::create(fixture.vm.clone(), &request, DriverContextLifetime::Process).unwrap();
     fixture.state.lock().unwrap().lost = true;
     assert_eq!(queue.info().unwrap_err().kind(), ErrorKind::DeviceLost);
+    // Matching initial indices cannot establish consumption after loss.
+    assert!(!queue.publication_consumed());
+    // Any attempt to sample the lost device's aperture will fail validation.
+    queue.read_offset = usize::MAX;
     queue.destroy().unwrap();
     fixture.assert_released();
 }
@@ -2063,6 +2508,94 @@ fn peer_device_producer_maps_each_queue_resource_once_and_retains_the_vm() {
     }
     Shared::get_mut(&mut peer).unwrap().close().unwrap();
     fixture.assert_released();
+}
+
+#[test]
+fn session_closes_peer_doorbells_in_either_activation_order() {
+    for owner_first in [true, false] {
+        let fixture = Fixture::new(true);
+        let peer = fixture.peer();
+        let mut desc = descriptor(QueueParameters::Sdma);
+        desc.device_producer = true;
+        let mut queue = fixture
+            .create_with_lifetime(desc, DriverContextLifetime::Session)
+            .unwrap();
+        queue.map_device(peer.clone()).unwrap();
+        queue.destroy().unwrap();
+        drop(queue);
+
+        let mut bindings = memory::VmBindings::with_devices_for_test(if owner_first {
+            vec![fixture.vm, peer]
+        } else {
+            vec![peer, fixture.vm]
+        });
+        bindings.shutdown().unwrap();
+        assert!(bindings.is_empty_for_test());
+        let state = fixture.state.lock().unwrap();
+        assert_eq!(state.doorbell_unmaps, 2);
+        assert!(state.buffers.is_empty());
+    }
+}
+
+#[test]
+fn reciprocal_doorbells_preserve_external_owners_and_retry_only_unfinished_unmaps() {
+    let fixture = Fixture::new(true);
+    let peer = fixture.peer();
+    for (source, target) in [(&fixture.vm, &peer), (&peer, &fixture.vm)] {
+        source.doorbells.addresses(source, 24, true).unwrap();
+        source
+            .doorbells
+            .peer_address(source, target.clone(), 24)
+            .unwrap();
+    }
+    let external = peer.clone();
+    let mut bindings = memory::VmBindings::with_devices_for_test(vec![fixture.vm, peer]);
+    assert_eq!(
+        bindings.shutdown().unwrap_err().kind(),
+        ErrorKind::DriverContract
+    );
+    assert!(fixture.state.lock().unwrap().unmaps.is_empty());
+    drop(external);
+
+    fixture
+        .state
+        .lock()
+        .unwrap()
+        .doorbell_unmap_errno
+        .extend([None, Some(errno::EBUSY)]);
+    assert_eq!(
+        bindings
+            .shutdown()
+            .unwrap_err()
+            .native_status()
+            .and_then(crate::NativeStatus::errno_code),
+        Some(errno::EBUSY)
+    );
+    assert_eq!(fixture.state.lock().unwrap().frees, 0);
+    bindings.shutdown().unwrap();
+    let state = fixture.state.lock().unwrap();
+    assert_eq!(state.unmaps, [(1, 43), (2, 42), (2, 42), (2, 43), (1, 42)]);
+    assert!(state.buffers.is_empty());
+}
+
+#[test]
+fn shutdown_retry_after_render_descriptor_consumption_skips_completed_cleanup() {
+    let mut fixture = Fixture::new(true);
+    fixture
+        .vm
+        .doorbells
+        .addresses(&fixture.vm, 24, true)
+        .unwrap();
+    // A Linux close error leaves the same consumed descriptor and retired
+    // doorbells as a successful close, but the registry still owns the VM.
+    Shared::get_mut(&mut fixture.vm).unwrap().close().unwrap();
+    assert!(fixture.vm.render().is_err());
+    let mut bindings = memory::VmBindings::with_devices_for_test(vec![fixture.vm]);
+    bindings.shutdown().unwrap();
+    assert!(bindings.is_empty_for_test());
+    let state = fixture.state.lock().unwrap();
+    assert_eq!(state.doorbell_unmaps, 1);
+    assert_eq!(state.frees, 1);
 }
 
 #[test]

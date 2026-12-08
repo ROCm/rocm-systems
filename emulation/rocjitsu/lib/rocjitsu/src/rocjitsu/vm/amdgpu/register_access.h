@@ -25,6 +25,7 @@
 
 #include "rocjitsu/isa/arch/amdgpu/shared/block_memory.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_selectors.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/scalar_static_resolve.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/operand.h"
 #include "rocjitsu/result.h"
@@ -1216,6 +1217,30 @@ public:
   /// Inspect a scalar control input without publishing an architectural register read.
   std::optional<uint32_t> scalar_control_value(uint32_t selector) const;
 
+  /// Read a full word from a decoded immediate, numeric inline or ordinary SGPR.
+  /// Special registers and aliases still use the ISA-specific operand resolver.
+  [[nodiscard]] std::optional<uint32_t> try_read_uniform_word(const Operand &op) const {
+    if (op.size_bits() != 32) {
+      return std::nullopt;
+    }
+    const auto encoding = op.decoded_scalar_encoding();
+    const auto selector = static_cast<uint32_t>(op.encoding_value());
+    if (encoding == Operand::ScalarEncoding::Immediate) {
+      return selector;
+    }
+    if (encoding == Operand::ScalarEncoding::Selector) {
+      if (selector < kFlatScratchSelectorFirst) {
+        const auto &wf = wavefront();
+        const auto reg = wf.exceeds_rounded_sgpr_allocation(selector) ? 0u : selector;
+        return cu_->read_sgpr(wf, wf.sgpr_alloc().base + reg);
+      }
+      if (auto value = resolve_src_scalar_statically(op.encoding_value())) {
+        return static_cast<uint32_t>(*value);
+      }
+    }
+    return std::nullopt;
+  }
+
   // Scalar and per-lane operand access. Instruction implementations use these
   // for value-semantic operand reads and writes; Operand remains the
   // ISA-specific resolver/backend.
@@ -1249,6 +1274,8 @@ public:
           return read_unowned_word(*base, 0);
         }
       }
+    } else if (auto value = try_read_uniform_word(op)) {
+      return *value;
     }
     return op.read_scalar(wf);
   }
@@ -1263,6 +1290,19 @@ public:
       }
     }
     return op.read_scalar64(wf);
+  }
+  template <typename OperandT>
+    requires OperandT::kStaticRegisterAccess
+  [[nodiscard]] uint64_t read_scalar64(const OperandT &op) const {
+    const auto selector = static_cast<uint32_t>(op.encoding_value());
+    // Both words must precede the first possible architectural alias.
+    if (!op.is_vgpr() && op.decoded_scalar_encoding() == Operand::ScalarEncoding::Selector &&
+        selector < kFlatScratchSelectorFirst - 1) {
+      const Wavefront &wf = wavefront();
+      const auto reg = wf.exceeds_rounded_sgpr_allocation(selector, 2) ? 0u : selector;
+      return read_sgpr64(wf.sgpr_alloc().base + reg);
+    }
+    return read_scalar64(static_cast<const Operand &>(op));
   }
   [[nodiscard]] uint32_t read_lane(const Operand &op, uint32_t lane) const {
     const Wavefront &wf = wavefront();
@@ -1394,6 +1434,14 @@ public:
           base && !mutable_cu().valid_operand_vgpr_range(wf, *base, 1)) {
         return;
       }
+    } else if (op.decoded_scalar_encoding() == Operand::ScalarEncoding::Selector) {
+      const auto selector = static_cast<uint32_t>(op.encoding_value());
+      if (selector < kFlatScratchSelectorFirst) {
+        if (!wf.exceeds_rounded_sgpr_allocation(selector)) {
+          mutable_cu().write_sgpr(wf, wf.sgpr_alloc().base + selector, value);
+        }
+        return;
+      }
     }
     op.write_scalar(wf, value);
   }
@@ -1404,6 +1452,20 @@ public:
       return;
     }
     op.write_scalar64(wf, value);
+  }
+  template <typename OperandT>
+    requires OperandT::kStaticRegisterAccess
+  void write_scalar64(const OperandT &op, uint64_t value) const {
+    const auto selector = static_cast<uint32_t>(op.encoding_value());
+    if (!op.is_vgpr() && op.decoded_scalar_encoding() == Operand::ScalarEncoding::Selector &&
+        selector < kFlatScratchSelectorFirst - 1) {
+      Wavefront &wf = mutable_wavefront();
+      if (!wf.exceeds_rounded_sgpr_allocation(selector, 2)) {
+        mutable_cu().write_sgpr64(wf, wf.sgpr_alloc().base + selector, value);
+      }
+      return;
+    }
+    write_scalar64(static_cast<const Operand &>(op), value);
   }
   void write_lane(const Operand &op, uint32_t lane, uint32_t value) const {
     Wavefront &wf = mutable_wavefront();
@@ -2079,10 +2141,18 @@ public:
   [[nodiscard]] std::optional<int> try_bulk_write_operand(const Operand &op, uint64_t lane_mask,
                                                           Function &&write) const {
     static_assert(Registers == 1 || Registers == 2 || Registers == 4);
-    if (op.delegate() || op.size_bits() != 32 * Registers || !op.simd_capable()) {
+    if (op.delegate() || op.size_bits() != 32 * Registers) {
       return std::nullopt;
     }
-    auto base = op.simd_vgpr_base_mut(mutable_wavefront());
+    const auto reg = op.decoded_simd_vgpr();
+    if (!reg && !op.simd_capable()) {
+      return std::nullopt;
+    }
+    auto &wf = mutable_wavefront();
+    const auto base = reg && !wf.gpr_idx_en() && !wf.vgpr_msb_mode() &&
+                              wf.vgpr_bank(false).contains(*reg, Registers)
+                          ? std::optional{wf.vgpr_alloc().base + *reg}
+                          : op.simd_vgpr_base_mut(wf);
     if (!base) {
       return std::nullopt;
     }

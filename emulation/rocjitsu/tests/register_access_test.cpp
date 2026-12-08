@@ -49,6 +49,7 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna4/execution_backend.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna4/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna4/operand.h"
+#include "rocjitsu/isa/arch/amdgpu/rdna4/addr_calc.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/dpp_sdwa_ops.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_vector_exec.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_read.h"
@@ -220,6 +221,39 @@ struct Fixture {
   uint32_t vgpr_base() const { return wf->vgpr_alloc().base; }
 };
 
+TEST(RegisterAccessTest, Rdna4VbufferObservesDescriptorWordsInOrder) {
+  Fixture fx(IsaFamily::Rdna4);
+  ASSERT_NE(fx.wf, nullptr);
+  fx.wf->set_exec(1);
+  fx.cu->write_sgpr(fx.sgpr_base(), 0x1000);
+  fx.cu->write_sgpr(fx.sgpr_base() + 1, 0);
+  fx.cu->write_sgpr(fx.sgpr_base() + 2, 16);
+  fx.cu->write_sgpr(fx.sgpr_base() + 3, (3u << 28) | (20u << 12));
+  rdna4::VbufferMachineInst inst{};
+  inst.soffset = rdna4::OPR_SREG_M0_NULL;
+  VectorMemState data(GLOBAL_MEM);
+  data.elem_size = 4;
+  data.num_elems = 1;
+  fx.plugin->scalar_reads.clear();
+  rdna4::mubuf_calculate_addresses(inst, *fx.wf, data);
+  EXPECT_EQ(data.lane_mask, 1u);
+  EXPECT_EQ(data.per_lane_addr[0], 0x1000u);
+  std::vector<RegisterRef> expected{{RegClass::SGPR, 1, 1},
+                                    {RegClass::SGPR, 2, 1},
+                                    {RegClass::SGPR, 3, 1},
+                                    {RegClass::SGPR, 0, 1}};
+  EXPECT_EQ(fx.plugin->scalar_reads, expected);
+  expected.pop_back();
+  // An invalid format or a non-buffer type suppresses the base read.
+  for (uint32_t word3 : {0u, 1u << 30}) {
+    fx.plugin->scalar_reads.clear();
+    fx.cu->write_sgpr(fx.sgpr_base() + 3, word3);
+    rdna4::mubuf_calculate_addresses(inst, *fx.wf, data);
+    EXPECT_EQ(data.lane_mask, 0u);
+    EXPECT_EQ(fx.plugin->scalar_reads, expected);
+  }
+}
+
 template <typename OperandT>
 void check_derived_operand_rejections(Fixture &fx, const IsaExecutionBackend &backend) {
   using Kind = decltype(std::declval<OperandT>().opr_type_);
@@ -249,9 +283,15 @@ void check_derived_operand_rejections(Fixture &fx, const IsaExecutionBackend &ba
     OperandT op(32, Kind::OPR_VGPR, 0);
     EXPECT_FALSE(op.execution_backend_available());
     EXPECT_FALSE(op.simd_capable());
+    EXPECT_FALSE(op.decoded_simd_vgpr());
     uint32_t out[] = {sentinel, sentinel};
     const uint32_t values[] = {1, 2};
     const auto missing = InstructionExecutionError::MissingExecutionBackend;
+    OperandT scalar(32, Kind::OPR_SSRC, 0);
+    check_failure([&] { (void)registers.read_scalar(scalar); }, missing);
+    check_failure([&] { registers.write_scalar(scalar, 1); }, missing);
+    check_failure([&] { (void)registers.read_scalar64(scalar); }, missing);
+    check_failure([&] { registers.write_scalar64(scalar, 1); }, missing);
     check_failure([&] { (void)registers.read_scalar(op); }, missing);
     check_failure([&] { (void)registers.read_scalar64(op); }, missing);
     check_failure([&] { (void)registers.read_lane(op, 0); }, missing);
@@ -2681,6 +2721,36 @@ TEST(RegisterAccessTest, Packed16DppObservesBroadcastSourcesOnceAndSkipsSuppress
   }
 }
 
+TEST(RegisterAccessTest, DecodedBulkDestinationFollowsWriteMaskSelectorAndBank) {
+  Fixture fx(IsaFamily::Cdna5, kSgprsPerWave, 1, 512);
+  ASSERT_NE(fx.wf, nullptr);
+  RegisterAccess regs(*fx.wf);
+  cdna5::Operand dst(32, cdna5::OperandType::OPR_VGPR, 3);
+  dst.set_vgpr_msb_role(VgprMsbRole::Dst);
+  ASSERT_EQ(dst.decoded_simd_vgpr(), 3u);
+  auto write = [](uint32_t *const *data, uint64_t mask) {
+    EXPECT_EQ(mask, 2u);
+    data[0][1] = 42;
+    return 0;
+  };
+  fx.wf->set_vgpr_write_mask(2);
+  EXPECT_FALSE(regs.try_bulk_write_operand(dst, 3, write));
+  fx.cu->set_plugin_group(nullptr);
+  ASSERT_EQ(regs.try_bulk_write_operand(dst, 3, write), 0);
+  EXPECT_EQ(fx.cu->read_vgpr(fx.vgpr_base() + 3, 1), 42u);
+  fx.wf->set_vgpr_msb_mode(1 << 6);
+  ASSERT_EQ(regs.try_bulk_write_operand(dst, 3, write), 0);
+  EXPECT_EQ(fx.cu->read_vgpr(fx.vgpr_base() + 259, 1), 42u);
+
+  fx.wf->set_vgpr_msb_mode(0);
+  cdna5::Operand tuple(64, cdna5::OperandType::OPR_VGPR, 3);
+  tuple.size_bits_ = 32;
+  ++tuple.encoding_value_;
+  EXPECT_FALSE(tuple.decoded_simd_vgpr());
+  ASSERT_EQ(regs.try_bulk_write_operand(tuple, 3, write), 0);
+  EXPECT_EQ(fx.cu->read_vgpr(fx.vgpr_base() + 4, 1), 42u);
+}
+
 TEST(RegisterAccessTest, Packed16PhysicalMappingIncludesSourceAndDestinationMsb) {
   Fixture fx(rocjitsu::IsaFamily::Cdna5, kSgprsPerWave, 1, 1024);
   ASSERT_NE(fx.wf, nullptr);
@@ -2996,6 +3066,73 @@ TEST(RegisterAccessTest, TypedScalarAccessPreservesObservationAndReadDelegates) 
   EXPECT_TRUE(fx.plugin->reads.empty());
 }
 
+TEST(RegisterAccessTest, TypedScalarAccessHonorsRoundedAllocationAndSelectorKind) {
+  Fixture fx(IsaFamily::Cdna4, /*requested_sgprs=*/17);
+  ASSERT_NE(fx.wf, nullptr);
+  RegisterAccess registers(*fx.wf);
+  using Kind = cdna4::OperandType;
+  fx.cu->write_sgpr(fx.sgpr_base(), 41);
+  fx.cu->write_sgpr(fx.sgpr_base() + 32, 42);
+  fx.plugin->sgpr_reads.clear();
+  fx.plugin->sgpr_writes.clear();
+
+  registers.write_scalar(cdna4::Operand(32, Kind::OPR_SDST, 31), 43);
+  registers.write_scalar(cdna4::Operand(32, Kind::OPR_SDST, 32), 44);
+  EXPECT_EQ(registers.read_scalar(cdna4::Operand(32, Kind::OPR_SSRC, 31)), 43u);
+  EXPECT_EQ(registers.read_scalar(cdna4::Operand(32, Kind::OPR_SSRC, 32)), 41u);
+  EXPECT_EQ(fx.cu->read_sgpr_storage(fx.sgpr_base() + 32), 42u);
+  EXPECT_EQ(registers.read_scalar(cdna4::Operand(32, Kind::OPR_SIMM32, 31)), 31u);
+  EXPECT_EQ(registers.read_scalar(cdna4::Operand(32, Kind::OPR_SIMM32, 192)), 192u);
+  EXPECT_EQ(registers.read_scalar(cdna4::Operand(32, Kind::OPR_SSRC, 192)), 64u);
+  EXPECT_EQ(fx.plugin->sgpr_reads, (std::vector<uint32_t>{fx.sgpr_base() + 31, fx.sgpr_base()}));
+  EXPECT_EQ(fx.plugin->sgpr_writes, std::vector<uint32_t>{fx.sgpr_base() + 31});
+}
+
+TEST(RegisterAccessTest, TypedScalarPairChecksBothWordsAndObservesOneTuple) {
+  Fixture fx(IsaFamily::Cdna4, /*requested_sgprs=*/17);
+  ASSERT_NE(fx.wf, nullptr);
+  RegisterAccess registers(*fx.wf);
+  using Kind = cdna4::OperandType;
+  constexpr uint64_t value = 0x1234567887654321ull;
+  fx.cu->write_sgpr(fx.sgpr_base(), 41);
+  fx.cu->write_sgpr(fx.sgpr_base() + 1, 42);
+  fx.plugin->scalar_reads.clear();
+  fx.plugin->scalar_writes.clear();
+
+  cdna4::Operand src(64, Kind::OPR_SSRC, 30);
+  registers.write_scalar64(cdna4::Operand(64, Kind::OPR_SDST, 30), value);
+  registers.write_scalar64(cdna4::Operand(64, Kind::OPR_SDST, 31), 0);
+  EXPECT_EQ(registers.read_scalar64(src), value);
+  EXPECT_EQ(registers.read_scalar64(cdna4::Operand(64, Kind::OPR_SSRC, 31)), (42ull << 32) | 41);
+  EXPECT_EQ(fx.plugin->scalar_reads,
+            (std::vector<RegisterRef>{{RegClass::SGPR, 30, 2}, {RegClass::SGPR, 0, 2}}));
+  EXPECT_EQ(fx.plugin->scalar_writes, (std::vector<RegisterRef>{{RegClass::SGPR, 30, 2}}));
+}
+
+TEST(RegisterAccessTest, TypedScalarPairRetainsVectorOwnershipChecks) {
+  Fixture fx(IsaFamily::Rdna4, kSgprsPerWave, 1, /*vgprs_per_wave=*/16, /*wave_size=*/32);
+  ASSERT_NE(fx.wf, nullptr);
+  ASSERT_LT(fx.cu->vgpr_allocation_block_size(), 127u);
+  RegisterAccess registers(*fx.wf);
+  using Kind = rdna4::OperandType;
+  fx.cu->write_sgpr(fx.sgpr_base(), 41);
+  fx.plugin->scalar_reads.clear();
+  {
+    rdna4::Operand src(64, Kind::OPR_SSRC, 0);
+    rdna4::Operand vector(64, Kind::OPR_VGPR, 127);
+    ScopedOperandDelegate delegate(src, &vector);
+    EXPECT_EQ(registers.read_scalar64(src), 0u);
+  }
+
+  // A synthetic scalar operand in the vector selector space still needs
+  // the ordinary VGPR ownership check.
+  rdna4::Operand unowned(64, Kind::OPR_SSRC, 256 + 127);
+  EXPECT_EQ(registers.read_scalar64(unowned), 0u);
+  registers.write_scalar64(unowned, 0);
+  EXPECT_TRUE(fx.plugin->scalar_reads.empty());
+  EXPECT_FALSE(fx.wf->instruction_execution_failed());
+}
+
 TEST(RegisterAccessTest, ScalarBackedPartialByteStoresRejectBeforeObservation) {
   Fixture fx;
   ASSERT_NE(fx.wf, nullptr);
@@ -3206,6 +3343,43 @@ TEST(RegisterAccessTest, PhysicalWriteStatusAtInstructionBoundary) {
     EXPECT_TRUE(fx.plugin->sgpr_writes.empty());
     EXPECT_TRUE(fx.plugin->writes.empty());
   }
+}
+
+TEST(RegisterAccessTest, DecodedScalarWindowTracksWaveReuseAndTupleRedirection) {
+  Fixture fx(IsaFamily::Cdna4, 17);
+  ASSERT_NE(fx.wf, nullptr);
+  const cdna4::Operand source(64, cdna4::OperandType::OPR_SSRC, 15);
+  const cdna4::Operand destination(64, cdna4::OperandType::OPR_SDST, 15);
+  RegisterAccess registers(*fx.wf);
+  EXPECT_TRUE(resolve_scalar_storage_range(*fx.wf, 15, 2));
+  EXPECT_FALSE(resolve_scalar_storage_range(*fx.wf, 0, 0));
+  EXPECT_FALSE(resolve_scalar_storage_range(*fx.wf, UINT32_MAX, 2));
+  registers.write_scalar64(destination, 0x1122334455667788ull);
+  EXPECT_EQ(registers.read_scalar64(source), 0x1122334455667788ull);
+
+  fx.cu->free_wavefront_resources(*fx.wf);
+  EXPECT_FALSE(resolve_scalar_storage_range(*fx.wf, 0, 1));
+  fx.plugin->scalar_reads.clear();
+  fx.plugin->scalar_writes.clear();
+  registers.write_scalar64(destination, UINT64_MAX);
+  EXPECT_EQ(registers.read_scalar64(source), 0u);
+  EXPECT_TRUE(fx.plugin->scalar_reads.empty());
+  EXPECT_TRUE(fx.plugin->scalar_writes.empty());
+
+  ASSERT_EQ(fx.cu->dispatch_wf(1, 0, 9, kVgprsPerWave), fx.wf);
+  EXPECT_EQ(fx.wf->num_sgprs(), 9u);
+  EXPECT_TRUE(resolve_scalar_storage_range(*fx.wf, 15, 1));
+  EXPECT_FALSE(resolve_scalar_storage_range(*fx.wf, 15, 2));
+  fx.cu->write_sgpr(fx.sgpr_base(), 42);
+  fx.cu->write_sgpr(fx.sgpr_base() + 1, 0);
+  registers.write_scalar(cdna4::Operand(32, cdna4::OperandType::OPR_SDST, 15), 7);
+  fx.plugin->scalar_reads.clear();
+  fx.plugin->scalar_writes.clear();
+  registers.write_scalar64(destination, UINT64_MAX);
+  EXPECT_TRUE(fx.plugin->scalar_writes.empty());
+  EXPECT_EQ(registers.read_scalar64(source), 42u);
+  EXPECT_EQ(fx.plugin->scalar_reads, (std::vector<RegisterRef>{{RegClass::SGPR, 0, 2}}));
+  EXPECT_EQ(registers.read_scalar(cdna4::Operand(32, cdna4::OperandType::OPR_SSRC, 15)), 7u);
 }
 
 TEST(RegisterAccessTest, DecodedSgprDestinationOutsideStorageBlockIsIgnored) {

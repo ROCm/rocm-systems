@@ -148,6 +148,20 @@ TEST_F(ClockedIssueCycleTest, WaitingWavesProgressWithNothingSelected) {
   EXPECT_TRUE(waves[1]->is_halted());
 }
 
+TEST_F(ClockedIssueCycleTest, WaitsProgressAfterChangingWaitKindAndReusingSlot) {
+  waves[0]->set_state(WfState::WAITCNT);
+  waves[1]->set_state(WfState::WAITCNT);
+  waves[0]->set_state(WfState::ENDING);
+  waves[0]->halt();
+  ASSERT_EQ(cu->dispatch_wf(/*wg_id=*/2, kProgram, kSgprs, kVgprs), waves[0]);
+  EXPECT_EQ(cu->run_issue_cycle(0), 0u);
+  EXPECT_EQ(waves[1]->state(), WfState::RUNNING);
+
+  waves[0]->set_state(WfState::WAITCNT);
+  EXPECT_EQ(cu->run_issue_cycle(0b01), 0b01u);
+  EXPECT_EQ(waves[0]->pc, kProgram + 4);
+}
+
 TEST_F(ClockedIssueCycleTest, RetriedFetchDoesNotIssue) {
   GpuVm vm;
   auto translator = std::make_shared<RetryingFetchTranslator>();

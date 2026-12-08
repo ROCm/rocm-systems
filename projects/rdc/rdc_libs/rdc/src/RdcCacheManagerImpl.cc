@@ -73,9 +73,10 @@ rdc_status_t RdcCacheManagerImpl::rdc_field_get_value_since(uint32_t gpu_index,
       if (value->type == STRING) {
         strncpy_with_null(value->value.str, cache_value->value.str, RDC_MAX_STR_LENGTH);
       } else {
-        value->value.l_int = cache_value->value.l_int;
+        value->value = cache_value->value;
       }
       value->field_id = field_id;
+      value->status = RDC_ST_OK;
       return RDC_ST_OK;
     }
   }
@@ -140,6 +141,7 @@ rdc_status_t RdcCacheManagerImpl::rdc_field_get_latest_value(uint32_t gpu_index,
   value->type = cache_value.type;
   value->value = cache_value.value;
   value->field_id = field_id;
+  value->status = RDC_ST_OK;
 
   return RDC_ST_OK;
 }
@@ -793,11 +795,10 @@ rdc_status_t RdcCacheManagerImpl::rdc_update_health_stats(rdc_gpu_group_t group_
     return RDC_ST_NOT_FOUND;
   }
 
-  // Check HEALTH_MAX_KEEP_SAMPLES
+  // Keep at most HEALTH_MAX_KEEP_SAMPLES, counting the new one.
   auto& cache_values = samples_ite->second;
-  int item_remove = cache_values.size() - HEALTH_MAX_KEEP_SAMPLES + 1;
-  if (item_remove > 0) {
-    cache_values.erase(cache_values.begin(), cache_values.begin() + item_remove);
+  if (cache_values.size() >= HEALTH_MAX_KEEP_SAMPLES) {
+    cache_values.erase(cache_values.begin(), cache_values.end() - (HEALTH_MAX_KEEP_SAMPLES - 1));
   }
 
   RdcCacheEntry entry;

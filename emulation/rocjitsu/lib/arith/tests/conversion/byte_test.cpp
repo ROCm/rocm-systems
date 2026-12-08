@@ -267,17 +267,15 @@ void check_pkaccum_u8_f32_cdna(W32Fn fn_w32, W64Fn fn_w64) {
                       : fn_w32(flags, 1U, modifiers, &d, &a, &b, &c, &status);
       };
       dv[0] = 0xdeadbeefU;
-      EXPECT_EQ(invoke(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL, 0),
+      EXPECT_EQ(invoke(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 0),
                 RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
       EXPECT_EQ(dv[0], 0xdeadbeefU);
-      EXPECT_EQ(invoke(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS, 0),
-                RJ_ARITH_SUCCESS);
+      EXPECT_EQ(invoke(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, 0), RJ_ARITH_SUCCESS);
       EXPECT_EQ(dv[0], 0x11220244U);
 
       dv[0] = 0xdeadbeefU;
-      EXPECT_EQ(
-          invoke(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS, RJ_ARITH_ALU_CLAMP),
-          RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+      EXPECT_EQ(invoke(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, RJ_ARITH_ALU_CLAMP),
+                RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
       EXPECT_EQ(dv[0], 0xdeadbeefU);
       EXPECT_EQ(invoke(cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_ALU_CLAMP),
                 RJ_ARITH_SUCCESS);
