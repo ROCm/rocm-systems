@@ -17,18 +17,25 @@
 
 #include "alltoall_lsa_lane_policy.h"
 
+// RCCL headers installed before RCCL_STORE_B128_SYS was added lack it.
+#ifndef RCCL_HAVE_SYS_B128
+#define RCCL_HAVE_SYS_B128 RCCL_HAVE_GLOBAL_DWORDX4_BUILTINS
+#define RCCL_STORE_B128_SYS(ptr, vec) \
+  __builtin_amdgcn_global_store_b128((v4u_gptr)(ptr), (vec), RCCL_SYSTEM_SYNCSCOPE)
+#endif
+
 namespace alltoall_lsa {
 
 // 16-byte store into a peer's receive window. The system-scope store writes
 // through to the peer, which is what lets publish() skip the release fence.
 __device__ __forceinline__ void store16(uint4* dst, uint4 v) {
-#if RCCL_HAVE_GLOBAL_DWORDX4_BUILTINS
+#if RCCL_HAVE_SYS_B128
   union {
     uint4 u;
     v4u v;
   } cv;
   cv.u = v;
-  __builtin_amdgcn_global_store_b128((v4u_gptr)dst, cv.v, RCCL_SYSTEM_SYNCSCOPE);
+  RCCL_STORE_B128_SYS(dst, cv.v);
 #else
   *dst = v;
 #endif
@@ -74,7 +81,7 @@ __device__ __forceinline__ bool copyCta(char* dst, const char* src, size_t bytes
 // streaming stores, each wave only has to wait for its own stores.
 __device__ __forceinline__ void publish(bool streamed) {
   __syncthreads();
-#if RCCL_HAVE_GLOBAL_DWORDX4_BUILTINS
+#if RCCL_HAVE_SYS_B128
   if (streamed) {
     __atomic_signal_fence(__ATOMIC_SEQ_CST);
 #if defined(__gfx1250__) || defined(__gfx1250_strict__)
@@ -123,7 +130,7 @@ __device__ __forceinline__ void alltoallBody(ncclWindow_t sendWin, size_t sendOf
     if (threadIdx.x == 0) (void)done.recv<uint64_t>(peer);
     __syncthreads();
     const bool streamed = copyCta(dst, src, bytes);
-    publish(RCCL_HAVE_GLOBAL_DWORDX4_BUILTINS && streamed);
+    publish(RCCL_HAVE_SYS_B128 && streamed);
     if (threadIdx.x == 0) done.send(lsa.rank + (peer - rank), rank, (uint64_t)1);
   } else {
     for (int p = threadIdx.x; p < devComm.nRanks; p += blockDim.x) {
