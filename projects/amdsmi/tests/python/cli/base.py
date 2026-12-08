@@ -1070,10 +1070,11 @@ class TestCliBase(unittest.TestCase):
 
     @classmethod
     def _clk_limit_probe_value(cls, clocks, clk_type, bound):
-        """A value inside the clock's reported range, or None when there is none.
+        """A value strictly inside the clock's reported range, or the bound when none is.
 
         Replaying the reported bound is a no-op -- the CLI answers "already set"
-        -- so a sweep built from it never shows that a limit can move.
+        without writing -- so it is sent only when no whole MHz lies between MIN
+        and MAX, which still runs the command.
 
         Args:
             clocks: the ``clock`` object from ``metric --json`` for one device.
@@ -1081,24 +1082,26 @@ class TestCliBase(unittest.TestCase):
             bound: ``"MIN"`` or ``"MAX"``.
 
         Returns:
-            int | None: the value to send, or None when the clock is unreadable
-            or its range is too narrow to step into.
+            int | None: the value to send, or None when the clock is unreadable.
         """
         low = cls._clk_limit_value(clocks, clk_type, "MIN")
         high = cls._clk_limit_value(clocks, clk_type, "MAX")
         if low is None or high is None:
             return None
+        if high - low < 2:
+            return low if bound == "MIN" else high
 
-        # A quarter in from each end leaves MIN below MAX whichever is written first.
-        quarter = (high - low) // 4
-        if quarter <= 0:
-            return None
-        target = low + quarter if bound == "MIN" else high - quarter
+        # A quarter in from each end keeps the MIN value at or below the MAX value. On MCLK
+        # and FCLK the CLI snaps MAX down to a DPM level, which can land below MIN, so MIN
+        # may be refused.
+        step_in = max((high - low) // 4, 1)
+        target = low + step_in if bound == "MIN" else high - step_in
 
-        # Rounding up can carry a narrow range past its own ceiling. It cannot fall
-        # below the floor: quarter is at least 1, so target already exceeds it.
-        target = math.ceil(target / CLK_LIMIT_MHZ_STEP) * CLK_LIMIT_MHZ_STEP
-        return min(target, high)
+        # Round up for readability unless that reaches the ceiling. A rounded MIN
+        # never passes MAX: whenever MAX keeps its unrounded target, no multiple of
+        # the step lies between that target and the ceiling.
+        rounded = math.ceil(target / CLK_LIMIT_MHZ_STEP) * CLK_LIMIT_MHZ_STEP
+        return rounded if rounded < high else target
 
     def _accepted_codes(self, cond):
         """Exit codes *cond* names, as a tuple; a bare code becomes a 1-tuple.
