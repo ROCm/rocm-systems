@@ -510,6 +510,26 @@ call of the last `ncclProfileProxyOp` event to mark the completion of the associ
 can be achieved by reference counting the collective event and letting calls to `startEvent` and `stopEvent`
 increment and decrement the reference counter, respectively.
 
+### `nChannels`: how many `ncclProfileKernelCh` events to expect
+
+`coll.nChannels` and `p2p.nChannels` are the number of `ncclProfileKernelCh` events the operation
+will deliver, not just a statistic. A plugin that releases its per-operation record when the
+operation stops and its children have all stopped must take `nChannels` as the child count to wait
+for. Releasing earlier is a use-after-free: `stopEvent` for a collective only means it was enqueued,
+and the `ncclProfileKernelCh` events are delivered afterwards, from the profiler thread.
+
+Both fields are `uint8_t` in every descriptor version, while RCCL raises `MAXCHANNELS` to 256 (512
+in an `ENABLE_WARP_SPEED` build). A count that does not fit is reported as 255 and RCCL warns once;
+plugins see a child count capped from above, never a wrapped one, so a record is released late
+rather than while it is still being written. An operation running on more than 255 channels is
+therefore released one or more children early — see *Known Limitations*.
+
+RCCL Addon collectives (DDA, GIN-SDMA) deliver no `ncclProfileKernelCh` events at all and report
+`nChannels == 0` together with `nWarps == 0`. That pair is the sentinel for "this collective has no
+KernelCh children": a plugin must not wait for any, and must not promote the 0 to a channel count
+of its own. Because a real collective never reports 0, `nChannels == 0` alone is enough to recognize
+an Addon collective; `nWarps == 0` is the historical second half of the sentinel.
+
 ## PXN
 
 PXN causes some proxy operations to be processed in a remote proxy thread that differs from the one that
@@ -535,6 +555,12 @@ thread. Thus, the proxy progress thread infrastructure is shared between the net
 the proxy is serving network requests the kernel profiling probing can be delayed, causing loss of
 accuracy. Similarly, if the CPU is under heavy load and the scheduling of the proxy progress thread is
 delayed, a similar loss of accuracy can be encountered.
+
+The `uint8_t` `coll.nChannels` and `p2p.nChannels` descriptor fields cannot express a channel count
+above 255, which RCCL's `MAXCHANNELS` of 256 (512 in an `ENABLE_WARP_SPEED` build) allows. Such a
+count is reported as 255, so a plugin that waits for that many `ncclProfileKernelCh` events releases
+its record before the last one or two arrive. `kernelCh.channelId` is `uint8_t` as well, so channel
+ids of 256 and above alias onto 0-255 in an `ENABLE_WARP_SPEED` build.
 
 To mitigate this effect, with version 4 of the profiler NCCL uses a per-channel ring buffer of 64 elements.
 Every counter is complemented by two timestamps (ptimers) supplied by the NCCL kernel (one for start and one
