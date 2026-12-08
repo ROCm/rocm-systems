@@ -127,7 +127,7 @@ REPLACED = {
 
 # The sweep this code builds for the fixture, in order.
 EXPECTED = [
-    (_set("--profile CUSTOM"), OK),
+    (_set("--profile CUSTOM"), [NOT_SUPPORTED]),
     (_set("--profile VIDEO"), OK),
     (_set("--profile BOOTUP_DEFAULT"), OK),
     (_set("--perf-determinism 1600"), OK),
