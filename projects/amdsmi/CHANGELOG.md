@@ -286,6 +286,10 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
 - **Fixed `amdsmi_get_gpu_total_ecc_count()` in the Rust API returning wrong totals**.  
   - The counts were added to uninitialized memory, so the totals could be wrong. The Rust activity, power, clock and per-block ECC queries now also zero their output before the call.
 
+- **Fixed four APIs accepting out-of-range arguments**.  
+  - `amdsmi_get_gpu_ecc_status()` and `amdsmi_get_gpu_ras_block_features_enabled()` return `AMDSMI_STATUS_INVAL` for a `block` that is not exactly one block from `AMDSMI_GPU_BLOCK_FIRST` to `AMDSMI_GPU_BLOCK_LAST`, and `amdsmi_get_gpu_power_profile_presets()` for a `sensor_ind` other than 0. These checks apply even on devices where the call is otherwise not supported.
+  - `amdsmi_get_cpu_cores_per_socket()` returns `AMDSMI_STATUS_INVAL` when `sock_count` is not the CPU socket count from `amdsmi_get_cpu_socket_count()`, including 0.
+
 ### Upcoming Changes
 
 - **`amdsmi_get_gpu_driver_info()` and `amdsmi_driver_info_t` will be removed in a future major release**.  
