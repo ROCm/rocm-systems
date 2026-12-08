@@ -8481,8 +8481,12 @@ amdsmi_status_t amdsmi_get_cpu_model_name(amdsmi_processor_handle processor_hand
 
 amdsmi_status_t amdsmi_get_cpu_cores_per_socket(uint32_t sock_count,
                                                 amdsmi_sock_info_t* sock_info) {
-  (void)(sock_count);
-  amdsmi_status_t status;
+  uint32_t num_sockets = 0;
+  amdsmi_status_t status =
+      amd::smi::AMDSmiSystem::getInstance().get_sys_num_of_cpu_sockets(&num_sockets);
+  if (status != AMDSMI_STATUS_SUCCESS) return status;
+  if (sock_count != num_sockets) return AMDSMI_STATUS_INVAL;
+
   uint32_t core_num;
   status = amd::smi::AMDSmiSystem::getInstance().get_sys_cpu_cores_per_socket(&core_num);
   if (status != AMDSMI_STATUS_SUCCESS) return status;
