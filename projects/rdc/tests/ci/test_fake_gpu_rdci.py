@@ -388,6 +388,15 @@ def test_fieldgroup_refuses_a_field_id_past_int_max(rdcd):
         assert f"Field {fid} is not supported" in _text(r), _text(r)
 
 
+def test_fieldgroup_refuses_unknown_field_ids_when_it_creates_or_adds(rdcd):
+    # Both paths that read -f check the ID first: -c creates a group, -g adds to one.
+    for fid in ("2147483648", "4294967295", "4294967296"):
+        for args in (("-c", "unknown", "-f", fid), ("-g", "1", "-f", fid)):
+            r = _rdci(rdcd, "fieldgroup", *args)
+            assert r.returncode == RDC_ST_BAD_PARAMETER, (args, _text(r))
+            assert f"Field {fid} is not supported" in _text(r), (args, _text(r))
+
+
 def test_rdcd_refuses_unknown_field_ids(rdcd):
     got = _api_child(f"127.0.0.1:{rdcd.port}", "fields", dict(os.environ))
     rdcd.check_alive("unknown field IDs")
