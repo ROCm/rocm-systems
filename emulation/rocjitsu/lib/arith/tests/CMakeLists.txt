@@ -287,14 +287,15 @@ if(UNIX AND CMAKE_NM AND RJ_ARITH_ENABLE_X86_64)
         NAME rj_arith.baseline_linkage_regression
         COMMAND
             ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DCXX=${CMAKE_CXX_COMPILER}
-            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/linkage-fixtures -P
+            -DWORK=${CMAKE_CURRENT_BINARY_DIR}/linkage-fixtures
+            -DAUDIT=${PROJECT_SOURCE_DIR}/cmake/rj_check_isa_symbols.cmake -P
             ${CMAKE_CURRENT_SOURCE_DIR}/common/baseline_linkage_test.cmake
     )
     add_test(
         NAME rj_arith.baseline_linkage
         COMMAND
             ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DARCHIVE=$<TARGET_FILE:rj_arith>
-            -P ${CMAKE_CURRENT_SOURCE_DIR}/common/baseline_linkage.cmake
+            -P ${PROJECT_SOURCE_DIR}/cmake/rj_check_isa_symbols.cmake
     )
 endif()
 

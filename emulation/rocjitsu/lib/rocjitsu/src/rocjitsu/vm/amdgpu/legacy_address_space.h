@@ -2144,6 +2144,14 @@ private:
       return true;
     }
     if (size == transactions_.chunk_size(address, size)) {
+      // Overlap the host cache fill with stripe lookup and admission.
+      // A guarded client read can still have an invalid host address.
+      if (!into_memory) {
+        __builtin_prefetch(host);
+        if (size > 64) {
+          __builtin_prefetch(reinterpret_cast<void *>(reinterpret_cast<uintptr_t>(host) + 64));
+        }
+      }
       const auto [first, last] = backing_copy_stripes(host, size, host_backing_key);
       auto first_lock = backing_atomic_mutex_at(first).lock_copy(into_memory);
       std::unique_lock<BackingLock> last_lock;

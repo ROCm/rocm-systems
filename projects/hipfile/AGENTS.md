@@ -102,7 +102,9 @@ other project without asking.
   CXX, and HIP languages, and configuring needs ROCm's HIP compiler.
   `amdclang++` is the usual C++ compiler, and the one TheRock uses, but the
   code has to build with upstream Clang and GCC too (see
-  [C and C++](#c-and-c)). Set `CMAKE_HIP_ARCHITECTURES` to limit the GPU
+  [C and C++](#c-and-c)). The standard library has to provide `<format>`:
+  libstdc++ 13 (GCC 13) or later, which is the oldest that CI's images and
+  TheRock use. Set `CMAKE_HIP_ARCHITECTURES` to limit the GPU
   targets the kernel is built for; CI's list is in
   [hipfile-build.yml](../../.github/workflows/hipfile-build.yml).
 
@@ -227,13 +229,13 @@ Notes:
 - **The public headers are C**, and C11 and C++11 consumers both have to be
   able to include them. Keep them free of C++-isms and of anything newer than
   C11 or C++11, and keep each one self-contained. Every build with
-  `BUILD_TESTING=ON`, including CI's, compiles `hipfile.h` as C11 and as
+  `BUILD_TESTING=ON`, including CI's, compiles both headers as C11 and as
   C++11 with `-Wall -Wextra -Werror -pedantic`
   ([`test/header`](test/header)), so a violation breaks the build. A macro is
   only checked where it's expanded, so when you add a macro to `hipfile.h`,
-  use it in [`test/header/header-check.c`](test/header/header-check.c).
-  The test doesn't include `hipfile-api-trace.h`, so check that one by hand
-  when you change it.
+  use it in [`test/header/header-check.c`](test/header/header-check.c),
+  and when you add one to `hipfile-api-trace.h`, use it in
+  [`test/header/api-trace-header-check.c`](test/header/api-trace-header-check.c).
 - **hipFile mirrors NVIDIA's cuFile API**, and HIPIFY maps cuFile calls onto
   it. Keep the two compatible, and update
   [docs/reference/hipFile-cuFile-compatibility.rst](docs/reference/hipFile-cuFile-compatibility.rst)
@@ -370,10 +372,23 @@ async-monitor locks. Batch operations run on an internal thread pool
   rest of the `ato*` family, the `strto*` family, or `sscanf()`). They
   report errors badly or not at all. Use `std::from_chars`, and check both
   the error code and that it consumed all the text.
-- **Advisory: don't print with `printf()` or its relatives.** Their
-  arguments arrive without their types. Format with `std::format()`, whose
-  format string is checked against the arguments when it compiles. The
-  examples are the exception, since they're C++17.
+- **Format text with `std::format()`, not `printf()` and its relatives.**
+  `printf()`'s arguments arrive without their types. `std::format()`'s
+  format string is checked against the arguments when it compiles, and `{}`
+  works for any type, so there's no `%ld`-style specifier to get wrong. Use
+  it as well when you build text from pieces, rather than a string stream or
+  a chain of `+` and `std::to_string()`.
+  - `std::print()` is C++23. To print, write the formatted string to a
+    stream (`std::cerr << std::format(...)`) or pass it to `Sys::syslog()`.
+  - To append to a string, use `std::format_to(std::back_inserter(text), ...)`.
+    To fill a fixed-size buffer, use `std::format_to_n()`, which doesn't
+    NUL-terminate what it writes.
+  - `<<` can stay where it only streams a value, with no text or formatting
+    around it, such as `std::cerr << e.what() << '\n'`.
+  - `std::format()` allocates its result, so keep it off the hot path (see
+    [Data path performance](#data-path-performance)).
+  - The examples are the exception, since they're C++17, and so is
+    `test/legacy`, which is temporary.
 
 ## Portability
 
@@ -386,9 +401,9 @@ model.
   `size_t` for sizes, `ptrdiff_t` for pointer differences, the fixed-width
   types from `<cstdint>` for everything with a defined width, and `hoff_t`
   for file offsets at the API.
-- **Watch the APIs that are tied to `long`**: `printf()`'s `%ld`/`%lu` (use
-  the `<cinttypes>` macros, or `%zu` for `size_t`) and integer literal
-  suffixes (`L`, `UL`).
+- **Watch the APIs that are tied to `long`**: `printf()`'s `%ld`/`%lu`,
+  where `printf()` is still used (use the `<cinttypes>` macros, or `%zu` for
+  `size_t`), and integer literal suffixes (`L`, `UL`).
 - **Keep Linux-specific code behind the wrappers.** System calls go through
   `Sys`, and mount information through `MountInfo`
   ([`src/amd_detail/mountinfo.h`](src/amd_detail/mountinfo.h)). Don't
@@ -559,8 +574,9 @@ warnings have their own suppression mechanism, described under
   them.
 - **Sanitizer-clean**: the unit tests must run without a report from any
   sanitizer, and any change that involves pointers, memory, or concurrency
-  must be tested this way. The sanitizers need Clang (`amdclang++` or
-  `clang++`). Build in two build directories, one configured with
+  must be tested this way. The sanitizers work with Clang (`amdclang++` or
+  `clang++`) and GCC, but GCC has fewer of the checks, so use Clang if you
+  build with only one. Build in two build directories, one configured with
   `-DHIPFILE_USE_SANITIZERS=ON` (AddressSanitizer, LeakSanitizer,
   UndefinedBehaviorSanitizer, and the other checks listed in
   [`HipFileSanitizers.cmake`](cmake/HipFileSanitizers.cmake)) and one with
@@ -570,11 +586,15 @@ warnings have their own suppression mechanism, described under
   time it's configured. If ThreadSanitizer aborts at startup with an
   "unexpected memory mapping" error, lower the address-space randomization
   with `sudo sysctl vm.mmap_rnd_bits=28`. The LeakSanitizer suppressions in
-  [`cmake/lsan-suppressions.supp`](cmake/lsan-suppressions.supp) cover only
+  [`cmake/lsan-suppressions.supp`](cmake/lsan-suppressions.supp) and the
+  ThreadSanitizer suppressions in
+  [`cmake/tsan-suppressions.supp`](cmake/tsan-suppressions.supp) cover only
   the ROCm runtime; don't add suppressions for hipFile's own code. Don't add
   sanitizer flags anywhere but `HipFileSanitizers.cmake`. CI:
   [hipfile-sanitizers.yml](../../.github/workflows/hipfile-sanitizers.yml),
-  with `amdclang++`.
+  with `amdclang++` and `g++`, which also runs the `batch_mt` stress test
+  under ThreadSanitizer with both, and the `state_mt` stress test with
+  `amdclang++` on an AIS runner, since it needs a GPU.
 - **Advisory: valgrind-clean.** Valgrind's memcheck finds reads of
   uninitialized memory, which the sanitizers don't look for. Run it on the
   unit tests in a GCC build without the sanitizers (valgrind can't run a
@@ -756,8 +776,23 @@ Python code must run on **Python 3.10**. Don't use anything newer, such as
   so put new settings in `Doxyfile`. CI:
   [hipfile-doxygen.yml](../../.github/workflows/hipfile-doxygen.yml), which
   builds the target, PDF included. It's started with the C++ build, so it
-  doesn't run when only Markdown or reStructuredText files change. Nothing in
-  hipFile's CI runs Sphinx.
+  doesn't run when only Markdown or reStructuredText files change.
+
+  Sphinx must not warn either. The packages in
+  `docs/sphinx/requirements.txt` need Python 3.10 to 3.12, the versions
+  Read the Docs uses. To build the way CI does, with warnings as errors:
+
+  ```bash
+  python3 -m sphinx -b html -W --keep-going \
+    -D external_projects_remote_repository= docs docs/_build/html
+  ```
+
+  `-D external_projects_remote_repository=` makes `rocm_docs` use the list
+  of ROCm projects bundled with it, rather than fetching it from GitHub,
+  which warns when GitHub rate-limits the request. CI:
+  [hipfile-sphinx.yml](../../.github/workflows/hipfile-sphinx.yml), when
+  anything in `docs`, `hipfile.h`, the top-level `CMakeLists.txt` (which
+  holds the version), or the workflow file changes.
 - **Document user-visible behavior.** A new environment variable or
   configuration setting goes in
   [docs/reference/hipFile-environment-variables.rst](docs/reference/hipFile-environment-variables.rst),

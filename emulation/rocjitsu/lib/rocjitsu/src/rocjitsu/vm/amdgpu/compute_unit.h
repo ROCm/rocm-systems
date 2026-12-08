@@ -1525,7 +1525,17 @@ public:
   /// need not observe a later write through another handle.
   /// @param base Register index in the VGPR file.
   /// @returns Const pointer to one register's raw lane data.
-  virtual const uint8_t *raw_vgpr_data(uint32_t base) const = 0;
+  const uint8_t *raw_vgpr_data(uint32_t base) const {
+    assert(base < config_.num_wf_slots * vgpr_allocation_block_size());
+    const auto *reg = vgpr_storage_lane_count_ == 64
+                          ? reinterpret_cast<const uint8_t *>(vgpr64_.find(base))
+                          : reinterpret_cast<const uint8_t *>(vgpr32_.find(base));
+    if (reg) {
+      assert(reg == lookup_vgpr_data(base));
+      return reg;
+    }
+    return lookup_vgpr_data(base);
+  }
 
   /// @brief Return a mutable raw pointer to one VGPR.
   /// @details This bypasses the instruction-facing RegisterAccess boundary.
@@ -1536,7 +1546,16 @@ public:
   /// register's lanes and remains stable until the owning wave retires.
   /// @param base Register index in the VGPR file.
   /// @returns Mutable pointer to one register's raw lane data.
-  virtual uint8_t *raw_vgpr_data(uint32_t base) = 0;
+  uint8_t *raw_vgpr_data(uint32_t base) {
+    assert(base < config_.num_wf_slots * vgpr_allocation_block_size());
+    auto *reg = vgpr_storage_lane_count_ == 64 ? reinterpret_cast<uint8_t *>(vgpr64_.find(base))
+                                               : reinterpret_cast<uint8_t *>(vgpr32_.find(base));
+    if (reg) {
+      assert(reg == lookup_vgpr_data(base));
+      return reg;
+    }
+    return lookup_vgpr_data(base);
+  }
 
   /// @brief Visit a logical physical-VGPR range in register order.
   /// @details Each callback span contains exactly one register's lanes. Backing
@@ -1647,6 +1666,7 @@ public:
     assert(decoder != nullptr);
     assert(!has_active_wfs());
     decoded_inst_cache_.clear();
+    direct_alu_hints_ = false;
     decoder_ = std::move(decoder);
   }
 
@@ -1776,6 +1796,7 @@ protected:
     Issued,
   };
   struct InstructionVmSnapshot;
+  static InstructionVmSnapshot *&instruction_snapshot_slot();
 
   /// @brief Fetch, decode, execute one instruction from the given wavefront.
   IssueOutcome issue_instruction(Wavefront *wf,
@@ -1797,7 +1818,8 @@ protected:
       std::conditional_t<EnableAsync, AsyncInstructionWindowStorage *, NoAsyncWindow>;
   /// @brief Share ordinary instruction execution with the optional scoreboard adapter.
   /// @returns Whether an instruction issued, as for issue_instruction().
-  template <bool EnableAsync>
+  /// @tparam RetainedSync The wave has a retained VM, no pending trap and no active debugger.
+  template <bool EnableAsync, bool RetainedSync = false>
   IssueOutcome issue_instruction_impl(Wavefront *wf, InstructionVmSnapshot *&snapshot_slot,
                                       MaybeAsyncWindow<EnableAsync> window = {},
                                       MaybeAsyncWindowStorage<EnableAsync> storage = {});
@@ -1888,6 +1910,10 @@ protected:
   GpuMemory *memory_;
   uint32_t wf_size_ = 0;
   uint32_t vgpr_storage_lane_count_ = 0;
+  simdojo::MaterializedRegisters<simdojo::VectorReg<64, uint32_t>> vgpr64_;
+  simdojo::MaterializedRegisters<simdojo::VectorReg<32, uint32_t>> vgpr32_;
+  virtual const uint8_t *lookup_vgpr_data(uint32_t base) const = 0;
+  virtual uint8_t *lookup_vgpr_data(uint32_t base) = 0;
   uint32_t vgpr_allocation_block_size_ = 0;
   uint32_t shader_engine_id_ = 0;
   uint32_t shader_engine_cu_index_ = 0;
@@ -1898,6 +1924,7 @@ protected:
   uint32_t scratch_scoreboard_base_ = 0;
   bool sram_ecc_ = false;
   const bool setreg_vgpr_msb_fixup_ = false;
+  bool direct_alu_hints_ = false;
   std::unique_ptr<Decoder> decoder_;
   SgprFile sgpr_file_{"sgpr"};
   /// Null slots are idle; materialized waves persist across dispatches.
@@ -2239,7 +2266,7 @@ protected:
   std::vector<uint32_t> gws_progress_processes_;
   std::vector<uint32_t> gws_step_progress_processes_;
 
-  void record_gws_instruction_progress(uint32_t process_id) {
+  [[gnu::always_inline]] void record_gws_instruction_progress(uint32_t process_id) {
     if (gws_device_->any_parked()) [[unlikely]] {
       record_parked_gws_progress(process_id);
     }
@@ -2553,6 +2580,11 @@ public:
                   "AccVGPR allocation base must match execution-side addressing");
     const uint32_t vgprs_per_block = this->vgpr_allocation_block_size();
     vgpr_file_.init(config.num_wf_slots * vgprs_per_block, vgprs_per_block);
+    if constexpr (Isa::WF_SIZE_MAX == 64) {
+      this->vgpr64_ = vgpr_file_.materialized_registers();
+    } else {
+      this->vgpr32_ = vgpr_file_.materialized_registers();
+    }
     this->sram_ecc_ = Isa::SRAM_ECC;
   }
 
@@ -2640,16 +2672,16 @@ public:
     }
   }
 
-  /// @returns Const pointer to one VGPR's raw lane data.
-  const uint8_t *raw_vgpr_data(uint32_t base) const override {
+private:
+  const uint8_t *lookup_vgpr_data(uint32_t base) const override {
     return reinterpret_cast<const uint8_t *>(&vgpr_file_[base]);
   }
 
-  /// @returns Mutable pointer to one VGPR's raw lane data.
-  uint8_t *raw_vgpr_data(uint32_t base) override {
+  uint8_t *lookup_vgpr_data(uint32_t base) override {
     return reinterpret_cast<uint8_t *>(&vgpr_file_[base]);
   }
 
+public:
   void copy_raw_vgprs_to(uint32_t base, uint32_t count,
                          std::span<std::byte> destination) const override {
     vgpr_file_.copy_to(base, count, destination);

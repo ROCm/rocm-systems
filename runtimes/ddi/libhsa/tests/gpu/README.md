@@ -5,15 +5,31 @@
 
 After the [CMake build](../../../../README.md#build-with-cmake), run
 `./run_gpu_smokes.sh /path/to/build/lib` on a machine with a GFX1201
-GPU, accessible `/dev/kfd` and DRM render node, a C compiler, and GNU
-`timeout`. The script verifies with `ldd` that each C probe resolves the
-staged image. The callback probe performs ten cycles where one async
+GPU with host-visible local memory, accessible `/dev/kfd` and DRM render
+node, a C compiler and GNU `timeout`. Expose only the intended GFX1201 to
+the probes on a multi-GPU host. The script verifies with `ldd` that each
+C probe resolves the staged image. The shutdown probe performs ten cycles where one async
 signal handler shuts down HSA while another registration remains active,
 then waits for successful reinitialization.
 
-The PC sampling probe checks extension and configuration queries. When
-sampling is unavailable, it also checks that session creation preserves the
-output handle. Each probe has a 30-second subprocess watchdog.
+The copy probe runs a synchronous copy between two words in a GPU-only
+mapping from an HSA asynchronous function. It checks the copied data,
+release of the mapping and shutdown. It also checks that public queue
+destruction is rejected inside the callback and succeeds on the main thread.
+
+The interception probe creates system and local MULTI rings through the
+private tooling hook. It notifies each pair in reverse reservation order
+and reuses every slot once. It checks both GPU completion and public ring
+consumption before reusing a signal.
+
+The PC sampling probe checks extension and configuration queries. On a
+supported agent it needs an available sampling session. It checks creation,
+repeated start and stop, flush, restart and destruction while active.
+Run it on an idle GPU. It does not require sample delivery. See the
+[observed GFX1201 dispatch stall](../../README.md#debugger-and-trap-ownership)
+before enabling sampling under load. When sampling is unsupported, the
+probe checks that creation preserves the output handle.
+Each probe has a 30-second subprocess watchdog.
 
 The logging probe writes a queue creation record to a caller-owned C `FILE*`,
 disables logging before closing that stream, and checks its contents. It then
@@ -23,10 +39,13 @@ Run `./run_kernel_comparison.sh /path/to/build/lib/libhsa_runtime64.so`
 with `hipcc`, `clang-offload-bundler`, and installed ROCr to compare a real
 GFX1201 HSA workload. The script compiles the checked-in HIP kernel to one
 code object, then runs separate 40-second guarded processes against rocddi and
-ROCr. Each
-process selects an allocatable fine-grained CPU kernarg pool, grants GPU
+ROCr. Each process selects an allocatable fine-grained CPU kernarg pool, grants GPU
 access to output and arguments, loads and freezes the code object, and
 submits 16 kernel dispatch packets. Every completion must increment the
-host-visible output exactly once. The script compares the results and prints
-library, code-object, and probe hashes. This checks one dispatch and memory
-path on the current GPU; it does not cover other kernels or hardware.
+host-visible output exactly once. The rocddi run also checks the legacy and
+executable symbol queries against each other for the dispatch kernel and a
+second kernel with a 64-byte-aligned vector argument. Both must report a
+multiple of 16 bytes for the allocation size. Some reference releases return
+the raw descriptor size. The script logs that value and rounds it up to
+compare allocation sizes. It also compares dispatch results and prints
+library, code-object, and probe hashes.

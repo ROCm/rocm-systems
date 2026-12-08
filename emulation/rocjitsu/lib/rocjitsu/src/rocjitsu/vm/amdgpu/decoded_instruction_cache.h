@@ -54,21 +54,14 @@ public:
   [[gnu::always_inline]] DecodeResult decode(Decoder &decoder, uint64_t pc, uint32_t vmid,
                                              Words words, const DecodeErrorEmitter &emit_error,
                                              bool enabled = true) {
-    if (enabled && entries_) {
+    if (enabled && entries_) [[likely]] {
       auto &entry = entries_->slots[pc_index(pc)];
-      if (entry.instruction && entry.vmid == vmid &&
-          std::equal(words.begin(), words.end(), entry.words.begin())) {
+      if (entry.instruction && entry.matches(vmid, words)) [[likely]] {
         primary_hit_ = reinterpret_cast<uintptr_t>(entry.instruction.get());
         return std::move(entry.instruction);
       }
-      primary_hit_ = 0;
-      auto &shared = entries_->slots[entries_->content_slots[content_index(words)]];
-      if (shared.instruction && shared.vmid == vmid &&
-          std::equal(words.begin(), words.end(), shared.words.begin())) {
-        return std::move(shared.instruction);
-      }
     }
-    return decode_miss(decoder, words, emit_error, enabled);
+    return decode_miss(decoder, vmid, words, emit_error, enabled);
   }
 
   /// Return an instruction with the PC, VMID and words passed to decode().
@@ -87,8 +80,7 @@ public:
         // A nested decode, installation or clear replaces the hint, so no
         // intervening operation could have reused the empty slot.
         auto &entry = entries_->slots[pc_index(pc)];
-        assert(!entry.instruction && entry.vmid == vmid &&
-               std::equal(words.begin(), words.end(), entry.words.begin()));
+        assert(!entry.instruction && entry.matches(vmid, words));
         entry.instruction.swap(instruction);
         return;
       }
@@ -105,8 +97,19 @@ public:
 
 private:
   struct Entry {
-    uint32_t vmid = 0;
-    std::array<uint32_t, kNumWords> words{};
+    // Compare the ordinary 16-byte fetch as one unit. Pair the rarely used
+    // extension with the namespace so all five fetched words still count.
+    static uint64_t suffix(uint32_t vmid, Words words) {
+      return (uint64_t{words.back()} << 32) | vmid;
+    }
+
+    [[gnu::always_inline]] bool matches(uint32_t vmid, Words words) const {
+      return extension == suffix(vmid, words) &&
+             std::equal(window.begin(), window.end(), words.begin());
+    }
+
+    std::array<uint32_t, kNumWords - 1> window{};
+    uint64_t extension = 0;
     std::unique_ptr<Instruction> instruction;
   };
 
@@ -130,10 +133,18 @@ private:
   }
 
   // Keep allocation and decoder setup out of the per-instruction cache-hit path.
-  RJ_NOINLINE DecodeResult decode_miss(Decoder &decoder, Words words,
+  RJ_NOINLINE DecodeResult decode_miss(Decoder &decoder, uint32_t vmid, Words words,
                                        const DecodeErrorEmitter &emit_error, bool enabled) {
-    if (enabled && !entries_) {
-      entries_ = std::make_unique<Table>();
+    if (enabled) {
+      if (entries_) {
+        primary_hit_ = 0;
+        auto &shared = entries_->slots[entries_->content_slots[content_index(words)]];
+        if (shared.instruction && shared.matches(vmid, words)) {
+          return std::move(shared.instruction);
+        }
+      } else {
+        entries_ = std::make_unique<Table>();
+      }
     }
     Instruction::ScopedHeapAllocation heap_allocation;
     auto decoded = decoder.decode(words.data(), emit_error);
@@ -142,8 +153,8 @@ private:
     return decoded;
   }
 
-  static bool borrows_fetch_buffer(const Instruction &instruction, Words words) {
-    const auto raw = reinterpret_cast<uintptr_t>(instruction.raw_encoding());
+  [[gnu::always_inline]] static bool borrows_fetch_buffer(const Instruction &inst, Words words) {
+    const auto raw = reinterpret_cast<uintptr_t>(inst.raw_encoding());
     const auto begin = reinterpret_cast<uintptr_t>(words.data());
     return raw >= begin && raw - begin < words.size_bytes();
   }
@@ -160,8 +171,8 @@ private:
     if (entry.instruction) {
       evict(entry);
     }
-    entry.vmid = vmid;
-    std::copy(words.begin(), words.end(), entry.words.begin());
+    entry.extension = Entry::suffix(vmid, words);
+    std::copy_n(words.begin(), entry.window.size(), entry.window.begin());
     entry.instruction = std::move(instruction);
     entries_->content_slots[content_index(words)] = static_cast<uint8_t>(slot);
   }

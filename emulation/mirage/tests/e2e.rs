@@ -258,6 +258,34 @@ fn the_builtin_agents_are_unpacked_on_first_use() {
     assert!(shown.is_object(), "{shown}");
 }
 
+#[cfg(feature = "rocjitsu")]
+#[test]
+fn saved_arithmetic_policy_is_rejected_by_hardware_dbt() {
+    let env = Env::new();
+    let mut profile: serde_json::Value =
+        serde_json::from_str(&env.ok(&["profile", "show", "mi350x"])).unwrap();
+    profile["emulator"]["options"]["arithmetic_semantics"] =
+        serde_json::json!({"String": "bit_exact_strict"});
+    for (name, backend, args) in [
+        ("strict-cpu", "rocjitsu", vec!["--emulator", "rocjitsu-dbt"]),
+        ("strict-dbt", "rocjitsu-dbt", vec![]),
+    ] {
+        profile["name"] = name.into();
+        profile["emulator"]["emulator"] = backend.into();
+        let source = env.root().join(format!("{name}.json"));
+        std::fs::write(&source, serde_json::to_vec(&profile).unwrap()).unwrap();
+        env.ok(&["profile", "import", source.to_str().unwrap()]);
+        let mut run = vec!["run", "--profile", name];
+        run.extend(args);
+        run.extend(["--", "/bin/true"]);
+        let error = env.fails(&run);
+        assert!(
+            error.contains("unknown option `arithmetic_semantics` for emulator `rocjitsu-dbt`"),
+            "{error}"
+        );
+    }
+}
+
 #[test]
 fn profile_extra_fields_reach_the_daemon_config() {
     if skip_without_emulator() {

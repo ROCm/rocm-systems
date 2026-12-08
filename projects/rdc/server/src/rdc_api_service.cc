@@ -1344,7 +1344,8 @@ void RdcAPIServiceImpl::end_policy_stream(uint32_t group_id,
   rdc_status_t result = rdc_health_check(rdc_handle_, request->group_id(), &response);
 
   reply->set_status(result);
-  if (result != RDC_ST_OK) {
+  // A full response (RDC_ST_MAX_LIMIT) holds the incidents found until then.
+  if (result != RDC_ST_OK && result != RDC_ST_MAX_LIMIT) {
     return ::grpc::Status::OK;
   }
 

@@ -217,6 +217,9 @@ pub struct GpuInfo {
     pub gfx_minor: u32,
     /// Exact GFX stepping.
     pub gfx_stepping: u32,
+    /// Native graphics core IP major, minor, and revision when discovered.
+    /// This identity can differ from the compiler's GFX target.
+    pub gc_ip: Option<(u32, u32, u32)>,
     /// Packet and scratch dialect resolved from the native target at discovery.
     pub target_profile: GpuTargetProfile,
     /// Globally unique immutable GPU identifier when reported by the backend.
