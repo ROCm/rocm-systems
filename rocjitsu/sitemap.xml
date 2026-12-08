@@ -9,6 +9,10 @@
          <lastmod>2026-12-08</lastmod>
     </url>
     <url>
+         <loc>https://rocm.github.io/rocm-systems/rocjitsu/array-design/</loc>
+         <lastmod>2026-12-08</lastmod>
+    </url>
+    <url>
          <loc>https://rocm.github.io/rocm-systems/rocjitsu/async-instructions/</loc>
          <lastmod>2026-12-08</lastmod>
     </url>
@@ -38,6 +42,10 @@
     </url>
     <url>
          <loc>https://rocm.github.io/rocm-systems/rocjitsu/consan/</loc>
+         <lastmod>2026-12-08</lastmod>
+    </url>
+    <url>
+         <loc>https://rocm.github.io/rocm-systems/rocjitsu/cpu-design/</loc>
          <lastmod>2026-12-08</lastmod>
     </url>
     <url>
