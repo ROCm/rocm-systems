@@ -331,6 +331,24 @@ TEST(FieldValues, ACurrentBandwidthWithoutAMaximumHasNone) {
       });
 }
 
+// RDC_HEALTH_PCIE_REPLAY_COUNT is the field of the PCIe health component. A GPU that does not
+// report a replay count, such as an AMD Instinct MI210, gets UINT64_MAX from amd-smi, which RDC
+// returned as -1 with RDC_ST_OK. The read now fails and the value's status says the GPU does
+// not support the field, which a health watch can tell apart from a failed read.
+TEST(FieldValues, APcieReplayCountThatAmdSmiCannotReadIsNotSupported) {
+  with_fake({{"RDC_FAKE_SENTINEL", "amdsmi_get_pcie_info@1"}}, [](RdcMetricFetcherImpl& fetcher) {
+    rdc_field_value value = dirty_value();
+    ASSERT_EQ(fetcher.fetch_smi_field(0, RDC_HEALTH_PCIE_REPLAY_COUNT, &value), RDC_ST_OK);
+    EXPECT_EQ(value.status, RDC_ST_OK);
+    EXPECT_EQ(value.type, INTEGER);
+    EXPECT_GE(value.value.l_int, 0);
+    value = dirty_value();
+    EXPECT_EQ(fetcher.fetch_smi_field(1, RDC_HEALTH_PCIE_REPLAY_COUNT, &value), RDC_ST_SMI_ERROR);
+    EXPECT_EQ(value.status, RDC_ST_NOT_SUPPORTED);
+    EXPECT_EQ(value.value.l_int, 0);
+  });
+}
+
 // With as many valid clocks as partitions, each partition reads a valid clock, not
 // the reading in its own slot.
 TEST(FieldValues, PartitionClocksSkipUnavailableReadings) {
