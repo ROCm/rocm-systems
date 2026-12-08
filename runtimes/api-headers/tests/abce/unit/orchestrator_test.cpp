@@ -10,6 +10,8 @@
 //   * Sizing == emission, for every ISA and op kind: the decoder must land on
 //     the last byte of every frame, or a ring would be silently corrupted.
 //   * Placement: back-to-back vs fan-out follows the batch total.
+//   * Frame grouping: each frame carries exactly the ops placed on its engine,
+//     in batch order.
 //   * Submit places exactly the bytes the map phase produced.
 
 #include <gtest/gtest.h>
@@ -19,6 +21,7 @@
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "abce_test_harness.hpp"
@@ -543,6 +546,132 @@ TEST(Placement, ALoneCopyIsNeverTreatedAsABatch) {
   Mapper mapper(IsaByName("gfx942"), options);
   EXPECT_EQ(FramesFor(mapper, MakeLinearBatch(1, 64 * kKiB)), 1u);
   EXPECT_EQ(FramesFor(mapper, MakeLinearBatch(1, 1 * kMiB)), 1u);
+}
+
+//===----------------------------------------------------------------------===//
+// Frame grouping
+//===----------------------------------------------------------------------===//
+
+// Destination of every linear copy packet in one frame. A fused packet's copy
+// body follows its wait block when the header carries one.
+std::vector<uint64_t> CopyDestinations(const Mapper& mapper, const abce_plan_t& plan,
+                                       uint32_t frame_idx) {
+  const std::vector<uint8_t> bytes = Mapper::FrameBytes(plan, frame_idx);
+  std::vector<uint64_t> destinations;
+  for (const abce_test::DecodedPacket& packet : mapper.WalkFrame(plan, frame_idx).packets) {
+    const bool fused = packet.name == "COPY_LINEAR_WAITSIGNAL";
+    if (!fused && packet.name != "COPY_LINEAR") continue;
+    std::vector<uint32_t> words(packet.dwords);
+    std::memcpy(words.data(), bytes.data() + packet.byte_offset, packet.dwords * sizeof(uint32_t));
+    const uint32_t body = (fused && ((words[0] >> 30) & 1u)) ? 7u : 0u;
+    destinations.push_back((uint64_t{words[body + 6]} << 32) | words[body + 5]);
+  }
+  return destinations;
+}
+
+// gfx1250 places copies below ABCE_LARGE_COPY_MIN_SIZE round-robin, so copy i
+// lands on engine i % 4 and the frame builder receives the batch interleaved.
+// Each frame must carry exactly its own engine's copies, in batch order: a ring
+// starts its copies in the order the frame lists them.
+TEST(FrameGrouping, EachFrameCarriesTheCopiesOfItsEngineInBatchOrder) {
+  constexpr uint32_t kNumEngines = 4;
+  constexpr uint32_t kNumCopies = 10;
+  const std::vector<abce_copy_op_t> copies = MakeLinearBatch(kNumCopies, 64 * kKiB);
+  for (const bool prefer_fused : {true, false}) {
+    SCOPED_TRACE(prefer_fused ? "fused bodies" : "plain bodies");
+    MapperOptions options;
+    options.num_engines = kNumEngines;
+    Mapper mapper(IsaByName("gfx1250"), options);
+    abce_copy_metadata_t metadata = mapper.NewMetadata();
+    metadata.prefer_fused = prefer_fused;
+    abce_plan_t plan;
+    ASSERT_EQ(mapper.Map(copies, metadata, &plan), ABCE_STATUS_OK);
+    ASSERT_EQ(plan.num_frames, kNumEngines);
+
+    uint32_t seen_engines = 0;
+    for (uint32_t frame_idx = 0; frame_idx < plan.num_frames; ++frame_idx) {
+      const uint32_t engine = plan.frames[frame_idx].engine;
+      SCOPED_TRACE(::testing::Message() << "frame " << frame_idx << " on engine " << engine);
+      ASSERT_LT(engine, kNumEngines);
+      EXPECT_EQ(seen_engines & (1u << engine), 0u) << "two frames share an engine";
+      seen_engines |= 1u << engine;
+
+      std::vector<uint64_t> expected;
+      for (uint32_t copy_idx = engine; copy_idx < kNumCopies; copy_idx += kNumEngines)
+        expected.push_back(reinterpret_cast<uintptr_t>(copies[copy_idx].dst));
+      EXPECT_EQ(plan.frames[frame_idx].num_ops, expected.size());
+      EXPECT_EQ(CopyDestinations(mapper, plan, frame_idx), expected);
+    }
+  }
+}
+
+//===----------------------------------------------------------------------===//
+// Engine choices
+//===----------------------------------------------------------------------===//
+
+std::vector<uint32_t> RankedEngines(const abce_plan_frame_t& frame) {
+  return std::vector<uint32_t>(frame.ranked_engines,
+                               frame.ranked_engines + frame.num_ranked_engines);
+}
+
+TEST(EngineChoices, FramesReportNoAlternativesUnlessRequested) {
+  MapperOptions options;
+  options.num_engines = 4;
+  Mapper mapper(IsaByName("gfx942"), options);
+  abce_copy_metadata_t metadata = mapper.NewMetadata();
+  metadata.linear_batch_mode = ABCE_LINEAR_BATCH_MODE_FORCE_FAN_OUT;
+  abce_plan_t plan;
+  ASSERT_EQ(mapper.Map(MakeLinearBatch(4, 64 * kKiB), metadata, &plan), ABCE_STATUS_OK);
+  for (uint32_t frame_idx = 0; frame_idx < plan.num_frames; ++frame_idx)
+    EXPECT_EQ(plan.frames[frame_idx].num_ranked_engines, 0u) << "frame " << frame_idx;
+}
+
+// gfx90a reserves SDMA0 for H2D and SDMA1 for D2H, so a mixed batch has no
+// engine legal for every copy. Each frame must still list the engine legal for
+// its own copies.
+TEST(EngineChoices, Gfx90aMixedBatchListsTheLegalEnginesOfEachFrame) {
+  MapperOptions options;
+  options.num_engines = 2;
+  Mapper mapper(IsaByName("gfx90a"), options);
+  abce_copy_op_t device_to_host = MakeHostToDevice(0x200000, 0x300000, 64 * kKiB);
+  std::swap(device_to_host.src_end, device_to_host.dst_end);
+  const std::vector<abce_copy_op_t> copies = {MakeHostToDevice(0x0, 0x100000, 64 * kKiB),
+                                              device_to_host,
+                                              MakeHostToDevice(0x400000, 0x500000, 64 * kKiB)};
+  abce_copy_metadata_t metadata = mapper.NewMetadata();
+  metadata.linear_batch_mode = ABCE_LINEAR_BATCH_MODE_FORCE_FAN_OUT;
+  metadata.rank_engine_choices = true;
+  abce_plan_t plan;
+  ASSERT_EQ(mapper.Map(copies, metadata, &plan), ABCE_STATUS_OK);
+  ASSERT_EQ(plan.num_frames, 2u);
+
+  for (uint32_t frame_idx = 0; frame_idx < plan.num_frames; ++frame_idx) {
+    const abce_plan_frame_t& frame = plan.frames[frame_idx];
+    SCOPED_TRACE(::testing::Message() << "frame " << frame_idx << " on engine " << frame.engine);
+    EXPECT_EQ(RankedEngines(frame), std::vector<uint32_t>{frame.engine});
+    EXPECT_TRUE(frame.has_engine_preference);
+  }
+}
+
+// gfx1250 has no built-in policy: every registered engine is legal for every
+// copy, and none is preferred.
+TEST(EngineChoices, Gfx1250FramesListEveryEngineWithoutPreference) {
+  constexpr uint32_t kNumEngines = 4;
+  MapperOptions options;
+  options.num_engines = kNumEngines;
+  Mapper mapper(IsaByName("gfx1250"), options);
+  abce_copy_metadata_t metadata = mapper.NewMetadata();
+  metadata.rank_engine_choices = true;
+  abce_plan_t plan;
+  ASSERT_EQ(mapper.Map(MakeLinearBatch(kNumEngines, 64 * kKiB), metadata, &plan), ABCE_STATUS_OK);
+  ASSERT_EQ(plan.num_frames, kNumEngines);
+
+  const std::vector<uint32_t> every_engine = {0, 1, 2, 3};
+  for (uint32_t frame_idx = 0; frame_idx < plan.num_frames; ++frame_idx) {
+    SCOPED_TRACE(::testing::Message() << "frame " << frame_idx);
+    EXPECT_EQ(RankedEngines(plan.frames[frame_idx]), every_engine);
+    EXPECT_FALSE(plan.frames[frame_idx].has_engine_preference);
+  }
 }
 
 //===----------------------------------------------------------------------===//

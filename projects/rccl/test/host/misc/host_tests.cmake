@@ -65,8 +65,7 @@ macro(rccl_add_misc_micro_binary _name _test)
     OBJECT_PREFIX rccl-misc-obj
     COMMON_INCLUDES
       ${RCCL_HOST_HIPIFY_DIR}/src/transport/net_ib_cast  # net_ib_ops_fault.h, included unqualified
-    COMMON_DEFS ${_MICRO_MISC_DEFS}
-    CATEGORIES_YAML "${CMAKE_CURRENT_SOURCE_DIR}/../test_categories_micro_misc.yaml")
+    COMMON_DEFS ${_MICRO_MISC_DEFS})
 endmacro()
 
 rccl_add_misc_micro_binary(rccl-UnitTestsMicroMiscAmdsmiWrap amdsmi-wrap-test.cc
@@ -86,6 +85,23 @@ rccl_add_misc_micro_binary(rccl-UnitTestsMicroMiscApiTrace api-trace-test.cc
 rccl_add_misc_micro_binary(rccl-UnitTestsMicroMiscArgcheck argcheck-test.cc)
 
 rccl_add_misc_micro_binary(rccl-UnitTestsMicroMiscCrypt crypt-test.cc)
+
+# crypt.cc with the OpenSSL 3 TLS backend. crypt-test.cc covers the build without TLS support.
+# In-tree (BUILD_TESTS) builds need OpenSSL 3 only with TLS_BACKEND=OPENSSL3; standalone builds always do.
+if(NOT BUILD_TESTS OR TLS_BACKEND STREQUAL "OPENSSL3")
+  find_package(OpenSSL 3.0 REQUIRED COMPONENTS SSL Crypto)
+  rccl_add_misc_micro_binary(rccl-UnitTestsMicroMiscCryptOpenssl3 crypt-openssl3-test.cc
+    EXTRA_DEFS NCCL_TLS_BACKEND_OPENSSL3=1
+    SOURCES
+      fakes/debug_fakes.cc
+      fakes/socket_fakes.cc)
+  target_include_directories(rccl-UnitTestsMicroMiscCryptOpenssl3 PRIVATE ${OPENSSL_INCLUDE_DIR})
+  # The OpenSSL 3 contexts as the library sets them up; libssl is dlopen'd at run time.
+  rccl_add_misc_micro_binary(rccl-UnitTestsMicroMiscCryptTls crypt-tls-test.cc
+    EXTRA_DEFS NCCL_TLS_BACKEND_OPENSSL3=1)
+  target_include_directories(rccl-UnitTestsMicroMiscCryptTls PRIVATE ${OPENSSL_INCLUDE_DIR})
+  target_link_libraries(rccl-UnitTestsMicroMiscCryptTls PRIVATE ${CMAKE_DL_LIBS})
+endif()
 
 rccl_add_misc_micro_binary(rccl-UnitTestsMicroMiscDvsymbols dvsymbols-test.cc
   PROCESS_ISOLATED
@@ -202,7 +218,8 @@ rccl_add_misc_micro_binary(rccl-UnitTestsMicroMiscLatencyProfilerCollTrace laten
 foreach(_fake ionic ionic-no-gda mlx5)
   string(REGEX REPLACE "-.*" "" _dv "${_fake}")
   add_library(rccl-micro-dv-provider-fake-${_fake} SHARED fakes/dv_provider_fake.cc)
-  set_target_properties(rccl-micro-dv-provider-fake-${_fake} PROPERTIES NO_SONAME ON)
+  set_target_properties(rccl-micro-dv-provider-fake-${_fake} PROPERTIES NO_SONAME ON
+    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/${RCCL_MICRO_SUBDIR}")
   target_compile_options(rccl-micro-dv-provider-fake-${_fake} PRIVATE --offload-host-only)
   target_link_options(rccl-micro-dv-provider-fake-${_fake} PRIVATE -no-hip-rt -Wl,-soname,lib${_dv}.so)
   add_dependencies(rccl-UnitTestsMicroMiscDvsymbols rccl-micro-dv-provider-fake-${_fake})

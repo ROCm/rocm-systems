@@ -46,6 +46,10 @@ pub(crate) struct SessionOperation {
     _thread: PhantomData<Rc<()>>,
 }
 
+/// Non-nesting native call. Admission borrows the driver without growing
+/// the thread's operation stack or incrementing an owner reference count.
+pub(crate) struct LeafOperation<'a>(&'a SessionAdmission);
+
 struct ResourceLease {
     admission: SessionAdmission,
 }
@@ -126,25 +130,7 @@ impl SessionAdmission {
                     resource: "session operation scope",
                 })?;
                 let nested = operations.contains(&identity);
-                self.control
-                    .state
-                    .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
-                        let phase = state & PHASE_MASK;
-                        if phase == OPEN || (phase == RETIRING && nested) {
-                            state.checked_add(OBLIGATION)
-                        } else {
-                            None
-                        }
-                    })
-                    .map_err(|state| Error::Operation {
-                        kind: if state & PHASE_MASK == OPEN {
-                            ErrorKind::ResourceExhausted
-                        } else {
-                            ErrorKind::Unsupported
-                        },
-                        detail: "session cannot admit a new operation",
-                    })?;
-                self.control.used.store(true, Ordering::Release);
+                self.acquire(|| nested)?;
                 operations.push(identity);
                 Ok(SessionOperation {
                     admission: self.clone(),
@@ -155,6 +141,42 @@ impl SessionAdmission {
                 kind: ErrorKind::Unsupported,
                 detail: "session admission is unavailable during thread teardown",
             })?
+    }
+
+    /// Admits a hot native operation which makes no further admitted calls.
+    /// Only retirement needs to consult the outer operation stack.
+    pub(crate) fn enter_leaf(&self) -> Result<LeafOperation<'_>, Error> {
+        self.check_process()?;
+        self.acquire(|| {
+            let identity = Arc::as_ptr(&self.control) as usize;
+            OPERATIONS
+                .try_with(|operations| operations.borrow().contains(&identity))
+                .unwrap_or(false)
+        })?;
+        Ok(LeafOperation(self))
+    }
+
+    fn acquire(&self, nested: impl Fn() -> bool) -> Result<(), Error> {
+        self.control
+            .state
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+                let phase = state & PHASE_MASK;
+                if phase == OPEN || (phase == RETIRING && nested()) {
+                    state.checked_add(OBLIGATION)
+                } else {
+                    None
+                }
+            })
+            .map_err(|state| Error::Operation {
+                kind: if state & PHASE_MASK == OPEN {
+                    ErrorKind::ResourceExhausted
+                } else {
+                    ErrorKind::Unsupported
+                },
+                detail: "session cannot admit a new operation",
+            })?;
+        self.control.used.store(true, Ordering::Release);
+        Ok(())
     }
 
     /// Retains a native borrower even when it does not own a driver reference.
@@ -211,6 +233,14 @@ impl SessionAdmission {
         // The caller owns the registry exclusively, discharged all drivers,
         // and proved that no operation or resource lease remains.
         self.control.state.store(CLOSED, Ordering::Release);
+    }
+}
+
+impl Drop for LeafOperation<'_> {
+    fn drop(&mut self) {
+        if self.0.check_process().is_ok() {
+            self.0.control.state.fetch_sub(OBLIGATION, Ordering::AcqRel);
+        }
     }
 }
 

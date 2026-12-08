@@ -172,8 +172,9 @@ TEST(WmmaF16F16W32Gfx11, ExactPackedPreservesHostExceptions) {
     ASSERT_EQ(std::feholdexcept(&saved), 0);
     std::feraiseexcept(FE_DIVBYZERO);
     int before = std::fetestexcept(FE_ALL_EXCEPT);
-    auto status = rj_arith_v_wmma_f16_16x16x16_f16_w32(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL,
-                                                       0, r.v + 24, r.v, r.v + 8, r.v + 16);
+    auto status = rj_arith_v_wmma_f16_16x16x16_f16_w32(
+        cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, 0, r.v + 24, r.v, r.v + 8,
+        r.v + 16);
     int after = std::fetestexcept(FE_ALL_EXCEPT);
     ASSERT_EQ(std::fesetenv(&saved), 0);
     EXPECT_EQ(status, RJ_ARITH_SUCCESS);
