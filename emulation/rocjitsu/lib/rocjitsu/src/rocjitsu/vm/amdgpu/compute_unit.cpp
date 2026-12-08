@@ -810,6 +810,7 @@ void ComputeUnitCore::flush_execution_notifications() {
     std::vector<PendingDispatchFailure> failures;
     std::vector<PendingQueueException> exceptions;
     std::vector<RetiredWorkgroup> ready;
+    std::vector<RetiredWorkgroup> withdrawn;
     {
       std::lock_guard<std::recursive_mutex> wave_state_lock(wave_state_mutex_);
       if (!has_pending_execution_notifications()) {
@@ -819,10 +820,13 @@ void ComputeUnitCore::flush_execution_notifications() {
       execution_failures.swap(pending_execution_failures_);
       exceptions.swap(pending_queue_exceptions_);
       ready.swap(pending_wg_completions_);
+      withdrawn.swap(pending_wg_withdrawals_);
       capacity_changed = std::exchange(pending_capacity_change_, false);
     }
     // The lock is released here, so taking hw_queue_mutex_ below cannot invert
     // against the CP's dispatch path.
+    for (const auto &workgroup : withdrawn)
+      workgroup_withdrawn(workgroup.dispatch_id, workgroup.workgroup_id);
     if (queue_fault_sink_) {
       for (const auto &failure : execution_failures)
         queue_fault_sink_->execution_failure(failure.queue_id, failure.process_id, failure.reason);
@@ -1590,7 +1594,9 @@ void ComputeUnitCore::handle_instruction_failure(Wavefront &wf, const std::strin
 }
 
 void ComputeUnitCore::abort_dispatch(uint32_t dispatch_id) {
-  std::lock_guard<std::recursive_mutex> wave_state_lock(wave_state_mutex_);
+  // The outermost guard sends the withdrawals once the lock is released: the
+  // caller's own when a wave of this CU faulted mid-step, else this one.
+  WaveStateGuard wave_state_lock(*this);
   for (const auto &wavefront : wfs_) {
     if (wavefront && !wavefront->is_halted() && wavefront->dispatch_id() == dispatch_id) {
       plugin_group().onAmdgpuWavefrontCancelled(*wavefront);
@@ -1598,14 +1604,24 @@ void ComputeUnitCore::abort_dispatch(uint32_t dispatch_id) {
     }
   }
 
-  std::erase_if(active_wgs_, [dispatch_id](const auto &entry) {
-    return wg_key_dispatch_id(entry.first) == dispatch_id;
+  // Every workgroup freed here was placed and has not been reported complete:
+  // those still resident, and those whose completion is queued but not yet sent.
+  std::erase_if(active_wgs_, [&](const auto &entry) {
+    if (wg_key_dispatch_id(entry.first) != dispatch_id) {
+      return false;
+    }
+    pending_wg_withdrawals_.push_back({dispatch_id, static_cast<uint32_t>(entry.first)});
+    return true;
   });
   std::erase_if(barrier_wgs_, [dispatch_id](const auto &entry) {
     return wg_key_dispatch_id(entry.first) == dispatch_id;
   });
-  std::erase_if(pending_wg_completions_, [dispatch_id](const auto &completion) {
-    return completion.dispatch_id == dispatch_id;
+  std::erase_if(pending_wg_completions_, [&](const auto &completion) {
+    if (completion.dispatch_id != dispatch_id) {
+      return false;
+    }
+    pending_wg_withdrawals_.push_back(completion);
+    return true;
   });
   maybe_reset_lds_alloc();
 }

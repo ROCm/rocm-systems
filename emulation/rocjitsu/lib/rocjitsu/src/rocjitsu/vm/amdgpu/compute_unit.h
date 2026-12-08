@@ -276,7 +276,7 @@ public:
   /// A slot freed meanwhile may already hold a later wave, so a caller that
   /// keeps a wave across events compares its dispatch_generation() first.
   /// @returns false, changing nothing, unless @p wf is in PRE_LAUNCH, e.g. when
-  ///          its workgroup was withdrawn or its dispatch aborted meanwhile.
+  ///          its workgroup was withdrawn meanwhile (see workgroup_withdrawn()).
   bool launch_wave(Wavefront &wf);
 
   /// One workgroup the command processor has placed on this CU.
@@ -300,25 +300,37 @@ public:
   /// reported to plugins, on the command processor's engine thread, which is
   /// this CU's, while the command processor holds its queue lock: do not call
   /// back into it. The waves are in PRE_LAUNCH when holds_placed_waves() is
-  /// true, else RUNNING but not yet stepped. The default does nothing; a timing
-  /// model schedules the events that launch the waves here.
+  /// true, else RUNNING but not yet stepped. Exactly one workgroup_withdrawn()
+  /// or workgroup_completed() follows for the workgroup. The default does
+  /// nothing; a timing model schedules the events that launch the waves here.
   virtual void workgroup_placed(const PlacedWorkgroup &) {}
 
-  /// @brief Called when a workgroup placed on this CU is withdrawn before it ran.
-  /// @details The command processor withdraws an already-placed workgroup of a
-  /// cluster when a later workgroup of the same cluster cannot be placed. Called
-  /// on the command processor's engine thread after the workgroup's waves are
-  /// freed and the wave-state lock is released, while the command processor
-  /// still holds its queue lock: do not call back into it. The waves are HALTED
-  /// and launch_wave() returns false for them. No completion follows.
+  /// @brief Called when a workgroup placed on this CU is freed without finishing.
+  /// @details Its waves are freed and HALTED, launch_wave() returns false for
+  /// them, and no workgroup_completed() follows. A workgroup whose waves had all
+  /// ended but whose completion was not yet sent is withdrawn too. Called after
+  /// the wave-state lock is released, by whichever path freed the workgroup:
+  /// - Cluster rollback, when a later workgroup of the same cluster cannot be
+  ///   placed: on the command processor's engine thread, under its queue lock.
+  /// - Dispatch abort after a wave of this CU fails: on the thread that stepped
+  ///   this CU, a dispatch pool worker when dispatch_threads > 1.
+  /// - Dispatch abort by the command processor, for a queue fault, a fault in
+  ///   another CU, or a queue being closed: under its queue lock, on its engine
+  ///   thread, on the thread that stepped the failing CU, or on the thread that
+  ///   closes the queue, which need not be an engine thread.
+  /// Do not call back into the command processor. Off this CU's engine thread,
+  /// hand the notice over to that thread rather than scheduling events directly.
+  /// A workgroup restored from a checkpoint is withdrawn or completed without
+  /// having been placed.
   virtual void workgroup_withdrawn(uint32_t /*dispatch_id*/, uint32_t /*workgroup_id*/) {}
 
   /// @brief Called when a placed workgroup has finished on this CU.
   /// @details The workgroup's last wave has ended, every wave of it is HALTED
   /// and has released its slot and registers. Called on the thread that stepped
-  /// the CU, after the wave-state lock is released and before the command
-  /// processor learns of the completion. Not called for a workgroup withdrawn
-  /// or whose dispatch was aborted.
+  /// the CU, a dispatch pool worker when dispatch_threads > 1, after the
+  /// wave-state lock is released and before the command processor learns of the
+  /// completion. A workgroup freed without finishing, by cluster rollback or by
+  /// an aborted dispatch, gets workgroup_withdrawn() instead.
   virtual void workgroup_completed(uint32_t /*dispatch_id*/, uint32_t /*workgroup_id*/) {}
 
   /// @brief Advance every RUNNING wavefront by one instruction, then report
@@ -851,7 +863,8 @@ public:
   /// @details Used to unwind an already-committed cluster peer when a later peer in
   /// the same clustered dispatch fails. Frees the WG's resident waves and drops its
   /// refcount WITHOUT firing the completion hook or CP notify (the WG never executed),
-  /// then reclaims LDS if the CU is now idle and unpinned. The caller is responsible
+  /// then reclaims LDS if the CU is now idle and unpinned, and calls
+  /// workgroup_withdrawn() once the lock is released. The caller is responsible
   /// for unpinning any CP-side cluster LDS pin. Cancellation callbacks and resource
   /// reclamation hold the CU mutex to exclude execution and runtime snapshots.
   void abort_workgroup(uint32_t dispatch_id, uint32_t wg_id);
@@ -859,6 +872,8 @@ public:
   /// @brief Cancel every resident wave and pending completion for one dispatch.
   /// @details Used by the command processor after a terminal dispatch fault.
   /// No normal wave/workgroup completion or plugin-completion callback is fired.
+  /// Each placed workgroup freed gets workgroup_withdrawn(), sent once the
+  /// outermost wave-state guard on this thread releases the lock.
   void abort_dispatch(uint32_t dispatch_id);
 
   /// @brief Bind statistics before execution begins with no owned memory instructions.
@@ -2018,8 +2033,8 @@ protected:
   /// @details Inspected under @ref wave_state_mutex_.
   bool has_pending_execution_notifications() const {
     return !pending_dispatch_failures_.empty() || !pending_queue_exceptions_.empty() ||
-           !pending_wg_completions_.empty() || pending_capacity_change_ ||
-           !pending_execution_failures_.empty();
+           !pending_wg_completions_.empty() || !pending_wg_withdrawals_.empty() ||
+           pending_capacity_change_ || !pending_execution_failures_.empty();
   }
 
   struct PendingQueueException {
@@ -2065,6 +2080,9 @@ protected:
   /// @brief Workgroups that finished while the wave-state lock was held.
   /// @details Drained by @ref flush_execution_notifications once the lock is dropped.
   std::vector<RetiredWorkgroup> pending_wg_completions_;
+  /// @brief Placed workgroups a dispatch abort freed while the lock was held.
+  /// @details Drained into workgroup_withdrawn() by @ref flush_execution_notifications.
+  std::vector<RetiredWorkgroup> pending_wg_withdrawals_;
   bool pending_capacity_change_ = false;
   struct PendingDispatchFailure {
     uint32_t queue_id = 0;

@@ -85,7 +85,8 @@ enum class WfState : uint8_t {
   /// - CWSR leaves it resident and in this state across save and restore, so
   ///   its holder still launches it. A simulator checkpoint restores it as
   ///   RUNNING, since a wave that has not launched has its initial state.
-  /// - Dispatch abort and cluster rollback free it like any resident wave;
+  /// - Dispatch abort, queue close and cluster rollback free it like any
+  ///   resident wave and send its CU workgroup_withdrawn() for its workgroup;
   ///   launch_wave() then returns false for it.
   PRE_LAUNCH,
 };
