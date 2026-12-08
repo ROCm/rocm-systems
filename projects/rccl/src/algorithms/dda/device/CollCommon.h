@@ -212,6 +212,45 @@ static inline __device__ void allGather(T* const* __restrict__ ipcbuffs, T* __re
   }
 }
 
+// AlltoAll pull staging for both the IPC and fabric paths: copies element idx + r * idxEnd of sendbuff into
+// scratch for each of this thread's idx and every rank r. These are the elements that the same block index on
+// every peer reads in allToAllRead, so a per-block-index barrier between the two publishes them for any grid
+// size. See reduceScatter above for the NRANKS_CT / nRanksRuntime / unroll semantics.
+template <typename T, int NRANKS_CT>
+static inline __device__ void allToAllStage(const T* __restrict__ sendbuff, T* __restrict__ scratch,
+                                            int nRanksRuntime, const size_t idxStart, const size_t idxEnd,
+                                            const size_t idxStride) {
+  static_assert(is_supported_type_v<T>, "dda: unsupported element type");
+  const int nRanks = (NRANKS_CT > 0) ? NRANKS_CT : nRanksRuntime;
+  constexpr int kUnroll = (NRANKS_CT > 0) ? NRANKS_CT : 8;
+  for (size_t idx = idxStart; idx < idxEnd; idx += idxStride) {
+#pragma unroll kUnroll
+    for (int r = 0; r < nRanks; ++r) {
+      const size_t i = idx + static_cast<size_t>(r) * idxEnd;
+      *(v4u_gptr)(&scratch[i]) = *(v4u_gptr)(&sendbuff[i]);
+    }
+  }
+}
+
+// AlltoAll pull read for both the IPC and fabric paths: element idx of the chunk for selfRank in peer r's scratch
+// lands at idx + r * idxEnd of destbuff. See reduceScatter above for the NRANKS_CT / nRanksRuntime / unroll semantics.
+template <typename T, int NRANKS_CT>
+static inline __device__ void allToAllRead(T* const* __restrict__ ipcbuffs, T* __restrict__ destbuff, int selfRank,
+                                           int nRanksRuntime, const size_t idxStart, const size_t idxEnd,
+                                           const size_t idxStride) {
+  static_assert(is_supported_type_v<T>, "dda: unsupported element type");
+  const int nRanks = (NRANKS_CT > 0) ? NRANKS_CT : nRanksRuntime;
+  constexpr int kUnroll = (NRANKS_CT > 0) ? NRANKS_CT : 8;
+  for (size_t idx = idxStart; idx < idxEnd; idx += idxStride) {
+#pragma unroll kUnroll
+    for (int r = 0; r < nRanks; ++r) {
+      size_t srcIdx = idx + static_cast<size_t>(selfRank) * idxEnd;
+      size_t destIdx = idx + static_cast<size_t>(r) * idxEnd;
+      *(v4u_gptr)(&destbuff[destIdx]) = *(v4u_gptr)(&ipcbuffs[r][srcIdx]);
+    }
+  }
+}
+
 // Returns size_t: at >= 64 GiB the thread and warp counts exceed uint32, so narrow only after clamping.
 inline size_t divRoundUp(size_t a, size_t b) {
   size_t y = (a + b - 1) / b;

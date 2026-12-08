@@ -44,14 +44,7 @@ __launch_bounds__(512)
     // Each block copies exactly the elements that the same block index on every peer reads in the
     // loop below (idx + r * count for idx in this block's stride set), so the per-block-index
     // barrier publishes them for any grid size.
-    T* const myScratch = bufs[selfRank];
-    for (size_t idx = idxStart; idx < idxEnd; idx += idxStride) {
-#pragma unroll NRANKS
-      for (int r = 0; r < NRANKS; ++r) {
-        const size_t i = idx + r * idxEnd;
-        *(v4u_gptr)(&myScratch[i]) = *(v4u_gptr)(&sendbuff[i]);
-      }
-    }
+    allToAllStage<T, NRANKS>(sendbuff, bufs[selfRank], NRANKS, idxStart, idxEnd, idxStride);
     barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */, kBanked>(
       barrierAborted);
   } else {
@@ -59,15 +52,7 @@ __launch_bounds__(512)
     barrier.syncOnSameBlockIdx<false /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */>(barrierAborted);
   }
 
-  for (size_t idx = idxStart; idx < idxEnd; idx += idxStride) {
-#pragma unroll NRANKS
-    for (int r = 0; r < NRANKS; ++r) {
-      int srcRank = r;
-      size_t srcIdx = idx + selfRank * idxEnd;
-      size_t destIdx = idx + r * idxEnd;
-      *(v4u_gptr)(&recvbuff[destIdx]) = *(v4u_gptr)(&bufs[srcRank][srcIdx]);
-    }
-  }
+  allToAllRead<T, NRANKS>(bufs, recvbuff, selfRank, NRANKS, idxStart, idxEnd, idxStride);
 
   // Peers finish reading this rank's staging buffer before its next call reuses it; a banked call skips it.
   barrier.syncAfterPeerReads<kBanked>(barrierAborted);
