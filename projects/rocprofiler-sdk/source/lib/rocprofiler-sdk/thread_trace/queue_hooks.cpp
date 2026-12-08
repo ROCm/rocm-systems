@@ -21,9 +21,6 @@
 // THE SOFTWARE.
 
 #include "lib/rocprofiler-sdk/thread_trace/queue_hooks.hpp"
-#include "lib/rocprofiler-sdk/context/context.hpp"
-#include "lib/rocprofiler-sdk/hsa/agent_cache.hpp"
-#include "lib/rocprofiler-sdk/hsa/queue.hpp"
 #include "lib/rocprofiler-sdk/hsa/queue_hooks/client_ids.hpp"
 #include "lib/rocprofiler-sdk/thread_trace/core.hpp"
 
@@ -31,89 +28,28 @@ namespace rocprofiler
 {
 namespace thread_trace
 {
-namespace
-{
-auto
-thread_trace_contexts_filter()
-{
-    return [](const context::context* ctx) -> bool {
-        return ctx && ctx->dispatch_thread_trace != nullptr;
-    };
-}
-}  // namespace
-
 void
-kernel_dispatch_phase_enter_hook(
-    const hsa::Queue& queue,
-    const hsa::rocprofiler_packet& /*kernel_packet*/,
-    rocprofiler_kernel_id_t   kernel_id,
-    rocprofiler_dispatch_id_t dispatch_id,
-    rocprofiler_user_data_t*  user_data,
-    const hsa::queue_info_session_t::external_corr_id_map_t& /*ext_corr_ids*/,
-    const context::correlation_id* correlation_id,
-    hsa::inst_pkt_t&               inst_pkt,
-    bool&                          is_serialized)
+kernel_dispatch_phase_enter_hook(hsa::packet_data_t&            data,
+                                 const context::correlation_id* correlation)
 {
-    const auto agent_id = CHECK_NOTNULL(queue.get_agent().get_rocp_agent())->id;
-
-    auto active = context::get_active_contexts(thread_trace_contexts_filter());
-    for(const auto* ctx : active)
-    {
-        auto& tracer = *ctx->dispatch_thread_trace;
-        if(!tracer.collects_on(agent_id)) continue;
-
-        auto [packet, bSerial] =
-            tracer.pre_kernel_call(queue, kernel_id, dispatch_id, user_data, correlation_id);
-        if(packet)
-            inst_pkt.emplace_back(std::move(packet), hsa::queue_hooks::THREAD_TRACE_CLIENT_ID);
-        is_serialized |= bSerial;
-    }
+    auto [packet, serialize] = ThreadTraceService::pre_kernel_call(
+        data.callback_record.dispatch_info, &data.user_data, correlation);
+    if(packet)
+        data.instrumentation_packets.emplace_back(std::move(packet),
+                                                  hsa::queue_hooks::THREAD_TRACE_CLIENT_ID);
+    data.is_serialized |= serialize;
 }
 
 void
-kernel_dispatch_phase_exit_hook(const hsa::Queue& /*queue*/,
-                                const hsa::rocprofiler_packet& /*kernel_packet*/,
-                                std::shared_ptr<hsa::queue_info_session_t>& session,
-                                hsa::packet_data_t&                         packet_data,
-                                hsa::inst_pkt_t&                            inst_pkt,
-                                kernel_dispatch::profiling_time /*dispatch_time*/)
+kernel_dispatch_phase_exit_hook(const hsa::packet_data_t& packet_data)
 {
-    bool has_thread_trace_packets = false;
-    for(const auto& tagged_pkt : inst_pkt)
+    for(const auto& [packet, client] : packet_data.instrumentation_packets)
     {
-        if(tagged_pkt.second == hsa::queue_hooks::THREAD_TRACE_CLIENT_ID)
-        {
-            has_thread_trace_packets = true;
-            break;
-        }
-    }
-    if(!has_thread_trace_packets) return;
-
-    // Route by packet provenance, not current activeness: post_kernel_call self-filters via
-    // THREAD_TRACE_CLIENT_ID and the owning tracer's id, so in-flight dispatches still complete
-    // after stop_context removes the context from the active list.
-    auto contexts = context::get_registered_contexts(thread_trace_contexts_filter());
-    for(const auto* ctx : contexts)
-    {
-        auto& tracer = *ctx->dispatch_thread_trace;
-        tracer.post_kernel_call(inst_pkt, *session, packet_data);
+        if(client != hsa::queue_hooks::THREAD_TRACE_CLIENT_ID) continue;
+        if(auto* trace = dynamic_cast<const hsa::TraceControlAQLPacket*>(packet.get()))
+            ThreadTraceService::post_kernel_call(*trace, packet_data.user_data);
     }
 }
 
-bool
-is_any_active()
-{
-    return !context::get_active_contexts(thread_trace_contexts_filter()).empty();
-}
-
-bool
-is_active_on_agent(rocprofiler_agent_id_t agent_id)
-{
-    for(const auto* ctx : context::get_active_contexts(thread_trace_contexts_filter()))
-    {
-        if(ctx->dispatch_thread_trace->collects_on(agent_id)) return true;
-    }
-    return false;
-}
 }  // namespace thread_trace
 }  // namespace rocprofiler

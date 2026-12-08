@@ -334,6 +334,8 @@ CodeobjMarkerAQLPacket::CodeobjMarkerAQLPacket(const TraceMemoryPool& _tracepool
                                                bool                   bIsUnload)
 : tracepool(_tracepool)
 {
+    // Each marker owns its AQLProfile handle, including on construction failure.
+    tracepool.handle = {};
     aqlprofile_att_codeobj_data_t codeobj{};
     codeobj.id        = id;
     codeobj.addr      = addr;

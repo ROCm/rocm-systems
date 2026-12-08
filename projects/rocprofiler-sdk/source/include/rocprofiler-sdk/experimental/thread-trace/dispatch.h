@@ -68,9 +68,12 @@ typedef rocprofiler_thread_trace_control_flags_t (*rocprofiler_thread_trace_disp
  * The tool has an option to enable/disable thread trace on every dispatch callback.
  * This service serializes all traced kernels, and optionally all non-traced kernels.
  * Contexts targeting the same agent share output buffers and an internal submission queue.
- * Queued traced dispatches retain their resources until completion, even after the context stops.
- * Starting a device ATT context on the same agent before those dispatches complete
- * returns ROCPROFILER_STATUS_ERROR_CONTEXT_CONFLICT.
+ * Stopping a dispatch tracing context closes it to new dispatches and returns without waiting
+ * for admitted dispatches to complete. Their shader data callbacks can run after stop returns.
+ * Starting any thread trace context on that agent, including restarting the stopped context,
+ * returns ROCPROFILER_STATUS_ERROR_CONTEXT_CONFLICT while a dispatch selection callback is
+ * in progress or a selected dispatch is awaiting completion. With SERIALIZE_ALL, dispatches
+ * admitted for serialization alone also retain the agent until completion.
  * @param [in] context_id id of the context used for start/stop thread_trace.
  * @param [in] agent_id rocprofiler_agent_id_t to configure thread trace.
  * @param [in] parameters List of ATT-specific parameters.

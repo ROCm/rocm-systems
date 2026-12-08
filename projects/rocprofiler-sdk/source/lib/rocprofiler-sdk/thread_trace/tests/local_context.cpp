@@ -39,6 +39,7 @@
 #include <hsa/hsa.h>
 #include <hsa/hsa_api_trace.h>
 
+#include <algorithm>
 #include <atomic>
 
 using namespace rocprofiler::counters::test_constants;
@@ -87,183 +88,74 @@ counting_dispatch_cb(rocprofiler_agent_id_t,
     return ROCPROFILER_THREAD_TRACE_CONTROL_NONE;
 }
 
-context::context_array_t
-as_active(const context::context& ctx)
+void
+check_local_dispatch_override(bool enable)
 {
-    context::context_array_t active{};
-    active.emplace_back(&ctx);
-    return active;
-}
+    ASSERT_EQ(hsa_init(), HSA_STATUS_SUCCESS);
+    test_init();
+    registration::init_logging();
+    registration::set_init_status(-1);
 
-// resource_init() keys the tracer's agent map on agent::get_hsa_agent(rocp_agent), but
-// pre_kernel_call() looks it up with queue.get_agent().get_hsa_agent(). Those are two different
-// routes to "the HSA agent for this device", and picking get_supported_agents().begin() gave the
-// fake queue an agent the tracer had not keyed, so pre_kernel_call took its agents.end() branch and
-// the dispatch callback never ran -- the test saw zero hits.
-//
-// Register every supported agent (as resource_creation does) and then let the tracer report which
-// AgentCache it actually mapped. That is precisely the invariant pre_kernel_call needs, read off
-// the tracer's own state rather than re-derived here, so the test does not depend on the two
-// lookup routes agreeing.
-const hsa::AgentCache*
-register_agents_and_find_traceable(thread_trace::DispatchThreadTracer&              tracer,
-                                   const thread_trace::thread_trace_parameter_pack& params)
-{
-    const auto& supported = hsa::get_queue_controller()->get_supported_agents();
+    const auto& agents = hsa::get_queue_controller()->get_supported_agents();
+    auto        agent  = std::find_if(agents.begin(), agents.end(), [](const auto& entry) {
+        auto* gpu = entry.second.get_rocp_agent();
+        return gpu && gpu->runtime_visibility.hsa;
+    });
+    if(agent == agents.end()) GTEST_SKIP() << "no HSA-visible GPU";
 
-    for(const auto& [_, cache] : supported)
+    context::push_client(1);
+    rocprofiler_context_id_t id{};
+    auto                     status = rocprofiler_create_context(&id);
+    context::pop_client(1);
+    ASSERT_EQ(status, ROCPROFILER_STATUS_SUCCESS);
+    std::atomic<int> hits{0};
+    ASSERT_EQ(rocprofiler_configure_dispatch_thread_trace_service(
+                  id,
+                  agent->second.get_rocp_agent()->id,
+                  nullptr,
+                  0,
+                  counting_dispatch_cb,
+                  [](rocprofiler_thread_trace_shader_data_t, rocprofiler_user_data_t) {},
+                  &hits),
+              ROCPROFILER_STATUS_SUCCESS);
+    auto& service = *context::get_mutable_registered_context(id)->thread_trace;
+    service.resource_init();
+    ASSERT_EQ(rocprofiler_start_context(id), ROCPROFILER_STATUS_SUCCESS);
+    rocprofiler_kernel_dispatch_info_t info{};
+    info.agent_id  = agent->second.get_rocp_agent()->id;
+    info.queue_id  = {.handle = 1};
+    info.kernel_id = info.dispatch_id = 1;
+    rocprofiler_user_data_t data{};
+    auto                    dispatch = [&] {
+        hits.store(0);
+        thread_trace::ThreadTraceService::pre_kernel_call(info, &data, nullptr);
+        return hits.load();
+    };
+    ASSERT_EQ(dispatch(), 1);
     {
-        if(cache.get_rocp_agent() != nullptr) tracer.add_agent(cache.get_rocp_agent()->id, params);
+        auto                                        active = context::get_active_contexts();
+        kernel_replay::scoped_local_context_control loop{active};
+        kernel_replay::set_toggles_armed(true);
+        EXPECT_EQ(enable ? kernel_replay::replay_local_enable_context(id)
+                         : kernel_replay::replay_local_disable_context(id),
+                  ROCPROFILER_STATUS_SUCCESS);
+        kernel_replay::set_toggles_armed(false);
+        EXPECT_EQ(dispatch(), enable ? 1 : 0);
     }
-
-    tracer.resource_init();
-
-    for(const auto& [_, cache] : supported)
-    {
-        if(tracer.get_agents().count(cache.get_rocp_agent()->id) == 1) return &cache;
-    }
-
-    return nullptr;
-}
-
-// pre_kernel_call() only reaches dispatch_cb_fn once the tracer's agent map and the fake queue's
-// AgentCache resolve to the same agent and the agent admits a dispatch. Neither is something
-// the override decides, so establish that a dispatch lands before asserting anything about the
-// override. Without this the forced-off expectation below passes on a node that never dispatches
-// at all, which is indistinguishable from the skip it is meant to prove.
-bool
-baseline_reaches_dispatch_cb(thread_trace::DispatchThreadTracer& tracer,
-                             const hsa::Queue&                   queue,
-                             std::atomic<int>&                   hits,
-                             rocprofiler_user_data_t*            user_data)
-{
-    hits.store(0);
-    tracer.pre_kernel_call(queue, /*kernel_id=*/1, /*dispatch_id=*/0, user_data, nullptr);
-    const bool reached = hits.load() == 1;
-    hits.store(0);
-    return reached;
+    EXPECT_EQ(dispatch(), 1);
+    EXPECT_EQ(rocprofiler_stop_context(id), ROCPROFILER_STATUS_SUCCESS);
+    service.resource_deinit();
 }
 }  // namespace
 
 TEST(thread_trace, local_context_override_skips_pre_kernel_call)
 {
-    ASSERT_EQ(hsa_init(), HSA_STATUS_SUCCESS);
-    test_init();
-
-    registration::init_logging();
-    registration::set_init_status(-1);
-
-    ASSERT_FALSE(hsa::get_queue_controller()->get_supported_agents().empty());
-
-    std::atomic<int> hits{0};
-
-    thread_trace::thread_trace_parameter_pack params{};
-    params.context_id            = {.handle = 62};
-    params.dispatch_cb_fn        = counting_dispatch_cb;
-    params.callback_userdata.ptr = &hits;
-
-    thread_trace::DispatchThreadTracer tracer{};
-
-    const auto* agent_ptr = register_agents_and_find_traceable(tracer, params);
-    if(agent_ptr == nullptr)
-        GTEST_SKIP() << "no supported agent is reachable through the tracer's agent map";
-    const auto& agent = *agent_ptr;
-
-    rocprofiler_queue_id_t  qid{.handle = 1};
-    FakeQueue               fq(agent, qid);
-    rocprofiler_user_data_t user_data{};
-
-    context::context dummy{};
-    dummy.context_idx = params.context_id.handle;
-
-    // Separate the two ways a missing baseline can arise: an override left behind outside a replay
-    // loop is a defect in the code under test and must fail here, whereas an agent that cannot
-    // deliver a dispatch at all is an environment limit and skips below.
-    ASSERT_FALSE(kernel_replay::local_context_override(params.context_id).has_value())
-        << "no replay loop is active, so this context must carry no override";
-
-    if(!baseline_reaches_dispatch_cb(tracer, fq, hits, &user_data))
-    {
-        tracer.resource_deinit();
-        GTEST_SKIP() << "no dispatch reaches the ATT callback through a fake queue on this agent, "
-                        "so a forced-off skip cannot be told apart from no dispatch at all";
-    }
-
-    {
-        auto                                        active = as_active(dummy);
-        kernel_replay::scoped_local_context_control loop{active};
-        kernel_replay::set_toggles_armed(true);
-        EXPECT_EQ(kernel_replay::replay_local_disable_context(params.context_id),
-                  ROCPROFILER_STATUS_SUCCESS);
-        kernel_replay::set_toggles_armed(false);
-
-        hits.store(0);
-        tracer.pre_kernel_call(fq, /*kernel_id=*/1, /*dispatch_id=*/2, &user_data, nullptr);
-        EXPECT_EQ(hits.load(), 0) << "ATT dispatch callback must not run when locally stopped";
-    }
-
-    hits.store(0);
-    tracer.pre_kernel_call(fq, /*kernel_id=*/1, /*dispatch_id=*/3, &user_data, nullptr);
-    EXPECT_EQ(hits.load(), 1) << "the local stop must not outlive the replay loop";
-
-    tracer.resource_deinit();
+    check_local_dispatch_override(false);
 }
 
 TEST(thread_trace, local_context_override_forced_on_still_invokes_dispatch_cb)
 {
-    ASSERT_EQ(hsa_init(), HSA_STATUS_SUCCESS);
-    test_init();
-
-    registration::init_logging();
-    registration::set_init_status(-1);
-
-    ASSERT_FALSE(hsa::get_queue_controller()->get_supported_agents().empty());
-
-    std::atomic<int> hits{0};
-
-    thread_trace::thread_trace_parameter_pack params{};
-    params.context_id            = {.handle = 63};
-    params.dispatch_cb_fn        = counting_dispatch_cb;
-    params.callback_userdata.ptr = &hits;
-
-    thread_trace::DispatchThreadTracer tracer{};
-
-    const auto* agent_ptr = register_agents_and_find_traceable(tracer, params);
-    if(agent_ptr == nullptr)
-        GTEST_SKIP() << "no supported agent is reachable through the tracer's agent map";
-    const auto& agent = *agent_ptr;
-
-    rocprofiler_queue_id_t  qid{.handle = 1};
-    FakeQueue               fq(agent, qid);
-    rocprofiler_user_data_t user_data{};
-
-    context::context dummy{};
-    dummy.context_idx = params.context_id.handle;
-
-    ASSERT_FALSE(kernel_replay::local_context_override(params.context_id).has_value())
-        << "no replay loop is active, so this context must carry no override";
-
-    if(!baseline_reaches_dispatch_cb(tracer, fq, hits, &user_data))
-    {
-        tracer.resource_deinit();
-        GTEST_SKIP() << "no dispatch reaches the ATT callback through a fake queue on this agent, "
-                        "so a forced-on dispatch would prove nothing";
-    }
-
-    {
-        auto                                        active = as_active(dummy);
-        kernel_replay::scoped_local_context_control loop{active};
-        kernel_replay::set_toggles_armed(true);
-        EXPECT_EQ(kernel_replay::replay_local_enable_context(params.context_id),
-                  ROCPROFILER_STATUS_SUCCESS);
-        kernel_replay::set_toggles_armed(false);
-
-        hits.store(0);
-        tracer.pre_kernel_call(fq, /*kernel_id=*/1, /*dispatch_id=*/1, &user_data, nullptr);
-        EXPECT_EQ(hits.load(), 1) << "ATT only skips when forced off; a local start is not a skip";
-    }
-
-    tracer.resource_deinit();
+    check_local_dispatch_override(true);
 }
 
 TEST(thread_trace, resource_deinit_does_not_release_foreign_serialization_owner)
@@ -281,10 +173,11 @@ TEST(thread_trace, resource_deinit_does_not_release_foreign_serialization_owner)
     FakeQueue queue{agent, {.handle = 9}};
     controller->serializer(&queue);
 
-    thread_trace::DispatchThreadTracer tracer{};
+    thread_trace::ThreadTraceService tracer{{}, thread_trace::trace_kind::dispatch};
 
     controller->enable_serialization();
-    tracer.start_context();
+    ASSERT_EQ(tracer.add_agent(agent.get_rocp_agent()->id, {}), ROCPROFILER_STATUS_SUCCESS);
+    ASSERT_EQ(tracer.claim_agents(), ROCPROFILER_STATUS_SUCCESS);
     tracer.stop_context();
     tracer.resource_deinit();
 

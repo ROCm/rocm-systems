@@ -36,6 +36,9 @@
 #include <rocprofiler-sdk/experimental/thread_trace.h>
 #include <rocprofiler-sdk/rocprofiler.h>
 
+#include <chrono>
+#include <future>
+
 #include <gtest/gtest.h>
 #include <hsa/hsa.h>
 
@@ -113,13 +116,33 @@ start_stop_dispatch_cb(rocprofiler_agent_id_t,
     return ROCPROFILER_THREAD_TRACE_CONTROL_START_AND_STOP;
 }
 
-TEST(ThreadTraceQueueHooks, IsAnyActiveReturnsFalseWhenNoContextActive)
+const hsa::AgentCache*
+visible_agent()
 {
-    EXPECT_FALSE(rocprofiler::thread_trace::is_any_active());
+    for(const auto& [_, agent] : hsa::get_queue_controller()->get_supported_agents())
+        if(agent.get_rocp_agent() && agent.get_rocp_agent()->runtime_visibility.hsa) return &agent;
+    return nullptr;
 }
 
-// is_active_on_agent is the per-queue form of the same gate, and with nothing active it must
-// agree with is_any_active() for every agent rather than falling back to "assume active".
+hsa::packet_data_t
+enter_dispatch(rocprofiler_agent_id_t  agent,
+               uint64_t                queue,
+               uint64_t                dispatch  = 1,
+               rocprofiler_user_data_t user_data = {})
+{
+    hsa::packet_data_t data{};
+    auto&              info = data.callback_record.dispatch_info;
+    info.agent_id           = agent;
+    info.queue_id           = {.handle = queue};
+    info.kernel_id          = 1;
+    info.dispatch_id        = dispatch;
+    data.user_data          = user_data;
+    context::correlation_id correlation{};
+    correlation.internal = 42;
+    thread_trace::kernel_dispatch_phase_enter_hook(data, &correlation);
+    return data;
+}
+
 TEST(ThreadTraceQueueHooks, IsActiveOnAgentReturnsFalseWhenNoContextActive)
 {
     EXPECT_FALSE(
@@ -135,17 +158,10 @@ TEST(ThreadTraceQueueHooks, StopContextInFlightCompletionRoutesViaHookPath)
     ASSERT_EQ(hsa_init(), HSA_STATUS_SUCCESS);
     test_init();
 
-    auto&                  agents    = hsa::get_queue_controller()->get_supported_agents();
-    const hsa::AgentCache* att_agent = nullptr;
-    for(const auto& [_, agent] : agents)
-    {
-        if(!agent.get_rocp_agent()) continue;
-        if(!agent.get_rocp_agent()->runtime_visibility.hsa) continue;
-        att_agent = &agent;
-        break;
-    }
+    const auto* att_agent = visible_agent();
     if(!att_agent) GTEST_SKIP() << "no ATT-capable GPU agent available";
 
+    size_t shader_callbacks = 0;
     auto ctx = rocprofiler_context_id_t{0};
     ASSERT_EQ(rocprofiler_create_context(&ctx), ROCPROFILER_STATUS_SUCCESS);
     ASSERT_EQ(rocprofiler_configure_dispatch_thread_trace_service(
@@ -154,83 +170,54 @@ TEST(ThreadTraceQueueHooks, StopContextInFlightCompletionRoutesViaHookPath)
                   &eager_resources,
                   1,
                   start_stop_dispatch_cb,
-                  [](rocprofiler_thread_trace_shader_data_t, rocprofiler_user_data_t) {},
-                  nullptr),
+                  [](rocprofiler_thread_trace_shader_data_t, rocprofiler_user_data_t data) {
+                      ++*static_cast<size_t*>(data.ptr);
+                  },
+                  &shader_callbacks),
               ROCPROFILER_STATUS_SUCCESS);
     ASSERT_EQ(rocprofiler_start_context(ctx), ROCPROFILER_STATUS_SUCCESS);
 
     auto* ctx_p = context::get_mutable_registered_context(ctx);
-    ASSERT_TRUE(ctx_p && ctx_p->dispatch_thread_trace);
-    auto& tracer = *ctx_p->dispatch_thread_trace;
+    ASSERT_TRUE(ctx_p && ctx_p->thread_trace);
+    auto& tracer = *ctx_p->thread_trace;
 
     // thread_trace::initialize() only calls resource_init() on contexts that already exist when
     // the HSA runtime registers. This context is created afterwards, so its agent map is still
     // empty and pre_kernel_call would bail out before building a packet.
     tracer.resource_init();
 
-    hsa::HookTestFakeQueue  fq(*att_agent, {.handle = 901});
-    hsa::rocprofiler_packet pkt{};
-    context::correlation_id corr_id{};
-    corr_id.internal = 42;
-    auto user_data   = rocprofiler_user_data_t{.value = corr_id.internal};
-
-    hsa::inst_pkt_t inst_pkt;
-    bool            is_serialized = false;
-    thread_trace::kernel_dispatch_phase_enter_hook(
-        fq, pkt, 1, 1, &user_data, {}, &corr_id, inst_pkt, is_serialized);
-
-    ASSERT_FALSE(inst_pkt.empty())
-        << "kernel_dispatch_phase_enter_hook must inject ATT control packet";
-    EXPECT_GE(tracer.pending_post_moves(), 1);
-
+    auto data = enter_dispatch(att_agent->get_rocp_agent()->id, 901, 1, {.ptr = &shader_callbacks});
+    ASSERT_EQ(data.instrumentation_packets.size(), 1U);
+    EXPECT_TRUE(data.is_serialized);
     ASSERT_EQ(rocprofiler_stop_context(ctx), ROCPROFILER_STATUS_SUCCESS);
-    EXPECT_FALSE(thread_trace::is_any_active());
+    EXPECT_FALSE(thread_trace::is_active_on_agent(att_agent->get_rocp_agent()->id));
+    EXPECT_EQ(shader_callbacks, 0U);
+    thread_trace::kernel_dispatch_phase_exit_hook(data);
 
-    auto sess = std::make_shared<hsa::queue_info_session_t>(hsa::queue_info_session_t{.queue = fq});
-    auto packet_data      = hsa::packet_data_t{};
-    packet_data.user_data = user_data;
-
-    thread_trace::kernel_dispatch_phase_exit_hook(fq, pkt, sess, packet_data, inst_pkt, {});
-
-    EXPECT_EQ(tracer.pending_post_moves(), 0)
-        << "post_move_data must drain via kernel_dispatch_phase_exit_hook after stop_context";
+    EXPECT_GT(shader_callbacks, 0U);
+    EXPECT_EQ(rocprofiler_start_context(ctx), ROCPROFILER_STATUS_ERROR_CONTEXT_CONFLICT);
+    data.instrumentation_packets.clear();
+    EXPECT_EQ(rocprofiler_start_context(ctx), ROCPROFILER_STATUS_SUCCESS);
+    EXPECT_EQ(rocprofiler_stop_context(ctx), ROCPROFILER_STATUS_SUCCESS);
 
     registration::set_init_status(1);
     registration::finalize();
     context::pop_client(1);
 }
 
-TEST(ThreadTraceQueueHooks, CompletionRoutingStaysWithTheProducingTracer)
+TEST(ThreadTraceQueueHooks, DispatchContextsHandOffAfterPacketRetirement)
 {
     ASSERT_EQ(hsa_init(), HSA_STATUS_SUCCESS);
     test_init();
 
-    auto&                  agents    = hsa::get_queue_controller()->get_supported_agents();
-    const hsa::AgentCache* att_agent = nullptr;
-    for(const auto& [_, agent] : agents)
-    {
-        if(!agent.get_rocp_agent()) continue;
-        if(!agent.get_rocp_agent()->runtime_visibility.hsa) continue;
-        att_agent = &agent;
-        break;
-    }
+    const auto* att_agent = visible_agent();
     if(!att_agent) GTEST_SKIP() << "no ATT-capable GPU agent available";
 
-    struct context_data
-    {
-        rocprofiler_context_id_t                ctx       = {};
-        thread_trace::DispatchThreadTracer*     tracer    = nullptr;
-        std::unique_ptr<hsa::HookTestFakeQueue> queue     = {};
-        hsa::rocprofiler_packet                 pkt       = {};
-        rocprofiler_user_data_t                 user_data = {};
-        hsa::inst_pkt_t                         inst_pkt  = {};
-    };
-
-    auto make_context = [&](uint64_t queue_id) {
-        auto data = context_data{};
-        EXPECT_EQ(rocprofiler_create_context(&data.ctx), ROCPROFILER_STATUS_SUCCESS);
+    auto make_context = [&] {
+        rocprofiler_context_id_t ctx{};
+        EXPECT_EQ(rocprofiler_create_context(&ctx), ROCPROFILER_STATUS_SUCCESS);
         EXPECT_EQ(rocprofiler_configure_dispatch_thread_trace_service(
-                      data.ctx,
+                      ctx,
                       att_agent->get_rocp_agent()->id,
                       &eager_resources,
                       1,
@@ -238,60 +225,127 @@ TEST(ThreadTraceQueueHooks, CompletionRoutingStaysWithTheProducingTracer)
                       [](rocprofiler_thread_trace_shader_data_t, rocprofiler_user_data_t) {},
                       nullptr),
                   ROCPROFILER_STATUS_SUCCESS);
-        EXPECT_EQ(rocprofiler_start_context(data.ctx), ROCPROFILER_STATUS_SUCCESS);
-
-        auto* ctx_p = context::get_mutable_registered_context(data.ctx);
-        EXPECT_TRUE(ctx_p && ctx_p->dispatch_thread_trace);
-        ctx_p->dispatch_thread_trace->resource_init();
-        data.tracer = ctx_p->dispatch_thread_trace.get();
-
-        data.queue = std::make_unique<hsa::HookTestFakeQueue>(
-            *att_agent, rocprofiler_queue_id_t{.handle = queue_id});
-        auto corr_id       = context::correlation_id{};
-        corr_id.internal   = static_cast<int64_t>(queue_id);
-        data.user_data     = rocprofiler_user_data_t{.value = corr_id.internal};
-        bool is_serialized = false;
-        thread_trace::kernel_dispatch_phase_enter_hook(*data.queue,
-                                                       data.pkt,
-                                                       1,
-                                                       1,
-                                                       &data.user_data,
-                                                       {},
-                                                       &corr_id,
-                                                       data.inst_pkt,
-                                                       is_serialized);
-        EXPECT_FALSE(data.inst_pkt.empty());
-
-        return data;
+        context::get_mutable_registered_context(ctx)->thread_trace->resource_init();
+        return ctx;
     };
+    const auto ctx_a = make_context();
+    const auto ctx_b = make_context();
+    ASSERT_EQ(rocprofiler_start_context(ctx_a), ROCPROFILER_STATUS_SUCCESS);
+    {
+        auto a = enter_dispatch(att_agent->get_rocp_agent()->id, 1001);
+        ASSERT_EQ(a.instrumentation_packets.size(), 1U);
+        ASSERT_EQ(rocprofiler_stop_context(ctx_a), ROCPROFILER_STATUS_SUCCESS);
+        EXPECT_EQ(rocprofiler_start_context(ctx_b), ROCPROFILER_STATUS_ERROR_CONTEXT_CONFLICT);
+        thread_trace::kernel_dispatch_phase_exit_hook(a);
+    }
+    ASSERT_EQ(rocprofiler_start_context(ctx_b), ROCPROFILER_STATUS_SUCCESS);
+    {
+        auto b = enter_dispatch(att_agent->get_rocp_agent()->id, 1002);
+        ASSERT_EQ(b.instrumentation_packets.size(), 1U);
+        ASSERT_EQ(rocprofiler_stop_context(ctx_b), ROCPROFILER_STATUS_SUCCESS);
+        thread_trace::kernel_dispatch_phase_exit_hook(b);
+    }
+    registration::set_init_status(1);
+    registration::finalize();
+    context::pop_client(1);
+}
 
-    auto ctx_a = make_context(1001);
-    ASSERT_EQ(rocprofiler_stop_context(ctx_a.ctx), ROCPROFILER_STATUS_SUCCESS);
-
-    auto ctx_b = make_context(1002);
-    EXPECT_EQ(ctx_b.tracer->pending_post_moves(), 1);
-
-    auto sess_a = std::make_shared<hsa::queue_info_session_t>(
-        hsa::queue_info_session_t{.queue = *ctx_a.queue});
-    auto packet_data_a      = hsa::packet_data_t{};
-    packet_data_a.user_data = ctx_a.user_data;
-
-    thread_trace::kernel_dispatch_phase_exit_hook(
-        *ctx_a.queue, ctx_a.pkt, sess_a, packet_data_a, ctx_a.inst_pkt, {});
-
-    EXPECT_EQ(ctx_a.tracer->pending_post_moves(), 0);
-    EXPECT_EQ(ctx_b.tracer->pending_post_moves(), 1);
-
-    ASSERT_EQ(rocprofiler_stop_context(ctx_b.ctx), ROCPROFILER_STATUS_SUCCESS);
-
-    auto sess_b = std::make_shared<hsa::queue_info_session_t>(
-        hsa::queue_info_session_t{.queue = *ctx_b.queue});
-    auto packet_data_b      = hsa::packet_data_t{};
-    packet_data_b.user_data = ctx_b.user_data;
-    thread_trace::kernel_dispatch_phase_exit_hook(
-        *ctx_b.queue, ctx_b.pkt, sess_b, packet_data_b, ctx_b.inst_pkt, {});
-    EXPECT_EQ(ctx_b.tracer->pending_post_moves(), 0);
-
+TEST(ThreadTraceQueueHooks, StopFromSelectionKeepsBothPacketsAndSerializer)
+{
+    ASSERT_EQ(hsa_init(), HSA_STATUS_SUCCESS);
+    test_init();
+    auto*       controller = hsa::get_queue_controller();
+    const auto* cache      = visible_agent();
+    if(!cache) GTEST_SKIP() << "no visible GPU";
+    const auto id = cache->get_rocp_agent()->id;
+    struct selection_t
+    {
+        rocprofiler_context_id_t ctx{};
+        std::promise<void>       selecting;
+        std::promise<void>       stopped;
+    } selection;
+    auto select = [](rocprofiler_agent_id_t,
+                     rocprofiler_queue_id_t,
+                     rocprofiler_async_correlation_id_t,
+                     rocprofiler_kernel_id_t,
+                     rocprofiler_dispatch_id_t dispatch,
+                     void*                     data,
+                     rocprofiler_user_data_t*) {
+        auto& state = *static_cast<selection_t*>(data);
+        if(dispatch == 1) return ROCPROFILER_THREAD_TRACE_CONTROL_NONE;
+        if(dispatch == 2)
+        {
+            state.selecting.set_value();
+            EXPECT_EQ(state.stopped.get_future().wait_for(std::chrono::seconds{3}),
+                      std::future_status::ready);
+        }
+        else if(dispatch == 3)
+        {
+            EXPECT_EQ(rocprofiler_stop_context(state.ctx), ROCPROFILER_STATUS_SUCCESS);
+            EXPECT_EQ(rocprofiler_start_context(state.ctx),
+                      ROCPROFILER_STATUS_ERROR_CONTEXT_CONFLICT);
+            state.stopped.set_value();
+        }
+        else
+            ADD_FAILURE() << "selection callback after stop";
+        return ROCPROFILER_THREAD_TRACE_CONTROL_START_AND_STOP;
+    };
+    ASSERT_EQ(rocprofiler_create_context(&selection.ctx), ROCPROFILER_STATUS_SUCCESS);
+    rocprofiler_thread_trace_parameter_t options[] = {
+        eager_resources, {ROCPROFILER_THREAD_TRACE_PARAMETER_SERIALIZE_ALL, {1}}};
+    auto shader = [](rocprofiler_thread_trace_shader_data_t, rocprofiler_user_data_t) {};
+    ASSERT_EQ(rocprofiler_configure_dispatch_thread_trace_service(
+                  selection.ctx, id, options, 2, select, shader, &selection),
+              ROCPROFILER_STATUS_SUCCESS);
+    auto other = rocprofiler_context_id_t{};
+    ASSERT_EQ(rocprofiler_create_context(&other), ROCPROFILER_STATUS_SUCCESS);
+    ASSERT_EQ(rocprofiler_configure_dispatch_thread_trace_service(
+                  other, id, options, 2, start_stop_dispatch_cb, shader, nullptr),
+              ROCPROFILER_STATUS_SUCCESS);
+    context::get_mutable_registered_context(selection.ctx)->thread_trace->resource_init();
+    ASSERT_EQ(rocprofiler_start_context(selection.ctx), ROCPROFILER_STATUS_SUCCESS);
+    hsa::HookTestFakeQueue queue(*cache, {.handle = 11});
+    controller->serializer(&queue);
+    auto enter = [&](uint64_t dispatch) {
+        return enter_dispatch(id, queue.get_id().handle, dispatch);
+    };
+    auto declined = enter(1);
+    ASSERT_TRUE(declined.is_serialized);
+    ASSERT_EQ(declined.instrumentation_packets.size(), 1U);
+    EXPECT_TRUE(declined.instrumentation_packets.front().first->before_krn_pkt.empty());
+    EXPECT_TRUE(declined.instrumentation_packets.front().first->after_krn_pkt.empty());
+    auto selecting = selection.selecting.get_future();
+    auto pending   = std::async(std::launch::async, [&] { return enter(2); });
+    ASSERT_EQ(selecting.wait_for(std::chrono::seconds{3}), std::future_status::ready);
+    auto second = enter(3);
+    auto first  = pending.get();
+    ASSERT_TRUE(first.is_serialized);
+    ASSERT_TRUE(second.is_serialized);
+    ASSERT_EQ(first.instrumentation_packets.size(), 1U);
+    ASSERT_EQ(second.instrumentation_packets.size(), 1U);
+    auto after_stop = enter(4);
+    EXPECT_TRUE(after_stop.is_serialized);
+    EXPECT_TRUE(after_stop.instrumentation_packets.empty());
+    EXPECT_TRUE(thread_trace::is_active_on_agent(id));
+    EXPECT_TRUE(controller->is_serialization_enabled(id));
+    EXPECT_GE(controller->serializer(&queue).rlock(
+                  [&](const auto& serializer) { return serializer.kernel_dispatch(queue).size(); }),
+              2U);
+    auto retire = [](hsa::packet_data_t& data) {
+        thread_trace::kernel_dispatch_phase_exit_hook(data);
+        data.instrumentation_packets.clear();
+    };
+    retire(second);
+    EXPECT_EQ(rocprofiler_start_context(other), ROCPROFILER_STATUS_ERROR_CONTEXT_CONFLICT);
+    EXPECT_TRUE(controller->is_serialization_enabled(id));
+    retire(first);
+    EXPECT_EQ(rocprofiler_start_context(other), ROCPROFILER_STATUS_ERROR_CONTEXT_CONFLICT);
+    EXPECT_TRUE(controller->is_serialization_enabled(id));
+    retire(declined);
+    EXPECT_FALSE(thread_trace::is_active_on_agent(id));
+    EXPECT_FALSE(controller->is_serialization_enabled(id));
+    EXPECT_EQ(rocprofiler_start_context(other), ROCPROFILER_STATUS_SUCCESS);
+    EXPECT_EQ(rocprofiler_stop_context(other), ROCPROFILER_STATUS_SUCCESS);
     registration::set_init_status(1);
     registration::finalize();
     context::pop_client(1);
@@ -305,15 +359,7 @@ TEST(ThreadTraceQueueHooks, DeviceStartConflictsWhileDispatchInFlight)
     ASSERT_EQ(hsa_init(), HSA_STATUS_SUCCESS);
     test_init();
 
-    auto&                  agents    = hsa::get_queue_controller()->get_supported_agents();
-    const hsa::AgentCache* att_agent = nullptr;
-    for(const auto& [_, agent] : agents)
-    {
-        if(!agent.get_rocp_agent()) continue;
-        if(!agent.get_rocp_agent()->runtime_visibility.hsa) continue;
-        att_agent = &agent;
-        break;
-    }
+    const auto* att_agent = visible_agent();
     if(!att_agent) GTEST_SKIP() << "no ATT-capable GPU agent available";
     const auto agent_id = att_agent->get_rocp_agent()->id;
 
@@ -352,59 +398,37 @@ TEST(ThreadTraceQueueHooks, DeviceStartConflictsWhileDispatchInFlight)
 
     auto* dispatch_ctx_p = context::get_mutable_registered_context(dispatch_ctx);
     auto* device_ctx_p   = context::get_mutable_registered_context(device_ctx);
-    dispatch_ctx_p->dispatch_thread_trace->resource_init();
-    device_ctx_p->device_thread_trace->resource_init();
+    dispatch_ctx_p->thread_trace->resource_init();
+    device_ctx_p->thread_trace->resource_init();
     thread_trace::start_active_contexts();
 
     ASSERT_EQ(rocprofiler_start_context(dispatch_ctx), ROCPROFILER_STATUS_SUCCESS);
 
-    hsa::HookTestFakeQueue  queue(*att_agent, rocprofiler_queue_id_t{.handle = 1003});
-    hsa::rocprofiler_packet pkt{};
-    context::correlation_id corr_id{};
-    corr_id.internal          = 1003;
-    auto            user_data = rocprofiler_user_data_t{.value = 1003};
-    hsa::inst_pkt_t inst_pkt{};
-    bool            is_serialized = false;
-    thread_trace::kernel_dispatch_phase_enter_hook(
-        queue, pkt, 1, 1, &user_data, {}, &corr_id, inst_pkt, is_serialized);
-    ASSERT_FALSE(inst_pkt.empty());
-
-    ASSERT_EQ(rocprofiler_stop_context(dispatch_ctx), ROCPROFILER_STATUS_SUCCESS);
-
-    EXPECT_EQ(rocprofiler_start_context(device_ctx), ROCPROFILER_STATUS_ERROR_CONTEXT_CONFLICT);
-
-    auto sess =
-        std::make_shared<hsa::queue_info_session_t>(hsa::queue_info_session_t{.queue = queue});
-    auto packet_data = hsa::packet_data_t{.user_data = user_data};
-    thread_trace::kernel_dispatch_phase_exit_hook(queue, pkt, sess, packet_data, inst_pkt, {});
-    inst_pkt.clear();
+    {
+        auto data = enter_dispatch(agent_id, 1003);
+        ASSERT_EQ(data.instrumentation_packets.size(), 1U);
+        ASSERT_EQ(rocprofiler_stop_context(dispatch_ctx), ROCPROFILER_STATUS_SUCCESS);
+        EXPECT_EQ(rocprofiler_start_context(device_ctx), ROCPROFILER_STATUS_ERROR_CONTEXT_CONFLICT);
+        thread_trace::kernel_dispatch_phase_exit_hook(data);
+    }
 
     EXPECT_EQ(rocprofiler_start_context(device_ctx), ROCPROFILER_STATUS_SUCCESS);
     EXPECT_EQ(rocprofiler_stop_context(device_ctx), ROCPROFILER_STATUS_SUCCESS);
 
-    device_ctx_p->device_thread_trace->resource_deinit();
-    dispatch_ctx_p->dispatch_thread_trace->resource_deinit();
+    device_ctx_p->thread_trace->resource_deinit();
+    dispatch_ctx_p->thread_trace->resource_deinit();
 }
 
-// resource_deinit() clears the agent map while a dispatch can still be in flight. Its completion
-// has no agent left to deliver into, so the trace is dropped, but it must still drain
-// post_move_data.
+// A late packet keeps its claim after deinit and releases the serializer when it retires.
 TEST(ThreadTraceQueueHooks, CompletionAfterResourceDeinitStillDrains)
 {
     ASSERT_EQ(hsa_init(), HSA_STATUS_SUCCESS);
     test_init();
 
-    auto&                  agents    = hsa::get_queue_controller()->get_supported_agents();
-    const hsa::AgentCache* att_agent = nullptr;
-    for(const auto& [_, agent] : agents)
-    {
-        if(!agent.get_rocp_agent()) continue;
-        if(!agent.get_rocp_agent()->runtime_visibility.hsa) continue;
-        att_agent = &agent;
-        break;
-    }
+    const auto* att_agent = visible_agent();
     if(!att_agent) GTEST_SKIP() << "no ATT-capable GPU agent available";
 
+    size_t shader_callbacks = 0;
     auto ctx = rocprofiler_context_id_t{0};
     ASSERT_EQ(rocprofiler_create_context(&ctx), ROCPROFILER_STATUS_SUCCESS);
     ASSERT_EQ(rocprofiler_configure_dispatch_thread_trace_service(
@@ -413,68 +437,48 @@ TEST(ThreadTraceQueueHooks, CompletionAfterResourceDeinitStillDrains)
                   &eager_resources,
                   1,
                   start_stop_dispatch_cb,
-                  [](rocprofiler_thread_trace_shader_data_t, rocprofiler_user_data_t) {},
-                  nullptr),
+                  [](rocprofiler_thread_trace_shader_data_t, rocprofiler_user_data_t data) {
+                      ++*static_cast<size_t*>(data.ptr);
+                  },
+                  &shader_callbacks),
               ROCPROFILER_STATUS_SUCCESS);
     ASSERT_EQ(rocprofiler_start_context(ctx), ROCPROFILER_STATUS_SUCCESS);
 
     auto* ctx_p = context::get_mutable_registered_context(ctx);
-    ASSERT_TRUE(ctx_p && ctx_p->dispatch_thread_trace);
-    auto& tracer = *ctx_p->dispatch_thread_trace;
+    ASSERT_TRUE(ctx_p && ctx_p->thread_trace);
+    auto& tracer = *ctx_p->thread_trace;
     tracer.resource_init();
 
-    hsa::HookTestFakeQueue  fq(*att_agent, {.handle = 902});
-    hsa::rocprofiler_packet pkt{};
-    context::correlation_id corr_id{};
-    corr_id.internal = 43;
-    auto user_data   = rocprofiler_user_data_t{.value = corr_id.internal};
-
-    hsa::inst_pkt_t inst_pkt;
-    bool            is_serialized = false;
-    thread_trace::kernel_dispatch_phase_enter_hook(
-        fq, pkt, 1, 1, &user_data, {}, &corr_id, inst_pkt, is_serialized);
-
-    ASSERT_FALSE(inst_pkt.empty())
-        << "kernel_dispatch_phase_enter_hook must inject ATT control packet";
-    ASSERT_EQ(tracer.pending_post_moves(), 1);
+    auto data = enter_dispatch(att_agent->get_rocp_agent()->id, 902, 1, {.ptr = &shader_callbacks});
+    ASSERT_EQ(data.instrumentation_packets.size(), 1U);
+    ASSERT_TRUE(data.is_serialized);
 
     ASSERT_EQ(rocprofiler_stop_context(ctx), ROCPROFILER_STATUS_SUCCESS);
 
     // Tear down the agent map with the dispatch still outstanding.
     tracer.resource_deinit();
     EXPECT_TRUE(tracer.get_agents().empty());
+    EXPECT_EQ(shader_callbacks, 0U);
+    tracer.resource_init();
 
-    auto sess = std::make_shared<hsa::queue_info_session_t>(hsa::queue_info_session_t{.queue = fq});
-    auto packet_data      = hsa::packet_data_t{};
-    packet_data.user_data = user_data;
-
-    thread_trace::kernel_dispatch_phase_exit_hook(fq, pkt, sess, packet_data, inst_pkt, {});
-
-    EXPECT_EQ(tracer.pending_post_moves(), 0)
-        << "a completion racing resource_deinit() must still drain post_move_data";
+    thread_trace::kernel_dispatch_phase_exit_hook(data);
+    EXPECT_EQ(shader_callbacks, 0U);
+    data.instrumentation_packets.clear();
+    EXPECT_FALSE(
+        hsa::get_queue_controller()->is_serialization_enabled(att_agent->get_rocp_agent()->id));
 
     registration::set_init_status(1);
     registration::finalize();
     context::pop_client(1);
 }
 
-// stop_context() clears enabled before it drops the serialization reference, so a dispatch that
-// reaches pre_kernel_call() in between must keep the SERIALIZE_ALL request, like any untraced
-// dispatch. This asserts the request a disabled tracer returns.
-TEST(ThreadTraceQueueHooks, StoppingContextKeepsSerializeAllRequest)
+// Once an idle context stops, a late hook has no serialization obligation.
+TEST(ThreadTraceQueueHooks, StoppedIdleContextReleasesSerializeAll)
 {
     ASSERT_EQ(hsa_init(), HSA_STATUS_SUCCESS);
     test_init();
 
-    auto&                  agents    = hsa::get_queue_controller()->get_supported_agents();
-    const hsa::AgentCache* att_agent = nullptr;
-    for(const auto& [_, agent] : agents)
-    {
-        if(!agent.get_rocp_agent()) continue;
-        if(!agent.get_rocp_agent()->runtime_visibility.hsa) continue;
-        att_agent = &agent;
-        break;
-    }
+    const auto* att_agent = visible_agent();
     if(!att_agent) GTEST_SKIP() << "no ATT-capable GPU agent available";
 
     auto serialize_all  = rocprofiler_thread_trace_parameter_t{};
@@ -495,21 +499,15 @@ TEST(ThreadTraceQueueHooks, StoppingContextKeepsSerializeAllRequest)
     ASSERT_EQ(rocprofiler_start_context(ctx), ROCPROFILER_STATUS_SUCCESS);
 
     auto* ctx_p = context::get_mutable_registered_context(ctx);
-    ASSERT_TRUE(ctx_p && ctx_p->dispatch_thread_trace);
-    auto& tracer = *ctx_p->dispatch_thread_trace;
+    ASSERT_TRUE(ctx_p && ctx_p->thread_trace);
+    auto& tracer = *ctx_p->thread_trace;
     tracer.resource_init();
 
     ASSERT_EQ(rocprofiler_stop_context(ctx), ROCPROFILER_STATUS_SUCCESS);
 
-    hsa::HookTestFakeQueue  fq(*att_agent, {.handle = 903});
-    context::correlation_id corr_id{};
-    corr_id.internal = 44;
-    auto user_data   = rocprofiler_user_data_t{.value = corr_id.internal};
-
-    auto [packet, serialize] = tracer.pre_kernel_call(fq, 1, 1, &user_data, &corr_id);
-    EXPECT_FALSE(packet) << "a stopped tracer must not inject ATT packets";
-    EXPECT_TRUE(serialize) << "a stopping SERIALIZE_ALL tracer must keep requesting serialization";
-    EXPECT_EQ(tracer.pending_post_moves(), 0);
+    auto data = enter_dispatch(att_agent->get_rocp_agent()->id, 903);
+    EXPECT_TRUE(data.instrumentation_packets.empty());
+    EXPECT_FALSE(data.is_serialized);
 
     registration::set_init_status(1);
     registration::finalize();

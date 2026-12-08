@@ -139,7 +139,7 @@ make_att_context(rocprofiler_agent_id_t agent_id, bool device_mode = false)
     return ctx;
 }
 
-TEST(thread_trace_per_agent, collects_on_and_intersects_match_configured_agents)
+TEST(thread_trace_per_agent, claims_match_configured_agents)
 {
     ASSERT_EQ(hsa_init(), HSA_STATUS_SUCCESS);
     test_init();
@@ -150,21 +150,24 @@ TEST(thread_trace_per_agent, collects_on_and_intersects_match_configured_agents)
     auto agent_a = agents.first->get_rocp_agent()->id;
     auto agent_b = agents.second->get_rocp_agent()->id;
 
-    auto left  = thread_trace::DispatchThreadTracer{};
-    auto right = thread_trace::DispatchThreadTracer{};
+    auto left  = thread_trace::ThreadTraceService{{1}, thread_trace::trace_kind::dispatch};
+    auto right = thread_trace::ThreadTraceService{{2}, thread_trace::trace_kind::dispatch};
     left.add_agent(agent_a, {});
     right.add_agent(agent_b, {});
 
-    EXPECT_TRUE(left.collects_on(agent_a));
-    EXPECT_FALSE(left.collects_on(agent_b));
-    EXPECT_FALSE(left.intersects(right));
+    EXPECT_EQ(left.claim_agents(), ROCPROFILER_STATUS_SUCCESS);
+    EXPECT_EQ(right.claim_agents(), ROCPROFILER_STATUS_SUCCESS);
+    right.stop_context();
 
     right.add_agent(agent_a, {});
-    EXPECT_TRUE(left.intersects(right));
-
-    auto configured = left.configured_agents();
-    EXPECT_EQ(configured.size(), 1U);
-    EXPECT_EQ(configured.count(agent_a), 1U);
+    EXPECT_EQ(right.claim_agents(), ROCPROFILER_STATUS_ERROR_CONTEXT_CONFLICT);
+    auto third = thread_trace::ThreadTraceService{{3}, thread_trace::trace_kind::device};
+    ASSERT_EQ(third.add_agent(agent_b, {}), ROCPROFILER_STATUS_SUCCESS);
+    EXPECT_EQ(third.claim_agents(), ROCPROFILER_STATUS_SUCCESS);
+    third.stop_context();
+    left.stop_context();
+    EXPECT_EQ(right.claim_agents(), ROCPROFILER_STATUS_SUCCESS);
+    right.stop_context();
 }
 
 TEST(thread_trace_per_agent, disjoint_agent_contexts_can_be_active_together)
@@ -210,9 +213,6 @@ TEST(thread_trace_per_agent, is_active_on_agent_follows_the_configured_agents)
 
     EXPECT_TRUE(thread_trace::is_active_on_agent(agent_b));
     EXPECT_FALSE(thread_trace::is_active_on_agent(agent_a));
-
-    // is_any_active() cannot draw that distinction, which is the reason the gate moved off it.
-    EXPECT_TRUE(thread_trace::is_any_active());
 
     ASSERT_EQ(rocprofiler_stop_context(ctx), ROCPROFILER_STATUS_SUCCESS);
     EXPECT_FALSE(thread_trace::is_active_on_agent(agent_b));

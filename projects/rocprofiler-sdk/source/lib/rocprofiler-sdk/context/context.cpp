@@ -500,27 +500,6 @@ validate_context(const context* cfg)
     return (cfg) ? ROCPROFILER_STATUS_SUCCESS : ROCPROFILER_STATUS_ERROR_CONTEXT_NOT_FOUND;
 }
 
-namespace
-{
-bool
-att_intersects(const context& lhs, const context& rhs)
-{
-    if(lhs.dispatch_thread_trace && rhs.dispatch_thread_trace &&
-       lhs.dispatch_thread_trace->intersects(*rhs.dispatch_thread_trace))
-        return true;
-    if(lhs.device_thread_trace && rhs.dispatch_thread_trace &&
-       lhs.device_thread_trace->intersects(*rhs.dispatch_thread_trace))
-        return true;
-    if(lhs.dispatch_thread_trace && rhs.device_thread_trace &&
-       rhs.device_thread_trace->intersects(*lhs.dispatch_thread_trace))
-        return true;
-    if(lhs.device_thread_trace && rhs.device_thread_trace &&
-       lhs.device_thread_trace->intersects(*rhs.device_thread_trace))
-        return true;
-    return false;
-}
-}  // namespace
-
 rocprofiler_status_t
 start_context(rocprofiler_context_id_t context_id)
 {
@@ -582,11 +561,6 @@ start_context(rocprofiler_context_id_t context_id)
                 // sets of GPU agents. A context with no agent restriction claims every agent.
                 return ROCPROFILER_STATUS_ERROR_CONTEXT_CONFLICT;
             }
-            else if(att_intersects(*cfg, *itr))
-            {
-                // Active ATT contexts must target disjoint GPU agents.
-                return ROCPROFILER_STATUS_ERROR_CONTEXT_CONFLICT;
-            }
         }
 
         // try to find a nullptr slot first
@@ -633,13 +607,13 @@ start_context(rocprofiler_context_id_t context_id)
     };
     auto _pending_guard = common::scope_destructor{[&_release_pending]() { _release_pending(); }};
 
-    if(cfg->device_thread_trace)
+    if(cfg->thread_trace)
     {
-        auto att_status = cfg->device_thread_trace->try_claim_agents();
-        if(att_status != ROCPROFILER_STATUS_SUCCESS)
+        auto status = cfg->thread_trace->claim_agents();
+        if(status != ROCPROFILER_STATUS_SUCCESS)
         {
             get_num_active_contexts().fetch_sub(1, std::memory_order_release);
-            return att_status;
+            return status;
         }
     }
 
@@ -651,7 +625,7 @@ start_context(rocprofiler_context_id_t context_id)
 
     if(!success)
     {
-        if(cfg->device_thread_trace) cfg->device_thread_trace->release_claimed_agents();
+        if(cfg->thread_trace) cfg->thread_trace->release_claimed_agents();
         rocprofiler::hsa::queue_interposition::notify_queue_interposition_consumer_context_stopped(
             cfg);
         get_num_active_contexts().fetch_sub(1, std::memory_order_release);
@@ -669,8 +643,7 @@ start_context(rocprofiler_context_id_t context_id)
 
     if(cfg->dispatch_counter_collection) rocprofiler::counters::start_context(cfg);
     if(cfg->dispatch_spm) status = rocprofiler::spm::start_context(cfg);
-    if(cfg->device_thread_trace) cfg->device_thread_trace->start_context();
-    if(cfg->dispatch_thread_trace) cfg->dispatch_thread_trace->start_context();
+    if(cfg->thread_trace) cfg->thread_trace->start_device();
 
     // Released before the services below: start_agent_ctx() calls the tool's profile callback
     // synchronously, and a tool that calls back into the lifecycle API from there would wait on
@@ -751,8 +724,7 @@ stop_context(rocprofiler_context_id_t idx)
 
     if(_expected->dispatch_spm) rocprofiler::spm::stop_context(const_cast<context*>(_expected));
 
-    if(_expected->device_thread_trace) _expected->device_thread_trace->stop_context();
-    if(_expected->dispatch_thread_trace) _expected->dispatch_thread_trace->stop_context();
+    if(_expected->thread_trace) _expected->thread_trace->stop_context();
 
     // Phase three, relocked: retire the slot. The element address is stable across phase two --
     // stable_vector never moves an element once constructed -- so slot is still the entry the
@@ -853,7 +825,7 @@ deactivate_client_contexts(rocprofiler_client_id_t client_id)
         {
             if(itr.compare_exchange_strong(itr_v, nullptr))
             {
-                if(itr_v->device_thread_trace) itr_v->device_thread_trace->release_claimed_agents();
+                if(itr_v->thread_trace) itr_v->thread_trace->release_claimed_agents();
                 rocprofiler::hsa::queue_interposition::
                     notify_queue_interposition_consumer_context_stopped(itr_v);
             }

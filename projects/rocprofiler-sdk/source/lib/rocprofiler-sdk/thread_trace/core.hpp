@@ -26,7 +26,6 @@
 #include "lib/rocprofiler-sdk/hsa/agent_cache.hpp"
 #include "lib/rocprofiler-sdk/hsa/aql_packet.hpp"
 #include "lib/rocprofiler-sdk/hsa/queue.hpp"
-#include "lib/rocprofiler-sdk/hsa/queue_info_session.hpp"
 #include "lib/rocprofiler-sdk/thread_trace/code_object.hpp"
 #include "lib/rocprofiler-sdk/thread_trace/hsa_util.hpp"
 #include "lib/rocprofiler-sdk/thread_trace/shared_trace_resources.hpp"
@@ -38,32 +37,25 @@
 
 #include <atomic>
 #include <cstdint>
-#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
-#include <string>
-#include <tuple>
-#include <unordered_map>
-#include <unordered_set>
+#include <thread>
+#include <utility>
 #include <vector>
 
 namespace rocprofiler
 {
-namespace hsa
-{
-class AQLPacket;
-};
-
 namespace thread_trace
 {
+struct trace_claim_t;
+
 /// Collection of user-provided knobs that steer an ATT capture session.
 /// The struct mirrors the public C API parameters and is validated before any
 /// hardware programming happens.
 struct thread_trace_parameter_pack
 {
-    rocprofiler_context_id_t                        context_id{0};
     rocprofiler_thread_trace_dispatch_callback_t    dispatch_cb_fn{nullptr};
     rocprofiler_thread_trace_shader_data_callback_t shader_cb_fn{nullptr};
     rocprofiler_user_data_t                         callback_userdata{};
@@ -88,7 +80,7 @@ struct thread_trace_parameter_pack
     bool bSerialize = false;
 
     // GFX9 Only
-    std::vector<std::pair<uint32_t, uint32_t>> perfcounters;
+    std::vector<std::pair<uint32_t, uint32_t>> perfcounters{};
 
     static constexpr size_t DEFAULT_SIMD        = 0xF;
     static constexpr size_t DEFAULT_SE_MASK     = 0x1;
@@ -105,7 +97,7 @@ class ThreadTracerAgent
 public:
     /// Owns context-specific ATT packets and retains the agent's shared resources.
     ThreadTracerAgent(thread_trace_parameter_pack _params, rocprofiler_agent_id_t);
-    virtual ~ThreadTracerAgent();
+    ~ThreadTracerAgent();
 
     /// Register the provided code object so trace markers have symbol context.
     void load_codeobj(code_object_id_t id, uint64_t addr, uint64_t size);
@@ -113,141 +105,86 @@ public:
     void unload_codeobj(code_object_id_t id);
 
     /// Acquire a copy of the control packet bundle for a dispatch boundary.
-    std::unique_ptr<hsa::TraceControlAQLPacket> get_start_packet();
+    std::unique_ptr<hsa::TraceControlAQLPacket> get_start_packet(
+        std::shared_ptr<const trace_claim_t> claim);
     /// Relay data buffers produced by the ATT to the user-mode callback.
-    void iterate_data(aqlprofile_handle_t handle, rocprofiler_user_data_t data);
-    /// Same as above but for device mode, using the internal data structures
-    void iterate_data();
+    void read_dispatch(const hsa::TraceControlAQLPacket& packet, rocprofiler_user_data_t data);
+    /// Deliver the completed single-buffer device capture.
+    void read_device();
 
     thread_trace_parameter_pack  params;
     const rocprofiler_agent_id_t agent_id;
 
-    std::unique_ptr<aql::ThreadTraceAQLPacketFactory> factory{nullptr};
+    const auto* get_control_packet() const { return control_packet.get(); }
 
     /// Start the trace and spawn helper threads when triple buffering is used.
-    signal_ptr_t start_thread_trace(std::shared_ptr<std::atomic<int>> running_flag);
+    signal_ptr_t start_thread_trace(std::shared_ptr<std::atomic<bool>> running_flag);
     /// Stop the trace and flush the outstanding hardware packets.
     signal_ptr_t stop_thread_trace();
 
 private:
     /// Allocate GPU resources once the configured initialization event occurs.
     void initialize_resources();
+    void iterate_data(aqlprofile_handle_t handle, rocprofiler_user_data_t data);
     /// Start with trace_resources_mut held and resources already initialized.
     signal_ptr_t start_thread_trace_locked();
 
-    /// Acquire a copy of the control packet, with optional increment to active_traces
-    std::unique_ptr<hsa::TraceControlAQLPacket> get_control(bool bStart = false);
+    std::unique_ptr<hsa::TraceControlAQLPacket> make_control_packet() const;
 
     uint32_t num_shader_engines = 0;
-    // Retained by every packet/worker that uses the shared queue or output slots.
-    agent_trace_resources_ptr_t resources = {};
 
-    std::atomic<int> active_traces{0};
-    std::mutex       trace_resources_mut{};
+    std::weak_ptr<const dispatch_trace_t>       dispatches;
+    std::unique_ptr<hsa::TraceControlAQLPacket> device_capture;
+    std::mutex                                  trace_resources_mut{};
 
     std::unique_ptr<hsa::TraceControlAQLPacket>           control_packet{nullptr};
     std::unique_ptr<code_object::CodeobjCallbackRegistry> codeobj_reg{nullptr};
 
-    std::vector<std::thread>          consumers{};
-    std::thread                       producer{};
-    std::shared_ptr<std::atomic<int>> worker_flag{nullptr};
+    std::vector<std::thread>           workers;
+    std::shared_ptr<std::atomic<bool>> worker_flag{nullptr};
 };
 
-class DispatchThreadTracer
+enum class trace_kind
 {
-    using code_object_id_t = uint64_t;
-    using AQLPacketPtr     = std::unique_ptr<hsa::AQLPacket>;
-    using inst_pkt_t       = common::container::small_vector<std::pair<AQLPacketPtr, int64_t>, 4>;
+    dispatch,
+    device
+};
 
+class ThreadTraceService
+{
 public:
-    DispatchThreadTracer()  = default;
-    ~DispatchThreadTracer() = default;
+    ThreadTraceService(rocprofiler_context_id_t context, trace_kind kind)
+    : context_id{context}
+    , kind{kind}
+    {}
 
-    /// Initializes shared resources needed by dispatch-based tracing.
-    void start_context();
-    void stop_context();
-    void resource_init();
-    void resource_deinit();
-
-    bool collects_on(rocprofiler_agent_id_t agent_id) const;
-    bool intersects(const DispatchThreadTracer& rhs) const;
-
+    bool                 is_dispatch() const { return kind == trace_kind::dispatch; }
+    bool                 requires_queue_intercept() const;
     rocprofiler_status_t add_agent(rocprofiler_agent_id_t agent, thread_trace_parameter_pack pack);
 
-    hsa::write_packet_t pre_kernel_call(const hsa::Queue&              queue,
-                                        uint64_t                       kernel_id,
-                                        rocprofiler_dispatch_id_t      dispatch_id,
-                                        rocprofiler_user_data_t*       user_data,
-                                        const context::correlation_id* corr_id);
-
-    void        post_kernel_call(inst_pkt_t&                      aql,
-                                 const hsa::queue_info_session_t& session,
-                                 const hsa::packet_data_t&        packet_data);
-    const auto& get_agents() const { return agents; }
-
-    /// Number of injected trace packets still awaiting post_kernel_call.
-    int pending_post_moves() const { return post_move_data.load(); }
-
-    std::unordered_set<rocprofiler_agent_id_t> configured_agents() const;
-
-private:
-    /// Hands out a value that is never reused, so a packet outliving its tracer cannot be
-    /// mistaken for one produced by a later tracer that happens to occupy the same address.
-    static uint64_t allocate_tracer_id();
-
-    std::unordered_map<rocprofiler_agent_id_t, std::unique_ptr<ThreadTracerAgent>> agents{};
-    std::unordered_map<rocprofiler_agent_id_t, thread_trace_parameter_pack>        params{};
-
-    const uint64_t            tracer_id = allocate_tracer_id();
-    mutable std::shared_mutex agents_map_mut{};
-    std::atomic<int>          post_move_data{0};
-    std::atomic<bool>         enabled{false};
-};
-
-class DeviceThreadTracer
-{
-public:
-    DeviceThreadTracer();
-    ~DeviceThreadTracer() = default;
-
-    /// Starts tracing on the configured agents. The caller must hold the claim from
-    /// try_claim_agents().
-    void start_context();
-    void stop_context();
-    void resource_init();
-    void resource_deinit();
-
-    /// Claims the configured agents for device tracing. stop_context(), resource_deinit()
-    /// and release_claimed_agents() release the claim.
-    rocprofiler_status_t try_claim_agents();
+    rocprofiler_status_t claim_agents();
     void                 release_claimed_agents();
+    void                 start_device();
+    void                 stop_context();
+    void                 resource_init();
+    void                 resource_deinit();
 
-    bool intersects(const DispatchThreadTracer& rhs) const;
-    bool intersects(const DeviceThreadTracer& rhs) const;
-
-    rocprofiler_status_t add_agent(rocprofiler_agent_id_t id, thread_trace_parameter_pack pack);
-    bool                 has_agent(rocprofiler_agent_id_t id)
-    {
-        std::unique_lock<std::mutex> lk(agent_mut);
-        return params.find(id) != params.end();
-    }
-    bool requires_queue_intercept()
-    {
-        std::unique_lock<std::mutex> lk(agent_mut);
-        for(const auto& [_, pack] : params)
-            if(pack.perfcounter_ctrl != 0 && !pack.perfcounters.empty()) return true;
-        return false;
-    }
-
-    const auto& get_agents() const { return agents; }
+    static hsa::write_packet_t pre_kernel_call(const rocprofiler_kernel_dispatch_info_t& dispatch,
+                                               rocprofiler_user_data_t*                  data,
+                                               const context::correlation_id* correlation);
+    static void                post_kernel_call(const hsa::TraceControlAQLPacket& packet,
+                                                rocprofiler_user_data_t           user_data);
+    const auto&                get_agents() const { return agents; }
 
 private:
-    std::map<rocprofiler_agent_id_t, std::unique_ptr<ThreadTracerAgent>> agents{};
-    std::map<rocprofiler_agent_id_t, thread_trace_parameter_pack>        params{};
-
-    mutable std::mutex                agent_mut;
-    std::shared_ptr<std::atomic<int>> worker_flag{nullptr};
-    std::vector<device_trace_guard_t> device_guards{};
+    const rocprofiler_context_id_t context_id;
+    const trace_kind               kind;
+    // Configuration and GPU ownership share the admission mutex. Resource initialization
+    // takes a snapshot so constructing queues or registering code objects never holds it.
+    std::map<rocprofiler_agent_id_t, thread_trace_parameter_pack>        params;
+    std::map<rocprofiler_agent_id_t, std::unique_ptr<ThreadTracerAgent>> agents;
+    mutable std::shared_mutex                                            agents_mut;
+    std::shared_ptr<std::atomic<bool>>                                   device_run;
 };
 
 /// Install the thread trace service for newly created contexts (builds per-agent

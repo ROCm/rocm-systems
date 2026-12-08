@@ -48,6 +48,11 @@ class kfd_copy_queue_t;
 class kfd_memory_pool_t;
 }  // namespace kfd
 
+namespace thread_trace
+{
+struct dispatch_trace_t;
+}
+
 namespace spm
 {
 /**
@@ -255,20 +260,15 @@ public:
     explicit TraceControlAQLPacket(const TraceControlAQLPacket& other)
     : AQLPacket()
     {
+        this->empty          = other.empty;
         this->tracepool      = other.tracepool;
         this->packets        = other.packets;
-        this->owner          = other.owner;
         this->loaded_codeobj = other.loaded_codeobj;
     }
 
     aqlprofile_handle_t    GetHandle() const { return tracepool->handle; }
-    rocprofiler_agent_id_t GetAgent() const { return tracepool->agent_id; }
-    uint64_t               GetOwner() const { return owner; }
-    void                   SetOwner(uint64_t value) { owner = value; }
-    void                   SetDispatchSlot(thread_trace::dispatch_slot_guard_t guard)
-    {
-        dispatch_slot = std::move(guard);
-    }
+    const TraceMemoryPool&                                pool() const { return *tracepool; }
+    std::shared_ptr<const thread_trace::dispatch_trace_t> dispatch_trace;
 
     void populate_before() override
     {
@@ -288,10 +288,8 @@ public:
 protected:
     std::shared_ptr<TraceMemoryPool>     tracepool;
     aqlprofile_att_control_aql_packets_t packets;
-    uint64_t                             owner = 0;
 
     std::unordered_map<code_object_id_t, std::shared_ptr<CodeobjMarkerAQLPacket>> loaded_codeobj;
-    thread_trace::dispatch_slot_guard_t                                           dispatch_slot{};
 };
 
 struct sqtt_buffer_status_t

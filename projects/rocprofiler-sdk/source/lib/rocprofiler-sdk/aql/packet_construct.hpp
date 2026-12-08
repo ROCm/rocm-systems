@@ -122,12 +122,7 @@ public:
                                 const thread_trace_parameter_pack&        params,
                                 thread_trace::agent_trace_resources_ptr_t resources);
 
-    std::unique_ptr<hsa::TraceControlAQLPacket>  construct_control_packet();
-    std::unique_ptr<hsa::CodeobjMarkerAQLPacket> construct_load_marker_packet(uint64_t id,
-                                                                              uint64_t addr,
-                                                                              uint64_t size);
-
-    std::unique_ptr<hsa::CodeobjMarkerAQLPacket> construct_unload_marker_packet(uint64_t id);
+    std::unique_ptr<hsa::TraceControlAQLPacket> construct_control_packet();
 
     std::vector<aqlprofile_att_parameter_t> aql_params;
 

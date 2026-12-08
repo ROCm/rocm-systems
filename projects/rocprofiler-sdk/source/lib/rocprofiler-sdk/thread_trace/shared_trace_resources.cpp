@@ -44,6 +44,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace rocprofiler
@@ -59,12 +60,8 @@ namespace
 constexpr size_t PAGE_ALIGN_PADDING = 0x2000;
 constexpr size_t PAGE_ALIGN_MASK    = 0xFFFul;
 
-struct manager_entry_t
-{
-    trace_resource_requirements_t           requirements = {};
-    agent_trace_resources_ptr_t             resources    = {};
-    std::shared_ptr<agent_activity_state_t> activity = std::make_shared<agent_activity_state_t>();
-};
+// The first acquisition freezes the registered capacity in the live resource object.
+using manager_entry_t = std::variant<trace_resource_requirements_t, agent_trace_resources_ptr_t>;
 
 class SharedTraceResourceManager
 {
@@ -99,14 +96,13 @@ public:
         auto  lk    = std::lock_guard{m_mutex};
         auto& entry = m_agents[agent_id];
 
-        auto& output_slot_sizes = entry.requirements.output_slot_sizes;
-
-        if(entry.resources)
+        if(auto* resources = std::get_if<agent_trace_resources_ptr_t>(&entry))
         {
-            auto fits = bool{
-                output_slot_count <= output_slot_sizes.size() &&
-                staging_slot_count <= entry.requirements.staging_slot_count &&
-                (staging_slot_count == 0 || buffer_size <= entry.requirements.max_staging_size)};
+            const auto& capacity          = (*resources)->requirements();
+            const auto& output_slot_sizes = capacity.output_slot_sizes;
+            bool        fits              = output_slot_count <= output_slot_sizes.size() &&
+                        staging_slot_count <= capacity.staging_slot_count &&
+                        (staging_slot_count == 0 || buffer_size <= capacity.max_staging_size);
             for(uint64_t slot = 0; fits && slot < output_slot_count; ++slot)
                 fits = requested_output_sizes.at(slot) <= output_slot_sizes.at(slot);
 
@@ -114,11 +110,13 @@ public:
                 << "ATT configuration for agent " << agent_id.handle
                 << " exceeds initialized shared capacity (output_slots=" << output_slot_count << "/"
                 << output_slot_sizes.size() << ", staging_slots=" << staging_slot_count << "/"
-                << entry.requirements.staging_slot_count << ", buffer_size=" << buffer_size
-                << ", max_staging_size=" << entry.requirements.max_staging_size << ")";
+                << capacity.staging_slot_count << ", buffer_size=" << buffer_size
+                << ", max_staging_size=" << capacity.max_staging_size << ")";
             return fits ? ROCPROFILER_STATUS_SUCCESS : ROCPROFILER_STATUS_ERROR_OUT_OF_RESOURCES;
         }
 
+        auto& requirements      = std::get<trace_resource_requirements_t>(entry);
+        auto& output_slot_sizes = requirements.output_slot_sizes;
         if(output_slot_sizes.size() < output_slot_count)
             output_slot_sizes.resize(output_slot_count, 0);
         for(uint64_t slot = 0; slot < output_slot_count; ++slot)
@@ -127,25 +125,11 @@ public:
 
         if(staging_slot_count > 0)
         {
-            entry.requirements.staging_slot_count =
-                std::max(entry.requirements.staging_slot_count, staging_slot_count);
-            entry.requirements.max_staging_size =
-                std::max(entry.requirements.max_staging_size, buffer_size);
+            requirements.staging_slot_count =
+                std::max(requirements.staging_slot_count, staging_slot_count);
+            requirements.max_staging_size = std::max(requirements.max_staging_size, buffer_size);
         }
         return ROCPROFILER_STATUS_SUCCESS;
-    }
-
-    device_trace_guard_t try_begin_device_trace(rocprofiler_agent_id_t agent_id)
-    {
-        auto activity = std::shared_ptr<agent_activity_state_t>{};
-        {
-            auto lk = std::lock_guard{m_mutex};
-            auto it = m_agents.find(agent_id);
-            if(it == m_agents.end()) return {};
-            activity = it->second.activity;
-        }
-        if(!activity->try_begin_device_trace()) return {};
-        return device_trace_guard_t{std::move(activity)};
     }
 
     agent_trace_resources_ptr_t acquire(rocprofiler_agent_id_t agent_id)
@@ -157,13 +141,9 @@ public:
             throw std::runtime_error{"ATT resource requirements were not registered"};
 
         auto& entry = it->second;
-        if(entry.requirements.output_slot_sizes.empty())
-            throw std::runtime_error{"ATT output buffer size was not registered"};
-
-        if(!entry.resources)
-            entry.resources =
-                std::make_shared<AgentTraceResources>(agent_id, entry.requirements, entry.activity);
-        return entry.resources;
+        if(auto* requirements = std::get_if<trace_resource_requirements_t>(&entry))
+            entry = std::make_shared<AgentTraceResources>(agent_id, *requirements);
+        return std::get<agent_trace_resources_ptr_t>(entry);
     }
 
     void shutdown()
@@ -174,7 +154,8 @@ public:
             retired.swap(m_agents);
         }
         for(auto& [_, entry] : retired)
-            if(entry.resources) entry.resources->close_submission_queue();
+            if(auto* resources = std::get_if<agent_trace_resources_ptr_t>(&entry))
+                (*resources)->close_submission_queue();
     }
 
 private:
@@ -197,59 +178,15 @@ peek_manager()
     return common::static_object<SharedTraceResourceManager>::get();
 }
 
-// The SDMA ring and its command buffer are sized once for the agent, so they have to
-// cover the largest copy any context on it can request.
-uint64_t
-max_slot_size(const std::vector<uint64_t>& slot_sizes)
-{
-    auto it = std::max_element(slot_sizes.begin(), slot_sizes.end());
-    return it == slot_sizes.end() ? 0 : *it;
-}
 }  // namespace
 
-bool
-agent_activity_state_t::try_acquire_dispatch_slot()
+AgentTraceResources::AgentTraceResources(rocprofiler_agent_id_t        agent_id,
+                                         trace_resource_requirements_t requirements)
+: m_requirements(std::move(requirements))
+, m_output_buffers(m_requirements.output_slot_sizes.size())
 {
-    auto current = state.load(std::memory_order_acquire);
-    while((current & DEVICE_ACTIVE_BIT) == 0)
-    {
-        if(state.compare_exchange_weak(
-               current, current + 1, std::memory_order_acq_rel, std::memory_order_acquire))
-            return true;
-    }
-    return false;
-}
-
-void
-agent_activity_state_t::release_dispatch_slot()
-{
-    auto prev = state.fetch_sub(1, std::memory_order_release);
-    ROCP_FATAL_IF(prev == 0 || (prev & DEVICE_ACTIVE_BIT) != 0)
-        << "ATT dispatch slot underflow (state=" << prev << ")";
-}
-
-bool
-agent_activity_state_t::try_begin_device_trace()
-{
-    auto expected = uint64_t{0};
-    return state.compare_exchange_strong(
-        expected, DEVICE_ACTIVE_BIT, std::memory_order_acq_rel, std::memory_order_acquire);
-}
-
-void
-agent_activity_state_t::end_device_trace()
-{
-    state.fetch_and(~DEVICE_ACTIVE_BIT, std::memory_order_release);
-}
-
-AgentTraceResources::AgentTraceResources(rocprofiler_agent_id_t                  agent_id,
-                                         trace_resource_requirements_t           requirements,
-                                         std::shared_ptr<agent_activity_state_t> activity)
-: m_agent_id(agent_id)
-, m_requirements(std::move(requirements))
-, m_activity(std::move(activity))
-{
-    const uint64_t max_copy_size = max_slot_size(m_requirements.output_slot_sizes);
+    // Slot zero holds the full trace buffer. Every per-SE slot is at most this large.
+    const auto max_copy_size = m_requirements.output_slot_sizes.at(0);
 
     auto kfd_memory = std::shared_ptr<kfd_memory_pool_t>{};
 #ifndef _WIN32
@@ -333,7 +270,7 @@ AgentTraceResources::acquire_output_buffer(const rocr_output_allocator_t& alloca
        requested_size > m_requirements.output_slot_sizes.at(slot))
     {
         ROCP_ERROR << "ATT output request exceeds registered capacity for agent "
-                   << m_agent_id.handle << " (slot=" << slot
+                   << agent_id().handle << " (slot=" << slot
                    << ", registered_slots=" << m_requirements.output_slot_sizes.size()
                    << ", requested_size=" << requested_size << ", slot_capacity="
                    << (slot < m_requirements.output_slot_sizes.size()
@@ -344,8 +281,6 @@ AgentTraceResources::acquire_output_buffer(const rocr_output_allocator_t& alloca
     }
 
     const uint64_t slot_size = m_requirements.output_slot_sizes.at(slot);
-
-    if(m_output_buffers.size() <= slot) m_output_buffers.resize(slot + 1);
 
     auto& buffer = m_output_buffers.at(slot);
     if(buffer.aligned) return buffer.aligned;
@@ -358,8 +293,7 @@ AgentTraceResources::acquire_output_buffer(const rocr_output_allocator_t& alloca
         if(!buffer.raw)
         {
             ROCP_ERROR << "Failed to allocate " << slot_size << " byte thread trace buffer (slot "
-                       << slot << ") for agent " << m_agent_id.handle;
-            buffer = shared_buffer_t{};
+                       << slot << ") for agent " << agent_id().handle;
             return nullptr;
         }
         buffer.aligned = buffer.raw;
@@ -369,7 +303,7 @@ AgentTraceResources::acquire_output_buffer(const rocr_output_allocator_t& alloca
     if(!allocator.allocate_fn || !allocator.free_fn)
     {
         ROCP_ERROR << "Missing ROCr allocator callbacks for ATT output buffer on agent "
-                   << m_agent_id.handle;
+                   << agent_id().handle;
         return nullptr;
     }
 
@@ -381,7 +315,7 @@ AgentTraceResources::acquire_output_buffer(const rocr_output_allocator_t& alloca
     if(status != HSA_STATUS_SUCCESS || raw == nullptr)
     {
         ROCP_ERROR << "Failed to allocate " << slot_size << " byte thread trace buffer (slot "
-                   << slot << ") for agent " << m_agent_id.handle << ": " << status;
+                   << slot << ") for agent " << agent_id().handle << ": " << status;
         return nullptr;
     }
 
@@ -405,14 +339,7 @@ AgentTraceResources::owns_output_buffer(void* ptr) const
 rocprofiler_agent_id_t
 AgentTraceResources::agent_id() const
 {
-    return m_agent_id;
-}
-
-dispatch_slot_guard_t
-AgentTraceResources::try_acquire_dispatch_slot()
-{
-    if(!m_activity || !m_activity->try_acquire_dispatch_slot()) return {};
-    return dispatch_slot_guard_t{m_activity};
+    return m_queue->agent_id;
 }
 
 bool
@@ -435,12 +362,6 @@ agent_trace_resources_ptr_t
 acquire_shared_trace_resources(rocprofiler_agent_id_t agent_id)
 {
     return get_manager().acquire(agent_id);
-}
-
-device_trace_guard_t
-try_begin_shared_device_trace(rocprofiler_agent_id_t agent_id)
-{
-    return get_manager().try_begin_device_trace(agent_id);
 }
 
 void

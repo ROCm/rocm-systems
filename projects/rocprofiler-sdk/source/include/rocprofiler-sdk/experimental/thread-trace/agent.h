@@ -41,9 +41,10 @@ ROCPROFILER_EXTERN_C_INIT
  * @brief Configure Thread Trace Service for an agent. Active thread trace contexts must
  * target disjoint agents, regardless of whether they use device or dispatch tracing.
  * Output buffers and the internal submission queue are shared by contexts targeting an agent.
- * Starting a device ATT context on an agent with in-flight traced dispatches from a
- * stopped dispatch ATT context returns ROCPROFILER_STATUS_ERROR_CONTEXT_CONFLICT until those
- * dispatches complete.
+ * Starting this context returns ROCPROFILER_STATUS_ERROR_CONTEXT_CONFLICT while a stopped
+ * dispatch context on any requested agent has a selection callback in progress or an admitted
+ * dispatch awaiting completion. This includes dispatches admitted for serialization alone
+ * under SERIALIZE_ALL.
  *
  * @param [in] context_id context id
  * @param [in] parameters List of ATT-specific parameters.

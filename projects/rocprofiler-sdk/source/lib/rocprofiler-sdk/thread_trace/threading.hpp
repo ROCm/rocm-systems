@@ -112,7 +112,7 @@ struct triple_buffer_consumer_data_t
 struct triple_buffer_producer_data_t
 {
     decltype(att_queue_copy)*                    copy_data_fn{};
-    std::shared_ptr<std::atomic<int>>            producer_running{};
+    std::shared_ptr<std::atomic<bool>>           producer_running{};
     signal_ptr_t                                 submit_signal{};
     std::unique_ptr<hsa::TraceControlAQLPacket>  control_packet{};
     std::shared_ptr<triple_buffer_shared_data_t> shared{};
@@ -126,14 +126,6 @@ struct triple_buffer_producer_data_t
     size_t active_buffer_size{0};
 
     std::function<bool(std::unique_ptr<hsa::TraceControlAQLPacket>&)> restart_trace{};
-};
-
-// The destructor state is terminal and prevents a stopped trace from being re-enabled.
-enum worker_flag_status_t
-{
-    WORKER_FLAG_STOP = 0,
-    WORKER_FLAG_RUNNING,
-    WORKER_FLAG_DESTRUCTOR
 };
 
 void

@@ -837,17 +837,16 @@ check_hsa_timing_functions()
 bool
 needs_high_precision_timestamps(const context::context* ctx)
 {
-    return ctx != nullptr &&
-           (ctx->dispatch_counter_collection || ctx->dispatch_spm || ctx->dispatch_thread_trace ||
-            ctx->device_thread_trace || ctx->pc_sampler ||
-            ctx->is_tracing_one_of(ROCPROFILER_CALLBACK_TRACING_KERNEL_DISPATCH,
-                                   ROCPROFILER_BUFFER_TRACING_KERNEL_DISPATCH,
-                                   ROCPROFILER_CALLBACK_TRACING_MEMORY_COPY,
-                                   ROCPROFILER_BUFFER_TRACING_MEMORY_COPY,
-                                   ROCPROFILER_CALLBACK_TRACING_HIP_EVENT,
-                                   ROCPROFILER_BUFFER_TRACING_HIP_EVENT,
-                                   ROCPROFILER_BUFFER_TRACING_HIP_GRAPH,
-                                   ROCPROFILER_CALLBACK_TRACING_KERNEL_REPLAY));
+    return ctx != nullptr && (ctx->dispatch_counter_collection || ctx->dispatch_spm ||
+                              ctx->thread_trace || ctx->pc_sampler ||
+                              ctx->is_tracing_one_of(ROCPROFILER_CALLBACK_TRACING_KERNEL_DISPATCH,
+                                                     ROCPROFILER_BUFFER_TRACING_KERNEL_DISPATCH,
+                                                     ROCPROFILER_CALLBACK_TRACING_MEMORY_COPY,
+                                                     ROCPROFILER_BUFFER_TRACING_MEMORY_COPY,
+                                                     ROCPROFILER_CALLBACK_TRACING_HIP_EVENT,
+                                                     ROCPROFILER_BUFFER_TRACING_HIP_EVENT,
+                                                     ROCPROFILER_BUFFER_TRACING_HIP_GRAPH,
+                                                     ROCPROFILER_CALLBACK_TRACING_KERNEL_REPLAY));
 }
 
 bool
