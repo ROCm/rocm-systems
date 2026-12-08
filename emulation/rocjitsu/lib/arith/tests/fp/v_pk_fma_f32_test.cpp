@@ -82,8 +82,8 @@ template <int Lanes, typename Function> void check(Function function, bool old_c
   EXPECT_EQ(function(RJ_ARITH_SEMANTICS_COMPATIBILITY, 0, 1ULL << 32, nullptr, nullptr, nullptr,
                      nullptr, nullptr),
             RJ_ARITH_ERROR_INVALID_FLAGS);
-  for (uint64_t semantics : {RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS,
-                             RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL}) {
+  for (uint64_t semantics :
+       {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
     EXPECT_EQ(function(semantics, 0, 0, nullptr, nullptr, nullptr, nullptr, nullptr),
               RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
   }

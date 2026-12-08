@@ -131,7 +131,7 @@ Notes:
   builds with `amdclang++` across several Linux distributions and ROCm
   versions, and with `clang++` and `g++` on one distribution and ROCm
   version (the matrix is in `hipfile-ci-toplevel.yml`). Each job builds
-  `Debug` and `Release`, both with `-DCMAKE_CXX_FLAGS=-Werror`, runs the unit
+  `Debug` and `Release`, both with `-DHIPFILE_WERROR=ON`, runs the unit
   tests in each, then packages the Debug build with `cpack`, installs the
   package, and builds the installed examples against it
   ([`util/ci-build-installed-examples.sh`](util/ci-build-installed-examples.sh)).
@@ -218,10 +218,11 @@ Notes:
 - **The headers' documentation comments can change without asking**, and
   should, whenever a change makes them wrong or incomplete, such as a new
   requirement on callers or a new error a function can return. Change only
-  the comments, not the declarations they document. Every public symbol needs
-  Doxygen markup, in the right `@defgroup` group, since the API reference
-  pages (`docs/reference/api-*.rst`) pull in whole groups. Check that the
-  documentation still builds (see
+  the comments, not the declarations they document. Every public symbol in
+  `hipfile.h` needs Doxygen markup, in the right `@defgroup` group, since the
+  API reference pages (`docs/reference/api-*.rst`) pull in whole groups.
+  `hipfile-api-trace.h` is for profilers, and isn't in the API reference.
+  Check that the documentation still builds (see
   [Spelling and documentation](#spelling-and-documentation)).
 - **The public headers are C**, and C11 and C++11 consumers both have to be
   able to include them. Keep them free of C++-isms and of anything newer than
@@ -437,7 +438,13 @@ for, so security takes priority over speed and convenience.
 - **Fix security scan findings.** CodeQL
   ([hipfile-codeql.yml](../../.github/workflows/hipfile-codeql.yml), plus
   the monorepo's own CodeQL for Python and Actions) runs on PRs, and its
-  findings get fixed, not dismissed.
+  findings get fixed, not dismissed. The exception is findings caused by how
+  a test framework works, such as the unused static functions that
+  GoogleTest's `INSTANTIATE_TEST_SUITE_P` defines.
+  [`util/codeql-filter-sarif.py`](util/codeql-filter-sarif.py) removes them,
+  one query in one directory at a time, before CI uploads the results. Add
+  an entry there, with the reason, only for a finding that can't be fixed in
+  the code.
 
 ## Data path performance
 
@@ -499,10 +506,11 @@ warnings have their own suppression mechanism, described under
   on a long list of warnings
   ([`HipFileGNUCompilerOptions.cmake`](cmake/HipFileGNUCompilerOptions.cmake),
   [`HipFileClangCompilerOptions.cmake`](cmake/HipFileClangCompilerOptions.cmake))
-  but doesn't make them errors, so configure with
-  `-DCMAKE_CXX_FLAGS=-Werror`, as CI does, or read the build output. Build
-  both `Debug` and an optimized type: some warnings (and `_FORTIFY_SOURCE`)
-  only appear with optimization.
+  but doesn't make them errors unless you configure with
+  `-DHIPFILE_WERROR=ON`, as CI does. Turn it on, or read the build output.
+  It covers hipFile's own targets, including the HIP kernel, but not
+  third-party code. Build both `Debug` and an optimized type: some warnings
+  (and `_FORTIFY_SOURCE`) only appear with optimization.
 - **Suppress a warning only when it's unavoidable**, and then only with the
   macros in [`shared/hipfile-warnings.h`](shared/hipfile-warnings.h), never
   with raw `#pragma`s, `-Wno-…` flags, or changes to the warning lists. Add an
@@ -714,6 +722,19 @@ Python code must run on **Python 3.10**. Don't use anything newer, such as
   CI: [hipfile-codespell.yml](../../.github/workflows/hipfile-codespell.yml),
   which uses [`.codespellignore`](.codespellignore) as its word list; keep
   that file and `ignore-words-list` in `.codespellrc` in step.
+- **doc8** over the reStructuredText files. It checks that they're valid
+  reStructuredText, and for lines longer than 80 characters, trailing
+  whitespace, tab indentation, Windows line endings, and a missing final
+  newline:
+
+  ```bash
+  git ls-files -z '*.rst' | xargs -0 doc8 --max-line-length 80
+  ```
+
+  Pass it the tracked files, not `docs/`: a local Sphinx build leaves copies
+  of the sources in `docs/_build` that it would check too.
+  CI: [hipfile-doc8.yml](../../.github/workflows/hipfile-doc8.yml), when a
+  `.rst` file or the workflow file changes.
 - **The documentation must build.** Read the Docs builds it
   ([`.readthedocs.yaml`](.readthedocs.yaml)) by running doxygen in
   `docs/doxygen` and then Sphinx on `docs/conf.py`. To build it locally
@@ -724,13 +745,19 @@ Python code must run on **Python 3.10**. Don't use anything newer, such as
   python3 -m sphinx -b html docs docs/_build/html
   ```
 
-  **Advisory:** doxygen shouldn't warn about the public headers; it
-  currently warns about undocumented macros. `-DHIPFILE_BUILD_DOCS=ON`
-  adds a `doc` target that runs only doxygen, from
-  [`docs/doxygen/Doxyfile.in`](docs/doxygen/Doxyfile.in); keep it and
-  `Doxyfile` in step. CI's Debug builds configure with
-  `HIPFILE_BUILD_DOCS=ON` but don't build the `doc` target, so nothing in
-  hipFile's CI builds the documentation.
+  [`docs/doxygen/Doxyfile`](docs/doxygen/Doxyfile) is the Doxygen
+  configuration, and doxygen must not warn. `-DHIPFILE_BUILD_DOCS=ON` adds a
+  `hipfile-doc` target that runs only doxygen, and fails on any warning. It
+  writes HTML, XML, and LaTeX to `docs` in the build directory, and builds
+  `docs/latex/refman.pdf` too when CMake finds `pdflatex`, `makeindex`, and
+  `make`. Its configuration,
+  [`docs/doxygen/Doxyfile.in`](docs/doxygen/Doxyfile.in), includes
+  `Doxyfile` and overrides only what a build in the build directory needs,
+  so put new settings in `Doxyfile`. CI:
+  [hipfile-doxygen.yml](../../.github/workflows/hipfile-doxygen.yml), which
+  builds the target, PDF included. It's started with the C++ build, so it
+  doesn't run when only Markdown or reStructuredText files change. Nothing in
+  hipFile's CI runs Sphinx.
 - **Document user-visible behavior.** A new environment variable or
   configuration setting goes in
   [docs/reference/hipFile-environment-variables.rst](docs/reference/hipFile-environment-variables.rst),

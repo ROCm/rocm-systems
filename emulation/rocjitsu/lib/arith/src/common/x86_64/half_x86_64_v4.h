@@ -56,4 +56,18 @@ inline __m512i half_narrow(__m512 value, bool saturate, unsigned rounding = 0) {
   return result;
 }
 
+// Keep finite FP32 FMA overflow distinguishable from an infinite input when
+// narrowing with FP16 saturation or toward-zero rounding.
+inline __m512 half_finite_fma_overflow(__m512 value, __m512 a, __m512 b, __m512 c) {
+  const auto magnitude = _mm512_set1_epi32(INT32_MAX);
+  const auto abs = [&](auto x) { return _mm512_and_si512(_mm512_castps_si512(x), magnitude); };
+  const auto inf = _mm512_set1_epi32(0x7f800000);
+  const auto largest = _mm512_max_epi32(abs(a), _mm512_max_epi32(abs(b), abs(c)));
+  const auto overflow =
+      _mm512_cmpeq_epi32_mask(abs(value), inf) & _mm512_cmplt_epi32_mask(largest, inf);
+  const auto limited = _mm512_or_si512(_mm512_set1_epi32(0x7f7fffff),
+                                       _mm512_andnot_si512(magnitude, _mm512_castps_si512(value)));
+  return _mm512_mask_mov_ps(value, overflow, _mm512_castsi512_ps(limited));
+}
+
 } // namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE

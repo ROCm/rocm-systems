@@ -35,7 +35,8 @@ underlying physical volumes are all local NVMe devices. A volume whose physical
 volumes include any non-NVMe or multipath device falls back to compatibility
 mode.
 
-This includes RAID logical volumes, with the same restrictions as apply to MD arrays.
+This includes RAID logical volumes, with the same restrictions as apply to MD
+arrays.
 
 LVM implements a RAID LV with the ``dm-raid`` target, which
 runs the MD personality code. A RAID LV qualifies for the fastpath only when
@@ -48,9 +49,9 @@ Use the following command to check the level of a RAID LV::
 
    lvs -o lv_name,segtype vg
 
-``ais-check`` reads the same information from the device-mapper table and
-needs the privileges ``dmsetup`` requires. Without these privileges, ``ais-check`` reports a RAID LV as
-``unverified``. Plain linear and striped volumes are
+``ais-check`` reads the same information from the device-mapper table and needs
+the privileges ``dmsetup`` requires. Without these privileges, ``ais-check``
+reports a RAID LV as ``unverified``. Plain linear and striped volumes are
 unaffected.
 
 MD software RAID
@@ -63,12 +64,12 @@ fastpath when both of the following hold:
   ``raid1``, or ``raid10``, and
 - Every member device of the array is a local NVMe device.
 
-The pass-through personalities remap the original request onto a member device without
-interposing a buffer, so the direct path survives. An array with any non-NVMe
-or multipath member falls back to compatibility mode. Because reads from a
-mirrored array can be served by any mirror, and different regions of a striped
-array reside on different members, a single unsupported member disqualifies the
-whole array.
+The pass-through personalities remap the original request onto a member device
+without interposing a buffer, so the direct path survives. An array with any
+non-NVMe or multipath member falls back to compatibility mode. Because reads
+from a mirrored array can be served by any mirror, and different regions of a
+striped array reside on different members, a single unsupported member
+disqualifies the whole array.
 
 The parity personalities, ``raid4``, ``raid5``, and ``raid6``, are not
 supported and always fall back to compatibility mode even when every member is
@@ -95,6 +96,14 @@ forces the fallback to compatibility mode.
 Run ``ais-check`` to see how a given mount is classified. For more information,
 see :doc:`/how-to/checking-system-compatibility`.
 
+File types
+==========
+
+``hipFileHandleRegister()`` only registers regular files and block devices.
+For any other type of file, such as a directory, a pipe or FIFO, a socket, or
+a character device, it returns ``hipFileInvalidFileType``. For more
+information, see :doc:`/reference/hipFile-file-registration`.
+
 File descriptor limits
 ======================
 
@@ -116,7 +125,7 @@ To register a large number of files, allow about two file descriptors per
 registered file plus the descriptors the application uses itself. Check the
 current limits with:
 
-.. code-block:: none
+.. code-block:: text
 
   $ ulimit -Sn
   $ ulimit -Hn

@@ -7,12 +7,10 @@
 # pylint: disable=missing-function-docstring,redefined-outer-name,unused-argument
 
 import errno
-from collections import namedtuple
+import subprocess
 from unittest.mock import Mock, mock_open
 
 import pytest
-
-_Completed = namedtuple("CompletedProcess", "returncode stdout")
 
 
 def _mount(ais_check, *, fstype, options="", source="/dev/nvme0n1", mountpoint="/data"):
@@ -493,19 +491,8 @@ def test_stack_over_nvme_md_raid_unresolvable_topology(ais_check, monkeypatch):
     assert ais_check.stack_over_nvme("9:0") is None
 
 
-def _patch_dmsetup(monkeypatch, ais_check, *, stdout="", returncode=0, exc=None):
-    def fake_run(*_args, **_kwargs):
-        if exc is not None:
-            raise exc
-        return _Completed(returncode, stdout)
-
-    monkeypatch.setattr(ais_check.subprocess, "run", fake_run)
-
-
-def test_dm_raid_segment_types_parses_table(ais_check, monkeypatch):
-    _patch_dmsetup(
-        monkeypatch,
-        ais_check,
+def test_dm_raid_segment_types_parses_table(ais_check, patch_run):
+    patch_run(
         stdout=(
             "0 2097152 raid raid5_ls 3 128 region_size 1024 - 253:2 253:3 253:4 253:5\n"
             "2097152 2097152 raid raid1 3 0 region_size 1024 - 253:6 253:7\n"
@@ -514,18 +501,23 @@ def test_dm_raid_segment_types_parses_table(ais_check, monkeypatch):
     assert ais_check.dm_raid_segment_types("vg-lv") == {"raid5_ls", "raid1"}
 
 
-def test_dm_raid_segment_types_empty_for_plain_lv(ais_check, monkeypatch):
-    _patch_dmsetup(monkeypatch, ais_check, stdout="")
+def test_dm_raid_segment_types_empty_for_plain_lv(ais_check, patch_run):
+    patch_run(stdout="")
     assert ais_check.dm_raid_segment_types("vg-lv") == set()
 
 
-def test_dm_raid_segment_types_unreadable_table(ais_check, monkeypatch):
-    _patch_dmsetup(monkeypatch, ais_check, returncode=1, stdout="")
+def test_dm_raid_segment_types_unreadable_table(ais_check, patch_run):
+    patch_run(returncode=1, stdout="")
     assert ais_check.dm_raid_segment_types("vg-lv") is None
 
 
-def test_dm_raid_segment_types_dmsetup_missing(ais_check, monkeypatch):
-    _patch_dmsetup(monkeypatch, ais_check, exc=FileNotFoundError())
+def test_dm_raid_segment_types_dmsetup_missing(ais_check, patch_run):
+    patch_run(exc=FileNotFoundError())
+    assert ais_check.dm_raid_segment_types("vg-lv") is None
+
+
+def test_dm_raid_segment_types_dmsetup_timeout(ais_check, patch_run):
+    patch_run(exc=subprocess.TimeoutExpired("dmsetup", ais_check.SUBPROCESS_TIMEOUT))
     assert ais_check.dm_raid_segment_types("vg-lv") is None
 
 

@@ -7,6 +7,7 @@
 
 #include "simdojo/components/cache.h"
 #include "simdojo/sim/pacing_controller.h"
+#include "simdojo/sim/port.h"
 #include "simdojo/sim/simulation.h"
 #include "util/spinlock.h"
 
@@ -540,6 +541,60 @@ TEST(TopologyAdmissionTest, InvalidLaterLinkDoesNotCreatePortsOrLinks) {
   EXPECT_FALSE(diagnostic.message().empty());
   EXPECT_TRUE(topology.links().empty());
   EXPECT_EQ(leaf->ports().size(), ports_before);
+}
+
+namespace {
+struct ProbePacket : Message {
+  static constexpr std::string_view protocol_name = "test.probe";
+};
+struct OtherProbePacket : Message {
+  static constexpr std::string_view protocol_name = "test.probe";
+};
+} // namespace
+
+TEST(PortTest, UntypedPortsMatchBuiltInProtocolsOnly) {
+  Component owner("owner");
+  Port untyped("untyped", 0, &owner);
+  Port dispatch("dispatch", 1, &owner, PortDirection::OUT, PortProtocol::DISPATCH);
+  Port memory("memory", 2, &owner, PortDirection::IN, PortProtocol::MEMORY);
+  TypedPort<ProbePacket, PortDirection::OUT> out("out", 3, &owner);
+  TypedPort<ProbePacket, PortDirection::IN> in("in", 4, &owner);
+
+  EXPECT_TRUE(compatible_ports(dispatch, untyped));
+  EXPECT_TRUE(compatible_ports(untyped, memory));
+  EXPECT_FALSE(compatible_ports(dispatch, memory));
+  EXPECT_FALSE(compatible_ports(untyped, in));
+  EXPECT_FALSE(compatible_ports(out, untyped));
+  EXPECT_TRUE(compatible_ports(out, in));
+  EXPECT_FALSE(compatible_ports(in, out));
+}
+
+TEST(TopologyAdmissionTest, SpecializedPortsRejectAnIncompatibleBatchBeforePublishing) {
+  Topology topology;
+  auto root = std::make_unique<CompositeComponent>("root");
+  auto *leaf = root->add_child(std::make_unique<CounterComponent>("leaf", 0));
+  topology.set_root(std::move(root));
+  auto *out =
+      leaf->add_port(std::make_unique<TypedPort<ProbePacket, PortDirection::OUT>>("out", 0, leaf));
+  auto *in =
+      leaf->add_port(std::make_unique<TypedPort<ProbePacket, PortDirection::IN>>("in", 1, leaf));
+  auto *other = leaf->add_port(
+      std::make_unique<TypedPort<OtherProbePacket, PortDirection::IN>>("other", 2, leaf));
+  const auto port_count = leaf->ports().size();
+  EXPECT_TRUE(topology
+                  .wire_links({{"leaf.new_out", "leaf.new_in"}, {"leaf.out", "leaf.other"}},
+                              ExecMode::FUNCTIONAL)
+                  .failed());
+  EXPECT_EQ(leaf->ports().size(), port_count);
+  EXPECT_TRUE(topology.links().empty());
+  EXPECT_FALSE(topology.add_queued_link(out, other, 1, 4));
+  auto [forward, reverse] = topology.add_bidirectional_link(out, in, out, other, 1, 1);
+  EXPECT_FALSE(forward);
+  EXPECT_FALSE(reverse);
+  ASSERT_TRUE(topology.add_link(out, in, 1));
+  EXPECT_TRUE(compatible_ports(*out, *in));
+  EXPECT_FALSE(topology.add_link(out, in, 1));
+  EXPECT_EQ(out->peer(), in);
 }
 
 TEST(TopologyAdmissionTest, EmptyAssignerPreservesPartitions) {
@@ -2492,6 +2547,22 @@ TEST(CacheStorageTest, InitialBytesAreZeroAndInvalidationRetainsData) {
   }
 }
 
+TEST(CacheStorageTest, IndexedLruMatchesIndependentRecencyOrder) {
+  IndexedLRU16<1> policy;
+  std::array<uint32_t, 16> order = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+  // Sweep positions forward and backward, including repeated MRU accesses.
+  for (uint32_t i = 0; i < 128; ++i) {
+    const uint32_t pos = i % 32 < 16 ? i % 16 : 15 - i % 16;
+    policy.access(0, order[pos]);
+    std::rotate(order.begin() + pos, order.begin() + pos + 1, order.end());
+    auto copy = policy;
+    for (uint32_t expected : order) {
+      ASSERT_EQ(copy.victim(0), expected);
+      copy.access(0, expected);
+    }
+  }
+}
+
 TEST(CacheStorageTest, CopyIsIndependentAndMoveRetainsContents) {
   TestCache original;
   fill_line_word(original, 0x4000, 7, 0x12345678);
@@ -2515,6 +2586,26 @@ TEST(CacheStorageTest, CopyIsIndependentAndMoveRetainsContents) {
   // Assignment must also restore a moved-from cache to usable storage.
   assigned = original;
   EXPECT_EQ(read_line_word(assigned, 0x4000, 7), 0x12345678u);
+}
+
+TEST(CacheStorageTest, EagerCopiesPreserveEveryLineAcrossSetsAndWays) {
+  using Wide = Cache<7, 4, 16>;
+  constexpr auto kLines = Wide::TOTAL_SIZE / Wide::LINE_SIZE;
+  Wide original;
+  for (unsigned i = 0; i < kLines; ++i) {
+    const auto line = original.allocate_with_data(i * Wide::LINE_SIZE);
+    std::fill_n(line.data, Wide::LINE_SIZE, static_cast<uint8_t>(i + 1));
+  }
+  Wide copy(original), assigned;
+  assigned = original;
+  for (const Wide *cache : {&copy, &assigned}) {
+    for (unsigned i = 0; i < kLines; ++i) {
+      std::array<uint8_t, Wide::LINE_SIZE> expected, actual{};
+      expected.fill(static_cast<uint8_t>(i + 1));
+      cache->read_line(i * Wide::LINE_SIZE, actual.data(), 0, actual.size());
+      EXPECT_EQ(actual, expected);
+    }
+  }
 }
 
 TEST(CacheStorageTest, PartialLineTracksValidBytes) {
@@ -2568,11 +2659,18 @@ TEST(CacheMaintenanceTest, FullInvalidationClearsRetainedMetadataAfterRefill) {
     tag->coherence_epoch = 17;
 
     cache.invalidate_all();
+    // Full invalidation is lazy: the retained storage keeps its old fields,
+    // but no accessor reaches it and the next fill starts from clean metadata.
     EXPECT_FALSE(cache.lookup(addr, nullptr, round + 1));
-    EXPECT_FALSE(tag->valid);
-    EXPECT_FALSE(tag->dirty);
-    EXPECT_EQ(tag->coherence, CoherenceState::INVALID);
-    EXPECT_EQ(tag->coherence_epoch, 0u);
+    EXPECT_EQ(cache.peek(addr, round + 1), nullptr);
+    uint32_t dirty_lines = 0;
+    cache.for_each_dirty([&](CacheTag &, uint64_t, uint8_t *) { ++dirty_lines; });
+    EXPECT_EQ(dirty_lines, 0u);
+    auto *refilled = cache.allocate(addr, round + 1);
+    EXPECT_EQ(refilled, tag);
+    EXPECT_FALSE(refilled->dirty);
+    EXPECT_EQ(refilled->coherence, CoherenceState::INVALID);
+    EXPECT_EQ(refilled->coherence_epoch, 0u);
     cache.invalidate_all();
   }
 }
@@ -2580,7 +2678,6 @@ TEST(CacheMaintenanceTest, FullInvalidationClearsRetainedMetadataAfterRefill) {
 TEST(CacheMaintenanceTest, FullInvalidationVisitsSparseAndBoundarySets) {
   Cache<6, 32, 2> cache;
   constexpr std::array<uint32_t, 5> sets{0, 7, 8, 24, 31};
-  std::array<CacheTag *, sets.size()> retained{};
   for (uint32_t round = 0; round != 3; ++round) {
     for (size_t index = 0; index != sets.size(); ++index) {
       const uint64_t address = uint64_t{sets[index]} * 64;
@@ -2588,21 +2685,57 @@ TEST(CacheMaintenanceTest, FullInvalidationVisitsSparseAndBoundarySets) {
       tag->dirty = true;
       tag->coherence_epoch = 17;
       tag->coherence = CoherenceState::MODIFIED;
-      retained[index] = tag;
       if (index % 2 == 0) {
         cache.invalidate(address, round);
       }
     }
     cache.invalidate_all();
+    uint32_t dirty_lines = 0, valid_lines = 0;
+    cache.for_each_dirty([&](CacheTag &, uint64_t, uint8_t *) { ++dirty_lines; });
+    cache.for_each_valid_line([&](CacheTag &, uint64_t, uint8_t *) { ++valid_lines; });
+    EXPECT_EQ(dirty_lines, 0u);
+    EXPECT_EQ(valid_lines, 0u);
     for (size_t index = 0; index != sets.size(); ++index) {
-      EXPECT_FALSE(cache.lookup(uint64_t{sets[index]} * 64, nullptr, round));
-      EXPECT_FALSE(retained[index]->valid);
-      EXPECT_FALSE(retained[index]->dirty);
-      EXPECT_EQ(retained[index]->coherence_epoch, 0u);
-      EXPECT_EQ(retained[index]->coherence, CoherenceState::INVALID);
+      const uint64_t address = uint64_t{sets[index]} * 64;
+      EXPECT_FALSE(cache.lookup(address, nullptr, round));
+      EXPECT_EQ(cache.peek(address, round), nullptr);
+      EXPECT_EQ(cache.full_set_victim(address), nullptr);
+      auto *refilled = cache.allocate(address, round);
+      EXPECT_FALSE(refilled->dirty);
+      EXPECT_EQ(refilled->coherence_epoch, 0u);
+      EXPECT_EQ(refilled->coherence, CoherenceState::INVALID);
     }
     cache.invalidate_all();
   }
+}
+
+TEST(CacheMaintenanceTest, RefillingHolesLeavesHigherWaysVisible) {
+  Cache<7, 1, 16> cache;
+  for (uint32_t i = 0; i < 16; ++i) {
+    cache.allocate(i * 128, 5);
+  }
+  constexpr uint64_t last = 15 * 128;
+  cache.for_each_valid_line([&](CacheTag &tag, uint64_t addr, uint8_t *) {
+    if (addr != last) {
+      cache.invalidate_tag(tag);
+    }
+  });
+  const auto *first_tag = cache.allocate(0, 6);
+  const auto *last_tag = cache.peek(last, 5);
+  ASSERT_NE(last_tag, nullptr);
+  EXPECT_EQ(cache.lookup_with_data(last, 5).tag, last_tag);
+  std::vector<uint64_t> visited;
+  cache.for_each_valid_line([&](CacheTag &tag, uint64_t addr, uint8_t *) {
+    visited.push_back(addr);
+    if (addr == last) {
+      cache.invalidate_tag(tag);
+    }
+  });
+  EXPECT_EQ(visited, (std::vector<uint64_t>{0, last}));
+  EXPECT_EQ(cache.peek(0, 6), first_tag);
+  EXPECT_EQ(cache.peek(last, 5), nullptr);
+  const auto *refill = cache.allocate(last, 5);
+  EXPECT_EQ(cache.lookup_with_data(last, 5).tag, refill);
 }
 
 TEST(CacheMaintenanceTest, DirtyWalkPreservesOrderAcrossReplacementAndInvalidation) {
@@ -2764,6 +2897,121 @@ TEST(CacheVmidTest, InvalidateAllVmidsRemovesEveryAliasedLine) {
 
   EXPECT_FALSE(cache.lookup(kAddr, nullptr, /*vmid=*/1));
   EXPECT_FALSE(cache.lookup(kAddr, nullptr, /*vmid=*/2));
+}
+
+TEST(CacheVmidTest, InvalidateAllLazilyReusesStaleWaysWithoutEviction) {
+  TestCache cache;
+  constexpr uint64_t kSetStride = static_cast<uint64_t>(TestCache::LINE_SIZE) * 4;
+  constexpr uint64_t kAddrA = 0x1000;
+  constexpr uint64_t kAddrB = kAddrA + kSetStride;
+  constexpr uint64_t kAddrC = kAddrB + kSetStride;
+
+  cache.allocate(kAddrA, /*vmid=*/1)->dirty = true;
+  cache.allocate(kAddrB, /*vmid=*/2);
+  cache.invalidate_all();
+
+  EXPECT_FALSE(cache.lookup(kAddrA, nullptr, /*vmid=*/1));
+  EXPECT_FALSE(cache.lookup(kAddrB, nullptr, /*vmid=*/2));
+  EXPECT_EQ(cache.peek(kAddrA, /*vmid=*/1), nullptr);
+  EXPECT_EQ(cache.full_set_victim(kAddrC), nullptr);
+
+  // Both ways of the set hold stale lines; the next fill must take one as an
+  // invalid way instead of reporting a (dirty) victim.
+  CacheTag evicted{.valid = 1, .dirty = true};
+  cache.allocate(kAddrC, /*vmid=*/3, &evicted);
+  EXPECT_FALSE(evicted.valid);
+  EXPECT_FALSE(evicted.dirty);
+  EXPECT_TRUE(cache.lookup(kAddrC, nullptr, /*vmid=*/3));
+}
+
+TEST(CacheVmidTest, InvalidateAllHidesStaleLinesFromTraversals) {
+  TestCache cache;
+  constexpr uint64_t kAddr = 0x2000;
+
+  cache.allocate(kAddr, /*vmid=*/1)->dirty = true;
+  cache.invalidate_all();
+  cache.allocate(kAddr + TestCache::LINE_SIZE, /*vmid=*/1);
+
+  uint32_t dirty = 0, valid = 0;
+  cache.for_each_dirty([&](CacheTag &, uint64_t, uint8_t *) { ++dirty; });
+  cache.for_each_valid_line([&](CacheTag &, uint64_t, uint8_t *) { ++valid; });
+  EXPECT_EQ(dirty, 0u);
+  EXPECT_EQ(valid, 1u);
+  EXPECT_FALSE(cache.lookup(kAddr, nullptr, /*vmid=*/1));
+}
+
+TEST(CacheVmidTest, InvalidateAllClearsTokensBeforeGenerationWrap) {
+  TestCache cache;
+  constexpr uint64_t kAddr = 0x14000;
+
+  cache.allocate(kAddr, /*vmid=*/1);
+  for (uint32_t i = 0; i < UINT16_MAX; ++i)
+    cache.invalidate_all();
+  EXPECT_FALSE(cache.lookup(kAddr, nullptr, /*vmid=*/1));
+
+  // One more invalidation lands back on the generation the line was filled in.
+  cache.invalidate_all();
+  EXPECT_FALSE(cache.lookup(kAddr, nullptr, /*vmid=*/1));
+  cache.allocate(kAddr, /*vmid=*/1);
+  EXPECT_TRUE(cache.lookup(kAddr, nullptr, /*vmid=*/1));
+}
+
+TEST(CacheVmidTest, LazyInvalidateAllWrapsBeforeMaterialization) {
+  using LazyCache = Cache<6, 4, 2, LRUPolicy<4, 2>, /*LazyStorage=*/true>;
+  LazyCache cache;
+  constexpr uint64_t kAddr = 0x3000;
+  for (uint32_t i = 0; i <= UINT16_MAX; ++i)
+    cache.invalidate_all();
+  EXPECT_FALSE(cache.lookup(kAddr, nullptr, /*vmid=*/1));
+  cache.allocate(kAddr, /*vmid=*/1);
+  EXPECT_TRUE(cache.lookup(kAddr, nullptr, /*vmid=*/1));
+  cache.invalidate_all();
+  EXPECT_FALSE(cache.lookup(kAddr, nullptr, /*vmid=*/1));
+}
+
+TEST(CacheVmidTest, VmidInvalidateAllKeepsOtherVmidsAcrossLazyInvalidation) {
+  TestCache cache;
+  constexpr uint64_t kAddr = 0x4000;
+
+  cache.allocate(kAddr, /*vmid=*/1);
+  cache.invalidate_all();
+  cache.allocate(kAddr, /*vmid=*/1);
+  cache.allocate(kAddr, /*vmid=*/2);
+  cache.invalidate_all(/*vmid=*/1);
+
+  EXPECT_FALSE(cache.lookup(kAddr, nullptr, /*vmid=*/1));
+  EXPECT_TRUE(cache.lookup(kAddr, nullptr, /*vmid=*/2));
+}
+
+TEST(CacheVmidTest, EvictedDataIsCopiedOnlyForDirtyVictims) {
+  TestCache cache;
+  constexpr uint64_t kSetStride = static_cast<uint64_t>(TestCache::LINE_SIZE) * 4;
+  constexpr uint64_t kAddrA = 0x5000;
+  constexpr uint64_t kAddrB = kAddrA + kSetStride;
+  constexpr uint64_t kAddrC = kAddrB + kSetStride;
+  constexpr uint64_t kAddrD = kAddrC + kSetStride;
+
+  fill_line_word(cache, kAddrA, /*vmid=*/1, 0x11111111u);
+  fill_line_word(cache, kAddrB, /*vmid=*/1, 0x22222222u);
+
+  std::array<uint8_t, TestCache::LINE_SIZE> evicted_data;
+  evicted_data.fill(0xA5);
+  CacheTag evicted;
+  cache.allocate(kAddrC, /*vmid=*/1, &evicted, evicted_data.data());
+  ASSERT_TRUE(evicted.valid);
+  EXPECT_FALSE(evicted.dirty);
+  EXPECT_TRUE(std::ranges::all_of(evicted_data, [](uint8_t b) { return b == 0xA5; }));
+
+  CacheTag *tag = nullptr;
+  ASSERT_TRUE(cache.lookup(kAddrC, &tag, /*vmid=*/1));
+  tag->dirty = true;
+  // The remaining older line is the clean one; touch it so kAddrC is the victim.
+  const uint64_t survivor = cache.lookup(kAddrA, nullptr, 1) ? kAddrA : kAddrB;
+  ASSERT_TRUE(cache.lookup(survivor, nullptr, /*vmid=*/1));
+  cache.allocate(kAddrD, /*vmid=*/1, &evicted, evicted_data.data());
+  ASSERT_TRUE(evicted.valid);
+  EXPECT_TRUE(evicted.dirty);
+  EXPECT_FALSE(std::ranges::all_of(evicted_data, [](uint8_t b) { return b == 0xA5; }));
 }
 
 TEST(CacheVmidTest, LineDataForReadReturnsMatchingVmidData) {

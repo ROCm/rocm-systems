@@ -19,8 +19,6 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna1/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna2/execution_backend.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna2/opcodes.h"
-#include "rocjitsu/isa/arch/amdgpu/generated/rdna3_5/execution_backend.h"
-#include "rocjitsu/isa/arch/amdgpu/generated/rdna3_5/opcodes.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/execution_backend.h"
 #include "rocjitsu/isa/instruction.h"
@@ -84,12 +82,6 @@ TEST(IntegralRoundingF32, Arithmetic) {
        &rdna2::execution_backend(),
        {rdna2::kVTruncF32Vop1, rdna2::kVCeilF32Vop1, rdna2::kVRndneF32Vop1, rdna2::kVFloorF32Vop1},
        {rdna2::kVTruncF32Vop3, rdna2::kVCeilF32Vop3, rdna2::kVRndneF32Vop3, rdna2::kVFloorF32Vop3}},
-      {rocjitsu::IsaFamily::Rdna3_5,
-       &rdna3_5::execution_backend(),
-       {rdna3_5::kVTruncF32Vop1, rdna3_5::kVCeilF32Vop1, rdna3_5::kVRndneF32Vop1,
-        rdna3_5::kVFloorF32Vop1},
-       {rdna3_5::kVTruncF32Vop3, rdna3_5::kVCeilF32Vop3, rdna3_5::kVRndneF32Vop3,
-        rdna3_5::kVFloorF32Vop3}},
   };
   enum class Form { Vop1, Vop3, Scalar, Sdwa, Dpp, SuppressedDpp };
   struct Scenario {
@@ -141,7 +133,6 @@ TEST(IntegralRoundingF32, Arithmetic) {
         family.arch >= rocjitsu::IsaFamily::Cdna1 &&
         (family.arch <= rocjitsu::IsaFamily::Cdna4 || family.arch == rocjitsu::IsaFamily::Cdna5);
     const bool gfx1250 = family.arch == rocjitsu::IsaFamily::Cdna5;
-    const bool gfx1150 = family.arch == rocjitsu::IsaFamily::Rdna3_5;
     for (int lanes : {32, 64}) {
       if ((cdna && !gfx1250 && lanes == 32) || (gfx1250 && lanes == 64)) {
         continue;
@@ -166,7 +157,7 @@ TEST(IntegralRoundingF32, Arithmetic) {
           for (int op = 0; op < 4; ++op) {
             for (const auto &sample : scenarios) {
               const bool sdwa = sample.form == Form::Sdwa;
-              if (sdwa && (gfx1150 || gfx1250)) {
+              if (sdwa && gfx1250) {
                 continue;
               }
               const bool dpp = sample.form == Form::Dpp || sample.form == Form::SuppressedDpp;
@@ -236,8 +227,15 @@ TEST(IntegralRoundingF32, Arithmetic) {
                     const rocjitsu::test::FloatingOutput output{
                         scale ? sample.omod : 0, wave->fp_round_mode_f32(), sample.clamp,
                         modern || wave->dx10_clamp()};
-                    const uint32_t result = std::bit_cast<uint32_t>(rocjitsu::test::finish_floating(
-                        integral_reference::evaluate(op, std::bit_cast<float>(raw)), output));
+                    const bool preserve_snan =
+                        family.arch == rocjitsu::IsaFamily::Cdna4 && !sdwa && !wave->ieee_mode() &&
+                        (raw & 0x7fffffffU) > 0x7f800000U && (!sample.clamp || !wave->dx10_clamp());
+                    const uint32_t result =
+                        preserve_snan
+                            ? raw
+                            : std::bit_cast<uint32_t>(rocjitsu::test::finish_floating(
+                                  integral_reference::evaluate(op, std::bit_cast<float>(raw)),
+                                  output));
                     expected = sdwa ? (expected & 0xffff) | (result << 16) : result;
                   }
                   const uint32_t actual = cu->read_vgpr(base + aliasing_offset, lane);

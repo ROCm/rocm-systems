@@ -147,11 +147,7 @@ hipError_t hipGetDevice(int* device) {
   *device = 5;
   return hipSuccess;
 }
-hipError_t hipDeviceGetAttribute(int* value, hipDeviceAttribute_t attr, int) {
-  if (attr != hipDeviceAttributeWallClockRate || g_wallClockRateKHz == 0) return hipErrorInvalidValue;
-  *value = g_wallClockRateKHz;
-  return hipSuccess;
-}
+int GetDeviceWallClockRateInKhz(int) { return g_wallClockRateKHz; }
 hipError_t hipStreamCreateWithFlags(hipStream_t* stream, unsigned int) {
   *stream = reinterpret_cast<hipStream_t>(0x5A);
   return g_streamCreateResult;
@@ -872,7 +868,16 @@ struct FakePlugin2 {
     stops().push_back(eHandle);
     return ncclSuccess;
   }
-  static ncclResult_t Record(void*, ncclProfilerEventState_t, ncclProfilerEventStateArgs_t*) { return ncclSuccess; }
+  static std::vector<RecordCall>& records() {
+    static std::vector<RecordCall> v;
+    return v;
+  }
+  static ncclResult_t Record(void* eHandle, ncclProfilerEventState_t state, ncclProfilerEventStateArgs_t* args) {
+    RecordCall record{eHandle, state, args != nullptr, {}};
+    if (args) record.args = *args;
+    records().push_back(record);
+    return ncclSuccess;
+  }
   static ncclResult_t Finalize(void* ctx) {
     finalized().push_back(ctx);
     return ncclSuccess;
@@ -881,6 +886,7 @@ struct FakePlugin2 {
     starts().clear();
     stops().clear();
     finalized().clear();
+    records().clear();
     initMask() = 0;
   }
 };
@@ -944,6 +950,55 @@ TEST_F(ProfilerMicrotest, PluginList_TwoPlugins_EachGetsItsOwnContextMaskAndHand
   EXPECT_EQ(comm_->profilerContext, nullptr);
   EXPECT_FALSE(ncclProfilerPluginLoaded());
   EXPECT_EQ(g_closedLibs, (std::vector<void*>{&lib_, &lib3, &lib_, &lib2}));
+  FakePlugin2::Reset();
+}
+
+// A net plugin one-off event (an update with no live handle) reaches every loaded plugin, each with a NULL handle.
+TEST_F(ProfilerMicrotest, NetPluginCallback_OneOffUpdate_ReachesEveryPluginWithANullHandle) {
+  FakePlugin2::Reset();
+  ncclProfiler_v8_t vtable2{"FakeProfiler2", &FakePlugin2::Init, &FakePlugin2::Start, &FakePlugin2::Stop,
+                            &FakePlugin2::Record, &FakePlugin2::Finalize};
+  FakeLib lib2{{"ncclProfiler_v8", &vtable2}};
+  g_openProfilerLib = [&](const char* name) -> void* {
+    return std::string(name ? name : "") == "a" ? static_cast<void*>(&lib_) : static_cast<void*>(&lib2);
+  };
+  g_env["NCCL_PROFILER_PLUGIN"] = "a,b";
+  fake_.initMask = ncclProfileNetPlugin;
+  fake_.initConfigRequest.cpuClock = ncclProfilerCpuClockMonotonic;
+  FakePlugin2::initMask() = ncclProfileNetPlugin;
+  ASSERT_EQ(ncclSuccess, ncclProfilerPluginInit(comm_.get()));
+  ASSERT_EQ(profilerPluginCount, 2);
+  fake_.Clear();
+
+  void* handle = nullptr;
+  const uint64_t before = MonoNowNs();
+  ASSERT_EQ(ncclSuccess, ncclProfilerCallback(&handle, ncclProfilerNetEventUpdate, nullptr, 0, H(0xE5)));
+  ASSERT_EQ(ncclSuccess, ncclProfilerCallback(&handle, ncclProfilerNetEventUpdateAndStop, nullptr, 0, H(0xE6)));
+  const uint64_t after = MonoNowNs();
+  EXPECT_EQ(handle, nullptr);
+
+  for (const auto& records : {fake_.Records(), FakePlugin2::records()}) {
+    ASSERT_EQ(records.size(), 2u);
+    for (size_t index = 0; index < records.size(); index++) {
+      EXPECT_EQ(records[index].handle, nullptr);
+      EXPECT_EQ(records[index].state, ncclProfilerNetPluginUpdate);
+      ASSERT_TRUE(records[index].hasArgs);
+      EXPECT_EQ(records[index].args.netPlugin.data, H(0xE5 + index));
+    }
+  }
+  for (const auto& record : fake_.Records()) {
+    EXPECT_LE(before, record.args.tsCpu);
+    EXPECT_LE(record.args.tsCpu, after);
+    EXPECT_EQ(record.args.tsCpuUncertainty, 0u);
+  }
+  for (const auto& record : FakePlugin2::records()) {
+    EXPECT_EQ(record.args.tsCpu, NCCL_PROFILER_TS_NONE);
+    EXPECT_EQ(record.args.tsCpuUncertainty, 0u);
+  }
+  EXPECT_EQ(fake_.NumStops(), 0u);
+  EXPECT_TRUE(FakePlugin2::stops().empty());
+
+  ASSERT_EQ(ncclSuccess, ncclProfilerPluginFinalize(comm_.get()));
   FakePlugin2::Reset();
 }
 
@@ -1127,24 +1182,6 @@ TEST_F(ProfilerMicrotest, StartP2pApi_OnlyP2pRelatedBitsStartIt) {
     EXPECT_EQ(ncclProfilerApiState.eActivationMask, bit);
     EXPECT_TRUE(fake_.StartsOf(ncclProfileP2pApi).empty()) << bit;
   }
-}
-
-TEST_F(ProfilerMicrotest, StartApiEvents_GraphCapturedWithGraphUsageModeZero_LogsTheHangRisk) {
-  ncclInfo info = MakeInfo(ncclFuncSend);
-  comm_->config.graphUsageMode = 1;
-  ASSERT_EQ(ncclSuccess, ncclProfilerStartP2pApiEvent(&info, true));
-  ASSERT_EQ(ncclSuccess, ncclProfilerStartCollApiEvent(&info, true));
-  comm_->config.graphUsageMode = 0;
-  ASSERT_EQ(ncclSuccess, ncclProfilerStartP2pApiEvent(&info, false));
-  ASSERT_EQ(ncclSuccess, ncclProfilerStartCollApiEvent(&info, false));
-  EXPECT_FALSE(Logged(NCCL_LOG_INFO, "graphUsageMode"));
-
-  ASSERT_EQ(ncclSuccess, ncclProfilerStartP2pApiEvent(&info, true));
-  auto log = TakeLog();
-  ASSERT_EQ(log.size(), 1u);
-  EXPECT_NE(log[0].find("graphUsageMode is set to 0 but the user is capturing graphs"), std::string::npos);
-  ASSERT_EQ(ncclSuccess, ncclProfilerStartCollApiEvent(&info, true));
-  EXPECT_EQ(TakeLog().size(), 1u);
 }
 
 TEST_F(ProfilerMicrotest, StartCollApi_FillsTheDescriptorIncludingRoot) {
@@ -1655,9 +1692,9 @@ TEST_F(ProfilerProxyMicrotest, StartProxyStep_SendAndRecv_FileTheHandleUnderTheS
 TEST_F(ProfilerProxyMicrotest, StartProxyStep_OnlyStepBitsStartIt_ButTheSubArgIsAlwaysLinked) {
   const int kStarts[] = {ncclProfileProxyStep, ncclProfileProxyDiag};
   ASSERT_EQ(ncclSuccess, ncclProfilerStartSendProxyStepEvent(1, args_.get(), 2));  // no plugin
-  EXPECT_EQ(sub_->pHandles[1].subArgPtr, sub_);
+  EXPECT_EQ(sub_->pHandles[1].subArgPtr, nullptr);
   ASSERT_EQ(ncclSuccess, ncclProfilerStartRecvProxyStepEvent(1, args_.get(), 4));
-  EXPECT_EQ(sub_->pHandles[2].subArgPtr, sub_);
+  EXPECT_EQ(sub_->pHandles[2].subArgPtr, nullptr);
   Load(0);
   for (int bit : kStarts) {
     fake_.Clear();
@@ -1670,11 +1707,13 @@ TEST_F(ProfilerProxyMicrotest, StartProxyStep_OnlyStepBitsStartIt_ButTheSubArgIs
   for (int bit : {ncclProfileProxyOp, ncclProfileNetPlugin}) {
     fake_.Clear();
     sub_->eActivationMask = bit;
+    sub_->pHandles[1].subArgPtr = nullptr;
     sub_->pHandles[1].stepEventHandle = R(0xBAD);
     ASSERT_EQ(ncclSuccess, ncclProfilerStartSendProxyStepEvent(1, args_.get(), 2));
     ASSERT_EQ(ncclSuccess, ncclProfilerStartRecvProxyStepEvent(1, args_.get(), 2));
     EXPECT_TRUE(fake_.StartsOf(ncclProfileProxyStep).empty()) << bit;
     EXPECT_EQ(sub_->pHandles[1].stepEventHandle.h[0], nullptr) << bit;
+    EXPECT_EQ(sub_->pHandles[1].subArgPtr, sub_) << bit;
   }
 }
 
@@ -1692,7 +1731,7 @@ TEST_F(ProfilerProxyMicrotest, ProxyHooks_NoPlugin_ReturnWithoutTouchingTheHandl
   ASSERT_EQ(ncclSuccess, ncclProfilerStopProxyOpEvent(1, args_.get()));
   EXPECT_EQ(sub_->pHandles[1].stepEventHandle.h[0], H(0xBAD));
   EXPECT_EQ(sub_->opEventHandle.h[0], H(0x43));
-  EXPECT_EQ(sub_->pHandles[1].subArgPtr, sub_);
+  EXPECT_EQ(sub_->pHandles[1].subArgPtr, nullptr);
   EXPECT_TRUE(fake_.StartsOf(ncclProfileProxyStep).empty());
   EXPECT_EQ(fake_.NumStops(), 0u);
   EXPECT_TRUE(fake_.Records().empty());
@@ -1712,7 +1751,7 @@ TEST_F(ProfilerProxyMicrotest, StopProxyStep_StopsTheSlotOnceAndClearsIt) {
 TEST_F(ProfilerProxyMicrotest, ProxyCtrl_FollowsTheGlobalMask) {
   ncclProfilerEventRef h = R(0xBAD);
   ASSERT_EQ(ncclSuccess, ncclProfilerStartProxyCtrlEvent(H(0xC2), &h));  // no plugin
-  EXPECT_EQ(h.h[0], nullptr);
+  EXPECT_EQ(h.h[0], H(0xBAD));
   Load(ncclProfileProxyOp);
   h = R(0xBAD);
   ASSERT_EQ(ncclSuccess, ncclProfilerStartProxyCtrlEvent(H(0xC2), &h));

@@ -451,8 +451,21 @@ void GraphExecSegmented::BuildSyncPlan() {
   //    root off this segment's stream. This segment's leading batch completes it to
   //    release those roots. The child's BuildSyncPlan has already run.
   //    A child's own entry waits take no slot: they name the parent's entry signal.
+  //  - A leaf on the stream of its join takes no slot either: the in-order queue orders it before
+  //    the join, which skips it (the root accumulate on stream slot 0, or the parent segment's
+  //    trailing batch on the child-node stream).
+  auto leaf_on_join_stream = [this](const Segment& segment) {
+    if (!segment.segment_ids_edges.empty()) {
+      return false;
+    }
+    if (inherited_exec_stream_id_ < 0) {
+      return segment.stream_id == 0;
+    }
+    return segment.dev_id == inherited_exec_dev_id_ &&
+           segment.stream_id == inherited_exec_stream_id_;
+  };
   for (size_t i = 0; i < segments_.size(); ++i) {
-    if (segments_[i].needs_completion_signal) {
+    if (segments_[i].needs_completion_signal && !leaf_on_join_stream(segments_[i])) {
       sync_plan_.seg_to_hw_event[i] = sync_plan_.num_hw_events++;
     }
     if (segments_[i].child_graph_ptr != nullptr) {
@@ -3216,7 +3229,7 @@ amd::Command* GraphExecSegmented::EnqueueSegmentedGraph(hip::Stream* launch_stre
       if (seg_id < 0 || seg_id >= static_cast<int>(segments_.size())) continue;
       hip::Stream* seg_stream = resolveSegmentStream(segments_[seg_id]);
       if (seg_stream == launch_stream) continue;
-      int hw_slot = sync_plan_.seg_to_hw_event[seg_id];  // PASS 1 guarantees >= 0; guard defensively.
+      int hw_slot = sync_plan_.seg_to_hw_event[seg_id];
       if (hw_slot < 0 || hw_slot >= static_cast<int>(segment_hw_events.size())) continue;
       graph_accumulate->addDepHwEvent(segment_hw_events[hw_slot]);
     }
@@ -3518,12 +3531,22 @@ hipError_t Graph::RunOneNode(Node node) {
       // assumption does not hold.  Always treat them as cross-stream deps.
       if (depNode->stream_id_ != node->stream_id_ ||
           depNode->GetType() == hipGraphNodeTypeGraph) {
-        // If there is no wait node on the stream, then assign one
-        if ((wait_order_[depNode->stream_id_] == nullptr) ||
-            // If another node executed on the same stream, then use the latest launch only,
-            // since the same stream has in-order run
-            (wait_order_[depNode->stream_id_]->launch_id_ < depNode->launch_id_)) {
-          wait_order_[depNode->stream_id_] = depNode;
+        // Wait only on the latest launch per stream, since the stream runs in order. Each edge
+        // holds a reference on its dependency's commands, so release the one of the dependency
+        // dropped here (the queue keeps its own). E.g. C depends on A and B, both on stream 0
+        // with B launched later: C waits on B and releases A's reference for the A->C edge.
+        Node& kept = wait_order_[depNode->stream_id_];
+        if (kept == nullptr) {
+          kept = depNode;
+        } else {
+          Node dropped = depNode;
+          if (kept->launch_id_ < depNode->launch_id_) {
+            dropped = kept;
+            kept = depNode;
+          }
+          for (auto command : dropped->GetCommands()) {
+            command->release();
+          }
         }
       } else {
         // Release nodes that were enqueued on the same stream, since they are not included in the
@@ -3617,7 +3640,15 @@ hipError_t Graph::RunOneNode(Node node) {
   }
   if (node->GetEdges().size() == 0) {
     // Add a leaf node into the list for a wait.
-    // Always use the last node, since it's the latest for the particular queue
+    // Always use the last node, since it's the latest for the particular queue.
+    // RunNodes() releases only the last leaf per stream, so release the extra reference of
+    // the leaf replaced here. leafs_ holds only leaves of this launch: RunNodes() clears it
+    // before running the nodes and empties each slot once it releases that leaf.
+    if (leafs_[node->stream_id_] != nullptr) {
+      for (auto command : leafs_[node->stream_id_]->GetCommands()) {
+        command->release();
+      }
+    }
     leafs_[node->stream_id_] = node;
     // An extra retain is needed for the leaves in order to be able to later enqueue a marker
     // on the app stream that has these commands in the waitlist.
@@ -3696,6 +3727,8 @@ hipError_t Graph::RunNodes(int32_t base_stream, const std::vector<hip::Stream*>*
           command->release();
         }
       }
+      // Released here or after the end marker below; empty the slot so it is not released twice.
+      leafs_[i] = nullptr;
     }
   }
   // Wait for leafs in the graph's app stream

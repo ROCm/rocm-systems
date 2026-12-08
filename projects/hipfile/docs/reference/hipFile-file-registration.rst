@@ -6,11 +6,16 @@
 hipFile file registration
 **************************
 
-Before performing any I/O on a file, the file must be registered with hipFile through ``hipFileHandleRegister()``.
+Before performing any I/O on a file, the file must be registered with hipFile
+through ``hipFileHandleRegister()``.
 
-File registration is required before any call to ``hipFileRead()`` or ``hipFileWrite()``. ``hipFileHandleRegister()`` takes a descriptor of type ``hipFileDescr_t`` that specifies the handle type. It returns a file handle that is then passed to ``hipFileRead()`` and ``hipFileWrite()``.
+File registration is required before any call to ``hipFileRead()`` or
+``hipFileWrite()``. ``hipFileHandleRegister()`` takes a descriptor of type
+``hipFileDescr_t`` that specifies the handle type. It returns a file handle
+that is then passed to ``hipFileRead()`` and ``hipFileWrite()``.
 
-For example, the |roundtrip_verify|_  example first calls ``open_file()`` from |examples_common|_ before calling ``hipFileWrite()``:
+For example, the |roundtrip_verify|_ example first calls ``open_file()``
+from |examples_common|_ before calling ``hipFileWrite()``:
 
 .. code:: cpp
 
@@ -20,7 +25,7 @@ For example, the |roundtrip_verify|_  example first calls ``open_file()`` from |
 
       [...]
 
-      nbytes = hipFileWrite(handle, devbuf, alloc_size, /*file_offset=*/0, /*buf_offset=*/0);
+      nbytes = hipFileWrite(handle, devbuf, alloc_size, /*file_offset=*/0, /*buffer_offset=*/0);
 
 ``open_file()`` calls ``hipFileHandleRegister()``:
 
@@ -48,11 +53,23 @@ For example, the |roundtrip_verify|_  example first calls ``open_file()`` from |
     return 0;
   }
 
-Two file descriptors, a buffered file descriptor and an unbuffered file descriptor, are kept for the registered file. The unbuffered descriptor is used by the fastpath backend and the buffered descriptor is used by the fallback backend.
+The file must be a regular file or a block device. ``hipFileHandleRegister()``
+returns ``hipFileInvalidFileType`` for any other type of file, such as a
+directory, a pipe or FIFO, a socket, or a character device, without opening it
+again.
 
-If the file doesn't support direct I/O and was not opened with ``O_DIRECT``, the unbuffered descriptor will not be available and fastpath will decline the I/O request. For more information on backend selection, see :doc:`/reference/hipFile-io-backends`.
+Two file descriptors, a buffered file descriptor and an unbuffered file
+descriptor, are kept for the registered file. The unbuffered descriptor is used
+by the fastpath backend and the buffered descriptor is used by the fallback
+backend.
 
-When the file handle is no longer needed, ``hipFileHandleDeregister()`` must be called to release the associated resources.
+If the file doesn't support direct I/O and was not opened with ``O_DIRECT``,
+the unbuffered descriptor will not be available and fastpath will decline the
+I/O request. For more information on backend selection,
+see :doc:`/reference/hipFile-io-backends`.
+
+When the file handle is no longer needed, ``hipFileHandleDeregister()`` must be
+called to release the associated resources.
 
 
 
