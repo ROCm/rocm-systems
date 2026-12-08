@@ -2799,6 +2799,197 @@ TEST_F(GinAnvilSdmaTemplateTest, Put_FusedSignalPutStaysWhole) {
   EXPECT_EQ(log.calls[0].size, kSplitBytes);
 }
 
+// An 18P72G context: 72 peers on one channel, each on its own stub queue (tag = index), so peers 64 to 71
+// land in the second word of the dirty and split-peer masks.
+struct WidePodEnv {
+  static constexpr int kRanks = 72;
+  static constexpr int kWords = NCCL_GIN_ANVIL_SDMA_DIRTY_WORDS;
+  DeviceBuffer<uint8_t> src{1};
+  DeviceBuffer<uint8_t> dst{1};
+  DeviceBuffer<ncclGinAnvilIpcBufEntry> entry{1};
+  DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle> q{kRanks};
+  DeviceBuffer<sdma_anvil::SdmaQueueDeviceHandle*> row{kRanks};
+  DeviceBuffer<TemplateHarness> h{1};
+  DeviceBuffer<uint64_t> dirty{kWords};
+  DeviceBuffer<uint64_t> splitPeers{kWords};
+  TemplateHarness host{};
+
+  explicit WidePodEnv(std::vector<uint64_t> dirtyWords = std::vector<uint64_t>(kWords, 0)) {
+    uploadHarness(&h, &host, &src, &dst, &entry, &q, &row, 128);
+    std::vector<sdma_anvil::SdmaQueueDeviceHandle> queues(kRanks);
+    std::vector<sdma_anvil::SdmaQueueDeviceHandle*> rowHost(kRanks);
+    for (int i = 0; i < kRanks; ++i) {
+      queues[i].tag = i;
+      rowHost[i] = q.ptr + i;
+    }
+    q.copyFrom(queues);
+    row.copyFrom(rowHost);
+    dirty.copyFrom(dirtyWords);
+    splitPeers.zero();
+    host.ctx.nRanks = kRanks;
+    host.ctx.numChannels = 1;
+    host.ctx.sdmaDirty = dirty.ptr;
+    host.ctx.splitPeers = splitPeers.ptr;
+    host.ctx.queueHandles = reinterpret_cast<void**>(row.ptr);
+    h.upload(host);
+  }
+
+  void setQueue(int index, uint64_t writeIndex, uint64_t busyPolls) {
+    sdma_anvil::SdmaQueueDeviceHandle handle{};
+    handle.tag = index;
+    handle.writeIndex = writeIndex;
+    handle.busyPolls = busyPolls;
+    HIP_CHECK(hipMemcpy(q.ptr + index, &handle, sizeof(handle), hipMemcpyHostToDevice));
+  }
+
+  unsigned long long polls(int index) {
+    sdma_anvil::SdmaQueueDeviceHandle handle{};
+    HIP_EXPECT(hipMemcpy(&handle, q.ptr + index, sizeof(handle), hipMemcpyDeviceToHost));
+    return handle.polls;
+  }
+};
+
+__global__ void kernelWideFlush(TemplateHarness* h, int nRanks) {
+  ncclGinCtx ginCtx{};
+  ginCtx.handle = &h->ctx;
+  ginCtx.nRanks = nRanks;
+  ncclGinApi_Flush<NCCL_NET_DEVICE_GIN_ANVIL_SDMA>::call(ginCtx, ncclCoopThread{}, false, nullptr,
+                                                         cuda::memory_order_seq_cst, nullptr);
+}
+
+__global__ void kernelWideFlushTimeout(TemplateHarness* h, int nRanks, ncclResult_t* ret) {
+  ncclGinCtx ginCtx{};
+  ginCtx.handle = &h->ctx;
+  ginCtx.nRanks = nRanks;
+  *ret = ncclGinApi_Flush<NCCL_NET_DEVICE_GIN_ANVIL_SDMA>::call(ginCtx, ncclCoopThread{}, false, nullptr,
+                                                                cuda::memory_order_seq_cst, nullptr, kLongBudget);
+}
+
+__global__ void kernelSplitPeerMarks(TemplateHarness* h, int peer, int probe, int* marked) {
+  nccl::gin::anvil::detail::markSplitPeer(&h->ctx, peer);
+  marked[0] = nccl::gin::anvil::detail::splitPeerMarked(&h->ctx, peer);
+  marked[1] = nccl::gin::anvil::detail::splitPeerMarked(&h->ctx, probe);
+  marked[2] = nccl::gin::anvil::detail::splitPeerMarked(&h->ctx, NCCL_GIN_ANVIL_SDMA_DIRTY_BITS);
+}
+
+__global__ void kernelOwnedDirtyMask(int nRanks, int numCh, int threadRank, int stride, uint64_t* out) {
+  for (int w = 0; w < NCCL_GIN_ANVIL_SDMA_DIRTY_WORDS; ++w) {
+    out[w] = nccl::gin::anvil::detail::ownedSdmaDirtyMask(nRanks, numCh, threadRank, stride, w);
+  }
+}
+
+TEST_F(GinAnvilSdmaTemplateTest, MarkSdmaDirty_PeerPastSixtyThreeSetsTheSecondWord) {
+  WidePodEnv env;
+  kernelMarkSdmaDirty<<<1, 1>>>(env.h.ptr, env.dirty.ptr, /*peer=*/70);
+  syncAndCheck();
+  EXPECT_EQ(env.dirty.copyTo(), (std::vector<uint64_t>{0, 1ULL << 6}));
+  kernelMarkSdmaDirty<<<1, 1>>>(env.h.ptr, env.dirty.ptr, /*peer=*/6);
+  syncAndCheck();
+  EXPECT_EQ(env.dirty.copyTo(), (std::vector<uint64_t>{1ULL << 6, 1ULL << 6}));
+}
+
+TEST_F(GinAnvilSdmaTemplateTest, Flush_WidePodDrainsBothWords) {
+  WidePodEnv env({(1ULL << 1) | (1ULL << 63), (1ULL << 0) | (1ULL << 7)});  // peers 1, 63, 64, 71
+  sdma_anvil::SdmaStubLog log{};
+  {
+    StubRecordOnlyScope recordOnly;
+    kernelWideFlush<<<1, 1>>>(env.h.ptr, WidePodEnv::kRanks);
+    syncAndCheck();
+    log = readStubLog();
+  }
+  EXPECT_EQ(env.dirty.copyTo(), (std::vector<uint64_t>{0, 0}));
+  ASSERT_EQ(log.count, 4U);
+  std::vector<int> quieted;
+  for (unsigned int i = 0; i < log.count; ++i) {
+    EXPECT_EQ(log.calls[i].op, sdma_anvil::kSdmaStubQuiet);
+    quieted.push_back(log.calls[i].tag);
+  }
+  EXPECT_EQ(quieted, (std::vector<int>{1, 63, 64, 71}));
+}
+
+// The timed Flush polls exactly the dirty queues: peer 70's, not peer 6's or peer 66's, which share its bit
+// position in the other word or its word.
+TEST_F(GinAnvilSdmaTemplateTest, FlushTimeout_WidePodPollsTheDirtyQueuesInBothWords) {
+  WidePodEnv env({1ULL << 2, 1ULL << 6});  // peers 2 and 70
+  env.setQueue(70, /*writeIndex=*/5, /*busyPolls=*/1);
+  DeviceBuffer<ncclResult_t> ret(1);
+  kernelWideFlushTimeout<<<1, 1>>>(env.h.ptr, WidePodEnv::kRanks, ret.ptr);
+  syncAndCheck();
+  EXPECT_EQ(ret.download(), ncclSuccess);
+  EXPECT_EQ(env.dirty.copyTo(), (std::vector<uint64_t>{0, 0}));
+  EXPECT_EQ(env.polls(2), 1ULL);
+  EXPECT_EQ(env.polls(70), 2ULL);
+  for (int i : {6, 64, 66}) EXPECT_EQ(env.polls(i), 0ULL) << "queue " << i;
+}
+
+// kernelFlushAsync passes nRanks = 2, so this also checks FlushAsync reads the word of the peer it is given.
+TEST_F(GinAnvilSdmaTemplateTest, FlushAsync_WidePodReadsThePeersWord) {
+  WidePodEnv env({0, 1ULL << 6});  // peer 70
+  env.setQueue(70, /*writeIndex=*/9, /*busyPolls=*/0);
+  DeviceBuffer<ncclGinRequest_t> d_req(1);
+  d_req.zero();
+  kernelFlushAsync<<<1, 1>>>(env.h.ptr, d_req.ptr, /*peer=*/70);
+  syncAndCheck();
+  ncclGinAnvilSdmaRequest req = readRequest(d_req);
+  EXPECT_EQ(req.channelMask, 1u);
+  EXPECT_EQ(req.target, 9ULL);
+  d_req.zero();
+  kernelFlushAsync<<<1, 1>>>(env.h.ptr, d_req.ptr, /*peer=*/6);
+  syncAndCheck();
+  EXPECT_EQ(readRequest(d_req).channelMask, 0u);
+  EXPECT_EQ(env.dirty.copyTo(), (std::vector<uint64_t>{0, 1ULL << 6}));
+}
+
+// A communicator of up to 64 ranks only owns word 0: Flush neither drains nor clears word 1, so a
+// one-word mask is enough for it.
+TEST_F(GinAnvilSdmaTemplateTest, Flush_UpToSixtyFourRanksLeavesTheSecondWordAlone) {
+  WidePodEnv env({1ULL << 5, ~0ULL});
+  resetQuietCount();
+  kernelWideFlush<<<1, 1>>>(env.h.ptr, /*nRanks=*/64);
+  syncAndCheck();
+  EXPECT_EQ(env.dirty.copyTo(), (std::vector<uint64_t>{0, ~0ULL}));
+  EXPECT_EQ(readQuietCount(), 1ULL);
+
+  env.dirty.copyFrom(std::vector<uint64_t>{1ULL << 5, ~0ULL});
+  DeviceBuffer<ncclResult_t> ret(1);
+  kernelWideFlushTimeout<<<1, 1>>>(env.h.ptr, /*nRanks=*/64, ret.ptr);
+  syncAndCheck();
+  EXPECT_EQ(ret.download(), ncclSuccess);
+  EXPECT_EQ(env.dirty.copyTo(), (std::vector<uint64_t>{0, ~0ULL}));
+  for (int i = 64; i < WidePodEnv::kRanks; ++i) EXPECT_EQ(env.polls(i), 0ULL) << "queue " << i;
+}
+
+TEST_F(GinAnvilSdmaTemplateTest, SplitPeer_MarksPastSixtyThreeAndCountsPeersPastTheMask) {
+  WidePodEnv env;
+  DeviceBuffer<int> marked(3);
+  kernelSplitPeerMarks<<<1, 1>>>(env.h.ptr, /*peer=*/66, /*probe=*/2, marked.ptr);
+  syncAndCheck();
+  EXPECT_EQ(env.splitPeers.copyTo(), (std::vector<uint64_t>{0, 1ULL << 2}));
+  EXPECT_EQ(marked.copyTo(), (std::vector<int>{1, 0, 1}));
+}
+
+// Bits of each word a thread owns, against a bit-by-bit reference, including a peer whose 3 channels
+// straddle the two words (peer 21: bits 63 to 65) and a peer past the mask.
+TEST_F(GinAnvilSdmaTemplateTest, OwnedDirtyMask_SplitsPeersAcrossWords) {
+  const struct {
+    int nRanks, numCh, threadRank, stride;
+  } cases[] = {{72, 1, 0, 32}, {72, 1, 7, 64}, {22, 3, 21, 22}, {40, 2, 1, 4}, {130, 1, 129, 130}, {2, 2, 0, 1}};
+  for (const auto& c : cases) {
+    std::vector<uint64_t> expect(WidePodEnv::kWords, 0);
+    for (int p = c.threadRank; p < c.nRanks; p += c.stride) {
+      for (int ch = 0; ch < c.numCh; ++ch) {
+        const int bit = p * c.numCh + ch;
+        if (bit < NCCL_GIN_ANVIL_SDMA_DIRTY_BITS) expect[bit / 64] |= 1ULL << (bit % 64);
+      }
+    }
+    DeviceBuffer<uint64_t> out(WidePodEnv::kWords);
+    kernelOwnedDirtyMask<<<1, 1>>>(c.nRanks, c.numCh, c.threadRank, c.stride, out.ptr);
+    syncAndCheck();
+    EXPECT_EQ(out.copyTo(), expect) << c.nRanks << " ranks x " << c.numCh << " channels, thread " << c.threadRank
+                                    << " of " << c.stride;
+  }
+}
+
 #endif  // NCCL_GIN_ANVIL_SDMA_ENABLE
 
 }  // namespace RcclUnitTesting

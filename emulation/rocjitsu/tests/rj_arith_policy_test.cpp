@@ -4,7 +4,7 @@
 #include "rj_arith/rj_arith.h"
 #include "rj_cpu/rj_cpu.h"
 #include "rocjitsu/vm/amdgpu/arithmetic_policy.h"
-#include "util/simd.h"
+#include "util/simd_control.h"
 #include "util/simd_test_hooks.h"
 
 #include <gtest/gtest.h>
@@ -12,11 +12,11 @@
 namespace rocjitsu::amdgpu {
 namespace {
 
-TEST(ArithPolicyTest, DefaultForwardsTemporaryCompatibility) {
+TEST(ArithPolicyTest, DefaultForwardsLoose) {
   ArithmeticExecution execution;
   const uint64_t expected_cpu = util::force_scalar() ? RJ_CPU_BASELINE : rj_cpu_init_flags();
   EXPECT_EQ(execution.flags() & RJ_CPU_LEVEL_MASK, expected_cpu & RJ_CPU_LEVEL_MASK);
-  EXPECT_EQ(execution.flags() & RJ_ARITH_SEMANTICS_MASK, RJ_ARITH_SEMANTICS_COMPATIBILITY);
+  EXPECT_EQ(execution.flags() & RJ_ARITH_SEMANTICS_MASK, RJ_ARITH_SEMANTICS_LOOSE);
 }
 
 TEST(ArithPolicyTest, ScalarOverrideAppliesToExistingExecution) {
