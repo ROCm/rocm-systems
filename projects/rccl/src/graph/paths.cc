@@ -1390,6 +1390,20 @@ static ncclResult_t rcclTopoNoXgmiGpus(struct ncclTopoSystem* system, bool* noXg
   return ncclSuccess;
 }
 
+// Single-node, multi-socket AMD x86 (not Zen 1/2) with gfx950 GPUs and no XGMI between them.
+// Zen 1/2 keep the 16 GB/s SYS rate, and one CPU node has no SYS link, so neither matches.
+// NCCL_MAX_P2P_NCHANNELS left unset: an explicit max is the opt-out from the P2P channel cap.
+static ncclResult_t isSingleNodeAMDCPUMultisocketGFX950System(struct ncclComm* comm, bool* match) {
+  *match = false;
+  int arch, vendor, model;
+  NCCLCHECK(ncclTopoCpuType(comm->topo, &arch, &vendor, &model));
+  *match = comm->nNodes == 1 && ncclParamMaxP2pNChannels() == -2 && arch == NCCL_TOPO_CPU_ARCH_X86 &&
+           vendor == NCCL_TOPO_CPU_VENDOR_AMD && model != NCCL_TOPO_CPU_MODEL_AMD_ZEN12 &&
+           comm->topo->nodes[CPU].count > 1 && IsArchMatch(comm->topo->nodes[GPU].nodes[0].gpu.gcn, "gfx950");
+  if (*match) NCCLCHECK(rcclTopoNoXgmiGpus(comm->topo, match));
+  return ncclSuccess;
+}
+
 ncclResult_t ncclTopoComputeP2pChannels(struct ncclComm* comm) {
   if (comm->sharedRes->owner != comm) {
     comm->p2pnChannels = std::min(comm->nChannels, ncclMaxP2pNchannels());
@@ -1472,16 +1486,11 @@ ncclResult_t ncclTopoComputeP2pChannels(struct ncclComm* comm) {
             IsArchMatch(comm->topo->nodes[GPU].nodes[0].gpu.gcn, "gfx950"))
           comm->p2pnChannels = std::min(comm->p2pnChannels, 16);
         // Cap p2pnChannels to 4 on single-node PCIe gfx950 with AMD CPUs; a larger pool cuts alltoall/scatter busbw.
-        // Zen 1/2 keep the 16 GB/s SYS rate and a single CPU node has no SYS link, so neither is capped.
         // The cap never goes below p2pnChannelsPerPeer or the user's NCCL_MIN_P2P_NCHANNELS (rounded up
         // to a power of two, as for the pool above), so an explicit MIN is not silently overridden.
-        bool noXgmiGpus = false;
-        if (comm->nNodes == 1 && ncclParamMaxP2pNChannels() == -2 && arch == NCCL_TOPO_CPU_ARCH_X86 &&
-            vendor == NCCL_TOPO_CPU_VENDOR_AMD && model != NCCL_TOPO_CPU_MODEL_AMD_ZEN12 &&
-            comm->topo->nodes[CPU].count > 1 && IsArchMatch(comm->topo->nodes[GPU].nodes[0].gpu.gcn, "gfx950")) {
-          NCCLCHECK(rcclTopoNoXgmiGpus(comm->topo, &noXgmiGpus));
-        }
-        if (noXgmiGpus) {
+        bool capSingleNodePcieGfx950 = false;
+        NCCLCHECK(isSingleNodeAMDCPUMultisocketGFX950System(comm, &capSingleNodePcieGfx950));
+        if (capSingleNodePcieGfx950) {
           int cap = std::max({4, comm->p2pnChannelsPerPeer, pow2Up((int)ncclParamMinP2pNChannels())});
           if (comm->p2pnChannels > cap) {
             INFO(NCCL_GRAPH | NCCL_INIT, "Capping P2P channels from %d to %d on single-node PCIe gfx950 with AMD CPU",

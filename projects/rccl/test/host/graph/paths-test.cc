@@ -1197,6 +1197,42 @@ TEST_F(PathsP2pChannelsMicrotest, P2pChannels_Gfx950SingleNodeCapSkipsZen12OneCp
   EXPECT_GT(comm_->p2pnChannels, capped);  // partially XGMI
 }
 
+// nNodes == 1, an unset NCCL_MAX_P2P_NCHANNELS, and gfx950 each have to stay in the gate:
+// dropping any one of them on this two-socket PCIe box still has to fail.
+TEST_F(PathsP2pChannelsMicrotest, P2pChannels_Gfx950SingleNodeCapRequiresOneNodeUnsetMaxAndGfx950) {
+  auto twoSocket = [](const char* gcn) {
+    return BuildWithPaths(System(Cpu(0, GpuPci(GpuBus(0), 0, 0, "", "", gcn)) +
+                                 Cpu(1, GpuPci(GpuBus(1), 1, 1, "", "", gcn))));
+  };
+  bool match = true;
+
+  Setup(twoSocket("gfx950"), 2, 1, 64);
+  ASSERT_EQ(ncclSuccess, isSingleNodeAMDCPUMultisocketGFX950System(comm_.get(), &match));
+  EXPECT_TRUE(match);
+  Compute();
+  EXPECT_EQ(4, comm_->p2pnChannels);
+
+  Setup(twoSocket("gfx950"), 2, 2, 64);
+  ASSERT_EQ(ncclSuccess, isSingleNodeAMDCPUMultisocketGFX950System(comm_.get(), &match));
+  EXPECT_FALSE(match);  // nNodes == 1
+  Compute();
+  EXPECT_GT(comm_->p2pnChannels, 4);
+
+  Setup(twoSocket("gfx950"), 2, 1, 64);
+  g_params["MAX_P2P_NCHANNELS"] = 32;
+  ASSERT_EQ(ncclSuccess, isSingleNodeAMDCPUMultisocketGFX950System(comm_.get(), &match));
+  EXPECT_FALSE(match);  // NCCL_MAX_P2P_NCHANNELS left unset
+  Compute();
+  EXPECT_EQ(32, comm_->p2pnChannels);
+  g_params.clear();
+
+  Setup(twoSocket("gfx942"), 2, 1, 64);
+  ASSERT_EQ(ncclSuccess, isSingleNodeAMDCPUMultisocketGFX950System(comm_.get(), &match));
+  EXPECT_FALSE(match);  // gfx950
+  Compute();
+  EXPECT_GT(comm_->p2pnChannels, 4);
+}
+
 TEST_F(PathsP2pChannelsMicrotest, P2pChannels_SaturationTilesThePoolOverThePeers) {
   Setup(BuildWithPaths(XgmiSystem(4, 1, false, "gfx1250")), 4, 1, MAXCHANNELS);
 
