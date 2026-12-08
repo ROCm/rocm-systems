@@ -55,6 +55,7 @@ THE SOFTWARE.
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <list>
 #include <map>
 #include <memory>
@@ -1465,10 +1466,13 @@ class FakeModule : public amd::rdc::RdcDiagnostic {
     *test_case_count = reported_ != UINT32_MAX ? reported_ : static_cast<uint32_t>(cases_.size());
     return query_status_;
   }
-  rdc_status_t rdc_test_case_run(rdc_diag_test_cases_t, uint32_t*, uint32_t gpu_count, const char*,
-                                 size_t, rdc_diag_test_result_t*, rdc_diag_callback_t*) override {
+  rdc_status_t rdc_test_case_run(rdc_diag_test_cases_t, uint32_t* ids, uint32_t gpu_count,
+                                 const char*, size_t, rdc_diag_test_result_t* result,
+                                 rdc_diag_callback_t*) override {
     gpu_counts.push_back(gpu_count);
-    return RDC_ST_BAD_PARAMETER;  // like ROCr's checks for an empty group: nothing written
+    gpu_ids.emplace_back(ids, ids + gpu_count);
+    if (write_result) write_result(result);
+    return run_status;  // by default, like a module that cannot run the test: nothing written
   }
   rdc_status_t rdc_diagnostic_run(const rdc_group_info_t&, rdc_diag_level_t, const char*, size_t,
                                   rdc_diag_response_t*, rdc_diag_callback_t*) override {
@@ -1478,6 +1482,9 @@ class FakeModule : public amd::rdc::RdcDiagnostic {
   rdc_status_t rdc_diag_destroy() override { return RDC_ST_OK; }
 
   std::vector<uint32_t> gpu_counts;
+  std::vector<std::vector<uint32_t>> gpu_ids;  // the entities each run got
+  rdc_status_t run_status = RDC_ST_BAD_PARAMETER;
+  std::function<void(rdc_diag_test_result_t*)> write_result;  // what a run writes first
 
  private:
   std::vector<rdc_diag_test_cases_t> cases_;
@@ -1518,17 +1525,23 @@ TEST(SmiDiagModule, AnEntryAModuleDidNotWriteIsSkipped) {
     const rdc_diag_test_result_t& entry = response->diag_info[0];
     EXPECT_EQ(entry.test_case, RDC_DIAG_COMPUTE_QUEUE) << "fill " << fill;
     EXPECT_EQ(entry.status, RDC_DIAG_RESULT_SKIP) << "fill " << fill;
-    EXPECT_EQ(entry.info[0], '\0') << "fill " << fill;
+    EXPECT_EQ(text(entry.info), "The group has no GPU.") << "fill " << fill;
     EXPECT_EQ(entry.details.msg[0], '\0') << "fill " << fill;
     EXPECT_EQ(entry.per_gpu_result_count, 0u) << "fill " << fill;
 
+    // One test case on one GPU: the module writes nothing and returns an error, so the Skip
+    // result says that it could not run the test.
     auto result = std::make_unique<rdc_diag_test_result_t>();
     std::memset(result.get(), fill, sizeof(*result));
     uint32_t ids[RDC_MAX_NUM_DEVICES] = {};
-    diag.rdc_test_case_run(RDC_DIAG_COMPUTE_QUEUE, ids, 0, nullptr, 0, result.get(), nullptr);
+    EXPECT_EQ(
+        diag.rdc_test_case_run(RDC_DIAG_COMPUTE_QUEUE, ids, 1, nullptr, 0, result.get(), nullptr),
+        RDC_ST_OK);
     EXPECT_EQ(result->test_case, RDC_DIAG_COMPUTE_QUEUE) << "fill " << fill;
     EXPECT_EQ(result->status, RDC_DIAG_RESULT_SKIP) << "fill " << fill;
-    EXPECT_EQ(result->info[0], '\0') << "fill " << fill;
+    EXPECT_EQ(text(result->info),
+              "The diagnostic module that offers this test could not run it: Invalid parameters.")
+        << "fill " << fill;
     EXPECT_EQ(result->details.msg[0], '\0') << "fill " << fill;
     EXPECT_EQ(result->per_gpu_result_count, 0u) << "fill " << fill;
   }
@@ -1727,6 +1740,89 @@ TEST(SmiDiagModule, ACustomRunLogsNothingAtErrorLevel) {
   size_t errors = 0;
   for (size_t pos = 0; (pos = log.find(" ERROR ", pos)) != std::string::npos; ++pos) ++errors;
   EXPECT_EQ(errors, 0u) << log;
+}
+
+// A group with no GPU is skipped before any module runs, as each module's own checks skip it.
+TEST(SmiDiagModule, AnEmptyGroupIsSkippedBeforeTheModule) {
+  auto module =
+      std::make_shared<FakeModule>(std::vector<rdc_diag_test_cases_t>{RDC_DIAG_RVS_GST_TEST});
+  amd::rdc::RdcDiagnosticModule diag({module});
+  auto result = std::make_unique<rdc_diag_test_result_t>();
+  std::memset(result.get(), 0xA5, sizeof(*result));
+  uint32_t ids[RDC_MAX_NUM_DEVICES] = {};
+  EXPECT_EQ(
+      diag.rdc_test_case_run(RDC_DIAG_RVS_GST_TEST, ids, 0, nullptr, 0, result.get(), nullptr),
+      RDC_ST_OK);
+  EXPECT_EQ(result->test_case, RDC_DIAG_RVS_GST_TEST);
+  EXPECT_EQ(result->status, RDC_DIAG_RESULT_SKIP);
+  EXPECT_EQ(text(result->info), "The group has no GPU.");
+  EXPECT_EQ(result->per_gpu_result_count, 0u);
+  EXPECT_TRUE(module->gpu_counts.empty());
+}
+
+// A group can hold CPUs next to GPUs: a module gets the group's GPUs only, as its GPU lookups
+// would read a CPU as the GPU of the same index, and a group of CPUs only is skipped before any
+// module.
+TEST(SmiDiagModule, TheCpusOfAGroupDoNotReachTheModules) {
+  auto module =
+      std::make_shared<FakeModule>(std::vector<rdc_diag_test_cases_t>{RDC_DIAG_COMPUTE_QUEUE});
+  amd::rdc::RdcDiagnosticModule diag({module});
+  auto result = std::make_unique<rdc_diag_test_result_t>();
+  uint32_t ids[RDC_MAX_NUM_DEVICES] = {0, cpu_entity(0), 1, cpu_partition_on_slot(0, 1, 1)};
+  diag.rdc_test_case_run(RDC_DIAG_COMPUTE_QUEUE, ids, 4, nullptr, 0, result.get(), nullptr);
+  ASSERT_EQ(module->gpu_ids.size(), 1u);
+  EXPECT_EQ(module->gpu_ids[0], (std::vector<uint32_t>{0, 1}));
+  uint32_t cpus[RDC_MAX_NUM_DEVICES] = {cpu_entity(0), cpu_entity(1)};
+  EXPECT_EQ(
+      diag.rdc_test_case_run(RDC_DIAG_COMPUTE_QUEUE, cpus, 2, nullptr, 0, result.get(), nullptr),
+      RDC_ST_OK);
+  EXPECT_EQ(result->status, RDC_DIAG_RESULT_SKIP);
+  EXPECT_EQ(text(result->info), "The group has no GPU.");
+  EXPECT_EQ(module->gpu_ids.size(), 1u);
+}
+
+// A module that cannot run a test it offers, as RVS for a test that its configuration lacks (it
+// writes a Pass first, then returns RDC_ST_NOT_FOUND), gives a Skip result with RDC_ST_OK, so that
+// rdcd sends the result instead of dropping it.
+TEST(SmiDiagModule, ATestItsModuleCannotRunIsSkippedWithRdcStOk) {
+  auto module =
+      std::make_shared<FakeModule>(std::vector<rdc_diag_test_cases_t>{RDC_DIAG_RVS_GST_TEST});
+  module->run_status = RDC_ST_NOT_FOUND;
+  module->write_result = [](rdc_diag_test_result_t* result) {
+    *result = {};
+    result->test_case = RDC_DIAG_RVS_GST_TEST;
+    result->status = RDC_DIAG_RESULT_PASS;
+  };
+  amd::rdc::RdcDiagnosticModule diag({module});
+  auto result = std::make_unique<rdc_diag_test_result_t>();
+  std::memset(result.get(), 0xA5, sizeof(*result));
+  uint32_t ids[RDC_MAX_NUM_DEVICES] = {};
+  EXPECT_EQ(
+      diag.rdc_test_case_run(RDC_DIAG_RVS_GST_TEST, ids, 1, nullptr, 0, result.get(), nullptr),
+      RDC_ST_OK);
+  EXPECT_EQ(result->test_case, RDC_DIAG_RVS_GST_TEST);
+  EXPECT_EQ(result->status, RDC_DIAG_RESULT_SKIP);
+  EXPECT_EQ(text(result->info),
+            "The diagnostic module that offers this test could not run it: Cannot find the value.");
+  EXPECT_EQ(module->gpu_counts, std::vector<uint32_t>{1});
+}
+
+// The text that such a module wrote stays, as RVS's "Not supported yet" for a test it lists but
+// does not run.
+TEST(SmiDiagModule, TheTextOfAModuleThatCannotRunATestStays) {
+  auto module =
+      std::make_shared<FakeModule>(std::vector<rdc_diag_test_cases_t>{RDC_DIAG_RVS_CUSTOM});
+  module->write_result = [](rdc_diag_test_result_t* result) {
+    result->status = RDC_DIAG_RESULT_SKIP;
+    std::snprintf(result->info, MAX_DIAG_MSG_LENGTH, "%s", "Not supported yet");
+  };
+  amd::rdc::RdcDiagnosticModule diag({module});
+  auto result = std::make_unique<rdc_diag_test_result_t>();
+  uint32_t ids[RDC_MAX_NUM_DEVICES] = {};
+  EXPECT_EQ(diag.rdc_test_case_run(RDC_DIAG_RVS_CUSTOM, ids, 1, nullptr, 0, result.get(), nullptr),
+            RDC_ST_OK);
+  EXPECT_EQ(result->status, RDC_DIAG_RESULT_SKIP);
+  EXPECT_EQ(text(result->info), "Not supported yet");
 }
 
 // A test case no module offers is skipped, with its text, and the dispatcher returns RDC_ST_OK, so

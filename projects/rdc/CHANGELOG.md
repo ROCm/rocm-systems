@@ -354,9 +354,9 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 - The compute process check of `rdci diag` now reports a process that holds GPU memory while it runs no kernel.
   - A process that holds no GPU memory and runs no kernel, or whose use of the GPU AMD SMI cannot read, is no longer reported.
 
-- In a build with CPU support, the node topology and GPU parameter checks of `rdci diag` no longer check a GPU in place of a CPU of the group, and they skip a group of CPUs only.
+- In a build with CPU support, the checks of `rdci diag` and `rdc_test_case_run()` no longer check a GPU in place of a CPU of the group, and they skip a group of CPUs only.
 
-- `rdc_test_case_run()` returns `RDC_ST_OK` and a Skip or Fail result that says why when the compute process or node topology check cannot read what it needs from AMD SMI, or when no diagnostic module on the host offers the test.
+- `rdc_test_case_run()` returns `RDC_ST_OK` and a Skip or Fail result that says why when a test cannot run: no diagnostic module on the host offers it, its module cannot run it (such as an RVS test without a configuration), the group has no GPU, or the compute process or node topology check cannot read what it needs from AMD SMI.
   - It returned an error status, and through `rdcd` no result.
 
 ## RDC 1.4.0 for ROCm 10.2.0

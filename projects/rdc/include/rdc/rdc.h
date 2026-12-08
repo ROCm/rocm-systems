@@ -1687,9 +1687,11 @@ rdc_status_t rdc_diagnostic_run(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group
  *
  *  @details Run a specific diagnostic test case. On a handle from
  *  rdc_connect(), it counts as one of the two diagnostics that rdcd runs at a
- *  time (see rdc_diagnostic_run()). A test that no diagnostic module offers,
- *  and an AMD SMI check that cannot read what it needs, return ::RDC_ST_OK with
- *  a Skip or Fail result that says why.
+ *  time (see rdc_diagnostic_run()). It returns ::RDC_ST_OK with a Skip or
+ *  Fail result that says why when no diagnostic module offers the test, its
+ *  module cannot run it (for example an RVS test without a configuration),
+ *  the group has no GPU, or an AMD SMI check cannot read what it needs. The
+ *  checks leave out the group's CPUs.
  *
  *  @param[in] p_rdc_handle The RDC handler.
  *

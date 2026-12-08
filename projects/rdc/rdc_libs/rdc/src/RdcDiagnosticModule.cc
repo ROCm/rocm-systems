@@ -26,10 +26,13 @@ THE SOFTWARE.
 #include <cstring>
 #include <iterator>
 #include <map>
+#include <string>
 #include <type_traits>
 #include <vector>
 
 #include "rdc/rdc.h"
+#include "rdc_lib/DiagText.h"
+#include "rdc_lib/RdcEntityCodec.h"
 #include "rdc_lib/RdcLogger.h"
 #include "rdc_lib/rdc_common.h"
 
@@ -110,11 +113,41 @@ rdc_status_t RdcDiagnosticModule::rdc_test_case_run(rdc_diag_test_cases_t test_c
     return RDC_ST_OK;
   }
 
-  // gpu_index holds a group's entities, at most RDC_GROUP_MAX_ENTITIES.
+  // gpu_index holds a group's entities, at most RDC_GROUP_MAX_ENTITIES. The modules check GPUs:
+  // a group can also hold CPUs, which their GPU lookups would read as the GPU of the same index,
+  // so a module gets the group's GPUs and GPU partitions only.
   gpu_count = std::min<uint32_t>(gpu_count, RDC_GROUP_MAX_ENTITIES);
-  rdc_status_t status = ite->second->rdc_test_case_run(test_case, gpu_index, gpu_count, config,
-                                                       config_size, result, callback);
-  return status;
+  std::array<uint32_t, RDC_MAX_NUM_DEVICES> gpus{};
+  uint32_t gpu_total = 0;
+  for (uint32_t i = 0; i < gpu_count; i++) {
+    if (((gpu_index[i] >> RDC_ENTITY_TYPE_SHIFT) & RDC_ENTITY_TYPE_MASK) == RDC_DEVICE_TYPE_GPU) {
+      gpus[gpu_total++] = gpu_index[i];
+    }
+  }
+  if (gpu_total == 0) {
+    return skip_empty_group(result);  // as the modules' own checks of an empty group do
+  }
+  const rdc_status_t status = ite->second->rdc_test_case_run(test_case, gpus.data(), gpu_total,
+                                                             config, config_size, result, callback);
+  if (status == RDC_ST_OK) {
+    return RDC_ST_OK;
+  }
+  // The module could not run the test, such as RVS for a test that its configuration lacks, or a
+  // module library without its test entry point. The Skip result says so: for any other status,
+  // rdcd passes the caller the status without the result. A text, or a Warn or Fail, that the
+  // module wrote stays.
+  RDC_LOG(RDC_DEBUG, "Test case " << test_case << " did not run: " << rdc_status_string(status));
+  result->test_case = test_case;
+  if (result->status == RDC_DIAG_RESULT_PASS) {
+    result->status = RDC_DIAG_RESULT_SKIP;
+  }
+  if (result->info[0] == '\0') {
+    const std::string why =
+        std::string("The diagnostic module that offers this test could not run it: ") +
+        rdc_status_string(status) + ".";
+    strncpy_with_null(result->info, why.c_str(), MAX_DIAG_MSG_LENGTH);
+  }
+  return RDC_ST_OK;
 }
 
 rdc_status_t RdcDiagnosticModule::rdc_diagnostic_run(const rdc_group_info_t& gpus,
