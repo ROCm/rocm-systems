@@ -592,7 +592,8 @@ int rj_arith_v_floor_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t 
 // enabled destination banks. Only lanes that write a result contribute FP causes.
 // ABS then NEG apply after routing, including to an injected +0. Pass the encoding's
 // arithmetic source modifiers (VOP3 fields for VOP3-DPP) and the raw OMOD/CLAMP bits.
-// For _gfx10 SQRT, Compatibility with a null status pointer selects the exact numerical path.
+// For every RDNA SQRT entry, Compatibility with a null status pointer selects the exact numerical
+// path. Mode 3 with a null status pointer and nonzero EXEC returns INVALID_FLAGS without writes.
 // RCP, RSQ, EXP and LOG do not support strict status. Loose calls leave state untouched.
 // All five retain exact numerical results borrowed from rocjitsu.
 // Exact SQRT/RCP/RSQ/EXP/LOG use captured gfx1100/gfx1201 mappings. RDNA3 preserves

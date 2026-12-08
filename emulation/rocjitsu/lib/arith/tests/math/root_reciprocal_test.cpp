@@ -23,6 +23,47 @@ TEST(RdnaSqrtF32, ExplicitStatusRequiresStorageForNonemptyExec) {
   check(rj_arith_v_sqrt_f32_w64_gfx12);
 }
 
+namespace {
+
+// Lanes 0 and Lanes-1 hold 9 (sqrt raises INEXACT); every other lane is inactive.
+template <int Lanes, typename Call> void check_sqrt_null_status(Call sqrt, uint64_t guest) {
+  using rocjitsu::arith::test::Registers;
+  using rocjitsu::arith::test::WaveMask;
+  const auto exec = WaveMask<Lanes>(1) | (WaveMask<Lanes>(1) << (Lanes - 1));
+  for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+    for (uint64_t semantics :
+         {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+      SCOPED_TRACE(::testing::Message() << cpu << '/' << semantics);
+      Registers<2, Lanes> r;
+      for (int lane = 0; lane < Lanes; ++lane) {
+        r.v[0][lane] = 0x41100000U;
+        r.v[1][lane] = 0xdeadbeefU;
+      }
+      const bool strict = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+      ASSERT_EQ(sqrt(cpu | semantics | guest, exec, 0, r.v + 1, r.v, nullptr),
+                strict ? RJ_ARITH_ERROR_INVALID_FLAGS : RJ_ARITH_SUCCESS);
+      for (int lane = 0; lane < Lanes; ++lane) {
+        const bool written = !strict && (lane == 0 || lane == Lanes - 1);
+        EXPECT_EQ(r.v[1][lane], written ? 0x40400000U : 0xdeadbeefU) << lane;
+        EXPECT_EQ(r.v[0][lane], 0x41100000U) << lane;
+      }
+    }
+  }
+}
+
+} // namespace
+
+// Mode 3 rejects missing status storage; Compatibility without storage is numeric-only.
+// Pre-GFX12 entries get DX10_CLAMP_OFF so that Compatibility would otherwise report.
+TEST(RdnaSqrtF32, NullStatusRejectsMode3AndKeepsCompatibilityNumeric) {
+  check_sqrt_null_status<32>(rj_arith_v_sqrt_f32_w32, RJ_ARITH_FP_DX10_CLAMP_OFF);
+  check_sqrt_null_status<32>(rj_arith_v_sqrt_f32_w32_gfx10, RJ_ARITH_FP_DX10_CLAMP_OFF);
+  check_sqrt_null_status<32>(rj_arith_v_sqrt_f32_w32_gfx12, 0);
+  check_sqrt_null_status<64>(rj_arith_v_sqrt_f32_w64, RJ_ARITH_FP_DX10_CLAMP_OFF);
+  check_sqrt_null_status<64>(rj_arith_v_sqrt_f32_w64_gfx10, RJ_ARITH_FP_DX10_CLAMP_OFF);
+  check_sqrt_null_status<64>(rj_arith_v_sqrt_f32_w64_gfx12, 0);
+}
+
 // Check unary math results and semantics/status support across CPU levels.
 TEST(MathSqrtF32W32Gfx11, Arithmetic) {
   rocjitsu::arith::test::check_unary<32, false, false>(rj_arith_v_sqrt_f32_w32, 4);
