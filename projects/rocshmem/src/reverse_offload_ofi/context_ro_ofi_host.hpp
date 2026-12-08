@@ -136,6 +136,11 @@ class ROOFIHostContext : public Context {
   __host__ void signal_set_on_stream(uint64_t *sig_addr, uint64_t signal,
                                      int pe, hipStream_t stream);
 
+  __host__ uint64_t signal_fetch(const uint64_t *sig_addr);
+
+  __host__ void signal_wait_until(uint64_t *sig_addr, int cmp,
+                                  uint64_t cmp_value);
+
   __host__ void signal_wait_until_on_stream(uint64_t *sig_addr, int cmp,
                                             uint64_t cmp_value,
                                             hipStream_t stream);
