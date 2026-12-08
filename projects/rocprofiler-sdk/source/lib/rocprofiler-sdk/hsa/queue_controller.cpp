@@ -790,8 +790,6 @@ QueueController::update_serialization(const agent_handle_set_t& agents, bool ena
         // Agents whose effective refcount crossed zero in this call; only those get their
         // serializer toggled. Both refcount mutation and serializer transitions happen
         // together inside the refcount lock to prevent concurrent calls from interleaving.
-        bool any_enabled = false;
-
         _serialization_refcount.wlock([&](auto& state) {
             // An agent can be covered by `all` and by an explicit entry at the same time, so
             // the transition has to be decided by comparing effective counts across the
@@ -846,10 +844,8 @@ QueueController::update_serialization(const agent_handle_set_t& agents, bool ena
                 }
             });
 
-            any_enabled = state.any();
+            _serialized_enabled.store(state.any());
         });
-
-        _serialized_enabled.store(any_enabled);
     });
 }
 
@@ -956,20 +952,27 @@ get_queue_controller()
     return controller;
 }
 
+bool
+queue_needs_profiler(rocprofiler_agent_id_t agent)
+{
+    for(const auto* ctx : context::get_registered_contexts_snapshot())
+    {
+        if(ctx->dispatch_counter_collection || ctx->device_counter_collection ||
+           ctx->dispatch_spm || ctx->device_spm ||
+           (ctx->thread_trace && ctx->thread_trace->requires_queue_intercept(agent)))
+            return true;
+    }
+    return false;
+}
+
 namespace
 {
 // Comma-separated names of every counter-collection, SPM and thread-trace service active
 // across the registered contexts, deduplicated so a service requested by several contexts is
 // named once. Empty when none is active.
 std::string
-describe_services_blocking_adoption()
+describe_services_blocking_adoption(rocprofiler_agent_id_t agent)
 {
-    auto _contexts = context::get_registered_contexts([](const context::context* ctx) {
-        return (ctx->dispatch_counter_collection || ctx->device_counter_collection ||
-                ctx->dispatch_spm || ctx->device_spm || ctx->dispatch_thread_trace ||
-                ctx->device_thread_trace);
-    });
-
     auto       _names = common::container::small_vector<const char*>{};
     auto       _seen  = uint32_t{0};
     const auto _add   = [&_names, &_seen](bool _active, uint32_t _bit, const char* _name) {
@@ -980,14 +983,17 @@ describe_services_blocking_adoption()
         }
     };
 
-    for(const auto* ctx : _contexts)
+    for(const auto* ctx : context::get_registered_contexts_snapshot())
     {
         _add(ctx->dispatch_counter_collection != nullptr, 1U << 0U, "dispatch counter collection");
         _add(ctx->device_counter_collection != nullptr, 1U << 1U, "device counter collection");
         _add(ctx->dispatch_spm != nullptr, 1U << 2U, "dispatch SPM");
         _add(ctx->device_spm != nullptr, 1U << 3U, "device SPM");
-        _add(ctx->dispatch_thread_trace != nullptr, 1U << 4U, "dispatch thread trace");
-        _add(ctx->device_thread_trace != nullptr, 1U << 5U, "device thread trace");
+        if(ctx->thread_trace && ctx->thread_trace->requires_queue_intercept(agent))
+        {
+            _add(ctx->thread_trace->is_dispatch(), 1U << 4U, "dispatch thread trace");
+            _add(!ctx->thread_trace->is_dispatch(), 1U << 5U, "device thread trace");
+        }
     }
 
     return fmt::format("{}", fmt::join(_names.begin(), _names.end(), ", "));
@@ -1018,22 +1024,6 @@ queue_controller_adopt_existing_queue(const hsa_queue_t* queue)
         return false;
     }
 
-    // Counter collection, SPM and thread trace need setup a queue adopted mid-life never
-    // received. Adoption covers tracing only.
-    if(!context::get_registered_contexts([](const context::context* ctx) {
-            return (ctx->dispatch_counter_collection || ctx->device_counter_collection ||
-                    ctx->dispatch_spm || ctx->device_spm || ctx->dispatch_thread_trace ||
-                    ctx->device_thread_trace);
-        }).empty())
-    {
-        const auto blocking_services = describe_services_blocking_adoption();
-        ROCP_WARNING << fmt::format(
-            "[queue-intercept] not adopting pre-existing queue: queue setup for {} cannot be "
-            "applied retroactively",
-            blocking_services);
-        return false;
-    }
-
     // The application's live queue, not a constant; const is only the discovery path's
     // view of it, and registration is keyed on the mutable pointer.
     auto* _queue = const_cast<hsa_queue_t*>(queue);
@@ -1052,6 +1042,17 @@ queue_controller_adopt_existing_queue(const hsa_queue_t* queue)
     for(const auto& [_, agent_info] : qc->get_supported_agents())
     {
         if(agent_info.get_hsa_agent().handle != agent.handle) continue;
+
+        // A live queue can only be adopted if it did not need a profiler-enable packet.
+        const auto agent_id = agent_info.get_rocp_agent()->id;
+        if(queue_needs_profiler(agent_id))
+        {
+            ROCP_WARNING << fmt::format(
+                "[queue-intercept] not adopting pre-existing queue: queue setup for {} cannot be "
+                "applied retroactively",
+                describe_services_blocking_adoption(agent_id));
+            return false;
+        }
 
         // Packets are read through the write-index wrappers, so no packet interceptor is
         // attached. Marked a non-participant: this ring is already in use.
@@ -1084,7 +1085,7 @@ enable_queue_intercept()
 {
     for(const auto& itr : context::get_registered_contexts())
     {
-        constexpr auto expected_context_size = 232UL;
+        constexpr auto expected_context_size = 224UL;
         static_assert(
             sizeof(context::context) == expected_context_size,
             "If you added a new field to context struct, make sure there is a check here if it "
@@ -1110,9 +1111,8 @@ enable_queue_intercept()
         if(itr->dispatch_counter_collection || itr->pc_sampler || has_kernel_tracing ||
            itr->dispatch_spm || itr->device_spm || has_scratch_reporting ||
            itr->device_counter_collection ||
-           (itr->device_thread_trace && itr->device_thread_trace->requires_queue_intercept()) ||
-           itr->dispatch_thread_trace || has_hip_graph_tracing || has_kernel_replay ||
-           has_hip_event_tracing)
+           (itr->thread_trace && itr->thread_trace->requires_queue_intercept()) ||
+           has_hip_graph_tracing || has_kernel_replay || has_hip_event_tracing)
             return true;
     }
     return false;

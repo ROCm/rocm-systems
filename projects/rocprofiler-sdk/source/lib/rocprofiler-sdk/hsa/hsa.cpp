@@ -838,8 +838,8 @@ bool
 needs_high_precision_timestamps(const context::context* ctx)
 {
     return ctx != nullptr &&
-           (ctx->dispatch_counter_collection || ctx->dispatch_spm || ctx->dispatch_thread_trace ||
-            ctx->device_thread_trace || ctx->pc_sampler ||
+           (ctx->dispatch_counter_collection || ctx->dispatch_spm || ctx->thread_trace ||
+            ctx->pc_sampler ||
             ctx->is_tracing_one_of(ROCPROFILER_CALLBACK_TRACING_KERNEL_DISPATCH,
                                    ROCPROFILER_BUFFER_TRACING_KERNEL_DISPATCH,
                                    ROCPROFILER_CALLBACK_TRACING_MEMORY_COPY,

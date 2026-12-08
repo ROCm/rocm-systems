@@ -130,6 +130,7 @@ public:
     // Whether the given agent currently has serialization enabled. Exposed for tests and for
     // callers that need to reason about scope rather than trigger a transition.
     bool is_serialization_enabled(rocprofiler_agent_id_t agent_id) const;
+    bool is_serialization_enabled() const { return _serialized_enabled.load(); }
 
     // Prints current state of signals for queues, used for debugging. Only prints
     // serialization related signals if not compiled in debug mode.
@@ -195,6 +196,9 @@ get_queue_controller();
 
 bool
 enable_queue_intercept();
+
+bool
+queue_needs_profiler(rocprofiler_agent_id_t agent);
 
 bool
 context_needs_queue_interposition_tracing(const context::context* ctx);

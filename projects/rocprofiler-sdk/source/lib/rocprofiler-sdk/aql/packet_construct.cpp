@@ -125,20 +125,13 @@ CounterPacketConstruct::construct_packet(const CoreApiTable& coreapi, const AmdE
     return std::make_unique<hsa::CounterAQLPacket>(*aql_agent, pool, _events);
 }
 
-ThreadTraceAQLPacketFactory::ThreadTraceAQLPacketFactory(
-    rocprofiler_agent_id_t                    agent_id,
-    const thread_trace_parameter_pack&        params,
-    thread_trace::agent_trace_resources_ptr_t resources)
+ThreadTraceAQLPacketFactory::ThreadTraceAQLPacketFactory(rocprofiler_agent_id_t agent_id,
+                                                         const thread_trace_parameter_pack& params)
 {
-    CHECK_NOTNULL(resources.get());
-
     this->tracepool           = hsa::TraceMemoryPool{};
-    this->tracepool.agent_id  = agent_id;
     this->tracepool.aql_agent = *CHECK_NOTNULL(rocprofiler::agent::get_aql_agent(agent_id));
-    // Retaining the owner keeps the output slots alive for as long as any packet
-    // built from this factory can reference them.
-    this->tracepool.resources = std::move(resources);
-    if(!this->tracepool.resources->kfd_memory())
+    this->tracepool.queue     = thread_trace::acquire_shared_trace_resources(agent_id);
+    if(!this->tracepool.queue->kfd_memory)
     {
         const auto* agent =
             CHECK_NOTNULL(agent::get_agent_cache(rocprofiler::agent::get_agent(agent_id)));
@@ -223,18 +216,6 @@ ThreadTraceAQLPacketFactory::construct_control_packet()
     auto packet     = std::make_unique<hsa::TraceControlAQLPacket>(this->tracepool, profile);
     packet->clear();
     return packet;
-}
-
-std::unique_ptr<hsa::CodeobjMarkerAQLPacket>
-ThreadTraceAQLPacketFactory::construct_load_marker_packet(uint64_t id, uint64_t addr, uint64_t size)
-{
-    return std::make_unique<hsa::CodeobjMarkerAQLPacket>(tracepool, id, addr, size, false, false);
-}
-
-std::unique_ptr<hsa::CodeobjMarkerAQLPacket>
-ThreadTraceAQLPacketFactory::construct_unload_marker_packet(uint64_t id)
-{
-    return std::make_unique<hsa::CodeobjMarkerAQLPacket>(tracepool, id, 0, 0, false, true);
 }
 
 std::vector<aqlprofile_pmc_event_t>

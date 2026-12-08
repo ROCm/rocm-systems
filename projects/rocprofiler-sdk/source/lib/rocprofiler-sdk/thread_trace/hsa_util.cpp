@@ -22,14 +22,24 @@
 
 #include "lib/rocprofiler-sdk/thread_trace/hsa_util.hpp"
 
+#include "lib/common/environment.hpp"
+#include "lib/common/filesystem.hpp"
+#include "lib/common/static_object.hpp"
 #include "lib/common/utility.hpp"
 #include "lib/rocprofiler-sdk/agent.hpp"
 #include "lib/rocprofiler-sdk/hsa/queue_controller.hpp"
 #include "lib/rocprofiler-sdk/kfd/resource.hpp"
-#include "lib/rocprofiler-sdk/thread_trace/shared_trace_resources.hpp"
 
+#ifndef _WIN32
+#    include "lib/rocprofiler-sdk/platform/wsl/agent.hpp"
+#endif
+#include "lib/rocprofiler-sdk/registration.hpp"
+
+#include <algorithm>
 #include <atomic>
+#include <bitset>
 #include <cstring>
+#include <map>
 #include <thread>
 #include <utility>
 
@@ -150,27 +160,69 @@ make_signal(const att_queue_t& queue)
     return result;
 }
 
-att_queue_ptr_t
-make_att_queue(rocprofiler_agent_id_t             agent_id,
-               size_t                             staging_size,
-               size_t                             num_buffers,
-               std::shared_ptr<kfd_memory_pool_t> kfd_memory,
-               size_t                             max_copy_size)
+namespace
 {
-    auto  result     = std::make_unique<att_queue_t>();
-    auto& queue      = *result;
-    queue.agent_id   = agent_id;
-    queue.kfd_memory = std::move(kfd_memory);
+struct agent_config_t
+{
+    std::vector<att_queue_t::output_buffer_t> output_buffers;
+    uint64_t                                  staging_size  = 0;
+    uint64_t                                  staging_count = 0;
+    std::shared_ptr<att_queue_t>              queue;
+};
+
+struct shared_queues_t
+{
+    std::mutex                                       mutex;
+    std::map<rocprofiler_agent_id_t, agent_config_t> agents;
+};
+
+shared_queues_t&
+shared_queues()
+{
+    static auto*& queues = common::static_object<shared_queues_t>::construct();
+    return *CHECK_NOTNULL(queues);
+}
+
+std::shared_ptr<att_queue_t>
+make_att_queue(rocprofiler_agent_id_t agent_id, const agent_config_t& config)
+{
+    auto  result   = std::make_shared<att_queue_t>();
+    auto& queue    = *result;
+    queue.agent_id = agent_id;
+
+#ifndef _WIN32
+    if(!common::get_env(FORCE_HSA_ENV, false))
+    {
+        const auto& gpu = *CHECK_NOTNULL(agent::get_agent(agent_id));
+        if(kfd_copy_queue_t::is_supported(gpu.gfx_target_version) &&
+           common::filesystem::exists("/dev/kfd"))
+        {
+            queue.kfd_memory = kfd_memory_pool_t::create(gpu);
+            if(!queue.kfd_memory)
+                throw std::runtime_error{"Could not create KFD thread-trace memory pool"};
+        }
+        else if(!platform::wsl::is_available())
+        {
+            static auto once = std::once_flag{};
+            std::call_once(once, []() {
+                ROCP_CI_LOG(WARNING)
+                    << "Direct KFD thread trace is unavailable or unsupported for this "
+                       "GPU; using the ROCr/HSA thread-trace backend";
+            });
+        }
+    }
+#endif
 
     if(queue.kfd_memory)
     {
-        queue.kfd_copy_queue = kfd_copy_queue_t::create(queue.kfd_memory, max_copy_size);
+        queue.kfd_copy_queue =
+            kfd_copy_queue_t::create(queue.kfd_memory, config.output_buffers.front().capacity);
         if(!queue.kfd_copy_queue) return nullptr;
         queue.submit_fn = kfd_submit;
-        queue.cpu_buffers.resize(num_buffers, nullptr);
+        queue.cpu_buffers.resize(config.staging_count, nullptr);
         for(auto& memory : queue.cpu_buffers)
         {
-            memory = queue.kfd_memory->allocate(staging_size, kfd_memory_kind_t::host);
+            memory = queue.kfd_memory->allocate(config.staging_size, kfd_memory_kind_t::host);
             if(!memory) return nullptr;
         }
         return result;
@@ -194,18 +246,144 @@ make_att_queue(rocprofiler_agent_id_t             agent_id,
                                             &queue.hsa_queue);
     ROCP_FATAL_IF(status != HSA_STATUS_SUCCESS) << "Failed to create thread trace async queue";
 
-    queue.cpu_buffers.resize(num_buffers, nullptr);
+    queue.cpu_buffers.resize(config.staging_count, nullptr);
     for(auto& memory : queue.cpu_buffers)
     {
-        status = ext->hsa_amd_memory_pool_allocate_fn(cache->cpu_pool(), staging_size, 0, &memory);
+        status = ext->hsa_amd_memory_pool_allocate_fn(
+            cache->cpu_pool(), config.staging_size, 0, &memory);
         ROCP_FATAL_IF(status != HSA_STATUS_SUCCESS) << "Failed to allocate thread trace memory";
         status = ext->hsa_amd_agents_allow_access_fn(1, &queue.near_cpu, nullptr, memory);
         ROCP_FATAL_IF(status != HSA_STATUS_SUCCESS) << "Failed to allow CPU access";
         status = ext->hsa_amd_agents_allow_access_fn(1, &queue.hsa_agent, nullptr, memory);
         ROCP_FATAL_IF(status != HSA_STATUS_SUCCESS) << "Failed to allow GPU access";
     }
-    if(num_buffers > 0) queue.copy_signal = make_signal(queue);
+    if(config.staging_count > 0) queue.copy_signal = make_signal(queue);
     return result;
+}
+
+}  // namespace
+
+rocprofiler_status_t
+register_shared_trace_requirements(rocprofiler_agent_id_t agent_id,
+                                   uint64_t               buffer_size,
+                                   uint64_t               num_buffers,
+                                   uint64_t               shader_engine_mask)
+{
+    const auto* agent = rocprofiler::agent::get_agent(agent_id);
+    if(!agent) return ROCPROFILER_STATUS_ERROR_AGENT_NOT_FOUND;
+
+    // Slot zero holds the whole capture. Each enabled SE also gets two ring slots in
+    // multi-buffer mode. Grow only the slots actually used by this configuration.
+    const auto mask    = clamp_shader_engine_mask(shader_engine_mask, agent->num_shader_banks);
+    const auto engines = num_buffers > 1 ? std::bitset<64>{mask}.count() : 0;
+    const auto slots   = 1 + (GPU_RING_BUFFERS - 1) * engines;
+    const auto per_se  = engines ? buffer_size / engines + (buffer_size % engines != 0) : 0;
+    const auto staging = num_buffers > 1 ? num_buffers : 0;
+
+    auto& queues = shared_queues();
+    auto  lock   = std::lock_guard{queues.mutex};
+    auto& config = queues.agents[agent_id];
+    if(config.queue)
+    {
+        const auto& buffers = config.queue->output_buffers;
+        if(slots > buffers.size() || staging > config.staging_count ||
+           (staging && buffer_size > config.staging_size))
+            return ROCPROFILER_STATUS_ERROR_OUT_OF_RESOURCES;
+        for(size_t i = 0; i < slots; ++i)
+            if((i == 0 ? buffer_size : per_se) > buffers[i].capacity)
+                return ROCPROFILER_STATUS_ERROR_OUT_OF_RESOURCES;
+    }
+    else
+    {
+        auto& buffers = config.output_buffers;
+        if(slots > buffers.size()) buffers.resize(slots);
+        for(size_t i = 0; i < slots; ++i)
+            buffers[i].capacity = std::max(buffers[i].capacity, i == 0 ? buffer_size : per_se);
+        if(staging) config.staging_size = std::max(config.staging_size, buffer_size);
+        config.staging_count = std::max(config.staging_count, staging);
+    }
+    return ROCPROFILER_STATUS_SUCCESS;
+}
+
+std::shared_ptr<att_queue_t>
+acquire_shared_trace_resources(rocprofiler_agent_id_t agent_id)
+{
+    auto& queues = shared_queues();
+    auto  lock   = std::lock_guard{queues.mutex};
+    auto& config = queues.agents.at(agent_id);
+    if(!config.queue)
+    {
+        auto queue = make_att_queue(agent_id, config);
+        if(!queue) throw std::runtime_error{"Could not create thread-trace queue"};
+        queue->output_buffers = std::move(config.output_buffers);
+        config.queue          = std::move(queue);
+    }
+    return config.queue;
+}
+
+void
+free_shared_trace_resources()
+{
+    auto* queues = common::static_object<shared_queues_t>::get();
+    if(!queues) return;
+    decltype(queues->agents) retired;
+    {
+        auto lock = std::lock_guard{queues->mutex};
+        retired.swap(queues->agents);
+    }
+    for(auto& [_, config] : retired)
+        if(config.queue) att_queue_close(*config.queue);
+}
+
+bool
+can_release_hsa_resources()
+{
+    return registration::get_fini_status() <= 0;
+}
+
+void*
+att_queue_t::acquire_output_buffer(const hsa::TraceMemoryPool& pool, size_t slot, size_t size)
+{
+    auto lock = std::lock_guard{output_mutex};
+    if(slot >= output_buffers.size() || size > output_buffers[slot].capacity)
+    {
+        ROCP_ERROR << "ATT output slot " << slot << " exceeds registered capacity for agent "
+                   << agent_id.handle << " (requested " << size << " bytes)";
+        return nullptr;
+    }
+
+    auto& buffer = output_buffers[slot];
+    if(buffer.aligned) return buffer.aligned;
+    if(kfd_memory)
+    {
+        buffer.raw     = kfd_memory->allocate(buffer.capacity, kfd_memory_kind_t::device);
+        buffer.aligned = buffer.raw;
+    }
+    else
+    {
+        if(!pool.allocate_fn || !pool.free_fn) return nullptr;
+        // Page-align the output and leave a guard page for cache flushes at the end.
+        void* raw = nullptr;
+        if(pool.allocate_fn(pool.gpu_pool_,
+                            buffer.capacity + 0x2000,
+                            hsa::hsa_amd_memory_pool_executable_flag,
+                            &raw) != HSA_STATUS_SUCCESS)
+            return nullptr;
+        buffer.raw     = raw;
+        buffer.free_fn = pool.free_fn;
+        buffer.aligned =
+            reinterpret_cast<void*>((reinterpret_cast<uintptr_t>(raw) + 0xFFF) & ~uintptr_t{0xFFF});
+    }
+    return buffer.aligned;
+}
+
+bool
+att_queue_t::owns_output_buffer(void* ptr) const
+{
+    auto lock = std::lock_guard{output_mutex};
+    return ptr && std::any_of(output_buffers.begin(),
+                              output_buffers.end(),
+                              [ptr](const auto& buffer) { return buffer.aligned == ptr; });
 }
 
 att_queue_t::~att_queue_t()
@@ -213,6 +391,14 @@ att_queue_t::~att_queue_t()
     copy_signal.reset();
     att_queue_close(*this);
     if(kfd_copy_queue) kfd_copy_queue->close();
+    for(const auto& buffer : output_buffers)
+    {
+        if(!buffer.raw) continue;
+        if(kfd_memory)
+            kfd_memory->deallocate(buffer.raw);
+        else if(can_release_hsa_resources())
+            buffer.free_fn(buffer.raw);
+    }
     if(kfd_memory)
     {
         for(auto* memory : cpu_buffers)

@@ -27,7 +27,7 @@
 #include "lib/rocprofiler-sdk/spm/decode.hpp"
 #include "lib/rocprofiler-sdk/spm/interface.hpp"
 #include "lib/rocprofiler-sdk/thread_trace/dl.hpp"
-#include "lib/rocprofiler-sdk/thread_trace/shared_trace_resources.hpp"
+#include "lib/rocprofiler-sdk/thread_trace/hsa_util.hpp"
 
 #include <fmt/format.h>
 #include <cstddef>
@@ -158,13 +158,11 @@ TraceMemoryPool::Alloc(void** ptr, size_t size, desc_t flags, void* data)
 
     if(!flags.host_access)
     {
-        // Device (SQTT output) buffer: borrowed from the per-agent resource handle,
-        // which owns the backing allocation for both the KFD and ROCr backends.
-        *ptr = pool.allocate_output(size);
+        *ptr = pool.queue->acquire_output_buffer(pool, pool.output_buffer_index++, size);
         return (*ptr != nullptr) ? HSA_STATUS_SUCCESS : HSA_STATUS_ERROR_OUT_OF_RESOURCES;
     }
 
-    if(const auto& kfd_memory = pool.resources->kfd_memory())
+    if(const auto& kfd_memory = pool.queue->kfd_memory)
     {
         *ptr = kfd_memory->allocate(size, kfd::kfd_memory_kind_t::host);
         return (*ptr || size == 0) ? HSA_STATUS_SUCCESS : HSA_STATUS_ERROR_OUT_OF_RESOURCES;
@@ -186,20 +184,12 @@ TraceMemoryPool::Free(void* ptr, void* data)
 
     // Output buffers are borrowed from the retained per-agent resource handle.
     // AQLProfile still invokes this callback for them, so skip the per-packet free.
-    if(pool.resources->owns_output_buffer(ptr)) return;
+    if(pool.queue->owns_output_buffer(ptr)) return;
 
-    if(const auto& kfd_memory = pool.resources->kfd_memory())
+    if(const auto& kfd_memory = pool.queue->kfd_memory)
         kfd_memory->deallocate(ptr);
     else if(pool.free_fn && thread_trace::can_release_hsa_resources())
         pool.free_fn(ptr);
-}
-
-void*
-TraceMemoryPool::allocate_output(size_t requested_size)
-{
-    auto* resources_ptr = CHECK_NOTNULL(resources.get());
-    auto  allocator     = thread_trace::rocr_output_allocator_t{gpu_pool_, allocate_fn, free_fn};
-    return resources_ptr->acquire_output_buffer(allocator, output_buffer_index++, requested_size);
 }
 
 hsa_status_t
@@ -210,11 +200,11 @@ TraceMemoryPool::Copy(void* dst, const void* src, size_t size, void* data)
 
     if(size == 0) return HSA_STATUS_SUCCESS;
     if(!dst || !src) return HSA_STATUS_ERROR_INVALID_ARGUMENT;
-    if(const auto& kfd_memory = pool.resources->kfd_memory())
+    if(const auto& kfd_memory = pool.queue->kfd_memory)
     {
         if(kfd_memory->is_device_pointer(src))
         {
-            const auto& copy_queue = pool.resources->kfd_copy_queue();
+            const auto& copy_queue = pool.queue->kfd_copy_queue;
             if(!copy_queue || !copy_queue->copy(dst, src, size)) return HSA_STATUS_ERROR;
         }
         else
@@ -334,6 +324,8 @@ CodeobjMarkerAQLPacket::CodeobjMarkerAQLPacket(const TraceMemoryPool& _tracepool
                                                bool                   bIsUnload)
 : tracepool(_tracepool)
 {
+    // Each marker owns its AQLProfile handle, including on construction failure.
+    tracepool.handle = {};
     aqlprofile_att_codeobj_data_t codeobj{};
     codeobj.id        = id;
     codeobj.addr      = addr;

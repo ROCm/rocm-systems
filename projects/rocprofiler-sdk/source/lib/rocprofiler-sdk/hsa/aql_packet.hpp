@@ -25,7 +25,6 @@
 #include "lib/aqlprofile/aqlprofile.hpp"
 #include "lib/common/container/small_vector.hpp"
 #include "lib/common/synchronized.hpp"
-#include "lib/rocprofiler-sdk/thread_trace/shared_trace_resources.hpp"
 
 #include <rocprofiler-sdk/experimental/spm.h>
 #include <rocprofiler-sdk/hsa.h>
@@ -42,11 +41,11 @@
 
 namespace rocprofiler
 {
-namespace kfd
+namespace thread_trace
 {
-class kfd_copy_queue_t;
-class kfd_memory_pool_t;
-}  // namespace kfd
+struct att_queue_t;
+struct dispatch_trace_t;
+}
 
 namespace spm
 {
@@ -191,7 +190,6 @@ struct TraceMemoryPool
     using desc_t = aqlprofile_buffer_desc_flags_t;
 
     hsa_agent_t                             gpu_agent{};
-    rocprofiler_agent_id_t                  agent_id{};
     aqlprofile_agent_handle_t               aql_agent{};
     hsa_amd_memory_pool_t                   cpu_pool_{};
     hsa_amd_memory_pool_t                   gpu_pool_{};
@@ -201,12 +199,10 @@ struct TraceMemoryPool
     decltype(hsa_memory_copy)*              api_copy_fn{};
 
     // Owns the KFD/ROCr backend and the output slots; retained for as long as the pool.
-    thread_trace::agent_trace_resources_ptr_t resources{};
+    std::shared_ptr<thread_trace::att_queue_t> queue{};
 
     aqlprofile_handle_t handle{};
     ~TraceMemoryPool() { aqlprofile_att_delete_packets(this->handle); };
-
-    void* allocate_output(size_t requested_size);
 
     static hsa_status_t Alloc(void** ptr, size_t size, desc_t flags, void* data);
     static void         Free(void* ptr, void* data);
@@ -255,20 +251,15 @@ public:
     explicit TraceControlAQLPacket(const TraceControlAQLPacket& other)
     : AQLPacket()
     {
+        this->empty          = other.empty;
         this->tracepool      = other.tracepool;
         this->packets        = other.packets;
-        this->owner          = other.owner;
         this->loaded_codeobj = other.loaded_codeobj;
     }
 
     aqlprofile_handle_t    GetHandle() const { return tracepool->handle; }
-    rocprofiler_agent_id_t GetAgent() const { return tracepool->agent_id; }
-    uint64_t               GetOwner() const { return owner; }
-    void                   SetOwner(uint64_t value) { owner = value; }
-    void                   SetDispatchSlot(thread_trace::dispatch_slot_guard_t guard)
-    {
-        dispatch_slot = std::move(guard);
-    }
+    const TraceMemoryPool& pool() const { return *tracepool; }
+    std::shared_ptr<const thread_trace::dispatch_trace_t> dispatch_trace;
 
     void populate_before() override
     {
@@ -288,10 +279,8 @@ public:
 protected:
     std::shared_ptr<TraceMemoryPool>     tracepool;
     aqlprofile_att_control_aql_packets_t packets;
-    uint64_t                             owner = 0;
 
     std::unordered_map<code_object_id_t, std::shared_ptr<CodeobjMarkerAQLPacket>> loaded_codeobj;
-    thread_trace::dispatch_slot_guard_t                                           dispatch_slot{};
 };
 
 struct sqtt_buffer_status_t

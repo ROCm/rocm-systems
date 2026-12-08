@@ -67,6 +67,19 @@ struct att_queue_t
 {
     ~att_queue_t();
 
+    // AQLProfile borrows the same per-agent output slot for each context's nth allocation.
+    struct output_buffer_t
+    {
+        uint64_t                            capacity{};
+        void*                               raw{};
+        void*                               aligned{};
+        decltype(hsa_amd_memory_pool_free)* free_fn{};
+    };
+    std::vector<output_buffer_t> output_buffers{};
+    mutable std::mutex           output_mutex{};
+    void* acquire_output_buffer(const hsa::TraceMemoryPool& pool, size_t slot, size_t size);
+    bool  owns_output_buffer(void* ptr) const;
+
     std::shared_ptr<kfd_memory_pool_t> kfd_memory{};
     std::shared_ptr<kfd_copy_queue_t>  kfd_copy_queue{};
     signal_ptr_t                       copy_signal{};
@@ -128,14 +141,30 @@ att_queue_submit_signal_last(const att_queue_t& queue, VecType& packets)
     return signal;
 }
 
-using att_queue_ptr_t = std::unique_ptr<att_queue_t>;
+inline constexpr uint64_t GPU_RING_BUFFERS = 3;
+inline constexpr auto     FORCE_HSA_ENV    = "ROCPROFILER_SQTT_FORCE_HSA";
 
-att_queue_ptr_t
-make_att_queue(rocprofiler_agent_id_t             agent_id,
-               size_t                             staging_size,
-               size_t                             num_buffers,
-               std::shared_ptr<kfd_memory_pool_t> kfd_memory,
-               size_t                             max_copy_size);
+inline uint64_t
+clamp_shader_engine_mask(uint64_t mask, uint32_t num_shader_banks)
+{
+    if(num_shader_banks < 64) mask &= (uint64_t{1} << num_shader_banks) - 1;
+    return mask;
+}
+
+bool
+can_release_hsa_resources();
+
+rocprofiler_status_t
+register_shared_trace_requirements(rocprofiler_agent_id_t agent_id,
+                                   uint64_t               buffer_size,
+                                   uint64_t               num_buffers,
+                                   uint64_t               shader_engine_mask = 1);
+
+std::shared_ptr<att_queue_t>
+acquire_shared_trace_resources(rocprofiler_agent_id_t agent_id);
+
+void
+free_shared_trace_resources();
 
 }  // namespace thread_trace
 }  // namespace rocprofiler

@@ -1681,18 +1681,16 @@ rocprofiler_set_api_table(const char* name,
             auto non_queue_interposition_contexts = rocprofiler::context::get_registered_contexts(
                 [](const rocprofiler::context::context* ctx) {
                     return (ctx->dispatch_counter_collection != nullptr ||
-                            ctx->dispatch_thread_trace != nullptr || ctx->pc_sampler != nullptr ||
-                            ctx->dispatch_spm != nullptr ||
+                            ctx->pc_sampler != nullptr || ctx->dispatch_spm != nullptr ||
                             ctx->is_tracing(ROCPROFILER_BUFFER_TRACING_HIP_GRAPH) ||
                             ctx->is_tracing(ROCPROFILER_CALLBACK_TRACING_KERNEL_REPLAY) ||
                             ctx->is_tracing(ROCPROFILER_CALLBACK_TRACING_HIP_EVENT) ||
                             ctx->is_tracing(ROCPROFILER_BUFFER_TRACING_HIP_EVENT) ||
-                            (ctx->device_thread_trace != nullptr &&
-                             ctx->device_thread_trace->requires_queue_intercept()));
+                            (ctx->thread_trace && ctx->thread_trace->requires_queue_intercept()));
                 });
             auto device_thread_trace_contexts = rocprofiler::context::get_registered_contexts(
                 [](const rocprofiler::context::context* ctx) {
-                    return ctx->device_thread_trace != nullptr;
+                    return (ctx->thread_trace && !ctx->thread_trace->is_dispatch());
                 });
             auto registered_contexts = rocprofiler::context::get_registered_contexts();
 

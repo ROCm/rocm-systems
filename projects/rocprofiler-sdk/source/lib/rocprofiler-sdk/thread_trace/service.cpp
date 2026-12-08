@@ -33,8 +33,8 @@
 
 #include <cstdint>
 
-using DispatchThreadTracer = rocprofiler::thread_trace::DispatchThreadTracer;
-using DeviceThreadTracer   = rocprofiler::thread_trace::DeviceThreadTracer;
+using rocprofiler::thread_trace::ThreadTraceService;
+using rocprofiler::thread_trace::trace_kind;
 
 namespace
 {
@@ -134,6 +134,41 @@ build_pack_from_array(parameter_pack&                             pack,
 
     return ROCPROFILER_STATUS_SUCCESS;
 }
+
+rocprofiler_status_t
+configure_service(trace_kind                                  kind,
+                  rocprofiler_context_id_t                    context_id,
+                  rocprofiler_agent_id_t                      agent_id,
+                  const rocprofiler_thread_trace_parameter_t* parameters,
+                  size_t                                      num_parameters,
+                  parameter_pack                              pack)
+{
+    if(rocprofiler::registration::get_init_status() > -1)
+        return ROCPROFILER_STATUS_ERROR_CONFIGURATION_LOCKED;
+
+    auto* ctx = rocprofiler::context::get_mutable_registered_context(context_id);
+    if(!ctx) return ROCPROFILER_STATUS_ERROR_CONTEXT_NOT_FOUND;
+    const bool dispatch = kind == trace_kind::dispatch;
+    if(ctx->thread_trace && ctx->thread_trace->is_dispatch() != dispatch)
+        return ROCPROFILER_STATUS_ERROR_CONTEXT_INVALID;
+    if(dispatch && !pack.dispatch_cb_fn) return ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT;
+    auto status = build_pack_from_array(pack, parameters, num_parameters, agent_id);
+    if(status != ROCPROFILER_STATUS_SUCCESS) return status;
+
+    if(!dispatch && pack.bSerialize) return ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT;
+    if(pack.num_buffers > 1)
+    {
+        if(dispatch) return ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT;
+        auto* aqlprofile_dl = rocprofiler::thread_trace::get_aqlprofile_dl();
+        if(!aqlprofile_dl || !aqlprofile_dl->valid()) return ROCPROFILER_STATUS_ERROR_NOT_AVAILABLE;
+    }
+
+    if(ctx->thread_trace) return ctx->thread_trace->add_agent(agent_id, std::move(pack));
+    auto service = std::make_unique<ThreadTraceService>(context_id, kind);
+    status       = service->add_agent(agent_id, std::move(pack));
+    if(status == ROCPROFILER_STATUS_SUCCESS) ctx->thread_trace = std::move(service);
+    return status;
+}
 };  // namespace
 
 extern "C" {
@@ -147,36 +182,14 @@ rocprofiler_configure_dispatch_thread_trace_service(
     rocprofiler_thread_trace_shader_data_callback_t shader_callback,
     void*                                           callback_userdata)
 {
-    ROCP_TRACE << "Configuring Dispatch ATT for agent " << agent_id.handle;
-
-    if(rocprofiler::registration::get_init_status() > -1)
-        return ROCPROFILER_STATUS_ERROR_CONFIGURATION_LOCKED;
-
-    auto* ctx = rocprofiler::context::get_mutable_registered_context(context_id);
-    if(!ctx) return ROCPROFILER_STATUS_ERROR_CONTEXT_NOT_FOUND;
-    if(ctx->device_thread_trace) return ROCPROFILER_STATUS_ERROR_CONTEXT_INVALID;
-
-    if(!ctx->dispatch_thread_trace)
-        ctx->dispatch_thread_trace = std::make_unique<DispatchThreadTracer>();
-
-    auto pack = rocprofiler::thread_trace::thread_trace_parameter_pack{};
-
-    pack.context_id            = context_id;
-    pack.dispatch_cb_fn        = dispatch_callback;
-    pack.shader_cb_fn          = shader_callback;
-    pack.callback_userdata.ptr = callback_userdata;
-
-    if(pack.dispatch_cb_fn == nullptr) return ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT;
-
-    {
-        auto status = build_pack_from_array(pack, parameters, num_parameters, agent_id);
-        if(status != ROCPROFILER_STATUS_SUCCESS) return status;
-    }
-
-    // Multi-buffer mode not supported in dispatch mode
-    if(pack.num_buffers > 1) return ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT;
-
-    return ctx->dispatch_thread_trace->add_agent(agent_id, std::move(pack));
+    return configure_service(trace_kind::dispatch,
+                             context_id,
+                             agent_id,
+                             parameters,
+                             num_parameters,
+                             {.dispatch_cb_fn    = dispatch_callback,
+                              .shader_cb_fn      = shader_callback,
+                              .callback_userdata = {.ptr = callback_userdata}});
 }
 
 rocprofiler_status_t
@@ -188,38 +201,11 @@ rocprofiler_configure_device_thread_trace_service(
     rocprofiler_thread_trace_shader_data_callback_t shader_callback,
     rocprofiler_user_data_t                         userdata)
 {
-    ROCP_TRACE << "Configuring Device ATT for agent " << agent_id.handle;
-
-    if(rocprofiler::registration::get_init_status() > -1)
-        return ROCPROFILER_STATUS_ERROR_CONFIGURATION_LOCKED;
-
-    auto* ctx = rocprofiler::context::get_mutable_registered_context(context_id);
-    if(!ctx) return ROCPROFILER_STATUS_ERROR_CONTEXT_NOT_FOUND;
-    if(ctx->dispatch_thread_trace) return ROCPROFILER_STATUS_ERROR_CONTEXT_INVALID;
-
-    if(!ctx->device_thread_trace) ctx->device_thread_trace = std::make_unique<DeviceThreadTracer>();
-
-    auto pack = rocprofiler::thread_trace::thread_trace_parameter_pack{};
-
-    pack.context_id        = context_id;
-    pack.shader_cb_fn      = shader_callback;
-    pack.callback_userdata = userdata;
-
-    {
-        auto status = build_pack_from_array(pack, parameters, num_parameters, agent_id);
-        if(status != ROCPROFILER_STATUS_SUCCESS) return status;
-    }
-
-    // Serialization not supported in device mode
-    if(pack.bSerialize) return ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT;
-
-    if(pack.num_buffers > 1)
-    {
-        // Multi-buffer mode requires specific AQLProfile symbols that may not be available
-        auto* aqlprofile_dl = rocprofiler::thread_trace::get_aqlprofile_dl();
-        if(!aqlprofile_dl || !aqlprofile_dl->valid()) return ROCPROFILER_STATUS_ERROR_NOT_AVAILABLE;
-    }
-
-    return ctx->device_thread_trace->add_agent(agent_id, std::move(pack));
+    return configure_service(trace_kind::device,
+                             context_id,
+                             agent_id,
+                             parameters,
+                             num_parameters,
+                             {.shader_cb_fn = shader_callback, .callback_userdata = userdata});
 }
 }

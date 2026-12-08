@@ -83,45 +83,22 @@ rocprofiler_add_integration_execute_test(
     ENVIRONMENT "ATT_LARGE_BUFFER_TEST=1"
     DISABLED ${IS_DISABLED})
 
-# Configure hundreds of contexts before HSA initialization, then run one trace to validate
-# data collection. Per-context buffers and queues would exhaust memory or the HSA queue
-# limit while the shared implementation creates one resource set per agent.
-rocprofiler_add_integration_execute_test(
-    thread-trace-api-many-contexts-test
-    TARGET thread-trace-test-app
-    TIMEOUT 60
-    LABELS "integration-tests"
-    PRELOAD "$<TARGET_FILE:thread-trace-agent-tool>"
-    ENVIRONMENT "ATT_NUM_CONTEXTS=400"
-    DISABLED ${IS_DISABLED})
+# Per-context allocation would exhaust memory or the HSA queue limit before capture.
+function(add_many_contexts_test suffix tool)
+    rocprofiler_add_integration_execute_test(
+        thread-trace-api-many-contexts${suffix}-test
+        TARGET thread-trace-test-app
+        TIMEOUT 60
+        LABELS "integration-tests"
+        PRELOAD "$<TARGET_FILE:${tool}>"
+        ENVIRONMENT "ATT_NUM_CONTEXTS=400" ${ARGN}
+        DISABLED ${IS_DISABLED})
+endfunction()
 
-rocprofiler_add_integration_execute_test(
-    thread-trace-api-many-contexts-dispatch-test
-    TARGET thread-trace-test-app
-    TIMEOUT 60
-    LABELS "integration-tests"
-    PRELOAD "$<TARGET_FILE:thread-trace-single-tool>"
-    ENVIRONMENT "ATT_NUM_CONTEXTS=400"
-    DISABLED ${IS_DISABLED})
-
-# Same tests on the HSA queue/signal backend, where each resource set owns an HSA queue.
-rocprofiler_add_integration_execute_test(
-    thread-trace-api-many-contexts-hsa-fallback-test
-    TARGET thread-trace-test-app
-    TIMEOUT 60
-    LABELS "integration-tests"
-    PRELOAD "$<TARGET_FILE:thread-trace-agent-tool>"
-    ENVIRONMENT "ATT_NUM_CONTEXTS=400;ROCPROFILER_SQTT_FORCE_HSA=1"
-    DISABLED ${IS_DISABLED})
-
-rocprofiler_add_integration_execute_test(
-    thread-trace-api-many-contexts-dispatch-hsa-fallback-test
-    TARGET thread-trace-test-app
-    TIMEOUT 60
-    LABELS "integration-tests"
-    PRELOAD "$<TARGET_FILE:thread-trace-single-tool>"
-    ENVIRONMENT "ATT_NUM_CONTEXTS=400;ROCPROFILER_SQTT_FORCE_HSA=1"
-    DISABLED ${IS_DISABLED})
+add_many_contexts_test("" thread-trace-agent-tool)
+add_many_contexts_test("-dispatch" thread-trace-single-tool)
+add_many_contexts_test("-hsa-fallback" thread-trace-agent-tool "ROCPROFILER_SQTT_FORCE_HSA=1")
+add_many_contexts_test("-dispatch-hsa-fallback" thread-trace-single-tool "ROCPROFILER_SQTT_FORCE_HSA=1")
 
 # Test occupancy mode
 rocprofiler_add_integration_execute_test(
