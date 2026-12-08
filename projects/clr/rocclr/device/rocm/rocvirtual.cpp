@@ -2362,12 +2362,20 @@ void VirtualGPU::writePacketToRingBuffer(AqlPacket* aql_loc, AqlPacket* packet,
     amd::nontemporalWriteAQL(aql_loc, packet, header, rest);
   } else if (!device_mem_ring_buf_) {
     // System-memory ring buffer (WB-mapped on host, e.g. APU/A+A unified memory).
-    // Regular stores + x86 TSO provide sufficient ordering — no SFENCE needed before
-    // the header write. Skip NT stores to avoid the ~450 ns WC-drain penalty they
-    // impose even on WB-mapped memory (NT stores always use WC protocol).
-    *aql_loc = *packet;
+    // Use plain stores for the AQL body to avoid the ~450 ns WC-drain penalty that
+    // NT stores impose even on WB-mapped memory (NT stores always use WC protocol).
+    // Copy only bytes 4-63 (skip the header word) so the slot keeps its INVALID
+    // header until packet_store_release; some callers (e.g. dispatchCounterAqlPacket)
+    // pass zero-initialised packets whose header word is HSA_PACKET_TYPE_VENDOR_SPECIFIC,
+    // which an actively-polling CP would treat as a valid packet.
+    // The sfence below drains any preceding NT kernarg stores (line ~6223) before
+    // the valid header is published — same guarantee as the NT path's sfence, but
+    // with an empty (or smaller) WC buffer because the AQL body used plain stores.
+    std::memcpy(reinterpret_cast<char*>(aql_loc) + 4,
+                reinterpret_cast<const char*>(packet) + 4, 60);
     metadata_preloader_.SetMetadata(packet, header, slot_index, false, device_mem_ring_buf_,
                                     rest, aql_loc);
+    amd::nontemporalStoreFence();
     packet_store_release(reinterpret_cast<uint32_t*>(aql_loc), header, rest);
   } else {
     // Device-memory (WC-mapped over PCIe) ring buffer: NT stores + sfence required.
