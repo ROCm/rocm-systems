@@ -4,11 +4,42 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
+
+
+def profile_compiler():
+    rocm = Path(os.environ.get("ROCM_PATH") or "/opt/rocm")
+    return shutil.which(str(rocm / "llvm/bin/clang++")) or shutil.which("clang++")
+
+
+class ProfileCompilerTests(unittest.TestCase):
+    def test_prefers_rocm_compiler(self):
+        with mock.patch.dict(os.environ, {"ROCM_PATH": "/test/rocm"}), \
+                mock.patch.object(shutil, "which", return_value="/test/rocm/llvm/bin/clang++") as which:
+            self.assertEqual(profile_compiler(), "/test/rocm/llvm/bin/clang++")
+            which.assert_called_once_with("/test/rocm/llvm/bin/clang++")
+
+    def test_default_rocm_path(self):
+        with mock.patch.dict(os.environ, {}, clear=True), \
+                mock.patch.object(shutil, "which", return_value="/opt/rocm/llvm/bin/clang++") as which:
+            self.assertEqual(profile_compiler(), "/opt/rocm/llvm/bin/clang++")
+            which.assert_called_once_with("/opt/rocm/llvm/bin/clang++")
+
+    def test_falls_back_to_path(self):
+        with mock.patch.dict(os.environ, {"ROCM_PATH": "/test/rocm"}), \
+                mock.patch.object(shutil, "which", side_effect=[None, "/usr/bin/clang++"]) as which:
+            self.assertEqual(profile_compiler(), "/usr/bin/clang++")
+            self.assertEqual(which.call_args_list,
+                             [mock.call("/test/rocm/llvm/bin/clang++"), mock.call("clang++")])
+
+    def test_missing_compilers(self):
+        with mock.patch.object(shutil, "which", return_value=None):
+            self.assertIsNone(profile_compiler())
 
 
 class CoverageFlushTests(unittest.TestCase):
     def test_finalization_preserves_the_first_profile(self):
-        compiler = shutil.which("clang++")
+        compiler = profile_compiler()
         if compiler is None:
             self.skipTest("Clang with the LLVM profile runtime is required")
         source = Path(__file__).resolve().parents[4] / "src/misc/coverage_flush.cc"
@@ -40,7 +71,7 @@ int main(int argc, char** argv) {
             self.assertEqual(profile.read_bytes(), snapshot.read_bytes())
 
     def test_forked_children_write_distinct_profiles(self):
-        compiler = shutil.which("clang++")
+        compiler = profile_compiler()
         if compiler is None:
             self.skipTest("Clang with the LLVM profile runtime is required")
         source = Path(__file__).resolve().parents[4] / "src/misc/coverage_flush.cc"
