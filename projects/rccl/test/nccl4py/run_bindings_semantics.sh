@@ -24,12 +24,13 @@ PY=${PYTHON:-python3}
 skip() { echo "SKIP: $*"; exit 77; }
 
 command -v "$PY" >/dev/null || skip "$PY not found"
-mkdir -p "$WORK" || skip "cannot create $WORK"
+mkdir -p "$WORK" && WORK=$(cd "$WORK" && pwd) || skip "cannot create $WORK"
 NEED='import Cython, numpy, setuptools; assert tuple(map(int, Cython.__version__.split(".")[:2])) >= (3, 1)'
 if ! "$PY" -c "$NEED" 2>/dev/null; then
   VENV=$WORK/venv
+  exec 9>"$WORK/venv.lock" && flock 9 || skip "cannot lock $WORK/venv.lock"
   if ! "$VENV/bin/python" -c "$NEED" 2>/dev/null; then
-    VENV=$(mktemp -d "$WORK/venv.XXXXXX") || skip "mktemp failed"
+    rm -rf "$VENV"
     if command -v uv >/dev/null; then
       uv venv -q --python "$PY" "$VENV" &&
         uv pip install -q --python "$VENV/bin/python" 'Cython>=3.1' numpy setuptools
@@ -38,6 +39,7 @@ if ! "$PY" -c "$NEED" 2>/dev/null; then
         "$VENV/bin/python" -m pip install -q 'Cython>=3.1' numpy setuptools
     fi || skip "cannot provide Cython>=3.1, numpy and setuptools"
   fi
+  exec 9>&-
   PY=$VENV/bin/python
 fi
 "$PY" -c 'import os, sys, sysconfig
