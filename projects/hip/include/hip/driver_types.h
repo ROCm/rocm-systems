@@ -718,7 +718,8 @@ typedef enum hipPointer_attribute {
                                                     ///< @warning This attribute is not supported in
                                                     ///< HIP
   HIP_POINTER_ATTRIBUTE_RANGE_START_ADDR,           ///< Starting address for this requested pointer
-  HIP_POINTER_ATTRIBUTE_RANGE_SIZE,  ///< Size of the address range for this requested pointer
+  HIP_POINTER_ATTRIBUTE_RANGE_SIZE,  ///< Size of the address range for this requested pointer.
+                                     ///< The runtime writes a size_t (sizeof(size_t) bytes).
   HIP_POINTER_ATTRIBUTE_MAPPED,      ///< tells if this pointer is in a valid address range
                                      ///< that is mapped to a backing allocation
   HIP_POINTER_ATTRIBUTE_ALLOWED_HANDLE_TYPES,  ///< Bitmask of allowed hipmemAllocationHandleType

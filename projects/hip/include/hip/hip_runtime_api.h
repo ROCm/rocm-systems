@@ -4116,6 +4116,10 @@ hipError_t hipPointerGetAttributes(hipPointerAttribute_t* attributes, const void
  *
  *  @returns #hipSuccess, #hipErrorInvalidDevice, #hipErrorInvalidValue
  *
+ *  @note  #HIP_POINTER_ATTRIBUTE_RANGE_SIZE writes a size_t, including when the
+ *         pointer is not a known allocation. That returns #hipErrorInvalidValue.
+ *         The stored bytes are not a defined size.
+ *
  *  @warning This API is marked as Beta. While this feature is complete, it can
  *           change and might have outstanding issues.
  *
@@ -4132,6 +4136,10 @@ hipError_t hipPointerGetAttribute(void* data, hipPointer_attribute attribute, hi
  *  @param [in]  ptr             pointer to get attributes for
  *
  *  @returns #hipSuccess, #hipErrorInvalidDevice, #hipErrorInvalidValue
+ *
+ *  @note  #HIP_POINTER_ATTRIBUTE_RANGE_SIZE writes a size_t, including when the
+ *         pointer is not a known allocation. This call still returns #hipSuccess
+ *         and writes 0.
  *
  *  @warning This API is marked as Beta. While this feature is complete, it can
  *           change and might have outstanding issues.

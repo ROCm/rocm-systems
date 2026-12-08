@@ -225,7 +225,8 @@ HIP_TEST_CASE(Unit_hipPointerGetAttribute_HostDeviceOrdinal) {
   size_t Nbytes = 0;
   Nbytes = N * sizeof(int);
   int* A_h;
-  unsigned int data = 0, data1 = 0;
+  unsigned int data = 0;
+  size_t data1 = 0;
   A_h = reinterpret_cast<int*>(malloc(Nbytes));
   for (unsigned int i = 0; i < N; i++) {
     A_h[i] = INT_VAL;
@@ -448,3 +449,35 @@ HIP_TEST_CASE(Unit_hipPointerGetAttribute_ipc_capable_Array) {
   }
 }
 #endif
+
+/* The all-ones preset catches a 4-byte store at either size. 5 GiB also catches a
+   value truncated to 32 bits, which reads back as 1 GiB. Querying ptr + 4096 checks
+   that an interior pointer still reports the whole allocation. */
+HIP_TEST_CASE(Unit_hipPointerGetAttribute_Positive_RangeSizeOver4GiB) {
+  HIP_CHECK(hipSetDevice(0));
+  constexpr size_t kGiB = size_t{1} << 30;
+  size_t free_mem = 0;
+  size_t total_mem = 0;
+  HIP_CHECK(hipMemGetInfo(&free_mem, &total_mem));
+  if (free_mem < 7 * kGiB) {
+    HIP_SKIP_TEST("hipMemGetInfo free " << free_mem << " bytes, skip threshold " << (7 * kGiB)
+                                        << " bytes");
+  }
+  const size_t sizes[] = {kGiB, 5 * kGiB};
+  for (size_t size : sizes) {
+    char* ptr = nullptr;
+    hipError_t alloc = hipMalloc(&ptr, size);
+    if (alloc == hipErrorOutOfMemory) {
+      (void)hipGetLastError();
+      HIP_SKIP_TEST("hipMalloc(" << size << " bytes) returned hipErrorOutOfMemory");
+    }
+    HIP_CHECK(alloc);
+    size_t range = ~size_t{0};
+    hipError_t query = hipPointerGetAttribute(&range, HIP_POINTER_ATTRIBUTE_RANGE_SIZE,
+                                              reinterpret_cast<hipDeviceptr_t>(ptr + 4096));
+    hipError_t freed = hipFree(ptr);
+    HIP_CHECK(query);
+    HIP_CHECK(freed);
+    REQUIRE(range == size);
+  }
+}
