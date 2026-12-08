@@ -258,47 +258,8 @@ int rj_arith_v_dual_cndmask_b32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *const *d,
                                             const uint32_t *const *a, const uint32_t *const *b,
                                             uint32_t condition);
-// gfx1150 shares the ordinary inherited arithmetic, CPU paths and guest controls. No instruction
-// fields are accepted. DX9 multiplication leaves status unused. DX9 retains native post-round
-// output flushing; bit_exact_strict and bit_exact_strict_with_fp_status are unqualified. Its legacy
-// two-NaN payload priority remains backend-dependent. FMAC reads old D. Literal FMA arguments
-// contain raw FP32 bits. Pair-wide source staging and Wave32 register-bank constraints remain the
-// caller's preconditions.
-int rj_arith_v_dual_add_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
-                                        uint64_t instruction_flags, uint32_t *const *d,
-                                        const uint32_t *const *a, const uint32_t *const *b,
-                                        uint32_t *trapsts);
-
-int rj_arith_v_dual_sub_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
-                                        uint64_t instruction_flags, uint32_t *const *d,
-                                        const uint32_t *const *a, const uint32_t *const *b,
-                                        uint32_t *trapsts);
-
-int rj_arith_v_dual_subrev_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
-                                           uint64_t instruction_flags, uint32_t *const *d,
-                                           const uint32_t *const *a, const uint32_t *const *b,
-                                           uint32_t *trapsts);
-
-int rj_arith_v_dual_mul_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
-                                        uint64_t instruction_flags, uint32_t *const *d,
-                                        const uint32_t *const *a, const uint32_t *const *b,
-                                        uint32_t *trapsts);
-
-int rj_arith_v_dual_fmac_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
-                                         uint64_t instruction_flags, uint32_t *const *d,
-                                         const uint32_t *const *a, const uint32_t *const *b,
-                                         uint32_t *trapsts);
-
-int rj_arith_v_dual_fmaak_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
-                                          uint64_t instruction_flags, uint32_t *const *d,
-                                          const uint32_t *const *a, const uint32_t *const *b,
-                                          uint32_t literal, uint32_t *trapsts);
-
-int rj_arith_v_dual_fmamk_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
-                                          uint64_t instruction_flags, uint32_t *const *d,
-                                          const uint32_t *const *a, uint32_t literal,
-                                          const uint32_t *const *b, uint32_t *trapsts);
-
+// This legacy helper flushes after rounding; the gfx1150 VM uses the shared RDNA3 path.
+// Only Loose and Best Effort are supported.
 int rj_arith_v_dual_mul_dx9_zero_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                                  uint64_t instruction_flags, uint32_t *const *d,
                                                  const uint32_t *const *a, const uint32_t *const *b,

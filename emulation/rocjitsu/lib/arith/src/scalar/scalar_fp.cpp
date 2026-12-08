@@ -18,7 +18,6 @@
 #include "fp/half_fma_scalar.h"
 #include "fp/minmax_impl.h"
 #include "rj_arith/detail/rj_arith_scalar.h"
-#include "scalar/fp_status.h"
 #include "scalar/gfx1150_policy.h"
 
 #include <stdint.h>
@@ -140,7 +139,7 @@ int run_policy(uint64_t flags, uint64_t mode, uint32_t *d, uint32_t a, uint32_t 
   using namespace rocjitsu::arith;
 
   if constexpr (Gfx1150) {
-    if (int error = prepare_gfx1150_scalar(flags)) {
+    if (int error = validate_gfx1150_scalar(flags)) {
       return error;
     }
   }
