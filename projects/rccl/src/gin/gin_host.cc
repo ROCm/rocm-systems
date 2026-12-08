@@ -11,6 +11,7 @@
 #include "graph.h"
 #include "transport.h"
 #include "register_inline.h"
+#include "bootstrap_agree.h"
 #include "gin/gin_host.h"
 #include "gin/gin_host_proxy.h"
 #include "dev_runtime.h"
@@ -203,10 +204,8 @@ ncclResult_t ncclGinConnectOnce(struct ncclComm* comm) {
   void** listenComms = NULL;
   int ndev = 0;
   struct ncclGinBackendState* backend = NULL;
-  int* ginCommCountHandles = NULL;
 
   NCCLCHECKGOTO(ncclCalloc(&listenComms, ginState->numActiveBackends), ret, fail);
-  NCCLCHECKGOTO(ncclCalloc(&ginCommCountHandles, comm->nRanks), ret, fail);
   NCCLCHECKGOTO(ncclCalloc(&allHandles, (size_t)comm->nRanks * NCCL_NET_HANDLE_MAXSIZE), ret, fail);
   NCCLCHECKGOTO(ncclCalloc(&handles, comm->nRanks), ret, fail);
 
@@ -249,11 +248,18 @@ ncclResult_t ncclGinConnectOnce(struct ncclComm* comm) {
       backend->ginCommCount = ginState->proxyNthreads;
       INFO(NCCL_INIT, "GIN: increased ginCommCount to %d to match GIN_PROXY_NTHREADS", backend->ginCommCount);
     }
+    // [RCCL] A cross-domain NIC invalidates the whole local selection. Keep its zero count even when
+    // connection or proxy-thread overrides request more, so all ranks see it in the allgather.
+    if (nLocalGinDevs == 0) backend->ginCommCount = 0;
 
-    ginCommCountHandles[comm->rank] = backend->ginCommCount;
-    NCCLCHECKGOTO(bootstrapAllGather(comm->bootstrap, ginCommCountHandles, sizeof(int)), ret, fail);
-    for (int r = 0; r < comm->nRanks; r++) {
-      backend->ginCommCount = std::min(backend->ginCommCount, ginCommCountHandles[r]);
+    NCCLCHECKGOTO(ncclBootstrapAllReduceMin(comm, &backend->ginCommCount), ret, fail);
+    if (backend->ginCommCount == 0) {
+      // [RCCL] All ranks agree after the allgather that a rank has no usable NIC; disable GIN
+      // globally so callers like ncclSymkInitOnce can fall back to non-GIN for NET-only jobs.
+      WARN("GIN connect: a rank has no usable NIC (check PCI domains and NCCL_GIN_NCONNECTIONS); disabling GIN");
+      comm->globalGinSupport = NCCL_GIN_CONNECTION_NONE;
+      ret = ncclInvalidUsage;
+      goto fail;
     }
     // After cross-rank min, proxyNthreads may exceed ginCommCount if ranks disagree
     // on NCCL_GIN_PROXY_NTHREADS (atypical — env vars are normally uniform across a job).
@@ -305,7 +311,6 @@ ncclResult_t ncclGinConnectOnce(struct ncclComm* comm) {
 exit:
   free(handles);
   free(allHandles);
-  free(ginCommCountHandles);
   free(listenComms);
   if (ret == ncclSuccess) ginState->connected = true;
   return ret;
@@ -542,6 +547,10 @@ static ncclResult_t ginDevCommSetupWithBackend(
   };
 
   for (int commIdx = 0; commIdx < backend->ginCommCount; commIdx++) {
+    // RCCL: the GIN proxy's in-flight cap reads this comm's RMA flag from the coll comm inside createContext.
+    if (backend->ginType == NCCL_GIN_TYPE_PROXY) {
+      rcclGinProxySetMultiSeg(backend->ginComms[commIdx], comm->rcclMultiSegRma);
+    }
     NCCLCHECKGOTO(backend->ncclGin->createContext(backend->ginComms[commIdx], &ginConfig,
                                                   &ginStateDevComm->ginCtx[commIdx],
                                                   &ginStateDevComm->devHandles[commIdx]),

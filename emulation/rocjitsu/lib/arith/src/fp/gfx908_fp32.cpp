@@ -13,6 +13,7 @@
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_fp.h"
 #include "rj_arith/detail/rj_arith_register.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <stdint.h>
 
@@ -166,7 +167,7 @@ int run64(uint64_t flags, uint64_t exec_mask, uint64_t modifiers, uint32_t *cons
     write_mask |= uint64_t(half_write_mask) << (half * 32);
   }
   const uint32_t *source = results;
-  const uint64_t copy_flags = flags & (RJ_ARITH_CPU_MASK | RJ_ARITH_CPU_FEATURES_MASK);
+  const uint64_t copy_flags = flags & (RJ_CPU_LEVEL_MASK | RJ_CPU_FEATURES_MASK);
   if (int error = rj_arith_v_mov_b32_w64(copy_flags, write_mask, 0, d, &source)) {
     return error;
   }

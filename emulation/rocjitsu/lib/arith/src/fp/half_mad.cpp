@@ -12,6 +12,7 @@
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_fp.h"
 #include "rj_arith/detail/rj_arith_register.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <stdint.h>
 
@@ -47,13 +48,13 @@ uint16_t input_half(uint32_t word, uint32_t mode) {
 void mad(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d, const uint32_t *a,
          const uint32_t *b, const uint32_t *c) {
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     rocjitsu::arith::half_mad_x86_64_v4(flags, exec_mask, mode, d, a, b, c);
     return;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     rocjitsu::arith::half_mad_x86_64_v3(flags, exec_mask, mode, d, a, b, c);
     return;
   }
@@ -160,9 +161,7 @@ int run_gfx950(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d
           rocjitsu::arith::kFmaGuestFpFlags | RJ_ARITH_FP_DX10_CLAMP_OFF)) {
     return error;
   }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
+  // MI350X half MAD/MAC never modifies TRAPSTS across all guest MODE states (Wave 3A).
   if (!exec_mask) {
     return RJ_ARITH_SUCCESS;
   }

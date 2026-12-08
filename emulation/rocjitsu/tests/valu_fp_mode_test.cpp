@@ -38,6 +38,10 @@
 #include <utility>
 #include <vector>
 
+#if RJ_HOST_ARCH_X86
+#include <xmmintrin.h>
+#endif
+
 namespace {
 using namespace rocjitsu;
 
@@ -775,6 +779,7 @@ std::vector<ArithmeticCase> adjacent_fp_cases() {
       add(name + "SignalingNaN", instruction, {{0, 0xff80002au}},
           {{6, exponent ? 0u
                : encoding.arch == rocjitsu::IsaFamily::Rdna3 ||
+                       encoding.arch == rocjitsu::IsaFamily::Rdna3_5 ||
                        encoding.arch == rocjitsu::IsaFamily::Cdna4
                    ? 0xff80002au
                    : 0xffc0002au}},
@@ -793,12 +798,13 @@ std::vector<ArithmeticCase> adjacent_fp_cases() {
         0xf0u);
     add("FixupF16ProvisionalNaN", 6, {{0, 0x7e2au}, {1, 0xbc00u}, {2, 0x3c00u}}, {{6, 0xfc00u}},
         0xf0u);
-    // gfx1100 and gfx950 captures preserve the selected signaling NaN with IEEE mode clear.
+    // gfx1100, gfx1150, and gfx950 preserve the selected signaling NaN with IEEE mode clear.
     add("FixupF16NaNPayload", 6, {{0, 0u}, {1, 0x3c00u}, {2, 0xfc2au}},
-        {{6,
-          encoding.arch == rocjitsu::IsaFamily::Rdna3 || encoding.arch == rocjitsu::IsaFamily::Cdna4
-              ? 0xfc2au
-              : 0xfe2au}},
+        {{6, encoding.arch == rocjitsu::IsaFamily::Rdna3 ||
+                     encoding.arch == rocjitsu::IsaFamily::Rdna3_5 ||
+                     encoding.arch == rocjitsu::IsaFamily::Cdna4
+                 ? 0xfc2au
+                 : 0xfe2au}},
         0xf0u);
   }
   for (rocjitsu::IsaFamily arch : {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna4}) {
@@ -4943,7 +4949,10 @@ std::vector<ArithmeticCase> mullit_signaling_nan_cases() {
   return cases;
 }
 
-void expect_arithmetic_case(const ArithmeticCase &test, amdgpu::ArithmeticPolicy policy = {}) {
+// Captured guest results require Compatibility unless a test selects another policy.
+void expect_arithmetic_case(const ArithmeticCase &test,
+                            amdgpu::ArithmeticPolicy policy = {
+                                .semantics = amdgpu::ArithmeticSemantics::Compatibility}) {
   amdgpu::GpuMemory memory("mode_memory");
   amdgpu::L2Cache cache("mode_cache");
   cache.set_backing_memory(&memory);
@@ -5070,6 +5079,8 @@ TEST(ValuFpModeHelpers, Gfx1150VectorExceptionsAreStickyAndMaskAware) {
   };
   // LLVM gfx1150 encodings, operands v1/v2. VOPD pairs a MUL with MOV.
   const Witness cases[] = {
+      {{0x10000501}, 0x7f7fffff, 0x40000000, 0x28},             // MUL overflow
+      {{0xc9100501, 0x00020104}, 0x7f7fffff, 0x7f7fffff, 0x28}, // dual ADD overflow
       {{0x10000501}, 0, 0x7f800000, 0x01},                      // 0 * infinity
       {{0x06000501}, 0x7f7fffff, 0x7f7fffff, 0x28},             // ADD overflow
       {{0x08000501}, 0x7f800000, 0x7f800000, 0x01},             // SUB invalid
@@ -5091,6 +5102,7 @@ TEST(ValuFpModeHelpers, Gfx1150VectorExceptionsAreStickyAndMaskAware) {
   cache.set_backing_memory(&memory);
   amdgpu::ComputeUnitCore::Config config{};
   config.arch = rocjitsu::IsaFamily::Rdna3_5;
+  config.arithmetic.semantics = amdgpu::ArithmeticSemantics::Compatibility;
   config.num_wf_slots = 1;
   config.sgprs_per_wf = 106;
   config.vgprs_per_wf = 256;
@@ -5118,8 +5130,10 @@ TEST(ValuFpModeHelpers, Gfx1150VectorExceptionsAreStickyAndMaskAware) {
         for (uint32_t exec : {1u, 3u}) {
           wave->set_exec(exec);
           wave->set_trapsts(0x40);
+          wave->clear_pending_alu_causes();
           ASSERT_TRUE(cu->execute_instruction(inst.value().get(), *wave).succeeded());
           EXPECT_EQ(wave->trapsts(), 0x40u | (exec == 3 && !dx10_clamp ? test.causes : 0));
+          EXPECT_EQ(wave->pending_alu_causes(), exec == 3 && !dx10_clamp ? test.causes : 0);
         }
       }
     }

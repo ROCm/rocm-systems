@@ -12,6 +12,7 @@
 #include "dot/gfx11_dot2.h"
 #include "register/dpp.h"
 #include "rj_arith/detail/rj_arith_dot.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <stdint.h>
 
@@ -96,7 +97,7 @@ int dot(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4_BF16)
   if constexpr (Bf16) {
-    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_ZEN4)) {
+    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_ZEN4)) {
       rocjitsu::arith::dot2_bf16_x86_64_v4_bf16<32, true>(exec_mask, uint32_t(instruction_flags),
                                                           d[0], a[0], b[0], c[0]);
       return RJ_ARITH_SUCCESS;
@@ -104,14 +105,14 @@ int dot(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags, uint32_t
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     rocjitsu::arith::half_dot_x86_64_v4<32, Bf16>(bool(flags & RJ_ARITH_FP16_OVFL), exec_mask,
                                                   instruction_flags, d[0], a[0], b[0], c[0]);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     rocjitsu::arith::half_dot_x86_64_v3<32, Bf16>(bool(flags & RJ_ARITH_FP16_OVFL), exec_mask,
                                                   instruction_flags, d[0], a[0], b[0], c[0]);
     return RJ_ARITH_SUCCESS;
@@ -160,7 +161,7 @@ int dot_wave64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags, u
   if (!rocjitsu::arith::is_exact(flags) && !(instruction_flags >> 32)) {
 #if defined(RJ_ARITH_HAVE_X86_64_V4_BF16)
     if constexpr (Bf16) {
-      if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_ZEN4)) {
+      if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_ZEN4)) {
         rocjitsu::arith::dot2_bf16_x86_64_v4_bf16<64, true>(exec_mask, uint32_t(instruction_flags),
                                                             d[0], a[0], b[0], c[0]);
         return RJ_ARITH_SUCCESS;
@@ -168,7 +169,7 @@ int dot_wave64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags, u
     }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
       rocjitsu::arith::half_dot_x86_64_v4<64, Bf16>(bool(flags & RJ_ARITH_FP16_OVFL), exec_mask,
                                                     uint32_t(instruction_flags), d[0], a[0], b[0],
                                                     c[0]);
@@ -176,7 +177,7 @@ int dot_wave64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags, u
     }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
       rocjitsu::arith::half_dot_x86_64_v3<64, Bf16>(bool(flags & RJ_ARITH_FP16_OVFL), exec_mask,
                                                     uint32_t(instruction_flags), d[0], a[0], b[0],
                                                     c[0]);

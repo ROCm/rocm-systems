@@ -11,6 +11,7 @@
 
 #include "gin/gin_anvil_sdma_factory.h"
 #include "gin/gin_anvil_reach.h"
+#include "nccl_device/gin/anvil_sdma/gin_anvil_sdma_device_host_common.h"
 
 #include "alloc.h"
 #include "algorithms/dda/fabric/fabric_mem_handler.h"
@@ -44,6 +45,10 @@ struct State {
   IntraNodeBootstrapCall lastIntraNodeBarrier;
   bool factoryCreateFail = false;
   bool factoryNullHandles = false;
+  int factorySplitSegments = 1;
+  int factorySplitQueueCount = 0;
+  const int* factorySplitSlots = nullptr;
+  uint64_t* factorySplitPeers = nullptr;
   uint64_t factoryHostId = 0;
   int factoryRemoteHostsOk = -1;
   GinAnvilSdmaReach anvilReach = GinAnvilSdmaReach::Host;
@@ -100,6 +105,12 @@ void SetBootstrapIntResult(const int* values, int count) {
 }
 void SetFactoryCreateFail(bool fail) { g.factoryCreateFail = fail; }
 void SetFactoryNullHandles(bool nullHandles) { g.factoryNullHandles = nullHandles; }
+void SetFactorySplitPlan(int segments, int queueCount, const int* slots, uint64_t* splitPeers) {
+  g.factorySplitSegments = segments;
+  g.factorySplitQueueCount = queueCount;
+  g.factorySplitSlots = slots;
+  g.factorySplitPeers = splitPeers;
+}
 uint64_t GetFactoryHostId() { return g.factoryHostId; }
 int GetFactoryRemoteHostsOk() { return g.factoryRemoteHostsOk; }
 void SetAnvilReach(int reach) { g.anvilReach = static_cast<GinAnvilSdmaReach>(reach); }
@@ -387,13 +398,13 @@ extern "C" int gin_anvil_sdma_create(int nRanks, int myRank, int my_device_id, u
     delete impl;
     return -1;
   }
-  if (hipExtMallocWithFlags(reinterpret_cast<void**>(&dirty), sizeof(uint64_t),
-                            hipDeviceMallocFinegrained) != hipSuccess) {
+  constexpr size_t maskBytes = NCCL_GIN_ANVIL_SDMA_DIRTY_WORDS * sizeof(uint64_t);
+  if (hipExtMallocWithFlags(reinterpret_cast<void**>(&dirty), maskBytes, hipDeviceMallocFinegrained) != hipSuccess) {
     if (hipFree(row) != hipSuccess) fprintf(stderr, "hipFree(row) failed in stub cleanup\n");
     delete impl;
     return -1;
   }
-  if (hipMemset(dirty, 0, sizeof(uint64_t)) != hipSuccess) {
+  if (hipMemset(dirty, 0, maskBytes) != hipSuccess) {
     if (hipFree(row) != hipSuccess) fprintf(stderr, "hipFree(row) failed in stub cleanup\n");
     if (hipFree(dirty) != hipSuccess) fprintf(stderr, "hipFree(dirty) failed in stub cleanup\n");
     delete impl;
@@ -428,6 +439,19 @@ extern "C" int gin_anvil_sdma_get_num_channels(gin_anvil_sdma_handle_t handle) {
 
 extern "C" int gin_anvil_sdma_get_channel_stride(gin_anvil_sdma_handle_t handle) {
   return handle ? reinterpret_cast<GinAnvilPluginStubs::FakeSdmaOpaque*>(handle)->sdmaChannelStride : 0;
+}
+
+extern "C" int gin_anvil_sdma_get_split_plan(gin_anvil_sdma_handle_t handle, const int** out_slots,
+                                             int* out_queue_count) {
+  const bool split = handle && GinAnvilPluginStubs::g.factorySplitSegments > 1;
+  if (out_slots) *out_slots = split ? GinAnvilPluginStubs::g.factorySplitSlots : nullptr;
+  if (out_queue_count) *out_queue_count = split ? GinAnvilPluginStubs::g.factorySplitQueueCount : 0;
+  return split ? GinAnvilPluginStubs::g.factorySplitSegments : 1;
+}
+
+extern "C" uint64_t* gin_anvil_sdma_get_split_peers(gin_anvil_sdma_handle_t handle) {
+  return handle && GinAnvilPluginStubs::g.factorySplitSegments > 1 ? GinAnvilPluginStubs::g.factorySplitPeers
+                                                                    : nullptr;
 }
 
 // Fakes for src/gin/gin_anvil_reach.cc (declared in gin/gin_anvil_reach.h).

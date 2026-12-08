@@ -14,6 +14,7 @@
 #include "fp/mixed_fma_reference.h"
 #include "fp/reference.h"
 #include "rj_arith/detail/rj_arith_common.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <algorithm>
 #include <cmath>
@@ -141,7 +142,7 @@ template <int Kind, int Lanes, typename Call> void check_mixed_fma_simd(Call cal
                    expected.v + 1, expected.v + 2, &expected_status),
               RJ_ARITH_SUCCESS);
     for (uint64_t cpu : levels) {
-      if (cpu == RJ_ARITH_CPU_BASELINE) {
+      if (cpu == RJ_CPU_BASELINE) {
         continue;
       }
       SCOPED_TRACE(::testing::Message() << sample << '/' << cpu << '/' << instruction_flags);

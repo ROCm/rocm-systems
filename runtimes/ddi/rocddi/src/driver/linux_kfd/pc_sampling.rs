@@ -34,8 +34,8 @@ pub(crate) struct KfdPcSampling {
     state: SamplingState,
     /// Prevents replay of a possibly completed native destroy.
     destroy_uncertain: bool,
-    /// Whether this trace ID was supplied by an external owner.
-    adopted: bool,
+    /// Whether setup can still return this stopped trace to the external owner.
+    can_relinquish: bool,
 }
 
 impl KfdPcSampling {
@@ -64,7 +64,7 @@ impl KfdPcSampling {
             trace_id: Some(trace_id.get()),
             state: SamplingState::Stopped,
             destroy_uncertain: false,
-            adopted: true,
+            can_relinquish: true,
         }))
     }
 
@@ -100,7 +100,7 @@ impl KfdPcSampling {
             ..uapi::PcSampleArgs::default()
         };
         if let Err(source) = vm.kfd().pc_sample(&mut args, &mut info) {
-            if args.trace_id != 0 {
+            if args.trace_id != 0 && source.raw_os_error() != Some(errno::EFAULT) {
                 let mut cleanup = uapi::PcSampleArgs {
                     operation: uapi::PC_SAMPLE_DESTROY,
                     gpu_id,
@@ -112,7 +112,7 @@ impl KfdPcSampling {
                 }
             } else if matches!(source.raw_os_error(), Some(errno::EINTR | errno::EFAULT)) {
                 // The kernel may have registered a trace without returning
-                // its ID. Retain the owning connection until process exit.
+                // a complete ID. Retain the owning connection until process exit.
                 std::mem::forget(vm);
             }
             return Err(if source.raw_os_error() == Some(errno::EEXIST) {
@@ -138,7 +138,7 @@ impl KfdPcSampling {
             trace_id: Some(args.trace_id),
             state: SamplingState::Stopped,
             destroy_uncertain: false,
-            adopted: false,
+            can_relinquish: false,
         }))
     }
 
@@ -158,7 +158,7 @@ impl KfdPcSampling {
 
 impl PcSamplingResource for KfdPcSampling {
     fn relinquish_adopted(&mut self) -> Result<(), Error> {
-        if !self.adopted
+        if !self.can_relinquish
             || self.trace_id.is_none()
             || self.state != SamplingState::Stopped
             || self.destroy_uncertain
@@ -169,7 +169,7 @@ impl PcSamplingResource for KfdPcSampling {
             ));
         }
         self.trace_id = None;
-        self.adopted = false;
+        self.can_relinquish = false;
         Ok(())
     }
 
@@ -193,6 +193,9 @@ impl PcSamplingResource for KfdPcSampling {
             ));
         }
         self.vm.check()?;
+        // Once a start is submitted, even an error can mean that collection
+        // began. A later stop cannot restore the original setup-only handoff.
+        self.can_relinquish = false;
         match self.control(uapi::PC_SAMPLE_START, trace_id) {
             Ok(()) => {
                 self.state = SamplingState::Running;

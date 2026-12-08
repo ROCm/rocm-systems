@@ -204,6 +204,7 @@ set(SRC_FILES
   include/argcheck.h
   include/bitops.h
   include/bootstrap.h
+  include/bootstrap_agree.h
   include/ce_coll.h
   include/ce_fault_inject.h
   include/channel.h
@@ -256,7 +257,6 @@ set(SRC_FILES
   include/gin/gin_host_rocshmem_gda.h
   include/gin/gin_rocshmem_gda_factory.h
   include/gin/gin_type_env.h
-  include/gin/gin_bootstrap_agree.h
   include/dv_dlopen.h
   include/gin/gin_anvil_sdma_factory.h
   include/gin/gin_anvil_queue_plan.h
@@ -1767,6 +1767,22 @@ if(ENABLE_DEVICE_LINKER)
   # so it needs the rma_tmp.h symlink in place before it runs.
   add_dependencies(device_linker_build rma_header_symlinks)
   target_link_libraries(rccl PRIVATE ${DEVICE_LINKER_OBJECTS})
+endif()
+
+# ENABLE_RCCL_EP_IN_LIBRCCL is implemented by the device linker, and the rccl_ep tests compile the C
+# ABI into their own binary, so a build where the option does nothing passes its tests: fail instead.
+if(ENABLE_RCCL_EP_IN_LIBRCCL)
+  if(NOT ENABLE_DEVICE_LINKER)
+    message(FATAL_ERROR "ENABLE_RCCL_EP_IN_LIBRCCL needs ENABLE_DEVICE_LINKER=ON: the device linker "
+                        "is what compiles rccl_ep into librccl.so")
+  endif()
+  if(BUILD_SHARED_LIBS)
+    add_custom_command(TARGET rccl POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -DLIB=$<TARGET_FILE:rccl> -DNM=${CMAKE_NM}
+              -P ${PROJECT_SOURCE_DIR}/cmake/scripts/check_rccl_ep_exports.cmake
+      COMMENT "Verifying librccl.so exports the rccl_ep C ABI (ENABLE_RCCL_EP_IN_LIBRCCL)"
+      VERBATIM)
+  endif()
 endif()
 
 ## Set RCCL linked libraries

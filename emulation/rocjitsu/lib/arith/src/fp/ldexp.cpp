@@ -11,6 +11,7 @@
 #include "fp/float_output.h"
 #include "register/dpp.h"
 #include "rj_arith/detail/rj_arith_fp.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <stdint.h>
 
@@ -144,7 +145,7 @@ int ldexp_f64_simd(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flag
   uint32_t result[2][32];
   uint32_t scalar_lanes = ~0U;
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     scalar_lanes = rocjitsu::arith::ldexp_f64_normal_x86_64_v4(flags, instruction_flags, quiet_snan,
                                                                result, a, b[0]);
   } else
@@ -182,7 +183,7 @@ int ldexp_f64_simd(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flag
     }
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     rocjitsu::arith::ldexp_f64_store_x86_64_v4(exec_mask, d, result);
     return RJ_ARITH_SUCCESS;
   }
@@ -220,7 +221,7 @@ int ldexp(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32
   const bool quiet_snan =
       Cdna || !Rdna3 || (flags & RJ_ARITH_FP_IEEE_MODE) || !rocjitsu::arith::is_exact(flags);
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     if (loose) {
       if (flags & (RJ_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
                    RJ_ARITH_FP_DX10_CLAMP_OFF)) {
@@ -239,7 +240,7 @@ int ldexp(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     if constexpr (Fp64) {
       if (!loose) {
         return ldexp_f64_simd(flags, exec_mask, instruction_flags, d, a, b, quiet_snan);

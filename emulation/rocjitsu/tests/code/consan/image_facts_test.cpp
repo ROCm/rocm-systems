@@ -124,14 +124,14 @@ void rehash(std::vector<uint8_t> &bytes) {
 TEST(ConSanImageFacts, EncodingPreservesKnownWireIdentity) {
   // Pin the image envelope, selected manifests and native entry for the
   // current producer contract and a historical options profile, including
-  // its token, absent proof flags and empty boundary count in each nested LDS
-  // manifest. Derived independently with struct/hashlib.
-  const Digest expected = {0x36, 0xb9, 0x9a, 0xf7, 0x90, 0xaf, 0xed, 0x4c, 0xd8, 0xd8, 0x0e,
-                           0xe3, 0x45, 0x2d, 0xfc, 0xaa, 0x5d, 0x3b, 0x3c, 0x5e, 0x51, 0x9c,
-                           0x64, 0x25, 0x96, 0xce, 0xe3, 0x02, 0x47, 0xc3, 0x7c, 0xe4};
+  // absent proof flags, quotas and empty boundary counts. Derived independently
+  // with struct/hashlib.
+  const Digest expected = {0x45, 0xc7, 0x7e, 0x56, 0xf3, 0xc7, 0x63, 0xc6, 0x59, 0x91, 0x4f,
+                           0x89, 0x6d, 0x7f, 0x3a, 0x3e, 0x05, 0xb6, 0x09, 0x27, 0x63, 0x11,
+                           0xee, 0x41, 0x9c, 0x9c, 0x9a, 0xb2, 0x33, 0x5f, 0xfb, 0x94};
   const FailureOr<std::vector<uint8_t>> encoded = encode_image_facts(example_image(kPriorOptions));
   ASSERT_TRUE(encoded.succeeded());
-  EXPECT_EQ(encoded.value().size(), 1411u);
+  EXPECT_EQ(encoded.value().size(), 1419u);
   EXPECT_EQ(digest(encoded.value()), expected);
 }
 
@@ -762,6 +762,7 @@ TEST(ConSanImageFacts, DecoderRejectsTruncationCorruptionAndOversizedEntryClaims
 
 TEST(ConSanImageFacts, ReadEarlierWidthProfileWithoutAdmittingNewSitesUnderItsIdentity) {
   ImageFacts image = example_image(kPriorOptions);
+  EXPECT_EQ(image_selection_profile_digest(image), image.selection_profile);
   const FailureOr<std::vector<uint8_t>> encoded = encode_image_facts(image);
   ASSERT_TRUE(encoded.succeeded());
   EXPECT_TRUE(decode_image_facts(encoded.value()).succeeded());
@@ -826,7 +827,7 @@ TEST(ConSanImageFacts, EveryQScopeWidthAndTargetWaveRoundTripsWorkgroupAndBarrie
   }
 }
 
-TEST(ConSanImageFacts, ScopeIdentityIsExplicitAndMixedSelectedScopesAreRejected) {
+TEST(ConSanImageFacts, MixedLdsScopesHaveAnExplicitPerEntrySelectionIdentity) {
   const std::array<EntryKey, 2> keys = {2048, 2112};
   EXPECT_NE(selection_profile_digest(keys, ScopeKind::NativeLdsNoSynchronization),
             selection_profile_digest(keys, ScopeKind::NativeLdsWorkgroupBarrier));
@@ -840,8 +841,77 @@ TEST(ConSanImageFacts, ScopeIdentityIsExplicitAndMixedSelectedScopesAreRejected)
   EXPECT_FALSE(selected_scope(image).has_value());
   util::StringDiagnostic error;
   EXPECT_TRUE(encode_image_facts(image, error.emitter()).failed());
-  EXPECT_EQ(error.message(), "selected entries must share one qualified scope");
-  EXPECT_NE(error.message().find("share one qualified scope"), std::string::npos);
+  EXPECT_EQ(error.message(), "image selection profile differs from entries");
+  image.selection_profile = image_selection_profile_digest(image);
+  EXPECT_NE(image.selection_profile,
+            selection_profile_digest(keys, ScopeKind::NativeLdsWorkgroupBarrier));
+  EXPECT_NE(image.selection_profile,
+            selection_profile_digest(keys, ScopeKind::NativeLdsWorkgroupBarrierLoop));
+  const FailureOr<std::vector<uint8_t>> encoded = encode_image_facts(image);
+  ASSERT_TRUE(encoded.succeeded());
+  const FailureOr<ImageFacts> decoded = decode_image_facts(encoded.value());
+  ASSERT_TRUE(decoded.succeeded());
+  EXPECT_EQ(decoded.value(), image);
+  EXPECT_FALSE(selected_scope(decoded.value()));
+  ImageFacts sampled = image;
+  for (ImageEntryFacts &entry : sampled.entries) {
+    if (entry.selected) {
+      entry.selected->workgroup_selection = {.stride = 8, .offset = 3};
+      entry.selected->cell_selection = {.stride = 4, .offset = 1};
+    }
+  }
+  sampled.selection_profile = image_selection_profile_digest(sampled);
+  EXPECT_NE(sampled.selection_profile, image.selection_profile);
+  const FailureOr<std::vector<uint8_t>> sampled_bytes = encode_image_facts(sampled);
+  ASSERT_TRUE(sampled_bytes.succeeded());
+  const FailureOr<ImageFacts> sampled_decoded = decode_image_facts(sampled_bytes.value());
+  ASSERT_TRUE(sampled_decoded.succeeded());
+  EXPECT_EQ(sampled_decoded.value(), sampled);
+  sampled.entries.front().selected->cell_selection = {};
+  EXPECT_TRUE(encode_image_facts(sampled, error.emitter()).failed());
+  EXPECT_EQ(error.message(), "selected entries must share one options profile");
+  ImageFacts historical = image;
+  for (ImageEntryFacts &entry : historical.entries) {
+    if (entry.selected) {
+      entry.selected->options = kPriorOptions;
+    }
+  }
+  historical.selection_profile = image_selection_profile_digest(historical);
+  EXPECT_NE(historical.selection_profile, image.selection_profile);
+  const FailureOr<std::vector<uint8_t>> historical_bytes = encode_image_facts(historical);
+  ASSERT_TRUE(historical_bytes.succeeded());
+  const FailureOr<ImageFacts> historical_decoded = decode_image_facts(historical_bytes.value());
+  ASSERT_TRUE(historical_decoded.succeeded());
+  EXPECT_EQ(historical_decoded.value(), historical);
+  historical.entries.front().selected->options = mvp_options_digest();
+  historical.selection_profile = image_selection_profile_digest(historical);
+  EXPECT_TRUE(encode_image_facts(historical, error.emitter()).failed());
+  EXPECT_EQ(error.message(), "selected entries must share one options profile");
+}
+
+TEST(ConSanImageFacts, MixedLdsScopesBindTheSharedAddressQuota) {
+  ImageFacts image =
+      qualified_image(*target_profile(1250), 32, ScopeKind::NativeLdsWorkgroupBarrier);
+  image.entries[1].selected->scope = ScopeKind::NativeLdsWorkgroupBarrierLoop;
+  image.selection_profile = image_selection_profile_digest(image);
+  const Digest default_profile = image.selection_profile;
+  for (ImageEntryFacts &entry : image.entries) {
+    if (entry.selected)
+      entry.selected->address_groups_per_site = 8;
+  }
+  image.selection_profile = image_selection_profile_digest(image);
+  EXPECT_NE(image.selection_profile, default_profile);
+  const FailureOr<std::vector<uint8_t>> encoded = encode_image_facts(image);
+  ASSERT_TRUE(encoded.succeeded());
+  const FailureOr<ImageFacts> decoded = decode_image_facts(encoded.value());
+  ASSERT_TRUE(decoded.succeeded());
+  EXPECT_EQ(decoded.value(), image);
+
+  image.entries.front().selected->address_groups_per_site = 4;
+  image.selection_profile = image_selection_profile_digest(image);
+  util::StringDiagnostic diagnostic;
+  EXPECT_TRUE(encode_image_facts(image, diagnostic.emitter()).failed());
+  EXPECT_EQ(diagnostic.message(), "selected entries must share one options profile");
 }
 
 TEST(ConSanImageFacts, BarrierBytesParticipateInTheInclusiveAggregateMetadataBudget) {
@@ -1009,7 +1079,7 @@ TEST(ConSanImageFacts, TraceScopeKeepsBoundaryBudgetAndSelectionSeparateFromQLds
   mixed.entries[1] = example_image().entries[1];
   ASSERT_TRUE(validate_manifest(*mixed.entries[1].selected).succeeded());
   EXPECT_TRUE(validate_image_facts(mixed, error.emitter()).failed());
-  EXPECT_EQ(error.message(), "selected entries must share one options profile");
+  EXPECT_NE(error.message().find("trace and LDS entries cannot share"), std::string::npos);
   // A selected entry cannot reuse another entry's original or prepared boundary.
   ImageFacts aliased = image;
   aliased.entries[1].selected->boundaries.back().original_offset =
