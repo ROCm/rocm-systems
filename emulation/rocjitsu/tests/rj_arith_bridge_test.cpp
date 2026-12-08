@@ -1165,6 +1165,32 @@ TEST(ArithBridgeTest, Gfx12ScalarConversionUsesSplitModeAndAccumulatesCauses) {
   }
 }
 
+// v_cvt_f32_f64_e64 v2, v[0:1] with FP64 input bits 1: gfx1100 and gfx1201 write zero at MODE
+// 0x30 and 0xc0; the FP64 denormal control alone selects causes 0 or 0x32.
+TEST(ArithBridgeTest, F64ToF32ClassifiesWithTheF64DenormalControl) {
+  for (const auto arch : {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna4}) {
+    for (const auto semantics :
+         {ArithmeticSemantics::BitExactStrictWithFpStatus, ArithmeticSemantics::Compatibility}) {
+      BridgeFixture f(arch, 32, ArithmeticPolicy{semantics});
+      ASSERT_FALSE(::testing::Test::HasFatalFailure());
+      auto inst = f.decoder->decode_window(std::array<uint32_t, 2>{0xd58f0002, 0x00000100});
+      ASSERT_TRUE(inst.succeeded());
+      f.wave->set_exec(1);
+      for (const auto &[mode, causes] : {std::pair{0x30u, 0u}, std::pair{0xc0u, 0x32u}}) {
+        f.cu->write_vgpr(f.base(), 0, 1);
+        f.cu->write_vgpr(f.base() + 1, 0, 0);
+        f.cu->write_vgpr(f.base() + 2, 0, 0xdeadbeef);
+        f.wave->set_mode_raw(mode);
+        f.wave->set_trapsts(0);
+        f.wave->clear_pending_alu_causes();
+        ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded());
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), 0u) << int(arch) << '/' << mode;
+        EXPECT_EQ(f.wave->trapsts(), causes) << int(arch) << '/' << mode;
+      }
+    }
+  }
+}
+
 TEST(ArithBridgeTest, Gfx12ExceptionalOperandsUpdateUserFlags) {
   for (const bool report : {true, false}) {
     const util::FailureOr<ArithmeticPolicy> maybe_policy =
@@ -7282,8 +7308,8 @@ TEST(ArithBridgeTest, Rdna4Fp8DppRoutesOriginalWordsAndPreservesObservers) {
        30,
        0xdeadbeef,
        0xdeadbeef,
-       0x55,
-       0x55,
+       0x54,
+       0x54,
        hi >> 1,
        0,
        0,
@@ -7307,7 +7333,11 @@ TEST(ArithBridgeTest, Rdna4Fp8DppRoutesOriginalWordsAndPreservesObservers) {
       f.recorder->reads.clear();
       f.recorder->writes.clear();
       f.recorder->scalar_reads.clear();
+      f.wave->clear_pending_alu_causes();
       ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded());
+      if (!c.written) {
+        EXPECT_EQ(f.wave->pending_alu_causes(), 0u);
+      }
       uint64_t read_a = 0, written = 0;
       for (const auto &read : f.recorder->reads) {
         EXPECT_EQ(read.reg, 20u);
@@ -7328,6 +7358,22 @@ TEST(ArithBridgeTest, Rdna4Fp8DppRoutesOriginalWordsAndPreservesObservers) {
       EXPECT_EQ(f.wave->exec(), c.exec);
       EXPECT_EQ(f.wave->trapsts(), c.expected_status);
     }
+    // Control: row mask 15 enables lane 63, whose signaling NaN raises INVALID.
+    BridgeFixture f(false, 64, ArithmeticPolicy{semantics});
+    f.wave->set_mode_raw(0xf0);
+    f.wave->set_exec(hi);
+    f.wave->set_trapsts(0x54);
+    f.wave->clear_pending_alu_causes();
+    f.cu->write_sgpr(f.wave->sgpr_alloc().base + 30, 0x7f800001);
+    for (unsigned lane = 0; lane < 64; ++lane) {
+      f.cu->write_vgpr(f.base() + 20, lane, lane == 62 ? 0x7f800001 : 0);
+    }
+    auto control =
+        f.decoder->decode_window(std::array<uint32_t, 3>{0xd76a021e, 0x20003cfa, 0xff0d1114});
+    ASSERT_TRUE(control.succeeded());
+    ASSERT_TRUE(f.cu->execute_instruction(control.value().get(), *f.wave).succeeded());
+    EXPECT_EQ(f.wave->trapsts(), 0x55u);
+    EXPECT_EQ(f.wave->pending_alu_causes(), 0x1u);
   }
 }
 
