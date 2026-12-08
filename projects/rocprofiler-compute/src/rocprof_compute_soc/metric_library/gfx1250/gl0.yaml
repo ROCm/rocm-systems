@@ -6,7 +6,7 @@ gl0.ai:
 gl0.atomic_req:
   name: GL0 Atomic Requests
   formula: AVG(TX_VMW_VEC32_REQ_ATOMIC_sum)
-  unit: Requests per kernel
+  unit: Requests
   description: Number of GL0 atomic requests.
 gl0.bw:
   name: GL0 Cache Bandwidth
@@ -34,17 +34,17 @@ gl0.gl1_atomic_bw:
 gl0.gl1_atomic_req_with_return:
   name: GL0-GL1 Atomic Requests - With Return
   formula: AVG(TX_VMW_GL1_REQ_ATOMIC_WITH_RET_sum)
-  unit: Requests per kernel
+  unit: Requests
   description: Number of returning GL0-GL1 atomic requests.
 gl0.gl1_atomic_req_without_return:
   name: GL0-GL1 Atomic Requests - Without Return
   formula: AVG(TX_VMW_GL1_REQ_ATOMIC_WITHOUT_RET_sum)
-  unit: Requests per kernel
+  unit: Requests
   description: Number of non-returning GL0-GL1 atomic requests.
 gl0.gl1_cluster_req:
   name: GL0-GL1 Cluster Request
   formula: AVG(TX_VMW_GL1_CLUSTER_REQ_sum)
-  unit: Requests per kernel
+  unit: Requests
   description: Number of GL0-GL1 cluster-scoped read requests.
 gl0.gl1_cluster_req_lat:
   name: GL0-GL1 Cluster Request Latency
@@ -60,12 +60,12 @@ gl0.gl1_memory_req_fifo_stall_rate:
 gl0.gl1_prefetch_req_cu_scope:
   name: GL0-GL1 Prefetch Request - CU Scope
   formula: AVG(TX_VMW_GL1_REQ_CU_PREFETCH_sum)
-  unit: Requests per kernel
+  unit: Requests
   description: Number of CU-scoped GL0-GL1 prefetch requests.
 gl0.gl1_prefetch_req_gl2_scope:
   name: GL0-GL1 Prefetch Request - GL2 Scope
   formula: AVG(TX_VMW_GL1_REQ_L2_PREFETCH_sum)
-  unit: Requests per kernel
+  unit: Requests
   description: Number of GL2-scoped GL0-GL1 prefetch requests.
 gl0.gl1_rd_bw:
   name: GL0-GL1 Read Bandwidth
@@ -81,7 +81,7 @@ gl0.gl1_rd_lat:
 gl0.gl1_rd_req:
   name: GL0-GL1 Read Requests
   formula: AVG(TX_VMW_GL1_REQ_READ_sum)
-  unit: Requests per kernel
+  unit: Requests
   description: Number of GL0-GL1 read requests.
 gl0.gl1_req_stall:
   name: GL0-GL1 Request Stall
@@ -103,7 +103,7 @@ gl0.gl1_wr_lat:
 gl0.gl1_wr_req:
   name: GL0-GL1 Write Requests
   formula: AVG(TX_VMW_GL1_REQ_WRITE_sum)
-  unit: Requests per kernel
+  unit: Requests
   description: Number of GL0-GL1 write requests.
 gl0.gl2_cache_bw:
   name: GL2 Cache Bandwidth
@@ -146,7 +146,7 @@ gl0.ram_rd_stall_by_gl1_wr:
 gl0.rd_sectors:
   name: GL0 Read Sectors
   formula: AVG(TX_VMW_SECTORS_READ_sum)
-  unit: Count per kernel
+  unit: Count
   description: Number of GL0 cache sectors read.
 gl0.req_lat:
   name: GL0 Request Latency
@@ -229,22 +229,22 @@ gl0.total_conflict_stall_rate:
 gl0.total_gl0_sectors:
   name: Total GL0 Sectors
   formula: AVG(TX_VMW_SECTORS_sum)
-  unit: Count per kernel
+  unit: Count
   description: Total cache sectors involved in GL0 requests.
 gl0.total_req:
   name: GL0 Total Requests
   formula: AVG(TX_VMW_REQ_sum)
-  unit: Requests per kernel
+  unit: Requests
   description: Total GL0 cache requests.
 gl0.total_req_rd:
   name: GL0 Total Requests - Read
   formula: AVG(TX_VMW_REQ_READ_sum)
-  unit: Requests per kernel
+  unit: Requests
   description: Number of GL0 read requests.
 gl0.total_req_wr:
   name: GL0 Total Requests - Write
   formula: AVG(TX_VMW_REQ_WRITE_sum)
-  unit: Requests per kernel
+  unit: Requests
   description: Number of GL0 write requests.
 gl0.utcl0_lfifo_full_stall:
   name: UTCL0 LFIFO Full Stall
@@ -288,7 +288,7 @@ gl0.utcl0_miss_fifo_stall:
 gl0.utcl0_req:
   name: UTCL0 Requests
   formula: AVG(TX_VMW_UTCL0_REQUEST_sum)
-  unit: Requests per kernel
+  unit: Requests
   description: Total address translation requests sent to UTCL0.
 gl0.utcl0_thrash_stall_rate:
   name: UTCL0 Thrash Stall Rate
@@ -298,37 +298,37 @@ gl0.utcl0_thrash_stall_rate:
 gl0.utcl0_utcl1_req:
   name: UTCL0-UTCL1 Requests
   formula: AVG(TX_VMW_UTCL0_UTCL1_REQUEST_sum)
-  unit: Requests per kernel
+  unit: Requests
   description: Number of UTCL0 TLB misses forwarded to UTCL1.
 gl0.utcl0_utcl1_req_internal_retry:
   name: UTCL0-UTCL1 Requests - Internal Retry
   formula: AVG(TX_VMW_UTCL0_INTERNAL_RETRY_REQ_sum)
-  unit: Requests per kernel
+  unit: Requests
   description: Number of UTCL0-UTCL1 translation requests retried internally.
 gl0.utcl0_utcl1_returns:
   name: UTCL0-UTCL1 Returns
   formula: AVG(TX_VMW_UTCL0_UTCL1_RETURN_sum)
-  unit: Count per kernel
+  unit: Count
   description: Number of translation results returned from UTCL1 to UTCL0.
 gl0.utcl0_utcl1_returns_no_retry_fault:
   name: UTCL0-UTCL1 Returns - No Retry Fault
   formula: AVG(TX_VMW_UTCL0_UTCL1_XNACK_NO_RETRY_FAULT_sum)
-  unit: Count per kernel
+  unit: Count
   description: Number of UTCL1 returns with a non-retriable fault.
 gl0.utcl0_utcl1_returns_partial_resident_fault:
   name: UTCL0-UTCL1 Returns - Partial Resident Fault
   formula: AVG(TX_VMW_UTCL0_UTCL1_XNACK_PRT_FAULT_sum)
-  unit: Count per kernel
+  unit: Count
   description: Number of UTCL1 returns for partially-resident address spaces.
 gl0.utcl0_utcl1_returns_permission_fault:
   name: UTCL0-UTCL1 Returns - Permission Fault
   formula: AVG(TX_VMW_UTCL0_UTCL1_PERM_FAULT_sum)
-  unit: Count per kernel
+  unit: Count
   description: Number of UTCL1 returns with a page permission fault.
 gl0.utcl0_utcl1_returns_xnack_retry:
   name: UTCL0-UTCL1 Returns - XNACK Retry
   formula: AVG(TX_VMW_UTCL0_UTCL1_XNACK_RETRY_FAULT_sum)
-  unit: Count per kernel
+  unit: Count
   description: Number of UTCL1 returns requiring an XNACK retry.
 gl0.utcl1_req_lat:
   name: UTCL1 Request Latency
@@ -349,7 +349,7 @@ gl0.util:
 gl0.wr_sectors:
   name: GL0 Write Sectors
   formula: AVG(TX_VMW_SECTORS_WRITE_sum)
-  unit: Count per kernel
+  unit: Count
   description: Number of GL0 cache sectors written.
 gl0.wr_stall_rate_gl1_rd_return:
   name: GL0 Cache Write Stall Rate - GL1 Read Return

@@ -8,7 +8,7 @@ glarb.gl2_atomic_bw:
 glarb.glarba_req:
   name: GLARBA Requests
   formula: AVG(GLARBA_ARB_REQUESTS_sum)
-  unit: Requests per kernel
+  unit: Requests
   description: Total requests arbitrated by Graphics Level Arbiter.
 glarb.glarba_req_bus_util:
   name: GLARBA Request Bus Utilization
@@ -41,7 +41,7 @@ glarb.glarbc_buffer_full_stall:
 glarb.glarbc_client_wr_acks:
   name: GLARBC-Client Write ACKs
   formula: AVG(GLARBC_GLARB_RET_ACK_sum)
-  unit: Count per kernel
+  unit: Count
   description: >-
     Number of write acknowledgments returned from Graphics Level Arbiter to GL1 clients.
 glarb.glarbc_gl2_rd_lat:
@@ -52,7 +52,7 @@ glarb.glarbc_gl2_rd_lat:
 glarb.glarbc_gl2_wr_acks:
   name: GLARBC-GL2 Write ACKs
   formula: AVG(GLARBC_GL2_RET_ACK_sum)
-  unit: Count per kernel
+  unit: Count
   description: >-
     Number of write acknowledgments received from GL2 by Graphics Level Arbiter.
 glarb.glarbc_gl2_wr_lat:
@@ -63,17 +63,17 @@ glarb.glarbc_gl2_wr_lat:
 glarb.glarbc_req:
   name: GLARBC Requests
   formula: AVG(GLARBC_REQ_sum)
-  unit: Requests per kernel
+  unit: Requests
   description: Total requests forwarded by Graphics Level Arbiter to GL2.
 glarb.glarbc_req_atomic_with_return:
   name: GLARBC Requests - Atomic with Return
   formula: AVG(GLARBC_REQ_ATOMIC_WITH_RET_sum)
-  unit: Requests per kernel
+  unit: Requests
   description: Number of returning Graphics Level Arbiter atomic requests.
 glarb.glarbc_req_atomic_without_return:
   name: GLARBC Requests - Atomic Without Return
   formula: AVG(GLARBC_REQ_ATOMIC_WITHOUT_RET_sum)
-  unit: Requests per kernel
+  unit: Requests
   description: Number of non-returning Graphics Level Arbiter atomic requests.
 glarb.glarbc_req_bw_rd:
   name: GLARBC Request Bandwidth - Read
@@ -92,12 +92,12 @@ glarb.glarbc_req_bw_wr:
 glarb.glarbc_req_rd:
   name: GLARBC Requests - Read
   formula: AVG(GLARBC_REQ_READ_sum)
-  unit: Requests per kernel
+  unit: Requests
   description: Number of Graphics Level Arbiter read requests.
 glarb.glarbc_req_wr:
   name: GLARBC Requests - Write
   formula: AVG(GLARBC_REQ_WRITE_sum)
-  unit: Requests per kernel
+  unit: Requests
   description: Number of Graphics Level Arbiter write requests.
 glarb.glarbc_return_arbitration_lat:
   name: GLARBC Return Arbitration Latency

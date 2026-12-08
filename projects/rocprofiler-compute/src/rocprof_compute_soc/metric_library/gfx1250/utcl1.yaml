@@ -12,17 +12,17 @@ utcl1.miss_handler_fifo_full_rate:
 utcl1.total_req_from_utcl0:
   name: UTCL1 Total Requests from UTCL0
   formula: AVG(UTCL1_REQS_sum)
-  unit: Requests per kernel
+  unit: Requests
   description: Total address translation requests received by UTCL1 from UTCL0.
 utcl1.total_returns_to_utcl0:
   name: UTCL1 Total Returns to UTCL0
   formula: AVG(UTCL1_RTNS_sum)
-  unit: Count per kernel
+  unit: Count
   description: Total translation results returned from UTCL1 to UTCL0.
 utcl1.utcl2_req:
   name: UTCL1-UTCL2 Requests
   formula: AVG(UTCL1_UTCL2_REQS_sum)
-  unit: Requests per kernel
+  unit: Requests
   description: Number of UTCL1 TLB misses forwarded to UTCL2.
 utcl1.utcl2_req_lat:
   name: UTCL1-UTCL2 Request Latency
@@ -37,5 +37,5 @@ utcl1.utcl2_req_stall_rate:
 utcl1.utcl2_returns:
   name: UTCL1-UTCL2 Returns
   formula: AVG(UTCL1_UTCL2_RET_CNT_sum)
-  unit: Count per kernel
+  unit: Count
   description: Number of translation results returned from UTCL2 to UTCL1.

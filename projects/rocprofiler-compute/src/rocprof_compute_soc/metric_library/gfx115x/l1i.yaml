@@ -19,5 +19,5 @@ l1i.hit_rate_excl_dup:
 l1i.req:
   name: L1I Requests
   formula: AVG(SQC_ICACHE_REQ_sum)
-  unit: Requests per kernel
+  unit: Requests
   description: Total Instruction Cache fetch requests.

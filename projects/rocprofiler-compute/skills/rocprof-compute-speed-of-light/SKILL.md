@@ -140,8 +140,3 @@ rocprof-compute analyze --path ./workloads/<name>/<gpu_model> -k <kernel_id> -b 
 
 Read it when the system-level table shows compute near peak and you need to
 know which pipeline is responsible.
-
-## 5. Normalization
-
-On ROCm 10.3 and earlier, `-n` / `--normal-unit` sets the unit of every metric
-in the report. Keep its default, `per_kernel`.

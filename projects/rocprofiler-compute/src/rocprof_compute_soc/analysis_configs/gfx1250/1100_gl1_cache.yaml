@@ -33,7 +33,7 @@ Panel Config:
           avg: AVG(GL1A_ARB_REQUESTS_sum)
           min: MIN(GL1A_ARB_REQUESTS_sum)
           max: MAX(GL1A_ARB_REQUESTS_sum)
-          unit: Requests per kernel
+          unit: Requests
         GL1A Request Latency:
           avg: SUM(GL1A_REQ_INFLIGHT_LEVEL_sum) / SUM(GL1A_ARB_REQUESTS_sum)
           min: MIN(GL1A_REQ_INFLIGHT_LEVEL_sum / GL1A_ARB_REQUESTS_sum)
@@ -80,27 +80,27 @@ Panel Config:
           avg: AVG(GL1C_REQ_sum)
           min: MIN(GL1C_REQ_sum)
           max: MAX(GL1C_REQ_sum)
-          unit: Requests per kernel
+          unit: Requests
         GL1C Requests - Read:
           avg: AVG(GL1C_REQ_READ_sum)
           min: MIN(GL1C_REQ_READ_sum)
           max: MAX(GL1C_REQ_READ_sum)
-          unit: Requests per kernel
+          unit: Requests
         GL1C Requests - Write:
           avg: AVG(GL1C_REQ_WRITE_sum)
           min: MIN(GL1C_REQ_WRITE_sum)
           max: MAX(GL1C_REQ_WRITE_sum)
-          unit: Requests per kernel
+          unit: Requests
         GL1C Requests - Atomic with Return:
           avg: AVG(GL1C_REQ_ATOMIC_WITH_RET_sum)
           min: MIN(GL1C_REQ_ATOMIC_WITH_RET_sum)
           max: MAX(GL1C_REQ_ATOMIC_WITH_RET_sum)
-          unit: Requests per kernel
+          unit: Requests
         GL1C Requests - Atomic without Return:
           avg: AVG(GL1C_REQ_ATOMIC_WITHOUT_RET_sum)
           min: MIN(GL1C_REQ_ATOMIC_WITHOUT_RET_sum)
           max: MAX(GL1C_REQ_ATOMIC_WITHOUT_RET_sum)
-          unit: Requests per kernel
+          unit: Requests
   - metric_table:
       id: 1104
       title: GL1C Request Bandwidth
@@ -140,12 +140,12 @@ Panel Config:
           avg: AVG(GL1C_REQ_MULTICAST_128B_sum)
           min: MIN(GL1C_REQ_MULTICAST_128B_sum)
           max: MAX(GL1C_REQ_MULTICAST_128B_sum)
-          unit: Requests per kernel
+          unit: Requests
         GL1C Multicast Request - 256B:
           avg: AVG(GL1C_REQ_MULTICAST_256B_sum)
           min: MIN(GL1C_REQ_MULTICAST_256B_sum)
           max: MAX(GL1C_REQ_MULTICAST_256B_sum)
-          unit: Requests per kernel
+          unit: Requests
         GL1C Request Bandwidth - Multicast:
           avg: SUM(GL1C_REQ_MULTICAST_128B_sum * 128 + GL1C_REQ_MULTICAST_256B_sum * 256) / SUM(End_Timestamp - Start_Timestamp)
           min: MIN((GL1C_REQ_MULTICAST_128B_sum * 128 + GL1C_REQ_MULTICAST_256B_sum * 256) / (End_Timestamp - Start_Timestamp))
@@ -191,52 +191,52 @@ Panel Config:
           avg: AVG(GL1C_GL2_REQ_READ_sum)
           min: MIN(GL1C_GL2_REQ_READ_sum)
           max: MAX(GL1C_GL2_REQ_READ_sum)
-          unit: Requests per kernel
+          unit: Requests
         GL1C-GLARB Read Requests - 32B:
           avg: AVG(GL1C_GL2_REQ_READ_32B_sum)
           min: MIN(GL1C_GL2_REQ_READ_32B_sum)
           max: MAX(GL1C_GL2_REQ_READ_32B_sum)
-          unit: Requests per kernel
+          unit: Requests
         GL1C-GLARB Read Requests - 64B:
           avg: AVG(GL1C_GL2_REQ_READ_64B_sum)
           min: MIN(GL1C_GL2_REQ_READ_64B_sum)
           max: MAX(GL1C_GL2_REQ_READ_64B_sum)
-          unit: Requests per kernel
+          unit: Requests
         GL1C-GLARB Read Requests - 128B:
           avg: AVG(GL1C_GL2_REQ_READ_128B_sum)
           min: MIN(GL1C_GL2_REQ_READ_128B_sum)
           max: MAX(GL1C_GL2_REQ_READ_128B_sum)
-          unit: Requests per kernel
+          unit: Requests
         GL1C-GLARB Read Requests - 256B:
           avg: AVG(GL1C_GL2_REQ_READ_256B_sum)
           min: MIN(GL1C_GL2_REQ_READ_256B_sum)
           max: MAX(GL1C_GL2_REQ_READ_256B_sum)
-          unit: Requests per kernel
+          unit: Requests
         GL1C-GLARB Write Requests:
           avg: AVG(GL1C_GL2_REQ_WRITE_sum)
           min: MIN(GL1C_GL2_REQ_WRITE_sum)
           max: MAX(GL1C_GL2_REQ_WRITE_sum)
-          unit: Requests per kernel
+          unit: Requests
         GL1C-GLARB Write Requests - 32B:
           avg: AVG(GL1C_GL2_REQ_WRITE_32B_sum)
           min: MIN(GL1C_GL2_REQ_WRITE_32B_sum)
           max: MAX(GL1C_GL2_REQ_WRITE_32B_sum)
-          unit: Requests per kernel
+          unit: Requests
         GL1C-GLARB Write Requests - 64B:
           avg: AVG(GL1C_GL2_REQ_WRITE_64B_sum)
           min: MIN(GL1C_GL2_REQ_WRITE_64B_sum)
           max: MAX(GL1C_GL2_REQ_WRITE_64B_sum)
-          unit: Requests per kernel
+          unit: Requests
         GL1C-GLARB Write Requests - 128B:
           avg: AVG(GL1C_GL2_REQ_WRITE_128B_sum)
           min: MIN(GL1C_GL2_REQ_WRITE_128B_sum)
           max: MAX(GL1C_GL2_REQ_WRITE_128B_sum)
-          unit: Requests per kernel
+          unit: Requests
         GL1C-GLARB Write Requests - 256B:
           avg: AVG(GL1C_GL2_REQ_WRITE_256B_sum)
           min: MIN(GL1C_GL2_REQ_WRITE_256B_sum)
           max: MAX(GL1C_GL2_REQ_WRITE_256B_sum)
-          unit: Requests per kernel
+          unit: Requests
         GL1C-GLARB Read Latency:
           avg: SUM(GL1C_GL2_REQ_READ_LEVEL_sum) / SUM(GL1C_GL2_REQ_READ_sum)
           min: MIN(GL1C_GL2_REQ_READ_LEVEL_sum / GL1C_GL2_REQ_READ_sum)
@@ -261,7 +261,7 @@ Panel Config:
           avg: AVG(GL1C_GL2_RET_ACK_sum)
           min: MIN(GL1C_GL2_RET_ACK_sum)
           max: MAX(GL1C_GL2_RET_ACK_sum)
-          unit: Count per kernel
+          unit: Count
   metrics_description:
     GL1A Utilization: >-
       Percentage of cycles the GL1 Arbiter is processing requests from GL0.

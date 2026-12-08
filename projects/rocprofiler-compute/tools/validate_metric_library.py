@@ -46,7 +46,7 @@ UNIT_ALIASES = {
     "Gbps": "GB/s",
     "GFLOPs": "GFLOP/s",
     "GIOPs": "GIOP/s",
-    "Req per kernel": "Requests per kernel",
+    "Req": "Requests",
     "Instr/cycle": "Instructions per Cycle",
     "Waves/cycle": "Wavefronts per Cycle",
     "Cycles/wave": "Cycles per Wavefront",

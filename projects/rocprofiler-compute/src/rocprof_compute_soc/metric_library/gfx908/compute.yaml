@@ -11,14 +11,14 @@ compute.cu_util:
 compute.inst_mix_branch:
   name: Branch Instructions
   formula: AVG(SQ_INSTS_BRANCH)
-  unit: Instructions per kernel
+  unit: Instructions
   description: >-
     The total number of branch operations issued. These typically consist of jump or
     branch operations and are used to implement control flow.
 compute.inst_mix_salu:
   name: SALU Instructions
   formula: AVG(SQ_INSTS_SALU)
-  unit: Instructions per kernel
+  unit: Instructions
   description: >-
     The total number of scalar arithmetic logic unit (SALU) operations issued, typically
     address calculations, literal constants and other operations that are uniform across
@@ -26,7 +26,7 @@ compute.inst_mix_salu:
 compute.inst_mix_smem:
   name: SMEM Instructions
   formula: AVG(SQ_INSTS_SMEM)
-  unit: Instructions per kernel
+  unit: Instructions
   description: >-
     The total number of scalar memory (SMEM) operations issued. These are typically used
     for loading kernel arguments, base-pointers and loads from HIP's __constant__

@@ -19,7 +19,7 @@ Panel Config:
       metric:
         ICache Requests:
           value: AVG(SQC_ICACHE_REQ_sum)
-          unit: Requests per kernel
+          unit: Requests
         ICache Utilization:
           value: 100 * SUM(SQC_ICACHE_BUSY_CYCLES_sum) / SUM(SQ_BUSY_CYCLES_sum)
           unit: Percent
@@ -49,7 +49,7 @@ Panel Config:
       metric:
         Dcache Requests:
           value: AVG(SQC_DCACHE_REQ_sum)
-          unit: Requests per kernel
+          unit: Requests
         Dcache Utilization:
           value: 100 * SUM(SQC_DCACHE_BUSY_CYCLES_sum) / SUM(SQ_BUSY_CYCLES_sum)
           unit: Percent
@@ -88,13 +88,13 @@ Panel Config:
           unit: Percent
         GL0 Read Requests:
           value: AVG(TX_VMW_REQ_READ_sum)
-          unit: Requests per kernel
+          unit: Requests
         GL0 Write Requests:
           value: AVG(TX_VMW_REQ_WRITE_sum)
-          unit: Requests per kernel
+          unit: Requests
         GL0 Atomic Requests:
           value: AVG(TX_VMW_VEC32_REQ_ATOMIC_sum)
-          unit: Requests per kernel
+          unit: Requests
         GL0 Hit Rate:
           value: SUM(TX_VMW_REQ_sum - TX_VMW_REQ_MISS_sum) / SUM(TX_VMW_REQ_sum) * 100
           unit: Percent
@@ -109,19 +109,19 @@ Panel Config:
       metric:
         LDS Load Instructions:
           value: AVG(TX_VCA_LDS_LOAD_WAVEFRONTS_sum)
-          unit: Instructions per kernel
+          unit: Instructions
         LDS Store Instructions:
           value: AVG(TX_VCA_LDS_STORE_WAVEFRONTS_sum)
-          unit: Instructions per kernel
+          unit: Instructions
         LDS Atomic Instructions:
           value: AVG(TX_VCA_LDS_ATOMIC_WAVEFRONTS_sum)
-          unit: Instructions per kernel
+          unit: Instructions
         Async Load Instructions:
           value: AVG(TX_VCA_ASYNC_LOAD_WAVEFRONT_sum)
-          unit: Instructions per kernel
+          unit: Instructions
         Async Store Instructions:
           value: AVG(TX_VCA_ASYNC_STORE_WAVEFRONT_sum)
-          unit: Instructions per kernel
+          unit: Instructions
         LDS Utilization:
           value: 100 * SUM(TX_VMW_LDS_INPUT_ACTIVE_sum) / SUM(TX_VMW_VMW_BUSY_sum)
           unit: Percent
@@ -151,10 +151,10 @@ Panel Config:
           unit: Bytes/s
         TDM Load Requests:
           value: AVG(TX_VCA_TENSOR_ASYNC_LOAD_DMA_REQUEST_sum)
-          unit: Requests per kernel
+          unit: Requests
         TDM Store Requests:
           value: AVG(TX_VCA_TENSOR_ASYNC_STORE_DMA_REQUEST_sum)
-          unit: Requests per kernel
+          unit: Requests
   - metric_table:
       id: 305
       title: GL0-GL1 Interface

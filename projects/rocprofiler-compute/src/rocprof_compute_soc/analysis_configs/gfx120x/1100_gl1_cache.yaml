@@ -17,7 +17,7 @@ Panel Config:
           avg: AVG(GL1C_REQ_sum)
           min: MIN(GL1C_REQ_sum)
           max: MAX(GL1C_REQ_sum)
-          unit: Count per kernel
+          unit: Count
   metrics_description:
     Total Requests: >-
       Requests received by GL1 from GL0.

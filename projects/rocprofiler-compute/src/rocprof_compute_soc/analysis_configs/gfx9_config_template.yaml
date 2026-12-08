@@ -224,13 +224,13 @@ panels:
     title: L2 Cache Hit Rate (Percent)
   - type: metric_table
     id: 3
-    title: L2 Requests (per kernel)
+    title: L2 Requests
   - type: metric_table
     id: 4
-    title: L2 Requests (per kernel)
+    title: L2 Requests
   - type: metric_table
     id: 5
-    title: L2-Fabric Requests (per kernel)
+    title: L2-Fabric Requests
   - type: metric_table
     id: 6
     title: L2-Fabric Read Latency (Cycles)
@@ -242,13 +242,13 @@ panels:
     title: L2-Fabric Atomic Latency (Cycles)
   - type: metric_table
     id: 9
-    title: L2-Fabric Read Stall (Cycles per kernel)
+    title: L2-Fabric Read Stall (Cycles)
   - type: metric_table
     id: 10
-    title: L2-Fabric Write and Atomic Stall (Cycles per kernel)
+    title: L2-Fabric Write and Atomic Stall (Cycles)
   - type: metric_table
     id: 12
-    title: L2-Fabric (128B read requests per kernel)
+    title: L2-Fabric (128B read requests)
 - file: pc_sampling.yaml
   panel_id: 21
   panel_title: PC Sampling

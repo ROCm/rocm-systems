@@ -26,12 +26,12 @@ Panel Config:
           avg: AVG(UTCL1_REQS_sum)
           min: MIN(UTCL1_REQS_sum)
           max: MAX(UTCL1_REQS_sum)
-          unit: Requests per kernel
+          unit: Requests
         Total Returns to UTCL0:
           avg: AVG(UTCL1_RTNS_sum)
           min: MIN(UTCL1_RTNS_sum)
           max: MAX(UTCL1_RTNS_sum)
-          unit: Count per kernel
+          unit: Count
         UTCL1 Lookup Hit Rate:
           avg: 100 * SUM(UTCL1_HITS_sum) / SUM(UTCL1_REQS_sum)
           min: 100 * MIN(UTCL1_HITS_sum / UTCL1_REQS_sum)
@@ -41,12 +41,12 @@ Panel Config:
           avg: AVG(UTCL1_UTCL2_REQS_sum)
           min: MIN(UTCL1_UTCL2_REQS_sum)
           max: MAX(UTCL1_UTCL2_REQS_sum)
-          unit: Requests per kernel
+          unit: Requests
         UTCL1-UTCL2 Returns:
           avg: AVG(UTCL1_UTCL2_RET_CNT_sum)
           min: MIN(UTCL1_UTCL2_RET_CNT_sum)
           max: MAX(UTCL1_UTCL2_RET_CNT_sum)
-          unit: Count per kernel
+          unit: Count
         UTCL1-UTCL2 Request Latency:
           avg: SUM(UTCL1_UTCL2_REQS_OUTSTANDING_sum) / SUM(UTCL1_UTCL2_REQS_sum)
           min: MIN(UTCL1_UTCL2_REQS_OUTSTANDING_sum / UTCL1_UTCL2_REQS_sum)

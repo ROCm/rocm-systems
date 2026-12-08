@@ -17,7 +17,7 @@ Panel Config:
           avg: AVG(SQ_WAVES_sum)
           min: MIN(SQ_WAVES_sum)
           max: MAX(SQ_WAVES_sum)
-          unit: Count per kernel
+          unit: Count
         Wave Dispatch Rate:
           avg: SUM(SQ_WAVES_sum) / SUM(GRBM_GUI_ACTIVE)
           min: MIN(SQ_WAVES_sum / GRBM_GUI_ACTIVE)

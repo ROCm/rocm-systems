@@ -91,22 +91,22 @@ Panel Config:
           avg: 4 * AVG(SQ_WAVE_CYCLES)
           min: 4 * MIN(SQ_WAVE_CYCLES)
           max: 4 * MAX(SQ_WAVE_CYCLES)
-          unit: Cycles per kernel
+          unit: Cycles
         Dependency Wait Cycles:
           avg: 4 * AVG(SQ_WAIT_ANY)
           min: 4 * MIN(SQ_WAIT_ANY)
           max: 4 * MAX(SQ_WAIT_ANY)
-          unit: Cycles per kernel
+          unit: Cycles
         Issue Wait Cycles:
           avg: 4 * AVG(SQ_WAIT_INST_ANY)
           min: 4 * MIN(SQ_WAIT_INST_ANY)
           max: 4 * MAX(SQ_WAIT_INST_ANY)
-          unit: Cycles per kernel
+          unit: Cycles
         Active Cycles:
           avg: 4 * AVG(SQ_ACTIVE_INST_ANY)
           min: 4 * MIN(SQ_ACTIVE_INST_ANY)
           max: 4 * MAX(SQ_ACTIVE_INST_ANY)
-          unit: Cycles per kernel
+          unit: Cycles
         Wavefront Occupancy:
           avg: SUM(SQ_LEVEL_WAVES_ACCUM) / SUM($GRBM_GUI_ACTIVE_PER_XCD)
           min: MIN(SQ_LEVEL_WAVES_ACCUM / $GRBM_GUI_ACTIVE_PER_XCD)

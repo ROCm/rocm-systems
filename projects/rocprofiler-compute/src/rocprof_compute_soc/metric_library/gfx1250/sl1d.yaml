@@ -62,11 +62,11 @@ sl1d.load_bw:
 sl1d.load_bw_norm:
   name: sL1D Load Bytes
   formula: 4 * AVG(SQC_SMEM_LOAD_DWORDS_sum)
-  unit: Bytes per kernel
+  unit: Bytes
   description: >-
     The number of bytes loaded through the Scalar Data Cache by scalar memory loads.
 sl1d.req:
   name: sL1D Requests
   formula: AVG(SQC_DCACHE_REQ_sum)
-  unit: Requests per kernel
+  unit: Requests
   description: Total Scalar Data Cache requests.

@@ -30,25 +30,25 @@ Panel Config:
           unit: Workgroups per CU
         Flat Read:
           value: AVG(TA_FLAT_READ_WAVEFRONTS_sum)
-          unit: Instructions per kernel
+          unit: Instructions
         Flat Write:
           value: AVG(TA_FLAT_WRITE_WAVEFRONTS_sum)
-          unit: Instructions per kernel
+          unit: Instructions
         Flat Atomic:
           value: AVG(TA_FLAT_ATOMIC_WAVEFRONTS_sum)
-          unit: Instructions per kernel
+          unit: Instructions
         Buffer Read:
           value: AVG(TA_BUFFER_READ_WAVEFRONTS_sum)
-          unit: Instructions per kernel
+          unit: Instructions
         Buffer Write:
           value: AVG(TA_BUFFER_WRITE_WAVEFRONTS_sum)
-          unit: Instructions per kernel
+          unit: Instructions
         Buffer Atomic:
           value: AVG(TA_BUFFER_ATOMIC_WAVEFRONTS_sum)
-          unit: Instructions per kernel
+          unit: Instructions
         LDS Instructions:
           value: AVG(SQ_INSTS_LDS)
-          unit: Instructions per kernel
+          unit: Instructions
         LDS Util:
           value: 100 * SUM(SQ_LDS_IDX_ACTIVE) / SUM($GRBM_GUI_ACTIVE_PER_XCD * $cu_per_gpu)
           unit: Percent
@@ -69,7 +69,7 @@ Panel Config:
           unit: Bytes/s
         sL1D Rd:
           value: AVG(SQC_DCACHE_REQ)
-          unit: Requests per kernel
+          unit: Requests
         sL1D Hit:
           value: 100 * SUM(SQC_DCACHE_HITS) / SUM(SQC_DCACHE_REQ)
           unit: Percent
@@ -78,7 +78,7 @@ Panel Config:
           unit: Bytes/s
         L1I Fetch:
           value: AVG(SQC_ICACHE_REQ)
-          unit: Requests per kernel
+          unit: Requests
         L1I Hit:
           value: 100 * SUM(SQC_ICACHE_HITS) / SUM(SQC_ICACHE_REQ)
           unit: Percent

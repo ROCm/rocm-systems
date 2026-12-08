@@ -1,7 +1,7 @@
 td.atomic_insts:
   name: TD Atomic Instructions
   formula: AVG(TD_ATOMIC_WAVEFRONT_sum)
-  unit: Instructions per kernel
+  unit: Instructions
   description: >-
     The number of atomic instructions submitted to the data-return unit by the address
     processor summed over all compute units on the accelerator. This is expected to be
@@ -16,14 +16,14 @@ td.busy:
 td.coalescable_insts:
   name: TD Coalescable Instructions
   formula: AVG(TD_COALESCABLE_WAVEFRONT_sum)
-  unit: Instructions per kernel
+  unit: Instructions
   description: >-
     The number of instructions submitted to the data-return unit by the address
     processor that were found to be coalescable.
 td.rd_insts:
   name: TD Read Instructions
   formula: AVG($td_load_wavefronts - $td_store_and_atomic_wavefronts)
-  unit: Instructions per kernel
+  unit: Instructions
   description: >-
     The number of read instructions submitted to the data-return unit by the address
     processor summed over all compute units on the accelerator. This is expected to be
@@ -38,7 +38,7 @@ td.tc_stall:
 td.wr_insts:
   name: TD Write Instructions
   formula: AVG(TD_STORE_WAVEFRONT_sum)
-  unit: Instructions per kernel
+  unit: Instructions
   description: >-
     The number of store instructions submitted to the data-return unit by the address
     processor summed over all compute units on the accelerator. This is expected to be

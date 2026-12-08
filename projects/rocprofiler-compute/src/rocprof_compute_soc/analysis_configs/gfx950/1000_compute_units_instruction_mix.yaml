@@ -16,37 +16,37 @@ Panel Config:
           avg: AVG(SQ_INSTS_VALU - SQ_INSTS_MFMA)
           min: MIN(SQ_INSTS_VALU - SQ_INSTS_MFMA)
           max: MAX(SQ_INSTS_VALU - SQ_INSTS_MFMA)
-          unit: Instructions per kernel
+          unit: Instructions
         VMEM:
           avg: AVG(SQ_INSTS_VMEM)
           min: MIN(SQ_INSTS_VMEM)
           max: MAX(SQ_INSTS_VMEM)
-          unit: Instructions per kernel
+          unit: Instructions
         LDS:
           avg: AVG(SQ_INSTS_LDS)
           min: MIN(SQ_INSTS_LDS)
           max: MAX(SQ_INSTS_LDS)
-          unit: Instructions per kernel
+          unit: Instructions
         MFMA:
           avg: AVG(SQ_INSTS_MFMA)
           min: MIN(SQ_INSTS_MFMA)
           max: MAX(SQ_INSTS_MFMA)
-          unit: Instructions per kernel
+          unit: Instructions
         SALU:
           avg: AVG(SQ_INSTS_SALU)
           min: MIN(SQ_INSTS_SALU)
           max: MAX(SQ_INSTS_SALU)
-          unit: Instructions per kernel
+          unit: Instructions
         SMEM:
           avg: AVG(SQ_INSTS_SMEM)
           min: MIN(SQ_INSTS_SMEM)
           max: MAX(SQ_INSTS_SMEM)
-          unit: Instructions per kernel
+          unit: Instructions
         Branch:
           avg: AVG(SQ_INSTS_BRANCH)
           min: MIN(SQ_INSTS_BRANCH)
           max: MAX(SQ_INSTS_BRANCH)
-          unit: Instructions per kernel
+          unit: Instructions
   - metric_table:
       id: 1002
       title: VALU Arithmetic Instruction Mix
@@ -61,77 +61,77 @@ Panel Config:
           avg: AVG(SQ_INSTS_VALU_INT32)
           min: MIN(SQ_INSTS_VALU_INT32)
           max: MAX(SQ_INSTS_VALU_INT32)
-          unit: Instructions per kernel
+          unit: Instructions
         INT64:
           avg: AVG(SQ_INSTS_VALU_INT64)
           min: MIN(SQ_INSTS_VALU_INT64)
           max: MAX(SQ_INSTS_VALU_INT64)
-          unit: Instructions per kernel
+          unit: Instructions
         F16-ADD:
           avg: AVG(SQ_INSTS_VALU_ADD_F16)
           min: MIN(SQ_INSTS_VALU_ADD_F16)
           max: MAX(SQ_INSTS_VALU_ADD_F16)
-          unit: Instructions per kernel
+          unit: Instructions
         F16-MUL:
           avg: AVG(SQ_INSTS_VALU_MUL_F16)
           min: MIN(SQ_INSTS_VALU_MUL_F16)
           max: MAX(SQ_INSTS_VALU_MUL_F16)
-          unit: Instructions per kernel
+          unit: Instructions
         F16-FMA:
           avg: AVG(SQ_INSTS_VALU_FMA_F16)
           min: MIN(SQ_INSTS_VALU_FMA_F16)
           max: MAX(SQ_INSTS_VALU_FMA_F16)
-          unit: Instructions per kernel
+          unit: Instructions
         F16-Trans:
           avg: AVG(SQ_INSTS_VALU_TRANS_F16)
           min: MIN(SQ_INSTS_VALU_TRANS_F16)
           max: MAX(SQ_INSTS_VALU_TRANS_F16)
-          unit: Instructions per kernel
+          unit: Instructions
         F32-ADD:
           avg: AVG(SQ_INSTS_VALU_ADD_F32)
           min: MIN(SQ_INSTS_VALU_ADD_F32)
           max: MAX(SQ_INSTS_VALU_ADD_F32)
-          unit: Instructions per kernel
+          unit: Instructions
         F32-MUL:
           avg: AVG(SQ_INSTS_VALU_MUL_F32)
           min: MIN(SQ_INSTS_VALU_MUL_F32)
           max: MAX(SQ_INSTS_VALU_MUL_F32)
-          unit: Instructions per kernel
+          unit: Instructions
         F32-FMA:
           avg: AVG(SQ_INSTS_VALU_FMA_F32)
           min: MIN(SQ_INSTS_VALU_FMA_F32)
           max: MAX(SQ_INSTS_VALU_FMA_F32)
-          unit: Instructions per kernel
+          unit: Instructions
         F32-Trans:
           avg: AVG(SQ_INSTS_VALU_TRANS_F32)
           min: MIN(SQ_INSTS_VALU_TRANS_F32)
           max: MAX(SQ_INSTS_VALU_TRANS_F32)
-          unit: Instructions per kernel
+          unit: Instructions
         F64-ADD:
           avg: AVG(SQ_INSTS_VALU_ADD_F64)
           min: MIN(SQ_INSTS_VALU_ADD_F64)
           max: MAX(SQ_INSTS_VALU_ADD_F64)
-          unit: Instructions per kernel
+          unit: Instructions
         F64-MUL:
           avg: AVG(SQ_INSTS_VALU_MUL_F64)
           min: MIN(SQ_INSTS_VALU_MUL_F64)
           max: MAX(SQ_INSTS_VALU_MUL_F64)
-          unit: Instructions per kernel
+          unit: Instructions
         F64-FMA:
           avg: AVG(SQ_INSTS_VALU_FMA_F64)
           min: MIN(SQ_INSTS_VALU_FMA_F64)
           max: MAX(SQ_INSTS_VALU_FMA_F64)
-          unit: Instructions per kernel
+          unit: Instructions
         F64-Trans:
           avg: AVG(SQ_INSTS_VALU_TRANS_F64)
           min: MIN(SQ_INSTS_VALU_TRANS_F64)
           max: MAX(SQ_INSTS_VALU_TRANS_F64)
-          unit: Instructions per kernel
+          unit: Instructions
         Conversion:
           avg: AVG(SQ_INSTS_VALU_CVT)
           min: MIN(SQ_INSTS_VALU_CVT)
           max: MAX(SQ_INSTS_VALU_CVT)
-          unit: Instructions per kernel
+          unit: Instructions
   - metric_table:
       id: 1003
       title: VMEM Instruction Mix
@@ -146,47 +146,47 @@ Panel Config:
           avg: AVG(TA_FLAT_WAVEFRONTS_sum)
           min: MIN(TA_FLAT_WAVEFRONTS_sum)
           max: MAX(TA_FLAT_WAVEFRONTS_sum)
-          unit: Instructions per kernel
+          unit: Instructions
         Global/Generic Read:
           avg: AVG(TA_FLAT_READ_WAVEFRONTS_sum)
           min: MIN(TA_FLAT_READ_WAVEFRONTS_sum)
           max: MAX(TA_FLAT_READ_WAVEFRONTS_sum)
-          unit: Instructions per kernel
+          unit: Instructions
         Global/Generic Write:
           avg: AVG(TA_FLAT_WRITE_WAVEFRONTS_sum)
           min: MIN(TA_FLAT_WRITE_WAVEFRONTS_sum)
           max: MAX(TA_FLAT_WRITE_WAVEFRONTS_sum)
-          unit: Instructions per kernel
+          unit: Instructions
         Global/Generic Atomic:
           avg: AVG(TA_FLAT_ATOMIC_WAVEFRONTS_sum)
           min: MIN(TA_FLAT_ATOMIC_WAVEFRONTS_sum)
           max: MAX(TA_FLAT_ATOMIC_WAVEFRONTS_sum)
-          unit: Instructions per kernel
+          unit: Instructions
         Spill/Stack Instr:
           avg: AVG(TA_BUFFER_WAVEFRONTS_sum)
           min: MIN(TA_BUFFER_WAVEFRONTS_sum)
           max: MAX(TA_BUFFER_WAVEFRONTS_sum)
-          unit: Instructions per kernel
+          unit: Instructions
         Spill/Stack Coalesceable Instr:
           avg: AVG(TA_BUFFER_COALESCEABLE_WAVEFRONTS_sum)
           min: MIN(TA_BUFFER_COALESCEABLE_WAVEFRONTS_sum)
           max: MAX(TA_BUFFER_COALESCEABLE_WAVEFRONTS_sum)
-          unit: Instructions per kernel
+          unit: Instructions
         Spill/Stack Read:
           avg: AVG(TA_BUFFER_READ_WAVEFRONTS_sum)
           min: MIN(TA_BUFFER_READ_WAVEFRONTS_sum)
           max: MAX(TA_BUFFER_READ_WAVEFRONTS_sum)
-          unit: Instructions per kernel
+          unit: Instructions
         Spill/Stack Write:
           avg: AVG(TA_BUFFER_WRITE_WAVEFRONTS_sum)
           min: MIN(TA_BUFFER_WRITE_WAVEFRONTS_sum)
           max: MAX(TA_BUFFER_WRITE_WAVEFRONTS_sum)
-          unit: Instructions per kernel
+          unit: Instructions
         Spill/Stack Atomic:
           avg: AVG(TA_BUFFER_ATOMIC_WAVEFRONTS_sum)
           min: MIN(TA_BUFFER_ATOMIC_WAVEFRONTS_sum)
           max: MAX(TA_BUFFER_ATOMIC_WAVEFRONTS_sum)
-          unit: Instructions per kernel
+          unit: Instructions
   - metric_table:
       id: 1004
       title: MFMA Arithmetic Instruction Mix
@@ -201,37 +201,37 @@ Panel Config:
           avg: AVG(SQ_INSTS_VALU_MFMA_I8)
           min: MIN(SQ_INSTS_VALU_MFMA_I8)
           max: MAX(SQ_INSTS_VALU_MFMA_I8)
-          unit: Instructions per kernel
+          unit: Instructions
         MFMA-F8:
           avg: AVG(SQ_INSTS_VALU_MFMA_F8)
           min: MIN(SQ_INSTS_VALU_MFMA_F8)
           max: MAX(SQ_INSTS_VALU_MFMA_F8)
-          unit: Instructions per kernel
+          unit: Instructions
         MFMA-F16:
           avg: AVG(SQ_INSTS_VALU_MFMA_F16)
           min: MIN(SQ_INSTS_VALU_MFMA_F16)
           max: MAX(SQ_INSTS_VALU_MFMA_F16)
-          unit: Instructions per kernel
+          unit: Instructions
         MFMA-BF16:
           avg: AVG(SQ_INSTS_VALU_MFMA_BF16)
           min: MIN(SQ_INSTS_VALU_MFMA_BF16)
           max: MAX(SQ_INSTS_VALU_MFMA_BF16)
-          unit: Instructions per kernel
+          unit: Instructions
         MFMA-F32:
           avg: AVG(SQ_INSTS_VALU_MFMA_F32)
           min: MIN(SQ_INSTS_VALU_MFMA_F32)
           max: MAX(SQ_INSTS_VALU_MFMA_F32)
-          unit: Instructions per kernel
+          unit: Instructions
         MFMA-F64:
           avg: AVG(SQ_INSTS_VALU_MFMA_F64)
           min: MIN(SQ_INSTS_VALU_MFMA_F64)
           max: MAX(SQ_INSTS_VALU_MFMA_F64)
-          unit: Instructions per kernel
+          unit: Instructions
         MFMA-F6F4:
           avg: AVG(SQ_INSTS_VALU_MFMA_F6F4)
           min: MIN(SQ_INSTS_VALU_MFMA_F6F4)
           max: MAX(SQ_INSTS_VALU_MFMA_F6F4)
-          unit: Instructions per kernel
+          unit: Instructions
   metrics_description:
     VALU: The total number of vector arithmetic logic unit (VALU) operations issued.
       These are the workhorses of the compute unit, and are used to execute a wide

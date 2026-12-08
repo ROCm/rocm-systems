@@ -95,7 +95,7 @@ fabric.pcie_wr_bw:
 fabric.rd_128b_ea0:
   name: L2-Fabric Read Requests (128B, EA0 Counter)
   formula: AVG(TCC_EA0_RDREQ_128B_sum)
-  unit: Requests per kernel
+  unit: Requests
   description: >-
     The total number of L2 requests to Infinity Fabric to read 128B of data from any
     memory location.

@@ -48,22 +48,22 @@ Panel Config:
           avg: AVG(TX_VCA_LDS_TOTAL_WAVEFRONTS_sum)
           min: MIN(TX_VCA_LDS_TOTAL_WAVEFRONTS_sum)
           max: MAX(TX_VCA_LDS_TOTAL_WAVEFRONTS_sum)
-          unit: Count per kernel
+          unit: Count
         LDS Load Instructions:
           avg: AVG(TX_VCA_LDS_LOAD_WAVEFRONTS_sum)
           min: MIN(TX_VCA_LDS_LOAD_WAVEFRONTS_sum)
           max: MAX(TX_VCA_LDS_LOAD_WAVEFRONTS_sum)
-          unit: Count per kernel
+          unit: Count
         LDS Store Instructions:
           avg: AVG(TX_VCA_LDS_STORE_WAVEFRONTS_sum)
           min: MIN(TX_VCA_LDS_STORE_WAVEFRONTS_sum)
           max: MAX(TX_VCA_LDS_STORE_WAVEFRONTS_sum)
-          unit: Count per kernel
+          unit: Count
         LDS Atomics Instructions:
           avg: AVG(TX_VCA_LDS_ATOMIC_WAVEFRONTS_sum)
           min: MIN(TX_VCA_LDS_ATOMIC_WAVEFRONTS_sum)
           max: MAX(TX_VCA_LDS_ATOMIC_WAVEFRONTS_sum)
-          unit: Count per kernel
+          unit: Count
   - metric_table:
       id: 803
       title: Shader-TXA Requests - VMEM
@@ -78,42 +78,42 @@ Panel Config:
           avg: AVG(TX_VCA_BUFFER_WAVEFRONTS_sum)
           min: MIN(TX_VCA_BUFFER_WAVEFRONTS_sum)
           max: MAX(TX_VCA_BUFFER_WAVEFRONTS_sum)
-          unit: Count per kernel
+          unit: Count
         Buffer Load Instructions:
           avg: AVG(TX_VCA_BUFFER_LOAD_WAVEFRONTS_sum)
           min: MIN(TX_VCA_BUFFER_LOAD_WAVEFRONTS_sum)
           max: MAX(TX_VCA_BUFFER_LOAD_WAVEFRONTS_sum)
-          unit: Count per kernel
+          unit: Count
         Buffer Store Instructions:
           avg: AVG(TX_VCA_BUFFER_STORE_WAVEFRONTS_sum)
           min: MIN(TX_VCA_BUFFER_STORE_WAVEFRONTS_sum)
           max: MAX(TX_VCA_BUFFER_STORE_WAVEFRONTS_sum)
-          unit: Count per kernel
+          unit: Count
         Buffer Atomics Instructions:
           avg: AVG(TX_VCA_BUFFER_ATOMIC_WAVEFRONTS_sum)
           min: MIN(TX_VCA_BUFFER_ATOMIC_WAVEFRONTS_sum)
           max: MAX(TX_VCA_BUFFER_ATOMIC_WAVEFRONTS_sum)
-          unit: Count per kernel
+          unit: Count
         Flat Instructions:
           avg: AVG(TX_VCA_FLAT_WAVEFRONTS_sum)
           min: MIN(TX_VCA_FLAT_WAVEFRONTS_sum)
           max: MAX(TX_VCA_FLAT_WAVEFRONTS_sum)
-          unit: Count per kernel
+          unit: Count
         Flat Load Instructions:
           avg: AVG(TX_VCA_FLAT_LOAD_WAVEFRONTS_sum)
           min: MIN(TX_VCA_FLAT_LOAD_WAVEFRONTS_sum)
           max: MAX(TX_VCA_FLAT_LOAD_WAVEFRONTS_sum)
-          unit: Count per kernel
+          unit: Count
         Flat Store Instructions:
           avg: AVG(TX_VCA_FLAT_STORE_WAVEFRONTS_sum)
           min: MIN(TX_VCA_FLAT_STORE_WAVEFRONTS_sum)
           max: MAX(TX_VCA_FLAT_STORE_WAVEFRONTS_sum)
-          unit: Count per kernel
+          unit: Count
         Flat Atomics Instructions:
           avg: AVG(TX_VCA_FLAT_ATOMIC_WAVEFRONTS_sum)
           min: MIN(TX_VCA_FLAT_ATOMIC_WAVEFRONTS_sum)
           max: MAX(TX_VCA_FLAT_ATOMIC_WAVEFRONTS_sum)
-          unit: Count per kernel
+          unit: Count
   - metric_table:
       id: 804
       title: Shader-TXA Requests - Async Load and Store
@@ -128,37 +128,37 @@ Panel Config:
           avg: AVG(TX_VCA_ASYNC_LOAD_WAVEFRONT_sum)
           min: MIN(TX_VCA_ASYNC_LOAD_WAVEFRONT_sum)
           max: MAX(TX_VCA_ASYNC_LOAD_WAVEFRONT_sum)
-          unit: Count per kernel
+          unit: Count
         Async Store Instruction:
           avg: AVG(TX_VCA_ASYNC_STORE_WAVEFRONT_sum)
           min: MIN(TX_VCA_ASYNC_STORE_WAVEFRONT_sum)
           max: MAX(TX_VCA_ASYNC_STORE_WAVEFRONT_sum)
-          unit: Count per kernel
+          unit: Count
         Async Direct Load Instruction:
           avg: AVG(TX_VCA_ASYNC_LOAD_WAVEFRONT_sum)
           min: MIN(TX_VCA_ASYNC_LOAD_WAVEFRONT_sum)
           max: MAX(TX_VCA_ASYNC_LOAD_WAVEFRONT_sum)
-          unit: Count per kernel
+          unit: Count
         Async Direct Store Instruction:
           avg: AVG(TX_VCA_ASYNC_STORE_WAVEFRONT_sum)
           min: MIN(TX_VCA_ASYNC_STORE_WAVEFRONT_sum)
           max: MAX(TX_VCA_ASYNC_STORE_WAVEFRONT_sum)
-          unit: Count per kernel
+          unit: Count
         Cluster Load Instruction:
           avg: AVG(TX_VCA_CLUSTER_LOAD_WAVEFRONT_sum)
           min: MIN(TX_VCA_CLUSTER_LOAD_WAVEFRONT_sum)
           max: MAX(TX_VCA_CLUSTER_LOAD_WAVEFRONT_sum)
-          unit: Count per kernel
+          unit: Count
         Async Cluster Load Instruction:
           avg: AVG(TX_VCA_ASYNC_CLUSTER_LOAD_WAVEFRONT_sum)
           min: MIN(TX_VCA_ASYNC_CLUSTER_LOAD_WAVEFRONT_sum)
           max: MAX(TX_VCA_ASYNC_CLUSTER_LOAD_WAVEFRONT_sum)
-          unit: Count per kernel
+          unit: Count
         Async Barrier Instruction:
           avg: AVG(TX_VCA_ASYNC_BARRIER_WAVEFRONT_sum)
           min: MIN(TX_VCA_ASYNC_BARRIER_WAVEFRONT_sum)
           max: MAX(TX_VCA_ASYNC_BARRIER_WAVEFRONT_sum)
-          unit: Count per kernel
+          unit: Count
   - metric_table:
       id: 805
       title: Shader-TXA Requests - TDM
@@ -173,27 +173,27 @@ Panel Config:
           avg: AVG(TX_VCA_TENSOR_DMA_WAVEFRONT_sum)
           min: MIN(TX_VCA_TENSOR_DMA_WAVEFRONT_sum)
           max: MAX(TX_VCA_TENSOR_DMA_WAVEFRONT_sum)
-          unit: Count per kernel
+          unit: Count
         TDM Async Load Instructions:
           avg: AVG(TX_VCA_TENSOR_ASYNC_LOAD_DMA_REQUEST_sum)
           min: MIN(TX_VCA_TENSOR_ASYNC_LOAD_DMA_REQUEST_sum)
           max: MAX(TX_VCA_TENSOR_ASYNC_LOAD_DMA_REQUEST_sum)
-          unit: Count per kernel
+          unit: Count
         TDM Async Store Instructions:
           avg: AVG(TX_VCA_TENSOR_ASYNC_STORE_DMA_REQUEST_sum)
           min: MIN(TX_VCA_TENSOR_ASYNC_STORE_DMA_REQUEST_sum)
           max: MAX(TX_VCA_TENSOR_ASYNC_STORE_DMA_REQUEST_sum)
-          unit: Count per kernel
+          unit: Count
         TDM Async Cluster Load Instructions:
           avg: AVG(TX_VCA_TENSOR_ASYNC_CLUSTER_LOAD_DMA_REQUEST_sum)
           min: MIN(TX_VCA_TENSOR_ASYNC_CLUSTER_LOAD_DMA_REQUEST_sum)
           max: MAX(TX_VCA_TENSOR_ASYNC_CLUSTER_LOAD_DMA_REQUEST_sum)
-          unit: Count per kernel
+          unit: Count
         TDM Async Barrier Instruction:
           avg: AVG(TX_VCA_TENSOR_ASYNC_BARRIER_DMA_REQUEST_sum)
           min: MIN(TX_VCA_TENSOR_ASYNC_BARRIER_DMA_REQUEST_sum)
           max: MAX(TX_VCA_TENSOR_ASYNC_BARRIER_DMA_REQUEST_sum)
-          unit: Count per kernel
+          unit: Count
   - metric_table:
       id: 806
       title: Shader-TXA Requests - Block Load and Store
@@ -208,12 +208,12 @@ Panel Config:
           avg: AVG(TX_VCA_BLOCK_LOAD_WAVEFRONTS_sum)
           min: MIN(TX_VCA_BLOCK_LOAD_WAVEFRONTS_sum)
           max: MAX(TX_VCA_BLOCK_LOAD_WAVEFRONTS_sum)
-          unit: Count per kernel
+          unit: Count
         Block Store Instruction:
           avg: AVG(TX_VCA_BLOCK_STORE_WAVEFRONTS_sum)
           min: MIN(TX_VCA_BLOCK_STORE_WAVEFRONTS_sum)
           max: MAX(TX_VCA_BLOCK_STORE_WAVEFRONTS_sum)
-          unit: Count per kernel
+          unit: Count
   - metric_table:
       id: 807
       title: Shader-TXA Interface

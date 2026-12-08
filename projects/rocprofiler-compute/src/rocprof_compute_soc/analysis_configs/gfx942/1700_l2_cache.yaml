@@ -117,32 +117,32 @@ Panel Config:
           avg: AVG(TCC_REQ_sum)
           min: MIN(TCC_REQ_sum)
           max: MAX(TCC_REQ_sum)
-          unit: Req per kernel
+          unit: Req
         Read Req:
           avg: AVG(TCC_READ_sum)
           min: MIN(TCC_READ_sum)
           max: MAX(TCC_READ_sum)
-          unit: Req per kernel
+          unit: Req
         Write Req:
           avg: AVG(TCC_WRITE_sum)
           min: MIN(TCC_WRITE_sum)
           max: MAX(TCC_WRITE_sum)
-          unit: Req per kernel
+          unit: Req
         Atomic Req:
           avg: AVG(TCC_ATOMIC_sum)
           min: MIN(TCC_ATOMIC_sum)
           max: MAX(TCC_ATOMIC_sum)
-          unit: Req per kernel
+          unit: Req
         Streaming Req:
           avg: AVG(TCC_STREAMING_REQ_sum)
           min: MIN(TCC_STREAMING_REQ_sum)
           max: MAX(TCC_STREAMING_REQ_sum)
-          unit: Req per kernel
+          unit: Req
         Probe Req:
           avg: AVG(TCC_PROBE_sum)
           min: MIN(TCC_PROBE_sum)
           max: MAX(TCC_PROBE_sum)
-          unit: Req per kernel
+          unit: Req
         Cache Hit:
           avg: 100 * SUM(TCC_HIT_sum) / SUM(TCC_HIT_sum + TCC_MISS_sum)
           min: 100 * MIN(TCC_HIT_sum / (TCC_HIT_sum + TCC_MISS_sum))
@@ -152,57 +152,57 @@ Panel Config:
           avg: AVG(TCC_HIT_sum)
           min: MIN(TCC_HIT_sum)
           max: MAX(TCC_HIT_sum)
-          unit: Hits per kernel
+          unit: Hits
         Misses:
           avg: AVG(TCC_MISS_sum)
           min: MIN(TCC_MISS_sum)
           max: MAX(TCC_MISS_sum)
-          unit: Misses per kernel
+          unit: Misses
         Writeback:
           avg: AVG(TCC_WRITEBACK_sum)
           min: MIN(TCC_WRITEBACK_sum)
           max: MAX(TCC_WRITEBACK_sum)
-          unit: Cachelines per kernel
+          unit: Cachelines
         Writeback (Internal):
           avg: AVG(TCC_NORMAL_WRITEBACK_sum)
           min: MIN(TCC_NORMAL_WRITEBACK_sum)
           max: MAX(TCC_NORMAL_WRITEBACK_sum)
-          unit: Cachelines per kernel
+          unit: Cachelines
         Writeback (vL1D Req):
           avg: AVG(TCC_ALL_TC_OP_WB_WRITEBACK_sum)
           min: MIN(TCC_ALL_TC_OP_WB_WRITEBACK_sum)
           max: MAX(TCC_ALL_TC_OP_WB_WRITEBACK_sum)
-          unit: Cachelines per kernel
+          unit: Cachelines
         Evict (Internal):
           avg: AVG(TCC_NORMAL_EVICT_sum)
           min: MIN(TCC_NORMAL_EVICT_sum)
           max: MAX(TCC_NORMAL_EVICT_sum)
-          unit: Cachelines per kernel
+          unit: Cachelines
         Evict (vL1D Req):
           avg: AVG(TCC_ALL_TC_OP_INV_EVICT_sum)
           min: MIN(TCC_ALL_TC_OP_INV_EVICT_sum)
           max: MAX(TCC_ALL_TC_OP_INV_EVICT_sum)
-          unit: Cachelines per kernel
+          unit: Cachelines
         NC Req:
           avg: AVG(TCC_NC_REQ_sum)
           min: MIN(TCC_NC_REQ_sum)
           max: MAX(TCC_NC_REQ_sum)
-          unit: Req per kernel
+          unit: Req
         UC Req:
           avg: AVG(TCC_UC_REQ_sum)
           min: MIN(TCC_UC_REQ_sum)
           max: MAX(TCC_UC_REQ_sum)
-          unit: Req per kernel
+          unit: Req
         CC Req:
           avg: AVG(TCC_CC_REQ_sum)
           min: MIN(TCC_CC_REQ_sum)
           max: MAX(TCC_CC_REQ_sum)
-          unit: Req per kernel
+          unit: Req
         RW Req:
           avg: AVG(TCC_RW_REQ_sum)
           min: MIN(TCC_RW_REQ_sum)
           max: MAX(TCC_RW_REQ_sum)
-          unit: Req per kernel
+          unit: Req
   - metric_table:
       id: 1704
       title: L2 Cache Stalls
@@ -246,62 +246,62 @@ Panel Config:
           avg: AVG(TCC_EA0_RDREQ_32B_sum)
           min: MIN(TCC_EA0_RDREQ_32B_sum)
           max: MAX(TCC_EA0_RDREQ_32B_sum)
-          unit: Req per kernel
+          unit: Req
         Read (64B):
           avg: AVG(TCC_EA0_RDREQ_sum - TCC_BUBBLE_sum - TCC_EA0_RDREQ_32B_sum)
           min: MIN(TCC_EA0_RDREQ_sum - TCC_BUBBLE_sum - TCC_EA0_RDREQ_32B_sum)
           max: MAX(TCC_EA0_RDREQ_sum - TCC_BUBBLE_sum - TCC_EA0_RDREQ_32B_sum)
-          unit: Req per kernel
+          unit: Req
         Read (128B):
           avg: AVG(TCC_BUBBLE_sum)
           min: MIN(TCC_BUBBLE_sum)
           max: MAX(TCC_BUBBLE_sum)
-          unit: Req per kernel
+          unit: Req
         Read (Uncached):
           avg: AVG(TCC_EA0_RD_UNCACHED_32B_sum)
           min: MIN(TCC_EA0_RD_UNCACHED_32B_sum)
           max: MAX(TCC_EA0_RD_UNCACHED_32B_sum)
-          unit: Req per kernel
+          unit: Req
         HBM Read:
           avg: AVG(TCC_EA0_RDREQ_DRAM_sum)
           min: MIN(TCC_EA0_RDREQ_DRAM_sum)
           max: MAX(TCC_EA0_RDREQ_DRAM_sum)
-          unit: Req per kernel
+          unit: Req
         Remote Read:
           avg: AVG(TCC_EA0_RDREQ_sum - TCC_EA0_RDREQ_DRAM_sum)
           min: MIN(TCC_EA0_RDREQ_sum - TCC_EA0_RDREQ_DRAM_sum)
           max: MAX(TCC_EA0_RDREQ_sum - TCC_EA0_RDREQ_DRAM_sum)
-          unit: Req per kernel
+          unit: Req
         Write and Atomic (32B):
           avg: AVG(TCC_EA0_WRREQ_sum - TCC_EA0_WRREQ_64B_sum)
           min: MIN(TCC_EA0_WRREQ_sum - TCC_EA0_WRREQ_64B_sum)
           max: MAX(TCC_EA0_WRREQ_sum - TCC_EA0_WRREQ_64B_sum)
-          unit: Req per kernel
+          unit: Req
         Write and Atomic (Uncached):
           avg: AVG(TCC_EA0_WR_UNCACHED_32B_sum)
           min: MIN(TCC_EA0_WR_UNCACHED_32B_sum)
           max: MAX(TCC_EA0_WR_UNCACHED_32B_sum)
-          unit: Req per kernel
+          unit: Req
         Write and Atomic (64B):
           avg: AVG(TCC_EA0_WRREQ_64B_sum)
           min: MIN(TCC_EA0_WRREQ_64B_sum)
           max: MAX(TCC_EA0_WRREQ_64B_sum)
-          unit: Req per kernel
+          unit: Req
         HBM Write and Atomic:
           avg: AVG(TCC_EA0_WRREQ_DRAM_sum)
           min: MIN(TCC_EA0_WRREQ_DRAM_sum)
           max: MAX(TCC_EA0_WRREQ_DRAM_sum)
-          unit: Req per kernel
+          unit: Req
         Remote Write and Atomic:
           avg: AVG(TCC_EA0_WRREQ_sum - TCC_EA0_WRREQ_DRAM_sum)
           min: MIN(TCC_EA0_WRREQ_sum - TCC_EA0_WRREQ_DRAM_sum)
           max: MAX(TCC_EA0_WRREQ_sum - TCC_EA0_WRREQ_DRAM_sum)
-          unit: Req per kernel
+          unit: Req
         Atomic:
           avg: AVG(TCC_EA0_ATOMIC_sum)
           min: MIN(TCC_EA0_ATOMIC_sum)
           max: MAX(TCC_EA0_ATOMIC_sum)
-          unit: Req per kernel
+          unit: Req
   metrics_description:
     Utilization: The ratio of the number of cycles an L2 channel was active, summed
       over all L2 channels on the accelerator over the total L2 cycles.

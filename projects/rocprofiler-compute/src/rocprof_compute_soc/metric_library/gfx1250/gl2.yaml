@@ -186,7 +186,7 @@ gl2.ea_wr_lat:
 gl2.gl2a_gl2c0_req:
   name: GL2A-GL2C0 Request
   formula: AVG(GL2A_REQ_GL2C0_sum)
-  unit: Requests per kernel
+  unit: Requests
   description: Number of requests forwarded by GL2 Arbiter to GL2 Cache partition 0.
 gl2.gl2a_gl2c0_req_stall_rate:
   name: GL2A-GL2C0 Request Stall Rate
@@ -198,7 +198,7 @@ gl2.gl2a_gl2c0_req_stall_rate:
 gl2.gl2a_gl2c1_req:
   name: GL2A-GL2C1 Request
   formula: AVG(GL2A_REQ_GL2C1_sum)
-  unit: Requests per kernel
+  unit: Requests
   description: Number of requests forwarded by GL2 Arbiter to GL2 Cache partition 1.
 gl2.gl2a_gl2c1_req_stall_rate:
   name: GL2A-GL2C1 Request Stall Rate
@@ -210,7 +210,7 @@ gl2.gl2a_gl2c1_req_stall_rate:
 gl2.gl2a_gl2c2_req:
   name: GL2A-GL2C2 Request
   formula: AVG(GL2A_REQ_GL2C2_sum)
-  unit: Requests per kernel
+  unit: Requests
   description: Number of requests forwarded by GL2 Arbiter to GL2 Cache partition 2.
 gl2.gl2a_gl2c2_req_stall_rate:
   name: GL2A-GL2C2 Request Stall Rate
@@ -222,7 +222,7 @@ gl2.gl2a_gl2c2_req_stall_rate:
 gl2.gl2a_gl2c3_req:
   name: GL2A-GL2C3 Request
   formula: AVG(GL2A_REQ_GL2C3_sum)
-  unit: Requests per kernel
+  unit: Requests
   description: Number of requests forwarded by GL2 Arbiter to GL2 Cache partition 3.
 gl2.gl2a_gl2c3_req_stall_rate:
   name: GL2A-GL2C3 Request Stall Rate

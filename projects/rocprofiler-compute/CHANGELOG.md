@@ -34,8 +34,8 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 
 ### Removed
 
-* Removed the analyze option `--normal-unit` (`-n`). Analyze always reports metrics per kernel, which was the default.
-  * The Memory Chart heading no longer shows the normalization, and table titles say "per kernel" instead of "per normUnit".
+* Removed the analyze option `--normal-unit` (`-n`). Analyze aggregates metrics over dispatches, which was the default. A metric that is normalized, for example per cycle, says so in its formula and description.
+  * Units, table titles and the Memory Chart heading no longer name a normalization unit.
 
 ### Optimized
 

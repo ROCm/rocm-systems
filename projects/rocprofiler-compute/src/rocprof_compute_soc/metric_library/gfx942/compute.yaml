@@ -1,7 +1,7 @@
 compute.f8_ops:
   name: F8 OPs
   formula: 512 * AVG(SQ_INSTS_VALU_MFMA_MOPS_F8)
-  unit: FLOPs per kernel
+  unit: FLOPs
   description: >-
     The total number of 8-bit floating-point operations executed on the MFMA units.
 compute.flops:
@@ -9,7 +9,7 @@ compute.flops:
 compute.inst_mix_mfma_f8:
   name: MFMA-F8 Instructions
   formula: AVG(SQ_INSTS_VALU_MFMA_F8)
-  unit: Instructions per kernel
+  unit: Instructions
   description: >-
     The total number of 8-bit floating point MFMA instructions issued. This is supported
     in AMD Instinct MI300 series and later only.

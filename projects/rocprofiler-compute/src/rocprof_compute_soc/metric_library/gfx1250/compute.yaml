@@ -6,70 +6,70 @@ compute.inst_cache_fetch_lat:
 compute.insts_async_load:
   name: Instructions - Async Load
   formula: AVG(SQ_INSTS_ASYNC_LOAD_sum)
-  unit: Count per kernel
+  unit: Count
   description: Number of asynchronous memory load instructions (TDM async loads) issued.
 compute.insts_async_store:
   name: Instructions - Async Store
   formula: AVG(SQ_INSTS_ASYNC_STORE_sum)
-  unit: Count per kernel
+  unit: Count
   description: >-
     Number of asynchronous memory store instructions (TDM async stores) issued.
 compute.insts_buffer_load:
   name: Instructions - Buffer Load
   formula: AVG(SQ_INSTS_BUFFER_LOAD_sum)
-  unit: Count per kernel
+  unit: Count
   description: Number of buffer load instructions issued.
 compute.insts_buffer_store:
   name: Instructions - Buffer Store
   formula: AVG(SQ_INSTS_BUFFER_STORE_sum)
-  unit: Count per kernel
+  unit: Count
   description: Number of buffer store instructions issued.
 compute.insts_double_precision:
   name: Instructions - Double Precision
   formula: AVG(SQ_INSTS_VALU_DP_sum)
-  unit: Count per kernel
+  unit: Count
   description: Number of double-precision VALU instructions issued.
 compute.insts_flat_load:
   name: Instructions - Flat Load
   formula: AVG(SQ_INSTS_FLAT_LOAD_sum)
-  unit: Count per kernel
+  unit: Count
   description: Number of flat-addressed load instructions issued.
 compute.insts_flat_store:
   name: Instructions - Flat Store
   formula: AVG(SQ_INSTS_FLAT_STORE_sum)
-  unit: Count per kernel
+  unit: Count
   description: Number of flat-addressed store instructions issued.
 compute.insts_global_scratch:
   name: Instructions - Global Scratch
   formula: AVG(SQ_INSTS_VEC32_GLOBAL_SCRATCH_sum)
-  unit: Count per kernel
+  unit: Count
   description: Number of global/scratch VMEM instructions issued.
 compute.insts_global_scratch_atomics:
   name: Instructions - Global Scratch Atomics
   formula: AVG(SQ_INSTS_VEC32_GLOBAL_SCRATCH_ATOMIC_sum)
-  unit: Count per kernel
+  unit: Count
   description: Number of global/scratch atomic instructions issued.
 compute.insts_global_scratch_load:
   name: Instructions - Global Scratch Load
   formula: AVG(SQ_INSTS_VEC32_GLOBAL_SCRATCH_LOAD_sum)
-  unit: Count per kernel
+  unit: Count
   description: Number of global/scratch load instructions issued.
 compute.insts_global_scratch_store:
   name: Instructions - Global Scratch Store
   formula: AVG(SQ_INSTS_VEC32_GLOBAL_SCRATCH_STORE_sum)
-  unit: Count per kernel
+  unit: Count
   description: Number of global/scratch store instructions issued.
 compute.insts_internal:
   name: Instructions - Internal
   formula: AVG(SQ_INSTS_INTERNAL_sum)
-  unit: Count per kernel
+  unit: Count
   description: >-
     Number of internal SQ instructions issued: bookkeeping or other work that is not
     visible to the user.
 compute.insts_lds:
   name: Instructions - LDS
   formula: AVG(SQ_INSTS_LDS_sum)
-  unit: Count per kernel
+  unit: Count
   description: >-
     Number of LDS instructions issued, including FLAT instructions that resolve to LDS.
     It counts instructions, not data movement, so it does not distinguish reads from
@@ -77,37 +77,37 @@ compute.insts_lds:
 compute.insts_lds_atomic_non_return:
   name: Instructions - LDS Atomic Non-Return
   formula: AVG(SQ_INSTS_VEC32_LDS_ATOMIC_NORTN_sum)
-  unit: Count per kernel
+  unit: Count
   description: Number of non-returning LDS atomic instructions issued.
 compute.insts_lds_atomic_return:
   name: Instructions - LDS Atomic Return
   formula: AVG(SQ_INSTS_VEC32_LDS_ATOMIC_RTN_sum)
-  unit: Count per kernel
+  unit: Count
   description: Number of returning LDS atomic instructions issued.
 compute.insts_lds_load:
   name: Instructions - LDS Load
   formula: AVG(SQ_INSTS_VEC32_LDS_LOAD_sum)
-  unit: Count per kernel
+  unit: Count
   description: Number of LDS load instructions issued.
 compute.insts_lds_other:
   name: Instructions - LDS Other
   formula: AVG(SQ_INSTS_VEC32_LDS_OTHER_sum)
-  unit: Count per kernel
+  unit: Count
   description: Number of miscellaneous LDS operations issued.
 compute.insts_lds_store:
   name: Instructions - LDS Store
   formula: AVG(SQ_INSTS_VEC32_LDS_STORE_sum)
-  unit: Count per kernel
+  unit: Count
   description: Number of LDS store instructions issued.
 compute.insts_multicast_load:
   name: Instructions - Multicast Load
   formula: AVG(SQ_INSTS_MULTICAST_LOAD_sum)
-  unit: Count per kernel
+  unit: Count
   description: Number of multicast load instructions issued.
 compute.insts_salu:
   name: Instructions - SALU
   formula: AVG(SQ_INSTS_SALU_sum)
-  unit: Count per kernel
+  unit: Count
   description: >-
     Number of SALU instructions issued. The SALU runs operations on values that are
     uniform across the wavefront. Efficient kernels often have a balance of VALU and
@@ -115,7 +115,7 @@ compute.insts_salu:
 compute.insts_smem:
   name: Instructions - SMEM
   formula: AVG(SQ_INSTS_SMEM_sum)
-  unit: Count per kernel
+  unit: Count
   description: >-
     Number of scalar memory (SMEM) instructions issued. SMEM loads constant and uniform
     data through the scalar cache. High counts may indicate heavy use of constant
@@ -123,19 +123,19 @@ compute.insts_smem:
 compute.insts_tdm:
   name: Instructions - TDM
   formula: AVG(SQ_INSTS_TDM_sum)
-  unit: Count per kernel
+  unit: Count
   description: Number of Tensor Data Mover instructions issued.
 compute.insts_transcendental:
   name: Instructions - Transcendental
   formula: AVG(SQ_INSTS_VALU_TRANS_sum)
-  unit: Count per kernel
+  unit: Count
   description: >-
     Number of transcendental VALU instructions issued. These are hardware approximations
     such as sin, cos and log on the VALU.
 compute.insts_valu:
   name: Instructions - VALU
   formula: AVG(SQ_INSTS_VALU_sum)
-  unit: Count per kernel
+  unit: Count
   description: >-
     Number of VALU instructions issued. The VALU runs arithmetic and logic operations
     across all work-items in a wavefront. High VALU counts indicate compute-intensive
@@ -143,7 +143,7 @@ compute.insts_valu:
 compute.insts_vmem:
   name: Instructions - VMEM
   formula: AVG(SQ_INSTS_TEX_sum)
-  unit: Count per kernel
+  unit: Count
   description: >-
     Number of vector memory (VMEM) instructions issued, including global, buffer and
     texture operations. High VMEM counts relative to VALU may indicate memory-bound
@@ -151,17 +151,17 @@ compute.insts_vmem:
 compute.insts_vmem_atomic_non_return:
   name: Instructions - VMEM Atomic Non-Return
   formula: AVG(SQ_INSTS_TEX_ATOMIC_NORTN_sum)
-  unit: Count per kernel
+  unit: Count
   description: Number of non-returning VMEM atomic instructions issued.
 compute.insts_vmem_atomic_return:
   name: Instructions - VMEM Atomic Return
   formula: AVG(SQ_INSTS_TEX_ATOMIC_RTN_sum)
-  unit: Count per kernel
+  unit: Count
   description: Number of returning VMEM atomic instructions issued.
 compute.insts_vmem_flat:
   name: Instructions - VMEM Flat
   formula: AVG(SQ_INSTS_FLAT_sum)
-  unit: Count per kernel
+  unit: Count
   description: Number of flat-addressed VMEM instructions issued.
 compute.ipc:
   name: IPC
@@ -205,12 +205,12 @@ compute.total_flops:
 compute.total_insts:
   name: Total Instructions
   formula: AVG(SQ_INSTS_ALL_sum)
-  unit: Count per kernel
+  unit: Count
   description: Total instructions issued.
 compute.total_lds_insts:
   name: Total LDS Instructions
   formula: AVG(SQ_INSTS_VEC32_LDS_sum)
-  unit: Count per kernel
+  unit: Count
   description: Total LDS instructions issued.
 compute.valu_flops_fp16:
   name: VALU FLOPs (FP16)
@@ -233,63 +233,63 @@ compute.valu_flops_fp64:
 compute.valu_fp_operations_fp16:
   name: VALU FP Operations - FP16
   formula: AVG(SP_VALU_FLOPS_FP16_sum)
-  unit: Count per kernel
+  unit: Count
   description: Total FP16 operations executed by VALU.
 compute.valu_fp_operations_fp16_trans:
   name: VALU FP Operations - FP16 Trans
   formula: AVG(SP_VALU_FLOPS_FP16_TRANS_sum)
-  unit: Count per kernel
+  unit: Count
   description: Total FP16 transcendental operations executed by VALU.
 compute.valu_fp_operations_fp32:
   name: VALU FP Operations - FP32
   formula: AVG(SP_VALU_FLOPS_FP32_sum)
-  unit: Count per kernel
+  unit: Count
   description: Total FP32 operations executed by VALU.
 compute.valu_fp_operations_fp32_trans:
   name: VALU FP Operations - FP32 Trans
   formula: AVG(SP_VALU_FLOPS_FP32_TRANS_sum)
-  unit: Count per kernel
+  unit: Count
   description: Total FP32 transcendental operations executed by VALU.
 compute.valu_fp_operations_fp64:
   name: VALU FP Operations - FP64
   formula: AVG(SP_VALU_FLOPS_FP64_sum)
-  unit: Count per kernel
+  unit: Count
   description: Total FP64 operations executed by VALU.
 compute.valu_fp_operations_fp64_trans:
   name: VALU FP Operations - FP64 Trans
   formula: AVG(SP_VALU_FLOPS_FP64_TRANS_sum)
-  unit: Count per kernel
+  unit: Count
   description: Total FP64 transcendental operations executed by VALU.
 compute.valu_insts_cmacc:
   name: VALU Instructions - CMACC
   formula: AVG(SQ_INSTS_VALU_CMACC_sum)
-  unit: Count per kernel
+  unit: Count
   description: >-
     Number of instructions issued that execute on the CMACC (core multiply-accumulate)
     pipeline.
 compute.valu_insts_smacc:
   name: VALU Instructions - SMACC
   formula: AVG(SQ_INSTS_VALU_SMACC_sum)
-  unit: Count per kernel
+  unit: Count
   description: >-
     Number of instructions issued that execute on the SMACC (side multiply-accumulate /
     transcendental) pipeline.
 compute.valu_insts_wmma:
   name: VALU Instructions - WMMA
   formula: AVG(SQ_INSTS_VEC32_VALU_WMMA_sum)
-  unit: Count per kernel
+  unit: Count
   description: Number of WMMA instructions issued.
 compute.valu_insts_xdl:
   name: VALU Instructions - XDL
   formula: AVG(SQ_INSTS_VALU_XDLMACC_sum)
-  unit: Count per kernel
+  unit: Count
   description: >-
     Number of instructions issued that execute on the XDL (eXtreme Deep Learning / WMMA)
     pipeline.
 compute.valu_integer_operations:
   name: VALU Integer Operations
   formula: AVG(SP_VALU_IOPS_sum)
-  unit: Count per kernel
+  unit: Count
   description: Total integer operations executed by VALU.
 compute.valu_iops:
   name: VALU IOPs
@@ -395,52 +395,52 @@ compute.wmma_flops_mxfp8:
 compute.wmma_fp_operations_bf16:
   name: WMMA FP Operations - BF16
   formula: AVG(SQ_VALU_WMMA_FLOP_BF16_sum)
-  unit: Count per kernel
+  unit: Count
   description: Total BF16 WMMA instruction dispatches.
 compute.wmma_fp_operations_fp16:
   name: WMMA FP Operations - FP16
   formula: AVG(SQ_VALU_WMMA_FLOP_FP16_sum)
-  unit: Count per kernel
+  unit: Count
   description: Total FP16 WMMA instruction dispatches.
 compute.wmma_fp_operations_fp32:
   name: WMMA FP Operations - FP32
   formula: AVG(SQ_VALU_WMMA_FLOP_FP32_sum)
-  unit: Count per kernel
+  unit: Count
   description: Total FP32 WMMA instruction dispatches.
 compute.wmma_fp_operations_fp4:
   name: WMMA FP Operations - FP4
   formula: AVG(SQ_VALU_WMMA_FLOP_FP4_sum)
-  unit: Count per kernel
+  unit: Count
   description: Total FP4 WMMA instruction dispatches.
 compute.wmma_fp_operations_fp6:
   name: WMMA FP Operations - FP6
   formula: AVG(SQ_VALU_WMMA_FLOP_FP6_sum)
-  unit: Count per kernel
+  unit: Count
   description: Total FP6 WMMA instruction dispatches.
 compute.wmma_fp_operations_fp64:
   name: WMMA FP Operations - FP64
   formula: AVG(SQ_VALU_WMMA_FLOP_FP64_sum)
-  unit: Count per kernel
+  unit: Count
   description: Total FP64 WMMA instruction dispatches.
 compute.wmma_fp_operations_fp6fp4:
   name: WMMA FP Operations - FP6FP4
   formula: AVG(SQ_VALU_WMMA_FLOP_F6F4_sum)
-  unit: Count per kernel
+  unit: Count
   description: Total mixed FP6/FP4 WMMA instruction dispatches.
 compute.wmma_fp_operations_fp8:
   name: WMMA FP Operations - FP8
   formula: AVG(SQ_VALU_WMMA_FLOP_FP8_sum)
-  unit: Count per kernel
+  unit: Count
   description: Total FP8 WMMA instruction dispatches.
 compute.wmma_int_operations_int4:
   name: WMMA Int Operations - Int4
   formula: AVG(SQ_VALU_WMMA_FLOP_I4_sum)
-  unit: Count per kernel
+  unit: Count
   description: Total Int4 WMMA instruction dispatches.
 compute.wmma_int_operations_int8:
   name: WMMA Int Operations - Int8
   formula: AVG(SQ_VALU_WMMA_FLOP_I8_sum)
-  unit: Count per kernel
+  unit: Count
   description: Total Int8 WMMA instruction dispatches.
 compute.wmma_iops_int4:
   name: WMMA IOPs (Int4)

@@ -47,7 +47,7 @@ Panel Config:
           avg: AVG(SPI_CSN_WAVE)
           min: MIN(SPI_CSN_WAVE)
           max: MAX(SPI_CSN_WAVE)
-          unit: Count per kernel
+          unit: Count
         Wave Dispatch Rate:
           avg: SUM(SPI_CSN_WAVE) / SUM(GRBM_GUI_ACTIVE)
           min: MIN(SPI_CSN_WAVE / GRBM_GUI_ACTIVE)

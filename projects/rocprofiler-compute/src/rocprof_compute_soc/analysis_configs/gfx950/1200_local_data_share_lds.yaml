@@ -36,22 +36,22 @@ Panel Config:
           avg: AVG(SQ_INSTS_LDS)
           min: MIN(SQ_INSTS_LDS)
           max: MAX(SQ_INSTS_LDS)
-          unit: Instructions per kernel
+          unit: Instructions
         LDS LOAD:
           avg: AVG(SQ_INSTS_LDS_LOAD)
           min: MIN(SQ_INSTS_LDS_LOAD)
           max: MAX(SQ_INSTS_LDS_LOAD)
-          unit: Instructions per kernel
+          unit: Instructions
         LDS STORE:
           avg: AVG(SQ_INSTS_LDS_STORE)
           min: MIN(SQ_INSTS_LDS_STORE)
           max: MAX(SQ_INSTS_LDS_STORE)
-          unit: Instructions per kernel
+          unit: Instructions
         LDS ATOMIC:
           avg: AVG(SQ_INSTS_LDS_ATOMIC)
           min: MIN(SQ_INSTS_LDS_ATOMIC)
           max: MAX(SQ_INSTS_LDS_ATOMIC)
-          unit: Instructions per kernel
+          unit: Instructions
         LDS LOAD Bandwidth:
           avg: 64 * SUM(SQ_INSTS_LDS_LOAD_BANDWIDTH) / SUM(End_Timestamp - Start_Timestamp)
           min: 64 * MIN(SQ_INSTS_LDS_LOAD_BANDWIDTH / (End_Timestamp - Start_Timestamp))
@@ -86,42 +86,42 @@ Panel Config:
           avg: AVG(SQ_LDS_IDX_ACTIVE)
           min: MIN(SQ_LDS_IDX_ACTIVE)
           max: MAX(SQ_LDS_IDX_ACTIVE)
-          unit: Cycles per kernel
+          unit: Cycles
         Atomic Return Cycles:
           avg: AVG(SQ_LDS_ATOMIC_RETURN)
           min: MIN(SQ_LDS_ATOMIC_RETURN)
           max: MAX(SQ_LDS_ATOMIC_RETURN)
-          unit: Cycles per kernel
+          unit: Cycles
         Bank Conflict:
           avg: AVG(SQ_LDS_BANK_CONFLICT)
           min: MIN(SQ_LDS_BANK_CONFLICT)
           max: MAX(SQ_LDS_BANK_CONFLICT)
-          unit: Cycles per kernel
+          unit: Cycles
         Addr Conflict:
           avg: AVG(SQ_LDS_ADDR_CONFLICT)
           min: MIN(SQ_LDS_ADDR_CONFLICT)
           max: MAX(SQ_LDS_ADDR_CONFLICT)
-          unit: Cycles per kernel
+          unit: Cycles
         Unaligned Stall:
           avg: AVG(SQ_LDS_UNALIGNED_STALL)
           min: MIN(SQ_LDS_UNALIGNED_STALL)
           max: MAX(SQ_LDS_UNALIGNED_STALL)
-          unit: Cycles per kernel
+          unit: Cycles
         Mem Violations:
           avg: AVG(SQ_LDS_MEM_VIOLATIONS)
           min: MIN(SQ_LDS_MEM_VIOLATIONS)
           max: MAX(SQ_LDS_MEM_VIOLATIONS)
-          unit: Accesses per kernel
+          unit: Accesses
         LDS Command FIFO Full Rate:
           avg: AVG(SQ_LDS_CMD_FIFO_FULL)
           min: MIN(SQ_LDS_CMD_FIFO_FULL)
           max: MAX(SQ_LDS_CMD_FIFO_FULL)
-          unit: Cycles per kernel
+          unit: Cycles
         LDS Data FIFO Full Rate:
           avg: AVG(SQ_LDS_DATA_FIFO_FULL)
           min: MIN(SQ_LDS_DATA_FIFO_FULL)
           max: MAX(SQ_LDS_DATA_FIFO_FULL)
-          unit: Cycles per kernel
+          unit: Cycles
   metrics_description:
     Utilization: Indicates what percent of the kernel's duration the LDS was actively
       executing instructions (including, but not limited to, load, store, atomic and

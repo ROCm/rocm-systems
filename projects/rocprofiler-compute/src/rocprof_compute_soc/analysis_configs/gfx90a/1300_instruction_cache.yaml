@@ -33,22 +33,22 @@ Panel Config:
           avg: AVG(SQC_ICACHE_REQ)
           min: MIN(SQC_ICACHE_REQ)
           max: MAX(SQC_ICACHE_REQ)
-          unit: Requests per kernel
+          unit: Requests
         Hits:
           avg: AVG(SQC_ICACHE_HITS)
           min: MIN(SQC_ICACHE_HITS)
           max: MAX(SQC_ICACHE_HITS)
-          unit: Requests per kernel
+          unit: Requests
         Misses - Non Duplicated:
           avg: AVG(SQC_ICACHE_MISSES)
           min: MIN(SQC_ICACHE_MISSES)
           max: MAX(SQC_ICACHE_MISSES)
-          unit: Requests per kernel
+          unit: Requests
         Misses - Duplicated:
           avg: AVG(SQC_ICACHE_MISSES_DUPLICATE)
           min: MIN(SQC_ICACHE_MISSES_DUPLICATE)
           max: MAX(SQC_ICACHE_MISSES_DUPLICATE)
-          unit: Requests per kernel
+          unit: Requests
         Cache Hit Rate:
           avg: 100 * SUM(SQC_ICACHE_HITS) / SUM(SQC_ICACHE_HITS + SQC_ICACHE_MISSES + SQC_ICACHE_MISSES_DUPLICATE)
           min: 100 * MIN(SQC_ICACHE_HITS / (SQC_ICACHE_HITS + SQC_ICACHE_MISSES + SQC_ICACHE_MISSES_DUPLICATE))

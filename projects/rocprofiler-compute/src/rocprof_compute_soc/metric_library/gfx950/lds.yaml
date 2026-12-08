@@ -3,7 +3,7 @@ lds.ai:
 lds.atomic:
   name: LDS ATOMIC
   formula: AVG(SQ_INSTS_LDS_ATOMIC)
-  unit: Instructions per kernel
+  unit: Instructions
   description: The total number of LDS atomic instructions.
 lds.atomic_bw:
   name: LDS ATOMIC Bandwidth
@@ -15,7 +15,7 @@ lds.atomic_bw:
 lds.command_fifo_full_rate:
   name: LDS Command FIFO Full Rate
   formula: AVG(SQ_LDS_CMD_FIFO_FULL)
-  unit: Cycles per kernel
+  unit: Cycles
   description: >-
     The number of cycles where the LDS command FIFO was full. High values indicate
     backpressure in LDS instruction dispatch, which may stall wavefronts waiting to
@@ -23,7 +23,7 @@ lds.command_fifo_full_rate:
 lds.data_fifo_full_rate:
   name: LDS Data FIFO Full Rate
   formula: AVG(SQ_LDS_DATA_FIFO_FULL)
-  unit: Cycles per kernel
+  unit: Cycles
   description: >-
     The number of cycles where the LDS data FIFO was full. High values indicate
     backpressure in LDS data return path, which may stall wavefronts waiting for LDS
@@ -31,7 +31,7 @@ lds.data_fifo_full_rate:
 lds.load:
   name: LDS LOAD
   formula: AVG(SQ_INSTS_LDS_LOAD)
-  unit: Instructions per kernel
+  unit: Instructions
   description: The total number of LDS load instructions.
 lds.load_bw:
   name: LDS LOAD Bandwidth
@@ -43,7 +43,7 @@ lds.load_bw:
 lds.store:
   name: LDS STORE
   formula: AVG(SQ_INSTS_LDS_STORE)
-  unit: Instructions per kernel
+  unit: Instructions
   description: The total number of LDS store instructions.
 lds.store_bw:
   name: LDS STORE Bandwidth

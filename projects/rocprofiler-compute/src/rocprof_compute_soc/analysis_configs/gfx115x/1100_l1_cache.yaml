@@ -50,22 +50,22 @@ Panel Config:
           avg: AVG(GL1C_REQ_sum)
           min: MIN(GL1C_REQ_sum)
           max: MAX(GL1C_REQ_sum)
-          unit: Count per kernel
+          unit: Count
         Read Requests:
           avg: AVG(GL1C_REQ_READ_sum)
           min: MIN(GL1C_REQ_READ_sum)
           max: MAX(GL1C_REQ_READ_sum)
-          unit: Count per kernel
+          unit: Count
         Write Requests:
           avg: AVG(GL1C_REQ_WRITE_sum)
           min: MIN(GL1C_REQ_WRITE_sum)
           max: MAX(GL1C_REQ_WRITE_sum)
-          unit: Count per kernel
+          unit: Count
         Miss Requests:
           avg: AVG(GL1C_REQ_MISS_sum)
           min: MIN(GL1C_REQ_MISS_sum)
           max: MAX(GL1C_REQ_MISS_sum)
-          unit: Count per kernel
+          unit: Count
 
   # =========================================================================
   # GL1 Cache Performance
@@ -103,17 +103,17 @@ Panel Config:
           avg: AVG(GL1C_GL2_REQ_READ_sum)
           min: MIN(GL1C_GL2_REQ_READ_sum)
           max: MAX(GL1C_GL2_REQ_READ_sum)
-          unit: Count per kernel
+          unit: Count
         GL2 Read 128B Requests:
           avg: AVG(GL1C_GL2_REQ_READ_128B_sum)
           min: MIN(GL1C_GL2_REQ_READ_128B_sum)
           max: MAX(GL1C_GL2_REQ_READ_128B_sum)
-          unit: Count per kernel
+          unit: Count
         GL2 Write Requests:
           avg: AVG(GL1C_GL2_REQ_WRITE_sum)
           min: MIN(GL1C_GL2_REQ_WRITE_sum)
           max: MAX(GL1C_GL2_REQ_WRITE_sum)
-          unit: Count per kernel
+          unit: Count
 
   # =========================================================================
   # GL1 Cache Stalls
@@ -132,12 +132,12 @@ Panel Config:
           avg: AVG(GL1C_STALL_GL2_GL1_sum)
           min: MIN(GL1C_STALL_GL2_GL1_sum)
           max: MAX(GL1C_STALL_GL2_GL1_sum)
-          unit: Cycles per kernel
+          unit: Cycles
         LFIFO Full Stall:
           avg: AVG(GL1C_STALL_LFIFO_FULL_sum)
           min: MIN(GL1C_STALL_LFIFO_FULL_sum)
           max: MAX(GL1C_STALL_LFIFO_FULL_sum)
-          unit: Cycles per kernel
+          unit: Cycles
 
   metrics_description:
     GL1 Cache Busy: >-

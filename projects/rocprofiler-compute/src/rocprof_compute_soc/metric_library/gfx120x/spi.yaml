@@ -1,7 +1,7 @@
 spi.compute_wave_dispatches:
   name: Compute Wave Dispatches
   formula: AVG(SQ_WAVES_sum)
-  unit: Count per kernel
+  unit: Count
   description: Wavefronts dispatched.
 spi.wave_dispatch_rate:
   name: Wave Dispatch Rate

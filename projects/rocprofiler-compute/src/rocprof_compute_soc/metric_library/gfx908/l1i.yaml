@@ -36,7 +36,7 @@ l1i.hit_rate_incl_dup:
 l1i.hits:
   name: L1I Hits
   formula: AVG(SQC_ICACHE_HITS)
-  unit: Requests per kernel
+  unit: Requests
   description: >-
     The total number of L1I requests that hit on a previously loaded cache line.
 l1i.hits_per_req:
@@ -63,19 +63,19 @@ l1i.l2_bw_util:
 l1i.misses_duplicated:
   name: L1I Misses - Duplicated
   formula: AVG(SQC_ICACHE_MISSES_DUPLICATE)
-  unit: Requests per kernel
+  unit: Requests
   description: >-
     The total number of L1I requests that missed on a cache line that were already
     pending due to another request.
 l1i.misses_non_duplicated:
   name: L1I Misses - Non Duplicated
   formula: AVG(SQC_ICACHE_MISSES)
-  unit: Requests per kernel
+  unit: Requests
   description: >-
     The total number of L1I requests that missed on a cache line that were not already
     pending due to another request.
 l1i.req:
   name: L1I Requests
   formula: AVG(SQC_ICACHE_REQ)
-  unit: Requests per kernel
+  unit: Requests
   description: The total number of requests made to the L1I.

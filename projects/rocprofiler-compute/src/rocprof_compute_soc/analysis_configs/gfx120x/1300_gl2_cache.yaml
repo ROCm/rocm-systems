@@ -17,32 +17,32 @@ Panel Config:
           avg: AVG(GL2C_REQ_sum)
           min: MIN(GL2C_REQ_sum)
           max: MAX(GL2C_REQ_sum)
-          unit: Count per kernel
+          unit: Count
         Read Requests:
           avg: AVG(GL2C_READ_sum)
           min: MIN(GL2C_READ_sum)
           max: MAX(GL2C_READ_sum)
-          unit: Count per kernel
+          unit: Count
         Write Requests:
           avg: AVG(GL2C_WRITE_sum)
           min: MIN(GL2C_WRITE_sum)
           max: MAX(GL2C_WRITE_sum)
-          unit: Count per kernel
+          unit: Count
         Atomic Requests:
           avg: AVG(GL2C_ATOMIC_sum)
           min: MIN(GL2C_ATOMIC_sum)
           max: MAX(GL2C_ATOMIC_sum)
-          unit: Count per kernel
+          unit: Count
         EA Read Requests (Memory):
           avg: AVG(GL2C_EA_RDREQ_DRAM_sum)
           min: MIN(GL2C_EA_RDREQ_DRAM_sum)
           max: MAX(GL2C_EA_RDREQ_DRAM_sum)
-          unit: Count per kernel
+          unit: Count
         EA Write Requests (Memory):
           avg: AVG(GL2C_EA_WRREQ_DRAM_sum)
           min: MIN(GL2C_EA_WRREQ_DRAM_sum)
           max: MAX(GL2C_EA_WRREQ_DRAM_sum)
-          unit: Count per kernel
+          unit: Count
   - metric_table:
       id: 1311
       title: GL2 Cache Performance
@@ -62,12 +62,12 @@ Panel Config:
           avg: AVG(GL2C_HIT_sum)
           min: MIN(GL2C_HIT_sum)
           max: MAX(GL2C_HIT_sum)
-          unit: Count per kernel
+          unit: Count
         GL2 Cache Misses:
           avg: AVG(GL2C_MISS_sum)
           min: MIN(GL2C_MISS_sum)
           max: MAX(GL2C_MISS_sum)
-          unit: Count per kernel
+          unit: Count
   metrics_description:
     Total Requests: >-
       Requests to GL2.

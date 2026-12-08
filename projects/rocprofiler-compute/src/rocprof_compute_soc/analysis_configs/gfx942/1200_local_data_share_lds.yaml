@@ -36,7 +36,7 @@ Panel Config:
           avg: AVG(SQ_INSTS_LDS)
           min: MIN(SQ_INSTS_LDS)
           max: MAX(SQ_INSTS_LDS)
-          unit: Instructions per kernel
+          unit: Instructions
         Theoretical Bandwidth:
           avg: SUM((SQ_LDS_IDX_ACTIVE - SQ_LDS_BANK_CONFLICT) * 4 * TO_INT($lds_banks_per_cu)) / SUM(End_Timestamp - Start_Timestamp)
           min: MIN((SQ_LDS_IDX_ACTIVE - SQ_LDS_BANK_CONFLICT) * 4 * TO_INT($lds_banks_per_cu) / (End_Timestamp - Start_Timestamp))
@@ -56,32 +56,32 @@ Panel Config:
           avg: AVG(SQ_LDS_IDX_ACTIVE)
           min: MIN(SQ_LDS_IDX_ACTIVE)
           max: MAX(SQ_LDS_IDX_ACTIVE)
-          unit: Cycles per kernel
+          unit: Cycles
         Atomic Return Cycles:
           avg: AVG(SQ_LDS_ATOMIC_RETURN)
           min: MIN(SQ_LDS_ATOMIC_RETURN)
           max: MAX(SQ_LDS_ATOMIC_RETURN)
-          unit: Cycles per kernel
+          unit: Cycles
         Bank Conflict:
           avg: AVG(SQ_LDS_BANK_CONFLICT)
           min: MIN(SQ_LDS_BANK_CONFLICT)
           max: MAX(SQ_LDS_BANK_CONFLICT)
-          unit: Cycles per kernel
+          unit: Cycles
         Addr Conflict:
           avg: AVG(SQ_LDS_ADDR_CONFLICT)
           min: MIN(SQ_LDS_ADDR_CONFLICT)
           max: MAX(SQ_LDS_ADDR_CONFLICT)
-          unit: Cycles per kernel
+          unit: Cycles
         Unaligned Stall:
           avg: AVG(SQ_LDS_UNALIGNED_STALL)
           min: MIN(SQ_LDS_UNALIGNED_STALL)
           max: MAX(SQ_LDS_UNALIGNED_STALL)
-          unit: Cycles per kernel
+          unit: Cycles
         Mem Violations:
           avg: AVG(SQ_LDS_MEM_VIOLATIONS)
           min: MIN(SQ_LDS_MEM_VIOLATIONS)
           max: MAX(SQ_LDS_MEM_VIOLATIONS)
-          unit: Accesses per kernel
+          unit: Accesses
   metrics_description:
     Utilization: Indicates what percent of the kernel's duration the LDS was actively
       executing instructions (including, but not limited to, load, store, atomic and

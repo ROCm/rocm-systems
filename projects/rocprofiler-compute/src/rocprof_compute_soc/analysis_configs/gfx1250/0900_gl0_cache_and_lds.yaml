@@ -44,17 +44,17 @@ Panel Config:
           avg: AVG(TX_VMW_REQ_sum)
           min: MIN(TX_VMW_REQ_sum)
           max: MAX(TX_VMW_REQ_sum)
-          unit: Requests per kernel
+          unit: Requests
         Total Requests - Read:
           avg: AVG(TX_VMW_REQ_READ_sum)
           min: MIN(TX_VMW_REQ_READ_sum)
           max: MAX(TX_VMW_REQ_READ_sum)
-          unit: Requests per kernel
+          unit: Requests
         Total Requests - Write:
           avg: AVG(TX_VMW_REQ_WRITE_sum)
           min: MIN(TX_VMW_REQ_WRITE_sum)
           max: MAX(TX_VMW_REQ_WRITE_sum)
-          unit: Requests per kernel
+          unit: Requests
         Request Stall Rate:
           avg: 100 * SUM(TX_VMW_VMW_VCA_REQ_STALL_sum) / SUM(TX_VMW_GATE_EN1_sum)
           min: 100 * MIN(TX_VMW_VMW_VCA_REQ_STALL_sum / TX_VMW_GATE_EN1_sum)
@@ -69,17 +69,17 @@ Panel Config:
           avg: AVG(TX_VMW_SECTORS_sum)
           min: MIN(TX_VMW_SECTORS_sum)
           max: MAX(TX_VMW_SECTORS_sum)
-          unit: Count per kernel
+          unit: Count
         GL0 Read Sectors:
           avg: AVG(TX_VMW_SECTORS_READ_sum)
           min: MIN(TX_VMW_SECTORS_READ_sum)
           max: MAX(TX_VMW_SECTORS_READ_sum)
-          unit: Count per kernel
+          unit: Count
         GL0 Write Sectors:
           avg: AVG(TX_VMW_SECTORS_WRITE_sum)
           min: MIN(TX_VMW_SECTORS_WRITE_sum)
           max: MAX(TX_VMW_SECTORS_WRITE_sum)
-          unit: Count per kernel
+          unit: Count
   - metric_table:
       id: 903
       title: Cache Lookup
@@ -290,7 +290,7 @@ Panel Config:
           avg: AVG(TX_VMW_GL1_REQ_READ_sum)
           min: MIN(TX_VMW_GL1_REQ_READ_sum)
           max: MAX(TX_VMW_GL1_REQ_READ_sum)
-          unit: Requests per kernel
+          unit: Requests
         GL0-GL1 Read Bandwidth:
           avg: SUM(TX_VMW_GL1_REQ_READ_64B_sum * 64 + TX_VMW_GL1_REQ_READ_128B_sum * 128 + TX_VMW_GL1_READ_REQ_256B_sum * 256) / SUM(End_Timestamp - Start_Timestamp)
           min: MIN((TX_VMW_GL1_REQ_READ_64B_sum * 64 + TX_VMW_GL1_REQ_READ_128B_sum * 128 + TX_VMW_GL1_READ_REQ_256B_sum * 256) / (End_Timestamp - Start_Timestamp))
@@ -300,7 +300,7 @@ Panel Config:
           avg: AVG(TX_VMW_GL1_REQ_WRITE_sum)
           min: MIN(TX_VMW_GL1_REQ_WRITE_sum)
           max: MAX(TX_VMW_GL1_REQ_WRITE_sum)
-          unit: Requests per kernel
+          unit: Requests
         GL0-GL1 Write Bandwidth:
           avg: SUM(TX_VMW_GL1_WRITE_REQ_128B_sum * 128 + TX_VMW_GL1_WRITE_REQ_256B_sum * 256) / SUM(End_Timestamp - Start_Timestamp)
           min: MIN((TX_VMW_GL1_WRITE_REQ_128B_sum * 128 + TX_VMW_GL1_WRITE_REQ_256B_sum * 256) / (End_Timestamp - Start_Timestamp))
@@ -310,27 +310,27 @@ Panel Config:
           avg: AVG(TX_VMW_GL1_REQ_ATOMIC_WITH_RET_sum)
           min: MIN(TX_VMW_GL1_REQ_ATOMIC_WITH_RET_sum)
           max: MAX(TX_VMW_GL1_REQ_ATOMIC_WITH_RET_sum)
-          unit: Requests per kernel
+          unit: Requests
         GL0-GL1 Atomic Requests - Without Return:
           avg: AVG(TX_VMW_GL1_REQ_ATOMIC_WITHOUT_RET_sum)
           min: MIN(TX_VMW_GL1_REQ_ATOMIC_WITHOUT_RET_sum)
           max: MAX(TX_VMW_GL1_REQ_ATOMIC_WITHOUT_RET_sum)
-          unit: Requests per kernel
+          unit: Requests
         GL0-GL1 Cluster Request:
           avg: AVG(TX_VMW_GL1_CLUSTER_REQ_sum)
           min: MIN(TX_VMW_GL1_CLUSTER_REQ_sum)
           max: MAX(TX_VMW_GL1_CLUSTER_REQ_sum)
-          unit: Requests per kernel
+          unit: Requests
         GL0-GL1 Prefetch Request - CU Scope:
           avg: AVG(TX_VMW_GL1_REQ_CU_PREFETCH_sum)
           min: MIN(TX_VMW_GL1_REQ_CU_PREFETCH_sum)
           max: MAX(TX_VMW_GL1_REQ_CU_PREFETCH_sum)
-          unit: Requests per kernel
+          unit: Requests
         GL0-GL1 Prefetch Request - GL2 Scope:
           avg: AVG(TX_VMW_GL1_REQ_L2_PREFETCH_sum)
           min: MIN(TX_VMW_GL1_REQ_L2_PREFETCH_sum)
           max: MAX(TX_VMW_GL1_REQ_L2_PREFETCH_sum)
-          unit: Requests per kernel
+          unit: Requests
   - metric_table:
       id: 907
       title: GL0-GL1 Interface - Latency
@@ -397,7 +397,7 @@ Panel Config:
           avg: AVG(TX_VMW_UTCL0_REQUEST_sum)
           min: MIN(TX_VMW_UTCL0_REQUEST_sum)
           max: MAX(TX_VMW_UTCL0_REQUEST_sum)
-          unit: Requests per kernel
+          unit: Requests
         UTCL0 Thrash Stall Rate:
           avg: 100 * SUM(TX_VMW_UTCL0_STALL_THRASHING_STALL_sum) / SUM(TX_VMW_VMW_BUSY_sum)
           min: 100 * MIN(TX_VMW_UTCL0_STALL_THRASHING_STALL_sum / TX_VMW_VMW_BUSY_sum)
@@ -418,37 +418,37 @@ Panel Config:
           avg: AVG(TX_VMW_UTCL0_UTCL1_REQUEST_sum)
           min: MIN(TX_VMW_UTCL0_UTCL1_REQUEST_sum)
           max: MAX(TX_VMW_UTCL0_UTCL1_REQUEST_sum)
-          unit: Requests per kernel
+          unit: Requests
         UTCL0-UTCL1 Requests - Internal Retry:
           avg: AVG(TX_VMW_UTCL0_INTERNAL_RETRY_REQ_sum)
           min: MIN(TX_VMW_UTCL0_INTERNAL_RETRY_REQ_sum)
           max: MAX(TX_VMW_UTCL0_INTERNAL_RETRY_REQ_sum)
-          unit: Requests per kernel
+          unit: Requests
         UTCL0-UTCL1 Returns:
           avg: AVG(TX_VMW_UTCL0_UTCL1_RETURN_sum)
           min: MIN(TX_VMW_UTCL0_UTCL1_RETURN_sum)
           max: MAX(TX_VMW_UTCL0_UTCL1_RETURN_sum)
-          unit: Count per kernel
+          unit: Count
         UTCL0-UTCL1 Returns - Permission Fault:
           avg: AVG(TX_VMW_UTCL0_UTCL1_PERM_FAULT_sum)
           min: MIN(TX_VMW_UTCL0_UTCL1_PERM_FAULT_sum)
           max: MAX(TX_VMW_UTCL0_UTCL1_PERM_FAULT_sum)
-          unit: Count per kernel
+          unit: Count
         UTCL0-UTCL1 Returns - XNACK Retry:
           avg: AVG(TX_VMW_UTCL0_UTCL1_XNACK_RETRY_FAULT_sum)
           min: MIN(TX_VMW_UTCL0_UTCL1_XNACK_RETRY_FAULT_sum)
           max: MAX(TX_VMW_UTCL0_UTCL1_XNACK_RETRY_FAULT_sum)
-          unit: Count per kernel
+          unit: Count
         UTCL0-UTCL1 Returns - Partial Resident Fault:
           avg: AVG(TX_VMW_UTCL0_UTCL1_XNACK_PRT_FAULT_sum)
           min: MIN(TX_VMW_UTCL0_UTCL1_XNACK_PRT_FAULT_sum)
           max: MAX(TX_VMW_UTCL0_UTCL1_XNACK_PRT_FAULT_sum)
-          unit: Count per kernel
+          unit: Count
         UTCL0-UTCL1 Returns - No Retry Fault:
           avg: AVG(TX_VMW_UTCL0_UTCL1_XNACK_NO_RETRY_FAULT_sum)
           min: MIN(TX_VMW_UTCL0_UTCL1_XNACK_NO_RETRY_FAULT_sum)
           max: MAX(TX_VMW_UTCL0_UTCL1_XNACK_NO_RETRY_FAULT_sum)
-          unit: Count per kernel
+          unit: Count
         UTCL1 Request Latency:
           avg: SUM(TX_VMW_UTCL0_UTCL1_INFLIGHT_sum) / SUM(TX_VMW_UTCL0_UTCL1_REQUEST_sum)
           min: MIN(TX_VMW_UTCL0_UTCL1_INFLIGHT_sum / TX_VMW_UTCL0_UTCL1_REQUEST_sum)

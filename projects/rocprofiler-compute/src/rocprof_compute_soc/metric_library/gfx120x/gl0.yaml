@@ -20,16 +20,16 @@ gl0.hit_rate:
 gl0.miss_req:
   name: GL0 Miss Requests
   formula: AVG(TCP_REQ_MISS_sum)
-  unit: Count per kernel
+  unit: Count
   description: GL0 requests that missed and were sent toward GL1.
 gl0.ta_req_stall:
   name: TA Requests Stall
   formula: AVG(TCP_TCP_TA_REQ_STALL_sum)
-  unit: Cycles per kernel
+  unit: Cycles
   description: >-
     Cycles the Texture Addresser was stalled waiting for GL0 to accept requests.
 gl0.total_req:
   name: GL0 Total Requests
   formula: AVG(TCP_REQ_sum)
-  unit: Requests per kernel
+  unit: Requests
   description: Requests to GL0, including reads, writes, and atomics.

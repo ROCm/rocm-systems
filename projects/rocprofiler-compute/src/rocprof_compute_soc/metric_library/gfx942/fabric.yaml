@@ -37,7 +37,7 @@ fabric.hbm_wr_atomic_traffic:
 fabric.rd_128b:
   name: L2-Fabric Read Requests (128B)
   formula: AVG(TCC_BUBBLE_sum)
-  unit: Requests per kernel
+  unit: Requests
   description: >-
     The total number of L2 requests to Infinity Fabric to read 128B of data from any
     memory location.

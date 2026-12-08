@@ -36,17 +36,17 @@ Panel Config:
           avg: AVG(SQ_VMEM_TA_ADDR_FIFO_FULL)
           min: MIN(SQ_VMEM_TA_ADDR_FIFO_FULL)
           max: MAX(SQ_VMEM_TA_ADDR_FIFO_FULL)
-          unit: Cycles per kernel
+          unit: Cycles
         "Sequencer \u2192 TA Command Stall":
           avg: AVG(SQ_VMEM_TA_CMD_FIFO_FULL)
           min: MIN(SQ_VMEM_TA_CMD_FIFO_FULL)
           max: MAX(SQ_VMEM_TA_CMD_FIFO_FULL)
-          unit: Cycles per kernel
+          unit: Cycles
         "Sequencer \u2192 TA Data Stall":
           avg: AVG(SQ_VMEM_WR_TA_DATA_FIFO_FULL)
           min: MIN(SQ_VMEM_WR_TA_DATA_FIFO_FULL)
           max: MAX(SQ_VMEM_WR_TA_DATA_FIFO_FULL)
-          unit: Cycles per kernel
+          unit: Cycles
   - metric_table:
       id: 1502
       title: Instruction counts
@@ -61,47 +61,47 @@ Panel Config:
           avg: AVG(TA_TOTAL_WAVEFRONTS_sum)
           min: MIN(TA_TOTAL_WAVEFRONTS_sum)
           max: MAX(TA_TOTAL_WAVEFRONTS_sum)
-          unit: Instructions per kernel
+          unit: Instructions
         Global/Generic Instructions:
           avg: AVG(TA_FLAT_WAVEFRONTS_sum)
           min: MIN(TA_FLAT_WAVEFRONTS_sum)
           max: MAX(TA_FLAT_WAVEFRONTS_sum)
-          unit: Instructions per kernel
+          unit: Instructions
         Global/Generic Read Instructions:
           avg: AVG(TA_FLAT_READ_WAVEFRONTS_sum)
           min: MIN(TA_FLAT_READ_WAVEFRONTS_sum)
           max: MAX(TA_FLAT_READ_WAVEFRONTS_sum)
-          unit: Instructions per kernel
+          unit: Instructions
         Global/Generic Write Instructions:
           avg: AVG(TA_FLAT_WRITE_WAVEFRONTS_sum)
           min: MIN(TA_FLAT_WRITE_WAVEFRONTS_sum)
           max: MAX(TA_FLAT_WRITE_WAVEFRONTS_sum)
-          unit: Instructions per kernel
+          unit: Instructions
         Global/Generic Atomic Instructions:
           avg: AVG(TA_FLAT_ATOMIC_WAVEFRONTS_sum)
           min: MIN(TA_FLAT_ATOMIC_WAVEFRONTS_sum)
           max: MAX(TA_FLAT_ATOMIC_WAVEFRONTS_sum)
-          unit: Instructions per kernel
+          unit: Instructions
         Spill/Stack Instructions:
           avg: AVG(TA_BUFFER_WAVEFRONTS_sum)
           min: MIN(TA_BUFFER_WAVEFRONTS_sum)
           max: MAX(TA_BUFFER_WAVEFRONTS_sum)
-          unit: Instructions per kernel
+          unit: Instructions
         Spill/Stack Read Instructions:
           avg: AVG(TA_BUFFER_READ_WAVEFRONTS_sum)
           min: MIN(TA_BUFFER_READ_WAVEFRONTS_sum)
           max: MAX(TA_BUFFER_READ_WAVEFRONTS_sum)
-          unit: Instructions per kernel
+          unit: Instructions
         Spill/Stack Write Instructions:
           avg: AVG(TA_BUFFER_WRITE_WAVEFRONTS_sum)
           min: MIN(TA_BUFFER_WRITE_WAVEFRONTS_sum)
           max: MAX(TA_BUFFER_WRITE_WAVEFRONTS_sum)
-          unit: Instructions per kernel
+          unit: Instructions
         Spill/Stack Atomic Instructions:
           avg: AVG(TA_BUFFER_ATOMIC_WAVEFRONTS_sum)
           min: MIN(TA_BUFFER_ATOMIC_WAVEFRONTS_sum)
           max: MAX(TA_BUFFER_ATOMIC_WAVEFRONTS_sum)
-          unit: Instructions per kernel
+          unit: Instructions
   - metric_table:
       id: 1503
       title: Spill and stack metrics
@@ -116,17 +116,17 @@ Panel Config:
           avg: AVG(TA_BUFFER_TOTAL_CYCLES_sum)
           min: MIN(TA_BUFFER_TOTAL_CYCLES_sum)
           max: MAX(TA_BUFFER_TOTAL_CYCLES_sum)
-          unit: Cycles per kernel
+          unit: Cycles
         Spill/Stack Coalesced Read:
           avg: AVG(TA_BUFFER_COALESCED_READ_CYCLES_sum)
           min: MIN(TA_BUFFER_COALESCED_READ_CYCLES_sum)
           max: MAX(TA_BUFFER_COALESCED_READ_CYCLES_sum)
-          unit: Cycles per kernel
+          unit: Cycles
         Spill/Stack Coalesced Write:
           avg: AVG(TA_BUFFER_COALESCED_WRITE_CYCLES_sum)
           min: MIN(TA_BUFFER_COALESCED_WRITE_CYCLES_sum)
           max: MAX(TA_BUFFER_COALESCED_WRITE_CYCLES_sum)
-          unit: Cycles per kernel
+          unit: Cycles
   - metric_table:
       id: 1504
       title: Vector L1 data-return path or Texture Data (TD)
@@ -156,22 +156,22 @@ Panel Config:
           avg: AVG(TD_COALESCABLE_WAVEFRONT_sum)
           min: MIN(TD_COALESCABLE_WAVEFRONT_sum)
           max: MAX(TD_COALESCABLE_WAVEFRONT_sum)
-          unit: Instructions per kernel
+          unit: Instructions
         Read Instructions:
           avg: AVG($td_load_wavefronts - $td_store_and_atomic_wavefronts)
           min: MIN($td_load_wavefronts - $td_store_and_atomic_wavefronts)
           max: MAX($td_load_wavefronts - $td_store_and_atomic_wavefronts)
-          unit: Instructions per kernel
+          unit: Instructions
         Write Instructions:
           avg: AVG(TD_STORE_WAVEFRONT_sum)
           min: MIN(TD_STORE_WAVEFRONT_sum)
           max: MAX(TD_STORE_WAVEFRONT_sum)
-          unit: Instructions per kernel
+          unit: Instructions
         Atomic Instructions:
           avg: AVG(TD_ATOMIC_WAVEFRONT_sum)
           min: MIN(TD_ATOMIC_WAVEFRONT_sum)
           max: MAX(TD_ATOMIC_WAVEFRONT_sum)
-          unit: Instructions per kernel
+          unit: Instructions
   metrics_description:
     Address Processing Unit Busy: Percent of the total CU cycles the address processor
       was busy

@@ -1,68 +1,68 @@
 compute.insts_flat_load:
   name: Instructions - Flat Load
   formula: AVG(SQ_INSTS_FLAT_LOAD_sum)
-  unit: Count per kernel
+  unit: Count
   description: Issued flat-addressed load instructions.
 compute.insts_flat_store:
   name: Instructions - Flat Store
   formula: AVG(SQ_INSTS_FLAT_STORE_sum)
-  unit: Count per kernel
+  unit: Count
   description: Issued flat-addressed store instructions.
 compute.insts_internal:
   name: Instructions - Internal
   formula: AVG(SQ_INSTS_INTERNAL_sum)
-  unit: Count per kernel
+  unit: Count
   description: >-
     Internal Sequencer instructions. This is bookkeeping work, not user code.
 compute.insts_lds:
   name: Instructions - LDS
   formula: AVG(SQ_INSTS_LDS_sum)
-  unit: Count per kernel
+  unit: Count
   description: LDS instructions executed.
 compute.insts_salu:
   name: Instructions - SALU
   formula: AVG(SQ_INSTS_SALU_sum)
-  unit: Count per kernel
+  unit: Count
   description: Scalar ALU instructions executed.
 compute.insts_smem:
   name: Instructions - SMEM
   formula: AVG(SQ_INSTS_SMEM_sum)
-  unit: Count per kernel
+  unit: Count
   description: Scalar memory instructions executed.
 compute.insts_tex_load:
   name: Instructions - TEX Load
   formula: AVG(SQ_INSTS_TEX_LOAD_sum)
-  unit: Count per kernel
+  unit: Count
   description: >-
     Issued buffer loads, image loads, samples, and atomics with a return value.
 compute.insts_tex_store:
   name: Instructions - TEX Store
   formula: AVG(SQ_INSTS_TEX_STORE_sum)
-  unit: Count per kernel
+  unit: Count
   description: >-
     Issued buffer stores, image stores, and atomics without a return value.
 compute.insts_transcendental:
   name: Instructions - Transcendental
   formula: AVG(SQ_INSTS_VALU_TRANS_sum)
-  unit: Count per kernel
+  unit: Count
   description: >-
     Transcendental vector ALU instructions, such as sin, cos, and log.
 compute.insts_valu:
   name: Instructions - VALU
   formula: AVG(SQ_INSTS_VALU_sum)
-  unit: Count per kernel
+  unit: Count
   description: Vector ALU instructions executed.
 compute.insts_vmem:
   name: Instructions - VMEM
   formula: AVG(SQ_INSTS_TEX_sum)
-  unit: Count per kernel
+  unit: Count
   description: >-
     Vector memory instructions executed, including global, buffer, and texture
     operations.
 compute.insts_vmem_flat:
   name: Instructions - VMEM Flat
   formula: AVG(SQ_INSTS_FLAT_sum)
-  unit: Count per kernel
+  unit: Count
   description: Issued flat-addressed vector memory instructions.
 compute.ipc:
   name: IPC
@@ -75,12 +75,12 @@ compute.ipc:
 compute.lds_direct_load_insts:
   name: LDS Direct Load Instructions
   formula: AVG(SQ_INSTS_LDS_DIRECT_LOAD_sum)
-  unit: Count per kernel
+  unit: Count
   description: Direct LDS load instructions.
 compute.lds_parameter_load_insts:
   name: LDS Parameter Load Instructions
   formula: AVG(SQ_INSTS_LDS_PARAM_LOAD_sum)
-  unit: Count per kernel
+  unit: Count
   description: LDS parameter load instructions.
 compute.total_flops:
   name: Performance (GFLOPs)
@@ -92,7 +92,7 @@ compute.total_flops:
 compute.total_insts:
   name: Total Instructions
   formula: AVG(SQ_INSTS_ALL_sum)
-  unit: Count per kernel
+  unit: Count
   description: Instructions executed across all wavefronts.
 compute.valu_flops:
   name: VALU FLOPs

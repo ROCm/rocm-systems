@@ -16,22 +16,22 @@ Panel Config:
           avg: AVG(SQ_INSTS_LDS)
           min: MIN(SQ_INSTS_LDS)
           max: MAX(SQ_INSTS_LDS)
-          unit: Instructions per kernel
+          unit: Instructions
         SALU:
           avg: AVG(SQ_INSTS_SALU)
           min: MIN(SQ_INSTS_SALU)
           max: MAX(SQ_INSTS_SALU)
-          unit: Instructions per kernel
+          unit: Instructions
         SMEM:
           avg: AVG(SQ_INSTS_SMEM)
           min: MIN(SQ_INSTS_SMEM)
           max: MAX(SQ_INSTS_SMEM)
-          unit: Instructions per kernel
+          unit: Instructions
         Branch:
           avg: AVG(SQ_INSTS_BRANCH)
           min: MIN(SQ_INSTS_BRANCH)
           max: MAX(SQ_INSTS_BRANCH)
-          unit: Instructions per kernel
+          unit: Instructions
   - metric_table:
       id: 1002
       title: VALU Arithmetic Instruction Mix
@@ -56,42 +56,42 @@ Panel Config:
           avg: AVG(TA_FLAT_WAVEFRONTS_sum)
           min: MIN(TA_FLAT_WAVEFRONTS_sum)
           max: MAX(TA_FLAT_WAVEFRONTS_sum)
-          unit: Instructions per kernel
+          unit: Instructions
         Global/Generic Read:
           avg: AVG(TA_FLAT_READ_WAVEFRONTS_sum)
           min: MIN(TA_FLAT_READ_WAVEFRONTS_sum)
           max: MAX(TA_FLAT_READ_WAVEFRONTS_sum)
-          unit: Instructions per kernel
+          unit: Instructions
         Global/Generic Write:
           avg: AVG(TA_FLAT_WRITE_WAVEFRONTS_sum)
           min: MIN(TA_FLAT_WRITE_WAVEFRONTS_sum)
           max: MAX(TA_FLAT_WRITE_WAVEFRONTS_sum)
-          unit: Instructions per kernel
+          unit: Instructions
         Global/Generic Atomic:
           avg: AVG(TA_FLAT_ATOMIC_WAVEFRONTS_sum)
           min: MIN(TA_FLAT_ATOMIC_WAVEFRONTS_sum)
           max: MAX(TA_FLAT_ATOMIC_WAVEFRONTS_sum)
-          unit: Instructions per kernel
+          unit: Instructions
         Spill/Stack Instr:
           avg: AVG(TA_BUFFER_WAVEFRONTS_sum)
           min: MIN(TA_BUFFER_WAVEFRONTS_sum)
           max: MAX(TA_BUFFER_WAVEFRONTS_sum)
-          unit: Instructions per kernel
+          unit: Instructions
         Spill/Stack Read:
           avg: AVG(TA_BUFFER_READ_WAVEFRONTS_sum)
           min: MIN(TA_BUFFER_READ_WAVEFRONTS_sum)
           max: MAX(TA_BUFFER_READ_WAVEFRONTS_sum)
-          unit: Instructions per kernel
+          unit: Instructions
         Spill/Stack Write:
           avg: AVG(TA_BUFFER_WRITE_WAVEFRONTS_sum)
           min: MIN(TA_BUFFER_WRITE_WAVEFRONTS_sum)
           max: MAX(TA_BUFFER_WRITE_WAVEFRONTS_sum)
-          unit: Instructions per kernel
+          unit: Instructions
         Spill/Stack Atomic:
           avg: AVG(TA_BUFFER_ATOMIC_WAVEFRONTS_sum)
           min: MIN(TA_BUFFER_ATOMIC_WAVEFRONTS_sum)
           max: MAX(TA_BUFFER_ATOMIC_WAVEFRONTS_sum)
-          unit: Instructions per kernel
+          unit: Instructions
   - metric_table:
       id: 1004
       title: MFMA Arithmetic Instruction Mix

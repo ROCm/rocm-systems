@@ -135,7 +135,7 @@ Memory chart - Workgroup Processors (WGPs):
 Memory chart - Instruction Cache:
   ICache Requests:
     rst: Total Instruction Cache fetch requests.
-    unit: Requests per kernel
+    unit: Requests
   ICache Utilization:
     rst: Percentage of shader-busy cycles the Instruction Cache is serving requests.
     unit: Percent
@@ -157,7 +157,7 @@ Memory chart - Instruction Cache:
 Memory chart - Scalar Data Cache:
   Dcache Requests:
     rst: Total Scalar Data Cache requests.
-    unit: Requests per kernel
+    unit: Requests
   Dcache Utilization:
     rst: Percentage of WGP cycles the Scalar Data Cache is serving requests.
     unit: Percent
@@ -182,13 +182,13 @@ Memory chart - Scalar Data Cache:
 Memory chart - GL0 Cache (Vector L0):
   GL0 Read Requests:
     rst: Number of GL0 read requests.
-    unit: Requests per kernel
+    unit: Requests
   GL0 Write Requests:
     rst: Number of GL0 write requests.
-    unit: Requests per kernel
+    unit: Requests
   GL0 Atomic Requests:
     rst: Number of GL0 atomic requests.
-    unit: Requests per kernel
+    unit: Requests
   GL0 Utilization:
     rst: Percentage of GPU-active cycles (per WGP) the VMW cache controller is busy.
     unit: Percent
@@ -197,26 +197,26 @@ Memory chart - GL0 Cache (Vector L0):
     unit: Percent
   GL0 Total Requests:
     rst: Total GL0 cache requests.
-    unit: Requests per kernel
+    unit: Requests
   GL0 Request Latency:
     rst: Average GL0 cache request latency.
     unit: Cycles
 Memory chart - LDS (Local Data Share):
   LDS Load Instructions:
     rst: Number of LDS load instructions.
-    unit: Instructions per kernel
+    unit: Instructions
   LDS Store Instructions:
     rst: Number of LDS store instructions.
-    unit: Instructions per kernel
+    unit: Instructions
   LDS Atomic Instructions:
     rst: Number of LDS atomic instructions.
-    unit: Instructions per kernel
+    unit: Instructions
   Async Load Instructions:
     rst: Number of async load instructions.
-    unit: Instructions per kernel
+    unit: Instructions
   Async Store Instructions:
     rst: Number of async store instructions.
-    unit: Instructions per kernel
+    unit: Instructions
   LDS Utilization:
     rst: Percentage of VMW-busy cycles the LDS is executing any operation.
     unit: Percent
@@ -246,10 +246,10 @@ Memory chart - LDS (Local Data Share):
     unit: Bytes/s
   TDM Load Requests:
     rst: Total TDM load requests.
-    unit: Requests per kernel
+    unit: Requests
   TDM Store Requests:
     rst: Total TDM store requests.
-    unit: Requests per kernel
+    unit: Requests
   LDS Utilization - Load:
     rst: Percentage of VMW-busy cycles the LDS is executing a load.
     unit: Percent
@@ -280,10 +280,10 @@ Memory chart - GL0-GL1 Interface:
     unit: Percent
   GL0-GL1 Read Requests:
     rst: Number of GL0-GL1 read requests.
-    unit: Requests per kernel
+    unit: Requests
   GL0-GL1 Write Requests:
     rst: Number of GL0-GL1 write requests.
-    unit: Requests per kernel
+    unit: Requests
   GL0-GL1 Read Latency:
     rst: Average GL0-GL1 read latency.
     unit: Cycles
@@ -607,171 +607,171 @@ WGP Wavefront Life:
 WGP Wavefront Instruction Mix:
   Total Instructions:
     rst: Total instructions issued.
-    unit: Count per kernel
+    unit: Count
   Instructions - Internal:
     rst: Number of internal (non-user-visible) instructions issued.
-    unit: Count per kernel
+    unit: Count
   Instructions - VALU:
     rst: Number of VALU instructions issued.
-    unit: Count per kernel
+    unit: Count
   Instructions - SALU:
     rst: Number of SALU instructions issued.
-    unit: Count per kernel
+    unit: Count
   Instructions - SMEM:
     rst: Number of scalar memory instructions issued.
-    unit: Count per kernel
+    unit: Count
   Instructions - Transcendental:
     rst: Number of transcendental VALU instructions issued.
-    unit: Count per kernel
+    unit: Count
   Instructions - Double Precision:
     rst: Number of double-precision VALU instructions issued.
-    unit: Count per kernel
+    unit: Count
   Instructions - VMEM:
     rst: Number of VMEM instructions issued.
-    unit: Count per kernel
+    unit: Count
   Instructions - LDS:
     rst: Number of LDS instructions issued.
-    unit: Count per kernel
+    unit: Count
 WGP VMEM Instruction Mix:
   Instructions - VMEM Flat:
     rst: Number of flat-addressed VMEM instructions issued.
-    unit: Count per kernel
+    unit: Count
   Instructions - Global Scratch:
     rst: Number of global/scratch VMEM instructions issued.
-    unit: Count per kernel
+    unit: Count
   Instructions - Flat Load:
     rst: Number of flat-addressed load instructions issued.
-    unit: Count per kernel
+    unit: Count
   Instructions - Flat Store:
     rst: Number of flat-addressed store instructions issued.
-    unit: Count per kernel
+    unit: Count
   Instructions - Buffer Load:
     rst: Number of buffer load instructions issued.
-    unit: Count per kernel
+    unit: Count
   Instructions - Buffer Store:
     rst: Number of buffer store instructions issued.
-    unit: Count per kernel
+    unit: Count
   Instructions - Global Scratch Load:
     rst: Number of global/scratch load instructions issued.
-    unit: Count per kernel
+    unit: Count
   Instructions - Global Scratch Store:
     rst: Number of global/scratch store instructions issued.
-    unit: Count per kernel
+    unit: Count
   Instructions - Global Scratch Atomics:
     rst: Number of global/scratch atomic instructions issued.
-    unit: Count per kernel
+    unit: Count
   Instructions - VMEM Atomic Return:
     rst: Number of returning VMEM atomic instructions issued.
-    unit: Count per kernel
+    unit: Count
   Instructions - VMEM Atomic Non-Return:
     rst: Number of non-returning VMEM atomic instructions issued.
-    unit: Count per kernel
+    unit: Count
   Instructions - Multicast Load:
     rst: Number of multicast load instructions issued.
-    unit: Count per kernel
+    unit: Count
   Instructions - Async Load:
     rst: Number of asynchronous memory load instructions (TDM async loads) issued.
-    unit: Count per kernel
+    unit: Count
   Instructions - Async Store:
     rst: Number of asynchronous memory store instructions (TDM async stores) issued.
-    unit: Count per kernel
+    unit: Count
   Instructions - TDM:
     rst: Number of Tensor Data Mover instructions issued.
-    unit: Count per kernel
+    unit: Count
 WGP LDS Instruction Mix:
   Total LDS Instructions:
     rst: Total LDS instructions issued.
-    unit: Count per kernel
+    unit: Count
   Instructions - LDS Load:
     rst: Number of LDS load instructions issued.
-    unit: Count per kernel
+    unit: Count
   Instructions - LDS Store:
     rst: Number of LDS store instructions issued.
-    unit: Count per kernel
+    unit: Count
   Instructions - LDS Atomic Return:
     rst: Number of returning LDS atomic instructions issued.
-    unit: Count per kernel
+    unit: Count
   Instructions - LDS Atomic Non-Return:
     rst: Number of non-returning LDS atomic instructions issued.
-    unit: Count per kernel
+    unit: Count
   Instructions - LDS Other:
     rst: Number of miscellaneous LDS operations issued.
-    unit: Count per kernel
+    unit: Count
 WGP VALU Instruction Mix:
   Total VALU Instructions:
     rst: Total VALU instructions issued.
-    unit: Count per kernel
+    unit: Count
   VALU Instructions - Trans:
     rst: Number of transcendental VALU instructions issued.
-    unit: Count per kernel
+    unit: Count
   VALU Instructions - Double Precision:
     rst: Number of double-precision VALU instructions issued.
-    unit: Count per kernel
+    unit: Count
   VALU Instructions - CMACC:
     rst: Number of instructions issued that execute on the CMACC (core multiply-accumulate) pipeline.
-    unit: Count per kernel
+    unit: Count
   VALU Instructions - SMACC:
     rst: Number of instructions issued that execute on the SMACC (side multiply-accumulate / transcendental) pipeline.
-    unit: Count per kernel
+    unit: Count
   VALU Instructions - XDL:
     rst: Number of instructions issued that execute on the XDL (eXtreme Deep Learning / WMMA) pipeline.
-    unit: Count per kernel
+    unit: Count
   VALU Instructions - WMMA:
     rst: Number of WMMA instructions issued.
-    unit: Count per kernel
+    unit: Count
 WGP VALU FLOPs and IOPs Counting:
   VALU Integer Operations:
     rst: Total integer operations executed by VALU.
-    unit: Count per kernel
+    unit: Count
   VALU FP Operations - FP16:
     rst: Total FP16 operations executed by VALU.
-    unit: Count per kernel
+    unit: Count
   VALU FP Operations - FP16 Trans:
     rst: Total FP16 transcendental operations executed by VALU.
-    unit: Count per kernel
+    unit: Count
   VALU FP Operations - FP32:
     rst: Total FP32 operations executed by VALU.
-    unit: Count per kernel
+    unit: Count
   VALU FP Operations - FP32 Trans:
     rst: Total FP32 transcendental operations executed by VALU.
-    unit: Count per kernel
+    unit: Count
   VALU FP Operations - FP64:
     rst: Total FP64 operations executed by VALU.
-    unit: Count per kernel
+    unit: Count
   VALU FP Operations - FP64 Trans:
     rst: Total FP64 transcendental operations executed by VALU.
-    unit: Count per kernel
+    unit: Count
 WGP WMMA Instruction FLOPs and IOPs Counting:
   WMMA FP Operations - FP32:
     rst: Total FP32 WMMA instruction dispatches.
-    unit: Count per kernel
+    unit: Count
   WMMA FP Operations - FP64:
     rst: Total FP64 WMMA instruction dispatches.
-    unit: Count per kernel
+    unit: Count
   WMMA FP Operations - FP16:
     rst: Total FP16 WMMA instruction dispatches.
-    unit: Count per kernel
+    unit: Count
   WMMA FP Operations - BF16:
     rst: Total BF16 WMMA instruction dispatches.
-    unit: Count per kernel
+    unit: Count
   WMMA FP Operations - FP8:
     rst: Total FP8 WMMA instruction dispatches.
-    unit: Count per kernel
+    unit: Count
   WMMA FP Operations - FP6:
     rst: Total FP6 WMMA instruction dispatches.
-    unit: Count per kernel
+    unit: Count
   WMMA FP Operations - FP4:
     rst: Total FP4 WMMA instruction dispatches.
-    unit: Count per kernel
+    unit: Count
   WMMA FP Operations - FP6FP4:
     rst: Total mixed FP6/FP4 WMMA instruction dispatches.
-    unit: Count per kernel
+    unit: Count
   WMMA Int Operations - Int8:
     rst: Total Int8 WMMA instruction dispatches.
-    unit: Count per kernel
+    unit: Count
   WMMA Int Operations - Int4:
     rst: Total Int4 WMMA instruction dispatches.
-    unit: Count per kernel
+    unit: Count
 WGP Instruction Issue Stalls:
   TDM Issue Stall Rate:
     rst: Percentage of WGP-busy cycles the TDM pipeline cannot accept a new instruction.
@@ -835,7 +835,7 @@ WGP Scalar Data Cache:
     unit: Percent
   Dcache Request Bandwidth:
     rst: Total Scalar Data Cache bandwidth.
-    unit: Bytes per kernel
+    unit: Bytes
 WGP SQC-GL1 Interface:
   Interface Stall Rate:
     rst: Percentage of cycles the SQC-GL1 interface is stalled.
@@ -850,86 +850,86 @@ TXA Utilization:
 Shader-TXA Requests - LDS:
   LDS Instructions:
     rst: Total LDS instructions processed by TXA.
-    unit: Count per kernel
+    unit: Count
   LDS Load Instructions:
     rst: Number of LDS load instructions processed by TXA.
-    unit: Count per kernel
+    unit: Count
   LDS Store Instructions:
     rst: Number of LDS store instructions processed by TXA.
-    unit: Count per kernel
+    unit: Count
   LDS Atomics Instructions:
     rst: Number of LDS atomic instructions processed by TXA.
-    unit: Count per kernel
+    unit: Count
 Shader-TXA Requests - VMEM:
   Buffer Instructions:
     rst: Total buffer VMEM instructions processed by TXA.
-    unit: Count per kernel
+    unit: Count
   Buffer Load Instructions:
     rst: Number of buffer load instructions processed by TXA.
-    unit: Count per kernel
+    unit: Count
   Buffer Store Instructions:
     rst: Number of buffer store instructions processed by TXA.
-    unit: Count per kernel
+    unit: Count
   Buffer Atomics Instructions:
     rst: Number of buffer atomic instructions processed by TXA.
-    unit: Count per kernel
+    unit: Count
   Flat Instructions:
     rst: Total flat-addressed VMEM instructions processed by TXA.
-    unit: Count per kernel
+    unit: Count
   Flat Load Instructions:
     rst: Number of flat-addressed load instructions processed by TXA.
-    unit: Count per kernel
+    unit: Count
   Flat Store Instructions:
     rst: Number of flat-addressed store instructions processed by TXA.
-    unit: Count per kernel
+    unit: Count
   Flat Atomics Instructions:
     rst: Number of flat-addressed atomic instructions processed by TXA.
-    unit: Count per kernel
+    unit: Count
 Shader-TXA Requests - Async Load and Store:
   Async Load Instruction:
     rst: Number of async load instructions processed by TXA.
-    unit: Count per kernel
+    unit: Count
   Async Store Instruction:
     rst: Number of async store instructions processed by TXA.
-    unit: Count per kernel
+    unit: Count
   Async Direct Load Instruction:
     rst: Number of async direct load instructions processed by TXA.
-    unit: Count per kernel
+    unit: Count
   Async Direct Store Instruction:
     rst: Number of async direct store instructions processed by TXA.
-    unit: Count per kernel
+    unit: Count
   Cluster Load Instruction:
     rst: Number of cluster load instructions processed by TXA.
-    unit: Count per kernel
+    unit: Count
   Async Cluster Load Instruction:
     rst: Number of async cluster load instructions processed by TXA.
-    unit: Count per kernel
+    unit: Count
   Async Barrier Instruction:
     rst: Number of async barrier instructions processed by TXA.
-    unit: Count per kernel
+    unit: Count
 Shader-TXA Requests - TDM:
   TDM Instructions:
     rst: Total TDM instructions processed by TXA.
-    unit: Count per kernel
+    unit: Count
   TDM Async Load Instructions:
     rst: Number of TDM async load instructions processed by TXA.
-    unit: Count per kernel
+    unit: Count
   TDM Async Store Instructions:
     rst: Number of TDM async store instructions processed by TXA.
-    unit: Count per kernel
+    unit: Count
   TDM Async Cluster Load Instructions:
     rst: Number of TDM async cluster load instructions processed by TXA.
-    unit: Count per kernel
+    unit: Count
   TDM Async Barrier Instruction:
     rst: Number of TDM async barrier instructions processed by TXA.
-    unit: Count per kernel
+    unit: Count
 Shader-TXA Requests - Block Load and Store:
   Block Load Instruction:
     rst: Number of block load instructions processed by TXA.
-    unit: Count per kernel
+    unit: Count
   Block Store Instruction:
     rst: Number of block store instructions processed by TXA.
-    unit: Count per kernel
+    unit: Count
 Shader-TXA Interface:
   Request Bus Utilization:
     rst: Percentage of cycles the Shader-to-TXA request bus is carrying a request.
@@ -997,13 +997,13 @@ WGP Cache Utilization (LDS + GL0):
 Cache Requests:
   Total Requests:
     rst: Total GL0 cache requests.
-    unit: Requests per kernel
+    unit: Requests
   Total Requests - Read:
     rst: Number of GL0 cache read requests.
-    unit: Requests per kernel
+    unit: Requests
   Total Requests - Write:
     rst: Number of GL0 cache write requests.
-    unit: Requests per kernel
+    unit: Requests
   Request Stall Rate:
     rst: Percentage of VMW-busy cycles the GL0 cache cannot accept a new request.
     unit: Percent
@@ -1012,13 +1012,13 @@ Cache Requests:
     unit: Cycles
   Total GL0 Sectors:
     rst: Total cache sectors involved in GL0 requests.
-    unit: Count per kernel
+    unit: Count
   GL0 Read Sectors:
     rst: Number of GL0 cache sectors read.
-    unit: Count per kernel
+    unit: Count
   GL0 Write Sectors:
     rst: Number of GL0 cache sectors written.
-    unit: Count per kernel
+    unit: Count
 Cache Lookup:
   Cache Lookup Hit Rate:
     rst: GL0 cache lookup hit rate.
@@ -1115,31 +1115,31 @@ Set-Slot Dynamics:
 'GL0-GL1 Interface: Requests and Bandwidth':
   GL0-GL1 Read Requests:
     rst: Number of GL0-GL1 read requests.
-    unit: Requests per kernel
+    unit: Requests
   GL0-GL1 Read Bandwidth:
     rst: Total GL0-GL1 read bandwidth.
     unit: GB/s
   GL0-GL1 Write Requests:
     rst: Number of GL0-GL1 write requests.
-    unit: Requests per kernel
+    unit: Requests
   GL0-GL1 Write Bandwidth:
     rst: Total GL0-GL1 write bandwidth.
     unit: GB/s
   GL0-GL1 Atomic Requests - With Return:
     rst: Number of returning GL0-GL1 atomic requests.
-    unit: Requests per kernel
+    unit: Requests
   GL0-GL1 Atomic Requests - Without Return:
     rst: Number of non-returning GL0-GL1 atomic requests.
-    unit: Requests per kernel
+    unit: Requests
   GL0-GL1 Cluster Request:
     rst: Number of GL0-GL1 cluster-scoped read requests.
-    unit: Requests per kernel
+    unit: Requests
   GL0-GL1 Prefetch Request - CU Scope:
     rst: Number of CU-scoped GL0-GL1 prefetch requests.
-    unit: Requests per kernel
+    unit: Requests
   GL0-GL1 Prefetch Request - GL2 Scope:
     rst: Number of GL2-scoped GL0-GL1 prefetch requests.
-    unit: Requests per kernel
+    unit: Requests
 'GL0-GL1 Interface: Latency':
   GL0-GL1 Read Latency:
     rst: Average GL0-GL1 read latency.
@@ -1163,35 +1163,35 @@ Set-Slot Dynamics:
 GL0-UTCL0 Interface:
   UTCL0 Requests:
     rst: Total address translation requests sent to UTCL0.
-    unit: Requests per kernel
+    unit: Requests
   UTCL0 Thrash Stall Rate:
     rst: Percentage of VMW-busy cycles the UTCL0 TLB is thrashing.
     unit: Percent
   UTCL0 Requests for GL2 Prefetch:
     rst: Number of UTCL0 translation requests for GL2 prefetch operations.
-    unit: Count per kernel
+    unit: Count
 UTCL0-UTCL1 Interface:
   UTCL0-UTCL1 Requests:
     rst: Number of UTCL0 TLB misses forwarded to UTCL1.
-    unit: Requests per kernel
+    unit: Requests
   UTCL0-UTCL1 Requests - Internal Retry:
     rst: Number of UTCL0-UTCL1 translation requests retried internally.
-    unit: Requests per kernel
+    unit: Requests
   UTCL0-UTCL1 Returns:
     rst: Number of translation results returned from UTCL1 to UTCL0.
-    unit: Count per kernel
+    unit: Count
   UTCL0-UTCL1 Returns - Permission Fault:
     rst: Number of UTCL1 returns with a page permission fault.
-    unit: Count per kernel
+    unit: Count
   UTCL0-UTCL1 Returns - XNACK Retry:
     rst: Number of UTCL1 returns requiring an XNACK retry.
-    unit: Count per kernel
+    unit: Count
   UTCL0-UTCL1 Returns - Partial Resident Fault:
     rst: Number of UTCL1 returns for partially-resident address spaces.
-    unit: Count per kernel
+    unit: Count
   UTCL0-UTCL1 Returns - No Retry Fault:
     rst: Number of UTCL1 returns with a non-retriable fault.
-    unit: Count per kernel
+    unit: Count
   UTCL1 Request Latency:
     rst: Average UTCL0-to-UTCL1 translation latency.
     unit: Cycles
@@ -1254,7 +1254,7 @@ GL1A Processing:
     unit: Percent
   GL1A Requests:
     rst: Total requests arbitrated by GL1 Arbiter.
-    unit: Requests per kernel
+    unit: Requests
 GL1C Utilization:
   GL1C Utilization:
     rst: Percentage of cycles the GL1 is processing requests.
@@ -1265,19 +1265,19 @@ GL1C Utilization:
 GL1C Request:
   GL1C Requests:
     rst: Total requests processed by GL1.
-    unit: Requests per kernel
+    unit: Requests
   GL1C Requests - Read:
     rst: Number of GL1 read requests.
-    unit: Requests per kernel
+    unit: Requests
   GL1C Requests - Write:
     rst: Number of GL1 write requests.
-    unit: Requests per kernel
+    unit: Requests
   GL1C Requests - Atomic with Return:
     rst: Number of returning GL1 atomic requests.
-    unit: Requests per kernel
+    unit: Requests
   GL1C Requests - Atomic without Return:
     rst: Number of non-returning GL1 atomic requests.
-    unit: Requests per kernel
+    unit: Requests
 GL1C Request Bandwidth:
   GL1C Request Bandwidth - Read:
     rst: Total GL1 read bandwidth.
@@ -1288,34 +1288,34 @@ GL1C Request Bandwidth:
 GL1C-GLARB Interface:
   GL1C-GLARB Read Requests:
     rst: Number of GL1 to Graphics Level Arbiter read requests.
-    unit: Requests per kernel
+    unit: Requests
   GL1C-GLARB Read Requests - 32B:
     rst: Number of 32-byte GL1 to Graphics Level Arbiter read requests.
-    unit: Requests per kernel
+    unit: Requests
   GL1C-GLARB Read Requests - 64B:
     rst: Number of 64-byte GL1 to Graphics Level Arbiter read requests.
-    unit: Requests per kernel
+    unit: Requests
   GL1C-GLARB Read Requests - 128B:
     rst: Number of 128-byte GL1 to Graphics Level Arbiter read requests.
-    unit: Requests per kernel
+    unit: Requests
   GL1C-GLARB Read Requests - 256B:
     rst: Number of 256-byte GL1 to Graphics Level Arbiter read requests.
-    unit: Requests per kernel
+    unit: Requests
   GL1C-GLARB Write Requests:
     rst: Number of GL1C to Graphics Level Arbiter write requests.
-    unit: Requests per kernel
+    unit: Requests
   GL1C-GLARB Write Requests - 32B:
     rst: Number of 32-byte GL1 to Graphics Level Arbiter write requests.
-    unit: Requests per kernel
+    unit: Requests
   GL1C-GLARB Write Requests - 64B:
     rst: Number of 64-byte GL1 to Graphics Level Arbiter write requests.
-    unit: Requests per kernel
+    unit: Requests
   GL1C-GLARB Write Requests - 128B:
     rst: Number of 128-byte GL1 to Graphics Level Arbiter write requests.
-    unit: Requests per kernel
+    unit: Requests
   GL1C-GLARB Write Requests - 256B:
     rst: Number of 256-byte GL1 to Graphics Level Arbiter write requests.
-    unit: Requests per kernel
+    unit: Requests
   GL1C-GLARB Read Bandwidth:
     rst: Total GL1 to Graphics Level Arbiter read bandwidth.
     unit: GB/s
@@ -1324,17 +1324,17 @@ GL1C-GLARB Interface:
     unit: GB/s
   GL1C-GLARB Write ACKs:
     rst: Number of write acknowledgments received from Graphics Level Arbiter by GL1.
-    unit: Count per kernel
+    unit: Count
 GL1C Multicast:
   GL1C Multicast Tracker Depletion Stall:
     rst: Percentage of GL1 Cache busy cycles the multicast tracker resource is depleted.
     unit: Percent
   GL1C Multicast Request - 128B:
     rst: Number of 128-byte multicast requests processed by GL1 Cache.
-    unit: Requests per kernel
+    unit: Requests
   GL1C Multicast Request - 256B:
     rst: Number of 256-byte multicast requests processed by GL1 Cache.
-    unit: Requests per kernel
+    unit: Requests
   GL1C Request Bandwidth - Multicast:
     rst: Total GL1 Cache multicast bandwidth.
     unit: GB/s
@@ -1369,23 +1369,23 @@ GLARBA Processing:
     unit: Percent
   GLARBA Requests:
     rst: Total requests arbitrated by Graphics Level Arbiter.
-    unit: Requests per kernel
+    unit: Requests
 GLARBC Request:
   GLARBC Requests:
     rst: Total requests forwarded by Graphics Level Arbiter to GL2.
-    unit: Requests per kernel
+    unit: Requests
   GLARBC Requests - Read:
     rst: Number of Graphics Level Arbiter read requests.
-    unit: Requests per kernel
+    unit: Requests
   GLARBC Requests - Write:
     rst: Number of Graphics Level Arbiter write requests.
-    unit: Requests per kernel
+    unit: Requests
   GLARBC Requests - Atomic with Return:
     rst: Number of returning Graphics Level Arbiter atomic requests.
-    unit: Requests per kernel
+    unit: Requests
   GLARBC Requests - Atomic without Return:
     rst: Number of non-returning Graphics Level Arbiter atomic requests.
-    unit: Requests per kernel
+    unit: Requests
 GLARBC Request Bandwidth:
   GLARBC Request Bandwidth - Read:
     rst: Total Graphics Level Arbiter read bandwidth.
@@ -1395,30 +1395,30 @@ GLARBC Request Bandwidth:
     unit: GB/s
   GLARBC-Client Write ACKs:
     rst: Number of write acknowledgments returned from Graphics Level Arbiter to GL1 clients.
-    unit: Count per kernel
+    unit: Count
 GLARBC-GL2 Interface:
   GLARBC-GL2 Read Latency:
     rst: Average Graphics Level Arbiter to GL2 read latency.
     unit: Cycles
   GLARBC-GL2 Write ACKs:
     rst: Number of write acknowledgments received from GL2 by Graphics Level Arbiter.
-    unit: Count per kernel
+    unit: Count
 GL2A Processing:
   Utilization:
     rst: Percentage of GL2 Arbiter cycles when it's distributing requests across GL2C partitions.
     unit: Percent
   GL2A-GL2C0 Request:
     rst: Number of requests forwarded by GL2 Arbiter to GL2 Cache partition 0.
-    unit: Requests per kernel
+    unit: Requests
   GL2A-GL2C1 Request:
     rst: Number of requests forwarded by GL2 Arbiter to GL2 Cache partition 1.
-    unit: Requests per kernel
+    unit: Requests
   GL2A-GL2C2 Request:
     rst: Number of requests forwarded by GL2 Arbiter to GL2 Cache partition 2.
-    unit: Requests per kernel
+    unit: Requests
   GL2A-GL2C3 Request:
     rst: Number of requests forwarded by GL2 Arbiter to GL2 Cache partition 3.
-    unit: Requests per kernel
+    unit: Requests
   GL2A-GL2C0 Request Stall Rate:
     rst: Percentage of GL2 Arbiter busy cycles when it's stalled forwarding to GL2 Cache partition 0.
     unit: Percent
@@ -1652,43 +1652,43 @@ CHA Arbitration:
 CHC Requests:
   Total Requests:
     rst: Total Central Hub Buffer requests.
-    unit: Requests per kernel
+    unit: Requests
   Total Requests - Read:
     rst: Number of Central Hub Buffer read requests.
-    unit: Requests per kernel
+    unit: Requests
   Total Requests - 32B Read:
     rst: Number of 32-byte Central Hub Buffer read requests.
-    unit: Requests per kernel
+    unit: Requests
   Total Requests - 64B Read:
     rst: Number of 64-byte Central Hub Buffer read requests.
-    unit: Requests per kernel
+    unit: Requests
   Total Requests - 128B Read:
     rst: Number of 128-byte Central Hub Buffer read requests.
-    unit: Requests per kernel
+    unit: Requests
   Total Requests - 256B Read:
     rst: Number of 256-byte Central Hub Buffer read requests.
-    unit: Requests per kernel
+    unit: Requests
   Total Requests - Write:
     rst: Number of Central Hub Buffer write requests.
-    unit: Requests per kernel
+    unit: Requests
   Total Requests - 32B Write:
     rst: Number of 32-byte Central Hub Buffer write requests.
-    unit: Requests per kernel
+    unit: Requests
   Total Requests - 64B Write:
     rst: Number of 64-byte Central Hub Buffer write requests.
-    unit: Requests per kernel
+    unit: Requests
   Total Requests - 128B Write:
     rst: Number of 128-byte Central Hub Buffer write requests.
-    unit: Requests per kernel
+    unit: Requests
   Total Requests - 256B Write:
     rst: Number of 256-byte Central Hub Buffer write requests.
-    unit: Requests per kernel
+    unit: Requests
   Total Requests - Atomic with Return:
     rst: Number of returning Central Hub Buffer atomic requests.
-    unit: Requests per kernel
+    unit: Requests
   Total Requests - Atomic without Return:
     rst: Number of non-returning Central Hub Buffer atomic requests.
-    unit: Requests per kernel
+    unit: Requests
 CHC Bandwidth and Latency:
   CHC Bandwidth - Read:
     rst: Read bandwidth through Central Hub Buffer.
@@ -1699,19 +1699,19 @@ CHC Bandwidth and Latency:
 UTCL1 Metrics:
   Total Requests from UTCL0:
     rst: Total address translation requests received by UTCL1 from UTCL0.
-    unit: Requests per kernel
+    unit: Requests
   Total Returns to UTCL0:
     rst: Total translation results returned from UTCL1 to UTCL0.
-    unit: Count per kernel
+    unit: Count
   UTCL1 Lookup Hit Rate:
     rst: UTCL1 TLB hit rate.
     unit: Percent
   UTCL1-UTCL2 Requests:
     rst: Number of UTCL1 TLB misses forwarded to UTCL2.
-    unit: Requests per kernel
+    unit: Requests
   UTCL1-UTCL2 Returns:
     rst: Number of translation results returned from UTCL2 to UTCL1.
-    unit: Count per kernel
+    unit: Count
   UTCL1-UTCL2 Request Latency:
     rst: Average UTCL1-to-UTCL2 translation latency.
     unit: Cycles
@@ -1797,31 +1797,31 @@ WGP Wave Life:
 WGP Wave Instruction Mix:
   Total Instructions:
     rst: Total instructions issued.
-    unit: Count per kernel
+    unit: Count
   Instructions - Internal:
     rst: Number of internal (non-user-visible) instructions issued.
-    unit: Count per kernel
+    unit: Count
   Instructions - VALU:
     rst: Number of VALU instructions issued.
-    unit: Count per kernel
+    unit: Count
   Instructions - SALU:
     rst: Number of SALU instructions issued.
-    unit: Count per kernel
+    unit: Count
   Instructions - SMEM:
     rst: Number of scalar memory instructions issued.
-    unit: Count per kernel
+    unit: Count
   Instructions - Transcendental:
     rst: Number of transcendental VALU instructions issued.
-    unit: Count per kernel
+    unit: Count
   Instructions - Double Precision:
     rst: Number of double-precision VALU instructions issued.
-    unit: Count per kernel
+    unit: Count
   Instructions - VMEM:
     rst: Number of VMEM instructions issued.
-    unit: Count per kernel
+    unit: Count
   Instructions - LDS:
     rst: Number of LDS instructions issued.
-    unit: Count per kernel
+    unit: Count
 Wavefront Launch Stats:
   Grid Size:
     rst: Total number of work-items in the dispatch grid.

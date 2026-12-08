@@ -33,22 +33,22 @@ Panel Config:
           avg: AVG(SQC_DCACHE_REQ)
           min: MIN(SQC_DCACHE_REQ)
           max: MAX(SQC_DCACHE_REQ)
-          unit: Requests per kernel
+          unit: Requests
         Hits:
           avg: AVG(SQC_DCACHE_HITS)
           min: MIN(SQC_DCACHE_HITS)
           max: MAX(SQC_DCACHE_HITS)
-          unit: Requests per kernel
+          unit: Requests
         Misses - Non Duplicated:
           avg: AVG(SQC_DCACHE_MISSES)
           min: MIN(SQC_DCACHE_MISSES)
           max: MAX(SQC_DCACHE_MISSES)
-          unit: Requests per kernel
+          unit: Requests
         Misses- Duplicated:
           avg: AVG(SQC_DCACHE_MISSES_DUPLICATE)
           min: MIN(SQC_DCACHE_MISSES_DUPLICATE)
           max: MAX(SQC_DCACHE_MISSES_DUPLICATE)
-          unit: Requests per kernel
+          unit: Requests
         Cache Hit Rate:
           avg: 100 * SUM(SQC_DCACHE_HITS) / SUM(SQC_DCACHE_HITS + SQC_DCACHE_MISSES + SQC_DCACHE_MISSES_DUPLICATE)
           min: 100 * MIN(SQC_DCACHE_HITS / (SQC_DCACHE_HITS + SQC_DCACHE_MISSES + SQC_DCACHE_MISSES_DUPLICATE))
@@ -58,37 +58,37 @@ Panel Config:
           avg: AVG(SQC_DCACHE_REQ_READ_1 + SQC_DCACHE_REQ_READ_2 + SQC_DCACHE_REQ_READ_4 + SQC_DCACHE_REQ_READ_8 + SQC_DCACHE_REQ_READ_16)
           min: MIN(SQC_DCACHE_REQ_READ_1 + SQC_DCACHE_REQ_READ_2 + SQC_DCACHE_REQ_READ_4 + SQC_DCACHE_REQ_READ_8 + SQC_DCACHE_REQ_READ_16)
           max: MAX(SQC_DCACHE_REQ_READ_1 + SQC_DCACHE_REQ_READ_2 + SQC_DCACHE_REQ_READ_4 + SQC_DCACHE_REQ_READ_8 + SQC_DCACHE_REQ_READ_16)
-          unit: Requests per kernel
+          unit: Requests
         Atomic Req:
           avg: AVG(SQC_DCACHE_ATOMIC)
           min: MIN(SQC_DCACHE_ATOMIC)
           max: MAX(SQC_DCACHE_ATOMIC)
-          unit: Requests per kernel
+          unit: Requests
         Read Req (1 DWord):
           avg: AVG(SQC_DCACHE_REQ_READ_1)
           min: MIN(SQC_DCACHE_REQ_READ_1)
           max: MAX(SQC_DCACHE_REQ_READ_1)
-          unit: Requests per kernel
+          unit: Requests
         Read Req (2 DWord):
           avg: AVG(SQC_DCACHE_REQ_READ_2)
           min: MIN(SQC_DCACHE_REQ_READ_2)
           max: MAX(SQC_DCACHE_REQ_READ_2)
-          unit: Requests per kernel
+          unit: Requests
         Read Req (4 DWord):
           avg: AVG(SQC_DCACHE_REQ_READ_4)
           min: MIN(SQC_DCACHE_REQ_READ_4)
           max: MAX(SQC_DCACHE_REQ_READ_4)
-          unit: Requests per kernel
+          unit: Requests
         Read Req (8 DWord):
           avg: AVG(SQC_DCACHE_REQ_READ_8)
           min: MIN(SQC_DCACHE_REQ_READ_8)
           max: MAX(SQC_DCACHE_REQ_READ_8)
-          unit: Requests per kernel
+          unit: Requests
         Read Req (16 DWord):
           avg: AVG(SQC_DCACHE_REQ_READ_16)
           min: MIN(SQC_DCACHE_REQ_READ_16)
           max: MAX(SQC_DCACHE_REQ_READ_16)
-          unit: Requests per kernel
+          unit: Requests
   - metric_table:
       id: 1403
       title: Scalar L1D Cache - L2 Interface
@@ -108,22 +108,22 @@ Panel Config:
           avg: AVG(SQC_TC_DATA_READ_REQ)
           min: MIN(SQC_TC_DATA_READ_REQ)
           max: MAX(SQC_TC_DATA_READ_REQ)
-          unit: Requests per kernel
+          unit: Requests
         Write Req:
           avg: AVG(SQC_TC_DATA_WRITE_REQ)
           min: MIN(SQC_TC_DATA_WRITE_REQ)
           max: MAX(SQC_TC_DATA_WRITE_REQ)
-          unit: Requests per kernel
+          unit: Requests
         Atomic Req:
           avg: AVG(SQC_TC_DATA_ATOMIC_REQ)
           min: MIN(SQC_TC_DATA_ATOMIC_REQ)
           max: MAX(SQC_TC_DATA_ATOMIC_REQ)
-          unit: Requests per kernel
+          unit: Requests
         Stall Cycles:
           avg: AVG(SQC_TC_STALL)
           min: MIN(SQC_TC_STALL)
           max: MAX(SQC_TC_STALL)
-          unit: Cycles per kernel
+          unit: Cycles
   metrics_description:
     Bandwidth Utilization: The number of bytes looked up in the sL1D cache, as a percent
       of the peak theoretical bandwidth. Calculated as the ratio of sL1D requests

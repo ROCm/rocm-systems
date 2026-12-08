@@ -13,7 +13,7 @@ Panel Config:
       metric:
         ICache Requests:
           value: AVG(SQC_ICACHE_REQ_sum)
-          unit: Requests per kernel
+          unit: Requests
         ICache Hit Rate:
           value: 100 * SUM(SQC_ICACHE_HITS_sum) / SUM(SQC_ICACHE_REQ_sum)
           unit: Percent
@@ -27,7 +27,7 @@ Panel Config:
       metric:
         DCache Requests:
           value: AVG(SQC_DCACHE_REQ_sum)
-          unit: Requests per kernel
+          unit: Requests
         DCache Hit Rate:
           value: 100 * SUM(SQC_DCACHE_HITS_sum) / SUM(SQC_DCACHE_REQ_sum)
           unit: Percent
@@ -55,7 +55,7 @@ Panel Config:
       metric:
         LDS Instructions:
           value: AVG(SQ_INSTS_LDS_sum)
-          unit: Instructions per kernel
+          unit: Instructions
         LDS Utilization:
           value: 100 * SUM(SQC_LDS_IDX_ACTIVE_sum) / (SUM(GRBM_GUI_ACTIVE) * $cu_per_gpu)
           unit: Percent
@@ -87,10 +87,10 @@ Panel Config:
       metric:
         Memory Read Requests:
           value: AVG(GL2C_EA_RDREQ_DRAM_sum)
-          unit: Requests per kernel
+          unit: Requests
         Memory Write Requests:
           value: AVG(GL2C_EA_WRREQ_DRAM_sum)
-          unit: Requests per kernel
+          unit: Requests
         Memory Read Bandwidth:
           value: 32 * SUM(GL2C_EA_RDREQ_DRAM_32B_sum) / (SUM(End_Timestamp - Start_Timestamp) / 1e9)
           unit: Bytes/s

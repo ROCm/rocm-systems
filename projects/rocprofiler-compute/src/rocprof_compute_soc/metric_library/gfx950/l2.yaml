@@ -9,7 +9,7 @@ l2.atomic_bw:
 l2.bypass_req:
   name: L2 Bypass Requests
   formula: AVG(TCC_BYPASS_REQ_sum)
-  unit: Requests per kernel
+  unit: Requests
   description: >-
     Number of L2 cache bypass requests measured at the tag block. These requests skip
     normal cache lookup and go directly to memory, typically for uncacheable or
@@ -47,7 +47,7 @@ l2.chan_fabric_wr_stall_pcie:
 l2.input_buffer_req:
   name: L2 Input Buffer Requests
   formula: AVG(TCC_IB_REQ_sum)
-  unit: Requests per kernel
+  unit: Requests
   description: >-
     Number of raw memory requests received through the L2 cache Input Buffer (IB) from
     compute units and other hardware clients. This counts all incoming requests before
@@ -62,7 +62,7 @@ l2.input_buffer_stall_rate:
 l2.input_buffer_stalled_on_l2:
   name: L2 Input Buffer Stalled on L2
   formula: AVG(TCC_IB_STALL_sum)
-  unit: Cycles per kernel
+  unit: Cycles
   description: ''
 l2.lat_fifo_full_rate:
   name: L2 Latency FIFO Full Rate
@@ -81,12 +81,12 @@ l2.rd_bw:
 l2.stalled_on_lat_fifo:
   name: L2 Stalled on Latency FIFO
   formula: AVG(TCC_LATENCY_FIFO_FULL_sum)
-  unit: Cycles per kernel
+  unit: Cycles
   description: ''
 l2.stalled_on_wr_data_fifo:
   name: L2 Stalled on Write Data FIFO
   formula: AVG(TCC_SRC_FIFO_FULL_sum)
-  unit: Cycles per kernel
+  unit: Cycles
   description: ''
 l2.wr_bw:
   name: L2 Write Bandwidth

@@ -32,7 +32,7 @@ Panel Config:
           ::_1: $total_l2_chan
   - metric_table:
       id: 1803
-      title: L2 Requests (per kernel)
+      title: L2 Requests
       header:
         metric: Metric
         expr: Expression
@@ -43,7 +43,7 @@ Panel Config:
           ::_1: $total_l2_chan
   - metric_table:
       id: 1804
-      title: L2 Requests (per kernel)
+      title: L2 Requests
       header:
         metric: Metric
         read req: L2 Read
@@ -58,7 +58,7 @@ Panel Config:
           ::_1: $total_l2_chan
   - metric_table:
       id: 1805
-      title: L2-Fabric Requests (per kernel)
+      title: L2-Fabric Requests
       header:
         metric: Metric
         read req: L2-Fabric Read
@@ -106,7 +106,7 @@ Panel Config:
           ::_1: $total_l2_chan
   - metric_table:
       id: 1809
-      title: L2-Fabric Read Stall (Cycles per kernel)
+      title: L2-Fabric Read Stall (Cycles)
       header:
         metric: Metric
         ea read stall - pcie: L2-Fabric Read Stall (PCIe)
@@ -121,7 +121,7 @@ Panel Config:
           ::_1: $total_l2_chan
   - metric_table:
       id: 1810
-      title: L2-Fabric Write and Atomic Stall (Cycles per kernel)
+      title: L2-Fabric Write and Atomic Stall (Cycles)
       header:
         metric: Metric
         ea write stall - pcie: L2-Fabric Write Stall (PCIe)
@@ -138,7 +138,7 @@ Panel Config:
           ::_1: $total_l2_chan
   - metric_table:
       id: 1812
-      title: L2-Fabric (128B read requests per kernel)
+      title: L2-Fabric (128B read requests)
       header:
         metric: Metric
         expr: Expression

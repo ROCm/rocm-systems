@@ -49,22 +49,22 @@ Panel Config:
           avg: AVG(TCP_REQ_sum)
           min: MIN(TCP_REQ_sum)
           max: MAX(TCP_REQ_sum)
-          unit: Count per kernel
+          unit: Count
         Read Requests:
           avg: AVG(TCP_REQ_READ_sum)
           min: MIN(TCP_REQ_READ_sum)
           max: MAX(TCP_REQ_READ_sum)
-          unit: Count per kernel
+          unit: Count
         Write Requests:
           avg: AVG(TCP_REQ_WRITE_sum)
           min: MIN(TCP_REQ_WRITE_sum)
           max: MAX(TCP_REQ_WRITE_sum)
-          unit: Count per kernel
+          unit: Count
         Miss Requests:
           avg: AVG(TCP_REQ_MISS_sum)
           min: MIN(TCP_REQ_MISS_sum)
           max: MAX(TCP_REQ_MISS_sum)
-          unit: Count per kernel
+          unit: Count
 
   # =========================================================================
   # GL0 Cache Performance
@@ -102,17 +102,17 @@ Panel Config:
           avg: AVG(TCP_GL1_REQ_READ_sum)
           min: MIN(TCP_GL1_REQ_READ_sum)
           max: MAX(TCP_GL1_REQ_READ_sum)
-          unit: Count per kernel
+          unit: Count
         GL1 Read 128B Requests:
           avg: AVG(TCP_GL1_REQ_READ_128B_sum)
           min: MIN(TCP_GL1_REQ_READ_128B_sum)
           max: MAX(TCP_GL1_REQ_READ_128B_sum)
-          unit: Count per kernel
+          unit: Count
         GL1 Write Requests:
           avg: AVG(TCP_GL1_REQ_WRITE_sum)
           min: MIN(TCP_GL1_REQ_WRITE_sum)
           max: MAX(TCP_GL1_REQ_WRITE_sum)
-          unit: Count per kernel
+          unit: Count
 
   # =========================================================================
   # GL0 Stalls
@@ -131,17 +131,17 @@ Panel Config:
           avg: AVG(TCP_TCP_TA_REQ_STALL_sum)
           min: MIN(TCP_TCP_TA_REQ_STALL_sum)
           max: MAX(TCP_TCP_TA_REQ_STALL_sum)
-          unit: Cycles per kernel
+          unit: Cycles
         GL1 Back Pressure:
           avg: AVG(TCP_GL1_TCP_BACK_PRESSURE_sum)
           min: MIN(TCP_GL1_TCP_BACK_PRESSURE_sum)
           max: MAX(TCP_GL1_TCP_BACK_PRESSURE_sum)
-          unit: Cycles per kernel
+          unit: Cycles
         Data FIFO Stall:
           avg: AVG(TCP_DATA_FIFO_STALL_sum)
           min: MIN(TCP_DATA_FIFO_STALL_sum)
           max: MAX(TCP_DATA_FIFO_STALL_sum)
-          unit: Cycles per kernel
+          unit: Cycles
 
   metrics_description:
     GL0 Busy (TCP): >-

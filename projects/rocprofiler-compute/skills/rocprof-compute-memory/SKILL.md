@@ -173,8 +173,3 @@ rocprof-compute analyze --path ./workloads/<name>/<gpu_model> -k <kernel_id>
 Report the guidance the tool produced rather than substituting your own numbers.
 
 On any other architecture, use the Memory Chart path above.
-
-## 5. Normalization
-
-On ROCm 10.3 and earlier, `-n` / `--normal-unit` sets the unit of every metric
-in the report. Keep its default, `per_kernel`.

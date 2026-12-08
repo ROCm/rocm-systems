@@ -18,7 +18,7 @@ gl1.gl2_bw:
 gl1.gl2_rd_128b_req:
   name: GL2 Read 128B Requests
   formula: AVG(GL1C_GL2_REQ_READ_128B_sum)
-  unit: Requests per kernel
+  unit: Requests
   description: Number of 128-byte read requests from GL1 to the GL2 cache.
 gl1.gl2_rd_bw:
   name: GL1-GL2 Read Bandwidth
@@ -32,12 +32,12 @@ gl1.gl2_rd_bw:
 gl1.gl2_rd_req:
   name: GL1-GL2 Read Requests
   formula: AVG(GL1C_GL2_REQ_READ_sum)
-  unit: Requests per kernel
+  unit: Requests
   description: Number of read requests from GL1 to the GL2 cache.
 gl1.gl2_stall:
   name: GL2 Stall
   formula: AVG(GL1C_STALL_GL2_GL1_sum)
-  unit: Cycles per kernel
+  unit: Cycles
   description: >-
     Cycles the GL1 cache was stalled waiting for GL2 to accept requests. High stall
     counts indicate GL2 bandwidth saturation or contention, limiting GL1 throughput.
@@ -49,7 +49,7 @@ gl1.gl2_wr_bw:
 gl1.gl2_wr_req:
   name: GL1-GL2 Write Requests
   formula: AVG(GL1C_GL2_REQ_WRITE_sum)
-  unit: Requests per kernel
+  unit: Requests
   description: Number of write requests from GL1 to the GL2 cache.
 gl1.hit_rate:
   name: GL1 Hit Rate
@@ -63,14 +63,14 @@ gl1.hit_rate:
 gl1.lfifo_full_stall:
   name: GL1 LFIFO Full Stall
   formula: AVG(GL1C_STALL_LFIFO_FULL_sum)
-  unit: Cycles per kernel
+  unit: Cycles
   description: >-
     Cycles the GL1 cache was stalled due to the LFIFO (Load FIFO) being full. High stall
     counts indicate data return path congestion from GL2 to GL1.
 gl1.miss_req:
   name: GL1 Miss Requests
   formula: AVG(GL1C_REQ_MISS_sum)
-  unit: Count per kernel
+  unit: Count
   description: >-
     Number of GL1 cache requests that missed and required fetching from GL2. High miss
     counts increase memory latency and traffic to GL2. Consider improving data locality
@@ -78,7 +78,7 @@ gl1.miss_req:
 gl1.rd_req:
   name: GL1 Read Requests
   formula: AVG(GL1C_REQ_READ_sum)
-  unit: Requests per kernel
+  unit: Requests
   description: Number of GL1 read requests.
 gl1.stall_gl2_backpressure:
   name: GL1 Cache Stall GL2 Backpressure
@@ -96,7 +96,7 @@ gl1.starve:
 gl1.total_req:
   name: GL1 Total Requests
   formula: AVG(GL1C_REQ_sum)
-  unit: Requests per kernel
+  unit: Requests
   description: Total requests processed by GL1.
 gl1.util:
   name: GL1 Cache Utilization
@@ -106,5 +106,5 @@ gl1.util:
 gl1.wr_req:
   name: GL1 Write Requests
   formula: AVG(GL1C_REQ_WRITE_sum)
-  unit: Requests per kernel
+  unit: Requests
   description: Number of GL1 write requests.

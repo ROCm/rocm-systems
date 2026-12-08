@@ -39,9 +39,9 @@ _DISPLAY_UNITS: dict[str, DisplayUnit] = {
     "Bytes per Work-item": _BYTES,
     "Bytes per Workgroup": _BYTES,
     "Cycles": DisplayUnit("value", " cycles"),
-    "Instructions per kernel": DisplayUnit("count", " instr"),
+    "Instructions": DisplayUnit("count", " instr"),
     "Registers": DisplayUnit("value", precision=0),
-    "Requests per kernel": DisplayUnit("count", " req"),
+    "Requests": DisplayUnit("count", " req"),
     "Workgroups per CU": DisplayUnit("value"),
     "Workgroups per WGP": DisplayUnit("value"),
 }

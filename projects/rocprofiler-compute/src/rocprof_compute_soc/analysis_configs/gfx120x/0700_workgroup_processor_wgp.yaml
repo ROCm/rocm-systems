@@ -107,42 +107,42 @@ Panel Config:
           avg: AVG(SQ_INSTS_ALL_sum)
           min: MIN(SQ_INSTS_ALL_sum)
           max: MAX(SQ_INSTS_ALL_sum)
-          unit: Count per kernel
+          unit: Count
         Instructions - Internal:
           avg: AVG(SQ_INSTS_INTERNAL_sum)
           min: MIN(SQ_INSTS_INTERNAL_sum)
           max: MAX(SQ_INSTS_INTERNAL_sum)
-          unit: Count per kernel
+          unit: Count
         Instructions - VALU:
           avg: AVG(SQ_INSTS_VALU_sum)
           min: MIN(SQ_INSTS_VALU_sum)
           max: MAX(SQ_INSTS_VALU_sum)
-          unit: Count per kernel
+          unit: Count
         Instructions - SALU:
           avg: AVG(SQ_INSTS_SALU_sum)
           min: MIN(SQ_INSTS_SALU_sum)
           max: MAX(SQ_INSTS_SALU_sum)
-          unit: Count per kernel
+          unit: Count
         Instructions - SMEM:
           avg: AVG(SQ_INSTS_SMEM_sum)
           min: MIN(SQ_INSTS_SMEM_sum)
           max: MAX(SQ_INSTS_SMEM_sum)
-          unit: Count per kernel
+          unit: Count
         Instructions - Transcendental:
           avg: AVG(SQ_INSTS_VALU_TRANS_sum)
           min: MIN(SQ_INSTS_VALU_TRANS_sum)
           max: MAX(SQ_INSTS_VALU_TRANS_sum)
-          unit: Count per kernel
+          unit: Count
         Instructions - VMEM:
           avg: AVG(SQ_INSTS_TEX_sum)
           min: MIN(SQ_INSTS_TEX_sum)
           max: MAX(SQ_INSTS_TEX_sum)
-          unit: Count per kernel
+          unit: Count
         Instructions - LDS:
           avg: AVG(SQ_INSTS_LDS_sum)
           min: MIN(SQ_INSTS_LDS_sum)
           max: MAX(SQ_INSTS_LDS_sum)
-          unit: Count per kernel
+          unit: Count
   - metric_table:
       id: 706
       title: VMEM Instruction Mix
@@ -157,27 +157,27 @@ Panel Config:
           avg: AVG(SQ_INSTS_FLAT_sum)
           min: MIN(SQ_INSTS_FLAT_sum)
           max: MAX(SQ_INSTS_FLAT_sum)
-          unit: Count per kernel
+          unit: Count
         Instructions - TEX Load:
           avg: AVG(SQ_INSTS_TEX_LOAD_sum)
           min: MIN(SQ_INSTS_TEX_LOAD_sum)
           max: MAX(SQ_INSTS_TEX_LOAD_sum)
-          unit: Count per kernel
+          unit: Count
         Instructions - TEX Store:
           avg: AVG(SQ_INSTS_TEX_STORE_sum)
           min: MIN(SQ_INSTS_TEX_STORE_sum)
           max: MAX(SQ_INSTS_TEX_STORE_sum)
-          unit: Count per kernel
+          unit: Count
         Instructions - Flat Load:
           avg: AVG(SQ_INSTS_FLAT_LOAD_sum)
           min: MIN(SQ_INSTS_FLAT_LOAD_sum)
           max: MAX(SQ_INSTS_FLAT_LOAD_sum)
-          unit: Count per kernel
+          unit: Count
         Instructions - Flat Store:
           avg: AVG(SQ_INSTS_FLAT_STORE_sum)
           min: MIN(SQ_INSTS_FLAT_STORE_sum)
           max: MAX(SQ_INSTS_FLAT_STORE_sum)
-          unit: Count per kernel
+          unit: Count
   - metric_table:
       id: 707
       title: LDS Instruction Mix
@@ -192,12 +192,12 @@ Panel Config:
           avg: AVG(SQ_INSTS_LDS_DIRECT_LOAD_sum)
           min: MIN(SQ_INSTS_LDS_DIRECT_LOAD_sum)
           max: MAX(SQ_INSTS_LDS_DIRECT_LOAD_sum)
-          unit: Count per kernel
+          unit: Count
         LDS Parameter Load Instructions:
           avg: AVG(SQ_INSTS_LDS_PARAM_LOAD_sum)
           min: MIN(SQ_INSTS_LDS_PARAM_LOAD_sum)
           max: MAX(SQ_INSTS_LDS_PARAM_LOAD_sum)
-          unit: Count per kernel
+          unit: Count
   - metric_table:
       id: 708
       title: VALU Instruction Mix

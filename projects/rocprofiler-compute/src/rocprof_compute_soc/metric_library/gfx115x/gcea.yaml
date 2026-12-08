@@ -1,7 +1,7 @@
 gcea.dram_rd_banks_active:
   name: DRAM Read Banks Active
   formula: AVG(GCEA_RDRAM_NUM_BANKS_VLD_sum)
-  unit: Count per kernel
+  unit: Count
   description: >-
     Number of system memory banks with pending read requests. More active banks enable
     better memory-level parallelism. Low bank utilization may indicate suboptimal access
@@ -17,7 +17,7 @@ gcea.dram_rd_bw:
 gcea.dram_rd_chained_req:
   name: DRAM Read Chained Requests
   formula: AVG(GCEA_RDRAM_CHAINED_REQ_PER_CLIGRP_sum)
-  unit: Count per kernel
+  unit: Count
   description: >-
     Number of sequential read request chains to system memory. Chained requests combine
     multiple sequential accesses for better memory efficiency. High chain counts
@@ -25,7 +25,7 @@ gcea.dram_rd_chained_req:
 gcea.dram_rd_req:
   name: DRAM Read Requests
   formula: AVG(GCEA_RDRAM_REQ_PER_CLIGRP_sum)
-  unit: Count per kernel
+  unit: Count
   description: >-
     Number of read requests sent to system memory. RDNA 3.5 APUs use DDR5/LPDDR5 system
     memory. High read request counts indicate memory-intensive workloads that may be
@@ -33,13 +33,13 @@ gcea.dram_rd_req:
 gcea.dram_rd_size_32b_increments:
   name: DRAM Read Size (32B Increments)
   formula: AVG(GCEA_RDRAM_SIZE_REQ_sum)
-  unit: Count per kernel
+  unit: Count
   description: >-
     Total volume of read data transferred from system memory, in 32-byte increments.
 gcea.dram_wr_banks_active:
   name: DRAM Write Banks Active
   formula: AVG(GCEA_WDRAM_NUM_BANKS_VLD_sum)
-  unit: Count per kernel
+  unit: Count
   description: >-
     Number of system memory banks with pending write requests. Higher bank utilization
     enables better write bandwidth. Low values may indicate access pattern issues.
@@ -54,7 +54,7 @@ gcea.dram_wr_bw:
 gcea.dram_wr_chained_req:
   name: DRAM Write Chained Requests
   formula: AVG(GCEA_WDRAM_CHAINED_REQ_PER_CLIGRP_sum)
-  unit: Count per kernel
+  unit: Count
   description: >-
     Number of sequential write request chains to system memory. Chained writes combine
     sequential stores for better efficiency. High chain counts indicate good write
@@ -62,7 +62,7 @@ gcea.dram_wr_chained_req:
 gcea.dram_wr_req:
   name: DRAM Write Requests
   formula: AVG(GCEA_WDRAM_REQ_PER_CLIGRP_sum)
-  unit: Count per kernel
+  unit: Count
   description: >-
     Number of write requests sent to system memory. High write request counts indicate
     write-intensive workloads. Combined with read requests, this shows total memory
@@ -70,14 +70,14 @@ gcea.dram_wr_req:
 gcea.dram_wr_size_32b_increments:
   name: DRAM Write Size (32B Increments)
   formula: AVG(GCEA_WDRAM_SIZE_REQ_sum)
-  unit: Count per kernel
+  unit: Count
   description: >-
     Total volume of write data transferred to system memory, in 32-byte increments. High
     values indicate write-intensive workloads.
 gcea.probe_req:
   name: GCEA Probe Requests
   formula: AVG(GCEA_PRB_REQ_sum)
-  unit: Count per kernel
+  unit: Count
   description: >-
     Number of cache coherency probe operations. These occur when external agents or
     system components require cache synchronization. High counts may indicate coherency
@@ -85,7 +85,7 @@ gcea.probe_req:
 gcea.rd_returns:
   name: GCEA Read Returns
   formula: AVG(GCEA_RRET_VLD_sum)
-  unit: Count per kernel
+  unit: Count
   description: >-
     Number of completed read operations returning data from system memory. Each return
     delivers requested data to the GPU caches. High counts indicate successful memory
@@ -101,7 +101,7 @@ gcea.sarb_busy:
 gcea.sarb_dram_req:
   name: SARB DRAM Requests
   formula: AVG(GCEA_SARB_DRAM_REQ_PER_VC_sum)
-  unit: Count per kernel
+  unit: Count
   description: >-
     Memory requests specifically destined for system memory (DRAM). This excludes
     requests serviced by other system components. High counts indicate memory-intensive
@@ -124,7 +124,7 @@ gcea.sarb_starving:
 gcea.sarb_total_req:
   name: SARB Total Requests
   formula: AVG(GCEA_SARB_REQ_PER_VC_sum)
-  unit: Count per kernel
+  unit: Count
   description: >-
     Total memory requests processed by the System Arbiter. This represents all traffic
     between the GPU caches and system memory interface, including reads, writes, and
@@ -145,7 +145,7 @@ gcea.sysarb_util:
 gcea.wr_returns:
   name: GCEA Write Returns
   formula: AVG(GCEA_WRET_VLD_sum)
-  unit: Count per kernel
+  unit: Count
   description: >-
     Number of completed write acknowledgements from system memory. Each return confirms
     successful data write. High counts indicate write-intensive workloads completing
