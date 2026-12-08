@@ -20,6 +20,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
+#include "lib/common/environment.hpp"
 #include "lib/rocprofiler-sdk/agent.hpp"
 #include "lib/rocprofiler-sdk/aql/helpers.hpp"
 #include "lib/rocprofiler-sdk/aql/packet_construct.hpp"
@@ -127,9 +128,8 @@ public:
 
 struct consumer_producer_t
 {
-    // Destroyed last — the shared queue and staging buffers must outlive the threads.
-    agent_trace_resources_ptr_t       resources{};
-    std::shared_ptr<std::atomic<bool>> flag{};
+    std::shared_ptr<att_queue_t>      mock_queue{};  // destroyed last — must outlive threads
+    std::shared_ptr<std::atomic<int>> flag{};
     std::vector<std::thread>          consumers{};
     std::thread                       producer{};
 
@@ -172,7 +172,7 @@ start_threads(rocprofiler_thread_trace_shader_data_callback_t cb_fn,
 
     const auto agent_id = agent->get_rocp_agent()->id;
 
-    auto running_flag = std::make_shared<std::atomic<bool>>(true);
+    auto running_flag = std::make_shared<std::atomic<int>>(WORKER_FLAG_RUNNING);
 
     auto params               = thread_trace_parameter_pack{};
     params.num_buffers        = num_buffers;
@@ -183,7 +183,8 @@ start_threads(rocprofiler_thread_trace_shader_data_callback_t cb_fn,
 
     // The mock submit/copy hooks replace the backend, so pin the agent to ROCr rather
     // than standing up KFD queues the harness never exercises.
-    auto restore_backend = test::force_hsa_backend();
+    common::env_store backend{{FORCE_HSA_ENV, "1", 1}};
+    backend.push();
 
     // Each harness run wants its own queue, so drop whatever a previous one left behind.
     // Shared capacity is twice the trace's own buffer size, as when a larger context
@@ -193,10 +194,10 @@ start_threads(rocprofiler_thread_trace_shader_data_callback_t cb_fn,
                   agent_id, 2 * params.buffer_size, params.num_buffers, params.shader_engine_mask),
               ROCPROFILER_STATUS_SUCCESS);
 
-    auto resources               = acquire_shared_trace_resources(agent_id);
-    resources->queue().submit_fn = submit_fn;
+    auto mock_queue       = acquire_shared_trace_resources(agent_id);
+    mock_queue->submit_fn = submit_fn;
 
-    auto factory = std::make_unique<aql::ThreadTraceAQLPacketFactory>(agent_id, params, resources);
+    auto factory        = std::make_unique<aql::ThreadTraceAQLPacketFactory>(agent_id, params);
     auto control_packet = factory->construct_control_packet();
     // Mirror ThreadTracerAgent::start_thread_trace: the producer loop submits the
     // start packets (before_krn_pkt) and, on stop, after_krn_pkt.at(0). Those
@@ -215,29 +216,29 @@ start_threads(rocprofiler_thread_trace_shader_data_callback_t cb_fn,
     }
 
     auto worker_data         = std::make_shared<triple_buffer_shared_data_t>();
-    worker_data->resources   = resources;
+    worker_data->queue       = mock_queue;
     worker_data->num_buffers = num_buffers;
 
     // Initialize buffer memory pointers from the queue's CPU staging buffers.
     // Slots default to FREE.
     for(size_t i = 0; i < worker_data->num_buffers; i++)
-        worker_data->buffers[i].memory = resources->queue().cpu_buffers.at(i);
+        worker_data->buffers[i].memory = mock_queue->cpu_buffers.at(i);
 
-    auto producer_data               = triple_buffer_producer_data_t{};
-    producer_data.producer_running   = running_flag;
-    producer_data.submit_signal      = make_signal(resources->queue());
-    producer_data.control_packet     = std::move(control_packet);
-    producer_data.copy_data_fn       = copy_data_mock;
-    producer_data.shared             = worker_data;
-    producer_data.buffer_packets     = std::move(mock_buffer);
-    producer_data.active_buffer_size = params.buffer_size;
-    producer_data.restart_trace      = [resources](auto& packet) {
-        return att_queue_submit_packets(resources->queue(), packet->before_krn_pkt);
+    auto producer_data             = triple_buffer_producer_data_t{};
+    producer_data.producer_running = running_flag;
+    producer_data.submit_signal    = make_signal(*mock_queue);
+    producer_data.control_packet   = std::move(control_packet);
+    producer_data.copy_data_fn     = copy_data_mock;
+    producer_data.shared           = worker_data;
+    producer_data.buffer_packets   = std::move(mock_buffer);
+    producer_data.buffer_size      = params.buffer_size;
+    producer_data.restart_trace    = [queue = mock_queue](auto& packet) {
+        return att_queue_submit_packets(*queue, packet->before_krn_pkt);
     };
 
     consumer_producer_t ret{};
-    ret.resources = std::move(resources);
-    ret.producer  = std::thread{producer_loop, std::move(producer_data)};
+    ret.mock_queue = std::move(mock_queue);
+    ret.producer   = std::thread{producer_loop, std::move(producer_data)};
     // One consumer thread per slot.
     ret.consumers.reserve(num_buffers);
     for(size_t i = 0; i < num_buffers; i++)
@@ -268,7 +269,7 @@ TEST(thread_trace, init_shutdown)
 
     auto userdata = rocprofiler_user_data_t{};
     auto threads  = rocprofiler::thread_trace::start_threads(empty_cb, always_null, userdata);
-    threads.flag->store(false);
+    threads.flag->store(rocprofiler::thread_trace::WORKER_FLAG_STOP);
     threads.join_all();
 }
 
@@ -291,7 +292,7 @@ TEST(thread_trace, status_query)
     while(!status_called)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
 
-    threads.flag->store(false);
+    threads.flag->store(rocprofiler::thread_trace::WORKER_FLAG_STOP);
     threads.join_all();
 }
 
@@ -334,7 +335,7 @@ TEST(thread_trace, final_drain_preserves_data_and_end)
             auto run = [&] {
                 auto threads = start_threads(
                     callback, [] { return std::nullopt; }, {.ptr = &state}, mock_submit, drain);
-                threads.flag->store(false);
+                threads.flag->store(WORKER_FLAG_STOP);
                 threads.join_all();
             };
 #if defined(ROCPROFILER_CI)
@@ -410,7 +411,7 @@ TEST(thread_trace, multi_se_final_drain_preserves_data_and_end)
                 return aqlprofile_att_gpu_clock_t{100, 200};
             },
             2);
-        threads.flag->store(false);
+        threads.flag->store(WORKER_FLAG_STOP);
         threads.join_all();
 
         EXPECT_EQ(state.drains.load(), 1u);
@@ -484,7 +485,7 @@ TEST(thread_trace, timestamps_follow_buffer_boundaries)
 
     while(state.data_callbacks.load() < 3)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    threads.flag->store(false);
+    threads.flag->store(rocprofiler::thread_trace::WORKER_FLAG_STOP);
     threads.join_all();
     ext_table->hsa_amd_profiling_convert_tick_to_system_domain_fn = original_convert_fn;
 
@@ -552,7 +553,7 @@ TEST(thread_trace, multiple_calls)
     while(status_called < 1000)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
 
-    threads.flag->store(false);
+    threads.flag->store(rocprofiler::thread_trace::WORKER_FLAG_STOP);
     threads.join_all();
 
     // The producer always emits a 32-byte warmup header at chunk_index 0 before
@@ -595,7 +596,7 @@ TEST(thread_trace, read_offset)
     while(read_offset_received.load() == 0)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
 
-    threads.flag->store(false);
+    threads.flag->store(rocprofiler::thread_trace::WORKER_FLAG_STOP);
     threads.join_all();
 
     EXPECT_EQ(read_offset_received.load(), EXPECTED_READ_OFFSET);
@@ -655,7 +656,7 @@ TEST(thread_trace, data_integrity)
     while(status_called < 100)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
 
-    threads.flag->store(false);
+    threads.flag->store(rocprofiler::thread_trace::WORKER_FLAG_STOP);
     threads.join_all();
 
     // The producer always emits a 32-byte warmup header at chunk_index 0 ahead
@@ -747,17 +748,18 @@ TEST(thread_trace, slow_cpu)
         while(!state.cpu_full.load())
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
 
-        threads.flag->store(false);
+        threads.flag->store(rocprofiler::thread_trace::WORKER_FLAG_STOP);
         threads.join_all();
 
         EXPECT_TRUE(state.cpu_full.load());
         EXPECT_EQ(state.gpu_full.load(), drain_status == HSA_STATUS_ERROR_OUT_OF_RESOURCES);
         EXPECT_GT(restart_submissions.load(), 0);
-        EXPECT_TRUE(rocprofiler::thread_trace::att_queue_enabled(threads.resources->queue()));
+        EXPECT_TRUE(rocprofiler::thread_trace::att_queue_enabled(*threads.mock_queue));
     }
 }
 
-TEST(thread_trace, stop_during_cpu_backpressure)
+void
+check_stop_during_cpu_backpressure(rocprofiler::thread_trace::worker_flag_status_t stop)
 {
     using namespace rocprofiler::thread_trace;
     test_init();
@@ -804,7 +806,7 @@ TEST(thread_trace, stop_during_cpu_backpressure)
     // Wait for three query/swap pairs and STOP while every consumer is still blocked.
     while(submissions.load() < 2 * MOCK_NUM_BUFFERS + 1)
         std::this_thread::yield();
-    threads.flag->store(false);
+    threads.flag->store(stop);
     {
         auto lock     = std::unique_lock{state.mutex};
         state.release = true;
@@ -812,10 +814,18 @@ TEST(thread_trace, stop_during_cpu_backpressure)
     state.cv.notify_all();
     threads.join_all();
 
-    EXPECT_EQ(submissions.load(), 2 * MOCK_NUM_BUFFERS + 3);  // Includes restart and final STOP.
-    EXPECT_EQ(drains, 2);
+    // Ordinary stop restarts and drains once more. Teardown finishes the current drain.
+    const bool restart = stop == WORKER_FLAG_STOP;
+    EXPECT_EQ(submissions.load(), 2 * MOCK_NUM_BUFFERS + (restart ? 3 : 1));
+    EXPECT_EQ(drains, restart ? 2 : 1);
     EXPECT_EQ(state.headers, drains);
     EXPECT_EQ(state.ends, drains);
+}
+
+TEST(thread_trace, stop_during_cpu_backpressure)
+{
+    check_stop_during_cpu_backpressure(rocprofiler::thread_trace::WORKER_FLAG_STOP);
+    check_stop_during_cpu_backpressure(rocprofiler::thread_trace::WORKER_FLAG_DESTRUCTOR);
 }
 
 // An engine whose previous retired buffer is still uncopied must not be swapped while no CPU slot
@@ -888,7 +898,7 @@ TEST(thread_trace, uncopied_retired_buffer_stops_without_waiting)
     EXPECT_EQ(submissions.load(), expected_submissions);
     EXPECT_EQ(queries.load(), 2 * engines - 1);
 
-    threads.flag->store(false);
+    threads.flag->store(WORKER_FLAG_STOP);
     {
         auto lock     = std::unique_lock{state.mutex};
         state.release = true;
@@ -941,15 +951,14 @@ TEST(thread_trace, gpu_full_disables_queue)
         // Queries and successful swaps only: no final stop or restart.
         EXPECT_EQ(submissions.load(), 2 * copied_buffers + 1);
         EXPECT_EQ(received.load(), 32 + copied_buffers * MOCK_BUFFER_SIZE);  // Header + CPU data.
-        auto& queue = threads.resources->queue();
-        EXPECT_FALSE(att_queue_enabled(queue));
+        EXPECT_FALSE(att_queue_enabled(*threads.mock_queue));
 
         // Later markers/restarts must not reach the backend or leave an unsignaled wait.
         hsa_ext_amd_aql_pm4_packet_t packet{};
-        auto                         signal = make_signal(queue);
-        EXPECT_FALSE(att_queue_submit(queue, &packet, signal.get()));
+        auto                         signal = make_signal(*threads.mock_queue);
+        EXPECT_FALSE(att_queue_submit(*threads.mock_queue, &packet, signal.get()));
         signal_wait(*signal);
-        EXPECT_EQ(att_queue_submit(queue, &packet, true), nullptr);
+        EXPECT_EQ(att_queue_submit(*threads.mock_queue, &packet, true), nullptr);
         EXPECT_EQ(submissions.load(), 2 * copied_buffers + 1);
     }
 }
@@ -1003,7 +1012,7 @@ TEST(thread_trace, buffer_alternation)
     while(callback_state.callback_count < 20)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
 
-    threads.flag->store(false);
+    threads.flag->store(rocprofiler::thread_trace::WORKER_FLAG_STOP);
     threads.join_all();
 
     // Verify we received callbacks

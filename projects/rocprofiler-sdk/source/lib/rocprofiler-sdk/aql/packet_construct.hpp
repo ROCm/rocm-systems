@@ -118,9 +118,8 @@ class ThreadTraceAQLPacketFactory
     using thread_trace_parameter_pack = thread_trace::thread_trace_parameter_pack;
 
 public:
-    ThreadTraceAQLPacketFactory(rocprofiler_agent_id_t                    agent_id,
-                                const thread_trace_parameter_pack&        params,
-                                thread_trace::agent_trace_resources_ptr_t resources);
+    ThreadTraceAQLPacketFactory(rocprofiler_agent_id_t             agent_id,
+                                const thread_trace_parameter_pack& params);
 
     std::unique_ptr<hsa::TraceControlAQLPacket> construct_control_packet();
 

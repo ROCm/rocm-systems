@@ -23,7 +23,6 @@
 // Implements the core coordination logic for thread trace start/stop, buffer
 // iteration, and integration with the public API surface.
 #include "lib/rocprofiler-sdk/thread_trace/core.hpp"
-#include "lib/rocprofiler-sdk/thread_trace/shared_trace_resources.hpp"
 #include "lib/rocprofiler-sdk/thread_trace/threading.hpp"
 
 #include "lib/common/static_object.hpp"
@@ -53,34 +52,41 @@ namespace rocprofiler
 {
 namespace thread_trace
 {
-enum class trace_mode_t
+// A SERIALIZE_ALL dispatch arriving during a drain still needs the serializer until
+// its completion releases the queue token. It does not own the shared trace buffers.
+struct dispatch_serializer_t
 {
-    device,
-    dispatch,
-    serialize_all
-};
-
-// The context and its admitted packets share one claim per GPU. Serializer enable/disable
-// are reference counted by the queue controller, including across concurrent retire/start.
-struct trace_claim_t
-{
-    trace_claim_t(rocprofiler_agent_id_t id, rocprofiler_context_id_t ctx, trace_mode_t access)
+    explicit dispatch_serializer_t(rocprofiler_agent_id_t id)
     : agent{id}
-    , context_id{ctx}
-    , mode{access}
     {
-        if(mode != trace_mode_t::device)
-            CHECK_NOTNULL(hsa::get_queue_controller())->enable_serialization({agent});
+        CHECK_NOTNULL(hsa::get_queue_controller())->enable_serialization({agent});
     }
-    ~trace_claim_t()
+    ~dispatch_serializer_t()
     {
-        if(mode != trace_mode_t::device && can_release_hsa_resources())
+        if(can_release_hsa_resources())
             if(auto* controller = hsa::get_queue_controller())
                 controller->disable_serialization({agent});
     }
-    const rocprofiler_agent_id_t   agent;
-    const rocprofiler_context_id_t context_id;
-    const trace_mode_t             mode;
+    const rocprofiler_agent_id_t agent;
+};
+
+struct trace_claim_t
+{
+    trace_claim_t(rocprofiler_agent_id_t   id,
+                  rocprofiler_context_id_t ctx,
+                  bool                     dispatch,
+                  bool                     serialize)
+    : agent{id}
+    , context_id{ctx}
+    , serializer{dispatch ? std::make_shared<dispatch_serializer_t>(id) : nullptr}
+    , serialize_all{serialize}
+    {}
+    const rocprofiler_agent_id_t                 agent;
+    const rocprofiler_context_id_t               context_id;
+    const std::shared_ptr<dispatch_serializer_t> serializer;
+    // Protected by the registry mutex.
+    bool serialize_all;
+    bool open = true;
 };
 
 // Only packets that actually program SQTT share this reference. A code-object marker
@@ -96,15 +102,10 @@ struct dispatch_trace_t
 namespace
 {
 using claim_ptr_t = std::shared_ptr<const trace_claim_t>;
-struct agent_slot_t
-{
-    claim_ptr_t                        open;
-    std::weak_ptr<const trace_claim_t> owner;
-};
 struct trace_registry_t
 {
-    std::mutex                                     mutex;
-    std::map<rocprofiler_agent_id_t, agent_slot_t> agents;
+    std::mutex                                                     mutex;
+    std::map<rocprofiler_agent_id_t, std::weak_ptr<trace_claim_t>> agents;
 };
 
 trace_registry_t&
@@ -116,7 +117,13 @@ trace_registry()
 
 // Taking the open reference admits a callback. After stop, SERIALIZE_ALL still covers
 // new kernels, but observing a drain never adds another kernel to the old activation.
-std::pair<claim_ptr_t, bool>
+struct dispatch_access_t
+{
+    claim_ptr_t                                  claim;
+    std::shared_ptr<const dispatch_serializer_t> serialize_all;
+};
+
+dispatch_access_t
 dispatch_access(rocprofiler_agent_id_t id)
 {
     auto* controller = hsa::get_queue_controller();
@@ -125,32 +132,17 @@ dispatch_access(rocprofiler_agent_id_t id)
     auto  lock     = std::lock_guard{registry.mutex};
     auto  it       = registry.agents.find(id);
     if(it == registry.agents.end()) return {};
-    const auto& slot  = it->second;
-    auto        owner = slot.owner.lock();
-    if(!owner || owner->mode == trace_mode_t::device) return {};
-    return {slot.open, owner->mode == trace_mode_t::serialize_all};
-}
-
-// Release outside the admission mutex. Device teardown retains these references until its
-// workers and stop packets finish. Dispatch packets already hold their own references.
-std::vector<claim_ptr_t>
-close_admission(rocprofiler_context_id_t context)
-{
-    auto  retired  = std::vector<claim_ptr_t>{};
-    auto& registry = trace_registry();
-    auto  lock     = std::lock_guard{registry.mutex};
-    for(auto& [_, slot] : registry.agents)
-        if(slot.open && slot.open->context_id == context)
-            retired.emplace_back(std::move(slot.open));
-    return retired;
+    auto owner = it->second.lock();
+    if(!owner || !owner->serializer) return {};
+    return {owner->open ? owner : nullptr, owner->serialize_all ? owner->serializer : nullptr};
 }
 
 struct serialization_packet_t final : hsa::EmptyAQLPacket
 {
-    explicit serialization_packet_t(claim_ptr_t owner)
-    : claim{std::move(owner)}
+    explicit serialization_packet_t(dispatch_access_t access)
+    : access{std::move(access)}
     {}
-    claim_ptr_t claim;
+    dispatch_access_t access;
 };
 }  // namespace
 
@@ -167,7 +159,7 @@ struct cbdata_t
 {
     rocprofiler_agent_id_t                          agent    = {.handle = 0};
     rocprofiler_thread_trace_shader_data_callback_t cb_fn    = nullptr;
-    rocprofiler_user_data_t                         userdata = {};
+    const rocprofiler_user_data_t*                  userdata = nullptr;
     std::vector<uint64_t>                           next_chunks{};
 
     aqlprofile_handle_t handle{};
@@ -202,7 +194,7 @@ thread_trace_callback(uint32_t shader, void* buffer, uint64_t size, void* callba
     shader_data.start_timestamp  = convert_timestamp(cb_data.agent, clock.start);
     shader_data.end_timestamp    = convert_timestamp(cb_data.agent, clock.latest);
 
-    cb_data.cb_fn(shader_data, cb_data.userdata);
+    cb_data.cb_fn(shader_data, *cb_data.userdata);
     // The iterator guarantees the last chunk is tagged with END; here we just
     // ferry the data to the user callback.
     return HSA_STATUS_SUCCESS;
@@ -259,18 +251,21 @@ ThreadTracerAgent::initialize_resources()
     params.shader_engine_mask =
         clamp_shader_engine_mask(params.shader_engine_mask, num_shader_engines);
 
-    aql::ThreadTraceAQLPacketFactory factory{
-        agent_id, params, acquire_shared_trace_resources(agent_id)};
+    aql::ThreadTraceAQLPacketFactory factory{agent_id, params};
     control_packet = factory.construct_control_packet();
 }
 
 ThreadTracerAgent::~ThreadTracerAgent()
 {
+    {
+        auto lock = std::lock_guard{trace_resources_mut};
+        if(worker_flag) worker_flag->store(WORKER_FLAG_DESTRUCTOR);
+    }
     codeobj_reg.reset();
     if(auto completion = stop_thread_trace())
     {
         signal_wait(*completion);
-        read_device();
+        iterate_data();
     }
 }
 
@@ -288,7 +283,7 @@ ThreadTracerAgent::get_start_packet(claim_ptr_t claim)
 {
     auto lock = std::unique_lock{trace_resources_mut};
     if(!control_packet) return nullptr;
-    if(!att_queue_enabled(control_packet->pool().resources->queue()))
+    if(!att_queue_enabled(*control_packet->pool().queue))
     {
         LOG_FIRST_N(WARNING, 1)
             << "Skipping dispatch ATT packet because the shared ATT queue is disabled on agent "
@@ -313,7 +308,7 @@ ThreadTracerAgent::iterate_data(aqlprofile_handle_t handle, rocprofiler_user_dat
     // Walk each buffer produced by the ATT runtime and forward it to the
     // registered shader callback.
     cb_dt.cb_fn    = params.shader_cb_fn;
-    cb_dt.userdata = data;
+    cb_dt.userdata = &data;
 
     auto status = aqlprofile_att_iterate_data(handle, thread_trace_callback, &cb_dt);
     if(status == HSA_STATUS_ERROR_OUT_OF_RESOURCES)
@@ -334,7 +329,7 @@ ThreadTracerAgent::read_dispatch(const hsa::TraceControlAQLPacket& packet,
 }
 
 void
-ThreadTracerAgent::read_device()
+ThreadTracerAgent::iterate_data()
 {
     auto lock    = std::unique_lock{trace_resources_mut};
     auto capture = std::move(device_capture);
@@ -370,7 +365,7 @@ ThreadTracerAgent::load_codeobj(code_object_id_t id, uint64_t addr, uint64_t siz
         // A device context may have started before this agent loaded any code objects.
         // Include the first code-object marker in the start packets and wait before
         // allowing the application's code-object load to finish.
-        if(worker_flag && worker_flag->load())
+        if(worker_flag && worker_flag->load() == WORKER_FLAG_RUNNING)
         {
             auto sig = start_thread_trace_locked();
             if(sig) signal_wait(*sig);
@@ -379,7 +374,7 @@ ThreadTracerAgent::load_codeobj(code_object_id_t id, uint64_t addr, uint64_t siz
     }
 
     hsa::CodeobjMarkerAQLPacket packet{control_packet->pool(), id, addr, size, false, false};
-    auto sig = att_queue_submit(control_packet->pool().resources->queue(), &packet.packet, true);
+    auto sig = att_queue_submit(*control_packet->pool().queue, &packet.packet, true);
     if(sig) signal_wait(*sig);
 }
 
@@ -395,12 +390,12 @@ ThreadTracerAgent::unload_codeobj(code_object_id_t id)
     if(!trace && !device_capture && workers.empty()) return;
 
     hsa::CodeobjMarkerAQLPacket packet{control_packet->pool(), id, 0, 0, false, true};
-    auto sig = att_queue_submit(control_packet->pool().resources->queue(), &packet.packet, true);
+    auto sig = att_queue_submit(*control_packet->pool().queue, &packet.packet, true);
     if(sig) signal_wait(*sig);
 }
 
 signal_ptr_t
-ThreadTracerAgent::start_thread_trace(std::shared_ptr<std::atomic<bool>> _flag)
+ThreadTracerAgent::start_thread_trace(std::shared_ptr<std::atomic<int>> _flag)
 {
     auto lock   = std::unique_lock{trace_resources_mut};
     worker_flag = std::move(_flag);
@@ -412,7 +407,7 @@ signal_ptr_t
 ThreadTracerAgent::start_thread_trace_locked()
 {
     ROCP_TRACE << "Starting thread trace for agent " << agent_id.handle;
-    auto& queue = control_packet->pool().resources->queue();
+    auto& queue = *control_packet->pool().queue;
     if(!att_queue_enabled(queue))
     {
         ROCP_WARNING << "Cannot restart thread trace after GPU buffer overflow for agent "
@@ -453,7 +448,7 @@ ThreadTracerAgent::start_thread_trace_locked()
         // producer thread continues the sequence from 1.
 
         auto worker_data         = std::make_shared<triple_buffer_shared_data_t>();
-        worker_data->resources   = control_packet->pool().resources;
+        worker_data->queue       = control_packet->pool().queue;
         worker_data->num_buffers = params.num_buffers;
 
         // Wire each slot to its CPU staging buffer. Slots default to FREE.
@@ -469,13 +464,14 @@ ThreadTracerAgent::start_thread_trace_locked()
         // gfx9 restarts the trace after a GPU buffer overflow.
         producer_data.restart_on_gpu_full =
             CHECK_NOTNULL(agent::get_agent(agent_id))->gfx_target_version < 100000;
-        producer_data.active_buffer_size = params.buffer_size;
+        producer_data.buffer_size = params.buffer_size;
         producer_data.buffer_packets     = std::move(buffer_packets);
         producer_data.restart_trace      = [this](auto& snapshot) {
             auto snapshot_lock = std::unique_lock{trace_resources_mut};
+            if(worker_flag->load() == WORKER_FLAG_DESTRUCTOR) return false;
             // Keep marker allocations alive in the producer until the next completed stop.
             snapshot = make_control_packet();
-            return att_queue_submit_packets(control_packet->pool().resources->queue(),
+            return att_queue_submit_packets(*control_packet->pool().queue,
                                             snapshot->before_krn_pkt);
         };
 
@@ -511,19 +507,21 @@ ThreadTracerAgent::stop_thread_trace()
     ROCP_TRACE << "Stopping Thread trace for agent " << agent_id.handle;
     auto lock = std::unique_lock{trace_resources_mut};
 
-    auto run = std::move(worker_flag);
     if(!workers.empty())
     {
-        run->store(false);
-        auto pending = std::move(workers);
+        int expected = WORKER_FLAG_RUNNING;
+        worker_flag->compare_exchange_strong(expected, WORKER_FLAG_STOP);
+        // Keep workers visible to code-object callbacks while the producer drains.
         lock.unlock();
-        for(auto& thread : pending)
+        for(auto& thread : workers)
             thread.join();
-        return {};
+        lock.lock();
+        workers.clear();
     }
+    worker_flag.reset();
     if(!device_capture) return {};
-    auto signal = att_queue_submit_signal_last(control_packet->pool().resources->queue(),
-                                               device_capture->after_krn_pkt);
+    auto signal =
+        att_queue_submit_signal_last(*control_packet->pool().queue, device_capture->after_krn_pkt);
     if(!signal) device_capture.reset();
     return signal;
 }
@@ -531,14 +529,29 @@ ThreadTracerAgent::stop_thread_trace()
 rocprofiler_status_t
 ThreadTraceService::add_agent(rocprofiler_agent_id_t id, thread_trace_parameter_pack pack)
 {
+    auto& registry = trace_registry();
+    auto  lock     = std::lock_guard{registry.mutex};
+    // Tools may add or reconfigure an agent after starting a context during initialization.
+    const bool started =
+        !claims.empty() || (params.empty() && context::get_active_context(context_id));
+    auto& slot  = registry.agents[id];
+    auto  owner = slot.lock();
+    if(started && owner && (!owner->open || owner->context_id != context_id))
+        return ROCPROFILER_STATUS_ERROR_CONTEXT_CONFLICT;
+
     auto status = register_shared_trace_requirements(
         id, pack.buffer_size, pack.num_buffers, pack.shader_engine_mask);
-    if(status == ROCPROFILER_STATUS_SUCCESS)
+    if(status != ROCPROFILER_STATUS_SUCCESS) return status;
+    if(started)
     {
-        auto lock  = std::lock_guard{trace_registry().mutex};
-        params[id] = std::move(pack);
+        if(owner)
+            owner->serialize_all = pack.bSerialize;
+        else
+            slot = claims.emplace_back(
+                std::make_shared<trace_claim_t>(id, context_id, is_dispatch(), pack.bSerialize));
     }
-    return status;
+    params[id] = std::move(pack);
+    return ROCPROFILER_STATUS_SUCCESS;
 }
 
 rocprofiler_status_t
@@ -547,31 +560,39 @@ ThreadTraceService::claim_agents()
     auto& registry = trace_registry();
     auto  lock     = std::lock_guard{registry.mutex};
     for(const auto& [id, _] : params)
-        if(!registry.agents[id].owner.expired()) return ROCPROFILER_STATUS_ERROR_CONTEXT_CONFLICT;
+        if(!registry.agents[id].expired()) return ROCPROFILER_STATUS_ERROR_CONTEXT_CONFLICT;
 
-    std::vector<claim_ptr_t> pending;
+    claims_t pending;
     for(const auto& [id, pack] : params)
-    {
-        auto mode = trace_mode_t::device;
-        if(is_dispatch())
-            mode = pack.bSerialize ? trace_mode_t::serialize_all : trace_mode_t::dispatch;
-        pending.emplace_back(std::make_shared<trace_claim_t>(id, context_id, mode));
-    }
+        pending.emplace_back(
+            std::make_shared<trace_claim_t>(id, context_id, is_dispatch(), pack.bSerialize));
     for(auto& claim : pending)
-    {
-        auto& slot = registry.agents.at(claim->agent);
-        slot.owner = slot.open = std::move(claim);
-    }
+        registry.agents.at(claim->agent) = claim;
+    claims = std::move(pending);
     return ROCPROFILER_STATUS_SUCCESS;
 }
 
-bool
-ThreadTraceService::requires_queue_intercept() const
+ThreadTraceService::claims_t
+ThreadTraceService::close_admission()
 {
-    if(is_dispatch()) return true;
     auto lock = std::lock_guard{trace_registry().mutex};
-    for(const auto& [_, pack] : params)
-        if(pack.perfcounter_ctrl != 0 && !pack.perfcounters.empty()) return true;
+    for(auto& claim : claims)
+        claim->open = false;
+    return std::exchange(claims, {});
+}
+
+bool
+ThreadTraceService::requires_queue_intercept(std::optional<rocprofiler_agent_id_t> agent) const
+{
+    auto lock = std::lock_guard{trace_registry().mutex};
+    for(const auto& [id, pack] : params)
+    {
+        if(agent && *agent != id) continue;
+        if(is_dispatch()) return true;
+        if(pack.perfcounter_ctrl && !pack.perfcounters.empty() &&
+           rocprofiler::agent::get_agent(id)->gfx_target_version / 10000 == 9)
+            return true;
+    }
     return false;
 }
 
@@ -595,14 +616,14 @@ ThreadTraceService::resource_deinit()
 {
     // Agent destructors join workers and may destroy an HSA queue which waits on the
     // async completion thread. Drop the map lock before either, retaining GPU ownership.
-    std::vector<claim_ptr_t> retired_claims;
-    decltype(agents)         retired_agents;
+    claims_t         retired_claims;
+    decltype(agents) retired_agents;
     {
         auto lock = std::unique_lock{agents_mut};
-        if(device_run) device_run->store(false);
+        if(device_run) device_run->store(WORKER_FLAG_DESTRUCTOR);
         device_run.reset();
         retired_agents.swap(agents);
-        retired_claims = close_admission(context_id);
+        retired_claims = close_admission();
     }
 }
 
@@ -615,13 +636,14 @@ ThreadTraceService::pre_kernel_call(const rocprofiler_kernel_dispatch_info_t& di
                                     rocprofiler_user_data_t*                  user_data,
                                     const context::correlation_id*            corr_id)
 {
-    auto id                     = dispatch.agent_id;
-    auto [claim, serialize_all] = dispatch_access(id);
-    if(!claim) return {nullptr, serialize_all};
-    auto untraced = [&]() -> hsa::write_packet_t {
-        if(!serialize_all) return {nullptr, false};
-        return {std::make_unique<serialization_packet_t>(std::move(claim)), true};
+    auto  id       = dispatch.agent_id;
+    auto  access   = dispatch_access(id);
+    auto& claim    = access.claim;
+    auto  untraced = [&]() -> hsa::write_packet_t {
+        if(!access.serialize_all) return {nullptr, false};
+        return {std::make_unique<serialization_packet_t>(std::move(access)), true};
     };
+    if(!claim) return untraced();
     auto* ctx = context::get_active_context(claim->context_id);
     if(!ctx || !ctx->thread_trace) return untraced();
     auto& service = *ctx->thread_trace;
@@ -673,10 +695,10 @@ ThreadTraceService::release_claimed_agents()
     {
         auto lock = std::shared_lock{agents_mut};
         if(device_run) return;  // Running device hardware retains ownership until drained.
-        close_admission(context_id);
+        close_admission();
         return;
     }
-    close_admission(context_id);
+    close_admission();
 }
 
 void
@@ -684,23 +706,16 @@ ThreadTraceService::start_device()
 {
     if(is_dispatch() || !hsa_inited().load()) return;
     auto lock = std::unique_lock{agents_mut};
-    if(device_run) return;
-    std::vector<signal_ptr_t> wait_list;
-    for(auto& [id, tracer] : agents)
+    // A stop may have closed admission since start_active_contexts took its snapshot.
+    if(device_run || agents.empty()) return;
     {
-        // A pre-HSA start reserves the agents configured at that start. A later configuration
-        // or stop can occur before HSA replays it. Only program GPUs this activation owns.
-        {
-            auto& registry       = trace_registry();
-            auto  admission_lock = std::lock_guard{registry.mutex};
-            auto  it             = registry.agents.find(id);
-            if(it == registry.agents.end() || !it->second.open ||
-               it->second.open->context_id != context_id)
-                continue;
-        }
-        if(!device_run) device_run = std::make_shared<std::atomic<bool>>(true);
-        wait_list.emplace_back(tracer->start_thread_trace(device_run));
+        auto guard = std::lock_guard{trace_registry().mutex};
+        if(claims.empty()) return;
     }
+    device_run     = std::make_shared<std::atomic<int>>(WORKER_FLAG_RUNNING);
+    auto wait_list = std::vector<signal_ptr_t>{};
+    for(auto& [_, tracer] : agents)
+        wait_list.emplace_back(tracer->start_thread_trace(device_run));
     for(auto& sig : wait_list)
         if(sig) signal_wait(*sig);
 }
@@ -710,22 +725,21 @@ ThreadTraceService::stop_context()
 {
     if(is_dispatch())
     {
-        close_admission(context_id);
+        close_admission();
         return;
     }
-    auto lock   = std::unique_lock{agents_mut};
-    auto claims = close_admission(context_id);
+    auto lock    = std::unique_lock{agents_mut};
+    auto retired = close_admission();
     if(!device_run) return;
-    device_run->store(false);
+    device_run->store(WORKER_FLAG_STOP);
     device_run.reset();
-    std::vector<std::pair<ThreadTracerAgent*, signal_ptr_t>> pending;
+    auto wait_list = std::vector<signal_ptr_t>{};
     for(auto& [_, tracer] : agents)
-        if(auto signal = tracer->stop_thread_trace())
-            pending.emplace_back(tracer.get(), std::move(signal));
-    for(auto& [_, signal] : pending)
-        signal_wait(*signal);
-    for(auto& [tracer, _] : pending)
-        tracer->read_device();
+        wait_list.emplace_back(tracer->stop_thread_trace());
+    for(auto& sig : wait_list)
+        if(sig) signal_wait(*sig);
+    for(auto& [_, tracer] : agents)
+        tracer->iterate_data();
 }
 
 void

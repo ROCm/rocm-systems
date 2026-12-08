@@ -28,7 +28,6 @@
 #include "lib/rocprofiler-sdk/hsa/queue.hpp"
 #include "lib/rocprofiler-sdk/thread_trace/code_object.hpp"
 #include "lib/rocprofiler-sdk/thread_trace/hsa_util.hpp"
-#include "lib/rocprofiler-sdk/thread_trace/shared_trace_resources.hpp"
 
 #include <rocprofiler-sdk/experimental/thread_trace.h>
 #include <rocprofiler-sdk/intercept_table.h>
@@ -40,6 +39,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <shared_mutex>
 #include <thread>
 #include <utility>
@@ -97,7 +97,7 @@ class ThreadTracerAgent
 public:
     /// Owns context-specific ATT packets and retains the agent's shared resources.
     ThreadTracerAgent(thread_trace_parameter_pack _params, rocprofiler_agent_id_t);
-    ~ThreadTracerAgent();
+    virtual ~ThreadTracerAgent();
 
     /// Register the provided code object so trace markers have symbol context.
     void load_codeobj(code_object_id_t id, uint64_t addr, uint64_t size);
@@ -110,7 +110,7 @@ public:
     /// Relay data buffers produced by the ATT to the user-mode callback.
     void read_dispatch(const hsa::TraceControlAQLPacket& packet, rocprofiler_user_data_t data);
     /// Deliver the completed single-buffer device capture.
-    void read_device();
+    void iterate_data();
 
     thread_trace_parameter_pack  params;
     const rocprofiler_agent_id_t agent_id;
@@ -118,7 +118,7 @@ public:
     const auto* get_control_packet() const { return control_packet.get(); }
 
     /// Start the trace and spawn helper threads when triple buffering is used.
-    signal_ptr_t start_thread_trace(std::shared_ptr<std::atomic<bool>> running_flag);
+    signal_ptr_t start_thread_trace(std::shared_ptr<std::atomic<int>> running_flag);
     /// Stop the trace and flush the outstanding hardware packets.
     signal_ptr_t stop_thread_trace();
 
@@ -141,7 +141,7 @@ private:
     std::unique_ptr<code_object::CodeobjCallbackRegistry> codeobj_reg{nullptr};
 
     std::vector<std::thread>           workers;
-    std::shared_ptr<std::atomic<bool>> worker_flag{nullptr};
+    std::shared_ptr<std::atomic<int>>  worker_flag{nullptr};
 };
 
 enum class trace_kind
@@ -158,8 +158,8 @@ public:
     , kind{kind}
     {}
 
-    bool                 is_dispatch() const { return kind == trace_kind::dispatch; }
-    bool                 requires_queue_intercept() const;
+    bool is_dispatch() const { return kind == trace_kind::dispatch; }
+    bool requires_queue_intercept(std::optional<rocprofiler_agent_id_t> agent = {}) const;
     rocprofiler_status_t add_agent(rocprofiler_agent_id_t agent, thread_trace_parameter_pack pack);
 
     rocprofiler_status_t claim_agents();
@@ -177,14 +177,18 @@ public:
     const auto&                get_agents() const { return agents; }
 
 private:
+    using claims_t = std::vector<std::shared_ptr<trace_claim_t>>;
+    claims_t close_admission();
+
     const rocprofiler_context_id_t context_id;
     const trace_kind               kind;
     // Configuration and GPU ownership share the admission mutex. Resource initialization
     // takes a snapshot so constructing queues or registering code objects never holds it.
+    claims_t                                                             claims;
     std::map<rocprofiler_agent_id_t, thread_trace_parameter_pack>        params;
     std::map<rocprofiler_agent_id_t, std::unique_ptr<ThreadTracerAgent>> agents;
     mutable std::shared_mutex                                            agents_mut;
-    std::shared_ptr<std::atomic<bool>>                                   device_run;
+    std::shared_ptr<std::atomic<int>>                                    device_run;
 };
 
 /// Install the thread trace service for newly created contexts (builds per-agent

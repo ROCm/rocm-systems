@@ -198,6 +198,9 @@ bool
 enable_queue_intercept();
 
 bool
+queue_needs_profiler(rocprofiler_agent_id_t agent);
+
+bool
 context_needs_queue_interposition_tracing(const context::context* ctx);
 
 void

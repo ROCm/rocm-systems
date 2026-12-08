@@ -1653,10 +1653,7 @@ Queue::Queue(const AgentCache&  agent,
                         _ext_api.hsa_amd_profiling_set_profiler_enabled_fn(_intercept_queue, true))
         << "Could not setup intercept profiler";
 
-    if(!context::get_registered_contexts([](const context::context* ctx) {
-            return (ctx->dispatch_counter_collection || ctx->device_counter_collection ||
-                    ctx->dispatch_spm || ctx->device_spm || ctx->thread_trace);
-        }).empty())
+    if(queue_needs_profiler(_agent.get_rocp_agent()->id))
     {
         CHECK(_agent.cpu_pool().handle != 0);
         CHECK(_agent.get_hsa_agent().handle != 0);
@@ -1716,11 +1713,7 @@ Queue::Queue(
 , _intercept_queue(queue)
 , _tracked_queue(tracked_queue)
 {
-    if(tracked_queue && !context::get_registered_contexts([](const context::context* ctx) {
-                             return (ctx->dispatch_counter_collection ||
-                                     ctx->device_counter_collection || ctx->dispatch_spm ||
-                                     ctx->device_spm || ctx->thread_trace);
-                         }).empty())
+    if(tracked_queue && queue_needs_profiler(_agent.get_rocp_agent()->id))
     {
         CHECK(_agent.cpu_pool().handle != 0);
         CHECK(_agent.get_hsa_agent().handle != 0);

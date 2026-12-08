@@ -22,13 +22,9 @@
 
 #pragma once
 
-#include "lib/common/scope_destructor.hpp"
-#include "lib/rocprofiler-sdk/thread_trace/shared_trace_resources.hpp"
+#include "lib/rocprofiler-sdk/thread_trace/hsa_util.hpp"
 
 #include <gtest/gtest.h>
-#include <cstdlib>
-#include <optional>
-#include <string>
 
 namespace rocprofiler
 {
@@ -36,24 +32,6 @@ namespace thread_trace
 {
 namespace test
 {
-inline common::scope_destructor
-force_hsa_backend()
-{
-#ifndef _WIN32
-    const auto* previous = ::getenv(FORCE_HSA_ENV);
-    auto saved = previous ? std::optional<std::string>{previous} : std::optional<std::string>{};
-    ::setenv(FORCE_HSA_ENV, "1", 1);
-    return common::scope_destructor{[saved]() {
-        if(saved)
-            ::setenv(FORCE_HSA_ENV, saved->c_str(), 1);
-        else
-            ::unsetenv(FORCE_HSA_ENV);
-    }};
-#else
-    return common::scope_destructor{[]() {}};
-#endif
-}
-
 inline void
 register_resource_cleanup()
 {

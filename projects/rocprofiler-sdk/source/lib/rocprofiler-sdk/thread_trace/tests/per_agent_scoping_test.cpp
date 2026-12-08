@@ -150,24 +150,29 @@ TEST(thread_trace_per_agent, claims_match_configured_agents)
     auto agent_a = agents.first->get_rocp_agent()->id;
     auto agent_b = agents.second->get_rocp_agent()->id;
 
-    auto left  = thread_trace::ThreadTraceService{{1}, thread_trace::trace_kind::dispatch};
-    auto right = thread_trace::ThreadTraceService{{2}, thread_trace::trace_kind::dispatch};
-    left.add_agent(agent_a, {});
-    right.add_agent(agent_b, {});
+    auto add = [](rocprofiler_context_id_t ctx, rocprofiler_agent_id_t id) {
+        return rocprofiler_configure_dispatch_thread_trace_service(
+            ctx, id, nullptr, 0, noop_dispatch_cb, noop_shader_cb, nullptr);
+    };
 
-    EXPECT_EQ(left.claim_agents(), ROCPROFILER_STATUS_SUCCESS);
-    EXPECT_EQ(right.claim_agents(), ROCPROFILER_STATUS_SUCCESS);
-    right.stop_context();
+    // The tool can start a context before it finishes configuring ATT during initialization.
+    rocprofiler_context_id_t left{};
+    ASSERT_EQ(rocprofiler_create_context(&left), ROCPROFILER_STATUS_SUCCESS);
+    ASSERT_EQ(rocprofiler_start_context(left), ROCPROFILER_STATUS_SUCCESS);
+    ASSERT_EQ(add(left, agent_a), ROCPROFILER_STATUS_SUCCESS);
+    auto right = make_att_context(agent_b);
+    ASSERT_EQ(rocprofiler_start_context(right), ROCPROFILER_STATUS_SUCCESS);
+    EXPECT_EQ(add(right, agent_a), ROCPROFILER_STATUS_ERROR_CONTEXT_CONFLICT);
+    ASSERT_EQ(rocprofiler_stop_context(right), ROCPROFILER_STATUS_SUCCESS);
 
-    right.add_agent(agent_a, {});
-    EXPECT_EQ(right.claim_agents(), ROCPROFILER_STATUS_ERROR_CONTEXT_CONFLICT);
-    auto third = thread_trace::ThreadTraceService{{3}, thread_trace::trace_kind::device};
-    ASSERT_EQ(third.add_agent(agent_b, {}), ROCPROFILER_STATUS_SUCCESS);
-    EXPECT_EQ(third.claim_agents(), ROCPROFILER_STATUS_SUCCESS);
-    third.stop_context();
-    left.stop_context();
-    EXPECT_EQ(right.claim_agents(), ROCPROFILER_STATUS_SUCCESS);
-    right.stop_context();
+    ASSERT_EQ(add(right, agent_a), ROCPROFILER_STATUS_SUCCESS);
+    EXPECT_EQ(rocprofiler_start_context(right), ROCPROFILER_STATUS_ERROR_CONTEXT_CONFLICT);
+    // A failed two-GPU start leaves agent B free for the active context to add.
+    ASSERT_EQ(add(left, agent_b), ROCPROFILER_STATUS_SUCCESS);
+    EXPECT_TRUE(thread_trace::is_active_on_agent(agent_b));
+    ASSERT_EQ(rocprofiler_stop_context(left), ROCPROFILER_STATUS_SUCCESS);
+    ASSERT_EQ(rocprofiler_start_context(right), ROCPROFILER_STATUS_SUCCESS);
+    ASSERT_EQ(rocprofiler_stop_context(right), ROCPROFILER_STATUS_SUCCESS);
 }
 
 TEST(thread_trace_per_agent, disjoint_agent_contexts_can_be_active_together)
@@ -236,6 +241,47 @@ TEST(thread_trace_per_agent, overlapping_agent_contexts_still_conflict)
             EXPECT_EQ(rocprofiler_start_context(ctx_b), ROCPROFILER_STATUS_ERROR_CONTEXT_CONFLICT);
             ASSERT_EQ(rocprofiler_stop_context(ctx_a), ROCPROFILER_STATUS_SUCCESS);
         }
+}
+
+TEST(thread_trace_per_agent, device_trace_leaves_application_queues_unprofiled)
+{
+    ASSERT_EQ(hsa_init(), HSA_STATUS_SUCCESS);
+    test_init();
+
+    auto agents = get_two_agents();
+    if(!agents.first) GTEST_SKIP() << "no GPU agent available";
+    auto id = agents.first->get_rocp_agent()->id;
+
+    auto device = make_att_context(id, true);
+    ASSERT_EQ(rocprofiler_start_context(device), ROCPROFILER_STATUS_SUCCESS);
+    EXPECT_FALSE(hsa::enable_queue_intercept());
+    EXPECT_FALSE(hsa::queue_needs_profiler(id));
+    EXPECT_FALSE(thread_trace::is_active_on_agent(id));
+    EXPECT_FALSE(hsa::get_queue_controller()->is_serialization_enabled(id));
+
+    // A separate kernel tracing consumer needs queue interception. Its queues still
+    // must not receive the hardware profiler-enable packet on behalf of device ATT.
+    auto tracing = rocprofiler_context_id_t{};
+    ASSERT_EQ(rocprofiler_create_context(&tracing), ROCPROFILER_STATUS_SUCCESS);
+    ASSERT_EQ(rocprofiler_configure_callback_tracing_service(
+                  tracing,
+                  ROCPROFILER_CALLBACK_TRACING_KERNEL_DISPATCH,
+                  nullptr,
+                  0,
+                  [](rocprofiler_callback_tracing_record_t, rocprofiler_user_data_t*, void*) {},
+                  nullptr),
+              ROCPROFILER_STATUS_SUCCESS);
+    EXPECT_TRUE(hsa::enable_queue_intercept());
+    EXPECT_FALSE(hsa::queue_needs_profiler(id));
+
+    auto dispatch_id = agents.second ? agents.second->get_rocp_agent()->id : id;
+    make_att_context(dispatch_id);
+    EXPECT_TRUE(hsa::queue_needs_profiler(dispatch_id));
+    if(agents.second)
+    {
+        EXPECT_FALSE(hsa::queue_needs_profiler(id));
+    }
+    EXPECT_EQ(rocprofiler_stop_context(device), ROCPROFILER_STATUS_SUCCESS);
 }
 
 TEST(thread_trace_per_agent, serialization_is_scoped_to_the_contexts_agents)

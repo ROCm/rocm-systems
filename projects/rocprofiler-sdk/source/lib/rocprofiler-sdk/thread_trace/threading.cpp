@@ -28,7 +28,6 @@
 #include "lib/common/utility.hpp"
 #include "lib/rocprofiler-sdk/agent.hpp"
 #include "lib/rocprofiler-sdk/thread_trace/core.hpp"
-#include "lib/rocprofiler-sdk/thread_trace/shared_trace_resources.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -104,7 +103,7 @@ consumer_loop(
     auto& shared      = *parameters.shared;
     auto& slot        = shared.buffers[parameters.slot_index];
     auto& stopping    = shared.stopping;
-    auto  agent_id    = CHECK_NOTNULL(shared.resources.get())->agent_id();
+    auto  agent_id    = shared.queue->agent_id;
     auto  userdata    = parameters.userdata;
     auto  callback_fn = parameters.callback_fn;
 
@@ -161,11 +160,10 @@ producer_loop(
     CHECK_NOTNULL(parameters.copy_data_fn);
     CHECK_NOTNULL(parameters.submit_signal);
 
-    auto& resources   = *CHECK_NOTNULL(parameters.shared->resources.get());
-    auto& queue       = resources.queue();
+    auto& queue       = *CHECK_NOTNULL(parameters.shared->queue);
     auto& worker_flag = *CHECK_NOTNULL(parameters.producer_running);
 
-    const size_t buffer_size = parameters.active_buffer_size;
+    const size_t buffer_size = parameters.buffer_size;
     auto&        buffers     = parameters.shared->buffers;
     const size_t num_buffers = parameters.shared->num_buffers;
     const auto   sqtt_bandwidth =
@@ -357,6 +355,10 @@ producer_loop(
         bool                                 cpu_full{false};
     };
     std::deque<retired_buffer_t> retired_buffers{};
+    uint64_t                     retired_mask = 0;  // Bit per SE with a buffer in retired_buffers
+    bool                         any_full     = false;
+
+    auto se_bit = [](int shader_engine_id) { return uint64_t{1} << shader_engine_id; };
 
     auto find_retired = [&](int shader_engine_id) {
         return std::find_if(
@@ -365,8 +367,20 @@ producer_loop(
             });
     };
 
-    auto copy_retired = [&](const std::deque<retired_buffer_t>::iterator& it, size_t slot_idx) {
-        if(slot_idx == num_buffers) slot_idx = wait_for_free_slot();
+    // Copies a retired buffer to a CPU slot. With allow_stop, stops the trace once if consumers
+    // cannot keep up; this must only happen after the swaps of the current poll were submitted.
+    auto copy_retired = [&](const std::deque<retired_buffer_t>::iterator& it, bool allow_stop) {
+        size_t slot_idx = try_claim_slot();
+        if(slot_idx == num_buffers)
+        {
+            if(allow_stop)
+            {
+                if(!any_full && !stop_trace()) return false;
+                any_full     = true;
+                it->cpu_full = true;
+            }
+            slot_idx = wait_for_free_slot();
+        }
         int flags = ROCPROFILER_THREAD_TRACE_SHADER_DATA_FLAGS_NONE;
         if(it->status.gpu_full) flags |= ROCPROFILER_THREAD_TRACE_SHADER_DATA_FLAGS_GPU_BUFFER_FULL;
         if(it->cpu_full) flags |= ROCPROFILER_THREAD_TRACE_SHADER_DATA_FLAGS_CPU_BUFFER_FULL;
@@ -379,19 +393,18 @@ producer_loop(
                          it->status.read_offset,
                          it->start_ts,
                          it->end_ts);
+        retired_mask &= ~se_bit(it->status.shader_engine_id);
         retired_buffers.erase(it);
+        return true;
     };
 
-    auto copy_all_retired = [&](bool report_backpressure) {
+    auto copy_all_retired = [&](bool allow_stop) {
         while(!retired_buffers.empty())
-        {
-            auto slot = try_claim_slot();
-            if(report_backpressure && slot == num_buffers) retired_buffers.front().cpu_full = true;
-            copy_retired(retired_buffers.begin(), slot);
-        }
+            if(!copy_retired(retired_buffers.begin(), allow_stop)) return false;
+        return true;
     };
 
-    while(worker_flag.load())
+    while(worker_flag.load() == WORKER_FLAG_RUNNING)
     {
         if(do_sleep) sleep_fn();
         do_sleep = true;  // Reset value
@@ -406,7 +419,8 @@ producer_loop(
             if(!buffers[i].filled.load()) ++free_slots;
 
         // Check all engines before submitting any swaps: on gfx10+ overflow disables the queue.
-        bool restart_required = false;
+        bool gpu_full = false;
+        bool cpu_full = false;
         for(auto& packet : buffer_packets)
         {
             auto& current_ts = current_timestamps.at(packet->shader_engine_id);
@@ -416,12 +430,11 @@ producer_loop(
             // Swapping an engine with an uncopied retired buffer needs a slot for that copy first.
             // Without one, waiting would let the GPU overflow: leave the engine unqueried, so its
             // filled buffer stays pending for the drain, and stop once the other swaps are out.
-            auto       retired    = find_retired(packet->shader_engine_id);
-            const bool needs_copy = retired != retired_buffers.end();
+            const bool needs_copy = (retired_mask & se_bit(packet->shader_engine_id)) != 0;
             if(needs_copy && free_slots == 0)
             {
-                retired->cpu_full = true;
-                restart_required  = true;
+                find_retired(packet->shader_engine_id)->cpu_full = true;
+                cpu_full                                         = true;
                 continue;
             }
 
@@ -433,7 +446,7 @@ producer_loop(
                     ROCP_WARNING << "GPU buffer overflow on agent " << queue.agent_id.handle
                                  << " SE " << packet->shader_engine_id
                                  << ": restarting thread trace";
-                    restart_required = true;
+                    gpu_full = true;
                 }
                 else if(status->gpu_full)
                 {
@@ -464,16 +477,16 @@ producer_loop(
         // they are not delayed behind other engines' copies.
         std::stable_partition(
             buffers_requiring_swap.begin(), buffers_requiring_swap.end(), [&](const auto& status) {
-                return find_retired(status.shader_engine_id) == retired_buffers.end();
+                return (retired_mask & se_bit(status.shader_engine_id)) == 0;
             });
         // Swap packets carry the barrier bit and retire in order, so only the last one needs a
         // completion signal.
         for(size_t i = 0; i < buffers_requiring_swap.size(); i++)
         {
             auto& status = buffers_requiring_swap[i];
-            if(auto retired = find_retired(status.shader_engine_id);
-               retired != retired_buffers.end())
-                copy_retired(retired, try_claim_slot());
+            if((retired_mask & se_bit(status.shader_engine_id)) != 0 &&
+               !copy_retired(find_retired(status.shader_engine_id), false))
+                return;
 
             const bool last = i + 1 == buffers_requiring_swap.size();
             ROCP_TRACE << "Sending buffer swap for SE " << status.shader_engine_id;
@@ -490,33 +503,31 @@ producer_loop(
             auto& current_ts = current_timestamps.at(status.shader_engine_id);
             auto  swap_ts    = convert_timestamp(queue.agent_id, (*packet)->get_gpu_clock().latest);
             retired_buffers.push_back({status, current_ts, swap_ts});
+            retired_mask |= se_bit(status.shader_engine_id);
             current_ts = swap_ts;
         }
         buffers_requiring_swap.clear();
 
-        // Poll again after a few copies. If consumers fall behind, stop once after the swaps
-        // and drain every retired buffer before restarting.
-        for(size_t i = 0; i < COPIES_PER_POLL && !retired_buffers.empty() && !restart_required; ++i)
-        {
-            auto slot = try_claim_slot();
-            if(slot == num_buffers)
-            {
-                retired_buffers.front().cpu_full = true;
-                restart_required                 = true;
-            }
-            else
-                copy_retired(retired_buffers.begin(), slot);
-        }
-        if(!retired_buffers.empty()) do_sleep = false;
-
-        if(restart_required)
+        if(gpu_full || cpu_full)
         {
             if(!stop_trace()) return;
-            copy_all_retired(true);
+            any_full = true;
+        }
+
+        // Poll again after a few copies so engines that fill meanwhile are swapped promptly.
+        for(size_t i = 0; i < COPIES_PER_POLL && !retired_buffers.empty() && !any_full; i++)
+            if(!copy_retired(retired_buffers.begin(), true)) return;
+        if(!retired_buffers.empty()) do_sleep = false;
+
+        if(any_full)
+        {
+            if(!copy_all_retired(true)) return;
             iterate_trace();
+            if(worker_flag.load() == WORKER_FLAG_DESTRUCTOR) return;
             send_header();
 
             if(!parameters.restart_trace(parameters.control_packet)) return;
+            any_full = false;
             // Read each restarted engine's clock after the next query or final stop.
             std::fill(current_timestamps.begin(),
                       current_timestamps.end(),
@@ -524,7 +535,7 @@ producer_loop(
         }
     }
 
-    copy_all_retired(false);
+    if(!copy_all_retired(false)) return;
     if(stop_trace()) iterate_trace();
 }
 }  // namespace thread_trace
