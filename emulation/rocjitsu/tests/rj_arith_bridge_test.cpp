@@ -19371,6 +19371,46 @@ TEST(ArithBridgeTest, Gfx1250DualMulRejectsUnqualifiedStatus) {
   }
 }
 
+// CDNA5 does not report RDNA4 FP status (#15150 section 8). VOPD ADD_F64 of +inf and -inf with
+// MODE=0xf0 must keep WAVE_EXCP_FLAG_USER at its seeded 0x10 and must reject mode 3.
+TEST(ArithBridgeTest, Gfx1250DualAddF64KeepsStatus) {
+  for (bool scalar : {false, true}) {
+    for (bool fp_status : {false, true}) {
+      SCOPED_TRACE(::testing::Message() << scalar << '/' << fp_status);
+      struct RestoreScalar {
+        bool previous = util::force_scalar();
+        ~RestoreScalar() { util::set_force_scalar_for_testing(previous); }
+      } restore;
+      util::set_force_scalar_for_testing(scalar);
+      BridgeFixture f(rocjitsu::IsaFamily::Cdna5, 32,
+                      ArithmeticPolicy{fp_status ? ArithmeticSemantics::BitExactStrictWithFpStatus
+                                                 : ArithmeticSemantics::Compatibility});
+      f.wave->set_exec(1);
+      f.wave->set_mode_raw(0xf0);
+      f.wave->set_trapsts(0x10);
+      f.cu->write_vgpr(f.base(), 0, 0U);
+      f.cu->write_vgpr(f.base() + 1, 0, 0x7ff00000U);
+      f.cu->write_vgpr(f.base() + 2, 0, 0U);
+      f.cu->write_vgpr(f.base() + 3, 0, 0xfff00000U);
+      f.cu->write_vgpr(f.base() + 6, 0, 0xdeadbeefU);
+      f.cu->write_vgpr(f.base() + 7, 0, 0xdeadbeefU);
+      // VOPD3 X is V_ADD_F64 v[6:7], v[0:1], v[2:3]; Y copies a disjoint VGPR.
+      const std::array<uint32_t, 3> words = {0xcf000000U | (33U << 18) | (8U << 12) | 256U,
+                                             258U | (2U << 16) | (4U << 24),
+                                             6U | (2U << 8) | (4U << 16) | (9U << 24)};
+      auto instruction = f.decoder->decode_window(words);
+      ASSERT_TRUE(instruction.succeeded());
+      ASSERT_EQ(instruction.value()->flags() & INVALID_VOPD_OPERANDS, 0U);
+      EXPECT_EQ(f.cu->execute_instruction(instruction.value().get(), *f.wave).succeeded(),
+                !fp_status);
+      EXPECT_EQ(f.cu->read_vgpr(f.base() + 6, 0), fp_status ? 0xdeadbeefU : 0U);
+      EXPECT_EQ(f.cu->read_vgpr(f.base() + 7, 0), fp_status ? 0xdeadbeefU : 0xfff80000U);
+      EXPECT_EQ(f.wave->trapsts(), 0x10U);
+      EXPECT_EQ(f.wave->pending_alu_causes(), 0U);
+    }
+  }
+}
+
 TEST(ArithBridgeTest, OlderLegacyMultiplyAndDx9Fma) {
   const struct {
     rocjitsu::IsaFamily arch;

@@ -71,10 +71,50 @@ template <typename Function> auto binary(Function function) {
                     auto state) { return function(flags, exec_mask, modifiers, d, a, b, state); };
 }
 
+// CDNA5 inherits only the gfx12 ADD_F64 numerics, so the reference never touches status.
+int add_f64_numeric(uint64_t flags, uint32_t exec_mask, uint64_t modifiers, uint32_t *const *d,
+                    const uint32_t *const *a, const uint32_t *const *b, uint32_t *) {
+  if ((flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+  }
+  return rj_arith_v_add_f64_w32_gfx12(flags, exec_mask, modifiers, d, a, b, nullptr);
+}
+
 } // namespace
 
 TEST(DualWideGfx1250, Add) {
-  check(binary(rj_arith_v_dual_add_f64_w32_gfx1250), binary(rj_arith_v_add_f64_w32_gfx12));
+  check(binary(rj_arith_v_dual_add_f64_w32_gfx1250), binary(add_f64_numeric));
+}
+
+// CDNA5 does not report RDNA4 FP status (#15150 section 8). +inf + -inf raises INVALID through
+// the gfx12 entry point, but the gfx1250 slot keeps the seeded flags and rejects mode 3. The
+// NaN bits and the explicit mode 2 acceptance match the adapter before RDNA FP64 status.
+TEST(DualWideGfx1250, AddKeepsStatusAndRejectsFpStatus) {
+  using namespace rocjitsu::arith::test;
+  for (auto cpu : supported_cpu_levels()) {
+    for (uint64_t semantics :
+         {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+          RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+      SCOPED_TRACE(::testing::Message() << cpu << '/' << semantics);
+      uint32_t a_lo[32] = {}, a_hi[32] = {}, b_lo[32] = {}, b_hi[32] = {}, d_lo[32], d_hi[32];
+      for (int lane = 0; lane < 32; ++lane) {
+        d_lo[lane] = d_hi[lane] = 0xdeadbeefU;
+      }
+      a_hi[0] = 0x7ff00000U;
+      b_hi[0] = 0xfff00000U;
+      uint32_t *d[] = {d_lo, d_hi};
+      const uint32_t *a[] = {a_lo, a_hi};
+      const uint32_t *b[] = {b_lo, b_hi};
+      uint32_t status = 0x10U;
+      const bool reporting = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+      EXPECT_EQ(rj_arith_v_dual_add_f64_w32_gfx1250(cpu | semantics, 1, 0, d, a, b, &status),
+                reporting ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS : RJ_ARITH_SUCCESS);
+      EXPECT_EQ(d_lo[0], reporting ? 0xdeadbeefU : 0U);
+      EXPECT_EQ(d_hi[0], reporting ? 0xdeadbeefU : 0xfff80000U);
+      EXPECT_EQ(d_hi[1], 0xdeadbeefU);
+      EXPECT_EQ(status, 0x10U);
+    }
+  }
 }
 TEST(DualWideGfx1250, Mul) {
   check(binary(rj_arith_v_dual_mul_f64_w32_gfx1250), binary(rj_arith_v_mul_f64_w32_gfx1250));
