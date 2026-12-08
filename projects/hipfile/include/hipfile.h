@@ -83,6 +83,10 @@ extern "C" {
 //  LIBRARY VERSION NUMBERS
 // ***********************************************************************
 
+// This is the only place the version is set. CMakeLists.txt and
+// docs/conf.py read it from these lines, so keep each one in the form
+// #define HIPFILE_VERSION_<part> <number>.
+
 /*!
  * @brief hipFile major version number
  * @ingroup core
@@ -189,7 +193,8 @@ typedef enum hipFileOpError {
  *
  * @param [in] status Return code provided by hipFile
  *
- * @return Description of the error encountered
+ * @return Description of the error encountered, or "Unknown hipFile error"
+ *         if @p status isn't one of the hipFileOpError_t values
  */
 HIPFILE_API
 const char *hipFileGetOpErrorString(hipFileOpError_t status);

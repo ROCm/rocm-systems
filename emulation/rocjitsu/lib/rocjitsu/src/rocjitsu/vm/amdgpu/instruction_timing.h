@@ -18,7 +18,7 @@ namespace rocjitsu::amdgpu {
 
 /// @brief What a cycle-level sequencer needs to know about one decoded instruction.
 /// @details Derived once, when a sequencer decodes the instruction ahead of
-/// the CU, and owns that decoded Instruction. Flags the Instruction already
+/// the CU, and holds that decoded Instruction. Flags the Instruction already
 /// carries are read through it; this keeps only what is costly to derive:
 /// register hazards and the wait-counter increments. The CU decodes the
 /// instruction again when it executes, so this copy is never executed.
@@ -29,8 +29,14 @@ struct InstructionTiming {
   /// Registers this instruction writes.
   RegisterSet writes;
   /// The decoded instruction. Null only in a record built by hand, which has
-  /// no flags: every accessor below requires it.
-  std::unique_ptr<const Instruction> inst;
+  /// no flags: every accessor below requires it. Immutable and independent of
+  /// where the code lives, so copies of a record share it, and a sequencer may
+  /// copy an earlier record of the same code instead of decoding it again. The
+  /// copy keeps the earlier pc, which the sequencer must rewrite, and its reuse
+  /// must be keyed by everything classification depends on: the code words,
+  /// the wave size, and any state the sequencer's decoding adds, such as the
+  /// VGPR bank gfx1250's MODE.VGPR_MSB selects.
+  std::shared_ptr<const Instruction> inst;
   /// Byte address the instruction was fetched from.
   uint64_t pc = 0;
   /// Every wait-counter increment the instruction can make at issue, one entry

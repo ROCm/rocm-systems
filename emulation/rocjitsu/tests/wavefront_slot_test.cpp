@@ -121,6 +121,21 @@ TEST_F(InstructionTimingTest, ClassifiesBlocksAndSerialization) {
   EXPECT_TRUE(wait.serializing());
 }
 
+TEST_F(InstructionTimingTest, CopyRelocatedToOtherCodeSharesTheInstruction) {
+  ASSERT_NE(decoder, nullptr);
+  const InstructionTiming timing = classify({kAddV2V1V0, 0, 0, 0});
+  ASSERT_NE(timing.inst, nullptr);
+  // The same code words at another address: copy the record, rewrite its pc.
+  InstructionTiming copy = timing;
+  copy.pc = 0x200;
+  EXPECT_EQ(copy.inst, timing.inst);
+  EXPECT_EQ(copy.pc, 0x200u);
+  EXPECT_EQ(timing.pc, 0x100u);
+  EXPECT_EQ(copy.block(), ExecutionBlock::VALU);
+  EXPECT_EQ(copy.hazards, timing.hazards);
+  EXPECT_EQ(copy.writes, timing.writes);
+}
+
 TEST_F(InstructionTimingTest, WaveMaskOperandsFollowTheWaveSize) {
   ASSERT_NE(decoder, nullptr);
   // The mask is s4 in Wave32 and s[4:5] in Wave64: a fixed width would add a

@@ -227,6 +227,13 @@ struct rcclArchThresholds {
   int rsSmallCommMaxRanks;
   size_t rsSmallCommRingLL128MaxPerRank;
 
+  // DDA ReduceScatter LL128 batched kernel from rankScaledMinRanks ranks: shards up to this per rank start at
+  // 128-thread blocks, widening to ddaRsLL128Threads once the grid is full. 0 = ddaRsLL128Threads.
+  size_t rsDdaLL128NarrowMaxPerRank;
+  // Past that window the same kernel packs more slices per block, up to a 512-thread block's worth, while that adds
+  // no pass through the slice loop. false = a slice a warp.
+  bool rsDdaLL128PackSlices;
+
   // Multi-node (nNodes > 1) AllReduce with 8 ranks per node runs Tree instead of Ring up to nRanks x this;
   // rcclUpdateCollectiveProtocol then picks the Tree protocol. 0 = keep the cost model's choice.
   size_t arTreeMaxPerRankMultiNode;

@@ -36,14 +36,6 @@
 #define RJ_HOST_HAS_X86_64_ELF_REL32 0
 #endif
 
-/// @brief Individual ISA features remain independent, so a partial target does
-/// not acquire other capabilities merely by enabling AVX-512 or AVX2.
-#if defined(__AVX2__)
-#define RJ_HOST_HAS_AVX2 1
-#else
-#define RJ_HOST_HAS_AVX2 0
-#endif
-
 /// @brief Availability of the GNU x86 pause builtin used by bounded spin loops.
 /// Architecture support alone is insufficient for this compiler-specific entry point.
 #if RJ_HOST_ARCH_X86 && (defined(__GNUC__) || defined(__clang__))
