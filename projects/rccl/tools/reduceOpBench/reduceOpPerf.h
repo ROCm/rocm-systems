@@ -170,6 +170,222 @@ struct OpHipTypeE4m3 {
   }
 };
 
+struct OpHipTypeE5m2 {
+  static __device__ bool available() { return true; }
+  static __device__ uint32_t step(uint32_t acc, uint32_t src) {
+    uint32_t out = 0;
+#pragma unroll
+    for (int b = 0; b < 4; ++b) {
+      __hip_fp8_e5m2 a, s;
+      a.__x = (unsigned char)((acc >> (8 * b)) & 0xffu);
+      s.__x = (unsigned char)((src >> (8 * b)) & 0xffu);
+      __hip_fp8_e5m2 r(static_cast<float>(a) + static_cast<float>(s));
+      out |= (uint32_t)r.__x << (8 * b);
+    }
+    return out;
+  }
+};
+
+// ---------------------------------------------------------------------------
+// Min and max over the same conversion routes the sum paths above use. Each is
+// templated on IsMin so the two share one body: they differ only in v_min
+// versus v_max.
+// ---------------------------------------------------------------------------
+
+__device__ inline float ropCmpF32(float a, float b, bool isMin) {
+  return isMin ? fminf(a, b) : fmaxf(a, b);
+}
+
+// Through the HIP type: widen each lane on its own, compare, narrow, one lane
+// at a time, i.e. whatever the compiler emits without hand-picked intrinsics.
+template <bool IsMin>
+struct OpCmpScalarE4m3 {
+  static __device__ bool available() { return true; }
+  static __device__ uint32_t step(uint32_t acc, uint32_t src) {
+    uint32_t out = 0;
+#pragma unroll
+    for (int b = 0; b < 4; ++b) {
+      __hip_fp8_e4m3 x, y;
+      x.__x = (unsigned char)((acc >> (8 * b)) & 0xffu);
+      y.__x = (unsigned char)((src >> (8 * b)) & 0xffu);
+      __hip_fp8_e4m3 r(ropCmpF32(static_cast<float>(x), static_cast<float>(y),
+                                 IsMin));
+      out |= (uint32_t)r.__x << (8 * b);
+    }
+    return out;
+  }
+};
+
+template <bool IsMin>
+struct OpCmpScalarE5m2 {
+  static __device__ bool available() { return true; }
+  static __device__ uint32_t step(uint32_t acc, uint32_t src) {
+    uint32_t out = 0;
+#pragma unroll
+    for (int b = 0; b < 4; ++b) {
+      __hip_fp8_e5m2 x, y;
+      x.__x = (unsigned char)((acc >> (8 * b)) & 0xffu);
+      y.__x = (unsigned char)((src >> (8 * b)) & 0xffu);
+      __hip_fp8_e5m2 r(ropCmpF32(static_cast<float>(x), static_cast<float>(y),
+                                 IsMin));
+      out |= (uint32_t)r.__x << (8 * b);
+    }
+    return out;
+  }
+};
+
+// Packed f32 converts: two lanes per convert instruction.
+template <bool IsMin>
+struct OpCmpPk2E4m3 {
+#if __has_builtin(__builtin_amdgcn_cvt_pk_f32_fp8) && \
+    __has_builtin(__builtin_amdgcn_cvt_pk_fp8_f32)
+  static __device__ bool available() {
+    return __builtin_amdgcn_is_invocable(__builtin_amdgcn_cvt_pk_f32_fp8) &&
+           __builtin_amdgcn_is_invocable(__builtin_amdgcn_cvt_pk_fp8_f32);
+  }
+  static __device__ uint32_t step(uint32_t acc, uint32_t src) {
+    float2_t alo = __builtin_amdgcn_cvt_pk_f32_fp8(acc, false);
+    float2_t blo = __builtin_amdgcn_cvt_pk_f32_fp8(src, false);
+    float2_t ahi = __builtin_amdgcn_cvt_pk_f32_fp8(acc, true);
+    float2_t bhi = __builtin_amdgcn_cvt_pk_f32_fp8(src, true);
+    uint32_t out = 0;
+    out = __builtin_amdgcn_cvt_pk_fp8_f32(ropCmpF32(alo[0], blo[0], IsMin),
+                                          ropCmpF32(alo[1], blo[1], IsMin),
+                                          out, false);
+    out = __builtin_amdgcn_cvt_pk_fp8_f32(ropCmpF32(ahi[0], bhi[0], IsMin),
+                                          ropCmpF32(ahi[1], bhi[1], IsMin),
+                                          out, true);
+    return out;
+  }
+#else
+  static __device__ bool available() { return false; }
+  static __device__ uint32_t step(uint32_t acc, uint32_t) { return acc; }
+#endif
+};
+
+template <bool IsMin>
+struct OpCmpPk2E5m2 {
+#if __has_builtin(__builtin_amdgcn_cvt_pk_f32_bf8) && \
+    __has_builtin(__builtin_amdgcn_cvt_pk_bf8_f32)
+  static __device__ bool available() {
+    return __builtin_amdgcn_is_invocable(__builtin_amdgcn_cvt_pk_f32_bf8) &&
+           __builtin_amdgcn_is_invocable(__builtin_amdgcn_cvt_pk_bf8_f32);
+  }
+  static __device__ uint32_t step(uint32_t acc, uint32_t src) {
+    float2_t alo = __builtin_amdgcn_cvt_pk_f32_bf8(acc, false);
+    float2_t blo = __builtin_amdgcn_cvt_pk_f32_bf8(src, false);
+    float2_t ahi = __builtin_amdgcn_cvt_pk_f32_bf8(acc, true);
+    float2_t bhi = __builtin_amdgcn_cvt_pk_f32_bf8(src, true);
+    uint32_t out = 0;
+    out = __builtin_amdgcn_cvt_pk_bf8_f32(ropCmpF32(alo[0], blo[0], IsMin),
+                                          ropCmpF32(alo[1], blo[1], IsMin),
+                                          out, false);
+    out = __builtin_amdgcn_cvt_pk_bf8_f32(ropCmpF32(ahi[0], bhi[0], IsMin),
+                                          ropCmpF32(ahi[1], bhi[1], IsMin),
+                                          out, true);
+    return out;
+  }
+#else
+  static __device__ bool available() { return false; }
+  static __device__ uint32_t step(uint32_t acc, uint32_t) { return acc; }
+#endif
+};
+
+// f16 scalef32 converts. CDNA has no packed f32 min or max, so the f32 paths
+// above spend one v_min_f32 or v_max_f32 per lane, where f16 has v_pk_min_f16
+// and v_pk_max_f16. f16 holds every e4m3 and e5m2 value exactly (wider
+// exponent range, more mantissa bits) and the result is always one of the
+// operands, so narrowing back is exact too.
+
+// minnum/maxnum where the toolchain has them, plain elementwise min/max
+// otherwise. They differ only in NaN payload, not in cost.
+//
+// Either form costs three instructions, not one. Under default IEEE rules the
+// backend canonicalizes both operands first, emitting v_max_f32 vX, vA, vA (or
+// the packed f16 form) per operand ahead of the compare. Confirmed by
+// -ffinite-math-only, which drops the pair and leaves a single compare. So
+// every min and max figure here carries that overhead; it applies equally to
+// all compare paths, so the ratios between them still hold.
+#if __has_builtin(__builtin_elementwise_minnum) && \
+    __has_builtin(__builtin_elementwise_maxnum)
+#define REDUCE_OP_HAVE_MINNUM 1
+#else
+#define REDUCE_OP_HAVE_MINNUM 0
+#endif
+
+template <bool IsMin>
+__device__ inline half2_t ropCmp2(half2_t a, half2_t b) {
+#if REDUCE_OP_HAVE_MINNUM
+  return IsMin ? __builtin_elementwise_minnum(a, b)
+               : __builtin_elementwise_maxnum(a, b);
+#else
+  return IsMin ? __builtin_elementwise_min(a, b)
+               : __builtin_elementwise_max(a, b);
+#endif
+}
+
+template <bool IsMin>
+struct OpCmpF16E4m3 {
+#if __has_builtin(__builtin_amdgcn_cvt_scalef32_pk_f16_fp8) && \
+    __has_builtin(__builtin_amdgcn_cvt_scalef32_pk_fp8_f16)
+  static __device__ bool available() {
+    return __builtin_amdgcn_is_invocable(__builtin_amdgcn_cvt_scalef32_pk_f16_fp8) &&
+           __builtin_amdgcn_is_invocable(__builtin_amdgcn_cvt_scalef32_pk_fp8_f16);
+  }
+  static __device__ uint32_t step(uint32_t acc, uint32_t src) {
+    half2_t alo = __builtin_amdgcn_cvt_scalef32_pk_f16_fp8(acc, 1.f, false);
+    half2_t ahi = __builtin_amdgcn_cvt_scalef32_pk_f16_fp8(acc, 1.f, true);
+    half2_t slo = __builtin_amdgcn_cvt_scalef32_pk_f16_fp8(src, 1.f, false);
+    half2_t shi = __builtin_amdgcn_cvt_scalef32_pk_f16_fp8(src, 1.f, true);
+    half2_t rlo = ropCmp2<IsMin>(alo, slo);
+    half2_t rhi = ropCmp2<IsMin>(ahi, shi);
+    return ropShortx2ToU32(
+        __builtin_amdgcn_cvt_scalef32_pk_fp8_f16(rlo, rhi, 1.f, false));
+  }
+#else
+  static __device__ bool available() { return false; }
+  static __device__ uint32_t step(uint32_t acc, uint32_t) { return acc; }
+#endif
+};
+
+template <bool IsMin>
+struct OpCmpF16E5m2 {
+#if __has_builtin(__builtin_amdgcn_cvt_scalef32_pk_f16_bf8) && \
+    __has_builtin(__builtin_amdgcn_cvt_scalef32_pk_bf8_f16)
+  static __device__ bool available() {
+    return __builtin_amdgcn_is_invocable(__builtin_amdgcn_cvt_scalef32_pk_f16_bf8) &&
+           __builtin_amdgcn_is_invocable(__builtin_amdgcn_cvt_scalef32_pk_bf8_f16);
+  }
+  static __device__ uint32_t step(uint32_t acc, uint32_t src) {
+    half2_t alo = __builtin_amdgcn_cvt_scalef32_pk_f16_bf8(acc, 1.f, false);
+    half2_t ahi = __builtin_amdgcn_cvt_scalef32_pk_f16_bf8(acc, 1.f, true);
+    half2_t slo = __builtin_amdgcn_cvt_scalef32_pk_f16_bf8(src, 1.f, false);
+    half2_t shi = __builtin_amdgcn_cvt_scalef32_pk_f16_bf8(src, 1.f, true);
+    half2_t rlo = ropCmp2<IsMin>(alo, slo);
+    half2_t rhi = ropCmp2<IsMin>(ahi, shi);
+    return ropShortx2ToU32(
+        __builtin_amdgcn_cvt_scalef32_pk_bf8_f16(rlo, rhi, 1.f, false));
+  }
+#else
+  static __device__ bool available() { return false; }
+  static __device__ uint32_t step(uint32_t acc, uint32_t) { return acc; }
+#endif
+};
+
+// The registry needs plain identifiers, so name each instantiation.
+using OpMinScalarE4m3 = OpCmpScalarE4m3<true>;
+using OpMaxScalarE4m3 = OpCmpScalarE4m3<false>;
+using OpMinScalarE5m2 = OpCmpScalarE5m2<true>;
+using OpMaxScalarE5m2 = OpCmpScalarE5m2<false>;
+using OpMinPk2E4m3 = OpCmpPk2E4m3<true>;
+using OpMaxPk2E4m3 = OpCmpPk2E4m3<false>;
+using OpMinPk2E5m2 = OpCmpPk2E5m2<true>;
+using OpMaxPk2E5m2 = OpCmpPk2E5m2<false>;
+using OpMinF16E4m3 = OpCmpF16E4m3<true>;
+using OpMaxF16E4m3 = OpCmpF16E4m3<false>;
+using OpMinF16E5m2 = OpCmpF16E5m2<true>;
+using OpMaxF16E5m2 = OpCmpF16E5m2<false>;
+
 // Reference ceiling: packed f16 add with no conversion at all. 2 elements per
 // step, so it is normalised the same way and shows what the add alone costs.
 struct OpF16AddOnly {
@@ -186,28 +402,88 @@ struct OpF16AddOnly {
   }
 };
 
+// Reference ceiling for the compare paths, matching OpF16AddOnly.
+template <bool IsMin>
+struct OpF16CmpOnly {
+  static __device__ bool available() { return true; }
+  static __device__ uint32_t step(uint32_t acc, uint32_t src) {
+    half2_t r = ropCmp2<IsMin>(ropU32ToHalf2(acc), ropU32ToHalf2(src));
+    union {
+      half2_t h;
+      uint32_t u32;
+    } u{r};
+    return u.u32;
+  }
+};
+
+using OpF16MinOnly = OpF16CmpOnly<true>;
+using OpF16MaxOnly = OpF16CmpOnly<false>;
+
 // ---------------------------------------------------------------------------
 // Registry. One list drives the device availability kernel and the host table,
 // so the two can never drift out of order.
-//   X(type, name, description, elements processed per step)
+//   X(type, operation, name, description, elements processed per step)
+//
+// The operation matters for reporting: a sum and a min do different work, so
+// they are ranked separately rather than in one combined table.
 // ---------------------------------------------------------------------------
 
+enum ReduceOpKind {
+  REDUCE_OP_SUM = 0,
+  REDUCE_OP_MIN,
+  REDUCE_OP_MAX,
+  REDUCE_OP_NUM_KINDS
+};
+
+static const char* const kReduceOpKindName[REDUCE_OP_NUM_KINDS] = {"sum", "min",
+                                                                   "max"};
+
 #define REDUCE_OP_VARIANTS(X)                                                  \
-  X(OpF32Pk2E4m3, "e4m3 via f32 pk2",                                          \
+  X(OpF32Pk2E4m3, REDUCE_OP_SUM, "e4m3 sum: f32 pk2",                          \
     "cvt_pk_f32_fp8 -> v_pk_add_f32 -> cvt_pk_fp8_f32", 4)                     \
-  X(OpF32Pk2E5m2, "e5m2 via f32 pk2",                                          \
+  X(OpF32Pk2E5m2, REDUCE_OP_SUM, "e5m2 sum: f32 pk2",                          \
     "cvt_pk_f32_bf8 -> v_pk_add_f32 -> cvt_pk_bf8_f32", 4)                     \
-  X(OpF16ScaleE4m3, "e4m3 via f16 scalef32",                                   \
+  X(OpF16ScaleE4m3, REDUCE_OP_SUM, "e4m3 sum: f16 scalef32",                   \
     "cvt_scalef32_pk_f16_fp8 -> v_pk_add_f16 -> cvt_scalef32_pk_fp8_f16", 4)   \
-  X(OpF16ScaleE5m2, "e5m2 via f16 scalef32",                                   \
+  X(OpF16ScaleE5m2, REDUCE_OP_SUM, "e5m2 sum: f16 scalef32",                   \
     "cvt_scalef32_pk_f16_bf8 -> v_pk_add_f16 -> cvt_scalef32_pk_bf8_f16", 4)   \
-  X(OpHipTypeE4m3, "e4m3 via __hip_fp8_e4m3",                                  \
+  X(OpHipTypeE4m3, REDUCE_OP_SUM, "e4m3 sum: __hip_fp8_e4m3",                  \
     "compiler-generated conversion, no explicit intrinsics", 4)                \
-  X(OpF16AddOnly, "reference: f16 add only",                                   \
-    "no conversion, shows the add cost alone", 2)
+  X(OpHipTypeE5m2, REDUCE_OP_SUM, "e5m2 sum: __hip_fp8_e5m2",                  \
+    "compiler-generated conversion, no explicit intrinsics", 4)                \
+  X(OpF16AddOnly, REDUCE_OP_SUM, "reference: f16 add, no convert",             \
+    "no conversion, shows the add cost alone", 2)                              \
+  X(OpMinPk2E4m3, REDUCE_OP_MIN, "e4m3 min: f32 pk2",                          \
+    "cvt_pk_f32_fp8 -> v_min_f32 -> cvt_pk_fp8_f32", 4)                        \
+  X(OpMinPk2E5m2, REDUCE_OP_MIN, "e5m2 min: f32 pk2",                          \
+    "cvt_pk_f32_bf8 -> v_min_f32 -> cvt_pk_bf8_f32", 4)                        \
+  X(OpMinF16E4m3, REDUCE_OP_MIN, "e4m3 min: f16 scalef32",                     \
+    "cvt_scalef32_pk_f16_fp8 -> v_pk_min_f16 -> cvt_scalef32_pk_fp8_f16", 4)    \
+  X(OpMinF16E5m2, REDUCE_OP_MIN, "e5m2 min: f16 scalef32",                     \
+    "cvt_scalef32_pk_f16_bf8 -> v_pk_min_f16 -> cvt_scalef32_pk_bf8_f16", 4)    \
+  X(OpMinScalarE4m3, REDUCE_OP_MIN, "e4m3 min: __hip_fp8_e4m3",                \
+    "compiler-generated conversion, no explicit intrinsics", 4)                \
+  X(OpMinScalarE5m2, REDUCE_OP_MIN, "e5m2 min: __hip_fp8_e5m2",                \
+    "compiler-generated conversion, no explicit intrinsics", 4)                \
+  X(OpF16MinOnly, REDUCE_OP_MIN, "reference: f16 min, no convert",             \
+    "no conversion, shows the min cost alone", 2)                              \
+  X(OpMaxPk2E4m3, REDUCE_OP_MAX, "e4m3 max: f32 pk2",                          \
+    "cvt_pk_f32_fp8 -> v_max_f32 -> cvt_pk_fp8_f32", 4)                        \
+  X(OpMaxPk2E5m2, REDUCE_OP_MAX, "e5m2 max: f32 pk2",                          \
+    "cvt_pk_f32_bf8 -> v_max_f32 -> cvt_pk_bf8_f32", 4)                        \
+  X(OpMaxF16E4m3, REDUCE_OP_MAX, "e4m3 max: f16 scalef32",                     \
+    "cvt_scalef32_pk_f16_fp8 -> v_pk_max_f16 -> cvt_scalef32_pk_fp8_f16", 4)    \
+  X(OpMaxF16E5m2, REDUCE_OP_MAX, "e5m2 max: f16 scalef32",                     \
+    "cvt_scalef32_pk_f16_bf8 -> v_pk_max_f16 -> cvt_scalef32_pk_bf8_f16", 4)    \
+  X(OpMaxScalarE4m3, REDUCE_OP_MAX, "e4m3 max: __hip_fp8_e4m3",                \
+    "compiler-generated conversion, no explicit intrinsics", 4)                \
+  X(OpMaxScalarE5m2, REDUCE_OP_MAX, "e5m2 max: __hip_fp8_e5m2",                \
+    "compiler-generated conversion, no explicit intrinsics", 4)                \
+  X(OpF16MaxOnly, REDUCE_OP_MAX, "reference: f16 max, no convert",             \
+    "no conversion, shows the max cost alone", 2)
 
 enum {
-#define X(Op, name, desc, n) REDUCE_OP_IDX_##Op,
+#define X(Op, kind, name, desc, n) REDUCE_OP_IDX_##Op,
   REDUCE_OP_VARIANTS(X)
 #undef X
       REDUCE_OP_NUM_VARIANTS
@@ -215,7 +491,8 @@ enum {
 
 __global__ void reduceOpAvailKernel(int* out) {
   if (threadIdx.x != 0 || blockIdx.x != 0) return;
-#define X(Op, name, desc, n) out[REDUCE_OP_IDX_##Op] = Op::available() ? 1 : 0;
+#define X(Op, kind, name, desc, n) \
+  out[REDUCE_OP_IDX_##Op] = Op::available() ? 1 : 0;
   REDUCE_OP_VARIANTS(X)
 #undef X
 }
@@ -265,12 +542,13 @@ void reduceOpLaunch(const uint32_t* in, uint32_t* out, int iters, int blocks,
 struct ReduceOpVariant {
   const char* name;
   const char* detail;
+  ReduceOpKind kind;
   int elemsPerStep;
   ReduceOpLaunchFn launch;
 };
 
 static const ReduceOpVariant kReduceOpVariants[REDUCE_OP_NUM_VARIANTS] = {
-#define X(Op, name, desc, n) {name, desc, n, &reduceOpLaunch<Op>},
+#define X(Op, kind, name, desc, n) {name, desc, kind, n, &reduceOpLaunch<Op>},
     REDUCE_OP_VARIANTS(X)
 #undef X
 };

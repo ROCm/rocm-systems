@@ -77,7 +77,7 @@ static const int kBenchReps = 7;
 
 static void printUsage(const char* prog) {
   std::printf(
-      "Usage: %s [-d DEVICE] [-f] [-b] [--iters N] [-h]\n\n"
+      "Usage: %s [-d DEVICE] [-f] [-b] [--op OP] [--iters N] [-h]\n\n"
       "Probe FP8 hardware intrinsics on each GPU.\n\n"
       "Default: auto-discover FP8/BF8 builtins from the installed toolchain and\n"
       "report whether each is invocable on this GPU target via\n"
@@ -88,6 +88,8 @@ static void printUsage(const char* prog) {
       "  -d DEVICE         Probe a single GPU (default: all GPUs)\n"
       "  -f, --functional  Also run hand-written execute+sanity tests\n"
       "  -b, --bench       Time each FP8 reduce path and rank by throughput\n"
+      "      --op OP       Reduce operation to time: sum, min, max, or all\n"
+      "                    (default all; each is ranked separately)\n"
       "      --iters N     Inner-loop iterations per thread (default %d)\n"
       "  -h                Show this help\n",
       prog, kDefaultIters);
@@ -249,7 +251,8 @@ struct BenchResult {
   double msBest;
 };
 
-static void runBench(int device, int iters) {
+// opFilter < 0 means every operation.
+static void runBench(int device, int iters, int opFilter) {
   HIPCHECK(hipSetDevice(device));
 
   hipDeviceProp_t prop;
@@ -291,54 +294,72 @@ static void runBench(int device, int iters) {
               REDUCE_OP_ILP_WAYS);
   std::printf("Register-resident: measures conversion throughput, not bandwidth.\n\n");
 
-  std::vector<BenchResult> results;
-  for (int v = 0; v < REDUCE_OP_NUM_VARIANTS; ++v) {
-    const ReduceOpVariant& var = kReduceOpVariants[v];
-    if (!hAvail[v]) {
-      std::printf("  %-28s  %s\n", var.name, "[n/a on this target]");
-      continue;
+  // One section per operation. Ranking across operations would invite
+  // comparing a sum against a min, which measure different work.
+  for (int k = 0; k < REDUCE_OP_NUM_KINDS; ++k) {
+    if (opFilter >= 0 && k != opFilter) continue;
+
+    std::vector<BenchResult> results;
+    std::vector<int> skipped;
+    for (int v = 0; v < REDUCE_OP_NUM_VARIANTS; ++v) {
+      const ReduceOpVariant& var = kReduceOpVariants[v];
+      if (var.kind != k) continue;
+      if (!hAvail[v]) {
+        skipped.push_back(v);
+        continue;
+      }
+
+      for (int w = 0; w < kBenchWarmup; ++w)
+        var.launch(dIn, dOut, iters, blocks, threads);
+      HIPCHECK(hipDeviceSynchronize());
+
+      // Best-of keeps clock ramp and stray interference out of the number.
+      float best = 0.f;
+      for (int r = 0; r < kBenchReps; ++r) {
+        HIPCHECK(hipEventRecord(evStart));
+        var.launch(dIn, dOut, iters, blocks, threads);
+        HIPCHECK(hipEventRecord(evStop));
+        HIPCHECK(hipEventSynchronize(evStop));
+        float ms = 0.f;
+        HIPCHECK(hipEventElapsedTime(&ms, evStart, evStop));
+        if (r == 0 || ms < best) best = ms;
+      }
+      HIPCHECK(hipGetLastError());
+
+      const double elems = (double)nThreads * REDUCE_OP_ILP_WAYS *
+                           var.elemsPerStep * (double)iters;
+      results.push_back({v, elems / (best * 1e-3) / 1e9, (double)best});
     }
 
-    for (int w = 0; w < kBenchWarmup; ++w)
-      var.launch(dIn, dOut, iters, blocks, threads);
-    HIPCHECK(hipDeviceSynchronize());
+    std::sort(results.begin(), results.end(),
+              [](const BenchResult& a, const BenchResult& b) {
+                return a.gelemPerSec > b.gelemPerSec;
+              });
 
-    // Best-of keeps clock ramp and stray interference out of the number.
-    float best = 0.f;
-    for (int r = 0; r < kBenchReps; ++r) {
-      HIPCHECK(hipEventRecord(evStart));
-      var.launch(dIn, dOut, iters, blocks, threads);
-      HIPCHECK(hipEventRecord(evStop));
-      HIPCHECK(hipEventSynchronize(evStop));
-      float ms = 0.f;
-      HIPCHECK(hipEventElapsedTime(&ms, evStart, evStop));
-      if (r == 0 || ms < best) best = ms;
+    std::printf("Operation: %s\n", kReduceOpKindName[k]);
+    if (k == REDUCE_OP_MIN || k == REDUCE_OP_MAX)
+      std::printf(
+          "  Note: IEEE rules make every compare canonicalize both operands\n"
+          "  first, so one min or max costs three instructions, not one.\n"
+          "  -ffinite-math-only removes it. Affects all compare paths equally.\n");
+    for (int v : skipped)
+      std::printf("  %-30s  %s\n", kReduceOpVariants[v].name,
+                  "[n/a on this target]");
+
+    std::printf("  %-30s %10s %9s %8s\n", "path", "Gelem/s", "ms", "rel");
+    const double top = results.empty() ? 1.0 : results[0].gelemPerSec;
+    for (const auto& r : results) {
+      std::printf("  %-30s %10.1f %9.3f %7.2fx%s\n",
+                  kReduceOpVariants[r.idx].name, r.gelemPerSec, r.msBest,
+                  r.gelemPerSec / top, &r == &results[0] ? "  <- fastest" : "");
     }
-    HIPCHECK(hipGetLastError());
 
-    const double elems = (double)nThreads * REDUCE_OP_ILP_WAYS *
-                         var.elemsPerStep * (double)iters;
-    results.push_back({v, elems / (best * 1e-3) / 1e9, (double)best});
+    std::printf("\n");
+    for (const auto& r : results)
+      std::printf("  %-30s %s\n", kReduceOpVariants[r.idx].name,
+                  kReduceOpVariants[r.idx].detail);
+    std::printf("\n");
   }
-
-  std::sort(results.begin(), results.end(),
-            [](const BenchResult& a, const BenchResult& b) {
-              return a.gelemPerSec > b.gelemPerSec;
-            });
-
-  std::printf("  %-28s %10s %9s %8s\n", "path", "Gelem/s", "ms", "rel");
-  const double top = results.empty() ? 1.0 : results[0].gelemPerSec;
-  for (const auto& r : results) {
-    std::printf("  %-28s %10.1f %9.3f %7.2fx%s\n",
-                kReduceOpVariants[r.idx].name, r.gelemPerSec, r.msBest,
-                r.gelemPerSec / top, &r == &results[0] ? "  <- fastest" : "");
-  }
-
-  std::printf("\n");
-  for (const auto& r : results)
-    std::printf("  %-28s %s\n", kReduceOpVariants[r.idx].name,
-                kReduceOpVariants[r.idx].detail);
-  std::printf("\n");
 
   HIPCHECK(hipEventDestroy(evStart));
   HIPCHECK(hipEventDestroy(evStop));
@@ -351,6 +372,7 @@ int main(int argc, char** argv) {
   bool functional = false;
   bool bench = false;
   int iters = kDefaultIters;
+  int opFilter = -1;
 
   for (int i = 1; i < argc; ++i) {
     if (!std::strcmp(argv[i], "-h") || !std::strcmp(argv[i], "--help")) {
@@ -363,6 +385,24 @@ int main(int argc, char** argv) {
     }
     if (!std::strcmp(argv[i], "-b") || !std::strcmp(argv[i], "--bench")) {
       bench = true;
+      continue;
+    }
+    if (!std::strcmp(argv[i], "--op") && i + 1 < argc) {
+      const char* want = argv[++i];
+      if (!std::strcmp(want, "all")) {
+        opFilter = -1;
+        continue;
+      }
+      opFilter = -2;
+      for (int k = 0; k < REDUCE_OP_NUM_KINDS; ++k)
+        if (!std::strcmp(want, kReduceOpKindName[k])) opFilter = k;
+      if (opFilter == -2) {
+        std::cerr << "--op must be one of: all";
+        for (int k = 0; k < REDUCE_OP_NUM_KINDS; ++k)
+          std::cerr << ", " << kReduceOpKindName[k];
+        std::cerr << "\n";
+        return 1;
+      }
       continue;
     }
     if (!std::strcmp(argv[i], "--iters") && i + 1 < argc) {
@@ -399,7 +439,7 @@ int main(int argc, char** argv) {
   auto runOne = [&](int d) {
     probeAuto(d);
     if (functional) probeFunctional(d);
-    if (bench) runBench(d, iters);
+    if (bench) runBench(d, iters, opFilter);
   };
 
   if (device >= 0) {
