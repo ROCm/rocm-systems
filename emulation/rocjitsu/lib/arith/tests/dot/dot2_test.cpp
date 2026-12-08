@@ -362,7 +362,7 @@ TEST(Dot2AccF32F16W64, Arithmetic) {
 }
 
 // Check RDNA2 (gfx1030) FP16 DOT2 across scalar/AVX2/AVX-512, Wave32/Wave64, modifiers, DPP,
-// aliasing, Loose, Compatibility, mode 2, and mode 3 rejection.
+// aliasing, Loose, mode 2, and mode 3 rejection.
 template <int Lanes, typename Call> void check_dot2_gfx1030(Call call) {
   check_dot2_simd<Lanes, false>(call);
   check_loose_dot<Lanes, false, true>(
@@ -409,7 +409,7 @@ TEST(Dot2F32F16Gfx1030, HardwareEdgeCasesAndContracts) {
   auto run_wave = []<int Lanes>(auto call) {
     using Mask = WaveMask<Lanes>;
     for (uint64_t cpu : supported_cpu_levels()) {
-      for (uint64_t sem : {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
+      for (uint64_t sem : {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
         const uint64_t all_ignored_fp = RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
                                         RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_ARITH_FP_IEEE_MODE |
                                         RJ_ARITH_FP_ROUND_MASK | RJ_ARITH_FP16_OVFL;

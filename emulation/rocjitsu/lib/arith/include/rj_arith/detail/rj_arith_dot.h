@@ -103,7 +103,7 @@ int rj_arith_v_dot2_f32_bf16_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                        const uint32_t *const *c, uint32_t *excp_flag_user);
 
 // RDNA2 (gfx1030) FP16 DOT2 / DOT2C: A/B hold two packed FP16 factors and C/D hold one FP32
-// value per lane. Compatibility and exact modes (1/2) use the RX 6800 XT empirical model:
+// value per lane. Exact modes 1 and 2 use the RX 6800 XT empirical model:
 // infinite-precision single-rounded IEEE-754 RNE (with full sticky bit), FP16 subnormals
 // preserved, subnormal FP32 C flushed to zero on input, exact zero -> +0.0, NaN priority
 // a0 > b0 > a1 > b1 > c (widening/quieting payloads) ahead of 0*Inf and Inf-Inf (0xffc00000),

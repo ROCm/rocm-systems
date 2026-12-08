@@ -14410,7 +14410,7 @@ TEST(ArithBridgeTest, CdnaBitPacking) {
               } else {
                 const int shift = (lane & 3) * 8;
                 const uint32_t byte = op == 2     ? ((arch == rocjitsu::IsaFamily::Cdna3 ||
-                                                      arch == rocjitsu::IsaFamily::Cdna4)
+                                                  arch == rocjitsu::IsaFamily::Cdna4)
                                                          ? 2
                                                          : 1)
                                       : modifiers ? 0
@@ -20391,10 +20391,56 @@ TEST(ArithBridgeTest, Rdna2Dot2cDppPackedSignHardwareCaptures) {
                         exec & (UINT64_C(1) << lane)
                             ? cases[lane % cases.size()].expected[modifiers]
                             : 0xdeadbeefu)
-                  << scalar << '/' << lanes << '/' << mode << '/' << modifiers << '/' << lane;
+                  << lanes << '/' << mode << '/' << modifiers << '/' << lane;
             }
             EXPECT_EQ(f.wave->trapsts(), 0x20u);
           }
+        }
+      }
+    }
+  }
+}
+
+// RX 6800 XT, dot2c-nan-signs-20261207/probe.hip, Wave32/64, MODE 0/0x2f0.
+// Finite products cannot distinguish negating SRC0 from SRC1. A NaN in SRC0
+// preserves that source's sign, exposing accidentally swapped DPP controls.
+TEST(ArithBridgeTest, Rdna2Dot2cDppNanSignControlsHardwareCaptures) {
+  struct Case {
+    uint32_t modifiers, expected;
+  };
+  const Case cases[] = {
+      {1u << 20, 0xffca2000u}, // SRC0 NEG.
+      {1u << 22, 0x7fca2000u}, // SRC1 NEG.
+  };
+  for (uint32_t lanes : {32u, 64u}) {
+    for (auto semantics : {ArithmeticSemantics::BitExactStrict}) {
+      for (uint32_t mode : {0u, 0x2f0u}) {
+        for (const Case &tc : cases) {
+          BridgeFixture f(rocjitsu::IsaFamily::Rdna2, lanes, {semantics});
+          ASSERT_NE(f.wave, nullptr);
+          const uint64_t exec =
+              UINT64_C(0x8000000180000001) & (lanes == 32 ? UINT64_C(0xffffffff) : UINT64_MAX);
+          f.wave->set_exec(exec);
+          f.wave->set_mode_raw(mode);
+          f.wave->set_trapsts(0x20u);
+          for (uint32_t lane = 0; lane < lanes; ++lane) {
+            f.cu->write_vgpr(f.base(), lane, 0x3c007e51u);
+            f.cu->write_vgpr(f.base() + 1, lane, 0x3c003c00u);
+            f.cu->write_vgpr(f.base() + 2, lane, exec & (UINT64_C(1) << lane) ? 0 : 0xdeadbeefu);
+          }
+          const std::array<uint32_t, 2> words = {
+              rdna2::build_vop2(rdna2::kVDot2cF32F16Vop2,
+                                {.src0 = amdgpu::SRC_DPP, .vsrc1 = 1, .vdst = 2})[0],
+              0xff00e400u | tc.modifiers}; // Identity quad permutation.
+          auto inst = f.decoder->decode_window(words);
+          ASSERT_TRUE(inst.succeeded());
+          ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded());
+          for (uint32_t lane = 0; lane < lanes; ++lane) {
+            EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, lane),
+                      exec & (UINT64_C(1) << lane) ? tc.expected : 0xdeadbeefu)
+                << lanes << '/' << mode << '/' << tc.modifiers << '/' << lane;
+          }
+          EXPECT_EQ(f.wave->trapsts(), 0x20u);
         }
       }
     }
