@@ -357,8 +357,6 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 - `rdc_test_case_run()` returns `RDC_ST_OK` and a Skip or Fail result that says why when the compute process or node topology check cannot read what it needs from AMD SMI, or when no diagnostic module on the host offers the test.
   - It returned an error status, and through `rdcd` no result.
 
-- `rdcd`, or a program that embeds RDC, now logs an error when a diagnostic module's test list cannot be read, which explains the tests missing from `rdci diag`.
-
 ## RDC 1.4.0 for ROCm 10.2.0
 
 ### Resolved Issues

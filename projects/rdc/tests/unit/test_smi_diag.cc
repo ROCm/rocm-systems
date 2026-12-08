@@ -61,7 +61,6 @@ THE SOFTWARE.
 #include <set>
 #include <string>
 #include <tuple>
-#include <typeinfo>
 #include <utility>
 #include <vector>
 
@@ -550,7 +549,7 @@ TEST(SmiDiagTopology, SixtyFourGpusAreCutAfterAWholePair) {
   EXPECT_EQ(pairs + static_cast<size_t>(dropped), 64u * 63u);
 }
 
-// Each position of the group is looked up once, before the pairs are walked.
+// A GPU and a partition on its slot are one processor: there is no link between them to check.
 TEST(SmiDiagTopology, AGpuAndAPartitionOnItsSlotAreNoPair) {
   reset_fake(2);
   const uint32_t partition = partition_on_slot(0, 1, 1);
@@ -563,6 +562,7 @@ TEST(SmiDiagTopology, AGpuAndAPartitionOnItsSlotAreNoPair) {
   }
 }
 
+// Each position of the group is looked up once, before the pairs are walked.
 TEST(SmiDiagTopology, EachGpuIsLookedUpOnce) {
   reset_fake(3);
   auto r = topology({0, 1, 2});
@@ -1687,36 +1687,7 @@ TEST(SmiDiagModule, ATestNoModuleOffersIsSkippedWithRdcStOk) {
       RDC_ST_OK);
   EXPECT_EQ(result->test_case, RDC_DIAG_NODE_TOPOLOGY);
   EXPECT_EQ(result->status, RDC_DIAG_RESULT_SKIP);
-  EXPECT_EQ(text(result->info), "Not implemented");
+  EXPECT_EQ(text(result->info), "No diagnostic module on this host offers this test.");
   EXPECT_EQ(result->per_gpu_result_count, 0u);
   EXPECT_TRUE(module->gpu_counts.empty());
-}
-
-// A module that failed to load logged that when it loaded, so its test list adds no line.
-// Single-threaded: the capture is the whole process's stdout.
-TEST(SmiDiagModule, AModuleThatFailedToLoadIsNotLoggedAgain) {
-  auto failing =
-      std::make_shared<FakeModule>(cases_from(1, 1), UINT32_MAX, RDC_ST_FAIL_LOAD_MODULE);
-  testing::internal::CaptureStdout();
-  amd::rdc::RdcDiagnosticModule diag({failing});
-  const std::string log = testing::internal::GetCapturedStdout();
-  EXPECT_EQ(log.find(" ERROR "), std::string::npos) << log;
-}
-
-// A module whose test list cannot be read leaves its tests out of `rdci diag`, which only this line
-// explains. Single-threaded: the capture is the whole process's stdout.
-TEST(SmiDiagModule, AModuleWhoseQueryFailsIsLogged) {
-  auto failing = std::make_shared<FakeModule>(cases_from(1, 1), UINT32_MAX, RDC_ST_NOT_SUPPORTED);
-  auto working = std::make_shared<FakeModule>(cases_from(0, 1));
-  testing::internal::CaptureStdout();
-  amd::rdc::RdcDiagnosticModule diag({failing, working});
-  const std::string log = testing::internal::GetCapturedStdout();
-  size_t errors = 0;
-  for (size_t pos = 0; (pos = log.find(" ERROR ", pos)) != std::string::npos; ++pos) ++errors;
-  EXPECT_EQ(errors, 1u) << log;
-  EXPECT_NE(log.find("could not be read"), std::string::npos) << log;
-  EXPECT_NE(log.find(typeid(*failing).name()), std::string::npos) << log;
-  EXPECT_NE(log.find("(status " + std::to_string(RDC_ST_NOT_SUPPORTED) + ")"), std::string::npos)
-      << log;
-  EXPECT_NE(log.find("its tests are not run"), std::string::npos) << log;
 }

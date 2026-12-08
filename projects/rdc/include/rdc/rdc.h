@@ -725,9 +725,9 @@ typedef enum {
   RDC_DIAG_TEST_FIRST = 0,
   //! No compute process runs on the group's GPUs. The process that runs the check (rdcd, or the
   //! program that embeds RDC) is left out, so an embedding program's own GPU work is not reported.
-  //! A process runs on a GPU when AMD SMI reports GPU memory that it holds or compute units that
-  //! it occupies there; a value that AMD SMI cannot read is no evidence. A group none of whose
-  //! GPUs can be found is skipped.
+  //! A process counts when AMD SMI reports that it holds GPU memory or occupies compute units (a
+  //! value that AMD SMI cannot read is no evidence), and it is then reported on each of the
+  //! group's GPUs that it has open. A group none of whose GPUs can be found is skipped.
   RDC_DIAG_COMPUTE_PROCESS = RDC_DIAG_TEST_FIRST,
   RDC_DIAG_COMPUTE_QUEUE,         //!< The Compute Queue is ready
   RDC_DIAG_SYS_MEM_CHECK,         //!< Check System memory
@@ -1710,7 +1710,8 @@ rdc_status_t rdc_diagnostic_run(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group
  *  @param[inout] callback  Callback for realtime communication, or NULL, as in
  *  rdc_diagnostic_run().
  *
- *  @retval ::RDC_ST_OK is returned upon successful call.
+ *  @retval ::RDC_ST_OK result->status holds the test's outcome, which is not
+ *  always a pass: a Skip or Fail result says why in result->info.
  *  @retval ::RDC_ST_GROUP_NOT_FOUND The GPU group does not exist.
  *  @retval ::RDC_ST_MAX_LIMIT On a handle from rdc_connect(): rdcd already
  *  runs two diagnostics.
