@@ -59,7 +59,7 @@
  *
  * Device macros:
  *   LOGD_ERROR       — prints error (gated by BUILD_DEBUG_DEVICE)
- *   LOGD_ERROR_ABORT — prints + abort() (abort unconditional)
+ *   LOGD_ERROR_ABORT — prints + __builtin_trap() (trap unconditional)
  *   LOGD_WARN        — gated by BUILD_DEBUG_DEVICE
  *   LOGD_INFO        — gated by BUILD_DEBUG_DEVICE
  *   LOGD_TRACE       — gated by BUILD_DEBUG_DEVICE + BUILD_DEBUG_TRACE_DEVICE
@@ -258,7 +258,9 @@ void dprintf(const char* fmt, const Args&... args) {
           "\t\033[90m" __FILE__ ":%d\033[0m\n"                                \
         : "E%04dw%04ut%04u " fmt "\t" __FILE__ ":%d\n",                       \
         __VA_OPT__(__VA_ARGS__,) __LINE__);                                   \
-  abort();                                                                    \
+  /* What HIP's device abort() does, without the out-of-line call to that  */ \
+  /* weak (interposable) function, which blocks norecurse inference.       */ \
+  __builtin_trap();                                                           \
 } while (0)
 
 #ifdef BUILD_DEBUG_DEVICE
