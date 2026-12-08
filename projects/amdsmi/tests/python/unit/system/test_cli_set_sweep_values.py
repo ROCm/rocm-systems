@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+# Copyright Advanced Micro Devices, Inc.
+# SPDX-License-Identifier: MIT
+
+"""Driver-free unit tests for the values the ``amd-smi set`` CLI sweep sends."""
+
+import sys
+import unittest
+from unittest import mock
+
+from common.common import amdsmi
+
+# cli.base puts the CLI dir on sys.path and imports amdsmi_cli_exceptions from it.
+# Undo both so later test modules import the CLI as they would without this one.
+_sys_path = list(sys.path)
+_CLI_EXCEPTIONS = "amdsmi_cli_exceptions"
+_cli_exceptions = sys.modules.get(_CLI_EXCEPTIONS)
+try:
+    # Modules, not classes: a TestCase class in this namespace would be collected by
+    # discovery and run the real sweep.
+    from cli import base as cli_base
+    from cli import test_set
+finally:
+    sys.path[:] = _sys_path
+    if _cli_exceptions is None:
+        sys.modules.pop(_CLI_EXCEPTIONS, None)
+    else:
+        sys.modules[_CLI_EXCEPTIONS] = _cli_exceptions
+
+PASS = amdsmi.AmdSmiStatus.SUCCESS
+NOT_SUPPORTED = amdsmi.AmdSmiStatus.NOT_SUPPORTED
+INVALID_VALUE = cli_base.AmdSmiExitCode.INVALID_PARAMETER_VALUE
+OK = [PASS, NOT_SUPPORTED]
+CLK_LIMIT_OK = [*OK, INVALID_VALUE]
+
+# `amd-smi set --help` for the options under test, in the order the CLI prints them.
+SET_HELP = """\
+Set Arguments:
+  -P, --profile PROFILE_LEVEL                 Set power profile level
+  -d, --perf-determinism SCLKMAX              Enable performance determinism
+  -o, --power-cap WATTS [[PWR_TYPE] ...]      Set either PPT0 or PPT1 power capacity limit:
+  -L, --clk-limit CLK_TYPE LIM_TYPE VALUE     Sets the sclk
+  -n, --node-power-limit WATTS                Set the node-level (NPM) power limit in watts.
+
+"""
+
+
+def _mhz(value):
+    return {"value": value, "unit": "MHz"}
+
+
+def _watts(value):
+    return {"value": value, "unit": "W"}
+
+
+def _clock(low, high):
+    return {"min_clk": _mhz(low), "max_clk": _mhz(high)}
+
+
+# One gfx90a-like GPU. MCLK reports a narrow range and FCLK a zero-width one.
+STATIC = {
+    "clock": {"sys": {"frequency_levels": {"Level 0": _mhz(500), "Level 1": _mhz(1700)}}},
+    "profile": {
+        "current": "BOOTUP_DEFAULT",
+        "available_profiles": ["CUSTOM", "VIDEO", "BOOTUP_DEFAULT"],
+    },
+    "limit": {
+        "ppt0": {
+            "min_power_limit": _watts(0),
+            "max_power_limit": _watts(300),
+            "socket_power_limit": _watts(300),
+        },
+        "ppt1": "N/A",
+    },
+}
+METRIC = {
+    "clock": {"gfx_0": _clock(500, 1700), "mem_0": _clock(1000, 1008), "fclk_0": _clock(1200, 1200)}
+}
+
+
+class _FakeCommon:
+    processors = [0]
+
+    def print(self, *_args, **_kwargs):
+        pass
+
+    def cleaner_shader_resets_gpu(self):
+        return False
+
+
+def _set(args):
+    return f"amd-smi set {args} --loglevel DEBUG"
+
+
+def _sweep(npm_info=None):
+    sweep = test_set.TestSet("test_command")
+    sweep.common = _FakeCommon()
+    sweep.sub_args = {}
+    sweep.static_data = {"gpu_data": [STATIC]}
+    sweep.metric_data = {"gpu_data": [METRIC]}
+    sweep.npm_info = npm_info
+    sweep.util = mock.Mock()
+    sweep.util.RunCmdSync.return_value = (0, SET_HELP, "")
+    return sweep.CreateCmds("set", "Set Arguments:", "Device Arguments:", "Command Modifiers:", "")
+
+
+# The guard's baseline: commands the sweep must keep running for this fixture.
+# Never edit it: each must still run, or be replaced as REPLACED records.
+BASELINE_SWEEP = [
+    _set("--profile CUSTOM"),
+    _set("--profile VIDEO"),
+    _set("--profile BOOTUP_DEFAULT"),
+    _set("--perf-determinism 1750"),
+    _set("--power-cap 1 ppt0"),
+    _set("--power-cap 150 ppt0"),
+    _set("--power-cap 300 ppt0"),
+    _set("--clk-limit SCLK MAX 1400"),
+    _set("--clk-limit SCLK MIN 800"),
+    _set("--clk-limit MCLK MAX 1008"),
+    _set("--clk-limit MCLK MIN 1008"),
+]
+
+# Baseline commands now sent with a different value on purpose, and what runs instead.
+REPLACED = {}
+
+# The sweep this code builds for the fixture, in order.
+EXPECTED = [
+    (_set("--profile CUSTOM"), OK),
+    (_set("--profile VIDEO"), OK),
+    (_set("--profile BOOTUP_DEFAULT"), OK),
+    (_set("--perf-determinism 1750"), OK),
+    (_set("--power-cap 1 ppt0"), OK),
+    (_set("--power-cap 150 ppt0"), OK),
+    (_set("--power-cap 300 ppt0"), OK),
+    (_set("--clk-limit SCLK MAX 1400"), CLK_LIMIT_OK),
+    (_set("--clk-limit SCLK MIN 800"), CLK_LIMIT_OK),
+    (_set("--clk-limit MCLK MAX 1008"), CLK_LIMIT_OK),
+    (_set("--clk-limit MCLK MIN 1008"), CLK_LIMIT_OK),
+    (_set("--power-cap 1 ppt0"), OK),
+    (_set("--power-cap 150 ppt0"), OK),
+    (_set("--power-cap 300 ppt0"), OK),
+]
+
+
+class TestSetSweep(unittest.TestCase):
+    def test_sweep_for_the_fixture(self):
+        self.assertEqual(_sweep(), EXPECTED)
+
+    def test_every_baseline_command_still_runs(self):
+        texts = {cmd for cmd, _ in _sweep()}
+        for cmd in BASELINE_SWEEP:
+            with self.subTest(cmd=cmd):
+                self.assertIn(REPLACED.get(cmd, cmd), texts)
