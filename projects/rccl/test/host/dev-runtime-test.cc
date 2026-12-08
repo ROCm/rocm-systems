@@ -6414,7 +6414,7 @@ TEST_F(DevrWindowRegisterInGroupTest, NoSymmetricSupport_RoutesToNonSymHelper) {
   EXPECT_EQ(comm->devrState.winSorted[0].win->memory, nullptr);
 }
 
-// Default cuMemSupport is 0. The retain probe faults on ROCm 7.0.2.2, so
+// Default cuMemSupport is 0. The retain probe faults on ROCm 7.0.2.x, so
 // that guard has to keep g_hipMemRetainAllocationHandle from running. The
 // address-range hook only exists so a missing guard fails this assertion
 // instead of spinning on the zero-size default. Local cuMem stays on: a peer
@@ -6577,7 +6577,7 @@ TEST_F(DevrWindowRegisterInGroupTest, ProbeFailure_AllgathersBeforeReturning) {
   EXPECT_EQ(out, nullptr);
 }
 
-#if NCCL_VER_GE(HIP_VERSION, ROCM_VER_7_12_60540)
+#if NCCL_CUMEM_VERSION_SUPPORTED(HIP_VERSION)
 // An address range can report base 0; the IPC-capability query must then use userPtr, not address 0.
 TEST_F(DevrWindowRegisterInGroupTest, ProbeZeroBase_QueriesUserPtr) {
   comm->devrState.lsaDomainSize = comm->devrState.lsaTeamSize = 2;
@@ -6611,7 +6611,7 @@ TEST_F(DevrWindowRegisterInGroupTest, ProbeZeroBase_QueriesUserPtr) {
 }
 #endif
 
-#if NCCL_VER_GE(HIP_VERSION, ROCM_VER_7_12_60540) && NCCL_CUMEM_HOST_GATE
+#if NCCL_CUMEM_VERSION_SUPPORTED(HIP_VERSION) && NCCL_CUMEM_HOST_GATE
 // The retain walk, not the first page, decides a mixed window. A device page
 // followed by a host page must still reject before cudaIpcGetMemHandle.
 TEST_F(DevrWindowRegisterInGroupTest, DeviceFirstPageHostTail_AllgathersThenRejects) {
@@ -6662,8 +6662,8 @@ TEST_F(DevrWindowRegisterInGroupTest, DeviceFirstPageHostTail_AllgathersThenReje
   EXPECT_EQ(gather.calls, 1);
   EXPECT_EQ(out, nullptr);
 }
-#elif !NCCL_VER_GE(HIP_VERSION, ROCM_VER_7_12_60540)
-// 7.0.2.x cannot retain. The same mixed window is classified by MEMORY_TYPE
+#elif !NCCL_CUMEM_VERSION_SUPPORTED(HIP_VERSION)
+// HIP without cuMem support cannot retain. The same mixed window is classified by MEMORY_TYPE
 // on each mapping, not by the first page alone.
 TEST_F(DevrWindowRegisterInGroupTest, DeviceFirstPageHostTail_AllgathersThenRejects) {
   comm->nRanks = 2;

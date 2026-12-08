@@ -17,7 +17,7 @@ pub(crate) use reservation::Reservation;
 
 use super::invalid_data;
 use crate::error::error;
-use crate::memory::storage::Shared;
+use crate::memory::storage::{Allocator, OwnerVec, Shared, TryPush};
 use crate::os::ProcessIdentity;
 use crate::os::native_error;
 use crate::{Error, ErrorKind};
@@ -181,6 +181,22 @@ fn valid_host_layout(size: usize, alignment: usize, page: usize) -> bool {
     })
 }
 
+fn numa_node_mask(node: u32, allocator: Allocator) -> Result<OwnerVec<libc::c_ulong>, Error> {
+    if u64::from(node) >= host_memory_capabilities()?.numa_node_limit {
+        return Err(error(
+            ErrorKind::InvalidArgument,
+            "NUMA mask exceeds one page",
+        ));
+    }
+    let word = (node / libc::c_ulong::BITS) as usize;
+    let mut mask = OwnerVec::try_with_allocator(allocator, word + 1)?;
+    for _ in 0..word {
+        mask.try_push(0)?;
+    }
+    mask.try_push(1 << (node % libc::c_ulong::BITS))?;
+    Ok(mask)
+}
+
 impl HostAllocation {
     /// Validates size and alignment, reserves shared ownership metadata, then
     /// acquires page-aligned host memory. The retained `process` guards later
@@ -283,6 +299,46 @@ impl HostAllocation {
         self.source.is_some()
     }
 
+    /// Set a policy on fresh pages before the caller or an alias can touch them.
+    pub(crate) fn place_on_node(&self, node: u32, allocator: Allocator) -> Result<(), Error> {
+        let mapping = self.mapping.as_ref().ok_or_else(|| {
+            error(
+                ErrorKind::InvalidArgument,
+                "host allocation is no longer live",
+            )
+        })?;
+        let mask = numa_node_mask(node, allocator)?;
+        let address = mapping.address() as *mut c_void;
+        let length = mapping.usable_size();
+        // Linux subtracts one from maxnode when reading the mask.
+        let maxnode = libc::c_ulong::from(node) + 2;
+        // SAFETY: This owner retains the entire fresh mapping. The mask
+        // covers maxnode - 1 bits and stays live throughout the syscall.
+        if unsafe {
+            libc::syscall(
+                libc::SYS_mbind,
+                address,
+                length,
+                libc::MPOL_BIND | libc::MPOL_F_STATIC_NODES,
+                mask.as_ptr(),
+                maxnode,
+                0_u32,
+            )
+        } != 0
+        {
+            return Err(native_error("host NUMA mbind", io::Error::last_os_error()));
+        }
+        // SAFETY: The private or memfd mapping remains writable. Populate
+        // every page here so failures are returned before the first CPU store.
+        if unsafe { madvise(address, length, libc::MADV_POPULATE_WRITE) } != 0 {
+            return Err(native_error(
+                "host NUMA populate",
+                io::Error::last_os_error(),
+            ));
+        }
+        Ok(())
+    }
+
     pub(crate) fn source(&self) -> Option<&File> {
         self.source.as_ref()
     }
@@ -355,6 +411,8 @@ pub(crate) fn host_memory_capabilities()
             granularity: page,
             maximum_size: isize::MAX as u64,
         },
+        // Linux accepts at most one page of bits in an mbind mask.
+        numa_node_limit: page * u64::from(u8::BITS),
         remappable_backing: true,
         reservation: Some(HostReservationCapabilities {
             reservation_granularity: page,
@@ -375,6 +433,22 @@ mod tests {
     use crate::memory::host::{HostAllocation as PublicHostAllocation, host_page_size};
     use crate::os::linux::errno;
     use crate::session::{DriverContextLifetime, Session};
+
+    #[test]
+    fn numa_mask_selects_one_absolute_node_and_fits_in_one_page() {
+        let limit = u32::try_from(host_memory_capabilities().unwrap().numa_node_limit).unwrap();
+        let allocator = Allocator::system();
+        let bits = libc::c_ulong::BITS;
+        for node in [0, bits - 1, bits, limit - 1] {
+            let mask = numa_node_mask(node, allocator).unwrap();
+            assert_eq!(mask.len(), (node / bits + 1) as usize);
+            assert_eq!(mask.iter().map(|word| word.count_ones()).sum::<u32>(), 1);
+            assert_eq!(mask[(node / bits) as usize], 1 << (node % bits));
+        }
+        for node in [limit, u32::MAX] {
+            assert!(numa_node_mask(node, allocator).is_err());
+        }
+    }
 
     #[test]
     fn svm_commit_preserves_contents_and_discard_only_replaces_selected_pages() {
