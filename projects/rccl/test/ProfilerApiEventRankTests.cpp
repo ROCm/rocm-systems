@@ -183,7 +183,9 @@ TEST(ProfilerBatchedBroadcast, CollEventKeepsApiParent) {
     // collTaskAppend admits a config onto the batched path only when it is schedule-neutral, and
     // that test compares config.CTAPolicy against the comm's before anything resolves
     // NCCL_CONFIG_UNDEF_INT to it. Left unset, this broadcast would take the regular path, where
-    // the task is given its tag and handles directly and the copies under test never run.
+    // the task is given its tag and handles directly and the copies under test never run. The
+    // comm's own policy comes from NCCL_CTA_POLICY, which the env map below pins to the same
+    // value so that the caller's environment cannot move the comm away from this one.
     ncclCollConfig_t config = NCCL_COLLCONFIG_INITIALIZER;
     config.userProfilerTag = kBcastUserTag;
     config.CTAPolicy = NCCL_CTA_POLICY_DEFAULT;
@@ -204,7 +206,8 @@ TEST(ProfilerBatchedBroadcast, CollEventKeepsApiParent) {
     ASSERT_GT(kernelLaunch.load(), 0) << "no KernelLaunch events arrived";
     EXPECT_EQ(kernelLaunchNoParent.load(), 0) << "KernelLaunch events with a null parent (lost groupApiEventHandle)";
     EXPECT_EQ(kernelLaunchWrongParent.load(), 0) << "KernelLaunch events parented to something other than the GroupApi event";
-  }, {{"NCCL_PROFILER_PLUGIN", "STATIC_PLUGIN"}, {"NCCL_ALLGATHERV_ENABLE", "1"}, {"NCCL_ALGO", "Ring"}});
+  }, {{"NCCL_PROFILER_PLUGIN", "STATIC_PLUGIN"}, {"NCCL_ALLGATHERV_ENABLE", "1"}, {"NCCL_ALGO", "Ring"},
+      {"NCCL_CTA_POLICY", "0"}});
 }
 
 } // namespace RcclUnitTesting
