@@ -1403,7 +1403,10 @@ rdc_status_t RdcStandaloneHandler::rdc_health_check(rdc_gpu_group_t group_id,
   request.set_group_id(group_id);
   ::grpc::Status status = stub_->CheckHealth(&context, request, &reply);
   rdc_status_t err_status = error_handle(status, reply.status());
-  if (err_status != RDC_ST_OK) return err_status;
+  // A full response (RDC_ST_MAX_LIMIT) holds the incidents found until then.
+  if (err_status != RDC_ST_OK && (err_status != RDC_ST_MAX_LIMIT || !reply.has_response())) {
+    return err_status;
+  }
 
   auto res = reply.response();
   if (res.incidents_size() > HEALTH_MAX_ERROR_ITEMS) {
@@ -1426,7 +1429,7 @@ rdc_status_t RdcStandaloneHandler::rdc_health_check(rdc_gpu_group_t group_id,
     strncpy_with_null(to_result.error.msg, result.error().msg().c_str(), MAX_HEALTH_MSG_LENGTH);
   }
 
-  return RDC_ST_OK;
+  return err_status;
 }
 
 rdc_status_t RdcStandaloneHandler::rdc_health_clear(rdc_gpu_group_t group_id) {

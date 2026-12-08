@@ -6225,7 +6225,11 @@
         {
           "name": "GIN_ReduceScatter_Symmetric",
           "description": "Symmetric-memory ReduceScatter (RailA2A_LsaLD) sum + avg; requires >=2 ranks/node across >=2 nodes",
-          "test_filter": "GinMPIDeviceTests.ReduceScatter_Symmetric*"
+          "test_filter": "GinMPIDeviceTests.ReduceScatter_Symmetric*",
+          "env_variables": {
+            "RCCL_SYM_K_MIN_BYTES": "0",
+            "RCCL_SYM_K_MAX_BYTES": "9223372036854775807"
+          }
         }
       ]
     },
@@ -7163,7 +7167,7 @@
         },
         {
           "name": "DDA_Fabric_AllReduce_Registered_Eager",
-          "description": "Registered eager sum AllReduce with 1 MiB shards picks DDA LL128 within the CE-registered grid and returns exact sums; skips below 8 ranks",
+          "description": "Registered eager sum AllReduce with 1 MiB shards picks DDA LL128 within the CE-registered grid (the test opens it with RCCL_CE_AR_REG_MAX_MSG_BYTES) and returns exact sums; skips below 8 ranks",
           "test_filter": "DdaMPI_AllReduceRegistered.EagerSumsWithinCeGrid"
         }
       ]

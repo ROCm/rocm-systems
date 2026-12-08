@@ -995,6 +995,10 @@ bool reject_hardware_dbt_overrides(const config::LaunchOverrides &overrides) {
         << "rocjitsu: --cpu-thread-budget cannot be combined with hardware-backed dbt_guest\n";
     return true;
   }
+  if (overrides.arithmetic_semantics) {
+    std::cerr << "rocjitsu: --bit-exact applies to CPU arithmetic, not hardware DBT execution\n";
+    return true;
+  }
   if (overrides.wait_checking) {
     std::cerr << "rocjitsu: --wait-checking cannot be combined with hardware-backed dbt_guest\n";
     return true;
@@ -1042,6 +1046,9 @@ bool reject_dbt_guest_launch_overrides(const config::LaunchOverrides &overrides,
   if (reject_dbt_guest_simulator_config_override(overrides.cpu_thread_budget.has_value(),
                                                  "--cpu-thread-budget", "cpu_thread_budget",
                                                  dbt_guest))
+    return true;
+  if (reject_dbt_guest_simulator_config_override(overrides.arithmetic_semantics.has_value(),
+                                                 "--bit-exact", "arithmetic.semantics", dbt_guest))
     return true;
   if (reject_dbt_guest_simulator_config_override(overrides.wait_checking.has_value(),
                                                  "--wait-checking", "wait_checking", dbt_guest))
@@ -1242,6 +1249,12 @@ void print_usage() {
          "                    all includes gfx1250 XCNT checks.\n"
          "                    Omission keeps JSON settings and defaults. The source\n"
          "                    config is unchanged. Not available with --attach.\n"
+         "  --bit-exact\n"
+         "                    Prefer bit-exact CPU arithmetic for instructions handled by\n"
+         "                    rj-arith, permitting approximate fallback where unsupported\n"
+         "                    (bit_exact_best_effort). Overrides JSON when enabled; use\n"
+         "                    arithmetic.semantics in JSON for strict modes. Not available\n"
+         "                    with --attach, hardware DBT, or an external simulator_config.\n"
          "  --vfio-socket <path>\n"
          "                    Serve the configured GPU as a PCI function to a VMM over\n"
          "                    the vfio-user protocol on this AF_UNIX socket, instead of\n"
@@ -1413,6 +1426,9 @@ int main(int argc, char *argv[]) {
   for (std::string_view assignment : flags.option->values())
     if (!apply_config_option(assignment, overrides))
       return 1;
+  if (flags.bit_exact->value()) {
+    overrides.arithmetic_semantics = rocjitsu::amdgpu::ArithmeticSemantics::BitExactBestEffort;
+  }
   if (flags.cpu_thread_budget->value())
     flag_overrides.cpu_thread_budget = flags.cpu_thread_budget->value();
   if (flags.wait_checking->value())
@@ -1517,6 +1533,11 @@ int main(int argc, char *argv[]) {
   }
   if (overrides.cpu_thread_budget && attach_mode) {
     std::cerr << "rocjitsu: --cpu-thread-budget cannot be combined with --attach\n";
+    return 1;
+  }
+  if (overrides.arithmetic_semantics && attach_mode) {
+    std::cerr << "rocjitsu: --bit-exact cannot be combined with --attach; "
+                 "select it when starting the daemon\n";
     return 1;
   }
   if (overrides.wait_checking && attach_mode) {
