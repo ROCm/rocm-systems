@@ -54,6 +54,19 @@ std::recursive_mutex GraphExecBase::graphExecSetLock_;
 // mapped to different HSA queues.
 std::recursive_mutex GraphExecBase::graphExecStreamCreateLock_;
 std::shared_mutex GraphExecBase::graphExecTrimLock_;
+std::mutex GraphExecBase::deferredStreamsLock_;
+std::vector<hip::Stream*> GraphExecBase::deferredStreams_;
+std::atomic<bool> GraphExecBase::hasDeferredStreams_{false};
+namespace {
+thread_local bool tls_in_launch_complete = false;
+
+void DestroyInternalStream(hip::Stream* stream) {
+  stream->finish();
+  stream->vdev()->UnpinQueue();
+  constexpr bool kForceDestroy = true;
+  hip::Stream::Destroy(stream, kForceDestroy);
+}
+}  // namespace
 std::unordered_set<UserObject*> UserObject::ObjectSet_;
 // Guards global user object
 amd::Monitor UserObject::UserObjectLock_{};
@@ -3068,7 +3081,47 @@ void GraphExecBase::OnLaunchComplete(cl_event event, cl_int command_exec_status,
     signal_set.manager->ReleaseSet(signal_set.device, signal_set.signals);
   }
   delete cleanup;
+  tls_in_launch_complete = true;
   execBase->release();
+  tls_in_launch_complete = false;
+}
+
+// ================================================================================================
+void GraphExecBase::DestroyStreams() {
+  for (auto& streams : parallel_streams_) {
+    for (auto stream : streams.second) {
+      if (stream == nullptr) {
+        continue;
+      }
+      if (!tls_in_launch_complete) {
+        DestroyInternalStream(stream);
+        continue;
+      }
+      // Out of the device's stream set, so hipDeviceReset() doesn't destroy it a second time
+      stream->device().removeFromActiveQueues(stream);
+      stream->GetDevice()->RemoveStream(stream);
+      std::scoped_lock lock(deferredStreamsLock_);
+      deferredStreams_.push_back(stream);
+      hasDeferredStreams_.store(true, std::memory_order_release);
+    }
+  }
+  parallel_streams_.clear();
+}
+
+// ================================================================================================
+void GraphExecBase::DestroyDeferredStreams() {
+  if (!hasDeferredStreams_.load(std::memory_order_acquire)) {
+    return;
+  }
+  std::vector<hip::Stream*> pending;
+  {
+    std::scoped_lock lock(deferredStreamsLock_);
+    pending.swap(deferredStreams_);
+    hasDeferredStreams_.store(false, std::memory_order_relaxed);
+  }
+  for (auto* stream : pending) {
+    DestroyInternalStream(stream);
+  }
 }
 
 // ================================================================================================

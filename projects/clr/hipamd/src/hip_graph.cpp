@@ -1676,6 +1676,7 @@ hipError_t ihipGraphInstantiate(hip::GraphExecBase** pGraphExec, hip::Graph* gra
   if (pGraphExec == nullptr || graph == nullptr) {
     return hipErrorInvalidValue;
   }
+  hip::GraphExecBase::DestroyDeferredStreams();
   if (graph->IsGraphInstantiated() == true) {
     for (auto node : graph->GetNodes()) {
       if ((node->GetType() == hipGraphNodeTypeMemAlloc) ||
@@ -1815,6 +1816,7 @@ hipError_t hipGraphExecDestroy(hipGraphExec_t pGraphExec) {
     hip::GraphExecBase::graphExecSet_.erase(ge);
   }
   ge->release();
+  hip::GraphExecBase::DestroyDeferredStreams();
   HIP_RETURN(hipSuccess);
 }
 
