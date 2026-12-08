@@ -9,7 +9,13 @@
 namespace rocjitsu::rdna1 {
 
 std::unique_ptr<rocjitsu::Decoder> create_target_decoder() {
-  return make_isa_decoder<Isa>(&execution_backend());
+  return create_target_decoder(kExecutionTargets.front());
+}
+
+std::unique_ptr<rocjitsu::Decoder> create_target_decoder(const IsaTargetBinding &target) {
+  const IsaExecutionBackend *backend =
+      target.capabilities.execution_implemented ? &execution_backend() : nullptr;
+  return make_isa_decoder<Isa>(backend, target.capabilities.instruction_features);
 }
 
 } // namespace rocjitsu::rdna1

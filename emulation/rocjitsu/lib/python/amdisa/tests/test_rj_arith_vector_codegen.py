@@ -488,20 +488,21 @@ def test_integer_dot_signedness_bits_are_not_negation_or_half_selectors(arch):
         assert ('RJ_ARITH_DOT_SIGNED_A' in body) == ('_I32_' in name)
         assert ('RJ_ARITH_DOT_SIGNED_B' in body) == ('_I32_' in name)
         assert 'RJ_ARITH_PK_' not in body and 'opsel' not in body
-        assert (
-            gen_integer_dot(
-                context(
-                    'rdna1',
-                    name,
-                    ['d'],
-                    ['a', 'b', 'c'],
-                    False,
-                    enc_name='ENC_VOP3P',
-                    opsel_exprs=('low', 'high'),
+        if '_I32_IU' in name:
+            assert (
+                gen_integer_dot(
+                    context(
+                        'rdna1',
+                        name,
+                        ['d'],
+                        ['a', 'b', 'c'],
+                        False,
+                        enc_name='ENC_VOP3P',
+                        opsel_exprs=('low', 'high'),
+                    )
                 )
+                is None
             )
-            is None
-        )
 
 
 @pytest.mark.parametrize('arch', ['rdna3', 'rdna4'])
@@ -997,7 +998,7 @@ def test_native_half_metadata_keeps_cdna_word_valued_result(arch):
     assert 'execute_integer16<2, true>' in gen_integer16(ctx)
 
 
-@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna2', 'rdna3_5'])
+@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2', 'rdna3_5'])
 def test_older_integer_dot_routes_preserve_modifiers(arch):
     from amdisa.codegen.execute.rj_arith_vector import gen_integer_dot
 
@@ -1039,7 +1040,7 @@ def test_older_integer_dot_routes_preserve_modifiers(arch):
             assert '0, d, a, b, d' in body
 
 
-@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna2', 'rdna3_5'])
+@pytest.mark.parametrize('arch', ['cdna1', 'cdna2', 'rdna1', 'rdna2', 'rdna3_5'])
 def test_older_integer_dot_generated_methods_have_no_legacy_route(arch):
     import re
     from pathlib import Path

@@ -901,7 +901,7 @@ def gen_integer_dot(ctx: ExecuteContext) -> str | None:
     src = ctx.src_ops
     enc_name = ctx.enc_name
     opsel_exprs = ctx.opsel_exprs
-    if arch in ('cdna1', 'cdna2', 'cdna3', 'cdna4', 'rdna2'):
+    if arch in ('cdna1', 'cdna2', 'cdna3', 'cdna4', 'rdna1', 'rdna2'):
         names = CDNA_INTEGER_DOT_NAMES | ACCUMULATING_INTEGER_DOT_NAMES
     elif arch in ('rdna3_5', 'rdna3', 'rdna4', 'cdna5'):
         names = MODERN_INTEGER_DOT_NAMES

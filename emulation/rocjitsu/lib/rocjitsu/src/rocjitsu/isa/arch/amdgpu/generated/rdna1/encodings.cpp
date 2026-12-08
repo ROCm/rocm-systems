@@ -704,7 +704,7 @@ bool Vopc::has_lit() { return (inst_.src0 == 255); }
 bool Vopc::has_sdwa() { return (inst_.src0 == 249); }
 
 bool Vop2::supports_dpp_opcode() const {
-  return inst_.op == 1 || (inst_.op >= 3 && inst_.op <= 5) || (inst_.op >= 7 && inst_.op <= 12) ||
+  return (inst_.op >= 1 && inst_.op <= 5) || (inst_.op >= 7 && inst_.op <= 13) ||
          (inst_.op >= 15 && inst_.op <= 20) || inst_.op == 22 || inst_.op == 24 ||
          (inst_.op >= 26 && inst_.op <= 31) || (inst_.op >= 37 && inst_.op <= 43) ||
          inst_.op == 47 || (inst_.op >= 50 && inst_.op <= 54) || (inst_.op >= 57 && inst_.op <= 60);
@@ -730,6 +730,7 @@ void Vop2::append_mnemonic(std::string &out) const {
 bool Vop2::has_encoded_literal32() const {
   switch (inst_.op) {
   case 1:
+  case 2:
   case 3:
   case 4:
   case 5:
@@ -740,6 +741,7 @@ bool Vop2::has_encoded_literal32() const {
   case 10:
   case 11:
   case 12:
+  case 13:
   case 15:
   case 16:
   case 17:
@@ -1444,6 +1446,13 @@ bool Vop3p::has_encoded_literal32() const {
   case 0:
   case 9:
   case 14:
+  case 19:
+  case 20:
+  case 21:
+  case 22:
+  case 23:
+  case 24:
+  case 25:
   case 32:
   case 33:
   case 34:

@@ -120,6 +120,10 @@ inline constexpr uint16_t kVop2 = 4;
 inline constexpr uint16_t kVop2OpHi1 = 5;
 inline constexpr uint16_t kVop2OpHi2 = 6;
 inline constexpr uint16_t kVop2OpHi3 = 7;
+inline constexpr uint16_t kVop2OpHi4 = 8;
+inline constexpr uint16_t kVop2OpHi5 = 9;
+inline constexpr uint16_t kVop2OpHi6 = 10;
+inline constexpr uint16_t kVop2OpHi7 = 11;
 inline constexpr uint16_t kVop2OpHi8 = 12;
 inline constexpr uint16_t kVop2OpHi9 = 13;
 inline constexpr uint16_t kVop2OpHi10 = 14;
@@ -160,6 +164,10 @@ inline constexpr uint16_t kVop2OpHi44 = 48;
 inline constexpr uint16_t kVop2OpHi45 = 49;
 inline constexpr uint16_t kVop2OpHi46 = 50;
 inline constexpr uint16_t kVop2OpHi47 = 51;
+inline constexpr uint16_t kVop2OpHi48 = 52;
+inline constexpr uint16_t kVop2OpHi49 = 53;
+inline constexpr uint16_t kVop2OpHi50 = 54;
+inline constexpr uint16_t kVop2OpHi51 = 55;
 inline constexpr uint16_t kVop2OpHi56 = 60;
 inline constexpr uint16_t kVop2OpHi57 = 61;
 inline constexpr uint16_t kVop2OpHi58 = 62;
@@ -790,7 +798,7 @@ public:
     (void)inst;
     amdgpu::vop::append_vop3p_disassembly(
         out, inst->op_sel, inst->op_sel_hi | (inst->op_sel_hi_2 << 2), false ? 0 : inst->neg,
-        false ? 0 : inst->neg_hi, inst->clamp, vop3p_encoded_source_count(), inst_.op <= 18);
+        false ? 0 : inst->neg_hi, inst->clamp, vop3p_encoded_source_count(), inst_.op <= 21);
   }
   bool has_lit_0();
   bool has_lit_1();

@@ -112,6 +112,8 @@ trap 'rm -rf -- "$stage"' EXIT
 source_root="$rocjitsu/lib/rocjitsu/src"
 "$python" "$script_dir/amdisa-output.py" stage "$source_root" "$stage"
 
+"$python" "$isa_xml/generate_amdgpu_isa_rdna1_dot_product.py" "$stage/rdna1-dot-product.xml"
+
 log "Running amdisa generator"
 "$python" -m amdisa \
   "${isa_entries[@]}" \
@@ -120,6 +122,8 @@ log "Running amdisa generator"
   --isa-additions "cdna2:$isa_xml/amdgpu_isa_cdna2_legacy_math.xml" \
   --isa-additions "cdna3:$isa_xml/amdgpu_isa_cdna3_legacy_math.xml" \
   --isa-additions "cdna4:$isa_xml/amdgpu_isa_cdna4_legacy_math.xml" \
+  --isa-additions "rdna1:$stage/rdna1-dot-product.xml" \
+  --isa-variants "rdna1:$isa_xml/amdgpu_isa_rdna1_variants.json" \
   --isa-additions "rdna2:$isa_xml/amdgpu_isa_rdna2_atc_probe.xml" \
   --isa-additions "rdna4:$isa_xml/amdgpu_isa_rdna4_barrier_state.xml" \
   --isa-additions "cdna5:$cdna5_delta" \

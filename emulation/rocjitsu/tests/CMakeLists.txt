@@ -1811,6 +1811,7 @@ add_executable(
     rdna2_memory_test.cpp
     rdna4_dot_dpp_test.cpp
     rdna1_valu_test.cpp
+    rdna1_dot_variant_test.cpp
     rdna4_memory_test.cpp
     legacy_memory_displacement_encoded_fields_test.cpp
     memory_displacement_encoded_fields_test.cpp

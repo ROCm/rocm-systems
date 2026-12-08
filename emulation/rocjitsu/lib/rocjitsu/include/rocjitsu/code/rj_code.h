@@ -61,10 +61,16 @@ typedef enum rj_code_target_id_t {
   ROCJITSU_CODE_TARGET_GFX1150 = 11,
   /// @brief RISC-V 64-bit integer base ISA target.
   ROCJITSU_CODE_TARGET_RV64I = 12,
+  /// @brief gfx1011 target ID (RDNA1 Navi 12).
+  ROCJITSU_CODE_TARGET_GFX1011 = 13,
+  /// @brief gfx1012 target ID (RDNA1 Navi 14).
+  ROCJITSU_CODE_TARGET_GFX1012 = 14,
+  /// @brief gfx1013 target ID (RDNA1 Cyan Skillfish, model only).
+  ROCJITSU_CODE_TARGET_GFX1013 = 15,
   // \NPI new target: add its public target identifier here and bind its
   // code-object name and ELF machine value in the corresponding ISA provider.
   /// @brief Number of named targets and their exclusive upper bound.
-  ROCJITSU_CODE_TARGET_NUM_TARGETS = 13,
+  ROCJITSU_CODE_TARGET_NUM_TARGETS = 16,
   /// @brief Stable sentinel value representing an invalid target.
   ROCJITSU_CODE_TARGET_INVALID = INT32_MAX
 } rj_code_target_id_t;

@@ -83,6 +83,10 @@ constexpr uint32_t gc_ip_version_for_gfx_target_version(uint32_t gfx_target_vers
     return make_gc_ip_version(9, 5, 0);
   case 100100: // Navi10 / gfx1010   -> GC 10.1.10
     return make_gc_ip_version(10, 1, 10);
+  case 100101: // Navi12 / gfx1011
+    return make_gc_ip_version(10, 1, 2);
+  case 100102: // Navi14 / gfx1012
+    return make_gc_ip_version(10, 1, 1);
   case 120500: // gfx1250            -> GC 12.1.0
     return make_gc_ip_version(12, 1, 0);
   default: {

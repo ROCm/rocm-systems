@@ -4588,6 +4588,43 @@ TEST(ConfigLoaderTest, RejectsTargetVersionMismatch) {
                                "vm target does not match device.gfx_target_version");
 }
 
+TEST(ConfigLoaderTest, ResolvesRdna1MinorTargets) {
+  std::ifstream base(test::config_path("gfx1010_rx5700xt.json"));
+  ASSERT_TRUE(base.is_open());
+  const std::string base_config((std::istreambuf_iterator<char>(base)),
+                                std::istreambuf_iterator<char>());
+  const struct {
+    const char *name;
+    rj_code_target_id_t target;
+    uint32_t version;
+    uint32_t gc_ip;
+  } cases[] = {
+      {"gfx1011", ROCJITSU_CODE_TARGET_GFX1011, 100101, kmd::make_gc_ip_version(10, 1, 2)},
+      {"gfx1012", ROCJITSU_CODE_TARGET_GFX1012, 100102, kmd::make_gc_ip_version(10, 1, 1)},
+  };
+  for (const auto &test_case : cases) {
+    SCOPED_TRACE(test_case.name);
+    std::string json = base_config;
+    ASSERT_TRUE(replace_exactly_once(json, R"("target": "gfx1010")",
+                                     std::format(R"("target": "{}")", test_case.name)));
+    ASSERT_TRUE(replace_exactly_once(json, "100100", std::to_string(test_case.version)));
+
+    util::StringDiagnostic diagnostic;
+    auto loaded =
+        config::load_config_from_string(json, rocjitsu::kEmbeddedSchema, diagnostic.emitter());
+    ASSERT_TRUE(loaded.succeeded()) << diagnostic.message();
+    EXPECT_EQ(loaded.value().target, test_case.target);
+    EXPECT_EQ(loaded.value().device.gfx_target_version, test_case.version);
+    EXPECT_EQ(kmd::gc_ip_version_for_gfx_target_version(test_case.version), test_case.gc_ip);
+
+    ASSERT_TRUE(replace_exactly_once(json, std::to_string(test_case.version), "100100"));
+    expect_config_target_failure(json, "vm target does not match device.gfx_target_version");
+  }
+
+  expect_config_target_failure(R"({"vm":{"arch":"rdna1","target":"gfx1013"}})",
+                               "selected GPU target does not implement simulator execution");
+}
+
 TEST(ConfigLoaderTest, DispatchDistributesAcrossCUs) {
   util::StringDiagnostic admission_diagnostic;
   const char *json = R"({"max_ticks":10000,"num_threads":1,

@@ -8,6 +8,12 @@
 
 namespace rocjitsu::rdna1 {
 
-std::unique_ptr<rocjitsu::Decoder> create_model_target_decoder() { return make_isa_decoder<Isa>(); }
+std::unique_ptr<rocjitsu::Decoder> create_model_target_decoder() {
+  return create_model_target_decoder(kModelTargets.front());
+}
+
+std::unique_ptr<rocjitsu::Decoder> create_model_target_decoder(const IsaTargetBinding &target) {
+  return make_isa_decoder<Isa>(nullptr, target.capabilities.instruction_features);
+}
 
 } // namespace rocjitsu::rdna1

@@ -108,7 +108,7 @@ static_assert(static_cast<int>(ROCJITSU_CODE_TARGET_GFX1201) == 4);
 static_assert(static_cast<int>(ROCJITSU_CODE_TARGET_GFX1250) == 5);
 static_assert(static_cast<int>(ROCJITSU_CODE_TARGET_GFX1251) == 6);
 static_assert(static_cast<int>(ROCJITSU_CODE_TARGET_GFX1100) == 7);
-static_assert(static_cast<int>(ROCJITSU_CODE_TARGET_NUM_TARGETS) == 13);
+static_assert(static_cast<int>(ROCJITSU_CODE_TARGET_NUM_TARGETS) == 16);
 static_assert(static_cast<int>(ROCJITSU_CODE_TARGET_INVALID) == INT32_MAX);
 static_assert(sizeof(rj_code_target_id_t) == sizeof(int32_t));
 static_assert(std::is_same_v<std::underlying_type_t<rj_code_target_id_t>, int32_t>);
@@ -454,6 +454,52 @@ TEST(IsaTargetRegistryTest, BuiltinRegistryUsesDescriptorOwnedPublicEnumBindings
   auto collect = [&](std::string_view message) { diagnostics.emplace_back(message); };
   EXPECT_TRUE(risc_v_decoder->decode(&kInvalidRiscV, DecodeErrorEmitter(collect)).failed());
   EXPECT_EQ(diagnostics, std::vector<std::string>{"Invalid instruction opcode"});
+}
+
+TEST(IsaTargetRegistryTest, Rdna1MinorTargetsPreserveConcreteIdentity) {
+  const auto &registry = default_isa_target_registry();
+  struct TargetCase {
+    const char *name;
+    rj_code_target_id_t public_id;
+    uint32_t elf_machine;
+    uint32_t gfx_target_version;
+    bool execution_implemented;
+  };
+  constexpr std::array cases{
+      TargetCase{"gfx1010", ROCJITSU_CODE_TARGET_GFX1010, 0x33, 100100, true},
+      TargetCase{"gfx1011", ROCJITSU_CODE_TARGET_GFX1011, 0x34, 100101, true},
+      TargetCase{"gfx1012", ROCJITSU_CODE_TARGET_GFX1012, 0x35, 100102, true},
+      TargetCase{"gfx1013", ROCJITSU_CODE_TARGET_GFX1013, 0x42, 100103, false},
+  };
+  for (const auto &target : cases) {
+    SCOPED_TRACE(target.name);
+    const auto *binding = registry.find_target(target.name);
+    ASSERT_NE(binding, nullptr);
+    EXPECT_EQ(binding->public_id, target.public_id);
+    EXPECT_EQ(binding->elf_machine, target.elf_machine);
+    EXPECT_EQ(binding->gfx_target_version, target.gfx_target_version);
+    EXPECT_EQ(binding->capabilities.execution_implemented, target.execution_implemented);
+    EXPECT_EQ(registry.find_target(target.public_id), binding);
+    EXPECT_EQ(registry.find_target_by_elf_machine(target.elf_machine), binding);
+    EXPECT_EQ(registry.find_target_by_code_object_id(target.name), binding);
+    const auto *descriptor = registry.find(target.public_id);
+    ASSERT_NE(descriptor, nullptr);
+    EXPECT_EQ(descriptor->family, IsaFamily::Rdna1);
+    const auto *default_target = registry.find_default_target(*descriptor);
+    ASSERT_NE(default_target, nullptr);
+    EXPECT_EQ(default_target->public_id, ROCJITSU_CODE_TARGET_GFX1010);
+    rj_code_decoder_t *decoder = nullptr;
+    EXPECT_EQ(rj_code_decoder_create_for_target(target.name, &decoder), ROCJITSU_STATUS_SUCCESS);
+    ASSERT_NE(decoder, nullptr);
+    rj_code_decoder_destroy(decoder);
+  }
+  const auto *gfx1010 = registry.find_target("gfx1010");
+  const auto *gfx1011 = registry.find_target("gfx1011");
+  const auto *gfx1012 = registry.find_target("gfx1012");
+  const auto *gfx1013 = registry.find_target("gfx1013");
+  EXPECT_NE(gfx1010->capabilities.instruction_features, gfx1011->capabilities.instruction_features);
+  EXPECT_EQ(gfx1011->capabilities.instruction_features, gfx1012->capabilities.instruction_features);
+  EXPECT_EQ(gfx1010->capabilities.instruction_features, gfx1013->capabilities.instruction_features);
 }
 
 TEST(IsaTargetRegistryTest, PublicCEntryPointAcceptsCanonicalTargetIds) {

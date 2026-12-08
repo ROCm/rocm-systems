@@ -321,6 +321,9 @@ TEST(GfxCodeObjectTargets, AddedConcreteTargetsSupportCodeObjectApis) {
   constexpr std::array targets{
       std::pair{EF_AMDGPU_MACH_AMDGCN_GFX908, ROCJITSU_CODE_TARGET_GFX908},
       std::pair{EF_AMDGPU_MACH_AMDGCN_GFX1010, ROCJITSU_CODE_TARGET_GFX1010},
+      std::pair{EF_AMDGPU_MACH_AMDGCN_GFX1011, ROCJITSU_CODE_TARGET_GFX1011},
+      std::pair{EF_AMDGPU_MACH_AMDGCN_GFX1012, ROCJITSU_CODE_TARGET_GFX1012},
+      std::pair{EF_AMDGPU_MACH_AMDGCN_GFX1013, ROCJITSU_CODE_TARGET_GFX1013},
       std::pair{EF_AMDGPU_MACH_AMDGCN_GFX1030, ROCJITSU_CODE_TARGET_GFX1030},
       std::pair{EF_AMDGPU_MACH_AMDGCN_GFX1150, ROCJITSU_CODE_TARGET_GFX1150},
   };
@@ -355,7 +358,7 @@ TEST(GfxCodeObjectTargets, FatbinMetadataRequiresMatchingConcreteTargetIdentity)
   AmdGpuCodeObject gfx1251_as_gfx1250(gfx1251.data(), gfx1251.size(), "hip", "gfx1250");
   EXPECT_FALSE(gfx1251_as_gfx1250.is_valid());
 
-  const auto unknown = make_minimal_amdgpu_elf(/*mach_flag=*/0x1234);
+  const auto unknown = make_minimal_amdgpu_elf(/*mach_flag=*/0x12ff);
   AmdGpuCodeObject legacy_fallback(unknown.data(), unknown.size(), "hip", "gfx1250");
   ASSERT_TRUE(legacy_fallback.is_valid());
   EXPECT_EQ(legacy_fallback.target_id(), ROCJITSU_CODE_TARGET_GFX1250);
@@ -370,8 +373,8 @@ TEST(GfxCodeObjectTargets, FatbinMetadataRequiresMatchingConcreteTargetIdentity)
 // target (which would happen if someone accidentally made a real target the
 // default arm of the switch).
 TEST(GfxCodeObjectTargets, UnknownMachineFlagMapsToInvalid) {
-  // 0x1234 is not any defined EF_AMDGPU_MACH_AMDGCN_* value.
-  auto image = make_minimal_amdgpu_elf(/*mach_flag=*/0x1234);
+  // 0x12ff is not any defined EF_AMDGPU_MACH_AMDGCN_* value.
+  auto image = make_minimal_amdgpu_elf(/*mach_flag=*/0x12ff);
   AmdGpuCodeObject obj(image.data(), image.size());
   ASSERT_TRUE(obj.is_valid()) << "ELF should still parse; only target_id is unknown";
   EXPECT_EQ(obj.target_id(), ROCJITSU_CODE_TARGET_INVALID);
@@ -452,13 +455,13 @@ TEST(GfxCodeObjectTargets, CApiRejectsConcreteTargetMismatchForBothListBuilders)
 
   CApiListStatuses legacy_fallback{};
   ASSERT_TRUE(c_api_list_statuses(legacy_fallback,
-                                  /*mach_flag=*/0x1234, ROCJITSU_CODE_TARGET_INVALID,
+                                  /*mach_flag=*/0x12ff, ROCJITSU_CODE_TARGET_INVALID,
                                   ROCJITSU_CODE_TARGET_GFX1250));
   EXPECT_EQ(legacy_fallback.instructions, ROCJITSU_STATUS_SUCCESS);
   EXPECT_EQ(legacy_fallback.basic_blocks, ROCJITSU_STATUS_SUCCESS);
 
   CApiListStatuses non_gpu{};
-  ASSERT_TRUE(c_api_list_statuses(non_gpu, /*mach_flag=*/0x1234, ROCJITSU_CODE_TARGET_INVALID,
+  ASSERT_TRUE(c_api_list_statuses(non_gpu, /*mach_flag=*/0x12ff, ROCJITSU_CODE_TARGET_INVALID,
                                   ROCJITSU_CODE_TARGET_RV64I));
   EXPECT_EQ(non_gpu.instructions, ROCJITSU_STATUS_INVALID_ARGUMENT);
   EXPECT_EQ(non_gpu.basic_blocks, ROCJITSU_STATUS_INVALID_ARGUMENT);
