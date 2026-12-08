@@ -12,6 +12,8 @@ files each subclass ``TestCliBase`` and add their own test_* methods.
 """
 
 import collections
+import csv
+import io
 import json
 import math
 import os
@@ -192,6 +194,59 @@ CLK_LIMIT_METRIC_KEYS = {"SCLK": "gfx_0", "MCLK": "mem_0", "FCLK": "fclk_0"}
 # --clk-limit probe values are rounded up to a multiple of this. Cosmetic only:
 # the driver accepts any MHz within range.
 CLK_LIMIT_MHZ_STEP = 10
+
+
+def _one_document_error(text, output_format, gpu_ids):
+    """Why *text* is not one JSON or CSV document with an entry per GPU, else None.
+
+    Args:
+        text: what the command printed or wrote to its --file.
+        output_format: "json" or "csv".
+        gpu_ids: the GPU ids the document must list, in order.
+
+    Returns:
+        str or None: the failed check and the start of the output, or None.
+    """
+    if not text or not text.strip():
+        return "no output"
+    if output_format == "json":
+        problem = _json_document_problem(text, gpu_ids)
+    else:
+        problem = _csv_document_problem(text, gpu_ids)
+    if problem is None:
+        return None
+    return f"{problem}; output starts {text[:300]!r}"
+
+
+def _json_document_problem(text, gpu_ids):
+    try:
+        document = json.loads(text)
+    except ValueError as exc:
+        return f"not one JSON document: {exc}"
+    if not isinstance(document, list):
+        return f"not a JSON list but {type(document).__name__}"
+    found = [entry.get("gpu") if isinstance(entry, dict) else None for entry in document]
+    if found != list(gpu_ids):
+        return f"gpu ids {found} in output, expected {list(gpu_ids)}"
+    return None
+
+
+def _csv_document_problem(text, gpu_ids):
+    # The CLI ends its CSV with a blank line, so drop empty rows.
+    rows = [row for row in csv.reader(io.StringIO(text)) if row]
+    header, body = rows[0], rows[1:]
+    headers = rows.count(header)
+    if headers != 1:
+        return f"{headers} CSV header rows, expected 1"
+    if "gpu" not in header:
+        return f"no gpu column in CSV header {header}"
+    if len(body) != len(gpu_ids):
+        return f"{len(body)} CSV rows, expected {len(gpu_ids)}"
+    column = header.index("gpu")
+    found = [row[column] if column < len(row) else None for row in body]
+    if found != [str(gpu) for gpu in gpu_ids]:
+        return f"gpu ids {found} in output, expected {[str(gpu) for gpu in gpu_ids]}"
+    return None
 
 
 class TestCliBase(unittest.TestCase):
