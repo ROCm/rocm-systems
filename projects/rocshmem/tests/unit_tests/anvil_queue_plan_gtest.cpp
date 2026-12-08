@@ -152,6 +152,28 @@ TEST(AnvilSplitPlan, PartsAreCapped) {
   EXPECT_EQ(planSplitPut(handlesFor(4, 12, owner), 16, 1, slots), kMaxSplitParts);
 }
 
+// A pod whose queue count divides its peers still leaves the remote sets carrying more peers than
+// the local queues, so puts split in two and the pool spreads them over every queue.
+TEST(AnvilSplitPlan, UnevenQueuesThatDivideThePeersSplitInTwo) {
+  const struct {
+    int hosts;
+    int expect;
+  } cases[] = {
+      {6, 2},  // 24 PEs: 4 local queues of 1, 20 remote GPUs on 8 sets
+      {8, 3},  // 32 PEs: Q / gcd as before
+      {9, 2},  // 36 PEs: 4 local queues of 1, 32 remote GPUs on 8 sets of 4
+  };
+  for (const auto& c : cases) {
+    const int nRanks = 4 * c.hosts;
+    std::vector<int> owner;
+    for (int r = 0; r < nRanks - 4; r++) owner.push_back(r % 8);
+    std::vector<int> slots;
+    EXPECT_EQ(planSplitPut(handlesFor(4, nRanks - 4, owner), nRanks, 1, slots), c.expect)
+        << nRanks << " PEs";
+    EXPECT_EQ(slots, (std::vector<int>{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11})) << nRanks << " PEs";
+  }
+}
+
 TEST(AnvilSplitPieces, PiecesTileThePutOnPageBoundaries) {
   const size_t bytes = (64u << 20) + 12345;
   size_t covered = 0;

@@ -34,7 +34,6 @@
 #include <map>
 #include <numeric>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 #include "anvil_split.hpp"
@@ -81,20 +80,28 @@ inline std::unordered_map<uint64_t, uint64_t> planRemoteQueues(std::vector<uint6
 
 // Pieces one large put is split into: Q / gcd(nRanks, Q) for the Q distinct queues among the
 // first nRanks handles, capped at kMaxSplitParts. slots gets each queue's first index in handles.
-// Returns 1 with slots empty when that is under 2 (every queue already carries the same number of
-// peers) or numChannels != 1.
+// When Q divides nRanks that is 1, which only balances the queues if each carries nRanks / Q peers.
+// A pod's queues don't: a local GPU's queue carries one peer, a remote set several (6 hosts x 4
+// GPUs: 4 local queues of 1, 8 remote sets of 2 or 3). Puts then take 2 pieces, which the pool
+// spreads over every queue. Returns 1 with slots empty when the queues are already balanced or
+// numChannels != 1.
 inline int planSplitPut(const std::vector<const void*>& handles, int nRanks, int numChannels,
                         std::vector<int>& slots) {
   slots.clear();
   if (numChannels != 1 || nRanks < 2 || static_cast<int>(handles.size()) < nRanks) return 1;
-  std::unordered_set<const void*> seen;
+  std::unordered_map<const void*, int> peersOn;
   for (int slot = 0; slot < nRanks; ++slot) {
     const void* h = handles[static_cast<size_t>(slot)];
-    if (h != nullptr && seen.insert(h).second) slots.push_back(slot);
+    if (h != nullptr && peersOn[h]++ == 0) slots.push_back(slot);
   }
   const int queues = static_cast<int>(slots.size());
-  const int parts =
-      queues > 0 ? std::min(queues / std::gcd(nRanks, queues), kMaxSplitParts) : 1;
+  int parts = queues > 0 ? std::min(queues / std::gcd(nRanks, queues), kMaxSplitParts) : 1;
+  if (parts < 2 && queues > 1) {
+    const auto [fewest, most] = std::minmax_element(
+        peersOn.begin(), peersOn.end(),
+        [](const auto& a, const auto& b) { return a.second < b.second; });
+    if (fewest->second != most->second) parts = 2;
+  }
   if (parts < 2) {
     slots.clear();
     return 1;
