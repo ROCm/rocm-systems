@@ -248,6 +248,13 @@ public:
   Wavefront *dispatch_wf(uint32_t wg_id, uint64_t pc, uint32_t num_sgprs, uint32_t num_vgprs,
                          uint32_t wave_size = 0, uint32_t scratch_wave_limit_per_se = UINT32_MAX);
 
+  /// @brief Reserve waves of one workgroup under a single wave-state lock.
+  /// @returns Number of waves reserved, at the front of @p waves. The caller
+  /// owns any partial reservation and must release it if placement fails.
+  [[nodiscard]] size_t dispatch_wfs(std::span<Wavefront *> waves, uint32_t wg_id, uint64_t pc,
+                                    uint32_t num_sgprs, uint32_t num_vgprs, uint32_t wave_size,
+                                    uint32_t scratch_wave_limit_per_se);
+
   /// @brief Activate a specific idle wavefront slot.
   /// @details Used by checkpoint restoration when hardware slot identity is
   /// execution state. Returns nullptr when the requested slot is invalid or busy.
@@ -1095,6 +1102,7 @@ public:
     }
     std::lock_guard lock(vmid_aperture_mutex_);
     vmid_apertures_[vmid] = {shared_base, shared_limit, private_base, private_limit};
+    guest_apertures_programmed_.store(true, std::memory_order_release);
   }
 
   /// @brief Resolve a shader bank for a dispatch identity.
@@ -1103,7 +1111,7 @@ public:
   /// refuses that fallback even when the PASID numerically matches a VMID.
   [[nodiscard]] std::optional<ShaderApertures>
   resolve_shader_apertures(uint32_t identity, ProcessIdentityKind kind) const {
-    if (identity == 0) {
+    if (identity == 0 || !guest_apertures_programmed_.load(std::memory_order_acquire)) {
       return std::nullopt;
     }
     std::lock_guard lock(vmid_aperture_mutex_);
@@ -1136,6 +1144,7 @@ public:
     std::lock_guard lock(vmid_aperture_mutex_);
     vmid_apertures_.fill(std::nullopt);
     unresolved_aperture_reported_.store(false, std::memory_order_relaxed);
+    guest_apertures_programmed_.store(false, std::memory_order_release);
   }
 
   /// @brief Query SRAM ECC mode. When true, D16 loads zero unused VGPR bits.
@@ -1666,6 +1675,8 @@ public:
     assert(decoder != nullptr);
     assert(!has_active_wfs());
     decoded_inst_cache_.clear();
+    scalar_memory_storage_ = {};
+    vector_memory_storage_ = {};
     direct_alu_hints_ = false;
     decoder_ = std::move(decoder);
   }
@@ -1697,8 +1708,12 @@ public:
   }
 
 private:
-  util::Result execute_instruction_locked(Instruction *inst, Wavefront &wf,
-                                          std::string *failure_detail) {
+  Wavefront *dispatch_wf_at_locked(uint32_t wf_id, uint32_t wg_id, uint64_t pc, uint32_t num_sgprs,
+                                   uint32_t num_vgprs, uint32_t wave_size,
+                                   std::optional<uint32_t> register_block);
+
+  [[gnu::always_inline]] util::Result execute_instruction_locked(Instruction *inst, Wavefront &wf,
+                                                                 std::string *failure_detail) {
     assert(inst->execute && "instruction execution backend is not linked");
     wf.begin_instruction_execution();
     const bool drop_set_vgpr_msb = wf.consume_setreg_vgpr_msb_hazard();
@@ -1711,10 +1726,11 @@ private:
     }
     // A SALU instruction with a protected TTMP destination also preserves SCC.
     bool preserve_scc = false;
-    if (!wf.shader_can_write_ttmp() && (inst->flags() & SALU) && inst->num_dst_operands()) {
+    if ((inst->flags() & SALU) && inst->num_dst_operands()) {
       const Operand &dst = *inst->dst_operand(0);
       if (dst.encoding_value() >= static_cast<int>(kTtmpSelectorFirst) &&
-          dst.encoding_value() <= static_cast<int>(kTtmpSelectorLast)) {
+          dst.encoding_value() <= static_cast<int>(kTtmpSelectorLast) &&
+          !wf.shader_can_write_ttmp()) [[unlikely]] {
         const auto reg = dst.to_register_ref();
         preserve_scc = reg && reg->cls == RegClass::TTMP;
       }
@@ -1722,19 +1738,19 @@ private:
     const bool saved_scc = preserve_scc && wf.read_scc();
     // The decoded instruction already selects its ISA execution callback.
     inst->execute(*inst, &wf);
-    if (inst->is_memory_op() && inst->data() &&
-        (config_.arch == rocjitsu::IsaFamily::Rdna3 ||
-         config_.arch == rocjitsu::IsaFamily::Rdna3_5)) {
-      qualify_gfx11_memory(*inst, wf);
+    if (inst->data()) {
+      if (config_.arch == rocjitsu::IsaFamily::Rdna4) {
+        nullify_unallocated_memory_result(*inst, wf);
+      } else if ((config_.arch == rocjitsu::IsaFamily::Rdna3 ||
+                  config_.arch == rocjitsu::IsaFamily::Rdna3_5) &&
+                 inst->is_memory_op()) {
+        qualify_gfx11_memory(*inst, wf);
+      } else if (config_.arch == rocjitsu::IsaFamily::Cdna4) {
+        qualify_cdna4_memory_destination(*inst, wf);
+      }
     }
-    if (config_.arch == rocjitsu::IsaFamily::Rdna4 && inst->data()) {
-      nullify_unallocated_memory_result(*inst, wf);
-    }
-    if (preserve_scc) {
+    if (preserve_scc) [[unlikely]] {
       wf.write_scc(saved_scc);
-    }
-    if (inst->data() && config_.arch == rocjitsu::IsaFamily::Cdna4) {
-      qualify_cdna4_memory_destination(*inst, wf);
     }
     if (failure_detail && wf.instruction_execution_error_detail()) {
       *failure_detail = wf.instruction_execution_error_detail();
@@ -2065,6 +2081,9 @@ protected:
   L1VectorCache l1_vector_;
   InstructionCache inst_cache_;
   DecodedInstructionCache decoded_inst_cache_;
+  /// Retain one synchronous scalar and one vector payload across static decodes.
+  Instruction::RetiredStorage scalar_memory_storage_;
+  Instruction::RetiredStorage vector_memory_storage_;
   /// @brief Debug attach/detach transitions seen by set_debug_active().
   std::atomic<uint64_t> inst_cache_debug_epoch_{0};
   /// @brief The epoch this CU's thread has already invalidated the I$ for.
@@ -2202,6 +2221,9 @@ protected:
   bool flat_pointer32_ = false;
   mutable std::mutex vmid_aperture_mutex_;
   std::array<std::optional<ShaderApertures>, 16> vmid_apertures_{};
+  // Wave launches using the CU defaults can skip looking through empty banks.
+  // Writers publish presence under the mutex. Bank contents still require it.
+  std::atomic<bool> guest_apertures_programmed_{false};
   std::atomic<bool> unresolved_aperture_reported_{false};
 
   std::shared_ptr<ExecutionPluginGroup> plugin_group_ = ExecutionPluginGroup::empty_group();

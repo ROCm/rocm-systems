@@ -332,11 +332,11 @@ static void mark_unsampled(rdc_gpu_usage_info_t& info) {
 rdc_status_t RdcCacheManagerImpl::rdc_job_get_stats(const char jobId[64],
                                                     const rdc_gpu_gauges_t& gpu_gauges,
                                                     rdc_job_info_t* p_job_info) {
-  *p_job_info = {};
   std::lock_guard<std::mutex> guard(cache_mutex_);
   auto job_stats = cache_jobs_.find(jobId);
 
-  if (job_stats == cache_jobs_.end()) {
+  // A job whose start is still setting up is not there yet: the start can still fail.
+  if (job_stats == cache_jobs_.end() || !job_stats->second.started) {
     return RDC_ST_NOT_FOUND;
   }
 
@@ -347,6 +347,9 @@ rdc_status_t RdcCacheManagerImpl::rdc_job_get_stats(const char jobId[64],
                               << " GPUs; a job holds at most " << RDC_MAX_NUM_GPUS_PER_JOB << ".");
     return RDC_ST_MAX_LIMIT;
   }
+
+  // A call that fails leaves p_job_info as it was, as through rdcd.
+  *p_job_info = {};
 
   //< Init the summary info
   bool is_job_stopped = (job_stats->second.end_time != 0);
@@ -614,6 +617,14 @@ RdcJobStatsCache::iterator RdcCacheManagerImpl::oldest_stopped_job() {
     }
   }
   return oldest;
+}
+
+void RdcCacheManagerImpl::rdc_job_start_done(const char job_id[64]) {
+  std::lock_guard<std::mutex> guard(cache_mutex_);
+  auto job = cache_jobs_.find(job_id);
+  if (job != cache_jobs_.end()) {
+    job->second.started = true;
+  }
 }
 
 rdc_status_t RdcCacheManagerImpl::rdc_job_stop_stats(const char job_id[64],

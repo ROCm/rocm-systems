@@ -25,6 +25,7 @@ CPU_SMOKE_TESTS = (
     "tests/test_nvls_host_mode_config.py",
     "tests/test_gin_custom_peers.py",
     "tests/test_encryption.py",
+    "tests/test_bindings_version.py",
 )
 
 GPU_SMOKE_TESTS = (
@@ -33,6 +34,7 @@ GPU_SMOKE_TESTS = (
     "tests/test_window_flags.py",
     "tests/test_coll_config.py",
     "tests/test_comm_config.py",
+    "tests/test_bindings_version.py",
 )
 
 
