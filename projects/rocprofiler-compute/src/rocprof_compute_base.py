@@ -9,7 +9,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Dict, Optional, Set, Tuple
+from typing import Dict, Optional, Set, Tuple
 
 import config
 from argparser import build_parser
@@ -87,9 +87,7 @@ class RocProfCompute:
         # Skip machine specs generation for general list options that don't need it
         # or will generate it themselves
         skip_machine_specs = (
-            getattr(self.__args, "specs", False)
-            or self.__args.list_metrics is not None
-            or self.__args.list_blocks is not None
+            getattr(self.__args, "specs", False) or self.__args.list_metrics is not None
         )
 
         if self.__mode != "analyze" and not skip_machine_specs:
@@ -153,9 +151,7 @@ class RocProfCompute:
         self._validate_list_option_exclusions()
 
         if self.__args.mode is None and not (
-            self.__args.list_metrics is not None
-            or getattr(self.__args, "list_blocks", False)
-            or getattr(self.__args, "specs", False)
+            self.__args.list_metrics is not None or getattr(self.__args, "specs", False)
         ):
             self.__parser.print_help(sys.stderr)
             console_error(
@@ -170,9 +166,7 @@ class RocProfCompute:
         # Skip validation if only listing metrics or sets
         if self.__mode == "profile" and (
             self.__args.list_metrics is None
-            and not getattr(self.__args, "list_available_metrics", False)
             and not getattr(self.__args, "list_sets", False)
-            and not getattr(self.__args, "list_blocks", False)
             and not getattr(self.__args, "specs", False)
         ):
             if self.__args.name is None and self.__args.output_directory == str(
@@ -300,10 +294,7 @@ class RocProfCompute:
     @demarcate
     def handle_list_args(self) -> None:
         # Archs given on the command line; generate_machine_specs checks detected ones
-        check_experimental_arch(
-            self.__args.debug_list_metrics_gfx_id or self.__args.list_blocks,
-            self.__args,
-        )
+        check_experimental_arch(self.__args.debug_list_metrics_gfx_id, self.__args)
         if self.__args.specs:
             print(generate_machine_specs(self.__args))
             sys.exit(0)
@@ -313,14 +304,9 @@ class RocProfCompute:
                 self.generate_machine_specs()
                 arch = self.__mspec.gpu_arch
             self.list_metrics(arch)
-        elif self.__args.list_blocks is not None:
-            self.list_blocks()
 
-        if self.__mode == "profile":
-            if self.__args.list_sets:
-                self.list_sets()
-            elif self.__args.list_available_metrics:
-                self.list_available_metrics()
+        if self.__mode == "profile" and self.__args.list_sets:
+            self.list_sets()
 
     @demarcate
     def list_metrics(
@@ -330,7 +316,7 @@ class RocProfCompute:
         workload_dir: Optional[str] = None,
     ) -> None:
         """Print the --list-metrics output for arch and exit."""
-        metric_details = self._build_arch_metric_details(arch, sys_info=None)
+        metric_details = self._build_arch_metric_details(arch)
         selection = self.__args.list_metrics
         listed_ids = select_listed_ids(
             list(metric_details),
@@ -361,32 +347,7 @@ class RocProfCompute:
             )
         sys.exit(0)
 
-    @demarcate
-    def list_available_metrics(self) -> None:
-        metric_details = self._build_arch_metric_details(
-            self.__mspec.gpu_arch, self.__mspec.get_class_members()
-        )
-        for key, (name, _unit, _description) in metric_details.items():
-            prefix = "\t" * min(key.count("."), 2)
-            print(f"{prefix}{key} -> {name}")
-        sys.exit(0)
-
-    @demarcate
-    def list_blocks(self) -> None:
-        arch = self.__args.list_blocks
-        metric_details = self._build_arch_metric_details(arch, sys_info=None)
-        panel_alias_dict = get_arch_panel_id_to_alias(arch)
-        print(f"{'INDEX':<8} {'BLOCK ALIAS':<16} {'BLOCK NAME'}")
-        for key, (name, _unit, _description) in metric_details.items():
-            if "." not in key:
-                print(f"{key:<8} {panel_alias_dict.get(key, ''):<16} {name}")
-        sys.exit(0)
-
-    def _build_arch_metric_details(
-        self,
-        arch: str,
-        sys_info: Optional[Dict[str, Any]],
-    ) -> Dict[str, Tuple[str, str, str]]:
+    def _build_arch_metric_details(self, arch: str) -> Dict[str, Tuple[str, str, str]]:
         """Map the ids of arch's panel configs to (name, unit, description)."""
         config_root = config.analysis_configs_dir / (
             canonical_config_arch(arch) or arch
@@ -395,11 +356,10 @@ class RocProfCompute:
             console_error("Unsupported arch")
         panel_configs = load_panel_configs([str(config_root)])
         # Converted here: utils.metrics.expression imports utils_common.
+        metric_details = build_metric_details(panel_configs)
         return {
             metric_id: (name, update_normal_unit_string(unit, "per_normUnit"), text)
-            for metric_id, (name, unit, text) in build_metric_details(
-                panel_configs, sys_info
-            ).items()
+            for metric_id, (name, unit, text) in metric_details.items()
         }
 
     @demarcate
@@ -627,10 +587,6 @@ class RocProfCompute:
                 "Pass block ids or aliases to --list-metrics instead of "
                 f"{block_options}, for example --list-metrics sol."
             )
-        if args.list_blocks is not None:
-            console_error(f"Cannot use --list-blocks with {block_options}.")
-        if getattr(args, "list_available_metrics", False):
-            console_error(f"Cannot use --list-available-metrics with {block_options}.")
 
     @demarcate
     def _run_bench_only(self) -> None:
@@ -727,8 +683,6 @@ class RocProfCompute:
             }
             self.load_soc_specs(sys_info_dict)
 
-        if getattr(self.__args, "list_available_metrics", False):
-            self.list_available_metrics()
         if self.__args.list_metrics is not None:
             if len(analyzer.get_args().path) > 1:
                 console_error("--list-metrics takes one workload.")

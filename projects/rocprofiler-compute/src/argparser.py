@@ -54,7 +54,6 @@ def non_negative_int(value: str) -> int:
 
 def add_general_group(
     parser: argparse.ArgumentParser,
-    supported_archs: Dict[str, str],
     rocprof_compute_version: Dict[str, Optional[str]],
 ) -> None:
     general_group = parser.add_argument_group("General Options")
@@ -87,19 +86,6 @@ def add_general_group(
             "to the list: --list-metrics sol 12.1 lists all of block 2 (sol) and\n"
             "table 12.1.\n"
             "With analyze -p <workload>, list the workload's blocks and metrics."
-        ),
-    )
-    general_group.add_argument(
-        "--list-blocks",
-        dest="list_blocks",
-        metavar="<arch>",
-        choices=supported_archs.keys(),
-        action=DeprecatedAction,
-        base_action="store",
-        advice="Use --list-metrics instead.",
-        help=(
-            "List available blocks and their aliases for specified GPU <arch>.\n"
-            "Values: %(choices)s"
         ),
     )
     general_group.add_argument(
@@ -178,11 +164,7 @@ def _omniarg_parser(
 
     ## General Command Line Options
     ## ----------------------------
-    add_general_group(
-        parser,
-        supported_archs,
-        rocprof_compute_version,
-    )
+    add_general_group(parser, rocprof_compute_version)
     debug_group = parser.add_argument_group("Debug Options")
     _add_list_metrics_gfx_id(debug_group, supported_archs, debug_enabled)
     parser.set_defaults(experimental=False)
@@ -223,11 +205,7 @@ Examples:
     )
     profile_parser._optionals.title = "Help"
 
-    add_general_group(
-        profile_parser,
-        supported_archs,
-        rocprof_compute_version,
-    )
+    add_general_group(profile_parser, rocprof_compute_version)
     profile_debug_group = profile_parser.add_argument_group("Debug Options")
     _add_list_metrics_gfx_id(profile_debug_group, supported_archs, debug_enabled)
     profile_group = profile_parser.add_argument_group("Profile Options")
@@ -338,14 +316,6 @@ Examples:
         ),
     )
 
-    profile_group.add_argument(
-        "--list-available-metrics",
-        dest="list_available_metrics",
-        action=DeprecatedAction,
-        base_action="store_true",
-        advice="Use --list-metrics instead.",
-        help="List all available metrics for analysis on current arch.",
-    )
     profile_group.add_argument(
         "-b",
         "--block",
@@ -608,11 +578,7 @@ Examples:
     )
     analyze_parser._optionals.title = "Help"
 
-    add_general_group(
-        analyze_parser,
-        supported_archs,
-        rocprof_compute_version,
-    )
+    add_general_group(analyze_parser, rocprof_compute_version)
     analyze_debug_group = analyze_parser.add_argument_group("Debug Options")
     analyze_group = analyze_parser.add_argument_group("Analyze Options")
     analyze_advanced_group = analyze_parser.add_argument_group("Advanced Options")
@@ -636,14 +602,6 @@ Examples:
             "With --operator, lists only the kernels and dispatches\n"
             "of the matching operators."
         ),
-    )
-    analyze_group.add_argument(
-        "--list-available-metrics",
-        dest="list_available_metrics",
-        action=DeprecatedAction,
-        base_action="store_true",
-        advice="Use --list-metrics instead.",
-        help="List all available metrics for analysis on the workload arch.",
     )
     analyze_group.add_argument(
         "--list-operators",

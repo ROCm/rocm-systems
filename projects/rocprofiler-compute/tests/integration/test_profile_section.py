@@ -64,35 +64,3 @@ def test_list_metrics_with_block(binary_handler_profile_rocprof_compute):
     # workload dir should not exist
     assert not Path(workload_dir).exists()
     common.clean_output_dir(config["cleanup"], workload_dir)
-
-
-def test_list_available_metrics(binary_handler_profile_rocprof_compute, capsys):
-    options = ["--list-available-metrics"]
-    workload_dir = common.get_output_dir()
-    _ = binary_handler_profile_rocprof_compute(
-        config, workload_dir, options, check_success=True, roof=False
-    )
-    # workload dir should not exist
-    assert not Path(workload_dir).exists()
-    common.clean_output_dir(config["cleanup"], workload_dir)
-
-    # Test output
-    output = capsys.readouterr().out
-    assert "--list-available-metrics is deprecated" in output
-    assert "0 -> Top Stats" in output
-    assert "1 -> System Info" in output
-
-
-def test_list_available_metrics_with_block(
-    binary_handler_profile_rocprof_compute, capsys
-):
-    options = ["--list-available-metrics", "--block", "10"]
-    workload_dir = common.get_output_dir()
-    code = binary_handler_profile_rocprof_compute(
-        config, workload_dir, options, check_success=False, roof=False
-    )
-    # Should return code 1 since --block cannot be used with --list-available-metrics
-    assert code == 1
-    # workload dir should not exist
-    assert not Path(workload_dir).exists()
-    common.clean_output_dir(config["cleanup"], workload_dir)

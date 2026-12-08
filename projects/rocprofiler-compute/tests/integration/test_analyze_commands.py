@@ -72,61 +72,6 @@ def test_list_kernels(binary_handler_analyze_rocprof_compute):
         common.clean_output_dir(config["cleanup"], workload_dir)
 
 
-@pytest.mark.list_metrics
-def test_list_available_metrics(binary_handler_analyze_rocprof_compute, capsys):
-    code = binary_handler_analyze_rocprof_compute([
-        "analyze",
-        "--list-available-metrics",
-    ])
-    assert code == 1
-
-    for dir in indirs:
-        workload_dir = integration_common.setup_workload_dir(dir)
-        try:
-            code = binary_handler_analyze_rocprof_compute([
-                "analyze",
-                "--path",
-                workload_dir,
-                "--list-available-metrics",
-            ])
-            assert code == 0
-
-            # Test output
-            output = capsys.readouterr().out
-            assert "--list-available-metrics is deprecated" in output
-            assert "0 -> Top Stats" in output
-            assert "1 -> System Info" in output
-        finally:
-            common.clean_output_dir(config["cleanup"], workload_dir)
-
-
-@pytest.mark.list_metrics
-def test_list_available_metrics_with_block(
-    binary_handler_analyze_rocprof_compute, capsys
-):
-    code = binary_handler_analyze_rocprof_compute([
-        "analyze",
-        "--list-available-metrics",
-        "--block",
-        "1",
-    ])
-    assert code == 1
-
-    for dir in indirs:
-        workload_dir = integration_common.setup_workload_dir(dir)
-        code = binary_handler_analyze_rocprof_compute([
-            "analyze",
-            "--path",
-            workload_dir,
-            "--list-available-metrics",
-            "--block",
-            "1",
-        ])
-        assert code == 1
-
-        common.clean_output_dir(config["cleanup"], workload_dir)
-
-
 @pytest.mark.filter_block
 def test_filter_block_1(binary_handler_analyze_rocprof_compute):
     for dir in indirs:

@@ -676,11 +676,10 @@ def _metric_has_valid_expr(entries: dict, data_config: dict) -> bool:
 
 def build_metric_details(
     panel_configs: Mapping[int, Dict[str, Any]],
-    sys_info: Optional[Dict[str, Any]],
 ) -> Dict[str, Tuple[str, str, str]]:
-    """Map panel, table and metric ids to (name, unit, description). Without
-    sys_info, per-channel tables have no metrics."""
-    expanded_configs = expand_placeholder_ranges(panel_configs, sys_info)
+    """Map panel, table and metric ids to (name, unit, description). Per-channel
+    tables have no metrics, since no workload sets their channel count."""
+    expanded_configs = expand_placeholder_ranges(panel_configs, None)
     return dict(_iter_metric_list_rows(expanded_configs))
 
 
