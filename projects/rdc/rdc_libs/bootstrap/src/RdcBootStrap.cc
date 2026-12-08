@@ -22,6 +22,7 @@ THE SOFTWARE.
 #include <dlfcn.h>
 #include <string.h>
 
+#include <cmath>
 #include <fstream>
 #include <map>
 #include <mutex>
@@ -330,6 +331,11 @@ rdc_status_t rdc_field_watch(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id
   if (!p_rdc_handle) {
     return RDC_ST_INVALID_HANDLER;
   }
+  // The cache compares sample ages with max_keep_age: NaN keeps no sample and makes
+  // every later limit of the field NaN, and a negative age keeps none either.
+  if (!std::isfinite(max_keep_age) || max_keep_age < 0) {
+    return RDC_ST_BAD_PARAMETER;
+  }
 
   return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)
       ->rdc_field_watch(group_id, field_group_id, update_freq, max_keep_age, max_keep_samples);
@@ -527,9 +533,18 @@ const char* field_id_string(rdc_field_t field_id) {
 }
 
 rdc_field_t get_field_id_from_name(const char* name) {
+  if (name == nullptr) {
+    return RDC_FI_INVALID;
+  }
   rdc_field_t value;
   if (amd::rdc::get_field_id_from_name(name, &value)) {
     return value;
+  }
+  // The name that field_id_string() returns, such as "GPU_TEMP" for RDC_FI_GPU_TEMP.
+  for (const auto& field : amd::rdc::get_field_id_description_from_id()) {
+    if (field.second.label == name) {
+      return static_cast<rdc_field_t>(field.first);
+    }
   }
   return RDC_FI_INVALID;
 }
@@ -611,6 +626,10 @@ rdc_status_t rdc_policy_register(rdc_handle_t p_rdc_handle, rdc_gpu_group_t grou
                                  rdc_policy_register_callback callback) {
   if (!p_rdc_handle) {
     return RDC_ST_INVALID_HANDLER;
+  }
+  // A handle from rdc_connect() calls the callback for each notification.
+  if (callback == nullptr) {
+    return RDC_ST_BAD_PARAMETER;
   }
   return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)->rdc_policy_register(group_id, callback);
 }

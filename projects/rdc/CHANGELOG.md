@@ -78,6 +78,10 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 ### Resolved Issues
 
+- **C API calls check more of their arguments**. `get_field_id_from_name()` returns `RDC_FI_INVALID` for a NULL name instead of crashing. `rdc_is_partition_string()` and `rdc_parse_partition_string()` return `false` for an out-of-range socket or partition number, even if it is too large to convert. Such numbers could crash the process, as could a NULL output to `rdc_parse_partition_string()`, which now returns `false`.
+  - `rdc_field_watch()` returns `RDC_ST_BAD_PARAMETER` for a `max_keep_age` that is NaN, infinite or negative; it accepted those values. `rdc_policy_register()` returns `RDC_ST_BAD_PARAMETER` for a NULL callback. Embedded mode accepted the callback and skipped notifications; a client connected to `rdcd` could crash on its first notification.
+  - `rdc_group_field_create()` through `rdcd` returns `RDC_ST_MAX_LIMIT` for more than 128 field IDs, as in embedded mode, without reading them; it returned `RDC_ST_CLIENT_ERROR`.
+
 - `rdcd` no longer keeps a thread and memory for each policy registration whose client went away, and no longer hangs at shutdown while policy registrations arrive. Unregistering the policies of a group also ends a registration whose client stays connected but stopped reading notifications.
 
 - All clients registered for the policies of one GPU group receive every notification. Each notification went to only one of them, and a client could miss some when several GPUs met a condition at once.
@@ -258,6 +262,8 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 - `rdci diag` now runs the Compute Queue and System memory checks on AMD Instinct MI455X GPUs instead of skipping them.
 
 - `field_id_string()` returns `INVALID` for a field ID that RDC does not know, for example one that a newer `rdcd` reports. It read past the end of RDC's field table, which could crash the program.
+
+- `get_field_id_from_name()` accepts the field names that `field_id_string()` returns, such as `GPU_TEMP`, as well as enum names such as `RDC_FI_GPU_TEMP`. It accepted only the enum names.
 
 - Log lines that several threads write at the same time no longer run into each other.
 

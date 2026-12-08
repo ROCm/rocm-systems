@@ -1437,7 +1437,8 @@ rdc_status_t rdc_group_gpu_destroy(rdc_handle_t p_rdc_handle, rdc_gpu_group_t p_
  *  @param[in] p_rdc_handle The RDC handler.
  *
  *  @param[in] num_field_ids Number of field IDs that are being provided
- *  in field_ids.
+ *  in field_ids, at most ::RDC_MAX_FIELD_IDS_PER_FIELD_GROUP. For more, the call
+ *  returns ::RDC_ST_MAX_LIMIT and does not read field_ids.
  *
  *  @param[in] field_ids Field IDs to be added to the newly-created
  *  field group.
@@ -1547,7 +1548,8 @@ rdc_status_t rdc_group_field_destroy(rdc_handle_t p_rdc_handle, rdc_field_grp_t 
  *
  *  @param[in] max_keep_age How long to keep data for fields in seconds. 0 keeps
  *  no samples: each is dropped soon after it arrives. See max_keep_samples for
- *  how the limits of several watches of one field combine.
+ *  how the limits of several watches of one field combine. It must be a finite
+ *  number, 0 or more.
  *
  *  @param[in] max_keep_samples Maximum number of samples to keep. 0 keeps no
  *  samples: each is dropped soon after it arrives. To keep every sample, pass a
@@ -1558,6 +1560,8 @@ rdc_status_t rdc_group_field_destroy(rdc_handle_t p_rdc_handle, rdc_field_grp_t 
  *  older than the largest max_keep_age set for it.
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
+ *  @retval ::RDC_ST_BAD_PARAMETER is returned if max_keep_age is negative, infinite
+ *  or NaN.
  *  @retval ::RDC_ST_CONFLICT is returned if the field group is already watched for the GPU group.
  *  @retval ::RDC_ST_GROUP_NOT_FOUND is returned if the GPU group does not exist.
  *  @retval ::RDC_ST_FLDGROUP_NOT_FOUND is returned if the field group does not exist.
@@ -1745,9 +1749,10 @@ const char* field_id_string(rdc_field_t field_id);
  *
  *  @details return the field id from field name.
  *
- *  @param[in] name The field name.
+ *  @param[in] name The field name: its enum name, such as "RDC_FI_GPU_TEMP", or the
+ *  name that field_id_string() returns, such as "GPU_TEMP".
  *
- *  @retval return RDC_FI_INVALID if the field name is invalid.
+ *  @retval return RDC_FI_INVALID if the field name is NULL or invalid.
  */
 rdc_field_t get_field_id_from_name(const char* name);
 
@@ -1864,8 +1869,10 @@ typedef int (*rdc_policy_register_callback)(rdc_policy_callback_response_t* user
  *  @param[in] group_id The GPU group id.
  *
  *  @param[in] callback  The callback function to be called when condition meet.
+ *  It must not be NULL.
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
+ *  @retval ::RDC_ST_BAD_PARAMETER The callback is NULL.
  *  @retval ::RDC_ST_GROUP_NOT_FOUND The GPU group does not exist.
  *  @retval ::RDC_ST_CONFLICT On a handle from rdc_connect(): a callback is
  *  already registered for the group, or rdc_policy_unregister() for the group
@@ -2258,19 +2265,24 @@ rdc_status_t rdc_get_num_partition(rdc_handle_t p_rdc_handle, uint32_t index,
 /**
  * @brief Check if gpuid is partition string
  *
+ * @details A partition string is "gS.P" (or "cS.P" for a CPU), where S is a socket index
+ * below ::RDC_MAX_NUM_DEVICES and P a partition index below ::RDC_MAX_NUM_PARTITIONS, both
+ * in decimal digits.
+ *
  * @param[in] s - singular partition string
- * @retval bool - if partition string or not
+ * @retval bool - if partition string or not; false for NULL
  */
 bool rdc_is_partition_string(const char* s);
 
 /**
  * @brief Parse partition id into socket and partition
  *
- * @param[in] s - singular partition string
+ * @param[in] s - singular partition string, as rdc_is_partition_string() accepts it
  * @param[out] socket - socket id
  * @param[out] partition - partition id
  *
- * @retval bool - success
+ * @retval bool - success. False, with socket and partition not written, for a string
+ * that is not a partition string or when socket or partition is NULL.
  */
 bool rdc_parse_partition_string(const char* s, uint32_t* socket, uint32_t* partition);
 

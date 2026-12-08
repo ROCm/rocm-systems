@@ -20,7 +20,8 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 */
 
-// field_id_string(), get_rocm_path() and RDC_LOG, all from librdc_bootstrap.
+// field_id_string(), get_rocm_path() and RDC_LOG, all from librdc_bootstrap, and the
+// argument checks of C API calls that come before the handle is used.
 
 #include <fcntl.h>
 #include <gtest/gtest.h>
@@ -33,8 +34,10 @@ THE SOFTWARE.
 #include <unistd.h>
 
 #include <atomic>
+#include <cstdint>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <regex>
 #include <set>
 #include <string>
@@ -327,6 +330,54 @@ TEST(RdcLogTest, ConcurrentLinesDoNotInterleave) {
   }
   EXPECT_TRUE(broken.empty()) << "broken lines, for example:" << examples;
   EXPECT_EQ(lines.size(), static_cast<size_t>(kThreads * kLines));
+}
+
+// Not a handle: a call that uses it instead of refusing its arguments first crashes the
+// child process the check runs in.
+const rdc_handle_t kNotAHandle = reinterpret_cast<rdc_handle_t>(static_cast<uintptr_t>(16));
+
+// get_field_id_from_name(NULL) built a std::string from NULL, which threw and ended the
+// process.
+TEST(GetFieldIdFromNameTest, NamesNullInvalid) {
+  EXPECT_EXIT(_exit(get_field_id_from_name(nullptr) == RDC_FI_INVALID ? 0 : 1),
+              ::testing::ExitedWithCode(0), "");
+}
+
+// The name that field_id_string() returns, such as "GPU_TEMP", gives the field back; only
+// the enum name, such as "RDC_FI_GPU_TEMP", did.
+TEST(GetFieldIdFromNameTest, TakesTheNamesOfFieldIdString) {
+  int fields = 0;
+  for (uint32_t id = 1; id < 16384; id++) {  // rdc_field_t's values: every field is below 16384
+    const rdc_field_t field = static_cast<rdc_field_t>(id);
+    const std::string name = field_id_string(field);
+    if (name == "INVALID") {
+      continue;  // no such field
+    }
+    fields++;
+    EXPECT_EQ(get_field_id_from_name(name.c_str()), field) << name;
+  }
+  EXPECT_GT(fields, 200);
+  EXPECT_EQ(get_field_id_from_name("GPU_TEMP"), RDC_FI_GPU_TEMP);
+  EXPECT_EQ(get_field_id_from_name("RDC_FI_GPU_TEMP"), RDC_FI_GPU_TEMP);
+  EXPECT_EQ(get_field_id_from_name("gpu_temp"), RDC_FI_INVALID);
+}
+
+// A max_keep_age of NaN made the cache drop every sample of the field, also for later watches.
+TEST(FieldWatchTest, RefusesAMaxKeepAgeThatIsNotAFiniteNumberOfSecondsOrMore) {
+  for (const double age :
+       {std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity(),
+        -std::numeric_limits<double>::infinity(), -1.0, -1e-9}) {
+    SCOPED_TRACE(age);
+    EXPECT_EXIT(
+        _exit(rdc_field_watch(kNotAHandle, 1, 1, 1000000, age, 10) == RDC_ST_BAD_PARAMETER ? 0 : 1),
+        ::testing::ExitedWithCode(0), "");
+  }
+}
+
+// rdc_connect()'s handle called a NULL callback for the first notification.
+TEST(PolicyRegisterTest, RefusesANullCallback) {
+  EXPECT_EXIT(_exit(rdc_policy_register(kNotAHandle, 1, nullptr) == RDC_ST_BAD_PARAMETER ? 0 : 1),
+              ::testing::ExitedWithCode(0), "");
 }
 
 }  // namespace
