@@ -508,6 +508,10 @@ protected:
         size_t patternBase;
     };
 
+    // Elements after each output that no store may touch, filled with a value no sum produces.
+    static constexpr size_t kGuard      = 4;
+    static constexpr float  kGuardValue = -3.0f;
+
     // Runs ops in one group and checks them. The first call of a test may skip every rank where the kernel isn't
     // eligible, so callers stop on IsSkipped() or HasFatalFailure().
     template <typename T>
@@ -524,6 +528,9 @@ protected:
             {
                 ASSERT_MPI_EQ(hipSuccess, zeroInitializeBuffer<T>(op.recv, op.count));
             }
+            ASSERT_MPI_EQ(hipSuccess,
+                          initializeBufferWithPattern<T>(op.recv + op.count, kGuard,
+                                                         [](size_t) { return T(kGuardValue); }));
         }
 
         ncclResult_t res = ops.size() > 1 ? ncclGroupStart() : ncclSuccess;
@@ -567,7 +574,14 @@ protected:
                               << ", count=" << op.count << " index=" << errIdx
                               << " expected=" << static_cast<float>(expVal) << " got=" << static_cast<float>(actVal);
             }
-            ok = ok && opOk;
+            const bool guardOk = verifyBufferData<T>(
+                op.recv + op.count, kGuard, [](size_t) { return T(kGuardValue); }, 0, 0.0, &errIdx, &expVal, &actVal);
+            if(!guardOk)
+            {
+                ADD_FAILURE() << "AllReduce_HierLsaLDST stored past the output, " << NcclTypeTraits<T>::name << ", "
+                              << label << ", count=" << op.count << " guard index=" << errIdx;
+            }
+            ok = ok && opOk && guardOk;
         }
         // Collective so a rank-local mismatch stops every rank instead of leaving peers in the next kernel.
         ASSERT_MPI_TRUE(ok);
@@ -598,7 +612,8 @@ protected:
         SymBuf sendSym;
         SymBuf recvSym;
         skip = allocSymBufsSkipReason(
-            {{(maxCount + kSlack) * sizeof(float), &sendSym}, {(maxCount + kSlack) * sizeof(float), &recvSym}});
+            {{(maxCount + kSlack + kGuard) * sizeof(float), &sendSym},
+             {(maxCount + kSlack + kGuard) * sizeof(float), &recvSym}});
         if(!skip.empty())
         {
             GTEST_SKIP() << skip;
@@ -664,7 +679,7 @@ protected:
         for(size_t count : counts)
         {
             offsets.push_back(total);
-            total += (count + 3) & ~size_t(3);
+            total += (count + kGuard + 3) & ~size_t(3);
         }
 
         std::string skip = hierSkipReason();
@@ -2110,16 +2125,18 @@ TEST_F(SymmetricKernelCorruptionTest, ReduceScatterHierLsaLDST_PositionDependent
 }
 
 // AllReduce_HierLsaLDST (sum only) on gfx1250 partition mode. Counts: fewer than ranks, around the 16-byte pack, tails,
-// several rounds, and either side of 64 MiB, where the launch switches to the pipelined roles.
+// several rounds, and either side of 64 MiB, where the launch switches to the pipelined roles. The largest count is
+// past 64 MiB for bf16 as well as float.
 TEST_F(SymmetricKernelCorruptionTest, AllReduceHierLsaLDST_PositionDependentData)
 {
-    runHierArDataTest({1, 3, 4, 15, 16, 17, 4097, 65539, (1 << 20) + 5, 8 << 20, 16 << 20, (16 << 20) + 3});
+    runHierArDataTest(
+        {1, 3, 4, 15, 16, 17, 4097, 65539, (1 << 20) + 5, 8 << 20, 16 << 20, (16 << 20) + 3, (32 << 20) + 3});
 }
 
 // Several unpipelined rounds per block, so slots are reused behind credit waits.
 TEST_F(SymmetricKernelCorruptionTest, AllReduceHierLsaLDST_PipelineOff_MultiRound)
 {
-    runHierArDataTest({4097, (4 << 20) + 5, (16 << 20) + 3}, /*pipeline=*/0);
+    runHierArDataTest({4097, (4 << 20) + 5, (16 << 20) + 3, (32 << 20) + 3}, /*pipeline=*/0);
 }
 
 TEST_F(SymmetricKernelCorruptionTest, AllReduceHierLsaLDST_GroupedWorks)
@@ -2151,7 +2168,7 @@ TEST_F(SymmetricKernelCorruptionTest, HierReduceScatterThenAllReduce_ShareRoundS
     constexpr size_t kRsCount  = (1 << 18) + 4;
     constexpr size_t kArCount  = (1 << 20) + 5;
     const size_t     rsInCount = kRsCount * static_cast<size_t>(nRanks);
-    const size_t     arStride  = (kArCount + 3) & ~size_t(3);
+    const size_t     arStride  = (kArCount + kGuard + 3) & ~size_t(3); // the gap after each output stays zero
 
     std::string skip = hierSkipReason();
     if(!skip.empty())
@@ -2230,6 +2247,13 @@ TEST_F(SymmetricKernelCorruptionTest, HierReduceScatterThenAllReduce_ShareRoundS
         {
             ADD_FAILURE() << "AllReduce_HierLsaLDST mismatch, round " << round << " index=" << errIdx
                           << " expected=" << expVal << " got=" << actVal;
+            ok = false;
+        }
+        if(!verifyBufferData<float>(
+               arRecv + round * arStride + kArCount, arStride - kArCount, [](size_t) { return 0.0f; }, 0, 0.0, &errIdx,
+               &expVal, &actVal))
+        {
+            ADD_FAILURE() << "AllReduce_HierLsaLDST stored past the output, round " << round << " gap index=" << errIdx;
             ok = false;
         }
     }

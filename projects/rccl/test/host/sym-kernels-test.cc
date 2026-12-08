@@ -992,4 +992,42 @@ TEST_F(SymKernelMicrotest, SymkInitOnce_OtherInvalidUsagePropagatesWithoutRetry)
   EXPECT_FALSE(comm_->symkState.initialized);
 }
 
+// The hierarchical slots and flags hold a row for every block a launch may use, so NCCL_SYM_HIER_CTAS above the
+// default makes both larger.
+TEST_F(SymKernelMicrotest, SymkInitOnce_HierBuffersCoverEveryRow) {
+  constexpr int kPackages = 2;
+  SetTdmCapableArch(comm_.get());
+  comm_->hasMloPart = true;
+  comm_->nRanks = 4;
+  std::vector<ncclPeerInfo> peers(comm_->nRanks);
+  for (int r = 0; r < comm_->nRanks; ++r) {
+    peers[r].hostHash = 1;
+    peers[r].busId = (int64_t(r / 2 + 1) << 8) | int64_t(r % 16);  // two ranks per physical device
+  }
+  comm_->peerInfo = peers.data();
+  ScopedHook lsaHook(g_ncclTeamLsa, [](ncclComm_t) -> ncclTeam_t { return {4, 0, 1}; });
+
+  size_t slotsBytes = 0, flagsBytes = 0;
+  g_devrCommCreateInternal = [&](struct ncclComm* comm, struct ncclDevCommRequirements* reqs, struct ncclDevComm*,
+                                 bool, uint32_t) -> ncclResult_t {
+    for (auto* p = reqs->resourceRequirementsList; p != nullptr; p = p->next) {
+      if (p->outBufferHandle == &comm->symkState.kcomm.hierSlotsBuf) slotsBytes = p->bufferSize;
+      if (p->outBufferHandle == &comm->symkState.kcomm.hierFlagsBuf) flagsBytes = p->bufferSize;
+    }
+    return ncclSuccess;
+  };
+
+  for (int rows : {ncclSymkHierMaxBlocks, 128}) {
+    ScopedHook loadParam(g_loadParam, ParamOverride({{"SYM_HIER_CTAS", rows == ncclSymkHierMaxBlocks ? 0 : rows}}));
+    comm_->symkState.initialized = false;
+    slotsBytes = flagsBytes = 0;
+    ASSERT_EQ(ncclSymkInitOnce(comm_.get()), ncclSuccess);
+    ASSERT_EQ(ncclSymkHierGroups(comm_.get()), kPackages);
+    EXPECT_EQ(flagsBytes, size_t(rows) * ncclSymkHierFlagsPerBlock(kPackages) * sizeof(uint64_t)) << rows << " rows";
+    EXPECT_EQ(slotsBytes, size_t(rows) * 2 * (kPackages - 1) * comm_->symkState.kcomm.hierChunkSize)
+        << rows << " rows";
+  }
+  comm_->peerInfo = nullptr;
+}
+
 }  // namespace

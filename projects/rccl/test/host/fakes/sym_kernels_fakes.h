@@ -37,6 +37,8 @@ extern std::function<int(struct ncclComm*)> g_symkHierGroups;
 extern std::function<bool(struct ncclComm*, enum ncclSymkKernelId, size_t, int, struct ncclSymkHierTuning*)>
     g_symkHierLaunchTuning;
 extern std::function<bool(struct ncclComm*)> g_symkAlltoAllLLForced;
+// NCCL_SYM_HIER_CTAS as ncclSymkHierCtas() reads it; defaults to 0 (unset).
+extern int g_symkHierCtas;
 
 // The ncclSymk* index seams (kernel masks, ncclSymkGetKernelIndex, ncclSymkKernelIdToString,
 // ncclSymkMakeDevWork) live in sym_kernels_index_fakes.h, not here. rccl-UnitTestsMicroSymKernelsIndex cannot link

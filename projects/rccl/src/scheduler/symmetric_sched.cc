@@ -103,10 +103,10 @@ static bool symBatchesAlone(const struct ncclTaskColl* t) {
   return t->aggIsolate || t->symkExtract == RCCL_SYMK_EXTRACT_ALLOW_TDM_ONLY;
 }
 
-// [RCCL] Upper bound on a symmetric launch's tuned channel count: the Symk tuning models cap at
-// ncclSymkHierRows() and the Genk model at min(nChannels, maxCTAs).
+// [RCCL] Upper bound on a symmetric launch's tuned channel count: the Symk tuning models cap at the larger of
+// ncclSymkMaxBlocks and ncclSymkHierRows(), and the Genk model at min(nChannels, maxCTAs).
 static int symkMaxLaunchChannels(struct ncclComm* comm) {
-  return std::max(ncclSymkHierRows(), std::min(comm->nChannels, comm->config.maxCTAs));
+  return std::max({ncclSymkMaxBlocks, ncclSymkHierRows(), std::min(comm->nChannels, comm->config.maxCTAs)});
 }
 
 // [RCCL] Symk/Genk kernels take a 4 KB argument even when workArgsBytes is 5 KB, so a batch must fit 4 KB.

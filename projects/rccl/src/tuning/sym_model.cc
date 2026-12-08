@@ -11,6 +11,7 @@
 
 #include "comm.h"
 #include "core.h"
+#include "graph/topo.h"
 #include "group.h"
 
 #include <cfloat>
@@ -126,7 +127,7 @@ static bool rcclSymkReduceScatterYieldsInPartitionMode(struct ncclTuningInput_t*
 }
 
 // In gfx1250 partition mode AllReduce runs the hierarchical kernel wherever it can, unless the user forced the
-// choice.
+// choice. Only the DPX table opens its window, and below the window's floor the flat kernels keep their range.
 static bool rcclSymkAllReduceYieldsInPartitionMode(struct ncclTuningInput_t* const inputs,
                                                    enum ncclSymkKernelId kernelId, ncclSymkKernelMask valid_kmask) {
   constexpr int hier = ncclSymkKernelId_AllReduce_HierLsaLDST;
@@ -135,6 +136,8 @@ static bool rcclSymkAllReduceYieldsInPartitionMode(struct ncclTuningInput_t* con
       comm->tuningContext.forced[inputs->func] || inputs->winRegType != ncclSymSendRegRecvReg) {
     return false;
   }
+  const size_t minBytes = rcclArHierSymMinR2(comm->archThresholds, comm->topo != nullptr && comm->topo->nHosts > 1);
+  if (minBytes == 0 || inputs->nBytes < minBytes) return false;
   return (valid_kmask >> hier & 1) && inputs->tuningMask.test(NCCL_TUNING_SYM_KERNEL_ID_OFFSET + hier) &&
          kernelId != hier;
 }

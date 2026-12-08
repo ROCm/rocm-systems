@@ -25,6 +25,7 @@
 #include "fakes/hip_fakes.h"
 #include "fakes/nccl_fakes.h"
 #include "fakes/param_redirect.h"
+#include "graph/topo.h"
 #include "sym_kernels.h"
 #include "tuning.h"
 
@@ -516,16 +517,19 @@ TEST_F(SymModelTdmTest, Gfx1250PartitionMode_ReduceScatterOrder) {
   }
 }
 
-// gfx1250 partition mode runs AllReduce on the hierarchical kernel at every size, at its tuned width.
+// gfx1250 partition mode runs AllReduce on the hierarchical kernel from the floor of its window, at its tuned width.
 TEST_F(SymModelTdmTest, Gfx1250PartitionMode_AllReducePicksHier) {
   comm_->hasMloPart = true;
   comm_->symkState.kcomm.hierScaleInSize = 2;
+  rcclArchThresholds table{};
+  table.arHierSymMinR2 = size_t(8) << 20;
+  comm_->archThresholds = &table;
   struct {
     size_t nBytes;
     int nChannels;
     int nThreads;
   } const cases[] = {
-      {16 << 10, 64, 256},
+      {size_t(8) << 20, 64, 256},
       {size_t(64) << 20, 64, 256},
       {(size_t(64) << 20) + 4096, 88, 512},
       {size_t(1) << 30, 88, 512},
@@ -541,10 +545,45 @@ TEST_F(SymModelTdmTest, Gfx1250PartitionMode_AllReducePicksHier) {
   }
 }
 
+// The flat kernels keep their range below the window's floor, which is lower across hosts, and wherever the table
+// opens no window, as SPX's does for CPX.
+TEST_F(SymModelTdmTest, Gfx1250PartitionMode_AllReduceYieldsOnlyInsideTheHierWindow) {
+  comm_->hasMloPart = true;
+  comm_->symkState.kcomm.hierScaleInSize = 2;
+  constexpr ncclSymkKernelId vec = ncclSymkKernelId_AllReduce_RSxLD_AGxST;
+  rcclArchThresholds table{};
+  table.arHierSymMinR2 = size_t(8) << 20;
+  table.arHierSymMinR2MultiNode = size_t(2) << 20;
+  const ncclTuningInput_t atFloor = Input(ncclFuncAllReduce, table.arHierSymMinR2);
+  const ncclTuningInput_t belowFloor = Input(ncclFuncAllReduce, table.arHierSymMinR2 - 1);
+  const ncclTuningInput_t aboveMultiHostFloor = Input(ncclFuncAllReduce, table.arHierSymMinR2MultiNode);
+
+  comm_->archThresholds = &table;
+  EXPECT_FALSE(Evaluate(atFloor, vec).valid);
+  EXPECT_TRUE(Evaluate(belowFloor, vec).valid);
+  EXPECT_TRUE(Evaluate(aboveMultiHostFloor, vec).valid);
+
+  auto topo = std::make_unique<ncclTopoSystem>();
+  topo->nHosts = 2;
+  comm_->topo = topo.get();
+  EXPECT_FALSE(Evaluate(aboveMultiHostFloor, vec).valid) << "multi-host floor";
+  EXPECT_TRUE(Evaluate(Input(ncclFuncAllReduce, table.arHierSymMinR2MultiNode - 1), vec).valid);
+  comm_->topo = nullptr;
+
+  comm_->archThresholds = nullptr;
+  EXPECT_TRUE(Evaluate(atFloor, vec).valid) << "no table";
+  rcclArchThresholds noWindow{};
+  comm_->archThresholds = &noWindow;
+  EXPECT_TRUE(Evaluate(atFloor, vec).valid) << "table without a hierarchical window";
+}
+
 // The other kernels give way only where the hierarchical one can run and the user left the choice to the model.
 TEST_F(SymModelTdmTest, Gfx1250PartitionMode_AllReduceYieldsOnlyWhereHierRuns) {
   comm_->hasMloPart = true;
   comm_->symkState.kcomm.hierScaleInSize = 2;
+  rcclArchThresholds table{};
+  table.arHierSymMinR2 = size_t(8) << 20;
+  comm_->archThresholds = &table;
   constexpr ncclSymkKernelId vec = ncclSymkKernelId_AllReduce_RSxLD_AGxST;
   const ncclTuningInput_t in = Input(ncclFuncAllReduce, size_t(16) << 20);
   EXPECT_FALSE(Evaluate(in, vec).valid);
@@ -558,13 +597,11 @@ TEST_F(SymModelTdmTest, Gfx1250PartitionMode_AllReduceYieldsOnlyWhereHierRuns) {
                        ~rcclTuningMask::bit(NCCL_TUNING_SYM_KERNEL_ID_OFFSET + ncclSymkKernelId_AllReduce_HierLsaLDST);
   EXPECT_TRUE(Evaluate(notHier, vec).valid) << "selection without the hierarchical kernel";
 
-  constexpr ncclSymkKernelId ll = ncclSymkKernelId_AllReduce_AGxLL_R;
-  ncclTuningInput_t small = Input(ncclFuncAllReduce, size_t(64) << 10);
-  EXPECT_FALSE(Evaluate(small, ll).valid) << "both registered";
+  ncclTuningInput_t partial = in;
   for (ncclSymRegType_t reg : {ncclSymSendRegRecvNonreg, ncclSymSendNonregRecvReg}) {
-    small.winRegType = reg;
-    EXPECT_FALSE(Evaluate(small, ncclSymkKernelId_AllReduce_HierLsaLDST).valid) << "winRegType " << reg;
-    EXPECT_TRUE(Evaluate(small, ll).valid) << "winRegType " << reg;
+    partial.winRegType = reg;
+    EXPECT_FALSE(Evaluate(partial, ncclSymkKernelId_AllReduce_HierLsaLDST).valid) << "winRegType " << reg;
+    EXPECT_NE(Select(partial).kernelId, ncclSymkKernelId_Count) << "winRegType " << reg;
   }
 
   comm_->symkState.kcomm.hierScaleInSize = 4;

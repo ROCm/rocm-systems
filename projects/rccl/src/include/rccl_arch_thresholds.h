@@ -283,6 +283,13 @@ inline bool rcclDdaLargeComm(const rcclArchThresholds* t, int nRanks) {
          nRanks >= t->rankScaledMinRanks && nRanks >= t->ddaLargeCommMinRanks && nRanks <= t->ddaLargeCommMaxRanks;
 }
 
+// Smallest AllReduce the hierarchical kernel takes over from the flat symmetric kernels, or 0 where the table
+// has no such window.
+inline size_t rcclArHierSymMinR2(const rcclArchThresholds* t, bool multiHost) {
+  if (t == nullptr) return 0;
+  return multiHost && t->arHierSymMinR2MultiNode != 0 ? t->arHierSymMinR2MultiNode : t->arHierSymMinR2;
+}
+
 const rcclArchThresholds* rcclGetArchThresholds(const char* gcn,
                                                 rcclTuningPartition partition = RCCL_TUNING_PARTITION_SPX);
 

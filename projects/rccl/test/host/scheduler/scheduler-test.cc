@@ -1801,7 +1801,7 @@ TEST_F(SchedulerMicrotest, MakeSymmetricTaskList_BatchBoundary_WorkArgsAbove4K_C
   for (int n : batchSizes) EXPECT_LE(symkMaxDevWorkArgsSize(nCh, n, false), kSymkArgBytes);
 }
 
-// The per-launch channel bound: at least ncclSymkHierRows() (96), else min(nChannels, maxCTAs).
+// The per-launch channel bound: at least ncclSymkHierRows() (96) and ncclSymkMaxBlocks, else min(nChannels, maxCTAs).
 TEST_F(SchedulerMicrotest, SymkMaxLaunchChannels_FloorAtTheHierRows_ElseMinOfNChannelsAndMaxCtas) {
   std::unique_ptr<ncclComm> comm(new ncclComm{});
   struct Case {
@@ -1812,6 +1812,16 @@ TEST_F(SchedulerMicrotest, SymkMaxLaunchChannels_FloorAtTheHierRows_ElseMinOfNCh
     comm->config.maxCTAs = c.maxCTAs;
     EXPECT_EQ(symkMaxLaunchChannels(comm.get()), c.expected) << "nChannels=" << c.nChannels << " maxCTAs=" << c.maxCTAs;
   }
+}
+
+// A small NCCL_SYM_HIER_CTAS shrinks the hierarchical rows but not the flat kernels' launches, so the bound keeps
+// ncclSymkMaxBlocks.
+TEST_F(SchedulerMicrotest, SymkMaxLaunchChannels_SmallHierCtas_KeepsTheFlatKernelsBlocks) {
+  std::unique_ptr<ncclComm> comm(new ncclComm{});
+  comm->nChannels = 16;
+  comm->config.maxCTAs = 16;
+  g_symkHierCtas = 32;
+  EXPECT_EQ(symkMaxLaunchChannels(comm.get()), ncclSymkMaxBlocks);
 }
 
 TEST_F(SchedulerMicrotest, MakeSymmetricTaskList_TuningInput_BasicScalarFieldsWiring) {

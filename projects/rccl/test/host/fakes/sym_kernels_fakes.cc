@@ -82,7 +82,8 @@ bool ncclSymkHierLaunchTuning(struct ncclComm* comm, enum ncclSymkKernelId kerne
 }
 
 // The hierarchical kernels' env knobs at their defaults.
-int ncclSymkHierCtas() { return 0; }
+int g_symkHierCtas = 0;
+int ncclSymkHierCtas() { return g_symkHierCtas; }
 size_t ncclSymkHierChunkBytes() { return 0; }
 int64_t ncclParamSymHierPipeline() { return -1; }
 
@@ -112,4 +113,5 @@ void ResetSymKernelsFakes() {
   g_symkHierGroups = DefaultSymkHierGroups;
   g_symkHierLaunchTuning = DefaultSymkHierLaunchTuning;
   g_symkAlltoAllLLForced = DefaultSymkAlltoAllLLForced;
+  g_symkHierCtas = 0;
 }

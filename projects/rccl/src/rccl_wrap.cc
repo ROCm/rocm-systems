@@ -1237,8 +1237,7 @@ inline size_t rcclArSymMaxR2Cap(struct ncclComm* comm, const rcclArchThresholds*
 // topo->nHosts, not nNodes: under MNNVL a multi-host comm has nNodes == 1.
 inline size_t rcclArSymMinR2Cap(struct ncclComm* comm, const rcclArchThresholds* table, ncclDataType_t datatype) {
   if (rcclParamSymKMinBytes() < 0 && rcclArHierSymWindow(comm, table, datatype)) {
-    if (comm->topo->nHosts > 1 && table->arHierSymMinR2MultiNode != 0) return table->arHierSymMinR2MultiNode;
-    return table->arHierSymMinR2;
+    return rcclArHierSymMinR2(table, comm->topo->nHosts > 1);
   }
   return rcclSymMinR2CapTab(table, ncclFuncAllReduce);
 }
