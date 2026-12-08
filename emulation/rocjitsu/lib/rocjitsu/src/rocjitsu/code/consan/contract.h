@@ -92,7 +92,7 @@ struct FlatExclusion {
   FlatAssumption assumption = FlatAssumption::None;
   bool operator==(const FlatExclusion &) const = default;
 };
-enum class AccessOrigin : uint32_t { Native = 0, GroupFlat = 1 };
+enum class AccessOrigin : uint32_t { Native = 0, GroupFlat = 1, DirectToLds = 2 };
 enum class AccessKind : uint32_t { Read = 1, Write = 2, Atomic = 3 };
 enum class ScopeKind : uint32_t {
   NativeLdsNoSynchronization = 1,
@@ -261,6 +261,8 @@ public:
   uint32_t probe_size = 0;
   uint32_t first_slot = 0;
   UniformStoreProof uniform_store_proof = UniformStoreProof::None;
+  // Direct-to-LDS sites require a same-block original vmcnt(0) before control leaves.
+  uint64_t original_completion_wait = 0;
   bool operator==(const SiteFacts &) const = default;
 };
 
