@@ -396,6 +396,15 @@ void stagingBufferPoolSetCompletionEventForTest(cudaEvent_t event) {
   gStagingPool[0].allocated = true;
   gStagingPoolCount = 1;
 }
+
+void stagingBufferPoolAddPlaceholderForTest(int cudaDev) {
+  StagingBufferPoolEntry& e = gStagingPool[gStagingPoolCount];
+  e = {};
+  e.comm = reinterpret_cast<ncclComm_t>(static_cast<uintptr_t>(gStagingPoolCount + 1));
+  e.cudaDev = cudaDev;
+  e.allocated = true;
+  gStagingPoolCount++;
+}
 #endif
 
 static StagingBufferPoolEntry* findStagingPoolEntry(ncclComm_t comm, uint64_t poolKey) {
