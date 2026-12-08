@@ -560,14 +560,11 @@ defaultStreamIo(IoType io_type, shared_ptr<IFile> file, shared_ptr<IBuffer> buff
                 const hoff_t *file_offset_p, const hoff_t *buffer_offset_p, ssize_t *bytes_transferred_p,
                 hipStream_t hip_stream, const vector<shared_ptr<Backend>> &backends)
 {
-    const size_t size          = std::min(*size_p, hipFile::getMaxRwCount());
-    const hoff_t file_offset   = *file_offset_p;
-    const hoff_t buffer_offset = *buffer_offset_p;
-
     if (buffer->getType() == hipMemoryTypeHost) {
         throw AsyncHostBufferNotSupported{};
     }
-    if (!paramsValid(buffer, size, file_offset, buffer_offset)) {
+    // Reject a request that is already invalid, so the caller gets an error and nothing runs.
+    if (!paramsValid(buffer, std::min(*size_p, hipFile::getMaxRwCount()), *file_offset_p, *buffer_offset_p)) {
         throw std::invalid_argument("The selected file or buffer region is invalid");
     }
 
@@ -580,6 +577,16 @@ defaultStreamIo(IoType io_type, shared_ptr<IFile> file, shared_ptr<IBuffer> buff
 
     *bytes_transferred_p = 0;
     hip->hipStreamSynchronize(hip_stream);
+
+    // Work queued on the stream before this transfer may have set the size and offsets, so read them
+    // only now that it has finished.
+    const size_t size          = std::min(*size_p, hipFile::getMaxRwCount());
+    const hoff_t file_offset   = *file_offset_p;
+    const hoff_t buffer_offset = *buffer_offset_p;
+    if (!paramsValid(buffer, size, file_offset, buffer_offset)) {
+        *bytes_transferred_p = -hipFileInvalidValue;
+        return;
+    }
 
     try {
         *bytes_transferred_p = hipFileIo(io_type, std::move(file), std::move(buffer), size, file_offset,
