@@ -12,6 +12,7 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/gfx1150_compare_input.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/image_resource.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/memory_issue.h"
+#include "rocjitsu/isa/arch/amdgpu/shared/mfma_lane_permutation.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/register_modifiers.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_read.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/scalar_operand_resolve.h"
@@ -1573,6 +1574,13 @@ void MemoryWaitScoreboard::check_instruction_pending(const Instruction &inst, Wa
         }
       }
       return;
+    }
+    if (matrix && !write && reg->cls == RegClass::VGPR) {
+      if (op == inst.src_operand(0)) {
+        accessed_lanes &= mfma_a_lane_mask(modifiers.mfma);
+      } else if (op == inst.src_operand(1)) {
+        accessed_lanes &= mfma_b_lane_mask(modifiers.mfma.blgp);
+      }
     }
     // Interpolation coefficients are quad broadcasts, including inactive lanes.
     if (!write && reg->cls == RegClass::VGPR && inst.is_interpolation() &&
