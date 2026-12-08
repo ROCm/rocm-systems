@@ -960,9 +960,6 @@ testResult_t completeColl(struct threadArgs* args) {
   if (blocking_coll && agg_iters <= 1) return testSuccess;
 
   TESTCHECK(testStreamSynchronize(args->nGpus, args->streams, args->comms));
-  Barrier(args);
-  if (args->thread == 0) coverageStatus = flushRcclCoverage();
-  Barrier(args);
   return testSuccess;
 }
 
@@ -1927,6 +1924,9 @@ testResult_t threadInit(struct threadArgs* args) {
   // (ncclDevrFinalize drains windows), then ncclMemFree. Skip explicit
   // SYMMETRIC_REGISTER window deregister — it races cuMemAddressFree on MI455.
   TESTCHECK(testStreamSynchronize(args->nGpus, args->streams, args->comms));
+  Barrier(args);
+  if (args->thread == 0) coverageStatus = flushRcclCoverage();
+  Barrier(args);
 #if defined(ENABLE_DEVICE_API) && NCCL_VERSION_CODE >= NCCL_VERSION(2,28,0)
   if (deviceImpl) {
     TESTCHECK(destroyTestDevComms(args->comms, args->nGpus, args->devComms, args->nDevComms));
