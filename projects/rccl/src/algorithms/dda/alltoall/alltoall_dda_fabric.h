@@ -33,10 +33,6 @@ __launch_bounds__(512)
   // that count % countPerThread == 0, enforced before kernel launch.
   // sendbuff and recvbuff need not be 16-byte aligned: amdhsa runs the GPU in
   // unaligned access mode, where a 16-byte global access takes any address.
-  const int nRanksEff = (NRANKS_CT > 0) ? NRANKS_CT : nRanks;
-  // Fully unroll when the clique size is a compile-time constant; otherwise
-  // partially unroll 8-wide for the runtime fallback (Option A).
-  constexpr int kUnroll = (NRANKS_CT > 0) ? NRANKS_CT : 8;
   const size_t countPerRank = count;
   constexpr auto countPerThread = sizeof(uint4) / sizeof(T);
   const auto gtIdx = blockDim.x * blockIdx.x + threadIdx.x;
@@ -50,26 +46,11 @@ __launch_bounds__(512)
   // release-acquire barrier publishes them for any grid size. The host-staged variant keeps the
   // same release-acquire barrier, so both variants pair with each other.
   if constexpr (kCopyInKernel) {
-    T* const myScratch = ipcbuffs[selfRank];
-    for (size_t idx = idxStart; idx < idxEnd; idx += idxStride) {
-#pragma unroll kUnroll
-      for (int r = 0; r < nRanksEff; ++r) {
-        const size_t i = idx + r * idxEnd;
-        *(v4u_gptr)(&myScratch[i]) = *(v4u_gptr)(&sendbuff[i]);
-      }
-    }
+    allToAllStage<T, NRANKS_CT>(sendbuff, ipcbuffs[selfRank], nRanks, idxStart, idxEnd, idxStride);
   }
   barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */>();
 
-  for (size_t idx = idxStart; idx < idxEnd; idx += idxStride) {
-#pragma unroll kUnroll
-    for (int r = 0; r < nRanksEff; ++r) {
-      int srcRank = r;
-      size_t srcIdx = idx + selfRank * idxEnd;
-      size_t destIdx = idx + r * idxEnd;
-      *(v4u_gptr)(&recvbuff[destIdx]) = *(v4u_gptr)(&ipcbuffs[srcRank][srcIdx]);
-    }
-  }
+  allToAllRead<T, NRANKS_CT>(ipcbuffs, recvbuff, selfRank, nRanks, idxStart, idxEnd, idxStride);
 
   // barrier to ensure remote ranks won't free their buffers until I'm done
   barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, false /* hasSubsequentMemAccess */>();
