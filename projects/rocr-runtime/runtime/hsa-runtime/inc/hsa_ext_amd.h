@@ -103,9 +103,10 @@
  * - 1.41 - hsa_amd_signal_batch_create: HSA_AMD_SIGNAL_UNCACHED
  * - 1.42 - hsa_amd_log_flag_t: HSA_AMD_LOG_FLAG_MEM, HSA_AMD_LOG_FLAG_ERROR
  * - 1.43 - hsa_amd_agent_info_t: HSA_AMD_AGENT_INFO_MEMORY_COPY_PROPERTIES
+ * - 1.44 - hsa_amd_queue_get_info: HSA_AMD_QUEUE_INFO_EXCEPTION_REASON
  */
 #define HSA_AMD_INTERFACE_VERSION_MAJOR 1
-#define HSA_AMD_INTERFACE_VERSION_MINOR 43
+#define HSA_AMD_INTERFACE_VERSION_MINOR 44
 
 #ifdef __cplusplus
 extern "C" {
@@ -5482,7 +5483,54 @@ typedef enum {
    * return HSA_STATUS_ERROR_INVALID_ARGUMENT. The type is uint32_t.
    */
   HSA_AMD_QUEUE_INFO_SUBMISSION_TAIL_BYTES,
+  /*
+   * A bitmask of hsa_amd_queue_exception_t flags describing the wave exceptions
+   * that stopped this queue. The queue error callback reports a wave abort, any
+   * other trap and a math error all as HSA_STATUS_ERROR_EXCEPTION; this attribute
+   * tells them apart. The value is set before the error callback runs and does not
+   * change afterwards. A memory violation is reported through the system
+   * memory-fault event rather than the queue error callback, but its bit is still
+   * set here. The value is zero if no wave exception has been reported on this
+   * queue, if the KFD does not support exception debugging, or on WSL, where wave
+   * exceptions are not currently delivered to the runtime. Only AQL compute queues
+   * support this attribute; other queue types return
+   * HSA_STATUS_ERROR_INVALID_ARGUMENT. The type of this attribute is uint32_t.
+   */
+  HSA_AMD_QUEUE_INFO_EXCEPTION_REASON,
 } hsa_queue_info_attribute_t;
+
+/**
+ * @brief Wave exception flags reported by HSA_AMD_QUEUE_INFO_EXCEPTION_REASON.
+ */
+typedef enum {
+  /*
+   * A wave aborted. Device-side abort(), a failed assert() and __builtin_trap()
+   * raise this (s_trap 2 on most targets).
+   */
+  HSA_AMD_QUEUE_EXCEPTION_WAVE_ABORT = 1 << 0,
+  /*
+   * A wave trapped for a reason not covered by the other flags, e.g. an s_trap
+   * with an ID other than 2. __builtin_debugtrap() (s_trap 3) is ignored unless a
+   * debugger is attached.
+   */
+  HSA_AMD_QUEUE_EXCEPTION_WAVE_TRAP = 1 << 1,
+  /*
+   * A wave raised a floating-point or integer math exception.
+   */
+  HSA_AMD_QUEUE_EXCEPTION_WAVE_MATH_ERROR = 1 << 2,
+  /*
+   * A wave executed an illegal instruction.
+   */
+  HSA_AMD_QUEUE_EXCEPTION_WAVE_ILLEGAL_INSTRUCTION = 1 << 3,
+  /*
+   * A wave caused a memory violation.
+   */
+  HSA_AMD_QUEUE_EXCEPTION_WAVE_MEMORY_VIOLATION = 1 << 4,
+  /*
+   * A wave accessed memory outside its legal aperture.
+   */
+  HSA_AMD_QUEUE_EXCEPTION_WAVE_APERTURE_VIOLATION = 1 << 5,
+} hsa_amd_queue_exception_t;
 
 hsa_status_t hsa_amd_queue_get_info(hsa_queue_t* queue, hsa_queue_info_attribute_t attribute,
                                     void* value);
