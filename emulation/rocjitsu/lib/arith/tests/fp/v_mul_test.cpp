@@ -539,6 +539,45 @@ TEST(FpMulF64, OutputScalingAndFlushing) {
                               0x3ff0000000000000ULL, overflow, RJ_ARITH_ALU_OMOD_2);
 }
 
+// DBL_MAX * 1.0 with OMOD mul:2 at MODE 0x70 (nearest, FP64 output denormals flushed,
+// DX10_CLAMP and IEEE clear): both cards write +inf, gfx1201 raises only OVERFLOW and gfx1100
+// raises nothing (gfx1201 and gfx1100 captures). The product itself is exact, so only the
+// OMOD overflow check can report.
+TEST(FpMulF64, OutputScalingOverflowStatus) {
+  using namespace rocjitsu::arith::test;
+  using Fn = int (*)(uint64_t, uint32_t, uint64_t, uint32_t *const *, const uint32_t *const *,
+                     const uint32_t *const *, uint32_t *);
+  const struct {
+    Fn call;
+    uint64_t fp_flags;
+    uint32_t causes;
+  } targets[] = {
+      {rj_arith_v_mul_f64_w32_gfx12, RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS, 0x8},
+      {rj_arith_v_mul_f64_w32, RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_ARITH_FP_DX10_CLAMP_OFF, 0},
+  };
+  for (uint64_t cpu : supported_cpu_levels()) {
+    for (const auto &target : targets) {
+      for (uint64_t semantics :
+           {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+        SCOPED_TRACE(::testing::Message() << std::hex << cpu << " semantics=" << semantics
+                                          << " gfx12=" << (target.causes != 0));
+        Registers<6, 32> r;
+        r.v[0][0] = 0xffffffffU; // DBL_MAX
+        r.v[1][0] = 0x7fefffffU;
+        r.v[2][0] = 0; // 1.0
+        r.v[3][0] = 0x3ff00000U;
+        uint32_t status = 0;
+        ASSERT_EQ(target.call(cpu | semantics | target.fp_flags, 1, RJ_ARITH_ALU_OMOD_2, r.v + 4,
+                              r.v, r.v + 2, &status),
+                  RJ_ARITH_SUCCESS);
+        EXPECT_EQ(r.v[4][0], 0U);
+        EXPECT_EQ(r.v[5][0], 0x7ff00000U);
+        EXPECT_EQ(status, target.causes);
+      }
+    }
+  }
+}
+
 // Tininess is judged after rounding. (1 - 2^-53) * 2^-1022 is exact at full precision, so it
 // is tiny in every rounding mode although subnormal rounding can reach the smallest normal;
 // (1 - 2^-52) * (2^-1022 + 2^-1074) is not tiny unless rounded down. Flushing outputs and OMOD

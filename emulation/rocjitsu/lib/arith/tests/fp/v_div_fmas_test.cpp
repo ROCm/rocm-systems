@@ -563,7 +563,9 @@ namespace {
 //  - Post-scaling raises status that the unscaled result does not. Rows 3 and 4 are exact
 //    and silent at VCC=0 and become UNDERFLOW|INEXACT at VCC=1: the scale participates in
 //    the single rounding rather than being applied to an already-rounded result. This is
-//    the case that had never been captured.
+//    the case that had never been captured. Row 9 pins the same order from the other side:
+//    FLT_MAX*2 is OVERFLOW|INEXACT unscaled and exact once scaled (captured separately on
+//    gfx1100 and gfx1201 at the same MODE).
 //  - inf*0+0 returns a negative quiet NaN and raises nothing at all (row 7). DIV_FMAS
 //    reports no INVALID even for an invalid multiplication. This row is the evidence for
 //    that; no claim is made here about where in the implementation it is suppressed.
@@ -592,6 +594,9 @@ const VccWitness vcc_witnesses_f32[] = {
     {0x7f800000U, 0x00000000U, 0x00000000U, {0xffc00000U, 0xffc00000U}, {0, 0}},
     // (2^31)^2: exact at 2^62 and still exact at 2^-2.
     {0x4f000000U, 0x4f000000U, 0x00000000U, {0x5e800000U, 0x3e800000U}, {0, 0}},
+    // FLT_MAX*2+0: overflows unscaled, but scaling by 2^-64 first leaves 2^64*(2-2^-23)
+    // finite and exact. Rounding before scaling would give infinity for both VCC values.
+    {0x7f7fffffU, 0x40000000U, 0x00000000U, {0x7f800000U, 0x5fffffffU}, {0x28, 0}},
 };
 
 // MODE 0x0f0 leaves DX10_CLAMP clear, which is what lets the RDNA3 entry points report.
