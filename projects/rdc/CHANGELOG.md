@@ -211,6 +211,8 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 - A job start that fails, for example on a GPU group that runs another job, no longer leaves a running job behind. Its job ID returned `RDC_ST_ALREADY_EXIST` until the job was removed, and stopping it stopped the stats of the group's other job. A start that failed to set up process events, whose job kept collecting stats although `rdc_job_start_stats()` returned the error, no longer leaves a job either.
 
+- `rdc_job_get_stats()` returns `RDC_ST_NOT_FOUND` for a job whose start is still under way, and a call that fails leaves `p_job_info` as it was. It could return `RDC_ST_OK` and empty statistics for a job whose start then failed, and in embedded mode a failed call cleared `p_job_info`.
+
 - `rdc_job_remove()` and `rdc_job_remove_all()` now free the ID of a job that cannot stop, for example after a client unwatched the job fields of its group. Starting a job with that ID returned `RDC_ST_ALREADY_EXIST`.
 
 - Two `rdc_job_start_stats()` calls with the same job ID at the same time no longer both succeed. One of the two GPU groups then kept a watch that failed its later jobs with `RDC_ST_CONFLICT`.
