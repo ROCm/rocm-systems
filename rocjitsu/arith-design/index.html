@@ -1071,17 +1071,6 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#compatibility-mode" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Compatibility mode
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
   <a href="#guest-and-host-fp-state" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1905,17 +1894,6 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#compatibility-mode" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Compatibility mode
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
   <a href="#guest-and-host-fp-state" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2090,16 +2068,10 @@ gives their JSON spellings and the simulator default.</p>
 <td>Required where applicable, or error</td>
 </tr>
 <tr>
-<td style="text-align: right;">4–6</td>
+<td style="text-align: right;">4–7</td>
 <td>Reserved</td>
 <td>Rejected</td>
 <td></td>
-</tr>
-<tr>
-<td style="text-align: right;">7</td>
-<td><code>COMPATIBILITY</code></td>
-<td>Instruction-specific</td>
-<td>Instruction-specific</td>
 </tr>
 </tbody>
 </table>
@@ -2110,11 +2082,6 @@ integer results, masks and side effects where specified. Bit-exact means
 matching the target GPU, including its approximations, for <strong>all</strong> input bit
 patterns under the supported guest controls. Signed zeros, subnormals,
 infinities and NaN payloads are part of that contract.</p>
-<h3 id="compatibility-mode">Compatibility mode<a class="headerlink" href="#compatibility-mode" title="Permanent link">&para;</a></h3>
-<p>Compatibility is outside the ordering. Each entry point selects the numerical
-and status behavior specified for that instruction. For example, it may round
-an FP16 result before applying the output multiplier, or report an exception
-without having enough evidence to offer strict FP status.</p>
 <h3 id="guest-and-host-fp-state">Guest and host FP state<a class="headerlink" href="#guest-and-host-fp-state" title="Permanent link">&para;</a></h3>
 <p>Guest rounding, denormal handling and NaN policy are instruction inputs. A
 zero field selects the instruction's default, which can include mandatory
