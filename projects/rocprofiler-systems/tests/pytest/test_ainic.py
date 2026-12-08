@@ -13,16 +13,17 @@ Two independent checks live here:
   --settings`` is a direct indicator of compile-time support. No NIC hardware is
   required.
 
-* ``test_performance_tracks`` — verifies that rocprofiler-systems correctly
-  collects the AI NIC RDMA counters per device and writes them to both the
-  Perfetto (.pftrace) trace and the ROCpd (.db) database. AI NIC devices are
-  discovered at runtime via ``amd-smi static | grep -i netdev``; this test is
-  skipped automatically when no AI NIC devices are present on the system.
+* ``test_performance_tracks`` — verifies that rocprofiler-systems collects the
+  default RDMA counters of every RDMA port and writes them to both the Perfetto
+  (.pftrace) trace and the ROCpd (.db) database. The counter names come from the
+  NIC's driver, so the checks are on the shape of the output, not on fixed names.
+  AI NIC devices are discovered at runtime via ``amd-smi static | grep -i netdev``;
+  this test is skipped automatically when no AI NIC devices are present on the
+  system.
 """
 
 from __future__ import annotations
 
-import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -46,28 +47,12 @@ pytestmark = [
 AINIC_SETTINGS = [
     "ROCPROFSYS_USE_AINIC",
     "ROCPROFSYS_SAMPLING_AINICS",
+    "ROCPROFSYS_AINIC_METRICS",
 ]
 
-# Targets whose --help=sampling output should advertise the AI NIC flags.
-TARGETS = [
-    pytest.param("rocprof-sys-run", marks=pytest.mark.sys_run, id="run"),
-    pytest.param("rocprof-sys-sample", marks=pytest.mark.sampling, id="sample"),
-]
-
-# Substrings used to match the 10 Perfetto counter track names via LIKE.
-# Full name format: "NIC [<device_id>] <METRIC> (S)"
-AINIC_PERFETTO_COUNTER_NAMES = [
-    "RX RDMA Bytes",
-    "TX RDMA Bytes",
-    "RX RDMA Packets",
-    "TX RDMA Packets",
-    "RX CNP Packets",
-    "TX CNP Packets",
-    "TX ACK TIMEOUT",
-    "RESP TX PKT SEQ ERR",
-    "REQ RX PKT SEQ ERR",
-    "REQ RX IMPL NAK SEQ ERR",
-]
+# Every AI NIC counter track is named "NIC [<n>] <netdev> <counter> (S)", where n is
+# the NIC's index among the sampled NICs. Matched via LIKE '%<prefix>%'.
+AINIC_PERFETTO_TRACK_PREFIX = "NIC ["
 
 # =============================================================================
 # Fixtures
@@ -88,9 +73,6 @@ def ainic_perf_env() -> dict[str, str]:
         "ROCPROFSYS_SAMPLING_AINICS": "all",
         "ROCPROFSYS_SAMPLING_DELAY": "0.05",
     }
-    sysfs_root = os.environ.get("SMI_NIC_SYSFS_ROOT", "")
-    if sysfs_root:
-        env["SMI_NIC_SYSFS_ROOT"] = sysfs_root
     return env
 
 
@@ -182,17 +164,20 @@ class TestAINIC(RocprofsysTest):
 
         self.assert_regex(result)
 
-        # Validate Perfetto .pftrace: all 10 AI NIC counter track substrings must match
+        # The download is TCP traffic, which does not move the RDMA counters of every
+        # driver (bnxt_re counts RoCE traffic only), so the tracks must exist and be
+        # sampled but may stay zero.
         self.assert_perfetto(
             result,
-            counter_names=AINIC_PERFETTO_COUNTER_NAMES,
+            counter_names_present=[AINIC_PERFETTO_TRACK_PREFIX],
             pass_regex=self.PERFETTO_PASS_REGEX,
             fail_regex=self.PERFETTO_FAIL_REGEX,
         )
 
-        # Validate ROCpd .db: all 10 AI NIC track names must be present
+        # Validate ROCpd .db: NIC agents, counter rows with the default counters, and
+        # their samples
         self.assert_rocpd(
             result,
-            subtest_name="ROCpd AI NIC track validation",
+            subtest_name="ROCpd AI NIC counter validation",
             rules_files=ainic_rocpd_rules,
         )

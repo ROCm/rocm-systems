@@ -6,12 +6,30 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
 
 ## ROCm Systems Profiler 1.12.0 for ROCm 10.4
 
+### Added
+
+- AI NIC sampling records the RDMA counters that the NIC's driver reports, on every RDMA
+  port of the NIC, so Broadcom Thor2 NICs and NICs with several RDMA ports are
+  sampled too. `ROCPROFSYS_AINIC_METRICS` (`--ai-nic-metrics`, JSON key
+  `sampling.ainic_metrics`) selects the counters by name or shell-style pattern, for
+  example `tx_bytes,*retry*`. By default, the key byte, packet, congestion notification,
+  sequence error, and ACK timeout counters are sampled; `all` samples every counter.
+
+### Changed
+
+- `ROCPROFSYS_USE_AINIC` is now the runtime switch for AI NIC sampling (default `OFF`). `ROCPROFSYS_SAMPLING_AINICS` only selects NICs, and
+  its default is now `all`. Setting it to a list of NICs still turns AI NIC sampling on,
+  unless `ROCPROFSYS_USE_AINIC` is set too.
+
 ### Resolved issues
 
 - Fixed the AI NIC agents in rocpd output. A NIC agent is now named by its network
   interface, for example `enp229s0`, and carries the vendor AMD SMI reports, instead of
   `AI NIC`. The product name is left out because AMD SMI reads it from the PCI VPD node,
   which only root can open, so a profiled run would record `N/A`.
+- Fixed AI NIC counters that were recorded as 0 after a failed read and while profiling
+  was paused. Neither records a sample now.
+- Fixed AI NIC sampling that read only the first RDMA port of a NIC.
 
 
 ## ROCm Systems Profiler 1.11.0 for ROCm 10.3
