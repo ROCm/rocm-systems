@@ -268,6 +268,9 @@ Fallback::enqueueAsyncIo(IoType type, std::shared_ptr<IFile> file, std::shared_p
         return;
     }
 
+    stream->ensureSignalSlot();
+    stream->ensureAsyncBuffer();
+
     size_t chunk_size  = stream->asyncBufferSize();
     size_t chunk_count = (limited_size + chunk_size - 1) / chunk_size;
 
@@ -279,14 +282,15 @@ Fallback::enqueueAsyncIo(IoType type, std::shared_ptr<IFile> file, std::shared_p
         op->write_result               = false;
         op->committed                  = false;
     }
-    Context<AsyncMonitor>::get()->addOp(op);
+    // Resolve the device pointer before the monitor takes the op: nothing would clean the op up if this threw
+    // afterwards.
     auto  op_dev_ptr     = op->devPtr();
     void *kernel_args[1] = {&op_dev_ptr};
+    Context<AsyncMonitor>::get()->addOp(op);
 
     try {
         int max_threads_per_block = Context<Hip>::get()->hipDeviceGetAttribute(
             hipDeviceAttributeMaxThreadsPerBlock, buffer->getGpuId());
-        auto stream_lock = stream->getLock();
 
         // Arm-or-skip the fallback based on the primary's outcome before any of the
         // fallback work runs.

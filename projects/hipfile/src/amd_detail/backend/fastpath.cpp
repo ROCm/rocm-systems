@@ -280,13 +280,14 @@ Fastpath::enqueueAsyncIo(IoType type, std::shared_ptr<IFile> file, std::shared_p
 
     *bytes_transferred_p = 0;
 
+    stream->ensureSignalSlot();
+
     auto op      = std::shared_ptr<AsyncOp>(new AsyncOp(type, std::move(file), buffer, stream, size_p,
                                                         file_offset_p, buffer_offset_p, bytes_transferred_p));
     op->failover = std::move(failover);
     Context<AsyncMonitor>::get()->addOp(op);
 
     try {
-        auto stream_lock = stream->getLock();
         op->enqueueOffload(async_fastpath_copy, op.get());
         Context<Hip>::get()->hipLaunchHostFunc(op->stream->getHipStream(), async_io_cleanup, op.get());
     }

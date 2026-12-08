@@ -11,6 +11,8 @@
 #include "stream.h"
 #include "sys.h"
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <hip/hip_runtime_api.h>
 #include <memory>
@@ -50,12 +52,14 @@ SignalSlotDeleter::operator()(uint64_t *slot) const noexcept
     }
 }
 
-Stream::Stream(const hipStream_t _hip_stream, uint32_t flags, bool registered, const PassKey<StreamMap> &)
+Stream::Stream(const hipStream_t _hip_stream, uint32_t flags, bool _registered,
+               std::shared_ptr<std::mutex> submit_lock, const PassKey<StreamMap> &)
     : hip_stream{_hip_stream}, device_id{0}, fixed_buf_offset{(flags & HIPFILE_STREAM_FIXED_BUF_OFFSET) != 0},
       fixed_file_offset{(flags & HIPFILE_STREAM_FIXED_FILE_OFFSET) != 0},
       fixed_io_size{(flags & HIPFILE_STREAM_FIXED_FILE_SIZE) != 0},
-      page_aligned{(flags & HIPFILE_STREAM_PAGE_ALIGNED_INPUTS) != 0}, async_buffer{nullptr, hipHostDeleter},
-      async_buffer_dev_ptr{nullptr}, async_buffer_size{0}
+      page_aligned{(flags & HIPFILE_STREAM_PAGE_ALIGNED_INPUTS) != 0}, registered{_registered},
+      mutex{std::move(submit_lock)}, async_buffer{nullptr, hipHostDeleter}, async_buffer_dev_ptr{nullptr},
+      async_buffer_size{0}
 
 {
     if ((flags & HIPFILE_STREAM_FLAGS_MASK) != flags) {
@@ -65,7 +69,14 @@ Stream::Stream(const hipStream_t _hip_stream, uint32_t flags, bool registered, c
     // hipStreamLegacy names the current device's null stream. hipStreamGetDevice() dereferences it.
     device_id = hip_stream == hipStreamLegacy ? Context<Hip>::get()->hipGetDevice()
                                               : Context<Hip>::get()->hipStreamGetDevice(hip_stream);
+}
 
+void
+Stream::ensureAsyncBuffer()
+{
+    if (async_buffer) {
+        return;
+    }
     size_t buffer_size = Context<Configuration>::get()->asyncBufferSize();
     void  *host_ptr    = Context<Hip>::get()->hipHostMalloc(buffer_size, 0);
     if (!host_ptr) {
@@ -74,15 +85,22 @@ Stream::Stream(const hipStream_t _hip_stream, uint32_t flags, bool registered, c
     async_buffer.reset(host_ptr);
     async_buffer_dev_ptr = Context<Hip>::get()->hipHostGetDevicePointer(async_buffer.get(), 0);
     async_buffer_size    = buffer_size;
+}
 
-    if (registered &&
-        Context<Hip>::get()->hipDeviceGetAttribute(hipDeviceAttributeCanUseStreamWaitValue, device_id) != 0) {
+void
+Stream::ensureSignalSlot()
+{
+    if (!registered || signal_slot_checked) {
+        return;
+    }
+    if (Context<Hip>::get()->hipDeviceGetAttribute(hipDeviceAttributeCanUseStreamWaitValue, device_id) != 0) {
         DeviceGuard guard{device_id};
         signal_slot  = SignalSlot{static_cast<uint64_t *>(Context<Hip>::get()->hipExtMallocWithFlags(
                                      sizeof(uint64_t), hipMallocSignalMemory)),
                                  SignalSlotDeleter{device_id}};
         *signal_slot = 0;
     }
+    signal_slot_checked = true;
 }
 
 hipStream_t
@@ -118,7 +136,7 @@ Stream::pageAligned() const
 std::unique_lock<std::mutex>
 Stream::getLock()
 {
-    return std::unique_lock<std::mutex>{mutex};
+    return std::unique_lock<std::mutex>{*mutex};
 }
 
 std::shared_ptr<IStream>
@@ -129,7 +147,8 @@ StreamMap::makeRegisteredStream(hipStream_t hip_stream, uint32_t flags)
         return nullptr;
     }
 
-    return std::shared_ptr<Stream>(new Stream(hip_stream, flags, true, PassKey<StreamMap>{}));
+    return std::shared_ptr<Stream>(
+        new Stream(hip_stream, flags, true, submitLock(hip_stream), PassKey<StreamMap>{}));
 }
 
 void
@@ -161,12 +180,31 @@ StreamMap::deregisterStream(hipStream_t hip_stream)
     StreamMap::from_ptr.erase(hip_stream);
 }
 
+std::shared_ptr<std::mutex>
+StreamMap::submitLock(hipStream_t hip_stream)
+{
+    std::lock_guard<std::mutex> guard{submit_locks_mutex};
+
+    auto lock = submit_locks[hip_stream].lock();
+    if (!lock) {
+        lock                     = std::make_shared<std::mutex>();
+        submit_locks[hip_stream] = lock;
+        // Drop the entries of streams that are gone, so the table doesn't grow with every stream ever used.
+        if (submit_locks.size() > submit_locks_prune_at) {
+            std::erase_if(submit_locks, [](const auto &entry) { return entry.second.expired(); });
+            submit_locks_prune_at = std::max<size_t>(64, 2 * submit_locks.size());
+        }
+    }
+    return lock;
+}
+
 std::shared_ptr<IStream>
 StreamMap::getStream(hipStream_t hip_stream)
 {
     auto itr = StreamMap::from_ptr.find(hip_stream);
     if (StreamMap::from_ptr.end() == itr) {
-        return std::shared_ptr<Stream>(new Stream(hip_stream, 0, false, PassKey<StreamMap>{}));
+        return std::shared_ptr<Stream>(
+            new Stream(hip_stream, 0, false, submitLock(hip_stream), PassKey<StreamMap>{}));
     }
 
     return itr->second;

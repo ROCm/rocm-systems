@@ -628,6 +628,9 @@ try {
     std::shared_ptr<Backend> backend{
         selectBackend(backends, file, buffer, *size_p, *file_offset_p, *buffer_offset_p)};
 
+    // Held while the whole transfer is queued, including a fastpath transfer's fallback stages, so that
+    // the stages of two transfers on one HIP stream can't interleave.
+    auto stream_lock = stream->getLock();
     backend->async_io(io_type, file, buffer, size_p, file_offset_p, buffer_offset_p, bytes_transferred_p,
                       stream);
 

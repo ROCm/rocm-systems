@@ -979,9 +979,14 @@ hipFileError_t hipFileStreamRegister(hipStream_t stream, unsigned flags);
  * @param [in] stream \hipstream_param
  *
  * @note Deregister every stream you registered with `hipFileStreamRegister()`
- *       before destroying it. Deregistering the default stream (a NULL handle,
- *       `hipStreamPerThread`, or `hipStreamLegacy`) does nothing and returns
- *       success.
+ *       before destroying it. If the stream processed any asynchronous I/O,
+ *       deregistering it can free the pinned host memory and signal memory that
+ *       hipFile allocated for it, with `hipHostFree` and `hipFree`, which
+ *       synchronize all streams on the device. Don't deregister a stream that has
+ *       processed I/O while another stream on the same device is blocked, since
+ *       those calls will hang until that stream unblocks. Deregistering the default
+ *       stream (a NULL handle, `hipStreamPerThread`, or `hipStreamLegacy`) does
+ *       nothing and returns success.
  *
  * @return \hipfile_error_return
  */

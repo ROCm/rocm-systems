@@ -41,6 +41,7 @@
 #include <gtest/gtest.h>
 #include <hip/hip_runtime_api.h>
 #include <memory>
+#include <mutex>
 #include <new>
 #include <stdexcept>
 #include <string>
@@ -548,6 +549,47 @@ TEST(HipFileAsyncHostBuffer, hostBufferOnOrdinaryStreamReturnsAsyncNotSupported)
     ASSERT_EQ(bytes, -1);
 }
 
+// The stream's lock is held while a transfer is queued, so its stages can't interleave with another's.
+TEST(HipFileAsyncSubmit, streamLockIsHeldWhileTheTransferIsQueued)
+{
+    StrictMock<MDriverState> mds;
+    auto                     mfile    = std::make_shared<StrictMock<MFile>>();
+    auto                     mbuffer  = std::make_shared<StrictMock<MBuffer>>();
+    auto                     mstream  = std::make_shared<StrictMock<MStream>>();
+    auto                     mbackend = std::make_shared<StrictMock<MBackend>>();
+    hipFileHandle_t          fh{reinterpret_cast<hipFileHandle_t>(0xBADF00D)};
+    void                    *buf{reinterpret_cast<void *>(0xDEADBEEF)};
+    hipStream_t              hip_stream{reinterpret_cast<hipStream_t>(0x1000)};
+    size_t                   size{512};
+    hoff_t                   offset{0};
+    ssize_t                  bytes{-1};
+    std::mutex               stream_mutex;
+
+    EXPECT_CALL(mds, getRefCount).Times(AnyNumber()).WillRepeatedly(Return(1));
+    EXPECT_CALL(mds, getBackends).WillOnce(Return(std::vector<std::shared_ptr<Backend>>{mbackend}));
+    EXPECT_CALL(mds, getFileBufferAndStream(fh, buf, hip_stream))
+        .WillOnce(Return(file_buffer_stream_tuple{mfile, mbuffer, mstream}));
+    EXPECT_CALL(*mbuffer, getType).WillOnce(Return(hipMemoryTypeDevice));
+    EXPECT_CALL(*mbuffer, getLength).Times(AnyNumber()).WillRepeatedly(Return(4096));
+    EXPECT_CALL(*mbackend, score).WillOnce(Return(1));
+    EXPECT_CALL(*mstream, getLock).WillOnce([&stream_mutex] {
+        return std::unique_lock<std::mutex>{stream_mutex};
+    });
+    EXPECT_CALL(*mbackend, async_io).WillOnce([&stream_mutex](auto...) {
+        // try_lock() from another thread fails only while the lock is held.
+        bool        locked{false};
+        std::thread prober{[&] {
+            locked = !stream_mutex.try_lock();
+            if (!locked) {
+                stream_mutex.unlock();
+            }
+        }};
+        prober.join();
+        EXPECT_TRUE(locked);
+    });
+    ASSERT_EQ(hipFileReadAsync(fh, buf, &size, &offset, &offset, &bytes, hip_stream), HIPFILE_SUCCESS);
+}
+
 struct FallbackAsyncIO : public HipFileOpened, public ::testing::WithParamInterface<IoType> {
     FallbackAsyncIO()
         : mfile{std::make_shared<StrictMock<MFile>>()}, mbuffer{std::make_shared<StrictMock<MBuffer>>()},
@@ -653,7 +695,6 @@ TEST_P(FallbackAsyncIO, attemptToQueueCleanupOnStreamSubmissionFailure)
         .WillOnce(Return(reinterpret_cast<void *>(0xDE000000)));
     EXPECT_CALL(mhip, hipHostFree(Eq(op_data))).WillOnce([](void *ptr) { free(ptr); });
     EXPECT_CALL(mhip, hipDeviceGetAttribute).WillOnce(Return(1024));
-    EXPECT_CALL(*mstream, getLock);
     EXPECT_CALL(*mstream, getHipStream).Times(AnyNumber());
     EXPECT_CALL(mhip, hipLaunchHostFunc).WillOnce(Throw(Hip::RuntimeError(hipErrorInvalidHandle)));
     EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_io_cleanup), _));
@@ -694,7 +735,6 @@ TEST_P(FallbackAsyncIO, multipleChunksAreQueued)
         .WillOnce(Return(reinterpret_cast<void *>(0xDE000000)));
     EXPECT_CALL(mhip, hipHostFree(Eq(op_data))).WillOnce([](void *ptr) { free(ptr); });
     EXPECT_CALL(mhip, hipDeviceGetAttribute).WillOnce(Return(1024));
-    EXPECT_CALL(*mstream, getLock);
     EXPECT_CALL(*mstream, getHipStream).Times(AnyNumber());
     // Each chunk enqueues a cpu copy, a memcpy kernel, and an advance; cleanup runs once at the end.
     EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_io_cpu_copy), _)).Times(chunk_count);
@@ -739,7 +779,6 @@ TEST_P(FallbackAsyncIO, failoverEnqueuesGateAndPreservesOutput)
         .WillOnce(Return(reinterpret_cast<void *>(0xDE000000)));
     EXPECT_CALL(mhip, hipHostFree(Eq(op_data))).WillOnce([](void *ptr) { free(ptr); });
     EXPECT_CALL(mhip, hipDeviceGetAttribute).WillOnce(Return(1024));
-    EXPECT_CALL(*mstream, getLock);
     EXPECT_CALL(*mstream, getHipStream).Times(AnyNumber());
     // The gate is enqueued first, ahead of the per-chunk work and cleanup.
     EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_failover_gate), _));
@@ -782,7 +821,6 @@ TEST_P(FallbackAsyncIO, failoverPartialEnqueueRethrows)
         .WillOnce(Return(reinterpret_cast<void *>(0xDE000000)));
     EXPECT_CALL(mhip, hipHostFree(Eq(op_data))).WillOnce([](void *ptr) { free(ptr); });
     EXPECT_CALL(mhip, hipDeviceGetAttribute).WillOnce(Return(1024));
-    EXPECT_CALL(*mstream, getLock);
     EXPECT_CALL(*mstream, getHipStream).Times(AnyNumber());
     // Fail the gate (the first host function) to simulate a partially submitted fallback; cleanup is
     // still enqueued from the catch, but the sequence must not be marked committed.
@@ -821,7 +859,6 @@ TEST_P(FallbackAsyncIO, chunkFileIoHoldsStreamOnWaitValue)
         .WillOnce(Return(reinterpret_cast<void *>(0xDE000000)));
     EXPECT_CALL(mhip, hipHostFree(Eq(op_data))).WillOnce([](void *ptr) { free(ptr); });
     EXPECT_CALL(mhip, hipDeviceGetAttribute).WillOnce(Return(1024));
-    EXPECT_CALL(*mstream, getLock);
     EXPECT_CALL(*mstream, getHipStream).Times(AnyNumber());
     {
         // The wait value directly follows the host function that starts the file IO, so the stream
@@ -868,7 +905,6 @@ TEST_P(FallbackAsyncIO, partialEnqueueAbandonsOp)
         .WillOnce(Return(reinterpret_cast<void *>(0xDE000000)));
     EXPECT_CALL(mhip, hipHostFree(Eq(op_data))).WillOnce([](void *ptr) { free(ptr); });
     EXPECT_CALL(mhip, hipDeviceGetAttribute).WillOnce(Return(1024));
-    EXPECT_CALL(*mstream, getLock);
     EXPECT_CALL(*mstream, getHipStream).Times(AnyNumber());
     // The file IO host function is queued, then a later stage fails.
     EXPECT_CALL(mhip, hipLaunchKernel).Times(AnyNumber());
@@ -1403,7 +1439,6 @@ TEST_F(FastpathAsyncIO, validParamsEnqueuesCopyAndCleanup)
     EXPECT_CALL(*mbuffer, getGpuId).WillOnce(Return(0));
     EXPECT_CALL(*mstream, getHipDevice).WillOnce(Return(0));
     EXPECT_CALL(masync_monitor, addOp);
-    EXPECT_CALL(*mstream, getLock);
     EXPECT_CALL(*mstream, getHipStream).Times(2);
     EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_fastpath_copy), _));
     EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_io_join), _));
@@ -1421,7 +1456,6 @@ TEST_F(FastpathAsyncIO, zeroSizeEnqueuesCopyAndCleanup)
     EXPECT_CALL(*mbuffer, getGpuId).WillOnce(Return(0));
     EXPECT_CALL(*mstream, getHipDevice).WillOnce(Return(0));
     EXPECT_CALL(masync_monitor, addOp);
-    EXPECT_CALL(*mstream, getLock);
     EXPECT_CALL(*mstream, getHipStream).Times(2);
     EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_fastpath_copy), _));
     EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_io_join), _));
@@ -1438,7 +1472,6 @@ TEST_F(FastpathAsyncIO, attemptToQueueCleanupOnStreamSubmissionFailure)
     EXPECT_CALL(*mbuffer, getGpuId).WillOnce(Return(0));
     EXPECT_CALL(*mstream, getHipDevice).WillOnce(Return(0));
     EXPECT_CALL(masync_monitor, addOp);
-    EXPECT_CALL(*mstream, getLock);
     EXPECT_CALL(*mstream, getHipStream).Times(AnyNumber());
     EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_fastpath_copy), _))
         .WillOnce(Throw(Hip::RuntimeError(hipErrorInvalidHandle)));
@@ -1456,7 +1489,6 @@ TEST_F(FastpathAsyncIO, syslogCalledWhenCleanupEnqueueAlsoFails)
     EXPECT_CALL(*mbuffer, getGpuId).WillOnce(Return(0));
     EXPECT_CALL(*mstream, getHipDevice).WillOnce(Return(0));
     EXPECT_CALL(masync_monitor, addOp);
-    EXPECT_CALL(*mstream, getLock);
     EXPECT_CALL(*mstream, getHipStream).Times(AnyNumber());
     EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_fastpath_copy), _))
         .WillOnce(Throw(Hip::RuntimeError(hipErrorInvalidHandle)));
@@ -1480,7 +1512,6 @@ TEST_F(FastpathAsyncIO, orchestratorEnqueuesFallbackWhenScoreNonNegative)
     EXPECT_CALL(*mbuffer, getGpuId).WillOnce(Return(0));
     EXPECT_CALL(*mstream, getHipDevice).WillOnce(Return(0));
     EXPECT_CALL(masync_monitor, addOp);
-    EXPECT_CALL(*mstream, getLock);
     EXPECT_CALL(*mstream, getHipStream).Times(2);
     EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_fastpath_copy), _));
     EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_io_join), _));
@@ -1505,7 +1536,6 @@ TEST_F(FastpathAsyncIO, orchestratorSkipsFallbackWhenScoreNegative)
     EXPECT_CALL(*mbuffer, getGpuId).WillOnce(Return(0));
     EXPECT_CALL(*mstream, getHipDevice).WillOnce(Return(0));
     EXPECT_CALL(masync_monitor, addOp);
-    EXPECT_CALL(*mstream, getLock);
     EXPECT_CALL(*mstream, getHipStream).Times(2);
     EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_fastpath_copy), _));
     EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_io_join), _));
@@ -1530,7 +1560,6 @@ TEST_F(FastpathAsyncIO, orchestratorSwallowsFallbackEnqueueFailure)
     EXPECT_CALL(*mbuffer, getGpuId).WillOnce(Return(0));
     EXPECT_CALL(*mstream, getHipDevice).WillOnce(Return(0));
     EXPECT_CALL(masync_monitor, addOp);
-    EXPECT_CALL(*mstream, getLock);
     EXPECT_CALL(*mstream, getHipStream).Times(2);
     EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_fastpath_copy), _));
     EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_io_join), _));
@@ -1556,7 +1585,6 @@ TEST_F(FastpathAsyncIO, ioHoldsStreamOnWaitValue)
     EXPECT_CALL(*mbuffer, getGpuId).WillOnce(Return(0));
     EXPECT_CALL(*mstream, getHipDevice).WillOnce(Return(0));
     EXPECT_CALL(masync_monitor, addOp);
-    EXPECT_CALL(*mstream, getLock);
     EXPECT_CALL(*mstream, getHipStream).Times(AnyNumber());
     {
         ::testing::InSequence seq;
@@ -1578,7 +1606,6 @@ TEST_F(FastpathAsyncIO, partialEnqueueAbandonsOp)
     EXPECT_CALL(*mbuffer, getGpuId).WillOnce(Return(0));
     EXPECT_CALL(*mstream, getHipDevice).WillOnce(Return(0));
     EXPECT_CALL(masync_monitor, addOp).WillOnce([&op](auto added) { op = std::move(added); });
-    EXPECT_CALL(*mstream, getLock);
     EXPECT_CALL(*mstream, getHipStream).Times(AnyNumber());
     // The IO host function is queued, but the stream can't be held for it.
     EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_fastpath_copy), _));
