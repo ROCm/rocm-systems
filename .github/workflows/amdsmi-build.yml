@@ -139,13 +139,29 @@ jobs:
           set -euo pipefail
           # The script autodetects package manager, format, and distro
           # quirks (RHEL10/AlmaLinux8 QA_RPATHS, AzureLinux3
-          # more_itertools, etc.) from /etc/os-release.
+          # more_itertools, etc.) from /etc/os-release. Every runner here has a
+          # GPU, so verify in full: a runner that loses its GPU fails instead of
+          # passing as no-gpu.
           python3 "${{ env.PROJECT_DIR }}/tests/amdsmi_build/run_amdsmi_build.py" \
             --project-dir "${{ env.PROJECT_DIR }}" \
             --os-label "${{ matrix.os }}" \
+            --verify-mode full \
             --test-results-dir "/tmp/test-results-${{ matrix.os }}"
 
-      # The previous step exits non-zero if any build/install/wheel-verify
+      # The build step verifies in full. This one repeats the checks that need no
+      # driver (library dependencies, the CLI starts, the module imports), so the
+      # no-gpu branch, and the lib or lib64 lookup behind it, run on every OS here.
+      - name: Verify the install without the driver
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          python3 "${{ env.PROJECT_DIR }}/tests/amdsmi_build/run_amdsmi_build.py" \
+            --project-dir "${{ env.PROJECT_DIR }}" \
+            --os-label "${{ matrix.os }}" \
+            --verify-only --verify-mode no-gpu \
+            --test-results-dir "/tmp/test-results-${{ matrix.os }}"
+
+      # The previous steps exit non-zero if any build/install/wheel-verify
       # stage failed; on failure we dump the per-stage result files for
       # quick triage in the GitHub Actions log. Full logs are still
       # uploaded via the test-results artifact below.
@@ -153,7 +169,7 @@ jobs:
         if: failure()
         run: |
           set +e
-          for f in build_result.txt install_result.txt verify_wheel_result.txt; do
+          for f in build_result.txt install_result.txt verify_wheel_result.txt verify_no_gpu_result.txt; do
             path="/tmp/test-results-${{ matrix.os }}/$f"
             if [ -f "$path" ]; then
               echo "===== $f ====="

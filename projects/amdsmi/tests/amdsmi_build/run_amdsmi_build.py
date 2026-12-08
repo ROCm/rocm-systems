@@ -14,7 +14,7 @@ results are written to --test-results-dir with well-known filenames for CI uploa
 
 Prerequisites
 =============
-* Python 3.8+
+* Python 3.7+
 * CMake >= 3.16
 * A C/C++ toolchain (gcc/g++ or clang)
 * Root / sudo privileges (package install touches /opt/rocm)
@@ -82,6 +82,14 @@ individual stages.  For example, to re-run only the tests against an existing
 build directory:
 
     sudo python3 run_amdsmi_build.py --skip-build
+
+Verification
+============
+--verify-mode picks how the install is verified: "full" (`amd-smi version` and
+amdsmi_init(), which need the amdgpu driver), "no-gpu" (checks that need no driver)
+or "auto" (default: full when an AMD GPU is on the PCI bus, otherwise no-gpu).
+CI passes "full" so a runner that loses its GPU fails instead of passing as no-gpu,
+and then runs "--verify-only --verify-mode no-gpu" so the no-gpu checks run there too.
 
 Output
 ======
@@ -195,7 +203,7 @@ import sysconfig
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, List, Optional
+from typing import Iterable, List, NoReturn, Optional, Tuple
 
 DEFAULT_LOG_DIR = Path("logs") / "amdsmi"
 
@@ -247,15 +255,24 @@ def run_command(
         try:
             for fh in handles:
                 fh.write(f"{prefix}\n")
-            proc = subprocess.Popen(
-                cmd_list,
-                cwd=str(cwd) if cwd else None,
-                env=env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                bufsize=1,
-            )
+            try:
+                proc = subprocess.Popen(
+                    cmd_list,
+                    cwd=str(cwd) if cwd else None,
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                    bufsize=1,
+                )
+            except OSError as exc:
+                # The command could not be started (for example, not installed): 127 is
+                # the shell's exit code for that, so it reads like any failed command.
+                message = f"could not run {cmd_list[0]}: {exc}\n"
+                sys.stdout.write(message)
+                for fh in handles:
+                    fh.write(message)
+                raise CommandError(name, cmd_list, 127, log_path) from exc
             # proc.stdout is guaranteed non-None because stdout=PIPE above.
             for line in proc.stdout:
                 sys.stdout.write(line)
@@ -813,7 +830,167 @@ def locate_package(build_dir: Path, package_format: str) -> Path:
     return max(matches, key=lambda p: p.stat().st_mtime)
 
 
-def install_package(cfg: "RunnerConfig", package_path: Path) -> None:
+AMD_VENDOR_ID = 0x1002
+# PCI base classes of a GPU: display controller and processing accelerator. The same rule
+# the CLI uses to find GPU hardware (DRIVER_DEVICES in amdsmi_cli/amdsmi_helpers.py).
+GPU_PCI_BASE_CLASSES = (0x03, 0x12)
+
+
+def host_has_amd_gpu(pci_dir: Optional[Path] = None) -> bool:
+    """True when an AMD GPU is on the PCI bus and no other driver owns it.
+
+    A GPU bound to another driver, such as vfio-pci for a VM, is not usable here, so it does
+    not count. The driver does not have to be loaded: a host with a GPU and no driver is
+    exactly the case the full verification has to catch.
+    """
+    pci_dir = pci_dir or Path("/sys/bus/pci/devices")
+    try:
+        devices = sorted(pci_dir.iterdir())
+    except OSError:
+        return False
+    for dev in devices:
+        try:
+            vendor = int((dev / "vendor").read_text(encoding="ascii").strip(), 16)
+            # sysfs "class" is the 24-bit code 0xBBSSPP: base class, subclass, interface.
+            base_class = int((dev / "class").read_text(encoding="ascii").strip(), 16) >> 16
+            driver = Path(os.readlink(dev / "driver")).name if (dev / "driver").is_symlink() else ""
+        except (OSError, ValueError):
+            continue
+        if vendor == AMD_VENDOR_ID and base_class in GPU_PCI_BASE_CLASSES:
+            if driver in ("", "amdgpu"):
+                return True
+    return False
+
+
+def resolve_verify_mode(mode: str) -> str:
+    """Turn --verify-mode into "full" or "no-gpu". "auto" looks for an AMD GPU."""
+    if mode != "auto":
+        return mode
+    return "full" if host_has_amd_gpu() else "no-gpu"
+
+
+def _fail_stage(name: str, cmd: List[str], message: str, log_dir: Path) -> NoReturn:
+    """Raise a CommandError for a check that is not a command, with a log of why."""
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log_path = log_dir / f"{_timestamp()}-{name}.log"
+    # Append: run_command() may have written this log in the same second.
+    with log_path.open("a", encoding="utf-8") as fh:
+        fh.write(message + "\n")
+    raise CommandError(name, cmd, 1, log_path)
+
+
+def verify_library_deps(cfg: "RunnerConfig", rocm_binary: Path) -> None:
+    """Fail if libamd_smi.so is missing or has a dependency the loader cannot find."""
+    # CMAKE_INSTALL_LIBDIR is lib on Debian and lib64 on RPM distros.
+    root = rocm_binary.parent.parent
+    lib_dirs = [root / "lib", root / "lib64"]
+    for lib_dir in lib_dirs:
+        libs = sorted(lib_dir.glob("libamd_smi.so*"))
+        if libs:
+            lib = lib_dir / "libamd_smi.so"
+            cmd = ["ldd", str(lib if lib.exists() else libs[0])]
+            break
+    else:
+        _fail_stage(
+            "verify-lib-deps",
+            ["ldd", str(root / "lib" / "libamd_smi.so")],
+            "no libamd_smi.so under " + " or ".join(str(d) for d in lib_dirs),
+            cfg.log_dir,
+        )
+    log_path = run_command(cmd, name="verify-lib-deps", retries=1, log_dir=cfg.log_dir)
+    missing = [ln.strip() for ln in read_log(log_path).splitlines() if "not found" in ln]
+    if missing:
+        _fail_stage(
+            "verify-lib-deps", cmd, "missing dependencies:\n" + "\n".join(missing), cfg.log_dir
+        )
+
+
+def verify_install(cfg: "RunnerConfig", rocm_binary: Path, mode: str) -> str:
+    """Verify the installed package in *mode* ('full' or 'no-gpu'). Returns the mode."""
+    # Verify the install: CLI version + Python import/init/shutdown under the
+    # interpreter the module was actually installed for. The system package
+    # installs amdsmi/ into a specific interpreter's site-packages, so verify
+    # against THAT interpreter, not a bare /usr/bin/python3: this harness itself
+    # repoints /usr/bin/python3 via `alternatives` when it has to bootstrap a
+    # newer python on an old base image (e.g. el8's 3.6), so /usr/bin/python3 at
+    # verify time may be a different minor than the one the module landed under.
+    # Derive the interpreter from the installed CLI's shebang so the check
+    # mirrors what a real user's `amd-smi` invocation resolves to. Fall back to
+    # /usr/bin/python3 (then plain python3) if the shebang can't be read.
+    verify_python = "/usr/bin/python3" if Path("/usr/bin/python3").exists() else "python3"
+    try:
+        cli_target = rocm_binary.resolve() if rocm_binary.exists() else None
+        if cli_target and cli_target.exists():
+            first_line = cli_target.read_text(errors="replace").splitlines()[:1]
+            if first_line and first_line[0].startswith("#!"):
+                tokens = first_line[0][2:].strip().split()
+                interp = tokens[0] if tokens else ""
+                # "#!/usr/bin/env python3" names the interpreter in the second
+                # token; the first is env itself.
+                if os.path.basename(interp) == "env" and len(tokens) > 1:
+                    interp = tokens[1]
+                resolved = interp if Path(interp).exists() else shutil.which(interp)
+                if resolved:
+                    verify_python = resolved
+    except (OSError, IndexError):
+        pass
+    print(f"Verifying import under interpreter: {verify_python}")
+    system_python = verify_python
+    import_smoke = (
+        "import amdsmi; "
+        "print('amdsmi from:', amdsmi.__file__); "
+        "amdsmi.amdsmi_init(); "
+        "amdsmi.amdsmi_shut_down(); "
+        "print('init/shutdown ok')"
+    )
+    verify_commands: List[Tuple[str, List[str]]]
+    print(f"Verification mode: {mode} (requested: {cfg.verify_mode})")
+    if mode == "full":
+        # `amd-smi version` and amdsmi_init() need the amdgpu driver, so a host with a GPU
+        # and no working driver fails here.
+        verify_commands = [
+            ("verify-1", [str(rocm_binary), "version"]),
+            ("verify-2", [system_python, "-c", import_smoke]),
+        ]
+    else:
+        # No AMD GPU (or asked for): check what needs no driver. The library loads, the CLI
+        # starts and the module imports under the interpreter the CLI uses. Hosts with a
+        # GPU get the full verification.
+        verify_library_deps(cfg, rocm_binary)
+        import_only = "import amdsmi; print('amdsmi from:', amdsmi.__file__)"
+        verify_commands = [
+            ("verify-cli-help", [str(rocm_binary), "--help"]),
+            ("verify-import", [system_python, "-c", import_only]),
+        ]
+    for name, verify_cmd in verify_commands:
+        try:
+            run_command(verify_cmd, name=name, retries=1, log_dir=cfg.log_dir)
+        except CommandError as exc:
+            print(f"Verification command failed: {exc}")
+            raise
+    return mode
+
+
+def verify_only(cfg: "RunnerConfig") -> None:
+    """Verify the package that is already installed, and record the result for the summary."""
+    mode = resolve_verify_mode(cfg.verify_mode)
+    label = mode.upper()
+    result = f"verify_{mode.replace('-', '_')}_result.txt"
+    try:
+        verify_install(cfg, Path("/opt/rocm/bin/amd-smi"), mode)
+    except CommandError as exc:
+        _write_result(
+            cfg.test_results_dir,
+            result,
+            f"VERIFY {label} FAILED: {exc.name} exited {exc.code}\n\n"
+            f"Log ({exc.log_path}):\n{read_log(exc.log_path)}",
+        )
+        report_and_raise("VERIFY", exc)
+    _write_result(cfg.test_results_dir, result, f"VERIFY {label} PASSED")
+
+
+def install_package(cfg: "RunnerConfig", package_path: Path) -> str:
+    """Install the package and verify it. Returns the verification mode that ran."""
     print(f"Installing package {package_path}")
     if cfg.package_manager == "apt":
         if cfg.refresh_apt:
@@ -887,49 +1064,7 @@ def install_package(cfg: "RunnerConfig", package_path: Path) -> None:
         symlink_path.symlink_to(rocm_binary)
         print(f"Linked {symlink_path} -> {rocm_binary}")
 
-    # Verify installation: CLI version + Python import/init/shutdown under the
-    # interpreter the module was actually installed for. The system package
-    # installs amdsmi/ into a specific interpreter's site-packages, so verify
-    # against THAT interpreter, not a bare /usr/bin/python3: this harness itself
-    # repoints /usr/bin/python3 via `alternatives` when it has to bootstrap a
-    # newer python on an old base image (e.g. el8's 3.6), so /usr/bin/python3 at
-    # verify time may be a different minor than the one the module landed under.
-    # Derive the interpreter from the installed CLI's shebang so the check
-    # mirrors what a real user's `amd-smi` invocation resolves to. Fall back to
-    # /usr/bin/python3 (then plain python3) if the shebang can't be read.
-    verify_python = "/usr/bin/python3" if Path("/usr/bin/python3").exists() else "python3"
-    try:
-        cli_target = rocm_binary.resolve() if rocm_binary.exists() else None
-        if cli_target and cli_target.exists():
-            first_line = cli_target.read_text(errors="replace").splitlines()[:1]
-            if first_line and first_line[0].startswith("#!"):
-                tokens = first_line[0][2:].strip().split()
-                interp = tokens[0] if tokens else ""
-                # "#!/usr/bin/env python3" names the interpreter in the second
-                # token; the first is env itself.
-                if os.path.basename(interp) == "env" and len(tokens) > 1:
-                    interp = tokens[1]
-                resolved = interp if Path(interp).exists() else shutil.which(interp)
-                if resolved:
-                    verify_python = resolved
-    except (OSError, IndexError):
-        pass
-    print(f"Verifying import under interpreter: {verify_python}")
-    system_python = verify_python
-    import_smoke = (
-        "import amdsmi; "
-        "print('amdsmi from:', amdsmi.__file__); "
-        "amdsmi.amdsmi_init(); "
-        "amdsmi.amdsmi_shut_down(); "
-        "print('init/shutdown ok')"
-    )
-    verify_commands = [[str(rocm_binary), "version"], [system_python, "-c", import_smoke]]
-    for idx, verify_cmd in enumerate(verify_commands, start=1):
-        try:
-            run_command(verify_cmd, name=f"verify-{idx}", retries=1, log_dir=cfg.log_dir)
-        except CommandError as exc:
-            print(f"Verification command failed: {exc}")
-            raise
+    return verify_install(cfg, rocm_binary, resolve_verify_mode(cfg.verify_mode))
 
 
 # ---------------------------------------------------------------------------
@@ -955,12 +1090,7 @@ def verify_wheel_site_packages(cfg: "RunnerConfig") -> None:
         # instead. The runner is a disposable container, so overriding PEP 668
         # is safe here.
         install_cmd.append("--break-system-packages")
-    run_command(
-        install_cmd,
-        name="pip-install-wheel",
-        retries=1,
-        log_dir=cfg.log_dir,
-    )
+    run_command(install_cmd, name="pip-install-wheel", retries=1, log_dir=cfg.log_dir)
 
     run_command(
         ["python3", "-m", "pip", "show", "amdsmi"],
@@ -1133,6 +1263,8 @@ class RunnerConfig:
     qa_rpaths: bool
     skip_build: bool
     skip_install: bool
+    verify_only: bool
+    verify_mode: str
     upgrade_from: "Optional[Path]"
     python_interpreters: "Optional[str]"
 
@@ -1179,6 +1311,21 @@ def parse_args() -> RunnerConfig:
         "--skip-build", action="store_true", help="Skip build step (use existing build dir)"
     )
     parser.add_argument("--skip-install", action="store_true", help="Skip package installation")
+    parser.add_argument(
+        "--verify-only",
+        action="store_true",
+        help="Only verify the package that is already installed, in the --verify-mode, and "
+        "skip the build and every other stage",
+    )
+    parser.add_argument(
+        "--verify-mode",
+        choices=["auto", "full", "no-gpu"],
+        default="auto",
+        help="How to verify the install. full: `amd-smi version` and amdsmi_init(), which "
+        "need the amdgpu driver. no-gpu: checks that need no driver (library dependencies, "
+        "CLI starts, module imports). auto (default): full when an AMD GPU is on the PCI bus, "
+        "otherwise no-gpu.",
+    )
     parser.add_argument(
         "--upgrade-from",
         type=Path,
@@ -1235,6 +1382,8 @@ def parse_args() -> RunnerConfig:
         qa_rpaths=args.qa_rpaths or profile.get("qa_rpaths", False),
         skip_build=args.skip_build,
         skip_install=args.skip_install,
+        verify_only=args.verify_only,
+        verify_mode=args.verify_mode,
         upgrade_from=args.upgrade_from,
         python_interpreters=args.python_interpreters,
     )
@@ -1422,6 +1571,10 @@ def main() -> None:
     print(f"Package manager: {cfg.package_manager} (format {cfg.package_format})")
     print(f"OS label: {cfg.os_label}")
 
+    if cfg.verify_only:
+        verify_only(cfg)
+        return
+
     # 1. Install more_itertools if requested (e.g. AzureLinux3)
     if cfg.install_more_itertools:
         install_more_itertools(cfg.log_dir, cfg.retries)
@@ -1508,7 +1661,7 @@ def main() -> None:
     # 5. Install
     if not cfg.skip_install:
         try:
-            install_package(cfg, artifact)
+            verify_mode = install_package(cfg, artifact)
         except CommandError as exc:
             _write_result(
                 cfg.test_results_dir,
@@ -1518,7 +1671,9 @@ def main() -> None:
             )
             report_and_raise("INSTALL", exc)
         _write_result(
-            cfg.test_results_dir, "install_result.txt", f"INSTALL PASSED\nPackage: {artifact}"
+            cfg.test_results_dir,
+            "install_result.txt",
+            f"INSTALL PASSED\nPackage: {artifact}\nVerification: {verify_mode}",
         )
 
     # 6. Verify wheel in site-packages

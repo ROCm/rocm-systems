@@ -30,9 +30,9 @@ exclude: |
     docs/
     | .*\.(md|rst|rtf)$
     | \.readthedocs\.yaml$
-    | build/
-    | build-.*/
-    | _build/
+    | (^|/)build/
+    | (^|/)build-.*/
+    | (^|/)_build/
     | esmi_ib_library/
     | ualoe_lib/
     | third_party/
@@ -88,6 +88,14 @@ repos:
         language: system
         pass_filenames: false
         files: ^projects/amdsmi/tests/amd_smi_test/.*\.(cc|h)$
+    -   id: amdsmi-build-script-tests
+        name: amd-smi build script tests
+        description: >-
+            Run every test in tests/amdsmi_build (run_amdsmi_build.py and its helpers).
+        entry: python3 -B -m unittest discover -s projects/amdsmi/tests/amdsmi_build
+        language: system
+        pass_filenames: false
+        files: ^projects/amdsmi/tests/amdsmi_build/
     -   id: amdsmi-abi-check-tests
         name: amd-smi ABI check tests
         description: >-
