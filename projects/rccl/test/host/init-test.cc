@@ -6894,8 +6894,12 @@ TEST_F(InitMicrotest, InitRasDiagnostics_OnlyArmsWaitAfterRootQueuesTheRequest) 
     EXPECT_EQ(ncclSuccess, startInitRasDiagnostics(comm.get()));
     EXPECT_EQ(result == ncclSuccess ? 2 : 0, expect.calls);
   }
+  ASSERT_TRUE(queued);
+  comm->rasRegistered = false;
+  EXPECT_EQ(ncclSuccess, startInitRasDiagnostics(comm.get()));
+  EXPECT_EQ(2, expect.calls); // The unregistered rank has no RAS entry that could release a wait.
   EXPECT_EQ(2, run.calls);
-  EXPECT_EQ(4, broadcast.calls);
+  EXPECT_EQ(5, broadcast.calls);
 }
 
 TEST_F(InitMicrotest, CommDestroySync_WaitsForInitTimeRasDiagnosticsBeforeTeardown) {

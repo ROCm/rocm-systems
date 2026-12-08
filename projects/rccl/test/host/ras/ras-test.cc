@@ -408,9 +408,14 @@ TEST_F(RasMicrotest, DiagInitAbortReleasesAWaitingTeardown) {
 }
 
 TEST_F(RasMicrotest, DiagInitOnlyReleasesLocalRanksOfTheRequestedGeneration) {
-  DiagInitComm first(1), sibling(1), second(2);
-  ras_test::InstallNcclComms({&first.comm, &sibling.comm, &second.comm});
+  DiagInitComm first(1), sibling(1), second(2), initializing(1);
+  initializing.comm.peerInfoValid = false;
+  initializing.comm.peerInfo = nullptr;
+  ras_test::InstallNcclComms({&first.comm, &sibling.comm, &second.comm, &initializing.comm});
+  rasDiagInitReceived(first.ctx.commFilter, first.ctx.generation);
   rasDiagInitCollected(&first.ctx);
+  EXPECT_FALSE(initializing.comm.rasInitDiagReceived);
+  EXPECT_FALSE(initializing.comm.rasInitDiagCollected);
   ncclRasCommExpectDiagnostics(&sibling.comm); // Local registration can follow collection.
   ncclRasCommExpectDiagnostics(&second.comm);
   EXPECT_TRUE(first.comm.rasInitDiagCollected);
