@@ -77,46 +77,55 @@ static const int kBenchReps = 7;
 
 static void printUsage(const char* prog) {
   std::printf(
-      "Usage: %s [-d DEVICE] [-f] [-b] [--op OP] [--iters N] [-h]\n"
+      "Usage: %s [-d DEVICE] [-a] [-f] [-b] [--op OP] [--iters N] [-h]\n"
       "\n"
-      "Probe FP8 hardware intrinsics on each GPU. Three independent modes:\n"
-      "what the toolchain can emit here, what executes correctly, and what is\n"
-      "fastest. Modes combine; at least one always runs.\n"
+      "Probe FP8 hardware intrinsics on each GPU. Three modes answer three\n"
+      "questions: what the toolchain can emit here, what executes correctly,\n"
+      "and what is fastest.\n"
+      "\n"
+      "Running with no mode flag benchmarks. Naming any mode runs exactly the\n"
+      "ones you name, so the flags combine freely.\n"
       "\n"
       "MODES\n"
-      "  (default)         Availability. Auto-discovered FP8/BF8 builtins are\n"
-      "                    checked with __builtin_amdgcn_is_invocable(). The\n"
-      "                    list comes from the installed Clang, so it tracks\n"
-      "                    the toolchain. Nothing is executed.\n"
+      "  -b, --benchmark   Time each reduce path and rank by throughput.\n"
+      "                    This is the default when no mode is given.\n"
+      "                    Operands stay in registers, so the figure is\n"
+      "                    conversion throughput, not memory bandwidth.\n"
+      "                    Paths this GPU cannot run are listed as [n/a].\n"
+      "  -a, --availability\n"
+      "                    Which FP8/BF8 builtins are invocable, via\n"
+      "                    __builtin_amdgcn_is_invocable(). The list is\n"
+      "                    auto-discovered from the installed Clang, so it\n"
+      "                    tracks the toolchain. Nothing is executed.\n"
       "                      [yes]  invocable for this offload target\n"
       "                      [n/a]  known to the toolchain, not this GPU\n"
       "  -f, --functional  Execute each path and check the result.\n"
       "                      [yes]  ran and matched\n"
       "                      [fail] ran and was wrong\n"
       "                      [n/a]  not invocable here\n"
-      "  -b, --bench       Time each reduce path and rank by throughput.\n"
-      "                    Operands stay in registers, so the figure is\n"
-      "                    conversion throughput, not memory bandwidth.\n"
       "\n"
       "OPTIONS\n"
       "  -d DEVICE         Probe one GPU by index (default: every visible GPU)\n"
-      "      --op OP       With -b, which reduce operation to time:\n"
+      "      --op OP       Which reduce operation to time:\n"
       "                      sum   packed add\n"
       "                      min   packed minimum\n"
       "                      max   packed maximum\n"
       "                      all   every operation (default)\n"
       "                    Each operation is ranked on its own, since a sum\n"
       "                    and a min do different work.\n"
-      "      --iters N     With -b, inner-loop iterations per thread\n"
-      "                    (default %d). Throughput is flat in N; raise it to\n"
-      "                    shrink launch overhead, lower it for a quick pass.\n"
+      "      --iters N     Inner-loop iterations per thread (default %d).\n"
+      "                    Throughput is flat in N; raise it to shrink launch\n"
+      "                    overhead, lower it for a quick pass.\n"
       "  -h, --help        Show this help\n"
       "\n"
       "EXAMPLES\n"
-      "  ./reduceOpBench                   every GPU, availability only\n"
-      "  ./reduceOpBench -d 0 -f           one GPU, plus correctness\n"
-      "  ./reduceOpBench -d 0 -b --op min  one GPU, time the min paths\n"
-      "  ./reduceOpBench -d 0 -f -b        one GPU, all three modes\n"
+      "  ./reduceOpBench                   every GPU, benchmark\n"
+      "  ./reduceOpBench -d 0              one GPU, benchmark\n"
+      "  ./reduceOpBench -d 0 --op min     one GPU, time the min paths\n"
+      "  ./reduceOpBench -a                every GPU, availability only\n"
+      "  ./reduceOpBench -a -f             availability and correctness, no\n"
+      "                                    timing\n"
+      "  ./reduceOpBench -d 0 -a -f -b     one GPU, all three modes\n"
       "\n"
       "BUILD-TIME KNOBS (see the Makefile)\n"
       "  ROCM_PATH         ROCm install to read builtins from (default\n"
@@ -401,6 +410,7 @@ static void runBench(int device, int iters, int opFilter) {
 
 int main(int argc, char** argv) {
   int device = -1;
+  bool avail = false;
   bool functional = false;
   bool bench = false;
   int iters = kDefaultIters;
@@ -411,11 +421,16 @@ int main(int argc, char** argv) {
       printUsage(argv[0]);
       return 0;
     }
+    if (!std::strcmp(argv[i], "-a") || !std::strcmp(argv[i], "--availability")) {
+      avail = true;
+      continue;
+    }
     if (!std::strcmp(argv[i], "-f") || !std::strcmp(argv[i], "--functional")) {
       functional = true;
       continue;
     }
-    if (!std::strcmp(argv[i], "-b") || !std::strcmp(argv[i], "--bench")) {
+    if (!std::strcmp(argv[i], "-b") || !std::strcmp(argv[i], "--bench") ||
+        !std::strcmp(argv[i], "--benchmark")) {
       bench = true;
       continue;
     }
@@ -454,6 +469,10 @@ int main(int argc, char** argv) {
     return 1;
   }
 
+  // A bare run benchmarks. Naming any mode selects exactly those instead, so
+  // -a or -f on its own is a quick check with no timing pass.
+  if (!avail && !functional && !bench) bench = true;
+
   int nGpus = 0;
   HIPCHECK(hipGetDeviceCount(&nGpus));
   if (nGpus < 1) {
@@ -462,14 +481,16 @@ int main(int argc, char** argv) {
   }
 
   std::printf("reduceOpBench GPU hardware probe (HIP %d, %d GPU(s))\n", HIP_VERSION, nGpus);
-  std::printf("Mode: auto-discover from the installed toolchain");
-  if (functional) std::printf(" + functional suite");
-  if (bench) std::printf(" + throughput benchmark");
+  std::printf("Mode:");
+  const char* sep = " ";
+  if (avail) { std::printf("%savailability", sep); sep = " + "; }
+  if (functional) { std::printf("%sfunctional suite", sep); sep = " + "; }
+  if (bench) std::printf("%sthroughput benchmark", sep);
   std::printf("\n");
   std::printf("Note: rebuild with --offload-arch=native if GPU arch differs.\n\n");
 
   auto runOne = [&](int d) {
-    probeAuto(d);
+    if (avail) probeAuto(d);
     if (functional) probeFunctional(d);
     if (bench) runBench(d, iters, opFilter);
   };
