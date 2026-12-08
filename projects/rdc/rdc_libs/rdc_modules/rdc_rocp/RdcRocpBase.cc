@@ -271,6 +271,7 @@ rdc_status_t RdcRocpBase::init_rocp_if_not() {
     if (samplers.size() != agents.size()) {
       RDC_LOG(RDC_ERROR, "Profiler has " << agents.size() << " GPU agents and " << samplers.size()
                                          << " counter samplers");
+      m_init_status = RDC_ST_FAIL_LOAD_MODULE;
       return m_init_status;
     }
 

@@ -206,11 +206,11 @@ rocprofiler_status_t rocprofiler_configure_device_counting_service(
 rocprofiler_status_t rocprofiler_start_context(rocprofiler_context_id_t ctx) {
   Context* c = find_context(ctx);
   if (c == nullptr) return ROCPROFILER_STATUS_ERROR_CONTEXT_NOT_FOUND;
+  if (c->active) return ROCPROFILER_STATUS_SUCCESS;
   if (fails(Call::Start, c->agent)) {
     c->active = true;
     return ROCPROFILER_STATUS_ERROR;
   }
-  if (c->active) return ROCPROFILER_STATUS_SUCCESS;
   c->active = true;
   if (c->service != nullptr) {
     c->service(ctx, {kAgentBase + static_cast<uint64_t>(c->agent)}, &set_config, c->user_data);

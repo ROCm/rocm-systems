@@ -112,7 +112,8 @@ class RdcRocpBase {
   /**
    * @brief Starts the profiler at the first read: hsa_init(), the agents and their
    * samplers, and the entity map. Runs once, and every later call returns the first one's
-   * status, so a profiler that cannot start fails each read.
+   * status, so a profiler that cannot start fails each read: RDC_ST_NOT_SUPPORTED when it
+   * finds no GPU agent, RDC_ST_FAIL_LOAD_MODULE when it fails or lacks a sampler for an agent.
    */
   rdc_status_t init_rocp_if_not();
 

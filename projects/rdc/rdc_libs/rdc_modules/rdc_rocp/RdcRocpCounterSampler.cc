@@ -186,7 +186,8 @@ void CounterSampler::sample_context(std::vector<rocprofiler_record_counter_t>& o
   const rocprofiler_status_t started = rocprofiler_start_context(ctx_);
   if (started != ROCPROFILER_STATUS_SUCCESS) {
     // rocprofiler-sdk makes a context active before it starts its counting, and a start that
-    // fails there leaves it active: stop it, so that it holds nothing until the next read.
+    // fails there leaves it active: stop it, so that it holds nothing until the next read. The
+    // stop's status is not checked: a context that the failed start left inactive is not found.
     rocprofiler_stop_context(ctx_);
   }
   RocprofilerCall([&]() { return started; }, "start context", __FILE__, __LINE__);
