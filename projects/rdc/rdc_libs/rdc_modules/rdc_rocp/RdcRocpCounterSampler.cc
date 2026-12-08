@@ -120,21 +120,6 @@ const std::string& CounterSampler::decode_record_name(
   return unknown_counter;
 }
 
-std::unordered_map<std::string, size_t> CounterSampler::get_record_dimensions(
-    const rocprofiler_record_counter_t& rec) {
-  std::unordered_map<std::string, size_t> out;
-  rocprofiler_counter_id_t counter_id = {.handle = 0};
-  rocprofiler_query_record_counter_id(rec.id, &counter_id);
-  auto dims = get_counter_dimensions(counter_id);
-
-  for (auto& dim : dims) {
-    size_t pos = 0;
-    rocprofiler_query_record_dimension_position(rec.id, dim.id, &pos);
-    out.emplace(dim.name, pos);
-  }
-  return out;
-}
-
 void CounterSampler::sample_counter_values(const std::vector<std::string>& counters,
                                            std::vector<rocprofiler_record_counter_t>& out,
                                            uint64_t duration) {
@@ -286,19 +271,6 @@ std::unordered_map<std::string, rocprofiler_counter_id_t> CounterSampler::get_su
     out.emplace(info.name, counter);
   }
   return out;
-}
-
-std::vector<rocprofiler_counter_record_dimension_info_t> CounterSampler::get_counter_dimensions(
-    rocprofiler_counter_id_t counter) {
-  rocprofiler_counter_info_v1_t info;
-  RocprofilerCall(
-      [&]() {
-        return rocprofiler_query_counter_info(counter, ROCPROFILER_COUNTER_INFO_VERSION_1,
-                                              static_cast<void*>(&info));
-      },
-      "Could not query info for counter", __FILE__, __LINE__);
-  return std::vector<rocprofiler_counter_record_dimension_info_t>{
-      *info.dimensions, *info.dimensions + info.dimensions_count};
 }
 
 int tool_init(rocprofiler_client_finalize_t, void*) {
