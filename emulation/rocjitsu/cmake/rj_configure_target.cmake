@@ -69,7 +69,10 @@ function(rj_configure_target target)
                 ${PROJECT_SOURCE_DIR}/lib/rocjitsu/include
                 ${PROJECT_SOURCE_DIR}/lib/rocjitsu/src
         )
-        target_link_libraries(${target} PRIVATE rocm_runtime::runtime_headers)
+        target_link_libraries(
+            ${target}
+            PRIVATE rocm_runtime::runtime_headers rocjitsu_host_arrays
+        )
     endif()
     if(ARG_GENERATED)
         target_include_directories(${target} PRIVATE ${GENERATED_DIR})
@@ -92,6 +95,17 @@ function(rj_configure_target target)
                     ${target}
                     PRIVATE -Wno-error=maybe-uninitialized
                 )
+                # ppc64le only: GCC 15's array-bounds analysis trips a
+                # false positive in libstdc++ std::uninitialized_* inlining
+                # of rocjitsu's SIMD/vector code (util::native<T>), which
+                # x86_64 does not hit. Demote from error on ppc64 targets
+                # only; the warning stays visible.
+                if(CMAKE_SYSTEM_PROCESSOR MATCHES "ppc64")
+                    target_compile_options(
+                        ${target}
+                        PRIVATE -Wno-error=array-bounds
+                    )
+                endif()
             endif()
         endif()
     endif()
@@ -104,7 +118,7 @@ function(rj_configure_target target)
 
     # Configuration fixture path.
     if(ARG_CONFIG_DIRS)
-        rj_add_test_path(${target} CONFIG_DIR "${CMAKE_SOURCE_DIR}/configs")
+        rj_add_test_path(${target} CONFIG_DIR "${PROJECT_SOURCE_DIR}/configs")
     endif()
 
     # Schema dependency.

@@ -23,6 +23,7 @@
 #include "allocator.h"
 #include "dev_runtime.h"
 #include "sym_kernels.h"
+#include "algorithms/gin/gin_all_gather.h"
 #include "algorithms/gin/gin_alltoall.h"
 #include "algorithms/gin/gin_all_reduce.h"
 #include "ce_coll.h"
@@ -304,7 +305,7 @@ struct ncclTaskColl {
   int nvlsCTAs;
   int cgaClusterSize;
   // Resolved algorithm selection, captured at append time for the same reason.
-  uint64_t algMask;    // set bit == algorithm allowed by the filter; 0 == automatic (no filter)
+  rcclTuningMask algMask; // Set bit == algorithm allowed by the filter; empty == automatic (no filter)
   int forceAlgSelection; // 1 (default) == error on unsatisfiable selection; 0 == fall back to automatic
   int CTAPolicy;  // resolved effective CTAPolicy for this task
   // Per-call profiler annotation (0 == untagged), resolved at task-append time and
@@ -711,6 +712,7 @@ struct ncclComm {
   int minNetCount; // Minimum number of network devices local to a rank
   float minLocalNetBw; // Minimum total network bandwidth local to a GPU
   float minNetBw; // Minimum bw of any network device local to a rank
+  int maxDevsPerNic; // Maximum number of physical devices in any merged network device
 
   ncclNet_t* ncclNet;
   void* netContext;
@@ -835,6 +837,9 @@ struct ncclComm {
 
   ncclCheckMode_t checkMode;
   bool dmaBufSupport;
+  // RCCL: multi-segment registration is on and the comm's net / RMA plugin registers one MR per physical segment.
+  bool rcclMultiSegNet;
+  bool rcclMultiSegRma;
   bool ccEnable;
 
   // Counter for tracking CUDA launches (P2P and collectives included)
@@ -1025,6 +1030,7 @@ struct ncclComm {
 #endif
 
   ncclConfig_t config;
+  bool allRanksBlocking;
   // initState is to more conveniently reclaim resources when errors happen.
   ncclResult_t initState;
   // flag to indicate if ncclCommFinalize() is called
@@ -1102,6 +1108,7 @@ struct ncclComm {
 
   struct ncclDevrState devrState; // The symmetric runtime state
   struct ncclSymkState symkState; // The symmetric kernels state (built on previous)
+  struct ncclGinAllGatherState ginAllGatherState; // GIN-SDMA allgather state (private devComm)
   struct ncclGinA2AState ginA2AState; // GIN-SDMA alltoall state (private devComm)
   struct ncclGinAllReduceState ginAllReduceState; // GIN-SDMA AllReduce state (private devComm)
 

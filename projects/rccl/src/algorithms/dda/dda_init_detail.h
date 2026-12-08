@@ -76,6 +76,33 @@ inline size_t ddaFabricScratchSizing(int nRanks, int64_t overrideBytes, int64_t 
   return bytes;
 }
 
+// What each rank publishes on the first bootstrap gather of fabric DDA init.
+struct DdaFabricInitInfo {
+  uint64_t scratchBytes; // 0: this rank cannot set up the fabric path
+  int32_t blocksCap;     // this rank's block cap (CU-derived, lowered by RCCL_DDA_FABRIC_MAXBLOCKS)
+  int32_t pad;
+};
+
+// The block count every rank launches, or 0 if all ranks must fall back.
+// A rank forces the fallback if it cannot set up the fabric path, publishes a
+// block cap below 1, or sizes its scratch differently from rank 0: peers write
+// into each other's scratch at offsets derived from their own size.
+// Every rank gets the same gathered infos, so every rank returns the same value.
+// *firstBadRank is the first rank that forced the fallback, else -1.
+inline int ddaFabricAgreedBlocks(const DdaFabricInitInfo* infos, int nRanks, int* firstBadRank) {
+  *firstBadRank = -1;
+  int nBlocks = 0;
+  for (int r = 0; r < nRanks; ++r) {
+    const DdaFabricInitInfo& info = infos[r];
+    if (info.scratchBytes == 0 || info.blocksCap < 1 || info.scratchBytes != infos[0].scratchBytes) {
+      *firstBadRank = r;
+      return 0;
+    }
+    if (r == 0 || info.blocksCap < nBlocks) nBlocks = info.blocksCap;
+  }
+  return nBlocks;
+}
+
 // Per-comm IPC barrier state stored in ncclComm::ddaIpcBarrierState.
 struct DdaIpcBarrierState {
   std::unique_ptr<dda::common::IpcGpuBarrierResources> resources;

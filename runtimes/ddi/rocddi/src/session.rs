@@ -12,8 +12,8 @@
 use crate::device::{Device, DeviceResources};
 use crate::driver::{self, ConfigurableDriver, DriverConfiguration, DriverInstance};
 use crate::memory::Allocation;
-use crate::memory::storage::Shared;
 use crate::memory::storage::TryPush;
+use crate::memory::storage::{RetainOnDrop, Shared};
 use crate::os::{ProcessIdentity, native_error};
 use crate::topology::{Endpoint, TopologyGraphSnapshot};
 use crate::{Error, ErrorKind};
@@ -112,7 +112,7 @@ struct DriverRegistry {
 /// whose cleanup has not been proved.
 #[must_use = "retry native shutdown until it succeeds or retain this owner"]
 pub struct SessionRetirement {
-    session: Option<Session>,
+    session: Option<RetainOnDrop<Session>>,
 }
 
 impl SessionRetirement {
@@ -131,17 +131,9 @@ impl SessionRetirement {
         };
         let outcome = session.try_close();
         if matches!(outcome, RetirementOutcome::Closed) {
-            self.session = None;
+            drop(self.session.take().map(RetainOnDrop::into_inner));
         }
         outcome
-    }
-}
-
-impl Drop for SessionRetirement {
-    fn drop(&mut self) {
-        if let Some(session) = self.session.take() {
-            std::mem::forget(session);
-        }
     }
 }
 
@@ -202,7 +194,7 @@ impl Session {
     /// Moves a session into an owner that retains failed native cleanup.
     pub fn into_retirement(self) -> SessionRetirement {
         SessionRetirement {
-            session: Some(self),
+            session: Some(RetainOnDrop::new(self)),
         }
     }
 
@@ -672,13 +664,32 @@ impl Session {
     /// incompatible existing ownership, allocation failure, or driver I/O.
     /// Partial driver setup remains owned for safe cleanup or a later retry.
     pub fn activate(&self, endpoint: &Endpoint) -> Result<Device, Error> {
+        self.activate_device(endpoint, false)
+    }
+
+    /// Activates an endpoint and fills optional metadata using the activated
+    /// driver state. This avoids a second discovery pass and temporary render
+    /// connection when the caller needs both a device and its display facts.
+    ///
+    /// # Errors
+    /// Propagates activation and metadata errors. Rejects a driver that
+    /// changes discovered facts during population.
+    pub fn activate_populated(&self, endpoint: &Endpoint) -> Result<Device, Error> {
+        self.activate_device(endpoint, true)
+    }
+
+    fn activate_device(&self, endpoint: &Endpoint, populate: bool) -> Result<Device, Error> {
         let _operation = self.admit()?;
         let driver = self.driver_for_endpoint(endpoint).ok_or(Error::Operation {
             kind: ErrorKind::InvalidArgument,
             detail: "endpoint belongs to another driver instance",
         })?;
         let driver_state = driver.activate(endpoint)?;
-        let endpoint = endpoint.clone();
+        let endpoint = if populate {
+            driver_state.populated_endpoint(endpoint)?
+        } else {
+            endpoint.clone()
+        };
         // Construct family-owned services before publishing the device so a
         // metadata allocation failure cannot leave a partial public handle.
         let resources = DeviceResources::for_activated(&endpoint, &driver_state)?;
@@ -797,6 +808,111 @@ mod tests {
         assert!(matches!(session.try_close(), RetirementOutcome::Busy));
         drop(other);
         assert!(matches!(session.try_close(), RetirementOutcome::Closed));
+    }
+
+    #[test]
+    fn retirement_matches_live_owners_in_every_release_order() {
+        #[derive(Clone, Copy, PartialEq)]
+        enum Action {
+            Retire,
+            Outer,
+            Inner,
+            Leaf,
+            Lease,
+            LeaseClone,
+        }
+        use Action::{Inner, Leaf, Lease, LeaseClone, Outer, Retire};
+
+        // Select from the remaining actions in mixed radix to visit all 6!
+        // orders. The oracle tracks obligations by owner, including a cloned
+        // lease and operations released out of nesting order.
+        for mut order in 0..720 {
+            let (mut session, probes) = test_session(&[[0x62; 16]]);
+            let admission = session.admission.clone();
+            let mut outer = Some(admission.enter().unwrap());
+            let mut inner = Some(admission.enter().unwrap());
+            let mut leaf = Some(admission.enter_leaf().unwrap());
+            let mut lease = Some(admission.lease().unwrap());
+            let mut clone = lease.clone();
+            let mut pending = vec![Retire, Outer, Inner, Leaf, Lease, LeaseClone];
+            while !pending.is_empty() {
+                let index = order % pending.len();
+                order /= pending.len();
+                match pending.swap_remove(index) {
+                    Retire => session.begin_retirement().unwrap(),
+                    Outer => drop(outer.take()),
+                    Inner => drop(inner.take()),
+                    Leaf => drop(leaf.take()),
+                    Lease => drop(lease.take()),
+                    LeaseClone => drop(clone.take()),
+                }
+                let idle = pending.iter().all(|action| *action == Retire);
+                let state = if idle {
+                    assert!(matches!(session.try_close(), RetirementOutcome::Closed));
+                    SessionState::Closed
+                } else {
+                    assert!(matches!(session.try_close(), RetirementOutcome::Busy));
+                    if pending.contains(&Retire) {
+                        SessionState::Open
+                    } else {
+                        SessionState::Retiring
+                    }
+                };
+                assert_eq!(session.state().unwrap(), state);
+                assert_eq!(
+                    probes[0].shutdowns.load(Ordering::Relaxed),
+                    usize::from(idle)
+                );
+
+                // A leaf or lease keeps retirement busy without granting
+                // permission to start a nested transaction.
+                let can_enter = state == SessionState::Open
+                    || pending.contains(&Outer)
+                    || pending.contains(&Inner);
+                assert_eq!(admission.enter().is_ok(), can_enter);
+                assert_eq!(admission.enter_leaf().is_ok(), can_enter);
+                assert_eq!(admission.lease().is_ok(), can_enter);
+            }
+        }
+    }
+
+    #[test]
+    fn driver_installation_requires_matching_lifetime_and_exclusive_unused_identity() {
+        let lifetime = DriverContextLifetime::Session;
+        let make = || Shared::new(TestDriver::new([1; 16], EndpointKind::Npu, lifetime)).unwrap();
+        let rejected = |drivers, lifetime| {
+            Session::from_drivers(drivers, lifetime)
+                .err()
+                .unwrap()
+                .kind()
+        };
+        assert_eq!(
+            rejected(
+                vec![DriverInstance::Test(make())],
+                DriverContextLifetime::Process
+            ),
+            ErrorKind::InvalidArgument
+        );
+        let driver = make();
+        assert_eq!(
+            rejected(
+                vec![
+                    DriverInstance::Test(driver.clone()),
+                    DriverInstance::Test(driver.clone())
+                ],
+                lifetime
+            ),
+            ErrorKind::InvalidArgument
+        );
+        assert_eq!(
+            rejected(vec![DriverInstance::Test(driver.clone())], lifetime),
+            ErrorKind::Busy
+        );
+        drop(driver.admission().enter_leaf().unwrap());
+        assert_eq!(
+            rejected(vec![DriverInstance::Test(driver)], lifetime),
+            ErrorKind::InvalidArgument
+        );
     }
 
     #[test]
@@ -1070,8 +1186,15 @@ mod tests {
     }
 
     #[test]
+    #[allow(unsafe_code)]
     fn retirement_keeps_a_busy_session_for_a_later_shutdown_attempt() {
-        let session = Session::new(DriverContextLifetime::Session).unwrap();
+        let allocator_state = crate::test_support::allocator::State::default();
+        // SAFETY: The callback state outlives successful retirement below.
+        let allocator = unsafe { allocator_state.allocator() };
+        let session = allocator
+            .with_scope(|| Session::new(DriverContextLifetime::Session))
+            .unwrap();
+        assert!(allocator_state.allocations.load(Ordering::Relaxed) > 0);
         let clone = session.clone();
         let mut retirement = session.into_retirement();
         assert_eq!(
@@ -1081,6 +1204,20 @@ mod tests {
         drop(clone);
         retirement.try_destroy().unwrap();
         retirement.try_destroy().unwrap();
+        assert_eq!(
+            allocator_state.frees.load(Ordering::Relaxed),
+            allocator_state.allocations.load(Ordering::Relaxed)
+        );
+    }
+
+    #[test]
+    fn dropping_unfinished_retirement_preserves_its_session_owner() {
+        let mut session = Session::new(DriverContextLifetime::Session).unwrap();
+        let retirement = session.clone().into_retirement();
+        drop(retirement);
+        // The discarded retirement still owns its registry reference. It must
+        // not run Session's destructor and authorize premature native release.
+        assert!(matches!(session.try_close(), RetirementOutcome::Busy));
     }
 
     #[test]
@@ -1456,7 +1593,10 @@ mod tests {
         .unwrap();
         let mut endpoint = session.open_endpoint(id).unwrap();
         assert_eq!(endpoint.product_name, None);
+        let populated = session.activate_populated(&endpoint).unwrap();
         session.populate_endpoint(&mut endpoint).unwrap();
+        assert_eq!(populated.endpoint(), &endpoint);
+        drop(populated);
         assert_eq!(endpoint.product_name.as_deref(), Some("Test endpoint"));
         assert_eq!(endpoint.gpu().unwrap().asic_family_id, 11);
         assert_eq!(
@@ -1977,6 +2117,20 @@ mod portable_tests {
                 false,
             ),
             (
+                GpuTargetProfile::Gfx1201,
+                Some(GpuCopyTransport::PreferUser),
+                true,
+                true,
+                cfg!(target_arch = "x86_64"),
+            ),
+            (
+                GpuTargetProfile::Gfx1201,
+                Some(GpuCopyTransport::PreferUser),
+                true,
+                false,
+                false,
+            ),
+            (
                 GpuTargetProfile::Other,
                 Some(GpuCopyTransport::Kernel),
                 false,
@@ -1995,6 +2149,7 @@ mod portable_tests {
                             sdma: direct
                                 .then_some(crate::topology::GpuUserQueueCapabilities::default()),
                             kernel_sdma: kernel,
+                            sdma_system_cache_control: direct,
                             ..GpuQueueCapabilities::default()
                         },
                         ..GpuInfo::default()

@@ -110,7 +110,7 @@ template <typename V> V sqrt(V index) {
   return value;
 }
 
-// Compute empirical exact roots/reciprocal roots and return requested FP causes from active
+// Compute bit-exact roots/reciprocal roots and return requested FP causes from active
 // lanes only.
 template <bool Reciprocal, typename V>
 uint32_t run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d, const uint32_t *a,

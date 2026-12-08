@@ -657,6 +657,16 @@ typedef enum hipDeviceAttribute_t {
   // Extended attributes for vendors
 } hipDeviceAttribute_t;
 
+/**
+ * @brief Execution affinity types, mirroring CUDA's CUexecAffinityType.
+ */
+typedef enum hipExecAffinityType {
+  hipExecAffinityTypeCUCount = 0,     ///< Compute-unit count affinity (== CU_EXEC_AFFINITY_TYPE_SM_COUNT); always supported
+  hipExecAffinityTypeMax,             ///< Sentinel (== CU_EXEC_AFFINITY_TYPE_MAX)
+  hipExtExecAffinityTypeGranularityCU = 0x1000,   ///< Per-CU CU-mask granularity. Valid only on Rocm device.
+  hipExtExecAffinityTypeGranularityWGP = 0x1001,  ///< Per-WGP CU-mask granularity. Valid only on Rocm device.
+} hipExecAffinityType;
+
 // Flags that can be used with hipGetProcAddress.
 /** Default flag. Equivalent to HIP_GET_PROC_ADDRESS_PER_THREAD_DEFAULT_STREAM if compiled with
  *  -fgpu-default-stream=per-thread flag or HIP_API_PER_THREAD_DEFAULT_STREAM macro is
@@ -2529,8 +2539,8 @@ hipError_t hipSetDevice(int deviceId);
  *
  * @returns #hipSuccess, #hipErrorInvalidDevice, #hipErrorInvalidValue
  *
- * @see #hipGetDevice, #hipGetDeviceCount. #hipSetDevice. #hipGetDeviceProperties.
- * #hipSetDeviceFlags. #hipChooseDevice
+ * @see #hipGetDevice, #hipGetDeviceCount, #hipSetDevice, hipGetDeviceProperties,
+ * #hipSetDeviceFlags, hipChooseDevice
  *
  * */
 hipError_t hipSetValidDevices(int* device_arr, int len);
@@ -2594,6 +2604,28 @@ hipError_t hipDeviceGetAttribute(int* pi, hipDeviceAttribute_t attr, int deviceI
  */
 hipError_t hipDeviceFlushGPUDirectRDMAWrites(enum hipFlushGPUDirectRDMAWritesTarget target,
                                              enum hipFlushGPUDirectRDMAWritesScope scope);
+/**
+ * @brief Returns whether the device supports an execution affinity type, and the
+ * device's CU-masking granularity.
+ *
+ * For #hipExecAffinityTypeCUCount, @p pi is always set to 1.
+ *
+ * For #hipExtExecAffinityTypeGranularityCU and #hipExtExecAffinityTypeGranularityWGP,
+ * @p pi reports the granularity the runtime will actually apply to a CU mask on this
+ * device, so exactly one of the two is reported as supported and the other as
+ * unsupported. This is an effective runtime property rather than a fixed hardware one:
+ * WGP granularity is used on gfx10 through gfx12.4 and is controlled by the
+ * GPU_ENABLE_WGP_MODE environment variable, which defaults to 1. Setting
+ * GPU_ENABLE_WGP_MODE=0 makes those devices report CU granularity instead. gfx9 and
+ * gfx12.5 and later always report CU granularity, regardless of that variable.
+ *
+ * @param [out] pi   Set to 1 if @p type is supported, 0 otherwise.
+ * @param [in]  type The ::hipExecAffinityType to query.
+ * @param [in]  dev  The device ordinal to query.
+ *
+ * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorInvalidDevice
+ */
+hipError_t hipDeviceGetExecAffinitySupport(int* pi, hipExecAffinityType type, hipDevice_t dev);
 /**
  * @brief Returns the default memory pool of the specified device
  *
@@ -3400,14 +3432,26 @@ hipError_t hipStreamSynchronize(hipStream_t stream);
  * All future work submitted to @p stream will wait until @p event reports completion before
  * beginning execution.
  *
+ * The wait captures the state of @p event at the time of this call. A subsequent
+ * hipEventRecord() on the same event does not modify or extend a wait already enqueued:
+ * the pending wait still completes when the work of the earlier record completes.
+ *
+ * @p event may have been recorded on a different device than @p stream. The synchronization
+ * is enforced on the GPU without blocking the host.
+ *
+ * This function uses standard default stream semantics. When @p stream is the legacy default
+ * stream (@p hipStreamLegacy, or NULL when the per-thread default stream is not enabled), the
+ * wait is inserted after all prior work on every blocking stream of the same device has been
+ * observed, and all subsequent work on those blocking streams waits for the wait to complete.
+ * When @p stream is the per-thread default stream (@p hipStreamPerThread, or NULL or
+ * @p hipStreamLegacy when the per-thread default stream is enabled), the wait applies only
+ * to that per-thread stream. It still synchronizes bidirectionally with the legacy default
+ * stream, but does not synchronize with other user-created blocking streams on the device.
+ *
  * Flags include:
  *   hipEventWaitDefault: Default event creation flag.
  *   hipEventWaitExternal: Wait is captured in the graph as an external event node when
  *                           performing stream capture
- *
- * This function only waits for commands in the current stream to complete.  Notably, this function
- * does not implicitly wait for commands in the default stream to complete, even if the specified
- * stream is created with hipStreamNonBlocking = 0.
  *
  * @see hipStreamCreate, hipStreamCreateWithFlags, hipStreamCreateWithPriority,
  * hipStreamSynchronize, hipStreamDestroy
@@ -3855,11 +3899,15 @@ hipError_t hipEventCreate(hipEvent_t* event);
  *   hipEventRecordExternal: Event is captured in the graph as an external event node when
  *                           performing stream capture
  *
- * If hipEventRecord() has been previously called on this event, then this call will overwrite any
- * existing state in event.
+ * This function can be called multiple times on the same event and will overwrite the previously
+ * captured state. The event then refers to the new record. Any hipStreamWaitEvent() calls
+ * enqueued after this call will wait on the new record. Calls to hipStreamWaitEvent() that were
+ * already enqueued before this call are not affected and will complete when the earlier record
+ * completes.
  *
- * If this function is called on an event that is currently being recorded, results are undefined
- * - either outstanding recording may save state into the event, and the order is not guaranteed.
+ * If this function is called on an event whose previous record has not yet completed, the new
+ * record replaces the previous one. Timing data from hipEventElapsedTime() may be undefined if
+ * the previous record has not completed when this function is called.
  *
  * @note: If this function is not called before use hipEventQuery() or hipEventSynchronize(),
  * #hipSuccess is returned, meaning no pending event in the stream.
@@ -3887,11 +3935,15 @@ hipError_t hipEventRecordWithFlags(hipEvent_t event, hipStream_t stream __dparm(
  * the specified stream, after all previous
  * commands in that stream have completed executing.
  *
- * If hipEventRecord() has been previously called on this event, then this call will overwrite any
- * existing state in event.
+ * This function can be called multiple times on the same event and will overwrite the previously
+ * captured state. The event then refers to the new record. Any hipStreamWaitEvent() calls
+ * enqueued after this call will wait on the new record. Calls to hipStreamWaitEvent() that were
+ * already enqueued before this call are not affected and will complete when the earlier record
+ * completes.
  *
- * If this function is called on an event that is currently being recorded, results are undefined
- * - either outstanding recording may save state into the event, and the order is not guaranteed.
+ * If this function is called on an event whose previous record has not yet completed, the new
+ * record replaces the previous one. Timing data from hipEventElapsedTime() may be undefined if
+ * the previous record has not completed when this function is called.
  *
  * @note If this function is not called before use hipEventQuery() or hipEventSynchronize(),
  * #hipSuccess is returned, meaning no pending event in the stream.
@@ -3912,12 +3964,15 @@ hipError_t hipEventRecord(hipEvent_t event, hipStream_t stream);
  *  @returns #hipSuccess, #hipErrorNotInitialized, #hipErrorInvalidValue,
  * #hipErrorLaunchFailure
  *
- *  Releases memory associated with the event.  If the event is recording but has not completed
- * recording when hipEventDestroy() is called, the function will return immediately and the
- * completion_future resources will be released later, when the hipDevice is synchronized.
+ *  @p hipEventDestroy returns immediately. An event may be destroyed before it is complete
+ * (i.e., before all work preceding the last hipEventRecord() has finished). Associated resources
+ * are automatically released asynchronously at completion. Any hipStreamWaitEvent() waits that
+ * were already enqueued on other streams or devices before the event is destroyed will still
+ * complete correctly when the recorded work finishes; destroying the event does not break or
+ * cancel those pending waits.
  *
- * @see hipEventCreate, hipEventCreateWithFlags, hipEventQuery, hipEventSynchronize, hipEventRecord,
- * hipEventElapsedTime
+ * @see hipEventCreate, hipEventCreateWithFlags, hipEventQuery, hipEventSynchronize,
+ * hipEventRecord, hipEventElapsedTime
  *
  * @returns #hipSuccess
  */
@@ -3965,6 +4020,16 @@ hipError_t hipEventSynchronize(hipEvent_t event);
  * returned. If hipEventRecord() has been called on both events, but the timestamp has not yet been
  * recorded on one or both events (that is, hipEventQuery() would return #hipErrorNotReady on at
  * least one of the events), then #hipErrorNotReady is returned.
+ *
+ * @note On the AMD ROCm backend, event timestamps are obtained from GPU
+ * hardware profiling counters via the HSA runtime
+ * (@c hsa_amd_profiling_get_dispatch_time). As a result, the elapsed time
+ * reported by @ref hipEventElapsedTime reflects the actual GPU execution
+ * interval between the two recorded events, regardless of when
+ * @ref hipEventSynchronize or @ref hipEventElapsedTime is called on the host.
+ * Delaying synchronization until after GPU execution has completed does not
+ * increase the reported elapsed time. For more detailed per-dispatch kernel
+ * timing analysis, consider using rocprofv3 kernel traces.
  *
  * @see hipEventCreate, hipEventCreateWithFlags, hipEventQuery, hipEventDestroy, hipEventRecord,
  * hipEventSynchronize
@@ -5700,8 +5765,10 @@ hipError_t hipMemcpyFromSymbolAsync(void* dst, const void* symbol, size_t sizeBy
  * src/dest as the peerDevice argument. If enabling device peer access is not done, the memory copy
  * will still work, but will perform the copy using a staging buffer on the host.
  *
- *  @note If host or dst are not pinned, the memory copy will be performed synchronously. For
- * best performance, use hipHostMalloc to allocate host memory that is transferred asynchronously.
+ *  @note For transfers between device memory and pageable (not pinned) host memory, the function
+ * might be synchronous with respect to the host. If pageable memory must first be staged to pinned
+ * memory, the runtime may synchronize with the stream and stage the copy into pinned memory. For
+ * asynchronous transfers, use hipHostMalloc to allocate the host memory.
  *
  *  @param[out] dst Data being copy to
  *  @param[in]  src Data being copy from
@@ -6113,6 +6180,26 @@ hipError_t hipArrayGetDescriptor(HIP_ARRAY_DESCRIPTOR* pArrayDescriptor, hipArra
  */
 hipError_t hipArray3DGetDescriptor(HIP_ARRAY3D_DESCRIPTOR* pArrayDescriptor, hipArray_t array);
 /**
+ * @brief Gets a HIP array plane from a multiplanar HIP array.
+ *
+ * @note HIP does not implement multiplanar arrays. On AMD devices no array a caller can create
+ * has planes, so well-formed calls always report #hipErrorNotSupported. On NVIDIA devices the
+ * call forwards to cuArrayGetPlane, which succeeds for an array created as multiplanar through
+ * the CUDA driver API.
+ *
+ * @param[out] pPlaneArray - pointer to the returned HIP array that represents a single format
+ * plane of the input HIP array hArray
+ * @param[in] hArray - multiplanar HIP array
+ * @param[in] planeIdx - index of the array plane
+ *
+ * @returns #hipErrorInvalidValue if @p pPlaneArray is nullptr, #hipErrorInvalidHandle if
+ * @p hArray is not a valid array. Otherwise #hipErrorNotSupported on AMD devices, or on NVIDIA
+ * devices #hipSuccess and the requested plane for a multiplanar array.
+ *
+ * @see hipArrayCreate, hipArray3DCreate, hipArrayDestroy
+ */
+hipError_t hipArrayGetPlane(hipArray_t* pPlaneArray, hipArray_t hArray, unsigned int planeIdx);
+/**
  *  @brief Copies data between host and device.
  *
  * hipMemcpy2D supports memory matrix copy from the pointed area src to the pointed area dst.
@@ -6473,8 +6560,10 @@ hipError_t hipMemcpyBatchAsync(void** dsts, void** srcs, size_t* sizes, size_t c
  * @param [in] sizesDst    - Swap entries: bytes copied from dsts[i] to srcs[i],
  *                            0 < sizesDst[i] <= sizes[i]. Must be 0 for non-swap entries.
  *                            NULL = symmetric.
- * @param [in] waits       - Reserved for future use. Must be NULL.
- * @param [in] signals     - Reserved for future use. Must be NULL.
+ * @param [in] waits       - Optional array of count waits; copy i starts once waits[i] is
+ *                            satisfied. NULL = no waits.
+ * @param [in] signals     - Optional array of count signals; signals[i] is applied after
+ *                            copy i completes. NULL = no signals.
  * @param [in] count       - Number of copy operations.
  * @param [in] attrs       - Array of hipExtMemcpyAttributes.
  * @param [in] attrsIdxs   - Array mapping attributes to copy index ranges.
@@ -6483,6 +6572,18 @@ hipError_t hipMemcpyBatchAsync(void** dsts, void** srcs, size_t* sizes, size_t c
  *
  * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorNotSupported,
  *          #hipErrorInvalidResourceHandle, #hipErrorStreamCaptureUnsupported
+ *
+ * A wait or signal entry returns #hipErrorInvalidValue if it is malformed (unknown op,
+ * nonzero reserved field, NULL or misaligned address, address outside a HIP allocation).
+ * It returns #hipErrorNotSupported if the device has no copy-engine waits/signals, for a
+ * signal without 64-bit PCIe atomics, for a masked compare spanning both 32-bit halves
+ * (including mask 0) without 64-bit polls, for copies that don't run on a copy engine
+ * (host-to-host, hipMemcpyFlagExtPreferComputeEngine), and for asymmetric swaps the device
+ * splits into two copies.
+ *
+ * @note A wait may only depend on work enqueued before it, including lower-index entries
+ *       of the same batch. Waiting on later work can deadlock, because streams and batch
+ *       entries share copy-engine queues.
  *
  * @warning This API is marked as Beta. While this feature is complete, it can
  *          change and might have outstanding issues.
@@ -6607,6 +6708,33 @@ hipError_t hipMipmappedArrayGetMemoryRequirements(hipArrayMemoryRequirements* me
  */
 hipError_t hipArrayGetSparseProperties(hipArraySparseProperties* sparseProperties,
                                        hipArray_t array);
+
+/**
+ * @brief Returns the memory requirements of a HIP array.
+ *
+ * @param[out] memoryRequirements Pointer to hipArrayMemoryRequirements
+ * @param[in] array HIP array to get the memory requirements of
+ * @param[in] device Device to get the memory requirements for
+ *
+ * @returns #hipSuccess, #hipErrorInvalidValue, #hipErrorInvalidHandle, #hipErrorInvalidDevice,
+ * #hipErrorNotSupported
+ *
+ * Returns the memory requirements of a HIP array in memoryRequirements.
+ *
+ * The returned value in hipArrayMemoryRequirements::size represents the total size of the HIP
+ * array. The returned value in hipArrayMemoryRequirements::alignment represents the alignment
+ * necessary for mapping the HIP array.
+ *
+ * A mipmap level array obtained with hipMipmappedArrayGetLevel or hipGetMipmappedArrayLevel owns
+ * no memory of its own, so #hipErrorInvalidValue is returned for it. Use
+ * hipMipmappedArrayGetMemoryRequirements on the mipmapped array it belongs to instead.
+ *
+ * @note Unlike CUDA, HIP has no deferred-mapping array flag, so this query is accepted for any
+ * other HIP array. The values describe the memory backing the array on the device it was created
+ * on.
+ */
+hipError_t hipArrayGetMemoryRequirements(hipArrayMemoryRequirements* memoryRequirements,
+                                         hipArray_t array, hipDevice_t device);
 // doxygen end Memory
 /**
  * @}

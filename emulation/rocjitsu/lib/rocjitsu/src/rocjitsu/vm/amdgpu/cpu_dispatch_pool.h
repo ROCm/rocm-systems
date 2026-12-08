@@ -11,14 +11,12 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <cassert>
 #include <condition_variable>
 #include <cstdint>
-#include <exception>
 #include <mutex>
-#include <optional>
 #include <span>
-#include <stdexcept>
 #include <thread>
 #include <vector>
 
@@ -34,9 +32,10 @@ class CpuDispatchPoolTestAccess;
 /// For a pool constructed with N threads, run() uses its caller and up to N-1
 /// shared workers, capped by that call's requested thread count.
 /// Concurrent submissions must own disjoint CUs and result storage. Each CU runs
-/// exactly once per submission; results and exceptions belong to that submission.
+/// exactly once per submission; results belong to that submission.
 /// The caller keeps its spans alive until run() returns, and the pool must outlive
-/// all run() calls.
+/// all run() calls. CU execution and observer callbacks must return normally;
+/// expected guest failures remain in the CU's checked execution path.
 ///
 /// Workers take submission assignments under a short shared lock, then claim CUs
 /// with a submission-local atomic counter. Callers always drain their own work.
@@ -46,22 +45,34 @@ class CpuDispatchPoolTestAccess;
 /// independent of the number of callers; no additional worker pool is created per XCD.
 class CpuDispatchPool {
 public:
-  explicit CpuDispatchPool(uint32_t threads) : CpuDispatchPool(threads, std::nullopt) {}
+  // Delegation ensures the destructor joins existing workers if creating a
+  // subsequent thread fails.
+  explicit CpuDispatchPool(uint32_t threads) : CpuDispatchPool() {
+    const uint32_t worker_count = std::max(threads, 1u) - 1;
+    workers_.reserve(worker_count);
+    parked_ = std::vector<std::atomic<unsigned>>(worker_count);
+    for (uint32_t i = 0; i < worker_count; ++i) {
+      workers_.emplace_back([this, i] { worker_loop(i); });
+    }
+    workers_started_.fetch_add(worker_count, std::memory_order_relaxed);
+  }
 
   ~CpuDispatchPool() {
     {
       std::lock_guard lock(mutex_);
       stopping_ = true;
     }
-    for (auto &worker : workers_)
-      worker.request_stop();
-    work_cv_.notify_all();
-    for (auto &worker : workers_)
-      if (worker.joinable())
-        worker.join();
+    wake_workers(parked_.size());
+    for (auto &worker : workers_) {
+      worker.join();
+    }
   }
 
   uint32_t thread_count() const { return static_cast<uint32_t>(workers_.size() + 1); }
+
+  /// @returns How many workers every pool in this process has started so far,
+  ///          including those of pools since destroyed.
+  static uint64_t workers_started() { return workers_started_.load(std::memory_order_relaxed); }
 
   FunctionalQuantumResult run(std::span<ComputeUnitCore *> tasks, uint32_t threads) {
     std::vector<FunctionalQuantumResult> results(tasks.size());
@@ -71,8 +82,9 @@ public:
   /// For nonempty tasks, results.size() must equal tasks.size().
   FunctionalQuantumResult run(std::span<ComputeUnitCore *> tasks, uint32_t threads,
                               std::span<FunctionalQuantumResult> results) {
-    if (tasks.empty())
+    if (tasks.empty()) {
       return {};
+    }
     assert(results.size() == tasks.size() && "dispatch result count must match task count");
     std::ranges::fill(results, FunctionalQuantumResult{});
     threads = std::clamp<uint32_t>(threads, 1, static_cast<uint32_t>(tasks.size()));
@@ -84,11 +96,10 @@ public:
         std::lock_guard lock(mutex_);
         enqueue(submission);
       }
-      for (uint32_t i = 0; i < worker_goal; ++i)
-        work_cv_.notify_one();
+      wake_workers(worker_goal);
     }
 
-    drain_tasks(submission);
+    drain_tasks(submission, 0);
 
     std::unique_lock lock(mutex_);
     // The caller has exhausted the task index, so every CU has been claimed.
@@ -97,30 +108,34 @@ public:
     // can be destroyed by its caller.
     cancel_pending_assignments(submission);
     submission.done_cv.wait(lock, [&] { return submission.active_workers == 0; });
-    auto first_exception = submission.first_exception;
     lock.unlock();
-    if (first_exception)
-      std::rethrow_exception(first_exception);
     FunctionalQuantumResult result;
-    for (const auto &task_result : results)
+    for (const auto &task_result : results) {
       result.merge(task_result);
+    }
     return result;
   }
 
 private:
   friend class CpuDispatchPoolTestAccess;
 
+  CpuDispatchPool() = default;
+
   struct Submission {
     Submission(std::span<ComputeUnitCore *> tasks, std::span<FunctionalQuantumResult> results,
                uint32_t tickets)
-        : tasks(tasks), results(results), worker_tickets(tickets) {}
+        : tasks(tasks), results(results),
+          prefer_local(tickets != 0 && tasks.size() == tickets + 1 && tasks.size() <= 64),
+          available(prefer_local ? UINT64_MAX >> (64 - tasks.size()) : 0), worker_tickets(tickets) {
+    }
 
     const std::span<ComputeUnitCore *> tasks;
     const std::span<FunctionalQuantumResult> results;
+    const bool prefer_local;
+    std::atomic<uint64_t> available;
     std::atomic<size_t> next_task{0};
     // Remaining fields are protected by the pool mutex.
     std::condition_variable done_cv;
-    std::exception_ptr first_exception;
     uint32_t worker_tickets;
     uint32_t active_workers = 0;
     Submission *previous = nullptr;
@@ -128,40 +143,33 @@ private:
     bool queued = false;
   };
 
-  CpuDispatchPool(uint32_t threads, std::optional<uint32_t> fail_after) {
-    const uint32_t worker_count = std::max(threads, 1u) - 1;
-    workers_.reserve(worker_count);
-    for (uint32_t i = 0; i < worker_count; ++i) {
-      if (fail_after && i == *fail_after)
-        throw std::runtime_error("injected worker construction failure");
-      workers_.emplace_back([this](std::stop_token stop) { worker_loop(stop); });
-    }
-  }
-
   // Intrusive links keep publication and cancellation allocation-free. The
   // queue contains only submissions with unclaimed worker assignments.
   void enqueue(Submission &submission) {
     assert(!submission.queued && submission.worker_tickets != 0);
     submission.previous = ready_tail_;
     submission.next = nullptr;
-    if (ready_tail_)
+    if (ready_tail_) {
       ready_tail_->next = &submission;
-    else
+    } else {
       ready_head_ = &submission;
+    }
     ready_tail_ = &submission;
     submission.queued = true;
   }
 
   void unlink(Submission &submission) {
     assert(submission.queued);
-    if (submission.previous)
+    if (submission.previous) {
       submission.previous->next = submission.next;
-    else
+    } else {
       ready_head_ = submission.next;
-    if (submission.next)
+    }
+    if (submission.next) {
       submission.next->previous = submission.previous;
-    else
+    } else {
       ready_tail_ = submission.previous;
+    }
     submission.previous = submission.next = nullptr;
     submission.queued = false;
   }
@@ -170,57 +178,101 @@ private:
   // retain their assignments and must still finish before the caller returns.
   void cancel_pending_assignments(Submission &submission) {
     assert(submission.next_task.load(std::memory_order_relaxed) >= submission.tasks.size());
-    if (submission.queued)
+    if (submission.queued) {
       unlink(submission);
+    }
     submission.worker_tickets = 0;
   }
 
-  void drain_tasks(Submission &submission) {
-    while (true) {
-      const size_t i = submission.next_task.fetch_add(1, std::memory_order_relaxed);
-      if (i >= submission.tasks.size())
-        return;
-      try {
-        submission.results[i] = submission.tasks[i]->run_quantum();
-      } catch (...) {
-        std::lock_guard lock(mutex_);
-        if (!submission.first_exception)
-          submission.first_exception = std::current_exception();
+  // On batches with one CU per thread, a worker usually runs one task.
+  // An acquired ticket guarantees an available bit even when the preferred
+  // position has been taken. Prefer the next index, leaving slot 0 to the
+  // submitting thread when possible.
+  static unsigned claim_local(Submission &submission, unsigned preferred) noexcept {
+    uint64_t available = submission.available.load(std::memory_order_relaxed);
+    for (;;) {
+      assert(available);
+      const uint64_t candidate = available & (UINT64_MAX << preferred);
+      const unsigned i = std::countr_zero(candidate ? candidate : available);
+      const uint64_t desired = uint64_t{1} << i;
+      available = submission.available.fetch_and(~desired, std::memory_order_relaxed);
+      if (available & desired) {
+        return i;
       }
     }
   }
 
-  void worker_loop(std::stop_token stop) {
+  void drain_tasks(Submission &submission, unsigned preferred) noexcept {
     while (true) {
-      std::unique_lock lock(mutex_);
-      work_cv_.wait(lock, stop, [this] { return stopping_ || ready_head_ != nullptr; });
-      if (stopping_ || stop.stop_requested())
+      size_t i = submission.next_task.fetch_add(1, std::memory_order_relaxed);
+      if (i >= submission.tasks.size()) {
         return;
+      }
+      if (submission.prefer_local) {
+        i = claim_local(submission, preferred);
+      }
+      submission.results[i] = submission.tasks[i]->run_quantum();
+    }
+  }
+
+  // Signal after releasing mutex_ so early workers can claim tickets
+  // while the caller wakes the others. Workers check the queue and
+  // set their park flag under the same mutex used to publish work.
+  // Only the worker rearms its flag, after seeing it cleared.
+  void wake_workers(size_t count) {
+    for (auto &parked : parked_) {
+      // As in L2MaintenanceMutex, order the reset before the library
+      // checks for waiters, even with libstdc++ affected by GCC PR127757.
+      if (parked.load(std::memory_order_relaxed) && parked.exchange(0)) {
+        parked.notify_one();
+        if (--count == 0) {
+          break;
+        }
+      }
+    }
+  }
+
+  void worker_loop(uint32_t worker) {
+    auto &parked = parked_[worker];
+    const unsigned preferred = worker < 63 ? worker + 1 : 1;
+    std::unique_lock lock(mutex_);
+    while (!stopping_) {
+      if (!ready_head_) {
+        parked.store(1, std::memory_order_relaxed);
+        lock.unlock();
+        parked.wait(1, std::memory_order_relaxed);
+        lock.lock();
+        // Another worker or the caller may exhaust the queue by the
+        // time we reacquire the lock. Park again if the queue is empty.
+        continue;
+      }
       Submission &submission = *ready_head_;
       unlink(submission);
       --submission.worker_tickets;
       ++submission.active_workers;
       // Rotate pending assignments so arrivals can share free workers.
-      if (submission.worker_tickets != 0)
+      if (submission.worker_tickets != 0) {
         enqueue(submission);
+      }
       lock.unlock();
-      drain_tasks(submission);
+      drain_tasks(submission, preferred);
       lock.lock();
       // Draining exhausted the task index. Cancel tickets before another worker
       // claims an empty assignment while other CUs are still running.
       cancel_pending_assignments(submission);
-      if (--submission.active_workers == 0)
+      if (--submission.active_workers == 0) {
         submission.done_cv.notify_one();
+      }
     }
   }
 
   std::mutex mutex_;
-  std::condition_variable_any work_cv_;
+  std::vector<std::atomic<unsigned>> parked_;
   Submission *ready_head_ = nullptr;
   Submission *ready_tail_ = nullptr;
   bool stopping_ = false;
-  // Destroy jthreads before the state they inspect if construction throws.
-  std::vector<std::jthread> workers_;
+  std::vector<std::thread> workers_;
+  static inline std::atomic<uint64_t> workers_started_{0};
 };
 
 } // namespace amdgpu

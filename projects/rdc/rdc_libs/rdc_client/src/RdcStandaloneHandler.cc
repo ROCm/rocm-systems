@@ -23,12 +23,16 @@ THE SOFTWARE.
 
 #include <grpcpp/grpcpp.h>
 
+#include <chrono>  // NOLINT
+#include <cstring>
 #include <future>
+#include <utility>
 
 #include "rdc.grpc.pb.h"  // NOLINT
 #include "rdc.pb.h"
 #include "rdc/rdc.h"
 #include "rdc_lib/RdcLogger.h"
+#include "rdc_lib/rdc_common.h"
 
 amd::rdc::RdcHandler* make_handler(const char* ip_and_port, const char* root_ca,
                                    const char* client_cert, const char* client_key) {
@@ -53,9 +57,119 @@ RdcStandaloneHandler::RdcStandaloneHandler(const char* ip_and_port, const char* 
   stub_ = ::rdc::RdcAPI::NewStub(grpc::CreateChannel(ip_and_port, cred));
 }
 
+namespace {
+// True on the threads that read policy streams, where the callbacks run.
+thread_local bool t_in_policy_reader = false;
+
+// Runs a function when the scope ends, also by an exception.
+template <typename F>
+class ScopeExit {
+ public:
+  explicit ScopeExit(F fn) : fn_(std::move(fn)) {}
+  ~ScopeExit() { fn_(); }
+  ScopeExit(const ScopeExit&) = delete;
+  ScopeExit& operator=(const ScopeExit&) = delete;
+
+ private:
+  F fn_;
+};
+}  // namespace
+
+RdcStandaloneHandler::~RdcStandaloneHandler() {
+  // Every reader the handle owns, also one unregistered from a callback,
+  // ends here, before stub_ does. rdc_policy_register() calls that wait for
+  // admission give up first and leave without touching the handle again.
+  std::unique_lock<std::mutex> lock(policy_streams_mutex_);
+  destructing_ = true;
+  auto give_up = [](const std::shared_ptr<policy_stream>& stream) {
+    {
+      std::lock_guard<std::mutex> entry_lock(stream->mutex);
+      stream->cancel = true;
+    }
+    stream->cv.notify_all();
+    stop_policy_stream(stream.get());
+  };
+  for (auto& entry : policy_streams_) {
+    give_up(entry.second);
+  }
+  for (auto& stream : draining_) {
+    give_up(stream);
+  }
+  waiters_cv_.wait(lock, [this] { return in_flight_waiters_ == 0; });
+
+  // Join with the mutex released: a callback may call rdc_policy_unregister(),
+  // which returns at once now.
+  while (!policy_streams_.empty() || !draining_.empty()) {
+    std::vector<std::shared_ptr<policy_stream>> streams;
+    streams.swap(draining_);
+    for (auto& entry : policy_streams_) {
+      streams.push_back(entry.second);
+    }
+    policy_streams_.clear();
+    lock.unlock();
+    for (auto& stream : streams) {
+      if (!stream->reader.joinable()) {
+        continue;
+      }
+      if (stream->reader.get_id() == std::this_thread::get_id()) {
+        // rdc_disconnect() from a callback, which rdc.h does not allow; do not
+        // join this thread from itself.
+        stream->reader.detach();
+      } else {
+        stream->reader.join();
+      }
+    }
+    lock.lock();
+  }
+}
+
+void RdcStandaloneHandler::stop_policy_stream(policy_stream* stream) {
+  stream->stop = true;
+  stream->context.TryCancel();
+}
+
+void RdcStandaloneHandler::reap_draining_locked() {
+  for (auto it = draining_.begin(); it != draining_.end();) {
+    const std::shared_ptr<policy_stream>& stream = *it;
+    bool ended = false;
+    {
+      std::lock_guard<std::mutex> entry_lock(stream->mutex);
+      ended = stream->ended;
+    }
+    if (!ended || stream->reader.get_id() == std::this_thread::get_id()) {
+      ++it;
+      continue;
+    }
+    if (stream->reader.joinable()) {
+      stream->reader.join();  // the reader has finished its loop
+    }
+    {
+      std::lock_guard<std::mutex> entry_lock(stream->mutex);
+      if (stream->admitted) {
+        policy_server_old_ = false;  // rdcd admits streams
+      }
+    }
+    it = draining_.erase(it);
+  }
+}
+
+rdc_status_t RdcStandaloneHandler::policy_stream_status(const ::grpc::Status& status) {
+  switch (status.error_code()) {
+    case ::grpc::StatusCode::OK:  // ended normally, for example by an unregister
+      return RDC_ST_OK;
+    case ::grpc::StatusCode::NOT_FOUND:
+      return RDC_ST_GROUP_NOT_FOUND;
+    case ::grpc::StatusCode::RESOURCE_EXHAUSTED:
+      return RDC_ST_MAX_LIMIT;
+    default:  // also rdcd stopping, or rdcd that cannot be reached
+      return RDC_ST_CLIENT_ERROR;
+  }
+}
+
 rdc_status_t RdcStandaloneHandler::error_handle(::grpc::Status status, uint32_t rdc_status) {
   if (!status.ok()) {
-    std::cout << status.error_message() << ". Error code:" << status.error_code() << std::endl;
+    std::cout << rdc_escape_text(status.error_message(), false)
+              << ". Error code:" << status.error_code() << std::endl;
     return RDC_ST_CLIENT_ERROR;
   }
 
@@ -164,21 +278,24 @@ rdc_status_t RdcStandaloneHandler::rdc_job_get_stats(const char job_id[64],
   rdc_status_t err_status = error_handle(status, reply.status());
   if (err_status != RDC_ST_OK) return err_status;
 
+  // Count the entries the reply carries, not the counts it states.
   if (reply.gpus_size() > RDC_MAX_NUM_GPUS_PER_JOB) {
     return RDC_ST_BAD_PARAMETER;
   }
-  if (reply.num_processes() > RDC_MAX_NUM_PROCESSES_STATUS) {
+  if (reply.processes_size() > RDC_MAX_NUM_PROCESSES_STATUS) {
     return RDC_ST_BAD_PARAMETER;
   }
 
-  p_job_info->num_gpus = reply.num_gpus();
+  // Leave no entries of an earlier call past the ones this reply fills.
+  *p_job_info = {};
+  p_job_info->num_gpus = reply.gpus_size();
   copy_gpu_usage_info(reply.summary(), &(p_job_info->summary));
   for (int i = 0; i < reply.gpus_size(); i++) {
     copy_gpu_usage_info(reply.gpus(i), &(p_job_info->gpus[i]));
   }
 
-  p_job_info->num_processes = reply.num_processes();
-  for (uint32_t i = 0; i < reply.num_processes(); i++) {
+  p_job_info->num_processes = reply.processes_size();
+  for (int i = 0; i < reply.processes_size(); i++) {
     const auto& proc_msg = reply.processes(i);
     p_job_info->processes[i].pid = proc_msg.pid();
 
@@ -269,6 +386,10 @@ rdc_status_t RdcStandaloneHandler::rdc_device_get_attributes(uint32_t gpu_index,
 
   strncpy_with_null(p_rdc_attr->device_name, reply.attributes().device_name().c_str(),
                     RDC_MAX_STR_LENGTH);
+  // An rdcd from before these fields sends none, which read as 0.
+  p_rdc_attr->device_id = reply.attributes().device_id();
+  p_rdc_attr->num_of_compute_units = reply.attributes().num_of_compute_units();
+  p_rdc_attr->target_graphics_version = reply.attributes().target_graphics_version();
 
   return RDC_ST_OK;
 }
@@ -334,6 +455,10 @@ rdc_status_t RdcStandaloneHandler::rdc_group_field_create(uint32_t num_field_ids
                                                           rdc_field_grp_t* rdc_field_group_id) {
   if (!field_ids || !field_group_name || !rdc_field_group_id) {
     return RDC_ST_BAD_PARAMETER;
+  }
+  // As in embedded mode: a field group holds at most this many, and the IDs are not read.
+  if (num_field_ids > RDC_MAX_FIELD_IDS_PER_FIELD_GROUP) {
+    return RDC_ST_MAX_LIMIT;
   }
 
   ::rdc::CreateFieldGroupRequest request;
@@ -437,10 +562,11 @@ rdc_status_t RdcStandaloneHandler::rdc_group_get_all_ids(rdc_gpu_group_t group_i
   rdc_status_t err_status = error_handle(status, reply.status());
   if (err_status != RDC_ST_OK) return err_status;
 
-  *count = reply.group_ids_size();
-  if (*count >= RDC_MAX_NUM_GROUPS) {
+  // RDC holds up to RDC_MAX_NUM_GROUPS groups.
+  if (reply.group_ids_size() > RDC_MAX_NUM_GROUPS) {
     return RDC_ST_MAX_LIMIT;
   }
+  *count = reply.group_ids_size();
   for (uint32_t i = 0; i < *count; i++) {
     group_id_list[i] = reply.group_ids(i);
   }
@@ -462,10 +588,11 @@ rdc_status_t RdcStandaloneHandler::rdc_group_field_get_all_ids(
   rdc_status_t err_status = error_handle(status, reply.status());
   if (err_status != RDC_ST_OK) return err_status;
 
-  *count = reply.field_group_ids_size();
-  if (*count >= RDC_MAX_NUM_FIELD_GROUPS) {
+  // RDC holds up to RDC_MAX_NUM_FIELD_GROUPS field groups.
+  if (reply.field_group_ids_size() > RDC_MAX_NUM_FIELD_GROUPS) {
     return RDC_ST_MAX_LIMIT;
   }
+  *count = reply.field_group_ids_size();
   for (uint32_t i = 0; i < *count; i++) {
     field_group_id_list[i] = reply.field_group_ids(i);
   }
@@ -592,13 +719,28 @@ rdc_status_t RdcStandaloneHandler::rdc_field_unwatch(rdc_gpu_group_t group_id,
 }
 
 // Diagnostic API
+
+namespace {
+// A progress message of rdcd goes to the caller's callback, as in embedded mode. The library
+// prints nothing.
+void pass_on_progress(const std::string& message, rdc_diag_callback_t* callback) {
+  if (callback != nullptr && callback->callback != nullptr) {
+    std::string text = message;
+    callback->callback(callback->cookie, text.data());
+  }
+}
+}  // namespace
+
 rdc_status_t RdcStandaloneHandler::rdc_diagnostic_run(rdc_gpu_group_t group_id,
                                                       rdc_diag_level_t level, const char* config,
                                                       size_t config_size,
                                                       rdc_diag_response_t* response,
-                                                      rdc_diag_callback_t* /*callback*/) {
+                                                      rdc_diag_callback_t* callback) {
   if (!response) {
     return RDC_ST_BAD_PARAMETER;
+  }
+  if (config != nullptr && config_size != 0) {
+    return RDC_ST_NOT_SUPPORTED;
   }
   ::rdc::DiagnosticRunRequest request;
   ::rdc::DiagnosticRunResponse reply;
@@ -606,8 +748,6 @@ rdc_status_t RdcStandaloneHandler::rdc_diagnostic_run(rdc_gpu_group_t group_id,
 
   request.set_group_id(group_id);
   request.set_level(level);
-  request.set_config(config);
-  request.set_config_size(config_size);
 
   auto reader = stub_->DiagnosticRun(&context, request);
   // for the duration of the DiagnosticRun (multiple tests) - we're stuck in this loop
@@ -615,10 +755,16 @@ rdc_status_t RdcStandaloneHandler::rdc_diagnostic_run(rdc_gpu_group_t group_id,
   // there are 2 optional reply fields:
   // * log - reports messages back during the diagnostic run
   // * response - delivered when the diagnostic run completes
+  // A reply with an error status instead ends a run that failed or was rejected. (A stream
+  // cannot use error_handle(): its status comes in a reply, and the gRPC status at the end.)
+  rdc_status_t run_status = RDC_ST_OK;
   while (reader->Read(&reply)) {
     if (reply.has_log()) {
-      // TODO: Add different logging levels
-      std::cout << "LOG: " << reply.log() << std::endl;
+      pass_on_progress(reply.log(), callback);
+      continue;
+    }
+    if (reply.status() != RDC_ST_OK) {
+      run_status = static_cast<rdc_status_t>(reply.status());
       continue;
     }
     if (reply.has_response()) {
@@ -660,20 +806,18 @@ rdc_status_t RdcStandaloneHandler::rdc_diagnostic_run(rdc_gpu_group_t group_id,
   }
 
   auto status = reader->Finish();
-  if (status.ok()) {
-    RDC_LOG(RDC_DEBUG, "reader status: success!");
-  } else {
-    RDC_LOG(RDC_ERROR, "reader status: failure!");
+  if (!status.ok()) {
+    RDC_LOG(RDC_ERROR, "DiagnosticRun failed: gRPC status " << status.error_code());
+    return RDC_ST_CLIENT_ERROR;
   }
-
-  return RDC_ST_OK;
+  return run_status;
 }
 
 rdc_status_t RdcStandaloneHandler::rdc_test_case_run(rdc_gpu_group_t group_id,
                                                      rdc_diag_test_cases_t test_case,
                                                      const char* config, size_t config_size,
                                                      rdc_diag_test_result_t* to_result,
-                                                     rdc_diag_callback_t* /*callback*/) {
+                                                     rdc_diag_callback_t* callback) {
   if (!to_result) {
     return RDC_ST_BAD_PARAMETER;
   }
@@ -682,12 +826,26 @@ rdc_status_t RdcStandaloneHandler::rdc_test_case_run(rdc_gpu_group_t group_id,
   ::grpc::ClientContext context;
 
   request.set_group_id(group_id);
-  request.set_config(config);
+  if (config != nullptr) {
+    // config_size bytes, as in embedded mode: the configuration needs no terminating NUL.
+    request.set_config(config, config_size);
+  }
   request.set_config_size(config_size);
   request.set_test_case(static_cast<::rdc::DiagnosticTestCaseRunRequest_TestCaseType>(test_case));
 
   auto reader = stub_->DiagnosticTestCaseRun(&context, request);
+  // A reply with a log message reports progress, as in rdc_diagnostic_run(). A reply with an
+  // error status ends a run that failed or was rejected.
+  rdc_status_t run_status = RDC_ST_OK;
   while (reader->Read(&reply)) {
+    if (reply.has_log()) {
+      pass_on_progress(reply.log(), callback);
+      continue;
+    }
+    if (reply.status() != RDC_ST_OK) {
+      run_status = static_cast<rdc_status_t>(reply.status());
+      continue;
+    }
     if (!reply.has_result()) {
       RDC_LOG(RDC_ERROR, "NO TEST_RUN RESULT!");
       continue;
@@ -720,13 +878,11 @@ rdc_status_t RdcStandaloneHandler::rdc_test_case_run(rdc_gpu_group_t group_id,
   }
 
   auto status = reader->Finish();
-  if (status.ok()) {
-    RDC_LOG(RDC_DEBUG, "reader status: success!");
-  } else {
-    RDC_LOG(RDC_ERROR, "reader status: failure!");
+  if (!status.ok()) {
+    RDC_LOG(RDC_ERROR, "DiagnosticTestCaseRun failed: gRPC status " << status.error_code());
+    return RDC_ST_CLIENT_ERROR;
   }
-
-  return RDC_ST_OK;
+  return run_status;
 }
 
 // Control RdcAPI
@@ -825,6 +981,16 @@ rdc_status_t RdcStandaloneHandler::get_mixed_component_version(
   return RDC_ST_OK;
 }
 
+// The integer a caller put in an enum: a value the enum does not define, such as a negative
+// one, is undefined behavior once loaded as the enum, so this copies its bytes.
+template <typename Enum>
+static int32_t enum_value(const Enum& value) {
+  static_assert(sizeof(Enum) == sizeof(int32_t), "a 32-bit enum");
+  int32_t v;
+  std::memcpy(&v, &value, sizeof(v));
+  return v;
+}
+
 // Policy RdcAPI
 rdc_status_t RdcStandaloneHandler::rdc_policy_set(rdc_gpu_group_t group_id, rdc_policy_t policy) {
   ::rdc::SetPolicyRequest request;
@@ -833,11 +999,12 @@ rdc_status_t RdcStandaloneHandler::rdc_policy_set(rdc_gpu_group_t group_id, rdc_
 
   request.set_group_id(group_id);
   auto to_policy = request.mutable_policy();
-  to_policy->set_action(static_cast<::rdc::Policy_Action>(policy.action));
+  to_policy->set_action(static_cast<::rdc::Policy_Action>(enum_value(policy.action)));
 
   auto to_condition = to_policy->mutable_condition();
 
-  to_condition->set_type(static_cast<::rdc::PolicyCondition_Type>(policy.condition.type));
+  to_condition->set_type(
+      static_cast<::rdc::PolicyCondition_Type>(enum_value(policy.condition.type)));
   to_condition->set_value(policy.condition.value);
 
   // call gRPC
@@ -863,11 +1030,12 @@ rdc_status_t RdcStandaloneHandler::rdc_policy_get(rdc_gpu_group_t group_id, uint
   rdc_status_t err_status = error_handle(status, reply.status());
   if (err_status != RDC_ST_OK) return err_status;
 
-  auto response = reply.response();
-  uint32_t policy_count = response.count();
-  if (policy_count > RDC_MAX_POLICY_SETTINGS) {
+  const auto& response = reply.response();
+  // Count the policies the reply carries, not the count it states.
+  if (response.policies_size() > RDC_MAX_POLICY_SETTINGS) {
     return RDC_ST_BAD_PARAMETER;
   }
+  const uint32_t policy_count = response.policies_size();
 
   for (uint32_t i = 0; i < policy_count; ++i) {
     const ::rdc::Policy& policy = response.policies(i);
@@ -892,7 +1060,7 @@ rdc_status_t RdcStandaloneHandler::rdc_policy_delete(rdc_gpu_group_t group_id,
   request.set_group_id(group_id);
 
   request.set_condition_type(
-      static_cast<::rdc::DeletePolicyRequest_PolicyConditionType>(condition_type));
+      static_cast<::rdc::DeletePolicyRequest_PolicyConditionType>(enum_value(condition_type)));
 
   // call gRPC
   ::grpc::Status status = stub_->DeletePolicy(&context, request, &reply);
@@ -902,38 +1070,77 @@ rdc_status_t RdcStandaloneHandler::rdc_policy_delete(rdc_gpu_group_t group_id,
 
 rdc_status_t RdcStandaloneHandler::rdc_policy_register(rdc_gpu_group_t group_id,
                                                        rdc_policy_register_callback callback) {
-  // check if a thread for a group is already registered
-  auto it = policy_threads_.find(group_id);
-  if (it != policy_threads_.end()) {
+  std::unique_lock<std::mutex> lock(policy_streams_mutex_);
+  if (destructing_) {
+    return RDC_ST_CLIENT_ERROR;
+  }
+  reap_draining_locked();
+  // rdcd unregisters by group: until an rdc_policy_unregister() of the group
+  // returns, it could also end a stream registered now.
+  if (unregistering_.count(group_id) != 0) {
     return RDC_ST_CONFLICT;
   }
-
-  // no registered callback, start the thread to read the stream from rdcd
-  struct policy_thread_context ctx = {true, nullptr};
-
-  ctx.t = new std::thread([this, group_id, callback]() {
-    // call rdcd
-    ::rdc::RegisterPolicyRequest request;
-    ::rdc::RegisterPolicyResponse reply;
-    ::grpc::ClientContext context;
-
-    request.set_group_id(group_id);
-
-    // call to gRPC
-    std::unique_ptr<grpc::ClientReader<::rdc::RegisterPolicyResponse>> reader(
-        stub_->RegisterPolicy(&context, request));
-
-    bool start = true;
-    while (start) {
-      auto it = policy_threads_.find(group_id);
-      if (it != policy_threads_.end()) {
-        if (it->second.start == false) start = false;
-      } else {
-        start = false;
+  auto existing = policy_streams_.find(group_id);
+  if (existing != policy_streams_.end()) {
+    std::shared_ptr<policy_stream> old = existing->second;
+    bool ended = false;
+    {
+      std::lock_guard<std::mutex> entry_lock(old->mutex);
+      ended = old->ended;
+      if (old->admitted) {
+        policy_server_old_ = false;  // rdcd admits streams
       }
+    }
+    if (!ended) {
+      return RDC_ST_CONFLICT;
+    }
+    // The stream ended by itself (rdcd stopped, or rejected it late): its
+    // reader has finished, and the group can be registered again.
+    policy_streams_.erase(existing);
+    if (old->reader.joinable() && old->reader.get_id() != std::this_thread::get_id()) {
+      old->reader.join();
+    }
+  }
 
-      if (reader->Read(&reply)) {
-        reply.status();
+  // Read the stream from rdcd on a thread of its own. The thread uses only
+  // the stream it is given, never policy_streams_, and touches the handler
+  // only to start the call.
+  auto stream = std::make_shared<policy_stream>();
+  policy_streams_.emplace(group_id, stream);
+  try {
+    stream->reader = std::thread([this, s = stream, group_id, callback]() {
+      t_in_policy_reader = true;
+      ::rdc::RegisterPolicyRequest request;
+      ::rdc::RegisterPolicyResponse reply;
+
+      request.set_group_id(group_id);
+
+      std::unique_ptr<grpc::ClientReader<::rdc::RegisterPolicyResponse>> reader(
+          stub_->RegisterPolicy(&s->context, request));
+
+      // rdcd admits a stream with initial metadata at once. A rejection
+      // carries none, and an older rdcd sends it with the first notification.
+      reader->WaitForInitialMetadata();
+      {
+        std::lock_guard<std::mutex> lock(s->mutex);
+        const auto& metadata = s->context.GetServerInitialMetadata();
+        s->admitted = metadata.find(kRdcPolicyAdmissionKey) != metadata.end();
+      }
+      s->cv.notify_all();
+
+      // The loop ends when stop_policy_stream() sets stop, or when Read()
+      // fails: rdcd ended the stream, the connection is gone or the call was
+      // cancelled.
+      bool notified = false;
+      while (!s->stop && reader->Read(&reply)) {
+        if (!notified) {
+          notified = true;
+          {
+            std::lock_guard<std::mutex> lock(s->mutex);
+            s->old_server = !s->admitted;
+          }
+          s->cv.notify_all();
+        }
         ::rdc::PolicyCondition cond = reply.condition();
 
         rdc_policy_callback_response_t response;
@@ -947,14 +1154,88 @@ rdc_status_t RdcStandaloneHandler::rdc_policy_register(rdc_gpu_group_t group_id,
 
         callback(&response);
       }
+
+      ::grpc::Status status = reader->Finish();
+      {
+        std::lock_guard<std::mutex> lock(s->mutex);
+        // rdc_policy_register() reports an end it sees; log one that comes later, unless this
+        // handle gave the stream up (rdcd may then cancel it while it writes).
+        if (s->returned && !s->stop && !s->cancel && !status.ok()) {
+          RDC_LOG(RDC_ERROR, "The policy registration of group "
+                                 << group_id
+                                 << " ended: " << rdc_status_string(policy_stream_status(status))
+                                 << " (gRPC status " << status.error_code() << ")");
+        }
+        s->status = status;
+        s->ended = true;
+      }
+      s->cv.notify_all();
+    });
+  } catch (...) {  // std::system_error or std::bad_alloc
+    policy_streams_.erase(group_id);
+    return RDC_ST_INSUFF_RESOURCES;
+  }
+
+  if (policy_server_old_) {
+    // Wait again once a stream of this handle shows that rdcd admits streams.
+    for (auto& entry : policy_streams_) {
+      std::lock_guard<std::mutex> entry_lock(entry.second->mutex);
+      if (entry.second->admitted) {
+        policy_server_old_ = false;
+        break;
+      }
     }
+  }
 
-    reader->Finish();
-  });
+  // Wait up to 5 s for rdcd to admit or reject the stream (not at all for an
+  // rdcd that does not admit), holding only the stream's mutex. The copy of
+  // the stream keeps it alive even if an unregister erases it meanwhile.
+  const auto wait = policy_server_old_ ? std::chrono::seconds(0) : std::chrono::seconds(5);
+  in_flight_waiters_++;
+  lock.unlock();
+  bool admitted = false;
+  bool ended = false;
+  bool cancel = false;
+  ::grpc::Status status;
+  {
+    std::unique_lock<std::mutex> entry_lock(stream->mutex);
+    stream->cv.wait_for(entry_lock, wait, [&stream] {
+      return stream->admitted || stream->old_server || stream->ended || stream->cancel;
+    });
+    admitted = stream->admitted;
+    ended = stream->ended;
+    cancel = stream->cancel;
+    status = stream->status;
+    stream->returned = !ended;
+  }
+  lock.lock();
 
-  policy_threads_.insert(std::make_pair(group_id, ctx));
-
-  return RDC_ST_OK;
+  rdc_status_t result = RDC_ST_OK;
+  if (admitted) {
+    policy_server_old_ = false;  // rdcd admits streams
+  }
+  if (destructing_) {
+    result = RDC_ST_CLIENT_ERROR;
+  } else if (cancel) {
+    result = RDC_ST_OK;  // a concurrent rdc_policy_unregister() gave the stream up
+  } else if (ended) {
+    // Rejected, or admitted and ended already: the registration is gone.
+    result = policy_stream_status(status);
+    auto it = policy_streams_.find(group_id);
+    if (it != policy_streams_.end() && it->second == stream) {
+      policy_streams_.erase(it);
+      if (stream->reader.joinable() && stream->reader.get_id() != std::this_thread::get_id()) {
+        stream->reader.join();
+      }
+    }
+  } else if (!admitted) {
+    // A notification without admission, or no answer within the wait: an
+    // rdcd that predates admission. Later registrations do not wait.
+    policy_server_old_ = true;
+  }
+  in_flight_waiters_--;
+  waiters_cv_.notify_all();
+  return result;
 }
 
 rdc_status_t RdcStandaloneHandler::rdc_policy_unregister(rdc_gpu_group_t group_id) {
@@ -962,17 +1243,66 @@ rdc_status_t RdcStandaloneHandler::rdc_policy_unregister(rdc_gpu_group_t group_i
   ::rdc::UnRegisterPolicyResponse reply;
   ::grpc::ClientContext context;
 
-  // stop the assocaticted thread of a group
-  auto it = policy_threads_.find(group_id);
-  if (it != policy_threads_.end()) {
-    struct policy_thread_context& ctx = it->second;
-    ctx.start = false;
+  // A callback cannot wait for its own reader, or for another reader that
+  // may be waiting for it, so from a callback the stream goes to draining_
+  // to be joined later.
+  const bool from_callback = t_in_policy_reader;
+  std::shared_ptr<policy_stream> stream;
+  bool counted = false;
+  // However this call returns, also by an exception: the stream is stopped,
+  // its reader is joined unless this is a callback, and the group can be
+  // registered again.
+  ScopeExit finish([&] {
+    if (stream) {
+      stop_policy_stream(stream.get());
+      if (!from_callback && stream->reader.joinable()) {
+        stream->reader.join();
+        // An admission that arrived after the stream was given up still counts.
+        std::lock_guard<std::mutex> guard(policy_streams_mutex_);
+        std::lock_guard<std::mutex> entry_lock(stream->mutex);
+        if (stream->admitted) {
+          policy_server_old_ = false;
+        }
+      }
+    }
+    if (counted) {
+      std::lock_guard<std::mutex> guard(policy_streams_mutex_);
+      auto it = unregistering_.find(group_id);
+      if (--it->second == 0) {
+        unregistering_.erase(it);
+      }
+    }
+  });
+  {
+    std::lock_guard<std::mutex> guard(policy_streams_mutex_);
+    if (destructing_) {
+      return RDC_ST_CLIENT_ERROR;
+    }
+    reap_draining_locked();
+    ++unregistering_[group_id];
+    counted = true;
+    auto it = policy_streams_.find(group_id);
+    if (it != policy_streams_.end()) {
+      // Pushed before the erase: if the push throws, the stream stays registered.
+      if (from_callback) {
+        draining_.push_back(it->second);
+      }
+      stream = it->second;
+      policy_streams_.erase(it);
+      {
+        std::lock_guard<std::mutex> entry_lock(stream->mutex);
+        stream->cancel = true;  // a register waiting for admission returns
+        if (stream->admitted) {
+          policy_server_old_ = false;  // rdcd admits streams
+        }
+      }
+      stream->cv.notify_all();
+    }
   }
 
-  // construcut the request
+  // rdcd ends the stream; then the guard stops it and joins the reader, also
+  // when rdcd cannot be reached.
   request.set_group_id(group_id);
-
-  // call gRPC
   ::grpc::Status status = stub_->UnRegisterPolicy(&context, request, &reply);
   return error_handle(status, reply.status());
 }
@@ -1024,7 +1354,10 @@ rdc_status_t RdcStandaloneHandler::rdc_health_check(rdc_gpu_group_t group_id,
   request.set_group_id(group_id);
   ::grpc::Status status = stub_->CheckHealth(&context, request, &reply);
   rdc_status_t err_status = error_handle(status, reply.status());
-  if (err_status != RDC_ST_OK) return err_status;
+  // A full response (RDC_ST_MAX_LIMIT) holds the incidents found until then.
+  if (err_status != RDC_ST_OK && (err_status != RDC_ST_MAX_LIMIT || !reply.has_response())) {
+    return err_status;
+  }
 
   auto res = reply.response();
   if (res.incidents_size() > HEALTH_MAX_ERROR_ITEMS) {
@@ -1047,7 +1380,7 @@ rdc_status_t RdcStandaloneHandler::rdc_health_check(rdc_gpu_group_t group_id,
     strncpy_with_null(to_result.error.msg, result.error().msg().c_str(), MAX_HEALTH_MSG_LENGTH);
   }
 
-  return RDC_ST_OK;
+  return err_status;
 }
 
 rdc_status_t RdcStandaloneHandler::rdc_health_clear(rdc_gpu_group_t group_id) {
@@ -1159,6 +1492,7 @@ rdc_status_t RdcStandaloneHandler::rdc_instance_profile_get(
     return err_status;
   }
 
+  profile->resource_type = resource_type;  // the reply describes the resource asked for
   profile->partition_resource = reply.partition_resource();
   profile->num_partitions_share_resource = reply.num_partitions_share_resource();
   return RDC_ST_OK;

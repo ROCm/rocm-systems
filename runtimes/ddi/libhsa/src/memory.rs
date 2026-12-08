@@ -21,17 +21,17 @@ pub(crate) mod advice;
 pub(crate) mod compute_copy;
 pub(crate) mod copy_svm;
 pub(crate) mod interop;
+pub(crate) mod prefetch;
 pub(crate) mod svm;
-pub(crate) use crate::api::memory::copy_svm::hsa_memory_copy;
 use copy_svm::*;
-pub(crate) use copy_svm::{image_copy_borrow, image_device_address};
+pub(crate) use copy_svm::{copy, image_copy_borrow, image_device_address};
 pub(crate) mod virtual_memory;
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::c_void;
 use std::mem::{align_of, size_of};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering, fence};
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -52,8 +52,10 @@ use rocddi::session::{DriverContextLifetime, Session};
 use rocddi::topology::{MemoryLinkInfo, MemoryLinkType};
 
 use crate::ffi::*;
-use crate::runtime::{HsaState, InFlightGeneration, boundary, initialized_mut, lock, map_error};
+use crate::lifecycle::{InFlightSession, initialized_mut, lock};
+use crate::session::HsaSession;
 use crate::signal::{AsyncCopyClock, AsyncCopyProfile, SignalState};
+use crate::status::{boundary, map_error};
 
 /// Handle slots reserved for each agent's memory pools.
 pub(crate) const POOL_HANDLE_STRIDE: u64 = 0x10;
@@ -144,20 +146,78 @@ pub(crate) enum AsyncCopyProfiling {
     Enabled,
 }
 
+/// Unlock identifies the host address, so every alias shares one release count.
+#[derive(Clone, Copy)]
+enum HostLockState {
+    /// Successful lock calls not yet matched by an unlock.
+    Locked(usize),
+    /// Final cleanup started; aliases reject access until cleanup succeeds.
+    Retiring,
+}
+
+/// One asynchronous submission, including its own admission and retention.
+type CopyJob = Box<dyn FnOnce() + Send>;
+
+/// Bound sleeping threads after a burst without limiting independent submissions.
+const MAX_RETAINED_COPY_WORKERS: usize = 8;
+
+/// An empty channel can still have a busy worker. Claim its idle flag before
+/// handing off one job so independent copies can satisfy a blocked dependency.
+struct CopySender {
+    /// The worker grants one handoff only after its previous job returns.
+    idle: Arc<AtomicBool>,
+    /// Holds the accepted job even if shutdown disconnects the sender.
+    sender: mpsc::SyncSender<CopyJob>,
+}
+
+impl CopySender {
+    /// Returns the original job when an independent worker must run it.
+    fn handoff(&self, job: CopyJob) -> Result<(), CopyJob> {
+        if !self.idle.swap(false, Ordering::Acquire) {
+            return Err(job);
+        }
+        self.sender.try_send(job).map_err(|error| match error {
+            mpsc::TrySendError::Full(job) | mpsc::TrySendError::Disconnected(job) => job,
+        })
+    }
+}
+
+/// Poll briefly for back-to-back copies, then sleep until work or shutdown.
+fn next_copy(receiver: &mpsc::Receiver<CopyJob>) -> Option<CopyJob> {
+    // A short poll avoids a wakeup on back-to-back small transfers.
+    const POLL_LIMIT: Duration = Duration::from_micros(2);
+    let start = std::time::Instant::now();
+    while start.elapsed() < POLL_LIMIT {
+        match receiver.try_recv() {
+            Ok(job) => return Some(job),
+            Err(mpsc::TryRecvError::Disconnected) => return None,
+            Err(mpsc::TryRecvError::Empty) => std::hint::spin_loop(),
+        }
+    }
+    receiver.recv().ok()
+}
+
 /// HSA memory handles and metadata around rocddi allocation owners.
 pub(crate) struct MemoryState {
     /// Ordinary HSA allocations keyed by host address.
     pub(crate) allocations: HashMap<usize, Memory>,
+    /// Sorted public bases accelerate interior pointers. This optional index
+    /// never owns storage. Distinct device aliases and misses use the map.
+    allocation_bases: Vec<usize>,
+    /// Whole small GPU allocations with no outstanding aliases or callbacks.
+    pub(crate) idle_vram: Vec<Memory>,
     /// Imported IPC memory keyed by host address.
     pub(crate) ipc_allocations: HashMap<usize, Memory>,
     /// External memory imports keyed by host address.
     pub(crate) interop_allocations: HashMap<usize, Memory>,
     /// Host ranges locked for GPU access.
     pub(crate) locked_allocations: Vec<LockedMemory>,
+    /// Counts and cleanup state shared by registrations of one host address.
+    host_locks: HashMap<usize, HostLockState>,
     /// Outstanding asynchronous copy borrows per allocation address.
     async_copy_borrows: HashMap<usize, usize>,
     /// Prevents unsafe reuse after uncertain asynchronous copy retirement.
-    pub(crate) health: Arc<crate::runtime::GenerationHealth>,
+    pub(crate) health: Arc<crate::session::SessionHealth>,
     /// Process setting captured by new asynchronous copies.
     pub(crate) async_copy_profiling: AsyncCopyProfiling,
     /// Virtual address reservations ordered by base address.
@@ -166,26 +226,81 @@ pub(crate) struct MemoryState {
     pub(crate) vmem_handles: HashMap<u64, VmemHandle>,
     /// Active virtual-memory mappings ordered by base address.
     pub(crate) vmem_mappings: BTreeMap<usize, VmemMapping>,
+    /// Most recently issued prefetch destinations until native work retires.
+    pub(crate) pending_prefetches: prefetch::PendingPrefetches,
+    /// Bounded handoff channels, most recently used first.
+    copy_senders: Vec<CopySender>,
     /// Prefetch and copy workers joined before memory owners are released.
     pub(crate) workers: Vec<thread::JoinHandle<()>>,
 }
 
 impl MemoryState {
     /// Initializes the allocation, registration, and virtual memory registries.
-    pub(crate) fn new(health: Arc<crate::runtime::GenerationHealth>) -> Self {
+    pub(crate) fn new(health: Arc<crate::session::SessionHealth>) -> Self {
         Self {
             allocations: HashMap::new(),
+            allocation_bases: Vec::new(),
+            idle_vram: Vec::new(),
             ipc_allocations: HashMap::new(),
             interop_allocations: HashMap::new(),
             locked_allocations: Vec::new(),
+            host_locks: HashMap::new(),
             async_copy_borrows: HashMap::new(),
             health,
             async_copy_profiling: AsyncCopyProfiling::Disabled,
             vmem_reservations: BTreeMap::new(),
             vmem_handles: HashMap::new(),
             vmem_mappings: BTreeMap::new(),
+            pending_prefetches: prefetch::PendingPrefetches::default(),
+            copy_senders: Vec::new(),
             workers: Vec::new(),
         }
+    }
+
+    /// Try idle workers before spawning. A busy worker may depend on this job,
+    /// so the retention limit must never block a submission.
+    pub(crate) fn submit_copy(
+        &mut self,
+        mut job: CopyJob,
+        stop_workers: &AtomicBool,
+    ) -> Result<(), Status> {
+        for (index, sender) in self.copy_senders.iter().enumerate() {
+            match sender.handoff(job) {
+                Ok(()) => {
+                    self.copy_senders[..=index].rotate_right(1);
+                    return Ok(());
+                }
+                Err(returned) => job = returned,
+            }
+        }
+        self.workers.try_reserve(1).map_err(|_| OUT_OF_RESOURCES)?;
+        let (sender, receiver) = mpsc::sync_channel::<CopyJob>(1);
+        let idle = Arc::new(AtomicBool::new(false));
+        let ready = idle.clone();
+        let worker = thread::Builder::new()
+            .name("rocddi-hsa-copy".into())
+            .spawn(move || {
+                let mut pending = Some(job);
+                while let Some(job) = pending {
+                    job();
+                    ready.store(true, Ordering::Release);
+                    pending = next_copy(&receiver);
+                }
+            })
+            .map_err(|_| OUT_OF_RESOURCES)?;
+        self.workers.push(worker);
+        // Late tool cleanup runs after shutdown detached the workers. Leave
+        // those jobs one-shot, as nobody will wake an idle receiver.
+        if !stop_workers.load(Ordering::Acquire) {
+            if self.copy_senders.len() == MAX_RETAINED_COPY_WORKERS {
+                // The displaced worker drains its accepted job before exiting.
+                self.copy_senders.pop();
+            }
+            if self.copy_senders.try_reserve(1).is_ok() {
+                self.copy_senders.insert(0, CopySender { idle, sender });
+            }
+        }
+        Ok(())
     }
 
     /// Checks whether the current thread is an asynchronous memory worker.
@@ -210,20 +325,29 @@ impl MemoryState {
     }
 
     /// Joins memory workers after the shared stop request is published.
+    #[cfg(test)]
     pub(crate) fn join_workers(&mut self) {
         for worker in self.take_workers() {
             let _ = worker.join();
         }
     }
 
+    /// Wake idle receivers without joining workers or releasing their owners.
+    pub(crate) fn disconnect_copy_workers(&mut self) {
+        self.copy_senders.clear();
+    }
+
     /// Detaches workers so shutdown can join them outside the lifecycle lock.
     pub(crate) fn take_workers(&mut self) -> Vec<JoinHandle<()>> {
+        self.disconnect_copy_workers();
         std::mem::take(&mut self.workers)
     }
 
     /// Releases HSA metadata after queues, copies, and signal users stop.
     pub(crate) fn clear(&mut self) {
+        self.pending_prefetches = prefetch::PendingPrefetches::default();
         self.locked_allocations.clear();
+        self.host_locks.clear();
         // Mappings borrow handles and reservations. Release them first, then
         // the physical handles and finally their reserved address ranges.
         self.vmem_mappings.clear();
@@ -231,6 +355,8 @@ impl MemoryState {
         self.vmem_reservations.clear();
         self.ipc_allocations.clear();
         self.interop_allocations.clear();
+        self.idle_vram.clear();
+        self.allocation_bases.clear();
         self.allocations.clear();
         self.async_copy_borrows.clear();
     }
@@ -316,8 +442,11 @@ impl PointerDescription {
     }
 }
 
-/// HsaState-owned allocation plus callbacks registered for its destruction.
+/// HsaSession-owned allocation plus callbacks registered for its destruction.
 pub(crate) struct Memory {
+    /// Original pool and page-rounded size, only while eligible for reuse.
+    /// Export and access changes permanently disqualify the backing.
+    pub(crate) reuse: Option<(HsaMemoryPool, usize)>,
     /// Native backing and its mapping lifetime.
     pub(crate) allocation: Allocation,
     /// Canonical metadata for every public address alias.
@@ -355,25 +484,9 @@ impl Memory {
         let global_flags =
             effective_global_flags(pool_global_flags, uncached, flags & ALLOC_PCIE != 0);
         let alloc_flags = POINTER_ALLOC_NONPAGED
+            | allocation_properties(pool_global_flags, flags)
             | if info.host_address.is_some() {
                 POINTER_ALLOC_HOST_ACCESS
-            } else {
-                0
-            }
-            | if flags & ALLOC_CONTIGUOUS != 0 {
-                POINTER_ALLOC_CONTIGUOUS
-            } else {
-                0
-            }
-            | if flags & ALLOC_EXECUTABLE != 0 {
-                POINTER_ALLOC_EXECUTABLE
-            } else {
-                0
-            }
-            | if pool_global_flags & POOL_FLAG_FINE != 0 && flags & ALLOC_UNCACHED == 0 {
-                POINTER_ALLOC_ATOMIC_FULL
-            } else if flags & ALLOC_PCIE != 0 {
-                POINTER_ALLOC_ATOMIC_PARTIAL
             } else {
                 0
             };
@@ -392,6 +505,7 @@ impl Memory {
                 user_data: 0,
                 accessible,
             },
+            reuse: None,
             deallocation_callbacks: Vec::new(),
         }
     }
@@ -425,6 +539,7 @@ impl Memory {
                 user_data: 0,
                 accessible,
             },
+            reuse: None,
             deallocation_callbacks: Vec::new(),
         }
     }
@@ -457,6 +572,7 @@ impl Memory {
                 user_data: 0,
                 accessible,
             },
+            reuse: None,
             deallocation_callbacks: Vec::new(),
         }
     }
@@ -473,9 +589,11 @@ impl Memory {
 /// ranges need only the pointer metadata, hence the optional owner.
 pub(crate) struct LockedMemory {
     /// Native registration when the host range needed one.
-    allocation: Option<Allocation>,
+    pub(crate) allocation: Option<Allocation>,
     /// Host and agent aliases reported by pointer queries.
     pub(crate) description: PointerDescription,
+    /// Native cleanup completed, but the group still needs an address tombstone.
+    pub(crate) retired: bool,
 }
 
 /// Reserved virtual-address interval and the mappings currently occupying it.
@@ -547,7 +665,12 @@ pub(crate) struct VmemHandle {
 /// Origin of physical backing behind an HSA virtual-memory handle.
 pub(crate) enum VmemBacking {
     /// Allocation created through this runtime.
-    Owned(VirtualMemory),
+    Owned {
+        /// Physical backing retained by handles and mappings.
+        memory: VirtualMemory,
+        /// Validated creation directives, known only for locally owned backing.
+        flags: u32,
+    },
     /// Native allocation imported from a DMA-BUF.
     DmaBuf(VirtualMemory),
     /// Fabric token with per-device imported native owners.
@@ -573,13 +696,13 @@ impl VmemHandle {
 
     /// Checks whether the virtual memory handle came from an import.
     pub(crate) fn imported(&self) -> bool {
-        !matches!(&self.backing, VmemBacking::Owned(_))
+        !matches!(&self.backing, VmemBacking::Owned { .. })
     }
 
     /// Returns native backing when this frontend owns the allocation.
     pub(crate) fn owned_memory(&self) -> Option<&VirtualMemory> {
         match &self.backing {
-            VmemBacking::Owned(memory) => Some(memory),
+            VmemBacking::Owned { memory, .. } => Some(memory),
             VmemBacking::DmaBuf(_) | VmemBacking::Fabric { .. } => None,
         }
     }
@@ -587,7 +710,9 @@ impl VmemHandle {
     /// Returns the known allocation size, if native metadata provides it.
     pub(crate) fn known_size(&self) -> Option<u64> {
         match &self.backing {
-            VmemBacking::Owned(memory) | VmemBacking::DmaBuf(memory) => Some(memory.info().size),
+            VmemBacking::Owned { memory, .. } | VmemBacking::DmaBuf(memory) => {
+                Some(memory.info().size)
+            }
             VmemBacking::Fabric { .. } => None,
         }
     }
@@ -599,7 +724,7 @@ impl VmemHandle {
         device: &Device,
     ) -> Result<&VirtualMemory, Status> {
         match &mut self.backing {
-            VmemBacking::Owned(memory) | VmemBacking::DmaBuf(memory) => Ok(memory),
+            VmemBacking::Owned { memory, .. } | VmemBacking::DmaBuf(memory) => Ok(memory),
             VmemBacking::Fabric { token, imports } => {
                 if !imports.contains_key(&gpu_index) {
                     imports.try_reserve(1).map_err(|_| OUT_OF_RESOURCES)?;
@@ -615,7 +740,7 @@ impl VmemHandle {
     /// Releases this object’s native backing.
     pub(crate) fn free(&mut self) -> Result<(), rocddi::Error> {
         match &mut self.backing {
-            VmemBacking::Owned(memory) | VmemBacking::DmaBuf(memory) => memory.free(),
+            VmemBacking::Owned { memory, .. } | VmemBacking::DmaBuf(memory) => memory.free(),
             VmemBacking::Fabric { imports, .. } => {
                 while let Some(index) = imports.keys().next().copied() {
                     let Some(mut memory) = imports.remove(&index) else {
@@ -637,28 +762,58 @@ impl VmemHandle {
     clippy::large_enum_variant,
     reason = "device mapping owners stay inline in the preallocated access transaction"
 )]
-pub(crate) enum VmemAccessOwner {
+pub(crate) enum VmemAccessOwner<M> {
     /// Native mapping in an activated device VM.
-    Device(VirtualDeviceMapping),
+    Device(M),
     /// Permission record for the process-wide host mapping.
     Host,
+    /// This agent has an explicit permission record without a native grant.
+    None,
 }
 
 /// Per-agent permissions and the native object that enforces them.
-pub(crate) struct VmemAccess {
+pub(crate) struct VmemAccess<M = VirtualDeviceMapping> {
     /// HSA permission mask granted to this agent.
     pub(crate) permissions: u32,
     /// Native mapping retained until this access is removed.
-    pub(crate) owner: VmemAccessOwner,
+    pub(crate) owner: VmemAccessOwner<M>,
 }
 
-impl VmemAccess {
-    /// Releases this object’s native backing.
-    fn free(&mut self) -> Result<(), rocddi::Error> {
-        match &mut self.owner {
-            VmemAccessOwner::Device(mapping) => mapping.free(),
-            VmemAccessOwner::Host => Ok(()),
+impl<M> VmemAccess<M> {
+    /// Preserve the difference between an explicit revocation and an agent
+    /// whose permissions have never been set for this mapping.
+    fn none() -> Self {
+        Self {
+            permissions: ACCESS_PERMISSION_NONE,
+            owner: VmemAccessOwner::None,
         }
+    }
+
+    /// A retained native owner with no usable grant is still retiring.
+    /// Neither the old grant nor successful revocation can be reported.
+    pub(crate) fn reported_permissions(&self) -> Result<u32, Status> {
+        if self.permissions == ACCESS_PERMISSION_NONE
+            && !matches!(self.owner, VmemAccessOwner::None)
+        {
+            Err(ERROR)
+        } else {
+            Ok(self.permissions)
+        }
+    }
+
+    /// Native unmap may complete before a later wait or handle release fails.
+    /// Withdraw the grant before entering native code. Keep the mapping for
+    /// retry until the complete release succeeds.
+    fn revoke_device_with(
+        &mut self,
+        release: impl FnOnce(&mut M) -> Result<(), rocddi::Error>,
+    ) -> Result<(), rocddi::Error> {
+        if let VmemAccessOwner::Device(mapping) = &mut self.owner {
+            self.permissions = ACCESS_PERMISSION_NONE;
+            release(mapping)?;
+            *self = Self::none();
+        }
+        Ok(())
     }
 }
 
@@ -678,6 +833,36 @@ pub(crate) struct VmemMapping {
     pub(crate) access: HashMap<u64, VmemAccess>,
     /// One process-wide host map shared by all CPU-agent access records.
     pub(crate) host_mapping: Option<VirtualHostMapping>,
+}
+
+/// A failed protection or reservation change can leave part of the CPU
+/// interval inaccessible. All CPU agents share that interval.
+fn withdraw_host_grants(access: &mut HashMap<u64, VmemAccess>) {
+    for grant in access.values_mut() {
+        if matches!(grant.owner, VmemAccessOwner::Host) {
+            grant.permissions = ACCESS_PERMISSION_NONE;
+        }
+    }
+}
+
+/// Keep the host owner and pending records until reservation restoration
+/// succeeds. A failed native replacement may already have removed the view.
+fn revoke_host_with<H>(
+    access: &mut HashMap<u64, VmemAccess>,
+    host: &mut Option<H>,
+    release: impl FnOnce(&mut H) -> Result<(), rocddi::Error>,
+) -> Result<(), rocddi::Error> {
+    if let Some(mapping) = host {
+        withdraw_host_grants(access);
+        release(mapping)?;
+        *host = None;
+        for grant in access.values_mut() {
+            if matches!(grant.owner, VmemAccessOwner::Host) {
+                *grant = VmemAccess::none();
+            }
+        }
+    }
+    Ok(())
 }
 
 impl VmemMapping {
@@ -701,6 +886,24 @@ impl VmemMapping {
             })
     }
 
+    /// Diagnostic readers need a live read grant even when a host owner
+    /// remains present for cleanup.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn readable_host_mapping(&self) -> Option<&VirtualHostMapping> {
+        self.host_mapping
+            .as_ref()
+            .filter(|_| self.host_permissions() & ACCESS_PERMISSION_RO != 0)
+    }
+
+    /// Retires the one process-wide CPU mapping and all grants that use it.
+    fn revoke_host(&mut self) -> Result<(), rocddi::Error> {
+        revoke_host_with(
+            &mut self.access,
+            &mut self.host_mapping,
+            VirtualHostMapping::free,
+        )
+    }
+
     /// Checks whether the requested address belongs to this object.
     pub(crate) fn contains(&self, address: usize) -> bool {
         contains(self.address, self.size, address)
@@ -708,28 +911,12 @@ impl VmemMapping {
 
     /// Releases access.
     pub(crate) fn free_access(&mut self) -> Result<(), rocddi::Error> {
-        let agents = self
-            .access
-            .iter()
-            .filter(|(_, access)| matches!(access.owner, VmemAccessOwner::Device(_)))
-            .map(|(agent, _)| *agent)
-            .collect::<Vec<_>>();
-        for agent in agents {
-            let Some(mut access) = self.access.remove(&agent) else {
-                continue;
-            };
-            if let Err(error) = access.free() {
-                self.access.insert(agent, access);
-                return Err(error);
-            }
+        // A later release can fail and return this mapping to the registry.
+        // Preserve the queryable state of each already retired grant.
+        for access in self.access.values_mut() {
+            access.revoke_device_with(VirtualDeviceMapping::free)?;
         }
-        if let Some(mapping) = &mut self.host_mapping {
-            mapping.free()?;
-            self.host_mapping = None;
-        }
-        self.access
-            .retain(|_, access| !matches!(access.owner, VmemAccessOwner::Host));
-        Ok(())
+        self.revoke_host()
     }
 }
 
@@ -746,6 +933,7 @@ impl LockedMemory {
     ) -> Self {
         Self {
             allocation,
+            retired: false,
             description: PointerDescription {
                 pointer_type: POINTER_TYPE_LOCKED,
                 agent_base: device_base,

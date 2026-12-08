@@ -46,10 +46,9 @@ fn notify(key: usize, status: Status) {
             .map(|callback| (callback, queue.callback_data))
     };
     if let Some((callback, data)) = pending {
-        let _scope = CallbackScope::enter();
         // SAFETY: Queue destruction removes the registry entry, then joins
         // this worker before the descriptor or caller callback data may expire.
-        unsafe { callback(status, key as *mut HsaQueue, data.as_ptr()) };
+        CallbackScope::run(|| unsafe { callback(status, key as *mut HsaQueue, data.as_ptr()) });
     }
 }
 
@@ -78,42 +77,49 @@ fn worker_with(
     let mut retry_delay = Duration::from_millis(1);
     let mut driver_failures = 0u8;
     while !stop.load(Ordering::Acquire) && alive.load(Ordering::Acquire) {
-        let Some(_lease) = crate::runtime::enter_runtime_service() else {
+        let Some(token) = crate::admission::enter_runtime_service() else {
             pause(Duration::from_millis(1));
             continue;
         };
-        let status = match wait(Duration::from_millis(1)) {
-            Ok(event) => {
-                retry_delay = Duration::from_millis(1);
-                driver_failures = 0;
-                event.and_then(|event| event_status(event, endpoint))
-            }
-            Err(error) if error.kind() == rocddi::ErrorKind::Busy => {
-                driver_failures = 0;
-                pause(retry_delay);
-                retry_delay = (retry_delay * 2).min(Duration::from_millis(20));
-                None
-            }
-            Err(error) if error.kind() == rocddi::ErrorKind::Driver && driver_failures < 16 => {
-                driver_failures += 1;
-                pause(retry_delay);
-                retry_delay = (retry_delay * 2).min(Duration::from_millis(20));
-                None
-            }
-            Err(error) => {
-                if !stop.load(Ordering::Acquire) && alive.load(Ordering::Acquire) {
-                    notify(map_error(error));
+        if crate::admission::ApiLeaseScope::run(token, || {
+            let status = match wait(Duration::from_millis(1)) {
+                Ok(event) => {
+                    retry_delay = Duration::from_millis(1);
+                    driver_failures = 0;
+                    event.and_then(|event| event_status(event, endpoint))
                 }
-                return;
+                Err(error) if error.kind() == rocddi::ErrorKind::Busy => {
+                    driver_failures = 0;
+                    pause(retry_delay);
+                    retry_delay = (retry_delay * 2).min(Duration::from_millis(20));
+                    None
+                }
+                Err(error) if error.kind() == rocddi::ErrorKind::Driver && driver_failures < 16 => {
+                    driver_failures += 1;
+                    pause(retry_delay);
+                    retry_delay = (retry_delay * 2).min(Duration::from_millis(20));
+                    None
+                }
+                Err(error) => {
+                    if !stop.load(Ordering::Acquire) && alive.load(Ordering::Acquire) {
+                        notify(map_error(error));
+                    }
+                    return std::ops::ControlFlow::Break(());
+                }
+            };
+            if let Some(status) = status {
+                if stop.load(Ordering::Acquire) || !alive.load(Ordering::Acquire) {
+                    return std::ops::ControlFlow::Break(());
+                }
+                // A device failure terminates this queue's event stream. Deliver
+                // it once even when multiple native fault records are retained.
+                notify(status);
+                return std::ops::ControlFlow::Break(());
             }
-        };
-        if let Some(status) = status {
-            if stop.load(Ordering::Acquire) || !alive.load(Ordering::Acquire) {
-                return;
-            }
-            // A device failure terminates this queue's event stream. Deliver
-            // it once even when multiple native fault records are retained.
-            notify(status);
+            std::ops::ControlFlow::Continue(())
+        })
+        .is_break()
+        {
             return;
         }
     }
@@ -127,6 +133,62 @@ mod tests {
         GpuHardwareException, GpuMemoryFault, GpuMemoryFaultCause, GpuResetCause, GpuResetScope,
     };
     use std::sync::mpsc;
+
+    #[test]
+    #[ignore = "requires a qualified GPU and KFD runtime; run in isolation"]
+    fn delivery_retains_the_public_sdma_queue_until_callback_return() {
+        use crate::api::queue::core::{hsa_amd_queue_create, hsa_queue_destroy};
+        use std::ptr::null_mut;
+
+        static CALLS: Mutex<Vec<(Status, usize, Status)>> = Mutex::new(Vec::new());
+        unsafe extern "C" fn record(status: Status, queue: *mut HsaQueue, _: *mut c_void) {
+            // SAFETY: The public handle remains live. A callback cannot join itself.
+            let destroy = unsafe { hsa_queue_destroy(queue) };
+            CALLS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push((status, queue as usize, destroy));
+        }
+
+        assert_eq!(crate::hsa_init(), SUCCESS);
+        let mut desc = HsaAmdQueueCreateDesc {
+            version: AMD_QUEUE_CREATE_DESC_VERSION,
+            flags: 0,
+            engine_type: AMD_QUEUE_ENGINE_SDMA,
+            reserved_header: [0; 3],
+            queue_size_bytes: 65536,
+            priority: AMD_QUEUE_PRIORITY_NORMAL,
+            callback: Some(record),
+            callback_data: null_mut(),
+            queue: null_mut(),
+            engine: HsaAmdQueueEngineParams {
+                sdma: HsaAmdSdmaQueueParams {
+                    engine_id: u32::MAX,
+                    reserved: [0; 7],
+                },
+            },
+            traffic_class: 0,
+            reserved: [0; 20],
+        };
+        let gpu = HsaAgent {
+            handle: GPU_AGENT_BASE,
+        };
+        // SAFETY: The descriptor is live through creation. Replay delivery on
+        // an idle queue without submitting a hardware fault. A late notification
+        // carries only the numeric key and must miss after registry removal.
+        unsafe {
+            assert_eq!(hsa_amd_queue_create(gpu, &raw mut desc, 1), SUCCESS);
+            let key = desc.queue as usize;
+            notify(key, MEMORY_FAULT);
+            assert_eq!(hsa_queue_destroy(desc.queue), SUCCESS);
+            notify(key, EXCEPTION);
+            assert_eq!(
+                *CALLS.lock().unwrap(),
+                [(MEMORY_FAULT, key, INVALID_RUNTIME_STATE)]
+            );
+        }
+        assert_eq!(crate::hsa_shut_down(), SUCCESS);
+    }
 
     fn fault(endpoint_id: Option<[u8; 16]>) -> DeviceEvent {
         DeviceEvent::GpuMemoryFault(GpuMemoryFault {

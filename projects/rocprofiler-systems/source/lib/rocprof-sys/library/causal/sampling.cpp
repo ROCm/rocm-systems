@@ -4,10 +4,10 @@
 #include "library/causal/sampling.hpp"
 #include "binary/analysis.hpp"
 #include "common/env_vars.hpp"
+#include "common/spin_mutex.hpp"
 #include "core/common.hpp"
 #include "core/concepts.hpp"
 #include "core/config.hpp"
-#include "core/locking.hpp"
 #include "core/state.hpp"
 #include "core/utility.hpp"
 #include "library/causal/components/backtrace.hpp"
@@ -29,8 +29,10 @@
 #include <timemory/variadic.hpp>
 
 #include "logger/debug.hpp"
+#include "logger/logger.hpp"
 
 #include <csignal>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <memory>
@@ -38,6 +40,7 @@
 #include <sstream>
 #include <string>
 #include <type_traits>
+#include <unistd.h>
 
 namespace rocprofsys::causal::sampling
 {
@@ -189,13 +192,27 @@ causal_offload_buffer(std::int64_t, causal_sampler_buffer_t&& _buf)
 
     if(!_processed.empty())
     {
-        static auto _mutex = locking::atomic_mutex{};
-        auto const  _lk    = locking::atomic_lock{ _mutex };
+        static auto s_mutex = spin_mutex{};
+        auto const  lock    = std::lock_guard{ s_mutex };
         for(const auto& itr : _processed)
         {
             add_samples(itr.first, itr.second);
         }
     }
+}
+
+// Before Active (main thread init), std::exit would tear down the hash id map while
+// causal thread_data still reads it, so use _exit. Once Active (new threads), use
+// std::exit so the exit wrapper finalizes and keeps the causal data collected so far.
+[[noreturn]] void
+exit_failed_backend()
+{
+    logger_t::instance().flush();
+    if(state::process::get() < state::process::Active)
+    {
+        ::_exit(EXIT_FAILURE);
+    }
+    std::exit(EXIT_FAILURE);
 }
 
 std::set<int>
@@ -330,7 +347,7 @@ configure(bool _setup, std::int64_t _tid)
             {
                 LOG_ERROR("Perf backend for causal profiling failed to activate: {}",
                           *_perf_error);
-                std::exit(1);
+                exit_failed_backend();
             }
         }
         else if(get_causal_backend() == state::process::CausalBackend::timer)
@@ -338,7 +355,7 @@ configure(bool _setup, std::int64_t _tid)
             if(!_activate_timer_backend())
             {
                 LOG_ERROR("Timer backend for causal profiling failed to activate");
-                std::exit(1);
+                exit_failed_backend();
             }
         }
         else if(get_causal_backend() == state::process::CausalBackend::automatic)
@@ -357,7 +374,7 @@ configure(bool _setup, std::int64_t _tid)
                 if(!_activate_timer_backend())
                 {
                     LOG_ERROR("Timer backend for causal profiling failed to activate");
-                    std::exit(1);
+                    exit_failed_backend();
                 }
 
                 config::set_setting_value(std::string{ env_vars::CAUSAL_BACKEND },
@@ -451,13 +468,6 @@ block_samples()
 {
     trait::runtime_enabled<causal_sampler_t>::set(false);
     trait::runtime_enabled<causal::component::backtrace>::set(false);
-}
-
-void
-unblock_samples()
-{
-    trait::runtime_enabled<causal::component::backtrace>::set(true);
-    trait::runtime_enabled<causal_sampler_t>::set(true);
 }
 
 void

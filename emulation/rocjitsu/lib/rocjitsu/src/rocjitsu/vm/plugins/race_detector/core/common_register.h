@@ -9,14 +9,10 @@
 #include <cassert>
 #include <cstddef>
 #include <optional>
+#include <ostream>
 #include <span>
 
 namespace rocjitsu::plugins::race_detector {
-
-struct ConditionalVgprWrite {
-  uint32_t reg = 0;
-  uint64_t lanes = 0;
-};
 
 /// Categorizes in-flight memory operations for race detection.
 enum class MemoryEventType {
@@ -27,8 +23,7 @@ enum class MemoryEventType {
 
   /// Direct-to-LDS (DTL) loads, including `buffer_load ... lds` and
   /// `scratch_load_lds_dword`, bypass VGPRs and write directly to LDS.
-  /// The source memory space is not recorded. Unlike VGPR_TO_LDS (which has
-  /// VGPR registers), GLOBAL_TO_LDS events have only LDS intervals.
+  /// The source memory space is not recorded.
   ///
   /// The event records the target-specific VMEM/async counter family separately.
   /// The corresponding zero wait must complete before the owning wave can read
@@ -49,7 +44,7 @@ enum class MemoryEventType {
   /// defaultMemoryOrder return those of a tensor DMA store (TENSORCNT, TENSOR).
   LDS_TO_GLOBAL,
 
-  /// A synchronous VALU operand read visible to peers until a barrier.
+  /// A completed GFX10 VALU operand read, visible to peer writes until a barrier.
   LDS_OPERAND_READ,
 
 };
@@ -57,50 +52,44 @@ enum class MemoryEventType {
 /// Race-detector name for the decoded hardware completion-order classification.
 using MemoryOrderClass = amdgpu::MemoryCompletionClass;
 
-/// VMEM result writes can use distinct hardware FIFOs while sharing a counter.
-class VgprWriteOrder {
+/// Effects on ordinary LDS bytes, independent of the instruction's registers.
+class LdsAccess {
 public:
-  constexpr VgprWriteOrder(MemoryOrderClass completion,
-                           amdgpu::VmemWriteback type = amdgpu::VmemWriteback::Ordinary)
-      : completion(completion), type(type) {}
-  bool operator==(const VgprWriteOrder &) const = default;
-  MemoryOrderClass completion;
-  amdgpu::VmemWriteback type;
-};
-
-struct LdsAccess {
+  // A routed FLAT operation publishes its LDS bytes when the LDS counter retires.
+  bool uses_flat_lds = false;
   bool read_modify_write = false;
+  // A nonzero width proves all atomic elements have this width and natural alignment.
   uint8_t aligned_atomic_bytes = 0;
+  /// The access is an arrival at an LDS barrier cell (CDNA5 ISA 11.2.2). It
+  /// updates the cell atomically, so it conflicts only with non-atomic writes
+  /// of the cell, never with reads of it.
+  bool barrier_arrive = false;
+
+  MemoryOrderClass order(MemoryOrderClass wholeEventOrder) const {
+    return uses_flat_lds ? MemoryOrderClass::LDS : wholeEventOrder;
+  }
 };
 
-/// Derive the ordering usable for whole-event hazards such as destination WAW.
-/// Per-counter ordering remains useful for partial waits, but an event spanning
-/// different completion classes is not ordered as a whole.
+/// Derive the order shared by all obligations on an event. Partial waits also
+/// use the completion order of each individual obligation.
 inline MemoryOrderClass
 memoryOrderForObligations(std::span<const amdgpu::MemoryCounterObligation> obligations) {
-  if (obligations.empty())
+  if (obligations.empty()) {
     return MemoryOrderClass::UNORDERED;
+  }
 
   const MemoryOrderClass order = obligations.front().completion_class();
   for (const auto obligation : obligations) {
-    if (obligation.completion_class() != order)
+    if (obligation.completion_class() != order) {
       return MemoryOrderClass::UNORDERED;
+    }
   }
   return order;
-}
-
-/// True if the event loads into a VGPR.
-inline bool isToVgpr(MemoryEventType t) {
-  return t == MemoryEventType::GLOBAL_TO_VGPR || t == MemoryEventType::LDS_TO_VGPR;
 }
 
 inline bool isToLds(MemoryEventType t) {
   return t == MemoryEventType::VGPR_TO_LDS || t == MemoryEventType::GLOBAL_TO_LDS;
 }
-
-inline bool isToSgpr(MemoryEventType t) { return t == MemoryEventType::GLOBAL_TO_SGPR; }
-
-inline bool isToTtmp(MemoryEventType t) { return t == MemoryEventType::GLOBAL_TO_TTMP; }
 
 inline bool isFromLds(MemoryEventType t) {
   return t == MemoryEventType::LDS_TO_VGPR || t == MemoryEventType::LDS_TO_GLOBAL ||
@@ -109,9 +98,6 @@ inline bool isFromLds(MemoryEventType t) {
 
 /// True if the event touches LDS (read or write).
 inline bool isLdsInvolved(MemoryEventType t) { return isToLds(t) || isFromLds(t); }
-
-/// True if the event doesn't touch LDS — safe to trim at WAVE_COMPLETE.
-inline bool isWaveLocal(MemoryEventType t) { return !isLdsInvolved(t); }
 
 /// Default combined-counter assignment for core callers without dynamic
 /// instruction state. Runtime integration passes the exact counter explicitly.
@@ -171,8 +157,9 @@ public:
       amdgpu::WaitCounterType wait_counter_type, MemoryOrderClass memory_order,
       std::optional<amdgpu::WaitCounterType> additional_wait_counter_type = std::nullopt)
       : obligations_{amdgpu::MemoryCounterObligation{wait_counter_type, memory_order}, {}} {
-    if (additional_wait_counter_type)
+    if (additional_wait_counter_type) {
       obligations_[count_++] = {*additional_wait_counter_type, memory_order};
+    }
   }
 
   /// @brief The default counter and order for an event type.
