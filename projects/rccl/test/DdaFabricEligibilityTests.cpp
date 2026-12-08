@@ -20,6 +20,8 @@
 #include "rccl_common.h"
 
 #include <algorithm>
+#include <cstdint>
+#include <limits>
 
 namespace RcclUnitTesting
 {
@@ -211,6 +213,33 @@ TEST(DdaFabricRegionLayoutTest, AllZeroGivesEmptyLayout)
     EXPECT_EQ(ddaFabricRegionLayout(requested).total, 0u);
 }
 
+// Two near-INT64_MAX regions sum past size_t: the wrapped total would be one small region's size while the large
+// regions advertise 2^63 bytes each. The whole layout comes back empty instead.
+TEST(DdaFabricRegionLayoutTest, OverflowingSizesGiveEmptyLayout)
+{
+    const int64_t kHuge = std::numeric_limits<int64_t>::max();
+    const int64_t cases[][kDdaRegionCount] = {{kHuge, kHuge, 4096}, {kHuge, 4096, kHuge}};
+    for (const auto& requested : cases)
+    {
+        const DdaFabricRegionLayout layout = ddaFabricRegionLayout(requested);
+        EXPECT_EQ(layout.total, 0u) << requested[0] << ", " << requested[1] << ", " << requested[2];
+        for (int i = 0; i < kDdaRegionCount; ++i)
+        {
+            EXPECT_EQ(layout.offset[i], 0u) << "region " << i;
+            EXPECT_EQ(layout.bytes[i], 0u) << "region " << i;
+        }
+    }
+}
+
+// One INT64_MAX region alone does not overflow: it rounds up to 2^63 bytes and is laid out as asked.
+TEST(DdaFabricRegionLayoutTest, LargestSingleRegionStillLaysOut)
+{
+    const int64_t requested[kDdaRegionCount] = {std::numeric_limits<int64_t>::max(), 0, 0};
+    const DdaFabricRegionLayout layout = ddaFabricRegionLayout(requested);
+    EXPECT_EQ(layout.bytes[kDdaRegionSimple], (size_t)1 << 63);
+    EXPECT_EQ(layout.total, (size_t)1 << 63);
+}
+
 TEST(DdaFabricThresholdsTest, PreTableDefaultsWhenNoArchTable)
 {
     DdaFabricMockComm mock;
@@ -315,7 +344,7 @@ TEST_F(DdaFabricEligibilityTest, AllGather_PerRankFitsButTotalExceedsScratch)
 TEST_F(DdaFabricEligibilityTest, ReduceScatter_DefaultSimpleRegionAcceptsSmallMessage)
 {
     // The default RCCL_DDA_FABRIC_SIMPLE_BUFFER_SIZE.
-    mockComm_.comm.ddaScratchBytes = 256 * 1024 * 1024;
+    mockComm_.comm.ddaScratchBytes = 512 * 1024 * 1024;
     EXPECT_TRUE(ncclReduceScatterDdaFabricEligible(
         mockComm_.get(), sendbuff_, recvbuff_, 4, ncclFloat32, ncclSum));
 }
@@ -1730,18 +1759,21 @@ TEST_F(DdaFabricLL128EligibilityTest, ReduceScatterLL128_AtThresholdEligible)
     mockComm_.comm.nRanks = savedRanks;
 }
 
-// With the default 64 MiB LL128 region the 112 MiB 2-rank shard no longer fits: the tier falls back instead of
-// running past its region.
-TEST_F(DdaFabricLL128EligibilityTest, ReduceScatterLL128_DefaultRegionRejectsShardPastRegion)
+// A 64 MiB LL128 region cannot hold the table's 112 MiB 2-rank shard, so the tier falls back instead of running past
+// its region; the default 1152 MiB region holds it.
+TEST_F(DdaFabricLL128EligibilityTest, ReduceScatterLL128_SmallRegionRejectsShardPastRegion)
 {
     const int savedRanks = mockComm_.comm.nRanks;
     mockComm_.comm.nRanks = 2;
-    mockComm_.comm.ddaRegionLL128.bytes = 64ULL * 1024 * 1024;
     const size_t shardBytes = rcclDdaLL128Threshold(mockComm_.get(), ncclFuncReduceScatter) / 2;
+    mockComm_.comm.ddaRegionLL128.bytes = 64ULL * 1024 * 1024;
     EXPECT_FALSE(ncclReduceScatterDdaFabricLL128Eligible(
         mockComm_.get(), sendbuff_, recvbuff_, shardBytes / sizeof(float), ncclFloat32, ncclSum));
     EXPECT_TRUE(ncclReduceScatterDdaFabricLL128Eligible(
         mockComm_.get(), sendbuff_, recvbuff_, 1024, ncclFloat32, ncclSum));
+    mockComm_.comm.ddaRegionLL128.bytes = 1152ULL * 1024 * 1024;
+    EXPECT_TRUE(ncclReduceScatterDdaFabricLL128Eligible(
+        mockComm_.get(), sendbuff_, recvbuff_, shardBytes / sizeof(float), ncclFloat32, ncclSum));
     mockComm_.comm.nRanks = savedRanks;
 }
 
@@ -1753,8 +1785,8 @@ TEST_F(DdaFabricLL128EligibilityTest, ReduceScatterLL128_PastThresholdRejected)
         mockComm_.get(), sendbuff_, recvbuff_, shardBytes / sizeof(float), ncclFloat32, ncclSum));
 }
 
-// The per-rank slot comes from the bank, as for the other LL tiers: with the default 8 MiB LL region a 4 MiB bank
-// gives 512 KiB of payload per rank at 4 ranks and 256 KiB at 8. Bank 1 starts at bankSize.
+// The per-rank slot comes from the bank, as for the other LL tiers: an 8 MiB LL region (a 4 MiB bank) gives 512 KiB of
+// payload per rank at 4 ranks and 256 KiB at 8. Bank 1 starts at bankSize.
 TEST_F(DdaFabricEligibilityTest, ReduceScatterLL_ShardMustFitItsBankDerivedSlot)
 {
     const size_t region = 8u << 20;

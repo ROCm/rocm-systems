@@ -47,13 +47,20 @@ struct DdaFabricRegionLayout {
   size_t total;
 };
 
-// Lays the regions out in enum order. A negative request is treated as 0.
+// Lays the regions out in enum order. A negative request is treated as 0. Sizes whose rounding or sum would overflow
+// size_t give an empty layout, so the fabric path is skipped instead of allocating less than the regions advertise.
 inline DdaFabricRegionLayout ddaFabricRegionLayout(const int64_t (&requested)[kDdaRegionCount]) {
   DdaFabricRegionLayout layout{};
   size_t offset = 0;
   for (int i = 0; i < kDdaRegionCount; ++i) {
     const size_t want = requested[i] > 0 ? (size_t)requested[i] : 0;
+    if (want > SIZE_MAX - (kDdaFabricRegionAlign - 1)) {
+      return DdaFabricRegionLayout{};
+    }
     const size_t bytes = (want + kDdaFabricRegionAlign - 1) / kDdaFabricRegionAlign * kDdaFabricRegionAlign;
+    if (bytes > SIZE_MAX - offset) {
+      return DdaFabricRegionLayout{};
+    }
     layout.offset[i] = offset;
     layout.bytes[i] = bytes;
     offset += bytes;
