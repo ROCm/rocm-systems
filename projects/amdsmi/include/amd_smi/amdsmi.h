@@ -2499,10 +2499,15 @@ typedef struct {
   uint16_t average_mm_activity;   //!< UVD or VCN
 
   /**
-   * @brief Power (W) /Energy counter (2^-16 J, or 15.2587890625 uJ, per count)
+   * @brief Average socket power (W)
    */
   uint16_t average_socket_power;
-  uint64_t energy_accumulator;  //!< v1 mod. (32->64)
+
+  /**
+   * @brief Raw energy counter (2^-16 J, or 15.2587890625 uJ, per count)
+   * @note Widened from 32 to 64 bits in v1.
+   */
+  uint64_t energy_accumulator;
 
   //! Driver attached timestamp (in ns)
   uint64_t system_clock_counter;  //!< v1 mod. (moved from top of struct)
