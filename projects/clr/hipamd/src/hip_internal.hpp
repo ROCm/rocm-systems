@@ -740,6 +740,9 @@ namespace hip {
     void RemoveStreamFromPools(Stream* stream);
     void AddSafeStream(Stream* event_stream, Stream* wait_stream);
     bool IsMemoryPoolValid(MemoryPool* pool);
+    /// Returns the app-visible pool that holds memory, or nullptr. busy is set to true for an
+    /// active allocation and to false for memory freed into the pool
+    MemoryPool* FindMemoryPool(amd::Memory* memory, bool* busy);
 
     // --- Graphics resource tracking ---
 

@@ -21,6 +21,7 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
     - Execution affinity: support for execution-affinity queries and CUDA API parity.
       * `hipDeviceGetExecAffinitySupport` reports whether a device supports a given execution-affinity type and returns the device's CU-masking granularity. `hipExecAffinityTypeCUCount` is always reported as supported. Two HIP-specific extension types, `hipExtExecAffinityTypeGranularityCU` and `hipExtExecAffinityTypeGranularityWGP`, report the granularity applied to CU mask.
 * `hipExtMemcpyBatchAsync` (beta) supports per-entry waits and signals: copy `i` can wait for a masked comparison on a 64-bit value before it starts and write, add or subtract a value after it completes. Entries the device can't run return `hipErrorNotSupported`.
+* `hipPointerGetAttribute` and `hipDrvPointerGetAttributes` support `HIP_POINTER_ATTRIBUTE_MEMPOOL_HANDLE`. It returns the memory pool of a live stream-ordered allocation and `nullptr` for memory not allocated from a pool. A pointer freed back to its pool returns `hipErrorInvalidValue`, as in CUDA.
 
 ### Resolved issues
 

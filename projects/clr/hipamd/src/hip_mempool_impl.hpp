@@ -283,6 +283,14 @@ class MemoryPool : public amd::ReferenceCountedObject, amd::VmHeapArray {
   /// Check if memory is active and belongs to the busy heap
   bool IsBusyMemory(amd::Memory* memory) const { return busy_heap_.IsActiveMemory(memory); }
 
+  /// Checks if memory belongs to the pool. busy is set to true for an active allocation and to
+  /// false for memory freed into the pool
+  bool ContainsMemory(amd::Memory* memory, bool* busy) {
+    std::scoped_lock lock(lock_pool_ops_);
+    *busy = busy_heap_.IsActiveMemory(memory);
+    return *busy || free_heap_.IsActiveMemory(memory);
+  }
+
   /// Releases all allocations from free_heap_. It can be called on Stream or Device synchronization
   /// @note The caller must make sure it's safe to release memory
   void ReleaseFreedMemory();

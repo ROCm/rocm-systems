@@ -327,10 +327,6 @@ HIP_TEST_CASE(Unit_hipPointerGetAttribute_Negative) {
     REQUIRE(hipPointerGetAttribute(&data, HIP_POINTER_ATTRIBUTE_IS_GPU_DIRECT_RDMA_CAPABLE,
                                    reinterpret_cast<hipDeviceptr_t>(A_d)) == hipErrorNotSupported);
   }
-  SECTION("Pass HIP_POINTER_ATTRIBUTE_MEMPOOL_HANDLE not supported by HIP") {
-    REQUIRE(hipPointerGetAttribute(&data, HIP_POINTER_ATTRIBUTE_MEMPOOL_HANDLE,
-                                   reinterpret_cast<hipDeviceptr_t>(A_d)) == hipErrorNotSupported);
-  }
   SECTION("Pass HIP_POINTER_ATTRIBUTE_P2P_TOKENS  not supported by HIP") {
     REQUIRE(hipPointerGetAttribute(&data, HIP_POINTER_ATTRIBUTE_P2P_TOKENS,
                                    reinterpret_cast<hipDeviceptr_t>(A_d)) == hipErrorNotSupported);
@@ -344,6 +340,138 @@ HIP_TEST_CASE(Unit_hipPointerGetAttribute_Negative) {
 #endif
   HIP_CHECK(hipFree(A_d));
   free(A_h);
+}
+
+/* HIP_POINTER_ATTRIBUTE_MEMPOOL_HANDLE returns the pool of a live stream-ordered allocation,
+   for any address inside it, and nullptr for memory not allocated from a pool. Memory freed
+   back to its pool and unregistered host memory are invalid. This matches CUDA. */
+HIP_TEST_CASE(Unit_hipPointerGetAttribute_MempoolHandle) {
+  int mempools_supported = 0;
+  HIP_CHECK(hipDeviceGetAttribute(&mempools_supported, hipDeviceAttributeMemoryPoolsSupported, 0));
+  if (mempools_supported == 0) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kMemoryPoolUnsupported);
+  }
+  HIP_CHECK(hipSetDevice(0));
+  constexpr size_t kSize = 1 << 20;
+  hipStream_t stream;
+  HIP_CHECK(hipStreamCreate(&stream));
+  hipMemPool_t pool = nullptr;
+  hipMemPoolProps props{};
+  props.allocType = hipMemAllocationTypePinned;
+  props.location.type = hipMemLocationTypeDevice;
+  props.location.id = 0;
+
+  SECTION("Default pool allocation") {
+    hipMemPool_t default_pool = nullptr;
+    HIP_CHECK(hipDeviceGetDefaultMemPool(&default_pool, 0));
+    char* A_d = nullptr;
+    HIP_CHECK(hipMallocAsync(reinterpret_cast<void**>(&A_d), kSize, stream));
+    HIP_CHECK(hipStreamSynchronize(stream));
+    for (size_t offset : {size_t{0}, size_t{4096}, kSize - 1}) {
+      pool = nullptr;
+      HIP_CHECK(hipPointerGetAttribute(&pool, HIP_POINTER_ATTRIBUTE_MEMPOOL_HANDLE,
+                                       reinterpret_cast<hipDeviceptr_t>(A_d + offset)));
+      REQUIRE(pool == default_pool);
+    }
+    HIP_CHECK(hipFreeAsync(A_d, stream));
+    HIP_CHECK(hipStreamSynchronize(stream));
+#if !defined(ENABLE_ADDRESS_SANITIZER)
+    HIP_CHECK_ERROR(hipPointerGetAttribute(&pool, HIP_POINTER_ATTRIBUTE_MEMPOOL_HANDLE,
+                                           reinterpret_cast<hipDeviceptr_t>(A_d)),
+                    hipErrorInvalidValue);
+#endif
+  }
+
+  SECTION("Explicit pool allocation") {
+    hipMemPool_t mem_pool = nullptr;
+    HIP_CHECK(hipMemPoolCreate(&mem_pool, &props));
+    // Keep freed memory in the pool
+    uint64_t threshold = UINT64_MAX;
+    HIP_CHECK(hipMemPoolSetAttribute(mem_pool, hipMemPoolAttrReleaseThreshold, &threshold));
+    char* A_d = nullptr;
+    HIP_CHECK(hipMallocFromPoolAsync(reinterpret_cast<void**>(&A_d), kSize, mem_pool, stream));
+    HIP_CHECK(hipStreamSynchronize(stream));
+    HIP_CHECK(hipPointerGetAttribute(&pool, HIP_POINTER_ATTRIBUTE_MEMPOOL_HANDLE,
+                                     reinterpret_cast<hipDeviceptr_t>(A_d)));
+    REQUIRE(pool == mem_pool);
+    pool = nullptr;
+    HIP_CHECK(hipPointerGetAttribute(&pool, HIP_POINTER_ATTRIBUTE_MEMPOOL_HANDLE,
+                                     reinterpret_cast<hipDeviceptr_t>(A_d + 12345)));
+    REQUIRE(pool == mem_pool);
+
+    hipPointer_attribute attribute = HIP_POINTER_ATTRIBUTE_MEMPOOL_HANDLE;
+    void* data[] = {&pool};
+    pool = nullptr;
+    HIP_CHECK(
+        hipDrvPointerGetAttributes(1, &attribute, data, reinterpret_cast<hipDeviceptr_t>(A_d)));
+    REQUIRE(pool == mem_pool);
+
+    HIP_CHECK(hipFreeAsync(A_d, stream));
+    HIP_CHECK(hipStreamSynchronize(stream));
+#if !defined(ENABLE_ADDRESS_SANITIZER)
+    HIP_CHECK_ERROR(hipPointerGetAttribute(&pool, HIP_POINTER_ATTRIBUTE_MEMPOOL_HANDLE,
+                                           reinterpret_cast<hipDeviceptr_t>(A_d)),
+                    hipErrorInvalidValue);
+    // The batch query succeeds and reports nullptr for an invalid pointer
+    HIP_CHECK(
+        hipDrvPointerGetAttributes(1, &attribute, data, reinterpret_cast<hipDeviceptr_t>(A_d)));
+    REQUIRE(pool == nullptr);
+#endif
+    HIP_CHECK(hipMemPoolDestroy(mem_pool));
+  }
+
+  SECTION("Pool destroyed while an allocation is live") {
+    hipMemPool_t mem_pool = nullptr;
+    HIP_CHECK(hipMemPoolCreate(&mem_pool, &props));
+    void* A_d = nullptr;
+    HIP_CHECK(hipMallocFromPoolAsync(&A_d, kSize, mem_pool, stream));
+    HIP_CHECK(hipStreamSynchronize(stream));
+    HIP_CHECK(hipMemPoolDestroy(mem_pool));
+    HIP_CHECK(hipPointerGetAttribute(&pool, HIP_POINTER_ATTRIBUTE_MEMPOOL_HANDLE,
+                                     reinterpret_cast<hipDeviceptr_t>(A_d)));
+    REQUIRE(pool == mem_pool);
+    HIP_CHECK(hipFreeAsync(A_d, stream));
+    HIP_CHECK(hipStreamSynchronize(stream));
+  }
+
+  SECTION("Allocations outside of pools") {
+    char* A_d = nullptr;
+    HIP_CHECK(hipMalloc(reinterpret_cast<void**>(&A_d), kSize));
+    pool = reinterpret_cast<hipMemPool_t>(&props);  // any non-null value
+    HIP_CHECK(hipPointerGetAttribute(&pool, HIP_POINTER_ATTRIBUTE_MEMPOOL_HANDLE,
+                                     reinterpret_cast<hipDeviceptr_t>(A_d + 4096)));
+    REQUIRE(pool == nullptr);
+    HIP_CHECK(hipFree(A_d));
+
+    void* A_h = nullptr;
+    HIP_CHECK(hipHostMalloc(&A_h, kSize, hipHostMallocDefault));
+    pool = reinterpret_cast<hipMemPool_t>(&props);
+    HIP_CHECK(hipPointerGetAttribute(&pool, HIP_POINTER_ATTRIBUTE_MEMPOOL_HANDLE,
+                                     reinterpret_cast<hipDeviceptr_t>(A_h)));
+    REQUIRE(pool == nullptr);
+    HIP_CHECK(hipHostFree(A_h));
+
+    if (HipTest::isManagedMemorySupportedOnDevice(0)) {
+      void* A_m = nullptr;
+      HIP_CHECK(hipMallocManaged(&A_m, kSize));
+      pool = reinterpret_cast<hipMemPool_t>(&props);
+      HIP_CHECK(hipPointerGetAttribute(&pool, HIP_POINTER_ATTRIBUTE_MEMPOOL_HANDLE,
+                                       reinterpret_cast<hipDeviceptr_t>(A_m)));
+      REQUIRE(pool == nullptr);
+      HIP_CHECK(hipFree(A_m));
+    }
+  }
+
+  SECTION("Unregistered host memory") {
+    void* A_h = malloc(kSize);
+    REQUIRE(A_h != nullptr);
+    HIP_CHECK_ERROR(hipPointerGetAttribute(&pool, HIP_POINTER_ATTRIBUTE_MEMPOOL_HANDLE,
+                                           reinterpret_cast<hipDeviceptr_t>(A_h)),
+                    hipErrorInvalidValue);
+    free(A_h);
+  }
+
+  HIP_CHECK(hipStreamDestroy(stream));
 }
 
 /* Allocate memory using different Allocation APIs and check whether
