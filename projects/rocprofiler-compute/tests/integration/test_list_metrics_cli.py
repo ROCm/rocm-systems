@@ -1,7 +1,7 @@
 # Copyright (c) Advanced Micro Devices, Inc.
 # SPDX-License-Identifier:  MIT
 
-"""Integration tests for --list-metrics and the deprecated --list-blocks option."""
+"""Integration tests for --list-metrics."""
 
 import re
 from pathlib import Path
@@ -28,22 +28,7 @@ def first_column_ids(output: str) -> list[str]:
 # =============================================================================
 
 
-def test_list_metrics(binary_handler_analyze_rocprof_compute, capsys):
-    return_code = binary_handler_analyze_rocprof_compute([
-        "--list-metrics",
-        "--debug-list-metrics-gfx-id",
-        "gfx90a",
-    ])
-    assert return_code == 0
-
-    # Test output
-    output = capsys.readouterr().out
-    assert "Platform: gfx90a (MI200)" in output
-    assert first_column_ids(output) == list(arch_panels_from_disk("gfx90a"))
-    assert re.search(r"\| 6 +\| spi +\| Workgroup Manager \(SPI\) +\|", output)
-
-
-def list_blocks_supported_archs() -> list[str]:
+def list_metrics_supported_archs() -> list[str]:
     """Return sorted arch names from analysis_configs/gfx* directories."""
     return list(mi_gpu_specs.get_gpu_series_dict().keys())
 
@@ -73,58 +58,35 @@ def all_template_aliases_by_panel_id() -> dict[str, set[str]]:
     return aliases
 
 
-@pytest.mark.parametrize("arch", list_blocks_supported_archs())
-def test_list_blocks_all_archs(binary_handler_analyze_rocprof_compute, capsys, arch):
-    """Verify --list-blocks output matches on-disk panels and template aliases."""
-    args = ["--list-blocks", arch]
+@pytest.mark.parametrize("arch", list_metrics_supported_archs())
+def test_list_metrics(binary_handler_analyze_rocprof_compute, capsys, arch):
+    """The block table lists the on-disk panels of arch with their titles, and
+    each alias is declared in a config template."""
+    args = ["--list-metrics", "--debug-list-metrics-gfx-id", arch]
     if arch in mi_gpu_specs.get_experimental_archs():
         args.append("--experimental")
-    return_code = binary_handler_analyze_rocprof_compute(args)
-    assert return_code == 0
+    assert binary_handler_analyze_rocprof_compute(args) == 0
 
     output = capsys.readouterr().out
-    assert "--list-blocks is deprecated" in output
-    assert "INDEX" in output
-    assert "BLOCK ALIAS" in output
-    assert "BLOCK NAME" in output
-
-    # Fixed-width parse: empty aliases break whitespace splitting.
-    # Derive column offsets from the header so this parser tracks the producer.
-    lines = output.splitlines()
-    header_idx = next(i for i, line in enumerate(lines) if line.startswith("INDEX"))
-    header = lines[header_idx]
-    alias_col = header.index("BLOCK ALIAS")
-    name_col = header.index("BLOCK NAME")
-    block_entries: dict[str, tuple[str, str]] = {}
-    for line in lines[header_idx + 1 :]:
-        block_id = line[:alias_col].strip()
-        if not block_id:
-            continue
-        alias = line[alias_col:name_col].strip()
-        name = line[name_col:].strip()
-        block_entries[block_id] = (alias, name)
-
+    assert f"Platform: {arch}" in output
+    block_entries = {
+        block_id: (alias, name)
+        for block_id, alias, name in re.findall(
+            r"^\| ([0-9]+) +\| (\S*) +\| (.+?) +\|$", output, flags=re.MULTILINE
+        )
+    }
     expected_panels = arch_panels_from_disk(
         utils_common.canonical_config_arch(arch) or arch
     )
-    assert set(block_entries) == set(expected_panels), (
-        f"--list-blocks {arch}: rows {sorted(block_entries)} != "
-        f"on-disk panels {sorted(expected_panels)}"
-    )
+    assert list(block_entries) == list(expected_panels)
 
     valid_aliases = all_template_aliases_by_panel_id()
     for panel_id, expected_name in expected_panels.items():
         actual_alias, actual_name = block_entries[panel_id]
-        assert actual_name == expected_name, (
-            f"--list-blocks {arch} panel {panel_id}: name "
-            f"{actual_name!r} != on-disk title {expected_name!r}"
-        )
+        assert actual_name == expected_name, f"{arch} block {panel_id}"
         if actual_alias:
-            allowed = valid_aliases.get(panel_id, set())
-            assert actual_alias in allowed, (
-                f"--list-blocks {arch} panel {panel_id}: alias "
-                f"{actual_alias!r} not declared in any template "
-                f"(declared: {sorted(allowed)})"
+            assert actual_alias in valid_aliases.get(panel_id, set()), (
+                f"{arch} block {panel_id}: alias {actual_alias!r} is in no template"
             )
 
 

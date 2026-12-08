@@ -709,8 +709,6 @@ def _make_rpc_args(
         mode=mode,
         list_metrics=None,
         debug_list_metrics_gfx_id=None,
-        list_blocks=None,
-        list_available_metrics=False,
         list_sets=False,
         specs=False,
         filter_blocks=filter_blocks,

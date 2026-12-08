@@ -1142,7 +1142,7 @@ class TestBuildMetricDetails:
         panel_configs = self._build_test_panel_configs_for_single_metric(
             "Valid Metric A", {"value": "AVG(COUNTER_A)"}
         )
-        metric_list = self.build_metric_details(panel_configs, None)
+        metric_list = self.build_metric_details(panel_configs)
         leaf_entries = self._extract_leaf_metric_entries(metric_list)
         assert "Valid Metric A" in leaf_entries.values()
 
@@ -1150,7 +1150,7 @@ class TestBuildMetricDetails:
         panel_configs = self._build_test_panel_configs_for_single_metric(
             "Unsupported Metric B", {"value": None}
         )
-        metric_list = self.build_metric_details(panel_configs, None)
+        metric_list = self.build_metric_details(panel_configs)
         leaf_entries = self._extract_leaf_metric_entries(metric_list)
         assert "Unsupported Metric B" not in leaf_entries.values()
 
@@ -1158,7 +1158,7 @@ class TestBuildMetricDetails:
         panel_configs = self._build_test_panel_configs_for_single_metric(
             "Unsupported Metric C", {"value": "None"}
         )
-        metric_list = self.build_metric_details(panel_configs, None)
+        metric_list = self.build_metric_details(panel_configs)
         leaf_entries = self._extract_leaf_metric_entries(metric_list)
         assert "Unsupported Metric C" not in leaf_entries.values()
 
@@ -1166,7 +1166,7 @@ class TestBuildMetricDetails:
         panel_configs = self._build_test_panel_configs_for_single_metric(
             "Expr Metric", {"expr": "(100 * COUNTER_B / COUNTER_C)"}
         )
-        metric_list = self.build_metric_details(panel_configs, None)
+        metric_list = self.build_metric_details(panel_configs)
         leaf_entries = self._extract_leaf_metric_entries(metric_list)
         assert "Expr Metric" in leaf_entries.values()
 
@@ -1174,7 +1174,7 @@ class TestBuildMetricDetails:
         panel_configs = self._build_test_panel_configs_for_single_metric(
             "Partial Metric", {"avg": "AVG(COUNTER_E)", "min": None, "max": None}
         )
-        metric_list = self.build_metric_details(panel_configs, None)
+        metric_list = self.build_metric_details(panel_configs)
         leaf_entries = self._extract_leaf_metric_entries(metric_list)
         assert "Partial Metric" in leaf_entries.values()
 
@@ -1184,17 +1184,15 @@ class TestBuildMetricDetails:
         panel_configs = self._build_test_panel_configs_for_single_metric(
             "All None Metric", {"avg": None, "min": None, "max": None}
         )
-        metric_list = self.build_metric_details(panel_configs, None)
+        metric_list = self.build_metric_details(panel_configs)
         leaf_entries = self._extract_leaf_metric_entries(metric_list)
         assert "All None Metric" not in leaf_entries.values()
 
 
 def test_build_metric_details():
     """Rows carry the unit and a one-line description; per-channel tables have
-    no metric rows without sys_info."""
-    metric_details = utils_common.build_metric_details(
-        build_listing_panel_configs(), None
-    )
+    no metric rows."""
+    metric_details = utils_common.build_metric_details(build_listing_panel_configs())
     assert metric_details == {
         "18": ("L2 Cache (per Channel)", "", ""),
         "18.1": ("Aggregate Stats", "", ""),

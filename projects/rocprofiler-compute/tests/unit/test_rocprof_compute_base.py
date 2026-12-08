@@ -23,8 +23,6 @@ PROFILE_SELECTION = {
 LIST_OPTIONS = {
     "debug_list_metrics_gfx_id": None,
     "list_metrics": None,
-    "list_blocks": None,
-    "list_available_metrics": False,
     "filter_blocks": [],
 }
 
@@ -140,18 +138,8 @@ def test_validate_profile_mode_arguments(selection, expect_error):
     [
         ({"debug_list_metrics_gfx_id": "gfx90a"}, "with --list-metrics"),
         ({"list_metrics": ["sol"], "filter_blocks": ["2"]}, "--list-metrics"),
-        ({"list_blocks": "gfx950", "filter_blocks": ["2"]}, "--list-blocks"),
-        (
-            {"list_available_metrics": True, "filter_blocks": ["2"]},
-            "--list-available-metrics",
-        ),
     ],
-    ids=[
-        "gfx_id_requires_list_metrics",
-        "list_metrics_with_blocks",
-        "list_blocks_with_blocks",
-        "list_available_metrics_with_blocks",
-    ],
+    ids=["gfx_id_requires_list_metrics", "list_metrics_with_blocks"],
 )
 def test_validate_list_option_exclusions(monkeypatch, options, named_option):
     """Each rejected combination names the list option in the error."""
