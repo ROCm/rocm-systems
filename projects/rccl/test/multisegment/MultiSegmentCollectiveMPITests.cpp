@@ -127,6 +127,16 @@ TEST_F(UBR_MultiSegment, Symmetric_Lsa_RecvRangeSpansSegmentsPipelined)
                         /*recvOffsetHalves=*/5, /*totalHalves=*/4, /*contained=*/true});
 }
 
+#ifdef ENABLE_FAULT_INJECTION
+// Same geometry under the legacy receive-offset fault: the result is corrupted only if the fast path ran.
+TEST_F(UBR_MultiSegment, Symmetric_Lsa_RecvRangeSpansSegmentsPipelined_LegacyOffsetFault)
+{
+    runCeRecvRangeCase({/*allocSegments=*/5, /*winSegments=*/5, /*overflowStaging=*/true,
+                        /*recvOffsetHalves=*/5, /*totalHalves=*/4, /*contained=*/true,
+                        /*legacyRecvOffsetFault=*/true});
+}
+#endif
+
 /**
  * @brief Multi-segment registration on the combined LSA + GIN symmetric path.
  *
