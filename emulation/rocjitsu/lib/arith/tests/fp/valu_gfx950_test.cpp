@@ -12,10 +12,8 @@
 #include <stdint.h>
 
 namespace {
-
 constexpr uint64_t kDppQuadPerm = RJ_ARITH_DPP16 | (0xb1ULL << RJ_ARITH_DPP_CTRL_SHIFT) |
                                   RJ_ARITH_DPP_ROW_MASK | RJ_ARITH_DPP_BANK_MASK;
-
 } // namespace
 
 TEST(ValuFpGfx950, HalfBinaryAndPackedContracts) {
@@ -139,8 +137,7 @@ TEST(ValuFpGfx950, HalfBinaryAndPackedContracts) {
 TEST(ValuFpGfx950, MadF16AndPackedF32AndMulLegacyContracts) {
   for (auto cpu : rocjitsu::arith::test::supported_cpu_levels()) {
     for (bool wave64 : {false, true}) {
-      for (auto semantics :
-           {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
+      {
         // Two-step separately-rounded V_MAD_F16 vs fused FMA witness:
         // 0x3be0 * 0x3be0 = 0x3bc0 (1 - 2^-5) rounded to FP16 first, minus 0.5 (0xb800) = 0x3780
         // (whereas fused FMA retains +2^-12 and returns 0x3781). Also verify mode 3 preserves
@@ -148,7 +145,8 @@ TEST(ValuFpGfx950, MadF16AndPackedF32AndMulLegacyContracts) {
         uint32_t a[64]{0x3be0U}, b[64]{0x3be0U}, c[64]{0xb800U}, d[64]{0xdead0000U};
         const uint32_t *pa = a, *pb = b, *pc = c;
         uint32_t *pd = d;
-        for (auto mad_sem : {semantics, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+        for (auto mad_sem : {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                             RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
           const uint64_t flags = cpu | mad_sem | RJ_ARITH_FP_IEEE_MODE;
           uint32_t trapsts = 0x55aa1234U;
           d[0] = 0xdead0000U;
@@ -181,20 +179,22 @@ TEST(ValuFpGfx950, MadF16AndPackedF32AndMulLegacyContracts) {
         uint32_t ml_d[64]{0xdeadbeefU, 0xdeadbeefU};
         const uint32_t *pma = ml_a, *pmb = ml_b;
         uint32_t *pmd = ml_d;
-        EXPECT_EQ(wave64 ? rj_arith_v_mul_legacy_f32_w64_gfx950(cpu | semantics, 3ULL, 0, &pmd,
-                                                                &pma, &pmb, nullptr)
-                         : rj_arith_v_mul_legacy_f32_w32_gfx950(cpu | semantics, 3U, 0, &pmd, &pma,
-                                                                &pmb, nullptr),
-                  RJ_ARITH_SUCCESS);
+        EXPECT_EQ(
+            wave64 ? rj_arith_v_mul_legacy_f32_w64_gfx950(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                                                          3ULL, 0, &pmd, &pma, &pmb, nullptr)
+                   : rj_arith_v_mul_legacy_f32_w32_gfx950(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                                                          3U, 0, &pmd, &pma, &pmb, nullptr),
+            RJ_ARITH_SUCCESS);
         EXPECT_EQ(ml_d[0], 0x00000000U);
         EXPECT_EQ(ml_d[1], 0x7f800123U);
-        if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
-          EXPECT_EQ(wave64 ? rj_arith_v_mul_legacy_f32_w64_gfx950(
-                                 cpu | semantics, 1ULL, kDppQuadPerm, &pmd, &pma, &pmb, nullptr)
-                           : rj_arith_v_mul_legacy_f32_w32_gfx950(cpu | semantics, 1U, kDppQuadPerm,
-                                                                  &pmd, &pma, &pmb, nullptr),
-                    RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
-        }
+        EXPECT_EQ(
+            wave64
+                ? rj_arith_v_mul_legacy_f32_w64_gfx950(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                                                       1ULL, kDppQuadPerm, &pmd, &pma, &pmb,
+                                                       nullptr)
+                : rj_arith_v_mul_legacy_f32_w32_gfx950(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                                                       1U, kDppQuadPerm, &pmd, &pma, &pmb, nullptr),
+            RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
 
         // V_PK_{FMA,ADD,MUL}_F32: preserves sNaN at IEEE=0 and emits -qNaN (0xffc00000) on invalid.
         uint32_t pf_a0[64]{0x00000000U}, pf_a1[64]{0x7f800123U};
@@ -204,17 +204,19 @@ TEST(ValuFpGfx950, MadF16AndPackedF32AndMulLegacyContracts) {
         const uint32_t *pa64[2] = {pf_a0, pf_a1}, *pb64[2] = {pf_b0, pf_b1},
                        *pc64[2] = {pf_c0, pf_c1};
         uint32_t *pd64[2] = {pf_d0, pf_d1};
-        EXPECT_EQ(wave64 ? rj_arith_v_pk_fma_f32_w64_gfx950(cpu | semantics, 1ULL, 0, pd64, pa64,
-                                                            pb64, pc64, nullptr)
-                         : rj_arith_v_pk_fma_f32_w32_gfx950(cpu | semantics, 1U, 0, pd64, pa64,
-                                                            pb64, pc64, nullptr),
+        EXPECT_EQ(wave64
+                      ? rj_arith_v_pk_fma_f32_w64_gfx950(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                                                         1ULL, 0, pd64, pa64, pb64, pc64, nullptr)
+                      : rj_arith_v_pk_fma_f32_w32_gfx950(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                                                         1U, 0, pd64, pa64, pb64, pc64, nullptr),
                   RJ_ARITH_SUCCESS);
         EXPECT_EQ(pf_d0[0], 0xffc00000U);
         EXPECT_EQ(pf_d1[0], 0x7f800123U);
-        EXPECT_EQ(wave64 ? rj_arith_v_pk_mul_f32_w64_gfx950(cpu | semantics, 1ULL, 0, pd64, pa64,
-                                                            pb64, nullptr)
-                         : rj_arith_v_pk_mul_f32_w32_gfx950(cpu | semantics, 1U, 0, pd64, pa64,
-                                                            pb64, nullptr),
+        EXPECT_EQ(wave64
+                      ? rj_arith_v_pk_mul_f32_w64_gfx950(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                                                         1ULL, 0, pd64, pa64, pb64, nullptr)
+                      : rj_arith_v_pk_mul_f32_w32_gfx950(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                                                         1U, 0, pd64, pa64, pb64, nullptr),
                   RJ_ARITH_SUCCESS);
         EXPECT_EQ(pf_d0[0], 0xffc00000U);
         EXPECT_EQ(pf_d1[0], 0x7f800123U);
@@ -310,11 +312,12 @@ TEST(ValuFpGfx950, LdexpTrigPreopAndUnaryMathContracts) {
         EXPECT_EQ(d32[0], 0x7f800123U);
       }
 
-      // Cross-CPU regression: V_FREXP_MANT_F32 with MODE.IEEE=0, output-denormal flushing, and
-      // OMOD x2 preserves signaling NaN (0x7f800123) across baseline, AVX2, AVX-512, and Zen 4
-      // in both Compatibility and mode 2 across Wave32 and Wave64.
-      for (uint64_t sem : {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
-        const uint64_t f_omod = cpu | sem | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+      // Cross-CPU regression: V_FREXP_MANT_F32 with MODE.IEEE=0, output-denormal flushing, and OMOD
+      // x2 preserves signaling NaN (0x7f800123) across baseline, AVX2, AVX-512, and Zen 4 in both
+      // mode 2 across Wave32 and Wave64.
+      {
+        const uint64_t f_omod =
+            cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
         d32[0] = 0xdeadbeefU;
         EXPECT_EQ(wave64 ? rj_arith_v_frexp_mant_f32_w64_gfx950(f_omod, 1ULL, RJ_ARITH_ALU_OMOD_2,
                                                                 &pd32, &pa32, &trap)

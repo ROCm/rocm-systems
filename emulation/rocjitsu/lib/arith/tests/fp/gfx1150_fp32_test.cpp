@@ -1,9 +1,6 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-// gfx1150 ordinary FP32 arithmetic shares numerical kernels, with its inherited
-// pre-CLAMP Compatibility causes and DX10_CLAMP reporting gate.
-
 #include "common/cpu.h"
 #include "common/registers.h"
 #include "common/semantics.h"
@@ -16,7 +13,6 @@
 #include <type_traits>
 
 namespace {
-
 // Run selected inherited cause witnesses on both wave halves and aliased outputs.
 // The ordinary arithmetic runners below supply deterministic fractional coverage.
 template <int Lanes, typename Call> void check_causes(Call call, bool fused, bool multiply) {
@@ -72,24 +68,20 @@ template <int Lanes, typename Call> void check_causes(Call call, bool fused, boo
               continue;
             }
             ASSERT_EQ(error, RJ_ARITH_SUCCESS);
-            EXPECT_EQ(status,
-                      0x80000000U | (semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY && !dx10_clamp
-                                         ? sample.causes
-                                         : 0));
+            EXPECT_EQ(status, 0x80000000U | (0));
             result.expect_preserved(input, aliasing_offset, 1);
             for (int lane = 1; lane < Lanes - 1; ++lane) {
               EXPECT_EQ(result.v[aliasing_offset][lane], input.v[aliasing_offset][lane]);
             }
             // Numeric-only calls must not observe the status pointer. An empty
             // reporting call observes neither operand arrays nor status storage.
-            EXPECT_EQ(call(cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY | RJ_ARITH_FP_DX10_CLAMP_OFF,
-                           Mask(0), 0, nullptr, nullptr, nullptr, nullptr, nullptr),
+            EXPECT_EQ(
+                call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | RJ_ARITH_FP_DX10_CLAMP_OFF,
+                     Mask(0), 0, nullptr, nullptr, nullptr, nullptr, nullptr),
+                RJ_ARITH_SUCCESS);
+            EXPECT_EQ(call(flags, exec_mask, sample.modifiers, result.v + 3, input.v, input.v + 1,
+                           input.v + 2, nullptr),
                       RJ_ARITH_SUCCESS);
-            if (semantics != RJ_ARITH_SEMANTICS_COMPATIBILITY || dx10_clamp) {
-              EXPECT_EQ(call(flags, exec_mask, sample.modifiers, result.v + 3, input.v, input.v + 1,
-                             input.v + 2, nullptr),
-                        RJ_ARITH_SUCCESS);
-            }
           }
         }
       }
@@ -107,10 +99,10 @@ template <int Lanes, typename Call> void check_causes(Call call, bool fused, boo
       const uint64_t dpp = RJ_ARITH_DPP16 | (0xe4ULL << RJ_ARITH_DPP_CTRL_SHIFT) |
                            RJ_ARITH_DPP_BANK_MASK |
                            (enabled_row ? 1ULL << (RJ_ARITH_DPP_ROW_SHIFT + Lanes / 16 - 1) : 0);
-      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY | RJ_ARITH_FP_DX10_CLAMP_OFF, ~Mask(0),
-                     dpp, result.v + 3, input.v, input.v + 1, input.v + 2, &status),
+      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | RJ_ARITH_FP_DX10_CLAMP_OFF,
+                     ~Mask(0), dpp, result.v + 3, input.v, input.v + 1, input.v + 2, &status),
                 RJ_ARITH_SUCCESS);
-      EXPECT_EQ(status, 0x80000000U | (enabled_row ? RJ_ARITH_EXCEPTION_INVALID : 0));
+      EXPECT_EQ(status, 0x80000000U);
       for (int lane = 0; lane < Lanes - 16; ++lane) {
         EXPECT_EQ(result.v[3][lane], input.v[3][lane]);
       }
@@ -122,10 +114,8 @@ template <int Lanes, typename Call> void check_causes(Call call, bool fused, boo
     }
   }
 }
-
 } // namespace
 
-// Check the numeric API contract and inherited optional Compatibility causes.
 TEST(FpAddF32W32Gfx1150, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<32, 32>(
       rj_arith_v_add_f32_w32_gfx1150, [](double x, double y) { return x + y; }, /*gfx12=*/false);
@@ -137,7 +127,6 @@ TEST(FpAddF32W32Gfx1150, Arithmetic) {
       /*fused=*/false, /*multiply=*/false);
 }
 
-// Check the numeric API contract and inherited optional Compatibility causes.
 TEST(FpAddF32W64Gfx1150, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<32, 64>(
       rj_arith_v_add_f32_w64_gfx1150, [](double x, double y) { return x + y; }, /*gfx12=*/false);
@@ -149,7 +138,6 @@ TEST(FpAddF32W64Gfx1150, Arithmetic) {
       /*fused=*/false, /*multiply=*/false);
 }
 
-// Check the numeric API contract and inherited optional Compatibility causes.
 TEST(FpSubF32W32Gfx1150, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<32, 32>(
       rj_arith_v_sub_f32_w32_gfx1150, [](double x, double y) { return x - y; }, /*gfx12=*/false);
@@ -161,7 +149,6 @@ TEST(FpSubF32W32Gfx1150, Arithmetic) {
       /*fused=*/false, /*multiply=*/false);
 }
 
-// Check the numeric API contract and inherited optional Compatibility causes.
 TEST(FpSubF32W64Gfx1150, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<32, 64>(
       rj_arith_v_sub_f32_w64_gfx1150, [](double x, double y) { return x - y; }, /*gfx12=*/false);
@@ -173,7 +160,6 @@ TEST(FpSubF32W64Gfx1150, Arithmetic) {
       /*fused=*/false, /*multiply=*/false);
 }
 
-// Check the numeric API contract and inherited optional Compatibility causes.
 TEST(FpSubrevF32W32Gfx1150, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<32, 32>(
       rj_arith_v_subrev_f32_w32_gfx1150, [](double x, double y) { return y - x; }, /*gfx12=*/false);
@@ -185,7 +171,6 @@ TEST(FpSubrevF32W32Gfx1150, Arithmetic) {
       /*fused=*/false, /*multiply=*/false);
 }
 
-// Check the numeric API contract and inherited optional Compatibility causes.
 TEST(FpSubrevF32W64Gfx1150, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<32, 64>(
       rj_arith_v_subrev_f32_w64_gfx1150, [](double x, double y) { return y - x; }, /*gfx12=*/false);
@@ -197,7 +182,6 @@ TEST(FpSubrevF32W64Gfx1150, Arithmetic) {
       /*fused=*/false, /*multiply=*/false);
 }
 
-// Check the numeric API contract and inherited optional Compatibility causes.
 TEST(FpMulF32W32Gfx1150, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<32, 32>(
       rj_arith_v_mul_f32_w32_gfx1150, [](double x, double y) { return x * y; }, /*gfx12=*/false);
@@ -209,7 +193,6 @@ TEST(FpMulF32W32Gfx1150, Arithmetic) {
       /*fused=*/false, /*multiply=*/true);
 }
 
-// Check the numeric API contract and inherited optional Compatibility causes.
 TEST(FpMulF32W64Gfx1150, Arithmetic) {
   rocjitsu::arith::test::check_binary_arithmetic<32, 64>(
       rj_arith_v_mul_f32_w64_gfx1150, [](double x, double y) { return x * y; }, /*gfx12=*/false);
@@ -221,13 +204,11 @@ TEST(FpMulF32W64Gfx1150, Arithmetic) {
       /*fused=*/false, /*multiply=*/true);
 }
 
-// Check fused arithmetic and its gfx1150 Compatibility reporting policy.
 TEST(FpFmaF32W32Gfx1150, Arithmetic) {
   rocjitsu::arith::test::check_fma<32, 32>(rj_arith_v_fma_f32_w32_gfx1150, /*gfx12=*/false);
   check_causes<32>(rj_arith_v_fma_f32_w32_gfx1150, /*fused=*/true, /*multiply=*/false);
 }
 
-// Check fused arithmetic and its gfx1150 Compatibility reporting policy.
 TEST(FpFmaF32W64Gfx1150, Arithmetic) {
   rocjitsu::arith::test::check_fma<32, 64>(rj_arith_v_fma_f32_w64_gfx1150, /*gfx12=*/false);
   check_causes<64>(rj_arith_v_fma_f32_w64_gfx1150, /*fused=*/true, /*multiply=*/false);

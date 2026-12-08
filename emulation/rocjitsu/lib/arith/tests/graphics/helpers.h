@@ -26,7 +26,6 @@
 #include <type_traits>
 
 namespace rocjitsu::arith::test {
-
 enum class GraphicsFamily { Cube, Interp16, Interp32, Mullit };
 
 // Check family references, modifiers, aliases and unsupported semantics.
@@ -79,8 +78,8 @@ void check_graphics(Call call, int op, GraphicsFamily family, bool gfx12 = true,
       // Packed FP16 output preserves the other destination half.
       r.v[3][0] = 0;
       uint32_t status = 0;
-      ASSERT_EQ(invoke(cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY | fp, WaveMask<Lanes>(1), 0, r.v + 3,
-                       r.v, r.v + 1, r.v + 2, &status),
+      ASSERT_EQ(invoke(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | fp, WaveMask<Lanes>(1), 0,
+                       r.v + 3, r.v, r.v + 1, r.v + 2, &status),
                 RJ_ARITH_SUCCESS);
       EXPECT_EQ(r.v[3][0], expected);
     }
@@ -205,5 +204,4 @@ void check_graphics(Call call, int op, GraphicsFamily family, bool gfx12 = true,
     expect_alu_invalid_flags<true>(invalid, modifiers);
   }
 }
-
 } // namespace rocjitsu::arith::test
