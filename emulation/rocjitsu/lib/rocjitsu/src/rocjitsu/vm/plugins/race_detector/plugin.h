@@ -13,6 +13,7 @@
 #include "rocjitsu/vm/plugins/race_detector/core/types.h"
 #include "rocjitsu/vm/plugins/race_detector/core/wave_race_state.h"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -22,6 +23,7 @@
 #include <set>
 #include <span>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -61,6 +63,14 @@ private:
 util::FailureOr<MarkedInstruction> findConflict(const RaceViolation &, RaceDetector &);
 
 inline constexpr size_t kTraceHistorySize = 256;
+/// The disassembly of the barrier `violation` names
+/// (RaceViolation::crossedBarrier), or an empty string, without calling
+/// `disassemble`, if it names none. Returns failure when `disassemble` fails.
+/// The callback must not throw.
+util::FailureOr<std::string> formatCrossedBarrier(
+    const RaceViolation &violation,
+    const std::function<util::FailureOr<std::string>(const InstructionSnapshot &)> &disassemble);
+
 /// Default instruction context before formatTrace elides the middle of a report.
 inline constexpr size_t kDefaultTraceContext = 128;
 
@@ -92,12 +102,17 @@ util::FailureOr<std::string> formatTrace(
 /// `access_pc`, the conflicting event, and that event's completion and
 /// synchronization observed by the detector, with counter names for `arch`.
 /// Wave-local GDS source locks supply their producing instruction directly.
+/// When the violation carries a barrier (RaceViolation::crossedBarrier), a
+/// last line names the conflicting wave, that barrier and the counters to wait
+/// for before it. `barrier_instruction` is the disassembly of that barrier,
+/// shown beside its PC when not empty.
 /// Returns failure with a diagnostic for unavailable or retired events, unknown
 /// memory operations, or an architecture without a wait-counter model.
 util::FailureOr<std::string> formatRaceDescription(const RaceViolation &violation,
                                                    const EventRegistry &events, uint64_t access_pc,
                                                    rocjitsu::IsaFamily arch,
-                                                   util::DiagnosticEmitter diagnostic = {});
+                                                   util::DiagnosticEmitter diagnostic = {},
+                                                   std::string_view barrier_instruction = {});
 
 struct RaceWavefrontState : WavefrontState {
   /// The wave's most recently issued instructions, oldest first. Each entry owns
@@ -249,6 +264,10 @@ private:
     return wf.has_plugin_state(slot_index()) ? get_state(wf)->race_state.get() : nullptr;
   }
   void release_wave_state(amdgpu::Wavefront &wf) { wf.clear_plugin_state(slot_index()); }
+
+  /// Whether this plugin has warned about a barrier signal it could not
+  /// attribute to a signalling instruction. It warns once.
+  std::atomic<bool> warned_unattributed_signal_ = false;
 
   mutable std::mutex report_mutex_;
   uint64_t reports_emitted_ = 0;
