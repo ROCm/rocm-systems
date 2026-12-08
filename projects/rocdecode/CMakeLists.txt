@@ -245,10 +245,6 @@ if(_deps_met)
 
   if(NOT WIN32)
     set_target_properties(${PROJECT_NAME} PROPERTIES INSTALL_RPATH "$ORIGIN;$ORIGIN/rocm_sysdeps/lib" BUILD_WITH_INSTALL_RPATH TRUE)
-  endif()
-  # Enable runtime-loaded VA isolation.
-  target_compile_definitions(${PROJECT_NAME} PRIVATE ROCDECODE_USE_DLOPEN_VA)
-  if(NOT WIN32)
     # Link against libdl for dlopen/dlsym/dlclose. On Windows,
     # LoadLibraryExW/GetProcAddress come from kernel32, linked by default.
     target_link_libraries(${PROJECT_NAME} dl)
