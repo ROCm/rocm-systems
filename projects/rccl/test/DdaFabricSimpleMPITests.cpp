@@ -425,9 +425,8 @@ protected:
     // kAllToAllIterStride), so scratch left by iteration i-1 never equals what iteration i must deliver: a rank
     // that reads a peer's scratch before the peer has published this iteration's data returns stale data, and
     // the check of that iteration fails. recvbuff starts poisoned (all bits set, a NaN) so a missing write
-    // cannot match a zero payload. With `inPlace` recvbuff aliases sendbuff, so the check also covers the input
-    // being staged before the receive slots are overwritten.
-    void runAllToAll(int iterations, size_t desiredCount, const char* needle, bool inPlace = false)
+    // cannot match a zero payload. Out of place only: gfx1250 in-place AlltoAll takes Direct, not a DDA tier.
+    void runAllToAll(int iterations, size_t desiredCount, const char* needle)
     {
         const size_t countPerPeer = allToAllCount(desiredCount);
         ASSERT_GT(countPerPeer, 0u);
@@ -446,11 +445,6 @@ protected:
             ASSERT_MPI_EQ(hipSuccess, hipMalloc(&sendBufs[i], bytes));
             guards.push_back(std::make_unique<DeviceBufferAutoGuard>(sendBufs[i]));
             ASSERT_MPI_EQ(hipSuccess, fillAllToAllSend(sendBufs[i], countPerPeer, i));
-            if(inPlace)
-            {
-                recvBufs[i] = sendBufs[i];
-                continue;
-            }
             ASSERT_MPI_EQ(hipSuccess, hipMalloc(&recvBufs[i], bytes));
             guards.push_back(std::make_unique<DeviceBufferAutoGuard>(recvBufs[i]));
             ASSERT_MPI_EQ(hipSuccess, hipMemset(recvBufs[i], 0xFF, bytes));
@@ -638,15 +632,6 @@ TEST_F(DdaFabricSimple, AllToAllPull)
     if(const std::string why = allToAllSkipReason(0, -1, -1); !why.empty())
         GTEST_SKIP() << why;
     runAllToAll(kRepeatedIterations, simpleAllToAllCount(), kAllToAllPullNeedle);
-}
-
-// RCCL_DDA_A2A_PUSH=0 only: every push kernel takes in-place calls too, but the pull kernel is the one that
-// stages sendbuff into scratch, so this covers staging an input that the receive slots then overwrite.
-TEST_F(DdaFabricSimple, AllToAllPullInPlace)
-{
-    if(const std::string why = allToAllSkipReason(0, -1, -1); !why.empty())
-        GTEST_SKIP() << why;
-    runAllToAll(kRepeatedIterations, simpleAllToAllCount(), kAllToAllPullNeedle, /*inPlace=*/true);
 }
 
 TEST_F(DdaFabricSimple, AlternatingCollectivesOnSameCommunicator)
