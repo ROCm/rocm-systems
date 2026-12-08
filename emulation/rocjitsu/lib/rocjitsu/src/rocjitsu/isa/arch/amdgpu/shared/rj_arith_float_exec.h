@@ -912,9 +912,11 @@ inline void execute_byte_pack(Wavefront &wave, FloatTernaryWave32Function wave32
     return;
   }
   RegisterAccess registers(wave);
+  // Only A is routed. Like the other pack helpers, the unpermuted operands are
+  // read under incoming EXEC even where row, bank or source filtering skips the write.
   VectorInput32 a(registers, wave, value, route ? route->source_mask : wave.exec());
-  VectorInput32 b(registers, wave, selector, eligible);
-  VectorInput32 c(registers, wave, preserved, eligible);
+  VectorInput32 b(registers, wave, selector, wave.exec());
+  VectorInput32 c(registers, wave, preserved, wave.exec());
   if (route) {
     modifiers |= route->descriptor;
   }
