@@ -9090,6 +9090,44 @@ TEST(ArithBridgeTest, FmaGuestControlsChangeResults) {
   }
 }
 
+// v_cvt_f16_f32_sdwa v2, v0 [mul:2] dst_sel:WORD_0 dst_unused:UNUSED_PRESERVE. Explicit strict
+// modes refuse the scaled narrowing; unscaled SDWA and Compatibility still execute.
+TEST(ArithBridgeTest, Gfx10StrictRejectsScaledSdwaNarrowing) {
+  for (const auto arch : {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2}) {
+    for (const auto semantics :
+         {ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus,
+          ArithmeticSemantics::Compatibility, ArithmeticSemantics::Loose}) {
+      const bool strict = semantics == ArithmeticSemantics::BitExactStrict ||
+                          semantics == ArithmeticSemantics::BitExactStrictWithFpStatus;
+      for (const bool scaled : {false, true}) {
+        BridgeFixture f(arch, 32, ArithmeticPolicy{semantics});
+        ASSERT_FALSE(::testing::Test::HasFatalFailure());
+        // Output denormals flushed and IEEE clear keep OMOD effective.
+        f.wave->set_mode_raw(0x30);
+        f.wave->set_exec(1);
+        f.wave->set_trapsts(0);
+        f.cu->write_vgpr(f.base(), 0, 0x3f800000);
+        f.cu->write_vgpr(f.base() + 2, 0, 0xdeadbeef);
+        auto inst = f.decoder->decode_window(
+            std::array<uint32_t, 2>{0x7e0414f9, scaled ? 0x00065400u : 0x00061400u});
+        ASSERT_TRUE(inst.succeeded());
+        const bool rejected = strict && scaled;
+        EXPECT_EQ(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded(), !rejected)
+            << int(arch) << '/' << int(semantics) << '/' << scaled;
+        if (rejected) {
+          EXPECT_EQ(f.wave->instruction_execution_error(),
+                    InstructionExecutionError::UnsupportedOperandValue);
+        }
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), rejected ? 0xdeadbeefu
+                                                    : scaled ? 0xdead4000u
+                                                             : 0xdead3c00u)
+            << int(arch) << '/' << int(semantics) << '/' << scaled;
+        EXPECT_EQ(f.wave->trapsts(), 0u);
+      }
+    }
+  }
+}
+
 // Selected half operand A is +2^-24. gfx1010 and gfx1036 follow the F16
 // input denormal field independently of the F32 field.
 TEST(ArithBridgeTest, Gfx10MixedFmaSelectsSourceDenormalMode) {

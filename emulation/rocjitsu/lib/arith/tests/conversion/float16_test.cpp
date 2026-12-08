@@ -642,6 +642,47 @@ TEST(ConversionCvtF16F32W64Gfx10, Arithmetic) {
   check_float16<64, false, false, true>(rj_arith_v_cvt_f16_f32_w64_gfx10, Conversion16::FloatToHalf,
                                         true, true);
 }
+// Scaled GFX10 SDWA narrowing stays out of explicit strict modes until its rounding/OMOD order
+// is qualified; unscaled SDWA and the numeric-only modes keep their results.
+TEST(ConversionCvtF16F32Gfx10, StrictRejectsScaledSdwaNarrowing) {
+  using namespace rocjitsu::arith::test;
+  for (uint64_t cpu : supported_cpu_levels()) {
+    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_COMPATIBILITY,
+                               RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                               RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+      const bool strict = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+                          semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+      for (uint64_t ieee : {uint64_t(0), uint64_t(RJ_ARITH_FP_IEEE_MODE)}) {
+        for (uint64_t omod : {uint64_t(0), uint64_t(RJ_ARITH_ALU_OMOD_2)}) {
+          const uint64_t flags = cpu | semantics | ieee | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
+          const uint64_t mode = RJ_ARITH_CVT_SDWA | omod;
+          const bool scaled = omod && !ieee;
+          SCOPED_TRACE(::testing::Message()
+                       << cpu << '/' << semantics << '/' << ieee << '/' << omod);
+          uint32_t source[64], result32[64], result64[64];
+          for (int lane = 0; lane < 64; ++lane) {
+            source[lane] = 0x3f800000U;
+            result32[lane] = result64[lane] = 0xdeadbeefU;
+          }
+          const uint32_t *a = source;
+          uint32_t *d32 = result32, *d64 = result64;
+          uint32_t status32 = 0x40, status64 = 0x40;
+          const int expected =
+              strict && scaled ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS : RJ_ARITH_SUCCESS;
+          EXPECT_EQ(rj_arith_v_cvt_f16_f32_w32_gfx10(flags, 1, mode, &d32, &a, &status32),
+                    expected);
+          EXPECT_EQ(rj_arith_v_cvt_f16_f32_w64_gfx10(flags, 1ULL << 63, mode, &d64, &a, &status64),
+                    expected);
+          EXPECT_EQ(status32, 0x40u);
+          EXPECT_EQ(status64, 0x40u);
+          EXPECT_EQ(result32[0] & 0xffffU, expected ? 0xbeefU : scaled ? 0x4000U : 0x3c00U);
+          EXPECT_EQ(result64[63] & 0xffffU, expected ? 0xbeefU : scaled ? 0x4000U : 0x3c00U);
+        }
+      }
+    }
+  }
+}
+
 TEST(ConversionCvtF32F16W32Gfx10, Arithmetic) {
   check_float16<32, false, false, true>(rj_arith_v_cvt_f32_f16_w32_gfx10, Conversion16::HalfToFloat,
                                         true);

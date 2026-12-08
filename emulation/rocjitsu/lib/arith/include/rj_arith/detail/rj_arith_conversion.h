@@ -2061,7 +2061,9 @@ int rj_arith_v_cvt_f16_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                       const uint32_t *const *a, uint32_t *trapsts);
 
 // RDNA1/2 share the qualified RDNA3 FP16 conversion and status model. The integer-to-half
-// SDWA form keeps its separate gate.
+// SDWA form keeps its separate gate. Explicit bit_exact_strict and
+// bit_exact_strict_with_fp_status reject F32-to-F16 CVT_SDWA with an effective OMOD
+// (UNSUPPORTED_SEMANTICS); unscaled SDWA, Compatibility and Loose are unaffected.
 int rj_arith_v_cvt_f16_i16_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                      uint32_t *const *d, const uint32_t *const *a,
                                      uint32_t *trapsts);

@@ -256,6 +256,20 @@ int convert_float_rdna(uint64_t flags, Mask exec, uint64_t mode, uint32_t *const
                                                  preserve_half, nullptr, Gfx10);
     }
   };
+  // Scaled GFX10 SDWA narrowing has no qualified rounding/OMOD order; keep it out of the
+  // explicit strict modes.
+  if constexpr (Gfx10 && !widen) {
+    const uint64_t semantics = flags & RJ_ARITH_SEMANTICS_MASK;
+    if ((mode & RJ_ARITH_CVT_SDWA) &&
+        (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+         semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) &&
+        (rdna3_output_modifiers(flags, mode) & RJ_ARITH_ALU_OMOD_MASK)) {
+      if (int error = numeric(without_fp_status(flags), Mask{0}, mode, nullptr, nullptr)) {
+        return error;
+      }
+      return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+    }
+  }
   // The historical shared widening ABI accepts SDWA only in its non-exact numeric modes.
   if constexpr (!Gfx12 && !Gfx10 && widen) {
     if (mode & RJ_ARITH_CVT_SDWA) {

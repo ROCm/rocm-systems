@@ -273,6 +273,9 @@ DX10_CLAMP_OFF; conversions also suppress them for an encoded OMOD.
 - I32/U32 to FP64, FLOOR/NEAREST I32_F32, packed normalized conversions, PK_RTZ_F16_F32,
   PK_I16/U16_F32 and PK_U8_F32 accept explicit reporting and leave status unchanged.
 
+The `_gfx10` F32-to-F16 SDWA form with an effective OMOD returns UNSUPPORTED_SEMANTICS in
+explicit `bit_exact_strict` and `bit_exact_strict_with_fp_status`; its rounding/OMOD order is
+not qualified. Unscaled SDWA, Compatibility and Loose are unchanged.
 The RDNA1/2 PK_U8_F32 DPP extension stays loose-only. The `_gfx1250` conversion and PACK exports
 keep their previous qualification and do not report RDNA4 causes in Compatibility.
 Replay against gfx1100 does not qualify RDNA3.5 natively.
