@@ -6926,6 +6926,14 @@ amdsmi_status_t amdsmi_get_link_topology_nearest(amdsmi_processor_handle process
   //
 
   AMDSMI_CHECK_INIT();
+  // The loop below skips every device it cannot query, so a bad handle would look like "no
+  // nearest GPU" unless it is rejected here.
+  amd::smi::AMDSmiGPUDevice* gpu_device = nullptr;
+  if (auto api_status = get_gpu_device_from_handle(processor_handle, &gpu_device);
+      (api_status != amdsmi_status_t::AMDSMI_STATUS_SUCCESS)) {
+    return api_status;
+  }
+
   auto socket_counter = uint32_t(0);
   if (auto api_status = amdsmi_get_socket_handles(&socket_counter, nullptr);
       (api_status != amdsmi_status_t::AMDSMI_STATUS_SUCCESS)) {
