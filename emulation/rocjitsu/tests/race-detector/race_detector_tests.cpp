@@ -1748,7 +1748,7 @@ constexpr auto kDscnt = amdgpu::WaitCounterType::DSCNT;
 
 /// Two wave32 waves on the gfx1250 counters.
 RaceTestBuilder makeAsyncDtlTest(int numWaves = 2, bool checkLdsWaw = true) {
-  return RaceTestBuilder(numWaves, /*vgprs=*/8, /*sgprs=*/8, /*waveSize=*/32, Dim3d(0),
+  return RaceTestBuilder(numWaves, /*waveSize=*/32, Dim3d(0),
                          counterCapacitiesForArch(rocjitsu::IsaFamily::Cdna5), checkLdsWaw);
 }
 
@@ -1768,7 +1768,6 @@ LdsRaceKind ldsRaceKind(const RaceTestBuilder &b, const RaceViolation &violation
 void expectOneLdsRace(const RaceTestBuilder &b, LdsRaceKind kind, int addr, int wave, int lane) {
   ASSERT_EQ(b.raceCount(), 1);
   const RaceViolation &violation = b.violations().front();
-  EXPECT_EQ(violation.space, RaceViolation::Space::LDS);
   EXPECT_EQ(violation.index, addr);
   EXPECT_EQ(violation.wave, wave);
   EXPECT_EQ(violation.lane, lane);
@@ -1899,7 +1898,7 @@ TEST(RaceDetector, Dtl_NoLaneWritten) {
 TEST(RaceDetector, Dtl_SameWaveVmcntLoadsToTheSameBytes) {
   // Two direct-to-LDS loads on VMcnt from one wave are in one completion
   // class, so the second is ordered after the first and is not a WAW.
-  RaceTestBuilder b(/*numWaves=*/2, /*vgprs=*/4, /*sgprs=*/4, /*waveSize=*/4);
+  RaceTestBuilder b(/*numWaves=*/2, /*waveSize=*/4);
   b.globalToLds(/*wave=*/0, /*ldsAddrs=*/{0, 4, 8, 12}, /*bytesPerLane=*/4);
   b.globalToLds(/*wave=*/0, /*ldsAddrs=*/{0, 4, 8, 12}, /*bytesPerLane=*/4);
   EXPECT_EQ(b.raceCount(), 0);
@@ -1964,8 +1963,7 @@ TEST(RaceDetector, Dtl_AsyncOverPendingReadOfAnotherWave) {
   for (bool ordered : {false, true}) {
     SCOPED_TRACE(ordered);
     RaceTestBuilder b = makeAsyncDtlTest();
-    b.ldsRead(/*wave=*/1, /*lane=*/0, /*addr=*/72, /*bytes=*/4, /*vgprDst=*/0, /*byteMask=*/0xF,
-              kDscnt);
+    b.ldsRead(/*wave=*/1, /*lane=*/0, /*addr=*/72, /*bytes=*/4, kDscnt);
     if (ordered) {
       b.waitDscnt(/*wave=*/1, /*dscnt=*/0);
       b.barrier();
@@ -2103,10 +2101,10 @@ void issuePendingAccess(RaceTestBuilder &b, const LaneWriteCase &c) {
   case LaneWriteCase::Pending::None:
     break;
   case LaneWriteCase::Pending::DsRead:
-    b.ldsRead(c.owner, /*lane=*/0, c.addr, c.bytes, /*vgprDst=*/0, /*byteMask=*/0xF, kDscnt);
+    b.ldsRead(c.owner, /*lane=*/0, c.addr, c.bytes, kDscnt);
     break;
   case LaneWriteCase::Pending::WaitedDsRead:
-    b.ldsRead(c.owner, /*lane=*/0, c.addr, c.bytes, /*vgprDst=*/0, /*byteMask=*/0xF, kDscnt);
+    b.ldsRead(c.owner, /*lane=*/0, c.addr, c.bytes, kDscnt);
     b.waitCounter(c.owner, kDscnt, /*threshold=*/0);
     break;
   case LaneWriteCase::Pending::AsyncLoad:
@@ -2146,7 +2144,6 @@ TEST(RaceDetector, Dtl_InstructionWideCheckAgreesWithTheLaneChecks) {
     std::vector<std::pair<int, int>> races;
     for (const RaceViolation &violation : b.violations()) {
       races.emplace_back(violation.lane, violation.index);
-      EXPECT_EQ(violation.space, RaceViolation::Space::LDS);
       EXPECT_EQ(violation.wave, 0);
       // A race with the arrival's cell names the transfer's event and says
       // which of its bytes conflict; the others are told apart by their event.
@@ -2226,8 +2223,7 @@ TEST(RaceDetector, Dtl_LaneWritesCheckEveryLanesReadsBeforeAnyLanesWrites) {
   // conflict the plugin reports for the instruction is the write-after-read.
   RaceTestBuilder b = makeAsyncDtlTest();
   b.asyncGlobalToLds(/*wave=*/1, /*ldsAddrs=*/{72}, /*bytesPerLane=*/4, /*exec=*/0x1);
-  b.ldsRead(/*wave=*/1, /*lane=*/0, /*addr=*/96, /*bytes=*/4, /*vgprDst=*/0, /*byteMask=*/0xF,
-            kDscnt);
+  b.ldsRead(/*wave=*/1, /*lane=*/0, /*addr=*/96, /*bytes=*/4, kDscnt);
   ASSERT_EQ(b.raceCount(), 0);
 
   const RaceDetector::WriteConflicts conflicts = b.detector().mayWriteConflict(
@@ -2256,8 +2252,7 @@ TEST(RaceDetector, Dtl_InstructionWideCheckFollowsLdsWaw) {
       intervals, WaveId{0}, MemoryOrderClass::ASYNC_LOAD, MemoryOrderClass::UNORDERED);
   EXPECT_FALSE(conflicts.withReads);
   EXPECT_FALSE(conflicts.withWrites);
-  b.ldsRead(/*wave=*/1, /*lane=*/0, /*addr=*/72, /*bytes=*/4, /*vgprDst=*/0, /*byteMask=*/0xF,
-            kDscnt);
+  b.ldsRead(/*wave=*/1, /*lane=*/0, /*addr=*/72, /*bytes=*/4, kDscnt);
   conflicts = b.detector().mayWriteConflict(intervals, WaveId{0}, MemoryOrderClass::ASYNC_LOAD,
                                             MemoryOrderClass::UNORDERED);
   EXPECT_TRUE(conflicts.withReads);
@@ -2287,7 +2282,7 @@ TEST(RaceDetector, TrackedLdsBytesFitTheSignedByteIndex) {
   // bytes a range is kept only when its end fits: [0x7ffffffb, 0x7fffffff) is
   // the last four-byte range that does.
   RaceDetector detector(/*nWaves=*/
-                        1, /*vgprCount=*/4, /*sgprCount=*/4, Dim3d(0), [](RaceViolation) {},
+                        1, Dim3d(0), [](RaceViolation) {},
                         counterCapacitiesForArch(rocjitsu::IsaFamily::Cdna5),
                         /*ldsSizeBytes=*/size_t{1} << 32);
   EXPECT_EQ(detector.trackedLdsBytes(0x7ffffffbu, 4), 4);

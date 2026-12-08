@@ -137,9 +137,9 @@ public:
         RaceDetector::directToLdsWriteOrder(memoryOrder));
     const std::array obligations{
         amdgpu::MemoryCounterObligation{amdgpu::WaitCounterType::ASYNCCNT, memoryOrder}};
-    return waves_[wave]->registerEventWithIntervals(
-        testInstruction(pc_++), MemoryEventType::GLOBAL_TO_LDS, /*registers=*/{}, exec,
-        /*byteMask=*/0xF, std::move(intervals), obligations, memoryOrder);
+    return waves_[wave]->registerEventWithIntervals(testInstruction(pc_++),
+                                                    MemoryEventType::GLOBAL_TO_LDS,
+                                                    std::move(intervals), obligations, memoryOrder);
   }
 
   /// Register a tensor DMA load into LDS (tracked by tensorcnt). The load
