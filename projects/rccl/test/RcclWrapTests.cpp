@@ -3193,7 +3193,8 @@ TEST(RcclDdaTierThresholds, Gfx1250_RankScaledCaps)
 
 // Only gfx1250 scales its caps with the comm: on gfx942/gfx950 a 64-rank comm resolves
 // the same caps as an 8-rank one, and the two-shot ceilings keep the env defaults.
-// On gfx1250 both two-shot ceilings follow their tier caps.
+// On gfx1250 the LL128 two-shot ceiling follows its tier cap. The SPX AllReduce LL tier
+// is not rank-scaled, so the LL two-shot ceiling keeps the env default there too.
 TEST(RcclDdaTierThresholds, RankScalingOnlyOnGfx1250)
 {
     RUN_ISOLATED_TEST_WITH_ENV(
@@ -3216,7 +3217,7 @@ TEST(RcclDdaTierThresholds, RankScalingOnlyOnGfx1250)
             }
             InitDdaDecisionComm(*comm, "gfx1250", 16, 1, /*symmetricSupport=*/false);
             comm->archThresholds = rcclGetArchThresholds("gfx1250");
-            EXPECT_EQ(rcclDdaLLTwoShotThreshold(comm.get()), 16 * MiB);
+            EXPECT_EQ(rcclDdaLLTwoShotThreshold(comm.get()), 2 * MiB);
             EXPECT_EQ(rcclDdaLL128TwoShotThreshold(comm.get()), 256 * MiB);
         },
         {});
@@ -3290,9 +3291,10 @@ TEST(RcclDdaTierThresholds, TuningPartitionTablePerArch)
     EXPECT_EQ(dpx->arTreeLLMaxPerRank, (size_t)256 * 1024);
     EXPECT_EQ(dpx->ddaLLMax[ncclFuncAlltoAll], (size_t)128 * 1024);
     EXPECT_EQ(dpx->ddaLLMax[ncclFuncBroadcast], (size_t)16 * 1024);
-    EXPECT_EQ(dpx->ddaLL128Max[ncclFuncBroadcast], (size_t)128 * 1024);
+    // The LL128 Broadcast ceilings cover the two-shot kernel: 8 MiB on DPX, 32 MiB on SPX.
+    EXPECT_EQ(dpx->ddaLL128Max[ncclFuncBroadcast], (size_t)8 * 1024 * 1024);
     EXPECT_EQ(spx->ddaLLMax[ncclFuncBroadcast], (size_t)16 * 1024);
-    EXPECT_EQ(spx->ddaLL128Max[ncclFuncBroadcast], (size_t)128 * 1024);
+    EXPECT_EQ(spx->ddaLL128Max[ncclFuncBroadcast], (size_t)32 * 1024 * 1024);
     EXPECT_NE(spx->agRingLL128MaxPerRank, dpx->agRingLL128MaxPerRank);
     // DPX sets total-byte broadcast ceilings. SPX leaves them 0.
     EXPECT_EQ(dpx->bcRingLLMaxBytes, (size_t)16 * 1024);

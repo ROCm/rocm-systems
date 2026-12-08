@@ -683,4 +683,54 @@ TEST_F(SymModelLsaCtaTest, BaseSetupPricesEachCollectiveAndProtocolFromItsTableE
   }
 }
 
+// ---- Window-optional symmetric LL kernels (NCCL 2.32.6 "Make the new cost model work with genkernels") ----
+
+// The model itself drops the symmetric LL kernels for unregistered buffers, so tuning.cc can pick the next-best
+// kernel, unless NCCL_SYM_NOWIN_ENABLE asks for them.
+class SymModelNoWinTest : public SymModelTdmTest {
+ protected:
+  void SetUp() override {
+    SymModelTdmTest::SetUp();
+    SetArch("gfx950", 95, /*warpSize=*/64);
+    comm_->intraRanks = 1;
+  }
+
+  bool LlValid(ncclSymRegType_t reg) {
+    ncclTuningInput_t in = Input(ncclFuncAllReduce, 4 << 10);
+    in.winRegType = reg;
+    return Evaluate(in, ncclSymkKernelId_AllReduce_AGxLL_R).valid != 0;
+  }
+};
+
+TEST_F(SymModelNoWinTest, DefaultParam_UnregisteredBuffers_SymkLlInvalid) {
+  ScopedHook loadParam(g_loadParam, ParamOverride({{"SYM_NOWIN_ENABLE", 0}}));
+  ASSERT_TRUE(LlValid(ncclSymSendRegRecvReg)) << "precondition: the LL kernel is valid with both windows registered";
+  EXPECT_TRUE(LlValid(ncclSymSendRegRecvNonreg)) << "one registered window is enough";
+  EXPECT_FALSE(LlValid(ncclSymSendNonregRecvNonreg));
+}
+
+TEST_F(SymModelNoWinTest, NoWinEnabled_UnregisteredBuffers_SymkLlValid) {
+  ScopedHook loadParam(g_loadParam, ParamOverride({{"SYM_NOWIN_ENABLE", 1}}));
+  EXPECT_TRUE(LlValid(ncclSymSendNonregRecvNonreg));
+}
+
+// With several GPUs per thread the LL kernel can only run once the internal symk devComm exists.
+TEST_F(SymModelNoWinTest, NoWinEnabled_MultipleGpusPerThread_SymkLlNeedsInitializedDevComm) {
+  ScopedHook loadParam(g_loadParam, ParamOverride({{"SYM_NOWIN_ENABLE", 1}}));
+  comm_->intraRanks = 2;
+  comm_->symkState.initialized = false;
+  EXPECT_FALSE(LlValid(ncclSymSendNonregRecvNonreg)) << "devComm not yet created";
+  EXPECT_TRUE(LlValid(ncclSymSendRegRecvReg)) << "registered windows are not gated";
+  comm_->symkState.initialized = true;
+  EXPECT_TRUE(LlValid(ncclSymSendNonregRecvNonreg)) << "devComm already created";
+}
+
+// NCCL_SINGLE_PROC_MEM_REG_ENABLE lifts the several-GPUs-per-thread gate before the devComm exists.
+TEST_F(SymModelNoWinTest, NoWinEnabled_MultipleGpusPerThreadWithSingleProcMemReg_SymkLlValid) {
+  ScopedHook loadParam(g_loadParam, ParamOverride({{"SYM_NOWIN_ENABLE", 1}, {"SINGLE_PROC_MEM_REG_ENABLE", 1}}));
+  comm_->intraRanks = 2;
+  comm_->symkState.initialized = false;
+  EXPECT_TRUE(LlValid(ncclSymSendNonregRecvNonreg));
+}
+
 }  // namespace

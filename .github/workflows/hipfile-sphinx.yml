@@ -9,13 +9,11 @@ on:
     paths:
       - 'projects/hipfile/docs/**'
       - 'projects/hipfile/include/hipfile.h'
-      - 'projects/hipfile/CMakeLists.txt'
       - '.github/workflows/hipfile-sphinx.yml'
   pull_request:
     paths:
       - 'projects/hipfile/docs/**'
       - 'projects/hipfile/include/hipfile.h'
-      - 'projects/hipfile/CMakeLists.txt'
       - '.github/workflows/hipfile-sphinx.yml'
 
 concurrency:
@@ -28,7 +26,8 @@ permissions:
 jobs:
   hipfile-sphinx:
     name: "hipFile: Build the documentation with Sphinx"
-    runs-on: ubuntu-24.04
+    # The same OS as .readthedocs.yaml, so apt installs the same Doxygen
+    runs-on: ubuntu-26.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

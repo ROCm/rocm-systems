@@ -37,7 +37,8 @@ THE SOFTWARE.
 //       and get_mixed_component_version as the version. rdc_health_check's incidents carry it as
 //       their message (a reply with no incident gets one: a PCIe warning for GPU index 0), and
 //       rdc_diagnostic_run's results as their information and as each GPU's message (a reply
-//       with no result gets one, and a result with no GPU result one for GPU index 0).
+//       with no result gets one, and a result with no GPU result one for GPU index 0), and
+//       rdc_diagnostic_run passes it to the progress callback once, as a line from rdcd.
 //
 // It links no RDC library: it finds the real calls with dlsym(RTLD_NEXT).
 
@@ -46,6 +47,7 @@ THE SOFTWARE.
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 
 #include "rdc/rdc.h"
 #include "rdc/rdc_private.h"
@@ -261,6 +263,10 @@ rdc_status_t rdc_diagnostic_run(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group
       rdc_diag_detail_t& detail = result.gpu_results[j].gpu_result;
       inject_text(detail.msg, sizeof(detail.msg));
     }
+  }
+  if (callback != nullptr && callback->callback != nullptr) {
+    std::string line = getenv("RDC_FAKE_CLIENT_TEXT");
+    callback->callback(callback->cookie, line.data());
   }
   return status;
 }

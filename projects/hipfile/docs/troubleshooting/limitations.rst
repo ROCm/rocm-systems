@@ -104,6 +104,22 @@ For any other type of file, such as a directory, a pipe or FIFO, a socket, or
 a character device, it returns ``hipFileInvalidFileType``. For more
 information, see :doc:`/reference/hipFile-file-registration`.
 
+Open flags
+==========
+
+``hipFileHandleRegister()`` doesn't register a file that's open with
+``O_APPEND``, whatever its access mode, and returns
+``hipFileInvalidFileOpenFlag``. Linux writes to an ``O_APPEND`` file at its end
+rather than at the offset requested.
+
+Setting ``O_APPEND`` on the file descriptor while the file is registered, such
+as with ``fcntl(F_SETFL)``, is an error that hipFile doesn't detect. It only
+checks for ``O_APPEND`` at registration, so writes can then go to the end of
+the file rather than to the offset requested. This includes setting it through
+another descriptor that shares the same open file description, such as one
+made with ``dup()``. For more information, see
+:doc:`/reference/hipFile-file-registration`.
+
 File descriptor limits
 ======================
 
