@@ -575,7 +575,7 @@ void Av1VideoParser::UpdateRefFrames() {
 
 void Av1VideoParser::LoadRefFrame() {
     int ref_idx = frame_header_.frame_to_show_map_idx;
-    curr_pic_.pic_idx = dpb_buffer_.virtual_buffer_index[ref_idx];
+    curr_pic_ = dpb_buffer_.frame_store[dpb_buffer_.virtual_buffer_index[ref_idx]];
     frame_header_.current_frame_id = dpb_buffer_.ref_frame_id[ref_idx];
     frame_header_.frame_size.upscaled_width = dpb_buffer_.ref_upscaled_width[ref_idx];
     frame_header_.frame_size.frame_width = dpb_buffer_.ref_frame_width[ref_idx];
