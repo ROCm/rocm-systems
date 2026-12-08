@@ -38,6 +38,21 @@ THE SOFTWARE.
 
 static constexpr uint32_t TABLE_COLUMN_WIDTH = 20;
 
+// The settings that rdci config shows: their JSON name, their table name, the field of their
+// current value (in millionths of its unit) and the decimals it is shown with.
+struct ConfigRow {
+  rdc_config_type_t type;
+  const char* json_name;
+  const char* name;
+  rdc_field_t field;
+  int precision;
+};
+static constexpr ConfigRow kConfigRows[] = {
+    {RDC_CFG_GFX_CLOCK_LIMIT, "GFX Clock", "gfx_clock_limit", RDC_FI_GPU_CLOCK, 0},
+    {RDC_CFG_MEMORY_CLOCK_LIMIT, "Memory Clock", "memory_clock_limit", RDC_FI_MEM_CLOCK, 0},
+    {RDC_CFG_POWER_LIMIT, "Power", "power_limit", RDC_FI_POWER_USAGE, 3},
+};
+
 static std::string make_fg_name(rdc_gpu_group_t gid) {
   return std::string("RdciConfigSubSystem_group") + std::to_string(gid);
 }
@@ -344,7 +359,6 @@ void RdciConfigSubSystem::display_config_settings(rdc_config_setting_list_t& rdc
   std::stringstream ss, json_ss;
   rdc_group_info_t rdc_group_info = {0, "", {0}};
   uint32_t gpu_index = 0;
-  uint32_t index = 0;
 
   ss << std::setw(TABLE_COLUMN_WIDTH) << std::left << "configure" << std::setw(TABLE_COLUMN_WIDTH)
      << std::left << "gpu_index" << std::setw(TABLE_COLUMN_WIDTH) << std::left << "config_limit"
@@ -365,98 +379,33 @@ void RdciConfigSubSystem::display_config_settings(rdc_config_setting_list_t& rdc
            ++gpu_index) {
         json_ss << "{\"gpu_index\": " << group_index_array[gpu_index] << ",";
 
-        rdc_field_value value;
-        switch (type) {
-          case RDC_CFG_GFX_CLOCK_LIMIT: {
-            json_ss << "\"GFX Clock Limit\":" << config_value;
-            ss << std::setw(TABLE_COLUMN_WIDTH) << std::left << "gfx_clock_limit"
-               << std::setw(TABLE_COLUMN_WIDTH) << std::left << group_index_array[gpu_index]
-               << std::setw(TABLE_COLUMN_WIDTH) << std::left << config_value
-               << std::setw(TABLE_COLUMN_WIDTH) << std::left;
+        const ConfigRow* row = std::find_if(std::begin(kConfigRows), std::end(kConfigRows),
+                                            [type](const ConfigRow& r) { return r.type == type; });
+        if (row != std::end(kConfigRows)) {
+          json_ss << "\"" << row->json_name << " Limit\":" << config_value;
+          ss << std::setw(TABLE_COLUMN_WIDTH) << std::left << row->name
+             << std::setw(TABLE_COLUMN_WIDTH) << std::left << group_index_array[gpu_index]
+             << std::setw(TABLE_COLUMN_WIDTH) << std::left << config_value
+             << std::setw(TABLE_COLUMN_WIDTH) << std::left;
 
-            result = rdc_field_get_latest_value(rdc_handle_, group_index_array[gpu_index],
-                                                RDC_FI_GPU_CLOCK, &value);
-            json_ss << ",\"GFX Clock Current Value\":";
-            if (result != RDC_ST_OK) {
-              ss << "N/A";
-              json_ss << "\"N/A\"";
-            } else {
-              if (value.type == INTEGER) {
-                double mhz = static_cast<double>(value.value.l_int) / 1'000'000.0;
-                ss << std::fixed << std::setprecision(0) << mhz;
-                json_ss << mhz;
-              } else if (value.type == DOUBLE) {
-                double mhz = value.value.dbl / 1'000'000.0;
-                ss << std::fixed << std::setprecision(0) << mhz;
-                json_ss << mhz;
-              } else {
-                ss << rdc_escape_text(value.value.str, false);
-                json_ss << "\"" << rdc_escape_text(value.value.str, true) << "\"";
-              }
-            }
-            ss << std::endl;
-            break;
+          rdc_field_value value;
+          result = rdc_field_get_latest_value(rdc_handle_, group_index_array[gpu_index], row->field,
+                                              &value);
+          json_ss << ",\"" << row->json_name << " Current Value\":";
+          if (result != RDC_ST_OK) {
+            ss << "N/A";
+            json_ss << "\"N/A\"";
+          } else if (value.type == INTEGER || value.type == DOUBLE) {
+            const double reading =
+                (value.type == INTEGER ? static_cast<double>(value.value.l_int) : value.value.dbl) /
+                1'000'000.0;
+            ss << std::fixed << std::setprecision(row->precision) << reading;
+            json_ss << reading;
+          } else {
+            ss << rdc_escape_text(value.value.str, false);
+            json_ss << "\"" << rdc_escape_text(value.value.str, true) << "\"";
           }
-          case RDC_CFG_MEMORY_CLOCK_LIMIT:
-            json_ss << "\"Memory Clock Limit\":" << config_value;
-            ss << std::setw(TABLE_COLUMN_WIDTH) << std::left << "memory_clock_limit"
-               << std::setw(TABLE_COLUMN_WIDTH) << std::left << group_index_array[gpu_index]
-               << std::setw(TABLE_COLUMN_WIDTH) << std::left << config_value
-               << std::setw(TABLE_COLUMN_WIDTH) << std::left;
-
-            result = rdc_field_get_latest_value(rdc_handle_, group_index_array[gpu_index],
-                                                RDC_FI_MEM_CLOCK, &value);
-            json_ss << ",\"Memory Clock Current Value\":";
-            if (result != RDC_ST_OK) {
-              ss << "N/A";
-              json_ss << "\"N/A\"";
-            } else {
-              if (value.type == INTEGER) {
-                double mhz = static_cast<double>(value.value.l_int) / 1'000'000.0;
-                ss << std::fixed << std::setprecision(0) << mhz;
-                json_ss << mhz;
-              } else if (value.type == DOUBLE) {
-                double mhz = value.value.dbl / 1'000'000.0;
-                ss << std::fixed << std::setprecision(0) << mhz;
-                json_ss << mhz;
-              } else {
-                ss << rdc_escape_text(value.value.str, false);
-                json_ss << "\"" << rdc_escape_text(value.value.str, true) << "\"";
-              }
-            }
-            ss << std::endl;
-            break;
-          case RDC_CFG_POWER_LIMIT:
-            json_ss << "\"Power Limit\":" << config_value;
-            ss << std::setw(TABLE_COLUMN_WIDTH) << std::left << "power_limit"
-               << std::setw(TABLE_COLUMN_WIDTH) << std::left << group_index_array[gpu_index]
-               << std::setw(TABLE_COLUMN_WIDTH) << std::left << config_value
-               << std::setw(TABLE_COLUMN_WIDTH) << std::left;
-
-            result = rdc_field_get_latest_value(rdc_handle_, group_index_array[gpu_index],
-                                                RDC_FI_POWER_USAGE, &value);
-            json_ss << ",\"Power Current Value\":";
-            if (result != RDC_ST_OK) {
-              ss << "N/A";
-              json_ss << "\"N/A\"";
-            } else {
-              if (value.type == INTEGER) {
-                double watts = static_cast<double>(value.value.l_int) / 1'000'000;
-                ss << std::fixed << std::setprecision(3) << watts;
-                json_ss << watts;
-              } else if (value.type == DOUBLE) {
-                double watts = value.value.dbl / 1'000'000;
-                ss << std::fixed << std::setprecision(3) << watts;
-                json_ss << watts;
-              } else {
-                ss << rdc_escape_text(value.value.str, false);
-                json_ss << "\"" << rdc_escape_text(value.value.str, true) << "\"";
-              }
-            }
-            ss << std::endl;
-            break;
-          default:
-            break;
+          ss << std::endl;
         }
         // Set the json separator
         json_ss << "}";
@@ -469,9 +418,6 @@ void RdciConfigSubSystem::display_config_settings(rdc_config_setting_list_t& rdc
         json_ss << ",";
       }
     }
-  }
-  if (index != 0) {
-    json_ss << "}";
   }
   json_ss << "]";
   if (is_json_output()) {
