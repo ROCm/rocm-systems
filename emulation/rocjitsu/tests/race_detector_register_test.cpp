@@ -137,7 +137,7 @@ public:
   void end() { emit(cdna4::build_sopp(cdna4::kSEndpgmSopp)); }
 };
 
-TEST(RegisterHazardPluginTest, MfmaBroadcastReportsKnownFalsePositiveForUnusedLane) {
+TEST(RegisterHazardPluginTest, MfmaBroadcastChecksOnlySourceLanesReadByTheInstruction) {
   for (uint32_t lane : {8u, 40u})
     for (bool broadcast : {false, true})
       for (bool waited : {false, true}) {
@@ -177,12 +177,11 @@ TEST(RegisterHazardPluginTest, MfmaBroadcastReportsKnownFalsePositiveForUnusedLa
         };
         ASSERT_NO_FATAL_FAILURE(h.run(program.words));
         const auto output = reports(h.sink->str());
-        // TODO(https://github.com/ROCm/rocm-systems/pull/15704): Expect no report
-        // for an unwaited load into lane 40 with BLGP=4: the MFMA reads B only
-        // from lanes 0-15. For now, assert that false positive alongside the real hazards.
-        ASSERT_EQ(output.size(), waited ? 0u : 1u) << h.sink->str();
-        EXPECT_EQ(h.fixture.cu()->memory_wait_diagnostic_count(), waited ? 0u : 1u);
-        if (!waited) {
+        // With BLGP=4, the MFMA reads B only from lanes 0-15.
+        const bool hazard = !waited && (!broadcast || lane < 16);
+        ASSERT_EQ(output.size(), hazard ? 1u : 0u) << h.sink->str();
+        EXPECT_EQ(h.fixture.cu()->memory_wait_diagnostic_count(), hazard ? 1u : 0u);
+        if (hazard) {
           const auto &fields = output.front().fields;
           EXPECT_EQ(fields.at("checker"), "core");
           EXPECT_EQ(fields.at("producer_pc"), std::format("{:#x}", producer));

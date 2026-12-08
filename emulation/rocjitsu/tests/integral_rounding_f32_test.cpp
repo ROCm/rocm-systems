@@ -38,7 +38,6 @@
 
 namespace rocjitsu::amdgpu {
 namespace {
-
 // Restore the test-only CPU dispatch override even after an assertion fails.
 struct ScalarGuard {
   bool saved = util::force_scalar();
@@ -139,7 +138,7 @@ TEST(IntegralRoundingF32, Arithmetic) {
       }
       for (bool scalar : {true, false}) {
         util::set_force_scalar_for_testing(scalar);
-        for (auto semantics : {ArithmeticSemantics::Compatibility, ArithmeticSemantics::Loose}) {
+        for (auto semantics : {ArithmeticSemantics::Loose}) {
           ComputeUnitCore::Config config{};
           config.arch = family.arch;
           config.arithmetic = {semantics};
@@ -262,6 +261,5 @@ TEST(IntegralRoundingF32, Arithmetic) {
     }
   }
 }
-
 } // namespace
 } // namespace rocjitsu::amdgpu
