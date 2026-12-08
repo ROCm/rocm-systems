@@ -1471,9 +1471,11 @@ static bool profilerNChannelsCapped = false;
 // instead; plugins/profiler/README.md carries the contract the saturated value then has.
 static uint8_t profilerDescrNChannels(uint16_t nChannels) {
   if (nChannels <= PROFILER_DESCR_MAX_NCHANNELS) return (uint8_t)nChannels;
-  // Once per process: the cap is a property of the build, not of the operation.
+  // Once per process: the cap is a property of the build, not of the operation. ATTN, not WARN,
+  // because nothing failed: WARN also replaces ncclLastError, so ncclGetLastError() would report
+  // this notice and lose a real error stored before it.
   if (!COMPILER_ATOMIC_EXCHANGE(&profilerNChannelsCapped, true, std::memory_order_relaxed)) {
-    WARN("Profiler: a task runs on %u channels but the event descriptor advertises at most %d; "
+    ATTN("Profiler: a task runs on %u channels but the event descriptor advertises at most %d; "
          "plugins waiting on KernelCh events will see the capped count",
          nChannels, PROFILER_DESCR_MAX_NCHANNELS);
   }

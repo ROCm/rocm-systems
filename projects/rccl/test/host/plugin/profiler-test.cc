@@ -1556,20 +1556,22 @@ TEST_F(ProfilerPlanMicrotest, StartTaskEvents_CollChannelsAboveTheDescriptorFiel
 }
 
 // An ENABLE_WARP_SPEED build can exceed the field on every collective, so say it once rather than
-// silently under-reporting the number of KernelCh events a plugin should wait for.
-TEST_F(ProfilerPlanMicrotest, StartTaskEvents_CollChannelsAboveTheDescriptorField_WarnOnce) {
+// silently under-reporting the number of KernelCh events a plugin should wait for. ATTN rather
+// than WARN: a capped count is a notice, and WARN would also overwrite ncclLastError.
+TEST_F(ProfilerPlanMicrotest, StartTaskEvents_CollChannelsAboveTheDescriptorField_NoticeOnce) {
   Load(ncclProfileColl);
   ncclTaskColl* ct = AddColl(ncclProfileColl);
   ct->nChannels = 255;
   ASSERT_EQ(ncclSuccess, ncclProfilerStartTaskEvents(plan_.get()));
-  EXPECT_FALSE(Logged(NCCL_LOG_WARN, "advertises at most 255"));
+  EXPECT_FALSE(Logged(NCCL_LOG_ATTN, "advertises at most 255"));
 
   ct->nChannels = 256;
   ASSERT_EQ(ncclSuccess, ncclProfilerStartTaskEvents(plan_.get()));
-  EXPECT_TRUE(Logged(NCCL_LOG_WARN, "runs on 256 channels but the event descriptor advertises at most 255"));
+  EXPECT_TRUE(Logged(NCCL_LOG_ATTN, "runs on 256 channels but the event descriptor advertises at most 255"));
+  EXPECT_FALSE(Logged(NCCL_LOG_WARN, "advertises at most 255"));
   TakeLog();
   ASSERT_EQ(ncclSuccess, ncclProfilerStartTaskEvents(plan_.get()));
-  EXPECT_FALSE(Logged(NCCL_LOG_WARN, "advertises at most 255"));
+  EXPECT_FALSE(Logged(NCCL_LOG_ATTN, "advertises at most 255"));
 }
 
 TEST_F(ProfilerPlanMicrotest, StartTaskEvents_GraphCapturedPlan_CountsSeqNumberOnlyWithKernelChEvents) {
