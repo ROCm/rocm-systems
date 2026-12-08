@@ -34,6 +34,28 @@ std::atomic<uint32_t> delayed_cleanup_status{6};
 std::atomic<uint32_t> delayed_cleanup_query{HSA_STATUS_ERROR};
 std::atomic<bool> delay_cleanup{false};
 std::atomic<decltype(CoreApiTable::hsa_system_get_info_fn)> original{nullptr};
+
+// Keep both pointers from the first callback across updates and shutdown.
+// The test checks them only after all callbacks have returned.
+struct RetainedTable {
+  const HsaApiTable *root = nullptr;
+  const CoreApiTable *core = nullptr;
+  decltype(CoreApiTable::hsa_system_get_info_fn) query = nullptr;
+
+  void retain(const HsaApiTable *table) {
+    if (!root) {
+      root = table;
+      core = table->core_;
+      query = core->hsa_system_get_info_fn;
+    }
+  }
+
+  bool unchanged() const {
+    return root && root->core_ == core && core->hsa_system_get_info_fn == query;
+  }
+};
+RetainedTable profiler_table, rejected_table, legacy_table;
+
 decltype(CoreApiTable::hsa_signal_create_fn) signal_create = nullptr;
 decltype(CoreApiTable::hsa_signal_destroy_fn) signal_destroy = nullptr;
 decltype(CoreApiTable::hsa_signal_store_screlease_fn) signal_store = nullptr;
@@ -89,7 +111,8 @@ int mutate(void *data, void **tables, uint64_t count, uint64_t) {
     signal_handler = table->amd_ext_->hsa_amd_signal_async_handler_fn;
   }
   auto mode = reinterpret_cast<uintptr_t>(data);
-  table->core_->hsa_system_get_info_fn = mode == 1 ? beta : alpha;
+  table->core_->hsa_system_get_info_fn = mode == 1 || mode == 3 ? beta : alpha;
+  (mode == 3 ? rejected_table : profiler_table).retain(table);
   if (mode == 2) {
     pause_operation();
     uint16_t version = 0;
@@ -98,7 +121,7 @@ int mutate(void *data, void **tables, uint64_t count, uint64_t) {
     nested_status = original.load()(HSA_SYSTEM_INFO_VERSION_MAJOR, &version);
   }
   active_updates.fetch_sub(1);
-  return 0;
+  return mode == 3 ? -1 : 0;
 }
 int cleanup(void *) {
   uint16_t version = 0;
@@ -131,7 +154,8 @@ int paused_cleanup(void *) {
 } // namespace
 
 extern "C" {
-bool OnLoad(HsaApiTable *, uint64_t, uint64_t, const char *const *) {
+bool OnLoad(HsaApiTable *tables, uint64_t, uint64_t, const char *const *) {
+  legacy_table.retain(tables);
   ++legacy_loads;
   return true;
 }
@@ -237,6 +261,10 @@ uint32_t rocprofiler_register_quiesce_library_api_table_v2(uint64_t id) {
 uint32_t test_update(uint32_t mode) {
   return provider.update(provider.data, mutate,
                          reinterpret_cast<void *>(uintptr_t(mode)));
+}
+int test_retained_tables() {
+  return profiler_table.unchanged() && rejected_table.unchanged() &&
+         (legacy_loads.load() == 0 || legacy_table.unchanged());
 }
 uint32_t test_count(uint32_t index) {
   switch (index) {

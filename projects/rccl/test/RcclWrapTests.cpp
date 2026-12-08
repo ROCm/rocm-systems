@@ -203,7 +203,7 @@ TEST(Rcclwrap, RcclUpdateCollectiveProtocol_UsesLL128WhenInRange)
 
     size_t nBytes = 1024;
 
-    rcclUpdateCollectiveProtocol(comm, nBytes, &info);
+    rcclUpdateCollectiveProtocol(comm, nBytes, &info, nullptr);
     EXPECT_TRUE(info.protocol == NCCL_PROTO_LL128 || info.protocol == NCCL_PROTO_LL);
 
     CleanupMockComm(comm);
@@ -231,7 +231,7 @@ TEST(Rcclwrap, RcclUpdateCollectiveProtocol_WarnsOnGfx942Arch)
     info.protocol = NCCL_PROTO_UNDEF;
     size_t nBytes = 1024; // 1024 per rank for 4 ranks
 
-    rcclUpdateCollectiveProtocol(comm, nBytes, &info);
+    rcclUpdateCollectiveProtocol(comm, nBytes, &info, nullptr);
     EXPECT_EQ(info.protocol, NCCL_PROTO_UNDEF);
 
     CleanupMockComm(comm);
@@ -254,7 +254,7 @@ TEST(Rcclwrap, RcclUpdateCollectiveProtocol_HonorsUserProtocolEnv)
     info.protocol = NCCL_PROTO_UNDEF;
     size_t nBytes = 1024; // 1024 per rank for 4 ranks
 
-    rcclUpdateCollectiveProtocol(comm, nBytes, &info);
+    rcclUpdateCollectiveProtocol(comm, nBytes, &info, nullptr);
     EXPECT_EQ(info.protocol, NCCL_PROTO_UNDEF);
 
     CleanupMockComm(comm);
@@ -279,7 +279,7 @@ TEST(Rcclwrap, RcclUpdateCollectiveProtocol_SimpleFallbackWhenNoRanges)
     info.protocol     = NCCL_PROTO_UNDEF;
     size_t nBytes     = 2048; // 1024 per rank for 4 ranks
 
-    rcclUpdateCollectiveProtocol(comm, nBytes, &info);
+    rcclUpdateCollectiveProtocol(comm, nBytes, &info, nullptr);
     EXPECT_EQ(info.protocol, NCCL_PROTO_SIMPLE);
 
     CleanupMockComm(comm);
@@ -3669,7 +3669,7 @@ TEST(RcclAlltoAllDecision, UnsupportedArch_DirectFallback)
 // The function is a pure CE-capability gate: recv registered AND totalBytes
 // within ceRegMax[AG].  symMaxR2 arbitration is a selector-level concern
 // (symEligible) and is intentionally absent here, matching AllReduce and
-// AlltoAll.  gfx1250 table: ceRegMax[AG] = 8 GiB.
+// AlltoAll.  gfx1250 tables: ceRegMax[AG] = 32 MiB (SPX), 0 (DPX).
 // ---------------------------------------------------------------------------
 namespace
 {

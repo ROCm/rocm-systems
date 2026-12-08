@@ -15,18 +15,20 @@ use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU16, AtomicU64, Ordering, fence};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering, fence};
 use std::time::{Duration, Instant};
 
 use rocddi::device::gpu::queue::{
     KernelCommand, KernelQueueFormat, QueueAccessWidth, QueueParameters, QueuePriority,
-    QueueProducerMode, QueueRequest, QueueRingMemory, SdmaEngineSelection, store_ordered_mmio64,
+    QueueProducerMode, QueueRequest, QueueRingMemory, RetainedQueue, SdmaEngineSelection,
+    complete_host_stores, store_ordered_mmio64,
 };
-use rocddi::device::gpu::{CopyRect, GpuCopySequence};
+use rocddi::device::gpu::{CopyRect, GpuCopySequence, GpuDevice, HostPublisher};
 use rocddi::memory::device::{
     DeviceAccess, HostMappingPolicy, MemoryKind, VirtualAddress, VirtualMemoryOptions,
 };
 use rocddi::memory::interop::linux::{AisFileOperation, ais_transfer};
+use rocddi::memory::storage::RetainOnDrop;
 use rocddi::session::{DriverContextLifetime, Session};
 
 #[test]
@@ -732,8 +734,8 @@ fn gfx1201_sdma_copy_contract() -> Result<(), Box<dyn Error>> {
         },
         4096,
         VirtualMemoryOptions {
-            pinned: false,
             uncached: true,
+            ..VirtualMemoryOptions::default()
         },
     )?;
     let mut uncached_reservation = VirtualAddress::reserve(&[&device], 4096, 4096, 0)?;
@@ -1101,6 +1103,71 @@ fn gfx1201_gpu_capability_contract() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// Local rings on GFX1201 use the device's HDP flush aperture.
+fn ring_publisher(
+    gpu: GpuDevice<'_>,
+    ring_memory: QueueRingMemory,
+) -> Result<Option<HostPublisher>, Box<dyn Error>> {
+    if ring_memory == QueueRingMemory::HostVisibleLocal {
+        let publisher = gpu
+            .open_host_publisher()?
+            .ok_or_else(|| io::Error::other("local ring requires HDP publication"))?;
+        Ok(Some(publisher))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Drain write-combined CPU stores, then complete the GPU's posted HDP flush.
+fn publish_local_ring(publisher: Option<&HostPublisher>) -> Result<(), rocddi::Error> {
+    if let Some(publisher) = publisher {
+        complete_host_stores();
+        publisher.publish()?;
+    }
+    Ok(())
+}
+
+/// A cached fault belongs to the VM and cannot establish queue retirement.
+fn check_unpublished_queue(queue: &RetainedQueue<()>) -> Result<(), Box<dyn Error>> {
+    match queue.query_vm_fault() {
+        Ok(true) => return Err(io::Error::other("GPU VM fault before packet publication").into()),
+        Ok(false) => (),
+        Err(error) if error.kind() == rocddi::ErrorKind::Unsupported => (),
+        Err(error) => return Err(error.into()),
+    }
+    queue.execution_status()?;
+    assert_eq!(queue.progress()?, (0, 0));
+    Ok(())
+}
+
+/// Require both command completion and consumption of the entire ring prefix.
+fn wait_for_user_queue(
+    queue: &RetainedQueue<()>,
+    published: u64,
+    expected: i64,
+    completion: impl Fn() -> i64,
+) -> Result<(), Box<dyn Error>> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let (read, write) = queue.progress()?;
+        let value = completion();
+        if read == published && write == published && value == expected {
+            return Ok(());
+        }
+        if read > write || Instant::now() >= deadline {
+            return Err(io::Error::other(format!(
+                "queue did not retire: signal={value}, expected={expected}, \
+                 read={read}, write={write}, published={published}, \
+                 vm_fault={:?}, execution_status={:?}",
+                queue.query_vm_fault(),
+                queue.execution_status(),
+            ))
+            .into());
+        }
+        std::thread::yield_now();
+    }
+}
+
 #[test]
 #[ignore = "requires a GFX1201 GPU, KFD, and a bound DRM render node"]
 fn gfx1201_user_sdma_queue_contract() -> Result<(), Box<dyn Error>> {
@@ -1108,7 +1175,7 @@ fn gfx1201_user_sdma_queue_contract() -> Result<(), Box<dyn Error>> {
 }
 
 #[test]
-#[ignore = "requires GFX1201 with CPU-visible VRAM, KFD, and a bound DRM render node"]
+#[ignore = "requires GFX1201 with HDP publication, CPU-visible VRAM, KFD, and a DRM render node"]
 fn gfx1201_local_ring_sdma_queue_contract() -> Result<(), Box<dyn Error>> {
     gfx1201_user_sdma_queue(QueueRingMemory::HostVisibleLocal)
 }
@@ -1119,12 +1186,14 @@ fn gfx1201_local_ring_sdma_queue_contract() -> Result<(), Box<dyn Error>> {
 )]
 fn gfx1201_user_sdma_queue(ring_memory: QueueRingMemory) -> Result<(), Box<dyn Error>> {
     const COPY_BYTES: usize = 256;
-    const PACKET_BYTES: usize = 68;
+    const SLOT_BYTES: usize = 128;
+    const FENCE_SYSTEM: u32 = 0x0013_0005;
+    const TOKEN: u32 = 1;
     const GCR: u32 = 0x11 | (1 << 8);
     const WRITEBACK: u32 = (1 << 31) | (1 << 22);
     const INVALIDATE: u32 = (1 << 30) | (1 << 25) | (1 << 24) | (1 << 23);
 
-    let mut session = Session::new(DriverContextLifetime::Process)?;
+    let session = Session::new(DriverContextLifetime::Process)?;
     let mut selected = None;
     session.enumerate(&mut |endpoint| {
         if endpoint.gpu().is_some_and(|gpu| {
@@ -1140,9 +1209,22 @@ fn gfx1201_user_sdma_queue(ring_memory: QueueRingMemory) -> Result<(), Box<dyn E
         assert!(endpoint.host_visible_local_memory_bytes >= 4096);
     }
     let device = session.activate(&endpoint)?;
+    let gpu = device.gpu()?;
+    let publisher = ring_publisher(gpu, ring_memory)?;
     let access = DeviceAccess::READ | DeviceAccess::WRITE;
-    let mut source = device.allocate(MemoryKind::System, 4096, 4096, access)?;
-    let mut destination = device.allocate(MemoryKind::System, 4096, 4096, access)?;
+    let source = device.allocate(MemoryKind::System, 4096, 4096, access)?;
+    let destination = device.allocate(MemoryKind::System, 4096, 4096, access)?;
+    // Keep the polled fence off the payload's cache lines.
+    let signal = device.allocate(MemoryKind::System, 4096, 4096, access)?;
+    let signal_info = signal.info();
+    let signal_host = signal_info
+        .host_address
+        .ok_or_else(|| io::Error::other("signal has no host mapping"))?;
+    assert_eq!(signal_host % 4, 0);
+    assert_eq!(signal_info.device_address % 4, 0);
+    // SAFETY: The aligned system allocation remains live until retirement.
+    let signal_value = unsafe { AtomicU32::from_ptr(signal_host as *mut u32) };
+    signal_value.store(0, Ordering::Relaxed);
     let source_info = source.info();
     let destination_info = destination.info();
     let source_host = source_info
@@ -1151,39 +1233,52 @@ fn gfx1201_user_sdma_queue(ring_memory: QueueRingMemory) -> Result<(), Box<dyn E
     let destination_host = destination_info
         .host_address
         .ok_or_else(|| io::Error::other("destination has no host mapping"))?;
-    // SAFETY: Both live allocations expose at least COPY_BYTES writable host bytes.
-    let (source_bytes, destination_bytes) = unsafe {
-        (
-            std::slice::from_raw_parts_mut(source_host as *mut u8, COPY_BYTES),
-            std::slice::from_raw_parts_mut(destination_host as *mut u8, COPY_BYTES),
-        )
-    };
-    for (index, byte) in source_bytes.iter_mut().enumerate() {
-        *byte = (index as u8).wrapping_mul(13).wrapping_add(7);
+    let expected: [u8; COPY_BYTES] =
+        std::array::from_fn(|index| (index as u8).wrapping_mul(13).wrapping_add(7));
+    // SAFETY: Both allocations expose COPY_BYTES writable bytes. No host
+    // reference to the destination survives publication of the copy.
+    unsafe {
+        std::ptr::copy_nonoverlapping(expected.as_ptr(), source_host as *mut u8, COPY_BYTES);
+        std::ptr::write_bytes(destination_host as *mut u8, 0xa5, COPY_BYTES);
     }
-    destination_bytes.fill(0xa5);
 
     // SAFETY: This request contains no external GPU pointers. The single
-    // producer writes one complete packet and stops before destruction.
-    let mut queue = unsafe {
-        device.gpu()?.create_queue(QueueRequest {
-            control_memory: rocddi::device::gpu::queue::QueueRingMemory::System,
-            ring_size_bytes: 4096,
-            parameters: QueueParameters::SdmaByEngine {
-                selection: SdmaEngineSelection::Id(0),
-                ring_memory,
+    // producer writes one complete stream and stops before destruction.
+    let queue = unsafe {
+        gpu.create_queue_with_dependencies(
+            QueueRequest {
+                control_memory: rocddi::device::gpu::queue::QueueRingMemory::System,
+                ring_size_bytes: 4096,
+                parameters: QueueParameters::SdmaByEngine {
+                    selection: SdmaEngineSelection::Id(0),
+                    ring_memory,
+                },
+                priority: QueuePriority::Normal,
+                device_producer: true,
             },
-            priority: QueuePriority::Normal,
-            device_producer: true,
-        })?
+            (),
+        )?
     };
+    // A fault, timeout, failed destruction or panic must preserve every
+    // potentially reachable owner through process teardown.
+    let mut pending = RetainOnDrop::new((
+        queue,
+        source,
+        destination,
+        signal,
+        publisher,
+        device,
+        session,
+    ));
+    let (queue, _, _, _, publisher, ..) = &mut *pending;
+    check_unpublished_queue(queue)?;
     let transport = queue.info();
     assert_eq!(transport.sdma_engine_id, Some(0));
     assert_eq!(transport.index_unit_bytes, 1);
     assert_eq!(transport.read_index_width, QueueAccessWidth::Bits64);
     assert_eq!(transport.write_index_width, QueueAccessWidth::Bits64);
     assert_eq!(transport.doorbell_width, QueueAccessWidth::Bits64);
-    assert!(transport.ring_size_bytes >= PACKET_BYTES as u64);
+    assert!(transport.ring_size_bytes >= SLOT_BYTES as u64);
     assert_eq!(transport.read_index_host_address % 8, 0);
     assert_eq!(transport.write_index_host_address % 8, 0);
     assert_eq!(transport.doorbell_host_address % 8, 0);
@@ -1195,8 +1290,10 @@ fn gfx1201_user_sdma_queue(ring_memory: QueueRingMemory) -> Result<(), Box<dyn E
             .is_some_and(|address| address != 0)
     );
 
-    // GFX1201 OSS5: a GCR cache envelope around one linear copy packet.
-    let mut packet = [0_u32; PACKET_BYTES / 4];
+    // GFX1201 USER_GCR acquire, COPY_LINEAR, USER_GCR release, then an
+    // uncached system-memory FENCE. Zero SDMA NOPs pad the 128-byte slot
+    // exactly as in libamdf/examples/sdma-copy.c.
+    let mut packet = [0_u32; SLOT_BYTES / 4];
     packet[0] = GCR;
     packet[2] = WRITEBACK | INVALIDATE;
     packet[5] = 1;
@@ -1207,67 +1304,48 @@ fn gfx1201_user_sdma_queue(ring_memory: QueueRingMemory) -> Result<(), Box<dyn E
     packet[11] = (destination_info.device_address >> 32) as u32;
     packet[12] = GCR;
     packet[14] = WRITEBACK;
-    // SAFETY: The live queue owns a writable ring of at least PACKET_BYTES.
-    // The packet and both operands remain live until the read pointer retires.
+    packet[17] = FENCE_SYSTEM;
+    packet[18] = signal_info.device_address as u32;
+    packet[19] = (signal_info.device_address >> 32) as u32;
+    packet[20] = TOKEN;
+    // SAFETY: The live queue owns a writable ring of at least SLOT_BYTES.
     unsafe {
         std::ptr::copy_nonoverlapping(
             packet.as_ptr().cast::<u8>(),
             transport.ring_host_address as *mut u8,
-            PACKET_BYTES,
+            SLOT_BYTES,
         );
     }
-    // SAFETY: The live queue exposes aligned 64-bit write and doorbell words.
-    // The doorbell operation drains packet and index stores before notifying SDMA.
+    // Make local ring bytes visible before releasing the system index.
+    publish_local_ring(publisher.as_ref())?;
+    // SAFETY: The live queue exposes aligned 64-bit index and doorbell words.
+    // The doorbell helper fences the index store before notifying SDMA.
     unsafe {
         (&*(transport.write_index_host_address as *const AtomicU64))
-            .store(PACKET_BYTES as u64, Ordering::Release);
-        store_ordered_mmio64(transport.doorbell_host_address, PACKET_BYTES as u64);
+            .store(SLOT_BYTES as u64, Ordering::Release);
+        store_ordered_mmio64(transport.doorbell_host_address, SLOT_BYTES as u64);
     }
 
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        match queue.progress() {
-            Ok((read, write)) if read == PACKET_BYTES as u64 && write == PACKET_BYTES as u64 => {
-                break;
-            }
-            Ok((read, write)) if read <= write && Instant::now() < deadline => {
-                std::thread::yield_now();
-            }
-            Ok((read, write)) => {
-                // Native retirement is unproved. Keep every GPU-reachable
-                // owner live through process teardown.
-                std::mem::forget(queue);
-                std::mem::forget(source);
-                std::mem::forget(destination);
-                std::mem::forget(device);
-                std::mem::forget(session);
-                return Err(io::Error::other(format!(
-                    "SDMA queue did not retire packet: read={read}, write={write}"
-                ))
-                .into());
-            }
-            Err(error) => {
-                std::mem::forget(queue);
-                std::mem::forget(source);
-                std::mem::forget(destination);
-                std::mem::forget(device);
-                std::mem::forget(session);
-                return Err(Box::new(error));
-            }
-        }
-    }
-    fence(Ordering::Acquire);
-    assert_eq!(destination_bytes, source_bytes);
-    // SAFETY: The sole producer has stopped and the native read pointer
-    // reached the complete write frontier before teardown.
+    wait_for_user_queue(queue, SLOT_BYTES as u64, i64::from(TOKEN), || {
+        i64::from(signal_value.load(Ordering::Acquire))
+    })?;
+    // SAFETY: The acquired system fence follows the payload writeback. The
+    // destination is live and the sole producer publishes no further work.
+    let copied = unsafe { (destination_host as *const [u8; COPY_BYTES]).read() };
+    // SAFETY: The producer has stopped and SDMA consumed all published bytes.
     unsafe { queue.destroy()? };
+    let (queue, mut source, mut destination, mut signal, publisher, device, mut session) =
+        pending.into_inner();
+    drop(queue);
+    if let Some(mut publisher) = publisher {
+        publisher.close()?;
+    }
+    signal.free()?;
     source.free()?;
     destination.free()?;
-    drop(queue);
-    drop(source);
-    drop(destination);
-    drop(device);
+    drop((signal, source, destination, device));
     session.destroy()?;
+    assert_eq!(copied, expected);
     Ok(())
 }
 
@@ -1284,13 +1362,13 @@ fn gfx1201_gws_aql_barrier_contract() -> Result<(), Box<dyn Error>> {
 }
 
 #[test]
-#[ignore = "requires GFX1201 with CPU-visible VRAM, KFD, and a bound DRM render node"]
+#[ignore = "requires GFX1201 with HDP publication, CPU-visible VRAM, KFD, and a DRM render node"]
 fn gfx1201_local_ring_aql_barrier_contract() -> Result<(), Box<dyn Error>> {
     gfx1201_aql_barrier(false, QueueRingMemory::HostVisibleLocal)
 }
 
 #[test]
-#[ignore = "requires GFX1201 with CPU-visible VRAM, KFD GWS, and a DRM render node"]
+#[ignore = "requires GFX1201 with HDP publication, CPU-visible VRAM, KFD GWS, and a DRM render node"]
 fn gfx1201_local_ring_gws_aql_barrier_contract() -> Result<(), Box<dyn Error>> {
     gfx1201_aql_barrier(true, QueueRingMemory::HostVisibleLocal)
 }
@@ -1304,9 +1382,9 @@ fn gfx1201_aql_barrier(
     ring_memory: QueueRingMemory,
 ) -> Result<(), Box<dyn Error>> {
     const AQL_PACKET_BYTES: usize = 64;
-    const BARRIER_HEADER: u16 = 3 | (1 << 8) | (2 << 9) | (2 << 11);
+    const BARRIER_HEADER: u32 = 3 | (1 << 8) | (2 << 9) | (2 << 11);
 
-    let mut session = Session::new(DriverContextLifetime::Process)?;
+    let session = Session::new(DriverContextLifetime::Process)?;
     let mut selected = None;
     session.enumerate(&mut |endpoint| {
         if endpoint
@@ -1320,13 +1398,14 @@ fn gfx1201_aql_barrier(
     let endpoint = selected.ok_or_else(|| io::Error::other("GFX1201 endpoint is unavailable"))?;
     let device = session.activate(&endpoint)?;
     let gpu = device.gpu()?;
+    let publisher = ring_publisher(gpu, ring_memory)?;
     if global_work_sync {
         assert_ne!(gpu.info().gws_count, 0);
     }
     if ring_memory == QueueRingMemory::HostVisibleLocal {
         assert!(endpoint.host_visible_local_memory_bytes >= 4096);
     }
-    let mut signal = device.allocate(
+    let signal = device.allocate(
         MemoryKind::System,
         4096,
         4096,
@@ -1350,26 +1429,32 @@ fn gfx1201_aql_barrier(
 
     // SAFETY: The sole producer writes one complete packet before ringing the
     // doorbell. Its completion signal stays mapped until native retirement.
-    let mut queue = unsafe {
-        gpu.create_queue(QueueRequest {
-            control_memory: rocddi::device::gpu::queue::QueueRingMemory::System,
-            ring_size_bytes: 4096,
-            parameters: QueueParameters::Aql {
-                producer_mode: if global_work_sync {
-                    QueueProducerMode::Multiple
-                } else {
-                    QueueProducerMode::Single
+    let queue = unsafe {
+        gpu.create_queue_with_dependencies(
+            QueueRequest {
+                control_memory: rocddi::device::gpu::queue::QueueRingMemory::System,
+                ring_size_bytes: 4096,
+                parameters: QueueParameters::Aql {
+                    producer_mode: if global_work_sync {
+                        QueueProducerMode::Multiple
+                    } else {
+                        QueueProducerMode::Single
+                    },
+                    ring_memory,
+                    global_work_sync,
+                    inactive_signal: None,
+                    error_event: None,
+                    scratch: None,
                 },
-                ring_memory,
-                global_work_sync,
-                inactive_signal: None,
-                error_event: None,
-                scratch: None,
+                priority: QueuePriority::Normal,
+                device_producer: false,
             },
-            priority: QueuePriority::Normal,
-            device_producer: false,
-        })?
+            (),
+        )?
     };
+    let mut pending = RetainOnDrop::new((queue, publisher, signal, device, session));
+    let (queue, publisher, ..) = &mut *pending;
+    check_unpublished_queue(queue)?;
     let transport = queue.info();
     assert_eq!(transport.index_unit_bytes, AQL_PACKET_BYTES as u32);
     assert_eq!(transport.read_index_width, QueueAccessWidth::Bits64);
@@ -1382,59 +1467,34 @@ fn gfx1201_aql_barrier(
 
     let mut packet = [0_u8; AQL_PACKET_BYTES];
     packet[56..64].copy_from_slice(&signal_info.device_address.to_ne_bytes());
-    // SAFETY: The queue owns a writable AQL ring and 64-bit index and doorbell
-    // words. The release header publishes the initialized packet, the release
-    // write index publishes slot 0, and the doorbell drains CPU stores before
-    // notifying the command processor.
+    // SAFETY: The control allocation is system memory. Reserve slot zero
+    // atomically even on MULTI. The empty ring has space for the whole packet.
     unsafe {
-        std::ptr::copy_nonoverlapping(
-            packet.as_ptr(),
-            transport.ring_host_address as *mut u8,
-            AQL_PACKET_BYTES,
-        );
-        (&*(transport.ring_host_address as *const AtomicU16))
-            .store(BARRIER_HEADER, Ordering::Release);
-        (&*(transport.write_index_host_address as *const AtomicU64)).store(1, Ordering::Release);
-        store_ordered_mmio64(transport.doorbell_host_address, 0);
+        let write = AtomicU64::from_ptr(transport.write_index_host_address as *mut u64);
+        let slot = write.fetch_add(1, Ordering::Relaxed);
+        assert_eq!(slot, 0);
+        let ring = transport.ring_host_address as *mut u8;
+        // Keep the header INVALID while storing the body. Firmware may poll
+        // the slot before the doorbell, so drain WC stores before publication.
+        std::ptr::copy_nonoverlapping(packet.as_ptr().add(4), ring.add(4), AQL_PACKET_BYTES - 4);
+        publish_local_ring(publisher.as_ref())?;
+        AtomicU32::from_ptr(ring.cast()).store(BARRIER_HEADER, Ordering::Release);
+        // Complete the posted local header write before notifying CP.
+        publish_local_ring(publisher.as_ref())?;
+        store_ordered_mmio64(transport.doorbell_host_address, slot);
     }
 
-    let deadline = Instant::now() + Duration::from_secs(10);
-    let completion: Result<(), Box<dyn Error>> = loop {
-        let value = signal_value.load(Ordering::Acquire);
-        match queue.progress() {
-            Ok((read, write)) if value == 0 && read == 1 && write == 1 => break Ok(()),
-            Ok((read, write)) if read <= write && Instant::now() < deadline => {
-                std::thread::yield_now();
-            }
-            Ok((read, write)) => {
-                break Err(io::Error::other(format!(
-                    "AQL barrier did not retire: signal={value}, read={read}, write={write}"
-                ))
-                .into());
-            }
-            Err(error) => break Err(Box::new(error)),
-        }
-    };
-    if let Err(error) = completion {
-        // Native reachability is unresolved, so retain the queue and signal.
-        std::mem::forget(queue);
-        std::mem::forget(signal);
-        std::mem::forget(device);
-        std::mem::forget(session);
-        return Err(error);
-    }
-    // SAFETY: The completion signal changed and native read progress reached
-    // the one published packet; the sole producer has stopped.
-    if let Err(error) = unsafe { queue.destroy() } {
-        std::mem::forget(queue);
-        std::mem::forget(signal);
-        std::mem::forget(device);
-        std::mem::forget(session);
-        return Err(Box::new(error));
+    wait_for_user_queue(queue, 1, 0, || signal_value.load(Ordering::Acquire))?;
+    // SAFETY: The sole producer has stopped, the barrier completed and the
+    // packet was consumed. Keep all owners on any native destruction failure.
+    unsafe { queue.destroy()? };
+    let (queue, publisher, mut signal, device, mut session) = pending.into_inner();
+    drop(queue);
+    if let Some(mut publisher) = publisher {
+        publisher.close()?;
     }
     signal.free()?;
     drop(signal);
-    drop(queue);
     drop(device);
     session.destroy()?;
     Ok(())

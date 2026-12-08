@@ -1272,8 +1272,12 @@ void Graph::clone(Graph* newGraph, bool cloneNodes) const {
   newGraph->originalTopologyVersion_ = topologyVersion_;
   newGraph->originalGraphId_ = id_;
   newGraph->nextNodeID_ = nextNodeID_;
+  // Child graph nodes copied into an exec need an exec of their own; elsewhere a plain graph.
+  const bool forExec = newGraph->IsExec();
   for (hip::GraphNode* entry : vertices_) {
-    GraphNode* node = entry->clone();
+    GraphNode* node = (forExec && entry->GetType() == hipGraphNodeTypeGraph)
+        ? static_cast<const ChildGraphNode*>(entry)->CloneForExec()
+        : entry->clone();
     node->originalNode_ = entry;
     node->SetParentGraph(newGraph);
     newGraph->vertices_.push_back(node);
@@ -1470,7 +1474,10 @@ void GraphExecBase::FindStreamsReqPerDev() {
   // Recursively process child graphs to determine their stream requirements
   for (auto node : vertices_) {
     if (node->GetType() == hipGraphNodeTypeGraph) {
-      auto childNode = reinterpret_cast<ChildGraphNode*>(node);
+      GraphExecSegmented* childNode = reinterpret_cast<ChildGraphNode*>(node)->GetChildExec();
+      if (childNode == nullptr) {
+        continue;
+      }
 
       // Recursively find stream requirements for child graph
       childNode->FindStreamsReqPerDev();
@@ -3482,6 +3489,86 @@ void GraphExecBase::UpdateStreams(hip::Stream* launch_stream) {
   }
 }
 // ================================================================================================
+hipError_t ChildGraphNode::EnqueueCommands(hip::Stream* stream) {
+  // Only nodes of an executable graph run, and those always hold a child exec.
+  GraphExecSegmented* exec = childExec_;
+  if (exec == nullptr) {
+    return hipErrorInvalidValue;
+  }
+  // Note: For segmented graphs, EnqueueSegment now calls EnqueueSegmentedGraph recursively
+  // This method is kept as a fallback for non-segmented execution or legacy paths
+  if (graphCaptureStatus_ || exec->HasSegments()) {
+    // Use hierarchical segment-based enqueue via EnqueueSegmentedGraph
+    // Use this child graph's own parallel_streams_, so pass empty vector
+    hipError_t status = hipSuccess;
+    amd::Command* last_cmd = exec->EnqueueSegmentedGraph(stream, {}, &status);
+
+    if (last_cmd != nullptr) {
+      // This is a fallback path - we don't need to track the command
+      last_cmd->release();
+    }
+
+    if (status != hipSuccess) {
+      ClPrint(amd::LOG_ERROR, amd::LOG_CODE,
+              "[hipGraph] ChildGraphNode::EnqueueCommands failed with status=%d", status);
+    }
+    return status;
+  }
+  // Classic path: no segments, no AQL capture — walk the child's topological order directly.
+  // Populate it on first launch if not yet done.
+  if (exec->GetTopoOrder().empty() && !exec->TopologicalOrder()) {
+    return hipErrorInvalidValue;
+  }
+  for (auto* node : exec->GetTopoOrder()) {
+    node->SetStream(stream);
+    hipError_t status = node->CreateCommand(node->GetQueue());
+    if (status != hipSuccess) {
+      return status;
+    }
+    status = node->EnqueueCommands(stream);
+    if (status != hipSuccess) {
+      return status;
+    }
+  }
+  return hipSuccess;
+}
+
+// ================================================================================================
+hipError_t ChildGraphNode::SetParamsInternal(const Graph* childGraph, bool allowKernargReuse) {
+  // A node of a graph that is still being built has no child exec, hence no packets to
+  // update: only the node params are copied, and instantiate captures them later.
+  GraphExecSegmented* exec = childExec_;
+  const std::vector<Node>& newNodes = childGraph->GetNodes();
+  const std::vector<Node>& oldNodes = childGraph_->GetNodes();
+  if (exec != nullptr) {
+    exec->BeginAQLPacketUpdates(allowKernargReuse);
+  }
+  MAKE_SCOPE_GUARD(endAQLPacketUpdates, [&]() {
+    if (exec != nullptr) {
+      exec->EndAQLPacketUpdates();
+    }
+  });
+  for (std::vector<Node>::size_type i = 0; i != newNodes.size(); i++) {
+    if (!oldNodes[i]->NeedsRecapture() && oldNodes[i]->HasSameParams(newNodes[i])) {
+      continue;
+    }
+    hipError_t status = oldNodes[i]->SetParams(newNodes[i]);
+    if (status != hipSuccess) {
+      return status;
+    }
+    if (exec == nullptr) {
+      continue;
+    }
+    status = exec->UpdateAQLPacket(oldNodes[i]);
+    oldNodes[i]->SetNeedsRecapture(status != hipSuccess);
+    if (status != hipSuccess) {
+      return status;
+    }
+  }
+  return hipSuccess;
+}
+
+// ================================================================================================
 GraphExecBase::ResolvedExecNode GraphExecBase::ResolveClonedNode(Node node) {
   if (node == nullptr) {
     return {};
@@ -3493,7 +3580,8 @@ GraphExecBase::ResolvedExecNode GraphExecBase::ResolveClonedNode(Node node) {
   }
   // Depth >= 1: the node may live inside a child graph. Its parent graph is then the
   // caller-visible ChildGraphNode; resolve that one level up, then translate within it.
-  auto* parentChildNode = dynamic_cast<ChildGraphNode*>(node->GetParentGraph());
+  auto* parentGraph = node->GetParentGraph();
+  auto* parentChildNode = (parentGraph != nullptr) ? parentGraph->GetOwningNode() : nullptr;
   if (parentChildNode == nullptr) {
     return {};  // not a member of any child graph -> not part of this exec
   }
@@ -3501,12 +3589,16 @@ GraphExecBase::ResolvedExecNode GraphExecBase::ResolveClonedNode(Node node) {
   if (!resolvedParent) {
     return {};
   }
-  auto* execChildNode = static_cast<ChildGraphNode*>(resolvedParent.node);
-  Node cloned = execChildNode->GetClonedNode(node);
+  GraphExecSegmented* childExec =
+      static_cast<ChildGraphNode*>(resolvedParent.node)->GetChildExec();
+  if (childExec == nullptr) {
+    return {};
+  }
+  Node cloned = childExec->GetClonedNode(node);
   if (cloned == nullptr) {
     return {};
   }
-  return {cloned, execChildNode};
+  return {cloned, childExec};
 }
 // ================================================================================================
 hipError_t Graph::RunOneNode(Node node) {
@@ -3531,12 +3623,22 @@ hipError_t Graph::RunOneNode(Node node) {
       // assumption does not hold.  Always treat them as cross-stream deps.
       if (depNode->stream_id_ != node->stream_id_ ||
           depNode->GetType() == hipGraphNodeTypeGraph) {
-        // If there is no wait node on the stream, then assign one
-        if ((wait_order_[depNode->stream_id_] == nullptr) ||
-            // If another node executed on the same stream, then use the latest launch only,
-            // since the same stream has in-order run
-            (wait_order_[depNode->stream_id_]->launch_id_ < depNode->launch_id_)) {
-          wait_order_[depNode->stream_id_] = depNode;
+        // Wait only on the latest launch per stream, since the stream runs in order. Each edge
+        // holds a reference on its dependency's commands, so release the one of the dependency
+        // dropped here (the queue keeps its own). E.g. C depends on A and B, both on stream 0
+        // with B launched later: C waits on B and releases A's reference for the A->C edge.
+        Node& kept = wait_order_[depNode->stream_id_];
+        if (kept == nullptr) {
+          kept = depNode;
+        } else {
+          Node dropped = depNode;
+          if (kept->launch_id_ < depNode->launch_id_) {
+            dropped = kept;
+            kept = depNode;
+          }
+          for (auto command : dropped->GetCommands()) {
+            command->release();
+          }
         }
       } else {
         // Release nodes that were enqueued on the same stream, since they are not included in the
@@ -3630,7 +3732,15 @@ hipError_t Graph::RunOneNode(Node node) {
   }
   if (node->GetEdges().size() == 0) {
     // Add a leaf node into the list for a wait.
-    // Always use the last node, since it's the latest for the particular queue
+    // Always use the last node, since it's the latest for the particular queue.
+    // RunNodes() releases only the last leaf per stream, so release the extra reference of
+    // the leaf replaced here. leafs_ holds only leaves of this launch: RunNodes() clears it
+    // before running the nodes and empties each slot once it releases that leaf.
+    if (leafs_[node->stream_id_] != nullptr) {
+      for (auto command : leafs_[node->stream_id_]->GetCommands()) {
+        command->release();
+      }
+    }
     leafs_[node->stream_id_] = node;
     // An extra retain is needed for the leaves in order to be able to later enqueue a marker
     // on the app stream that has these commands in the waitlist.
@@ -3709,6 +3819,8 @@ hipError_t Graph::RunNodes(int32_t base_stream, const std::vector<hip::Stream*>*
           command->release();
         }
       }
+      // Released here or after the end marker below; empty the slot so it is not released twice.
+      leafs_[i] = nullptr;
     }
   }
   // Wait for leafs in the graph's app stream
