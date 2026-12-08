@@ -1404,21 +1404,62 @@ HSAKMT_STATUS HSAKMTAPI hsaKmtMemoryVaUnmap(HsaMemoryObjectHandle Handle,
 HSAKMT_STATUS HSAKMTAPI hsaKmtMemHandleFree(HsaMemoryObjectHandle Handle)
 {
 	CHECK_DXG_OPEN();
-	// On DXG, handle cleanup is managed through the DXG memory management path.
-	// Validate the handle and return success.
-	wsl::thunk::GpuMemory* gpu_mem = reinterpret_cast<wsl::thunk::GpuMemory*>(Handle);
+	wsl::thunk::GpuMemory* gpu_mem = wsl::thunk::GpuMemory::Convert(
+		reinterpret_cast<wsl::thunk::GpuMemoryHandle>(Handle));
 	if (!gpu_mem) {
 		return HSAKMT_STATUS_INVALID_HANDLE;
 	}
+
+	/*
+	 * Only a VMM dma-buf import owns its GpuMemory outright: import_dmabuf_fd() built a distinct
+	 * object for it and registered it under its handle aperture address, and nothing else ever
+	 * releases that. Every other kind of handle is still owned by its virtual address, and
+	 * hsaKmtFreeMemory() -- which the same DestroyMemoryHandle() call goes on to make -- is what
+	 * tears it down, so freeing it here would double free. Returning success for those keeps the
+	 * previous no-op behaviour exactly.
+	 */
+	if (!gpu_mem->IsImportedVramVmem())
+		return HSAKMT_STATUS_SUCCESS;
+
+	void* key = reinterpret_cast<void*>(gpu_mem->HandleApeAddress());
+	{
+		std::lock_guard<std::mutex> gard(*allocation_map_lock_);
+		auto it = allocation_map_->find(key);
+		// Already released, or an import that never reached the map: nothing owed either way.
+		if (it == allocation_map_->end() ||
+		    wsl::thunk::GpuMemory::Convert(it->second.handle) != gpu_mem)
+			return HSAKMT_STATUS_SUCCESS;
+
+		if (gpu_mem->IsQueueReferenced())
+			return HSAKMT_STATUS_ERROR;
+
+		// A same-process import shares one object across its importers; the last one frees it.
+		if (gpu_mem->DecSharedReference()) {
+			pr_info("memory is still referenced\n");
+			return HSAKMT_STATUS_SUCCESS;
+		}
+
+		if (it->second.dmabuf_fd >= 0) {
+#if defined(__linux__)
+			close(it->second.dmabuf_fd);
+#endif
+			it->second.dmabuf_fd = -1;
+		}
+		gpu_mem->ReleasePeers();
+		allocation_map_->erase(it);
+	}
+
+	delete gpu_mem;
 	return HSAKMT_STATUS_SUCCESS;
 }
 
 HSAKMT_STATUS HSAKMTAPI hsaKmtMemHandleFreePreserveMetadata(HsaMemoryObjectHandle Handle)
 {
 	CHECK_DXG_OPEN();
-	// On DXG, this behaves the same as hsaKmtMemHandleFree since the DXG
-	// implementation doesn't manage metadata separately. Used by IPC exporter
-	// path (IPCCreate) to release handle references without affecting metadata.
+	// Used by the IPC exporter path (IPCCreate) to drop a handle reference while leaving the
+	// allocation and its metadata in place. DXG keeps no separate metadata, and the IPC objects
+	// this is called on are released along their own path, so there is nothing to do here. Unlike
+	// hsaKmtMemHandleFree, this must never destroy the object.
 	wsl::thunk::GpuMemory* gpu_mem = reinterpret_cast<wsl::thunk::GpuMemory*>(Handle);
 	if (!gpu_mem) {
 		return HSAKMT_STATUS_INVALID_HANDLE;
