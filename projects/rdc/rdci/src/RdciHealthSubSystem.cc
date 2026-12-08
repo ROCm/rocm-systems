@@ -42,8 +42,6 @@ RdciHealthSubSystem::RdciHealthSubSystem() {}
 RdciHealthSubSystem::~RdciHealthSubSystem() {}
 
 void RdciHealthSubSystem::parse_cmd_opts(int argc, char** argv) {
-  const int HOST_OPTIONS = 1000;
-  const int JSON_OPTIONS = 1001;
   const int CLEAR_OPTIONS = 1002;
   const struct option long_options[] = {{"host", required_argument, nullptr, HOST_OPTIONS},
                                         {"unauth", optional_argument, nullptr, 'u'},
@@ -63,20 +61,8 @@ void RdciHealthSubSystem::parse_cmd_opts(int argc, char** argv) {
 
   while ((opt = getopt_long(argc, argv, "uhg:fs:c", long_options, &option_index)) != -1) {
     switch (opt) {
-      case HOST_OPTIONS:
-        ip_port_ = optarg;
-        break;
-
-      case JSON_OPTIONS:
-        set_json_output(true);
-        break;
-
       case CLEAR_OPTIONS:
         health_ops_ = HEALTH_CLEAR;
-        break;
-
-      case 'u':
-        use_auth_ = false;
         break;
 
       case 'h':
@@ -84,11 +70,7 @@ void RdciHealthSubSystem::parse_cmd_opts(int argc, char** argv) {
         return;
 
       case 'g':
-        if (!IsNumber(optarg)) {
-          show_help();
-          throw RdcException(RDC_ST_BAD_PARAMETER, "The group id needs to be a number");
-        }
-        group_id_ = std::stoi(optarg);
+        group_id_ = number_arg("The group id needs to be a number");
         group_id_set = true;
         break;
 
@@ -149,8 +131,7 @@ void RdciHealthSubSystem::parse_cmd_opts(int argc, char** argv) {
         break;
 
       default:
-        show_help();
-        throw RdcException(RDC_ST_BAD_PARAMETER, "Unknown command line options");
+        parse_common_opt(opt);
     }
   }
 

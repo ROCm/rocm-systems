@@ -35,7 +35,7 @@ class RdciDiscoverySubSystem : public RdciSubSystem {
 
  private:
   bool show_help_;
-  void show_help() const;
+  void show_help() const override;
   bool is_list_;
   bool is_partition_;
   void show_attributes();

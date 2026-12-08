@@ -31,7 +31,6 @@ namespace rdc {
 RdciXgmiLinkStatusSubSystem::RdciXgmiLinkStatusSubSystem() : link_status_ops_(XMGI_LINK_UNKNOWN) {}
 
 void RdciXgmiLinkStatusSubSystem::parse_cmd_opts(int argc, char** argv) {
-  const int HOST_OPTIONS = 1000;
   const struct option long_options[] = {{"host", required_argument, nullptr, HOST_OPTIONS},
                                         {"help", optional_argument, nullptr, 'h'},
                                         {"unauth", optional_argument, nullptr, 'u'},
@@ -42,21 +41,14 @@ void RdciXgmiLinkStatusSubSystem::parse_cmd_opts(int argc, char** argv) {
   while ((opt = getopt_long(argc, argv, "hul", long_options, &option_index)) != -1) {
     {
       switch (opt) {
-        case HOST_OPTIONS:
-          ip_port_ = optarg;
-          break;
         case 'h':
           show_help();
-          break;
-        case 'u':
-          use_auth_ = false;
           break;
         case 'l':
           link_status_ops_ = XMGI_LINK_STATUS;
           break;
         default:
-          show_help();
-          throw RdcException(RDC_ST_BAD_PARAMETER, "Unknown command line options");
+          parse_common_opt(opt);
       }
     }
   }

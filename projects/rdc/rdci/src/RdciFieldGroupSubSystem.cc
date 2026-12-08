@@ -37,8 +37,6 @@ RdciFieldGroupSubSystem::RdciFieldGroupSubSystem()
     : field_group_ops_(FIELD_GROUP_UNKNOWN), is_group_set_(false) {}
 
 void RdciFieldGroupSubSystem::parse_cmd_opts(int argc, char** argv) {
-  const int HOST_OPTIONS = 1000;
-  const int JSON_OPTIONS = 1001;
   const struct option long_options[] = {{"host", required_argument, nullptr, HOST_OPTIONS},
                                         {"help", optional_argument, nullptr, 'h'},
                                         {"unauth", optional_argument, nullptr, 'u'},
@@ -56,18 +54,9 @@ void RdciFieldGroupSubSystem::parse_cmd_opts(int argc, char** argv) {
 
   while ((opt = getopt_long(argc, argv, "hluif:c:g:d:", long_options, &option_index)) != -1) {
     switch (opt) {
-      case HOST_OPTIONS:
-        ip_port_ = optarg;
-        break;
-      case JSON_OPTIONS:
-        set_json_output(true);
-        break;
       case 'h':
         field_group_ops_ = FIELD_GROUP_HELP;
         return;
-      case 'u':
-        use_auth_ = false;
-        break;
       case 'l':
         field_group_ops_ = FIELD_GROUP_LIST;
         break;
@@ -79,11 +68,7 @@ void RdciFieldGroupSubSystem::parse_cmd_opts(int argc, char** argv) {
         field_ids_ = optarg;
         break;
       case 'g':
-        if (!IsNumber(optarg)) {
-          show_help();
-          throw RdcException(RDC_ST_BAD_PARAMETER, "The group id needs to be a number");
-        }
-        group_id_ = std::stoi(optarg);
+        group_id_ = number_arg("The group id needs to be a number");
         is_group_set_ = true;
         break;
       case 'c':
@@ -95,11 +80,7 @@ void RdciFieldGroupSubSystem::parse_cmd_opts(int argc, char** argv) {
         break;
       case 'd':
         field_group_ops_ = FIELD_GROUP_DELETE;
-        if (!IsNumber(optarg)) {
-          show_help();
-          throw RdcException(RDC_ST_BAD_PARAMETER, "The group id needs to be a number");
-        }
-        group_id_ = std::stoi(optarg);
+        group_id_ = number_arg("The group id needs to be a number");
         is_group_set_ = true;
         break;
       case '?':
@@ -111,8 +92,7 @@ void RdciFieldGroupSubSystem::parse_cmd_opts(int argc, char** argv) {
         show_help();
         throw RdcException(RDC_ST_BAD_PARAMETER, "Unknown command line options");
       default:
-        show_help();
-        throw RdcException(RDC_ST_BAD_PARAMETER, "Unknown command line options");
+        parse_common_opt(opt);
     }
   }
 
