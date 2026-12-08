@@ -312,6 +312,49 @@ expect_addresses_follow_allocations(const std::vector<uint8_t>&            basel
     return fields.size();
 }
 
+struct codeobj_marker_case
+{
+    std::string name{};
+    uint64_t    id         = 0;
+    uint64_t    addr       = 0;
+    uint64_t    size       = 0;
+    bool        is_unload  = false;
+    bool        from_start = false;
+};
+
+// IDs below 2^30 travel in the tail's 30-bit legacy_id; larger IDs add ID_LO/ID_HI records.
+std::vector<codeobj_marker_case>
+codeobj_marker_cases()
+{
+    constexpr uint64_t addr     = 0x00007f1234567000;
+    constexpr uint64_t size     = 0x2a000;
+    constexpr uint64_t large_id = 0x123456789abc;
+    return {
+        {"load", 1, addr, size, false, false},
+        {"load_from_start", 1, addr, size, false, true},
+        {"unload", 1, addr, size, true, false},
+        {"unload_from_start", 1, addr, size, true, true},
+        {"load_id_zero", 0, addr, size, false, false},
+        {"load_max_legacy_id", (uint64_t{1} << 30) - 1, addr, size, false, false},
+        {"load_min_large_id", uint64_t{1} << 30, addr, size, false, false},
+        {"load_large_fields", large_id, 0xfedcba9876543000, 0x123456789, false, false},
+        {"unload_large_id", large_id, addr, size, true, false},
+    };
+}
+
+aqlprofile_att_codeobj_data_t
+codeobj_marker_data(aqlprofile_agent_handle_t agent, const codeobj_marker_case& marker)
+{
+    aqlprofile_att_codeobj_data_t data{};
+    data.id        = marker.id;
+    data.addr      = marker.addr;
+    data.size      = marker.size;
+    data.agent     = agent;
+    data.isUnload  = marker.is_unload ? 1 : 0;
+    data.fromStart = marker.from_start ? 1 : 0;
+    return data;
+}
+
 void
 expect_same_buffer_packet(const att_buffer_packet& lhs, const att_buffer_packet& rhs)
 {
@@ -492,6 +535,87 @@ TEST_F(aqlprofile_att_packet_golden_test, allocation_bases_only_change_address_f
                                                               moved.allocations,
                                                               base_registers),
                           0u);
+            }
+        }
+    }
+}
+
+TEST_F(aqlprofile_att_packet_golden_test, dump_att_codeobj_markers)
+{
+    for(const auto& architecture : get_packet_test_options().att)
+    {
+        SCOPED_TRACE(architecture.gfx);
+        select_fixture(architecture.gfx);
+        const aqlprofile_agent_handle_t agent = register_packet_agent(architecture.gfx);
+
+        const fs::path output_directory = packet_dump_path_ / architecture.gfx / "att";
+        ASSERT_TRUE(fs::create_directories(output_directory) || fs::is_directory(output_directory));
+
+        auto document = make_att_codeobj_marker_json_document(architecture.gfx);
+        for(const auto& marker : codeobj_marker_cases())
+        {
+            SCOPED_TRACE(marker.name);
+            const auto data = codeobj_marker_data(agent, marker);
+            append_att_codeobj_marker_json(
+                document,
+                marker.name,
+                data,
+                generate_att_codeobj_marker(data, deterministic_address_base));
+        }
+        write_att_json(output_directory / "codeobj_marker.json", document);
+    }
+}
+
+TEST_F(aqlprofile_att_packet_golden_test, repeated_codeobj_markers_are_identical)
+{
+    for(const auto& architecture : get_packet_test_options().att)
+    {
+        SCOPED_TRACE(architecture.gfx);
+        select_fixture(architecture.gfx);
+        const aqlprofile_agent_handle_t agent = register_packet_agent(architecture.gfx);
+
+        for(const auto& marker : codeobj_marker_cases())
+        {
+            SCOPED_TRACE(marker.name);
+            const auto data   = codeobj_marker_data(agent, marker);
+            const auto first  = generate_att_codeobj_marker(data, deterministic_address_base);
+            const auto second = generate_att_codeobj_marker(data, deterministic_address_base);
+            EXPECT_EQ(second.allocations, first.allocations);
+            expect_same_buffer_packet(first.packet, second.packet);
+        }
+    }
+}
+
+TEST_F(aqlprofile_att_packet_golden_test, codeobj_marker_allocation_bases_only_move_the_ib)
+{
+    auto allocation_bases = relocated_allocation_bases(relocation_seed(), 16);
+    allocation_bases.push_back(relocation_base_bit_44);
+    allocation_bases.push_back(relocation_base_bits_45_46);
+
+    for(const auto& architecture : get_packet_test_options().att)
+    {
+        SCOPED_TRACE(architecture.gfx);
+        select_fixture(architecture.gfx);
+        const aqlprofile_agent_handle_t agent = register_packet_agent(architecture.gfx);
+
+        for(const auto& marker : codeobj_marker_cases())
+        {
+            SCOPED_TRACE(marker.name);
+            const auto data     = codeobj_marker_data(agent, marker);
+            const auto baseline = generate_att_codeobj_marker(data, deterministic_address_base);
+            for(const uintptr_t allocation_base : allocation_bases)
+            {
+                SCOPED_TRACE("allocation_base=" + std::to_string(allocation_base));
+                const auto moved = generate_att_codeobj_marker(data, allocation_base);
+                ASSERT_EQ(moved.allocations.size(), 1u);
+                auto expected = baseline.allocations.front();
+                expected.base = moved.allocations.front().base;
+                EXPECT_EQ(moved.allocations.front(), expected);
+                expect_only_ib_target_moved(baseline.packet.aql,
+                                            baseline.allocations.front().base,
+                                            moved.packet.aql,
+                                            moved.allocations.front().base);
+                EXPECT_EQ(moved.packet.stream, baseline.packet.stream);
             }
         }
     }

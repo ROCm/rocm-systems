@@ -133,6 +133,13 @@ struct att_buffer_packets
     std::vector<att_buffer_packet> swap_packets{};
 };
 
+// One aqlprofile_att_codeobj_marker call.
+struct att_codeobj_marker_packet
+{
+    std::vector<packet_allocation> allocations{};
+    att_buffer_packet              packet{};
+};
+
 struct att_packet_streams
 {
     std::vector<uint8_t>                 start{};
@@ -182,6 +189,9 @@ generate_att_packet_streams(aqlprofile_agent_handle_t                      agent
                             const std::vector<aqlprofile_att_parameter_t>& parameters,
                             uintptr_t                                      allocation_base,
                             uint32_t buffer_packet_engines = 0);
+
+att_codeobj_marker_packet
+generate_att_codeobj_marker(const aqlprofile_att_codeobj_data_t& data, uintptr_t allocation_base);
 
 uint32_t
 load_le_dword(const uint8_t* bytes);

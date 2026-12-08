@@ -775,6 +775,51 @@ generate_att_packet_streams(aqlprofile_agent_handle_t                      agent
     }
 }
 
+att_codeobj_marker_packet
+generate_att_codeobj_marker(const aqlprofile_att_codeobj_data_t& data, uintptr_t allocation_base)
+{
+    packet_capture capture{allocation_base};
+
+    constexpr uint64_t           unassigned_handle = std::numeric_limits<uint64_t>::max();
+    aqlprofile_handle_t          handle{unassigned_handle};
+    hsa_ext_amd_aql_pm4_packet_t packet{};
+    const hsa_status_t           status = aqlprofile_att_codeobj_marker(
+        &packet, &handle, data, allocate_memory, deallocate_memory, &capture);
+    if(status != HSA_STATUS_SUCCESS)
+    {
+        if(handle.handle != unassigned_handle) aqlprofile_att_delete_packets(handle);
+        throw std::runtime_error{"aqlprofile_att_codeobj_marker failed with status " +
+                                 std::to_string(static_cast<int>(status))};
+    }
+
+    bool packets_deleted = false;
+    try
+    {
+        if(capture.allocation_records.size() != 1)
+            throw std::runtime_error{"aqlprofile_att_codeobj_marker made " +
+                                     std::to_string(capture.allocation_records.size()) +
+                                     " allocations, expected 1"};
+
+        const auto&               record = capture.allocation_records.front();
+        att_codeobj_marker_packet result{};
+        result.allocations.push_back({packet_allocation_role::command,
+                                      0,
+                                      reinterpret_cast<uintptr_t>(record.pointer),
+                                      record.size,
+                                      record.flags});
+        result.packet = take_buffer_packet(capture, 0, packet);
+
+        aqlprofile_att_delete_packets(handle);
+        packets_deleted = true;
+        verify_allocations_released(capture);
+        return result;
+    } catch(...)
+    {
+        if(!packets_deleted) aqlprofile_att_delete_packets(handle);
+        throw;
+    }
+}
+
 bool
 operator==(const packet_allocation& lhs, const packet_allocation& rhs)
 {

@@ -8,6 +8,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace aqlprofile
 {
@@ -157,18 +158,70 @@ att_response_json(const att_packet_streams& streams)
     }
     return response;
 }
-}  // namespace
+ordered_json
+codeobj_marker_request_json(const aqlprofile_att_codeobj_data_t& data)
+{
+    return {
+        {"id", hex_address(data.id)},
+        {"addr", hex_address(data.addr)},
+        {"size", hex_address(data.size)},
+        {"isUnload", data.isUnload != 0},
+        {"fromStart", data.fromStart != 0},
+    };
+}
 
 ordered_json
-make_att_json_document(const std::string& gfx)
+codeobj_marker_response_json(const att_codeobj_marker_packet& marker)
+{
+    const auto& packet = marker.packet;
+    return {
+        {"allocations", allocations_json(marker.allocations)},
+        {"packet",
+         phase_json(
+             packet.stream, packet.aql, marker.allocations.at(packet.allocation_index).base)},
+    };
+}
+
+ordered_json
+att_document(const std::string& gfx, const char* cases)
 {
     return {
         {"format_version", 1},
         {"gfx", gfx},
         {"topology", "../" + gfx + "_ip_discovery.json"},
         {"byte_order", "little-endian"},
-        {"att", ordered_json::array()},
+        {cases, ordered_json::array()},
     };
+}
+
+void
+append_case(ordered_json&      cases,
+            const std::string& case_name,
+            ordered_json       request,
+            ordered_json       response)
+{
+    for(const auto& existing : cases)
+        if(existing.at("name") == case_name)
+            throw std::runtime_error{"duplicate ATT case name " + case_name};
+
+    cases.push_back({
+        {"name", case_name},
+        {"request", std::move(request)},
+        {"response", std::move(response)},
+    });
+}
+}  // namespace
+
+ordered_json
+make_att_json_document(const std::string& gfx)
+{
+    return att_document(gfx, "att");
+}
+
+ordered_json
+make_att_codeobj_marker_json_document(const std::string& gfx)
+{
+    return att_document(gfx, "codeobj_marker");
 }
 
 void
@@ -177,21 +230,28 @@ append_att_json(ordered_json&                                  document,
                 const std::vector<aqlprofile_att_parameter_t>& parameters,
                 const att_packet_streams&                      streams)
 {
-    for(const auto& existing : document.at("att"))
-        if(existing.at("name") == case_name)
-            throw std::runtime_error{"duplicate ATT case name " + case_name};
+    append_case(
+        document.at("att"), case_name, att_request_json(parameters), att_response_json(streams));
+}
 
-    document["att"].push_back({
-        {"name", case_name},
-        {"request", att_request_json(parameters)},
-        {"response", att_response_json(streams)},
-    });
+void
+append_att_codeobj_marker_json(ordered_json&                        document,
+                               const std::string&                   case_name,
+                               const aqlprofile_att_codeobj_data_t& data,
+                               const att_codeobj_marker_packet&     marker)
+{
+    append_case(document.at("codeobj_marker"),
+                case_name,
+                codeobj_marker_request_json(data),
+                codeobj_marker_response_json(marker));
 }
 
 void
 write_att_json(const std::filesystem::path& path, const ordered_json& document)
 {
-    if(document.at("att").empty()) throw std::runtime_error{"ATT dump contains no cases"};
+    for(const char* cases : {"att", "codeobj_marker"})
+        if(document.contains(cases) && document.at(cases).empty())
+            throw std::runtime_error{"ATT dump contains no cases"};
     write_json(path, document);
 }
 
