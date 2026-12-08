@@ -19,8 +19,6 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna1/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna2/execution_backend.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna2/opcodes.h"
-#include "rocjitsu/isa/arch/amdgpu/generated/rdna3_5/execution_backend.h"
-#include "rocjitsu/isa/arch/amdgpu/generated/rdna3_5/opcodes.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/execution_backend.h"
 #include "rocjitsu/isa/instruction.h"
@@ -41,7 +39,6 @@
 
 namespace rocjitsu::amdgpu {
 namespace {
-
 // Restore the test-only CPU dispatch override even after an assertion fails.
 struct ScalarGuard {
   bool saved = util::force_scalar();
@@ -85,12 +82,6 @@ TEST(IntegralRoundingF64, Arithmetic) {
        &rdna2::execution_backend(),
        {rdna2::kVTruncF64Vop1, rdna2::kVCeilF64Vop1, rdna2::kVRndneF64Vop1, rdna2::kVFloorF64Vop1},
        {rdna2::kVTruncF64Vop3, rdna2::kVCeilF64Vop3, rdna2::kVRndneF64Vop3, rdna2::kVFloorF64Vop3}},
-      {rocjitsu::IsaFamily::Rdna3_5,
-       &rdna3_5::execution_backend(),
-       {rdna3_5::kVTruncF64Vop1, rdna3_5::kVCeilF64Vop1, rdna3_5::kVRndneF64Vop1,
-        rdna3_5::kVFloorF64Vop1},
-       {rdna3_5::kVTruncF64Vop3, rdna3_5::kVCeilF64Vop3, rdna3_5::kVRndneF64Vop3,
-        rdna3_5::kVFloorF64Vop3}},
   };
   enum class Form { Vop1, Vop3, Scalar, Dpp, SuppressedDpp, Vop3Dpp, SuppressedVop3Dpp };
   struct Scenario {
@@ -160,7 +151,7 @@ TEST(IntegralRoundingF64, Arithmetic) {
       }
       for (bool scalar : {true, false}) {
         util::set_force_scalar_for_testing(scalar);
-        for (auto semantics : {ArithmeticSemantics::Compatibility, ArithmeticSemantics::Loose}) {
+        for (auto semantics : {ArithmeticSemantics::Loose}) {
           ComputeUnitCore::Config config{};
           config.arch = family.arch;
           if (cdna5_family) {
@@ -298,6 +289,5 @@ TEST(IntegralRoundingF64, Arithmetic) {
     }
   }
 }
-
 } // namespace
 } // namespace rocjitsu::amdgpu

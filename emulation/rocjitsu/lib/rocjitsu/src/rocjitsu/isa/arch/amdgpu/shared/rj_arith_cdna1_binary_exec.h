@@ -9,17 +9,15 @@
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_float_exec.h"
 
 namespace rocjitsu::amdgpu::arith {
-
 // Capture selected sources, evaluate arithmetic/status, then publish destination bytes.
 // Ordinary and DPP forms keep direct bulk stores; SDWA stages its selected output.
 template <typename Inst>
 inline void execute_cdna1_binary32(Inst &inst, Wavefront &wave, FloatBinary32Function wave32,
                                    FloatBinary64Function wave64, uint64_t flags, uint64_t modifiers,
                                    const Operand &destination, const Operand &lhs,
-                                   const Operand &rhs, bool rdna3, bool compatibility_mul) {
+                                   const Operand &rhs, bool rdna3) {
   if (inst.inst_.src0 != SRC_SDWA) {
-    execute_float_binary32(wave, wave32, wave64, flags, modifiers, destination, lhs, rhs, rdna3,
-                           compatibility_mul);
+    execute_float_binary32(wave, wave32, wave64, flags, modifiers, destination, lhs, rhs, rdna3);
     return;
   }
   if (!wave.exec()) {
@@ -54,5 +52,4 @@ inline void execute_cdna1_binary32(Inst &inst, Wavefront &wave, FloatBinary32Fun
   wave.set_trapsts(wave.trapsts() | causes);
   wave.raise_alu_causes(causes);
 }
-
 } // namespace rocjitsu::amdgpu::arith

@@ -125,7 +125,7 @@ TEST(CdnaIntegerArith, OlderProfilesMasksAliasesAndSelectors) {
     const auto &target = families[family];
     SCOPED_TRACE(family);
     ScopedIsaExecutionBackend backend(target.backend);
-    for (auto semantics : {ArithmeticSemantics::Loose, ArithmeticSemantics::Compatibility}) {
+    for (auto semantics : {ArithmeticSemantics::Loose}) {
       for (unsigned lanes : {32u, 64u}) {
         if (family < 2 && lanes == 32) {
           continue;
@@ -311,8 +311,8 @@ TEST(CdnaIntegerArith, DecodedMasksAliasesAndCarry) {
        true},
   };
   for (int arch = 0; arch < 3; ++arch) {
-    for (auto semantics : {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactEmpirical,
-                           ArithmeticSemantics::Compatibility}) {
+    for (auto semantics :
+         {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
       ScopedIsaExecutionBackend backend(arch == 0   ? &cdna3::execution_backend()
                                         : arch == 1 ? &cdna4::execution_backend()
                                                     : &cdna5::execution_backend());

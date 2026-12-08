@@ -198,8 +198,8 @@ TEST(ScalarConversionGfx1250, ArithmeticAndPolicy) {
         flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
       }
       uint32_t d = test.input, status = 0x80000040U;
-      bool strict = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||
-                    semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL;
+      bool strict = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+                    semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
       ASSERT_EQ(test.call(flags, 0, &d, d, &status),
                 strict ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS : RJ_ARITH_SUCCESS);
       EXPECT_EQ(d, strict ? test.input : test.expected);
@@ -228,8 +228,8 @@ TEST(ScalarConversionGfx1250, ArithmeticAndPolicy) {
         flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
       }
       uint32_t d = test.a, status = 0x80000040U;
-      bool strict = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||
-                    semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL;
+      bool strict = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+                    semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
       ASSERT_EQ(rj_arith_s_cvt_pk_rtz_f16_f32_gfx1250(flags, 0, &d, d, test.b, &status),
                 strict ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS : RJ_ARITH_SUCCESS);
       EXPECT_EQ(d, strict ? test.a : test.expected);

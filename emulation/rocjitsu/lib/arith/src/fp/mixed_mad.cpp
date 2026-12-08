@@ -9,6 +9,7 @@
 #include "fp/mixed_fma_scalar.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_fp.h"
+#include "rj_cpu/rj_cpu.h"
 #include <stdint.h>
 
 // Preserve the inherited FP32 intermediate and apply CLAMP before half narrowing.
@@ -55,7 +56,7 @@ int run(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d, const
   if ((flags & RJ_ARITH_FP_INPUT_DENORMALS_F16_MASK) == RJ_ARITH_FP_INPUT_DENORMALS_F16_MASK) {
     return RJ_ARITH_ERROR_INVALID_FLAGS;
   }
-  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   if (!exec_mask) {
@@ -68,14 +69,14 @@ int run(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d, const
   for (int offset = 0; offset < int(sizeof(Mask) * 8); offset += 32) {
     const uint32_t active = uint32_t(exec_mask >> offset);
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-    if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+    if (cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
       mixed_mad_x86_64_v4(Destination, flags, active, uint32_t(mode), d[0] + offset, a[0] + offset,
                           b[0] + offset, c[0] + offset);
       continue;
     }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-    if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+    if (cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
       mixed_mad_x86_64_v3(Destination, flags, active, uint32_t(mode), d[0] + offset, a[0] + offset,
                           b[0] + offset, c[0] + offset);
       continue;
@@ -161,35 +162,19 @@ int run_gfx950(MadCall mad_call, FmaCall fma_call, uint64_t flags, Mask exec_mas
   if (semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY || semantics == RJ_ARITH_SEMANTICS_LOOSE) {
     return mad_call(flags, exec_mask, instruction_flags, d, a, b, c, trapsts);
   }
+  if (int error = rocjitsu::arith::validate_semantics(flags)) {
+    return error;
+  }
+  // MI350X V_MAD_MIX_{F32,MIXLO_F16,MIXHI_F16} never raises TRAPSTS across all guest MODE states.
+  const uint64_t exact_flags = rocjitsu::arith::without_fp_status(flags);
   if (instruction_flags >> 32) {
-    if (int error = fma_call(flags, 0, uint32_t(instruction_flags), nullptr, nullptr, nullptr,
+    if (int error = fma_call(exact_flags, 0, uint32_t(instruction_flags), nullptr, nullptr, nullptr,
                              nullptr, nullptr)) {
       return error;
     }
     return RJ_ARITH_ERROR_INVALID_FLAGS;
   }
-  const bool flush_in = (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) != 0;
-  const bool flush_out = (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) != 0;
-  const uint64_t f16_policy = flags & RJ_ARITH_FP_INPUT_DENORMALS_F16_MASK;
-  const bool flush_in_f16 = f16_policy == RJ_ARITH_FP_FLUSH_INPUT_DENORMALS_F16      ? true
-                            : f16_policy == RJ_ARITH_FP_PRESERVE_INPUT_DENORMALS_F16 ? false
-                                                                                     : flush_in;
-  const bool unqualified_mode =
-      !(flags & RJ_ARITH_FP_IEEE_MODE) || flush_in != flush_out || flush_in_f16 != flush_in;
-  if (unqualified_mode) {
-    if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
-      if (int error =
-              fma_call(flags, 0, instruction_flags, nullptr, nullptr, nullptr, nullptr, nullptr)) {
-        return error;
-      }
-      return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
-    }
-    if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE) {
-      const uint64_t loose_flags = (flags & ~RJ_ARITH_SEMANTICS_MASK) | RJ_ARITH_SEMANTICS_LOOSE;
-      return mad_call(loose_flags, exec_mask, instruction_flags, d, a, b, c, trapsts);
-    }
-  }
-  return fma_call(flags, exec_mask, instruction_flags, d, a, b, c, trapsts);
+  return fma_call(exact_flags, exec_mask, instruction_flags, d, a, b, c, trapsts);
 }
 
 } // namespace

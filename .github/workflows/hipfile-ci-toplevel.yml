@@ -1,4 +1,4 @@
-name: hipFile
+name: "hipFile CI"
 run-name: Kicks off several hipFile CI workflows for various platforms
 
 env:
@@ -6,6 +6,18 @@ env:
   AIS_DEFAULT_CI_IMAGE_KEY: ubuntu-nightly
 
 on:
+  # Keep the push and pull_request paths the same. Push only branches without
+  # digits in their names: the jobs on the AIS runners take the PR number from
+  # the digits in GITHUB_REF, so overlapping pushes to a branch like
+  # release/7.2 would get the same container name.
+  push:
+    branches: [develop]
+    paths:
+      - 'projects/hipfile/**'
+      - '.github/workflows/hipfile-*.yml'
+      - '!**/*.md'
+      - '!**/*.rst'
+      - '!projects/hipfile/tools/ais-check/**'
   pull_request:
     types: [opened, synchronize, reopened] # Defaults
     paths:
@@ -17,8 +29,10 @@ on:
       # library, so its changes shouldn't trigger the full C++ build/test.
       - '!projects/hipfile/tools/ais-check/**'
 
+# Each push to develop gets its own group: in a shared group, a new pending
+# run cancels the one already waiting, even without cancel-in-progress.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.run_id || github.ref }}
   cancel-in-progress: true
 
 # Read-only by default. Each job asks for what it needs: packages: read to
@@ -29,7 +43,7 @@ permissions:
 
 jobs:
   Precheck:
-    runs-on: [ubuntu-24.04]
+    runs-on: [ubuntu-26.04]
     # packages: read to check which CI images are already published in GHCR
     permissions:
       contents: read
@@ -99,13 +113,19 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Git fetch base ref
+        if: github.event_name == 'pull_request'
         working-directory: rocm-systems
         run: git fetch origin "${GITHUB_BASE_REF}"
       - name: Set CI Flags
         working-directory: rocm-systems/projects/hipfile
         id: ci-flags
+        env:
+          # A pull request is compared with its base branch, and a push with
+          # the commit the branch pointed to before the push, which the
+          # full-history checkout above already fetched.
+          AIS_BASE_COMMIT: ${{ github.event_name == 'push' && github.event.before || format('origin/{0}', github.base_ref) }}
         run: |
-          echo "changed_dockerfile=$(./util/files-changed.sh "origin/${GITHUB_BASE_REF}" HEAD 'projects/hipfile/util/docker/DOCKERFILE.*')" >> "${GITHUB_OUTPUT}"
+          echo "changed_dockerfile=$(./util/files-changed.sh "${AIS_BASE_COMMIT}" HEAD 'projects/hipfile/util/docker/DOCKERFILE.*')" >> "${GITHUB_OUTPUT}"
       - name: Sanity-check util script test suites
         # Ensure the util scripts work as expected before using them.
         working-directory: rocm-systems/projects/hipfile
@@ -157,7 +177,11 @@ jobs:
         # from REGISTRY_URL, tag, FULL_CI_IMAGES_MATRIX, and NIGHTLY_BUILD in
         # the environment.
         run: |
-          if [ "${CHANGED_DOCKERFILE}" = "1" ]; then
+          if [ "${CHANGED_DOCKERFILE}" = "1" ] && [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            # Runs for pushes to develop share a ref and can run at the same
+            # time, so tag by commit
+            tag="${GITHUB_SHA}-rocm"
+          elif [ "${CHANGED_DOCKERFILE}" = "1" ]; then
             # sanitize ref for tag
             tag="${GITHUB_REF//[^a-zA-Z0-9]/-}-rocm"
           else
@@ -273,9 +297,9 @@ jobs:
     with:
       ci_image: ${{ needs.Precheck.outputs.default_ci_image }}
 
-  # Sanitizer-instrumented unit tests are clang-only and platform/standard
-  # independent, so run them exactly once against a single fixed image rather
-  # than fanning out across the build matrix.
+  # Sanitizer-instrumented unit tests are platform/standard independent, so
+  # run them once per compiler and build type against a single fixed image
+  # rather than fanning out across the build matrix.
   sanitizers:
     if: >-
       ${{
