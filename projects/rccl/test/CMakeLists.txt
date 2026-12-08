@@ -1211,6 +1211,7 @@ if(BUILD_TESTS)
       BootstrapTlsMPITests.cpp
       BootstrapStrayPeerMPITests.cpp
       NChannelsPerNetPeerMPITests.cpp
+      A2aNetPeerEnvelopeMPITests.cpp
       MaxP2pPeersMPITests.cpp
       GdrFlushFlagProtoSwitchMPITests.cpp
       RegistrationMPITests.cpp
