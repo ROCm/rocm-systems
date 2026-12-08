@@ -581,6 +581,11 @@ TEST_F(DaemonTest, InterposerKfdExhaustionRemote) {
   EXPECT_EQ(r.exit_code, 0) << r.output;
 }
 
+TEST_F(DaemonTest, InterposerKfdOpenReplacesStaleDrmTrackingRemote) {
+  auto r = run_hip_test(interposer_dup_bin(), "InterposerDupTest.KfdOpenReplacesStaleDrmTracking");
+  EXPECT_EQ(r.exit_code, 0) << r.output;
+}
+
 TEST_F(DaemonTest, InterposerKfdOverwriteRaceRemote) {
   auto r = run_hip_test(interposer_dup_bin(),
                         "InterposerDupTest.KfdOverwriteRaceKeepsRoutingConsistent");
