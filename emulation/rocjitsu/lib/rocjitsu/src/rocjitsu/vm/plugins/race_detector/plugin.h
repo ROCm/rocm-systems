@@ -14,6 +14,7 @@
 #include "rocjitsu/vm/plugins/race_detector/core/types.h"
 #include "rocjitsu/vm/plugins/race_detector/core/wave_race_state.h"
 #include "rocjitsu/vm/plugins/register_hazard_observation.h"
+#include "rocjitsu/vm/plugins/workgroup_trace.h"
 
 #include <compare>
 #include <cstddef>
@@ -154,6 +155,7 @@ public:
   RaceDetectorPlugin();
   /// @param config_json Plugin JSON with an optional integer trace_context in
   ///        [2, kTraceHistorySize] and boolean lds_waw (default false).
+  ///        trace selects a dispatch and workgroup for live LDS tracing.
   ///        Null or empty uses the defaults.
   /// Returns failure with a diagnostic for malformed configuration.
   util::Result initialize(const char *config_json, util::DiagnosticEmitter diagnostic = {});
@@ -221,6 +223,13 @@ private:
   size_t trace_context_ = kDefaultTraceContext;
   bool initialization_failed_ = false;
   bool lds_waw_ = false;
+  std::optional<TraceWorkgroup> workgroup_trace_;
+
+  bool traces(const amdgpu::Wavefront &wf) const {
+    return workgroup_trace_ && workgroup_trace_->matches(wf);
+  }
+  void writeLdsTrace(const amdgpu::Wavefront &wf, WaveId wave, const Instruction &inst,
+                     std::string_view access, const IntervalSet &intervals);
 
   struct RegisterSite {
     uint64_t producer_pc;

@@ -6632,6 +6632,102 @@ TEST(RaceDetectorPluginTest, DualOffsetStoreTracksBothOffsetOrders) {
   }
 }
 
+TEST(RaceDetectorPluginTest, WorkgroupTraceFollowsIssueOrderAndFiltersDispatch) {
+  for (bool tracing : {false, true}) {
+    SCOPED_TRACE(tracing);
+    PluginFixture fixture;
+    ASSERT_NO_FATAL_FAILURE(fixture.initialize(2, "cdna4"));
+    PluginSinkConfig config;
+    auto &sink = config.emplace<StringSink>();
+    fixture.plugin_group_ = std::make_shared<ExecutionPluginGroup>(std::move(config));
+    auto plugin = std::make_unique<RaceDetectorPlugin>();
+    ASSERT_TRUE(plugin
+                    ->initialize(tracing
+                                     ? R"({"lds_waw":true,"trace":{"dispatch":1,"workgroup":0}})"
+                                     : R"({"lds_waw":true})")
+                    .succeeded());
+    auto &group = *fixture.plugin_group_;
+    ASSERT_TRUE(group.add(std::move(plugin)));
+    fixture.soc->set_plugin_group(fixture.plugin_group_);
+    group.onInit();
+    auto &cu = *fixture.cu();
+    auto decoder = Decoder::create(cu.arch());
+    ASSERT_NE(decoder, nullptr);
+
+    for (uint32_t dispatch : {1u, 2u}) {
+      auto *first = cu.dispatch_wf(0, 0x1000, 104, 256);
+      auto *second = cu.dispatch_wf(0, 0x2000, 104, 256);
+      ASSERT_NE(first, nullptr);
+      ASSERT_NE(second, nullptr);
+      std::array waves{first, second};
+      for (auto *wave : waves) {
+        wave->set_dispatch_id(dispatch);
+        wave->set_exec(1);
+        wave->set_lds_size(256);
+        cu.write_vgpr(wave->vgpr_alloc().base, 0, 0);
+      }
+      group.onAmdgpuWorkgroupDispatched(dispatch, 0, 512, 208, waves);
+      const auto issue = [&](Wavefront &wave, std::span<const uint32_t> words, bool memory) {
+        auto decoded = decoder->decode_window(words, wave.pc);
+        ASSERT_TRUE(decoded.succeeded());
+        group.onAmdgpuBeforeExecuteInstruction(wave.pc, *decoded.value(), wave);
+        if (memory) {
+          ASSERT_TRUE(cu.execute_instruction(decoded.value().get(), wave).succeeded());
+          ASSERT_EQ(
+              test::ComputeUnitTestAccess::route_memory_inst(cu, std::move(decoded.value()), wave),
+              VmAccessOutcome::Complete);
+        }
+        wave.pc += words.size_bytes();
+      };
+      ASSERT_NO_FATAL_FAILURE(issue(
+          *first, cdna4::build_ds(cdna4::kDsWrite2B32Ds, {.offset0 = 4, .data0 = 1, .data1 = 2}),
+          true));
+      ASSERT_NO_FATAL_FAILURE(
+          issue(*second, cdna4::build_ds(cdna4::kDsWriteB32, {.data0 = 1}), true));
+      for (auto *wave : waves) {
+        ASSERT_NO_FATAL_FAILURE(issue(*wave, cdna4::build_sopp(cdna4::kSWaitcntSopp), false));
+      }
+      for (auto *wave : waves) {
+        ASSERT_NO_FATAL_FAILURE(issue(*wave, cdna4::build_sopp(cdna4::kSBarrierSopp), false));
+      }
+      report_workgroup_barrier(group, waves);
+      for (auto *wave : waves) {
+        wave->halt();
+      }
+    }
+    const std::string &report = sink.str();
+    EXPECT_NE(report.find("dispatch=1 type=LDS"), std::string::npos) << report;
+    EXPECT_NE(report.find("dispatch=2 type=LDS"), std::string::npos) << report;
+    EXPECT_EQ(report.find("TRACE dispatch=2"), std::string::npos) << report;
+    if (!tracing) {
+      EXPECT_EQ(report.find("TRACE "), std::string::npos) << report;
+      continue;
+    }
+    size_t next = 0;
+    for (const auto *record :
+         {"wave=0 pc=0x1000 exec=0x0000000000000001 event=lds access=write "
+          "ranges=[0,4),[16,20) inst=ds_write2_b32",
+          "wave=1 pc=0x2000 exec=0x0000000000000001 event=lds access=write "
+          "ranges=[0,4) inst=ds_write_b32",
+          "event=wait inst=s_waitcnt", "event=wait inst=s_waitcnt", "event=barrier inst=s_barrier",
+          "event=barrier inst=s_barrier", "event=barrier_pass"}) {
+      const size_t found = report.find(record, next);
+      ASSERT_NE(found, std::string::npos) << record << '\n' << report;
+      next = found + std::string_view(record).size();
+    }
+  }
+}
+
+TEST(RaceDetectorPluginTest, WorkgroupTraceRequiresBothUnsignedIds) {
+  for (const char *config : {R"({"trace":true})", R"({"trace":{"dispatch":1}})",
+                             R"({"trace":{"dispatch":-1,"workgroup":0}})",
+                             R"({"trace":{"dispatch":1,"workgroup":4294967296}})"}) {
+    RaceDetectorPlugin plugin;
+    util::StringDiagnostic diagnostic;
+    EXPECT_TRUE(plugin.initialize(config, diagnostic.emitter()).failed()) << config;
+  }
+}
+
 TEST(RaceDetectorPluginTest, Cdna1Src2TracksValidSourceReadsAndAtomicDestinations) {
   constexpr auto src2 = cdna1::kDsAddSrc2U32;
   constexpr auto exchange = cdna1::kDsWrxchg2RtnB32;
