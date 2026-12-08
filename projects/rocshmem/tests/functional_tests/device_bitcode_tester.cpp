@@ -523,7 +523,8 @@ void DeviceBitcodeTester::execute() {
     int* sym_src = static_cast<int*>(rocshmem_malloc(NELEMS * sizeof(int)));
     int* sym_dst = static_cast<int*>(rocshmem_malloc(NELEMS * sizeof(int)));
     for (int i = 0; i < NELEMS; i++) {
-      sym_src[i] = 1000 + i;
+      // Distinct per-PE source so only PE 0's data satisfies the check below.
+      sym_src[i] = (my_pe + 1) * 1000 + i;
       sym_dst[i] = -1;
     }
     rocshmem_barrier_all();
@@ -535,14 +536,13 @@ void DeviceBitcodeTester::execute() {
     rocshmem_barrier_all();
 
     bool pass = true;
-    // Note: SHMEM broadcast does not update dest on the root PE.
-    if (my_pe != root) {
-      for (int i = 0; i < NELEMS; i++) {
-        if (sym_dst[i] != 1000 + i) {
-          printf("[PE %d] test_int_broadcast_default_team: [%d] got=%d expect=%d FAIL\n",
-                 my_pe, i, sym_dst[i], 1000 + i);
-          pass = false;
-        }
+    // Team broadcast updates dest on all PEs, including the root.
+    for (int i = 0; i < NELEMS; i++) {
+      int expect = (root + 1) * 1000 + i;
+      if (sym_dst[i] != expect) {
+        printf("[PE %d] test_int_broadcast_default_team: [%d] got=%d expect=%d FAIL\n",
+               my_pe, i, sym_dst[i], expect);
+        pass = false;
       }
     }
     if (pass)
