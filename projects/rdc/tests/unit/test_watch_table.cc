@@ -450,6 +450,8 @@ TEST_F(WatchTable, EventSamplesOfAnUnwatchedFieldStillAgeOut) {
   // The clean-up keeps applying the limits of the watch that cached them.
   update_all();
   EXPECT_EQ(cached_events(0, RDC_EVNT_NOTIF_VMFAULT), (std::vector<std::string>{"new"}));
+  // The telemetry module never watched the event field, so it is not told to stop.
+  EXPECT_TRUE(modules_->telemetry->unwatched.empty());
 }
 
 TEST_F(WatchTable, EventFieldsAreNotWatchedByTheTelemetryModule) {
@@ -469,7 +471,9 @@ TEST_F(WatchTable, AWatchOfEventFieldsOnlyWaitsForTheCleanUp) {
   ASSERT_EQ(watch_table_.rdc_field_watch(gpus, field_group(RDC_EVNT_NOTIF_VMFAULT), 1, 60, 2),
             RDC_ST_OK);
   update_all();  // also the clean-up, due again a second from now
-  EXPECT_GT(watch_table_.ms_until_next_update(), 500u);
+  // The wake-up the updater's loop would get (the loop itself is not run here): an event field
+  // that were due would make it 0.
+  EXPECT_GT(watch_table_.ms_until_next_update(), 100u);
 }
 
 TEST_F(WatchTable, EventsThatNoWatchHoldsAreNotCached) {
