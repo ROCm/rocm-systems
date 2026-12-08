@@ -49,7 +49,7 @@ __launch_bounds__(512)
 #pragma unroll NRANKS
       for (int r = 0; r < NRANKS; ++r) {
         const size_t i = idx + r * idxEnd;
-        *reinterpret_cast<uint4*>(&myScratch[i]) = reinterpret_cast<const uint4*>(&sendbuff[i])[0];
+        *(v4u_gptr)(&myScratch[i]) = *(v4u_gptr)(&sendbuff[i]);
       }
     }
     barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */, kBanked>(
@@ -65,7 +65,7 @@ __launch_bounds__(512)
       int srcRank = r;
       size_t srcIdx = idx + selfRank * idxEnd;
       size_t destIdx = idx + r * idxEnd;
-      *reinterpret_cast<uint4*>(&recvbuff[destIdx]) = reinterpret_cast<const uint4*>(&bufs[srcRank][srcIdx])[0];
+      *(v4u_gptr)(&recvbuff[destIdx]) = *(v4u_gptr)(&bufs[srcRank][srcIdx]);
     }
   }
 
