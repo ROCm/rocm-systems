@@ -2896,11 +2896,13 @@ testResult_t run() {
   MPI_Allreduce(MPI_IN_PLACE, bufferMemory.data(), 1, MPI_INT64_T, MPI_MAX, MPI_COMM_WORLD);
 #endif
 
+  int coverageStatus = 0;
   if (!parallel_init) {
     // Symmetric GIN teardown: stream sync, devCommDestroy, then comm destroy
     // (ncclDevrFinalize drains windows), then ncclMemFree. Skip explicit
     // SYMMETRIC_REGISTER window deregister — it races cuMemAddressFree on MI455.
     TESTCHECK(testStreamSynchronize(nGpus*nThreads, streams.data(), comms));
+    coverageStatus = flushRcclCoverage();
 #if defined(ENABLE_DEVICE_API) && NCCL_VERSION_CODE >= NCCL_VERSION(2,28,0)
     if (deviceImpl) {
       TESTCHECK(destroyTestDevComms(comms, nGpus*nThreads, devComms.data(), nDevComms));
@@ -2935,7 +2937,7 @@ testResult_t run() {
   }
   finalizeFooter();
 
-  int coverageStatus = flushRcclCoverage();
+  if (parallel_init) coverageStatus = flushRcclCoverage();
 #ifdef MPI_SUPPORT
   MPI_Allreduce(MPI_IN_PLACE, &coverageStatus, 1, MPI_INT, MPI_MAX, mpi_comm);
   MPI_Barrier(mpi_comm);   // Synchronize all ranks
