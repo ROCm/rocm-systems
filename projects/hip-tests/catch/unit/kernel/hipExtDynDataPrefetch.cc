@@ -462,12 +462,15 @@ HIP_TEST_CASE(Unit_hipExtDynDataPrefetch_TemporalHints) {
 
 #include <hip_test_aqllog.hh>
 
+#include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <iterator>
 #include <optional>
 #include <set>
 #include <sstream>
 #include <string>
+#include <thread>
 
 namespace {
 
@@ -488,12 +491,32 @@ constexpr uint32_t kForkConsumerWorkgroup = 102;
 constexpr uint32_t kForkPeerWorkgroup = 103;
 // The peer may run alongside the consumer, so it writes its own part of the output.
 constexpr size_t kForkPeerOutOffset = 1024;
+// A graph forked at its start, launched behind a busy kernel, so its side branch starts with
+// a fork wait. The side kernel is format 3 (no prefetch) in one launch and format 4 in the
+// other.
+struct ForkWaitWorkgroups {
+  uint32_t busy;
+  uint32_t main;
+  uint32_t side;
+};
+constexpr ForkWaitWorkgroups kForkWaitFormat3 = {104, 105, 106};
+constexpr ForkWaitWorkgroups kForkWaitFormat4 = {107, 108, 109};
 // amd_format of an ext kernel dispatch that carries a launch descriptor
 // (HSA_AMD_PACKET_TYPE_EXT_KERNEL_DISPATCH_LD).
 constexpr int kDispatchWithLaunchDescriptor = 4;
+// amd_format of an ext kernel dispatch without one, which has a dep_signal instead
+// (HSA_AMD_PACKET_TYPE_EXT_KERNEL_DISPATCH).
+constexpr int kExtDispatch = 3;
 
 __global__ void prefetchedReadKernel(const uint32_t* in, uint32_t* out) {
   out[threadIdx.x] = in[threadIdx.x] + 1;
+}
+
+// Keeps its stream busy until the host sets |*flag|.
+__global__ void waitForHostFlag(const uint32_t* flag) {
+  while (__hip_atomic_load(flag, __ATOMIC_ACQUIRE, __HIP_MEMORY_SCOPE_SYSTEM) == 0) {
+    __builtin_amdgcn_s_sleep(1);
+  }
 }
 
 // One launch of |workgroup| threads on |stream|, prefetching |regionBytes| of |in| when
@@ -613,6 +636,52 @@ void launchForkAndAddPrefetch(hipStream_t stream, const uint32_t* in, uint32_t* 
   HIP_CHECK(hipStreamDestroy(side));
 }
 
+// Launches a graph forked at its start (main kernel on |stream|, side kernel on another
+// stream) while |stream| is still busy, so the side branch must wait for |stream|'s prior work.
+void launchForkBehindBusyStream(hipStream_t stream, const uint32_t* in, uint32_t* out,
+                                size_t regionBytes, bool prefetch,
+                                const ForkWaitWorkgroups& workgroups) {
+  hipStream_t side = nullptr;
+  hipEvent_t fork = nullptr;
+  hipEvent_t join = nullptr;
+  HIP_CHECK(hipStreamCreate(&side));
+  HIP_CHECK(hipEventCreateWithFlags(&fork, hipEventDisableTiming));
+  HIP_CHECK(hipEventCreateWithFlags(&join, hipEventDisableTiming));
+
+  hipGraph_t graph = nullptr;
+  HIP_CHECK(hipStreamBeginCapture(stream, hipStreamCaptureModeThreadLocal));
+  HIP_CHECK(hipEventRecord(fork, stream));
+  HIP_CHECK(hipStreamWaitEvent(side, fork, 0));
+  launchWithPrefetch(stream, workgroups.main, in, out, regionBytes, prefetch);
+  launchWithPrefetch(side, workgroups.side, in, out + kForkPeerOutOffset, regionBytes, prefetch);
+  HIP_CHECK(hipEventRecord(join, side));
+  HIP_CHECK(hipStreamWaitEvent(stream, join, 0));
+  HIP_CHECK(hipStreamEndCapture(stream, &graph));
+  hipGraphExec_t graphExec = nullptr;
+  HIP_CHECK(hipGraphInstantiate(&graphExec, graph, nullptr, nullptr, 0));
+
+  uint32_t* flag = nullptr;
+  HIP_CHECK(hipHostMalloc(&flag, sizeof(*flag), hipHostMallocCoherent));
+  *flag = 0;
+  hipLaunchKernelGGL(waitForHostFlag, dim3(1), dim3(workgroups.busy), 0, stream, flag);
+  HIP_CHECK(hipGetLastError());
+  // Released only after the graph launch, so the side branch is queued behind the busy kernel.
+  std::thread release([flag] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    __atomic_store_n(flag, 1u, __ATOMIC_RELEASE);
+  });
+  HIP_CHECK(hipGraphLaunch(graphExec, stream));
+  release.join();
+  HIP_CHECK(hipStreamSynchronize(stream));
+
+  HIP_CHECK(hipHostFree(flag));
+  HIP_CHECK(hipGraphExecDestroy(graphExec));
+  HIP_CHECK(hipGraphDestroy(graph));
+  HIP_CHECK(hipEventDestroy(join));
+  HIP_CHECK(hipEventDestroy(fork));
+  HIP_CHECK(hipStreamDestroy(side));
+}
+
 // The text of a trace line after its "[pid:... tid: ...] " prefix.
 std::string LineBody(const std::string& line) {
   const size_t tid = line.find("tid:");
@@ -706,6 +775,57 @@ bool WaitsOn(const std::string& log, const std::string& producer, const std::str
   return false;
 }
 
+// How |consumer| waits for the work queued on |anchor|'s queue up to |anchor|.
+enum class ForkWait { kNone, kEmbedded, kBarrier };
+
+// Whether |consumer| waits on a signal that a packet on |anchor|'s queue completes at or after
+// |anchor|: in its own dep_signal (kEmbedded), or in a barrier on its queue logged between the
+// two (kBarrier).
+ForkWait WaitOnQueueAfter(const std::string& log, const std::string& anchor,
+                          const std::string& consumer) {
+  const size_t begin = log.find(anchor);
+  const size_t end = log.find(consumer);
+  if (begin == std::string::npos || end == std::string::npos || end < begin) {
+    return ForkWait::kNone;
+  }
+  const std::string window = log.substr(begin, end - begin);
+  const std::string anchorQueue = LineQueue(anchor);
+  std::set<std::string> signals;
+  {
+    std::istringstream stream(window);
+    std::string line;
+    while (std::getline(stream, line)) {
+      if (LineQueue(line) == anchorQueue && !CompletionSignal(line).empty()) {
+        signals.insert(CompletionSignal(line));
+      }
+    }
+  }
+  for (const std::string& signal : signals) {
+    if (consumer.find("dep_signal=" + signal + ",") != std::string::npos) {
+      return ForkWait::kEmbedded;
+    }
+  }
+  const std::string consumerQueue = LineQueue(consumer);
+  std::istringstream stream(window);
+  std::string line;
+  while (std::getline(stream, line)) {
+    const bool barrier = line.find("Barrier-AND Header") != std::string::npos ||
+                         line.find("Barrier-OR Header") != std::string::npos ||
+                         line.find("BarrierValue Header") != std::string::npos;
+    if (!barrier || LineQueue(line) != consumerQueue) {
+      continue;
+    }
+    const std::string waits = line.substr(0, line.find("completion_signal="));
+    for (const std::string& signal : signals) {
+      if (waits.find(signal + ",") != std::string::npos ||
+          waits.find(signal + "]") != std::string::npos) {
+        return ForkWait::kBarrier;
+      }
+    }
+  }
+  return ForkWait::kNone;
+}
+
 // All dispatch lines of the trace for a 1D kernel of |workgroup| threads.
 std::vector<std::string> DispatchLines(const std::string& log, uint32_t workgroup) {
   std::vector<std::string> lines;
@@ -729,8 +849,9 @@ std::vector<std::string> DispatchLines(const std::string& log, uint32_t workgrou
  *    launches a kernel with a prefetch region, then captures two such launches into a
  *    graph and launches the graph several times, so the AQL trace holds both paths. Then
  *    updates two launched graphs with hipGraphExecUpdate, one dropping and one adding the
- *    prefetch, and launches each again. Last, adds the prefetch by update to the second
- *    branch of a fork.
+ *    prefetch, and launches each again. Then adds the prefetch by update to the second
+ *    branch of a fork. Last, launches a graph forked at its start behind a busy kernel,
+ *    without and with prefetch.
  * Test source
  * ------------------------
  *  - catch/unit/kernel/hipExtDynDataPrefetch.cc
@@ -773,6 +894,8 @@ HIP_TEST_CASE(Unit_hipExtDynDataPrefetch_AqlLog_ChildWorkload) {
   launchAndUpdatePrefetch(stream, kUpdateRemovesWorkgroup, in, out, kRegionBytes, true);
   launchAndUpdatePrefetch(stream, kUpdateAddsWorkgroup, in, out, kRegionBytes, false);
   launchForkAndAddPrefetch(stream, in, out, kRegionBytes);
+  launchForkBehindBusyStream(stream, in, out, kRegionBytes, false, kForkWaitFormat3);
+  launchForkBehindBusyStream(stream, in, out, kRegionBytes, true, kForkWaitFormat4);
   HIP_CHECK(hipStreamDestroy(stream));
   HIP_CHECK(hipFree(out));
   HIP_CHECK(hipFree(in));
@@ -792,6 +915,9 @@ HIP_TEST_CASE(Unit_hipExtDynDataPrefetch_AqlLog_ChildWorkload) {
  *  - hipGraphExecUpdate to a launch without prefetch drops the launch descriptor, and to a
  *    launch with prefetch adds one. Adding it to a kernel that waits for another stream
  *    keeps the wait.
+ *  - A graph branch on another stream waits for the launch stream's earlier work: with the
+ *    default executor in its first kernel's dep_signal when that kernel is format 3, and in
+ *    a barrier ahead of it when it is format 4, whose launch descriptor stays intact.
  *  - Runs with the default graph executor and with DEBUG_HIP_GRAPH_CLASSIC_PATH=1.
  * Test source
  * ------------------------
@@ -892,6 +1018,29 @@ HIP_TEST_CASE(Unit_hipExtDynDataPrefetch_GraphCaptureKeepsLaunchDescriptor) {
           kDispatchWithLaunchDescriptor);
   REQUIRE(LaunchDescriptorDump(log, consumer[1]) == baselineDump);
   REQUIRE(WaitsOn(log, producer[1], consumer[1]));
+
+  // A graph launched behind busy work: the side branch's first kernel waits for it.
+  for (const ForkWaitWorkgroups& workgroups : {kForkWaitFormat3, kForkWaitFormat4}) {
+    const std::vector<std::string> busy = DispatchLines(log, workgroups.busy);
+    const std::vector<std::string> side = DispatchLines(log, workgroups.side);
+    REQUIRE(busy.size() == 1);
+    REQUIRE(side.size() == 1);
+    INFO("busy kernel: " << busy[0] << "\nside kernel: " << side[0]);
+    const ForkWait wait = WaitOnQueueAfter(log, busy[0], side[0]);
+    const int format = aqllog::FieldValue(side[0], "amd_format=").value_or(-1);
+    if (workgroups.side == kForkWaitFormat3.side) {
+      // Format 3 carries the wait in its own dep_signal; the classic executor uses a barrier.
+      REQUIRE(format == kExtDispatch);
+      REQUIRE(wait == (std::string(classicPath) == "1" ? ForkWait::kBarrier
+                                                         : ForkWait::kEmbedded));
+    } else {
+      // Format 4 holds the launch descriptor there, so the wait is a barrier ahead of it.
+      REQUIRE(format == kDispatchWithLaunchDescriptor);
+      REQUIRE(wait == ForkWait::kBarrier);
+      REQUIRE(LaunchDescriptorPointer(side[0]).value_or(0) != 0);
+      REQUIRE(LaunchDescriptorDump(log, side[0]) == baselineDump);
+    }
+  }
 }
 
 #endif  // HT_AMD && HT_LINUX
