@@ -2120,6 +2120,14 @@ TEST_F(CapturedCeBatchMicrotest, OptedInWithAQualifyingDriver_CapturesBatchCopie
 }
 
 // The arm every shipping HIP driver actually takes: opted in, but the driver is below the bar, so the
+// launch falls back to per-op copies rather than capturing a batch the runtime cannot capture.
+TEST_F(CapturedCeBatchMicrotest, OptedInButDriverBelowTheBar_FallsBackToPerOpCopies) {
+  const Counts c = Launch(/*captureEnable=*/1, /*batchAsyncEnable=*/1, /*driverVersion=*/ROCM_VER_7_18_26461);
+  EXPECT_EQ(0u, c.batchCopies);
+  EXPECT_EQ(2, c.perOpCopies);
+}
+
+// The default. A qualifying driver is not enough on its own: without the opt-in the captured launch
 #endif  // CE_BATCH_ASYNC_SUPPORTED
 
 }  // namespace
