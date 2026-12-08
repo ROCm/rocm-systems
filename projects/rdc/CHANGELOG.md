@@ -99,8 +99,8 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 - RDC checks GPU policy conditions every 500 ms, as intended. It checked them every 0.5 ms, which read every GPU in a policy group thousands of times per second and kept `rdcd` busy on a CPU core.
 
-- **RDC drops the configuration settings of a destroyed GPU group**. `rdc_config_get()` and `rdc_config_clear()` return `RDC_ST_GROUP_NOT_FOUND` for such a group. `rdc_config_get()` reported its settings as set, and `rdc_config_clear()` failed and kept them.
-  - `rdc_config_get()` sets `total_settings` to 0 when it fails. It left the caller's value.
+- **RDC drops the configuration settings of a destroyed GPU group**. `rdc_config_get()` or `rdc_config_clear()` returns `RDC_ST_GROUP_NOT_FOUND` if it finds and drops the group's cached settings. If another call or the settings monitor has already dropped them, get returns `RDC_ST_NOT_FOUND` and clear returns `RDC_ST_OK`. Previously, get reported the settings as set, and clear failed and kept them.
+  - `rdc_config_get()` sets `total_settings` to 0 when it fails. It left the caller's value. A NULL settings pointer now returns `RDC_ST_BAD_PARAMETER`, not `RDC_ST_INVALID_HANDLER`.
 
 - Deleting a GPU group stops its policies. RDC kept checking the policies of a deleted group on whatever GPUs an uninitialized group record held, and with the GPU reset action could reset those GPUs.
 

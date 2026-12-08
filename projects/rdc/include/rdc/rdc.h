@@ -2002,9 +2002,10 @@ rdc_status_t rdc_config_set(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
  *  total_settings is 0 when the call does not return RDC_ST_OK.
  *
  *  @retval RDC_ST_OK is returned upon successful call.
- *  @retval ::RDC_ST_NOT_FOUND The group has no setting.
- *  @retval ::RDC_ST_GROUP_NOT_FOUND The group has been destroyed; its settings are
- *  dropped.
+ *  @retval ::RDC_ST_NOT_FOUND The group has no cached setting, including after cleanup.
+ *  @retval ::RDC_ST_GROUP_NOT_FOUND This call found cached settings for a destroyed group
+ *  and dropped them.
+ *  @retval ::RDC_ST_BAD_PARAMETER settings is NULL.
  */
 rdc_status_t rdc_config_get(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
                             rdc_config_setting_list_t* settings);
@@ -2024,8 +2025,8 @@ rdc_status_t rdc_config_get(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
  *
  *  @retval RDC_ST_OK is returned upon successful call, and for a group with no
  *  setting.
- *  @retval ::RDC_ST_GROUP_NOT_FOUND The group has been destroyed: its settings are
- *  dropped, and no GPU is reset.
+ *  @retval ::RDC_ST_GROUP_NOT_FOUND This call found cached settings for a destroyed group
+ *  and dropped them without resetting a GPU. If already dropped, the call returns RDC_ST_OK.
  *  @retval ::RDC_ST_UNKNOWN_ERROR The group cannot be read (its settings stay), or
  *  a GPU of the group could not be reset.
  */
