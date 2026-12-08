@@ -308,6 +308,17 @@ protected:
      */
     void UpdateRefPairMarking(int frame_index);
 
+    /*! \brief Function to report whether a DPB picture carries a marking on either field.
+     * \param [in] frame_index The DPB frame buffer index
+     * \param [in] marking The marking to look for
+     * \return <tt>bool</tt> true if the frame level marking or either field marking matches
+     */
+    bool PicHasRefMarking(int frame_index, uint32_t marking);
+
+    /*! \brief Function to recount numShortTerm and numLongTerm from the field markings (8.2.5.3 step 1).
+     */
+    void UpdateRefPicCounts();
+
     /*! \brief Function to mark decoded reference picture in DPB. 8.2.5. This step is
      * performed after the current picture is decoded, for future pictures.
      * \return <tt>ParserResult</tt>
