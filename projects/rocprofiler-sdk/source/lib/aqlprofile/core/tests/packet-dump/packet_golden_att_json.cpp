@@ -79,14 +79,83 @@ att_request_json(const std::vector<aqlprofile_att_parameter_t>& parameters)
 }
 
 ordered_json
+status_json(hsa_status_t status)
+{
+    std::string_view name{};
+    switch(status)
+    {
+        case HSA_STATUS_SUCCESS: name = "HSA_STATUS_SUCCESS"; break;
+        case HSA_STATUS_ERROR: name = "HSA_STATUS_ERROR"; break;
+        case HSA_STATUS_ERROR_INVALID_ARGUMENT: name = "HSA_STATUS_ERROR_INVALID_ARGUMENT"; break;
+        case HSA_STATUS_ERROR_OUT_OF_RESOURCES: name = "HSA_STATUS_ERROR_OUT_OF_RESOURCES"; break;
+        default:
+            throw std::runtime_error{"unexpected HSA status " +
+                                     std::to_string(static_cast<int>(status))};
+    }
+    return {{"name", name}, {"value", static_cast<int>(status)}};
+}
+
+// The allocations are named after the returned packet whose IB each one holds.
+ordered_json
+buffer_packets_json(const att_buffer_packets& record)
+{
+    ordered_json result{
+        {"shader_engine", record.shader_engine},
+        {"status", status_json(record.status)},
+    };
+    if(record.status != HSA_STATUS_SUCCESS) return result;
+
+    std::vector<std::string> ids(record.allocations.size());
+    const auto               name = [&ids](size_t index, std::string id) {
+        if(!ids.at(index).empty()) throw std::runtime_error{"two buffer packets share an IB"};
+        ids.at(index) = std::move(id);
+    };
+    for(size_t index = 0; index < record.swap_packets.size(); ++index)
+        name(record.swap_packets.at(index).allocation_index, "swap_" + std::to_string(index));
+    name(record.status_packet.allocation_index, "status");
+
+    auto allocations = allocations_json(record.allocations);
+    for(size_t index = 0; index < ids.size(); ++index)
+    {
+        if(ids.at(index).empty())
+            throw std::runtime_error{"get_buffer_packets allocation holds no returned IB"};
+        allocations.at(index)["id"] = ids.at(index);
+    }
+
+    const auto packet_json = [&](const att_buffer_packet& packet) {
+        auto json = phase_json(
+            packet.stream, packet.aql, record.allocations.at(packet.allocation_index).base);
+        json["aql_packet"]["ib_target"]["base"] = ids.at(packet.allocation_index);
+        return json;
+    };
+    auto swap_packets = ordered_json::array();
+    for(const auto& packet : record.swap_packets)
+        swap_packets.push_back(packet_json(packet));
+
+    result["header"]        = hex_address(record.header);
+    result["allocations"]   = std::move(allocations);
+    result["status_packet"] = packet_json(record.status_packet);
+    result["swap_packets"]  = std::move(swap_packets);
+    return result;
+}
+
+ordered_json
 att_response_json(const att_packet_streams& streams)
 {
-    return {
+    ordered_json response{
         {"allocations", allocations_json(streams.allocations)},
         {"memory_copies", memory_copies_json(streams.memory_copies, streams.allocations)},
         {"start", phase_json(streams.start, streams.aql.start_packet, streams.command_base)},
         {"stop", phase_json(streams.stop, streams.aql.stop_packet, streams.command_base)},
     };
+    if(!streams.buffer_packets.empty())
+    {
+        auto records = ordered_json::array();
+        for(const auto& record : streams.buffer_packets)
+            records.push_back(buffer_packets_json(record));
+        response["buffer_packets"] = std::move(records);
+    }
+    return response;
 }
 }  // namespace
 

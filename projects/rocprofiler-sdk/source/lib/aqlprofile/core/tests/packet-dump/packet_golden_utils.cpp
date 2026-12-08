@@ -640,10 +640,86 @@ generate_spm_packet_streams(aqlprofile_agent_handle_t                      agent
     }
 }
 
+namespace
+{
+// aqlprofile fills each IB with a host memcpy into its own fresh allocation, so the PM4 is read
+// back from the harness's mapping.
+att_buffer_packet
+take_buffer_packet(const packet_capture&               capture,
+                   size_t                              first_allocation,
+                   const hsa_ext_amd_aql_pm4_packet_t& aql)
+{
+    const uintptr_t target = aql_ib_target(aql);
+    const size_t    size =
+        (load_le_dword(reinterpret_cast<const uint8_t*>(&aql) + 16) & 0xFFFFFu) * sizeof(uint32_t);
+    const auto location = locate_allocation(capture, reinterpret_cast<const void*>(target), size);
+    if(!location || location->first < first_allocation || location->second != 0)
+        throw std::runtime_error{"buffer packet IB is not at the start of its own allocation"};
+
+    att_buffer_packet packet{};
+    packet.allocation_index = location->first - first_allocation;
+    packet.aql              = aql;
+    const auto* bytes       = reinterpret_cast<const uint8_t*>(target);
+    packet.stream.assign(bytes, bytes + size);
+    return packet;
+}
+
+att_buffer_packets
+capture_buffer_packets(const packet_capture& capture,
+                       aqlprofile_handle_t   handle,
+                       uint32_t              shader_engine)
+{
+    constexpr uint64_t capacity = 64;
+
+    std::vector<hsa_ext_amd_aql_pm4_packet_t>  swaps(capacity);
+    std::vector<hsa_ext_amd_aql_pm4_packet_t*> swap_pointers{};
+    for(auto& swap : swaps)
+        swap_pointers.push_back(&swap);
+    hsa_ext_amd_aql_pm4_packet_t status_packet{};
+    uint64_t                     header = 0;
+    uint64_t                     count  = capacity;
+
+    att_buffer_packets result{};
+    result.shader_engine          = shader_engine;
+    const size_t first_allocation = capture.allocation_records.size();
+    result.status                 = aqlprofile_att_get_buffer_packets(&header,
+                                                      &status_packet,
+                                                      swap_pointers.data(),
+                                                      &count,
+                                                      handle,
+                                                      static_cast<int>(shader_engine),
+                                                      0);
+    if(result.status != HSA_STATUS_SUCCESS)
+    {
+        if(capture.allocation_records.size() != first_allocation)
+            throw std::runtime_error{"failed get_buffer_packets call allocated memory"};
+        return result;
+    }
+    if(count > capacity) throw std::runtime_error{"get_buffer_packets reported too many packets"};
+
+    result.header = header;
+    for(size_t index = first_allocation; index < capture.allocation_records.size(); ++index)
+    {
+        const auto& record = capture.allocation_records.at(index);
+        result.allocations.push_back({packet_allocation_role::command,
+                                      index,
+                                      reinterpret_cast<uintptr_t>(record.pointer),
+                                      record.size,
+                                      record.flags});
+    }
+    for(uint64_t index = 0; index < count; ++index)
+        result.swap_packets.push_back(
+            take_buffer_packet(capture, first_allocation, swaps.at(index)));
+    result.status_packet = take_buffer_packet(capture, first_allocation, status_packet);
+    return result;
+}
+}  // namespace
+
 att_packet_streams
 generate_att_packet_streams(aqlprofile_agent_handle_t                      agent,
                             const std::vector<aqlprofile_att_parameter_t>& parameters,
-                            uintptr_t                                      allocation_base)
+                            uintptr_t                                      allocation_base,
+                            uint32_t                                       buffer_packet_engines)
 {
     if(parameters.size() > std::numeric_limits<uint32_t>::max())
         throw std::invalid_argument{"ATT parameter list is too large"};
@@ -685,6 +761,8 @@ generate_att_packet_streams(aqlprofile_agent_handle_t                      agent
         result.memory_copies = std::move(layout.memory_copies);
         result.start = take_phase_stream(capture, result.memory_copies, packet_phase::start);
         result.stop  = take_phase_stream(capture, result.memory_copies, packet_phase::stop);
+        for(uint32_t shader_engine = 0; shader_engine < buffer_packet_engines; ++shader_engine)
+            result.buffer_packets.push_back(capture_buffer_packets(capture, handle, shader_engine));
 
         aqlprofile_att_delete_packets(handle);
         packets_deleted = true;

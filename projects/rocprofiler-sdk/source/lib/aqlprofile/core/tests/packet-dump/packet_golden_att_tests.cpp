@@ -28,7 +28,15 @@ struct att_case
 {
     std::string                             name{};
     std::vector<aqlprofile_att_parameter_t> parameters{};
+    bool                                    buffer_packets = false;
 };
+
+// get_buffer_packets only succeeds with NUM_BUFFERS > 1, so other cases skip it.
+uint32_t
+buffer_packet_engines(const std::string& gfx, const att_case& test_case)
+{
+    return test_case.buffer_packets ? packet_agent_info(gfx).se_num : 0;
+}
 
 aqlprofile_att_parameter_t
 att_parameter(uint32_t name, uint32_t value)
@@ -83,15 +91,23 @@ att_cases(const std::string& gfx)
         {"rt_timestamp_disabled",
          {att_parameter(AQLPROFILE_ATT_PARAMETER_NAME_RT_TIMESTAMP,
                         AQLPROFILE_ATT_PARAMETER_RT_TIMESTAMP_DISABLE)}},
-        {"num_buffers_2", {att_parameter(AQLPROFILE_ATT_PARAMETER_NAME_NUM_BUFFERS, 2)}},
-        {"num_buffers_3", {att_parameter(AQLPROFILE_ATT_PARAMETER_NAME_NUM_BUFFERS, 3)}},
+        {"num_buffers_2", {att_parameter(AQLPROFILE_ATT_PARAMETER_NAME_NUM_BUFFERS, 2)}, true},
+        {"num_buffers_3", {att_parameter(AQLPROFILE_ATT_PARAMETER_NAME_NUM_BUFFERS, 3)}, true},
+        {"se_mask_all_num_buffers_2",
+         {att_parameter(HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_SE_MASK, ~0u),
+          att_parameter(AQLPROFILE_ATT_PARAMETER_NAME_NUM_BUFFERS, 2)},
+         true},
+        {"se_mask_0x13_num_buffers_2",
+         {att_parameter(HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_SE_MASK, 0x13),
+          att_parameter(AQLPROFILE_ATT_PARAMETER_NAME_NUM_BUFFERS, 2)},
+         true},
         {"sdk_defaults", sdk_parameters(128 * mib)},
         {"rocprofv3_defaults", sdk_parameters(384 * mib)},
     };
 
     auto no_intercept = sdk_parameters(384 * mib);
     no_intercept.push_back(att_parameter(AQLPROFILE_ATT_PARAMETER_NAME_NUM_BUFFERS, 3));
-    cases.push_back({"rocprofv3_no_intercept", std::move(no_intercept)});
+    cases.push_back({"rocprofv3_no_intercept", std::move(no_intercept), true});
 
     // rocprofiler-sdk rejects exec-mask tracing before gfx12, and rocprofv3 offers activity
     // counters on gfx9 only.
@@ -296,6 +312,78 @@ expect_addresses_follow_allocations(const std::vector<uint8_t>&            basel
     return fields.size();
 }
 
+void
+expect_same_buffer_packet(const att_buffer_packet& lhs, const att_buffer_packet& rhs)
+{
+    EXPECT_EQ(rhs.allocation_index, lhs.allocation_index);
+    EXPECT_EQ(std::memcmp(&rhs.aql, &lhs.aql, sizeof(lhs.aql)), 0);
+    EXPECT_EQ(rhs.stream, lhs.stream);
+}
+
+void
+expect_same_buffer_packets(const std::vector<att_buffer_packets>& lhs,
+                           const std::vector<att_buffer_packets>& rhs)
+{
+    ASSERT_EQ(rhs.size(), lhs.size());
+    for(size_t index = 0; index < lhs.size(); ++index)
+    {
+        const auto& expected = lhs.at(index);
+        const auto& actual   = rhs.at(index);
+        SCOPED_TRACE("shader_engine=" + std::to_string(expected.shader_engine));
+        EXPECT_EQ(actual.shader_engine, expected.shader_engine);
+        EXPECT_EQ(actual.status, expected.status);
+        EXPECT_EQ(actual.header, expected.header);
+        EXPECT_EQ(actual.allocations, expected.allocations);
+        expect_same_buffer_packet(expected.status_packet, actual.status_packet);
+        ASSERT_EQ(actual.swap_packets.size(), expected.swap_packets.size());
+        for(size_t packet = 0; packet < expected.swap_packets.size(); ++packet)
+            expect_same_buffer_packet(expected.swap_packets.at(packet),
+                                      actual.swap_packets.at(packet));
+    }
+}
+
+void
+expect_buffer_packets_follow_allocations(const att_packet_streams&              baseline,
+                                         const att_packet_streams&              moved,
+                                         const std::vector<base_register_pair>& base_registers)
+{
+    ASSERT_EQ(moved.buffer_packets.size(), baseline.buffer_packets.size());
+    for(size_t index = 0; index < baseline.buffer_packets.size(); ++index)
+    {
+        const auto& lhs = baseline.buffer_packets.at(index);
+        const auto& rhs = moved.buffer_packets.at(index);
+        SCOPED_TRACE("shader_engine=" + std::to_string(lhs.shader_engine));
+        ASSERT_EQ(rhs.status, lhs.status);
+        if(lhs.status != HSA_STATUS_SUCCESS) continue;
+        EXPECT_EQ(rhs.header, lhs.header);
+        ASSERT_EQ(rhs.allocations.size(), lhs.allocations.size());
+        for(size_t allocation = 0; allocation < lhs.allocations.size(); ++allocation)
+        {
+            auto expected = lhs.allocations.at(allocation);
+            expected.base = rhs.allocations.at(allocation).base;
+            EXPECT_EQ(rhs.allocations.at(allocation), expected);
+        }
+
+        const auto follow = [&](const att_buffer_packet& before, const att_buffer_packet& after) {
+            EXPECT_EQ(after.allocation_index, before.allocation_index);
+            expect_only_ib_target_moved(before.aql,
+                                        lhs.allocations.at(before.allocation_index).base,
+                                        after.aql,
+                                        rhs.allocations.at(after.allocation_index).base);
+            EXPECT_GT(expect_addresses_follow_allocations(before.stream,
+                                                          after.stream,
+                                                          baseline.allocations,
+                                                          moved.allocations,
+                                                          base_registers),
+                      0u);
+        };
+        follow(lhs.status_packet, rhs.status_packet);
+        ASSERT_EQ(rhs.swap_packets.size(), lhs.swap_packets.size());
+        for(size_t packet = 0; packet < lhs.swap_packets.size(); ++packet)
+            follow(lhs.swap_packets.at(packet), rhs.swap_packets.at(packet));
+    }
+}
+
 TEST_F(aqlprofile_att_packet_golden_test, dump_att_packets)
 {
     for(const auto& architecture : get_packet_test_options().att)
@@ -311,11 +399,14 @@ TEST_F(aqlprofile_att_packet_golden_test, dump_att_packets)
         for(const auto& test_case : att_cases(architecture.gfx))
         {
             SCOPED_TRACE(test_case.name);
-            append_att_json(document,
-                            test_case.name,
-                            test_case.parameters,
-                            generate_att_packet_streams(
-                                agent, test_case.parameters, deterministic_address_base));
+            append_att_json(
+                document,
+                test_case.name,
+                test_case.parameters,
+                generate_att_packet_streams(agent,
+                                            test_case.parameters,
+                                            deterministic_address_base,
+                                            buffer_packet_engines(architecture.gfx, test_case)));
         }
         write_att_json(output_directory / "create.json", document);
     }
@@ -332,15 +423,17 @@ TEST_F(aqlprofile_att_packet_golden_test, repeated_creates_are_identical)
         for(const auto& test_case : att_cases(architecture.gfx))
         {
             SCOPED_TRACE(test_case.name);
-            const auto first = generate_att_packet_streams(
-                agent, test_case.parameters, deterministic_address_base);
+            const uint32_t engines = buffer_packet_engines(architecture.gfx, test_case);
+            const auto     first   = generate_att_packet_streams(
+                agent, test_case.parameters, deterministic_address_base, engines);
             const auto second = generate_att_packet_streams(
-                agent, test_case.parameters, deterministic_address_base);
+                agent, test_case.parameters, deterministic_address_base, engines);
             EXPECT_EQ(second.start, first.start);
             EXPECT_EQ(second.stop, first.stop);
             EXPECT_EQ(std::memcmp(&second.aql, &first.aql, sizeof(first.aql)), 0);
             EXPECT_EQ(second.allocations, first.allocations);
             EXPECT_EQ(second.memory_copies, first.memory_copies);
+            expect_same_buffer_packets(first.buffer_packets, second.buffer_packets);
         }
     }
 }
@@ -361,13 +454,15 @@ TEST_F(aqlprofile_att_packet_golden_test, allocation_bases_only_change_address_f
         for(const auto& test_case : att_cases(architecture.gfx))
         {
             SCOPED_TRACE(test_case.name);
-            const auto baseline = generate_att_packet_streams(
-                agent, test_case.parameters, deterministic_address_base);
+            const uint32_t engines  = buffer_packet_engines(architecture.gfx, test_case);
+            const auto     baseline = generate_att_packet_streams(
+                agent, test_case.parameters, deterministic_address_base, engines);
             for(const uintptr_t allocation_base : allocation_bases)
             {
                 SCOPED_TRACE("allocation_base=" + std::to_string(allocation_base));
-                const auto moved =
-                    generate_att_packet_streams(agent, test_case.parameters, allocation_base);
+                const auto moved = generate_att_packet_streams(
+                    agent, test_case.parameters, allocation_base, engines);
+                expect_buffer_packets_follow_allocations(baseline, moved, base_registers);
 
                 ASSERT_EQ(moved.allocations.size(), baseline.allocations.size());
                 for(size_t index = 0; index < baseline.allocations.size(); ++index)

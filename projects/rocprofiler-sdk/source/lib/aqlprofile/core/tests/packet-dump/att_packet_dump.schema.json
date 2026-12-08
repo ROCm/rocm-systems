@@ -141,8 +141,8 @@
       "properties": {
         "id": {
           "type": "string",
-          "description": "Allocation role inferred from use: command receives the PM4 copies, and output is every other allocation. A role held by several allocations is numbered in observed call order (output_0, output_1, ...).",
-          "pattern": "^(command|output(_[0-9]+)?)$"
+          "description": "Allocation role inferred from use: command receives the START/STOP PM4 copies, and output is every other create allocation; a role held by several allocations is numbered in observed call order (output_0, output_1, ...). get_buffer_packets allocations are named after the returned packet whose IB each holds (swap_<i>, status).",
+          "pattern": "^(command|output(_[0-9]+)?|status|swap_[0-9]+)$"
         },
         "observed_call_index": {
           "type": "integer",
@@ -241,8 +241,9 @@
           ],
           "properties": {
             "base": {
-              "description": "Symbolic allocation base used by the target address: the base of this case's command allocation.",
-              "const": "command_base"
+              "type": "string",
+              "description": "Symbolic allocation base used by the target address: command_base is this case's command allocation (START/STOP); get_buffer_packets IBs name their own allocation.",
+              "pattern": "^(command_base|status|swap_[0-9]+)$"
             },
             "offset_bytes": {
               "description": "Byte offset from command_base encoded in the INDIRECT_BUFFER packet.",
@@ -300,7 +301,7 @@
     },
     "phase": {
       "type": "object",
-      "description": "Outer AQL packet and referenced PM4 IB for the START or STOP phase.",
+      "description": "Outer AQL packet and the PM4 IB it references.",
       "additionalProperties": false,
       "required": [
         "aql_packet",
@@ -353,6 +354,72 @@
         "stop": {
           "description": "Packet that stops thread trace and flushes its data.",
           "$ref": "#/$defs/phase"
+        },
+        "buffer_packets": {
+          "type": "array",
+          "description": "aqlprofile_att_get_buffer_packets for each shader engine, called after create and before delete. Present only for NUM_BUFFERS > 1 cases.",
+          "items": {
+            "$ref": "#/$defs/buffer_packets"
+          }
+        }
+      }
+    },
+    "status": {
+      "type": "object",
+      "description": "Returned hsa_status_t as its enum name and numeric value.",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "value"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^HSA_STATUS_[A-Z_]+$"
+        },
+        "value": {
+          "type": "integer"
+        }
+      }
+    },
+    "buffer_packets": {
+      "type": "object",
+      "description": "One get_buffer_packets call. On failure only shader_engine and status are recorded, and the call allocated nothing.",
+      "additionalProperties": false,
+      "required": [
+        "shader_engine",
+        "status"
+      ],
+      "properties": {
+        "shader_engine": {
+          "type": "integer",
+          "description": "shader_engine_id argument.",
+          "minimum": 0
+        },
+        "status": {
+          "$ref": "#/$defs/status"
+        },
+        "header": {
+          "description": "64-bit header to insert before the trace data; 0 when none is needed.",
+          "$ref": "#/$defs/uint64_hex"
+        },
+        "allocations": {
+          "type": "array",
+          "description": "Allocations made by this call, in call order: one per swap IB, then the status IB.",
+          "items": {
+            "$ref": "#/$defs/allocation"
+          }
+        },
+        "status_packet": {
+          "description": "Packet that copies trace status into the control buffer.",
+          "$ref": "#/$defs/phase"
+        },
+        "swap_packets": {
+          "type": "array",
+          "description": "Buffer-swap packets, one per ring buffer of this shader engine, in the order returned.",
+          "items": {
+            "$ref": "#/$defs/phase"
+          }
         }
       }
     },
