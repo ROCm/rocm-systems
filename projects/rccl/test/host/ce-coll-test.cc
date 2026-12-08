@@ -2040,4 +2040,86 @@ TEST_F(CeBatchCaptureGateMicrotest, CapturedBatchCopiesAreOptInAndNoHipDriverCle
   }
 }
 
+#ifdef CE_BATCH_ASYNC_SUPPORTED
+// The behaviour behind the two gates above: what ncclCeLaunchBatchOps actually issues under graph
+// capture. Both arms are reachable here because the driver version is a test seam, so the
+// batchUnderCapture = true arm is covered even though no shipping HIP driver clears the bar.
+//
+// This whole block needs hipMemcpyBatchAsync in hip_runtime_api.h (CMake probes for it and defines
+// CE_BATCH_ASYNC_SUPPORTED). On a ROCm without it the batch path is not compiled into ce_coll.cc at
+// all and there is nothing here to test; the block then compiles to nothing and starts running by
+// itself once the suite is built on a ROCm that has the symbol.
+//
+// Deliberately no assertion on the "NCCL_CE_BATCH_CAPTURE_ENABLE ignored" INFO: it is behind a
+// process-once `reported` flag, so whether it appears depends on test order.
+class CapturedCeBatchMicrotest : public ::testing::Test {
+ protected:
+  struct Counts {
+    size_t batchCopies;  // copies issued through hipMemcpyBatchAsync
+    int perOpCopies;     // hipMemcpyAsync calls
+  };
+
+  void SetUp() override { Reset(); }
+  void TearDown() override { Reset(); }
+  static void Reset() {
+    ResetHipFakes();
+    ResetNcclFakes();
+    ResetNcclStubs();
+  }
+
+  // Two copies on a non-legacy stream while the planner reports an active capture.
+  Counts Launch(int64_t captureEnable, int64_t batchAsyncEnable, int driverVersion) {
+    Reset();
+    ncclCudaDriverVersionCache = driverVersion;
+    g_loadParam = [captureEnable, batchAsyncEnable](const char* env, int64_t deft) -> int64_t {
+      if (std::strcmp(env, "CE_BATCH_CAPTURE_ENABLE") == 0) return captureEnable;
+      if (std::strcmp(env, "RCCL_CE_BATCH_ASYNC_ENABLE") == 0) return batchAsyncEnable;
+      return deft;
+    };
+    size_t batchCopies = 0;
+    g_hipMemcpyBatchAsync = [&batchCopies](void**, void**, size_t*, size_t count, hipMemcpyAttributes*, size_t*,
+                                           size_t, size_t*, hipStream_t) {
+      batchCopies += count;
+      return hipSuccess;
+    };
+    // The default per-op copy fake is fail-loud; the fallback arms need it to succeed so the
+    // launch reaches the end and every copy is counted. g_hipMemcpyAsyncCalls is bumped by the
+    // wrapper before this hook runs, so the count is unaffected by installing it.
+    g_hipMemcpyAsync = [](void*, const void*, size_t, hipMemcpyKind, hipStream_t) { return hipSuccess; };
+
+    auto comm = std::make_unique<ncclComm>();
+    comm->nRanks = 2;
+    comm->planner.capturingGraph.graphId = kCaptureGraphId;  // capturing
+    comm->ceColl.intraBatchSyncFreq = CE_COLL_INTRA_BATCH_SYNC_FREQ;
+
+    ncclCeBatchOpsParams params = {};
+    EXPECT_EQ(ncclSuccess, ncclCeInitBatchOpsParams(&params, comm->nRanks));
+    params.srcs[0] = reinterpret_cast<void*>(kSendBase);
+    params.dsts[0] = reinterpret_cast<void*>(kRecvBase);
+    params.sizes[0] = 4 * kMiB;
+    params.srcs[1] = reinterpret_cast<void*>(kSendBase + params.sizes[0]);
+    params.dsts[1] = reinterpret_cast<void*>(kPeerWindowBase + kPeerWindowStride);
+    params.sizes[1] = 4 * kMiB;
+    params.numOps = 2;
+    ncclCeCollArgs args = {};
+    args.func = ncclFuncAllGather;
+
+    EXPECT_EQ(ncclSuccess,
+              ncclCeLaunchBatchOps(comm.get(), &params, reinterpret_cast<hipStream_t>(0x5717), &args));
+    ncclCeFreeBatchOpsParams(&params);
+    return Counts{batchCopies, g_hipMemcpyAsyncCalls};
+  }
+};
+
+// The opt-in arm, reachable only because the driver version is a seam. If the bar is ever lowered to a
+// real HIP version this is the behaviour that starts happening on hardware.
+TEST_F(CapturedCeBatchMicrotest, OptedInWithAQualifyingDriver_CapturesBatchCopies) {
+  const Counts c = Launch(/*captureEnable=*/1, /*batchAsyncEnable=*/1, /*driverVersion=*/INT_MAX);
+  EXPECT_EQ(2u, c.batchCopies) << "both copies must go through hipMemcpyBatchAsync under capture";
+  EXPECT_EQ(0, c.perOpCopies);
+}
+
+// The arm every shipping HIP driver actually takes: opted in, but the driver is below the bar, so the
+#endif  // CE_BATCH_ASYNC_SUPPORTED
+
 }  // namespace
