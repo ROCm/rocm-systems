@@ -9972,8 +9972,7 @@ TEST_F(InitMicrotest, CommGrow_LastRankIsBoundary_ReceivesHandle) {
   Rank_ReleaseComm(out, /*ownsAbortResources=*/true);
 }
 
-// NCCL 2.32.6 relaxed ncclCommGrow: existing ranks ignore the uniqueId argument, only new ranks use it.
-// A middle rank handed a stale or garbage id must still launch without a commId.
+// NCCL 2.32.6: existing ranks ignore the uniqueId argument; only new ranks use it.
 TEST_F(InitMicrotest, CommGrow_MiddleRank_IgnoresCallerUniqueId) {
   Grow_AllowHostAlloc();
   Grow_ParentComm parent;
@@ -9993,7 +9992,6 @@ TEST_F(InitMicrotest, CommGrow_MiddleRank_IgnoresCallerUniqueId) {
   Rank_ReleaseComm(out, /*ownsAbortResources=*/true);
 }
 
-// The lone rank of a one-rank parent gets the grow handle over bootstrap, not from the caller's uniqueId.
 TEST_F(InitMicrotest, CommGrow_SingleRankParent_UsesReceivedHandleNotCallerUniqueId) {
   Grow_AllowHostAlloc();
   Grow_ParentComm parent;
@@ -10018,6 +10016,10 @@ TEST_F(InitMicrotest, CommGrow_SingleRankParent_UsesReceivedHandleNotCallerUniqu
   EXPECT_EQ(1, spy.rec().nId);
   ASSERT_TRUE(spy.rec().hasCommId);
   EXPECT_EQ(0, std::memcmp(&spy.rec().commId, &sent, sizeof(sent))) << "the caller's uniqueId must be ignored";
+  const auto* commIdBytes = reinterpret_cast<const unsigned char*>(&spy.rec().commId);
+  EXPECT_TRUE(std::all_of(commIdBytes + sizeof(sent), commIdBytes + sizeof(ncclUniqueId),
+                          [](unsigned char byte) { return byte == 0; }))
+      << "no caller-id bytes may survive past the handle";
   Rank_ReleaseComm(out, /*ownsAbortResources=*/true);
 }
 
