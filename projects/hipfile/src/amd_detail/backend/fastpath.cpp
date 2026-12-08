@@ -7,6 +7,7 @@
 #include "buffer.h"
 #include "configuration.h"
 #include "context.h"
+#include "device-guard.h"
 #include "fastpath.h"
 #include "file.h"
 #include "hip.h"
@@ -343,6 +344,23 @@ fastpathWork(AsyncOp *op)
     const hoff_t buffer_offset = std::get<const hoff_t>(op->buffer_offset);
     const hoff_t file_offset   = std::get<const hoff_t>(op->file_offset);
     const size_t size          = std::get<size_t>(op->size);
+    const int    gpu_id        = op->buffer->getGpuId();
+
+    auto request_fallback = [op] {
+        if (op->failover) {
+            op->failover->fallback_needed = true;
+        }
+    };
+
+    StatsIoTracker io_tracker{op->io_type, StatsBackend::Fastpath, gpu_id};
+
+    // The fastpath can be turned off after score() accepted this IO, for example when another IO finds
+    // that the GPU driver has no AIS ioctl.
+    if (!Context<Configuration>::get()->fastpath()) {
+        op->bytes_transferred_internal = -hipFileInternalError;
+        request_fallback();
+        return;
+    }
 
     try {
         // Ensure HIP Runtime is initialized. This is a temporary fix to a SEGFAULT
@@ -354,34 +372,39 @@ fastpathWork(AsyncOp *op)
             hip_inited = true;
         }
 
+        // hipAmdFileRead() and hipAmdFileWrite() act on the calling thread's current device, and a pool
+        // thread's current device is not the buffer's.
+        DeviceGuard device_guard{gpu_id};
+
         hipAmdFileHandle_t handle{};
         handle.fd = op->file->unbufferedFd().value();
         void *devptr =
             reinterpret_cast<void *>(reinterpret_cast<intptr_t>(op->buffer->getBuffer()) + buffer_offset);
 
-        ssize_t nbytes = 0;
+        uint64_t nbytes = 0;
         switch (op->io_type) {
             case IoType::Read:
-                nbytes = static_cast<ssize_t>(
-                    Context<Hip>::get()->hipAmdFileRead(handle, devptr, size, file_offset));
+                nbytes = Context<Hip>::get()->hipAmdFileRead(handle, devptr, size, file_offset);
                 break;
             case IoType::Write:
-                nbytes = static_cast<ssize_t>(
-                    Context<Hip>::get()->hipAmdFileWrite(handle, devptr, size, file_offset));
+                nbytes = Context<Hip>::get()->hipAmdFileWrite(handle, devptr, size, file_offset);
                 break;
             default:
-                op->bytes_transferred_internal = -hipFileInternalError;
-                return;
+                throw std::runtime_error("Invalid IoType");
         }
-        op->bytes_transferred_internal = nbytes;
+        io_tracker.complete(nbytes);
+        op->bytes_transferred_internal = static_cast<ssize_t>(nbytes);
     }
     catch (const std::system_error &sys_err) {
+        Context<StatsCollection>::get()->error(op->io_type, StatsBackend::Fastpath, size, gpu_id);
+        maybeDisableFastpath(sys_err.code().value());
         op->bytes_transferred_internal = -hipFileInternalError;
-        if (op->failover && fastpathFallbackEligibleErrno(sys_err.code().value())) {
-            op->failover->fallback_needed = true;
+        if (fastpathFallbackEligibleErrno(sys_err.code().value())) {
+            request_fallback();
         }
     }
     catch (...) {
+        Context<StatsCollection>::get()->error(op->io_type, StatsBackend::Fastpath, size, gpu_id);
         op->bytes_transferred_internal = -hipFileInternalError;
     }
 }
