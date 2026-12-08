@@ -66,6 +66,7 @@
 * `ais-stats -p` now rejects a PID that isn't a positive decimal integer, with an error that names it. Previously, it ignored trailing characters, so `-p 1234junk` attached to process 1234, and it read text that wasn't a number as 0, which failed with "Failed to create context for target process.".
 * When two threads call `hipFileDriverClose()` at the same time to close the driver's last reference, one of them now returns `hipFileDriverNotInitialized`. Previously, both could return `hipFileSuccess`, and if another thread opened the driver in the meantime, the second close dropped that thread's reference and deregistered its files and buffers.
 * `hipFileGetOpErrorString()` no longer has undefined behavior when given a status that isn't one of the `hipFileOpError_t` values. It returns "Unknown hipFile error" for any such status.
+* `hipFileRead()`, `hipFileWrite()`, `hipFileReadAsync()`, and `hipFileWriteAsync()` now check that an I/O fits in its buffer before choosing a backend for it, and return `hipFileInvalidValue` (negated, for `hipFileRead()` and `hipFileWrite()`) for one that doesn't. Previously, if no backend accepted such an I/O, for example because the fastpath rejected it and the compatibility path was disabled with `HIPFILE_ALLOW_COMPAT_MODE=false`, they returned `hipFileInternalError`, and `ais-stats` could count it under "Fastpath Rejections". As before, `hipFileRead()` and `hipFileWrite()` return -1 and set `errno` to `EINVAL` for a negative file or buffer offset.
 
 ### Removed
 

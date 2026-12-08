@@ -11,6 +11,7 @@
  * All tests in this file are expected to pass on a CPU-only node.
  */
 
+#include "backend.h"
 #include "batch/batch.h"
 #include "context.h"
 #include "file.h"
@@ -50,10 +51,6 @@
 #include <system_error>
 #include <type_traits>
 #include <vector>
-
-namespace hipFile {
-struct Backend;
-}
 
 using namespace hipFile;
 using namespace std;
@@ -742,6 +739,18 @@ TEST_P(HipFileIoParam, HipFileIoHandlesBackendDisabled)
     ASSERT_EQ(hipFileIo(GetParam(), file_handle, bufptr, buflen, 0, 0, mbackends), -hipFileInternalError);
 }
 
+// The backend is a StrictMock with no expectations, so scoring it fails the test
+TEST_P(HipFileIoParam, HipFileIoRejectsBufferOffsetPastTheBufferWithoutScoring)
+{
+    ASSERT_EQ(hipFileIo(GetParam(), file_handle, bufptr, 1, 0, static_cast<hoff_t>(buflen), mbackends),
+              -hipFileInvalidValue);
+}
+
+TEST_P(HipFileIoParam, HipFileIoRejectsSizePastTheBufferWithoutScoring)
+{
+    ASSERT_EQ(hipFileIo(GetParam(), file_handle, bufptr, buflen, 0, 1, mbackends), -hipFileInvalidValue);
+}
+
 INSTANTIATE_TEST_SUITE_P(HipFileIo, HipFileIoParam, Values(IoType::Read, IoType::Write));
 
 struct HipFileIoBackendSelectionParam : public ::testing::TestWithParam<IoType> {
@@ -753,6 +762,7 @@ struct HipFileIoBackendSelectionParam : public ::testing::TestWithParam<IoType> 
     hoff_t                                file_offset;
     hoff_t                                buffer_offset;
     int                                   flags;
+    size_t                                buffer_length;
     std::shared_ptr<StrictMock<MFile>>    mfile;
     std::shared_ptr<StrictMock<MBuffer>>  mbuffer;
     std::shared_ptr<StrictMock<MBackend>> mbe1;
@@ -763,10 +773,11 @@ struct HipFileIoBackendSelectionParam : public ::testing::TestWithParam<IoType> 
     HipFileIoBackendSelectionParam()
         : io_type{GetParam()}, handle{reinterpret_cast<hipFileHandle_t>(0xBADF00D)},
           buffer{reinterpret_cast<void *>(0xDEADBEEF)}, io_size{1024}, file_offset{32}, buffer_offset{64},
-          flags{0}, mfile{std::make_shared<StrictMock<MFile>>()},
+          flags{0}, buffer_length{4096}, mfile{std::make_shared<StrictMock<MFile>>()},
           mbuffer{std::make_shared<StrictMock<MBuffer>>()}, mbe1{std::make_shared<StrictMock<MBackend>>()},
           mbe2{std::make_shared<StrictMock<MBackend>>()}, mbe3{std::make_shared<StrictMock<MBackend>>()}
     {
+        EXPECT_CALL(*mbuffer, getLength).WillRepeatedly(Return(buffer_length));
     }
 };
 
@@ -843,6 +854,55 @@ TEST_P(HipFileIoBackendSelectionParam, HipFileIoIssuesIoToHighestScoringBackend)
                         io(Eq(IoType::Write), Eq(mfile), Eq(mbuffer), io_size, file_offset, buffer_offset))
                 .WillOnce(Return(io_size));
             ASSERT_EQ(hipFileWrite(handle, buffer, io_size, file_offset, buffer_offset), io_size);
+            break;
+        default:
+            FAIL() << "Unhandled IO Type";
+    }
+}
+
+// The backends are StrictMocks with no expectations, so scoring them fails the test
+TEST_P(HipFileIoBackendSelectionParam, HipFileIoRejectsIoPastTheBufferWithoutScoring)
+{
+    std::vector<std::shared_ptr<Backend>> backends{mbe1, mbe2, mbe3};
+    const hoff_t                          past_the_end{static_cast<hoff_t>(buffer_length)};
+
+    EXPECT_CALL(mds, getFileAndBuffer(handle, buffer)).WillOnce(Return(file_buffer_pair{mfile, mbuffer}));
+    EXPECT_CALL(mds, getBackends).WillOnce(Return(std::move(backends)));
+
+    switch (io_type) {
+        case IoType::Read:
+            ASSERT_EQ(hipFileRead(handle, buffer, io_size, file_offset, past_the_end), -hipFileInvalidValue);
+            break;
+        case IoType::Write:
+            ASSERT_EQ(hipFileWrite(handle, buffer, io_size, file_offset, past_the_end), -hipFileInvalidValue);
+            break;
+        default:
+            FAIL() << "Unhandled IO Type";
+    }
+}
+
+// The backends cap an IO at MAX_RW_COUNT before checking it against the
+// buffer, so an IO that only fits after the cap still reaches them.
+TEST_P(HipFileIoBackendSelectionParam, HipFileIoScoresIoThatFitsTheBufferAfterTheCap)
+{
+    std::vector<std::shared_ptr<Backend>> backends{mbe1};
+    const size_t                          capped_size{getMaxRwCount()};
+    const size_t                          large_size{capped_size + 1};
+
+    EXPECT_CALL(*mbuffer, getLength).WillRepeatedly(Return(static_cast<size_t>(buffer_offset) + capped_size));
+    EXPECT_CALL(mds, getFileAndBuffer(handle, buffer)).WillOnce(Return(file_buffer_pair{mfile, mbuffer}));
+    EXPECT_CALL(mds, getBackends).WillOnce(Return(std::move(backends)));
+    EXPECT_CALL(*mbe1, score(Eq(mfile), Eq(mbuffer), large_size, file_offset, buffer_offset))
+        .WillOnce(Return(-1));
+
+    switch (io_type) {
+        case IoType::Read:
+            ASSERT_EQ(hipFileRead(handle, buffer, large_size, file_offset, buffer_offset),
+                      -hipFileInternalError);
+            break;
+        case IoType::Write:
+            ASSERT_EQ(hipFileWrite(handle, buffer, large_size, file_offset, buffer_offset),
+                      -hipFileInternalError);
             break;
         default:
             FAIL() << "Unhandled IO Type";
