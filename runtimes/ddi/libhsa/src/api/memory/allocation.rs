@@ -377,9 +377,20 @@ pub unsafe extern "C" fn hsa_amd_memory_pool_free(pointer: *mut c_void) -> Statu
             if runtime.memory_state.copy_borrowed(base) {
                 return OUT_OF_RESOURCES;
             }
-            let Some(memory) = runtime.memory_state.allocations.remove(&key) else {
+            let Some(mut memory) = runtime.memory_state.remove_pool_allocation(key) else {
                 return INVALID_ALLOCATION;
             };
+            let idle = &mut runtime.memory_state.idle_vram;
+            if memory.reuse.is_some()
+                && memory.deallocation_callbacks.is_empty()
+                && idle.len() < MAX_IDLE_ALLOCATIONS
+                && idle.try_reserve(1).is_ok()
+            {
+                idle.push(memory);
+                return SUCCESS;
+            }
+            // A failed native free can leave a partially retired mapping.
+            memory.reuse = None;
             let tracker = runtime.control.inflight.clone();
             let Some(token) = tracker.enter() else {
                 runtime.memory_state.allocations.insert(key, memory);

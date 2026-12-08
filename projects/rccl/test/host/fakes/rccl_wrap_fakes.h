@@ -54,6 +54,8 @@ extern int g_rcclUpdateRemoteFlushAlgoProtoChannels;
 // rcclScaleCollLl128BuffSize fake: counts calls and multiplies buffSizes[NCCL_PROTO_LL128] by the factor.
 extern int g_rcclScaleCollLl128BuffSizeCalls;
 extern int g_rcclScaleCollLl128BuffSizeFactor;
+// Size the rcclSetP2pNetChunkSize fake reports (default 1 << 17); RCCL_VALUE_INVALID defers to NCCL_P2P_NET_CHUNKSIZE.
+extern int g_rcclSetP2pNetChunkSizeValue;
 extern int g_rcclUpdateCollectiveChannelsCalls;
 extern int g_rcclSetPipeliningCalls;
 extern int g_rcclUpdateThreadThresholdCalls;

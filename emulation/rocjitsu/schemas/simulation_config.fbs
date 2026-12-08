@@ -6,9 +6,9 @@
 
 namespace rocjitsu.fb;
 
-/// CPU arithmetic semantics. Omission selects temporary compatibility mode (7).
+/// CPU arithmetic semantics. Omission selects loose mode (0).
 table ArithmeticPolicyConfig {
-  /// One arithmetic semantics name; omission selects compatibility.
+  /// One arithmetic semantics name; omission selects loose.
   semantics: string;
 }
 
@@ -25,7 +25,7 @@ table ComputeUnitConfig {
   scratch_slots_per_cu: uint32;
   // Unpaused CU steps without process instruction progress; zero disables this inactivity budget.
   gws_wait_limit: uint32 = 1000000;
-  // Omission selects Compatibility for this CU template.
+  // Omission selects Loose for this CU template.
   arithmetic: ArithmeticPolicyConfig;
   // Reserved field from the original per-CU declaration. Profile names belong to SimulationConfig.
   profile_aliases: [string] (deprecated);
@@ -415,7 +415,7 @@ table SimulationConfig {
   // Per-launch local projection of a system manifest. Required for multi-node
   // construction; one-node and legacy configs may omit it.
   local_node: string;
-  // Omission preserves per-CU policies; an empty object selects Compatibility for all CUs.
+  // Omission preserves per-CU policies; an empty object selects Loose for all CUs.
   arithmetic: ArithmeticPolicyConfig;
   // The stored Mirage agent name. Defaults to the selected config's filename stem.
   agent_name: string;

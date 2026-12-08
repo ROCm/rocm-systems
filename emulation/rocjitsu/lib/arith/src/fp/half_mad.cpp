@@ -161,9 +161,7 @@ int run_gfx950(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d
           rocjitsu::arith::kFmaGuestFpFlags | RJ_ARITH_FP_DX10_CLAMP_OFF)) {
     return error;
   }
-  if (rocjitsu::arith::reports_fp_status(flags)) {
-    return RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
-  }
+  // MI350X half MAD/MAC never modifies TRAPSTS across all guest MODE states (Wave 3A).
   if (!exec_mask) {
     return RJ_ARITH_SUCCESS;
   }

@@ -751,6 +751,7 @@ TEST(ServerReplies, DiagnosticResultsStayWithinTheirArrays) {
       ::grpc::ClientContext context;
       set_deadline(&context);
       ::rdc::DiagnosticRunRequest request;
+      request.set_level(RDC_DIAG_LVL_SHORT);
       auto reader = server.stub().DiagnosticRun(&context, request);
       ::rdc::DiagnosticRunResponse reply;
       ASSERT_TRUE(reader->Read(&reply));
