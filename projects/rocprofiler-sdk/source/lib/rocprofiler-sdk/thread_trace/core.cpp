@@ -171,6 +171,23 @@ ThreadTracerAgent::ThreadTracerAgent(thread_trace_parameter_pack _params,
     codeobj_reg->IterateLoaded();
 }
 
+namespace
+{
+bool
+is_kfd_supported_agent(rocprofiler_agent_id_t agent_id)
+{
+#ifndef _WIN32
+    if(common::get_env("ROCPROFILER_SQTT_FORCE_HSA", false)) return false;
+    const auto* gpu = agent::get_agent(agent_id);
+    return gpu != nullptr && kfd::kfd_copy_queue_t::is_supported(gpu->gfx_target_version) &&
+           common::filesystem::exists("/dev/kfd");
+#else
+    (void) agent_id;
+    return false;
+#endif
+}
+}  // namespace
+
 void
 ThreadTracerAgent::initialize_resources()
 {
@@ -185,24 +202,18 @@ ThreadTracerAgent::initialize_resources()
 
     std::shared_ptr<kfd_memory_pool_t> memory;
 #ifndef _WIN32
-    if(!common::get_env("ROCPROFILER_SQTT_FORCE_HSA", false))
+    if(is_kfd_supported_agent(agent_id))
     {
-        const auto& gpu = *CHECK_NOTNULL(agent::get_agent(agent_id));
-        if(kfd_copy_queue_t::is_supported(gpu.gfx_target_version) &&
-           common::filesystem::exists("/dev/kfd"))
-        {
-            memory = kfd_memory_pool_t::create(gpu);
-            if(!memory) throw std::runtime_error{"Could not create KFD thread-trace memory pool"};
-        }
-        else if(!platform::wsl::is_available())
-        {
-            static auto once = std::once_flag{};
-            std::call_once(once, []() {
-                ROCP_CI_LOG(WARNING)
-                    << "Direct KFD thread trace is unavailable or unsupported for this "
-                       "GPU; using the ROCr/HSA thread-trace backend";
-            });
-        }
+        memory = kfd_memory_pool_t::create(*agent);
+        if(!memory) throw std::runtime_error{"Could not create KFD thread-trace memory pool"};
+    }
+    else if(!common::get_env("ROCPROFILER_SQTT_FORCE_HSA", false) && !platform::wsl::is_available())
+    {
+        static auto once = std::once_flag{};
+        std::call_once(once, []() {
+            ROCP_CI_LOG(WARNING) << "Direct KFD thread trace is unavailable or unsupported for "
+                                    "this GPU; using the ROCr/HSA thread-trace backend";
+        });
     }
 #endif
 
@@ -363,23 +374,6 @@ ThreadTracerAgent::start_thread_trace(std::shared_ptr<std::atomic<int>> _flag)
     if(!queue || active_traces.load() > 0) return nullptr;
     return start_thread_trace_locked();
 }
-
-namespace
-{
-bool
-is_kfd_supported_agent(rocprofiler_agent_id_t agent_id)
-{
-#ifndef _WIN32
-    if(common::get_env("ROCPROFILER_SQTT_FORCE_HSA", false)) return false;
-    const auto* gpu = agent::get_agent(agent_id);
-    return gpu != nullptr && kfd::kfd_copy_queue_t::is_supported(gpu->gfx_target_version) &&
-           common::filesystem::exists("/dev/kfd");
-#else
-    (void) agent_id;
-    return false;
-#endif
-}
-}  // namespace
 
 signal_ptr_t
 ThreadTracerAgent::start_thread_trace_locked()
