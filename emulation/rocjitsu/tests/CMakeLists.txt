@@ -415,6 +415,10 @@ add_test(
         "-DTEST_REGEX=selected config exposes 1 after ROCm visibility filtering"
         -P ${_rj_cli_failure_script}
 )
+set_tests_properties(
+    RocjitsuProcessGridRejectsHiddenVisibleGpus
+    PROPERTIES ENVIRONMENT_MODIFICATION "${_rj_process_grid_unset_visibility}"
+)
 add_test(
     NAME RocjitsuProcessGridRejectsAttach
     COMMAND
@@ -462,6 +466,11 @@ if(ROCJITSU_ENABLE_INTERPOSER)
             $<TARGET_FILE:rocjitsu_bin> --config
             ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/process_grid_file_sink_config.json
             --nproc-per-node 1 -- /usr/bin/true
+    )
+    set_tests_properties(
+        RocjitsuProcessGridSingleFileSinkSkipsGridGuard
+        PROPERTIES
+            ENVIRONMENT_MODIFICATION "${_rj_process_grid_unset_visibility}"
     )
 endif()
 add_test(

@@ -113,8 +113,14 @@ set(_helper_dir "${TEST_OUTPUT_DIR}/successful-helper")
 file(MAKE_DIRECTORY "${_helper_dir}")
 set(_helper_script
     [=[
-printf "%s\n" "$RANK" > >(sleep 0.5; cat > "$RJ_GRID_OUT/helper-$RANK")
-printf "%s\n" "$RANK" > >(setsid /bin/sh -c 'sleep 0.5; cat > "$RJ_GRID_OUT/detached-helper-$RANK"')
+case "$RANK" in
+    0)
+        printf "%s\n" "$RANK" > >(setsid /bin/sh -c 'sleep 0.9; cat > "$RJ_GRID_OUT/detached-helper-$RANK"')
+        ;;
+    1)
+        printf "%s\n" "$RANK" > >(sleep 0.3; cat > "$RJ_GRID_OUT/helper-$RANK")
+        ;;
+esac
 ]=]
 )
 execute_process(
@@ -135,38 +141,94 @@ if(NOT _helper_result EQUAL 0)
         "successful helper launch failed with ${_helper_result}\nstdout:\n${_helper_stdout}\nstderr:\n${_helper_stderr}"
     )
 endif()
-foreach(_rank RANGE 0 1)
-    set(_helper_file "${_helper_dir}/helper-${_rank}")
-    if(NOT EXISTS "${_helper_file}")
-        message(
-            FATAL_ERROR
-            "helper ${_rank} did not finish after successful rank exit"
-        )
-    endif()
-    file(READ "${_helper_file}" _helper_content)
-    string(STRIP "${_helper_content}" _helper_content)
-    if(NOT _helper_content STREQUAL "${_rank}")
-        message(
-            FATAL_ERROR
-            "helper ${_rank} wrote '${_helper_content}', expected '${_rank}'"
-        )
-    endif()
-    set(_detached_helper_file "${_helper_dir}/detached-helper-${_rank}")
-    if(NOT EXISTS "${_detached_helper_file}")
-        message(
-            FATAL_ERROR
-            "detached helper ${_rank} did not finish after successful rank exit"
-        )
-    endif()
-    file(READ "${_detached_helper_file}" _detached_helper_content)
-    string(STRIP "${_detached_helper_content}" _detached_helper_content)
-    if(NOT _detached_helper_content STREQUAL "${_rank}")
-        message(
-            FATAL_ERROR
-            "detached helper ${_rank} wrote '${_detached_helper_content}', expected '${_rank}'"
-        )
-    endif()
-endforeach()
+if(_helper_stderr MATCHES "successful-exit drain")
+    message(
+        FATAL_ERROR
+        "successful helper launch warned before the helper drain expired\nstderr:\n${_helper_stderr}"
+    )
+endif()
+set(_helper_file "${_helper_dir}/helper-1")
+if(NOT EXISTS "${_helper_file}")
+    message(
+        FATAL_ERROR
+        "ordinary helper did not finish after successful rank exit"
+    )
+endif()
+file(READ "${_helper_file}" _helper_content)
+string(STRIP "${_helper_content}" _helper_content)
+if(NOT _helper_content STREQUAL "1")
+    message(
+        FATAL_ERROR
+        "ordinary helper wrote '${_helper_content}', expected '1'"
+    )
+endif()
+if(EXISTS "${_helper_dir}/helper-0")
+    message(FATAL_ERROR "rank 0 unexpectedly wrote an ordinary helper file")
+endif()
+
+set(_detached_helper_file "${_helper_dir}/detached-helper-0")
+if(NOT EXISTS "${_detached_helper_file}")
+    message(
+        FATAL_ERROR
+        "detached helper did not finish after successful rank exit"
+    )
+endif()
+file(READ "${_detached_helper_file}" _detached_helper_content)
+string(STRIP "${_detached_helper_content}" _detached_helper_content)
+if(NOT _detached_helper_content STREQUAL "0")
+    message(
+        FATAL_ERROR
+        "detached helper wrote '${_detached_helper_content}', expected '0'"
+    )
+endif()
+if(EXISTS "${_helper_dir}/detached-helper-1")
+    message(FATAL_ERROR "rank 1 unexpectedly wrote a detached helper file")
+endif()
+
+set(_slow_helper_dir "${TEST_OUTPUT_DIR}/slow-successful-helper")
+file(MAKE_DIRECTORY "${_slow_helper_dir}")
+execute_process(
+    COMMAND
+        "${CMAKE_COMMAND}" -E env
+        "ROCJITSU_RUNTIME_DIR=${TEST_RUNTIME_DIR}/slow-successful-helper"
+        "${TEST_EXECUTABLE}" --profile mi350x --gpus-per-node 1
+        "${TEST_NPROC_FLAG}" 1 --env "RJ_GRID_OUT=${_slow_helper_dir}" --
+        /usr/bin/env bash -c
+        "printf '%s\\n' \"$RANK\" > >(sleep 5; cat > \"$RJ_GRID_OUT/slow-helper-$RANK\")"
+    RESULT_VARIABLE _slow_helper_result
+    OUTPUT_VARIABLE _slow_helper_stdout
+    ERROR_VARIABLE _slow_helper_stderr
+    TIMEOUT 10
+)
+if(NOT _slow_helper_result EQUAL 0)
+    message(
+        FATAL_ERROR
+        "slow successful helper launch failed with ${_slow_helper_result}\nstdout:\n${_slow_helper_stdout}\nstderr:\n${_slow_helper_stderr}"
+    )
+endif()
+if(
+    NOT _slow_helper_stderr
+        MATCHES
+        "rank 0 still has helper processes after 2s successful-exit drain"
+)
+    message(
+        FATAL_ERROR
+        "slow successful helper did not warn about timed-out drain\nstderr:\n${_slow_helper_stderr}"
+    )
+endif()
+string(
+    REGEX MATCHALL
+    "rank 0 still has helper processes after 2s successful-exit drain"
+    _slow_helper_warnings
+    "${_slow_helper_stderr}"
+)
+list(LENGTH _slow_helper_warnings _slow_helper_warning_count)
+if(NOT _slow_helper_warning_count EQUAL 1)
+    message(
+        FATAL_ERROR
+        "slow successful helper emitted ${_slow_helper_warning_count} drain warnings, expected 1\nstderr:\n${_slow_helper_stderr}"
+    )
+endif()
 
 set(_stdin_script "${TEST_OUTPUT_DIR}/stdin.sh")
 file(

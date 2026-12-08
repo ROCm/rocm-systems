@@ -5,8 +5,6 @@
 
 #include "launch_preload.h"
 
-#include "launch_preload.h"
-
 #include <algorithm>
 #include <arpa/inet.h>
 #include <array>
@@ -166,6 +164,7 @@ struct ProcessGridRank {
   bool group_present = true;
   int exit_code = 0;
   std::optional<std::chrono::steady_clock::time_point> leader_finished_at;
+  bool success_drain_warning_reported = false;
   bool cleanup_started = false;
   bool cleanup_escalated = false;
   std::chrono::steady_clock::time_point cleanup_started_at{};
@@ -548,6 +547,19 @@ bool process_grid_success_drain_in_progress(const std::vector<ProcessGridRank> &
   });
 }
 
+void warn_process_grid_success_drain_expired(ProcessGridRank &rank) {
+  if (rank.success_drain_warning_reported || rank.leader_running || rank.exit_code != 0 ||
+      !rank.leader_finished_at)
+    return;
+
+  rank.success_drain_warning_reported = true;
+  std::cerr << std::format(
+      "rocjitsu: rank {} still has helper processes after {}s successful-exit drain; "
+      "terminating remaining helpers\n",
+      rank.global_rank,
+      std::chrono::duration_cast<std::chrono::seconds>(kProcessGridSuccessfulRankDrain).count());
+}
+
 void start_finished_rank_cleanup(std::vector<ProcessGridRank> &ranks,
                                  std::vector<pid_t> &signaled_groups) {
   const auto now = std::chrono::steady_clock::now();
@@ -556,6 +568,7 @@ void start_finished_rank_cleanup(std::vector<ProcessGridRank> &ranks,
       continue;
     if (process_grid_rank_success_drain_pending(rank, now))
       continue;
+    warn_process_grid_success_drain_expired(rank);
     begin_process_grid_rank_cleanup(rank, SIGTERM, signaled_groups);
   }
 }
@@ -587,8 +600,10 @@ void start_adopted_process_grid_child_cleanup(
     if (owner != nullptr && !owner->leader_running) {
       if (process_grid_rank_success_drain_pending(*owner, now))
         continue;
-      if (!owner->cleanup_started)
+      if (!owner->cleanup_started) {
+        warn_process_grid_success_drain_expired(*owner);
         begin_process_grid_rank_cleanup(*owner, SIGTERM, signaled_groups);
+      }
       const bool already_signaled = process_grid_group_was_signaled(signaled_groups, child.pgid) ||
                                     (child.pgid > 0 && child.pgid == owner->pgid);
       begin_adopted_process_grid_child_cleanup_at(child, SIGTERM, owner->cleanup_started_at,
