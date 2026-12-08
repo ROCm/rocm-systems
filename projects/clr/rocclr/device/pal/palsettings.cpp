@@ -284,7 +284,6 @@ bool Settings::create(const Pal::DeviceProperties& palProp,
 
 // SVM is not currently supported for DX Interop
 #if defined(_WIN32)
-  enableExtension(ClKhrD3d9Sharing);
   enableExtension(ClKhrD3d10Sharing);
   enableExtension(ClKhrD3d11Sharing);
 #endif  // _WIN32

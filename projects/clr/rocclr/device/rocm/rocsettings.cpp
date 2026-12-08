@@ -236,7 +236,6 @@ bool Settings::create(bool fullProfile, const amd::Isa& isa, bool enableXNACK, b
     // GFX11 or later.
     enableExtension(ClKhrD3d10Sharing);
     enableExtension(ClKhrD3d11Sharing);
-    enableExtension(ClKhrD3d9Sharing);
     enableExtension(ClAmdPlanarYuv);
   }
 #endif
