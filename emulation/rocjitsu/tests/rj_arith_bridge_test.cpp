@@ -20400,7 +20400,10 @@ TEST(ArithBridgeTest, PackedRtzSdwaOutput) {
             fixture.cu->execute_instruction(instruction.value().get(), *fixture.wave).succeeded());
         EXPECT_EQ(fixture.wave->trapsts(), 0x100U);
         for (int lane = 0; lane < lanes; ++lane) {
-          uint32_t expected = (semantics == ArithmeticSemantics::Loose ? loose : exact)[lane % 4];
+          // Index each array before selecting: GCC 13.3 miscompiles indexing
+          // a conditional array base here under UBSan.
+          uint32_t expected =
+              semantics == ArithmeticSemantics::Loose ? loose[lane % 4] : exact[lane % 4];
           if (clamped && semantics == ArithmeticSemantics::Loose) {
             uint32_t packed = 0;
             for (int shift : {0, 16}) {
