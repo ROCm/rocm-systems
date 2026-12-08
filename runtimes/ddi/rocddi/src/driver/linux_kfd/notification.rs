@@ -609,7 +609,7 @@ impl SignalEventService {
         if let Some(page) = self.page.as_mut() {
             page.retain_for_process()?;
         }
-        if unresolved && let Some(process) = process.as_mut() {
+        if let (true, Some(process)) = (unresolved, process.as_mut()) {
             process.retire_unconfirmed();
         }
         self.page = None;

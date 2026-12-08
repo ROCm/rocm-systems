@@ -581,7 +581,16 @@ fn load_image_impl(
         // SAFETY: The newly allocated, unpublished backing owns at least the
         // complete staged extent and has a writable host mapping.
         unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), host as *mut u8, bytes.len()) };
-        fence(Ordering::SeqCst);
+        if matches!(memory_kind, MemoryKind::DeviceLocal { .. }) && !bytes.is_empty() {
+            // Complete posted PCIe writes before an agent can acquire the
+            // image through the separate code-cache invalidation queue.
+            rocddi::device::gpu::queue::order_host_readback();
+            // SAFETY: This fresh, readable host mapping is still private.
+            // Its last staged byte was initialized by the copy above.
+            unsafe { (host as *const u8).add(bytes.len() - 1).read_volatile() };
+        } else {
+            fence(Ordering::SeqCst);
+        }
         (Some(host), None)
     } else {
         // Only logical image bytes belong to the caller's range; page padding

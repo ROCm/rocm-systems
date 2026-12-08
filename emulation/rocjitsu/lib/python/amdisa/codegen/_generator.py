@@ -19627,6 +19627,14 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
             + '  }\n'
         )
 
+        executable_scalar = (
+            '  if (execution_backend_) {\n'
+            '    initialize_scalar_encoding(is_immediate_type(opr_type), has_register_selector());\n'
+            '  }\n'
+            if self.isa_spec.profile.split_execution_sources
+            else ''
+        )
+
         def selector_ctor(signature, kind='opr_type', fields='', constants=''):
             return cgen.Line(
                 f'Operand::Operand({signature})\n'
@@ -19634,6 +19642,7 @@ inline void unpack_6bit(const uint32_t dwords[6], uint8_t vals[32]) {{
                 f'{execution_backend_ctor_init}{fields} {{\n'
                 f'{constants}{selector_validation}'
                 '  is_vgpr_ = is_vgpr_operand_type(opr_type);\n'
+                f'{executable_scalar}'
                 '}'
             )
 

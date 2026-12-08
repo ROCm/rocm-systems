@@ -10,9 +10,8 @@
 use std::ffi::c_void;
 use std::ptr::NonNull;
 
-/// Maximum mip levels accepted by GFX12 resource descriptors.
+/// Mip entry capacity of the bridge ABI. Native layout limits are smaller.
 pub const MAX_MIP_LEVELS: usize = 32;
-const MAX_MIP_LEVELS_U32: u32 = 32;
 
 /// Texture dimensions passed to `AddrLib3`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -167,10 +166,20 @@ unsafe extern "C" {
 }
 
 fn valid_request(request: SurfaceRequest) -> bool {
+    // AddrLib2 and AddrLib3 use fixed-size native mip arrays. Array
+    // layers do not extend a mip chain, but the depth of a 3D texture does.
+    let native_limit = if request.family == 0x98 { 17 } else { 16 };
+    let longest = match request.resource_type {
+        ResourceType::Texture1D => request.width,
+        ResourceType::Texture2D => request.width.max(request.height),
+        ResourceType::Texture3D => request.width.max(request.height).max(request.slices),
+    };
     request.width != 0
         && request.height != 0
         && request.slices != 0
-        && (1..=MAX_MIP_LEVELS_U32).contains(&request.mip_levels)
+        && (request.resource_type != ResourceType::Texture1D || request.height == 1)
+        && (1..=native_limit).contains(&request.mip_levels)
+        && request.mip_levels <= u32::BITS - longest.leading_zeros()
         && matches!(request.bits_per_pixel, 8 | 16 | 32 | 64 | 128)
 }
 
