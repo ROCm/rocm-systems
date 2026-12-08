@@ -87,6 +87,10 @@
 #if defined(USE_RO_OFI)
 #ifndef __HIP_DEVICE_COMPILE__
 #include "reverse_offload_ofi/backend_ro_ofi.hpp"
+#else
+/* Device compilation: include only the minimal declaration of ROOFIBackend
+ * (backend_ro_ofi.hpp cannot compile in device mode due to host-only headers). */
+#include "reverse_offload_ofi/backend_ro_ofi_device_fwd.hpp"
 #endif
 #include "reverse_offload_ofi/context_ro_ofi_tmpl_device.hpp"
 #endif
@@ -1288,6 +1292,13 @@ struct DirectBackend<BackendType::IPC_BACKEND> {
 };
 #endif
 
+#if defined(USE_RO_OFI)
+template <>
+struct DirectBackend<BackendType::RO_OFI_BACKEND> {
+  using Type = ROOFIBackend;
+};
+#endif
+
 template <BackendType B>
 __device__ __forceinline__ typename DirectBackend<B>::Type *get_backend(
     Backend *b) {
@@ -1314,6 +1325,9 @@ __device__ __forceinline__ bool direct_create_ctx(int64_t options,
       ->create_ctx(options, ctx);
 #elif defined(USE_RO)
   return get_backend<BackendType::RO_BACKEND>(constmem.backend_proxy)
+      ->create_ctx(options, ctx);
+#elif defined(USE_RO_OFI)
+  return get_backend<BackendType::RO_OFI_BACKEND>(constmem.backend_proxy)
       ->create_ctx(options, ctx);
 #elif defined(USE_IPC)
   return get_backend<BackendType::IPC_BACKEND>(constmem.backend_proxy)
@@ -1343,6 +1357,9 @@ __device__ __forceinline__ void direct_destroy_ctx(rocshmem_ctx_t *ctx) {
       ->destroy_ctx(ctx);
 #elif defined(USE_RO)
   get_backend<BackendType::RO_BACKEND>(constmem.backend_proxy)->destroy_ctx(ctx);
+#elif defined(USE_RO_OFI)
+  get_backend<BackendType::RO_OFI_BACKEND>(constmem.backend_proxy)
+      ->destroy_ctx(ctx);
 #elif defined(USE_IPC)
   get_backend<BackendType::IPC_BACKEND>(constmem.backend_proxy)
       ->destroy_ctx(ctx);
