@@ -767,8 +767,12 @@ VirtualGPU::HwQueueTracker::~HwQueueTracker() {
   // Every consumer of a pinned wait owns a use, or precedes one, on this queue. ~VirtualGPU
   // drained the queue first, so that also holds for AQL waiters no fence use followed.
   ReleaseAllPins();
+  std::vector<ProfilingSignal*> pool_returns;
   for (auto& signal : signal_list_) {
-    signal->release();
+    GiveUpSignal(signal, pool_returns);
+  }
+  if (!pool_returns.empty()) {
+    gpu_.dev().ReturnQueueSignals(pool_returns);
   }
 }
 
@@ -782,6 +786,22 @@ VirtualGPU::LegacySignalTracker::~LegacySignalTracker() {
   while (!idle_irq_signals_.empty()) {
     idle_irq_signals_.top()->release();
     idle_irq_signals_.pop();
+  }
+}
+
+// ================================================================================================
+void VirtualGPU::HwQueueTracker::GiveUpSignal(ProfilingSignal* signal,
+                                              std::vector<ProfilingSignal*>& pool_returns) {
+  if (signal->queue_pool_ >= 0) {
+    // Harvest the last use's timing now, while this VirtualGPU exists: the harvest reads it through
+    // Timestamp::gpu(), and a Timestamp does not keep its VirtualGPU alive. Afterwards the
+    // Timestamp keeps the times itself, so an event that outlives the queue still reads them.
+    ProcessSignalTiming(signal);
+    // The tracker's reference goes to the pool, which hands the signal out again only once no
+    // one else (an event, a pinned wait, an async handler) holds it
+    pool_returns.push_back(signal);
+  } else {
+    signal->release();
   }
 }
 
@@ -801,21 +821,27 @@ VirtualGPU::RetiringSignalTracker::~RetiringSignalTracker() {
   }
   ReleasePins(/*release_all=*/true);
   ReleaseHeldSignals();
+  // Every signal here came from the device pool and goes back to it in one call; ~HwQueueTracker
+  // returns the ring's signals the same way
+  std::vector<ProfilingSignal*> pool_returns;
   for (ProfilingSignal* signal : idle_device_signals_) {
     disarm(signal);
-    signal->release();
+    GiveUpSignal(signal, pool_returns);
   }
   for (ProfilingSignal* signal : idle_host_signals_) {
     disarm(signal);
-    signal->release();
+    GiveUpSignal(signal, pool_returns);
   }
   for (ProfilingSignal* signal : idle_irq_signals_) {
     disarm(signal);
-    signal->release();
+    GiveUpSignal(signal, pool_returns);
   }
+  // GiveUpSignal harvests their last use, which is retired
   for (ProfilingSignal* signal : parked_signals_) {
-    ProcessSignalTiming(signal);
-    signal->release();
+    GiveUpSignal(signal, pool_returns);
+  }
+  if (!pool_returns.empty()) {
+    gpu_.dev().ReturnQueueSignals(pool_returns);
   }
 }
 
@@ -823,9 +849,7 @@ VirtualGPU::RetiringSignalTracker::~RetiringSignalTracker() {
 uint64_t VirtualGPU::HwQueueTracker::SignalAttributes(bool& interrupt) const {
   // Use interrupts when active wait is disabled to avoid extra polling on the CPU.
   interrupt |= !gpu_.dev().ActiveWait();
-  // Check if the interrupt was requested for the signal
-  return (interrupt && gpu_.dev().settings().system_scope_signal_) ? 0
-                                                                   : HSA_AMD_SIGNAL_AMD_GPU_ONLY;
+  return gpu_.dev().QueueSignalAttributes(interrupt);
 }
 
 // ================================================================================================
@@ -841,14 +865,12 @@ bool VirtualGPU::HwQueueTracker::CreateSignal(ProfilingSignal* signal, bool inte
 
 // ================================================================================================
 bool VirtualGPU::HwQueueTracker::CreateSignals(uint32_t count, bool interrupt,
-                                               std::vector<ProfilingSignal*>& signals,
-                                               bool device_memory) const {
+                                               std::vector<ProfilingSignal*>& signals) const {
   const uint64_t attributes = SignalAttributes(interrupt);
   std::vector<hsa_signal_t> handles(count);
   bool in_device_memory = false;
-  if (!gpu_.dev().CreateSignals(count, 0, attributes, /*batched=*/gpu_.dev().QueueDeviceSignals(),
-                                gpu_.dev().QueueDeviceSignals() && device_memory, handles.data(),
-                                in_device_memory)) {
+  if (!gpu_.dev().CreateSignals(count, 0, attributes, /*batched=*/false, /*device_memory=*/false,
+                                handles.data(), in_device_memory)) {
     return false;
   }
   signals.reserve(signals.size() + count);
@@ -865,7 +887,8 @@ bool VirtualGPU::HwQueueTracker::CreateSignals(uint32_t count, bool interrupt,
 
 // ================================================================================================
 bool VirtualGPU::HwQueueTracker::Create() {
-  if (!CreateSignals(ROC_SIGNAL_POOL_SIZE, /*interrupt=*/false, signal_list_)) {
+  if (!NewSignals(ROC_SIGNAL_POOL_SIZE, /*interrupt=*/false, signal_list_,
+                  /*device_memory=*/true)) {
     return false;
   }
   // Add extra signals with the interrupts for the callbacks
@@ -873,7 +896,10 @@ bool VirtualGPU::HwQueueTracker::Create() {
     constexpr uint32_t kNumIrqSignals = 5;
     constexpr bool kEnableInterrupt = true;
     std::vector<ProfilingSignal*> irq_signals;
-    if (!CreateSignals(kNumIrqSignals, kEnableInterrupt, irq_signals)) {
+    // Interrupt signals live in host memory, which the host that waits on them reads locally.
+    // Measured on MI300X with them in device memory: back-to-back kernel + callback pairs took
+    // about 650 us each instead of 25-30 us, and launches with start/stop events 4 us longer.
+    if (!NewSignals(kNumIrqSignals, kEnableInterrupt, irq_signals, /*device_memory=*/false)) {
       return false;
     }
     // Arms and fences them: another thread may submit their first use
@@ -994,11 +1020,12 @@ void VirtualGPU::RetiringSignalTracker::ProbeFence(size_t first_offset) {
 // ================================================================================================
 ProfilingSignal* VirtualGPU::RetiringSignalTracker::TakeHostSignal() {
   if (idle_host_signals_.empty()) {
-    if (!CreateSignals(kIdleBatch, /*interrupt=*/false, idle_host_signals_,
-                       /*device_memory=*/false)) {
+    std::vector<ProfilingSignal*> refill;
+    if (!NewSignals(kIdleRefill, /*interrupt=*/false, refill, /*device_memory=*/false)) {
       return nullptr;
     }
-    PreparePooledSignals(idle_host_signals_);
+    PreparePooledSignals(refill);
+    idle_host_signals_.insert(idle_host_signals_.end(), refill.begin(), refill.end());
   }
   ProfilingSignal* host_signal = idle_host_signals_.back();
   idle_host_signals_.pop_back();
@@ -1011,9 +1038,9 @@ void VirtualGPU::RetiringSignalTracker::PlaceForUse(bool host_memory) {
   if (current->in_device_memory_ != host_memory) {
     return;
   }
-  // Device memory ran out and no idle device signal is left: the host signal in the slot is the
-  // best there is, so keep it rather than swap it for another host signal
-  if (!host_memory && plain_batch_in_host_memory_ && idle_device_signals_.empty()) {
+  // The last refill came in host memory and no idle device signal is left: the host signal in the
+  // slot is the best there is, so keep it rather than swap it for another host signal
+  if (!host_memory && plain_refill_in_host_memory_ && idle_device_signals_.empty()) {
     return;
   }
   ProfilingSignal* replacement =
@@ -1072,39 +1099,43 @@ void VirtualGPU::RetiringSignalTracker::RecycleParked() {
 ProfilingSignal* VirtualGPU::RetiringSignalTracker::TakeIdleSignal(bool interrupt) {
   if (interrupt) {
     if (idle_irq_signals_.empty()) {
-      std::unique_ptr<ProfilingSignal> signal(new ProfilingSignal(gpu_.dev().SignalHints()));
-      if (!CreateSignal(signal.get(), /*interrupt=*/true)) {
+      std::vector<ProfilingSignal*> refill;
+      // In host memory, as the first ones (see Create)
+      if (!NewSignals(kIrqRefill, /*interrupt=*/true, refill, /*device_memory=*/false)) {
         return nullptr;
       }
-      PreparePooledSignals({signal.get()});
-      return signal.release();
+      PreparePooledSignals(refill);
+      idle_irq_signals_.insert(idle_irq_signals_.end(), refill.begin(), refill.end());
     }
     ProfilingSignal* signal = idle_irq_signals_.back();
     idle_irq_signals_.pop_back();
     return signal;
   }
-  // Plain: an idle device-memory signal, else one of a new batch. A plain swap-in from ActiveSignal
-  // gets one too; PlaceForUse then puts the memory kind the use needs in the slot.
+  // Plain: an idle device-memory signal, else one of a refill from the device pool. A plain
+  // swap-in from ActiveSignal gets one too; PlaceForUse then puts the memory kind the use needs in
+  // the slot.
   if (idle_device_signals_.empty()) {
-    // Device memory ran out (the last batch fell back to host memory): reuse idle host signals and
-    // allocate only when no idle signal is left, which also tries device memory again. New
-    // signals then come only from real demand, so a long shortage doesn't keep adding batches.
-    if (plain_batch_in_host_memory_ && !idle_host_signals_.empty()) {
+    // The last refill came in host memory (a device batch could not be allocated): reuse idle
+    // host signals and take a refill only when no idle signal is left; the pool tries device
+    // memory again once the fallback's host signals are used up. New signals come only from real
+    // demand, so a long shortage doesn't keep adding batches.
+    if (plain_refill_in_host_memory_ && !idle_host_signals_.empty()) {
       ProfilingSignal* signal = idle_host_signals_.back();
       idle_host_signals_.pop_back();
       return signal;
     }
-    std::vector<ProfilingSignal*> batch;
-    if (!CreateSignals(kIdleBatch, /*interrupt=*/false, batch)) {
+    std::vector<ProfilingSignal*> refill;
+    if (!NewSignals(kIdleRefill, /*interrupt=*/false, refill, /*device_memory=*/true)) {
       return nullptr;
     }
-    PreparePooledSignals(batch);
-    // A batch is all device memory or, after a failed device allocation, all host memory
-    plain_batch_in_host_memory_ = !batch.front()->in_device_memory_;
-    for (ProfilingSignal* signal : batch) {
+    PreparePooledSignals(refill);
+    // A refill comes from one pool: all device memory or, after a device batch could not be
+    // allocated, all host memory
+    plain_refill_in_host_memory_ = !refill.front()->in_device_memory_;
+    for (ProfilingSignal* signal : refill) {
       KeepIdleSignal(signal);
     }
-    if (plain_batch_in_host_memory_) {
+    if (plain_refill_in_host_memory_) {
       ProfilingSignal* signal = idle_host_signals_.back();
       idle_host_signals_.pop_back();
       return signal;
@@ -1113,6 +1144,16 @@ ProfilingSignal* VirtualGPU::RetiringSignalTracker::TakeIdleSignal(bool interrup
   ProfilingSignal* signal = idle_device_signals_.back();
   idle_device_signals_.pop_back();
   return signal;
+}
+
+// ================================================================================================
+bool VirtualGPU::RetiringSignalTracker::NewSignals(uint32_t count, bool interrupt,
+                                                   std::vector<ProfilingSignal*>& signals,
+                                                   bool device_memory) {
+  // The kind CreateSignals would make: without active wait every queue signal has an interrupt,
+  // as in SignalAttributes
+  interrupt |= !gpu_.dev().ActiveWait();
+  return gpu_.dev().AcquireQueueSignals(interrupt, device_memory, count, signals);
 }
 
 // ================================================================================================
@@ -3833,6 +3874,12 @@ bool VirtualGPU::create() {
 
 // ================================================================================================
 VirtualGPU::ManagedBuffer::~ManagedBuffer() {
+  if (!pooled_chunk_signals_.empty()) {
+    // ~VirtualGPU drained the queue, whose barrier packets are the only users of these signals
+    gpu_.dev().ReturnQueueSignals(pooled_chunk_signals_);
+    pooled_chunk_signals_.clear();
+    std::fill(pool_signal_.begin(), pool_signal_.end(), hsa_signal_t{0});
+  }
   for (auto& it : pool_signal_) {
     if (it.handle != 0) {
       Hsa::signal_destroy(it);
@@ -3870,10 +3917,21 @@ bool VirtualGPU::ManagedBuffer::Create(Device::MemorySegment mem_segment) {
   if (pool_base_ == nullptr) {
     return false;
   }
+  if (gpu_.dev().QueueDeviceSignals()) {
+    // GPU-only signals without an interrupt, which the barrier packets below wait on; with active
+    // wait the queue's ring takes the same kind, so both come from one pool
+    if (!gpu_.dev().AcquireQueueSignals(/*interrupt=*/false, /*device_memory=*/true,
+                                        num_chunk_signals_, pooled_chunk_signals_)) {
+      return false;
+    }
+    for (uint32_t chunk = 0; chunk < num_chunk_signals_; ++chunk) {
+      pool_signal_[chunk] = pooled_chunk_signals_[chunk]->signal_;
+    }
+    return true;
+  }
   bool in_device_memory = false;
   if (!gpu_.dev().CreateSignals(num_chunk_signals_, 0, HSA_AMD_SIGNAL_AMD_GPU_ONLY,
-                                /*batched=*/gpu_.dev().QueueDeviceSignals(),
-                                gpu_.dev().QueueDeviceSignals(), pool_signal_.data(),
+                                /*batched=*/false, /*device_memory=*/false, pool_signal_.data(),
                                 in_device_memory)) {
     std::fill(pool_signal_.begin(), pool_signal_.end(), hsa_signal_t{0});
     return false;

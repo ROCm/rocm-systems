@@ -27,6 +27,7 @@
 
 
 #include <atomic>
+#include <deque>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -87,6 +88,8 @@ class ProfilingSignal : public amd::ReferenceCountedObject {
   uint32_t event_id_ = 0;          //!< amd_signal_t::event_id, which never changes
   bool binary_use_ = false;  //!< The current use starts at 1 and only its packet decrements it
   bool timed_use_ = true;    //!< The current use captures timestamps
+  //! Device queue signal pool the signal came from, or -1
+  int8_t queue_pool_ = -1;
   //! Bit 0: a host check or wait on any thread saw the current use's value reach 0, unlike
   //! use_retired_, which only the owning tracker updates. The other bits count uses, so a check
   //! that loaded the previous use can't mark this one. Holders keep the signal from being reused,
@@ -630,12 +633,21 @@ class Device : public NullDevice {
   //! Creates signals, from one allocation when batched, else from the ROCr signal pool.
   //! A batch costs an allocation, so batched is for pooled signals. device_memory places the
   //! batch in device memory, which requires a batch. Each signal is destroyed individually
-  //! either way. in_device_memory reports where the signals were placed.
+  //! either way. in_device_memory reports where the signals were placed. A device batch that
+  //! cannot be allocated falls back to host memory, or fails if host_fallback is false.
   bool CreateSignals(uint32_t count, hsa_signal_value_t initial_value, uint64_t attributes,
                      bool batched, bool device_memory, hsa_signal_t* signals,
-                     bool& in_device_memory) const;
+                     bool& in_device_memory, bool host_fallback = true) const;
   //! True if queue completion signals are batched in device memory
   bool QueueDeviceSignals() const { return queue_device_signals_; }
+  //! ROCr signal attributes of a queue signal with or without interrupt
+  uint64_t QueueSignalAttributes(bool interrupt) const;
+  //! Takes count queue signals of one kind from the device's pool, reset and not armed; the caller
+  //! owns one reference to each
+  bool AcquireQueueSignals(bool interrupt, bool device_memory, uint32_t count,
+                           std::vector<ProfilingSignal*>& signals) const;
+  //! Gives pooled signals back with the caller's reference; the caller's queue must be drained
+  void ReturnQueueSignals(const std::vector<ProfilingSignal*>& signals) const;
   //! A batched command keeps its completion signal until the batch completes, and replacing a
   //! device-memory signal costs a device allocation, so those queues complete batches sooner
   size_t SubmissionBatchLimit() const override {
@@ -910,6 +922,20 @@ class Device : public NullDevice {
   //! Armed HW events that graphs take their signal sets from and give back when destroyed
   mutable std::vector<void*> graph_hw_events_;
   mutable std::mutex graph_hw_events_lock_;
+  //! Queue signal pool for one kind: interrupt or not, device or host memory
+  struct QueueSignalPool {
+    std::vector<ProfilingSignal*> free_;     //!< Only the pool holds these; ready to hand out
+    std::deque<ProfilingSignal*> pending_;   //!< Given back while another holder remained
+    //! Device-memory pools: host signals requests still take after a failed device batch
+    uint32_t fallback_left_ = 0;
+  };
+  //! Indexed (interrupt ? 2 : 0) + (host memory ? 1 : 0)
+  mutable QueueSignalPool queue_signal_pools_[4];
+  mutable std::mutex queue_signal_pool_lock_;
+  //! Moves pending signals that only the pool still holds to free_
+  void RecycleQueueSignals(QueueSignalPool& pool, std::unique_lock<std::mutex>& lock) const;
+  //! Resets signals to the state of new ones
+  void ResetQueueSignals(const std::vector<ProfilingSignal*>& signals) const;
   bool pcie_stores_need_flush_ = true;  //!< Stores to device memory come over PCIe through HDP
   //! AQL completion signal handles carry hints; set by ResolveCpFirmwareCaps while other threads
   //! may create signals
