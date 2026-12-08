@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include "rocjitsu/isa/arch/amdgpu/shared/vgpr_msb.h"
 #include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/register_set.h"
 #include "rocjitsu/vm/amdgpu/memory_pipeline.h"
@@ -64,10 +65,21 @@ struct InstructionTiming {
   /// @brief Classify a decoded instruction, taking ownership of it.
   /// @details Register hazards come from InstDefUse at @p wave_size, so a
   /// wave-mask SGPR operand covers one SGPR in Wave32 and a pair in Wave64.
-  /// No VGPR-MSB analysis is applied: on gfx1250 a VGPR is compared by its
-  /// encoded index, without its bank. Every access to a physical VGPR encodes
-  /// the same index, so a dependency is never missed, but the same index in
-  /// different banks aliases. Selector-encoded special registers (e.g.
+  /// On gfx1250 a VGPR operand is the physical register of the bank
+  /// MODE.VGPR_MSB selects for its role:
+  ///
+  /// @code
+  ///   s_set_vgpr_msb 0x50          ; dst bank 1, src2 bank 1
+  ///   v_wmma ... v[0:7] ... v[0:7] ; writes v[256:263], reads v[256:263]
+  /// @endcode
+  ///
+  /// With @p vgpr_msb, the banks a caller followed in program order, the same
+  /// encoded index in different banks is a different register; an operand
+  /// whose bank is unknown, after a MODE write from an SGPR, reads and writes
+  /// all four. Without it a VGPR is compared by its encoded index: every
+  /// access to a physical VGPR encodes the same index, so a dependency is
+  /// never missed, but the same index in different banks aliases.
+  /// Selector-encoded special registers (e.g.
   /// `s_mov_b32 exec_lo, ...`) are not visible to InstDefUse. Counters come
   /// from the decoder's memory-issue obligations, or from the block if none
   /// are recorded; a message that returns a value (`s_sendmsg_rtn_*`) issues
@@ -77,9 +89,15 @@ struct InstructionTiming {
   /// @param inst Decoded instruction.
   /// @param pc Byte address the instruction was fetched from.
   /// @param wave_size Lanes in the wave that executes it, 32 or 64.
+  /// @param vgpr_msb The VGPR bank of each operand role before the instruction
+  ///        executes, in S_SET_VGPR_MSB field order (src0, src1, src2, dst):
+  ///        for a wave about to execute it, unpack_vgpr_msb_banks() of
+  ///        Wavefront::vgpr_msb_mode(). Null for an architecture without VGPR
+  ///        banks, or to compare VGPRs by encoded index.
   /// @returns The timing view, or nullopt for an instruction in no execution block.
   static std::optional<InstructionTiming> classify(std::unique_ptr<const Instruction> inst,
-                                                   uint64_t pc, uint8_t wave_size);
+                                                   uint64_t pc, uint8_t wave_size,
+                                                   const VgprMsbBanks *vgpr_msb = nullptr);
 };
 
 } // namespace rocjitsu::amdgpu
