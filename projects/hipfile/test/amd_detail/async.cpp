@@ -953,27 +953,32 @@ struct AsyncIoOp : public ::testing::Test {
         EXPECT_CALL(*mstream, fixedFileOffset).Times(AnyNumber()).WillRepeatedly(Return(fixed_file_offset));
         EXPECT_CALL(*mstream, fixedIOSize).Times(AnyNumber()).WillRepeatedly(Return(fixed_io_size));
         EXPECT_CALL(*mstream, pageAligned).Times(AnyNumber()).WillRepeatedly(Return(true));
-        EXPECT_CALL(*mbuffer, getBuffer);
+        EXPECT_CALL(*mbuffer, getBuffer).Times(AnyNumber());
+        // What the stats record of a transfer reads.
+        EXPECT_CALL(*mbuffer, getGpuId).Times(AnyNumber()).WillRepeatedly(Return(0));
+        EXPECT_CALL(*mfile, dioOffsetAlign).Times(AnyNumber());
+        EXPECT_CALL(*mfile, dioMemAlign).Times(AnyNumber());
         op = std::shared_ptr<AsyncOpFallback>(new AsyncOpFallback(
             io_type, mfile, mbuffer, mstream, &size, &file_offset, &buffer_offset, &bytes_transferred));
     }
-    StrictMock<MHip>                     mhip;
-    StrictMock<MSys>                     msys;
-    StrictMock<MAsyncMonitor>            masync_monitor;
-    std::shared_ptr<StrictMock<MFile>>   mfile;
-    std::shared_ptr<StrictMock<MBuffer>> mbuffer;
-    std::shared_ptr<StrictMock<MStream>> mstream;
-    IoType                               io_type             = IoType::Read;
-    size_t                               size                = 1_MiB;
-    hoff_t                               file_offset         = 0;
-    hoff_t                               buffer_offset       = 0;
-    ssize_t                              bytes_transferred   = 0;
-    bool                                 fixed_buffer_offset = false;
-    bool                                 fixed_file_offset   = false;
-    bool                                 fixed_io_size       = false;
-    std::shared_ptr<void>                op_data;
-    std::shared_ptr<void>                bounce_buffer;
-    std::shared_ptr<AsyncOpFallback>     op;
+    StrictMock<MHip>                      mhip;
+    StrictMock<MSys>                      msys;
+    ::testing::NiceMock<MStatsCollection> mstats;
+    StrictMock<MAsyncMonitor>             masync_monitor;
+    std::shared_ptr<StrictMock<MFile>>    mfile;
+    std::shared_ptr<StrictMock<MBuffer>>  mbuffer;
+    std::shared_ptr<StrictMock<MStream>>  mstream;
+    IoType                                io_type             = IoType::Read;
+    size_t                                size                = 1_MiB;
+    hoff_t                                file_offset         = 0;
+    hoff_t                                buffer_offset       = 0;
+    ssize_t                               bytes_transferred   = 0;
+    bool                                  fixed_buffer_offset = false;
+    bool                                  fixed_file_offset   = false;
+    bool                                  fixed_io_size       = false;
+    std::shared_ptr<void>                 op_data;
+    std::shared_ptr<void>                 bounce_buffer;
+    std::shared_ptr<AsyncOpFallback>      op;
 };
 
 TEST_F(AsyncIoOp, bindIncreasingSizeReturnsError)
@@ -1238,6 +1243,64 @@ TEST_P(AsyncIoOpWithParams, cpuCopyDoesFileIoOnThePool)
     pool_task();
     ASSERT_TRUE(op->join());
     ASSERT_EQ(op->chunk_bytes_copied, size);
+}
+
+// The staged fallback path is one transfer to the stats, however many chunks it takes.
+TEST_P(AsyncIoOpWithParams, transferIsCountedOnceInStats)
+{
+    const size_t chunk     = size / 2;
+    op->bounce_buffer_size = chunk;
+    EXPECT_CALL(*mfile, bufferedFd).Times(2);
+    EXPECT_CALL(mstats, addIo(io_type, StatsBackend::Fallback, size, _, _, 0));
+    EXPECT_CALL(mstats, error).Times(0);
+    for (int i{0}; i < 2; ++i) {
+        if (io_type == IoType::Read) {
+            EXPECT_CALL(msys, pread).WillOnce(Return(chunk)).RetiresOnSaturation();
+        }
+        else {
+            op->chunk_bytes_copied = chunk;
+            EXPECT_CALL(msys, pwrite).WillOnce(Return(chunk)).RetiresOnSaturation();
+        }
+        async_io_cpu_copy(op.get());
+        async_io_advance(op.get());
+    }
+    EXPECT_CALL(masync_monitor, completeOp);
+    async_io_cleanup(op.get());
+    ASSERT_EQ(bytes_transferred, static_cast<ssize_t>(size));
+}
+
+TEST_P(AsyncIoOpWithParams, failedTransferIsCountedAsOneError)
+{
+    if (io_type == IoType::Read) {
+        EXPECT_CALL(msys, pread).WillOnce(Throw(std::system_error(EIO, std::generic_category())));
+    }
+    else {
+        op->chunk_bytes_copied = size;
+        EXPECT_CALL(msys, pwrite).WillOnce(Throw(std::system_error(EIO, std::generic_category())));
+    }
+    EXPECT_CALL(*mfile, bufferedFd);
+    EXPECT_CALL(mstats, addIo).Times(0);
+    EXPECT_CALL(mstats, error(io_type, StatsBackend::Fallback, size, 0));
+    async_io_cpu_copy(op.get());
+    async_io_advance(op.get());
+    EXPECT_CALL(masync_monitor, completeOp);
+    async_io_cleanup(op.get());
+    ASSERT_LT(bytes_transferred, 0);
+}
+
+// A fallback op queued behind a fastpath transfer that succeeded never runs, so it isn't a transfer.
+TEST_P(AsyncIoOpWithParams, unusedFailoverOpIsNotCountedInStats)
+{
+    op->failover                   = std::make_shared<AsyncFailoverState>();
+    op->bytes_transferred_internal = -1;
+    op->write_result               = false;
+    EXPECT_CALL(mstats, addIo).Times(0);
+    EXPECT_CALL(mstats, error).Times(0);
+    async_failover_gate(op.get());
+    async_io_cpu_copy(op.get());
+    async_io_advance(op.get());
+    EXPECT_CALL(masync_monitor, completeOp);
+    async_io_cleanup(op.get());
 }
 
 struct AsyncIoOpSignalSlot : public AsyncIoOpWithParams {

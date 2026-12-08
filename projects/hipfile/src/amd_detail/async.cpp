@@ -302,6 +302,7 @@ async_io_cleanup(void *userargs)
         bytes_transferred          = op->bytes_transferred;
         bytes_transferred_internal = op->bytes_transferred_internal;
         publish                    = op->write_result && op->committed;
+        op->finish();
     }
     try {
         Context<AsyncMonitor>::get()->completeOp(op);
