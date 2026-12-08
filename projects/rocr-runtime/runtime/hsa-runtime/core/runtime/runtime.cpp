@@ -2061,6 +2061,7 @@ hsa_status_t Runtime::IPCAttach(const hsa_amd_ipc_memory_t* handle, size_t len, 
       if (cpu_explicit) return HSA_STATUS_ERROR_INVALID_AGENT;
       cpu_requested = false;
     }
+  }
 
   /* if cpu_agent access needs to be set on an imported memory via dma-buf path, 
   importUnmapped=true -> keep BO alive -> CPU mmap -> manual per-GPU VA maps into
