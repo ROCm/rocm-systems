@@ -226,6 +226,8 @@ set(SRC_FILES
   algorithms/dda/broadcast/broadcast_dda_fabric_ll128_twoshot.h
   algorithms/dda/broadcast/broadcast_dda_fabric_ll128_dpx_twoshot.h
   algorithms/dda/broadcast/broadcast_dda_fabric_ll128_dpx_v1.h
+  algorithms/dda/broadcast/broadcast_dda_fabric_ll128_dpx_b.h
+  algorithms/dda/broadcast/broadcast_dda_fabric_ll128_dpx_a.h
   algorithms/dda/dda_init_detail.h
   algorithms/dda/reduce_scatter/dda_reduce_scatter.h
   include/debug.h

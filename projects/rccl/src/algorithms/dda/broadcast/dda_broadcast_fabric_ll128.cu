@@ -12,6 +12,8 @@
 #include "algorithms/dda/broadcast/broadcast_dda_fabric_ll128.h"
 #include "algorithms/dda/broadcast/broadcast_dda_fabric_ll128_dpx_twoshot.h"
 #include "algorithms/dda/broadcast/broadcast_dda_fabric_ll128_dpx_v1.h"
+#include "algorithms/dda/broadcast/broadcast_dda_fabric_ll128_dpx_b.h"
+#include "algorithms/dda/broadcast/broadcast_dda_fabric_ll128_dpx_a.h"
 #include "algorithms/dda/fabric/fabric_gpu_barrier.h" // dda::common::kDdaMaxNranks
 #include "checks.h"
 #include "comm.h"
@@ -36,6 +38,8 @@ RCCL_PARAM(DdaDpxScaleInPct, "DDA_DPX_SCALE_IN_PCT", 25);
 RCCL_PARAM(DdaBcForceDpx, "DDA_BC_FORCE_DPX", 0);
 RCCL_PARAM(DdaBcForceTwoShot, "DDA_BC_FORCE_TWO_SHOT", 0);
 RCCL_PARAM(DdaBcForceDpxV1, "DDA_BC_FORCE_DPX_V1", 0);
+RCCL_PARAM(DdaBcForceDpxA, "DDA_BC_FORCE_DPX_A", 0);
+RCCL_PARAM(DdaBcForceDpxB, "DDA_BC_FORCE_DPX_B", 0);
 
 namespace {
 
@@ -325,7 +329,79 @@ ncclResult_t ncclBroadcastDdaFabricLL128(const void* sendbuff, void* recvbuff, s
     }
   } else {
     // DPX V1 (f929e90 design: deferred Phase 1c, N-2 chunking)
-    if (rcclParamDdaBcForceDpxV1() > 0 && comm->nRanks >= 4 && comm->nRanks % 2 == 0) {
+    // DPX Kernel B: all-warps staging + SPX all-gather
+    if (rcclParamDdaBcForceDpxB() > 0 && comm->nRanks >= 4 && comm->nRanks % 2 == 0) {
+      using dda::common::ddaLL128BcDpxV1ChunkSlices;
+      const size_t slices_b = ddaLL128Slices(bytes);
+      const size_t cs_b = ddaLL128BcDpxV1ChunkSlices(slices_b, comm->nRanks);
+      const size_t bank_b = ddaBankSize(comm->ddaScratchBytes);
+      const int nNonRoot_b = comm->nRanks - 2;
+      const int budget_b = (int)ncclBroadcastDdaBlockBudget(comm);
+      const unsigned threads_b = ddaLL128BcThreads();
+      const int nwarps_b = (int)(threads_b / (unsigned)kDdaLL128Warp);
+      int bpp_b = budget_b / nNonRoot_b;
+      if (bpp_b < 1) bpp_b = 1;
+      { int bppNeed_b = (int)((cs_b + (size_t)nwarps_b - 1) / (size_t)nwarps_b);
+        if (bppNeed_b < 1) bppNeed_b = 1;
+        if (bpp_b > bppNeed_b) bpp_b = bppNeed_b; }
+      dim3 grid_b((unsigned)nNonRoot_b, (unsigned)bpp_b);
+      dim3 block_b(threads_b);
+      INFO(NCCL_COLL, "DDA Broadcast LL128 DPX-B: nRanks=%d root=%d bytes=%zu cs=%zu grid=%ux%u block=%u",
+           comm->nRanks, root, bytes, cs_b, grid_b.x, grid_b.y, block_b.x);
+      int8_t** peers_b = reinterpret_cast<int8_t**>(comm->ddaPeerPtrsDev);
+      const dda::common::DdaKernelParams params_b{comm->abortFlagDev};
+      const hipEvent_t stopEvent_b = rcclTakeAddonStopEvent(comm);
+      hipExtLaunchKernelGGL(
+        (dda::common::ddaBroadcastFabricLL128DpxB<0>),
+        grid_b, block_b, 0, stream,
+        /*startEvent=*/nullptr, stopEvent_b, /*flags=*/0,
+        peers_b, static_cast<int8_t*>(recvbuff),
+        static_cast<const int8_t*>(sendbuff),
+        bytes, comm->rank, comm->nRanks, root,
+        comm->ddaLLEpochDev, comm->ddaLLEpochLen,
+        slices_b, cs_b, bank_b, params_b);
+      CUDACHECK(cudaGetLastError());
+      return ncclSuccess;
+    } else
+    // DPX Kernel A: all-warps staging + DPX parity-split all-gather
+    if (rcclParamDdaBcForceDpxA() > 0 && comm->nRanks >= 4 && comm->nRanks % 2 == 0) {
+      using dda::common::ddaLL128BcDpxV1ChunkSlices;
+      using dda::common::DpxV1WsGeom;
+      using dda::common::ddaDpxV1WsGeom;
+      const size_t slices_a = ddaLL128Slices(bytes);
+      const size_t cs_a = ddaLL128BcDpxV1ChunkSlices(slices_a, comm->nRanks);
+      const size_t bank_a = ddaBankSize(comm->ddaScratchBytes);
+      const int nNonRoot_a = comm->nRanks - 2;
+      const int nwarps_a = (int)(ddaLL128BcThreads() / (unsigned)kDdaLL128Warp);
+      const int budget_a = (int)ncclBroadcastDdaBlockBudget(comm);
+      int wpp_a = (int)rcclParamDdaDpxWarpsPerPeer(); if (wpp_a < 1) wpp_a = 1;
+      int pct_a = (int)rcclParamDdaDpxScaleInPct(); if (pct_a < 1) pct_a = 1; if (pct_a > 99) pct_a = 99;
+      const int nSameParityPeers_a = (nNonRoot_a + 1) / 2;
+      DpxV1WsGeom ws_a = ddaDpxV1WsGeom(nwarps_a, wpp_a, pct_a, nSameParityPeers_a, budget_a);
+      { int bppNeed_a = (int)((cs_a + (size_t)ws_a.warpsPerPeer - 1) / (size_t)ws_a.warpsPerPeer);
+        if (bppNeed_a < 1) bppNeed_a = 1;
+        if (ws_a.bpp > bppNeed_a) ws_a.bpp = bppNeed_a; }
+      dim3 grid_a((unsigned)ws_a.gridWidth, (unsigned)ws_a.bpp);
+      dim3 block_a(ddaLL128BcThreads());
+      INFO(NCCL_COLL, "DDA Broadcast LL128 DPX-A: nRanks=%d root=%d bytes=%zu cs=%zu grid=%ux%u block=%u",
+           comm->nRanks, root, bytes, cs_a, grid_a.x, grid_a.y, block_a.x);
+      int8_t** peers_a = reinterpret_cast<int8_t**>(comm->ddaPeerPtrsDev);
+      const dda::common::DdaKernelParams params_a{comm->abortFlagDev};
+      const hipEvent_t stopEvent_a = rcclTakeAddonStopEvent(comm);
+      hipExtLaunchKernelGGL(
+        (dda::common::ddaBroadcastFabricLL128DpxA<0>),
+        grid_a, block_a, 0, stream,
+        /*startEvent=*/nullptr, stopEvent_a, /*flags=*/0,
+        peers_a, static_cast<int8_t*>(recvbuff),
+        static_cast<const int8_t*>(sendbuff),
+        bytes, comm->rank, comm->nRanks, root,
+        comm->ddaLLEpochDev, comm->ddaLLEpochLen,
+        slices_a, cs_a, bank_a, params_a,
+        ws_a.warpsPerPeer, ws_a.suWarps, ws_a.siWarps, ws_a.peersPerBlock);
+      CUDACHECK(cudaGetLastError());
+      return ncclSuccess;
+    } else
+        if (rcclParamDdaBcForceDpxV1() > 0 && comm->nRanks >= 4 && comm->nRanks % 2 == 0) {
       using dda::common::ddaLL128BcDpxV1ChunkSlices;
       using dda::common::DpxV1WsGeom;
       using dda::common::ddaDpxV1WsGeom;
