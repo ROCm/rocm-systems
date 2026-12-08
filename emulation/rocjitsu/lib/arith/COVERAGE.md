@@ -268,7 +268,8 @@ DX10_CLAMP_OFF; conversions also suppress them for an encoded OMOD.
 - FP16, FP32 and FP64 truncation to integers reports INVALID for NaN or out-of-range inputs
   and INPUT_DENORM. CLAMP without OMOD adds INEXACT for a discarded fraction.
 - Unary NORM_I16/U16_F16, PACK_B32_F16 and the RDNA4 FP8/BF8 PK/SR narrowing report INVALID
-  and INPUT_DENORM. CLAMP or OMOD suppresses the unary normalization causes.
+  and INPUT_DENORM. CLAMP suppresses the unary normalization causes on every target; a
+  nonzero OMOD suppresses them only before gfx12.
 - I32/U32 to FP64, FLOOR/NEAREST I32_F32, packed normalized conversions, PK_RTZ_F16_F32,
   PK_I16/U16_F32 and PK_U8_F32 accept explicit reporting and leave status unchanged.
 

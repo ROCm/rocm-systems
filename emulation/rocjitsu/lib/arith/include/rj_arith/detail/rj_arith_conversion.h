@@ -269,8 +269,8 @@ int rj_arith_v_cvt_pk_u16_u32_w64(uint64_t flags, uint64_t exec_mask, uint64_t i
 
 // RDNA packed normalized conversions leave FP status unchanged. Unary normalized
 // conversion reports INVALID for a selected signaling NaN and INPUT_DENORM for an
-// unflushed subnormal. An encoded CLAMP or OMOD suppresses both. Before gfx12,
-// DX10_CLAMP also suppresses both. Strict-with-status requires writable storage
+// unflushed subnormal. An encoded CLAMP suppresses both. Before gfx12, a nonzero
+// OMOD or DX10_CLAMP also suppresses both. Strict-with-status requires writable storage
 // for an active unary operation. Compatibility(null) selects its numeric mode.
 // On CDNA, bit_exact_strict_with_fp_status is supported only on non-DPP _gfx950 packed
 // normalized conversions (v_cvt_pk_norm_{i16,u16}_{f16,f32}_w{32,64}_gfx950), where MI350X
@@ -398,8 +398,9 @@ int rj_arith_v_cvt_norm_u16_f16_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
 // Wave64 normalized conversions use the same VGPR layouts, modifiers and
 // semantics. On RDNA, packed normalization is silent. Unary F16 normalization can report
 // INVALID for a signaling NaN and INPUT_DENORM for a retained subnormal. Pre-gfx12 needs
-// DX10_CLAMP_OFF. Encoded CLAMP or OMOD suppresses both causes. Active mode 3 requires
-// writable storage. For the unary exports Compatibility(null) selects strict numeric mode.
+// DX10_CLAMP_OFF. Encoded CLAMP suppresses both causes; nonzero OMOD does so only pre-gfx12. Active
+// mode 3 requires writable storage. For the unary exports Compatibility(null) selects strict
+// numeric mode.
 int rj_arith_v_cvt_pk_norm_i16_f32_w64(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *const *d,
                                        const uint32_t *const *a, const uint32_t *const *b);

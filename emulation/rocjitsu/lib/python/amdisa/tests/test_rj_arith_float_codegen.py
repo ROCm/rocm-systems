@@ -1138,7 +1138,10 @@ def test_normalized_conversion_layouts_and_state_contract(arch):
             assert ('RJ_ARITH_ALU_HIGH_A' in body) == (half and (vop3 or not packed))
             assert ('RJ_ARITH_ALU_HIGH_B' in body) == (packed and half and vop3)
             assert ('RJ_ARITH_ALU_HIGH_D' in body) == (not packed)
-            assert 'RJ_ARITH_ALU_OMOD_2' not in body
+            # Unary RDNA VOP3 forwards OMOD for its pre-gfx12 status suppression.
+            assert ('RJ_ARITH_ALU_OMOD_2' in body) == (
+                vop3 and not packed and arch.startswith('rdna')
+            )
             assert ('RJ_ARITH_ALU_CLAMP' in body) == (
                 vop3 and (packed or arch.startswith('rdna'))
             )

@@ -10016,9 +10016,9 @@ def test_vop3_integer_results_ignore_output_modifiers(
         source = execute_shared_path.read_text()
         start = source.index(f'inline void {shared}')
         body = source[start : source.index('\n}\n', start)]
-    assert 'inst_.omod' not in body
-    # RDNA4 CVT_NORM forwards encoded CLAMP, which suppresses its exception causes.
+    # RDNA4 CVT_NORM forwards encoded CLAMP and OMOD, which control its exception causes.
     clamp = arch_name == 'rdna4' and name.startswith('V_CVT_NORM_')
+    assert ('inst_.omod' in body) == clamp
     assert ('inst_.clamp' in body) == clamp
     assert 'output_modifier' not in body
     assert 'f32_to_f16' not in body

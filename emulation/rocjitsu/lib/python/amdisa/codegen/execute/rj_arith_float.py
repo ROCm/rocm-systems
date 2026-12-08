@@ -1416,6 +1416,9 @@ def gen_normalized(ctx: ExecuteContext) -> str | None:
             lines += ['  const uint32_t opsel = amdgpu::vop3_opsel(inst_);']
         if packed or arch.startswith('rdna'):
             terms += ['(inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u)']
+        if not packed and arch.startswith('rdna'):
+            # OMOD has no numeric effect, but suppresses unary FP status before gfx12.
+            terms += ['(uint64_t(inst_.omod) * RJ_ARITH_ALU_OMOD_2)']
         for i, operand in enumerate('AB' if packed else 'A'):
             terms += [
                 f'((inst_.abs & {1 << i}) ? RJ_ARITH_ALU_ABS_{operand} : 0u)',

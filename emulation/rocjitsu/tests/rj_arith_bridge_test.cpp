@@ -8035,6 +8035,42 @@ TEST(ArithBridgeTest, PackedConversionsFixedRoundingModifiersAliasesAndPolicies)
   }
 }
 
+// v_cvt_norm_i16_f16_e64 v2, v1 [clamp] [mul:2|mul:4|div:2] at MODE 0xf0. gfx1100 and gfx1201
+// captures: nonzero OMOD suppresses INVALID/INPUT_DENORM on gfx1100 only; CLAMP on both.
+TEST(ArithBridgeTest, NormalizedHalfOmodSuppressesCausesOnlyBeforeGfx12) {
+  for (const auto arch :
+       {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5, rocjitsu::IsaFamily::Rdna4}) {
+    for (const unsigned width : {32u, 64u}) {
+      for (const auto semantics :
+           {ArithmeticSemantics::BitExactStrictWithFpStatus, ArithmeticSemantics::Compatibility}) {
+        BridgeFixture f(arch, width, ArithmeticPolicy{semantics});
+        ASSERT_FALSE(::testing::Test::HasFatalFailure());
+        f.wave->set_mode_raw(0xf0);
+        f.wave->set_exec(1);
+        for (const auto &[input, cause] : {std::pair{0x7c01u, 0x1u}, std::pair{0x0001u, 0x2u}}) {
+          for (uint32_t omod = 0; omod < 4; ++omod) {
+            for (const bool clamp : {false, true}) {
+              const std::array<uint32_t, 2> words{clamp ? 0xd5e38002u : 0xd5e30002u,
+                                                  0x00000101u | (omod << 27)};
+              auto inst = f.decoder->decode_window(words);
+              ASSERT_TRUE(inst.succeeded());
+              f.cu->write_vgpr(f.base() + 1, 0, input);
+              f.cu->write_vgpr(f.base() + 2, 0, 0xdead5555);
+              f.wave->set_trapsts(0);
+              f.wave->clear_pending_alu_causes();
+              ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded());
+              const bool suppressed = clamp || (omod && arch != rocjitsu::IsaFamily::Rdna4);
+              EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), 0xdead0000u);
+              EXPECT_EQ(f.wave->trapsts(), suppressed ? 0u : cause)
+                  << int(arch) << '/' << width << '/' << input << '/' << omod << '/' << clamp;
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
 TEST(ArithBridgeTest, NormalizedConversionsLayoutsRoundingAndPolicies) {
   const uint16_t opcodes[2][4][2] = {
       {{rdna3::kVCvtNormI16F16Vop1, rdna3::kVCvtNormU16F16Vop1},

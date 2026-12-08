@@ -530,3 +530,32 @@ TEST(NormalizedHalfStatus, ClassifiesSelectedHalfBeforeAnAliasedWrite) {
       RJ_ARITH_SUCCESS);
   EXPECT_EQ(state, 0x40u | RJ_ARITH_EXCEPTION_INVALID | RJ_ARITH_EXCEPTION_INPUT_DENORM);
 }
+
+// MODE 0xf0 captures of v_cvt_norm_i16_f16_e64 (gfx1100, gfx1201): every nonzero OMOD suppresses
+// INVALID and INPUT_DENORM on gfx1100 only; CLAMP suppresses them on both.
+TEST(NormalizedHalfStatus, OmodSuppressesOnlyBeforeGfx12AndClampSuppressesEverywhere) {
+  using Entry =
+      int (*)(uint64_t, uint32_t, uint64_t, uint32_t *const *, const uint32_t *const *, uint32_t *);
+  const Entry entries[] = {rj_arith_v_cvt_norm_i16_f16_w32, rj_arith_v_cvt_norm_i16_f16_w32_gfx12};
+  for (int gfx12 = 0; gfx12 < 2; ++gfx12) {
+    for (uint64_t semantics :
+         {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+      for (const auto &[input, cause] : {std::pair{0x7c01u, 0x1u}, std::pair{0x0001u, 0x2u}}) {
+        for (uint64_t omod = 0; omod < 4; ++omod) {
+          for (uint64_t clamp : {uint64_t(0), uint64_t(RJ_ARITH_ALU_CLAMP)}) {
+            uint32_t words[32] = {input};
+            uint32_t *d = words + 0;
+            const uint32_t *a = words;
+            uint32_t state = 0;
+            ASSERT_EQ(entries[gfx12](semantics | (gfx12 ? 0 : RJ_ARITH_FP_DX10_CLAMP_OFF), 1,
+                                     omod * RJ_ARITH_ALU_OMOD_2 | clamp, &d, &a, &state),
+                      RJ_ARITH_SUCCESS);
+            EXPECT_EQ(words[0] & 0xffffu, 0u);
+            EXPECT_EQ(state, clamp || (omod && !gfx12) ? 0u : cause)
+                << gfx12 << '/' << semantics << '/' << input << '/' << omod << '/' << clamp;
+          }
+        }
+      }
+    }
+  }
+}

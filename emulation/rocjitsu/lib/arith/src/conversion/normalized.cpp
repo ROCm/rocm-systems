@@ -180,8 +180,11 @@ int normalized_half_rdna(uint64_t flags, Mask exec, uint64_t mode, uint32_t *con
                ? RJ_ARITH_EXCEPTION_INPUT_DENORM
                : 0;
   };
-  const bool enabled = (Gfx12 || (flags & RJ_ARITH_FP_DX10_CLAMP_OFF)) &&
-                       !(mode & (RJ_ARITH_ALU_CLAMP | RJ_ARITH_ALU_OMOD_MASK));
+  // gfx1100 drops these causes under any nonzero OMOD; gfx1201 keeps them. CLAMP drops them on
+  // both (MODE 0xf0 captures of v_cvt_norm_i16_f16_e64).
+  const bool enabled =
+      (Gfx12 || ((flags & RJ_ARITH_FP_DX10_CLAMP_OFF) && !(mode & RJ_ARITH_ALU_OMOD_MASK))) &&
+      !(mode & RJ_ARITH_ALU_CLAMP);
   return rocjitsu::arith::report_rdna_conversion<false>(flags, exec, mode, d, a, status, enabled,
                                                         numeric, classify);
 }
