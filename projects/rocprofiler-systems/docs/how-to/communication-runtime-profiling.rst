@@ -46,12 +46,12 @@ The supported communication runtimes span multiple layers of the parallel comput
 Profiling MPI
 =============
 
-MPI profiling is enabled through the ``ROCPROFSYS_USE_MPIP`` configuration setting, which is **enabled by default**. ROCm Systems Profiler can be built with full (``ROCPROFSYS_USE_MPI=ON``) or partial (``ROCPROFSYS_USE_MPI_HEADERS=ON``) MPI support using the build-time configuration options. By default, ROCm Systems Profiler uses partial MPI support with the OpenMPI headers. For detailed information on building rocprofiler-systems with MPI support, see the :doc:`installation guide <../install/install>`.
+ROCm Systems Profiler can be built with full (``ROCPROFSYS_USE_MPI=ON``) or partial (``ROCPROFSYS_USE_MPI_HEADERS=ON``) MPI support using the build-time configuration options. By default, ROCm Systems Profiler uses partial MPI support with the OpenMPI headers. For detailed information on building rocprofiler-systems with MPI support, see :doc:`Build from source <../install/build>`.
 
-Configuration
--------------
+Runtime configuration
+---------------------
 
-Since MPI profiling is enabled by default, you typically don't need to explicitly set ``ROCPROFSYS_USE_MPIP=ON``. However, if you need to disable MPI tracing, you can do so with:
+MPI profiling is enabled through the ``ROCPROFSYS_USE_MPIP`` configuration setting, which is **enabled by default**. You typically don't need to explicitly set ``ROCPROFSYS_USE_MPIP=ON``. However, if you need to disable MPI tracing, you can do so with:
 
 .. code-block:: shell
 
@@ -110,7 +110,7 @@ ROCm Systems Profiler provides automatic output labeling based on MPI rank IDs:
 * When full MPI support is enabled (``ROCPROFSYS_USE_MPI=ON``), output files are labeled with the ``MPI_COMM_WORLD`` rank ID
 * The ``ROCPROFSYS_USE_PID`` setting controls whether process IDs or MPI rank IDs are used for output labeling
 
-For detailed information on building ROCm Systems Profiler with MPI support, see the :doc:`installation guide <../install/install>`.
+For detailed information on building ROCm Systems Profiler with MPI support, see :doc:`Build from source <../install/build>`.
 
 Selective rank profiling
 -------------------------
