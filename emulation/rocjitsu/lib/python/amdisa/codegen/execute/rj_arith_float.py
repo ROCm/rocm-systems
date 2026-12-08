@@ -1558,6 +1558,9 @@ def gen_conversion16(ctx: ExecuteContext) -> str | None:
         result_format = (
             'F16' if output == 'F16' else 'F32' if output == 'F32' else 'NONE'
         )
+        # gfx1010 captures: SDWA CLAMP adds truncation INEXACT exactly as in VOP3.
+        if result_format == 'NONE' and arch in ('rdna1', 'rdna2'):
+            result_format += ', true'
         # SDWA owns placement after conversion, so use the whole-result variant.
         lines += [
             '  if (inst_.src0 == amdgpu::SRC_SDWA) {',
@@ -1709,6 +1712,9 @@ def gen_conversion32(ctx: ExecuteContext) -> str | None:
     route_setup = lines.copy()
     if arch in ('cdna1', 'cdna2', 'rdna1', 'rdna2', 'cdna3', 'cdna4') and not is_vop3:
         result_format = 'F32' if to_float else 'NONE'
+        # gfx1010 captures: SDWA CLAMP adds truncation INEXACT exactly as in VOP3.
+        if reports and not to_float and arch in ('rdna1', 'rdna2'):
+            result_format += ', true'
         lines += [
             '  if (inst_.src0 == amdgpu::SRC_SDWA) {',
             f'    amdgpu::arith::execute_conversion32_sdwa<amdgpu::sdwa::ResultFormat::{result_format}>(*this, wf,',

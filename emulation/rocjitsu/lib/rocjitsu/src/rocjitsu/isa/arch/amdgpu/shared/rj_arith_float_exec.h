@@ -220,7 +220,8 @@ using FloatUnary64Function = int (*)(uint64_t, uint64_t, uint64_t, uint32_t *con
 
 // Convert a staged SDWA source, retaining the legacy F16 prescaling order.
 // SDWA owns only destination placement; errors commit neither results nor FP status.
-template <sdwa::ResultFormat Format, typename Inst>
+// IntegerModifiers forwards CLAMP/OMOD to integer results, whose FP status they control.
+template <sdwa::ResultFormat Format, bool IntegerModifiers = false, typename Inst>
 inline void execute_conversion16_sdwa(Inst &inst, Wavefront &wave, FloatUnary32Function wave32,
                                       FloatUnary64Function wave64, uint64_t flags,
                                       const Operand &destination, const Operand &source) {
@@ -235,6 +236,8 @@ inline void execute_conversion16_sdwa(Inst &inst, Wavefront &wave, FloatUnary32F
   uint64_t mode = 0;
   if constexpr (Format != sdwa::ResultFormat::NONE) {
     mode = RJ_ARITH_CVT_SDWA | sdwa_float_modifiers(inst);
+  } else if constexpr (IntegerModifiers) {
+    mode = sdwa_float_modifiers(inst);
   }
   uint32_t result[64]{};
   uint32_t *d = result;
@@ -258,7 +261,9 @@ inline void execute_conversion16_sdwa(Inst &inst, Wavefront &wave, FloatUnary32F
 
 // Convert a staged SDWA word with numerical controls in rj-arith, then place its bytes.
 // All inputs are read before writes; an error commits neither destinations nor FP status.
-template <sdwa::ResultFormat Format, typename Inst, typename Wave32, typename Wave64>
+// IntegerModifiers forwards CLAMP/OMOD to integer results, whose FP status they control.
+template <sdwa::ResultFormat Format, bool IntegerModifiers = false, typename Inst, typename Wave32,
+          typename Wave64>
 inline void execute_conversion32_sdwa(Inst &inst, Wavefront &wave, Wave32 wave32, Wave64 wave64,
                                       uint64_t flags, const Operand &destination,
                                       const Operand &source) {
@@ -274,7 +279,8 @@ inline void execute_conversion32_sdwa(Inst &inst, Wavefront &wave, Wave32 wave32
   uint32_t *d = result;
   uint32_t causes = 0;
   const uint64_t exec_mask = wave.exec() & wave.vgpr_write_mask();
-  const uint64_t mode = Format == sdwa::ResultFormat::NONE ? 0 : sdwa_float_modifiers(inst);
+  const uint64_t mode =
+      Format == sdwa::ResultFormat::NONE && !IntegerModifiers ? 0 : sdwa_float_modifiers(inst);
   // Some conversions have no architectural FP-status output parameter.
   const auto invoke = [&](auto call, auto mask) {
     if constexpr (requires { call(flags, mask, mode, &d, &a.data, &causes); }) {

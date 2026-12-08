@@ -9123,6 +9123,46 @@ TEST(ArithBridgeTest, FmaGuestControlsChangeResults) {
   }
 }
 
+// gfx1010 (RX 5700 XT, mkm4, 2026-12-08), EXEC=1, MODE 0xf0: SDWA truncation with CLAMP
+// reports INEXACT like VOP3; without CLAMP it reports nothing. Destination v1, source v2.
+TEST(ArithBridgeTest, Gfx10SdwaClampedTruncationReportsInexact) {
+  struct Case {
+    uint32_t word0, sdwa, input, result, causes;
+  };
+  const Case cases[] = {
+      {0x7e0210f9, 0x00062602, 0x3f000000, 0, 0x20}, // v_cvt_i32_f32_sdwa clamp, 0.5
+      {0x7e0210f9, 0x00060602, 0x3f000000, 0, 0},    // unclamped
+      {0x7e0210f9, 0x00062602, 0x3fc00000, 1, 0x20}, // 1.5
+      {0x7e020ef9, 0x00062602, 0x3f000000, 0, 0x20}, // v_cvt_u32_f32_sdwa clamp, 0.5
+      {0x7e02a6f9, 0x00052602, 0x38001234, 0, 0x20}, // v_cvt_i16_f16_sdwa clamp src0_sel:WORD_1
+      {0x7e02a6f9, 0x00050602, 0x38001234, 0, 0},    // unclamped
+  };
+  for (const auto arch : {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2}) {
+    for (const unsigned width : {32u, 64u}) {
+      for (const auto semantics :
+           {ArithmeticSemantics::BitExactStrictWithFpStatus, ArithmeticSemantics::Compatibility}) {
+        BridgeFixture f(arch, width, ArithmeticPolicy{semantics});
+        ASSERT_FALSE(::testing::Test::HasFatalFailure());
+        f.wave->set_mode_raw(0xf0);
+        f.wave->set_exec(1);
+        for (const auto &c : cases) {
+          auto inst = f.decoder->decode_window(std::array<uint32_t, 2>{c.word0, c.sdwa});
+          ASSERT_TRUE(inst.succeeded());
+          f.cu->write_vgpr(f.base() + 2, 0, c.input);
+          f.cu->write_vgpr(f.base() + 1, 0, 0xdeadbeef);
+          f.wave->set_trapsts(0);
+          f.wave->clear_pending_alu_causes();
+          ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded());
+          EXPECT_EQ(f.cu->read_vgpr(f.base() + 1, 0), c.result)
+              << int(arch) << '/' << width << '/' << std::hex << c.word0 << '/' << c.sdwa;
+          EXPECT_EQ(f.wave->trapsts(), c.causes)
+              << int(arch) << '/' << width << '/' << std::hex << c.word0 << '/' << c.sdwa;
+        }
+      }
+    }
+  }
+}
+
 // v_cvt_f16_f32_sdwa v2, v0 [mul:2] dst_sel:WORD_0 dst_unused:UNUSED_PRESERVE. Explicit strict
 // modes refuse the scaled narrowing; unscaled SDWA and Compatibility still execute.
 TEST(ArithBridgeTest, Gfx10StrictRejectsScaledSdwaNarrowing) {

@@ -266,7 +266,8 @@ DX10_CLAMP_OFF; conversions also suppress them for an encoded OMOD.
   unflushed subnormal. Narrowing adds OVERFLOW, UNDERFLOW and INEXACT. CLAMP suppresses these
   causes, and RDNA4 OMOD keeps only OVERFLOW of the rounding causes.
 - FP16, FP32 and FP64 truncation to integers reports INVALID for NaN or out-of-range inputs
-  and INPUT_DENORM. CLAMP without OMOD adds INEXACT for a discarded fraction.
+  and INPUT_DENORM. CLAMP without OMOD adds INEXACT for a discarded fraction, including the
+  GFX10 SDWA encodings whose CLAMP/OMOD the decoder forwards (gfx1010, MODE 0xf0).
 - Unary NORM_I16/U16_F16, PACK_B32_F16 and the RDNA4 FP8/BF8 PK/SR narrowing report INVALID
   and INPUT_DENORM. CLAMP suppresses the unary normalization and PACK_B32_F16 causes on every
   target; a nonzero OMOD suppresses the unary normalization causes only before gfx12. PACK

@@ -211,7 +211,7 @@ void VCvtU32F32Vop1::execute_impl(amdgpu::Wavefront &wf) {
       amdgpu::arith::float32_flags(wf, wf.cu().arithmetic_flags(), true) & ~RJ_ARITH_FP_ROUND_MASK;
   const uint64_t modifiers = 0u;
   if (inst_.src0 == amdgpu::SRC_SDWA) {
-    amdgpu::arith::execute_conversion32_sdwa<amdgpu::sdwa::ResultFormat::NONE>(
+    amdgpu::arith::execute_conversion32_sdwa<amdgpu::sdwa::ResultFormat::NONE, true>(
         *this, wf, rj_arith_v_cvt_u32_f32_w32_gfx10, rj_arith_v_cvt_u32_f32_w64_gfx10, flags, vdst,
         src0);
     return;
@@ -242,7 +242,7 @@ RJ_NOINLINE void VCvtU32F32Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
       amdgpu::arith::float32_flags(wf, wf.cu().arithmetic_flags(), true) & ~RJ_ARITH_FP_ROUND_MASK;
   const uint64_t modifiers = 0u;
   if (inst_.src0 == amdgpu::SRC_SDWA) {
-    amdgpu::arith::execute_conversion32_sdwa<amdgpu::sdwa::ResultFormat::NONE>(
+    amdgpu::arith::execute_conversion32_sdwa<amdgpu::sdwa::ResultFormat::NONE, true>(
         *this, wf, rj_arith_v_cvt_u32_f32_w32_gfx10, rj_arith_v_cvt_u32_f32_w64_gfx10, flags, vdst,
         src0);
     return;
@@ -262,7 +262,7 @@ void VCvtI32F32Vop1::execute_impl(amdgpu::Wavefront &wf) {
       amdgpu::arith::float32_flags(wf, wf.cu().arithmetic_flags(), true) & ~RJ_ARITH_FP_ROUND_MASK;
   const uint64_t modifiers = 0u;
   if (inst_.src0 == amdgpu::SRC_SDWA) {
-    amdgpu::arith::execute_conversion32_sdwa<amdgpu::sdwa::ResultFormat::NONE>(
+    amdgpu::arith::execute_conversion32_sdwa<amdgpu::sdwa::ResultFormat::NONE, true>(
         *this, wf, rj_arith_v_cvt_i32_f32_w32_gfx10, rj_arith_v_cvt_i32_f32_w64_gfx10, flags, vdst,
         src0);
     return;
@@ -293,7 +293,7 @@ RJ_NOINLINE void VCvtI32F32Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
       amdgpu::arith::float32_flags(wf, wf.cu().arithmetic_flags(), true) & ~RJ_ARITH_FP_ROUND_MASK;
   const uint64_t modifiers = 0u;
   if (inst_.src0 == amdgpu::SRC_SDWA) {
-    amdgpu::arith::execute_conversion32_sdwa<amdgpu::sdwa::ResultFormat::NONE>(
+    amdgpu::arith::execute_conversion32_sdwa<amdgpu::sdwa::ResultFormat::NONE, true>(
         *this, wf, rj_arith_v_cvt_i32_f32_w32_gfx10, rj_arith_v_cvt_i32_f32_w64_gfx10, flags, vdst,
         src0);
     return;
@@ -2602,7 +2602,7 @@ void VCvtU16F16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
   }
   if (inst_.src0 == amdgpu::SRC_SDWA) {
-    amdgpu::arith::execute_conversion16_sdwa<amdgpu::sdwa::ResultFormat::NONE>(
+    amdgpu::arith::execute_conversion16_sdwa<amdgpu::sdwa::ResultFormat::NONE, true>(
         *this, wf, rj_arith_v_cvt_u16_f16_w32_gfx10, rj_arith_v_cvt_u16_f16_w64_gfx10, flags, vdst,
         src0);
     return;
@@ -2653,7 +2653,7 @@ RJ_NOINLINE void VCvtU16F16Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
     flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
   }
   if (inst_.src0 == amdgpu::SRC_SDWA) {
-    amdgpu::arith::execute_conversion16_sdwa<amdgpu::sdwa::ResultFormat::NONE>(
+    amdgpu::arith::execute_conversion16_sdwa<amdgpu::sdwa::ResultFormat::NONE, true>(
         *this, wf, rj_arith_v_cvt_u16_f16_w32_gfx10, rj_arith_v_cvt_u16_f16_w64_gfx10, flags, vdst,
         src0);
     return;
@@ -2683,7 +2683,7 @@ void VCvtI16F16Vop1::execute_impl(amdgpu::Wavefront &wf) {
     flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
   }
   if (inst_.src0 == amdgpu::SRC_SDWA) {
-    amdgpu::arith::execute_conversion16_sdwa<amdgpu::sdwa::ResultFormat::NONE>(
+    amdgpu::arith::execute_conversion16_sdwa<amdgpu::sdwa::ResultFormat::NONE, true>(
         *this, wf, rj_arith_v_cvt_i16_f16_w32_gfx10, rj_arith_v_cvt_i16_f16_w64_gfx10, flags, vdst,
         src0);
     return;
@@ -2734,7 +2734,7 @@ RJ_NOINLINE void VCvtI16F16Vop1::execute_modifier_impl(amdgpu::Wavefront &wf) {
     flags |= RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
   }
   if (inst_.src0 == amdgpu::SRC_SDWA) {
-    amdgpu::arith::execute_conversion16_sdwa<amdgpu::sdwa::ResultFormat::NONE>(
+    amdgpu::arith::execute_conversion16_sdwa<amdgpu::sdwa::ResultFormat::NONE, true>(
         *this, wf, rj_arith_v_cvt_i16_f16_w32_gfx10, rj_arith_v_cvt_i16_f16_w64_gfx10, flags, vdst,
         src0);
     return;
