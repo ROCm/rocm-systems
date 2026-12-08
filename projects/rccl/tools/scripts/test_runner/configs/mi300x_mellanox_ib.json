@@ -4054,7 +4054,7 @@
         {
           "name": "DDA_IpcBroadcastLLIndexData_8Ranks",
           "description": "DDA Broadcast LL one-shot over the IPC scratch at the arch table caps, and its banks are not misread from stale Simple staging; needs RCCL_DDA_LL and RCCL_DDA_LL_THRESHOLD unset",
-          "test_filter": "DdaIpcMPI_IndexData.BroadcastLL*:DdaIpcMPI_IndexData.InitSetsLLEpochCells"
+          "test_filter": "DdaIpcMPI_IndexData.BroadcastLL*:DdaIpcMPI_IndexData.LLIgnoresStaleSimpleScratch:DdaIpcMPI_IndexData.InitSetsLLEpochCells"
         },
         {
           "name": "DDA_IpcBroadcastLL_8Ranks",
@@ -4065,6 +4065,14 @@
             "RCCL_DDA_BC": "1",
             "RCCL_DDA_LL_THRESHOLD": "262144",
             "RCCL_DDA_LL128_THRESHOLD": "4194304"
+          }
+        },
+        {
+          "name": "DDA_IpcLLOneShots_8Ranks",
+          "description": "DDA IPC LL one-shot AllReduce and ReduceScatter over the IPC LL region, interleaved with Broadcast LL and graph replays, plus revoke while a peer flag is pending; the IPC LL cap is cached per process",
+          "test_filter": "DdaIpcMPI_LL.*:RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcLLAllReduce:RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcLLReduceScatter",
+          "env_variables": {
+            "RCCL_DDA_IPC_LL_THRESHOLD": "2097152"
           }
         },
         {

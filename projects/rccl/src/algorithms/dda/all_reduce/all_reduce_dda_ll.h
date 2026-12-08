@@ -104,9 +104,9 @@ __launch_bounds__(512)
                                      const T* __restrict__ sendbuff,        // local user input
                                      size_t count,                          // full-message element count
                                      int selfRank, int nRanksRt,
-                                     uint32_t* __restrict__ epochDev,       // per-block LL epoch cells (shared AG+AR)
+                                     uint32_t* __restrict__ epochDev,       // per-block LL epoch cells (all LL tiers)
                                      int epochLen,                          // number of cells in epochDev
-                                     size_t bankSize,                     // LL bank size (ddaLLRegion)
+                                     size_t bankSize,                       // LL bank size (ddaLLRegion)
                                      DdaKernelParams params) {
 
   const int nRanks = NRANKS_CT ? NRANKS_CT : nRanksRt;

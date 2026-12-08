@@ -171,7 +171,7 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
   // Zeroed once, so an LL line never false-matches a first epoch (>= 1); the copy-based paths overwrite per op.
   zeroed = zeroed && cudaOk(cudaMemsetAsync(scratch, 0, bytes, zeroStream), "scratch memset");
   // LL epoch cells (Broadcast, AR/RS LL); optional, a failure only disables those tiers. Zeroed cells make the first
-  // flag 1. Sized for the CU-derived cap so the Broadcast grid is not limited by the cells.
+  // flag 1. Sized for the CU-derived cap so no LL grid is limited by the cells.
   const size_t epochLen = nccl_dda_detail::ddaLLEpochCount(
     kDdaNranks, nccl_dda_detail::ddaFabricMaxNBlocksForScratch(comm->cuCount, nullptr));
   uint32_t* epochDev = nullptr;
