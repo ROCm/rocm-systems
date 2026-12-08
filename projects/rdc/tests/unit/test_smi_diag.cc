@@ -42,9 +42,7 @@ THE SOFTWARE.
 //
 // This binary builds RdcSmiDiagnosticImpl.cc and RdcDiagnosticModule.cc itself,
 // with the AMD SMI calls they make replaced by the fakes below, so it needs
-// neither a GPU nor librdc. It defines the calls of the old code and of the new
-// one alike, so it builds against either. It is linked with --wrap=getpid (see
-// kOwnPid).
+// neither a GPU nor librdc. It is linked with --wrap=getpid (see kOwnPid).
 
 #include <gtest/gtest.h>
 #include <sys/mman.h>
@@ -63,6 +61,7 @@ THE SOFTWARE.
 #include <set>
 #include <string>
 #include <tuple>
+#include <typeinfo>
 #include <utility>
 #include <vector>
 
@@ -349,9 +348,9 @@ amdsmi_status_t get_processor_handle_from_id(uint32_t gpu_id,
   *processor_handle = &g_gpus[slot];
   return AMDSMI_STATUS_SUCCESS;
 }
-// F1a's contract: a physical GPU (type GPU, role physical, instance 0) is its
-// own slot while the table holds it, a partition is the slot its case gave it,
-// and everything else maps to nothing. Availability is not looked at.
+// A physical GPU (type GPU, role physical, instance 0) is its own slot while the table holds it, a
+// partition is the slot its case gave it, and everything else maps to nothing. Availability is not
+// looked at.
 amdsmi_status_t get_gpu_slot_from_entity(uint32_t entity_id, uint32_t* slot) {
   ++g_slot_calls;
   if (slot == nullptr) {
@@ -374,9 +373,6 @@ amdsmi_status_t get_gpu_slot_from_entity(uint32_t entity_id, uint32_t* slot) {
   }
   *slot = partition->second;
   return AMDSMI_STATUS_SUCCESS;
-}
-rdc_status_t Smi2RdcError(amdsmi_status_t status) {
-  return status == AMDSMI_STATUS_SUCCESS ? RDC_ST_OK : RDC_ST_SMI_ERROR;
 }
 }  // namespace rdc
 }  // namespace amd
@@ -503,8 +499,8 @@ TEST(SmiDiagTopology, NoAvailablePairToCheck) {
   EXPECT_TRUE(g_weight_calls.empty());
 }
 
-// Admission case (F3): an unreadable link weight keeps its Fail result, and the
-// check returns RDC_ST_OK, so that rdcd sends the result instead of dropping it.
+// An unreadable link weight keeps its Fail result, and the check returns RDC_ST_OK, so that rdcd
+// sends the result instead of dropping it.
 TEST(SmiDiagTopology, AWeightErrorNamesBothGpus) {
   reset_fake(3);
   g_failing_pair = {2, 1};
@@ -554,9 +550,19 @@ TEST(SmiDiagTopology, SixtyFourGpusAreCutAfterAWholePair) {
   EXPECT_EQ(pairs + static_cast<size_t>(dropped), 64u * 63u);
 }
 
-// Admission case (F2): each position of the group is looked up once, before the
-// pairs are walked. The old check looks both GPUs of every ordered pair up,
-// which is 2n(n-1) lookups where n would do.
+// Each position of the group is looked up once, before the pairs are walked.
+TEST(SmiDiagTopology, AGpuAndAPartitionOnItsSlotAreNoPair) {
+  reset_fake(2);
+  const uint32_t partition = partition_on_slot(0, 1, 1);
+  g_failing_pair = {1, 1};  // what AMD SMI would answer for one processor twice
+  auto r = topology({1, partition, 0});
+  EXPECT_EQ(g_check_status, RDC_ST_OK);
+  EXPECT_EQ(r->status, RDC_DIAG_RESULT_PASS);
+  for (const auto& call : g_weight_calls) {
+    EXPECT_NE(call.first, call.second);
+  }
+}
+
 TEST(SmiDiagTopology, EachGpuIsLookedUpOnce) {
   reset_fake(3);
   auto r = topology({0, 1, 2});
@@ -564,9 +570,8 @@ TEST(SmiDiagTopology, EachGpuIsLookedUpOnce) {
   EXPECT_EQ(g_handle_calls, 3);
 }
 
-// Guard (F2): a GPU that cannot be looked up has no link to check, so its pairs
-// are left out and the others are still checked. It kills the T2 mutation that
-// drops F2's nullptr skip, which would read link weights with a null handle.
+// A GPU that cannot be looked up has no link to check, so its pairs are left out and the others are
+// still checked.
 TEST(SmiDiagTopology, AnUnavailableGpuSkipsItsPairs) {
   reset_fake(3);
   g_gpus[1].available = false;
@@ -847,8 +852,8 @@ TEST(SmiDiagProcesses, NoProcessIsAPass) {
   EXPECT_TRUE(g_fill_capacities.empty());
 }
 
-// Admission case (F3): a count call that fails keeps its Skip result and its
-// text, and the check returns RDC_ST_OK, so that rdcd sends the result.
+// A count call that fails keeps its Skip result and its text, and the check returns RDC_ST_OK, so
+// that rdcd sends the result.
 TEST(SmiDiagProcesses, AFailedCountIsSkippedWithItsText) {
   reset_fake(1);
   add_process(100, {0});
@@ -942,8 +947,8 @@ TEST(SmiDiagProcesses, ACountAboveTheBoundIsRefusedWithoutAFill) {
 }
 
 // A count of UINT32_MAX would size a 137 GB list (4294967295 x 32 bytes). The
-// child that runs it limits its address space first, so the old code's
-// allocation fails there instead of exhausting the host.
+// child that runs it limits its address space first, so that a check that sized
+// such a list would fail there instead of exhausting the host.
 TEST(SmiDiagProcesses, ACountOfUint32MaxIsRefusedWithoutAllocating) {
 #if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
   GTEST_SKIP() << "ASan and TSan reserve terabytes of address space: no RLIMIT_AS can bound this";
@@ -1000,8 +1005,8 @@ TEST(SmiDiagProcesses, ACountOfUint32MaxIsRefusedWithoutAllocating) {
       << "child status " << status << (WIFSIGNALED(status) ? " (signal)" : "");
 }
 
-// Admission case (F3): a fill that fails keeps its Skip result and its text,
-// and the check returns RDC_ST_OK, so that rdcd sends the result.
+// A fill that fails keeps its Skip result and its text, and the check returns RDC_ST_OK, so that
+// rdcd sends the result.
 TEST(SmiDiagProcesses, AFillThatFailsOtherwiseIsSkippedWithItsText) {
   reset_fake(1);
   add_process(100, {0});
@@ -1031,7 +1036,7 @@ TEST(SmiDiagProcesses, TheProcessRunningTheCheckIsLeftOut) {
   const uint32_t self = kOwnPid;
   reset_fake(2);
   add_process(self, {1});
-  g_plist.procs[0].cu_occupancy = UINT32_MAX;  // not available, as on lsttdev6's GPUs
+  g_plist.procs[0].cu_occupancy = UINT32_MAX;  // not available
   auto r = processes({0, 1});
   EXPECT_EQ(g_check_status, RDC_ST_OK);
   EXPECT_EQ(r->status, RDC_DIAG_RESULT_PASS);
@@ -1185,9 +1190,7 @@ TEST(SmiDiagProcesses, NoReadableGpuListIsSkipped) {
   EXPECT_EQ(r->per_gpu_result_count, 0u);
 }
 
-// Guard (F1, A): a process that holds memory is reported, and the values AMD
-// SMI could not read print as "n/a". It kills the T2 mutation that drops the
-// vram_usage half of the evidence rule, which would leave this process out.
+// A process that holds memory is reported, and the values AMD SMI could not read print as "n/a".
 TEST(SmiDiagProcesses, ValuesAmdSmiCannotReadPrintAsNotAvailable) {
   reset_fake(1);
   add_process(100, {0});
@@ -1199,9 +1202,7 @@ TEST(SmiDiagProcesses, ValuesAmdSmiCannotReadPrintAsNotAvailable) {
   EXPECT_EQ(info(*r), "Process: 100, vram_usage: 4096, sdma_usage: n/a, cu_occupancy: n/a.");
 }
 
-// Guard (F1, A): a process that occupies CUs is reported, and a vram_usage AMD
-// SMI could not read prints as "n/a". It kills the T2 mutation that drops the
-// cu_occupancy half of the evidence rule, which would leave this process out.
+// A process that occupies CUs is reported, and a vram_usage AMD SMI could not read prints as "n/a".
 TEST(SmiDiagProcesses, AnUnreadableVramUsagePrintsAsNotAvailable) {
   reset_fake(1);
   add_process(100, {0});
@@ -1236,10 +1237,8 @@ TEST(SmiDiagProcesses, AListReportedLongerThanWrittenAddsNoProcess) {
             (std::vector<std::pair<uint32_t, std::string>>{{0, "Running process: 100"}}));
 }
 
-// Admission case (F1): a partition's processes are found, because the process
-// is placed through the slot the partition entity maps to. The old check
-// compares the entity id with a rocm_smi index, which a partition id never
-// equals, so the partition gets no row and the check passes.
+// A partition's processes are found, because the process is placed through the slot the partition
+// entity maps to.
 TEST(SmiDiagProcesses, AProcessOnAPartitionIsReported) {
   reset_fake(2);
   const uint32_t partition = partition_on_slot(0, 1, 1);
@@ -1252,8 +1251,7 @@ TEST(SmiDiagProcesses, AProcessOnAPartitionIsReported) {
   EXPECT_EQ(info(*r), "Process: 100, vram_usage: 4096, sdma_usage: 0, cu_occupancy: 1.");
 }
 
-// Admission case (F1): two entities of one slot both get the row, each under
-// its own entity id. The old check gives the row to the physical GPU only.
+// Two entities of one slot both get the row, each under its own entity id.
 TEST(SmiDiagProcesses, APhysicalGpuAndAPartitionOnOneSlotBothGetTheRow) {
   reset_fake(2);
   const uint32_t partition = partition_on_slot(0, 1, 1);
@@ -1265,9 +1263,8 @@ TEST(SmiDiagProcesses, APhysicalGpuAndAPartitionOnOneSlotBothGetTheRow) {
   EXPECT_EQ(info(*r), "Process: 100, vram_usage: 4096, sdma_usage: 0, cu_occupancy: 1.");
 }
 
-// Admission case (F1): a group that holds an entity twice maps it once, so that
-// the slot lookup costs one call per distinct entity. The old check maps
-// nothing.
+// A group that holds an entity twice maps it once, so that the slot lookup costs one call per
+// distinct entity.
 TEST(SmiDiagProcesses, EachDistinctEntityIsMappedOnce) {
   reset_fake(2);
   const uint32_t partition = partition_on_slot(0, 1, 1);
@@ -1277,9 +1274,8 @@ TEST(SmiDiagProcesses, EachDistinctEntityIsMappedOnce) {
   EXPECT_EQ(g_slot_calls, 3);  // 0, 1 and the partition
 }
 
-// Admission case (F1): a group of which no GPU can be found is skipped before
-// the process list is read, so that its result does not depend on processes
-// elsewhere on the host. The old check reads the list and passes.
+// A group of which no GPU can be found is skipped before the process list is read, so that its
+// result does not depend on processes elsewhere on the host.
 TEST(SmiDiagProcesses, AGroupWithNoGpuThatCanBeFoundIsSkippedWithoutReadingTheList) {
   reset_fake(2);
   const uint32_t missing = partition_on_no_slot(5, 1);
@@ -1292,8 +1288,7 @@ TEST(SmiDiagProcesses, AGroupWithNoGpuThatCanBeFoundIsSkippedWithoutReadingTheLi
   EXPECT_EQ(g_plist_calls, 0);
 }
 
-// Admission case (F1, rule A): a process that holds GPU memory between kernels
-// counts, whatever its CU occupancy. The old check skips an occupancy of 0.
+// A process that holds GPU memory between kernels counts, whatever its CU occupancy.
 TEST(SmiDiagProcesses, AProcessHoldingMemoryWithoutOccupancyIsReported) {
   reset_fake(1);
   add_process(100, {0});
@@ -1306,9 +1301,8 @@ TEST(SmiDiagProcesses, AProcessHoldingMemoryWithoutOccupancyIsReported) {
   EXPECT_EQ(info(*r), "Process: 100, vram_usage: 4096, sdma_usage: 0, cu_occupancy: 0.");
 }
 
-// Admission case (F1, rule A): a process that holds no GPU memory and whose
-// occupancy AMD SMI cannot read is no workload, as an idle ollama server on
-// lsttdev6's GPUs is. The old check reports it, because its occupancy is not 0.
+// A process that holds no GPU memory and whose occupancy AMD SMI cannot read is no workload, such
+// as an idle server that keeps its GPUs open.
 TEST(SmiDiagProcesses, AProcessWithoutMemoryOrReadableOccupancyIsLeftOut) {
   reset_fake(1);
   add_process(100, {0});
@@ -1321,9 +1315,7 @@ TEST(SmiDiagProcesses, AProcessWithoutMemoryOrReadableOccupancyIsLeftOut) {
   EXPECT_EQ(r->per_gpu_result_count, 0u);
 }
 
-// Admission case (F1, rule A): a field at its own type's maximum is a value AMD
-// SMI could not read, not use of a GPU. The old check reports the second
-// process, whose occupancy is not 0.
+// A field at its own type's maximum is a value AMD SMI could not read, not use of a GPU.
 TEST(SmiDiagProcesses, UnreadableValuesAreNoEvidence) {
   reset_fake(1);
   add_process(100, {0});
@@ -1344,10 +1336,7 @@ TEST(SmiDiagProcesses, UnreadableValuesAreNoEvidence) {
   EXPECT_EQ(r->per_gpu_result_count, 0u);
 }
 
-// Guard (F1a): a GPU that AMD SMI cannot hand a handle for right now keeps its
-// slot and its row, as it does today. It kills the T2 mutation that adds an
-// availability check to the mapping in check_smi_process_info; T1b's
-// placeholder cases kill the ones inside get_gpu_slot_from_entity.
+// A GPU that AMD SMI cannot hand a handle for right now keeps its slot and its row.
 TEST(SmiDiagProcesses, AProcessOnAnUnavailablePhysicalGpuKeepsItsRow) {
   reset_fake(2);
   g_gpus[1].available = false;
@@ -1358,10 +1347,8 @@ TEST(SmiDiagProcesses, AProcessOnAnUnavailablePhysicalGpuKeepsItsRow) {
             (std::vector<std::pair<uint32_t, std::string>>{{1, "Running process: 100"}}));
 }
 
-// Guard (F1): an entity that maps to nothing gets no row and no sentence, and
-// the check goes on with the others. It kills the T2 mutation that replaces the
-// "no entity maps" condition with "some entity does not map", which would skip
-// this group.
+// An entity that maps to nothing gets no row and no sentence, and the check goes on with the
+// others.
 TEST(SmiDiagProcesses, AGpuThatCannotBeFoundLeavesTheOthersChecked) {
   reset_fake(2);
   const uint32_t missing = partition_on_no_slot(5, 1);
@@ -1375,9 +1362,7 @@ TEST(SmiDiagProcesses, AGpuThatCannotBeFoundLeavesTheOthersChecked) {
   EXPECT_GT(g_plist_calls, 0);
 }
 
-// Guard (F1, rule A): a process that runs a kernel without memory of its own is
-// reported. It kills the T2 mutation that drops the cu_occupancy half of the
-// evidence rule.
+// A process that runs a kernel without memory of its own is reported.
 TEST(SmiDiagProcesses, AProcessRunningWithoutMemoryIsReported) {
   reset_fake(1);
   add_process(100, {0});
@@ -1632,8 +1617,7 @@ TEST(SmiDiagModule, EntriesAModuleReportsButDoesNotWriteAreSkipped) {
   uint32_t ids[RDC_MAX_NUM_DEVICES] = {};
   diag.rdc_test_case_run(RDC_DIAG_COMPUTE_PROCESS, ids, 1, nullptr, 0, result.get(), nullptr);
   EXPECT_EQ(second->gpu_counts.size(), 1u);
-  // Admission case (F3): a test case no module offers keeps its Skip result and
-  // the dispatcher returns RDC_ST_OK.
+  // A test case no module offers keeps its Skip result and the dispatcher returns RDC_ST_OK.
   EXPECT_EQ(diag.rdc_test_case_run(RDC_DIAG_TEST_LAST, ids, 1, nullptr, 0, result.get(), nullptr),
             RDC_ST_OK);
   EXPECT_TRUE(first->gpu_counts.empty());
@@ -1650,8 +1634,8 @@ TEST(SmiDiagModule, AModuleWhoseQueryFailsAddsNoTestCase) {
   EXPECT_EQ(cases[0], RDC_DIAG_COMPUTE_PROCESS);
   auto result = std::make_unique<rdc_diag_test_result_t>();
   uint32_t ids[RDC_MAX_NUM_DEVICES] = {};
-  // Admission case (F3): the failing module's test case is offered by no module,
-  // so it is skipped and the dispatcher returns RDC_ST_OK.
+  // The failing module's test case is offered by no module, so it is skipped and the dispatcher
+  // returns RDC_ST_OK.
   EXPECT_EQ(
       diag.rdc_test_case_run(RDC_DIAG_COMPUTE_QUEUE, ids, 1, nullptr, 0, result.get(), nullptr),
       RDC_ST_OK);
@@ -1689,9 +1673,8 @@ TEST(SmiDiagModule, ACustomRunLogsNothingAtErrorLevel) {
   EXPECT_EQ(errors, 0u) << log;
 }
 
-// Admission case (F3): a test case no module offers is skipped, with its text,
-// and the dispatcher returns RDC_ST_OK, so that rdcd sends the result instead
-// of dropping it. The old dispatcher returns RDC_ST_NOT_SUPPORTED.
+// A test case no module offers is skipped, with its text, and the dispatcher returns RDC_ST_OK, so
+// that rdcd sends the result instead of dropping it.
 TEST(SmiDiagModule, ATestNoModuleOffersIsSkippedWithRdcStOk) {
   auto module =
       std::make_shared<FakeModule>(std::vector<rdc_diag_test_cases_t>{RDC_DIAG_COMPUTE_QUEUE});
@@ -1709,9 +1692,19 @@ TEST(SmiDiagModule, ATestNoModuleOffersIsSkippedWithRdcStOk) {
   EXPECT_TRUE(module->gpu_counts.empty());
 }
 
-// Admission case (F3): a module whose test list cannot be read leaves its tests
-// out of `rdci diag`, which only this line explains. The old dispatcher logs
-// nothing. Single-threaded: the capture is the whole process's stdout.
+// A module that failed to load logged that when it loaded, so its test list adds no line.
+// Single-threaded: the capture is the whole process's stdout.
+TEST(SmiDiagModule, AModuleThatFailedToLoadIsNotLoggedAgain) {
+  auto failing =
+      std::make_shared<FakeModule>(cases_from(1, 1), UINT32_MAX, RDC_ST_FAIL_LOAD_MODULE);
+  testing::internal::CaptureStdout();
+  amd::rdc::RdcDiagnosticModule diag({failing});
+  const std::string log = testing::internal::GetCapturedStdout();
+  EXPECT_EQ(log.find(" ERROR "), std::string::npos) << log;
+}
+
+// A module whose test list cannot be read leaves its tests out of `rdci diag`, which only this line
+// explains. Single-threaded: the capture is the whole process's stdout.
 TEST(SmiDiagModule, AModuleWhoseQueryFailsIsLogged) {
   auto failing = std::make_shared<FakeModule>(cases_from(1, 1), UINT32_MAX, RDC_ST_NOT_SUPPORTED);
   auto working = std::make_shared<FakeModule>(cases_from(0, 1));
@@ -1721,8 +1714,8 @@ TEST(SmiDiagModule, AModuleWhoseQueryFailsIsLogged) {
   size_t errors = 0;
   for (size_t pos = 0; (pos = log.find(" ERROR ", pos)) != std::string::npos; ++pos) ++errors;
   EXPECT_EQ(errors, 1u) << log;
-  EXPECT_NE(log.find("A diagnostic module's test list could not be read"), std::string::npos)
-      << log;
+  EXPECT_NE(log.find("could not be read"), std::string::npos) << log;
+  EXPECT_NE(log.find(typeid(*failing).name()), std::string::npos) << log;
   EXPECT_NE(log.find("(status " + std::to_string(RDC_ST_NOT_SUPPORTED) + ")"), std::string::npos)
       << log;
   EXPECT_NE(log.find("its tests are not run"), std::string::npos) << log;

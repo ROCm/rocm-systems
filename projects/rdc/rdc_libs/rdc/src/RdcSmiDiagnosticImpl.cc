@@ -127,7 +127,8 @@ rdc_status_t RdcSmiDiagnosticImpl::check_smi_process_info(uint32_t gpu_index[RDC
       RDC_LOG(RDC_DEBUG, "Fail to get process information: " << err);
       strncpy_with_null(result->info, "Fail to retrieve process information from amd_smi_lib",
                         MAX_DIAG_MSG_LENGTH);
-      // The Skip result carries the failure; rdcd sends no result for any other status.
+      // The Skip result carries the failure: for any other status, rdcd passes the caller
+      // the status without the result.
       return RDC_ST_OK;
     }
 
@@ -157,7 +158,8 @@ rdc_status_t RdcSmiDiagnosticImpl::check_smi_process_info(uint32_t gpu_index[RDC
       RDC_LOG(RDC_DEBUG, "Fail to get process detail information: " << err);
       strncpy_with_null(result->info, "Fail to retrieve process information from amd_smi_lib",
                         MAX_DIAG_MSG_LENGTH);
-      // The Skip result carries the failure; rdcd sends no result for any other status.
+      // The Skip result carries the failure: for any other status, rdcd passes the caller
+      // the status without the result.
       return RDC_ST_OK;
     }
     if (attempt == kProcessListReads) {
@@ -310,9 +312,9 @@ rdc_status_t RdcSmiDiagnosticImpl::check_smi_topo_info(uint32_t gpu_index[RDC_MA
   // RDC_GROUP_MAX_ENTITIES); RDC_MAX_NUM_DEVICES is the most this check reads of them.
   gpu_count = std::min<uint32_t>(gpu_count, RDC_MAX_NUM_DEVICES);
 
-  // One lookup per position of the group, before the pairs are walked: a lookup of a partition
-  // entity lists amd-smi's sockets and processors. A GPU that cannot be found keeps its nullptr,
-  // and the handles stay valid while the caller's amd-smi session lives.
+  // One lookup per position of the group, before the pairs are walked, instead of two per pair.
+  // A GPU that cannot be found keeps its nullptr, and the handles stay valid while the caller's
+  // amd-smi session lives.
   std::array<amdsmi_processor_handle, RDC_MAX_NUM_DEVICES> handles{};
   for (uint32_t i = 0; i < gpu_count; i++) {
     amdsmi_processor_handle handle = nullptr;
@@ -329,6 +331,9 @@ rdc_status_t RdcSmiDiagnosticImpl::check_smi_topo_info(uint32_t gpu_index[RDC_MA
       if (handles[i] == nullptr || handles[j] == nullptr) {
         continue;  // an unavailable GPU has no links to check
       }
+      if (handles[i] == handles[j]) {
+        continue;  // one processor, such as a GPU and a partition on its slot: no link
+      }
 
       uint64_t weight = 0;
       const amdsmi_status_t err = amdsmi_topo_get_link_weight(handles[i], handles[j], &weight);
@@ -339,7 +344,8 @@ rdc_status_t RdcSmiDiagnosticImpl::check_smi_topo_info(uint32_t gpu_index[RDC_MA
                                      "," + std::to_string(gpu_index[j]) + ", &weight) fail";
         strncpy_with_null(result->details.msg, err_info.c_str(), MAX_DIAG_MSG_LENGTH);
         strncpy_with_null(result->info, err_info.c_str(), MAX_DIAG_MSG_LENGTH);
-        // The Fail result carries the failure; rdcd sends no result for any other status.
+        // The Fail result carries the failure: for any other status, rdcd passes the caller
+        // the status without the result.
         return RDC_ST_OK;
       }
 

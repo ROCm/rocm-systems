@@ -65,8 +65,9 @@ amdsmi_status_t get_gpu_id_from_processor_handle(amdsmi_processor_handle process
 // The slot an entity id holds in the flat GPU table, which is also its rocm_smi device index and
 // so the number AMD SMI reports a process's GPUs by. A physical GPU (device type GPU, role
 // physical, instance 0) is its own slot; any other GPU entity, such as a partition, is the slot
-// of the entry with its socket index and processor index (the dual index above). A placeholder
-// slot counts, so a GPU that AMD SMI cannot identify right now keeps its slot.
+// of the entry with its socket index and processor index (the dual index above), an available
+// entry first. A placeholder slot counts, so a GPU that AMD SMI cannot identify right now keeps
+// its slot.
 // AMDSMI_STATUS_NOT_FOUND for every other entity: another device type, a physical index beyond
 // the table, or a socket and processor with no entry. AMDSMI_STATUS_INVAL for a null slot. It
 // takes one snapshot of the table, which lists AMD SMI's processors only when the table is

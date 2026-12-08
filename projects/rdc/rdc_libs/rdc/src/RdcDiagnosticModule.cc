@@ -27,6 +27,7 @@ THE SOFTWARE.
 #include <iterator>
 #include <map>
 #include <type_traits>
+#include <typeinfo>
 #include <vector>
 
 #include "rdc/rdc.h"
@@ -104,7 +105,8 @@ rdc_status_t RdcDiagnosticModule::rdc_test_case_run(rdc_diag_test_cases_t test_c
   auto ite = testcases_to_module_.find(test_case);
   if (ite == testcases_to_module_.end()) {
     strncpy_with_null(result->info, "Not implemented", MAX_DIAG_MSG_LENGTH);
-    // The Skip result says so; rdcd sends no result for any other status.
+    // The Skip result says so: for any other status, rdcd passes the caller the status
+    // without the result.
     return RDC_ST_OK;
   }
 
@@ -212,12 +214,13 @@ RdcDiagnosticModule::RdcDiagnosticModule(std::list<RdcDiagnosticPtr> diagnostic_
           testcases_to_module_.insert({test_cases[index], ite});
         }
       }
-    } else {
-      // The only line that explains the tests missing from `rdci diag`: the module's own loader
-      // may have logged nothing, and the query made for each client request stays silent. The
+    } else if (status != RDC_ST_FAIL_LOAD_MODULE) {
+      // The only line that explains the tests missing from `rdci diag`: the query made for each
+      // client request stays silent. A module that failed to load said so when it loaded. The
       // dispatcher is built once, so one failing module logs one line.
-      RDC_LOG(RDC_ERROR, "A diagnostic module's test list could not be read (status "
-                             << status << "); its tests are not run.");
+      RDC_LOG(RDC_ERROR, "The test list of diagnostic module "
+                             << typeid(*ite).name() << " could not be read (status " << status
+                             << "); its tests are not run.");
     }
   }
 }

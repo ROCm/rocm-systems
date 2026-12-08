@@ -725,6 +725,9 @@ typedef enum {
   RDC_DIAG_TEST_FIRST = 0,
   //! No compute process runs on the group's GPUs. The process that runs the check (rdcd, or the
   //! program that embeds RDC) is left out, so an embedding program's own GPU work is not reported.
+  //! A process runs on a GPU when AMD SMI reports GPU memory that it holds or compute units that
+  //! it occupies there; a value that AMD SMI cannot read is no evidence. A group none of whose
+  //! GPUs can be found is skipped.
   RDC_DIAG_COMPUTE_PROCESS = RDC_DIAG_TEST_FIRST,
   RDC_DIAG_COMPUTE_QUEUE,         //!< The Compute Queue is ready
   RDC_DIAG_SYS_MEM_CHECK,         //!< Check System memory
@@ -1684,7 +1687,9 @@ rdc_status_t rdc_diagnostic_run(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group
  *
  *  @details Run a specific diagnostic test case. On a handle from
  *  rdc_connect(), it counts as one of the two diagnostics that rdcd runs at a
- *  time (see rdc_diagnostic_run()).
+ *  time (see rdc_diagnostic_run()). A test that no diagnostic module offers,
+ *  and an AMD SMI check that cannot read what it needs, return ::RDC_ST_OK with
+ *  a Skip or Fail result that says why.
  *
  *  @param[in] p_rdc_handle The RDC handler.
  *

@@ -402,15 +402,23 @@ amdsmi_status_t get_gpu_slot_from_entity(uint32_t entity_id, uint32_t* slot) {
     return AMDSMI_STATUS_SUCCESS;
   }
 
-  // A partition names a socket and one of its processors, as the lookup above reads one.
+  // A partition names a socket and one of its processors, as the lookup above reads one. As
+  // there, an available slot with that place comes first; else a placeholder with it counts.
+  uint32_t placeholder = UINT32_MAX;
   for (uint32_t i = 0; i < table->size(); i++) {
-    if ((*table)[i].socket_index == info.device_index &&
-        (*table)[i].proc_index == info.instance_index) {
+    if ((*table)[i].socket_index != info.device_index ||
+        (*table)[i].proc_index != info.instance_index) {
+      continue;
+    }
+    if ((*table)[i].available) {
       *slot = i;
       return AMDSMI_STATUS_SUCCESS;
     }
+    if (placeholder == UINT32_MAX) placeholder = i;
   }
-  return AMDSMI_STATUS_NOT_FOUND;
+  if (placeholder == UINT32_MAX) return AMDSMI_STATUS_NOT_FOUND;
+  *slot = placeholder;
+  return AMDSMI_STATUS_SUCCESS;
 }
 
 amdsmi_status_t get_gpu_id_from_processor_handle(amdsmi_processor_handle processor_handle,

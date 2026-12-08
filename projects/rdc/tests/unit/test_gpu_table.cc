@@ -697,9 +697,8 @@ TEST_F(GpuTable, ANullPartitionIdIsRefused) {
   EXPECT_EQ(get_kfd_partition_id(handle_of(1), nullptr), AMDSMI_STATUS_INVAL);
 }
 
-// The slot an entity id maps to, which is also its rocm_smi device index and so the number AMD
-// SMI reports a process's GPUs by. These are the tests of get_gpu_slot_from_entity itself, not
-// admission cases: the function does not exist on the base, where they would not compile.
+// The slot an entity id maps to, which is also its rocm_smi device index and so the number AMD SMI
+// reports a process's GPUs by.
 
 TEST_F(GpuTable, SlotOfAPhysicalEntityIsItsIndex) {
   two_gpu_sockets_and_a_cpu();
@@ -709,15 +708,13 @@ TEST_F(GpuTable, SlotOfAPhysicalEntityIsItsIndex) {
   EXPECT_EQ(slot, 0u);
   EXPECT_EQ(get_gpu_slot_from_entity(1, &slot), AMDSMI_STATUS_SUCCESS);
   EXPECT_EQ(slot, 1u);
-  // Socket 1's GPU is slot 2, not slot 1: a physical id is its slot, not a socket index. This
-  // kills the mutation that looks a physical entity up in the table instead.
+  // Socket 1's GPU is slot 2, not slot 1: a physical id is its slot, not a socket index.
   EXPECT_EQ(get_gpu_slot_from_entity(2, &slot), AMDSMI_STATUS_SUCCESS);
   EXPECT_EQ(slot, 2u);
 }
 
 TEST_F(GpuTable, SlotOfAPlaceholderEntityIsItsIndex) {
   // A GPU AMD SMI cannot identify right now keeps its slot, so a process on it keeps its row.
-  // This kills the mutation that adds an availability check to the physical path.
   two_gpu_sockets_and_a_cpu();
   uint32_t slot = 99;
   EXPECT_EQ(get_gpu_slot_from_entity(3, &slot), AMDSMI_STATUS_SUCCESS);
@@ -739,10 +736,22 @@ TEST_F(GpuTable, SlotOfAPartitionEntityIsItsSocketsProcessor) {
   EXPECT_EQ(slot, 1u);
   EXPECT_EQ(get_gpu_slot_from_entity(instance(1, 0), &slot), AMDSMI_STATUS_SUCCESS);
   EXPECT_EQ(slot, 2u);
-  // Socket 1's second processor is the placeholder, which is a slot like any other. This kills
-  // the mutation that adds an availability check to the partition path.
+  // Socket 1's second processor is the placeholder, which is a slot like any other.
   EXPECT_EQ(get_gpu_slot_from_entity(instance(1, 1), &slot), AMDSMI_STATUS_SUCCESS);
   EXPECT_EQ(slot, 3u);
+}
+
+TEST_F(GpuTable, SlotOfAPartitionEntityIsTheAvailableOneInItsPlace) {
+  // As in RetryFindsEachSlotByItsHandle: GPU 1 has GPU 0's old place now, and GPU 0 keeps its
+  // slot, unavailable. A partition entity of that place maps to GPU 1's slot, as its handle does.
+  g_sockets = {{gpu(1), gpu(2)}, {unknown(3)}};  // the placeholder keeps the table retrying
+  ASSERT_EQ(availability(), (std::vector<bool>{true, true, false}));
+  g_sockets[0] = {gpu(2)};
+  EXPECT_EQ(lookup(0), nullptr);
+  ASSERT_EQ(availability(), (std::vector<bool>{false, true, false}));
+  uint32_t slot = 99;
+  EXPECT_EQ(get_gpu_slot_from_entity(instance(0, 0), &slot), AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(slot, 1u);
 }
 
 TEST_F(GpuTable, APartitionEntityWithNoEntryHasNoSlot) {
@@ -756,9 +765,8 @@ TEST_F(GpuTable, APartitionEntityWithNoEntryHasNoSlot) {
 }
 
 TEST_F(GpuTable, APhysicalRoleWithAnInstanceIsReadAsSocketAndProcessor) {
-  // Only instance 0 of the physical role is a physical GPU's id. get_processor_handle_from_id
-  // reads any other as a socket index and a processor index, so the slot is read that way too.
-  // This kills the mutation that drops the instance check, which would give slot 0.
+  // Only instance 0 of the physical role is a physical GPU's id. get_processor_handle_from_id reads
+  // any other as a socket index and a processor index, so the slot is read that way too.
   two_gpu_sockets_and_a_cpu();
   rdc_entity_info_t info = {};
   info.device_index = 0;
@@ -772,8 +780,7 @@ TEST_F(GpuTable, APhysicalRoleWithAnInstanceIsReadAsSocketAndProcessor) {
 }
 
 TEST_F(GpuTable, ACpuEntityHasNoSlot) {
-  // The table holds GPUs only, so a CPU names none of its slots. This kills the mutation that
-  // drops the device-type check, which would read a CPU's index as a GPU slot.
+  // The table holds GPUs only, so a CPU names none of its slots.
   two_gpu_sockets_and_a_cpu();
   uint32_t slot = 99;
   EXPECT_EQ(get_gpu_slot_from_entity(CpuEntityIndex(0), &slot), AMDSMI_STATUS_NOT_FOUND);
