@@ -146,5 +146,24 @@ TEST_F(A2aNetPeerEnvelopeMPITest, MultiNode_EnvelopeIsPositiveOrderedAndAgreedAc
     expectAllRanksAgree(max_peers);
 }
 
+// The collective the hint exists for must still be correct on the communicator that carries it.
+TEST_F(A2aNetPeerEnvelopeMPITest, MultiNode_CommunicatorWithEnvelopeRunsAlltoAllCorrectly)
+{
+    if(!validateTestPrerequisites(kMinProcessesForMPI,
+                                  kNoProcessLimit,
+                                  kNoPowerOfTwoRequired,
+                                  /*min_nodes=*/2))
+    {
+        GTEST_SKIP() << "Requires >= 2 nodes so the AlltoAll crosses the NET path";
+    }
+
+    ASSERT_MPI_EQ(ncclSuccess, createTestCommunicator());
+    ASSERT_MPI_TRUE(getActiveCommunicator()->p2pA2aMaxPeers > 0);
+
+    expectFunctionalAlltoAll();
+}
+
+// ncclP2pSchedule seeds the minimum with INT_MAX and only lowers it for epochs that have
+// NET peers. On one node no epoch does, so the sentinel has to collapse to 0; leaking
 
 #endif // MPI_TESTS_ENABLED
