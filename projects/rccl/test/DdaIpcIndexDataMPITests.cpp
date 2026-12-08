@@ -242,9 +242,11 @@ protected:
 
     const std::string tag = std::string(rs ? "ReduceScatter" : "AllReduce") + " count=" + std::to_string(c.count) +
                             (fp32 ? " fp32" : " bf16") + (inPlace ? " in-place" : " out-of-place");
-    // The LL one-shot runs up to the comm's IPC LL cap where production eligibility (LL slot, 16 B rule) holds.
+    // The LL one-shot runs up to the comm's IPC LL cap and in its wide window where production eligibility (LL slot,
+    // 16 B rule) holds.
     ncclComm* comm = getActiveCommunicator();
-    const bool ll = sendCount * elem <= rcclDdaLLThreshold(comm, func) &&
+    const size_t total = sendCount * elem;
+    const bool ll = (total <= rcclDdaLLThreshold(comm, func) || rcclDdaIpcLLWideBlocks(comm, func, total) > 0) &&
                     (rs ? ncclReduceScatterDdaFabricLLEligible : ncclAllReduceDdaFabricLLEligible)(
                       comm, sendBuf, recvBuf, c.count, c.dtype, ncclSum);
     expectAlgo(func, c.count, c.dtype, sendBuf, recvBuf, rank0Last || ll ? RCCL_DDA_FABRIC_LL : RCCL_DDA_IPC, tag);
@@ -479,9 +481,11 @@ TEST_F(DdaIpcMPI_IndexData, AllReduceTree) {
                /*tree=*/true);
 }
 
-// Each rank reduces slice rank * recvcount of every peer: one block, then several blocks per shard.
+// Each rank reduces slice rank * recvcount of every peer: one block, then several blocks per shard. bf16 2560 (40 KiB)
+// keeps IPC Simple between the LL cap and the wide window, which 8192 (128 KiB) is in; 131072 (2 MiB) is above it.
 TEST_F(DdaIpcMPI_IndexData, ReduceScatter) {
-  runReduceScatter({{ncclFloat32, 1024}, {ncclFloat32, 1028}, {ncclFloat32, 65536}, {ncclBfloat16, 8192}});
+  runReduceScatter({{ncclFloat32, 1024}, {ncclFloat32, 1028}, {ncclFloat32, 65536}, {ncclBfloat16, 2560},
+                    {ncclBfloat16, 8192}, {ncclBfloat16, 131072}});
 }
 
 // DDA Broadcast LL one-shot: a root column per peer with 1, 2, 4 and 8 chunk rows (16 B to 16 KiB), uneven chunks, the
@@ -620,7 +624,7 @@ TEST_F(DdaIpcMPI_IndexData, AllReduceTreeStaging) {
 }
 
 // One DDA IPC LL call with its own buffers. count is the API count: AllReduce and Broadcast elements, ReduceScatter
-// recvcount, AllGather sendcount.
+// recvcount, AllGather sendcount, AlltoAll per-peer count.
 struct LLOp {
   LLOp(ncclFunc_t f, ncclDataType_t d, size_t n, bool ip = false, int r = 0, size_t off = 0)
     : func(f), dtype(d), count(n), inPlace(ip), root(r), offsetBytes(off) {}
@@ -659,11 +663,13 @@ protected:
   }
 
   size_t sendCount(const LLOp& op) const {
-    return op.func == ncclFuncReduceScatter ? op.count * static_cast<size_t>(nRanks_) : op.count;
+    const bool perPeer = op.func == ncclFuncReduceScatter || op.func == ncclFuncAlltoAll;
+    return perPeer ? op.count * static_cast<size_t>(nRanks_) : op.count;
   }
 
   size_t recvCount(const LLOp& op) const {
-    return op.func == ncclFuncAllGather ? op.count * static_cast<size_t>(nRanks_) : op.count;
+    const bool perPeer = op.func == ncclFuncAllGather || op.func == ncclFuncAlltoAll;
+    return perPeer ? op.count * static_cast<size_t>(nRanks_) : op.count;
   }
 
   // Element offset of this rank's shard: in place, ReduceScatter recvbuff = sendbuff + rank * recvcount and AllGather
@@ -685,6 +691,11 @@ protected:
     }
     if (op.func == ncclFuncAllGather) {
       return inputValue(op.dtype, static_cast<int>(i / op.count), i % op.count, op.generation);
+    }
+    // AlltoAll: chunk p is what rank p sent this rank, from its send chunk rank_.
+    if (op.func == ncclFuncAlltoAll) {
+      return inputValue(op.dtype, static_cast<int>(i / op.count), static_cast<size_t>(rank_) * op.count + i % op.count,
+                        op.generation);
     }
     return expectedSum(op.dtype, nRanks_, inPlaceShardOffset(op) + i, op.generation);
   }
@@ -732,6 +743,7 @@ protected:
     const char* name = op.func == ncclFuncAllReduce     ? "AllReduce" :
                        op.func == ncclFuncReduceScatter ? "ReduceScatter" :
                        op.func == ncclFuncAllGather     ? "AllGather" :
+                       op.func == ncclFuncAlltoAll      ? "AlltoAll" :
                                                           "Broadcast";
     return std::string(name) + " count=" + std::to_string(op.count) + (op.dtype == ncclFloat32 ? " fp32" : " bf16") +
            (op.inPlace ? " in-place" : " out-of-place") + " generation=" + std::to_string(op.generation) +
@@ -749,6 +761,8 @@ protected:
       return ncclReduceScatter(op.sendBuf, op.recvBuf, op.count, op.dtype, ncclSum, comm, stream);
     case ncclFuncAllGather:
       return ncclAllGather(op.sendBuf, op.recvBuf, op.count, op.dtype, comm, stream);
+    case ncclFuncAlltoAll:
+      return ncclAlltoAll(op.sendBuf, op.recvBuf, op.count, op.dtype, comm, stream);
     default:
       return ncclBroadcast(op.sendBuf, op.recvBuf, op.count, op.dtype, op.root, comm, stream);
     }
@@ -945,8 +959,11 @@ struct WideWindow {
   bool gfx942Only;
 };
 
-// The gfx950 and gfx942 table window of AllGather: 8 KiB to 16 KiB per rank.
+// The gfx950 and gfx942 table windows: AllGather 8 KiB to 16 KiB per rank, ReduceScatter 8 KiB to 64 KiB shards.
 constexpr WideWindow kAgWindow{ncclFuncAllGather, 64u << 10, 128u << 10, 16, false};
+constexpr WideWindow kRsWindow{ncclFuncReduceScatter, 64u << 10, 512u << 10, 16, false};
+// gfx942 only: AlltoAll 512 B to 1 KiB chunks.
+constexpr WideWindow kA2aWindow{ncclFuncAlltoAll, 4u << 10, 8u << 10, 8, true};
 
 // fp32 API count of a call moving totalBytes over kDdaIpcRanks ranks.
 constexpr size_t fp32Count(size_t totalBytes) {
@@ -1036,8 +1053,68 @@ TEST_F(DdaIpcMPI_WideLL, AllGather) {
   runEach(ncclFuncAllGather, ncclBfloat16, {2 * lo, 4 * lo});
 }
 
+// ReduceScatter: LL at both window edges, IPC Simple just past it; below it the IPC-grid LL cap decides, and a shard
+// that is not a whole number of 16 B lines takes no LL.
+TEST_F(DdaIpcMPI_WideLL, ReduceScatterTierFollowsTheWindow) {
+  requireWindow(kRsWindow);
+  if (HasFailure() || IsSkipped()) {
+    return;
+  }
+  const size_t ipcLLCap = rcclDdaLLThreshold(getActiveCommunicator(), ncclFuncReduceScatter);
+  const auto outside = [ipcLLCap](size_t totalBytes) { return totalBytes <= ipcLLCap ? kTierLL : kTierIpc; };
+  expectWindowEdges(kRsWindow, outside(kRsWindow.minBytes - 128), outside(kRsWindow.maxBytes + 128));
+  if (HasFailure() || IsSkipped()) {
+    return;
+  }
+  // Between the IPC LL cap (32 KiB) and the window: IPC Simple at the default env.
+  expectTier(ncclFuncReduceScatter, fp32Count(48u << 10), outside(48u << 10));
+}
+
+// ReduceScatter shards of 8 KiB to 64 KiB (2 to 16 blocks), in and out of place, fp32 and bf16.
+TEST_F(DdaIpcMPI_WideLL, ReduceScatter) {
+  requireWindow(kRsWindow);
+  if (HasFailure() || IsSkipped()) {
+    return;
+  }
+  const size_t lo = fp32Count(kRsWindow.minBytes);
+  if (!runEach(ncclFuncReduceScatter, ncclFloat32, {lo, 2 * lo, 4 * lo, 8 * lo})) {
+    return;
+  }
+  runEach(ncclFuncReduceScatter, ncclBfloat16, {2 * lo, 16 * lo});
+}
+
+// AlltoAll (gfx942): LL at both window edges and IPC Simple just outside; a ragged chunk takes no LL.
+TEST_F(DdaIpcMPI_WideLL, AlltoAllTierFollowsTheWindow) {
+  requireWindow(kA2aWindow);
+  if (HasFailure() || IsSkipped()) {
+    return;
+  }
+  expectWindowEdges(kA2aWindow, kTierIpc, kTierIpc);
+}
+
+// AlltoAll chunks of 512 B to 1 KiB, in and out of place, fp32 and bf16 on 2-byte aligned buffers.
+TEST_F(DdaIpcMPI_WideLL, AlltoAll) {
+  requireWindow(kA2aWindow);
+  if (HasFailure() || IsSkipped()) {
+    return;
+  }
+  const size_t lo = fp32Count(kA2aWindow.minBytes);
+  if (!runEach(ncclFuncAlltoAll, ncclFloat32, {lo, lo * 3 / 2, 2 * lo})) {
+    return;
+  }
+  for (bool inPlace : {false, true}) {
+    std::vector<LLOp> ops;
+    ops.emplace_back(ncclFuncAlltoAll, ncclBfloat16, 2 * lo, inPlace, 0, /*offsetBytes=*/2);
+    ops.emplace_back(ncclFuncAlltoAll, ncclBfloat16, 4 * lo, inPlace);
+    if (!runLL(ops)) {
+      return;
+    }
+  }
+}
+
 // Back-to-back LL calls with no sync: AllGather at both edges, in place and on 2-byte aligned bf16 buffers, between the
-// AllReduce and ReduceScatter LL one-shots at their table caps, so every tier shares the epoch cells and both banks.
+// AllReduce and ReduceScatter LL one-shots at their table caps and in the ReduceScatter and AlltoAll windows, so every
+// tier shares the epoch cells and both banks.
 TEST_F(DdaIpcMPI_WideLL, InterleavedWithTheOtherLLTiers) {
   requireWindow(kAgWindow);
   if (HasFailure() || IsSkipped()) {
@@ -1046,6 +1123,8 @@ TEST_F(DdaIpcMPI_WideLL, InterleavedWithTheOtherLLTiers) {
   ncclComm* comm = getActiveCommunicator();
   const bool others = !rcclCeAllReduceEnabled(comm) && rcclDdaLLThreshold(comm, ncclFuncAllReduce) >= (4u << 10) &&
                       rcclDdaLLThreshold(comm, ncclFuncReduceScatter) >= (32u << 10);
+  const bool rsWide = rcclDdaIpcLLWideBlocks(comm, ncclFuncReduceScatter, kRsWindow.maxBytes) > 0;
+  const bool a2aWide = rcclDdaIpcLLWideBlocks(comm, ncclFuncAlltoAll, kA2aWindow.minBytes) > 0;
   const size_t perRank = fp32Count(kAgWindow.minBytes);
   std::vector<LLOp> ops;
   for (int round = 0; round < 3; ++round) {
@@ -1054,12 +1133,21 @@ TEST_F(DdaIpcMPI_WideLL, InterleavedWithTheOtherLLTiers) {
       ops.emplace_back(ncclFuncAllReduce, ncclFloat32, 1024, round == 2);
       ops.emplace_back(ncclFuncReduceScatter, ncclFloat32, 1024 >> round, false);
     }
+    if (rsWide) {
+      ops.emplace_back(ncclFuncReduceScatter, ncclFloat32, fp32Count(kRsWindow.minBytes) << round, round == 1);
+      ops.emplace_back(ncclFuncReduceScatter, ncclBfloat16, 2 * fp32Count(kRsWindow.maxBytes), false, 0,
+                       /*offsetBytes=*/2);
+    }
+    if (a2aWide) {
+      ops.emplace_back(ncclFuncAlltoAll, ncclFloat32, fp32Count(kA2aWindow.minBytes) << (round & 1), round == 2);
+    }
     ops.emplace_back(ncclFuncAllGather, ncclBfloat16, 2 * perRank, round == 0, 0, /*offsetBytes=*/2);
   }
   runLL(ops);
 }
 
-// A captured AllGather LL call takes its flag from the epoch cells at replay, with eager LL calls flipping the bank.
+// Captured AllGather, ReduceScatter and AlltoAll window calls take their flags from the epoch cells at replay, with eager
+// LL calls flipping the bank.
 TEST_F(DdaIpcMPI_WideLL, GraphReplays) {
   requireWindow(kAgWindow);
   if (HasFailure() || IsSkipped()) {
@@ -1069,6 +1157,12 @@ TEST_F(DdaIpcMPI_WideLL, GraphReplays) {
   std::vector<LLOp> ops;
   ops.emplace_back(ncclFuncAllGather, ncclFloat32, perRank);
   ops.emplace_back(ncclFuncAllGather, ncclFloat32, 2 * perRank, /*inPlace=*/true);
+  if (rcclDdaIpcLLWideBlocks(getActiveCommunicator(), ncclFuncReduceScatter, kRsWindow.maxBytes) > 0) {
+    ops.emplace_back(ncclFuncReduceScatter, ncclFloat32, fp32Count(kRsWindow.maxBytes), /*inPlace=*/true);
+  }
+  if (rcclDdaIpcLLWideBlocks(getActiveCommunicator(), ncclFuncAlltoAll, kA2aWindow.maxBytes) > 0) {
+    ops.emplace_back(ncclFuncAlltoAll, ncclFloat32, fp32Count(kA2aWindow.maxBytes), /*inPlace=*/true);
+  }
   if (!prepareAll(ops, /*capturing=*/1)) {
     return;
   }

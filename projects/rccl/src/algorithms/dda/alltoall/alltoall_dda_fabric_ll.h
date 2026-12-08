@@ -1,10 +1,10 @@
 /*************************************************************************
  * Copyright (c) 2026, Advanced Micro Devices, Inc. All rights reserved.
  *
- * LL-protocol all-to-all device kernel for the DDA fabric path. Each 16-byte
+ * LL-protocol all-to-all device kernel for the DDA path. Each 16-byte
  * line holds 8 bytes of payload and two 4-byte flags; the flags carry cross-rank
- * sync, so no GPU barrier is needed. Staging uses the DDA scratch
- * (comm->ddaScratch, reachable via comm->ddaPeerPtrsDev).
+ * sync, so no GPU barrier is needed. Staging uses the LL-region peer table: the
+ * main DDA scratch on fabric, or the separate LL region after Simple on IPC.
  *
  * All-to-all is the "personalized" analogue of all-gather: instead of sending
  * one chunk to every peer, each rank sends a distinct chunk (sendbuff[peer]) to
@@ -41,14 +41,14 @@ template <typename T, int NRANKS_CT>
 #if defined(USE_ROCM)
 __launch_bounds__(512)
 #endif
-  __global__ void ddaAllToAllFabricLL(T* const* __restrict__ peerScratch,    // ddaPeerPtrsDev: nRanks scratch bases
-                                      T* __restrict__ recvbuff,              // local user output (nRanks chunks)
-                                      const T* __restrict__ sendbuff,        // local user input (nRanks chunks)
+  __global__ void ddaAllToAllFabricLL(T* const* __restrict__ peerScratch,    // ddaLLRegion: nRanks LL region bases
+                                      T* recvbuff,                           // local user output (nRanks chunks);
+                                      const T* sendbuff,                     // not __restrict__: in place, one buffer
                                       size_t perChunkBytes,                  // per-peer chunk payload; multiple of 16
                                       int selfRank, int nRanksRt,
                                       uint32_t* __restrict__ epochDev,       // per-block LL epoch cells
                                       int epochLen,                          // number of cells in epochDev
-                                      size_t bankSize,                       // scratch bank size (from host)
+                                      size_t bankSize,                       // LL bank size (ddaLLRegion)
                                       DdaKernelParams params) {
 
   const int nRanks = NRANKS_CT ? NRANKS_CT : nRanksRt;
