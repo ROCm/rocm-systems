@@ -1789,19 +1789,22 @@ std::vector<SuiteFragment> runSelections(const std::vector<Selection> &selection
     }
     std::vector<RunningChild> running;
 
+    // Report every selection still queued as failed with *reason*.
+    const auto failQueued = [&](const char *reason) {
+        for (const size_t index : ready) {
+            perSelection[index].push_back(crashFragment(selections[index].qualifier, reason));
+            ++failures;
+            nextPart[index] = filters[index].size();
+        }
+        ready.clear();
+    };
+
     while (!ready.empty() || !running.empty()) {
         // Stop: start nothing more and terminate what is running.
         if (!stopping && ops.terminated && ops.terminated()) {
             stopping = true;
             const std::chrono::steady_clock::time_point now = ops.now();
-            for (const size_t index : ready) {
-                perSelection[index].push_back(
-                    crashFragment(selections[index].qualifier,
-                                  "run was stopped before this binary started"));
-                ++failures;
-                nextPart[index] = filters[index].size();
-            }
-            ready.clear();
+            failQueued("run was stopped before this binary started");
             for (RunningChild &child : running) {
                 child.abandoned = true;
                 if (!child.escalation.termed()) {
@@ -1894,7 +1897,11 @@ std::vector<SuiteFragment> runSelections(const std::vector<Selection> &selection
                                   "binary disappeared before its result could be collected"));
                 ++failures;
             }
+            for (const RunningChild &child : running) {
+                nextPart[child.selection] = filters[child.selection].size();
+            }
             running.clear();
+            failQueued("run ended before this binary started: its result could not be collected");
             break;
         }
 

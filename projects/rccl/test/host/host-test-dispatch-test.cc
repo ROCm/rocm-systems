@@ -2190,6 +2190,9 @@ public:
                 --strayReaps_;
                 return kStrayPid;
             }
+            if (failReapAfter_ && (*failReapAfter_)-- == 0) {
+                return pid_t{-1};
+            }
             const auto reapable = std::find_if(live_.rbegin(), live_.rend(), [this](pid_t pid) {
                 if (hanging_.count(pid) == 0 || killed_.count(pid) != 0) {
                     return true;
@@ -2254,6 +2257,9 @@ public:
     // The next *count* reaps return kStrayPid, a child this process has that the scheduler
     // never started.
     void reapStrays(size_t count) { strayReaps_ = count; }
+
+    // Once *reaps* reaps have succeeded, every later one fails, as waitpid does with ECHILD.
+    void failReapAfter(size_t reaps) { failReapAfter_ = reaps; }
     static constexpr pid_t kStrayPid = 99;
 
     TerminatedFn terminated()
@@ -2328,6 +2334,7 @@ private:
     size_t inFlightHighWater_ = 0;
     std::optional<size_t> stopAfter_;
     size_t strayReaps_ = 0;
+    std::optional<size_t> failReapAfter_;
     pid_t nextPid_ = 100;
 };
 
@@ -2403,6 +2410,29 @@ TEST(HostDispatchSchedulerMicrotest, AStrayChildDoesNotAbandonTheRunningOnes)
     EXPECT_EQ(fragments.size(), 2u);
     EXPECT_EQ(failures, 0);
     EXPECT_TRUE(fake.signals().empty());
+}
+
+TEST(HostDispatchSchedulerMicrotest, AFailedReapReportsSelectionsStillQueued)
+{
+    // One job at a time, so Beta and Gamma are still queued when the reap fails. Each must still
+    // appear in the report as a failure rather than silently vanish.
+    const ScopedDir dir("rccl-host-dispatch-scheduler");
+    FakeScheduler fake(dir.path());
+    fake.failReapAfter(0);
+    const std::vector<Selection> selections = {schedulerSelection("Alpha", 1),
+                                               schedulerSelection("Beta", 1),
+                                               schedulerSelection("Gamma", 1)};
+    const std::vector<std::vector<std::string>> filters = {
+        childFilters(selections[0]), childFilters(selections[1]), childFilters(selections[2])};
+
+    int failures = 0;
+    const std::vector<SuiteFragment> fragments =
+        runSelections(selections, filters, ScheduleOptions{1, ReportFormat::Xml, {}, ""},
+                      fake.ops(), failures);
+
+    EXPECT_EQ(fake.started().size(), 1u);
+    EXPECT_EQ(fragments.size(), 3u);
+    EXPECT_EQ(failures, 3);
 }
 
 TEST(HostDispatchSchedulerMicrotest, PartsOfOneBinaryNeverRunAtTheSameTime)
