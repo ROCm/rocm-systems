@@ -278,3 +278,278 @@ TEST_F(EnqueueMicrotest, ScheduleP2p_ReservesExactlyOneWorkItemForTheNextRound) 
     EXPECT_EQ(4 * work, sc.bp.p()->workBytes);
   }
 }
+
+// ===========================================================================
+// Widened direct P2P (RCCL_P2P_DIRECT_MAX_CHANNELS). Each direction of a round
+// uses the per-peer tile or the whole widened tile, chosen from its own size,
+// so both ends of a transfer pick the same channels whatever else is grouped.
+// ===========================================================================
+
+TEST_F(EnqueueMicrotest, ScheduleP2p_SplitRound_QueuesTasksInWorkOrder) {
+  ScopedHook profiler(g_profilerPluginLoaded, [] { return true; });  // pair ids and masks are profiler-only
+  {
+    WidenedP2pScene sc(ncclFuncSend, ssize_t(1) << 30, ncclFuncAlltoAll, ssize_t(1) << 30);
+    ASSERT_EQ(ncclSuccess, sc.schedule(512 * kBatch));
+    ncclTaskP2p* first = ncclIntruQueueHead(&sc.bp.p()->p2pTaskQueue);
+    ASSERT_EQ(&sc.send, first) << "the widened send is emitted first";
+    ASSERT_EQ(&sc.recv, first->next);
+    EXPECT_LT(sc.send.p2pPairId, sc.recv.p2pPairId);
+  }
+  {
+    WidenedP2pScene sc(ncclFuncAlltoAll, ssize_t(1) << 30, ncclFuncRecv, ssize_t(1) << 30);
+    ASSERT_EQ(ncclSuccess, sc.schedule(512 * kBatch));
+    ncclTaskP2p* first = ncclIntruQueueHead(&sc.bp.p()->p2pTaskQueue);
+    ASSERT_EQ(&sc.recv, first) << "the widened receive is emitted first";
+    ASSERT_EQ(&sc.send, first->next);
+    EXPECT_LT(sc.recv.p2pPairId, sc.send.p2pPairId);
+  }
+}
+
+TEST_F(EnqueueMicrotest, ScheduleP2p_WidenedSendRecvToEveryPeer_WithRoomForEveryRound_SharesBatchesInOneLaunch) {
+  // ncclSend/ncclRecv to every peer, self included, as PyTorch all_to_all issues it. The self round
+  // keeps a 64-channel tile. Non-self rounds widen, and overlapping widened rounds share batches.
+  constexpr int kRanks = WidenedP2pScene::kRanks;
+  constexpr ssize_t kBytes = ssize_t(256) << 20;
+  WidenedP2pScene sc(ncclFuncSend, kBytes, ncclFuncRecv, kBytes);
+  std::vector<ncclTaskP2p> sends(kRanks), recvs(kRanks);
+  std::vector<char> bufs(2 * kRanks);
+  ncclComm* c = sc.bp.c();
+  for (int peer = 0; peer < kRanks; ++peer) {
+    sends[peer] = sc.send;
+    sends[peer].root = peer;
+    sends[peer].buff = &bufs[2 * peer];
+    recvs[peer] = sc.recv;
+    recvs[peer].root = peer;
+    recvs[peer].buff = &bufs[2 * peer + 1];
+    ncclIntruQueueEnqueue(&sc.plannerPeers[peer].sendQueue, &sends[peer]);
+    ncclIntruQueueEnqueue(&sc.plannerPeers[peer].recvQueue, &recvs[peer]);
+  }
+  c->planner.nTasksP2p = 2 * kRanks;
+  c->planner.nTasksP2pSend = kRanks;
+  c->planner.nTasksP2pRecv = kRanks;
+  // A budget with room for every round, larger than the default 5 KiB arguments (see
+  // ScheduleP2p_WidenedSendRecvToEveryPeer_DefaultBudgetSplitsTheLaunch). Sharing keeps it at 320 batches.
+  ncclKernelPlanBudget budget = MakeBudget(512 * kBatch, /*out=*/ssize_t(1) << 30);
+  int epoch = 0, round = 0;
+  ASSERT_EQ(ncclSuccess, scheduleP2pTasksToPlan(c, &epoch, &round, sc.bp.p(), &budget));
+  EXPECT_EQ(0, c->planner.nTasksP2p) << "every round must land in the first plan";
+  EXPECT_EQ(320, sc.bp.p()->nWorkBatches);
+  auto works = sc.works();
+  ASSERT_EQ(size_t(kRanks), works.size());
+  EXPECT_EQ(WidenedP2pScene::kChannelsPerPeer, works[0]->nSendChannels);
+  EXPECT_EQ(WidenedP2pScene::kChannelsPerPeer, works[0]->nRecvChannels);
+}
+
+TEST_F(EnqueueMicrotest, ScheduleP2p_WidenedSendRecvToEveryPeer_DefaultBudgetSplitsTheLaunch) {
+  // The same group needs 320 batches, but the default kernel arguments hold 316. Two widened works at
+  // most share a batch, so the first plan takes the self round and one widened round and the other two
+  // widened rounds wait for the next launch.
+  constexpr int kRanks = WidenedP2pScene::kRanks;
+  constexpr ssize_t kBytes = ssize_t(256) << 20;
+  WidenedP2pScene sc(ncclFuncSend, kBytes, ncclFuncRecv, kBytes);
+  std::vector<ncclTaskP2p> sends(kRanks), recvs(kRanks);
+  std::vector<char> bufs(2 * kRanks);
+  ncclComm* c = sc.bp.c();
+  for (int peer = 0; peer < kRanks; ++peer) {
+    sends[peer] = sc.send;
+    sends[peer].root = peer;
+    sends[peer].buff = &bufs[2 * peer];
+    recvs[peer] = sc.recv;
+    recvs[peer].root = peer;
+    recvs[peer].buff = &bufs[2 * peer + 1];
+    ncclIntruQueueEnqueue(&sc.plannerPeers[peer].sendQueue, &sends[peer]);
+    ncclIntruQueueEnqueue(&sc.plannerPeers[peer].recvQueue, &recvs[peer]);
+  }
+  c->planner.nTasksP2p = 2 * kRanks;
+  c->planner.nTasksP2pSend = kRanks;
+  c->planner.nTasksP2pRecv = kRanks;
+  // As ncclLaunchPrepare derives it from the default kernel-argument storage.
+  const ssize_t defaultInArgsBytes = ssize_t(ncclMaxKernelArgsSize()) - ssize_t(sizeof(ncclDevKernelArgs));
+  ncclKernelPlanBudget budget = MakeBudget(defaultInArgsBytes, /*out=*/ssize_t(1) << 30);
+  int epoch = 0, round = 0;
+  ASSERT_EQ(ncclSuccess, scheduleP2pTasksToPlan(c, &epoch, &round, sc.bp.p(), &budget));
+  EXPECT_EQ(2u, sc.works().size());
+  EXPECT_EQ(192, sc.bp.p()->nWorkBatches);
+  EXPECT_EQ(4, c->planner.nTasksP2p) << "two widened rounds wait for the next launch";
+}
+
+TEST_F(EnqueueMicrotest, ScheduleP2p_BelowWideTileToEveryPeer_ReservesAsWithoutWidening) {
+  // 4 MiB with a 512 KiB step never reaches the widened tile, so every round reserves and emits the
+  // per-peer tile: all four rounds fit the default budget in 256 batches, as with widening off.
+  auto schedule = [](int64_t directMaxChannels, int* batches, int* waiting) {
+    constexpr int kRanks = WidenedP2pScene::kRanks;
+    constexpr ssize_t kBytes = ssize_t(4) << 20;
+    WidenedP2pScene sc(ncclFuncSend, kBytes, ncclFuncRecv, kBytes);
+    SetParam("RCCL_P2P_DIRECT_MAX_CHANNELS", directMaxChannels);
+    std::vector<ncclTaskP2p> sends(kRanks), recvs(kRanks);
+    std::vector<char> bufs(2 * kRanks);
+    ncclComm* c = sc.bp.c();
+    for (int peer = 0; peer < kRanks; ++peer) {
+      sends[peer] = sc.send;
+      sends[peer].root = peer;
+      sends[peer].buff = &bufs[2 * peer];
+      recvs[peer] = sc.recv;
+      recvs[peer].root = peer;
+      recvs[peer].buff = &bufs[2 * peer + 1];
+      ncclIntruQueueEnqueue(&sc.plannerPeers[peer].sendQueue, &sends[peer]);
+      ncclIntruQueueEnqueue(&sc.plannerPeers[peer].recvQueue, &recvs[peer]);
+    }
+    c->planner.nTasksP2p = 2 * kRanks;
+    c->planner.nTasksP2pSend = kRanks;
+    c->planner.nTasksP2pRecv = kRanks;
+    const ssize_t defaultInArgsBytes = ssize_t(ncclMaxKernelArgsSize()) - ssize_t(sizeof(ncclDevKernelArgs));
+    ncclKernelPlanBudget budget = MakeBudget(defaultInArgsBytes, /*out=*/ssize_t(1) << 30);
+    int epoch = 0, round = 0;
+    EXPECT_EQ(ncclSuccess, scheduleP2pTasksToPlan(c, &epoch, &round, sc.bp.p(), &budget));
+    *batches = sc.bp.p()->nWorkBatches;
+    *waiting = c->planner.nTasksP2p;
+  };
+  int offBatches = -1, offWaiting = -1, onBatches = -1, onWaiting = -1;
+  schedule(0, &offBatches, &offWaiting);
+  schedule(WidenedP2pScene::kWideChannels, &onBatches, &onWaiting);
+  EXPECT_EQ(0, offWaiting);
+  EXPECT_EQ(256, offBatches);
+  EXPECT_EQ(offWaiting, onWaiting) << "no round waits for another launch";
+  EXPECT_EQ(offBatches, onBatches);
+}
+
+TEST_F(EnqueueMicrotest, ScheduleP2p_SplitRound_ReservesBothTiles) {
+  // The split round needs 128 + 64 batches: one short cannot fit an empty plan, while an exact fit schedules.
+  const int needed = WidenedP2pScene::kWideChannels + WidenedP2pScene::kChannelsPerPeer;
+  {
+    WidenedP2pScene sc(ncclFuncSend, ssize_t(1) << 30, ncclFuncAlltoAll, ssize_t(1) << 30);
+    ASSERT_EQ(ncclInvalidUsage, sc.schedule((needed - 1) * kBatch));
+    EXPECT_EQ(2, sc.bp.c()->planner.nTasksP2p);
+    EXPECT_EQ(0, sc.bp.p()->nWorkBatches);
+  }
+  {
+    WidenedP2pScene sc(ncclFuncSend, ssize_t(1) << 30, ncclFuncAlltoAll, ssize_t(1) << 30);
+    ASSERT_EQ(ncclSuccess, sc.schedule(needed * kBatch));
+    EXPECT_EQ(0, sc.bp.c()->planner.nTasksP2p);
+    EXPECT_EQ(needed, sc.bp.p()->nWorkBatches);
+  }
+}
+
+TEST_F(EnqueueMicrotest, ScheduleP2p_UnequalTinyDirectionsKeepOneNarrowWork) {
+  WidenedP2pScene sc(ncclFuncSend, /*sendBytes=*/1, ncclFuncRecv, /*recvBytes=*/2);
+  sc.bp.p()->nWorkBatches = 320;
+
+  ASSERT_EQ(ncclSuccess, sc.schedule(508 * kBatch));
+  EXPECT_EQ(0, sc.bp.c()->planner.nTasksP2p);
+  EXPECT_EQ(321, sc.bp.p()->nWorkBatches);
+  ASSERT_EQ(1u, sc.works().size());
+}
+
+TEST_F(EnqueueMicrotest, ScheduleP2p_UnequalPotentiallyWideDirectionsReserveSplit) {
+  WidenedP2pScene sc(ncclFuncSend, ssize_t(1) << 30, ncclFuncRecv, ssize_t(4) << 20);
+  sc.bp.p()->nWorkBatches = 317;
+
+  ASSERT_EQ(ncclSuccess, sc.schedule(508 * kBatch));
+  EXPECT_EQ(2, sc.bp.c()->planner.nTasksP2p) << "the split round must wait for a fresh plan";
+  EXPECT_EQ(317, sc.bp.p()->nWorkBatches);
+}
+
+// A widened direction of 2 GiB or more still reserves its widened tile, so the split round waits for
+// a fresh plan instead of being admitted on a truncated (2 GiB) or zero (4 GiB) channel count.
+TEST_F(EnqueueMicrotest, ScheduleP2p_WidenedDirectionFromTwoGiB_StillReservesSplit) {
+  for (ssize_t sendBytes : {ssize_t(2) << 30, ssize_t(4) << 30}) {
+    WidenedP2pScene sc(ncclFuncSend, sendBytes, ncclFuncRecv, ssize_t(4) << 20);
+    sc.bp.p()->nWorkBatches = 317;
+
+    ASSERT_EQ(ncclSuccess, sc.schedule(508 * kBatch)) << "sendBytes=" << sendBytes;
+    EXPECT_EQ(2, sc.bp.c()->planner.nTasksP2p) << "sendBytes=" << sendBytes;
+    EXPECT_EQ(317, sc.bp.p()->nWorkBatches) << "sendBytes=" << sendBytes;
+  }
+}
+
+TEST_F(EnqueueMicrotest, ScheduleP2p_EqualSizeMixedNetP2p_ReservesBothTiles) {
+  // Both direct tasks have a 128-channel policy cap and equal sizes, but the send connector is
+  // NET and is reduced to the 64-channel per-peer tile inside addP2pToPlan. The receive remains
+  // widened, so the round emits two works and needs 64 + 128 batches.
+  const int needed = WidenedP2pScene::kWideChannels + WidenedP2pScene::kChannelsPerPeer;
+  {
+    WidenedP2pScene sc(ncclFuncSend, ssize_t(1) << 30, ncclFuncRecv, ssize_t(1) << 30);
+    sc.channelPeers[WidenedP2pScene::kSendRank].send[1].transportComm = &netTransport.send;
+    ASSERT_EQ(ncclInvalidUsage, sc.schedule((needed - 1) * kBatch));
+    EXPECT_EQ(2, sc.bp.c()->planner.nTasksP2p);
+    EXPECT_EQ(0, sc.bp.p()->nWorkBatches);
+  }
+  {
+    WidenedP2pScene sc(ncclFuncSend, ssize_t(1) << 30, ncclFuncRecv, ssize_t(1) << 30);
+    sc.channelPeers[WidenedP2pScene::kSendRank].send[1].transportComm = &netTransport.send;
+    ASSERT_EQ(ncclSuccess, sc.schedule(needed * kBatch));
+    EXPECT_EQ(0, sc.bp.c()->planner.nTasksP2p);
+    EXPECT_EQ(needed, sc.bp.p()->nWorkBatches);
+    ASSERT_EQ(2u, sc.works().size());
+  }
+}
+
+TEST_F(EnqueueMicrotest, ScheduleP2p_EqualSizeMixedProxyP2p_ReservesBothTiles) {
+  // As with NET, an SHM direction stays on the per-peer tile while
+  // the direct direction widens, so the scheduler must reserve both works.
+  const int needed = WidenedP2pScene::kWideChannels + WidenedP2pScene::kChannelsPerPeer;
+  {
+    WidenedP2pScene sc(ncclFuncSend, ssize_t(1) << 30, ncclFuncRecv, ssize_t(1) << 30);
+    sc.channelPeers[WidenedP2pScene::kSendRank].send[1].proxyConn.proxyProgress =
+      reinterpret_cast<decltype(sc.channelPeers[0].send[1].proxyConn.proxyProgress)>(0x1);
+    sc.channelPeers[WidenedP2pScene::kSendRank].send[1].transportComm = &shmTransport.send;
+    ASSERT_EQ(ncclInvalidUsage, sc.schedule((needed - 1) * kBatch));
+  }
+  {
+    WidenedP2pScene sc(ncclFuncSend, ssize_t(1) << 30, ncclFuncRecv, ssize_t(1) << 30);
+    sc.channelPeers[WidenedP2pScene::kSendRank].send[1].proxyConn.proxyProgress =
+      reinterpret_cast<decltype(sc.channelPeers[0].send[1].proxyConn.proxyProgress)>(0x1);
+    sc.channelPeers[WidenedP2pScene::kSendRank].send[1].transportComm = &shmTransport.send;
+    ASSERT_EQ(ncclSuccess, sc.schedule(needed * kBatch));
+    EXPECT_EQ(needed, sc.bp.p()->nWorkBatches);
+    ASSERT_EQ(2u, sc.works().size());
+  }
+}
+
+TEST_F(EnqueueMicrotest, ScheduleP2p_UnequalSizeShmDirectionsKeepNormalReservation) {
+  WidenedP2pScene sc(ncclFuncSend, ssize_t(1) << 30, ncclFuncRecv, ssize_t(2) << 30);
+  sc.channelPeers[WidenedP2pScene::kSendRank].send[1].transportComm = &shmTransport.send;
+  sc.channelPeers[WidenedP2pScene::kSendRank].send[1].proxyConn.proxyProgress =
+    reinterpret_cast<decltype(sc.channelPeers[0].send[1].proxyConn.proxyProgress)>(0x1);
+  sc.channelPeers[WidenedP2pScene::kRecvRank].recv[1].transportComm = &shmTransport.recv;
+
+  ASSERT_EQ(ncclSuccess, sc.schedule(WidenedP2pScene::kChannelsPerPeer * kBatch));
+  EXPECT_EQ(0, sc.bp.c()->planner.nTasksP2p);
+  EXPECT_EQ(WidenedP2pScene::kChannelsPerPeer, sc.bp.p()->nWorkBatches);
+  ASSERT_EQ(1u, sc.works().size());
+}
+
+TEST_F(EnqueueMicrotest, ScheduleP2p_MaxCtasBelowWideTileKeepsPerPeerStride) {
+  WidenedP2pScene sc(ncclFuncSend, ssize_t(1) << 30, ncclFuncRecv, ssize_t(1) << 30);
+  sc.send.maxCTAs = 96;
+  sc.recv.maxCTAs = 96;
+
+  ASSERT_EQ(ncclSuccess, sc.schedule(WidenedP2pScene::kChannelsPerPeer * kBatch));
+  auto works = sc.works();
+  ASSERT_EQ(1u, works.size());
+  EXPECT_EQ(WidenedP2pScene::kChannelsPerPeer, works[0]->nSendChannels);
+  EXPECT_EQ(WidenedP2pScene::kChannelsPerPeer, works[0]->nRecvChannels);
+}
+
+TEST_F(EnqueueMicrotest, ScheduleP2p_MaxCtasCapUsesPerPeerMappingAcrossRounds) {
+  WidenedP2pScene sc(ncclFuncAlltoAll, ssize_t(1) << 30, ncclFuncAlltoAll, ssize_t(1) << 30);
+  ncclTaskP2p send1 = sc.send, recv1 = sc.recv, send2 = sc.send, recv2 = sc.recv;
+  send1.root = 1;
+  recv1.root = 3;
+  send2.root = recv2.root = 2;
+  for (ncclTaskP2p* task : {&send1, &recv1, &send2, &recv2}) task->maxCTAs = 32;
+  ncclIntruQueueEnqueue(&sc.plannerPeers[1].sendQueue, &send1);
+  ncclIntruQueueEnqueue(&sc.plannerPeers[3].recvQueue, &recv1);
+  ncclIntruQueueEnqueue(&sc.plannerPeers[2].sendQueue, &send2);
+  ncclIntruQueueEnqueue(&sc.plannerPeers[2].recvQueue, &recv2);
+  ncclComm* comm = sc.bp.c();
+  comm->planner.nTasksP2p = 4;
+  comm->planner.nTasksP2pSend = 2;
+  comm->planner.nTasksP2pRecv = 2;
+  ncclKernelPlanBudget budget = MakeBudget(256 * kBatch, /*out=*/ssize_t(1) << 30);
+  int epoch = 0, round = 0;
+
+  ASSERT_EQ(ncclSuccess, scheduleP2pTasksToPlan(comm, &epoch, &round, sc.bp.p(), &budget));
+  EXPECT_EQ(2, comm->planner.nTasksP2p) << "round two must wait because its real per-peer tile exceeds maxCTAs";
+  EXPECT_EQ(32, sc.bp.p()->nWorkBatches);
+}

@@ -856,3 +856,186 @@ TEST_F(EnqueueMicrotest, AddP2pToPlan_SimpleSelected_EmittedChannelsFollowTheSim
   EXPECT_EQ(computeP2pChannels(kBytes, kMin, kMax, sc.bp.c()->p2pChunkSize, /*nNodes=*/1),
             int(work->nRecvChannels));
 }
+
+// ===========================================================================
+// Widened direct P2P (RCCL_P2P_DIRECT_MAX_CHANNELS). Each direction of a round
+// uses the per-peer tile or the whole widened tile, chosen from its own size,
+// so both ends of a transfer pick the same channels whatever else is grouped.
+// ===========================================================================
+
+TEST_F(EnqueueMicrotest, AddP2pToPlan_WidenedSendWithPerPeerRecv_SplitsWidenedWorkFirst) {
+  WidenedP2pScene sc(ncclFuncSend, ssize_t(1) << 30, ncclFuncAlltoAll, ssize_t(1) << 30);
+  ASSERT_EQ(ncclSuccess, sc.add());
+  auto works = sc.works();
+  ASSERT_EQ(2u, works.size()) << "one work has a single channel stride, so the tiles need two works";
+  EXPECT_EQ(WidenedP2pScene::kWideChannels, works[0]->nSendChannels);
+  EXPECT_EQ(0, works[0]->nRecvChannels);
+  EXPECT_EQ(0, works[1]->nSendChannels);
+  EXPECT_EQ(WidenedP2pScene::kChannelsPerPeer, works[1]->nRecvChannels);
+  EXPECT_EQ(0u, works[1]->sendBytes);
+  EXPECT_EQ(WidenedP2pScene::kWideChannels + WidenedP2pScene::kChannelsPerPeer, sc.bp.p()->nWorkBatches);
+  // On channels both tiles use, every rank runs the widened work first, so the peer that
+  // receives the widened transfer waits on the same order.
+  for (int part = 0; part < WidenedP2pScene::kChannelsPerPeer; ++part) {
+    int ch = ncclP2pChannelForPart(WidenedP2pScene::kP2pChannels, WidenedP2pScene::kRound, part,
+                                   WidenedP2pScene::kChannelsPerPeer, 1, 0);
+    ASSERT_EQ(2, sc.bp.queueLength(ch)) << "channel " << ch;
+    EXPECT_EQ(0u, sc.bp.chan(ch)->workBatchQueue.head->batch.offsetBase) << "channel " << ch;
+  }
+}
+
+TEST_F(EnqueueMicrotest, AddP2pToPlan_ShmDirectionStaysPerPeerAndDoesNotTouchWideBatch) {
+  WidenedP2pScene sc(ncclFuncSend, ssize_t(1) << 30, ncclFuncAlltoAll, ssize_t(1) << 30);
+  constexpr int kOverlapChannel = 128;
+  addWorkBatchToPlan(sc.bp.c(), sc.bp.p(), kOverlapChannel, ncclDevWorkTypeP2p, ncclDevFuncId_P2p(false),
+                     NCCL_PROGRESS_P2P_COUNTER_INDEX, /*workOffset=*/0, /*p2pRound=*/1,
+                     /*batchP2P=*/false, /*wideP2P=*/true);
+  sc.channelPeers[WidenedP2pScene::kSendRank].send[1].proxyConn.proxyProgress =
+    reinterpret_cast<decltype(sc.channelPeers[0].send[1].proxyConn.proxyProgress)>(0x1);
+  sc.channelPeers[WidenedP2pScene::kSendRank].send[1].transportComm = &shmTransport.send;
+
+  ASSERT_EQ(ncclSuccess, sc.add());
+
+  EXPECT_EQ(1, sc.bp.queueLength(kOverlapChannel))
+    << "a proxied direction must stay on the per-peer tile and leave the widened batch untouched";
+  auto works = sc.works();
+  ASSERT_EQ(1u, works.size());
+  EXPECT_EQ(WidenedP2pScene::kChannelsPerPeer, works[0]->nSendChannels);
+}
+
+TEST_F(EnqueueMicrotest, AddP2pToPlan_ShmRecvWithoutProxyProgressStaysPerPeer) {
+  WidenedP2pScene sc(ncclFuncSend, ssize_t(1) << 30, ncclFuncRecv, ssize_t(1) << 30);
+  sc.channelPeers[WidenedP2pScene::kRecvRank].recv[1].transportComm = &shmTransport.recv;
+
+  ASSERT_EQ(ncclSuccess, sc.add());
+  auto works = sc.works();
+  ASSERT_EQ(2u, works.size());
+  EXPECT_EQ(WidenedP2pScene::kWideChannels, works[0]->nSendChannels);
+  EXPECT_EQ(0, works[0]->nRecvChannels);
+  EXPECT_EQ(0, works[1]->nSendChannels);
+  EXPECT_EQ(WidenedP2pScene::kChannelsPerPeer, works[1]->nRecvChannels);
+}
+
+TEST_F(EnqueueMicrotest, AddP2pToPlan_SplitRound_RecordsEachWorkForTheProfiler) {
+  ScopedHook profiler(g_profilerPluginLoaded, [] { return true; });  // pair ids and masks are profiler-only
+  // KernelCh steps are counted per work and channel: the two works of a split round need their own
+  // pair ids, in emission order, and channel masks that reach past channel 63.
+  WidenedP2pScene sc(ncclFuncSend, ssize_t(1) << 30, ncclFuncAlltoAll, ssize_t(1) << 30);
+  bool recvFirst = true;
+  ASSERT_EQ(ncclSuccess, sc.add(&recvFirst));
+  EXPECT_FALSE(recvFirst);
+  EXPECT_EQ(1, sc.send.p2pPairId);
+  EXPECT_EQ(2, sc.recv.p2pPairId);
+  EXPECT_EQ(WidenedP2pScene::kWideChannels, countOneBits(sc.send.channelMask));
+  EXPECT_EQ(WidenedP2pScene::kChannelsPerPeer, countOneBits(sc.recv.channelMask));
+  EXPECT_EQ(~uint64_t(0), sc.send.channelMask.masks[3]) << "the widened tile of round 3 is channels 128-255";
+  EXPECT_EQ(0u, sc.send.channelMask.masks[0]);
+}
+
+TEST_F(EnqueueMicrotest, AddP2pToPlan_WidenedRecvWithPerPeerSend_SplitsWidenedWorkFirst) {
+  WidenedP2pScene sc(ncclFuncAlltoAll, ssize_t(1) << 30, ncclFuncRecv, ssize_t(1) << 30);
+  ASSERT_EQ(ncclSuccess, sc.add());
+  auto works = sc.works();
+  ASSERT_EQ(2u, works.size());
+  EXPECT_EQ(WidenedP2pScene::kWideChannels, works[0]->nRecvChannels);
+  EXPECT_EQ(0, works[0]->nSendChannels);
+  EXPECT_EQ(WidenedP2pScene::kChannelsPerPeer, works[1]->nSendChannels);
+  EXPECT_EQ(0, works[1]->nRecvChannels);
+}
+
+TEST_F(EnqueueMicrotest, AddP2pToPlan_BothDirectionsWidened_StayOneWork) {
+  WidenedP2pScene sc(ncclFuncSend, ssize_t(1) << 30, ncclFuncRecv, ssize_t(1) << 30);
+  ASSERT_EQ(ncclSuccess, sc.add());
+  auto works = sc.works();
+  ASSERT_EQ(1u, works.size());
+  EXPECT_EQ(WidenedP2pScene::kWideChannels, works[0]->nSendChannels);
+  EXPECT_EQ(WidenedP2pScene::kWideChannels, works[0]->nRecvChannels);
+  EXPECT_EQ(WidenedP2pScene::kWideChannels, sc.bp.p()->nWorkBatches);
+}
+
+TEST_F(EnqueueMicrotest, AddP2pToPlan_WidenedCountBetweenTiles_FallsBackToPerPeerTile) {
+  // 6 MiB asks for 96 channels, which is neither tile.
+  WidenedP2pScene sc(ncclFuncSend, ssize_t(6) << 20, ncclFuncAlltoAll, ssize_t(1) << 30);
+  ASSERT_EQ(ncclSuccess, sc.add());
+  auto works = sc.works();
+  ASSERT_EQ(1u, works.size()) << "both directions are back on the per-peer tile";
+  EXPECT_EQ(WidenedP2pScene::kChannelsPerPeer, works[0]->nSendChannels);
+  EXPECT_EQ(WidenedP2pScene::kChannelsPerPeer, works[0]->nRecvChannels);
+}
+
+TEST_F(EnqueueMicrotest, AddP2pToPlan_TransferBelowWideTile_PlansAsWithoutWidening) {
+  // 2 MiB never reaches the widened tile, so it keeps the per-peer bounds, nChannelsMin included,
+  // and the protocol choice that depends on them, exactly as with widening off.
+  auto sendChannels = [](int64_t directMaxChannels) {
+    WidenedP2pScene sc(ncclFuncSend, ssize_t(2) << 20, ncclFuncRecv, ssize_t(2) << 20);
+    SetParam("RCCL_P2P_DIRECT_MAX_CHANNELS", directMaxChannels);
+    struct ncclTaskP2p* tasks[2] = {&sc.recv, &sc.send};
+    EXPECT_EQ(ncclSuccess, addP2pToPlan(sc.bp.c(), sc.bp.p(), /*nChannelsMin=*/16, WidenedP2pScene::kChannelsPerPeer,
+                                        WidenedP2pScene::kRound, WidenedP2pScene::kSendRank, sc.sendBuf, sc.send.bytes,
+                                        WidenedP2pScene::kRecvRank, sc.recvBuf, sc.recv.bytes, /*sendOpCount=*/0,
+                                        /*recvOpCount=*/0, tasks, MAXCHANNELS, nullptr));
+    auto works = sc.works();
+    EXPECT_EQ(1u, works.size());
+    return works.empty() ? -1 : int(works[0]->nSendChannels);
+  };
+  EXPECT_EQ(16, sendChannels(0));
+  EXPECT_EQ(16, sendChannels(WidenedP2pScene::kWideChannels));
+}
+
+TEST_F(EnqueueMicrotest, AddP2pToPlan_WideTileThreshold_OneByteEitherSide) {
+  // On one node the 512 KiB step makes the minimum part 64 KiB, so a send widens once it needs 128
+  // parts: 127 * 64 KiB stays on the 64-channel per-peer tile and one byte more takes 128 channels.
+  auto widestSend = [](ssize_t sendBytes) {
+    WidenedP2pScene sc(ncclFuncSend, sendBytes, ncclFuncAlltoAll, ssize_t(1) << 30);
+    EXPECT_EQ(ncclSuccess, sc.add());
+    int widest = 0;
+    for (auto* work : sc.works()) widest = std::max(widest, int(work->nSendChannels));
+    return widest;
+  };
+  const ssize_t threshold = ssize_t(127) * (64 << 10);
+  EXPECT_EQ(WidenedP2pScene::kChannelsPerPeer, widestSend(threshold));
+  EXPECT_EQ(WidenedP2pScene::kWideChannels, widestSend(threshold + 1));
+}
+
+TEST_F(EnqueueMicrotest, AddP2pToPlan_PeerOnAnotherHost_IsNotWidened) {
+  WidenedP2pScene sc(ncclFuncSend, ssize_t(1) << 30, ncclFuncRecv, ssize_t(1) << 30);
+  sc.peerInfo[WidenedP2pScene::kSendRank].hostHash = 1;
+  ASSERT_EQ(ncclSuccess, sc.add());
+  auto works = sc.works();
+  ASSERT_EQ(2u, works.size()) << "only the receive from the same-host peer is widened";
+  EXPECT_EQ(WidenedP2pScene::kWideChannels, works[0]->nRecvChannels);
+  EXPECT_EQ(WidenedP2pScene::kChannelsPerPeer, works[1]->nSendChannels);
+}
+
+TEST_F(EnqueueMicrotest, AddP2pToPlan_P2pDisabledFallbackIsNotWidened) {
+  WidenedP2pScene sc(ncclFuncSend, ssize_t(1) << 30, ncclFuncRecv, ssize_t(1) << 30);
+  SetParam("P2P_DISABLE", 1);
+
+  ASSERT_EQ(ncclSuccess, sc.add());
+  auto works = sc.works();
+  ASSERT_EQ(1u, works.size());
+  EXPECT_EQ(WidenedP2pScene::kChannelsPerPeer, works[0]->nSendChannels);
+  EXPECT_EQ(WidenedP2pScene::kChannelsPerPeer, works[0]->nRecvChannels);
+}
+
+TEST_F(EnqueueMicrotest, AddP2pToPlan_MixedApiSelfTransfer_UsesOnePerPeerTile) {
+  ScopedHook profiler(g_profilerPluginLoaded, [] { return true; });  // pair ids and masks are profiler-only
+  WidenedP2pScene sc(ncclFuncSend, ssize_t(1) << 30, ncclFuncAlltoAll, ssize_t(1) << 30);
+  sc.send.root = 0;
+  sc.recv.root = 0;
+  struct ncclTaskP2p* tasks[2] = {&sc.recv, &sc.send};
+
+  ASSERT_EQ(ncclSuccess,
+            addP2pToPlan(sc.bp.c(), sc.bp.p(), WidenedP2pScene::kChannelsPerPeer,
+                         WidenedP2pScene::kChannelsPerPeer, /*p2pRound=*/0,
+                         /*sendRank=*/0, sc.sendBuf, sc.send.bytes,
+                         /*recvRank=*/0, sc.recvBuf, sc.recv.bytes,
+                         /*sendOpCount=*/0, /*recvOpCount=*/0, tasks));
+
+  auto works = sc.works();
+  ASSERT_EQ(1u, works.size());
+  EXPECT_EQ(WidenedP2pScene::kChannelsPerPeer, works[0]->nSendChannels);
+  EXPECT_EQ(WidenedP2pScene::kChannelsPerPeer, works[0]->nRecvChannels);
+  EXPECT_EQ(WidenedP2pScene::kChannelsPerPeer, countOneBits(sc.send.channelMask));
+  EXPECT_EQ(WidenedP2pScene::kChannelsPerPeer, countOneBits(sc.recv.channelMask));
+}

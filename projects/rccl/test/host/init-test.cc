@@ -3487,6 +3487,13 @@ TEST_F(InitMicrotest, P2pProgressCount_ThreeOrMoreNodes_CountsEachWorkOnceOnPart
   EXPECT_EQ(std::vector<int>{}, P2pRoundsNotCountedOnceOnPartZero(4, 32, 32, /*ppp=*/4, /*shiftSize=*/2));
 }
 
+TEST_F(InitMicrotest, P2pProgressCount_WidenedStride_CountsEachWorkOnceOnPartZero) {
+  // A widened direct work maps its parts with its own stride (ncclP2pWorkChannelStride) on host and device, and
+  // a 256-channel pool is decoded from nP2pChannels == 0, so count it with that stride over the whole pool.
+  EXPECT_EQ(std::vector<int>{}, P2pRoundsNotCountedOnceOnPartZero(/*nNodes=*/1, /*nRanks=*/4, /*nChannels=*/256,
+                                                                  /*ppp=*/128));
+}
+
 // --- collNetSupport (coll_net.h:87), reached at init.cc:1614/1868 ---
 TEST_F(InitMicrotest, CollNetSupport_NoCollNetPlugin_ReturnsZero) {
   auto comm = std::make_unique<ncclComm>();
@@ -12023,6 +12030,11 @@ struct Tr_AllGatherInfo {
   int nc;
   int romeTopoModelIdx;
   int treeCompact;
+  // RCCL_P2P_DIRECT_MAX_CHANNELS sets the channels of both ends of a direct transfer, sized from the
+  // work-args and work-FIFO budgets, so all three must agree when widening is on.
+  int64_t p2pDirectMaxChannels;
+  int64_t workArgsBytes;
+  int64_t workFifoBytes;
   // CE ReduceScatter per-chunk mode and resolved staging-slot count. Ranks that
   // disagree size peer windows differently and can SDMA past them.
   int ceReducePerChunk;
@@ -13699,6 +13711,71 @@ TEST_F(InitMicrotest, InitTransportsRank_ALaterRankReportsMoreChannels_KeepsTheS
   });
   EXPECT_EQ(kTrPostsetReached, initTransportsRank(c.get(), nullptr, c.timers()));
   EXPECT_EQ(kLocalNc, g_ncclTopoPostsetNc);  // a min(), not a max()
+}
+
+// Both ends of a direct transfer derive its channels from RCCL_P2P_DIRECT_MAX_CHANNELS, so a rank
+// that disagrees would hang its peers; initialization fails instead.
+TEST_F(InitMicrotest, InitTransportsRank_PeerWithDifferentP2pDirectMaxChannels_ReturnsInvalidUsage) {
+  TransportsRankComm c(/*nRanks=*/4, /*rank=*/0);
+  Tr_ReachAllGather3(c, "gfx950");
+  const auto gathers = Tr_InstallGathers(c, {}, [](int r, Tr_AllGatherInfo& row) {
+    if (r == 2) row.p2pDirectMaxChannels = 128;  // this rank's fake value is 0
+  });
+  EXPECT_EQ(ncclInvalidUsage, initTransportsRank(c.get(), nullptr, c.timers()));
+  EXPECT_EQ(0, g_ncclTopoPostsetCalls);  // ncclInvalidUsage is also kTrPostsetReached
+}
+
+namespace {
+// Rank 0's row is what init.cc computes. Peer rows agree with it on widening and on both default
+// budgets, except where `edit` changes them.
+template <typename Edit>
+ncclResult_t Tr_RunWithDirectMaxChannels(int64_t directMaxChannels, Edit edit) {
+  ScopedHook param(g_loadParam, [directMaxChannels](const char* env, int64_t deft) {
+    return std::strcmp(env, "RCCL_P2P_DIRECT_MAX_CHANNELS") == 0 ? directMaxChannels : deft;
+  });
+  TransportsRankComm c(/*nRanks=*/4, /*rank=*/0);
+  Tr_ReachAllGather3(c, "gfx950");
+  const int64_t argsBytes = int64_t(ncclMaxKernelArgsSize());
+  const auto gathers = Tr_InstallGathers(c, {}, [&](int r, Tr_AllGatherInfo& row) {
+    if (r == 0) return;
+    row.p2pDirectMaxChannels = directMaxChannels;
+    row.workArgsBytes = argsBytes;
+    row.workFifoBytes = NCCL_WORK_FIFO_BYTES_DEFAULT;
+    edit(r, row);
+  });
+  return initTransportsRank(c.get(), nullptr, c.timers());
+}
+}  // namespace
+
+// With widening on and every rank agreeing, init runs to the end. Rank 0's row comes from init.cc, so
+// this also fails if its values for the three fields are wrong.
+TEST_F(InitMicrotest, InitTransportsRank_WideningRanksThatAgree_Proceed) {
+  EXPECT_EQ(kTrPostsetReached, Tr_RunWithDirectMaxChannels(128, [](int, Tr_AllGatherInfo&) {}));
+  EXPECT_EQ(1, g_ncclTopoPostsetCalls);
+}
+
+// The widened tile is sized from the work-args budget, so with widening on a rank whose budget
+// differs would pick another tile and hang its peers; initialization fails instead.
+TEST_F(InitMicrotest, InitTransportsRank_WideningPeerWithDifferentWorkArgsBytes_ReturnsInvalidUsage) {
+  EXPECT_EQ(ncclInvalidUsage, Tr_RunWithDirectMaxChannels(128, [](int r, Tr_AllGatherInfo& row) {
+              if (r == 2) row.workArgsBytes = 3072;
+            }));
+  EXPECT_EQ(0, g_ncclTopoPostsetCalls);
+}
+
+TEST_F(InitMicrotest, InitTransportsRank_WideningPeerWithDifferentWorkFifoBytes_ReturnsInvalidUsage) {
+  EXPECT_EQ(ncclInvalidUsage, Tr_RunWithDirectMaxChannels(128, [](int r, Tr_AllGatherInfo& row) {
+              if (r == 2) row.workFifoBytes = NCCL_WORK_FIFO_BYTES_DEFAULT / 2;
+            }));
+  EXPECT_EQ(0, g_ncclTopoPostsetCalls);
+}
+
+// Without widening the budgets stay per-rank, as before.
+TEST_F(InitMicrotest, InitTransportsRank_DifferentWorkArgsBytesWithoutWidening_Proceeds) {
+  EXPECT_EQ(kTrPostsetReached, Tr_RunWithDirectMaxChannels(0, [](int r, Tr_AllGatherInfo& row) {
+              if (r == 2) row.workArgsBytes = 3072;
+            }));
+  EXPECT_EQ(1, g_ncclTopoPostsetCalls);
 }
 
 // One shared buffer would let init.cc:992 read channels[0] and still make four calls, so each channel owns both ends.

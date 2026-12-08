@@ -502,3 +502,16 @@ TEST_F(EnqueueMicrotest, P2pLlThresholdDefaultIsRcclsFourKiBNotUpstreams16KiB) {
   EXPECT_EQ(4096, ncclParamP2pLLThreshold());
   EXPECT_EQ(4096, seen) << "the compile-time default the param was declared with";
 }
+
+
+// computeP2pChannels with a one-byte minimum part, as rcclP2pReservationStride uses it: the part
+// count is the byte count, which an int comparison truncated to negative at 2 GiB and to zero at
+// 4 GiB, where the following divUp divided by zero.
+TEST_F(EnqueueMicrotest, ComputeP2pChannels_OneByteMinPart_HoldsTheRequestFromTwoGiB) {
+  for (ssize_t bytes : {ssize_t(1) << 30, (ssize_t(2) << 30) - 1, ssize_t(2) << 30, ssize_t(4) << 30,
+                        ssize_t(1) << 33}) {
+    EXPECT_EQ(128, computeP2pChannels(bytes, 128, 128, /*stepSize=*/8, /*nNodes=*/1)) << "bytes=" << bytes;
+    EXPECT_EQ(128, computeP2pChannels(bytes, 128, 128, /*stepSize=*/2, /*nNodes=*/2)) << "bytes=" << bytes;
+  }
+  EXPECT_EQ(100, computeP2pChannels(100, 128, 128, /*stepSize=*/8, /*nNodes=*/1));
+}

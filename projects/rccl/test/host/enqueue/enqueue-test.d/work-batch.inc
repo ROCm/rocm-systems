@@ -393,3 +393,48 @@ TEST_F(EnqueueMicrotest, AddWorkBatch_P2pDuplicateRoundSameEpoch_ForcesNewBatch_
   EXPECT_EQ(2, bp.queueLength())
       << "two p2ps of the SAME round use the same connections and must not fuse";
 }
+
+// ===========================================================================
+// Widened direct P2P (RCCL_P2P_DIRECT_MAX_CHANNELS). Each direction of a round
+// uses the per-peer tile or the whole widened tile, chosen from its own size,
+// so both ends of a transfer pick the same channels whatever else is grouped.
+// ===========================================================================
+
+TEST_F(EnqueueMicrotest, AddWorkBatch_WidenedP2pOfDifferentEpochs_ShareABatch) {
+  // Widened tiles of rounds 1 and 3 overlap; sharing the batch runs both rounds at once.
+  BatchPlanComm bp;
+  const size_t ws = ncclDevWorkSize(ncclDevWorkTypeP2p);
+  addWorkBatchToPlan(bp.c(), bp.p(), 0, ncclDevWorkTypeP2p, 7, /*progressSlot=*/0, 0, /*p2pRound=*/1,
+                     /*batchP2P=*/false, /*wideP2P=*/true);
+  addWorkBatchToPlan(bp.c(), bp.p(), 0, ncclDevWorkTypeP2p, 7, /*progressSlot=*/0, uint32_t(ws), /*p2pRound=*/3,
+                     /*batchP2P=*/false, /*wideP2P=*/true);
+  EXPECT_EQ(1, bp.queueLength());
+  EXPECT_EQ(0b11ull, bp.tailBatch()->offsetBitset);
+  addWorkBatchToPlan(bp.c(), bp.p(), 0, ncclDevWorkTypeP2p, 7, /*progressSlot=*/0, uint32_t(2 * ws),
+                     /*p2pRound=*/5, /*batchP2P=*/false, /*wideP2P=*/true);
+  EXPECT_EQ(2, bp.queueLength()) << "at most NCCL_MAX_DEV_WORK_P2P_PER_BATCH works share a batch";
+}
+
+TEST_F(EnqueueMicrotest, AddWorkBatch_WidenedP2pOnTwoNodes_KeepsSeparateBatches) {
+  // Cross-round sharing is validated on one node only; multi-node keeps per-epoch batching.
+  BatchPlanComm bp(/*nNodes=*/2);
+  const size_t ws = ncclDevWorkSize(ncclDevWorkTypeP2p);
+  addWorkBatchToPlan(bp.c(), bp.p(), 0, ncclDevWorkTypeP2p, 7, /*progressSlot=*/0, 0, /*p2pRound=*/1,
+                     /*batchP2P=*/false, /*wideP2P=*/true);
+  addWorkBatchToPlan(bp.c(), bp.p(), 0, ncclDevWorkTypeP2p, 7, /*progressSlot=*/0, uint32_t(ws), /*p2pRound=*/3,
+                     /*batchP2P=*/false, /*wideP2P=*/true);
+  EXPECT_EQ(2, bp.queueLength());
+}
+
+TEST_F(EnqueueMicrotest, AddWorkBatch_WidenedP2p_KeepsPerPeerWorkAndItsOwnRoundApart) {
+  BatchPlanComm bp;
+  const size_t ws = ncclDevWorkSize(ncclDevWorkTypeP2p);
+  addWorkBatchToPlan(bp.c(), bp.p(), 0, ncclDevWorkTypeP2p, 7, /*progressSlot=*/0, 0, /*p2pRound=*/1,
+                     /*batchP2P=*/false, /*wideP2P=*/false);
+  addWorkBatchToPlan(bp.c(), bp.p(), 0, ncclDevWorkTypeP2p, 7, /*progressSlot=*/0, uint32_t(ws), /*p2pRound=*/3,
+                     /*batchP2P=*/false, /*wideP2P=*/true);
+  EXPECT_EQ(2, bp.queueLength()) << "a per-peer tile work keeps single-work batches";
+  addWorkBatchToPlan(bp.c(), bp.p(), 0, ncclDevWorkTypeP2p, 7, /*progressSlot=*/0, uint32_t(2 * ws),
+                     /*p2pRound=*/3, /*batchP2P=*/false, /*wideP2P=*/true);
+  EXPECT_EQ(3, bp.queueLength()) << "works of one round use the same connections";
+}
