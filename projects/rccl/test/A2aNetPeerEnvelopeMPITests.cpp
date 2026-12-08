@@ -4,36 +4,18 @@
  * See LICENSE.txt for license information
  ************************************************************************/
 
-// Multi-rank / multi-node tests for the AlltoAll NET receive-peer hint envelope
-// (NCCL v2.32.6-1 sync):
-//   - comm->p2pA2aMinPeers / comm->p2pA2aMaxPeers, derived by ncclP2pSchedule
-//     (src/init.cc) from the P2P channel schedule
+// Multi-node checks on the AlltoAll NET receive-peer hint envelope
+// (comm->p2pA2a{Min,Max}Peers, derived by ncclP2pSchedule in src/init.cc), plus a real
+// AlltoAll over the NET path on a communicator carrying it.
 //
-// The host microtests in test/host/ cover the arithmetic: how the envelope is
-// derived from a synthetic schedule (init-test.cc), how proxy.cc merges minPeers
-// across the subs of an arg (proxy-test.cc), how addP2pToPlan stamps it onto the
-// emitted proxy ops and only for AlltoAll (enqueue-test.d/p2p-add-to-plan.inc),
-// and how setXferNetAttrs hands the pair to the plugin (transport/net-test.cc).
-// All of those are single-process and build the comm state by hand.
+// The envelope is rank-local by construction: ncclP2pSchedule walks groups starting from
+// the rank's own group, so the per-epoch sums it slices are in a rank-dependent order.
+// Only the per-rank invariants below hold on every layout; this file asserts those and
+// nothing stronger.
 //
-// What only a real multi-node communicator can show, and what this file asserts:
-//   * The envelope is non-degenerate once real NET peers exist: min and max are
-//     positive and min <= max.
-//   * EVERY rank resolves the SAME envelope. This is the load-bearing one. The
-//     value is handed to the NET plugin as a connection hint, so the two ends of
-//     a connection must agree; a derivation that accidentally depended on
-//     rank-local state would still pass every single-process test.
-//   * The envelope never exceeds the rank count it is derived from.
-//   * A communicator carrying the envelope runs a real AlltoAll correctly - the
-//     collective the hint exists for, over the NET path on >= 2 nodes.
-//   * Single node: the INT_MAX sentinel ncclP2pSchedule starts from collapses to
-//     0 rather than leaking out, when no epoch has NET peers.
-//
-// Not asserted, deliberately: any bandwidth effect. Every in-tree NET plugin's
-// setNetAttr is a no-op stub (net_ib, net_ib_cast, net_nd; net_socket registers
-// NULL), so the hint cannot move throughput on an in-tree path. Only an external
-// v11/v12 plugin consumes it. Asserting a throughput delta here would be
-// asserting noise.
+// No bandwidth assertion: every in-tree NET plugin's setNetAttr is a no-op stub
+// (net_ib/init.cc:403, net_ib_cast/init.cc:372, net_nd/init.cc:687; net_socket registers
+// NULL), so the hint cannot move throughput on an in-tree path.
 
 #ifdef MPI_TESTS_ENABLED
 
@@ -58,20 +40,23 @@ using namespace RCCLTestGuards;
 class A2aNetPeerEnvelopeMPITest : public MPITestBase
 {
 protected:
-    // Assert every rank resolved the same value, whatever that value is.
-    void expectAllRanksAgree(int local_value)
+    // comm->nNodes, not the physical host count. A multi-host MNNVL/UALink communicator is
+    // one NCCL node, has no NET peers, and correctly reports a zero envelope, so the
+    // positive-envelope assertions do not apply to it. nNodes is comm-wide, so every rank
+    // takes the same branch and the skip happens in unison.
+    bool hasNetPeers()
     {
-        int min_value = 0;
-        int max_value = 0;
-        ASSERT_MPI_SUCCESS(
-            MPI_Allreduce(&local_value, &min_value, 1, MPI_INT, MPI_MIN, MPI_COMM_WORLD));
-        ASSERT_MPI_SUCCESS(
-            MPI_Allreduce(&local_value, &max_value, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD));
-        ASSERT_MPI_EQ(min_value, max_value);
+        return getActiveCommunicator()->nNodes >= 2;
     }
 
-    // A real AlltoAll over the live communicator: every rank sends its own index to
-    // every peer, so every rank must receive [0, 1, ..., world_size-1].
+    // A real AlltoAll over the live communicator: every rank sends its own index to every
+    // peer, so every rank must receive [0, 1, ..., world_size-1].
+    //
+    // Every status check here is collective (ASSERT_MPI_TRUE allreduces, then fails the
+    // offending rank and skips the rest). A rank-local fatal check would return to teardown
+    // while its peers were still inside the collective, and the job would hang rather than
+    // report. For the same reason the launch result is agreed before anyone synchronizes or
+    // lets the buffer guards free device memory a peer may still be writing to.
     void expectFunctionalAlltoAll()
     {
         const int   world_rank = MPIEnvironment::world_rank;
@@ -80,23 +65,29 @@ protected:
         hipStream_t stream     = getActiveStream();
         ASSERT_MPI_TRUE(comm != nullptr && stream != nullptr);
 
-        int* send_dev = nullptr;
-        int* recv_dev = nullptr;
-        HIP_CHECK(hipMalloc(&send_dev, world_size * sizeof(int)));
+        const size_t bytes    = world_size * sizeof(int);
+        int*         send_dev = nullptr;
+        int*         recv_dev = nullptr;
+
+        // Guards are installed before the collective check so a rank that allocated
+        // successfully still releases its buffers when a peer failed.
+        bool alloc_ok   = (hipMalloc(&send_dev, bytes) == hipSuccess);
         auto send_guard = makeScopeGuard([&]() { (void)hipFree(send_dev); });
-        HIP_CHECK(hipMalloc(&recv_dev, world_size * sizeof(int)));
+        alloc_ok        = alloc_ok && (hipMalloc(&recv_dev, bytes) == hipSuccess);
         auto recv_guard = makeScopeGuard([&]() { (void)hipFree(recv_dev); });
+        ASSERT_MPI_TRUE(alloc_ok);
 
         std::vector<int> host(world_size, world_rank);
-        HIP_CHECK(hipMemcpy(send_dev, host.data(), world_size * sizeof(int), hipMemcpyHostToDevice));
+        ASSERT_MPI_TRUE(hipMemcpy(send_dev, host.data(), bytes, hipMemcpyHostToDevice)
+                        == hipSuccess);
 
-        RCCL_TEST_CHECK_GTEST_FAIL(
-            ncclAlltoAll(send_dev, recv_dev, /*count=*/1, ncclInt32, comm, stream));
-        HIP_CHECK(hipStreamSynchronize(stream));
+        ASSERT_MPI_TRUE(ncclAlltoAll(send_dev, recv_dev, /*count=*/1, ncclInt32, comm, stream)
+                        == ncclSuccess);
+        ASSERT_MPI_TRUE(hipStreamSynchronize(stream) == hipSuccess);
 
         std::vector<int> result(world_size, -1);
-        HIP_CHECK(
-            hipMemcpy(result.data(), recv_dev, world_size * sizeof(int), hipMemcpyDeviceToHost));
+        ASSERT_MPI_TRUE(hipMemcpy(result.data(), recv_dev, bytes, hipMemcpyDeviceToHost)
+                        == hipSuccess);
 
         bool local_ok = true;
         for(int peer = 0; peer < world_size; ++peer)
@@ -114,9 +105,9 @@ protected:
     }
 };
 
-// The envelope must be positive, ordered, bounded, and identical on every rank once
-// real NET peers exist. Rank agreement is the property no single-process test can check.
-TEST_F(A2aNetPeerEnvelopeMPITest, MultiNode_EnvelopeIsPositiveOrderedAndAgreedAcrossRanks)
+// With real NET peers the envelope must be positive, ordered and no wider than the
+// communicator it counts receive peers within.
+TEST_F(A2aNetPeerEnvelopeMPITest, MultiNode_EnvelopeIsPositiveOrderedAndBounded)
 {
     if(!validateTestPrerequisites(kMinProcessesForMPI,
                                   kNoProcessLimit,
@@ -127,8 +118,12 @@ TEST_F(A2aNetPeerEnvelopeMPITest, MultiNode_EnvelopeIsPositiveOrderedAndAgreedAc
     }
 
     ASSERT_MPI_EQ(ncclSuccess, createTestCommunicator());
-    ncclComm* comm = getActiveCommunicator();
+    if(!hasNetPeers())
+    {
+        GTEST_SKIP() << "Communicator is a single NCCL node (MNNVL/UALink); no NET peers";
+    }
 
+    ncclComm* comm      = getActiveCommunicator();
     const int min_peers = comm->p2pA2aMinPeers;
     const int max_peers = comm->p2pA2aMaxPeers;
     if(MPIEnvironment::world_rank == 0)
@@ -136,17 +131,14 @@ TEST_F(A2aNetPeerEnvelopeMPITest, MultiNode_EnvelopeIsPositiveOrderedAndAgreedAc
         TEST_INFO("A2A NET peer envelope resolved to [%d-%d]", min_peers, max_peers);
     }
 
-    // An epoch with NET peers must give a positive minimum, ordered, and no wider
-    // than the communicator it counts receive peers within.
+    // An epoch with no NET peers is skipped rather than lowering the minimum, so once any
+    // group is remote the minimum is positive.
     ASSERT_MPI_TRUE(min_peers > 0);
     ASSERT_MPI_TRUE(max_peers >= min_peers);
     ASSERT_MPI_TRUE(max_peers <= comm->nRanks);
-
-    expectAllRanksAgree(min_peers);
-    expectAllRanksAgree(max_peers);
 }
 
-// The collective the hint exists for must still be correct on the communicator that carries it.
+// The collective the hint exists for must still be correct on the communicator carrying it.
 TEST_F(A2aNetPeerEnvelopeMPITest, MultiNode_CommunicatorWithEnvelopeRunsAlltoAllCorrectly)
 {
     if(!validateTestPrerequisites(kMinProcessesForMPI,
@@ -158,14 +150,18 @@ TEST_F(A2aNetPeerEnvelopeMPITest, MultiNode_CommunicatorWithEnvelopeRunsAlltoAll
     }
 
     ASSERT_MPI_EQ(ncclSuccess, createTestCommunicator());
+    if(!hasNetPeers())
+    {
+        GTEST_SKIP() << "Communicator is a single NCCL node (MNNVL/UALink); no NET path";
+    }
     ASSERT_MPI_TRUE(getActiveCommunicator()->p2pA2aMaxPeers > 0);
 
     expectFunctionalAlltoAll();
 }
 
-// ncclP2pSchedule seeds the minimum with INT_MAX and only lowers it for epochs that have
-// NET peers. On one node no epoch does, so the sentinel has to collapse to 0; leaking
-// INT_MAX would hand the plugin a nonsense minimum.
+// ncclP2pSchedule seeds the minimum with INT_MAX and lowers it only for epochs that have
+// NET peers. With no NET peers none do, so the sentinel must collapse to 0; leaking INT_MAX
+// would hand the plugin a nonsense minimum.
 TEST_F(A2aNetPeerEnvelopeMPITest, SingleNode_NoNetPeers_EnvelopeCollapsesToZero)
 {
     if(!validateTestPrerequisites(kMinProcessesForMPI,
@@ -179,6 +175,7 @@ TEST_F(A2aNetPeerEnvelopeMPITest, SingleNode_NoNetPeers_EnvelopeCollapsesToZero)
 
     ASSERT_MPI_EQ(ncclSuccess, createTestCommunicator());
     ncclComm* comm = getActiveCommunicator();
+    ASSERT_MPI_TRUE(comm->nNodes == 1);
 
     ASSERT_MPI_EQ(0, comm->p2pA2aMinPeers);
     ASSERT_MPI_EQ(0, comm->p2pA2aMaxPeers);
