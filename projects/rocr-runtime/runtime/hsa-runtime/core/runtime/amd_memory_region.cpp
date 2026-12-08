@@ -621,13 +621,21 @@ hsa_status_t MemoryRegion::Lock(uint32_t num_agents, const hsa_agent_t* agents,
     local_mem_flag.ui32.ExtendedCoherent = 0;
   }
 
+  // Use a GPU agent's driver for registration — the system region's owner is
+  // a CpuAgent (always KfdDriver), but DrmDriver overrides these operations
+  // when HSA_DRM_DRIVER_ENABLED=1. Fall back to owner's driver if no GPU
+  // agents are available yet (early init).
+  const auto& gpus = core::Runtime::runtime_singleton_->gpu_agents();
+  core::Driver& drv = gpus.empty() ? owner()->driver()
+                                   : gpus[0]->driver();
+
   // Call kernel driver to register and pin the memory.
-  if (owner()->driver().RegisterMemory(host_ptr, size, local_mem_flag) ==
+  if (drv.RegisterMemory(host_ptr, size, local_mem_flag) ==
       HSA_STATUS_SUCCESS) {
     uint64_t alternate_va = 0;
-    if (owner()->driver().MakeMemoryResident(host_ptr, size, &alternate_va, &local_mem_flag,
-                                             whitelist_nodes.size(),
-                                             whitelist_nodes.data()) == HSA_STATUS_SUCCESS) {
+    if (drv.MakeMemoryResident(host_ptr, size, &alternate_va, &local_mem_flag,
+                               whitelist_nodes.size(),
+                               whitelist_nodes.data()) == HSA_STATUS_SUCCESS) {
       if (alternate_va != 0) {
         *agent_ptr = reinterpret_cast<void*>(alternate_va);
       } else {
@@ -636,7 +644,7 @@ hsa_status_t MemoryRegion::Lock(uint32_t num_agents, const hsa_agent_t* agents,
 
       return HSA_STATUS_SUCCESS;
     }
-    owner()->driver().DeregisterMemory(host_ptr);
+    drv.DeregisterMemory(host_ptr);
     return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
   }
 
@@ -652,20 +660,26 @@ hsa_status_t MemoryRegion::Unlock(void* host_ptr) const {
     return HSA_STATUS_SUCCESS;
   }
 
+  const auto& gpus = core::Runtime::runtime_singleton_->gpu_agents();
+  core::Driver& drv = gpus.empty() ? owner()->driver()
+                                   : gpus[0]->driver();
+
   // Lock leaves a userptr registration or an SVM registration (no thunk
   // object). Any other object at host_ptr reserved this VA after the lock's
   // registration was retired as stale; unmapping would tear down its mapping.
   // The registration is already gone, so there is nothing left to unlock.
   HsaPointerInfo info = {};
-  if (HSAKMT_CALL(hsaKmtQueryPointerInfo(host_ptr, &info)) == HSAKMT_STATUS_SUCCESS &&
+  if (drv.QueryPointerInfo(host_ptr, nullptr,
+                            core::MemoryRegion::AllocateFlags(0),
+                            nullptr, &info) == HSA_STATUS_SUCCESS &&
       info.Type != HSA_POINTER_REGISTERED_USER && info.Type != HSA_POINTER_UNKNOWN) {
     return HSA_STATUS_SUCCESS;
   }
 
-  if (owner()->driver().MakeMemoryUnresident(host_ptr) != HSA_STATUS_SUCCESS) {
+  if (drv.MakeMemoryUnresident(host_ptr) != HSA_STATUS_SUCCESS) {
     assert(false && "Failed to unmap host pointer");
   }
-  if (owner()->driver().DeregisterMemory(host_ptr) != HSA_STATUS_SUCCESS) {
+  if (drv.DeregisterMemory(host_ptr) != HSA_STATUS_SUCCESS) {
     assert(false && "Failed to deregister host pointer");
   }
 

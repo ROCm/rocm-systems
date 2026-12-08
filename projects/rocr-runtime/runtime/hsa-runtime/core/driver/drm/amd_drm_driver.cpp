@@ -9,6 +9,7 @@
 #include <cstring>
 #include <unistd.h>
 #include <algorithm>
+#include <sys/mman.h>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -18,6 +19,7 @@
 #include "core/inc/amd_drm_driver.h"
 #include "core/inc/amd_aql_queue.h"
 #include "core/inc/amd_gpu_agent.h"
+#include "core/inc/amd_memory_region.h"
 #include "core/inc/exceptions.h"
 
 namespace rocr {
@@ -157,6 +159,17 @@ int DrmSvmOp(amdgpu_device_handle dev, uint32_t op, uint64_t start, uint64_t siz
 
 DrmDriver::DrmDriver(std::string devnode_name)
     : KfdDriver(core::DriverType::DRM, std::move(devnode_name)) {}
+
+hsa_status_t DrmDriver::Init() {
+  hsa_status_t ret = KfdDriver::Init();
+  if (ret != HSA_STATUS_SUCCESS)
+    return ret;
+
+  drm_interface_enabled_ =
+      core::Runtime::runtime_singleton_->flag().enable_drm_interface();
+
+  return HSA_STATUS_SUCCESS;
+}
 
 hsa_status_t DrmDriver::DiscoverDriver(std::unique_ptr<core::Driver>& driver) {
   auto tmp_driver = std::unique_ptr<core::Driver>(new DrmDriver("/dev/kfd"));
@@ -1170,6 +1183,540 @@ hsa_status_t DrmDriver::ComputeCwsrSizeFallback(const GpuAgent& gpu_agent,
   return HSA_STATUS_SUCCESS;
 }
 
+
+hsa_status_t DrmDriver::AllocateMemory(const core::MemoryRegion& mem_region,
+                                       core::MemoryRegion::AllocateFlags alloc_flags, size_t size,
+                                       uint32_t agent_node_id,
+                                       core::DriverMemoryHandle* handle) {
+  if (!drm_interface_enabled_) {
+    return KfdDriver::AllocateMemory(mem_region, alloc_flags, size, agent_node_id, handle);
+  }
+
+  const MemoryRegion& m_region(static_cast<const MemoryRegion&>(mem_region));
+  HsaMemFlags mem_flags = m_region.mem_flags();
+  void* mem = nullptr;
+
+  // Resolve the GPU device handle for the DRM ioctl.
+  // Local-memory regions are owned by a GpuAgent, so owner()->libDrmDev() is
+  // valid. System-memory regions are owned by the CpuAgent — casting to
+  // GpuAgent would be UB. For system allocations, use agent_node_id if the
+  // caller provided one, otherwise fall back to the first GPU agent.
+  GpuAgent* gpu_agent_ptr = nullptr;
+  if (m_region.owner()->device_type() == core::Agent::kAmdGpuDevice) {
+    gpu_agent_ptr = static_cast<GpuAgent*>(m_region.owner());
+  } else {
+    // System memory — pick a GPU for the DRM ioctl.
+    if (agent_node_id != 0) {
+      core::Agent* agent = core::Runtime::runtime_singleton_->agent_by_nodeid(agent_node_id);
+      if (agent && agent->device_type() == core::Agent::kAmdGpuDevice)
+        gpu_agent_ptr = static_cast<GpuAgent*>(agent);
+    }
+    if (!gpu_agent_ptr) {
+      const auto& gpus = core::Runtime::runtime_singleton_->gpu_agents();
+      if (gpus.empty()) {
+        return HSA_STATUS_ERROR_INVALID_AGENT;
+      }
+      gpu_agent_ptr = static_cast<GpuAgent*>(gpus[0]);
+    }
+  }
+  amdgpu_device_handle dev = gpu_agent_ptr->libDrmDev();
+
+  auto populate_handle = [&]() {
+    handle->handle = reinterpret_cast<uint64_t>(mem);
+    handle->vaddr = mem;
+    handle->size = size;
+    handle->owner = this;
+    handle->owns_allocation = true;
+  };
+
+  if (alloc_flags & core::MemoryRegion::AllocateAsan) {
+    debug_print("DrmDriver::AllocateMemory: AllocateAsan not supported on DRM path\n");
+    return HSA_STATUS_ERROR_INVALID_ARGUMENT;
+  }
+
+  // --- Flag translation (mirrors KfdDriver::AllocateMemory) ---
+
+  bool is_executable = !!(alloc_flags & core::MemoryRegion::AllocateExecutable);
+  bool is_executable_blit = !!(alloc_flags & core::MemoryRegion::AllocateExecutableBlitKernelObject);
+
+  if (alloc_flags & core::MemoryRegion::AllocatePCIeRW)
+    mem_flags.ui32.CoarseGrain = 0;
+
+  if (alloc_flags & core::MemoryRegion::AllocatePinned)
+    mem_flags.ui32.NoSubstitute = 1;
+
+  if (alloc_flags & core::MemoryRegion::AllocateGTTAccess)
+    mem_flags.ui32.GTTAccess = 1;
+
+  if (alloc_flags & core::MemoryRegion::AllocateUncached) {
+    mem_flags.ui32.Uncached = 1;
+    mem_flags.ui32.CoarseGrain = 0;
+    mem_flags.ui32.ExtendedCoherent = 0;
+  }
+
+  if (m_region.IsSystem() && (alloc_flags & core::MemoryRegion::AllocateNonPaged))
+    mem_flags.ui32.NonPaged = 1;
+
+  // --- Fragment suballocation (reuses driver-agnostic fragment allocator) ---
+
+  bool no_address = !!(alloc_flags & core::MemoryRegion::AllocateMemoryOnly);
+
+  if (!no_address) {
+    bool subAllocEnabled =
+        !core::Runtime::runtime_singleton_->flag().disable_fragment_alloc();
+    bool useSubAlloc = subAllocEnabled;
+    useSubAlloc &= ((alloc_flags & (~core::MemoryRegion::AllocateRestrict)) == 0);
+
+    if (useSubAlloc) {
+      mem = m_region.fragment_alloc(size);
+      if (m_region.IsSystem()) {
+        memset(mem, 0, size);
+      }
+      populate_handle();
+      return HSA_STATUS_SUCCESS;
+    }
+  }
+
+  // --- GEM domain and flags ---
+
+  uint32_t gem_domain = 0;
+  uint64_t gem_flags = 0;
+
+  if (m_region.IsLocalMemory()) {
+    gem_domain = AMDGPU_GEM_DOMAIN_VRAM;
+    if (mem_flags.ui32.HostAccess)
+      gem_flags |= AMDGPU_GEM_CREATE_CPU_ACCESS_REQUIRED;
+    if (alloc_flags & core::MemoryRegion::AllocateContiguous)
+      gem_flags |= AMDGPU_GEM_CREATE_VRAM_CONTIGUOUS;
+  } else if (m_region.IsSystem()) {
+    gem_domain = AMDGPU_GEM_DOMAIN_GTT;
+    if (mem_flags.ui32.GTTAccess)
+      gem_flags |= AMDGPU_GEM_CREATE_CPU_GTT_USWC;
+  } else {
+    return HSA_STATUS_ERROR_INVALID_ALLOCATION;
+  }
+
+  // Coherence flags (replicates fmm.c:2454-2459)
+  if (!mem_flags.ui32.CoarseGrain)
+    gem_flags |= AMDGPU_GEM_CREATE_COHERENT;
+  if (mem_flags.ui32.ExtendedCoherent)
+    gem_flags |= AMDGPU_GEM_CREATE_EXT_COHERENT;
+  if (mem_flags.ui32.Uncached)
+    gem_flags |= AMDGPU_GEM_CREATE_UNCACHED;
+
+  assert(mem_flags.ui32.CoarseGrain || (gem_flags & AMDGPU_GEM_CREATE_COHERENT));
+  assert(!mem_flags.ui32.CoarseGrain || mem_flags.ui32.Uncached ||
+         !(gem_flags & AMDGPU_GEM_CREATE_COHERENT));
+
+  // --- GEM_CREATE ---
+
+  struct amdgpu_bo_alloc_request req = {};
+  amdgpu_bo_handle bo_handle = nullptr;
+
+  req.alloc_size = size;
+  req.phys_alignment = 0;
+  req.preferred_heap = gem_domain;
+  req.flags = gem_flags;
+
+  if (amdgpu_bo_alloc(dev, &req, &bo_handle) != 0) {
+    return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+  }
+
+  if (no_address) {
+    // Memory-only handle (no virtual address needed)
+    mem = reinterpret_cast<void*>(static_cast<uintptr_t>(0));
+    populate_handle();
+    handle->handle = reinterpret_cast<uint64_t>(bo_handle);
+    {
+      std::lock_guard<std::mutex> lock(vaddr_to_bo_mutex_);
+      vaddr_to_bo_[handle->handle] = {bo_handle, size, mem_flags};
+    }
+    return HSA_STATUS_SUCCESS;
+  }
+
+  // --- Reserve VA + CPU mmap ---
+
+  // Reserve VA space
+  void* va = mmap(nullptr, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (va == MAP_FAILED) {
+    amdgpu_bo_free(bo_handle);
+    return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+  }
+
+  // Get mmap offset via GEM_MMAP ioctl
+  uint32_t kms_handle = 0;
+  if (amdgpu_bo_export(bo_handle, amdgpu_bo_handle_type_kms, &kms_handle) != 0) {
+    munmap(va, size);
+    amdgpu_bo_free(bo_handle);
+    return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+  }
+
+  union drm_amdgpu_gem_mmap mmap_arg = {};
+  mmap_arg.in.handle = kms_handle;
+  int drm_fd = amdgpu_device_get_fd(dev);
+  if (drmIoctl(drm_fd, DRM_IOCTL_AMDGPU_GEM_MMAP, &mmap_arg) != 0) {
+    munmap(va, size);
+    amdgpu_bo_free(bo_handle);
+    return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+  }
+
+  // Map the BO over the reserved VA
+  bool host_access = mem_flags.ui32.HostAccess || m_region.IsSystem();
+  int prot = host_access ? (PROT_READ | PROT_WRITE) : PROT_NONE;
+  void* mapped = mmap(va, size, prot, MAP_SHARED | MAP_FIXED, drm_fd,
+                      mmap_arg.out.addr_ptr);
+  if (mapped == MAP_FAILED) {
+    munmap(va, size);
+    amdgpu_bo_free(bo_handle);
+    return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+  }
+
+  madvise(mapped, size, MADV_DONTFORK);
+
+  mem = mapped;
+
+  // GPU VA mapping — make the BO visible to the GPU at this CPU VA.
+  // Local memory is mapped to the owning GPU. System memory is mapped so
+  // that the GPU can access it. The EXECUTABLE flag is required for code
+  // objects (trap handlers, ISA, blit kernels).
+  uint64_t va_flags = AMDGPU_VM_PAGE_READABLE | AMDGPU_VM_PAGE_WRITEABLE;
+  if (is_executable || is_executable_blit)
+    va_flags |= AMDGPU_VM_PAGE_EXECUTABLE;
+
+  if (amdgpu_bo_va_op(bo_handle, 0, size, reinterpret_cast<uint64_t>(mem),
+                       va_flags, AMDGPU_VA_OP_MAP) != 0) {
+    munmap(mem, size);
+    amdgpu_bo_free(bo_handle);
+    return HSA_STATUS_ERROR_OUT_OF_RESOURCES;
+  }
+
+  populate_handle();
+
+  // Track vaddr → BO handle for FreeMemory and GPU VA unmap
+  {
+    std::lock_guard<std::mutex> lock(vaddr_to_bo_mutex_);
+    vaddr_to_bo_[reinterpret_cast<uint64_t>(mem)] = {bo_handle, size, mem_flags};
+  }
+
+  return HSA_STATUS_SUCCESS;
+}
+
+hsa_status_t DrmDriver::FreeMemory(const core::DriverMemoryHandle& handle) {
+  if (!drm_interface_enabled_) {
+    return KfdDriver::FreeMemory(handle);
+  }
+
+  amdgpu_bo_handle bo_handle = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(vaddr_to_bo_mutex_);
+    auto it = vaddr_to_bo_.find(handle.handle);
+    if (it == vaddr_to_bo_.end()) {
+      debug_print("DrmDriver::FreeMemory: vaddr 0x%lx size=%zu not in DRM map, "
+                  "delegating to KFD\n", handle.handle, handle.size);
+      return KfdDriver::FreeMemory(handle);
+    }
+    bo_handle = it->second.bo;
+    vaddr_to_bo_.erase(it);
+  }
+
+  // BlockAllocator::free builds a handle with handle.handle = vaddr but
+  // leaves handle.vaddr = nullptr and handle.size = 0. Fall back to
+  // handle.handle as the mapping address and query the BO for the size.
+  void* unmap_addr = handle.vaddr;
+  size_t unmap_size = handle.size;
+
+  if (!unmap_addr && handle.handle) {
+    unmap_addr = reinterpret_cast<void*>(handle.handle);
+    struct amdgpu_bo_info bo_info = {};
+    if (amdgpu_bo_query_info(bo_handle, &bo_info) == 0)
+      unmap_size = bo_info.alloc_size;
+  }
+
+  if (unmap_addr && unmap_size > 0) {
+    amdgpu_bo_va_op(bo_handle, 0, unmap_size,
+                    reinterpret_cast<uint64_t>(unmap_addr),
+                    0, AMDGPU_VA_OP_UNMAP);
+    munmap(unmap_addr, unmap_size);
+  }
+
+  if (amdgpu_bo_free(bo_handle) != 0) {
+    debug_print("DrmDriver::FreeMemory: amdgpu_bo_free failed\n");
+    return HSA_STATUS_ERROR;
+  }
+
+  return HSA_STATUS_SUCCESS;
+}
+
+hsa_status_t DrmDriver::RegisterMemory(void* ptr, uint64_t size,
+                                        HsaMemFlags mem_flags) const {
+  if (!drm_interface_enabled_) {
+    return KfdDriver::RegisterMemory(ptr, size, mem_flags);
+  }
+
+  assert(ptr);
+  assert(size > 0);
+
+  debug_print("DrmDriver::RegisterMemory: ptr=%p size=%lu CoarseGrain=%u "
+              "ExtCoherent=%u\n", ptr, size,
+              mem_flags.ui32.CoarseGrain, mem_flags.ui32.ExtendedCoherent);
+
+  uint64_t key = reinterpret_cast<uint64_t>(ptr);
+
+  {
+    std::lock_guard<std::mutex> lock(vaddr_to_bo_mutex_);
+    auto it = vaddr_to_bo_.find(key);
+    if (it != vaddr_to_bo_.end() && it->second.is_userptr) {
+      ++it->second.registration_count;
+      debug_print("DrmDriver::RegisterMemory: re-registration ptr=%p "
+                  "count=%u\n", ptr, it->second.registration_count);
+      return HSA_STATUS_SUCCESS;
+    }
+  }
+
+  const long page_size = sysconf(_SC_PAGESIZE);
+  uint64_t page_offset = reinterpret_cast<uintptr_t>(ptr) & (page_size - 1);
+  uint64_t aligned_addr = reinterpret_cast<uintptr_t>(ptr) - page_offset;
+  uint64_t aligned_size = (page_offset + size + page_size - 1) & ~(page_size - 1);
+
+  const auto& gpus = core::Runtime::runtime_singleton_->gpu_agents();
+  if (gpus.empty())
+    return HSA_STATUS_ERROR_INVALID_AGENT;
+
+  GpuAgent* gpu = static_cast<GpuAgent*>(gpus[0]);
+  amdgpu_device_handle dev = gpu->libDrmDev();
+
+  amdgpu_bo_handle bo_handle = nullptr;
+  if (amdgpu_create_bo_from_user_mem(dev,
+          reinterpret_cast<void*>(aligned_addr),
+          aligned_size, &bo_handle) != 0) {
+    debug_print("DrmDriver::RegisterMemory: amdgpu_create_bo_from_user_mem "
+                "failed for ptr=%p size=%lu\n", ptr, size);
+    return HSA_STATUS_ERROR;
+  }
+
+  debug_print("DrmDriver::RegisterMemory: success ptr=%p aligned=0x%lx "
+              "aligned_size=0x%lx bo=%p\n", ptr, aligned_addr, aligned_size,
+              bo_handle);
+
+  {
+    std::lock_guard<std::mutex> lock(vaddr_to_bo_mutex_);
+    vaddr_to_bo_[key] = {
+      bo_handle, size, mem_flags, true, 1, aligned_addr, aligned_size, {}
+    };
+  }
+
+  return HSA_STATUS_SUCCESS;
+}
+
+hsa_status_t DrmDriver::DeregisterMemory(void* ptr) const {
+  if (!drm_interface_enabled_) {
+    return KfdDriver::DeregisterMemory(ptr);
+  }
+
+  debug_print("DrmDriver::DeregisterMemory: ptr=%p\n", ptr);
+
+  amdgpu_bo_handle bo_handle = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(vaddr_to_bo_mutex_);
+    auto it = vaddr_to_bo_.find(reinterpret_cast<uint64_t>(ptr));
+    if (it == vaddr_to_bo_.end()) {
+      return KfdDriver::DeregisterMemory(ptr);
+    }
+    if (!it->second.is_userptr) {
+      debug_print("DrmDriver::DeregisterMemory: ptr=%p is not a userptr BO\n", ptr);
+      return HSA_STATUS_ERROR;
+    }
+    if (it->second.registration_count > 1) {
+      --it->second.registration_count;
+      debug_print("DrmDriver::DeregisterMemory: decremented ptr=%p count=%u\n",
+                  ptr, it->second.registration_count);
+      return HSA_STATUS_SUCCESS;
+    }
+    bo_handle = it->second.bo;
+    vaddr_to_bo_.erase(it);
+  }
+
+  if (amdgpu_bo_free(bo_handle) != 0) {
+    debug_print("DrmDriver::DeregisterMemory: amdgpu_bo_free failed\n");
+    return HSA_STATUS_ERROR;
+  }
+
+  debug_print("DrmDriver::DeregisterMemory: success ptr=%p (freed)\n", ptr);
+  return HSA_STATUS_SUCCESS;
+}
+
+hsa_status_t DrmDriver::QueryPointerInfo(const void* ptr,
+                                         const core::MemoryRegion* region,
+                                         core::MemoryRegion::AllocateFlags alloc_flags,
+                                         const core::DriverMemoryHandle* handle,
+                                         HsaPointerInfo* info) const {
+  if (!drm_interface_enabled_) {
+    return KfdDriver::QueryPointerInfo(ptr, region, alloc_flags, handle, info);
+  }
+
+  uint64_t addr = reinterpret_cast<uint64_t>(ptr);
+
+  // Look up the BO that contains this address. The map is keyed by block base
+  // address, and suballocated pointers are offsets within a block.
+  std::lock_guard<std::mutex> lock(vaddr_to_bo_mutex_);
+  for (const auto& entry : vaddr_to_bo_) {
+    uint64_t base = entry.first;
+    const DrmBoInfo& bo_info = entry.second;
+    if (addr >= base && addr < base + bo_info.size) {
+      memset(info, 0, sizeof(*info));
+      info->Type = bo_info.is_userptr ? HSA_POINTER_REGISTERED_USER
+                                       : HSA_POINTER_ALLOCATED;
+      info->CPUAddress = reinterpret_cast<void*>(base);
+      info->GPUAddress = base;
+      info->SizeInBytes = bo_info.size;
+      info->MemFlags = bo_info.flags;
+      info->NMappedNodes = 0;
+      info->MappedNodes = nullptr;
+      debug_print("DrmDriver::QueryPointerInfo: ptr=%p type=%s base=0x%lx "
+                  "size=%lu\n", ptr,
+                  bo_info.is_userptr ? "REGISTERED_USER" : "ALLOCATED",
+                  base, bo_info.size);
+      return HSA_STATUS_SUCCESS;
+    }
+  }
+
+  // Not found in DRM map — delegate to KFD for thunk-managed memory (scratch).
+  return KfdDriver::QueryPointerInfo(ptr, region, alloc_flags, handle, info);
+}
+
+hsa_status_t DrmDriver::MakeMemoryResident(const void* mem, size_t size,
+                                           uint64_t* alternate_va,
+                                           const HsaMemFlags* mem_flags,
+                                           uint32_t num_nodes,
+                                           const uint32_t* nodes) const {
+  if (!drm_interface_enabled_) {
+    return KfdDriver::MakeMemoryResident(mem, size, alternate_va, mem_flags,
+                                         num_nodes, nodes);
+  }
+
+  uint64_t addr = reinterpret_cast<uint64_t>(mem);
+
+  {
+    std::lock_guard<std::mutex> lock(vaddr_to_bo_mutex_);
+    auto it = vaddr_to_bo_.find(addr);
+    if (it != vaddr_to_bo_.end() && it->second.is_userptr) {
+      DrmBoInfo& bo_info = it->second;
+      uint64_t va_flags = AMDGPU_VM_PAGE_READABLE | AMDGPU_VM_PAGE_WRITEABLE;
+
+      debug_print("DrmDriver::MakeMemoryResident: userptr ptr=%p "
+                  "num_nodes=%u\n", mem, num_nodes);
+
+      std::vector<GpuAgent*> targets;
+      if (num_nodes > 0 && nodes != nullptr) {
+        for (uint32_t i = 0; i < num_nodes; ++i) {
+          core::Agent* agent = core::Runtime::runtime_singleton_->agent_by_nodeid(nodes[i]);
+          if (agent && agent->device_type() == core::Agent::kAmdGpuDevice)
+            targets.push_back(static_cast<GpuAgent*>(agent));
+        }
+      } else {
+        for (core::Agent* agent : core::Runtime::runtime_singleton_->gpu_agents())
+          targets.push_back(static_cast<GpuAgent*>(agent));
+      }
+
+      for (size_t i = 0; i < targets.size(); ++i) {
+        amdgpu_device_handle dev = targets[i]->libDrmDev();
+        if (!dev) continue;
+        uint32_t node_id = targets[i]->node_id();
+
+        // Create a userptr BO on each target GPU's device handle, all
+        // pointing to the same user pages. Userptr BOs can't be exported
+        // as dmabuf, so each GPU needs its own GEM_USERPTR.
+        amdgpu_bo_handle per_gpu_bo = nullptr;
+        debug_print("DrmDriver::MakeMemoryResident: creating userptr BO on "
+                    "node %u for addr=0x%lx size=0x%lx\n",
+                    node_id, bo_info.aligned_addr, bo_info.aligned_size);
+        if (amdgpu_create_bo_from_user_mem(dev,
+                reinterpret_cast<void*>(bo_info.aligned_addr),
+                bo_info.aligned_size, &per_gpu_bo) != 0) {
+          debug_print("DrmDriver::MakeMemoryResident: userptr BO creation "
+                      "failed for node %u ptr=%p\n", node_id, mem);
+          goto rollback;
+        }
+
+        if (amdgpu_bo_va_op_raw(dev, per_gpu_bo, 0,
+                                 bo_info.aligned_size, bo_info.aligned_addr,
+                                 va_flags, AMDGPU_VA_OP_MAP) != 0) {
+          debug_print("DrmDriver::MakeMemoryResident: VA map failed for "
+                      "node %u ptr=%p\n", node_id, mem);
+          amdgpu_bo_free(per_gpu_bo);
+          goto rollback;
+        }
+
+        bo_info.mapped_gpu_bos[node_id] = per_gpu_bo;
+        debug_print("DrmDriver::MakeMemoryResident: mapped node %u "
+                    "addr=0x%lx bo=%p\n", node_id, bo_info.aligned_addr,
+                    per_gpu_bo);
+        continue;
+
+      rollback:
+        for (auto& [rid, rbo] : bo_info.mapped_gpu_bos) {
+          core::Agent* ragent = core::Runtime::runtime_singleton_->agent_by_nodeid(rid);
+          if (ragent && ragent->device_type() == core::Agent::kAmdGpuDevice) {
+            amdgpu_device_handle rdev = static_cast<GpuAgent*>(ragent)->libDrmDev();
+            if (rdev)
+              amdgpu_bo_va_op_raw(rdev, rbo, 0, bo_info.aligned_size,
+                                   bo_info.aligned_addr, 0, AMDGPU_VA_OP_UNMAP);
+          }
+          amdgpu_bo_free(rbo);
+        }
+        bo_info.mapped_gpu_bos.clear();
+        return HSA_STATUS_ERROR;
+      }
+
+      if (alternate_va)
+        *alternate_va = reinterpret_cast<uint64_t>(mem);
+      return HSA_STATUS_SUCCESS;
+    }
+  }
+
+  // Non-userptr BOs allocated by DrmDriver::AllocateMemory are already mapped
+  // into the render VM via amdgpu_bo_va_op(MAP).
+  if (alternate_va)
+    *alternate_va = reinterpret_cast<uint64_t>(mem);
+  return HSA_STATUS_SUCCESS;
+}
+
+hsa_status_t DrmDriver::MakeMemoryUnresident(const void* mem) const {
+  if (!drm_interface_enabled_) {
+    return KfdDriver::MakeMemoryUnresident(mem);
+  }
+
+  uint64_t addr = reinterpret_cast<uint64_t>(mem);
+
+  {
+    std::lock_guard<std::mutex> lock(vaddr_to_bo_mutex_);
+    auto it = vaddr_to_bo_.find(addr);
+    if (it != vaddr_to_bo_.end() && it->second.is_userptr) {
+      DrmBoInfo& bo_info = it->second;
+
+      debug_print("DrmDriver::MakeMemoryUnresident: userptr ptr=%p "
+                  "unmapping %zu nodes\n", mem, bo_info.mapped_gpu_bos.size());
+
+      for (auto& [node_id, imported_bo] : bo_info.mapped_gpu_bos) {
+        core::Agent* agent = core::Runtime::runtime_singleton_->agent_by_nodeid(node_id);
+        if (agent && agent->device_type() == core::Agent::kAmdGpuDevice) {
+          amdgpu_device_handle dev = static_cast<GpuAgent*>(agent)->libDrmDev();
+          if (dev) {
+            amdgpu_bo_va_op_raw(dev, imported_bo, 0, bo_info.aligned_size,
+                                 bo_info.aligned_addr, 0, AMDGPU_VA_OP_UNMAP);
+            debug_print("DrmDriver::MakeMemoryUnresident: unmapped node %u "
+                        "addr=0x%lx\n", node_id, bo_info.aligned_addr);
+          }
+        }
+        amdgpu_bo_free(imported_bo);
+      }
+      bo_info.mapped_gpu_bos.clear();
+    }
+  }
+
+  // Non-userptr BOs: VA mappings are managed by AllocateMemory/FreeMemory.
+  return HSA_STATUS_SUCCESS;
+}
 
 } // namespace AMD
 } // namespace rocr
