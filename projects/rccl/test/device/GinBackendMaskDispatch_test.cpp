@@ -131,6 +131,7 @@ struct ncclGinApi_GetCounterPtr<NCCL_NET_DEVICE_GIN_EFA_GDA> : RcclUnitTesting::
 
 #include "nccl_device/impl/core__funcs.h"
 #include "nccl_device/impl/gin__funcs.h"
+#include "GinPhaseAvailability.hpp"
 
 namespace RcclUnitTesting {
 namespace {

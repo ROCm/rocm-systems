@@ -19,6 +19,7 @@
 #include "nccl_device/gin/proxy/gin_proxy.h"
 #include "nccl_device/gin/proxy/gin_proxy_device_host_common.h"
 #include "nccl_device/impl/barrier__funcs.h"
+#include "GinPhaseAvailability.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -2690,6 +2691,7 @@ TEST_F(GinDeviceTest, WorldBarrierPutFence_AutoFlushCooperativeTimeout) {
   EXPECT_EQ(result.selfSignal, 2u);
 }
 
+#if NCCL_GIN_EFA_GDA_ENABLE
 #if !NCCL_GIN_ROCSHMEM_GDA_ENABLE && !NCCL_GIN_ANVIL_SDMA_ENABLE
 __global__ void kernelGinPhaseState(ncclDevComm comm, bool allContexts, int rounds,
                                     ncclResult_t* results, uint64_t* snapshots) {
@@ -2833,5 +2835,6 @@ TEST_F(GinDeviceTest, PhaseBarrier_TimeoutPreservesState) {
     }
   }
 }
+#endif
 
 } // namespace RcclUnitTesting
