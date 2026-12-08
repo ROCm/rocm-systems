@@ -303,8 +303,16 @@ std::vector<rocprofiler_counter_record_dimension_info_t> CounterSampler::get_cou
 
 int tool_init(rocprofiler_client_finalize_t, void*) {
   // rocprofiler-sdk calls this from hsa_init(): an exception must not leave it. On a failure,
-  // no sampler is kept, and the profiler's start reports that it has none.
+  // no sampler is listed, and the profiler's start reports that it has none.
+  //
+  // rocprofiler-sdk keeps the context that each sampler registered, with the sampler as its
+  // user_data, until the process ends, and has no call to drop one. So a sampler that the list
+  // drops, on a failure or on a later registration, which replaces the list, stays alive here.
+  static std::vector<std::shared_ptr<CounterSampler>> dropped;
+  auto& samplers = CounterSampler::get_samplers();
   try {
+    dropped.insert(dropped.end(), samplers.begin(), samplers.end());
+    samplers.clear();
     // Get the agents available on the device
     auto agents = CounterSampler::get_available_agents();
     if (agents.empty()) {
@@ -312,12 +320,15 @@ int tool_init(rocprofiler_client_finalize_t, void*) {
       return -1;
     }
 
+    // Room for the samplers made below, so that the catch drops them without allocating.
+    dropped.reserve(dropped.size() + agents.size());
     for (auto agent : agents) {
-      CounterSampler::get_samplers().push_back(std::make_shared<CounterSampler>(agent.id));
+      samplers.push_back(std::make_shared<CounterSampler>(agent.id));
     }
   } catch (const std::exception& e) {
     RDC_LOG(RDC_ERROR, "The profiler's samplers could not be made: " << e.what());
-    CounterSampler::get_samplers().clear();
+    dropped.insert(dropped.end(), samplers.begin(), samplers.end());
+    samplers.clear();
     return -1;
   }
 

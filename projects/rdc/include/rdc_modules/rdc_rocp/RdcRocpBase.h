@@ -105,7 +105,7 @@ class RdcRocpBase {
   /**
    * @description Create a map from entity_id to profiler agent_index.
    * This is required due to different structure and ordering.
-   * Populates entity_to_prof_map.
+   * Populates entity_to_prof_map. RDC_ST_FAIL_LOAD_MODULE when it maps no GPU.
    */
   rdc_status_t map_entity_to_profiler();
 
@@ -113,7 +113,8 @@ class RdcRocpBase {
    * @brief Starts the profiler at the first read: hsa_init(), the agents and their
    * samplers, and the entity map. Runs once, and every later call returns the first one's
    * status, so a profiler that cannot start fails each read: RDC_ST_NOT_SUPPORTED when it
-   * finds no GPU agent, RDC_ST_FAIL_LOAD_MODULE when it fails or lacks a sampler for an agent.
+   * finds no GPU agent, RDC_ST_FAIL_LOAD_MODULE when it fails, lacks a sampler for an agent,
+   * or maps no GPU to an agent.
    */
   rdc_status_t init_rocp_if_not();
 

@@ -49,6 +49,8 @@ struct Failure {
 struct Config {
   uint32_t agents = 2;
   uint32_t simd_per_cu = 4;
+  uint64_t gpu_id_base =
+      0x1000;  // agent i's gpu_id; the fake AMD SMI's KFD id of GPU i is 0x1000 + i
   std::vector<Failure> failures;
 };
 
@@ -68,6 +70,10 @@ uint32_t hsa_shut_downs();
 
 // Whether a context is started and not stopped.
 bool any_context_active();
+// Registers the module as a tool again, as a second rocprofiler-sdk registration would.
+void register_again();
+// Starts every context that has a counting service, which calls the service with its user_data.
+void start_registered_contexts();
 
 }  // namespace rdc_fake_rocp
 

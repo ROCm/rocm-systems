@@ -222,7 +222,14 @@ TEST(Rocp, FlopsPercentNeedsSimdsPerCu) {
   config.simd_per_cu = 0;
   in_child(1, config, [] {
     RdcRocpBase rocp;
-    EXPECT_EQ(bulk(rocp, 0, RDC_FI_PROF_EVAL_FLOPS_32_PERCENT).field_status, RDC_ST_NOT_SUPPORTED);
+    const Read r = bulk(rocp, 0, RDC_FI_PROF_EVAL_FLOPS_32_PERCENT);
+    EXPECT_EQ(r.status, RDC_ST_OK);
+    EXPECT_EQ(r.field_status, RDC_ST_NOT_SUPPORTED);
+    double value = 0;
+    EXPECT_EQ(lookup(rocp, 0, RDC_FI_PROF_EVAL_FLOPS_32_PERCENT, &value), RDC_ST_NOT_SUPPORTED);
+    // Its counter is not sampled for a value that would be thrown away.
+    EXPECT_EQ(rdc_fake_rocp::calls(Call::Sample), 0u);
+    EXPECT_EQ(rdc_fake_rocp::calls(Call::Start), 0u);
   });
   config.simd_per_cu = 4;
   in_child(1, config, [] {
@@ -335,6 +342,60 @@ TEST(Rocp, AToolInitThatCannotMakeEverySamplerKeepsNone) {
     EXPECT_NO_THROW(r = bulk(rocp, 0, RDC_FI_PROF_ELAPSED_CYCLES));
     EXPECT_EQ(r.status, RDC_ST_FAIL_LOAD_MODULE);
     EXPECT_TRUE(amd::rdc::CounterSampler::get_samplers().empty());
+  });
+}
+
+// A later registration of the module, which rocprofiler-sdk does not make today, replaces the
+// samplers: one per agent, so that the next profiler's start finds as many as agents.
+TEST(Rocp, ARegistrationAfterTheFirstKeepsOneSamplerPerAgent) {
+  in_child(2, {}, [] {
+    {
+      RdcRocpBase first;
+      ASSERT_EQ(bulk(first, 1, RDC_FI_PROF_ELAPSED_CYCLES).field_status, RDC_ST_OK);
+    }
+    rdc_fake_rocp::register_again();
+    EXPECT_EQ(amd::rdc::CounterSampler::get_samplers().size(), 2u);
+    RdcRocpBase second;
+    const Read r = bulk(second, 1, RDC_FI_PROF_ELAPSED_CYCLES);
+    EXPECT_EQ(r.field_status, RDC_ST_OK);
+    EXPECT_EQ(r.value, rdc_fake_rocp::value_of(1, "GRBM_COUNT"));
+  });
+}
+
+// A sampler that a failed tool_init() made registered its context with itself as the user_data,
+// which rocprofiler-sdk keeps: the sampler must stay alive. Starting that context calls the
+// sampler; a build with AddressSanitizer reports a use after free if it was destroyed. Without
+// AddressSanitizer this test passes either way.
+TEST(Rocp, ASamplerThatAFailedToolInitDropsStaysAlive) {
+  rdc_fake_rocp::Config config;
+  config.agents = 2;
+  config.failures = {{Call::CreateContext, -1, 2, 1}};  // the second sampler's context
+  in_child(2, config, [] {
+    RdcRocpBase rocp;
+    EXPECT_EQ(bulk(rocp, 0, RDC_FI_PROF_ELAPSED_CYCLES).status, RDC_ST_FAIL_LOAD_MODULE);
+    EXPECT_TRUE(amd::rdc::CounterSampler::get_samplers().empty());
+    rdc_fake_rocp::start_registered_contexts();
+  });
+}
+
+// A profiler that maps no GPU to an agent, as when no agent has the KFD id of a GPU, fails its
+// start: every read would miss the map.
+TEST(Rocp, AProfilerThatMapsNoGpuFailsTheReads) {
+  rdc_fake_rocp::Config config;
+  config.gpu_id_base = 0x9000;
+  in_child(2, config, [] {
+    {
+      RdcRocpBase rocp;
+      for (int i = 0; i < 2; ++i) {
+        const Read r = bulk(rocp, 0, RDC_FI_PROF_ELAPSED_CYCLES);
+        EXPECT_EQ(r.status, RDC_ST_FAIL_LOAD_MODULE);
+        EXPECT_EQ(r.field_status, RDC_ST_FAIL_LOAD_MODULE);
+      }
+      double value = 0;
+      EXPECT_EQ(lookup(rocp, 0, RDC_FI_PROF_ELAPSED_CYCLES, &value), RDC_ST_FAIL_LOAD_MODULE);
+      EXPECT_EQ(rdc_fake_rocp::calls(Call::Sample), 0u);
+    }
+    EXPECT_EQ(rdc_fake_rocp::hsa_shut_downs(), 1u);
   });
 }
 

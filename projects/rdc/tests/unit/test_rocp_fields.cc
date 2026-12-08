@@ -319,6 +319,11 @@ TEST_F(RocpFieldsTest, FlopsPercentsNeedSimdsPerCu) {
     EXPECT_EQ(reads[i].field_status, RDC_ST_NOT_SUPPORTED) << i;
   }
   EXPECT_EQ(reads[3].field_status, RDC_ST_OK);
+  // The FLOPS counters are not sampled for values that would be thrown away; the other is.
+  EXPECT_FALSE(sampled("RDC_OPS_16_PER_SIMDCYCLE"));
+  EXPECT_FALSE(sampled("RDC_OPS_32_PER_SIMDCYCLE"));
+  EXPECT_FALSE(sampled("RDC_OPS_64_PER_SIMDCYCLE"));
+  EXPECT_TRUE(sampled("GRBM_GUI_ACTIVE"));
 }
 
 // SIMD_UTILIZATION makes the batch sample for 500 ms instead of 100 ms. The FLOPS percents are

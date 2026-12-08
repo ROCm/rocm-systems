@@ -121,6 +121,15 @@ rocprofiler_status_t set_config(rocprofiler_context_id_t ctx,
 
 void finalize_client(rocprofiler_client_id_t) {}
 
+// Registers the module as a rocprofiler-sdk tool, which makes its samplers (tool_init).
+void register_tool() {
+  rocprofiler_client_id_t client = {};
+  rocprofiler_tool_configure_result_t* tool = rocprofiler_configure(10100, "fake", 0, &client);
+  if (tool != nullptr && tool->initialize != nullptr) {
+    tool->initialize(&finalize_client, tool->tool_data);
+  }
+}
+
 }  // namespace
 
 namespace rdc_fake_rocp {
@@ -134,7 +143,7 @@ void configure(const Config& config) {
     a.size = sizeof(a);
     a.id.handle = kAgentBase + i;
     a.type = ROCPROFILER_AGENT_TYPE_GPU;
-    a.gpu_id = 0x1000 + i;  // the fake AMD SMI's KFD id of GPU i
+    a.gpu_id = config.gpu_id_base + i;
     a.location_id = i;
     a.name = "gfx942";
     a.simd_per_cu = config.simd_per_cu;
@@ -153,6 +162,16 @@ double value_of(uint32_t agent, const std::string& counter) {
 uint32_t calls(Call call) { return state().calls[call]; }
 uint32_t hsa_inits() { return state().hsa_inits; }
 uint32_t hsa_shut_downs() { return state().hsa_shut_downs; }
+
+void register_again() { register_tool(); }
+
+void start_registered_contexts() {
+  std::vector<uint64_t> handles;
+  for (const auto& [handle, c] : state().contexts) {
+    if (c.service != nullptr) handles.push_back(handle);
+  }
+  for (uint64_t handle : handles) rocprofiler_start_context({handle});
+}
 
 bool any_context_active() {
   for (const auto& [handle, c] : state().contexts) {
@@ -333,11 +352,7 @@ hsa_status_t hsa_init() {
   ++s.hsa_inits;
   if (!s.registered) {
     s.registered = true;
-    rocprofiler_client_id_t client = {};
-    rocprofiler_tool_configure_result_t* tool = rocprofiler_configure(10100, "fake", 0, &client);
-    if (tool != nullptr && tool->initialize != nullptr) {
-      tool->initialize(&finalize_client, tool->tool_data);
-    }
+    register_tool();
   }
   return HSA_STATUS_SUCCESS;
 }

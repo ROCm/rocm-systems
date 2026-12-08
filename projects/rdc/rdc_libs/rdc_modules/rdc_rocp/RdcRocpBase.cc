@@ -167,6 +167,14 @@ const std::vector<rdc_field_t> RdcRocpBase::get_field_ids() {
   return field_ids;
 }
 
+namespace {
+// The FLOPS percent fields, which divide by the SIMDs per CU.
+bool needs_simds(rdc_field_t field) {
+  return field == RDC_FI_PROF_EVAL_FLOPS_16_PERCENT || field == RDC_FI_PROF_EVAL_FLOPS_32_PERCENT ||
+         field == RDC_FI_PROF_EVAL_FLOPS_64_PERCENT;
+}
+}  // namespace
+
 rdc_status_t RdcRocpBase::map_entity_to_profiler() {
   typedef uint64_t kfd_id_t;
   std::map<uint32_t, kfd_id_t> prof_kfd_map;
@@ -213,6 +221,11 @@ rdc_status_t RdcRocpBase::map_entity_to_profiler() {
         break;
       }
     }
+  }
+  if (entity_to_prof_map.empty()) {
+    // Every read would miss the map: the profiler has no sampler for any GPU.
+    RDC_LOG(RDC_ERROR, "Profiler maps no GPU to a profiler agent");
+    return RDC_ST_FAIL_LOAD_MODULE;
   }
   return RDC_ST_OK;
 }
@@ -275,7 +288,11 @@ rdc_status_t RdcRocpBase::init_rocp_if_not() {
       return m_init_status;
     }
 
-    map_entity_to_profiler();
+    const rdc_status_t mapped = map_entity_to_profiler();
+    if (mapped != RDC_ST_OK) {
+      m_init_status = mapped;
+      return m_init_status;
+    }
 
     // find intersection of supported and requested fields
     uint32_t agent_index = 0;
@@ -357,6 +374,9 @@ rdc_status_t RdcRocpBase::rocp_lookup(rdc_gpu_field_t gpu_field, rdc_field_value
   }
   uint32_t agent_index = entity_it->second;
   const auto& field = gpu_field.field_id;
+  if (needs_simds(field) && agents[agent_index].simd_per_cu == 0) {
+    return RDC_ST_NOT_SUPPORTED;  // not sampled: the value would be thrown away
+  }
 
   // direct read from rocprofiler
   double read_dbl = 0.0;
@@ -444,6 +464,14 @@ rdc_status_t RdcRocpBase::rocp_lookup_bulk(const std::vector<rdc_gpu_field_t>& f
     if (field_it == field_to_metric.end()) {
       RDC_LOG(RDC_ERROR, "Error: Field " << field << " not found in field_to_metric map.");
       statuses[i] = RDC_ST_BAD_PARAMETER;
+      continue;
+    }
+
+    // A GPU that reports no SIMD per CU has no FLOPS percent: its counter is not sampled.
+    if (needs_simds(field) && agents[agent_index].simd_per_cu == 0) {
+      RDC_LOG(RDC_DEBUG,
+              "Field " << field << ": GPU agent " << agent_index << " reports no SIMD per CU");
+      statuses[i] = RDC_ST_NOT_SUPPORTED;
       continue;
     }
 
@@ -570,9 +598,8 @@ rdc_status_t RdcRocpBase::apply_field_transformation(
   }
 
   // The FLOPS percents are per SIMD: a GPU that reports no SIMD per CU has no value for them.
-  if ((field == RDC_FI_PROF_EVAL_FLOPS_16_PERCENT || field == RDC_FI_PROF_EVAL_FLOPS_32_PERCENT ||
-       field == RDC_FI_PROF_EVAL_FLOPS_64_PERCENT) &&
-      agents[agent_index].simd_per_cu == 0) {
+  // The reads do not sample them; this guards the division.
+  if (needs_simds(field) && agents[agent_index].simd_per_cu == 0) {
     RDC_LOG(RDC_DEBUG,
             "Field " << field << ": GPU agent " << agent_index << " reports no SIMD per CU");
     return RDC_ST_NOT_SUPPORTED;
