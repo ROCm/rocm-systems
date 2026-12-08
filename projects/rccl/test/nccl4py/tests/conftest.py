@@ -84,6 +84,10 @@ CPU_SMOKE_TESTS = (
     "tests/test_version_and_codegen.py",
     "tests/test_comm_properties_facade.py",
     "tests/test_nvls_host_mode_config.py",
+    "tests/test_gin_custom_peers.py",
+    "tests/test_encryption.py",
+    "tests/test_bindings_version.py",
+    "tests/test_version_check.py",
 )
 
 # Optional GPU-backed modules; each self-skips without enough HIP devices.
@@ -93,6 +97,7 @@ GPU_SMOKE_TESTS = (
     "tests/test_window_flags.py",
     "tests/test_coll_config.py",
     "tests/test_comm_config.py",
+    "tests/test_bindings_version.py",
 )
 
 

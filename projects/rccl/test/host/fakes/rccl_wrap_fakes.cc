@@ -47,13 +47,15 @@ std::function<void(struct ncclComm*, size_t const&, struct ncclTaskColl*)>
 std::function<void(struct ncclComm*, size_t const&, struct ncclTaskColl*)>
     g_rcclSetPipelining = DefaultNoOpTune;
 int g_rcclUpdateCollectiveProtocolCalls = 0;
+float (*g_rcclUpdateCollectiveProtocolTable)[NCCL_NUM_PROTOCOLS] = nullptr;
 int g_rcclSetPipeliningCalls = 0;
 int g_rcclUpdateThreadThresholdCalls = 0;
 int g_rcclOptThreadBlockSizeCalls = 0;
 
 void rcclUpdateCollectiveProtocol(struct ncclComm* comm, size_t const& nBytes,
-                                  struct ncclTaskColl* info) {
+                                  struct ncclTaskColl* info, float (*table)[NCCL_NUM_PROTOCOLS]) {
   ++g_rcclUpdateCollectiveProtocolCalls;
+  g_rcclUpdateCollectiveProtocolTable = table;
   g_rcclUpdateCollectiveProtocol(comm, nBytes, info);
 }
 void rcclSetPipelining(struct ncclComm* comm, size_t const& nBytes, struct ncclTaskColl* info) {
@@ -386,6 +388,7 @@ void ResetRcclWrapFakes() {
   g_rcclParamCeArStagingBytes = -1;
   g_rcclCeArNonRegCap = DefaultCeArNonRegCap;
   g_rcclUpdateCollectiveProtocolCalls = 0;
+  g_rcclUpdateCollectiveProtocolTable = nullptr;
   g_rcclUpdateCollectiveAlgorithmCalls = 0;
   g_rcclUpdateCollectiveAlgorithmBeforeProtocol = false;
   g_rcclUpdateRemoteFlushAlgoProtoCalls = 0;
@@ -393,6 +396,7 @@ void ResetRcclWrapFakes() {
   g_rcclUpdateRemoteFlushAlgoProtoChannels = 0;
   g_rcclScaleCollLl128BuffSizeCalls = 0;
   g_rcclScaleCollLl128BuffSizeFactor = 1;
+  g_rcclSetP2pNetChunkSizeValue = 1 << 17;
   g_rcclUpdateCollectiveChannelsCalls = 0;
   g_rcclSetPipeliningCalls = 0;
   g_rcclUpdateThreadThresholdCalls = 0;
@@ -455,7 +459,8 @@ void rcclSetDefaultBuffSizes(struct ncclComm*, int* defaults) {
   defaults[1] = 1 << 18;  // LL128
   defaults[2] = 1 << 22;  // SIMPLE
 }
-void rcclSetP2pNetChunkSize(struct ncclComm*, int& sz) { sz = 1 << 17; }
+int g_rcclSetP2pNetChunkSizeValue = 1 << 17;
+void rcclSetP2pNetChunkSize(struct ncclComm*, int& sz) { sz = g_rcclSetP2pNetChunkSizeValue; }
 
 bool rcclCeAllReduceEnabled(const struct ncclComm*) {
   if (g_rcclParamCeAllReduce >= 0) return g_rcclParamCeAllReduce != 0;

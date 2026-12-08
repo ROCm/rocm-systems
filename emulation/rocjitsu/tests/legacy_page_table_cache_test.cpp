@@ -37,6 +37,26 @@ TEST(LegacyPageTableCacheStateTest, RegistrationRequiresMutationSerialization) {
       space.register_process(7, &pages, &page_mutex, nullptr, request_mutex, state).succeeded());
 }
 
+TEST(LegacyPageTableCacheStateTest, RequestGuardsRequireTheRegisteredMutex) {
+  GpuMemory memory("request_guard");
+  LegacyAddressSpace space(memory);
+  LegacyPageTable pages;
+  util::DistributedSharedMutex page_mutex;
+  auto first = std::make_shared<util::DistributedSharedMutex>();
+  auto second = std::make_shared<util::DistributedSharedMutex>();
+  ASSERT_TRUE(space.register_process(7, &pages, &page_mutex, nullptr, first).succeeded());
+  EXPECT_TRUE(space.borrow_page_table_request(7, *first).owns_lock());
+  auto owned = space.acquire_page_table_request(7, first);
+  ASSERT_TRUE(owned.owns_lock());
+  owned.unlock();
+  ASSERT_TRUE(space.register_process(7, &pages, &page_mutex, nullptr, second).succeeded());
+  EXPECT_FALSE(space.borrow_page_table_request(7, *first).owns_lock());
+  EXPECT_FALSE(space.acquire_page_table_request(7, first).owns_lock());
+  EXPECT_TRUE(space.borrow_page_table_request(7, *second).owns_lock());
+  first.reset();
+  EXPECT_TRUE(space.reacquire_page_table_request(7, owned));
+}
+
 TEST(LegacyPageTableCacheStateTest, FailedRegistrationPreservesMappingAndCanBeRetried) {
   GpuMemory memory("page_cache_retry");
   LegacyAddressSpace space(memory);
@@ -62,6 +82,37 @@ TEST(LegacyPageTableCacheStateTest, FailedRegistrationPreservesMappingAndCanBeRe
                                     replacement.page_table_cache_state())
                   .succeeded());
   EXPECT_EQ(space.read8(kAddress, 7), second_page[0]);
+}
+
+TEST(LegacyPageTableCacheStateTest, SlotRefillsReplacePolicyAndAllExtents) {
+  GpuMemory memory("page_cache_refill");
+  LegacyAddressSpace space(memory);
+  KfdProcess process(7);
+  // These pages collide in the worker's copied-PTE cache.
+  constexpr uint64_t first = 0x40000000;
+  constexpr uint64_t second = first + 65 * kLegacyPageSize;
+  std::array<uint8_t, 4> bytes{12, 23, 34, 45};
+  process.map_pages(first, bytes.data(), 2, Mtype::RW);
+  process.map_pages(second, bytes.data() + 2, 1, Mtype::UC);
+  process.map_pages(second + 8, bytes.data() + 3, 1, Mtype::UC);
+  ASSERT_TRUE(space
+                  .register_process(7, &process.page_table_, &process.page_table_mutex_,
+                                    process.page_table_generation(),
+                                    process.page_table_request_mutex(),
+                                    process.page_table_cache_state())
+                  .succeeded());
+  for (int repeat = 0; repeat < 3; ++repeat) {
+    auto policy = space.translation_policy(first, 7);
+    EXPECT_EQ(policy.mtype, Mtype::RW);
+    EXPECT_EQ(policy.contiguous_bytes, 2u);
+    EXPECT_EQ(space.read8(first + 1, 7), 23);
+    EXPECT_EQ(space.resolve_host_ptr(first + 8, 7), nullptr);
+    policy = space.translation_policy(second, 7);
+    EXPECT_EQ(policy.mtype, Mtype::UC);
+    EXPECT_EQ(policy.contiguous_bytes, 1u);
+    EXPECT_EQ(space.read8(second, 7), 34);
+    EXPECT_EQ(space.read8(second + 8, 7), 45);
+  }
 }
 
 TEST(LegacyPageTableCacheStateTest, AdapterDoesNotInstallFailedRegistration) {

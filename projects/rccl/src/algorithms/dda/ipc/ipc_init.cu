@@ -14,6 +14,9 @@
 #include "algorithms/dda/dda_init_detail.h"
 #include "algorithms/dda/ipc/ipc_mem_handler.h"
 #include "bootstrap.h"
+#include "param.h"
+#include "rccl_arch_thresholds.h"
+#include "rccl_common.h"
 
 #include <cuda_runtime.h>
 
@@ -24,6 +27,9 @@
 using nccl_dda_detail::DdaIpcBarrierState;
 using nccl_dda_detail::ddaMaxNBlocksForScratch;
 using nccl_dda_detail::kDdaNranks;
+
+// Banked DDA IPC scratch: unset (-1) follows the arch table (ddaIpcBankedScratch), 0 off, any other non-zero value on.
+RCCL_PARAM(DdaIpcBankedScratch, "DDA_IPC_BANKED_SCRATCH", -1);
 
 #define HIP_CALL(cmd) \
   do { \
@@ -102,46 +108,51 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
   if (scratch != nullptr) ncclAllocTrack(comm->cudaDev, bytes, "ncclDdaIpcCommInit");
 
   auto handler = std::make_unique<ncclIpcMemHandler>(comm->bootstrap, comm->rank, comm->nRanks);
-  // From here a local failure still joins every exchange and the ready allgather, as its peers do.
   bool localOk = handler->addSelfDeviceMemPtr(scratch) == ncclSuccess;
   if (handler->exchangeMemPtrs() != ncclSuccess) {
     WARN("ncclDdaIpcCommInit: exchangeMemPtrs failed");
     localOk = false;
   }
 
-  auto cudaOk = [](cudaError_t err, const char* what) {
-    if (CUDACLEARERROR(err) != cudaSuccess) {
-      WARN("ncclDdaIpcCommInit: %s failed: %s", what, cudaGetErrorString(err));
+  auto cudaOk = [](cudaError_t error, const char* what) {
+    if (CUDACLEARERROR(error) != cudaSuccess) {
+      WARN("ncclDdaIpcCommInit: %s failed: %s", what, cudaGetErrorString(error));
       return false;
     }
     return true;
   };
 
-  // Device peer table: [0, kDdaNranks) scratch bases, [kDdaNranks, 2 * kDdaNranks) LL region bases (ddaLLRegion).
+  // Device peer table: scratch bases, LL bases, then three bank candidates so the ready vote needs no new upload.
   void* peerDev = nullptr;
-  void* h_ptrs[2 * kDdaNranks] = {};
-  bool tableOk = localOk && cudaOk(cudaMalloc(&peerDev, 2 * kDdaNranks * sizeof(void*)), "cudaMalloc(peer table)");
-  for (int i = 0; tableOk && i < kDdaNranks; ++i) {
-    if (handler->getPeerDeviceMemPtr(i, &h_ptrs[i]) != ncclSuccess) {
+  void* hostPtrs[nccl_dda_detail::kDdaIpcPeerTableEntries] = {};
+  bool tableOk = localOk && cudaOk(cudaMalloc(&peerDev, sizeof(hostPtrs)), "cudaMalloc(peer table)");
+  for (int peer = 0; tableOk && peer < kDdaNranks; ++peer) {
+    if (handler->getPeerDeviceMemPtr(peer, &hostPtrs[peer]) != ncclSuccess) {
       WARN("ncclDdaIpcCommInit: getPeerDeviceMemPtr failed");
       tableOk = false;
     } else {
-      h_ptrs[kDdaNranks + i] = static_cast<char*>(h_ptrs[i]) + (bytes - dda::common::kDdaIpcLLRegionBytes);
+      hostPtrs[kDdaNranks + peer] = static_cast<char*>(hostPtrs[peer]) + (bytes - dda::common::kDdaIpcLLRegionBytes);
+      for (int bank = 0; bank < 3; ++bank) {
+        hostPtrs[nccl_dda_detail::kDdaIpcStagingBankPeerIndex + bank * kDdaNranks + peer] =
+          static_cast<char*>(hostPtrs[peer]) + nccl_dda_detail::ddaIpcStagingBankOffset(bytes, bank);
+      }
     }
   }
-  tableOk = tableOk && cudaOk(cudaMemcpy(peerDev, h_ptrs, 2 * kDdaNranks * sizeof(void*), cudaMemcpyHostToDevice),
+  tableOk = tableOk && cudaOk(cudaMemcpy(peerDev, hostPtrs, sizeof(hostPtrs), cudaMemcpyHostToDevice),
                               "cudaMemcpy(peer table)");
   if (tableOk && ncclCalloc(&comm->ddaPeerPtrsHost, kDdaNranks) != ncclSuccess) {
     WARN("ncclDdaIpcCommInit: OOM allocating host peer table");
     tableOk = false;
   }
   tableOk =
-    tableOk && cudaOk(cudaMemcpy(comm->ddaPeerPtrsHost, h_ptrs, kDdaNranks * sizeof(void*), cudaMemcpyHostToHost),
+    tableOk && cudaOk(cudaMemcpy(comm->ddaPeerPtrsHost, hostPtrs, kDdaNranks * sizeof(void*), cudaMemcpyHostToHost),
                       "cudaMemcpy(host peer table)");
 
   const int nBlocksMax = ddaMaxNBlocksForScratch();
   auto barrierPair = dda::common::IpcGpuBarrier::mallocAndInit(kDdaNranks, nBlocksMax, comm->rank, comm->bootstrap,
                                                                dda::common::DdaKernelParams{comm->abortFlagDev});
+  // From here on every rank reaches the ready allgather below, so a local setup failure cannot leave peers on DDA.
+  // A rank whose ready allgather fails returns ncclSystemError and fails init; its peers may skip the close gather.
   DdaIpcBarrierState* barrierState = nullptr;
   if (!barrierPair.first || !barrierPair.first->initialized) {
     WARN("ncclDdaIpcCommInit: IpcGpuBarrier::mallocAndInit failed");
@@ -160,7 +171,7 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
   // Zeroed once, so an LL line never false-matches a first epoch (>= 1); the copy-based paths overwrite per op.
   zeroed = zeroed && cudaOk(cudaMemsetAsync(scratch, 0, bytes, zeroStream), "scratch memset");
   // LL epoch cells (Broadcast, AR/RS LL); optional, a failure only disables those tiers. Zeroed cells make the first
-  // flag 1. Sized for the CU-derived cap so the Broadcast grid is not limited by the cells.
+  // flag 1. Sized for the CU-derived cap so no LL grid is limited by the cells.
   const size_t epochLen = nccl_dda_detail::ddaLLEpochCount(
     kDdaNranks, nccl_dda_detail::ddaFabricMaxNBlocksForScratch(comm->cuCount, nullptr));
   uint32_t* epochDev = nullptr;
@@ -177,15 +188,23 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
     epochDev = nullptr;
   }
 
+  const bool archBanked = comm->archThresholds != nullptr && comm->archThresholds->ddaIpcBankedScratch;
+  const bool wantBanked = rcclParamDdaEnable() &&
+                          nccl_dda_detail::ddaIpcBankedScratchWanted(rcclParamDdaIpcBankedScratch(), archBanked);
+
   // Rank-uniform outcome, else ranks pick different backends and hang. 0: no DDA IPC, 1: no LL epoch cells, 2: all.
   int ready = (barrierState == nullptr || !zeroed) ? 0 : (epochDev == nullptr ? 1 : 2);
+  bool banked = false;
   std::vector<int> allReady(kDdaNranks, 0);
-  allReady[comm->rank] = ready;
+  allReady[comm->rank] = nccl_dda_detail::ddaIpcReadyWord(ready, wantBanked);  // banks only if every rank wants them
   const ncclResult_t readyResult = bootstrapAllGather(comm->bootstrap, allReady.data(), sizeof(int));
   if (readyResult != ncclSuccess) {
     ready = 0;
   } else {
-    ready = *std::min_element(allReady.begin(), allReady.end());
+    nccl_dda_detail::ddaIpcAgreeReadyWords(allReady.data(), kDdaNranks, &ready, &banked);
+    if (wantBanked && !banked) {
+      WARN("ncclDdaIpcCommInit: a rank turned banked scratch off; DDA IPC runs without banked scratch");
+    }
   }
   if (ready < 2 && epochDev != nullptr) {
     CUDACHECKIGNORE(cudaFree(epochDev));
@@ -213,6 +232,7 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
     CUDACHECKIGNORE(cudaFree(peerDev));
     handler.reset();
     if (!allPeersClosed) {
+      // Scratch and mailbox stay allocated until process exit on purpose: a peer may still map them.
       WARN("DDA IPC cleanup could not confirm peer mappings closed; retaining exported allocations");
       return ncclSystemError;
     }
@@ -228,16 +248,23 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
     ATTN("LL epoch cells unavailable on a rank; DDA IPC LL tiers (Broadcast and the LL one-shots) disabled");
   }
 
+  barrierState->scratchAllocBytes = bytes;
+  void** const peerTable = static_cast<void**>(peerDev);
+  const bool llReady = ready >= 2;
+  const int bankPeerIndex = nccl_dda_detail::kDdaIpcStagingBankPeerIndex + (llReady ? 0 : kDdaNranks);
+  barrierState->stagingBankPeerPtrsDev = banked ? peerTable + bankPeerIndex : nullptr;
+  barrierState->stagingBankBytes = banked ? nccl_dda_detail::kDdaIpcStagingBankBytes : 0;
+
   comm->ddaIpcMemHandler = handler.release();
   comm->ddaScratch = scratch;
-  // The LL region above this stays free of Simple staging (dda::common::kDdaIpcLLRegionBytes).
-  comm->ddaScratchBytes = bytes - (ready >= 2 ? dda::common::kDdaIpcLLRegionBytes : 0);
+  // Simple staging and CE copies stop below the staging banks and the LL region (ddaIpcPayloadBytes).
+  comm->ddaScratchBytes = nccl_dda_detail::ddaIpcPayloadBytes(bytes, banked, llReady);
   comm->ddaPeerPtrsDev = peerDev;
   comm->ddaIpcBarrierState = barrierState;
   comm->ddaLLEpochDev = epochDev;
   comm->ddaLLEpochLen = epochDev != nullptr ? (int)epochLen : 0;
-  INFO(NCCL_INIT, "ncclDdaIpcCommInit: scratch %zu bytes, IpcGpuBarrier nBlocks=%d, peer IPC table on device", bytes,
-       nBlocksMax);
+  INFO(NCCL_INIT, "ncclDdaIpcCommInit: scratch %zu bytes, IpcGpuBarrier nBlocks=%d banked=%d, peer table on device",
+       bytes, nBlocksMax, banked);
   return ncclSuccess;
 }
 
@@ -324,7 +351,11 @@ ncclResult_t ncclDdaIpcCommFini(ncclComm* comm) {
   ncclResult_t closeResult = ncclSuccess;
   NCCLCHECKIGNORE(ncclDdaIpcCommClosePeerMappings(comm), closeResult);
 
+  size_t scratchAllocBytes = DDA_IPC_BUFFER_SIZE;
   if (comm->ddaIpcBarrierState != nullptr) {
+    if (comm->ddaIpcBarrierState->scratchAllocBytes != 0) {
+      scratchAllocBytes = comm->ddaIpcBarrierState->scratchAllocBytes;
+    }
     delete comm->ddaIpcBarrierState;
     comm->ddaIpcBarrierState = nullptr;
   }
@@ -339,7 +370,7 @@ ncclResult_t ncclDdaIpcCommFini(ncclComm* comm) {
     delete comm->ddaIpcMemHandler;
     comm->ddaIpcMemHandler = nullptr;
   }
-  freeDdaIpcScratch(comm, comm->ddaScratch, DDA_IPC_BUFFER_SIZE);
+  freeDdaIpcScratch(comm, comm->ddaScratch, scratchAllocBytes);
   comm->ddaScratch = nullptr;
   comm->ddaScratchBytes = 0;
   return ncclSuccess;

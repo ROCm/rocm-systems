@@ -18,8 +18,7 @@ TEST(Gfx1150Wmma, FloatingFormatsAndPackedHalves) {
   ForceScalarGuard guard;
   for (bool scalar : {false, true}) {
     util::set_force_scalar_for_testing(scalar);
-    for (auto semantics :
-         {amdgpu::ArithmeticSemantics::Loose, amdgpu::ArithmeticSemantics::Compatibility}) {
+    {
       for (uint32_t width : {32, 64}) {
         for (bool bf16 : {false, true}) {
           const auto input =
@@ -31,7 +30,7 @@ TEST(Gfx1150Wmma, FloatingFormatsAndPackedHalves) {
               opcode, {.vdst = 24, .src0 = 256, .src1 = 264, .src2 = 272, .op_sel_hi = 3});
           // Eight (1+2) DOT2 products plus the FP32 accumulator 3 give 27.
           check(rocjitsu::IsaFamily::Rdna3_5, width, words, 0xf0, input,
-                {{0, 0x41d80000U}, {255, 0x41d80000U}}, 256, semantics);
+                {{0, 0x41d80000U}, {255, 0x41d80000U}}, 256, amdgpu::ArithmeticSemantics::Loose);
           for (bool high : {false, true}) {
             auto packed = input;
             for (int reg = 16; reg < 24; ++reg) {
@@ -49,7 +48,7 @@ TEST(Gfx1150Wmma, FloatingFormatsAndPackedHalves) {
             const uint32_t value = bf16 ? (high ? 0x41e0U : 0x41d8U) : (high ? 0x4f00U : 0x4ec0U);
             const uint32_t expected = high ? (value << 16) | 0xbeefU : 0xdead0000U | value;
             check(rocjitsu::IsaFamily::Rdna3_5, width, packed_words, 0xf0, packed,
-                  {{0, expected}, {255, expected}}, 256, semantics);
+                  {{0, expected}, {255, expected}}, 256, amdgpu::ArithmeticSemantics::Loose);
           }
         }
       }
@@ -62,8 +61,7 @@ TEST(Gfx1150Wmma, IntegerFormats) {
   ForceScalarGuard guard;
   for (bool scalar : {false, true}) {
     util::set_force_scalar_for_testing(scalar);
-    for (auto semantics :
-         {amdgpu::ArithmeticSemantics::Loose, amdgpu::ArithmeticSemantics::Compatibility}) {
+    {
       for (uint32_t width : {32, 64}) {
         for (bool iu4 : {false, true}) {
           const auto input = uniform_input({iu4 ? 0xffffffffU : 0x81818181U,
@@ -75,7 +73,7 @@ TEST(Gfx1150Wmma, IntegerFormats) {
               {.vdst = 24, .src0 = 256, .src1 = 264, .src2 = 272, .op_sel_hi = 3, .neg = 3});
           const uint32_t expected = iu4 ? uint32_t(-32) : uint32_t(-4064);
           check(rocjitsu::IsaFamily::Rdna3_5, width, words, 0xf0, input,
-                {{0, expected}, {255, expected}}, 256, semantics);
+                {{0, expected}, {255, expected}}, 256, amdgpu::ArithmeticSemantics::Loose);
         }
       }
     }

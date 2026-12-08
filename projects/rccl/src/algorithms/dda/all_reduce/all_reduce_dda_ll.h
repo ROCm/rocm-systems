@@ -3,13 +3,13 @@
  *
  * LL-protocol all-reduce device kernel for the DDA path. Each 16-byte line
  * holds 8 bytes of payload and two 4-byte flags; the flags carry cross-rank
- * sync, so no GPU barrier is needed. Staging uses the DDA scratch
- * (comm->ddaScratch, reachable via comm->ddaPeerPtrsDev).
+ * sync, so no GPU barrier is needed. Staging uses the LL region
+ * (nccl_dda_detail::ddaLLRegion): the scratch on fabric; on IPC the top
+ * kDdaIpcLLRegionBytes of the scratch, peer-table entries [kDdaNranks, 2*kDdaNranks).
  *
  * This is the all-reduce analogue of all_gather_dda_fabric_ll.h. The kernel is
- * codepath-agnostic (it only needs the peer scratch table), so the same kernel
- * backs the fabric launcher (dda_all_reduce_fabric_ll.cu) and can equally back
- * an IPC launcher.
+ * codepath-agnostic (it only needs the peer LL region table), so the same kernel
+ * backs the fabric and the IPC launches in dda_all_reduce_fabric_ll.cu.
  *
  * See LICENSE.txt for license information.
  ************************************************************************/
@@ -104,9 +104,9 @@ __launch_bounds__(512)
                                      const T* __restrict__ sendbuff,        // local user input
                                      size_t count,                          // full-message element count
                                      int selfRank, int nRanksRt,
-                                     uint32_t* __restrict__ epochDev,       // per-block LL epoch cells (shared AG+AR)
+                                     uint32_t* __restrict__ epochDev,       // per-block LL epoch cells (all LL tiers)
                                      int epochLen,                          // number of cells in epochDev
-                                     size_t bankSize,                     // LL bank size (ddaLLRegion)
+                                     size_t bankSize,                       // LL bank size (ddaLLRegion)
                                      DdaKernelParams params) {
 
   const int nRanks = NRANKS_CT ? NRANKS_CT : nRanksRt;

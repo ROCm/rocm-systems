@@ -84,39 +84,43 @@ pub(crate) unsafe fn portable_export_dmabuf(
     offset: *mut u64,
     flags: u64,
 ) -> Status {
-    let guard = match lock() {
+    let mut guard = match lock() {
         Ok(guard) => guard,
         Err(status) => return status,
     };
-    let Some(runtime) = guard.as_ref() else {
+    let Some(runtime) = guard.as_mut() else {
         return NOT_INITIALIZED;
     };
     if pointer.is_null() || descriptor.is_null() || offset.is_null() || size == 0 {
         return INVALID_ARGUMENT;
     }
-    let Some((memory, pointer_offset)) =
+    let Some((key, owner, pointer_offset)) =
         runtime
             .memory_state
             .allocations
-            .values()
-            .find_map(|memory| {
+            .iter()
+            .find_map(|(key, memory)| {
                 memory
                     .description
                     .offset_range(pointer as usize, size)
-                    .map(|pointer_offset| (memory, pointer_offset))
+                    .map(|pointer_offset| (*key, memory.description.owner, pointer_offset))
             })
     else {
         return INVALID_ALLOCATION;
     };
-    if runtime.agents.is_cpu_agent(memory.description.owner) {
+    if runtime.agents.is_cpu_agent(owner) {
         return INVALID_AGENT;
     }
-    let Some(index) = runtime.agents.gpu_index(memory.description.owner) else {
+    let Some(index) = runtime.agents.gpu_index(owner) else {
         return INVALID_AGENT;
     };
     if flags & DMABUF_MAPPING_PCIE != 0 && !gpu_pcie_dmabuf_supported(runtime, index) {
         return NOT_SUPPORTED;
     }
+    let Some(memory) = runtime.memory_state.allocations.get_mut(&key) else {
+        return INVALID_ALLOCATION;
+    };
+    memory.reuse = None;
     let dma_buf = match native_memory::export_dma_buf(&memory.allocation) {
         Ok(dma_buf) => dma_buf,
         Err(error) => return map_error(error),

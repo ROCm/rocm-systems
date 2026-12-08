@@ -50,8 +50,13 @@ __host__ DeviceMailbox::DeviceMailbox(int nRanks, int nBlocks, void* flagsBuf)
 }
 
 __host__ IpcGpuBarrier::IpcGpuBarrier(int nRanks, int nBlocks, int selfRank,
-                                      const std::array<DeviceMailbox, NRANKS>& allMailboxes, DdaKernelParams params)
-  : nBlocks_(nBlocks), selfRank_(selfRank), allMailboxes_(allMailboxes), params_(params) {
+                                      const std::array<DeviceMailbox, NRANKS>& allMailboxes, DdaKernelParams params,
+                                      FlagType* stagingBankCtl)
+  : nBlocks_(nBlocks),
+    selfRank_(selfRank),
+    allMailboxes_(allMailboxes),
+    params_(params),
+    stagingBankCtl_(stagingBankCtl) {
   assert(nRanks == NRANKS);
 }
 
@@ -65,6 +70,7 @@ __host__ IpcGpuBarrier::IpcGpuBarrier(int nRanks, int nBlocks, int selfRank,
   resources->ipcMemHandler = std::make_unique<ncclIpcMemHandler>(bootstrap, selfRank, nRanks);
   auto& selfMboxBuf = resources->selfMailboxBuf;
   auto& memHandler = resources->ipcMemHandler;
+
   ncclResult_t result = memHandler->addSelfDeviceMemPtr(selfMboxBuf ? selfMboxBuf->get() : nullptr);
   const ncclResult_t exchangeResult = memHandler->exchangeMemPtrs();
   if (result == ncclSuccess || result == ncclInProgress) {
@@ -95,8 +101,17 @@ __host__ IpcGpuBarrier::IpcGpuBarrier(int nRanks, int nBlocks, int selfRank,
     }
   }
 
-  IpcGpuBarrier barrier(nRanks, nBlocks, selfRank, allMailboxes, params);
+  // After the exchange, so a local failure here still lets every rank agree on ready = 0 in ncclDdaIpcCommInit.
+  // A separate small allocation avoids stale writes from a revoked comm under a known runtime coherence issue.
+  auto ctlBuf = std::make_unique<DeviceBuffer>(kIpcStagingBankCtlBytes);
+  if (ctlBuf->get() == nullptr || cudaMemset(ctlBuf->get(), 0, kIpcStagingBankCtlBytes) != cudaSuccess) {
+    WARN("IpcGpuBarrier::mallocAndInit: staging bank control words allocation or zero fill failed");
+    return {std::move(resources), IpcGpuBarrier{}};
+  }
 
+  IpcGpuBarrier barrier(nRanks, nBlocks, selfRank, allMailboxes, params, static_cast<FlagType*>(ctlBuf->get()));
+
+  resources->stagingBankCtlBuf = std::move(ctlBuf);
   resources->initialized = true;
   return {std::move(resources), barrier};
 }

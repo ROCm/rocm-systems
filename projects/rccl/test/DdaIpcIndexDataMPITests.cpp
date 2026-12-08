@@ -47,6 +47,7 @@
 #include "ResourceGuards.hpp"
 #include "TestChecks.hpp"
 #include "algorithms/dda/all_reduce/dda_all_reduce.h"
+#include "algorithms/dda/dda_init_detail.h"
 #include "algorithms/dda/reduce_scatter/dda_reduce_scatter.h"
 #include "comm.h"
 #include "rccl_arch_thresholds.h"
@@ -101,7 +102,7 @@ float expectedSum(ncclDataType_t dtype, int nRanks, size_t j, int call) {
 // Settings under which RCCL legitimately routes away from DDA IPC.
 bool ddaRoutingOverridden(const ncclComm* comm) {
   const char* ddaEnable = std::getenv("RCCL_DDA_ENABLE");
-  // NCCL_CHECK_MODE and NCCL_CHECK_POINTERS force the enqueue path: native kernel runs, DDA IPC is still reported.
+  // NCCL_CHECK_MODE and NCCL_CHECK_POINTERS select and report the native enqueue path instead of DDA IPC.
   return comm->checkMode != ncclCheckModeDefault ||
          (ddaEnable != nullptr && std::string(ddaEnable) == "0") || std::getenv("NCCL_ALGO") != nullptr ||
          std::getenv("RCCL_DDA_THRESHOLD") != nullptr;
@@ -138,13 +139,22 @@ uint32_t nextLLFlag(uint32_t epoch) {
   return epoch + 1 == 0 ? 2 : epoch + 1;
 }
 
-// gfx950 or gfx942 with the LL epoch cells, and no env var that moves Broadcast off its table tier.
-bool bcDdaIpcExpected(const ncclComm* comm) {
-  const char* bc = std::getenv("RCCL_DDA_BC");
+// gfx950 or gfx942, the arches whose tables give Broadcast an IPC LL tier.
+bool isBcDdaIpcArch(const ncclComm* comm) {
   const std::string arch = comm->archName != nullptr ? comm->archName : "";
-  return !ddaRoutingOverridden(comm) && (arch.rfind("gfx950", 0) == 0 || arch.rfind("gfx942", 0) == 0) &&
-         comm->ddaLLEpochDev != nullptr && (bc == nullptr || std::string(bc) != "0") &&
+  return arch.rfind("gfx950", 0) == 0 || arch.rfind("gfx942", 0) == 0;
+}
+
+// gfx950 or gfx942 with no env var that moves Broadcast off its table tier, so init allocates the LL epoch cells.
+bool bcDdaIpcLLWanted(const ncclComm* comm) {
+  const char* bc = std::getenv("RCCL_DDA_BC");
+  return !ddaRoutingOverridden(comm) && isBcDdaIpcArch(comm) && (bc == nullptr || std::string(bc) != "0") &&
          std::getenv("RCCL_DDA_LL") == nullptr && std::getenv("RCCL_DDA_LL_THRESHOLD") == nullptr;
+}
+
+// bcDdaIpcLLWanted, and init did allocate the LL epoch cells.
+bool bcDdaIpcExpected(const ncclComm* comm) {
+  return bcDdaIpcLLWanted(comm) && comm->ddaLLEpochDev != nullptr;
 }
 
 // Fail on every rank: rank 0's slice survives some offset bugs, and only rank 0's summary is shown by default.
@@ -457,9 +467,15 @@ protected:
   }
 };
 
-// ncclDdaIpcCommInit allocates the LL epoch cells DDA Broadcast LL runs on.
+// ncclDdaIpcCommInit allocates the LL epoch cells DDA Broadcast LL runs on, and only when that tier can run.
 TEST_F(DdaIpcMPI_IndexData, InitSetsLLEpochCells) {
   const ncclComm* comm = getActiveCommunicator();
+  ASSERT_MPI_TRUE(rcclDdaIpcLLWanted(comm) || (comm->ddaLLEpochDev == nullptr && comm->ddaLLEpochLen == 0));
+  const std::string skip = mpiCoordinatedSkipReason(!isBcDdaIpcArch(comm) || !rcclDdaIpcLLWanted(comm),
+                                                    "IPC Broadcast LL needs gfx950/gfx942 with its LL tier on");
+  if (!skip.empty()) {
+    GTEST_SKIP() << skip;
+  }
   ASSERT_MPI_TRUE(comm->ddaLLEpochDev != nullptr);
   ASSERT_MPI_TRUE(comm->ddaLLEpochLen > 0);
 }
@@ -522,7 +538,7 @@ TEST_F(DdaIpcMPI_IndexData, LLIgnoresStaleSimpleScratch) {
   if (!ceSkip.empty()) {
     GTEST_SKIP() << ceSkip;
   }
-  // The flat AllReduce stages its whole send buffer at the scratch base. Sized off the flat/tree cutoff so a retune
+  // The flat AllReduce stages its whole send buffer in scratch. Sized off the flat/tree cutoff so a retune
   // of it keeps the flat kernel; it must cover bank 0 of the Broadcast: one 16 B token line per rank, then one 16 B
   // line per 8 B of data.
   constexpr size_t kArCount = kFlatTreeThresholdBytes * 3 / 4 / sizeof(float);
@@ -566,11 +582,21 @@ TEST_F(DdaIpcMPI_IndexData, LLIgnoresStaleSimpleScratch) {
     ASSERT_MPI_EQ(ncclSuccess, ncclAllReduce(arSend, arRecv, kArCount, ncclFloat32, ncclSum, getActiveCommunicator(),
                                              getActiveStream()));
     ASSERT_MPI_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
-    // The poison must sit where a bank at the scratch base would be, or this test checks nothing.
-    std::vector<uint32_t> staged(kBank0Bytes / sizeof(uint32_t));
-    ASSERT_MPI_EQ(hipSuccess, hipMemcpy(staged.data(), comm->ddaScratch, kBank0Bytes, hipMemcpyDeviceToHost));
-    const size_t firstOff = std::find_if(staged.begin(), staged.end(), [=](uint32_t w) { return w != flag; }) -
-                            staged.begin();
+    // The poison must sit where the call staged it, or this test checks nothing: the scratch base or a staging bank.
+    const char* const base = static_cast<const char*>(comm->ddaScratch);
+    const nccl_dda_detail::DdaIpcBarrierState* state = comm->ddaIpcBarrierState;
+    std::vector<const char*> stagingBases{base};
+    if (state->stagingBankPeerPtrsDev != nullptr) {
+      stagingBases = {base + comm->ddaScratchBytes,
+                      base + comm->ddaScratchBytes + state->stagingBankBytes};
+    }
+    std::vector<uint32_t> staged(kArCount);  // every word the call staged
+    size_t firstOff = 0;
+    for (const char* stagingBase : stagingBases) {
+      ASSERT_MPI_EQ(hipSuccess, hipMemcpy(staged.data(), stagingBase, kArCount * sizeof(float), hipMemcpyDeviceToHost));
+      firstOff = std::max<size_t>(
+        firstOff, std::find_if(staged.begin(), staged.end(), [=](uint32_t w) { return w != flag; }) - staged.begin());
+    }
     const bool poisoned = firstOff == staged.size();
     EXPECT_TRUE(poisoned) << "Rank " << rank_ << ": " << tag << ": scratch word " << firstOff << " is not the flag";
     expectAllRanksOk(poisoned, tag + " poison");

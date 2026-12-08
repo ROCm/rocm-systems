@@ -233,10 +233,17 @@ inline bool ddaAlltoAllSingleBlockGrid(size_t count, int typeSize) {
 }
 
 // copyFromSrcToDest loads user buffers as uint4, so both pointers have to be
-// 16-byte aligned. Shared by the IPC eligibility checks.
+// 16-byte aligned. Shared by the IPC eligibility checks, and by the fabric LL128
+// launchers to pick their kernels' user-buffer access (never their eligibility).
 inline bool ddaUserBuffers16ByteAligned(const void* sendbuff, const void* recvbuff) {
   return (reinterpret_cast<uintptr_t>(sendbuff) % 16) == 0 &&
          (reinterpret_cast<uintptr_t>(recvbuff) % 16) == 0;
+}
+
+// Picks this rank's aligned or any-address user-buffer instance; both use the same wire format.
+template <typename Pick>
+inline auto ddaPickAligned(bool aligned, Pick pick) {
+  return aligned ? pick(std::true_type{}) : pick(std::false_type{});
 }
 
 // Reduce-scatter IPC copies each shard inside the kernel at or below this size.
@@ -323,13 +330,16 @@ constexpr size_t kDdaLLMaxBytes = (size_t)(32) * 1024 * 1024;
 // tier that derives its slot stride from the bank rather than a fixed constant
 // puts bank 1 at the same byte offset, which is what stops one tier landing on
 // flag words another is still polling. On IPC the LL tiers keep their banks in the
-// kDdaIpcLLRegionBytes region past ddaScratchBytes (nccl_dda_detail::ddaLLRegion).
+// kDdaIpcLLRegionBytes region at the top of the scratch (nccl_dda_detail::ddaLLRegion).
 constexpr size_t ddaBankSize(size_t bytes) {
   return (bytes / 2) / 128 * 128;
 }
 
-// Top of the single-node IPC scratch kept for LL (two banks). ncclDdaIpcCommInit sets ddaScratchBytes below it, so
-// no Simple path or CE copy stages user data there that an LL poll could take for its flags.
+// Top of the single-node IPC scratch kept for LL (two banks). When every rank has an IPC LL tier ready (Broadcast,
+// AllReduce or ReduceScatter; see rcclDdaIpcLLWanted()), ncclDdaIpcCommInit sets ddaScratchBytes below it, so no Simple
+// path or CE copy stages user data there that an LL poll could take for its flags. When no IPC LL tier is on at init
+// (e.g. RCCL_DDA_LL=0, NCCL_ALGO set, or RCCL_DDA_BC=0 with RCCL_DDA_IPC_LL_THRESHOLD=0) or its epoch cells fail on a
+// rank, the whole scratch stays available to Simple.
 constexpr size_t kDdaIpcLLRegionBytes = (size_t)(8) * 1024 * 1024;
 
 // Per-rank slot carved out of a bank, counted in whatever unit the protocol
@@ -430,8 +440,8 @@ __device__ __forceinline__ void ddaLLAddPayload(uint32_t& acc0, uint32_t& acc1, 
 // builtins this is one vector store / nontemporal vector load, as Ring LL does (storeLLLine/loadLLLine).
 __device__ __forceinline__ void ddaLLStoreLineB128(uint32_t* dst, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3) {
   const v4u v = {a0, a1, a2, a3};
-#if RCCL_HAVE_GLOBAL_DWORDX4_BUILTINS
-  __builtin_amdgcn_global_store_b128((v4u_gptr)dst, v, RCCL_SYSTEM_SYNCSCOPE);
+#if RCCL_HAVE_SYS_B128
+  RCCL_STORE_B128_SYS(dst, v);
 #else
   *(v4u_gptr)dst = v;
 #endif
@@ -441,8 +451,8 @@ __device__ __forceinline__ void ddaLLStoreLineB128(uint32_t* dst, uint32_t a0, u
 __device__ __forceinline__ void ddaLLLoadLineB128(const uint32_t* src, uint32_t& o0, uint32_t& o1, uint32_t& o2,
                                                   uint32_t& o3) {
   asm volatile("" ::: "memory");
-#if RCCL_HAVE_GLOBAL_DWORDX4_BUILTINS
-  const v4u v = __builtin_amdgcn_global_load_b128((v4u_gptr)src, RCCL_SYSTEM_SYNCSCOPE);
+#if RCCL_HAVE_SYS_B128
+  const v4u v = RCCL_LOAD_B128_SYS(src);
 #else
   const v4u v = __builtin_nontemporal_load((v4u_gptr)src);
 #endif

@@ -18,7 +18,6 @@
 
 namespace rocjitsu::amdgpu {
 namespace {
-
 // Own a decoded Wave32/Wave64 machine with explicitly selected arithmetic semantics.
 struct Machine {
   GpuMemory memory{"dual_memory"};
@@ -63,7 +62,7 @@ TEST(Gfx1150Dual, ArithmeticAndPairReads) {
   ScopedIsaExecutionBackend backend(&rdna3_5::execution_backend());
   const int operations[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 16, 17, 18};
   for (int lanes : {32, 64}) {
-    for (auto semantics : {ArithmeticSemantics::Compatibility, ArithmeticSemantics::Loose}) {
+    for (auto semantics : {ArithmeticSemantics::Loose}) {
       Machine m;
       ASSERT_NO_FATAL_FAILURE(m.initialize(semantics, lanes));
       for (int op : operations) {
@@ -145,10 +144,44 @@ TEST(Gfx1150Dual, ArithmeticAndPairReads) {
   }
 }
 
+// Probe 1D on gfx1100 records tininess before rounding and IEEE-dependent sNaN quieting; the old
+// gfx1150 wrapper differs on both rows.
+TEST(Gfx1150Dual, Dx9SharedNumericPolicy) {
+  ScopedIsaExecutionBackend backend(&rdna3_5::execution_backend());
+  {
+    Machine m;
+    ASSERT_NO_FATAL_FAILURE(m.initialize(ArithmeticSemantics::BitExactStrict, 32));
+    for (bool ieee : {false, true}) {
+      for (uint32_t rounding = 0; rounding < 4; ++rounding) {
+        for (uint32_t exec_mask : {0U, 0x80000001U, UINT32_MAX}) {
+          for (int lane = 0; lane < 32; ++lane) {
+            m.put(2, lane, lane & 1 ? 0x7f812345U : 0x00800000U);
+            m.put(1, lane, lane & 1 ? 0x3f800000U : 0x3f7fffffU);
+            m.put(0, lane, 0x3f800000U);
+            m.put(3, lane, 0x3f800000U);
+            m.put(4, lane, 0xdeadbeefU);
+          }
+          m.wave->set_mode_raw(rounding | (ieee ? 0x200 : 0));
+          m.wave->set_exec(exec_mask);
+          m.wave->set_trapsts(0x100);
+          m.wave->clear_pending_alu_causes();
+          ASSERT_NO_FATAL_FAILURE(m.execute(pair(7, 8, 4)));
+          for (int lane = 0; lane < 32; ++lane) {
+            const uint32_t expected = lane & 1 ? (ieee ? 0x7fc12345U : 0x7f812345U) : 0;
+            EXPECT_EQ(m.get(4, lane), (exec_mask & (1U << lane)) ? expected : 0xdeadbeefU);
+          }
+          EXPECT_EQ(m.wave->trapsts(), 0x100U);
+          EXPECT_EQ(m.wave->pending_alu_causes(), 0U);
+        }
+      }
+    }
+  }
+}
+
 // Status follows EXEC even when destination stores are suppressed; DX10 disables causes.
 TEST(Gfx1150Dual, StatusWithSuppressedWrites) {
   ScopedIsaExecutionBackend backend(&rdna3_5::execution_backend());
-  for (auto semantics : {ArithmeticSemantics::Compatibility, ArithmeticSemantics::Loose}) {
+  for (auto semantics : {ArithmeticSemantics::Loose, ArithmeticSemantics::BitExactStrict}) {
     Machine m;
     ASSERT_NO_FATAL_FAILURE(m.initialize(semantics, 32));
     for (int opcode : {0, 4}) { // FMAC and ADD share this INEXACT witness.
@@ -168,10 +201,7 @@ TEST(Gfx1150Dual, StatusWithSuppressedWrites) {
               m.wave->set_trapsts(0x100);
               m.wave->clear_pending_alu_causes();
               ASSERT_NO_FATAL_FAILURE(m.execute(pair(opcode, 8, 4)));
-              const uint32_t causes = semantics == ArithmeticSemantics::Compatibility && !dx10 &&
-                                              (exec_mask & (1U << 31))
-                                          ? 32
-                                          : 0;
+              const uint32_t causes = 0;
               EXPECT_EQ(m.wave->trapsts(), 0x100U | causes);
               EXPECT_EQ(m.wave->pending_alu_causes(), causes);
               const uint32_t expected =

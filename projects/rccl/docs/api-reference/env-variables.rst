@@ -597,7 +597,13 @@ Network and topology
 ====================
 
 The network and topology environment variables for RCCL are collected
-in the following table.
+in the following table. The ``IB-MSEG`` network plugin, a copy of the ``IB``
+transport, reads the same ``NCCL_IB_*`` and ``RCCL_IB_*`` variables as ``IB``.
+``NCCL_MULTI_SEGMENT_REGISTER=1`` puts ``IB-MSEG`` only in the internal ``IB``
+slot. IB-CAST (``NCCL_NET=IB-CAST``, ``NCCL_NET=ROCM-IB`` or AINIC
+autodetection) keeps the internal slot unless ``NCCL_NET_PLUGIN`` names an
+external plugin, and an external plugin that loads is tried before the
+internal slot.
 
 .. list-table::
     :header-rows: 1
@@ -620,12 +626,13 @@ in the following table.
     * - | ``NCCL_IB_QUERY_PORT_SPEED``
         | Controls whether RCCL queries the port speed with
           ``ibv_query_port_speed`` (``IBVERBS_1.16``) when it initializes
-          devices. Applies to both the ``IB`` and ``IB-CAST`` transports. If
-          the installed ``libibverbs`` does not export this function, or the
-          query fails, RCCL falls back to the port's ``active_speed_ex``
-          (for ``XDR`` or newer rates) or ``active_speed``, combined with
-          ``active_width``. Disabling it also turns off runtime speed-change
-          detection, which only the ``IB`` transport supports.
+          devices. Applies to the ``IB``, ``IB-MSEG`` and ``IB-CAST``
+          transports. If the installed ``libibverbs`` does not export this
+          function, or the query fails, RCCL falls back to the port's
+          ``active_speed_ex`` (for ``XDR`` or newer rates) or ``active_speed``,
+          combined with ``active_width``. Disabling it also turns off runtime
+          speed-change detection, which only the ``IB`` and ``IB-MSEG``
+          transports support.
       - | ``1``: Query the port speed (default).
         | ``0``: Use ``active_speed_ex``/``active_speed`` and
           ``active_width`` only.
@@ -698,6 +705,16 @@ in the following table.
         | ``1``: Allow GIN on partitions on any number of nodes.
         | ``0``: Disable GIN whenever any rank runs on a partition.
         | A communicator with no partitioned rank is unaffected by any value.
+
+    * - | ``RCCL_ALLOW_CROSS_DOMAIN_NIC``
+        | On gfx1250, a NIC can only access the memory of the GPU in its own
+          PCI domain, and using a NIC from another domain can hang the host.
+          GIN and RMA pick the NIC in the GPU's domain. If the only NIC left is
+          in another domain (for example because of ``NCCL_IB_HCA``), RCCL
+          fails with ``ncclInvalidUsage`` and a warning that names the NIC and
+          the GPU. Other architectures are not checked.
+      - | ``0``: Refuse a GIN or RMA NIC outside the GPU's PCI domain (default).
+        | ``1``: Skip the check.
 
     * - | ``NCCL_SOCKET_IFNAME``
         | Specifies which IP interfaces to use for communication.
@@ -839,6 +856,8 @@ in the following table.
           vNIC chosen by ``NCCL_IB_SUBNET_AWARE_ROUTING``), a request spans
           more than 8 QPs, or the flag memory cannot be registered. LL and
           LL128 receives never use the flag.
+        | The same applies to the ``IB-MSEG`` network plugin when
+          ``NCCL_MULTI_SEGMENT_REGISTER=1`` or ``NCCL_NET=IB-MSEG`` selects it.
         | On gfx950 with 2 to 8 nodes of 8 GPUs, a communicator using it also
           adjusts the ``ncclAllReduce`` algorithm and protocol choice from
           16 MB per node upward, and switches ``ncclReduceScatter`` from LL128
@@ -1121,7 +1140,7 @@ in the following table.
     * - | ``RCCL_GIN_ANVIL_FABRIC_POD``
         | Lets the Anvil SDMA GIN backend serve a gfx1250 communicator that
           spans hosts inside one fabric pod (MNNVL, one clique covering every
-          rank, cuMem enabled, at most 16 ranks). Peers on other hosts are
+          rank, cuMem enabled, at most 72 ranks). Peers on other hosts are
           written through their fabric-mapped memory, so this also needs
           ``RCCL_GIN_ANVIL_FABRIC_MEM=1``. Every rank must set both;
           otherwise RCCL removes Anvil SDMA from the communicator on every
@@ -1132,6 +1151,16 @@ in the following table.
       - | Unset or ``0``: off (default). Anvil SDMA serves single-host
           communicators only.
         | ``1``: on.
+
+    * - | ``NCCL_GIN_ANVIL_SDMA_SPLIT_MIN_BYTES``
+        | Smallest Anvil SDMA GIN put, in bytes, that is split across SDMA
+          queues. Puts are split only when peers share queues, as in a
+          fabric pod with more remote GPUs than SDMA engines (for example 4
+          hosts with 4 GPUs each). A split put spreads over up to 4 queues,
+          so an all-to-all puts the same bytes on every queue. Layouts with a
+          queue per peer, and puts with a fused signal, are never split.
+      - | ``4194304`` (4 MiB, default)
+        | ``0``: never split
 
     * - | ``NCCL_RMA_PLUGIN``
         | Selects external one-sided RMA plugins, which are also the backend
@@ -1786,25 +1815,37 @@ threshold table introduced for gfx1250.
       - | ``1``: Use the TDM (default).
         | ``0``: Use vector loads and stores.
 
+    * - | ``RCCL_DDA_IPC_BANKED_SCRATCH``
+        | Banked scratch for single-node DDA IPC flat ``ncclAllReduce``,
+          ``ncclAllGather``, ``ncclReduceScatter`` and ``ncclAllToAll`` calls whose
+          kernel copies the input into the DDA scratch and the footprint fits a bank.
+          AllReduce tree kernels remain unbanked, including those that copy their input
+          in the kernel. A banked call uses one of two
+          8 MiB banks right below the LL region of the scratch, alternating per
+          call, and skips the barrier at its end. The other DDA IPC calls, and the
+          copy-engine paths that use the DDA scratch, use the scratch below the
+          banks. If any rank has it off, no rank uses it. ``RCCL_DDA_ENABLE=0``
+          prevents bank reservation while preserving the shared IPC scratch
+          used by copy-engine paths.
+      - | ``-1``: Follow ``ddaIpcBankedScratch`` in the per-arch table: on for
+          gfx950 and gfx942, off elsewhere (default).
+        | ``0``: Off.
+        | Any other non-zero value: On.
+
     * - | ``RCCL_DDA_BC``
         | Controls DDA ``ncclBroadcast`` on the gfx1250 fabric path and the
-          single-node 8-rank IPC path. When ``-1`` (default), Broadcast follows
-          the per-architecture table. On gfx1250 the table sets the DDA LL ceiling
-          to 16 KiB and the DDA LL128 ceiling to 128 KiB on both SPX and DPX, and on
-          gfx950 and gfx942 the DDA LL ceiling to 256 KiB (the IPC path runs LL
-          only), so DDA Broadcast is on by default there; the other tables have no
-          Broadcast DDA tier, so Broadcast keeps its previous path. The DDA LL and
-          LL128 tier ceilings always apply, and ``RCCL_DDA_LL_THRESHOLD`` and
+          single-node 8-rank IPC path on gfx950 and gfx942. The DDA LL and LL128
+          tier ceilings always apply, and ``RCCL_DDA_LL_THRESHOLD`` and
           ``RCCL_DDA_LL128_THRESHOLD`` apply to every collective: when set they
           replace the table ceilings, so setting them for another collective also
-          changes the Broadcast ceilings. Where the table has no Broadcast tier,
-          enabling DDA Broadcast also needs one of those thresholds. Ignored when
-          ``NCCL_ALGO`` is set or ``RCCL_DDA_ENABLE=0``. ``NCCL_PROTO`` does not
-          apply to the DDA tiers.
-      - | ``-1``: Follow the per-arch table; on for gfx1250, gfx950 and gfx942, off elsewhere (default).
+          changes the Broadcast ceilings. Ignored when ``NCCL_ALGO`` is set or
+          ``RCCL_DDA_ENABLE=0``. ``NCCL_PROTO`` does not apply to the DDA tiers.
+      - | ``-1``: Follow the per-arch table: on where it has a Broadcast DDA tier
+          (gfx1250, gfx950 and gfx942), off elsewhere (default).
         | ``0``: Disable DDA Broadcast.
         | ``1`` (or any positive value): Enable DDA Broadcast, subject to the tier
           ceilings and eligibility checks.
+
     * - | ``RCCL_DDA_IPC_LL_THRESHOLD``
         | DDA LL one-shots on the single-node 8-rank IPC path (gfx950 and gfx942): no
           GPU barrier, no staging copy. For ``ncclAllReduce`` and ``ncclReduceScatter``
@@ -1828,6 +1869,7 @@ threshold table introduced for gfx1250.
           larger messages take the previous IPC path whatever ``N`` is.
           ``ncclAllReduce`` also remains limited by ``RCCL_DDA_LL_ONESHOT_THRESHOLD``;
           raising the IPC ceiling does not override that limit.
+
     * - | ``RCCL_DDA_LL128_A2A_THREADS``
         | Threads per block for the gfx1250 DDA fabric LL128 ``ncclAlltoAll`` kernel.
           When ``0`` (default), resolved from ``ddaA2aLL128Threads`` in the arch
@@ -2092,26 +2134,46 @@ threshold table introduced for gfx1250.
           regardless of predicted time or message size. Intended for A/B
           measurement, not production.
 
-    * - | ``NCCL_SYM_AG_HIER_CTAS``
-        | Block count for the hierarchical LSA AllGather
-          (``AllGather_HierLsaST``). ``0`` follows the size schedule: 64 blocks
-          when the gathered size (``nRanks`` times the bytes per rank) is below
-          1 GiB, and 72 from 1 GiB up, raised to ``NCCL_MIN_CTAS`` when that is
-          higher. A positive value uses that count for every size, clamped to
-          ``MAXCHANNELS``. ``NCCL_SYM_CTAS``, when set, is used instead, capped
-          at this limit. The launch can still drop blocks that do not fill a
-          package group. Set the same value on every rank; on a partitioned
-          communicator, initialization fails when ranks differ.
-      - | ``0``: Size schedule, 64 or 72 blocks (default).
+    * - | ``NCCL_SYM_HIER_CTAS``
+        | Block count for the hierarchical LSA kernels: AllGather
+          (``AllGather_HierLsaST`` and ``AllGather_HierLsaTmaST``),
+          ReduceScatter (``ReduceScatter_HierLsaLDST``) and AllReduce
+          (``AllReduce_HierLsaLDST``). ``0`` follows each kernel's size
+          schedule, within ``NCCL_MIN_CTAS`` and ``NCCL_MAX_CTAS``. AllGather
+          uses 64 blocks when the gathered size (``nRanks`` times the bytes per
+          rank) is below 1 GiB and 72 from 1 GiB up. ReduceScatter uses 64, 80
+          or 96 blocks for a total size below 16 MiB, below 64 MiB, or above.
+          AllReduce uses 64 blocks up to 64 MiB and 88 above. A positive value
+          uses that count for every size, clamped to ``MAXCHANNELS``; the TDM
+          AllGather never exceeds 48. ``NCCL_SYM_CTAS``, when set, is used
+          instead, capped at this limit. The communicator sizes the kernels'
+          per-block flags and ReduceScatter/AllReduce slots for this many blocks
+          when it is created. The AllGather launch can still drop blocks that do
+          not fill a package group. Set the same value on every rank; on a
+          partitioned communicator, initialization fails when ranks differ.
+      - | ``0``: Each kernel's size schedule (default).
         | ``N``: Use ``N`` blocks for every size.
 
-    * - | ``NCCL_SYM_AG_HIER_CHUNK_BYTES``
-        | Largest chunk one block of ``AllGather_HierLsaST`` or
-          ``AllGather_HierLsaTmaST`` pushes before the
-          next chunk can overlap it. ``0`` uses 256 KiB. A positive value
-          replaces that, clamped to 1 GiB. Read once when the communicator is
-          created, so it applies to every later collective on that communicator.
-          Set the same value on every rank; on a partitioned communicator,
-          initialization fails when ranks differ.
-      - | ``0``: 256 KiB (default).
-        | ``N`` (bytes): Cap each pushed chunk at ``N`` bytes.
+    * - | ``NCCL_SYM_HIER_CHUNK_BYTES``
+        | Chunk size of the hierarchical LSA kernels. For AllGather
+          (``AllGather_HierLsaST`` and ``AllGather_HierLsaTmaST``) it is the
+          largest chunk one block pushes before the next chunk can overlap it;
+          ``0`` uses 256 KiB, and a positive value is clamped to 1 GiB. For
+          ReduceScatter (``ReduceScatter_HierLsaLDST``) and AllReduce
+          (``AllReduce_HierLsaLDST``) it is the bytes of partial sums one block
+          sends each other package per round; ``0`` follows the size schedule,
+          and a positive value is aligned down to 4 KiB and capped at what the
+          communicator's slots hold, at most 128 KiB. Set the same value on
+          every rank; on a partitioned communicator, initialization fails when
+          ranks differ.
+      - | ``0``: Each kernel's default (default).
+        | ``N`` (bytes): Use ``N``-byte chunks, within each kernel's limit.
+
+    * - | ``NCCL_SYM_HIER_PIPELINE``
+        | Whether the hierarchical AllReduce (``AllReduce_HierLsaLDST``) splits
+          its warps into concurrent roles or runs every role on all warps in
+          turn. Set the same value on every rank; on a
+          partitioned communicator, initialization fails when ranks differ.
+      - | ``-1``: Size schedule, split above 64 MiB (default).
+        | ``0``: Every role on all warps in turn.
+        | ``1``: Concurrent roles.

@@ -55,7 +55,7 @@ public:
 /// @brief Owning facts for one coherent prepared image and explicit selection.
 /// @details Entries are strictly ordered by original descriptor offset. Common
 /// fields also describe native rows, which deliberately have no detector facts.
-/// Selected entries must share one qualified scope; mixed scopes are rejected.
+/// Selected entries may mix qualified LDS scopes, but cannot mix LDS and trace.
 class ImageFacts {
 public:
   ImageIdentity original;
@@ -70,18 +70,21 @@ public:
   bool operator==(const ImageFacts &) const = default;
 };
 
-/// @brief Hash the canonical selected-key sequence with the detector options.
+/// @brief Hash the canonical selected-key sequence with the detector options and quota.
 /// @details Input keys must be strictly ascending; validation enforces this.
 [[nodiscard]] Digest
 selection_profile_digest(std::span<const EntryKey> selected_keys,
                          ScopeKind scope = ScopeKind::NativeLdsNoSynchronization);
-[[nodiscard]] Digest selection_profile_digest(std::span<const EntryKey> selected_keys,
-                                              ScopeKind scope, const Digest &options,
-                                              SiteSelection sites = {},
-                                              WorkgroupSelection workgroups = {},
-                                              CellSelection cells = {});
+[[nodiscard]] Digest
+selection_profile_digest(std::span<const EntryKey> selected_keys, ScopeKind scope,
+                         const Digest &options, SiteSelection sites = {},
+                         WorkgroupSelection workgroups = {}, CellSelection cells = {},
+                         uint32_t address_groups_per_site = kAddressGroupsPerSite);
 
-/// @brief Return the common selected scope; mixed or missing scopes are invalid.
+/// @brief Hash selected keys, scopes, and quotas from the owning image facts.
+[[nodiscard]] Digest image_selection_profile_digest(const ImageFacts &image);
+
+/// @brief Return a unique selected scope, or nullopt for mixed/missing scopes.
 [[nodiscard]] std::optional<ScopeKind> selected_scope(const ImageFacts &image);
 
 [[nodiscard]] const ImageEntryFacts *find_image_entry(const ImageFacts &image, EntryKey key);

@@ -108,6 +108,52 @@ TEST_F(PluginLoaderTest, RequiredPluginLoads) {
   EXPECT_NE(trace().find("good:create\n"), std::string::npos);
 }
 
+TEST_F(PluginLoaderTest, RequiredNamedPluginIgnoresUnrelatedBestEffortFailure) {
+  util::FailureOr<std::shared_ptr<rocjitsu::ExecutionPluginGroup>> group =
+      rocjitsu::PluginLoader::configure_plugin_group(
+          R"({"require_all_plugins":false,"required_plugins":["good"],)"
+          R"("plugins":{"missing":{},"good":{}}})",
+          PLUGIN_LOADER_FIXTURE_DIR);
+
+  ASSERT_TRUE(group.succeeded());
+  EXPECT_EQ(group.value()->num_plugins(), 1u);
+  EXPECT_NE(trace().find("good:create\n"), std::string::npos);
+}
+
+TEST_F(PluginLoaderTest, RequiredNamedPluginReportsFailedName) {
+  util::StringDiagnostic diagnostic;
+  util::FailureOr<std::shared_ptr<rocjitsu::ExecutionPluginGroup>> group =
+      rocjitsu::PluginLoader::configure_plugin_group(
+          R"({"required_plugins":["missing"],"plugins":{"good":{},"missing":{}}})",
+          PLUGIN_LOADER_FIXTURE_DIR, diagnostic.emitter());
+
+  EXPECT_TRUE(group.failed());
+  EXPECT_EQ(diagnostic.message(), "required plugin 'missing' failed to load");
+}
+
+TEST_F(PluginLoaderTest, RequiredPluginNameValidationSeesEmbeddedNulls) {
+  util::StringDiagnostic diagnostic;
+  util::FailureOr<std::shared_ptr<rocjitsu::ExecutionPluginGroup>> group =
+      rocjitsu::PluginLoader::configure_plugin_group(
+          R"({"required_plugins":["good\u0000suffix"],"plugins":{"good":{}}})",
+          PLUGIN_LOADER_FIXTURE_DIR, diagnostic.emitter());
+
+  EXPECT_TRUE(group.failed());
+  EXPECT_NE(diagnostic.message().find("invalid required plugin name"), std::string::npos);
+  EXPECT_EQ(trace().find("good:create\n"), std::string::npos);
+}
+
+TEST_F(PluginLoaderTest, RequiredPluginsRejectsObject) {
+  util::StringDiagnostic diagnostic;
+  util::FailureOr<std::shared_ptr<rocjitsu::ExecutionPluginGroup>> group =
+      rocjitsu::PluginLoader::configure_plugin_group(
+          R"({"required_plugins":{"site-tracer":"race"},"plugins":{"race":{}}})",
+          PLUGIN_LOADER_FIXTURE_DIR, diagnostic.emitter());
+
+  EXPECT_TRUE(group.failed());
+  EXPECT_EQ(diagnostic.message(), "top-level 'required_plugins' must be an array");
+}
+
 TEST_F(PluginLoaderTest, RequiringAllPluginsAllowsNoPlugins) {
   util::FailureOr<std::shared_ptr<rocjitsu::ExecutionPluginGroup>> group =
       rocjitsu::PluginLoader::configure_plugin_group(R"({"require_all_plugins":true})",
@@ -354,6 +400,7 @@ TEST_F(PluginLoaderTest, RegisterHazardObserverRequiresOrdinaryCheckingOnEachCu)
   vm->soc->for_each_cu([&](rocjitsu::amdgpu::ComputeUnitCore *cu) { units.push_back(cu); });
   ASSERT_EQ(units.size(), 2u);
   const char *observer = R"({"plugins":{"hazards":{}}})";
+  const char *race = R"({"require_all_plugins":true,"plugins":{"race":{}}})";
   using rocjitsu::amdgpu::MemoryWaitDiagnostics;
   ASSERT_EQ(rj_vm_load_plugins(raw, observer, PLUGIN_LOADER_FIXTURE_DIR), ROCJITSU_STATUS_SUCCESS);
   const auto *installed = &vm->soc->plugin_group();
@@ -364,8 +411,18 @@ TEST_F(PluginLoaderTest, RegisterHazardObserverRequiresOrdinaryCheckingOnEachCu)
         replay ? MemoryWaitDiagnostics::Warn : MemoryWaitDiagnostics::Off);
     EXPECT_EQ(rj_vm_load_plugins(raw, observer, PLUGIN_LOADER_FIXTURE_DIR),
               ROCJITSU_STATUS_INVALID_ARGUMENT);
+    testing::internal::CaptureStderr();
+    const auto rejected = rj_vm_load_plugins(raw, race, PLUGIN_LOADER_RACE_DIR);
+    const auto diagnostic = testing::internal::GetCapturedStderr();
+    EXPECT_EQ(rejected, ROCJITSU_STATUS_INVALID_ARGUMENT);
+    EXPECT_NE(diagnostic.find("register-hazard observers require ordinary wait checking"),
+              std::string::npos);
+    EXPECT_EQ(diagnostic.find("No races detected."), std::string::npos);
     EXPECT_EQ(&vm->soc->plugin_group(), installed);
   }
+  units.back()->restore_wait_diagnostics(MemoryWaitDiagnostics::Warn, MemoryWaitDiagnostics::Off);
+  EXPECT_EQ(rj_vm_load_plugins(raw, race, PLUGIN_LOADER_RACE_DIR), ROCJITSU_STATUS_SUCCESS);
+  EXPECT_TRUE(vm->soc->plugin_group().observes_register_hazards());
   EXPECT_EQ(rj_vm_load_plugins(raw, R"({"plugins":{"good":{}}})", PLUGIN_LOADER_FIXTURE_DIR),
             ROCJITSU_STATUS_SUCCESS);
 }

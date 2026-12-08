@@ -56,9 +56,9 @@ resolve_execution_threads(const ExecutionThreadRequest &request, uint32_t host_t
                           uint32_t xcds, std::span<const uint32_t> dispatch_capacities,
                           bool async_supported, std::span<const ExecutionThreadChoice> choices,
                           util::DiagnosticEmitter emit_error, bool clocked) {
-  if (request.helpers < -1 || request.helpers > 128) {
-    return emit_error.emit() << "async_helper_threads must be -1 or between 0 and 128";
-  }
+  if (!is_valid_async_helper_threads(request.helpers))
+    return emit_error.emit() << "async_helper_threads must be -1 or between 0 and "
+                             << kMaxAsyncHelperThreads;
   const uint32_t budget = request.budget ? request.budget : std::max(host_threads, 1u);
   xcds = std::max(xcds, 1u);
   if (clocked) {
@@ -83,10 +83,11 @@ resolve_execution_threads(const ExecutionThreadRequest &request, uint32_t host_t
   auto result = effective({});
   uint64_t best_cost = 0;
   for (auto choice : choices) {
-    if (!choice.engines || !choice.dispatch || choice.helpers > 128) {
+    if (!choice.engines || !choice.dispatch ||
+        choice.helpers > static_cast<uint32_t>(kMaxAsyncHelperThreads))
       return emit_error.emit() << "thread_allocations require num_threads >= 1, "
-                                  "cpu_dispatch_threads >= 1 and async_helper_threads <= 128";
-    }
+                                  "cpu_dispatch_threads >= 1 and async_helper_threads <= "
+                               << kMaxAsyncHelperThreads;
     auto candidate = effective(choice);
     uint64_t cpu_cost = candidate.engines;
     for (uint32_t width : candidate.dispatch) {
@@ -728,7 +729,7 @@ arithmetic_from_config(const CfgMap &cfg, util::DiagnosticEmitter emit_error) {
       return emit_error.emit() << "Unknown per-CU arithmetic key: " << key;
     }
   }
-  return parse_arithmetic_config(value("arithmetic_semantics", "compatibility"), emit_error,
+  return parse_arithmetic_config(value("arithmetic_semantics", "loose"), emit_error,
                                  "arithmetic_semantics");
 }
 
@@ -1528,7 +1529,7 @@ build_from_fb(const rocjitsu::fb::SimulationConfig *fb_config, uint32_t host_thr
       return util::Result::failure();
     }
     cu_overrides["arithmetic_semantics"] =
-        policy->semantics() ? policy->semantics()->str() : "compatibility";
+        policy->semantics() ? policy->semantics()->str() : "loose";
   }
   if (const auto *setting = fb_config->wait_checking()) {
     const auto mode = parse_wait_checking(setting->string_view());
@@ -1805,8 +1806,9 @@ auto with_config_json(const std::string &json, const std::string &schema_text,
              statistics_from_fb(config->statistics(), emit_error).failed())) {
           return decltype(callback(config))(util::Result::failure());
         }
-        if (config->system()) {
-          return with_parsed_simulation_config_json(json, schema_text, emit_error, callback, false);
+        if (config->system() &&
+            validate_system_config_json(json, schema_text, emit_error).failed()) {
+          return decltype(callback(config))(util::Result::failure());
         }
         return callback(config);
       });
