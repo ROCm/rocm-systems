@@ -182,7 +182,7 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
   - The column headers were sorted by name while the values were not, so each temperature appeared under another sensor's name. JSON and CSV output were not affected.
 
 - **Fixed GPU memory usage polling briefly pausing running GPU work**.  
-  - `amdsmi_get_gpu_memory_usage()` no longer starts a child process on every query on GPUs that do not report VRAM size through sysfs. A program that calls it there now blocks driver reloads and partition changes until it exits; set `AMDSMI_KFD_USE_ORIG_VRAM=0` to restore the per-query child process.
+  - `amdsmi_get_gpu_memory_usage()` no longer starts a child process on every query on GPUs that do not report VRAM size through sysfs, such as MI300A. A program that calls it there now blocks driver reloads and partition changes until it exits; set `AMDSMI_KFD_USE_ORIG_VRAM=0` to restore the per-query child process.
 
 - **Fixed Go bindings build, linking and GPU monitoring**.
   - Restored builds and linking without CPU-management support, prevented crashes in GPU queries and discovery, and enabled shutdown of GPU-only sessions. Systems with more than 24 GPUs retain the first 24 and report the limit.
