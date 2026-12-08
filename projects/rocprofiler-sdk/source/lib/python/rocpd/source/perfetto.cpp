@@ -137,6 +137,15 @@ write_sqtt_tracks(const PerfettoSession& session,
               });
 
     if(!session.config.sqtt_wave_tracks) return;
+
+    // Perfetto sorts named process tracks alphabetically. Keep the overview tracks above
+    // the expandable wave group, even when a capture has thousands of wave slots.
+    constexpr auto wave_group_name = "Wave slots (SQTT)";
+    const auto     wave_group      = ::perfetto::Track{get_hash_id(wave_group_name), parent};
+    auto           group_desc      = wave_group.Serialize();
+    group_desc.set_name(wave_group_name);
+    ::perfetto::TrackEvent::SetTrackDescriptor(wave_group, group_desc);
+
     // These flags are persisted from rocprofiler_thread_trace_decoder_marker_flags_t.
     constexpr int                         exit_previous = 1, enter = 2, new_wave = 4, invalid = 8;
     std::optional<std::array<int64_t, 5>> previous_slot;
@@ -173,7 +182,7 @@ write_sqtt_tracks(const PerfettoSession& session,
                                                slot[2],
                                                slot[3],
                                                slot[4]);
-                      track.emplace(get_hash_id(label), parent);
+                      track.emplace(get_hash_id(label), wave_group);
                       auto desc = track->Serialize();
                       desc.set_name(label);
                       ::perfetto::TrackEvent::SetTrackDescriptor(*track, desc);

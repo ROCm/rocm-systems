@@ -92,6 +92,7 @@ def main(bin_dir, app, decoder_dir, check_pftrace):
             )
             trace = (output / f"{name}_results.pftrace").read_bytes()
             assert b"waves in outer" in trace and b"waves in inner" in trace
+            assert (b"Wave slots (SQTT)" in trace) == bool(flags)
             assert (b" SIMD " in trace) == bool(flags)
 
 

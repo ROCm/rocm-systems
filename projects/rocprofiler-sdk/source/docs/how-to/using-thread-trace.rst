@@ -108,7 +108,9 @@ shader engines, HIP runtime calls and kernel dispatches, then writes ``timeline_
 
 Open the trace in Perfetto to see the number of waves inside each named scope.
 Add ``--sqtt-wave-tracks`` to the conversion command to include per-wave-slot scopes,
-points and payloads. The additional tracks can substantially increase the trace size.
+points and payloads. In Perfetto, expand **Wave slots (SQTT)** below the API, counter
+and kernel tracks to inspect individual wave slots. The additional tracks can
+substantially increase the trace size.
 For large exports, adjust ``--perfetto-buffer-size`` (KiB).
 
 The default shader-engine mask is ``0x1``. Use ``--att-gpu-index`` to select GPUs
