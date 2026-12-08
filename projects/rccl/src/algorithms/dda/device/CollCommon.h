@@ -440,8 +440,8 @@ __device__ __forceinline__ void ddaLLAddPayload(uint32_t& acc0, uint32_t& acc1, 
 // builtins this is one vector store / nontemporal vector load, as Ring LL does (storeLLLine/loadLLLine).
 __device__ __forceinline__ void ddaLLStoreLineB128(uint32_t* dst, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3) {
   const v4u v = {a0, a1, a2, a3};
-#if RCCL_HAVE_GLOBAL_DWORDX4_BUILTINS
-  __builtin_amdgcn_global_store_b128((v4u_gptr)dst, v, RCCL_SYSTEM_SYNCSCOPE);
+#if RCCL_HAVE_SYS_B128
+  RCCL_STORE_B128_SYS(dst, v);
 #else
   *(v4u_gptr)dst = v;
 #endif
@@ -451,8 +451,8 @@ __device__ __forceinline__ void ddaLLStoreLineB128(uint32_t* dst, uint32_t a0, u
 __device__ __forceinline__ void ddaLLLoadLineB128(const uint32_t* src, uint32_t& o0, uint32_t& o1, uint32_t& o2,
                                                   uint32_t& o3) {
   asm volatile("" ::: "memory");
-#if RCCL_HAVE_GLOBAL_DWORDX4_BUILTINS
-  const v4u v = __builtin_amdgcn_global_load_b128((v4u_gptr)src, RCCL_SYSTEM_SYNCSCOPE);
+#if RCCL_HAVE_SYS_B128
+  const v4u v = RCCL_LOAD_B128_SYS(src);
 #else
   const v4u v = __builtin_nontemporal_load((v4u_gptr)src);
 #endif
