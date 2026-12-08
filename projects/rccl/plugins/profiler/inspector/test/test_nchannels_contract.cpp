@@ -21,23 +21,32 @@
 #include "inspector_event_pool.h"
 
 namespace {
-std::vector<std::string> g_logged;
+struct LoggedMessage {
+  ncclDebugLogLevel level;
+  std::string text;
+};
+std::vector<LoggedMessage> g_logged;
 
+bool LoggedAt(ncclDebugLogLevel level, const char* needle) {
+  for (const auto& m : g_logged)
+    if (m.level == level && m.text.find(needle) != std::string::npos) return true;
+  return false;
+}
 bool LoggedContains(const char* needle) {
   for (const auto& m : g_logged)
-    if (m.find(needle) != std::string::npos) return true;
+    if (m.text.find(needle) != std::string::npos) return true;
   return false;
 }
 }  // namespace
 
 // The pool logs through the plugin's logger; capture it so the teardown report can be asserted.
-static void testLogFn(ncclDebugLogLevel, unsigned long, const char*, int, const char* fmt, ...) {
+static void testLogFn(ncclDebugLogLevel level, unsigned long, const char*, int, const char* fmt, ...) {
   char buf[1024];
   va_list ap;
   va_start(ap, fmt);
   std::vsnprintf(buf, sizeof(buf), fmt, ap);
   va_end(ap);
-  g_logged.push_back(buf);
+  g_logged.push_back({level, buf});
 }
 ncclDebugLogger_t logFn = testLogFn;
 
@@ -127,22 +136,23 @@ class InspectorHeldRecords : public ::testing::Test {
   }
   void TearDown() override { g_logged.clear(); }
 
-  // One collective that advertised `reported` channels, as inspectorPluginCollInfoInit() records it.
+  // One collective that advertised `reported` channels, through the same call
+  // inspectorPluginCollInfoInit() makes, so dropping it there fails these tests.
   struct inspectorCollInfo* StartColl(uint32_t reported) {
     struct inspectorCollInfo* coll = inspectorEventPoolAllocColl();
     if (coll == nullptr) return nullptr;
-    coll->nChannels = inspectorChannelsToExpect(reported);
-    coll->nChannelsIsLowerBound = reported >= DESCR_NCHANNELS_CAP;
-    if (coll->nChannelsIsLowerBound) inspectorEventPoolHoldColl();
+    inspectorCollInfoSetChannels(coll, reported);
     return coll;
   }
 };
 
+// ATTN, not WARN: nothing failed, and a WARN would also replace what ncclGetLastError() reports.
 TEST_F(InspectorHeldRecords, TeardownReportsTheRecordsItStillHolds) {
   for (int i = 0; i < 3; i++) ASSERT_NE(StartColl(DESCR_NCHANNELS_CAP), nullptr);
   ASSERT_EQ(inspectorEventPoolFinalize(), inspectorSuccess);
-  EXPECT_TRUE(LoggedContains("3 collective(s) were not reported"))
+  EXPECT_TRUE(LoggedAt(NCCL_LOG_ATTN, "3 collective(s) were not reported"))
       << "teardown must account for the records whose channel count was only a lower bound";
+  EXPECT_FALSE(LoggedAt(NCCL_LOG_WARN, "were not reported"));
 }
 
 TEST_F(InspectorHeldRecords, TeardownStaysQuietWhenNothingIsHeld) {
