@@ -3,7 +3,8 @@
 # state) makes unrelated PRs fail. This check names the unhealthy host and
 # layer, so those failures are not blamed on the code. It checks that the amdgpu
 # module is loaded and that ROCm sees the expected GPU. The BIOS version is
-# reported. For hosts in the bmc job it also checks that the BMC responds.
+# reported. For hosts in the bmc job it also checks that the BMC responds, and
+# for hosts in the cpu job it checks the CPU (sockets, offline CPUs, OS limits).
 # Nothing is stored or compared. Each row's runner labels pick its host, and no
 # host name or secret is used in this file. Each row has a unique id: its GPU
 # architecture and a number (gfx1151-01, gfx90a-01), never a host name. A second
@@ -33,10 +34,12 @@
 #
 # CPU check (host level, like the BMC check): add a row to the cpu job for each host
 # whose CPU should be checked, with its socket count and a minimum of online CPUs. It
-# fails on a missing socket, offline CPUs, or a frequency clamp (a ceiling under half
-# of the CPU's own maximum, or a current frequency of 0). Run the script by hand with
-# --cpu-only on the host first. --hsmp also requires /dev/hsmp; leave it out until it
-# has been checked by hand on that host.
+# fails on a missing socket, offline CPUs, or an OS frequency limit (a cpufreq ceiling
+# under half of the CPU's own maximum). A limit set in firmware, such as an HSMP boost
+# limit, is not visible there and is not checked. Run the script by hand with --cpu-only
+# on the host first. The cpu job does not pass --hsmp yet; add an hsmp field to the
+# matrix when the first row needs it. If the frequency line says "skipped" for a host,
+# note it in that row: it has no frequency coverage.
 name: LSTT hardware health
 
 on:
@@ -170,7 +173,9 @@ jobs:
           ID: ${{ matrix.id }}
         run: python3 "$RUNNER_TEMP/lstt_hw_health.py" --id "$ID" --bmc-only
 
-  # Host level, no container: the CPU's /sys and /dev nodes are the host's. One row
+  # Host level, no container: no ROCm image is needed, and the script is fetched, not
+  # checked out, so the job stays out of the workspace other jobs share. (The CPU's
+  # /sys is the same inside a container; only /dev/hsmp is not given to it.) One row
   # per machine whose CPU should be checked; the row's runner needs the host label.
   cpu:
     name: ${{ matrix.id }} CPU
@@ -179,8 +184,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # Two sockets, 32 cores in all: min_cpus is the core count, so it also
-          # holds with SMT off.
+          # Two sockets, 32 cores in all: min_cpus is the core count, so it holds with
+          # SMT off in the BIOS. SMT turned off in the OS fails the offline-CPU check.
           - id: gfx90a-03
             label: lstt-gfx90a
             host_label: gfx90a-03

@@ -2,7 +2,7 @@
 # Copyright Advanced Micro Devices, Inc.
 # SPDX-License-Identifier: MIT
 
-"""Reports the BIOS and GPU state of an LSTT CI host.
+"""Reports the BIOS, GPU and CPU state of an LSTT CI host.
 
 Run it by hand on the host and in CI (.github/workflows/lstt-hw-health.yml)
 with the same arguments, and the two results are the same.
@@ -19,9 +19,11 @@ With --bmc it also checks that the host's BMC answers over IPMI. Only
 reachability is reported: the BMC firmware version is never read into the output.
 
 With --cpu-only it checks the host's CPU instead, from /proc and /sys: the socket
-count, that no CPU is offline, and that no CPU is clamped to a low frequency. Give
-the expected --cpu-sockets and --min-cpus; --hsmp also requires /dev/hsmp. No CPU
-model or frequency is read into the output, only counts and pass or fail.
+count, that no CPU is offline, and that no OS frequency limit holds a CPU under half
+of its own maximum. A limit set in firmware (such as an HSMP boost limit) is not
+visible there and is not checked. Give the expected --cpu-sockets and --min-cpus;
+--hsmp also requires /dev/hsmp. No CPU model or frequency is read into the output,
+only counts and pass or fail.
 """
 
 import argparse
@@ -122,7 +124,7 @@ def check_bmc(report):
 CPUINFO = "/proc/cpuinfo"
 CPU_SYSFS = "/sys/devices/system/cpu"
 HSMP_DEVICE = "/dev/hsmp"
-# A frequency ceiling below this share of the CPU's own maximum counts as clamped.
+# An OS frequency limit below this share of the CPU's own maximum counts as a limit.
 MIN_CEILING_PERCENT = 50
 
 
@@ -147,29 +149,28 @@ def count_sockets(cpuinfo_text):
     return len(ids) or None
 
 
-def clamped_cpus(cpu_dir):
-    """(CPUs that report a frequency limit, how many of them are clamped).
+def limited_cpus(cpu_dir):
+    """(CPUs that report a frequency limit, how many of them have an OS limit under the share).
 
-    A CPU is clamped when its frequency ceiling is under MIN_CEILING_PERCENT of its
-    own maximum, or when it reports a current frequency of 0.
+    scaling_max_freq is the cpufreq policy limit: it moves only for limits set through
+    Linux (cpupower, thermal cooling, ACPI _PPC), not for a limit set in firmware.
     """
-    checked = clamped = 0
+    checked = limited = 0
     for freq_dir in sorted(glob.glob(os.path.join(cpu_dir, "cpu[0-9]*", "cpufreq"))):
         try:
             values = {}
-            for name in ("cpuinfo_max_freq", "scaling_max_freq", "scaling_cur_freq"):
+            for name in ("cpuinfo_max_freq", "scaling_max_freq"):
                 with open(os.path.join(freq_dir, name)) as f:
                     values[name] = int(f.read().strip())
         except (OSError, ValueError):
             continue
         checked += 1
-        ceiling = values["scaling_max_freq"] * 100
         if (
-            ceiling < values["cpuinfo_max_freq"] * MIN_CEILING_PERCENT
-            or values["scaling_cur_freq"] == 0
+            values["scaling_max_freq"] * 100
+            < values["cpuinfo_max_freq"] * MIN_CEILING_PERCENT
         ):
-            clamped += 1
-    return checked, clamped
+            limited += 1
+    return checked, limited
 
 
 def check_cpu(
@@ -197,6 +198,7 @@ def check_cpu(
         else:
             report.line(f"- CPU sockets: {found}")
 
+    online = None
     try:
         with open(os.path.join(cpu_dir, "online")) as f:
             online = count_cpu_list(f.read())
@@ -210,20 +212,22 @@ def check_cpu(
         elif min_cpus is not None and online < min_cpus:
             fail("count", f"{online} CPUs online, expected at least {min_cpus}")
         else:
-            report.line(f"- CPUs online: {online} of {present}")
+            report.line(f"- CPU count: {online} of {present} online")
 
-    checked, clamped = clamped_cpus(cpu_dir)
+    checked, limited = limited_cpus(cpu_dir)
+    of_online = f" of {online}" if online is not None else ""
     if not checked:
         report.line("- CPU frequency: not reported by this system, skipped")
-    elif clamped:
+    elif limited:
         fail(
             "frequency",
-            f"{clamped} of {checked} CPUs are clamped (ceiling under "
-            f"{MIN_CEILING_PERCENT}% of their maximum, or a current frequency of 0)",
+            f"{limited} of {checked} CPUs have an OS frequency limit under "
+            f"{MIN_CEILING_PERCENT}% of their maximum",
         )
     else:
-        report.line(f"- CPU frequency: no clamp on {checked} CPUs")
-
+        report.line(
+            f"- CPU frequency: no OS frequency limit on {checked}{of_online} online CPUs"
+        )
     if hsmp:
         if os.path.exists(hsmp_device):
             report.line("- CPU HSMP: device present")
@@ -300,7 +304,7 @@ def main():
     p.add_argument(
         "--cpu-only",
         action="store_true",
-        help="check only the CPU: sockets, online CPUs, frequency clamp (and HSMP)",
+        help="check only the CPU: sockets, online CPUs, OS frequency limit (and HSMP)",
     )
     p.add_argument("--cpu-sockets", type=int, help="expected number of CPU sockets")
     p.add_argument(
