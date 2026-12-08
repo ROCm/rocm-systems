@@ -252,6 +252,34 @@ that dispatch. The structured `RACE` header and `END_RACE` delimiter let
 tools consume individual reports as they are emitted, including in runs
 that exit before the plugin writes its summary.
 
+## Trace a workgroup
+
+To follow LDS accesses, waits, and barriers across every wave of one workgroup,
+add a `trace` object to the race plugin configuration:
+
+```json
+{
+  "wait_checking": "on",
+  "require_all_plugins": true,
+  "plugins": {
+    "race": { "trace": { "dispatch": 2, "workgroup": 0 } }
+  }
+}
+```
+
+Use the `dispatch` ID from the `RACE` header. `workgroup` is the zero-based
+linear workgroup ID. Both values are unsigned 32-bit integers. Selectors apply
+to one dispatch even when another dispatch runs the same kernel or reuses the
+same workgroup ID.
+
+The race plugin writes `TRACE` lines to the same sink as its `RACE` reports.
+Each instruction record has the workgroup-local wave index, PC, and EXEC.
+LDS ranges are half-open intervals in the CU's LDS backing. A pair of
+nonadjacent accesses can print `ranges=[0,4),[16,20)`. Routed ranges describe
+the requested LDS bytes at issue. Barrier signal and pass records show when
+those events occurred and identify the barrier round, including when a wave
+passes its wait later. Omitting `trace` disables these records.
+
 ## What is a race?
 
 A race occurs when the value read from a register or LDS memory is 'ambiguous'
