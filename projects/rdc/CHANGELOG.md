@@ -113,6 +113,8 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 - `rdci health -s` on a GPU group that does not exist no longer leaves an unused field group in rdcd. Repeated failures filled the field group table, and commands that need a new field group, such as `rdci dmon`, then failed until rdcd was restarted.
 
+- **`rdc_health_set()` clears the health watch when it gets no component, and refuses a mask with a bit that names no component**. It refused 0, which `rdc.h` documents as the way to clear the watch. A mask with a bit that names no component, such as `0xFFFFFFFF` for every component, was accepted: next to a known bit, the unknown bits were kept and reported by `rdc_health_get()`; without one, the call cleared the existing watch and failed. Such a mask now returns `RDC_ST_BAD_PARAMETER` and leaves the watch as it was, so a caller that passed one must pass the `RDC_HEALTH_WATCH_*` values it wants instead.
+
 - `rdc_status_string()` now describes `RDC_ST_DISABLED_MODULE`. It returned "Unknown", so the rdcd log reported a disabled module as an unknown error.
 
 - `RDC_FI_POWER_USAGE` now reports the socket power of AMD Instinct MI300 and newer GPUs. It reported 4294967295000000 µW, so power policies on these GPUs triggered on every check.

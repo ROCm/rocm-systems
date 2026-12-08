@@ -1893,7 +1893,8 @@ rdc_status_t rdc_policy_unregister(rdc_handle_t p_rdc_handle, rdc_gpu_group_t gr
  *  @brief enable the health check for a group
  *
  *  @details For each group, only one parameter can be set. If you want to
- *  clear the setting for a group, set component == 0x0
+ *  clear the setting for a group, set component == 0x0: the call then clears
+ *  it as rdc_health_clear() does.
  *
  *  @param[in] p_rdc_handle The RDC handler.
  *
@@ -1904,6 +1905,11 @@ rdc_status_t rdc_policy_unregister(rdc_handle_t p_rdc_handle, rdc_gpu_group_t gr
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
  *  @retval ::RDC_ST_GROUP_NOT_FOUND is returned if the GPU group does not exist.
+ *  @retval ::RDC_ST_NOT_FOUND components is 0 and the group has no health watch.
+ *  @retval ::RDC_ST_BAD_PARAMETER components has a bit that is not an
+ *  ::rdc_health_system_t value, such as 0xFFFFFFFF. The group's setting stays
+ *  as it was. Earlier RDC releases accepted such a mask and kept its unknown
+ *  bits.
  */
 rdc_status_t rdc_health_set(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
                             unsigned int components);
