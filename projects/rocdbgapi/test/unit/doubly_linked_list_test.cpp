@@ -7,6 +7,7 @@
 
 #include <deque>
 #include <string>
+#include <utility>
 #include <vector>
 
 /* Move construction and move assignment of utils::doubly_linked_list_t and
@@ -248,3 +249,129 @@ TEST (DoublyLinkedEntry, MoveAssignSelf)
   EXPECT_TRUE (node.is_inserted ());
   EXPECT_EQ (values_of (list), (std::vector<int>{ 1, 2, 3 }));
 }
+
+/* The cases below show why the move operations matter to a user of the
+   list: objects that hold list entries or a list can be stored in
+   standard containers and moved around.  */
+
+namespace
+{
+
+struct vector_growth_case_t
+{
+  std::string description;
+  std::vector<int> values;   /* Values of the nodes in the vector.  */
+  std::vector<int> inserted; /* The values that are in the list.  */
+};
+
+const std::vector<vector_growth_case_t> vector_growth_cases = {
+  { "no node inserted", { 1, 2, 3 }, {} },
+  { "all nodes inserted", { 1, 2, 3 }, { 1, 2, 3 } },
+  { "only the middle node inserted", { 1, 2, 3 }, { 2 } },
+  { "first and last nodes inserted", { 1, 2, 3 }, { 1, 3 } },
+};
+
+/* A class with a list member and defaulted move operations.  */
+struct owner_t
+{
+  list_t list;
+  int id{ 0 };
+};
+
+} /* namespace */
+
+/* Nodes stored in a std::vector are move-constructed to new storage when
+   the vector grows.  The list must then link the nodes at their new
+   addresses, whether or not each node was in the list.  */
+TEST (DoublyLinkedEntry, SurvivesVectorGrowth)
+{
+  for (const auto &tc : vector_growth_cases)
+    {
+      SCOPED_TRACE (tc.description);
+
+      std::vector<node_t> nodes;
+      nodes.reserve (tc.values.size ());
+      for (int v : tc.values)
+        nodes.emplace_back (v);
+
+      list_t list;
+      for (auto it = tc.inserted.rbegin (); it != tc.inserted.rend (); ++it)
+        for (auto &n : nodes)
+          if (n.value == *it)
+            list.insert (n);
+
+      const node_t *old_storage = nodes.data ();
+      nodes.reserve (nodes.capacity () * 4);
+      ASSERT_NE (nodes.data (), old_storage) << "the vector did not grow";
+
+      EXPECT_EQ (values_of (list), tc.inserted);
+      for (auto &n : list)
+        EXPECT_TRUE (&n >= nodes.data ()
+                     && &n < nodes.data () + nodes.size ())
+          << "the list links a node at its old address";
+    }
+}
+
+/* After an entry move, the moved-to node can be removed and the
+   moved-from node can be inserted again.  */
+TEST (DoublyLinkedEntry, UsableAfterMove)
+{
+  std::deque<node_t> nodes;
+  list_t list;
+  fill (list, nodes, { 1, 2, 3 });
+
+  node_t &src = *find (nodes, 2);
+  node_t dst (std::move (src));
+  dst.value = 102;
+  EXPECT_EQ (values_of (list), (std::vector<int>{ 1, 102, 3 }));
+
+  list.remove (dst);
+  EXPECT_FALSE (dst.is_inserted ());
+  EXPECT_EQ (values_of (list), (std::vector<int>{ 1, 3 }));
+
+  list.insert (src);
+  EXPECT_EQ (values_of (list), (std::vector<int>{ 2, 1, 3 }));
+}
+
+/* A class with a list member gets working defaulted move operations.  */
+TEST (DoublyLinkedList, OwnerIsMovable)
+{
+  std::deque<node_t> nodes;
+  owner_t a;
+  a.id = 1;
+  fill (a.list, nodes, { 1, 2, 3 });
+
+  owner_t b (std::move (a));
+  EXPECT_EQ (values_of (b.list), (std::vector<int>{ 1, 2, 3 }));
+  EXPECT_TRUE (a.list.empty ());
+
+  owner_t c;
+  c = std::move (b);
+  EXPECT_EQ (values_of (c.list), (std::vector<int>{ 1, 2, 3 }));
+  EXPECT_TRUE (b.list.empty ());
+
+  /* Lists stored in a std::vector survive its growth too.  */
+  std::vector<owner_t> owners;
+  owners.reserve (1);
+  owners.push_back (std::move (c));
+  owners.reserve (owners.capacity () * 4);
+  EXPECT_EQ (values_of (owners[0].list), (std::vector<int>{ 1, 2, 3 }));
+}
+
+#if !defined(NDEBUG) && GTEST_HAS_DEATH_TEST
+/* Move-assigning onto a node that is already in a list would corrupt that
+   list.  It is a programming error, caught by an assert as in insert ().
+   The operator is noexcept, so the failed assert ends the process.  */
+TEST (DoublyLinkedEntryDeathTest, MoveAssignOntoInsertedNode)
+{
+  std::deque<node_t> nodes;
+  list_t list;
+  fill (list, nodes, { 1, 2, 3 });
+
+  std::deque<node_t> other_nodes;
+  list_t other;
+  fill (other, other_nodes, { 4 });
+
+  EXPECT_DEATH (*find (nodes, 2) = std::move (other_nodes.front ()), "");
+}
+#endif
