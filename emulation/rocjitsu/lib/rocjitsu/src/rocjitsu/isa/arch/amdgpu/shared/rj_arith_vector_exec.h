@@ -17,7 +17,7 @@
 #include "rocjitsu/vm/amdgpu/register_access.h"
 #include "rocjitsu/vm/amdgpu/wavefront.h"
 #include "util/data_types.h"
-#include "util/simd.h"
+#include "util/simd_control.h"
 
 #include <array>
 #include <bit>
@@ -185,11 +185,8 @@ public:
     }
     if (simd) {
       auto view = registers.read_operand(operand, exec_mask, byte_mask);
-      RJ_REGISTER_NO_UNROLL
-      for (uint32_t lane = 0; lane < wave.wf_size();
-           lane += util::register_block_lanes_v<uint32_t>) {
-        view.load_native<uint32_t>(lane).copy_to(values_.data() + lane);
-      }
+      view.copy_to(values_.data(), 0, wave.wf_size());
+
     } else {
       values_.fill(0);
       registers.read_active_lanes(operand, exec_mask, values_.data());
@@ -315,11 +312,7 @@ public:
         broadcast(view.lane(0));
         return;
       }
-      for (uint32_t lane = 0; lane < wave.wf_size(); ++lane) {
-        const uint64_t value = view.lane(lane);
-        values_[0][lane] = uint32_t(value);
-        values_[1][lane] = uint32_t(value >> 32);
-      }
+      view.copy_words_to(values_[0].data(), values_[1].data(), 0, wave.wf_size());
     } else {
       values_[0].fill(0);
       values_[1].fill(0);
@@ -416,12 +409,8 @@ inline bool write_vector32_result(Wavefront &wave, RegisterAccess &registers,
   }
   if (destination.simd_capable()) {
     auto output = registers.write_operand(destination, exec_mask, byte_mask);
-    RJ_REGISTER_NO_UNROLL
-    for (uint32_t lane = 0; lane < wave.wf_size(); lane += util::register_block_lanes_v<uint32_t>) {
-      if (output.store_native(lane, util::load<uint32_t>(result.data() + lane), exec_mask >> lane)
-              .failed()) {
-        return false;
-      }
+    if (output.copy_from(0, result.data(), wave.wf_size(), exec_mask).failed()) {
+      return false;
     }
   } else {
     for (uint32_t lane = 0; lane < wave.wf_size(); ++lane) {
@@ -561,14 +550,9 @@ inline bool write_vector64_result(Wavefront &wave, RegisterAccess &registers,
   }
   if (destination.simd_capable()) {
     auto output = registers.write_operand_pair32(destination, exec_mask);
-    RJ_REGISTER_NO_UNROLL
-    for (uint32_t lane = 0; lane < wave.wf_size(); lane += util::register_block_lanes_v<uint32_t>) {
-      if (output
-              .store_native_pair(lane, util::load<uint32_t>(result[0].data() + lane),
-                                 util::load<uint32_t>(result[1].data() + lane), exec_mask >> lane)
-              .failed()) {
-        return false;
-      }
+    if (output.copy_from(0, result[0].data(), result[1].data(), wave.wf_size(), exec_mask)
+            .failed()) {
+      return false;
     }
   } else {
     for (uint32_t lane = 0; lane < wave.wf_size(); ++lane) {
@@ -826,13 +810,8 @@ inline void execute_sdwa_carry32(Inst &inst, Wavefront &wave, Wave32 wave32, Wav
         }
         auto output = registers.write_operand(destination, write_mask,
                                               sdwa::sdwa_dst_byte_mask(selection, unused));
-        RJ_REGISTER_NO_UNROLL
-        for (uint32_t lane = 0; lane < wave.wf_size();
-             lane += util::register_block_lanes_v<uint32_t>) {
-          if (output.store_native(lane, util::load<uint32_t>(result + lane), write_mask >> lane)
-                  .failed()) {
-            return;
-          }
+        if (output.copy_from(0, result, wave.wf_size(), write_mask).failed()) {
+          return;
         }
       } else {
         for (uint32_t lane = 0; lane < wave.wf_size(); ++lane) {
@@ -932,15 +911,8 @@ inline void execute_qsad(Wavefront &wave, Ternary32Function wave32, Ternary64Fun
     word.encoding_value_ = destination.encoding_value_ + reg;
     if (word.simd_capable()) {
       auto output = registers.write_operand(word, exec_mask);
-      RJ_REGISTER_NO_UNROLL
-      for (uint32_t lane = 0; lane < wave.wf_size();
-           lane += util::register_block_lanes_v<uint32_t>) {
-        if (output
-                .store_native(lane, util::load<uint32_t>(result[reg].data() + lane),
-                              exec_mask >> lane)
-                .failed()) {
-          return;
-        }
+      if (output.copy_from(0, result[reg].data(), wave.wf_size(), exec_mask).failed()) {
+        return;
       }
     } else {
       for (uint32_t lane = 0; lane < wave.wf_size(); ++lane) {
@@ -1001,14 +973,10 @@ inline bool try_execute_sdwa_integer32(Inst &inst, Wavefront &wave, Wave32 wave3
             }
             auto output = registers.write_operand(destination, exec_mask,
                                                   sdwa::sdwa_dst_byte_mask(selection, unused));
-            RJ_REGISTER_NO_UNROLL
-            for (uint32_t lane = 0; lane < wave.wf_size();
-                 lane += util::register_block_lanes_v<uint32_t>) {
-              if (output.store_native(lane, util::load<uint32_t>(result + lane), exec_mask >> lane)
-                      .failed()) {
-                return true;
-              }
+            if (output.copy_from(0, result, wave.wf_size(), exec_mask).failed()) {
+              return true;
             }
+
             return true;
           }
         }
