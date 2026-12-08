@@ -2216,7 +2216,7 @@ wavefront dispatches, memory instructions, register reads, barriers, etc.</p>
 <tr>
 <td><code>RaceDetectorPlugin</code></td>
 <td><code>race_detector/</code></td>
-<td>Hooks memory instructions, register reads, barriers, and <code>s_waitcnt</code> to detect data races. Reports violations with disassembly traces. See <a href="../race-detector/">race-detector.md</a>.</td>
+<td>Reports register hazards from the core wait checker and checks LDS accesses within each workgroup. Reports violations with disassembly traces. See <a href="../race-detector/">race-detector.md</a>.</td>
 </tr>
 <tr>
 <td><code>KernelLoggingPlugin</code></td>
@@ -2240,8 +2240,10 @@ wavefront dispatches, memory instructions, register reads, barriers, etc.</p>
 </tr>
 </tbody>
 </table>
-<p>The race detector plugin contains both the core detection algorithm
-(<code>race_detector/core/</code>) and the rocjitsu adapter (<code>race_detector/plugin.h</code>).</p>
+<p>The race plugin requires ordinary wait checking on every compute unit, with XCNT replay
+checking disabled. Set top-level <code>"wait_checking": "on"</code> or pass
+<code>--wait-checking=on</code>. The loader checks the effective settings on each compute
+unit, including overrides, and rejects <code>off</code> and <code>all</code>. <a href="#examples">Configuration and launch examples</a></p>
 <h3 id="observing-register-wait-hazards">Observing register wait hazards<a class="headerlink" href="#observing-register-wait-hazards" title="Permanent link">&para;</a></h3>
 <p>An execution plugin can also implement <code>AmdgpuRegisterHazardObserver</code>. Set
 top-level <code>wait_checking</code> to <code>"on"</code> when loading such a plugin. The VM checks
@@ -2254,8 +2256,9 @@ a source held by GDS or export. Instruction snapshots own the available
 encodings. Conditional image feedback is reported when the pipeline knows
 which lanes wrote the result, using the original instruction PC. An outstanding
 dependency can produce findings at successive accesses until retired, including
-after the core reaches its stderr warning limit. The bundled race plugin
-continues to use its existing register and LDS checks.</p>
+after the core reaches its stderr warning limit. The bundled race plugin uses
+these findings for register reports. It tracks LDS byte ranges, counter
+completion and workgroup synchronization itself.</p>
 <h3 id="throughput-plugin">Throughput Plugin<a class="headerlink" href="#throughput-plugin" title="Permanent link">&para;</a></h3>
 <p>The throughput plugin counts one instruction whenever a wavefront reaches the
 synchronous before-execute or asynchronous issue hook. Counts are <strong>wave instructions</strong>, not
@@ -2405,6 +2408,7 @@ rocjitsu config file. The key is the plugin name (the <code>&lt;name&gt;</code> 
 <code>librocjitsu_plugin_&lt;name&gt;.so</code>) and the value is a JSON object with the
 plugin's configuration:</p>
 <div class="highlight"><pre><span></span><code><span class="p">{</span>
+<span class="w">  </span><span class="nt">"wait_checking"</span><span class="p">:</span><span class="w"> </span><span class="s2">"on"</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"plugins"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
 <span class="w">    </span><span class="nt">"race"</span><span class="p">:</span><span class="w"> </span><span class="p">{},</span>
 <span class="w">    </span><span class="nt">"logging"</span><span class="p">:</span><span class="w"> </span><span class="p">{},</span>
@@ -2427,10 +2431,10 @@ command line with <code>--plugin &lt;name&gt;</code> instead of editing a config
 is repeatable and merges with any plugins the selected profile or config already
 enables:</p>
 <div class="highlight"><pre><span></span><code><span class="c1"># Enable the race detector and the kernel logger for a single run.</span>
-rocjitsu<span class="w"> </span>--plugin<span class="w"> </span>race<span class="w"> </span>--plugin<span class="w"> </span>logging<span class="w"> </span>--<span class="w"> </span>./my_app
+rocjitsu<span class="w"> </span>--wait-checking<span class="o">=</span>on<span class="w"> </span>--plugin<span class="w"> </span>race<span class="w"> </span>--plugin<span class="w"> </span>logging<span class="w"> </span>--<span class="w"> </span>./my_app
 
 <span class="c1"># Add a plugin while keeping the selected profile.</span>
-rocjitsu<span class="w"> </span>--profile<span class="w"> </span>mi350x<span class="w"> </span>--plugin<span class="w"> </span>race<span class="w"> </span>--<span class="w"> </span>./my_app
+rocjitsu<span class="w"> </span>--profile<span class="w"> </span>mi350x<span class="w"> </span>--wait-checking<span class="o">=</span>on<span class="w"> </span>--plugin<span class="w"> </span>race<span class="w"> </span>--<span class="w"> </span>./my_app
 </code></pre></div>
 <p>Each <code>--plugin</code> requires that plugin to load for this launch. If the selected
 profile or config already has an entry for that plugin, the existing plugin
@@ -2512,12 +2516,13 @@ sink-related environment variables.</p>
 own report remains controlled by its <code>GPUCSIM_*</code> configuration.</p>
 <h3 id="examples">Examples<a class="headerlink" href="#examples" title="Permanent link">&para;</a></h3>
 <p>Interactive use — output goes to stderr (the default):</p>
-<div class="highlight"><pre><span></span><code><span class="p">{</span><span class="w"> </span><span class="nt">"plugins"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"race"</span><span class="p">:</span><span class="w"> </span><span class="p">{}</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">}</span>
+<div class="highlight"><pre><span></span><code><span class="p">{</span><span class="w"> </span><span class="nt">"wait_checking"</span><span class="p">:</span><span class="w"> </span><span class="s2">"on"</span><span class="p">,</span><span class="w"> </span><span class="nt">"plugins"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"race"</span><span class="p">:</span><span class="w"> </span><span class="p">{}</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">}</span>
 </code></pre></div>
-<div class="highlight"><pre><span></span><code>rocjitsu<span class="w"> </span>--config<span class="w"> </span>my_config.json<span class="w"> </span>--<span class="w"> </span>./my_app
+<div class="highlight"><pre><span></span><code>rocjitsu<span class="w"> </span>--config<span class="w"> </span>my_config.json<span class="w"> </span>--wait-checking<span class="o">=</span>on<span class="w"> </span>--<span class="w"> </span>./my_app
 </code></pre></div>
 <p>Save race reports to files (for test harnesses):</p>
 <div class="highlight"><pre><span></span><code><span class="p">{</span>
+<span class="w">  </span><span class="nt">"wait_checking"</span><span class="p">:</span><span class="w"> </span><span class="s2">"on"</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"plugins"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"race"</span><span class="p">:</span><span class="w"> </span><span class="p">{}</span><span class="w"> </span><span class="p">},</span>
 <span class="w">  </span><span class="nt">"sinks"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"types"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"file"</span><span class="p">],</span><span class="w"> </span><span class="nt">"dir"</span><span class="p">:</span><span class="w"> </span><span class="s2">"/tmp/output"</span><span class="w"> </span><span class="p">}</span>
 <span class="p">}</span>
@@ -2527,6 +2532,7 @@ own report remains controlled by its <code>GPUCSIM_*</code> configuration.</p>
 </code></pre></div>
 <p>Send output to both stderr and a file simultaneously:</p>
 <div class="highlight"><pre><span></span><code><span class="p">{</span>
+<span class="w">  </span><span class="nt">"wait_checking"</span><span class="p">:</span><span class="w"> </span><span class="s2">"on"</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"plugins"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"race"</span><span class="p">:</span><span class="w"> </span><span class="p">{}</span><span class="w"> </span><span class="p">},</span>
 <span class="w">  </span><span class="nt">"sinks"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"types"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"stderr"</span><span class="p">,</span><span class="w"> </span><span class="s2">"file"</span><span class="p">],</span><span class="w"> </span><span class="nt">"dir"</span><span class="p">:</span><span class="w"> </span><span class="s2">"/tmp/output"</span><span class="w"> </span><span class="p">}</span>
 <span class="p">}</span>
@@ -2570,7 +2576,7 @@ than VM/runtime storage writes. Reads and writes carry the architectural lane
 and byte masks for masked, sub-dword, and multi-register operands. Internal
 storage operations used to preserve unaffected register state do not produce
 additional architectural callbacks.</p>
-<p>Asynchronous memory operations are modeled separately. The race detector
+<p>Asynchronous memory operations are modeled separately. The core memory-wait scoreboard
 records their register dependencies when they are issued. A later completion
 updates storage without emitting the same instruction-level write again.
 Synchronization retires the corresponding outstanding operations using the
@@ -2935,9 +2941,9 @@ neither reading nor writing that field from a helper is safe. Issuer-thread issu
 callbacks may report failures. The CU checks the retained error after the full
 issue callback fanout and drains accepted jobs before cancelling the wave.</p>
 <p>Throughput, instruction mix, and kernel logging support this contract. The
-<a href="../race-detector/">simulator race detector</a> keeps synchronous execution until
-its dependency-event access and diagnostic context support concurrent register
-hooks within one wave. Plugins and the host
+<a href="../race-detector/">simulator race detector</a> uses synchronous instruction hooks
+to record the wave's trace and maintain its LDS and wait-counter history.
+Plugins and the host
 must be rebuilt together, as for other execution-plugin interface changes.</p>
 <p>Sampler instructions, regardless of filter mode, report one <code>onAmdgpuMemoryAccessRouted</code> callback per
 instruction. Samples with a prepared footprint use <code>image_sample_footprints</code>

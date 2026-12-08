@@ -2159,8 +2159,9 @@ objects. <code>hipcc</code> defaults to <code>-O3</code> so this isn't an issue 
 </code></pre></div>
 <p>Copy <code>configs/gfx950_mi350x.json</code> to <code>my_config.json</code> and enable the race
 detector by adding these top-level settings to that configuration:</p>
-<div class="highlight"><pre><span></span><code><span class="p">{</span><span class="w"> </span><span class="nt">"require_all_plugins"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span><span class="w"> </span><span class="nt">"plugins"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"race"</span><span class="p">:</span><span class="w"> </span><span class="p">{}</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">}</span>
+<div class="highlight"><pre><span></span><code><span class="p">{</span><span class="w"> </span><span class="nt">"wait_checking"</span><span class="p">:</span><span class="w"> </span><span class="s2">"on"</span><span class="p">,</span><span class="w"> </span><span class="nt">"require_all_plugins"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span><span class="w"> </span><span class="nt">"plugins"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"race"</span><span class="p">:</span><span class="w"> </span><span class="p">{}</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">}</span>
 </code></pre></div>
+<p>The race plugin requires ordinary register wait checking on every compute unit, with XCNT replay checking disabled. Set top-level <code>"wait_checking": "on"</code> or pass <code>--wait-checking=on</code>. The loader checks the effective per-CU settings, including overrides.</p>
 <p><code>require_all_plugins</code> makes a missing or invalid plugin fail initialization.
 The example checks HIP errors and exits with a failure status in that case,
 so a skipped detector cannot look like a successful race check.</p>
@@ -2207,6 +2208,7 @@ launchers like <code>torchrun</code>, etc.</p>
 scripted workflows), create the output directory with <code>mkdir -p /tmp/output</code>
 and add a <code>sinks</code> section to your config:</p>
 <div class="highlight"><pre><span></span><code><span class="p">{</span>
+<span class="w">  </span><span class="nt">"wait_checking"</span><span class="p">:</span><span class="w"> </span><span class="s2">"on"</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"require_all_plugins"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"plugins"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"race"</span><span class="p">:</span><span class="w"> </span><span class="p">{}</span><span class="w"> </span><span class="p">},</span>
 <span class="w">  </span><span class="nt">"sinks"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"types"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"file"</span><span class="p">],</span><span class="w"> </span><span class="nt">"dir"</span><span class="p">:</span><span class="w"> </span><span class="s2">"/tmp/output"</span><span class="w"> </span><span class="p">}</span>
@@ -2219,8 +2221,8 @@ and add a <code>sinks</code> section to your config:</p>
 <p>The human-readable heading names the affected register or LDS byte and identifies
 read-after-write (RAW), write-after-read (WAR), or write-after-write (WAW). The
 next lines identify the current access and the conflicting memory event by
-where its data moves, such as from VGPRs into LDS. Register-load conflicts name
-the destination (VGPRs, SGPRs, or TTMPs) without guessing the source memory space.
+where its data moves, such as from VGPRs into LDS. Register conflicts identify
+the pending register result or source read, with its producer and consumer PCs.
 Direct-to-LDS loads likewise say “load into LDS” because they can read global
 memory or scratch. A FLAT instruction can load from different spaces in
 different lanes, and scalar memory loads can read scratch. These events do
@@ -2235,6 +2237,12 @@ positive when the kernel uses a synchronization mechanism the detector does not
 observe, such as an LDS barrier phase wait; see <a href="#limitations">Limitations</a>.
 Completion and inter-wave synchronization are separate conditions; one wait
 instruction is not a universal fix for every reported hazard.</p>
+<p>Register reports include <code>producer_pc</code>, <code>consumer_pc</code>, and <code>counter</code> in the
+<code>RACE</code> header. <code>reg</code> is the first register in the overlap, <code>width</code> is its
+length in 32-bit register words, and <code>lanes</code> and <code>bytes</code> are overlap masks.
+<code>required_wait</code> is the largest threshold that would clear this dependency
+immediately before the consumer executes. Earlier waits may need a lower
+threshold because additional operations can issue before the consumer.</p>
 <p>Each trace row is disassembled from its own captured bytes, so code rewrites or
 unmapping do not change the reported instructions. Within the reporting wave,
 the displayed span starts at the first matching producer PC and encoding and
@@ -2253,7 +2261,7 @@ controls how much of an excerpt is selected before eliding its middle. It
 defaults to 128 records, split equally between the start and end. It accepts
 integers from 2 to 256; an odd value gives the extra record to the end. Setting
 it to 256 disables middle elision. For example:</p>
-<div class="highlight"><pre><span></span><code><span class="p">{</span><span class="w"> </span><span class="nt">"require_all_plugins"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span><span class="w"> </span><span class="nt">"plugins"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"race"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"trace_context"</span><span class="p">:</span><span class="w"> </span><span class="mi">256</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">}</span>
+<div class="highlight"><pre><span></span><code><span class="p">{</span><span class="w"> </span><span class="nt">"wait_checking"</span><span class="p">:</span><span class="w"> </span><span class="s2">"on"</span><span class="p">,</span><span class="w"> </span><span class="nt">"require_all_plugins"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span><span class="w"> </span><span class="nt">"plugins"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"race"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"trace_context"</span><span class="p">:</span><span class="w"> </span><span class="mi">256</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">}</span>
 </code></pre></div>
 <p>Keep <code>require_all_plugins</code> enabled when changing this option. An invalid value,
 such as 257, otherwise warns and skips the detector instead of failing the run.</p>
@@ -2271,16 +2279,15 @@ barriers (including split-barrier signals and LDS barrier arrivals), GWS
 operations, and control-flow instructions are always shown individually.</p>
 <p>The installed plugin writes a summary at destruction during VM teardown or
 plugin-group replacement. The loader discards simulation output from rejected
-candidates. The summary counts
-emitted reports and observations suppressed by the existing PC-based
-deduplication, not affected lanes or independent bugs. A successful application
-exit can occur without that teardown, so complete race reports can appear
-without a summary. Its absence does not mean zero races or zero suppressed
-observations. The structured <code>RACE</code> header and <code>END_RACE</code> delimiter remain
-available for tools that consume individual reports.</p>
-<p>The separate memory-wait warning states the threshold required immediately
-before its reported access. That threshold need not be sufficient at an earlier
-wait instruction, because more operations may have been issued in between.</p>
+candidates. The summary counts emitted reports and suppressed observations.
+For register hazards, the detector suppresses repeats within a dispatch for the
+same producer PC, consumer PC, register class and index, access direction,
+dependency kind and counter. A later consumer or the write half of a
+read-modify-write can report the same pending producer. For LDS hazards, the
+detector suppresses another report when either PC has already been reported in
+that dispatch. The structured <code>RACE</code> header and <code>END_RACE</code> delimiter let
+tools consume individual reports as they are emitted, including in runs
+that exit before the plugin writes its summary.</p>
 <h2 id="what-is-a-race">What is a race?<a class="headerlink" href="#what-is-a-race" title="Permanent link">&para;</a></h2>
 <p>A race occurs when the value read from a register or LDS memory is 'ambiguous'
 due to unsynchronized access. By 'ambiguous' we mean that it is theoretically
@@ -2310,7 +2317,7 @@ memory instruction is reported at the later write, even if no later
 instruction reads those bytes. The check uses the existing LDS ordering,
 wait and barrier rules, including the exemption for matching LDS atomics.
 Enable LDS write-after-write checking with:</p>
-<div class="highlight"><pre><span></span><code><span class="p">{</span><span class="w"> </span><span class="nt">"require_all_plugins"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span><span class="w"> </span><span class="nt">"plugins"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"race"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"lds_waw"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">}</span>
+<div class="highlight"><pre><span></span><code><span class="p">{</span><span class="w"> </span><span class="nt">"wait_checking"</span><span class="p">:</span><span class="w"> </span><span class="s2">"on"</span><span class="p">,</span><span class="w"> </span><span class="nt">"require_all_plugins"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span><span class="w"> </span><span class="nt">"plugins"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"race"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"lds_waw"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">}</span>
 </code></pre></div>
 <p>LDS read-after-write and write-after-read checks and register race checks
 remain enabled regardless of this option. The detector continues tracking
@@ -2409,10 +2416,12 @@ Ending a wave does not establish LDS ordering with its peers.</p>
 <p>The last wave to halt or be cancelled releases the detector. Cleanup does not
 depend on successful workgroup completion, so setup rollback and dispatch
 cancellation release it as well. Destroying resident wave slots also releases
-their ownership. Kernel names and recorded report summaries have a separate
-plugin lifetime and remain available after a detector is released.</p>
+their ownership. The plugin keeps kernel names and report sites across the
+workgroups of a dispatch and releases them at dispatch completion. Cancelled
+dispatches retain their report sites until plugin teardown. Aggregate report
+counts live for the lifetime of the plugin.</p>
 <h3 id="event-lifetime">Event lifetime<a class="headerlink" href="#event-lifetime" title="Permanent link">&para;</a></h3>
-<p>Every in-flight memory operation has an <strong>event</strong> that goes through the
+<p>The plugin records LDS accesses as <strong>events</strong> that go through the
 following lifecycle:</p>
 <ol>
 <li><strong>ACTIVE</strong> — the operation is in flight. Ordinary DS operations issued by
@@ -2608,7 +2617,7 @@ stays in flight, and then in its wave's history, checked and skipped as
 ordered for the waves that acquired the handoff, until its wave completes it
 and every other live wave has acquired that completion.</p>
 <p>Issued generic FLAT occupies both the vector-memory and LDS counters.
-The race detector tracks each returned lane on the counter for its
+The core scoreboard tracks each returned lane on the counter for its
 resolved route. In a mixed access, the VMEM wait releases the VMEM and
 scratch results and the LDS wait releases the LDS results. For a routed
 store, the LDS counter tracks its LDS byte accesses. LDS byte conflicts
@@ -2617,7 +2626,7 @@ FLAT on CDNA1–4 remains unqualified.</p>
 <p>Routing preserves the decoded completion ordering for each issued counter.
 Generated VMEM/FLAT stores and atomics do not carry an EXP completion
 obligation. CDNA4 FLAT completion stays unordered in the model.</p>
-<p>Functional counter acquisition and both runtime checkers account for the two
+<p>Functional counter acquisition, the core scoreboard and the LDS detector account for the two
 positions even when all requests use one domain. Both capacity constraints
 apply before the address is read.</p>
 <p>Global and scratch lanes share the VMEM domain.
@@ -2752,14 +2761,10 @@ destinations separately when deciding whether to report an overwrite.</p>
 (LOADCNT for GFX12 RESINFO). The detector tracks the VGPRs and lanes written
 by each successful query. GET_LOD uses sample writeback order and GET_RESINFO
 uses ordinary load writeback order.</p>
-<p>The plugin keeps track, for all registers and LDS memory bytes, of which memory
-operations are in flight. When an instruction in the emulator accesses an LDS
-byte, there is a check to see what memory events are still in flight that
-read/write that byte, from the perspective of the accessing thread. In this way,
-RAW (read-after-write), WAR (write-after-read) and WAW (write-after-write)
-hazards can be detected. For VGPRs and scalar registers, the detector also flags
-WAW when an instruction write can be clobbered by a pending asynchronous load.
-The detector also reports
+<p>The plugin checks each LDS access against outstanding accesses to the same bytes.
+It reports read-after-write and write-after-read hazards, and write-after-write
+hazards when <code>lds_waw</code> is enabled. For VGPRs and scalar registers, the core checker
+flags a write that a pending asynchronous load could clobber. It also detects
 WAW between scalar loads targeting the same SGPR or TTMP.</p>
 <p>On architectures where scalar-memory and data-share operations use a combined
 <code>lgkmcnt</code>, a nonzero partial wait cannot identify which scalar destination has
@@ -2788,8 +2793,7 @@ checked independently. On RDNA1/2, an <code>LDS_DIRECT</code> source checks the 
 byte, halfword or DWORD read by the instruction against pending writes. A
 completed read also protects those bytes against a conflicting write from
 another wave until workgroup synchronization.</p>
-<p><strong>VGPR race detection</strong> tracks events per register, using the stored exec mask
-to determine which lanes are affected. Tracking is at byte granularity within
+<p><strong>Register race detection</strong> uses the core memory-wait scoreboard. Each finding identifies the overlapping registers, lanes and bytes, the instructions involved, the wait counter and its sufficient threshold at the consumer. Tracking is at byte granularity within
 each 32-bit VGPR so that D16 instructions do not cause false positives when the
 other half is accessed independently.</p>
 <h3 id="worked-example">Worked example<a class="headerlink" href="#worked-example" title="Permanent link">&para;</a></h3>
@@ -2852,7 +2856,7 @@ regardless of the order the waves execute in:</p>
 ├── plugin.h/.cpp            rocjitsu plugin adapter (translates hooks to core API)
 └── core/                    event tracking and lifetime
     ├── race_detector.h/.cpp  main detector: event allocation, validation, retirement
-    ├── wave_race_state.h/.cpp  per-wave state: register tracking, waitcnt resolution
+    ├── wave_race_state.h/.cpp  per-wave LDS events and wait-counter resolution
     ├── event_registry.h      append-only event store with prefix trimming
     ├── interval_set.h        half-open byte range tracking for LDS
     ├── types.h               core enum types and structs
@@ -2865,8 +2869,9 @@ regardless of the order the waves execute in:</p>
 <p>Tests are part of the rocjitsu test suite (<code>emulation/rocjitsu/tests/</code>):</p>
 <ul>
 <li><code>race_detector_tests.cpp</code> — drives <code>RaceDetector</code> and <code>WaveRaceState</code> directly
-  via <code>race_test_builder.h</code>, covering VGPR, SGPR, LDS, D16, DTL, exec mask,
+  via <code>race_test_builder.h</code>, covering LDS bytes, direct-to-LDS transfers, EXEC masks,
   multi-workgroup, and mixed counter scenarios.</li>
+<li><code>race_detector_register_test.cpp</code> — checks core register findings and their reports with executed instructions.</li>
 <li><code>race_detector_counter_capacity_tests.cpp</code> — counter-capacity backpressure,
   for the combined counters before GFX12 and the gfx1250 split counters.</li>
 <li><code>interval_set_tests.cpp</code> — unit tests for <code>IntervalSet</code>.</li>
@@ -2930,10 +2935,10 @@ config in your rocm-systems checkout.</p>
   policy and the <code>lds_waw</code> option.</p>
 </li>
 <li>
-<p><strong>Embedded waits</strong>: the race detector applies the VINTERP EXPCNT threshold before
+<p><strong>Embedded waits</strong>: the core wait checker applies the VINTERP EXPCNT threshold before
   checking its VGPR sources on GFX11, GFX11.5 and GFX12. A threshold of 7 leaves
   the prior exports pending. An explicit EXPCNT wait and an embedded zero threshold
-  both retire them. The typed wait-hazard suite covers the two checkers.</p>
+  both retire them.</p>
 </li>
 <li>
 <p><strong>Tensor DMA scope</strong>: only the LDS side of a transfer is tracked. Its global
@@ -3015,7 +3020,7 @@ config in your rocm-systems checkout.</p>
 a standalone CPU-side GPU assembly emulator that parsed <code>.s</code> assembly text
 files.</p>
 <p>The detection logic is independent of any particular emulation approach — it
-operates on abstract memory events (register loads, LDS accesses, waitcnt,
+operates on abstract memory events (LDS accesses, counter updates,
 barrier) regardless of how those events are produced. The emulation part of
 race-emulator is no longer under development; rocjitsu is used for emulation.</p>
 
