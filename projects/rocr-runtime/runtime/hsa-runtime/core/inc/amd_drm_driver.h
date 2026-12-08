@@ -10,6 +10,7 @@
 
 #include <mutex>
 #include <unordered_map>
+#include <vector>
 
 #include <amdgpu.h>
 #include <hsakmt/drm/amdgpu_drm.h>
@@ -282,6 +283,10 @@ public:
 
   hsa_status_t FreeMemory(const core::DriverMemoryHandle& handle) override;
 
+  hsa_status_t RegisterMemory(void* ptr, uint64_t size,
+                               HsaMemFlags mem_flags) const override;
+  hsa_status_t DeregisterMemory(void* ptr) const override;
+
   /// @brief Store doorbell info state per agent.
   std::unordered_map<core::Agent *, doorbell_info_t *> db_info_by_agent;
 
@@ -309,6 +314,14 @@ public:
     amdgpu_bo_handle bo;
     size_t size;
     HsaMemFlags flags;
+    bool is_userptr = false;
+    uint32_t registration_count = 0;
+    uint64_t aligned_addr = 0;
+    uint64_t aligned_size = 0;
+    // Per-GPU state for mapped userptr BOs: node_id → imported BO handle.
+    // The BO is exported as dmabuf from the creating device and imported on
+    // each target device before VA mapping.
+    std::unordered_map<uint32_t, amdgpu_bo_handle> mapped_gpu_bos;
   };
 
   /// @brief Maps allocation key → BO info for DRM allocations.

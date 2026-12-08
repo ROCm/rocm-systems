@@ -162,6 +162,11 @@ struct vm_object {
 	uint32_t drm_vram_gpu_id;  /* gpu_id to credit when drm_vram_counted */
 	/* Paged host memory backed by SVM, no BO behind it */
 	bool is_svm_paged;
+	/* Per-device BO handles created for cross-device DRM VA mapping.
+	 * Indexed by drm_index (render_minor - DRM_FIRST_RENDER_NODE).
+	 * NULL entries mean this device uses the original handles[]. */
+	amdgpu_bo_handle *cross_dev_bos; /* heap-allocated, lazily */
+	uint32_t cross_dev_bos_count;    /* allocated array size */
 #ifdef SANITIZER_AMDGPU
 	int mmap_flags;
 	int mmap_fd;
@@ -598,6 +603,8 @@ static vm_object_t *vm_create_and_init_object(void *start, uint64_t size,
 		object->drm_vram_counted = false;
 		object->drm_vram_gpu_id = 0;
 		object->is_svm_paged = false;
+		object->cross_dev_bos = NULL;
+		object->cross_dev_bos_count = 0;
 		object->node.key = rbtree_key((unsigned long)start, size);
 		object->user_node.key = rbtree_key(0, 0);
 #ifdef SANITIZER_AMDGPU
@@ -3609,6 +3616,17 @@ static int __fmm_release_locked(HsaKFDContext *ctx,
 		object->drm_vram_counted = false;
 	}
 
+	if (object->cross_dev_bos) {
+		for (i = 0; i < object->cross_dev_bos_count; i++) {
+			if (object->cross_dev_bos[i]) {
+				amdgpu_bo_free(object->cross_dev_bos[i]);
+				object->cross_dev_bos[i] = NULL;
+			}
+		}
+		free(object->cross_dev_bos);
+		object->cross_dev_bos = NULL;
+	}
+
 	aperture_release_area(aperture, object->start, object->size);
 	vm_remove_object(aperture, object);
 
@@ -5280,6 +5298,14 @@ static HSAKMT_STATUS _fmm_map_to_gpu_drm(struct hsa_kfd_fmm_context *fmm_ctx, ma
 		HSAKMT_STATUS ret_sync = HSAKMT_STATUS_SUCCESS;
 		alloc_flags_t alloc_flags = object->alloc_flags;
 		uint32_t map_flags = AMDGPU_VM_PAGE_READABLE;
+		int is_userptr = (alloc_flags.domain == ALLOC_DOMAIN_USERMEM) ||
+				 ((alloc_flags.domain == ALLOC_DOMAIN_SYSTEM) &&
+				  !alloc_flags.mflags.ui32.NonPaged &&
+				  fmm_ctx->svm.userptr_for_paged_mem);
+		int32_t owner_drm_index = fmm_ctx->first_gpu_mem ?
+			fmm_get_drm_index(fmm_ctx, fmm_ctx->first_gpu_mem->gpu_id) : -1;
+		/* Max drm_index slots for cross-device BO tracking */
+		uint32_t max_drm_idx = DRM_LAST_RENDER_NODE + 1 - DRM_FIRST_RENDER_NODE;
 
 		if (!alloc_flags.mflags.ui32.ReadOnly)
 			map_flags |= AMDGPU_VM_PAGE_WRITEABLE;
@@ -5298,8 +5324,49 @@ static HSAKMT_STATUS _fmm_map_to_gpu_drm(struct hsa_kfd_fmm_context *fmm_ctx, ma
 								uint64_t va_addr = (uint64_t) address;
 								uint64_t va_size_leftover = object->size % BIGGEST_SINGLE_BUF_SIZE;
 
+								int is_cross = (drm_index != owner_drm_index);
+								amdgpu_bo_handle local_bo = NULL;
+
+								/* For cross-device: get a device-local BO. */
+								if (is_cross) {
+									if (is_userptr) {
+										if (amdgpu_create_bo_from_user_mem(device_handle,
+												address, object->size, &local_bo) != 0) {
+											pr_err("Cross-dev userptr BO failed gpu_id %u\n", device_ids[i]);
+											sync_ptu_updates(fmm_ctx, device_ids, device_ids_count);
+											return HSAKMT_STATUS_ERROR;
+										}
+									} else {
+										uint32_t dmabuf_fd = 0;
+										struct amdgpu_bo_import_result imp = {};
+										if (amdgpu_bo_export(object->handles[0].drm,
+												amdgpu_bo_handle_type_dma_buf_fd, &dmabuf_fd) != 0) {
+											pr_err("dmabuf export failed gpu_id %u\n", device_ids[i]);
+											sync_ptu_updates(fmm_ctx, device_ids, device_ids_count);
+											return HSAKMT_STATUS_ERROR;
+										}
+										if (amdgpu_bo_import(device_handle,
+												amdgpu_bo_handle_type_dma_buf_fd,
+												dmabuf_fd, &imp) != 0) {
+											pr_err("dmabuf import failed gpu_id %u\n", device_ids[i]);
+											close(dmabuf_fd);
+											sync_ptu_updates(fmm_ctx, device_ids, device_ids_count);
+											return HSAKMT_STATUS_ERROR;
+										}
+										close(dmabuf_fd);
+										local_bo = imp.buf_handle;
+									}
+									/* Track for unmap/cleanup */
+									if (!object->cross_dev_bos) {
+										object->cross_dev_bos = calloc(max_drm_idx, sizeof(amdgpu_bo_handle));
+										object->cross_dev_bos_count = max_drm_idx;
+									}
+									if (object->cross_dev_bos)
+										object->cross_dev_bos[drm_index] = local_bo;
+								}
+
 								for (uint32_t j = 0; j < object->handle_num; j++) {
-										amdgpu_bo_handle bo_handle = object->handles[j].drm;
+										amdgpu_bo_handle bo_handle = is_cross ? local_bo : object->handles[j].drm;
 										uint64_t va_size = BIGGEST_SINGLE_BUF_SIZE;
 
 										// adjust size in last iteration if not a multiple of BIGGEST_SINGLE_BUF_SIZE
@@ -5318,21 +5385,10 @@ static HSAKMT_STATUS _fmm_map_to_gpu_drm(struct hsa_kfd_fmm_context *fmm_ctx, ma
 																		0,
 																		0) != 0) {
 												pr_err("Failed to map memory!\n");
-												// Unmap all previous handles
-												while (j--) {
-														if (amdgpu_bo_va_op_raw2(device_handle,
-																						object->handles[j].drm,
-																						0,
-																						BIGGEST_SINGLE_BUF_SIZE,
-																						((uint64_t) address) + j * BIGGEST_SINGLE_BUF_SIZE,
-																						0,
-																						AMDGPU_VA_OP_UNMAP,
-																						ptu_syncobj->handle,
-																						get_next_ptu_sync_point(ptu_syncobj),
-																						0,
-																						0) != 0)
-																pr_err("Error unmapping BO!\n");
-												}
+												if (local_bo)
+													amdgpu_bo_free(local_bo);
+												if (object->cross_dev_bos)
+													object->cross_dev_bos[drm_index] = NULL;
 												sync_ptu_updates(fmm_ctx, device_ids, device_ids_count);
 												return HSAKMT_STATUS_ERROR;
 										}
@@ -5695,6 +5751,13 @@ static int _fmm_unmap_from_gpu(HsaKFDContext *ctx,
 								syncobj_point_t *ptu_syncobj = &(drm_ptu_syncobj[drm_index]);
 
 								if (device_handle) {
+										/* Use cross-device BO if one was
+										 * created during map */
+										amdgpu_bo_handle xdev_bo = NULL;
+										if (object->cross_dev_bos &&
+										    (uint32_t)drm_index < object->cross_dev_bos_count)
+											xdev_bo = object->cross_dev_bos[drm_index];
+
 										for (j = 0; j < object->handle_num; j++) {
 												uint64_t va_addr = ((uint64_t) address) + j * BIGGEST_SINGLE_BUF_SIZE;
 												uint64_t va_size = BIGGEST_SINGLE_BUF_SIZE;
@@ -5706,11 +5769,17 @@ static int _fmm_unmap_from_gpu(HsaKFDContext *ctx,
 																va_size = va_size_leftover;
 												}
 
-												tmp_ret = amdgpu_bo_va_op_raw2(device_handle, object->handles[j].drm,
+												amdgpu_bo_handle unmap_bo = xdev_bo ? xdev_bo : object->handles[j].drm;
+												tmp_ret = amdgpu_bo_va_op_raw2(device_handle, unmap_bo,
 																		0, va_size, va_addr, 0, AMDGPU_VA_OP_UNMAP,
 																		ptu_syncobj->handle, get_next_ptu_sync_point(ptu_syncobj), 0, 0);
 												if (tmp_ret)
 														ret = tmp_ret;
+										}
+										/* Free the cross-device BO */
+										if (xdev_bo) {
+											amdgpu_bo_free(xdev_bo);
+											object->cross_dev_bos[drm_index] = NULL;
 										}
 								} else {
 										pr_err("Failed to get device handle for gpu_id %u!\n", device_ids[i]);
