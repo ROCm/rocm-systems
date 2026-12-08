@@ -207,7 +207,7 @@ ncclResult_t ncclRasAddRanks(struct rasRankInit* ranks, int nranks) {
 // [RCCL] The request may already have reached this process while bootstrap was broadcasting its status.
 void ncclRasCommExpectDiagnostics(struct ncclComm* comm) {
   std::lock_guard<std::mutex> lock(rasDiagInitMutex);
-  if (!comm->rasInitDiagCollected) {
+  if (!comm->rasInitDiagFinished) {
     const auto now = std::chrono::steady_clock::now();
     const auto deadline = now + std::chrono::nanoseconds(RAS_COLLECTIVE_LEG_TIMEOUT);
     comm->rasInitDiagDeliveryDeadline =
@@ -220,14 +220,14 @@ void ncclRasCommWaitDiagnostics(const struct ncclComm* comm) {
   using Clock = std::chrono::steady_clock;
   std::unique_lock<std::mutex> lock(rasDiagInitMutex);
   if (!comm->rasInitDiagDeadline) return;
-  while (!comm->rasInitDiagCollected) {
+  while (!comm->rasInitDiagFinished) {
     const auto deadline = Clock::time_point(
       Clock::duration(comm->rasInitDiagReceived ? comm->rasInitDiagDeadline : comm->rasInitDiagDeliveryDeadline));
     if (comm->abortFlag && COMPILER_ATOMIC_LOAD(comm->abortFlag, std::memory_order_acquire)) return;
     auto now = Clock::now();
     if (now >= deadline) {
       INFO(NCCL_RAS, "RAS init-time diagnostics timed out %s for comm 0x%lx",
-           comm->rasInitDiagReceived ? "during local collection" : "waiting for delivery",
+           comm->rasInitDiagReceived ? "waiting for the diagnostics response or report" : "waiting for delivery",
            (unsigned long)comm->commHash);
       return;
     }
@@ -235,16 +235,20 @@ void ncclRasCommWaitDiagnostics(const struct ncclComm* comm) {
   }
 }
 
-static void rasDiagInitUpdate(const struct rasDiagnosticsContext* ctx, bool collected) {
+static void rasDiagInitUpdate(const struct rasCommId& filter, uint32_t generation, bool finished) {
+  struct rasDiagnosticsContext ctx = {};
+  ctx.hasCommFilter = true;
+  ctx.commFilter = filter;
+  ctx.generation = generation;
   {
     std::lock_guard<std::mutex> commsLock(ncclCommsMutex);
     std::lock_guard<std::mutex> lock(rasDiagInitMutex);
     for (int i = 0; i < nNcclComms; ++i) {
       auto* comm = ncclComms[i];
       if (!comm || !COMPILER_ATOMIC_LOAD(&comm->peerInfoValid, std::memory_order_acquire)) continue;
-      if (rasDiagnosticsCommMatchesContext(ctx, comm)) {
+      if (rasDiagnosticsCommMatchesContext(&ctx, comm)) {
         comm->rasInitDiagReceived = true;
-        if (collected) comm->rasInitDiagCollected = true;
+        if (finished) comm->rasInitDiagFinished = true;
       }
     }
   }
@@ -252,15 +256,11 @@ static void rasDiagInitUpdate(const struct rasDiagnosticsContext* ctx, bool coll
 }
 
 void rasDiagInitReceived(const struct rasCommId& filter, uint32_t generation) {
-  struct rasDiagnosticsContext ctx = {};
-  ctx.hasCommFilter = true;
-  ctx.commFilter = filter;
-  ctx.generation = generation;
-  rasDiagInitUpdate(&ctx, false);
+  rasDiagInitUpdate(filter, generation, false);
 }
 
-void rasDiagInitCollected(const struct rasDiagnosticsContext* ctx) {
-  rasDiagInitUpdate(ctx, true);
+void rasDiagInitFinished(const struct rasCommId& filter, uint32_t generation) {
+  rasDiagInitUpdate(filter, generation, true);
 }
 
 // Requests the RAS thread to run RAS diagnostics for this communicator.
@@ -392,7 +392,7 @@ ncclResult_t rasMsgAlloc(struct rasMsg** msg, size_t msgLen) {
 // for received ones.
 void rasMsgFree(struct rasMsg* msg) {
   if (msg) {
-    struct rasMsgMeta* meta = (struct rasMsgMeta*)((char*)msg - offsetof(struct rasMsgMeta, msg));
+    struct rasMsgMeta* meta = rasMsgMetadata(msg);
     free(meta);
   }
 }
@@ -400,7 +400,7 @@ void rasMsgFree(struct rasMsg* msg) {
 // Enqueues a message for sending down a RAS connection.
 void rasConnEnqueueMsg(struct rasConnection* conn, struct rasMsg* msg, size_t msgLen, bool front) {
   // Get to the metadata of this message.
-  struct rasMsgMeta* meta = (struct rasMsgMeta*)((char*)msg - offsetof(struct rasMsgMeta, msg));
+  struct rasMsgMeta* meta = rasMsgMetadata(msg);
   bool ready = false;
 
   meta->enqueueTime = clockNano();
@@ -465,6 +465,7 @@ ncclResult_t rasConnSendMsg(struct rasConnection* conn, bool* closed, bool* allS
     if (*closed) return ncclSuccess;
     if (meta->offset < meta->length + sizeof(meta->length)) break;
     ncclIntruQueueDequeue(&conn->sendQ);
+    if (meta->initDiag.hasCommFilter) rasDiagInitFinished(meta->initDiag.commFilter, meta->initDiag.generation);
     free(meta);
   }
 

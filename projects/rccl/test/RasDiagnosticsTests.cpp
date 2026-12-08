@@ -938,7 +938,8 @@ static void runReportWorker(bool destroyAfterInit)
     }
     if(rank == 0)
     {
-        const RasReport report = capture->waitForReports(1);
+        // An immediately exiting application only sees what rank 0 has printed when destroy returns.
+        const RasReport report = destroyAfterInit ? parseRasReport(capture->read()) : capture->waitForReports(1);
         capture->restore();
         EXPECT_EQ(report.count(kRasDone), 1) << report.dump();
         std::ofstream(outEnv) << capture->read();

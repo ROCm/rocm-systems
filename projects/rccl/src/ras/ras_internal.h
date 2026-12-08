@@ -60,6 +60,12 @@ struct rasCommId {
   uint64_t hostHash, pidHash; // These are the hashes of the *first* rank (comm->peerInfo[0]).
 };
 
+struct rasDiagRequest {
+  bool hasCommFilter;
+  uint32_t generation; // Distinguishes init-time reports for concurrent children with the same hash.
+  struct rasCommId commFilter; // Valid only when hasCommFilter is true.
+};
+
 // Payload of a collective request message (RAS_MSG_COLLREQ).
 struct rasCollRequest {
   union ncclSocketAddress rootAddr;
@@ -86,11 +92,7 @@ struct rasCollRequest {
       struct rasCommId skipMissingRanksComms[0]; // Variable length, sorted.
 #endif
     } comms;
-    struct {
-      bool hasCommFilter;          // If true, only the communicator below contributes diagnostics.
-      uint32_t generation; // Distinguishes init-time reports for concurrent children with the same hash.
-      struct rasCommId commFilter; // Valid only when hasCommFilter is true.
-    } diag;
+    struct rasDiagRequest diag;
   };
 };
 
@@ -267,10 +269,15 @@ static inline size_t rasMsgLength(rasMsgType type, rasCollectiveType collType = 
 struct rasMsgMeta {
   struct rasMsgMeta* next;
   int64_t enqueueTime;
+  struct rasDiagRequest initDiag; // Local completion identity on the final reply only. Never sent on the wire.
   int offset; // Progress sending the message (including the message size itself (an int, which is sent first)).
   int length; // Length of the message (*excluding* the message size).
   struct rasMsg msg; // Variable length.
 };
+
+static inline struct rasMsgMeta* rasMsgMetadata(struct rasMsg* msg) {
+  return (struct rasMsgMeta*)((char*)msg - offsetof(struct rasMsgMeta, msg));
+}
 
 // Describes an ongoing collective RAS operation (apart from broadcasts, which don't need a response).
 // For every collective operation, each participating RAS thread will create its own.
@@ -282,6 +289,7 @@ struct rasCollective {
   uint64_t rootId;
 
   rasCollectiveType type;
+  struct rasDiagRequest initDiag; // Copied into the outbound reply before the collective is freed.
 
   int64_t timeout;
   bool timeoutWarned;
@@ -564,7 +572,7 @@ void rasConnEnqueueMsg(struct rasConnection* conn, struct rasMsg* msg, size_t ms
 ncclResult_t rasConnSendMsg(struct rasConnection* conn, bool* closed, bool* allSent);
 void rasConnFlushMsgs(struct rasConnection* conn); // [RCCL]
 void rasDiagInitReceived(const struct rasCommId& filter, uint32_t generation); // [RCCL]
-void rasDiagInitCollected(const struct rasDiagnosticsContext* ctx); // [RCCL]
+void rasDiagInitFinished(const struct rasCommId& filter, uint32_t generation); // [RCCL]
 ncclResult_t rasMsgRecv(struct rasSocket* sock, struct rasMsg** msg, bool* closed);
 ncclResult_t rasMsgHandle(struct rasMsg* msg, struct rasSocket* sock);
 void rasMsgHandleBCDeadPeer(struct rasCollRequest** pReq, size_t* pReqLen, bool* pDone);

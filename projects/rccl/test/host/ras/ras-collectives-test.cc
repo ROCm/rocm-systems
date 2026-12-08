@@ -998,6 +998,31 @@ TEST_F(RasCollectivesMicrotest, MsgHandleCollReq_TypeMismatchCreatesSecondCollec
   FreeAllocatedMsg(msg);
 }
 
+TEST_F(RasCollectivesMicrotest, OnlyTheOriginalDiagnosticsReplyCarriesTheCompletionIdentity) {
+  auto* req = MakeCollReqMsg(RAS_COLL_DIAG, MakeAddr(9), 5, 0);
+  req->collReq.diag.hasCommFilter = true;
+  req->collReq.diag.commFilter.commHash = 0x99;
+  req->collReq.diag.commFilter.hostHash = 0x88;
+  req->collReq.diag.commFilter.pidHash = 0x77;
+  req->collReq.diag.generation = 17;
+  struct rasSocket sock{};
+  sock.conn = MakeConn(1);
+
+  ASSERT_EQ(ncclSuccess, rasMsgHandleCollReq(req, &sock));
+  ASSERT_EQ(1u, g_enqueuedMsgs.size());
+  const auto& original = rasMsgMetadata(g_enqueuedMsgs[0].msg)->initDiag;
+  EXPECT_TRUE(original.hasCommFilter);
+  EXPECT_EQ(0x99u, original.commFilter.commHash);
+  EXPECT_EQ(0x88u, original.commFilter.hostHash);
+  EXPECT_EQ(0x77u, original.commFilter.pidHash);
+  EXPECT_EQ(17u, original.generation);
+
+  ASSERT_EQ(ncclSuccess, rasMsgHandleCollReq(req, &sock));
+  ASSERT_EQ(2u, g_enqueuedMsgs.size());
+  EXPECT_FALSE(rasMsgMetadata(g_enqueuedMsgs[1].msg)->initDiag.hasCommFilter);
+  FreeAllocatedMsg(req);
+}
+
 TEST_F(RasCollectivesMicrotest, MsgHandleCollReq_LeafProcessSendsReadyResponseImmediately) {
   union ncclSocketAddress root = MakeAddr(9);
   auto* conn = MakeConn(1);  // No rasNextLink/rasPrevLink conns => nFwdSent stays 0 => allDone.

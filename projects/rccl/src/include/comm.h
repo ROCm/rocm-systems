@@ -713,7 +713,7 @@ struct ncclComm {
   bool rasRegistered; // Local RAS registration succeeded for this communicator.
   // Init diagnostics state and steady_clock deadlines are protected by rasDiagInitMutex.
   bool rasInitDiagReceived;
-  bool rasInitDiagCollected;
+  bool rasInitDiagFinished; // The response was sent, or rank 0 finished writing its report.
   int64_t rasInitDiagDeliveryDeadline;
   int64_t rasInitDiagDeadline; // steady_clock ticks, or zero when no wait is armed.
   int minNetCount; // Minimum number of network devices local to a rank
