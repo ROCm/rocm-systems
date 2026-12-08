@@ -465,6 +465,7 @@ class JobStats : public ::testing::Test {
     fields.field_ids[0] = RDC_FI_POWER_USAGE;
     gauges_[{0, RDC_FI_GPU_MEMORY_TOTAL}] = 1ull << 34;
     ASSERT_EQ(cache_.rdc_job_start_stats(job_, gpus, fields, gauges_), RDC_ST_OK);
+    cache_.rdc_job_start_done(job_);  // as the watch table does once the whole start worked
   }
 
   void process_event(rdc_field_t field, const char* text) {

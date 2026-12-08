@@ -23,8 +23,10 @@ THE SOFTWARE.
 
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <iterator>
 #include <map>
+#include <type_traits>
 #include <vector>
 
 #include "rdc/rdc.h"
@@ -122,22 +124,34 @@ rdc_status_t RdcDiagnosticModule::rdc_diagnostic_run(const rdc_group_info_t& gpu
   if (response == nullptr) {
     return RDC_ST_BAD_PARAMETER;
   }
-
-  std::vector<rdc_diag_test_cases_t> tests_to_run;
+  // A client can send any number as the level. Compare it as an integer: loading a value
+  // outside rdc_diag_level_t through the enum is undefined. Another level ran no test, or
+  // the short run, and returned RDC_ST_OK.
+  std::underlying_type_t<rdc_diag_level_t> level_value;
+  std::memcpy(&level_value, &level, sizeof(level_value));
+  if (level_value != RDC_DIAG_LVL_SHORT && level_value != RDC_DIAG_LVL_MED &&
+      level_value != RDC_DIAG_LVL_LONG) {
+    RDC_LOG(RDC_DEBUG, "Diagnostic level " << level_value << " does not exist");
+    return RDC_ST_BAD_PARAMETER;
+  }
+  // A custom configuration ran no test and returned RDC_ST_OK.
   if (is_custom) {
     RDC_LOG(RDC_DEBUG, "Custom diagnostic run not supported yet");
-  } else if (level >= RDC_DIAG_LVL_SHORT) {  // Short run and above
-    // respect level
-    for (auto& test : kShortRunTests) {
-      if (testcases_to_module_.find(test) != testcases_to_module_.end()) {
-        tests_to_run.push_back(test);
-      } else {
-        RDC_LOG(RDC_DEBUG, "test not found: " << test);
-      }
+    return RDC_ST_NOT_SUPPORTED;
+  }
+
+  // Every level runs the tests of the short run.
+  std::vector<rdc_diag_test_cases_t> tests_to_run;
+  for (auto& test : kShortRunTests) {
+    if (testcases_to_module_.find(test) != testcases_to_module_.end()) {
+      tests_to_run.push_back(test);
+    } else {
+      RDC_LOG(RDC_DEBUG, "test not found: " << test);
     }
   }
 
-  if (callback != nullptr && callback->callback != nullptr && callback->cookie != nullptr) {
+  // The cookie is the caller's: NULL is passed on as it is.
+  if (callback != nullptr && callback->callback != nullptr) {
     std::string log = "DiagnosticRun started";
     callback->callback(callback->cookie, log.data());
   }
@@ -145,7 +159,7 @@ rdc_status_t RdcDiagnosticModule::rdc_diagnostic_run(const rdc_group_info_t& gpu
   unsigned int i = 0;
   response->results_count = 0;
   for (i = 0; i < tests_to_run.size(); i++) {
-    if (callback != nullptr && callback->callback != nullptr && callback->cookie != nullptr) {
+    if (callback != nullptr && callback->callback != nullptr) {
       std::string log =
           "Test " + std::to_string(i + 1) + " / " + std::to_string(tests_to_run.size());
       callback->callback(callback->cookie, log.data());
@@ -158,7 +172,7 @@ rdc_status_t RdcDiagnosticModule::rdc_diagnostic_run(const rdc_group_info_t& gpu
     response->results_count++;
   }
 
-  if (callback != nullptr && callback->callback != nullptr && callback->cookie != nullptr) {
+  if (callback != nullptr && callback->callback != nullptr) {
     std::string log = "DiagnosticRun finished";
     callback->callback(callback->cookie, log.data());
   }

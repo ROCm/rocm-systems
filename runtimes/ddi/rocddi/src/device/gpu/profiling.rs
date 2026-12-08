@@ -243,7 +243,8 @@ impl PcSampling {
     }
 
     /// Gives an unstarted adopted trace back to its original owner when an
-    /// adapter cannot complete setup after adoption.
+    /// adapter cannot complete setup after adoption. Once a native start is
+    /// attempted the adapter must retire the trace, even if it later stops.
     #[doc(hidden)]
     pub fn relinquish_adopted(&mut self) -> Result<(), Error> {
         self.inner.relinquish_adopted()

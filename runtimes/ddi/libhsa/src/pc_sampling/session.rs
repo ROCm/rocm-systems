@@ -989,3 +989,6 @@ mod tests {
         assert_eq!(backing_size(32, 0), Err(OUT_OF_RESOURCES));
     }
 }
+
+#[cfg(test)]
+mod delivery_tests;
