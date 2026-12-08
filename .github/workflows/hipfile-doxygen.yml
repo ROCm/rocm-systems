@@ -1,4 +1,4 @@
-name: hipfile-doxygen
+name: "hipFile Doxygen"
 run-name: Build the hipFile API documentation with Doxygen
 
 env:
