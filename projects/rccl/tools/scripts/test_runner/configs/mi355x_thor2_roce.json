@@ -54,6 +54,39 @@
     "env_variables": {}
   },
   "test_configurations": {
+    "dda_ipc_banked_mixed": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 8,
+      "num_nodes": 1,
+      "num_gpus": 8,
+      "timeout": 240,
+      "env_variables": {
+        "RCCL_DDA_ENABLE": "1",
+        "RCCL_DDA_LL": "0",
+        "RCCL_DDA_IPC_LL_THRESHOLD": "0",
+        "NCCL_CUMEM_ENABLE": "0"
+      },
+      "tests": [
+        {
+          "name": "DDA_IpcBankedMixed_8Ranks",
+          "description": "Interleave four DDA IPC collectives with an unbanked tree and an above-bank call; check fresh results, guards, counters, and graph replays in both placements",
+          "test_filter": "DdaIpcMPI_BankedScratch.*",
+          "env_variables": {
+            "RCCL_DDA_IPC_BANKED_SCRATCH": "1"
+          }
+        },
+        {
+          "name": "DDA_IpcUnbankedMixed_8Ranks",
+          "description": "Interleave four DDA IPC collectives with an unbanked tree and an above-bank call; check fresh results, guards, counters, and graph replays in both placements",
+          "test_filter": "DdaIpcMPI_BankedScratch.*",
+          "env_variables": {
+            "RCCL_DDA_IPC_BANKED_SCRATCH": "0"
+          }
+        }
+      ]
+    },
     "default": {
       "env_variables": {},
       "rerun_env_variables": {
@@ -5823,6 +5856,12 @@
     }
   },
   "test_suites": [
+    {
+      "name": "DDA IPC Mixed Scratch - Eight Ranks",
+      "description": "Real mixed-collective calls with banking explicitly enabled and disabled on one node",
+      "config": "dda_ipc_banked_mixed",
+      "enabled": true
+    },
     {
       "name": "SHM Tests - Complete Suite",
       "description": "All shared memory transport tests (single node)",

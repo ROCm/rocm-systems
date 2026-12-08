@@ -295,6 +295,7 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250 = {
   // Zero: keep tuning_model_11's per-rank broadcast ranges.
   .bcRingLLMaxBytes = 0,
   .bcRingLL128MaxBytes = 0,
+  .ddaIpcBankedScratch = false,
   // DDA IPC AllReduce does not run on gfx1250 (it takes the fabric path).
   .ddaArTreeKernelCopyMaxBytes = 0,
 };
@@ -558,6 +559,7 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250_dpx = {
   // Total message bytes at every node count. See rcclArchThresholds.
   .bcRingLLMaxBytes = 16ULL*1024,
   .bcRingLL128MaxBytes = 512ULL*1024*1024,
+  .ddaIpcBankedScratch = false,
   // DDA IPC AllReduce does not run on gfx1250 (it takes the fabric path).
   .ddaArTreeKernelCopyMaxBytes = 0,
 };
@@ -714,6 +716,7 @@ static const rcclArchThresholds rcclArchThresholds_gfx950 = {
   .forceCeScratch = true,
   .bcRingLLMaxBytes = 0,
   .bcRingLL128MaxBytes = 0,
+  .ddaIpcBankedScratch = true,
   // DDA IPC tree AllReduce up to 4 MiB is one kernel: it copies its own input, no copy before the launch.
   .ddaArTreeKernelCopyMaxBytes = 4ULL*1024*1024,
 };
@@ -869,6 +872,7 @@ static const rcclArchThresholds rcclArchThresholds_gfx942 = {
   .forceCeScratch = true,
   .bcRingLLMaxBytes = 0,
   .bcRingLL128MaxBytes = 0,
+  .ddaIpcBankedScratch = true,
   // DDA IPC tree AllReduce up to 4 MiB is one kernel: it copies its own input, no copy before the launch.
   .ddaArTreeKernelCopyMaxBytes = 4ULL*1024*1024,
 };

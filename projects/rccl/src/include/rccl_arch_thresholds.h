@@ -231,6 +231,9 @@ struct rcclArchThresholds {
   size_t bcRingLLMaxBytes;
   size_t bcRingLL128MaxBytes;
 
+  // DDA IPC: in-kernel staged calls alternate between two scratch banks and skip the trailing barrier.
+  // RCCL_DDA_IPC_BANKED_SCRATCH overrides it.
+  bool ddaIpcBankedScratch;
   // DDA IPC AllReduce tree: largest message whose kernel copies sendbuff into scratch.
   // 0 always copies before the launch.
   size_t ddaArTreeKernelCopyMaxBytes;

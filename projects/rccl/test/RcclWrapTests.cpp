@@ -12,6 +12,7 @@
 #include <memory>
 #include <string>
 
+#include "algorithms/dda/dda_init_detail.h"
 #include "archinfo.h"
 #include "ce_coll.h"
 #include "comm.h"
@@ -3229,6 +3230,32 @@ TEST(RcclDdaTierThresholds, ForceCeScratchPerArch)
     EXPECT_FALSE(rcclGetArchThresholds("gfx1250")->forceCeScratch);
     EXPECT_TRUE(rcclGetArchThresholds("gfx950")->forceCeScratch);
     EXPECT_TRUE(rcclGetArchThresholds("gfx942")->forceCeScratch);
+}
+
+// Banked DDA IPC scratch is on by default on gfx950 and gfx942; gfx1250 has no DDA IPC path.
+TEST(RcclDdaTierThresholds, IpcBankedScratchPerArch)
+{
+    EXPECT_FALSE(rcclGetArchThresholds("gfx1250")->ddaIpcBankedScratch);
+    EXPECT_TRUE(rcclGetArchThresholds("gfx950")->ddaIpcBankedScratch);
+    EXPECT_TRUE(rcclGetArchThresholds("gfx942")->ddaIpcBankedScratch);
+}
+
+// The banked archs' DDA IPC caps fit the banked layout: host copies stage below the banks, an AllGather shard in a bank.
+TEST(RcclDdaTierThresholds, IpcBankedScratchFitsTheArchCaps)
+{
+    const size_t payload = nccl_dda_detail::ddaIpcPayloadBytes(DDA_IPC_BUFFER_SIZE, /*banked=*/true);
+    for (const char* arch : {"gfx950", "gfx942"})
+    {
+        const rcclArchThresholds* t = rcclGetArchThresholds(arch);
+        ASSERT_NE(t, nullptr);
+        EXPECT_TRUE(t->ddaIpcBankedScratch);
+        auto cap = [t](int f) { return std::max(t->ddaVmmMax[f], t->ddaVmmMaxGraph[f]); };
+        for (int f : {ncclFuncAllReduce, ncclFuncReduceScatter, ncclFuncAlltoAll})
+        {
+            EXPECT_LE(cap(f), payload) << arch << " func " << f;
+        }
+        EXPECT_LE(cap(ncclFuncAllGather) / nccl_dda_detail::kDdaNranks, nccl_dda_detail::kDdaIpcStagingBankBytes) << arch;
+    }
 }
 
 // The DDA IPC AllReduce tree kernel copies its own input up to 4 MiB on gfx942 and gfx950; gfx1250 keeps the host copy.

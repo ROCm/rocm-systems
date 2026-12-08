@@ -25,6 +25,8 @@
 #include "ScopedHook.h"
 #include "fakes/bootstrap_stubs.h"
 #include "fakes/hip_fakes.h"
+#include "fakes/nccl_fakes.h"
+#include "fakes/param_redirect.h"  // ipc_init.cu reads RCCL_DDA_IPC_BANKED_SCRATCH through g_loadParam
 
 #include "bootstrap.h"
 #include "comm.h"
@@ -235,6 +237,8 @@ protected:
     kMailboxExport,
     kMailboxOpen,
     kMailboxZero,
+    kBankControlAlloc,
+    kBankControlZero,
     kStreamCreate,
     kScratchZero,
     kStreamSync
@@ -307,6 +311,7 @@ protected:
   std::set<void*> scratchAllocations_;
   std::map<void*, int> openMappings_;
   int earlyFrees_ = 0;
+  std::map<void*, size_t> zeroFills_;
   int importsOfFreedAllocations_ = 0;
   int scratchOpenCalls_ = 0;
   int mailboxOpenCalls_ = 0;
@@ -334,7 +339,8 @@ protected:
   ScopedHook<hipError_t(void**, size_t, unsigned)> extMallocHook_{
     g_hipExtMallocWithFlags, [this](void** ptr, size_t size, unsigned) {
     const bool isScratch = size == DDA_IPC_BUFFER_SIZE;
-    if ((isScratch && failsHere(Fail::kScratchAlloc)) || (!isScratch && failsHere(Fail::kMailboxAlloc))) {
+    if ((isScratch && failsHere(Fail::kScratchAlloc)) || (!isScratch && failsHere(Fail::kMailboxAlloc)) ||
+        (size == dda::common::kIpcStagingBankCtlBytes && failsHere(Fail::kBankControlAlloc))) {
       *ptr = nullptr;
       return hipErrorOutOfMemory;
     }
@@ -346,7 +352,7 @@ protected:
     return *ptr == nullptr ? hipErrorOutOfMemory : hipSuccess;
   }};
   ScopedHook<hipError_t(void**, size_t)> mallocHook_{g_hipMalloc, [this](void** ptr, size_t size) {
-    if (failsHere(Fail::kPeerTableAlloc) && size == 2 * kRanks * sizeof(void*)) {
+    if (failsHere(Fail::kPeerTableAlloc) && size == nccl_dda_detail::kDdaIpcPeerTableEntries * sizeof(void*)) {
       *ptr = nullptr;
       return hipErrorOutOfMemory;
     }
@@ -368,14 +374,17 @@ protected:
     return hipSuccess;
   }};
   std::atomic<int> nullMemsets_{0};
-  ScopedHook<hipError_t(void*, int, size_t)> memsetHook_{g_hipMemset, [this](void* dst, int, size_t) {
-    if (dst == nullptr) {
+  ScopedHook<hipError_t(void*, int, size_t)> memsetHook_{g_hipMemset, [this](void* ptr, int, size_t bytes) {
+    if (ptr == nullptr) {
       ++nullMemsets_;
       return hipErrorInvalidValue;
     }
-    if (failsHere(Fail::kMailboxZero)) {
+    if (failsHere(Fail::kMailboxZero) ||
+        (bytes == dda::common::kIpcStagingBankCtlBytes && failsHere(Fail::kBankControlZero))) {
       return hipErrorInvalidValue;
     }
+    std::lock_guard<std::mutex> lock(memoryMu_);
+    zeroFills_[ptr] = bytes;
     return hipSuccess;
   }};
   // The scratch is a 64 B stand-in, so its zero fill is not written.
@@ -460,6 +469,13 @@ TEST_F(DdaIpcLifecycleMicrotest, NormalDestroyClosesPeerMappingsBeforeSerialComm
     ASSERT_NE(nullptr, comms_[rank]->ddaIpcBarrierState) << "rank " << rank;
   }
   EXPECT_EQ(2 * kRanks * (kRanks - 1), openMappingCount());
+  // Every rank's barrier zero-fills its staging bank control words and keeps them live past init.
+  for (int rank = 0; rank < kRanks; ++rank) {
+    const auto& ctlBuf = comms_[rank]->ddaIpcBarrierState->resources->stagingBankCtlBuf;
+    ASSERT_NE(nullptr, ctlBuf) << "rank " << rank;
+    EXPECT_EQ(dda::common::kIpcStagingBankCtlBytes, zeroFills_[ctlBuf->get()]) << "rank " << rank;
+    EXPECT_EQ(1u, liveAllocations_.count(ctlBuf->get())) << "rank " << rank;
+  }
 
   // commDestroySync runs concurrently per local rank and closes mappings.
   closeDdaIpcPeerMappingsForAllRanks();
@@ -547,6 +563,14 @@ TEST_F(DdaIpcLifecycleMicrotest, PartialMailboxOpenFailureOnOneRankClosesImports
 
 TEST_F(DdaIpcLifecycleMicrotest, MailboxZeroFailureOnOneRankClosesImportsBeforeFreeingExports) {
   expectOneRankFailureSkipsDdaIpcWithoutHanging(Fail::kMailboxZero);
+}
+
+TEST_F(DdaIpcLifecycleMicrotest, BankControlAllocFailureOnOneRankClosesImportsBeforeFreeingExports) {
+  expectOneRankFailureSkipsDdaIpcWithoutHanging(Fail::kBankControlAlloc);
+}
+
+TEST_F(DdaIpcLifecycleMicrotest, BankControlZeroFailureOnOneRankClosesImportsBeforeFreeingExports) {
+  expectOneRankFailureSkipsDdaIpcWithoutHanging(Fail::kBankControlZero);
 }
 
 TEST_F(DdaIpcLifecycleMicrotest, StreamCreateFailureOnOneRankClosesImportsBeforeFreeingExports) {

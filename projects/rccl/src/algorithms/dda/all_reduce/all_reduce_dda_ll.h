@@ -4,8 +4,8 @@
  * LL-protocol all-reduce device kernel for the DDA path. Each 16-byte line
  * holds 8 bytes of payload and two 4-byte flags; the flags carry cross-rank
  * sync, so no GPU barrier is needed. Staging uses the LL region
- * (nccl_dda_detail::ddaLLRegion): the scratch on fabric; on IPC the region past
- * ddaScratchBytes, peer-table entries [kDdaNranks, 2*kDdaNranks).
+ * (nccl_dda_detail::ddaLLRegion): the scratch on fabric; on IPC the top
+ * kDdaIpcLLRegionBytes of the scratch, peer-table entries [kDdaNranks, 2*kDdaNranks).
  *
  * This is the all-reduce analogue of all_gather_dda_fabric_ll.h. The kernel is
  * codepath-agnostic (it only needs the peer LL region table), so the same kernel
