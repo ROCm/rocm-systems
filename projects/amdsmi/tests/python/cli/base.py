@@ -18,6 +18,7 @@ import os
 import stat
 import sys
 import unittest
+from typing import Optional
 
 import common.common as common
 import common.runcmd as runcmd
@@ -120,6 +121,11 @@ PERF_DETERMINISM_MARGIN_MHZ = 100
 # the determinism mode, then refuses a cap above the top level.
 PERF_DETERMINISM_OVER_MAX_MHZ = 50
 
+NPM_STATUS_ENABLED = amdsmi.amdsmi_wrapper.AMDSMI_NPM_STATUS_ENABLED
+
+# A node power limit above any node's maximum, which the CLI refuses before writing.
+NODE_POWER_LIMIT_OUT_OF_RANGE_W = 1000000
+
 
 class TestCliBase(unittest.TestCase):
     """Base class for CLI functional tests.
@@ -210,6 +216,9 @@ class TestCliBase(unittest.TestCase):
     # this flag guards the first-and-only initialization.
     _initialized = False
 
+    # The node's NPM info read at setup, or None without an NPM node.
+    npm_info: Optional[dict] = None
+
     @classmethod
     def setUpClass(cls):
         if TestCliBase._initialized:
@@ -230,6 +239,7 @@ class TestCliBase(unittest.TestCase):
         TestCliBase.clk_freq = baseline["clk_freq"]
         TestCliBase.gpus = baseline["gpus"]
         TestCliBase.sub_args = baseline["sub_args"]
+        TestCliBase.npm_info = baseline["npm_info"]
         TestCliBase._initialized = True
 
     @classmethod
@@ -300,6 +310,7 @@ class TestCliBase(unittest.TestCase):
             #'LEVEL': ['DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL'],
         }
         baseline["clk_freq"] = cls._read_clk_freq()
+        baseline["npm_info"] = cls._read_npm_info()
         return baseline
 
     @classmethod
@@ -368,6 +379,34 @@ class TestCliBase(unittest.TestCase):
         finally:
             amdsmi.amdsmi_shut_down()
         return per_gpu
+
+    @classmethod
+    def _read_npm_info(cls):
+        """The node's NPM info from the library, or None without an NPM node."""
+        cls.common.amdsmi_smart_init()
+        try:
+            for processor in amdsmi.amdsmi_get_processor_handles():
+                try:
+                    return amdsmi.amdsmi_get_npm_info(amdsmi.amdsmi_get_node_handle(processor))
+                except amdsmi.AmdSmiLibraryException:
+                    continue
+            return None
+        finally:
+            amdsmi.amdsmi_shut_down()
+
+    @staticmethod
+    def _npm_limit_settable(npm):
+        """Whether the CLI would write a node power limit.
+
+        NPM enabled, limit and max readable, limit within max.
+        """
+        return (
+            bool(npm)
+            and npm["status"] == NPM_STATUS_ENABLED
+            and isinstance(npm["limit"], int)
+            and isinstance(npm["max_node_power_limit"], int)
+            and 0 < npm["limit"] <= npm["max_node_power_limit"]
+        )
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -549,6 +588,8 @@ class TestCliBase(unittest.TestCase):
                             elif sub_arg == "MODE":  # arg --compute-partition-mem-alloc-mode
                                 for mem_alloc_mode in ["CAPPING", "ALL"]:
                                     options.append(f"{items[item_index]} {mem_alloc_mode}")
+                            elif sub_arg == "WATTS" and items[item_index] == "--node-power-limit":
+                                options.append("{node_power_limit}")
                             elif sub_arg == "WATTS":  # arg --power-cap
                                 for power_type in self.power_types:
                                     options.append(f"--power-cap {{min_power}} {power_type}")
@@ -900,6 +941,16 @@ class TestCliBase(unittest.TestCase):
                             cmd = ""
                     else:
                         cmd = ""
+                elif nameStr == "{node_power_limit}":
+                    if self._npm_limit_settable(self.npm_info):
+                        value = self.npm_info["max_node_power_limit"]
+                    else:
+                        # Refused before any write. Without an NPM node, or when its query
+                        # failed, the CLI may print NOT_SUPPORTED and exit 0.
+                        value = NODE_POWER_LIMIT_OUT_OF_RANGE_W
+                        refused = AmdSmiExitCode.INVALID_PARAMETER_VALUE
+                        cond = [*ok, refused] if self.npm_info is None else [refused]
+                    cmd = cmd.replace(nameStr, f"--node-power-limit {value}", 1)
             # The NIC path prints once and never loops, so the parser rejects --watch with --nic
             words = cmd.split()
             if "--nic" in words and ("--watch" in words):

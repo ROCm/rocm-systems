@@ -36,6 +36,11 @@ POWER_CAP = {
     "max_power_limit": {"value": 350, "unit": "W"},
     "socket_power_limit": {"value": 291, "unit": "W"},
 }
+NPM_ENABLED = {
+    "status": amdsmi.amdsmi_wrapper.AMDSMI_NPM_STATUS_ENABLED,
+    "limit": 3000,
+    "max_node_power_limit": 3200,
+}
 
 
 class TestCliSetRestore(unittest.TestCase):
@@ -125,6 +130,21 @@ class TestCliSetRestore(unittest.TestCase):
     def _set_fan(self, fan: dict) -> None:
         self.sweep.metric_named_data["gpu_data"][0]["fan"] = fan
 
+    def test_enabled_npm_restores_the_starting_node_limit(self) -> None:
+        self.sweep.npm_info = dict(NPM_ENABLED)
+        self._restore(self._expected_commands() + ["amd-smi set --node-power-limit 3000"])
+
+    def test_unsettable_npm_is_not_restored(self) -> None:
+        for npm_info in (
+            None,
+            dict(NPM_ENABLED, status=amdsmi.amdsmi_wrapper.AMDSMI_NPM_STATUS_DISABLED),
+            dict(NPM_ENABLED, limit="N/A"),
+            dict(NPM_ENABLED, max_node_power_limit="N/A"),
+        ):
+            with self.subTest(npm_info=npm_info):
+                self.sweep.npm_info = npm_info
+                self._restore(self._expected_commands())
+
     def test_apu_default_dump_without_fan_or_perf_level_runs_cleanup(self) -> None:
         # The APU default metric dump omits fan and an N/A perf_level; the restore
         # reads both from the named sections instead.
@@ -182,7 +202,8 @@ class TestCliSetRestore(unittest.TestCase):
         )
         with mock.patch.object(test_set.TestSet, "util", util, create=True):
             with mock.patch.object(test_set.TestSet, "_read_clk_freq", return_value=[]):
-                baseline = test_set.TestSet._build_baseline()
+                with mock.patch.object(test_set.TestSet, "_read_npm_info", return_value=None):
+                    baseline = test_set.TestSet._build_baseline()
         self.assertEqual(
             baseline["metric_named_data"], outputs["amd-smi metric --fan --perf-level --json"]
         )

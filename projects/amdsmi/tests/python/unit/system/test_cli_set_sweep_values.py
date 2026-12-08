@@ -141,9 +141,7 @@ EXPECTED = [
     (_set("--clk-limit MCLK MIN 1008"), CLK_LIMIT_OK),
     (_set("--clk-limit FCLK MAX 1200"), CLK_LIMIT_OK),
     (_set("--clk-limit FCLK MIN 1200"), CLK_LIMIT_OK),
-    (_set("--power-cap 1 ppt0"), OK),
-    (_set("--power-cap 150 ppt0"), OK),
-    (_set("--power-cap 300 ppt0"), OK),
+    (_set("--node-power-limit 1000000"), [*OK, INVALID_VALUE]),
 ]
 
 
@@ -257,3 +255,27 @@ class TestPerfDeterminism(unittest.TestCase):
                 (_set("--perf-determinism 600"), [NOT_SUPPORTED]),
             ],
         )
+
+
+NPM_ENABLED = {
+    "status": amdsmi.amdsmi_wrapper.AMDSMI_NPM_STATUS_ENABLED,
+    "limit": 3000,
+    "max_node_power_limit": 3200,
+}
+
+
+class TestNodePowerLimit(unittest.TestCase):
+    def test_with_npm_enabled_the_max_is_sent_without_gpu(self):
+        node = [entry for entry in _sweep(NPM_ENABLED) if "--node-power-limit" in entry[0]]
+        self.assertEqual(node, [(_set("--node-power-limit 3200"), OK)])
+
+    def test_unsettable_npm_is_refused_before_writing(self):
+        disabled = amdsmi.amdsmi_wrapper.AMDSMI_NPM_STATUS_DISABLED
+        for npm in (
+            dict(NPM_ENABLED, limit="N/A"),
+            dict(NPM_ENABLED, max_node_power_limit="N/A"),
+            dict(NPM_ENABLED, status=disabled),
+        ):
+            with self.subTest(npm=npm):
+                node = [entry for entry in _sweep(npm) if "--node-power-limit" in entry[0]]
+                self.assertEqual(node, [(_set("--node-power-limit 1000000"), [INVALID_VALUE])])

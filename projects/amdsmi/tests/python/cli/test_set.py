@@ -208,6 +208,9 @@ class TestSet(TestCliBase):
                     )
                 )
 
+        # set --node-power-limit defaults
+        if self._npm_limit_settable(self.npm_info):
+            cmds.append((f"amd-smi set --node-power-limit {self.npm_info['limit']}", self.PASS))
         return cmds
 
     def test_power_stabilization_configure(self):
