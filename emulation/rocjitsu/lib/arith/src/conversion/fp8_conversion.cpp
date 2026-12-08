@@ -9,6 +9,7 @@
 #include "common/validation.h"
 #include "register/dpp.h"
 #include "rj_arith/detail/rj_arith_conversion.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <stdint.h>
 
@@ -48,14 +49,14 @@ int convert(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *
   }
   unsigned shift = Packed ? (mode & RJ_ARITH_ALU_HIGH_A ? 16 : 0) : 8 * ((mode >> 16) & 3);
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     rocjitsu::arith::fp8_conversion_x86_64_v4<Bf8, Packed, Half>(exec_mask, shift, d, a[0], policy,
                                                                  flags, uint32_t(mode));
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     rocjitsu::arith::fp8_conversion_x86_64_v3<Bf8, Packed, Half>(exec_mask, shift, d, a[0], policy,
                                                                  flags, uint32_t(mode));
     return RJ_ARITH_SUCCESS;

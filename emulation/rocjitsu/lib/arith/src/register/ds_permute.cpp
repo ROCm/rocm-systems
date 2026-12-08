@@ -10,6 +10,7 @@
 #include "common/simd.h"
 #include "common/validation.h"
 #include "rj_arith/detail/rj_arith_register.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <stdint.h>
 
@@ -31,7 +32,7 @@ int permute(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags, uint
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
   if constexpr (Backward) {
-    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
       rocjitsu::arith::ds_bpermute_x86_64_v4(Lanes, Group, exec_mask, d[0], addr[0], data[0],
                                              offset, ReadInactive);
       return RJ_ARITH_SUCCESS;
@@ -40,7 +41,7 @@ int permute(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags, uint
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
   if constexpr (Backward) {
-    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
       rocjitsu::arith::ds_bpermute_x86_64_v3(Lanes, Group, exec_mask, d[0], addr[0], data[0],
                                              offset, ReadInactive);
       return RJ_ARITH_SUCCESS;

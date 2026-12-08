@@ -24,7 +24,7 @@
 #include "rocjitsu/vm/amdgpu/gpu_memory.h"
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
 #include "rocjitsu/vm/amdgpu/wavefront.h"
-#include "util/simd.h"
+#include "util/simd_control.h"
 #include "util/simd_test_hooks.h"
 
 #include <gtest/gtest.h>
@@ -220,6 +220,8 @@ struct ExactFixture {
   explicit ExactFixture(rocjitsu::IsaFamily arch, uint32_t wave_size)
       : gpu_mem("mma_exact_mem"), l2("mma_exact_l2"), wf_size(wave_size) {
     amdgpu::ComputeUnitCore::Config cfg{};
+    // Keep bitwise and FP-status checks independent of the application default.
+    cfg.arithmetic.semantics = amdgpu::ArithmeticSemantics::Compatibility;
     cfg.arch = arch;
     cfg.num_wf_slots = 1;
     cfg.sgprs_per_wf = SGPRS;

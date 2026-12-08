@@ -249,11 +249,43 @@ private:
   bool started_ = false;
 };
 
+/// @brief Write the dispatch width of each served GPU to @p fd, in ordinal
+///        order, then how many dispatch workers this server has started.
+/// @details One native-endian uint32_t each. The widths are read back from
+/// the assembled machine rather than taken from the config, so what is reported
+/// is what the serving SoCs hold and not what they were meant to be given. The
+/// worker count includes workers of pools built and discarded on the way.
+/// @param[in] workers_before The process's worker count when the server began.
+/// @param[in] fd Descriptor to write to; it stays the caller's to close.
+/// @param[in] machine The assembled local node.
+/// @param[in] gpu_count How many local GPUs the node serves.
+/// @returns Whether every word was written whole.
+bool report_dispatch_widths(int fd, const VirtualMachine &machine, std::size_t gpu_count,
+                            uint64_t workers_before) {
+  const auto report = [fd](uint32_t word) {
+    ssize_t written = 0;
+    do {
+      written = write(fd, &word, sizeof(word));
+    } while (written < 0 && errno == EINTR);
+    return written == static_cast<ssize_t>(sizeof(word));
+  };
+  for (std::size_t gpu_index = 0; gpu_index < gpu_count; ++gpu_index) {
+    const SoC *served_soc = machine.soc(static_cast<uint32_t>(gpu_index));
+    if (served_soc == nullptr || !report(served_soc->dispatch_threads())) {
+      return false;
+    }
+  }
+  return report(static_cast<uint32_t>(amdgpu::CpuDispatchPool::workers_started() - workers_before));
+}
+
 int run_vfio_server_impl(const std::string &config_path,
                          const std::vector<std::string> &socket_paths, int ready_fd,
                          bool trace_effects, std::optional<int> engine_exit_code_for_test,
-                         std::optional<std::size_t> serving_thread_failure_after = std::nullopt) {
+                         std::optional<std::size_t> serving_thread_failure_after = std::nullopt,
+                         int dispatch_report_fd_for_test = -1) {
   ReadinessPipe readiness(ready_fd);
+  // A test forks this server from a process that may have run pools already.
+  const uint64_t workers_before = amdgpu::CpuDispatchPool::workers_started();
   if (trace_effects && socket_paths.size() < 2) {
     util::Logger::warn("vfu: the fabric effect trace requires multiple VFIO functions");
     return 1;
@@ -295,6 +327,31 @@ int run_vfio_server_impl(const std::string &config_path,
   // it, so traces must be declared before the engine.
   std::vector<std::unique_ptr<BarAccessTrace>> traces;
 
+  // The dispatch width the loader resolved reaches a SoC only through
+  // apply_cpu_dispatch_threads(), which launch mode also calls; a SoC it never
+  // reaches dispatches serially. It has to precede topology assembly, which
+  // takes the SoCs out of the loaded config.
+  //
+  // Only a lone function is given it: a group copies guest memory through the
+  // serialized transport, and dispatch workers queueing for memory access
+  // measured several times slower than serial dispatch.
+  //
+  // The one engine partition below runs the command processors in turn, and a
+  // submission blocks until its batch completes, so no two batches overlap. A
+  // pool wider than the widest command processor would hold workers no batch
+  // could reach. The limit is set before the width is applied, so that the
+  // wider pool is never built.
+  if (socket_paths.size() == 1) {
+    if (SoC *lone_soc = loaded.soc(); lone_soc != nullptr) {
+      lone_soc->limit_dispatch_threads(lone_soc->max_cp_dispatch_width());
+    }
+    loaded.apply_cpu_dispatch_threads();
+  } else if (loaded.cpu_dispatch_threads > 1) {
+    util::Logger::warn(std::format(
+        "vfu: serving {} functions with serial dispatch; {} asked for {} dispatch threads",
+        socket_paths.size(), config_path, loaded.cpu_dispatch_threads));
+  }
+
   // The whole local node is built before create(): the engine sizes its one
   // partition and gives every function an engine pointer during creation. The
   // guest's driver owns these GPU models; the host KFD driver stays unopened.
@@ -303,8 +360,9 @@ int run_vfio_server_impl(const std::string &config_path,
   engine_config.await_primaries = true;
   if (engine_config.num_threads != 1) {
     // All local GPUs and their PCI functions must live in the same partition.
-    util::Logger::warn(std::format("vfu: serving single-threaded; {} asked for {} threads",
-                                   config_path, engine_config.num_threads));
+    util::Logger::warn(
+        std::format("vfu: using one simulation engine partition; {} asked for {} threads",
+                    config_path, engine_config.num_threads));
     engine_config.num_threads = 1;
   }
   simdojo::SimulationEngine engine(engine_config);
@@ -379,6 +437,8 @@ int run_vfio_server_impl(const std::string &config_path,
     util::Logger::warn("vfu: cannot create the local GPU node: ", diagnostic.message());
     return 1;
   }
+
+  machine_ptr->log_arithmetic_policy();
 
   // Without a primary the engine treats an idle machine as a finished one and
   // returns from run() immediately. This machine is idle by construction between
@@ -507,6 +567,12 @@ int run_vfio_server_impl(const std::string &config_path,
         break;
       }
     }
+  }
+  if (status == 0 && dispatch_report_fd_for_test >= 0 &&
+      !report_dispatch_widths(dispatch_report_fd_for_test, *machine_ptr, socket_paths.size(),
+                              workers_before)) {
+    util::Logger::warn("vfu: cannot report the dispatch widths");
+    status = 1;
   }
   if (status == 0 && !readiness.signal()) {
     util::Logger::warn("vfu: cannot report server readiness to the launcher");
@@ -768,6 +834,13 @@ int run_vfio_server_with_serving_thread_failure_for_test(
     std::size_t successful_threads) {
   return run_vfio_server_impl(config_path, socket_paths, ready_fd, false, std::nullopt,
                               successful_threads);
+}
+
+int run_vfio_server_reporting_dispatch_for_test(const std::string &config_path,
+                                                const std::vector<std::string> &socket_paths,
+                                                int ready_fd, int dispatch_fd) {
+  return run_vfio_server_impl(config_path, socket_paths, ready_fd, false, std::nullopt,
+                              std::nullopt, dispatch_fd);
 }
 
 } // namespace rocjitsu

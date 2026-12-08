@@ -39,7 +39,7 @@ template <int M, int Batch> void arithmetic(Entry entry) {
     input[reg + 1][1] = 0x7ff00000U;
   }
   const auto levels = supported_cpu_levels();
-  for (uint64_t controls : {0ULL, 1ULL, 2ULL, 4ULL, 7ULL}) {
+  for (uint64_t controls : {0ULL, 1ULL, 2ULL, 4ULL, 5ULL, 7ULL}) {
     double expected[Outputs / 2][64];
     auto read = [&](int reg, int lane, bool neg) {
       double v = std::bit_cast<double>(uint64_t(input[reg][lane]) |

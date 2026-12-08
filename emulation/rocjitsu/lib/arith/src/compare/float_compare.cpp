@@ -11,6 +11,7 @@
 #include "compare/float_compare_impl.h"
 #include "register/dpp.h"
 #include "rj_arith/detail/rj_arith_compare.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <stdint.h>
 
@@ -108,13 +109,13 @@ int evaluate_wave32(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t 
   bool flush = flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
   const bool report = rocjitsu::arith::reports_fp_status(flags);
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (!report && rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (!report && rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     *d = rocjitsu::arith::float_compare_x86_64_v4<Bits, Predicate>(mode, flush, a, b) & exec_mask;
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (!report && rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (!report && rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     *d = rocjitsu::arith::float_compare_x86_64_v3<Bits, Predicate>(mode, flush, a, b) & exec_mask;
     return RJ_ARITH_SUCCESS;
   }
@@ -219,7 +220,7 @@ int compare_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint64_t *
   if (exec_mask && !report && !compatibility_reporting && !(mode >> 32)) {
     const bool flush = flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
       const uint64_t result = rocjitsu::arith::float_compare_x86_64_v4<Bits, Predicate, uint64_t>(
                                   uint32_t(mode), flush, a, b) &
                               exec_mask;
@@ -228,7 +229,7 @@ int compare_wave64(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint64_t *
     }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
       const uint64_t result = rocjitsu::arith::float_compare_x86_64_v3<Bits, Predicate, uint64_t>(
                                   uint32_t(mode), flush, a, b) &
                               exec_mask;

@@ -6,6 +6,7 @@
 #include "rocjitsu/code/consan/encoding.h"
 #include "rocjitsu/code/consan/target.h"
 #include "util/diagnostic.h"
+#include "util/sha256.h"
 
 #include <gtest/gtest.h>
 
@@ -1921,21 +1922,47 @@ TEST_F(ConSanAnalysis, UniformStoreOptInKeepsCrossWaveWritesAndCountsIndependent
   }
 }
 
-TEST_F(ConSanAnalysis, LegacyProfileWithoutProofCannotSuppressEvenWithEqualObservedAddresses) {
+TEST_F(ConSanAnalysis, ProfileWithoutProofCannotSuppressEvenWithEqualObservedAddresses) {
   Manifest &facts = test::manifest(capture_.header);
   facts.target = 1250;
   access(0, 0, 1, 0, 7);
-  // The last pre-proof likely profile used this exact options identity.
-  facts.options = {
-      0xbb, 0x0b, 0x1d, 0x5a, 0x4d, 0x69, 0xed, 0xb2, 0xf6, 0x53, 0x9d,
-      0x23, 0xc7, 0xe8, 0x01, 0xeb, 0xab, 0xe6, 0x71, 0x8b, 0x5e, 0xaf,
-      0xa8, 0xb7, 0xe5, 0x42, 0x05, 0x54, 0x33, 0x3d, 0x6a, 0xdb,
-  };
+  // Use the current options identity without the uniform-store proof suffix.
+  util::Sha256 options;
+  options.update(kMvpOptions);
+  options.update("likely");
+  facts.options = options.finish();
   const FailureOr<LdsRaceResult> result = analyze({.suppress_uniform_store_collisions = true});
   ASSERT_TRUE(result.succeeded()) << error_.message();
   EXPECT_EQ(result.value().collision_groups, 1u);
   EXPECT_EQ(result.value().collision_lane_pairs, 3u);
   EXPECT_EQ(result.value().suppressed_collision_groups, 0u);
+}
+
+TEST_F(ConSanAnalysis, DamagedUpperSlotPreventsUniformStoreSuppressionAtWave64Quota) {
+  Manifest &facts = test::manifest(capture_.header);
+  facts.target = 942;
+  facts.wave_size = 64;
+  facts.address_groups_per_site = 64;
+  facts.sites[1].first_slot = 64;
+  facts.sites[0].uniform_store_proof = UniformStoreProof::BlockLocalBroadcast;
+  capture_.executions.clear();
+  append_execution();
+
+  access(0, 0, 1, 0, 3);
+  const AnalysisOptions options = {.suppress_uniform_store_collisions = true};
+  const FailureOr<LdsRaceResult> clean = analyze(options);
+  ASSERT_TRUE(clean.succeeded()) << error_.message();
+  EXPECT_EQ(clean.value().suppressed_collision_groups, 1u);
+
+  // Damage at slot 32 must be counted independently of the valid slot 0.
+  access(0, 0, 1, 4, uint64_t{1} << 32, 32);
+  wire::write_u32(capture_.executions[0].report, record(0, 0, 32) + wire::kRecordFlags, 0);
+  const FailureOr<LdsRaceResult> damaged = analyze(options);
+  ASSERT_TRUE(damaged.succeeded()) << error_.message();
+  ASSERT_EQ(damaged.value().executions.size(), 1u);
+  EXPECT_EQ(damaged.value().executions[0].rejected_records, 1u);
+  EXPECT_EQ(damaged.value().collision_groups, 1u);
+  EXPECT_EQ(damaged.value().suppressed_collision_groups, 0u);
 }
 
 TEST_F(ConSanAnalysis, DamagedAcyclicStoreReservationKeepsCollisionAndCrossWaveWrite) {
@@ -3040,7 +3067,7 @@ TEST_F(ConSanAnalysis, GroupFlatPremisesAndCoverageBelongToTheirSelectedEntry) {
 }
 
 #if defined(CONSAN_ANALYZER_FIXTURE)
-TEST_F(ConSanAnalysis, FreshCliDistinguishesAbsentExecutionsFromZeroObservationAnalysis) {
+TEST_F(ConSanAnalysis, FreshCliSeparatesResultsFromRequestedExitPolicies) {
   std::string pattern = (std::filesystem::temp_directory_path() / "consan-lds-cli-XXXXXX").string();
   std::vector<char> temporary(pattern.begin(), pattern.end());
   temporary.push_back(0);
@@ -3048,44 +3075,103 @@ TEST_F(ConSanAnalysis, FreshCliDistinguishesAbsentExecutionsFromZeroObservationA
   const std::filesystem::path directory = temporary.data();
   const std::filesystem::path capture_path = directory / "capture.bin";
   const std::filesystem::path output_path = directory / "analysis.json";
-  const auto execute = [&](std::string_view performed, bool covered) {
+  const auto execute = [&](std::string_view performed, bool covered, uint64_t observations,
+                           bool findings) {
     const FailureOr<std::vector<uint8_t>> encoded = encode();
     ASSERT_TRUE(encoded.succeeded()) << error_.message();
     std::ofstream file(capture_path, std::ios::binary);
     file.write(reinterpret_cast<const char *>(encoded.value().data()), encoded.value().size());
     file.close();
     ASSERT_TRUE(file);
-    const pid_t child = ::fork();
-    ASSERT_GE(child, 0);
-    if (child == 0) {
-      const int output = ::open(output_path.c_str(), O_CREAT | O_TRUNC | O_WRONLY, 0600);
-      if (output < 0 || ::dup2(output, STDOUT_FILENO) < 0 || ::chdir(directory.c_str()) != 0)
-        std::_Exit(90);
-      ::close(output);
-      ::execl(CONSAN_ANALYZER_FIXTURE, CONSAN_ANALYZER_FIXTURE, "capture.bin", nullptr);
-      std::_Exit(91);
-    }
-    int status = 0;
-    ASSERT_EQ(::waitpid(child, &status, 0), child);
-    ASSERT_TRUE(WIFEXITED(status));
-    EXPECT_EQ(WEXITSTATUS(status), 0);
-    std::ifstream output(output_path);
-    const std::string rendered{std::istreambuf_iterator<char>(output),
-                               std::istreambuf_iterator<char>()};
-    EXPECT_NE(rendered.find(std::string("\"lds_analysis\":\"") + std::string(performed) + "\""),
-              std::string::npos);
-    EXPECT_NE(rendered.find(std::string("\"provided_entry_coverage_complete\":") +
-                            (covered ? "true" : "false")),
-              std::string::npos);
-    if (covered)
-      EXPECT_NE(rendered.find("\"valid_observations\":0"), std::string::npos);
-    else
-      EXPECT_NE(rendered.find("\"executions\":[]"), std::string::npos);
+    std::string baseline;
+    for (const bool fail_on_findings : {false, true})
+      for (const bool require_complete : {false, true}) {
+        SCOPED_TRACE(fail_on_findings);
+        SCOPED_TRACE(require_complete);
+        std::vector<std::string> command = {CONSAN_ANALYZER_FIXTURE, "capture.bin"};
+        if (fail_on_findings)
+          command.emplace_back("--fail-on-findings");
+        if (require_complete)
+          command.emplace_back("--require-complete");
+        std::vector<char *> arguments;
+        for (std::string &argument : command)
+          arguments.push_back(argument.data());
+        arguments.push_back(nullptr);
+        const pid_t child = ::fork();
+        ASSERT_GE(child, 0);
+        if (child == 0) {
+          const int output = ::open(output_path.c_str(), O_CREAT | O_TRUNC | O_WRONLY, 0600);
+          if (output < 0 || ::dup2(output, STDOUT_FILENO) < 0 || ::chdir(directory.c_str()) != 0)
+            std::_Exit(90);
+          ::close(output);
+          ::execv(arguments.front(), arguments.data());
+          std::_Exit(91);
+        }
+        int status = 0;
+        ASSERT_EQ(::waitpid(child, &status, 0), child);
+        ASSERT_TRUE(WIFEXITED(status));
+        EXPECT_EQ(WEXITSTATUS(status),
+                  int((fail_on_findings && findings) || (require_complete && !covered)));
+        std::ifstream output(output_path);
+        const std::string rendered{std::istreambuf_iterator<char>(output),
+                                   std::istreambuf_iterator<char>()};
+        EXPECT_NE(rendered.find(std::string("\"lds_analysis\":\"") + std::string(performed) + "\""),
+                  std::string::npos);
+        EXPECT_NE(rendered.find(std::string("\"provided_entry_coverage_complete\":") +
+                                (covered ? "true" : "false")),
+                  std::string::npos);
+        EXPECT_NE(rendered.find(std::string("\"verdict\":\"") +
+                                (findings ? "findings" : "no_observed_findings") + "\""),
+                  std::string::npos);
+        if (performed == "performed")
+          EXPECT_NE(rendered.find("\"valid_observations\":" + std::to_string(observations)),
+                    std::string::npos);
+        else
+          EXPECT_NE(rendered.find("\"executions\":[]"), std::string::npos);
+        if (!fail_on_findings && !require_complete)
+          baseline = rendered;
+        else
+          EXPECT_EQ(rendered, baseline);
+      }
   };
   // An executed dispatch with no committed LDS observations still ran analysis.
-  execute("performed", true);
+  execute("performed", true, 0, false);
+  access(0, 0, 1);
+  access(1, 1, 1);
+  execute("performed", true, 2, true);
+  wire::write_u32(capture_.executions[0].report, row(0) + wire::kRowLoss, 1);
+  wire::write_u32(capture_.executions[0].report, row(0) + wire::kRowStatus, 7);
+  execute("performed", false, 2, true);
   capture_.executions.clear();
-  execute("not_performed", false);
+  append_execution();
+  wire::write_u32(capture_.executions[0].report, row(0) + wire::kRowLoss, 1);
+  wire::write_u32(capture_.executions[0].report, row(0) + wire::kRowStatus, 7);
+  execute("performed", false, 0, false);
+  capture_.executions.clear();
+  append_execution();
+  ImageEntryFacts native;
+  native.key = 192;
+  native.original_sgprs = 16;
+  native.original_vgprs = 8;
+  native.binding = {.name = "native_uncovered",
+                    .original_descriptor_offset = 192,
+                    .prepared_descriptor_offset = 864,
+                    .original_entry_offset = 96,
+                    .prepared_entry_offset = 640,
+                    .original_kernarg_bytes = 16,
+                    .kernarg_alignment = 8,
+                    .prepared_sgprs = 16,
+                    .prepared_vgprs = 8};
+  native.native_code = {{.original_offset = 96, .prepared_offset = 640, .bytes = 4}};
+  capture_.header.image.entries.push_back(native);
+  // Complete selected execution transport cannot close an owning inventory gap.
+  execute("performed", false, 0, false);
+  NoProbesNeededProof proof = {.instruction_count = 1, .code_bytes = 4};
+  proof.code_sha256[0] = 1;
+  capture_.header.image.entries.back().no_probes_needed = proof;
+  execute("performed", true, 0, false);
+  capture_.executions.clear();
+  execute("not_performed", false, 0, false);
   std::filesystem::remove_all(directory);
 }
 #endif

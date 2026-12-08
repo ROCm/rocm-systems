@@ -248,6 +248,13 @@ public:
   Wavefront *dispatch_wf(uint32_t wg_id, uint64_t pc, uint32_t num_sgprs, uint32_t num_vgprs,
                          uint32_t wave_size = 0, uint32_t scratch_wave_limit_per_se = UINT32_MAX);
 
+  /// @brief Reserve waves of one workgroup under a single wave-state lock.
+  /// @returns Number of waves reserved, at the front of @p waves. The caller
+  /// owns any partial reservation and must release it if placement fails.
+  [[nodiscard]] size_t dispatch_wfs(std::span<Wavefront *> waves, uint32_t wg_id, uint64_t pc,
+                                    uint32_t num_sgprs, uint32_t num_vgprs, uint32_t wave_size,
+                                    uint32_t scratch_wave_limit_per_se);
+
   /// @brief Activate a specific idle wavefront slot.
   /// @details Used by checkpoint restoration when hardware slot identity is
   /// execution state. Returns nullptr when the requested slot is invalid or busy.
@@ -1095,6 +1102,7 @@ public:
     }
     std::lock_guard lock(vmid_aperture_mutex_);
     vmid_apertures_[vmid] = {shared_base, shared_limit, private_base, private_limit};
+    guest_apertures_programmed_.store(true, std::memory_order_release);
   }
 
   /// @brief Resolve a shader bank for a dispatch identity.
@@ -1103,7 +1111,7 @@ public:
   /// refuses that fallback even when the PASID numerically matches a VMID.
   [[nodiscard]] std::optional<ShaderApertures>
   resolve_shader_apertures(uint32_t identity, ProcessIdentityKind kind) const {
-    if (identity == 0) {
+    if (identity == 0 || !guest_apertures_programmed_.load(std::memory_order_acquire)) {
       return std::nullopt;
     }
     std::lock_guard lock(vmid_aperture_mutex_);
@@ -1136,6 +1144,7 @@ public:
     std::lock_guard lock(vmid_aperture_mutex_);
     vmid_apertures_.fill(std::nullopt);
     unresolved_aperture_reported_.store(false, std::memory_order_relaxed);
+    guest_apertures_programmed_.store(false, std::memory_order_release);
   }
 
   /// @brief Query SRAM ECC mode. When true, D16 loads zero unused VGPR bits.
@@ -1525,7 +1534,17 @@ public:
   /// need not observe a later write through another handle.
   /// @param base Register index in the VGPR file.
   /// @returns Const pointer to one register's raw lane data.
-  virtual const uint8_t *raw_vgpr_data(uint32_t base) const = 0;
+  const uint8_t *raw_vgpr_data(uint32_t base) const {
+    assert(base < config_.num_wf_slots * vgpr_allocation_block_size());
+    const auto *reg = vgpr_storage_lane_count_ == 64
+                          ? reinterpret_cast<const uint8_t *>(vgpr64_.find(base))
+                          : reinterpret_cast<const uint8_t *>(vgpr32_.find(base));
+    if (reg) {
+      assert(reg == lookup_vgpr_data(base));
+      return reg;
+    }
+    return lookup_vgpr_data(base);
+  }
 
   /// @brief Return a mutable raw pointer to one VGPR.
   /// @details This bypasses the instruction-facing RegisterAccess boundary.
@@ -1536,7 +1555,16 @@ public:
   /// register's lanes and remains stable until the owning wave retires.
   /// @param base Register index in the VGPR file.
   /// @returns Mutable pointer to one register's raw lane data.
-  virtual uint8_t *raw_vgpr_data(uint32_t base) = 0;
+  uint8_t *raw_vgpr_data(uint32_t base) {
+    assert(base < config_.num_wf_slots * vgpr_allocation_block_size());
+    auto *reg = vgpr_storage_lane_count_ == 64 ? reinterpret_cast<uint8_t *>(vgpr64_.find(base))
+                                               : reinterpret_cast<uint8_t *>(vgpr32_.find(base));
+    if (reg) {
+      assert(reg == lookup_vgpr_data(base));
+      return reg;
+    }
+    return lookup_vgpr_data(base);
+  }
 
   /// @brief Visit a logical physical-VGPR range in register order.
   /// @details Each callback span contains exactly one register's lanes. Backing
@@ -1647,6 +1675,9 @@ public:
     assert(decoder != nullptr);
     assert(!has_active_wfs());
     decoded_inst_cache_.clear();
+    scalar_memory_storage_ = {};
+    vector_memory_storage_ = {};
+    direct_alu_hints_ = false;
     decoder_ = std::move(decoder);
   }
 
@@ -1677,8 +1708,12 @@ public:
   }
 
 private:
-  util::Result execute_instruction_locked(Instruction *inst, Wavefront &wf,
-                                          std::string *failure_detail) {
+  Wavefront *dispatch_wf_at_locked(uint32_t wf_id, uint32_t wg_id, uint64_t pc, uint32_t num_sgprs,
+                                   uint32_t num_vgprs, uint32_t wave_size,
+                                   std::optional<uint32_t> register_block);
+
+  [[gnu::always_inline]] util::Result execute_instruction_locked(Instruction *inst, Wavefront &wf,
+                                                                 std::string *failure_detail) {
     assert(inst->execute && "instruction execution backend is not linked");
     wf.begin_instruction_execution();
     const bool drop_set_vgpr_msb = wf.consume_setreg_vgpr_msb_hazard();
@@ -1691,10 +1726,11 @@ private:
     }
     // A SALU instruction with a protected TTMP destination also preserves SCC.
     bool preserve_scc = false;
-    if (!wf.shader_can_write_ttmp() && (inst->flags() & SALU) && inst->num_dst_operands()) {
+    if ((inst->flags() & SALU) && inst->num_dst_operands()) {
       const Operand &dst = *inst->dst_operand(0);
       if (dst.encoding_value() >= static_cast<int>(kTtmpSelectorFirst) &&
-          dst.encoding_value() <= static_cast<int>(kTtmpSelectorLast)) {
+          dst.encoding_value() <= static_cast<int>(kTtmpSelectorLast) &&
+          !wf.shader_can_write_ttmp()) [[unlikely]] {
         const auto reg = dst.to_register_ref();
         preserve_scc = reg && reg->cls == RegClass::TTMP;
       }
@@ -1702,19 +1738,19 @@ private:
     const bool saved_scc = preserve_scc && wf.read_scc();
     // The decoded instruction already selects its ISA execution callback.
     inst->execute(*inst, &wf);
-    if (inst->is_memory_op() && inst->data() &&
-        (config_.arch == rocjitsu::IsaFamily::Rdna3 ||
-         config_.arch == rocjitsu::IsaFamily::Rdna3_5)) {
-      qualify_gfx11_memory(*inst, wf);
+    if (inst->data()) {
+      if (config_.arch == rocjitsu::IsaFamily::Rdna4) {
+        nullify_unallocated_memory_result(*inst, wf);
+      } else if ((config_.arch == rocjitsu::IsaFamily::Rdna3 ||
+                  config_.arch == rocjitsu::IsaFamily::Rdna3_5) &&
+                 inst->is_memory_op()) {
+        qualify_gfx11_memory(*inst, wf);
+      } else if (config_.arch == rocjitsu::IsaFamily::Cdna4) {
+        qualify_cdna4_memory_destination(*inst, wf);
+      }
     }
-    if (config_.arch == rocjitsu::IsaFamily::Rdna4 && inst->data()) {
-      nullify_unallocated_memory_result(*inst, wf);
-    }
-    if (preserve_scc) {
+    if (preserve_scc) [[unlikely]] {
       wf.write_scc(saved_scc);
-    }
-    if (inst->data() && config_.arch == rocjitsu::IsaFamily::Cdna4) {
-      qualify_cdna4_memory_destination(*inst, wf);
     }
     if (failure_detail && wf.instruction_execution_error_detail()) {
       *failure_detail = wf.instruction_execution_error_detail();
@@ -1765,6 +1801,8 @@ protected:
 
   /// @brief Update wavefront states (WAITCNT, BARRIER, ENDING transitions).
   void update_wf_states();
+  void update_waiting_wfs();
+  void poll_gws_waits();
 
   /// @brief Whether issue_instruction() issued an instruction. One that issues
   /// and then fails, faults or halts the wave still issued.
@@ -1773,8 +1811,12 @@ protected:
     NotIssued,
     Issued,
   };
+  struct InstructionVmSnapshot;
+  static InstructionVmSnapshot *&instruction_snapshot_slot();
+
   /// @brief Fetch, decode, execute one instruction from the given wavefront.
-  IssueOutcome issue_instruction(Wavefront *wf);
+  IssueOutcome issue_instruction(Wavefront *wf,
+                                 InstructionVmSnapshot *&snapshot_slot = instruction_vm_snapshot_);
   /// @brief Try the diagnostic adjacent-MMA batch modes before ordinary issue.
   /// @brief Issue a bounded MMA window and drain it before returning to scheduling.
   void issue_async_instruction(Wavefront *wf, MmaAdmissionCache *admission, uint32_t wave_size,
@@ -1792,8 +1834,10 @@ protected:
       std::conditional_t<EnableAsync, AsyncInstructionWindowStorage *, NoAsyncWindow>;
   /// @brief Share ordinary instruction execution with the optional scoreboard adapter.
   /// @returns Whether an instruction issued, as for issue_instruction().
-  template <bool EnableAsync>
-  IssueOutcome issue_instruction_impl(Wavefront *wf, MaybeAsyncWindow<EnableAsync> window = {},
+  /// @tparam RetainedSync The wave has a retained VM, no pending trap and no active debugger.
+  template <bool EnableAsync, bool RetainedSync = false>
+  IssueOutcome issue_instruction_impl(Wavefront *wf, InstructionVmSnapshot *&snapshot_slot,
+                                      MaybeAsyncWindow<EnableAsync> window = {},
                                       MaybeAsyncWindowStorage<EnableAsync> storage = {});
   /// @brief Advance CU scheduling with compile-time selection of the issue adapter.
   /// @param selected_slots Slots whose running wave may issue; every slot by default.
@@ -1882,6 +1926,10 @@ protected:
   GpuMemory *memory_;
   uint32_t wf_size_ = 0;
   uint32_t vgpr_storage_lane_count_ = 0;
+  simdojo::MaterializedRegisters<simdojo::VectorReg<64, uint32_t>> vgpr64_;
+  simdojo::MaterializedRegisters<simdojo::VectorReg<32, uint32_t>> vgpr32_;
+  virtual const uint8_t *lookup_vgpr_data(uint32_t base) const = 0;
+  virtual uint8_t *lookup_vgpr_data(uint32_t base) = 0;
   uint32_t vgpr_allocation_block_size_ = 0;
   uint32_t shader_engine_id_ = 0;
   uint32_t shader_engine_cu_index_ = 0;
@@ -1892,6 +1940,7 @@ protected:
   uint32_t scratch_scoreboard_base_ = 0;
   bool sram_ecc_ = false;
   const bool setreg_vgpr_msb_fixup_ = false;
+  bool direct_alu_hints_ = false;
   std::unique_ptr<Decoder> decoder_;
   SgprFile sgpr_file_{"sgpr"};
   /// Null slots are idle; materialized waves persist across dispatches.
@@ -1900,6 +1949,8 @@ protected:
   /// under @ref wave_state_mutex_, including checkpoint placement and slot reuse.
   /// Waits and debugger stops remain active; only HALTED slots leave the range.
   uint32_t active_slot_limit_ = 0;
+  /// Resident waves outside RUNNING and HALTED, under the same lock as active_slot_limit_.
+  uint32_t waiting_wfs_ = 0;
   friend class ::rocjitsu::config::Gfx10CheckpointScheduler;
   friend class Wavefront;
   // Low/high halves count active/runnable waves. Publish both in one update
@@ -1921,27 +1972,24 @@ protected:
     WaveStateGuard(const WaveStateGuard &) = delete;
     WaveStateGuard &operator=(const WaveStateGuard &) = delete;
     ~WaveStateGuard() {
-      const bool outermost = --cu_.wave_state_depth_ == 0;
-      std::function<void()> notification_flush_hook;
-      if (outermost) {
-        notification_flush_hook = std::exchange(cu_.notification_flush_hook_for_testing_, {});
-      }
       // Inspect while locked. A later producer holds its own outer guard and
       // will flush its notifications; an ordinary instruction has none to send.
-      const bool needs_flush =
-          outermost && (cu_.has_pending_execution_notifications() || notification_flush_hook);
-      lock_.unlock();
-      if (outermost) {
-        if (notification_flush_hook) {
-          notification_flush_hook();
-        }
-        if (needs_flush) {
-          cu_.flush_execution_notifications();
-        }
+      if (--cu_.wave_state_depth_ == 0 && (cu_.has_pending_execution_notifications() ||
+                                           cu_.notification_flush_hook_for_testing_)) [[unlikely]] {
+        unlock_and_flush();
       }
     }
 
   private:
+    RJ_NOINLINE void unlock_and_flush() {
+      auto hook = std::exchange(cu_.notification_flush_hook_for_testing_, {});
+      lock_.unlock();
+      if (hook) {
+        hook();
+      }
+      cu_.flush_execution_notifications();
+    }
+
     ComputeUnitCore &cu_;
     std::unique_lock<std::recursive_mutex> lock_;
   };
@@ -2033,6 +2081,9 @@ protected:
   L1VectorCache l1_vector_;
   InstructionCache inst_cache_;
   DecodedInstructionCache decoded_inst_cache_;
+  /// Retain one synchronous scalar and one vector payload across static decodes.
+  Instruction::RetiredStorage scalar_memory_storage_;
+  Instruction::RetiredStorage vector_memory_storage_;
   /// @brief Debug attach/detach transitions seen by set_debug_active().
   std::atomic<uint64_t> inst_cache_debug_epoch_{0};
   /// @brief The epoch this CU's thread has already invalidated the I$ for.
@@ -2105,13 +2156,14 @@ protected:
   /// @details A null scope prevents nested memory requests from borrowing fetch access.
   class ScopedInstructionVmSnapshot {
   public:
-    explicit ScopedInstructionVmSnapshot(InstructionVmSnapshot *snapshot)
-        : previous_(std::exchange(instruction_vm_snapshot_, snapshot)) {}
+    ScopedInstructionVmSnapshot(InstructionVmSnapshot *&slot, InstructionVmSnapshot *snapshot)
+        : slot_(slot), previous_(std::exchange(slot, snapshot)) {}
     ScopedInstructionVmSnapshot(const ScopedInstructionVmSnapshot &) = delete;
     ScopedInstructionVmSnapshot &operator=(const ScopedInstructionVmSnapshot &) = delete;
-    ~ScopedInstructionVmSnapshot() { instruction_vm_snapshot_ = previous_; }
+    ~ScopedInstructionVmSnapshot() { slot_ = previous_; }
 
   private:
+    InstructionVmSnapshot *&slot_;
     InstructionVmSnapshot *previous_;
   };
   /// @brief Batch VM accesses and reuse instruction-fetch snapshots for one run
@@ -2120,11 +2172,11 @@ protected:
   class InstructionFetchScope {
   public:
     explicit InstructionFetchScope(ComputeUnitCore &cu)
-        : snapshot_{.compute_unit = &cu}, scope_(&snapshot_) {}
+        : snapshot_{.compute_unit = &cu}, scope_(instruction_vm_snapshot_, &snapshot_) {}
 
   private:
     const GpuVmAccessBatchGuard vm_access_batch_;
-    InstructionVmSnapshot snapshot_;
+    mutable InstructionVmSnapshot snapshot_;
     ScopedInstructionVmSnapshot scope_;
   };
 
@@ -2169,6 +2221,9 @@ protected:
   bool flat_pointer32_ = false;
   mutable std::mutex vmid_aperture_mutex_;
   std::array<std::optional<ShaderApertures>, 16> vmid_apertures_{};
+  // Wave launches using the CU defaults can skip looking through empty banks.
+  // Writers publish presence under the mutex. Bank contents still require it.
+  std::atomic<bool> guest_apertures_programmed_{false};
   std::atomic<bool> unresolved_aperture_reported_{false};
 
   std::shared_ptr<ExecutionPluginGroup> plugin_group_ = ExecutionPluginGroup::empty_group();
@@ -2233,10 +2288,13 @@ protected:
   std::vector<uint32_t> gws_progress_processes_;
   std::vector<uint32_t> gws_step_progress_processes_;
 
-  void record_gws_instruction_progress(uint32_t process_id) {
-    if (!gws_device_->any_parked()) {
-      return;
+  [[gnu::always_inline]] void record_gws_instruction_progress(uint32_t process_id) {
+    if (gws_device_->any_parked()) [[unlikely]] {
+      record_parked_gws_progress(process_id);
     }
+  }
+
+  RJ_NOINLINE void record_parked_gws_progress(uint32_t process_id) {
     if (std::ranges::find(gws_progress_processes_, process_id) == gws_progress_processes_.end()) {
       gws_progress_processes_.push_back(process_id);
     }
@@ -2544,6 +2602,11 @@ public:
                   "AccVGPR allocation base must match execution-side addressing");
     const uint32_t vgprs_per_block = this->vgpr_allocation_block_size();
     vgpr_file_.init(config.num_wf_slots * vgprs_per_block, vgprs_per_block);
+    if constexpr (Isa::WF_SIZE_MAX == 64) {
+      this->vgpr64_ = vgpr_file_.materialized_registers();
+    } else {
+      this->vgpr32_ = vgpr_file_.materialized_registers();
+    }
     this->sram_ecc_ = Isa::SRAM_ECC;
   }
 
@@ -2631,16 +2694,16 @@ public:
     }
   }
 
-  /// @returns Const pointer to one VGPR's raw lane data.
-  const uint8_t *raw_vgpr_data(uint32_t base) const override {
+private:
+  const uint8_t *lookup_vgpr_data(uint32_t base) const override {
     return reinterpret_cast<const uint8_t *>(&vgpr_file_[base]);
   }
 
-  /// @returns Mutable pointer to one VGPR's raw lane data.
-  uint8_t *raw_vgpr_data(uint32_t base) override {
+  uint8_t *lookup_vgpr_data(uint32_t base) override {
     return reinterpret_cast<uint8_t *>(&vgpr_file_[base]);
   }
 
+public:
   void copy_raw_vgprs_to(uint32_t base, uint32_t count,
                          std::span<std::byte> destination) const override {
     vgpr_file_.copy_to(base, count, destination);

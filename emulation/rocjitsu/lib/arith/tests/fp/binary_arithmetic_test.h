@@ -12,6 +12,7 @@
 #include "fp/elementwise.h"
 #include "fp/reference.h"
 #include "rj_arith/detail/rj_arith_common.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <algorithm>
 #include <gtest/gtest.h>
@@ -91,8 +92,8 @@ void check_binary_arithmetic(Call call, Reference reference, bool gfx12,
       instruction_flag_cases.push_back(RJ_ARITH_ALU_HIGH_A | RJ_ARITH_ALU_HIGH_D);
     } else {
       for (uint64_t high : {RJ_ARITH_ALU_HIGH_A, RJ_ARITH_ALU_HIGH_B, RJ_ARITH_ALU_HIGH_D}) {
-        EXPECT_EQ(call(RJ_ARITH_CPU_BASELINE | RJ_ARITH_SEMANTICS_LOOSE, ~Mask(0), high, nullptr,
-                       nullptr, nullptr, nullptr),
+        EXPECT_EQ(call(RJ_CPU_BASELINE | RJ_ARITH_SEMANTICS_LOOSE, ~Mask(0), high, nullptr, nullptr,
+                       nullptr, nullptr),
                   RJ_ARITH_ERROR_INVALID_FLAGS);
       }
     }
