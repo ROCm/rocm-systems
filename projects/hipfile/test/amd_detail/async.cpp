@@ -1311,7 +1311,6 @@ struct AsyncIoOpSignalSlot : public AsyncIoOpWithParams {
         op->size.emplace<size_t>(size);
         op->file_offset.emplace<const hoff_t>(file_offset);
         op->chunk_bytes_copied = size;
-        op->markSubmitted();
     }
     uint64_t slot{0};
 };
@@ -1980,7 +1979,6 @@ struct AsyncFastpathCopyOpSignalSlot : public AsyncFastpathCopyOp {
     {
         EXPECT_CALL(*mstream, signalSlot).Times(AnyNumber()).WillRepeatedly(Return(&slot));
         AsyncFastpathCopyOp::SetUp();
-        op->markSubmitted();
     }
     uint64_t slot{0};
 };
@@ -2054,22 +2052,11 @@ struct AsyncOffload : public ::testing::Test {
         EXPECT_CALL(*mstream, fixedIOSize).Times(AnyNumber()).WillRepeatedly(Return(true));
         EXPECT_CALL(*mstream, getHipStream).Times(AnyNumber()).WillRepeatedly(Return(hip_stream));
     }
-    // Most tests want an op whose stages are all queued. `submitted` false leaves it mid-submission.
-    void makeOp(uint64_t *signal_slot, bool submitted = true)
+    void makeOp(uint64_t *signal_slot)
     {
         EXPECT_CALL(*mstream, signalSlot).Times(AnyNumber()).WillRepeatedly(Return(signal_slot));
         op = std::make_shared<AsyncOp>(IoType::Read, mfile, mbuffer, mstream, &size, &file_offset,
                                        &buffer_offset, &bytes_transferred);
-        if (submitted) {
-            op->markSubmitted();
-        }
-    }
-    // Runs the next offloaded task on `worker`, as the pool would, not in the calling thread.
-    void runNextTaskOnWorker()
-    {
-        EXPECT_CALL(masync_monitor, runTask)
-            .WillOnce([this](auto task) { worker = std::thread{std::move(task)}; })
-            .RetiresOnSaturation();
     }
     // Makes the next offloaded task wait in `held` until the test runs it.
     void holdNextTask()
@@ -2103,7 +2090,6 @@ struct AsyncOffload : public ::testing::Test {
     ssize_t                              bytes_transferred{0};
     uint64_t                             slot{0};
     std::function<void()>                held;
-    std::thread                          worker;
     std::shared_ptr<AsyncOp>             op;
 };
 
@@ -2334,65 +2320,18 @@ TEST_F(AsyncOffload, enqueueOffloadThrowsWhenStreamCannotBeHeld)
     ASSERT_EQ(op->bytes_transferred_internal, -hipFileInternalError);
 }
 
-// On a stream held by wait values, pool work doesn't start until every stage is queued, so a submission
-// that fails part way has done no IO.
-TEST_F(AsyncOffload, heldWorkWaitsForTheSubmissionToFinish)
+// A pool task must never wait for the submission to finish. The submitting thread can be blocked in
+// HIP behind a device synchronize, which waits for the stream, which waits for the task.
+TEST_F(AsyncOffload, poolWorkDoesNotWaitForTheSubmittingThread)
 {
-    makeOp(&slot, false);
-    runNextTaskOnWorker();
+    makeOp(&slot);
+    std::thread worker;
+    EXPECT_CALL(masync_monitor, runTask).WillOnce([&worker](auto task) {
+        worker = std::thread{std::move(task)};
+    });
+    // Nothing tells the op that its submission has finished.
     op->offload(work);
-    std::this_thread::sleep_for(100ms);
-    EXPECT_EQ(slot, 0U);
-
-    op->markSubmitted();
     worker.join();
-    ASSERT_EQ(op->bytes_transferred_internal, 42);
-    ASSERT_EQ(slot, 1U);
-}
-
-TEST_F(AsyncOffload, heldWorkIsSkippedWhenTheSubmissionFails)
-{
-    makeOp(&slot, false);
-    runNextTaskOnWorker();
-    op->offload(work);
-    std::this_thread::sleep_for(100ms);
-    EXPECT_EQ(slot, 0U);
-
-    op->abandon();
-    worker.join();
-    ASSERT_EQ(op->bytes_transferred_internal, -hipFileInternalError);
-    // The stream is still released, or it would wait forever.
-    ASSERT_EQ(slot, 1U);
-}
-
-// Without a wait value, a host function holds the stream by waiting for the pool task. HIP can run that
-// host function on the submitting thread, so the task must not wait for the submission.
-TEST_F(AsyncOffload, workIsNotHeldOnAStreamWithoutASlot)
-{
-    makeOp(nullptr, false);
-    op->offload(work);
-    ASSERT_EQ(op->bytes_transferred_internal, 42);
-}
-
-TEST_F(AsyncOffload, workIsNotHeldOnceAHostFunctionHoldsTheStream)
-{
-    makeOp(&slot, false);
-    EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&hostFn), _));
-    EXPECT_CALL(*mstream, nextSignalTarget).WillOnce(Return(1));
-    EXPECT_CALL(mhip, hipStreamWaitValue64).WillOnce(Throw(Hip::RuntimeError(hipErrorNotSupported)));
-    EXPECT_CALL(mhip, hipLaunchHostFunc(_, Eq(&async_io_join), _));
-    op->enqueueOffload(hostFn, nullptr);
-
-    op->offload(work);
-    ASSERT_EQ(op->bytes_transferred_internal, 42);
-    ASSERT_EQ(slot, 1U);
-}
-
-TEST_F(AsyncOffload, workRunInTheHostFunctionIsNotHeld)
-{
-    makeOp(&slot, false);
-    EXPECT_CALL(masync_monitor, runTask).WillOnce(Throw(std::bad_alloc()));
-    op->offload(work);
     ASSERT_EQ(op->bytes_transferred_internal, 42);
     ASSERT_EQ(slot, 1U);
 }
@@ -2401,7 +2340,7 @@ TEST_F(AsyncOffload, workRunInTheHostFunctionIsNotHeld)
 // return to the caller while one is running.
 TEST_F(AsyncOffload, abandonWaitsForRunningHostFunction)
 {
-    makeOp(nullptr, false);
+    makeOp(nullptr);
     std::atomic<bool> in_callback{false};
     std::atomic<bool> finish_callback{false};
     std::thread       host_function{[&] {
@@ -2432,7 +2371,7 @@ TEST_F(AsyncOffload, abandonWaitsForRunningHostFunction)
 
 TEST_F(AsyncOffload, hostFunctionOfAnAbandonedOpIsNotLive)
 {
-    makeOp(nullptr, false);
+    makeOp(nullptr);
     op->abandon();
     AsyncCallback callback{*op};
     ASSERT_FALSE(callback.live());

@@ -133,14 +133,13 @@ AsyncOp::AsyncOp(IoType _io_type, std::shared_ptr<IFile> _file, std::shared_ptr<
       bytes_transferred{_bytes_transferred}, bytes_transferred_internal{0}, signal_slot{stream->signalSlot()},
       offload_state{std::make_shared<AsyncOffloadState>()}
 {
-    offload_state->hold_work = signal_slot != nullptr;
 }
 
 AsyncCallback::AsyncCallback(AsyncOp &op) : state{op.offload_state}, is_live{false}
 {
     std::unique_lock<std::mutex> lock{state->mutex};
     state->changed.wait(lock, [this] { return !state->busy; });
-    if (state->phase != AsyncOffloadState::Phase::Abandoned) {
+    if (!state->abandoned) {
         state->active++;
         is_live = true;
     }
@@ -163,7 +162,7 @@ AsyncOp::join()
 {
     std::unique_lock<std::mutex> lock{offload_state->mutex};
     offload_state->changed.wait(lock, [this] { return !offload_state->busy; });
-    return offload_state->phase != AsyncOffloadState::Phase::Abandoned;
+    return !offload_state->abandoned;
 }
 
 void
@@ -173,7 +172,7 @@ AsyncOp::offload(Work work)
     if (work) {
         std::unique_lock<std::mutex> lock{offload_state->mutex};
         offload_state->changed.wait(lock, [this] { return !offload_state->busy; });
-        if (offload_state->phase != AsyncOffloadState::Phase::Abandoned) {
+        if (!offload_state->abandoned) {
             offload_state->busy = true;
             start               = true;
         }
@@ -185,16 +184,14 @@ AsyncOp::offload(Work work)
 
     // The stream is released before busy clears, so the stream, which owns the slot, is still alive: the
     // op holds it, and the op is only freed after a join(). The last step uses only the shared state.
-    auto task = [op = this, state = offload_state, slot = signal_slot, work](bool may_hold) {
+    //
+    // The task must not wait on the thread that is submitting the op. That thread can be blocked in HIP
+    // behind a device synchronize, which waits for this stream, which waits for this task.
+    auto task = [op = this, state = offload_state, slot = signal_slot, work] {
         bool run{false};
         {
-            std::unique_lock<std::mutex> lock{state->mutex};
-            if (may_hold) {
-                state->changed.wait(lock, [&state] {
-                    return !state->hold_work || state->phase != AsyncOffloadState::Phase::Submitting;
-                });
-            }
-            run = state->phase != AsyncOffloadState::Phase::Abandoned;
+            std::lock_guard<std::mutex> lock{state->mutex};
+            run = !state->abandoned;
         }
         if (run) {
             try {
@@ -213,31 +210,18 @@ AsyncOp::offload(Work work)
     };
 
     try {
-        Context<AsyncMonitor>::get()->runTask([task] { task(true); });
+        Context<AsyncMonitor>::get()->runTask(task);
     }
     catch (...) {
-        // This runs in the host function, which must not wait on the submitting thread.
-        task(false);
+        task();
     }
-}
-
-void
-AsyncOp::markSubmitted()
-{
-    {
-        std::lock_guard<std::mutex> lock{offload_state->mutex};
-        if (offload_state->phase == AsyncOffloadState::Phase::Submitting) {
-            offload_state->phase = AsyncOffloadState::Phase::Submitted;
-        }
-    }
-    offload_state->changed.notify_all();
 }
 
 void
 AsyncOp::abandon()
 {
     std::unique_lock<std::mutex> lock{offload_state->mutex};
-    offload_state->phase = AsyncOffloadState::Phase::Abandoned;
+    offload_state->abandoned = true;
     offload_state->changed.notify_all();
     offload_state->changed.wait(lock, [this] { return !offload_state->busy && offload_state->active == 0; });
     // Nothing else writes the op from here on. The copy kernels read this and do nothing.
@@ -260,13 +244,7 @@ AsyncOp::enqueueOffload(void (*fn)(void *), void *fn_arg)
             return;
         }
         catch (...) {
-            // Hold the stream with a blocking host function instead. That host function waits for the
-            // pool task, so the task can no longer wait for the submission to finish.
-            {
-                std::lock_guard<std::mutex> lock{offload_state->mutex};
-                offload_state->hold_work = false;
-            }
-            offload_state->changed.notify_all();
+            // Hold the stream with a blocking host function instead.
         }
     }
     try {

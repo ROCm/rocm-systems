@@ -54,22 +54,12 @@ struct AsyncFailoverState {
 // Shared by an op, its pool task, and its running host function, so that none of them touches the op
 // in its last step.
 struct AsyncOffloadState {
-    enum class Phase {
-        Submitting, // The op's stages are still being queued.
-        Submitted,  // Every stage is queued.
-        Abandoned,  // Submission failed. No work may start, and the caller's memory is off limits.
-    };
-
-    std::mutex              mutex;                    // Guards everything below.
-    std::condition_variable changed;                  // Notified when anything below changes.
-    bool                    busy{false};              // A pool task is queued or running.
-    unsigned                active{0};                // Host functions of the op that are running.
-    Phase                   phase{Phase::Submitting}; //
-    // Pool tasks wait for the submission to finish before they do any work, so that a failed submission
-    // leaves the file and the device buffer untouched. Only possible while wait values hold the stream
-    // for them: a host function must never wait on the submitting thread, because HIP can run it on that
-    // thread.
-    bool hold_work{false};
+    std::mutex              mutex;            // Guards everything below.
+    std::condition_variable changed;          // Notified when anything below changes.
+    bool                    busy{false};      // A pool task is queued or running.
+    unsigned                active{0};        // Host functions of the op that are running.
+    bool                    abandoned{false}; // Submission failed. No work may start, and the caller's
+                                              // memory is off limits.
 };
 
 class AsyncOp;
@@ -141,10 +131,6 @@ public:
     ///        An offloading host function calls this exactly once, while it holds an AsyncCallback.
     /// @param work Null releases the stream at once, as does an abandoned op.
     void offload(Work work);
-
-    /// @brief Tell the op that all of its stages are queued. Pool tasks that were waiting for the
-    ///        submission to finish start their work.
-    void markSubmitted();
 
     /// @brief Queue a host function that offloads work, followed by something that holds the stream
     ///        until that work finishes: a wait value on the stream's signal slot, or a host function
