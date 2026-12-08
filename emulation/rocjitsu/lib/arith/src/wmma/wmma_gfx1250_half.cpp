@@ -21,9 +21,9 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
   constexpr bool Bf16 = Form != Wmma1250Form::F32F16 && Form != Wmma1250Form::F16;
   constexpr bool PackedC = Form == Wmma1250Form::F16 || Form == Wmma1250Form::Bf16;
   constexpr bool DotFirst = Bf16 && !PackedC;
-  const bool compatibility = (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY;
+
   const uint64_t packing_flags = flags;
-  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_LOOSE);
+
   if (int error = validate(
           flags,
           controls & ~uint64_t(kWmmaInstructionFlags | (PackedC ? RJ_ARITH_WMMA_INLINE_C : 0)),
@@ -36,10 +36,7 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
   uint32_t inline_word = 0;
   const uint32_t *inline_c[] = {&inline_word};
   if constexpr (PackedC) {
-    if (compatibility) {
-      // Preserve legacy same-type C: ignored signs and full-width inline FP32.
-      controls &= ~(RJ_ARITH_WMMA_ABS_C | RJ_ARITH_WMMA_NEG_C);
-    } else if (controls & RJ_ARITH_WMMA_INLINE_C) {
+    if (controls & RJ_ARITH_WMMA_INLINE_C) {
       // Loose inline C is a packed half; widen before the shared backend path.
       inline_word =
           as_bits(Bf16 ? bf16_to_float(uint16_t(c[0][0])) : f16_to_float(uint16_t(c[0][0])));
@@ -91,9 +88,6 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
         acc += initial;
       }
       if constexpr (Form == Wmma1250Form::Bf16F32) {
-        if (compatibility) {
-          acc = gfx1250_repair_nan(acc, left, right, row, col, initial);
-        }
       }
       result[row][col] = acc;
     }

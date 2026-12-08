@@ -16,7 +16,6 @@
 
 namespace rocjitsu::arith {
 namespace {
-
 // Load eight split-word values and apply ABS, NEG and optional input flushing.
 __m512d input(const uint32_t *const *source, int lane, uint32_t instruction_flags, bool flush) {
   auto low = _mm512_cvtepu32_epi64(
@@ -252,9 +251,7 @@ void run(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_
          const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c,
          bool quiet_snan, bool native_math, bool cdna) {
   uint32_t result[2][32];
-  // A NaN source or an invalid operation always yields a NaN. Such results are rare, so this
-  // repairs Strict/Compatibility priority only when the host produced NaNs; Loose keeps
-  // the native first pass.
+  // A NaN source or an invalid operation always yields a NaN. Loose keeps the native first pass.
   if constexpr (op == Fp64::Add || op == Fp64::Mul || op == Fp64::Fma) {
     if (evaluate<op, false>(flags, instruction_flags, a, b, c, result, quiet_snan, native_math,
                             cdna)) {
@@ -275,7 +272,6 @@ void run(uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags, uint32_
     }
   }
 }
-
 } // namespace
 
 void fp64_x86_64_v4(Fp64 op, uint64_t flags, uint32_t exec_mask, uint32_t instruction_flags,
@@ -322,5 +318,4 @@ void fp64_x86_64_v4(Fp64 op, uint64_t flags, uint32_t exec_mask, uint32_t instru
     __builtin_unreachable();
   }
 }
-
 } // namespace rocjitsu::arith

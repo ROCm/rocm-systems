@@ -90,7 +90,7 @@ template <int Lanes, int Src, bool Stochastic, typename Call> void check(Call ca
       for (int lane = 0; lane < Lanes; ++lane) {
         registers.v[6][lane] = registers.v[1][lane];
       }
-      uint64_t flags = cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY;
+      uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT;
       ASSERT_EQ(call(flags, ~WaveMask<Lanes>(0), RJ_ARITH_CVT_BYTE_2, registers.v + 6, registers.v,
                      registers.v + 2, registers.v + 4),
                 RJ_ARITH_SUCCESS);

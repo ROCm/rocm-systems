@@ -48,7 +48,7 @@ template <typename Float> struct DivisionOperands {
 
 // Translate the legacy guest MODE representation without changing host controls.
 uint64_t division_flags(uint32_t rounding, uint32_t denorm) {
-  return RJ_ARITH_SEMANTICS_COMPATIBILITY | (uint64_t(rounding) << 24) |
+  return RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | (uint64_t(rounding) << 24) |
          ((denorm & 1) ? 0 : RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) |
          ((denorm & 2) ? 0 : RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS);
 }
@@ -222,5 +222,4 @@ TEST(DivisionTest, FixupHandlesSignAndExceptionalQuotients) {
   EXPECT_EQ(std::bit_cast<uint32_t>(div_fixup(1.f, nan, std::bit_cast<float>(0xff800123u), 0, 3)),
             0xffc00123u);
 }
-
 } // namespace

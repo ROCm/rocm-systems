@@ -95,7 +95,6 @@ int rj_arith_v_dual_fmamk_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
   return rj_arith_v_fma_f32_w32_gfx1150(flags, exec_mask, 0, d, a, &source, b, trapsts);
 }
 
-// Retain native legacy MUL's post-round flushing and absence of Compatibility status.
 int rj_arith_v_dual_mul_dx9_zero_f32_w32_gfx1150(uint64_t flags, uint32_t exec_mask,
                                                  uint64_t instruction_flags, uint32_t *const *d,
                                                  const uint32_t *const *a, const uint32_t *const *b,

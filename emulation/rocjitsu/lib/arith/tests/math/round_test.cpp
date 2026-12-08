@@ -194,11 +194,12 @@ TEST(MathOutputControls, OverflowAndSignalingNan) {
                                            destination, source, &status),
               0);
     EXPECT_EQ(d[0], 0x7f800000U);
-    for (auto semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+    {
       a[0] = 0x7f7fffff;
-      ASSERT_EQ(rj_arith_v_trunc_f32_w32_gfx12(cpu | semantics | RJ_ARITH_FP_ROUND_ZERO, 1,
-                                               RJ_ARITH_ALU_OMOD_2, destination, source, &status),
-                0);
+      ASSERT_EQ(
+          rj_arith_v_trunc_f32_w32_gfx12(cpu | RJ_ARITH_SEMANTICS_LOOSE | RJ_ARITH_FP_ROUND_ZERO, 1,
+                                         RJ_ARITH_ALU_OMOD_2, destination, source, &status),
+          0);
       EXPECT_EQ(d[0], 0x7f7fffffU);
     }
     for (auto call :
@@ -263,24 +264,28 @@ TEST(MathOutputControls, DoubleReciprocalOverflow) {
 // Captured sine gates/scaling differ from cosine when denormals are preserved.
 TEST(MathOutputControls, TrigDenormalScaling) {
   for (auto cpu : rocjitsu::arith::test::supported_cpu_levels()) {
-    for (auto semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+    {
       uint32_t input[32]{}, result[32]{};
       const uint32_t *a[] = {input};
       uint32_t *d[] = {result};
       input[0] = 0x3e800000; // 0.25 turns.
-      ASSERT_EQ(rj_arith_v_sin_f32_w32(cpu | semantics, 1, RJ_ARITH_ALU_OMOD_2, d, a, nullptr), 0);
+      ASSERT_EQ(rj_arith_v_sin_f32_w32(cpu | RJ_ARITH_SEMANTICS_LOOSE, 1, RJ_ARITH_ALU_OMOD_2, d, a,
+                                       nullptr),
+                0);
       EXPECT_EQ(result[0], 0x3f800000U);
-      ASSERT_EQ(rj_arith_v_sin_f32_w32(cpu | semantics | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS, 1,
-                                       RJ_ARITH_ALU_OMOD_2, d, a, nullptr),
+      ASSERT_EQ(rj_arith_v_sin_f32_w32(cpu | RJ_ARITH_SEMANTICS_LOOSE |
+                                           RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
+                                       1, RJ_ARITH_ALU_OMOD_2, d, a, nullptr),
                 0);
       EXPECT_EQ(result[0], 0x40000000U);
       for (uint32_t bits : {0x00100000U, 0x80100000U}) {
         input[0] = bits;
-        ASSERT_EQ(
-            rj_arith_v_sin_f32_w32_gfx12(cpu | semantics, 1, RJ_ARITH_ALU_OMOD_2, d, a, nullptr),
-            0);
+        ASSERT_EQ(rj_arith_v_sin_f32_w32_gfx12(cpu | RJ_ARITH_SEMANTICS_LOOSE, 1,
+                                               RJ_ARITH_ALU_OMOD_2, d, a, nullptr),
+                  0);
         EXPECT_EQ(result[0], 0U);
-        ASSERT_EQ(rj_arith_v_cos_f32_w32(cpu | semantics, 1, RJ_ARITH_ALU_OMOD_2, d, a, nullptr),
+        ASSERT_EQ(rj_arith_v_cos_f32_w32(cpu | RJ_ARITH_SEMANTICS_LOOSE, 1, RJ_ARITH_ALU_OMOD_2, d,
+                                         a, nullptr),
                   0);
         EXPECT_EQ(result[0], 0x40000000U);
       }
