@@ -41,6 +41,7 @@ extern "C" {
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cerrno>
 #include <cstring>
 #include <format>
@@ -134,6 +135,54 @@ struct PreparedMappedSpan {
     }
   }
 };
+
+/// @brief What became of a store offered to the client as a message.
+enum class MessageStore {
+  NotARegister, ///< Not a store this path carries; the caller decides it.
+  Delivered,    ///< The client performed the store.
+  Refused       ///< The client was asked and did not perform it.
+};
+
+/// @brief Send a register-width store to a window the client shared no
+/// descriptor for.
+/// @details A client announces another device's BAR as a DMA window without a
+/// file descriptor: there is no memory behind it to map, only registers the
+/// client emulates or forwards. Such a window is reachable with
+/// VFIO_USER_DMA_WRITE alone, which the client performs as an MMIO access, so a
+/// device can ring the doorbell of an NVMe controller or a NIC the same guest
+/// holds. Only a naturally aligned store of one, two, four or eight bytes that
+/// lies in a single such window is sent. Anything else, and every window that
+/// can be mapped, is left to the caller.
+/// @param[in] ctx Context of the attached client; the caller holds its lock.
+/// @param[in] guest_phys Guest address of the register.
+/// @param[in] data Bytes to store.
+/// @param[in] length Number of bytes at @p data.
+/// @returns What became of the store.
+MessageStore store_by_message(vfu_ctx_t *ctx, uint64_t guest_phys, void *data, std::size_t length) {
+  if (length > sizeof(uint64_t) || !std::has_single_bit(length) || guest_phys % length != 0) {
+    return MessageStore::NotARegister;
+  }
+  const std::size_t sg_entry_size = dma_sg_size();
+  if (sg_entry_size == 0) {
+    return MessageStore::NotARegister;
+  }
+  const std::unique_ptr<std::byte[]> sgl_storage(new (std::nothrow) std::byte[sg_entry_size]{});
+  if (sgl_storage == nullptr) {
+    return MessageStore::NotARegister;
+  }
+  auto *sgl = reinterpret_cast<dma_sg_t *>(sgl_storage.get());
+  if (vfu_addr_to_sgl(ctx, reinterpret_cast<vfu_dma_addr_t>(guest_phys), length, sgl, 1,
+                      PROT_WRITE) != 1 ||
+      vfu_sg_is_mappable(ctx, sgl)) {
+    return MessageStore::NotARegister;
+  }
+  if (vfu_sgl_write(ctx, sgl, 1, data, 0) != 0) {
+    util::Logger::warn(std::format("vfu: the client refused a {}-byte store to {:#x}: {}", length,
+                                   guest_phys, std::strerror(errno)));
+    return MessageStore::Refused;
+  }
+  return MessageStore::Delivered;
+}
 
 std::unique_ptr<PreparedMappedSpan> prepare_mapped_span(vfu_ctx_t *ctx, uint64_t guest_phys,
                                                         std::size_t length, bool to_guest) {
@@ -1438,6 +1487,19 @@ simdojo::DmaAccessOutcome VfioDeviceHost::copy_guest_memory(uint64_t guest_phys,
   // not, so a transfer reaching past a short mapping is refused whole here.
   if (guest_regions_.reaches_uncovered(guest_phys, length)) {
     return simdojo::DmaAccessOutcome::Faulted;
+  }
+
+  // A grouped host reaches another function's registers through its target
+  // grants, and what those refuse stays refused.
+  if (to_guest && target_grants_ == nullptr) {
+    switch (store_by_message(ctx_, guest_phys, data, length)) {
+    case MessageStore::Delivered:
+      return simdojo::DmaAccessOutcome::Complete;
+    case MessageStore::Refused:
+      return simdojo::DmaAccessOutcome::Faulted;
+    case MessageStore::NotARegister:
+      break;
+    }
   }
 
   VfioTargetGrants::PrepareResult targets;

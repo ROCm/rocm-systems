@@ -76,6 +76,16 @@ IOVA is denied rather than reinterpreted as ordinary guest RAM. GPU peer
 effects cross the modeled local fabric. Ordinary guest RAM uses its usual
 descriptor-backed VFIO-user DMA map and never routes through the GPU fabric.
 
+A function served on its own has no node to decode a descriptorless map
+against. There the map can only name a device another process or QEMU itself
+emulates, such as an NVMe controller or a NIC, announced by a QEMU built with
+`vfio-user-pci.x-peer-mmio=on`. The host does not map such a window. It sends a
+naturally aligned store of one, two, four or eight bytes that lies inside it to
+the client as `VFIO_USER_DMA_WRITE`, which QEMU performs as an MMIO access, so
+a GPU kernel can ring that device's doorbell. Longer or unaligned transfers and
+all reads of such a window stay faults. A function served in a group does not
+take this path: what its target grants refuse stays refused.
+
 A former nonstandard peer transport is removed from the active source and
 launch path. Runs that depended on it are historical controls, not evidence
 for the current stock-transport gate. The peer endpoint does not advertise
