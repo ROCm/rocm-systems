@@ -225,7 +225,7 @@ class Kernel {
     bool hasFuncPreferredShmemCarveout_;  //!< context/function-level override was set
     int groupMemCarveout_;                //!< effective LDS carveout; -1 selects device default
     uint32_t coarseMemCarveout_;      //!< LDS coarse carveout (enum value as opposed to percentage)
-    uint8_t numNamedBarriers_;        //!< Number of named barriers in the kernel
+    uint8_t namedBarGroups_;        //!< Number of named barriers in the kernel
   };
 
   //! Default constructor

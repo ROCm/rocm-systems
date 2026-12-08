@@ -59,7 +59,7 @@ bool Kernel::postLoad() {
     metadataKernelDescriptor_ = descriptor;
     metadata_preload_length_ = descriptor->kernarg_preload.length;
     metadata_preload_offset_ = descriptor->kernarg_preload.offset;
-    workGroupInfo_.numNamedBarriers_ = (descriptor->compute_pgm_rsrc3 >> 14) & 0x7;
+    workGroupInfo_.namedBarGroups_ = (descriptor->compute_pgm_rsrc3 >> 14) & 0x7;
   }
 
   hsaStatus = Hsa::executable_symbol_get_info(
