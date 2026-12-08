@@ -872,8 +872,7 @@ static const rcclArchThresholds rcclArchThresholds_gfx942 = {
   .forceCeScratch = true,
   .bcRingLLMaxBytes = 0,
   .bcRingLL128MaxBytes = 0,
-  // Off until an A/B on gfx942; RCCL_DDA_IPC_BANKED_SCRATCH=1 turns it on.
-  .ddaIpcBankedScratch = false,
+  .ddaIpcBankedScratch = true,
   // DDA IPC tree AllReduce up to 4 MiB is one kernel: it copies its own input, no copy before the launch.
   .ddaArTreeKernelCopyMaxBytes = 4ULL*1024*1024,
 };
