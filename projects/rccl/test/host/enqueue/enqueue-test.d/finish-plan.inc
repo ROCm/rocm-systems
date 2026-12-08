@@ -481,3 +481,37 @@ TEST_F(EnqueueMicrotest, FinishPlan_KernelArgsSize_IsSixteenNotEightAligned_Isol
       << "no input produced a size where 16- and 8-alignment differ, so this "
          "test cannot tell them apart -- widen the sweep";
 }
+
+// Covers the helper only. ncclKernelMain's FINI call site runs on the device, so reverting it to
+// profilerEnabled(0) still passes these host tests.
+TEST_F(EnqueueMicrotest, DevWorkBatchProfiler_UnprofiledFirstProfiledSecond_RequiresFinalSync) {
+  ncclDevWorkP2p works[2]{};
+  works[1].profilerEnabled = 1;
+
+  EXPECT_TRUE(ncclDevWorkBatchHasProfiler(ncclDevWorkTypeP2p, reinterpret_cast<const char*>(works),
+                                          sizeof(works[0]), 2));
+  works[1].profilerEnabled = 0;
+  EXPECT_FALSE(ncclDevWorkBatchHasProfiler(ncclDevWorkTypeP2p, reinterpret_cast<const char*>(works),
+                                           sizeof(works[0]), 2));
+  works[0].profilerEnabled = 1;
+  EXPECT_FALSE(ncclDevWorkBatchHasProfiler(ncclDevWorkTypeP2p, reinterpret_cast<const char*>(works),
+                                           sizeof(works[0]), 0))
+    << "an empty batch has nothing to sync";
+}
+
+TEST_F(EnqueueMicrotest, DevWorkBatchProfiler_CollectiveAndBroadcastBatches) {
+  ncclDevWorkColl colls[2]{};
+  colls[1].profilerEnabled = 1;
+  EXPECT_TRUE(ncclDevWorkBatchHasProfiler(ncclDevWorkTypeColl, reinterpret_cast<const char*>(colls),
+                                          sizeof(colls[0]), 2));
+  colls[1].profilerEnabled = 0;
+  EXPECT_FALSE(ncclDevWorkBatchHasProfiler(ncclDevWorkTypeColl, reinterpret_cast<const char*>(colls),
+                                           sizeof(colls[0]), 2));
+  // All-ones storage would read as a profiled collective, so only the broadcast branch passes this.
+  // A broadcast work is smaller than a collective one, so size the storage for collectives to keep
+  // that misread in bounds.
+  alignas(16) char bcasts[2 * sizeof(ncclDevWorkColl)];
+  std::memset(bcasts, 0xFF, sizeof(bcasts));
+  EXPECT_FALSE(ncclDevWorkBatchHasProfiler(ncclDevWorkTypeBcast, bcasts, sizeof(ncclDevWorkBcast), 2))
+    << "broadcast works are never profiled";
+}
