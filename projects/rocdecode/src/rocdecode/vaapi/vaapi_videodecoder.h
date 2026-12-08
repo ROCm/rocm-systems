@@ -191,7 +191,10 @@ private:
     rocDecStatus CreateDecoderConfig();
     rocDecStatus CreateSurfaces();
     rocDecStatus CreateContext();
+    rocDecStatus DestroySurfacesAndContext();
     rocDecStatus DestroyDataBuffers();
+    // A failed reconfiguration leaves the decoder without a VA context until a later reconfiguration succeeds
+    bool IsConfigured() const { return va_context_id_ != 0; }
 };
 
 // The VaContext singleton class providing access to the the GPU VA services
