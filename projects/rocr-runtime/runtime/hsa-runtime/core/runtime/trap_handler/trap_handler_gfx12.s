@@ -158,13 +158,13 @@
 .set SAMPLE_OFF_HW_ID                              , 0x20         // Combined HW_ID (HW_ID1 + HW_ID2)
 .set SAMPLE_OFF_SNAPSHOT_DATA                      , 0x24         // Performance snapshot data
 .set SAMPLE_OFF_CORRELATION                        , 0x38         // doorbell + dispatch id
-.set SAMPLE_OFF_BUF_WRITTEN_VAL                    , 0x10         // Offset to buf_written_val0/1 in pcs_sampling_data_t
-.set SAMPLE_OFF_WATERMARK_FIELD                    , 0x14         // Offset to watermark field in pcs_sampling_data_t
-.set SAMPLE_OFF_BUF_SIZE                           , 0x8          // Offset to buf_size in pcs_sampling_data_t
-.set SAMPLE_OFF_DONE_SIG0                          , 0x18         // Offset for done_sig0 (hsa_signal_t handle for buffer 0)
-.set SAMPLE_OFF_SIGNAL_VALUE                       , 0x8          // Offset within signal structure to value field
-.set SAMPLE_OFF_SIGNAL_EVENT_ID                    , 0x18         // Offset within signal structure to event_id field
-.set SAMPLE_OFF_EVENT_MAILBOX_PTR                  , 0x10         // Offset for event mailbox pointer for current PC sampling buffer
+.set PCSDATA_OFF_BUF_WRITTEN_VAL                   , 0x10         // Offset to buf_written_val0/1 in pcs_sampling_data_t
+.set PCSDATA_OFF_WATERMARK_FIELD                   , 0x14         // Offset to watermark field in pcs_sampling_data_t
+.set PCSDATA_OFF_BUF_SIZE                          , 0x8          // Offset to buf_size in pcs_sampling_data_t
+.set PCSDATA_OFF_DONE_SIG0                         , 0x18         // Offset for done_sig0 (hsa_signal_t handle for buffer 0)
+.set SIGNAL_OFF_VALUE                              , 0x8          // Offset within signal structure to value field
+.set SIGNAL_OFF_EVENT_ID                           , 0x18         // Offset within signal structure to event_id field
+.set SIGNAL_OFF_EVENT_MAILBOX_PTR                  , 0x10         // Offset for event mailbox pointer for current PC sampling buffer
 
 .set WAVE_ID_MASK                                  , 0x1f         // Mask to extract Wave ID from TTMP register.
 .set WAVE_ID_WG_BIT_POSITION                       , 25           // Wave ID is stored in bits [29:25] of ttmp8, so we need to shift it right by 25 bits.
@@ -616,7 +616,7 @@
 
   s_cbranch_scc1    .lost_sample                            // If ttmp5 > 0, index is too large, treat as lost sample.
 
-  s_load_b32        ttmp5, ttmp[14:15], SAMPLE_OFF_BUF_SIZE, scope:SCOPE_CU // ttmp5 = pcs_sampling_data_t.buf_size
+  s_load_b32        ttmp5, ttmp[14:15], PCSDATA_OFF_BUF_SIZE, scope:SCOPE_CU // ttmp5 = pcs_sampling_data_t.buf_size
   v_readlane_b32    ttmp4, v0, 0                            // ttmp4 = sample_index_for_current_sample (from v0)
   s_wait_kmcnt      0                                       // Wait for buf_size load.
 
@@ -1006,11 +1006,11 @@
   // Calculate offset to buf_written_val for current buffer
   // buf_written_val0 at offset 0x10, buf_written_val1 at offset 0x20
   s_bfe_u32         ttmp13, ttmp1, (TTMP1_BUF_ID_BIT_POSITION | 1 << 16) // Extract buffer_id from ttmp1[25] into scratch register
-  s_mulk_i32        ttmp13, SAMPLE_OFF_BUF_WRITTEN_VAL              // Multiply buffer_id by 16 (0x10) to get offset
+  s_mulk_i32        ttmp13, PCSDATA_OFF_BUF_WRITTEN_VAL              // Multiply buffer_id by 16 (0x10) to get offset
   s_add_u32         ttmp14, ttmp14, ttmp13                          // Add offset to TMA base (low)
   s_addc_u32        ttmp15, ttmp15, 0                       // Add carry to TMA base (high)
 
-  // ttmp[14:15] now points to buf_written_valX - SAMPLE_OFF_BUF_WRITTEN_VAL
+  // ttmp[14:15] now points to buf_written_valX - PCSDATA_OFF_BUF_WRITTEN_VAL
   // Atomically increment the chosen buf_written_val.
   // v0 = 0 (value to add - low part), v1 = 1 (value to add - high part, effectively just adding 1 to uint32_t)
 
@@ -1019,7 +1019,7 @@
  
   // Perform atomic add and return previous value
   // Use SYSTEM scope to push through the GL2 cache.
-  global_atomic_add_u32 v0, v0, v1, ttmp[14:15], offset:SAMPLE_OFF_BUF_WRITTEN_VAL, scope:SCOPE_SYS th:TH_ATOMIC_RETURN
+  global_atomic_add_u32 v0, v0, v1, ttmp[14:15], offset:PCSDATA_OFF_BUF_WRITTEN_VAL, scope:SCOPE_SYS th:TH_ATOMIC_RETURN
   s_wait_loadcnt    0
 
   // Check Watermark and Signal Host
@@ -1028,13 +1028,13 @@
   // ttmp[4:5] holds backup of original shader's v[2:3]
   // ttmp[10:11] holds original shader's [exec_lo,exec_hi]
   // ttmp13 is free
-  // ttmp[14:15] = TMA + buffer_id * SAMPLE_OFF_BUF_WRITTEN_VAL
+  // ttmp[14:15] = TMA + buffer_id * PCSDATA_OFF_BUF_WRITTEN_VAL
   // EXEC=0x1
 
   s_mov_b32         exec_lo, ttmp4  // backup v2 to exec_lo
   s_mov_b32         ttmp13, ttmp5   // backup v3 to ttmp13
 
-  s_load_b32        ttmp5, ttmp[14:15], SAMPLE_OFF_WATERMARK_FIELD, scope:SCOPE_CU            // load watermark threshold into ttmp5
+  s_load_b32        ttmp5, ttmp[14:15], PCSDATA_OFF_WATERMARK_FIELD, scope:SCOPE_CU            // load watermark threshold into ttmp5
   v_readlane_b32    ttmp4, v0, 0                            // Get previous written count
   s_add_u32         ttmp4, ttmp4, 1                         // Find current sample count (previous + 1)
   s_wait_kmcnt      0                                       // wait for watermark to load
@@ -1062,7 +1062,7 @@
   // Load the hsa_signal_t handle for the current buffer.
   // done_sig0 is at offset 0x18. done_sig1 is at 0x28.
   // addr = ttmp[14:15] + 0x18 + (buffer_id * 0x10).
-  s_load_b64        ttmp[14:15], ttmp[14:15], SAMPLE_OFF_DONE_SIG0, scope:SCOPE_CU // load done_sig into ttmp[14:15]
+  s_load_b64        ttmp[14:15], ttmp[14:15], PCSDATA_OFF_DONE_SIG0, scope:SCOPE_CU // load done_sig into ttmp[14:15]
   s_wait_kmcnt      0                                       // Wait for done signal to load
 
   // Zero out the signal value to notify host
@@ -1072,11 +1072,11 @@
   v_writelane_b32   v3, ttmp15, 0                           // Put signal address into v[2:3]
 
   // Write to signal value field (offset 0x8 within signal structure); namely amd_signal_t.value=v[0:1]
-  global_store_b64  v[2:3], v[0:1], off, offset:SAMPLE_OFF_SIGNAL_VALUE, scope:SCOPE_SYS
+  global_store_b64  v[2:3], v[0:1], off, offset:SIGNAL_OFF_VALUE, scope:SCOPE_SYS
 
   // Load event ID and mailbox pointer for interrupt generation
-  s_load_b32        ttmp13, ttmp[14:15], SAMPLE_OFF_SIGNAL_EVENT_ID, scope:SCOPE_CU // load event_id into ttmp13
-  s_load_b64        ttmp[14:15], ttmp[14:15], SAMPLE_OFF_EVENT_MAILBOX_PTR, scope:SCOPE_CU     // load event mailbox ptr into 14:15
+  s_load_b32        ttmp13, ttmp[14:15], SIGNAL_OFF_EVENT_ID, scope:SCOPE_CU // load event_id into ttmp13
+  s_load_b64        ttmp[14:15], ttmp[14:15], SIGNAL_OFF_EVENT_MAILBOX_PTR, scope:SCOPE_CU     // load event mailbox ptr into 14:15
   s_wait_kmcnt      0
 
   // Check if interrupt should be sent (null mailbox or zero event_id means no interrupt)
@@ -1115,7 +1115,7 @@
   // ttmp[2:5] = backup of the user's v[0:3]
   // ttmp[10:11] users data to backup
   // ttmp13 is free
-  // ttmp[14:15] = TMA + buffer_id * SAMPLE_OFF_BUF_WRITTEN_VAL (or free if we come from above .send_signal path)
+  // ttmp[14:15] = TMA + buffer_id * PCSDATA_OFF_BUF_WRITTEN_VAL (or free if we come from above .send_signal path)
 
   // Restore original v[2:3] from ttmp[4:5]
   v_writelane_b32   v2, ttmp4, 0                            // restore v[2:3] to user data
