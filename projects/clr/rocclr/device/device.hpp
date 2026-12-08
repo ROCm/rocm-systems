@@ -2219,8 +2219,12 @@ class Device : public RuntimeObject {
    *
    * @param va_addr Virtual Address ptr
    * @param access_flags_ptr Access permissions to be filled
+   * @param access_location Location whose access is queried (device or a host location)
+   * @param numaNode NUMA node id for VmmLocationType::kHostNuma, ignored otherwise
    */
-  virtual bool GetMemAccess(void* va_addr, VmmAccess* access_flags_ptr) const = 0;
+  virtual bool GetMemAccess(void* va_addr, VmmAccess* access_flags_ptr,
+                            VmmLocationType access_location = VmmLocationType::kDevice,
+                            int numaNode = -1) const = 0;
 
   /**
    * Validate Access permisions for a virtual memory object.

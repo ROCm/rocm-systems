@@ -2764,7 +2764,13 @@ bool Device::ValidateMemAccess(amd::Memory& amd_mem_obj, bool read_write) const 
 }
 
 // ================================================================================================
-bool Device::GetMemAccess(void* va_addr, VmmAccess* access_flags_ptr) const {
+bool Device::GetMemAccess(void* va_addr, VmmAccess* access_flags_ptr,
+                          VmmLocationType access_location, int numaNode) const {
+  if (access_location != VmmLocationType::kDevice) {
+    // PAL does not track VMM access per host location.
+    LogPrintfError("Host location access query is not supported: 0x%x \n", va_addr);
+    return false;
+  }
   amd::Memory* phys_mem_obj = amd::MemObjMap::FindMemObj(va_addr);
   if (phys_mem_obj == nullptr) {
     // If the phys_mem_obj is null, the check if this is a valid va_addr, but not-mapped,

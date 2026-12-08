@@ -309,6 +309,90 @@ HIP_TEST_CASE(Unit_hipMemGetAccess_NegTst) {
   CTX_DESTROY();
 }
 
+#if __linux__
+/**
+ * Test Description
+ * ------------------------
+ *    - Create a VM mapped to device memory and query hipMemGetAccess() with
+ * host locations. Validate that the flags granted to the host through
+ * hipMemSetAccess() are returned, that a mapping given device access only
+ * reports hipMemAccessFlagsProtNone for the host, and that an out-of-range
+ * HostNuma id is rejected.
+ * ------------------------
+ *    - unit/virtualMemoryManagement/hipMemSetGetAccess.cc
+ * Test requirements
+ * ------------------------
+ *    - HIP_VERSION >= 7.2
+ */
+HIP_TEST_CASE(Unit_hipMemGetAccess_HostLocation) {
+  size_t granularity = 0;
+  constexpr int N = DATA_SIZE;
+  size_t buffer_size = N * sizeof(int);
+  CTX_CREATE();
+  int deviceId = 0;
+  hipDevice_t device;
+  HIP_CHECK(hipDeviceGet(&device, deviceId));
+  checkVMMSupported(device);
+  hipMemAllocationProp prop{};
+  prop.type = hipMemAllocationTypePinned;
+  prop.location.type = hipMemLocationTypeDevice;
+  prop.location.id = device;
+  HIP_CHECK(
+      hipMemGetAllocationGranularity(&granularity, &prop, hipMemAllocationGranularityMinimum));
+  REQUIRE(granularity > 0);
+  size_t size_mem = ((granularity + buffer_size - 1) / granularity) * granularity;
+  hipMemGenericAllocationHandle_t handle;
+  void* ptrA;
+  HIP_CHECK(hipMemCreate(&handle, size_mem, &prop, 0));
+  HIP_CHECK(hipMemAddressReserve(&ptrA, size_mem, 0, 0, 0));
+  HIP_CHECK(hipMemMap(ptrA, size_mem, 0, handle, 0));
+  HIP_CHECK(hipMemRelease(handle));
+
+  hipMemAccessDesc accessDesc[2] = {};
+  accessDesc[0].location.type = hipMemLocationTypeDevice;
+  accessDesc[0].location.id = device;
+  accessDesc[0].flags = hipMemAccessFlagsProtReadWrite;
+  accessDesc[1].location.type = hipMemLocationTypeHost;
+  accessDesc[1].location.id = 0;
+  accessDesc[1].flags = hipMemAccessFlagsProtReadWrite;
+
+  hipMemLocation hostLocation{};
+  hostLocation.type = hipMemLocationTypeHost;
+  hostLocation.id = 0;
+  unsigned long long flags = 0;  // NOLINT
+
+  SECTION("Device access only") {
+    HIP_CHECK(hipMemSetAccess(ptrA, size_mem, accessDesc, 1));
+    flags = hipMemAccessFlagsProtReadWrite;
+    HIP_CHECK(hipMemGetAccess(&flags, &hostLocation, ptrA));
+    REQUIRE(flags == hipMemAccessFlagsProtNone);
+  }
+
+  SECTION("Device and host access") {
+    HIP_CHECK(hipMemSetAccess(ptrA, size_mem, accessDesc, 2));
+    HIP_CHECK(hipMemGetAccess(&flags, &hostLocation, ptrA));
+    REQUIRE(flags == hipMemAccessFlagsProtReadWrite);
+    hipMemLocation deviceLocation{};
+    deviceLocation.type = hipMemLocationTypeDevice;
+    deviceLocation.id = device;
+    HIP_CHECK(hipMemGetAccess(&flags, &deviceLocation, ptrA));
+    REQUIRE(flags == hipMemAccessFlagsProtReadWrite);
+  }
+
+  SECTION("Invalid HostNuma id") {
+    HIP_CHECK(hipMemSetAccess(ptrA, size_mem, accessDesc, 2));
+    hipMemLocation numaLocation{};
+    numaLocation.type = hipMemLocationTypeHostNuma;
+    numaLocation.id = -1;
+    REQUIRE(hipMemGetAccess(&flags, &numaLocation, ptrA) == hipErrorInvalidValue);
+  }
+
+  HIP_CHECK(hipMemUnmap(ptrA, size_mem));
+  HIP_CHECK(hipMemAddressFree(ptrA, size_mem));
+  CTX_DESTROY();
+}
+#endif
+
 /**
  * Test Description
  * ------------------------
