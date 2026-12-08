@@ -3164,11 +3164,12 @@ class BatchCopyMerger {
   static bool imported(const amd::Memory& mem) { return mem.ipcShared() || mem.vmmImported(); }
 
   // Memory the backend accesses directly from the host (such as fine-grained system memory) makes the
-  // copy path depend on size, which the predicate below does not mirror. Cached per memory object.
+  // copy path depend on size, which the predicate below does not mirror. Cached per memory object; a
+  // memory without a device allocation yet is not merged, and is not allocated here.
   bool hostDirect(amd::Memory& mem) {
     HostDirect& entry = hostDirect_[(reinterpret_cast<uintptr_t>(&mem) >> 6) % kHostDirectSlots];
     if (entry.mem != &mem) {
-      const device::Memory* devMem = mem.getDeviceMemory(*mem.getContext().devices()[0]);
+      const device::Memory* devMem = mem.getDeviceMemory(*mem.getContext().devices()[0], false);
       entry = {&mem, devMem == nullptr || devMem->isHostMemDirectAccess()};
     }
     return entry.direct;
