@@ -735,11 +735,13 @@ DeviceThreadTracer::add_agent(rocprofiler_agent_id_t id, thread_trace_parameter_
 {
     std::unique_lock<std::mutex> lk(agent_mut);
     auto [it, _] = params.insert_or_assign(id, std::move(_params));
+    // Re-configuring an agent replaces any pre-allocated shell so params stay in sync.
+    agents.erase(id);
     // In CODE_OBJECT resource mode on KFD-capable agents, register the lightweight
     // ThreadTracerAgent shell immediately (it defers KFD/GPU allocation until the
     // first code-object load) so non-ROCr runtimes can drive ATT without HSA init.
     if(it->second.resource_mode == ROCPROFILER_THREAD_TRACE_PARAMETER_RESOURCE_MODE_CODE_OBJECT &&
-       is_kfd_supported_agent(id) && agents.find(id) == agents.end())
+       is_kfd_supported_agent(id))
     {
         agents[id] = std::make_unique<ThreadTracerAgent>(it->second, id);
     }
