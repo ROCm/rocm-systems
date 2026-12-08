@@ -129,7 +129,10 @@ public:
 
     /// @brief Deregisters a stream from use
     /// @param hip_stream A HIP stream
-    void deregisterStream(const hipStream_t hip_stream);
+    /// @return The removed stream, or null for a default stream, which is never registered. Dropping the
+    ///         last reference frees the stream's buffers, which synchronizes the device, so the caller
+    ///         must release it only after it has let go of any lock a host function could wait on.
+    std::shared_ptr<IStream> deregisterStream(const hipStream_t hip_stream);
 
     /// @brief Lookup a stream using the hipStream
     /// @param hip_stream A HIP stream

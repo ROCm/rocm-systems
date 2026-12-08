@@ -82,8 +82,12 @@ Stream::ensureAsyncBuffer()
     if (!host_ptr) {
         throw std::runtime_error("Failed to allocate pinned host memory for async buffer");
     }
-    async_buffer.reset(host_ptr);
-    async_buffer_dev_ptr = Context<Hip>::get()->hipHostGetDevicePointer(async_buffer.get(), 0);
+    // Keep the stream unchanged unless every step succeeds, so that a failure is retried by the next
+    // transfer and never leaves a buffer without a size.
+    std::unique_ptr<void, void (*)(void *)> new_buffer{host_ptr, hipHostDeleter};
+    void *dev_ptr        = Context<Hip>::get()->hipHostGetDevicePointer(new_buffer.get(), 0);
+    async_buffer         = std::move(new_buffer);
+    async_buffer_dev_ptr = dev_ptr;
     async_buffer_size    = buffer_size;
 }
 
@@ -165,11 +169,11 @@ StreamMap::registerStream(std::shared_ptr<IStream> stream)
     }
 }
 
-void
+std::shared_ptr<IStream>
 StreamMap::deregisterStream(hipStream_t hip_stream)
 {
     if (isDefaultStream(hip_stream)) {
-        return;
+        return nullptr;
     }
 
     auto itr = StreamMap::from_ptr.find(hip_stream);
@@ -177,7 +181,9 @@ StreamMap::deregisterStream(hipStream_t hip_stream)
         throw std::invalid_argument("Stream is not registered");
     }
 
-    StreamMap::from_ptr.erase(hip_stream);
+    // extract() unlinks the node from the map without destroying it, so the stream moves out of the node
+    // directly into the return value. The node, now holding a null pointer, is destroyed afterward.
+    return std::move(StreamMap::from_ptr.extract(itr).mapped());
 }
 
 std::shared_ptr<std::mutex>

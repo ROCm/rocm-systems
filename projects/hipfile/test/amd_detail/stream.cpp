@@ -19,6 +19,8 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
+#include <future>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include <hip/hip_runtime_api.h>
@@ -201,6 +203,30 @@ TEST_F(HipFileStream, async_buffer_is_allocated_once_on_first_use)
     }
     ASSERT_EQ(stream->asyncBufferHostPtr(), reinterpret_cast<void *>(0x1234));
     ASSERT_EQ(stream->asyncBufferDevPtr(), reinterpret_cast<void *>(0x5678));
+    ASSERT_EQ(stream->asyncBufferSize(), 1U << 20);
+}
+
+// A buffer that was allocated but couldn't be mapped must not be left on the stream: it has no size, so
+// the next transfer would divide by zero working out its chunk count.
+TEST_F(HipFileStream, async_buffer_mapping_failure_is_retried)
+{
+    void *first  = reinterpret_cast<void *>(0x1234);
+    void *second = reinterpret_cast<void *>(0x4321);
+    EXPECT_CALL(mhip, hipStreamGetDevice);
+    EXPECT_CALL(mhip, hipHostMalloc).WillOnce(::testing::Return(first)).WillOnce(::testing::Return(second));
+    EXPECT_CALL(mhip, hipHostGetDevicePointer)
+        .WillOnce(::testing::Throw(Hip::RuntimeError(hipErrorInvalidValue)))
+        .WillOnce(::testing::Return(reinterpret_cast<void *>(0x5678)));
+    EXPECT_CALL(mhip, hipHostFree(first));
+    EXPECT_CALL(mhip, hipHostFree(second));
+    auto stream = stream_map.getStream(nonnull_stream);
+    auto lock   = stream->getLock();
+    ASSERT_THROW(stream->ensureAsyncBuffer(), Hip::RuntimeError);
+    ASSERT_EQ(stream->asyncBufferHostPtr(), nullptr);
+    ASSERT_EQ(stream->asyncBufferSize(), 0U);
+
+    stream->ensureAsyncBuffer();
+    ASSERT_EQ(stream->asyncBufferHostPtr(), second);
     ASSERT_EQ(stream->asyncBufferSize(), 1U << 20);
 }
 
@@ -465,6 +491,33 @@ TEST_F(HipFileStreamExternal, register_and_deregister_with_valid_stream_works)
     EXPECT_CALL(mhip, hipStreamGetDevice);
     ASSERT_EQ(hipFileStreamRegister(nonnull_stream, 0), HIPFILE_SUCCESS);
     ASSERT_EQ(hipFileStreamDeregister(nonnull_stream), HIPFILE_SUCCESS);
+}
+
+// Freeing a stream's buffers synchronizes the device, which waits for host functions on other streams.
+// One of those may be in a hipFile call that needs the driver state lock, so the buffers must be freed
+// after deregistration has let go of it.
+TEST_F(HipFileStreamExternal, deregister_frees_buffers_without_the_state_lock)
+{
+    EXPECT_CALL(mhip, hipStreamGetDevice).Times(::testing::AnyNumber());
+    ASSERT_EQ(hipFileStreamRegister(nonnull_stream, 0), HIPFILE_SUCCESS);
+    {
+        auto stream = Context<DriverState>::get()->getStream(nonnull_stream);
+        auto lock   = stream->getLock();
+        stream->ensureAsyncBuffer();
+    }
+
+    bool freed_without_lock{false};
+    EXPECT_CALL(mhip, hipHostFree).WillOnce([&freed_without_lock](void *) {
+        // Another thread can take the state lock only if this one isn't holding it.
+        auto use_count     = std::async(std::launch::async, [] { return hipFileUseCount(); });
+        freed_without_lock = use_count.wait_for(std::chrono::seconds{5}) == std::future_status::ready;
+        if (!freed_without_lock) {
+            // The other thread is stuck behind this one. Don't wait for it in the future's destructor.
+            std::abort();
+        }
+    });
+    ASSERT_EQ(hipFileStreamDeregister(nonnull_stream), HIPFILE_SUCCESS);
+    ASSERT_TRUE(freed_without_lock);
 }
 
 TEST_F(HipFileStreamExternal, deregister_exception_returns_error)

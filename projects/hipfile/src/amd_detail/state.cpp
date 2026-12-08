@@ -180,8 +180,13 @@ DriverState::registerStream(const hipStream_t hip_stream, uint32_t flags)
 void
 DriverState::deregisterStream(const hipStream_t hip_stream)
 {
-    unique_lock<shared_mutex> ulock{state_mutex};
-    stream_map->deregisterStream(hip_stream);
+    shared_ptr<IStream> stream;
+    {
+        unique_lock<shared_mutex> ulock{state_mutex};
+        stream = stream_map->deregisterStream(hip_stream);
+    }
+    // Released here, outside state_mutex. Freeing the stream's buffers synchronizes the device, which
+    // waits for host functions on other streams, and those may be waiting for state_mutex.
 }
 
 shared_ptr<IStream>
