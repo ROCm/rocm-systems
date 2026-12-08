@@ -34,13 +34,17 @@ static __device__ __forceinline__ int hierPeerDown(ncclTeam scaleUp, int s) {
   return r < 0 ? r + scaleUp.nRanks : r;
 }
 
-// This block's slots for a round on the given rank of scaleUp, one per other package. Rounds alternate
-// between two sets so senders can store a round while the owners' finishers still read the one before.
+// This block's slots for a round on the given LSA rank, nGroups - 1 chunks. Rounds alternate between two sets
+// so senders can store a round while the owners' finishers still read the one before.
+static __device__ char* hierSlotsLsa(ncclDevComm const& comm, ncclDevResourceHandle slotsBuf, int nGroups, int lsaPeer,
+                                     uint64_t round, size_t chunkBytes) {
+  size_t roundBytes = size_t(nGroups - 1) * chunkBytes;
+  return (char*)ncclGetResourceBufferLsaPointer(comm, slotsBuf, lsaPeer) + (2 * blockIdx.x + (round & 1)) * roundBytes;
+}
+// The same on the given rank of scaleUp, one slot per other package.
 static __device__ char* hierSlots(ncclDevComm const& comm, ncclTeam scaleUp, ncclDevResourceHandle slotsBuf, int peer,
                                   uint64_t round, size_t chunkBytes) {
-  size_t roundBytes = size_t(scaleUp.nRanks - 1) * chunkBytes;
-  return (char*)ncclGetResourceBufferLsaPointer(comm, slotsBuf, ncclTeamRankToLsa(comm, scaleUp, peer)) +
-         (2 * blockIdx.x + (round & 1)) * roundBytes;
+  return hierSlotsLsa(comm, slotsBuf, scaleUp.nRanks, ncclTeamRankToLsa(comm, scaleUp, peer), round, chunkBytes);
 }
 
 // How the hierarchical kernels run reduceBatch: non-temporal loads through the global aperture, the
@@ -99,33 +103,37 @@ static __device__ void hierReduceFinish(ncclDevComm const& comm, ncclTeam scaleI
     /*srcPtrCommonMask=*/aligned ? 15u : 0u, /*getSrcPtrMasked=*/[&] __device__(int) -> unsigned { return 0u; });
 }
 
-// This block's row of the flags buffer on the given rank of scaleUp.
-static __device__ uint64_t* hierFlagRow(ncclDevComm const& comm, ncclTeam scaleUp, ncclDevResourceHandle flagsBuf,
-                                        int peer) {
-  return (uint64_t*)ncclGetResourceBufferLsaPointer(comm, flagsBuf, ncclTeamRankToLsa(comm, scaleUp, peer)) +
-         blockIdx.x * ncclSymkHierFlagsPerBlock(scaleUp.nRanks);
+// This block's row of the flags buffer, sized for nGroups packages, on the given LSA rank.
+static __device__ uint64_t* hierFlagRowLsa(ncclDevComm const& comm, ncclDevResourceHandle flagsBuf, int nGroups,
+                                           int lsaPeer) {
+  return (uint64_t*)ncclGetResourceBufferLsaPointer(comm, flagsBuf, lsaPeer) +
+         blockIdx.x * ncclSymkHierFlagsPerBlock(nGroups);
+}
+
+// Raises flag base + s on the rank of team s + 1 places up from ours (Up) or down from ours (!Up), for each
+// other rank of team, in rows sized for nGroups packages, after a system-scope release.
+template <bool Up>
+static __device__ void hierRaise(ncclDevComm const& comm, ncclTeam team, ncclDevResourceHandle flagsBuf, int nGroups,
+                                 int base, uint64_t value) {
+  cuda::atomic_thread_fence(cuda::memory_order_release, cuda::thread_scope_system);
+  NVCC_PRAGMA_UNROLL_DISABLED
+  for (int s = 0; s < team.nRanks - 1; s++) {
+    int peer = Up ? hierPeerUp(team, s) : hierPeerDown(team, s);
+    cuda::atomic_ref<uint64_t>(hierFlagRowLsa(comm, flagsBuf, nGroups, ncclTeamRankToLsa(comm, team, peer))[base + s])
+      .store(value, cuda::memory_order_relaxed);
+  }
 }
 
 // Raises flag base + s on the rank of scaleUp s + 1 places up from ours, after a system-scope release.
 static __device__ void hierRaiseUp(ncclDevComm const& comm, ncclTeam scaleUp, ncclDevResourceHandle flagsBuf, int base,
                                    uint64_t value) {
-  cuda::atomic_thread_fence(cuda::memory_order_release, cuda::thread_scope_system);
-  NVCC_PRAGMA_UNROLL_DISABLED
-  for (int s = 0; s < scaleUp.nRanks - 1; s++) {
-    cuda::atomic_ref<uint64_t>(hierFlagRow(comm, scaleUp, flagsBuf, hierPeerUp(scaleUp, s))[base + s])
-      .store(value, cuda::memory_order_relaxed);
-  }
+  hierRaise</*Up=*/true>(comm, scaleUp, flagsBuf, scaleUp.nRanks, base, value);
 }
 
 // Raises flag base + s on the rank of scaleUp s + 1 places down from ours, after a system-scope release.
 static __device__ void hierRaiseDown(ncclDevComm const& comm, ncclTeam scaleUp, ncclDevResourceHandle flagsBuf,
                                      int base, uint64_t value) {
-  cuda::atomic_thread_fence(cuda::memory_order_release, cuda::thread_scope_system);
-  NVCC_PRAGMA_UNROLL_DISABLED
-  for (int s = 0; s < scaleUp.nRanks - 1; s++) {
-    cuda::atomic_ref<uint64_t>(hierFlagRow(comm, scaleUp, flagsBuf, hierPeerDown(scaleUp, s))[base + s])
-      .store(value, cuda::memory_order_relaxed);
-  }
+  hierRaise</*Up=*/false>(comm, scaleUp, flagsBuf, scaleUp.nRanks, base, value);
 }
 
 // Spins until each of the n flags starting at flags reaches target, then orders the caller's later

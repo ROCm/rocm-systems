@@ -269,6 +269,8 @@ NCCL_PARAM(SymRsGinChunkSize, "SYM_RS_GIN_CHUNK_SIZE", -1)
 NCCL_PARAM(SymGinBuffMaxSize, "SYM_GINBUFF_MAX_SIZE", 0)
 // Pipelining in the hierarchical AllReduce. -1 = tuned, 0 or 1 = forced.
 NCCL_PARAM(SymHierPipeline, "SYM_HIER_PIPELINE", -1)
+// Levels of the hierarchical AllReduce. -1 = tuned, 2 or 3 = forced; 3 needs a comm of whole nodes of packages.
+NCCL_PARAM(SymHierArLevels, "SYM_HIER_AR_LEVELS", -1)
 // Blocks and chunk bytes of the hierarchical kernels. 0 = tuned.
 NCCL_PARAM(SymHierCtas, "SYM_HIER_CTAS", 0)
 NCCL_PARAM(SymHierChunkBytes, "SYM_HIER_CHUNK_BYTES", 0)
@@ -498,6 +500,23 @@ static int computeHierScaleInSize(struct ncclComm* comm) {
   return size;
 }
 
+// Ranks per host when the comm spans two or more hosts of equal runs of consecutive ranks, each a whole number of
+// packages; 0 otherwise.
+static int computeHierNodeSize(struct ncclComm* comm, int scaleIn) {
+  struct ncclPeerInfo* peerInfo = comm->peerInfo;
+  if (peerInfo == nullptr || scaleIn <= 0) return 0;
+
+  int size = 1;
+  while (size < comm->nRanks && peerInfo[size].hostHash == peerInfo[0].hostHash) size++;
+  if (size == comm->nRanks || comm->nRanks % size != 0 || size % scaleIn != 0) return 0;
+
+  for (int r = 1; r < comm->nRanks; r++) {
+    if ((peerInfo[r].hostHash == peerInfo[r - 1].hostHash) != (r % size != 0)) return 0;
+  }
+  INFO(NCCL_INIT, "Symmetric hierarchical node size = %d (nRanks %d)", size, comm->nRanks);
+  return size;
+}
+
 // Packages the hierarchical kernels (AllGather, ReduceScatter and AllReduce) span, or 0 where they can't run: they
 // need gfx1250 in partition mode and an LSA team of at least two equal packages, so there is a cross-package hop to
 // save.
@@ -518,11 +537,12 @@ static uint32_t ncclSymkHierFitChunk(struct ncclComm* comm, size_t want) {
 
 // Launch settings of the hierarchical kernels, one case per kernel. The hierarchical AllReduce is tuned by sweeps
 // of threads, pipeline, blocks and chunk on float sum with registered buffers. NCCL_SYM_HIER_CHUNK_BYTES overrides
-// the ReduceScatter and AllReduce chunk and NCCL_SYM_HIER_PIPELINE the AllReduce pipeline. The AllGather picks its
+// the ReduceScatter and AllReduce chunk, NCCL_SYM_HIER_PIPELINE the AllReduce pipeline, and NCCL_SYM_HIER_AR_LEVELS
+// the AllReduce levels, of which 3 runs only where the comm spans whole nodes of packages. The AllGather picks its
 // chunk on the device, under the cap init took from NCCL_SYM_HIER_CHUNK_BYTES.
 bool ncclSymkHierLaunchTuning(struct ncclComm* comm, enum ncclSymkKernelId kernelId, size_t nBytes, int nBlocks,
                               struct ncclSymkHierTuning* tuning) {
-  *tuning = ncclSymkHierTuning{nBlocks, 0, false, comm->symkState.kcomm.hierChunkSize};
+  *tuning = ncclSymkHierTuning{nBlocks, 0, false, comm->symkState.kcomm.hierChunkSize, 2};
   size_t chunkOverride = ncclSymkHierChunkBytes();
   switch (kernelId) {
   case ncclSymkKernelId_AllGather_HierLsaST:
@@ -552,7 +572,12 @@ bool ncclSymkHierLaunchTuning(struct ncclComm* comm, enum ncclSymkKernelId kerne
     tuning->blocks = big ? 88 : 64;
     tuning->threads = big ? ncclSymkHierArMaxThreads : ncclSymkMaxThreads;
     tuning->pipeline = big;
-    size_t chunkBytes = big ? 32 << 10 : 128 << 10;
+    int levels = 2;
+    int64_t levelsOverride = ncclParamSymHierArLevels();
+    if (levelsOverride == 2 || levelsOverride == 3) levels = int(levelsOverride);
+    tuning->levels = levels == 3 && comm->symkState.kcomm.hierNodeSize > 0 ? 3 : 2;
+    // The three-level AllReduce syncs with its peers every round, so it takes larger rounds: 128K over 32K on 2 nodes.
+    size_t chunkBytes = big && tuning->levels == 2 ? 32 << 10 : 128 << 10;
     tuning->chunkBytes = ncclSymkHierFitChunk(comm, chunkOverride > 0 ? chunkOverride : chunkBytes);
     int64_t pipelineOverride = ncclParamSymHierPipeline();
     if (pipelineOverride >= 0) tuning->pipeline = pipelineOverride != 0;
@@ -576,6 +601,7 @@ ncclResult_t ncclSymkInitOnce(struct ncclComm* comm) {
     }
 
     symk->kcomm.hierScaleInSize = computeHierScaleInSize(comm);
+    symk->kcomm.hierNodeSize = computeHierNodeSize(comm, symk->kcomm.hierScaleInSize);
     symk->kcomm.hierMaxChunkBytes = static_cast<uint32_t>(ncclSymkHierChunkBytes());
     int hierBlocks = ncclSymkHierRows();
     symk->hierMaxBlocks = hierBlocks;
