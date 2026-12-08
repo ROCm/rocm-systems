@@ -35,6 +35,8 @@
 
 ### Fixed
 
+* `hipFileWriteAsync()` on the fallback path now flushes the file with `fdatasync()` after the last chunk is written, before the stream is released. Previously, the stream could report the write as finished while the data was still in the page cache, and a writeback error was not reported.
+* `hipFileReadAsync()` and `hipFileWriteAsync()` on the fallback path now work when the stream's device is not the calling thread's current device. Previously, queuing the transfer failed with a HIP error.
 * `hipFileReadAsync()`, `hipFileWriteAsync()`, `hipFileStreamRegister()`, and `hipFileStreamDeregister()` no longer crash when given `hipStreamLegacy`. hipFile now treats it as the default stream, like a null stream handle and `hipStreamPerThread`: asynchronous I/O on it runs synchronously, and registering or deregistering it does nothing and returns success.
 * `hipFileRead()`, `hipFileWrite()`, and the asynchronous and batch I/O APIs now fall back to the compatibility path when the amdgpu kernel driver doesn't support AIS (for example, the inbox Linux driver). Previously, they failed with `ENOTTY` ("Inappropriate ioctl for device") or an unrelated error code.
 * `hipFileRead()` and `hipFileWrite()` now return `-hipFileHipDriverError` when a HIP Runtime call fails. Use `hipGetLastError()` or `hipPeekAtLastError()` to retrieve the `hipError_t`. Previously, they returned the negated `hipError_t` (for example, `-999` for `hipErrorUnknown`), which isn't a documented return value.

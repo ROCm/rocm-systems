@@ -282,6 +282,7 @@ Fallback::enqueueAsyncIo(IoType type, std::shared_ptr<IFile> file, std::shared_p
         op->write_result               = false;
         op->committed                  = false;
     }
+    op->chunks_left = chunk_count;
     // Resolve the device pointer before the monitor takes the op: nothing would clean the op up if this threw
     // afterwards.
     auto  op_dev_ptr     = op->devPtr();
@@ -396,6 +397,22 @@ cpuCopyWork(AsyncOp *base_op)
         bytes_transferred += static_cast<size_t>(ret);
     }
     op->chunk_bytes_copied = bytes_transferred;
+
+    // Flush before the stream is released, so that a transfer the stream reports as finished is on
+    // storage, and a writeback error is reported as a failed transfer.
+    while (op->flush_after_chunk) {
+        try {
+            Context<Sys>::get()->fdatasync(op->file->bufferedFd());
+            break;
+        }
+        catch (const std::system_error &e) {
+            if (e.code().value() == EINTR) {
+                continue;
+            }
+            op->bytes_transferred_internal = -1;
+            return;
+        }
+    }
 }
 
 extern "C" {
@@ -431,8 +448,19 @@ async_io_cpu_copy(void *userargs)
     auto          op = static_cast<AsyncOpFallback *>(userargs);
     AsyncCallback callback{*op};
     bool          run = callback.live() && op->bytes_transferred_internal >= 0;
+    if (callback.live()) {
+        // A write is flushed once, by its last file IO stage.
+        bool last_chunk       = op->chunks_left > 0 && --op->chunks_left == 0;
+        op->flush_after_chunk = last_chunk && op->io_type == IoType::Write;
+    }
     if (run) {
-        op->startStats();
+        try {
+            op->startStats();
+        }
+        catch (...) {
+            // The transfer still runs; it just isn't recorded. Nothing may escape into the HIP runtime,
+            // and offload() below must run to release the stream.
+        }
     }
     op->offload(run ? cpuCopyWork : nullptr);
 }

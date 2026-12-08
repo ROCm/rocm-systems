@@ -285,7 +285,8 @@ async_io_cleanup(void *userargs)
     try {
         Context<AsyncMonitor>::get()->completeOp(op);
     }
-    catch (const std::invalid_argument &) {
+    catch (...) {
+        // Nothing may escape into the HIP runtime, which called this.
         if (publish) {
             *bytes_transferred = -hipFileInternalError;
         }

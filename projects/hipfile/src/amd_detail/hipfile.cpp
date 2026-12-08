@@ -8,6 +8,7 @@
 #include "batch/batch.h"
 #include "buffer.h"
 #include "context.h"
+#include "device-guard.h"
 #include "file.h"
 #include "hip.h"
 #include "hipfile.h"
@@ -631,6 +632,8 @@ try {
     // Held while the whole transfer is queued, including a fastpath transfer's fallback stages, so that
     // the stages of two transfers on one HIP stream can't interleave.
     auto stream_lock = stream->getLock();
+    // HIP launches kernels only on the current device, which may not be the stream's.
+    DeviceGuard device_guard{stream->getHipDevice()};
     backend->async_io(io_type, file, buffer, size_p, file_offset_p, buffer_offset_p, bytes_transferred_p,
                       stream);
 

@@ -423,19 +423,27 @@ async_fastpath_copy(void *userArgs)
     }
 
     // Bind the caller's parameters here, on the stream. The pool must not read the caller's memory.
-    const hoff_t buffer_offset = *get_variant_ptr(op->buffer_offset);
-    const hoff_t file_offset   = *get_variant_ptr(op->file_offset);
-    const size_t size          = std::min(*get_variant_ptr(op->size), hipFile::getMaxRwCount());
-    op->buffer_offset.emplace<const hoff_t>(buffer_offset);
-    op->file_offset.emplace<const hoff_t>(file_offset);
-    op->size = size;
+    // Nothing may escape into the HIP runtime, and offload() below must run to release the stream.
+    AsyncOp::Work work = nullptr;
+    try {
+        const hoff_t buffer_offset = *get_variant_ptr(op->buffer_offset);
+        const hoff_t file_offset   = *get_variant_ptr(op->file_offset);
+        const size_t size          = std::min(*get_variant_ptr(op->size), hipFile::getMaxRwCount());
+        op->buffer_offset.emplace<const hoff_t>(buffer_offset);
+        op->file_offset.emplace<const hoff_t>(file_offset);
+        op->size = size;
 
-    if (!paramsValid(op->buffer, size, file_offset, buffer_offset)) {
-        op->bytes_transferred_internal = -hipFileInvalidValue;
-        op->offload(nullptr);
-        return;
+        if (paramsValid(op->buffer, size, file_offset, buffer_offset)) {
+            work = fastpathWork;
+        }
+        else {
+            op->bytes_transferred_internal = -hipFileInvalidValue;
+        }
+    }
+    catch (...) {
+        op->bytes_transferred_internal = -hipFileInternalError;
     }
 
-    op->offload(fastpathWork);
+    op->offload(work);
 }
 }
