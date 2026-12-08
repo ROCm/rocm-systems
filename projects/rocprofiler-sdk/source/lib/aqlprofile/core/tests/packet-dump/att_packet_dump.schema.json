@@ -30,8 +30,46 @@
       "properties": {
         "parameters": {
           "type": "array",
-          "description": "aqlprofile_att_parameter_t entries in call order. An empty list selects aqlprofile's defaults, which is the only request dumped so far.",
-          "maxItems": 0
+          "description": "aqlprofile_att_parameter_t entries in call order. An empty list selects aqlprofile's defaults.",
+          "items": {
+            "$ref": "#/$defs/request_parameter"
+          }
+        }
+      }
+    },
+    "request_parameter": {
+      "type": "object",
+      "description": "One aqlprofile_att_parameter_t entry.",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "value"
+      ],
+      "properties": {
+        "name": {
+          "type": "object",
+          "description": "parameter_name as its enum name and numeric value.",
+          "additionalProperties": false,
+          "required": [
+            "name",
+            "value"
+          ],
+          "properties": {
+            "name": {
+              "type": "string",
+              "description": "Symbolic hsa_ven_amd_aqlprofile_parameter_name_t or aqlprofile_att_parameter_name_ext_t name.",
+              "pattern": "^(HSA_VEN_AMD_AQLPROFILE|AQLPROFILE_ATT)_PARAMETER_NAME_[A-Z0-9_]+$"
+            },
+            "value": {
+              "type": "integer",
+              "description": "Numeric parameter_name value.",
+              "minimum": 0
+            }
+          }
+        },
+        "value": {
+          "description": "The raw 32-bit value union; for PERFCOUNTER_NAME it packs counter_id in bits 0-27 and simd_mask in bits 28-31.",
+          "$ref": "#/$defs/uint32_hex"
         }
       }
     },
@@ -203,7 +241,7 @@
           ],
           "properties": {
             "base": {
-              "description": "Symbolic allocation base used by the target address.",
+              "description": "Symbolic allocation base used by the target address: the base of this case's command allocation.",
               "const": "command_base"
             },
             "offset_bytes": {
@@ -323,10 +361,16 @@
       "description": "One aqlprofile_att_create_packets request and its captured response.",
       "additionalProperties": false,
       "required": [
+        "name",
         "request",
         "response"
       ],
       "properties": {
+        "name": {
+          "type": "string",
+          "description": "Harness label for the parameter set, unique within the document.",
+          "pattern": "^[a-z0-9_]+$"
+        },
         "request": {
           "$ref": "#/$defs/request"
         },
@@ -344,7 +388,6 @@
         "gfx",
         "topology",
         "byte_order",
-        "command_base",
         "att"
       ],
       "properties": {
@@ -366,20 +409,10 @@
           "description": "Byte order used when interpreting raw dword arrays.",
           "const": "little-endian"
         },
-        "command_base": {
-          "description": "Canonical deterministic command-allocation address, or null when the document has no cases.",
-          "oneOf": [
-            {
-              "$ref": "#/$defs/uint64_hex"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
         "att": {
           "type": "array",
-          "description": "ATT cases in generation order.",
+          "description": "ATT cases in generation order. The command allocation's position, and so its base, can differ between cases.",
+          "minItems": 1,
           "items": {
             "$ref": "#/$defs/att_case"
           }

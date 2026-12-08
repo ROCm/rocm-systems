@@ -20,6 +20,7 @@ make_att_json_document(const std::string& gfx);
 
 void
 append_att_json(nlohmann::ordered_json&                        document,
+                const std::string&                             case_name,
                 const std::vector<aqlprofile_att_parameter_t>& parameters,
                 const att_packet_streams&                      streams);
 

@@ -24,8 +24,95 @@ using namespace aqlprofile::packet_dump;
 class aqlprofile_att_packet_golden_test : public aqlprofile_packet_golden_test
 {};
 
-// An empty parameter list selects aqlprofile's defaults.
-const std::vector<aqlprofile_att_parameter_t> att_default_parameters{};
+struct att_case
+{
+    std::string                             name{};
+    std::vector<aqlprofile_att_parameter_t> parameters{};
+};
+
+aqlprofile_att_parameter_t
+att_parameter(uint32_t name, uint32_t value)
+{
+    aqlprofile_att_parameter_t parameter{};
+    parameter.parameter_name = static_cast<hsa_ven_amd_aqlprofile_parameter_name_t>(name);
+    parameter.value          = value;
+    return parameter;
+}
+
+aqlprofile_att_parameter_t
+att_perfcounter(uint32_t counter_id, uint32_t simd_mask)
+{
+    aqlprofile_att_parameter_t parameter{};
+    parameter.parameter_name = HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_PERFCOUNTER_NAME;
+    parameter.counter_id     = counter_id;
+    parameter.simd_mask      = simd_mask;
+    return parameter;
+}
+
+// SDK presets keep rocprofiler-sdk's parameter order: CU target, SE mask, SIMD and buffer size
+// first, then the optional ones.
+std::vector<att_case>
+att_cases(const std::string& gfx)
+{
+    constexpr uint32_t mib = 1u << 20;
+
+    const auto sdk_parameters = [](uint32_t buffer_size) {
+        return std::vector<aqlprofile_att_parameter_t>{
+            att_parameter(HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_COMPUTE_UNIT_TARGET, 1),
+            att_parameter(HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_SE_MASK, 0x1),
+            att_parameter(HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_SIMD_SELECTION, 0xF),
+            att_parameter(HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_ATT_BUFFER_SIZE, buffer_size),
+        };
+    };
+
+    std::vector<att_case> cases = {
+        {"defaults", {}},
+        {"target_cu_1",
+         {att_parameter(HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_COMPUTE_UNIT_TARGET, 1)}},
+        {"target_cu_15",
+         {att_parameter(HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_COMPUTE_UNIT_TARGET, 15)}},
+        {"se_mask_0x3", {att_parameter(HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_SE_MASK, 0x3)}},
+        {"se_mask_0x11", {att_parameter(HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_SE_MASK, 0x11)}},
+        {"se_mask_all", {att_parameter(HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_SE_MASK, ~0u)}},
+        {"simd_select_0x1",
+         {att_parameter(HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_SIMD_SELECTION, 0x1)}},
+        {"occupancy_mode",
+         {att_parameter(HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_OCCUPANCY_MODE, 1)}},
+        {"buffer_size_64mib",
+         {att_parameter(HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_ATT_BUFFER_SIZE, 64 * mib)}},
+        {"rt_timestamp_disabled",
+         {att_parameter(AQLPROFILE_ATT_PARAMETER_NAME_RT_TIMESTAMP,
+                        AQLPROFILE_ATT_PARAMETER_RT_TIMESTAMP_DISABLE)}},
+        {"num_buffers_2", {att_parameter(AQLPROFILE_ATT_PARAMETER_NAME_NUM_BUFFERS, 2)}},
+        {"num_buffers_3", {att_parameter(AQLPROFILE_ATT_PARAMETER_NAME_NUM_BUFFERS, 3)}},
+        {"sdk_defaults", sdk_parameters(128 * mib)},
+        {"rocprofv3_defaults", sdk_parameters(384 * mib)},
+    };
+
+    auto no_intercept = sdk_parameters(384 * mib);
+    no_intercept.push_back(att_parameter(AQLPROFILE_ATT_PARAMETER_NAME_NUM_BUFFERS, 3));
+    cases.push_back({"rocprofv3_no_intercept", std::move(no_intercept)});
+
+    // rocprofiler-sdk rejects exec-mask tracing before gfx12, and rocprofv3 offers activity
+    // counters on gfx9 only.
+    if(gfx == "gfx1201")
+    {
+        cases.push_back(
+            {"exec_mask_trace", {att_parameter(AQLPROFILE_ATT_PARAMETER_NAME_EXEC_MASK_TRACE, 1)}});
+    }
+    else if(gfx == "gfx942")
+    {
+        // rocprofv3 --att-activity 8: its eight SQ counters (gfx942 events from config.yaml),
+        // then PERFCOUNTER_CTRL = 8 - 1.
+        auto activity = sdk_parameters(384 * mib);
+        for(const uint32_t event : {13u, 77u, 104u, 103u, 102u, 108u, 105u, 107u})
+            activity.push_back(att_perfcounter(event, 0xF));
+        activity.push_back(
+            att_parameter(HSA_VEN_AMD_AQLPROFILE_PARAMETER_NAME_PERFCOUNTER_CTRL, 7));
+        cases.push_back({"rocprofv3_att_activity", std::move(activity)});
+    }
+    return cases;
+}
 
 // relocated_allocation_bases() keeps address bits 44 and up at the dump base's 0b010; these flip
 // bit 44 and bits 45-46. The sanitizer allocators occupy 0x5000... and 0x6000....
@@ -221,10 +308,15 @@ TEST_F(aqlprofile_att_packet_golden_test, dump_att_packets)
         ASSERT_TRUE(fs::create_directories(output_directory) || fs::is_directory(output_directory));
 
         auto document = make_att_json_document(architecture.gfx);
-        append_att_json(
-            document,
-            att_default_parameters,
-            generate_att_packet_streams(agent, att_default_parameters, deterministic_address_base));
+        for(const auto& test_case : att_cases(architecture.gfx))
+        {
+            SCOPED_TRACE(test_case.name);
+            append_att_json(document,
+                            test_case.name,
+                            test_case.parameters,
+                            generate_att_packet_streams(
+                                agent, test_case.parameters, deterministic_address_base));
+        }
         write_att_json(output_directory / "create.json", document);
     }
 }
@@ -237,15 +329,19 @@ TEST_F(aqlprofile_att_packet_golden_test, repeated_creates_are_identical)
         select_fixture(architecture.gfx);
         const aqlprofile_agent_handle_t agent = register_packet_agent(architecture.gfx);
 
-        const auto first =
-            generate_att_packet_streams(agent, att_default_parameters, deterministic_address_base);
-        const auto second =
-            generate_att_packet_streams(agent, att_default_parameters, deterministic_address_base);
-        EXPECT_EQ(second.start, first.start);
-        EXPECT_EQ(second.stop, first.stop);
-        EXPECT_EQ(std::memcmp(&second.aql, &first.aql, sizeof(first.aql)), 0);
-        EXPECT_EQ(second.allocations, first.allocations);
-        EXPECT_EQ(second.memory_copies, first.memory_copies);
+        for(const auto& test_case : att_cases(architecture.gfx))
+        {
+            SCOPED_TRACE(test_case.name);
+            const auto first = generate_att_packet_streams(
+                agent, test_case.parameters, deterministic_address_base);
+            const auto second = generate_att_packet_streams(
+                agent, test_case.parameters, deterministic_address_base);
+            EXPECT_EQ(second.start, first.start);
+            EXPECT_EQ(second.stop, first.stop);
+            EXPECT_EQ(std::memcmp(&second.aql, &first.aql, sizeof(first.aql)), 0);
+            EXPECT_EQ(second.allocations, first.allocations);
+            EXPECT_EQ(second.memory_copies, first.memory_copies);
+        }
     }
 }
 
@@ -262,42 +358,46 @@ TEST_F(aqlprofile_att_packet_golden_test, allocation_bases_only_change_address_f
         const aqlprofile_agent_handle_t agent          = register_packet_agent(architecture.gfx);
         const auto                      base_registers = trace_base_registers(architecture.gfx);
 
-        const auto baseline =
-            generate_att_packet_streams(agent, att_default_parameters, deterministic_address_base);
-        for(const uintptr_t allocation_base : allocation_bases)
+        for(const auto& test_case : att_cases(architecture.gfx))
         {
-            SCOPED_TRACE("allocation_base=" + std::to_string(allocation_base));
-            const auto moved =
-                generate_att_packet_streams(agent, att_default_parameters, allocation_base);
-
-            ASSERT_EQ(moved.allocations.size(), baseline.allocations.size());
-            for(size_t index = 0; index < baseline.allocations.size(); ++index)
+            SCOPED_TRACE(test_case.name);
+            const auto baseline = generate_att_packet_streams(
+                agent, test_case.parameters, deterministic_address_base);
+            for(const uintptr_t allocation_base : allocation_bases)
             {
-                auto expected = baseline.allocations.at(index);
-                expected.base = moved.allocations.at(index).base;
-                EXPECT_EQ(moved.allocations.at(index), expected);
+                SCOPED_TRACE("allocation_base=" + std::to_string(allocation_base));
+                const auto moved =
+                    generate_att_packet_streams(agent, test_case.parameters, allocation_base);
+
+                ASSERT_EQ(moved.allocations.size(), baseline.allocations.size());
+                for(size_t index = 0; index < baseline.allocations.size(); ++index)
+                {
+                    auto expected = baseline.allocations.at(index);
+                    expected.base = moved.allocations.at(index).base;
+                    EXPECT_EQ(moved.allocations.at(index), expected);
+                }
+                EXPECT_EQ(moved.memory_copies, baseline.memory_copies);
+                expect_only_ib_target_moved(baseline.aql.start_packet,
+                                            baseline.command_base,
+                                            moved.aql.start_packet,
+                                            moved.command_base);
+                expect_only_ib_target_moved(baseline.aql.stop_packet,
+                                            baseline.command_base,
+                                            moved.aql.stop_packet,
+                                            moved.command_base);
+                EXPECT_GT(expect_addresses_follow_allocations(baseline.start,
+                                                              moved.start,
+                                                              baseline.allocations,
+                                                              moved.allocations,
+                                                              base_registers),
+                          0u);
+                EXPECT_GT(expect_addresses_follow_allocations(baseline.stop,
+                                                              moved.stop,
+                                                              baseline.allocations,
+                                                              moved.allocations,
+                                                              base_registers),
+                          0u);
             }
-            EXPECT_EQ(moved.memory_copies, baseline.memory_copies);
-            expect_only_ib_target_moved(baseline.aql.start_packet,
-                                        baseline.command_base,
-                                        moved.aql.start_packet,
-                                        moved.command_base);
-            expect_only_ib_target_moved(baseline.aql.stop_packet,
-                                        baseline.command_base,
-                                        moved.aql.stop_packet,
-                                        moved.command_base);
-            EXPECT_GT(expect_addresses_follow_allocations(baseline.start,
-                                                          moved.start,
-                                                          baseline.allocations,
-                                                          moved.allocations,
-                                                          base_registers),
-                      0u);
-            EXPECT_GT(expect_addresses_follow_allocations(baseline.stop,
-                                                          moved.stop,
-                                                          baseline.allocations,
-                                                          moved.allocations,
-                                                          base_registers),
-                      0u);
         }
     }
 }
