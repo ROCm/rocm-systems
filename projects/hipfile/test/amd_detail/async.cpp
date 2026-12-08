@@ -470,6 +470,34 @@ TEST_P(HipFileAsyncDefaultStream, failedTransferIsReportedInBytesTransferred)
     ASSERT_EQ(bytes, -hipFileInternalError);
 }
 
+TEST_P(HipFileAsyncDefaultStream, parametersAreReadAfterTheStreamIsSynchronized)
+{
+    expectLookup();
+    expectStreamDevice(0);
+    // Stands in for work queued on the stream earlier that sets the transfer's parameters.
+    EXPECT_CALL(mhip, hipStreamSynchronize(GetParam())).WillOnce([this](hipStream_t) {
+        size          = 256;
+        file_offset   = 1024;
+        buffer_offset = 2048;
+    });
+    EXPECT_CALL(*mbackend, score(_, _, 256, 1024, 2048)).WillOnce(Return(1));
+    EXPECT_CALL(*mbackend, io(IoType::Read, Eq(mfile), Eq(mbuffer), 256, 1024, 2048)).WillOnce(Return(256));
+    ASSERT_EQ(read(), HIPFILE_SUCCESS);
+    ASSERT_EQ(bytes, 256);
+}
+
+TEST_P(HipFileAsyncDefaultStream, parametersMadeInvalidByEarlierWorkFailTheTransfer)
+{
+    expectLookup();
+    expectStreamDevice(0);
+    EXPECT_CALL(mhip, hipStreamSynchronize(GetParam())).WillOnce([this](hipStream_t) {
+        buffer_offset = 4096;
+    });
+    // No IO: mbackend is a strict mock.
+    ASSERT_EQ(read(), HIPFILE_SUCCESS);
+    ASSERT_EQ(bytes, -hipFileInvalidValue);
+}
+
 TEST_P(HipFileAsyncDefaultStream, invalidRegionReturnsErrorWithoutRunning)
 {
     expectLookup();
