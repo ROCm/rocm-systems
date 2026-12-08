@@ -391,8 +391,15 @@ rdc_status_t rdc_diagnostic_run(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group
     return RDC_ST_INVALID_HANDLER;
   }
 
+  // A C caller can pass values that cannot be loaded as a C++ enum.
+  std::underlying_type_t<rdc_diag_level_t> raw_level;
+  memcpy(&raw_level, &level, sizeof(raw_level));
+  if (raw_level < RDC_DIAG_LVL_SHORT || raw_level > RDC_DIAG_LVL_LONG) {
+    return RDC_ST_BAD_PARAMETER;
+  }
   return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)
-      ->rdc_diagnostic_run(group_id, level, config, config_size, response, callback);
+      ->rdc_diagnostic_run(group_id, static_cast<rdc_diag_level_t>(raw_level), config, config_size,
+                           response, callback);
 }
 
 rdc_status_t rdc_test_case_run(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,

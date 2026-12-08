@@ -1638,28 +1638,38 @@ rdc_status_t rdc_field_unwatch(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_
  *
  *  @param[in] group_id The GPU group id.
  *
- *  @param[in] level  The level decides how long the test will run.
- *  The RDC_DIAG_LVL_SHORT only take a few seconds, and the
- *  the RDC_DIAG_LVL_LONG may take up to 15 minutes.
+ *  @param[in] level  RDC_DIAG_LVL_SHORT, RDC_DIAG_LVL_MED or RDC_DIAG_LVL_LONG.
+ *  The level is to decide how long the tests run, a few seconds for
+ *  RDC_DIAG_LVL_SHORT and up to 15 minutes for RDC_DIAG_LVL_LONG. Today every
+ *  level runs the tests of RDC_DIAG_LVL_SHORT.
  *
- *  @param[in] config  Implementation specific configuration. On a handle from
- *  rdc_connect(), NULL is the same as an empty configuration.
+ *  @param[in] config  Implementation specific configuration, which needs no
+ *  terminating NUL. A custom configuration, config not NULL with a config_size
+ *  above 0, is not supported. On a handle from rdc_connect(), NULL is the same
+ *  as an empty configuration.
  *
- *  @param[in] config_size  Length of the configuration.
+ *  @param[in] config_size  Length of the configuration: RDC reads at most
+ *  config_size bytes of config.
  *
  *  @param[inout] response  The detail results of the tests run.
  *
- *  @param[inout] callback  Callback for realtime communication
+ *  @param[inout] callback  Callback for realtime communication, or NULL. RDC
+ *  calls callback->callback with callback->cookie, which can be NULL, and each
+ *  progress message of the run, also on a handle from rdc_connect(). RDC does
+ *  not print the messages. On a handle from rdc_connect() they come from rdcd:
+ *  escape their control characters before printing them, as rdci diag does.
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
  *  @retval ::RDC_ST_GROUP_NOT_FOUND The GPU group does not exist.
+ *  @retval ::RDC_ST_NOT_SUPPORTED config is a custom configuration, regardless
+ *  of its contents. On a handle from rdc_connect(), RDC does not send it to rdcd.
  *  @retval ::RDC_ST_MAX_LIMIT On a handle from rdc_connect(): rdcd already
  *  runs two diagnostics.
  *  @retval ::RDC_ST_CLIENT_ERROR On a handle from rdc_connect(): rdcd cannot
  *  be reached, or the connection failed during the run.
- *  @retval ::RDC_ST_BAD_PARAMETER response is NULL, or, on a handle from
- *  rdc_connect(), the run reported more test cases or GPU results than
- *  rdc_diag_response_t holds.
+ *  @retval ::RDC_ST_BAD_PARAMETER response is NULL, level is none of the three
+ *  levels, or, on a handle from rdc_connect(), the run reported more test cases
+ *  or GPU results than rdc_diag_response_t holds.
  */
 rdc_status_t rdc_diagnostic_run(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
                                 rdc_diag_level_t level, const char* config, size_t config_size,
@@ -1678,21 +1688,26 @@ rdc_status_t rdc_diagnostic_run(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group
  *
  *  @param[in] test_case  The test case to run.
  *
- *  @param[in] config  Implementation specific configuration. On a handle from
- *  rdc_connect(), NULL is the same as an empty configuration.
+ *  @param[in] config  Implementation specific configuration, which needs no
+ *  terminating NUL. On a handle from rdc_connect(), NULL is the same as an
+ *  empty configuration, and the config_size bytes sent to rdcd must be valid
+ *  UTF-8.
  *
- *  @param[in] config_size  Length of the configuration.
+ *  @param[in] config_size  Length of the configuration: RDC reads at most
+ *  config_size bytes of config.
  *
  *  @param[inout] result  The results of the test.
  *
- *  @param[inout] callback  Callback for realtime communication
+ *  @param[inout] callback  Callback for realtime communication, or NULL, as in
+ *  rdc_diagnostic_run().
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
  *  @retval ::RDC_ST_GROUP_NOT_FOUND The GPU group does not exist.
  *  @retval ::RDC_ST_MAX_LIMIT On a handle from rdc_connect(): rdcd already
  *  runs two diagnostics.
  *  @retval ::RDC_ST_CLIENT_ERROR On a handle from rdc_connect(): rdcd cannot
- *  be reached, or the connection failed during the run.
+ *  be reached, the connection failed during the run, or the configuration is
+ *  not valid UTF-8.
  *  @retval ::RDC_ST_BAD_PARAMETER result is NULL, or, on a handle from
  *  rdc_connect(), the run reported more GPU results than rdc_diag_test_result_t
  *  holds.
