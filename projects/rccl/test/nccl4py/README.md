@@ -43,6 +43,7 @@ It exercises:
 | `test_coll_config.py` | All eight collectives select their config binding and pass algorithm settings and the launch completion event to RCCL; RCCL records the event on the collective's stream (1 GPU) |
 | `test_group_window.py` | `register_window()` inside `nccl.core.group()` returns a handle (2 GPUs; self-skips on fewer) |
 | `test_comm_config.py` | `NCCLConfig` RMA fields (`num_rma_ctx`, `num_rma_sig`) reach RCCL: a one-rank `Communicator.init` accepts a valid value and rejects -1 (1 GPU; self-skips without one) |
+| `test_bindings_version.py` | Every versioned struct's `version` stamp is within the loaded RCCL's NCCL release (no GPU; also run by `-m nccl4py_cpu`), and `ncclCommQueryProperties` fills the 2.31 fields (query cases: 1 GPU; self-skip without one) |
 
 The harness also runs an out-of-process `import nccl.bindings` check against
 the uv env after the wheel is installed. The `test_loader_stubs.py` module

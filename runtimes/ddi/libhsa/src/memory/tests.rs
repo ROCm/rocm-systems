@@ -90,6 +90,110 @@ fn completed_memory_workers_are_reaped_without_joining_active_work() {
 }
 
 #[test]
+fn copy_workers_reuse_a_full_wave_and_allow_independent_overflow() {
+    let mut state = MemoryState::new(Arc::new(crate::session::SessionHealth::new()));
+    let stop_workers = AtomicBool::new(false);
+    let timeout = Duration::from_secs(5);
+    // Hold every job until the whole wave has started. Each must run on
+    // a distinct worker, regardless of when the OS schedules the threads.
+    let start_wave = |state: &mut MemoryState| {
+        let mut ids = std::collections::HashSet::new();
+        let mut releases = Vec::new();
+        for _ in 0..MAX_RETAINED_COPY_WORKERS {
+            let (started, worker) = mpsc::channel();
+            let (release, wait) = mpsc::channel();
+            state
+                .submit_copy(
+                    Box::new(move || {
+                        started.send(thread::current().id()).unwrap();
+                        wait.recv_timeout(timeout).unwrap();
+                    }),
+                    &stop_workers,
+                )
+                .unwrap();
+            assert!(ids.insert(worker.recv_timeout(timeout).unwrap()));
+            releases.push(release);
+        }
+        (ids, releases)
+    };
+
+    let (first, releases) = start_wave(&mut state);
+    assert_eq!(state.copy_senders.len(), MAX_RETAINED_COPY_WORKERS);
+    for release in releases {
+        release.send(()).unwrap();
+    }
+    let start = std::time::Instant::now();
+    while !state
+        .copy_senders
+        .iter()
+        .all(|s| s.idle.load(Ordering::Acquire))
+    {
+        assert!(start.elapsed() < timeout);
+        thread::yield_now();
+    }
+
+    let (second, releases) = start_wave(&mut state);
+    assert_eq!(second, first);
+    // Every retained worker now depends on this submission. An overflow
+    // worker must be able to release all of them, including the displaced one.
+    let (started, overflow) = mpsc::channel();
+    state
+        .submit_copy(
+            Box::new(move || {
+                started.send(thread::current().id()).unwrap();
+                for release in releases {
+                    release.send(()).unwrap();
+                }
+            }),
+            &stop_workers,
+        )
+        .unwrap();
+    assert!(!first.contains(&overflow.recv_timeout(timeout).unwrap()));
+    assert_eq!(state.copy_senders.len(), MAX_RETAINED_COPY_WORKERS);
+
+    let workers = state.take_workers();
+    assert!(state.copy_senders.is_empty());
+    assert_eq!(workers.len(), MAX_RETAINED_COPY_WORKERS + 1);
+    for worker in workers {
+        worker.join().unwrap();
+    }
+}
+
+#[test]
+fn disconnect_drains_the_accepted_copy_exactly_once() {
+    let (sender, receiver) = mpsc::sync_channel(1);
+    let sender = CopySender {
+        idle: Arc::new(AtomicBool::new(true)),
+        sender,
+    };
+    let (done, result) = mpsc::channel();
+    assert!(
+        sender
+            .handoff(Box::new(move || done.send(()).unwrap()))
+            .is_ok()
+    );
+    assert!(sender.handoff(Box::new(|| {})).is_err());
+    drop(sender);
+    let job = next_copy(&receiver).unwrap();
+    job();
+    result.try_recv().unwrap();
+    assert!(next_copy(&receiver).is_none());
+}
+
+#[test]
+fn late_cleanup_copy_exits_without_another_shutdown_notification() {
+    let mut state = MemoryState::new(Arc::new(crate::session::SessionHealth::new()));
+    let stopped = AtomicBool::new(true);
+    let (tx, rx) = mpsc::channel();
+    state
+        .submit_copy(Box::new(move || tx.send(()).unwrap()), &stopped)
+        .unwrap();
+    rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(state.copy_senders.is_empty());
+    state.workers.pop().unwrap().join().unwrap();
+}
+
+#[test]
 /// Verifies that pointer info matches the public x86 64 ABI.
 fn pointer_info_matches_the_public_x86_64_abi() {
     assert_eq!(size_of::<HsaAmdPointerInfo>(), 64);
@@ -1228,6 +1332,45 @@ fn vmem_flags_preserve_the_full_abi_width_and_local_cache_policy() {
         assert_eq!(vmem_options(0, (1_u64 << bit) | 2), Err(INVALID_ARGUMENT));
     }
     assert_eq!(vmem_options(2, 0), Err(INVALID_ARGUMENT));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires a qualified GPU and KFD runtime; run in isolation"]
+fn idle_pool_bytes_follow_the_owner_and_public_registration() {
+    use crate::api::memory::allocation::{hsa_amd_memory_pool_allocate, hsa_amd_memory_pool_free};
+    let pool = crate::agent::Agents::gpu_pool(0, GpuPoolKind::Coarse);
+    let snapshot = || {
+        let guard = lock().unwrap();
+        let state = &guard.as_ref().unwrap().memory_state;
+        [GPU_AGENT_BASE, GPU_AGENT_BASE + 1]
+            .map(|handle| state.reclaimable_vram(HsaAgent { handle }))
+    };
+    assert_eq!(crate::hsa_init(), SUCCESS);
+    assert_eq!(snapshot(), [0, 0]);
+    let mut first = std::ptr::null_mut();
+    let mut second = std::ptr::null_mut();
+    // SAFETY: Both outputs are live through publication. Free each registration
+    // exactly once. No pointer is dereferenced after its registration ends.
+    unsafe {
+        assert_eq!(
+            hsa_amd_memory_pool_allocate(pool, 17, 0, &raw mut first),
+            SUCCESS
+        );
+        assert_eq!(hsa_amd_memory_pool_free(first), SUCCESS);
+        let idle = snapshot();
+        assert!(idle[0] >= 4096);
+        assert_eq!(idle[1], 0);
+        assert_eq!(
+            hsa_amd_memory_pool_allocate(pool, 31, 0, &raw mut second),
+            SUCCESS
+        );
+        assert_eq!(first, second);
+        assert_eq!(snapshot(), [0, 0]);
+        assert_eq!(hsa_amd_memory_pool_free(second), SUCCESS);
+        assert_eq!(snapshot(), idle);
+    }
+    assert_eq!(crate::hsa_shut_down(), SUCCESS);
 }
 
 #[cfg(target_os = "linux")]

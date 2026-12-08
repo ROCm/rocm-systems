@@ -699,6 +699,31 @@ TEST_F(SymKernelMaskTest, GenkOnlyCollectives_GenkDisabled_EntireMaskZeroed) {
   EXPECT_EQ(ncclSymkMask(comm_.get(), ncclFuncReduce, ncclDevSum, kTy, /*nElts=*/1024), 0u);
 }
 
+// RCCL never defines SYM_GENK (NCCL_BUILD_SYM_GENK, v2.32.6), so NCCL_SYM_GENK_ENABLE=1 is only a request: the
+// stub reports 0, which keeps the tuner's legacy-kernel re-check (tuning.cc) running for users who set it.
+TEST_F(SymKernelMicrotest, SymGenkEnable_RequestedWithoutSymGenkBuild_ReportsDisabled) {
+  ScopedHook loadParam(g_loadParam, ParamOverride({{"SYM_GENK_ENABLE", 1}}));
+  EXPECT_EQ(ncclParamSymGenkEnable(), 0);
+}
+
+// The one-time warning is spent by whichever test reads the param first, so check it in a re-executed child.
+TEST_F(SymKernelMicrotest, SymGenkEnable_RequestedWithoutSymGenkBuild_WarnsOnce) {
+  ScopedHook loadParam(g_loadParam, ParamOverride({{"SYM_GENK_ENABLE", 1}}));
+  const std::string style = ::testing::GTEST_FLAG(death_test_style);
+  ::testing::GTEST_FLAG(death_test_style) = "threadsafe";
+  EXPECT_EXIT(
+      {
+        int attn = 0;
+        g_ncclDebugLog = [&attn](ncclDebugLogLevel level, unsigned long, const char*, int, const char* msg) {
+          if (level == NCCL_LOG_ATTN && std::strstr(msg, "NCCL_SYM_GENK_ENABLE is set") != nullptr) attn++;
+        };
+        bool const disabled = ncclParamSymGenkEnable() == 0 && ncclParamSymGenkEnable() == 0;
+        _exit(disabled && attn == 1 ? 42 : 1);
+      },
+      ::testing::ExitedWithCode(42), "");
+  ::testing::GTEST_FLAG(death_test_style) = style;
+}
+
 // The direct-NVLink (xGMI) gate moved from ncclSymkAvailable into the mask in v2.32.6; only Genk may survive it.
 TEST_F(SymKernelMaskTest, NotAllDirectNvlink_EveryNonGenkKernelCleared) {
   comm_->symmetricSupport = true;
