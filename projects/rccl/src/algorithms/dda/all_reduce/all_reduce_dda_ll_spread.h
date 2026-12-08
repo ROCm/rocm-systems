@@ -322,4 +322,150 @@ __launch_bounds__(kDdaLLSpreadThreads)
   ddaSetLLEpoch(epochDev, epochLen, blockIdx.x, gridDim.x, flag);
 }
 
+// LL one-shot with its (peer, packet) items spread over a block's threads, for comms with many peers. Each packet folds
+// ranks 0..n-1 in rank order, bitwise the LL one-shot's result, on the LL one-shot's scratch layout, slots and epoch.
+template <typename T>
+#if defined(USE_ROCM)
+__launch_bounds__(kDdaLLSpreadThreads)
+#endif
+  __global__ void ddaAllReduceFlatLLPeerPar(T* const* __restrict__ peerScratch, T* __restrict__ recvbuff,
+                                            const T* __restrict__ sendbuff, size_t count, int selfRank, int nRanks,
+                                            uint32_t* __restrict__ epochDev, int epochLen, size_t bankSize,
+                                            DdaKernelParams params) {
+  __shared__ uint2 ldsIn[kDdaLLSpreadLdsPkts];
+  __shared__ LLPacket16* ldsPeer[kDdaLLSpreadMaxRanks];
+  __shared__ int ldsAborted;
+
+  const size_t nPk = (count * sizeof(T)) >> 3;
+  const size_t slot = ddaLLArSlotPkts(bankSize, nRanks);
+  const size_t chunk = (nPk + gridDim.x - 1) / gridDim.x;
+  const size_t p0 = (size_t)blockIdx.x * chunk < nPk ? (size_t)blockIdx.x * chunk : nPk;
+  const size_t p1 = p0 + chunk < nPk ? p0 + chunk : nPk;
+  const size_t len = p1 - p0;
+  const size_t peerUnits = (size_t)(nRanks - 1) * len;
+  const uint32_t len32 = len > 0 ? (uint32_t)len : 1u;
+  const size_t passPkts = ddaLLSpreadPassPkts(nRanks);
+  const uint32_t* in = reinterpret_cast<const uint32_t*>(sendbuff);
+  uint32_t* out = reinterpret_cast<uint32_t*>(recvbuff);
+  const size_t tid = threadIdx.x;
+  const size_t nthr = blockDim.x;
+  auto unitPeer = [&](size_t u, uint32_t run32) { return (selfRank + 1 + (int)((uint32_t)u / run32)) % nRanks; };
+
+  for (int r = (int)tid; r < nRanks; r += (int)nthr) {
+    ldsPeer[r] = reinterpret_cast<LLPacket16*>(peerScratch[r]);
+  }
+  if (tid == 0) {
+    ldsAborted = 0;
+  }
+  // This thread's first batch of push items, loaded ahead of the epoch barrier.
+  uint32_t d0[kDdaLLSpreadBatch], d1[kDdaLLSpreadBatch];
+  int peer[kDdaLLSpreadBatch];
+  size_t pk[kDdaLLSpreadBatch];
+  auto loadItem = [&](size_t u, int i) {
+    peer[i] = -1;
+    if (u < peerUnits) {
+      peer[i] = unitPeer(u, len32);
+      pk[i] = p0 + (uint32_t)u % len32;
+      d0[i] = in[2 * pk[i]];
+      d1[i] = in[2 * pk[i] + 1];
+    }
+  };
+#pragma unroll
+  for (int i = 0; i < kDdaLLSpreadBatch; ++i) {
+    loadItem(tid + (size_t)i * nthr, i);
+  }
+
+  const uint32_t flag = ddaGetLLEpochInc(epochDev, blockIdx.x, 1);
+  const size_t bankOffsetPkts = (size_t)(flag & 1u) * (bankSize / sizeof(LLPacket16));
+  const LLPacket16* myBase = ldsPeer[selfRank] + bankOffsetPkts;
+
+  // Push: item u = (peer, packet), a batch of loads ahead of its stores.
+  for (size_t base = tid; base < peerUnits; base += nthr * kDdaLLSpreadBatch) {
+    if (base != tid) {
+#pragma unroll
+      for (int i = 0; i < kDdaLLSpreadBatch; ++i) {
+        loadItem(base + (size_t)i * nthr, i);
+      }
+    }
+#pragma unroll
+    for (int i = 0; i < kDdaLLSpreadBatch; ++i) {
+      if (peer[i] >= 0) {
+        LLPacket16* dst = ldsPeer[peer[i]] + bankOffsetPkts + (size_t)selfRank * slot + pk[i];
+        ddaLLStoreLineB128(reinterpret_cast<uint32_t*>(dst), d0[i], flag, d1[i], flag);
+      }
+    }
+  }
+
+  // Per LDS pass: poll every peer's copy of the pass's packets into LDS, stage mine, fold in rank order.
+  bool aborted = false;
+  for (size_t q0 = p0; q0 < p1; q0 += passPkts) {
+    const size_t plen = p1 - q0 < passPkts ? p1 - q0 : passPkts;
+    const size_t pollUnits = (size_t)(nRanks - 1) * plen;
+    const uint32_t plen32 = (uint32_t)plen;
+    if (q0 != p0) {
+      ddaLdsBarrier();  // the previous pass's fold has read its rows
+    }
+    for (size_t base = tid; base < pollUnits; base += nthr * kDdaLLSpreadBatch) {
+      const uint32_t* line[kDdaLLSpreadBatch];
+      size_t row[kDdaLLSpreadBatch];
+      uint32_t mask = 0;
+#pragma unroll
+      for (int i = 0; i < kDdaLLSpreadBatch; ++i) {
+        const size_t u = base + (size_t)i * nthr;
+        line[i] = nullptr;
+        row[i] = 0;
+        if (u < pollUnits) {
+          const int src = unitPeer(u, plen32);
+          const size_t k = (uint32_t)u % plen32;
+          line[i] = reinterpret_cast<const uint32_t*>(myBase + (size_t)src * slot + q0 + k);
+          row[i] = (size_t)src * plen + k;
+          mask |= 1u << i;
+        }
+      }
+      uint32_t e0[kDdaLLSpreadBatch], e1[kDdaLLSpreadBatch];
+      if (!aborted) {
+        aborted = !ddaLLSpreadPoll(line, mask, flag, params, e0, e1);
+      }
+#pragma unroll
+      for (int i = 0; i < kDdaLLSpreadBatch; ++i) {
+        if (((mask >> i) & 1u) != 0) {
+          ldsIn[row[i]] = make_uint2(e0[i], e1[i]);
+        }
+      }
+    }
+    for (size_t k = tid; k < plen; k += nthr) {
+      ldsIn[(size_t)selfRank * plen + k] = make_uint2(in[2 * (q0 + k)], in[2 * (q0 + k) + 1]);
+    }
+    if (aborted) {
+      ldsAborted = 1;
+    }
+    ddaLdsBarrier();
+    // On abort recvbuff stays untouched. The verdict is block-uniform here, so no barrier is split.
+    if (aborted || ldsAborted != 0) {
+      break;
+    }
+    for (size_t k = tid; k < plen; k += nthr) {
+      uint32_t acc0 = ldsIn[k].x;
+      uint32_t acc1 = ldsIn[k].y;
+      for (int r0 = 1; r0 < nRanks; r0 += kDdaLLPeerBatch) {
+        uint2 e[kDdaLLPeerBatch];
+#pragma unroll
+        for (int i = 0; i < kDdaLLPeerBatch; ++i) {
+          e[i] = r0 + i < nRanks ? ldsIn[(size_t)(r0 + i) * plen + k] : make_uint2(0, 0);
+        }
+#pragma unroll
+        for (int i = 0; i < kDdaLLPeerBatch; ++i) {
+          if (r0 + i < nRanks) {
+            ddaLLAddPayload<T>(acc0, acc1, e[i].x, e[i].y);
+          }
+        }
+      }
+      out[2 * (q0 + k)] = acc0;
+      out[2 * (q0 + k) + 1] = acc1;
+    }
+  }
+
+  ddaSetLLEpoch(epochDev, epochLen, blockIdx.x, gridDim.x, flag);
+}
+
 } // namespace dda::common

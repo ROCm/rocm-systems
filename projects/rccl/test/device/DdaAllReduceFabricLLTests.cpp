@@ -4,9 +4,9 @@
  * See LICENSE.txt for license information
  ************************************************************************/
 
-// ddaAllReduceFlatLL and ddaAllReduceSpreadTwoShotLL on one GPU: the host plays the peers by writing LL lines into
-// coherent host scratch. Built twice: rccl-UnitTestsFixtures defines DWORDX4_INTRINSICS_FORCE_OFF (dword re-read),
-// rccl-UnitTests not (b128).
+// ddaAllReduceFlatLL, ddaAllReduceSpreadTwoShotLL and ddaAllReduceFlatLLPeerPar on one GPU: the host plays the peers by
+// writing LL lines into coherent host scratch. Built twice: rccl-UnitTestsFixtures defines DWORDX4_INTRINSICS_FORCE_OFF
+// (dword re-read), rccl-UnitTests not (b128).
 
 #include <chrono>
 #include <cmath>
@@ -251,10 +251,11 @@ class DdaAllReduceFabricLL : public DeviceTestBase {
     return out;
   }
 
-  // Launches kernel, a one-shot or spread instance over T, as rank self_ on bytes_ of send: grid x kOneShotThreads.
+  // Launches kernel, a one-shot, spread or LL peer-parallel instance over T, as rank self_ on bytes_ of send: grid x
+  // threads.
   template <typename T, typename Kernel>
-  void launchLL(Kernel kernel, unsigned grid, const void* send) {
-    kernel<<<dim3(grid), dim3(kOneShotThreads), 0, stream_>>>(
+  void launchLL(Kernel kernel, unsigned grid, const void* send, unsigned threads = kOneShotThreads) {
+    kernel<<<dim3(grid), dim3(threads), 0, stream_>>>(
         peers_.DevPeers<T>(), reinterpret_cast<T*>(dRecv_), static_cast<const T*>(send), bytes_ / sizeof(T), self_,
         nRanks_, dEpoch_, (int)kEpochCells, kBankBytes, DdaKernelParams{peers_.AbortFlag()});
     ASSERT_EQ(hipGetLastError(), hipSuccess);
@@ -271,18 +272,74 @@ class DdaAllReduceFabricLL : public DeviceTestBase {
     reset();
     randomInputs(sizeof(T) == 2, seed);
     HIP_CHECK(hipMemcpy(dSend_, in_[self_].data(), bytes_, hipMemcpyHostToDevice));
+    publishOneShot();
+    ASSERT_NO_FATAL_FAILURE(launchLL<T>(&dda::common::ddaAllReduceFlatLL<T, N>, oneShotGrid(), dSend_));
+    ASSERT_TRUE(peers_.Finishes(stream_, [] {}, kWatchdog)) << "one-shot reference did not finish";
+    ref_ = recvWords();
+  }
+
+  // Every peer's one-shot lines of its words in_ in my scratch under kFlag, but rank held's.
+  void publishOneShot(int held = kHoldNothing) {
+    for (int peer = 0; peer < nRanks_; ++peer) {
+      if (peer != self_ && peer != held) {
+        publishOneShotPeer(peer);
+      }
+    }
+  }
+
+  void publishOneShotPeer(int peer) {
+    for (size_t pk = 0; pk < packets(); ++pk) {
+      const uint32_t* w = &in_[peer][2 * pk];
+      DdaLLHostPeers::PublishLine(line(self_, peer, pk, oneShotSlot()), w[0], w[1], kFlag);
+    }
+  }
+
+  // Every peer holds my one-shot line of every packet under kFlag.
+  void expectOneShotPublished() {
     for (int peer = 0; peer < nRanks_; ++peer) {
       if (peer == self_) {
         continue;
       }
       for (size_t pk = 0; pk < packets(); ++pk) {
-        const uint32_t* w = &in_[peer][2 * pk];
-        DdaLLHostPeers::PublishLine(line(self_, peer, pk, oneShotSlot()), w[0], w[1], kFlag);
+        volatile uint32_t* w = line(peer, self_, pk, oneShotSlot());
+        const uint32_t* mine = &in_[self_][2 * pk];
+        ASSERT_TRUE(w[0] == mine[0] && w[1] == kFlag && w[2] == mine[1] && w[3] == kFlag)
+            << "line to " << peer << " pk " << pk;
       }
     }
-    ASSERT_NO_FATAL_FAILURE(launchLL<T>(&dda::common::ddaAllReduceFlatLL<T, N>, oneShotGrid(), dSend_));
-    ASSERT_TRUE(peers_.Finishes(stream_, [] {}, kWatchdog)) << "one-shot reference did not finish";
-    ref_ = recvWords();
+  }
+
+  // From the one-shot's reference: launches the LL peer-parallel one-shot on grid x threads over T, reading send.
+  template <typename T>
+  void peerParLaunch(unsigned grid, unsigned threads, const void* send, int held = kHoldNothing) {
+    reset();
+    if (send == dRecv_) {
+      HIP_CHECK(hipMemcpy(dRecv_, in_[self_].data(), bytes_, hipMemcpyHostToDevice));
+    }
+    publishOneShot(held);
+    ASSERT_NO_FATAL_FAILURE(launchLL<T>(&dda::common::ddaAllReduceFlatLLPeerPar<T>, grid, send, threads));
+  }
+
+  // recvbuff is the one-shot's bit for bit, every peer has my lines and the epoch cells moved on.
+  void expectPeerParResult() {
+    const std::vector<uint32_t> out = recvWords();
+    for (size_t i = 0; i < out.size(); ++i) {
+      ASSERT_EQ(out[i], ref_[i]) << "word " << i << ", packet " << i / 2;
+    }
+    ASSERT_NO_FATAL_FAILURE(expectOneShotPublished());
+    expectEpochAdvanced();
+  }
+
+  // One LL peer-parallel run over T on nRanks ranks as rank self, out of place or in place, checked against the
+  // one-shot's result on the same inputs.
+  template <typename T>
+  void peerParCase(int nRanks, int self, size_t bytes, unsigned grid, unsigned threads, bool inPlace = false) {
+    SCOPED_TRACE(::testing::Message() << typeName<T>() << ", " << nRanks << " ranks, self " << self << ", " << bytes
+                                      << " B, " << grid << "x" << threads << (inPlace ? ", in place" : ""));
+    ASSERT_NO_FATAL_FAILURE((spreadReference<T, 0>(nRanks, self, bytes, (uint32_t)(nRanks * 7919 + bytes + grid))));
+    ASSERT_NO_FATAL_FAILURE(peerParLaunch<T>(grid, threads, inPlace ? dRecv_ : dSend_));
+    ASSERT_TRUE(peers_.Finishes(stream_, [] {}, kWatchdog)) << "LL peer-parallel one-shot did not finish";
+    expectPeerParResult();
   }
 
   // Peer's lines below packet end in my scratch under flag_: its copy of my shard (kCopyArea) or its reduced shard.
@@ -539,6 +596,64 @@ TEST_F(DdaAllReduceFabricLL, SpreadFollowsTheOneShotAndSkipsStaleLines) {
     clearRecv();
     const int held = flag == kFlag + 1 ? kHoldNothing : kCopyArea;
     ASSERT_NO_FATAL_FAILURE((spreadRunAndCheck<float, 0>(grid, held, kNoAbort, dSend_)));
+  }
+}
+
+// The LL peer-parallel one-shot gives the one-shot's result bits: float, bf16 and half on the launcher's grid for 12
+// ranks at 2 KiB, and 9 ranks with fewer threads than items.
+TEST_F(DdaAllReduceFabricLL, PeerParMatchesOneShotBitwise) {
+  peerParCase<float>(12, kSelf, 2048, 12, 256);
+  peerParCase<bf16>(12, kSelf, 2048, 12, 256);
+  peerParCase<half>(12, 11, 2048, 12, 256);
+  peerParCase<float>(9, 3, 2048, 8, 128);
+  peerParCase<bf16>(9, 0, 1024, 4, 64);
+}
+
+// Several LDS passes on one block, and idle blocks: 50 packets on 16 blocks of 4 leave the last three with none.
+TEST_F(DdaAllReduceFabricLL, PeerParPassesAndIdleBlocks) {
+  peerParCase<float>(12, kSelf, kOneShotBytes, 3, 512);
+  peerParCase<bf16>(12, 5, kOneShotBytes, 3, 512);
+  peerParCase<float>(12, 11, 400, 16, 64);
+  peerParCase<float>(9, kSelf, 400, 16, 64);
+}
+
+// In place: every packet is pushed before its block folds into the same recvbuff range, across passes too.
+TEST_F(DdaAllReduceFabricLL, PeerParInPlaceMatchesOneShotBitwise) {
+  peerParCase<float>(12, kSelf, 2048, 12, 256, /*inPlace=*/true);
+  peerParCase<bf16>(12, 7, kOneShotBytes, 3, 512, /*inPlace=*/true);
+  peerParCase<float>(12, 11, 400, 16, 64, /*inPlace=*/true);
+}
+
+// Rank 0, first in fold order, publishes only once every block waits for it, past the first LDS pass.
+TEST_F(DdaAllReduceFabricLL, PeerParWaitsForALatePeer) {
+  ASSERT_NO_FATAL_FAILURE((spreadReference<float, 0>(12, kSelf, kOneShotBytes, 17)));
+  ASSERT_NO_FATAL_FAILURE(peerParLaunch<float>(3, 512, dSend_, /*held=*/0));
+  expectStillPolling("finished before rank 0 published");
+  publishOneShotPeer(0);
+  ASSERT_TRUE(peers_.Finishes(stream_, [] {}, kWatchdog)) << "kernel never saw the late peer";
+  expectPeerParResult();
+}
+
+// An abort while every block waits for rank 0 leaves recvbuff untouched, my lines still reach every peer and the
+// epoch advances, on one pass and on several.
+TEST_F(DdaAllReduceFabricLL, PeerParAbortLeavesRecvbuffUntouched) {
+  struct Case {
+    size_t bytes;
+    unsigned grid;
+    unsigned threads;
+  };
+  for (const Case c : {Case{2048, 12, 256}, Case{kOneShotBytes, 3, 512}}) {
+    SCOPED_TRACE(::testing::Message() << c.bytes << " B, " << c.grid << "x" << c.threads);
+    ASSERT_NO_FATAL_FAILURE((spreadReference<float, 0>(12, kSelf, c.bytes, 23)));
+    ASSERT_NO_FATAL_FAILURE(peerParLaunch<float>(c.grid, c.threads, dSend_, /*held=*/0));
+    expectStillPolling("finished with rank 0 held");
+    *peers_.AbortFlag() = 1;
+    ASSERT_TRUE(peers_.Finishes(stream_, [] {}, kWatchdog)) << "kernel ignored the abort flag";
+    for (const uint32_t w : recvWords()) {
+      ASSERT_EQ(w, bitsOf(kUntouched)) << "an aborted block wrote recvbuff";
+    }
+    ASSERT_NO_FATAL_FAILURE(expectOneShotPublished());
+    expectEpochAdvanced();
   }
 }
 

@@ -95,6 +95,40 @@ __device__ __forceinline__ bool ddaLL128ArPeerPoll(const uint64_t* wire, uint64_
 #endif
 }
 
+// The split send's in-place guard: a team block unpacks slice s over sendbuff bytes the sender columns read, so the
+// unpack waits for every column's read mark. Marks sit in my own slot of my own bank, which no rank sends to, at word
+// s * (nRanks - 1) + col with the call's flag; a stale mark holds an older epoch in both halves, so none needs a reset.
+
+// Marks the slice this sender warp has just read. The release waits for the wave's loads, so all of its lanes' reads
+// of the slice are done before a team warp can see the mark.
+__device__ __forceinline__ void ddaLL128ArMarkRead(uint64_t* mark, uint64_t flag, int lane) {
+  if (lane == 0) {
+    __scoped_atomic_store_n(mark, flag, __ATOMIC_RELEASE, __MEMORY_SCOPE_DEVICE);
+  }
+}
+
+// Waits until all `cols` sender columns have marked a slice read. Lanes poll a column each with relaxed loads, and once
+// the warp has seen every mark its acquire orders the warp's unpack after the columns' reads. Returns false, on every
+// lane alike, if the comm aborted.
+__device__ __forceinline__ bool ddaLL128ArWaitRead(uint64_t* marks, int cols, uint64_t flag, int lane,
+                                                   DdaKernelParams params) {
+  int spins = 0;
+  while (true) {
+    bool pending = false;
+    for (int c = lane; c < cols; c += kDdaLL128Warp) {
+      pending |= __scoped_atomic_load_n(marks + c, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE) != flag;
+    }
+    if (!__any(pending)) {
+      break;
+    }
+    if (params.abortSpinTick(spins)) {
+      return false;
+    }
+  }
+  __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "agent");
+  return true;
+}
+
 // Rank-order fold of one slice across a warp group, through LDS. In rounds of
 // groupWarps ranks, warp groupWarp parks rank base + groupWarp's copy of the slice
 // (its own from `self`, a peer's polled from that peer's slot under `gather`) in
@@ -186,23 +220,22 @@ __device__ __forceinline__ bool ddaLL128ArPeerFold(DdaLL128Pair (*lds)[kDdaLL128
 // warp's LDS slice, which that warp unpacks into recvbuff.
 //
 // The barriers are block-wide, so every warp runs the same number of phase-2
-// iterations. A slice belongs to one group in both phases, and only that group
-// writes it, after all of its reads, so an in-place call is safe.
-template <typename T, int NRANKS_CT, bool kAligned = true>
-__launch_bounds__(kDdaLL128ArPeerMaxThreads) __global__
-  void ddaAllReduceFlatLL128PeerPar(T* const* __restrict__ peerScratch, // ddaPeerPtrsDev: scratch bases
-                                    T* __restrict__ recvbuff, // local user output
-                                    const T* __restrict__ sendbuff, // local user input
-                                    size_t bytes, // full-message payload; multiple of 16
-                                    int selfRank, int nRanksRt,
-                                    uint32_t* __restrict__ epochDev, // per-block LL epoch cells
-                                    int epochLen, // number of cells in epochDev
-                                    size_t slicesTotal, // slices this call actually uses
-                                    size_t bankSize, // scratch bank size (from host)
-                                    DdaKernelParams params) {
+// iterations. Without the split send a slice belongs to one group in both phases,
+// and only that group writes it, after all of its reads, so an in-place call is safe.
+//
+// kSplitSend moves phase 1 to nRanks - 1 sender columns, one per peer, after the
+// team blocks; in place each unpack waits for the columns' read marks.
+//
+// The split send needs its whole grid resident at once: team blocks spin on lines
+// peers' columns send and, in place, on their own columns' marks, so the launcher
+// keeps the grid within ddaArLLPickMaxBlocks.
+template <typename T, int NRANKS_CT, bool kSplitSend, bool kAligned>
+__device__ __forceinline__ void ddaAllReduceFlatLL128PeerParBlock(
+  T* const* __restrict__ peerScratch, T* __restrict__ recvbuff, const T* __restrict__ sendbuff, size_t bytes,
+  int selfRank, int nRanksRt, uint32_t* __restrict__ epochDev, int epochLen, size_t slicesTotal, size_t bankSize,
+  DdaKernelParams params, int& aborted, int teamBlocks) {
   // One wire slice per warp: the copy it parked this round.
   DdaLL128Pair (*lds)[kDdaLL128PairsPerSlice] = ddaLL128ArPeerLds();
-  __shared__ int aborted;
 
   const int nRanks = NRANKS_CT ? NRANKS_CT : nRanksRt;
 
@@ -237,29 +270,64 @@ __launch_bounds__(kDdaLL128ArPeerMaxThreads) __global__
   int8_t* dstBytes = reinterpret_cast<int8_t*>(recvbuff);
   const uint64_t* gatherBase = reinterpret_cast<const uint64_t*>(peerScratch[selfRank]) + bankWords;
 
-  // Phase 1: pack each slice once, then push it to this warp's share of the peers' slot[selfRank].
-  for (size_t g = blockIdx.x; g < sliceGroups; g += gridDim.x) {
-    const size_t s = g * (size_t)groups + (size_t)group;
-    if (!inGroup || s >= slicesTotal || 1 + groupWarp >= nRanks) {
-      break;
-    }
-    const size_t dataByte = s * (size_t)kDdaLL128DataBytesPerSlice;
-    const size_t rem = bytes - dataByte;
-    const int eltInSlice = rem < (size_t)kDdaLL128DataBytesPerSlice ? (int)rem : kDdaLL128DataBytesPerSlice;
-    uint64_t regs[kDdaLL128WordsPerThread] = {};
-    ddaLL128LoadRegsBatched<int8_t, kDdaLL128LineElems, kAligned>(regs, srcBytes + dataByte, eltInSlice, lane,
-                                                                  flagLane);
+  // The split send's read marks, in place only. The buffers are __restrict__, so compare addresses, not pointers.
+  const bool inPlace =
+    kSplitSend && reinterpret_cast<uintptr_t>(sendbuff) == reinterpret_cast<uintptr_t>(recvbuff);
+  uint64_t* readMarks =
+    reinterpret_cast<uint64_t*>(peerScratch[selfRank]) + bankWords + (uint64_t)selfRank * (uint64_t)slotWords;
 
-    for (int r = 1 + groupWarp; r < nRanks; r += groupWarps) {
-      const int peer = (selfRank + r) % nRanks;
+  if constexpr (kSplitSend) {
+    // Sender column: skips phase 2's barriers. In place it marks a slice read before the slice's wire stores, so the
+    // release waits for no fabric store.
+    if ((int)blockIdx.x >= teamBlocks) {
+      const int height = ((int)gridDim.x - teamBlocks) / (nRanks - 1);
+      const int senderBlock = (int)blockIdx.x - teamBlocks;
+      const int col = senderBlock / height;
+      const int peer = (selfRank + 1 + col) % nRanks;
       uint64_t* scatterSlot =
         reinterpret_cast<uint64_t*>(peerScratch[peer]) + bankWords + (uint64_t)selfRank * (uint64_t)slotWords;
-      ddaLL128StoreWire(scatterSlot + s * (size_t)kDdaLL128WireWordsPerSlice + 2 * lane, regs, flag, flagLane);
+      for (size_t s = (size_t)(senderBlock % height) * (size_t)nwarps + (size_t)warp; s < slicesTotal;
+           s += (size_t)height * (size_t)nwarps) {
+        const size_t dataByte = s * (size_t)kDdaLL128DataBytesPerSlice;
+        const size_t rem = bytes - dataByte;
+        const int eltInSlice = rem < (size_t)kDdaLL128DataBytesPerSlice ? (int)rem : kDdaLL128DataBytesPerSlice;
+        uint64_t regs[kDdaLL128WordsPerThread] = {};
+        ddaLL128LoadRegsBatched<int8_t, kDdaLL128LineElems, kAligned>(regs, srcBytes + dataByte, eltInSlice, lane,
+                                                                      flagLane);
+        if (inPlace) {
+          ddaLL128ArMarkRead(readMarks + s * (size_t)(nRanks - 1) + (size_t)col, flag, lane);
+        }
+        ddaLL128StoreWire(scatterSlot + s * (size_t)kDdaLL128WireWordsPerSlice + 2 * lane, regs, flag, flagLane);
+      }
+      ddaLL128WaitStores();
+      ddaSetLLEpoch(epochDev, epochLen, blockIdx.x, gridDim.x, flag32);
+      return;
+    }
+  } else {
+    // Phase 1: pack each slice once, then push it to this warp's share of the peers' slot[selfRank].
+    for (size_t g = blockIdx.x; g < sliceGroups; g += gridDim.x) {
+      const size_t s = g * (size_t)groups + (size_t)group;
+      if (!inGroup || s >= slicesTotal || 1 + groupWarp >= nRanks) {
+        break;
+      }
+      const size_t dataByte = s * (size_t)kDdaLL128DataBytesPerSlice;
+      const size_t rem = bytes - dataByte;
+      const int eltInSlice = rem < (size_t)kDdaLL128DataBytesPerSlice ? (int)rem : kDdaLL128DataBytesPerSlice;
+      uint64_t regs[kDdaLL128WordsPerThread] = {};
+      ddaLL128LoadRegsBatched<int8_t, kDdaLL128LineElems, kAligned>(regs, srcBytes + dataByte, eltInSlice, lane,
+                                                                    flagLane);
+
+      for (int r = 1 + groupWarp; r < nRanks; r += groupWarps) {
+        const int peer = (selfRank + r) % nRanks;
+        uint64_t* scatterSlot =
+          reinterpret_cast<uint64_t*>(peerScratch[peer]) + bankWords + (uint64_t)selfRank * (uint64_t)slotWords;
+        ddaLL128StoreWire(scatterSlot + s * (size_t)kDdaLL128WireWordsPerSlice + 2 * lane, regs, flag, flagLane);
+      }
     }
   }
 
-  // Phase 2: gather every rank's copy of the slice groupWarps at a time and fold them in.
-  for (size_t g = blockIdx.x; g < sliceGroups; g += gridDim.x) {
+  // Phase 2: gather every rank's copy of the slice groupWarps at a time and fold them in; only the team blocks.
+  for (size_t g = blockIdx.x; g < sliceGroups; g += (size_t)teamBlocks) {
     const size_t s = g * (size_t)groups + (size_t)group;
     const bool live = inGroup && s < slicesTotal;
     const size_t dataByte = s * (size_t)kDdaLL128DataBytesPerSlice;
@@ -273,7 +341,11 @@ __launch_bounds__(kDdaLL128ArPeerMaxThreads) __global__
       return;
     }
 
-    if (live && groupWarp == storeWarp) {
+    if (live && groupWarp == storeWarp && inPlace &&
+        !ddaLL128ArWaitRead(readMarks + s * (size_t)(nRanks - 1), nRanks - 1, flag, lane, params)) {
+      // Skip the unpack; the next fold's barrier hands the abort to the block, else the block ends here.
+      aborted = 1;
+    } else if (live && groupWarp == storeWarp) {
       uint64_t out[kDdaLL128WordsPerThread];
 #pragma unroll
       for (int u = 0; u < kDdaLL128Pairs; ++u) {
@@ -288,6 +360,37 @@ __launch_bounds__(kDdaLL128ArPeerMaxThreads) __global__
   ddaLL128WaitStores();
 
   ddaSetLLEpoch(epochDev, epochLen, blockIdx.x, gridDim.x, flag32);
+}
+
+template <typename T, int NRANKS_CT, bool kAligned = true>
+__launch_bounds__(kDdaLL128ArPeerMaxThreads) __global__
+  void ddaAllReduceFlatLL128PeerPar(T* const* __restrict__ peerScratch, // ddaPeerPtrsDev: scratch bases
+                                    T* __restrict__ recvbuff, // local user output
+                                    const T* __restrict__ sendbuff, // local user input
+                                    size_t bytes, // full-message payload; multiple of 16
+                                    int selfRank, int nRanksRt,
+                                    uint32_t* __restrict__ epochDev, // per-block LL epoch cells
+                                    int epochLen, // number of cells in epochDev
+                                    size_t slicesTotal, // slices this call actually uses
+                                    size_t bankSize, // scratch bank size (from host)
+                                    DdaKernelParams params) {
+  __shared__ int aborted;
+  ddaAllReduceFlatLL128PeerParBlock<T, NRANKS_CT, false, kAligned>(peerScratch, recvbuff, sendbuff, bytes, selfRank,
+                                                                   nRanksRt, epochDev, epochLen, slicesTotal, bankSize,
+                                                                   params, aborted, (int)gridDim.x);
+}
+
+// ddaAllReduceFlatLL128PeerPar with the split send: blocks [0, teamBlocks) fold, the rest are the sender columns.
+template <typename T, int NRANKS_CT, bool kAligned = true>
+__launch_bounds__(kDdaLL128ArPeerMaxThreads) __global__
+  void ddaAllReduceFlatLL128PeerParSplitSend(T* const* __restrict__ peerScratch, T* __restrict__ recvbuff,
+                                             const T* __restrict__ sendbuff, size_t bytes, int selfRank, int nRanksRt,
+                                             uint32_t* __restrict__ epochDev, int epochLen, size_t slicesTotal,
+                                             size_t bankSize, DdaKernelParams params, int teamBlocks) {
+  __shared__ int aborted;
+  ddaAllReduceFlatLL128PeerParBlock<T, NRANKS_CT, true, kAligned>(peerScratch, recvbuff, sendbuff, bytes, selfRank,
+                                                                  nRanksRt, epochDev, epochLen, slicesTotal, bankSize,
+                                                                  params, aborted, teamBlocks);
 }
 
 // LL128 peer-parallel two-shot all-reduce kernel. Same contract and scratch

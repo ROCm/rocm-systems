@@ -4,16 +4,20 @@
  * See LICENSE.txt for license information
  ************************************************************************/
 
-// DDA LL128 AllReduce peer-parallel one-shot and two-shot kernels on one GPU, against the rank-order host fold. A
-// helper kernel plays the peers. The one-warp-per-slice kernels share the wire layout and arguments, so the misaligned
-// cases run them too.
+// DDA LL128 AllReduce peer-parallel one-shot (with and without the split send) and two-shot kernels on one GPU,
+// against the rank-order host fold, on 16 B aligned and misaligned buffers, out of place and in place. A helper kernel
+// plays the peers. The one-warp-per-slice kernels share the wire layout and arguments, so the misaligned cases run
+// them too.
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <memory>
 #include <string>
+#include <thread>
+#include <utility>
 #include <vector>
 
 #include "DeviceTestBase.hpp"
@@ -35,25 +39,41 @@ constexpr size_t kPartialBytes = 37 * kDdaLL128DataBytesPerSlice + 16;
 constexpr size_t kWholeBytes = 40 * kDdaLL128DataBytesPerSlice;
 constexpr uint32_t kFlag = 2;  // epoch cells start at 1, so the kernels use flag 2 and bank 0
 constexpr uint8_t kUntouched = 0xA5;
-constexpr unsigned kMaxGrid = 8;
+constexpr unsigned kMaxGrid = 48;  // epoch cells: room for 2 team blocks and 23 two-block sender columns
 // Room for a user buffer at any byte offset up to a 16B chunk.
 constexpr size_t kOffsetRoomBytes = 16;
+constexpr auto kSettle = std::chrono::milliseconds(50);  // lets the kernel reach its polls before the late peer sends
+constexpr auto kWatchdog = std::chrono::seconds(30);
+constexpr auto kPollStep = std::chrono::milliseconds(5);
 
-enum class Kind { kOneShot, kTwoShot };
+enum class Kind { kOneShot, kSplitSend, kTwoShot };
 
 struct Case {
   Kind kind;
   int nRanks;
   int self;
   int ct;  // NRANKS_CT of the instance: 4, 8 or 0
-  unsigned grid;
+  unsigned grid;  // split send: teamBlocks + (nRanks - 1) sender columns of equal height
   unsigned block;
   size_t bytes;  // what one slot holds: the message (one-shot) or one shard (two-shot)
   bool peerPar = true;  // false: ddaAllReduceFlatLL128 or the cooperative ddaAllReduceTwoShotLL128
+  int teamBlocks = 0;  // split send only: the blocks that fold
 };
 
 const char* name(Kind kind) {
-  return kind == Kind::kOneShot ? "one-shot" : "two-shot";
+  switch (kind) {
+    case Kind::kOneShot:
+      return "one-shot";
+    case Kind::kSplitSend:
+      return "split-send one-shot";
+    default:
+      return "two-shot";
+  }
+}
+
+// Whether kind runs on the one-shot's slots: one area of whole-message slots.
+bool oneShotSlots(Kind kind) {
+  return kind != Kind::kTwoShot;
 }
 
 size_t slices(size_t bytes) {
@@ -62,19 +82,19 @@ size_t slices(size_t bytes) {
 
 // The whole message: one slot for the one-shot, nRanks shards for the two-shot.
 size_t messageBytes(const Case& c) {
-  return c.kind == Kind::kOneShot ? c.bytes : (size_t)c.nRanks * c.bytes;
+  return oneShotSlots(c.kind) ? c.bytes : (size_t)c.nRanks * c.bytes;
 }
 
 // A bank of exactly one (one-shot) or two (two-shot) staging areas of nRanks slots.
 size_t bankBytes(Kind kind, int nRanks, size_t bytes) {
-  const size_t areas = kind == Kind::kOneShot ? 1 : 2;
+  const size_t areas = oneShotSlots(kind) ? 1 : 2;
   return areas * (size_t)nRanks * slices(bytes) * kDdaLL128WireWordsPerSlice * sizeof(uint64_t);
 }
 
 size_t slotWords(Kind kind, int nRanks, size_t bytes) {
   const size_t bank = bankBytes(kind, nRanks, bytes);
-  return kind == Kind::kOneShot ? dda::common::ddaLL128ArSlotWords(bank, nRanks)
-                                : dda::common::ddaLL128ArTwoShotSlotWords(bank, nRanks);
+  return oneShotSlots(kind) ? dda::common::ddaLL128ArSlotWords(bank, nRanks)
+                            : dda::common::ddaLL128ArTwoShotSlotWords(bank, nRanks);
 }
 
 // Writes rows[peers[blockIdx.x]] into area + peer * slotWords as the LL128 lines that peer sends: one warp per
@@ -115,27 +135,47 @@ __global__ void UnpackSlot(const uint64_t* slot, int8_t* out, size_t bytes, uint
   dda::common::ddaLL128StoreRegs<int8_t>(out + sliceByte, vr, elt, lane, flagLane);
 }
 
+// Sets count read marks to flag, as the sender columns would.
+__global__ void WriteMarks(uint64_t* marks, size_t count, uint64_t flag) {
+  for (size_t i = blockIdx.x * (size_t)blockDim.x + threadIdx.x; i < count; i += (size_t)gridDim.x * blockDim.x) {
+    __scoped_atomic_store_n(marks + i, flag, __ATOMIC_RELAXED, __MEMORY_SCOPE_DEVICE);
+  }
+}
+
+// The kernel of c over T: the NRANKS_CT N instance, with kAligned=false the one for buffers off 16 B.
 template <typename T, int N, bool kAligned>
-void launch(const Case& c, T** scratch, T* recv, const T* send, uint32_t* epoch, uint32_t* abortFlag) {
+void launch(const Case& c, T** scratch, T* recv, const T* send, uint32_t* epoch, uint32_t* abortFlag,
+            hipStream_t stream) {
   const DdaKernelParams params{abortFlag};
   const size_t bank = bankBytes(c.kind, c.nRanks, c.bytes);
   const size_t n = slices(c.bytes);
   const size_t lds = dda::common::ddaLL128ArPeerLdsBytes(c.block);
   if (!c.peerPar) {
     if (c.kind == Kind::kOneShot) {
-      hipLaunchKernelGGL((dda::common::ddaAllReduceFlatLL128<T, N, kAligned>), dim3(c.grid), dim3(c.block), 0, 0,
+      hipLaunchKernelGGL((dda::common::ddaAllReduceFlatLL128<T, N, kAligned>), dim3(c.grid), dim3(c.block), 0, stream,
                          scratch, recv, send, c.bytes, c.self, c.nRanks, epoch, (int)kMaxGrid, n, bank, params);
     } else {
       hipLaunchKernelGGL((dda::common::ddaAllReduceTwoShotLL128<T, N, dda::common::kDdaLL128WireCoop, kAligned>),
-                         dim3(c.grid), dim3(c.block), 0, 0, scratch, recv, send, c.bytes, c.self, c.nRanks, epoch,
+                         dim3(c.grid), dim3(c.block), 0, stream, scratch, recv, send, c.bytes, c.self, c.nRanks, epoch,
                          (int)kMaxGrid, n, bank, params);
     }
-  } else if (c.kind == Kind::kOneShot) {
-    hipLaunchKernelGGL((dda::common::ddaAllReduceFlatLL128PeerPar<T, N, kAligned>), dim3(c.grid), dim3(c.block), lds,
-                       0, scratch, recv, send, c.bytes, c.self, c.nRanks, epoch, (int)kMaxGrid, n, bank, params);
-  } else {
-    hipLaunchKernelGGL((dda::common::ddaAllReduceTwoShotLL128PeerPar<T, N, kAligned>), dim3(c.grid), dim3(c.block),
-                       lds, 0, scratch, recv, send, c.bytes, c.self, c.nRanks, epoch, (int)kMaxGrid, n, bank, params);
+    return;
+  }
+  switch (c.kind) {
+    case Kind::kOneShot:
+      hipLaunchKernelGGL((dda::common::ddaAllReduceFlatLL128PeerPar<T, N, kAligned>), dim3(c.grid), dim3(c.block), lds,
+                         stream, scratch, recv, send, c.bytes, c.self, c.nRanks, epoch, (int)kMaxGrid, n, bank, params);
+      break;
+    case Kind::kSplitSend:
+      hipLaunchKernelGGL((dda::common::ddaAllReduceFlatLL128PeerParSplitSend<T, N, kAligned>), dim3(c.grid),
+                         dim3(c.block), lds, stream, scratch, recv, send, c.bytes, c.self, c.nRanks, epoch,
+                         (int)kMaxGrid, n, bank, params, c.teamBlocks);
+      break;
+    default:
+      hipLaunchKernelGGL((dda::common::ddaAllReduceTwoShotLL128PeerPar<T, N, kAligned>), dim3(c.grid), dim3(c.block),
+                         lds, stream, scratch, recv, send, c.bytes, c.self, c.nRanks, epoch, (int)kMaxGrid, n, bank,
+                         params);
+      break;
   }
 }
 
@@ -153,7 +193,8 @@ class DdaAllReduceFabricLL128PeerPar : public DeviceTestBase {
   void setUp(const Case& c, const std::vector<std::vector<uint8_t>>& send, const std::vector<uint8_t>& reduced,
              size_t offset = 0) {
     c_ = c;
-    offset_ = offset;
+    sendOffset_ = offset;
+    recvOffset_ = offset;
     send_ = send;
     reduced_ = reduced;
     scratch_.clear();
@@ -168,6 +209,12 @@ class DdaAllReduceFabricLL128PeerPar : public DeviceTestBase {
     recvBuf_ = std::make_unique<DeviceBuffer<uint8_t>>(messageBytes(c) + kOffsetRoomBytes);
   }
 
+  // Places sendbuff and recvbuff sendOffset and recvOffset bytes into their allocations; call before reset().
+  void offsets(size_t sendOffset, size_t recvOffset) {
+    sendOffset_ = sendOffset;
+    recvOffset_ = recvOffset;
+  }
+
   // Zeroed scratch, my message, untouched recvbuff, fresh epoch cells, then the peers' lines: every peer's copy of
   // what I fold but skip's, and for the two-shot every peer's reduced shard.
   void reset(uint32_t abortFlag, int skip = -1) {
@@ -176,24 +223,28 @@ class DdaAllReduceFabricLL128PeerPar : public DeviceTestBase {
     }
     // Guard bytes around my message, so an in-place result() also catches a store before the offset or past the end.
     HIP_CHECK(hipMemset(sendBuf_->ptr, kUntouched, sendBuf_->count));
-    HIP_CHECK(
-      hipMemcpy(sendBuf_->ptr + offset_, send_[(size_t)c_.self].data(), messageBytes(c_), hipMemcpyHostToDevice));
+    HIP_CHECK(hipMemcpy(sendBuf_->ptr + sendOffset_, send_[(size_t)c_.self].data(), messageBytes(c_),
+                        hipMemcpyHostToDevice));
     HIP_CHECK(hipMemset(recvBuf_->ptr, kUntouched, recvBuf_->count));
     epoch_.copyFrom(std::vector<uint32_t>(kMaxGrid, kFlag - 1));
     abort_.upload(abortFlag);
 
-    // The one-shot folds whole messages, the two-shot my shard of each.
-    const size_t from = c_.kind == Kind::kOneShot ? 0 : (size_t)c_.self * c_.bytes;
-    std::vector<int8_t> copies((size_t)c_.nRanks * c_.bytes);
-    for (int p = 0; p < c_.nRanks; ++p) {
-      std::memcpy(&copies[(size_t)p * c_.bytes], &send_[(size_t)p][from], c_.bytes);
-    }
     uint64_t* self = reinterpret_cast<uint64_t*>(scratch_[(size_t)c_.self].ptr);
-    publish(self, copies, skip);
+    publish(self, copies(), skip);
     if (c_.kind == Kind::kTwoShot) {
       std::vector<int8_t> reduced(reduced_.begin(), reduced_.end());
       publish(self + (size_t)c_.nRanks * slotWords(c_.kind, c_.nRanks, c_.bytes), reduced, -1);
     }
+  }
+
+  // Every rank's copy of what I fold: whole messages for the one-shot, my shard of each for the two-shot.
+  std::vector<int8_t> copies() const {
+    const size_t from = oneShotSlots(c_.kind) ? 0 : (size_t)c_.self * c_.bytes;
+    std::vector<int8_t> rows((size_t)c_.nRanks * c_.bytes);
+    for (int p = 0; p < c_.nRanks; ++p) {
+      std::memcpy(&rows[(size_t)p * c_.bytes], &send_[(size_t)p][from], c_.bytes);
+    }
+    return rows;
   }
 
   void publish(uint64_t* area, const std::vector<int8_t>& rows, int skip) {
@@ -216,46 +267,54 @@ class DdaAllReduceFabricLL128PeerPar : public DeviceTestBase {
   // The kernel of c_, with recvbuff sendbuff when inPlace, and the user-buffer access the launcher picks for them.
   template <typename T>
   void run(bool inPlace = false) {
-    if (offset_ % 16 == 0) {
-      run<T, true>(inPlace);
+    start<T>(inPlace, nullptr);
+    HIP_CHECK(hipDeviceSynchronize());
+  }
+
+  // Launches run's kernel on stream and returns without waiting for it.
+  template <typename T>
+  void start(bool inPlace, hipStream_t stream) {
+    if ((inPlace ? sendOffset_ : recvOffset_) % 16 == 0 && sendOffset_ % 16 == 0) {
+      start<T, true>(inPlace, stream);
     } else {
-      run<T, false>(inPlace);
+      start<T, false>(inPlace, stream);
     }
   }
 
   template <typename T, bool kAligned>
-  void run(bool inPlace) {
+  void start(bool inPlace, hipStream_t stream) {
     T** scratch = reinterpret_cast<T**>(scratchPtrs_->ptr);
-    T* recv = reinterpret_cast<T*>((inPlace ? sendBuf_->ptr : recvBuf_->ptr) + offset_);
-    const T* send = reinterpret_cast<const T*>(sendBuf_->ptr + offset_);
+    T* recv = reinterpret_cast<T*>(inPlace ? sendBuf_->ptr + sendOffset_ : recvBuf_->ptr + recvOffset_);
+    const T* send = reinterpret_cast<const T*>(sendBuf_->ptr + sendOffset_);
     switch (c_.ct) {
       case 4:
-        launch<T, 4, kAligned>(c_, scratch, recv, send, epoch_.ptr, abort_.ptr);
+        launch<T, 4, kAligned>(c_, scratch, recv, send, epoch_.ptr, abort_.ptr, stream);
         break;
       case 8:
-        launch<T, 8, kAligned>(c_, scratch, recv, send, epoch_.ptr, abort_.ptr);
+        launch<T, 8, kAligned>(c_, scratch, recv, send, epoch_.ptr, abort_.ptr, stream);
         break;
       default:
-        launch<T, 0, kAligned>(c_, scratch, recv, send, epoch_.ptr, abort_.ptr);
+        launch<T, 0, kAligned>(c_, scratch, recv, send, epoch_.ptr, abort_.ptr, stream);
         break;
     }
     HIP_CHECK(hipGetLastError());
-    HIP_CHECK(hipDeviceSynchronize());
   }
 
-  // The result. Also expects no byte written around it, before the offset or past the message.
+  // The result: recvbuff, or sendbuff in place. Also expects no byte written around it, before the offset or past the
+  // message.
   std::vector<uint8_t> result(bool inPlace = false) {
     const std::vector<uint8_t> buf = inPlace ? sendBuf_->copyTo() : recvBuf_->copyTo();
-    const size_t end = offset_ + messageBytes(c_);
+    const size_t at = inPlace ? sendOffset_ : recvOffset_;
+    const size_t end = at + messageBytes(c_);
     for (size_t i = 0; i < buf.size(); ++i) {
-      if (i < offset_ || i >= end) {
+      if (i < at || i >= end) {
         EXPECT_EQ(buf[i], kUntouched) << "a store landed outside the buffer at byte " << i;
         if (buf[i] != kUntouched) {
           break;
         }
       }
     }
-    return std::vector<uint8_t>(buf.begin() + (std::ptrdiff_t)offset_, buf.begin() + (std::ptrdiff_t)end);
+    return std::vector<uint8_t>(buf.begin() + (std::ptrdiff_t)at, buf.begin() + (std::ptrdiff_t)end);
   }
 
   // What peer unpacks from my slot of `area` in its scratch.
@@ -285,7 +344,7 @@ class DdaAllReduceFabricLL128PeerPar : public DeviceTestBase {
       }
       const uint8_t* mine = send_[(size_t)c_.self].data();
       const std::vector<uint8_t> got = received(p, 0);
-      const uint8_t* want = c_.kind == Kind::kOneShot ? mine : mine + (size_t)p * c_.bytes;
+      const uint8_t* want = oneShotSlots(c_.kind) ? mine : mine + (size_t)p * c_.bytes;
       EXPECT_TRUE(std::equal(got.begin(), got.end(), want)) << "peer " << p << " unpacks the wrong copy";
       if (c_.kind == Kind::kTwoShot) {
         const std::vector<uint8_t> sum = received(p, 1);
@@ -327,10 +386,139 @@ class DdaAllReduceFabricLL128PeerPar : public DeviceTestBase {
     }
   }
 
+  // The split send's read marks in my own slot of my scratch, bank 0: word s * (nRanks - 1) + col.
+  std::vector<uint64_t> readMarks() const {
+    const size_t words = slotWords(c_.kind, c_.nRanks, c_.bytes);
+    const std::vector<uint8_t> bytes = scratch_[(size_t)c_.self].copyTo();
+    std::vector<uint64_t> marks(slices(c_.bytes) * (size_t)(c_.nRanks - 1));
+    std::memcpy(marks.data(), bytes.data() + (size_t)c_.self * words * sizeof(uint64_t),
+                marks.size() * sizeof(uint64_t));
+    return marks;
+  }
+
+  // In place every column marks every slice with the call's flag; out of place no mark is written.
+  void expectReadMarks(bool inPlace) {
+    const uint64_t want = inPlace ? ((uint64_t)kFlag << 32) | kFlag : 0;
+    const std::vector<uint64_t> marks = readMarks();
+    const size_t cols = (size_t)(c_.nRanks - 1);
+    for (size_t i = 0; i < marks.size(); ++i) {
+      ASSERT_EQ(marks[i], want) << "slice " << i / cols << ", column " << i % cols;
+    }
+  }
+
+  // The split send out of place, then in place on the same inputs: both give the rank-order fold bit for bit, the
+  // columns send every peer my message, not the sum over it, and only the in-place run marks slices read.
+  template <typename T>
+  void expectInPlaceMatchesOutOfPlace() {
+    expectReduced<T>();
+    const std::vector<uint8_t> outOfPlace = result();
+    expectReadMarks(/*inPlace=*/false);
+    expectReduced<T>(/*inPlace=*/true);
+    EXPECT_TRUE(result(/*inPlace=*/true) == outOfPlace) << "in place left the out-of-place result";
+    expectReadMarks(/*inPlace=*/true);
+  }
+
+  // Waits for the kernel on kernelStream. Past kWatchdog it raises the abort flag from sideStream, so a kernel that
+  // never sees what it waits for still ends; returns false then.
+  bool finishOrAbort(hipStream_t kernelStream, hipStream_t sideStream) {
+    static const uint32_t raise = 1;
+    bool finished = true;
+    const auto deadline = std::chrono::steady_clock::now() + kWatchdog;
+    while (hipStreamQuery(kernelStream) == hipErrorNotReady) {
+      if (std::chrono::steady_clock::now() > deadline) {
+        HIP_EXPECT(hipMemcpyAsync(abort_.ptr, &raise, sizeof(raise), hipMemcpyHostToDevice, sideStream));
+        HIP_EXPECT(hipStreamSynchronize(sideStream));
+        finished = false;
+        break;
+      }
+      std::this_thread::yield();
+    }
+    HIP_EXPECT(hipStreamSynchronize(kernelStream));
+    return finished;
+  }
+
+  // Runs c_ in place while peer `late` holds its lines back until the kernel has polled for kSettle: the kernel must
+  // still be running then, and once the lines land it must finish with the rank-order fold. Past kWatchdog the test
+  // raises the abort flag rather than hang.
+  template <typename T>
+  void expectInPlaceWaitsForALatePeer(int late) {
+    reset(0, late);
+    // Everything the late peer needs exists before the launch: no allocation or free runs while the kernel spins.
+    const std::vector<int8_t> rows = copies();
+    DeviceBuffer<int8_t> dRows(rows.size());
+    dRows.copyFrom(rows);
+    DeviceBuffer<int> dLate(1);
+    dLate.upload(late);
+    hipStream_t kernelStream = nullptr;
+    hipStream_t peerStream = nullptr;
+    HIP_CHECK(hipStreamCreateWithFlags(&kernelStream, hipStreamNonBlocking));
+    HIP_CHECK(hipStreamCreateWithFlags(&peerStream, hipStreamNonBlocking));
+
+    start<T>(/*inPlace=*/true, kernelStream);
+    std::this_thread::sleep_for(kSettle);
+    EXPECT_EQ(hipStreamQuery(kernelStream), hipErrorNotReady) << "finished before the late peer sent";
+    hipLaunchKernelGGL(PublishLines, dim3(1, (unsigned)slices(c_.bytes)), dim3(kDdaLL128Warp), 0, peerStream,
+                       reinterpret_cast<uint64_t*>(scratch_[(size_t)c_.self].ptr), dRows.ptr, dLate.ptr,
+                       slotWords(c_.kind, c_.nRanks, c_.bytes), c_.bytes);
+    HIP_CHECK(hipGetLastError());
+    HIP_CHECK(hipStreamSynchronize(peerStream));
+    const bool finished = finishOrAbort(kernelStream, peerStream);
+    HIP_CHECK(hipStreamDestroy(peerStream));
+    HIP_CHECK(hipStreamDestroy(kernelStream));
+    ASSERT_TRUE(finished) << "kernel never saw the late peer";
+    EXPECT_TRUE(result(/*inPlace=*/true) == reduced_) << "left the rank-order fold";
+    expectSent();
+    expectEpochAdvanced();
+    expectReadMarks(/*inPlace=*/true);
+  }
+
+  // Runs c_ out of place, then in place on its team blocks alone, so no sender column reads a slice or marks it read.
+  // With every peer's lines already there, the team must still hold each unpack: for kSettle the kernel keeps running
+  // and sendbuff keeps my input. Once a second stream sets every mark, it finishes with the out-of-place result.
+  template <typename T>
+  void expectInPlaceUnpackWaitsForTheReadMarks() {
+    expectReduced<T>();
+    const std::vector<uint8_t> outOfPlace = result();
+    c_.grid = (unsigned)c_.teamBlocks;
+    reset(0);
+    const size_t markCount = slices(c_.bytes) * (size_t)(c_.nRanks - 1);
+    uint64_t* marks = reinterpret_cast<uint64_t*>(scratch_[(size_t)c_.self].ptr) +
+                      (size_t)c_.self * slotWords(c_.kind, c_.nRanks, c_.bytes);
+    std::vector<uint8_t> input(messageBytes(c_));
+    hipStream_t kernelStream = nullptr;
+    hipStream_t sideStream = nullptr;
+    HIP_CHECK(hipStreamCreateWithFlags(&kernelStream, hipStreamNonBlocking));
+    HIP_CHECK(hipStreamCreateWithFlags(&sideStream, hipStreamNonBlocking));
+
+    start<T>(/*inPlace=*/true, kernelStream);
+    bool early = false;
+    const auto settled = std::chrono::steady_clock::now() + kSettle;
+    while (!early && std::chrono::steady_clock::now() < settled) {
+      early = hipStreamQuery(kernelStream) != hipErrorNotReady;
+      std::this_thread::sleep_for(kPollStep);
+    }
+    HIP_EXPECT(hipMemcpyAsync(input.data(), sendBuf_->ptr + sendOffset_, input.size(), hipMemcpyDeviceToHost,
+                              sideStream));
+    HIP_EXPECT(hipStreamSynchronize(sideStream));
+    const uint64_t flag = ((uint64_t)kFlag << 32) | kFlag;
+    hipLaunchKernelGGL(WriteMarks, dim3(1), dim3(256), 0, sideStream, marks, markCount, flag);
+    HIP_EXPECT(hipGetLastError());
+    HIP_EXPECT(hipStreamSynchronize(sideStream));
+    const bool finished = finishOrAbort(kernelStream, sideStream);
+    HIP_CHECK(hipStreamDestroy(sideStream));
+    HIP_CHECK(hipStreamDestroy(kernelStream));
+    EXPECT_FALSE(early) << "finished before any slice was marked read";
+    EXPECT_TRUE(input == send_[(size_t)c_.self]) << "unpacked over sendbuff before every column read it";
+    ASSERT_TRUE(finished) << "kernel never saw the read marks";
+    EXPECT_TRUE(result(/*inPlace=*/true) == outOfPlace) << "in place left the out-of-place result";
+    expectEpochAdvanced();
+  }
+
   Case c_{};
-  size_t offset_ = 0;
   std::vector<std::vector<uint8_t>> send_;
   std::vector<uint8_t> reduced_;
+  size_t sendOffset_ = 0;
+  size_t recvOffset_ = 0;
   std::vector<DeviceBuffer<uint8_t>> scratch_;
   std::unique_ptr<DeviceBuffer<uint8_t*>> scratchPtrs_;
   std::unique_ptr<DeviceBuffer<uint8_t>> sendBuf_;
@@ -397,7 +585,7 @@ std::vector<uint8_t> Bf16Sum(const std::vector<std::vector<uint8_t>>& send) {
 std::string Describe(const Case& c) {
   return std::string(name(c.kind)) + (c.peerPar ? "" : " warp-per-slice") + ", " + std::to_string(c.nRanks) +
          " ranks, self " + std::to_string(c.self) + ", ct " + std::to_string(c.ct) + ", " + std::to_string(c.grid) +
-         "x" + std::to_string(c.block) + ", " + std::to_string(c.bytes) + " B";
+         "x" + std::to_string(c.block) + ", " + std::to_string(c.bytes) + " B, team " + std::to_string(c.teamBlocks);
 }
 
 // Group layouts the launcher reaches, unrolled and runtime rank counts, and partial or whole last slices.
@@ -507,7 +695,7 @@ TEST_F(DdaAllReduceFabricLL128PeerPar, AbortLeavesNoPartialSum) {
     reset(1, (c.self + 2) % c.nRanks);
     run<float>();
     const std::vector<uint8_t> got = result();
-    const size_t from = c.kind == Kind::kOneShot ? 0 : (size_t)c.self * c.bytes;
+    const size_t from = oneShotSlots(c.kind) ? 0 : (size_t)c.self * c.bytes;
     for (size_t i = from; i < from + c.bytes; ++i) {
       ASSERT_EQ(got[i], kUntouched) << "byte " << i;
     }
@@ -515,6 +703,146 @@ TEST_F(DdaAllReduceFabricLL128PeerPar, AbortLeavesNoPartialSum) {
       EXPECT_FALSE(reducedPublished());
     }
     expectEpochAdvanced();
+  }
+}
+
+// Split-send layouts the launcher reaches: one-block and taller sender columns (height 2 and 3), team blocks that
+// stride several slice groups, unrolled and runtime ranks, two fold rounds (24 ranks), and partial or whole slices.
+const Case kSplitCases[] = {
+  {Kind::kSplitSend, 4, 1, 4, 2 + 3 * 1, 512, kPartialBytes, true, 2},    // 1-block columns, 2 team blocks, 8 groups
+  {Kind::kSplitSend, 3, 2, 0, 2 + 2 * 3, 512, kPartialBytes, true, 2},    // 3-block columns, a leftover warp a block
+  {Kind::kSplitSend, 4, 0, 4, 1 + 3 * 2, 256, kWholeBytes, true, 1},      // columns 2 blocks high, one team block
+  {Kind::kSplitSend, 8, 5, 8, 3 + 7 * 1, 512, kPartialBytes, true, 3},    // two 8-warp groups a team block
+  {Kind::kSplitSend, 24, 17, 0, 2 + 23 * 1, 512, kPartialBytes, true, 2}, // 16-warp groups fold in rounds of 16 and 8
+  {Kind::kSplitSend, 24, 17, 0, 2 + 23 * 2, 512, kPartialBytes, true, 2}, // two rounds, a sender warp reads two slices
+};
+
+// The split send gives the rank-order host fold bit for bit, and its sender columns send every peer its lines.
+TEST_F(DdaAllReduceFabricLL128PeerPar, SplitSendMatchesTheRankOrderFoldAndSendsEveryPeer) {
+  for (const Case& c : kSplitCases) {
+    SCOPED_TRACE(Describe(c));
+    const auto send = FloatMessages(c.nRanks, messageBytes(c));
+    setUp(c, send, FloatRankOrderFold(send));
+    expectReduced<float>();
+  }
+}
+
+// bf16 through the split send, unrolled (8 ranks) and in two fold rounds (24 ranks).
+TEST_F(DdaAllReduceFabricLL128PeerPar, SplitSendBf16MatchesTheExactSum) {
+  for (const Case& c : {kSplitCases[3], kSplitCases[4]}) {
+    SCOPED_TRACE(Describe(c));
+    const auto send = Bf16IntMessages(c.nRanks, messageBytes(c));
+    setUp(c, send, Bf16Sum(send));
+    expectReduced<bf16>();
+  }
+}
+
+// A peer that never sends aborts the team blocks: none of recvbuff is stored and the epoch moves on. The sender
+// columns never wait, so every peer still gets my lines.
+TEST_F(DdaAllReduceFabricLL128PeerPar, SplitSendAbortLeavesNoPartialSum) {
+  for (const Case& c : {kSplitCases[0], kSplitCases[1], kSplitCases[3]}) {
+    SCOPED_TRACE(Describe(c));
+    const auto send = FloatMessages(c.nRanks, messageBytes(c));
+    setUp(c, send, FloatRankOrderFold(send));
+    reset(1, (c.self + 2) % c.nRanks);
+    run<float>();
+    const std::vector<uint8_t> got = result();
+    for (size_t i = 0; i < got.size(); ++i) {
+      ASSERT_EQ(got[i], kUntouched) << "byte " << i;
+    }
+    expectSent();
+    expectEpochAdvanced();
+  }
+}
+
+// Only sendbuff or only recvbuff off 16 B also takes the kAligned=false instances, the split send's too: each kernel
+// gives the rank-order fold, sends every peer its lines and writes nothing around recvbuff. The split send in place
+// on a misaligned buffer, too.
+TEST_F(DdaAllReduceFabricLL128PeerPar, SendOrRecvMisalignedMatchesTheRankOrderFold) {
+  const Case cases[] = {
+    {Kind::kOneShot, 8, 5, 8, 3, 512, kPartialBytes},
+    {Kind::kOneShot, 24, 17, 0, 2, 512, kPartialBytes},
+    kSplitCases[1],
+    kSplitCases[3],
+    {Kind::kTwoShot, 8, 5, 8, 3, 512, kPartialBytes},
+    {Kind::kTwoShot, 3, 2, 0, 2, 512, kPartialBytes},
+  };
+  const std::pair<size_t, size_t> sendRecvOffsets[] = {{4, 0}, {0, 8}};
+  for (const Case& c : cases) {
+    for (const auto& [sendOffset, recvOffset] : sendRecvOffsets) {
+      SCOPED_TRACE(Describe(c) + ", send +" + std::to_string(sendOffset) + ", recv +" + std::to_string(recvOffset));
+      const auto send = FloatMessages(c.nRanks, messageBytes(c));
+      setUp(c, send, FloatRankOrderFold(send));
+      offsets(sendOffset, recvOffset);
+      expectReduced<float>();
+    }
+  }
+  // In place on a misaligned buffer: the split send in two fold rounds, and the one-shot in two rounds where the split
+  // does not fit.
+  for (const Case& c : {kSplitCases[4], Case{Kind::kOneShot, 24, 17, 0, 2, 512, kPartialBytes}}) {
+    SCOPED_TRACE(Describe(c) + ", in place +12");
+    const auto send = FloatMessages(c.nRanks, messageBytes(c));
+    setUp(c, send, FloatRankOrderFold(send), 12);
+    expectReduced<float>(/*inPlace=*/true);
+  }
+}
+
+// In place the split send gives the out-of-place result bit for bit and peers get my message, with columns 1 to 3
+// blocks high and one or two fold rounds.
+TEST_F(DdaAllReduceFabricLL128PeerPar, SplitSendInPlaceMatchesOutOfPlace) {
+  for (const Case& c : {kSplitCases[0], kSplitCases[1], kSplitCases[2], kSplitCases[4], kSplitCases[5]}) {
+    SCOPED_TRACE(Describe(c));
+    const auto send = FloatMessages(c.nRanks, messageBytes(c));
+    setUp(c, send, FloatRankOrderFold(send));
+    expectInPlaceMatchesOutOfPlace<float>();
+  }
+}
+
+// bf16 through the in-place split send, unrolled (8 ranks) and in two fold rounds (24 ranks, 1 and 2 blocks high).
+TEST_F(DdaAllReduceFabricLL128PeerPar, SplitSendInPlaceBf16MatchesOutOfPlace) {
+  for (const Case& c : {kSplitCases[3], kSplitCases[4], kSplitCases[5]}) {
+    SCOPED_TRACE(Describe(c));
+    const auto send = Bf16IntMessages(c.nRanks, messageBytes(c));
+    setUp(c, send, Bf16Sum(send));
+    expectInPlaceMatchesOutOfPlace<bf16>();
+  }
+}
+
+// In place, a peer that sends late holds the team blocks; the kernel waits for it and then gives the rank-order fold,
+// with every slice marked read.
+TEST_F(DdaAllReduceFabricLL128PeerPar, SplitSendInPlaceWaitsForALatePeer) {
+  for (const Case& c : {kSplitCases[1], kSplitCases[5]}) {
+    SCOPED_TRACE(Describe(c));
+    const auto send = FloatMessages(c.nRanks, messageBytes(c));
+    setUp(c, send, FloatRankOrderFold(send));
+    expectInPlaceWaitsForALatePeer<float>((c.self + 2) % c.nRanks);
+  }
+}
+
+// In place, the team blocks unpack no slice until every sender column has marked it read: launched without columns, the
+// kernel holds sendbuff until a second stream sets the marks.
+TEST_F(DdaAllReduceFabricLL128PeerPar, SplitSendInPlaceUnpackWaitsForTheReadMarks) {
+  for (const Case& c : {kSplitCases[1], kSplitCases[3], kSplitCases[4]}) {
+    SCOPED_TRACE(Describe(c));
+    const auto send = FloatMessages(c.nRanks, messageBytes(c));
+    setUp(c, send, FloatRankOrderFold(send));
+    expectInPlaceUnpackWaitsForTheReadMarks<float>();
+  }
+}
+
+// In place, a peer that never sends aborts the team blocks: sendbuff keeps my message, the columns still send it to
+// every peer and mark it read, and the epoch moves on.
+TEST_F(DdaAllReduceFabricLL128PeerPar, SplitSendInPlaceAbortKeepsTheInput) {
+  for (const Case& c : {kSplitCases[1], kSplitCases[3], kSplitCases[5]}) {
+    SCOPED_TRACE(Describe(c));
+    const auto send = FloatMessages(c.nRanks, messageBytes(c));
+    setUp(c, send, FloatRankOrderFold(send));
+    reset(1, (c.self + 2) % c.nRanks);
+    run<float>(/*inPlace=*/true);
+    EXPECT_TRUE(result(/*inPlace=*/true) == send[(size_t)c.self]) << "an aborted call wrote sendbuff";
+    expectSent();
+    expectEpochAdvanced();
+    expectReadMarks(/*inPlace=*/true);
   }
 }
 
