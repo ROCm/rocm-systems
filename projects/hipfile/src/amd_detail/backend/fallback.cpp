@@ -433,6 +433,9 @@ async_io_cpu_copy(void *userargs)
     auto          op = static_cast<AsyncOpFallback *>(userargs);
     AsyncCallback callback{*op};
     bool          run = callback.live() && op->bytes_transferred_internal >= 0;
+    if (run) {
+        op->startStats();
+    }
     op->offload(run ? cpuCopyWork : nullptr);
 }
 

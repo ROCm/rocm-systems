@@ -22,6 +22,9 @@ class IStream;
 namespace hipFile {
 enum class IoType;
 }
+namespace hipFile {
+class StatsIoTracker;
+}
 
 namespace hipFile {
 
@@ -33,11 +36,19 @@ struct AsyncOpFallback : AsyncOp {
     void       *bounce_buffer_dev_ptr;
     size_t      bounce_buffer_size;
 
+    // Times the transfer for the stats, from its first file IO stage to cleanup. Null until then, and
+    // for a fallback op whose fastpath transfer succeeded. Only host functions touch it.
+    std::unique_ptr<StatsIoTracker> io_tracker;
+
     AsyncOpFallback(IoType ioType, std::shared_ptr<IFile> file, std::shared_ptr<IBuffer> buffer,
                     std::shared_ptr<IStream> stream, size_t *size, hoff_t *fileOffset, hoff_t *bufferOffset,
                     ssize_t *bytesTransferred);
 
     void *devPtr();
+
+    /// @brief Start timing the transfer, once its parameters are bound. Does nothing if already started.
+    void startStats();
+    void finish() override;
 
     virtual ~AsyncOpFallback() override;
     void  operator delete(void *ptr) noexcept;

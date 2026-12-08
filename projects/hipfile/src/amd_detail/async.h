@@ -123,6 +123,12 @@ public:
             std::shared_ptr<IStream> stream, size_t *size, hoff_t *file_offset, hoff_t *buffer_offset,
             ssize_t *bytes_transferred);
 
+    /// @brief Called by the cleanup host function, before the result is published, when the op wasn't
+    ///        abandoned
+    virtual void finish()
+    {
+    }
+
     /// @brief Work that offload() runs on a pool thread. It must not throw, and must only touch the op,
     ///        its file, and hipFile's own buffers, never memory the caller passed in.
     using Work = void (*)(AsyncOp *);

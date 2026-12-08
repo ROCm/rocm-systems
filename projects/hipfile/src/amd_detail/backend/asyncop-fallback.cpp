@@ -9,11 +9,14 @@
 #include "buffer.h"
 #include "context.h"
 #include "hip.h"
+#include "stats.h"
 #include "sys.h"
 
+#include <cstdint>
 #include <memory>
 #include <new>
 #include <syslog.h>
+#include <variant>
 
 namespace hipFile {
 class IFile;
@@ -47,6 +50,34 @@ AsyncOpFallback::devPtr()
 
 AsyncOpFallback::~AsyncOpFallback()
 {
+}
+
+void
+AsyncOpFallback::startStats()
+{
+    if (io_tracker) {
+        return;
+    }
+    io_tracker = std::make_unique<StatsIoTracker>(io_type, StatsBackend::Fallback, file, buffer,
+                                                  std::get<size_t>(size), std::get<const hoff_t>(file_offset),
+                                                  std::get<const hoff_t>(buffer_offset));
+}
+
+void
+AsyncOpFallback::finish()
+{
+    if (!io_tracker) {
+        return;
+    }
+    // One record for the whole transfer, however many chunks it took.
+    if (bytes_transferred_internal >= 0) {
+        io_tracker->complete(static_cast<uint64_t>(bytes_transferred_internal));
+    }
+    else {
+        Context<StatsCollection>::get()->error(io_type, StatsBackend::Fallback, std::get<size_t>(size),
+                                               buffer->getGpuId());
+    }
+    io_tracker.reset();
 }
 
 void *
