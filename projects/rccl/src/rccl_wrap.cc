@@ -1529,9 +1529,18 @@ int rcclDdaFabricA2aLL128Blocks(const ncclComm* comm, size_t totalBytes) {
   return std::min(cap, table->ddaA2aLL128MaxBlocks);
 }
 
+// The hierarchical AllGather window comes from the table only. Env thresholds turn it off so RCCL_DDA_*_THRESHOLD
+// keep their meaning.
+static bool rcclDdaAgHierTableOn(const rcclArchThresholds* table) {
+  size_t unused;
+  return table != nullptr && !ddaThresholdFromEnv(rcclParamDdaThreshold(), &unused) &&
+         !ddaThresholdFromEnv(rcclParamDdaLLThreshold(), &unused) &&
+         !ddaThresholdFromEnv(rcclParamDdaLL128Threshold(), &unused);
+}
+
 static bool rcclDdaFabricAgHierInWindow(const ncclComm* comm, size_t totalBytes) {
   const rcclArchThresholds* table = extAlgoArchTable(comm);
-  if (table == nullptr) return false;
+  if (!rcclDdaAgHierTableOn(table)) return false;
   const bool manyNodes = table->ddaAgHierManyNodes > 0 && comm->nNodes >= table->ddaAgHierManyNodes;
   const size_t maxBytes = manyNodes ? table->ddaAgHierManyNodesMaxBytes : table->ddaAgHierMaxBytes;
   const bool largeComm = table->ddaAgHierSmallCommMaxRanks > 0 && comm->nRanks > table->ddaAgHierSmallCommMaxRanks;
@@ -1581,7 +1590,7 @@ inline size_t rcclDdaEntryThresholdTab(const rcclArchThresholds* table, ncclFunc
   cap = std::max(cap, rcclDdaLLThresholdTab(table, func, nRanks));
   cap = std::max(cap, rcclDdaLL128ThresholdTab(table, func, nRanks));
   if (table != nullptr)    cap = std::max(cap, funcThresholdFromTable(table->ddaVmmMaxGraph, func));
-  if (table != nullptr && func == ncclFuncAllGather) {
+  if (func == ncclFuncAllGather && rcclDdaAgHierTableOn(table)) {
     cap = std::max(cap, table->ddaAgHierMaxBytes);
     cap = std::max(cap, table->ddaAgHierManyNodesMaxBytes);
   }
@@ -1630,7 +1639,7 @@ size_t rcclDdaScratchPayloadCap(const ncclComm* comm) {
     if (i != (int)ncclFuncAllReduce) bump(table->ceNonRegMax[i]);
   }
   // The hierarchical AllGather stages every chunk in scratch, in rounds once a receive outgrows it.
-  bump(table->ddaAgHierScratchBytes);
+  if (rcclDdaAgHierTableOn(table)) bump(table->ddaAgHierScratchBytes);
   return cap;
 }
 

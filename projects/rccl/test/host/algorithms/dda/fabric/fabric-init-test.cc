@@ -279,6 +279,54 @@ INSTANTIATE_TEST_SUITE_P(
     ParamName<SkipCase>);
 
 // ---------------------------------------------------------------------------
+// ddaFabricHierScaleIn
+// ---------------------------------------------------------------------------
+
+// Each rank is {hostHash, busId}. The partitions of one device share a host and a bus id up to its low nibble.
+int HierScaleInOf(const std::vector<std::pair<uint64_t, int64_t>>& ranks) {
+  std::vector<ncclPeerInfo> peers(ranks.size());
+  for (size_t r = 0; r < ranks.size(); ++r) {
+    peers[r].hostHash = ranks[r].first;
+    peers[r].busId = ranks[r].second;
+  }
+  auto comm = std::make_unique<ncclComm>();
+  comm->nRanks = static_cast<int>(ranks.size());
+  comm->peerInfo = peers.data();
+  return ddaFabricHierScaleIn(comm.get());
+}
+
+TEST(FabricInitHierScaleInMicrotest, EqualGroupsOfConsecutivePartitions_ReturnsRanksPerDevice) {
+  // Two hosts of two DPX devices each.
+  EXPECT_EQ(HierScaleInOf({{1, 0x100}, {1, 0x101}, {1, 0x200}, {1, 0x201},
+                           {2, 0x100}, {2, 0x101}, {2, 0x200}, {2, 0x201}}),
+            2);
+  EXPECT_EQ(HierScaleInOf({{1, 0x100}, {1, 0x101}, {1, 0x102}, {1, 0x103},
+                           {1, 0x200}, {1, 0x201}, {1, 0x202}, {1, 0x203}}),
+            4);
+}
+
+TEST(FabricInitHierScaleInMicrotest, NotGroupedByDevice_ReturnsZero) {
+  // One rank per device (SPX).
+  EXPECT_EQ(HierScaleInOf({{1, 0x100}, {1, 0x200}, {1, 0x300}, {1, 0x400}}), 0);
+  // Every rank on one device.
+  EXPECT_EQ(HierScaleInOf({{1, 0x100}, {1, 0x101}, {1, 0x102}, {1, 0x103}}), 0);
+  // Groups of unequal size.
+  EXPECT_EQ(HierScaleInOf({{1, 0x100}, {1, 0x101}, {1, 0x200}, {1, 0x300}, {1, 0x301}, {1, 0x400}}), 0);
+  // Partitions of a device not consecutive.
+  EXPECT_EQ(HierScaleInOf({{1, 0x100}, {1, 0x200}, {1, 0x101}, {1, 0x201}}), 0);
+  // Same bus id on different hosts is two devices.
+  EXPECT_EQ(HierScaleInOf({{1, 0x100}, {2, 0x101}, {1, 0x200}, {2, 0x201}}), 0);
+}
+
+TEST(FabricInitHierScaleInMicrotest, TooFewRanksOrNoPeerInfo_ReturnsZero) {
+  EXPECT_EQ(HierScaleInOf({{1, 0x100}, {1, 0x101}}), 0);
+  auto comm = std::make_unique<ncclComm>();
+  comm->nRanks = 8;
+  comm->peerInfo = nullptr;
+  EXPECT_EQ(ddaFabricHierScaleIn(comm.get()), 0);
+}
+
+// ---------------------------------------------------------------------------
 // ncclDdaFabricCommInit: success
 // ---------------------------------------------------------------------------
 

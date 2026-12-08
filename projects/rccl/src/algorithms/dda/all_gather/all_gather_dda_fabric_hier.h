@@ -375,19 +375,18 @@ __launch_bounds__(512)
     }
   }
 
-  // Piece flags already published the remote scratch. The copies into recvbuff stay in this package, so close with
-  // those ranks the way agHierPush closes on closeWord: one system release, then wait for the package.
+  // Close with every rank this rank writes to: none may exit while this rank still reads what it wrote, since its
+  // next DDA kernel may write this scratch without an entry handshake (the LL tiers), and no release covers the
+  // last two rounds. The close piece is above every piece post (epoch + 2 + piece, piece < seqBound) and, with
+  // epochEnd's extra step, below the next launch's epoch.
   __syncthreads();
-  if (threadIdx.x == 0) {
-    // Above every piece post (epoch + 2 + piece, piece < seqBound) and, with epochEnd's extra step, below the
-    // next launch's epoch.
-    const unsigned closePiece = seqBound;
+  const unsigned closePiece = seqBound;
+  for (int i = static_cast<int>(threadIdx.x); i < nPeers; i += static_cast<int>(blockDim.x)) {
     cuda::atomic_thread_fence(cuda::memory_order_release, cuda::thread_scope_system);
-#pragma unroll
-    for (int d = 1; d < kDdaAgHierMaxScaleIn; ++d) {
-      if (d < scaleIn) barrier.epochStorePieceRelaxed(sibling(d), epoch, closePiece);
-    }
-    agHierWaitPackage(barrier.abortFlag(), barrier, scaleIn, local, card, epoch + 2 + closePiece);
+    barrier.epochStorePieceRelaxed(peerOf(i), epoch, closePiece);
+  }
+  for (int i = static_cast<int>(threadIdx.x); i < nPeers; i += static_cast<int>(blockDim.x)) {
+    agHierWait(barrier.abortFlag(), const_cast<FlagType*>(barrier.epochFlagFrom(peerOf(i))), epoch + 2 + closePiece);
   }
   __syncthreads();
   barrier.epochEnd(epoch, seqBound + 1);

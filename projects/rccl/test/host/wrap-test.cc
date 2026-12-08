@@ -8506,7 +8506,10 @@ TEST(WrapMicrotestIsolated, SelectAllGather_DdaFabricHierWindow) {
                                                       totalBytes / sizeof(float) / (size_t)nRanks, ncclFloat32,
                                                       /*stream=*/nullptr, /*query=*/true,
                                                       /*graphCapturingHint=*/false, &decision));
-          return decision.algo == (int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_HIER;
+          if (decision.algo != (int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_HIER) return false;
+          EXPECT_EQ(NCCL_PROTO_SIMPLE, decision.protocol);
+          EXPECT_EQ(125u, decision.nMaxChannels);  // proves ncclAllGatherDdaFabricHierBlocks ran, not a sibling
+          return true;
         };
         // Up to 16 ranks the window starts at 32 MiB, and fewer than 4 nodes it runs to 1 GiB.
         EXPECT_TRUE(isHier(16, 1, 32 * kMiB));
@@ -8524,6 +8527,62 @@ TEST(WrapMicrotestIsolated, SelectAllGather_DdaFabricHierWindow) {
         table.ddaAgHierManyNodesMaxBytes = 0;
         EXPECT_FALSE(isHier(16, 1, 64 * kMiB));
         DeleteCommWithArch(comm);
+      });
+}
+
+// Selects a 64 MiB AllGather on 16 ranks, inside the hierarchical window, with the hierarchical tier eligible.
+static int SelectAllGatherInDdaFabricHierWindow() {
+  ScopedHook hierEligible(g_allGatherDdaFabricHierEligible,
+                          [](ncclComm*, const void*, void*, size_t, ncclDataType_t) { return true; });
+  rcclArchThresholds table = *Gfx1250Table();
+  table.ddaAgHierMinBytes = 32 * kMiB;
+  table.ddaAgHierMaxBytes = 1024 * kMiB;
+  ncclComm* comm = MakeArDdaComm(16);
+  comm->archThresholds = &table;
+  comm->nNodes = 1;
+  rcclCollDecision decision{};
+  EXPECT_EQ(ncclSuccess, rcclSelectAllGather(comm, nullptr, nullptr, 64 * kMiB / sizeof(float) / 16, ncclFloat32,
+                                              /*stream=*/nullptr, /*query=*/true, /*graphCapturingHint=*/false,
+                                              &decision));
+  DeleteCommWithArch(comm);
+  return decision.algo;
+}
+
+// The hierarchical window steps aside when the user sets any DDA threshold, so RCCL_DDA_*_THRESHOLD keep their
+// meaning: with all of them 0, an unregistered AllGather skips DDA as before.
+TEST(WrapMicrotestIsolated, SelectAllGather_DdaFabricHierYieldsToVmmThresholdEnv) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectAllGather_DdaFabricHierYieldsToVmmThresholdEnv",
+      []() {
+        g_loadParam = ForceParam("RCCL_DDA_THRESHOLD", int64_t(0));
+        EXPECT_NE((int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_HIER, SelectAllGatherInDdaFabricHierWindow());
+      });
+}
+
+TEST(WrapMicrotestIsolated, SelectAllGather_DdaFabricHierYieldsToLLThresholdEnv) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectAllGather_DdaFabricHierYieldsToLLThresholdEnv",
+      []() {
+        g_loadParam = ForceParam("RCCL_DDA_LL_THRESHOLD", int64_t(0));
+        EXPECT_NE((int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_HIER, SelectAllGatherInDdaFabricHierWindow());
+      });
+}
+
+TEST(WrapMicrotestIsolated, SelectAllGather_DdaFabricHierYieldsToLL128ThresholdEnv) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectAllGather_DdaFabricHierYieldsToLL128ThresholdEnv",
+      []() {
+        g_loadParam = ForceParam("RCCL_DDA_LL128_THRESHOLD", int64_t(0));
+        EXPECT_NE((int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_HIER, SelectAllGatherInDdaFabricHierWindow());
+      });
+}
+
+// Without an env threshold the same call takes the hierarchical tier, so the env alone turns it off above.
+TEST(WrapMicrotestIsolated, SelectAllGather_DdaFabricHierWithoutThresholdEnv) {
+  RUN_ISOLATED_TEST(
+      "Wrap_SelectAllGather_DdaFabricHierWithoutThresholdEnv",
+      []() {
+        EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_HIER, SelectAllGatherInDdaFabricHierWindow());
       });
 }
 
