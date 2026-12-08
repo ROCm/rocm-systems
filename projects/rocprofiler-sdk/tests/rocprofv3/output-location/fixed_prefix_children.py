@@ -11,7 +11,7 @@ def launch_workers(binary):
         subprocess.run([binary, "1", "1"], check=True)
 
 
-def check_children(profiler, binary):
+def check_children(profiler, binary, prefix):
     with tempfile.TemporaryDirectory() as tmp:
         subprocess.run(
             [
@@ -20,7 +20,7 @@ def check_children(profiler, binary):
                 "-d",
                 tmp,
                 "-o",
-                "run",
+                prefix,
                 "--",
                 sys.executable,
                 __file__,
@@ -42,4 +42,5 @@ if __name__ == "__main__":
     if len(sys.argv) == 2:
         launch_workers(sys.argv[1])
     else:
-        check_children(*sys.argv[1:])
+        for prefix in ("run", "run_%hostname%", "run_%pid%"):
+            check_children(*sys.argv[1:], prefix)
