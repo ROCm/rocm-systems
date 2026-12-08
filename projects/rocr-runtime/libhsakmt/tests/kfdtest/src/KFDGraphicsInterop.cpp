@@ -23,6 +23,12 @@
 
 #include "KFDGraphicsInterop.hpp"
 
+#include <fcntl.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+#include "hsakmt/linux/udmabuf.h"
 #include "Dispatch.hpp"
 #include "PM4Queue.hpp"
 
@@ -139,6 +145,86 @@ TEST_F(KFDGraphicsInterop, RegisterGraphicsHandle) {
 
     ASSERT_SUCCESS(KFDTestLaunch([this](int gpuNode) {
         this->RegisterGraphicsHandle(gpuNode);
+    }));
+
+    TEST_END
+}
+
+/* udmabuf stands in for any dma-buf exporter other than amdgpu. */
+void KFDGraphicsInterop::RegisterForeignDmaBuf(int gpuNode) {
+    int udmabufDev = open("/dev/udmabuf", O_RDWR | O_CLOEXEC);
+    if (udmabufDev < 0) {
+        LOG() << "Skipping test: /dev/udmabuf is not available." << std::endl;
+        return;
+    }
+
+    const HSAuint64 size = PAGE_SIZE * 4;
+    int memfd = memfd_create("kfdtest", MFD_ALLOW_SEALING | MFD_CLOEXEC);
+    ASSERT_GE_GPU(memfd, 0, gpuNode);
+    ASSERT_EQ_GPU(0, ftruncate(memfd, size), gpuNode);
+    // Required by udmabuf.
+    ASSERT_EQ_GPU(0, fcntl(memfd, F_ADD_SEALS, F_SEAL_SHRINK), gpuNode);
+    HSAuint32 *cpuMap = (HSAuint32 *)mmap(NULL, size, PROT_READ | PROT_WRITE,
+                                          MAP_SHARED, memfd, 0);
+    ASSERT_NE_GPU((void *)cpuMap, MAP_FAILED, gpuNode);
+    memset(cpuMap, 0xaa, size);
+
+    struct udmabuf_create create = {};
+    create.memfd = memfd;
+    create.flags = UDMABUF_FLAGS_CLOEXEC;
+    create.size = size;
+    int dmabufFd = ioctl(udmabufDev, UDMABUF_CREATE, &create);
+    ASSERT_GE_GPU(dmabufFd, 0, gpuNode);
+
+    HSAuint32 nodes[1] = {(HSAuint32)gpuNode};
+    HsaGraphicsResourceInfo info;
+    ASSERT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtRegisterGraphicsHandleToNodes, m_hsakmt_current_ctx, dmabufFd, &info,
+                                                       1, nodes), gpuNode);
+    // KFD keeps its own reference.
+    EXPECT_EQ_GPU(0, close(dmabufFd), gpuNode);
+
+    EXPECT_EQ_GPU(info.SizeInBytes, size, gpuNode);
+    EXPECT_EQ_GPU(info.MetadataSizeInBytes, 0, gpuNode);
+
+    ASSERT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtMapMemoryToGPU, m_hsakmt_current_ctx, info.MemoryAddress,
+                                        info.SizeInBytes, NULL), gpuNode);
+
+    HsaMemoryBuffer isaBuffer(PAGE_SIZE, gpuNode, true/*zero*/, false/*local*/, true/*exec*/);
+    Assembler* m_pAsm = GetAssemblerFromNodeId(gpuNode);
+    ASSERT_NOTNULL_GPU(m_pAsm, gpuNode);
+    ASSERT_SUCCESS(m_pAsm->RunAssembleBuf(CopyDwordIsa, isaBuffer.As<char*>()));
+
+    PM4Queue queue;
+    ASSERT_SUCCESS_GPU(queue.Create(gpuNode), gpuNode);
+
+    HsaMemoryBuffer dstBuffer(PAGE_SIZE, gpuNode, true/*zero*/);
+    Dispatch dispatch(isaBuffer);
+    dispatch.SetArgs(info.MemoryAddress, dstBuffer.As<void*>());
+    dispatch.Submit(queue);
+    dispatch.Sync(g_TestTimeOut);
+    EXPECT_EQ_GPU(dstBuffer.As<HSAuint32 *>()[0], 0xaaaaaaaa, gpuNode);
+
+    EXPECT_SUCCESS_GPU(queue.Destroy(), gpuNode);
+
+    HsaPointerInfo ptrInfo;
+    EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtQueryPointerInfo, m_hsakmt_current_ctx, (const void *)info.MemoryAddress, &ptrInfo), gpuNode);
+    EXPECT_EQ_GPU(ptrInfo.Type, HSA_POINTER_REGISTERED_GRAPHICS, gpuNode);
+    EXPECT_EQ_GPU(ptrInfo.Node, (HSAuint32)gpuNode, gpuNode);
+    EXPECT_EQ_GPU(ptrInfo.SizeInBytes, size, gpuNode);
+    EXPECT_EQ_GPU(ptrInfo.MemFlags.ui32.CoarseGrain, 1, gpuNode);
+
+    EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtUnmapMemoryToGPU, m_hsakmt_current_ctx, info.MemoryAddress), gpuNode);
+    EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtDeregisterMemory, m_hsakmt_current_ctx, info.MemoryAddress), gpuNode);
+    EXPECT_EQ_GPU(0, munmap(cpuMap, size), gpuNode);
+    EXPECT_EQ_GPU(0, close(memfd), gpuNode);
+    EXPECT_EQ_GPU(0, close(udmabufDev), gpuNode);
+}
+
+TEST_F(KFDGraphicsInterop, RegisterForeignDmaBuf) {
+    TEST_START(TESTPROFILE_RUNALL)
+
+    ASSERT_SUCCESS(KFDTestLaunch([this](int gpuNode) {
+        this->RegisterForeignDmaBuf(gpuNode);
     }));
 
     TEST_END

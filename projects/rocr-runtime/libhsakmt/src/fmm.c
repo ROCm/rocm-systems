@@ -5222,6 +5222,28 @@ HSAKMT_STATUS hsakmt_fmm_register_memory(HsaKFDContext *ctx,
 	return HSAKMT_STATUS_SUCCESS;
 }
 
+/*
+ * GET_DMABUF_INFO describes only amdgpu exports, but IMPORT_DMABUF also takes
+ * system-memory dma-bufs (udmabuf, dma-heap). Returns their size, or 0 for a
+ * DRM PRIME export (every DRM driver reports "drm") or a non-dma-buf.
+ */
+static uint64_t fmm_foreign_dmabuf_size(int dmabuf_fd)
+{
+	char path[64], line[128], exp_name[64] = "";
+	unsigned long long size = 0;
+	FILE *f;
+
+	snprintf(path, sizeof(path), "/proc/self/fdinfo/%d", dmabuf_fd);
+	f = fopen(path, "re");
+	if (!f)
+		return 0;
+	while (fgets(line, sizeof(line), f))
+		if (sscanf(line, "exp_name: %63s", exp_name) != 1)
+			sscanf(line, "size: %llu", &size);
+	fclose(f);
+	return exp_name[0] && strcmp(exp_name, "drm") ? size : 0;
+}
+
 #define GRAPHICS_METADATA_DEFAULT_SIZE 64
 HSAKMT_STATUS hsakmt_fmm_register_graphics_handle(HsaKFDContext *ctx,
 					   HSAuint64 GraphicsResourceHandle,
@@ -5264,6 +5286,18 @@ HSAKMT_STATUS hsakmt_fmm_register_graphics_handle(HsaKFDContext *ctx,
 		r = hsakmt_ioctl(ctx->fd, AMDKFD_IOC_GET_DMABUF_INFO, (void *)&infoArgs);
 	}
 
+	if (r && fmm_ctx->first_gpu_mem) {
+		infoArgs.size = fmm_foreign_dmabuf_size((int)GraphicsResourceHandle);
+		if (infoArgs.size) {
+			/* Mapping it on a peer GPU needs IOMMU passthrough. */
+			infoArgs.gpu_id = gpu_id_array_size ? gpu_id_array[0] :
+					  fmm_ctx->first_gpu_mem->gpu_id;
+			infoArgs.flags = KFD_IOC_ALLOC_MEM_FLAGS_GTT |
+					 KFD_IOC_ALLOC_MEM_FLAGS_WRITABLE;
+			infoArgs.metadata_size = 0;
+			r = 0;
+		}
+	}
 	if (r)
 		goto error_free_metadata;
 

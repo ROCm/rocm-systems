@@ -34,6 +34,7 @@ class KFDGraphicsInterop :  public KFDMemoryTest {
     ~KFDGraphicsInterop(void) {}
 
     void RegisterGraphicsHandle(int gpuNode);
+    void RegisterForeignDmaBuf(int gpuNode);
 };
 
 #endif
