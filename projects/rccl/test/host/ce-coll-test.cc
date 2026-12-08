@@ -2128,6 +2128,12 @@ TEST_F(CapturedCeBatchMicrotest, OptedInButDriverBelowTheBar_FallsBackToPerOpCop
 }
 
 // The default. A qualifying driver is not enough on its own: without the opt-in the captured launch
+// still takes the per-op path.
+TEST_F(CapturedCeBatchMicrotest, NotOptedIn_FallsBackEvenWithAQualifyingDriver) {
+  const Counts c = Launch(/*captureEnable=*/0, /*batchAsyncEnable=*/1, /*driverVersion=*/INT_MAX);
+  EXPECT_EQ(0u, c.batchCopies);
+  EXPECT_EQ(2, c.perOpCopies);
+}
 #endif  // CE_BATCH_ASYNC_SUPPORTED
 
 }  // namespace
