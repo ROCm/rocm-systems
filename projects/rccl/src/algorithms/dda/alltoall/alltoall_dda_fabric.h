@@ -55,7 +55,7 @@ __launch_bounds__(512)
 #pragma unroll kUnroll
       for (int r = 0; r < nRanksEff; ++r) {
         const size_t i = idx + r * idxEnd;
-        *reinterpret_cast<uint4*>(&myScratch[i]) = reinterpret_cast<const uint4*>(&sendbuff[i])[0];
+        *(v4u_gptr)(&myScratch[i]) = *(v4u_gptr)(&sendbuff[i]);
       }
     }
   }
@@ -67,7 +67,7 @@ __launch_bounds__(512)
       int srcRank = r;
       size_t srcIdx = idx + selfRank * idxEnd;
       size_t destIdx = idx + r * idxEnd;
-      *reinterpret_cast<uint4*>(&recvbuff[destIdx]) = reinterpret_cast<const uint4*>(&ipcbuffs[srcRank][srcIdx])[0];
+      *(v4u_gptr)(&recvbuff[destIdx]) = *(v4u_gptr)(&ipcbuffs[srcRank][srcIdx]);
     }
   }
 
