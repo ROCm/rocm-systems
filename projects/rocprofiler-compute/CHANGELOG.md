@@ -12,6 +12,8 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 * Added GPU metrics, the Memory Chart and the roofline for gfx1200.
   * gfx1200 support is experimental and requires the `--experimental` option.
 
+* Added GPU metrics and the Memory Chart for gfx1100, gfx1101 and gfx1102.
+
 * Added the arguments of each Triton launch to the operator call tree.
 
 * Added JAX operator tracing to the `--trace-ml-api` option.

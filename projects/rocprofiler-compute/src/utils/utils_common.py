@@ -80,6 +80,11 @@ def is_gfx115x(gpu_arch: Optional[str]) -> bool:
     return bool(gpu_arch and gpu_arch.startswith("gfx115"))
 
 
+def is_gfx110x(gpu_arch: Optional[str]) -> bool:
+    """Return True if gpu_arch is a gfx110x (RDNA 3 dGPU) architecture."""
+    return bool(gpu_arch and gpu_arch.startswith("gfx110"))
+
+
 def is_gfx120x(gpu_arch: Optional[str]) -> bool:
     """Return True if gpu_arch is a gfx120x (RDNA 4) architecture."""
     return bool(gpu_arch and gpu_arch.startswith("gfx120"))
@@ -92,6 +97,8 @@ def canonical_config_arch(gpu_arch: Optional[str]) -> Optional[str]:
         return None
     if is_gfx115x(gpu_arch):
         return "gfx115x"
+    if is_gfx110x(gpu_arch):
+        return "gfx110x"
     if is_gfx120x(gpu_arch):
         return "gfx120x"
     return gpu_arch

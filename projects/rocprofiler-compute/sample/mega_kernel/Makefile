@@ -4,7 +4,7 @@
 # AMD GPU Mega Kernel Unit Test - Makefile
 #
 # Supported offload-arch values (single source for per-arch binaries):
-ARCHES := gfx950 gfx942 gfx90a gfx908 gfx1150 gfx1151 gfx1152 gfx1153 gfx1201 gfx1200 gfx1250
+ARCHES := gfx950 gfx942 gfx90a gfx908 gfx1100 gfx1101 gfx1102 gfx1150 gfx1151 gfx1152 gfx1153 gfx1201 gfx1200 gfx1250
 ARCH_BINS := $(addprefix mega_kernel_test_,$(ARCHES))
 #
 #   CDNA (Compute/Datacenter):
@@ -12,6 +12,11 @@ ARCH_BINS := $(addprefix mega_kernel_test_,$(ARCHES))
 #   - MI250/MI250X (CDNA2): gfx90a
 #   - MI300/MI300X (CDNA3): gfx942
 #   - MI350/MI355X (CDNA4): gfx950
+#
+#   RDNA3 dGPU (gfx110x):
+#   - Navi 31 (RDNA3): gfx1100
+#   - Navi 32 (RDNA3): gfx1101
+#   - Navi 33 (RDNA3): gfx1102
 #
 #   RDNA 3.5+ APU iGPU (gfx115x-class today; additional APUs may use this bucket later):
 #   - Strix Point (RDNA 3.5): gfx1150
@@ -35,6 +40,9 @@ GFX1250_HEALTH_BATCH ?= 655360
 #   make gfx942   - Build for MI300 (gfx942/CDNA3)
 #   make gfx90a   - Build for MI250 (gfx90a/CDNA2)
 #   make gfx908   - Build for MI100 (gfx908/CDNA1)
+#   make gfx1100  - Build for Navi 31 (gfx1100/RDNA3)
+#   make gfx1101  - Build for Navi 32 (gfx1101/RDNA3)
+#   make gfx1102  - Build for Navi 33 (gfx1102/RDNA3)
 #   make gfx1150  - Build for Strix Point (gfx1150/RDNA3.5)
 #   make gfx1151  - Build for Strix Halo (gfx1151/RDNA3.5)
 #   make gfx1152  - Build for Krackan (gfx1152/RDNA3.5)
@@ -124,6 +132,11 @@ help:
 	@echo "    gfx942  - MI300/MI300X (CDNA3): + FP8/BF8 (FNUZ-style cvt), TF32, Sparse MFMA"
 	@echo "    gfx950  - MI350/MI355X (CDNA4): + FP6/FP4, OCP FP8/BF8 paths where applicable, Async LDS, Dual-Issue"
 	@echo ""
+	@echo "  RDNA3 dGPU (gfx110x):"
+	@echo "    gfx1100 - Navi 31: no gfx110x-specific code path yet; generic tests only"
+	@echo "    gfx1101 - Navi 32: same as gfx1100"
+	@echo "    gfx1102 - Navi 33: same as gfx1100"
+	@echo ""
 	@echo "  RDNA 3.5+ APU iGPU (gfx115x-class):"
 	@echo "    gfx1150 - Strix Point: WMMA, TEX load/store tests (no CDNA-style FP8/BF8 cvt)"
 	@echo "    gfx1151 - Strix Halo: same as gfx1150"
@@ -143,6 +156,9 @@ help:
 	@echo "  make gfx942      - Build for MI300 (gfx942/CDNA3)"
 	@echo "  make gfx90a      - Build for MI250 (gfx90a/CDNA2)"
 	@echo "  make gfx908      - Build for MI100 (gfx908/CDNA1)"
+	@echo "  make gfx1100     - Build for Navi 31 (gfx1100/RDNA3)"
+	@echo "  make gfx1101     - Build for Navi 32 (gfx1101/RDNA3)"
+	@echo "  make gfx1102     - Build for Navi 33 (gfx1102/RDNA3)"
 	@echo "  make gfx1150     - Build for Strix Point (gfx1150)"
 	@echo "  make gfx1151     - Build for Strix Halo (gfx1151)"
 	@echo "  make gfx1152     - Build for Krackan (gfx1152)"

@@ -62,6 +62,9 @@ ROCm Compute Profiler. See :doc:`rocm:reference/gpu-specs` for full AMD Instinct
       * - Platform
         - Status
 
+      * - Navi 31, Navi 32 and Navi 33 (gfx1100, gfx1101 and gfx1102)
+        - Supported ✅ (see :doc:`/conceptual/rdna/rdna-performance-model`)
+
       * - Navi 48 (gfx1201)
         - Supported ✅ (experimental, see :doc:`/conceptual/rdna/rdna-performance-model`)
 

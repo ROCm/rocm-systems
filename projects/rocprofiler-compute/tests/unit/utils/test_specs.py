@@ -209,6 +209,7 @@ def test_rdna35_finalize_soc_fields(
     ), patch.object(specs, "totall2_banks", return_value="32"):
         spec.finalize_soc_fields(gpu_info)
 
+    assert spec.num_xcd == "1"
     assert spec.num_gl1c == expected_gl1c
     assert spec.num_memory_channels == expected_channels
     assert spec.perf_level == "AUTO"

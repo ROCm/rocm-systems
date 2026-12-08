@@ -374,6 +374,159 @@ mi_gpu_spec:
               virtual: 30136
 
   #########################################################
+  # RDNA 3 family (gfx110x). Navi 31, 32, and 33 are dGPUs with L2, Infinity Cache,
+  # and VRAM.
+  - gpu_series: rdna3
+    gpu_archs:
+      - gpu_arch: gfx1100
+        perfmon_config:
+          SQ: 8
+          TA: 2
+          TCP: 4
+          GRBM: 2
+          CPC: 2
+          CPF: 2
+          SPI: 6
+          GL1A: 4
+          GL1C: 4
+          GL2A: 4
+          GL2C: 4
+          GCEA: 2
+        # One model per unique PCI device ID (navi3N_M), same pattern as navi44/48.
+        # Mobile SKUs are omitted. Several DT/WS SKUs share a DID.
+        models:
+          - gpu_model: navi31_1
+            design:
+              memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
+            chip_ids:
+              physical: 29608  # 0x73A8  Navi31 XTX (DT)
+          - gpu_model: navi31_2
+            design:
+              memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
+            chip_ids:
+              physical: 29631  # 0x73BF  Navi31 XTX/XT/XL/XE and XT-W/XL-W
+          - gpu_model: navi31_3
+            design:
+              memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
+            chip_ids:
+              physical: 29768  # 0x7448  Radeon PRO W7900 (Navi31 XT-W)
+          - gpu_model: navi31_4
+            design:
+              memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
+            chip_ids:
+              physical: 29772  # 0x744C  RX 7900 XTX/XT/GRE and related DT
+          - gpu_model: navi31_5
+            design:
+              memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
+            chip_ids:
+              physical: 29790  # 0x745E  Radeon PRO W7800 (Navi31 XL-W)
+      - gpu_arch: gfx1101
+        perfmon_config:
+          SQ: 8
+          TA: 2
+          TCP: 4
+          GRBM: 2
+          CPC: 2
+          CPF: 2
+          SPI: 6
+          GL1A: 4
+          GL1C: 4
+          GL2A: 4
+          GL2C: 4
+          GCEA: 2
+        models:
+          - gpu_model: navi32_1
+            design:
+              memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
+            chip_ids:
+              physical: 29636  # 0x73C4  Navi32 GL-XL (Workstation)
+          - gpu_model: navi32_2
+            design:
+              memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
+            chip_ids:
+              physical: 29637  # 0x73C5  Navi32 GL-XL (Workstation)
+          - gpu_model: navi32_3
+            design:
+              memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
+            chip_ids:
+              physical: 29640  # 0x73C8  Navi32 GL-XL / XL-W / XEM-W (Desktop)
+          - gpu_model: navi32_4
+            design:
+              memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
+            chip_ids:
+              physical: 29663  # 0x73DF  Navi32 XTXH/XTX/XT/XL (Desktop)
+          - gpu_model: navi32_5
+            design:
+              memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
+            chip_ids:
+              physical: 29792  # 0x7460  Navi32 GL-XL (Workstation)
+          - gpu_model: navi32_6
+            design:
+              memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
+            chip_ids:
+              physical: 29793  # 0x7461  Navi32 GL-XL (Workstation)
+          - gpu_model: navi32_7
+            design:
+              memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
+            chip_ids:
+              physical: 29808  # 0x7470  Radeon PRO W7700 (Navi32 XL-W)
+          - gpu_model: navi32_8
+            design:
+              memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
+            chip_ids:
+              physical: 29816  # 0x7478  Navi32 XEM (Workstation)
+          - gpu_model: navi32_9
+            design:
+              memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
+            chip_ids:
+              physical: 29822  # 0x747E  RX 7800 XT / 7700 XT
+      - gpu_arch: gfx1102
+        perfmon_config:
+          SQ: 8
+          TA: 2
+          TCP: 4
+          GRBM: 2
+          CPC: 2
+          CPF: 2
+          SPI: 6
+          GL1A: 4
+          GL1C: 4
+          GL2A: 4
+          GL2C: 4
+          GCEA: 2
+        models:
+          - gpu_model: navi33_1
+            design:
+              memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
+            chip_ids:
+              physical: 29680  # 0x73F0  Navi33 GL-XT/GL-XL/XT/XL/XE (Desktop)
+          - gpu_model: navi33_2
+            design:
+              memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
+            chip_ids:
+              physical: 29824  # 0x7480  RX 7600 / PRO W7600 (Desktop+WS)
+          - gpu_model: navi33_3
+            design:
+              memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
+            chip_ids:
+              physical: 29825  # 0x7481  Navi33 GLXTM (Workstation)
+          - gpu_model: navi33_4
+            design:
+              memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
+            chip_ids:
+              physical: 29833  # 0x7489  Radeon PRO W7500 (Navi33 GLXL)
+          - gpu_model: navi33_5
+            design:
+              memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
+            chip_ids:
+              physical: 29835  # 0x748B  Navi33 GLXLM (Workstation)
+          - gpu_model: navi33_6
+            design:
+              memory_levels: ["LDS", "L0", "L1", "L2", "MALL", "VRAM"]
+            chip_ids:
+              physical: 29855  # 0x749F  Navi33 XE (Desktop)
+
+  #########################################################
   # RDNA 3.5 family (gfx115x)
   - gpu_series: rdna3.5
     # gfx115x parts use unified memory (no separate MCDs like a dGPU)

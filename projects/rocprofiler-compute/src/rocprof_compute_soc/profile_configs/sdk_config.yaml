@@ -11,6 +11,9 @@ rocprofiler-sdk:
       - gfx942
       - gfx950
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       block: CPC
       event: 25
   - name: CPC_CPC_STAT_IDLE
@@ -23,6 +26,9 @@ rocprofiler-sdk:
       - gfx942
       - gfx950
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       block: CPC
       event: 26
   - name: CPC_CPC_STAT_STALL
@@ -35,6 +41,9 @@ rocprofiler-sdk:
       - gfx942
       - gfx950
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       block: CPC
       event: 27
   - name: CPC_CPC_TCIU_BUSY
@@ -47,6 +56,9 @@ rocprofiler-sdk:
       - gfx942
       - gfx950
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       block: CPC
       event: 28
   - name: CPC_CPC_TCIU_IDLE
@@ -59,6 +71,9 @@ rocprofiler-sdk:
       - gfx942
       - gfx950
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       block: CPC
       event: 29
   - name: CPC_CPC_UTCL2IU_BUSY
@@ -71,6 +86,9 @@ rocprofiler-sdk:
       - gfx942
       - gfx950
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       block: CPC
       event: 30
   - name: CPC_CPC_UTCL2IU_IDLE
@@ -83,6 +101,9 @@ rocprofiler-sdk:
       - gfx942
       - gfx950
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       block: CPC
       event: 31
   - name: CPC_CPC_UTCL2IU_STALL
@@ -95,6 +116,9 @@ rocprofiler-sdk:
       - gfx942
       - gfx950
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       block: CPC
       event: 32
   - name: CPC_ME1_BUSY_FOR_PACKET_DECODE
@@ -107,6 +131,9 @@ rocprofiler-sdk:
       - gfx942
       - gfx950
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       block: CPC
       event: 13
   - name: CPC_ME1_DC0_SPI_BUSY
@@ -119,6 +146,9 @@ rocprofiler-sdk:
       - gfx942
       - gfx950
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       block: CPC
       event: 33
   - name: CPC_UTCL1_STALL_ON_TRANSLATION
@@ -130,6 +160,9 @@ rocprofiler-sdk:
       - gfx90a
       - gfx942
       - gfx950
+      - gfx1100
+      - gfx1101
+      - gfx1102
       block: CPC
       event: 24
   - name: CPC_ALWAYS_COUNT
@@ -139,6 +172,9 @@ rocprofiler-sdk:
     - architectures:
       - gfx950
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       block: CPC
       event: 0
   - name: GL1C_BUSY
@@ -147,6 +183,9 @@ rocprofiler-sdk:
     definitions:
     - architectures:
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       block: GL1C
       event: 1
   - name: GL1C_CYCLE
@@ -155,6 +194,9 @@ rocprofiler-sdk:
     definitions:
     - architectures:
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       block: GL1C
       event: 0
   - name: GL1C_GL2_REQ_READ_128B
@@ -165,12 +207,21 @@ rocprofiler-sdk:
       - gfx1250
       block: GL1C
       event: 8
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: GL1C
+      event: 5
   - name: GL1C_GL2_REQ_READ_32B
     description: ''
     properties: []
     definitions:
     - architectures:
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       block: GL1C
       event: 6
   - name: GL1C_GL2_REQ_READ_64B
@@ -179,6 +230,9 @@ rocprofiler-sdk:
     definitions:
     - architectures:
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       block: GL1C
       event: 7
   - name: GL1C_GL2_REQ_READ
@@ -187,6 +241,9 @@ rocprofiler-sdk:
     definitions:
     - architectures:
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       block: GL1C
       event: 4
   - name: GL1C_GL2_REQ_WRITE_32B
@@ -197,6 +254,12 @@ rocprofiler-sdk:
       - gfx1250
       block: GL1C
       event: 15
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: GL1C
+      event: 10
   - name: GL1C_GL2_REQ_WRITE_64B
     description: ''
     properties: []
@@ -205,6 +268,12 @@ rocprofiler-sdk:
       - gfx1250
       block: GL1C
       event: 16
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: GL1C
+      event: 11
   - name: GL1C_GL2_REQ_WRITE
     description: ''
     properties: []
@@ -213,6 +282,12 @@ rocprofiler-sdk:
       - gfx1250
       block: GL1C
       event: 12
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: GL1C
+      event: 9
   - name: GL1C_REQ_READ
     description: ''
     properties: []
@@ -221,6 +296,12 @@ rocprofiler-sdk:
       - gfx1250
       block: GL1C
       event: 27
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: GL1C
+      event: 21
   - name: GL1C_REQ_WRITE
     description: ''
     properties: []
@@ -229,6 +310,12 @@ rocprofiler-sdk:
       - gfx1250
       block: GL1C
       event: 32
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: GL1C
+      event: 28
   - name: GL1C_REQ
     description: ''
     properties: []
@@ -242,12 +329,21 @@ rocprofiler-sdk:
       - gfx1201
       block: GL1C
       event: 30
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: GL1C
+      event: 14
   - name: GL1C_STARVE
     description: ''
     properties: []
     definitions:
     - architectures:
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       block: GL1C
       event: 2
   - name: GL2C_EA_RDREQ_128B
@@ -258,6 +354,12 @@ rocprofiler-sdk:
       - gfx1250
       block: GL2C
       event: 121
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: GL2C
+      event: 102
   - name: GL2C_EA_RDREQ_32B
     description: Number of 32-byte GL2C/EA read requests
     properties: []
@@ -266,6 +368,12 @@ rocprofiler-sdk:
       - gfx1250
       block: GL2C
       event: 119
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: GL2C
+      event: 99
   - name: GL2C_EA_RDREQ_64B
     description: Number of 64-byte GL2C/EA read requests
     properties: []
@@ -274,6 +382,12 @@ rocprofiler-sdk:
       - gfx1250
       block: GL2C
       event: 120
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: GL2C
+      event: 100
   - name: GL2C_HIT
     description: Number of cache hits
     properties: []
@@ -287,6 +401,12 @@ rocprofiler-sdk:
       - gfx1201
       block: GL2C
       event: 41
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: GL2C
+      event: 42
   - name: GL2C_MISS
     description: Number of cache misses.  UC reads count as misses.
     properties: []
@@ -300,6 +420,12 @@ rocprofiler-sdk:
       - gfx1201
       block: GL2C
       event: 42
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: GL2C
+      event: 43
   - name: GL2C_ATOMIC
     description: ''
     properties: []
@@ -313,6 +439,12 @@ rocprofiler-sdk:
       - gfx1201
       block: GL2C
       event: 9
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: GL2C
+      event: 8
   - name: GL2C_BUSY
     description: ''
     properties: []
@@ -321,6 +453,12 @@ rocprofiler-sdk:
       - gfx1250
       block: GL2C
       event: 69
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: GL2C
+      event: 2
   - name: GL2C_CYCLE
     description: ''
     properties: []
@@ -329,6 +467,12 @@ rocprofiler-sdk:
       - gfx1250
       block: GL2C
       event: 68
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: GL2C
+      event: 1
   - name: GL2C_EA_RDREQ_DRAM
     description: ''
     properties: []
@@ -342,6 +486,12 @@ rocprofiler-sdk:
       - gfx1201
       block: GL2C
       event: 165
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: GL2C
+      event: 110
   - name: GL2C_EA_WRREQ_DRAM
     description: ''
     properties: []
@@ -355,6 +505,12 @@ rocprofiler-sdk:
       - gfx1201
       block: GL2C
       event: 166
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: GL2C
+      event: 111
   - name: GL2C_READ_128_REQ
     description: ''
     properties: []
@@ -363,6 +519,12 @@ rocprofiler-sdk:
       - gfx1250
       block: GL2C
       event: 96
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: GL2C
+      event: 75
   - name: GL2C_READ_32_REQ
     description: ''
     properties: []
@@ -371,6 +533,12 @@ rocprofiler-sdk:
       - gfx1250
       block: GL2C
       event: 94
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: GL2C
+      event: 73
   - name: GL2C_READ_64_REQ
     description: ''
     properties: []
@@ -379,6 +547,12 @@ rocprofiler-sdk:
       - gfx1250
       block: GL2C
       event: 95
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: GL2C
+      event: 74
   - name: GL2C_READ
     description: ''
     properties: []
@@ -392,6 +566,12 @@ rocprofiler-sdk:
       - gfx1201
       block: GL2C
       event: 5
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: GL2C
+      event: 6
   - name: GL2C_REQ
     description: ''
     properties: []
@@ -399,6 +579,9 @@ rocprofiler-sdk:
     - architectures:
       - gfx1200
       - gfx1201
+      - gfx1100
+      - gfx1101
+      - gfx1102
       block: GL2C
       event: 3
     - architectures:
@@ -418,6 +601,12 @@ rocprofiler-sdk:
       - gfx1201
       block: GL2C
       event: 6
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: GL2C
+      event: 7
   - name: GRBM_COUNT
     description: Tie High - Count Number of Clocks
     properties: []
@@ -430,6 +619,9 @@ rocprofiler-sdk:
       - gfx1200
       - gfx1201
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       block: GRBM
       event: 0
   - name: GRBM_CPC_BUSY
@@ -442,6 +634,9 @@ rocprofiler-sdk:
       - gfx942
       - gfx950
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       block: GRBM
       event: 30
   - name: GRBM_CPF_BUSY
@@ -453,6 +648,9 @@ rocprofiler-sdk:
       - gfx90a
       - gfx942
       - gfx950
+      - gfx1100
+      - gfx1101
+      - gfx1102
       block: GRBM
       event: 31
   - name: GRBM_CP_BUSY
@@ -465,6 +663,9 @@ rocprofiler-sdk:
       - gfx942
       - gfx950
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       block: GRBM
       event: 3
   - name: GRBM_EA_BUSY
@@ -476,6 +677,9 @@ rocprofiler-sdk:
       - gfx90a
       - gfx942
       - gfx950
+      - gfx1100
+      - gfx1101
+      - gfx1102
       block: GRBM
       event: 35
   - name: GRBM_GUI_ACTIVE
@@ -490,6 +694,9 @@ rocprofiler-sdk:
       - gfx1200
       - gfx1201
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       block: GRBM
       event: 2
   - name: GRBM_SPI_BUSY
@@ -502,6 +709,9 @@ rocprofiler-sdk:
       - gfx942
       - gfx950
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       block: GRBM
       event: 11
   - name: GRBM_TA_BUSY
@@ -513,6 +723,9 @@ rocprofiler-sdk:
       - gfx90a
       - gfx942
       - gfx950
+      - gfx1100
+      - gfx1101
+      - gfx1102
       block: GRBM
       event: 13
   - name: GRBM_UTCL2_BUSY
@@ -525,6 +738,9 @@ rocprofiler-sdk:
       - gfx942
       - gfx950
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       block: GRBM
       event: 34
   - name: SPI_BUSY
@@ -533,6 +749,9 @@ rocprofiler-sdk:
     definitions:
     - architectures:
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       block: SPI
       event: 283
   - name: SPI_CSN_BUSY
@@ -541,6 +760,9 @@ rocprofiler-sdk:
     definitions:
     - architectures:
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       block: SPI
       event: 46
     - architectures:
@@ -556,6 +778,9 @@ rocprofiler-sdk:
     definitions:
     - architectures:
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       block: SPI
       event: 47
     - architectures:
@@ -571,6 +796,9 @@ rocprofiler-sdk:
     definitions:
     - architectures:
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       block: SPI
       event: 50
     - architectures:
@@ -591,12 +819,21 @@ rocprofiler-sdk:
       - gfx950
       block: SPI
       event: 47
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SPI
+      event: 45
   - name: SPI_RA_BAR_CU_FULL_CSN
     description: Sum of CU where BARRIER can't take csn wave when !fits. Source is RA0
     properties: []
     definitions:
     - architectures:
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       block: SPI
       event: 179
     - architectures:
@@ -617,12 +854,21 @@ rocprofiler-sdk:
       - gfx950
       block: SPI
       event: 125
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SPI
+      event: 181
   - name: SPI_RA_LDS_CU_FULL_CSN
     description: Sum of CU where LDS can't take csn wave when !fits. Source is RA0
     properties: []
     definitions:
     - architectures:
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       block: SPI
       event: 174
     - architectures:
@@ -638,6 +884,9 @@ rocprofiler-sdk:
     definitions:
     - architectures:
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       block: SPI
       event: 149
     - architectures:
@@ -658,6 +907,12 @@ rocprofiler-sdk:
       - gfx950
       block: SPI
       event: 79
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SPI
+      event: 144
   - name: SPI_RA_RES_STALL_CSN
     description: Arb cycles with CSn req and no CSn fits. Source is RA0
     properties: []
@@ -669,6 +924,12 @@ rocprofiler-sdk:
       - gfx950
       block: SPI
       event: 91
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SPI
+      event: 154
   - name: SPI_RA_TGLIM_CU_FULL_CSN
     description: Cycles where csn wants to req but all CU are at tg_limit
     properties: []
@@ -680,12 +941,21 @@ rocprofiler-sdk:
       - gfx950
       block: SPI
       event: 127
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SPI
+      event: 183
   - name: SPI_RA_TMP_STALL_CSN
     description: Cycles where csn wants to req but does not fit in temp space.
     properties: []
     definitions:
     - architectures:
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       block: SPI
       event: 159
     - architectures:
@@ -701,6 +971,9 @@ rocprofiler-sdk:
     definitions:
     - architectures:
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       block: SPI
       event: 169
     - architectures:
@@ -716,6 +989,9 @@ rocprofiler-sdk:
     definitions:
     - architectures:
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       block: SPI
       event: 164
     - architectures:
@@ -736,6 +1012,12 @@ rocprofiler-sdk:
       - gfx950
       block: SPI
       event: 133
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SPI
+      event: 188
   - name: SQ_ACCUM_PREV
     description: This is a hardware register that can be used for accumulating values for other counters. This is useful in expressions where you want to integrate over time. Only accumulates once every 4 cycles. This counter is primarily for use with derived counters supplied by rocprof.
     properties: []
@@ -746,6 +1028,9 @@ rocprofiler-sdk:
       - gfx942
       - gfx950
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       block: SQ
       event: 1
   - name: SQ_BUSY_CYCLES
@@ -760,6 +1045,9 @@ rocprofiler-sdk:
       - gfx1200
       - gfx1201
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       block: SQ
       event: 3
   - name: SQ_CYCLES
@@ -772,6 +1060,9 @@ rocprofiler-sdk:
       - gfx942
       - gfx950
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       block: SQ
       event: 2
   - name: SQ_INSTS_FLAT
@@ -803,6 +1094,12 @@ rocprofiler-sdk:
       - gfx1201
       block: SQ
       event: 44
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 56
   - name: SQ_INSTS_GDS
     description: Total number of GDS (global data sync) instructions issued. This value is returned per-SE (aggregate of values in SIMDs in the SE). See AMD ISAs for more information on GDS (global data sync) instructions.
     properties: []
@@ -823,6 +1120,12 @@ rocprofiler-sdk:
       - gfx950
       block: SQ
       event: 68
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 54
   - name: SQ_INSTS_LDS
     description: Total number of LDS instructions issued (including FLAT). This value is returned per-SE (aggregate of values in SIMDs in the SE). See AMD ISAs for more information on LDS instructions.
     properties: []
@@ -852,6 +1155,12 @@ rocprofiler-sdk:
       - gfx1201
       block: SQ
       event: 45
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 57
   - name: SQ_INSTS_SALU
     description: Total Number of SALU (Scalar ALU) instructions issued. This value is returned per-SE (aggregate of values in SIMDs in the SE). See AMD ISAs for more information on SALU instructions.
     properties: []
@@ -881,6 +1190,12 @@ rocprofiler-sdk:
       - gfx1201
       block: SQ
       event: 46
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 58
   - name: SQ_INSTS_SMEM
     description: Total number of SMEM (Scalar Memory Read) instructions issued. This value is returned per-SE (aggregate of values in SIMDs in the SE). See AMD ISAs for more information on SMEM instructions.
     properties: []
@@ -910,6 +1225,12 @@ rocprofiler-sdk:
       - gfx1201
       block: SQ
       event: 47
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 59
   - name: SQ_INSTS_TEX_LOAD
     description: The number of buffer load, image load, sample, or atomic (with return) texture instructions issued. The value is returned per-SE (aggregate of values in SIMDs in the SE). See AMD ISAs for more information on TEX_LOAD instructions.
     properties: []
@@ -923,6 +1244,12 @@ rocprofiler-sdk:
       - gfx1201
       block: SQ
       event: 54
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 66
   - name: SQ_INSTS_TEX_STORE
     description: The number of buffer store, image store, or atomic (without return) texture instructions issued. The value is returned per-SE (aggregate of values in SIMDs in the SE). See AMD ISAs for more information on TEX_STORE instructions.
     properties: []
@@ -936,6 +1263,12 @@ rocprofiler-sdk:
       - gfx1201
       block: SQ
       event: 55
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 67
   - name: SQ_INSTS_VALU
     description: The number of VALU (Vector ALU) instructions issued. The value is returned per-SE (aggregate of values in SIMDs in the SE). See AMD ISAs for more information on VALU instructions.
     properties: []
@@ -956,6 +1289,12 @@ rocprofiler-sdk:
       - gfx1201
       block: SQ
       event: 50
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 62
   - name: SQ_INST_LEVEL_LDS
     description: Level count number of in-flight LDS instructions. This value represents the number of instructions each wave spends executing instructions accessing the local data store (data shared between SIMDs on the same CU). Set next counter to ACCUM_PREV and divide by INSTS_LDS for average latency. Includes FLAT instructions. This value is returned on a per-SE (aggregate of values in SIMDs in the SE) basis.
     properties: []
@@ -980,12 +1319,21 @@ rocprofiler-sdk:
       - gfx1250
       block: SQ
       event: 392
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 88
   - name: SQ_INST_LEVEL_SMEM
     description: Level count number of in-flight SMEM instructions (*2 load/store; *2 atomic; *2 memtime; *4 wb/inv). Set next counter to ACCUM_PREV and divide by INSTS_SMEM for average latency per smem request. Falls slightly short of total request latency because some fetches are divided into two requests that may finish at different times and this counter collects the average latency of the two. This value is returned on a per-SE (aggregate of values in SIMDs in the SE) basis.
     properties: []
     definitions:
     - architectures:
       - gfx950
+      - gfx1100
+      - gfx1101
+      - gfx1102
       block: SQ
       event: 89
     - architectures:
@@ -1024,6 +1372,12 @@ rocprofiler-sdk:
       - gfx950
       block: SQ
       event: 146
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 260
   - name: SQ_LDS_BANK_CONFLICT
     description: The number of cycles LDS (local data store) is stalled by bank conflicts. This value is returned on a per-SE (aggregate of values in SIMDs in the SE) basis.
     properties: []
@@ -1044,6 +1398,12 @@ rocprofiler-sdk:
       - gfx950
       block: SQ
       event: 142
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 256
   - name: SQ_LDS_IDX_ACTIVE
     description: Number of cycles LDS (local data store) is used for indexed (non-direct,non-interpolation) operations. This value is returned on a per-SE (aggregate of values in SIMDs in the SE) basis.
     properties: []
@@ -1064,6 +1424,12 @@ rocprofiler-sdk:
       - gfx950
       block: SQ
       event: 147
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 261
   - name: SQ_LDS_MEM_VIOLATIONS
     description: Number of threads that have a memory violation in the LDS (local data store). This value is returned on a per-SE (aggregate of values in SIMDs in the SE) basis.
     properties: []
@@ -1084,6 +1450,12 @@ rocprofiler-sdk:
       - gfx950
       block: SQ
       event: 145
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 259
   - name: SQ_LDS_UNALIGNED_STALL
     description: Number of cycles LDS (local data store) is stalled processing flat unaligned load/store ops. This value is returned on a per-SE (aggregate of values in SIMDs in the SE) basis.
     properties: []
@@ -1104,6 +1476,12 @@ rocprofiler-sdk:
       - gfx950
       block: SQ
       event: 144
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 258
   - name: SQ_LEVEL_WAVES
     description: Level count number of waves. Set ACCUM_PREV for the next counter to use this. This value is returned on a per-SIMD basis.
     properties: []
@@ -1115,12 +1493,21 @@ rocprofiler-sdk:
       - gfx950
       block: SQ
       event: 5
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 7
   - name: SQ_WAIT_ANY
     description: Number of wave-cycles spent waiting for anything (per-simd, nondeterministic). Units in quad-cycles(4 cycles)
     properties: []
     definitions:
     - architectures:
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       block: SQ
       event: 35
     - architectures:
@@ -1163,6 +1550,12 @@ rocprofiler-sdk:
       - gfx1250
       block: SQ
       event: 34
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 26
   - name: SQ_WAIT_INST_LDS
     description: Number of wave-cycles spent waiting for LDS instruction issue. In units of 4 cycles. (per-simd, nondeterministic)
     properties: []
@@ -1183,6 +1576,12 @@ rocprofiler-sdk:
       - gfx950
       block: SQ
       event: 112
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 29
   - name: SQ_WAVES
     description: Count number of waves sent to distributed sequencers (SQs). This value represents the number of waves that are sent to each SQ. This only counts new waves sent since the start of collection (for dispatch profiling this is the timeframe of kernel execution, for agent profiling it is the timeframe between start_context and read counter data). A sum of all SQ_WAVES values will give the total number of waves started by the application during the collection timeframe. Returns one value per-SE (aggregates of SIMD values).
     properties: []
@@ -1195,6 +1594,9 @@ rocprofiler-sdk:
       - gfx1200
       - gfx1201
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       block: SQ
       event: 4
   - name: SQ_WAVE_CYCLES
@@ -1204,6 +1606,9 @@ rocprofiler-sdk:
     - architectures:
       - gfx1200
       - gfx1201
+      - gfx1100
+      - gfx1101
+      - gfx1102
       block: SQ
       event: 24
     - architectures:
@@ -1234,6 +1639,12 @@ rocprofiler-sdk:
       - gfx950
       block: SQ
       event: 16
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 12
   - name: SQ_INST_CYCLES_LDS
     description: ''
     properties: []
@@ -1242,6 +1653,12 @@ rocprofiler-sdk:
       - gfx1250
       block: SQ
       event: 336
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 109
   - name: SQ_INST_CYCLES_VALU
     description: Number of cycles needed to execute VALU operations (SIMD cycles), where there is overlapping V_OP32_1 and V_OP32_T instruction, count them seperately.
     properties: []
@@ -1255,6 +1672,12 @@ rocprofiler-sdk:
       - gfx1250
       block: SQ
       event: 330
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 103
   - name: SQ_INSTS_ALL
     description: ''
     properties: []
@@ -1268,6 +1691,12 @@ rocprofiler-sdk:
       - gfx1201
       block: SQ
       event: 39
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 48
   - name: SQ_INSTS_BRANCH
     description: Total number of BRANCH instructions issued. This value is returned per-SE (aggregate of values in SIMDs in the SE). This value SHOULD NOT be used in combination with SQ_ACTIVE_INST_MISC to calculate latency. SQ_ACTIVE_INST_MISC includes both BRANCH and SENDMSG instructions while this is only BRANCH.
     properties: []
@@ -1288,6 +1717,12 @@ rocprofiler-sdk:
       - gfx950
       block: SQ
       event: 71
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 49
   - name: SQ_INSTS_EXP_GDS
     description: Total number of EXPORT or GDS (global wave state) instructions issued. When used in combination with SQ_ACTIVE_INST_EXP_GDS (cycle count for executing instructions) the average latency of EXPORT/GDS instruction execution can be calculated (SQ_ACTIVE_INST_EXP_GDS / SQ_INSTS_EXP_GDS). This value is returned per-SE (aggregate of values in SIMDs in the SE).
     properties: []
@@ -1308,6 +1743,12 @@ rocprofiler-sdk:
       - gfx950
       block: SQ
       event: 70
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 53
   - name: SQ_INSTS_EXP
     description: Number of EXP instructions issued, excluding skipped export instructions. (per-simd, emulated)
     properties: []
@@ -1316,6 +1757,12 @@ rocprofiler-sdk:
       - gfx950
       block: SQ
       event: 69
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 55
   - name: SQ_INSTS_FLAT_LOAD
     description: ''
     properties: []
@@ -1329,6 +1776,12 @@ rocprofiler-sdk:
       - gfx1201
       block: SQ
       event: 183
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 189
   - name: SQ_INSTS_FLAT_STORE
     description: ''
     properties: []
@@ -1342,6 +1795,12 @@ rocprofiler-sdk:
       - gfx1201
       block: SQ
       event: 184
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 190
   - name: SQ_INSTS_INTERNAL
     description: ''
     properties: []
@@ -1355,6 +1814,12 @@ rocprofiler-sdk:
       - gfx1201
       block: SQ
       event: 57
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 69
   - name: SQ_INSTS_LDS_DIRECT_LOAD
     description: ''
     properties: []
@@ -1364,6 +1829,12 @@ rocprofiler-sdk:
       - gfx1201
       block: SQ
       event: 165
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 171
   - name: SQ_INSTS_LDS_PARAM_LOAD
     description: ''
     properties: []
@@ -1373,6 +1844,12 @@ rocprofiler-sdk:
       - gfx1201
       block: SQ
       event: 166
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 172
   - name: SQ_INSTS_SENDMSG
     description: Total number of Sendmsg (typically an interrupt to the CPU host) instructions issued. This value is returned per-SE (aggregate of values in SIMDs in the SE). See AMD ISAs for more information on Sendmsg instructions.
     properties: []
@@ -1394,6 +1871,12 @@ rocprofiler-sdk:
       - gfx950
       block: SQ
       event: 72
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 61
   - name: SQ_INSTS_SMEM_NORM
     description: Number of SMEM instructions issued normalized to match the level of memory accessed (i.e. scratch, global, etc). This normalized value is designed to give a hint of high cost memory actions being used. The formula used to calculate this value is the following (INST_COUNT *2 for load/store; INST_COUNT*2 atomic; INST_COUNT*2 memtime; INST_COUNT*4 wb/inv). This value is returned per-SE (aggregate of values in SIMDs in the SE).
     properties: []
@@ -1418,6 +1901,12 @@ rocprofiler-sdk:
       - gfx1250
       block: SQ
       event: 69
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 60
   - name: SQ_INSTS_TEX
     description: ''
     properties: []
@@ -1431,6 +1920,12 @@ rocprofiler-sdk:
       - gfx1201
       block: SQ
       event: 53
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 65
   - name: SQ_INSTS_VALU_DP
     description: ''
     properties: []
@@ -1444,6 +1939,12 @@ rocprofiler-sdk:
       - gfx1201
       block: SQ
       event: 176
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 182
   - name: SQ_INSTS_VALU_TRANS
     description: ''
     properties: []
@@ -1457,6 +1958,12 @@ rocprofiler-sdk:
       - gfx1201
       block: SQ
       event: 164
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 170
   - name: SQ_ITEMS
     description: Number of valid items per wave. This value is returned on a per-SE (aggregate of values in SIMDs in the SE) basis.
     properties: []
@@ -1464,6 +1971,9 @@ rocprofiler-sdk:
     - architectures:
       - gfx1200
       - gfx1201
+      - gfx1100
+      - gfx1101
+      - gfx1102
       block: SQ
       event: 8
     - architectures:
@@ -1485,12 +1995,21 @@ rocprofiler-sdk:
       - gfx1250
       block: SQ
       event: 40
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 42
   - name: SQ_WAIT_CNT_ANY
     description: ''
     properties: []
     definitions:
     - architectures:
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       block: SQ
       event: 36
   - name: SQ_WAIT_IFETCH
@@ -1501,6 +2020,12 @@ rocprofiler-sdk:
       - gfx1250
       block: SQ
       event: 39
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 41
   - name: SQ_WAVES_EQ_64
     description: Count number of waves with exactly 64 active threads sent to SQs. This value represents the number of waves that an each individual SIMD has enqueued during the collection timeframe (for dispatch profiling this is the timeframe of kernel execution, for agent profiling it is the timeframe between start_context and read counter data) with exactly 64 threads. A sum of all SQ_WAVES_EQ_64 values will give the total number of waves with 64 threads enqueued during the collection timeframe by the application. Returns one value per-SE (aggregates of SIMD values). Useful for checking for wavefront occupancy.
     properties: []
@@ -1512,6 +2037,12 @@ rocprofiler-sdk:
       - gfx950
       block: SQ
       event: 6
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 14
   - name: SQ_WAVES_LT_16
     description: Count number of waves sent <16 active threads sent to SQs. (per-simd, emulated, global). This value represents the number of waves that an each individual SIMD has enqueued during the collection timeframe (for dispatch profiling this is the timeframe of kernel execution, for agent profiling it is the timeframe between start_context and read counter data) with less than 16 threads. A sum of all SQ_WAVES_LT_16 values will give the total number of waves with 16 threads enqueued during the collection timeframe by the application. Returns one value per-SE (aggregates of SIMD values). Useful for checking for wavefront occupancy.
     properties: []
@@ -1523,6 +2054,12 @@ rocprofiler-sdk:
       - gfx950
       block: SQ
       event: 10
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 18
   - name: SQ_WAVES_LT_32
     description: Count number of waves sent <32 active threads sent to SQs. This value represents the number of waves that an each individual SIMD has enqueued during the collection timeframe (for dispatch profiling this is the timeframe of kernel execution, for agent profiling it is the timeframe between start_context and read counter data) with less than 32 threads. A sum of all SQ_WAVES_LT_32 values will give the total number of waves with 32 threads enqueued during the collection timeframe by the application. Returns one value per-SE (aggregates of SIMD values). Useful for checking for wavefront occupancy.
     properties: []
@@ -1534,6 +2071,12 @@ rocprofiler-sdk:
       - gfx950
       block: SQ
       event: 9
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 17
   - name: SQ_WAVES_LT_48
     description: Count number of waves with <48 active threads sent to SQs. This value represents the number of waves that an each individual SIMD has enqueued during the collection timeframe (for dispatch profiling this is the timeframe of kernel execution, for agent profiling it is the timeframe between start_context and read counter data) with less than 48 threads. A sum of all SQ_WAVES_LT_48 values will give the total number of waves with 48 threads enqueued during the collection timeframe by the application. Returns one value per-SE (aggregates of SIMD values). Useful for checking for wavefront occupancy.
     properties: []
@@ -1545,6 +2088,12 @@ rocprofiler-sdk:
       - gfx950
       block: SQ
       event: 8
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 16
   - name: SQ_WAVES_LT_64
     description: Count number of waves with <64 active threads sent to SQs. This value represents the number of waves that an each individual SIMD has enqueued during the collection timeframe (for dispatch profiling this is the timeframe of kernel execution, for agent profiling it is the timeframe between start_context and read counter data) with less than 64 threads. A sum of all SQ_WAVES_LT_64 values will give the total number of waves with 64 threads enqueued during the collection timeframe by the application. Returns one value per-SE (aggregates of SIMD values). Useful for checking for wavefront occupancy.
     properties: []
@@ -1556,6 +2105,12 @@ rocprofiler-sdk:
       - gfx950
       block: SQ
       event: 7
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 15
   - name: SQ_WAVES_RESTORED
     description: Count number of context-restored waves sent to SQs. This value represents the number of waves whos current register state has been restored from a register bank during the collection timeframe (for dispatch profiling this is the timeframe of kernel execution, for agent profiling it is the timeframe between start_context and read counter data). Context saving/restoring is a slow operation and should be limited. High values can also indicate that stalling may be taking place (waiting for free register space). Returns one value per-SE (aggregates of SIMD values).
     properties: []
@@ -1576,6 +2131,12 @@ rocprofiler-sdk:
       - gfx950
       block: SQ
       event: 201
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 19
   - name: SQ_WAVES_SAVED
     description: Count number of context-saved waves sent to SQs. This value represents the number of waves whos current register state has been saved to a register bank during the collection timeframe (for dispatch profiling this is the timeframe of kernel execution, for agent profiling it is the timeframe between start_context and read counter data) . Context saving/restoring is a slow operation and should be limited. High values can also indicate that stalling may be taking place (waiting for free register space). Returns one value per-SE (aggregates of SIMD values).
     properties: []
@@ -1596,6 +2157,12 @@ rocprofiler-sdk:
       - gfx950
       block: SQ
       event: 202
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 20
   - name: SQC_DCACHE_BUSY_CYCLES
     description: ' Clock cycles while cache is reporting that it is busy. (No-Masking, nondeterministic, unwindowed)'
     properties: []
@@ -1609,6 +2176,12 @@ rocprofiler-sdk:
       - gfx1250
       block: SQ
       event: 661
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 292
   - name: SQC_DCACHE_HITS
     description: Number of cache hits. (per-SQ, per-Bank, nondeterministic)
     properties: []
@@ -1629,6 +2202,12 @@ rocprofiler-sdk:
       - gfx1201
       block: SQ
       event: 326
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 294
   - name: SQC_DCACHE_INFLIGHT_LEVEL
     description: Level count total outstanding transactions in data cache (per-SQ, nondeterministic)
     properties: []
@@ -1644,6 +2223,12 @@ rocprofiler-sdk:
       - gfx1250
       block: SQ
       event: 646
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 276
   - name: SQC_ICACHE_TC_INFLIGHT_LEVEL
     description: Level count total outstanding transactions in instruction cache TC path (per-SQ, nondeterministic)
     properties: []
@@ -1675,6 +2260,12 @@ rocprofiler-sdk:
       - gfx1250
       block: SQ
       event: 651
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 281
   - name: SQC_DCACHE_MISSES_DUPLICATE
     description: Number of misses that were duplicates (access to a non-resident, miss pending CL). (per-SQ, per-Bank, nondeterministic)
     properties: []
@@ -1690,6 +2281,12 @@ rocprofiler-sdk:
       - gfx1250
       block: SQ
       event: 665
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 296
   - name: SQC_DCACHE_MISSES
     description: Number of cache misses, includes uncached requests. (per-SQ, per-Bank, nondeterministic)
     properties: []
@@ -1705,6 +2302,12 @@ rocprofiler-sdk:
       - gfx1250
       block: SQ
       event: 664
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 295
   - name: SQC_DCACHE_REQ_READ_1
     description: Number of constant cache 1 dw read requests. (per-SQ)
     properties: []
@@ -1716,6 +2319,12 @@ rocprofiler-sdk:
       - gfx950
       block: SQ
       event: 323
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 306
   - name: SQC_DCACHE_REQ_READ_16
     description: Number of constant cache 16 dw read requests. (per-SQ)
     properties: []
@@ -1727,6 +2336,12 @@ rocprofiler-sdk:
       - gfx950
       block: SQ
       event: 327
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 310
   - name: SQC_DCACHE_REQ_READ_2
     description: Number of constant cache 2 dw read requests. (per-SQ)
     properties: []
@@ -1738,6 +2353,12 @@ rocprofiler-sdk:
       - gfx950
       block: SQ
       event: 324
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 307
   - name: SQC_DCACHE_REQ_READ_4
     description: Number of constant cache 4 dw read requests. (per-SQ)
     properties: []
@@ -1749,6 +2370,12 @@ rocprofiler-sdk:
       - gfx950
       block: SQ
       event: 325
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 308
   - name: SQC_DCACHE_REQ_READ_8
     description: Number of constant cache 8 dw read requests. (per-SQ)
     properties: []
@@ -1760,6 +2387,12 @@ rocprofiler-sdk:
       - gfx950
       block: SQ
       event: 326
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 309
   - name: SQC_DCACHE_REQ
     description: Number of requests (post-bank-serialization). (per-SQ, per-Bank)
     properties: []
@@ -1780,6 +2413,12 @@ rocprofiler-sdk:
       - gfx1201
       block: SQ
       event: 325
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 293
   - name: SQC_ICACHE_BUSY_CYCLES
     description: Clock cycles while cache is reporting that it is busy. (No-Masking, nondeterministic, unwindowed)
     properties: []
@@ -1793,6 +2432,12 @@ rocprofiler-sdk:
       - gfx1250
       block: SQ
       event: 640
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 268
   - name: SQC_ICACHE_HITS
     description: Number of cache hits. (per-SQ, per-Bank, nondeterministic)
     properties: []
@@ -1813,6 +2458,12 @@ rocprofiler-sdk:
       - gfx1201
       block: SQ
       event: 302
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 270
   - name: SQC_ICACHE_INFLIGHT_LEVEL
     description: Level count total outstanding transactions in instruction cache (per-SQ, nondeterministic)
     properties: []
@@ -1828,6 +2479,12 @@ rocprofiler-sdk:
       - gfx1250
       block: SQ
       event: 645
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 275
   - name: SQC_ICACHE_INPUT_VALID_READYB
     description: ' Input stalled by SQC (per-SQ, nondeterministic, unwindowed)'
     properties: []
@@ -1841,6 +2498,12 @@ rocprofiler-sdk:
       - gfx1250
       block: SQ
       event: 650
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 280
   - name: SQC_ICACHE_MISSES_DUPLICATE
     description: Number of misses that were duplicates (access to a non-resident, miss pending CL). (per-SQ, per-Bank, nondeterministic)
     properties: []
@@ -1856,6 +2519,12 @@ rocprofiler-sdk:
       - gfx1250
       block: SQ
       event: 644
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 272
   - name: SQC_ICACHE_MISSES
     description: Number of cache misses, includes uncached requests. (per-SQ, per-Bank, nondeterministic)
     properties: []
@@ -1871,6 +2540,12 @@ rocprofiler-sdk:
       - gfx1250
       block: SQ
       event: 643
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 271
   - name: SQC_ICACHE_REQ
     description: Number of requests. (per-SQ, per-Bank)
     properties: []
@@ -1891,6 +2566,12 @@ rocprofiler-sdk:
       - gfx1201
       block: SQ
       event: 301
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 269
   - name: SQC_LDS_BANK_CONFLICT
     description: Number of cycles LDS is stalled by bank conflicts. (emulated, C1)
     properties: []
@@ -1900,6 +2581,12 @@ rocprofiler-sdk:
       - gfx1201
       block: SQ
       event: 288
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 256
   - name: SQC_LDS_IDX_ACTIVE
     description: Number of cycles LDS is used for indexed (non-direct,non-interpolation) operations. {per-simd, emulated, C1}
     properties: []
@@ -1909,6 +2596,12 @@ rocprofiler-sdk:
       - gfx1201
       block: SQ
       event: 293
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 261
   - name: SQC_TC_DATA_READ_REQ
     description: Number of data read requests to the TC (No-Masking, nondeterministic)
     properties: []
@@ -1924,6 +2617,12 @@ rocprofiler-sdk:
       - gfx1250
       block: SQ
       event: 654
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 284
   - name: SQC_TC_INST_REQ
     description: Number of insruction requests to the TC (No-Masking, nondeterministic)
     properties: []
@@ -1939,6 +2638,12 @@ rocprofiler-sdk:
       - gfx1250
       block: SQ
       event: 653
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 283
   - name: SQC_TC_REQ
     description: Total number of TC requests that were issued by instruction and constant caches. (No-Masking, nondeterministic)
     properties: []
@@ -1954,6 +2659,12 @@ rocprofiler-sdk:
       - gfx1250
       block: SQ
       event: 652
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 282
   - name: SQC_TC_STALL
     description: Valid request stalled TC request interface (no-credits). (No-Masking, nondeterministic, unwindowed)
     properties: []
@@ -1969,6 +2680,12 @@ rocprofiler-sdk:
       - gfx1250
       block: SQ
       event: 655
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 285
   - name: TA_TA_BUSY
     description: TA block is busy. Perf_Windowing not supported for this counter.
     properties: []
@@ -1976,6 +2693,9 @@ rocprofiler-sdk:
     - architectures:
       - gfx908
       - gfx90a
+      - gfx1100
+      - gfx1101
+      - gfx1102
       block: TA
       event: 15
     - architectures:
@@ -1992,6 +2712,9 @@ rocprofiler-sdk:
       - gfx90a
       - gfx942
       - gfx950
+      - gfx1100
+      - gfx1101
+      - gfx1102
       block: TCP
       event: 0
   - name: TCP_GATE_EN2
@@ -2003,6 +2726,9 @@ rocprofiler-sdk:
       - gfx90a
       - gfx942
       - gfx950
+      - gfx1100
+      - gfx1101
+      - gfx1102
       block: TCP
       event: 1
   - name: TCP_REQ_MISS
@@ -2012,6 +2738,9 @@ rocprofiler-sdk:
     - architectures:
       - gfx1200
       - gfx1201
+      - gfx1100
+      - gfx1101
+      - gfx1102
       block: TCP
       event: 17
   - name: TCP_REQ
@@ -2021,6 +2750,9 @@ rocprofiler-sdk:
     - architectures:
       - gfx1200
       - gfx1201
+      - gfx1100
+      - gfx1101
+      - gfx1102
       block: TCP
       event: 9
   - name: TCP_TCP_LATENCY
@@ -2036,6 +2768,12 @@ rocprofiler-sdk:
       - gfx950
       block: TCP
       event: 64
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: TCP
+      event: 38
   - name: TCP_TCP_TA_REQ_STALL
     description: ''
     properties: []
@@ -2043,6 +2781,9 @@ rocprofiler-sdk:
     - architectures:
       - gfx1200
       - gfx1201
+      - gfx1100
+      - gfx1101
+      - gfx1102
       block: TCP
       event: 39
   - name: GRBM_GUI_ACTIVE_sum
@@ -2053,6 +2794,9 @@ rocprofiler-sdk:
       - gfx1200
       - gfx1201
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(GRBM_GUI_ACTIVE,sum)
   - name: SQ_BUSY_CYCLES_sum
     description: ''
@@ -2062,6 +2806,9 @@ rocprofiler-sdk:
       - gfx1200
       - gfx1201
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(SQ_BUSY_CYCLES,sum)
   - name: SQ_BUSY_CYCLES_avr
     description: SQ_BUSY_CYCLES averaged over SQ (shader engine) instances. The Shader Processor Group (SPG) perf specification exposes this counter per SE; avr matches reduce(SQ_BUSY_CYCLES,avr) for occupancy-style ratios.
@@ -2070,6 +2817,9 @@ rocprofiler-sdk:
     - architectures:
       - gfx1200
       - gfx1201
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(SQ_BUSY_CYCLES,avr)
   - name: SQ_INSTS_FLAT_sum
     description: ''
@@ -2079,6 +2829,9 @@ rocprofiler-sdk:
       - gfx1200
       - gfx1201
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(SQ_INSTS_FLAT,sum)
   - name: SQ_INSTS_LDS_sum
     description: ''
@@ -2088,6 +2841,9 @@ rocprofiler-sdk:
       - gfx1200
       - gfx1201
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(SQ_INSTS_LDS,sum)
   - name: SQ_INSTS_SALU_sum
     description: ''
@@ -2097,6 +2853,9 @@ rocprofiler-sdk:
       - gfx1200
       - gfx1201
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(SQ_INSTS_SALU,sum)
   - name: SQ_INSTS_SMEM_sum
     description: ''
@@ -2106,6 +2865,9 @@ rocprofiler-sdk:
       - gfx1200
       - gfx1201
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(SQ_INSTS_SMEM,sum)
   - name: SQ_INSTS_TEX_LOAD_sum
     description: ''
@@ -2115,6 +2877,9 @@ rocprofiler-sdk:
       - gfx1200
       - gfx1201
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(SQ_INSTS_TEX_LOAD,sum)
   - name: SQ_INSTS_TEX_STORE_sum
     description: ''
@@ -2124,6 +2889,9 @@ rocprofiler-sdk:
       - gfx1200
       - gfx1201
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(SQ_INSTS_TEX_STORE,sum)
   - name: SQ_INSTS_VALU_sum
     description: ''
@@ -2133,6 +2901,9 @@ rocprofiler-sdk:
       - gfx1200
       - gfx1201
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(SQ_INSTS_VALU,sum)
   - name: SQ_WAVE_CYCLES_sum
     description: ''
@@ -2142,6 +2913,9 @@ rocprofiler-sdk:
       - gfx1200
       - gfx1201
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(SQ_WAVE_CYCLES,sum)
   - name: GL1C_BUSY_sum
     description: ''
@@ -2149,6 +2923,9 @@ rocprofiler-sdk:
     definitions:
     - architectures:
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(GL1C_BUSY,sum)
   - name: GL1C_CYCLE_sum
     description: ''
@@ -2156,6 +2933,9 @@ rocprofiler-sdk:
     definitions:
     - architectures:
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(GL1C_CYCLE,sum)
   - name: GL1C_GL2_REQ_READ_128B_sum
     description: ''
@@ -2163,6 +2943,9 @@ rocprofiler-sdk:
     definitions:
     - architectures:
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(GL1C_GL2_REQ_READ_128B,sum)
   - name: GL1C_GL2_REQ_READ_32B_sum
     description: ''
@@ -2170,6 +2953,9 @@ rocprofiler-sdk:
     definitions:
     - architectures:
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(GL1C_GL2_REQ_READ_32B,sum)
   - name: GL1C_GL2_REQ_READ_64B_sum
     description: ''
@@ -2177,6 +2963,9 @@ rocprofiler-sdk:
     definitions:
     - architectures:
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(GL1C_GL2_REQ_READ_64B,sum)
   - name: GL1C_GL2_REQ_READ_sum
     description: ''
@@ -2184,6 +2973,9 @@ rocprofiler-sdk:
     definitions:
     - architectures:
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(GL1C_GL2_REQ_READ,sum)
   - name: GL1C_GL2_REQ_WRITE_32B_sum
     description: ''
@@ -2191,6 +2983,9 @@ rocprofiler-sdk:
     definitions:
     - architectures:
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(GL1C_GL2_REQ_WRITE_32B,sum)
   - name: GL1C_GL2_REQ_WRITE_64B_sum
     description: ''
@@ -2198,6 +2993,9 @@ rocprofiler-sdk:
     definitions:
     - architectures:
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(GL1C_GL2_REQ_WRITE_64B,sum)
   - name: GL1C_GL2_REQ_WRITE_sum
     description: ''
@@ -2205,6 +3003,9 @@ rocprofiler-sdk:
     definitions:
     - architectures:
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(GL1C_GL2_REQ_WRITE,sum)
   - name: GL1C_REQ_READ_sum
     description: ''
@@ -2212,6 +3013,9 @@ rocprofiler-sdk:
     definitions:
     - architectures:
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(GL1C_REQ_READ,sum)
   - name: GL1C_REQ_WRITE_sum
     description: ''
@@ -2219,6 +3023,9 @@ rocprofiler-sdk:
     definitions:
     - architectures:
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(GL1C_REQ_WRITE,sum)
   - name: GL1C_REQ_sum
     description: ''
@@ -2228,6 +3035,9 @@ rocprofiler-sdk:
       - gfx1200
       - gfx1201
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(GL1C_REQ,sum)
   - name: GL1C_STARVE_sum
     description: ''
@@ -2235,6 +3045,9 @@ rocprofiler-sdk:
     definitions:
     - architectures:
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(GL1C_STARVE,sum)
   - name: GL2C_ATOMIC_sum
     description: ''
@@ -2244,6 +3057,9 @@ rocprofiler-sdk:
       - gfx1200
       - gfx1201
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(GL2C_ATOMIC,sum)
   - name: GL2C_BUSY_sum
     description: ''
@@ -2251,6 +3067,9 @@ rocprofiler-sdk:
     definitions:
     - architectures:
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(GL2C_BUSY,sum)
   - name: GL2C_CYCLE_sum
     description: ''
@@ -2258,6 +3077,9 @@ rocprofiler-sdk:
     definitions:
     - architectures:
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(GL2C_CYCLE,sum)
   - name: GL2C_EA_RDREQ_DRAM_sum
     description: ''
@@ -2267,6 +3089,9 @@ rocprofiler-sdk:
       - gfx1200
       - gfx1201
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(GL2C_EA_RDREQ_DRAM,sum)
   - name: GL2C_EA_WRREQ_DRAM_sum
     description: ''
@@ -2276,6 +3101,9 @@ rocprofiler-sdk:
       - gfx1200
       - gfx1201
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(GL2C_EA_WRREQ_DRAM,sum)
   - name: GL2C_READ_128_REQ_sum
     description: ''
@@ -2283,6 +3111,9 @@ rocprofiler-sdk:
     definitions:
     - architectures:
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(GL2C_READ_128_REQ,sum)
   - name: GL2C_READ_32_REQ_sum
     description: ''
@@ -2290,6 +3121,9 @@ rocprofiler-sdk:
     definitions:
     - architectures:
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(GL2C_READ_32_REQ,sum)
   - name: GL2C_READ_64_REQ_sum
     description: ''
@@ -2297,6 +3131,9 @@ rocprofiler-sdk:
     definitions:
     - architectures:
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(GL2C_READ_64_REQ,sum)
   - name: GL2C_READ_sum
     description: ''
@@ -2306,6 +3143,9 @@ rocprofiler-sdk:
       - gfx1200
       - gfx1201
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(GL2C_READ,sum)
   - name: GL2C_REQ_sum
     description: ''
@@ -2315,6 +3155,9 @@ rocprofiler-sdk:
       - gfx1200
       - gfx1201
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(GL2C_REQ,sum)
   - name: GL2C_WRITE_sum
     description: ''
@@ -2324,6 +3167,9 @@ rocprofiler-sdk:
       - gfx1200
       - gfx1201
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(GL2C_WRITE,sum)
   - name: SPI_CSN_WAVE_sum
     description: ''
@@ -2331,6 +3177,9 @@ rocprofiler-sdk:
     definitions:
     - architectures:
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(SPI_CSN_WAVE,sum)
   - name: SQ_INST_CYCLES_LDS_sum
     description: ''
@@ -2338,6 +3187,9 @@ rocprofiler-sdk:
     definitions:
     - architectures:
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(SQ_INST_CYCLES_LDS,sum)
   - name: SQ_INSTS_ALL_sum
     description: ''
@@ -2347,6 +3199,9 @@ rocprofiler-sdk:
       - gfx1200
       - gfx1201
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(SQ_INSTS_ALL,sum)
   - name: SQ_INSTS_FLAT_LOAD_sum
     description: ''
@@ -2356,6 +3211,9 @@ rocprofiler-sdk:
       - gfx1200
       - gfx1201
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(SQ_INSTS_FLAT_LOAD,sum)
   - name: SQ_INSTS_FLAT_STORE_sum
     description: ''
@@ -2365,6 +3223,9 @@ rocprofiler-sdk:
       - gfx1200
       - gfx1201
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(SQ_INSTS_FLAT_STORE,sum)
   - name: SQ_INSTS_INTERNAL_sum
     description: ''
@@ -2374,6 +3235,9 @@ rocprofiler-sdk:
       - gfx1200
       - gfx1201
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(SQ_INSTS_INTERNAL,sum)
   - name: SQ_INSTS_LDS_DIRECT_LOAD_sum
     description: ''
@@ -2382,6 +3246,9 @@ rocprofiler-sdk:
     - architectures:
       - gfx1200
       - gfx1201
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(SQ_INSTS_LDS_DIRECT_LOAD,sum)
   - name: SQ_INSTS_LDS_PARAM_LOAD_sum
     description: ''
@@ -2390,6 +3257,9 @@ rocprofiler-sdk:
     - architectures:
       - gfx1200
       - gfx1201
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(SQ_INSTS_LDS_PARAM_LOAD,sum)
   - name: SQ_INSTS_TEX_sum
     description: ''
@@ -2399,6 +3269,9 @@ rocprofiler-sdk:
       - gfx1200
       - gfx1201
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(SQ_INSTS_TEX,sum)
   - name: SQ_INSTS_VALU_DP_sum
     description: ''
@@ -2408,6 +3281,9 @@ rocprofiler-sdk:
       - gfx1200
       - gfx1201
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(SQ_INSTS_VALU_DP,sum)
   - name: SQ_INSTS_VALU_TRANS_sum
     description: ''
@@ -2417,6 +3293,9 @@ rocprofiler-sdk:
       - gfx1200
       - gfx1201
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(SQ_INSTS_VALU_TRANS,sum)
   - name: SQ_ITEMS_sum
     description: ''
@@ -2426,6 +3305,9 @@ rocprofiler-sdk:
       - gfx1200
       - gfx1201
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(SQ_ITEMS,sum)
   - name: SQC_DCACHE_BUSY_CYCLES_sum
     description: ''
@@ -2433,6 +3315,9 @@ rocprofiler-sdk:
     definitions:
     - architectures:
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(SQC_DCACHE_BUSY_CYCLES,sum)
   - name: SQC_DCACHE_HITS_sum
     description: ''
@@ -2442,6 +3327,9 @@ rocprofiler-sdk:
       - gfx1200
       - gfx1201
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(SQC_DCACHE_HITS,sum)
   - name: SQC_DCACHE_INPUT_VALID_READYB_sum
     description: ''
@@ -2449,6 +3337,9 @@ rocprofiler-sdk:
     definitions:
     - architectures:
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(SQC_DCACHE_INPUT_VALID_READYB,sum)
   - name: SQC_DCACHE_MISSES_sum
     description: ''
@@ -2456,6 +3347,9 @@ rocprofiler-sdk:
     definitions:
     - architectures:
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(SQC_DCACHE_MISSES,sum)
   - name: SQC_DCACHE_REQ_sum
     description: ''
@@ -2465,6 +3359,9 @@ rocprofiler-sdk:
       - gfx1200
       - gfx1201
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(SQC_DCACHE_REQ,sum)
   - name: SQC_ICACHE_BUSY_CYCLES_sum
     description: ''
@@ -2472,6 +3369,9 @@ rocprofiler-sdk:
     definitions:
     - architectures:
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(SQC_ICACHE_BUSY_CYCLES,sum)
   - name: SQC_ICACHE_HITS_sum
     description: ''
@@ -2481,6 +3381,9 @@ rocprofiler-sdk:
       - gfx1200
       - gfx1201
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(SQC_ICACHE_HITS,sum)
   - name: SQC_ICACHE_INPUT_VALID_READYB_sum
     description: ''
@@ -2488,6 +3391,9 @@ rocprofiler-sdk:
     definitions:
     - architectures:
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(SQC_ICACHE_INPUT_VALID_READYB,sum)
   - name: SQC_ICACHE_MISSES_sum
     description: ''
@@ -2495,6 +3401,9 @@ rocprofiler-sdk:
     definitions:
     - architectures:
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(SQC_ICACHE_MISSES,sum)
   - name: SQC_ICACHE_REQ_sum
     description: ''
@@ -2504,6 +3413,9 @@ rocprofiler-sdk:
       - gfx1200
       - gfx1201
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(SQC_ICACHE_REQ,sum)
   - name: SQC_LDS_BANK_CONFLICT_sum
     description: ''
@@ -2512,6 +3424,9 @@ rocprofiler-sdk:
     - architectures:
       - gfx1200
       - gfx1201
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(SQC_LDS_BANK_CONFLICT,sum)
   - name: SQC_LDS_IDX_ACTIVE_sum
     description: ''
@@ -2520,6 +3435,9 @@ rocprofiler-sdk:
     - architectures:
       - gfx1200
       - gfx1201
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(SQC_LDS_IDX_ACTIVE,sum)
   - name: SQC_TC_DATA_READ_REQ_sum
     description: ''
@@ -2527,6 +3445,9 @@ rocprofiler-sdk:
     definitions:
     - architectures:
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(SQC_TC_DATA_READ_REQ,sum)
   - name: SQC_TC_INST_REQ_sum
     description: ''
@@ -2534,6 +3455,9 @@ rocprofiler-sdk:
     definitions:
     - architectures:
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(SQC_TC_INST_REQ,sum)
   - name: TCP_REQ_MISS_sum
     description: ''
@@ -2542,6 +3466,9 @@ rocprofiler-sdk:
     - architectures:
       - gfx1200
       - gfx1201
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(TCP_REQ_MISS,sum)
   - name: TCP_REQ_sum
     description: ''
@@ -2550,6 +3477,9 @@ rocprofiler-sdk:
     - architectures:
       - gfx1200
       - gfx1201
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(TCP_REQ,sum)
   - name: TCP_TCP_TA_REQ_STALL_sum
     description: ''
@@ -2558,6 +3488,9 @@ rocprofiler-sdk:
     - architectures:
       - gfx1200
       - gfx1201
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(TCP_TCP_TA_REQ_STALL,sum)
   - name: GL2C_HIT_sum
     description: Number of cache hits. Sum over GL2C instances.
@@ -2567,6 +3500,9 @@ rocprofiler-sdk:
       - gfx1200
       - gfx1201
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(GL2C_HIT,sum)
   - name: GL2C_MISS_sum
     description: Number of cache misses. Sum over GL2C instances.
@@ -2576,6 +3512,9 @@ rocprofiler-sdk:
       - gfx1200
       - gfx1201
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(GL2C_MISS,sum)
   - name: SQ_WAVES_sum
     description: Gives the total number of waves currently enqueued by the application during the collection timeframe (for dispatch profiling this is the timeframe of kernel execution, for agent profiling it is the timeframe between start_context and read counter data). See SQ_WAVES for more details.
@@ -2589,6 +3528,9 @@ rocprofiler-sdk:
       - gfx1200
       - gfx1201
       - gfx1250
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(SQ_WAVES,sum)
   - name: TA_TA_BUSY_sum
     description: TA block is busy. Perf_Windowing not supported for this counter. Sum over TA instances.
@@ -2599,6 +3541,9 @@ rocprofiler-sdk:
       - gfx90a
       - gfx942
       - gfx950
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(TA_TA_BUSY,sum)
   - name: TCP_GATE_EN1_sum
     description: TCP interface clocks are turned on. Not Windowed. Sum over TCP instances.
@@ -2609,6 +3554,9 @@ rocprofiler-sdk:
       - gfx90a
       - gfx942
       - gfx950
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(TCP_GATE_EN1,sum)
   - name: TCP_GATE_EN2_sum
     description: TCP core clocks are turned on. Not Windowed. Sum over TCP instances.
@@ -2619,6 +3567,9 @@ rocprofiler-sdk:
       - gfx90a
       - gfx942
       - gfx950
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(TCP_GATE_EN2,sum)
   - name: TCP_TCP_LATENCY_sum
     description: Total TCP wave latency (from first clock of wave entering to first clock of wave leaving), divide by TA_TCP_STATE_READ to avg wave latency Sum over TCP instances.
@@ -2628,6 +3579,9 @@ rocprofiler-sdk:
       - gfx908
       - gfx90a
       - gfx950
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(TCP_TCP_LATENCY,sum)
   - name: ALUStalledByLDS
     description: 'The percentage of GPUTime ALU units are stalled by the LDS input queue being full or the output queue being not ready. If there are LDS bank conflicts, reduce them. Otherwise, try reducing the number of LDS accesses if possible. Value range: 0% (optimal) to 100% (bad).'
@@ -2636,6 +3590,9 @@ rocprofiler-sdk:
     - architectures:
       - gfx908
       - gfx90a
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: 400*reduce(SQ_WAIT_INST_LDS,sum)/reduce(SQ_WAVES,sum)/reduce(GRBM_GUI_ACTIVE,max)
   - name: AggSysCycles
     description: 'Unit: cycles'
@@ -2869,6 +3826,9 @@ rocprofiler-sdk:
       - gfx90a
       - gfx942
       - gfx950
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: simd_count/simd_per_cu
   - name: SIMD_NUM
     description: SIMD Number
@@ -2879,6 +3839,9 @@ rocprofiler-sdk:
       - gfx90a
       - gfx942
       - gfx950
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: simd_count
   - name: CpUtil
     description: 'Unit: percent'
@@ -2978,6 +3941,11 @@ rocprofiler-sdk:
     - architectures:
       - gfx950
       expression: (TCC_EA0_RDREQ_128B_sum*128+TCC_EA0_RDREQ_64B_sum*64+TCC_EA0_RDREQ_32B_sum*32)/1024
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: (GL2C_EA_RDREQ_32B_sum*32+GL2C_EA_RDREQ_64B_sum*64+GL2C_EA_RDREQ_96B_sum*96+GL2C_EA_RDREQ_128B_sum*128)/1024
   - name: BANDWIDTH_EA
     description: Memory Bandwidth measured at the TCC_EA interface. In units of bytes/cycle.
     properties: []
@@ -3024,6 +3992,9 @@ rocprofiler-sdk:
     - architectures:
       - gfx908
       - gfx90a
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(SQ_INSTS_GDS,sum)/reduce(SQ_WAVES,sum)
   - name: GL2C_EA_RDREQ
     description: Number of GL2C/EA read requests (either 32-byte, 64-byte, 128-byte or 256-byte) for all clients.
@@ -3070,6 +4041,9 @@ rocprofiler-sdk:
     - architectures:
       - gfx908
       - gfx90a
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: 100*reduce(GRBM_GUI_ACTIVE,max)/reduce(GRBM_COUNT,max)
   - name: GPU_UTIL
     description: Percentage of the time that GUI is active
@@ -3080,6 +4054,9 @@ rocprofiler-sdk:
       - gfx90a
       - gfx942
       - gfx950
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: 100*reduce(GRBM_GUI_ACTIVE,max)/reduce(GRBM_COUNT,max)
   - name: GRBM_TC_BUSY
     description: Any of the Texture Cache Blocks (TCP/TCI/TCA/TCC) are busy.
@@ -3123,6 +4100,11 @@ rocprofiler-sdk:
       - gfx908
       - gfx90a
       expression: 100*reduce(TCC_HIT,sum)/(reduce(TCC_HIT,sum)+reduce(TCC_MISS,sum))
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: 100*reduce(GL2C_HIT,sum)/(reduce(GL2C_HIT,sum)+reduce(GL2C_MISS,sum))
   - name: L2CacheTagRamStallRate
     description: 'Unit: percent'
     properties: []
@@ -3140,6 +4122,11 @@ rocprofiler-sdk:
       - gfx942
       - gfx950
       expression: 100*reduce(SQ_LDS_BANK_CONFLICT,sum)/reduce(GRBM_GUI_ACTIVE,max)/CU_NUM
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: 100*reduce(SQC_LDS_BANK_CONFLICT,sum)/reduce(SQC_LDS_IDX_ACTIVE,sum)
   - name: LDSInsts
     description: The average number of LDS read or LDS write instructions executed per work item (affected by flow control).  Excludes FLAT instructions that read from or write to LDS.
     properties: []
@@ -3165,6 +4152,9 @@ rocprofiler-sdk:
       - gfx90a
       - gfx942
       - gfx950
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(accumulate(SQ_INST_LEVEL_LDS, HIGH_RES),sum)/reduce(SQ_INSTS_LDS,sum)
   - name: LdsPipeIssueUtil
     description: 'Unit: percent'
@@ -3191,6 +4181,9 @@ rocprofiler-sdk:
       - gfx90a
       - gfx942
       - gfx950
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: wave_front_size
   - name: MeanOccupancyPerActiveCU
     description: Mean occupancy per active compute unit.
@@ -3201,6 +4194,11 @@ rocprofiler-sdk:
       - gfx942
       - gfx950
       expression: reduce(accumulate(SQ_LEVEL_WAVES, LOW_RES),sum)/reduce(SQ_BUSY_CU_CYCLES,sum)
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: reduce(SQ_WAVE_CYCLES,sum)/reduce(SQ_BUSY_CYCLES,sum)
   - name: MeanOccupancyPerCU
     description: Mean occupancy per compute unit.
     properties: []
@@ -3210,6 +4208,11 @@ rocprofiler-sdk:
       - gfx942
       - gfx950
       expression: reduce(accumulate(SQ_LEVEL_WAVES, HIGH_RES),sum)/reduce(GRBM_GUI_ACTIVE,max)/CU_NUM
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: reduce(SQ_WAVE_CYCLES,sum)/reduce(GRBM_GUI_ACTIVE,max)/CU_NUM
   - name: OccupancyPercent
     description: GPU Occupancy as % of maximum.
     properties: []
@@ -3219,6 +4222,11 @@ rocprofiler-sdk:
       - gfx942
       - gfx950
       expression: 400*reduce(SQ_WAVE_CYCLES,sum)/reduce(GRBM_GUI_ACTIVE,max)/CU_NUM/32
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: 100*reduce(SQ_WAVE_CYCLES,sum)/reduce(GRBM_GUI_ACTIVE,max)/CU_NUM/32
   - name: MemUnitBusy
     description: 'The percentage of GPUTime the memory unit is active. The result includes the stall time (MemUnitStalled). This is measured with all extra fetches and writes and any cache or memory effects taken into account. Value range: 0% to 100% (fetch-bound).'
     properties: []
@@ -3226,6 +4234,9 @@ rocprofiler-sdk:
     - architectures:
       - gfx908
       - gfx90a
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: 100*reduce(TA_TA_BUSY,max)/reduce(GRBM_GUI_ACTIVE,max)
   - name: MemUnitStalled
     description: 'The percentage of GPUTime the memory unit is stalled. Try reducing the number or size of fetches and writes if possible. Value range: 0% (optimal) to 100% (bad).'
@@ -3318,6 +4329,9 @@ rocprofiler-sdk:
     - architectures:
       - gfx908
       - gfx90a
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(SQ_INSTS_SALU,sum)/reduce(SQ_WAVES,sum)
   - name: SE_NUM
     description: SE_NUM
@@ -3328,6 +4342,9 @@ rocprofiler-sdk:
       - gfx90a
       - gfx942
       - gfx950
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: array_count/simd_arrays_per_engine
   - name: SFetchInsts
     description: The average number of scalar fetch instructions from the video memory executed per work-item (affected by flow control).
@@ -3336,6 +4353,9 @@ rocprofiler-sdk:
     - architectures:
       - gfx908
       - gfx90a
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(SQ_INSTS_SMEM,sum)/reduce(SQ_WAVES,sum)
   - name: SPI_RA_SGPR_SIMD_FULL_CSN
     description: Sum of SIMD where SGPR can't take csn wave when !fits. Source is RA0
@@ -5233,6 +6253,9 @@ rocprofiler-sdk:
       - gfx90a
       - gfx942
       - gfx950
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(TA_TA_BUSY,avr)
   - name: TA_BUSY_max
     description: TA block is busy. Max over TA instances.
@@ -5243,6 +6266,9 @@ rocprofiler-sdk:
       - gfx90a
       - gfx942
       - gfx950
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(TA_TA_BUSY,max)
   - name: TA_BUSY_min
     description: TA block is busy. Min over TA instances.
@@ -5253,6 +6279,9 @@ rocprofiler-sdk:
       - gfx90a
       - gfx942
       - gfx950
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(TA_TA_BUSY,min)
   - name: TA_DATA_STALLED_BY_TC_CYCLES
     description: Number of cycles data path stalled by TC. Perf_Windowing not supported for this counter.
@@ -8798,6 +9827,9 @@ rocprofiler-sdk:
     - architectures:
       - gfx908
       - gfx90a
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(SQ_INSTS_VALU,sum)/reduce(SQ_WAVES,sum)
   - name: VALUUtilization
     description: 'The percentage of active vector ALU threads in a wave. A lower number can mean either more thread divergence in a wave or that the work-group size is not a multiple of 64. Value range: 0% (bad), 100% (ideal - no thread divergence).'
@@ -8896,6 +9928,11 @@ rocprofiler-sdk:
     - architectures:
       - gfx1250
       expression: GL2C_WRITE_SECTORS_sum*32/1024
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: ((GL2C_MC_WRREQ_sum-GL2C_EA_WRREQ_64B_sum)*32+GL2C_EA_WRREQ_64B_sum*64)/1024
   - name: WaveDepWait
     description: 'Unit: percent'
     properties: []
@@ -8933,6 +9970,9 @@ rocprofiler-sdk:
       - gfx90a
       - gfx1200
       - gfx1201
+      - gfx1100
+      - gfx1101
+      - gfx1102
       expression: reduce(SQ_WAVES,sum)
   - name: WriteSize
     description: The total kilobytes written to the video memory. This is measured with all extra fetches and any cache or memory effects taken into account.
@@ -8953,6 +9993,11 @@ rocprofiler-sdk:
       - gfx908
       - gfx90a
       expression: 100*TCC_WRREQ_STALL_max/reduce(GRBM_GUI_ACTIVE,max)
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: 100*GL2C_WRREQ_STALL_max/reduce(GRBM_GUI_ACTIVE,max)
   - name: sL1dCacheHitRate
     description: 'Unit: percent'
     properties: []
@@ -21453,6 +22498,1050 @@ rocprofiler-sdk:
       - gfx1200
       - gfx1201
       expression: reduce(SQC_LDS_ATOMIC_DWORDS,sum)
+  - name: CPC_STAT_BUSY
+    description: CPC Busy.
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: CPC
+      event: 25
+  - name: CPC_STAT_IDLE
+    description: CPC Idle.
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: CPC
+      event: 26
+  - name: CPC_STAT_STALL
+    description: CPC Stalled.
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: CPC
+      event: 27
+  - name: CPC_TCIU_BUSY
+    description: CPC TCIU interface Busy.
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: CPC
+      event: 28
+  - name: CPC_UTCL2IU_BUSY
+    description: CPC UTCL2 interface Busy.
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: CPC
+      event: 30
+  - name: CPC_GCRIU_BUSY
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: CPC
+      event: 35
+  - name: CPC_GUS_READ_REQUEST_SENT
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: CPC
+      event: 51
+  - name: CPC_GUS_WRITE_REQUEST_SENT
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: CPC
+      event: 50
+  - name: CPC_ME1_STALL_ON_DATA_FROM_ROQ
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: CPC
+      event: 11
+  - name: CPC_ME1_STALL_WAIT_ON_MEM_READ
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: CPC
+      event: 9
+  - name: CPC_ME1_STALL_WAIT_ON_MEM_WRITE
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: CPC
+      event: 10
+  - name: CPC_ME1_STALL_WAIT_ON_RCIU_READY
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: CPC
+      event: 6
+  - name: CPC_MEC_INSTR_CACHE_HIT
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: CPC
+      event: 43
+  - name: CPC_MEC_INSTR_CACHE_MISS
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: CPC
+      event: 44
+  - name: CPC_TCIU_READ_REQUEST_SENT
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: CPC
+      event: 49
+  - name: CPC_TCIU_WRITE_REQUEST_SENT
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: CPC
+      event: 48
+  - name: GCEA_ALWAYS_COUNT
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: GCEA
+      event: 0
+  - name: GCEA_PRB_REQ
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: GCEA
+      event: 68
+  - name: GCEA_RDRAM_CHAINED_REQ_PER_CLIGRP
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: GCEA
+      event: 3
+  - name: GCEA_RDRAM_NUM_BANKS_VLD
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: GCEA
+      event: 1
+  - name: GCEA_RDRAM_REQ_PER_CLIGRP
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: GCEA
+      event: 2
+  - name: GCEA_RDRAM_SIZE_REQ
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: GCEA
+      event: 77
+  - name: GCEA_RRET_VLD
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: GCEA
+      event: 66
+  - name: GCEA_SARB_BUSY
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: GCEA
+      event: 62
+  - name: GCEA_SARB_DRAM_REQ_PER_VC
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: GCEA
+      event: 51
+  - name: GCEA_SARB_REQ_PER_VC
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: GCEA
+      event: 50
+  - name: GCEA_SARB_STALLED
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: GCEA
+      event: 63
+  - name: GCEA_SARB_STARVING
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: GCEA
+      event: 64
+  - name: GCEA_WDRAM_CHAINED_REQ_PER_CLIGRP
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: GCEA
+      event: 10
+  - name: GCEA_WDRAM_NUM_BANKS_VLD
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: GCEA
+      event: 8
+  - name: GCEA_WDRAM_REQ_PER_CLIGRP
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: GCEA
+      event: 9
+  - name: GCEA_WDRAM_SIZE_REQ
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: GCEA
+      event: 78
+  - name: GCEA_WRET_VLD
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: GCEA
+      event: 67
+  - name: GL1C_GL2_REQ_READ_LATENCY
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: GL1C
+      event: 8
+  - name: GL1C_GL2_REQ_WRITE_LATENCY
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: GL1C
+      event: 12
+  - name: GL1C_REQ_MISS
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: GL1C
+      event: 18
+  - name: GL1C_STALL_GL2_GL1
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: GL1C
+      event: 31
+  - name: GL1C_STALL_LFIFO_FULL
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: GL1C
+      event: 32
+  - name: GL2C_EA_RDREQ_96B
+    description: Number of 96-byte GL2C/EA read requests
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: GL2C
+      event: 101
+  - name: GL2C_EA_WRREQ_64B
+    description: Number of 64-byte transactions going (64-byte write or CMPSWAP) over the TC_EA_wrreq interface.
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: GL2C
+      event: 85
+  - name: GL2C_MC_WRREQ
+    description: Number of transactions (either 32-byte or 64-byte) going over the GL2C_EA_wrreq interface. Atomics may travel over the same interface and are generally classified as write requests. This does not include probe commands
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: GL2C
+      event: 83
+  - name: GL2C_MC_WRREQ_STALL
+    description: Number of cycles a write request was stalled.
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: GL2C
+      event: 88
+  - name: GL2C_COMPRESSED_READ_96_REQ
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: GL2C
+      event: 81
+  - name: GRBM_GDS_BUSY
+    description: The Global Data Share (GDS) is busy.
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: GRBM
+      event: 25
+  - name: GRBM_GL2C_BUSY
+    description: The GL2C block is busy.
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: GRBM
+      event: 40
+  - name: SQ_INSTS_WAVE32_LDS_PARAM_LOAD
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 173
+  - name: SQ_INSTS_DUAL_VALU_WAVE32
+    description: The number of dual-issue VALU (VOPD) instructions issued in Wave32 mode.
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 178
+  - name: TCP_DATA_FIFO_STALL
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: TCP
+      event: 41
+  - name: TCP_GL1_REQ_READ_128B
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: TCP
+      event: 31
+  - name: TCP_GL1_REQ_READ
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: TCP
+      event: 30
+  - name: TCP_GL1_REQ_WRITE
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: TCP
+      event: 33
+  - name: TCP_GL1_TCP_BACK_PRESSURE
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: TCP
+      event: 51
+  - name: TCP_REQ_READ
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: TCP
+      event: 10
+  - name: TCP_REQ_WRITE
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: TCP
+      event: 14
+  - name: SQ_WAIT_INST_LDS_sum
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: reduce(SQ_WAIT_INST_LDS,sum)
+  - name: CPC_GUS_READ_REQUEST_SENT_sum
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: reduce(CPC_GUS_READ_REQUEST_SENT,sum)
+  - name: CPC_GUS_WRITE_REQUEST_SENT_sum
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: reduce(CPC_GUS_WRITE_REQUEST_SENT,sum)
+  - name: CPC_MEC_INSTR_CACHE_HIT_sum
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: reduce(CPC_MEC_INSTR_CACHE_HIT,sum)
+  - name: CPC_MEC_INSTR_CACHE_MISS_sum
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: reduce(CPC_MEC_INSTR_CACHE_MISS,sum)
+  - name: CPC_TCIU_READ_REQUEST_SENT_sum
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: reduce(CPC_TCIU_READ_REQUEST_SENT,sum)
+  - name: CPC_TCIU_WRITE_REQUEST_SENT_sum
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: reduce(CPC_TCIU_WRITE_REQUEST_SENT,sum)
+  - name: GCEA_ALWAYS_COUNT_sum
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: reduce(GCEA_ALWAYS_COUNT,sum)
+  - name: GCEA_PRB_REQ_sum
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: reduce(GCEA_PRB_REQ,sum)
+  - name: GCEA_RDRAM_CHAINED_REQ_PER_CLIGRP_sum
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: reduce(GCEA_RDRAM_CHAINED_REQ_PER_CLIGRP,sum)
+  - name: GCEA_RDRAM_NUM_BANKS_VLD_sum
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: reduce(GCEA_RDRAM_NUM_BANKS_VLD,sum)
+  - name: GCEA_RDRAM_REQ_PER_CLIGRP_sum
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: reduce(GCEA_RDRAM_REQ_PER_CLIGRP,sum)
+  - name: GCEA_RDRAM_SIZE_REQ_sum
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: reduce(GCEA_RDRAM_SIZE_REQ,sum)
+  - name: GCEA_RRET_VLD_sum
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: reduce(GCEA_RRET_VLD,sum)
+  - name: GCEA_SARB_BUSY_sum
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: reduce(GCEA_SARB_BUSY,sum)
+  - name: GCEA_SARB_DRAM_REQ_PER_VC_sum
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: reduce(GCEA_SARB_DRAM_REQ_PER_VC,sum)
+  - name: GCEA_SARB_REQ_PER_VC_sum
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: reduce(GCEA_SARB_REQ_PER_VC,sum)
+  - name: GCEA_SARB_STALLED_sum
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: reduce(GCEA_SARB_STALLED,sum)
+  - name: GCEA_WDRAM_CHAINED_REQ_PER_CLIGRP_sum
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: reduce(GCEA_WDRAM_CHAINED_REQ_PER_CLIGRP,sum)
+  - name: GCEA_WDRAM_NUM_BANKS_VLD_sum
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: reduce(GCEA_WDRAM_NUM_BANKS_VLD,sum)
+  - name: GCEA_WDRAM_REQ_PER_CLIGRP_sum
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: reduce(GCEA_WDRAM_REQ_PER_CLIGRP,sum)
+  - name: GCEA_WDRAM_SIZE_REQ_sum
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: reduce(GCEA_WDRAM_SIZE_REQ,sum)
+  - name: GCEA_WRET_VLD_sum
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: reduce(GCEA_WRET_VLD,sum)
+  - name: GL1C_GL2_REQ_READ_LATENCY_sum
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: reduce(GL1C_GL2_REQ_READ_LATENCY,sum)
+  - name: GL1C_GL2_REQ_WRITE_LATENCY_sum
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: reduce(GL1C_GL2_REQ_WRITE_LATENCY,sum)
+  - name: GL1C_REQ_MISS_sum
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: reduce(GL1C_REQ_MISS,sum)
+  - name: GL1C_STALL_GL2_GL1_sum
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: reduce(GL1C_STALL_GL2_GL1,sum)
+  - name: GL1C_STALL_LFIFO_FULL_sum
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: reduce(GL1C_STALL_LFIFO_FULL,sum)
+  - name: GL2C_COMPRESSED_READ_96_REQ_sum
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: reduce(GL2C_COMPRESSED_READ_96_REQ,sum)
+  - name: SQ_INSTS_WAVE32_LDS_PARAM_LOAD_sum
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: reduce(SQ_INSTS_WAVE32_LDS_PARAM_LOAD,sum)
+  - name: SQ_INSTS_DUAL_VALU_WAVE32_sum
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: reduce(SQ_INSTS_DUAL_VALU_WAVE32,sum)
+  - name: TCP_DATA_FIFO_STALL_sum
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: reduce(TCP_DATA_FIFO_STALL,sum)
+  - name: TCP_GL1_REQ_READ_128B_sum
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: reduce(TCP_GL1_REQ_READ_128B,sum)
+  - name: TCP_GL1_REQ_READ_sum
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: reduce(TCP_GL1_REQ_READ,sum)
+  - name: TCP_GL1_REQ_WRITE_sum
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: reduce(TCP_GL1_REQ_WRITE,sum)
+  - name: TCP_GL1_TCP_BACK_PRESSURE_sum
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: reduce(TCP_GL1_TCP_BACK_PRESSURE,sum)
+  - name: TCP_REQ_READ_sum
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: reduce(TCP_REQ_READ,sum)
+  - name: TCP_REQ_WRITE_sum
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: reduce(TCP_REQ_WRITE,sum)
+  - name: GL2C_EA_RDREQ_128B_sum
+    description: Number of 128-byte GL2C/EA read requests. Sum over GL2C instances.
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: reduce(GL2C_EA_RDREQ_128B,sum)
+  - name: GL2C_EA_RDREQ_32B_sum
+    description: Number of 32-byte GL2C/EA read requests. Sum over GL2C instances.
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: reduce(GL2C_EA_RDREQ_32B,sum)
+  - name: GL2C_EA_RDREQ_64B_sum
+    description: Number of 64-byte GL2C/EA read requests. Sum over GL2C instances.
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: reduce(GL2C_EA_RDREQ_64B,sum)
+  - name: GL2C_EA_RDREQ_96B_sum
+    description: Number of 96-byte GL2C/EA read requests. Sum over GL2C instances.
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: reduce(GL2C_EA_RDREQ_96B,sum)
+  - name: GL2C_EA_WRREQ_64B_sum
+    description: Number of 64-byte transactions going (64-byte write or CMPSWAP) over the GL2C_EA_wrreq interface. Sum over GL2C instances.
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: reduce(GL2C_EA_WRREQ_64B,sum)
+  - name: GL2C_MC_WRREQ_sum
+    description: Number of transactions (either 32-byte or 64-byte) going over the GL2C_MC_wrreq interface. Sum over GL2C instances.
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: reduce(GL2C_MC_WRREQ,sum)
+  - name: SQ_LDS_ATOMIC_RETURN_sum
+    description: ''
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: reduce(SQ_LDS_ATOMIC_RETURN,sum)
+  - name: GL2C_WRREQ_STALL_max
+    description: Number of cycles a write request was stalled. Max over GL2C instances.
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      expression: reduce(GL2C_MC_WRREQ_STALL,max)
+  - name: GL2C_MC_RDREQ
+    description: GL2C_MC_RDREQ (gfx11)
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: GL2C
+      event: 96
+  - name: SQ_INSTS_WAVE32
+    description: SQ_INSTS_WAVE32 (gfx11)
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 70
+  - name: SQ_INSTS_WAVE32_LDS
+    description: SQ_INSTS_WAVE32_LDS (gfx11)
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 72
+  - name: SQ_INSTS_WAVE32_VALU
+    description: SQ_INSTS_WAVE32_VALU (gfx11)
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 73
+  - name: SQ_INST_LEVEL_GDS
+    description: SQ_INST_LEVEL_GDS (gfx11)
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 87
+  - name: SQ_WAVE32_INSTS
+    description: SQ_WAVE32_INSTS (gfx11)
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 82
+  - name: SQ_WAVE64_INSTS
+    description: SQ_WAVE64_INSTS (gfx11)
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: SQ
+      event: 83
+  - name: TA_BUFFER_LOAD_WAVEFRONTS
+    description: TA_BUFFER_LOAD_WAVEFRONTS (gfx11)
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: TA
+      event: 45
+  - name: TA_BUFFER_STORE_WAVEFRONTS
+    description: TA_BUFFER_STORE_WAVEFRONTS (gfx11)
+    properties: []
+    definitions:
+    - architectures:
+      - gfx1100
+      - gfx1101
+      - gfx1102
+      block: TA
+      event: 46
   fw-restriction-schema-version: 1
   firmware_restrictions:
   - affected_architectures:
