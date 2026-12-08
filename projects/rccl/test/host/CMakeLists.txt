@@ -1447,6 +1447,7 @@ if(_MICRO_BUILD_SYM_KERNELS)
       ${RCCL_HOST_HIPIFY_DIR}/src/device               # sym_kernels.cc includes "tdm/tdmCopy.h"
     SOURCES
       fakes/devcomm_fakes.cc
+      fakes/hip_fakes.cc
       fakes/gin_fakes.cc
       fakes/nccl_fakes.cc
       ${RCCL_HOST_HIPIFY_DIR}/src/misc/archinfo.cc

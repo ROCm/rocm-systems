@@ -251,6 +251,28 @@ def prototype(k):
   form = "__global__ void {cname}(ncclSymkDevWorkArgs4K const);"
   return "\n".join(form.format(cname=cname) for cname in (kernel_cname(k), kernel_cname_profile(k)))
 
+# [RCCL] AllGather_TmaST's small-shard instance (one TDM wait per tile, no tier rounding) and its _profile sibling.
+# It stays out of ncclSymkKernelList: the scheduler swaps it in for the default kernel on small shards, so kernel ids,
+# masks and the tuning tables are unchanged.
+def is_ag_tma(k):
+  return k.coll == "AllGather" and k.algo == "TmaST"
+
+def ag_tma_small_shard_cname(k, profile):
+  return kernel_cname(k) + "_OneWait_TierFloor" + ("_profile" if profile else "")
+
+def instantiate_ag_tma_small_shard(k, profile):
+  form = (
+    "__global__ void {cname}(ncclSymkDevWorkArgs4K NCCL_GRID_CONSTANT const args4K) {{\n"
+    "{start}"
+    "  ncclSymkRun_AllGather_TmaST<{prof}, true>(&args4K.args);\n"
+    "{stop}"
+    "}}"
+  )
+  start = '  ncclSymkProfilerStart(&args4K.args);\n' if profile else ''
+  stop  = '  ncclSymkProfilerStop(&args4K.args);\n' if profile else ''
+  return form.format(cname=ag_tma_small_shard_cname(k, profile), prof='true' if profile else 'false',
+                     start=start, stop=stop)
+
 ################################################################################
 
 def partition(vals, keyfn):
@@ -290,6 +312,8 @@ for (fname, fbase), ks in kernels_by_file.items():
     emitln(f, coll_include)
     for k in ks:
       emitln(f, instantiate(k, profile=False))
+      if is_ag_tma(k):
+        emitln(f, instantiate_ag_tma_small_shard(k, profile=False))
   if ks:
     pfname = profile_fname(fname)
     files_to_print += pfname + ";"
@@ -300,6 +324,8 @@ for (fname, fbase), ks in kernels_by_file.items():
       emitln(f, coll_include)
       for k in ks:
         emitln(f, instantiate(k, profile=True))
+        if is_ag_tma(k):
+          emitln(f, instantiate_ag_tma_small_shard(k, profile=True))
 
 # Generate <gensrc>/sym_kernels_host.cc
 with open(os.path.join(gensrc, "sym_kernels_host.cc"), "w") as f:
@@ -326,6 +352,17 @@ with open(os.path.join(gensrc, "sym_kernels_host.cc"), "w") as f:
   for k in kernel_list:
     emitln(f, '(void*){cname},'.format(cname=kernel_cname_profile(k)))
   emitln(f, 'nullptr};')
+  emitln(f, '')
+
+  # [RCCL] AllGather_TmaST's small-shard instance; nullptr when gfx1250 is not a target.
+  ag_tma = [k for k in kernel_list if is_ag_tma(k)]
+  for profile, name in ((False, "ncclSymkAgTmaSmallShardKernel"), (True, "ncclSymkAgTmaSmallShardKernelProfile")):
+    if ag_tma:
+      cname = ag_tma_small_shard_cname(ag_tma[0], profile)
+      emitln(f, "__global__ void %s(ncclSymkDevWorkArgs4K const);" % cname)
+      emitln(f, "void* %s = (void*)%s;" % (name, cname))
+    else:
+      emitln(f, "void* %s = nullptr;" % name)
   emitln(f, '')
 
   emitln(f, 'int ncclSymkKernelRequirements[] = {')
