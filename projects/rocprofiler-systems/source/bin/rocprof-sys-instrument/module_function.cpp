@@ -642,11 +642,11 @@ module_function::is_module_constrained() const
                                              "cupti|TAU|likwid|pfm|nvperf|unwind)",
                                              regex_opts };
     static std::regex const sanitizer_regex{
-        "(libclang_rt\\.|compiler-rt/|lib(a|l|t|ub)san\\.)", regex_opts
+        "(^lib(clang_rt\\.|(a|l|t|ub)san\\.)|(^|/)compiler-rt/)", regex_opts
     };
     static std::regex const language_runtime_regex{
-        "(lib(omp|gomp|iomp5|omptarget)[.-]|openmp/runtime/|flang-rt/|"
-        "libFortranRuntime|libflang_rt)",
+        "(^(lib(omp|gomp|iomp5|omptarget)[.-]|libFortranRuntime|libflang_rt))|"
+        "((^|/)(openmp/runtime|flang-rt)/)",
         regex_opts
     };
     static std::regex const core_cmod_regex{
@@ -688,13 +688,14 @@ module_function::is_module_constrained() const
     }
 
     // sanitizer runtimes are not application code and instrumenting them is very slow
-    if(std::regex_search(module_name, sanitizer_regex))
+    if(std::regex_search(_module_id, sanitizer_regex))
     {
         return _report("Excluding", "sanitizer runtime module", 3);
     }
 
-    // OpenMP and Fortran runtimes are traced through OMPT, not instrumentation
-    if(std::regex_search(module_name, language_runtime_regex))
+    // OpenMP and Fortran runtimes are not application code; OpenMP regions are
+    // traced through OMPT instead
+    if(std::regex_search(_module_id, language_runtime_regex))
     {
         return _report("Excluding", "language runtime module", 3);
     }
