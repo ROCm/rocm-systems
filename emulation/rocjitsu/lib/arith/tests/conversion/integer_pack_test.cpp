@@ -350,3 +350,27 @@ TEST(ConversionPackB32F16, PreGfx12Dx10GateAndLaneSpecialPriority) {
     }
   }
 }
+
+// Two lanes with preserved denormals: an sNaN suppresses only its own lane's INPUT_DENORM.
+TEST(ConversionPackB32F16Gfx12, NanSuppressesDenormOnlyInItsLane) {
+  using namespace rocjitsu::arith::test;
+  const struct {
+    uint32_t exec, causes;
+  } cases[] = {{0x1U, 0x01U}, {0x2U, 0x02U}, {0x3U, 0x03U}};
+  for (uint64_t cpu : supported_cpu_levels()) {
+    for (const auto &sample : cases) {
+      SCOPED_TRACE(::testing::Message() << std::hex << cpu << " exec=" << sample.exec);
+      Registers<3, 32> r;
+      r.v[0][0] = 0x7c01U;
+      r.v[1][0] = 0x0001U;
+      r.v[0][1] = 0x3c00U;
+      r.v[1][1] = 0x0001U;
+      uint32_t status = 0x40U;
+      ASSERT_EQ(rj_arith_v_pack_b32_f16_w32_gfx12(
+                    cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, sample.exec, 0,
+                    r.v + 2, r.v, r.v + 1, &status),
+                RJ_ARITH_SUCCESS);
+      EXPECT_EQ(status, 0x40U | sample.causes);
+    }
+  }
+}

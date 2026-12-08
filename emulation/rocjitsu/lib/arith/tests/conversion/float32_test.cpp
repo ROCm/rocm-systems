@@ -723,3 +723,58 @@ TEST(ConversionFloat32FpStatus, VectorStatusMatchesBaselineAcrossCpuLevels) {
     }
   }
 }
+
+// One active lane per input so another lane cannot supply a missed cause. Each input sits just
+// outside a vector screen band (subnormal edge, 65504 edge, OMOD x4 edge, integer overflow edge).
+TEST(ConversionFloat32FpStatus, Gfx12SingleLaneCausesAtEveryCpuLevel) {
+  using namespace rocjitsu::arith::test;
+  using Call =
+      int (*)(uint64_t, uint32_t, uint64_t, uint32_t *const *, const uint32_t *const *, uint32_t *);
+  const struct {
+    Call call;
+    uint32_t source;
+    uint64_t flags;
+    uint64_t mode;
+    uint32_t causes;
+  } cases[] = {
+      // FP32 to FP16: tiny inexact, rounding up past 65504, and 16384 * 4 after OMOD.
+      {rj_arith_v_cvt_f16_f32_w32_gfx12, 0x38000001U, 0, 0, 0x30U},
+      {rj_arith_v_cvt_f16_f32_w32_gfx12, 0x477fefffU, RJ_ARITH_FP_ROUND_UP, 0, 0x28U},
+      {rj_arith_v_cvt_f16_f32_w32_gfx12, 0x477fefffU, 0, 0, 0x20U},
+      {rj_arith_v_cvt_f16_f32_w32_gfx12, 0x467ff000U, 0, RJ_ARITH_ALU_OMOD_4, 0x08U},
+      {rj_arith_v_cvt_f16_f32_w32_gfx12, 0x7f800001U, 0, 0, 0x01U},
+      // FP16 to FP32 from the high half: an sNaN and a qNaN widen to the same bits.
+      {rj_arith_v_cvt_f32_f16_w32_gfx12, 0x7c013c00U, 0, RJ_ARITH_ALU_HIGH_A, 0x01U},
+      {rj_arith_v_cvt_f32_f16_w32_gfx12, 0x7e013c00U, 0, RJ_ARITH_ALU_HIGH_A, 0x00U},
+      {rj_arith_v_cvt_f32_f16_w32_gfx12, 0x000003ffU, 0, 0, 0x02U},
+      // U16 65505 overflows FP16 only when rounding up.
+      {rj_arith_v_cvt_f16_u16_w32_gfx12, 65505U, RJ_ARITH_FP_ROUND_UP, 0, 0x28U},
+      {rj_arith_v_cvt_f16_u16_w32_gfx12, 65505U, 0, 0, 0x20U},
+  };
+  for (uint64_t cpu : supported_cpu_levels()) {
+    for (const auto &sample : cases) {
+      for (int lane : {0, 21}) {
+        SCOPED_TRACE(::testing::Message()
+                     << std::hex << "cpu=" << cpu << " source=" << sample.source << " flags="
+                     << sample.flags << " mode=" << sample.mode << std::dec << " lane=" << lane);
+        uint32_t d[32] = {}, a[32] = {};
+        a[lane] = sample.source;
+        uint32_t *dp = d;
+        const uint32_t *ap = a;
+        uint32_t status = 0x40U;
+        ASSERT_EQ(
+            sample.call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | sample.flags,
+                        1U << lane, sample.mode, &dp, &ap, &status),
+            RJ_ARITH_SUCCESS);
+        EXPECT_EQ(status, 0x40U | sample.causes);
+        if (sample.call == rj_arith_v_cvt_f32_f16_w32_gfx12 &&
+            (sample.mode & RJ_ARITH_ALU_HIGH_A)) {
+          EXPECT_EQ(d[lane], 0x7fc02000U);
+        }
+        if (sample.source == 0x7f800001U) {
+          EXPECT_EQ(d[lane], 0x7e00U);
+        }
+      }
+    }
+  }
+}
