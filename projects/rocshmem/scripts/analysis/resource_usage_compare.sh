@@ -72,6 +72,14 @@
 #                         report/chart regardless of delta.
 #   --top N               Number of rows to show in each generated chart/CSV
 #                         (default: 50).
+#   --call-tree           Also LTO-link scripts/analysis/probes/device_api_probe.hip
+#                         against each commit's librocshmem_device_<arch>.bc and
+#                         record the per-function call tree (own/total VGPR,
+#                         scratch, recursion -> dynamic stack) with
+#                         resource_call_tree.py; two-commit runs also write
+#                         call_tree_diff.txt. Needs a fresh build of each side
+#                         (the worktree headers must match the bitcode).
+#   --call-tree-probe F   Probe kernels to use instead of the default.
 #   --output-dir DIR      Directory to write the comparison report (CSVs +
 #                         charts) to. Default:
 #                         $PARENT_DIR/resource-usage/<gpu>-<config>-<sha1>-vs-<sha2>/
@@ -122,6 +130,8 @@ FORCE_REBUILD=false
 MATCH=""
 TOP_N=50
 OUTPUT_DIR=""
+CALL_TREE=false
+CALL_TREE_PROBE=""
 
 _need_arg() {
   # $1 = flag name, $2 = remaining arg count (including the flag itself)
@@ -133,20 +143,22 @@ _need_arg() {
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --commit1)       _need_arg "$1" "$#"; COMMIT_1="$2";      shift 2 ;;
-    --commit2)       _need_arg "$1" "$#"; COMMIT_2="$2";      shift 2 ;;
-    --pr)            _need_arg "$1" "$#"; PR_NUM="$2";        shift 2 ;;
-    --base-branch)   _need_arg "$1" "$#"; BASE_BRANCH="$2";   shift 2 ;;
-    --gpu-target)    _need_arg "$1" "$#"; GPU_TARGET="$2";    shift 2 ;;
-    --build-config)  _need_arg "$1" "$#"; BUILD_CONFIG="$2";  shift 2 ;;
-    --config-path)   _need_arg "$1" "$#"; CONFIG_PATH="$2";   shift 2 ;;
+    --commit1)            _need_arg "$1" "$#"; COMMIT_1="$2";           shift 2 ;;
+    --commit2)            _need_arg "$1" "$#"; COMMIT_2="$2";           shift 2 ;;
+    --pr)                 _need_arg "$1" "$#"; PR_NUM="$2";             shift 2 ;;
+    --base-branch)        _need_arg "$1" "$#"; BASE_BRANCH="$2";        shift 2 ;;
+    --gpu-target)         _need_arg "$1" "$#"; GPU_TARGET="$2";         shift 2 ;;
+    --build-config)       _need_arg "$1" "$#"; BUILD_CONFIG="$2";       shift 2 ;;
+    --config-path)        _need_arg "$1" "$#"; CONFIG_PATH="$2";        shift 2 ;;
     --commit1-extra-args) _need_arg "$1" "$#"; COMMIT1_EXTRA_ARGS="$2"; shift 2 ;;
     --commit2-extra-args) _need_arg "$1" "$#"; COMMIT2_EXTRA_ARGS="$2"; shift 2 ;;
+    --match)              _need_arg "$1" "$#"; MATCH="$2";              shift 2 ;;
+    --top)                _need_arg "$1" "$#"; TOP_N="$2";              shift 2 ;;
+    --output-dir)         _need_arg "$1" "$#"; OUTPUT_DIR="$2";         shift 2 ;;
     --skip-build)    SKIP_BUILD=true;    shift ;;
     --force-rebuild) FORCE_REBUILD=true; shift ;;
-    --match)         _need_arg "$1" "$#"; MATCH="$2";         shift 2 ;;
-    --top)           _need_arg "$1" "$#"; TOP_N="$2";         shift 2 ;;
-    --output-dir)    _need_arg "$1" "$#"; OUTPUT_DIR="$2";    shift 2 ;;
+    --call-tree)     CALL_TREE=true; shift ;;
+    --call-tree-probe) _need_arg "$1" "$#"; CALL_TREE_PROBE="$(realpath "$2")"; CALL_TREE=true; shift 2 ;;
     -h|--help)
       sed -n '2,/^#####/p' "$0" | head -n -1
       exit 0 ;;
@@ -172,8 +184,7 @@ fi
 TOOLS_DIR="$PROJECT_DIR/scripts/analysis"
 
 # Must match resource_usage_diff.py's NUMERIC_COLS -- these are the valid
-# --sort-by values. Also duplicated in .claude/skills/rocshmem-resource-usage/
-# scripts/compare.sh; keep both lists in sync.
+# --sort-by values.
 SORT_BY_TYPE=(
   "VGPRs" "TotalSGPRs" "AGPRs" "ScratchBytesPerLane"
   "OccupancyWavesPerSIMD" "SGPRsSpill" "VGPRsSpill" "LDSBytesPerBlock"
@@ -318,6 +329,34 @@ measure_device_bitcode() {
     --out "$out_csv" --top 0 >&2
 }
 
+# measure_call_tree <bc> <worktree> <build_dir> <out_dir>
+# LTO-links the probe kernels against the bitcode (headers from the same
+# worktree/build) and records each kernel's per-function resource tree.
+measure_call_tree() {
+  local bc_file="$1" worktree="$2" build_dir="$3" out_dir="$4"
+  local probe="${CALL_TREE_PROBE:-$TOOLS_DIR/probes/device_api_probe.hip}"
+  local -a incs=(--include "$build_dir/include/rocshmem" --include "$build_dir/include"
+                 --include "$worktree/include/rocshmem" --include "$worktree/include")
+  local mpi_inc
+  mpi_inc="$(sed -n 's/^MPI_CXX_HEADER_DIR:PATH=//p' "$build_dir/CMakeCache.txt" 2>/dev/null || true)"
+  [[ -n "$mpi_inc" ]] && incs+=(--include "$mpi_inc")
+  rm -rf "$out_dir"
+  echo "  [call-tree] linking $(basename "$probe") against $bc_file..." >&2
+  python3 "$TOOLS_DIR/resource_call_tree.py" link --bitcode "$bc_file" --arch "$GPU_TARGET" \
+    --probe "$probe" "${incs[@]}" --save-ir --out "$out_dir" >&2 || {
+      echo "  [call-tree] warning: link failed -- skipping call tree" >&2
+      return 0
+    }
+  python3 "$TOOLS_DIR/resource_call_tree.py" tree "$out_dir/probe.s" \
+    ${MATCH:+--kernel "$MATCH"} >"$out_dir/call_tree.txt"
+  python3 "$TOOLS_DIR/resource_call_tree.py" dynstack "$out_dir/probe.s" \
+    --ir "$out_dir/postlto.bc" ${MATCH:+--kernel "$MATCH"} >"$out_dir/dynstack.txt"
+  python3 "$TOOLS_DIR/resource_call_tree.py" csv "$out_dir/probe.s" -o "$out_dir/call_tree.csv"
+  # The code object, IR and assembly are large; keep only the assembly, which
+  # is what diff needs.
+  rm -f "$out_dir"/probe*.bc "$out_dir/postlto.bc" "$out_dir/probe.hsaco"
+}
+
 # measure_commit <commit> <sha> <extra_build_args> -> prints the path to that
 # commit's cached CSV
 measure_commit() {
@@ -331,6 +370,10 @@ measure_commit() {
 
   if [[ -f "$csv" && "$FORCE_REBUILD" == false ]]; then
     echo "  [$key] cached -> $csv" >&2
+    if [[ "$CALL_TREE" == true && ! -f "$cache_dir/call-tree/probe.s" ]]; then
+      echo "  [$key] note: no cached call tree for this commit; pass --force-rebuild" >&2
+      echo "         to build it (it needs the commit's worktree headers)." >&2
+    fi
     echo "$csv"
     return
   fi
@@ -375,6 +418,15 @@ measure_commit() {
     grep -E '(Function Name|TotalSGPRs|VGPRs|AGPRs|ScratchSize \[bytes/lane\]|Dynamic Stack|Occupancy \[waves/SIMD\]|SGPRs Spill|VGPRs Spill|LDS Size \[bytes/block\]):' \
       "$cache_dir/build.log" >"$cache_dir/resource_usage_summary.log" || true
   )
+
+  if [[ "$CALL_TREE" == true ]]; then
+    local ct_bc="$build_dir/librocshmem_device_${GPU_TARGET}.bc"
+    if [[ -f "$ct_bc" ]]; then
+      measure_call_tree "$ct_bc" "$worktree" "$build_dir" "$cache_dir/call-tree"
+    else
+      echo "  [$key] note: no $ct_bc -- skipping call tree" >&2
+    fi
+  fi
 
   git -C "$PROJECT_DIR" worktree remove "$worktree" >&2 || true
   CURRENT_WORKTREE=""
@@ -462,6 +514,9 @@ if [[ -z "$COMMIT_2" ]]; then
     echo "  Device bitcode -> $BITCODE_CSV_1"
     echo "  Bitcode dashboard -> $DASHBOARD_1_BITCODE"
   fi
+  if [[ -f "$(dirname "$CSV_1")/call-tree/call_tree.txt" ]]; then
+    echo "  Call tree -> $(dirname "$CSV_1")/call-tree/{call_tree.txt,dynstack.txt,call_tree.csv}"
+  fi
   exit 0
 fi
 
@@ -511,6 +566,19 @@ else
   echo "  ($BITCODE_CSV_1, $BITCODE_CSV_2) -- skipping bitcode diff." >&2
 fi
 
+CT_1="$(dirname "$CSV_1")/call-tree"
+CT_2="$(dirname "$CSV_2")/call-tree"
+if [[ "$CALL_TREE" == true && -f "$CT_1/probe.s" && -f "$CT_2/probe.s" ]]; then
+  for side in 1 2; do
+    ct_var="CT_${side}"; key_var="KEY_${side}"
+    cp "${!ct_var}/call_tree.txt" "$OUTDIR/call_tree-${!key_var}.txt"
+    cp "${!ct_var}/dynstack.txt" "$OUTDIR/dynstack-${!key_var}.txt"
+    cp "${!ct_var}/call_tree.csv" "$OUTDIR/call_tree-${!key_var}.csv"
+  done
+  python3 "$TOOLS_DIR/resource_call_tree.py" diff "$CT_1/probe.s" "$CT_2/probe.s" \
+    ${MATCH:+--kernel "$MATCH"} >"$OUTDIR/call_tree_diff.txt"
+fi
+
 echo ""
 echo "Done. Self-contained report -> $OUTDIR/"
 echo "  Production library: res-${KEY_1}.csv, res-${KEY_2}.csv, res_diff_<Column>.{csv,png}"
@@ -518,5 +586,8 @@ echo "  Dashboard:           resource_dashboard.html"
 if [[ -f "$OUTDIR/res-${KEY_1}-bitcode.csv" ]]; then
   echo "  Device bitcode:      res-${KEY_1}-bitcode.csv, res-${KEY_2}-bitcode.csv, res_diff_bitcode_<Column>.{csv,png}"
   echo "  Bitcode dashboard:   resource_dashboard_bitcode.html"
+fi
+if [[ -f "$OUTDIR/call_tree_diff.txt" ]]; then
+  echo "  Call tree (probes):  call_tree_diff.txt, call_tree-<sha>.{txt,csv}, dynstack-<sha>.txt"
 fi
 echo "  (each report set covers: ${SORT_BY_TYPE[*]})"
