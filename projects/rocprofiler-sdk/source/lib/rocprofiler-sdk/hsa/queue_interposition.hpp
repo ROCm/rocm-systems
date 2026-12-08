@@ -43,8 +43,15 @@ struct context;
 }
 namespace hsa
 {
+union rocprofiler_packet;
+
 namespace queue_interposition
 {
+// Whether the monitored tail will have a private host signal and its completion
+// proves that *every* preceding dispatch in the submitted batch has completed.
+bool
+has_private_ordered_tail(const rocprofiler_packet* packets, size_t count);
+
 /**
  * @brief Per-queue state for SDK-level write pointer virtualization
  *
