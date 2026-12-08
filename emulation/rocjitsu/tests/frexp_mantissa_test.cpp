@@ -18,8 +18,6 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna1/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna2/execution_backend.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna2/opcodes.h"
-#include "rocjitsu/isa/arch/amdgpu/generated/rdna3_5/execution_backend.h"
-#include "rocjitsu/isa/arch/amdgpu/generated/rdna3_5/opcodes.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/execution_backend.h"
 #include "rocjitsu/isa/instruction.h"
@@ -105,10 +103,6 @@ TEST(FrexpMantissa, Arithmetic) {
        &rdna2::execution_backend(),
        {rdna2::kVFrexpMantF32Vop1, rdna2::kVFrexpMantF64Vop1},
        {rdna2::kVFrexpMantF32Vop3, rdna2::kVFrexpMantF64Vop3}},
-      {rocjitsu::IsaFamily::Rdna3_5,
-       &rdna3_5::execution_backend(),
-       {rdna3_5::kVFrexpMantF32Vop1, rdna3_5::kVFrexpMantF64Vop1},
-       {rdna3_5::kVFrexpMantF32Vop3, rdna3_5::kVFrexpMantF64Vop3}},
   };
   enum class Form { Vop1, Vop3, Scalar, Sdwa, Dpp, SuppressedDpp, Vop3Dpp, SuppressedVop3Dpp };
   struct Scenario {
@@ -166,7 +160,6 @@ TEST(FrexpMantissa, Arithmetic) {
     const bool cdna =
         (family.arch <= rocjitsu::IsaFamily::Cdna4) || family.arch == rocjitsu::IsaFamily::Cdna5;
     const bool cdna5_family = family.arch == rocjitsu::IsaFamily::Cdna5;
-    const bool gfx1150 = family.arch == rocjitsu::IsaFamily::Rdna3_5;
     for (int lanes : {32, 64}) {
       if ((cdna && !cdna5_family && lanes == 32) || (cdna5_family && lanes == 64)) {
         continue;
@@ -210,8 +203,8 @@ TEST(FrexpMantissa, Arithmetic) {
                   sample.form == Form::SuppressedDpp || sample.form == Form::SuppressedVop3Dpp;
               const bool vop3 =
                   sample.form == Form::Vop3 || sample.form == Form::Scalar || vop3_dpp;
-              if ((sdwa && (wide || cdna5_family || gfx1150)) || (dpp && wide && !cdna5_family) ||
-                  (vop3_dpp && !cdna5_family && !gfx1150)) {
+              if ((sdwa && (wide || cdna5_family)) || (dpp && wide && !cdna5_family) ||
+                  (vop3_dpp && !cdna5_family)) {
                 continue;
               }
               for (int aliasing_offset : {0, 1, 3}) {

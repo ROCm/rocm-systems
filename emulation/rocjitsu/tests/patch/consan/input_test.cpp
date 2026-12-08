@@ -36,6 +36,80 @@ namespace {
 
 constexpr const TargetProfile &kTarget = kNativeLdsTargets[2];
 
+TEST(ConSanInput, DirectToLdsRequiresBoundedAnchorAndOriginalCompletion) {
+  const auto path = test::target_fixture_path({"gfx950", 64}, "direct_lds_correct");
+  if (path.empty())
+    GTEST_SKIP() << "AMD assembler/linker fixtures unavailable";
+  const auto image = test::read_fixture(path);
+  const TargetProfile &target = *target_profile(950);
+  InputError error;
+  const auto input = build_input_program(image, target, "lds_producer_consumer", error);
+  ASSERT_TRUE(input.succeeded()) << error.message;
+  ASSERT_GE(input.value().accesses.size(), 2u);
+  const auto &b32 = input.value().accesses[0];
+  const auto &b128 = input.value().accesses[1];
+  ASSERT_EQ(b32.origin, AccessOrigin::DirectToLds);
+  ASSERT_EQ(b128.origin, AccessOrigin::DirectToLds);
+  EXPECT_EQ(b32.immediate_bytes, 0); // Original M0 literal has bit 18 set.
+  EXPECT_EQ(b128.immediate_bytes, 256);
+  EXPECT_EQ(b32.original_completion_wait, b128.original_completion_wait);
+  const auto artifact = prepare(image, target, "lds_producer_consumer", error);
+  ASSERT_TRUE(artifact.succeeded()) << error.message;
+  const auto encoded = encode_manifest(artifact.value().manifest);
+  ASSERT_TRUE(encoded.succeeded());
+  const auto decoded = decode_manifest(encoded.value());
+  ASSERT_TRUE(decoded.succeeded());
+  EXPECT_EQ(decoded.value(), artifact.value().manifest);
+  Manifest manifest = decoded.value();
+  ASSERT_EQ(manifest.barriers.size(), 1u);
+  BarrierFacts &barrier = manifest.barriers.front();
+  SiteFacts &transfer = manifest.sites.front();
+  const uint64_t completion_wait = transfer.original_completion_wait;
+  transfer.original_completion_wait = barrier.original_signal;
+  EXPECT_TRUE(validate_manifest(manifest).failed());
+
+  // A barrier proved by dataflow has no adjacent drain PC to compare against.
+  barrier.drain_proof = BarrierDrainProof::NoOutstandingLds;
+  barrier.original_drain = 0;
+  transfer.original_completion_wait = completion_wait;
+  EXPECT_TRUE(validate_manifest(manifest).succeeded());
+  transfer.original_completion_wait = barrier.original_signal;
+  EXPECT_TRUE(validate_manifest(manifest).failed());
+  ASSERT_GE(b32.original_offset, 16u);
+  const auto mutation = [&](uint64_t pc, uint32_t replacement, InputErrorCode code) {
+    std::vector<uint8_t> bytes = image;
+    const uint64_t offset = input.value().text_file_offset + pc;
+    ASSERT_LE(offset + sizeof(replacement), bytes.size());
+    std::memcpy(bytes.data() + offset, &replacement, sizeof(replacement));
+    SCOPED_TRACE(::testing::Message() << "word " << std::hex << replacement << " at " << pc);
+    EXPECT_TRUE(build_input_program(bytes, target, "lds_producer_consumer", error).failed());
+    EXPECT_EQ(error.code, code) << error.message;
+  };
+  mutation(b32.original_offset - 8, 0x10000, InputErrorCode::UnsupportedAccess);
+  mutation(b128.original_offset - 8, 272,
+           InputErrorCode::UnsupportedAccess); // Last lane exceeds LDS.
+  mutation(b128.original_offset - 8, 255, InputErrorCode::UnsupportedAccess);
+  mutation(b128.original_offset - 8, 128, InputErrorCode::UnsupportedSynchronization);
+  mutation(b128.original_offset - 12, 0xbe8c00ff, InputErrorCode::UnsupportedAccess); // Writes s12.
+  // Replacing the NOP with a fresh constant M0 write leaves no wait state.
+  mutation(b32.original_offset - 4,
+           cdna4::build_sop1(cdna4::kSMovB32Sop1,
+                             {.ssrc0 = cdna4::OPR_SSRC_POS_INT_MIN, .sdst = cdna4::OPR_SDST_M0})[0],
+           InputErrorCode::UnsupportedAccess);
+  // Even a valid NOP cannot certify a definition which a predecessor can skip.
+  mutation(b32.original_offset - 16, cdna4::build_sopp(cdna4::kSCbranchScc1Sopp, {.simm16 = 2})[0],
+           InputErrorCode::UnsupportedAccess);
+  uint32_t issue;
+  std::memcpy(&issue, image.data() + input.value().text_file_offset + b32.original_offset, 4);
+  mutation(b32.original_offset, issue | 4u, InputErrorCode::UnsupportedAccess);
+  mutation(b32.original_completion_wait, 0xbf800000,
+           InputErrorCode::UnsupportedSynchronization); // nop
+  mutation(b32.original_completion_wait, 0xbf8c0f71,
+           InputErrorCode::UnsupportedSynchronization); // vmcnt(1)
+  mutation(b32.original_completion_wait, 0xbf8cc07f,
+           InputErrorCode::UnsupportedSynchronization); // lgkmcnt(0)
+}
+
 TEST(ConSanInput, UniformStoreProofRequiresTwoLocalBroadcastsCoveringActiveLanes) {
   const std::filesystem::path fixture =
       test::target_fixture_path({"gfx1250", 32}, "width-flat-load-backward");
@@ -677,6 +751,38 @@ TEST(ConSanInput, LocalHelperAndCallerBarrierMustFollowTheirSourcePcOrder) {
   }
 }
 
+TEST(ConSanInput, CallerBarrierRequiresDrainingFlatStoreInLocalHelper) {
+  for (const test::TargetMode mode : {test::TargetMode{"gfx950", 64}, {"gfx1250", 32}}) {
+    SCOPED_TRACE(mode.target);
+    const TargetProfile &profile = *target_profile(mode.target);
+    const std::filesystem::path fixture =
+        test::target_fixture_path(mode, "width-flat-store-helperordered");
+    if (fixture.empty())
+      GTEST_SKIP() << "AMD assembler/linker fixtures unavailable";
+    std::vector<uint8_t> image = test::read_fixture(fixture);
+    ASSERT_FALSE(image.empty());
+
+    InputError error;
+    const FailureOr<InputProgram> input =
+        build_input_program(image, profile, "lds_producer_consumer", error);
+    ASSERT_TRUE(input.succeeded()) << error.message;
+    ASSERT_EQ(input.value().barriers.size(), 1u);
+    const BarrierFacts &barrier = input.value().barriers.front();
+    ASSERT_EQ(barrier.drain_proof, BarrierDrainProof::AdjacentZeroWait);
+    const FailureOr<uint32_t> nop = build_s_nop(0, profile.arch);
+    ASSERT_TRUE(nop.succeeded());
+    ASSERT_TRUE(wire::write_u32(image, input.value().text_file_offset + barrier.original_drain,
+                                nop.value()));
+
+    for (const FlatPolicy policy : {FlatPolicy::Likely, FlatPolicy::Strict}) {
+      EXPECT_TRUE(
+          build_input_program(image, profile, "lds_producer_consumer", error, {}, policy).failed());
+      EXPECT_EQ(error.code, InputErrorCode::UnsupportedSynchronization) << error.message;
+      EXPECT_EQ(error.text_offset, barrier.original_signal);
+    }
+  }
+}
+
 TEST(ConSanInput, AtomicAddRequiresQualifiedLdsFormAndAllocatedOperands) {
   const auto decoder = Decoder::create(IsaFamily::Cdna4);
   ASSERT_NE(decoder, nullptr);
@@ -773,6 +879,79 @@ TEST(ConSanInput, MissingEntryAndAdditionalKernelHaveDistinctDiagnostics) {
   EXPECT_TRUE(build_input_program(image, target, "test_kernel0", error).failed());
   EXPECT_EQ(error.code, InputErrorCode::UnsupportedEntry);
   EXPECT_EQ(error.message, "ConSan requires a single-kernel code object; found 2 kernels");
+}
+
+TEST(ConSanInputTrace, RejectsVgprOnlyMfmaAndSmfmacWithoutProvenSpacing) {
+  for (const test::TargetMode mode : {test::TargetMode{.target = "gfx942", .wave_size = 64},
+                                      test::TargetMode{.target = "gfx950", .wave_size = 64}}) {
+    SCOPED_TRACE(mode.target);
+    const TargetProfile &target = *target_profile(mode.target);
+    const std::vector<uint8_t> original =
+        test::read_fixture(test::target_fixture_path(mode, "group-1"));
+    ASSERT_FALSE(original.empty());
+    InputError error;
+    const FailureOr<InputProgram> control =
+        build_image_entry_program(original, target, "lds_producer_consumer", error, {},
+                                  FlatPolicy::Likely, ScopeKind::ExecutionTrace);
+    ASSERT_TRUE(control.succeeded()) << error.message;
+    ASSERT_EQ(kernel_descriptor_user_sgpr_count(target.arch, control.value().kernel.descriptor),
+              15u);
+    ASSERT_NE(RJ_AMDHSA_BITS_GET(control.value().kernel.descriptor.compute_pgm_rsrc2,
+                                 amdhsa::COMPUTE_PGM_RSRC2_ENABLE_SGPR_WORKGROUP_ID_X),
+              0u);
+    const uint16_t sparse_opcode = target.arch == IsaFamily::Cdna3
+                                       ? cdna4::kVSmfmacF3216x16x32F16Vop3pMfma
+                                       : cdna4::kVSmfmacF3216x16x64Bf16Vop3pMfma;
+    for (const uint16_t opcode : {cdna4::kVMfmaF3216x16x16F16Vop3pMfma, sparse_opcode}) {
+      SCOPED_TRACE(opcode);
+      const std::array<uint32_t, 2> words =
+          cdna4::build_vop3p_mfma(opcode, {.vdst = 0, .src0 = 256, .src1 = 256, .src2 = 256});
+      const std::unique_ptr<Decoder> decoder =
+          Decoder::create(default_isa_target_registry(), target.public_id);
+      ASSERT_NE(decoder, nullptr);
+      const DecodeResult decoded = decoder->decode_window(words);
+      ASSERT_TRUE(decoded.succeeded());
+      ASSERT_TRUE(decoded.value()->is_mfma());
+      for (int index = 0; index < decoded.value()->num_src_operands(); ++index) {
+        const std::optional<RegisterRef> reg =
+            decoded.value()->src_operand(index)->to_register_ref();
+        if (reg) {
+          ASSERT_NE(reg->cls, RegClass::ACC_VGPR);
+          if (reg->cls == RegClass::VGPR) {
+            ASSERT_LE(reg->index + reg->width, control.value().original_vgprs);
+          }
+        }
+      }
+      for (int index = 0; index < decoded.value()->num_dst_operands(); ++index) {
+        const std::optional<RegisterRef> reg =
+            decoded.value()->dst_operand(index)->to_register_ref();
+        ASSERT_TRUE(reg.has_value());
+        ASSERT_EQ(reg->cls, RegClass::VGPR);
+        ASSERT_LE(reg->index + reg->width, control.value().original_vgprs);
+      }
+      std::vector<uint8_t> image = original;
+      const size_t entry =
+          control.value().text_file_offset + control.value().kernel.entry_text_offset;
+      const std::array<uint32_t, 3> body = {words[0], words[1], 0xbf810000u};
+      ASSERT_LE(entry + sizeof(body), image.size());
+      std::memcpy(image.data() + entry, body.data(), sizeof(body));
+      EXPECT_TRUE(build_image_entry_program(image, target, "lds_producer_consumer", error, {},
+                                            FlatPolicy::Likely, ScopeKind::ExecutionTrace)
+                      .failed());
+      EXPECT_EQ(error.code, InputErrorCode::UnsupportedInstruction) << error.message;
+      EXPECT_EQ(error.text_offset, control.value().kernel.entry_text_offset);
+      EXPECT_EQ(error.message, "execution tracing requires proven MFMA/SMFMAC register spacing");
+      const std::array<std::string_view, 1> entries = {"lds_producer_consumer"};
+      const FailureOr<PreparationResult> preparation = prepare_image_best_effort(
+          image, target, entries, error, FlatPolicy::Likely, ScopeKind::ExecutionTrace);
+      ASSERT_TRUE(preparation.succeeded()) << error.message;
+      ASSERT_EQ(preparation.value().entries.size(), 1u);
+      EXPECT_FALSE(preparation.value().entries.front().instrumented);
+      EXPECT_EQ(preparation.value().entries.front().reason.code,
+                InputErrorCode::UnsupportedInstruction);
+      EXPECT_FALSE(preparation.value().artifact);
+    }
+  }
 }
 
 #ifdef CONSAN_MULTI_ENTRY_FIXTURE

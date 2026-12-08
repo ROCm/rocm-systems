@@ -425,12 +425,35 @@ rdc_status_t RdcRocpBase::rocp_lookup_bulk(const std::vector<rdc_gpu_field_t>& f
     return RDC_ST_BAD_PARAMETER;
   }
 
-  // Use a longer window for SIMD_UTILIZATION — the 10ms default is too short
+  // Use a longer window for SIMD_UTILIZATION — the 100ms default is too short
   // for workloads with multi-second compute/idle cycles and produces oscillating
   // readings. 500ms averages across those cycles for a stable measurement.
-  const bool needs_simd_window = std::any_of(
-      fields.begin(), fields.end(),
-      [](const rdc_gpu_field_t& f) { return f.field_id == RDC_FI_PROF_SIMD_UTILIZATION; });
+  // Only on a GPU that can count it: on one that cannot, such as gfx1250, the
+  // longer window would only slow down the batch's other counters.
+  bool needs_simd_window = std::any_of(fields.begin(), fields.end(), [](const rdc_gpu_field_t& f) {
+    return f.field_id == RDC_FI_PROF_SIMD_UTILIZATION;
+  });
+  if (needs_simd_window) {
+    auto cached = counts_simd_utilization.find(agent_index);
+    if (cached == counts_simd_utilization.end()) {
+      try {
+        const auto supported = CounterSampler::get_supported_counters(counter_sampler->get_agent());
+        // An empty list is no answer: ask again with the next batch.
+        if (!supported.empty()) {
+          const auto metric = field_to_metric.find(RDC_FI_PROF_SIMD_UTILIZATION);
+          const bool counted =
+              metric != field_to_metric.end() && supported.count(metric->second) != 0;
+          cached = counts_simd_utilization.emplace(agent_index, counted).first;
+        }
+      } catch (const std::exception& e) {
+        // The failed rocprofiler-sdk call has logged the error.
+        RDC_LOG(RDC_DEBUG,
+                "Cannot list the counters of GPU index " << agent_index << ": " << e.what());
+      }
+    }
+    // Keep the longer window for a GPU whose counters could not be listed.
+    needs_simd_window = cached == counts_simd_utilization.end() || cached->second;
+  }
   const uint32_t duration_us =
       needs_simd_window ? simd_utilization_duration_us_k : collection_duration_us_k;
 

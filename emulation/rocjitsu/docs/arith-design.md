@@ -39,8 +39,8 @@ the same assumption.
 
 The caller explicitly selects the CPU feature level through each entry point's
 `flags` argument, enabling internal SIMD paths such as AVX-512. Instruction calls
-never detect CPU features. Only the convenience function
-`rj_arith_init_cpu_flags()` performs detection; callers can cache its result.
+never detect CPU features. The shared [`lib/cpu/`](../lib/cpu/) convenience function
+`rj_cpu_init_flags()` performs detection; callers can cache its result.
 
 ## Public API
 
@@ -139,9 +139,9 @@ and guest FP controls.
 | Mode | Constant | Requirement |
 |---|---|---|
 | 0 | `RJ_ARITH_SEMANTICS_LOOSE` | Loose arithmetic; no FP status reporting |
-| 1 | `RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE` | Prefer empirical bit-exact arithmetic, allow loose fallback; no FP status reporting |
-| 2 | `RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS` | Require empirical bit-exact arithmetic; no FP status reporting |
-| 3 | `RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL` | Require empirical bit-exact arithmetic and FP status reporting |
+| 1 | `RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT` | Prefer bit-exact arithmetic, allow loose fallback; no FP status reporting |
+| 2 | `RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT` | Require bit-exact arithmetic; no FP status reporting |
+| 3 | `RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS` | Require bit-exact arithmetic and FP status reporting |
 | 4–6 | Reserved | Rejected |
 | 7 | `RJ_ARITH_SEMANTICS_COMPATIBILITY` | Instruction-specific policy, outside the ordering |
 
@@ -192,7 +192,7 @@ owns its inherited FMA-style Compatibility classifier inside the library,
 including guest rounding and denormal controls; its VM adapter commits only
 results and causes. Explicit numeric-only modes suppress these additional flags.
 Rocjitsu's [`arithmetic.semantics`](configuration.md#cpu-arithmetic-policy)
-setting maps directly to these modes and defaults to compatibility. Its string
+setting maps directly to these modes and defaults to loose. Its string
 values are the lowercase constant names without `RJ_ARITH_SEMANTICS_`.
 [Instruction coverage](../lib/arith/COVERAGE.md) describes the migrated families.
 Other handlers retain their existing implementations.
@@ -265,8 +265,8 @@ trade-off applies within a path, for example when unrolling a loop.
 
 #### CPU paths
 
-`RJ_ARITH_CPU_*` paths implement equivalent behavior. Always keep
-`RJ_ARITH_CPU_BASELINE` as a simple reference for even the oldest supported
+`RJ_CPU_*` paths implement equivalent behavior. Always keep
+`RJ_CPU_BASELINE` as a simple reference for even the oldest supported
 CPUs. Its speed is secondary, and it never needs extra complexity for speed.
 
 Benchmark each additional path against the implementation dispatch would select
@@ -292,12 +292,12 @@ discussion.
   in real workloads. For rarely performance-critical operations such as sine
   and cosine, use at least 2x.
 
-`RJ_ARITH_CPU_X86_64_V3` is the effective baseline for many older CPUs. With
+`RJ_CPU_X86_64_V3` is the effective baseline for many older CPUs. With
 no feature level between V3 and baseline x86-64, V3 should readily clear the
 usual thresholds.
 
-`RJ_ARITH_CPU_X86_64_V4` plays a narrower role between V3 and
-`RJ_ARITH_CPU_X86_64_ZEN4`. Use V4 when it lets older CPUs run the same
+`RJ_CPU_X86_64_V4` plays a narrower role between V3 and
+`RJ_CPU_X86_64_ZEN4`. Use V4 when it lets older CPUs run the same
 AVX-512 code. Require Zen 4 features when they help. Keeping both paths for
 the same instruction and semantics should be rare and warrants discussion.
 

@@ -10,6 +10,7 @@
 #include "register/dpp.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_fp.h"
+#include "rj_cpu/rj_cpu.h"
 #include <stdint.h>
 
 namespace {
@@ -68,7 +69,7 @@ int run(rocjitsu::arith::MixedFma destination, uint64_t flags, uint32_t exec_mas
                                             rocjitsu::arith::kFmaGuestFpFlags)) {
     return error;
   }
-  if ((flags & RJ_ARITH_SEMANTICS_MASK) > RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE) {
+  if ((flags & RJ_ARITH_SEMANTICS_MASK) > RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   // Compatibility keeps its compensated narrowing; Loose may round through FP32.
@@ -83,14 +84,14 @@ int run(rocjitsu::arith::MixedFma destination, uint64_t flags, uint32_t exec_mas
     return RJ_ARITH_SUCCESS;
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     rocjitsu::arith::mixed_bf16_x86_64_v4(destination, flags, exec_mask, uint32_t(mode), d[0], a[0],
                                           b[0], c[0]);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     rocjitsu::arith::mixed_bf16_x86_64_v3(destination, flags, exec_mask, uint32_t(mode), d[0], a[0],
                                           b[0], c[0]);
     return RJ_ARITH_SUCCESS;

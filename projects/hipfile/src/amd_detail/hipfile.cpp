@@ -18,18 +18,21 @@
 #include "io.h"
 #include "state.h"
 #include "stats.h"
+#include "sys.h"
+#include "util.h"
 
-#include <bit>
 #include <cerrno>
 #include <cstdint>
 #include <cstring>
+#include <format>
 #include <hip/hip_runtime_api.h>
 #include <memory>
 #include <stdexcept>
-#include <type_traits>
+#include <string>
 #include <utility>
 #include <vector>
 #include <sys/types.h>
+#include <syslog.h>
 #include <system_error>
 
 using namespace std;
@@ -43,9 +46,6 @@ static inline hipFileError_t
 handle_exception() noexcept
 try {
     throw;
-}
-catch (hipFileError_t e) {
-    return e;
 }
 catch (const Hip::RuntimeError &e) {
     return {hipFileHipDriverError, e.error};
@@ -66,7 +66,7 @@ checkNull(std::initializer_list<void *> ptrs)
 {
     for (auto ptr : ptrs) {
         if (!ptr) {
-            throw hipFileError_t{hipFileInvalidValue, hipSuccess};
+            throw std::invalid_argument("A required pointer argument is null");
         }
     }
 }
@@ -90,8 +90,8 @@ try {
 
     // A C caller may pass a type outside the enum's valid range, and an
     // lvalue-to-rvalue load of such a value as the enum type is undefined
-    // behavior. Reinterpret the bits as the underlying integer type instead.
-    auto type = std::bit_cast<std::underlying_type_t<hipFileFileHandleType_t>>(descr->type);
+    // behavior. Read the bits as the underlying integer type instead.
+    auto type = enumBits(descr->type);
     switch (type) {
         case hipFileHandleTypeOpaqueFD: {
             UnregisteredFile uf{descr->handle.fd};
@@ -110,6 +110,9 @@ catch (const FileAlreadyRegistered &) {
 }
 catch (const InvalidFileType &) {
     return {hipFileInvalidFileType, hipSuccess};
+}
+catch (const InvalidFileOpenFlag &) {
+    return {hipFileInvalidFileOpenFlag, hipSuccess};
 }
 catch (...) {
     return handle_exception();
@@ -169,7 +172,7 @@ try {
 }
 catch (const DriverNotInitialized &) {
     // Mimic cuFile and return hipFileDriverClosing instead
-    // of hipFileDrivernotInitialized
+    // of hipFileDriverNotInitialized
     return {hipFileDriverClosing, hipSuccess};
 }
 catch (const BufferNotRegistered &) {
@@ -230,9 +233,6 @@ try {
     std::shared_ptr<Backend> backend{selectBackend(backends, file, buffer, size, file_offset, buffer_offset)};
 
     return backend->io(type, std::move(file), std::move(buffer), size, file_offset, buffer_offset);
-}
-catch (hipFileError_t e) {
-    return -e.err;
 }
 catch (const Hip::RuntimeError &) {
     throw;
@@ -329,13 +329,11 @@ hipFileError_t
 hipFileDriverClose()
 try {
     hipFileInit();
-    if (Context<DriverState>::get()->getRefCount() > 0) {
-        Context<DriverState>::get()->decrRefCount();
-        return {hipFileSuccess, hipSuccess};
-    }
-    else {
-        return {hipFileDriverNotInitialized, hipSuccess};
-    }
+    Context<DriverState>::get()->decrRefCount();
+    return {hipFileSuccess, hipSuccess};
+}
+catch (const DriverNotInitialized &) {
+    return {hipFileDriverNotInitialized, hipSuccess};
 }
 catch (...) {
     return handle_exception();
@@ -442,7 +440,14 @@ try {
     }
 
     std::shared_ptr<IBatchContext> batch_context = Context<DriverState>::get()->getBatchContext(batch_idp);
-    BatchOperations                pending_ops{};
+
+    // A batch can never hold more than its capacity, so reject an oversized
+    // submission before reading the requests or allocating space for them.
+    if (nr > batch_context->getCapacity()) {
+        return {hipFileBatchFull, hipSuccess};
+    }
+
+    BatchOperations pending_ops{};
     pending_ops.reserve(nr);
 
     for (unsigned i = 0; i < nr; i++) {
@@ -556,11 +561,11 @@ try {
 
     return {hipFileSuccess, hipSuccess};
 }
-catch (hipFileError_t e) {
-    return e;
-}
 catch (const ReservedStreamPriority &) {
-    return {hipFileAsyncNotSupported, hipSuccess};
+    return {.err = hipFileAsyncNotSupported, .hip_drv_err = hipSuccess};
+}
+catch (const AsyncHostBufferNotSupported &) {
+    return {.err = hipFileAsyncNotSupported, .hip_drv_err = hipSuccess};
 }
 catch (const std::invalid_argument &) {
     return {hipFileInvalidValue, hipSuccess};
@@ -843,7 +848,12 @@ hipFileGetStatsL3(hipFileStatsLevel3_t *stats)
                 static_assert(sizeof(uuid.bytes) == HIPFILE_GPU_UUID_LEN);
                 std::memcpy(g.uuid, uuid.bytes, HIPFILE_GPU_UUID_LEN);
             }
-            catch (const Hip::RuntimeError &) {
+            catch (const Hip::RuntimeError &e) {
+                // The UUID stays zero-filled, as hipfile.h documents
+                const std::string msg =
+                    std::format("Unable to get the UUID of GPU {} for its stats (HIP error {})", gpuId,
+                                static_cast<int>(e.error));
+                Context<Sys>::get()->syslog(LOG_WARNING, msg.c_str());
             }
 
             // Fastpath maps to nvfs; fallback maps to posix

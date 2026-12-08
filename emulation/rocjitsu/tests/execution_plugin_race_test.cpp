@@ -30,7 +30,7 @@
 #include "rocjitsu/vm/plugins/race_detector/plugin.h"
 #include "util/diagnostic.h"
 #include "util/result.h"
-#include "util/simd.h"
+#include "util/simd_control.h"
 #include "util/simd_test_hooks.h"
 
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/builders.h"
@@ -2402,7 +2402,7 @@ protected:
 TEST_F(Gfx1250MessageCapacityRaceTest, ReturningMessageTakesTwoKmcntSlots) {
   fill_kmcnt_but_one();
   ASSERT_NO_FATAL_FAILURE(issue_word(0, 0xBE804C00u)); // s_sendmsg_rtn_b32 s0, 0.
-  EXPECT_EQ(status(0), EventStatus::WAVE_COMPLETE);
+  EXPECT_EQ(status(0), EventStatus::RETIRED);
   EXPECT_EQ(status(1), EventStatus::ACTIVE);
 }
 
@@ -2544,7 +2544,7 @@ TEST_F(Gfx1250CounterCapacityRaceTest, GlobalWriteBacksAdvanceStorecnt) {
     }
     const int oldest = race_state(0).getDetector()->events().totalAllocated() - kCapacity;
     ASSERT_NO_FATAL_FAILURE(issue_words(0, {write_back.word, 0x00000000u, 0x00000000u}));
-    EXPECT_EQ(event_status(oldest), EventStatus::WAVE_COMPLETE);
+    EXPECT_EQ(event_status(oldest), EventStatus::RETIRED);
     EXPECT_EQ(event_status(oldest + 1), EventStatus::ACTIVE);
     wait_storecnt(0, 0);
   }
@@ -2562,7 +2562,7 @@ TEST_F(Gfx1250CounterCapacityRaceTest, GlobalInvHoldsALoadcntSlot) {
   }
   ASSERT_NO_FATAL_FAILURE(global_inv(0));
   vmem_load(0, /*vgpr=*/1);
-  EXPECT_EQ(event_status(oldest), EventStatus::WAVE_COMPLETE);
+  EXPECT_EQ(event_status(oldest), EventStatus::RETIRED);
   EXPECT_EQ(event_status(oldest + 1), EventStatus::ACTIVE);
   EXPECT_FALSE(vgpr_read(0, 0));
 }
@@ -2586,7 +2586,7 @@ TEST_F(Gfx1250CounterCapacityRaceTest, GlobalWriteBacksHoldAStorecntSlot) {
     const int oldest = race_state(0).getDetector()->events().totalAllocated() - (kCapacity - 1);
     ASSERT_NO_FATAL_FAILURE(issue_words(0, {write_back.word, 0x00000000u, 0x00000000u}));
     vmem_store(0);
-    EXPECT_EQ(event_status(oldest), EventStatus::WAVE_COMPLETE);
+    EXPECT_EQ(event_status(oldest), EventStatus::RETIRED);
     EXPECT_EQ(event_status(oldest + 1), EventStatus::ACTIVE);
     wait_storecnt(0, 0);
   }
@@ -2599,7 +2599,7 @@ TEST_F(Gfx1250CounterCapacityRaceTest, PartialStorecntWaitCountsGlobalWriteBacks
     const int store = race_state(0).getDetector()->events().totalAllocated() - 1;
     ASSERT_NO_FATAL_FAILURE(issue_words(0, {write_back.word, 0x00000000u, 0x00000000u}));
     wait_storecnt(0, 1);
-    EXPECT_EQ(event_status(store), EventStatus::WAVE_COMPLETE);
+    EXPECT_EQ(event_status(store), EventStatus::RETIRED);
     wait_storecnt(0, 0);
   }
 }
@@ -5206,7 +5206,7 @@ TEST(RaceDetectorPluginTest, OnlySuccessfulRdna2EndpgmCompletesTheLegacyWaitCoun
     for (int n = 0; n < static_cast<int>(counters.size()); ++n) {
       const EventId event{static_cast<int>(counters.size()) * i + n};
       EXPECT_EQ(logical->getDetector()->events().status(event),
-                i == 2 ? EventStatus::WAVE_COMPLETE : EventStatus::ACTIVE);
+                i == 2 ? EventStatus::RETIRED : EventStatus::ACTIVE);
     }
   }
 }
@@ -8537,16 +8537,13 @@ TEST(RaceDetectorPluginTest, FlatInvalidSharedLanesKeepDependenciesWithoutLdsInt
       wait.add(global_counter, 0);
       race.dispatch(wait);
       if (slot_event) {
-        EXPECT_EQ(events.status(slot), EventStatus::WAVE_COMPLETE);
+        EXPECT_EQ(events.status(slot), EventStatus::RETIRED);
       }
       EXPECT_EQ(events.status(event), EventStatus::ACTIVE);
       wait.updates.clear();
       wait.add(WaitCounterType::DSCNT, 0);
       race.dispatch(wait);
-      // A single-wave workgroup retires a completed event with LDS bytes at once;
-      // one without LDS bytes stays wave-complete until the registry trims it.
-      EXPECT_EQ(events.status(event),
-                test.has_lds ? EventStatus::RETIRED : EventStatus::WAVE_COMPLETE);
+      EXPECT_EQ(events.status(event), EventStatus::RETIRED);
     }
   }
 }
@@ -8956,7 +8953,7 @@ TEST(RaceDetectorPluginTest, Rdna4GenericFlatPartialWaitRetiresOldestEvent) {
   execute_wait(*f.plugin_group_, *wf, 0xbfc80101u); // s_wait_loadcnt_dscnt 0x101.
 
   // Both ordered counter domains prove the oldest mixed-order event complete.
-  EXPECT_EQ(events.status(EventId{0}), EventStatus::WAVE_COMPLETE);
+  EXPECT_EQ(events.status(EventId{0}), EventStatus::RETIRED);
   EXPECT_EQ(events.status(EventId{1}), EventStatus::ACTIVE);
   f.plugin_group_->onAmdgpuReadVgprLanes(wf, wf->vgpr_alloc().base, /*lane_mask=*/1);
   EXPECT_EQ(sink.str().find("RACE "), std::string::npos);
@@ -9042,7 +9039,7 @@ TEST(RaceDetectorPluginTest, Rdna4GenericFlatStoreRequiresBothCounterWaits) {
     EXPECT_FALSE(events.hasPendingWaitCounter(event, first));
     EXPECT_TRUE(events.hasPendingWaitCounter(event, second));
     apply_wait(second);
-    EXPECT_EQ(events.status(event), EventStatus::WAVE_COMPLETE);
+    EXPECT_EQ(events.status(event), EventStatus::RETIRED);
   };
 
   verify_wait_order(/*storecnt_first=*/true);
@@ -14066,7 +14063,7 @@ TEST(RaceDetectorPluginOutputTest, KeepsProducerBytesAfterWaitAndTraceOverwrite)
   const auto event = state->race_state->getWaveMemoryEvents().front();
   ASSERT_TRUE(state->race_state->getDetector()->events().ldsIntervals(event).contains(lds_base));
   execute_wait(*f.plugin_group_, *producer, legacy_wait_word(rocjitsu::IsaFamily::Cdna4, 63, 0));
-  EXPECT_FALSE(state->race_state->getDetector()->events().isTrimmable(event));
+  EXPECT_EQ(state->race_state->getDetector()->events().status(event), EventStatus::WAVE_COMPLETE);
   const std::array<uint32_t, 1> nop_words{S_NOP};
   auto nop = decoder->decode_window(nop_words);
   ASSERT_TRUE(nop.succeeded());
@@ -14088,7 +14085,7 @@ TEST(RaceDetectorPluginOutputTest, KeepsProducerBytesAfterWaitAndTraceOverwrite)
                                              "       Execution trace below is for wave 1.\n"),
             std::string::npos);
   state->race_state->retireReleasedThrough(std::numeric_limits<uint32_t>::max());
-  EXPECT_TRUE(state->race_state->getDetector()->events().isTrimmable(event));
+  EXPECT_EQ(state->race_state->getDetector()->events().status(event), EventStatus::RETIRED);
 }
 
 TEST(FindConflictTest, UsesRecordedConflictingEvent) {

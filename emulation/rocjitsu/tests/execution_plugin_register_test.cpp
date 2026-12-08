@@ -30,7 +30,7 @@
 #include "rocjitsu/vm/amdgpu/memory_wait_scoreboard.h"
 #include "scoped_fp_environment.h"
 #include "util/host_target.h"
-#include "util/simd.h"
+#include "util/simd_control.h"
 #include "util/simd_test_hooks.h"
 
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna1/opcodes.h"
@@ -79,6 +79,10 @@
 #include <tuple>
 #include <utility>
 #include <vector>
+
+#if RJ_HOST_ARCH_X86
+#include <xmmintrin.h>
+#endif
 
 namespace {
 
@@ -824,7 +828,7 @@ TEST(ExecutionPluginTest, Gfx115WmmaUsesPerWaveAccumulatorAndDestinationTuples) 
 TEST(ExecutionPluginTest, Gfx115ConstantCompareAndDppAddObserveTheirPendingSourceLanes) {
   for (auto semantics :
        {amdgpu::ArithmeticSemantics::Compatibility, amdgpu::ArithmeticSemantics::Loose,
-        amdgpu::ArithmeticSemantics::BitExactEmpiricalNoFpStatus}) {
+        amdgpu::ArithmeticSemantics::BitExactStrict}) {
     Wave32PluginFixture f(rocjitsu::IsaFamily::Rdna3_5, amdgpu::MemoryWaitDiagnostics::Warn, 32,
                           semantics);
     auto *observed = f.attach_ordering_plugin();
@@ -1189,8 +1193,8 @@ TEST(ExecutionPluginTest, DppObservationReportsExactSourceAndDestinationLanes) {
 
     // V_MOV_B32 with a partial row/bank mask. Only lane 0 survives EXEC and the
     // destination mask. Source observation is determined from every active
-    // destination before row/bank commit filtering; dpp_ctrl=0 selects the
-    // first source lane of each active quad.
+    // destination before row/bank commit filtering; on CDNA4, DPP16 with
+    // bound_ctrl=0 does not fetch inactive source lanes.
     auto decoder = Decoder::create(rocjitsu::IsaFamily::Cdna4);
     uint32_t words[2] = {
         vop1_encode(/*opcode=*/1, kDst, amdgpu::SRC_DPP),
@@ -1219,7 +1223,7 @@ TEST(ExecutionPluginTest, DppObservationReportsExactSourceAndDestinationLanes) {
       const auto reads = vgpr_read_events(*plugin);
       ASSERT_EQ(reads.size(), 1u);
       EXPECT_EQ(reads[0].physical_reg, vb + kSrc);
-      EXPECT_EQ(reads[0].lane_mask, 0x1111'1010'1111'1001ULL);
+      EXPECT_EQ(reads[0].lane_mask, 0x0101'1010'1010'0001ULL);
       EXPECT_EQ(reads[0].byte_mask, ExecutionPlugin::kFullByteMask);
 
       const auto writes = vgpr_write_events(*plugin);
@@ -1641,7 +1645,7 @@ TEST(ExecutionPluginTest, Dpp64BitSourceSimdStagesBothPhysicalDwords) {
   auto *cu = f.cu();
   auto *wf = cu->dispatch_wf(0, 0, /*sgprs=*/104, /*vgprs=*/256);
   ASSERT_NE(wf, nullptr);
-  wf->set_exec(1);
+  wf->set_exec(0x3);
 
   constexpr uint32_t kSrc = 2;
   constexpr uint32_t kDst = 5;
