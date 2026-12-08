@@ -138,20 +138,10 @@ public:
   // counter; the last block bumps it.
   template <bool hasPreviousMemAccess, bool hasSubsequentMemAccess, bool kStagingBankArrive = false>
   __device__ __forceinline__ void syncOnSameBlockIdx(bool& aborted) const {
-    enum class MemFenceType {
-      RELEASE_ACQUIRE,
-      RELEASE_ONLY,
-      ACQUIRE_ONLY,
-    };
-
     static_assert(hasPreviousMemAccess || hasSubsequentMemAccess);
     static_assert(!kStagingBankArrive || hasPreviousMemAccess, "the arrival must follow every wave's counter read");
 
-    constexpr MemFenceType fenceType =
-      hasPreviousMemAccess && hasSubsequentMemAccess ?
-        MemFenceType::RELEASE_ACQUIRE :
-        (!hasPreviousMemAccess ? MemFenceType::ACQUIRE_ONLY : MemFenceType::RELEASE_ONLY);
-
+    // Release fence on set only if this block wrote before; acquire on wait only if it reads after.
     if constexpr (hasPreviousMemAccess) {
       __syncthreads();
     }
@@ -159,7 +149,7 @@ public:
     if (threadIdx.x < NRANKS && !aborted) {
       auto peerRank = threadIdx.x;
       bool signaled = false;
-      if constexpr (fenceType == MemFenceType::ACQUIRE_ONLY) {
+      if constexpr (!hasPreviousMemAccess) {
         signaled = allMailboxes_[peerRank].setFlagNoMemFence(selfRank_, blockIdx.x, params_);
       } else {
         signaled = allMailboxes_[peerRank].setFlagWithMemFence(selfRank_, blockIdx.x, params_);
@@ -174,7 +164,7 @@ public:
 
       bool arrived = false;
       if (signaled) {
-        if constexpr (fenceType == MemFenceType::RELEASE_ONLY) {
+        if constexpr (!hasSubsequentMemAccess) {
           arrived = allMailboxes_[selfRank_].waitFlagNoMemFence(peerRank, blockIdx.x, params_);
         } else {
           arrived = allMailboxes_[selfRank_].waitFlagWithMemFence(peerRank, blockIdx.x, params_);

@@ -34,6 +34,8 @@ use rocddi::session::{DriverContextLifetime, Session};
 #[test]
 #[ignore = "requires a GFX1201 GPU, KFD, and a bound DRM render node"]
 fn gfx1201_code_cache_publication_contract() -> Result<(), Box<dyn Error>> {
+    use rocddi::ErrorKind;
+
     let mut session = Session::new(DriverContextLifetime::Process)?;
     let mut selected = None;
     session.enumerate(&mut |endpoint| {
@@ -54,17 +56,36 @@ fn gfx1201_code_cache_publication_contract() -> Result<(), Box<dyn Error>> {
         4096,
         DeviceAccess::READ | DeviceAccess::EXECUTE,
     )?;
-    if let Err(failure) = gpu.invalidate_code_cache(
-        code.device_address(&device)?,
-        code.info().size,
-        &AtomicBool::new(false),
-    ) {
-        if failure.operands_may_be_live {
-            std::mem::forget(code);
-            std::mem::forget(device);
-            std::mem::forget(session);
+    let address = code.device_address(&device)?;
+    let size = code.info().size;
+    // Validation precedes cancellation. Keep cancellation set for malformed
+    // inputs so even a missed range check cannot submit work for them.
+    let cancel = AtomicBool::new(true);
+    for (start, length, expected) in [
+        (0, size, Some(ErrorKind::InvalidArgument)),
+        (address, 0, Some(ErrorKind::InvalidArgument)),
+        (u64::MAX, 1, Some(ErrorKind::InvalidArgument)),
+        (address, size, Some(ErrorKind::Busy)),
+    ]
+    .into_iter()
+    // Reuse the same completion and cross two 64-packet ring wraps.
+    .chain(std::iter::repeat_n((address, size, None), 129))
+    {
+        if expected.is_none() {
+            cancel.store(false, Ordering::Release);
         }
-        return Err(Box::new(failure.error));
+        let result = gpu.invalidate_code_cache(start, length, &cancel);
+        match result {
+            Err(failure) if failure.operands_may_be_live => {
+                std::mem::forget(code);
+                std::mem::forget(device);
+                std::mem::forget(session);
+                return Err(Box::new(failure.error));
+            }
+            Err(failure) if expected.is_none() => return Err(Box::new(failure.error)),
+            Err(failure) => assert_eq!(Some(failure.error.kind()), expected),
+            Ok(()) => assert_eq!(expected, None),
+        }
     }
     code.free()?;
     drop(code);
@@ -236,6 +257,58 @@ fn gfx1201_ais_vram_file_contract() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+/// The caller retains disjoint, writable GPU allocations of at least one page.
+unsafe fn check_gfx1201_copy_rejections(
+    gpu: GpuDevice<'_>,
+    destination: u64,
+    source: u64,
+) -> Result<(), Box<dyn Error>> {
+    use rocddi::ErrorKind;
+    use rocddi::device::gpu::{CopyFailure, GpuCopyOptions, GpuCopySignal, GpuCopySignalOperation};
+
+    // Cancellation prevents publication even if capability checks regress.
+    // A rejected sequence stays terminal without retaining either operand.
+    let cancel = AtomicBool::new(true);
+    let rejected = |result: Result<(), CopyFailure>, kind| {
+        assert!(result.is_err_and(|failure| {
+            failure.error.kind() == kind && !failure.operands_may_be_live
+        }));
+    };
+    let options = GpuCopyOptions {
+        signal: Some(GpuCopySignal {
+            address: destination + 128,
+            operation: GpuCopySignalOperation::Write,
+            data: 1,
+        }),
+        ..GpuCopyOptions::default()
+    };
+    // SAFETY: The caller owns both ranges and the separate aligned signal word.
+    unsafe {
+        let mut swap = GpuCopySequence::begin(gpu, &cancel).map_err(|failure| failure.error)?;
+        rejected(
+            swap.swap_linear(source, destination, 64),
+            ErrorKind::Unsupported,
+        );
+        rejected(swap.enable_timing(), ErrorKind::Busy);
+        drop(swap);
+        let mut copy = GpuCopySequence::begin(gpu, &cancel).map_err(|failure| failure.error)?;
+        rejected(
+            copy.copy_linear_with_options(destination, source, 64, options),
+            ErrorKind::Unsupported,
+        );
+        drop(copy);
+        let empty = CopyRect::linear(destination, source, 0);
+        let valid = CopyRect::linear(destination, source, 64);
+        gpu.copy_rects(&[empty], &cancel)
+            .map_err(|failure| failure.error)?;
+        rejected(gpu.copy_rects(&[empty, valid], &cancel), ErrorKind::Busy);
+        gpu.fill_u32(destination, 1, 0, &cancel)
+            .map_err(|failure| failure.error)?;
+        rejected(gpu.fill_u32(destination, 1, 16, &cancel), ErrorKind::Busy);
+    }
+    Ok(())
+}
+
 #[test]
 #[ignore = "requires a GFX1201 GPU, KFD, and a bound DRM render node"]
 #[allow(
@@ -285,6 +358,15 @@ fn gfx1201_sdma_copy_contract() -> Result<(), Box<dyn Error>> {
         *byte = (index as u8).wrapping_mul(7).wrapping_add(3);
     }
     destination_bytes.fill(0xa5);
+    // SAFETY: Both distinct system allocations are mapped read/write.
+    unsafe {
+        check_gfx1201_copy_rejections(
+            gpu,
+            destination_info.device_address,
+            source_info.device_address,
+        )?;
+    }
+    assert!(destination_bytes.iter().all(|byte| *byte == 0xa5));
     let cancel = AtomicBool::new(false);
     // SAFETY: Both mapped allocations remain live until native retirement.
     if let Err(failure) = unsafe {
@@ -365,6 +447,22 @@ fn gfx1201_sdma_copy_contract() -> Result<(), Box<dyn Error>> {
     let before = gpu.clock_counters()?;
     let mut timed = GpuCopySequence::begin(gpu, &cancel).map_err(|failure| failure.error)?;
     timed.enable_timing().map_err(|failure| failure.error)?;
+    assert!(timed.enable_timing().is_err_and(|failure| {
+        failure.error.kind() == rocddi::ErrorKind::InvalidArgument && !failure.operands_may_be_live
+    }));
+    // Empty host legs must leave timing armed for the first actual transfer.
+    // SAFETY: Both device addresses remain mapped and the slices are empty.
+    unsafe {
+        timed
+            .copy_from_host(destination_info.device_address, &[])
+            .map_err(|failure| failure.error)?;
+        timed
+            .copy_to_host(&mut [], source_info.device_address)
+            .map_err(|failure| failure.error)?;
+    }
+    assert!(timed.finish_timing().is_err_and(|failure| {
+        failure.error.kind() == rocddi::ErrorKind::InvalidArgument && !failure.operands_may_be_live
+    }));
     // SAFETY: Both mapped allocations stay live until the timed copy retires.
     if let Err(failure) = unsafe {
         timed.copy_rect(CopyRect {
@@ -949,6 +1047,49 @@ fn gfx1201_sdma_copy_contract() -> Result<(), Box<dyn Error>> {
     destination.free()?;
     drop(source);
     drop(destination);
+
+    // Cross the 16-packet indirect buffer boundary with timing enabled. A
+    // short final packet must leave the byte immediately after the copy intact.
+    let size: usize = (64 << 20) + 1;
+    let input: Vec<u8> = (0..size).map(|i| (i ^ (i >> 20)) as u8).collect();
+    let mut output = device.allocate(
+        MemoryKind::System,
+        (size as u64 + 1).next_multiple_of(4096),
+        4096,
+        access,
+    )?;
+    let info = output.info();
+    let host = info
+        .host_address
+        .ok_or_else(|| io::Error::other("output has no host mapping"))?;
+    // SAFETY: The live, writable allocation covers the output and guard.
+    unsafe { std::ptr::write_bytes(host as *mut u8, 0xa5, size + 1) };
+    let mut timed = GpuCopySequence::begin(gpu, &cancel).map_err(|failure| failure.error)?;
+    timed.enable_timing().map_err(|failure| failure.error)?;
+    // SAFETY: The writable destination and owned staging remain mapped
+    // through retirement. Retain the destination too if retirement is unknown.
+    if let Err(failure) = unsafe { timed.copy_from_host(info.device_address, &input) } {
+        drop(timed);
+        if failure.operands_may_be_live {
+            std::mem::forget(output);
+            std::mem::forget(device);
+            std::mem::forget(session);
+        }
+        return Err(Box::new(failure.error));
+    }
+    let ticks = timed.finish_timing().map_err(|failure| failure.error)?;
+    assert!(ticks.start < ticks.end);
+    drop(timed);
+    // SAFETY: The transfer retired and the allocation covers the guard byte.
+    let copied = unsafe { std::slice::from_raw_parts(host as *const u8, size + 1) };
+    let mismatch = copied[..size]
+        .iter()
+        .zip(&input)
+        .position(|(actual, expected)| actual != expected);
+    assert_eq!(mismatch, None, "first mismatched byte in the batched copy");
+    assert_eq!(copied[size], 0xa5);
+    output.free()?;
+    drop(output);
     drop(device);
     session.destroy()?;
     Ok(())

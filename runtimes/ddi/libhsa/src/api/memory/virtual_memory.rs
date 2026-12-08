@@ -199,7 +199,10 @@ pub unsafe extern "C" fn hsa_amd_vmem_handle_create(
         let (device_index, kind) =
             if let Some((cpu_index, _)) = runtime.agents.decode_cpu_pool(pool) {
                 // System backing already uses coherent GTT for PCIe access.
-                (runtime.agents.gpu_for_cpu(cpu_index), MemoryKind::System)
+                let Some(index) = runtime.agents.gpu_for_cpu(cpu_index) else {
+                    return INVALID_ALLOCATION;
+                };
+                (index, MemoryKind::System)
             } else if let Some((index, pool_kind)) = runtime.agents.decode_gpu_pool(pool) {
                 if pool_kind == GpuPoolKind::Group {
                     return INVALID_ALLOCATION;
@@ -647,7 +650,10 @@ pub unsafe extern "C" fn hsa_amd_vmem_export_shareable_handle(
             return ERROR;
         };
         let index = if let Some((cpu_index, _)) = runtime.agents.decode_cpu_pool(handle.pool) {
-            runtime.agents.gpu_for_cpu(cpu_index)
+            let Some(index) = runtime.agents.gpu_for_cpu(cpu_index) else {
+                return INVALID_ALLOCATION;
+            };
+            index
         } else if let Some((index, _)) = runtime.agents.decode_gpu_pool(handle.pool) {
             index
         } else {

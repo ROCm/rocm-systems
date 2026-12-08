@@ -1,4 +1,4 @@
-name: build-test-hipfile
+name: "hipFile build and test"
 run-name: Build, test, and analyze hipFile
 
 env:

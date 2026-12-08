@@ -123,6 +123,32 @@ that operation. `memory::host` owns host allocations and reservations.
   and virtual mappings; `memory/interop/` holds platform sharing interfaces.
 - `os/` provides host services used by the core and the Linux backend.
 
+## Private queues and copy storage
+
+An activated GPU reuses one private AQL queue for executable cache publication.
+Publication waits for both completion and packet consumption before rearming
+the signal. The queue and command page can stay allocated until device teardown.
+This moves some queue destruction time to shutdown.
+
+On Linux x86-64 with GFX1201 and qualified SDMA 7.0.1, default copies
+prefer system-memory KFD rings. Each activated GPU can retain eight idle
+default copy contexts. Four slots can acquire direct rings. Further concurrent
+copies use independent DRM submissions so they can make progress without
+creating and destroying a KFD queue for each transfer. Explicit engines keep
+their separate DRM contexts. A direct slot can use DRM if ring creation
+reports definite unavailability before publication.
+
+A submitted copy is never replayed. The direct GFX12.0 path
+polls for up to 1 ms, then sleeps between checks. If that submission has not
+retired after five seconds, the caller receives a failure with potentially
+live operands. DRM submissions keep their existing native wait policy. See the
+hardware caveat below.
+
+GFX12.0 groups up to 16 contiguous linear packets per row and submission.
+The first and last GPU timestamps occupy separate storage from the command
+bytes on the retained page. A copy context can keep one completed system
+download buffer of at most 1 MiB. Reuse requires proven retirement.
+
 ## Build and verification
 
 See the [workspace instructions](../../README.md) for CMake and Cargo commands.

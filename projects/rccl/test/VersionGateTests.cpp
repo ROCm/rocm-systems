@@ -17,7 +17,7 @@ namespace RcclUnitTesting
 
 // Milestone constants must not drift (call sites and the predicates below
 // depend on these exact encodings: MAJOR*10000000 + MINOR*100000 + PATCH).
-static_assert(ROCM_VER_7_0_2_2     == 70051831, "7.0.2.x backport lower bound changed");
+static_assert(ROCM_VER_7_0_2_1     == 70051831, "7.0.2.x backport lower bound changed");
 static_assert(ROCM_VER_7_0_3_0     == 70060000, "7.0.2.x backport upper bound changed");
 static_assert(ROCM_VER_7_12_0      == 71200000, "7.12 native min changed");
 static_assert(ROCM_VER_7_12_60540  == 71260540, "cuMem/DMA-BUF native min changed");
@@ -26,8 +26,8 @@ static_assert(NCCL_CUMEM_NATIVE_MIN_VERSION == ROCM_VER_7_12_60540, "native-min 
 // Generic range predicates.
 static_assert(NCCL_VER_GE(ROCM_VER_7_12_60540, ROCM_VER_7_12_60540), "GE boundary");
 static_assert(!NCCL_VER_GE(ROCM_VER_7_12_60540 - 1, ROCM_VER_7_12_60540), "GE below boundary");
-static_assert(NCCL_VER_IN(ROCM_VER_7_0_2_2, ROCM_VER_7_0_2_2, ROCM_VER_7_0_3_0), "IN lower-inclusive");
-static_assert(!NCCL_VER_IN(ROCM_VER_7_0_3_0, ROCM_VER_7_0_2_2, ROCM_VER_7_0_3_0), "IN upper-exclusive");
+static_assert(NCCL_VER_IN(ROCM_VER_7_0_2_1, ROCM_VER_7_0_2_1, ROCM_VER_7_0_3_0), "IN lower-inclusive");
+static_assert(!NCCL_VER_IN(ROCM_VER_7_0_3_0, ROCM_VER_7_0_2_1, ROCM_VER_7_0_3_0), "IN upper-exclusive");
 
 TEST(VersionGateTests, CuMemVersionSupported)
 {
@@ -37,9 +37,9 @@ TEST(VersionGateTests, CuMemVersionSupported)
     EXPECT_FALSE(NCCL_CUMEM_VERSION_SUPPORTED(ROCM_VER_7_12_60540 - 1));
 
     // 7.0.2.x backport window [70051831, 70060000).
-    EXPECT_TRUE (NCCL_CUMEM_VERSION_SUPPORTED(ROCM_VER_7_0_2_2));
+    EXPECT_TRUE (NCCL_CUMEM_VERSION_SUPPORTED(ROCM_VER_7_0_2_1));
     EXPECT_TRUE (NCCL_CUMEM_VERSION_SUPPORTED(ROCM_VER_7_0_3_0 - 1));
-    EXPECT_FALSE(NCCL_CUMEM_VERSION_SUPPORTED(ROCM_VER_7_0_2_2 - 1));
+    EXPECT_FALSE(NCCL_CUMEM_VERSION_SUPPORTED(ROCM_VER_7_0_2_1 - 1));
     EXPECT_FALSE(NCCL_CUMEM_VERSION_SUPPORTED(ROCM_VER_7_0_3_0));
 
     // The gap between the backport upper bound and the native min is unsupported.
@@ -52,9 +52,9 @@ TEST(VersionGateTests, CuMemHostVersionSupported)
     EXPECT_FALSE(NCCL_CUMEM_HOST_VERSION_SUPPORTED(ROCM_VER_7_12_60540 - 1));
 
     // 7.0.2.x backport window [70051831, 70060000).
-    EXPECT_TRUE (NCCL_CUMEM_HOST_VERSION_SUPPORTED(ROCM_VER_7_0_2_2));
+    EXPECT_TRUE (NCCL_CUMEM_HOST_VERSION_SUPPORTED(ROCM_VER_7_0_2_1));
     EXPECT_TRUE (NCCL_CUMEM_HOST_VERSION_SUPPORTED(ROCM_VER_7_0_3_0 - 1));
-    EXPECT_FALSE(NCCL_CUMEM_HOST_VERSION_SUPPORTED(ROCM_VER_7_0_2_2 - 1));
+    EXPECT_FALSE(NCCL_CUMEM_HOST_VERSION_SUPPORTED(ROCM_VER_7_0_2_1 - 1));
     EXPECT_FALSE(NCCL_CUMEM_HOST_VERSION_SUPPORTED(ROCM_VER_7_0_3_0));
 
     // The gap between the backport upper bound and the native min is unsupported.
@@ -80,8 +80,8 @@ static_assert(NCCL_CUMEM_DMABUF_EXPORT_GATE ==
 
 // The host VMM gate needs the hipMemLocationTypeHost probe too: stock ROCm 7.0.2
 // reports the backport's HIP_VERSION but does not declare the host location types.
-static_assert(NCCL_CUMEM_HOST_GATE_FOR(1, ROCM_VER_7_0_2_2), "backport headers inside the window must gate on");
-static_assert(!NCCL_CUMEM_HOST_GATE_FOR(0, ROCM_VER_7_0_2_2),
+static_assert(NCCL_CUMEM_HOST_GATE_FOR(1, ROCM_VER_7_0_2_1), "backport headers inside the window must gate on");
+static_assert(!NCCL_CUMEM_HOST_GATE_FOR(0, ROCM_VER_7_0_2_1),
               "stock 7.0.2 shares the backport version and must stay off without the probe");
 static_assert(NCCL_CUMEM_HOST_GATE_FOR(1, ROCM_VER_7_12_60540), "probe + native version must gate on");
 static_assert(!NCCL_CUMEM_HOST_GATE_FOR(1, ROCM_VER_7_12_0), "probe must not override an unsupported version");
@@ -96,9 +96,9 @@ TEST(VersionGateTests, CeBatchAsyncWindow)
     EXPECT_FALSE(NCCL_CE_BATCH_ASYNC_VERSION_SUPPORTED(ROCM_VER_7_12_0 - 1));
 
     // 7.0.2.x backport window also enables the batch API.
-    EXPECT_TRUE (NCCL_CE_BATCH_ASYNC_VERSION_SUPPORTED(ROCM_VER_7_0_2_2));
+    EXPECT_TRUE (NCCL_CE_BATCH_ASYNC_VERSION_SUPPORTED(ROCM_VER_7_0_2_1));
     EXPECT_TRUE (NCCL_CE_BATCH_ASYNC_VERSION_SUPPORTED(ROCM_VER_7_0_3_0 - 1));
-    EXPECT_FALSE(NCCL_CE_BATCH_ASYNC_VERSION_SUPPORTED(ROCM_VER_7_0_2_2 - 1));
+    EXPECT_FALSE(NCCL_CE_BATCH_ASYNC_VERSION_SUPPORTED(ROCM_VER_7_0_2_1 - 1));
     EXPECT_FALSE(NCCL_CE_BATCH_ASYNC_VERSION_SUPPORTED(ROCM_VER_7_0_3_0));
 }
 

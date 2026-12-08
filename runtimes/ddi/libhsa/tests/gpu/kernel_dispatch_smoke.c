@@ -37,6 +37,8 @@ typedef struct {
   API(hsa_executable_destroy)
   API(hsa_queue_create)
   API(hsa_queue_destroy)
+  API(hsa_amd_profiling_set_profiler_enabled)
+  API(hsa_amd_profiling_get_dispatch_time)
   API(hsa_queue_add_write_index_relaxed)
   API(hsa_signal_create)
   API(hsa_signal_destroy)
@@ -86,6 +88,8 @@ static void load_api(void *library, bool reference) {
   LOAD(hsa_executable_destroy);
   LOAD(hsa_queue_create);
   LOAD(hsa_queue_destroy);
+  LOAD(hsa_amd_profiling_set_profiler_enabled);
+  LOAD(hsa_amd_profiling_get_dispatch_time);
   LOAD(hsa_queue_add_write_index_relaxed);
   LOAD(hsa_signal_create);
   LOAD(hsa_signal_destroy);
@@ -173,6 +177,90 @@ static void check_kernargs(hsa_code_object_t code, hsa_executable_t executable,
   }
 }
 
+static uint32_t run_kernel(hsa_executable_t executable, const char *name,
+                           hsa_queue_t *queue, hsa_signal_t completion,
+                           unsigned *output, void *args, unsigned count,
+                           bool needs_scratch, uint64_t *previous_end) {
+  hsa_executable_symbol_t symbol;
+  check(api.hsa_executable_get_symbol_by_name(executable, name, &gpu, &symbol),
+        "kernel lookup");
+  uint64_t kernel_object;
+  uint32_t kernarg_size, group_size, private_size;
+  check(api.hsa_executable_symbol_get_info(
+            symbol, HSA_EXECUTABLE_SYMBOL_INFO_KERNEL_OBJECT, &kernel_object),
+        "kernel object");
+  check(api.hsa_executable_symbol_get_info(
+            symbol, HSA_EXECUTABLE_SYMBOL_INFO_KERNEL_KERNARG_SEGMENT_SIZE,
+            &kernarg_size),
+        "kernarg size");
+  check(api.hsa_executable_symbol_get_info(
+            symbol, HSA_EXECUTABLE_SYMBOL_INFO_KERNEL_GROUP_SEGMENT_SIZE,
+            &group_size),
+        "group size");
+  check(api.hsa_executable_symbol_get_info(
+            symbol, HSA_EXECUTABLE_SYMBOL_INFO_KERNEL_PRIVATE_SEGMENT_SIZE,
+            &private_size),
+        "private size");
+  if (kernarg_size < sizeof(output) || kernarg_size > 4096) {
+    fprintf(stderr, "invalid kernarg size %u\n", kernarg_size);
+    exit(2);
+  }
+  if (needs_scratch && !private_size) {
+    fprintf(stderr, "%s unexpectedly uses no private segment\n", name);
+    exit(2);
+  }
+  output[0] = 0;
+  for (unsigned iteration = 1; iteration <= count; iteration++) {
+    api.hsa_signal_store_relaxed(completion, 1);
+    uint64_t index = api.hsa_queue_add_write_index_relaxed(queue, 1);
+    hsa_kernel_dispatch_packet_t *packet =
+        &((hsa_kernel_dispatch_packet_t *)
+              queue->base_address)[index & (queue->size - 1)];
+    // Keep the slot invalid until every body word is ready. The device
+    // can inspect the next header before the host rings the doorbell.
+    memset((char *)packet + sizeof(packet->header), 0,
+           sizeof(*packet) - sizeof(packet->header));
+    packet->setup = 1 << HSA_KERNEL_DISPATCH_PACKET_SETUP_DIMENSIONS;
+    packet->workgroup_size_x = packet->workgroup_size_y =
+        packet->workgroup_size_z = 1;
+    packet->grid_size_x = packet->grid_size_y = packet->grid_size_z = 1;
+    packet->private_segment_size = private_size;
+    packet->group_segment_size = group_size;
+    packet->kernel_object = kernel_object;
+    packet->kernarg_address = args;
+    packet->completion_signal = completion;
+    uint16_t header =
+        (HSA_PACKET_TYPE_KERNEL_DISPATCH << HSA_PACKET_HEADER_TYPE) |
+        (HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_SCACQUIRE_FENCE_SCOPE) |
+        (HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_SCRELEASE_FENCE_SCOPE);
+    __atomic_store_n(&packet->header, header, __ATOMIC_RELEASE);
+    api.hsa_signal_store_screlease(queue->doorbell_signal,
+                                   (hsa_signal_value_t)index);
+    hsa_signal_value_t value;
+    do {
+      value = api.hsa_signal_wait_scacquire(
+          completion, HSA_SIGNAL_CONDITION_LT, 1, UINT64_MAX,
+          HSA_WAIT_STATE_BLOCKED);
+    } while (value > 0);
+    if (value != 0 || output[0] != iteration) {
+      fprintf(stderr, "dispatch %u: completion=%" PRId64 " output=%u\n",
+              iteration, value, output[0]);
+      exit(2);
+    }
+    hsa_amd_profiling_dispatch_time_t time = {0};
+    check(api.hsa_amd_profiling_get_dispatch_time(gpu, completion, &time),
+          "dispatch timestamps");
+    // Each dispatch is submitted only after the previous one completed.
+    // Reusing a signal must not expose the previous dispatch's timestamps.
+    if (!time.start || time.end < time.start || time.end <= *previous_end) {
+      fprintf(stderr, "%s invalid dispatch timestamps\n", name);
+      exit(2);
+    }
+    *previous_end = time.end;
+  }
+  return kernarg_size;
+}
+
 int main(int argc, char **argv) {
   bool reference = argc == 4 && strcmp(argv[3], "--reference") == 0;
   if (argc != 3 && !reference) {
@@ -193,7 +281,6 @@ int main(int argc, char **argv) {
   check(api.hsa_amd_memory_pool_allocate(kernarg_pool, 4096, 0, &args), "allocate kernarg");
   check(api.hsa_amd_agents_allow_access(1, &gpu, NULL, output), "allow output");
   check(api.hsa_amd_agents_allow_access(1, &gpu, NULL, args), "allow kernarg");
-  output[0] = 0;
   memset(args, 0, 4096);
   memcpy(args, &output, sizeof(output));
   size_t code_size;
@@ -215,47 +302,16 @@ int main(int argc, char **argv) {
     check_kernargs(object, executable, "rocddi_aligned.kd", 128, 64);
     check(api.hsa_code_object_destroy(object), "destroy code object");
   }
-  hsa_executable_symbol_t symbol;
-  check(api.hsa_executable_get_symbol_by_name(executable, "rocddi_increment.kd", &gpu, &symbol), "kernel lookup");
-  uint64_t kernel_object;
-  uint32_t kernarg_size, group_size, private_size;
-  check(api.hsa_executable_symbol_get_info(symbol, HSA_EXECUTABLE_SYMBOL_INFO_KERNEL_OBJECT, &kernel_object), "kernel object");
-  check(api.hsa_executable_symbol_get_info(symbol, HSA_EXECUTABLE_SYMBOL_INFO_KERNEL_KERNARG_SEGMENT_SIZE, &kernarg_size), "kernarg size");
-  check(api.hsa_executable_symbol_get_info(symbol, HSA_EXECUTABLE_SYMBOL_INFO_KERNEL_GROUP_SEGMENT_SIZE, &group_size), "group size");
-  check(api.hsa_executable_symbol_get_info(symbol, HSA_EXECUTABLE_SYMBOL_INFO_KERNEL_PRIVATE_SEGMENT_SIZE, &private_size), "private size");
-  if (kernarg_size < sizeof(output) || kernarg_size > 4096) {
-    fprintf(stderr, "invalid kernarg size %u\n", kernarg_size);
-    return 2;
-  }
   hsa_queue_t *queue = NULL;
-  check(api.hsa_queue_create(gpu, 256, HSA_QUEUE_TYPE_SINGLE, NULL, NULL, UINT32_MAX, UINT32_MAX, &queue), "queue create");
+  check(api.hsa_queue_create(gpu, 256, HSA_QUEUE_TYPE_SINGLE, NULL, NULL, 0,
+                             UINT32_MAX, &queue), "queue create");
+  check(api.hsa_amd_profiling_set_profiler_enabled(queue, 1), "enable profiling");
   hsa_signal_t completion;
   check(api.hsa_signal_create(1, 0, NULL, &completion), "signal create");
-  for (unsigned iteration = 1; iteration <= 16; iteration++) {
-    api.hsa_signal_store_relaxed(completion, 1);
-    uint64_t index = api.hsa_queue_add_write_index_relaxed(queue, 1);
-    hsa_kernel_dispatch_packet_t *packet = &((hsa_kernel_dispatch_packet_t *)queue->base_address)[index & (queue->size - 1)];
-    memset(packet, 0, sizeof(*packet));
-    packet->setup = 1 << HSA_KERNEL_DISPATCH_PACKET_SETUP_DIMENSIONS;
-    packet->workgroup_size_x = packet->workgroup_size_y = packet->workgroup_size_z = 1;
-    packet->grid_size_x = packet->grid_size_y = packet->grid_size_z = 1;
-    packet->private_segment_size = private_size;
-    packet->group_segment_size = group_size;
-    packet->kernel_object = kernel_object;
-    packet->kernarg_address = args;
-    packet->completion_signal = completion;
-    uint16_t header = (HSA_PACKET_TYPE_KERNEL_DISPATCH << HSA_PACKET_HEADER_TYPE) |
-        (HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_SCACQUIRE_FENCE_SCOPE) |
-        (HSA_FENCE_SCOPE_SYSTEM << HSA_PACKET_HEADER_SCRELEASE_FENCE_SCOPE);
-    __atomic_store_n(&packet->header, header, __ATOMIC_RELEASE);
-    api.hsa_signal_store_screlease(queue->doorbell_signal, (hsa_signal_value_t)index);
-    hsa_signal_value_t value = api.hsa_signal_wait_scacquire(completion,
-        HSA_SIGNAL_CONDITION_EQ, 0, UINT64_MAX, HSA_WAIT_STATE_BLOCKED);
-    if (value != 0 || output[0] != iteration) {
-      fprintf(stderr, "dispatch %u: completion=%" PRId64 " output=%u\n", iteration, value, output[0]);
-      return 2;
-    }
-  }
+  uint64_t previous_end = 0;
+  uint32_t kernarg_size =
+      run_kernel(executable, "rocddi_increment.kd", queue, completion, output,
+                 args, 16, false, &previous_end);
   // Some reference versions expose the raw payload. Preserve the actual
   // measurement in the log and compare the corresponding allocation sizes.
   if (reference) {
@@ -263,6 +319,9 @@ int main(int argc, char **argv) {
     kernarg_size = (kernarg_size + 15u) & ~15u;
   }
   printf("gpu_increment=%u kernarg_allocation_size=%u\n", output[0], kernarg_size);
+  run_kernel(executable, "rocddi_scratch_increment.kd", queue, completion,
+             output, args, 2, true, &previous_end);
+  printf("gpu_scratch_increment=%u\n", output[0]);
   check(api.hsa_signal_destroy(completion), "signal destroy");
   check(api.hsa_queue_destroy(queue), "queue destroy");
   check(api.hsa_executable_destroy(executable), "executable destroy");

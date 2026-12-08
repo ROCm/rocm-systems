@@ -672,6 +672,107 @@ mod tests {
     }
 
     #[test]
+    fn notification_wait_tracks_age_only_on_completion_and_preserves_native_errors() {
+        use crate::driver::kfd_notifications::SignalEvent;
+        let mut session = session();
+        let waits = Arc::new(Mutex::new(0));
+        let observed = waits.clone();
+        let kfd = endpoint(Arc::new(move |call| {
+            match call {
+                Call::CreateEvent(args) => successful_create(args),
+                Call::SetEvent(args) => assert_eq!(args.event_id, 19),
+                Call::WaitSignal(args, events) => {
+                    let mut step = observed.lock().unwrap();
+                    *step += 1;
+                    assert_eq!(events[0].payload[0], if *step <= 3 { 1 } else { 47 });
+                    // Timeouts and interrupted waits must not publish copyout.
+                    events[0].payload[0] = 99;
+                    match *step {
+                        1 => {
+                            assert_eq!(args.timeout, 0);
+                            args.result = uapi::WAIT_TIMEOUT;
+                        }
+                        2 => {
+                            assert_eq!(args.timeout, i32::MAX as u32);
+                            args.result = uapi::WAIT_TIMEOUT;
+                        }
+                        3 => {
+                            assert_eq!(args.timeout, i32::MAX as u32);
+                            args.result = uapi::WAIT_COMPLETE;
+                            events[0].payload[0] = 47;
+                        }
+                        4 => return Err(std::io::Error::from_raw_os_error(errno::EINTR)),
+                        5 => return Err(std::io::Error::from_raw_os_error(errno::EINVAL)),
+                        6 => return Err(std::io::Error::from_raw_os_error(errno::EIO)),
+                        _ => panic!("unexpected wait retry"),
+                    }
+                }
+                Call::DestroyEvent(_) => (),
+                _ => panic!("unexpected event call"),
+            }
+            Ok(())
+        }));
+        let inner =
+            KfdSignalEvent::create(kfd, session.admission().lease().unwrap(), None, &mut false)
+                .unwrap();
+        let mut event = SignalEvent {
+            info: inner.info(),
+            inner,
+        };
+        event.signal().unwrap();
+        assert!(!event.wait(0).unwrap());
+        assert!(event.wait(u64::MAX - 1).unwrap());
+        assert!(event.wait(u64::MAX).unwrap());
+        let invalid = event.wait(0).unwrap_err();
+        assert_eq!(invalid.kind(), ErrorKind::InvalidArgument);
+        assert_eq!(
+            invalid.native_status().unwrap().errno_code(),
+            Some(errno::EINVAL)
+        );
+        assert_eq!(event.wait(0).unwrap_err().kind(), ErrorKind::DeviceLost);
+        assert_eq!(*waits.lock().unwrap(), 6);
+        event.destroy().unwrap();
+        assert_eq!(
+            event.signal().unwrap_err().kind(),
+            ErrorKind::InvalidArgument
+        );
+        assert_eq!(
+            event.wait(0).unwrap_err().kind(),
+            ErrorKind::InvalidArgument
+        );
+        session.begin_retirement().unwrap();
+        assert!(matches!(session.try_close(), RetirementOutcome::Closed));
+    }
+
+    #[test]
+    fn malformed_signal_metadata_releases_the_known_id_and_session() {
+        for bad_slot in [true, false] {
+            let kfd = endpoint(Arc::new(move |call| match call {
+                Call::CreateEvent(args) => {
+                    assert_eq!(args.event_type, uapi::SIGNAL_EVENT);
+                    successful_create(args);
+                    if bad_slot {
+                        args.slot_index = uapi::SIGNAL_EVENT_LIMIT;
+                    } else {
+                        args.trigger_data += 1;
+                    }
+                    Ok(())
+                }
+                Call::DestroyEvent(args) if args.event_id == 19 => Ok(()),
+                _ => panic!("malformed metadata must stop fault registration"),
+            }));
+            let mut session = session();
+            let error =
+                KfdSignalEvent::create(kfd, session.admission().lease().unwrap(), None, &mut false)
+                    .err()
+                    .unwrap();
+            assert_eq!(error.kind(), ErrorKind::DriverContract);
+            session.begin_retirement().unwrap();
+            assert!(matches!(session.try_close(), RetirementOutcome::Closed));
+        }
+    }
+
+    #[test]
     fn interrupted_signal_destruction_blocks_signaling_a_recycled_id() {
         let kfd = endpoint(Arc::new(|call| match call {
             Call::CreateEvent(args) => {
