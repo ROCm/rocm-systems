@@ -5225,23 +5225,28 @@ HSAKMT_STATUS hsakmt_fmm_register_memory(HsaKFDContext *ctx,
 /*
  * GET_DMABUF_INFO describes only amdgpu exports, but IMPORT_DMABUF also takes
  * system-memory dma-bufs (udmabuf, dma-heap). Returns their size, or 0 for a
- * DRM PRIME export (every DRM driver reports "drm") or a non-dma-buf.
+ * non-dma-buf or a DRM PRIME export ("drm"), such as an amdgpu buffer that
+ * GET_DMABUF_INFO rejected.
  */
 static uint64_t fmm_foreign_dmabuf_size(int dmabuf_fd)
 {
 	char path[64], line[128], exp_name[64] = "";
-	unsigned long long size = 0;
+	off_t size;
 	FILE *f;
 
 	snprintf(path, sizeof(path), "/proc/self/fdinfo/%d", dmabuf_fd);
 	f = fopen(path, "re");
 	if (!f)
 		return 0;
+	/* Stop at the first match: the later "name:" line is user-set. */
 	while (fgets(line, sizeof(line), f))
-		if (sscanf(line, "exp_name: %63s", exp_name) != 1)
-			sscanf(line, "size: %llu", &size);
+		if (sscanf(line, "exp_name: %63s", exp_name) == 1)
+			break;
 	fclose(f);
-	return exp_name[0] && strcmp(exp_name, "drm") ? size : 0;
+	if (!exp_name[0] || !strcmp(exp_name, "drm"))
+		return 0;
+	size = lseek(dmabuf_fd, 0, SEEK_END);
+	return size > 0 ? size : 0;
 }
 
 #define GRAPHICS_METADATA_DEFAULT_SIZE 64

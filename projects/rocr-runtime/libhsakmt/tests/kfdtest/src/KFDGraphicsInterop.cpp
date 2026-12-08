@@ -24,6 +24,7 @@
 #include "KFDGraphicsInterop.hpp"
 
 #include <fcntl.h>
+#include <linux/dma-buf.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <unistd.h>
@@ -174,14 +175,20 @@ void KFDGraphicsInterop::RegisterForeignDmaBuf(int gpuNode) {
     create.flags = UDMABUF_FLAGS_CLOEXEC;
     create.size = size;
     int dmabufFd = ioctl(udmabufDev, UDMABUF_CREATE, &create);
+    // The udmabuf and cpuMap keep the pages.
+    EXPECT_EQ_GPU(0, close(udmabufDev), gpuNode);
+    EXPECT_EQ_GPU(0, close(memfd), gpuNode);
     ASSERT_GE_GPU(dmabufFd, 0, gpuNode);
+    // Any fd holder can set the name, which fdinfo prints after the real fields.
+    EXPECT_EQ_GPU(0, ioctl(dmabufFd, DMA_BUF_SET_NAME, "x\nsize:\t4096\nexp_name:\tdrm"), gpuNode);
 
     HSAuint32 nodes[1] = {(HSAuint32)gpuNode};
     HsaGraphicsResourceInfo info;
-    ASSERT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtRegisterGraphicsHandleToNodes, m_hsakmt_current_ctx, dmabufFd, &info,
-                                                       1, nodes), gpuNode);
+    HSAKMT_STATUS status = HSAKMT_CALL(hsaKmtRegisterGraphicsHandleToNodes, m_hsakmt_current_ctx, dmabufFd,
+                                       &info, 1, nodes);
     // KFD keeps its own reference.
     EXPECT_EQ_GPU(0, close(dmabufFd), gpuNode);
+    ASSERT_SUCCESS_GPU(status, gpuNode);
 
     EXPECT_EQ_GPU(info.SizeInBytes, size, gpuNode);
     EXPECT_EQ_GPU(info.MetadataSizeInBytes, 0, gpuNode);
@@ -216,8 +223,6 @@ void KFDGraphicsInterop::RegisterForeignDmaBuf(int gpuNode) {
     EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtUnmapMemoryToGPU, m_hsakmt_current_ctx, info.MemoryAddress), gpuNode);
     EXPECT_SUCCESS_GPU(HSAKMT_CALL(hsaKmtDeregisterMemory, m_hsakmt_current_ctx, info.MemoryAddress), gpuNode);
     EXPECT_EQ_GPU(0, munmap(cpuMap, size), gpuNode);
-    EXPECT_EQ_GPU(0, close(memfd), gpuNode);
-    EXPECT_EQ_GPU(0, close(udmabufDev), gpuNode);
 }
 
 TEST_F(KFDGraphicsInterop, RegisterForeignDmaBuf) {

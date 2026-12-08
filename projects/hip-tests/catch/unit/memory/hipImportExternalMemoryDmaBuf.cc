@@ -363,27 +363,40 @@ HIP_TEST_CASE(Unit_hipImportExternalMemory_ForeignDmaBuf_CompactionDuringAccess)
     pages[i] = reinterpret_cast<char*>(buf.cpu()) + (kSize / kPages) * i;
   }
   std::atomic<bool> stop{false};
+  std::atomic<int> pressureRounds{0};
   std::thread trigger([&] {
     std::vector<int> nodes(kPages), status(kPages);
     for (int round = 0; round < 10; ++round) {
-      if (canCompact) std::ofstream("/proc/sys/vm/compact_memory") << 1;
+      bool applied = false;
+      if (canCompact) {
+        applied |= (std::ofstream("/proc/sys/vm/compact_memory") << 1 << std::flush).good();
+      }
       if (canMigrate) {
         // A moved page shows up as a lost GPU update, so the move count isn't checked.
         std::fill(nodes.begin(), nodes.end(), round & 1);
-        move_pages(0, kPages, pages.data(), nodes.data(), status.data(), MPOL_MF_MOVE);
+        applied |=
+            move_pages(0, kPages, pages.data(), nodes.data(), status.data(), MPOL_MF_MOVE) >= 0;
       }
+      pressureRounds += applied;
       std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
     stop = true;
   });
 
   uint32_t launches = 0;
-  while (!stop) {
-    LaunchAddToEach(imported.ptr(), imported.words(), 1);
-    HIP_CHECK(hipDeviceSynchronize());
-    ++launches;
+  {
+    // Joins even when a HIP_CHECK throws; a joinable std::thread would terminate.
+    struct Joiner {
+      std::thread& thread;
+      ~Joiner() { thread.join(); }
+    } joiner{trigger};
+    while (!stop) {
+      LaunchAddToEach(imported.ptr(), imported.words(), 1);
+      HIP_CHECK(hipDeviceSynchronize());
+      ++launches;
+    }
   }
-  trigger.join();
+  if (pressureRounds == 0) HIP_SKIP_TEST("neither move_pages nor compaction could run.");
 
   INFO("kernel launches: " << launches);
   REQUIRE(AllEqual(buf.cpu(), buf.words(), launches));

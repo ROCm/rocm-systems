@@ -48,8 +48,8 @@ Importing a Linux dma-buf from another exporter
 -------------------------------------------------------------------------------
 
 On Linux 6.4 and later, :cpp:func:`hipImportExternalMemory` with
-``hipExternalMemoryHandleTypeOpaqueFd`` also imports a dma-buf from a non-DRM
-exporter, such as a ``udmabuf`` over a ``memfd`` or a DMA heap. This lets the
+``hipExternalMemoryHandleTypeOpaqueFd`` also imports system-memory dma-bufs,
+such as a ``udmabuf`` over a ``memfd`` or a DMA heap buffer. This lets the
 GPU use host memory that another process owns, without a copy.
 
 .. code-block:: cpp
