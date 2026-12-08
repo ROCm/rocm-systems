@@ -479,7 +479,7 @@ TEST_F(DevrInitOnceTest, SymmetricDefaultStride_SizesFromLargestPeer) {
   EXPECT_EQ(comm->devrState.nLsaTeams, 1);
 }
 
-// Branch: WIN_STRIDE set positive, so -bigSize > 1 and the peer-scan is skipped
+// Branch: WIN_STRIDE set positive, so bigSize > 0 and the peer-scan is skipped
 // -- the configured stride is used instead of the largest peer's memory.
 TEST_F(DevrInitOnceTest, SymmetricExplicitStride_UsesConfiguredValue) {
   comm->symmetricSupport = 1;
@@ -496,6 +496,19 @@ TEST_F(DevrInitOnceTest, SymmetricNegativeStride_SizesFromLargestPeer) {
   comm->symmetricSupport = 1;
   ScopedHook loadParam(g_loadParam, [](const char* env, int64_t deftVal) -> int64_t {
     return std::string(env) == "WIN_STRIDE" ? -2 : deftVal;
+  });
+
+  peers[1].totalGlobalMem = size_t(5) << 30;
+
+  ASSERT_EQ(ncclDevrInitOnce(comm), ncclSuccess);
+  EXPECT_EQ(comm->devrState.bigSize, size_t(1) << 33);  // 5GB aligned up to 8GB
+}
+
+// Branch: WIN_STRIDE of 0 is non-positive, so bigSize comes from the largest peer, not a 0-byte stride.
+TEST_F(DevrInitOnceTest, SymmetricZeroStride_SizesFromLargestPeer) {
+  comm->symmetricSupport = 1;
+  ScopedHook loadParam(g_loadParam, [](const char* env, int64_t deftVal) -> int64_t {
+    return std::string(env) == "WIN_STRIDE" ? 0 : deftVal;
   });
 
   peers[1].totalGlobalMem = size_t(5) << 30;
