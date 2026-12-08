@@ -133,7 +133,7 @@ class Primitives<T, RedOp, Fan, Direct,
     // To be revisited for correctness on gfx1250
 #if defined(__gfx950__)
     // A proxy or copy-engine published step needs a sys-scope acquire, else the payload reads after it can be stale.
-    // Relaxed suffices for a peer kernel's step only because the payload loads are then sys-scope (DWORDX4 builtins).
+    // Relaxed suffices for a peer kernel's step only because the payload loads are then sys-scope (RCCL_HAVE_SYS_B128).
     if (sysAcquire || !RCCL_HAVE_SYS_B128) {
       return ld_acquire_sys_global(ptr);
     }
@@ -920,7 +920,7 @@ public:
       patBarrier</*isHierarchical=*/false>();
     }
   }
-  // No DWORDX4 builtins: only unregistered collectives (stores to the uncached FIFO) take the cheap fence.
+  // Without RCCL_HAVE_SYS_B128: only unregistered collectives (stores to the uncached FIFO) take the cheap fence.
   skip_fence = RCCL_USE_CHEAP_POST_SEND_FENCE(
     ncclShmem.comm.cheapPostSendFenceOff, rcclSimplePostSendRegisteredOrP2p(collWork));
 }
