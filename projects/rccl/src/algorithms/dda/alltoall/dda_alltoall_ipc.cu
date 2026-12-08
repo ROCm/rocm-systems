@@ -62,13 +62,22 @@ static ncclResult_t ncclAllToAllDdaIpcTyped(const void* sendbuff, void* recvbuff
   T** d_ipcbuffs = reinterpret_cast<T**>(peerPtrsDev);
 
   const hipEvent_t stopEvent = rcclTakeAddonStopEvent(comm);
-  // The kernel stages sendbuff into scratch itself at every grid size (see alltoall_dda.h): banked whenever it fits a bank.
-  bool banked = false;
-  T** buffs = nccl_dda_detail::ddaIpcStagingTable(barrierState, d_ipcbuffs, totalBytes, &banked);
-  hipExtLaunchKernelGGL((banked ? &dda::common::ddaAllToAllIpc<T, kDdaNranks, false, true>
-                                : &dda::common::ddaAllToAllIpc<T, kDdaNranks, false>),
-                        grid, block, 0, stream, /*startEvent=*/nullptr, stopEvent, /*flags=*/0, buffs,
-                        static_cast<T*>(recvbuff), count, static_cast<const T*>(sendbuff), comm->rank, barrierHost);
+  const bool copyInKernel =
+    dda::common::ddaAlltoAllIpcStaging(count, sizeof(T)) == dda::common::DdaA2aIpcStaging::InKernel;
+  if (copyInKernel) {
+    // The kernel stages sendbuff into scratch itself (see alltoall_dda.h): banked whenever it fits a bank.
+    bool banked = false;
+    T** buffs = nccl_dda_detail::ddaIpcStagingTable(barrierState, d_ipcbuffs, totalBytes, &banked);
+    hipExtLaunchKernelGGL((banked ? &dda::common::ddaAllToAllIpc<T, kDdaNranks, false, true, true>
+                                  : &dda::common::ddaAllToAllIpc<T, kDdaNranks, false, true, false>),
+                          grid, block, 0, stream, /*startEvent=*/nullptr, stopEvent, /*flags=*/0, buffs,
+                          static_cast<T*>(recvbuff), count, static_cast<const T*>(sendbuff), comm->rank, barrierHost);
+  } else {
+    CUDACHECK(cudaMemcpyAsync(comm->ddaScratch, sendbuff, totalBytes, cudaMemcpyDeviceToDevice, stream));
+    hipExtLaunchKernelGGL((dda::common::ddaAllToAllIpc<T, kDdaNranks, false, false>), grid, block, 0, stream,
+                          /*startEvent=*/nullptr, stopEvent, /*flags=*/0, d_ipcbuffs, static_cast<T*>(recvbuff), count,
+                          static_cast<const T*>(sendbuff), comm->rank, barrierHost);
+  }
   CUDACHECK(cudaGetLastError());
 
   return ncclSuccess;
