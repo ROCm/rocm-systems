@@ -261,9 +261,9 @@ TEST_F(CeCollDoneEventMicrotest, LaunchFailsAfterQueuingCopies_StillRecordsDoneE
   EXPECT_EQ(ncclStreamTag(launchStream_), comm_->lastStreamTag);
 }
 
-// The DDA-scratch path syncs after its copy-back instead of before its push: a peer's next call may push into this
+// The DDA-scratch path syncs before its push and again after its copy-back: a peer's next call may push into this
 // rank's scratch as soon as it leaves, so no rank may leave before every rank has copied its result out.
-TEST_F(CeCollDoneEventMicrotest, DdaScratchAllGather_SyncsAfterTheCopyBackNotBeforeThePush) {
+TEST_F(CeCollDoneEventMicrotest, DdaScratchAllGather_SyncsBeforeThePushAndAfterTheCopyBack) {
   float scratch = 0.0f;
   void* peerBases[1] = {&scratch};
   args_.useDda = true;
@@ -275,12 +275,12 @@ TEST_F(CeCollDoneEventMicrotest, DdaScratchAllGather_SyncsAfterTheCopyBackNotBef
   ASSERT_EQ(ncclSuccess, Launch(&log)) << log;
 
   ASSERT_EQ(2, copies_) << "the push into scratch and the copy-back";
-  EXPECT_EQ(2, syncs_);
+  EXPECT_EQ(3, syncs_) << "before the push, after it, and after the copy-back";
   const auto firstCopy = std::find_if(ops_.begin(), ops_.end(), [](const StreamOp& op) {
     return op.kind == StreamOp::kCopy;
   });
-  EXPECT_TRUE(std::none_of(ops_.begin(), firstCopy, [](const StreamOp& op) { return op.kind == StreamOp::kSync; }))
-      << "no sync may precede the push";
+  EXPECT_TRUE(std::any_of(ops_.begin(), firstCopy, [](const StreamOp& op) { return op.kind == StreamOp::kSync; }))
+      << "a sync must precede the push";
   const auto lastCopy = std::find_if(ops_.rbegin(), ops_.rend(), [](const StreamOp& op) {
                           return op.kind == StreamOp::kCopy;
                         }).base();
