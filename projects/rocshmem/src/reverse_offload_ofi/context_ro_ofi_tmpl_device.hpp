@@ -298,11 +298,12 @@ __device__ void ROOFIContext::broadcast_wg(rocshmem_team_t team, T *dest,
 }
 
 template <typename T>
-__device__ void ROOFIContext::broadcast_wg(T *dest, const T *source,
-                                           int nelems, int pe_root,
-                                           int pe_start, int log_pe_stride,
-                                           int pe_size,
-                                           long *p_sync) {  // NOLINT
+__device__ void ROOFIContext::broadcast_wg(
+    [[maybe_unused]] T *dest, [[maybe_unused]] const T *source,
+    [[maybe_unused]] int nelems, [[maybe_unused]] int pe_root,
+    [[maybe_unused]] int pe_start, [[maybe_unused]] int log_pe_stride,
+    [[maybe_unused]] int pe_size,
+    [[maybe_unused]] long *p_sync) {  // NOLINT
   LOGD_WARN("Legacy broadcast_wg not implemented for OFI backend");
 }
 

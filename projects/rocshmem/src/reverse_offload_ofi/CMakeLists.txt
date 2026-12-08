@@ -1,6 +1,6 @@
-# Find libfabric
+# Find libfabric (PKG_CONFIG_PATH already extended by top-level CMakeLists
+# when LIBFABRIC_DIR is set)
 find_package(PkgConfig REQUIRED)
-set(ENV{PKG_CONFIG_PATH} "/home/egabriel/OFI/lib/pkgconfig:$ENV{PKG_CONFIG_PATH}")
 pkg_check_modules(LIBFABRIC REQUIRED libfabric)
 
 target_sources(${PROJECT_NAME} PRIVATE
@@ -21,4 +21,3 @@ target_include_directories(${PROJECT_NAME} PRIVATE
 )
 
 target_link_libraries(${PROJECT_NAME} PRIVATE ${LIBFABRIC_LINK_LIBRARIES})
-target_compile_definitions(${PROJECT_NAME} PRIVATE USE_RO_OFI)
