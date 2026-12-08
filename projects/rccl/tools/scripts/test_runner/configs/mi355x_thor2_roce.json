@@ -6711,6 +6711,44 @@
           }
         }
       ]
+    },
+    "symmetric_kernel_mpi_odd_ranks": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 3,
+      "num_nodes": 1,
+      "num_gpus": 3,
+      "timeout": 300,
+      "description": "Symmetric AllReduce deep-loop peer rotation at rank counts that are not a multiple of its peer batch.",
+      "env_variables": {
+        "NCCL_CUMEM_ENABLE": "1",
+        "HSA_NO_SCRATCH_RECLAIM": "1",
+        "NCCL_SYM_CTAS": "2"
+      },
+      "tests": [
+        {
+          "name": "Symk_AllReduceDeepRotation_3Ranks",
+          "description": "Forced AllReduce_RSxLD_AGxST on 2 blocks, 16-byte and 4-byte deep tiers, rank-distinct sums at 3 ranks",
+          "test_filter": "SymmetricKernelCorruptionTest.AllReduceDeep_PeerRotationTail",
+          "num_ranks": 3,
+          "num_gpus": 3
+        },
+        {
+          "name": "Symk_AllReduceDeepRotation_5Ranks",
+          "description": "Forced AllReduce_RSxLD_AGxST on 2 blocks, 16-byte and 4-byte deep tiers, rank-distinct sums at 5 ranks",
+          "test_filter": "SymmetricKernelCorruptionTest.AllReduceDeep_PeerRotationTail",
+          "num_ranks": 5,
+          "num_gpus": 5
+        },
+        {
+          "name": "Symk_AllReduceDeepRotation_7Ranks",
+          "description": "Forced AllReduce_RSxLD_AGxST on 2 blocks, 16-byte and 4-byte deep tiers, rank-distinct sums at 7 ranks",
+          "test_filter": "SymmetricKernelCorruptionTest.AllReduceDeep_PeerRotationTail",
+          "num_ranks": 7,
+          "num_gpus": 7
+        }
+      ]
     }
   },
   "test_suites": [
@@ -7714,6 +7752,12 @@
       "name": "Multi-Segment - LSA plus GIN (Multi-Node)",
       "description": "Two-node UBR multi-segment tests: GenericGraph rcclNet.nSegments, LSA plus GIN, DeepEP hybrid and elastic window registration, and the register-off slices",
       "config": "ubr_multisegment_lsagin_multinode",
+      "enabled": true
+    },
+    {
+      "name": "Symmetric Kernels (odd ranks)",
+      "description": "Symmetric AllReduce deep-loop peer rotation on 3, 5 and 7 co-located ranks (NCCL_CUMEM_ENABLE=1, NCCL_SYM_CTAS=2)",
+      "config": "symmetric_kernel_mpi_odd_ranks",
       "enabled": true
     }
   ]
