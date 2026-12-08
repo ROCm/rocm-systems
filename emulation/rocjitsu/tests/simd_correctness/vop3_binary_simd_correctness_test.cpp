@@ -30,7 +30,7 @@
 #include "rocjitsu/vm/plugins/execution_plugin.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
 #include "util/host_target.h"
-#include "util/simd.h"
+#include "util/simd_control.h"
 
 #include <array>
 #include <bit>
@@ -42,6 +42,10 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+#if RJ_HOST_ARCH_X86
+#include <xmmintrin.h>
+#endif
 
 namespace {
 
@@ -210,6 +214,8 @@ struct Fixture {
                    std::shared_ptr<ExecutionPluginGroup> plugins = {})
       : gpu_mem("vop3_bin_simd_mem"), l2("vop3_bin_simd_l2") {
     amdgpu::ComputeUnitCore::Config cfg{};
+    // Keep bitwise and FP-status checks independent of the application default.
+    cfg.arithmetic.semantics = amdgpu::ArithmeticSemantics::Compatibility;
     cfg.arch = arch;
     cfg.num_wf_slots = 1;
     cfg.sgprs_per_wf = SGPRS_PER_WF;

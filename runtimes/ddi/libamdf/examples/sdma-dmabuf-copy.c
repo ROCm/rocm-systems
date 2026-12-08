@@ -4,12 +4,15 @@
 /* GFX1201 qualification for SYSTEM-memory DMA-BUF export, import, and SDMA use.
  * The provider owns attachment and descriptor lifetimes. Packet construction,
  * publication, completion, and consumption remain explicit caller policy. */
-#define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE
 #include <amdf/amdf.h>
 #include <amdf/gpu.h>
+#include "host-publication.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
+#include <limits.h>
+#include <spawn.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -42,7 +45,7 @@
     }                                                                          \
   } while (0)
 
-enum { PAGE_BYTES = 4096, SLOT_WORDS = 32 };
+enum { PAGE_BYTES = 4096, SLOT_WORDS = 32, CHILD_DMA_BUF_FD = 3 };
 static const uint64_t timeout_ns = UINT64_C(5000000000);
 static const amdf_queue_format_features_t required_format_features =
     AMDF_GPU_SDMA_FORMAT_FEATURE_USER_GCR |
@@ -298,76 +301,105 @@ static int import_buffer(struct workload *w, amdf_external_memory_t *external) {
   return 0;
 }
 
-static int verify_child_import(const struct workload *parent,
-                               const amdf_external_memory_t *external) {
-  struct workload child;
-  memset(&child, 0, sizeof(child));
-  child.api = parent->api;
-  child.gpu = parent->gpu;
-  child.profile = parent->profile;
+static int open_device(struct workload *w, amdf_native_lifetime_t lifetime,
+                       amdf_memory_access_t access) {
+  CALL(amdf_query_api(AMDF_ABI_VERSION_LATEST, AMDF_ABI_VERSION_LATEST,
+                      &w->api));
+  const void *extension = NULL;
+  CALL(w->api->query_extension(AMDF_EXTENSION_GPU, 1, 1, &extension));
+  w->gpu = (const amdf_gpu_api_t *)extension;
   amdf_instance_create_info_t instance;
   INIT(instance, AMDF_STRUCTURE_TYPE_INSTANCE_CREATE_INFO);
-  instance.native_lifetime = AMDF_NATIVE_LIFETIME_PROCESS;
-  CALL(child.api->instance_create(&instance, &child.instance));
+  instance.native_lifetime = lifetime;
+  CALL(w->api->instance_create(&instance, &w->instance));
   uint32_t count = 0;
-  CALL(child.api->instance_enumerate_memory_scopes(child.instance, 1,
-                                                   &child.scope, &count));
-  REQUIRE(count == 1 && child.scope != NULL);
-  REQUIRE(select_gpu(&child) == 0);
+  CALL(w->api->instance_enumerate_memory_scopes(w->instance, 1, &w->scope,
+                                                &count));
+  REQUIRE(count == 1 && w->scope != NULL);
+  REQUIRE(select_gpu(w) == 0);
   amdf_gpu_device_create_info_t device;
   INIT(device, AMDF_STRUCTURE_TYPE_GPU_DEVICE_CREATE_INFO);
-  CALL(child.gpu->device_create(child.endpoint, &device, &child.device));
-  child.access.device = child.device;
-  child.access.requirements.access = AMDF_MEMORY_ACCESS_READ;
-  child.access.requirements.flags =
+  CALL(w->gpu->device_create(w->endpoint, &device, &w->device));
+  w->access.device = w->device;
+  w->access.requirements.access = access;
+  w->access.requirements.flags =
       AMDF_MEMORY_FLAG_HOST_COHERENT | AMDF_MEMORY_FLAG_DEVICE_ADDRESS;
-  child.access.requirements.address_kinds =
+  w->access.requirements.address_kinds =
       UINT64_C(1) << AMDF_MEMORY_ADDRESS_GPU;
+  return select_profile(w);
+}
+
+static int verify_child_import(struct workload *w, const char *identity) {
+  REQUIRE(fcntl(CHILD_DMA_BUF_FD, F_SETFD, FD_CLOEXEC) == 0);
+  amdf_external_memory_t borrowed = {0};
+  borrowed.type = AMDF_EXTERNAL_MEMORY_TYPE_DMA_BUF_FD;
+  borrowed.payload.file_descriptor = CHILD_DMA_BUF_FD;
+  borrowed.source_byte_offset = PAGE_BYTES;
+  borrowed.byte_length = PAGE_BYTES;
+  REQUIRE(strlen(identity) == 32 &&
+          strspn(identity, "0123456789abcdef") == 32);
+  REQUIRE(sscanf(identity, "%16" SCNx64 "%16" SCNx64,
+                 &borrowed.physical_backing_id.words[0],
+                 &borrowed.physical_backing_id.words[1]) == 2);
+  REQUIRE(amdf_physical_memory_id_is_valid(&borrowed.physical_backing_id));
+  REQUIRE(open_device(w, AMDF_NATIVE_LIFETIME_PROCESS,
+                      AMDF_MEMORY_ACCESS_READ) == 0);
   amdf_memory_import_info_t request;
   INIT(request, AMDF_STRUCTURE_TYPE_MEMORY_IMPORT_INFO);
-  request.memory_profile_ordinal = child.profile;
+  request.memory_profile_ordinal = w->profile;
   request.access_count = 1;
   request.required_flags =
       AMDF_MEMORY_FLAG_HOST_VISIBLE | AMDF_MEMORY_FLAG_SHAREABLE;
   request.minimum_alignment = PAGE_BYTES;
-  request.accesses = &child.access;
-  amdf_external_memory_t borrowed = *external;
-  borrowed.release = NULL;
-  borrowed.release_user_data = NULL;
-  CALL(child.api->memory_import(child.scope, &request, &borrowed,
-                                &child.imported.memory, NULL));
+  request.accesses = &w->access;
+  CALL(w->api->memory_import(w->scope, &request, &borrowed,
+                             &w->imported.memory, NULL));
+  REQUIRE(close(CHILD_DMA_BUF_FD) == 0);
   amdf_external_memory_t empty = {0};
   REQUIRE(memcmp(&borrowed, &empty, sizeof(empty)) == 0);
   amdf_memory_map_info_t map;
   INIT(map, AMDF_STRUCTURE_TYPE_MEMORY_MAP_INFO);
   map.byte_length = PAGE_BYTES;
   map.flags = AMDF_MEMORY_MAP_FLAG_READ;
-  CALL(child.api->memory_map(child.imported.memory, &map,
-                             &child.imported.mapping));
-  INIT(child.imported.host, AMDF_STRUCTURE_TYPE_HOST_MAPPING_INFO);
-  CALL(child.api->host_mapping_query_info(child.imported.mapping,
-                                          &child.imported.host));
-  const unsigned char *bytes = child.imported.host.pointer;
+  CALL(w->api->memory_map(w->imported.memory, &map, &w->imported.mapping));
+  INIT(w->imported.host, AMDF_STRUCTURE_TYPE_HOST_MAPPING_INFO);
+  CALL(w->api->host_mapping_query_info(w->imported.mapping, &w->imported.host));
+  const unsigned char *bytes = w->imported.host.pointer;
   for (uint32_t i = 0; i < PAGE_BYTES; ++i)
     REQUIRE(bytes[i] == (unsigned char)(i * 17));
-  CALL(child.api->host_mapping_destroy(child.imported.mapping));
-  CALL(child.api->memory_destroy(child.imported.memory, NULL));
-  CALL(child.api->device_destroy(child.device));
-  CALL(child.api->endpoint_close(child.endpoint));
-  CALL(child.api->instance_destroy(child.instance));
   return 0;
 }
 
-static int verify_cross_process_import(const struct workload *w,
-                                        const amdf_external_memory_t *external) {
-  pid_t child = fork();
-  REQUIRE(child >= 0);
-  if (child == 0) {
-    const int result = verify_child_import(w, external);
-    _exit(result);
+static int verify_cross_process_import(const amdf_external_memory_t *external) {
+  /* KFD state cannot be reactivated in a forked copy of the runtime.
+   * Start a fresh image and pass only the DMA-BUF and its backing identity.
+   * The parent's descriptor stays close-on-exec throughout. */
+  char identity[33];
+  REQUIRE(snprintf(identity, sizeof(identity), "%016" PRIx64 "%016" PRIx64,
+                   external->physical_backing_id.words[0],
+                   external->physical_backing_id.words[1]) == 32);
+  char *args[] = {"/proc/self/exe", "--verify-import", identity, NULL};
+  posix_spawn_file_actions_t actions;
+  REQUIRE(posix_spawn_file_actions_init(&actions) == 0);
+  pid_t child;
+  int error = posix_spawn_file_actions_adddup2(
+      &actions, (int)external->payload.file_descriptor, CHILD_DMA_BUF_FD);
+  if (!error)
+    error = posix_spawn_file_actions_addclosefrom_np(&actions,
+                                                     CHILD_DMA_BUF_FD + 1);
+  if (!error)
+    error = posix_spawn(&child, args[0], &actions, NULL, args, environ);
+  posix_spawn_file_actions_destroy(&actions);
+  if (error) {
+    fprintf(stderr, "SDMA DMA-BUF: spawn importer: %s\n", strerror(error));
+    return 1;
   }
   int status = 0;
-  REQUIRE(waitpid(child, &status, 0) == child);
+  pid_t waited;
+  do {
+    waited = waitpid(child, &status, 0);
+  } while (waited < 0 && errno == EINTR);
+  REQUIRE(waited == child);
   REQUIRE(WIFEXITED(status) && WEXITSTATUS(status) == 0);
   return 0;
 }
@@ -432,8 +464,7 @@ static int run_sdma(struct workload *w) {
   uint64_t *read_index =
       (uint64_t *)(uintptr_t)w->transport.read_index_address;
   uint64_t *doorbell = (uint64_t *)(uintptr_t)w->transport.doorbell_address;
-  __atomic_store_n(write_index, sizeof(commands), __ATOMIC_RELEASE);
-  __atomic_store_n(doorbell, sizeof(commands), __ATOMIC_RELEASE);
+  publish_host_index(write_index, doorbell, sizeof(commands));
   const uint64_t begin = now_ns();
   while (__atomic_load_n(completion, __ATOMIC_ACQUIRE) != 1 ||
          __atomic_load_n(read_index, __ATOMIC_ACQUIRE) < sizeof(commands)) {
@@ -449,34 +480,10 @@ static int run_sdma(struct workload *w) {
 }
 
 static int prepare(struct workload *w, amdf_native_lifetime_t lifetime) {
-  CALL(amdf_query_api(AMDF_ABI_VERSION_LATEST, AMDF_ABI_VERSION_LATEST,
-                      &w->api));
-  const void *extension = NULL;
-  CALL(w->api->query_extension(AMDF_EXTENSION_GPU, 1, 1, &extension));
-  w->gpu = (const amdf_gpu_api_t *)extension;
-  amdf_instance_create_info_t instance;
-  INIT(instance, AMDF_STRUCTURE_TYPE_INSTANCE_CREATE_INFO);
-  instance.native_lifetime = lifetime;
-  CALL(w->api->instance_create(&instance, &w->instance));
-  uint32_t count = 0;
-  CALL(w->api->instance_enumerate_memory_scopes(w->instance, 1, &w->scope,
-                                                &count));
-  REQUIRE(count == 1);
-  REQUIRE(select_gpu(w) == 0);
+  REQUIRE(open_device(w, lifetime, AMDF_MEMORY_ACCESS_READ |
+                                       AMDF_MEMORY_ACCESS_WRITE |
+                                       AMDF_MEMORY_ACCESS_EXECUTE) == 0);
   REQUIRE(select_sdma(w) == 0);
-  amdf_gpu_device_create_info_t device;
-  INIT(device, AMDF_STRUCTURE_TYPE_GPU_DEVICE_CREATE_INFO);
-  CALL(w->gpu->device_create(w->endpoint, &device, &w->device));
-  memset(&w->access, 0, sizeof(w->access));
-  w->access.device = w->device;
-  w->access.requirements.access = AMDF_MEMORY_ACCESS_READ |
-                                  AMDF_MEMORY_ACCESS_WRITE |
-                                  AMDF_MEMORY_ACCESS_EXECUTE;
-  w->access.requirements.flags =
-      AMDF_MEMORY_FLAG_HOST_COHERENT | AMDF_MEMORY_FLAG_DEVICE_ADDRESS;
-  w->access.requirements.address_kinds =
-      UINT64_C(1) << AMDF_MEMORY_ADDRESS_GPU;
-  REQUIRE(select_profile(w) == 0);
   REQUIRE(create_buffer(w, &w->original, 3 * PAGE_BYTES) == 0);
   unsigned char *original = (unsigned char *)w->original.host.pointer;
   for (uint32_t i = 0; i < PAGE_BYTES; ++i) {
@@ -491,6 +498,9 @@ static int prepare(struct workload *w, amdf_native_lifetime_t lifetime) {
   amdf_external_memory_t external;
   memset(&external, 0, sizeof(external));
   CALL(w->api->memory_export(w->original.memory, &export_request, &external));
+  REQUIRE(external.type == AMDF_EXTERNAL_MEMORY_TYPE_DMA_BUF_FD);
+  REQUIRE(external.payload.file_descriptor >= 0 &&
+          external.payload.file_descriptor <= INT_MAX);
   REQUIRE(external.source_byte_offset == PAGE_BYTES);
   REQUIRE(external.byte_length == PAGE_BYTES);
   REQUIRE(external.release != NULL);
@@ -500,7 +510,7 @@ static int prepare(struct workload *w, amdf_native_lifetime_t lifetime) {
   const int descriptor_flags =
       fcntl((int)external.payload.file_descriptor, F_GETFD);
   REQUIRE(descriptor_flags >= 0 && (descriptor_flags & FD_CLOEXEC) != 0);
-  REQUIRE(verify_cross_process_import(w, &external) == 0);
+  REQUIRE(verify_cross_process_import(&external) == 0);
 
   amdf_memory_export_info_t overrun = export_request;
   overrun.byte_offset = 3 * PAGE_BYTES - 1;
@@ -540,6 +550,7 @@ static int prepare(struct workload *w, amdf_native_lifetime_t lifetime) {
   INIT(w->transport, AMDF_STRUCTURE_TYPE_USER_QUEUE_MAPPING_INFO);
   CALL(w->api->user_queue_mapping_query_info(w->queue_mapping,
                                              &w->transport));
+  REQUIRE(w->transport.host_publish_executor == AMDF_CACHE_TRANSITION_EXECUTOR_NONE);
   REQUIRE(w->transport.format_features == w->format_features);
   return 0;
 }
@@ -580,6 +591,12 @@ static int cleanup(struct workload *w) {
 }
 
 int main(int argc, char **argv) {
+  struct workload workload = {0};
+  if (argc == 3 && strcmp(argv[1], "--verify-import") == 0) {
+    int result = verify_child_import(&workload, argv[2]);
+    const int cleanup_result = cleanup(&workload);
+    return result || cleanup_result;
+  }
   amdf_native_lifetime_t lifetime = AMDF_NATIVE_LIFETIME_PROCESS;
   if (argc == 2 && strcmp(argv[1], "instance") == 0) {
     lifetime = AMDF_NATIVE_LIFETIME_INSTANCE;
@@ -587,8 +604,6 @@ int main(int argc, char **argv) {
     fprintf(stderr, "usage: %s [instance]\n", argv[0]);
     return 2;
   }
-  struct workload workload;
-  memset(&workload, 0, sizeof(workload));
   int result = prepare(&workload, lifetime);
   if (result == 0) result = run_sdma(&workload);
   if (result == 0) {

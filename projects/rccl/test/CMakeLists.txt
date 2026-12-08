@@ -303,6 +303,7 @@ if(BUILD_TESTS)
     GroupCallTests.cpp
     LaunchCompletionEventTests.cpp
     NonBlockingTests.cpp
+    NonuniformHostLayoutTests.cpp
     RasClientHelpersTests.cpp
     RasDiagnosticsTests.cpp
     RasJsonTests.cpp
@@ -316,6 +317,7 @@ if(BUILD_TESTS)
     TeamTopologyTests.cpp
     UniqueIdHexTests.cpp
     P2pChannelScalingTests.cpp
+    P2pMaxCtasTests.cpp
     PipeUtilsTests.cpp
     VersionGateTests.cpp
     HipProbeTests.cpp
@@ -339,6 +341,7 @@ if(BUILD_TESTS)
     TransportEncryptionTests.cpp
     ProxyProtocolTests.cpp
     TopoCpuArchTests.cpp
+    InspectorUserTagTests.cpp
     TeardownStressTests.cpp
     InspectorCollAlgoTests.cpp
     _RecorderTests.cpp
@@ -417,18 +420,18 @@ if(BUILD_TESTS)
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     COMPONENT tests)
 
-  # The Inspector tests load the in-tree Inspector plugin; they skip when there is none.
-  # Scoped to those files so the path does not rebuild the rest of rccl-UnitTests.
+  # The Inspector tests load the in-tree Inspector plugin; they skip when there is none. Scoped to
+  # those files so the path does not rebuild the rest of rccl-UnitTests. The plugin ships with the
+  # tests for the same reason the stub above does: the packaged rccl-UnitTests runs with no build
+  # tree, and the compiled-in build path is then gone, so the tests fall back to
+  # RCCL_INSPECTOR_PLUGIN_NAME in the library directory. Deliberately not rocm_install(), which
+  # would also add it to the package export set.
   if(TARGET rccl-profiler-inspector)
     add_dependencies(rccl-UnitTests rccl-profiler-inspector)
-    set_source_files_properties(InspectorRingDropTests.cpp InspectorCollAlgoTests.cpp
+    set_source_files_properties(InspectorRingDropTests.cpp InspectorUserTagTests.cpp
+      InspectorCollAlgoTests.cpp
       PROPERTIES COMPILE_DEFINITIONS
       "RCCL_INSPECTOR_PLUGIN_SO=\"$<TARGET_FILE:rccl-profiler-inspector>\";RCCL_INSPECTOR_PLUGIN_NAME=\"$<TARGET_FILE_NAME:rccl-profiler-inspector>\"")
-
-    # A packaged run has no build tree, so the target path above does not resolve
-    # there and the tests would skip. Ship the plugin to the library directory, like
-    # the profiler stub above, so the tests can find it relative to their own binary.
-    # Deliberately not rocm_install(), which would add it to the package export set.
     install(TARGETS rccl-profiler-inspector
       LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
       COMPONENT tests)
@@ -445,6 +448,7 @@ if(BUILD_TESTS)
       IommuPassthrough_test.cpp
       MatchSubnet_test.cpp
       MiscTests.cpp
+      NetIbMultiSegmentUnitTests.cpp
       RomeTopoConsensusTests.cpp
       EnqueueCountTests.cpp
       DdaCollCommonTests.cpp
@@ -465,6 +469,7 @@ if(BUILD_TESTS)
       device/DdaLL128PollWireTests.cpp
       device/DdaLL128ArchGeometryTests.cpp
       device/DdaReduceScatterFabricLL128PeerParTests.cpp
+      device/DdaAllGatherFabricLL128Tests.cpp
       device/TestTDM.cpp
       device/TestTdmCopy.cpp
       device/TestTdmReduceCopy.cpp
@@ -923,6 +928,7 @@ if(BUILD_TESTS)
       transport/NetIbCast/NetIbCastMultiplaneTests.cpp
       transport/NetIbCast/NetIbCastUdmaTests.cpp
       transport/Gin/GinMtuNegotiationTests.cpp
+      transport/NetIb/NetIbSegmentedSendPrefixTests.cpp
       common/main_fixtures.cpp
       common/EnvVars.cpp
       common/GpuCountProbe.cpp
@@ -1165,6 +1171,7 @@ if(BUILD_TESTS)
       transport/NetIbMPI/GeneralTests.cpp
       transport/NetIbMPI/GdrFlushTests.cpp
       transport/NetIbMPI/GdrFlushFlagTests.cpp
+      transport/NetIbMPI/NetIbMultiSegmentMPITests.cpp
       transport/NetIbMPI/NicFusionTests.cpp
       transport/NetIbMPI/CastTests.cpp
       transport/NetIbMPI/OptRecvCompletionTests.cpp
@@ -1175,6 +1182,7 @@ if(BUILD_TESTS)
       transport/NetIbMPI/NetIbWqeLatMonUnitTests.cpp
       transport/NetIbMPI/NetIbWqeLatMonTests.cpp
       transport/RmaMPI/RmaMPITests.cpp
+      transport/RmaMPI/RmaMultiSegmentMPITests.cpp
       transport/NetIbMPI/StressTests.cpp
       transport/NetIbMPI/QpSharingTests.cpp
       transport/GinDeviceMPITests.cpp

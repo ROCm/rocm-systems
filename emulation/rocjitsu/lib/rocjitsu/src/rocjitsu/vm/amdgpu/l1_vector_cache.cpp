@@ -467,10 +467,12 @@ VmAccessOutcome L1VectorCache::read_bytes(uint64_t addr, uint8_t *dst, uint32_t 
       return std::nullopt;
     }
     const auto *borrowed = gpu_vm_ == l2_->gpu_vm_ ? mtypes.access() : nullptr;
-    const bool can_fetch = borrowed && borrowed->is_current()
-                               ? borrowed->query_access(line_addr, LINE_SIZE, VmAccessKind::Read) ==
-                                     VmAccessOutcome::Complete
-                               : l2_->can_fetch_range(line_addr, LINE_SIZE, vmid);
+    const bool can_fetch =
+        borrowed && borrowed->is_current()
+            ? borrowed->has_cached_read_coverage(line_addr, LINE_SIZE, mtype_cache_, grant) ||
+                  borrowed->query_access(line_addr, LINE_SIZE, VmAccessKind::Read) ==
+                      VmAccessOutcome::Complete
+            : l2_->can_fetch_range(line_addr, LINE_SIZE, vmid);
     if (!can_fetch) {
       return std::nullopt;
     }
@@ -1012,12 +1014,12 @@ void L1VectorCache::invalidate_for_completion(uint32_t vmid, uint64_t cache_iden
   auto l1_access = DeviceCacheCoherence::acquire_l1_access(registered_domain_.get());
   std::lock_guard lock(maintenance_mutex_);
   synchronize_epoch();
-  cache_.for_each_valid_line([&](simdojo::CacheTag &tag, uint64_t address, uint8_t *) {
+  cache_.for_each_valid_line([&](simdojo::CacheTag &tag, uint64_t, uint8_t *) {
     if (!cache_tag_matches_completion_access(tag, vmid, cache_identity)) {
       return;
     }
     assert(!tag.dirty && "L1 V$ is write-through; lines should never be dirty");
-    cache_.invalidate(address, tag.vmid, tag.address_space_identity);
+    cache_.invalidate_tag(tag);
   });
 }
 

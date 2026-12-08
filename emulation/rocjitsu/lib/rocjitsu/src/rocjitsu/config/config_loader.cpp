@@ -729,7 +729,7 @@ arithmetic_from_config(const CfgMap &cfg, util::DiagnosticEmitter emit_error) {
       return emit_error.emit() << "Unknown per-CU arithmetic key: " << key;
     }
   }
-  return parse_arithmetic_config(value("arithmetic_semantics", "compatibility"), emit_error,
+  return parse_arithmetic_config(value("arithmetic_semantics", "loose"), emit_error,
                                  "arithmetic_semantics");
 }
 
@@ -1529,7 +1529,7 @@ build_from_fb(const rocjitsu::fb::SimulationConfig *fb_config, uint32_t host_thr
       return util::Result::failure();
     }
     cu_overrides["arithmetic_semantics"] =
-        policy->semantics() ? policy->semantics()->str() : "compatibility";
+        policy->semantics() ? policy->semantics()->str() : "loose";
   }
   if (const auto *setting = fb_config->wait_checking()) {
     const auto mode = parse_wait_checking(setting->string_view());

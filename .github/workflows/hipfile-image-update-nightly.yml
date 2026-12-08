@@ -1,4 +1,4 @@
-name: update_nightly_CI_image
+name: "hipFile CI image update (nightly)"
 run-name: Refresh the latest nightly hipFile CI image
 
 env:

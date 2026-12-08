@@ -1,4 +1,4 @@
-name: new_CI_image
+name: "hipFile CI image build"
 run-name: Build the Docker image for hipFile CI
 
 env:
