@@ -1714,6 +1714,41 @@ threshold table introduced for gfx1250.
       - | ``1``: DDA allowed, subject to the per-collective thresholds (default).
         | ``0``: Disable DDA for all collectives.
 
+    * - | ``RCCL_DDA_FABRIC_SIMPLE_BUFFER_SIZE``
+        | Size in bytes of the Simple region of the gfx1250 DDA fabric scratch.
+          The DDA VMM (Simple) tier and the Copy Engine scratch path (CE-scratch)
+          stage through it, so a message must fit in it whole to take either path;
+          a larger one falls back to the next tier. The default covers every VMM
+          limit in the gfx1250 arch tables. With ``NCCL_CTA_POLICY=2``,
+          unregistered ``ncclAllGather`` and ``ncclAlltoAll`` larger than this
+          region run a kernel instead of CE-scratch; register the buffers or raise
+          this size to keep them on the Copy Engine. Rounded up to 4 KiB. Must
+          match on every rank: when the region sizes differ, every rank skips the
+          fabric DDA path.
+      - | ``536870912`` (512 MiB, default)
+        | ``0``: No Simple region; the DDA VMM tier and CE-scratch are not used.
+
+    * - | ``RCCL_DDA_FABRIC_LL_BUFFER_SIZE``
+        | Size in bytes of the LL region of the gfx1250 DDA fabric scratch, which
+          every DDA LL tier stages through. The region is split into two banks and
+          each tier divides a bank into per-rank slots, so the largest message an
+          LL tier takes shrinks as the rank count grows; a message that does not
+          fit falls back to the next tier. The default covers every LL limit in
+          the gfx1250 arch tables up to 32 ranks. Rounded up to 4 KiB. Must match
+          on every rank.
+      - | ``268435456`` (256 MiB, default)
+        | ``0``: No LL region; every DDA LL tier is skipped.
+
+    * - | ``RCCL_DDA_FABRIC_LL128_BUFFER_SIZE``
+        | Size in bytes of the LL128 region of the gfx1250 DDA fabric scratch,
+          which every DDA LL128 tier stages through. Like the LL region, it is
+          split into two banks of per-rank slots, and a message that does not fit
+          falls back to the next tier. The default covers every LL128 limit in the
+          gfx1250 arch tables at any rank count. Rounded up to 4 KiB. Must match
+          on every rank.
+      - | ``1207959552`` (1152 MiB, default)
+        | ``0``: No LL128 region; every DDA LL128 tier is skipped.
+
     * - | ``RCCL_DDA_THRESHOLD``
         | Upper bound in bytes for the DDA VMM/Simple tier per collective.
           Messages above this size exit DDA and fall through to Ring, CE, or the
