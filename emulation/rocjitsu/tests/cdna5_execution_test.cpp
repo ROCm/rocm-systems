@@ -15,15 +15,10 @@
 #include "rocjitsu/vm/amdgpu/cu/mem_state.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
 #include "scoped_fp_environment.h"
-#include "util/host_target.h"
 
 #include <array>
 #include <cfenv>
 #include <span>
-
-#if RJ_HOST_ARCH_X86
-#include <xmmintrin.h>
-#endif
 
 namespace {
 using namespace rocjitsu;

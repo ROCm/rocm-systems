@@ -5,11 +5,7 @@
 // Production code assumes this environment and never changes it.
 #pragma once
 
-#include "util/host_target.h"
 #include <cfenv>
-#if RJ_HOST_ARCH_X86
-#include <xmmintrin.h>
-#endif
 
 namespace rocjitsu {
 
