@@ -2056,12 +2056,10 @@ consistency over cleverness.</p>
   async-signal-safe <code>::write</code> backtrace path).</li>
 </ul>
 <h2 id="register-transport-and-arithmetic-simd">Register transport and arithmetic SIMD<a class="headerlink" href="#register-transport-and-arithmetic-simd" title="Permanent link">&para;</a></h2>
-<p>Raw register transport uses backend-owned blocks in <code>util/simd.h</code>. Do not use
-<code>std::experimental::simd</code> or add numerical operations to that transport API.
-Use explicit AVX2/AVX-512 intrinsics when enabled by the compiler, with scalar
-fallbacks otherwise. Derive lane counts from the block type. VM objects share
-the configured CPU baseline; transport blocks must not cross compilation-target
-boundaries. Backend namespaces keep feature-dependent types and helpers distinct.
+<p>Use the register views (<code>copy_to</code>, <code>copy_words_to</code>, <code>copy_from</code>) for whole-wave
+transport. Pass the guest lane count, as <code>write_vector32_result</code> does with
+<code>wave.wf_size()</code>. The views preserve observer and shared-register semantics;
+<code>lib/array</code> selects the host SIMD implementation for raw word transfers.
 Arithmetic SIMD backends use explicit ISA intrinsics and names that identify
 their CPU feature level, as described in the rj-arith design.</p>
 <h2 id="error-handling">Error Handling<a class="headerlink" href="#error-handling" title="Permanent link">&para;</a></h2>
