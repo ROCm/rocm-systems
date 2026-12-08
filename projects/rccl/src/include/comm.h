@@ -734,6 +734,7 @@ struct ncclComm {
   ncclFabricMemHandler* ddaFabricMemHandler; /* fabric path only */
   void* ddaScratch;
   size_t ddaScratchBytes;
+  // Device peer table; IPC layout in nccl_dda_detail::ddaLLRegion.
   void* ddaPeerPtrsDev;
   nccl_dda_detail::DdaIpcBarrierState* ddaIpcBarrierState; /* IPC path only */
   nccl_dda_detail::DdaFabricBarrierState* ddaFabricBarrierState; /* fabric path only */
@@ -837,6 +838,9 @@ struct ncclComm {
 
   ncclCheckMode_t checkMode;
   bool dmaBufSupport;
+  // RCCL: multi-segment registration is on and the comm's net / RMA plugin registers one MR per physical segment.
+  bool rcclMultiSegNet;
+  bool rcclMultiSegRma;
   bool ccEnable;
 
   // Counter for tracking CUDA launches (P2P and collectives included)

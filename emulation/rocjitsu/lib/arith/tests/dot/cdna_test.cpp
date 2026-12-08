@@ -33,8 +33,8 @@ template <int Lanes, bool Bf16, bool Accumulate, typename Call> void check(Call 
             uint32_t status = 0x123U;
             const int expected_error =
                 (mode & ~(Accumulate ? 0ULL : 0x7ffULL)) ? RJ_ARITH_ERROR_INVALID_FLAGS
-                : semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||
-                        semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL
+                : semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+                        semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
                     ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS
                     : RJ_ARITH_SUCCESS;
             const uint64_t flags = cpu | semantics | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
@@ -72,12 +72,7 @@ template <int Lanes, bool Bf16, bool Accumulate, typename Call> void check(Call 
                     (mode & RJ_ARITH_DOT_NEG_C ? 0x80000000U : 0U);
               expect_f32(regs.v[destination][lane], (low + high) + std::bit_cast<float>(acc),
                          RJ_ARITH_SEMANTICS_LOOSE, /*atol=*/1e-6, /*rtol=*/1e-6);
-              // Compatibility adds the pair before C; native Loose may round each update.
-              // CLAMP remains ignored in both modes.
-              if (semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY && lane == 0 &&
-                  (mode == 0 || mode == RJ_ARITH_DOT_CLAMP) && destination >= 2) {
-                EXPECT_EQ(regs.v[destination][lane], 0x4b800001U);
-              }
+              // Native Loose may round each update. CLAMP remains ignored in both modes.
             }
           }
         }
@@ -85,7 +80,6 @@ template <int Lanes, bool Bf16, bool Accumulate, typename Call> void check(Call 
     }
   }
 }
-
 } // namespace
 
 // Check this instruction form with shared inputs and contract checks.
@@ -177,11 +171,11 @@ TEST(Dot2F32F16Gfx950, ExactArithmeticAndContracts) {
         for (uint64_t mode : {uint64_t(0), uint64_t(RJ_ARITH_DOT_CLAMP), uint64_t(1) << 40}) {
           auto regs = input;
           uint32_t status = 0x55aaU;
-          const int expected_error = (mode & ~(Accumulate ? 0ULL : 0x7ffULL))
-                                         ? RJ_ARITH_ERROR_INVALID_FLAGS
-                                     : semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL
-                                         ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
-                                         : RJ_ARITH_SUCCESS;
+          const int expected_error =
+              (mode & ~(Accumulate ? 0ULL : 0x7ffULL)) ? RJ_ARITH_ERROR_INVALID_FLAGS
+              : semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
+                  ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
+                  : RJ_ARITH_SUCCESS;
           const uint64_t flags = cpu | semantics | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
                                  RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_ARITH_FP_ROUND_MASK |
                                  RJ_ARITH_FP16_OVFL;
@@ -194,8 +188,7 @@ TEST(Dot2F32F16Gfx950, ExactArithmeticAndContracts) {
             continue;
           }
           EXPECT_EQ(regs.v[3][0], 0x4b800001U);
-          if (semantics != RJ_ARITH_SEMANTICS_LOOSE &&
-              semantics != RJ_ARITH_SEMANTICS_COMPATIBILITY) {
+          if (semantics != RJ_ARITH_SEMANTICS_LOOSE) {
             EXPECT_EQ(regs.v[3][1], 0xffc00000U);
             EXPECT_EQ(regs.v[3][2], 0x34000000U);
             EXPECT_EQ(regs.v[3][3], 0x4087ffc9U);

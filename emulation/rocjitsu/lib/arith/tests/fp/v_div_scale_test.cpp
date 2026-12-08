@@ -58,8 +58,7 @@ template <int Width, int Lanes, typename Call> static void check_rdna3_nan(Call 
   constexpr uint64_t one = Width == 32 ? 0x3f800000ULL : 0x3ff0000000000000ULL;
   constexpr uint64_t snan = Width == 32 ? 0x7f800001ULL : 0x7ff0000000000001ULL;
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS}) {
+    {
       for (uint64_t ieee : {uint64_t(0), RJ_ARITH_FP_IEEE_MODE}) {
         for (int operand : {1, 2}) {
           Registers<8, Lanes> r;
@@ -67,8 +66,8 @@ template <int Width, int Lanes, typename Call> static void check_rdna3_nan(Call 
             write_fp(r.v + 2 * i, Lanes - 1, Width, i == 0 || i == operand ? snan : one);
           }
           Mask condition = ~Mask(0);
-          ASSERT_EQ(call(cpu | semantics | ieee, Mask(1) << (Lanes - 1), 0, r.v + 6, &condition,
-                         r.v, r.v + 2, r.v + 4),
+          ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | ieee, Mask(1) << (Lanes - 1),
+                         0, r.v + 6, &condition, r.v, r.v + 2, r.v + 4),
                     RJ_ARITH_SUCCESS);
           EXPECT_EQ(condition & ~(Mask(1) << (Lanes - 1)), Mask(0));
           EXPECT_EQ(read_fp(r.v + 6, Lanes - 1, Width), snan);
@@ -97,23 +96,21 @@ TEST(FpDivScaleGfx950, ExactScaleAndOmodGuard) {
     write_fp(r.v + 2, 0, 32, 0x7f7fffffU);
     write_fp(r.v + 4, 0, 32, 0x7f7fffffU);
     uint32_t cond = 0xaaaaU;
-    ASSERT_EQ(rj_arith_v_div_scale_f32_w32_gfx950(
-                  cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS, 1U, 0, r.v + 6, &cond,
-                  r.v, r.v + 2, r.v + 4),
+    ASSERT_EQ(rj_arith_v_div_scale_f32_w32_gfx950(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, 1U, 0,
+                                                  r.v + 6, &cond, r.v, r.v + 2, r.v + 4),
               RJ_ARITH_SUCCESS);
     EXPECT_EQ(read_fp(r.v + 6, 0, 32), 0x7f800000U);
     EXPECT_EQ(cond, 0U);
     cond = 0xaaaaU;
-    EXPECT_EQ(rj_arith_v_div_scale_f32_w32_gfx950(
-                  cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS, 1U,
-                  RJ_ARITH_ALU_OMOD_2, r.v + 6, &cond, r.v, r.v + 2, r.v + 4),
+    EXPECT_EQ(rj_arith_v_div_scale_f32_w32_gfx950(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, 1U,
+                                                  RJ_ARITH_ALU_OMOD_2, r.v + 6, &cond, r.v, r.v + 2,
+                                                  r.v + 4),
               RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
     EXPECT_EQ(cond, 0xaaaaU);
   }
 }
 
 namespace {
-
 // One gfx1201 capture (gfx1100 is bit-identical): MODE, A, B, C, result and condition.
 struct DivScaleCapture {
   uint32_t mode;
@@ -339,12 +336,11 @@ void check_scale_down(Call call, const DivScaleCapture (&captures)[N]) {
   using namespace rocjitsu::arith::test;
   using Mask = std::conditional_t<Lanes == 32, uint32_t, uint64_t>;
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS}) {
+    {
       for (const auto &test : captures) {
         const uint32_t round = Width == 32 ? test.mode & 3 : (test.mode >> 2) & 3;
         const uint32_t denorm = Width == 32 ? (test.mode >> 4) & 3 : (test.mode >> 6) & 3;
-        const uint64_t flags = cpu | semantics | (uint64_t(round) << 24) |
+        const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | (uint64_t(round) << 24) |
                                (denorm & 1 ? 0 : RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) |
                                (denorm & 2 ? 0 : RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS);
         Registers<8, Lanes> r;
@@ -360,8 +356,9 @@ void check_scale_down(Call call, const DivScaleCapture (&captures)[N]) {
         EXPECT_EQ(condition, test.condition ? ~Mask(0) : Mask(0));
         for (int lane = 0; lane < Lanes; ++lane) {
           EXPECT_EQ(read_fp(r.v + 6, lane, Width), test.d)
-              << std::hex << cpu << '/' << semantics << " mode 0x" << test.mode << " a 0x" << test.a
-              << " flags 0x" << test.instruction_flags << " lane " << std::dec << lane;
+              << std::hex << cpu << '/' << RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT << " mode 0x"
+              << test.mode << " a 0x" << test.a << " flags 0x" << test.instruction_flags << " lane "
+              << std::dec << lane;
         }
       }
     }
@@ -380,8 +377,7 @@ template <int Width, int Lanes, typename Call> void check_repaired_lane(Call cal
   constexpr uint64_t tiny = Width == 32 ? 0x20000003ULL : 0x0750000000000001ULL;
   constexpr uint64_t tiny_d = Width == 32 ? 0x00400001ULL : 0x0000010000000000ULL;
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS}) {
+    {
       Registers<8, Lanes> r;
       for (int lane = 0; lane < Lanes; ++lane) {
         write_fp(r.v, lane, Width, lane % 32 == 19 ? tiny : normal);
@@ -389,16 +385,17 @@ template <int Width, int Lanes, typename Call> void check_repaired_lane(Call cal
         write_fp(r.v + 4, lane, Width, b);
       }
       Mask condition = 0;
-      ASSERT_EQ(call(cpu | semantics, ~Mask(0), 0, r.v + 6, &condition, r.v, r.v + 2, r.v + 4),
+      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, ~Mask(0), 0, r.v + 6, &condition,
+                     r.v, r.v + 2, r.v + 4),
                 RJ_ARITH_SUCCESS);
       for (int lane = 0; lane < Lanes; ++lane) {
         EXPECT_EQ(read_fp(r.v + 6, lane, Width), lane % 32 == 19 ? tiny_d : normal_d)
-            << std::hex << cpu << '/' << semantics << " lane " << std::dec << lane;
+            << std::hex << cpu << '/' << RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT << " lane " << std::dec
+            << lane;
       }
     }
   }
 }
-
 } // namespace
 
 TEST(FpDivScale, ScaleDownLeavesNormalRange) {
@@ -452,13 +449,12 @@ static void check_cdna_scale(Call call, Call inherited) {
       const int destination = sample & 1 ? 0 : 6;
       auto expected = input;
       Mask expected_condition = 0;
-      ASSERT_EQ(inherited(fp | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS, exec_mask,
-                          signs, expected.v + destination, &expected_condition, expected.v,
-                          expected.v + 2, expected.v + 4),
+      ASSERT_EQ(inherited(fp | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, exec_mask, signs,
+                          expected.v + destination, &expected_condition, expected.v, expected.v + 2,
+                          expected.v + 4),
                 0);
       for (uint64_t semantics :
-           {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE,
-            RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+           {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT}) {
         auto actual = input;
         Mask condition = ~Mask(0);
         ASSERT_EQ(call(cpu | fp | semantics, exec_mask, signs | ignored, actual.v + destination,
@@ -481,14 +477,14 @@ static void check_cdna_scale(Call call, Call inherited) {
       write_fp(tiny.v + 2, lane, Width, Width == 32 ? 0x7f000000ULL : 0x7fe0000000000000ULL);
       write_fp(tiny.v + 4, lane, Width, Width == 32 ? 0x64000000ULL : 0x6000000000000000ULL);
     }
-    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+    {
       auto actual = tiny;
       for (int lane = 0; lane < Lanes; ++lane) {
         write_fp(actual.v + 6, lane, Width, 0xdeadbeefULL);
       }
       Mask condition = ~Mask(0);
-      ASSERT_EQ(call(cpu | semantics, ~Mask(0), 0, actual.v + 6, &condition, actual.v, actual.v + 2,
-                     actual.v + 4),
+      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_LOOSE, ~Mask(0), 0, actual.v + 6, &condition,
+                     actual.v, actual.v + 2, actual.v + 4),
                 RJ_ARITH_SUCCESS);
       EXPECT_EQ(condition, Mask(0));
       for (int lane = 0; lane < Lanes; ++lane) {
@@ -497,8 +493,8 @@ static void check_cdna_scale(Call call, Call inherited) {
     }
   }
   Mask condition = 7;
-  EXPECT_EQ(call(RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL, Mask(0), 0, nullptr, &condition, nullptr,
-                 nullptr, nullptr),
+  EXPECT_EQ(call(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, Mask(0), 0, nullptr,
+                 &condition, nullptr, nullptr, nullptr),
             RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
   EXPECT_EQ(condition, Mask(7));
   EXPECT_EQ(call(0, Mask(0), 0, nullptr, &condition, nullptr, nullptr, nullptr), 0);
@@ -513,7 +509,6 @@ TEST(CdnaDivScale, Arithmetic) {
 }
 
 namespace {
-
 using rocjitsu::arith::test::DivOmodGfx11;
 
 // W7900 (gfx1100, ROCm 7.2) wave32 lanes with output modifiers, the hardware MODE word written per
@@ -620,7 +615,6 @@ const DivOmodGfx11 omod_lanes_f64[] = {
     {"mul2 ignored keeps the truncated denormal", 0x1f0, 0x0750000000000001, 0x7fefffffffffffff,
      0x7fefffffffffffff, 0x0000010000000000, RJ_ARITH_ALU_OMOD_2},
 };
-
 } // namespace
 
 // Active RDNA3 OMOD is accepted in strict exact and reproduces the W7900 lanes at every CPU level.

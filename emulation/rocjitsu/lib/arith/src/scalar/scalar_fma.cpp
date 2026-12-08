@@ -19,7 +19,6 @@
 #include <stdint.h>
 
 namespace {
-
 // Evaluate scalar fused multiply-add. Reject invalid controls before changing outputs.
 template <bool Half, bool Accumulate, bool Legacy = false, bool Gfx1150 = false>
 [[gnu::always_inline]] inline int run(uint64_t flags, uint32_t mode, uint32_t *d, uint32_t a,
@@ -50,9 +49,8 @@ template <bool Half, bool Accumulate, bool Legacy = false, bool Gfx1150 = false>
       c &= sign;
     }
   }
-  // Loose nearest-even arithmetic uses host FP32 FMA, narrowing once more for FP16.
-  // gfx1250's inherited model also uses it for FP32 in any rounding mode and for FP16.
-  // Exact and Compatibility arithmetic retain their existing fused-rounding models.
+  // Loose nearest-even arithmetic uses host FP32 FMA, narrowing once more for FP16. gfx1250's
+  // inherited model also uses it for FP32 in any rounding mode and for FP16.
   if ((Half && Legacy) ||
       (!rocjitsu::arith::is_exact(flags) && (Legacy || !(flags & RJ_ARITH_FP_ROUND_MASK)))) {
     if constexpr (Half && !Legacy) {
@@ -110,18 +108,15 @@ template <bool Half, bool Accumulate, bool Legacy = false, bool Gfx1150 = false>
   return RJ_ARITH_SUCCESS;
 }
 
-// Carry inherited gfx12 Compatibility exception causes alongside the numeric result.
 template <bool Half, bool Accumulate, bool Gfx1150 = false>
 int run_policy(uint64_t flags, uint64_t mode, uint32_t *d, uint32_t a, uint32_t b, uint32_t c,
-               uint32_t *status) {
-  const bool compatibility = (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY;
+               uint32_t *) {
   if constexpr (Gfx1150) {
     if (int error = rocjitsu::arith::prepare_gfx1150_scalar(flags)) {
       return error;
     }
   }
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -135,38 +130,29 @@ int run_policy(uint64_t flags, uint64_t mode, uint32_t *d, uint32_t a, uint32_t 
     c = *d;
   }
   int error = run<Half, false, false, Gfx1150>(flags, uint32_t(mode), d, a, b, c);
-  if (!error && compatibility) {
-    *status |= rocjitsu::arith::scalar_fma_causes<Half, Gfx1150>(flags, a, b, c, *d);
-  }
+
   return error;
 }
 
 // Retain the legacy gfx1250 scalar FMA model without advertising new empirical support.
-// FP32 Compatibility applies guest rounding; FP16 Compatibility ignores guest controls.
 template <bool Half, bool Accumulate>
 int run_gfx1250(uint64_t flags, uint64_t mode, uint32_t *d, uint32_t a, uint32_t b, uint32_t c) {
   const uint64_t semantics = flags & RJ_ARITH_SEMANTICS_MASK;
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, Half ? RJ_ARITH_SEMANTICS_LOOSE : RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+
   if (int error = rocjitsu::arith::validate(flags, mode,
                                             RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
                                                 RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
                                                 (Half ? 0 : RJ_ARITH_FP_ROUND_MASK))) {
     return error;
   }
-  if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||
-      semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+  if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+      semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   if constexpr (Half) {
-    if (semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY) {
-      flags &= ~(RJ_ARITH_FP_FLUSH_INPUT_DENORMALS | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS |
-                 RJ_ARITH_FP16_OVFL);
-    }
   }
   return run<Half, Accumulate, true>(flags, 0, d, a, b, c);
 }
-
 } // namespace
 
 // Accumulate fused A*B into D.

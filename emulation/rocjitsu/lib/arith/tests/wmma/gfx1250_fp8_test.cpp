@@ -92,16 +92,12 @@ void check_arithmetic(Entry entry, bool inject_nonfinite) {
           float sum = Packed ? float(half_value(uint16_t(word >> (16 * (row % 2)))))
                              : std::bit_cast<float>(word);
           if (controls & RJ_ARITH_WMMA_INLINE_C) {
-            sum = semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY
-                      ? 0x1.45f306p-3f
-                      : float(half_value(half_bits(0x1.45f306p-3f)));
+            sum = float(half_value(half_bits(0x1.45f306p-3f)));
           }
-          if ((!Packed || semantics != RJ_ARITH_SEMANTICS_COMPATIBILITY) &&
-              (controls & RJ_ARITH_WMMA_ABS_C)) {
+          if ((controls & RJ_ARITH_WMMA_ABS_C)) {
             sum = std::fabs(sum);
           }
-          if ((!Packed || semantics != RJ_ARITH_SEMANTICS_COMPATIBILITY) &&
-              (controls & RJ_ARITH_WMMA_NEG_C)) {
+          if ((controls & RJ_ARITH_WMMA_NEG_C)) {
             sum = -sum;
           }
           auto read = [&](int base, int index, int k, bool bf8) {
@@ -122,13 +118,10 @@ void check_arithmetic(Entry entry, bool inject_nonfinite) {
         }
       }
       for (uint64_t cpu : levels) {
-
         for (int aliasing_offset : {0, Inputs, 2 * Inputs, 2 * Inputs + 8}) {
           auto storage = input;
           if (controls & RJ_ARITH_WMMA_INLINE_C) {
-            storage[2 * Inputs][0] = semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY
-                                         ? std::bit_cast<uint32_t>(0x1.45f306p-3f)
-                                         : half_bits(0x1.45f306p-3f);
+            storage[2 * Inputs][0] = half_bits(0x1.45f306p-3f);
           }
           auto before = storage;
           const uint32_t *a[Inputs], *b[Inputs], *c[Outputs];
@@ -142,8 +135,8 @@ void check_arithmetic(Entry entry, bool inject_nonfinite) {
             d[i] = storage[aliasing_offset + i].data();
           }
           int status = entry(cpu | semantics | fp, controls, d, a, b, c);
-          if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||
-              semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+          if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+              semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
             ASSERT_EQ(status, RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
             EXPECT_EQ(storage, before);
             continue;

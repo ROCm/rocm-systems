@@ -2,7 +2,7 @@
 myst:
     html_meta:
         "description": "Execution plugin system in rocjitsu, covering the ExecutionPlugin interface, multi-plugin dispatch, sink configuration, and built-in plugins for race detection and kernel logging."
-        "keywords": "rocjitsu, ROCm, execution plugins, race detection, kernel logging, sink system, RJ_RACE, RJ_LOG, RJ_SINKS, RJ_SINK_DIR"
+        "keywords": "rocjitsu, ROCm, execution plugins, race detection, kernel logging, sink system, plugins, sinks"
 ---
 # Execution plugin system
 
@@ -14,9 +14,10 @@ system that separates diagnostic content from its destination.
 
 ## Hook points
 
-Plugins implement a common interface that defines several callback hook
-points. The compute unit and command processor invoke these hooks during
-simulation, and every active plugin receives each callback:
+Plugins implement callbacks on `ExecutionPlugin`. The compute unit and
+command processor invoke these hooks during simulation. The plugin group
+filters high-frequency callbacks by each plugin's hook settings and wave
+subscription.
 
 ### Dispatch
 
@@ -34,10 +35,17 @@ information to track data flow and detect hazards.
 
 ### Register
 
-Called when a wavefront reads a register (SGPR or VGPR). Plugins that
-track register-level hazards use this callback to check whether a
-pending memory operation has been properly waited on before the
-destination register is consumed.
+Implement `AmdgpuRegisterHazardObserver::onAmdgpuRegisterHazard` to receive
+findings from the core memory-wait scoreboard for subscribed waves. Set
+top-level `wait_checking` to `"on"` when loading an observer. Each finding
+identifies the producing and consuming instructions, register overlap and
+required wait. The same pending operation can produce findings at several
+instruction PCs.
+
+Raw register reads and writes have separate callbacks. The group samples
+`observes_sgpr_reads()`, `observes_vgpr_reads()`, `observes_vgpr_writes()` and
+`observes_scalar_register_writes()` when it adds a plugin. Return `false`
+for callbacks the plugin does not use.
 
 ### Barrier
 
@@ -61,10 +69,9 @@ known to have completed from the issuing wave's perspective.
 
 ## Multi-plugin dispatch
 
-Multiple plugins can be active simultaneously. An aggregation layer
-dispatches each callback to every registered plugin in sequence. When a
-plugin is added to this group, the group assigns it a sink for output.
-If no sink is explicitly configured, the default is standard error.
+Multiple plugins can be active simultaneously. The plugin group dispatches
+each callback to its subscribers in registration order and assigns each
+plugin a sink for output. The default sink is standard error.
 
 ## Sink system
 
@@ -79,54 +86,52 @@ Three sink types are available:
 |-----------|----------|
 | `stderr` | Writes to standard error (the default). |
 | `stdout` | Writes to standard output. |
-| `file` | Writes to a per-plugin log file inside a specified directory. Each plugin writes to `<RJ_SINK_DIR>/<plugin_name>.log`. |
+| `file` | Writes to a per-plugin log file inside a specified directory. Each plugin writes to `<dir>/<plugin_name>.log`. |
 
-The `RJ_SINKS` environment variable accepts a comma-separated list so
-that multiple sinks can be active at the same time. For example,
-`stderr,file` sends output both to the terminal and to a log file.
+Configure sinks in the rocjitsu JSON config with the `sinks` object. For example,
+`{ "sinks": { "types": ["stderr", "file"], "dir": "/tmp/output" } }` sends
+output both to the terminal and to per-plugin log files.
 
-## Environment variables
+## Enabling plugins
 
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `RJ_RACE` | unset | Set to `1` to load the race detection plugin. |
-| `RJ_LOG` | `warn` | Runtime log level: `quiet`, `error`, `warn`, `info`, `debug`. `1` selects `warn`. Does not load a plugin. |
-| `RJ_SINKS` | `stderr` | Comma-separated list of sink types: `stderr`, `stdout`, `file`. |
-| `RJ_SINK_DIR` | *(none)* | Directory for file sinks. Required when `file` appears in `RJ_SINKS`. |
+Use `--plugin <name>` for launch-time plugin selection, or list plugins in the
+JSON config when they need custom settings. `--plugin` is repeatable and requires
+that each named plugin load successfully for that launch:
 
-
-For a full reference of all rocjitsu environment variables, see
-[Environment variable reference](../reference/environment-variables.md).
+``` bash
+rocjitsu --wait-checking=on --plugin race -- ./my_app
+rocjitsu --profile mi350x --plugin logging -- ./my_app
+```
 
 ## Built-in plugins
 
 ### Race detector
 
-The race detector plugin hooks memory instructions, register reads,
-barriers, and `s_waitcnt` events to detect data races within a
-workgroup. It tracks in-flight memory events through a lifecycle ---
-active, wave-complete, and retired --- and reports when a register or
-LDS byte is accessed before the operation that produced it has been
-properly synchronized.
+The race plugin reports register hazards found by the core memory-wait scoreboard. It checks LDS byte accesses and synchronization within each workgroup and attaches an instruction trace to each report.
 
-The detector identifies three categories of hazard:
+The race plugin requires ordinary register wait checking on every compute unit, with XCNT replay checking disabled. Set top-level `"wait_checking": "on"` or pass `--wait-checking=on`. The loader checks the effective per-CU settings, including overrides.
 
--   **VGPR races**: a vector register is read before a pending global or
-    LDS load has completed.
--   **SGPR races**: a scalar register is read before a pending scalar
-    load has completed.
--   **LDS races**: an LDS byte is read or written by one wave while
-    another wave has an outstanding write to the same byte, without an
-    intervening `s_barrier`.
+The detector reports accesses to pending register results and overwrites
+of registers still held as GDS or export sources. It also reports
+conflicting accesses to the same LDS bytes when a wait or workgroup
+synchronization is missing.
 
 Detection operates at byte granularity: D16 (half-register) loads flag
 races only on the affected bytes, and LDS races are tracked per byte.
 
-Enable the race detector and direct output to files:
+Add the following top-level settings to a copy of the target configuration named `my_config.json`.
+
+```json
+{
+  "wait_checking": "on",
+  "require_all_plugins": true,
+  "plugins": { "race": {} },
+  "sinks": { "types": ["file"], "dir": "/tmp/output" }
+}
+```
 
 ``` bash
-RJ_RACE=1 RJ_SINKS=file RJ_SINK_DIR=/tmp/output \
-  rocjitsu --config configs/gfx950_mi350x_kmd.json -- ./my_app
+rocjitsu --config my_config.json -- ./my_app
 # Race reports are written to /tmp/output/race.log
 ```
 
@@ -144,33 +149,10 @@ MMA (matrix multiply-accumulate) instruction usage:
 -   **MMA detection**: reports the first MFMA or WMMA instruction seen
     in each dispatch.
 
-The plugin name for file sinks is `logging`. Enable it with a `logging`
-entry in the JSON configuration:
-
-``` json
-{ "plugins": { "logging": {} } }
-```
-
-## Usage examples
-
-Interactive use with default stderr output:
+The plugin name for file sinks is `logging`.
 
 ``` bash
-RJ_RACE=1 rocjitsu --config configs/gfx950_mi350x_kmd.json -- ./my_app
-```
-
-Save race reports to files for CI or scripted workflows:
-
-``` bash
-RJ_RACE=1 RJ_SINKS=file RJ_SINK_DIR=/tmp/output \
-  rocjitsu --config configs/gfx950_mi350x_kmd.json -- ./my_app
-```
-
-Send output to both stderr and a file simultaneously:
-
-``` bash
-RJ_RACE=1 RJ_SINKS=stderr,file RJ_SINK_DIR=/tmp/output \
-  rocjitsu --config configs/gfx950_mi350x_kmd.json -- ./my_app
+rocjitsu --plugin logging -- ./my_app
 ```
 
 ## Related pages

@@ -87,8 +87,8 @@ TEST(DualGfx1150, Dx9PostRoundFlushing) {
       {0x80000000, 0x7f800123, {0, 0, 0, 0}},
       {0x7f800123, 0x3f800000, {0x7fc00123, 0x7fc00123, 0x7fc00123, 0x7fc00123}},
   };
-  for (uint64_t semantics : {RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS,
-                             RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL}) {
+  for (uint64_t semantics :
+       {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
     uint32_t status = 0x100;
     EXPECT_EQ(rj_arith_v_dual_mul_dx9_zero_f32_w32_gfx1150(semantics, 0, 0, nullptr, nullptr,
                                                            nullptr, &status),
@@ -108,7 +108,7 @@ TEST(DualGfx1150, Dx9PostRoundFlushing) {
             auto before = input;
             uint32_t status = 0x100;
             ASSERT_EQ(rj_arith_v_dual_mul_dx9_zero_f32_w32_gfx1150(
-                          cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY |
+                          cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
                               RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | (uint64_t(rounding) << 24),
                           exec_mask, 0, input.v + aliasing_offset, input.v, input.v + 1, &status),
                       RJ_ARITH_SUCCESS);

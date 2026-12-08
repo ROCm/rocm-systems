@@ -90,7 +90,7 @@ template <int Lanes, int Src, bool Stochastic, typename Call> void check(Call ca
       for (int lane = 0; lane < Lanes; ++lane) {
         registers.v[6][lane] = registers.v[1][lane];
       }
-      uint64_t flags = cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY;
+      uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT;
       ASSERT_EQ(call(flags, ~WaveMask<Lanes>(0), RJ_ARITH_CVT_BYTE_2, registers.v + 6, registers.v,
                      registers.v + 2, registers.v + 4),
                 RJ_ARITH_SUCCESS);
@@ -184,8 +184,8 @@ TEST(ScaledFp4NarrowCapturedCorners, Mi350xExponentOnlyScaleAndSpecialExponent) 
       {0x490d81cdU, 0x80000000U, 0x00000000U, 0xffc01234U, 0x490d817fU},
   };
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t sem : {RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS,
-                         RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL}) {
+    for (uint64_t sem : {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                         RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
       for (const auto &row : rows) {
         uint32_t d[64]{}, a[64]{}, b[64]{}, s[64]{};
         d[0] = row.d_init;

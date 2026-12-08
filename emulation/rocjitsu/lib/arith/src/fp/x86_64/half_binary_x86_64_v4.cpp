@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT
 
 // AVX-512 ordinary and packed FP16 arithmetic with guest rounding and modifiers.
-// Compatibility retains the inherited intermediate rounding and NaN priority.
 
 #include "common/packed_alu.h"
 #include "common/x86_64/half_x86_64_v4.h"
@@ -13,7 +12,6 @@
 #include <stdint.h>
 
 namespace {
-
 // SIMD equivalent of half_rounds_below for a positive power-of-two FP32 limit.
 // An FP16 ULP below the boundary spans 0x2000 FP32 encodings; away rounding
 // includes that boundary, hence the +1 encoded in 0x1fff.
@@ -78,11 +76,9 @@ __m512 flush(__m512 value) {
   return _mm512_castsi512_ps(
       _mm512_mask_and_epi32(bits, tiny, bits, _mm512_set1_epi32(0x80000000U)));
 }
-
 } // namespace
 
 namespace rocjitsu::arith {
-
 // Evaluate ordinary/packed half arithmetic without scalar fallbacks for guest modes.
 // Requires validated controls and AVX-512; inactive and unselected storage is preserved.
 template <Binary Op, bool Packed>
@@ -178,7 +174,6 @@ void half_binary_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t instruct
         }
       }
       if (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) {
-
         if (output.rounded_tininess) {
           tiny = _mm512_cmplt_epi32_mask(_mm512_and_si512(encoded, _mm512_set1_epi32(0x7fff)),
                                          _mm512_set1_epi32(0x400));
@@ -220,5 +215,4 @@ template void half_binary_x86_64_v4<Binary::Add, true>(uint64_t, uint32_t, uint3
 template void half_binary_x86_64_v4<Binary::Mul, true>(uint64_t, uint32_t, uint32_t, uint32_t *,
                                                        const uint32_t *, const uint32_t *, bool,
                                                        bool, HalfOutputPolicy);
-
 } // namespace rocjitsu::arith

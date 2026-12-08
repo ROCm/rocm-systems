@@ -8,9 +8,14 @@
 #include "rocjitsu/isa/target_registry.h"
 
 #include <algorithm>
+#include <format>
 #include <vector>
 
 namespace rocjitsu {
+
+DecodeResult invalid_instruction_opcode(uint32_t opcode, const DecodeErrorEmitter &emit_error) {
+  return emit_error.emit() << "Invalid instruction opcode: " << std::format("{:X}", opcode);
+}
 
 std::unique_ptr<Decoder> Decoder::create(const IsaTargetRegistry &registry,
                                          std::string_view target_id) {
