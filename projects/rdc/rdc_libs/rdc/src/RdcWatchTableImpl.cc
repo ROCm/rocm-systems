@@ -1256,10 +1256,11 @@ uint64_t RdcWatchTableImpl::ms_until_next_update() {
   uint64_t now = static_cast<uint64_t>(tv.tv_sec) * 1000 + tv.tv_usec / 1000;
 
   // As rdc_field_update_all() decides: the clean-up runs once more than a second has
-  // passed, and a field falls due update_freq microseconds after its last update.
+  // passed, and a field falls due update_freq microseconds after its last update. Event fields
+  // are never due: their samples come with the events.
   uint64_t next = last_cleanup_time_ + 1001;
   for (const auto& field : fields_to_watch_) {
-    if (field.second.is_watching) {
+    if (field.second.is_watching && !notifications_->is_notification_event(field.first.second)) {
       next = std::min(next, field.second.last_update_time + field.second.update_freq / 1000);
     }
   }

@@ -97,7 +97,12 @@ class RecordingTelemetry : public amd::rdc::RdcTelemetry {
     if (fields_count > 0) callback(values.data(), fields_count, user_data);
     return RDC_ST_OK;
   }
-  rdc_status_t rdc_telemetry_fields_watch(rdc_gpu_field_t*, uint32_t) override { return RDC_ST_OK; }
+  rdc_status_t rdc_telemetry_fields_watch(rdc_gpu_field_t* fields, uint32_t fields_count) override {
+    for (uint32_t i = 0; i < fields_count; i++) {
+      watched.emplace_back(fields[i].gpu_index, fields[i].field_id);
+    }
+    return RDC_ST_OK;
+  }
   rdc_status_t rdc_telemetry_fields_unwatch(rdc_gpu_field_t* fields,
                                             uint32_t fields_count) override {
     for (uint32_t i = 0; i < fields_count; i++) {
@@ -108,6 +113,7 @@ class RecordingTelemetry : public amd::rdc::RdcTelemetry {
 
   std::vector<uint32_t> supported;
   std::vector<RdcFieldKey> read;       // the fields of the last read, in order
+  std::vector<RdcFieldKey> watched;    // every field it was told to watch
   std::vector<RdcFieldKey> unwatched;  // every field it was told to stop watching
   int64_t value = 7000000;             // 7 W as a power usage
 };
@@ -399,13 +405,12 @@ TEST_F(WatchTable, EveryHealthWatchOnAGpuGetsItsSamples) {
   }
 }
 
-TEST_F(WatchTable, EventSamplesFollowTheLimitsOfTheirWatch) {
+TEST_F(WatchTable, EventSamplesFollowTheSampleLimitOfTheirWatch) {
   const rdc_gpu_group_t gpus = group("gpus", {0});
   const rdc_field_grp_t faults = field_group(RDC_EVNT_NOTIF_VMFAULT);
   // Samples are kept for 60 s, and 2 at most.
   ASSERT_EQ(watch_table_.rdc_field_watch(gpus, faults, 1000000, 60, 2), RDC_ST_OK);
   const uint64_t now = now_ms();
-  deliver(0, RDC_EVNT_NOTIF_VMFAULT, "old", now - 120000);
   for (int i = 1; i <= 4; i++) {
     deliver(0, RDC_EVNT_NOTIF_VMFAULT, "fault " + std::to_string(i), now + i);
   }
@@ -414,6 +419,57 @@ TEST_F(WatchTable, EventSamplesFollowTheLimitsOfTheirWatch) {
   update_all();
   EXPECT_EQ(cached_events(0, RDC_EVNT_NOTIF_VMFAULT),
             (std::vector<std::string>{"fault 3", "fault 4"}));
+}
+
+TEST_F(WatchTable, EventSamplesFollowTheAgeLimitOfTheirWatch) {
+  const rdc_gpu_group_t gpus = group("gpus", {0});
+  const rdc_field_grp_t faults = field_group(RDC_EVNT_NOTIF_VMFAULT);
+  // Samples are kept for 60 s, and 10 at most: only the age can remove one of these three.
+  ASSERT_EQ(watch_table_.rdc_field_watch(gpus, faults, 1000000, 60, 10), RDC_ST_OK);
+  const uint64_t now = now_ms();
+  deliver(0, RDC_EVNT_NOTIF_VMFAULT, "old", now - 120000);
+  deliver(0, RDC_EVNT_NOTIF_VMFAULT, "fault 1", now + 1);
+  deliver(0, RDC_EVNT_NOTIF_VMFAULT, "fault 2", now + 2);
+  ASSERT_EQ(watch_table_.rdc_field_listen_notif(0), RDC_ST_OK);
+
+  update_all();
+  EXPECT_EQ(cached_events(0, RDC_EVNT_NOTIF_VMFAULT),
+            (std::vector<std::string>{"fault 1", "fault 2"}));
+}
+
+TEST_F(WatchTable, EventSamplesOfAnUnwatchedFieldStillAgeOut) {
+  const rdc_gpu_group_t gpus = group("gpus", {0});
+  const rdc_field_grp_t faults = field_group(RDC_EVNT_NOTIF_VMFAULT);
+  ASSERT_EQ(watch_table_.rdc_field_watch(gpus, faults, 1000000, 60, 10), RDC_ST_OK);
+  const uint64_t now = now_ms();
+  deliver(0, RDC_EVNT_NOTIF_VMFAULT, "old", now - 120000);
+  deliver(0, RDC_EVNT_NOTIF_VMFAULT, "new", now);
+  ASSERT_EQ(watch_table_.rdc_field_listen_notif(0), RDC_ST_OK);
+  ASSERT_EQ(watch_table_.rdc_field_unwatch(gpus, faults), RDC_ST_OK);
+
+  // The clean-up keeps applying the limits of the watch that cached them.
+  update_all();
+  EXPECT_EQ(cached_events(0, RDC_EVNT_NOTIF_VMFAULT), (std::vector<std::string>{"new"}));
+}
+
+TEST_F(WatchTable, EventFieldsAreNotWatchedByTheTelemetryModule) {
+  modules_->telemetry->supported = {RDC_FI_GPU_UTIL};
+  const rdc_gpu_group_t gpus = group("gpus", {0});
+  rdc_field_t fields[] = {RDC_EVNT_NOTIF_VMFAULT, RDC_FI_GPU_UTIL};
+  rdc_field_grp_t both = 0;
+  ASSERT_EQ(groups_->rdc_group_field_create(2, fields, "both", &both), RDC_ST_OK);
+  ASSERT_EQ(watch_table_.rdc_field_watch(gpus, both, 1000000, 60, 10), RDC_ST_OK);
+  EXPECT_EQ(modules_->telemetry->watched,
+            std::vector<RdcFieldKey>{RdcFieldKey(0, RDC_FI_GPU_UTIL)});
+}
+
+TEST_F(WatchTable, AWatchOfEventFieldsOnlyWaitsForTheCleanUp) {
+  const rdc_gpu_group_t gpus = group("gpus", {0});
+  // Due every microsecond, if an event field were ever due.
+  ASSERT_EQ(watch_table_.rdc_field_watch(gpus, field_group(RDC_EVNT_NOTIF_VMFAULT), 1, 60, 2),
+            RDC_ST_OK);
+  update_all();  // also the clean-up, due again a second from now
+  EXPECT_GT(watch_table_.ms_until_next_update(), 500u);
 }
 
 TEST_F(WatchTable, EventsThatNoWatchHoldsAreNotCached) {

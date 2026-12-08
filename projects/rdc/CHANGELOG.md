@@ -51,7 +51,7 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 - `rdc.h` documents field value timestamps (`rdc_field_value.ts`) and the timestamps of `rdc_field_get_value_since()` in milliseconds. It said microseconds.
 
-- rdcd logs an error, at most once a minute, while its cache holds more than 4,000,000 field samples.
+- rdcd, and programs that embed RDC, log an error, at most once a minute, while the cache holds more than 4,000,000 field samples, about 1 GB of memory.
 
 - **RDC keeps at most 256 jobs, running or stopped**.
   - A job with a new ID that starts when RDC already keeps 256 jobs removes the job that stopped first, and `rdc_job_get_stats()` returns `RDC_ST_NOT_FOUND` for it. If no job has stopped, a start on a group whose job fields are not watched first stops the running job, started first, whose GPU group was destroyed or runs a later job, and that job makes room (it stays stopped if the start then fails); if there is none, `rdc_job_start_stats()` returns `RDC_ST_MAX_LIMIT`. A start that fails removes no other job. Every job used to stay in memory until `rdc_job_remove()` or `rdc_job_remove_all()` removed it.
@@ -299,6 +299,7 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 - Job stats no longer list a process with ID 0 for a process event that names no process.
 
 - rdcd no longer keeps every GPU event in its cache for as long as it runs. It now caches an event only while a watch holds its field, within that watch's `max_keep_samples` and `max_keep_age`.
+  - To read the events of a field with `rdc_field_get_latest_value()` or `rdc_field_get_value_since()`, watch the field first.
 
 - A loop over `rdc_field_get_value_since()` no longer gets the same sample again and again when two samples of a field share a millisecond: `next_since_time_stamp` is now always later than the returned sample, and the later sample of that millisecond is skipped.
 
