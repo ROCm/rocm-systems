@@ -487,6 +487,23 @@ rocprofiler_add_integration_execute_test(
 # --att-no-intercept needs multi-buffer thread trace, which only MI3xx and gfx12 support
 rocprofiler_sdk_sqtt_triple_buffer_disabled(IS_TRIPLE_BUFFER_DISABLED)
 
+if(TARGET thread-trace-marker-test-app)
+    set(marker_convert_args)
+    if(TARGET rocprofiler-sdk-rocpd-python-bindings-${Python3_VERSION_MAJOR}.${Python3_VERSION_MINOR})
+        set(marker_convert_args --check-pftrace)
+    endif()
+    rocprofiler_add_integration_execute_test(
+        rocprofv3-test-att-markers
+        COMMAND
+            "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/validate_markers.py"
+            "$<TARGET_FILE_DIR:rocprofiler-sdk::rocprofv3>"
+            "$<TARGET_FILE:thread-trace-marker-test-app>" ${marker_convert_args}
+        DEPENDS thread-trace-marker-test-app
+        LABELS "integration-tests;thread-trace"
+        DISABLED ${IS_TRIPLE_BUFFER_DISABLED}
+        TIMEOUT 300)
+endif()
+
 set(ATT_NO_INTERCEPT_DISABLE ${IS_DISABLED})
 if(${IS_TRIPLE_BUFFER_DISABLED})
     set(ATT_NO_INTERCEPT_DISABLE ON)

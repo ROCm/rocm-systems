@@ -58,6 +58,7 @@ DOCTOR_LIBEXEC_DIR = "@CMAKE_INSTALL_LIBEXECDIR@"
 PERFETTO_BUFFER_SIZE_KB_MIN = 1
 PERFETTO_BUFFER_SIZE_KB_MAX = ((1 << 32) - 1) // 1024
 DEPRECATED_DIRECT_OUTPUT_FORMATS = ("csv", "pftrace", "otf2")
+HAS_ATT_MARKERS = "@ROCPROFILER_HAS_ATT_MARKERS@" == "ON"
 ATT_RESOURCE_MODES = ("default", "hsa", "code-object")
 REATTACH_INVARIANT_FILTER = (
     r".*_trace|^pc_sampling_.*$|^att_.*$|"
@@ -1266,6 +1267,12 @@ For attachment profiling of running processes:
 
     add_parser_bool_argument(
         att_options,
+        "--att-markers",
+        help="Continuously collect SQTT device markers from instrumented kernels into rocpd.",
+    )
+
+    add_parser_bool_argument(
+        att_options,
         "--att-no-intercept",
         help="Enables ATT quick-scan mode without kernel-dispatch interception.",
     )
@@ -1509,6 +1516,8 @@ def services_conflicting_with_kernel_replay(args, environ=None):
 
     if getattr(args, "advanced_thread_trace", None):
         conflicts.append("--att")
+    if getattr(args, "att_markers", None):
+        conflicts.append("--att-markers")
 
     if (
         getattr(args, "pc_sampling_beta_enabled", None)
@@ -1992,6 +2001,38 @@ def run(app_args, args, **kwargs):
     if args.att_no_intercept:
         args.advanced_thread_trace = True
 
+    if args.att_markers:
+        if not HAS_ATT_MARKERS:
+            fatal_error("--att-markers requires a marker-enabled rocprofv3 build "
+                        "(rocprof-trace-decoder 0.3.0+)")
+        if "rocpd" not in effective_output_formats or "pftrace" in effective_output_formats:
+            fatal_error("--att-markers requires rocpd output (the default). "
+                        "Use rocpd convert -f pftrace to visualize device markers.")
+        if args.pid or args.selected_regions or args.collection_period:
+            fatal_error("--att-markers requires launching and tracing the entire application")
+        if args.advanced_thread_trace:
+            fatal_error("Choose either --att-markers or --att/--att-no-intercept")
+        supported = {"att_markers", "att_buffer_size", "att_shader_engine_mask", "att_gpu_index"}
+        for name, value in args.items():
+            if name.startswith("att_") and name not in supported and value:
+                fatal_error(f"--{name.replace('_', '-')} is incompatible with --att-markers")
+        if args.att_gpu_index is not None:
+            indices = str(args.att_gpu_index).split(",")
+            if any(not re.fullmatch(r"[0-9]{1,10}", i) or int(i) >= 2**31 for i in indices):
+                fatal_error("--att-gpu-index expects comma-separated nonnegative GPU indices")
+        for name in ("att_buffer_size", "att_shader_engine_mask"):
+            value = getattr(args, name)
+            if value is not None:
+                try:
+                    parsed = int_auto(value)
+                    minimum = 1 << 20 if name == "att_buffer_size" else 0
+                    if not minimum <= parsed < 2**64:
+                        raise ValueError
+                except (TypeError, ValueError):
+                    fatal_error(f"Invalid --{name.replace('_', '-')} value: {value}")
+        setattrifnone(args, "kernel_trace", True)
+        update_env("ROCPROF_ATT_MARKERS", True, overwrite=True)
+
     trace_count = 0
     trace_opts = ["--hip-trace", "--hsa-trace", "--kfd-trace"]
     for opt, env_val in dict(
@@ -2027,7 +2068,7 @@ def run(app_args, args, **kwargs):
         trace_count += 1 if val else 0
         trace_opts += ["--{}".format(opt.replace("_", "-"))]
 
-    for opt in ["advanced_thread_trace", "pmc", "pc_sampling_beta_enabled"]:
+    for opt in ["advanced_thread_trace", "att_markers", "pmc", "pc_sampling_beta_enabled"]:
         if not hasattr(args, f"{opt}"):
             continue
         val = getattr(args, f"{opt}")
@@ -2477,6 +2518,26 @@ def run(app_args, args, **kwargs):
     if args.minimum_output_data:
         update_env("ROCPROF_MINIMUM_OUTPUT_BYTES", args.minimum_output_data * 1024)
 
+    if args.advanced_thread_trace or args.att_markers:
+        if args.att_shader_engine_mask is not None:
+            update_env(
+                "ROCPROF_ATT_PARAM_SHADER_ENGINE_MASK",
+                int_auto(args.att_shader_engine_mask),
+                overwrite=True,
+            )
+        if args.att_buffer_size:
+            update_env(
+                "ROCPROF_ATT_PARAM_BUFFER_SIZE",
+                int_auto(args.att_buffer_size),
+                overwrite=True,
+            )
+        if args.att_gpu_index is not None:
+            update_env(
+                "ROCPROF_ATT_PARAM_GPU_INDEX",
+                args.att_gpu_index,
+                overwrite=True,
+            )
+
     if args.advanced_thread_trace:
         update_env("ROCPROF_ADVANCED_THREAD_TRACE", True, overwrite=True)
         update_env("ROCPROF_ATT_NO_INTERCEPT", args.att_no_intercept, overwrite=True)
@@ -2500,18 +2561,6 @@ def run(app_args, args, **kwargs):
                 overwrite=True,
             )
 
-        if args.att_shader_engine_mask:
-            update_env(
-                "ROCPROF_ATT_PARAM_SHADER_ENGINE_MASK",
-                int_auto(args.att_shader_engine_mask),
-                overwrite=True,
-            )
-        if args.att_buffer_size:
-            update_env(
-                "ROCPROF_ATT_PARAM_BUFFER_SIZE",
-                int_auto(args.att_buffer_size),
-                overwrite=True,
-            )
         if args.att_simd_select:
             update_env(
                 "ROCPROF_ATT_PARAM_SIMD_SELECT",
@@ -2534,12 +2583,6 @@ def run(app_args, args, **kwargs):
             update_env(
                 "ROCPROF_ATT_PARAM_NO_DETAIL",
                 args.att_no_detail,
-                overwrite=True,
-            )
-        if args.att_gpu_index:
-            update_env(
-                "ROCPROF_ATT_PARAM_GPU_INDEX",
-                args.att_gpu_index,
                 overwrite=True,
             )
         if check_att_capability(args):

@@ -52,6 +52,13 @@ else()
                                PRIVATE ROCPROFILER_ATT_QUICK_SCAN_ENABLED=0)
 endif()
 
+if(ROCPROFILER_HAS_ATT_MARKERS)
+    target_sources(rocprofiler-sdk-tool PRIVATE att_markers.cpp att_markers/capture.cpp
+                                                att_markers/decode.cpp)
+    target_link_libraries(rocprofiler-sdk-tool PRIVATE rocprofiler-sdk::rocprofiler-sdk-json)
+    target_compile_definitions(rocprofiler-sdk-tool PRIVATE ROCPROFILER_HAS_ATT_MARKERS=1)
+endif()
+
 set_target_properties(
     rocprofiler-sdk-tool
     PROPERTIES LIBRARY_OUTPUT_DIRECTORY

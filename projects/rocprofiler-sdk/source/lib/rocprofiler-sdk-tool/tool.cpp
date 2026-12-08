@@ -23,6 +23,11 @@
 #define _GNU_SOURCE     1
 #define _DEFAULT_SOURCE 1
 
+#if defined(ROCPROFILER_HAS_ATT_MARKERS)
+#    include "att_markers.hpp"
+#    include "att_markers/capture.hpp"
+#endif
+
 #include "att_no_intercept.hpp"
 #include "config.hpp"
 #include "execution_profile.hpp"
@@ -145,6 +150,11 @@ rocprofv3_error_signal_handler(int signo, siginfo_t*, void*);
 
 namespace
 {
+#if defined(ROCPROFILER_HAS_ATT_MARKERS)
+std::string             marker_capture_directory;
+std::optional<uint64_t> marker_capture_bytes;
+#endif
+
 // Thread for safe cleanup output generation
 auto output_generation_thread = common::Synchronized<std::optional<std::thread>>{};
 
@@ -1128,6 +1138,9 @@ code_object_tracing_callback(rocprofiler_callback_tracing_record_t record,
             auto* obj_data = static_cast<tool::rocprofiler_code_object_info_t*>(record.payload);
 
             CHECK_NOTNULL(tool_metadata)->add_code_object(*obj_data);
+#if defined(ROCPROFILER_HAS_ATT_MARKERS)
+            if(tool::get_config().att_markers) tool::att_markers::code_object_load(*obj_data);
+#endif
             if(tool::get_config().pc_sampling_host_trap ||
                tool::get_config().pc_sampling_stochastic)
             {
@@ -3196,6 +3209,23 @@ tool_init(rocprofiler_client_finalize_t fini_func, void* tool_data)
         }
     };
 
+    if(tool::get_config().att_markers)
+    {
+#if defined(ROCPROFILER_HAS_ATT_MARKERS)
+        const auto& cfg          = tool::get_config();
+        marker_capture_directory = get_output_filename(cfg, fmt::format("sqtt_{}", getpid()), "");
+        tool::att_markers::CaptureOptions options{marker_capture_directory,
+                                             cfg.att_param_shader_engine_mask,
+                                             cfg.att_param_buffer_size,
+                                             {}};
+        for(const auto& index : rocprofiler::sdk::parse::tokenize(cfg.att_gpu_index, ","))
+            options.gpu_indices.emplace(std::stoll(index));
+        ROCP_FATAL_IF(!tool::att_markers::start(options)) << "Failed to start SQTT marker capture";
+#else
+        ROCP_FATAL << "--att-markers requires rocprofv3 built with rocprof-trace-decoder 0.3.0+";
+#endif
+    }
+
     auto callbacks = get_tracing_callbacks();
 
     if(core_supports_kind(ROCPROFILER_CALLBACK_TRACING_CODE_OBJECT))
@@ -4331,6 +4361,14 @@ generate_output(cleanup_mode _cleanup_mode, bool skip_output = false)
         cleanups.emplace_back([](cleanup_mode /*_mode*/) { tool_metadata->att_filenames.clear(); });
     }
 
+#if defined(ROCPROFILER_HAS_ATT_MARKERS)
+    if(!skip_output && marker_capture_bytes)
+    {
+        ++outdata.num_output;
+        outdata.num_bytes += *marker_capture_bytes;
+    }
+#endif
+
     ROCP_INFO << fmt::format("Number of services generating output: {} ({} kB)",
                              outdata.num_output,
                              (outdata.num_bytes / 1024));
@@ -4420,6 +4458,22 @@ generate_output(cleanup_mode _cleanup_mode, bool skip_output = false)
     if(tool::get_config().rocpd_output && outdata.num_output > 0 &&
        outdata.num_bytes >= tool::get_config().minimum_output_bytes)
     {
+        std::function<void(sqlite3*, const std::string&, const std::string&)> marker_output_writer;
+#if defined(ROCPROFILER_HAS_ATT_MARKERS)
+        if(marker_capture_bytes)
+            marker_output_writer =
+                [&](sqlite3* db, const std::string& guid, const std::string& suffix) {
+                    try
+                    {
+                        tool::att_markers::write(
+                            db, guid, suffix, marker_capture_directory, agents_output);
+                    } catch(const std::exception& e)
+                    {
+                        ROCP_ERROR << "Failed to import SQTT markers from "
+                                   << marker_capture_directory << ": " << e.what();
+                    }
+                };
+#endif
         tool::write_rocpd(tool::get_config(),
                           *tool_metadata,
                           agents_output,
@@ -4441,7 +4495,8 @@ generate_output(cleanup_mode _cleanup_mode, bool skip_output = false)
                           hipfile_output.get_generator(),
                           hip_event_output.get_generator(),
                           pc_sampling_host_trap_output.get_generator(),
-                          pc_sampling_stochastic_output.get_generator());
+                          pc_sampling_stochastic_output.get_generator(),
+                          marker_output_writer);
     }
 
     if(tool::get_config().otf2_output && outdata.num_output > 0 &&
@@ -4603,6 +4658,14 @@ tool_fini(void* /*tool_data*/)
     // skip output generation here to avoid overwriting files the detach phase already wrote.
     const bool skip_output = detach_output_generated;
 
+#if defined(ROCPROFILER_HAS_ATT_MARKERS)
+    if(tool::get_config().att_markers)
+    {
+        marker_capture_bytes = tool::att_markers::finish();
+        ROCP_ERROR_IF(!marker_capture_bytes)
+            << "Incomplete SQTT marker capture; skipping marker import";
+    }
+#endif
     generate_output(cleanup_mode::destroy, skip_output);
 
     if(destructors)
