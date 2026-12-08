@@ -129,6 +129,7 @@ foreach(
                 tensor_load_b8_overlap
                 tensor_load_b16_overlap
                 tensor_load_b32_overlap
+                tensor_load_b32_two_writers
                 tensor_load_b64_adjacent
                 tensor_load_multi
                 tensor_load_b32_rank2
@@ -200,7 +201,10 @@ foreach(
                 set(_includes fixtures/lds_fixture_macros.s)
                 set(_fixture_name ${_case})
                 set(_source fixtures/tensor_load.s)
-                if(_case STREQUAL "tensor_load_multi")
+                if(_case STREQUAL "tensor_load_b32_two_writers")
+                    set(_layout_options -DCONSAN_TENSOR_TWO_WRITERS=1)
+                    set(_exec 0x81000009)
+                elseif(_case STREQUAL "tensor_load_multi")
                     set(_layout_options
                         -DCONSAN_TENSOR_MULTI=1
                         -DCONSAN_TENSOR_PEER=32

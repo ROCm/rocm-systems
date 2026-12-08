@@ -903,11 +903,11 @@ For a conflicting cross-wave pair, the result is:
 access instructions. Selecting fewer sites reduces the number of access probes and
 the access recording space allocated per wave. Preparation first qualifies
 the complete original entry, including FLAT classification and barrier
-checks. It then numbers eligible native LDS instructions, Group-FLAT
-instructions, and direct-to-LDS loads together by original `.text` byte
-offset, starting at zero in each selected entry. FLAT exclusions consume no
-ordinal. Each selected entry needs at least one eligible access before
-sampling.
+checks. All eligible accesses share one ordinal sequence in original `.text`
+byte-offset order, starting at zero in each selected entry. This includes
+native LDS and Group-FLAT instructions, direct-to-LDS loads, async transfers,
+and tensor loads. FLAT exclusions consume no ordinal. Each selected entry
+needs at least one eligible access before sampling.
 
 The prepare CLI controls site selection with `--site-stride=N` and
 `--site-offset=R`. It selects an instruction when `ordinal % N == R`. Both
@@ -930,6 +930,11 @@ the eligible sites in order are `buffer_load_dword offen lds`,
 `buffer_load_dwordx4 offen lds`, `ds_read_b32`, and `ds_read_b128`.
 `--site-stride=4 --site-offset=1` selects only the second load, at original
 `.text` byte offset 104. Both peer reads execute without access probes.
+
+In the gfx1250 [`tensor_load_b32_overlap` fixture](../tests/patch/consan/fixtures/tensor_load.s),
+ordinals 0, 1, and 2 are the tensor load, the issuing wave's payload read,
+and the peer wave's byte read. With `--site-stride=3`, `--site-offset=1` selects
+the payload read and `--site-offset=2` selects the peer read.
 
 The analyzer's `entries[].site_selection` object describes the saved static
 selection for each selected entry.

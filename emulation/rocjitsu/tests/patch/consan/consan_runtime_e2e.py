@@ -72,6 +72,7 @@ CASES = (
     'tensor_load_b8_overlap',
     'tensor_load_b16_overlap',
     'tensor_load_b32_overlap',
+    'tensor_load_b32_two_writers',
     'tensor_load_b64_adjacent',
     'tensor_load_multi',
     'tensor_load_cell',
@@ -1148,13 +1149,26 @@ class Driver:
                 not row['records'] and row['loss'] == 0 for row in (writer, peer)
             )
             return
+        if fixture == 'tensor_load_b32_two_writers':
+            assert len(decoded['sites']) == 1
+            for base, row in zip((128, 132), (writer, peer)):
+                records = row['records']
+                assert row['loss'] == 0
+                assert sum(r['mask'].bit_count() for r in records) == 32
+                assert len({r['offset'] for r in records}) == len(records)
+                assert all(
+                    (r['site'], r['width'], r['flags']) == (site, 4, 8)
+                    and base <= r['offset'] < base + 512
+                    and (r['offset'] - base) % 4 == 0
+                    for r in records
+                )
+            return
         selected = {}
+        # First dispatch, workgroup X/wave/phase zero.
+        seed = 0x9E3779B9 ^ (site * 0x85EBCA6B)
         for lane in range(32):
-            # First dispatch, workgroup X/wave/phase zero. Group samples by
-            # first requesting lane, the recorder's quota allocation order.
-            value = (
-                (0x9E3779B9 ^ (site * 0x85EBCA6B) ^ lane) * 0x9E3779B9
-            ) & 0xFFFFFFFF
+            # Group samples by first requesting lane, the recorder's quota order.
+            value = ((seed ^ lane) * 0x9E3779B9) & 0xFFFFFFFF
             index = ((value ^ (value >> 16)) * (8 if multi else 1)) >> 32
             address = 128 + width * index
             if self.args.case == 'tensor_load_cell' and (address // 4) % 2 != 1:

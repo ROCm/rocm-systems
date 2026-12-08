@@ -171,12 +171,13 @@ int run(int argc, char **argv) {
   const bool flat_half = mode == "flat_half_values";
   const bool tensor_rank2 = mode == "tensor_load_b32_rank2";
   const bool tensor_multi = mode == "tensor_load_multi";
-  const uint32_t tensor_width = mode == "tensor_load_b8_overlap"     ? 1
-                                : mode == "tensor_load_b16_overlap"  ? 2
-                                : mode == "tensor_load_b64_adjacent" ? 8
-                                : mode == "tensor_load_b32_overlap" || tensor_multi || tensor_rank2
-                                    ? 4
-                                    : 0;
+  const bool tensor_two_writers = mode == "tensor_load_b32_two_writers";
+  const uint32_t tensor_width =
+      mode == "tensor_load_b8_overlap"                                                          ? 1
+      : mode == "tensor_load_b16_overlap"                                                       ? 2
+      : mode == "tensor_load_b64_adjacent"                                                      ? 8
+      : mode == "tensor_load_b32_overlap" || tensor_multi || tensor_rank2 || tensor_two_writers ? 4
+                                                                                                : 0;
   const bool async_transfer = mode == "async_to_lds_correct" || mode == "async_to_lds_unordered" ||
                               mode == "async_from_lds_correct" ||
                               mode == "async_from_lds_unordered";
@@ -263,8 +264,9 @@ int run(int argc, char **argv) {
     return 3;
   const uint32_t transfer_words = async_transfer ? 256u : (target == "gfx942" ? 64u : 320u);
   const uint32_t wave_count = (threads + wave_size - 1) / wave_size;
+  const uint32_t tensor_state_word = tensor_two_writers ? 128u : 8u;
   const uint32_t output_words =
-      tensor_width                     ? 8 + threads
+      tensor_width                     ? tensor_state_word + threads
       : (async_transfer || direct_lds) ? 2 * transfer_words + threads
       : uniform_subword                ? 4u
       : transpose_bits                 ? 4u * threads * workgroups
@@ -550,9 +552,9 @@ int run(int argc, char **argv) {
               << last_output[1] << '\n';
     if (tensor_width) {
       const uint32_t mask = tensor_width == 1 ? 0xffu : tensor_width == 2 ? 0xffffu : ~0u;
-      if ((last_output[3] & mask) != (0xf4c38167u & mask) ||
-          (tensor_width == 8 && last_output[4] != 0xb598273du) ||
-          (tensor_multi && last_output[5] != 0)) {
+      if (!tensor_two_writers && ((last_output[3] & mask) != (0xf4c38167u & mask) ||
+                                  (tensor_width == 8 && last_output[4] != 0xb598273du) ||
+                                  (tensor_multi && last_output[5] != 0))) {
         std::cerr << mode << " tensor payload mismatch\n";
         result = 23;
       }
@@ -561,7 +563,7 @@ int run(int argc, char **argv) {
                                                               : 0x81000009u;
       for (uint32_t tid = 0; tid < threads; ++tid) {
         const uint32_t updated = (exec >> (tid % wave_size)) & 1u;
-        if (last_output[8 + tid] != (0x1250c000u + tid + updated + 0x81000009u)) {
+        if (last_output[tensor_state_word + tid] != (0x1250c000u + tid + updated + 0x81000009u)) {
           std::cerr << mode << " tensor state mismatch at thread " << tid << '\n';
           result = 23;
           break;

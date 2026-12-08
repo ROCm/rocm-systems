@@ -246,11 +246,16 @@ rj_consan_tensor_load(u32 low, u32 high, u32 first_workitem, u32 stride, u32 wor
     output[wire::kRowTensorStatus / 4] |= status;
   if (status != wire::kTensorSampled)
     return;
-  const u32 serial = uniform(dispatch[wire::kContextSerial / 4]) ^
-                     uniform(dispatch[wire::kContextSerial / 4 + 1]);
-  const u32 seed = (serial ^ uniform(workgroup)) * 0x9e3779b9u;
-  u32 hash = (seed ^ wave ^ uniform(site) * 0x85ebca6bu ^
-              uniform(output[wire::kRowFinalPhase / 4]) ^ lane_id()) * 0x9e3779b9u;
+  const u32 serial_lo = uniform(dispatch[wire::kContextSerial / 4]);
+  const u32 serial_hi = uniform(dispatch[wire::kContextSerial / 4 + 1]);
+  const u32 phase = uniform(output[wire::kRowFinalPhase / 4]);
+  // Mix the dispatch and workgroup separately to decorrelate from workgroup
+  // selection. Mix the wave before XORing the lane to avoid permuting the same
+  // 32 samples across neighboring waves.
+  const u32 seed = (serial_lo * 0x9e3779b9u) ^ (serial_hi * 0x7feb352du) ^
+                   (uniform(workgroup) * 0x165667b1u) ^ (wave * 0xc2b2ae35u) ^
+                   (uniform(site) * 0x85ebca6bu) ^ (phase * 0x27d4eb2fu);
+  u32 hash = (seed ^ lane_id()) * 0x9e3779b9u;
   hash ^= hash >> 16;
   const u32 index = (u64{hash} * count) >> 32;
   record_access<false, false, true, true>(low, high, first_workitem, stride, workgroup, site,

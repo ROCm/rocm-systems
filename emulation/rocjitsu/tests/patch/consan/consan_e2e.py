@@ -263,6 +263,7 @@ class AnalysisDriver(Driver):
                 scenario, 0
             )
         tensor = case.startswith('tensor_load_')
+        tensor_two_writers = case == 'tensor_load_b32_two_writers'
         if tensor:
             pairs = int(case.endswith('_overlap'))
         if case.startswith('uniform_'):
@@ -302,13 +303,20 @@ class AnalysisDriver(Driver):
                 'loop_no_b0_sync_loss': 4,
             }.get(case, 0)
         raw = json.loads((self.directory / 'inspect.stdout').read_text())
+        if tensor_two_writers:
+            (execution,) = raw['executions']
+            writer, peer = execution['rows']
+            pairs = len(
+                {r['offset'] for r in writer['records']}
+                & {r['offset'] for r in peer['records']}
+            )
         if case == 'flat_load_alternate':
             low = raw['executions'][0]['rows'][1]['records'][0]['offset']
             rejected = int(low + 4 > 1024 or low % 4 != 0)
             pairs = int(not rejected and low == 1020)
         if case in CELL_CASES:
             pairs = expected_pairs(case)
-        status = 1 if pairs or collisions else 0
+        status = 1 if pairs or collisions or tensor_two_writers else 0
         # The dynamic loader's own trace records the analyzer's actual modules
         # without linking a runtime or adding a live-registry input to the tool.
         environment = self.environment | {'LD_DEBUG': 'files'}
@@ -462,7 +470,21 @@ class AnalysisDriver(Driver):
                     == analyzed['collision_lane_pairs']
                     == 0
                 )
-                if pairs:
+                if tensor_two_writers:
+                    assert analyzed['cross_wave_lane_pairs'] == pairs > 0
+                    assert analyzed['cross_wave_examples']
+                    for finding in analyzed['cross_wave_examples']:
+                        assert finding['ordering'] == 'unordered'
+                        assert finding['lane_pairs'] == 1
+                        left, right = finding['first'], finding['second']
+                        assert left['offset'] == right['offset']
+                        assert {left['wave'], right['wave']} == {0, 1}
+                        for participant in (left, right):
+                            assert participant['origin'] == 'tensor_to_lds'
+                            assert participant['mask_role'] == 'tensor_samples'
+                            assert participant['access'] == 'write'
+                            assert participant['width'] == 4
+                elif pairs:
                     (finding,) = analyzed['cross_wave_examples']
                     writer, reader = sorted(
                         (finding['first'], finding['second']), key=lambda p: p['wave']

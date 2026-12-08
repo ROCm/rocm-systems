@@ -26,13 +26,23 @@ CONSAN_KERNEL:
 #endif
   v_cmp_eq_u32 vcc_lo, 0, v0
   s_cmp_eq_u32 vcc_lo, 1
+#ifdef CONSAN_TENSOR_TWO_WRITERS
+  // Both waves use the same instruction. Their 128-dword tiles are offset by one dword.
+  s_mov_b32 s1, 128
+  s_cselect_b32 s1, s1, 132
+  s_mov_b32 s0, 1
+#else
   s_cselect_b32 s0, 1, 0
   s_mov_b32 s1, 128
+#endif
   s_mov_b32 s2, s4
   s_and_b32 s3, s5, 0x01ffffff
   s_or_b32 s3, s3, 0x80000000
   s_and_b32 s8, s6, 0x30000
-#ifdef CONSAN_TENSOR_MULTI
+#if defined(CONSAN_TENSOR_TWO_WRITERS)
+  s_mov_b32 s9, 0x800000
+  s_mov_b32 s11, 0x800000
+#elif defined(CONSAN_TENSOR_MULTI)
   s_mov_b32 s9, 0x70000
   s_mov_b32 s11, 0x80000
 #else
@@ -49,7 +59,11 @@ CONSAN_KERNEL:
 #endif
   s_mov_b64 s[14:15], 0
   s_mov_b32 vcc_lo, 0x81000009
+#ifdef CONSAN_TENSOR_TWO_WRITERS
+  s_cmp_eq_u32 s0, 1
+#else
   s_cmp_eq_u32 s1, 128
+#endif
   s_mov_b32 exec_lo, CONSAN_TENSOR_EXEC
   tensor_load_to_lds s[0:3], s[8:15]
   s_cselect_b32 s7, vcc_lo, 0
@@ -58,6 +72,11 @@ CONSAN_KERNEL:
   s_mov_b32 exec_lo, -1
   VECTOR_ADD v7, s7, v7
   v_lshlrev_b32 v2, 2, v0
+#ifdef CONSAN_TENSOR_TWO_WRITERS
+  // Keep the state output beyond the 128-dword source. The replay checks the
+  // write/write conflict without an LDS read of the unordered payload.
+  GLOBAL_STORE v2, v7, s[4:5] offset:512
+#else
   GLOBAL_STORE v2, v7, s[4:5] offset:32
 
   // Only the issuing wave checks payload. The peer value can be unordered.
@@ -79,6 +98,7 @@ CONSAN_KERNEL:
   DS_LOAD_U8 v6, v1 offset:CONSAN_TENSOR_PEER
   s_wait_dscnt 0
   s_mov_b32 exec_lo, -1
+#endif
   s_wait_storecnt 0
   s_endpgm
 .Lkernel_end:
