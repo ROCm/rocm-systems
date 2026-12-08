@@ -155,7 +155,12 @@ class TestCliBase(unittest.TestCase):
 
     # Commands whose sweep also accepts NOT_SUPPORTED. A write may legitimately
     # refuse a feature the ASIC lacks, but a read answering NOT_SUPPORTED is a
-    # regression the sweep should catch.
+    # regression the sweep should catch. Known set cases, per the driver team:
+    # - --perf-determinism: MI200 and MI300-series only (MI350 included).
+    # - --clk-limit MCLK on MI210: refused although OD_MCLK lists a range (under review).
+    # - --clk-level with an MI100 or MI210 in the host: a driver bug marks pp_dpm_*clk
+    #   writable where it is not, so other GPUs refuse MCLK/SOCCLK (FCLK with MI100).
+    # - --fan on SMU13 Radeon: fan control is an overdrive fan curve, not hwmon pwm1.
     NOT_SUPPORTED_TOLERANT_COMMANDS = {"set", "reset"}
 
     # Exit codes a single argument may also answer with, beyond NOT_SUPPORTED
