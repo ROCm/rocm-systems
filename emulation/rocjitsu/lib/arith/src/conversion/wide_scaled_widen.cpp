@@ -11,6 +11,7 @@
 #include "conversion/scaled_widen_impl.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_conversion.h"
+#include "rj_cpu/rj_cpu.h"
 #include <stdint.h>
 
 namespace {
@@ -60,14 +61,14 @@ int convert(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *
   const bool saturate = ByteScale && (flags & RJ_ARITH_FP16_OVFL) != 0;
   const bool flush_output = !ByteScale && (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) != 0;
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if ((exec_mask & (exec_mask - 1)) && cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if ((exec_mask & (exec_mask - 1)) && cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     wide_scaled_widen_x86_64_v4<Src, ByteScale>(Lanes, exec_mask, Dst, saturate, flush_output,
                                                 scale_shift, d, a, b[0]);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     wide_scaled_widen_x86_64_v3<Src, ByteScale>(Lanes, exec_mask, Dst, saturate, flush_output,
                                                 scale_shift, d, a, b[0]);
     return RJ_ARITH_SUCCESS;

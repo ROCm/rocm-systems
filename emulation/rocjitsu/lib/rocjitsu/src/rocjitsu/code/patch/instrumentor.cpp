@@ -86,6 +86,7 @@ struct Instrumentor::ResolvedPoints {
   std::vector<ProbeCallable> probes;
   std::vector<std::string> errors;
   std::optional<TextEditError> edit_error;
+  std::optional<CallableCapabilityError> callable_capability_error;
   // The object's kernel descriptors and the wave size they share. A probe-call
   // site is resolved only when there is at least one kernel and one wave size.
   std::vector<KernelDescriptorInfo> kernels;
@@ -124,14 +125,6 @@ std::optional<uint64_t> kernarg_preload_firmware_entry(const KernelDescriptorInf
     return std::nullopt;
   }
   return kernel.entry_text_offset + kFirmwareSkip;
-}
-
-bool requires_cdna5_valu_follower(const Instruction &inst) {
-  // These gfx1250/1251 permutes need an immediately issuing safe VALU.
-  // https://github.com/llvm/llvm-project/commit/0c8e5777423c2e657d7e5c61b2cc812253f9b3ec
-  const std::string_view mnemonic = inst.mnemonic();
-  return mnemonic == "v_perm_pk16_b4_u4" || mnemonic == "v_perm_pk16_b6_u4" ||
-         mnemonic == "v_perm_pk16_b8_u4";
 }
 
 // Ownership requires a complete descriptor inventory. The shared scanner and
@@ -1919,8 +1912,10 @@ cdna3_probe_sgpr_counts(const std::vector<std::unique_ptr<BasicBlock>> &blocks,
 std::optional<Instrumentor::EntryProloguePatch> Instrumentor::plan_entry_prologue(
     const std::vector<KernelDescriptorInfo> &kernels, std::optional<uint32_t> kernel_sgpr_count,
     const std::vector<BasicBlock *> &scope, const std::vector<ProbeCallable> &probes,
-    const std::vector<ProbeClobberSummary> &summaries, uint64_t cave_offset,
-    std::string *error_out) {
+    const std::vector<ProbeClobberSummary> &summaries, uint64_t cave_offset, std::string *error_out,
+    TrampolineBuildErrorCode *error_code) {
+  if (error_code)
+    *error_code = TrampolineBuildErrorCode::InvalidPlan;
   // DBI does not support multiple kernels, so neither does the prologue. Every
   // site that can ask for the storage passes an argument, and that path already
   // requires a single kernel to bound VGPR selection; this gate reports it
@@ -2082,9 +2077,12 @@ std::optional<Instrumentor::EntryProloguePatch> Instrumentor::plan_entry_prologu
           {.source_index = source_index, .sgpr = destination, .source_class = source_class});
     }
   }
-  const uint64_t branch_pc = patch.stub_offset + patch.words.size() * sizeof(uint32_t);
-  const auto simm16 = compute_sopp_branch_simm16(branch_pc, entry_offset);
+  EntryPrologueErrorCode branch_error = EntryPrologueErrorCode::InvalidPlan;
+  const std::optional<int16_t> simm16 =
+      plan_dbi_entry_branch(patch.stub_offset, patch.words.size(), entry_offset, &branch_error);
   if (!simm16) {
+    if (error_code && branch_error == EntryPrologueErrorCode::UnsupportedControlTransferRange)
+      *error_code = TrampolineBuildErrorCode::UnsupportedControlTransferRange;
     report(error_out, ("the entry-prologue stub is out of branch range of the kernel entry; the "
                        "entry prologue is required by " +
                        entry_storage_reader_list(probes))
@@ -2098,6 +2096,8 @@ std::optional<Instrumentor::EntryProloguePatch> Instrumentor::plan_entry_prologu
     return std::nullopt;
   }
   patch.words.push_back(branch.value());
+  if (error_code)
+    *error_code = TrampolineBuildErrorCode::None;
   return patch;
 }
 
@@ -2160,9 +2160,7 @@ public:
         has_cdna5_producer_ |=
             arch == rocjitsu::IsaFamily::Cdna5 && may_require_cdna5_valu_spacing(inst);
         unknown_cdna5_producer_ |=
-            arch == rocjitsu::IsaFamily::Cdna5 && may_require_cdna5_valu_spacing(inst) &&
-            inst.amdgpu_operation() != amdgpu::Operation::V_WMMA_F32_16X16X32_F16 &&
-            !inst.is_transcendental();
+            arch == rocjitsu::IsaFamily::Cdna5 && is_unsupported_cdna5_valu_producer(inst);
         has_cdna5_packed_permute_ |=
             arch == rocjitsu::IsaFamily::Cdna5 && requires_cdna5_valu_follower(inst);
       }
@@ -3483,6 +3481,13 @@ Instrumentor::ResolvedPoints Instrumentor::resolve_points() {
   };
 
   // All-or-nothing: per-point errors accumulate
+  size_t capability_errors = 0;
+  std::optional<CallableCapabilityError> first_capability_error;
+  const auto record_capability = [&](CallableCapabilityError code) {
+    ++capability_errors;
+    if (!first_capability_error)
+      first_capability_error = code;
+  };
   std::vector<ResolvedInstrumentationSite> sites;
   std::unordered_set<uint64_t> site_offsets;
   std::unordered_set<uint64_t> entry_offsets;
@@ -3572,6 +3577,13 @@ Instrumentor::ResolvedPoints Instrumentor::resolve_points() {
                              "per code object");
         continue;
       }
+      // Validate the callback itself before a guest capability can qualify for
+      // native fallback. An invalid callback must never be hidden by that gate.
+      const std::optional<size_t> index = resolve_probe_index(pt, perr);
+      if (!index) {
+        out.errors.push_back(std::move(perr));
+        continue;
+      }
       if (pt.kind == InstrumentationKind::KernelEntry) {
         // Only dispatch executes the entry stub. Guest backedges to the original
         // entry do not change the storage available to this callback.
@@ -3607,11 +3619,13 @@ Instrumentor::ResolvedPoints Instrumentor::resolve_points() {
         if (cdna5_spacing && callable_state_analysis_->has_cdna5_packed_permute()) {
           out.errors.emplace_back(
               "CDNA5 callable spacing cannot preserve packed permute adjacency");
+          record_capability(CallableCapabilityError::UnsupportedSpacing);
           continue;
         }
         if (cdna5_spacing && callable_state_analysis_->unknown_cdna5_producer()) {
           out.errors.emplace_back(
               "CDNA5 callable spacing does not admit an unknown matrix producer");
+          record_capability(CallableCapabilityError::UnsupportedProducer);
           continue;
         }
         if (pt.kind == InstrumentationKind::AfterInst &&
@@ -3648,11 +3662,6 @@ Instrumentor::ResolvedPoints Instrumentor::resolve_points() {
           continue;
         }
       }
-      auto index = resolve_probe_index(pt, perr);
-      if (!index) {
-        out.errors.push_back(std::move(perr));
-        continue;
-      }
       site->probe_index = *index;
       site->probe_args = pt.probe_args;
     }
@@ -3664,6 +3673,8 @@ Instrumentor::ResolvedPoints Instrumentor::resolve_points() {
   if (out.errors.empty()) {
     out.sites = std::move(sites);
   } else {
+    if (capability_errors == out.errors.size())
+      out.callable_capability_error = first_capability_error;
     out.probes.clear(); // all-or-nothing: no partial registry on failure.
   }
   return out;
@@ -3806,6 +3817,7 @@ InstrumentedCodeObjectDebug Instrumentor::patch_entries() {
       ValidationResult validation = validator.validate_points();
       if (!validation.errors.empty()) {
         result.errors = std::move(validation.errors);
+        result.callable_capability_error = validation.callable_capability_error;
         return result;
       }
       sites.insert(sites.end(), std::make_move_iterator(validation.sites.begin()),
@@ -3849,6 +3861,8 @@ InstrumentedCodeObjectDebug Instrumentor::patch_entries() {
     if (!planned.errors.empty()) {
       result.errors = std::move(planned.errors);
       result.edit_error = std::move(planned.edit_error);
+      result.trampoline_error = planned.trampoline_error;
+      result.callable_capability_error = planned.callable_capability_error;
       return result;
     }
     cursor = plans[index].cave_end;
@@ -3867,16 +3881,19 @@ InstrumentedCodeObjectDebug Instrumentor::patch_entries() {
     }
     for (const AppliedSite &site : plan.applied) {
       if (site.site->kind == InstrumentationKind::KernelEntry) {
-        if (!plan.prologue) {
+        if (!plan.prologue || plan.prologue->words.empty()) {
           result.errors.emplace_back("kernel entry callback has no entry stub");
           return result;
         }
-        const uint64_t branch_pc =
-            plan.prologue->stub_offset + (plan.prologue->words.size() - 1) * sizeof(uint32_t);
+        EntryPrologueErrorCode branch_error = EntryPrologueErrorCode::InvalidPlan;
         const std::optional<int16_t> displacement =
-            compute_sopp_branch_simm16(branch_pc, site.trampoline_offset);
+            plan_dbi_entry_branch(plan.prologue->stub_offset, plan.prologue->words.size() - 1,
+                                  site.trampoline_offset, &branch_error);
         if (!displacement) {
           result.errors.emplace_back("kernel entry callback is outside its stub's branch range");
+          if (result.errors.size() == 1 &&
+              branch_error == EntryPrologueErrorCode::UnsupportedControlTransferRange)
+            result.trampoline_error = TrampolineBuildErrorCode::UnsupportedControlTransferRange;
           return result;
         }
         const util::FailureOr<uint32_t> branch = build_s_branch(*displacement, arch_);
@@ -4142,12 +4159,14 @@ Instrumentor::ValidationResult Instrumentor::validate_points() {
     const InstrumentedCodeObjectDebug validation = patch_entries();
     entry_validation_ = nullptr;
     result.errors = validation.errors;
+    result.callable_capability_error = validation.callable_capability_error;
     return result;
   }
   ResolvedPoints resolved = resolve_points();
   ValidationResult result;
   result.errors = std::move(resolved.errors);
   result.edit_error = std::move(resolved.edit_error);
+  result.callable_capability_error = resolved.callable_capability_error;
   result.sites = std::move(resolved.sites);
   return result;
 }
@@ -4213,6 +4232,7 @@ InstrumentedCodeObjectDebug Instrumentor::patch_with_debug_summaries() {
   if (!resolved.errors.empty()) {
     result.errors = std::move(resolved.errors);
     result.edit_error = std::move(resolved.edit_error);
+    result.callable_capability_error = resolved.callable_capability_error;
     return result;
   }
 
@@ -4431,10 +4451,14 @@ InstrumentedCodeObjectDebug Instrumentor::patch_with_debug_summaries() {
       sites, [](const auto &site) { return site.kind == InstrumentationKind::KernelEntry; });
   if (probes_read_entry_storage(resolved.probes) || has_entry_callback) {
     std::string err;
+    TrampolineBuildErrorCode entry_error = TrampolineBuildErrorCode::InvalidPlan;
     entry_patch = plan_entry_prologue(kernels, kernel_sgpr_count, liveness_scope, resolved.probes,
-                                      probe_summaries, cave_cursor, &err);
+                                      probe_summaries, cave_cursor, &err, &entry_error);
     if (!entry_patch) {
       result.errors.push_back(std::move(err));
+      if (result.errors.size() == 1 &&
+          entry_error == TrampolineBuildErrorCode::UnsupportedControlTransferRange)
+        result.trampoline_error = entry_error;
       return result;
     }
     entry_storage_base = entry_patch->storage_base;
@@ -4464,6 +4488,7 @@ InstrumentedCodeObjectDebug Instrumentor::patch_with_debug_summaries() {
 
   std::vector<AppliedSite> applied;
   applied.reserve(sites.size());
+  size_t range_errors = 0;
   // Allocate offsets for each site. Trampoline size is highly dependent on the
   // plan (inlined assembly? spills? arguments passed?) so set up the plan first.
   // Then build the trampoline based on the plan.
@@ -4471,6 +4496,7 @@ InstrumentedCodeObjectDebug Instrumentor::patch_with_debug_summaries() {
     const uint64_t trampoline_offset = cave_cursor;
     std::string err;
     std::optional<TrampolineBytes> bytes;
+    TrampolineBuildErrorCode build_error = TrampolineBuildErrorCode::InvalidPlan;
     AppliedSite record{&site, trampoline_offset, {}};
 
     // If this site calls a probe, then we need to know what registers it will
@@ -4732,7 +4758,7 @@ InstrumentedCodeObjectDebug Instrumentor::patch_with_debug_summaries() {
       }
 
       // Get trampoline from TrampolineBuilder
-      bytes = TrampolineBuilder::emit_probe_call(plan, &err);
+      bytes = TrampolineBuilder::emit_probe_call(plan, &err, &build_error);
       if (plan.returns_to_kernel) {
         record.return_target = plan.return_target;
       }
@@ -4756,13 +4782,15 @@ InstrumentedCodeObjectDebug Instrumentor::patch_with_debug_summaries() {
         result.errors.push_back(std::move(err));
         continue;
       }
-      bytes = TrampolineBuilder::build(plan, &err);
+      bytes = TrampolineBuilder::build(plan, &err, &build_error);
       if (plan.returns_to_kernel) {
         record.return_target = plan.return_target;
       }
     }
 
     if (!bytes) {
+      if (build_error == TrampolineBuildErrorCode::UnsupportedControlTransferRange)
+        ++range_errors;
       result.errors.push_back(std::move(err));
       continue;
     }
@@ -4775,6 +4803,9 @@ InstrumentedCodeObjectDebug Instrumentor::patch_with_debug_summaries() {
 
   // All-or-nothing: bail before mutating the patcher if any site failed.
   if (!result.errors.empty()) {
+    if (range_errors == result.errors.size()) {
+      result.trampoline_error = TrampolineBuildErrorCode::UnsupportedControlTransferRange;
+    }
     return result;
   }
 
@@ -4812,12 +4843,19 @@ InstrumentedCodeObjectDebug Instrumentor::patch_with_debug_summaries() {
   anchor_edits.reserve(applied.size());
   for (const AppliedSite &applied_site : applied) {
     if (applied_site.site->kind == InstrumentationKind::KernelEntry) {
-      const uint64_t branch_pc =
-          entry_patch->stub_offset + (entry_patch->words.size() - 1) * sizeof(uint32_t);
+      if (!entry_patch || entry_patch->words.empty()) {
+        result.errors.emplace_back("kernel-entry callback has no entry stub");
+        return result;
+      }
+      EntryPrologueErrorCode branch_error = EntryPrologueErrorCode::InvalidPlan;
       const std::optional<int16_t> target =
-          compute_sopp_branch_simm16(branch_pc, applied_site.trampoline_offset);
+          plan_dbi_entry_branch(entry_patch->stub_offset, entry_patch->words.size() - 1,
+                                applied_site.trampoline_offset, &branch_error);
       if (!target) {
         result.errors.emplace_back("kernel-entry callback is outside the stub's branch range");
+        if (result.errors.size() == 1 &&
+            branch_error == EntryPrologueErrorCode::UnsupportedControlTransferRange)
+          result.trampoline_error = TrampolineBuildErrorCode::UnsupportedControlTransferRange;
         return result;
       }
       auto record_error = [&](std::string_view message) { result.errors.emplace_back(message); };

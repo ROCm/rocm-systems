@@ -7,6 +7,7 @@
 
 #include "common/validation.h"
 #include "rj_arith/detail/rj_arith_wmma.h"
+#include "rj_cpu/rj_cpu.h"
 #include "wmma/swmmac_integer_impl.h"
 
 #include <stdint.h>
@@ -30,13 +31,13 @@ int swmmac(uint64_t flags, uint32_t mode, uint32_t *const *d, const uint32_t *co
     dest[reg] = WaveSize == 64 ? d[reg % 4] + 32 * (reg / 4) : d[reg];
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     rocjitsu::arith::swmmac_integer_x86_64_v4<Bits, K, WaveSize>(mode, dest, a, b, index);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     rocjitsu::arith::swmmac_integer_x86_64_v3<Bits, K, WaveSize>(mode, dest, a, b, index);
     return RJ_ARITH_SUCCESS;
   }

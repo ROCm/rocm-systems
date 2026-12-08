@@ -1032,6 +1032,14 @@ TEST(rocrtstFunc, VirtMemory_Interprocess_HostPool_Test) {
     RunCustomTestEpilog(&vmt);
 }
 
+// ROCM-35365: needs three GPUs. Skips otherwise.
+TEST(rocrtstFunc, VirtMemory_Interprocess_PeerGpu_HostAccess_Test) {
+    if (rocrtst::SkipOnWsl("CPU-agent vmem set_access unavailable on WSL/DXG")) return;
+    VirtMemoryTestInterProcess vmt(PoolType::kPeerGpuHostAccess);
+    if (!RunCustomTestProlog(&vmt)) return;
+    RunCustomTestEpilog(&vmt);
+}
+
 TEST(rocrtstFunc, VirtMemory_FabricExport_Readiness_Test) {
   VirtMemoryTestBasic vmt;
   if (!RunCustomTestProlog(&vmt)) return;

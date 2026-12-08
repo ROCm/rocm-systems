@@ -9,6 +9,7 @@
 #include "fp/div_fmas_impl.h"
 #include "fp/float_output.h"
 #include "rj_arith/detail/rj_arith_fp.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <stdint.h>
 
@@ -137,20 +138,20 @@ int run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
   if constexpr (Width == 32 && !Cdna) {
-    if (!condition && rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4) &&
+    if (!condition && rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4) &&
         rocjitsu::arith::div_fmas_exact_x86_64_v4(flags, exec_mask, d[0], a[0], b[0], c[0],
                                                   fp_status, mode)) {
       return RJ_ARITH_SUCCESS;
     }
   }
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     rocjitsu::arith::div_fmas_x86_64_v4<Width>(exec_mask, mode, d, a, b, c, condition, flags,
                                                report ? fp_status : nullptr, quiet_nan, Cdna);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     rocjitsu::arith::div_fmas_x86_64_v3<Width>(exec_mask, mode, d, a, b, c, condition, flags,
                                                report ? fp_status : nullptr, quiet_nan, Cdna);
     return RJ_ARITH_SUCCESS;

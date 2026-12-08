@@ -10,6 +10,7 @@
 #include "math/trig_preop.h"
 #include "common/validation.h"
 #include "rj_arith/detail/rj_arith_math.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <stdint.h>
 
@@ -97,14 +98,14 @@ int run(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *d,
     return RJ_ARITH_SUCCESS;
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     rocjitsu::arith::trig_preop_x86_64_v4<Rdna3>(
         exec_mask, mode, flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS, d, a[1], b[0]);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     rocjitsu::arith::trig_preop_x86_64_v3<Rdna3>(
         exec_mask, mode, flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS, d, a[1], b[0]);
     return RJ_ARITH_SUCCESS;

@@ -476,6 +476,14 @@ jobs:
               "-DROCJITSU_CTS_GUEST_INPUTS=${RUNNER_TEMP}/vfio-cts/images/inputs.json"
               -DRJ_INSTALL_TESTS=ON
             )
+          elif [[ "${{ matrix.name }}" == tsan ]]; then
+            # Build the VFIO server and its core tests under ThreadSanitizer.
+            # That races the mapped video-memory accesses (VramStore and the
+            # L2 line fill) and runs the vfio-user benchmark check against a
+            # sanitized server. It does not race mapped guest memory: those
+            # tests need the socket client, which lives in the system CTS, and
+            # the system CTS runs only in Release, without a sanitizer.
+            CMAKE_CONFIG_FLAGS+=(-DROCJITSU_ENABLE_VFIO=ON)
           fi
 
           CXXFLAGS=""
@@ -519,6 +527,15 @@ jobs:
             -R 'FaultDropBarrier' --no-tests=error --output-on-failure -j
           ctest --test-dir "${ROCJITSU_BUILD_DIR}" \
             -R 'FaultMutationCli|FaultLdsCli|CdnaLdsCli' --no-tests=error --output-on-failure -j
+          # The vfio-user benchmark check registers only when the SDK clang
+          # builds its kernels, so a kernel that stops building would remove
+          # the test instead of failing it. Require it by name in the lanes
+          # that enable VFIO. It has to run: a list-only selection exits zero
+          # even when it is empty.
+          if [[ "${{ matrix.name }}" == release || "${{ matrix.name }}" == tsan ]]; then
+            ctest --test-dir "${ROCJITSU_BUILD_DIR}" \
+              -R '^RocjitsuVfioUserBenchVerify$' --no-tests=error --output-on-failure
+          fi
 
           echo "${ROCJITSU_BUILD_DIR}/tools/rocjitsu" >> "${GITHUB_PATH}"
           echo "CXXFLAGS=" >> "${GITHUB_ENV}"
@@ -540,7 +557,7 @@ jobs:
 
       # Debug retains callable inline definitions that optimized builds can hide.
       # Check both compilers without building the simulator or enabling sanitizers.
-      - name: Check Debug arithmetic symbol isolation
+      - name: Check Debug arithmetic and array symbol isolation
         if: matrix.name == 'release' || matrix.name == 'ubsan-gcc'
         env:
           ARITH_DEBUG_CC: ${{ matrix.name == 'ubsan-gcc' && 'gcc' || 'clang' }}
@@ -552,9 +569,9 @@ jobs:
             -DCMAKE_CXX_COMPILER="${ARITH_DEBUG_CXX}" \
             -DBUILD_TESTING=ON -DROCM_PATH= \
             -DFETCHCONTENT_BASE_DIR="${RUNNER_TEMP}/arith-deps"
-          cmake --build "${RUNNER_TEMP}/arith-debug" --target rj_arith
-          ctest --test-dir "${RUNNER_TEMP}/arith-debug/lib/arith/tests" \
-            -R '^rj_arith\.baseline_linkage$' --no-tests=error --output-on-failure
+          cmake --build "${RUNNER_TEMP}/arith-debug" --target rj_arith rj_array
+          ctest --test-dir "${RUNNER_TEMP}/arith-debug" \
+            -R '^(rj_arith\.baseline_linkage|rj_array\.isa_symbols)$' --no-tests=error --output-on-failure
 
       - name: Require ConSan unit, integration, and simulated end-to-end coverage
         if: matrix.name == 'release' || matrix.name == 'ubsan-gcc'

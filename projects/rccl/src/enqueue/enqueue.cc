@@ -929,6 +929,17 @@ static size_t g_rcclScheduleCollEstimateVisits;
 static bool g_rcclLaunchPrepareStopAfterPlanning;
 #endif
 
+// The collective is over budget. With work already in the plan it waits for the next plan;
+// in an empty plan it will never fit.
+static ncclResult_t collOverBudget(struct ncclKernelPlan* plan, struct ncclTaskColl* task, int nChannels,
+                                   struct ncclKernelPlanBudget* budget) {
+  if (plan->workBytes != 0) return ncclSuccess;
+  WARN("%s with %d channels does not fit an empty kernel plan (%zd bytes of kernel args); "
+       "lower NCCL_MAX_NCHANNELS",
+       ncclFuncToString(task->func), nChannels, budget->inArgsBytes);
+  return ncclInvalidUsage;
+}
+
 static ncclResult_t scheduleCollTasksToPlan(struct ncclComm* comm, struct ncclKernelPlan* plan,
                                             struct ncclKernelPlanBudget* budget) {
   struct ncclKernelPlanner* planner = &comm->planner;
@@ -1069,7 +1080,7 @@ static ncclResult_t scheduleCollTasksToPlan(struct ncclComm* comm, struct ncclKe
       int nChannels = task->nMaxChannels;
       // Ensure room for worst case of one new batch per channel
       if (!ncclTestBudget(budget, plan->nWorkBatches + nChannels, plan->workBytes + workNode->size)) {
-        return ncclSuccess;
+        return collOverBudget(plan, task, nChannels, budget);
       }
 
       size_t globalBytesPerElement = elementSize * ncclFuncMaxSendRecvCount(task->func, comm->nRanks, 1);
@@ -1122,7 +1133,7 @@ static ncclResult_t scheduleCollTasksToPlan(struct ncclComm* comm, struct ncclKe
 
       // Ensure room for worst case of one new batch per channel
       if (!ncclTestBudget(budget, plan->nWorkBatches + nChannels, plan->workBytes + workNode->size)) {
-        return ncclSuccess;
+        return collOverBudget(plan, task, nChannels, budget);
       }
 
       devWork->channelLo = channelId;
@@ -1251,7 +1262,7 @@ static ncclResult_t scheduleCollTasksToPlan(struct ncclComm* comm, struct ncclKe
       plan->channelMask.masks[maskIdx] |= (1ull << relativeIdx);
     }
 #if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
-    plan->threadPerBlock = rcclPlanThreadsPerBlock(comm, task->nWarps);
+    plan->threadPerBlock = std::max(plan->threadPerBlock, rcclPlanThreadsPerBlock(comm, task->nWarps));
 #else
     plan->threadPerBlock = std::max(plan->threadPerBlock, 192 /* 3*WARP_SIZE */);
 #endif
@@ -3489,7 +3500,7 @@ static ncclResult_t topoGetAlgoInfo(struct ncclComm* comm, struct ncclTaskColl* 
   int remoteFlushChannels = 0;
   if (!isTunerMatchFound && info->algorithm != NCCL_ALGO_PAT) {
     rcclUpdateCollectiveAlgorithm(comm, nBytes, info, table);
-    rcclUpdateCollectiveProtocol(comm, nBytes, info);
+    rcclUpdateCollectiveProtocol(comm, nBytes, info, table);
     remoteFlushChannels = rcclUpdateRemoteFlushAlgoProto(comm, nBytes, info, table);
   }
   rcclSetPipelining(comm, nBytes, info);
@@ -5262,7 +5273,7 @@ static ncclResult_t taskAppend(struct ncclComm* comm, struct ncclInfo* info) {
         // windows (ceAvailable && ((CTAPolicy & ZERO) || force)) and forced CE on
         // unregistered buffers (ceAllReduceFits), each with !hasSysmemSegment -- so
         // decision.algo == RCCL_CE_REGISTERED <=> the CE branches below would fire.
-        if (info->decision.algo == RCCL_CE_REGISTERED) {
+        if (rcclEnqueueUsesCe(info->coll, info->decision.algo)) {
           INFO(NCCL_INIT, "Taking CE collective path for %s",
                info->coll == ncclFuncAllReduce ? "AllReduce" : "ReduceScatter");
           NCCLCHECK(ceCollTaskAppend(comm, info, sendWin, recvWin, /*ddaRecvBase=*/nullptr, /*ddaPeerBases=*/nullptr,
@@ -5273,7 +5284,7 @@ static ncclResult_t taskAppend(struct ncclComm* comm, struct ncclInfo* info) {
         // hierCeAvailable is AllGather/AlltoAll/AlltoAllv-only (ncclHierCeAvailable rejects
         // AllReduce / ReduceScatter), so it never affects this branch.
       } else if ((allGatherDecided || alltoAllDecided) &&
-                 (info->decision.algo == RCCL_CE_REGISTERED || info->decision.algo == RCCL_CE_SCRATCH)) {
+                 rcclEnqueueUsesCe(info->coll, info->decision.algo)) {
         // AllGather / AlltoAll CE was chosen once by rcclSelect*(); honor it so
         // decision and dispatch agree. Non-CE (Direct) falls through to the
         // shared funnel below.

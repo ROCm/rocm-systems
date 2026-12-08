@@ -9,6 +9,7 @@
 #include "fp/float_output.h"
 #include "register/dpp.h"
 #include "rj_arith/detail/rj_arith_fp.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <stdint.h>
 
@@ -98,9 +99,9 @@ int run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
   constexpr bool cdna_numeric = Cdna && !Gfx950;
   bool cdna_vector = false;
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  cdna_vector = Cdna && rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3);
+  cdna_vector = Cdna && rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3);
 #elif defined(RJ_ARITH_HAVE_X86_64_V4)
-  cdna_vector = Cdna && rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4);
+  cdna_vector = Cdna && rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4);
 #endif
   if ((flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) && !cdna_vector) {
     return run_flushed<Width, Rdna3, Cdna, Gfx950>(flags, exec_mask, mode, d, a, b, c,
@@ -151,7 +152,7 @@ int run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
       flags | (cdna_numeric ? RJ_ARITH_FP_IEEE_MODE : 0);
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
   if ((Width != 16 || Cdna || !(flags & RJ_ARITH_FP_ROUND_MASK)) &&
-      rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+      rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     // Read status operands before the numeric stores, which may alias sources.
     if (report && (!Rdna3 || Cdna)) {
       exceptions =
@@ -167,7 +168,7 @@ int run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d,
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
   if ((Width != 16 || Cdna || !(flags & RJ_ARITH_FP_ROUND_MASK)) &&
-      rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+      rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     if (report && (!Rdna3 || Cdna)) {
       exceptions =
           rocjitsu::arith::fixup_exceptions_x86_64_v3<Width>(exec_mask, mode, a, b, c, flags, Cdna);

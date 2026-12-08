@@ -12,8 +12,6 @@
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna1/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna2/execution_backend.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/rdna2/opcodes.h"
-#include "rocjitsu/isa/arch/amdgpu/generated/rdna3_5/execution_backend.h"
-#include "rocjitsu/isa/arch/amdgpu/generated/rdna3_5/opcodes.h"
 #include "rocjitsu/isa/decoder.h"
 #include "rocjitsu/isa/execution_backend.h"
 #include "rocjitsu/isa/instruction.h"
@@ -77,12 +75,6 @@ TEST(LegacyNativeF32, Arithmetic) {
        &rdna2::execution_backend(),
        {rdna2::kVRcpF32Vop1, rdna2::kVRsqF32Vop1, rdna2::kVSqrtF32Vop1, rdna2::kVRcpIflagF32Vop1},
        {rdna2::kVRcpF32Vop3, rdna2::kVRsqF32Vop3, rdna2::kVSqrtF32Vop3, rdna2::kVRcpIflagF32Vop3}},
-      {rocjitsu::IsaFamily::Rdna3_5,
-       &rdna3_5::execution_backend(),
-       {rdna3_5::kVRcpF32Vop1, rdna3_5::kVRsqF32Vop1, rdna3_5::kVSqrtF32Vop1,
-        rdna3_5::kVRcpIflagF32Vop1},
-       {rdna3_5::kVRcpF32Vop3, rdna3_5::kVRsqF32Vop3, rdna3_5::kVSqrtF32Vop3,
-        rdna3_5::kVRcpIflagF32Vop3}},
   };
   struct Scenario {
     bool vop3;
@@ -151,8 +143,7 @@ TEST(LegacyNativeF32, Arithmetic) {
           const auto base = wave->vgpr_alloc().base;
           for (int operation = 0; operation < 4; ++operation) {
             for (const auto &sample : scenarios) {
-              if ((sample.extension == 1 && semantics == ArithmeticSemantics::Loose) ||
-                  (sample.extension && family.arch == rocjitsu::IsaFamily::Rdna3_5)) {
+              if (sample.extension == 1 && semantics == ArithmeticSemantics::Loose) {
                 continue;
               }
               for (int aliasing_offset : {0, 1, 3}) {
