@@ -2026,7 +2026,10 @@ struct MergeEntry {
   size_t size;
 };
 
-uint8_t MergeByte(int buf, size_t i) { return static_cast<uint8_t>(i * 31 + buf * 17 + 5); }
+// Mixes the high address bits, so ranges a power of two apart (such as 512 KiB) hold different bytes.
+uint8_t MergeByte(int buf, size_t i) {
+  return static_cast<uint8_t>((i * 2654435761u >> 13) + buf * 17 + 5);
+}
 
 // Runs `entries` as one batch and checks every byte of the four allocations against a host model.
 // The destination ranges must be disjoint from each other and from every source range.

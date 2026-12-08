@@ -3083,14 +3083,15 @@ static bool validateBatchWaitSignal(const hipExtMemcpyWait* wait,
 }
 
 // ================================================================================================
-// Merges adjacent copies of a batch into one op, since the host cost is per copy (the engine planner for
-// SDMA copies, the dispatch descriptors for shader copies). Only copies whose path (shader or SDMA) is
-// known here merge: peer-to-peer and device-to-device ones, not imported (IPC/VMM) memory, swap or
-// indirect entries, nor batches with waits or signals. The part, the copy and the result must take the
-// same path. Shader copies merge only from kMinEntriesToMergeShader entries: in a smaller batch the
-// larger copies leave the GPU fewer work groups. ROCr sends copies with the same source and size to
-// several destinations as one broadcast packet, which merged copies lose, so its SDMA batch copy merges
-// only from kMinEntriesToMergeRocr entries; ABCE merges at any size.
+// Merges adjacent copies of a batch into one op, since the host cost is per copy (the engine
+// planner for SDMA copies, the dispatch descriptors for shader copies). Only copies whose path
+// (shader or SDMA) is known here merge: peer-to-peer and device-to-device ones, not imported
+// (IPC/VMM) or host-direct memory, swap or indirect entries, nor batches with waits or signals. The
+// part, the copy and the result must take the same path. Shader copies merge only from
+// kMinEntriesToMergeShader entries: in a smaller batch the larger copies leave the GPU fewer work
+// groups. ROCr sends copies with the same source and size to several destinations as one broadcast
+// packet, which merged copies lose, so its SDMA batch copy merges only from kMinEntriesToMergeRocr
+// entries; ABCE merges at any size.
 class BatchCopyMerger {
  public:
   BatchCopyMerger(size_t count, size_t maxSize, const hipExtMemcpyAttributes* attrs,
@@ -3115,7 +3116,7 @@ class BatchCopyMerger {
     if (!enabled_) return false;
     const bool sdma = onSdma(isP2P, size, metadata);
     if (!(sdma ? sdmaBatch_ : shaderBatch_) || (interleaved_ && !sdma)) return false;
-    if (imported(*src) || imported(*dst) ||
+    if (imported(*src) || imported(*dst) || hostDirect(*src) || hostDirect(*dst) ||
         !(isP2P || (getMemoryType(src) == hipMemoryTypeDevice &&
                     getMemoryType(dst) == hipMemoryTypeDevice))) {
       return false;
@@ -3145,6 +3146,13 @@ class BatchCopyMerger {
   static constexpr size_t kSlots = 64;
   static constexpr size_t kProbes = 32;
 
+  static constexpr size_t kHostDirectSlots = 32;
+
+  struct HostDirect {
+    const amd::Memory* mem = nullptr;
+    bool direct = false;
+  };
+
   struct Slot {
     const amd::Memory* src = nullptr;
     const amd::Memory* dst = nullptr;
@@ -3154,6 +3162,17 @@ class BatchCopyMerger {
 
   // Imported memory can have another physical owner than its device view, which changes the copy path.
   static bool imported(const amd::Memory& mem) { return mem.ipcShared() || mem.vmmImported(); }
+
+  // Memory the backend accesses directly from the host (such as fine-grained system memory) makes the
+  // copy path depend on size, which the predicate below does not mirror. Cached per memory object.
+  bool hostDirect(amd::Memory& mem) {
+    HostDirect& entry = hostDirect_[(reinterpret_cast<uintptr_t>(&mem) >> 6) % kHostDirectSlots];
+    if (entry.mem != &mem) {
+      const device::Memory* devMem = mem.getDeviceMemory(*mem.getContext().devices()[0]);
+      entry = {&mem, devMem == nullptr || devMem->isHostMemDirectAccess()};
+    }
+    return entry.direct;
+  }
 
   // Mirrors KernelBlitManager::useShaderCopyBufferPath for a non-imported copy between device memory:
   // a device-to-device copy takes the shader unless SDMA is preferred, a peer-to-peer copy by size.
@@ -3216,6 +3235,7 @@ class BatchCopyMerger {
   size_t misses_ = 0;  //!< Entries among the first kProbes that did not continue the last op
   size_t hits_ = 0;    //!< Entries merged through the table
   Slot slots_[kSlots];
+  HostDirect hostDirect_[kHostDirectSlots];
 };
 
 // ================================================================================================
