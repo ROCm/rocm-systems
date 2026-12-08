@@ -1130,7 +1130,8 @@ fn read_node(
             "incomplete native SDMA metadata",
         ));
     }
-    let sdma_ip = sdma_version(drm, render)?;
+    let sdma_ip = ip_version(drm, render, 42)?;
+    let gc_ip = ip_version(drm, render, 11)?;
     // This transport publishes monotonic 64-bit byte indices and 64-bit
     // doorbells across the supported GFX9–GFX12 native targets. GFX9 uses
     // ROCr's SDMA v4 packet path, so its IP version must match that dialect.
@@ -1254,6 +1255,7 @@ fn read_node(
                 gfx_major: gfx / 10000,
                 gfx_minor: (gfx / 100) % 100,
                 gfx_stepping: gfx % 100,
+                gc_ip,
                 target_profile: queues.target_profile,
                 unique_id,
                 hive_id,
@@ -1426,24 +1428,24 @@ pub(super) fn can_access_local_memory(consumer: &Endpoint, owner: &Endpoint) -> 
             }))
 }
 
-fn sdma_version(drm: &str, render: u32) -> Result<Option<(u32, u32, u32)>, Error> {
+fn ip_version(drm: &str, render: u32, block: u32) -> Result<Option<(u32, u32, u32)>, Error> {
     let path = StackPath::new(format_args!(
-        "{drm}/renderD{render}/device/ip_discovery/die/0/42/0"
+        "{drm}/renderD{render}/device/ip_discovery/die/0/{block}/0"
     ))?;
     match File::open(path.path()) {
         Ok(_) => (),
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(native_error("SDMA metadata open", e)),
+        Err(e) => return Err(native_error("GPU IP metadata open", e)),
     }
     let mut version = [0u32; 3];
     for (i, name) in ["major", "minor", "revision"].into_iter().enumerate() {
         let value = scalar(format_args!(
-            "{drm}/renderD{render}/device/ip_discovery/die/0/42/0/{name}"
+            "{drm}/renderD{render}/device/ip_discovery/die/0/{block}/0/{name}"
         ))?;
         version[i] = u32::try_from(value)
             .ok()
             .filter(|v| *v <= 255)
-            .ok_or_else(|| error(ErrorKind::InvalidData, "invalid SDMA IP version"))?;
+            .ok_or_else(|| error(ErrorKind::InvalidData, "invalid GPU IP version"))?;
     }
     Ok(Some((version[0], version[1], version[2])))
 }
@@ -1580,6 +1582,26 @@ mod tests {
         fn drop(&mut self) {
             std::fs::remove_dir_all(&self.0).unwrap();
         }
+    }
+
+    #[test]
+    fn graphics_core_identity_is_optional_and_independent_of_compiler_target() {
+        let fixture = Fixture::new();
+        let (root, drm) = fixture.roots();
+        let id = [1, 0, 0, 0, 42, 0, 0, 0, 123, 0, 0, 0, 0, 0, 0, 0];
+        let endpoint = open_endpoint(&root, &drm, id).unwrap();
+        assert_eq!(endpoint.gpu().unwrap().gc_ip, None);
+        let gc = fixture
+            .0
+            .join("drm/renderD128/device/ip_discovery/die/0/11/0");
+        std::fs::create_dir_all(&gc).unwrap();
+        for (name, value) in [("major", "12"), ("minor", "1"), ("revision", "0")] {
+            std::fs::write(gc.join(name), value).unwrap();
+        }
+        let endpoint = open_endpoint(&root, &drm, id).unwrap();
+        let gpu = endpoint.gpu().unwrap();
+        assert_eq!(gpu.gc_ip, Some((12, 1, 0)));
+        assert_eq!((gpu.gfx_major, gpu.gfx_minor, gpu.gfx_stepping), (12, 0, 1));
     }
 
     #[test]

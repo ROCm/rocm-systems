@@ -13,6 +13,7 @@
 ### Changed
 
 * Fallback I/O operations now perform their device copies on a pool of per-GPU non-blocking streams instead of the default stream, so they no longer serialize against other work on the GPU's default (null) stream.
+* Building hipFile now requires a C++ standard library that provides `<format>`, such as libstdc++ 13 (GCC 13) or later. On distributions whose default GCC is older, such as RHEL 8 and 9 and SUSE Linux Enterprise 15, install a newer GCC toolset (for example, `gcc-toolset-13` or `gcc13-c++`) and build with it, or point Clang at it with `--gcc-install-dir`.
 * hipFile now requires CMake 3.25.2 or later, instead of 3.21, to build hipFile, its Python bindings, and the installed examples. Earlier versions couldn't fetch GoogleTest or rocm-cmake, and before 3.22.1, `find_library()` couldn't find system libraries when building with amdclang. Some distributions ship an older CMake, such as Ubuntu 22.04 (3.22.1) and Debian 12 (3.25.1); install a newer one there, for example with `pip install cmake` or from Kitware's APT repository.
 * When a failed fastpath I/O is completed by the compatibility path, `hipFileRead()` and `hipFileWrite()` now clear the HIP Runtime's last error.
 * The CMake cache variable that selects the include-what-you-use executable when building with `HIPFILE_USE_IWYU` is now `HIPFILE_IWYU_EXE` instead of `IWYU_EXE`. If you set `IWYU_EXE`, set `HIPFILE_IWYU_EXE` instead.
@@ -31,6 +32,7 @@
 * The API reference now documents the `HIPFILE_API` and `HIPFILE_NODISCARD` macros.
 * The installed `batch-roundtrip` example now builds as C++17, like the other installed examples. Previously, its `CMakeLists.txt` required C++20.
 * hipFile now writes a message to the system log when `hipFileGetStatsL3()` can't get a GPU's UUID, which it still reports as zeros, and when cleaning up after the last `hipFileDriverClose()` fails. Previously, it ignored both errors without reporting them.
+* The `HIPFILE_USE_SANITIZERS` and `HIPFILE_USE_THREAD_SANITIZER` CMake options now work with GCC as well as Clang. Previously, configuring with either option and a C++ compiler other than Clang failed. GCC has no equivalent of some of Clang's checks, so with GCC, `HIPFILE_USE_SANITIZERS` turns on AddressSanitizer (which includes LeakSanitizer) and UndefinedBehaviorSanitizer, including its `float-divide-by-zero` and `float-cast-overflow` checks, but not Clang's `integer`, `local-bounds`, or `nullability` checks. With GCC, targets that contain HIP sources are linked by the C++ compiler, so that they use GCC's sanitizer runtime.
 
 ### Fixed
 

@@ -60,20 +60,43 @@ std::optional<uint32_t> RegisterAccess::scalar_control_value(uint32_t selector) 
                                   }>(wf, selector, m0);
 }
 
-std::optional<uint64_t> RegisterAccess::vector_control_value(RegisterRef reg, unsigned lane) const {
-  const auto &wf = wavefront();
-  if (reg.cls != RegClass::VGPR || !reg.width || reg.width > 2 || lane >= wf.wf_size()) {
+namespace {
+
+/// Borrow an unobserved address or control operand during wait planning.
+/// Each VGPR has its own backing span. Neither span can outlive the plan.
+struct VectorControl {
+  const uint32_t *lo;
+  const uint32_t *hi;
+
+  uint64_t lane(unsigned index) const { return lo[index] | (hi ? uint64_t{hi[index]} << 32 : 0); }
+};
+
+std::optional<VectorControl> vector_control(const ComputeUnitCore &cu, const Wavefront &wf,
+                                            RegisterRef reg) {
+  if (reg.cls != RegClass::VGPR || !reg.width || reg.width > 2) {
     return std::nullopt;
   }
   const auto base = wf.vgpr_alloc().base + reg.index;
-  if (!cu_->owns_vgpr_range(wf, base, reg.width)) {
+  if (!cu.owns_vgpr_range(wf, base, reg.width)) {
     return std::nullopt;
   }
-  uint64_t value = cu_->read_vgpr_storage(base, lane);
-  if (reg.width == 2) {
-    value |= uint64_t{cu_->read_vgpr_storage(base + 1, lane)} << 32;
+  const auto word = [&](unsigned offset) {
+    return reinterpret_cast<const uint32_t *>(cu.raw_vgpr_data(base + offset));
+  };
+  return VectorControl{word(0), reg.width == 2 ? word(1) : nullptr};
+}
+
+} // namespace
+
+std::optional<uint64_t> RegisterAccess::vector_control_value(RegisterRef reg, unsigned lane) const {
+  const auto &wf = wavefront();
+  if (lane >= wf.wf_size()) {
+    return std::nullopt;
   }
-  return value;
+  if (const auto view = vector_control(*cu_, wf, reg)) {
+    return view->lane(lane);
+  }
+  return std::nullopt;
 }
 
 std::optional<RegisterRef> RegisterAccess::source_register(const Operand &op, bool wordwise) const {
@@ -290,11 +313,12 @@ MemoryWaitScoreboard::FlatLanes MemoryWaitScoreboard::flat_lanes(const Instructi
     }
     scalar = *lo | (uint64_t{*hi} << 32);
   }
-  if (!result.requests || (!shared_base && wf.cu().arch() != rocjitsu::IsaFamily::Rdna1 &&
-                           wf.cu().arch() != rocjitsu::IsaFamily::Rdna2)) {
+  const auto arch = wf.cu().arch();
+  const bool clips_private =
+      arch == rocjitsu::IsaFamily::Rdna1 || arch == rocjitsu::IsaFamily::Rdna2;
+  if (!result.requests || (!shared_base && !clips_private)) {
     return result;
   }
-  const auto arch = wf.cu().arch();
   const auto layout = flat_private_layout(arch);
   const int32_t segment_offset =
       flat_selects_segment_before_offset(arch) ? modifiers.flat_offset : 0;
@@ -302,12 +326,12 @@ MemoryWaitScoreboard::FlatLanes MemoryWaitScoreboard::flat_lanes(const Instructi
   const auto address = vector_pointer32
                            ? registers.block_data_register(*modifiers.flat_address, 0, false)
                            : registers.source_register(*modifiers.flat_address);
+  const auto view = address ? vector_control(*registers.cu_, wf, *address) : std::nullopt;
   uint64_t remaining = result.requests;
   while (remaining) {
     const unsigned lane = std::countr_zero(remaining);
     remaining &= remaining - 1;
-    const uint64_t vector =
-        address ? registers.vector_control_value(*address, lane).value_or(0) : 0;
+    const uint64_t vector = view && lane < wf.wf_size() ? view->lane(lane) : 0;
     uint64_t value =
         scalar +
         flat_vector_offset(vector,
@@ -318,19 +342,23 @@ MemoryWaitScoreboard::FlatLanes MemoryWaitScoreboard::flat_lanes(const Instructi
       value = static_cast<uint32_t>(value);
     }
     const uint64_t aperture_pointer = value - segment_offset;
+    const bool shared = flat_in_shared_aperture(aperture_pointer, shared_base, shared_limit);
+    // Private and global addresses use the same counter domain. Translation
+    // matters only for GFX10 clipping or to disambiguate overlapping apertures.
+    if (!shared && !clips_private) {
+      continue;
+    }
     const auto translated =
         translate_flat_address(wf, aperture_pointer, lane, layout, segment_offset);
     // GFX10.3 retains any complete element of a partial private tuple.
     // Its decoded width is the first element; GFX10.1 requires the complete transfer.
-    if ((arch == rocjitsu::IsaFamily::Rdna1 || arch == rocjitsu::IsaFamily::Rdna2) &&
-        translated.private_address && translated.swizzled &&
+    if (clips_private && translated.private_address && translated.swizzled &&
         uint64_t{translated.private_offset} + modifiers.flat_access_bytes >
             wf.scratch_lane_size()) {
       result.requests &= ~(uint64_t{1} << lane);
       continue;
     }
-    if (!translated.swizzled &&
-        flat_in_shared_aperture(aperture_pointer, shared_base, shared_limit)) {
+    if (shared && !translated.swizzled) {
       result.shared |= uint64_t{1} << lane;
     }
   }

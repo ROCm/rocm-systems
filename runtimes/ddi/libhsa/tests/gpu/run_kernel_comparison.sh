@@ -30,7 +30,7 @@ cc -std=gnu11 -O2 -Wall -Wextra -Werror \
 rocddi_result=$(env -u LD_PRELOAD timeout 40s \
   "$test_dir/kernel_dispatch_smoke" "$library" "$test_dir/kernel.hsaco")
 rocr_result=$(env -u LD_PRELOAD timeout 40s \
-  "$test_dir/kernel_dispatch_smoke" "$reference" "$test_dir/kernel.hsaco")
+  "$test_dir/kernel_dispatch_smoke" "$reference" "$test_dir/kernel.hsaco" --reference)
 if [[ "$rocddi_result" != "$rocr_result" ]]; then
   printf 'HSA workload mismatch: rocddi=%s ROCr=%s\n' \
     "$rocddi_result" "$rocr_result" >&2

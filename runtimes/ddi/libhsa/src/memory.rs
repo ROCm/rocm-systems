@@ -375,25 +375,9 @@ impl Memory {
         let global_flags =
             effective_global_flags(pool_global_flags, uncached, flags & ALLOC_PCIE != 0);
         let alloc_flags = POINTER_ALLOC_NONPAGED
+            | allocation_properties(pool_global_flags, flags)
             | if info.host_address.is_some() {
                 POINTER_ALLOC_HOST_ACCESS
-            } else {
-                0
-            }
-            | if flags & ALLOC_CONTIGUOUS != 0 {
-                POINTER_ALLOC_CONTIGUOUS
-            } else {
-                0
-            }
-            | if flags & ALLOC_EXECUTABLE != 0 {
-                POINTER_ALLOC_EXECUTABLE
-            } else {
-                0
-            }
-            | if pool_global_flags & POOL_FLAG_FINE != 0 && flags & ALLOC_UNCACHED == 0 {
-                POINTER_ALLOC_ATOMIC_FULL
-            } else if flags & ALLOC_PCIE != 0 {
-                POINTER_ALLOC_ATOMIC_PARTIAL
             } else {
                 0
             };
@@ -569,7 +553,12 @@ pub(crate) struct VmemHandle {
 /// Origin of physical backing behind an HSA virtual-memory handle.
 pub(crate) enum VmemBacking {
     /// Allocation created through this runtime.
-    Owned(VirtualMemory),
+    Owned {
+        /// Physical backing retained by handles and mappings.
+        memory: VirtualMemory,
+        /// Validated creation directives, known only for locally owned backing.
+        flags: u32,
+    },
     /// Native allocation imported from a DMA-BUF.
     DmaBuf(VirtualMemory),
     /// Fabric token with per-device imported native owners.
@@ -595,13 +584,13 @@ impl VmemHandle {
 
     /// Checks whether the virtual memory handle came from an import.
     pub(crate) fn imported(&self) -> bool {
-        !matches!(&self.backing, VmemBacking::Owned(_))
+        !matches!(&self.backing, VmemBacking::Owned { .. })
     }
 
     /// Returns native backing when this frontend owns the allocation.
     pub(crate) fn owned_memory(&self) -> Option<&VirtualMemory> {
         match &self.backing {
-            VmemBacking::Owned(memory) => Some(memory),
+            VmemBacking::Owned { memory, .. } => Some(memory),
             VmemBacking::DmaBuf(_) | VmemBacking::Fabric { .. } => None,
         }
     }
@@ -609,7 +598,9 @@ impl VmemHandle {
     /// Returns the known allocation size, if native metadata provides it.
     pub(crate) fn known_size(&self) -> Option<u64> {
         match &self.backing {
-            VmemBacking::Owned(memory) | VmemBacking::DmaBuf(memory) => Some(memory.info().size),
+            VmemBacking::Owned { memory, .. } | VmemBacking::DmaBuf(memory) => {
+                Some(memory.info().size)
+            }
             VmemBacking::Fabric { .. } => None,
         }
     }
@@ -621,7 +612,7 @@ impl VmemHandle {
         device: &Device,
     ) -> Result<&VirtualMemory, Status> {
         match &mut self.backing {
-            VmemBacking::Owned(memory) | VmemBacking::DmaBuf(memory) => Ok(memory),
+            VmemBacking::Owned { memory, .. } | VmemBacking::DmaBuf(memory) => Ok(memory),
             VmemBacking::Fabric { token, imports } => {
                 if !imports.contains_key(&gpu_index) {
                     imports.try_reserve(1).map_err(|_| OUT_OF_RESOURCES)?;
@@ -637,7 +628,7 @@ impl VmemHandle {
     /// Releases this object’s native backing.
     pub(crate) fn free(&mut self) -> Result<(), rocddi::Error> {
         match &mut self.backing {
-            VmemBacking::Owned(memory) | VmemBacking::DmaBuf(memory) => memory.free(),
+            VmemBacking::Owned { memory, .. } | VmemBacking::DmaBuf(memory) => memory.free(),
             VmemBacking::Fabric { imports, .. } => {
                 while let Some(index) = imports.keys().next().copied() {
                     let Some(mut memory) = imports.remove(&index) else {
@@ -659,28 +650,58 @@ impl VmemHandle {
     clippy::large_enum_variant,
     reason = "device mapping owners stay inline in the preallocated access transaction"
 )]
-pub(crate) enum VmemAccessOwner {
+pub(crate) enum VmemAccessOwner<M> {
     /// Native mapping in an activated device VM.
-    Device(VirtualDeviceMapping),
+    Device(M),
     /// Permission record for the process-wide host mapping.
     Host,
+    /// This agent has an explicit permission record without a native grant.
+    None,
 }
 
 /// Per-agent permissions and the native object that enforces them.
-pub(crate) struct VmemAccess {
+pub(crate) struct VmemAccess<M = VirtualDeviceMapping> {
     /// HSA permission mask granted to this agent.
     pub(crate) permissions: u32,
     /// Native mapping retained until this access is removed.
-    pub(crate) owner: VmemAccessOwner,
+    pub(crate) owner: VmemAccessOwner<M>,
 }
 
-impl VmemAccess {
-    /// Releases this object’s native backing.
-    fn free(&mut self) -> Result<(), rocddi::Error> {
-        match &mut self.owner {
-            VmemAccessOwner::Device(mapping) => mapping.free(),
-            VmemAccessOwner::Host => Ok(()),
+impl<M> VmemAccess<M> {
+    /// Preserve the difference between an explicit revocation and an agent
+    /// whose permissions have never been set for this mapping.
+    fn none() -> Self {
+        Self {
+            permissions: ACCESS_PERMISSION_NONE,
+            owner: VmemAccessOwner::None,
         }
+    }
+
+    /// A retained native owner with no usable grant is still retiring.
+    /// Neither the old grant nor successful revocation can be reported.
+    pub(crate) fn reported_permissions(&self) -> Result<u32, Status> {
+        if self.permissions == ACCESS_PERMISSION_NONE
+            && !matches!(self.owner, VmemAccessOwner::None)
+        {
+            Err(ERROR)
+        } else {
+            Ok(self.permissions)
+        }
+    }
+
+    /// Native unmap may complete before a later wait or handle release fails.
+    /// Withdraw the grant before entering native code. Keep the mapping for
+    /// retry until the complete release succeeds.
+    fn revoke_device_with(
+        &mut self,
+        release: impl FnOnce(&mut M) -> Result<(), rocddi::Error>,
+    ) -> Result<(), rocddi::Error> {
+        if let VmemAccessOwner::Device(mapping) = &mut self.owner {
+            self.permissions = ACCESS_PERMISSION_NONE;
+            release(mapping)?;
+            *self = Self::none();
+        }
+        Ok(())
     }
 }
 
@@ -700,6 +721,36 @@ pub(crate) struct VmemMapping {
     pub(crate) access: HashMap<u64, VmemAccess>,
     /// One process-wide host map shared by all CPU-agent access records.
     pub(crate) host_mapping: Option<VirtualHostMapping>,
+}
+
+/// A failed protection or reservation change can leave part of the CPU
+/// interval inaccessible. All CPU agents share that interval.
+fn withdraw_host_grants(access: &mut HashMap<u64, VmemAccess>) {
+    for grant in access.values_mut() {
+        if matches!(grant.owner, VmemAccessOwner::Host) {
+            grant.permissions = ACCESS_PERMISSION_NONE;
+        }
+    }
+}
+
+/// Keep the host owner and pending records until reservation restoration
+/// succeeds. A failed native replacement may already have removed the view.
+fn revoke_host_with<H>(
+    access: &mut HashMap<u64, VmemAccess>,
+    host: &mut Option<H>,
+    release: impl FnOnce(&mut H) -> Result<(), rocddi::Error>,
+) -> Result<(), rocddi::Error> {
+    if let Some(mapping) = host {
+        withdraw_host_grants(access);
+        release(mapping)?;
+        *host = None;
+        for grant in access.values_mut() {
+            if matches!(grant.owner, VmemAccessOwner::Host) {
+                *grant = VmemAccess::none();
+            }
+        }
+    }
+    Ok(())
 }
 
 impl VmemMapping {
@@ -723,6 +774,24 @@ impl VmemMapping {
             })
     }
 
+    /// Diagnostic readers need a live read grant even when a host owner
+    /// remains present for cleanup.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn readable_host_mapping(&self) -> Option<&VirtualHostMapping> {
+        self.host_mapping
+            .as_ref()
+            .filter(|_| self.host_permissions() & ACCESS_PERMISSION_RO != 0)
+    }
+
+    /// Retires the one process-wide CPU mapping and all grants that use it.
+    fn revoke_host(&mut self) -> Result<(), rocddi::Error> {
+        revoke_host_with(
+            &mut self.access,
+            &mut self.host_mapping,
+            VirtualHostMapping::free,
+        )
+    }
+
     /// Checks whether the requested address belongs to this object.
     pub(crate) fn contains(&self, address: usize) -> bool {
         contains(self.address, self.size, address)
@@ -730,28 +799,12 @@ impl VmemMapping {
 
     /// Releases access.
     pub(crate) fn free_access(&mut self) -> Result<(), rocddi::Error> {
-        let agents = self
-            .access
-            .iter()
-            .filter(|(_, access)| matches!(access.owner, VmemAccessOwner::Device(_)))
-            .map(|(agent, _)| *agent)
-            .collect::<Vec<_>>();
-        for agent in agents {
-            let Some(mut access) = self.access.remove(&agent) else {
-                continue;
-            };
-            if let Err(error) = access.free() {
-                self.access.insert(agent, access);
-                return Err(error);
-            }
+        // A later release can fail and return this mapping to the registry.
+        // Preserve the queryable state of each already retired grant.
+        for access in self.access.values_mut() {
+            access.revoke_device_with(VirtualDeviceMapping::free)?;
         }
-        if let Some(mapping) = &mut self.host_mapping {
-            mapping.free()?;
-            self.host_mapping = None;
-        }
-        self.access
-            .retain(|_, access| !matches!(access.owner, VmemAccessOwner::Host));
-        Ok(())
+        self.revoke_host()
     }
 }
 

@@ -204,19 +204,6 @@ pub(crate) unsafe fn submit_async_copy(
         {
             return INVALID_SIGNAL;
         }
-        if size == 0 {
-            if !runtime.agents.is_agent(dst_agent) || !runtime.agents.is_agent(src_agent) {
-                return INVALID_AGENT;
-            }
-            if let Some(mask) = engine {
-                match copy_engine_mask(runtime, dst_agent, src_agent) {
-                    Ok(available) if available & mask != 0 => {}
-                    Ok(_) => return INVALID_ARGUMENT,
-                    Err(status) => return status,
-                }
-            }
-            return SUCCESS;
-        }
         let resolved = match resolve_async_copy(
             runtime,
             dst as usize,
@@ -235,6 +222,18 @@ pub(crate) unsafe fn submit_async_copy(
             Err(status) => return status,
         };
         let sdma_engine = match (engine, &resolved.route) {
+            (None, AsyncCopyRoute::Noop) => return SUCCESS,
+            (Some(mask), AsyncCopyRoute::Noop) => {
+                return match empty_copy_engine_mask(
+                    runtime,
+                    (dst_agent, dst as usize),
+                    (src_agent, src as usize),
+                ) {
+                    Ok(available) if available & mask != 0 => SUCCESS,
+                    Ok(_) => INVALID_ARGUMENT,
+                    Err(status) => status,
+                };
+            }
             (Some(_), AsyncCopyRoute::Gpu { compute: true, .. }) => None,
             (Some(mask), AsyncCopyRoute::Gpu { index, .. }) => {
                 let available = match copy_engine_mask_for_gpu(runtime, *index) {
@@ -251,6 +250,23 @@ pub(crate) unsafe fn submit_async_copy(
         };
         enqueue_async_copy(runtime, resolved, dependency_slice, completion, sdma_engine)
     })
+}
+
+/// Discovers omitted agents only when an empty copy must validate an engine.
+fn empty_copy_engine_mask(
+    runtime: &HsaSession,
+    dst: (HsaAgent, usize),
+    src: (HsaAgent, usize),
+) -> Result<u32, Status> {
+    let agent = |(requested, address): (HsaAgent, usize)| {
+        // The no-op route has already validated explicit agent handles.
+        if requested.handle != 0 {
+            return Ok(requested);
+        }
+        let description = copy_pointer_description(runtime, address, 0)?;
+        copy_agent(runtime, requested, description.as_ref())
+    };
+    copy_engine_mask(runtime, agent(dst)?, agent(src)?)
 }
 
 /// One validated input operation in an HSA async copy batch.
@@ -809,6 +825,21 @@ unsafe fn resolve_rect_batch(
     ))
 }
 
+/// Linear broadcast fans out through SDMA. Its destination count is limited
+/// by the descriptor's 16-bit entry count whenever the source supports SDMA.
+pub(crate) fn broadcast_limit(runtime: &HsaSession, index: usize) -> u32 {
+    if runtime.config.sdma_enabled
+        && runtime.agents.gpus[index]
+            .device
+            .gpu()
+            .is_ok_and(|gpu| gpu.supports_linear_copy())
+    {
+        u32::from(u16::MAX)
+    } else {
+        0
+    }
+}
+
 #[allow(unsafe_code)]
 /// Prepares batch copy before publication or execution.
 pub(crate) unsafe fn prepare_batch_copy(
@@ -851,8 +882,14 @@ pub(crate) unsafe fn prepare_batch_copy(
         {
             return Err(INVALID_ARGUMENT);
         }
-        if op.operation == 1 && runtime.agents.gpu_index(op.source_agent).is_none() {
-            return Err(INVALID_AGENT);
+        if op.operation == 1 {
+            let index = runtime
+                .agents
+                .gpu_index(op.source_agent)
+                .ok_or(INVALID_AGENT)?;
+            if broadcast_limit(runtime, index) == 0 {
+                return Err(INVALID_ARGUMENT);
+            }
         }
         // SAFETY: Each operation selects the documented scalar or array union
         // members. All array values are copied before the caller returns.

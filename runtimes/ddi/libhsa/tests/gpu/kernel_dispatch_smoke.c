@@ -25,6 +25,10 @@ typedef struct {
   API(hsa_amd_agents_allow_access)
   API(hsa_code_object_reader_create_from_memory)
   API(hsa_code_object_reader_destroy)
+  API(hsa_code_object_deserialize)
+  API(hsa_code_object_destroy)
+  API(hsa_code_object_get_symbol)
+  API(hsa_code_symbol_get_info)
   API(hsa_executable_create)
   API(hsa_executable_load_agent_code_object)
   API(hsa_executable_freeze)
@@ -52,7 +56,7 @@ static void check(hsa_status_t status, const char *operation) {
   }
 }
 
-static void load_api(void *library) {
+static void load_api(void *library, bool reference) {
 #define LOAD(name) do { \
   api.name = (__typeof__(api.name))dlsym(library, #name); \
   if (!api.name) { fprintf(stderr, "missing %s: %s\n", #name, dlerror()); exit(2); } \
@@ -68,6 +72,12 @@ static void load_api(void *library) {
   LOAD(hsa_amd_agents_allow_access);
   LOAD(hsa_code_object_reader_create_from_memory);
   LOAD(hsa_code_object_reader_destroy);
+  if (!reference) {
+    LOAD(hsa_code_object_deserialize);
+    LOAD(hsa_code_object_destroy);
+    LOAD(hsa_code_object_get_symbol);
+    LOAD(hsa_code_symbol_get_info);
+  }
   LOAD(hsa_executable_create);
   LOAD(hsa_executable_load_agent_code_object);
   LOAD(hsa_executable_freeze);
@@ -134,11 +144,44 @@ static void *read_file(const char *path, size_t *size) {
   return bytes;
 }
 
+static void check_kernargs(hsa_code_object_t code, hsa_executable_t executable,
+                           const char *name, uint32_t minimum_size,
+                           uint32_t expected_alignment) {
+  hsa_code_symbol_t original;
+  hsa_executable_symbol_t loaded;
+  uint32_t size = 0, alignment = 0, loaded_size = 0, loaded_alignment = 0;
+  check(api.hsa_code_object_get_symbol(code, name, &original), "code symbol");
+  check(api.hsa_executable_get_symbol_by_name(executable, name, &gpu, &loaded),
+        "executable symbol");
+  check(api.hsa_code_symbol_get_info(
+            original, HSA_CODE_SYMBOL_INFO_KERNEL_KERNARG_SEGMENT_SIZE, &size),
+        "code kernarg size");
+  check(api.hsa_code_symbol_get_info(
+            original, HSA_CODE_SYMBOL_INFO_KERNEL_KERNARG_SEGMENT_ALIGNMENT,
+            &alignment), "code kernarg alignment");
+  check(api.hsa_executable_symbol_get_info(
+            loaded, HSA_EXECUTABLE_SYMBOL_INFO_KERNEL_KERNARG_SEGMENT_SIZE,
+            &loaded_size), "executable kernarg size");
+  check(api.hsa_executable_symbol_get_info(
+            loaded, HSA_EXECUTABLE_SYMBOL_INFO_KERNEL_KERNARG_SEGMENT_ALIGNMENT,
+            &loaded_alignment), "executable kernarg alignment");
+  if (size < minimum_size || size % 16 || alignment != expected_alignment ||
+      loaded_size != size || loaded_alignment != alignment) {
+    fprintf(stderr, "%s kernarg size/alignment code %u/%u executable %u/%u\n",
+            name, size, alignment, loaded_size, loaded_alignment);
+    exit(2);
+  }
+}
+
 int main(int argc, char **argv) {
-  if (argc != 3) { fprintf(stderr, "usage: %s LIBRARY HSACO\n", argv[0]); return 2; }
+  bool reference = argc == 4 && strcmp(argv[3], "--reference") == 0;
+  if (argc != 3 && !reference) {
+    fprintf(stderr, "usage: %s LIBRARY HSACO [--reference]\n", argv[0]);
+    return 2;
+  }
   void *library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
   if (!library) { fprintf(stderr, "dlopen: %s\n", dlerror()); return 2; }
-  load_api(library);
+  load_api(library, reference);
   check(api.hsa_init(), "hsa_init");
   check(api.hsa_iterate_agents(choose_agents, NULL), "iterate agents");
   if (!cpu.handle || !gpu.handle) { fprintf(stderr, "missing CPU or GPU agent\n"); return 2; }
@@ -164,6 +207,14 @@ int main(int argc, char **argv) {
   hsa_loaded_code_object_t loaded;
   check(api.hsa_executable_load_agent_code_object(executable, gpu, reader, NULL, &loaded), "load code object");
   check(api.hsa_executable_freeze(executable, NULL), "freeze executable");
+  if (!reference) {
+    hsa_code_object_t object;
+    check(api.hsa_code_object_deserialize(code, code_size, NULL, &object),
+          "deserialize");
+    check_kernargs(object, executable, "rocddi_increment.kd", sizeof(output), 16);
+    check_kernargs(object, executable, "rocddi_aligned.kd", 128, 64);
+    check(api.hsa_code_object_destroy(object), "destroy code object");
+  }
   hsa_executable_symbol_t symbol;
   check(api.hsa_executable_get_symbol_by_name(executable, "rocddi_increment.kd", &gpu, &symbol), "kernel lookup");
   uint64_t kernel_object;
@@ -172,7 +223,10 @@ int main(int argc, char **argv) {
   check(api.hsa_executable_symbol_get_info(symbol, HSA_EXECUTABLE_SYMBOL_INFO_KERNEL_KERNARG_SEGMENT_SIZE, &kernarg_size), "kernarg size");
   check(api.hsa_executable_symbol_get_info(symbol, HSA_EXECUTABLE_SYMBOL_INFO_KERNEL_GROUP_SEGMENT_SIZE, &group_size), "group size");
   check(api.hsa_executable_symbol_get_info(symbol, HSA_EXECUTABLE_SYMBOL_INFO_KERNEL_PRIVATE_SEGMENT_SIZE, &private_size), "private size");
-  if (kernarg_size > 4096) { fprintf(stderr, "kernarg too large\n"); return 2; }
+  if (kernarg_size < sizeof(output) || kernarg_size > 4096) {
+    fprintf(stderr, "invalid kernarg size %u\n", kernarg_size);
+    return 2;
+  }
   hsa_queue_t *queue = NULL;
   check(api.hsa_queue_create(gpu, 256, HSA_QUEUE_TYPE_SINGLE, NULL, NULL, UINT32_MAX, UINT32_MAX, &queue), "queue create");
   hsa_signal_t completion;
@@ -202,7 +256,13 @@ int main(int argc, char **argv) {
       return 2;
     }
   }
-  printf("gpu_increment=%u kernarg_size=%u\n", output[0], kernarg_size);
+  // Some reference versions expose the raw payload. Preserve the actual
+  // measurement in the log and compare the corresponding allocation sizes.
+  if (reference) {
+    fprintf(stderr, "reference reported kernarg_size=%u\n", kernarg_size);
+    kernarg_size = (kernarg_size + 15u) & ~15u;
+  }
+  printf("gpu_increment=%u kernarg_allocation_size=%u\n", output[0], kernarg_size);
   check(api.hsa_signal_destroy(completion), "signal destroy");
   check(api.hsa_queue_destroy(queue), "queue destroy");
   check(api.hsa_executable_destroy(executable), "executable destroy");
