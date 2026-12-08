@@ -1274,8 +1274,8 @@ rdc_status_t rdc_device_get_all(rdc_handle_t p_rdc_handle,
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
  *  @retval ::RDC_ST_NOT_FOUND is returned for a GPU that AMD SMI cannot
- *  identify (see rdc_device_get_all()), and for a gpu_index that names no GPU or
- *  GPU partition of this machine.
+ *  identify (see rdc_device_get_all()) or a partition that AMD SMI does not list,
+ *  and for a gpu_index that names no GPU or GPU partition of this machine.
  */
 rdc_status_t rdc_device_get_attributes(rdc_handle_t p_rdc_handle, uint32_t gpu_index,
                                        rdc_device_attributes_t* p_rdc_attr);
@@ -1339,7 +1339,9 @@ rdc_status_t rdc_group_gpu_create(rdc_handle_t p_rdc_handle, rdc_group_type_t ty
  *  @retval ::RDC_ST_OK is returned upon successful call.
  *  @retval ::RDC_ST_NOT_FOUND is returned if the GPU index does not exist. An index
  *  that sets an unused bit (see rdc_get_info_from_entity_index()) does not exist, nor
- *  does a CPU entity index when RDC is built without CPU support.
+ *  does a CPU entity index when RDC is built without CPU support. A partition instance
+ *  index exists when its instance is below the partition count of its GPU (see
+ *  rdc_get_num_partition()), also when AMD SMI does not list that partition.
  *  @retval ::RDC_ST_GROUP_NOT_FOUND is returned if the GPU group does not exist.
  */
 rdc_status_t rdc_group_gpu_add(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
@@ -2151,7 +2153,8 @@ typedef struct {
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
  *  @retval ::RDC_ST_NOT_FOUND for a GPU that AMD SMI cannot identify, or an instance of one,
- *  and for an entity_index that names no GPU or GPU partition of this machine.
+ *  for a partition that AMD SMI does not list, and for an entity_index that names no GPU
+ *  or GPU partition of this machine.
  *  @retval ::RDC_ST_PERM_ERROR if AMD SMI lets only root read the partition profiles.
  *  Other AMD SMI failures return the RDC status that matches them.
  */

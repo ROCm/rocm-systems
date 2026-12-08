@@ -125,6 +125,7 @@ struct EventSpec {
 struct Config {
   uint32_t gpus = 4;
   uint32_t parts = 1;
+  uint32_t listed = 1;  // processors amdsmi_get_processor_handles() lists per socket
   bool partitionable = false;
   uint32_t hives = 1;
   bool poison = false;
@@ -347,6 +348,7 @@ void load_config_locked() {
   c.gpus = env_u32("RDC_FAKE_GPUS", 4, 1, kMaxGpus);
   c.partitionable = getenv("RDC_FAKE_PARTITIONS") != nullptr;
   c.parts = env_u32("RDC_FAKE_PARTITIONS", 1, 1, kMaxParts);
+  c.listed = env_u32("RDC_FAKE_LISTED", c.parts, 1, c.parts);
   c.hives = env_u32("RDC_FAKE_HIVES", 1, 1, kMaxGpus);
   c.poison = env_u32("RDC_FAKE_POISON", 0, 0, 1) != 0;
   c.event_wait_ms = env_u32("RDC_FAKE_EVENT_WAIT_MS", 100, 0, 60000);
@@ -619,10 +621,10 @@ amdsmi_status_t amdsmi_get_processor_handles(amdsmi_socket_handle socket_handle,
   const FakeSocket* s = nullptr;
   if (auto st = lookup_socket(socket_handle, &s)) return st;
   if (processor_handles == nullptr) {
-    *processor_count = g_cfg.parts;
+    *processor_count = g_cfg.listed;
     return AMDSMI_STATUS_SUCCESS;
   }
-  uint32_t n = std::min(*processor_count, g_cfg.parts);
+  uint32_t n = std::min(*processor_count, g_cfg.listed);
   for (uint32_t i = 0; i < n; ++i)
     processor_handles[i] = make_proc_handle(s->gpu * g_cfg.parts + i);
   *processor_count = n;

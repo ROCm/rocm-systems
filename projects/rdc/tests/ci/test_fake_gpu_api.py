@@ -235,16 +235,20 @@ def _has_cpu_support(fake_amdsmi):
 
 def test_an_index_that_names_no_gpu_is_not_found(tools, tmp_path):
     # Two GPUs, 0 and 1. The others name no GPU: GPU 2; device 1024 (bit 10) and
-    # instance 1024 (bit 21), which RDC read as GPU 0; an unused bit (26); role 3; a CPU;
-    # type 7; and instance 1 of a physical GPU.
-    no_gpu = [2, 1 << 10, 1 << 21, 1 << 26, 3 << 27, 1 << 29, 7 << 29, 1 << 11]
+    # instance 1024 (bit 21), which RDC read as GPU 0; an unused bit (26); role 3; a CPU
+    # and a CPU partition; type 7; instance 1 of a physical GPU; and CPU indexes that name
+    # no CPU either: roles 2 and 3, and instance 1 of a physical CPU.
+    cpu = 1 << 29
+    cpus = [cpu, cpu | 1 << 27]
+    no_cpu = [cpu | 2 << 27, cpu | 3 << 27, cpu | 1 << 11]
+    no_gpu = [2, 1 << 10, 1 << 21, 1 << 26, 3 << 27, 7 << 29, 1 << 11] + cpus + no_cpu
     result = _gpu_index_calls(tools, tmp_path, [0, 1] + no_gpu)
     for gpu in (0, 1):
         assert result[gpu][:3] == [0, 0, 0] and result[gpu][4] == 0, result
     cpu_support = _has_cpu_support(tools[2])
     for index in no_gpu:
         expected = [RDC_ST_NOT_FOUND] * 5
-        if index == 1 << 29 and cpu_support:
+        if index in cpus and cpu_support:
             expected[4] = 0  # a build with CPU support adds a CPU to a group, as before
         assert result[index] == expected, f"index {index:#x}: {result[index]}"
 
@@ -261,6 +265,47 @@ def test_a_partition_is_found_if_its_gpu_has_it(tools, tmp_path):
         # rdc_device_get_attributes() is left out: RDC reads no device name for a partition.
         assert result[index][1:] == [0, 0, 0, 0], f"index {index:#x}: {result[index]}"
     for index in not_found:
+        assert result[index] == [RDC_ST_NOT_FOUND] * 5, f"index {index:#x}: {result[index]}"
+
+
+def test_a_partition_of_a_gpu_listed_once_is_found(tools, tmp_path):
+    # Two GPUs of 4 partitions each that AMD SMI lists once each, as in a container that may
+    # open only one partition of each GPU. Each listed GPU counts its 4 partitions, and dynolog
+    # adds partitions 0 to 3 of each.
+    def partition(gpu, instance):
+        return (1 << 27) | (instance << 11) | gpu
+
+    fake = dict(RDC_FAKE_PARTITIONS="4", RDC_FAKE_LISTED="1")
+    bootstrap = _first_file(os.path.join(PREFIX, "lib", "librdc_bootstrap.so"))
+    if bootstrap is None:
+        _missing("librdc_bootstrap.so")
+    env = dict(os.environ, LD_PRELOAD=tools[2], RDC_FAKE_GPUS="2", RDC_DISABLE_ROCP="yes", **fake)
+    try:
+        r = subprocess.run(
+            [sys.executable, "-c", _DYNOLOG_PARTITIONS, bootstrap],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60 * FACTOR,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("partition child hung (killed)")
+    assert r.returncode == 0, f"partition child exited {r.returncode}\n{r.stdout}{r.stderr[-3000:]}"
+    result = json.loads(r.stdout.strip().splitlines()[-1])
+    assert result["listed"] == [0, 1], result
+    assert result["counts"] == [[0, 4]] * 2, result
+    assert result["adds"] == [0] * 8, result
+    assert result["physical"] == [[0, 4]] * 2, result
+
+    # The partitions AMD SMI does not list have no processor to read: their attributes,
+    # topology and profile are not found, as for a partition AMD SMI cannot identify.
+    unlisted = [partition(gpu, i) for gpu in (0, 1) for i in (1, 3)]
+    no_partition = [partition(0, 4), partition(1, 8), partition(2, 0)]
+    result = _gpu_index_calls(tools, tmp_path, unlisted + no_partition, **fake)
+    nf = RDC_ST_NOT_FOUND
+    for index in unlisted:
+        assert result[index] == [nf, nf, 0, nf, 0], f"index {index:#x}: {result[index]}"
+    for index in no_partition:
         assert result[index] == [RDC_ST_NOT_FOUND] * 5, f"index {index:#x}: {result[index]}"
 
 

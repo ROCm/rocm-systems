@@ -88,10 +88,28 @@ bool names_gpu_or_partition(uint32_t entity_index) {
 
 // RDC_ST_NOT_FOUND for an index that names no GPU or GPU partition of this machine. A GPU
 // that AMD SMI cannot identify keeps its index: the call itself reports it.
-rdc_status_t check_gpu_index(uint32_t entity_index) {
+//
+// AMD SMI can list a partitioned GPU once, or fewer times than it has partitions, for example in
+// a container that may open only some of its partitions. A partition instance below the partition
+// count of its GPU still names a partition then; with unlisted_partitions, it passes the check
+// even though AMD SMI lists no processor for it. The calls that read the partition's processor
+// leave unlisted_partitions false, and return RDC_ST_NOT_FOUND for it, as for a partition that
+// AMD SMI cannot identify.
+rdc_status_t check_gpu_index(uint32_t entity_index, bool unlisted_partitions) {
+  if (!names_gpu_or_partition(entity_index)) {
+    return RDC_ST_NOT_FOUND;
+  }
   amdsmi_processor_handle handle = nullptr;
-  if (!names_gpu_or_partition(entity_index) ||
-      get_processor_handle_from_id(entity_index, &handle) == AMDSMI_STATUS_INPUT_OUT_OF_BOUNDS) {
+  if (get_processor_handle_from_id(entity_index, &handle) != AMDSMI_STATUS_INPUT_OUT_OF_BOUNDS) {
+    return RDC_ST_OK;
+  }
+  const uint32_t role = (entity_index >> RDC_ENTITY_ROLE_SHIFT) & RDC_ENTITY_ROLE_MASK;
+  if (!unlisted_partitions || role != RDC_DEVICE_ROLE_PARTITION_INSTANCE) {
+    return RDC_ST_NOT_FOUND;
+  }
+  const uint32_t instance = (entity_index >> RDC_ENTITY_INSTANCE_SHIFT) & RDC_ENTITY_INSTANCE_MASK;
+  uint16_t count = 0;
+  if (get_num_partition(entity_index, &count) != AMDSMI_STATUS_SUCCESS || instance >= count) {
     return RDC_ST_NOT_FOUND;
   }
   return RDC_ST_OK;
@@ -243,7 +261,7 @@ rdc_status_t RdcEmbeddedHandler::rdc_device_get_attributes(uint32_t gpu_index,
   if (!p_rdc_attr) {
     return RDC_ST_BAD_PARAMETER;
   }
-  rdc_status_t index_status = check_gpu_index(gpu_index);
+  rdc_status_t index_status = check_gpu_index(gpu_index, false);
   if (index_status != RDC_ST_OK) {
     return index_status;
   }
@@ -322,23 +340,24 @@ rdc_status_t RdcEmbeddedHandler::rdc_group_gpu_add(rdc_gpu_group_t group_id, uin
     return status;
   }
 
-  rdc_entity_info_t info = rdc_get_info_from_entity_index(gpu_index);
 #ifdef ENABLE_ESMI_LIB
-  // A build with CPU support adds CPU entities as before. The type is read as a number, as in
-  // names_gpu_or_partition().
+  // A build with CPU support adds CPU entities as before. A CPU entity index has the layout of a
+  // GPU or partition index with the CPU type; its fields are read as numbers, so that a role
+  // outside rdc_device_role_t is not read through the enum.
+  constexpr uint32_t kTypeBits = RDC_ENTITY_TYPE_MASK << RDC_ENTITY_TYPE_SHIFT;
   const bool cpu =
       ((gpu_index >> RDC_ENTITY_TYPE_SHIFT) & RDC_ENTITY_TYPE_MASK) == RDC_DEVICE_TYPE_CPU &&
-      rdc_get_entity_index_from_info(info) == gpu_index;
+      names_gpu_or_partition(gpu_index & ~kTypeBits);
 #else
   const bool cpu = false;
 #endif
-  if (!cpu && check_gpu_index(gpu_index) != RDC_ST_OK) {
+  if (!cpu && check_gpu_index(gpu_index, true) != RDC_ST_OK) {
     RDC_LOG(RDC_INFO, "Fail to add GPU index " << gpu_index << " to group " << group_id
                                                << " as it names no GPU.");
     return RDC_ST_NOT_FOUND;
   }
 
-  uint32_t physical_gpu = info.device_index;
+  uint32_t physical_gpu = rdc_get_info_from_entity_index(gpu_index).device_index;
 
   bool is_gpu_exist = false;
   for (uint32_t i = 0; i < count; i++) {
@@ -614,7 +633,7 @@ rdc_status_t RdcEmbeddedHandler::rdc_device_topology_get(uint32_t gpu_index,
   if (results == nullptr) {
     return RDC_ST_BAD_PARAMETER;
   }
-  rdc_status_t index_status = check_gpu_index(gpu_index);
+  rdc_status_t index_status = check_gpu_index(gpu_index, false);
   if (index_status != RDC_ST_OK) {
     return index_status;
   }
@@ -646,7 +665,7 @@ rdc_status_t RdcEmbeddedHandler::rdc_get_num_partition(uint32_t index, uint16_t*
   if (num_partition == nullptr) {
     return RDC_ST_BAD_PARAMETER;
   }
-  rdc_status_t index_status = check_gpu_index(index);
+  rdc_status_t index_status = check_gpu_index(index, true);
   if (index_status != RDC_ST_OK) {
     return index_status;
   }
@@ -659,7 +678,7 @@ rdc_status_t RdcEmbeddedHandler::rdc_instance_profile_get(
   if (profile == nullptr) {
     return RDC_ST_BAD_PARAMETER;
   }
-  rdc_status_t index_status = check_gpu_index(entity_index);
+  rdc_status_t index_status = check_gpu_index(entity_index, false);
   if (index_status != RDC_ST_OK) {
     return index_status;
   }

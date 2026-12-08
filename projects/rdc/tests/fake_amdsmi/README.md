@@ -26,6 +26,7 @@ a value shown for the wrong GPU or the wrong field fails the comparison.
 | --- | --- |
 | `RDC_FAKE_GPUS=N` | GPUs to simulate, 1 to 128 (default 4) |
 | `RDC_FAKE_PARTITIONS=P` | compute partitions per GPU, 1 to 8 (default: not partitionable) |
+| `RDC_FAKE_LISTED=L` | `amdsmi_get_processor_handles` lists the first `L` partitions of each GPU, 1 to `RDC_FAKE_PARTITIONS` (default all), as amd-smi does in a container that may open only some of a GPU's partitions; each GPU still reports `RDC_FAKE_PARTITIONS` partitions, and processor indexes still count every partition |
 | `RDC_FAKE_HIVES=H` | XGMI hives, 1 to 128; GPU `g` is in hive `g % H` (default 1) |
 | `RDC_FAKE_FAIL=rule,...` | `rule` is `api[@gpu][=status]` (`gpu` is the processor index, which counts partitions when `RDC_FAKE_PARTITIONS` is set): the call returns `status` (a number or an `AMDSMI_STATUS_*` name, default `AMDSMI_STATUS_UNKNOWN_ERROR`; anything else aborts). `api` `*` matches every call that takes a GPU. Calls without a GPU argument, such as `amdsmi_init`, match only rules without `@gpu`. |
 | `RDC_FAKE_POISON=1` | a failing call first fills its outputs with `0xA5` bytes, as a caller that ignores the status would read from a dirty stack |
@@ -67,7 +68,7 @@ value of `CPER_COUNT`, `CPER_LENGTH`, `CPER_BYTES`, `CPER_AFID`, `EVENTS`,
 `COUNTER_RESET` without `ARM` and a `LOG` file that cannot be opened abort the
 process, so a typo in a value cannot turn into a test that passes without its
 fault. A rule for an API that nothing calls still never fires. `GPUS`,
-`PARTITIONS`, `HIVES`, `POISON` and `EVENT_WAIT_MS` are clamped to their ranges.
+`PARTITIONS`, `LISTED`, `HIVES`, `POISON` and `EVENT_WAIT_MS` are clamped to their ranges.
 
 `CPER_COUNT` past the caller's capacity, `count` in `EVENTS` past what the call
 wrote, `NUM_FREQ=0`, `VERSION_BUILD_NULL` and `LONG_STRINGS` break amd-smi's
