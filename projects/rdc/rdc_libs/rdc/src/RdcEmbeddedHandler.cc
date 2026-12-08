@@ -525,6 +525,9 @@ rdc_status_t RdcEmbeddedHandler::rdc_policy_unregister(rdc_gpu_group_t group_id)
 rdc_status_t RdcEmbeddedHandler::rdc_health_set(rdc_gpu_group_t group_id, unsigned int components) {
   // As rdc.h says, 0 clears the group's setting. It was refused.
   if (0 == components) {
+    rdc_group_info_t ginfo;
+    rdc_status_t status = group_settings_->rdc_group_gpu_get_info(group_id, &ginfo);
+    if (status != RDC_ST_OK) return status;
     return watch_table_->rdc_health_clear(group_id);
   }
   // A bit that names no component is refused before the group's setting is replaced. With a

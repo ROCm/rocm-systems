@@ -92,10 +92,12 @@ def test_all_gpu_group_is_not_created_without_a_gpu(tools, tmp_path, gpu):
 
 RDC_ST_NOT_FOUND = 6
 RDC_ST_BAD_PARAMETER = 5
+RDC_ST_GROUP_NOT_FOUND = 17
 
 # rdc_health_set() through embedded RDC on a group of GPU 0 with each components value of
 # argv[2] (comma-separated), each followed by rdc_health_get(). Prints [set status, get
-# status, components] for each.
+# status, components] for each, then the status of rdc_health_set() with 0 and with a
+# component on a group that does not exist.
 _HEALTH_SET = r"""
 import ctypes, json, sys
 lib = ctypes.CDLL(sys.argv[1])
@@ -115,6 +117,8 @@ for components in (int(c, 0) for c in sys.argv[2].split(",")):
     status = lib.rdc_health_set(handle, group, components)
     got = ctypes.c_uint32(0xDEAD)
     out.append([status, lib.rdc_health_get(handle, group, ctypes.byref(got)), got.value])
+missing = group.value + 1000
+out.append([lib.rdc_health_set(handle, missing, 0), lib.rdc_health_set(handle, missing, 0x10)])
 call("rdc_stop_embedded", handle)
 call("rdc_shutdown")
 print(json.dumps(out))
@@ -124,7 +128,8 @@ print(json.dumps(out))
 def test_health_set_clears_with_no_component_and_refuses_unknown_bits(tools):
     """rdc_health_set() refused 0, which rdc.h says clears the setting. It kept a bit that
     names no component next to a known one, and, without a known one, cleared the setting
-    and then failed."""
+    and then failed. On a group that does not exist, 0 returned RDC_ST_NOT_FOUND instead
+    of RDC_ST_GROUP_NOT_FOUND."""
     bootstrap = _first_file(os.path.join(PREFIX, "lib", "librdc_bootstrap.so"))
     if bootstrap is None:
         _missing("librdc_bootstrap.so")
@@ -151,6 +156,7 @@ def test_health_set_clears_with_no_component_and_refuses_unknown_bits(tools):
         [0, 0, power],
         [0, 0, 0],
         [RDC_ST_NOT_FOUND, 0, 0],  # as rdc_health_clear() of a group without a setting
+        [RDC_ST_GROUP_NOT_FOUND, RDC_ST_GROUP_NOT_FOUND],  # a group that does not exist
     ]
     assert got == want, got
 
