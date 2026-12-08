@@ -33,6 +33,8 @@ constexpr int kDdaLLRsSpreadPollBatch = 4;
 
 // Payload words (8B each) one reduce pass stages in LDS, sized so one poll sweep of a full block covers a pass.
 constexpr int kDdaLLRsSpreadLdsPkts = kDdaLLRsSpreadThreads * kDdaLLRsSpreadPollBatch;
+static_assert(kDdaLLRsSpreadLdsPkts / kDdaLLRsSpreadMinRanks <= kDdaLLRsSpreadThreads,
+              "a spread reduce pass fits one block");
 
 // Packets in one 128B line of LL wire. Slices are whole lines, so no two blocks' remote stores share a line.
 constexpr size_t kDdaLLRsSpreadLinePkts = 128 / sizeof(LLPacket16);
@@ -187,11 +189,6 @@ __launch_bounds__(kDdaLLRsSpreadThreads)
     }
     if (tid < plen) {
       ldsIn[tid] = self;
-    }
-    // A pass longer than the block, at 2 or 3 ranks, stages the rest of my row here.
-    for (size_t k = tid + nthr; k < plen; k += nthr) {
-      const size_t w = ((size_t)selfRank * nPk + q0 + k) * 2;
-      ldsIn[k] = make_uint2(in[w], in[w + 1]);
     }
     if (aborted) {
       atomicExch(&ldsAborted, 1);

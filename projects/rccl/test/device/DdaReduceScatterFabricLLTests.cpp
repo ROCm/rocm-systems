@@ -231,6 +231,8 @@ constexpr unsigned kThreeBlocks = 3;  // slices of 344 packets, the last one par
 constexpr unsigned kLaunchGrid = 22;  // the launcher's grid: 25 blocks for 6150 packets, trimmed to 48-packet slices
 constexpr unsigned kIdleGrid = 25;  // the same grid untrimmed, so blocks 22 to 24 own no packets
 static_assert(dda::common::kDdaLLRsSpreadThreads == kThreads, "the spread kernel runs on the shard kernel's blocks");
+static_assert(dda::common::ddaLLRsSpreadPassPkts(kRanks) <= kThreads,
+              "the synthetic spread fixture must stage each row in one block");
 
 template <typename T>
 const char* typeName() {
@@ -625,8 +627,8 @@ TEST_F(DdaReduceScatterFabricSpreadLL, MatchesShardKernelBitwiseOnSpreadRanks) {
   ASSERT_NO_FATAL_FAILURE(spreadCase<float>(31, kLaunchGrid));
 }
 
-TEST_F(DdaReduceScatterFabricSpreadLL, MatchesShardKernelBitwiseOnSmallRankCounts) {
-  for (const int ranks : {2, 3}) {
+TEST_F(DdaReduceScatterFabricSpreadLL, MatchesShardKernelBitwiseAtSpreadThreshold) {
+  for (const int ranks : {dda::common::kDdaLLRsSpreadMinRanks, dda::common::kDdaLLRsSpreadMinRanks + 1}) {
     ASSERT_NO_FATAL_FAILURE(useRanks(ranks));
     for (const int self : {0, ranks - 1}) {
       for (const unsigned grid : {kOneBlock, kThreeBlocks}) {
