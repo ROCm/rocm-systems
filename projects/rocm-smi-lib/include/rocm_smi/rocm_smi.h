@@ -3811,9 +3811,10 @@ rsmi_status_t rsmi_counter_available_counters_get(uint32_t dv_ind, rsmi_event_gr
  *  @details Given a non-NULL pointer to an array @p procs of
  *  ::rsmi_process_info_t's, of length *@p num_items, this function will write
  *  up to *@p num_items instances of ::rsmi_process_info_t to the memory pointed
- *  to by @p procs. These instances contain information about each GPU compute
- *  process and their PASID for further analysis or monitoring via
- *  ::rsmi_compute_process_info_by_pid_get().
+ *  to by @p procs. Every field of each instance is written. The usage fields
+ *  are totals across all GPUs, as ::rsmi_compute_process_info_by_pid_get()
+ *  reports them. A process that exits during the call is still listed, with
+ *  zero VRAM and SDMA usage and a CU occupancy of ::CU_OCCUPANCY_INVALID.
  *  If @p procs is not NULL, @p num_items will be updated with
  *  the number of processes actually written. If @p procs is NULL, @p num_items
  *  will be updated with the number of processes for which there is current
