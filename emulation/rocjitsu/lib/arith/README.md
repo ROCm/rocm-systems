@@ -37,9 +37,8 @@ ctest --test-dir ../rocjitsu-build --parallel --output-on-failure -R '^rj_arith\
 The benchmark writes CSV to stdout. On a terminal, stderr shows an updating
 completion percentage, elapsed time and estimated remaining time; redirected
 stderr logs repetition indices. Defaults
-are `--min-ms 1` and `--repetitions 5`. It covers all WMMA, DOT, FP and math
-entry points, reporting median latency over a fixed number of interleaved
-repetitions. Build directories must be
+are `--min-ms 1` and `--repetitions 5`. See the [benchmarking method](../../docs/arith-design.md#benchmarking)
+for the workloads and how to interpret the results. Build directories must be
 outside the source tree. Link the `rj_arith` CMake target to use the library;
 it supplies the include path and a static, position-independent library with
 hidden symbols. Rocjitsu's `BUILD_TESTING` option controls tests and the benchmark.

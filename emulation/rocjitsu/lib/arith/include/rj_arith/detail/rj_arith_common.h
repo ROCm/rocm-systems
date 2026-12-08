@@ -14,6 +14,9 @@
 extern "C" {
 #endif
 
+// Bits 0..15 of flags belong to rj_cpu/rj_cpu.h (CPU level and reserved feature bits).
+// Arithmetic controls start at bit 16.
+
 // Semantics form an ordered enumeration, not independently OR-able bits.
 // Mode 0 is loose. Mode 1 prefers exact results but permits loose fallback.
 // bit_exact_strict requires exact results. bit_exact_strict_with_fp_status additionally requires FP
