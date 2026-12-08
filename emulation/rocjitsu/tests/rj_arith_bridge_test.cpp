@@ -14360,6 +14360,33 @@ TEST(ArithBridgeTest, CdnaBitPacking) {
   }
 }
 
+TEST(ArithBridgeTest, Cdna4PackedZeroTrapstsConversionsMode3) {
+  constexpr uint16_t ops[] = {cdna4::kVCvtPkU8F32Vop3,  cdna4::kVCvtPkaccumU8F32Vop3,
+                              cdna4::kVCvtPknormI16F16, cdna4::kVCvtPknormU16F16,
+                              cdna4::kVCvtPknormI16F32, cdna4::kVCvtPknormU16F32};
+  for (int lanes : {32, 64}) {
+    for (uint32_t init_trapsts : {0U, 0x10U}) {
+      for (int i = 0; i < 6; ++i) {
+        ArithmeticPolicy policy{};
+        policy.semantics = ArithmeticSemantics::BitExactStrictWithFpStatus;
+        BridgeFixture f(rocjitsu::IsaFamily::Cdna4, lanes, policy);
+        const int last = lanes - 1;
+        f.wave->set_exec(1ULL << last);
+        f.wave->set_mode_raw(0x2f0U);
+        f.wave->set_trapsts(init_trapsts);
+        f.cu->write_vgpr(f.base(), last, i == 2 || i == 3 ? 0x7c013800U : 0x3fc00000U);
+        f.cu->write_vgpr(f.base() + 1, last, i == 0 || i == 1 ? 1U : 0xbc003c00U);
+        f.cu->write_vgpr(f.base() + 2, last, 0x11223344U);
+        auto inst = f.decoder->decode_window(
+            cdna4::build_vop3(ops[i], {.vdst = 2, .src0 = 256, .src1 = 257, .src2 = 258}));
+        ASSERT_TRUE(inst.succeeded());
+        ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded());
+        EXPECT_EQ(f.wave->trapsts(), init_trapsts);
+      }
+    }
+  }
+}
+
 TEST(ArithBridgeTest, CdnaByteAndNibbleConversions) {
   for (auto arch :
        {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Cdna5}) {
