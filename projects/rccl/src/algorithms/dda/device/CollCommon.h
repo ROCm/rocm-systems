@@ -323,15 +323,16 @@ constexpr size_t kDdaLLMaxBytes = (size_t)(32) * 1024 * 1024;
 // tier that derives its slot stride from the bank rather than a fixed constant
 // puts bank 1 at the same byte offset, which is what stops one tier landing on
 // flag words another is still polling. On IPC the LL tiers keep their banks in the
-// kDdaIpcLLRegionBytes region past ddaScratchBytes (nccl_dda_detail::ddaLLRegion).
+// kDdaIpcLLRegionBytes region at the top of the scratch (nccl_dda_detail::ddaLLRegion).
 constexpr size_t ddaBankSize(size_t bytes) {
   return (bytes / 2) / 128 * 128;
 }
 
-// Top of the single-node IPC scratch kept for LL (two banks). When IPC Broadcast LL is ready on every rank,
-// ncclDdaIpcCommInit sets ddaScratchBytes below it, so no Simple path or CE copy stages user data there that an LL
-// poll could take for its flags. When the LL tier is off at init (rcclDdaIpcLLWanted() false, e.g. RCCL_DDA_BC=0,
-// RCCL_DDA_LL=0 or NCCL_ALGO set) or its epoch cells fail on a rank, the whole scratch stays available to Simple.
+// Top of the single-node IPC scratch kept for LL (two banks). When every rank has an IPC LL tier ready (Broadcast,
+// AllReduce or ReduceScatter; see rcclDdaIpcLLWanted()), ncclDdaIpcCommInit sets ddaScratchBytes below it, so no Simple
+// path or CE copy stages user data there that an LL poll could take for its flags. When no IPC LL tier is on at init
+// (e.g. RCCL_DDA_LL=0, NCCL_ALGO set, or RCCL_DDA_BC=0 with RCCL_DDA_IPC_LL_THRESHOLD=0) or its epoch cells fail on a
+// rank, the whole scratch stays available to Simple.
 constexpr size_t kDdaIpcLLRegionBytes = (size_t)(8) * 1024 * 1024;
 
 // Per-rank slot carved out of a bank, counted in whatever unit the protocol

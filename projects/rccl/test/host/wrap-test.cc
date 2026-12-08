@@ -11198,6 +11198,7 @@ auto BroadcastDdaParams(int64_t llMax, int64_t ll128Max, int64_t ddaEnable = 1, 
   return [=](const char* env, int64_t def) -> int64_t {
     if (std::strcmp(env, "RCCL_DDA_THRESHOLD") == 0) return vmmMax < 0 ? def : vmmMax;
     if (std::strcmp(env, "RCCL_DDA_LL_THRESHOLD") == 0) return llMax;
+    if (std::strcmp(env, "RCCL_DDA_IPC_LL_THRESHOLD") == 0) return int64_t{0};
     if (std::strcmp(env, "RCCL_DDA_LL128_THRESHOLD") == 0) return ll128Max;
     if (std::strcmp(env, "RCCL_DDA_ENABLE") == 0) return ddaEnable;
     if (std::strcmp(env, "RCCL_DDA_BC") == 0) return ddaBc < 0 ? def : ddaBc;
@@ -11206,10 +11207,16 @@ auto BroadcastDdaParams(int64_t llMax, int64_t ll128Max, int64_t ddaEnable = 1, 
 }
 
 // gfx1250 comms get the fabric DDA handler, as after ncclDdaFabricCommInit.
-ncclComm* MakeBroadcastComm(const char* arch = "gfx1250") {
+// ipc: the IPC handler and the real SPX table instead (gfx950, gfx942).
+ncclComm* MakeBroadcastComm(const char* arch = "gfx1250", bool ipc = false) {
   ncclComm* comm = MakeCommWithArch(arch);
   comm->nRanks = 8;
-  if (std::strcmp(arch, "gfx1250") == 0) comm->ddaFabricMemHandler = reinterpret_cast<ncclFabricMemHandler*>(0x1);
+  if (ipc) {
+    comm->archThresholds = real_arch_thresholds::rcclGetArchThresholds(arch, RCCL_TUNING_PARTITION_SPX);
+    comm->ddaIpcMemHandler = reinterpret_cast<ncclIpcMemHandler*>(0x1);
+  } else if (std::strcmp(arch, "gfx1250") == 0) {
+    comm->ddaFabricMemHandler = reinterpret_cast<ncclFabricMemHandler*>(0x1);
+  }
   return comm;
 }
 
@@ -11416,6 +11423,49 @@ TEST(WrapMicrotestIsolated, DdaIpcLLWanted_AlgoOverrideDisablesReservation) {
     comm->archThresholds = real_arch_thresholds::rcclGetArchThresholds("gfx942", RCCL_TUNING_PARTITION_SPX);
     EXPECT_FALSE(rcclDdaIpcLLWanted(comm));
     DeleteCommWithArch(comm);
+  });
+}
+
+TEST(WrapMicrotestIsolated, DdaIpcLLWanted_CollectiveCapsRemainIndependentOfBroadcast) {
+  RUN_ISOLATED_TEST("Wrap_DdaIpcLLWanted_CollectiveCapsRemainIndependentOfBroadcast", []() {
+    for (const char* arch : {"gfx942", "gfx950"}) {
+      SCOPED_TRACE(arch);
+      ncclComm* comm = MakeBroadcastComm(arch);
+      rcclArchThresholds table = *real_arch_thresholds::rcclGetArchThresholds(arch, RCCL_TUNING_PARTITION_SPX);
+      comm->archThresholds = &table;
+      int64_t ipcCap = -1;
+      int64_t genericCap = -1;
+      int64_t oneShot = 1 << 20;
+      g_loadParam = [&](const char* name, int64_t value) {
+        if (std::strcmp(name, "RCCL_DDA_BC") == 0) return int64_t{0};
+        if (std::strcmp(name, "RCCL_DDA_IPC_LL_THRESHOLD") == 0) return ipcCap;
+        if (std::strcmp(name, "RCCL_DDA_LL_THRESHOLD") == 0) return genericCap;
+        if (std::strcmp(name, "RCCL_DDA_LL_ONESHOT_THRESHOLD") == 0) return oneShot;
+        return value;
+      };
+      ASSERT_EQ(nullptr, comm->ddaIpcMemHandler);
+      EXPECT_TRUE(rcclDdaIpcLLWanted(comm));
+      table.ddaLLMax[ncclFuncAllReduce] = 0;
+      EXPECT_TRUE(rcclDdaIpcLLWanted(comm));
+      table.ddaLLMax[ncclFuncReduceScatter] = 0;
+      EXPECT_FALSE(rcclDdaIpcLLWanted(comm));
+      table.ddaLLMax[ncclFuncAllReduce] = 16;
+      oneShot = 15;
+      EXPECT_FALSE(rcclDdaIpcLLWanted(comm));
+      oneShot = 16;
+      EXPECT_TRUE(rcclDdaIpcLLWanted(comm));
+      ipcCap = 0;
+      EXPECT_FALSE(rcclDdaIpcLLWanted(comm));
+      genericCap = 0;
+      ipcCap = 16;
+      EXPECT_TRUE(rcclDdaIpcLLWanted(comm));
+      oneShot = 0;
+      ipcCap = 127;
+      EXPECT_FALSE(rcclDdaIpcLLWanted(comm));
+      ipcCap = 128;
+      EXPECT_TRUE(rcclDdaIpcLLWanted(comm));
+      DeleteCommWithArch(comm);
+    }
   });
 }
 
@@ -13405,4 +13455,214 @@ TEST(WrapMicrotestIsolated, SelectAlltoAll_Gfx1250DisabledAfterAbortSkipsFabricP
 TEST(WrapMicrotestIsolated, SelectAlltoAll_Gfx1250SymmetricWindowSkipsFabricPaths) {
   RUN_ISOLATED_TEST("Wrap_SelectAlltoAll_Gfx1250SymmetricWindowSkipsFabricPaths",
                     []() { CheckA2aFabricGate(A2aGate::SymmetricWindow); });
+}
+
+// ===========================================================================
+// DDA LL one-shots over the single-node IPC LL region (gfx950, gfx942).
+// ===========================================================================
+
+namespace {
+// g_loadParam for the IPC LL env vars and the DDA threshold, force and ignore-table ones; < 0 leaves one unset.
+auto IpcLLParams(int64_t ipcLL, int64_t ddaLL = -1, int64_t llThreshold = -1, int64_t vmmThreshold = -1,
+                 int64_t forceDda = -1, int64_t ignoreTable = -1) {
+  return [=](const char* env, int64_t def) -> int64_t {
+    const auto pick = [def](int64_t v) { return v < 0 ? def : v; };
+    if (std::strcmp(env, "RCCL_DDA_IPC_LL_THRESHOLD") == 0) {
+      return pick(ipcLL);
+    }
+    if (std::strcmp(env, "RCCL_DDA_LL") == 0) {
+      return pick(ddaLL);
+    }
+    if (std::strcmp(env, "RCCL_DDA_LL_THRESHOLD") == 0) {
+      return pick(llThreshold);
+    }
+    if (std::strcmp(env, "RCCL_DDA_THRESHOLD") == 0) {
+      return pick(vmmThreshold);
+    }
+    if (std::strcmp(env, "RCCL_FORCE_DDA") == 0) {
+      return pick(forceDda);
+    }
+    if (std::strcmp(env, "RCCL_IGNORE_ARCH_TABLE") == 0) {
+      return pick(ignoreTable);
+    }
+    return def;
+  };
+}
+
+const ncclFunc_t kIpcLLFuncs[] = {ncclFuncAllReduce, ncclFuncReduceScatter};
+}  // namespace
+
+// RCCL_DDA_IPC_LL_THRESHOLD caps the AR and RS IPC LL one-shots over RCCL_DDA_LL_THRESHOLD; others keep the table.
+TEST(WrapMicrotestIsolated, DdaLLThreshold_IpcEnvSetsTheIpcOneShots) {
+  RUN_ISOLATED_TEST("Wrap_DdaLLThreshold_IpcEnvSetsTheIpcOneShots", []() {
+    for (const char* arch : {"gfx950", "gfx942"}) {
+      SCOPED_TRACE(arch);
+      ncclComm* comm = MakeBroadcastComm(arch, /*ipc=*/true);
+      g_loadParam = IpcLLParams(-1);
+      EXPECT_EQ(4 * kKiB, rcclDdaLLThreshold(comm, ncclFuncAllReduce));
+      EXPECT_EQ(32 * kKiB, rcclDdaLLThreshold(comm, ncclFuncReduceScatter));
+      g_loadParam = IpcLLParams(64 * kKiB);
+      for (ncclFunc_t func : kIpcLLFuncs) {
+        EXPECT_EQ(64 * kKiB, rcclDdaLLThreshold(comm, func)) << "func " << func;
+      }
+      EXPECT_EQ(0u, rcclDdaLLThreshold(comm, ncclFuncAllGather));
+      EXPECT_EQ(0u, rcclDdaLLThreshold(comm, ncclFuncAlltoAll));
+      EXPECT_EQ(256 * kKiB, rcclDdaLLThreshold(comm, ncclFuncBroadcast));
+
+      g_loadParam = IpcLLParams(0, /*ddaLL=*/-1, /*llThreshold=*/1 * kMiB);
+      EXPECT_EQ(0u, rcclDdaLLThreshold(comm, ncclFuncAllReduce));
+      EXPECT_EQ(1 * kMiB, rcclDdaLLThreshold(comm, ncclFuncBroadcast));
+      // Unset, RCCL_DDA_LL_THRESHOLD sets both IPC caps: a value on neither table entry.
+      g_loadParam = IpcLLParams(-1, /*ddaLL=*/-1, /*llThreshold=*/16 * kKiB);
+      for (ncclFunc_t func : kIpcLLFuncs) {
+        EXPECT_EQ(16 * kKiB, rcclDdaLLThreshold(comm, func)) << "func " << func;
+      }
+      g_loadParam = IpcLLParams(64 * kKiB, /*ddaLL=*/0);
+      EXPECT_EQ(0u, rcclDdaLLThreshold(comm, ncclFuncAllReduce));
+      // The DDA entry gate admits the IPC LL cap when RCCL_DDA_THRESHOLD puts the Simple IPC cap below it.
+      g_loadParam = IpcLLParams(64 * kKiB, -1, -1, /*vmmThreshold=*/1 * kKiB);
+      EXPECT_EQ(64 * kKiB, rcclDdaEntryThreshold(comm, ncclFuncReduceScatter));
+
+      g_loadParam = IpcLLParams(64 * kKiB);
+      comm->ddaIpcMemHandler = nullptr;
+      EXPECT_EQ(4 * kKiB, rcclDdaLLThreshold(comm, ncclFuncAllReduce)) << "no IPC handler: the table";
+      comm->ddaIpcMemHandler = reinterpret_cast<ncclIpcMemHandler*>(0x1);
+      comm->ddaFabricMemHandler = reinterpret_cast<ncclFabricMemHandler*>(0x1);
+      EXPECT_EQ(4 * kKiB, rcclDdaLLThreshold(comm, ncclFuncAllReduce)) << "fabric comm: the table";
+      DeleteCommWithArch(comm);
+    }
+  });
+}
+
+// AllReduce on the IPC comm: LL up to its cap, then the Simple kernel, which never runs past its own cap.
+TEST(WrapMicrotestIsolated, SelectAllReduce_IpcLLWithinItsCapThenIpcSimple) {
+  RUN_ISOLATED_TEST("Wrap_SelectAllReduce_IpcLLWithinItsCapThenIpcSimple", []() {
+    ScopedHook shouldTakeDda(g_allReduceShouldTakeDdaPath,
+                             [](const struct ncclComm*, size_t, ncclDataType_t, bool, bool) { return true; });
+    ScopedHook llEligible(g_allReduceDdaFabricLLEligible,
+                          [](ncclComm*, const void*, void*, size_t, ncclDataType_t, ncclRedOp_t) { return true; });
+    ScopedHook ipcEligible(g_allReduceDdaIpcEligible,
+                           [](ncclComm*, const void*, void*, size_t, ncclDataType_t, ncclRedOp_t) { return true; });
+    for (const char* arch : {"gfx950", "gfx942"}) {
+      SCOPED_TRACE(arch);
+      ncclComm* comm = MakeBroadcastComm(arch, /*ipc=*/true);
+      const auto select = [comm](size_t count) {
+        rcclCollDecision d = PoisonedDecision();
+        EXPECT_EQ(ncclSuccess, rcclSelectAllReduce(comm, nullptr, nullptr, count, ncclFloat32, ncclSum,
+                                                    /*stream=*/nullptr, /*query=*/true, /*graphCapturingHint=*/false,
+                                                    &d));
+        return d;
+      };
+      g_loadParam = IpcLLParams(-1);
+      rcclCollDecision d = select(1024);
+      EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_LL, d.algo);
+      EXPECT_EQ(NCCL_PROTO_LL, d.protocol);
+      EXPECT_EQ(113u, d.nMaxChannels);  // ncclAllReduceDdaFabricLLBlocks
+      d = select(1028);
+      EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DDA_IPC, d.algo);
+      EXPECT_EQ(111u, d.nMaxChannels);  // ncclAllReduceDdaIpcBlocks
+      g_loadParam = IpcLLParams(32 * kKiB);
+      EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_LL, select(8192).algo);
+      EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DDA_IPC, select(8196).algo);
+      g_loadParam = IpcLLParams(0);
+      EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DDA_IPC, select(8).algo) << "RCCL_DDA_IPC_LL_THRESHOLD=0";
+      // RCCL_FORCE_DDA keeps an out-of-window candidate, so the Simple kernel re-checks its 4 KiB cap at 8 KiB.
+      g_loadParam = IpcLLParams(-1, -1, -1, /*vmmThreshold=*/4 * kKiB, /*forceDda=*/1);
+      EXPECT_EQ(NCCL_ALGO_RING, select(2048).algo) << "the plain-kernel fallback";
+      // At the LL cap: RCCL_DDA_THRESHOLD=0 and RCCL_IGNORE_ARCH_TABLE=1 keep the one-shot.
+      g_loadParam = IpcLLParams(-1, -1, -1, /*vmmThreshold=*/0);
+      EXPECT_EQ(4 * kKiB, rcclDdaEntryThreshold(comm, ncclFuncAllReduce));
+      EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_LL, select(1024).algo) << "RCCL_DDA_THRESHOLD=0";
+      g_loadParam = IpcLLParams(-1, -1, -1, -1, -1, /*ignoreTable=*/1);
+      EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_LL, select(1024).algo) << "RCCL_IGNORE_ARCH_TABLE=1";
+      DeleteCommWithArch(comm);
+    }
+  });
+}
+
+// ReduceScatter on the IPC comm, by total bytes: LL up to its cap, then Simple; the entry gate admits the IPC cap.
+TEST(WrapMicrotestIsolated, SelectReduceScatter_IpcLLWithinItsCapThenIpcSimple) {
+  RUN_ISOLATED_TEST("Wrap_SelectReduceScatter_IpcLLWithinItsCapThenIpcSimple", []() {
+    ScopedHook llEligible(g_reduceScatterDdaFabricLLEligible,
+                          [](ncclComm*, const void*, void*, size_t, ncclDataType_t, ncclRedOp_t) { return true; });
+    ScopedHook ipcEligible(g_reduceScatterDdaIpcEligible,
+                           [](ncclComm*, const void*, void*, size_t, ncclDataType_t, ncclRedOp_t) { return true; });
+    for (const char* arch : {"gfx950", "gfx942"}) {
+      SCOPED_TRACE(arch);
+      ncclComm* comm = MakeBroadcastComm(arch, /*ipc=*/true);
+      const auto select = [comm](size_t recvcount) {
+        rcclCollDecision d = PoisonedDecision();
+        EXPECT_EQ(ncclSuccess, rcclSelectReduceScatter(comm, nullptr, nullptr, recvcount, ncclFloat32, ncclSum,
+                                                        /*query=*/true, &d, /*graphCapturingHint=*/false));
+        return d;
+      };
+      // 1024 floats per rank x 8 ranks = 32 KiB total.
+      g_loadParam = IpcLLParams(-1);
+      rcclCollDecision d = select(1024);
+      EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_LL, d.algo);
+      EXPECT_EQ(NCCL_PROTO_LL, d.protocol);
+      EXPECT_EQ(133u, d.nMaxChannels);  // ncclReduceScatterDdaFabricLLBlocks
+      EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DDA_IPC, select(1028).algo);
+      g_loadParam = IpcLLParams(64 * kKiB);
+      EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_LL, select(2048).algo);
+      g_loadParam = IpcLLParams(64 * kKiB, -1, -1, /*vmmThreshold=*/1 * kKiB);
+      EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_LL, select(2048).algo) << "entry gate";
+      g_loadParam = IpcLLParams(0);
+      EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DDA_IPC, select(4).algo) << "RCCL_DDA_IPC_LL_THRESHOLD=0";
+      // At the LL cap: RCCL_DDA_THRESHOLD=0 and RCCL_IGNORE_ARCH_TABLE=1 keep the one-shot.
+      g_loadParam = IpcLLParams(-1, -1, -1, /*vmmThreshold=*/0);
+      EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_LL, select(1024).algo) << "RCCL_DDA_THRESHOLD=0";
+      g_loadParam = IpcLLParams(-1, -1, -1, -1, -1, /*ignoreTable=*/1);
+      EXPECT_EQ((int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_LL, select(1024).algo) << "RCCL_IGNORE_ARCH_TABLE=1";
+      DeleteCommWithArch(comm);
+    }
+  });
+}
+
+// gfx1250 selects AllReduce and ReduceScatter DDA by its fabric caps, so an IPC handler there must not reach the IPC LL
+// one-shot. The LL hooks keep the production region gate; on gfx950 the same comm takes the one-shot.
+TEST(WrapMicrotestIsolated, SelectAllReduceAndReduceScatter_Gfx1250IpcHandlerSkipsIpcLL) {
+  RUN_ISOLATED_TEST("Wrap_SelectAllReduceAndReduceScatter_Gfx1250IpcHandlerSkipsIpcLL", []() {
+    int llCalls = 0;
+    const auto regionGate = [&llCalls](ncclComm* comm, const void*, void*, size_t, ncclDataType_t, ncclRedOp_t) {
+      ++llCalls;
+      return nccl_dda_detail::ddaLLRegionReady(comm);
+    };
+    ScopedHook shouldTakeDda(g_allReduceShouldTakeDdaPath,
+                             [](const struct ncclComm*, size_t, ncclDataType_t, bool, bool) { return true; });
+    ScopedHook arLL(g_allReduceDdaFabricLLEligible, regionGate);
+    ScopedHook rsLL(g_reduceScatterDdaFabricLLEligible, regionGate);
+    g_loadParam = IpcLLParams(-1);
+    for (const char* arch : {"gfx950", "gfx1250"}) {
+      SCOPED_TRACE(arch);
+      const bool ipcArch = std::strcmp(arch, "gfx950") == 0;
+      ncclComm* comm = MakeBroadcastComm(arch, /*ipc=*/true);
+      // What ncclDdaIpcCommInit leaves with the LL tier on: scratch, peer table and epoch cells.
+      void* peers[2 * nccl_dda_detail::kDdaNranks] = {};
+      uint32_t epochCells[8] = {};
+      comm->ddaScratch = peers;
+      comm->ddaPeerPtrsDev = peers;
+      comm->ddaLLEpochDev = epochCells;
+      comm->ddaLLEpochLen = 8;
+      llCalls = 0;
+
+      // 1 KiB AllReduce and 8 KiB ReduceScatter: under the IPC LL caps and the gfx1250 fabric LL caps.
+      rcclCollDecision d = PoisonedDecision();
+      EXPECT_EQ(ncclSuccess, rcclSelectAllReduce(comm, nullptr, nullptr, /*count=*/256, ncclFloat32, ncclSum,
+                                                  /*stream=*/nullptr, /*query=*/true, /*graphCapturingHint=*/false,
+                                                  &d));
+      EXPECT_EQ(ipcArch, d.algo == (int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_LL) << "AllReduce algo " << d.algo;
+      d = PoisonedDecision();
+      EXPECT_EQ(ncclSuccess, rcclSelectReduceScatter(comm, nullptr, nullptr, /*recvcount=*/256, ncclFloat32, ncclSum,
+                                                      /*query=*/true, &d, /*graphCapturingHint=*/false));
+      EXPECT_EQ(ipcArch, d.algo == (int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_LL) << "ReduceScatter algo " << d.algo;
+      EXPECT_EQ(2, llCalls) << "both selectors must reach the LL gate";
+
+      comm->ddaScratch = nullptr;
+      comm->ddaPeerPtrsDev = nullptr;
+      comm->ddaLLEpochDev = nullptr;
+      comm->ddaIpcMemHandler = nullptr;
+      DeleteCommWithArch(comm);
+    }
+  });
 }
