@@ -582,6 +582,54 @@ TEST_F(FabricInitCommInitMicrotest, CommInit_Regions_PeerLayoutMismatch_SkipsWit
   EXPECT_EQ(create.calls, 0);
 }
 
+// A rank with every region disabled still joins the region-size gather, so peers that have regions see the mismatch
+// and skip instead of waiting there for it. It then skips too, without allocating.
+TEST_F(FabricInitCommInitMicrotest, CommInit_Regions_EveryRegionDisabled_StillJoinsTheSizeGather) {
+  bufferSize_ = 0;
+  int sizeGathers = 0;
+  auto mirror = g_bootstrapAllGather;
+  ScopedHook gather(g_bootstrapAllGather, [this, mirror, &sizeGathers](void* state, void* allData, int size) {
+    const ncclResult_t result = mirror(state, allData, size);
+    if (result == ncclSuccess && size == static_cast<int>(nccl_dda_detail::kDdaRegionCount * sizeof(uint64_t))) {
+      ++sizeGathers;
+      for (int peer : PeerRanks(comm_->nRanks, comm_->rank)) {
+        static_cast<uint64_t*>(allData)[peer * nccl_dda_detail::kDdaRegionCount + nccl_dda_detail::kDdaRegionSimple] =
+            static_cast<uint64_t>(kScratchBytes);
+      }
+    }
+    return result;
+  });
+  ScopedHook create(g_hipMemCreate, g_hipMemCreate);  // count only
+
+  EXPECT_EQ(ncclDdaFabricCommInit(comm_.get()), ncclSuccess);
+
+  EXPECT_EQ(sizeGathers, 1);
+  ExpectNoFabricState(*comm_);
+  EXPECT_EQ(create.calls, 0);
+}
+
+// The other side of the same mix: this rank has regions and a peer has every region disabled. This rank sees the
+// mismatch and skips without allocating.
+TEST_F(FabricInitCommInitMicrotest, CommInit_Regions_PeerWithEveryRegionDisabled_SkipsWithoutAllocating) {
+  auto mirror = g_bootstrapAllGather;
+  ScopedHook gather(g_bootstrapAllGather, [this, mirror](void* state, void* allData, int size) {
+    const ncclResult_t result = mirror(state, allData, size);
+    if (result == ncclSuccess && size == static_cast<int>(nccl_dda_detail::kDdaRegionCount * sizeof(uint64_t))) {
+      const int peer = PeerRanks(comm_->nRanks, comm_->rank).front();
+      for (int i = 0; i < nccl_dda_detail::kDdaRegionCount; ++i) {
+        static_cast<uint64_t*>(allData)[peer * nccl_dda_detail::kDdaRegionCount + i] = 0;
+      }
+    }
+    return result;
+  });
+  ScopedHook create(g_hipMemCreate, g_hipMemCreate);  // count only
+
+  EXPECT_EQ(ncclDdaFabricCommInit(comm_.get()), ncclSuccess);
+
+  ExpectNoFabricState(*comm_);
+  EXPECT_EQ(create.calls, 0);
+}
+
 TEST_F(FabricInitCommInitMicrotest, CommInit_AllSucceed_PeersMapTheWholeScratch) {
   constexpr int64_t kUnalignedScratch = 5 * kPage + 100;  // not a page multiple
   bufferSize_ = kUnalignedScratch;

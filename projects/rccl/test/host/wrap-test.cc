@@ -10876,6 +10876,29 @@ TEST(WrapMicrotestIsolated, DdaFabricA2aLL128Shape_FromTable) {
       });
 }
 
+// On the SPX table each AllToAll LL128 slot of the default LL128 region (RCCL_DDA_FABRIC_LL128_BUFFER_SIZE) must carry
+// a 64 MiB total at every rank count. The slot math is ddaLL128A2AMaxPerChunkBytes: one staging area per rank in one
+// bank.
+TEST(WrapMicrotestIsolated, DdaFabricScratch_SpxCarriesA2aLL128Ceiling) {
+  RUN_ISOLATED_TEST(
+      "Wrap_DdaFabricScratch_SpxCarriesA2aLL128Ceiling",
+      []() {
+        constexpr size_t kLL128RegionDefault = 1152 * kMiB;  // RCCL_DDA_FABRIC_LL128_BUFFER_SIZE default
+        ncclComm* comm = MakeCommWithArch("gfx1250");
+        comm->archThresholds = real_arch_thresholds::rcclGetArchThresholds("gfx1250", RCCL_TUNING_PARTITION_SPX);
+        ASSERT_NE(nullptr, comm->archThresholds);
+        for (int n : {2, 3, 4, 8, 16, 32, 64}) {
+          comm->nRanks = n;
+          const size_t ceiling = rcclDdaLL128Threshold(comm, ncclFuncAlltoAll);
+          ASSERT_EQ(64 * kMiB, ceiling) << n;
+          const size_t slotWords = dda::common::ddaLL128SlotWords(dda::common::ddaBankSize(kLL128RegionDefault), n, 1);
+          const size_t perPeer = (ceiling + (size_t)n - 1) / (size_t)n;
+          EXPECT_GE(dda::common::ddaLL128SlotPayloadBytes(slotWords), perPeer) << n << " ranks";
+        }
+        DeleteCommWithArch(comm);
+      });
+}
+
 // gfx1250 SPX symMaxR2[ReduceScatter] is 0: at and above symMinR2 (2 MiB) symk stays withdrawn even when requested.
 TEST(WrapMicrotestIsolated, SelectReduceScatter_Gfx1250NeverPicksSymmetric) {
   RUN_ISOLATED_TEST(
