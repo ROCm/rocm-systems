@@ -130,17 +130,12 @@ __device__ __forceinline__ uint64_t ld_acquire(const uint64_t* ptr, bool isLocal
 }
 
 #ifdef STAGING_PIPE_SYNC_TIMEOUT_DEBUG
+/* The limit, params->pipeSyncTimeoutTicks, is set by stagingPrepareTransfer in this clock's ticks. */
 #if defined(__HIP_PLATFORM_AMD__)
-/* clock64() is not monotonic on AMD; the 100 MHz wall clock is. Default: 5 s. */
+/* clock64() is not monotonic on AMD; the wall clock is. */
 #define STAGING_PIPE_SYNC_CLOCK() wall_clock64()
-#ifndef STAGING_PIPE_SYNC_TIMEOUT_CYCLES
-#define STAGING_PIPE_SYNC_TIMEOUT_CYCLES 500000000ULL
-#endif
 #else
 #define STAGING_PIPE_SYNC_CLOCK() clock64()
-#ifndef STAGING_PIPE_SYNC_TIMEOUT_CYCLES
-#define STAGING_PIPE_SYNC_TIMEOUT_CYCLES 10000000000ULL
-#endif
 #endif
 
 __device__ __forceinline__ void staging_pipe_sync_timeout(StagingKernelParams* params, uint64_t epoch, int channel_id,
@@ -163,7 +158,7 @@ __device__ __forceinline__ void staging_pipe_check_timeout(StagingKernelParams* 
                                                            size_t progress, uint64_t expected, uint64_t observed,
                                                            unsigned long long start) {
   const unsigned long long elapsed = STAGING_PIPE_SYNC_CLOCK() - start;
-  if (elapsed > STAGING_PIPE_SYNC_TIMEOUT_CYCLES) {
+  if (elapsed > params->pipeSyncTimeoutTicks) {
     staging_pipe_sync_timeout(params, epoch, channel_id, label, peer, progress, expected, observed, elapsed);
   }
 }

@@ -608,6 +608,26 @@ int stagingResolveNumChannelsForTransfer(const StagingTransferDescriptor* desc) 
  * stagingPrepareTransfer
  * ====================================================================*/
 
+#ifdef STAGING_PIPE_SYNC_TIMEOUT_DEBUG
+/* Ticks of STAGING_PIPE_SYNC_CLOCK(): wall_clock64() on AMD, whose rate depends on the GPU; clock64() on CUDA. */
+static ncclResult_t stagingPipeSyncTimeoutTicks(int rank, unsigned long long* ticks) {
+#if defined(STAGING_PIPE_SYNC_TIMEOUT_CYCLES)
+  *ticks = STAGING_PIPE_SYNC_TIMEOUT_CYCLES;
+#elif defined(__HIP_PLATFORM_AMD__)
+  int dev = 0;
+  int rateKHz = 0;
+  NCCL_M2N_CUDACHECK(hipGetDevice(&dev));
+  NCCL_M2N_CUDACHECK(hipDeviceGetAttribute(&rateKHz, hipDeviceAttributeWallClockRate, dev));
+  NCCL_M2N_CHECK_ARG(rateKHz > 0, rank, "[STAGING] device %d reports wall clock rate %d kHz", dev, rateKHz);
+  *ticks = 5ULL * 1000ULL * (unsigned long long)rateKHz;
+#else
+  *ticks = 10000000000ULL;
+#endif
+  RESHARD_DEBUG(rank, "[STAGING] PIPE sync timeout: %llu ticks", *ticks);
+  return ncclSuccess;
+}
+#endif
+
 ncclResult_t stagingPrepareTransfer(const StagingBufferState* state, const StagingTransferDescriptor* desc,
                                     ncclWindow_t rdmaWindow, ncclWindow_t lsaWindow, StagingKernelParams* params) {
   NCCL_M2N_CHECK_ARG(state != nullptr && state->initialized, -1,
@@ -618,6 +638,9 @@ ncclResult_t stagingPrepareTransfer(const StagingBufferState* state, const Stagi
   memset(params, 0, sizeof(*params));
 
   const int R = desc->myWorldRank;
+#ifdef STAGING_PIPE_SYNC_TIMEOUT_DEBUG
+  NCCL_M2N_CHECK(stagingPipeSyncTimeoutTicks(R, &params->pipeSyncTimeoutTicks));
+#endif
   const int numChannels = state->numChannels;
   const size_t channelSize = state->channelSize;
   const size_t C = state->controlRegionSize;
@@ -674,7 +697,13 @@ ncclResult_t stagingPrepareTransfer(const StagingBufferState* state, const Stagi
     const int peerGroups = ceilDivInt((int)maxPeerGroupSize, state->peersPerChannel);
     NCCL_M2N_CHECK_ARG(peerGroups > 0, R, "[STAGING] invalid peerGroupCount=0 for max peers %zu", maxPeerGroupSize);
     const int ginChannelsPerPeer = std::max(1, desc->pipeGinChannelsPerPeer);
-    const int requestedPeerGroupCount = std::max(peerGroups, ceilDivInt(numChannels, ginChannelsPerPeer));
+    const int requestedPeerGroupCount =
+      std::max({peerGroups, ceilDivInt(numChannels, ginChannelsPerPeer), desc->pipeEdgeColorCount});
+    /* The color count and the channel count are the same on every rank, so all ranks fail here together. */
+    NCCL_M2N_CHECK_ARG(desc->pipeEdgeColorCount <= numChannels, R,
+                       "[STAGING] PIPE edge coloring needs %d channel groups but only %d channels are available; "
+                       "raise NCCL_RESHARD_STAGING_NUM_CHANNELS",
+                       desc->pipeEdgeColorCount, numChannels);
     if (requestedPeerGroupCount > numChannels) {
       STAGING_LOG(R,
                   "peersPerChannel=%d requests %d peer groups for %zu peers, capping to numChannels=%d",

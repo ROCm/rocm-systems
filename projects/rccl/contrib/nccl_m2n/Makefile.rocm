@@ -48,7 +48,7 @@
 #   PREFIX        - Install prefix (default: /usr/local)
 #   DEBUG         - 1=-g, full=-g -O0
 #   NCCL_M2N_PIPE_SYNC_TIMEOUT_DEBUG - 1=trap on PIPE sync timeouts
-#   NCCL_M2N_PIPE_SYNC_TIMEOUT_CYCLES - timeout in wall_clock64() ticks (100 MHz; default 5 s)
+#   NCCL_M2N_PIPE_SYNC_TIMEOUT_CYCLES - timeout in wall_clock64() ticks (default: 5 s at the device's wall clock rate)
 #   BUILDDIR      - Override build/ output directory
 
 # -- Project root = directory containing this Makefile -----------------------
@@ -168,7 +168,8 @@ else ifeq ($(DEBUG),1)
     $(info [DEBUG] Debug symbols enabled (-g))
 endif
 
-# Same switch as Makefile.common: trap on PIPE sync timeouts. Run `clean` when toggling it.
+# Same switches as Makefile.common: trap on PIPE sync timeouts, optionally after a fixed tick count.
+# Run `clean` when toggling them.
 ifdef NCCL_M2N_PIPE_SYNC_TIMEOUT_DEBUG
     HIPFLAGS += -DSTAGING_PIPE_SYNC_TIMEOUT_DEBUG
 endif

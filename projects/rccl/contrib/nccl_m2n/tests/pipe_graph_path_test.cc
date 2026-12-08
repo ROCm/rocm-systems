@@ -12,6 +12,7 @@
 #include <gtest/gtest.h>
 
 #include <cstdlib>
+#include <vector>
 
 #include <cuda_runtime.h>
 #include <mpi.h>
@@ -207,6 +208,46 @@ TEST(PipeGraphPathPlannerTest, SourcesSharingAChannelGroupSplitItsRegion) {
   EXPECT_EQ(first.fc.peerDataOffset + firstBytes, second.fc.peerDataOffset);
   EXPECT_LE(second.fc.peerDataOffset + second.fc.peerChunkSize * (size_t)second.fc.peerNumSlots,
             params.lsaRegions[0].dataOffset + params.lsaRegions[0].regionSize);
+
+  gReshardCopyAlgorithm = savedCopyAlgorithm;
+}
+
+/* Each PIPE edge color needs its own channel group: the color count raises the group count, and a color count
+ * above the channel count is rejected instead of folding two of a shard's edges onto one group. */
+TEST(PipeGraphPathPlannerTest, EdgeColorCountBoundsChannelGroups) {
+  const ReshardCopyAlgorithm savedCopyAlgorithm = gReshardCopyAlgorithm;
+  gReshardCopyAlgorithm = RESHARD_COPY_ALGO_PIPE;
+
+  StagingBufferState state = makePlannerOnlyStagingState();
+  state.numChannels = 8;
+  state.capacityChannels = state.numChannels;
+  state.totalSize = (size_t)state.numChannels * state.channelSize;
+  state.dataCapacity = (size_t)state.numChannels * state.channelDataSize;
+
+  StagingTransferDescriptor desc = {};
+  desc.isSource = true;
+  desc.myWorldRank = 0;
+  desc.peerGroupSizeBound = 1;
+  desc.numTargets = 1;
+  desc.targets[0].isRdma = true;
+  desc.targets[0].peerWorldRank = 1;
+  desc.sourceIndexOnDest[0] = 0;
+  desc.destNumSources[0] = 1;
+  desc.destNumRdmaSources[0] = 1;
+  desc.rdmaSourceIndexOnDest[0] = 0;
+  desc.pipeGinPeerCapacity = 16;
+  desc.pipeGinChannelsPerPeer = 8;
+
+  StagingKernelParams params = {};
+  ASSERT_EQ(ncclSuccess, stagingPrepareTransfer(&state, &desc, nullptr, nullptr, &params));
+  EXPECT_EQ(8, countActiveEdges(params.rdmaTargets, 1, state.numChannels));
+
+  desc.pipeEdgeColorCount = 4;
+  ASSERT_EQ(ncclSuccess, stagingPrepareTransfer(&state, &desc, nullptr, nullptr, &params));
+  EXPECT_EQ(2, countActiveEdges(params.rdmaTargets, 1, state.numChannels));
+
+  desc.pipeEdgeColorCount = state.numChannels + 1;
+  EXPECT_NE(ncclSuccess, stagingPrepareTransfer(&state, &desc, nullptr, nullptr, &params));
 
   gReshardCopyAlgorithm = savedCopyAlgorithm;
 }
@@ -873,6 +914,106 @@ TEST_F(PipeGraphPathTest, StridedSplitInjectionKeepsRingOnItsChain) {
 
   gReshardCopyAlgorithm = savedCopyAlgorithm;
   gReshardLbMode = savedLbMode;
+  ASSERT_EQ(MPI_SUCCESS, MPI_Barrier(MPI_COMM_WORLD));
+  ASSERT_NCCL(ncclCommDestroy(comm));
+}
+
+/* The sender picks an edge's channel group from destSourceColor and the receiver from sourceColor, each from its
+ * own descriptor. Every receiver publishes its source list, and every sender checks that its copy of that list
+ * agrees for each edge it sends on. */
+TEST_F(PipeGraphPathTest, SenderAndReceiverAgreeOnEdgeColors) {
+  if (world_ != 8) {
+    GTEST_SKIP() << "requires 8 MPI ranks (got " << world_ << ")";
+  }
+
+  ncclComm_t comm = nullptr;
+  initComm(&comm);
+  ASSERT_NE(nullptr, comm);
+
+  const ReshardCopyAlgorithm savedCopyAlgorithm = gReshardCopyAlgorithm;
+  gReshardCopyAlgorithm = RESHARD_COPY_ALGO_PIPE;
+
+  // Source shards {0,2} feed dest shards 0-1 and {1,3} feed 2-3, so every rank has two edges and two colors.
+  int srcMeshDims[2] = {2, 2};
+  int dstMeshDims[2] = {1, 4};
+  int srcPlacements[2] = {NCCL_RESHARD_SHARD(0), NCCL_RESHARD_SHARD(1)};
+  int dstPlacements[2] = {NCCL_RESHARD_REPLICATE, NCCL_RESHARD_SHARD(1)};
+  size_t srcLocalShape[2] = {2, 4};
+  size_t dstLocalShape[2] = {4, 2};
+
+  ncclMesh_t srcMesh = NCCL_M2N_MESH_INITIALIZER;
+  srcMesh.ndims = 2;
+  srcMesh.dims = srcMeshDims;
+  srcMesh.startRank = 0;
+  ncclMesh_t dstMesh = NCCL_M2N_MESH_INITIALIZER;
+  dstMesh.ndims = 2;
+  dstMesh.dims = dstMeshDims;
+  dstMesh.startRank = 4;
+
+  ncclDistTensor_t src = NCCL_M2N_DIST_TENSOR_INITIALIZER;
+  src.dataPtr = rank_ < 4 ? reinterpret_cast<void*>(0xe000) : nullptr;
+  src.localShape = srcLocalShape;
+  src.ndims = 2;
+  src.dtype = ncclUint8;
+  src.mesh = &srcMesh;
+  src.placements = srcPlacements;
+  ncclDistTensor_t dst = NCCL_M2N_DIST_TENSOR_INITIALIZER;
+  dst.dataPtr = rank_ >= 4 ? reinterpret_cast<void*>(0xf000) : nullptr;
+  dst.localShape = dstLocalShape;
+  dst.ndims = 2;
+  dst.dtype = ncclUint8;
+  dst.mesh = &dstMesh;
+  dst.placements = dstPlacements;
+
+  int localBad = validateStagingPlanLimits(rank_, &src, srcLocalShape, &dst, dstLocalShape, RESHARD_COPY_ALGO_PIPE, 1) !=
+                 ncclSuccess;
+  StagingTransferDescriptor desc = {};
+  StagingKernelParams params = {};
+  preparePipeParams(comm, &src, &dst, 1, 1, &desc, &params);
+  localBad |= HasFatalFailure() ? 1 : 0;
+  localBad |= desc.pipeEdgeColorCount != 2;
+
+  struct ReceiverEdgeView {
+    int numSources;
+    int peer[MAX_SOURCES];
+    int color[MAX_SOURCES];
+  };
+  ReceiverEdgeView mine = {};
+  if (!localBad && desc.isDest) {
+    mine.numSources = desc.numSources;
+    for (int s = 0; s < desc.numSources; ++s) {
+      mine.peer[s] = desc.sources[s].peerWorldRank;
+      mine.color[s] = desc.sourceColor[s];
+    }
+  }
+  std::vector<ReceiverEdgeView> receivers(world_);
+  ASSERT_EQ(MPI_SUCCESS, MPI_Allgather(&mine, sizeof(mine), MPI_BYTE, receivers.data(), sizeof(mine), MPI_BYTE,
+                                       MPI_COMM_WORLD));
+
+  int edgesChecked = 0;
+  if (!localBad && desc.isSource) {
+    for (int t = 0; t < desc.numTargets; ++t) {
+      const int peer = desc.targets[t].peerWorldRank;
+      if (peer < 0 || peer >= world_) {
+        localBad = 1;
+        continue;
+      }
+      const ReceiverEdgeView& receiver = receivers[peer];
+      const int slot = desc.sourceIndexOnDest[t];
+      localBad |= desc.destNumSources[t] != receiver.numSources;
+      localBad |= slot < 0 || slot >= receiver.numSources || receiver.peer[slot] != rank_;
+      for (int s = 0; s < receiver.numSources && s < MAX_SOURCES; ++s) {
+        localBad |= desc.destSourceColor[t][s] != receiver.color[s];
+      }
+      ++edgesChecked;
+    }
+    localBad |= edgesChecked != 2;
+  }
+  int badRanks = 0;
+  ASSERT_EQ(MPI_SUCCESS, MPI_Allreduce(&localBad, &badRanks, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD));
+  EXPECT_EQ(0, badRanks) << "ranks whose destSourceColor disagrees with the receiver's sourceColor on some edge";
+
+  gReshardCopyAlgorithm = savedCopyAlgorithm;
   ASSERT_EQ(MPI_SUCCESS, MPI_Barrier(MPI_COMM_WORLD));
   ASSERT_NCCL(ncclCommDestroy(comm));
 }

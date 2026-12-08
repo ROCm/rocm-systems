@@ -130,6 +130,7 @@ struct PipeEdgeColors {
   std::vector<int> srcOffset;
   std::vector<int> dst;
   std::vector<uint8_t> color;
+  int numColors = 0;
 
   uint8_t lookup(int ss, int ds) const {
     if (srcOffset.empty()) return 0;
@@ -214,6 +215,7 @@ static ncclResult_t computePipeEdgeColors(int worldRank, const size_t srcDims[],
     dstEnd[(size_t)ds * K + a] = e;
     out->color[e] = (uint8_t)a;
   }
+  out->numColors = K;
   return ncclSuccess;
 }
 
@@ -605,6 +607,7 @@ ncclResult_t buildStagingTransferDescriptor(
   if (reshardGetCopyAlgorithm() == RESHARD_COPY_ALGO_PIPE) {
     NCCL_M2N_CHECK(computePipeEdgeColors(worldRank, srcDims, srcStrides, srcShardLayout, srcShardCount, dstDims,
                                          dstStrides, dstShardLayout, dstShardCount, ndims, &pipeEdgeColors));
+    desc->pipeEdgeColorCount = pipeEdgeColors.numColors;
   }
   auto pipeEdgeColor = [&](int ss, int ds) -> uint8_t { return pipeEdgeColors.lookup(ss, ds); };
 
@@ -642,9 +645,11 @@ ncclResult_t buildStagingTransferDescriptor(
         NCCL_M2N_CHECK(computeTransferPlanChecked(srcDims, srcStrides, srcShardLayout, ss, dstDims, dstStrides,
                                                   dstShardLayout, dstShard, ndims, epc_dummy, &check));
         if (check.totalInnerTransfers > 0) {
-          if (numSourcesToDstShard < MAX_SOURCES) {
-            dstSourceColors[numSourcesToDstShard] = pipeEdgeColor(ss, dstShard);
-          }
+          NCCL_M2N_CHECK_ARG(numSourcesToDstShard < MAX_SOURCES, worldRank,
+                             "[STAGING] dst shard %d has more than MAX_SOURCES=%d source shards; "
+                             "validateStagingPlanLimits should have rejected this plan",
+                             dstShard, MAX_SOURCES);
+          dstSourceColors[numSourcesToDstShard] = pipeEdgeColor(ss, dstShard);
           if (ss < srcInfo.shardIdx) {
             myPosition++;
           }
@@ -972,9 +977,10 @@ ncclResult_t buildStagingTransferDescriptor(
       NCCL_M2N_CHECK(computeTransferPlanChecked(srcDims, srcStrides, srcShardLayout, ss, dstDims, dstStrides, dstShardLayout,
                                                 dstInfo.shardIdx, ndims, epc_dummy, &plan));
 
-      if (desc->numSources >= MAX_SOURCES) {
-        break;
-      }
+      NCCL_M2N_CHECK_ARG(desc->numSources < MAX_SOURCES, worldRank,
+                         "[STAGING] dst shard %d has more than MAX_SOURCES=%d source shards; "
+                         "validateStagingPlanLimits should have rejected this plan",
+                         dstInfo.shardIdx, MAX_SOURCES);
 
       int si = desc->numSources++;
       StagingPeerDescriptor* sd = &desc->sources[si];

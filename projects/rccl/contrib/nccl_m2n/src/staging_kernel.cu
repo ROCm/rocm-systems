@@ -708,7 +708,7 @@ __device__ __forceinline__ void pipe_edge_chunk_range(const StagingPipePeerEdge&
 #define PIPE_SYNC_TIMEOUT(name, params, epoch, channel_id, peer, progress, expected, observed) \
   do { \
     const unsigned long long name##_spin_elapsed = STAGING_PIPE_SYNC_CLOCK() - name##_spin_start; \
-    if (name##_spin_elapsed > STAGING_PIPE_SYNC_TIMEOUT_CYCLES) { \
+    if (name##_spin_elapsed > (params)->pipeSyncTimeoutTicks) { \
       staging_pipe_sync_timeout((params), (epoch), (channel_id), #name, (peer), (size_t)(progress), \
                                 (uint64_t)(expected), (uint64_t)(observed), name##_spin_elapsed); \
     } \

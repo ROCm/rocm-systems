@@ -259,6 +259,10 @@ struct StagingKernelParams {
   size_t srcStrides[NCCL_RESHARD_MAX_TENSOR_DIMS];
   size_t dstStrides[NCCL_RESHARD_MAX_TENSOR_DIMS];
   int ndims;
+#ifdef STAGING_PIPE_SYNC_TIMEOUT_DEBUG
+  /* PIPE sync-wait timeout in STAGING_PIPE_SYNC_CLOCK() ticks. */
+  unsigned long long pipeSyncTimeoutTicks;
+#endif
 };
 
 /* Per-call fields for the persistent-counter PIPE path.  The large
@@ -390,6 +394,9 @@ struct StagingTransferDescriptor {
   /* PIPE edge colors (channel group = color % groups): per source of target t's dest shard, and per own source. */
   uint8_t destSourceColor[MAX_TARGETS][MAX_SOURCES];
   uint8_t sourceColor[MAX_SOURCES];
+  /* Colors the PIPE edge coloring used (its max shard degree), the same on every rank; 0 when not colored.
+   * Every color needs its own channel group, or a shard's edges share channels. */
+  int pipeEdgeColorCount;
   /* targetIndexOnSource is the remote producer's full target slot for data
    * placement; rdmaTargetIndexOnSource is its compact GIN ordinal. */
   int targetIndexOnSource[MAX_SOURCES];
