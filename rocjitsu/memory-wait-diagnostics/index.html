@@ -203,7 +203,7 @@
       ROCm/rocm-systems
       <ul class="md-source__facts">
         <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 582 · build snapshot" aria-label="Stars: 582">582</li>
-        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 530 · build snapshot" aria-label="Forks: 530">530</li>
+        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 531 · build snapshot" aria-label="Forks: 531">531</li>
       </ul>
     </div>
   </a>
@@ -256,7 +256,7 @@
       ROCm/rocm-systems
       <ul class="md-source__facts">
         <li class="md-source__fact md-source__fact--stars" data-repository-stat="stargazers_count" title="Stars: 582 · build snapshot" aria-label="Stars: 582">582</li>
-        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 530 · build snapshot" aria-label="Forks: 530">530</li>
+        <li class="md-source__fact md-source__fact--forks" data-repository-stat="forks_count" title="Forks: 531 · build snapshot" aria-label="Forks: 531">531</li>
       </ul>
     </div>
   </a>
@@ -1835,6 +1835,24 @@ overwrites (including HWREG aliases), M0 and EXEC message results, wave-sized VC
 accesses, and private address uses of FLAT_SCRATCH are checked too. Preserved scalar
 halves and inactive vector lanes are not treated as consumed inputs. EXEC is consumed
 even when its eagerly computed value disables all vector lanes.</p>
+<p>MFMA wait checks use the lanes that the emulator reads from each source register.
+For example, <code>blgp:4</code> broadcasts B from lanes 0–15 on a batched FP32 MFMA.
+A pending load into B in lane 8 requires a wait. A load in lane 40 can still be
+outstanding when the MFMA issues.</p>
+<p>On gfx908, the emulator splits the wave into 2^CBSZ equal lane ranges and
+broadcasts A from range ABID. AMD's matrix calculator instead groups adjacent
+blocks of the instruction's M lanes. The two mappings differ for batched 4×4
+and 16×16 forms when the group contains more than one block but fewer than the
+instruction's block count. The checker follows the emulator, so a pending A
+load in a lane that only the calculator selects passes without a warning. The
+A grouping still needs verification on MI100 hardware.</p>
+<p>For example, <code>v_mfma_f32_16x16x1f32</code> with <code>cbsz:1 abid:0</code> reads A lanes 0–31
+in the emulator, while the calculator selects lanes 0–15 and 32–47. A pending
+load in lane 40 therefore gets no warning. With <code>cbsz:2 abid:1</code>,
+<code>v_mfma_f32_4x4x1f32</code> and packed <code>v_mfma_f32_4x4x4f16</code> read lanes 16–31 of
+every A register. A pending load in lane 20 warns, while loads in lanes 4, 36
+and 52, which the calculator also selects, do not.
+<a href="https://github.com/ROCm/amd_matrix_instruction_calculator/blob/2ef91896bcdc4d26624f952e5c905c787cd9bc9e/README.md#L653-L656">AMD matrix calculator, CBSZ and ABID</a></p>
 <p>The shared target model handles CDNA1 through CDNA5 and RDNA1 through RDNA4, including
 RDNA3.5. Each ordered completion class retains the suffix requested by a wait.
 Scalar memory results require a zero wait. A mixed counter can prove an ordered
