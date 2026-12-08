@@ -524,6 +524,52 @@ def test_half_binary_arithmetic_modes_and_selectors(arch, name):
     )
 
 
+@pytest.mark.parametrize('arch', ['rdna1', 'rdna2'])
+def test_native_dpp_routes_apply_bound_ctrl_in_wait_footprint(arch):
+    # The RDNA1/2 profile keeps ordinary DPP's FI=0 zero fetch; native routes
+    # skip the lane instead, and the wait footprint must agree per opcode.
+    root = (
+        Path(__file__).resolve().parents[3]
+        / 'rocjitsu/src/rocjitsu/isa/arch/amdgpu/generated'
+        / arch
+    )
+    opcodes = {
+        name: int(value)
+        for name, value in re.findall(
+            r'inline constexpr uint16_t k(\w+) = (\d+);',
+            (root / 'opcodes.h').read_text(),
+        )
+    }
+    routed = {}
+    for path in root.glob('*_exec.cpp'):
+        source = path.read_text()
+        for match in re.finditer(
+            r'void (\w+)::execute(?:_modifier)?_impl\([^)]*\)\s*\{', source
+        ):
+            end, depth = match.end(), 1
+            while depth:
+                depth += (source[end] == '{') - (source[end] == '}')
+                end += 1
+            if 'arith::execute_dpp_ldexp_or_fixup' in source[match.end() : end - 1]:
+                encoding = re.fullmatch(r'V\w+?(Vop\w+)', match[1])[1]
+                routed.setdefault(encoding, set()).add(opcodes[match[1]])
+    assert routed == {'Vop2': {opcodes['VLdexpF16Vop2']}}
+    footprints = {}
+    encoding = None
+    for line in (root / 'encodings.h').read_text().splitlines():
+        if match := re.match(r'class (\w+) ', line):
+            encoding = match[1]
+        if match := re.search(r'inactive_uses_bound_ctrl = (.*);', line):
+            footprints[encoding] = match[1]
+    assert set(routed) <= set(footprints)
+    for encoding, expression in footprints.items():
+        ops = {int(op) for op in re.findall(r'inst_\.op == (\d+)', expression)}
+        if encoding in routed:
+            assert ops == routed[encoding], encoding
+        else:
+            assert expression == 'false', encoding
+
+
 @pytest.mark.parametrize('arch', ['rdna3', 'rdna4'])
 def test_half_binary_all_encoding_bodies_route_rj_arith(arch):
     root = (

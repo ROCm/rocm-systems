@@ -6852,6 +6852,66 @@ TEST(MemoryWaitFootprintTest, NativeDppLdexpFiltersUnroutedSources) {
       check_vector_footprints(arch, wave_size, 32, cases);
     }
   }
+  // RDNA1/2 route only VOP2 LDEXP_F16 natively.
+  for (const auto arch : {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2}) {
+    for (unsigned wave_size : {32u, 64u}) {
+      SCOPED_TRACE(wave_size);
+      check_vector_footprints(arch, wave_size, 32, {cases[3]});
+    }
+  }
+}
+
+// RDNA1/2 native-DPP LDEXP_F16 with FI=0 and BOUND_CTRL clear leaves a lane whose
+// source lane is inactive unwritten. A load pending on that lane of D must stay
+// pending: no overwrite warning, and the later unwaited read still warns.
+TEST(MemoryWaitFootprintTest, Gfx10NativeDppLdexpKeepsSuppressedDestinationPending) {
+  const std::vector<uint32_t> ldexp{0x760602fa, 0xff011100}; // v_ldexp_f16_dpp v3, v0, v1 row_shr:1
+  const std::vector<uint32_t> move{0x7e0a0303};              // v_mov_b32 v5, v3
+  for (const auto arch : {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2}) {
+    for (const unsigned wave_size : {32u, 64u}) {
+      // EXEC=2: lane 1's source (lane 0) is inactive. EXEC=3 is the written control.
+      for (const uint64_t exec : {uint64_t{2}, uint64_t{3}}) {
+        SCOPED_TRACE(::testing::Message()
+                     << "arch=" << int(arch) << " wave=" << wave_size << " exec=" << exec);
+        GpuMemory memory("gfx10_dpp_memory");
+        L2Cache l2("gfx10_dpp_l2");
+        ComputeUnitCore::Config config{};
+        config.memory_wait_diagnostics = MemoryWaitDiagnostics::Warn;
+        config.arch = arch;
+        config.num_wf_slots = 1;
+        config.sgprs_per_wf = 128;
+        config.vgprs_per_wf = 16;
+        config.lds_size_kb = 64;
+        std::unique_ptr<ComputeUnitCore> cu;
+        ASSERT_NO_FATAL_FAILURE(
+            rocjitsu::test::initialize_compute_unit(cu, "gfx10_dpp_cu", config, &memory, &l2));
+        auto *wf = cu->dispatch_wf(0, 0x100, 104, 16, wave_size);
+        ASSERT_NE(wf, nullptr);
+        wf->set_exec_raw(exec);
+        auto decoder = Decoder::create(config.arch);
+        util::StringDiagnostic error;
+        auto first = decoder->decode_window(ldexp, 0, error.emitter());
+        ASSERT_TRUE(first.succeeded()) << error.message();
+        auto second = decoder->decode_window(move, 0, error.emitter());
+        ASSERT_TRUE(second.succeeded()) << error.message();
+        auto &state = wf->ensure_memory_wait_scoreboard();
+        unsigned reports = 0;
+        state.bind(0x200, &reports, [](void *p, const auto &) { ++*static_cast<unsigned *>(p); });
+        state.add({state.issue(WaitCounterKind::Load),
+                   0x100,
+                   uint64_t{2},
+                   {RegClass::VGPR, 3, 1},
+                   WaitCounterKind::Load,
+                   0xf});
+        state.check_instruction(*first.value(), *wf);
+        EXPECT_EQ(reports, exec == 2 ? 0u : 1u);
+        reports = 0;
+        state.check_instruction(*second.value(), *wf);
+        EXPECT_EQ(reports, exec == 2 ? 1u : 0u);
+        state.clear();
+      }
+    }
+  }
 }
 
 // gfx1201 Wave32, full EXEC: a load pending in lane 0 or 16 of B or C must not

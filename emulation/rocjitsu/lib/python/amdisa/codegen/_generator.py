@@ -3790,13 +3790,29 @@ class CodeGenerator:
                     inactive = str(
                         self.isa_spec.profile.dpp_bound_ctrl_applies_to_inactive_sources
                     ).lower()
-                    if (
-                        self.isa_spec.arch_name in ('rdna1', 'rdna2')
-                        and enc_upper == 'ENC_VOP2'
-                    ):
-                        for inst in inst_enc.insts:
-                            if inst.name == 'V_LDEXP_F16':
-                                inactive = f'(inst_.op == {inst.opcode})'
+                    if inactive == 'false':
+                        # Native DPP routes apply BOUND_CTRL to inactive sources
+                        # even where the profile's ordinary DPP path does not.
+                        from amdisa.codegen.execute.rj_arith_float import (
+                            routes_native_division_dpp,
+                        )
+
+                        native = sorted(
+                            inst.opcode
+                            for inst in inst_enc.insts
+                            if inst.opcode in dpp_opcodes
+                            and routes_native_division_dpp(
+                                self.isa_spec.arch_name,
+                                inst.name,
+                                enc_upper.startswith('ENC_VOP3'),
+                            )
+                        )
+                        if native:
+                            inactive = (
+                                '('
+                                + ' || '.join(f'inst_.op == {op}' for op in native)
+                                + ')'
+                            )
                     accesses.append(
                         'if (has_encoded_dpp()) {'
                         'modifiers.dpp = true; modifiers.control = dpp_ctrl_; '

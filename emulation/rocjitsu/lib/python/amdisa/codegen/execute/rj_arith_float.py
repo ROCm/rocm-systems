@@ -532,17 +532,26 @@ class RjArithBody(str):
     native_dpp: str = ''
 
 
-def with_division_dpp(ctx: ExecuteContext, body: str) -> RjArithBody:
-    result = RjArithBody(body)
-    mnemonic = ctx.inst.name
-    arch = ctx.arch_name
+def routes_native_division_dpp(arch: str, mnemonic: str, is_vop3: bool) -> bool:
+    """Whether DPP forms execute through execute_dpp_ldexp_or_fixup.
+
+    Native DPP applies BOUND_CTRL to inactive sources, so the encoding footprint
+    must use the same predicate.
+    """
     if not arch.startswith('rdna') or mnemonic not in {
         'V_LDEXP_F16',
         'V_LDEXP_F32',
         'V_DIV_FIXUP_F16',
     }:
-        return result
-    if arch in ('rdna1', 'rdna2') and (ctx.is_vop3 or mnemonic != 'V_LDEXP_F16'):
+        return False
+    return arch not in ('rdna1', 'rdna2') or (not is_vop3 and mnemonic == 'V_LDEXP_F16')
+
+
+def with_division_dpp(ctx: ExecuteContext, body: str) -> RjArithBody:
+    result = RjArithBody(body)
+    mnemonic = ctx.inst.name
+    arch = ctx.arch_name
+    if not routes_native_division_dpp(arch, mnemonic, ctx.is_vop3):
         return result
     api = 'rj_arith_' + mnemonic.lower()
     if arch in ('rdna1', 'rdna2'):
