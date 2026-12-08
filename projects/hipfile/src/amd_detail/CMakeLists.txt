@@ -39,7 +39,8 @@ hipfile_add_libraries(
     LIBS     mount
     SRCS     ${HIPFILE_SOURCES}
     LIBINCL  ${HIPFILE_INCLUDE_PATH}
-    SYSINCLS ${HIPFILE_AMD_SOURCE_PATH} ${HIPFILE_THIRD_PARTY_PATH}
+    INCLS    ${HIPFILE_AMD_SOURCE_PATH}
+    SYSINCLS ${HIPFILE_THIRD_PARTY_PATH}
 )
 
 # There are some warnings that appear while compiling thread-pool.cpp due
