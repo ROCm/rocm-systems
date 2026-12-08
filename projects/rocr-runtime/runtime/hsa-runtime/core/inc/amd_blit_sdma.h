@@ -278,6 +278,13 @@ class BlitSdmaBase : public core::Blit {
 
   virtual bool SwapSupported() const = 0;
   virtual bool NativeAsymmetricSwapSupported() const = 0;
+
+  /// @brief Operand alignment of the native swap packet this engine emits.
+  /// gfx125+ swaps are always built by BuildWaitSignalSwapCommand (the fused
+  /// and per-engine wait/signal paths), whose packet needs 32 bytes whatever
+  /// the blit's scope support; earlier swap-capable engines use the legacy
+  /// 64-byte packet from BuildSwapCopyCommand.
+  virtual size_t SwapAlignment() const = 0;
   virtual bool IndirectCopySupported() const = 0;
   virtual bool UsesGCR() const = 0;
 };
@@ -502,6 +509,7 @@ template <bool useGCR, bool scopeFields> class BlitSdma : public BlitSdmaBase {
 
   bool SwapSupported() const override { return swap_supported_; }
   bool NativeAsymmetricSwapSupported() const override { return false; }
+  size_t SwapAlignment() const override;
   bool IndirectCopySupported() const override { return indirect_copy_supported_; }
   bool UsesGCR() const override { return useGCR; }
 

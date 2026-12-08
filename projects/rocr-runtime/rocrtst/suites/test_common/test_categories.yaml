@@ -100,6 +100,7 @@ test_categories:
       - "BroadcastCapabilityQuery.*"
       - "AgentIsaValidation.*"
       - "SwapCopyTest.*"
+      - "BatchCopySwapAlignment.*"
       - "rocrtstFunc.GpuCoreDump_DefaultPattern"
       - "rocrtstFunc.GpuCoreDump_CustomPattern"
       - "rocrtstFunc.GpuCoreDump_DisableFlag"
@@ -202,6 +203,11 @@ test_categories:
       and TC_SWAP_014 only on an agent whose DMA engine issues the swap packet
       itself), so an unset variable there cannot report a false pass. This
       category is still the only place HSA_ENABLE_SDMA=0 is set.
+      BatchCopySwapAlignment.* runs here as well as in the default-environment
+      categories: on an agent with a native swap packet it asserts the
+      up-front refusal of a misaligned swap by default, and only here, on such
+      an agent, the shader-blit arm that must serve the same swap (an agent
+      without a native swap packet runs the shader arm in every category).
     test_patterns:
       - "SwapDeviceSignalRaceRegression.*"
       - "BroadcastDeviceSignalRaceRegression.*"
@@ -210,6 +216,7 @@ test_categories:
       - "SwapCopyTest.TC_SWAP_013_EntryCountSweepNeverLosesTheTrailingBarrier"
       - "SwapCopyTest.TC_SWAP_014_ReusedSignalDoesNotLeakAPriorProfilingWindow"
       - "KernargClaimRaceRegression.*"
+      - "BatchCopySwapAlignment.*"
     env_variables:
       - "HSA_ENABLE_SDMA=0"
     labels:
@@ -269,6 +276,7 @@ test_categories:
       - "BroadcastCapabilityQuery.*"
       - "AgentIsaValidation.*"
       - "SwapCopyTest.*"
+      - "BatchCopySwapAlignment.*"
       - "rocrtstFunc.GpuCoreDump_DefaultPattern"
       - "rocrtstFunc.GpuCoreDump_CustomPattern"
       - "rocrtstFunc.GpuCoreDump_DisableFlag"
@@ -406,6 +414,7 @@ test_categories:
       - "BroadcastCapabilityQuery.*"
       - "AgentIsaValidation.*"
       - "SwapCopyTest.*"
+      - "BatchCopySwapAlignment.*"
       - "rocrtstFunc.GpuCoreDump_DefaultPattern"
       - "rocrtstFunc.GpuCoreDump_CustomPattern"
       - "rocrtstFunc.GpuCoreDump_DisableFlag"

@@ -1792,11 +1792,11 @@ hsa_status_t GpuAgent::DmaCopyFanOutOp(
       !coordinator->SwapSupported() && !coordinator->IsGfx125Plus())
     return HSA_STATUS_ERROR_INVALID_ARGUMENT;
 
-  // Swap ops alignment validation
+  // Swap ops alignment validation. Batch validation already rejects a
+  // misaligned native swap before anything is queued (NativeSwapAlignment);
+  // this is the backstop for any path that reaches the swap packet without it.
   if (op == HSA_AMD_MEMORY_COPY_OP_LINEAR_SWAP) {
-    const size_t kAlign = coordinator->IsGfx125Plus()
-        ? SDMA_PKT_COPY_LINEAR_SWAP_GFX1250::kAlignment_  // 32
-        : SDMA_PKT_COPY_LINEAR_SWAP::kAlignment_;         // 64
+    const size_t kAlign = coordinator->SwapAlignment();
     for (uint32_t d = 0; d < num_entries; ++d) {
       if ((reinterpret_cast<uintptr_t>(dst_list[d]) & (kAlign - 1)) != 0 ||
           (reinterpret_cast<uintptr_t>(src_list[d]) & (kAlign - 1)) != 0)
@@ -2366,16 +2366,8 @@ hsa_status_t GpuAgent::DmaCopySwap(
   core::Signal& out_signal = *out_signal_obj;
 
   // Route by capability: where SDMA has no usable swap sub-op, the shader
-  // blit serves the op instead. gfx125+ reaches the swap packet through its
-  // own condition and stays on the native path.
-  lazy_ptr<core::Blit>& sdma_blit = GetBlitObject(BlitHostToDev);
-  BlitSdmaBase* const sdma_base = sdma_blit->isSDMA()
-      ? static_cast<BlitSdmaBase*>((*sdma_blit).get())
-      : nullptr;
-  const bool sdma_swap = sdma_base != nullptr &&
-      (sdma_base->SwapSupported() || sdma_base->IsGfx125Plus());
-
-  if (!sdma_swap)
+  // blit serves the op instead (see NativeSwapBlit).
+  if (NativeSwapBlit() == nullptr)
     return DmaCopyBatchFallback(op, dep_signals);
 
   if (op.num_entries == 0) {
@@ -2395,6 +2387,23 @@ hsa_status_t GpuAgent::DmaCopySwap(
                          dep_signals, op.num_entries,
                          const_cast<const void* const*>(op.src_list),
                          op.dst_list, op.dst_agent_list, op.size_list);
+}
+
+BlitSdmaBase* GpuAgent::NativeSwapBlit() {
+  // Swap support is a property of the agent's ISA, so any SDMA blit answers
+  // for all of them; the H2D one is the same probe DmaCopyBatch uses to detect
+  // SDMA being disabled. gfx125+ reaches the swap packet through its own
+  // condition rather than through swap_supported_, so it is native-capable
+  // even though it does not claim the flag.
+  lazy_ptr<core::Blit>& sdma_blit = GetBlitObject(BlitHostToDev);
+  if (!sdma_blit->isSDMA()) return nullptr;
+  BlitSdmaBase* const sdma_base = static_cast<BlitSdmaBase*>((*sdma_blit).get());
+  return (sdma_base->SwapSupported() || sdma_base->IsGfx125Plus()) ? sdma_base : nullptr;
+}
+
+size_t GpuAgent::NativeSwapAlignment() {
+  const BlitSdmaBase* const sdma_base = NativeSwapBlit();
+  return sdma_base ? sdma_base->SwapAlignment() : 0;
 }
 
 hsa_status_t GpuAgent::DmaCopyIndirect(
