@@ -167,10 +167,14 @@ int rj_arith_v_mul_dx9_zero_f32_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
 // APIs without _gfx12 use RDNA3 TRAPSTS; _gfx12 APIs use EXCP_FLAG_USER.
 // RDNA3 ignores OMOD when output denormals are preserved or IEEE mode is set;
 // RDNA4 applies OMOD independently. Both accept strict exact with active OMOD
-// (W7900 captures). RDNA bit_exact_strict_with_fp_status and Compatibility with status storage
-// OR the causes of the scaled fused result into the status; mode 3 with active lanes requires
-// storage. CLAMP suppresses causes, as do RDNA3 OMOD and a set DX10_CLAMP. The CDNA variants
-// reject mode 3. Loose semantics leave FP status unchanged. Active OMOD rounds at normal
+// (W7900 captures). RDNA3 and RDNA4 bit_exact_strict_with_fp_status and Compatibility with
+// status storage OR the causes of the scaled fused result into the status in every guest
+// rounding and denormal mode; mode 3 with active lanes requires storage. CLAMP suppresses the
+// causes on both; RDNA3 also suppresses them under any encoded OMOD or a set DX10_CLAMP, while
+// RDNA4 still reports under OMOD. The _gfx10 entries use these RDNA3 entries except in Loose
+// and bit_exact_best_effort. The CDNA variants below never report: _gfx942 and _gfx1250 reject
+// both strict modes and _gfx950 rejects mode 3. Loose semantics leave FP status unchanged.
+// Active OMOD rounds at normal
 // precision before flushing tiny results to +0, then applies the output scale and clamp.
 // RDNA3 accepts DX10_CLAMP_OFF to preserve NaNs under CLAMP.
 // Exact/Compatibility propagate selected signaling NaNs with IEEE clear and quiet them with IEEE
@@ -1438,7 +1442,10 @@ int rj_arith_v_frexp_exp_i32_f64_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 // rounding; RDNA3 also accepts RJ_ARITH_FP_DX10_CLAMP_OFF to retain NaNs under CLAMP.
 // The instruction rounds to FP16 before OMOD. Output flushing and active OMOD
 // test tininess before that rounding; OMOD flushes tiny results to +0.
-// RDNA strict reporting and Compatibility with status classify original input and exponent.
+// RDNA strict reporting and Compatibility with status classify original input and exponent
+// in every guest rounding and denormal mode; mode 3 with active lanes requires storage.
+// CLAMP suppresses the causes; RDNA3 (and _gfx10) also suppress them under any encoded OMOD
+// or a set DX10_CLAMP, while RDNA4 still reports under OMOD.
 // F16 DPP8/DPP16 classify the routed A and the lane-local B before destination writeback.
 // The _gfx1250 LDEXP forms (all widths) share the RDNA4 numerics without FP status:
 // Compatibility leaves status unchanged and mode 3 returns UNSUPPORTED_FP_STATUS.
@@ -1474,10 +1481,12 @@ int rj_arith_v_ldexp_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask, uint64_
 // Both widths support exact numerical semantics and all guest rounding
 // modes using borrowed integer rounding. Loose nearest-even keeps SIMD dispatch;
 // directed rounding and exact calls use scalar integer arithmetic. RDNA strict reporting
-// and Compatibility with status classify the original input and exponent.
+// and Compatibility with status classify the original input and exponent with the FP16
+// rules above (all rounding and denormal modes; CLAMP, and on RDNA3 OMOD or a set
+// DX10_CLAMP, suppress the causes).
 // Output flushing and active OMOD test tininess before rounding.
 // Both RDNA3 widths accept DX10_CLAMP_OFF to preserve NaNs under CLAMP.
-// The FP32 form supports DPP8/DPP16 on A; B is not permuted.
+// The FP32 form supports DPP8/DPP16 on A, classifying the routed A; B is not permuted.
 int rj_arith_v_ldexp_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                              uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
                              uint32_t *trapsts);
@@ -2380,9 +2389,11 @@ int rj_arith_v_div_scale_f64_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                         uint64_t *condition, const uint32_t *const *a,
                                         const uint32_t *const *b, const uint32_t *const *c);
 
-// Inherited CDNA/older RDNA fused multiply-add with conditional division scaling.
+// Inherited CDNA fused multiply-add with conditional division scaling.
 // gfx942 and gfx1250 (Wave32) retain inherited gradual core rounding before OMOD and NaN
-// quieting; gfx950 uses dedicated MI350X-calibrated entry points below.
+// quieting; gfx950 uses dedicated MI350X-calibrated entry points below. The _gfx10 entries
+// (gfx1010/gfx1030) use the _gfx942 model for Loose and bit_exact_best_effort, and the
+// unsuffixed RDNA3 entries, including their FP status rules, otherwise.
 int rj_arith_v_div_fmas_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *const *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -3145,6 +3156,7 @@ int rj_arith_v_mul_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask, uint64_t 
 
 // GFX10 LDEXP_F16 accepts DPP8/DPP16 on the original source and EXEC. RJ_ARITH_ALU_SDWA
 // selects the GFX10 format after operand extraction, before destination byte placement.
+// Semantics and FP status selection follow the _gfx10 FP32 LDEXP entries below.
 int rj_arith_v_ldexp_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    const uint32_t *const *b, uint32_t *trapsts);
@@ -3241,9 +3253,12 @@ int rj_arith_v_frexp_mant_f64_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                          const uint32_t *const *a,
                                          [[maybe_unused]] uint32_t *trapsts);
 
-// LDEXP retains unconditional NaN quieting, guest rounding and older OMOD/DX10 policy.
-// gfx942 also serves gfx950; FP32 forms serve gfx908/gfx90a/gfx1010/gfx1030.
-// Compatibility/allow-Loose are supported; explicit exact modes remain unqualified.
+// _gfx942 LDEXP retains unconditional NaN quieting, guest rounding and older OMOD/DX10
+// policy; it serves gfx908/gfx90a/gfx942. Compatibility/allow-Loose are supported without
+// FP status; explicit exact modes remain unqualified.
+// _gfx10 FP16/FP32/FP64 LDEXP (gfx1010/gfx1030) use the _gfx942 model for Loose and
+// bit_exact_best_effort, and the unsuffixed RDNA3 entries, including their FP status rules,
+// for both strict modes and Compatibility.
 // One VGPR holds the signed integer exponent, with no source modifiers on it.
 int rj_arith_v_ldexp_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
