@@ -112,6 +112,14 @@ CLK_LIMIT_METRIC_KEYS = {"SCLK": "gfx_0", "MCLK": "mem_0", "FCLK": "fclk_0"}
 # the driver accepts any MHz within range.
 CLK_LIMIT_MHZ_STEP = 10
 
+# The in-range --perf-determinism value sits this far below the top SCLK level, so
+# the write moves the cap instead of restating it.
+PERF_DETERMINISM_MARGIN_MHZ = 100
+
+# The out-of-range value sits this far above the top SCLK level. The driver takes
+# the determinism mode, then refuses a cap above the top level.
+PERF_DETERMINISM_OVER_MAX_MHZ = 50
+
 
 class TestCliBase(unittest.TestCase):
     """Base class for CLI functional tests.
@@ -530,6 +538,8 @@ class TestCliBase(unittest.TestCase):
                                     )
                             elif sub_arg == "SCLKMAX":  # arg --perf-determinism
                                 options.append("{perf_determinism}")
+                                options.append("{perf_determinism_over_max}")
+                                options.append("{perf_determinism_over_all}")
                             elif sub_arg == "TYPE/INDEX":  # arg
                                 for compute_partition_mode in self.compute_partition_modes:
                                     options.append(f"{items[item_index]} {compute_partition_mode}")
@@ -776,16 +786,38 @@ class TestCliBase(unittest.TestCase):
                         elif nameStr == "{max_power}":
                             cmd = cmd.replace("{max_power}", str(max_power), 1)
                 elif nameStr == "{perf_determinism}":
-                    clock_sys = self.static_data["gpu_data"][gpu_index]["clock"]["sys"]
-                    if clock_sys != "N/A" and len(clock_sys["frequency_levels"]):
-                        num = len(clock_sys["frequency_levels"])
-                        level = f"Level {num - 1}"
-                        clock_freq = int(clock_sys["frequency_levels"][level]["value"])
-                        cmd = cmd.replace(
-                            "{perf_determinism}", f"--perf-determinism {clock_freq + 50}", 1
-                        )
-                    else:
+                    # Without --gpu every GPU takes the value, so it must sit inside
+                    # every GPU's table.
+                    indices = (
+                        [gpu_index] if explicit_gpu else range(len(self.static_data["gpu_data"]))
+                    )
+                    bounds = [sclk for sclk in map(self._sclk_bounds, indices) if sclk]
+                    if not bounds:
                         cmd = ""
+                    else:
+                        bottom = max(sclk[0] for sclk in bounds)
+                        top = min(sclk[1] for sclk in bounds)
+                        value = max(bottom, top - PERF_DETERMINISM_MARGIN_MHZ)
+                        cmd = cmd.replace(nameStr, f"--perf-determinism {value}", 1)
+                elif nameStr in ("{perf_determinism_over_max}", "{perf_determinism_over_all}"):
+                    # over_max is above the target GPU's top only: without --gpu the
+                    # other GPUs may refuse it too or accept it. over_all is above
+                    # every GPU's top.
+                    sclk = self._sclk_bounds(gpu_index)
+                    target = sclk[1] + PERF_DETERMINISM_OVER_MAX_MHZ if sclk else None
+                    value = target
+                    if nameStr == "{perf_determinism_over_all}":
+                        indices = range(len(self.static_data["gpu_data"]))
+                        tops = [bounds[1] for bounds in map(self._sclk_bounds, indices) if bounds]
+                        value = max(tops) + PERF_DETERMINISM_OVER_MAX_MHZ if tops else None
+                        if explicit_gpu or value == target:
+                            value = None
+                    if value is None:
+                        cmd = ""
+                    else:
+                        # The library reports the driver's EINVAL as NOT_SUPPORTED.
+                        cond = [amdsmi.AmdSmiStatus.NOT_SUPPORTED]
+                        cmd = cmd.replace(nameStr, f"--perf-determinism {value}", 1)
                 elif nameStr in CLK_LIMIT_MIN_PINS:
                     clk_type = CLK_LIMIT_MIN_PINS[nameStr]
                     value = self._clk_limit_min_pin(
@@ -1024,6 +1056,14 @@ class TestCliBase(unittest.TestCase):
     def _prompt_answer_for(self, cmd):
         """Reply to pipe to a command whose parser prompts, else None."""
         return self._lookup(self.PROMPT_ANSWERS, cmd)
+
+    def _sclk_bounds(self, gpu_index):
+        """The bottom and top SCLK levels from ``static --json``, or None when unreadable."""
+        clock_sys = self.static_data["gpu_data"][gpu_index]["clock"]["sys"]
+        if clock_sys == "N/A" or not clock_sys["frequency_levels"]:
+            return None
+        levels = clock_sys["frequency_levels"]
+        return int(levels["Level 0"]["value"]), int(levels[f"Level {len(levels) - 1}"]["value"])
 
     def _profile_supported(self, gpu_index, explicit_gpu, profile=None):
         """Whether `amd-smi static --profile` lists *profile* on the target devices.

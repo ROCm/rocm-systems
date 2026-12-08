@@ -92,12 +92,13 @@ def _set(args):
     return f"amd-smi set {args} --loglevel DEBUG"
 
 
-def _sweep(npm_info=None):
+def _sweep(npm_info=None, gpus=((STATIC, METRIC),)):
     sweep = test_set.TestSet("test_command")
     sweep.common = _FakeCommon()
+    sweep.common.processors = list(range(len(gpus)))
     sweep.sub_args = {}
-    sweep.static_data = {"gpu_data": [STATIC]}
-    sweep.metric_data = {"gpu_data": [METRIC]}
+    sweep.static_data = {"gpu_data": [static for static, _ in gpus]}
+    sweep.metric_data = {"gpu_data": [metric for _, metric in gpus]}
     sweep.npm_info = npm_info
     sweep.util = mock.Mock()
     sweep.util.RunCmdSync.return_value = (0, SET_HELP, "")
@@ -128,7 +129,8 @@ EXPECTED = [
     (_set("--profile CUSTOM"), OK),
     (_set("--profile VIDEO"), OK),
     (_set("--profile BOOTUP_DEFAULT"), OK),
-    (_set("--perf-determinism 1750"), OK),
+    (_set("--perf-determinism 1600"), OK),
+    (_set("--perf-determinism 1750"), [NOT_SUPPORTED]),
     (_set("--power-cap 1 ppt0"), OK),
     (_set("--power-cap 150 ppt0"), OK),
     (_set("--power-cap 300 ppt0"), OK),
@@ -210,3 +212,48 @@ class TestClkLimitProbe(unittest.TestCase):
         ):
             with self.subTest(low=low, high=high):
                 self.assertEqual(min_pin(_clocks(low, high), "SCLK"), expected)
+
+
+def _with_sclk_levels(*levels):
+    static = dict(STATIC)
+    static["clock"] = {
+        "sys": {"frequency_levels": {f"Level {i}": _mhz(mhz) for i, mhz in enumerate(levels)}}
+    }
+    return static
+
+
+def _perf_determinism(gpus):
+    return [entry for entry in _sweep(gpus=gpus) if "--perf-determinism" in entry[0]]
+
+
+class TestPerfDeterminism(unittest.TestCase):
+    def test_without_gpu_over_max_clears_gpu_0_then_every_gpu(self):
+        gpus = ((STATIC, METRIC), (_with_sclk_levels(500, 2100), METRIC))
+        self.assertEqual(
+            _perf_determinism(gpus),
+            [
+                (_set("--perf-determinism 1600"), OK),
+                (_set("--perf-determinism 1750"), [NOT_SUPPORTED]),
+                (_set("--perf-determinism 2150"), [NOT_SUPPORTED]),
+            ],
+        )
+
+    def test_over_max_is_not_repeated_when_gpu_0_is_the_highest(self):
+        gpus = ((_with_sclk_levels(500, 2100), METRIC), (STATIC, METRIC))
+        self.assertEqual(
+            _perf_determinism(gpus),
+            [
+                (_set("--perf-determinism 1600"), OK),
+                (_set("--perf-determinism 2150"), [NOT_SUPPORTED]),
+            ],
+        )
+
+    def test_in_range_value_never_drops_below_the_bottom_level(self):
+        gpus = ((_with_sclk_levels(500, 550), METRIC),)
+        self.assertEqual(
+            _perf_determinism(gpus),
+            [
+                (_set("--perf-determinism 500"), OK),
+                (_set("--perf-determinism 600"), [NOT_SUPPORTED]),
+            ],
+        )
