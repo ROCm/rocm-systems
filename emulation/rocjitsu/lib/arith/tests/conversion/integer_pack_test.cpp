@@ -80,8 +80,8 @@ void check_pack(Call call) {
       Exact,
       RJ_ARITH_FP_IEEE_MODE | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
           RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
-      /*separately_tested_modifiers=*/0, /*status_free=*/true,
-      /*reports_status=*/(Gfx12 && Exact) || PreGfx12);
+      /*separately_tested_modifiers=*/Gfx12 || PreGfx12 ? RJ_ARITH_ALU_CLAMP : 0,
+      /*status_free=*/true, /*reports_status=*/(Gfx12 && Exact) || PreGfx12);
 }
 
 } // namespace
@@ -235,6 +235,43 @@ TEST(ConversionPackB32F16W32Gfx1250, Arithmetic) {
 
 TEST(ConversionPackB32F16W64Gfx1250, Arithmetic) {
   check_pack<64, true, false>(rj_arith_v_pack_b32_f16_w64_gfx1250);
+}
+
+// MODE 0xf0 gfx1100/gfx1201 captures of v_pack_b32_f16 v2, v0.l, v1.l [clamp] with halves
+// 0xb800 and 0x0001: CLAMP writes 0x00010000 with no cause; without it 0x0001b800 + INPUT_DENORM.
+TEST(ConversionPackB32F16, ClampClampsHalvesAndSuppressesStatus) {
+  using W32 = int (*)(uint64_t, uint32_t, uint64_t, uint32_t *const *, const uint32_t *const *,
+                      const uint32_t *const *, uint32_t *);
+  using W64 = int (*)(uint64_t, uint64_t, uint64_t, uint32_t *const *, const uint32_t *const *,
+                      const uint32_t *const *, uint32_t *);
+  const W32 w32[] = {rj_arith_v_pack_b32_f16_w32, rj_arith_v_pack_b32_f16_w32_gfx12};
+  const W64 w64[] = {rj_arith_v_pack_b32_f16_w64, rj_arith_v_pack_b32_f16_w64_gfx12};
+  for (int gfx12 = 0; gfx12 < 2; ++gfx12) {
+    for (uint64_t cpu : supported_cpu_levels()) {
+      for (uint64_t semantics :
+           {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, RJ_ARITH_SEMANTICS_COMPATIBILITY}) {
+        for (bool clamp : {false, true}) {
+          SCOPED_TRACE(::testing::Message()
+                       << gfx12 << '/' << cpu << '/' << semantics << '/' << clamp);
+          const uint64_t flags = cpu | semantics | (gfx12 ? 0 : RJ_ARITH_FP_DX10_CLAMP_OFF);
+          const uint64_t mode = clamp ? RJ_ARITH_ALU_CLAMP : 0;
+          Registers<3, 64> r;
+          r.v[0][0] = r.v[0][63] = 0xdead0000U | 0xb800U;
+          r.v[1][0] = r.v[1][63] = 0xbeef0000U | 0x0001U;
+          r.v[2][0] = r.v[2][63] = 0x12345678U;
+          uint32_t status32 = 0x40, status64 = 0x40;
+          ASSERT_EQ(w32[gfx12](flags, 1U, mode, r.v + 2, r.v, r.v + 1, &status32),
+                    RJ_ARITH_SUCCESS);
+          ASSERT_EQ(w64[gfx12](flags, 1ULL << 63, mode, r.v + 2, r.v, r.v + 1, &status64),
+                    RJ_ARITH_SUCCESS);
+          EXPECT_EQ(r.v[2][0], clamp ? 0x00010000U : 0x0001b800U);
+          EXPECT_EQ(r.v[2][63], clamp ? 0x00010000U : 0x0001b800U);
+          EXPECT_EQ(status32, clamp ? 0x40U : 0x42U);
+          EXPECT_EQ(status64, clamp ? 0x40U : 0x42U);
+        }
+      }
+    }
+  }
 }
 
 // gfx1100 (W7900, mkm2) lanes: hw1100-noieee (2026-09-25, MODE.IEEE clear) keeps a signaling

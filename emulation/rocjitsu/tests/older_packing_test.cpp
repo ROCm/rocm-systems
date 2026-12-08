@@ -44,7 +44,7 @@ enum class Packing { Halves, Byte, Accumulate, Saturate };
 
 // Return packed bits under guest controls, preserving unselected bytes of C.
 uint32_t reference(Packing operation, uint32_t a, uint32_t b, uint32_t c, const Wavefront &wave,
-                   unsigned absolute, unsigned negate) {
+                   unsigned absolute, unsigned negate, bool clamp = false) {
   if (operation == Packing::Saturate) {
     return uint32_t(std::clamp(int(int16_t(a)), 0, 255)) |
            (uint32_t(std::clamp(int(int16_t(a >> 16)), 0, 255)) << 8);
@@ -63,6 +63,13 @@ uint32_t reference(Packing operation, uint32_t a, uint32_t b, uint32_t c, const 
       }
       if (wave.ieee_mode() && (raw & 0x7fff) > 0x7c00) {
         raw |= 0x200;
+      }
+      // RDNA CLAMP: [0,1]; pre-gfx12 NaNs survive only with DX10_CLAMP clear.
+      if (clamp) {
+        if ((raw & 0x7fff) > 0x7c00) {
+          return wave.dx10_clamp() ? 0u : raw;
+        }
+        return (raw & 0x8000) ? 0u : std::min(raw, 0x3c00u);
       }
       return raw;
     };
@@ -328,6 +335,8 @@ TEST(OlderPacking, Arithmetic) {
                 if (cdna || semantics != ArithmeticSemantics::Compatibility ||
                     operation != Packing::Halves) {
                   EXPECT_EQ(causes, 0u);
+                } else if (sample.clamp) {
+                  EXPECT_EQ(causes, 0u);
                 } else if (sample.form == Form::Vop3 && sample.mode == 0xf0) {
                   EXPECT_EQ(causes, RJ_ARITH_EXCEPTION_INVALID | RJ_ARITH_EXCEPTION_INPUT_DENORM);
                 } else {
@@ -350,7 +359,8 @@ TEST(OlderPacking, Arithmetic) {
                     }
                     const uint32_t value = reference(
                         operation, a, b, operation == Packing::Accumulate ? old : input[2][lane],
-                        *wave, vop3 ? sample.absolute : 0, vop3 ? sample.negate : 0);
+                        *wave, vop3 ? sample.absolute : 0, vop3 ? sample.negate : 0,
+                        vop3 && sample.clamp && !cdna && operation == Packing::Halves);
                     if (sat && (sdwa || e32_high || (high && !gfx10))) {
                       expected = (old & 0xffff) | (value << 16);
                     } else if (sat && !cdna && !gfx10) {

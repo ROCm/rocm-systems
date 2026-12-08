@@ -2482,7 +2482,7 @@ def gen_bit_pack(ctx: ExecuteContext) -> str | None:
         ]
         if half:
             terms += [f'((opsel & {1 << i}) ? RJ_ARITH_ALU_HIGH_{operand} : 0u)']
-    if not half:
+    if not half or arch.startswith('rdna'):
         terms += ['(inst_.clamp ? RJ_ARITH_ALU_CLAMP : 0u)']
     lines += ['  const uint64_t modifiers = ' + ' | '.join(terms) + ';']
     helper = 'execute_float_pack' if half else 'execute_byte_pack'

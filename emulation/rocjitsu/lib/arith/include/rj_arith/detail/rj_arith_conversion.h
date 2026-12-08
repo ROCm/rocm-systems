@@ -30,6 +30,8 @@ int rj_arith_v_sat_pk_u8_i16_w32(uint64_t flags, uint32_t exec_mask, uint64_t in
 // toggles them. Signaling NaNs are quieted on RDNA4, or on RDNA3 with IEEE set.
 // Other payload bits are preserved; input-denormal flushing applies before packing.
 // DPP8/DPP16 permutes A before half selection; B stays in its original lane.
+// CLAMP then clamps each half to [0,1] (negative values become +0) and suppresses FP status;
+// NaNs become +0 unless pre-GFX12 DX10_CLAMP is clear. The gfx942/gfx950 entries reject CLAMP.
 // No other instruction modifiers apply. Each operand uses one VGPR. Exact
 // result semantics are supported on both architectures; the gfx1100 captures match the RDNA3 model
 // at both IEEE settings. Host FP controls are never changed; arithmetic may raise sticky host
