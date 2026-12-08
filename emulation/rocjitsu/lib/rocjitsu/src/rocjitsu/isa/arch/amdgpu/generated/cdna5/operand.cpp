@@ -246,6 +246,9 @@ Operand::Operand(int size_bits, UnpackedVgpr, int encoding_value)
     break;
   }
   is_vgpr_ = is_vgpr_operand_type(opr_type);
+  if (execution_backend_) {
+    initialize_scalar_encoding(is_immediate_type(opr_type), has_register_selector());
+  }
 }
 
 Operand::Operand(int size_bits, UnpackedSource, int encoding_value)
@@ -428,6 +431,9 @@ Operand::Operand(int size_bits, UnpackedSource, int encoding_value)
     break;
   }
   is_vgpr_ = is_vgpr_operand_type(opr_type);
+  if (execution_backend_) {
+    initialize_scalar_encoding(is_immediate_type(opr_type), has_register_selector());
+  }
 }
 
 Operand::Operand(int size_bits, OperandType opr_type, int encoding_value)
@@ -609,6 +615,9 @@ Operand::Operand(int size_bits, OperandType opr_type, int encoding_value)
     break;
   }
   is_vgpr_ = is_vgpr_operand_type(opr_type);
+  if (execution_backend_) {
+    initialize_scalar_encoding(is_immediate_type(opr_type), has_register_selector());
+  }
 }
 
 Operand::Operand(int size_bits, OperandType opr_type, int encoding_value, bool packed_16bit_source,
@@ -790,6 +799,9 @@ Operand::Operand(int size_bits, OperandType opr_type, int encoding_value, bool p
     break;
   }
   is_vgpr_ = is_vgpr_operand_type(opr_type);
+  if (execution_backend_) {
+    initialize_scalar_encoding(is_immediate_type(opr_type), has_register_selector());
+  }
 }
 
 Operand::Operand(int size_bits, OperandType opr_type, unsigned short encoding_value,

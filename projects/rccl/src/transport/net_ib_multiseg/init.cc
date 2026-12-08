@@ -7,6 +7,7 @@
 
 #include "common_mseg.h"
 #include "p2p_resiliency_recovery_mseg.h"
+#include "seg_mseg.h"
 
 ncclResult_t pciPathToInt64(char* path, int64_t* id);
 
@@ -703,6 +704,7 @@ ncclResult_t IbMsegInitDevices(ncclDebugLogger_t logFunction, ncclProfilerCallba
             }
 
             IbMsegDevs[IbMsegNDevs].maxQp = devAttr.max_qp;
+            IbMsegDevs[IbMsegNDevs].maxMr = devAttr.max_mr;
             IbMsegDevs[IbMsegNDevs].oooRqSize = oooRqSize;
             IbMsegDevs[IbMsegNDevs].mrCache.capacity = 0;
             IbMsegDevs[IbMsegNDevs].mrCache.population = 0;

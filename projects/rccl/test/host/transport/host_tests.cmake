@@ -24,6 +24,14 @@ set(_MICRO_TRANSPORT_SIBLINGS
   ${RCCL_HOST_HIPIFY_DIR}/src/transport/net_ib_cast/p2p_resiliency_recovery_ainic.cc
   ${RCCL_HOST_HIPIFY_DIR}/src/transport/net_ib_cast/reg_tmp.cc
   ${RCCL_HOST_HIPIFY_DIR}/src/transport/net_ib_cast/scheduler.cc
+  ${RCCL_HOST_HIPIFY_DIR}/src/transport/net_ib_multiseg/common_tmp.cc
+  ${RCCL_HOST_HIPIFY_DIR}/src/transport/net_ib_multiseg/connect_tmp.cc
+  ${RCCL_HOST_HIPIFY_DIR}/src/transport/net_ib_multiseg/gdr_tmp.cc
+  ${RCCL_HOST_HIPIFY_DIR}/src/transport/net_ib_multiseg/init_tmp.cc
+  ${RCCL_HOST_HIPIFY_DIR}/src/transport/net_ib_multiseg/p2p_multiseg.cc
+  ${RCCL_HOST_HIPIFY_DIR}/src/transport/net_ib_multiseg/p2p_tmp.cc
+  ${RCCL_HOST_HIPIFY_DIR}/src/transport/net_ib_multiseg/reg_tmp.cc
+  ${RCCL_HOST_HIPIFY_DIR}/src/transport/net_ib_multiseg/seg_p2p.cc
   ${RCCL_HOST_HIPIFY_DIR}/src/transport/rma_socket.cc
   ${RCCL_HOST_HIPIFY_DIR}/src/transport/rma_socket_mem.cc
   ${RCCL_HOST_HIPIFY_DIR}/src/transport/rma_socket_progress_recver.cc
@@ -81,9 +89,13 @@ set(_MICRO_TRANSPORT_DEFS
   NET_IB_CAST_SCHEDULER_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/transport/net_ib_cast/scheduler.cc"
   NET_IB_OPS_FAULT_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/transport/net_ib_cast/net_ib_ops_fault.cc"
   # IB-MSEG: hipify renames the fork's copies whose basenames net_ib/ (or src/) lists first.
+  NET_IB_MSEG_CONNECT_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/transport/net_ib_multiseg/connect_tmp.cc"
   NET_IB_MSEG_INIT_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/transport/net_ib_multiseg/init_tmp.cc"
   NET_IB_MSEG_GDR_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/transport/net_ib_multiseg/gdr_tmp.cc"
   NET_IB_MSEG_GIN_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/transport/net_ib_multiseg/gin_tmp.cc"
+  NET_IB_MSEG_P2P_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/transport/net_ib_multiseg/p2p_tmp.cc"
+  NET_IB_MSEG_P2P_MULTISEG_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/transport/net_ib_multiseg/p2p_multiseg.cc"
+  NET_IB_MSEG_REG_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/transport/net_ib_multiseg/reg_tmp.cc"
   NET_SOCKET_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/transport/net_socket.cc"
   # common_tmp.cc: src/CMakeLists.txt lists transport/net_ib/common.cc first.
   NET_SOCKET_COMMON_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/transport/net_socket/common_tmp.cc"
@@ -416,6 +428,9 @@ rccl_add_transport_micro_binary(rccl-UnitTestsMicroTransportNetIbWqeLatMon net_i
     ${RCCL_HOST_HIPIFY_DIR}/src/transport/net_ib/init_tmp.cc
     ${RCCL_HOST_HIPIFY_DIR}/src/transport/net_ib/reg.cc)
 
+# IB-MSEG: the net_ib binaries above against the fork, configured in its own directory.
+include("${CMAKE_CURRENT_LIST_DIR}/net_ib_multiseg/host_tests.cmake")
+
 rccl_add_transport_micro_binary(rccl-UnitTestsMicroTransportNetIbCastCapability
   net_ib_cast/net-ib-cast-capability-test.cc
   SOURCES
@@ -491,7 +506,7 @@ rccl_add_transport_micro_binary(rccl-UnitTestsMicroTransportNetIbCastGdr net_ib_
 # IB-MSEG takes its verbs parameters from net_ib/init.cc and owns its discovery tables in common_tmp.cc.
 set(_mseg_common ${RCCL_HOST_HIPIFY_DIR}/src/transport/net_ib_multiseg/common_tmp.cc)
 # Allow the linker to discard the unused data-path plugin table in common_tmp.cc.
-set_source_files_properties(${_mseg_common} PROPERTIES GENERATED TRUE COMPILE_OPTIONS -fdata-sections)
+set_property(SOURCE ${_mseg_common} APPEND PROPERTY COMPILE_OPTIONS -fdata-sections)
 rccl_add_transport_micro_binary(rccl-UnitTestsMicroTransportNetIbMsegInit net_ib_multiseg/net-ib-multiseg-init-test.cc
   PROCESS_ISOLATED
   SOURCES

@@ -27,7 +27,6 @@ THE SOFTWARE.
 #include <cctype>
 #include <stdlib.h>
 
-#ifdef ROCJPEG_USE_DLOPEN_VA
 // ---------------------------------------------------------------------------
 // VA-API call redirection through the process-wide shared dlopen vtable.
 // All va*() calls in this translation unit are macro-redirected through
@@ -66,7 +65,6 @@ static std::atomic<RocJpegVaapiLoader *> g_va_loader{nullptr};
 #define vaSyncSurface(...)            (g_va_loader.load(std::memory_order_acquire)->fn.vaSyncSurface(__VA_ARGS__))
 #define vaExportSurfaceHandle(...)    (g_va_loader.load(std::memory_order_acquire)->fn.vaExportSurfaceHandle(__VA_ARGS__))
 // clang-format on
-#endif // ROCJPEG_USE_DLOPEN_VA
 
 /**
  * @brief Default constructor for RocJpegVaapiMemoryPool class.
@@ -344,26 +342,10 @@ RocJpegStatus RocJpegVaapiMemoryPool::GetHipInteropMem(VASurfaceID surface_id, H
                               [surface_id](const RocJpegVaapiMemPoolEntry& entry){return std::find(entry.va_surface_ids.begin(), entry.va_surface_ids.end(), surface_id) != entry.va_surface_ids.end();});
         if (it != entries.end()) {
             auto idx = std::distance(it->va_surface_ids.begin(), std::find(it->va_surface_ids.begin(), it->va_surface_ids.end(), surface_id));
-            #if defined(ENABLE_INTEROP_BUFFER_REUSE) && ENABLE_INTEROP_BUFFER_REUSE > 0
-                // Perform the VA-API/HIP interop once for each surface in the memory pool and store it for reuse.
-                if (it->hip_interops[idx].hip_mapped_device_mem == nullptr) {
-                    CHECK_ROCJPEG(CreateHipInteropMem(va_display_, surface_id, it->hip_interops[idx]));
-                }
-            #else
-                // Release the previous interop of this surface, clearing each pointer once it is released, so that a
-                // failure in CreateHipInteropMem below leaves nothing to be released twice. A pointer whose release
-                // fails is kept for the next call to retry (hipFree can fail without freeing, for example while
-                // another thread captures a stream).
-                if (it->hip_interops[idx].hip_mapped_device_mem != nullptr) {
-                    CHECK_HIP(hipFree(it->hip_interops[idx].hip_mapped_device_mem));
-                    it->hip_interops[idx].hip_mapped_device_mem = nullptr;
-                }
-                if (it->hip_interops[idx].hip_ext_mem != nullptr) {
-                    CHECK_HIP(hipDestroyExternalMemory(it->hip_interops[idx].hip_ext_mem));
-                    it->hip_interops[idx].hip_ext_mem = nullptr;
-                }
+            // Perform the VA-API/HIP interop once for each surface in the memory pool and store it for reuse.
+            if (it->hip_interops[idx].hip_mapped_device_mem == nullptr) {
                 CHECK_ROCJPEG(CreateHipInteropMem(va_display_, surface_id, it->hip_interops[idx]));
-            #endif
+            }
             hip_interop = it->hip_interops[idx];
             return ROCJPEG_STATUS_SUCCESS;
         }
@@ -406,10 +388,8 @@ RocJpegVappiDecoder::RocJpegVappiDecoder(int device_id) : device_id_{device_id},
     max_picture_width_{4096}, max_picture_height_{4096}, default_surface_width_{3840}, default_surface_height_{2160}, supports_modifiers_{false}, va_display_{0}, va_context_id_{0}, va_config_attrib_{{}}, va_config_id_{0}, va_profile_{VAProfileJPEGBaseline},
     vaapi_mem_pool_(std::make_unique<RocJpegVaapiMemoryPool>()), current_vcn_jpeg_spec_{1, false, false}, va_picture_parameter_buf_id_{0}, va_quantization_matrix_buf_id_{0}, va_huffmantable_buf_id_{0},
     va_slice_param_buf_id_{0}, va_slice_data_buf_id_{0} {
-#ifdef ROCJPEG_USE_DLOPEN_VA
     va_loader_ = RocJpegVaapiLoader::GetShared();
     g_va_loader.store(va_loader_.get(), std::memory_order_release);
-#endif
 };
 
 /**
@@ -450,7 +430,6 @@ RocJpegVappiDecoder::~RocJpegVappiDecoder() {
         }
 
     }
-#ifdef ROCJPEG_USE_DLOPEN_VA
     // Only null the global when this is the last live decoder (use_count == 1).
     // This prevents nulling g_va_loader while another decoder is still alive
     // and making VA calls through it.
@@ -464,7 +443,6 @@ RocJpegVappiDecoder::~RocJpegVappiDecoder() {
         g_va_loader.compare_exchange_strong(expected, nullptr, std::memory_order_release);
     }
     va_loader_.reset();
-#endif
 }
 
 /**

@@ -67,6 +67,45 @@ pub struct GpuDevice<'a> {
     pub(super) resources: &'a GpuResources,
 }
 
+/// Owned GPU aperture for completing host writes to device-local memory.
+///
+/// The caller first drains its CPU stores and performs any cache maintenance
+/// required by the destination mapping. This service completes the device's
+/// posted flush and exposes no address or arbitrary register access.
+pub struct HostPublisher {
+    pub(crate) aperture: Allocation,
+    pub(crate) kernel_call: bool,
+}
+
+impl HostPublisher {
+    /// Whether completing publication requires a kernel call on this target.
+    #[must_use]
+    pub const fn requires_kernel_call(&self) -> bool {
+        self.kernel_call
+    }
+
+    /// Completes a flush of host writes through this GPU's aperture.
+    /// Independent publishers may call this concurrently. Success gives
+    /// no evidence of packet consumption or GPU execution completion.
+    ///
+    /// # Errors
+    /// Rejects inherited, lost, or released mappings and reports posting
+    /// errors. A failed posting read may follow a successful flush write.
+    /// Callers must withhold any dependent index or doorbell publication.
+    pub fn publish(&self) -> Result<(), Error> {
+        self.aperture.inner.publish_host_writes(self.kernel_call)
+    }
+
+    /// Releases the owned aperture after all publications have ended.
+    ///
+    /// # Errors
+    /// Reports native cleanup failure. Once release begins, further publication
+    /// is unavailable. A later close resumes any retryable cleanup.
+    pub fn close(&mut self) -> Result<(), Error> {
+        self.aperture.free()
+    }
+}
+
 /// Address configuration reported by the active GPU driver for surface layout.
 ///
 /// The register value describes hardware pipe and interleave geometry. A
@@ -185,5 +224,14 @@ impl GpuDevice<'_> {
     /// Reports unsupported mappings or driver allocation and mapping failures.
     pub fn map_mmio_remap(&self) -> Result<Allocation, Error> {
         self.driver.map_mmio_remap()
+    }
+
+    /// Acquires an optional device-local host publication service. Targets
+    /// without a qualified aperture and posting read return `None`.
+    ///
+    /// # Errors
+    /// Reports device, native qualification, and mapping failures.
+    pub fn open_host_publisher(&self) -> Result<Option<HostPublisher>, Error> {
+        self.driver.open_host_publisher()
     }
 }
