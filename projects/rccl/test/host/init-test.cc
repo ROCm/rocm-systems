@@ -6860,19 +6860,42 @@ TEST_F(InitMicrotest, CommDestroySync_AbortedCommStillClosesDdaIpcPeerMappingsLo
   EXPECT_EQ(1, closeMappings.calls);
 }
 
-TEST_F(InitMicrotest, InitRasDiagnostics_RegistersNonRootWhenEnabled) {
+TEST_F(InitMicrotest, InitRasDiagnostics_OnlyArmsWaitAfterRootQueuesTheRequest) {
   auto comm = std::make_unique<ncclComm>();
-  comm->rank = 1;
-  ScopedHook expect(g_ncclRasCommExpectDiagnostics,
-                    [&](const ncclComm* registered) { EXPECT_EQ(comm.get(), registered); });
+  ncclPeerInfo peers[2]{};
+  comm->peerInfo = peers;
+  comm->nRanks = 2;
+  comm->rasRegistered = true;
+  bool queued = false;
+  ncclResult_t triggerResult = ncclSystemError;
+  ScopedHook run(g_ncclRunRasDiagnostics, [&](ncclComm*) { return triggerResult; });
+  ScopedHook broadcast(g_bootstrapBroadcast, [&](void*, int rank, int, int root, void* data, int size) {
+    EXPECT_EQ(0, root);
+    EXPECT_EQ(sizeof(bool), static_cast<size_t>(size));
+    if (rank == root) queued = *static_cast<bool*>(data);
+    else *static_cast<bool*>(data) = queued;
+    return ncclSuccess;
+  });
+  ScopedHook expect(g_ncclRasCommExpectDiagnostics, [&](ncclComm* c) { EXPECT_EQ(comm.get(), c); });
 
-  SetParams({{"RUN_RAS_DIAGNOSTICS", 0}});
-  startInitRasDiagnostics(comm.get());
+  comm->rank = 1;
+  SetParams({{"RUN_RAS_DIAGNOSTICS", 1}});
+  EXPECT_EQ(ncclSuccess, startInitRasDiagnostics(comm.get())); // Rank 0 did not request diagnostics.
+  EXPECT_EQ(0, broadcast.calls);
   EXPECT_EQ(0, expect.calls);
 
-  SetParams({{"RUN_RAS_DIAGNOSTICS", 1}});
-  startInitRasDiagnostics(comm.get());
-  EXPECT_EQ(1, expect.calls);
+  peers[0].rasDiagGeneration = 1;
+  for (auto result : {ncclSystemError, ncclSuccess}) {
+    triggerResult = result;
+    comm->rank = 0;
+    EXPECT_EQ(ncclSuccess, startInitRasDiagnostics(comm.get()));
+    comm->rank = 1;
+    SetParams({{"RUN_RAS_DIAGNOSTICS", 0}}); // Remote rank uses the root's decision.
+    EXPECT_EQ(ncclSuccess, startInitRasDiagnostics(comm.get()));
+    EXPECT_EQ(result == ncclSuccess ? 2 : 0, expect.calls);
+  }
+  EXPECT_EQ(2, run.calls);
+  EXPECT_EQ(4, broadcast.calls);
 }
 
 TEST_F(InitMicrotest, CommDestroySync_WaitsForInitTimeRasDiagnosticsBeforeTeardown) {

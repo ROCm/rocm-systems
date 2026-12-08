@@ -36,7 +36,8 @@ extern std::function<ncclResult_t(int /*cudaArch*/, int /*maxSharedMem*/, size_t
 extern std::function<ncclResult_t(struct ncclComm*)> g_collTraceDestroy;
 
 // src/ras/ras.cc: init registers the init-time RAS diagnostics and teardown waits for them through these.
-extern std::function<void(const struct ncclComm*)> g_ncclRasCommExpectDiagnostics;
+extern std::function<ncclResult_t(struct ncclComm*)> g_ncclRunRasDiagnostics;
+extern std::function<void(struct ncclComm*)> g_ncclRasCommExpectDiagnostics;
 extern std::function<void(const struct ncclComm*)> g_ncclRasCommWaitDiagnostics;
 extern std::function<ncclResult_t(struct ncclComm*)> g_ncclDdaIpcCommClosePeerMappings;
 

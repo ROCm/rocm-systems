@@ -95,6 +95,7 @@ ncclResult_t rasDiagnosticsContextInit(struct rasDiagnosticsContext* ctx, const 
   }
 
   ctx->hasCommFilter = true;
+  ctx->generation = comm->peerInfo[0].rasDiagGeneration;
   ctx->commFilter.commHash = comm->commHash;
   ctx->commFilter.hostHash = comm->peerInfo[0].hostHash;
   ctx->commFilter.pidHash = comm->peerInfo[0].pidHash;
@@ -299,12 +300,13 @@ ncclResult_t rasCollDiagInit(struct rasCollRequest** pReq, size_t* pReqLen, char
   struct rasDiagnosticsContext ctx = {};
 
   ctx.hasCommFilter = (*pReq)->diag.hasCommFilter;
+  ctx.generation = (*pReq)->diag.generation;
   if (ctx.hasCommFilter) ctx.commFilter = (*pReq)->diag.commFilter;
 
   *pReqLen = rasCollDataLength(RAS_COLL_DIAG);
   ncclResult_t ret = rasDiagnosticsCollectLocalPeerPayload(&ctx, pData, pNData);
   // [RCCL] Release a teardown waiting for this communicator even if the collection failed.
-  if (ctx.hasCommFilter) rasDiagInitCollected(&ctx.commFilter);
+  if (ctx.hasCommFilter) rasDiagInitCollected(&ctx);
   return ret;
 }
 
@@ -537,6 +539,7 @@ ncclResult_t rasDiagnosticsStart(struct rasClient* client) {
   req.timeout = client->timeout;
   req.type = RAS_COLL_DIAG;
   req.diag.hasCommFilter = ctx->hasCommFilter;
+  req.diag.generation = ctx->generation;
   if (ctx->hasCommFilter) req.diag.commFilter = ctx->commFilter;
 
   NCCLCHECKGOTO(rasNetSendCollReq(&req, &allDone, &client->coll), ret, fail);

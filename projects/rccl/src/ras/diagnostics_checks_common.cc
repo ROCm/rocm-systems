@@ -70,6 +70,7 @@ bool rasDiagnosticsCommMatchesContext(const struct rasDiagnosticsContext* ctx, c
   struct rasCommId commId;
 
   if (!ctx->hasCommFilter) return true;
+  if (ctx->generation != comm->peerInfo[0].rasDiagGeneration) return false;
   commId.commHash = comm->commHash;
   commId.hostHash = comm->peerInfo[0].hostHash;
   commId.pidHash = comm->peerInfo[0].pidHash;

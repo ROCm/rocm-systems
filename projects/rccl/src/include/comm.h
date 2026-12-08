@@ -620,6 +620,7 @@ struct ncclPeerInfo {
   int nvmlDev;
   int gdrSupport;
   bool hasFineGrain;
+  uint32_t rasDiagGeneration; // Rank 0 identifies each requested init-time report in the peer allgather.
   uint64_t hostHash;
   uint64_t pidHash;
   dev_t shmDev;
@@ -709,7 +710,9 @@ struct ncclComm {
   struct ncclProxyConnector* gproxyConn;
   struct ncclIntruQueue<struct ncclCommCallback, &ncclCommCallback::next> legacyRegCleanupQueue;
   bool peerInfoValid;
-  bool rasInitRootUnavailable; // [RCCL] Bootstrap received no RAS address from rank 0.
+  bool rasRegistered; // Local RAS registration succeeded for this communicator.
+  bool rasInitDiagCollected; // Protected by rasDiagInitMutex, together with the teardown deadline below.
+  int64_t rasInitDiagDeadline; // steady_clock ticks, or zero when no wait is armed.
   int minNetCount; // Minimum number of network devices local to a rank
   float minLocalNetBw; // Minimum total network bandwidth local to a GPU
   float minNetBw; // Minimum bw of any network device local to a rank

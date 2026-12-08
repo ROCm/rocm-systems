@@ -37,6 +37,7 @@ typedef enum {
 // Dispatcher metadata. This describes the scope of the diagnostics request.
 struct rasDiagnosticsContext {
   bool hasCommFilter;
+  uint32_t generation;
   struct rasCommId commFilter;
   int commNRanks; // Rank count of the filtered communicator; 0 when unscoped.
 };

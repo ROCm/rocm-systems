@@ -1358,6 +1358,8 @@ ncclResult_t bootstrapInit(int nHandles, void* handles, struct ncclComm* comm, s
       // Just make sure that the address is clearly invalid...
       memset(rasRanks + rank, '\0', sizeof(*rasRanks));
       performRasAddRanks = false;
+    } else {
+      comm->rasRegistered = true;
     }
   }
 
@@ -1395,8 +1397,6 @@ ncclResult_t bootstrapInit(int nHandles, void* handles, struct ncclComm* comm, s
                             state->peerProxyAddressesUDS, rasRanks),
                 result, fail);
   BOOTSTRAP_PROF_CLOSE(timers[BOOTSTRAP_INIT_TIME_RING]);
-  // [RCCL] Rank 0 clears its advertised address if RAS init fails. No rank should wait for its diagnostics request.
-  if (rasRanks != nullptr) comm->rasInitRootUnavailable = rasRanks[0].addr.sa.sa_family == AF_UNSPEC;
 
   // Create the service proxy and get the UDS
   NCCLCHECKGOTO(ncclProxyInit(comm, proxySocket, state->peerProxyAddresses, state->peerProxyAddressesUDS), result,
@@ -1468,8 +1468,8 @@ ncclResult_t bootstrapSplit(uint64_t magic, struct ncclComm* comm, struct ncclCo
                                ncclSocketTypeBootstrap));
 
   if (ncclParamRasEnable() == 1) {
-    if (ncclRasCommInit(comm, nullptr) != ncclSuccess)
-      INFO(NCCL_INIT | NCCL_RAS, "Continuing in spite of a RAS initialization error");
+    comm->rasRegistered = ncclRasCommInit(comm, nullptr) == ncclSuccess;
+    if (!comm->rasRegistered) INFO(NCCL_INIT | NCCL_RAS, "Continuing in spite of a RAS initialization error");
   }
 
   // Get addr from next rank using the parent's connections

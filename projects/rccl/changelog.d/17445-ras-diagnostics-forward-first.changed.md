@@ -1,0 +1,1 @@
+* When rank 0 queues init-time RAS diagnostics, communicator teardown waits for local collection within the existing request window (5 seconds times `NCCL_RAS_TIMEOUT_FACTOR`). Nonblocking finalize waits in the background. Abort skips or interrupts the wait.

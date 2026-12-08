@@ -86,6 +86,7 @@ struct rasCollRequest {
     } comms;
     struct {
       bool hasCommFilter;          // If true, only the communicator below contributes diagnostics.
+      uint32_t generation; // Distinguishes init-time reports for concurrent children with the same hash.
       struct rasCommId commFilter; // Valid only when hasCommFilter is true.
     } diag;
   };
@@ -560,7 +561,7 @@ void rasMsgFree(struct rasMsg* msg);
 void rasConnEnqueueMsg(struct rasConnection* conn, struct rasMsg* msg, size_t msgLen, bool front = false);
 ncclResult_t rasConnSendMsg(struct rasConnection* conn, bool* closed, bool* allSent);
 void rasConnFlushMsgs(struct rasConnection* conn); // [RCCL]
-void rasDiagInitCollected(const struct rasCommId* commId); // [RCCL]
+void rasDiagInitCollected(const struct rasDiagnosticsContext* ctx); // [RCCL]
 ncclResult_t rasMsgRecv(struct rasSocket* sock, struct rasMsg** msg, bool* closed);
 ncclResult_t rasMsgHandle(struct rasMsg* msg, struct rasSocket* sock);
 void rasMsgHandleBCDeadPeer(struct rasCollRequest** pReq, size_t* pReqLen, bool* pDone);

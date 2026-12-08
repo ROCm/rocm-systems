@@ -315,192 +315,97 @@ TEST_F(RasMicrotest, CommFiniRemovesMatchingCommAndDropsReference) {
 struct DiagInitComm {
   std::unique_ptr<ncclComm> owner = std::make_unique<ncclComm>();
   ncclComm& comm = *owner;
-  ncclPeerInfo peerInfo[2]{};
+  ncclPeerInfo peer{};
   uint32_t abortFlag = 0;
-  rasCommId id{};
+  rasDiagnosticsContext ctx{};
 
-  explicit DiagInitComm(uint64_t commHash) {
-    comm.commHash = commHash;
+  explicit DiagInitComm(uint32_t generation = 1) {
+    comm.commHash = 0x99;
     comm.abortFlag = &abortFlag;
-    comm.peerInfo = peerInfo;
+    comm.peerInfo = &peer;
     comm.peerInfoValid = true;
-    peerInfo[0].hostHash = 0x88;
-    peerInfo[0].pidHash = 0x77;
-    peerInfo[1].hostHash = 0x66;
-    peerInfo[1].pidHash = 0x55;
-    id.commHash = commHash;
-    id.hostHash = 0x88;
-    id.pidHash = 0x77;
+    peer.rasDiagGeneration = generation;
+    ctx.hasCommFilter = true;
+    ctx.commFilter.commHash = comm.commHash;
+    ctx.generation = generation;
   }
 };
 
-TEST_F(RasMicrotest, DiagInitExpectBeforeInitializationIsIgnored) {
-  DiagInitComm c(0x99);
-  ncclRasCommExpectDiagnostics(&c.comm);
-  EXPECT_TRUE(rasDiagInitWaits.empty());
-}
-
-TEST_F(RasMicrotest, DiagInitExpectIsIgnoredWhenRasIsDisabled) {
-  rasInitialized = true;
-  g_loadParam = [](const char* name, int64_t defaultValue) {
-    return std::strcmp(name, "RAS_ENABLE") == 0 ? int64_t{0} : defaultValue;
-  };
-  DiagInitComm c(0x99);
-  ncclRasCommExpectDiagnostics(&c.comm);
-  EXPECT_TRUE(rasDiagInitWaits.empty());
-}
-
-TEST_F(RasMicrotest, DiagInitDoesNotArmWaitWhenRankZeroHasNoRasAddress) {
-  rasInitialized = true;
-  DiagInitComm c(0x99);
-  c.comm.rank = 1;
-  c.comm.rasInitRootUnavailable = true;
-  ncclRasCommExpectDiagnostics(&c.comm);
-  EXPECT_TRUE(rasDiagInitWaits.empty());
-}
-
 TEST_F(RasMicrotest, DiagInitWaitWithoutExpectReturnsImmediately) {
-  rasInitialized = true;
-  g_rasTimeoutFactorNs = [](int64_t) -> int64_t { return INT64_C(60) * CLOCK_UNITS_PER_SEC; };
-  DiagInitComm c(0x99);
+  g_rasTimeoutFactorNs = [](int64_t) -> int64_t { return 60 * CLOCK_UNITS_PER_SEC; };
+  DiagInitComm c;
+  const auto start = std::chrono::steady_clock::now();
   ncclRasCommWaitDiagnostics(&c.comm);
-}
-
-TEST_F(RasMicrotest, DiagInitExpectRegistersTheCommByItsRankZero) {
-  rasInitialized = true;
-  DiagInitComm c(0x99);
-  c.comm.rank = 1;
-  ncclRasCommExpectDiagnostics(&c.comm);
-  ASSERT_EQ(1u, rasDiagInitWaits.size());
-  EXPECT_EQ(&c.comm, rasDiagInitWaits[0].comm);
-  EXPECT_TRUE(rasDiagInitSameComm(&c.id, &rasDiagInitWaits[0].commId));
+  EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(1));
 }
 
 TEST_F(RasMicrotest, DiagInitCollectedReleasesAWaitingTeardown) {
-  rasInitialized = true;
-  g_rasTimeoutFactorNs = [](int64_t) -> int64_t { return INT64_C(60) * CLOCK_UNITS_PER_SEC; };
-  DiagInitComm c(0x99);
+  DiagInitComm c;
+  ras_test::InstallNcclComms({&c.comm});
+  g_rasTimeoutFactorNs = [](int64_t) -> int64_t { return 60 * CLOCK_UNITS_PER_SEC; };
   ncclRasCommExpectDiagnostics(&c.comm);
-  std::thread rasThreadStandIn([&c] {
+  std::thread collector([&] {
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    rasDiagInitCollected(&c.id);
+    rasDiagInitCollected(&c.ctx);
   });
   const auto start = std::chrono::steady_clock::now();
   ncclRasCommWaitDiagnostics(&c.comm);
-  const auto waited = std::chrono::steady_clock::now() - start;
-  rasThreadStandIn.join();
-  EXPECT_LT(waited, std::chrono::seconds(30));
-  EXPECT_TRUE(rasDiagInitWaits.empty());
+  const auto elapsed = std::chrono::steady_clock::now() - start;
+  collector.join();
+  EXPECT_TRUE(c.comm.rasInitDiagCollected);
+  EXPECT_LT(elapsed, std::chrono::seconds(2));
 }
 
 TEST_F(RasMicrotest, DiagInitAbortReleasesAWaitingTeardown) {
-  rasInitialized = true;
-  g_rasTimeoutFactorNs = [](int64_t) -> int64_t { return INT64_C(60) * CLOCK_UNITS_PER_SEC; };
-  DiagInitComm c(0x99);
+  DiagInitComm c;
+  g_rasTimeoutFactorNs = [](int64_t) -> int64_t { return 60 * CLOCK_UNITS_PER_SEC; };
   ncclRasCommExpectDiagnostics(&c.comm);
-  const auto start = std::chrono::steady_clock::now();
-  std::thread aborter([&c] {
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  std::thread aborter([&] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
     COMPILER_ATOMIC_STORE(&c.abortFlag, 1u, std::memory_order_release);
   });
+  const auto start = std::chrono::steady_clock::now();
   ncclRasCommWaitDiagnostics(&c.comm);
-  const auto waited = std::chrono::steady_clock::now() - start;
+  const auto elapsed = std::chrono::steady_clock::now() - start;
   aborter.join();
-  EXPECT_GE(waited, std::chrono::milliseconds(100));
-  EXPECT_LT(waited, std::chrono::seconds(30));
-  EXPECT_TRUE(rasDiagInitWaits.empty());
+  EXPECT_LT(elapsed, std::chrono::seconds(2));
 }
 
-TEST_F(RasMicrotest, DiagInitCollectedBeforeExpectDoesNotWait) {
-  rasInitialized = true;
-  DiagInitComm c(0x99);
-  ras_test::InstallNcclComms({&c.comm});
-  rasDiagInitCollected(&c.id);
-  ncclRasCommExpectDiagnostics(&c.comm);
-  EXPECT_TRUE(rasDiagInitWaits.empty());
+TEST_F(RasMicrotest, DiagInitOnlyReleasesLocalRanksOfTheRequestedGeneration) {
+  DiagInitComm first(1), sibling(1), second(2);
+  ras_test::InstallNcclComms({&first.comm, &sibling.comm, &second.comm});
+  rasDiagInitCollected(&first.ctx);
+  ncclRasCommExpectDiagnostics(&sibling.comm); // Local registration can follow collection.
+  ncclRasCommExpectDiagnostics(&second.comm);
+  EXPECT_TRUE(first.comm.rasInitDiagCollected);
+  EXPECT_EQ(0, sibling.comm.rasInitDiagDeadline);
+  EXPECT_FALSE(second.comm.rasInitDiagCollected);
+  EXPECT_NE(0, second.comm.rasInitDiagDeadline);
+  rasDiagInitCollected(&second.ctx);
+  EXPECT_TRUE(second.comm.rasInitDiagCollected);
 }
 
-TEST_F(RasMicrotest, DiagInitCollectedBeforeExpectSurvivesLaterRequests) {
-  rasInitialized = true;
-  DiagInitComm late(0x99);
-  std::vector<std::unique_ptr<DiagInitComm>> others;
-  std::vector<ncclComm*> comms{&late.comm};
-  for (int i = 0; i < 64; i++) {
-    others.push_back(std::make_unique<DiagInitComm>(0x1000 + i));
-    comms.push_back(&others.back()->comm);
+TEST_F(RasMicrotest, DiagInitLateRegistrationSurvivesOtherRequests) {
+  DiagInitComm late;
+  ras_test::InstallNcclComms({&late.comm});
+  rasDiagInitCollected(&late.ctx);
+  for (uint32_t i = 2; i < 68; ++i) {
+    DiagInitComm unrelated(i);
+    rasDiagInitCollected(&unrelated.ctx);
   }
-  ras_test::InstallNcclComms(comms);
-  rasDiagInitCollected(&late.id);
-  for (const auto& other : others) rasDiagInitCollected(&other->id);
   ncclRasCommExpectDiagnostics(&late.comm);
-  EXPECT_TRUE(rasDiagInitWaits.empty());
+  EXPECT_EQ(0, late.comm.rasInitDiagDeadline);
 }
 
-TEST_F(RasMicrotest, DiagInitCollectedReleasesEveryLocalRankOfTheComm) {
-  rasInitialized = true;
-  DiagInitComm first(0x99);
-  DiagInitComm second(0x99);
-  DiagInitComm other(0x42);
-  ncclRasCommExpectDiagnostics(&first.comm);
-  ncclRasCommExpectDiagnostics(&second.comm);
-  ncclRasCommExpectDiagnostics(&other.comm);
-  rasDiagInitCollected(&first.id);
-  ASSERT_EQ(1u, rasDiagInitWaits.size());
-  EXPECT_EQ(&other.comm, rasDiagInitWaits[0].comm);
-}
-
-TEST_F(RasMicrotest, DiagInitWaitTimesOutAndForgetsTheComm) {
-  rasInitialized = true;
-  g_rasTimeoutFactorNs = [](int64_t) -> int64_t { return 20 * CLOCK_UNITS_PER_SEC / 1000; };
-  DiagInitComm c(0x99);
-  DiagInitComm other(0x42);
+TEST_F(RasMicrotest, DiagInitTeardownDoesNotRestartAnExpiredWindow) {
+  DiagInitComm c;
+  g_rasTimeoutFactorNs = [](int64_t) -> int64_t { return CLOCK_UNITS_PER_SEC / 50; };
   ncclRasCommExpectDiagnostics(&c.comm);
-  ncclRasCommExpectDiagnostics(&other.comm);
+  std::this_thread::sleep_for(std::chrono::milliseconds(25));
+  g_rasTimeoutFactorNs = [](int64_t) -> int64_t { return 60 * CLOCK_UNITS_PER_SEC; };
+  const auto start = std::chrono::steady_clock::now();
   ncclRasCommWaitDiagnostics(&c.comm);
-  ASSERT_EQ(1u, rasDiagInitWaits.size());
-  EXPECT_EQ(&other.comm, rasDiagInitWaits[0].comm);
-}
-
-TEST_F(RasMicrotest, DiagInitCommFiniForgetsTheComm) {
-  rasInitialized = true;
-  rasInitRefCount = 1;
-  DiagInitComm c(0x99);
-  ras_test::InstallNcclComms({&c.comm});
-  ncclRasCommExpectDiagnostics(&c.comm);
-  EXPECT_EQ(ncclSuccess, ncclRasCommFini(&c.comm));
-  EXPECT_TRUE(rasDiagInitWaits.empty());
-}
-
-TEST_F(RasMicrotest, DiagInitCollectedForAnotherProcessRankZeroKeepsTheWait) {
-  rasInitialized = true;
-  DiagInitComm c(0x99);
-  ncclRasCommExpectDiagnostics(&c.comm);
-  rasCommId otherProcess = c.id;
-  otherProcess.pidHash = 0x55;
-  rasDiagInitCollected(&otherProcess);
-  ASSERT_EQ(1u, rasDiagInitWaits.size());
-  EXPECT_EQ(&c.comm, rasDiagInitWaits[0].comm);
-}
-
-TEST_F(RasMicrotest, DiagInitCollectedForACommWithNoLocalRankIsNotKept) {
-  rasInitialized = true;
-  DiagInitComm c(0x99);
-  rasDiagInitCollected(&c.id);
-  EXPECT_TRUE(rasDiagInitDone.empty());
-}
-
-TEST_F(RasMicrotest, DiagInitCollectedRequestIsDroppedWithTheLastLocalRank) {
-  rasInitialized = true;
-  rasInitRefCount = 2;
-  DiagInitComm first(0x99);
-  DiagInitComm second(0x99);
-  ras_test::InstallNcclComms({&first.comm, &second.comm});
-  rasDiagInitCollected(&first.id);
-  ASSERT_EQ(ncclSuccess, ncclRasCommFini(&first.comm));
-  ncclRasCommExpectDiagnostics(&second.comm);
-  EXPECT_TRUE(rasDiagInitWaits.empty());
-  ASSERT_EQ(ncclSuccess, ncclRasCommFini(&second.comm));
-  EXPECT_TRUE(rasDiagInitDone.empty());
+  EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(1));
 }
 
 TEST_F(RasMicrotest, AddRanksBeforeInitializationIsIgnored) {
@@ -662,8 +567,6 @@ void ResetWholeFileSeams() {
   ResetRasNetFakes();
   ResetRasClientSupportFakes();
   ResetRasMessageFakes();
-  rasDiagInitWaits.clear();
-  rasDiagInitDone.clear();
   g_rasConnFind = [](const union ncclSocketAddress*) { return g_connFindResult; };
   g_rasConnDisconnect = [](const union ncclSocketAddress* addr) {
     ++g_connDisconnectCalls;
@@ -1707,6 +1610,26 @@ TEST_F(RasMicrotest, ConnFlushPartialSendKeepsPolloutArmed) {
   EXPECT_EQ(2, ncclIntruQueueHead(&conn.sendQ)->offset);
   EXPECT_NE(0, rasPfds[0].events & POLLOUT);
   FreeSendQueue(&conn);
+}
+
+TEST_F(RasMicrotest, ConnFlushWithoutProgressKeepsTheLastSendTime) {
+  InitPollFds(1);
+  rasConnection conn{};
+  rasSocket sock{};
+  EnqueueMessage(&conn, &sock, RAS_SOCK_READY, RAS_MSG_KEEPALIVE, 0);
+  sock.lastSendTime = 17;
+  g_clockNano = 99;
+  g_ncclSocketProgress = [](int, ncclSocket*, void*, int, int*, bool* closed) {
+    *closed = false;
+    return ncclSuccess;
+  };
+  rasConnFlushMsgs(&conn);
+  EXPECT_EQ(17, sock.lastSendTime);
+  EXPECT_NE(0, rasPfds[0].events & POLLOUT);
+  FreeSendQueue(&conn);
+  rasConnFlushMsgs(&conn);
+  EXPECT_EQ(17, sock.lastSendTime);
+  EXPECT_EQ(0, rasPfds[0].events & POLLOUT);
 }
 
 TEST_F(RasMicrotest, ConnFlushLeavesErrorsAndClosedSocketsToEventLoop) {

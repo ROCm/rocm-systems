@@ -52,6 +52,7 @@
 #include "param.h"
 #include "nvtx_payload_schemas.h"
 #include "utils.h"
+#include <atomic>
 #include <mutex>
 #include <unordered_map>
 #include "ce_coll.h"
@@ -1432,6 +1433,14 @@ static void rcclSetIbGdrFlushFlag(struct ncclComm* comm, struct ncclComm* parent
 static ncclResult_t fillInfo(struct ncclComm* comm, struct ncclPeerInfo* info, uint64_t commHash) {
   cudaDeviceProp prop;
   info->rank = comm->rank;
+  info->rasDiagGeneration = 0;
+  if (comm->rank == 0 && comm->rasRegistered && ncclParamRasDiagnostics()) {
+    // Repeated shrinks can have the same communicator hash while both children are alive.
+    static std::atomic<uint32_t> nextGeneration{1};
+    do {
+      info->rasDiagGeneration = nextGeneration.fetch_add(1, std::memory_order_relaxed);
+    } while (info->rasDiagGeneration == 0);
+  }
   info->cudaDev = comm->cudaDev;
   info->nvmlDev = comm->nvmlDev;
   info->version = NCCL_VERSION_CODE;
@@ -1962,11 +1971,18 @@ static bool willEnableWarpSpeed(struct ncclComm* parent, struct ncclComm* comm, 
 }
 #endif
 
-// [RCCL] Every rank registers for the init-time report. Only rank 0 sends the request.
-static void startInitRasDiagnostics(struct ncclComm* comm) {
-  if (!ncclParamRasDiagnostics()) return;
-  ncclRasCommExpectDiagnostics(comm);
-  if (comm->rank == 0) ncclRunRasDiagnostics(comm);
+// [RCCL] Only enter the extra bootstrap collective if rank 0 advertised an init-time report.
+static ncclResult_t startInitRasDiagnostics(struct ncclComm* comm) {
+  if (comm->peerInfo[0].rasDiagGeneration == 0) {
+    if (comm->rank == 0 && ncclParamRasDiagnostics() && ncclParamRasEnable() != 1)
+      (void)ncclRunRasDiagnostics(comm); // Print the usual RAS-disabled message.
+    return ncclSuccess;
+  }
+  bool queued = comm->rank == 0 && ncclRunRasDiagnostics(comm) == ncclSuccess;
+  if (comm->nRanks > 1)
+    NCCLCHECK(bootstrapBroadcast(comm->bootstrap, comm->rank, comm->nRanks, 0, &queued, sizeof(queued)));
+  if (queued && comm->rasRegistered) ncclRasCommExpectDiagnostics(comm);
+  return ncclSuccess;
 }
 
 static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* parent,
@@ -2993,7 +3009,7 @@ static ncclResult_t initTransportsRank(struct ncclComm* comm, struct ncclComm* p
   }
   NCCLCHECKGOTO(ncclCalloc(&comm->gproxyConn, comm->nRanks), ret, fail);
 
-  startInitRasDiagnostics(comm);
+  NCCLCHECKGOTO(startInitRasDiagnostics(comm), ret, fail);
   if (ncclParamDiagnostics()) NCCLCHECKGOTO(ncclRunDiagnostics(comm), ret, fail);
 
   timers[TIMER_INIT_CONNECT] = clockNano();
