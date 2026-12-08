@@ -201,12 +201,13 @@ def check_cpu(
     online = None
     try:
         with open(os.path.join(cpu_dir, "online")) as f:
-            online = count_cpu_list(f.read())
+            online_count = count_cpu_list(f.read())
         with open(os.path.join(cpu_dir, "present")) as f:
             present = count_cpu_list(f.read())
     except (OSError, ValueError):
         fail("count", f"could not read the online CPU list under {cpu_dir}")
     else:
+        online = online_count
         if online < present:
             fail("count", f"only {online} of {present} CPUs are online")
         elif min_cpus is not None and online < min_cpus:
@@ -215,7 +216,12 @@ def check_cpu(
             report.line(f"- CPU count: {online} of {present} online")
 
     checked, limited = limited_cpus(cpu_dir)
-    of_online = f" of {online}" if online is not None else ""
+    # Name the online count only when it was read, so a failed read is not contradicted here.
+    where = (
+        f"{checked} of {online} online CPUs"
+        if online is not None
+        else f"{checked} CPUs"
+    )
     if not checked:
         report.line("- CPU frequency: not reported by this system, skipped")
     elif limited:
@@ -225,9 +231,7 @@ def check_cpu(
             f"{MIN_CEILING_PERCENT}% of their maximum",
         )
     else:
-        report.line(
-            f"- CPU frequency: no OS frequency limit on {checked}{of_online} online CPUs"
-        )
+        report.line(f"- CPU frequency: no OS frequency limit on {where}")
     if hsmp:
         if os.path.exists(hsmp_device):
             report.line("- CPU HSMP: device present")
@@ -320,6 +324,10 @@ def main():
         p.error("--bmc-only and --cpu-only cannot be combined")
     if not (args.bmc_only or args.cpu_only) and not args.gfx:
         p.error("--gfx is required unless --bmc-only or --cpu-only is given")
+    if not args.cpu_only and (
+        args.hsmp or args.cpu_sockets is not None or args.min_cpus is not None
+    ):
+        p.error("--hsmp, --cpu-sockets and --min-cpus need --cpu-only")
 
     report = Report()
     report.line(f"### {args.id}")

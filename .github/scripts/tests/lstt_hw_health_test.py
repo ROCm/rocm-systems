@@ -177,6 +177,15 @@ class FrequencyTests(CpuTreeTestCase):
         report, _ = self.run_check()
         self.assertTrue(report.failed)
 
+    def test_a_failed_present_read_leaves_no_count_in_the_frequency_line(self):
+        (self.cpu_dir / "present").unlink()
+        self.add_cpu(0, 3700, 3700)
+        report, out = self.run_check()
+        self.assertTrue(report.failed)
+        self.assertIn("could not read the online CPU list", out)
+        self.assertIn("no OS frequency limit on 1 CPUs", out)
+        self.assertNotIn("online CPUs", out)
+
     def test_a_system_without_cpufreq_is_skipped_not_failed(self):
         report, out = self.run_check()
         self.assertFalse(report.failed)
@@ -215,13 +224,12 @@ class HsmpTests(CpuTreeTestCase):
 class ArgumentTests(IsolatedEnvTestCase):
     def run_main(self, *argv):
         err = io.StringIO()
-        with (
-            patch.object(sys, "argv", ["lstt_hw_health.py", *argv]),
-            patch.object(hw, "check_cpu") as cpu,
-            patch.object(hw, "check_bmc") as bmc,
-            contextlib.redirect_stdout(io.StringIO()),
-            contextlib.redirect_stderr(err),
-        ):
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(patch.object(sys, "argv", ["lstt_hw_health.py", *argv]))
+            cpu = stack.enter_context(patch.object(hw, "check_cpu"))
+            bmc = stack.enter_context(patch.object(hw, "check_bmc"))
+            stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            stack.enter_context(contextlib.redirect_stderr(err))
             try:
                 rc = hw.main()
             except SystemExit as exit_:
@@ -271,12 +279,28 @@ class ArgumentTests(IsolatedEnvTestCase):
         def failing(report, *args):
             report.fail("- CPU: broken", "broken")
 
-        with (
-            patch.object(sys, "argv", ["x", "--id", "i", "--cpu-only"]),
-            patch.object(hw, "check_cpu", failing),
-            contextlib.redirect_stdout(io.StringIO()),
-        ):
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(
+                patch.object(sys, "argv", ["x", "--id", "i", "--cpu-only"])
+            )
+            stack.enter_context(patch.object(hw, "check_cpu", failing))
+            stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
             self.assertEqual(hw.main(), 1)
+
+    def test_a_wrong_host_stops_the_cpu_check(self):
+        os.environ["EXPECT_HOSTNAME"] = "definitely-not-this-host"
+        rc, cpu, _, _ = self.run_main("--id", "x", "--cpu-only")
+        self.assertEqual(rc, 1)
+        cpu.assert_not_called()
+
+    def test_cpu_options_need_cpu_only(self):
+        for extra in (["--hsmp"], ["--cpu-sockets", "9"], ["--min-cpus", "4"]):
+            with self.subTest(extra=extra):
+                rc, cpu, bmc, err = self.run_main("--id", "x", "--bmc-only", *extra)
+                self.assertEqual(rc, 2)
+                self.assertIn("need --cpu-only", err)
+                cpu.assert_not_called()
+                bmc.assert_not_called()
 
 
 if __name__ == "__main__":
