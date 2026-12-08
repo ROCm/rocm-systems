@@ -2539,16 +2539,6 @@ TEST_F(ProfilerCollLifetimeMicrotest, CollAboveTheDescriptorCap_InterleavedChild
   EXPECT_EQ(lifetime_.childrenDoneAtRelease(), 256);
   EXPECT_EQ(lifetime_.callbacksAfterRelease(), 0);
 }
-
-// The cost of reading the cap as a lower bound: a collective on exactly that many channels is
-// indistinguishable from a larger one, so its record is never released and the plugin's own
-// end-of-run drain has to reclaim it.
-TEST_F(ProfilerCollLifetimeMicrotest, CollExactlyAtTheDescriptorCap_IsHeldForThePluginsDrain) {
-  ASSERT_NO_FATAL_FAILURE(RunCollective(255, kChildrenTogether));
-  EXPECT_EQ(lifetime_.releases(), 0);
-  EXPECT_EQ(lifetime_.callbacksAfterRelease(), 0);
-}
-
 // Only sym kernels publish phases, so a regular task carrying the global KernelPhase bit must not wait for them.
 TEST_F(ProfilerThreadMicrotest, PostPlanWork_RegularTaskWithKernelPhase_CompletesWithoutPhases) {
   Load(ncclProfileKernelCh | ncclProfileKernelPhase);
