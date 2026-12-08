@@ -242,6 +242,31 @@ TEST_F(NicUnit, StatsTwoCallReturnsTheListError) {
   EXPECT_EQ(num_stats, 4U);
 }
 
+TEST_F(NicUnit, StatsTwoCallTurnsANoDataListIntoZeroStatsWhenTheCountSucceeds) {
+  auto out = make_out(4);
+  auto num_stats = uint32_t{4};
+
+  const auto status = get_nic_stats([](uint32_t*) { return AMDSMI_STATUS_SUCCESS; },
+                                    [](smi_nic_stat_info_t*) { return AMDSMI_STATUS_NO_DATA; },
+                                    &num_stats, out.data());
+
+  EXPECT_EQ(status, AMDSMI_STATUS_SUCCESS);
+  EXPECT_EQ(num_stats, 0U);
+  EXPECT_EQ(out[0].value, kUnsetValue);
+}
+
+TEST_F(NicUnit, StatsTwoCallKeepsNoDataWhenTheCountReportsNoDataToo) {
+  auto out = make_out(4);
+  auto num_stats = uint32_t{4};
+
+  const auto status = get_nic_stats([](uint32_t*) { return AMDSMI_STATUS_NO_DATA; },
+                                    [](smi_nic_stat_info_t*) { return AMDSMI_STATUS_NO_DATA; },
+                                    &num_stats, out.data());
+
+  EXPECT_EQ(status, AMDSMI_STATUS_NO_DATA);
+  EXPECT_EQ(num_stats, 4U);
+}
+
 TEST_F(NicUnit, StatsTwoCallWithAShortArrayReportsInsufficientSize) {
   auto out = make_out(2);
   auto num_stats = uint32_t{2};

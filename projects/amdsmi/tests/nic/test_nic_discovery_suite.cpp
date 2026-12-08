@@ -732,6 +732,32 @@ int main() {
           has_one_nic && vnics[0]->is_vpd_readable());
   }
 
+  // ---- An unreadable VPD is read again on the next call ----
+  // A failed read must not be cached: the VPD node can appear after the first query, and a cached
+  // failure would report N/A for the life of the process.
+  {
+    fs::path retry_root = make_tmp_root();
+    TmpRootGuard_t retry_root_guard(retry_root);
+    make_fake_pci_tree(retry_root, "0000:00", "0000:01:00.0", "0x0008", "0000:02:01.0",
+                       "0000:04:00.0", "enP0p4s0");
+
+    SmiNicSubsystemPensando retry_disc;
+    retry_disc.discover((retry_root / "sys/bus/pci/devices").string(),
+                        (retry_root / "sys/class/net").string(), nullptr);
+    const auto& rnics = retry_disc.get_nics();
+    const bool has_one_retry_nic = (rnics.size() == 1);
+    check("a NIC without a vpd node registers", has_one_retry_nic);
+    check("an absent vpd node reads as not readable",
+          has_one_retry_nic && !rnics[0]->is_vpd_readable());
+
+    write_fake_vpd(retry_root / "sys/devices/pci0000:00/0000:01:00.0/0000:02:01.0/0000:04:00.0",
+                   "Salina 2x400G QSFP112", "DSC3-2Q400-64R64E64P-O", "FPK2615006E");
+    check("a vpd node that appears later is read",
+          has_one_retry_nic && rnics[0]->is_vpd_readable());
+    check("the identity follows the late vpd node",
+          has_one_retry_nic && (rnics[0]->part_number() == std::string("DSC3-2Q400-64R64E64P-O")));
+  }
+
   // ---- The NIC's own VPD wins when both it and the port carry one ----
   // Guards the prefer-self branch: a Vulcano bridge and its ionic report
   // identical images, so unconditional delegation would look correct on

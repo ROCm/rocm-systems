@@ -1246,11 +1246,11 @@ static amdsmi_status_t get_nic_vendor_statistics(amdsmi_processor_handle process
   return amd::smi::get_nic_stats(
       [&](uint32_t* available) {
         return amd::smi::ainic_to_amdsmi_status(smi_get_nic_vendor_statistics_count_with_scope(
-            ctx, device, port_index, nic_scope, available));
+            ctx, device, port_index, available, nic_scope));
       },
       [&](smi_nic_stat_info_t* info) {
         return amd::smi::ainic_to_amdsmi_status(smi_get_nic_vendor_statistics_list_with_scope(
-            ctx, device, port_index, nic_scope, info));
+            ctx, device, port_index, info, nic_scope));
       },
       num_stats, stats);
 }

@@ -721,11 +721,16 @@ static amd::smi::nic::vpd::VpdFields read_identity_vpd(const std::string& sysfs_
   return fields;
 }
 
-const amd::smi::nic::vpd::VpdFields& SmiNic::identity_vpd() const {
-  if (!identity_vpd_cache_.has_value()) {
-    identity_vpd_cache_ = read_identity_vpd(sysfs_bus_path_, ports_);
+amd::smi::nic::vpd::VpdFields SmiNic::identity_vpd() const {
+  if (identity_vpd_cache_.has_value()) {
+    return *identity_vpd_cache_;
   }
-  return *identity_vpd_cache_;
+  auto fields = read_identity_vpd(sysfs_bus_path_, ports_);
+  // Cache only a successful read, so an unreadable VPD is read again on the next call.
+  if (fields.is_vpd_readable) {
+    identity_vpd_cache_ = fields;
+  }
+  return fields;
 }
 
 std::optional<std::string> SmiNic::product_name() const { return identity_vpd().product_name; }

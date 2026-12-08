@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "smi_nic_hwmon.h"
+#include "smi_nic_interface.h"
 #include "smi_nic_stats.h"
 #include "smi_nic_transport.h"
 #include "smi_nic_vpd.h"
@@ -50,14 +51,7 @@ enum SmiNicCapability : uint32_t {
   SMI_NIC_CAP_NETDEV = 1u << 1,  // exposes host network port(s)
 };
 
-// Which kind of NIC this is. Mirrors the public amdsmi_nic_type_t; the values MUST
-// stay in sync with it.
-enum SmiNicKind : uint8_t {
-  SMI_NIC_KIND_UNKNOWN = 0,
-  SMI_NIC_KIND_AINIC = 1,  // AMD Pensando AINIC
-  SMI_NIC_KIND_UALOE = 2,  // UALoE accelerator-fabric endpoint (the ifoe driver)
-  SMI_NIC_KIND_OTHER = 3,  // any other vendor
-};
+using SmiNicKind = smi_nic_kind_t;
 
 class SmiInfiniBandPort {
  public:
@@ -265,7 +259,7 @@ class SmiNic {
  private:
   // The four identity accessors answer from one VPD read. add_nic_port drops it, since a port's
   // VPD fills in what the NIC's own lacks. Not thread-safe: callers hold the context mutex.
-  const amd::smi::nic::vpd::VpdFields& identity_vpd() const;
+  amd::smi::nic::vpd::VpdFields identity_vpd() const;
   mutable std::optional<amd::smi::nic::vpd::VpdFields> identity_vpd_cache_;
 };
 
