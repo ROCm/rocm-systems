@@ -145,6 +145,9 @@ util::FailureOr<double> measure(Call call, Wave &wave, uint64_t flags, uint32_t 
     wave.reset();
     auto start = std::chrono::steady_clock::now();
     for (uint64_t i = 0; i < iterations; ++i) {
+      // The emulator starts each instruction with no causes. A carried INEXACT would let the
+      // status kernels skip their residual and widened-product checks.
+      wave.status = 0;
       status |= call(wave, flags, exec_mask);
       std::atomic_signal_fence(std::memory_order_seq_cst);
     }
