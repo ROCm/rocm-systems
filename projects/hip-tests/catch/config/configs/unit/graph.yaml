@@ -1215,6 +1215,9 @@ graph:
   Unit_hipGraphAddKernelNode_moduleLoadKernelFn_kernelFnUpdate:
     <<: *level_default
     tags: [node]
+  Unit_hipGraphAddKernelNode_moduleLoadKernelFn_streamOfOtherDevice:
+    <<: *level_default
+    tags: [node]
   Unit_hipGraphAddKernelNode_moduleLoadKernelFn_childGraph:
     <<: *level_default
     tags: [node]

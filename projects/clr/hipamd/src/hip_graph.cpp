@@ -163,7 +163,7 @@ hipError_t ihipGraphAddKernelNode(
   auto* kernelNode =
       new hip::GraphKernelNode(pNodeParams, pNodeEvents, coopKernel, globalWorkSizeX_remainder,
                                globalWorkSizeY_remainder, globalWorkSizeZ_remainder, clusterDim,
-                               clusterDimsSpecified, launchFlags);
+                               clusterDimsSpecified, launchFlags, deviceId);
   status = kernelNode->GetParamCopyStatus();
   if (status != hipSuccess) {
     delete kernelNode;

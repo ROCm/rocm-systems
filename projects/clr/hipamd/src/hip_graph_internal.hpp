@@ -899,16 +899,6 @@ class Graph {
   //! Create segments from hierarchical execution paths
   hipError_t CreateSegmentsFromPaths(const GraphExecutionPaths& exec_paths);
 
-  //! The clone in this graph of |node|, or nullptr when |node| is not a node of the graph this
-  //! one was cloned from.
-  Node GetClonedNode(Node node) const {
-    if (node == nullptr || node->id_ >= clonedNodes_.size()) {
-      return nullptr;
-    }
-    Node cloned = clonedNodes_[node->id_];
-    return (cloned != nullptr && cloned->originalNode_ == node) ? cloned : nullptr;
-  }
-
   //! Resolve dependencies between segments
   void ResolveSegmentDependencies();
 
@@ -1092,9 +1082,7 @@ class Graph {
   //!< Map of dependency level to list of segment IDs at that level
   std::unordered_map<int, std::vector<int>> segments_per_level_;
 
-  //! Clones of the nodes of the graph this one was cloned from, indexed by node ID. Node IDs are
-  //! unique within a graph and below nextNodeID_; an ID without a node holds nullptr.
-  std::vector<Node> clonedNodes_;
+  std::unordered_map<Node, Node> clonedNodes_;
 
  public:
   //! The child graph node holding this graph, or null for a standalone graph. Lets a node
@@ -1223,6 +1211,11 @@ class GraphExecBase : public amd::ReferenceCountedObject, public Graph {
   // Completion callback for a graph launch: re-arms and returns the launch's
   // pooled signals, then drops the launch's reference on the GraphExecBase.
   static void OnLaunchComplete(cl_event event, cl_int command_exec_status, void* user_data);
+
+  Node GetClonedNode(Node node) {
+    auto it = clonedNodes_.find(node);
+    return (it != clonedNodes_.end()) ? it->second : nullptr;
+  }
 
   //! A node of this instantiated graph, paired with the exec object that owns its
   //! segment/packet state. For a top-level node that is this graphExec; for a node
@@ -1896,6 +1889,9 @@ class GraphKernelNode : public GraphNode {
     amd::Kernel* kernel = hip::asKernel(func);
     auto device = g_devices[dev_id_]->devices()[0];
     device::Kernel* devKernel = const_cast<device::Kernel*>(kernel->getDeviceKernel(*device));
+    if (devKernel == nullptr) {
+      return hipErrorInvalidDeviceFunction;  // the kernel was not built for this node's device
+    }
     const size_t newKernargSegmentByteSize = devKernel->KernargSegmentByteSize();
     const size_t newKernargSegmentAlignment = devKernel->KernargSegmentAlignment();
     const size_t newAlignedKernArgSize =
@@ -1998,11 +1994,16 @@ class GraphKernelNode : public GraphNode {
                   int globalWorkSizeZ_remainder = 0,
                   dim3 clusterDim = {1, 1, 1},
                   bool clusterDimsSpecified = false,
-                  uint32_t launchFlags = 0)
+                  uint32_t launchFlags = 0,
+                  int devId = -1)
       : GraphNode(hipGraphNodeTypeKernel, "bold", "octagon", "KERNEL") {
     kernelEvents_ = {0};
     if (pEvents != nullptr) {
       kernelEvents_ = *pEvents;
+    }
+    // The node's device, not the current device, decides which device's kernel copyParams reads.
+    if (devId >= 0) {
+      dev_id_ = devId;
     }
     paramCopyStatus_ = copyParams(pNodeParams);
     if (paramCopyStatus_ != hipSuccess) {

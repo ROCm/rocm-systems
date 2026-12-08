@@ -1275,9 +1275,6 @@ void Graph::clone(Graph* newGraph, bool cloneNodes) const {
   newGraph->nextNodeID_ = nextNodeID_;
   // Child graph nodes copied into an exec need an exec of their own; elsewhere a plain graph.
   const bool forExec = newGraph->IsExec();
-  // Clone of each node, by node ID
-  std::vector<Node>& clones = newGraph->clonedNodes_;
-  clones.assign(nextNodeID_, nullptr);
   for (hip::GraphNode* entry : vertices_) {
     GraphNode* node = (forExec && entry->GetType() == hipGraphNodeTypeGraph)
         ? static_cast<const ChildGraphNode*>(entry)->CloneForExec()
@@ -1285,7 +1282,7 @@ void Graph::clone(Graph* newGraph, bool cloneNodes) const {
     node->originalNode_ = entry;
     node->SetParentGraph(newGraph);
     newGraph->vertices_.push_back(node);
-    clones[entry->id_] = node;
+    newGraph->clonedNodes_[entry] = node;
   }
 
   std::vector<Node> clonedEdges;
@@ -1294,17 +1291,17 @@ void Graph::clone(Graph* newGraph, bool cloneNodes) const {
     const std::vector<Node>& edges = node->GetEdges();
     clonedEdges.clear();
     for (auto edge : edges) {
-      clonedEdges.push_back(newGraph->GetClonedNode(edge));
+      clonedEdges.push_back(newGraph->clonedNodes_[edge]);
     }
-    clones[node->id_]->SetEdges(clonedEdges);
+    newGraph->clonedNodes_[node]->SetEdges(clonedEdges);
   }
   for (auto node : vertices_) {
     const std::vector<Node>& dependencies = node->GetDependencies();
     clonedDependencies.clear();
     for (auto dep : dependencies) {
-      clonedDependencies.push_back(newGraph->GetClonedNode(dep));
+      clonedDependencies.push_back(newGraph->clonedNodes_[dep]);
     }
-    clones[node->id_]->SetDependencies(clonedDependencies);
+    newGraph->clonedNodes_[node]->SetDependencies(clonedDependencies);
   }
   for (auto& userObj : graphUserObj_) {
     userObj.first->retain();
@@ -1317,7 +1314,16 @@ void Graph::clone(Graph* newGraph, bool cloneNodes) const {
   // Map original root node pointers to their cloned counterparts
   if (roots_.size() > 0) {
     for (size_t i = 0; i < roots_.size(); ++i) {
-      newGraph->roots_[i] = newGraph->GetClonedNode(roots_[i]);
+      if (roots_[i] != nullptr) {
+        auto it = newGraph->clonedNodes_.find(roots_[i]);
+        if (it != newGraph->clonedNodes_.end()) {
+          newGraph->roots_[i] = it->second;
+        } else {
+          newGraph->roots_[i] = nullptr;
+        }
+      } else {
+        newGraph->roots_[i] = nullptr;
+      }
     }
   }
   newGraph->memAllocNodePtrs_ = memAllocNodePtrs_;
@@ -2728,7 +2734,9 @@ hipError_t GraphExecSegmented::UpdateAQLPacket(hip::GraphNode* node) {
   if (batch == nullptr) {
     // Node not captured into any packet batch. Rebuild if the update moved a leading
     // uncaptured copy across the blit/SDMA threshold.
-    if (node->segment_id_ < 0) {
+    // segment_id_ indexes the segments of the node's own graph.
+    if (node->parentGraph_ != this || node->segment_id_ < 0 ||
+        static_cast<size_t>(node->segment_id_) >= segments_.size()) {
       return hipSuccess;
     }
     auto segBatchIt = segmentBatches_.find(node->segment_id_);
@@ -3579,8 +3587,9 @@ GraphExecBase::ResolvedExecNode GraphExecBase::ResolveClonedNode(Node node) {
     return {};
   }
   // Depth 0: the node belongs directly to the graph this exec was instantiated from.
-  if (Node cloned = GetClonedNode(node)) {
-    return {cloned, this};
+  auto it = clonedNodes_.find(node);
+  if (it != clonedNodes_.end()) {
+    return {it->second, this};
   }
   // Depth >= 1: the node may live inside a child graph. Its parent graph is then the
   // caller-visible ChildGraphNode; resolve that one level up, then translate within it.
