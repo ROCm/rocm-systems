@@ -387,15 +387,15 @@ __device__ __forceinline__ void ddaDpxRootSibForwardSU(
     //if (st.lane == 0) atomicAdd(&g_dpxV1_rootSibSU_slices, 1);
     // DBG-STEP3: first polled slice per warp
     //if (st.lane == 0 && ...) { ... SibSU ... }
-    ddaLL128StoreWire(scatterDst + wireOff, vr, st.flag, st.flagLane);
-    ddaLL128ClearWire(const_cast<uint64_t*>(stagingSrc) + wireOff, st.lane);
+    //ddaLL128StoreWire(scatterDst + wireOff, vr, st.flag, st.flagLane);
+    //ddaLL128ClearWire(const_cast<uint64_t*>(stagingSrc) + wireOff, st.lane);
 
     const size_t dOff = ((size_t)chunkIdx * chunkSlices + s) * (size_t)kDdaLL128DataBytesPerSlice;
     const size_t rem  = totalBytes > dOff ? totalBytes - dOff : 0;
     const int    elt  = rem < (size_t)kDdaLL128DataBytesPerSlice
                           ? (int)rem : kDdaLL128DataBytesPerSlice;
-    if (elt > 0)
-      ddaLL128StoreRegs<int8_t>(recvbuff + dOff, vr, elt, st.lane, st.flagLane);
+    //if (elt > 0)
+    //  ddaLL128StoreRegs<int8_t>(recvbuff + dOff, vr, elt, st.lane, st.flagLane);
   }
 }
 
@@ -734,8 +734,8 @@ __global__ void ddaBroadcastFabricLL128DpxV1(
     const int siParity = suParity ^ 1;  // rootSib's parity peers (staged via SI)
 
     if (isSU) {
-      ddaDpxRootScatterSU(peerScratch, recvbuff, sendbuff, totalBytes,
-                          nRanks, root, chunkSlices, warpsPerPeer, peersPerBlock, st);
+      //ddaDpxRootScatterSU(peerScratch, recvbuff, sendbuff, totalBytes,
+      //                    nRanks, root, chunkSlices, warpsPerPeer, peersPerBlock, st);
     } else {
       ddaDpxRootStageToSib(peerScratch, recvbuff, sendbuff, totalBytes,
                         nRanks, root, chunkSlices, suWarpsPerBlock, siWarpsPerBlock, st);
@@ -753,7 +753,7 @@ __global__ void ddaBroadcastFabricLL128DpxV1(
     // EXPERIMENT: deferred recvbuff write — all warps copy sendbuff → recvbuff
     // after scatter + Phase1c + storecnt fence, so the copy does not compete
     // with remote scatter stores for CU store bandwidth.
-    if (sendbuff != reinterpret_cast<const int8_t*>(recvbuff)) {
+    /*if (sendbuff != reinterpret_cast<const int8_t*>(recvbuff)) {
       const size_t totalDataSlices = (totalBytes + (size_t)kDdaLL128DataBytesPerSlice - 1)
                                      / (size_t)kDdaLL128DataBytesPerSlice;
       const size_t gwarp_rv = (size_t)flatBlockId * (size_t)nwarps + (size_t)st.warp;
@@ -769,14 +769,22 @@ __global__ void ddaBroadcastFabricLL128DpxV1(
           ddaLL128StoreRegs<int8_t>(recvbuff + dOff, regs, elt, st.lane, st.flagLane);
         }
       }
-    }
+    }*/
 
     //if (threadIdx.x == 0 && blockIdx.x == 0 && blockIdx.y == 0)
     //  printf("DP[%d] p1c_done, entering compPoll\n", selfRank);
     //if (threadIdx.x == 0 && blockIdx.x == 0 && blockIdx.y == 0)
     //  printf("V1[%d]Rpoll\n", selfRank);
-    ddaDpxCoRootCompletionPoll(peerScratch, selfRank, nNonRoot, minCoRoot,
-                              nwarps, chunkSlices, params, st);
+    //ddaDpxCoRootCompletionPoll(peerScratch, selfRank, nNonRoot, minCoRoot,
+    //                          nwarps, chunkSlices, params, st);
+    // STAGING_BW: poll rootSib completion — all blocks, warp 0
+    if (st.warp == 0) {
+      const uint64_t* sibSlot = reinterpret_cast<const uint64_t*>(peerScratch[selfRank])
+                                + st.gatherOff + (uint64_t)rootSib * st.slotWireWords;
+      uint64_t vr[kDdaLL128WordsPerThread];
+      ddaLL128PollWireBatched(sibSlot + 2 * st.lane, vr, st.flag, st.lane, params);
+      // No ClearWire — multiple blocks poll same slot
+    }
     //if (threadIdx.x == 0 && blockIdx.x == 0 && blockIdx.y == 0)
     //  printf("DP[%d] ROOT_DONE\n", selfRank);
   }
@@ -797,6 +805,17 @@ __global__ void ddaBroadcastFabricLL128DpxV1(
                                    suWarpsPerBlock, siWarpsPerBlock, params, st);
     }
 
+    // STAGING_BW: rootSib sends completion — all blocks, warp 0
+    if (st.warp == 0) {
+      uint64_t padding[kDdaLL128WordsPerThread];
+      for (int u = 0; u < kDdaLL128WordsPerThread; ++u) padding[u] = 0;
+      uint64_t* rootGather = reinterpret_cast<uint64_t*>(peerScratch[root])
+                             + st.gatherOff + (uint64_t)selfRank * st.slotWireWords;
+      ddaLL128StoreWire(rootGather + 2 * st.lane, padding, st.flag, st.flagLane);
+    }
+#if (defined(__gfx1250__) || defined(__gfx1250_strict__))
+    asm volatile("s_wait_storecnt 0x0" ::: "memory");
+#endif
     //if (threadIdx.x == 0 && blockIdx.x == 0 && blockIdx.y == 0)
     //  printf("DP[%d] SIB scatter_done, entering compPoll\n", selfRank);
     //if (threadIdx.x == 0 && blockIdx.x == 0 && blockIdx.y == 0)
@@ -825,23 +844,23 @@ __global__ void ddaBroadcastFabricLL128DpxV1(
     // Both warp groups read from the scatter slot (wire format, no re-encode).
 
     if (isSU) {
-      ddaDpxNonRootFanOutSU(peerScratch, recvbuff, totalBytes, myScatter,
+      /*ddaDpxNonRootFanOutSU(peerScratch, recvbuff, totalBytes, myScatter,
                             selfRank, sibling, selfChunkIdx, selfParity,
                             nRanks, chunkSlices, warpsPerPeer, peersPerBlock,
-                            params, st);
+                            params, st);*/
     } else {
-      ddaDpxNonRootRelaySI(peerScratch, recvbuff, totalBytes, myScatter,
+      /*ddaDpxNonRootRelaySI(peerScratch, recvbuff, totalBytes, myScatter,
                            selfRank, sibling, selfChunkIdx, chunkSlices,
-                           suWarpsPerBlock, siWarpsPerBlock, params, st);
+                           suWarpsPerBlock, siWarpsPerBlock, params, st);*/
     }
 
     //if (threadIdx.x == 0 && blockIdx.x == 0 && blockIdx.y == 0)
     //  printf("DP[%d] NR fanout_done\n", selfRank);
-    ddaDpxNonRootGather(peerScratch, recvbuff, totalBytes,
+    /*ddaDpxNonRootGather(peerScratch, recvbuff, totalBytes,
                         selfRank, sibling, selfParity, selfChunkIdx,
                         nRanks, nwarps, chunkSlices, params, st);
 
-    ddaDpxNonRootCompletion(peerScratch, selfRank, root, st);
+    ddaDpxNonRootCompletion(peerScratch, selfRank, root, st);*/
   }
 
   //if (threadIdx.x == 0 && blockIdx.x == 0 && blockIdx.y == 0)
