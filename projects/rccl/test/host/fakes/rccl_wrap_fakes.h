@@ -17,6 +17,7 @@
 
 #include "nccl.h"
 #include "nccl_common.h"
+#include "nccl_tuner.h"  // NCCL_NUM_PROTOCOLS
 
 struct ncclComm;
 struct ncclReg;
@@ -42,6 +43,8 @@ extern int64_t g_rcclParamDirectReduceScatterThreshold;  // UNDRIVEN
 // Call counters for the no-op tuning hooks: a no-op that was never called and one
 // that was look identical without these, so a dropped call site would be silent.
 extern int g_rcclUpdateCollectiveProtocolCalls;
+// Address of the cost table the last rcclUpdateCollectiveProtocol call received.
+extern float (*g_rcclUpdateCollectiveProtocolTable)[NCCL_NUM_PROTOCOLS];
 extern int g_rcclUpdateCollectiveAlgorithmCalls;
 extern bool g_rcclUpdateCollectiveAlgorithmBeforeProtocol;
 extern int g_rcclUpdateRemoteFlushAlgoProtoCalls;
@@ -51,6 +54,8 @@ extern int g_rcclUpdateRemoteFlushAlgoProtoChannels;
 // rcclScaleCollLl128BuffSize fake: counts calls and multiplies buffSizes[NCCL_PROTO_LL128] by the factor.
 extern int g_rcclScaleCollLl128BuffSizeCalls;
 extern int g_rcclScaleCollLl128BuffSizeFactor;
+// Size the rcclSetP2pNetChunkSize fake reports (default 1 << 17); RCCL_VALUE_INVALID defers to NCCL_P2P_NET_CHUNKSIZE.
+extern int g_rcclSetP2pNetChunkSizeValue;
 extern int g_rcclUpdateCollectiveChannelsCalls;
 extern int g_rcclSetPipeliningCalls;
 extern int g_rcclUpdateThreadThresholdCalls;
@@ -145,6 +150,10 @@ extern std::function<size_t(const struct ncclComm*, ncclFunc_t)> g_rcclDdaEntryT
 extern std::function<ncclResult_t(int, const char**)> g_rcclGetAlgoName;
 extern std::function<bool(struct ncclComm*, size_t&)> g_rcclUseAllGatherDirect;
 extern std::function<bool(struct ncclComm*, size_t&)> g_rcclUseReduceScatterDirect;
+// ncclPrepareTasks calls this on every group. The default still aborts, so a
+// test that reaches it by accident stays loud; a test that means to can install
+// a no-op.
+extern std::function<void(struct ncclComm*)> g_rcclSetCeAllReduceFastPath;
 // RCCL_PARAM(DdaEnable, "DDA_ENABLE", 1).
 extern int64_t g_rcclParamDdaEnable;
 

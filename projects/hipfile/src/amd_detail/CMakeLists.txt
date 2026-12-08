@@ -10,8 +10,6 @@ set(HIPFILE_SOURCES
     api_trace/api-trace.cpp
     async.cpp
     backend.cpp
-    backend/asyncop-fallback.cpp
-    backend/memcpy-kernel.hip
     backend/fallback.cpp
     backend/fastpath.cpp
     backend/host.cpp
@@ -61,9 +59,9 @@ if(HIPFILE_ROCPROFILER_REGISTER)
         hipfile
         PRIVATE
             HIPFILE_ROCPROFILER_REGISTER=1
-            HIPFILE_ROCP_REG_VERSION_MAJOR=${HIPFILE_LIBRARY_MAJOR}
-            HIPFILE_ROCP_REG_VERSION_MINOR=${HIPFILE_LIBRARY_MINOR}
-            HIPFILE_ROCP_REG_VERSION_PATCH=${HIPFILE_LIBRARY_PATCH})
+            HIPFILE_ROCP_REG_VERSION_MAJOR=${HIPFILE_VERSION_MAJOR}
+            HIPFILE_ROCP_REG_VERSION_MINOR=${HIPFILE_VERSION_MINOR}
+            HIPFILE_ROCP_REG_VERSION_PATCH=${HIPFILE_VERSION_PATCH})
     target_link_libraries(hipfile PRIVATE rocprofiler-register::rocprofiler-register)
     set_target_properties(hipfile PROPERTIES INSTALL_RPATH "\$ORIGIN")
 endif()

@@ -26,6 +26,7 @@ THE SOFTWARE.
 #include <cmath>
 #include <ctime>
 #include <sstream>
+#include <tuple>
 
 #include "rdc_lib/RdcLogger.h"
 #include "rdc_lib/rdc_common.h"
@@ -66,9 +67,10 @@ rdc_status_t RdcCacheManagerImpl::rdc_field_get_value_since(uint32_t gpu_index,
       if (value->type == STRING) {
         strncpy_with_null(value->value.str, cache_value->value.str, RDC_MAX_STR_LENGTH);
       } else {
-        value->value.l_int = cache_value->value.l_int;
+        value->value = cache_value->value;
       }
       value->field_id = field_id;
+      value->status = RDC_ST_OK;
       return RDC_ST_OK;
     }
   }
@@ -131,6 +133,7 @@ rdc_status_t RdcCacheManagerImpl::rdc_field_get_latest_value(uint32_t gpu_index,
   value->type = cache_value.type;
   value->value = cache_value.value;
   value->field_id = field_id;
+  value->status = RDC_ST_OK;
 
   return RDC_ST_OK;
 }
@@ -203,7 +206,11 @@ rdc_status_t RdcCacheManagerImpl::rdc_update_job_stats(uint32_t gpu_index,
   if (value.field_id == RDC_EVNT_NOTIF_PROCESS_START ||
       value.field_id == RDC_EVNT_NOTIF_PROCESS_END) {
     rdc_process_status_info_t info{};
-    sscanf(value.value.str, "PID: %u  task: %255s", &info.pid, info.process_name);
+    // Without a process ID there is no process to record; the task name may be empty.
+    if (sscanf(value.value.str, "PID: %u  task: %255s", &info.pid, info.process_name) < 1) {
+      RDC_LOG(RDC_DEBUG, "Job " << job_id << ": a process event without a process ID");
+      return RDC_ST_BAD_PARAMETER;
+    }
 
     uint64_t ts_us = value.ts * 1000;
     if (value.field_id == RDC_EVNT_NOTIF_PROCESS_START) {
@@ -219,6 +226,11 @@ rdc_status_t RdcCacheManagerImpl::rdc_update_job_stats(uint32_t gpu_index,
         je.processes[slot] = info;
         je.pid_to_index[info.pid] = slot;
         je.num_processes = slot + 1;
+      } else if (!je.processes_dropped) {
+        je.processes_dropped = true;
+        RDC_LOG(RDC_ERROR, "Job " << job_id << " has more than " << RDC_MAX_NUM_PROCESSES_STATUS
+                                  << " processes; its stats list the first "
+                                  << RDC_MAX_NUM_PROCESSES_STATUS);
       }
     } else {
       auto& entry = je.processes[pit->second];
@@ -255,10 +267,12 @@ rdc_status_t RdcCacheManagerImpl::rdc_update_job_stats(uint32_t gpu_index,
     fsummary->second.old_m = fsummary->second.new_m = value.value.l_int;
     return RDC_ST_OK;
   }
-  if (value.field_id == RDC_FI_POWER_USAGE) {
-    uint64_t time_elapsed = value.ts - gpu_iter->second.energy_last_time;
-    // Stored in cache as microseconds and microwats
-    gpu_iter->second.energy_consumed += (time_elapsed * value.value.l_int) / (1000.0 * 1000000);
+  // Energy needs a power reading and a sample newer than the last one; times are in
+  // milliseconds and power in microwatts.
+  if (value.field_id == RDC_FI_POWER_USAGE && value.value.l_int >= 0 &&
+      value.ts > gpu_iter->second.energy_last_time) {
+    const double seconds = (value.ts - gpu_iter->second.energy_last_time) / 1000.0;
+    gpu_iter->second.energy_consumed += seconds * static_cast<double>(value.value.l_int) / 1e6;
     gpu_iter->second.energy_last_time = value.ts;
   }
   fsummary->second.max_value =
@@ -318,11 +332,11 @@ static void mark_unsampled(rdc_gpu_usage_info_t& info) {
 rdc_status_t RdcCacheManagerImpl::rdc_job_get_stats(const char jobId[64],
                                                     const rdc_gpu_gauges_t& gpu_gauges,
                                                     rdc_job_info_t* p_job_info) {
-  *p_job_info = {};
   std::lock_guard<std::mutex> guard(cache_mutex_);
   auto job_stats = cache_jobs_.find(jobId);
 
-  if (job_stats == cache_jobs_.end()) {
+  // A job whose start is still setting up is not there yet: the start can still fail.
+  if (job_stats == cache_jobs_.end() || !job_stats->second.started) {
     return RDC_ST_NOT_FOUND;
   }
 
@@ -333,6 +347,9 @@ rdc_status_t RdcCacheManagerImpl::rdc_job_get_stats(const char jobId[64],
                               << " GPUs; a job holds at most " << RDC_MAX_NUM_GPUS_PER_JOB << ".");
     return RDC_ST_MAX_LIMIT;
   }
+
+  // A call that fails leaves p_job_info as it was, as through rdcd.
+  *p_job_info = {};
 
   //< Init the summary info
   bool is_job_stopped = (job_stats->second.end_time != 0);
@@ -366,7 +383,7 @@ rdc_status_t RdcCacheManagerImpl::rdc_job_get_stats(const char jobId[64],
     gpu_info.gpu_id = gpus->first;
     gpu_info.start_time = summary_info.start_time;
     gpu_info.end_time = summary_info.end_time;
-    gpu_info.energy_consumed = gpus->second.energy_consumed;
+    gpu_info.energy_consumed = static_cast<uint64_t>(gpus->second.energy_consumed);
     summary_info.energy_consumed += gpu_info.energy_consumed;
 
     if (is_job_stopped) {
@@ -561,10 +578,53 @@ rdc_status_t RdcCacheManagerImpl::rdc_job_start_stats(const char job_id[64],
   }
 
   std::lock_guard<std::mutex> guard(cache_mutex_);
-  // Remove the old stats if it exists
-  cache_jobs_.erase(job_id);
-  cache_jobs_.insert({job_id, cacheEntry});
+  auto old_stats = cache_jobs_.find(job_id);
+  if (old_stats != cache_jobs_.end()) {
+    // A job started again replaces its old stats.
+    cache_jobs_.erase(old_stats);
+  } else if (cache_jobs_.size() >= kMaxJobs && oldest_stopped_job() == cache_jobs_.end()) {
+    return RDC_ST_MAX_LIMIT;
+  }
+  cacheEntry.start_order = job_starts_++;
+  cache_jobs_.insert({job_id, std::move(cacheEntry)});
   return RDC_ST_OK;
+}
+
+void RdcCacheManagerImpl::evict_jobs() {
+  std::lock_guard<std::mutex> guard(cache_mutex_);
+  while (cache_jobs_.size() > kMaxJobs) {
+    auto oldest = oldest_stopped_job();
+    if (oldest == cache_jobs_.end()) {
+      return;
+    }
+    RDC_LOG(RDC_INFO,
+            "Removed the stats of job " << oldest->first << ": RDC keeps " << kMaxJobs << " jobs");
+    cache_jobs_.erase(oldest);
+  }
+}
+
+RdcJobStatsCache::iterator RdcCacheManagerImpl::oldest_stopped_job() {
+  auto oldest = cache_jobs_.end();
+  for (auto job = cache_jobs_.begin(); job != cache_jobs_.end(); ++job) {
+    const auto& stats = job->second;
+    if (stats.end_time == 0) {
+      continue;  // running
+    }
+    if (oldest == cache_jobs_.end() ||
+        std::tie(stats.end_time, stats.start_order) <
+            std::tie(oldest->second.end_time, oldest->second.start_order)) {
+      oldest = job;
+    }
+  }
+  return oldest;
+}
+
+void RdcCacheManagerImpl::rdc_job_start_done(const char job_id[64]) {
+  std::lock_guard<std::mutex> guard(cache_mutex_);
+  auto job = cache_jobs_.find(job_id);
+  if (job != cache_jobs_.end()) {
+    job->second.started = true;
+  }
 }
 
 rdc_status_t RdcCacheManagerImpl::rdc_job_stop_stats(const char job_id[64],
@@ -725,11 +785,10 @@ rdc_status_t RdcCacheManagerImpl::rdc_update_health_stats(rdc_gpu_group_t group_
     return RDC_ST_NOT_FOUND;
   }
 
-  // Check HEALTH_MAX_KEEP_SAMPLES
+  // Keep at most HEALTH_MAX_KEEP_SAMPLES, counting the new one.
   auto& cache_values = samples_ite->second;
-  int item_remove = cache_values.size() - HEALTH_MAX_KEEP_SAMPLES + 1;
-  if (item_remove > 0) {
-    cache_values.erase(cache_values.begin(), cache_values.begin() + item_remove);
+  if (cache_values.size() >= HEALTH_MAX_KEEP_SAMPLES) {
+    cache_values.erase(cache_values.begin(), cache_values.end() - (HEALTH_MAX_KEEP_SAMPLES - 1));
   }
 
   RdcCacheEntry entry;

@@ -164,6 +164,12 @@ ParserResult Av1VideoParser::ParsePictureData(const uint8_t *p_stream, uint32_t 
 
         // Init Roc decoder for the first time or reconfigure the existing decoder
         if (new_seq_activated_) {
+            // Display the pending frames first: a reconfigure replaces the decode surfaces
+            // that hold them.
+            if ((ret = FlushDpb()) != PARSER_OK) {
+                FunctionExitLog(g_rocdec_logger);
+                return ret;
+            }
             if ((ret = NotifyNewSequence(&seq_header_, &frame_header_)) != PARSER_OK) {
                 FunctionExitLog(g_rocdec_logger);
                 return ret;
@@ -257,13 +263,15 @@ ParserResult Av1VideoParser::NotifyNewSequence(Av1SequenceHeader *p_seq_header, 
 
     video_format_params_.display_area.left = 0;
     video_format_params_.display_area.top = 0;
-    video_format_params_.display_area.right = p_frame_header->render_size.render_width;
-    video_format_params_.display_area.bottom = p_frame_header->render_size.render_height;
+    // 5.9.6: the render size is a hint and is not bounded by the frame size.
+    video_format_params_.display_area.right = std::min(p_frame_header->render_size.render_width, pic_width_);
+    video_format_params_.display_area.bottom = std::min(p_frame_header->render_size.render_height, pic_height_);
     video_format_params_.bitrate = 0;
 
-    // Display aspect ratio
-    int disp_width = (video_format_params_.display_area.right - video_format_params_.display_area.left);
-    int disp_height = (video_format_params_.display_area.bottom - video_format_params_.display_area.top);
+    // Display aspect ratio. 6.8.6: the render size is the intended display size, so it gives the
+    // ratio even where the rectangle above is bounded by the coded size.
+    int disp_width = p_frame_header->render_size.render_width;
+    int disp_height = p_frame_header->render_size.render_height;
     int gcd = std::gcd(disp_width, disp_height); // greatest common divisor
     if (gcd) {
         video_format_params_.display_aspect_ratio.x = disp_width / gcd;
@@ -1259,7 +1267,8 @@ ParserResult Av1VideoParser::ParseUncompressedHeader(uint8_t *p_stream, size_t s
         }
     }
 
-    if ( pic_width_ != p_frame_header->frame_size.frame_width || pic_height_ != p_frame_header->frame_size.frame_height) {
+    // pic_width_ holds the upscaled width: with super-resolution, frame_width is smaller on every frame.
+    if (pic_width_ != p_frame_header->frame_size.upscaled_width || pic_height_ != p_frame_header->frame_size.frame_height) {
         pic_width_ = p_frame_header->frame_size.upscaled_width;
         pic_height_ = p_frame_header->frame_size.frame_height;
         new_seq_activated_ = true;
@@ -1409,6 +1418,7 @@ ParserResult Av1VideoParser::ParseTileGroupObu(uint8_t *p_stream, size_t size) {
     }
 
     header_bytes = ((offset + 7) >> 3);
+    CHECK_ALLOWED_MAX("Tile group header bytes", header_bytes, tg_size);
     p_tg_buf += header_bytes;
     tg_size -= header_bytes;
     for (int tile_num = p_tile_group->tg_start; tile_num <= p_tile_group->tg_end; tile_num++) {
@@ -1424,8 +1434,9 @@ ParserResult Av1VideoParser::ParseTileGroupObu(uint8_t *p_stream, size_t size) {
             p_tile_group->tile_data_info[tile_num].tile_offset = p_tg_buf - p_tile_group->buffer_ptr;
         } else {
             uint32_t tile_size_bytes = p_frame_header->tile_info.tile_size_bytes_minus_1 + 1;
+            CHECK_ALLOWED_MAX("Tile size bytes", tile_size_bytes, tg_size);
             uint32_t tile_size = ReadLeBytes(p_tg_buf, tile_size_bytes) + 1;
-            CHECK_ALLOWED_MAX("Tile size", tile_size, tg_size);
+            CHECK_ALLOWED_MAX("Tile size", tile_size, tg_size - tile_size_bytes);
             p_tile_group->tile_data_info[tile_num].tile_size = tile_size;
             p_tile_group->tile_data_info[tile_num].tile_offset = p_tg_buf + tile_size_bytes - p_tile_group->buffer_ptr;
             tg_size -= tile_size + tile_size_bytes;
