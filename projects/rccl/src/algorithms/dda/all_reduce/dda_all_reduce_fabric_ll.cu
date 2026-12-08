@@ -715,8 +715,9 @@ ncclResult_t ncclAllReduceDdaFabricLL(const void* sendbuff, void* recvbuff, size
   const size_t bytes = count * ncclTypeSize(datatype);
 
   if (ddaLLArOneShotEligible(comm, sendbuff, recvbuff, count, datatype, op)) {
-    INFO(NCCL_COLL, "AllReduce: taking DDA fabric LL one-shot path: nRanks=%d nNodes=%d count=%zu datatype=%d bytes=%zu",
-         comm->nRanks, comm->nNodes, count, (int)datatype, bytes);
+    INFO(NCCL_COLL,
+         "AllReduce: taking DDA LL one-shot path: transport=%s nRanks=%d nNodes=%d count=%zu datatype=%d bytes=%zu",
+         nccl_dda_detail::ddaLLOnIpc(comm) ? "IPC" : "fabric", comm->nRanks, comm->nNodes, count, (int)datatype, bytes);
     (void)op;
     switch (datatype) {
     case ncclFloat32:
@@ -735,8 +736,9 @@ ncclResult_t ncclAllReduceDdaFabricLL(const void* sendbuff, void* recvbuff, size
   }
 
   if (ddaLLArTwoShotEligible(comm, sendbuff, recvbuff, count, datatype, op)) {
-    INFO(NCCL_COLL, "AllReduce: taking DDA fabric LL two-shot path: nRanks=%d nNodes=%d count=%zu datatype=%d bytes=%zu",
-         comm->nRanks, comm->nNodes, count, (int)datatype, bytes);
+    INFO(NCCL_COLL,
+         "AllReduce: taking DDA LL two-shot path: transport=%s nRanks=%d nNodes=%d count=%zu datatype=%d bytes=%zu",
+         nccl_dda_detail::ddaLLOnIpc(comm) ? "IPC" : "fabric", comm->nRanks, comm->nNodes, count, (int)datatype, bytes);
     switch (datatype) {
     case ncclFloat32:
       return ncclAllReduceDdaFabricLLTwoShotTyped<float>(sendbuff, recvbuff, count, comm, stream, cap);

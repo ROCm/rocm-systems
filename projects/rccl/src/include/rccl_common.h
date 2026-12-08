@@ -83,10 +83,12 @@ typedef enum {
   RCCL_CE_2SHOT,        // eager Copy-Engine 2-shot AllReduce (staging buffer)
   RCCL_CE_REGISTERED,   // Copy-Engine via registered symmetric windows (CTAPolicy=ZERO)
   RCCL_CE_SCRATCH,      // Copy-Engine via DDA scratch buffer (RCCL_FORCE_CE + unregistered)
-  RCCL_DDA_FABRIC_LL,   // DDA fabric, LL protocol (small-message fast lane)
+  // RCCL_DDA_FABRIC_LL is the DDA LL tier on either transport: fabric (VMM, gfx1250) or single-node IPC (gfx942,
+  // gfx950; AllReduce, ReduceScatter and Broadcast). LL128 and VMM run on fabric only; RCCL_DDA_IPC is IPC Simple only.
+  RCCL_DDA_FABRIC_LL,   // DDA LL protocol, fabric or IPC (small-message fast lane)
   RCCL_DDA_FABRIC_LL128,// DDA fabric, LL128 protocol (mid-message fast lane)
   RCCL_DDA_FABRIC_VMM,  // DDA fabric, VMM/Simple path
-  RCCL_DDA_IPC,         // DDA IPC (single-node, fixed nRanks)
+  RCCL_DDA_IPC,         // DDA IPC Simple (single-node, fixed nRanks)
   RCCL_GIN_SDMA,        // GIN-SDMA AllReduce (scaleup LSA/GIN)
   RCCL_A2A_PIVOT,       // AlltoAll pivot algorithm (large, aligned messages)
   RCCL_A2A_GDA,         // AlltoAll via GDA/RocSHMEM
