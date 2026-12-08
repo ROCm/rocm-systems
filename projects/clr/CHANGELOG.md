@@ -20,6 +20,7 @@ Full documentation for HIP is available at [rocm.docs.amd.com](https://rocm.docs
         - `hipArrayGetPlane` validates its arguments and returns `hipErrorNotSupported` for valid inputs.
     - Execution affinity: support for execution-affinity queries and CUDA API parity.
       * `hipDeviceGetExecAffinitySupport` reports whether a device supports a given execution-affinity type and returns the device's CU-masking granularity. `hipExecAffinityTypeCUCount` is always reported as supported. Two HIP-specific extension types, `hipExtExecAffinityTypeGranularityCU` and `hipExtExecAffinityTypeGranularityWGP`, report the granularity applied to CU mask.
+* `hipExtMemcpyBatchAsync` (beta) supports per-entry waits and signals: copy `i` can wait for a masked comparison on a 64-bit value before it starts and write, add or subtract a value after it completes. Entries the device can't run return `hipErrorNotSupported`.
 
 ### Resolved issues
 

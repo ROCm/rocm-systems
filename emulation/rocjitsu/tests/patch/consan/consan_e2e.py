@@ -10,6 +10,7 @@ import subprocess
 import struct
 import sys
 
+from cell_selection_oracle import CELL_CASES, check_cell_analysis, expected_pairs
 from group_flat_width_oracle import (
     FLAT_WIDTH_CASES,
     assert_flat_width_findings,
@@ -18,9 +19,14 @@ from group_flat_width_oracle import (
 from consan_runtime_e2e import (
     Driver,
     HardwareUnavailable,
+    REPEATED_RECORDING_SECOND_LANES,
+    SITE_SELECTION,
+    WORKGROUP_SELECTION,
     build_root,
     identity,
     parse_target_arguments,
+    recording_group_count,
+    recording_peer_offset,
     uniform_store_masks,
     uniform_store_width,
 )
@@ -64,6 +70,7 @@ class AnalysisDriver(Driver):
         enabled_command = [
             self.args.analyze,
             capture,
+            '--fail-on-findings',
             '--suppress-uniform-store-collisions',
         ]
         enabled = json.loads(self.run('analyze-uniform-store', enabled_command, 1))
@@ -144,7 +151,12 @@ class AnalysisDriver(Driver):
         enabled = json.loads(
             self.run(
                 'analyze-unproven-store',
-                [self.args.analyze, capture, '--suppress-uniform-store-collisions'],
+                [
+                    self.args.analyze,
+                    capture,
+                    '--fail-on-findings',
+                    '--suppress-uniform-store-collisions',
+                ],
                 1,
             )
         )
@@ -187,12 +199,31 @@ class AnalysisDriver(Driver):
         assert not (self.directory / 'artifact').exists()
         assert not (self.directory / 'original.hsaco').exists()
         case = self.args.case
+        quota = self.args.address_groups_per_site or 4
+        second_lane = REPEATED_RECORDING_SECOND_LANES.get(case)
+        repeated_recording = second_lane is not None
+        second_write_retained = repeated_recording and 0 < second_lane < quota
+        recording_drops = repeated_recording and not second_write_retained
+        group_count = recording_group_count(case, self.args.wave_size)
+        recording_exhaustion = quota < group_count and case in (
+            'recording_fourth_address',
+            'recording_fifth_address',
+            'recording_full_wave',
+            'recording_groups_disjoint',
+        )
+        recording_loss = recording_exhaustion or recording_drops
         pairs = (
             self.args.workgroups
             if case == 'grouped_race'
             else (
                 1
-                if case
+                if (
+                    case in ('recording_fifth_address', 'recording_full_wave')
+                    and not recording_exhaustion
+                )
+                or (case == 'recording_fourth_address' and quota >= 4)
+                or second_write_retained
+                or case
                 in (
                     'race',
                     'high_lane',
@@ -222,6 +253,12 @@ class AnalysisDriver(Driver):
             if case == 'wide_collision'
             else (1 if case == 'collision' else 0)
         )
+        if case.startswith('direct_lds_'):
+            transfer_count = 1 if self.args.target == 'gfx942' else 2
+            pairs = transfer_count * {
+                'direct_lds_racy': 64,
+                'direct_lds_overlap': 1,
+            }.get(case, 0)
         if case.startswith('uniform_'):
             pairs = collisions = 1
         if case.startswith('atomic_') and case.endswith(('_read', '_write')):
@@ -260,11 +297,13 @@ class AnalysisDriver(Driver):
             low = raw['executions'][0]['rows'][1]['records'][0]['offset']
             rejected = int(low + 4 > 1024 or low % 4 != 0)
             pairs = int(not rejected and low == 1020)
+        if case in CELL_CASES:
+            pairs = expected_pairs(case)
         status = 1 if pairs or collisions else 0
         # The dynamic loader's own trace records the analyzer's actual modules
         # without linking a runtime or adding a live-registry input to the tool.
         environment = self.environment | {'LD_DEBUG': 'files'}
-        analysis_command = [self.args.analyze, capture]
+        analysis_command = [self.args.analyze, capture, '--fail-on-findings']
         if case in FLAT_WIDTH_CASES and pairs:
             analysis_command += ['--examples', pairs]
         if case.startswith('grouped_'):
@@ -284,6 +323,9 @@ class AnalysisDriver(Driver):
         result = json.loads(first)
         assert result['target'] == int(self.args.target[3:])
         assert result['wave_size'] == self.args.wave_size
+        if case in CELL_CASES:
+            check_cell_analysis(case, result, raw)
+            return
         assert result['entry'] == self.entry, (result['entry'], self.entry)
         if transpose:
             assert 'transpose_' in result['scope']
@@ -297,8 +339,24 @@ class AnalysisDriver(Driver):
                 result['ordered_pairs'],
             )
         assert result['collision_groups'] == collisions
+        if case in SITE_SELECTION:
+            selection = result['entries'][0]['site_selection']
+            stride, residue = SITE_SELECTION[case]
+            assert (selection['stride'], selection['offset']) == (stride, residue)
+            offsets = sorted(
+                selection['selected_offsets'] + selection['excluded_offsets']
+            )
+            eligible = 2 if case == 'barrier_site_none' else 3
+            assert len(set(offsets)) == selection['eligible_sites'] == eligible
+            assert selection['selected_offsets'] == offsets[residue::stride]
+            assert selection['selected_offsets'] == [
+                s['original_offset'] for s in raw['sites']
+            ]
         assert result['coverage_complete'] == (
-            not transpose_loss
+            (case not in SITE_SELECTION or case == 'site_dense')
+            and case not in WORKGROUP_SELECTION
+            and not recording_loss
+            and not transpose_loss
             and not rejected
             and case
             not in (
@@ -344,10 +402,11 @@ class AnalysisDriver(Driver):
                     'loop_sync_loss': 32,
                     'loop_no_b0_full_journal': 24,
                     'loop_no_b0_sync_loss': 32,
-                }.get(case, transpose_loss)
+                }.get(case, transpose_loss + int(recording_loss))
             )
             assert analyzed['ordering_uncertain'] == (
                 bool(transpose_loss)
+                or recording_loss
                 or bool(rejected)
                 or case
                 in (
@@ -367,6 +426,82 @@ class AnalysisDriver(Driver):
             )
             assert analyzed['cross_wave_pairs'] == per_launch_pairs
             assert analyzed['collision_groups'] == collisions
+            if case.startswith('direct_lds_'):
+                ordered = case.endswith('_correct')
+                assert analyzed['ordered_pairs'] == (
+                    64 * transfer_count if ordered else 0
+                )
+                assert analyzed['ordering_unresolved_pairs'] == 0
+                assert (
+                    analyzed['required_barrier_waves']
+                    == analyzed['completed_barrier_waves']
+                    == (2 if ordered else 0)
+                )
+                for finding in (
+                    analyzed['ordered_examples'] + analyzed['cross_wave_examples']
+                ):
+                    transfer, peer = finding['first'], finding['second']
+                    assert (transfer['origin'], transfer['access'], peer['access']) == (
+                        'direct_to_lds',
+                        'write',
+                        'read',
+                    )
+                    assert (
+                        transfer['original_offset']
+                        == raw['sites'][transfer['site']]['original_offset']
+                    )
+                if case.endswith('_overlap'):
+                    endpoints = {(148, 4, 148, 4)}
+                    if transfer_count == 2:
+                        endpoints.add((848, 16, 860, 4))
+                    assert {
+                        (
+                            f['first']['offset'],
+                            f['first']['width'],
+                            f['second']['offset'],
+                            f['second']['width'],
+                        )
+                        for f in analyzed['cross_wave_examples']
+                    } == endpoints
+            if case.startswith('recording_'):
+                assert result['entries'][0]['address_groups_per_site'] == quota
+                complete = not recording_loss
+                expected_records = (
+                    (3 if complete else 2)
+                    if repeated_recording
+                    else min(group_count, quota) + 1
+                )
+                assert analyzed['valid_observations'] == expected_records
+                assert analyzed['address_group_exhaustion'] == int(recording_exhaustion)
+                assert analyzed['dropped_representatives'] == int(recording_drops)
+                assert analyzed['synchronization_loss'] == 0
+                assert analyzed['integrity_events'] == 0
+                assert analyzed['coverage_complete'] is complete
+                assert (
+                    analyzed['ordered_pairs']
+                    == analyzed['ordering_unresolved_pairs']
+                    == 0
+                )
+                assert len(analyzed['cross_wave_examples']) == pairs
+                if pairs:
+                    (finding,) = analyzed['cross_wave_examples']
+                    assert finding['ordering'] == 'unordered'
+                    assert finding['first']['access'] == 'write'
+                    assert finding['second']['access'] == 'read'
+                    peer = recording_peer_offset(case, self.args.wave_size)
+                    assert (
+                        finding['first']['offset']
+                        == finding['second']['offset']
+                        == peer
+                    )
+                    writer_lane = second_lane if repeated_recording else peer // 4
+                    assert finding['first']['mask'] == 1 << writer_lane
+                    assert finding['second']['mask'] == 1
+                    assert (
+                        finding['first']['phase']
+                        == finding['second']['phase']
+                        == int(repeated_recording)
+                    )
             if case in FLAT_WIDTH_CASES:
                 assert (
                     result['scope']
@@ -648,7 +783,29 @@ class AnalysisDriver(Driver):
                             and finding['second']['wave'] == 1
                         )
                         assert finding['ordering'] == 'unordered'
-                if case in ('grouped_barrier', 'grouped_empty', 'grouped_repeat'):
+                selected = sorted(
+                    {row['workgroup_x'] for row in observed['rows'] if row['records']}
+                )
+                if case in WORKGROUP_SELECTION:
+                    stride, offset = WORKGROUP_SELECTION[case]
+                    assert analyzed['workgroup_selection'] == {
+                        'stride': stride,
+                        'offset': offset,
+                        'selected_x': selected,
+                        'observed_x': selected,
+                    }
+                    assert (
+                        analyzed['integrity_events']
+                        == analyzed['synchronization_loss']
+                        == 0
+                    )
+                    groups = len(selected)
+                if case in (
+                    'grouped_barrier',
+                    'grouped_empty',
+                    'grouped_repeat',
+                    *WORKGROUP_SELECTION,
+                ):
                     assert analyzed['ordered_pairs'] == groups * (waves - 1)
                     assert (
                         analyzed['required_barrier_waves']
@@ -658,7 +815,7 @@ class AnalysisDriver(Driver):
                     examples = analyzed['ordered_examples']
                     assert {
                         finding['first']['workgroup_x'] for finding in examples
-                    } == set(range(groups))
+                    } == set(selected)
                     for finding in examples:
                         assert (
                             finding['first']['workgroup_x']
@@ -722,7 +879,19 @@ class AnalysisDriver(Driver):
                     4,
                     4,
                 )
-            if case.startswith('barrier'):
+            if case == 'barrier_site_none':
+                assert (
+                    analyzed['ordered_pairs']
+                    == analyzed['ordering_unresolved_pairs']
+                    == 0
+                )
+                assert (
+                    analyzed['valid_observations'] == analyzed['integrity_events'] == 0
+                )
+                assert analyzed['required_barrier_waves'] == 2
+                assert analyzed['completed_barrier_waves'] == 2
+                assert not analyzed['coverage_complete']
+            elif case.startswith('barrier'):
                 assert (
                     result['scope']
                     == 'native_lds_single_range_epoch_workgroup_barriers'
@@ -777,7 +946,7 @@ class AnalysisDriver(Driver):
         hidden = json.loads(
             self.run(
                 'analyze-no-examples',
-                [self.args.analyze, capture, '--examples', 0],
+                [self.args.analyze, capture, '--examples', 0, '--fail-on-findings'],
                 status,
             )
         )
@@ -786,8 +955,8 @@ class AnalysisDriver(Driver):
             result == hidden
         ), 'example limit changed full semantic counts or coverage'
         self.run(
-            'analysis-reject-removed-option',
-            [self.args.analyze, capture, '--require-complete'],
+            'analysis-reject-unknown-option',
+            [self.args.analyze, capture, '--unknown-analysis-option'],
             2,
         )
         if case == 'disjoint':

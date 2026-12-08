@@ -172,7 +172,7 @@ void check_packed_ternary(Call call, bool maximum, bool propagate) {
   using namespace rocjitsu::arith::test;
   for (uint64_t semantics : semantics_modes()) {
     uint32_t status = 0x80000000U;
-    const int expected = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL
+    const int expected = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
                              ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
                              : RJ_ARITH_SUCCESS;
     EXPECT_EQ(call(semantics, 0, 0, nullptr, nullptr, nullptr, nullptr, &status), expected);
@@ -192,11 +192,10 @@ void check_packed_ternary(Call call, bool maximum, bool propagate) {
     input.v[reg][1] = 0x7e230000U | (reg == 1 ? 0x8000U : 0U);
   }
   const uint64_t modes_to_test[] = {RJ_ARITH_SEMANTICS_COMPATIBILITY,
-                                    RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS};
+                                    RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT};
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics : modes_to_test) {
-      if (!Gfx950 && propagate &&
-          semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS) {
+      if (!Gfx950 && propagate && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
         continue;
       }
       for (uint64_t state : {uint64_t(0), RJ_ARITH_FP_FLUSH_INPUT_DENORMALS,

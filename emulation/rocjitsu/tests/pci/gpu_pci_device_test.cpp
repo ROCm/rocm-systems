@@ -249,6 +249,36 @@ TEST(GpuDeviceTopology, AcceptsTheZeroEncodingForOneEngineAndOneBackend) {
   EXPECT_EQ(std::bit_cast<uint32_t>(raw), 0u);
 }
 
+// A host without util/shared_memory.h cannot map the aperture, and the device
+// has to come up there all the same: it publishes its discovery table into
+// memory and serves the memory BAR by file offset.
+TEST(GpuDeviceFileOnlyVram, ComesUpAndServesItsMemoryBarWithoutAMapping) {
+  rocjitsu::GpuPciDeviceSpec spec = configured_spec();
+  spec.vram_access = rocjitsu::VramStore::Access::FileOnly;
+
+  rocjitsu::GpuPciDevice device("file-only-vram", spec, nullptr);
+  ASSERT_TRUE(device.usable());
+
+  // Its atomics are emulated under a mutex that a VMM mapping the aperture
+  // would not take, so the BAR has to trap.
+  const std::vector<simdojo::BarSpec> bars = device.bars();
+  const auto vram =
+      std::ranges::find(bars, rocjitsu::GpuPciDevice::kVramBar, &simdojo::BarSpec::index);
+  ASSERT_NE(vram, bars.end());
+  EXPECT_LT(vram->backing_fd, 0);
+  EXPECT_TRUE(vram->mmap_areas.empty());
+
+  constexpr uint64_t kOffset = 0x1000;
+  constexpr uint32_t kValue = 0x12345678;
+  auto stored = std::bit_cast<std::array<std::byte, sizeof(uint32_t)>>(kValue);
+  ASSERT_EQ(device.bar_access(rocjitsu::GpuPciDevice::kVramBar, stored, kOffset, /*write=*/true),
+            static_cast<int64_t>(stored.size()));
+  std::array<std::byte, sizeof(uint32_t)> loaded{};
+  ASSERT_EQ(device.bar_access(rocjitsu::GpuPciDevice::kVramBar, loaded, kOffset, /*write=*/false),
+            static_cast<int64_t>(loaded.size()));
+  EXPECT_EQ(std::bit_cast<uint32_t>(loaded), kValue);
+}
+
 TEST_F(GpuDevice, CompletesFirmwareFreeComputeCacheInvalidation) {
   ASSERT_TRUE(device_.usable());
   constexpr uint64_t kComputeDataCacheOperation = (0xA000 + 0x290c) * 4;
@@ -1061,12 +1091,10 @@ TEST(VramStore, RejectsInvalidApertureSizesBeforeMapping) {
   const rocjitsu::VramStore zero_aperture("zero-aperture", 0x2000, 0);
   EXPECT_FALSE(zero_aperture.usable());
   EXPECT_EQ(zero_aperture.backing_id(), 0u);
-  EXPECT_TRUE(zero_aperture.aperture().empty());
 
   const rocjitsu::VramStore oversized_aperture("oversized-aperture", 0x1000, 0x2000);
   EXPECT_FALSE(oversized_aperture.usable());
   EXPECT_EQ(oversized_aperture.backing_id(), 0u);
-  EXPECT_TRUE(oversized_aperture.aperture().empty());
 
   const rocjitsu::VramStore zero_backing("zero-backing", 0, 0);
   EXPECT_FALSE(zero_backing.usable());
@@ -4309,6 +4337,12 @@ TEST_F(GpuDevice, ExposesAMappableVideoMemoryAperture) {
   EXPECT_EQ(vram->size, kVramBytes);
   EXPECT_TRUE(vram->is_64bit);
   EXPECT_TRUE(vram->prefetch);
+  if (!rocjitsu::VramStore::kCanMapAperture) {
+    // This host serves the aperture by file offset, so the BAR traps.
+    EXPECT_LT(vram->backing_fd, 0);
+    EXPECT_TRUE(vram->mmap_areas.empty());
+    return;
+  }
   EXPECT_GE(vram->backing_fd, 0) << "the guest must be able to map video memory";
   ASSERT_EQ(vram->mmap_areas.size(), 1u);
   EXPECT_EQ(vram->mmap_areas[0].length, kVramBytes);
@@ -4530,6 +4564,19 @@ TEST(GpuDeviceShaderApertures, ProgramsGfx1250GuestRegistersByVmid) {
       cu->resolve_shader_apertures(3, rocjitsu::amdgpu::ProcessIdentityKind::Vmid).has_value());
   EXPECT_FALSE(
       cu->resolve_shader_apertures(4, rocjitsu::amdgpu::ProcessIdentityKind::Vmid).has_value());
+
+  auto *reset_wave = cu->dispatch_wf_at(0, 0, 0, 104, 32);
+  ASSERT_NE(reset_wave, nullptr);
+  testing::internal::CaptureStderr();
+  reset_wave->set_process_id(3, rocjitsu::amdgpu::ProcessIdentityKind::Vmid);
+  EXPECT_TRUE(testing::internal::GetCapturedStderr().empty());
+  EXPECT_EQ(reset_wave->shared_aperture_base(), kFallbackShared);
+  write_register(0x0900, 3u << 4);
+  write_register(0x09e4, 0);
+  write_register(0x09e3, kVmid3Bases);
+  reset_wave->set_process_id(3, rocjitsu::amdgpu::ProcessIdentityKind::Vmid);
+  EXPECT_EQ(reset_wave->shared_aperture_base(), kSharedBase);
+  reset_wave->halt();
 }
 
 // Which GPU is presented comes from the config, so a different part is a

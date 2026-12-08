@@ -1,4 +1,4 @@
-name: new_CI_image
+name: "hipFile CI image build"
 run-name: Build the Docker image for hipFile CI
 
 env:
@@ -54,7 +54,7 @@ jobs:
     permissions:
       contents: read
       packages: write
-    runs-on: [ubuntu-24.04]
+    runs-on: [ubuntu-26.04]
     container: docker:28.5
     steps:
       - name: Fetching code repository...

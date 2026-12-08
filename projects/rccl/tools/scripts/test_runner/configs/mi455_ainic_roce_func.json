@@ -174,6 +174,12 @@
         }
       ]
     },
+    "net_plugin_selection_mseg": {
+      "extends": "net_plugin_selection",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1"
+      }
+    },
     "net_ib_base": {
       "extends": "default",
       "is_gtest": true,
@@ -2104,6 +2110,21 @@
           "name": "CeHierAlltoAllvEligibilityTest",
           "description": "Hierarchical CE AlltoAllv eligibility and gating tests",
           "test_filter": "CeHierAlltoAllvEligibilityTest.*"
+        },
+        {
+          "name": "A20_NetIb_SegmentedSendPrefix",
+          "description": "IB-MSEG segmented send: splits at local and remote segment boundaries, validates the remote layout before posting, and keeps or frees the request on a partial post per QP.",
+          "test_filter": "NetIbSegmentedSendPrefix.*"
+        },
+        {
+          "name": "A20_NetIb_SegmentedFlushPrefix",
+          "description": "IB-MSEG flush: one read of the last non-zero receive's first byte with that byte's segment MR, the scratchpad write and read in one post, errors for a range outside every segment or a missing MR, and request cleanup on a rejected post.",
+          "test_filter": "NetIbSegmentedFlushPrefix.*"
+        },
+        {
+          "name": "A20_NetIb_SegmentedHooks",
+          "description": "IB-MSEG P2P hooks: segmented-send selection, layout readiness, CTS plus layout-prefix posts, and irecv handle checks and layout fill.",
+          "test_filter": "NetIbSegmentedHooks.*"
         }
       ]
     },
@@ -2368,6 +2389,11 @@
           "test_filter": "AllGather.SymmetricInPlaceSlices"
         },
         {
+          "name": "AllGather.SymmetricTmaStSkewedHead",
+          "description": "AllGather_TmaST forced on symmetric windows with send and recv skewed by 16-240 B, out of place at all and odd rank counts and in place; checks the logged kernel, block count and every rank window (gfx1250)",
+          "test_filter": "AllGather.SymmetricTmaStSkewedHead"
+        },
+        {
           "name": "AllGather.ManagedMem",
           "description": "AllGather managed memory",
           "test_filter": "AllGather.ManagedMem"
@@ -2593,6 +2619,11 @@
           "test_filter": "Register.WindowRegisterGinOnly"
         },
         {
+          "name": "Register.CommRegisterHandleOutput",
+          "description": "ncclCommRegister rejects a NULL handle pointer and returns a NULL handle for a CPU-backed buffer (NCCL PR #2433)",
+          "test_filter": "Register.CommRegisterHandleOutput"
+        },
+        {
           "name": "SendRecv.SinglePairs",
           "description": "SendRecv single pairs",
           "test_filter": "SendRecv.SinglePairs"
@@ -2606,6 +2637,11 @@
           "name": "SendRecv.SingleRankGroupedSendRecvToSelf",
           "description": "1-rank grouped send/recv to self, default env and forced 256 P2P channels per peer",
           "test_filter": "SendRecv.SingleRankGroupedSendRecvToSelf"
+        },
+        {
+          "name": "P2pMaxCtas",
+          "description": "maxCTAs bounds P2P kernel grids (comm cap not a power of two, per-call Scatter/Gather and AlltoAll cap)",
+          "test_filter": "P2pMaxCtas.*"
         },
         {
           "name": "GroupCall.Identical",
@@ -2636,6 +2672,16 @@
           "name": "NonBlocking.SingleCalls",
           "description": "NonBlocking single calls",
           "test_filter": "NonBlocking.SingleCalls"
+        },
+        {
+          "name": "NonBlocking.InvalidArgumentLeavesCommUsable",
+          "description": "NonBlocking comm stays usable after a call returns ncclInvalidArgument",
+          "test_filter": "NonBlocking.InvalidArgumentLeavesCommUsable"
+        },
+        {
+          "name": "NonBlocking.SingleRankLifecycle",
+          "description": "NonBlocking single-rank comm init, AllReduce, finalize and destroy",
+          "test_filter": "NonBlocking.SingleRankLifecycle"
         },
         {
           "name": "Standalone.SplitComms_RankCheck",
@@ -2671,6 +2717,31 @@
           "name": "Standalone.SplitComms_RankCheck_Basic_Failure",
           "description": "Verify ncclCommUserRank fails with invalid communicator handle",
           "test_filter": "Standalone.SplitComms_RankCheck_Basic_Failure"
+        },
+        {
+          "name": "LaunchCompletionEvent.RecordedOnCollectiveStream",
+          "description": "LaunchCompletionEvent stays pending behind held streams, on one rank and on two ranks with one and two streams",
+          "test_filter": "LaunchCompletionEvent.RecordedOnCollectiveStream"
+        },
+        {
+          "name": "LaunchCompletionEvent.RecordedBeforeKernel",
+          "description": "LaunchCompletionEvent completes while the kernel waits on a held peer, with one and two streams",
+          "test_filter": "LaunchCompletionEvent.RecordedBeforeKernel"
+        },
+        {
+          "name": "LaunchCompletionEvent.SecondEventInGroupIsInvalidUsage",
+          "description": "LaunchCompletionEvent second event in a group is rejected and the communicators stay usable",
+          "test_filter": "LaunchCompletionEvent.SecondEventInGroupIsInvalidUsage"
+        },
+        {
+          "name": "LaunchCompletionEvent.OneRankCopyRecordsNoEvent",
+          "description": "LaunchCompletionEvent is not recorded by a one-rank ncclSum copy",
+          "test_filter": "LaunchCompletionEvent.OneRankCopyRecordsNoEvent"
+        },
+        {
+          "name": "LaunchCompletionEvent.ControlTestRecordedEvent",
+          "description": "LaunchCompletionEvent control: an event the test records after the collective stays pending",
+          "test_filter": "LaunchCompletionEvent.ControlTestRecordedEvent"
         },
         {
           "name": "Recorder.ParseBinary",
@@ -2821,6 +2892,26 @@
           "name": "CollImplInfo.ReduceScatterSymkNotReportedWhenCuMemDisabled",
           "description": "With cuMem disabled, rcclSymKGetInfo falls back to the real ReduceScatter backend and never claims SYM",
           "test_filter": "CollImplInfo.ReduceScatterSymkNotReportedWhenCuMemDisabled"
+        },
+        {
+          "name": "NonuniformHostLayout.DuplicateGpuAfterNonuniformHost",
+          "description": "NCCL 71ef2f4: init peer checks run for every rank after hosts turn out nonuniform",
+          "test_filter": "NonuniformHostLayout.DuplicateGpuAfterNonuniformHost"
+        },
+        {
+          "name": "NonuniformHostLayout.DuplicateGpuUniformHosts",
+          "description": "Duplicate GPU on one host is refused with uniform hosts",
+          "test_filter": "NonuniformHostLayout.DuplicateGpuUniformHosts"
+        },
+        {
+          "name": "InspectorUserTag.WritesCollRecords",
+          "description": "Verify the Inspector plugin writes coll_perf records for AllReduces issued with a per-call profiler tag",
+          "test_filter": "InspectorUserTag.WritesCollRecords"
+        },
+        {
+          "name": "InspectorUserTag.CollRecordsCarryUserTag",
+          "description": "Verify Inspector coll_perf records carry the per-call ncclCollConfig_t userProfilerTag as coll_user_tag (NCCL 2.32.6)",
+          "test_filter": "InspectorUserTag.CollRecordsCarryUserTag"
         }
       ]
     },
@@ -3643,6 +3734,32 @@
           "description": "Concurrent AlltoAll on multiple communicators with separate streams",
           "test_filter": "UBR_AllToAllStress.ConcurrentMultiComm_MultiNode",
           "timeout": 300
+        }
+      ]
+    },
+    "ubr_multisegment_hybrid_reuse_sysmem": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 2,
+      "num_nodes": 1,
+      "num_gpus": 2,
+      "timeout": 180,
+      "env_variables": {
+        "NCCL_DEBUG_SUBSYS": "REG",
+        "NCCL_LOCAL_REGISTER": "1",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_WIN_ENABLE": "1",
+        "NCCL_ELASTIC_BUFFER_REGISTER": "1",
+        "NCCL_SYM_REUSE_SYSMEM_HANDLES": "1",
+        "RCCL_MPI_LOG_ALL_RANKS": "1"
+      },
+      "tests": [
+        {
+          "name": "UBR_MultiSegment_Symmetric_Elastic_Lsa_ReuseSysmemHandles",
+          "description": "Hybrid device+host symmetric window with NCCL_SYM_REUSE_SYSMEM_HANDLES=1: each host owner exports its POSIX fd, every rank joins the owner-fd allgather, and the LSA AllReduce stays correct",
+          "test_filter": "UBR_MultiSegment.Symmetric_Elastic_Lsa"
         }
       ]
     },
@@ -5099,6 +5216,11 @@
           "name": "NetPluginInitFail.FinalizesWhenDevicesFailsAfterInit",
           "description": "AICOMRCCL-1891 / NCCL 2.29.7: the finalize() guard must not suppress cleanup when init() succeeded and devices() failed",
           "test_filter": "NetPluginInitFail.FinalizesWhenDevicesFailsAfterInit"
+        },
+        {
+          "name": "NetPluginSplitShare.ChildInheritsNetPluginVersion",
+          "description": "AICOMRCCL-3302 / NCCL 2.32.3: a child split from a splitShare=1 parent must inherit the net plugin version (ncclNetInitFromParent copies ncclNetVer)",
+          "test_filter": "NetPluginSplitShare.ChildInheritsNetPluginVersion"
         }
       ]
     },
@@ -5903,7 +6025,11 @@
         {
           "name": "GIN_ReduceScatter_Symmetric",
           "description": "Symmetric-memory ReduceScatter (RailA2A_LsaLD) sum + avg; requires >=2 ranks/node across >=2 nodes",
-          "test_filter": "GinMPIDeviceTests.ReduceScatter_Symmetric*"
+          "test_filter": "GinMPIDeviceTests.ReduceScatter_Symmetric*",
+          "env_variables": {
+            "RCCL_SYM_K_MIN_BYTES": "0",
+            "RCCL_SYM_K_MAX_BYTES": "9223372036854775807"
+          }
         }
       ]
     },
@@ -6117,7 +6243,7 @@
         },
         {
           "name": "DDA_Fabric_AllReduce_Registered_Eager",
-          "description": "Registered eager sum AllReduce with 1 MiB shards picks DDA LL128 within the CE-registered grid and returns exact sums; skips below 8 ranks",
+          "description": "Registered eager sum AllReduce with 1 MiB shards picks DDA LL128 within the CE-registered grid (the test opens it with RCCL_CE_AR_REG_MAX_MSG_BYTES) and returns exact sums; skips below 8 ranks",
           "test_filter": "DdaMPI_AllReduceRegistered.EagerSumsWithinCeGrid"
         }
       ]
@@ -6307,6 +6433,796 @@
       "extends": "dda_fabric_broadcast_ll128_base",
       "num_ranks": 8,
       "num_gpus": 8
+    },
+    "net_ib_gdr_flush_mseg": {
+      "extends": "net_ib_gdr_flush",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_NET": "IB"
+      }
+    },
+    "net_ib_gdr_flush_flag_mseg": {
+      "extends": "net_ib_gdr_flush_flag",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_NET": "IB"
+      }
+    },
+    "net_ib_initialization_mseg": {
+      "extends": "net_ib_initialization",
+      "description": "The inherited NetIB_Init_PluginMatchesEnv pins IB-MSEG for NCCL_NET=IB under the switch; DefaultIsIbMseg is left out because AINIC keeps IB-CAST for an unset NCCL_NET",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_NET": "IB"
+      }
+    },
+    "net_ib_properties_mseg": {
+      "extends": "net_ib_properties",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_NET": "IB"
+      }
+    },
+    "net_ib_connection_mseg": {
+      "extends": "net_ib_connection",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_NET": "IB"
+      }
+    },
+    "net_ib_memory_mseg": {
+      "extends": "net_ib_memory",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_NET": "IB"
+      }
+    },
+    "net_ib_transfer_mseg": {
+      "extends": "net_ib_transfer",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_NET": "IB"
+      }
+    },
+    "net_ib_wqe_lat_mseg": {
+      "extends": "net_ib_wqe_lat",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_NET": "IB"
+      }
+    },
+    "net_ib_multisegment": {
+      "extends": "net_ib_base",
+      "num_ranks": 2,
+      "num_nodes": 2,
+      "num_gpus": 1,
+      "timeout": 600,
+      "description": "IB-MSEG multi-segment DMA-BUF path: per-segment registration, asymmetric offsets, boundary splitting and the segment cap. One rank per node so the DeepEP multi-node stress test is not skipped; the fixture needs DMA-BUF export (NCCL_DMABUF_ENABLE from net_ib_base) and GDR. UT_NET_IB_MSEG_REQUIRE_DMABUF=1 turns a missing DMA-BUF, VMM or dma-buf export API into a failure instead of a skip; every net_ib_multisegment job sets it. The flush tests are in net_ib_multisegment_flush because they need a non-default RCCL_PARAM.",
+      "env_variables": {
+        "UT_NET_IB_MSEG_REQUIRE_DMABUF": "1",
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_DEBUG": "INFO",
+        "NCCL_DEBUG_SUBSYS": "NET,REG",
+        "NCCL_NET": "IB"
+      },
+      "tests": [
+        {
+          "name": "NetIB_MultiSeg_PerSegmentRegistrationAndTransfer",
+          "description": "Register a 4-segment VMM window through regMrDmaBuf with fd -1 (the plugin's segment walk) and move every segment end to end",
+          "test_filter": "NetIbMultiSegmentMPITest.PerSegmentRegistrationAndTransfer"
+        },
+        {
+          "name": "NetIB_MultiSeg_IntraSegmentOffsetSelection",
+          "description": "Transfers anchored at three offsets inside each segment: per-segment lkey/rkey selection must follow the address, not segment 0",
+          "test_filter": "NetIbMultiSegmentMPITest.IntraSegmentOffsetSelection"
+        },
+        {
+          "name": "NetIB_MultiSeg_DeepEP_AsymmetricOffsetTransfer",
+          "description": "DeepEP-style per-peer window: sender starts in segment 1 while the receiver starts in segment 0, so a shared cursor would pick the wrong key",
+          "test_filter": "NetIbMultiSegmentMPITest.DeepEP_AsymmetricOffsetTransfer"
+        },
+        {
+          "name": "NetIB_MultiSeg_CrossBoundaryTransferSucceeds",
+          "description": "One transfer straddling the seg0/seg1 boundary is split at the receiver's boundary using the per-segment rkeys from the CTS layout",
+          "test_filter": "NetIbMultiSegmentMPITest.CrossBoundaryTransferSucceeds"
+        },
+        {
+          "name": "NetIB_MultiSeg_DeepEP_MultiNodeAsymmetricCrossBoundaryStress",
+          "description": "32 iterations crossing independently selected source and destination boundaries in an 8-segment window, with a sentinel-checked destination; requires ranks on two nodes",
+          "test_filter": "NetIbMultiSegmentMPITest.DeepEP_MultiNodeAsymmetricCrossBoundaryStress"
+        },
+        {
+          "name": "NetIB_MultiSeg_WholeBufferSingleTransfer",
+          "description": "A single transfer spanning the whole window crosses every boundary and exercises the full splitting builder",
+          "test_filter": "NetIbMultiSegmentMPITest.WholeBufferSingleTransfer"
+        },
+        {
+          "name": "NetIB_MultiSeg_ExceedsMaxSegmentsRejected",
+          "description": "A buffer with more than RCCL_IB_REG_SEG_DEFAULT segments is rejected with ncclInvalidUsage and produces no handle",
+          "test_filter": "NetIbMultiSegmentMPITest.ExceedsMaxSegmentsRejected"
+        },
+        {
+          "name": "NetIB_MultiSeg_NonUniformLayoutRegisters",
+          "description": "A 2S, S, 2S window has no uniform segment stride and still registers, because the splitter accepts any layout",
+          "test_filter": "NetIbMultiSegmentMPITest.NonUniformLayoutRegisters"
+        },
+        {
+          "name": "NetIB_MultiSeg_SingleSegmentThroughMultiSegPath",
+          "description": "Regression: a 1-segment window through the multi-segment entry point still takes the nSegments==1 fast path",
+          "test_filter": "NetIbMultiSegmentMPITest.SingleSegmentThroughMultiSegPath"
+        },
+        {
+          "name": "NetIB_MultiSeg_HostAndDeviceSingleSegmentRegression",
+          "description": "Regression: plain host (NCCL_PTR_HOST) and device (NCCL_PTR_CUDA) registrations still transfer through the single-region path",
+          "test_filter": "NetIbMultiSegmentMPITest.HostAndDeviceSingleSegmentRegression"
+        },
+        {
+          "name": "NetIB_MultiSeg_MultiRecvMixesSingleAndMultiSegmentHandles",
+          "description": "One multi-recv mixing a single-segment handle with a boundary-crossing multi-segment one, in both orders, so per-entry layout selection diverges within one WR chain",
+          "test_filter": "NetIbMultiSegmentMPITest.MultiRecvMixesSingleAndMultiSegmentHandles"
+        },
+        {
+          "name": "NetIB_MultiSeg_ConcurrentPairs",
+          "description": "Rank r receives from r + N/2 while every other pair transfers too: chunks straddle each interior boundary of a 4-segment window, and the bytes before each chunk stay untouched",
+          "test_filter": "NetIbMultiSegmentMPITest.ConcurrentPairsMoveEverySegmentBoundary"
+        },
+        {
+          "name": "NetIB_MultiSeg_SendQueueFatChainOversubscribe",
+          "description": "Three 8-recv groups over 17-segment buffers queued on one send QP before any test(): every group must complete",
+          "test_filter": "NetIbMultiSegmentMPITest.SendQueueFatChainOversubscribe",
+          "env_variables": {
+            "RCCL_MSEG_SQ_STRESS": "1",
+            "NCCL_IB_QPS_PER_CONNECTION": "1"
+          }
+        },
+        {
+          "name": "NetIB_MultiSeg_ReceiverSideMatchingById",
+          "description": "Boundary-crossing transfers with ID-based receiver matching: a single receive whose chunk straddles a boundary must report the full size, not only the last slice carrying the imm",
+          "test_filter": "NetIbMultiSegmentMPITest.CrossBoundaryTransferSucceeds:NetIbMultiSegmentMPITest.WholeBufferSingleTransfer:NetIbMultiSegmentMPITest.DeepEP_AsymmetricOffsetTransfer:NetIbMultiSegmentMPITest.ConcurrentPairsMoveEverySegmentBoundary",
+          "env_variables": {
+            "NCCL_IB_RECEIVER_SIDE_MATCHING_SCHEME": "1"
+          }
+        }
+      ]
+    },
+    "net_ib_multisegment_register_off": {
+      "extends": "net_ib_base",
+      "num_ranks": 2,
+      "num_nodes": 2,
+      "num_gpus": 1,
+      "timeout": 600,
+      "description": "IB-MSEG (NCCL_NET=IB-MSEG) with NCCL_MULTI_SEGMENT_REGISTER=0: both ends keep the legacy CTS, a multi-segment receive registration is declined, and single-segment registrations still transfer.",
+      "env_variables": {
+        "UT_NET_IB_MSEG_REQUIRE_DMABUF": "1",
+        "NCCL_DEBUG": "INFO",
+        "NCCL_DEBUG_SUBSYS": "NET,REG",
+        "NCCL_NET": "IB-MSEG",
+        "NCCL_MULTI_SEGMENT_REGISTER": "0"
+      },
+      "tests": [
+        {
+          "name": "NetIB_MultiSeg_RegisterOff_DeclinesRegistration",
+          "description": "A 4-segment receive window is declined with ncclInvalidUsage because the comm has no CTS layout; the sender still registers",
+          "test_filter": "NetIbMultiSegmentMPITest.MultiSegmentRegisterOff_DeclinesRegistration"
+        },
+        {
+          "name": "NetIB_MultiSeg_RegisterOff_SingleSegmentRegression",
+          "description": "Host, device and 1-segment VMM registrations still transfer with the switch off",
+          "test_filter": "NetIbMultiSegmentMPITest.HostAndDeviceSingleSegmentRegression"
+        }
+      ]
+    },
+    "net_ib_multisegment_flush": {
+      "extends": "net_ib_base",
+      "num_ranks": 2,
+      "num_nodes": 2,
+      "num_gpus": 1,
+      "timeout": 300,
+      "description": "Direct GDR iflush on IB-MSEG multi-segment handles. RCCL_GDR_FLUSH_GPU_MEM_NO_RELAXED_ORDERING defaults to 1, which routes the flush through the RO=0 scratchpad and never reads a receive buffer; 0 selects the direct read of the last receive's first byte, with the rkey of the segment holding it. RCCL_PARAM caches on first read, so this must be set before launch. Extends net_ib_base rather than net_ib_multisegment so it does not also re-run that suite's tests under this env.",
+      "env_variables": {
+        "UT_NET_IB_MSEG_REQUIRE_DMABUF": "1",
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_DEBUG": "INFO",
+        "NCCL_DEBUG_SUBSYS": "NET,REG",
+        "RCCL_GDR_FLUSH_GPU_MEM_NO_RELAXED_ORDERING": "0",
+        "NCCL_NET": "IB"
+      },
+      "tests": [
+        {
+          "name": "NetIB_MultiSeg_FlushSelectsSegmentMr",
+          "description": "After receiving into segment 2, iflush must fence with that segment's MR (selected by IbMsegMrForRange), not segment 0's",
+          "test_filter": "NetIbMultiSegmentMPITest.MultiSegmentFlushSelectsSegmentMr"
+        },
+        {
+          "name": "NetIB_MultiSeg_FlushTouchesEverySegment",
+          "description": "One read with the first segment's MR fences a whole-window receive that spans every segment",
+          "test_filter": "NetIbMultiSegmentMPITest.MultiSegmentFlushTouchesEverySegment"
+        },
+        {
+          "name": "NetIB_MultiSeg_MultiRecvFlushTouchesEveryHandle",
+          "description": "One read of the last receive fences a multi-recv over two multi-segment handles",
+          "test_filter": "NetIbMultiSegmentMPITest.MultiRecvFlushTouchesEveryHandle"
+        },
+        {
+          "name": "NetIB_MultiSeg_FlushMixedSingleAndMultiSegmentHandles",
+          "description": "iflush over a multi-recv mixing single- and multi-segment handles, in both orders, takes the last entry's MR whether that entry is single- or multi-segment",
+          "test_filter": "NetIbMultiSegmentMPITest.MultiRecvMixesSingleAndMultiSegmentHandles"
+        }
+      ]
+    },
+    "net_ib_multisegment_scale_2x4": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 8,
+      "num_nodes": 2,
+      "num_gpus": 4,
+      "timeout": 600,
+      "description": "IB-MSEG multi-segment transfers with 4 ranks on each of 2 nodes: 4 cross-node pairs, each on its own NIC, register and move multi-segment windows at once.",
+      "env_variables": {
+        "UT_NET_IB_MSEG_REQUIRE_DMABUF": "1",
+        "NCCL_CUMEM_ENABLE": "1",
+        "RCCL_FORCE_ENABLE_DMABUF": "1",
+        "NCCL_DMABUF_ENABLE": "1",
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_DEBUG": "INFO",
+        "NCCL_DEBUG_SUBSYS": "NET,REG",
+        "NCCL_NET": "IB"
+      },
+      "tests": [
+        {
+          "name": "NetIB_MultiSeg_ConcurrentPairs_2x4",
+          "description": "4 concurrent cross-node pairs move chunks across every segment boundary",
+          "test_filter": "NetIbMultiSegmentMPITest.ConcurrentPairsMoveEverySegmentBoundary"
+        }
+      ]
+    },
+    "net_ib_multisegment_gdr_flush_flag": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 2,
+      "num_nodes": 2,
+      "num_gpus": 1,
+      "timeout": 1200,
+      "description": "IB-MSEG segmented sends with the remote GDR flush flag on: every boundary-crossing receive must leave id + 1 in its QPs' flags.",
+      "env_variables": {
+        "UT_NET_IB_MSEG_REQUIRE_DMABUF": "1",
+        "NCCL_CUMEM_ENABLE": "1",
+        "RCCL_FORCE_ENABLE_DMABUF": "1",
+        "NCCL_DMABUF_ENABLE": "1",
+        "RCCL_IB_GDR_FLUSH_FLAG": "1",
+        "NCCL_IB_ADAPTIVE_ROUTING": "0",
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_DEBUG": "INFO",
+        "NCCL_DEBUG_SUBSYS": "NET,REG",
+        "NCCL_NET": "IB"
+      },
+      "tests": [
+        {
+          "name": "NetIB_MultiSeg_GdrFlushFlag_DefaultQps",
+          "description": "Segmented send writes the flag on the default QP",
+          "test_filter": "NetIbMultiSegmentMPITest.GdrFlushFlag_SegmentedSendWritesFlag"
+        },
+        {
+          "name": "NetIB_MultiSeg_GdrFlushFlag_4QpsSplit",
+          "description": "Segmented send split over 4 QPs writes every QP's flag",
+          "test_filter": "NetIbMultiSegmentMPITest.GdrFlushFlag_SegmentedSendWritesFlag",
+          "env_variables": {
+            "NCCL_IB_QPS_PER_CONNECTION": "4",
+            "NCCL_IB_SPLIT_DATA_ON_QPS": "1"
+          }
+        }
+      ]
+    },
+    "multisegment_netproxy_multinode": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 2,
+      "num_nodes": 2,
+      "num_gpus": 1,
+      "timeout": 300,
+      "description": "User buffer registration of multi-segment VMM buffers through the NET proxy onto IB-MSEG.",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_CUMEM_ENABLE": "1",
+        "RCCL_FORCE_ENABLE_DMABUF": "1",
+        "NCCL_LOCAL_REGISTER": "1",
+        "NCCL_DEBUG_SUBSYS": "REG",
+        "RCCL_MPI_LOG_ALL_RANKS": "1",
+        "RCCL_GDR_FLUSH_GPU_MEM_NO_RELAXED_ORDERING": "0",
+        "NCCL_NET": "IB"
+      },
+      "tests": [
+        {
+          "name": "UBR_MultiSegment_Generic",
+          "description": "Out-of-place AllReduce on an 8-segment VMM buffer; asserts the NET segment cache",
+          "test_filter": "UBR_MultiSegment.Generic"
+        },
+        {
+          "name": "UBR_MultiSegment_NET_Proxy_Partial_Final_Segment",
+          "description": "NET proxy registration clips the final physical segment",
+          "test_filter": "UBR_MultiSegment.NetProxyPartialFinalSegment"
+        }
+      ]
+    },
+    "multisegment_netproxy_intranode_multinode": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 4,
+      "num_nodes": 2,
+      "num_gpus": 2,
+      "timeout": 300,
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_CUMEM_ENABLE": "1",
+        "RCCL_FORCE_ENABLE_DMABUF": "1",
+        "NCCL_LOCAL_REGISTER": "1",
+        "NCCL_DEBUG_SUBSYS": "REG",
+        "RCCL_MPI_LOG_ALL_RANKS": "1",
+        "NCCL_GIN_ENABLE": "0",
+        "RCCL_GDR_FLUSH_GPU_MEM_NO_RELAXED_ORDERING": "0",
+        "NCCL_NET": "IB"
+      },
+      "tests": [
+        {
+          "name": "UBR_MultiSegment_NET_Proxy_Partial_Final_Segment_IntraNodePeer",
+          "description": "NET proxy registration clips the final physical segment with an intra-node peer (2 ranks per node) on the non-blocking test stream",
+          "test_filter": "UBR_MultiSegment.NetProxyPartialFinalSegment"
+        }
+      ]
+    },
+    "net_ib_rma_multisegment": {
+      "extends": "net_ib_base",
+      "timeout": 300,
+      "description": "Multi-segment DMA-BUF RMA registration (AIRUNTIME-2351), 1 rank per node on 2 nodes. NCCL_CUMEM_ENABLE gates segment enumeration, and each test checks that every rank's registered handle reports more than one segment; without that the tests would skip instead of exercising the per-segment path, so RCCL_TEST_RMA_MSEG_REQUIRE turns that skip into a failure. RCCL_MPI_LOG_ALL_RANKS keeps per-rank logs, since otherwise output from ranks other than 0 is discarded. NCCL_GDR_FLUSH_DISABLE=0 overrides net_ib_base so the IFlush tests get a flush request.",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_NET": "ib",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_DEBUG_SUBSYS": "ALL",
+        "RCCL_MPI_LOG_ALL_RANKS": "1",
+        "RCCL_TEST_RMA_MSEG_REQUIRE": "1",
+        "NCCL_GDR_FLUSH_DISABLE": "0"
+      },
+      "tests": [
+        {
+          "name": "NetIB_RMA_MultiSeg_Reproducer",
+          "description": "Reproducer: a 4-segment VMM window registers per segment and moves data end to end",
+          "test_filter": "RmaMultiSegmentMPITest.Reproducer_MultiSegmentRegistrationAndTransfer"
+        },
+        {
+          "name": "NetIB_RMA_MultiSeg_PartialFinalSegment",
+          "description": "Two full mappings plus half of a third: the last MR is clipped to the requested range and a transfer ending at the last registered byte succeeds",
+          "test_filter": "RmaMultiSegmentMPITest.PartialFinalSegmentRegistrationAndTransfer"
+        },
+        {
+          "name": "NetIB_RMA_MultiSeg_SubPageBounds",
+          "description": "Window starting and ending inside a page: each per-segment DMA-BUF export covers the whole pages its MR spans",
+          "test_filter": "RmaMultiSegmentMPITest.SubPageBoundsRegistrationAndTransfer"
+        },
+        {
+          "name": "NetIB_RMA_MultiSeg_IPutCrossBoundaryAtOffset",
+          "description": "IPut starting and ending mid-segment, so the WR builder splits on a non-zero per-segment offset on both sides",
+          "test_filter": "RmaMultiSegmentMPITest.IPutCrossSegmentBoundaryAtOffset"
+        },
+        {
+          "name": "NetIB_RMA_MultiSeg_IGet",
+          "description": "IGet of a whole multi-segment window: the read opcode through the split",
+          "test_filter": "RmaMultiSegmentMPITest.IGetMultiSegment"
+        },
+        {
+          "name": "NetIB_RMA_MultiSeg_IGetCrossBoundaryAtOffset",
+          "description": "IGet starting and ending mid-segment on both the remote source and the local destination",
+          "test_filter": "RmaMultiSegmentMPITest.IGetCrossSegmentBoundaryAtOffset"
+        },
+        {
+          "name": "NetIB_RMA_MultiSeg_DeepEP_EngramMixedWindowIGet",
+          "description": "DeepEP Engram layout ([GPU receive][CPU storage]): IGet from a non-zero offset in the remote CPU segment into a different offset of the local GPU segment",
+          "test_filter": "RmaMultiSegmentMPITest.DeepEP_EngramMixedWindowIGet"
+        },
+        {
+          "name": "NetIB_RMA_MultiSeg_DeepEP_EngramIGetStress",
+          "description": "32-iteration DeepEP Engram fetch sweep over changing remote CPU and local GPU offsets; skips unless there is exactly one rank on each of two nodes",
+          "test_filter": "RmaMultiSegmentMPITest.DeepEP_MultiNodeEngramMixedWindowIGetStress"
+        },
+        {
+          "name": "NetIB_RMA_MultiSeg_IFlush",
+          "description": "Receiver-side iflush fences every physical segment after a full-window iput",
+          "test_filter": "RmaMultiSegmentMPITest.IFlushMultiSegment"
+        },
+        {
+          "name": "NetIB_RMA_MultiSeg_IFlushAfterPartialPut",
+          "description": "iflush after a partial offset iput: the touched segments are fenced and the untouched sentinel bytes stay intact",
+          "test_filter": "RmaMultiSegmentMPITest.IFlushAfterPartialMultiSegmentPut"
+        },
+        {
+          "name": "NetIB_RMA_MultiSeg_IFlushSingleSegmentRegression",
+          "description": "Regression: iflush on an ordinary single-allocation buffer still fences and verifies (nSeg==1 fast path)",
+          "test_filter": "RmaMultiSegmentMPITest.IFlushSingleSegmentRegression"
+        },
+        {
+          "name": "NetIB_RMA_MultiSeg_IPutSignal",
+          "description": "iputSignal over a multi-segment payload: per-segment data WRs followed by the chained signal atomic",
+          "test_filter": "RmaMultiSegmentMPITest.IPutSignalMultiSegment"
+        },
+        {
+          "name": "NetIB_RMA_MultiSeg_IPutSignalInLaterSegment",
+          "description": "Signal in a 3-segment window: straddling, misaligned and out-of-window atomics are rejected without writes; atomics in segments 0, 1 and 2 land only at their offsets",
+          "test_filter": "RmaMultiSegmentMPITest.IPutSignalInLaterSegment"
+        },
+        {
+          "name": "NetIB_RMA_MultiSeg_IPutSizeSweepFromZero",
+          "description": "IPut sweep from 0 to the full window over byte, word, page, 64K and segment-boundary sizes, checking nothing past the payload was touched",
+          "test_filter": "RmaMultiSegmentMPITest.IPutSizeSweepFromZero"
+        },
+        {
+          "name": "NetIB_RMA_MultiSeg_IPutSizeSweepAtBoundaryOffset",
+          "description": "The same sweep started just inside the first segment, so every transfer begins mid-segment and most cross a boundary",
+          "test_filter": "RmaMultiSegmentMPITest.IPutSizeSweepAtBoundaryOffset"
+        },
+        {
+          "name": "NetIB_RMA_MultiSeg_ExceedsMaxSegmentsRejected",
+          "description": "Negative: a window spanning more than RCCL_IB_REG_SEG_DEFAULT segments is rejected with ncclInvalidUsage and yields no handle",
+          "test_filter": "RmaMultiSegmentMPITest.RegisterExceedsMaxSegmentsRejected"
+        },
+        {
+          "name": "NetIB_RMA_MultiSeg_SingleSegmentRegression",
+          "description": "Regression: an ordinary single-allocation buffer still registers and transfers on the nSeg==1 fast path",
+          "test_filter": "RmaMultiSegmentMPITest.SingleSegmentRegression"
+        },
+        {
+          "name": "NetIB_RMA_MultiSeg_RegisterOff_KeepsSingleRegistration",
+          "description": "NCCL_MULTI_SEGMENT_REGISTER=0: a multi-segment window stays on the single-MR path and every rank's handle reports a single segment",
+          "test_filter": "RmaMultiSegmentMPITest.MultiSegmentRegisterOff_KeepsSingleRegistration",
+          "env_variables": {
+            "NCCL_MULTI_SEGMENT_REGISTER": "0",
+            "NCCL_NET": "IB-MSEG"
+          }
+        },
+        {
+          "name": "NetIB_RMA_MultiSeg_RegisterOff_SingleSegmentRegression",
+          "description": "NCCL_MULTI_SEGMENT_REGISTER=0: an ordinary single-allocation buffer registers and transfers on the single-MR path",
+          "test_filter": "RmaMultiSegmentMPITest.SingleSegmentRegression",
+          "env_variables": {
+            "NCCL_MULTI_SEGMENT_REGISTER": "0",
+            "NCCL_NET": "IB-MSEG"
+          }
+        },
+        {
+          "name": "NetIB_RMA_MultiSeg_RegisterOff_IFlushSingleSegmentRegression",
+          "description": "NCCL_MULTI_SEGMENT_REGISTER=0: iflush on an ordinary single-allocation buffer fences and verifies on the single-MR path",
+          "test_filter": "RmaMultiSegmentMPITest.IFlushSingleSegmentRegression",
+          "env_variables": {
+            "NCCL_MULTI_SEGMENT_REGISTER": "0",
+            "NCCL_NET": "IB-MSEG"
+          }
+        },
+        {
+          "name": "NetIB_RMA_MultiSeg_RegisterOff_RmaBasics",
+          "description": "NCCL_MULTI_SEGMENT_REGISTER=0: the RMA put/get/signal basics (RegMr and DmaBuf) run on the single-MR bodies",
+          "test_filter": "CtxAndSize/RmaMPITest.*:CtxOnly/RmaMPIFixedSizeTest.*",
+          "env_variables": {
+            "NCCL_MULTI_SEGMENT_REGISTER": "0",
+            "NCCL_NET": "IB-MSEG"
+          }
+        },
+        {
+          "name": "NetIB_RMA_MultiSeg_RegisterOn_RmaBasics",
+          "description": "NCCL_MULTI_SEGMENT_REGISTER=1: the same RMA put/get/signal basics (RegMr and DmaBuf) run on the per-segment bodies with ordinary single-segment buffers",
+          "test_filter": "CtxAndSize/RmaMPITest.*:CtxOnly/RmaMPIFixedSizeTest.*",
+          "env_variables": {
+            "NCCL_MULTI_SEGMENT_REGISTER": "1"
+          }
+        },
+        {
+          "name": "NetIB_RMA_MultiSeg_AsymmetricSegmentCountRejected",
+          "description": "Negative: ranks registering windows with different physical segment counts are rejected collectively instead of running a mismatched-stride all-gather",
+          "test_filter": "RmaMultiSegmentMPITest.RegisterAsymmetricSegmentCountRejected"
+        },
+        {
+          "name": "NetIB_RMA_MultiSeg_EqualCountDifferentBoundaries",
+          "description": "Equal segment counts with different per-rank boundaries: each side splits the full-window put on its own segOff table",
+          "test_filter": "RmaMultiSegmentMPITest.RegisterEqualCountDifferentBoundariesTransfer"
+        },
+        {
+          "name": "NetIB_RMA_MultiSeg_RankLocalFailureRejectedCollectively",
+          "description": "Negative: only rank 0 exceeds the segment cap, so both ranks must still meet in the status collective and reject; an early return on rank 0 hangs registration",
+          "test_filter": "RmaMultiSegmentMPITest.RankLocalRegistrationFailureRejectedCollectively"
+        },
+        {
+          "name": "NetIB_RMA_MultiSeg_RegistrationAfterCollectiveRejection",
+          "description": "After a collectively rejected registration, 4-, 2- and 3-segment registrations on the same comm reuse the consensus buffer and each transfer intact",
+          "test_filter": "RmaMultiSegmentMPITest.RegistrationAfterCollectiveRejectionTransfers"
+        },
+        {
+          "name": "NetIB_RMA_MultiSeg_IPutOutOfRangeRejected",
+          "description": "Negative: out-of-range iput offsets and sizes are rejected with ncclInvalidArgument, nothing is posted and the destination window is byte-for-byte intact",
+          "test_filter": "RmaMultiSegmentMPITest.IPutOutOfRangeRejectedNoCorruption"
+        },
+        {
+          "name": "NetIB_RMA_MultiSeg_IGetOutOfRangeRejected",
+          "description": "Negative: out-of-range iget offsets and sizes are rejected with ncclInvalidArgument",
+          "test_filter": "RmaMultiSegmentMPITest.IGetOutOfRangeRejected"
+        },
+        {
+          "name": "NetIB_RMA_MultiSeg_IPutSignalOutOfRangeRejected",
+          "description": "Negative: an out-of-range iputSignal payload, an out-of-range signal offset and an unaligned signal atomic are all rejected without posting",
+          "test_filter": "RmaMultiSegmentMPITest.IPutSignalOutOfRangeRejectedNoCorruption"
+        },
+        {
+          "name": "NetIB_RMA_MultiSeg_BoundaryStress",
+          "description": "Straddle every interior boundary of an 8-segment window with sentinel checks, then transfer the whole window at once",
+          "test_filter": "RmaMultiSegmentMPITest.BoundaryStressNoCorruption"
+        },
+        {
+          "name": "NetIB_RMA_MultiSeg_MultiNodeAsymmetricIGetStress",
+          "description": "32 IGets, each crossing a different remote and local boundary, exercising rkey and lkey selection; skips unless there is exactly one rank on each of two nodes",
+          "test_filter": "RmaMultiSegmentMPITest.MultiNodeAsymmetricIGetBoundaryStress"
+        },
+        {
+          "name": "NetIB_RMA_MultiSeg_FindRemotePeerTopology",
+          "description": "findRemotePeerForLocalRank returns a rank on another node with the same local rank, or -1 when none exists",
+          "test_filter": "RmaMultiSegmentMPITest.FindRemotePeerForLocalRankTopology"
+        },
+        {
+          "name": "NetIB_RMA_MultiSeg_PostPath",
+          "description": "Post path at the default WR batch size (64): ops up to 34 WRs, ops wider than one round of 15 data WRs with ops queued behind them, aggregated and unaggregated requests in any wait order, interleaved single/multi-segment puts and gets, zero-size ops, per-context batches, rejected ops that must not leak request slots or sequence ids, and 100 registration cycles (RCCL_TEST_RMA_REG_CYCLES)",
+          "test_filter": "RmaMultiSegmentPostMPITest.*:-RmaMultiSegmentPostMPITest.IPutSignalSendQueueOversubscribe"
+        },
+        {
+          "name": "NetIB_RMA_MultiSeg_PostPath_WrBatch8",
+          "description": "Post path with NCCL_RMA_IB_WR_BATCHSIZE=8, so chains of 9+ WRs drain the batch and post directly",
+          "test_filter": "RmaMultiSegmentPostMPITest.*:-RmaMultiSegmentPostMPITest.IPutSignalSendQueueOversubscribe",
+          "env_variables": {
+            "NCCL_RMA_IB_WR_BATCHSIZE": "8"
+          }
+        },
+        {
+          "name": "NetIB_RMA_MultiSeg_PostPath_WrBatch2",
+          "description": "Post path with NCCL_RMA_IB_WR_BATCHSIZE=2 (the minimum): any multi-segment chain posts directly and every aggregated batch holds one op",
+          "test_filter": "RmaMultiSegmentPostMPITest.*:-RmaMultiSegmentPostMPITest.IPutSignalSendQueueOversubscribe",
+          "env_variables": {
+            "NCCL_RMA_IB_WR_BATCHSIZE": "2"
+          }
+        },
+        {
+          "name": "NetIB_RMA_MultiSeg_SendQueueOversubscribe",
+          "description": "Twice the RMA send queue's worth of full-round putSignals without test() on context 0: overflow is fatal for that context, so rejected posts must return no request, every accepted request must end in success or an error rather than hang, and context 1 must still deliver a multi-segment put",
+          "test_filter": "RmaMultiSegmentPostMPITest.IPutSignalSendQueueOversubscribe",
+          "env_variables": {
+            "RCCL_MSEG_SQ_STRESS": "1"
+          }
+        }
+      ]
+    },
+    "net_ib_rma_multisegment_hybrid": {
+      "extends": "net_ib_base",
+      "num_ranks": 8,
+      "num_nodes": 2,
+      "num_gpus": 4,
+      "timeout": 300,
+      "description": "DeepEP HybridElasticSymmetricMemory windows ([GPU][CPU per local rank]). Extends net_ib_base rather than net_ib_rma_multisegment because extends merges test lists, and these tests assert exactly 4 shared-memory local ranks, so they need the 8-rank/2-node placement rather than that suite's 1 rank per node. RCCL_TEST_HYBRID_VMM_REQUIRE turns a missing hybrid VMM runtime or a failed hybrid allocation into a failure instead of a skip.",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_NET": "ib",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_DEBUG_SUBSYS": "ALL",
+        "RCCL_MPI_LOG_ALL_RANKS": "1",
+        "RCCL_TEST_RMA_MSEG_REQUIRE": "1",
+        "RCCL_TEST_HYBRID_VMM_REQUIRE": "1"
+      },
+      "tests": [
+        {
+          "name": "NetIB_RMA_MultiSeg_DeepEP_HybridImportedCpuIGet",
+          "description": "Every process imports the same local CPU handles, then fetches from the matching CPU segment on the other node into a non-zero local GPU offset",
+          "test_filter": "RmaMultiSegmentMPITest.DeepEP_HybridImportedCpuSegmentIGet"
+        },
+        {
+          "name": "NetIB_RMA_MultiSeg_DeepEP_HybridMultiNodeIGetStress",
+          "description": "32 iterations alternating the remote node's imported CPU-owner segment while varying offsets and sizes: segment-window selection, shared-handle lifetime and independent local/remote cursors",
+          "test_filter": "RmaMultiSegmentMPITest.DeepEP_HybridMultiNodeIGetStress"
+        },
+        {
+          "name": "NetIB_RMA_MultiSeg_DeepEP_HybridOutOfRangeIGetRejected",
+          "description": "Negative: an IGet overrunning the final imported CPU segment is rejected before posting and leaves the GPU destination intact",
+          "test_filter": "RmaMultiSegmentMPITest.DeepEP_HybridOutOfRangeIGetRejected"
+        }
+      ]
+    },
+    "net_ib_rma_multisegment_scale_1x2": {
+      "extends": "net_ib_base",
+      "num_ranks": 2,
+      "num_nodes": 1,
+      "num_gpus": 2,
+      "timeout": 300,
+      "description": "Post-path RMA multi-segment tests with 2 ranks on one node. The tests take any rank count, so more scale points only need another config with different num_nodes/num_ranks.",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_NET": "ib",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_DEBUG_SUBSYS": "ALL",
+        "RCCL_MPI_LOG_ALL_RANKS": "1",
+        "RCCL_TEST_RMA_MSEG_REQUIRE": "1"
+      },
+      "tests": [
+        {
+          "name": "NetIB_RMA_MultiSeg_PostPath_1x2",
+          "description": "Post-path, all-pairs and many-to-one tests on 2 ranks of one node",
+          "test_filter": "RmaMultiSegmentPostMPITest.*:-RmaMultiSegmentPostMPITest.IPutSignalSendQueueOversubscribe"
+        }
+      ]
+    },
+    "net_ib_rma_multisegment_scale_2x4": {
+      "extends": "net_ib_base",
+      "num_ranks": 8,
+      "num_nodes": 2,
+      "num_gpus": 4,
+      "timeout": 600,
+      "description": "Post-path RMA multi-segment tests with 4 ranks on each of 2 nodes: 7 queue pairs per rank in the all-pairs test and 7 sources in the many-to-one test.",
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_NET": "ib",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_DEBUG_SUBSYS": "ALL",
+        "RCCL_MPI_LOG_ALL_RANKS": "1",
+        "RCCL_TEST_RMA_MSEG_REQUIRE": "1"
+      },
+      "tests": [
+        {
+          "name": "NetIB_RMA_MultiSeg_PostPath_2x4",
+          "description": "Post-path, all-pairs and many-to-one tests on 8 ranks across 2 nodes",
+          "test_filter": "RmaMultiSegmentPostMPITest.*:-RmaMultiSegmentPostMPITest.IPutSignalSendQueueOversubscribe"
+        }
+      ]
+    },
+    "ubr_multisegment_comprehensive": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 2,
+      "num_nodes": 1,
+      "num_gpus": 2,
+      "timeout": 180,
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "NCCL_DEBUG_SUBSYS": "REG",
+        "NCCL_LOCAL_REGISTER": "1",
+        "NCCL_CUMEM_ENABLE": "1",
+        "NCCL_WIN_ENABLE": "1",
+        "NCCL_ELASTIC_BUFFER_REGISTER": "1",
+        "RCCL_MPI_LOG_ALL_RANKS": "1",
+        "NCCL_NET": "IB"
+      },
+      "tests": [
+        {
+          "name": "UBR_MultiSegment_All_Core",
+          "description": "Single-node UBR multi-segment tests except jobs that need a dedicated env or two nodes",
+          "test_filter": "UBR_MultiSegment.*-UBR_MultiSegment.Generic:UBR_MultiSegment.GenericGraph:UBR_MultiSegment.Generic_Reuse:UBR_MultiSegment.Symmetric_Lsa:UBR_MultiSegment.Symmetric_Lsa_BeforeLegacyRecvOffsetCorruptsResult:UBR_MultiSegment.Symmetric_Lsa_RecvRangePastWindow*:UBR_MultiSegment.Symmetric_LsaGin:UBR_MultiSegment.Symmetric_Elastic_Gating:UBR_MultiSegment.DeepEP_Hybrid*:UBR_MultiSegment.NetProxyPartialFinalSegment:UBR_MultiSegment.DeepEP_ElasticWindowRegistration"
+        },
+        {
+          "name": "UBR_MultiSegment_Generic_Reuse",
+          "description": "Register once, AllReduce twice - multi-segment registration reuse (IPC or NET)",
+          "test_filter": "UBR_MultiSegment.Generic_Reuse",
+          "env_variables": {
+            "RCCL_CE_ALLREDUCE": "0",
+            "NCCL_ALGO": "Ring",
+            "NCCL_PROTO": "Simple"
+          }
+        },
+        {
+          "name": "UBR_MultiSegment_Elastic_Gating",
+          "description": "Host-backed symmetric window rejected when NCCL_ELASTIC_BUFFER_REGISTER=0",
+          "test_filter": "UBR_MultiSegment.Symmetric_Elastic_Gating",
+          "env_variables": {
+            "NCCL_ELASTIC_BUFFER_REGISTER": "0"
+          }
+        }
+      ]
+    },
+    "ubr_multisegment_lsagin_multinode": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 8,
+      "num_nodes": 2,
+      "num_gpus": 4,
+      "timeout": 300,
+      "env_variables": {
+        "NCCL_MULTI_SEGMENT_REGISTER": "1",
+        "RCCL_TEST_RMA_MSEG_REQUIRE": "1",
+        "NCCL_DEBUG": "INFO",
+        "NCCL_NET": "IB",
+        "NCCL_DEBUG_SUBSYS": "REG,TUNING",
+        "NCCL_LOCAL_REGISTER": "1",
+        "NCCL_CUMEM_ENABLE": "1",
+        "RCCL_FORCE_ENABLE_DMABUF": "1",
+        "NCCL_WIN_ENABLE": "1",
+        "NCCL_ELASTIC_BUFFER_REGISTER": "1",
+        "NCCL_SYM_REUSE_SYSMEM_HANDLES": "1",
+        "RCCL_TEST_HYBRID_VMM_REQUIRE": "1",
+        "NCCL_GIN_ENABLE": "1",
+        "NCCL_GIN_TYPE": "2",
+        "RCCL_MPI_LOG_ALL_RANKS": "1"
+      },
+      "tests": [
+        {
+          "name": "UBR_MultiSegment_GenericGraph",
+          "description": "Graph-captured AllReduce reusing a wider 8-segment graph record; asserts the NET cache counts the whole record",
+          "test_filter": "UBR_MultiSegment.GenericGraph",
+          "env_variables": {
+            "NCCL_GRAPH_REGISTER": "1"
+          }
+        },
+        {
+          "name": "UBR_MultiSegment_MultiSegmentRegisterOff_SliceSkipsNet",
+          "description": "NCCL_MULTI_SEGMENT_REGISTER=0: a one-segment slice of an 8-segment registration skips NET and the AllReduce is correct; NCCL_PROTO=Simple because only Simple registers user buffers",
+          "test_filter": "UBR_MultiSegment.MultiSegmentRegisterOff_SliceSkipsNet",
+          "env_variables": {
+            "NCCL_MULTI_SEGMENT_REGISTER": "0",
+            "NCCL_PROTO": "Simple",
+            "NCCL_NET": "IB-MSEG"
+          }
+        },
+        {
+          "name": "UBR_MultiSegment_MultiSegmentRegisterOff_GraphSliceSkipsNet",
+          "description": "NCCL_MULTI_SEGMENT_REGISTER=0: graph registration of a one-segment slice reusing an 8-segment record skips NET and drops its reference; NCCL_PROTO=Simple because only Simple registers user buffers",
+          "test_filter": "UBR_MultiSegment.MultiSegmentRegisterOff_GraphSliceSkipsNet",
+          "env_variables": {
+            "NCCL_MULTI_SEGMENT_REGISTER": "0",
+            "NCCL_PROTO": "Simple",
+            "NCCL_GRAPH_REGISTER": "1",
+            "NCCL_NET": "IB-MSEG"
+          }
+        },
+        {
+          "name": "DeepEP_Hybrid_Window_Registration",
+          "description": "DeepEP hybrid [GPU][CPU per local rank] window with SYM_REUSE handle reuse",
+          "test_filter": "UBR_MultiSegment.DeepEP_HybridWindowRegistrationAndHandleReuse"
+        },
+        {
+          "name": "DeepEP_Hybrid_Elastic_Gating",
+          "description": "Hybrid layout (device segments plus host segments imported from local peers) rejected when elastic registration is disabled; adds the imported-handle geometry to Symmetric_Elastic_Gating",
+          "test_filter": "UBR_MultiSegment.DeepEP_HybridElasticRegistrationDisabled",
+          "env_variables": {
+            "NCCL_ELASTIC_BUFFER_REGISTER": "0"
+          }
+        },
+        {
+          "name": "DeepEP_Elastic_Window_Registration",
+          "description": "DeepEP [GPU][CPU] elastic window without SYM_REUSE (private CPU segments)",
+          "test_filter": "UBR_MultiSegment.DeepEP_ElasticWindowRegistration",
+          "env_variables": {
+            "NCCL_SYM_REUSE_SYSMEM_HANDLES": "0"
+          }
+        },
+        {
+          "name": "UBR_MultiSegment_Symmetric_LsaGin",
+          "description": "Cross-node AllGather over multi-segment symmetric windows exercising both the LSA (intra-node) and GIN (inter-node) legs; requires >=2 nodes and >=2 ranks per node",
+          "test_filter": "UBR_MultiSegment.Symmetric_LsaGin",
+          "env_variables": {
+            "NCCL_MULTI_SEGMENT_REGISTER": "1"
+          }
+        },
+        {
+          "name": "UBR_MultiSegment_Symmetric_Elastic_RmaRegistration",
+          "description": "Host-backed symmetric window across nodes with NCCL_SYM_REUSE_SYSMEM_HANDLES=1: the RMA backend holds one MR per segment",
+          "test_filter": "UBR_MultiSegment.Symmetric_Elastic_RmaRegistration",
+          "env_variables": {
+            "NCCL_SYM_REUSE_SYSMEM_HANDLES": "1"
+          }
+        },
+        {
+          "name": "UBR_MultiSegment_Symmetric_Elastic_RmaRegistrationSkipped",
+          "description": "Same window with NCCL_SYM_REUSE_SYSMEM_HANDLES=0: every rank skips the RMA registration of the host-backed window",
+          "test_filter": "UBR_MultiSegment.Symmetric_Elastic_RmaRegistration",
+          "env_variables": {
+            "NCCL_SYM_REUSE_SYSMEM_HANDLES": "0"
+          }
+        }
+      ]
     }
   },
   "test_suites": [
@@ -6385,6 +7301,12 @@
       "name": "NET - Plugin selection from NCCL_NET",
       "description": "NCCL_NET name resolution guardrails: case-insensitive matching, the ROCM-IB alias, and no silent fallback to plain IB on an unknown name (single rank, no NIC required)",
       "config": "net_plugin_selection",
+      "enabled": true
+    },
+    {
+      "name": "NET - Plugin selection from NCCL_NET (IB-MSEG)",
+      "description": "The test fixture's NCCL_NET resolution under NCCL_MULTI_SEGMENT_REGISTER=1: IB and unset select IB-MSEG (IB-CAST on AINIC), so the (IB-MSEG) NET IB suites drive the IB-MSEG plugin. The library's own selection is covered by the host plugin tests (single rank, no NIC required).",
+      "config": "net_plugin_selection_mseg",
       "enabled": true
     },
     {
@@ -6889,6 +7811,12 @@
       "enabled": true
     },
     {
+      "name": "Multi-Segment - Hybrid Window Owner FDs",
+      "description": "Hybrid device+host symmetric window run with NCCL_SYM_REUSE_SYSMEM_HANDLES=1 so the host owner-fd export and allgather run on hardware (single node, 2 ranks)",
+      "config": "ubr_multisegment_hybrid_reuse_sysmem",
+      "enabled": true
+    },
+    {
       "name": "Graph Capture Tests - Multi Node",
       "description": "Graph capture with buffer registration on multi-node (requires 2+ nodes)",
       "config": "graph_capture_multi_node",
@@ -7298,6 +8226,130 @@
       "name": "DDA Fabric Broadcast LL128 - 8-Rank",
       "description": "DDA fabric Broadcast LL128 two-shot data checks on 8 GPUs (fanOut=1 and default). Requires gfx1250 with MNNVL fabric DDA under UT_DDA_FABRIC_REQUIRE_INIT=1.",
       "config": "dda_fabric_broadcast_ll128_8rank",
+      "enabled": true
+    },
+    {
+      "name": "GDR Flush - Whitebox ncclIbIflush (Single-Node, 2-Rank) (IB-MSEG)",
+      "description": "Whitebox coverage of the NET/IB GDR flush: dma-buf and peermem RO=0 scratchpad fence, feature-disabled fallback, and repeated-flush burst. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1). NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST. Disabled like net_ib_gdr_flush: with the flush off the recv buffer keeps its unsynchronized hipMemset value (AICOMRCCL-2829), and with it on ionic rejects the flush RDMA READ.",
+      "config": "net_ib_gdr_flush_mseg",
+      "enabled": false
+    },
+    {
+      "name": "GDR Flush Flag - Default QPs (2-Node, 2-Rank) (IB-MSEG)",
+      "description": "Remote GDR flush flag (RCCL_IB_GDR_FLUSH_FLAG=1) over 2 ranks on 2 nodes. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1). NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST. Disabled like net_ib_gdr_flush_flag: gfx1250 cannot use the flag, so every case would skip.",
+      "config": "net_ib_gdr_flush_flag_mseg",
+      "enabled": false
+    },
+    {
+      "name": "NET IB - Initialization Tests (IB-MSEG)",
+      "description": "InfiniBand plugin initialization and device enumeration. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1). NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST.",
+      "config": "net_ib_initialization_mseg",
+      "enabled": true
+    },
+    {
+      "name": "NET IB - Device Properties (IB-MSEG)",
+      "description": "InfiniBand device property queries. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1). NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST.",
+      "config": "net_ib_properties_mseg",
+      "enabled": true
+    },
+    {
+      "name": "NET IB - Connection Setup (IB-MSEG)",
+      "description": "InfiniBand connection lifecycle and rapid reconnect tests. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1). NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST.",
+      "config": "net_ib_connection_mseg",
+      "enabled": true
+    },
+    {
+      "name": "NET IB - Memory Registration (IB-MSEG)",
+      "description": "InfiniBand memory registration tests. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1). NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST.",
+      "config": "net_ib_memory_mseg",
+      "enabled": true
+    },
+    {
+      "name": "NET IB - Data Transfer (IB-MSEG)",
+      "description": "InfiniBand data transfer and stress tests. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1). NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST.",
+      "config": "net_ib_transfer_mseg",
+      "enabled": true
+    },
+    {
+      "name": "NET IB - WQE Latency Monitor (IB-MSEG)",
+      "description": "AICOMRCCL-2013: per-QP WQE latency monitor on live connections, default QP layout. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1). NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST.",
+      "config": "net_ib_wqe_lat_mseg",
+      "enabled": true,
+      "name": "NET IB - Multi-Segment DMA-BUF (IB-MSEG)",
+      "description": "IB-MSEG multi-segment registration, asymmetric offsets, boundary splitting, segment cap and single-region regressions. NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST.",
+      "config": "net_ib_multisegment",
+      "enabled": true
+    },
+    {
+      "name": "NET IB - Multi-Segment DMA-BUF (IB-MSEG, register off)",
+      "description": "NCCL_NET=IB-MSEG with NCCL_MULTI_SEGMENT_REGISTER=0: multi-segment receive registration declined, single-region paths unchanged. NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST.",
+      "config": "net_ib_multisegment_register_off",
+      "enabled": true
+    },
+    {
+      "name": "NET IB - Multi-Segment Flush (IB-MSEG, direct GDR)",
+      "description": "Direct GDR iflush on multi-segment handles; needs RCCL_GDR_FLUSH_GPU_MEM_NO_RELAXED_ORDERING=0, so these tests skip in every other config. NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST. Disabled like net_ib_gdr_flush: with the flush off the recv buffer keeps its unsynchronized hipMemset value (AICOMRCCL-2829), and with it on ionic rejects the flush RDMA READ.",
+      "config": "net_ib_multisegment_flush",
+      "enabled": false
+    },
+    {
+      "name": "NET IB - Multi-Segment DMA-BUF (IB-MSEG, 2 nodes x 4 ranks)",
+      "description": "Concurrent IB-MSEG multi-segment pairs on 8 ranks across 2 nodes. NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST.",
+      "config": "net_ib_multisegment_scale_2x4",
+      "enabled": true
+    },
+    {
+      "name": "NET IB - Multi-Segment GDR Flush Flag (IB-MSEG)",
+      "description": "IB-MSEG segmented sends write the remote GDR flush flag (RCCL_IB_GDR_FLUSH_FLAG=1), on the default QP and split over 4 QPs. NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST. Disabled like net_ib_gdr_flush_flag: gfx1250 cannot use the flag, so every case would skip.",
+      "config": "net_ib_multisegment_gdr_flush_flag",
+      "enabled": false
+    },
+    {
+      "name": "Multi-Segment - NET Proxy on IB-MSEG (Multi-Node)",
+      "description": "User buffer registration of multi-segment buffers through the NET proxy, including the clipped final segment. NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST.",
+      "config": "multisegment_netproxy_multinode",
+      "enabled": true
+    },
+    {
+      "name": "Multi-Segment - NET Proxy Intra-Node Peer (Multi-Node)",
+      "description": "NetProxyPartialFinalSegment at 4 ranks across 2 nodes, so every rank also has an intra-node peer. NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST.",
+      "config": "multisegment_netproxy_intranode_multinode",
+      "enabled": true
+    },
+    {
+      "name": "NET IB - RMA Multi-Segment",
+      "description": "AIRUNTIME-2351: per-segment DMA-BUF registration of multi-segment VMM windows, boundary-split iput/iget/iputSignal/iflush, range and segment-cap rejection, and the DeepEP Engram mixed GPU+CPU window. NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST.",
+      "config": "net_ib_rma_multisegment",
+      "enabled": true
+    },
+    {
+      "name": "NET IB - RMA Multi-Segment DeepEP Hybrid (8-rank)",
+      "description": "DeepEP hybrid elastic windows with one imported CPU segment per local rank; needs 4 ranks on each of 2 nodes. NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST.",
+      "config": "net_ib_rma_multisegment_hybrid",
+      "enabled": true
+    },
+    {
+      "name": "NET IB - RMA Multi-Segment Post Path (1 node x 2 ranks)",
+      "description": "Multi-segment RMA post-path tests on 2 ranks sharing one node. NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST.",
+      "config": "net_ib_rma_multisegment_scale_1x2",
+      "enabled": true
+    },
+    {
+      "name": "NET IB - RMA Multi-Segment Post Path (2 nodes x 4 ranks)",
+      "description": "Multi-segment RMA post-path tests on 8 ranks across 2 nodes. NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST.",
+      "config": "net_ib_rma_multisegment_scale_2x4",
+      "enabled": true
+    },
+    {
+      "name": "Multi-Segment - Registration and LSA",
+      "description": "All single-node UBR, symmetric-window, elastic, and DeepEP registration tests. NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST.",
+      "config": "ubr_multisegment_comprehensive",
+      "enabled": true
+    },
+    {
+      "name": "Multi-Segment - LSA plus GIN (Multi-Node)",
+      "description": "Two-node UBR multi-segment tests: GenericGraph rcclNet.nSegments, LSA plus GIN, DeepEP hybrid and elastic window registration, and the register-off slices. NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST.",
+      "config": "ubr_multisegment_lsagin_multinode",
       "enabled": true
     }
   ]

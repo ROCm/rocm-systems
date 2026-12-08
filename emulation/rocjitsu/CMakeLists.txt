@@ -356,13 +356,6 @@ endif()
 unset(_rj_sanitizer_count)
 unset(_rj_sanitizer_kinds)
 
-# Third-party dependencies (fetched into third_party/).
-# Third-party dependencies (fetched into third_party/).
-# Third-party dependencies (fetched into third_party/ by default).
-# Override with -DFETCHCONTENT_BASE_DIR=/path for container builds.
-if(NOT FETCHCONTENT_BASE_DIR)
-    set(FETCHCONTENT_BASE_DIR ${PROJECT_SOURCE_DIR}/third_party)
-endif()
 include(FetchContent)
 
 # Google Test
@@ -406,6 +399,12 @@ if(ROCJITSU_ENABLE_VFIO)
             "ROCJITSU_ENABLE_VFIO=ON is Linux-only: the vfio-user protocol reuses the Linux VFIO uapi definitions and the transport relies on AF_UNIX file-descriptor passing."
         )
     endif()
+    if(NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+        message(
+            FATAL_ERROR
+            "ROCJITSU_ENABLE_VFIO=ON needs an x86-64 host: the front end shares guest memory with the VMM through util/shared_memory.h, which is implemented for x86-64 only."
+        )
+    endif()
     include(rj_libvfio_user)
 endif()
 
@@ -413,8 +412,10 @@ if(BUILD_TESTING)
     include(rj_test_registration)
 endif()
 
-# rj-arith selects its own baseline and runtime-dispatched SIMD implementations.
-# Configure it before rj_host_cpu so neither library nor tests inherit its -march policy.
+# CPU-dispatched libraries select their own baseline and specialized implementations.
+# Configure them before rj_host_cpu so they do not inherit its -march policy.
+add_subdirectory(lib/cpu)
+add_subdirectory(lib/array)
 add_subdirectory(lib/arith)
 
 # Apply the host CPU policy to rocjitsu targets, after configuring dependencies.

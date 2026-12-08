@@ -62,7 +62,7 @@ struct Backend {
 
     /// @brief Indicate this backend's eagerness to service the IO request.
     ///
-    /// Indicates the willingness of the backend to perform service an IO
+    /// Indicates the willingness of the backend to service an IO
     /// request. The higher the number the more eager the backend is to service
     /// the request. If a negative number is returned, the backend is refusing to
     /// perform the operation. If the operation is submitted to the backend, the
@@ -88,7 +88,7 @@ struct Backend {
     ///
     /// @return Number of bytes transferred
     ///
-    /// @throws Hip::RuntimeError Sys::RuntimeError
+    /// @throws Hip::RuntimeError std::system_error
     virtual ssize_t io(IoType type, std::shared_ptr<IFile> file, std::shared_ptr<IBuffer> buffer, size_t size,
                        hoff_t file_offset, hoff_t buffer_offset);
 
@@ -112,7 +112,7 @@ protected:
     ///
     /// @return Number of bytes transferred
     ///
-    /// @throws Hip::RuntimeError Sys::RuntimeError
+    /// @throws Hip::RuntimeError std::system_error
     virtual ssize_t _io_impl(IoType type, std::shared_ptr<IFile> file, std::shared_ptr<IBuffer> buffer,
                              size_t size, hoff_t file_offset, hoff_t buffer_offset) = 0;
 };

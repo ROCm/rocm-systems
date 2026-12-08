@@ -3,11 +3,11 @@
 
 """Tests for compute_build_stages.py.
 
-These cover the rocm-systems-owned logic (project parsing, run_all_tests
-short-circuit, full-build policy, and the fail-safe branches) without requiring a
-real TheRock checkout. Stage narrowing itself is delegated to TheRock's build
-topology and is exercised via a stubbed topology module so the test has no
-external dependency.
+These cover the rocm-systems-owned logic (project parsing, the presubmit-only
+guard, full-build policy, and the fail-safe branches) without requiring a real
+TheRock checkout. Stage narrowing itself is delegated to TheRock's build
+topology, and project scoping to TheRock's path filters; both are exercised
+against stubs so the test has no external dependency.
 
 The script emits an *allowlist* of stages to build; an empty list means "build
 everything" (the safe default).
@@ -37,32 +37,64 @@ class ParseProjectsTest(unittest.TestCase):
     def test_cuid_uses_amdsmi_build_and_test_selection(self):
         for projects in ("shared/cuid", "projects/amdsmi,shared/cuid"):
             with self.subTest(projects=projects), patch.object(
+                cbs, "resolve_changed_projects", return_value=projects
+            ), patch.object(
                 cbs, "compute_windows_families", return_value="none"
-            ) as windows, patch.object(cbs, "set_github_output") as output:
-                self.assertEqual(cbs.main(["--changed-projects", projects]), 0)
+            ) as windows, patch.object(
+                cbs, "set_github_output"
+            ) as output:
+                self.assertEqual(cbs.main([]), 0)
                 windows.assert_called_once_with(
                     changed_projects="projects/amdsmi",
                     therock_path="_therock",
-                    run_all_tests=False,
                 )
                 output.assert_called_once_with([], "none", "projects/amdsmi")
 
     def test_cuid_selection_preserves_other_projects(self):
         with patch.object(
+            cbs, "resolve_changed_projects", return_value="projects/rdc, shared/cuid"
+        ), patch.object(
             cbs, "compute_windows_families", return_value=""
-        ), patch.object(cbs, "set_github_output") as output:
-            cbs.main(["--changed-projects", "projects/rdc, shared/cuid"])
+        ), patch.object(
+            cbs, "set_github_output"
+        ) as output:
+            cbs.main([])
             output.assert_called_once_with([], "", "projects/amdsmi,projects/rdc")
 
 
-class ComputeBuildStagesTest(unittest.TestCase):
-    def test_run_all_tests_builds_everything(self):
-        # CI-infra change: empty allowlist == build all.
-        self.assertEqual(
-            cbs.compute_build_stages("projects/rdc", "_therock", run_all_tests=True),
-            [],
+class ResolveChangedProjectsTest(unittest.TestCase):
+    def _resolve(self, event_name, therock_path="_therock"):
+        return cbs.resolve_changed_projects(
+            therock_path=therock_path,
+            event_name=event_name,
+            github_repo="ROCm/rocm-systems",
+            base_sha="base",
+            head_sha="head",
+            pr_number="1234",
+            skip_ci_config=".github/skip-ci-config.toml",
         )
 
+    def test_non_pull_request_events_scope_every_project(self):
+        # Postsubmit and manual runs are the baselines presubmits reuse from,
+        # so they always build everything.
+        for event_name in ("push", "workflow_dispatch", "schedule"):
+            with self.subTest(event_name=event_name):
+                self.assertEqual(self._resolve(event_name), "")
+
+    def test_push_does_not_consult_therock(self):
+        # The guard short-circuits before any import or API call.
+        with patch.object(cbs, "_add_therock_to_path") as add_path:
+            self.assertEqual(self._resolve("push"), "")
+            add_path.assert_not_called()
+
+    def test_missing_therock_helpers_scope_every_project(self):
+        # Nonexistent TheRock path -> import fails -> fail safe (every project).
+        self.assertEqual(
+            self._resolve("pull_request", therock_path="/no/such/therock"), ""
+        )
+
+
+class ComputeBuildStagesTest(unittest.TestCase):
     def test_empty_changed_projects_builds_everything(self):
         self.assertEqual(cbs.compute_build_stages("", "_therock"), [])
 
@@ -204,15 +236,6 @@ class ComputeBuildStagesTest(unittest.TestCase):
         self.assertEqual(
             cbs.compute_windows_families(
                 "projects/rocprofiler-compute,projects/unknown", "_therock"
-            ),
-            "",
-        )
-
-    def test_windows_run_all_tests_keeps_windows(self):
-        self._install_fake_topology(windows_disabled={"rocprofiler-compute"})
-        self.assertEqual(
-            cbs.compute_windows_families(
-                "projects/rocprofiler-compute", "_therock", run_all_tests=True
             ),
             "",
         )

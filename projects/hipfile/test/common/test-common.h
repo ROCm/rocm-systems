@@ -12,11 +12,14 @@
 #include <cerrno>
 #include <cstdint>
 #include <cstring>
+#include <format>
 #include <iostream>
 #include <random>
 #include <stdexcept>
+#include <string>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <utility>
 
 constexpr hipFileError_t
 HipFileOpError(hipFileOpError_t err)
@@ -56,8 +59,11 @@ rfill(void *buffer, uint64_t len, uint32_t seed = 97)
     }
 }
 
+/// @brief A temporary file that is closed (and deleted) when the object is
+///        destroyed. It can be moved but not copied, since only one object
+///        can own the file descriptor.
 struct Tmpfile {
-    int         fd;
+    int         fd{-1};
     std::string path;
 
     Tmpfile() : Tmpfile{"."}
@@ -68,7 +74,7 @@ struct Tmpfile {
      * \warning The constructor is NOT thread-safe and can result in
      *          interleaved calls to `umask()`
      */
-    Tmpfile(std::string directory) : path{std::move(directory)}
+    explicit Tmpfile(std::string directory) : path{std::move(directory)}
     {
         // Security analyzers will be sad if you don't set umask 0077
         // before creating temporary files
@@ -78,8 +84,8 @@ struct Tmpfile {
         if ((fd = mkstemp(path.data())) == -1) {
             int mkstemp_err{errno};
             umask(old_umask);
-            throw std::runtime_error("Could not create temporary file " + path + ": " +
-                                     std::string(std::strerror(mkstemp_err)));
+            throw std::runtime_error(
+                std::format("Could not create temporary file {}: {}", path, std::strerror(mkstemp_err)));
         }
 
         umask(old_umask);
@@ -92,12 +98,40 @@ struct Tmpfile {
 #endif
     }
 
+    Tmpfile(const Tmpfile &)            = delete;
+    Tmpfile &operator=(const Tmpfile &) = delete;
+
+    Tmpfile(Tmpfile &&other) noexcept : fd{std::exchange(other.fd, -1)}, path{std::move(other.path)}
+    {
+    }
+
+    Tmpfile &operator=(Tmpfile &&other) noexcept
+    {
+        if (this != &other) {
+            reset();
+            fd   = std::exchange(other.fd, -1);
+            path = std::move(other.path);
+        }
+        return *this;
+    }
+
     ~Tmpfile()
     {
+        reset();
+    }
+
+private:
+    /// Closes the file, if this object owns one
+    void reset() noexcept
+    {
+        if (fd == -1) {
+            return;
+        }
 #ifdef __HIP_PLATFORM_NVIDIA__
         unlink(path.c_str());
 #endif
         close(fd);
+        fd = -1;
     }
 };
 
