@@ -628,6 +628,7 @@ end:
 }
 
 ncclResult_t IbMsegRmaIbProxyDestroyContext(void* rmaCtx) {
+  if (rmaCtx == NULL) return ncclSuccess;
   struct IbMsegRmaIbProxyCtx* gc = (struct IbMsegRmaIbProxyCtx*)rmaCtx;
   int nContexts = gc[0].nContexts;
   int nranks = gc[0].nranks;

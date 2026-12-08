@@ -320,7 +320,14 @@ ncclResult_t ncclRmaProxyCreateContext(struct ncclComm* comm, void* collComm, in
   rmaProxyCtx->collCommIdx = collCommIdx;
   rmaProxyCtx->ctxStride = comm->rmaBaseStride * rankStride;
 
-  NCCLCHECKGOTO(rmaComm->createContext(collComm, &config, &rmaProxyCtx->rmaCtx), ret, fail);
+  ret = rmaComm->createContext(collComm, &config, &rmaProxyCtx->rmaCtx);
+  if (ret != ncclSuccess) {
+    WARN("RMA proxy: rank %d failed to create RMA context on rmaComm %d (%d peers, rankStride %d): error %d",
+         comm->rank, collCommIdx, peerArrayCount, rankStride, (int)ret);
+    // A failed plugin createContext owns its own cleanup; never hand its handle back to destroyContext.
+    rmaProxyCtx->rmaCtx = nullptr;
+    goto fail;
+  }
 
   NCCLCHECKGOTO(ncclRmaProxyCtxAlloc(comm, rmaComm, rmaProxyCtx), ret, fail);
   NCCLCHECKGOTO(ncclRmaProxyCtxAllocGraph(comm, rmaComm, rmaProxyCtx), ret, fail);
@@ -338,7 +345,8 @@ ncclResult_t ncclRmaProxyDestroyContext(ncclRma_t* rmaComm, void* rmaProxyCtx) {
   if (!rmaProxyCtx) return ncclSuccess;
   struct ncclRmaProxyCtx* ctx = (struct ncclRmaProxyCtx*)rmaProxyCtx;
 
-  NCCLCHECK(rmaComm->destroyContext(ctx->rmaCtx));
+  // [RCCL] AICOMRCCL-4064: the create fail path reaches here before the plugin produced a context.
+  if (rmaComm && ctx->rmaCtx) NCCLCHECK(rmaComm->destroyContext(ctx->rmaCtx));
 
   // Free descriptors remaining in circular buffers
   if (ctx->circularBuffers) {
