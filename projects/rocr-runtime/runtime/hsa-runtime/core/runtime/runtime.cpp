@@ -802,8 +802,10 @@ hsa_status_t Runtime::AllowAccess(uint32_t num_agents, const hsa_agent_t* agents
   /* This can reach VMemoryMapAllowAccess() -> MapHostMemory() with the lock held. */
   Agent* hostAgent = nullptr;
   for (uint32_t i = 0; i < num_agents; i++) {
+    /* Bad handles are rejected downstream; here they just mean no host agent was named. */
     Agent* agent = Agent::Convert(agents[i]);
-    if (agent != nullptr && agent->device_type() == Agent::DeviceType::kAmdCpuDevice)
+    if (agent != nullptr && agent->IsValid() &&
+        agent->device_type() == Agent::DeviceType::kAmdCpuDevice)
       hostAgent = agent;
   }
   PrepareHostAccessCopy(hostAgent);
