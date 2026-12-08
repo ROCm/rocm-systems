@@ -179,11 +179,11 @@ rdc_status_t RdcStandaloneHandler::error_handle(::grpc::Status status, uint32_t 
 
 namespace {
 
-// How long a call waits for rdcd before it fails with RDC_ST_CLIENT_ERROR. A
-// diagnostic answers once its tests have run; its deadline only ends a wait for an rdcd
-// that no longer answers. A test case run, which can run an RVS test for as long as its
-// configuration sets, and a policy stream have no deadline. rdcd does not see the
-// deadline pass: it can still complete the call, and a diagnostic keeps its place, one of
+// How long a call waits for rdcd, from its start, before it fails with RDC_ST_CLIENT_ERROR.
+// A diagnostic gets twice the 15 minutes that rdc.h gives RDC_DIAG_LVL_LONG, and fails too
+// if it runs longer. A test case run, which can run an RVS test for as long as its
+// configuration sets, and a policy stream have no deadline. rdcd's handlers do not stop at
+// the deadline: the call can still complete there, and a diagnostic keeps its place, one of
 // the two that rdcd runs at a time, until it ends.
 constexpr std::chrono::seconds kCallTimeout(120);
 constexpr std::chrono::minutes kDiagnosticTimeout(30);
@@ -1496,7 +1496,7 @@ rdc_status_t RdcStandaloneHandler::rdc_device_topology_get(uint32_t gpu_index,
   results->numa_node = Topology.numa_node();
 
   for (int i = 0; i < Topology.link_infos_size(); ++i) {
-    ::rdc::TopologyLinkInfo linkinfo = Topology.link_infos(i);
+    const ::rdc::TopologyLinkInfo& linkinfo = Topology.link_infos(i);
     results->link_infos[i].gpu_index = linkinfo.gpu_index();
     results->link_infos[i].weight = linkinfo.weight();
     results->link_infos[i].min_bandwidth = linkinfo.min_bandwidth();

@@ -69,6 +69,7 @@ enum class RunStream {
   kResults,    // the results
   kNoResults,  // a log line (diagnostic), or a reply with status OK and no result (test case)
   kNothing,    // no reply, as an older rdcd sends for a run that it cannot do
+  kTwice,      // the results, then a second reply with other results
 };
 
 // What the service sends. Keep group_ids and processes first: some tests set them by position.
@@ -251,6 +252,15 @@ class OverstatingService final : public ::rdc::RdcAPI::Service {
                                           : replies_.gpu_results);
     }
     writer->Write(reply);
+    if (replies_.run == RunStream::kTwice) {
+      ::rdc::DiagnosticRunResponse second;
+      second.set_status(RDC_ST_OK);
+      ::rdc::DiagnosticResponse* other = second.mutable_response();
+      for (int i = 0; i <= replies_.test_results; i++) {
+        fill(other->add_diag_info(), replies_.gpu_results);
+      }
+      writer->Write(second);
+    }
     return ::grpc::Status::OK;
   }
 
@@ -263,7 +273,7 @@ class OverstatingService final : public ::rdc::RdcAPI::Service {
       return ::grpc::Status::OK;
     }
     reply.set_status(RDC_ST_OK);
-    if (replies_.run == RunStream::kResults) {
+    if (replies_.run == RunStream::kResults || replies_.run == RunStream::kTwice) {
       for (const char* message : kProgress) {
         ::rdc::DiagnosticTestCaseRunResponse progress;
         progress.set_log(message);
@@ -272,6 +282,12 @@ class OverstatingService final : public ::rdc::RdcAPI::Service {
       fill(reply.mutable_result(), replies_.gpu_results);
     }
     writer->Write(reply);
+    if (replies_.run == RunStream::kTwice) {
+      ::rdc::DiagnosticTestCaseRunResponse second;
+      second.set_status(RDC_ST_OK);
+      fill(second.mutable_result(), replies_.gpu_results + 1);
+      writer->Write(second);
+    }
     return ::grpc::Status::OK;
   }
 
@@ -850,9 +866,10 @@ TEST_F(RdcClientRepliesTest, AFullHealthResponseKeepsItsIncidents) {
   });
 }
 
-// A call whose deadline passes ends with DEADLINE_EXCEEDED: a client error, with the
-// caller's outputs as they were.
-TEST_F(RdcClientRepliesTest, CallsThatMissTheirDeadlineAreAClientError) {
+// gRPC ends a call whose deadline passes with DEADLINE_EXCEEDED: a client error, with the
+// caller's outputs as they were. The fake sends that status at once; EveryCallHasItsDeadline
+// checks the deadlines that the client sets.
+TEST_F(RdcClientRepliesTest, ADeadlineExceededStatusIsAClientError) {
   Replies replies;
   replies.deadline_exceeded = true;
   expect_in_child(replies, [](const Session& session) {
@@ -1027,6 +1044,41 @@ TEST_F(RdcClientRepliesTest, PartitionCountsThatDoNotFitAreAClientError) {
     rdc_status_t status = rdc_get_num_partition(session.handle(), 0, &count);
     bool ok = status == RDC_ST_CLIENT_ERROR && count == 0xA5A5;
     if (!ok) fprintf(stderr, "status %d, %u partitions\n", status, count);
+    return ok;
+  });
+}
+
+// rdcd sends one response for a diagnostic and one result for a test case: the client keeps
+// the first, and a second one changes nothing.
+TEST_F(RdcClientRepliesTest, ASecondResponseOrResultIsIgnored) {
+  Replies replies;  // one test result, with one GPU result
+  replies.run = RunStream::kTwice;
+  expect_in_child(replies, [](const Session& session) {
+    auto response = dirty<rdc_diag_response_t>();
+    rdc_status_t diag = rdc_diagnostic_run(session.handle(), 1, RDC_DIAG_LVL_SHORT, nullptr, 0,
+                                           response.get(), nullptr);
+    auto result = dirty<rdc_diag_test_result_t>();
+    rdc_status_t test = rdc_test_case_run(session.handle(), 1, RDC_DIAG_COMPUTE_PROCESS, nullptr, 0,
+                                          result.get(), nullptr);
+    bool ok = diag == RDC_ST_OK && response->results_count == 1 && test == RDC_ST_OK &&
+              result->per_gpu_result_count == 1;
+    if (!ok) {
+      fprintf(stderr, "status %d (%u results) and %d (%u GPU results)\n", diag,
+              response->results_count, test, result->per_gpu_result_count);
+    }
+    return ok;
+  });
+}
+
+// rdc_policy_get() wrote through a NULL policies array once the group had a policy, as the
+// group here does.
+TEST_F(RdcClientRepliesTest, PolicyGetRefusesNullPolicies) {
+  Replies replies;  // one policy
+  expect_in_child(replies, [](const Session& session) {
+    auto count = dirty<uint32_t>();
+    rdc_status_t status = rdc_policy_get(session.handle(), 1, count.get(), nullptr);
+    bool ok = status == RDC_ST_BAD_PARAMETER && untouched(*count);
+    if (!ok) fprintf(stderr, "status %d\n", status);
     return ok;
   });
 }

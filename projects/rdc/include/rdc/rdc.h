@@ -1692,7 +1692,8 @@ rdc_status_t rdc_field_unwatch(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_
  *  runs two diagnostics.
  *  @retval ::RDC_ST_CLIENT_ERROR On a handle from rdc_connect(): rdcd cannot
  *  be reached, does not finish the run within 30 minutes, the connection
- *  failed during the run, or rdcd ended the run without its results.
+ *  failed during the run, or rdcd ended the run without its results. If the
+ *  connection failed after rdcd sent the results, response holds them.
  *  @retval ::RDC_ST_BAD_PARAMETER response is NULL, level is none of the three
  *  levels, or, on a handle from rdc_connect(), the run reported more test cases
  *  or GPU results than rdc_diag_response_t holds.
@@ -1733,7 +1734,8 @@ rdc_status_t rdc_diagnostic_run(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group
  *  runs two diagnostics.
  *  @retval ::RDC_ST_CLIENT_ERROR On a handle from rdc_connect(): rdcd cannot
  *  be reached, the connection failed during the run, rdcd ended the run
- *  without its result, or the configuration is not valid UTF-8.
+ *  without its result, or the configuration is not valid UTF-8. If the
+ *  connection failed after rdcd sent the result, result holds it.
  *  @retval ::RDC_ST_BAD_PARAMETER result is NULL, or, on a handle from
  *  rdc_connect(), the run reported more GPU results than rdc_diag_test_result_t
  *  holds.

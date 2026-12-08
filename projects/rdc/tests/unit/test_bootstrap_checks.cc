@@ -387,10 +387,6 @@ TEST(PolicyGetTest, RefusesNullOutputs) {
   uint32_t count = 0;
   EXPECT_EQ(rdc_policy_get(nullptr, 1, &count, nullptr), RDC_ST_BAD_PARAMETER);
   EXPECT_EQ(rdc_policy_get(nullptr, 1, nullptr, policies), RDC_ST_BAD_PARAMETER);
-  // In a child, as a call that reached the handle would crash on it.
-  EXPECT_EXIT(
-      _exit(rdc_policy_get(kNotAHandle, 1, &count, nullptr) == RDC_ST_BAD_PARAMETER ? 0 : 1),
-      ::testing::ExitedWithCode(0), "");
 }
 
 }  // namespace
