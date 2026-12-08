@@ -17,6 +17,8 @@
 #define RAS_COLLECTIVE_EXTRA_TIMEOUT_SEC RAS_COLLECTIVE_LEG_TIMEOUT_SEC
 // [RCCL] How often a teardown waiting for init-time diagnostics checks whether the communicator was aborted.
 #define RAS_DIAG_INIT_ABORT_POLL_MS 50
+// Allow a short job to receive an in-flight request without waiting a full leg for a lost one.
+#define RAS_DIAG_INIT_DELIVERY_GRACE_MS 100
 
 // End of the client section; everything below is meant for the NCCL threads only.
 #ifndef NCCL_RAS_CLIENT
@@ -561,6 +563,7 @@ void rasMsgFree(struct rasMsg* msg);
 void rasConnEnqueueMsg(struct rasConnection* conn, struct rasMsg* msg, size_t msgLen, bool front = false);
 ncclResult_t rasConnSendMsg(struct rasConnection* conn, bool* closed, bool* allSent);
 void rasConnFlushMsgs(struct rasConnection* conn); // [RCCL]
+void rasDiagInitReceived(const struct rasCommId& filter, uint32_t generation); // [RCCL]
 void rasDiagInitCollected(const struct rasDiagnosticsContext* ctx); // [RCCL]
 ncclResult_t rasMsgRecv(struct rasSocket* sock, struct rasMsg** msg, bool* closed);
 ncclResult_t rasMsgHandle(struct rasMsg* msg, struct rasSocket* sock);

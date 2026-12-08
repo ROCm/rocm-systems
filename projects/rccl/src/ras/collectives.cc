@@ -135,7 +135,11 @@ ncclResult_t rasNetSendCollReq(const struct rasCollRequest* req, bool* pAllDone,
     // peers do not have to wait for a timeout.
     if (req->type == RAS_COLL_CONNS) (void)rasCollConnsInit(&reqMod, &reqLen, &coll->data, &coll->nData);
     else if (req->type == RAS_COLL_COMMS) (void)rasCollCommsInit(&reqMod, &reqLen, &coll->data, &coll->nData);
-    else if (req->type == RAS_COLL_DIAG) reqLen = rasCollDataLength(RAS_COLL_DIAG); // [RCCL] Collected below.
+    else if (req->type == RAS_COLL_DIAG) {
+      // [RCCL] The request reached this process. Keep its ranks available while we forward and collect.
+      if (req->diag.hasCommFilter) rasDiagInitReceived(req->diag.commFilter, req->diag.generation);
+      reqLen = rasCollDataLength(RAS_COLL_DIAG);
+    }
   } else {
     // req->type < RAS_COLL_CONNS
     // Add the info to the collective message history.

@@ -126,6 +126,8 @@ bool g_bcProfilerMaskDone = false;
 
 ncclResult_t g_collDiagInitResult = ncclSuccess;
 int g_collDiagInitCalls = 0;
+uint32_t g_receivedGeneration = 0;
+size_t g_enqueuedAtReceipt = 0;
 ncclResult_t g_collDiagMergeResult = ncclSuccess;
 int g_collDiagMergeCalls = 0;
 struct rasCollective* g_lastDiagMergeColl = nullptr;
@@ -146,6 +148,11 @@ void rasMsgHandleBCProfilerMask(struct rasCollRequest** pReq, size_t* pReqLen, b
   ++g_bcProfilerMaskCalls;
   *pReqLen = rasCollDataLength((*pReq)->type);
   *pDone = g_bcProfilerMaskDone;
+}
+
+void rasDiagInitReceived(const struct rasCommId&, uint32_t generation) {
+  g_enqueuedAtReceipt = g_enqueuedMsgs.size();
+  g_receivedGeneration = generation;
 }
 
 ncclResult_t rasCollDiagInit(struct rasCollRequest** pReq, size_t* pReqLen, char** pData, int* pNData) {
@@ -453,6 +460,7 @@ void ResetWholeFileSeams() {
   g_bcDeadPeerDone = g_bcProfilerMaskDone = false;
   g_collDiagInitResult = ncclSuccess;
   g_collDiagInitCalls = 0;
+  g_receivedGeneration = 0;
   g_collDiagMergeResult = ncclSuccess;
   g_collDiagMergeCalls = 0;
   g_lastDiagMergeColl = nullptr;
@@ -796,8 +804,12 @@ TEST_F(RasCollectivesMicrotest, NetSendCollReq_DiagForwardsAndFlushesBeforeLocal
   req.rootId = 5;
   struct rasCollective* coll = nullptr;
   bool allDone = true;
+  req.diag.hasCommFilter = true;
+  req.diag.generation = 17;
   EXPECT_EQ(ncclSuccess, rasNetSendCollReq(&req, &allDone, &coll));
   ASSERT_NE(nullptr, coll);
+  EXPECT_EQ(17u, g_receivedGeneration);
+  EXPECT_EQ(0u, g_enqueuedAtReceipt);
   ASSERT_EQ(2u, g_enqueuedMsgs.size());
   EXPECT_EQ(rasMsgLength(RAS_MSG_COLLREQ) + rasCollDataLength(RAS_COLL_DIAG), g_enqueuedMsgs[0].msgLen);
   EXPECT_EQ(RAS_COLL_DIAG, g_enqueuedMsgs[0].msg->collReq.type);

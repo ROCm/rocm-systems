@@ -117,8 +117,9 @@ of the communicator, not to ``NCCL_DEBUG_FILE``. That process prints the
 header while the communicator is being created. The results and the
 ``completed`` line follow from the RAS thread shortly after, usually after
 the initialization call has returned. When rank 0 queues the request, ranks with RAS enabled keep their
-communicators available for local collection during normal teardown. The wait
-expires 5 seconds times ``NCCL_RAS_TIMEOUT_FACTOR`` after the rank learns the
+communicators available for an incoming request for up to 100 ms after learning
+that it was queued. Once the request reaches a process, its ranks allow local
+collection to finish. The overall window expires 5 seconds times ``NCCL_RAS_TIMEOUT_FACTOR`` after the rank learns the
 request was queued. A lost RAS link can still leave the report incomplete.
 Abort interrupts the wait. If rank 0 disables diagnostics or cannot queue
 the request, the ranks skip the wait.

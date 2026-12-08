@@ -208,7 +208,10 @@ ncclResult_t ncclRasAddRanks(struct rasRankInit* ranks, int nranks) {
 void ncclRasCommExpectDiagnostics(struct ncclComm* comm) {
   std::lock_guard<std::mutex> lock(rasDiagInitMutex);
   if (!comm->rasInitDiagCollected) {
-    auto deadline = std::chrono::steady_clock::now() + std::chrono::nanoseconds(RAS_COLLECTIVE_LEG_TIMEOUT);
+    const auto now = std::chrono::steady_clock::now();
+    const auto deadline = now + std::chrono::nanoseconds(RAS_COLLECTIVE_LEG_TIMEOUT);
+    comm->rasInitDiagDeliveryDeadline =
+      std::min(deadline, now + std::chrono::milliseconds(RAS_DIAG_INIT_DELIVERY_GRACE_MS)).time_since_epoch().count();
     comm->rasInitDiagDeadline = deadline.time_since_epoch().count();
   }
 }
@@ -217,29 +220,47 @@ void ncclRasCommWaitDiagnostics(const struct ncclComm* comm) {
   using Clock = std::chrono::steady_clock;
   std::unique_lock<std::mutex> lock(rasDiagInitMutex);
   if (!comm->rasInitDiagDeadline) return;
-  const auto deadline = Clock::time_point(Clock::duration(comm->rasInitDiagDeadline));
   while (!comm->rasInitDiagCollected) {
+    const auto deadline = Clock::time_point(
+      Clock::duration(comm->rasInitDiagReceived ? comm->rasInitDiagDeadline : comm->rasInitDiagDeliveryDeadline));
     if (comm->abortFlag && COMPILER_ATOMIC_LOAD(comm->abortFlag, std::memory_order_acquire)) return;
     auto now = Clock::now();
     if (now >= deadline) {
-      INFO(NCCL_RAS, "RAS init-time diagnostics did not reach comm 0x%lx in time", (unsigned long)comm->commHash);
+      INFO(NCCL_RAS, "RAS init-time diagnostics timed out %s for comm 0x%lx",
+           comm->rasInitDiagReceived ? "during local collection" : "waiting for delivery",
+           (unsigned long)comm->commHash);
       return;
     }
     rasDiagInitCond.wait_until(lock, std::min(deadline, now + std::chrono::milliseconds(RAS_DIAG_INIT_ABORT_POLL_MS)));
   }
 }
 
-void rasDiagInitCollected(const struct rasDiagnosticsContext* ctx) {
+static void rasDiagInitUpdate(const struct rasDiagnosticsContext* ctx, bool collected) {
   {
     std::lock_guard<std::mutex> commsLock(ncclCommsMutex);
     std::lock_guard<std::mutex> lock(rasDiagInitMutex);
     for (int i = 0; i < nNcclComms; ++i) {
       auto* comm = ncclComms[i];
       if (!comm || !COMPILER_ATOMIC_LOAD(&comm->peerInfoValid, std::memory_order_acquire)) continue;
-      if (rasDiagnosticsCommMatchesContext(ctx, comm)) comm->rasInitDiagCollected = true;
+      if (rasDiagnosticsCommMatchesContext(ctx, comm)) {
+        comm->rasInitDiagReceived = true;
+        if (collected) comm->rasInitDiagCollected = true;
+      }
     }
   }
   rasDiagInitCond.notify_all();
+}
+
+void rasDiagInitReceived(const struct rasCommId& filter, uint32_t generation) {
+  struct rasDiagnosticsContext ctx = {};
+  ctx.hasCommFilter = true;
+  ctx.commFilter = filter;
+  ctx.generation = generation;
+  rasDiagInitUpdate(&ctx, false);
+}
+
+void rasDiagInitCollected(const struct rasDiagnosticsContext* ctx) {
+  rasDiagInitUpdate(ctx, true);
 }
 
 // Requests the RAS thread to run RAS diagnostics for this communicator.

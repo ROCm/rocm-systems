@@ -711,7 +711,10 @@ struct ncclComm {
   struct ncclIntruQueue<struct ncclCommCallback, &ncclCommCallback::next> legacyRegCleanupQueue;
   bool peerInfoValid;
   bool rasRegistered; // Local RAS registration succeeded for this communicator.
-  bool rasInitDiagCollected; // Protected by rasDiagInitMutex, together with the teardown deadline below.
+  // Init diagnostics state and steady_clock deadlines are protected by rasDiagInitMutex.
+  bool rasInitDiagReceived;
+  bool rasInitDiagCollected;
+  int64_t rasInitDiagDeliveryDeadline;
   int64_t rasInitDiagDeadline; // steady_clock ticks, or zero when no wait is armed.
   int minNetCount; // Minimum number of network devices local to a rank
   float minLocalNetBw; // Minimum total network bandwidth local to a GPU

@@ -339,27 +339,63 @@ TEST_F(RasMicrotest, DiagInitWaitWithoutExpectReturnsImmediately) {
   EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::seconds(1));
 }
 
+TEST_F(RasMicrotest, DiagInitMissingDeliveryDoesNotWaitForCollectionTimeout) {
+  DiagInitComm c, unrelated(2);
+  ras_test::InstallNcclComms({&c.comm});
+  g_rasTimeoutFactorNs = [](int64_t) -> int64_t { return 5 * CLOCK_UNITS_PER_SEC; };
+  ncclRasCommExpectDiagnostics(&c.comm);
+  rasDiagInitReceived(unrelated.ctx.commFilter, unrelated.ctx.generation);
+  const auto start = std::chrono::steady_clock::now();
+  ncclRasCommWaitDiagnostics(&c.comm);
+  const auto elapsed = std::chrono::steady_clock::now() - start;
+  EXPECT_LT(elapsed, std::chrono::seconds(1));
+  EXPECT_FALSE(c.comm.rasInitDiagReceived);
+}
+
 TEST_F(RasMicrotest, DiagInitCollectedReleasesAWaitingTeardown) {
   DiagInitComm c;
   ras_test::InstallNcclComms({&c.comm});
   g_rasTimeoutFactorNs = [](int64_t) -> int64_t { return 60 * CLOCK_UNITS_PER_SEC; };
+  // Receipt may precede the bootstrap announcement. Slow local work still gets the collection window.
+  rasDiagInitReceived(c.ctx.commFilter, c.ctx.generation);
+  ASSERT_TRUE(c.comm.rasInitDiagReceived);
   ncclRasCommExpectDiagnostics(&c.comm);
+  const auto start = std::chrono::steady_clock::now();
   std::thread collector([&] {
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
     rasDiagInitCollected(&c.ctx);
   });
-  const auto start = std::chrono::steady_clock::now();
   ncclRasCommWaitDiagnostics(&c.comm);
   const auto elapsed = std::chrono::steady_clock::now() - start;
   collector.join();
+  EXPECT_GE(elapsed, std::chrono::milliseconds(300));
   EXPECT_TRUE(c.comm.rasInitDiagCollected);
   EXPECT_LT(elapsed, std::chrono::seconds(2));
+}
+
+TEST_F(RasMicrotest, DiagInitDeliveryWhileWaitingAllowsSlowCollection) {
+  DiagInitComm c;
+  ras_test::InstallNcclComms({&c.comm});
+  g_rasTimeoutFactorNs = [](int64_t) -> int64_t { return 5 * CLOCK_UNITS_PER_SEC; };
+  ncclRasCommExpectDiagnostics(&c.comm);
+  const auto start = std::chrono::steady_clock::now();
+  std::thread collector([&] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    rasDiagInitReceived(c.ctx.commFilter, c.ctx.generation);
+    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    rasDiagInitCollected(&c.ctx);
+  });
+  ncclRasCommWaitDiagnostics(&c.comm);
+  EXPECT_GE(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(250));
+  collector.join();
 }
 
 TEST_F(RasMicrotest, DiagInitAbortReleasesAWaitingTeardown) {
   DiagInitComm c;
   g_rasTimeoutFactorNs = [](int64_t) -> int64_t { return 60 * CLOCK_UNITS_PER_SEC; };
   ncclRasCommExpectDiagnostics(&c.comm);
+  ras_test::InstallNcclComms({&c.comm});
+  rasDiagInitReceived(c.ctx.commFilter, c.ctx.generation);
   std::thread aborter([&] {
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
     COMPILER_ATOMIC_STORE(&c.abortFlag, 1u, std::memory_order_release);
