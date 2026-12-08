@@ -1392,6 +1392,7 @@ static ncclResult_t rcclTopoNoXgmiGpus(struct ncclTopoSystem* system, bool* noXg
 
 // Single-node, multi-socket AMD x86 (not Zen 1/2) with gfx950 GPUs and no XGMI between them.
 // Zen 1/2 keep the 16 GB/s SYS rate, and one CPU node has no SYS link, so neither matches.
+// A 2-GPU comm has a single peer and does not collapse, while the cap cuts its busbw, so it does not match either.
 // NCCL_MAX_P2P_NCHANNELS left unset: an explicit max is the opt-out from the P2P channel cap.
 static ncclResult_t isSingleNodeAMDCPUMultisocketGFX950System(struct ncclComm* comm, bool* match) {
   *match = false;
@@ -1399,7 +1400,8 @@ static ncclResult_t isSingleNodeAMDCPUMultisocketGFX950System(struct ncclComm* c
   NCCLCHECK(ncclTopoCpuType(comm->topo, &arch, &vendor, &model));
   *match = comm->nNodes == 1 && ncclParamMaxP2pNChannels() == -2 && arch == NCCL_TOPO_CPU_ARCH_X86 &&
            vendor == NCCL_TOPO_CPU_VENDOR_AMD && model != NCCL_TOPO_CPU_MODEL_AMD_ZEN12 &&
-           comm->topo->nodes[CPU].count > 1 && IsArchMatch(comm->topo->nodes[GPU].nodes[0].gpu.gcn, "gfx950");
+           comm->topo->nodes[CPU].count > 1 && IsArchMatch(comm->topo->nodes[GPU].nodes[0].gpu.gcn, "gfx950") &&
+           comm->nRanks > 2;
   if (*match) NCCLCHECK(rcclTopoNoXgmiGpus(comm->topo, match));
   return ncclSuccess;
 }
