@@ -193,6 +193,18 @@ __global__ void LLEpochKernel(uint32_t* epochDev, int epochLen, uint32_t* out) {
 constexpr int kLLEpochMaxGrid = 8;
 constexpr int kLLEpochPad = 16;
 
+__global__ void LLFirstStaleKernel(const uint4* packets, const uint32_t* abortFlag, uint32_t* output) {
+  const unsigned selection = blockIdx.x + 1;
+  const uint32_t* lines[4];
+  bool stale[4];
+  for (unsigned index = 0; index < 4; ++index) {
+    lines[index] = reinterpret_cast<const uint32_t*>(packets + 4 * selection + index);
+    stale[index] = (selection & (1u << index)) != 0;
+  }
+  int spins = dda::common::kDdaSpinsBeforeCheckAbort - 1;
+  output[selection] = dda::common::ddaLLSpinOneStale(lines, stale, 17, {abortFlag}, spins);
+}
+
 } // namespace
 
 class DdaVecElementAdd : public DeviceTestBase {
@@ -388,6 +400,33 @@ TEST_F(DdaVecElementAdd, LLEpochAllCellsSetAcrossGridChanges) {
         ASSERT_EQ(cellsHost[e], 0u) << "cell " << e << " beyond epochLen was written";
       }
       prevFlag = flag;
+    }
+  }
+}
+
+TEST_F(DdaVecElementAdd, LLFirstStaleSelectionAndAbort) {
+  DeviceBuffer<uint4> devicePackets(64);
+  DeviceBuffer<uint32_t> deviceAbort(1);
+  DeviceBuffer<uint32_t> deviceOutput(16);
+  for (bool ready : {true, false}) {
+    std::vector<uint4> packets(64, uint4{0, 0, 0, 0});
+    for (unsigned selection = 1; selection < 16; ++selection) {
+      for (unsigned index = 0; index < 4; ++index) {
+        if ((selection & (1u << index)) != 0) {
+          if (ready) packets[4 * selection + index] = uint4{3, 17, 5, 17};
+          break;
+        }
+      }
+    }
+    devicePackets.copyFrom(packets);
+    deviceAbort.copyFrom(std::vector<uint32_t>{1});
+    deviceOutput.copyFrom(std::vector<uint32_t>(16, 99));
+    LLFirstStaleKernel<<<15, 1>>>(devicePackets.ptr, deviceAbort.ptr, deviceOutput.ptr);
+    syncAndCheck();
+    const auto output = deviceOutput.copyTo();
+    EXPECT_EQ(output[0], 99u);
+    for (unsigned selection = 1; selection < 16; ++selection) {
+      EXPECT_EQ(output[selection], ready ? 1u : 0u) << "mask=" << selection;
     }
   }
 }
