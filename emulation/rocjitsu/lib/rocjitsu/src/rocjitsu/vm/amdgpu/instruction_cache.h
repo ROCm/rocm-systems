@@ -100,6 +100,20 @@ public:
   [[nodiscard, gnu::always_inline]] VmAccessOutcome
   fetch(const GpuVmAccess &access, uint64_t pc, uint8_t *dst, uint32_t byte_count = kFetchBytes) {
     synchronize_coherence_epoch();
+    // The contiguous range remembers which slots have matching tags under
+    // this grant. Still validate its owner before reading the live publication
+    // and revocation counters for every instruction.
+    if (byte_count == kFetchBytes && pc - first_pc_ < pc_count_ &&
+        access.cache_identity() == code_grant_.identity() && code_grant_.covers(pc, kFetchBytes)) {
+      std::memcpy(dst, bytes_ + byte_offset(pc), kFetchBytes);
+      return VmAccessOutcome::Complete;
+    }
+    return fetch_resident(access, pc, dst, byte_count);
+  }
+
+private:
+  RJ_NOINLINE VmAccessOutcome fetch_resident(const GpuVmAccess &access, uint64_t pc, uint8_t *dst,
+                                             uint32_t byte_count) {
     const uint32_t line_offset = static_cast<uint32_t>(pc) & (kLineSize - 1);
     if (access.info().legacy_cache_compatible && byte_count && byte_count <= kLineSize) {
       const uint64_t base = pc & ~uint64_t{kLineSize - 1};
@@ -114,6 +128,11 @@ public:
         const uint32_t bytes = head == byte_count ? kLineSize : 2 * kLineSize;
         if (code_grant_.identity() != access.cache_identity() || !code_grant_.covers(base, bytes)) {
           code_grant_ = access.local_grant_view(base, bytes);
+          pc_count_ = 0;
+          // Acquiring the grant can call back into the frontend.
+          if (!resident(first, base)) {
+            return fetch_miss(access, pc, dst, byte_count);
+          }
         }
         const auto &second = lines_[((base / kLineSize) + 1) & (kNumLines - 1)];
         if (code_grant_ && first.admission_generation == code_grant_.generation() &&
@@ -123,6 +142,15 @@ public:
           // have adjacent bytes, except at the end of the direct-mapped cache.
           const uint32_t pos = byte_offset(pc);
           if (pos + byte_count <= kCacheBytes) {
+            if (byte_count == kFetchBytes) {
+              // Join overlapping or adjacent lines without spanning the
+              // end of the direct-mapped array or any unvalidated gap.
+              if (!pc_count_ || base - first_pc_ > pc_count_ + kFetchBytes - 1 ||
+                  base / kCacheBytes != first_pc_ / kCacheBytes) {
+                first_pc_ = base;
+              }
+              pc_count_ = base - first_pc_ + bytes - kFetchBytes + 1;
+            }
             std::memcpy(dst, bytes_ + pos, byte_count);
           } else {
             for (uint32_t i = 0; i < byte_count; ++i) {
@@ -151,7 +179,6 @@ public:
     return fetch_miss(access, pc, dst, byte_count);
   }
 
-private:
   // Leave the admission and fill loop out of the resident-window path.
   RJ_NOINLINE VmAccessOutcome fetch_miss(const GpuVmAccess &access, uint64_t pc, uint8_t *dst,
                                          uint32_t byte_count) {
@@ -223,6 +250,7 @@ public:
   /// @brief Discard every cached line (s_icache_inv).
   void invalidate_all() {
     ++epoch_;
+    pc_count_ = 0;
     if (has_cached_lines_) {
       for (Line &line : lines_) {
         line.tag = kInvalidTag;
@@ -239,6 +267,7 @@ public:
   void invalidate_for_completion(const VmCacheNamespace &cache_namespace) {
     synchronize_coherence_epoch();
     ++epoch_;
+    pc_count_ = 0;
     if (!has_cached_lines_) {
       return;
     }
@@ -286,9 +315,9 @@ public:
   }
 
 private:
-  void synchronize_coherence_epoch() {
+  [[gnu::always_inline]] void synchronize_coherence_epoch() {
     const uint64_t current_epoch = coherence_->current_instruction_epoch();
-    if (coherence_epoch_ != current_epoch) {
+    if (coherence_epoch_ != current_epoch) [[unlikely]] {
       invalidate_all();
     }
   }
@@ -318,6 +347,7 @@ private:
     }
 
     memory.read_block(line_addr, std::span<uint8_t>(line_data, kLineSize));
+    pc_count_ = 0;
     line.tag = line_addr | kLegacyTag;
     has_cached_lines_ = true;
     return line_data;
@@ -338,6 +368,7 @@ private:
     const VmAccessOutcome outcome = access.read(
         line_addr, std::span<std::byte>(reinterpret_cast<std::byte *>(line_data), kLineSize),
         VmAccessKind::Execute);
+    pc_count_ = 0;
     if (outcome != VmAccessOutcome::Complete) {
       line.tag = kInvalidTag;
       data = nullptr;
@@ -351,6 +382,10 @@ private:
     return VmAccessOutcome::Complete;
   }
 
+  // Valid starting PCs for a complete kFetchBytes window. A new grant,
+  // any fill (including failure) or maintenance discards the range.
+  uint64_t first_pc_ = 0;
+  uint64_t pc_count_ = 0;
   VmLocalGrantView code_grant_;
   Line lines_[kNumLines];
   uint8_t bytes_[kCacheBytes] = {};

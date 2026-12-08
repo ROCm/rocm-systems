@@ -1428,19 +1428,20 @@ if(
     set_tests_properties(cmake.build_path_cache PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    # Exercise the native runtime resolved by the configured Python environment.
-    # Reinstall native changes first, or put an uninstalled build on PATH when
-    # that interpreter has no native runtime installed in its prefix.
+    # Let source-tree tests find the built launcher when Python has no installed runtime.
     add_test(
         NAME PythonApiTest
         COMMAND
-            ${CMAKE_COMMAND} -E env "PYTHONPATH=${PROJECT_SOURCE_DIR}/python"
             ${Python3_EXECUTABLE} -B
-            ${PROJECT_SOURCE_DIR}/python/tests/test_api.py -v
+            ${PROJECT_SOURCE_DIR}/python/tests/run_build_tree.py
     )
     set_tests_properties(
         PythonApiTest
-        PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120
+        PROPERTIES
+            ENVIRONMENT_MODIFICATION
+                "PYTHONPATH=unset:;PATH=path_list_prepend:$<TARGET_FILE_DIR:rocjitsu_bin>"
+            SKIP_RETURN_CODE 77
+            TIMEOUT 120
     )
 endif()
 add_test(
@@ -2004,6 +2005,7 @@ add_executable(
     simd_correctness/vop3p_dot_simd_correctness_test.cpp
     execution_plugin_test.cpp
     execution_plugin_register_hazard_test.cpp
+    race_detector_register_test.cpp
     execution_plugin_register_test.cpp
     execution_plugin_memory_test.cpp
     execution_plugin_race_test.cpp
@@ -2143,17 +2145,19 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         )
     endif()
 endif()
-set(_rj_l2_mutex_cases
-    ReaderRechecksAdmissionAfterWriterEnters
-    WriterWaitsAgainAfterNonzeroCounterWake
-    CoherenceDomainWritersUnderOuterLocks
-    FailedWriterTryReopensReaderAdmission
-    WriterExcludesReadersAndOtherWriters
-    ConcurrentReadersObserveCompleteWriterUpdates
-    PendingWriterClosesAdmissionAndWakesAfterLastReader
-    CollidingReadersOverlapAndWriterWaitsForTheLastOwner
-    ExclusiveUnlockWakesBlockingReaders
-    RepeatedMaintenanceWakesArrivingReaders
+set(_rj_cache_lock_cases
+    L2MaintenanceMutexTest.ReaderRechecksAdmissionAfterWriterEnters
+    L2MaintenanceMutexTest.WriterWaitsAgainAfterNonzeroCounterWake
+    L2MaintenanceMutexTest.CoherenceDomainWritersUnderOuterLocks
+    L2MaintenanceMutexTest.FailedWriterTryReopensReaderAdmission
+    L2MaintenanceMutexTest.WriterExcludesReadersAndOtherWriters
+    L2MaintenanceMutexTest.ConcurrentReadersObserveCompleteWriterUpdates
+    L2MaintenanceMutexTest.PendingWriterClosesAdmissionAndWakesAfterLastReader
+    L2MaintenanceMutexTest.CollidingReadersOverlapAndWriterWaitsForTheLastOwner
+    L2MaintenanceMutexTest.ExclusiveUnlockWakesBlockingReaders
+    L2MaintenanceMutexTest.RepeatedMaintenanceWakesArrivingReaders
+    DistributedSharedMutexTest.ReaderCanReenterWhileItsShardDrains
+    L2CacheThreadingTest.FetchLineReconcilesConcurrentAtomicEpochs
 )
 set(_rj_idle_wakeup_cases
     TerminationTest.RequestExitRacingShutdownIsSafe
@@ -2190,11 +2194,8 @@ endforeach()
 foreach(_idle_wakeup_case IN LISTS _rj_idle_wakeup_cases)
     string(APPEND _rj_gtest_exclusions ":${_idle_wakeup_case}")
 endforeach()
-foreach(_l2_mutex_case IN LISTS _rj_l2_mutex_cases)
-    string(
-        APPEND _rj_gtest_exclusions
-        ":L2MaintenanceMutexTest.${_l2_mutex_case}"
-    )
+foreach(_cache_lock_case IN LISTS _rj_cache_lock_cases)
+    string(APPEND _rj_gtest_exclusions ":${_cache_lock_case}")
 endforeach()
 if(RJ_ENABLE_TSAN)
     # These KFD alias and mapping cases can enter scoped maintenance. The
@@ -2388,16 +2389,16 @@ rj_add_test(
 
 # A failed assertion cannot bound a blocked join or jthread destructor. Give
 # each L2 mutex case its own process timeout in build-tree and installed tests.
-foreach(_l2_mutex_case IN LISTS _rj_l2_mutex_cases)
+foreach(_cache_lock_case IN LISTS _rj_cache_lock_cases)
     rj_add_test(
-        NAME "L2MaintenanceMutexTest.${_l2_mutex_case}"
+        NAME "${_cache_lock_case}"
         COMMAND
             $<TARGET_FILE:rocjitsu_tests>
-            "--gtest_filter=L2MaintenanceMutexTest.${_l2_mutex_case}"
+            "--gtest_filter=${_cache_lock_case}"
         TIMEOUT 30
         INSTALL_COMMAND
             "bin/rocjitsu_tests"
-            "--gtest_filter=L2MaintenanceMutexTest.${_l2_mutex_case}"
+            "--gtest_filter=${_cache_lock_case}"
     )
 endforeach()
 
@@ -3904,7 +3905,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_library(register_observer_probe MODULE register_observer_probe.cpp)
     target_link_libraries(
         register_observer_probe
-        PRIVATE util simdojo_headers rj_arith_headers
+        PRIVATE util simdojo_headers rj_arith_headers rocjitsu_host_arrays
     )
     rj_configure_target(register_observer_probe LIB)
 

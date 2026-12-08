@@ -5486,7 +5486,7 @@ bool VirtualGPU::fillMemory(cl_command_type type, amd::Memory* amdMemory, const 
   }
 
   amdMemory->signalWrite(&dev());
-  return true;
+  return result;
 }
 
 // ================================================================================================
@@ -5641,6 +5641,7 @@ void VirtualGPU::submitBatchMemoryOperation(amd::BatchMemoryOperationCommand& cm
   bool result = blitMgr().batchMemOps(cmd.getParamPtr(), cmd.paramSize(), cmd.count());
   if (!result) {
     LogError("submitBatchMemoryOperation failed!");
+    cmd.setStatus(CL_INVALID_OPERATION);
   }
   profilingEnd();
 }
@@ -6208,6 +6209,11 @@ bool VirtualGPU::submitKernelInternal(const amd::NDRangeContainer& sizes, const 
     if (isGraphCapture) {
       argBuffer = command_->getGraphKernArg(gpuKernel.KernargSegmentByteSize(),
                                             gpuKernel.KernargSegmentAlignment(), dev().index());
+      // A kernel without arguments has a zero-size segment and legitimately gets no buffer
+      if (argBuffer == nullptr && gpuKernel.KernargSegmentByteSize() != 0) {
+        LogError("Couldn't allocate graph kernel arguments!");
+        return false;
+      }
       command_->SetKernelName(gpuKernel.getDemangledName());
     } else {
       argBuffer = reinterpret_cast<address>(

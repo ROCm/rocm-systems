@@ -4,8 +4,10 @@
  */
 
 #include "hipfile.h"
+#include "util.h"
 
 #include <hip/hip_runtime_api.h>
+#include <type_traits>
 
 // On the AMD build these functions are called through the dispatch table in
 // src/amd_detail/api_trace, which expects the runtime implementations to live
@@ -19,8 +21,15 @@ const char    *hipFileGetOpErrorString(hipFileOpError_t status);
 hipFileError_t hipFileGetVersion(unsigned *major, unsigned *minor, unsigned *patch);
 #endif
 
+const char *opErrorString(std::underlying_type_t<hipFileOpError_t> status);
+
+/// @internal
+/// @brief The description of a status, given as its underlying integer value
+///
+/// Takes any value, including ones outside the enum's range of values, which
+/// can't be converted to hipFileOpError_t without undefined behavior.
 const char *
-hipFileGetOpErrorString(hipFileOpError_t status)
+opErrorString(std::underlying_type_t<hipFileOpError_t> status)
 {
     switch (status) {
         case hipFileSuccess:
@@ -102,6 +111,15 @@ hipFileGetOpErrorString(hipFileOpError_t status)
         default:
             return "Unknown hipFile error";
     }
+}
+
+const char *
+hipFileGetOpErrorString(hipFileOpError_t status)
+{
+    // A C caller may pass a status outside the enum's range of values, and an
+    // lvalue-to-rvalue load of such a value as the enum type is undefined
+    // behavior. Read its bits as the underlying integer type instead.
+    return opErrorString(hipFile::enumBits(status));
 }
 
 hipFileError_t

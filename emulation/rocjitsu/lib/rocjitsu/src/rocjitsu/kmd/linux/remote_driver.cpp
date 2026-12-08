@@ -1526,24 +1526,10 @@ int RemoteDriver::send_ioctl(unsigned long request, void *arg,
     auto *va = reinterpret_cast<void *>(va_addr);
     auto length = static_cast<size_t>(size);
 
-    constexpr size_t page_size = 4096;
-    size_t num_pages = (length + page_size - 1) / page_size;
-    std::vector<uint8_t> resident(num_pages);
-    auto mc_rc = syscall(SYS_mincore, va, length, resident.data());
-
     auto *temp =
         static_cast<uint8_t *>(safe_mmap(nullptr, length, PROT_WRITE, MAP_SHARED, backing_fd, 0));
     if (temp != MAP_FAILED) {
-      if (mc_rc == 0) {
-        auto *src = static_cast<uint8_t *>(va);
-        for (size_t i = 0; i < num_pages; ++i) {
-          if (resident[i] & 1) {
-            size_t off = i * page_size;
-            size_t n = std::min(page_size, length - off);
-            std::memcpy(temp + off, src + off, n);
-          }
-        }
-      }
+      (void)copy_resident_host_pages(temp, va, length);
       syscall(SYS_munmap, temp, length);
     }
 
@@ -1710,23 +1696,10 @@ void *RemoteDriver::mmap(void *addr, size_t length, int prot, int flags, off_t o
     if ((flags & MAP_FIXED) && addr != nullptr) {
       auto prot_rc = syscall(SYS_mprotect, addr, length, PROT_READ | PROT_WRITE);
       if (prot_rc == 0) {
-        constexpr size_t page_size = 4096;
-        size_t num_pages = (length + page_size - 1) / page_size;
-        std::vector<uint8_t> page_resident(num_pages);
-        auto mc_rc = syscall(SYS_mincore, addr, length, page_resident.data());
         auto *temp = static_cast<uint8_t *>(
             safe_mmap(nullptr, length, PROT_WRITE, MAP_SHARED, mapping_backing, 0));
         if (temp != MAP_FAILED) {
-          if (mc_rc == 0) {
-            auto *src = static_cast<uint8_t *>(addr);
-            for (size_t i = 0; i < num_pages; ++i) {
-              if (page_resident[i] & 1) {
-                size_t off = i * page_size;
-                size_t n = std::min(page_size, length - off);
-                std::memcpy(temp + off, src + off, n);
-              }
-            }
-          }
+          (void)copy_resident_host_pages(temp, addr, length);
           syscall(SYS_munmap, temp, length);
         }
       }
