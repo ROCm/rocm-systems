@@ -30,6 +30,32 @@ target_include_directories(
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
 
+add_library(rocjitsu_statistics STATIC src/rocjitsu/stats/statistics.cpp)
+set_target_properties(
+    rocjitsu_statistics
+    PROPERTIES POSITION_INDEPENDENT_CODE ON
+)
+target_include_directories(
+    rocjitsu_statistics
+    PUBLIC $<BUILD_INTERFACE:${ROCJITSU_SRC_DIR}>
+)
+target_link_libraries(
+    rocjitsu_statistics
+    PUBLIC util
+    PRIVATE rocjitsu_version Threads::Threads
+)
+rj_configure_target(rocjitsu_statistics WARNINGS HIDDEN)
+
+# Small host-policy owner, usable by analysis without the simulator objects.
+add_library(rocjitsu_host_cpu STATIC src/rocjitsu/base/host_cpu.cpp)
+target_include_directories(rocjitsu_host_cpu PUBLIC ${ROCJITSU_SRC_DIR})
+target_link_libraries(rocjitsu_host_cpu PUBLIC rj_cpu util)
+rj_configure_target(rocjitsu_host_cpu WARNINGS HIDDEN)
+
+# Core headers use caller-owned arrays with out-of-line host operations.
+add_library(rocjitsu_host_arrays INTERFACE)
+target_link_libraries(rocjitsu_host_arrays INTERFACE rj_array rocjitsu_host_cpu)
+
 option(
     RJ_BUILD_CONSAN_COMPILER
     "Build the experimental offline ConSan compiler"
@@ -76,7 +102,12 @@ endforeach()
 # requirement; the simulation library is deliberately absent from the link.
 target_link_libraries(
     rocjitsu_analysis_internal
-    PUBLIC util Threads::Threads simdojo_headers rocjitsu_kernel_descriptor_scan
+    PUBLIC
+        util
+        Threads::Threads
+        simdojo_headers
+        rocjitsu_kernel_descriptor_scan
+        rocjitsu_host_arrays
 )
 set_target_properties(
     rocjitsu_analysis_internal

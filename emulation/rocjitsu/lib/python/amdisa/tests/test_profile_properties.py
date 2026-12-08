@@ -231,6 +231,7 @@ def test_uses_vgpr_msb_indexing(profile, expected):
         (CdnaProfile(), False),
         (Cdna1Profile(), False),
         (Cdna2Profile(), False),
+        (Cdna4Profile(), True),
         (Rdna1Profile(), False),
         (Rdna3Profile(), True),
         (Rdna3_5Profile(), True),
@@ -248,6 +249,7 @@ def test_dpp_inactive_source_policy(profile, expected):
         (CdnaProfile(), False),
         (Cdna1Profile(), False),
         (Cdna2Profile(), False),
+        (Cdna4Profile(), False),
         (Rdna1Profile(), False),
         (Rdna3Profile(), True),
         (Rdna3_5Profile(), True),
@@ -718,7 +720,6 @@ def test_gfx1250_operand_execution_backend_uses_separate_source(tmp_path):
     assert 'Operand::simd_vgpr_base_mut_exec' in operand_exec_cpp
     assert '&Operand::simd_vgpr_base_mut_exec' in operand_exec_cpp
     assert 'backend.simd_vgpr_base_mut != nullptr' in operand_exec_cpp
-    assert 'backend.simd_notify_read64_mut != nullptr' in operand_exec_cpp
     assert 'vgpr_msb_role() == amdgpu::VgprMsbRole::None' in operand_exec_cpp
     assert 'apply_gpr_idx(wf, *off, amdgpu::VgprMsbRole::Dst)' not in operand_exec_cpp
     assert 'execution_backend_registered_' not in operand_exec_cpp
@@ -1382,7 +1383,9 @@ class TestCdna5Profile:
         isa_output = source_root / 'rocjitsu' / 'isa' / 'arch' / 'amdgpu' / 'generated'
 
         helper = (rocjitsu / 'scripts' / 'generate-amdisa.sh').read_text()
-        assert '--include-root "$rocjitsu/lib/rocjitsu/src"' in helper
+        assert '--include-root "$stage"' in helper
+        assert '--isa-output "$stage/' in helper
+        assert '--regenerate-operations' in helper
 
         config = _codegen_config(str(isa_output), include_root=str(source_root))
         assert config.generated_include_base == 'rocjitsu/isa/arch/amdgpu/generated'
@@ -1628,14 +1631,14 @@ def test_operand_errors_are_retained_and_execution_checks_backends(
     body = backend.split('void execute_with_backend(', 1)[1].split(
         'constexpr size_t', 1
     )[0]
-    assert (
-        body.index('ScopedOperandDelegate::active()')
-        < body.index('execution_backend_available()')
-        < body.index('.execute_impl(')
-    )
-    assert 'instruction.src_operand(i)->execution_backend_available()' in body
-    assert 'instruction.dst_operand(i)->execution_backend_available()' in body
-    assert 'InstructionExecutionError::MissingExecutionBackend' in body
+    guard = 'ScopedOperandDelegate::active() && !validate_delegated_operands(instruction, wf)'
+    assert body.index(guard) < body.index('ScopedIsaExecutionBackend scope')
+    checks = backend.split('bool validate_delegated_operands(', 1)[1].split(
+        'template <', 1
+    )[0]
+    assert 'instruction.src_operand(i)->execution_backend_available()' in checks
+    assert 'instruction.dst_operand(i)->execution_backend_available()' in checks
+    assert 'InstructionExecutionError::MissingExecutionBackend' in checks
 
 
 @pytest.mark.parametrize('profile_type', [CdnaProfile, Rdna4Profile])

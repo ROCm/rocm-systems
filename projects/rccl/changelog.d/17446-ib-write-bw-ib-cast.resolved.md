@@ -1,0 +1,1 @@
+* Fixed the `ib_write_bw` network bandwidth diagnostics never running with RCCL's IB-CAST network transport, the default on AMD AINIC (Pollara). The check accepted only IB-type plugins and reported `selected network plugin does not support IB`; it now accepts IB-CAST as well and opens as many queue pairs per connection as IB-CAST does (`NCCL_IB_QPS_PER_CONNECTION`, default 2).

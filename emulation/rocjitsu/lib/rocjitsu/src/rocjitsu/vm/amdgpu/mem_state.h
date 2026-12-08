@@ -61,18 +61,19 @@ enum MemPipelineTag : uint8_t {
   TENSOR_DMA = 4,
 };
 
-/// Host allocation policy for retired ordinary memory instructions. The six
-/// retained vectors in VectorMemState total at most 24 KiB per cache entry
-/// (6 MiB for 256 entries per CU), in addition to the fixed state/decoded object.
-/// Scalar states retain only the two translated buffers. Larger transfers still
-/// execute normally; their capacity is released at retirement.
+/// After synchronous completion, a CU can reuse one scalar and one vector
+/// state across ordinary memory instructions. The two cleared scalar buffers
+/// retain at most 8 KiB in total, and the six vector buffers at most 24 KiB.
+/// This limit applies only to retained capacity. Larger transfers still execute
+/// normally and release oversized buffers at retirement.
 constexpr size_t kMaxRetainedMemoryBufferBytes = 4096;
 
 template <typename Element> void clear_reusable_memory_buffer(std::vector<Element> &buffer) {
-  if (buffer.capacity() > kMaxRetainedMemoryBufferBytes / sizeof(Element))
+  if (buffer.capacity() > kMaxRetainedMemoryBufferBytes / sizeof(Element)) {
     std::vector<Element>().swap(buffer);
-  else
+  } else {
     buffer.clear();
+  }
 }
 
 /// @brief One physical-transfer request prepared from a vector memory operation.
@@ -85,21 +86,11 @@ struct TranslatedMemoryRequest {
   VmDataRoute route = VmDataRoute::Local;
 };
 
-/// @brief Retry state retained by a prepared translated memory instruction.
-///
-/// @details The operation-scoped VM snapshot prevents a root replacement from
-/// splitting one instruction across translation epochs. Request and byte cursors
-/// advance only after completed backing operations, so retrying Unavailable does
-/// not replay stores or already-completed lanes of a vector atomic.
-class TranslatedMemoryProgress {
-public:
-  std::optional<GpuVmAccess> access;
-  std::vector<TranslatedMemoryRequest> requests;
+/// Progress counters and routing decisions reset together before each new issue.
+struct TranslatedMemoryCursor {
   std::optional<uint64_t> nonresident_lanes;
-  std::vector<uint8_t> reordered_data;
   std::size_t request_index = 0;
   std::size_t completed_bytes = 0;
-  VmTransferToken transfer_token;
   uint32_t atomic_lane = 0;
   uint64_t atomic_loaded_value = 0;
   bool initialized = false;
@@ -108,10 +99,33 @@ public:
   // with its VM snapshot and request cursor across retries.
   bool peer_data_route = false;
   bool mixed_local_peer_route = false;
+};
+
+/// @brief Retry state retained by a prepared translated memory instruction.
+///
+/// @details The operation-scoped VM snapshot prevents a root replacement from
+/// splitting one instruction across translation epochs. Request and byte cursors
+/// advance only after completed backing operations, so retrying Unavailable does
+/// not replay stores or already-completed lanes of a vector atomic.
+class TranslatedMemoryProgress : public TranslatedMemoryCursor {
+public:
+  std::optional<GpuVmAccess> access;
+  std::vector<TranslatedMemoryRequest> requests;
+  std::vector<uint8_t> reordered_data;
+  VmTransferToken transfer_token;
+
+  /// Reset operation-specific progress after retirement released ownership.
+  void reset_for_reuse() noexcept {
+    assert(!access && !transfer_token.pending() && requests.empty() && reordered_data.empty());
+    static_assert(std::is_trivially_copyable_v<TranslatedMemoryCursor>);
+    static_cast<TranslatedMemoryCursor &>(*this) = {};
+  }
 
   /// @brief Release the VM epoch at retirement, even if the cache is never hit.
   void retire_for_reuse() {
-    transfer_token = {};
+    if (transfer_token.pending()) {
+      transfer_token.cancel();
+    }
     access.reset();
     clear_reusable_memory_buffer(requests);
     clear_reusable_memory_buffer(reordered_data);
@@ -165,10 +179,8 @@ struct ImageSampleAccess {
   uint64_t mip_blend_mask = 0;
 };
 
-/// @brief Dynamic pipeline state for scalar memory instructions (SMEM).
-class ScalarMemState final : public DynamicInstState {
-public:
-  ScalarMemState() noexcept { tag_ = SCALAR_MEM; }
+/// Per-issue scalar fields, including data returned for masked words.
+struct ScalarMemoryFields {
   uint64_t addr = 0;
   bool request_force_l1_bypass = false;
   bool translation_probe = false; ///< Nonfaulting ATC probe, with no register writeback.
@@ -191,6 +203,12 @@ public:
   uint16_t load_dword_mask = 0xffff;
   uint32_t response_data[16] = {};
   uint32_t store_data[16] = {};
+};
+
+/// @brief Dynamic pipeline state for scalar memory instructions (SMEM).
+class ScalarMemState final : public DynamicInstState, public ScalarMemoryFields {
+public:
+  ScalarMemState() noexcept { tag_ = SCALAR_MEM; }
   TranslatedMemoryProgress translated;
 
   bool retire_for_reuse() noexcept override {
@@ -200,12 +218,11 @@ public:
 
   /// @brief Reset every semantic field while keeping the retired buffer capacity.
   void reset_for_reuse() noexcept {
-    std::vector<TranslatedMemoryRequest> requests = std::move(translated.requests);
-    std::vector<uint8_t> reordered_data = std::move(translated.reordered_data);
-    std::destroy_at(this);
-    ScalarMemState *fresh = std::construct_at(this);
-    fresh->translated.requests = std::move(requests);
-    fresh->translated.reordered_data = std::move(reordered_data);
+    static_assert(std::is_trivially_copyable_v<ScalarMemoryFields>);
+    static constexpr ScalarMemoryFields defaults{};
+    static_cast<ScalarMemoryFields &>(*this) = defaults;
+    translated.reset_for_reuse();
+    tag_ = SCALAR_MEM;
   }
 };
 
@@ -226,8 +243,9 @@ public:
   void assign(size_t count, uint64_t value) {
     if (count <= kInlineCapacity) {
       overflow_.clear();
-      for (size_t i = 0; i < count; ++i)
+      for (size_t i = 0; i < count; ++i) {
         inline_[i] = value;
+      }
       size_ = count;
       return;
     }
@@ -274,21 +292,10 @@ enum class TransposeKind : uint8_t {
   CDNA4_TR_B6 = 9,
 };
 
-/// @brief Dynamic pipeline state for vector memory instructions
-/// (FLAT, MUBUF, MTBUF, DS).
-class VectorMemState final : public DynamicInstState {
-public:
-  VectorMemState(MemPipelineTag pipeline) noexcept {
-    tag_ = pipeline;
-    wait_counter_type = (pipeline == LOCAL_MEM) ? WaitCounterType::LGKMCNT : WaitCounterType::VMCNT;
-  }
-  std::array<uint64_t, 64> per_lane_addr = {};
+/// Per-issue routing, addressing and writeback fields. Keep new fields here so
+/// reuse restores their constructor defaults without moving the payloads.
+struct VectorMemoryFields {
   uint64_t lane_mask = 0;
-  /// Optional per-element lanes requesting memory traffic. Buffer bounds can
-  /// narrow later elements; M0-masked blocks can have arbitrary holes.
-  /// Empty means every element uses lane_mask; otherwise the container has
-  /// exactly num_elems masks and lane_mask is their union.
-  ElementLaneMasks element_lane_masks;
   /// Captured M0 distinguishes preserved block destinations from buffer-OOB
   /// elements, which are zero-filled on load despite requesting no traffic.
   uint32_t block_dword_mask = kUnmaskedBlockDwordMask;
@@ -361,39 +368,13 @@ public:
   uint32_t buffer_components = 0;
   bool buffer_d16 = false;
   bool check_texel_residency = false;
-  std::unique_ptr<TexelStatus> texel_status;
   // Image DMASK packs only enabled shader components into the data tuple.
   // A nonzero mask asks store capture to scatter that tuple back into its
   // original X/Y/Z/W slots before applying image selector/padding semantics.
   uint32_t image_store_component_mask = 0;
-  struct BlockCompressedImage {
-    ImageBlockFormat format{};
-    std::vector<std::array<uint8_t, 64>> texels; // Per-tap in-block texel per lane.
-  };
-  std::unique_ptr<BlockCompressedImage> image_bc;
   bool image_srgb = false;
   std::optional<ImageBlockFormat> image_bc_format;
-  std::array<uint8_t, 64> image_bc_texels{};
   bool image_sampling = false;
-  std::unique_ptr<ImageFeedback> image_status;
-  // Completion supplies the status write mask before the wave can resume.
-  std::unique_ptr<MemoryWaitScoreboard::DeferredWrite> feedback_wait;
-  [[nodiscard]] bool has_feedback_result() const {
-    return texel_status || (image_status && image_status->returns_status()) ||
-           reports_buffer_residency();
-  }
-  [[nodiscard]] uint64_t feedback_write_lanes() const {
-    if (texel_status)
-      return texel_status->written_lanes();
-    if (image_status)
-      return image_status->written_misses() | image_status->written_warnings();
-    return buffer_missing_lanes;
-  }
-
-  std::unique_ptr<BvhIntersectionAccess> bvh;
-  std::unique_ptr<ImageMetadataAccess> image_metadata;
-  std::unique_ptr<GraphicsSampleAccess> graphics_sample;
-  std::unique_ptr<ImageSampleAccess> image_sample;
   // Some accesses use an interleaved ("swizzled") layout: consecutive units
   // of a lane are separated rather than contiguous. Units are 4 bytes for
   // scratch and GFX9 buffers, and 4 or 16 bytes for RDNA buffers.
@@ -456,20 +437,13 @@ public:
   /// Per-lane LDS endpoints of a load or store: per_lane_lds_addr holds the LDS
   /// destination (lds_dst) or source (lds_src) addresses.
   bool lds_per_lane_addr = false;
-  std::array<uint32_t, 64> per_lane_lds_addr = {};
-  /// For lds_src, the leading LDS bytes each lane reads from per_lane_lds_addr:
-  /// the bytes of its source inside the allocation. Bytes past them read zero.
-  /// Zero for lanes that read no LDS.
-  std::array<uint8_t, 64> per_lane_lds_src_bytes = {};
   bool cluster_multicast = false;  ///< Cluster async-to-LDS load: multicast LDS writes by M0 mask.
   uint32_t cluster_mcast_mask = 0; ///< Cluster workgroup destination mask captured at issue time.
   uint64_t issue_pc = 0;           ///< PC at which the instruction was issued (debug).
   // Snapshot dispatch identity at issue time for deferred trace output. The CU
   // is stable for the slot, so its path is materialized only inside log lambdas.
-  uint32_t wg_id = 0; ///< Workgroup ID (for trace output).
-  uint32_t wf_id = 0; ///< Wavefront ID within WG (for trace output).
-  std::vector<uint8_t> response_data;
-  std::vector<uint8_t> store_data;
+  uint32_t wg_id = 0;    ///< Workgroup ID (for trace output).
+  uint32_t wf_id = 0;    ///< Wavefront ID within WG (for trace output).
   uint8_t transpose = 0; ///< Transpose-load kind (0=none, see ds_transpose.h).
 
   /// @brief DS dual-access support.
@@ -497,13 +471,64 @@ public:
 
   bool ds_src2 = false; ///< Atomic operand read from ds2_per_lane_addr at issue.
   bool ds2_active = false;
-  std::array<uint64_t, 64> ds2_per_lane_addr = {};
   uint32_t ds2_dst_reg_base = 0;
+  /// RDNA2 FLAT, SCRATCH or indexed GDS lanes reporting MEM_VIOL on completion.
+  uint64_t address_range_violation_lanes = 0;
+
+  // Keep all zero-initialized lane arrays together for bulk clearing on reuse.
+  std::array<uint64_t, 64> per_lane_addr = {};
+  std::array<uint8_t, 64> image_bc_texels{};
+  std::array<uint32_t, 64> per_lane_lds_addr = {};
+  /// For lds_src, the leading LDS bytes each lane reads from per_lane_lds_addr:
+  /// the bytes of its source inside the allocation. Bytes past them read zero.
+  /// Zero for lanes that read no LDS.
+  std::array<uint8_t, 64> per_lane_lds_src_bytes = {};
+  std::array<uint64_t, 64> ds2_per_lane_addr = {};
+};
+
+/// @brief Dynamic pipeline state for vector memory instructions
+/// (FLAT, MUBUF, MTBUF, DS).
+class VectorMemState final : public DynamicInstState, public VectorMemoryFields {
+public:
+  VectorMemState(MemPipelineTag pipeline) noexcept { initialize_pipeline(pipeline); }
+
+  /// Optional per-element lanes requesting memory traffic. Buffer bounds can
+  /// narrow later elements; M0-masked blocks can have arbitrary holes.
+  /// Empty means every element uses lane_mask; otherwise the container has
+  /// exactly num_elems masks and lane_mask is their union.
+  ElementLaneMasks element_lane_masks;
+  std::unique_ptr<TexelStatus> texel_status;
+  struct BlockCompressedImage {
+    ImageBlockFormat format{};
+    std::vector<std::array<uint8_t, 64>> texels; // Per-tap in-block texel per lane.
+  };
+  std::unique_ptr<BlockCompressedImage> image_bc;
+  std::unique_ptr<ImageFeedback> image_status;
+  // Completion supplies the status write mask before the wave can resume.
+  std::unique_ptr<MemoryWaitScoreboard::DeferredWrite> feedback_wait;
+  std::unique_ptr<BvhIntersectionAccess> bvh;
+  std::unique_ptr<ImageMetadataAccess> image_metadata;
+  std::unique_ptr<GraphicsSampleAccess> graphics_sample;
+  std::unique_ptr<ImageSampleAccess> image_sample;
+  std::vector<uint8_t> response_data;
+  std::vector<uint8_t> store_data;
   std::vector<uint8_t> ds2_store_data;
   std::vector<uint8_t> ds2_response_data;
   TranslatedMemoryProgress translated;
-  /// RDNA2 FLAT, SCRATCH or indexed GDS lanes reporting MEM_VIOL on completion.
-  uint64_t address_range_violation_lanes = 0;
+
+  [[nodiscard]] bool has_feedback_result() const {
+    return texel_status || (image_status && image_status->returns_status()) ||
+           reports_buffer_residency();
+  }
+  [[nodiscard]] uint64_t feedback_write_lanes() const {
+    if (texel_status) {
+      return texel_status->written_lanes();
+    }
+    if (image_status) {
+      return image_status->written_misses() | image_status->written_warnings();
+    }
+    return buffer_missing_lanes;
+  }
 
   /// Visit each transferred physical span in swizzled lanes, with its lane payload offset.
   template <typename Visit> void for_each_swizzled_span(uint64_t lanes, Visit visit) const {
@@ -551,28 +576,13 @@ public:
     return true;
   }
 
-  /// @brief Reset routing, payload, and writeback fields to constructor defaults.
-  /// @details Retirement already cleared the bounded buffers and released all
-  /// VM snapshots. Reconstructing this final, exclusively owned type in place
-  /// preserves constructor defaults without copying a large temporary state.
-  /// Construction cannot throw, and complete same-type replacement preserves
-  /// the acquiring unique_ptr's pointer. No old base/member observers survive
-  /// this boundary; acquire_data() detached the state before calling it.
+  /// Retirement already released all optional owners and cleared the bounded
+  /// vectors. Reset the remaining fields without moving or reconstructing them.
   void reset_for_reuse(MemPipelineTag pipeline) noexcept {
-    std::vector<uint8_t> response = std::move(response_data);
-    std::vector<uint8_t> store = std::move(store_data);
-    std::vector<uint8_t> ds2_response = std::move(ds2_response_data);
-    std::vector<uint8_t> ds2_store = std::move(ds2_store_data);
-    std::vector<TranslatedMemoryRequest> requests = std::move(translated.requests);
-    std::vector<uint8_t> reordered_data = std::move(translated.reordered_data);
-    std::destroy_at(this);
-    VectorMemState *fresh = std::construct_at(this, pipeline);
-    fresh->response_data = std::move(response);
-    fresh->store_data = std::move(store);
-    fresh->ds2_response_data = std::move(ds2_response);
-    fresh->ds2_store_data = std::move(ds2_store);
-    fresh->translated.requests = std::move(requests);
-    fresh->translated.reordered_data = std::move(reordered_data);
+    static_assert(std::is_trivially_copyable_v<VectorMemoryFields>);
+    static_cast<VectorMemoryFields &>(*this) = {};
+    translated.reset_for_reuse();
+    initialize_pipeline(pipeline);
   }
 
   /// Capture the issue-time M0 mask and populate element_lane_masks from the
@@ -584,11 +594,13 @@ public:
     block_dword_mask = mask;
     element_lane_masks.assign(kBlockDwordCount, 0);
     for (uint32_t i = 0; i < kBlockDwordCount; ++i) {
-      if (block_dword_enabled(i))
+      if (block_dword_enabled(i)) {
         element_lane_masks[i] = lane_mask;
+      }
     }
-    if (mask == 0)
+    if (mask == 0) {
       lane_mask = 0;
+    }
   }
 
   /// Whether the captured block mask enables this DWORD. Other instructions
@@ -623,12 +635,15 @@ public:
 
   /// Number of consecutive VGPRs written starting at dst_reg_base.
   [[nodiscard]] uint32_t destination_vgpr_count() const {
-    if (compact_wave64_global_transpose())
+    if (compact_wave64_global_transpose()) {
       return num_elems / 2;
-    if (bvh)
+    }
+    if (bvh) {
       return 4;
-    if (buffer_components)
+    }
+    if (buffer_components) {
       return buffer_d16 ? (buffer_components + 1) / 2 : buffer_components;
+    }
     const uint32_t result_bytes = atomic_op == AtomicOp::NONE ? num_elems * elem_size : elem_size;
     constexpr uint32_t kBytesPerVgpr = sizeof(uint32_t);
     return std::max(1u, (result_bytes + kBytesPerVgpr - 1u) / kBytesPerVgpr);
@@ -638,8 +653,9 @@ public:
   /// offsets into one memory access, including reads with two result words.
   /// Their two-address DS specification also uses only DATA0 for such writes.
   [[nodiscard]] bool has_second_ds_address(rocjitsu::IsaFamily arch, uint64_t lanes) const {
-    if (!ds2_active || !lanes)
+    if (!ds2_active || !lanes) {
       return false;
+    }
     const unsigned lane = std::countr_zero(lanes);
     return !isa_properties(arch).coincident_ds_ignores_data1 ||
            per_lane_addr[lane] != ds2_per_lane_addr[lane];
@@ -651,6 +667,12 @@ public:
   [[nodiscard]] uint32_t ds2_destination_vgpr_count() const {
     return lds_stack_inputs ? 1u : destination_vgpr_count();
   }
+
+private:
+  void initialize_pipeline(MemPipelineTag pipeline) noexcept {
+    tag_ = pipeline;
+    wait_counter_type = (pipeline == LOCAL_MEM) ? WaitCounterType::LGKMCNT : WaitCounterType::VMCNT;
+  }
 };
 
 static_assert(std::is_nothrow_default_constructible_v<ScalarMemState>);
@@ -660,10 +682,13 @@ static_assert(std::is_nothrow_constructible_v<VectorMemState, MemPipelineTag>);
 /// Later architectures suppress the LDS write for lanes that did not request data.
 inline uint64_t lds_destination_write_mask(const VectorMemState &state, rocjitsu::IsaFamily arch) {
   uint64_t mask = arch_is_cdna_4_or_lower(arch) ? state.exec_mask : state.lane_mask;
-  if (state.lds_per_lane_addr)
-    for (uint32_t lane = 0; lane < state.wf_size; ++lane)
-      if (state.per_lane_lds_addr[lane] == kInvalidLdsAddress)
+  if (state.lds_per_lane_addr) {
+    for (uint32_t lane = 0; lane < state.wf_size; ++lane) {
+      if (state.per_lane_lds_addr[lane] == kInvalidLdsAddress) {
         mask &= ~(uint64_t{1} << lane);
+      }
+    }
+  }
   return mask;
 }
 
@@ -675,12 +700,14 @@ inline void prepare_lds_destination(VectorMemState &state, uint32_t allocation_b
   state.lds_base = allocation_base;
   state.lds_per_lane_addr = true;
   const auto allocation = LdsAllocationRange::from_size(allocation_base, allocation_size);
-  if (!state.is_load && !state.lds_dst)
+  if (!state.is_load && !state.lds_dst) {
     state.lds_allocation = allocation; // LDS-to-buffer source, captured with its payload.
+  }
   state.per_lane_lds_addr.fill(kInvalidLdsAddress);
   for (uint32_t lane = 0; lane < state.wf_size; ++lane) {
-    if (!(state.exec_mask & (uint64_t{1} << lane)))
+    if (!(state.exec_mask & (uint64_t{1} << lane))) {
       continue;
+    }
     const int64_t relative = offset + static_cast<int64_t>(lane) * lane_stride;
     const uint64_t address = static_cast<uint64_t>(allocation_base) + relative;
     if (relative < 0 ||

@@ -8,6 +8,7 @@
 #include "fp/div_scale_impl.h"
 #include "fp/float_output.h"
 #include "rj_arith/detail/rj_arith_fp.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <stdint.h>
 
@@ -15,7 +16,7 @@ namespace {
 
 // Rescale division operands and produce scaling conditions for the selected lanes. Reject
 // invalid controls before changing outputs.
-template <int Width, bool Rdna3 = false>
+template <int Width, bool Rdna3 = false, bool Cdna = false>
 int run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d, uint32_t *condition,
         const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
   const uint32_t known = RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B | RJ_ARITH_ALU_NEG_C |
@@ -42,16 +43,16 @@ int run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d, u
     return RJ_ARITH_SUCCESS;
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
-    *condition =
-        rocjitsu::arith::div_scale_x86_64_v4<Width>(exec_mask, mode, d, a, b, c, !Rdna3, flags);
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
+    *condition = rocjitsu::arith::div_scale_x86_64_v4<Width>(exec_mask, mode, d, a, b, c, !Rdna3,
+                                                             flags, !Cdna);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
-    *condition =
-        rocjitsu::arith::div_scale_x86_64_v3<Width>(exec_mask, mode, d, a, b, c, !Rdna3, flags);
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
+    *condition = rocjitsu::arith::div_scale_x86_64_v3<Width>(exec_mask, mode, d, a, b, c, !Rdna3,
+                                                             flags, !Cdna);
     return RJ_ARITH_SUCCESS;
   }
 #endif
@@ -66,7 +67,7 @@ int run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d, u
       cv |= T(c[1][lane]) << 32;
     }
     rocjitsu::arith::DivisionScaleResult<Width> scaled =
-        rocjitsu::arith::division_scale<Width>(av, bv, cv, mode, !Rdna3, flags);
+        rocjitsu::arith::division_scale<Width>(av, bv, cv, mode, !Rdna3, flags, !Cdna);
     result[lane] = scaled.value;
     output_mask |= uint32_t(scaled.post_scale) << lane;
   }
@@ -83,13 +84,13 @@ int run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *const *d, u
 
 // Rescale division operands and produce scaling conditions for Wave64. Reject invalid controls
 // before changing outputs.
-template <int Width, bool Rdna3 = false>
+template <int Width, bool Rdna3 = false, bool Cdna = false>
 int run_wave64(uint64_t flags, uint64_t exec_mask, uint32_t mode, uint32_t *const *d,
                uint64_t *condition, const uint32_t *const *a, const uint32_t *const *b,
                const uint32_t *const *c) {
   uint32_t half_condition = 0;
-  if (int error =
-          run<Width, Rdna3>(flags, 0, mode, nullptr, &half_condition, nullptr, nullptr, nullptr)) {
+  if (int error = run<Width, Rdna3, Cdna>(flags, 0, mode, nullptr, &half_condition, nullptr,
+                                          nullptr, nullptr)) {
     return error;
   }
   uint64_t result_condition = 0;
@@ -103,8 +104,8 @@ int run_wave64(uint64_t flags, uint64_t exec_mask, uint32_t mode, uint32_t *cons
         bv[reg] = b[reg] + half * 32;
         cv[reg] = c[reg] + half * 32;
       }
-      if (int error = run<Width, Rdna3>(flags, uint32_t(exec_mask >> (half * 32)), mode, dest,
-                                        &half_condition, av, bv, cv)) {
+      if (int error = run<Width, Rdna3, Cdna>(flags, uint32_t(exec_mask >> (half * 32)), mode, dest,
+                                              &half_condition, av, bv, cv)) {
         return error;
       }
       result_condition |= uint64_t(half_condition) << (half * 32);
@@ -117,6 +118,33 @@ int run_wave64(uint64_t flags, uint64_t exec_mask, uint32_t mode, uint32_t *cons
   return RJ_ARITH_SUCCESS;
 }
 
+// CDNA keeps ordinary underflow and the quiet-NaN model, ignoring encoded OMOD and CLAMP.
+// bit_exact_strict and bit_exact_strict_with_fp_status are not established for these architectures.
+template <int Width, int Lanes, typename Mask>
+int run_cdna(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d, Mask *condition,
+             const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
+  using namespace rocjitsu::arith;
+  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_LOOSE);
+  constexpr uint64_t controls = RJ_ARITH_ALU_NEG_A | RJ_ARITH_ALU_NEG_B | RJ_ARITH_ALU_NEG_C |
+                                RJ_ARITH_ALU_OMOD_MASK | RJ_ARITH_ALU_CLAMP;
+  constexpr uint64_t fp = RJ_ARITH_FP_ROUND_MASK | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
+                          RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_ARITH_FP_IEEE_MODE |
+                          RJ_ARITH_FP_DX10_CLAMP_OFF;
+  if (int error = validate(flags, mode & ~controls, fp)) {
+    return error;
+  }
+  if ((flags & RJ_ARITH_SEMANTICS_MASK) >= RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT) {
+    return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+  }
+  mode &= ~(RJ_ARITH_ALU_OMOD_MASK | RJ_ARITH_ALU_CLAMP);
+  flags &= ~RJ_ARITH_FP_DX10_CLAMP_OFF;
+  if constexpr (Lanes == 32) {
+    return run<Width, false, true>(flags, exec_mask, uint32_t(mode), d, condition, a, b, c);
+  } else {
+    return run_wave64<Width, false, true>(flags, exec_mask, uint32_t(mode), d, condition, a, b, c);
+  }
+}
+
 } // namespace
 
 // Execute DIV_SCALE_F32 for the selected lanes.
@@ -125,8 +153,7 @@ int rj_arith_v_div_scale_f32_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *const *d,
                                        uint32_t *condition, const uint32_t *const *a,
                                        const uint32_t *const *b, const uint32_t *const *c) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -142,8 +169,7 @@ int rj_arith_v_div_scale_f64_w32_gfx12(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *const *d,
                                        uint32_t *condition, const uint32_t *const *a,
                                        const uint32_t *const *b, const uint32_t *const *c) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -159,8 +185,7 @@ int rj_arith_v_div_scale_f32_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *const *d,
                                        uint64_t *condition, const uint32_t *const *a,
                                        const uint32_t *const *b, const uint32_t *const *c) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -176,8 +201,7 @@ int rj_arith_v_div_scale_f64_w64_gfx12(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *const *d,
                                        uint64_t *condition, const uint32_t *const *a,
                                        const uint32_t *const *b, const uint32_t *const *c) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -192,8 +216,7 @@ int rj_arith_v_div_scale_f64_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 int rj_arith_v_div_scale_f64_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                  uint32_t *const *d, uint32_t *condition, const uint32_t *const *a,
                                  const uint32_t *const *b, const uint32_t *const *c) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -208,8 +231,7 @@ int rj_arith_v_div_scale_f64_w32(uint64_t flags, uint32_t exec_mask, uint64_t in
 int rj_arith_v_div_scale_f64_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                  uint32_t *const *d, uint64_t *condition, const uint32_t *const *a,
                                  const uint32_t *const *b, const uint32_t *const *c) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -224,8 +246,7 @@ int rj_arith_v_div_scale_f64_w64(uint64_t flags, uint64_t exec_mask, uint64_t in
 int rj_arith_v_div_scale_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                  uint32_t *const *d, uint32_t *condition, const uint32_t *const *a,
                                  const uint32_t *const *b, const uint32_t *const *c) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -240,8 +261,7 @@ int rj_arith_v_div_scale_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t in
 int rj_arith_v_div_scale_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                  uint32_t *const *d, uint64_t *condition, const uint32_t *const *a,
                                  const uint32_t *const *b, const uint32_t *const *c) {
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS);
+  flags = rocjitsu::arith::resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
   if (int error = rocjitsu::arith::validate_semantics(flags)) {
     return error;
   }
@@ -249,4 +269,101 @@ int rj_arith_v_div_scale_f32_w64(uint64_t flags, uint64_t exec_mask, uint64_t in
     return RJ_ARITH_ERROR_INVALID_FLAGS;
   }
   return run_wave64<32, true>(flags, exec_mask, instruction_flags, d, condition, a, b, c);
+}
+
+// Rescale CDNA operands and return active condition bits; preserve inactive VGPR lanes.
+int rj_arith_v_div_scale_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        uint32_t *condition, const uint32_t *const *a,
+                                        const uint32_t *const *b, const uint32_t *const *c) {
+  return run_cdna<32, 32>(flags, exec_mask, instruction_flags, d, condition, a, b, c);
+}
+
+// Rescale CDNA operands and return active condition bits; preserve inactive VGPR lanes.
+int rj_arith_v_div_scale_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        uint64_t *condition, const uint32_t *const *a,
+                                        const uint32_t *const *b, const uint32_t *const *c) {
+  return run_cdna<32, 64>(flags, exec_mask, instruction_flags, d, condition, a, b, c);
+}
+
+// Rescale CDNA operands and return active condition bits; preserve inactive VGPR lanes.
+int rj_arith_v_div_scale_f64_w32_gfx942(uint64_t flags, uint32_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        uint32_t *condition, const uint32_t *const *a,
+                                        const uint32_t *const *b, const uint32_t *const *c) {
+  return run_cdna<64, 32>(flags, exec_mask, instruction_flags, d, condition, a, b, c);
+}
+
+// Rescale CDNA operands and return active condition bits; preserve inactive VGPR lanes.
+int rj_arith_v_div_scale_f64_w64_gfx942(uint64_t flags, uint64_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        uint64_t *condition, const uint32_t *const *a,
+                                        const uint32_t *const *b, const uint32_t *const *c) {
+  return run_cdna<64, 64>(flags, exec_mask, instruction_flags, d, condition, a, b, c);
+}
+
+namespace {
+
+// MI350X (gfx950) uses the non-gradual scale-down window and preserves signaling NaNs.
+// Uncaptured OMOD/CLAMP controls are ignored in Compatibility/Loose/mode 1 and rejected in
+// strict modes 2 and 3.
+template <int Width, int Lanes, typename Mask>
+int run_gfx950(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d, Mask *condition,
+               const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c) {
+  using namespace rocjitsu::arith;
+  const uint64_t semantics = flags & RJ_ARITH_SEMANTICS_MASK;
+  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT);
+  if (int error = validate_semantics(flags)) {
+    return error;
+  }
+  if (mode >> 32) {
+    return RJ_ARITH_ERROR_INVALID_FLAGS;
+  }
+  uint32_t dummy = 0;
+  if (int error = run<Width, true, false>(flags, 0, uint32_t(mode), nullptr, &dummy, nullptr,
+                                          nullptr, nullptr)) {
+    return error;
+  }
+  if ((mode & (RJ_ARITH_ALU_OMOD_MASK | RJ_ARITH_ALU_CLAMP)) &&
+      (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+       semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS)) {
+    return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
+  }
+  mode &= ~uint64_t(RJ_ARITH_ALU_OMOD_MASK | RJ_ARITH_ALU_CLAMP);
+  if constexpr (Lanes == 32) {
+    return run<Width, true, false>(flags, exec_mask, uint32_t(mode), d, condition, a, b, c);
+  } else {
+    return run_wave64<Width, true, false>(flags, exec_mask, uint32_t(mode), d, condition, a, b, c);
+  }
+}
+
+} // namespace
+
+int rj_arith_v_div_scale_f32_w32_gfx950(uint64_t flags, uint32_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        uint32_t *condition, const uint32_t *const *a,
+                                        const uint32_t *const *b, const uint32_t *const *c) {
+  return run_gfx950<32, 32>(flags, exec_mask, instruction_flags, d, condition, a, b, c);
+}
+
+int rj_arith_v_div_scale_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        uint64_t *condition, const uint32_t *const *a,
+                                        const uint32_t *const *b, const uint32_t *const *c) {
+  return run_gfx950<32, 64>(flags, exec_mask, instruction_flags, d, condition, a, b, c);
+}
+
+int rj_arith_v_div_scale_f64_w32_gfx950(uint64_t flags, uint32_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        uint32_t *condition, const uint32_t *const *a,
+                                        const uint32_t *const *b, const uint32_t *const *c) {
+  return run_gfx950<64, 32>(flags, exec_mask, instruction_flags, d, condition, a, b, c);
+}
+
+int rj_arith_v_div_scale_f64_w64_gfx950(uint64_t flags, uint64_t exec_mask,
+                                        uint64_t instruction_flags, uint32_t *const *d,
+                                        uint64_t *condition, const uint32_t *const *a,
+                                        const uint32_t *const *b, const uint32_t *const *c) {
+  return run_gfx950<64, 64>(flags, exec_mask, instruction_flags, d, condition, a, b, c);
 }

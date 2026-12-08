@@ -24,6 +24,7 @@ THE SOFTWARE.
 #include <grpcpp/grpcpp.h>
 
 #include <chrono>  // NOLINT
+#include <cstring>
 #include <future>
 #include <utility>
 
@@ -167,7 +168,8 @@ rdc_status_t RdcStandaloneHandler::policy_stream_status(const ::grpc::Status& st
 
 rdc_status_t RdcStandaloneHandler::error_handle(::grpc::Status status, uint32_t rdc_status) {
   if (!status.ok()) {
-    std::cout << status.error_message() << ". Error code:" << status.error_code() << std::endl;
+    std::cout << rdc_escape_text(status.error_message(), false)
+              << ". Error code:" << status.error_code() << std::endl;
     return RDC_ST_CLIENT_ERROR;
   }
 
@@ -384,6 +386,10 @@ rdc_status_t RdcStandaloneHandler::rdc_device_get_attributes(uint32_t gpu_index,
 
   strncpy_with_null(p_rdc_attr->device_name, reply.attributes().device_name().c_str(),
                     RDC_MAX_STR_LENGTH);
+  // An rdcd from before these fields sends none, which read as 0.
+  p_rdc_attr->device_id = reply.attributes().device_id();
+  p_rdc_attr->num_of_compute_units = reply.attributes().num_of_compute_units();
+  p_rdc_attr->target_graphics_version = reply.attributes().target_graphics_version();
 
   return RDC_ST_OK;
 }
@@ -449,6 +455,10 @@ rdc_status_t RdcStandaloneHandler::rdc_group_field_create(uint32_t num_field_ids
                                                           rdc_field_grp_t* rdc_field_group_id) {
   if (!field_ids || !field_group_name || !rdc_field_group_id) {
     return RDC_ST_BAD_PARAMETER;
+  }
+  // As in embedded mode: a field group holds at most this many, and the IDs are not read.
+  if (num_field_ids > RDC_MAX_FIELD_IDS_PER_FIELD_GROUP) {
+    return RDC_ST_MAX_LIMIT;
   }
 
   ::rdc::CreateFieldGroupRequest request;
@@ -709,13 +719,28 @@ rdc_status_t RdcStandaloneHandler::rdc_field_unwatch(rdc_gpu_group_t group_id,
 }
 
 // Diagnostic API
+
+namespace {
+// A progress message of rdcd goes to the caller's callback, as in embedded mode. The library
+// prints nothing.
+void pass_on_progress(const std::string& message, rdc_diag_callback_t* callback) {
+  if (callback != nullptr && callback->callback != nullptr) {
+    std::string text = message;
+    callback->callback(callback->cookie, text.data());
+  }
+}
+}  // namespace
+
 rdc_status_t RdcStandaloneHandler::rdc_diagnostic_run(rdc_gpu_group_t group_id,
                                                       rdc_diag_level_t level, const char* config,
                                                       size_t config_size,
                                                       rdc_diag_response_t* response,
-                                                      rdc_diag_callback_t* /*callback*/) {
+                                                      rdc_diag_callback_t* callback) {
   if (!response) {
     return RDC_ST_BAD_PARAMETER;
+  }
+  if (config != nullptr && config_size != 0) {
+    return RDC_ST_NOT_SUPPORTED;
   }
   ::rdc::DiagnosticRunRequest request;
   ::rdc::DiagnosticRunResponse reply;
@@ -723,8 +748,6 @@ rdc_status_t RdcStandaloneHandler::rdc_diagnostic_run(rdc_gpu_group_t group_id,
 
   request.set_group_id(group_id);
   request.set_level(level);
-  request.set_config(config);
-  request.set_config_size(config_size);
 
   auto reader = stub_->DiagnosticRun(&context, request);
   // for the duration of the DiagnosticRun (multiple tests) - we're stuck in this loop
@@ -732,10 +755,16 @@ rdc_status_t RdcStandaloneHandler::rdc_diagnostic_run(rdc_gpu_group_t group_id,
   // there are 2 optional reply fields:
   // * log - reports messages back during the diagnostic run
   // * response - delivered when the diagnostic run completes
+  // A reply with an error status instead ends a run that failed or was rejected. (A stream
+  // cannot use error_handle(): its status comes in a reply, and the gRPC status at the end.)
+  rdc_status_t run_status = RDC_ST_OK;
   while (reader->Read(&reply)) {
     if (reply.has_log()) {
-      // TODO: Add different logging levels
-      std::cout << "LOG: " << reply.log() << std::endl;
+      pass_on_progress(reply.log(), callback);
+      continue;
+    }
+    if (reply.status() != RDC_ST_OK) {
+      run_status = static_cast<rdc_status_t>(reply.status());
       continue;
     }
     if (reply.has_response()) {
@@ -777,20 +806,18 @@ rdc_status_t RdcStandaloneHandler::rdc_diagnostic_run(rdc_gpu_group_t group_id,
   }
 
   auto status = reader->Finish();
-  if (status.ok()) {
-    RDC_LOG(RDC_DEBUG, "reader status: success!");
-  } else {
-    RDC_LOG(RDC_ERROR, "reader status: failure!");
+  if (!status.ok()) {
+    RDC_LOG(RDC_ERROR, "DiagnosticRun failed: gRPC status " << status.error_code());
+    return RDC_ST_CLIENT_ERROR;
   }
-
-  return RDC_ST_OK;
+  return run_status;
 }
 
 rdc_status_t RdcStandaloneHandler::rdc_test_case_run(rdc_gpu_group_t group_id,
                                                      rdc_diag_test_cases_t test_case,
                                                      const char* config, size_t config_size,
                                                      rdc_diag_test_result_t* to_result,
-                                                     rdc_diag_callback_t* /*callback*/) {
+                                                     rdc_diag_callback_t* callback) {
   if (!to_result) {
     return RDC_ST_BAD_PARAMETER;
   }
@@ -799,12 +826,26 @@ rdc_status_t RdcStandaloneHandler::rdc_test_case_run(rdc_gpu_group_t group_id,
   ::grpc::ClientContext context;
 
   request.set_group_id(group_id);
-  request.set_config(config);
+  if (config != nullptr) {
+    // config_size bytes, as in embedded mode: the configuration needs no terminating NUL.
+    request.set_config(config, config_size);
+  }
   request.set_config_size(config_size);
   request.set_test_case(static_cast<::rdc::DiagnosticTestCaseRunRequest_TestCaseType>(test_case));
 
   auto reader = stub_->DiagnosticTestCaseRun(&context, request);
+  // A reply with a log message reports progress, as in rdc_diagnostic_run(). A reply with an
+  // error status ends a run that failed or was rejected.
+  rdc_status_t run_status = RDC_ST_OK;
   while (reader->Read(&reply)) {
+    if (reply.has_log()) {
+      pass_on_progress(reply.log(), callback);
+      continue;
+    }
+    if (reply.status() != RDC_ST_OK) {
+      run_status = static_cast<rdc_status_t>(reply.status());
+      continue;
+    }
     if (!reply.has_result()) {
       RDC_LOG(RDC_ERROR, "NO TEST_RUN RESULT!");
       continue;
@@ -837,13 +878,11 @@ rdc_status_t RdcStandaloneHandler::rdc_test_case_run(rdc_gpu_group_t group_id,
   }
 
   auto status = reader->Finish();
-  if (status.ok()) {
-    RDC_LOG(RDC_DEBUG, "reader status: success!");
-  } else {
-    RDC_LOG(RDC_ERROR, "reader status: failure!");
+  if (!status.ok()) {
+    RDC_LOG(RDC_ERROR, "DiagnosticTestCaseRun failed: gRPC status " << status.error_code());
+    return RDC_ST_CLIENT_ERROR;
   }
-
-  return RDC_ST_OK;
+  return run_status;
 }
 
 // Control RdcAPI
@@ -942,6 +981,16 @@ rdc_status_t RdcStandaloneHandler::get_mixed_component_version(
   return RDC_ST_OK;
 }
 
+// The integer a caller put in an enum: a value the enum does not define, such as a negative
+// one, is undefined behavior once loaded as the enum, so this copies its bytes.
+template <typename Enum>
+static int32_t enum_value(const Enum& value) {
+  static_assert(sizeof(Enum) == sizeof(int32_t), "a 32-bit enum");
+  int32_t v;
+  std::memcpy(&v, &value, sizeof(v));
+  return v;
+}
+
 // Policy RdcAPI
 rdc_status_t RdcStandaloneHandler::rdc_policy_set(rdc_gpu_group_t group_id, rdc_policy_t policy) {
   ::rdc::SetPolicyRequest request;
@@ -950,11 +999,12 @@ rdc_status_t RdcStandaloneHandler::rdc_policy_set(rdc_gpu_group_t group_id, rdc_
 
   request.set_group_id(group_id);
   auto to_policy = request.mutable_policy();
-  to_policy->set_action(static_cast<::rdc::Policy_Action>(policy.action));
+  to_policy->set_action(static_cast<::rdc::Policy_Action>(enum_value(policy.action)));
 
   auto to_condition = to_policy->mutable_condition();
 
-  to_condition->set_type(static_cast<::rdc::PolicyCondition_Type>(policy.condition.type));
+  to_condition->set_type(
+      static_cast<::rdc::PolicyCondition_Type>(enum_value(policy.condition.type)));
   to_condition->set_value(policy.condition.value);
 
   // call gRPC
@@ -1010,7 +1060,7 @@ rdc_status_t RdcStandaloneHandler::rdc_policy_delete(rdc_gpu_group_t group_id,
   request.set_group_id(group_id);
 
   request.set_condition_type(
-      static_cast<::rdc::DeletePolicyRequest_PolicyConditionType>(condition_type));
+      static_cast<::rdc::DeletePolicyRequest_PolicyConditionType>(enum_value(condition_type)));
 
   // call gRPC
   ::grpc::Status status = stub_->DeletePolicy(&context, request, &reply);
@@ -1304,7 +1354,10 @@ rdc_status_t RdcStandaloneHandler::rdc_health_check(rdc_gpu_group_t group_id,
   request.set_group_id(group_id);
   ::grpc::Status status = stub_->CheckHealth(&context, request, &reply);
   rdc_status_t err_status = error_handle(status, reply.status());
-  if (err_status != RDC_ST_OK) return err_status;
+  // A full response (RDC_ST_MAX_LIMIT) holds the incidents found until then.
+  if (err_status != RDC_ST_OK && (err_status != RDC_ST_MAX_LIMIT || !reply.has_response())) {
+    return err_status;
+  }
 
   auto res = reply.response();
   if (res.incidents_size() > HEALTH_MAX_ERROR_ITEMS) {
@@ -1327,7 +1380,7 @@ rdc_status_t RdcStandaloneHandler::rdc_health_check(rdc_gpu_group_t group_id,
     strncpy_with_null(to_result.error.msg, result.error().msg().c_str(), MAX_HEALTH_MSG_LENGTH);
   }
 
-  return RDC_ST_OK;
+  return err_status;
 }
 
 rdc_status_t RdcStandaloneHandler::rdc_health_clear(rdc_gpu_group_t group_id) {
@@ -1439,6 +1492,7 @@ rdc_status_t RdcStandaloneHandler::rdc_instance_profile_get(
     return err_status;
   }
 
+  profile->resource_type = resource_type;  // the reply describes the resource asked for
   profile->partition_resource = reply.partition_resource();
   profile->num_partitions_share_resource = reply.num_partitions_share_resource();
   return RDC_ST_OK;

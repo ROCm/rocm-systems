@@ -12,14 +12,15 @@ use crate::memory::storage::{Owned, Shared};
 use std::io;
 use std::mem::{offset_of, size_of};
 use std::sync::Mutex;
-use std::sync::atomic::{Ordering, fence};
+use std::sync::atomic::{AtomicBool, Ordering, fence};
 
 use super::memory::{BufferKind, DeviceVm, KfdAllocation};
-use super::{connection, errno, error, native_error, os_memory, sysfs, uapi};
+use super::{connection, drm, errno, error, native_error, os_memory, sysfs, uapi};
 use crate::device::gpu::queue::{
     AqlControlLayout, AqlControlRegion, AqlQueueHeader, MAX_PRIVATE_SEGMENT_BYTES,
     QueueAccessWidth, QueueErrorEvent, QueueParameters, QueuePriority, QueueProducerMode,
     QueueRequest, QueueRingMemory, QueueScratch, QueueTransport, SdmaEngineSelection,
+    serviced_scratch_lanes,
 };
 use crate::memory::AllocationDesc;
 use crate::memory::DeviceAccess;
@@ -47,7 +48,9 @@ const MAX_WRAPPING_INDEX_SAMPLES: usize = 64;
 
 /// Expand a ring-relative native read index into one stable producer window.
 /// Sampling the write index on both sides of the read rejects a concurrent
-/// wrap that would otherwise choose the wrong lap.
+/// wrap that would otherwise choose the wrong lap. Exact expansion requires
+/// less than one ring between publication and native read-index writeback,
+/// even if a completion marker independently proves consumption.
 fn sample_wrapping_indices(
     read_mask: u64,
     mut load_write: impl FnMut() -> u64,
@@ -68,13 +71,34 @@ fn sample_wrapping_indices(
 }
 
 const AQL_CONTROL_SIZE: usize = size_of::<AqlControlLayout>();
+// Keep the native 64-byte AMD user signal and the exception word beyond the
+// complete descriptor, including V2's per-XCC scratch bookkeeping.
+const AQL_INACTIVE_SIGNAL: usize = AQL_CONTROL_SIZE;
+const AQL_INACTIVE_VALUE: usize = AQL_INACTIVE_SIGNAL + 8;
+const AQL_ERROR_PAYLOAD: usize = AQL_INACTIVE_SIGNAL + 64;
+const AQL_CONTROL_EXTENT: usize = AQL_ERROR_PAYLOAD + 8;
 const AQL_WRITE_OFFSET: usize = offset_of!(AqlControlLayout, write_dispatch_id);
 const AQL_READ_OFFSET: usize = offset_of!(AqlControlLayout, read_dispatch_id);
+const AQL_DISPATCH_TIMESTAMPS: u32 = 1 << 3;
 
 const _: () = assert!(size_of::<AqlQueueHeader>() == 40);
 const _: () = assert!(AQL_CONTROL_SIZE == 2304);
 const _: () = assert!(AQL_WRITE_OFFSET == 56);
 const _: () = assert!(AQL_READ_OFFSET == 128);
+
+fn firmware_error(reason: u64) -> Error {
+    let Ok(code) = u32::try_from(reason) else {
+        return error(ErrorKind::Internal, "invalid native queue failure code");
+    };
+    Error::DriverOperation {
+        kind: ErrorKind::Driver,
+        operation: "GPU queue execution",
+        status: crate::NativeStatus {
+            domain: crate::NativeStatusDomain::Firmware,
+            code,
+        },
+    }
+}
 
 /// KFD has one doorbell VMA per device/process. Repeated discovery and concurrent
 /// creation therefore share this mapping through the exact acquired `DeviceVm`.
@@ -427,13 +451,18 @@ impl DoorbellMapping {
         Ok(address)
     }
 
-    fn close(&mut self, kfd: &connection::Kfd) -> Result<(), Error> {
+    fn close_peers(&mut self) -> Result<(), Error> {
         if let Some(handle) = self.handle {
-            for peer in self.peers.iter_mut().rev() {
+            while let Some(peer) = self.peers.last_mut() {
                 peer.close(handle)?;
+                self.peers.pop();
             }
-            self.peers.clear();
         }
+        Ok(())
+    }
+
+    fn close(&mut self, kfd: &connection::Kfd) -> Result<(), Error> {
+        self.close_peers()?;
         self.rollback_device(kfd)?;
         if let Some(storage) = &mut self.storage {
             storage
@@ -464,6 +493,50 @@ impl Drop for DoorbellMapping {
 }
 
 impl Doorbells {
+    /// The session exclusively owns the driver and has stopped admission.
+    /// Its VM bindings can still retain one another through peer doorbells.
+    /// Account for these exact references before unmapping any peer, so an
+    /// abandoned queue or allocation still prevents teardown.
+    pub(super) fn retire_session_peers(devices: &[Shared<DeviceVm>]) -> Result<(), Error> {
+        if devices.iter().all(|vm| Shared::strong_count(vm) == 1) {
+            return Ok(());
+        }
+        for target in devices {
+            let mut internal = 1; // The registry owns one reference.
+            for source in devices {
+                let mapping = source.doorbells.mapping.lock().map_err(|_| {
+                    error(ErrorKind::Internal, "doorbell mapping lock was poisoned")
+                })?;
+                if mapping.as_ref().is_some_and(|mapping| {
+                    mapping
+                        .peers
+                        .iter()
+                        .any(|peer| Shared::ptr_eq(&peer.vm, target))
+                }) {
+                    internal += 1;
+                }
+            }
+            if Shared::strong_count(target) != internal {
+                return Err(error(
+                    ErrorKind::DriverContract,
+                    "retained native VM dependencies prevent session destruction",
+                ));
+            }
+        }
+        // Keep every render VM alive until all peer unmaps succeed, including
+        // reciprocal mappings. A failed unmap keeps its owner for retry.
+        for vm in devices {
+            let mut mapping =
+                vm.doorbells.mapping.lock().map_err(|_| {
+                    error(ErrorKind::Internal, "doorbell mapping lock was poisoned")
+                })?;
+            if let Some(mapping) = mapping.as_mut() {
+                mapping.close_peers()?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn close(&mut self, kfd: &connection::Kfd) -> Result<(), Error> {
         let mapping = self
             .mapping
@@ -800,8 +873,11 @@ struct AqlControl {
     inactive_signal: Option<u64>,
     /// Native event used for queue error notification.
     error_event: Option<QueueErrorEvent>,
-    /// Scratch registers installed in the queue control page.
+    /// Initial or HSA-managed scratch registers. Caller-serviced queues
+    /// update their mapped descriptor directly after publication.
     scratch: Option<ScratchControl>,
+    /// Enables recovery through the queue-owned inactive signal only.
+    scratch_service: bool,
 }
 
 /// PM4-specific control-page offsets and wrapped read-index mask.
@@ -893,6 +969,7 @@ fn validate_aql(
         inactive_signal,
         error_event,
         scratch: validate_scratch(properties, scratch)?,
+        scratch_service: false,
     })
 }
 
@@ -919,6 +996,16 @@ fn validate_sdma(properties: sysfs::KfdQueueProperties, desc: QueueRequest) -> R
 }
 
 impl Request {
+    fn error_offset(&self) -> Option<usize> {
+        if let Some(pm4) = self.pm4 {
+            Some(pm4.error_offset)
+        } else {
+            self.aql
+                .filter(|aql| aql.inactive_signal.is_none() && aql.error_event.is_none())
+                .map(|_| AQL_ERROR_PAYLOAD)
+        }
+    }
+
     #[allow(
         clippy::too_many_lines,
         reason = "validate all queue options before acquiring native resources"
@@ -954,7 +1041,9 @@ impl Request {
             ));
         }
         let (queue_type, aql, pm4) = match desc.parameters {
-            QueueParameters::Pm4 => (0, None, Some(validate_pm4(native, desc, ring_size)?)),
+            QueueParameters::Pm4 | QueueParameters::Pm4Local => {
+                (0, None, Some(validate_pm4(native, desc, ring_size)?))
+            }
             QueueParameters::Aql { .. } if supports_aql(native) => {
                 (2, Some(validate_aql(properties, desc)?), None)
             }
@@ -964,7 +1053,7 @@ impl Request {
                     "native AQL context is not qualified",
                 ));
             }
-            QueueParameters::Sdma => {
+            QueueParameters::Sdma | QueueParameters::SdmaLocal => {
                 validate_sdma(properties, desc)?;
                 (1, None, None)
             }
@@ -997,6 +1086,9 @@ impl Request {
             QueueParameters::Aql { ring_memory, .. }
             | QueueParameters::SdmaByEngine { ring_memory, .. } => ring_memory,
             QueueParameters::Pm4 | QueueParameters::Sdma => QueueRingMemory::System,
+            QueueParameters::Pm4Local | QueueParameters::SdmaLocal => {
+                QueueRingMemory::HostVisibleLocal
+            }
         };
         if ring_memory == QueueRingMemory::HostVisibleLocal
             && native.public_memory_bytes < u64::from(ring_size).div_ceil(page) * page
@@ -1136,7 +1228,9 @@ fn validate_scratch(
         .ok_or_else(|| error(ErrorKind::InvalidData, "invalid shader-engine geometry"))?;
     let maximum_waves = properties
         .compute_units
-        .checked_mul(properties.maximum_scratch_wave_count_per_compute_unit)
+        .div_ceil(shader_engines)
+        .checked_mul(shader_engines)
+        .and_then(|units| units.checked_mul(properties.maximum_scratch_wave_count_per_compute_unit))
         .ok_or_else(|| error(ErrorKind::InvalidData, "scratch-wave limit overflows"))?;
     if scratch.maximum_wave_count > maximum_waves
         || scratch.maximum_wave_count % shader_engines != 0
@@ -1151,16 +1245,19 @@ fn validate_scratch(
         .checked_mul(alignment)
         .and_then(|size| size.checked_mul(u64::from(scratch.maximum_wave_count)))
         .ok_or_else(|| error(ErrorKind::InvalidArgument, "scratch extent overflows"))?;
-    let encoded_waves = scratch.maximum_wave_count
-        / if waves_per_engine {
-            shader_engines
-        } else {
-            properties.xcc_count
-        };
+    // Physical storage includes any padded CU slots. On older targets
+    // the per-XCC register cannot enable more than the active wave count.
+    let encoded_waves = if waves_per_engine {
+        scratch.maximum_wave_count / shader_engines
+    } else {
+        let active =
+            properties.compute_units * properties.maximum_scratch_wave_count_per_compute_unit;
+        (scratch.maximum_wave_count / properties.xcc_count).min(active)
+    };
     if required > scratch.byte_length
         || wave_units > wave_size_limit
         || encoded_waves > 0x0fff
-        || (!waves_per_engine && scratch.maximum_wave_count % properties.xcc_count != 0)
+        || (!waves_per_engine && encoded_waves % properties.shader_engine_count_per_xcc != 0)
         || scratch.byte_length / u64::from(properties.xcc_count) > u64::from(u32::MAX)
         || scratch.byte_length % u64::from(properties.xcc_count) != 0
         || scratch.device_address >> 48 != 0
@@ -1286,13 +1383,14 @@ fn initialize_aql_control(
     storage: &mut KfdAllocation,
     request: &Request,
     ring_address: u64,
+    control_address: u64,
     apertures: (u64, u64),
 ) -> Result<(), Error> {
     let aql = request
         .aql
         .as_ref()
         .ok_or_else(|| error(ErrorKind::Internal, "missing AQL control description"))?;
-    let mut bytes = [0_u8; AQL_CONTROL_SIZE];
+    let mut bytes = [0_u8; AQL_CONTROL_EXTENT];
     let read_offset = u32::try_from(AQL_READ_OFFSET)
         .map_err(|_| error(ErrorKind::Internal, "AQL read offset is not representable"))?;
     put_u32(
@@ -1348,13 +1446,16 @@ fn initialize_aql_control(
         offset_of!(AqlControlLayout, read_dispatch_id_field_base_byte_offset),
         read_offset,
     );
-    if let Some(signal) = aql.inactive_signal {
-        put_u64(
-            &mut bytes,
-            offset_of!(AqlControlLayout, queue_inactive_signal),
-            signal,
-        );
-    }
+    let signal = aql.inactive_signal.unwrap_or_else(|| {
+        // AMD_SIGNAL_KIND_USER, initially zero with no event mailbox.
+        put_u64(&mut bytes, AQL_INACTIVE_SIGNAL, 1);
+        control_address + AQL_INACTIVE_SIGNAL as u64
+    });
+    put_u64(
+        &mut bytes,
+        offset_of!(AqlControlLayout, queue_inactive_signal),
+        signal,
+    );
     put_aql_scratch(&mut bytes, aql.properties.target_profile, aql.scratch);
     storage.write_bytes(0, &bytes)
 }
@@ -1594,10 +1695,10 @@ fn initialize_queue_context(
             })?;
             storage.write_bytes(offset + 24, &error_event.payload_address.to_ne_bytes())?;
             storage.write_bytes(offset + 32, &event_id.to_ne_bytes())?;
-        } else if let Some(pm4) = request.pm4 {
+        } else if let Some(error_offset) = request.error_offset() {
             storage.write_bytes(
                 offset + 24,
-                &(pointer_device_address + pm4.error_offset as u64).to_ne_bytes(),
+                &(pointer_device_address + error_offset as u64).to_ne_bytes(),
             )?;
         }
     }
@@ -1621,16 +1722,23 @@ pub(crate) struct KfdQueue {
     vm: Shared<DeviceVm>,
     /// Ring, index/control, and optional EOP allocations.
     backing: [Option<Owned<KfdAllocation>>; 3],
+    /// Private GPU mapping invalidated after removal to flush outstanding
+    /// accesses while every queue-reachable mapping is still live.
+    retirement_flush: Option<Owned<KfdAllocation>>,
     /// Compute context backing retained through native destruction.
     context: Option<QueueContext>,
     /// Exact context geometry accepted at creation.
     compute: Option<ComputeStorage>,
     /// Additional VMs with mappings of this queue transport.
     peer_mappings: Mutex<Vec<QueuePeerMapping>>,
+    /// Placement determines whether index words may be read after device loss.
+    control_memory: QueueRingMemory,
     /// Read index location within the control allocation.
     read_offset: usize,
     /// Write index location within the control allocation.
     write_offset: usize,
+    /// KFD exception payload in the control allocation, when queue-owned.
+    error_offset: Option<usize>,
     /// AQL-specific control state when this is a compute queue.
     aql: Option<AqlControl>,
     /// Native read-index wrap mask for narrow counters.
@@ -1649,6 +1757,9 @@ pub(crate) struct KfdQueue {
     retirement_callback: RetirementCallbackState,
     /// A native result was ambiguous, so backing cannot be reused.
     uncertain: bool,
+    /// Failed descriptor reconfiguration blocks further updates. The queue
+    /// identifier remains owned for removal.
+    descriptor_failed: AtomicBool,
     /// Cached transport addresses and queue properties.
     info: QueueTransport,
 }
@@ -1722,9 +1833,11 @@ impl KfdQueue {
             ring.fill_records(&packet, request.ring_size as usize / packet.len())?;
         }
         if local_ring {
-            // A public VRAM CPU mapping may be write-combined. Drain ring
-            // initialization stores before KFD can schedule this queue.
-            fence(Ordering::SeqCst);
+            // Drain write-combined stores and read back the last ring word
+            // to complete posted PCIe writes before KFD can enable the queue.
+            let last = ring.queue_word(request.ring_size as usize - size_of::<u64>())?;
+            crate::device::gpu::queue::order_host_readback();
+            let _ = last.load(Ordering::Acquire);
         }
         let mut pointers = allocate(
             page,
@@ -1747,7 +1860,7 @@ impl KfdQueue {
         let pointer_host_address = pointers.host_address()?;
         let pointer_device_address = pointers.device_address(&vm)?;
         if request.aql.is_some()
-            && (page < AQL_CONTROL_SIZE as u64
+            && (page < AQL_CONTROL_EXTENT as u64
                 || pointer_host_address % 256 != 0
                 || pointer_host_address.checked_add(AQL_CONTROL_SIZE).is_none())
         {
@@ -1807,6 +1920,7 @@ impl KfdQueue {
                 &mut pointers,
                 request,
                 ring_device_address,
+                pointer_device_address,
                 vm.queue_apertures(),
             )?;
             (AQL_READ_OFFSET, AQL_WRITE_OFFSET)
@@ -1874,14 +1988,22 @@ impl KfdQueue {
             args.control_stack_size = compute.control_stack_size;
         }
 
+        let retirement_flush = allocate(
+            page,
+            BufferKind::PrivateGtt,
+            DeviceAccess::READ | DeviceAccess::WRITE,
+        )?;
         let mut queue = Owned::new(Self {
             vm,
             backing: [Some(ring), Some(pointers), eop],
+            retirement_flush: Some(retirement_flush),
             context,
             compute: request.compute,
             peer_mappings: Mutex::new(Vec::new()),
+            control_memory: request.control_memory,
             read_offset,
             write_offset,
+            error_offset: request.error_offset(),
             aql: request.aql,
             read_index_mask: request.pm4.map(|pm4| pm4.read_mask),
             doorbell_offset: 0,
@@ -1891,13 +2013,17 @@ impl KfdQueue {
             destroying: false,
             retirement_callback: RetirementCallbackState::Pending,
             uncertain: false,
+            descriptor_failed: AtomicBool::new(false),
             info,
         })?;
+        // An unwind inside CREATE must retain the same backing as a copy fault.
+        queue.uncertain = true;
         let result = queue.vm.kfd().create_queue(&mut args);
         if result.is_ok() {
             // Zero is a valid native queue ID. Only successful CREATE transfers
             // the returned ID; a copy fault may conceal an entirely different ID.
             queue.id = Some(args.queue_id);
+            queue.uncertain = false;
         } else {
             queue.uncertain = result
                 .as_ref()
@@ -1969,11 +2095,30 @@ impl KfdQueue {
         self.info().map(|_| ())
     }
     pub(crate) fn progress(&self) -> Result<(u64, u64), Error> {
-        self.check()?;
+        self.check_transport()?;
+        self.sample_indices()
+    }
+
+    pub(crate) fn publication_consumed(&self) -> bool {
+        // retire_execution can lose the ID and its private flush page, but
+        // only destruction can release the control allocation. As for normal
+        // destruction, avoid a lost device's local aperture. Never query or
+        // remove the possibly recycled ID to check these retained words.
+        !self.destroying
+            && self.vm.kfd().check_process().is_ok()
+            && (self.control_memory == QueueRingMemory::System || !self.vm.has_latched_loss())
+            && self
+                .sample_indices()
+                .is_ok_and(|(read, write)| read == write)
+    }
+
+    /// Called in the owning process while the control allocation is readable.
+    fn sample_indices(&self) -> Result<(u64, u64), Error> {
         let pointers = self.backing[1]
             .as_ref()
             .ok_or_else(|| error(ErrorKind::Internal, "queue pointer backing is missing"))?;
-        let (read, write) = pointers.queue_indices(self.read_offset, self.write_offset)?;
+        let read = pointers.queue_word(self.read_offset)?;
+        let write = pointers.queue_word(self.write_offset)?;
         if let Some(mask) = self.read_index_mask {
             sample_wrapping_indices(
                 mask,
@@ -1986,8 +2131,46 @@ impl KfdQueue {
         }
     }
 
+    pub(crate) fn query_vm_fault(&self) -> Result<bool, Error> {
+        self.check_transport()?;
+        drm::query_vm_fault(self.vm.render()?)
+            .map_err(|e| native_error("AMDGPU_INFO_GPUVM_FAULT", e))
+    }
+
+    pub(crate) fn execution_status(&self) -> Result<(), Error> {
+        self.check_transport()?;
+        let pointers = self.backing[1]
+            .as_ref()
+            .ok_or_else(|| error(ErrorKind::Internal, "queue pointer backing is missing"))?;
+        if let Some(offset) = self.error_offset {
+            let payload = pointers.queue_word(offset)?.load(Ordering::Acquire);
+            if payload != 0 {
+                // kfd_dbg_trap_exception_code uses bit (code - 1). Device
+                // and process exceptions take precedence over queue bits.
+                const DEVICE_PROCESS: u64 = (0x1f << 31) | (3 << 47);
+                const QUEUE: u64 = 0x3f | (7 << 15) | (0xf << 19) | (3 << 29);
+                if payload & DEVICE_PROCESS != 0 {
+                    return Err(error(ErrorKind::DeviceLost, "KFD device exception"));
+                }
+                if payload & !QUEUE != 0 {
+                    return Err(error(ErrorKind::Internal, "unknown KFD exception"));
+                }
+                return Err(firmware_error(payload));
+            }
+        }
+        if let Some(aql) = self.aql.filter(|aql| aql.inactive_signal.is_none()) {
+            let reason = pointers
+                .queue_word(AQL_INACTIVE_VALUE)?
+                .load(Ordering::Acquire);
+            if reason != 0 && !(aql.scratch_service && serviced_scratch_lanes(reason).is_some()) {
+                return Err(firmware_error(reason));
+            }
+        }
+        Ok(())
+    }
+
     /// Disconnects or reconnects while preserving ring identity and scheduling priority.
-    fn scratch_scheduling(&mut self, percentage: u32) -> Result<(), Error> {
+    fn update_scheduling(&self, percentage: u32) -> Result<(), Error> {
         let id = self
             .id
             .ok_or_else(|| error(ErrorKind::Unsupported, "queue has no native identifier"))?;
@@ -1997,25 +2180,194 @@ impl KfdQueue {
                 "queue ring size exceeds native field",
             )
         })?;
-        let result = self.vm.kfd().update_queue(&mut uapi::UpdateQueue {
-            ring_address: self.info.ring_device_address,
-            queue_id: id,
-            ring_size,
-            percentage,
-            priority: self.priority,
-        });
-        if let Err(source) = result {
+        self.vm
+            .kfd()
+            .update_queue(&mut uapi::UpdateQueue {
+                ring_address: self.info.ring_device_address,
+                queue_id: id,
+                ring_size,
+                percentage,
+                priority: self.priority,
+            })
+            .map_err(|source| native_error("AMDKFD_IOC_UPDATE_QUEUE", source))
+    }
+
+    fn scratch_scheduling(&mut self, percentage: u32) -> Result<(), Error> {
+        if let Err(failure) = self.update_scheduling(percentage) {
             // UPDATE may have disconnected the queue before failing. Do not
             // let teardown or a later caller infer that old scratch retired.
             self.uncertain = true;
-            return Err(native_error("scratch AMDKFD_IOC_UPDATE_QUEUE", source));
+            return Err(failure);
+        }
+        Ok(())
+    }
+
+    /// Installs an optional CP notification mailbox in the queue's coherent
+    /// USER signal before first publication. The independent KFD exception
+    /// payload stays enabled for callers that also poll queue status.
+    pub(crate) fn enable_scratch_service(
+        &mut self,
+        event: Option<(u64, u32)>,
+    ) -> Result<usize, Error> {
+        self.check_transport()?;
+        if !self.active
+            || self.control_memory != QueueRingMemory::System
+            || self.progress()? != (0, 0)
+        {
+            return Err(error(
+                ErrorKind::Unsupported,
+                "scratch service requires an unpublished queue",
+            ));
+        }
+        let aql = self
+            .aql
+            .as_mut()
+            .filter(|aql| {
+                !aql.scratch_service && aql.inactive_signal.is_none() && aql.error_event.is_none()
+            })
+            .ok_or_else(|| {
+                error(
+                    ErrorKind::Unsupported,
+                    "scratch service requires a queue-owned signal",
+                )
+            })?;
+        let pointers = self.backing[1]
+            .as_mut()
+            .ok_or_else(|| error(ErrorKind::Internal, "queue control backing is missing"))?;
+        let address = pointers.queue_word(AQL_INACTIVE_VALUE)?.as_ptr() as usize;
+        if let Some((mailbox, context)) = event {
+            if mailbox == 0 || context == 0 {
+                return Err(error(ErrorKind::InvalidArgument, "incomplete CP event"));
+            }
+            pointers.write_bytes(AQL_INACTIVE_SIGNAL + 16, &mailbox.to_ne_bytes())?;
+            pointers.write_bytes(AQL_INACTIVE_SIGNAL + 24, &context.to_ne_bytes())?;
+        }
+        aql.scratch_service = true;
+        Ok(address)
+    }
+
+    /// Only the serialized service writer accesses these descriptor fields.
+    /// Status queries and packet publication may use other words concurrently.
+    #[allow(unsafe_code)]
+    pub(crate) unsafe fn update_serviced_scratch(
+        &self,
+        scratch: Option<QueueScratch>,
+    ) -> Result<(), Error> {
+        self.execution_status()?;
+        let aql = self
+            .aql
+            .filter(|aql| aql.scratch_service)
+            .ok_or_else(|| error(ErrorKind::Unsupported, "scratch service is disabled"))?;
+        if !self.active || self.descriptor_failed.load(Ordering::Acquire) {
+            return Err(error(
+                ErrorKind::Unsupported,
+                "queue cannot be reconfigured",
+            ));
+        }
+        let notification = self.backing[1]
+            .as_ref()
+            .ok_or_else(|| error(ErrorKind::Internal, "queue control backing is missing"))?
+            .queue_word(AQL_INACTIVE_VALUE)?;
+        let reason = notification.load(Ordering::Acquire);
+        let region = self
+            .info
+            .aql_control
+            .ok_or_else(|| error(ErrorKind::Internal, "AQL control mapping is missing"))?;
+        let control = validate_scratch(aql.properties, scratch)?;
+        let mut bytes = [0; offset_of!(AqlControlLayout, scratch_last_used_index)];
+        put_aql_scratch(&mut bytes, aql.properties.target_profile, control);
+        if let Some(scratch) = scratch {
+            if serviced_scratch_lanes(reason) != Some(scratch.lanes_per_wave) {
+                return Err(error(
+                    ErrorKind::InvalidArgument,
+                    "scratch pause does not match replacement",
+                ));
+            }
+        } else {
+            if reason != 0 {
+                return Err(error(ErrorKind::Busy, "scratch pause is pending"));
+            }
+            // SAFETY: The caller joined execution and excludes publication
+            // and other service writers. Repeating a trim needs no ioctl.
+            let layout = region.host_base() as *const AqlControlLayout;
+            if unsafe {
+                std::ptr::addr_of!((*layout).scratch_wave64_lane_byte_size).read_volatile()
+            } == 0
+            {
+                return Ok(());
+            }
+            self.descriptor_failed.store(true, Ordering::Release);
+            self.update_scheduling(0)?;
+        }
+        // SAFETY: CP paused or was disconnected. Copy only the scratch
+        // fields, leaving the queue properties, notification and indices
+        // untouched. All fallible resume validation preceded this write.
+        let start = offset_of!(AqlControlLayout, compute_tmpring_size);
+        let end = offset_of!(AqlControlLayout, queue_properties);
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                bytes.as_ptr().add(start),
+                (region.host_base() as *mut u8).add(start),
+                end - start,
+            );
+        }
+        if scratch.is_some() {
+            notification.store(0, Ordering::Release);
+        } else {
+            fence(Ordering::SeqCst);
+            self.update_scheduling(100)?;
+            self.descriptor_failed.store(false, Ordering::Release);
+        }
+        Ok(())
+    }
+
+    /// The caller has joined all work and excludes other descriptor writers.
+    #[allow(unsafe_code)]
+    pub(crate) unsafe fn set_dispatch_timestamps(&self, enabled: bool) -> Result<(), Error> {
+        self.check_transport()?;
+        if !self.active || self.descriptor_failed.load(Ordering::Acquire) {
+            return Err(error(
+                ErrorKind::Unsupported,
+                "queue cannot be reconfigured",
+            ));
+        }
+        let control = self.info.aql_control.ok_or_else(|| {
+            error(
+                ErrorKind::Unsupported,
+                "dispatch timestamps require an AQL queue",
+            )
+        })?;
+        let properties = control.properties_host_address() as *mut u32;
+        // SAFETY: The retained AQL control region guarantees size and alignment.
+        // The caller excludes other descriptor writers and packet processing.
+        let current = unsafe { properties.read_volatile() };
+        if (current & AQL_DISPATCH_TIMESTAMPS != 0) == enabled {
+            return Ok(());
+        }
+        // CP caches properties after publication. Disconnect and reconnect
+        // the same queue to reload them, preserving ring identity and scratch.
+        let reload = self.progress()?.1 != 0;
+        if reload {
+            self.descriptor_failed.store(true, Ordering::Release);
+            self.update_scheduling(0)?;
+        }
+        // SAFETY: This word is exclusively writable before first publication
+        // or after the successful native disconnect above.
+        unsafe { properties.write_volatile(current ^ AQL_DISPATCH_TIMESTAMPS) };
+        fence(Ordering::SeqCst);
+        if reload {
+            self.update_scheduling(100)?;
+            self.descriptor_failed.store(false, Ordering::Release);
         }
         Ok(())
     }
 
     pub(crate) fn enable_async_scratch(&mut self) -> Result<(), Error> {
         self.check()?;
-        if !self.active || self.aql.is_none() || self.progress()? != (0, 0) {
+        if !self.active
+            || self.aql.is_none_or(|aql| aql.scratch_service)
+            || self.progress()? != (0, 0)
+        {
             return Err(error(
                 ErrorKind::Busy,
                 "scratch bookkeeping requires an unpublished AQL queue",
@@ -2115,6 +2467,12 @@ impl KfdQueue {
     #[allow(unsafe_code)]
     pub(crate) fn set_scratch(&mut self, scratch: Option<QueueScratch>) -> Result<(), Error> {
         self.check()?;
+        if self.aql.is_some_and(|aql| aql.scratch_service) {
+            return Err(error(
+                ErrorKind::Unsupported,
+                "queue uses caller-serviced scratch",
+            ));
+        }
         if self.active && self.aql.as_ref().is_some_and(|aql| aql.scratch.is_some()) {
             let control = self
                 .info
@@ -2251,12 +2609,32 @@ impl KfdQueue {
 }
 
 impl KfdQueue {
-    pub(crate) fn info(&self) -> Result<QueueTransport, Error> {
-        self.vm.check()?;
+    /// Reads established state only. Status callers must not take the
+    /// shared event lock or consume another frontend's native observation.
+    fn check_transport(&self) -> Result<(), Error> {
+        self.vm
+            .kfd()
+            .check_process()
+            .map_err(|source| native_error("KFD queue process check", source))?;
+        if self.vm.has_latched_loss() {
+            return Err(error(ErrorKind::DeviceLost, "KFD reported device loss"));
+        }
         if self.destroying || self.uncertain || self.id.is_none() {
             return Err(error(
                 ErrorKind::Unsupported,
                 "queue transport is no longer available",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn info(&self) -> Result<QueueTransport, Error> {
+        self.check_transport()?;
+        self.vm.check()?;
+        if self.descriptor_failed.load(Ordering::Acquire) {
+            return Err(error(
+                ErrorKind::Unsupported,
+                "queue descriptor update failed",
             ));
         }
         Ok(self.info)
@@ -2407,25 +2785,22 @@ impl KfdQueue {
         self.destroy_with_retained_transport(&mut || {})
     }
 
-    pub(crate) fn destroy_with_retained_transport(
-        &mut self,
-        callback: &mut dyn FnMut(),
-    ) -> Result<(), Error> {
+    pub(crate) fn retire_execution(&mut self) -> Result<(), Error> {
         self.vm
             .kfd()
             .check_process()
-            .map_err(|source| native_error("KFD queue destroy", source))?;
-        if self.active && !self.destroying && !self.uncertain && self.id.is_some() {
-            match self.progress() {
-                Ok((read, write)) if read != write => {
-                    return Err(error(ErrorKind::Busy, "queue still has published work"));
-                }
-                Ok(_) => (),
-                Err(e) if e.kind() == ErrorKind::DeviceLost => (),
-                Err(e) => return Err(e),
-            }
+            .map_err(|source| native_error("KFD queue retirement", source))?;
+        if self.destroying {
+            return Err(error(ErrorKind::Unsupported, "queue destruction has begun"));
         }
-        self.destroying = true;
+        let result = self.remove_native_queue();
+        // Explicit retirement is a one-shot operation, even for native
+        // failures that ordinary resource destruction could retry.
+        self.uncertain = result.is_err();
+        result
+    }
+
+    fn remove_native_queue(&mut self) -> Result<(), Error> {
         if self.uncertain {
             return Err(error(
                 ErrorKind::DriverContract,
@@ -2433,6 +2808,7 @@ impl KfdQueue {
             ));
         }
         if let Some(id) = self.id {
+            self.uncertain = true;
             if let Err(source) = self.vm.kfd().destroy_queue(id) {
                 // KFD can return ETIME/EIO after removing the queue and making
                 // its ID reusable. Replay only errors whose paths retain it.
@@ -2446,10 +2822,43 @@ impl KfdQueue {
             // Backing cleanup may fail. Clear the released ID first so that a
             // later cleanup attempt cannot destroy another queue reusing it.
             self.id = None;
+            self.active = false;
+            self.uncertain = false;
         }
-        // A successful native DESTROY ends GPU access, while the control BO
-        // remains mapped until the backing loop below. Retain this one-shot
-        // boundary across retries after a later cleanup failure.
+        // As in HRX System's KFD queue plan, unmapping this private page
+        // forces the VM TLB flush before any reachable address is released.
+        if let Some(trigger) = &mut self.retirement_flush {
+            trigger.free()?;
+            self.retirement_flush = None;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn destroy_with_retained_transport(
+        &mut self,
+        callback: &mut dyn FnMut(),
+    ) -> Result<(), Error> {
+        self.vm
+            .kfd()
+            .check_process()
+            .map_err(|source| native_error("KFD queue destroy", source))?;
+        // Loss cannot prove consumption. System-memory indices remain
+        // readable, but a lost device's local aperture may be inaccessible.
+        if self.active
+            && !self.destroying
+            && !self.uncertain
+            && self.id.is_some()
+            && (self.control_memory == QueueRingMemory::System || !self.vm.has_latched_loss())
+        {
+            let (read, write) = self.sample_indices()?;
+            if read != write {
+                return Err(error(ErrorKind::Busy, "queue still has published work"));
+            }
+        }
+        self.destroying = true;
+        self.remove_native_queue()?;
+        // Removal and the flush completed. The control BO remains mapped
+        // until the backing loop below, including across cleanup retries.
         if self.retirement_callback == RetirementCallbackState::Pending {
             self.retirement_callback = RetirementCallbackState::Delivered;
             callback();
@@ -2483,7 +2892,8 @@ impl Drop for KfdQueue {
         // adapter's producer-quiescence contract into native teardown. Queue
         // creation failures have no published transport and can still clean up
         // here when no native ID was acquired.
-        let live_without_explicit_teardown = self.id.is_some() && !self.destroying;
+        let live_without_explicit_teardown =
+            !self.destroying && (self.id.is_some() || !self.active);
         if live_without_explicit_teardown || self.destroy().is_err() {
             // Native queue references can outlive an unsuccessful destructor.
             // Retain their exact BOs and mappings without allocating cleanup
@@ -2495,6 +2905,9 @@ impl Drop for KfdQueue {
             }
             if let Some(context) = self.context.take() {
                 std::mem::forget(context);
+            }
+            if let Some(trigger) = self.retirement_flush.take() {
+                std::mem::forget(trigger);
             }
             let peers = self
                 .peer_mappings
