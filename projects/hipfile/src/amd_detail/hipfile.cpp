@@ -24,6 +24,7 @@
 #include <cerrno>
 #include <cstdint>
 #include <cstring>
+#include <format>
 #include <hip/hip_runtime_api.h>
 #include <memory>
 #include <stdexcept>
@@ -847,9 +848,9 @@ hipFileGetStatsL3(hipFileStatsLevel3_t *stats)
             }
             catch (const Hip::RuntimeError &e) {
                 // The UUID stays zero-filled, as hipfile.h documents
-                const std::string msg = "Unable to get the UUID of GPU " + std::to_string(gpuId) +
-                                        " for its stats (HIP error " +
-                                        std::to_string(static_cast<int>(e.error)) + ")";
+                const std::string msg =
+                    std::format("Unable to get the UUID of GPU {} for its stats (HIP error {})", gpuId,
+                                static_cast<int>(e.error));
                 Context<Sys>::get()->syslog(LOG_WARNING, msg.c_str());
             }
 
