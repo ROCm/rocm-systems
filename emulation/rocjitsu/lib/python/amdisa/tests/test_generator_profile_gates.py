@@ -10644,3 +10644,79 @@ def test_generated_rdna1_fp32_mac_mad_uses_gfx1010_and_leaves_cdna_guarded(
             assert re.search(rf'\b{expected_stem}_w64\b', cdna_body)
             assert '_gfx1010' not in cdna_body
             assert 'UnsupportedOperandValue' in cdna_body
+
+
+@pytest.mark.parametrize(
+    'arch,profile_type', [('rdna1', Rdna1Profile), ('rdna2', Rdna2Profile)]
+)
+def test_gfx10_native_dpp_routes_set_inactive_bound_ctrl_policy(
+    tmp_path: Path, arch: str, profile_type
+) -> None:
+    profile = profile_type()
+    assert not profile.dpp_bound_ctrl_applies_to_inactive_sources
+    spec = Parser(str(_mrisa_dir() / f'amdgpu_isa_{arch}.xml'), profile).parse()
+    generator = CodeGenerator(spec, str(tmp_path), derive_all_semantics(spec))
+    generator.gen_encodings()
+    generator.gen_insts()
+    root = tmp_path / arch
+    header = (root / 'encodings.h').read_text().replace('} ;', '};')
+    source = (root / 'encodings.cpp').read_text()
+    for encoding in ('Vop1', 'Vop2'):
+        modifiers = _generated_inline_method_body(
+            header, encoding, 'void amdgpu_register_modifiers'
+        )
+        assert (
+            'modifiers.inactive_uses_bound_ctrl = dpp_inactive_uses_bound_ctrl_;'
+            in modifiers
+        )
+        assert 'bool dpp_inactive_uses_bound_ctrl_ = false;' in (
+            _generated_class_body(header, encoding)
+        )
+        implicit = _generated_function_body(
+            source, f'void {encoding}::implicit_uses(RegisterSet &uses) const'
+        )
+        assert '(dpp_inactive_uses_bound_ctrl_ && dpp_fi_ == 0)' in implicit
+    # DPP compares have no native route and keep the profile policy.
+    assert 'modifiers.inactive_uses_bound_ctrl = false;' in (
+        _generated_inline_method_body(header, 'Vopc', 'void amdgpu_register_modifiers')
+    )
+
+    native, flagged = set(), set()
+    for stem in ('vop1', 'vop2'):
+        execution = (root / f'{stem}_exec.cpp').read_text()
+        for name in re.findall(r'void (\w+)::execute_modifier_impl\(', execution):
+            body = _generated_function_body(
+                execution, f'void {name}::execute_modifier_impl('
+            )
+            if re.search(r'amdgpu::arith::execute_dpp_\w+', body):
+                native.add(name)
+        constructors = (root / f'{stem}.cpp').read_text()
+        for name in re.findall(r'(\w+)::\1\(const MachineInst \*inst\)', constructors):
+            constructor = _generated_function_body(
+                constructors, f'{name}::{name}(const MachineInst *inst)'
+            )
+            if 'dpp_inactive_uses_bound_ctrl_ = true;' in constructor:
+                flagged.add(name)
+    assert native == flagged
+    expected = {
+        'VFractF32Vop1',
+        'VFractF16Vop1',
+        'VAddF32Vop2',
+        'VSubF32Vop2',
+        'VSubrevF32Vop2',
+        'VMulF32Vop2',
+        'VMulLegacyF32Vop2',
+        'VFmacF32Vop2',
+        'VAddF16Vop2',
+        'VSubF16Vop2',
+        'VSubrevF16Vop2',
+        'VMulF16Vop2',
+        'VFmacF16Vop2',
+        'VPkFmacF16Vop2',
+    }
+    if arch == 'rdna1':
+        expected.add('VMacF32Vop2')
+    assert flagged == expected
+    # Generic DPP keeps the profile policy.
+    assert 'VMinF32Vop2' not in flagged
+    assert 'VMovB32Vop1' not in flagged

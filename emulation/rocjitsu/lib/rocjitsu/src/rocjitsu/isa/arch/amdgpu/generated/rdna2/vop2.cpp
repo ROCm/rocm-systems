@@ -220,6 +220,7 @@ VAddF32Vop2::VAddF32Vop2(const MachineInst *inst)
   }
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_ADD_F32);
+  dpp_inactive_uses_bound_ctrl_ = true;
 }
 
 namespace detail {
@@ -302,6 +303,7 @@ VSubF32Vop2::VSubF32Vop2(const MachineInst *inst)
   }
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_SUB_F32);
+  dpp_inactive_uses_bound_ctrl_ = true;
 }
 
 namespace detail {
@@ -385,6 +387,7 @@ VSubrevF32Vop2::VSubrevF32Vop2(const MachineInst *inst)
   }
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_SUBREV_F32);
+  dpp_inactive_uses_bound_ctrl_ = true;
 }
 
 namespace detail {
@@ -511,6 +514,7 @@ VMulLegacyF32Vop2::VMulLegacyF32Vop2(const MachineInst *inst)
   }
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_MUL_LEGACY_F32);
+  dpp_inactive_uses_bound_ctrl_ = true;
 }
 
 namespace detail {
@@ -595,6 +599,7 @@ VMulF32Vop2::VMulF32Vop2(const MachineInst *inst)
   }
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_MUL_F32);
+  dpp_inactive_uses_bound_ctrl_ = true;
 }
 
 namespace detail {
@@ -2651,6 +2656,7 @@ VFmacF32Vop2::VFmacF32Vop2(const MachineInst *inst)
   }
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_FMAC_F32);
+  dpp_inactive_uses_bound_ctrl_ = true;
 }
 
 namespace detail {
@@ -2917,6 +2923,7 @@ VAddF16Vop2::VAddF16Vop2(const MachineInst *inst)
   }
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_ADD_F16);
+  dpp_inactive_uses_bound_ctrl_ = true;
 }
 
 namespace detail {
@@ -3017,6 +3024,7 @@ VSubF16Vop2::VSubF16Vop2(const MachineInst *inst)
   }
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_SUB_F16);
+  dpp_inactive_uses_bound_ctrl_ = true;
 }
 
 namespace detail {
@@ -3118,6 +3126,7 @@ VSubrevF16Vop2::VSubrevF16Vop2(const MachineInst *inst)
   }
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_SUBREV_F16);
+  dpp_inactive_uses_bound_ctrl_ = true;
 }
 
 namespace detail {
@@ -3219,6 +3228,7 @@ VMulF16Vop2::VMulF16Vop2(const MachineInst *inst)
   }
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_MUL_F16);
+  dpp_inactive_uses_bound_ctrl_ = true;
 }
 
 namespace detail {
@@ -3292,6 +3302,7 @@ VFmacF16Vop2::VFmacF16Vop2(const MachineInst *inst)
   vdst.set_preserve_unwritten_bytes();
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_FMAC_F16);
+  dpp_inactive_uses_bound_ctrl_ = true;
 }
 
 namespace detail {
@@ -3756,6 +3767,7 @@ VPkFmacF16Vop2::VPkFmacF16Vop2(const MachineInst *inst)
     dpp_fi_ = dp->fi;
   }
   set_amdgpu_operation(amdgpu::Operation::V_PK_FMAC_F16);
+  dpp_inactive_uses_bound_ctrl_ = true;
 }
 
 namespace detail {

@@ -2043,6 +2043,20 @@ class CodeGenerator:
             for base in ('Vop1', 'Vop2', 'Vopc')
         )
 
+    def _has_native_dpp_inactive_policy(self, enc_name: str) -> bool:
+        """Whether DPP16 inactive-source policy is set per instruction class.
+
+        Native rj-arith DPP applies BOUND_CTRL to inactive sources even where the
+        profile's generic path does not; classes whose execute body takes that
+        route set ``dpp_inactive_uses_bound_ctrl_`` so prediction follows execution.
+        """
+        return (
+            enc_name.upper() in ('ENC_VOP1', 'ENC_VOP2')
+            and getattr(self.isa_spec, 'arch_name', None) in ('rdna1', 'rdna2')
+            and not self.isa_spec.profile.dpp_bound_ctrl_applies_to_inactive_sources
+            and self._vop_dpp_struct_names(enc_name)[0] is not None
+        )
+
     def _vop_dpp_struct_names(self, enc_name: str) -> tuple[str | None, str | None]:
         enc_upper = enc_name.upper()
         dpp_bases = {
@@ -3790,33 +3804,8 @@ class CodeGenerator:
                     inactive = str(
                         self.isa_spec.profile.dpp_bound_ctrl_applies_to_inactive_sources
                     ).lower()
-                    if self.isa_spec.arch_name in ('rdna1', 'rdna2'):
-                        # An inactive source with BC=0 suppresses a write on these measured opcodes.
-                        qualified_names = {
-                            'ENC_VOP1': ('V_FRACT_F16', 'V_FRACT_F32'),
-                            'ENC_VOP2': (
-                                'V_ADD_F16',
-                                'V_SUB_F16',
-                                'V_SUBREV_F16',
-                                'V_MUL_F16',
-                                'V_ADD_F32',
-                                'V_SUB_F32',
-                                'V_SUBREV_F32',
-                                'V_MUL_F32',
-                                'V_FMAC_F16',
-                                'V_FMAC_F32',
-                                'V_MUL_LEGACY_F32',
-                                'V_PK_FMAC_F16',
-                                'V_MAC_F32',
-                            ),
-                        }.get(enc_upper, ())
-                        qualified = [
-                            inst.opcode
-                            for inst in inst_enc.insts
-                            if inst.name in qualified_names
-                        ]
-                        if qualified:
-                            inactive = self._opcode_set_condition(qualified)
+                    if self._has_native_dpp_inactive_policy(inst_enc.enc_name):
+                        inactive = 'dpp_inactive_uses_bound_ctrl_'
                     accesses.append(
                         'if (has_encoded_dpp()) {'
                         'modifiers.dpp = true; modifiers.control = dpp_ctrl_; '
@@ -5226,6 +5215,10 @@ class CodeGenerator:
                 )
                 if _dpp8_struct:
                     class_members.append(cgen.Statement('uint32_t dpp8_lane_sel_ = 0'))
+                if self._has_native_dpp_inactive_policy(_enc_upper):
+                    class_members.append(
+                        cgen.Statement('bool dpp_inactive_uses_bound_ctrl_ = false')
+                    )
             if _enc_upper in ('ENC_VOP1', 'ENC_VOP2', 'ENC_VOPC'):
                 class_members.append(
                     cgen.Statement('amdgpu::dpp::SourceModifiers dpp_modifiers_')
@@ -5503,7 +5496,14 @@ class CodeGenerator:
                     'dpp_bound_ctrl_applies_to_inactive_sources',
                     False,
                 )
-                else 'amdgpu::dpp::dpp_ctrl_produces_oob(dpp_ctrl_)'
+                else (
+                    (
+                        '(amdgpu::dpp::dpp_ctrl_produces_oob(dpp_ctrl_) || '
+                        '(dpp_inactive_uses_bound_ctrl_ && dpp_fi_ == 0))'
+                    )
+                    if self._has_native_dpp_inactive_policy(enc)
+                    else 'amdgpu::dpp::dpp_ctrl_produces_oob(dpp_ctrl_)'
+                )
             )
             decls += (
                 'bool dpp_partial = inst_.src0 == amdgpu::SRC_DPP && '
@@ -15190,6 +15190,20 @@ class CodeGenerator:
                         # The native handler consumes the encoded DPP fields and original
                         # operands. Only SDWA still needs the generic source staging below.
                         native_dpp = body.native_dpp if _rj_arith_arithmetic else ''
+                        if (
+                            native_dpp
+                            and _has_dpp_encoding
+                            and _supports_dpp_encoding
+                            and self._has_native_dpp_inactive_policy(_dpp_enc_upper)
+                        ):
+                            # The native DPP16 route applies BOUND_CTRL to inactive sources.
+                            ctor_body_parts.append(
+                                'dpp_inactive_uses_bound_ctrl_ = true;'
+                            )
+                            class_ctor_impl = cgen.Line(
+                                f'{inst.fmt_name}::{inst.fmt_name}(const MachineInst *inst) '
+                                f': {init_list} {{{"".join(ctor_body_parts)}}}'
+                            )
                         if native_dpp:
                             _supports_dpp_encoding = _supports_dpp8 = False
                         _modern_dpp_sources = False

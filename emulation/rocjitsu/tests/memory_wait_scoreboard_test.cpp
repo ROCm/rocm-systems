@@ -6721,10 +6721,13 @@ TEST(MemoryWaitFootprintTest, Gfx10ArithmeticDppWaitsRespectBoundControl) {
     std::vector<std::vector<uint32_t>> cases;
     for (const auto op :
          {rdna1::kVAddF16Vop2, rdna1::kVSubF16Vop2, rdna1::kVSubrevF16Vop2, rdna1::kVMulF16Vop2,
-          rdna1::kVFmacF16Vop2, rdna1::kVFmacF32Vop2, rdna1::kVMulLegacyF32Vop2}) {
+          rdna1::kVFmacF16Vop2, rdna1::kVFmacF32Vop2, rdna1::kVMulLegacyF32Vop2,
+          rdna1::kVAddF32Vop2, rdna1::kVSubF32Vop2, rdna1::kVSubrevF32Vop2, rdna1::kVMulF32Vop2}) {
       const auto inst = rdna1::build_vop2(op, {.src0 = SRC_DPP, .vsrc1 = 1, .vdst = 4});
       cases.push_back({inst[0], 0xff011102u});
     }
+    const auto fract = rdna1::build_vop1(rdna1::kVFractF32Vop1, {.src0 = SRC_DPP, .vdst = 4});
+    cases.push_back({fract[0], 0xff011102u});
     if (arch == rocjitsu::IsaFamily::Rdna1) {
       const auto mac =
           rdna1::build_vop2(rdna1::kVMacF32Vop2, {.src0 = SRC_DPP, .vsrc1 = 1, .vdst = 4});
@@ -6732,6 +6735,87 @@ TEST(MemoryWaitFootprintTest, Gfx10ArithmeticDppWaitsRespectBoundControl) {
     }
     for (unsigned width : {32u, 64u}) {
       check_vector_footprints(arch, width, 16, cases);
+    }
+  }
+}
+
+// RDNA1/2 native-arithmetic DPP16 leaves lane 4 unwritten for FI=0, BOUND_CTRL=0
+// and the inactive in-range source lane 3 (gfx1010/gfx1036), so a pending load
+// into that lane survives for the next reader. V_MIN_F32 takes the generic path.
+TEST_F(MemoryWaitScoreboardTest, Gfx10NativeDppKeepsSuppressedDestinationHazard) {
+  struct Case {
+    uint16_t op;
+    bool vop1;
+    bool native;
+  };
+  constexpr Case cases[] = {
+      {rdna2::kVAddF32Vop2, false, true},       {rdna2::kVSubF32Vop2, false, true},
+      {rdna2::kVSubrevF32Vop2, false, true},    {rdna2::kVMulF32Vop2, false, true},
+      {rdna2::kVMulLegacyF32Vop2, false, true}, {rdna2::kVAddF16Vop2, false, true},
+      {rdna2::kVMulF16Vop2, false, true},       {rdna2::kVFractF32Vop1, true, true},
+      {rdna2::kVFractF16Vop1, true, true},      {rdna2::kVMinF32Vop2, false, false},
+  };
+  static_assert(rdna1::kVAddF32Vop2 == rdna2::kVAddF32Vop2 &&
+                rdna1::kVMulLegacyF32Vop2 == rdna2::kVMulLegacyF32Vop2 &&
+                rdna1::kVFractF16Vop1 == rdna2::kVFractF16Vop1 &&
+                rdna1::kVMinF32Vop2 == rdna2::kVMinF32Vop2);
+  for (auto arch : {IsaFamily::Rdna1, IsaFamily::Rdna2}) {
+    SCOPED_TRACE(int(arch));
+    GpuMemory memory("native_dpp_memory");
+    L2Cache l2("native_dpp_l2");
+    ComputeUnitCore::Config config{};
+    config.arch = arch;
+    config.num_wf_slots = 1;
+    config.sgprs_per_wf = 128;
+    config.vgprs_per_wf = 16;
+    config.lds_size_kb = 64;
+    std::unique_ptr<ComputeUnitCore> cu;
+    ASSERT_NO_FATAL_FAILURE(
+        rocjitsu::test::initialize_compute_unit(cu, "native_dpp_cu", config, &memory, &l2));
+    auto *wf = cu->dispatch_wf(0, 0x100, 104, 16, 32);
+    ASSERT_NE(wf, nullptr);
+    constexpr uint64_t lane4 = 1ULL << 4;
+    wf->set_exec(lane4);
+    auto decoder = Decoder::create(arch);
+    const auto mov = rdna2::build_vop1(rdna2::kVMovB32Vop1, {.src0 = 257, .vdst = 5});
+    auto read = decoder->decode_window(mov);
+    ASSERT_TRUE(read.succeeded());
+    for (const auto &test : cases) {
+      const uint32_t first =
+          test.vop1
+              ? rdna2::build_vop1(test.op, {.src0 = amdgpu::SRC_DPP, .vdst = 1})[0]
+              : rdna2::build_vop2(test.op, {.src0 = amdgpu::SRC_DPP, .vsrc1 = 3, .vdst = 1})[0];
+      for (bool bound : {false, true}) {
+        // v1 = op(v2[row_shr:1], v3) with FI=0.
+        const uint32_t ext =
+            2u | (amdgpu::dpp::ROW_SHR1 << 8) | (uint32_t(bound) << 19) | (0xffu << 24);
+        const std::array words{first, ext};
+        auto decoded = decoder->decode_window(words);
+        ASSERT_TRUE(decoded.succeeded());
+        SCOPED_TRACE(std::string(decoded.value()->mnemonic()) + " BC=" + std::to_string(bound));
+        state.clear();
+        hazards.clear();
+        load(1, WaitCounterKind::Load, lane4);
+        state.check_instruction(*decoded.value(), *wf);
+        const bool suppressed = test.native && !bound;
+        if (suppressed) {
+          EXPECT_TRUE(hazards.empty());
+        } else {
+          ASSERT_EQ(hazards.size(), 1u);
+          EXPECT_TRUE(hazards[0].write);
+          EXPECT_EQ(hazards[0].lanes, 0x10u);
+        }
+        hazards.clear();
+        state.check_instruction(*read.value(), *wf);
+        if (suppressed) {
+          ASSERT_EQ(hazards.size(), 1u);
+          EXPECT_FALSE(hazards[0].write);
+          EXPECT_EQ(hazards[0].reg.index, 1u);
+          EXPECT_EQ(hazards[0].lanes, 0x10u);
+        } else {
+          EXPECT_TRUE(hazards.empty());
+        }
+      }
     }
   }
 }

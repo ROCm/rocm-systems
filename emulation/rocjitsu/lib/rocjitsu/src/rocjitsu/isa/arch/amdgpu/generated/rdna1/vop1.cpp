@@ -1619,6 +1619,7 @@ VFractF32Vop1::VFractF32Vop1(const MachineInst *inst)
   }
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_FRACT_F32);
+  dpp_inactive_uses_bound_ctrl_ = true;
 }
 
 namespace detail {
@@ -5042,6 +5043,7 @@ VFractF16Vop1::VFractF16Vop1(const MachineInst *inst)
   }
   flags_ |= DIRECT_REGISTER_ACCESSES;
   set_amdgpu_operation(amdgpu::Operation::V_FRACT_F16);
+  dpp_inactive_uses_bound_ctrl_ = true;
 }
 
 namespace detail {
