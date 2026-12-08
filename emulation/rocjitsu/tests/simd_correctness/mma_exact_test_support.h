@@ -220,6 +220,8 @@ struct ExactFixture {
   explicit ExactFixture(rocjitsu::IsaFamily arch, uint32_t wave_size)
       : gpu_mem("mma_exact_mem"), l2("mma_exact_l2"), wf_size(wave_size) {
     amdgpu::ComputeUnitCore::Config cfg{};
+    // Keep bitwise and FP-status checks independent of the application default.
+    cfg.arithmetic.semantics = amdgpu::ArithmeticSemantics::Compatibility;
     cfg.arch = arch;
     cfg.num_wf_slots = 1;
     cfg.sgprs_per_wf = SGPRS;

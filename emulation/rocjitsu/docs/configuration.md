@@ -404,32 +404,75 @@ and VOP3 floating-point comparisons.
 
 ```json
 "arithmetic": {
-  "semantics": "compatibility"
+  "semantics": "loose"
 }
 ```
 
 | `semantics` | rj-arith mode | Loose fallback | FP status reporting |
 |---|---:|---|---|
-| `loose` | 0 | Loose arithmetic | No |
+| `loose` (default) | 0 | Loose arithmetic | No |
 | `bit_exact_best_effort` | 1 | Allowed | No |
 | `bit_exact_strict` | 2 | Forbidden | No |
 | `bit_exact_strict_with_fp_status` | 3 | Forbidden | Required |
-| `compatibility` (temporary default) | 7 | Per instruction | Per instruction |
+| `compatibility` (temporary) | 7 | Per instruction | Per instruction |
 
 These names map directly to the corresponding `RJ_ARITH_SEMANTICS_*` constants.
-Modes 4–6 are reserved and unavailable. Strict requests fail through the
+Modes 4–6 are reserved and unavailable. For instructions handled by rj-arith, strict requests fail through the
 instruction-execution error mechanism when exact arithmetic or required FP
 status is unavailable for that instruction or guest mode.
 
+For one invocation, both launchers provide the shorthand `--bit-exact`:
+
+```sh
+rocjitsu --config gpu.json --bit-exact -- ./program
+mirage run --profile mi350x --bit-exact -- python3 program.py
+```
+
+This boolean flag selects `bit_exact_best_effort`, overriding the JSON/profile
+policy on every CU and GPU without changing the source file. It prefers exact
+arithmetic where supported by rj-arith, with approximate fallback otherwise; it
+neither guarantees exactness nor requests FP status. Omission (or
+`--bit-exact=false`) leaves the configured policy unchanged. Use the JSON setting
+for the complete expert choice, including strict modes.
+
+The flag composes with `--cpu-thread-budget` and `--wait-checking`. Mirage also
+accepts the persistent profile option `arithmetic_semantics`; `--bit-exact` takes
+precedence over that option and `-o arithmetic_semantics=MODE` when enabled.
+The native launcher rejects it with `--attach`: select the policy when starting
+the daemon. Both launchers reject an explicit CPU policy override with hardware
+DBT execution, which does not execute CPU arithmetic, or an enabled DBT guest
+using an external `dbt_guest.simulator_config`, which requires configuring
+`arithmetic.semantics` in the host simulator's file instead. When DBT uses the CPU simulator, strict
+mode checks the translated instructions that execute on the simulated host.
+For example, one gfx950 BF16 16×16×32 MFMA can lower to two gfx942 16×16×16
+MFMAs. Strict support for those two instructions does not establish exactness
+for the original gfx950 operation.
+
+Loose permits numerical differences, including NaN handling and intermediate
+rounding, and skips FP status reporting. For instructions handled by rj-arith,
+strict modes reject unsupported requests rather than silently weakening their
+contract; FP status is required only for instructions to which it applies.
+Skipping FP status can also suppress debugger stops for guest-enabled exceptions.
+For example, RDNA4 `s_mul_f32` on infinity and zero triggers an enabled invalid-operation
+trap in `compatibility`. Loose and `--bit-exact` skip that status, and
+`bit_exact_strict_with_fp_status` rejects this instruction. Use `compatibility` to
+debug code that relies on this stop.
+
+The shared rocjitsu library logs the effective arithmetic policies once per VM
+initialization at info level. This includes per-CU policies, checkpoint restores
+and all GPUs. The log defaults to warn, so no arithmetic message is printed in
+normal launches; use `RJ_LOG=info` to see it. Neither launcher prints its own
+arithmetic-semantics message.
+
 A supplied top-level object overrides every CU's policy; an omitted `semantics`
-field uses mode 7. Without that object, CU topology `config` entries may set
+field uses mode 0. Without that object, CU topology `config` entries may set
 `arithmetic_semantics` individually. Unknown semantics names and per-CU keys starting with `arithmetic_` other than
 `arithmetic_semantics` are rejected, including invalid per-CU policies hidden by a top-level
 override. Unknown fields within `arithmetic` are rejected; `semantics` is its
 only supported field. Unrelated objects retain their existing parsing policy.
 
 The effective per-CU semantics is preserved in checkpoints. Checkpoints without
-an arithmetic policy use mode 7.
+an arithmetic policy use mode 0.
 CPU capabilities are detected during initialization and cached in each CU,
 without synchronized initialization during instruction execution.
 

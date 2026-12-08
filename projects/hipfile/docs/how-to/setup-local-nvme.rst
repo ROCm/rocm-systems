@@ -8,10 +8,12 @@
 Setting up a local NVMe drive for use with hipFile
 *******************************************************
 
-To configure a local NVMe drive for use with hipFile, it must be partitioned with a filesystem hipFile supports. ``amdgpu-dkms`` version 31.40 or newer is required to use an NVMe drive.
+To configure a local NVMe drive for use with hipFile, it must be partitioned
+with a filesystem hipFile supports. ``amdgpu-dkms`` version 31.40 or newer is
+required to use an NVMe drive.
 
-.. note:: 
- 
+.. note::
+
    hipFile does not support NVMe multipath devices with the fastpath backend.
 
    To disable NVMe multipath on Ubuntu 24.04:
@@ -28,13 +30,15 @@ Use ``lsblk`` to see the list of drives:
 
    lsblk -d -o NAME,SIZE,MODEL | grep nvme
 
-Choose a drive without an OS installation. Partition it using ``sgdisk`` or any other partitioning tool.
+Choose a drive without an OS installation. Partition it using ``sgdisk`` or any
+other partitioning tool.
 
 .. warning::
 
    Partitioning the drive will permanently erase all the data stored on it.
 
-Create a single partition on the drive. For example, to partition the ``/dev/nvme1n1`` drive:
+Create a single partition on the drive. For example, to partition the
+``/dev/nvme1n1`` drive:
 
 .. code:: shell
 
@@ -57,9 +61,10 @@ Create a mount point and mount the partition with ``data=ordered``:
    sudo mkdir /mnt/ext4
    sudo mount /dev/nvme1n1p1 /mnt/ext4 -o data=ordered
 
-The mount point can also be added to ``/etc/fstab`` to automatically mount the partition during the boot process.
+The mount point can also be added to ``/etc/fstab`` to automatically mount the
+partition during the boot process.
 
-Verify that hipFile has access to the mounted path by copying a file using 
+Verify that hipFile has access to the mounted path by copying a file using
 `aiscp.cpp <https://github.com/ROCm/rocm-systems/blob/develop/projects/hipfile/examples/aiscp/aiscp.cpp>`_:
 
 .. code:: shell
@@ -73,7 +78,8 @@ Verify that hipFile has access to the mounted path by copying a file using
    md5sum /mnt/ext4/"${USER}"/source /mnt/ext4/"${USER}"/dest
 
 
-Use the Linux ``umount`` command to unmount the partition when it's no longer needed:
+Use the Linux ``umount`` command to unmount the partition when it's no longer
+needed:
 
 .. code:: shell
 
