@@ -234,9 +234,10 @@ int run(int argc, char **argv) {
   }
   if (direct_lds && (threads != 128 || wave_size != 64 || workgroups != 1))
     return 3;
+  const uint32_t direct_words = target == "gfx942" ? 64u : 320u;
   const uint32_t wave_count = (threads + wave_size - 1) / wave_size;
   const uint32_t output_words =
-      direct_lds        ? 320u + 320u + threads
+      direct_lds        ? 2 * direct_words + threads
       : uniform_subword ? 4u
       : transpose_bits  ? 4u * threads * workgroups
       : flat_width      ? (2 * flat_width / 4) * wave_count * workgroups
@@ -409,7 +410,7 @@ int run(int argc, char **argv) {
     std::memcpy(static_cast<uint8_t *>(arguments) + 8, &output, 8);
     std::memset(output, 0, output_bytes);
     if (direct_lds) {
-      for (uint32_t word = 0; word < 320; ++word)
+      for (uint32_t word = 0; word < direct_words; ++word)
         static_cast<uint32_t *>(output)[word] = direct_lds_source_word(word);
     }
     if (barrier_type && !require(create_completion(&barrier_signal), "barrier completion")) {
@@ -513,17 +514,19 @@ int run(int argc, char **argv) {
               << last_output[1] << '\n';
     if (direct_lds) {
       if (mode == "direct_lds_correct") {
-        for (uint32_t word = 0; word < 320; ++word) {
-          if (last_output[320 + word] != direct_lds_source_word(word)) {
+        for (uint32_t word = 0; word < direct_words; ++word) {
+          const uint32_t source_word = target == "gfx942" ? (word + 1) % 64 : word;
+          if (last_output[direct_words + word] != direct_lds_source_word(source_word)) {
             std::cerr << "direct-to-LDS payload mismatch at word " << word << '\n';
             result = 23;
             break;
           }
         }
       }
+      // The successor of each transfer reads back the guest M0 value.
+      const uint32_t m0_sum = target == "gfx942" ? 0x10000u : 0x40000u + 256u;
       for (uint32_t thread = 0; thread < threads; ++thread) {
-        // The successor of each transfer reads back the guest M0 value.
-        if (last_output[640 + thread] != 0xd7100000u + thread + 0x40000u + 256u) {
+        if (last_output[2 * direct_words + thread] != 0xd7100000u + thread + m0_sum) {
           std::cerr << "direct-to-LDS control mismatch at thread " << thread << '\n';
           result = 23;
           break;
