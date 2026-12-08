@@ -744,3 +744,108 @@ TEST_F(EnqueueMicrotest, AddP2pToPlan_SendRecv_ProxyOpsLeaveThePeerEnvelopeUndef
 TEST_F(EnqueueMicrotest, AddP2pToPlan_AlltoAllOnTheRecvHalfOnly_LeavesThePeerEnvelopeUndefined) {
   ExpectA2aEnvelope(ncclFuncAlltoAll, ncclFuncSend, NCCL_NET_ATTR_UNDEF, NCCL_NET_ATTR_UNDEF);
 }
+
+// ===========================================================================
+// Protocol-specific channel planning end to end (enqueue.cc:1662, :1691, :1780).
+//
+// addP2pToPlan plans channels three times: once from the SIMPLE connector step to
+// size the first guess, once from the legacy-LL FIFO step inside the LL eligibility
+// check, and once more after the protocol is known, which is the plan the emitted
+// ncclDevWorkP2p carries. The legacy-LL tests above pin nChannelsMax at 1, where
+// every plan collapses to one channel and the step size cannot matter. This case
+// opens the channel bound so the SIMPLE and LL plans differ, and asserts the
+// channel counts the kernel actually receives.
+// ===========================================================================
+
+namespace {
+
+// Same gfx940 single-node all-XGMI setup as Gfx94P2pLlScene, with the channel bound
+// opened up and enough per-channel peer slots to back it.
+struct Gfx94P2pLlChannelScene {
+  BatchPlanComm bp{/*nNodes=*/1, /*cudaArch=*/940};
+  std::unique_ptr<ncclTopoSystem> topo{new ncclTopoSystem{}};
+  std::vector<ncclChannelPeer> peers;
+  std::vector<ncclChannelPeer*> peerSlots;
+  char llBuf[8]{};
+  char sendMem[8]{};
+  char recvMem[8]{};
+  static constexpr int kChannels = 8;
+  static constexpr int kRanks = 2;
+
+  Gfx94P2pLlChannelScene() {
+    InstallSendRecvDevFuncIds();
+    ncclComm* c = bp.c();
+    c->rank = 0;
+    c->nRanks = kRanks;
+    c->nNodes = 1;
+    c->maxLocalRanks = kRanks;
+    c->cudaArch = 940;
+    c->isAllNvlink = 1;
+    c->p2pnChannels = kChannels;
+    c->p2pnChannelsPerPeer = kChannels;
+    c->p2pChannelShiftSize = 0;
+    c->p2pChunkSize = 1 << 19;                 // simple step 512 KiB
+    c->buffSizes[NCCL_PROTO_LL] = 1 << 20;     // legacy-LL FIFO step 128 KiB (buff / NCCL_STEPS)
+    c->buffSizes[NCCL_PROTO_LL128] = 1 << 20;
+    c->buffSizes[NCCL_PROTO_SIMPLE] = 1 << 20;
+    SetSingleGpuArch(topo.get(), "gfx942");
+    c->topo = topo.get();
+
+    peers.resize(kChannels * kRanks);
+    peerSlots.resize(kChannels * kRanks);
+    for (int ch = 0; ch < kChannels; ++ch) {
+      for (int r = 0; r < kRanks; ++r) {
+        int slot = ch * kRanks + r;
+        peerSlots[slot] = &peers[slot];
+        for (int ci = 0; ci < NCCL_MAX_CONNS; ++ci) {
+          peers[slot].send[ci].conn.buffs[NCCL_PROTO_LL] = llBuf;
+          peers[slot].recv[ci].conn.buffs[NCCL_PROTO_LL] = llBuf;
+        }
+      }
+      c->channels[ch].peers = &peerSlots[ch * kRanks];
+    }
+  }
+
+  ncclResult_t add(ssize_t bytes, int nChannelsMin, int nChannelsMax) {
+    struct ncclTaskP2p* tasks[2] = {nullptr, nullptr};
+    return addP2pToPlan(bp.c(), bp.p(), nChannelsMin, nChannelsMax, /*p2pRound=*/0,
+                        /*sendRank=*/1, sendMem, bytes, /*recvRank=*/1, recvMem, bytes,
+                        /*sendOpCount=*/0, /*recvOpCount=*/0, tasks);
+  }
+
+  ncclDevWorkP2p* p2pWork() {
+    for (auto* node = bp.p()->workQueue.head; node != nullptr; node = node->next) {
+      if (node->workType == ncclDevWorkTypeP2p) return reinterpret_cast<ncclDevWorkP2p*>(node + 1);
+    }
+    return nullptr;
+  }
+};
+}  // namespace
+
+// 64 KiB sits at the top of the gfx940 widened LL window, so legacy LL is selected. The emitted plan
+// must then be the LL-step plan, not the SIMPLE-step one the first guess produced.
+TEST_F(EnqueueMicrotest, AddP2pToPlan_LlSelected_EmittedChannelsFollowTheLlStepNotTheSimpleStep) {
+  PinP2pLlThreshold(/*userSet=*/false);
+  constexpr ssize_t kBytes = 64 << 10;
+  constexpr int kMin = 4, kMax = 8;
+
+  Gfx94P2pLlChannelScene sc;
+  const int simpleStep = sc.bp.c()->p2pChunkSize;
+  const int llStep = sc.bp.c()->buffSizes[NCCL_PROTO_LL] / NCCL_STEPS;
+  // The two plans this size can produce. If these ever coincide the test proves nothing, so pin it.
+  const int simplePlan = computeP2pChannels(kBytes, kMin, kMax, simpleStep, /*nNodes=*/1);
+  const int llPlan = computeP2pChannels(kBytes, kMin, kMax, llStep, /*nNodes=*/1);
+  ASSERT_EQ(1, simplePlan);
+  ASSERT_EQ(4, llPlan) << "the LL step must give a different plan or this case is vacuous";
+
+  ASSERT_EQ(ncclSuccess, sc.add(kBytes, kMin, kMax));
+  auto* work = sc.p2pWork();
+  ASSERT_NE(nullptr, work);
+
+  EXPECT_EQ(1, int(work->recvProtoLL)) << "precondition: this size must select legacy LL";
+  EXPECT_EQ(1, int(work->sendProtoLL));
+  EXPECT_EQ(llPlan, int(work->nRecvChannels));
+  EXPECT_EQ(llPlan, int(work->nSendChannels));
+}
+
+// Control at the same channel bounds, one byte above the widened window: SIMPLE is selected and the
