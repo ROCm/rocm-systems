@@ -652,12 +652,32 @@ TEST(Cache, ValueSinceReturnsEachSampleOnce) {
   EXPECT_EQ(values_since(cache), (std::vector<int64_t>{0, 1, 2}));
 }
 
-TEST(Cache, ValueSinceSkipsASampleThatSharesItsMillisecond) {
+TEST(Cache, ValueSinceReturnsEachSampleThatSharesItsMillisecond) {
   amd::rdc::RdcCacheManagerImpl cache;
   cache.rdc_update_cache(0, util_sample(1000, 1));
   cache.rdc_update_cache(0, util_sample(1000, 2));
   cache.rdc_update_cache(0, util_sample(1001, 3));
-  EXPECT_EQ(values_since(cache), (std::vector<int64_t>{1, 3}));
+  EXPECT_EQ(values_since(cache), (std::vector<int64_t>{1, 2, 3}));
+}
+
+// A sample that shares a millisecond with the one before, or comes in with an earlier timestamp,
+// is cached a millisecond after it, so the samples keep their order.
+TEST(Cache, ASampleIsCachedLaterThanTheOneBefore) {
+  amd::rdc::RdcCacheManagerImpl cache;
+  cache.rdc_update_cache(0, util_sample(1005, 1));
+  cache.rdc_update_cache(0, util_sample(1005, 2));
+  cache.rdc_update_cache(0, util_sample(1003, 3));
+  cache.rdc_update_cache(0, util_sample(1010, 4));
+  std::vector<uint64_t> ts;
+  uint64_t since = 0;
+  rdc_field_value value = {};
+  uint64_t next = 0;
+  while (cache.rdc_field_get_value_since(0, RDC_FI_GPU_UTIL, since, &next, &value) == RDC_ST_OK &&
+         ts.size() < 10) {
+    ts.push_back(value.ts);
+    since = next;
+  }
+  EXPECT_EQ(ts, (std::vector<uint64_t>{1005, 1006, 1007, 1010}));
 }
 
 TEST(Cache, WarnsOnceAboveItsSampleThreshold) {

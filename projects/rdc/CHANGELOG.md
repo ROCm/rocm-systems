@@ -299,9 +299,9 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 - Job stats no longer list a process with ID 0 for a process event that names no process.
 
 - rdcd no longer keeps every GPU event in its cache for as long as it runs. It now caches an event only while a watch holds its field, within that watch's `max_keep_samples` and `max_keep_age`.
-  - To read the events of a field with `rdc_field_get_latest_value()` or `rdc_field_get_value_since()`, watch the field first.
+  - To read the events of a field with `rdc_field_get_latest_value()` or `rdc_field_get_value_since()`, watch the field first. `rdci dmon` still shows every event, also a burst of more than 10 in one interval.
 
-- A loop over `rdc_field_get_value_since()` no longer gets the same sample again and again when two samples of a field share a millisecond: `next_since_time_stamp` is now always later than the returned sample, and the later sample of that millisecond is skipped.
+- A loop over `rdc_field_get_value_since()` no longer gets the same sample again and again when two samples of a field share a millisecond; it now gets each sample of the field once.
 
 - `rdcd` exits with an error when it cannot listen on its port, for example when another process uses the port, and the message asks whether `rdcd` is already running. It printed "Server listening" and then crashed.
 

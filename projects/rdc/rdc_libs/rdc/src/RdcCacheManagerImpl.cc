@@ -23,6 +23,7 @@ THE SOFTWARE.
 
 #include <sys/time.h>
 
+#include <algorithm>
 #include <cmath>
 #include <ctime>
 #include <sstream>
@@ -56,8 +57,8 @@ rdc_status_t RdcCacheManagerImpl::rdc_field_get_value_since(uint32_t gpu_index,
   const auto& cache_values = cache_samples_ite->second;
   for (auto cache_value = cache_values.begin(); cache_value != cache_values.end(); cache_value++) {
     if (cache_value->last_time >= since_time_stamp) {
-      // The next call starts after this sample's millisecond, so that a loop always advances;
-      // a later sample with the same timestamp is skipped.
+      // The next call starts after this sample, so that a loop always advances. Each sample of a
+      // field has a later timestamp than the one before (rdc_update_cache), so none is skipped.
       auto next_iter = std::next(cache_value);
       while (next_iter != cache_values.end() && next_iter->last_time <= cache_value->last_time) {
         ++next_iter;
@@ -181,7 +182,14 @@ rdc_status_t RdcCacheManagerImpl::rdc_update_cache(uint32_t gpu_index,
     ve.push_back(entry);
     cache_samples_.insert({field, ve});
   } else {
-    cache_samples_ite->second.push_back(entry);
+    // Each sample of a field gets a later timestamp than the one before, a millisecond later
+    // where they would share one or a sample came in late: rdc_field_get_value_since() tells the
+    // samples apart, and keeps them in order, by their timestamps.
+    std::vector<RdcCacheEntry>& samples = cache_samples_ite->second;
+    if (!samples.empty()) {
+      entry.last_time = std::max(entry.last_time, samples.back().last_time + 1);
+    }
+    samples.push_back(entry);
   }
 
   num_samples_++;

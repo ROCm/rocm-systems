@@ -1607,9 +1607,10 @@ rdc_status_t rdc_field_get_latest_value(rdc_handle_t p_rdc_handle, uint32_t gpu_
  *  milliseconds since 1970.
  *
  *  @param[out] next_since_time_stamp Timestamp to use for sinceTimestamp
- *  on next call to this function. It is later than the returned value's
- *  timestamp, so a sample with the same timestamp as the returned one is
- *  skipped.
+ *  on next call to this function, later than the returned value's
+ *  timestamp. It is valid only when the call returns ::RDC_ST_OK. Each cached
+ *  sample of a field has a later timestamp than the one before, so a loop
+ *  that passes it back gets every cached sample once.
  *
  *  @param[out] value  The field value got from cache.
  *
