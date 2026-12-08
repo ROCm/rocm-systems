@@ -30,8 +30,8 @@ void add_counter(MemoryPipeline::WaitCounterTokens &tokens, WaitCounterType type
 } // namespace
 
 std::optional<InstructionTiming>
-InstructionTiming::classify(std::unique_ptr<const Instruction> inst, uint64_t pc,
-                            uint8_t wave_size) {
+InstructionTiming::classify(std::unique_ptr<const Instruction> inst, uint64_t pc, uint8_t wave_size,
+                            const VgprMsbBanks *vgpr_msb) {
   assert(inst != nullptr);
   assert((wave_size == 32 || wave_size == 64) && "a wave runs 32 or 64 lanes");
   const ExecutionBlock block = inst->amdgpu_execution_block();
@@ -42,7 +42,11 @@ InstructionTiming::classify(std::unique_ptr<const Instruction> inst, uint64_t pc
   InstructionTiming timing;
   timing.pc = pc;
 
-  const InstDefUse def_use(*inst, wave_size);
+  // A hazard must cover every register the instruction may touch, so a
+  // definition of unknown bank is recorded in all four.
+  const InstDefUse def_use =
+      vgpr_msb ? InstDefUse(*inst, wave_size, *vgpr_msb, UnknownVgprDefPolicy::ExpandAll)
+               : InstDefUse(*inst, wave_size);
   timing.writes = def_use.defs;
   timing.hazards = def_use.uses | def_use.defs;
 

@@ -394,7 +394,7 @@ FailureOr<std::string> json_with_launch_overrides(std::string_view json,
   }
   if (overrides.arithmetic_semantics) {
     const auto mode = static_cast<uint8_t>(*overrides.arithmetic_semantics);
-    if (mode > 3 && mode != 7) {
+    if (mode > static_cast<uint8_t>(amdgpu::ArithmeticSemantics::BitExactStrictWithFpStatus)) {
       return emit_error.emit() << "invalid arithmetic semantics override";
     }
     auto original = json_top_level_field(rewritten, "arithmetic", emit_error);

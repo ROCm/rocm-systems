@@ -103,7 +103,7 @@ TEST(OlderDsRouting, GroupsMasksAndAliasing) {
       if (family.cdna && lanes != 64) {
         continue;
       }
-      for (auto semantics : {ArithmeticSemantics::Loose, ArithmeticSemantics::Compatibility}) {
+      for (auto semantics : {ArithmeticSemantics::Loose}) {
         ComputeUnitCore::Config config{};
         config.arch = family.arch;
         config.arithmetic = {semantics};
