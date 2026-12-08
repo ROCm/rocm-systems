@@ -219,15 +219,11 @@ void OFITransport::initTransport(int num_queues, BackendProxy* proxy,
 
   /* Attempt 3: plain fi_mr_reg fallback */
   if (heap_mr_ == nullptr) {
-    fprintf(stderr, "[OFI PE%d] WARNING: falling back to plain fi_mr_reg for GPU heap"
-            " — RDMA to GPU memory may not work\n", my_pe_);
+    LOG_WARN("OFI PE%d: falling back to plain fi_mr_reg for GPU heap"
+             " — RDMA to GPU memory may not work", my_pe_);
     OFI_CHECK(fi_mr_reg(domain_, heap_base, heap_size,
                         FI_READ | FI_WRITE | FI_REMOTE_READ | FI_REMOTE_WRITE,
                         0, 0, 0, &heap_mr_, nullptr));
-  } else {
-    fprintf(stderr, "[OFI PE%d] heap MR registered via %s path, key=0x%lx\n",
-            my_pe_, used_regattr ? "HMEM/dmabuf" : "plain",
-            (unsigned long)fi_mr_key(heap_mr_));
   }
 
   /* fi_mr_bind is only needed with FI_MR_ENDPOINT mode; ignore if unsupported */
