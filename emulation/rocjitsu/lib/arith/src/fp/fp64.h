@@ -58,9 +58,9 @@ void selection_f64_x86_64_v4(Fp64 op, uint64_t flags, uint32_t exec_mask, uint32
 // Settle the FP64 ADD/MUL/FMA causes of the lanes whose answer can only be INEXACT, clearing
 // them from remaining. Lanes left set still need the scalar classifier. Reads sources only;
 // no destination, no host FP control and no MXCSR bit is touched.
-uint32_t fp64_arithmetic_causes_x86_64_v4(Fp64 op, uint64_t flags, uint32_t mode,
-                                          uint32_t &remaining, const uint32_t *const *a,
-                                          const uint32_t *const *b, const uint32_t *const *c);
+uint32_t fp64_arithmetic_causes_x86_64_v4(Fp64 op, uint32_t mode, uint32_t &remaining,
+                                          const uint32_t *const *a, const uint32_t *const *b,
+                                          const uint32_t *const *c);
 
 #endif
 

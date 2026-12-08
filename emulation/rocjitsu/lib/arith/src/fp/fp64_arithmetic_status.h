@@ -101,8 +101,7 @@ uint32_t fp64_arithmetic_causes(uint64_t flags, uint32_t exec, uint32_t encoded,
   // Settle the ordinary lanes in vector form first. Whatever it declines stays in remaining
   // and is classified below, so the two paths together cover exec exactly once.
   if (cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
-    causes |=
-        rocjitsu::arith::fp64_arithmetic_causes_x86_64_v4(Op, flags, encoded, remaining, a, b, c);
+    causes |= rocjitsu::arith::fp64_arithmetic_causes_x86_64_v4(Op, encoded, remaining, a, b, c);
   }
 #endif
   for (uint32_t active = remaining; active; active &= active - 1) {

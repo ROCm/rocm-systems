@@ -39,9 +39,10 @@ constexpr int64_t kMagnitude = INT64_MAX;
 constexpr int64_t kMinNormal = 0x0010000000000000LL;
 constexpr int64_t kInfinity = 0x7ff0000000000000LL;
 
-// Load eight split-word FP64 lanes, applying ABS and NEG from the low two modifier bits and
-// optional input flushing, exactly as the scalar classifier does before it reads them.
-__m512d load(const uint32_t *const *source, int lane, uint32_t modifiers, bool flush) {
+// Load eight split-word FP64 lanes, applying ABS and NEG from the low two modifier bits.
+// Subnormals stay unflushed, so the scalar classifier alone applies the guest flush rule.
+[[gnu::always_inline]] inline __m512d load(const uint32_t *const *source, int lane,
+                                           uint32_t modifiers) {
   auto low = _mm512_cvtepu32_epi64(
       _mm256_loadu_si256(reinterpret_cast<const __m256i *>(source[0] + lane)));
   auto high = _mm512_cvtepu32_epi64(
@@ -53,16 +54,11 @@ __m512d load(const uint32_t *const *source, int lane, uint32_t modifiers, bool f
   if (modifiers & RJ_ARITH_ALU_NEG_A) {
     bits = _mm512_xor_si512(bits, _mm512_set1_epi64(INT64_MIN));
   }
-  if (flush) {
-    auto exponent = _mm512_and_si512(bits, _mm512_set1_epi64(kInfinity));
-    auto tiny = _mm512_cmpeq_epi64_mask(exponent, _mm512_setzero_si512());
-    bits = _mm512_mask_and_epi64(bits, tiny, bits, _mm512_set1_epi64(INT64_MIN));
-  }
   return _mm512_castsi512_pd(bits);
 }
 
 // Zero, or a finite normal: the inputs that raise neither INVALID nor INPUT_DENORM.
-__mmask8 ordinary_source(__m512d value) {
+[[gnu::always_inline]] inline __mmask8 ordinary_source(__m512d value) {
   auto magnitude = _mm512_and_si512(_mm512_castpd_si512(value), _mm512_set1_epi64(kMagnitude));
   auto zero = _mm512_cmpeq_epi64_mask(magnitude, _mm512_setzero_si512());
   auto normal = _mm512_cmpge_epi64_mask(magnitude, _mm512_set1_epi64(kMinNormal)) &
@@ -71,7 +67,7 @@ __mmask8 ordinary_source(__m512d value) {
 }
 
 // Finite and strictly above the smallest normal: no overflow and no tininess decision.
-__mmask8 interior_result(__m512d value) {
+[[gnu::always_inline]] inline __mmask8 interior_result(__m512d value) {
   auto magnitude = _mm512_and_si512(_mm512_castpd_si512(value), _mm512_set1_epi64(kMagnitude));
   return _mm512_cmpgt_epi64_mask(magnitude, _mm512_set1_epi64(kMinNormal)) &
          _mm512_cmplt_epi64_mask(magnitude, _mm512_set1_epi64(kInfinity));
@@ -79,26 +75,25 @@ __mmask8 interior_result(__m512d value) {
 
 } // namespace
 
-uint32_t fp64_arithmetic_causes_x86_64_v4(Fp64 op, uint64_t flags, uint32_t mode,
-                                          uint32_t &remaining, const uint32_t *const *a,
-                                          const uint32_t *const *b, const uint32_t *const *c) {
+uint32_t fp64_arithmetic_causes_x86_64_v4(Fp64 op, uint32_t mode, uint32_t &remaining,
+                                          const uint32_t *const *a, const uint32_t *const *b,
+                                          const uint32_t *const *c) {
   // OMOD replaces the whole cause set with its own scaled-overflow rule and suppresses INEXACT.
   // Leave those waves to the scalar classifier rather than modelling the rule a second time.
   if (mode & RJ_ARITH_ALU_OMOD_MASK) {
     return 0;
   }
-  const bool flush = (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) != 0;
   uint32_t causes = 0;
   for (int lane = 0; lane < 32; lane += 8) {
     __mmask8 admit = __mmask8(remaining >> lane);
     if (!admit) {
       continue;
     }
-    const __m512d x = load(a, lane, mode, flush);
+    const __m512d x = load(a, lane, mode);
     // ADD is classified as A*1+B and MUL as A*B+0, so B keeps its own modifiers either way.
-    const __m512d y = op == Fp64::Add ? _mm512_set1_pd(1.0) : load(b, lane, mode >> 1, flush);
-    const __m512d z = op == Fp64::Fma   ? load(c, lane, mode >> 2, flush)
-                      : op == Fp64::Add ? load(b, lane, mode >> 1, flush)
+    const __m512d y = op == Fp64::Add ? _mm512_set1_pd(1.0) : load(b, lane, mode >> 1);
+    const __m512d z = op == Fp64::Fma   ? load(c, lane, mode >> 2)
+                      : op == Fp64::Add ? load(b, lane, mode >> 1)
                                         : _mm512_setzero_pd();
     admit &= ordinary_source(x) & ordinary_source(y) & ordinary_source(z);
     if (!admit) {
