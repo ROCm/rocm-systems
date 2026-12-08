@@ -497,7 +497,8 @@ if(TARGET thread-trace-marker-test-app)
         COMMAND
             "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/validate_markers.py"
             "$<TARGET_FILE_DIR:rocprofiler-sdk::rocprofv3>"
-            "$<TARGET_FILE:thread-trace-marker-test-app>" ${marker_convert_args}
+            "$<TARGET_FILE:thread-trace-marker-test-app>"
+            "$<TARGET_FILE_DIR:rocprof-trace-decoder::rocprof-trace-decoder>" ${marker_convert_args}
         DEPENDS thread-trace-marker-test-app
         LABELS "integration-tests;thread-trace"
         DISABLED ${IS_TRIPLE_BUFFER_DISABLED}

@@ -9,13 +9,16 @@ import tempfile
 from pathlib import Path
 
 
-def main(bin_dir, app, check_pftrace):
+def main(bin_dir, app, decoder_dir, check_pftrace):
     with tempfile.TemporaryDirectory() as tmp:
         output = Path(tmp)
         run = subprocess.run(
             [
                 bin_dir / "rocprofv3",
                 "--att-markers",
+                "--att-no-detail",
+                "--att-library-path",
+                decoder_dir,
                 "--att-shader-engine-mask",
                 "0",
                 "--att-buffer-size",
@@ -96,5 +99,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("bin_dir", type=Path)
     parser.add_argument("app", type=Path)
+    parser.add_argument("decoder_dir", type=Path)
     parser.add_argument("--check-pftrace", action="store_true")
     main(**vars(parser.parse_args()))

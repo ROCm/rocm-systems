@@ -113,7 +113,17 @@ For large exports, adjust ``--perfetto-buffer-size`` (KiB).
 
 The default shader-engine mask is ``0x1``. Use ``--att-gpu-index`` to select GPUs
 and ``--att-buffer-size`` to set the total GPU trace buffer size in bytes per selected
-GPU (default 384 MiB). Collection spans the launched process. Kernel dispatch tracing
+GPU (default 384 MiB). Marker collection implies ``--att-no-detail``. Passing it
+explicitly has the same effect as omitting it. To select a different build of the
+decoder, pass ``--att-library-path <directory>`` or set ``ROCPROF_ATT_LIBRARY_PATH``.
+The directory must contain the decoder SONAME that rocprofv3 was linked against
+(for example, ``librocprof-trace-decoder.so.0.3``). The command-line option takes
+precedence. rocprofv3 prepends the resolved directory to the application's
+``LD_LIBRARY_PATH``.
+
+Collection spans the launched process. Marker data is finalized at process exit.
+Attach/detach, ROCTx pause/resume with ``--selected-regions``, and timed collection
+with ``--collection-period`` are unsupported for ``--att-markers``. Kernel dispatch tracing
 is enabled by default. An uninstrumented application can still produce host and dispatch records.
 
 rocprofv3 keeps the raw streams and code objects in a private ``*_sqtt_<pid>/``

@@ -59,6 +59,10 @@ PERFETTO_BUFFER_SIZE_KB_MIN = 1
 PERFETTO_BUFFER_SIZE_KB_MAX = ((1 << 32) - 1) // 1024
 DEPRECATED_DIRECT_OUTPUT_FORMATS = ("csv", "pftrace", "otf2")
 HAS_ATT_MARKERS = "@ROCPROFILER_HAS_ATT_MARKERS@" == "ON"
+# The marker tool links to the decoder's major.minor SONAME.
+ATT_MARKER_DECODER_SONAME = (
+    "librocprof-trace-decoder.so.@rocprof-trace-decoder_VERSION_MAJOR@.@rocprof-trace-decoder_VERSION_MINOR@"
+)
 ATT_RESOURCE_MODES = ("default", "hsa", "code-object")
 REATTACH_INVARIANT_FILTER = (
     r".*_trace|^pc_sampling_.*$|^att_.*$|"
@@ -391,7 +395,8 @@ def get_att_paths(args):
     library_paths = []
 
     if args.att_library_path:
-        library_paths.extend(args.att_library_path)
+        paths = args.att_library_path
+        library_paths.extend([paths] if isinstance(paths, str) else paths)
     elif os.environ.get("ROCPROF_ATT_LIBRARY_PATH"):
         # Return a list (not a bare str) so the caller iterates over paths and
         # not over the individual characters of the string. Support a
@@ -410,24 +415,20 @@ def get_att_paths(args):
     return library_paths
 
 
-def check_att_capability(args, att_lib_name="librocprof-trace-decoder.so"):
-    library_paths = get_att_paths(args)
-
-    for path in library_paths:
+def find_att_library_dir(args, soname=None):
+    for path in get_att_paths(args):
         # Skip entries that are not existing directories so a stray value (e.g.
         # an empty string, a file, or a bad path) cannot become an os.walk()
         # root and silently trigger a full "/" scan.
         if not path or not os.path.isdir(path):
             continue
-        for root, dirs, files in os.walk(path, topdown=True):
-            for itr in files:
-                if att_lib_name in itr:
-                    args.att_library_path = resolve_library_path(
-                        root, args, is_sdk_lib=False
-                    )
-                    return True
-
-    return False
+        for root, _, files in os.walk(path):
+            if soname:
+                if soname in files and os.path.isfile(os.path.join(root, soname)):
+                    return os.path.abspath(root)
+            elif any("librocprof-trace-decoder.so" in name for name in files):
+                return resolve_library_path(root, args, is_sdk_lib=False)
+    return None
 
 
 class booleanArgAction(argparse.Action):
@@ -1370,7 +1371,7 @@ For attachment profiling of running processes:
     add_parser_bool_argument(
         att_options,
         "--att-no-detail",
-        help="Collect occupancy data without instruction-level detail.",
+        help="Collect occupancy data without instruction-level detail. Implied by --att-markers.",
     )
 
     return (parser.parse_args(rocp_args), app_args)
@@ -2008,11 +2009,15 @@ def run(app_args, args, **kwargs):
         if "rocpd" not in effective_output_formats or "pftrace" in effective_output_formats:
             fatal_error("--att-markers requires rocpd output (the default). "
                         "Use rocpd convert -f pftrace to visualize device markers.")
-        if args.pid or args.selected_regions or args.collection_period:
-            fatal_error("--att-markers requires launching and tracing the entire application")
         if args.advanced_thread_trace:
             fatal_error("Choose either --att-markers or --att/--att-no-intercept")
-        supported = {"att_markers", "att_buffer_size", "att_shader_engine_mask", "att_gpu_index"}
+        if args.att_no_detail is not None:
+            print("[rocprofv3] --att-markers implies --att-no-detail; "
+                  "the explicit setting has no effect.", file=sys.stderr)
+        supported = {
+            "att_markers", "att_no_detail", "att_library_path", "att_buffer_size",
+            "att_shader_engine_mask", "att_gpu_index",
+        }
         for name, value in args.items():
             if name.startswith("att_") and name not in supported and value:
                 fatal_error(f"--{name.replace('_', '-')} is incompatible with --att-markers")
@@ -2030,6 +2035,14 @@ def run(app_args, args, **kwargs):
                         raise ValueError
                 except (TypeError, ValueError):
                     fatal_error(f"Invalid --{name.replace('_', '-')} value: {value}")
+        if args.att_library_path or os.environ.get("ROCPROF_ATT_LIBRARY_PATH"):
+            decoder_dir = find_att_library_dir(args, soname=ATT_MARKER_DECODER_SONAME)
+            if not decoder_dir:
+                fatal_error(f"--att-markers requires {ATT_MARKER_DECODER_SONAME} "
+                            f"in the requested decoder paths {get_att_paths(args)}")
+            # Marker decoding calls the linked decoder directly. Select it before exec.
+            update_env("LD_LIBRARY_PATH", decoder_dir, prepend=True)
+            update_env("ROCPROF_ATT_LIBRARY_PATH", decoder_dir)
         setattrifnone(args, "kernel_trace", True)
         update_env("ROCPROF_ATT_MARKERS", True, overwrite=True)
 
@@ -2585,12 +2598,9 @@ def run(app_args, args, **kwargs):
                 args.att_no_detail,
                 overwrite=True,
             )
-        if check_att_capability(args):
-            update_env(
-                "ROCPROF_ATT_LIBRARY_PATH",
-                args.att_library_path,
-                overwrite=True,
-            )
+        decoder_dir = find_att_library_dir(args)
+        if decoder_dir:
+            update_env("ROCPROF_ATT_LIBRARY_PATH", decoder_dir)
         elif not args.att_no_intercept:
             fatal_error(
                 f"rocprof-trace-decoder library path not found in {get_att_paths(args)}"
@@ -2765,7 +2775,14 @@ def main(argv=None):
                     "Each --pmc must specify at least one counter."
                 )
 
-    def validate_selected_regions_conflicts(_args):
+    def validate_collection_windows(_args):
+        if _args.att_markers:
+            if _args.pid:
+                fatal_error("--att-markers cannot attach: marker data is finalized at process exit")
+            if _args.selected_regions:
+                fatal_error("--selected-regions cannot pause or resume --att-markers capture")
+            if _args.collection_period:
+                fatal_error("--collection-period cannot start or stop --att-markers capture")
         if getattr(_args, "selected_regions", False) and getattr(
             _args, "att_no_intercept", False
         ):
@@ -2859,7 +2876,7 @@ def main(argv=None):
             cmd_args.pmc = cmd_args.pmc[0]
 
         args = get_args(cmd_args, inp_args[0])
-        validate_selected_regions_conflicts(args)
+        validate_collection_windows(args)
         validate_kernel_replay_configuration(args)
 
         if args.pid:
@@ -2981,7 +2998,7 @@ def main(argv=None):
                 # Input file pass: merge cmd_args with the full job config
                 pass_args = get_args(cmd_args, pass_config["config"])
 
-            validate_selected_regions_conflicts(pass_args)
+            validate_collection_windows(pass_args)
             validate_kernel_replay_configuration(pass_args)
             all_pass_args.append((idx + 1, pass_args))
 
