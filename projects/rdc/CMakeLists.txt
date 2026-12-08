@@ -278,12 +278,6 @@ if(${ADDRESS_SANITIZER})
     endif()
 endif()
 
-# Create a configure file to get version info from within library
-configure_file(
-    "${PROJECT_SOURCE_DIR}/src/${RDC}64Config.in"
-    "${PROJECT_SOURCE_DIR}/include/rdc/${RDC}64Config.h"
-)
-
 if(BUILD_STANDALONE)
     # Compile .proto files
     file(GLOB PROTOB_DEF_SRC_FILES "protos/*.proto")
