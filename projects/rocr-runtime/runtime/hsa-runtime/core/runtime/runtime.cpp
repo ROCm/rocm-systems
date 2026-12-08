@@ -5031,8 +5031,18 @@ hsa_status_t Runtime::MigrateHandleToHostAccess(MemoryHandle* memHandle) {
   }
 
   /* From here the handle itself changes. Until the commit below, unwind back onto the old
-     backing store, which is still intact. */
-  const DriverMemoryHandle oldHandle = memHandle->driver_handle;
+     backing store, which is still intact.
+
+     The rollback re-imports that store, which needs an fd, and a locally created handle keeps
+     none. Export one here, where a failure is still a plain return. */
+  DriverMemoryHandle oldHandle = memHandle->driver_handle;
+  bool created_old_fd = false;
+  if (oldHandle.dmabuf_fd == -1) {
+    hsa_status_t fd_status = owner->driver().ExportMemoryHandle(
+        *owner, memHandle->driver_handle, ShareType::DMABUF_FD, &oldHandle.dmabuf_fd);
+    if (fd_status != HSA_STATUS_SUCCESS) return fd_status;
+    created_old_fd = true;
+  }
   bool committed = false;
   auto dropGrants = [&]() {
     for (Mapping& mapping : mappings) {
@@ -5043,16 +5053,23 @@ hsa_status_t Runtime::MigrateHandleToHostAccess(MemoryHandle* memHandle) {
       }
     }
   };
+  /* Runs from a scope guard, so it must not throw: the allowed-agent constructor imports and
+     throws on failure, and an exception leaving a destructor terminates. Drop grants that
+     cannot be rebuilt; the caller sees a failed migration. */
   auto restoreGrants = [&]() {
     for (Mapping& mapping : mappings) {
       for (const Grant& grant : mapping.grants) {
-        auto it = mapping.mappedHandle->allowed_agents
-                      .emplace(std::piecewise_construct, std::forward_as_tuple(grant.agent),
-                               std::forward_as_tuple(mapping.mappedHandle, grant.agent, mapping.va,
-                                                     mapping.mappedHandle->size, grant.perm))
-                      .first;
-        if (it->second.EnableAccess(grant.perm) != HSA_STATUS_SUCCESS)
-          mapping.mappedHandle->allowed_agents.erase(it);
+        try {
+          auto it = mapping.mappedHandle->allowed_agents
+                        .emplace(std::piecewise_construct, std::forward_as_tuple(grant.agent),
+                                 std::forward_as_tuple(mapping.mappedHandle, grant.agent, mapping.va,
+                                                       mapping.mappedHandle->size, grant.perm))
+                        .first;
+          if (it->second.EnableAccess(grant.perm) != HSA_STATUS_SUCCESS)
+            mapping.mappedHandle->allowed_agents.erase(it);
+        } catch (...) {
+          debug_warning(false && "Lost a memory access grant while unwinding host migration.");
+        }
       }
     }
   };
@@ -5063,6 +5080,7 @@ hsa_status_t Runtime::MigrateHandleToHostAccess(MemoryHandle* memHandle) {
     memHandle->alloc_flag = oldFlags;
     memHandle->host_accessible = false;
     restoreGrants();
+    if (created_old_fd) os::DmaBufClose(&memHandle->driver_handle.dmabuf_fd);
   });
 
   /* Drop every grant: each holds an import of the old backing store. */
