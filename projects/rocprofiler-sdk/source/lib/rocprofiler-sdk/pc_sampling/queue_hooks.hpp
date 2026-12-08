@@ -22,14 +22,10 @@
 
 #pragma once
 
-#include "lib/rocprofiler-sdk/hsa/queue.hpp"
 #include "lib/rocprofiler-sdk/hsa/queue_info_session.hpp"
-#include "lib/rocprofiler-sdk/hsa/rocprofiler_packet.hpp"
-#include "lib/rocprofiler-sdk/kernel_dispatch/profiling_time.hpp"
 
 #include <rocprofiler-sdk/fwd.h>
 
-#include <memory>
 #include <optional>
 
 namespace rocprofiler
@@ -52,11 +48,7 @@ configured_context_id_on_agent(rocprofiler_agent_id_t agent_id);
 // used to be registered with the HSA queue controller. Notifies the CID manager
 // only if this dispatch acquired a sampling reference at enqueue.
 void
-kernel_dispatch_phase_exit_hook(const ::rocprofiler::hsa::Queue*              queue,
-                                const ::rocprofiler::hsa::rocprofiler_packet& kernel_packet,
-                                std::shared_ptr<::rocprofiler::hsa::queue_info_session_t>& session,
-                                ::rocprofiler::hsa::packet_data_t&                         packet,
-                                ::rocprofiler::hsa::inst_pkt_t&                            inst_pkt,
-                                kernel_dispatch::profiling_time dispatch_time);
+kernel_dispatch_phase_exit_hook(const ::rocprofiler::hsa::packet_data_t& packet,
+                                context::correlation_id*                 correlation_id);
 }  // namespace pc_sampling
 }  // namespace rocprofiler

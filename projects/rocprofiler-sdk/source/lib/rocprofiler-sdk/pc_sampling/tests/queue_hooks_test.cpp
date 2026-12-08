@@ -25,6 +25,7 @@
 #include "lib/rocprofiler-sdk/pc_sampling/defines.hpp"
 
 #if ROCPROFILER_SDK_HSA_PC_SAMPLING > 0
+#    include "lib/rocprofiler-sdk/context/correlation_id.hpp"
 #    include "lib/rocprofiler-sdk/pc_sampling/service.hpp"
 #endif
 
@@ -44,25 +45,42 @@ TEST(pc_sampling_queue_hooks, is_configured_on_agent_unconfigured)
     EXPECT_FALSE(rocprofiler::pc_sampling::is_configured_on_agent(agent_id));
 }
 
-TEST(pc_sampling_queue_hooks, exit_hook_null_session_is_noop)
+TEST(pc_sampling_queue_hooks, exit_hook_null_correlation_is_noop)
 {
-    rocprofiler::hsa::rocprofiler_packet                    kern_pkt{};
-    std::shared_ptr<rocprofiler::hsa::queue_info_session_t> null_session;
-    rocprofiler::hsa::packet_data_t                         packet{};
-    rocprofiler::hsa::inst_pkt_t                            inst_pkt{};
-
-    rocprofiler::pc_sampling::kernel_dispatch_phase_exit_hook(
-        nullptr,
-        kern_pkt,
-        null_session,
-        packet,
-        inst_pkt,
-        rocprofiler::kernel_dispatch::profiling_time{});
-
+    auto packet                 = rocprofiler::hsa::packet_data_t{};
+    packet.owns_pc_sampling_ref = true;
+    rocprofiler::pc_sampling::kernel_dispatch_phase_exit_hook(packet, nullptr);
     SUCCEED();
 }
 
 #if ROCPROFILER_SDK_HSA_PC_SAMPLING > 0
+TEST(pc_sampling_queue_hooks, completion_retires_owned_reference_without_queue)
+{
+    using namespace rocprofiler;
+    constexpr auto agent_id    = rocprofiler_agent_id_t{424243};
+    auto           pcs_session = std::make_shared<pc_sampling::PCSAgentSession>();
+    pcs_session->parser        = std::make_unique<PCSamplingParserContext>();
+    pcs_session->cid_manager =
+        std::make_unique<pc_sampling::PCSCIDManager>(pcs_session->parser.get());
+    auto& sessions = pc_sampling::get_global_pc_sampling_sessions();
+    ASSERT_TRUE(
+        sessions.wlock([&](auto& map) { return map.emplace(agent_id, pcs_session).second; }));
+
+    auto packet                                   = hsa::packet_data_t{};
+    packet.callback_record.dispatch_info.agent_id = agent_id;
+    auto correlation                              = context::correlation_id{2, 1, 123};
+    pc_sampling::kernel_dispatch_phase_exit_hook(packet, &correlation);
+    pcs_session->cid_manager->manage_cids_explicit([]() {});
+    EXPECT_EQ(correlation.get_ref_count(), 2u);
+
+    packet.owns_pc_sampling_ref = true;
+    pc_sampling::kernel_dispatch_phase_exit_hook(packet, &correlation);
+    EXPECT_EQ(correlation.get_ref_count(), 2u);
+    pcs_session->cid_manager->manage_cids_explicit([]() {});
+    EXPECT_EQ(correlation.get_ref_count(), 1u);
+    sessions.wlock([&](auto& map) { map.erase(agent_id); });
+}
+
 // The unconfigured case above can only show the gate stays shut. Seed the two pieces of
 // state is_pc_sample_service_configured reads -- the HSA-init flag and the global session
 // map -- and the gate must open. Configuring a real service would take a GPU, but the map

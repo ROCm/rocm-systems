@@ -125,30 +125,6 @@ amd_intercept_marker_handler_callback(const struct amd_aql_intercept_marker_s* p
 
 }  // namespace
 
-/**
- * Called when the kernel has completed, from ROCr's async signal handler thread -- not from
- * the queue write interceptor. hsa::AsyncSignalHandler (see hsa/queue.cpp), registered with
- * hsa_amd_signal_async_handler, invokes pc_sampling::kernel_dispatch_phase_exit_hook (see
- * pc_sampling/queue_hooks.cpp), which forwards here. Declared in hsa_adapter.hpp so it lives
- * outside the anonymous namespace.
- */
-void
-kernel_completion_cb(const rocprofiler_agent_t* rocp_agent,
-                     const rocprofiler::hsa::rocprofiler_packet& /*kernel_pkt*/,
-                     const rocprofiler::hsa::queue_info_session_t& session)
-{
-    // No internal correlation IDs, meaning there is no need to call CID manager.
-    if(!session.correlation_id) return;
-
-    // The packet acquired its sampling reference on this agent at submission.
-    auto* agent_session = get_agent_session(rocp_agent->id);
-    ROCP_FATAL_IF(agent_session == nullptr)
-        << "No PC sampling sessions configured for the agent where kernel completion "
-           "has been intercepted";
-    // Mark the correlation ID as completed
-    agent_session->cid_manager->cid_async_activity_completed(session.correlation_id);
-}
-
 namespace
 {
 void

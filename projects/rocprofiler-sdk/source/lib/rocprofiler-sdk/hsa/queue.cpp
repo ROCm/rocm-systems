@@ -284,8 +284,10 @@ AsyncSignalHandler(hsa_signal_value_t /*signal_v*/, void* data)
 
     for(auto& packet : queue_info_session.packet_data)
     {
-        auto dispatch_time = kernel_dispatch::get_dispatch_time(queue_info_session, packet);
-        kernel_dispatch::dispatch_complete(queue_info_session, packet, dispatch_time);
+        auto dispatch_time =
+            kernel_dispatch::get_dispatch_time(queue_info_session.enqueue_ts, packet);
+        kernel_dispatch::dispatch_complete(
+            queue_info_session.correlation_id, queue_info_session.tid, packet, dispatch_time);
 
         // Calls our internal callbacks to callers who need to be notified post
         // kernel execution.
@@ -303,12 +305,7 @@ AsyncSignalHandler(hsa_signal_value_t /*signal_v*/, void* data)
 
         // PC sampling completion is no longer routed through the per-queue
         // callback registry; invoke its hook explicitly.
-        pc_sampling::kernel_dispatch_phase_exit_hook(&queue_info_session.queue,
-                                                     packet.kernel_packet,
-                                                     _session,
-                                                     packet,
-                                                     packet.instrumentation_packets,
-                                                     dispatch_time);
+        pc_sampling::kernel_dispatch_phase_exit_hook(packet, queue_info_session.correlation_id);
 
         // SPM completion is migrated off the callback registry (see WriteInterceptor); invoke
         // it explicitly here.

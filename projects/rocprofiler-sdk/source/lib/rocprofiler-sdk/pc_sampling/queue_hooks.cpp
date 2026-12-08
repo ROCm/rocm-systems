@@ -25,7 +25,7 @@
 #include "lib/rocprofiler-sdk/pc_sampling/defines.hpp"
 
 #if ROCPROFILER_SDK_HSA_PC_SAMPLING > 0
-#    include "lib/rocprofiler-sdk/pc_sampling/hsa_adapter.hpp"
+#    include "lib/common/logging.hpp"
 #    include "lib/rocprofiler-sdk/pc_sampling/service.hpp"
 #endif
 
@@ -64,23 +64,16 @@ configured_context_id_on_agent(rocprofiler_agent_id_t agent_id)
 }
 
 void
-kernel_dispatch_phase_exit_hook(const ::rocprofiler::hsa::Queue*              queue,
-                                const ::rocprofiler::hsa::rocprofiler_packet& kernel_packet,
-                                std::shared_ptr<::rocprofiler::hsa::queue_info_session_t>& session,
-                                ::rocprofiler::hsa::packet_data_t&                         packet,
-                                ::rocprofiler::hsa::inst_pkt_t& /*inst_pkt*/,
-                                kernel_dispatch::profiling_time /*dispatch_time*/)
+kernel_dispatch_phase_exit_hook(const ::rocprofiler::hsa::packet_data_t& packet,
+                                context::correlation_id*                 correlation_id)
 {
 #if ROCPROFILER_SDK_HSA_PC_SAMPLING > 0
-    if(!session || !packet.owns_pc_sampling_ref) return;
-    CHECK(queue);
-    const auto* agent = queue->get_agent().get_rocp_agent();
-    CHECK(agent);
-    hsa::kernel_completion_cb(agent, kernel_packet, *session);
+    if(!correlation_id || !packet.owns_pc_sampling_ref) return;
+    auto* session = get_agent_session(packet.callback_record.dispatch_info.agent_id);
+    ROCP_FATAL_IF(!session) << "Missing PC sampling session for a tracked dispatch";
+    session->cid_manager->cid_async_activity_completed(correlation_id);
 #else
-    (void) queue;
-    (void) kernel_packet;
-    (void) session;
+    (void) correlation_id;
     (void) packet;
 #endif
 }
