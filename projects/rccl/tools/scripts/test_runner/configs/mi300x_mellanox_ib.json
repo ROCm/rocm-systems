@@ -4069,8 +4069,8 @@
         },
         {
           "name": "DDA_IpcLLOneShots_8Ranks",
-          "description": "DDA IPC LL one-shot AllReduce and ReduceScatter over the IPC LL region, interleaved with Broadcast LL and graph replays, plus revoke while a peer flag is pending; the IPC LL cap is cached per process",
-          "test_filter": "DdaIpcMPI_LL.*:RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcLLAllReduce:RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcLLReduceScatter",
+          "description": "DDA IPC LL one-shot AllReduce and ReduceScatter over the IPC LL region, interleaved with Broadcast LL and graph replays, plus AllReduce, ReduceScatter and Broadcast LL revoke while a peer flag is pending; the IPC LL cap is cached per process and leaves Broadcast at its table cap",
+          "test_filter": "DdaIpcMPI_LL.*:RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcLLAllReduce:RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcLLReduceScatter:RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcLLBroadcast",
           "env_variables": {
             "RCCL_DDA_IPC_LL_THRESHOLD": "2097152"
           }
