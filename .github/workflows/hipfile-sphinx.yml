@@ -9,13 +9,11 @@ on:
     paths:
       - 'projects/hipfile/docs/**'
       - 'projects/hipfile/include/hipfile.h'
-      - 'projects/hipfile/CMakeLists.txt'
       - '.github/workflows/hipfile-sphinx.yml'
   pull_request:
     paths:
       - 'projects/hipfile/docs/**'
       - 'projects/hipfile/include/hipfile.h'
-      - 'projects/hipfile/CMakeLists.txt'
       - '.github/workflows/hipfile-sphinx.yml'
 
 concurrency:
