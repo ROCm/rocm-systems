@@ -68,8 +68,8 @@ On ROCm 10.2 and earlier, use `-b roof` instead of `--roofline`.
 
 Collecting it runs microbenchmarks in addition to profiling the application,
 which takes extra time. They are skipped when `-b` or `--set` selects blocks
-that leave out roofline (block 4), or with the deprecated `--no-roof`, so an
-existing profile collected that way has no roofline data.
+that leave out roofline (block 4), so an existing profile collected that way has
+no roofline data. On ROCm 10.3 and earlier, `--no-roof` also skips them.
 
 MI100 (gfx908) does not support the roofline microbenchmarks. Every other
 supported architecture does. On MI100 a full profile skips the benchmark and
@@ -171,7 +171,7 @@ To compare many kernels, write the
 
 | Cause | What to do |
 |---|---|
-| Profiled with `--no-roof`, or `-b`/`--set` without block 4 | re-profile without `--no-roof`; add `--roofline` to `-b`, or replace `--set` with `-b` blocks plus `--roofline` (no set includes block 4) |
+| Profiled with `-b`/`--set` without block 4, or with `--no-roof` (ROCm 10.3 and earlier) | add `--roofline` to `-b`, or replace `--set` with `-b` blocks plus `--roofline` (no set includes block 4) |
 | Architecture has no microbenchmark support | use Speed-of-Light and the `rocprof-compute-memory` skill instead |
 | `roofline.csv` absent from the workload directory | the benchmark did not complete; check the profile log |
 

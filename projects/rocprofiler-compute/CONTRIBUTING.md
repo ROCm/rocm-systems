@@ -114,19 +114,19 @@ option with `DeprecatedAction`, the `base_action` it used before, and the old na
 in `deprecated_names`:
 
 ```python
-roofline_group.add_argument(
-    "--roofline-device",
-    "--device",
-    dest="device",
+profile_group.add_argument(
+    "--new-name",
+    "--old-name",
+    dest="new_name",
     action=DeprecatedAction,
     base_action="store",
-    deprecated_names=["--device"],
-    help="Target GPU device ID per amd-smi for roofline benchmarking (Default: 0).",
+    deprecated_names=["--old-name"],
+    help="Description of the option.",
 )
 ```
 
-The help then lists `--device` as a deprecated alias, and using `--device` prints
-a warning that names `--roofline-device`.
+The help then lists `--old-name` as a deprecated alias, and using `--old-name`
+prints a warning that names `--new-name`.
 
 To deprecate an option without a rename, declare it with `DeprecatedAction` and
 leave out `deprecated_names`. Set `advice` to say what to use instead, if

@@ -34,6 +34,11 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 
 ### Removed
 
+* Removed the options deprecated in ROCm 10.3:
+  * `--list-blocks` and `--list-available-metrics`. Use `--list-metrics` instead. `--list-metrics` lists the L2 Cache (per Channel) tables without their per-channel metrics.
+  * `--roof-only`, `--bench-only`, and `--device`. Use `--roofline`, `--roofline-bench-only`, and `--roofline-device` instead.
+  * `--no-roof`. To skip roofline, select blocks with `-b` or `--set` that do not include block 4.
+
 ### Optimized
 
 ### Resolved issues
