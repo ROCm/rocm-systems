@@ -642,6 +642,7 @@ install(
 add_executable(
     rdc_cache_bounds_tests
     ${SRC_DIR}/test_cache_bounds.cc
+    ${SRC_DIR}/test_job_cache.cc
     ${PROJECT_SOURCE_DIR}/rdc_libs/rdc/src/RdcCacheManagerImpl.cc
 )
 target_include_directories(rdc_cache_bounds_tests PRIVATE ${PROJECT_SOURCE_DIR}/include)

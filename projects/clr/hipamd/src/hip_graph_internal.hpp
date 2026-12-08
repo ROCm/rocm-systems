@@ -338,12 +338,42 @@ class GraphNode : public hipGraphNodeDOTAttribute {
     captureCtx_.kernArgMgr = kernArgMgr;
     captureCtx_.capturedKernelName = &capturedKernelName_;
 
+    hipError_t capture_status = hipSuccess;
     for (auto& command : commands_) {
-      command->setPktCapturingState(true, &captureCtx_);
-      // Enqueue command to capture GPU Packet. The packet is not submitted to the device.
-      // The packet is stored in gpuPacket_ and submitted during graph launch.
-      command->submit(*(command->queue())->vdev());
+      if (capture_status == hipSuccess) {
+        command->setPktCapturingState(true, &captureCtx_);
+        // Enqueue command to capture GPU Packet. The packet is not submitted to the device.
+        // The packet is stored in gpuPacket_ and submitted during graph launch.
+        command->submit(*(command->queue())->vdev());
+        if (command->status() < CL_COMPLETE) {
+          capture_status = hipErrorOutOfMemory;
+        }
+      }
       command->release();
+    }
+    // Commands are captured and released. Clear them from the object.
+    commands_.clear();
+
+    if (capture_status == hipSuccess && gpuPacketScratch_.empty()) {
+      capture_status = hipErrorUnknown;
+    }
+    if (capture_status != hipSuccess) {
+      // Packet batches still point at this node's previous packets, including the buffers the
+      // failed capture took over for reuse. Hand those back and free only the new buffers.
+      auto restoreReusedPackets = [](std::vector<uint8_t*>& packets,
+                                     std::vector<uint8_t*>& scratch) {
+        for (size_t packetIndex = 0; packetIndex < scratch.size(); ++packetIndex) {
+          if (packetIndex < packets.size() && packets[packetIndex] == nullptr) {
+            packets[packetIndex] = scratch[packetIndex];
+          } else {
+            delete[] scratch[packetIndex];
+          }
+        }
+        scratch.clear();
+      };
+      restoreReusedPackets(gpuPackets_, gpuPacketScratch_);
+      restoreReusedPackets(gpuMetadataPackets_, gpuMetadataPacketScratch_);
+      return capture_status;
     }
 
     // The metadata capture path appends one metadata packet per AQL packet, but
@@ -374,11 +404,7 @@ class GraphNode : public hipGraphNodeDOTAttribute {
         }
       }
     }
-
-    // Commands are captured and released. Clear them from the object.
-    commands_.clear();
-
-    return gpuPackets_.empty() ? hipErrorUnknown : status;
+    return hipSuccess;
   }
   hip::Stream* GetQueue() const { return stream_; }
 

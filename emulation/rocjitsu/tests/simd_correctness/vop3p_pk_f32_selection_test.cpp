@@ -73,6 +73,8 @@ struct Machine {
 
   explicit Machine(rocjitsu::IsaFamily arch, std::shared_ptr<ExecutionPluginGroup> plugins = {}) {
     amdgpu::ComputeUnitCore::Config config{};
+    // Keep bitwise and FP-status checks independent of the application default.
+    config.arithmetic.semantics = amdgpu::ArithmeticSemantics::Compatibility;
     config.arch = arch;
     config.num_wf_slots = 1;
     config.sgprs_per_wf = 106;

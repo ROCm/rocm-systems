@@ -513,7 +513,7 @@ pub fn describe() -> EmulatorDescription {
         }, OptionDef {
             name: "arithmetic_semantics".to_owned(),
             dtype: mirage_core::common::SimpleType::String,
-            description: "CPU arithmetic: loose, bit_exact_best_effort (loose fallback), bit_exact_strict (fail if unsupported by rj-arith), bit_exact_strict_with_fp_status (also require FP status), compatibility (temporary default, legacy policy).".to_owned(),
+            description: "CPU arithmetic: loose (default), bit_exact_best_effort (loose fallback), bit_exact_strict (fail if unsupported by rj-arith), bit_exact_strict_with_fp_status (also require FP status), compatibility (legacy policy).".to_owned(),
             default: None,
         }])
         .collect(),

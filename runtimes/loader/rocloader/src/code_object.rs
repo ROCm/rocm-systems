@@ -755,6 +755,119 @@ mod tests {
     }
 
     #[test]
+    fn generic_targets_require_v6_and_match_only_their_device_family() {
+        // Each representative device names its expected generic machine, if any.
+        let devices = [
+            ((9, 0, 10), 0),
+            ((9, 4, 2), 0x5f),
+            ((9, 5, 0), 0x5f),
+            ((10, 1, 3), 0x52),
+            ((10, 3, 6), 0x53),
+            ((11, 0, 3), 0x54),
+            ((11, 5, 0), 0x54),
+            ((11, 7, 1), 0x62),
+            ((12, 0, 1), 0x59),
+            ((12, 5, 1), 0x5b),
+            ((12, 5, 2), 0),
+        ];
+        for machine in [0x5f, 0x52, 0x53, 0x54, 0x62, 0x59, 0x5b] {
+            for (abi, revision) in [(3, 1), (4, 0), (4, 1)] {
+                let mut bytes = modern_object(machine | (revision << 24));
+                bytes[8] = abi;
+                let object = CodeObject::parse(&bytes).unwrap();
+                assert_eq!(object.target().unwrap().1, 1);
+                for ((major, minor, step), family) in devices {
+                    let result = object.validate_target(target(major, minor, step));
+                    if abi == 4 && revision == 1 && machine == family {
+                        result.unwrap();
+                    } else {
+                        assert!(matches!(result, Err(Error::IncompatibleTarget)));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn strict_gfx1250_is_selected_by_asic_revision() {
+        for (machine, revision) in [(0xeb, 0), (0x49, 1)] {
+            let bytes = modern_object(machine);
+            let object = CodeObject::parse(&bytes).unwrap();
+            for asic_revision in [0, 1] {
+                let device = Target {
+                    asic_revision,
+                    ..target(12, 5, 0)
+                };
+                assert_eq!(
+                    object.validate_target(device).is_ok(),
+                    revision == asic_revision
+                );
+            }
+            assert!(matches!(
+                object.validate_target(target(12, 5, 1)),
+                Err(Error::IncompatibleTarget)
+            ));
+        }
+        let bytes = modern_object(0xff);
+        let object = CodeObject::parse(&bytes).unwrap();
+        assert!(matches!(object.target(), Err(Error::InvalidTarget)));
+        assert!(matches!(
+            object.validate_target(target(12, 5, 0)),
+            Err(Error::InvalidTarget)
+        ));
+    }
+
+    #[test]
+    fn feature_requirements_follow_the_code_object_version() {
+        // V3 encodes two booleans. Later versions give each feature an
+        // unsupported, unspecified, disabled or enabled two-bit requirement.
+        let modes = [None, Some(false), Some(true)];
+        let compatible = |required: Option<bool>, observed: Option<bool>| {
+            required.is_none() || observed.is_none() || required == observed
+        };
+        for abi in 1..=4 {
+            for flags in 0..16 {
+                let mut bytes = modern_object(AMDGPU_MACHINE_GFX908 | (flags << 8));
+                bytes[8] = abi;
+                let object = CodeObject::parse(&bytes).unwrap();
+                assert_eq!(object.version().unwrap(), u32::from(abi) + 2);
+                let requirement = |field| match field {
+                    2 => Some(false),
+                    3 => Some(true),
+                    _ => None,
+                };
+                let (xnack, ecc) = if abi == 1 {
+                    (Some(flags & 1 != 0), Some(flags & 2 != 0))
+                } else {
+                    (requirement(flags & 3), requirement(flags >> 2))
+                };
+                for xnack_enabled in modes {
+                    for sram_ecc_enabled in modes {
+                        let device = Target {
+                            xnack_enabled,
+                            sram_ecc_enabled,
+                            ..target(9, 0, 8)
+                        };
+                        let expected = (abi != 1 || flags < 4)
+                            && compatible(xnack, xnack_enabled)
+                            && compatible(ecc, sram_ecc_enabled);
+                        assert_eq!(
+                            object.validate_target(device).is_ok(),
+                            expected,
+                            "abi={abi}, flags={flags}, {device:?}"
+                        );
+                    }
+                }
+                let mut bytes = modern_object(AMDGPU_MACHINE_GFX1201 | (flags << 8));
+                bytes[8] = abi;
+                let object = CodeObject::parse(&bytes).unwrap();
+                let expected = flags == 0 || (abi > 1 && matches!(flags, 1 | 4 | 5));
+                assert_eq!(object.validate_target(target(12, 0, 1)).is_ok(), expected);
+            }
+        }
+    }
+
+    #[test]
     fn gfx101_xnack_requirements_match_the_active_process_mode() {
         let bytes = modern_object(0x33 | AMDGPU_XNACK_ON);
         let object = CodeObject::parse(&bytes).unwrap();

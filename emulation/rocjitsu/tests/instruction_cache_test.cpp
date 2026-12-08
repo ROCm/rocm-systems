@@ -27,6 +27,7 @@
 #include "rocjitsu/vm/plugins/execution_plugin.h"
 #include "rocjitsu/vm/plugins/instruction_family.h"
 #include "rocjitsu/vm/plugins/memory_access_observation.h"
+#include "util/diagnostic.h"
 #include "util/except.h"
 
 #include <gtest/gtest.h>
@@ -529,6 +530,24 @@ TEST(InstructionCacheTest, TranslatedFetchMatchesEveryAlignedOffsetColdAndWarm) 
   }
 }
 
+amdgpu::AddressSpaceHandle
+register_granted_code(uint32_t vmid, rocjitsu::KfdProcess &process,
+                      amdgpu::LegacyGpuVmAdapter &adapter, std::span<uint8_t> code,
+                      std::shared_ptr<std::atomic<uint64_t>> generation) {
+  process.map_pages(kCodeBase, code.data(), code.size(), amdgpu::Mtype::RW);
+  return adapter.register_address_space(
+      vmid, {.page_table = &process.page_table_,
+             .page_table_mutex = &process.page_table_mutex_,
+             .page_table_generation = process.page_table_generation(),
+             .request_mutex = process.page_table_request_mutex(),
+             .mutation_epoch = process.page_table_mutation_epoch(),
+             .page_table_cache_state = process.page_table_cache_state(),
+             .local_grant_epoch = generation,
+             .local_grant = [generation, bytes = code.size()](uint64_t, size_t) {
+               return amdgpu::VmLocalGrant{kCodeBase, kCodeBase + bytes, generation->load()};
+             }});
+}
+
 TEST(InstructionCacheTest, GrantedWindowsStraddleContiguousAndWrappedSlots) {
   constexpr uint32_t kVmid = 7;
   constexpr uint32_t kBytes = InstructionCache::kCacheBytes * 2;
@@ -537,26 +556,23 @@ TEST(InstructionCacheTest, GrantedWindowsStraddleContiguousAndWrappedSlots) {
     code[i] = static_cast<uint8_t>(i ^ (i / InstructionCache::kCacheBytes));
   }
   rocjitsu::KfdProcess process(kVmid);
-  process.map_pages(kCodeBase, code.data(), code.size(), amdgpu::Mtype::RW);
   GpuMemory memory("memory");
   GpuVm vm;
   amdgpu::LegacyGpuVmAdapter adapter(vm, &memory);
-  const auto handle = adapter.register_address_space(
-      kVmid, {.page_table = &process.page_table_,
-              .page_table_mutex = &process.page_table_mutex_,
-              .page_table_generation = process.page_table_generation(),
-              .request_mutex = process.page_table_request_mutex(),
-              .mutation_epoch = process.page_table_mutation_epoch(),
-              .page_table_cache_state = process.page_table_cache_state(),
-              .local_grant_epoch = std::make_shared<std::atomic<uint64_t>>(1),
-              .local_grant = [](uint64_t, size_t) {
-                return amdgpu::VmLocalGrant{kCodeBase, kCodeBase + kBytes, 1};
-              }});
+  const auto handle = register_granted_code(kVmid, process, adapter, code,
+                                            std::make_shared<std::atomic<uint64_t>>(1));
   ASSERT_TRUE(handle);
   const auto access = vm.snapshot_pinned(handle);
   ASSERT_TRUE(access);
   ASSERT_TRUE(access->local_grant_view(kCodeBase, kBytes));
   InstructionCache cache;
+  // Revisit both sides of a gap as hits. The remembered range must exclude
+  // the middle line until the first fetch fills it.
+  for (uint32_t line : {0u, 2u, 0u, 2u, 1u}) {
+    const uint32_t offset = line * InstructionCache::kLineSize;
+    const auto got = fetch_at(cache, *access, kCodeBase + offset);
+    EXPECT_TRUE(std::ranges::equal(got, std::span(code).subspan(offset, got.size())));
+  }
   for (uint32_t boundary : {InstructionCache::kLineSize, InstructionCache::kCacheBytes}) {
     fetch_at(cache, *access, kCodeBase + boundary - InstructionCache::kLineSize);
     fetch_at(cache, *access, kCodeBase + boundary);
@@ -566,6 +582,54 @@ TEST(InstructionCacheTest, GrantedWindowsStraddleContiguousAndWrappedSlots) {
       EXPECT_TRUE(std::ranges::equal(got, std::span(code).subspan(offset, got.size())));
     }
   }
+}
+
+TEST(InstructionCacheTest, GrantedRangeTracksLineReplacementMaintenanceAndRevocation) {
+  constexpr uint32_t kVmid = 7;
+  std::array<uint8_t, InstructionCache::kCacheBytes * 2> code{};
+  rocjitsu::KfdProcess process(kVmid);
+  GpuMemory memory("memory");
+  GpuVm vm;
+  amdgpu::LegacyGpuVmAdapter adapter(vm, &memory);
+  const auto generation = std::make_shared<std::atomic<uint64_t>>(1);
+  const auto handle = register_granted_code(kVmid, process, adapter, code, generation);
+  ASSERT_TRUE(handle);
+  const auto access = vm.snapshot_pinned(handle);
+  ASSERT_TRUE(access);
+  ASSERT_TRUE(access->local_grant_view(kCodeBase, code.size()));
+  InstructionCache cache;
+  const auto warm = [&](uint8_t expected) {
+    for (unsigned i = 0; i < 3; ++i) {
+      EXPECT_EQ(fetch_at(cache, *access)[0], expected);
+      fetch_at(cache, *access, kCodeBase + InstructionCache::kLineSize - sizeof(uint32_t));
+    }
+  };
+  warm(0);
+  code[0] = 1;
+  warm(0);
+  // A colliding virtual line, then a legacy fill, replace the same slot.
+  fetch_at(cache, *access, kCodeBase + InstructionCache::kCacheBytes);
+  warm(1);
+  code[0] = 2;
+  fetch_at(cache, memory, kCodeBase);
+  warm(2);
+  code[0] = 3;
+  cache.invalidate_for_completion(access->cache_namespace());
+  warm(3);
+  code[0] = 4;
+  generation->fetch_add(1);
+  warm(4);
+  code[0] = 5;
+  {
+    auto maintenance = cache.coherence_domain()->acquire_cache_maintenance(
+        amdgpu::DeviceCacheOperation::WritebackInvalidate);
+    ASSERT_TRUE(maintenance.succeeded());
+  }
+  warm(5);
+  ASSERT_TRUE(vm.invalidate(handle));
+  std::array<uint8_t, InstructionCache::kFetchBytes> dst{};
+  EXPECT_EQ(cache.fetch(*access, kCodeBase, dst.data()), amdgpu::VmAccessOutcome::Revoked);
+  EXPECT_EQ(dst.front(), 0);
 }
 
 TEST(InstructionCacheTest, TranslatedStraddleRejectsRevocationWithACachedFirstLine) {
@@ -1219,6 +1283,24 @@ TEST(DecodedInstructionCacheTest, EveryFetchedWordParticipatesInReuse) {
   }
 }
 
+TEST(DecodedInstructionCacheTest, FailedReplacementReportsToTheCurrentSink) {
+  CountingDecoder decoder(rocjitsu::IsaFamily::Cdna5);
+  amdgpu::DecodedInstructionCache cache;
+  using Words = std::array<uint32_t, amdgpu::DecodedInstructionCache::kNumWords>;
+  const Words valid{kSNop};
+  const Words invalid{0xffffffffu};
+  util::StringDiagnostic first, second;
+
+  auto resident = cache.decode(decoder, kCodeBase, 7, valid, first.emitter());
+  ASSERT_TRUE(resident.succeeded());
+  cache.return_completed(kCodeBase, 7, valid, resident);
+  EXPECT_TRUE(cache.decode(decoder, kCodeBase, 7, invalid, second.emitter()).failed());
+  EXPECT_EQ(second.message(), "Invalid instruction opcode: FFFFFFFF");
+  EXPECT_TRUE(first.message().empty());
+  EXPECT_TRUE(cache.decode(decoder, kCodeBase, 7, valid, first.emitter()).succeeded());
+  EXPECT_EQ(decoder.calls, 2u);
+}
+
 TEST(DecodedInstructionCacheTest, DistinctLiteralsRemainCorrectAfterEviction) {
   CountingDecoder decoder;
   amdgpu::DecodedInstructionCache cache;
@@ -1727,6 +1809,42 @@ TEST(DecodedInstructionCacheTest, RetiredVectorStateResetsSemanticsAndReusesClea
   EXPECT_EQ(state->translated.requests.data(), requests);
   instruction.set_data(std::move(state));
   EXPECT_EQ(instruction.data(), identity);
+}
+
+TEST(DecodedInstructionCacheTest, OnlyRetiredStateMovesBetweenMemoryInstructions) {
+  rocjitsu::Instruction::RetiredStorage storage;
+  rocjitsu::Instruction first("global", nullptr);
+  rocjitsu::Instruction second("local", nullptr);
+  auto global = first.acquire_data<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
+  auto *identity = global.get();
+  global->lane_mask = 7;
+  first.set_data(std::move(global));
+
+  // A deferred request still owns its active state.
+  storage.collect(first);
+  ASSERT_EQ(first.data(), identity);
+  first.retire_data();
+  storage.collect(first);
+  storage.offer(second);
+  EXPECT_EQ(second.data(), nullptr);
+
+  auto local = second.acquire_data<amdgpu::VectorMemState>(amdgpu::LOCAL_MEM);
+  ASSERT_EQ(local.get(), identity);
+  EXPECT_EQ(local->tag(), amdgpu::LOCAL_MEM);
+  EXPECT_EQ(local->lane_mask, 0u);
+  second.set_data(std::move(local));
+
+  // A nested issue can refill the slot but cannot replace a live state.
+  first.set_data(first.acquire_data<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM));
+  first.retire_data();
+  storage.collect(first);
+  storage.offer(second);
+  EXPECT_EQ(second.data(), identity);
+  second.retire_data();
+  storage.collect(second);
+  storage.offer(first);
+  auto recovered = first.acquire_data<amdgpu::VectorMemState>(amdgpu::GLOBAL_MEM);
+  EXPECT_EQ(recovered.get(), identity);
 }
 
 TEST(DecodedInstructionCacheTest, RetiredScalarStateRestoresLoadAndTranslationDefaults) {
