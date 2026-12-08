@@ -39,7 +39,6 @@
 #include <string>
 
 namespace {
-
 using namespace rocjitsu;
 
 constexpr uint32_t WF_SIZE = 64;
@@ -104,7 +103,7 @@ struct Fixture {
   Fixture() : gpu_mem("vop1_simd_mem"), l2("vop1_simd_l2") {
     amdgpu::ComputeUnitCore::Config cfg{};
     // Keep bitwise and FP-status checks independent of the application default.
-    cfg.arithmetic.semantics = amdgpu::ArithmeticSemantics::Compatibility;
+    cfg.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
     cfg.arch = rocjitsu::IsaFamily::Cdna4;
     cfg.num_wf_slots = 1;
     cfg.sgprs_per_wf = SGPRS_PER_WF;
@@ -276,5 +275,4 @@ TEST(Vop1SimdCorrectness, PartialExecMask) {
     check_case(c, /*exec=*/0xA5A5'F0F0'1234'8001ULL);
   }
 }
-
 } // namespace

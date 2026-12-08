@@ -4,14 +4,13 @@
 #include "rj_arith/rj_arith.h"
 #include "rj_cpu/rj_cpu.h"
 #include "rocjitsu/vm/amdgpu/arithmetic_policy.h"
-#include "util/simd.h"
+#include "util/simd_control.h"
 #include "util/simd_test_hooks.h"
 
 #include <gtest/gtest.h>
 
 namespace rocjitsu::amdgpu {
 namespace {
-
 TEST(ArithPolicyTest, DefaultForwardsLoose) {
   ArithmeticExecution execution;
   const uint64_t expected_cpu = util::force_scalar() ? RJ_CPU_BASELINE : rj_cpu_init_flags();
@@ -41,7 +40,6 @@ TEST(ArithPolicyTest, ConfigurationNamesMapDirectlyToArithSemantics) {
       {"bit_exact_best_effort", RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT},
       {"bit_exact_strict", RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT},
       {"bit_exact_strict_with_fp_status", RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS},
-      {"compatibility", RJ_ARITH_SEMANTICS_COMPATIBILITY},
   };
   for (const auto &sample : cases) {
     SCOPED_TRACE(sample.name);
@@ -64,6 +62,5 @@ TEST(ArithPolicyTest, RejectsUnknownReservedAndRemovedNames) {
     EXPECT_TRUE(parse_arithmetic_policy(name).failed());
   }
 }
-
 } // namespace
 } // namespace rocjitsu::amdgpu

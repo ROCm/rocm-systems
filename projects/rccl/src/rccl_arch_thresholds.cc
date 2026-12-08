@@ -296,6 +296,8 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250 = {
   // median of 2-5). Above the DDA LL128 caps that is 512M on 16 ranks and 1G on 32, 1.1x each.
   .rsSmallCommMaxRanks = 32,
   .rsSmallCommRingLL128MaxPerRank = 32ULL*1024*1024,
+  .rsDdaLL128NarrowMaxPerRank = 1ULL*1024*1024,   // batched shards to 1M start at 128 threads: 512K-1M at 8 and 64
+  .rsDdaLL128PackSlices = true,                    // larger batched shards pack slices while that adds no pass
   // CE-Scratch trails the DDA / Ring / Direct kernels it displaces between the DDA
   // ceiling and the scratch size (nRanks x 64 MiB) (AICOMRCCL-2876).
   .forceCeScratch = false,
@@ -307,6 +309,7 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250 = {
   .bcSingleNodeRingLLChannelPowHalves = 0,
   .bcSingleNodeRingLLHopPowHalves = 0,
   .bcSingleNodeRingLLCapBytes = 0,
+  .ddaIpcBankedScratch = false,
   // DDA IPC AllReduce does not run on gfx1250 (it takes the fabric path).
   .ddaArTreeKernelCopyMaxBytes = 0,
 };
@@ -579,19 +582,21 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250_dpx = {
   .bcSingleNodeRingLLChannelPowHalves = 0,
   .bcSingleNodeRingLLHopPowHalves = 0,
   .bcSingleNodeRingLLCapBytes = 0,
+  .ddaIpcBankedScratch = false,
   // DDA IPC AllReduce does not run on gfx1250 (it takes the fabric path).
   .ddaArTreeKernelCopyMaxBytes = 0,
 };
 
 // gfx950: DDA-IPC cap is 64 MiB for AG, 128 MiB for AR/RS and 4 MiB for AlltoAll. No fabric LL/LL128.
 static const rcclArchThresholds rcclArchThresholds_gfx950 = {
-  // ddaLLMax: no fabric LL on gfx950.
+  // ddaLLMax: LL one-shots over the IPC LL region; no fabric LL on gfx950. The AR and RS caps are the crossovers
+  // with IPC Simple measured on gfx950 at 8 ranks.
   .ddaLLMax = {
-    0,                    // [0] Broadcast      -- not used
+    256ULL*1024,          // [0] Broadcast      -- 8-rank IPC one-shot; measured ahead of Ring to here
     0,                    // [1] Reduce          -- not used
     0,                    // [2] AllGather       -- no fabric LL
-    0,                    // [3] ReduceScatter   -- no fabric LL
-    0,                    // [4] AllReduce       -- no fabric LL
+    32ULL*1024,           // [3] ReduceScatter   -- 8-rank IPC one-shot; IPC Simple above it
+    4ULL*1024,            // [4] AllReduce       -- 8-rank IPC one-shot; IPC Simple above it
     0,                    // [5] SendRecv        -- not used
     0,                    // [6] Send            -- not used
     0,                    // [7] Recv            -- not used
@@ -742,19 +747,21 @@ static const rcclArchThresholds rcclArchThresholds_gfx950 = {
   .bcSingleNodeRingLLChannelPowHalves = 2,
   .bcSingleNodeRingLLHopPowHalves = 4,
   .bcSingleNodeRingLLCapBytes = 16ULL*1024*1024,
+  .ddaIpcBankedScratch = true,
   // DDA IPC tree AllReduce up to 4 MiB is one kernel: it copies its own input, no copy before the launch.
   .ddaArTreeKernelCopyMaxBytes = 4ULL*1024*1024,
 };
 
 // gfx942: DDA-IPC cap is 8 MiB for AR/AG/RS and 4 MiB for AlltoAll. No fabric LL/LL128.
 static const rcclArchThresholds rcclArchThresholds_gfx942 = {
-  // ddaLLMax: no fabric LL on gfx942.
+  // ddaLLMax: LL one-shots over the IPC LL region; no fabric LL on gfx942. The AR and RS caps are the crossovers
+  // with IPC Simple measured on gfx942 at 8 ranks.
   .ddaLLMax = {
-    0,                    // [0] Broadcast      -- not used
+    256ULL*1024,          // [0] Broadcast      -- 8-rank IPC one-shot; measured ahead of Ring to here
     0,                    // [1] Reduce          -- not used
     0,                    // [2] AllGather       -- no fabric LL
-    0,                    // [3] ReduceScatter   -- no fabric LL
-    0,                    // [4] AllReduce       -- no fabric LL
+    32ULL*1024,           // [3] ReduceScatter   -- 8-rank IPC one-shot; IPC Simple above it
+    4ULL*1024,            // [4] AllReduce       -- 8-rank IPC one-shot; IPC Simple above it
     0,                    // [5] SendRecv        -- not used
     0,                    // [6] Send            -- not used
     0,                    // [7] Recv            -- not used
@@ -904,6 +911,7 @@ static const rcclArchThresholds rcclArchThresholds_gfx942 = {
   .bcSingleNodeRingLLChannelPowHalves = 3,
   .bcSingleNodeRingLLHopPowHalves = 3,
   .bcSingleNodeRingLLCapBytes = 5ULL*1024*1024,
+  .ddaIpcBankedScratch = true,
   // DDA IPC tree AllReduce up to 4 MiB is one kernel: it copies its own input, no copy before the launch.
   .ddaArTreeKernelCopyMaxBytes = 4ULL*1024*1024,
 };

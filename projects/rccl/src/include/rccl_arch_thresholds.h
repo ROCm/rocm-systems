@@ -33,7 +33,7 @@ bool rcclWindowFits(size_t totalBytes, size_t minBytes, size_t maxBytes);
 
 struct rcclArchThresholds {
   // DDA tier upper bounds, per collective.  gfx1250 uses fabric LL/LL128/VMM;
-  // gfx942/gfx950 use ddaVmmMax as the DDA-IPC cap (LL/LL128 unused, stay 0).
+  // gfx942/gfx950 use ddaVmmMax as the DDA-IPC cap (LL128 unused; LL: IPC LL one-shots).
   // All arrays are indexed by ncclFunc_t; 0 disables that tier for that coll.
   // All collectives compare total message bytes against the table values.
   size_t ddaLLMax[RCCL_DDA_FUNC_COUNT];     // DDA LL tier:    0 .. ddaLLMax[func]
@@ -223,6 +223,13 @@ struct rcclArchThresholds {
   int rsSmallCommMaxRanks;
   size_t rsSmallCommRingLL128MaxPerRank;
 
+  // DDA ReduceScatter LL128 batched kernel from rankScaledMinRanks ranks: shards up to this per rank start at
+  // 128-thread blocks, widening to ddaRsLL128Threads once the grid is full. 0 = ddaRsLL128Threads.
+  size_t rsDdaLL128NarrowMaxPerRank;
+  // Past that window the same kernel packs more slices per block, up to a 512-thread block's worth, while that adds
+  // no pass through the slice loop. false = a slice a warp.
+  bool rsDdaLL128PackSlices;
+
   // Multi-node (nNodes > 1) AllReduce with 8 ranks per node runs Tree instead of Ring up to nRanks x this;
   // rcclUpdateCollectiveProtocol then picks the Tree protocol. 0 = keep the cost model's choice.
   size_t arTreeMaxPerRankMultiNode;
@@ -255,6 +262,10 @@ struct rcclArchThresholds {
   unsigned int bcSingleNodeRingLLChannelPowHalves;
   unsigned int bcSingleNodeRingLLHopPowHalves;
   size_t bcSingleNodeRingLLCapBytes;
+
+  // DDA IPC: in-kernel staged calls alternate between two scratch banks and skip the trailing barrier.
+  // RCCL_DDA_IPC_BANKED_SCRATCH overrides it.
+  bool ddaIpcBankedScratch;
   // DDA IPC AllReduce tree: largest message whose kernel copies sendbuff into scratch.
   // 0 always copies before the launch.
   size_t ddaArTreeKernelCopyMaxBytes;

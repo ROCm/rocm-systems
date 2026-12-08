@@ -8,6 +8,8 @@
 #include "rocjitsu/code/consan/contract_internal.h"
 #include "rocjitsu/code/consan/image/metadata.h"
 #include "rocjitsu/code/consan/target.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna3/builders.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna3/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna4/opcodes.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/shared/isa_properties.h"
@@ -489,6 +491,8 @@ Result verify_artifact_images(const ImageFacts &facts, std::span<const uint8_t> 
         const uint64_t pc = site.original_completion_wait;
         uint32_t wait = 0;
         std::memcpy(&wait, original.data() + original_image.value().text.sh_offset + pc, 4);
+        static_assert(cdna3::build_sopp(cdna3::kSWaitcntSopp) ==
+                      cdna4::build_sopp(cdna4::kSWaitcntSopp));
         if ((wait & 0xffff0000u) != cdna4::build_sopp(cdna4::kSWaitcntSopp)[0] ||
             amdgpu::decode_gfx9_waitcnt(wait).vmcnt != 0 ||
             std::memcmp(&wait, prepared.data() + prepared_image.value().text.sh_offset + pc, 4) !=

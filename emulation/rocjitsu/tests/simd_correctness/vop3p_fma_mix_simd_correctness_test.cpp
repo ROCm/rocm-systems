@@ -21,8 +21,9 @@
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
 #include "rocjitsu/vm/amdgpu/wavefront.h"
 
+#include "util/bit.h"
 #include "util/data_types.h"
-#include "util/simd.h"
+#include "util/simd_control.h"
 
 #include <array>
 #include <bit>
@@ -34,7 +35,6 @@
 #include <string>
 
 namespace {
-
 using namespace rocjitsu;
 
 constexpr uint32_t SGPRS_PER_WF = 106;
@@ -247,7 +247,7 @@ template <uint32_t WF_SIZE, int ArchTag> struct Fixture {
   Fixture() : gpu_mem("vop3p_fma_mix_mem"), l2("vop3p_fma_mix_l2") {
     amdgpu::ComputeUnitCore::Config cfg{};
     // Keep bitwise and FP-status checks independent of the application default.
-    cfg.arithmetic.semantics = amdgpu::ArithmeticSemantics::Compatibility;
+    cfg.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
     cfg.arch = (ArchTag == 0) ? rocjitsu::IsaFamily::Rdna3 : rocjitsu::IsaFamily::Cdna4;
     cfg.num_wf_slots = 1;
     cfg.sgprs_per_wf = SGPRS_PER_WF;
@@ -535,5 +535,4 @@ TEST(Vop3pFmaMixSimdCorrectness, DirectedModesPreserveModifiersAndWave64Aliases)
   check.template operator()<32>();
   check.template operator()<64>();
 }
-
 } // namespace

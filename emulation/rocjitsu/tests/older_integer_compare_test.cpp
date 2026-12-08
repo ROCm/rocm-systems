@@ -85,10 +85,10 @@ TEST(OlderIntegerCompare, WordMasksAndAliasing) {
         continue;
       }
       const uint64_t lane_mask = lanes == 64 ? ~0ULL : 0xffffffffULL;
-      for (auto semantics : {ArithmeticSemantics::Loose, ArithmeticSemantics::Compatibility}) {
+      {
         ComputeUnitCore::Config config{};
         config.arch = family.arch;
-        config.arithmetic = {semantics};
+        config.arithmetic = {ArithmeticSemantics::Loose};
         config.num_wf_slots = 1;
         config.sgprs_per_wf = 104;
         config.vgprs_per_wf = 16;

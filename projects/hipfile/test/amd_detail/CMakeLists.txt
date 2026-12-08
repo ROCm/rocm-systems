@@ -36,11 +36,13 @@ set(TEST_SOURCE_FILES
     util.cpp
 )
 
-set(TEST_SYSINCLS
+set(TEST_INCLS
     ${HIPFILE_AMD_SOURCE_PATH}
     ${HIPFILE_INCLUDE_PATH}
     ${HIPFILE_TEST_COMMON_PATH}
     ${HIPFILE_AMD_TEST_PATH}
+)
+set(TEST_SYSINCLS
     ${HIPFILE_THIRD_PARTY_PATH}
 )
 
@@ -48,6 +50,7 @@ hipfile_add_test_executable(
     NAME internal_tests
     DEPS hipfile
     SRCS ${TEST_SOURCE_FILES} ${SHARED_SOURCE_FILES}
+    INCLS    ${TEST_INCLS}
     SYSINCLS ${TEST_SYSINCLS}
 )
 
@@ -73,7 +76,7 @@ hipfile_add_test_executable(
     NAME state_mt
     DEPS hipfile
     SRCS "state_mt.cpp"
-    SYSINCLS ${HIPFILE_AMD_SOURCE_PATH} ${HIPFILE_INCLUDE_PATH}
+    INCLS    ${HIPFILE_AMD_SOURCE_PATH} ${HIPFILE_INCLUDE_PATH}
 )
 
 target_link_libraries(state_mt PRIVATE Threads::Threads)
@@ -88,7 +91,7 @@ hipfile_add_test_executable(
     NAME batch_mt
     DEPS hipfile
     SRCS "batch/batch_mt.cpp"
-    SYSINCLS ${HIPFILE_AMD_SOURCE_PATH} ${HIPFILE_INCLUDE_PATH}
+    INCLS    ${HIPFILE_AMD_SOURCE_PATH} ${HIPFILE_INCLUDE_PATH}
 )
 
 target_link_libraries(batch_mt PRIVATE Threads::Threads)
@@ -111,14 +114,16 @@ hipfile_add_test_executable(
     NAME hipfile-fastpath-gate
     DEPS hipfile
     SRCS "hipfile-fastpath-gate.cpp" "${HIPFILE_TEST_COMMON_PATH}/ais-capability.cpp"
-    SYSINCLS ${HIPFILE_AMD_SOURCE_PATH} ${HIPFILE_INCLUDE_PATH} ${HIPFILE_TEST_COMMON_PATH} ${HIPFILE_THIRD_PARTY_PATH}
+    INCLS    ${HIPFILE_AMD_SOURCE_PATH} ${HIPFILE_INCLUDE_PATH} ${HIPFILE_TEST_COMMON_PATH}
+    SYSINCLS ${HIPFILE_THIRD_PARTY_PATH}
 )
 
 hipfile_add_test_executable(
     NAME hipfileread-cpu-visibility
     DEPS hipfile
     SRCS "hipfileread-cpu-visibility.cpp"
-    SYSINCLS ${HIPFILE_AMD_SOURCE_PATH} ${HIPFILE_INCLUDE_PATH} ${HIPFILE_TEST_COMMON_PATH} ${HIPFILE_THIRD_PARTY_PATH}
+    INCLS    ${HIPFILE_AMD_SOURCE_PATH} ${HIPFILE_INCLUDE_PATH} ${HIPFILE_TEST_COMMON_PATH}
+    SYSINCLS ${HIPFILE_THIRD_PARTY_PATH}
 )
 
 target_link_libraries(hipfileread-cpu-visibility PRIVATE Threads::Threads)
@@ -166,7 +171,7 @@ hipfile_add_test_executable(
     NAME async_mt
     DEPS hipfile
     SRCS "async_mt.cpp"
-    SYSINCLS ${HIPFILE_AMD_SOURCE_PATH} ${HIPFILE_INCLUDE_PATH}
+    INCLS    ${HIPFILE_AMD_SOURCE_PATH} ${HIPFILE_INCLUDE_PATH}
 )
 
 target_link_libraries(async_mt PRIVATE Threads::Threads)
