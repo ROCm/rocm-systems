@@ -162,6 +162,7 @@ static int ncclop = ncclSum;
 static int nccltype = ncclFloat;
 static int ncclroot = 0;
 int parallel_init = 0;
+static int coverageStatus = 0;
 int blocking_coll = 0;
 int per_iter_timing = 0;
 int per_iter_skip = 0;
@@ -959,6 +960,9 @@ testResult_t completeColl(struct threadArgs* args) {
   if (blocking_coll && agg_iters <= 1) return testSuccess;
 
   TESTCHECK(testStreamSynchronize(args->nGpus, args->streams, args->comms));
+  Barrier(args);
+  if (args->thread == 0) coverageStatus = flushRcclCoverage();
+  Barrier(args);
   return testSuccess;
 }
 
@@ -2896,7 +2900,6 @@ testResult_t run() {
   MPI_Allreduce(MPI_IN_PLACE, bufferMemory.data(), 1, MPI_INT64_T, MPI_MAX, MPI_COMM_WORLD);
 #endif
 
-  int coverageStatus = 0;
   if (!parallel_init) {
     // Symmetric GIN teardown: stream sync, devCommDestroy, then comm destroy
     // (ncclDevrFinalize drains windows), then ncclMemFree. Skip explicit
@@ -2937,7 +2940,6 @@ testResult_t run() {
   }
   finalizeFooter();
 
-  if (parallel_init) coverageStatus = flushRcclCoverage();
 #ifdef MPI_SUPPORT
   MPI_Allreduce(MPI_IN_PLACE, &coverageStatus, 1, MPI_INT, MPI_MAX, mpi_comm);
   MPI_Barrier(mpi_comm);   // Synchronize all ranks
