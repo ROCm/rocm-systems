@@ -8659,7 +8659,9 @@
       "name": "NET IB - WQE Latency Monitor (IB-MSEG)",
       "description": "AICOMRCCL-2013: per-QP WQE latency monitor on live connections, default QP layout. On IB-MSEG (NCCL_MULTI_SEGMENT_REGISTER=1). NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST.",
       "config": "net_ib_wqe_lat_mseg",
-      "enabled": true,
+      "enabled": true
+    },
+    {
       "name": "NET IB - Multi-Segment DMA-BUF (IB-MSEG)",
       "description": "IB-MSEG multi-segment registration, asymmetric offsets, boundary splitting, segment cap and single-region regressions. NCCL_NET=IB selects IB-MSEG on AINIC under the switch; unset would select IB-CAST.",
       "config": "net_ib_multisegment",
