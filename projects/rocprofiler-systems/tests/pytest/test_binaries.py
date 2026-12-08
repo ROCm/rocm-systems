@@ -163,6 +163,30 @@ def validate_format_consistency(txt_vars: set[str], json_paths: set[str]) -> lis
     return missing
 
 
+_TABLE_SEPARATOR = re.compile(r"\|-+(?:\|-+)*\|")
+
+
+def find_stray_table_lines(output: str) -> list[str] | None:
+    """Find lines inside the ``rocprof-sys-avail`` table that are not table rows.
+
+    The table spans from its first separator line (``|---|---|``) to its last.
+    Every non-empty line in that span must start with ``|``. Anything printed
+    before or after the table (log messages, library warnings) is ignored, so
+    the check does not depend on the log format of any library.
+
+    Returns the offending lines, or ``None`` if the output has no table (fewer
+    than two separator lines).
+    """
+    lines = output.splitlines()
+    separators = [
+        i for i, line in enumerate(lines) if _TABLE_SEPARATOR.fullmatch(line.rstrip())
+    ]
+    if len(separators) < 2:
+        return None
+    table = lines[separators[0] : separators[-1] + 1]
+    return [line for line in table if line.strip() and not line.startswith("|")]
+
+
 # ============================================================================
 # Helper functions
 # ============================================================================
@@ -974,11 +998,10 @@ class TestRocprofilerSystemsAvail(RocprofsysTest):
 
         ``rocprof-sys-avail -bd`` prints one table row per setting. A ``\\n`` in a
         description is emitted verbatim, so it breaks the table: the text after the
-        newline lands on a line that is not a table row. Every non-empty line of the
-        output must therefore be a table row (``|...``), a separator (``-...``), or
-        a log message: either ``[...`` or a glog line such as
-        ``W20261110 20:02:13.387989 123 agent.cpp:608] ...``. The glog form shows up
-        on machines without GPU access (for example, a missing KFD sysfs path).
+        newline lands on a line that is not a table row. Every non-empty line
+        between the first and the last table separator must therefore start with
+        ``|``. Output outside the table, such as log messages and library warnings
+        is ignored.
         """
         result = self.run_test(
             "baseline",
@@ -988,14 +1011,9 @@ class TestRocprofilerSystemsAvail(RocprofsysTest):
         )
         self.assert_regex(result, pass_regex=[r"ROCPROFSYS_TRACE_PERIOD_CLOCK_ID"])
 
-        glog_line = re.compile(r"^[IWEF]\d{8} \d{2}:\d{2}:\d{2}\.\d+ ")
-        stray_lines = [
-            line
-            for line in result.test_output.splitlines()
-            if line.strip()
-            and not line.startswith(("|", "-", "["))
-            and not glog_line.match(line)
-        ]
+        stray_lines = find_stray_table_lines(result.test_output)
+        if stray_lines is None:
+            pytest.fail("'rocprof-sys-avail -bd' output does not contain a table")
         if stray_lines:
             pytest.fail(
                 f"{len(stray_lines)} line(s) of 'rocprof-sys-avail -bd' are not "
