@@ -204,22 +204,35 @@ void Device::WaitActiveStreams(hip::Stream* blocking_stream, bool wait_null_stre
     // different device. (e.g. hipMemcpyPeer is the cross-device caller waiting on peer
     // device while enqueuing the barrier on the current device's null stream).
     activeQueues = devices()[0]->getActiveQueues();
-    for (const auto& queue : activeQueues) {
-      auto* active_stream = static_cast<hip::Stream*>(queue);
-      // The active queue set holds every amd::HostQueue on the device, and not all of them are
-      // HIP streams: e.g. amd::Program::runInitFiniKernel() enqueues the code object's init/fini
-      // kernels that sanitisers emit on a bare amd::HostQueue. Reading hip::Stream members off
-      // such a queue runs past the end of the object, so we need to guard against queues that
-      // are not streams.
-      if (!StreamExists(active_stream)) {
-        continue;
+    // The active queue set holds every amd::HostQueue on the device, and not all of them are
+    // HIP streams: e.g. amd::Program::runInitFiniKernel() enqueues the code object's init/fini
+    // kernels that sanitisers emit on a bare amd::HostQueue. Reading hip::Stream members off
+    // such a queue runs past the end of the object, so filter against the device's stream
+    // registry first. Every hip::Stream registers in its constructor, before it can be
+    // enqueued, so a queue missing from the set is never a stream we owe a wait to.
+    std::vector<hip::Stream*> streams_to_wait;
+    streams_to_wait.reserve(activeQueues.size());
+    {
+      // Optimization: manually check the streams so this can occur under one scoped lock
+      // preventing repeat lock/unlocks
+      std::shared_lock lock(streamSetLock_);
+      for (const auto& queue : activeQueues) {
+        auto* active_stream = static_cast<hip::Stream*>(queue);
+        if (streamSet_.count(active_stream) == 0) {
+          continue;
+        }
+        // Only wait on blocking (non-nonblocking) streams other than the current one
+        if ((active_stream->Flags() & hipStreamNonBlocking) == 0 &&
+            active_stream != blocking_stream) {
+          streams_to_wait.push_back(active_stream);
+        }
       }
-      // Only wait on blocking (non-nonblocking) streams other than the current one
-      if ((active_stream->Flags() & hipStreamNonBlocking) == 0 &&
-          active_stream != blocking_stream) {
-        ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_WAIT, "Waiting on active stream %p", active_stream);
-        waitForStream(active_stream);
-      }
+    }
+    // The queues stay alive here because getActiveQueues() retained them; the matching
+    // release() happens after the marker has been enqueued.
+    for (auto* active_stream : streams_to_wait) {
+      ClPrint(amd::LOG_DETAIL_DEBUG, amd::LOG_WAIT, "Waiting on active stream %p", active_stream);
+      waitForStream(active_stream);
     }
   }
 
