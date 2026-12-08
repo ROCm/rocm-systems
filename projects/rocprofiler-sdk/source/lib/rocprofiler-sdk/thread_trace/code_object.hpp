@@ -60,10 +60,7 @@ void
 finalize();
 
 void
-notify_load(rocprofiler_agent_id_t agent,
-            uint64_t               codeobj_id,
-            uint64_t               addr,
-            uint64_t               size);
+notify_load(rocprofiler_agent_id_t agent, uint64_t codeobj_id, uint64_t addr, uint64_t size);
 
 void
 notify_unload(uint64_t codeobj_id);
