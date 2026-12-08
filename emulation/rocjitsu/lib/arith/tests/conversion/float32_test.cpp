@@ -724,6 +724,39 @@ TEST(ConversionFloat32FpStatus, VectorStatusMatchesBaselineAcrossCpuLevels) {
   }
 }
 
+// Unclamped DPP16 row_shr:1 FI=1: the only active lane converts 1.0 from its own lane, but the
+// routed source is the sNaN in the lane below. Classifying A before routing misses INVALID.
+TEST(ConversionFloat32FpStatus, Gfx12Dpp16ClassifiesTheRoutedSource) {
+  using namespace rocjitsu::arith::test;
+  const uint64_t route = RJ_ARITH_DPP16 | RJ_ARITH_DPP_FI |
+                         (uint64_t{0x111} << RJ_ARITH_DPP_CTRL_SHIFT) | RJ_ARITH_DPP_ROW_MASK |
+                         RJ_ARITH_DPP_BANK_MASK;
+  for (uint64_t cpu : supported_cpu_levels()) {
+    for (int lanes : {32, 64}) {
+      SCOPED_TRACE(::testing::Message() << "cpu=" << cpu << " lanes=" << lanes);
+      const int lane = lanes - 1;
+      uint32_t d[64], a[64];
+      for (int i = 0; i < 64; ++i) {
+        d[i] = 0xdead0000U;
+        a[i] = 0x3f800000U;
+      }
+      a[lane - 1] = 0x7f800001U;
+      uint32_t *dp = d;
+      const uint32_t *ap = a;
+      uint32_t status = 0x40U;
+      const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+      ASSERT_EQ(lanes == 32
+                    ? rj_arith_v_cvt_f16_f32_w32_gfx12(flags, 1U << lane, route, &dp, &ap, &status)
+                    : rj_arith_v_cvt_f16_f32_w64_gfx12(flags, uint64_t{1} << lane, route, &dp, &ap,
+                                                       &status),
+                RJ_ARITH_SUCCESS);
+      EXPECT_EQ(status, 0x41U);
+      EXPECT_EQ(d[lane], 0xdead7e00U);
+      EXPECT_EQ(d[lane - 1], 0xdead0000U);
+    }
+  }
+}
+
 // One active lane per input so another lane cannot supply a missed cause. Each input sits just
 // outside a vector screen band (subnormal edge, 65504 edge, OMOD x4 edge, integer overflow edge).
 TEST(ConversionFloat32FpStatus, Gfx12SingleLaneCausesAtEveryCpuLevel) {
