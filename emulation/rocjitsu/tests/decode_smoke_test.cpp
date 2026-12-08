@@ -334,6 +334,26 @@ TEST(Gfx1250DecodeTest, DisassemblesDpp8Selectors) {
   EXPECT_EQ(inst->disassemble(), "v_fract_f32_dpp v0, v204 dpp8:[0,0,1,0,0,0,0,0] fi:1");
 }
 
+// DPP16 bits 20-23 modify the encoded sources src0 and vsrc1, not the implicit accumulator.
+TEST(DecoderSmokeTest, PackedFmacDpp16PrintsEncodedSourceModifiers) {
+  for (auto arch :
+       {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2, rocjitsu::IsaFamily::Rdna3,
+        rocjitsu::IsaFamily::Rdna3_5, rocjitsu::IsaFamily::Rdna4}) {
+    auto decoder = Decoder::create(arch);
+    ASSERT_NE(decoder, nullptr);
+    // v_pk_fmac_f16 v4, v2, v1 row_shr:1 fi:1 with one of bits 20-23 set.
+    const char *const sources[] = {"-v2, v1", "|v2|, v1", "v2, -v1", "v2, |v1|"};
+    for (uint32_t bit = 20; bit < 24; ++bit) {
+      const uint32_t words[] = {0x780802FAu, 0xFF051102u | (1u << bit)};
+      std::unique_ptr<Instruction> inst(decode_valid(*decoder, words));
+      ASSERT_NE(inst, nullptr);
+      EXPECT_EQ(inst->disassemble(), std::string("v_pk_fmac_f16_dpp v4, v4, ") + sources[bit - 20] +
+                                         " row_shr:1 row_mask:0xf bank_mask:0xf fi:1")
+          << int(arch);
+    }
+  }
+}
+
 TEST(DecoderSmokeTest, Gfx1201DisassemblesDpp16Attributes) {
   const uint32_t words[] = {
       0xD6410800u,

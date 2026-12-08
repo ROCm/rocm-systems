@@ -4958,6 +4958,26 @@ class CodeGenerator:
                     )
                 )
 
+            # DPP16 source modifiers apply to the two encoded sources. V_PK_FMAC_F16
+            # lists its implicit accumulator first, so it is skipped when indexing them.
+            prints_dpp_source_modifiers = (
+                self.isa_spec.arch_name
+                in ('rdna1', 'rdna2', 'rdna3', 'rdna3_5', 'rdna4')
+                and enc_upper in ('ENC_VOP1', 'ENC_VOP2', 'ENC_VOPC')
+                and bool(dpp_opcodes)
+            )
+            dpp_source_operand = (
+                '  const int dpp_index = int(operand_index) -\n'
+                '      int(num_dst_ != 0 && src_operands_[0] == dst_operands_[0]);\n'
+                '  const bool dpp = has_encoded_dpp() && dpp_index >= 0 && dpp_index < 2;\n'
+                '  const bool absolute = dpp && ((dpp_modifiers_.absolute >> dpp_index) & 1);\n'
+                '  if (dpp && ((dpp_modifiers_.negate >> dpp_index) & 1)) out += "-";\n'
+                '  if (absolute) out += "|";\n'
+                '  Instruction::append_src_operand(out, operand_index);\n'
+                '  if (absolute) out += "|";\n'
+                if prints_dpp_source_modifiers
+                else '  Instruction::append_src_operand(out, operand_index);\n'
+            )
             if supports_sdwa_extension:
                 public_members.append(
                     cgen.Line(
@@ -4974,7 +4994,7 @@ class CodeGenerator:
                         '                                sdwa_src1_sext_, sdwa_src1_neg_, sdwa_src1_abs_);\n'
                         '    return;\n'
                         '  }\n'
-                        '  Instruction::append_src_operand(out, operand_index);\n'
+                        f'{dpp_source_operand}'
                         '}'
                     )
                 )
@@ -5018,20 +5038,12 @@ class CodeGenerator:
                         )
                     )
 
-            if (
-                self.isa_spec.arch_name in ('rdna3', 'rdna3_5', 'rdna4')
-                and enc_upper in ('ENC_VOP1', 'ENC_VOP2', 'ENC_VOPC')
-                and dpp_opcodes
-            ):
+            if prints_dpp_source_modifiers and not supports_sdwa_extension:
                 public_members.append(
                     cgen.Line(
-                        'void append_src_operand(std::string &out, uint8_t index) const override {'
-                        '  const bool dpp = has_encoded_dpp() && index < 2;'
-                        '  const bool absolute = dpp && ((dpp_modifiers_.absolute >> index) & 1);'
-                        '  if (dpp && ((dpp_modifiers_.negate >> index) & 1)) out += "-";'
-                        '  if (absolute) out += "|";'
-                        '  Instruction::append_src_operand(out, index);'
-                        '  if (absolute) out += "|";'
+                        'void append_src_operand(std::string &out, '
+                        'uint8_t operand_index) const override {\n'
+                        f'{dpp_source_operand}'
                         '}'
                     )
                 )
