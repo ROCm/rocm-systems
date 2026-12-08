@@ -58,6 +58,10 @@ int report_rdna_conversion(uint64_t flags, Mask exec, uint64_t mode, uint32_t *c
     }
     const uint32_t *source = a[0] + 32 * half;
     auto collect = [&](uint32_t active, const uint32_t *const *routed) {
+      // execute_dpp probes the callback once with an empty mask before routing.
+      if (!active) {
+        return RJ_ARITH_SUCCESS;
+      }
       if constexpr (WaveClassify::kAvailable && !PairSource) {
         if (wave_classify.usable(flags, uint32_t(mode))) {
           causes |= wave_classify(active, routed[0], flags, uint32_t(mode));
