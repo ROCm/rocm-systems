@@ -36,12 +36,12 @@ THE SOFTWARE.
 #include <unistd.h>
 
 #include <array>
-#include <chrono>  // NOLINT
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
-#include <mutex>  // NOLINT
+#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -89,6 +89,8 @@ struct Replies {
   RunStream run = RunStream::kResults;  // what each diagnostic and test case run carries
   uint32_t value_type = 0;              // type of each field value (INTEGER)
   uint32_t num_partition = 8;           // partitions of every GPU
+  uint32_t health_status = RDC_ST_OK;   // status of each health check reply
+  bool deadline_exceeded = false;       // GetAllDevices and DiagnosticRun end as if expired
 };
 
 // Whether every byte of an output is the 0xA5 the caller filled it with.
@@ -164,6 +166,7 @@ class OverstatingService final : public ::rdc::RdcAPI::Service {
 
   ::grpc::Status GetAllDevices(::grpc::ServerContext*, const ::rdc::Empty*,
                                ::rdc::GetAllDevicesResponse* reply) override {
+    if (replies_.deadline_exceeded) return Expired();
     reply->set_status(RDC_ST_OK);
     for (int i = 0; i < replies_.devices; i++) {
       reply->add_gpus(kGpuId);
@@ -203,9 +206,14 @@ class OverstatingService final : public ::rdc::RdcAPI::Service {
     return ::grpc::Status::OK;
   }
 
+  // What gRPC returns for a call whose deadline passed.
+  static ::grpc::Status Expired() {
+    return ::grpc::Status(::grpc::StatusCode::DEADLINE_EXCEEDED, "Deadline Exceeded");
+  }
+
   ::grpc::Status CheckHealth(::grpc::ServerContext*, const ::rdc::CheckHealthRequest*,
                              ::rdc::CheckHealthResponse* reply) override {
-    reply->set_status(RDC_ST_OK);
+    reply->set_status(replies_.health_status);
     ::rdc::HealthResponse* response = reply->mutable_response();
     response->set_incidents_count(HEALTH_MAX_ERROR_ITEMS);
     for (int i = 0; i < replies_.incidents; i++) {
@@ -217,6 +225,7 @@ class OverstatingService final : public ::rdc::RdcAPI::Service {
   ::grpc::Status DiagnosticRun(
       ::grpc::ServerContext*, const ::rdc::DiagnosticRunRequest* request,
       ::grpc::ServerWriter<::rdc::DiagnosticRunResponse>* writer) override {
+    if (replies_.deadline_exceeded) return Expired();
     record(request->config());
     ::rdc::DiagnosticRunResponse reply;
     if (replies_.run == RunStream::kNothing) {
@@ -346,20 +355,20 @@ class DeadlineRecorder : public ::grpc::CallbackGenericService {
     }
     {
       std::lock_guard<std::mutex> lock(mutex_);
-      time_left_[context->method()] = left;
+      time_left_[context->method()].push_back(left);
     }
     return ::grpc::CallbackGenericService::CreateReactor(context);
   }
 
-  // Seconds that the client gave each method it called, by method path, -1 for none.
-  std::map<std::string, int64_t> time_left() const {
+  // Seconds that the client gave each call, by method path, -1 for none.
+  std::map<std::string, std::vector<int64_t>> time_left() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return time_left_;
   }
 
  private:
   mutable std::mutex mutex_;
-  std::map<std::string, int64_t> time_left_;
+  std::map<std::string, std::vector<int64_t>> time_left_;
 };
 
 // An OverstatingService, or the given generic service, on an abstract Unix socket, which
@@ -825,6 +834,41 @@ TEST_F(RdcClientRepliesTest, HealthIncidentsCountWhatTheReplyCarries) {
   });
 }
 
+// rdcd sends a full health response with RDC_ST_MAX_LIMIT: the client returns that status
+// with the incidents.
+TEST_F(RdcClientRepliesTest, AFullHealthResponseKeepsItsIncidents) {
+  Replies replies;
+  replies.incidents = HEALTH_MAX_ERROR_ITEMS;
+  replies.health_status = RDC_ST_MAX_LIMIT;
+  expect_in_child(replies, [](const Session& session) {
+    auto response = dirty<rdc_health_response_t>();
+    rdc_status_t status = rdc_health_check(session.handle(), 1, response.get());
+    bool ok = status == RDC_ST_MAX_LIMIT && response->incidents_count == HEALTH_MAX_ERROR_ITEMS &&
+              response->incidents[HEALTH_MAX_ERROR_ITEMS - 1].gpu_index == kGpuId;
+    if (!ok) fprintf(stderr, "status %d, %u incidents\n", status, response->incidents_count);
+    return ok;
+  });
+}
+
+// A call whose deadline passes ends with DEADLINE_EXCEEDED: a client error, with the
+// caller's outputs as they were.
+TEST_F(RdcClientRepliesTest, CallsThatMissTheirDeadlineAreAClientError) {
+  Replies replies;
+  replies.deadline_exceeded = true;
+  expect_in_child(replies, [](const Session& session) {
+    auto gpus = dirty<std::array<uint32_t, RDC_MAX_NUM_DEVICES>>();
+    auto count = dirty<uint32_t>();
+    rdc_status_t list = rdc_device_get_all(session.handle(), gpus->data(), count.get());
+    auto response = dirty<rdc_diag_response_t>();
+    rdc_status_t diag = rdc_diagnostic_run(session.handle(), 1, RDC_DIAG_LVL_SHORT, nullptr, 0,
+                                           response.get(), nullptr);
+    bool ok = list == RDC_ST_CLIENT_ERROR && untouched(*gpus) && untouched(*count) &&
+              diag == RDC_ST_CLIENT_ERROR && untouched(*response);
+    if (!ok) fprintf(stderr, "status %d and %d\n", list, diag);
+    return ok;
+  });
+}
+
 TEST_F(RdcClientRepliesTest, HealthRejectsMoreIncidentsThanItHolds) {
   Replies replies;
   replies.incidents = HEALTH_MAX_ERROR_ITEMS + 1;
@@ -993,6 +1037,7 @@ TEST_F(RdcClientRepliesTest, RepliesThatFillTheCApiAreAccepted) {
   replies.link_gpus = RDC_MAX_NUM_DEVICES;
   replies.link_states = RDC_MAX_NUM_OF_LINKS;
   replies.incidents = HEALTH_MAX_ERROR_ITEMS;
+  replies.health_status = RDC_ST_MAX_LIMIT;  // as rdcd sends a full health response
   replies.test_results = MAX_TEST_CASES;
   replies.gpu_results = RDC_MAX_NUM_DEVICES;
   replies.num_partition = UINT16_MAX;
@@ -1014,8 +1059,9 @@ TEST_F(RdcClientRepliesTest, RepliesThatFillTheCApiAreAccepted) {
     bool ok = topology_status == RDC_ST_OK && topology->num_of_gpus == RDC_MAX_NUM_DEVICES &&
               links_status == RDC_ST_OK && links->num_of_gpus == RDC_MAX_NUM_DEVICES &&
               links->gpus[RDC_MAX_NUM_DEVICES - 1].num_of_links == RDC_MAX_NUM_OF_LINKS &&
-              health_status == RDC_ST_OK && health->incidents_count == HEALTH_MAX_ERROR_ITEMS &&
-              diag_status == RDC_ST_OK && response->results_count == MAX_TEST_CASES &&
+              health_status == RDC_ST_MAX_LIMIT &&
+              health->incidents_count == HEALTH_MAX_ERROR_ITEMS && diag_status == RDC_ST_OK &&
+              response->results_count == MAX_TEST_CASES &&
               response->diag_info[MAX_TEST_CASES - 1].per_gpu_result_count == RDC_MAX_NUM_DEVICES &&
               test_status == RDC_ST_OK && result->per_gpu_result_count == RDC_MAX_NUM_DEVICES &&
               partition_status == RDC_ST_OK && partitions == UINT16_MAX;
@@ -1047,7 +1093,7 @@ TEST_F(RdcClientRepliesTest, RunsWithoutResultsAreAClientError) {
   }
 }
 
-// rdcd gets 120 s to answer a call, and 30 minutes to run a diagnostic.
+// A policy callback that does nothing.
 int no_callback(rdc_policy_callback_response_t*) { return 0; }
 
 // Calls every RDC API function that sends rdcd a request.
@@ -1136,14 +1182,15 @@ void call_every_method(rdc_handle_t handle) {
   rdc_group_gpu_destroy(handle, 1);
 }
 
-// Whether the client gave each method of rdcd's RdcAPI service the deadline it should.
+// Whether the client gave each method of rdcd's RdcAPI service the deadline it should:
+// rdcd gets 120 s to answer a call, and 30 minutes to run a diagnostic.
 bool every_call_has_its_deadline() {
   DeadlineRecorder recorder;
   {
     Session session({}, &recorder);
     call_every_method(session.handle());
   }
-  const std::map<std::string, int64_t> time_left = recorder.time_left();
+  const std::map<std::string, std::vector<int64_t>> time_left = recorder.time_left();
   // The methods of the service, from the descriptor of its messages.
   const ::google::protobuf::ServiceDescriptor* api =
       ::rdc::Empty::descriptor()->file()->FindServiceByName("RdcAPI");
@@ -1164,18 +1211,20 @@ bool every_call_has_its_deadline() {
     // send: 120 s go out as 120 s ("2M") or 121 s ("121S"), 30 minutes as 1800 s ("30M")
     // or 1810 s (181 ten-second units). The server sees them less the time the call took
     // to arrive, in whole seconds: 119 or 120, and 1799 or 1809 (measured: 119 or 120, and
-    // 1809). The lower bounds leave room for a slow machine.
-    bool expected = false;
-    if (name == "DiagnosticTestCaseRun" || name == "RegisterPolicy") {
-      expected = it->second == -1;
-    } else if (name == "DiagnosticRun") {
-      expected = it->second > 30 * 60 - 10 && it->second <= 30 * 60 + 10;
-    } else {
-      expected = it->second > 100 && it->second <= 120;
-    }
-    if (!expected) {
-      fprintf(stderr, "%s: %lld s\n", name.c_str(), static_cast<long long>(it->second));
-      ok = false;
+    // 1809). The lower bounds leave 5 and 10 s for a slow machine.
+    for (const int64_t left : it->second) {
+      bool expected = false;
+      if (name == "DiagnosticTestCaseRun" || name == "RegisterPolicy") {
+        expected = left == -1;
+      } else if (name == "DiagnosticRun") {
+        expected = left >= 30 * 60 - 10 && left <= 30 * 60 + 10;
+      } else {
+        expected = left >= 115 && left <= 120;
+      }
+      if (!expected) {
+        fprintf(stderr, "%s: %lld s\n", name.c_str(), static_cast<long long>(left));
+        ok = false;
+      }
     }
   }
   return ok;

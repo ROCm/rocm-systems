@@ -157,9 +157,6 @@ rdc_status_t rdc_job_get_stats(rdc_handle_t p_rdc_handle, const char job_id[64],
   if (!job_id || !rdc_valid_job_id(job_id, strnlen(job_id, kRdcJobIdSize))) {
     return RDC_ST_BAD_PARAMETER;
   }
-  if (!p_job_info) {
-    return RDC_ST_BAD_PARAMETER;  // an output the call cannot write
-  }
 
   return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)->rdc_job_get_stats(job_id, p_job_info);
 }
@@ -214,9 +211,6 @@ rdc_status_t rdc_group_gpu_create(rdc_handle_t p_rdc_handle, rdc_group_type_t ty
   }
   if (!group_name || !rdc_valid_name(group_name, strnlen(group_name, RDC_MAX_STR_LENGTH))) {
     return RDC_ST_BAD_PARAMETER;
-  }
-  if (!p_rdc_group_id) {
-    return RDC_ST_BAD_PARAMETER;  // an output the call cannot write
   }
 
   return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)
@@ -295,9 +289,6 @@ rdc_status_t rdc_group_field_get_info(rdc_handle_t p_rdc_handle, rdc_field_grp_t
                                       rdc_field_group_info_t* field_group_info) {
   if (!p_rdc_handle) {
     return RDC_ST_INVALID_HANDLER;
-  }
-  if (!field_group_info) {
-    return RDC_ST_BAD_PARAMETER;  // an output the call cannot write
   }
 
   return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)
@@ -405,9 +396,6 @@ rdc_status_t rdc_diagnostic_run(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group
   if (!p_rdc_handle) {
     return RDC_ST_INVALID_HANDLER;
   }
-  if (!response) {
-    return RDC_ST_BAD_PARAMETER;  // an output the call cannot write
-  }
 
   // A C caller can pass values that cannot be loaded as a C++ enum.
   std::underlying_type_t<rdc_diag_level_t> raw_level;
@@ -426,9 +414,6 @@ rdc_status_t rdc_test_case_run(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_
                                rdc_diag_callback_t* callback) {
   if (!p_rdc_handle) {
     return RDC_ST_INVALID_HANDLER;
-  }
-  if (!result) {
-    return RDC_ST_BAD_PARAMETER;  // an output the call cannot write
   }
 
   return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)
@@ -578,9 +563,6 @@ rdc_status_t rdc_health_get(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
   if (!p_rdc_handle) {
     return RDC_ST_INVALID_HANDLER;
   }
-  if (!components) {
-    return RDC_ST_BAD_PARAMETER;  // an output the call cannot write
-  }
 
   return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)->rdc_health_get(group_id, components);
 }
@@ -589,9 +571,6 @@ rdc_status_t rdc_health_check(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_i
                               rdc_health_response_t* response) {
   if (!p_rdc_handle) {
     return RDC_ST_INVALID_HANDLER;
-  }
-  if (!response) {
-    return RDC_ST_BAD_PARAMETER;  // an output the call cannot write
   }
 
   return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)->rdc_health_check(group_id, response);
@@ -625,11 +604,11 @@ rdc_status_t rdc_policy_set(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id,
 
 rdc_status_t rdc_policy_get(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id, uint32_t* count,
                             rdc_policy_t policies[RDC_MAX_POLICY_SETTINGS]) {
+  if (!count || !policies) {
+    return RDC_ST_BAD_PARAMETER;  // a NULL argument, not a bad handle
+  }
   if (!p_rdc_handle) {
     return RDC_ST_INVALID_HANDLER;
-  }
-  if (!count || !policies) {
-    return RDC_ST_BAD_PARAMETER;  // an output the call cannot write
   }
 
   return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)

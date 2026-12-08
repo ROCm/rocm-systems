@@ -180,8 +180,11 @@ rdc_status_t RdcStandaloneHandler::error_handle(::grpc::Status status, uint32_t 
 namespace {
 
 // How long a call waits for rdcd before it fails with RDC_ST_CLIENT_ERROR. A
-// diagnostic answers once its tests have run. A test case run, which can run an RVS
-// test for as long as its configuration sets, and a policy stream have no deadline.
+// diagnostic answers once its tests have run; its deadline only ends a wait for an rdcd
+// that no longer answers. A test case run, which can run an RVS test for as long as its
+// configuration sets, and a policy stream have no deadline. rdcd does not see the
+// deadline pass: it can still complete the call, and a diagnostic keeps its place, one of
+// the two that rdcd runs at a time, until it ends.
 constexpr std::chrono::seconds kCallTimeout(120);
 constexpr std::chrono::minutes kDiagnosticTimeout(30);
 
@@ -811,9 +814,12 @@ rdc_status_t RdcStandaloneHandler::rdc_diagnostic_run(rdc_gpu_group_t group_id,
       run_status = static_cast<rdc_status_t>(reply.status());
       continue;
     }
+    if (reply.has_response() && has_response) {
+      RDC_LOG(RDC_ERROR, "rdcd sent a second diagnostic response; it is ignored");
+      continue;
+    }
     if (reply.has_response()) {
-      RDC_LOG(RDC_DEBUG, "HAS RESPONSE!");
-      auto res = reply.response();
+      const auto& res = reply.response();
       if (res.diag_info_size() > static_cast<int>(MAX_TEST_CASES)) {
         return RDC_ST_BAD_PARAMETER;
       }
@@ -838,7 +844,7 @@ rdc_status_t RdcStandaloneHandler::rdc_diagnostic_run(rdc_gpu_group_t group_id,
 
         // Set Result details
         for (int j = 0; j < result.gpu_results_size(); j++) {
-          auto per_gpu_result = result.gpu_results(j);
+          const auto& per_gpu_result = result.gpu_results(j);
           rdc_diag_per_gpu_result_t& to_per_gpu = to_result.gpu_results[j];
           to_per_gpu.gpu_index = per_gpu_result.gpu_index();
           to_per_gpu.gpu_result.code = per_gpu_result.gpu_result().code();
@@ -901,8 +907,12 @@ rdc_status_t RdcStandaloneHandler::rdc_test_case_run(rdc_gpu_group_t group_id,
       RDC_LOG(RDC_ERROR, "NO TEST_RUN RESULT!");
       continue;
     }
+    if (has_result) {
+      RDC_LOG(RDC_ERROR, "rdcd sent a second test case result; it is ignored");
+      continue;
+    }
 
-    auto result = reply.result();
+    const auto& result = reply.result();
     if (result.gpu_results_size() > RDC_MAX_NUM_DEVICES) {
       return RDC_ST_BAD_PARAMETER;
     }
@@ -918,7 +928,7 @@ rdc_status_t RdcStandaloneHandler::rdc_test_case_run(rdc_gpu_group_t group_id,
 
     // Set Result details
     for (int j = 0; j < result.gpu_results_size(); j++) {
-      auto per_gpu_result = result.gpu_results(j);
+      const auto& per_gpu_result = result.gpu_results(j);
       rdc_diag_per_gpu_result_t& to_per_gpu = to_result->gpu_results[j];
       to_per_gpu.gpu_index = per_gpu_result.gpu_index();
       to_per_gpu.gpu_result.code = per_gpu_result.gpu_result().code();
@@ -1080,13 +1090,13 @@ rdc_status_t RdcStandaloneHandler::rdc_policy_get(rdc_gpu_group_t group_id, uint
   ::rdc::GetPolicyRequest request;
   ::rdc::GetPolicyResponse reply;
   ::grpc::ClientContext context;
-  set_timeout(&context, kCallTimeout);
 
   if (count == nullptr) {
     return RDC_ST_BAD_PARAMETER;
   }
 
   request.set_group_id(group_id);
+  set_timeout(&context, kCallTimeout);
 
   // call gRPC
   ::grpc::Status status = stub_->GetPolicy(&context, request, &reply);
@@ -1306,7 +1316,6 @@ rdc_status_t RdcStandaloneHandler::rdc_policy_unregister(rdc_gpu_group_t group_i
   ::rdc::UnRegisterPolicyRequest request;
   ::rdc::UnRegisterPolicyResponse reply;
   ::grpc::ClientContext context;
-  set_timeout(&context, kCallTimeout);
 
   // A callback cannot wait for its own reader, or for another reader that
   // may be waiting for it, so from a callback the stream goes to draining_
@@ -1368,6 +1377,7 @@ rdc_status_t RdcStandaloneHandler::rdc_policy_unregister(rdc_gpu_group_t group_i
   // rdcd ends the stream; then the guard stops it and joins the reader, also
   // when rdcd cannot be reached.
   request.set_group_id(group_id);
+  set_timeout(&context, kCallTimeout);
   ::grpc::Status status = stub_->UnRegisterPolicy(&context, request, &reply);
   return error_handle(status, reply.status());
 }
@@ -1427,7 +1437,7 @@ rdc_status_t RdcStandaloneHandler::rdc_health_check(rdc_gpu_group_t group_id,
     return err_status;
   }
 
-  auto res = reply.response();
+  const auto& res = reply.response();
   if (res.incidents_size() > HEALTH_MAX_ERROR_ITEMS) {
     return RDC_ST_BAD_PARAMETER;
   }
@@ -1477,7 +1487,7 @@ rdc_status_t RdcStandaloneHandler::rdc_device_topology_get(uint32_t gpu_index,
   rdc_status_t err_status = error_handle(status, reply.status());
   if (err_status != RDC_ST_OK) return err_status;
 
-  ::rdc::Topology Topology = reply.toppology();
+  const ::rdc::Topology& Topology = reply.toppology();
   if (Topology.link_infos_size() > RDC_MAX_NUM_DEVICES) {
     return RDC_ST_BAD_PARAMETER;
   }

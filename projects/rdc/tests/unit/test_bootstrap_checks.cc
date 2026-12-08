@@ -380,4 +380,17 @@ TEST(PolicyRegisterTest, RefusesANullCallback) {
               ::testing::ExitedWithCode(0), "");
 }
 
+// rdc_policy_get() wrote through a NULL policies array once the group had a policy. A NULL
+// argument is checked before the handle, so a NULL handle with it is a bad parameter too.
+TEST(PolicyGetTest, RefusesNullOutputs) {
+  rdc_policy_t policies[RDC_MAX_POLICY_SETTINGS];
+  uint32_t count = 0;
+  EXPECT_EQ(rdc_policy_get(nullptr, 1, &count, nullptr), RDC_ST_BAD_PARAMETER);
+  EXPECT_EQ(rdc_policy_get(nullptr, 1, nullptr, policies), RDC_ST_BAD_PARAMETER);
+  // In a child, as a call that reached the handle would crash on it.
+  EXPECT_EXIT(
+      _exit(rdc_policy_get(kNotAHandle, 1, &count, nullptr) == RDC_ST_BAD_PARAMETER ? 0 : 1),
+      ::testing::ExitedWithCode(0), "");
+}
+
 }  // namespace

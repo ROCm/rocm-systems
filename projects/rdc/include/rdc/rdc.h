@@ -1069,7 +1069,8 @@ rdc_status_t rdc_stop_embedded(rdc_handle_t p_rdc_handle);
  *  if rdcd does not answer it within 120 seconds, or 30 minutes for
  *  rdc_diagnostic_run(). rdc_test_case_run(), which runs a test for as long
  *  as its configuration sets, and the stream that rdc_policy_register()
- *  opens have no deadline.
+ *  opens have no deadline. rdcd can still complete a call after the call
+ *  failed at its deadline.
  *
  *  @param[in] ipAndPort The IP and port of the remote rdcd. The ipAndPort
  *  can be specified in this x.x.x.x:yyyy format, where x.x.x.x is the
@@ -1282,7 +1283,8 @@ rdc_status_t rdc_field_update_all(rdc_handle_t p_rdc_handle, uint32_t wait_for_u
  *  ::RDC_MAX_NUM_DEVICES.
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
- *  @retval ::RDC_ST_BAD_PARAMETER is returned if gpu_index_list is NULL, or,
+ *  @retval ::RDC_ST_BAD_PARAMETER is returned if gpu_index_list or count is
+ *  NULL, or,
  *  on a handle from rdc_connect(), if rdcd sent more GPUs than gpu_index_list
  *  holds.
  */
@@ -1416,7 +1418,8 @@ rdc_status_t rdc_group_gpu_get_info(rdc_handle_t p_rdc_handle, rdc_gpu_group_t p
  *  @retval ::RDC_ST_OK is returned upon successful call.
  *  @retval ::RDC_ST_MAX_LIMIT there are more than ::RDC_MAX_NUM_GROUPS
  *  groups; count is not set.
- *  @retval ::RDC_ST_BAD_PARAMETER is returned if group_id_list is NULL.
+ *  @retval ::RDC_ST_BAD_PARAMETER is returned if group_id_list or count is
+ *  NULL.
  */
 rdc_status_t rdc_group_get_all_ids(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id_list[],
                                    uint32_t* count);
@@ -1520,7 +1523,8 @@ rdc_status_t rdc_group_field_get_info(rdc_handle_t p_rdc_handle, rdc_field_grp_t
  *  @retval ::RDC_ST_OK is returned upon successful call.
  *  @retval ::RDC_ST_MAX_LIMIT there are more than
  *  ::RDC_MAX_NUM_FIELD_GROUPS field groups; count is not set.
- *  @retval ::RDC_ST_BAD_PARAMETER is returned if field_group_id_list is NULL.
+ *  @retval ::RDC_ST_BAD_PARAMETER is returned if field_group_id_list or count
+ *  is NULL.
  */
 rdc_status_t rdc_group_field_get_all_ids(rdc_handle_t p_rdc_handle,
                                          rdc_field_grp_t field_group_id_list[], uint32_t* count);
@@ -1653,7 +1657,7 @@ rdc_status_t rdc_field_unwatch(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_
  *  from rdc_connect(), rdcd runs at most two diagnostics at a time,
  *  rdc_diagnostic_run() and rdc_test_case_run() together, for all of its
  *  clients. A run keeps its place until it ends, also after its client has
- *  gone away.
+ *  gone away or its call has reached its deadline.
  *
  *  @param[in] p_rdc_handle The RDC handler.
  *
@@ -2050,8 +2054,7 @@ rdc_status_t rdc_device_topology_get(rdc_handle_t p_rdc_handle, uint32_t gpu_ind
  *  @param[in] p_rdc_handle The RDC handler.
  *
  *
- *  @param[out] results
- * lts  The link up or down status
+ *  @param[out] results The link up or down status of each GPU.
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
  *  @retval ::RDC_ST_BAD_PARAMETER is returned if results is NULL, or, on a
