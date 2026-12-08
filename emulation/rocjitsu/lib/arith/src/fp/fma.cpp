@@ -429,7 +429,7 @@ int literal_fma_wave64(uint64_t flags, uint64_t exec_mask, uint32_t instruction_
 // GFX10 reports ordinary fused arithmetic only with DX10 disabled and no encoded
 // output modifier. The numeric API validates controls and computes with guest rounding.
 template <rocjitsu::arith::FmaOperands Form, typename Mask, typename Numeric>
-int gfx10_fma(uint64_t flags, Mask exec, uint64_t modifiers, uint32_t *const *d,
+int gfx10_fma(uint64_t flags, Mask exec, uint64_t modifiers, [[maybe_unused]] uint32_t *const *d,
               const uint32_t *const *a, const uint32_t *const *b, const uint32_t *const *c,
               uint32_t literal, uint32_t *state, Numeric numeric) {
   using namespace rocjitsu::arith;
