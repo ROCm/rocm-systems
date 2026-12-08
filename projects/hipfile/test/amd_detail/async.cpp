@@ -19,9 +19,11 @@
 #include "masyncmonitor.h"
 #include "mbackend.h"
 #include "mbuffer.h"
+#include "mconfiguration.h"
 #include "mfile.h"
 #include "mhip.h"
 #include "mstate.h"
+#include "mstats.h"
 #include "mstream.h"
 #include "msys.h"
 #include "state.h"
@@ -1601,25 +1603,42 @@ struct AsyncFastpathCopyOp : public ::testing::Test,
             .Times(AnyNumber())
             .WillRepeatedly(Return(reinterpret_cast<hipStream_t>(0xFEFEFEFE)));
         EXPECT_CALL(mhip, hipInit).Times(AnyNumber());
+        // The IO runs on the buffer's device, which by default is already the current one.
+        EXPECT_CALL(mhip, hipGetDevice).Times(AnyNumber()).WillRepeatedly(Return(0));
+        EXPECT_CALL(*mbuffer, getGpuId).Times(AnyNumber()).WillRepeatedly(Return(0));
+        ON_CALL(mconfig, fastpath()).WillByDefault(Return(true));
 
         op = std::make_shared<AsyncOp>(io_type, mfile, mbuffer, mstream, &size, &file_offset, &buffer_offset,
                                        &bytes_transferred);
     }
-    StrictMock<MHip>                     mhip;
-    StrictMock<MSys>                     msys;
-    StrictMock<MAsyncMonitor>            masync_monitor;
-    std::shared_ptr<StrictMock<MFile>>   mfile;
-    std::shared_ptr<StrictMock<MBuffer>> mbuffer;
-    std::shared_ptr<StrictMock<MStream>> mstream;
-    IoType                               io_type             = IoType::Read;
-    size_t                               size                = 1_MiB;
-    hoff_t                               file_offset         = 0;
-    hoff_t                               buffer_offset       = 0;
-    ssize_t                              bytes_transferred   = 0;
-    bool                                 fixed_buffer_offset = false;
-    bool                                 fixed_file_offset   = false;
-    bool                                 fixed_io_size       = false;
-    std::shared_ptr<AsyncOp>             op;
+    void expectIo(::testing::Action<uint64_t(hipAmdFileHandle_t, void *, uint64_t, int64_t)> action)
+    {
+        EXPECT_CALL(*mbuffer, getLength).WillOnce(Return(size));
+        EXPECT_CALL(*mfile, unbufferedFd).WillOnce(Return(42));
+        if (io_type == IoType::Read) {
+            EXPECT_CALL(mhip, hipAmdFileRead).WillOnce(action);
+        }
+        else {
+            EXPECT_CALL(mhip, hipAmdFileWrite).WillOnce(action);
+        }
+    }
+    StrictMock<MHip>                      mhip;
+    StrictMock<MSys>                      msys;
+    ::testing::NiceMock<MConfiguration>   mconfig;
+    ::testing::NiceMock<MStatsCollection> mstats;
+    StrictMock<MAsyncMonitor>             masync_monitor;
+    std::shared_ptr<StrictMock<MFile>>    mfile;
+    std::shared_ptr<StrictMock<MBuffer>>  mbuffer;
+    std::shared_ptr<StrictMock<MStream>>  mstream;
+    IoType                                io_type             = IoType::Read;
+    size_t                                size                = 1_MiB;
+    hoff_t                                file_offset         = 0;
+    hoff_t                                buffer_offset       = 0;
+    ssize_t                               bytes_transferred   = 0;
+    bool                                  fixed_buffer_offset = false;
+    bool                                  fixed_file_offset   = false;
+    bool                                  fixed_io_size       = false;
+    std::shared_ptr<AsyncOp>              op;
 };
 
 TEST_P(AsyncFastpathCopyOp, invalidRegionSetsError)
@@ -1770,6 +1789,71 @@ TEST_P(AsyncFastpathCopyOp, abandonedOpDoesNoIo)
     // No IO and no reads of the caller's parameters: mhip, mfile, and mbuffer are strict mocks.
     async_fastpath_copy(op.get());
     ASSERT_EQ(op->bytes_transferred_internal, 0);
+}
+
+TEST_P(AsyncFastpathCopyOp, ioRunsOnTheBuffersDevice)
+{
+    EXPECT_CALL(*mbuffer, getGpuId).WillRepeatedly(Return(1));
+    EXPECT_CALL(*mbuffer, getLength).WillOnce(Return(size));
+    EXPECT_CALL(*mfile, unbufferedFd).WillOnce(Return(42));
+    {
+        ::testing::InSequence seq;
+        EXPECT_CALL(mhip, hipSetDevice(1));
+        if (io_type == IoType::Read) {
+            EXPECT_CALL(mhip, hipAmdFileRead).WillOnce(Return(size));
+        }
+        else {
+            EXPECT_CALL(mhip, hipAmdFileWrite).WillOnce(Return(size));
+        }
+        EXPECT_CALL(mhip, hipSetDevice(0));
+    }
+    async_fastpath_copy(op.get());
+    ASSERT_EQ(op->bytes_transferred_internal, static_cast<ssize_t>(size));
+}
+
+TEST_P(AsyncFastpathCopyOp, missingAisIoctlDisablesFastpathAndRequestsFallback)
+{
+    op->failover = std::make_shared<AsyncFailoverState>();
+    expectIo(Throw(std::system_error(ENOTTY, std::generic_category())));
+    EXPECT_CALL(mconfig, fastpath(false));
+    async_fastpath_copy(op.get());
+    ASSERT_EQ(op->bytes_transferred_internal, -hipFileInternalError);
+    ASSERT_TRUE(op->failover->fallback_needed);
+}
+
+TEST_P(AsyncFastpathCopyOp, otherErrorsLeaveFastpathEnabled)
+{
+    expectIo(Throw(std::system_error(EIO, std::generic_category())));
+    EXPECT_CALL(mconfig, fastpath(false)).Times(0);
+    async_fastpath_copy(op.get());
+    ASSERT_EQ(op->bytes_transferred_internal, -hipFileInternalError);
+}
+
+TEST_P(AsyncFastpathCopyOp, disabledFastpathRequestsFallbackWithoutIo)
+{
+    op->failover = std::make_shared<AsyncFailoverState>();
+    EXPECT_CALL(mconfig, fastpath()).WillRepeatedly(Return(false));
+    EXPECT_CALL(*mbuffer, getLength).WillOnce(Return(size));
+    // No IO: mhip and mfile are strict mocks.
+    async_fastpath_copy(op.get());
+    ASSERT_EQ(op->bytes_transferred_internal, -hipFileInternalError);
+    ASSERT_TRUE(op->failover->fallback_needed);
+}
+
+TEST_P(AsyncFastpathCopyOp, transferIsCountedInStats)
+{
+    expectIo(Return(size));
+    EXPECT_CALL(mstats, addIo(io_type, StatsBackend::Fastpath, size, _, _, 0));
+    EXPECT_CALL(mstats, error).Times(0);
+    async_fastpath_copy(op.get());
+}
+
+TEST_P(AsyncFastpathCopyOp, failedTransferIsCountedAsError)
+{
+    expectIo(Throw(std::system_error(EIO, std::generic_category())));
+    EXPECT_CALL(mstats, addIo).Times(0);
+    EXPECT_CALL(mstats, error(io_type, StatsBackend::Fastpath, size, 0));
+    async_fastpath_copy(op.get());
 }
 
 struct AsyncFastpathCopyOpSignalSlot : public AsyncFastpathCopyOp {
