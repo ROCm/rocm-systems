@@ -317,6 +317,7 @@ if(BUILD_TESTS)
     TeamTopologyTests.cpp
     UniqueIdHexTests.cpp
     P2pChannelScalingTests.cpp
+    P2pMaxCtasTests.cpp
     PipeUtilsTests.cpp
     VersionGateTests.cpp
     HipProbeTests.cpp
@@ -456,6 +457,7 @@ if(BUILD_TESTS)
       device/DdaLL128PollWireTests.cpp
       device/DdaLL128ArchGeometryTests.cpp
       device/DdaReduceScatterFabricLL128PeerParTests.cpp
+      device/DdaAllGatherFabricLL128Tests.cpp
       device/TestTDM.cpp
       device/TestTdmCopy.cpp
       device/TestTdmReduceCopy.cpp

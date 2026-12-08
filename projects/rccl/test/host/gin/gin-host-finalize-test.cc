@@ -476,4 +476,29 @@ TEST_F(GinHostFinalizeTest, AlreadyDisconnectedIsNoOp) {
   EXPECT_EQ(backend()->ginComms[0], ginComm0_);
 }
 
+// NCCL 2.32.6 (b3314a2d): a splitShare=1 child connects its own GIN comms rather than reusing its parent's.
+TEST_F(GinHostSplitShareTest, SplitShareChild_ConnectsItsOwnGinComms) {
+  makeChild(/*ownerNRanks=*/1, {0});
+  const int connectsBefore = fake_.connectCalls;
+
+  ASSERT_EQ(ncclGinConnectOnce(child_.get()), ncclSuccess);
+
+  EXPECT_GT(fake_.connectCalls, connectsBefore) << "child reused the parent's GIN connections";
+  EXPECT_NE(childGinState()->backends[0].ginComms[0], ginComm0_);
+  EXPECT_NE(childGinState()->backends[0].ginComms[0], nullptr);
+  expectOwnerConnectionsUntouched();
+}
+
+// Control: a fresh comm with its own sharedRes connects.
+TEST_F(GinHostFinalizeTest, NonSharedComm_ConnectsOnce) {
+  ginState()->connected = false;
+  backend()->ginComms[0] = nullptr;
+  backend()->ginComms[1] = nullptr;
+
+  ASSERT_EQ(ncclGinConnectOnce(&comm_), ncclSuccess);
+  EXPECT_GT(fake_.connectCalls, 0);
+  EXPECT_TRUE(ginState()->connected);
+  EXPECT_NE(backend()->ginComms[0], nullptr);
+}
+
 }  // namespace

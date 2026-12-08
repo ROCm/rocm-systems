@@ -22,11 +22,14 @@ THE SOFTWARE.
 
 // field_id_string(), get_rocm_path() and RDC_LOG, all from librdc_bootstrap.
 
+#include <fcntl.h>
 #include <gtest/gtest.h>
 #include <link.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -57,6 +60,72 @@ TEST(FieldIdStringTest, NamesAnUnknownFieldInvalid) {
   EXPECT_STREQ(field_id_string(RDC_FI_INVALID), "INVALID");
   EXPECT_EXIT(_exit(strcmp(field_id_string(kUnknownField), "INVALID") == 0 ? 0 : 1),
               ::testing::ExitedWithCode(0), "");
+}
+
+// With one or two of the three TLS strings, rdc_connect() connected over plain text.
+// Each combination runs in a child process: a connection, if one is made, is not cleaned up.
+TEST(ConnectTest, RefusesAPartialTlsSetup) {
+  const char* const kPem = "not a pem";
+  static int sentinel;  // the handle's value before the call
+  for (int mask = 1; mask < 7; mask++) {
+    SCOPED_TRACE(mask);
+    EXPECT_EXIT(
+        {
+          rdc_handle_t handle = &sentinel;
+          const rdc_status_t status =
+              rdc_connect("localhost:1", &handle, (mask & 1) ? kPem : nullptr,
+                          (mask & 2) ? kPem : nullptr, (mask & 4) ? kPem : nullptr);
+          _exit(status == RDC_ST_BAD_PARAMETER && handle == nullptr ? 0 : 1);
+        },
+        ::testing::ExitedWithCode(0), "");
+  }
+}
+
+// A NULL argument returned RDC_ST_FAIL_LOAD_MODULE, which points at a library that cannot
+// load, and left the handle as it was.
+TEST(ConnectTest, RefusesNullArguments) {
+  static int sentinel;  // the handle's value before the call
+  rdc_handle_t handle = &sentinel;
+  EXPECT_EQ(rdc_connect(nullptr, &handle, nullptr, nullptr, nullptr), RDC_ST_BAD_PARAMETER);
+  EXPECT_EQ(handle, nullptr);
+  EXPECT_EQ(rdc_connect("localhost:1", nullptr, nullptr, nullptr, nullptr), RDC_ST_BAD_PARAMETER);
+}
+
+// rdc_start_embedded() with a mode as a C caller can pass it: the value is copied into the
+// enum's bytes, not converted. Loading a value outside the enum is undefined, here as in such
+// a caller, so UBSan's enum check is off for this call.
+__attribute__((no_sanitize("enum"))) static rdc_status_t start_with_mode(int value,
+                                                                         rdc_handle_t* handle) {
+  rdc_operation_mode_t mode;
+  static_assert(sizeof(mode) == sizeof(value), "rdc_operation_mode_t has 32 bits");
+  memcpy(&mode, &value, sizeof(mode));
+  return rdc_start_embedded(mode, handle);
+}
+
+// rdc_start_embedded() ran with any operation mode but RDC_OPERATION_MODE_AUTO as
+// RDC_OPERATION_MODE_MANUAL, which collects no data by itself.
+TEST(StartEmbeddedTest, RefusesAnUnknownModeAndANullHandle) {
+  static int sentinel;  // the handle's value before the call
+  for (const int value : {2, 99, -1}) {
+    rdc_handle_t handle = &sentinel;
+    EXPECT_EQ(start_with_mode(value, &handle), RDC_ST_BAD_PARAMETER) << "mode " << value;
+    EXPECT_EQ(handle, nullptr) << "mode " << value;
+  }
+  EXPECT_EQ(rdc_start_embedded(RDC_OPERATION_MODE_MANUAL, nullptr), RDC_ST_BAD_PARAMETER);
+}
+
+// The two modes that rdc.h defines get past the check: they open RDC, or fail for another
+// reason, such as a host without a GPU. Each runs in a child process, which keeps the handle.
+TEST(StartEmbeddedTest, TakesTheTwoModes) {
+  for (const rdc_operation_mode_t mode : {RDC_OPERATION_MODE_AUTO, RDC_OPERATION_MODE_MANUAL}) {
+    EXPECT_EXIT(
+        {
+          rdc_handle_t handle = nullptr;
+          _exit(rdc_start_embedded(mode, &handle) == RDC_ST_BAD_PARAMETER ? 1 : 0);
+        },
+        ::testing::ExitedWithCode(0), "")
+        << "mode " << mode;
+  }
 }
 
 // Both ROCM_PATH values are short enough for one std::string's own buffer, so a result that
@@ -118,6 +187,48 @@ TEST(GetRocmPathTest, FindsAMappedLibrary) {
   ASSERT_GE(rocm.size(), 3u);
   EXPECT_EQ(rocm.substr(rocm.size() - 3), "/..") << rocm;
   EXPECT_EQ(canonical(rocm), canonical(dir + "/..")) << rocm;
+}
+
+// Any part of a mapped file's path finds it, and text that is in no path, such as the
+// permissions of a mapping, finds none. The path was cut where the text started:
+// ".../lib/lib.." for "rdc_bootstrap", and ".." for "r-xp".
+TEST(GetRocmPathTest, FindsAPartOfAPath) {
+  const std::string dir = loaded_library_dir("librdc_bootstrap.so");
+  ASSERT_FALSE(dir.empty()) << "librdc_bootstrap.so is not loaded";
+
+  ASSERT_EQ(unsetenv("ROCM_PATH"), 0);
+  for (const char* part : {"rdc_bootstrap", "bootstrap.so"}) {
+    const std::string rocm(get_rocm_path(part));
+    ASSERT_GE(rocm.size(), 3u) << part;
+    EXPECT_EQ(rocm.substr(rocm.size() - 3), "/..") << part << ": " << rocm;
+    EXPECT_EQ(canonical(rocm), canonical(dir + "/..")) << part << ": " << rocm;
+  }
+  EXPECT_STREQ(get_rocm_path("r-xp"), "/opt/rocm");
+}
+
+// A directory name finds a file too, in a path with spaces as well. The path was cut where
+// the name started, so "portable-rdc" in ".../portable-rdc/lib/librdc.so" gave ".../..".
+TEST(GetRocmPathTest, FindsADirectoryNameInAPathWithSpaces) {
+  char root[] = "/tmp/rdc rocm path.XXXXXX";
+  ASSERT_NE(mkdtemp(root), nullptr);
+  const std::string lib = std::string(root) + "/lib";
+  const std::string file = lib + "/mapped";
+  ASSERT_EQ(mkdir(lib.c_str(), 0700), 0);
+  const int fd = open(file.c_str(), O_RDWR | O_CREAT | O_EXCL, 0600);
+  ASSERT_GE(fd, 0);
+  ASSERT_EQ(write(fd, "x", 1), 1);
+  void* map = mmap(nullptr, 1, PROT_READ, MAP_PRIVATE, fd, 0);  // a line in /proc/self/maps
+  ASSERT_NE(map, MAP_FAILED);
+
+  ASSERT_EQ(unsetenv("ROCM_PATH"), 0);
+  const std::string name = strrchr(root, '/') + 1;  // "rdc rocm path.XXXXXX"
+  EXPECT_EQ(std::string(get_rocm_path(name.c_str())), lib + "/..");
+
+  munmap(map, 1);
+  close(fd);
+  unlink(file.c_str());
+  rmdir(lib.c_str());
+  rmdir(root);
 }
 
 // A null search string crashed in std::string::find(); it runs in a child process.

@@ -1455,15 +1455,19 @@
         {"name": "Register.ProcessIsolatedRegisterTests", "description": "Process isolated buffer registration tests", "test_filter": "Register.ProcessIsolatedRegisterTests"},
         {"name": "Register.P2pIpcSegmentReuse", "description": "Verify a reused P2P IPC registration stays in bounds when the registered buffer spans multiple cuMem segments", "test_filter": "Register.P2pIpcSegmentReuse"},
         {"name": "Register.WindowRegisterGinOnly", "description": "Verify NCCL_WIN_GIN_ONLY is rejected with NCCL_WIN_COLL_SYMMETRIC and a GIN-only window refuses LSA and peer pointer queries", "test_filter": "Register.WindowRegisterGinOnly"},
+        {"name": "Register.CommRegisterHandleOutput", "description": "ncclCommRegister rejects a NULL handle pointer and returns a NULL handle for a CPU-backed buffer (NCCL PR #2433)", "test_filter": "Register.CommRegisterHandleOutput"},
         {"name": "SendRecv.SinglePairs", "description": "SendRecv single pairs", "test_filter": "SendRecv.SinglePairs"},
         {"name": "SendRecv.UserBufferRegister", "description": "SendRecv user buffer register", "test_filter": "SendRecv.UserBufferRegister"},
         {"name": "SendRecv.SingleRankGroupedSendRecvToSelf", "description": "1-rank grouped send/recv to self, default env and forced 256 P2P channels per peer", "test_filter": "SendRecv.SingleRankGroupedSendRecvToSelf"},
+        {"name": "P2pMaxCtas", "description": "maxCTAs bounds P2P kernel grids (comm cap not a power of two, per-call Scatter/Gather and AlltoAll cap)", "test_filter": "P2pMaxCtas.*"},
         {"name": "GroupCall.Identical", "description": "GroupCall identical", "test_filter": "GroupCall.Identical"},
         {"name": "GroupCall.Different", "description": "GroupCall different", "test_filter": "GroupCall.Different"},
         {"name": "GroupCall.Multistream", "description": "GroupCall multistream", "test_filter": "GroupCall.Multistream"},
         {"name": "GroupCall.MixedDataType", "description": "GroupCall mixed data type", "test_filter": "GroupCall.MixedDataType"},
         {"name": "GroupCall.MultiGroupCall", "description": "GroupCall multi group call", "test_filter": "GroupCall.MultiGroupCall"},
         {"name": "NonBlocking.SingleCalls", "description": "NonBlocking single calls", "test_filter": "NonBlocking.SingleCalls"},
+        {"name": "NonBlocking.InvalidArgumentLeavesCommUsable", "description": "NonBlocking comm stays usable after a call returns ncclInvalidArgument", "test_filter": "NonBlocking.InvalidArgumentLeavesCommUsable"},
+        {"name": "NonBlocking.SingleRankLifecycle", "description": "NonBlocking single-rank comm init, AllReduce, finalize and destroy", "test_filter": "NonBlocking.SingleRankLifecycle"},
         {"name": "Standalone.SplitComms_RankCheck", "description": "Verify device assignment for each rank using ncclCommSplit API", "test_filter": "Standalone.SplitComms_RankCheck"},
         {"name": "Standalone.SplitComms_OneColor", "description": "Creates communicator for each device with same color", "test_filter": "Standalone.SplitComms_OneColor"},
         {"name": "Standalone.SplitComms_Reduce", "description": "Reduces communicators into fewer ranks", "test_filter": "Standalone.SplitComms_Reduce"},
@@ -3718,6 +3722,11 @@
           "name": "CE_AllReduce_MinOp_2Ranks",
           "description": "128 MiB Min AllReduce: CE registered on the first call, CE 2-shot after, exact data and pipelined chunking",
           "test_filter": "CeMPI_AllReduce.MinOp128MiB"
+        },
+        {
+          "name": "CE_AllReduce_ProdOp_2Ranks",
+          "description": "128 MiB Prod AllReduce: CE registered on the first call, CE 2-shot after, exact data and pipelined chunking",
+          "test_filter": "CeMPI_AllReduce.ProdOp"
         }
       ]
     },
@@ -3877,6 +3886,15 @@
           "env_variables": {
             "RCCL_CE_REDUCE_PER_CHUNK": "1",
             "RCCL_CE_REDUCE_MAX_BLOCKS": "64"
+          }
+        },
+        {
+          "name": "CE_ReduceScatter_OneBlock_GroupedPipelinedBfloat16Average",
+          "description": "ReduceScatter CE multi-chunk BF16 Avg on a one-block reduce grid, so the block barrier runs with gridDim.x == 1 (8 ranks)",
+          "test_filter": "CeMPI_ReduceScatter.GroupedPipelinedBfloat16Average",
+          "timeout": 300,
+          "env_variables": {
+            "RCCL_CE_REDUCE_MAX_BLOCKS": "1"
           }
         },
         {
@@ -5527,6 +5545,14 @@
           "test_filter": "GinMPIDeviceTests.AllGather_Symmetric*"
         },
         {
+          "name": "GIN_AllGather_RailRing_MultiChunk",
+          "description": "RailRing_LsaST AllGather of 787459 floats per rank on one CTA: rotated chunk start, wrap at the end of the block and a 4108-byte final chunk, two varied runs per placement",
+          "test_filter": "GinMPIDeviceTests.AllGather_RailRing_MultiChunk",
+          "env_variables": {
+            "NCCL_SYM_CTAS": "1"
+          }
+        },
+        {
           "name": "GIN_AllGather_RailRing_ByteTail",
           "description": "RailRing_LsaST AllGather on uint8 counts 17/1021/4101/12301, out of place and in place: the LSA broadcast's misaligned byte head and 1-byte tail must land exactly on every peer",
           "test_filter": "GinMPIDeviceTests.AllGather_RailRing_ByteTail"
@@ -5693,6 +5719,14 @@
           "test_filter": "SymmetricKernelCorruptionTest.MisalignedBuffers_FourBytePackTier"
         },
         {
+          "name": "Symk_AllReduceSubWordSkew",
+          "description": "Forced AllReduce_RSxLD_AGxST at 2 CTAs on fp16 and fp8 inputs skewed 1-4 bytes: per-element head and tail, 4-byte tier, guard bytes",
+          "test_filter": "SymmetricKernelCorruptionTest.AllReduceSubWord_SkewedHeadAndFourByteTier",
+          "env_variables": {
+            "NCCL_SYM_CTAS": "2"
+          }
+        },
+        {
           "name": "Symk_AllGatherStoreCrossover",
           "description": "AllGather switches from LL to the store kernel at 1 MB on gfx950, skipped on other architectures",
           "test_filter": "SymmetricKernelCorruptionTest.AllGather_StoreKernelFrom1MB"
@@ -5701,6 +5735,14 @@
           "name": "Symk_AllGatherStoreData",
           "description": "Forced AllGather_ST with position-dependent data across its byte, 4-byte and 16-byte tiers and in-place",
           "test_filter": "SymmetricKernelCorruptionTest.AllGatherST_PositionDependentData"
+        },
+        {
+          "name": "Symk_AllReduceLLTailWave",
+          "description": "Forced AllReduce_AGxLL_R at 1 CTA: multi-epoch counts with a short last epoch, odd counts and a one-float input skew (unaligned arm), guard elements, bounded wait",
+          "test_filter": "SymmetricKernelCorruptionTest.AllReduceLL_PinnedTailWave",
+          "env_variables": {
+            "NCCL_SYM_CTAS": "1"
+          }
         },
         {
           "name": "Symk_GroupedAllGatherVaryingSizes",

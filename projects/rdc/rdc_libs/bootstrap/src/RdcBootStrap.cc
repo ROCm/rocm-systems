@@ -27,6 +27,7 @@ THE SOFTWARE.
 #include <mutex>
 #include <set>
 #include <string>
+#include <type_traits>
 
 #include "common/rdc_fields_supported.h"
 #include "rdc/rdc.h"
@@ -55,8 +56,20 @@ rdc_status_t rdc_connect(const char* ipAddress, rdc_handle_t* p_rdc_handle, cons
   amd::rdc::RdcHandler* (*func_make_handler)(const char*, const char*, const char*, const char*) =
       nullptr;
 
-  if (!ipAddress || !p_rdc_handle) {
-    return RDC_ST_FAIL_LOAD_MODULE;
+  if (!p_rdc_handle) {
+    return RDC_ST_BAD_PARAMETER;
+  }
+  if (!ipAddress) {
+    *p_rdc_handle = nullptr;
+    return RDC_ST_BAD_PARAMETER;
+  }
+
+  // TLS needs all three. The client used a plain text channel unless it had all of them,
+  // so a caller that passed one or two connected without encryption.
+  const int tls_parts = (root_ca != nullptr) + (client_cert != nullptr) + (client_key != nullptr);
+  if (tls_parts != 0 && tls_parts != 3) {
+    *p_rdc_handle = nullptr;
+    return RDC_ST_BAD_PARAMETER;
   }
 
   // gRPC worker threads in librdc_client.so keep running after the channel is
@@ -87,7 +100,15 @@ rdc_status_t rdc_disconnect(rdc_handle_t p_rdc_handle) {
 rdc_status_t rdc_start_embedded(rdc_operation_mode_t op_mode, rdc_handle_t* p_rdc_handle) {
   amd::rdc::RdcHandler* (*func_make_handler)(rdc_operation_mode_t) = nullptr;
   if (!p_rdc_handle) {
-    return RDC_ST_FAIL_LOAD_MODULE;
+    return RDC_ST_BAD_PARAMETER;
+  }
+  // Another value ran as RDC_OPERATION_MODE_MANUAL, which collects no data by itself.
+  // Compare it as an integer: loading a value outside the enum through it is undefined.
+  std::underlying_type_t<rdc_operation_mode_t> mode;
+  memcpy(&mode, &op_mode, sizeof(mode));
+  if (mode != RDC_OPERATION_MODE_AUTO && mode != RDC_OPERATION_MODE_MANUAL) {
+    *p_rdc_handle = nullptr;
+    return RDC_ST_BAD_PARAMETER;
   }
 
   // An open handle's threads run code of librdc.so, and its vtable is there, so
@@ -132,6 +153,9 @@ rdc_status_t rdc_job_get_stats(rdc_handle_t p_rdc_handle, const char job_id[64],
   if (!p_rdc_handle) {
     return RDC_ST_INVALID_HANDLER;
   }
+  if (!job_id || !rdc_valid_job_id(job_id, strnlen(job_id, kRdcJobIdSize))) {
+    return RDC_ST_BAD_PARAMETER;
+  }
 
   return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)->rdc_job_get_stats(job_id, p_job_info);
 }
@@ -141,6 +165,9 @@ rdc_status_t rdc_job_start_stats(rdc_handle_t p_rdc_handle, rdc_gpu_group_t grou
   if (!p_rdc_handle) {
     return RDC_ST_INVALID_HANDLER;
   }
+  if (!job_id || !rdc_valid_job_id(job_id, strnlen(job_id, kRdcJobIdSize))) {
+    return RDC_ST_BAD_PARAMETER;
+  }
 
   return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)
       ->rdc_job_start_stats(groupId, job_id, update_freq);
@@ -149,6 +176,9 @@ rdc_status_t rdc_job_start_stats(rdc_handle_t p_rdc_handle, rdc_gpu_group_t grou
 rdc_status_t rdc_job_remove(rdc_handle_t p_rdc_handle, const char job_id[64]) {
   if (!p_rdc_handle) {
     return RDC_ST_INVALID_HANDLER;
+  }
+  if (!job_id || !rdc_valid_job_id(job_id, strnlen(job_id, kRdcJobIdSize))) {
+    return RDC_ST_BAD_PARAMETER;
   }
 
   return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)->rdc_job_remove(job_id);
@@ -166,6 +196,9 @@ rdc_status_t rdc_job_stop_stats(rdc_handle_t p_rdc_handle, const char job_id[64]
   if (!p_rdc_handle) {
     return RDC_ST_INVALID_HANDLER;
   }
+  if (!job_id || !rdc_valid_job_id(job_id, strnlen(job_id, kRdcJobIdSize))) {
+    return RDC_ST_BAD_PARAMETER;
+  }
 
   return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)->rdc_job_stop_stats(job_id);
 }
@@ -174,6 +207,9 @@ rdc_status_t rdc_group_gpu_create(rdc_handle_t p_rdc_handle, rdc_group_type_t ty
                                   const char* group_name, rdc_gpu_group_t* p_rdc_group_id) {
   if (!p_rdc_handle) {
     return RDC_ST_INVALID_HANDLER;
+  }
+  if (!group_name || !rdc_valid_name(group_name, strnlen(group_name, RDC_MAX_STR_LENGTH))) {
+    return RDC_ST_BAD_PARAMETER;
   }
 
   return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)
@@ -229,6 +265,9 @@ rdc_status_t rdc_group_field_create(rdc_handle_t p_rdc_handle, uint32_t num_fiel
                                     rdc_field_grp_t* rdc_field_group_id) {
   if (!p_rdc_handle || !field_ids || !field_group_name || !rdc_field_group_id) {
     return RDC_ST_INVALID_HANDLER;
+  }
+  if (!rdc_valid_name(field_group_name, strnlen(field_group_name, RDC_MAX_STR_LENGTH))) {
+    return RDC_ST_BAD_PARAMETER;
   }
 
   return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)
@@ -632,21 +671,15 @@ const char* get_rocm_path(const char* search_string) {
 
   std::string line;
   while (getline(file, line)) {
-    size_t index_end = line.find(search_string);
-    size_t index_start = index_end;
-    if (index_end == std::string::npos) {
-      // no library on this line
-      continue;
+    // The path is the last column and the only one with a '/'; it can hold spaces.
+    const size_t path_start = line.find('/');
+    if (path_start == std::string::npos ||
+        line.find(search_string, path_start) == std::string::npos) {
+      continue;  // no file, or not the file looked for
     }
-    // walk index backwards until it reaches a space
-    while ((index_start > 0) && (line[index_start - 1] != ' ')) {
-      index_start--;
-    }
-    // extract library path, drop library name
-    rocm_path = line.substr(index_start, index_end - index_start);
-    // appending "../" should result in "/opt/rocm/lib/.." or similar
-    rocm_path += "..";
-    RDC_LOG(RDC_DEBUG, "FOUND SOMETHING!");
+    // The file's directory with "..", such as "/opt/rocm/lib/..".
+    rocm_path = line.substr(path_start, line.rfind('/') - path_start + 1) + "..";
+    RDC_LOG(RDC_DEBUG, "Found " << search_string << " in " << line.substr(path_start));
     return intern_rocm_path(rocm_path);
   }
 
