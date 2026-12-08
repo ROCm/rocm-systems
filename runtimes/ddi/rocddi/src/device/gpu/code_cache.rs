@@ -3,18 +3,23 @@
 
 //! Instruction-cache publication using the AMD AQL PM4 indirect-buffer packet.
 
-use super::queue::{
-    QueueParameters, QueuePriority, QueueProducerMode, QueueRequest, QueueRingMemory,
-    store_ordered_mmio64,
-};
 use super::{CopyFailure, GpuDevice};
-use crate::memory::{DeviceAccess, MemoryKind, host_page_size};
-use crate::{Error, ErrorKind};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::sync::atomic::AtomicBool;
+#[cfg(any(target_os = "linux", test))]
+use {
+    super::queue::{
+        QueueParameters, QueuePriority, QueueProducerMode, QueueRequest, QueueRingMemory,
+        store_ordered_mmio64,
+    },
+    crate::memory::{DeviceAccess, MemoryKind, host_page_size},
+    crate::{Error, ErrorKind},
+    std::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering},
+    std::time::{Duration, Instant},
+};
 
 /// Native AMD completion signal layout; no public HSA handle is registered.
 #[repr(C, align(64))]
+#[cfg(any(target_os = "linux", test))]
 struct Completion {
     /// `AMD_SIGNAL_KIND_USER`.
     kind: i64,
@@ -25,6 +30,7 @@ struct Completion {
 }
 
 /// Builds the full-range `ACQUIRE_MEM` cache operation used by `ROCr`'s loader.
+#[cfg(any(target_os = "linux", test))]
 fn invalidate_packet(major: u32, minor: u32) -> ([u32; 8], usize) {
     let mut words = [0; 8];
     let count: u32 = if major < 10 { 7 } else { 8 };
@@ -43,6 +49,7 @@ fn invalidate_packet(major: u32, minor: u32) -> ([u32; 8], usize) {
 }
 
 /// Wraps an error after all native users of caller resources have retired.
+#[cfg(any(target_os = "linux", test))]
 fn retired(error: Error) -> CopyFailure {
     CopyFailure {
         error,
@@ -51,11 +58,28 @@ fn retired(error: Error) -> CopyFailure {
 }
 
 /// Constructs a cache-publication validation or cancellation error.
+#[cfg(any(target_os = "linux", test))]
 fn invalid(kind: ErrorKind, detail: &'static str) -> CopyFailure {
     retired(Error::Operation { kind, detail })
 }
 
 impl GpuDevice<'_> {
+    /// Publishes newly written code to instruction and scalar caches.
+    ///
+    /// # Errors
+    /// No GPU driver can produce this view on the current platform.
+    #[cfg(not(any(target_os = "linux", test)))]
+    pub fn invalidate_code_cache(
+        &self,
+        _address: u64,
+        _byte_length: u64,
+        _cancel: &AtomicBool,
+    ) -> Result<(), CopyFailure> {
+        match self.driver {
+            crate::driver::GpuDriverRef::Unavailable(never, _) => match never {},
+        }
+    }
+
     /// Publishes newly written code to instruction and scalar caches.
     ///
     /// The current mechanism invalidates the full cache range. The supplied
@@ -71,6 +95,7 @@ impl GpuDevice<'_> {
         clippy::too_many_lines,
         reason = "one private queue transaction retains its backing through checked retirement"
     )]
+    #[cfg(any(target_os = "linux", test))]
     pub fn invalidate_code_cache(
         &self,
         address: u64,

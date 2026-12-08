@@ -37,31 +37,27 @@ endif()
 if(NOT GTest_FOUND)
     # CMAKE_CXX_CLANG_TIDY and CMAKE_<LANG>_INCLUDE_WHAT_YOU_USE run on all CMake
     # targets after they are set, including those fetched via FetchContent.
-    # clang-tidy and include-what-you-use should not run on 3rd party code at all.
+    # clang-tidy and include-what-you-use should not run on 3rd party code at all,
+    # so turn them off inside a block, which restores them when it ends.
     # Set them to empty rather than unset() them: unset() would expose a cache
     # entry of the same name, such as one set with -D on the command line.
-    set(_hipfile_saved_cxx_clang_tidy "${CMAKE_CXX_CLANG_TIDY}")
-    set(CMAKE_CXX_CLANG_TIDY "")
-    set(_hipfile_saved_c_iwyu "${CMAKE_C_INCLUDE_WHAT_YOU_USE}")
-    set(_hipfile_saved_cxx_iwyu "${CMAKE_CXX_INCLUDE_WHAT_YOU_USE}")
-    set(CMAKE_C_INCLUDE_WHAT_YOU_USE "")
-    set(CMAKE_CXX_INCLUDE_WHAT_YOU_USE "")
+    # Targets and cache variables aren't scoped by the block, so the GoogleTest
+    # targets and settings outlive it. googletest_SOURCE_DIR is read below.
+    block(PROPAGATE googletest_SOURCE_DIR)
+        set(CMAKE_CXX_CLANG_TIDY "")
+        set(CMAKE_C_INCLUDE_WHAT_YOU_USE "")
+        set(CMAKE_CXX_INCLUDE_WHAT_YOU_USE "")
 # lint_cmake: -readability/wonkycase
-    FetchContent_Declare(
-      googletest
-      URL https://github.com/google/googletest/releases/download/v1.17.0/googletest-1.17.0.tar.gz
-      URL_HASH SHA256=65fab701d9829d38cb77c14acdc431d2108bfdbf8979e40eb8ae567edf10b27c
-      DOWNLOAD_EXTRACT_TIMESTAMP true
-      SYSTEM
-    )
-    FetchContent_MakeAvailable(googletest)
+        FetchContent_Declare(
+          googletest
+          URL https://github.com/google/googletest/releases/download/v1.17.0/googletest-1.17.0.tar.gz
+          URL_HASH SHA256=65fab701d9829d38cb77c14acdc431d2108bfdbf8979e40eb8ae567edf10b27c
+          DOWNLOAD_EXTRACT_TIMESTAMP true
+          SYSTEM
+        )
+        FetchContent_MakeAvailable(googletest)
 # lint_cmake: +readability/wonkycase
-    set(CMAKE_CXX_CLANG_TIDY "${_hipfile_saved_cxx_clang_tidy}")
-    unset(_hipfile_saved_cxx_clang_tidy)
-    set(CMAKE_C_INCLUDE_WHAT_YOU_USE "${_hipfile_saved_c_iwyu}")
-    set(CMAKE_CXX_INCLUDE_WHAT_YOU_USE "${_hipfile_saved_cxx_iwyu}")
-    unset(_hipfile_saved_c_iwyu)
-    unset(_hipfile_saved_cxx_iwyu)
+    endblock()
 endif()
 
 if(googletest_SOURCE_DIR)
@@ -117,6 +113,10 @@ include(GoogleTest)
 # Absolute path to the LeakSanitizer suppression file. Only applied when
 # building with the (non-TSAN) sanitizers.
 set(HIPFILE_LSAN_SUPPRESSIONS_FILE "${HIPFILE_ROOT_PATH}/cmake/lsan-suppressions.supp")
+
+# Absolute path to the ThreadSanitizer suppression file. Only applied when
+# building with the thread sanitizer.
+set(HIPFILE_TSAN_SUPPRESSIONS_FILE "${HIPFILE_ROOT_PATH}/cmake/tsan-suppressions.supp")
 
 function(hipfile_gtest_discover_tests target)
     set(forwarded_args ${ARGV})

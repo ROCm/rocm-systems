@@ -74,6 +74,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <type_traits>
 #include <unistd.h>
 #include <unordered_set>
@@ -3829,18 +3830,40 @@ tmp_file::~tmp_file()
     remove();
 }
 
-void
+bool
 tmp_file::touch() const
 {
-    if(!path::is_regular_file(filename))
+    if(path::is_regular_file(filename))
     {
-        // if the filepath does not exist, open in out mode to create it
-        auto _ofs = std::ofstream{};
-        if(!path::create_parent_dirs_and_open_ofstream(_ofs, filename))
-        {
-            LOG_ERROR("Failed to create temporary file '{}'", filename);
-        }
+        return true;
     }
+
+    auto error = std::error_code{};
+    if(!path::ensure_parent_directory(filename, error))
+    {
+        LOG_ERROR("Failed to create directory for temporary file '{}': {}", filename,
+                  error.message());
+        if(error == std::errc::permission_denied)
+        {
+            LOG_ERROR("Permission denied: the current user cannot write to the temporary "
+                      "directory. Check that the parent directory of '{}' exists and is "
+                      "writable by this user (ls -ld), and that the disk is not "
+                      "read-only. To use a different location, set {} to a writable "
+                      "directory.",
+                      filename, env_vars::TMPDIR);
+        }
+        return false;
+    }
+
+    // if the filepath does not exist, open in out mode to create it
+    auto ofs = std::ofstream{ filename };
+    if(!ofs.is_open())
+    {
+        LOG_ERROR("Failed to create temporary file '{}': {}", filename,
+                  std::generic_category().message(errno));
+        return false;
+    }
+    return true;
 }
 
 bool

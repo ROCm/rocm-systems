@@ -718,6 +718,9 @@ struct VmMtypeSnapshot {
   // proof before copying; it never grants access or retains backing storage.
   bool may_batch_private_uc = false;
   bool may_batch_private_ram = false;
+  // A nonzero generation records complete read coverage of the policy span.
+  // The translator must revalidate it independently of the MTYPE epoch.
+  uint32_t read_mapping_generation = 0;
   uint64_t begin = 0;
   uint64_t size = 0;
   util::IntrusiveSharedPtr<const VmMutationEpoch> mutation_epoch{};
@@ -930,6 +933,11 @@ public:
   /// Read a copied optimization hint without refreshing policy or invoking a
   /// translator. Uncertain/stale policy declines; true never grants access.
   [[nodiscard]] bool cached_private_uc_hint(uint64_t address, const VmMtypeCache &cache) const;
+  /// @brief Try to prove a bounded local read probe using copied page policy.
+  /// @details A miss requires the ordinary probe. A hit grants no backing access.
+  [[nodiscard]] bool has_cached_read_coverage(uint64_t address, size_t size,
+                                              const VmMtypeCache &cache,
+                                              const VmLocalGrantView &grant) const;
   /// @brief Query whether a complete virtual range currently permits an access.
   /// @details This side-effect-free query is for provisioning and routing decisions
   /// where an absent mapping is expected and must not be delivered as a GPU fault.
