@@ -679,6 +679,12 @@ amdsmi_status_t smi_amdgpu_plx_temp_from_metrics(const amdsmi_gpu_metrics_t& met
   return AMDSMI_STATUS_SUCCESS;
 }
 
+bool smi_amdgpu_is_valid_block(amdsmi_gpu_block_t block) {
+  const auto value = static_cast<uint64_t>(block);
+  return value >= AMDSMI_GPU_BLOCK_FIRST && value <= AMDSMI_GPU_BLOCK_LAST &&
+         (value & (value - 1)) == 0;
+}
+
 amdsmi_status_t smi_amdgpu_get_pcie_speed_from_pcie_type(uint16_t pcie_type, uint32_t* pcie_speed) {
   switch (pcie_type) {
     case 1:
