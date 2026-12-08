@@ -655,10 +655,10 @@ struct doubly_linked_entry_t : private not_copyable_t
 
 private:
   /* Take RHS's place in its list, if it is in one.  RHS is left not
-     inserted.  */
+     inserted.  Does nothing if RHS is this entry.  */
   void take_links (doubly_linked_entry_t &rhs)
   {
-    if (!rhs.is_inserted ())
+    if (this == &rhs || !rhs.is_inserted ())
       return;
 
     m_next = rhs.m_next;
