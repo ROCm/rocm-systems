@@ -197,6 +197,10 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
   ::rdc::DeviceAttributes* attr = reply->mutable_attributes();
   attr->set_device_name(array_string(attribute.device_name));
 
+  attr->set_device_id(attribute.device_id);
+  attr->set_num_of_compute_units(attribute.num_of_compute_units);
+  attr->set_target_graphics_version(attribute.target_graphics_version);
+
   reply->set_status(result);
 
   return ::grpc::Status::OK;

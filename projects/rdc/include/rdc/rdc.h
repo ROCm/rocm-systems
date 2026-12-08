@@ -551,8 +551,8 @@ typedef uint32_t rdc_field_grp_t;  //!< Field group ID type
 typedef struct {
   char device_name[RDC_MAX_STR_LENGTH];  //!< Name of the device.
   uint64_t device_id;                    //!< The device id of a GPU
-  uint32_t num_of_compute_units;
-  uint64_t target_graphics_version;
+  uint32_t num_of_compute_units;         //!< Number of compute units
+  uint64_t target_graphics_version;      //!< Target graphics version, as AMD SMI reports it
 } rdc_device_attributes_t;
 
 /**
@@ -1285,7 +1285,8 @@ rdc_status_t rdc_device_get_all(rdc_handle_t p_rdc_handle,
  *
  *  @param[out] p_rdc_attr GPU attribute corresponding to the gpu_index. Unless
  *  it is NULL, the struct is zeroed first, so fields the call does not fill
- *  read as 0.
+ *  read as 0: a value that AMD SMI does not report, and, on a handle from
+ *  rdc_connect() to an rdcd older than these fields, every field but the name.
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
  *  @retval ::RDC_ST_NOT_FOUND is returned for a GPU that AMD SMI cannot
