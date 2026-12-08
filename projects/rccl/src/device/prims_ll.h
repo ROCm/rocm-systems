@@ -320,32 +320,16 @@ class Primitives<T, RedOp, Fan, Direct, ProtoLL, P2p, isNetOffload, Metadata, Pi
     };
 #if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
 #if RCCL_HAVE_GLOBAL_DWORDX4_BUILTINS
-    if (sizeof(U) == 1)
-      u1 = __scoped_atomic_load_n((__attribute__((address_space(1))) uint8_t*)src, __ATOMIC_RELAXED,
-                                  __MEMORY_SCOPE_SYSTEM);
-    else if (sizeof(U) == 2)
-      u2 = __scoped_atomic_load_n((__attribute__((address_space(1))) uint16_t*)src, __ATOMIC_RELAXED,
-                                  __MEMORY_SCOPE_SYSTEM);
-    else if (sizeof(U) == 4)
+    static_assert(sizeof(U) == 4 || sizeof(U) == 8, "LL input loads use 32-bit or 64-bit words");
+    if (sizeof(U) == 4)
       u4 = __scoped_atomic_load_n((__attribute__((address_space(1))) uint32_t*)src, __ATOMIC_RELAXED,
                                   __MEMORY_SCOPE_SYSTEM);
     else
       u8 = __scoped_atomic_load_n((__attribute__((address_space(1))) uint64_t*)src, __ATOMIC_RELAXED,
                                   __MEMORY_SCOPE_SYSTEM);
 #else
-    if (sizeof(U) == 1)
-#ifdef __GFX11__
-      u1 = __atomic_load_n((uint8_t*)src, __ATOMIC_RELAXED);
-#else
-      u1 = __builtin_nontemporal_load((u8_gptr)src);
-#endif
-    else if (sizeof(U) == 2)
-#ifdef __GFX11__
-      u2 = __atomic_load_n((uint16_t*)src, __ATOMIC_RELAXED);
-#else
-      u2 = __builtin_nontemporal_load((u16_gptr)src);
-#endif
-    else if (sizeof(U) == 4)
+    static_assert(sizeof(U) == 4 || sizeof(U) == 8, "LL input loads use 32-bit or 64-bit words");
+    if (sizeof(U) == 4)
 #ifdef __GFX11__
       u4 = __atomic_load_n((uint32_t*)src, __ATOMIC_RELAXED);
 #else
@@ -416,7 +400,7 @@ class Primitives<T, RedOp, Fan, Direct, ProtoLL, P2p, isNetOffload, Metadata, Pi
     };
 
     __device__ void loadBegin(T* src, int eltN) {
-      if (sizeof(T) <= 2) {
+      if constexpr (sizeof(T) <= 2) {
         misalign = reinterpret_cast<uintptr_t>(src) % 4;
         uint32_t* p = reinterpret_cast<uint32_t*>(reinterpret_cast<uintptr_t>(src) & -uintptr_t(4));
         u4[0] = load(p + 0);

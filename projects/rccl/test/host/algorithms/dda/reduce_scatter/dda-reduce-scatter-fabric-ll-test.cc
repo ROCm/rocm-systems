@@ -227,6 +227,21 @@ TEST_F(DdaReduceScatterFabricLLMicrotest, Launch_FourAndEightRanksUnrolledOthers
   }
 }
 
+TEST_F(DdaReduceScatterFabricLLMicrotest, Launch_SpreadRowsFitTheLaunchedBlock) {
+  const int threshold = dda::common::kDdaLLRsSpreadMinRanks;
+  for (const int ranks : {2, 3, threshold - 1, threshold, threshold + 1, 32, 144}) {
+    comm().nRanks = ranks;
+    const DdaLaunch& launch = RunOne(4096);
+    if (ranks < threshold) {
+      EXPECT_NE(launch.kernel, (SpreadKernel<float>()));
+    } else {
+      EXPECT_EQ(launch.kernel, (SpreadKernel<float>()));
+      EXPECT_EQ(launch.block.x, static_cast<unsigned>(dda::common::kDdaLLRsSpreadThreads));
+      EXPECT_LE(dda::common::ddaLLRsSpreadPassPkts(ranks), launch.block.x);
+    }
+  }
+}
+
 // A block per 256 packets (2 KiB) of the shard, capped at ddaFabricMaxBlocks and at the epoch cells.
 TEST_F(DdaReduceScatterFabricLLMicrotest, Launch_GridFollowsShardPacketsWithinCaps) {
   EXPECT_EQ(RunOne(1, ncclFloat16).grid.x, 1u);

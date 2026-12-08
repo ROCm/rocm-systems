@@ -41,6 +41,52 @@
     "parallel_jobs": 64
   },
   "test_configurations": {
+    "dda_ll_ipc_broadcast": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_nodes": 1,
+      "num_ranks": 8,
+      "num_gpus": 8,
+      "timeout": 300,
+      "env_variables": {
+        "RCCL_DDA_ENABLE": "1",
+        "RCCL_DDA_BC": "1",
+        "RCCL_DDA_BC_ALLOW_IPC": "1",
+        "RCCL_DDA_LL_THRESHOLD": "262144",
+        "RCCL_DDA_LL128_THRESHOLD": "4194304"
+      },
+      "tests": [
+        {
+          "name": "DdaLLIpcBroadcast_AllRootsOutOfPlace",
+          "test_filter": "DdaMPI_BroadcastLLIpc.AllRootsOutOfPlace"
+        },
+        {
+          "name": "DdaLLIpcBroadcast_AllRootsInPlace",
+          "test_filter": "DdaMPI_BroadcastLLIpc.AllRootsInPlace"
+        },
+        {
+          "name": "DdaLLIpcBroadcast_RepeatedLaunches",
+          "test_filter": "DdaMPI_BroadcastLLIpc.RepeatedLaunches"
+        },
+        {
+          "name": "DdaLLIpcBroadcast_UnalignedBuffers",
+          "test_filter": "DdaMPI_BroadcastLLIpc.UnalignedBuffers"
+        },
+        {
+          "name": "DdaLLIpcBroadcast_BackToBackNoSync",
+          "test_filter": "DdaMPI_BroadcastLLIpc.BackToBackNoSync"
+        },
+        {
+          "name": "DdaLLIpcBroadcast_Revoke",
+          "test_filter": "RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcBroadcastLl"
+        },
+        {
+          "name": "DdaLLIpcBroadcast_RevokeAbsentRoot",
+          "test_filter": "RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcBroadcastLlAbsentRoot"
+        }
+      ]
+    },
     "default": {
       "env_variables": {},
       "rerun_env_variables": {
@@ -5172,6 +5218,12 @@
     }
   },
   "test_suites": [
+    {
+      "name": "DDA LL IPC Broadcast",
+      "description": "Eight-rank development-only IPC Broadcast route, including both revoke roots",
+      "config": "dda_ll_ipc_broadcast",
+      "enabled": true
+    },
     {
       "name": "RCCL EP Create Argument Checks",
       "description": "Eight-rank single-node rccl_ep argument validation with bounded initialization",
