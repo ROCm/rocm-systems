@@ -208,7 +208,9 @@ jobs:
         working-directory: rocm-systems/projects/hipfile
         env:
           # A pull request from a fork gets a read-only GITHUB_TOKEN, whatever
-          # the permissions below ask for, so it can't push images.
+          # the permissions below ask for, so it can't push images. A Dependabot
+          # pull request's token is read-only only by default, so
+          # build_CI_image's packages: write lets it push.
           CAN_PUSH_IMAGES: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
           CHANGED_DOCKERFILE: ${{ steps.ci-flags.outputs.changed_dockerfile }}
           FULL_CI_IMAGES_MATRIX: ${{ steps.matrices.outputs.full_CI_images_matrix }}
