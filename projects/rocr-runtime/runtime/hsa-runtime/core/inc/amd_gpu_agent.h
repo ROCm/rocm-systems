@@ -73,6 +73,7 @@
 
 namespace rocr {
 namespace AMD {
+class BlitSdmaBase;
 class MemoryRegion;
 class BlitSdmaBase;
 
@@ -342,6 +343,14 @@ class GpuAgent : public GpuAgentInt {
                             uint32_t num_ops,
                             std::vector<core::Signal*>& dep_signals,
                             uint32_t first_op_index = 0) override;
+
+  // @brief Address alignment both operands of a LINEAR_SWAP op must satisfy
+  // when this agent's DmaCopyBatch serves it, or 0 when no alignment applies.
+  // Nonzero only where the op takes the native SDMA swap packet; where the
+  // swap shader blit serves it (SDMA disabled, or no usable swap sub-op) any
+  // alignment is accepted. Shares DmaCopySwap's routing, so batch validation
+  // can reject a misaligned swap before any op of the batch is queued.
+  size_t NativeSwapAlignment();
 
   // @brief Override from core::Agent.
   hsa_status_t PlanDmaCopyBatch(const core::AmdMemoryCopyOpInternal* ops, uint32_t num_ops,
@@ -983,6 +992,12 @@ class GpuAgent : public GpuAgentInt {
   hsa_status_t DmaCopySwap(
       const core::AmdMemoryCopyOpInternal& op,
       std::vector<core::Signal*>& dep_signals);
+
+  // The SDMA blit that serves a swap with the native swap packet, or nullptr
+  // when the swap shader blit serves it instead. Derived from SwapUsesShaderBlit,
+  // the routing decision DmaCopySwap uses, so NativeSwapAlignment cannot disagree
+  // with dispatch.
+  BlitSdmaBase* NativeSwapBlit();
 
   // Indirect copy: src and/or dst is a pointer-to-pointer slot that the SDMA
   // engine dereferences just before performing the transfer.  Whatever fills
