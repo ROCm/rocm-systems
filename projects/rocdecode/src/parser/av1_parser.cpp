@@ -207,6 +207,7 @@ ParserResult Av1VideoParser::ParsePictureData(const uint8_t *p_stream, uint32_t 
                 FunctionExitLog(g_rocdec_logger);
                 return ret;
             }
+            CheckAndUpdateDecStatus();
         } else if (tile_group_data_.num_tiles_parsed && tile_group_data_.num_tiles_parsed == tile_group_data_.num_tiles) {
             if ((ret = FindFreeInDecBufPool()) != PARSER_OK) {
                 FunctionExitLog(g_rocdec_logger);
