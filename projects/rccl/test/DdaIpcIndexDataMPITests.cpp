@@ -719,7 +719,8 @@ TEST_F(DdaIpcMPI_IndexData, LLIgnoresStaleSimpleScratch) {
 }
 
 // Each rank stages its input into scratch inside the kernel, block by block, and the same block index on every peer
-// reads it after the barrier: one block per chunk up to multi-pass grids, out of place and in place.
+// reads it after the barrier: one block per chunk up to multi-pass grids (all at or below the 512 KiB per-peer
+// kernel-copy cutoff), out of place and in place.
 TEST_F(DdaIpcMPI_IndexData, AlltoAll) {
   // GIN SDMA AlltoAll is checked ahead of DDA on builds with ENABLE_ROCSHMEM_GIN.
   int algo = -1;

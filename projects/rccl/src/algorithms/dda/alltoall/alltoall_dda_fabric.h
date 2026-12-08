@@ -41,10 +41,8 @@ __launch_bounds__(512)
   const auto idxEnd = countPerRank;
   const auto idxStride = gridDim.x * blockDim.x * countPerThread;
 
-  // Each block copies exactly the elements that the same block index on every peer reads in the
-  // loop below (idx + r * count for idx in this block's stride set), so the per-block-index
-  // release-acquire barrier publishes them for any grid size. The host-staged variant keeps the
-  // same release-acquire barrier, so both variants pair with each other.
+  // Block b stages the idx set that block b reads on every peer, so the per-block-index barrier publishes it.
+  // The host-staged variant uses the same release-acquire barrier, so both variants pair with each other.
   if constexpr (kCopyInKernel) {
     allToAllStage<T, NRANKS_CT>(sendbuff, ipcbuffs[selfRank], nRanks, idxStart, idxEnd, idxStride);
   }

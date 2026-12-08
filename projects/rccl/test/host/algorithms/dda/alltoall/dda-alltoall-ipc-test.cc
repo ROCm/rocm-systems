@@ -160,7 +160,7 @@ TEST_F(DdaAlltoallIpcMicrotest, Launch_SingleBlockPayloadStagesInsideTheKernel) 
   EXPECT_TRUE(copies_.empty());
 }
 
-// The multi-block grid also stages inside the kernel, up to and including the per-peer cutoff.
+// Multi-block grids stage inside the kernel up to and including the per-peer cutoff.
 // kSingleBlockFloats itself (exactly 8 KiB per peer) is still one block, so start one 16 B step above it.
 TEST_F(DdaAlltoallIpcMicrotest, Launch_MultiBlockPayloadAlsoStagesInsideTheKernel) {
   for (size_t count : {kSingleBlockFloats + 4, kSingleBlockFloats * 8, kCutoffFloats}) {
