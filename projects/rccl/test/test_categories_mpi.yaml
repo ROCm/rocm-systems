@@ -678,6 +678,17 @@ test_categories:
     env_variables:
       - "NCCL_DEBUG=INFO"
       - "RCCL_DDA_THRESHOLD=67108864"
+  standard_env_dda_a2a_push_peers_in_flight:
+    description: "DDA fabric AllToAll peer-phased TDM push with 4 peers in flight (RCCL_DDA_A2A_TDM_PEERS_IN_FLIGHT=4, from 6 ranks)."
+    test_patterns:
+      - "DdaFabricSimple.AllToAllPeerTdmPushAlternatingWithLL"
+      - "DdaFabricSimple.AllToAllTdmPushUnalignedChunks"
+    exclude_windows: *mpi_exclude_windows
+    labels: *mpi_standard_labels
+    env_variables:
+      - "NCCL_DEBUG=INFO"
+      - "RCCL_DDA_THRESHOLD=67108864"
+      - "RCCL_DDA_A2A_TDM_PEERS_IN_FLIGHT=4"
   standard_env_dda_a2a_push_vector:
     description: "DDA fabric AllToAll peer-major vector push (RCCL_DDA_A2A_TDM=0)."
     test_patterns:
@@ -1008,6 +1019,7 @@ execution_settings:
     standard_env_dda_fp8_ll128_twoshot: 1200
     standard_env_dda_fp8_vmm: 1200
     standard_env_dda_a2a_push: 1200
+    standard_env_dda_a2a_push_peers_in_flight: 1200
     standard_env_dda_a2a_push_vector: 1200
     standard_env_dda_a2a_push_all_peer: 1200
     standard_env_dda_a2a_pull: 1200

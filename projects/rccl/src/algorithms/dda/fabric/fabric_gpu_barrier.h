@@ -170,6 +170,7 @@ public:
   // cells (cell e is written by block e % gridDim.x), so the cells stay equal across block indices, which a drain block
   // needs: it waits on flags posted by other block indices.
   __device__ __forceinline__ void epochEnd(FlagType epoch, unsigned pieces) {
+    // pieces: piece indices a block posts per launch (the peer-phased push passes maxPhases * pieces).
     __syncthreads();
     const FlagType next = epoch + pieces + 1;
     for (int e = static_cast<int>(blockIdx.x + threadIdx.x * gridDim.x); e < nBlocks_;

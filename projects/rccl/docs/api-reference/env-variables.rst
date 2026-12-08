@@ -1811,6 +1811,20 @@ threshold table introduced for gfx1250.
       - | ``1``: Use the TDM (default).
         | ``0``: Use vector loads and stores.
 
+    * - | ``RCCL_DDA_A2A_TDM_PEERS_IN_FLIGHT``
+        | Sets about how many peers the gfx1250 DDA fabric ``ncclAllToAll`` peer-major
+          TDM push writes to at a time. With ``K`` peers in flight, each rank pushes to
+          its peers in phases of ``K`` destinations on the same grid, so each
+          destination receives from about ``K`` sources at once. It applies only when
+          ``K`` is below ``nRanks - 1`` and the push has dedicated drain blocks and
+          epoch flags. All ranks must use the same value.
+      - | ``-1`` (or any negative value): ``K = nRanks / 2`` on gfx1250 from 8 ranks
+          (``K >= 4``) for calls of at least 128 MiB in total (``nRanks`` times the
+          bytes per peer); off otherwise and on other architectures (default).
+        | ``0``: Off; push to every peer at once.
+        | ``K`` (``K >= 1``): Push to about ``K`` peers at a time, at any rank count and
+          size.
+
     * - | ``RCCL_DDA_BC``
         | Controls DDA ``ncclBroadcast`` on the gfx1250 fabric path. When ``-1``
           (default), Broadcast follows the per-architecture table. On gfx1250 the

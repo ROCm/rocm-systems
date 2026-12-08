@@ -42,6 +42,7 @@ set(SRC_FILES
   algorithms/dda/alltoall/dda_alltoall_fabric.cu
   algorithms/dda/alltoall/dda_alltoall_fabric_ll.cu
   algorithms/dda/alltoall/dda_alltoall_fabric_ll128.cu
+  algorithms/dda/alltoall/dda_alltoall_fabric_tdm_phased.cu
   algorithms/dda/alltoall/dda_alltoall_ipc.cu
   algorithms/dda/broadcast/dda_broadcast_fabric_ll.cu
   algorithms/dda/broadcast/dda_broadcast_fabric_ll128.cu
@@ -179,6 +180,8 @@ set(SRC_FILES
   algorithms/dda/alltoall/alltoall_dda.h
   algorithms/dda/alltoall/alltoall_dda_fabric.h
   algorithms/dda/alltoall/alltoall_dda_fabric_tdm.h
+  algorithms/dda/alltoall/alltoall_dda_fabric_tdm_phased.h
+  algorithms/dda/alltoall/alltoall_dda_fabric_tdm_phased_launch.h
   algorithms/dda/alltoall/alltoall_dda_fabric_ll.h
   algorithms/dda/alltoall/alltoall_dda_fabric_ll128.h
   algorithms/dda/broadcast/broadcast_dda_fabric_ll.h
@@ -1089,6 +1092,7 @@ if(ENABLE_DEVICE_LINKER)
   list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_alltoall_fabric\\.cu\\.cpp$")
   list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_alltoall_fabric_ll\\.cu\\.cpp$")
   list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_alltoall_fabric_ll128\\.cu\\.cpp$")
+  list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_alltoall_fabric_tdm_phased\\.cu\\.cpp$")
   list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_reduce_scatter_fabric_ll\\.cu\\.cpp$")
   list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_reduce_scatter_fabric_ll128\\.cu\\.cpp$")
   list(FILTER HIP_SOURCES EXCLUDE REGEX "dda_broadcast_fabric_ll\\.cu\\.cpp$")
