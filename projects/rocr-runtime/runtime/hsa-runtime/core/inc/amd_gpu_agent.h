@@ -140,7 +140,10 @@ class GpuAgentInt : public core::Agent {
 
    // @brief Translate timestamp agent domain to host domain.
    //
-   // @param [out] time Timestamp in agent domain.
+   // @param [in] tick Timestamp in agent domain.
+   //
+   // @retval Timestamp in host domain, or 0 if the agent's GPU clock counter does
+   // not advance, so that no agent tick can be translated.
    virtual uint64_t TranslateTime(uint64_t tick) = 0;
 
    // @brief Invalidate caches on the agent which may hold code object data.

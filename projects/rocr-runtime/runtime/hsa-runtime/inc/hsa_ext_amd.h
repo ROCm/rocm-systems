@@ -1437,6 +1437,8 @@ hsa_status_t HSA_API hsa_amd_profiling_get_async_copy_time(
  * @param[in] agent_tick The tick count retrieved from the specified @p agent.
  *
  * @param[out] system_tick The translated HSA system domain clock counter tick.
+ * Set to 0 if the agent's clock counter does not advance, so that no
+ * translation is possible.
  *
  * @retval ::HSA_STATUS_SUCCESS The function has been executed successfully.
  *

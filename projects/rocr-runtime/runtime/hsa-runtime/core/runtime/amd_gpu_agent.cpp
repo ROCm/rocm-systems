@@ -3641,6 +3641,11 @@ void GpuAgent::TranslateTime(core::Signal* signal, hsa_amd_profiling_dispatch_ti
   // not impacted by clock measurement latency jitter.
   time.end = TranslateTime(end);
   time.start = TranslateTime(start);
+  // A tick that cannot be translated comes back as 0: report the pair as invalid.
+  if ((time.start == 0) || (time.end == 0)) {
+    time.start = 0;
+    time.end = 0;
+  }
 }
 
 void GpuAgent::TranslateTime(core::Signal* signal, hsa_amd_profiling_async_copy_time_t& time) {
@@ -3659,6 +3664,11 @@ void GpuAgent::TranslateTime(core::Signal* signal, hsa_amd_profiling_async_copy_
   // not impacted by clock measurement latency jitter.
   time.end = TranslateTime(end);
   time.start = TranslateTime(start);
+  // A tick that cannot be translated comes back as 0: report the pair as invalid.
+  if ((time.start == 0) || (time.end == 0)) {
+    time.start = 0;
+    time.end = 0;
+  }
 }
 
 /*
@@ -3696,6 +3706,20 @@ uint64_t GpuAgent::TranslateTime(uint64_t tick) {
   // extrapolated time < (0.5us / half clock read certainty) * delay between clock measures
   // clock read certainty is <4us.
   if (((t1_.GPUClockCounter - t0_.GPUClockCounter) >> 2) + t1_.GPUClockCounter < tick) SyncClocks();
+
+  // The ratio below needs a GPU clock counter that advanced between t0_ and t1_.
+  // t1_ equals t0_ until the first SyncClocks, and the check above does not sync
+  // for a tick at or before t1_, so sample once more.  If the counter still has
+  // not moved, it does not advance at all (e.g. the driver reads it as 0) and no
+  // tick can be translated: return 0, which the profiling APIs use for "no valid
+  // time stamp", instead of dividing by a zero delta.
+  if (t1_.GPUClockCounter == t0_.GPUClockCounter) SyncClocks();
+  if (t1_.GPUClockCounter == t0_.GPUClockCounter) {
+    debug_print("GPU clock counter does not advance (%" PRIu64
+                "), time stamps cannot be translated.\n",
+                t0_.GPUClockCounter);
+    return 0;
+  }
 
   // Good for ~300 yrs
   // uint64_t sysdelta = t1_.SystemClockCounter - t0_.SystemClockCounter;

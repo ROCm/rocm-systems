@@ -164,6 +164,13 @@ void TimeStamp::TimeStampTest (void) {
                     std::cout<<std::endl;
                  }
               }
+              // Non-decreasing is not enough: a counter that never moves (e.g. always 0)
+              // passes the checks above but cannot translate any GPU time stamp.
+              ASSERT_GT(counter[NUM_COUNTERS - 1].gpu_clock_counter, counter[0].gpu_clock_counter)
+                  << "GPU clock counter does not advance";
+              ASSERT_GT(counter[NUM_COUNTERS - 1].system_clock_counter,
+                        counter[0].system_clock_counter)
+                  << "system clock counter does not advance";
             }
             break;
           default:
@@ -234,7 +241,10 @@ void TimeStamp::BarrierPacketTimestampValidationTest(void) {
     err = hsa_amd_profiling_get_dispatch_time(gpus[0], completion_signals[i], &dispatch_times[i]);
     ASSERT_EQ(err, HSA_STATUS_SUCCESS);
 
-    // Assert failures for Incorrect timestamps.
+    // Assert failures for Incorrect timestamps.  Profiling is enabled on the
+    // queue, so 0 (no valid time stamp) is a failure too.
+    ASSERT_NE(dispatch_times[i].start, 0u) << "barrier " << i << " has no valid time stamp";
+    ASSERT_NE(dispatch_times[i].end, 0u) << "barrier " << i << " has no valid time stamp";
     ASSERT_GE(dispatch_times[i].end, dispatch_times[i].start);
 
     if(i > 0) {
