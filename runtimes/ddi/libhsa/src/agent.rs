@@ -351,8 +351,8 @@ impl Agents {
         }
     }
 
-    /// Selects a native GPU allocation path nearest the CPU pool owner.
-    pub(crate) fn gpu_for_cpu(&self, cpu_index: usize) -> usize {
+    /// Selects the nearest native allocation path, if any GPU is visible.
+    pub(crate) fn gpu_for_cpu(&self, cpu_index: usize) -> Option<usize> {
         let cpu_node = self.cpus[cpu_index].node;
         self.gpus
             .iter()
@@ -377,7 +377,7 @@ impl Agents {
                     *index,
                 )
             })
-            .map_or(0, |(index, _)| index)
+            .map(|(index, _)| index)
     }
 
     /// Directed KFD route from the nearest CPU node to a GPU agent.
@@ -472,9 +472,7 @@ impl Agents {
                         || (kind != GpuPoolKind::Group
                             && bank.kind == MemoryBankKind::FrameBufferPrivate))
             });
-        if let Some(bank) = banks.next()
-            && banks.next().is_none()
-        {
+        if let (Some(bank), None) = (banks.next(), banks.next()) {
             return usize::try_from(bank.capacity_bytes).unwrap_or(usize::MAX);
         }
         // The allocation API cannot select a bank ordinal. For multiple

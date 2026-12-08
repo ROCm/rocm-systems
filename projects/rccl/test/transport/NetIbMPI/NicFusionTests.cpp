@@ -1196,7 +1196,7 @@ TEST_F(NetIbMPITest, FlushRepeated_VNic) {
                     // flush that did nothing would leave the previous payload in place
                     // and verify clean. Zeroing first makes each iteration prove that
                     // this transfer's data became visible.
-                    if (rank == 0 && hipMemset(gpuBuffer, 0, size) != hipSuccess) {
+                    if (rank == 0 && fillBufferAndWait(gpuBuffer, 0, size) != hipSuccess) {
                         result.ok = false;
                         result.msg = "clearing the GPU receive buffer failed at iteration "
                                      + std::to_string(iter);
@@ -1535,7 +1535,7 @@ TEST_F(NetIbMPITest, SendRecvDifferentMemoryTypes) {
             }
         } else {
             if (memType == NCCL_PTR_CUDA) {
-                HIP_TEST_CHECK_GTEST_FAIL(hipMemset(buf, 0, sz));
+                HIP_TEST_CHECK_GTEST_FAIL(fillBufferAndWait(buf, 0, sz));
             } else {
                 memset(buf, 0, sz);
             }
@@ -2504,7 +2504,7 @@ TEST_F(NetIbMPITest, MultiRecvGPUShuffled) {
                 recvSizesArg[slot] = msgSizes[msgId];
 
                 HIP_TEST_CHECK_GTEST_FAIL(hipMalloc(&gpuBufs[slot], recvSizesArg[slot]));
-                HIP_TEST_CHECK_GTEST_FAIL(hipMemset(gpuBufs[slot], 0xCC, recvSizesArg[slot]));
+                HIP_TEST_CHECK_GTEST_FAIL(fillBufferAndWait(gpuBufs[slot], 0xCC, recvSizesArg[slot]));
 
                 ASSERT_EQ(RegisterMemory(recvComm, gpuBufs[slot], recvSizesArg[slot],
                                          NCCL_PTR_CUDA, &mhs[slot]),

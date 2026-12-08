@@ -33,12 +33,16 @@ It exercises:
 |--------|----------------|
 | (wheel artifact) | `cmake --build --target nccl4py` produced a `.whl` |
 | `test_rocm_extensions.py` | RCCL-only wrappers (`all_reduce_with_bias`, `all_to_all_v`) fail controlled |
+| `test_version_and_codegen.py` | `nccl.__version__` is the installed distribution's version (`0+unknown` without one), and the generated `next` fields of `DevResourceRequirements`, `TeamRequirements` and `ConfigExt` link struct objects |
 | `test_comm_properties_facade.py` | NCCL 2.31 communicator properties, config fields and GIN enum values reach the low-level structs (stand-in library) |
 | `test_nvls_host_mode_config.py` | `NCCLConfig.nvls_host_mode` and `NcclNvlsHostMode` reach the low-level `ncclConfig_t` struct unchanged (no library call) |
+| `test_gin_custom_peers.py` | Source-level `nccl.core` GIN peer pointer/count mapping and connection selection, using fake NumPy arrays and a fake resource allocator; does not inspect the installed wheel |
+| `test_encryption.py` | `nccl.core.set_encryption()` reaches `ncclSetEncryption` (no GPU) |
 | `test_shim_surface.py` | HIP `cuda.core` shim (optional; self-skips without visible GPUs) |
 | `test_window_flags.py` | Python GIN_ONLY flag reaches RCCL window registration (1 GPU; isolated subprocesses) |
-| `test_coll_config.py` | All eight collectives select their config binding and pass algorithm settings to RCCL (1 GPU) |
+| `test_coll_config.py` | All eight collectives select their config binding and pass algorithm settings and the launch completion event to RCCL; RCCL records the event on the collective's stream (1 GPU) |
 | `test_group_window.py` | `register_window()` inside `nccl.core.group()` returns a handle (2 GPUs; self-skips on fewer) |
+| `test_comm_config.py` | `NCCLConfig` RMA fields (`num_rma_ctx`, `num_rma_sig`) reach RCCL: a one-rank `Communicator.init` accepts a valid value and rejects -1 (1 GPU; self-skips without one) |
 | `test_bindings_version.py` | Every versioned struct's `version` stamp is within the loaded RCCL's NCCL release (no GPU; also run by `-m nccl4py_cpu`), and `ncclCommQueryProperties` fills the 2.31 fields (query cases: 1 GPU; self-skip without one) |
 
 The harness also runs an out-of-process `import nccl.bindings` check against

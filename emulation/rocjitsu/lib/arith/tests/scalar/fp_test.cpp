@@ -441,8 +441,8 @@ TEST(ScalarBinaryGfx1250, ArithmeticAndPolicy) {
           }
           uint32_t output = raw_a, status = 0x80000040U;
           const int error = calls[half][op](flags, 0, &output, output, raw_b, &status);
-          const bool strict = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||
-                              semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL;
+          const bool strict = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+                              semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
           ASSERT_EQ(error, strict ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS : RJ_ARITH_SUCCESS);
           if (!strict && op < 3 && (expected & (sign - 1)) > inf) {
             EXPECT_GT(output & (sign - 1), inf);
@@ -486,8 +486,8 @@ TEST(ScalarFmaGfx1250, ArithmeticAndPolicy) {
       for (int rounding = 0; rounding < 4; ++rounding) {
         for (const auto &test : cases) {
           uint32_t d = test.c, status = 0x80000040U;
-          const bool strict = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||
-                              semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL;
+          const bool strict = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+                              semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
           ASSERT_EQ(
               call(semantics | (uint64_t(rounding) << 24), 0, &d, test.a, test.b, test.c, &status),
               strict ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS : RJ_ARITH_SUCCESS);
@@ -558,8 +558,8 @@ TEST(ScalarFmaGfx1250, ArithmeticAndPolicy) {
         flags |= RJ_ARITH_FP16_OVFL | RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
                  RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
       }
-      bool strict = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||
-                    semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL;
+      bool strict = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+                    semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
       ASSERT_EQ(rj_arith_s_fmac_f16_gfx1250(flags, 0, &d, a, b, &status),
                 strict ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS : RJ_ARITH_SUCCESS);
       if (!strict && (expected & 0x7fff) > 0x7c00) {
@@ -1290,9 +1290,9 @@ TEST(ScalarCompatibility, PreservesAndAccumulatesStatus) {
       EXPECT_EQ(d, test.result);
       EXPECT_EQ(status, 0x80U | test.causes);
       status = 0x80;
-      ASSERT_EQ(test.call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS, 0, &d, test.a,
-                          test.b, &status),
-                RJ_ARITH_SUCCESS);
+      ASSERT_EQ(
+          test.call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, 0, &d, test.a, test.b, &status),
+          RJ_ARITH_SUCCESS);
       EXPECT_EQ(status, 0x80U);
     }
   }

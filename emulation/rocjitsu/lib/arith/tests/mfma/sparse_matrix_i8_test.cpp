@@ -7,6 +7,7 @@
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_mfma.h"
 #include "rj_arith/detail/rj_arith_wmma.h"
+#include "rj_cpu/rj_cpu.h"
 #include <array>
 #include <bit>
 #include <gtest/gtest.h>
@@ -195,8 +196,8 @@ TEST(SparseIntegerMatrix, SmfmacOverflowModeSaturatesPerHardwarePassOnGfx950) {
         for (auto &reg : result) {
           reg.fill(0x7ffffffcu);
         }
-        const uint64_t flags =
-            cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL | (saturate ? RJ_ARITH_FP16_OVFL : 0);
+        const uint64_t flags = cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
+                               (saturate ? RJ_ARITH_FP16_OVFL : 0);
         Entry fn = gfx950 ? rj_arith_v_smfmac_i32_16x16x64_i8_w64_gfx950
                           : rj_arith_v_smfmac_i32_16x16x64_i8_w64;
         ASSERT_EQ(fn(flags, 0, dst, src_a, src_b, src_idx), RJ_ARITH_SUCCESS);
@@ -235,8 +236,9 @@ TEST(SparseIntegerMatrix, SmfmacGfx950PerPassSaturationWideShapes) {
       ref[r].fill(0x7ffffffcu);
       ref_d[r] = ref[r].data();
     }
-    const uint64_t base_flags = RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL | RJ_ARITH_FP16_OVFL;
-    ASSERT_EQ(fn(RJ_ARITH_CPU_BASELINE | base_flags, 0, ref_d.data(), src_a, src_b, src_idx),
+    const uint64_t base_flags =
+        RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS | RJ_ARITH_FP16_OVFL;
+    ASSERT_EQ(fn(RJ_CPU_BASELINE | base_flags, 0, ref_d.data(), src_a, src_b, src_idx),
               RJ_ARITH_SUCCESS);
     // Pass 0 saturates INT_MAX; pass 1 steps down below INT_MAX (distinct from final-sum clamp).
     EXPECT_NE(ref[0][0], 0x7ffffffcu);
