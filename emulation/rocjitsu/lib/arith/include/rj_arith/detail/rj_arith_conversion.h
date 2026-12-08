@@ -94,8 +94,7 @@ int rj_arith_v_pack_b32_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
                                         const uint32_t *const *a, const uint32_t *const *b,
                                         uint32_t *excp_flag_user);
 
-// RDNA1/2 inherit the RDNA3 packing model; strict exact
-// stays unsupported pending per-architecture captures.
+// RDNA1/2 share the qualified RDNA3 packing and status model.
 int rj_arith_v_pack_b32_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *const *d,
                                       const uint32_t *const *a, const uint32_t *const *b,
@@ -588,8 +587,7 @@ int rj_arith_v_cvt_pk_rtz_f16_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask
                                               const uint32_t *const *a, const uint32_t *const *b,
                                               uint32_t *excp_flag_user);
 
-// RDNA1/2 inherit the RDNA3 numeric model; strict exact
-// stays unsupported pending per-architecture captures.
+// RDNA1/2 share the qualified RDNA3 RTZ model, which preserves status.
 int rj_arith_v_cvt_pk_rtz_f16_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *const *d,
                                             const uint32_t *const *a, const uint32_t *const *b,
@@ -654,8 +652,7 @@ int rj_arith_v_cvt_pk_rtz_f16_f32_w64_gfx1250(uint64_t flags, uint64_t exec_mask
                                               const uint32_t *const *a, const uint32_t *const *b,
                                               uint32_t *excp_flag_user);
 
-// RDNA1/2 inherit the RDNA3 numeric model; strict exact
-// stays unsupported pending per-architecture captures.
+// RDNA1/2 share the qualified RDNA3 RTZ model, which preserves status.
 int rj_arith_v_cvt_pk_rtz_f16_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *const *d,
                                             const uint32_t *const *a, const uint32_t *const *b,
@@ -776,7 +773,7 @@ int rj_arith_v_cvt_f32_ubyte3_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 
 // Wave64 byte/nibble conversions use the same operand layouts and modifiers.
 // Integer-to-float results support exact semantics at both widths. Byte packing
-// supports exact numeric semantics and rejects bit_exact_strict_with_fp_status FP status reporting.
+// follows the Wave32 status contract.
 int rj_arith_v_cvt_f32_ubyte0_w64(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
                                   uint32_t *const *d, const uint32_t *const *a);
 
@@ -857,6 +854,11 @@ int rj_arith_v_cvt_pk_u8_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask,
 // The integer-to-FP16 forms report INEXACT/OVERFLOW on RDNA1–3.5 with DX10_CLAMP_OFF
 // and no raw OMOD or CLAMP. On RDNA4, CLAMP suppresses both, while OMOD can retain
 // OVERFLOW. Compatibility with status storage accumulates the corresponding causes.
+// F16/F32 conversions report INVALID for a signaling NaN and INPUT_DENORM for an unflushed
+// subnormal. Narrowing adds OVERFLOW, UNDERFLOW and INEXACT; OMOD keeps only OVERFLOW of these.
+// CLAMP suppresses these causes. FP16-to-integer truncation reports INVALID for NaN or
+// out-of-range inputs and INPUT_DENORM; CLAMP without OMOD adds INEXACT for discarded fractions.
+// Before gfx12, floating and truncation causes also require DX10_CLAMP_OFF and no raw OMOD.
 // RDNA3 ignores numerical OMOD when IEEE is set or output denormals are preserved. RDNA4 applies
 // OMOD independently. Guest IEEE/input/output-denormal flags are accepted. Input flushing precedes
 // conversion and output flushing uses tininess before subnormal rounding. Widening F16 to F32
@@ -1037,14 +1039,15 @@ int rj_arith_v_cvt_f32_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
 
 // FP64 conversions: FP64 operands use two VGPRs, low word first; FP32 and
 // integer operands use one. Loose and bit-exact numeric semantics; Compatibility
-// resolves to bit_exact_strict. Integer inputs reject ABS/NEG;
+// selects the most accurate family policy. Integer inputs reject ABS/NEG;
 // floating inputs support ABS/NEG. Floating outputs round to the destination
 // format before OMOD and CLAMP. Host nearest-even rounding and enabled denormals
 // are required. Integer outputs truncate, saturate overflow, map NaNs to zero,
-// and accept CLAMP/OMOD without numeric effect; GPU exceptions are not modeled.
+// and accept CLAMP/OMOD without numeric effect.
 // APIs without _gfx12 select RDNA3 and use TRAPSTS where applicable; _gfx12 APIs
 // use EXCP_FLAG_USER. In strict status mode the signed and unsigned integer-to-FP64 entries
-// preserve all sticky causes. Other conversions in this family retain their own gates. RDNA3
+// preserve all sticky causes. F32/F64 conversions and FP64-to-integer truncation follow
+// the FP16 family's floating and truncation status rules. RDNA3
 // ignores OMOD when IEEE is set or output denormals are preserved. RDNA4 applies it independently.
 // Guest IEEE and input/output-denormal and destination rounding flags are accepted. Narrowing
 // quiets NaNs and retains leading payload bits; widening quiets on RDNA4 and
@@ -1303,8 +1306,7 @@ int rj_arith_v_cvt_f32_f64_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *const *d,
                                        const uint32_t *const *a, uint32_t *excp_flag_user);
 
-// RDNA1/2 inherit the RDNA3 FP64 conversion model; strict
-// exact stays unsupported pending per-architecture captures.
+// RDNA1/2 share the qualified RDNA3 FP64 conversion and status model.
 int rj_arith_v_cvt_f64_i32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                      uint32_t *const *d, const uint32_t *const *a);
 int rj_arith_v_cvt_f64_i32_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_t instruction_flags,
@@ -1348,7 +1350,8 @@ int rj_arith_v_cvt_f32_f64_w64_gfx10(uint64_t flags, uint64_t exec_mask, uint64_
 // Truncating forms also accept OMOD without numeric scaling. On RDNA, integer-to-FP32
 // raises INEXACT for discarded bits unless CLAMP or raw OMOD is set. RDNA1–3.5 also
 // require DX10_CLAMP_OFF. Compatibility accumulates with supplied status storage,
-// or computes only the numeric result with a null pointer.
+// or computes only the numeric result with a null pointer. FP32-to-integer truncation
+// follows the FP16 family's truncation status rules.
 // Truncating forms without _gfx12 use
 // RDNA3 TRAPSTS, while _gfx12 forms use EXCP_FLAG_USER.
 // Integer-to-FP32 forms without _gfx12 select RDNA3: OMOD is ignored with IEEE mode
@@ -2048,8 +2051,8 @@ int rj_arith_v_cvt_f16_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *const *d,
                                       const uint32_t *const *a, uint32_t *trapsts);
 
-// RDNA1/2 inherit the RDNA3/gfx942 FP16 conversion
-// models; strict exact stays unsupported pending per-architecture captures.
+// RDNA1/2 share the qualified RDNA3 FP16 conversion and status model. The integer-to-half
+// SDWA form keeps its separate gate.
 int rj_arith_v_cvt_f16_i16_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                      uint32_t *const *d, const uint32_t *const *a,
                                      uint32_t *trapsts);
