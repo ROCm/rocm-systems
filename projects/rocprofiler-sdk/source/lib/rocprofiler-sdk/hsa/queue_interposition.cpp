@@ -429,14 +429,24 @@ get_doorbell_tls()
     return _v;
 }
 
+// Inline workers can outlive queue destruction. Store only submission metadata,
+// never a reference to the Queue in a deferred completion.
+struct inline_completion_session
+{
+    rocprofiler_thread_id_t                   tid            = {};
+    rocprofiler_timestamp_t                   enqueue_ts     = {};
+    context::correlation_id*                  correlation_id = nullptr;
+    queue_info_session_t::packet_data_array_t packet_data    = {};
+};
+
 // One in-flight completion wait: a batch's completion signal, the value it was
 // enqueued at (the signal drops below this once the kernel completes), and the
 // session whose completion bookkeeping runs when it does.
 struct pending_completion
 {
-    hsa_signal_t                          completion_signal = {};
-    hsa_signal_value_t                    starting_value    = 0;
-    std::shared_ptr<queue_info_session_t> session           = {};
+    hsa_signal_t                               completion_signal = {};
+    hsa_signal_value_t                         starting_value    = 0;
+    std::shared_ptr<inline_completion_session> session           = {};
 };
 
 using pending_completion_vector_t = std::vector<pending_completion>;
@@ -685,7 +695,7 @@ has_completed(const pending_completion& pending)
 // `dispatch_times` is parallel to session->packet_data, and empty for a batch that never completed.
 struct retired_batch
 {
-    std::shared_ptr<queue_info_session_t>        session        = {};
+    std::shared_ptr<inline_completion_session>   session        = {};
     std::vector<kernel_dispatch::profiling_time> dispatch_times = {};
 };
 
@@ -693,7 +703,8 @@ struct retired_batch
 // emit_dispatch_records needs is copied out first, because the signal returns to the pool.
 // `completed` is false for a batch whose signal never dropped.
 retired_batch
-release_completion_signals(const std::shared_ptr<queue_info_session_t>& session, bool completed)
+release_completion_signals(const std::shared_ptr<inline_completion_session>& session,
+                           bool                                              completed)
 {
     auto batch = retired_batch{session, {}};
 
@@ -702,7 +713,8 @@ release_completion_signals(const std::shared_ptr<queue_info_session_t>& session,
     for(auto& packet : session->packet_data)
     {
         if(completed)
-            batch.dispatch_times.emplace_back(kernel_dispatch::get_dispatch_time(*session, packet));
+            batch.dispatch_times.emplace_back(
+                kernel_dispatch::get_dispatch_time(session->enqueue_ts, packet));
 
         if(packet.pooled_signal)
         {
@@ -738,15 +750,10 @@ emit_dispatch_records(retired_batch&& batch)
         auto& packet = session.packet_data[i];
 
         if(emit_records)
-            kernel_dispatch::dispatch_complete(session, packet, batch.dispatch_times[i]);
+            kernel_dispatch::dispatch_complete(
+                _corr_id, session.tid, packet, batch.dispatch_times[i]);
 
-        pc_sampling::kernel_dispatch_phase_exit_hook(
-            &session.queue,
-            packet.kernel_packet,
-            batch.session,
-            packet,
-            packet.instrumentation_packets,
-            emit_records ? batch.dispatch_times[i] : kernel_dispatch::profiling_time{});
+        pc_sampling::kernel_dispatch_phase_exit_hook(packet, _corr_id);
 
         // we need to decrement this reference count at the end of the functions
         if(_corr_id)
@@ -957,9 +964,9 @@ signal_less_batch_eligible(Queue*                                            que
 // teardown before the GPU wrote its timestamps. The group is created once and destroyed only by
 // ~completion_monitor.
 void
-retire_completion_async(completion_monitor&                          mon,
-                        const std::shared_ptr<queue_info_session_t>& session,
-                        bool                                         completed)
+retire_completion_async(completion_monitor&                               mon,
+                        const std::shared_ptr<inline_completion_session>& session,
+                        bool                                              completed)
 {
     auto batch = release_completion_signals(session, completed);
 
@@ -1319,11 +1326,10 @@ write_interceptor(Queue*                                queue,
 
         using packet_data_array_t = queue_info_session_t::packet_data_array_t;
 
-        auto _info_session = queue_info_session_t{.queue          = *queue,
-                                                  .tid            = thr_id,
-                                                  .enqueue_ts     = common::timestamp_ns(),
-                                                  .correlation_id = corr_id,
-                                                  .packet_data    = packet_data_array_t{}};
+        auto _info_session = inline_completion_session{.tid            = thr_id,
+                                                       .enqueue_ts     = common::timestamp_ns(),
+                                                       .correlation_id = corr_id,
+                                                       .packet_data    = packet_data_array_t{}};
 
         // Decided once for the whole batch, before any packet is modified. All
         // packets in a batch share one queue, hence one owner_window.
@@ -1594,7 +1600,7 @@ write_interceptor(Queue*                                queue,
 
         auto last_completion_signal = null_signal;
         auto current_signal_value   = hsa_signal_value_t{0};
-        auto _shared_info_session   = std::shared_ptr<queue_info_session_t>{};
+        auto _shared_info_session   = std::shared_ptr<inline_completion_session>{};
 
         // Register the whole batch BEFORE the writer publishes any packet, so a
         // firmware record can never arrive for a dispatch the hub has not seen.
@@ -1669,7 +1675,8 @@ write_interceptor(Queue*                                queue,
                 last_completion_signal.handle,
                 current_signal_value);
 
-            _shared_info_session = std::make_shared<queue_info_session_t>(std::move(_info_session));
+            _shared_info_session =
+                std::make_shared<inline_completion_session>(std::move(_info_session));
         }
 
         // Copy packets into the real queue before creating the completion wait. The caller
