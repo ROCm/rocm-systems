@@ -485,7 +485,7 @@ backend_shader_data(agent_state_t&                         state,
 
     if(shader_data.read_offset >= shader_data.data_size)
     {
-        ROCP_CI_LOG(WARNING) << fmt::format(
+        ROCP_WARNING << fmt::format(
             "Ignoring ATT no-intercept shader data for agent {} chunk {}: read offset {} is not "
             "less than data size {}",
             state.id.handle,

@@ -1941,7 +1941,8 @@ att_shader_data_callback(rocprofiler_thread_trace_shader_data_t shader_data,
     auto flags = shader_data.flags;
 
     if((flags & ROCPROFILER_THREAD_TRACE_SHADER_DATA_FLAGS_GPU_BUFFER_FULL) != 0)
-        ROCP_CI_LOG(WARNING) << "Thread trace buffer full!";
+        ROCP_WARNING << "Thread trace buffer full! Raise --att-buffer-size or reduce "
+                        "--att-shader-engine-mask (buffer is split evenly across enabled SEs).";
     std::lock_guard<std::mutex> lock(att_shader_data);
     std::stringstream           filename;
     auto dispatch_id = static_cast<rocprofiler_dispatch_id_t>(userdata.value);

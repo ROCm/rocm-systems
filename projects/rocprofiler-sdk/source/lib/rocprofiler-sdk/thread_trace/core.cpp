@@ -270,7 +270,8 @@ ThreadTracerAgent::iterate_data(aqlprofile_handle_t handle, rocprofiler_user_dat
 
     auto status = aqlprofile_att_iterate_data(handle, thread_trace_callback, &cb_dt);
     if(status == HSA_STATUS_ERROR_OUT_OF_RESOURCES)
-        ROCP_WARNING << "Thread trace buffer full!";
+        ROCP_WARNING << "Thread trace buffer full! Increase buffer_size or reduce the number of "
+                        "enabled shader engines (buffer is split evenly across enabled SEs).";
     else if(status != HSA_STATUS_SUCCESS)
         ROCP_CI_LOG(ERROR) << "Failed to iterate ATT data: " << status;
 
