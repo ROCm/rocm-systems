@@ -47,6 +47,7 @@
 #include <set>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "../common/LogCapture.hpp"                 // RcclUnitTesting::CaptureLog
 #include "../common/ProcessIsolatedTestRunner.hpp"  // RUN_ISOLATED_TEST
@@ -14775,5 +14776,197 @@ TEST(WrapMicrotestIsolated, SelectAllReduceAndReduceScatter_Gfx1250IpcHandlerSki
       comm->ddaIpcMemHandler = nullptr;
       DeleteCommWithArch(comm);
     }
+  });
+}
+
+namespace {
+// rcclDdaIpcLLWanted() reserves the IPC LL region at comm init; the selectors pick the tier per call. The walk below
+// checks that the two agree over the env vars and table entries both read. kIpcLLWalkUnset leaves a variable unset.
+constexpr int64_t kIpcLLWalkUnset = INT64_MIN;
+
+struct IpcLLWalkEnv {
+  int64_t ddaEnable;       // RCCL_DDA_ENABLE
+  int64_t ddaLL;           // RCCL_DDA_LL
+  int64_t ddaBc;           // RCCL_DDA_BC
+  int64_t llThreshold;     // RCCL_DDA_LL_THRESHOLD
+  int64_t ipcLLThreshold;  // RCCL_DDA_IPC_LL_THRESHOLD
+  int64_t oneShot;         // RCCL_DDA_LL_ONESHOT_THRESHOLD
+};
+
+auto IpcLLWalkParams(const IpcLLWalkEnv& e) {
+  return [e](const char* env, int64_t def) -> int64_t {
+    const auto pick = [def](int64_t v) { return v == kIpcLLWalkUnset ? def : v; };
+    if (std::strcmp(env, "RCCL_DDA_ENABLE") == 0) {
+      return pick(e.ddaEnable);
+    }
+    if (std::strcmp(env, "RCCL_DDA_LL") == 0) {
+      return pick(e.ddaLL);
+    }
+    if (std::strcmp(env, "RCCL_DDA_BC") == 0) {
+      return pick(e.ddaBc);
+    }
+    if (std::strcmp(env, "RCCL_DDA_LL_THRESHOLD") == 0) {
+      return pick(e.llThreshold);
+    }
+    if (std::strcmp(env, "RCCL_DDA_IPC_LL_THRESHOLD") == 0) {
+      return pick(e.ipcLLThreshold);
+    }
+    if (std::strcmp(env, "RCCL_DDA_LL_ONESHOT_THRESHOLD") == 0) {
+      return pick(e.oneShot);
+    }
+    return def;
+  };
+}
+
+std::string IpcLLWalkName(const IpcLLWalkEnv& e) {
+  const auto v = [](int64_t x) { return x == kIpcLLWalkUnset ? std::string("unset") : std::to_string(x); };
+  return "ENABLE=" + v(e.ddaEnable) + " LL=" + v(e.ddaLL) + " BC=" + v(e.ddaBc) + " LL_THRESHOLD=" +
+         v(e.llThreshold) + " IPC_LL_THRESHOLD=" + v(e.ipcLLThreshold) + " LL_ONESHOT_THRESHOLD=" + v(e.oneShot);
+}
+
+// Table variants: the real SPX table, and copies with the LL tier of AllReduce, ReduceScatter, Broadcast or all off.
+enum class IpcLLWalkTable { kReal, kNoAllReduce, kNoReduceScatter, kNoBroadcast, kNoLL };
+
+void ZeroLLTier(rcclArchThresholds* table, ncclFunc_t func) {
+  table->ddaLLMax[func] = 0;
+  table->ddaLLMaxPerRank[func] = 0;
+  table->ddaLargeCommLLMaxPerRank[func] = 0;
+}
+
+// The first selector and size that picks the IPC LL tier, or "" when none does. Sizes are float bytes (ReduceScatter:
+// per rank) across the 16-byte floor, the 4 KiB and 32 KiB table caps and the LL region limits.
+std::string IpcLLPickedBy(ncclComm* comm) {
+  const int kLL = (int)rcclAddonAlgos_t::RCCL_DDA_FABRIC_LL;
+  for (size_t bytes : {size_t{16}, size_t{32}, size_t{128}, kKiB, 4 * kKiB, 4 * kKiB + 16, 32 * kKiB, 256 * kKiB,
+                       2 * kMiB}) {
+    const size_t count = bytes / sizeof(float);
+    rcclCollDecision d = PoisonedDecision();
+    EXPECT_EQ(ncclSuccess, rcclSelectAllReduce(comm, nullptr, nullptr, count, ncclFloat32, ncclSum, /*stream=*/nullptr,
+                                                /*query=*/true, /*graphCapturingHint=*/false, &d));
+    if (d.algo == kLL) {
+      return "AllReduce bytes=" + std::to_string(bytes);
+    }
+    d = PoisonedDecision();
+    EXPECT_EQ(ncclSuccess, rcclSelectReduceScatter(comm, nullptr, nullptr, count, ncclFloat32, ncclSum,
+                                                    /*query=*/true, &d, /*graphCapturingHint=*/false));
+    if (d.algo == kLL) {
+      return "ReduceScatter bytesPerRank=" + std::to_string(bytes);
+    }
+    d = PoisonedDecision();
+    EXPECT_EQ(ncclSuccess, rcclSelectBroadcast(comm, count, ncclFloat32, /*root=*/0, /*query=*/true, &d));
+    if (d.algo == kLL) {
+      return "Broadcast bytes=" + std::to_string(bytes);
+    }
+  }
+  return "";
+}
+
+// Walks every env setting in `envs` over gfx942 and gfx950 and the table variants. A selector picking IPC LL while
+// rcclDdaIpcLLWanted() is false would run over an unreserved region; wanted with no selector picking wastes it.
+// Returns the number of configs where wanted was true.
+int WalkIpcLLWantedAgainstSelectors(const std::vector<IpcLLWalkEnv>& envs) {
+  // The LL eligibility hooks keep the production shape rules with the LL region ready, as after ncclDdaIpcCommInit:
+  // 16-byte multiples (per rank for ReduceScatter) and the AllReduce one-shot cap (IPC has no LL two-shot). DDA entry
+  // keeps the production AllReduce gate (rcclAllReduceShouldTakeDdaPath in collectives.cc).
+  ScopedHook shouldTakeDda(g_allReduceShouldTakeDdaPath,
+                           [](const struct ncclComm* comm, size_t count, ncclDataType_t dt, bool symEligible, bool) {
+                             return !symEligible && rcclDdaEnabled(comm, count * ncclTypeSize(dt),
+                                                                   rcclDdaEntryThreshold(comm, ncclFuncAllReduce));
+                           });
+  ScopedHook arLL(g_allReduceDdaFabricLLEligible,
+                  [](ncclComm* comm, const void*, void*, size_t count, ncclDataType_t dt, ncclRedOp_t) {
+                    const size_t bytes = count * ncclTypeSize(dt);
+                    return bytes % 16 == 0 && bytes <= rcclDdaLLOneShotThreshold(comm);
+                  });
+  ScopedHook rsLL(g_reduceScatterDdaFabricLLEligible,
+                  [](ncclComm*, const void*, void*, size_t recvcount, ncclDataType_t dt, ncclRedOp_t) {
+                    return recvcount * ncclTypeSize(dt) % 16 == 0;
+                  });
+  ScopedHook bcLL(g_broadcastDdaFabricLLEligible, [](ncclComm* comm, size_t count, ncclDataType_t dt) {
+    const size_t bytes = count * ncclTypeSize(dt);
+    return bytes % 16 == 0 && bytes <= rcclDdaLLThreshold(comm, ncclFuncBroadcast);
+  });
+  ScopedHook arIpc(g_allReduceDdaIpcEligible,
+                   [](ncclComm*, const void*, void*, size_t, ncclDataType_t, ncclRedOp_t) { return true; });
+  ScopedHook rsIpc(g_reduceScatterDdaIpcEligible,
+                   [](ncclComm*, const void*, void*, size_t, ncclDataType_t, ncclRedOp_t) { return true; });
+  int wantedCount = 0;
+  int mismatches = 0;
+  for (const char* arch : {"gfx942", "gfx950"}) {
+    ncclComm* comm = MakeBroadcastComm(arch, /*ipc=*/true);
+    const rcclArchThresholds* real = comm->archThresholds;
+    for (IpcLLWalkTable variant : {IpcLLWalkTable::kReal, IpcLLWalkTable::kNoAllReduce,
+                                   IpcLLWalkTable::kNoReduceScatter, IpcLLWalkTable::kNoBroadcast,
+                                   IpcLLWalkTable::kNoLL}) {
+      rcclArchThresholds table = *real;
+      if (variant == IpcLLWalkTable::kNoAllReduce || variant == IpcLLWalkTable::kNoLL) {
+        ZeroLLTier(&table, ncclFuncAllReduce);
+      }
+      if (variant == IpcLLWalkTable::kNoReduceScatter || variant == IpcLLWalkTable::kNoLL) {
+        ZeroLLTier(&table, ncclFuncReduceScatter);
+      }
+      if (variant == IpcLLWalkTable::kNoBroadcast || variant == IpcLLWalkTable::kNoLL) {
+        ZeroLLTier(&table, ncclFuncBroadcast);
+      }
+      comm->archThresholds = &table;
+      for (const IpcLLWalkEnv& e : envs) {
+        g_loadParam = IpcLLWalkParams(e);
+        const bool wanted = rcclDdaIpcLLWanted(comm);
+        const std::string picked = IpcLLPickedBy(comm);
+        wantedCount += wanted ? 1 : 0;
+        if (wanted != !picked.empty() && ++mismatches <= 20) {
+          ADD_FAILURE() << arch << " table=" << (int)variant << " " << IpcLLWalkName(e) << ": rcclDdaIpcLLWanted="
+                        << wanted << " but " << (picked.empty() ? "no selector picks IPC LL" : picked + " picks it");
+        }
+      }
+      comm->archThresholds = real;
+    }
+    comm->ddaIpcMemHandler = nullptr;
+    DeleteCommWithArch(comm);
+  }
+  EXPECT_EQ(0, mismatches);
+  return wantedCount;
+}
+
+// Every combination of the env vars rcclDdaIpcLLWanted and the selectors read, at the cap edges.
+std::vector<IpcLLWalkEnv> IpcLLWalkEnvs() {
+  const int64_t u = kIpcLLWalkUnset;
+  std::vector<IpcLLWalkEnv> envs;
+  for (int64_t ddaEnable : {u, int64_t{0}}) {
+    for (int64_t ddaLL : {u, int64_t{0}}) {
+      for (int64_t ddaBc : {u, int64_t{0}, int64_t{1}}) {
+        for (int64_t llThreshold : {u, int64_t{0}, int64_t{15}, int64_t{16}, int64_t{127}, int64_t{128},
+                                    int64_t{1 << 20}}) {
+          for (int64_t ipcLL : {u, int64_t{0}, int64_t{15}, int64_t{16}, int64_t{127}, int64_t{128}, int64_t{4096},
+                                int64_t{2 << 20}}) {
+            for (int64_t oneShot : {u, int64_t{0}, int64_t{15}, int64_t{16}}) {
+              envs.push_back({ddaEnable, ddaLL, ddaBc, llThreshold, ipcLL, oneShot});
+            }
+          }
+        }
+      }
+    }
+  }
+  return envs;
+}
+}  // namespace
+
+// The IPC LL region is reserved exactly when some selector can pick the IPC LL tier: AllReduce, ReduceScatter or
+// Broadcast, at some size, for every env setting and table variant.
+TEST(WrapMicrotestIsolated, DdaIpcLLWanted_MatchesTheSelectorsOverEnvAndTables) {
+  RUN_ISOLATED_TEST("Wrap_DdaIpcLLWanted_MatchesTheSelectorsOverEnvAndTables", []() {
+    const std::vector<IpcLLWalkEnv> envs = IpcLLWalkEnvs();
+    const int wanted = WalkIpcLLWantedAgainstSelectors(envs);
+    // Both outcomes are reached, so the walk is not vacuous.
+    EXPECT_GT(wanted, 0);
+    EXPECT_LT(wanted, (int)envs.size() * 2 * 5);
+  });
+}
+
+// NCCL_ALGO is cached per process, so its walk runs in its own child: no reservation and no IPC LL pick.
+TEST(WrapMicrotestIsolated, DdaIpcLLWanted_NcclAlgoMatchesTheSelectors) {
+  RUN_ISOLATED_TEST("Wrap_DdaIpcLLWanted_NcclAlgoMatchesTheSelectors", []() {
+    SetMicroEnv("NCCL_ALGO", "Ring");
+    EXPECT_EQ(0, WalkIpcLLWantedAgainstSelectors(IpcLLWalkEnvs()));
   });
 }
