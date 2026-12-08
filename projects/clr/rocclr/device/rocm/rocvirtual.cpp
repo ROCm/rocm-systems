@@ -2348,9 +2348,10 @@ std::string VirtualGPU::AnalyzeAqlQueueBody() const {
 //   AQL body NT → metadata 4x64B NT (staged) → sfence → AQL header → sfence → doorbell
 //   (body+header within each 64B NT copy share one WC buffer fill — no internal sfence)
 //
-// Legacy + system memory (3 sfences):
-//   AQL body NT → metadata direct writes → sfence(body→hdr) → metadata headers →
-//   sfence → AQL header → sfence → doorbell
+// Legacy + system memory (1 sfence — WB path, doorbell sfence only):
+//   AQL full copy (body+invalid hdr) → metadata direct writes → AQL header →
+//   sfence → doorbell
+//   x86 TSO orders all regular stores; no additional sfence needed before header.
 template <typename AqlPacket>
 void VirtualGPU::writePacketToRingBuffer(AqlPacket* aql_loc, AqlPacket* packet,
                                          uint16_t header, uint16_t rest, uint64_t slot_index) {
@@ -2359,7 +2360,17 @@ void VirtualGPU::writePacketToRingBuffer(AqlPacket* aql_loc, AqlPacket* packet,
                                     rest, aql_loc);
     amd::nontemporalStoreFence();
     amd::nontemporalWriteAQL(aql_loc, packet, header, rest);
+  } else if (!device_mem_ring_buf_) {
+    // System-memory ring buffer (WB-mapped on host, e.g. APU/A+A unified memory).
+    // Regular stores + x86 TSO provide sufficient ordering — no SFENCE needed before
+    // the header write. Skip NT stores to avoid the ~450 ns WC-drain penalty they
+    // impose even on WB-mapped memory (NT stores always use WC protocol).
+    *aql_loc = *packet;
+    metadata_preloader_.SetMetadata(packet, header, slot_index, false, device_mem_ring_buf_,
+                                    rest, aql_loc);
+    packet_store_release(reinterpret_cast<uint32_t*>(aql_loc), header, rest);
   } else {
+    // Device-memory (WC-mapped over PCIe) ring buffer: NT stores + sfence required.
     amd::nontemporalCopyAQL(aql_loc, packet);
     metadata_preloader_.SetMetadata(packet, header, slot_index, false, device_mem_ring_buf_,
                                     rest, aql_loc);
