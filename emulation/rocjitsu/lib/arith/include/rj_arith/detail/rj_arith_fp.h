@@ -167,10 +167,12 @@ int rj_arith_v_mul_dx9_zero_f32_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
 // APIs without _gfx12 use RDNA3 TRAPSTS; _gfx12 APIs use EXCP_FLAG_USER.
 // RDNA3 ignores OMOD when output denormals are preserved or IEEE mode is set;
 // RDNA4 applies OMOD independently. Both accept strict exact with active OMOD
-// (W7900 captures). bit_exact_strict_with_fp_status FP status reporting is unsupported for RDNA3
-// and for RDNA4 with output flushing or directed rounding. Loose semantics leave FP status
-// unchanged. Active OMOD rounds at normal precision before flushing tiny results to +0, then
-// applies the output scale and clamp. RDNA3 accepts DX10_CLAMP_OFF to preserve NaNs under CLAMP.
+// (W7900 captures). RDNA bit_exact_strict_with_fp_status and Compatibility with status storage
+// OR the causes of the scaled fused result into the status; mode 3 with active lanes requires
+// storage. CLAMP suppresses causes, as do RDNA3 OMOD and a set DX10_CLAMP. The CDNA variants
+// reject mode 3. Loose semantics leave FP status unchanged. Active OMOD rounds at normal
+// precision before flushing tiny results to +0, then applies the output scale and clamp.
+// RDNA3 accepts DX10_CLAMP_OFF to preserve NaNs under CLAMP.
 // Exact/Compatibility propagate selected signaling NaNs with IEEE clear and quiet them with IEEE
 // set. The _gfx12 variants retain their existing quieting behavior. FP64 operands use low/high VGPR
 // pairs, with D1 winning when D0/D1 alias. Supports every EXEC mask and whole-register alias; zero
@@ -1238,6 +1240,8 @@ int rj_arith_v_fma_f64_w64_gfx12(uint64_t flags, uint64_t exec_mask, uint64_t in
 // OMOD and CLAMP, with loose semantics. RNDNE rounds ties to even; FRACT computes
 // x - floor(x), capped at 0x3fefffffffffffff before output modifiers.
 // These RDNA3 unary forms accept DX10_CLAMP_OFF to preserve NaNs under CLAMP.
+// RDNA FRACT reports INVALID, INPUT_DENORM, UNDERFLOW and INEXACT in mode 3 and in
+// Compatibility with status storage. _gfx1250 FRACT is numeric only and rejects mode 3.
 int rj_arith_v_trunc_f64_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                              uint32_t *const *d, const uint32_t *const *a, uint32_t *trapsts);
 int rj_arith_v_trunc_f64_w32_gfx12(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
@@ -1436,6 +1440,8 @@ int rj_arith_v_frexp_exp_i32_f64_w64_gfx12(uint64_t flags, uint64_t exec_mask,
 // test tininess before that rounding; OMOD flushes tiny results to +0.
 // RDNA strict reporting and Compatibility with status classify original input and exponent.
 // F16 DPP8/DPP16 classify the routed A and the lane-local B before destination writeback.
+// The _gfx1250 LDEXP forms (all widths) share the RDNA4 numerics without FP status:
+// Compatibility leaves status unchanged and mode 3 returns UNSUPPORTED_FP_STATUS.
 int rj_arith_v_ldexp_f16_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                              uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
                              uint32_t *trapsts);
@@ -1467,8 +1473,8 @@ int rj_arith_v_ldexp_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask, uint64_
 // sign modifiers. D may alias any whole source VGPR; FP64 writes low then high.
 // Both widths support exact numerical semantics and all guest rounding
 // modes using borrowed integer rounding. Loose nearest-even keeps SIMD dispatch;
-// directed rounding and exact calls use scalar integer arithmetic. Exact optional
-// FP status reporting remains unsupported.
+// directed rounding and exact calls use scalar integer arithmetic. RDNA strict reporting
+// and Compatibility with status classify the original input and exponent.
 // Output flushing and active OMOD test tininess before rounding.
 // Both RDNA3 widths accept DX10_CLAMP_OFF to preserve NaNs under CLAMP.
 // The FP32 form supports DPP8/DPP16 on A; B is not permuted.

@@ -39,13 +39,14 @@ controls. FP status counts only APIs with a `trapsts` or `excp_flag_user` output
 
 | Architecture/family | Bit-exact mnemonics | FP-status mnemonics |
 |---|---:|---:|
-| RDNA3 FP | 57/62 | 2/59 |
-| RDNA4 FP | 73/78 | 11/75 |
+| RDNA3 FP | 57/62 | 12/59 |
+| RDNA4 FP | 73/78 | 18/75 |
 | RDNA3 DOT | 8/8 | 0/4 |
 | RDNA4 DOT | 12/12 | 2/4 |
 
-The FP-status numerators are RDNA3 `DIV_FIXUP_F32/F64`; RDNA4 adds
-`DIV_FIXUP_F16`, `DIV_FMAS_F32/F64`, `FMA_F16`, `FMA_MIXLO/HI_F16`, `MUL_F32`,
+The FP-status numerators shared by RDNA3 and RDNA4 are `ADD_F64`, `MUL_F64`,
+`FMA_F64`, `FRACT_F64`, `LDEXP_F16/F32/F64`, `DIV_FIXUP_F16/F32/F64` and
+`DIV_FMAS_F32/F64`. RDNA4 adds `FMA_F16`, `FMA_MIXLO/HI_F16`, `MUL_F32`,
 `PK_FMA_F16`, and `PK_FMAC_F16`. `DIV_SCALE_F32/F64` and `FMA_DX9_ZERO_F32`
 have no FP-status output and are excluded from these denominators.
 
@@ -89,6 +90,13 @@ unchanged, matching its documented gfx1201 behavior; true16-output DOT2 rejects
 not the ability to raise a flag on half of all DOT mnemonics.
 
 ## CDNA and gfx1250
+
+gfx1250 FP64 FRACT, FP16/FP32/FP64 LDEXP and the VOPD `ADD_F64` slot keep the
+RDNA4 numeric model without its FP status: Compatibility leaves status unchanged,
+explicit `bit_exact_strict_with_fp_status` returns `UNSUPPORTED_FP_STATUS`, and
+`bit_exact_strict` stays available where it was before. gfx950 DIV_FIXUP_F16
+reuses the RDNA3 numeric body and rejects that mode the same way, with or
+without status storage.
 
 gfx1250 FP32 ADD/SUB/SUBREV use their `_gfx1250` entry points with no
 Compatibility FP causes. MUL retains inherited input-denormal/range reporting
