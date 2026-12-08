@@ -92,6 +92,7 @@ rccl_add_derived_transport_binary(rccl-UnitTestsMicroTransportNetIbMsegP2p net_i
     NetIbMsegP2pMicrotest.MultiSend_WeightedPayloadAlignsChunksAndClampsFinalBytes replaced  # ctsFifo is a pointer
     NetIbMsegP2pMicrotest.MultiSend_PayloadAtSplitThresholdUsesWeightedPath replaced  # ctsFifo is a pointer
     NetIbMsegP2pMicrotest.MultiSend_RequestRotationSelectsOwningActiveQp replaced  # ctsFifo is a pointer
+    NetIbMsegP2pMicrotest.MultiSend_ByIdImmediateKeepsReceiveSlotAcrossUint32Wrap replaced  # ctsFifo is a pointer
     NetIbMsegP2pMicrotest.Isend_MatchedReceivePublishesClampedRequestAndAdvancesFifo replaced  # ctsFifo is a pointer
     NetIbMsegP2pMicrotest.Isend_MultiReceiveDefersUntilEveryTagMatchesThenPostsBatch replaced  # ctsFifo is a pointer
     NetIbMsegP2pMicrotest.Isend_PostFailureWithEventsReturnsFailedRequestForDrain replaced  # ctsFifo is a pointer
