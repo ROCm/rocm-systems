@@ -667,6 +667,9 @@ VCvtF32F16Vop1::VCvtF32F16Vop1(const MachineInst *inst)
     sdwa_omod_ = sw->omod;
   }
   flags_ |= DIRECT_REGISTER_ACCESSES;
+  if (inst_.src0 != amdgpu::SRC_SDWA && src0.is_vgpr()) {
+    src0.set_register_byte_mask(0x3);
+  }
   set_amdgpu_operation(amdgpu::Operation::V_CVT_F32_F16);
 }
 
@@ -900,6 +903,9 @@ VCvtOffF32I4Vop1::VCvtOffF32I4Vop1(const MachineInst *inst)
     sdwa_omod_ = sw->omod;
   }
   flags_ |= DIRECT_REGISTER_ACCESSES;
+  if (inst_.src0 != amdgpu::SRC_SDWA && src0.is_vgpr()) {
+    src0.set_register_byte_mask(0x1);
+  }
   set_amdgpu_operation(amdgpu::Operation::V_CVT_OFF_F32_I4);
 }
 
@@ -1055,6 +1061,9 @@ VCvtF32Ubyte0Vop1::VCvtF32Ubyte0Vop1(const MachineInst *inst)
     sdwa_omod_ = sw->omod;
   }
   flags_ |= DIRECT_REGISTER_ACCESSES;
+  if (inst_.src0 != amdgpu::SRC_SDWA && src0.is_vgpr()) {
+    src0.set_register_byte_mask(0x1);
+  }
   set_amdgpu_operation(amdgpu::Operation::V_CVT_F32_UBYTE0);
 }
 
@@ -1133,6 +1142,9 @@ VCvtF32Ubyte1Vop1::VCvtF32Ubyte1Vop1(const MachineInst *inst)
     sdwa_omod_ = sw->omod;
   }
   flags_ |= DIRECT_REGISTER_ACCESSES;
+  if (inst_.src0 != amdgpu::SRC_SDWA && src0.is_vgpr()) {
+    src0.set_register_byte_mask(0x2);
+  }
   set_amdgpu_operation(amdgpu::Operation::V_CVT_F32_UBYTE1);
 }
 
@@ -1211,6 +1223,9 @@ VCvtF32Ubyte2Vop1::VCvtF32Ubyte2Vop1(const MachineInst *inst)
     sdwa_omod_ = sw->omod;
   }
   flags_ |= DIRECT_REGISTER_ACCESSES;
+  if (inst_.src0 != amdgpu::SRC_SDWA && src0.is_vgpr()) {
+    src0.set_register_byte_mask(0x4);
+  }
   set_amdgpu_operation(amdgpu::Operation::V_CVT_F32_UBYTE2);
 }
 
@@ -1289,6 +1304,9 @@ VCvtF32Ubyte3Vop1::VCvtF32Ubyte3Vop1(const MachineInst *inst)
     sdwa_omod_ = sw->omod;
   }
   flags_ |= DIRECT_REGISTER_ACCESSES;
+  if (inst_.src0 != amdgpu::SRC_SDWA && src0.is_vgpr()) {
+    src0.set_register_byte_mask(0x8);
+  }
   set_amdgpu_operation(amdgpu::Operation::V_CVT_F32_UBYTE3);
 }
 
@@ -3714,6 +3732,9 @@ VCvtF16U16Vop1::VCvtF16U16Vop1(const MachineInst *inst)
   }
   src0.set_lane_inline_float_format(Operand::LaneInlineFloatFormat::F32);
   flags_ |= DIRECT_REGISTER_ACCESSES;
+  if (inst_.src0 != amdgpu::SRC_SDWA && src0.is_vgpr()) {
+    src0.set_register_byte_mask(0x3);
+  }
   set_amdgpu_operation(amdgpu::Operation::V_CVT_F16_U16);
 }
 
@@ -3804,6 +3825,9 @@ VCvtF16I16Vop1::VCvtF16I16Vop1(const MachineInst *inst)
   }
   src0.set_lane_inline_float_format(Operand::LaneInlineFloatFormat::F32);
   flags_ |= DIRECT_REGISTER_ACCESSES;
+  if (inst_.src0 != amdgpu::SRC_SDWA && src0.is_vgpr()) {
+    src0.set_register_byte_mask(0x3);
+  }
   set_amdgpu_operation(amdgpu::Operation::V_CVT_F16_I16);
 }
 
@@ -3893,6 +3917,9 @@ VCvtU16F16Vop1::VCvtU16F16Vop1(const MachineInst *inst)
     vdst.set_preserve_unwritten_bytes();
   }
   flags_ |= DIRECT_REGISTER_ACCESSES;
+  if (inst_.src0 != amdgpu::SRC_SDWA && src0.is_vgpr()) {
+    src0.set_register_byte_mask(0x3);
+  }
   set_amdgpu_operation(amdgpu::Operation::V_CVT_U16_F16);
 }
 
@@ -3982,6 +4009,9 @@ VCvtI16F16Vop1::VCvtI16F16Vop1(const MachineInst *inst)
     vdst.set_preserve_unwritten_bytes();
   }
   flags_ |= DIRECT_REGISTER_ACCESSES;
+  if (inst_.src0 != amdgpu::SRC_SDWA && src0.is_vgpr()) {
+    src0.set_register_byte_mask(0x3);
+  }
   set_amdgpu_operation(amdgpu::Operation::V_CVT_I16_F16);
 }
 
@@ -5390,6 +5420,9 @@ VCvtNormI16F16Vop1::VCvtNormI16F16Vop1(const MachineInst *inst)
     vdst.set_preserve_unwritten_bytes();
   }
   flags_ |= DIRECT_REGISTER_ACCESSES;
+  if (inst_.src0 != amdgpu::SRC_SDWA && src0.is_vgpr()) {
+    src0.set_register_byte_mask(0x3);
+  }
   set_amdgpu_operation(amdgpu::Operation::V_CVT_NORM_I16_F16);
 }
 
@@ -5480,6 +5513,9 @@ VCvtNormU16F16Vop1::VCvtNormU16F16Vop1(const MachineInst *inst)
     vdst.set_preserve_unwritten_bytes();
   }
   flags_ |= DIRECT_REGISTER_ACCESSES;
+  if (inst_.src0 != amdgpu::SRC_SDWA && src0.is_vgpr()) {
+    src0.set_register_byte_mask(0x3);
+  }
   set_amdgpu_operation(amdgpu::Operation::V_CVT_NORM_U16_F16);
 }
 

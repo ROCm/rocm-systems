@@ -1576,6 +1576,52 @@ class CodeGenerator:
             )
         )
 
+    def _native_dpp_opcodes(self, inst_enc: InstEncoding) -> tuple[int, ...]:
+        """Opcodes whose DPP execution uses the native rj-arith route."""
+        from amdisa.codegen.execute.rj_arith_float import RjArithBody
+
+        if not self.semantics:
+            return ()
+        saved = {
+            name: getattr(self, name)
+            for name in ('_enc_name', '_current_inst_fields')
+            if hasattr(self, name)
+        }
+        opcodes = []
+        try:
+            for inst in inst_enc.insts:
+                sem = self.semantics.instructions.get(inst.name)
+                if not sem or not self._instruction_supports_dpp(
+                    inst, inst_enc.enc_name
+                ):
+                    continue
+                body = self._gen_execute_body(inst, sem, inst_enc.enc_name)
+                if isinstance(body, RjArithBody) and body.native_dpp:
+                    opcodes.append(inst.opcode)
+        finally:
+            for name in ('_enc_name', '_current_inst_fields'):
+                if name in saved:
+                    setattr(self, name, saved[name])
+                elif hasattr(self, name):
+                    delattr(self, name)
+        return tuple(sorted(opcodes))
+
+    def _dpp_inactive_uses_bound_ctrl(self, inst_enc: InstEncoding) -> str:
+        """C++ predicate for BOUND_CTRL on FI=0 inactive DPP sources in wait prediction.
+
+        Native rj-arith DPP routes always apply it (decode_native_dpp), so prediction
+        follows either the profile or that route.
+        """
+        if self.isa_spec.profile.dpp_bound_ctrl_applies_to_inactive_sources:
+            return 'true'
+        native = self._native_dpp_opcodes(inst_enc)
+        if not native:
+            return 'false'
+        opcode_max = (
+            (1 << inst_enc.op_field_bit_cnt) - 1 if inst_enc.op_field_bit_cnt else None
+        )
+        return f'({self._opcode_set_condition(list(native), opcode_max)})'
+
     @staticmethod
     def _opcode_set_condition(opcodes: list[int], opcode_max: int | None = None) -> str:
         """Render a compact membership test for a sorted opcode list."""
@@ -3787,9 +3833,7 @@ class CodeGenerator:
             if owns_dpp_extension or supports_sdwa_extension:
                 accesses = []
                 if dpp_opcodes:
-                    inactive = str(
-                        self.isa_spec.profile.dpp_bound_ctrl_applies_to_inactive_sources
-                    ).lower()
+                    inactive = self._dpp_inactive_uses_bound_ctrl(inst_enc)
                     accesses.append(
                         'if (has_encoded_dpp()) {'
                         'modifiers.dpp = true; modifiers.control = dpp_ctrl_; '
@@ -14844,6 +14888,27 @@ class CodeGenerator:
                             ctor_body_parts.append(
                                 f'{store_data}.set_register_byte_mask(0x{mask:x});'
                             )
+
+                    from amdisa.codegen.execute.rj_arith_float import (
+                        conversion_source_byte_mask,
+                    )
+
+                    # Wait prediction observes the same SRC0 bytes as the conversion.
+                    src0_bytes = conversion_source_byte_mask(
+                        self.isa_spec.arch_name, inst.name, enc.enc_name
+                    )
+                    if src0_bytes is not None and 'src0' in operand_size_exprs:
+                        src0_mask, native_dpp = src0_bytes
+                        routed = (
+                            ''
+                            if native_dpp
+                            else ' && inst_.src0 != amdgpu::SRC_DPP && '
+                            '!amdgpu::dpp::is_src_dpp8(inst_.src0)'
+                        )
+                        ctor_body_parts.append(
+                            f'if (inst_.src0 != amdgpu::SRC_SDWA{routed} && src0.is_vgpr()) '
+                            f'src0.set_register_byte_mask({src0_mask:#x});'
+                        )
 
                     if (
                         inst.name.startswith(('BUFFER_STORE_', 'TBUFFER_STORE_'))

@@ -6543,6 +6543,96 @@ TEST(MemoryWaitFootprintTest, Gfx10ValuAllocationMatchesExecutionRegisterCallbac
   }
 }
 
+// Prediction must match execution for the RDNA1/2 native DPP conversions: they read only the
+// converted SRC0 bytes, and with FI=0 and BOUND_CTRL=0 an inactive source lane suppresses the
+// destination write (gfx1010/gfx1036 silicon). The non-DPP forms read the same bytes.
+TEST(MemoryWaitFootprintTest, Gfx10NativeDppConversionsMatchExecutionFootprint) {
+  const std::vector<std::vector<uint32_t>> cases{
+      {0x5e0602fa, 0xff011100}, // CVT_PKRTZ_F16_F32_DPP v3, v0, v1 row_shr:1
+      {0x7e0616fa, 0xff011100}, // CVT_F32_F16_DPP v3, v0 row_shr:1
+      {0x7e061700},             // CVT_F32_F16 v3, v0
+      {0x7e06a0fa, 0xff011100}, // CVT_F16_U16_DPP v3, v0 row_shr:1
+      {0x7e06a100},             // CVT_F16_U16 v3, v0
+      {0x7e0624fa, 0xff011100}, // CVT_F32_UBYTE1_DPP v3, v0 row_shr:1
+      {0x7e0624fa, 0xff091100}, // CVT_F32_UBYTE1_DPP v3, v0 row_shr:1 bound_ctrl:1
+      {0x7e062500},             // CVT_F32_UBYTE1 v3, v0
+      {0xd5920003, 0x00000100}, // CVT_F32_UBYTE1_E64 v3, v0
+  };
+  for (const auto arch : {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2}) {
+    for (const unsigned wave_size : {32u, 64u}) {
+      check_vector_footprints(arch, wave_size, 8, cases);
+    }
+  }
+}
+
+// v_cvt_pkrtz_f16_f32_dpp v3, v0, v1 row_shr:1 with EXEC=2, FI=0, BOUND_CTRL=0: source lane 0
+// is inactive, so lane 1 of v3 keeps its old value (gfx1010/gfx1036 silicon). A pending load
+// into that lane is not overwritten, and a later read of v3 must still wait for it.
+TEST(MemoryWaitFootprintTest, Gfx10PkrtzDppSuppressedLaneKeepsPendingLoad) {
+  for (const auto arch : {rocjitsu::IsaFamily::Rdna1, rocjitsu::IsaFamily::Rdna2}) {
+    for (const unsigned wave_size : {32u, 64u}) {
+      SCOPED_TRACE(::testing::Message() << int(arch) << '/' << wave_size);
+      GpuMemory memory("pkrtz_memory");
+      L2Cache l2("pkrtz_l2");
+      ComputeUnitCore::Config config{};
+      config.memory_wait_diagnostics = MemoryWaitDiagnostics::Warn;
+      config.arch = arch;
+      config.num_wf_slots = 1;
+      config.sgprs_per_wf = 128;
+      config.vgprs_per_wf = 8;
+      config.lds_size_kb = 64;
+      std::unique_ptr<ComputeUnitCore> cu;
+      ASSERT_NO_FATAL_FAILURE(
+          rocjitsu::test::initialize_compute_unit(cu, "pkrtz_cu", config, &memory, &l2));
+      auto *wf = cu->dispatch_wf(0, 0x100, 104, 8, wave_size);
+      ASSERT_NE(wf, nullptr);
+      auto decoder = Decoder::create(arch);
+      auto pkrtz = decoder->decode_window(std::vector<uint32_t>{0x5e0602fa, 0xff011100});
+      auto move = decoder->decode_window(std::vector<uint32_t>{0x7e0a0303}); // V_MOV_B32 v5, v3
+      ASSERT_TRUE(pkrtz.succeeded());
+      ASSERT_TRUE(move.succeeded());
+      wf->set_exec_raw(2);
+      auto &state = wf->ensure_memory_wait_scoreboard();
+      unsigned reports = 0;
+      state.bind(0x200, &reports, [](void *p, const auto &) { ++*static_cast<unsigned *>(p); });
+      state.clear();
+      state.add({state.issue(WaitCounterKind::Load),
+                 0x100,
+                 uint64_t{2},
+                 {RegClass::VGPR, 3, 1},
+                 WaitCounterKind::Load,
+                 0xf});
+      state.check_instruction(*pkrtz.value(), *wf);
+      EXPECT_EQ(reports, 0u);
+      state.check_instruction(*move.value(), *wf);
+      EXPECT_EQ(reports, 1u);
+      state.clear();
+    }
+  }
+}
+
+TEST(MemoryWaitFootprintTest, UbyteConversionsCheckOnlyTheSelectedSourceByte) {
+  const std::vector<std::vector<uint32_t>> dpp{
+      {0x7e0624fa, 0xff011100}, // CVT_F32_UBYTE1_DPP v3, v0 row_shr:1
+      {0x7e0624fa, 0xff091100}, // bound_ctrl:1
+      {0x7e062500},             // CVT_F32_UBYTE1 v3, v0
+  };
+  for (const auto arch :
+       {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5, rocjitsu::IsaFamily::Rdna4}) {
+    auto cases = dpp;
+    cases.push_back({0xd5920003, 0x00000100}); // CVT_F32_UBYTE1_E64 v3, v0
+    for (const unsigned wave_size : {32u, 64u}) {
+      check_vector_footprints(arch, wave_size, 8, cases);
+    }
+  }
+  for (const auto arch : {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
+    auto cases = dpp;
+    cases.push_back({0xd1520003, 0x00000100});
+    check_vector_footprints(arch, 64, 8, cases);
+  }
+  check_vector_footprints(rocjitsu::IsaFamily::Cdna5, 32, 8, {{0x7e062500}});
+}
+
 TEST(MemoryWaitFootprintTest, NarrowDsAndBufferStoresCheckOnlyConsumedBytes) {
   std::vector<std::vector<uint32_t>> cases;
   for (auto opcode : {rdna3::kDsStoreB8Ds, rdna3::kDsStoreB16Ds, rdna3::kDsStoreB8D16HiDs,

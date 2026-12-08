@@ -480,6 +480,10 @@ VCvtOffF32I4Vop3::VCvtOffF32I4Vop3(const MachineInst *inst)
   vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   flags_ |= DIRECT_REGISTER_ACCESSES;
+  if (inst_.src0 != amdgpu::SRC_SDWA && inst_.src0 != amdgpu::SRC_DPP &&
+      !amdgpu::dpp::is_src_dpp8(inst_.src0) && src0.is_vgpr()) {
+    src0.set_register_byte_mask(0x1);
+  }
   set_amdgpu_operation(amdgpu::Operation::V_CVT_OFF_F32_I4);
 }
 
@@ -571,6 +575,10 @@ VCvtF32Ubyte0Vop3::VCvtF32Ubyte0Vop3(const MachineInst *inst)
   vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   flags_ |= DIRECT_REGISTER_ACCESSES;
+  if (inst_.src0 != amdgpu::SRC_SDWA && inst_.src0 != amdgpu::SRC_DPP &&
+      !amdgpu::dpp::is_src_dpp8(inst_.src0) && src0.is_vgpr()) {
+    src0.set_register_byte_mask(0x1);
+  }
   set_amdgpu_operation(amdgpu::Operation::V_CVT_F32_UBYTE0);
 }
 
@@ -598,6 +606,10 @@ VCvtF32Ubyte1Vop3::VCvtF32Ubyte1Vop3(const MachineInst *inst)
   vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   flags_ |= DIRECT_REGISTER_ACCESSES;
+  if (inst_.src0 != amdgpu::SRC_SDWA && inst_.src0 != amdgpu::SRC_DPP &&
+      !amdgpu::dpp::is_src_dpp8(inst_.src0) && src0.is_vgpr()) {
+    src0.set_register_byte_mask(0x2);
+  }
   set_amdgpu_operation(amdgpu::Operation::V_CVT_F32_UBYTE1);
 }
 
@@ -625,6 +637,10 @@ VCvtF32Ubyte2Vop3::VCvtF32Ubyte2Vop3(const MachineInst *inst)
   vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   flags_ |= DIRECT_REGISTER_ACCESSES;
+  if (inst_.src0 != amdgpu::SRC_SDWA && inst_.src0 != amdgpu::SRC_DPP &&
+      !amdgpu::dpp::is_src_dpp8(inst_.src0) && src0.is_vgpr()) {
+    src0.set_register_byte_mask(0x4);
+  }
   set_amdgpu_operation(amdgpu::Operation::V_CVT_F32_UBYTE2);
 }
 
@@ -652,6 +668,10 @@ VCvtF32Ubyte3Vop3::VCvtF32Ubyte3Vop3(const MachineInst *inst)
   vdst.set_vgpr_msb_role(amdgpu::VgprMsbRole::Dst);
   src0.set_vgpr_msb_role(amdgpu::VgprMsbRole::Src0);
   flags_ |= DIRECT_REGISTER_ACCESSES;
+  if (inst_.src0 != amdgpu::SRC_SDWA && inst_.src0 != amdgpu::SRC_DPP &&
+      !amdgpu::dpp::is_src_dpp8(inst_.src0) && src0.is_vgpr()) {
+    src0.set_register_byte_mask(0x8);
+  }
   set_amdgpu_operation(amdgpu::Operation::V_CVT_F32_UBYTE3);
 }
 

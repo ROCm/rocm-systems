@@ -243,6 +243,45 @@ BYTE_NIBBLE_CONVERSION_NAMES = {f'V_CVT_F32_UBYTE{byte}' for byte in range(4)} |
 
 BIT_PACK_NAMES = {'V_PACK_B32_F16', 'V_CVT_PK_U8_F32'}
 
+# GFX10 VOP1 conversions that read only the low half of SRC0.
+GFX10_LOW_HALF_SOURCE_NAMES = {
+    'V_CVT_F32_F16',
+    'V_CVT_F16_I16',
+    'V_CVT_F16_U16',
+    'V_CVT_I16_F16',
+    'V_CVT_U16_F16',
+    'V_CVT_NORM_I16_F16',
+    'V_CVT_NORM_U16_F16',
+}
+
+
+def byte_conversion_native_dpp(arch: str, is_vop3: bool) -> bool:
+    return arch.startswith('rdna') and (not is_vop3 or arch not in ('rdna1', 'rdna2'))
+
+
+def conversion_source_byte_mask(
+    arch: str, mnemonic: str, enc_name: str
+) -> tuple[int, bool] | None:
+    """SRC0 bytes read by the non-SDWA rj-arith conversion, for wait prediction.
+
+    The flag tells whether DPP encodings use the native route and read the same bytes.
+    """
+    if mnemonic in BYTE_NIBBLE_CONVERSION_NAMES:
+        native = byte_conversion_native_dpp(arch, enc_name.upper() != 'ENC_VOP1')
+        return 1 << conversion_source_byte(mnemonic), native
+    if (
+        arch in ('rdna1', 'rdna2')
+        and enc_name.upper() == 'ENC_VOP1'
+        and mnemonic in GFX10_LOW_HALF_SOURCE_NAMES
+    ):
+        return 0x3, True
+    return None
+
+
+def conversion_source_byte(mnemonic: str) -> int:
+    return 0 if mnemonic == 'V_CVT_OFF_F32_I4' else int(mnemonic[-1])
+
+
 SELECTION_F64 = {
     'rdna3': {'V_MIN_F64', 'V_MAX_F64'},
     'rdna3_5': {'V_MIN_F64', 'V_MAX_F64'},
@@ -2357,7 +2396,7 @@ def gen_byte_nibble_conversion(ctx: ExecuteContext) -> str | None:
         return None
     if len(dst) != 1 or len(src) != 1:
         return None
-    byte = 0 if mnemonic == 'V_CVT_OFF_F32_I4' else int(mnemonic[-1])
+    byte = conversion_source_byte(mnemonic)
     api = (
         'rj_arith_'
         + mnemonic.lower()
@@ -2393,7 +2432,7 @@ def gen_byte_nibble_conversion(ctx: ExecuteContext) -> str | None:
             ]
         )
     )
-    if arch.startswith('rdna') and (not is_vop3 or arch not in ('rdna1', 'rdna2')):
+    if byte_conversion_native_dpp(arch, is_vop3):
         body.native_dpp_complete = True
         body.native_dpp = (
             '\n'.join(

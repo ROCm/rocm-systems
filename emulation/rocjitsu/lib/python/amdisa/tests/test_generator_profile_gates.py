@@ -10695,3 +10695,64 @@ def test_generated_rdna1_fp32_mac_mad_uses_gfx1010_and_leaves_cdna_guarded(
             assert re.search(rf'\b{expected_stem}_w64\b', cdna_body)
             assert '_gfx1010' not in cdna_body
             assert 'UnsupportedOperandValue' in cdna_body
+
+
+def _dpp_inactive_bound_ctrl_predicates(encodings: str) -> dict[str, str]:
+    predicates = {}
+    for match in re.finditer(r'(?m)^class (\w+) : public IsaInstruction', encodings):
+        end = encodings.find('\nclass ', match.end())
+        body = encodings[match.end() : end if end >= 0 else len(encodings)]
+        found = re.search(r'modifiers\.inactive_uses_bound_ctrl =\s*([^;]+);', body)
+        if found:
+            predicates[match.group(1)] = ' '.join(found.group(1).split())
+    return predicates
+
+
+def _evaluate_opcode_predicate(expression: str, opcode: int) -> bool:
+    python = (
+        expression.replace('&&', ' and ')
+        .replace('||', ' or ')
+        .replace('true', 'True')
+        .replace('false', 'False')
+        .replace('inst_.op', 'op')
+    )
+    return bool(eval(python, {}, {'op': opcode}))
+
+
+@pytest.mark.parametrize('arch', ['rdna1', 'rdna2'])
+def test_gfx10_native_dpp_routes_apply_bound_ctrl_in_wait_prediction(
+    amdgpu_generated_root: Path, arch: str
+):
+    # Native routes execute with BOUND_CTRL on FI=0 inactive sources; prediction must agree.
+    root = amdgpu_generated_root / arch
+    assert not _profile_for_arch(arch).dpp_bound_ctrl_applies_to_inactive_sources
+    opcodes = {
+        name: int(value)
+        for name, value in re.findall(
+            r'inline constexpr uint16_t k(\w+) = (\d+);',
+            (root / 'opcodes.h').read_text(),
+        )
+    }
+    predicates = _dpp_inactive_bound_ctrl_predicates((root / 'encodings.h').read_text())
+    native = {'Vop1': set(), 'Vop2': set()}
+    for path in root.glob('vop[12]*_exec.cpp'):
+        source = path.read_text()
+        for match in re.finditer(
+            r'(?m)^RJ_NOINLINE void (\w+)(Vop[12])::execute_modifier_impl', source
+        ):
+            end = source.find('\n}\n', match.end())
+            body = source[match.end() : end]
+            if 'decode_native_dpp(' in body or 'execute_dpp_conversion<' in body:
+                native[match.group(2)].add(opcodes[match.group(1) + match.group(2)])
+    assert opcodes['VCvtPkrtzF16F32Vop2'] in native['Vop2']
+    assert opcodes['VCvtF32Ubyte1Vop1'] in native['Vop1']
+    for encoding, routed in native.items():
+        for opcode in routed:
+            assert _evaluate_opcode_predicate(predicates[encoding], opcode), (
+                encoding,
+                opcode,
+            )
+    # Non-native DPP routes keep the profile's FI=0 policy.
+    assert not _evaluate_opcode_predicate(predicates['Vop1'], opcodes['VMovB32Vop1'])
+    assert not _evaluate_opcode_predicate(predicates['Vop2'], opcodes['VAddF32Vop2'])
+    assert predicates['Vopc'] == 'false'
