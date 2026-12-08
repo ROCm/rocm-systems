@@ -186,6 +186,7 @@ jobs:
         include:
           # Two sockets, 32 cores in all: min_cpus is the core count, so it holds with
           # SMT off in the BIOS. SMT turned off in the OS fails the offline-CPU check.
+          # This host reports no cpufreq, so the frequency line is skipped: no coverage.
           - id: gfx90a-03
             label: lstt-gfx90a
             host_label: gfx90a-03
