@@ -69,18 +69,29 @@ class TestAmdSmiGetRocmVersion(unittest.TestCase):
 
         self.assertEqual(result, (False, "Failed to unpack ROCm version"))
 
-    def test_os_error_reports_core_library_failed_to_load(self) -> None:
+    def test_os_error_falls_back_to_ctypes(self) -> None:
         # Mirrors the amdsmi_wrapper sentinel installed when libamd_smi.so itself
-        # could not be dlopen'd: every symbol raises OSError on call.
+        # could not be dlopen'd: every symbol raises OSError on call. The
+        # version never depended on libamd_smi.so, so it must still be found.
+        def _fake_get_rocm_core_version(major_ptr, minor_ptr, patch_ptr):
+            major_ptr._obj.value = 6
+            minor_ptr._obj.value = 4
+            patch_ptr._obj.value = 2
+            return 0
+
+        fake_librocm_core = mock.Mock(getROCmVersion=_fake_get_rocm_core_version)
+
         with mock.patch.object(
             amdsmi.amdsmi_wrapper,
             "amdsmi_get_rocm_version",
             side_effect=OSError("AMD SMI shared library could not be loaded."),
             create=True,
+        ), mock.patch.object(
+            amdsmi.amdsmi_interface.ctypes, "CDLL", return_value=fake_librocm_core
         ):
             result = amdsmi.amdsmi_interface.amdsmi_get_rocm_version()
 
-        self.assertEqual(result, (False, "libamd_smi.so failed to load"))
+        self.assertEqual(result, (True, "6.4.2"))
 
     def test_attribute_error_falls_back_to_ctypes_and_succeeds(self) -> None:
         # Mirrors an older libamd_smi.so build that predates this C API: the

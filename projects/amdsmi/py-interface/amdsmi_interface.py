@@ -7424,16 +7424,12 @@ def amdsmi_get_rocm_version() -> Tuple[bool, str]:
     version = amdsmi_wrapper.amdsmi_version_t()
     try:
         status = amdsmi_wrapper.amdsmi_get_rocm_version(ctypes.byref(version))
-    except AttributeError:
-        # This build's libamd_smi.so loaded fine but predates the C API; the
-        # wrapper module never bound the symbol at all. Fall back to the
-        # pre-C-API direct librocm-core.so load so this doesn't regress a
-        # version that always used to be found.
+    except (AttributeError, OSError):
+        # AttributeError: this libamd_smi.so predates the C API, so the wrapper
+        # never bound the symbol. OSError: libamd_smi.so itself failed to load
+        # (amdsmi_wrapper's sentinel raises it on every call). The version
+        # never depended on libamd_smi.so, so load librocm-core.so directly.
         return _amdsmi_get_rocm_version_via_ctypes()
-    except OSError:
-        # libamd_smi.so itself failed to load; amdsmi_wrapper installs a
-        # sentinel for every symbol that raises OSError on any call.
-        return False, "libamd_smi.so failed to load"
 
     if status == amdsmi_wrapper.AMDSMI_STATUS_NOT_SUPPORTED:
         return False, "Could not find librocm-core.so"
