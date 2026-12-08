@@ -32,6 +32,39 @@
     "env_variables": {}
   },
   "test_configurations": {
+    "dda_ipc_banked_mixed": {
+      "extends": "default",
+      "is_gtest": true,
+      "binary": "rccl-UnitTestsMPI",
+      "num_ranks": 8,
+      "num_nodes": 1,
+      "num_gpus": 8,
+      "timeout": 240,
+      "env_variables": {
+        "RCCL_DDA_ENABLE": "1",
+        "RCCL_DDA_LL": "0",
+        "RCCL_DDA_IPC_LL_THRESHOLD": "0",
+        "NCCL_CUMEM_ENABLE": "0"
+      },
+      "tests": [
+        {
+          "name": "DDA_IpcBankedMixed_8Ranks",
+          "description": "Interleave four DDA IPC collectives with an unbanked tree and an above-bank call; check fresh results, guards, counters, and graph replays in both placements",
+          "test_filter": "DdaIpcMPI_BankedScratch.*",
+          "env_variables": {
+            "RCCL_DDA_IPC_BANKED_SCRATCH": "1"
+          }
+        },
+        {
+          "name": "DDA_IpcUnbankedMixed_8Ranks",
+          "description": "Interleave four DDA IPC collectives with an unbanked tree and an above-bank call; check fresh results, guards, counters, and graph replays in both placements",
+          "test_filter": "DdaIpcMPI_BankedScratch.*",
+          "env_variables": {
+            "RCCL_DDA_IPC_BANKED_SCRATCH": "0"
+          }
+        }
+      ]
+    },
     "default": {
       "env_variables": {
       },
@@ -1570,6 +1603,7 @@
         {"name": "CollImplInfo.ReduceScatterMatchesDispatchLog", "description": "rcclGetCollImplInfo reports the ReduceScatter algo/proto/channels the dispatch log recorded, at every size", "test_filter": "CollImplInfo.ReduceScatterMatchesDispatchLog"},
         {"name": "CollImplInfo.ReduceScatterSymmetricMatchesDispatchLog", "description": "Same for ReduceScatter with buffers registered as symmetric windows (-R 2 path)", "test_filter": "CollImplInfo.ReduceScatterSymmetricMatchesDispatchLog"},
         {"name": "CollImplInfo.ReduceScatterSymkNotReportedWhenCuMemDisabled", "description": "With cuMem disabled, rcclSymKGetInfo falls back to the real ReduceScatter backend and never claims SYM", "test_filter": "CollImplInfo.ReduceScatterSymkNotReportedWhenCuMemDisabled"},
+        {"name": "ProfilerMultiPlugin", "description": "Verify independent plugin masks, contexts and parent handles with each plugin receiving child events", "test_filter": "ProfilerMultiPlugin.*"},
         {"name": "NonuniformHostLayout.DuplicateGpuAfterNonuniformHost", "description": "NCCL 71ef2f4: init peer checks run for every rank after hosts turn out nonuniform", "test_filter": "NonuniformHostLayout.DuplicateGpuAfterNonuniformHost"},
         {"name": "NonuniformHostLayout.DuplicateGpuUniformHosts", "description": "Duplicate GPU on one host is refused with uniform hosts", "test_filter": "NonuniformHostLayout.DuplicateGpuUniformHosts"},
         {"name": "InspectorUserTag.WritesCollRecords", "description": "Verify the Inspector plugin writes coll_perf records for AllReduces issued with a per-call profiler tag", "test_filter": "InspectorUserTag.WritesCollRecords"},
@@ -4093,6 +4127,30 @@
           "test_filter": "DdaIpcMPI_IndexData.ReduceScatter*"
         },
         {
+          "name": "DDA_IpcBroadcastLLIndexData_8Ranks",
+          "description": "DDA Broadcast LL one-shot over the IPC scratch at the arch table caps, and its banks are not misread from stale Simple staging; needs RCCL_DDA_LL and RCCL_DDA_LL_THRESHOLD unset",
+          "test_filter": "DdaIpcMPI_IndexData.BroadcastLL*:DdaIpcMPI_IndexData.LLIgnoresStaleSimpleScratch:DdaIpcMPI_IndexData.InitSetsLLEpochCells"
+        },
+        {
+          "name": "DDA_IpcBroadcastLL_8Ranks",
+          "description": "DDA Broadcast LL one-shot over the IPC scratch: every root, in-place, unaligned and back-to-back calls up to the LL cap; the caps are cached per process",
+          "test_filter": "DdaMPI_BroadcastLL.*",
+          "env_variables": {
+            "UT_DDA_FABRIC_REQUIRE_INIT": "1",
+            "RCCL_DDA_BC": "1",
+            "RCCL_DDA_LL_THRESHOLD": "262144",
+            "RCCL_DDA_LL128_THRESHOLD": "4194304"
+          }
+        },
+        {
+          "name": "DDA_IpcLLOneShots_8Ranks",
+          "description": "DDA IPC LL one-shot AllReduce and ReduceScatter over the IPC LL region, interleaved with Broadcast LL and graph replays, plus AllReduce, ReduceScatter and Broadcast LL revoke while a peer flag is pending; the IPC LL cap is cached per process and leaves Broadcast at its table cap",
+          "test_filter": "DdaIpcMPI_LL.*:RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcLLAllReduce:RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcLLReduceScatter:RevokeDdaIpcMPITest.IncompleteCollective_DdaIpcLLBroadcast",
+          "env_variables": {
+            "RCCL_DDA_IPC_LL_THRESHOLD": "2097152"
+          }
+        },
+        {
           "name": "DDA_IpcCommLifecycle_8Ranks",
           "description": "DDA IPC must come up, with no HIP error pending, on communicators created after another one is destroyed; needs cuMem, which is cached per process",
           "test_filter": "DdaIpcMPI_CommLifecycle.*",
@@ -6455,6 +6513,12 @@
     }
   },
   "test_suites": [
+    {
+      "name": "DDA IPC Mixed Scratch - Eight Ranks",
+      "description": "Real mixed-collective calls with banking explicitly enabled and disabled on one node",
+      "config": "dda_ipc_banked_mixed",
+      "enabled": true
+    },
     {
       "name": "NET - Device Count Mismatch (AICOMRCCL-1213)",
       "description": "Per-rank Net device-count mismatch detection and NCCL_IGNORE_NET_MISMATCH abort (single node, 2 ranks)",

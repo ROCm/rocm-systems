@@ -158,6 +158,12 @@ const char* ncclProtoToString(int proto) {
   }
 }
 
+// Transport of a DDA LL launch: the fabric handler (gfx1250) or the single-node IPC handler (gfx942, gfx950).
+// Same rule as nccl_dda_detail::ddaLLOnIpc().
+static const char* rcclDdaLLTransport(const ncclComm* comm) {
+  return comm->ddaFabricMemHandler == nullptr ? "IPC" : "fabric";
+}
+
 // Steps must match the slice layout that device/{all_gather,all_reduce,reduce_scatter}.h pick from rcclUseOneSlice.
 static void rcclRingSimpleSteps(const ncclComm* comm, ncclFunc_t func, int* chunkSteps, int* sliceSteps) {
   int singleNodeSliceSteps;
@@ -476,8 +482,8 @@ ncclResult_t ncclAllGather_impl(const void* sendbuff, void* recvbuff, size_t sen
   switch (decision.algo) {
   case RCCL_DDA_FABRIC_LL:
     INFO(NCCL_COLL,
-         "AllGather: taking DDA fabric LL path: nRanks=%d nNodes=%d sendcount=%zu datatype=%d totalBytes=%zu",
-         comm->nRanks, comm->nNodes, sendcount, (int)datatype, msgSize);
+         "AllGather: taking DDA LL path: transport=%s nRanks=%d nNodes=%d sendcount=%zu datatype=%d totalBytes=%zu",
+         rcclDdaLLTransport(comm), comm->nRanks, comm->nNodes, sendcount, (int)datatype, msgSize);
     return rcclAddonLaunch(info, [&] {
       return ncclAllGatherDdaFabricLL(sendbuff, recvbuff, sendcount, datatype, comm, stream);
     });
@@ -886,8 +892,8 @@ ncclResult_t ncclAllReduce_impl(const void* sendbuff, void* recvbuff, size_t cou
     return ceRet;
   }
   case RCCL_DDA_FABRIC_LL:
-    INFO(NCCL_COLL, "AllReduce: taking DDA fabric LL path: nRanks=%d nNodes=%d count=%zu datatype=%d bytes=%zu",
-         comm->nRanks, comm->nNodes, count, (int)datatype, count * ncclTypeSize(datatype));
+    INFO(NCCL_COLL, "AllReduce: taking DDA LL path: transport=%s nRanks=%d nNodes=%d count=%zu datatype=%d bytes=%zu",
+         rcclDdaLLTransport(comm), comm->nRanks, comm->nNodes, count, (int)datatype, count * ncclTypeSize(datatype));
     return rcclAddonLaunch(info, [&] {
       return ncclAllReduceDdaFabricLL(sendbuff, recvbuff, count, datatype, op, comm, stream, info.decision.ddaCap);
     });
@@ -1006,8 +1012,8 @@ ncclResult_t ncclBroadcast_impl(const void* sendbuff, void* recvbuff, size_t cou
 
   switch (decision.algo) {
   case RCCL_DDA_FABRIC_LL:
-    INFO(NCCL_COLL, "Broadcast: taking DDA LL path: nRanks=%d root=%d count=%zu datatype=%d bytes=%zu", comm->nRanks,
-         root, count, (int)datatype, count * ncclTypeSize(datatype));
+    INFO(NCCL_COLL, "Broadcast: taking DDA LL path: transport=%s nRanks=%d root=%d count=%zu datatype=%d bytes=%zu",
+         rcclDdaLLTransport(comm), comm->nRanks, root, count, (int)datatype, count * ncclTypeSize(datatype));
     return rcclAddonLaunch(info, [&] {
       return ncclBroadcastDdaFabricLL(sendbuff, recvbuff, count, datatype, root, comm, stream);
     });
@@ -1360,8 +1366,10 @@ ncclResult_t ncclReduceScatter_impl(const void* sendbuff, void* recvbuff, size_t
     return ceRet;
   }
   case RCCL_DDA_FABRIC_LL:
-    INFO(NCCL_COLL, "ReduceScatter: taking DDA fabric LL path: nRanks=%d nNodes=%d recvcount=%zu datatype=%d bytes=%zu",
-         comm->nRanks, comm->nNodes, recvcount, (int)datatype, recvcount * ncclTypeSize(datatype));
+    INFO(NCCL_COLL,
+         "ReduceScatter: taking DDA LL path: transport=%s nRanks=%d nNodes=%d recvcount=%zu datatype=%d bytes=%zu",
+         rcclDdaLLTransport(comm), comm->nRanks, comm->nNodes, recvcount, (int)datatype,
+         recvcount * ncclTypeSize(datatype));
     return rcclAddonLaunch(info, [&] {
       return ncclReduceScatterDdaFabricLL(sendbuff, recvbuff, recvcount, datatype, op, comm, stream);
     });
