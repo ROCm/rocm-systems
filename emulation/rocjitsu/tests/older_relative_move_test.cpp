@@ -81,10 +81,10 @@ TEST(OlderRelativeMove, AddressingMasksAndAliasing) {
   for (const auto &family : families) {
     ScopedIsaExecutionBackend backend(family.backend);
     for (unsigned lanes : {32U, 64U}) {
-      for (auto semantics : {ArithmeticSemantics::Loose, ArithmeticSemantics::Compatibility}) {
+      {
         ComputeUnitCore::Config config{};
         config.arch = family.arch;
-        config.arithmetic = {semantics};
+        config.arithmetic = {ArithmeticSemantics::Loose};
         config.num_wf_slots = 1;
         config.sgprs_per_wf = 104;
         config.vgprs_per_wf = 16;

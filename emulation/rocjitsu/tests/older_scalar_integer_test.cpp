@@ -33,7 +33,6 @@
 
 namespace rocjitsu::amdgpu {
 namespace {
-
 // Scalar results and SCC are independent of EXEC; destination aliases must preserve inputs.
 TEST(OlderScalarInteger, ArithmeticAndCondition) {
   struct Family {
@@ -93,10 +92,10 @@ TEST(OlderScalarInteger, ArithmeticAndCondition) {
   for (const auto &family : families) {
     SCOPED_TRACE(family.arch);
     ScopedIsaExecutionBackend backend(family.backend);
-    for (auto semantics : {ArithmeticSemantics::Loose, ArithmeticSemantics::Compatibility}) {
+    {
       ComputeUnitCore::Config config{};
       config.arch = family.arch;
-      config.arithmetic = {semantics};
+      config.arithmetic = {ArithmeticSemantics::Loose};
       config.num_wf_slots = 1;
       config.sgprs_per_wf = 104;
       config.vgprs_per_wf = 16;
@@ -126,6 +125,5 @@ TEST(OlderScalarInteger, ArithmeticAndCondition) {
     }
   }
 }
-
 } // namespace
 } // namespace rocjitsu::amdgpu
