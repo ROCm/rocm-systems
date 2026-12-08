@@ -185,6 +185,11 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 - `rdc_policy_get()` with NULL `policies` returns `RDC_ST_BAD_PARAMETER`. It crashed when the group had a policy.
 
+- With `rdcd`, `rdc_group_field_get_info()` returns `RDC_FI_INVALID` for a field that the client does not know, such as one that a newer `rdcd` added.
+  - `rdci fieldgroup -i` and `-l` show such a field as 0, and `rdci dmon -f` shows it as `INVALID` with `N/A` values.
+
+- With `rdcd`, `rdc_field_get_latest_value()` and `rdc_field_get_value_since()` return `RDC_ST_CLIENT_ERROR` for a value of another field than the one requested.
+
 - `rdc_job_get_stats()` and `rdc_policy_get()` with `rdcd` no longer report more GPUs, processes, or policies than the `rdcd` reply carries, or read past the entries it carries.
 
 - `rdci topo` and `rdc_device_topology_get()` now report the links of the requested GPU. They reported links between other GPU pairs, which showed the wrong link types on systems where GPU pairs are not all linked the same way, such as XGMI hives joined by PCIe.
