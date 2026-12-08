@@ -6,7 +6,7 @@
 
 * Added a Host backend that enables file I/O using host memory. `hipFileBufRegister` now accepts host memory. Only `hipFileRead()` and `hipFileWrite()` accept a host buffer; `hipFileReadAsync()` and `hipFileWriteAsync()` return `hipFileAsyncNotSupported` for one.
 * The fastpath now accepts NFS mounts using `proto=rdma` or `proto=rdma6` by default. On these mounts, `ais-check` reports `yes*` when its direct I/O probe succeeds.
-* MD and LVM software RAID arrays running pass-through personalities whose member devices are all NVMe are now fastpath capable, and `ais-check` reports them as such.
+* MD and LVM software RAID arrays are now Fastpath capable when they run a pass-through personality, and all member devices are NVMe. `ais-check` reports them as such.
 * Added the `HIPFILE_DEVICE_STREAM_POOL_SIZE` environment variable, which sets the number of streams in the per-GPU pool that fallback I/O uses for its device copies. The default is 4; setting it to 0 selects the default.
 * Added NIXL to the [Frameworks and applications using hipFile](https://rocm.docs.amd.com/projects/hipFile/en/latest/reference/hipFile-integrations.html#frameworks-and-applications-using-hipfile) documentation. NIXL AIS storage backend moves data directly between GPU memory and files on ROCm using `hipFileRead()` and `hipFileWrite()`.
 * Added the `HIPFILE_WERROR` CMake option, which makes the build treat compiler warnings in hipFile's own targets (the library, tests, examples, and tools) as errors, but not warnings in third-party code. It defaults to `OFF`. It sets CMake's `COMPILE_WARNING_AS_ERROR` target property, so `cmake --compile-no-warning-as-error` overrides it.
@@ -173,7 +173,7 @@
 ### Removed
 
 * The rocFile library has been completely removed and the code is now a part of hipFile.
-* The hipify patch was removed. hipify with hipFile support can be obtained from the main HIPIFY repo at <https://github.com/ROCm/HIPIFY>. The `amd-develop` branch has hipFile support, but this has not been officially released yet.
+* The hipify patch was removed. hipify with hipFile support can be obtained from the main [HIPIFY repo](https://github.com/ROCm/HIPIFY). The `amd-develop` branch includes the hipFile support, and will be officially available in the upcoming ROCm release.
 * The `AIS_USE_INTEGER_SANITIZER` CMake option has been removed. Use the `AIS_USE_SANITIZERS` option instead.
 * Support for GNU sanitizers has been dropped in this release.
 

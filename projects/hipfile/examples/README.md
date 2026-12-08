@@ -7,7 +7,7 @@ results with an FNV-1a hash and print `OK …` on success.
 Most examples move data through the GPU on hipFile's fast path, which opens
 files with `O_DIRECT`; running them as written therefore requires an AMD GPU
 supported by ROCm and source/destination paths on an `O_DIRECT`-capable filesystem
-(ext4 mounted `data=ordered`, xfs, or NFS over RDMA). `O_DIRECT` is not a hipFile
+(ext4 mounted `data=ordered`, XFS, or NFS over RDMA). `O_DIRECT` is not a hipFile
 requirement, though — files can be registered without it and routed through the
 POSIX compat path (see `basics/no-odirect-write`). Verify fast-path support with
 `/opt/rocm/bin/ais-check`. The `api/` examples are the exception — they only
@@ -129,7 +129,7 @@ dd if=/dev/urandom of=input.bin bs=1M count=1
 ```
 
 The input and output paths must live on an `O_DIRECT`-capable filesystem
-(ext4 mounted `data=ordered`, xfs, or NFS over RDMA); verify with
+(ext4 mounted `data=ordered`, XFS, or NFS over RDMA); verify with
 `/opt/rocm/bin/ais-check`:
 
 ```bash
@@ -207,7 +207,7 @@ compile-time `#define`s documented at the top of each `.cpp`.
 ### Running
 
 Both paths must live on an `O_DIRECT`-capable filesystem (ext4 mounted
-`data=ordered`, xfs, or NFS over RDMA); verify with `/opt/rocm/bin/ais-check`:
+`data=ordered`, XFS, or NFS over RDMA); verify with `/opt/rocm/bin/ais-check`:
 
 ```bash
 cd build

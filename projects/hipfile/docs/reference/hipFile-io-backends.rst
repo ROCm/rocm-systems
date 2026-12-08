@@ -37,7 +37,7 @@ it won't be retried.
 
    If the ``HIPFILE_FORCE_COMPAT_MODE`` environment variable is set to ``true``, the fastpath backend will never be used and all I/O will go through the fallback backend.
 
-Fastpath will only return 100 if the file was open with ``O_DIRECT``
+Fastpath will only return 100 if the file was opened with ``O_DIRECT``
 and if the destination or the source of the transfer is device
 memory. ``hipFileHandleRegister()`` only accepts regular files and block
 devices, and returns ``hipFileInvalidFileType`` for any other type of file. If
@@ -67,7 +67,7 @@ when:
   open one at registration, but if the file or file system doesn't support
   ``O_DIRECT``, fastpath can't service any requests for that file.
 - The file is a regular file on a file system other than ext4 with ordered
-  journaling, XFS, or NFS over RDMA, and ``HIPFILE_UNSUPPORTED_FILE_SYSTEMS``
+  journaling, XFS, or NFS over RDMA, and ``HIPFILE_UNSUPPORTED_FILE_SYSTEMS``D
   isn't set to ``true``.
 - The buffer isn't ``hipMemoryTypeDevice``. Both fastpath and fallback require
   device memory. Non-device buffers cause both backends to reject the request.

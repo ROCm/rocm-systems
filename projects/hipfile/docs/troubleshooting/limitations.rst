@@ -17,24 +17,24 @@ implement AMD Infinity Storage.
 
 hipFile also requires a direct path from the GPU to the storage device. A
 block-backed filesystem must reside on an NVMe device or its partition,
-or be stacked on it through LVM or MD software RAID. For NVMe-oF, use the
-RDMA transport described in :doc:`/how-to/setup-nvmeof`. Any
-other interposing block layer between the filesystem and the device breaks the
-direct path and forces a fallback to compatibility mode. This includes, but is
-not limited to:
+or be stacked on it through LVM or MD software RAID. Alternatively,
+for storage accessed over NVMe-oF, use the RDMA transport described in
+:doc:`/how-to/setup-nvmeof`. Any other interposing block layer between the
+filesystem and the device breaks the direct path and forces a fallback to
+compatibility mode. This includes, but is not limited to:
 
 - multipath
 - dm-crypt (encrypted volumes)
 - parity RAID (RAID 4, RAID 5, RAID 6), whether MD or LVM RAID
 - loopback devices
 
-NFS mounts must be mounted with proto=rdma or proto=rdma6 and used a hardware
-RDMA NIC.
+NFS mounts must be mounted with ``proto=rdma`` or ``proto=rdma6`` and use
+a hardware RDMA NIC.
 
 LVM logical volumes
 ===================
 
-LVM (Logical Volume Manager) volumes are supported for the fastpath when their
+Logical Volume Manager (LVM) volumes are supported for the fastpath when their
 underlying physical volumes are all NVMe devices. A volume whose physical
 volumes include any non-NVMe or multipath device falls back to compatibility
 mode.

@@ -33,10 +33,10 @@ includes a table of mounted volumes and a summary block.
 When run with the verbose option, a list of discovered HIP runtime libraries is
 also included in the output.
 
-The mounted volumes table indicates whether hipFile can use fastpath with
-each mount point. Each row in the table describes one block-backed or NFS
-mount. Pseudo file systems are omitted. A ``HIPFILE`` result of ``yes`` or
-``yes*`` satisfies the volume check.
+The mounted volumes table indicates whether hipFile can use Fastpath with
+each mount point. Each row in the table describes one block-backed or Network
+File System (NFS) mount. Pseudo file systems are omitted. A ``HIPFILE``
+result of ``yes`` or ``yes*`` satisfies the volume check.
 
 For example, this table shows that ``/``, ``/home``, ``/data``, and
 ``/mnt/raid10`` are eligible for fastpath, while ``/mnt/raid5`` and
@@ -55,24 +55,25 @@ For example, this table shows that ``/``, ``/home``, ``/data``, and
    /mnt/nfs     nfs4            192.168.2.10:/mnt/nfs  nfs      yes       yes*
    * NFS requires a hardware RDMA NIC
 
-For the block-backed mounts shown above, the columns have the following
-meanings.
+For the mounts shown above, the columns mean the following:
 
 | ``MOUNTPOINT``: Location where the file system is mounted.
-| ``FSTYPE``: The file system type. For block-backed mounts, hipFile's fastpath
+| ``FSTYPE``: The file system type. For block-backed mounts, hipFile's Fastpath
   accepts only ``xfs`` or ``ext4`` with ``data=ordered`` journaling. When ext4
   uses the default mode, ``ais-check`` labels it ``ext4 (ordered)``. NFS mounts
-  require proto=rdma or proto=rdma6 and a hardware RDMA NIC.
+  must be mounted with proto=rdma or proto=rdma6 and use a hardware RDMA NIC.
 | ``DEVICE``: The underlying block device.
-| ``BACKING``: The type of block device that backs the mount. For example
-  ``nvme``, ``lvm``, ``md``, or ``mpath``. Direct NVMe backing is required,
-  either raw or through LVM logical volumes and non-parity MD RAID arrays
-  whose member devices are all NVMe.
+| ``BACKING``: The type of block device or remote protocol that backs the
+  mount. For example ``nvme``, ``lvm``, ``md``, ``mpath`` or ``nfs``. Direct
+  NVMe backing is required for block-backed mounts, either raw or through LVM
+  logical volumes and non-parity MD RAID arrays whose member devices are all
+  NVMe. NFS mounts show ``nfs``.
 | ``O_DIRECT``: Whether an ``O_DIRECT`` open succeeded on the volume.
-| ``HIPFILE``: Will be "yes" when the file system qualifies, the backing
+| ``HIPFILE``: Will be ``yes`` when the file system qualifies, the backing
   is direct NVMe (raw, or LVM or a non-parity MD RAID array on NVMe), and
-  ``O_DIRECT`` works. Will be "no" otherwise.
-
+  ``O_DIRECT`` works. For an NFS mount using ``proto=rdma`` or ``proto=rdma6``,
+  it will be ``yes*``, meaning Fastpath is available only if the client also
+  has a hardware RDMA NIC. Will be ``no`` otherwise.
 
 For ``lvm`` and ``md`` backing, ``ais-check`` follows the block stack and
 reports the volume as capable only when every layer is an LVM target or an
