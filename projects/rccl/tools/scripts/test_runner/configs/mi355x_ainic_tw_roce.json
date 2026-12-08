@@ -624,6 +624,40 @@
       ]
     },
 
+    "a2a_net_peer_envelope": {
+      "extends": "gtest_base",
+      "timeout": 300,
+      "description": "AlltoAll NET receive-peer hint envelope (comm->p2pA2a{Min,Max}Peers) on a real two-node communicator. The host microtests build the comm state by hand and cannot see rank agreement, which is the property that matters: the envelope is a per-connection hint, so both ends must resolve the same pair. Also runs a real AlltoAll over the NET path on the communicator that carries it. No bandwidth assertion: every in-tree setNetAttr is a no-op stub, so the hint cannot move throughput on an in-tree path.",
+      "tests": [
+        {
+          "name": "A24_A2aEnvelope_PositiveOrderedAndAgreedAcrossRanks",
+          "description": "With real NET peers the envelope is positive, min <= max, bounded by the rank count, and identical on every rank.",
+          "test_filter": "A2aNetPeerEnvelopeMPITest.MultiNode_EnvelopeIsPositiveOrderedAndAgreedAcrossRanks"
+        },
+        {
+          "name": "A24_A2aEnvelope_AlltoAllStillCorrect",
+          "description": "The collective the hint exists for runs correctly over the NET path on the communicator carrying the envelope.",
+          "test_filter": "A2aNetPeerEnvelopeMPITest.MultiNode_CommunicatorWithEnvelopeRunsAlltoAllCorrectly"
+        }
+      ]
+    },
+
+    "a2a_net_peer_envelope_single_node": {
+      "extends": "gtest_base",
+      "num_ranks": 2,
+      "num_nodes": 1,
+      "num_gpus": 2,
+      "timeout": 180,
+      "description": "Single-node arm of the same feature: with no NET peers in any epoch, ncclP2pSchedule's INT_MAX seed must collapse to 0 rather than leak out as the minimum. Needs exactly one node, so it is its own suite.",
+      "tests": [
+        {
+          "name": "A24_A2aEnvelope_SingleNodeCollapsesToZero",
+          "description": "No epoch has NET peers, so both ends of the envelope read 0.",
+          "test_filter": "A2aNetPeerEnvelopeMPITest.SingleNode_NoNetPeers_EnvelopeCollapsesToZero"
+        }
+      ]
+    },
+
     "qpshare_base": {
       "extends": "gtest_base",
       "timeout": 600,
@@ -2021,6 +2055,8 @@
     { "config": "host_api_rma_disable_proxy",     "enabled": true },
     { "config": "a_fault_inject_multithread", "enabled": true, "smoke": true },
     { "config": "a_fault_recovery_nightly",   "enabled": true },
+    { "config": "a2a_net_peer_envelope",             "enabled": true, "smoke": true },
+    { "config": "a2a_net_peer_envelope_single_node", "enabled": true, "smoke": true },
 
     { "config": "ib_baseline",           "enabled": true, "smoke": true },
     { "config": "cast_alltoall_full",    "enabled": true, "smoke": true },
