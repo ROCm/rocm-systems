@@ -327,12 +327,10 @@ Fallback::enqueueAsyncIo(IoType type, std::shared_ptr<IFile> file, std::shared_p
         }
         op->committed = true;
         Context<Hip>::get()->hipLaunchHostFunc(op->stream->getHipStream(), async_io_cleanup, op.get());
-        op->markSubmitted();
     }
     catch (...) {
         // The op can't complete. Stop it, so that the stages already queued do no IO and leave the
-        // caller's memory alone. On a stream held by wait values, no file IO has started yet. On other
-        // streams, the chunks that ran before the failure have already been transferred.
+        // caller's memory alone. The chunks that ran before the failure have already been transferred.
         op->abandon();
         // If something threw, still try to enqueue cleanup function
         try {
