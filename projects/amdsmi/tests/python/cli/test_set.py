@@ -41,7 +41,8 @@ class TestSet(TestCliBase):
 
     def test_one_document(self):
         """set on every GPU prints one JSON or CSV document."""
-        # The library rejects policy 99 on every GPU, so nothing changes.
+        # The driver rejects policy ids >= 5, and GPUs without pm_policy/soc_pstate
+        # report NOT_SUPPORTED, so nothing changes.
         self.common.print_func_name("")
         self.common.print(f"{self.tab}### amd-smi set (one document)")
         self._check_one_document("set --soc-pstate 99")

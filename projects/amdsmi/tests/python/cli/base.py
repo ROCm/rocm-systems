@@ -1378,10 +1378,10 @@ class TestCliBase(unittest.TestCase):
         """Check ``amd-smi {args} --gpu all`` prints one JSON or CSV document for every GPU.
 
         Runs --json and --csv, each to stdout and to a --file, and checks the
-        document lists every GPU in ``list_data`` once, in order. The commands are
-        chosen because they print no prompt or warning on stdout, which would break
-        the document. These do, so they are left out: --fan, --memory-partition,
-        --mem-carveout, --gtt and --compute-partition.
+        document lists every GPU in ``list_data`` once, in order. Options that print
+        a prompt or warning on stdout would break the document, so they are not
+        used: --fan, --memory-partition, --mem-carveout and --gtt.
+        --compute-partition is left out because it changes partition state.
         """
         gpu_ids = [entry["gpu"] for entry in self.list_data]
         tmp_dir = tempfile.mkdtemp(prefix="amdsmi_one_document_")
@@ -1396,14 +1396,15 @@ class TestCliBase(unittest.TestCase):
                     cmd += f" --file {path} --overwrite"
                 with self.subTest(variant=variant):
                     self.common.print(f"{self.tab}{cmd}")
-                    (_rc, text, _std_err) = self.util.RunCmdSync(cmd)
+                    (rc, text, std_err) = self.util.RunCmdSync(cmd)
                     if to_file:
                         text = None
                         if os.path.exists(path):
                             with open(path, "r", encoding="utf-8") as fin:
                                 text = fin.read()
                     error = _one_document_error(text, output_format, gpu_ids)
-                    self.assertIsNone(error, f"Command '{cmd}': {error}")
+                    if error is not None:
+                        self.fail(f"Command '{cmd}' (rc={rc}): {error}; stderr {std_err!r}")
 
     def _profile_supported(self, gpu_index, explicit_gpu, profile=None):
         """Whether `amd-smi static --profile` lists *profile* on the target devices.
