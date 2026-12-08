@@ -296,7 +296,11 @@ __device__ __forceinline__ T uncached_load(T* src) {
   static_assert(sizeof(T) == 1 || sizeof(T) == 2 || sizeof(T) == 4 ||
                 sizeof(T) == 8 || sizeof(T) == 16,
                 "uncached_load only supports 1/2/4/8/16-byte types");
-  return AsmAccess<T, CachePolicy::SystemScope>::load(src);
+  T val = AsmAccess<T, CachePolicy::SystemScope>::load(src);
+  // Compiler-only acquire (emits no instructions): accesses after a poll on
+  // this value can't be hoisted above it or forwarded across the wait loop.
+  __atomic_signal_fence(__ATOMIC_ACQUIRE);
+  return val;
 }
 
 }  // namespace rocshmem
