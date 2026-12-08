@@ -29,7 +29,7 @@
 #include "rocjitsu/vm/amdgpu/l2_cache.h"
 #include "rocjitsu/vm/amdgpu/wavefront.h"
 
-#include "util/simd.h"
+#include "util/simd_control.h"
 
 #include <array>
 #include <cstdint>

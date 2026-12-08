@@ -1311,6 +1311,12 @@ fn read_node(
                                 _,
                             ) => Some(crate::topology::GpuCopyTransport::User),
                             (Some(GpuSdmaDialect::Gfx1200), Some((7, 0, 1)))
+                                if cfg!(target_arch = "x86_64")
+                                    && target_profile == GpuTargetProfile::Gfx1201 =>
+                            {
+                                Some(crate::topology::GpuCopyTransport::PreferUser)
+                            }
+                            (Some(GpuSdmaDialect::Gfx1200), Some((7, 0, 1)))
                             | (Some(GpuSdmaDialect::Gfx1250), Some((7, 1, 0))) => {
                                 Some(crate::topology::GpuCopyTransport::Kernel)
                             }
