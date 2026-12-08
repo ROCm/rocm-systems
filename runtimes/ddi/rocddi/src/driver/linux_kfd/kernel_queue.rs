@@ -524,6 +524,135 @@ mod tests {
 
     #[test]
     #[allow(clippy::unwrap_used)]
+    fn setup_retains_the_render_vm_only_for_unconfirmed_native_ownership() {
+        use drm::TestCall::*;
+
+        for (calls, retained) in [
+            (vec![FailCreateSyncobj(errno::ENOMEM)], false),
+            (vec![FailCreateSyncobj(errno::EFAULT)], true),
+            (
+                vec![
+                    CreateSyncobj(7),
+                    FailCreateContext(errno::ENOMEM),
+                    DestroySyncobj,
+                ],
+                false,
+            ),
+            (
+                vec![
+                    CreateSyncobj(7),
+                    FailCreateContext(errno::EFAULT),
+                    DestroySyncobj,
+                ],
+                true,
+            ),
+            (
+                vec![
+                    CreateSyncobj(7),
+                    CreateContext(5),
+                    WaitSubmission(Ok(false)),
+                    DestroyContext,
+                    DestroySyncobj,
+                ],
+                false,
+            ),
+        ] {
+            let vm = scripted_vm();
+            let before = Shared::strong_count(&vm);
+            drm::with_script(calls, || {
+                assert!(KfdKernelQueue::create(vm.clone(), KernelQueueFormat::Pm4).is_err());
+            });
+            assert_eq!(Shared::strong_count(&vm), before + usize::from(retained));
+        }
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn rejected_commands_leave_the_slot_reusable_until_device_loss() {
+        use drm::TestCall::*;
+
+        drm::with_script(
+            [
+                CreateSyncobj(7),
+                CreateContext(5),
+                WaitSubmission(Ok(true)),
+                Submit(Err(errno::ENOMEM)),
+                Submit(Ok(1)),
+                WaitSubmission(Ok(true)),
+                Submit(Err(errno::ENODEV)),
+                DestroyContext,
+                DestroySyncobj,
+            ],
+            || {
+                let mut queue =
+                    KfdKernelQueue::create(scripted_vm(), KernelQueueFormat::Pm4).unwrap();
+                for (device_address, byte_length) in [
+                    (0, 4),
+                    (1, 4),
+                    (4, 0),
+                    (4, 3),
+                    (u64::MAX - 3, 4),
+                    (4, 1_u64 << 32),
+                ] {
+                    assert_eq!(
+                        queue
+                            .submit(KernelCommand {
+                                device_address,
+                                byte_length
+                            })
+                            .unwrap_err()
+                            .kind(),
+                        ErrorKind::InvalidArgument
+                    );
+                }
+                let command = KernelCommand {
+                    device_address: 0x1000,
+                    byte_length: 4,
+                };
+                assert_eq!(
+                    queue
+                        .submit(command)
+                        .unwrap_err()
+                        .native_status()
+                        .unwrap()
+                        .errno_code(),
+                    Some(errno::ENOMEM)
+                );
+                assert_eq!(queue.status().terminal, None);
+                assert_eq!(queue.submit(command).unwrap(), 1);
+                for unknown in [0, 2] {
+                    assert_eq!(
+                        queue.wait(unknown, 0, 0).unwrap_err().kind(),
+                        ErrorKind::InvalidArgument
+                    );
+                }
+                assert_eq!(
+                    queue.wait(1, u64::MAX, 0).unwrap(),
+                    KernelQueueWait::Retired
+                );
+                assert_eq!(
+                    queue
+                        .submit(command)
+                        .unwrap_err()
+                        .native_status()
+                        .unwrap()
+                        .errno_code(),
+                    Some(errno::ENODEV)
+                );
+                let status = queue.status();
+                assert_eq!(status.terminal, Some(ErrorKind::DeviceLost));
+                assert_eq!(status.retired_submission, 1);
+                assert_eq!(
+                    queue.submit(command).unwrap_err().kind(),
+                    ErrorKind::DeviceLost
+                );
+                queue.destroy().unwrap();
+            },
+        );
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
     fn targeted_sdma_submission_uses_the_selected_drm_ring() {
         let vm = scripted_vm();
         drm::with_script(

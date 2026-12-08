@@ -203,15 +203,27 @@ fn linear_surface_layout(
     })
 }
 
-/// Limits the mip count to the surface dimensions and descriptor.
-pub(super) fn maximum_mip_levels(descriptor: HsaExtImageDescriptor, surface: Layout) -> usize {
+/// A level count beyond the last 1-texel level is an invalid HSA argument.
+/// Array layers never shrink, so they cannot extend the chain.
+pub(super) fn validate_mip_levels(
+    descriptor: HsaExtImageDescriptor,
+    surface: Layout,
+    levels: usize,
+) -> Result<(), Status> {
     let maximum_dimension = match descriptor.geometry {
-        0 | 3 => surface.width,
+        0 | 3 | 5 => surface.width,
         1 | 4 | 6 | 7 => surface.width.max(surface.height),
         2 => surface.width.max(surface.height).max(surface.slices),
-        _ => 0,
+        _ => return Err(IMAGE_SIZE_UNSUPPORTED),
     };
-    (usize::BITS - maximum_dimension.leading_zeros()) as usize
+    let maximum = (usize::BITS - maximum_dimension.leading_zeros()) as usize;
+    if !(2..=maximum).contains(&levels) {
+        return Err(INVALID_ARGUMENT);
+    }
+    if descriptor.geometry == 5 {
+        return Err(IMAGE_SIZE_UNSUPPORTED);
+    }
+    Ok(())
 }
 
 /// Builds a native layout for the requested mip level chain.
@@ -243,12 +255,7 @@ pub(super) fn native_mip_layout(
             token,
         )
     };
-    if descriptor.mipmap_levels < 2
-        || descriptor.mipmap_levels > maximum_mip_levels(simple, surface)
-        || descriptor.geometry == 5
-    {
-        return Err(IMAGE_SIZE_UNSUPPORTED);
-    }
+    validate_mip_levels(simple, surface, descriptor.mipmap_levels)?;
     let config = device
         .gpu()
         .and_then(|gpu| gpu.surface_config())
@@ -365,6 +372,58 @@ mod tests {
                 2 => ResourceType::Texture3D,
                 _ => ResourceType::Texture2D,
             },
+        }
+    }
+
+    #[test]
+    fn mip_limit_follows_spatial_extents_through_the_last_texel() {
+        // Model successive halvings independently of the bit-count formula.
+        // Deliberately choose more array layers than spatial elements.
+        for (geometry, height, depth, array_size) in [
+            (0, 0, 0, 0),
+            (1, 13, 0, 0),
+            (2, 3, 17, 0),
+            (3, 0, 0, 128),
+            (4, 13, 0, 128),
+            (5, 0, 0, 0),
+            (6, 13, 0, 0),
+            (7, 13, 0, 128),
+        ] {
+            for width in [1, 2, 3, 7, 8, 9, 31, 32, 33] {
+                let desc = HsaExtImageDescriptor {
+                    geometry,
+                    width,
+                    height,
+                    depth,
+                    array_size,
+                    format: HsaExtImageFormat {
+                        channel_order: if geometry >= 6 { 18 } else { 1 },
+                        channel_type: 15,
+                    },
+                };
+                let format = descriptor::format(desc.format).unwrap();
+                let surface = descriptor::layout(desc, format, 0, 0).unwrap();
+                let mut extent = [width, height.max(1), depth.max(1)];
+                let mut levels = 1;
+                while extent != [1; 3] {
+                    extent = extent.map(|n| (n / 2).max(1));
+                    levels += 1;
+                    let expected = if geometry == 5 {
+                        Err(IMAGE_SIZE_UNSUPPORTED)
+                    } else {
+                        Ok(())
+                    };
+                    assert_eq!(validate_mip_levels(desc, surface, levels), expected);
+                }
+                assert_eq!(
+                    validate_mip_levels(desc, surface, levels + 1),
+                    Err(INVALID_ARGUMENT)
+                );
+                assert_eq!(
+                    validate_mip_levels(desc, surface, usize::MAX),
+                    Err(INVALID_ARGUMENT)
+                );
+            }
         }
     }
 

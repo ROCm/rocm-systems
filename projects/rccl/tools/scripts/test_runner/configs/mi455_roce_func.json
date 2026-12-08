@@ -2333,6 +2333,16 @@
           "name": "CollImplInfo.ReduceScatterSymkNotReportedWhenCuMemDisabled",
           "description": "With cuMem disabled, rcclSymKGetInfo falls back to the real ReduceScatter backend and never claims SYM",
           "test_filter": "CollImplInfo.ReduceScatterSymkNotReportedWhenCuMemDisabled"
+        },
+        {
+          "name": "InspectorUserTag.WritesCollRecords",
+          "description": "Verify the Inspector plugin writes coll_perf records for AllReduces issued with a per-call profiler tag",
+          "test_filter": "InspectorUserTag.WritesCollRecords"
+        },
+        {
+          "name": "InspectorUserTag.CollRecordsCarryUserTag",
+          "description": "Verify Inspector coll_perf records carry the per-call ncclCollConfig_t userProfilerTag as coll_user_tag (NCCL 2.32.6)",
+          "test_filter": "InspectorUserTag.CollRecordsCarryUserTag"
         }
       ]
     },
@@ -5241,7 +5251,11 @@
         {
           "name": "GIN_ReduceScatter_Symmetric",
           "description": "Symmetric-memory ReduceScatter (RailA2A_LsaLD) sum + avg; requires >=2 ranks/node across >=2 nodes",
-          "test_filter": "GinMPIDeviceTests.ReduceScatter_Symmetric*"
+          "test_filter": "GinMPIDeviceTests.ReduceScatter_Symmetric*",
+          "env_variables": {
+            "RCCL_SYM_K_MIN_BYTES": "0",
+            "RCCL_SYM_K_MAX_BYTES": "9223372036854775807"
+          }
         }
       ]
     },

@@ -61,11 +61,11 @@ enum MemPipelineTag : uint8_t {
   TENSOR_DMA = 4,
 };
 
-/// Host allocation policy for retired ordinary memory instructions. The six
-/// retained vectors in VectorMemState total at most 24 KiB per cache entry
-/// (6 MiB for 256 entries per CU), in addition to the fixed state/decoded object.
-/// Scalar states retain only the two translated buffers. Larger transfers still
-/// execute normally; their capacity is released at retirement.
+/// After synchronous completion, a CU can reuse one scalar and one vector
+/// state across ordinary memory instructions. The two cleared scalar buffers
+/// retain at most 8 KiB in total, and the six vector buffers at most 24 KiB.
+/// This limit applies only to retained capacity. Larger transfers still execute
+/// normally and release oversized buffers at retirement.
 constexpr size_t kMaxRetainedMemoryBufferBytes = 4096;
 
 template <typename Element> void clear_reusable_memory_buffer(std::vector<Element> &buffer) {

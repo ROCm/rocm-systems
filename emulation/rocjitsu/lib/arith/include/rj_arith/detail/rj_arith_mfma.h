@@ -85,6 +85,36 @@ static inline uint32_t rj_arith_mfma_a_source_lane(uint32_t lane, uint32_t cbsz,
   return (lane / group_size) * group_size + (abid % blocks) * width + (lane % width);
 }
 
+// gfx950 FP32 takes A from the first 16 lanes when the group exceeds Wave64.
+static inline uint32_t rj_arith_mfma_gfx950_f32_a_source_lane(uint32_t lane, uint32_t cbsz,
+                                                              uint32_t abid, uint32_t block_lanes) {
+  if (cbsz <= 4 && block_lanes > (64u >> cbsz)) {
+    return lane % 16u;
+  }
+  return rj_arith_mfma_a_source_lane(lane, cbsz, abid, block_lanes);
+}
+
+static inline uint32_t rj_arith_mfma_b_source_lane(uint32_t lane, uint32_t blgp) {
+  switch (blgp) {
+  case 1:
+    return lane % 32;
+  case 2:
+    return lane % 32 + 32;
+  case 3:
+    return (lane + 16) % 64;
+  case 4:
+    return lane % 16;
+  case 5:
+    return lane % 16 + 16;
+  case 6:
+    return lane % 16 + 32;
+  case 7:
+    return lane % 16 + 48;
+  default:
+    return lane;
+  }
+}
+
 // gfx908/gfx90a signed-byte MFMA: A/B use M*K*batch/256 VGPRs each,
 // C/D use M*M*batch/64. CBSZ/ABID/BLGP controls follow the encoded fields above.
 // gfx908 broadcasts across Wave64; gfx90a selects adjacent M-lane block groups.
@@ -278,9 +308,9 @@ int rj_arith_v_mfma_f32_16x16x4_f32_w64(uint64_t flags, uint64_t controls, uint3
 
 // MI350X (gfx950) FP32 MFMA: Compatibility and Loose retain fast SIMD reduction (ignoring
 // RJ_ARITH_FP16_OVFL and applying CDNA4 adjacent-block CBSZ/ABID broadcast with lane % 16
-// clamping when 1 << CBSZ > 64 / M). bit-exact modes additionally honor symmetric
-// FP32 input/output denormal flushing and MI350X NaN/0*Inf priority; split denormal flags
-// or CBSZ >= 5 return UNSUPPORTED_SEMANTICS in strict modes and fall back when allowed.
+// clamping when 1 << CBSZ > 64 / M). bit-exact modes additionally honor independent
+// FP32 input and output denormal flushing at each accumulation step and MI350X NaN/0*Inf
+// priority; CBSZ >= 5 returns UNSUPPORTED_SEMANTICS in strict modes and falls back when allowed.
 int rj_arith_v_mfma_f32_32x32x1_2b_f32_w64_gfx950(uint64_t flags, uint64_t controls,
                                                   uint32_t *const *d, const uint32_t *const *a,
                                                   const uint32_t *const *b,

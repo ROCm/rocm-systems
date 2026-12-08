@@ -157,12 +157,13 @@ fn resolves_undefined_kernel_descriptor_references() {
         assert_eq!((imported.group_size, imported.private_size), (0, 0));
 
         let mut image = [0_u8; 8];
-        assert_eq!(
+        let missing =
             apply_amdgpu_relocations(&bytes, object.layout(), 0x2000, 0x4000, &mut image, |_| {
                 None
-            }),
-            Err(crate::elf::Error::UndefinedSymbol)
-        );
+            })
+            .unwrap_err();
+        assert_eq!(missing, crate::elf::Error::UndefinedSymbol);
+        assert!(matches!(Error::from(missing), Error::UndefinedSymbol));
         let address = 0x1234_5678_0000;
         assert_eq!(
             apply_amdgpu_relocations(
@@ -310,4 +311,94 @@ fn rejects_incomplete_metadata_and_unrepresentable_alignment() {
     for value in [&b"\0"[..], b"\x18", b"\xd0\x80", b"\xcf\0\0\0\x01\0\0\0\0"] {
         assert!(invalid(&[METADATA, value].concat()));
     }
+}
+
+#[test]
+fn metadata_skips_extension_values_and_accepts_equivalent_records() {
+    // A top-level vendor array exercises binary, variable and fixed extension,
+    // float, nil and boolean values. Multi-byte lengths are big-endian.
+    let prefix = b"\xdf\0\0\0\x02\xa6vendor\xdc\0\x08\
+        \xc4\x01\xff\xc7\x02\x01ab\xd4\x01z\xca\0\0\0\0\
+        \xcb\0\0\0\0\0\0\0\0\xc0\xc2\xc3\
+        \xd9\x0eamdhsa.kernels\xdd\0\0\0\x02";
+    let record = b"\x83\xa7.symbol\xda\0\x11module::kernel.kd\
+        \xb5.kernarg_segment_size\x10\xb6.kernarg_segment_align";
+    let descriptor = [&prefix[..], record, b"\x40", record, b"\xd2\0\0\0\x40"].concat();
+    let bytes = with_metadata(&descriptor, true, 4);
+    let symbols = CodeObject::parse(&bytes)
+        .unwrap()
+        .symbols(SymbolTableOrder::RegularFirst)
+        .unwrap();
+    assert_eq!(symbols[0].kernarg_alignment, 64);
+
+    let conflicting = [&prefix[..], record, b"\x20", record, b"\x40"].concat();
+    let bytes = with_metadata(&conflicting, true, 4);
+    assert!(matches!(
+        CodeObject::parse(&bytes)
+            .unwrap()
+            .symbols(SymbolTableOrder::RegularFirst),
+        Err(Error::InvalidObject)
+    ));
+}
+
+#[test]
+fn metadata_requires_typed_unique_fields_and_one_complete_root() {
+    for descriptor in [
+        &b"\x90"[..],
+        b"\x81\0\x90",
+        b"\x81\xaeamdhsa.kernels\x80",
+        b"\x81\xaeamdhsa.kernels\x91\xc0",
+        b"\x81\xa1x\xc1",
+        b"\x80\xc0",
+    ] {
+        let bytes = with_metadata(descriptor, false, 4);
+        assert!(matches!(
+            CodeObject::parse(&bytes)
+                .unwrap()
+                .symbols(SymbolTableOrder::RegularFirst),
+            Err(Error::InvalidObject)
+        ));
+    }
+    // Add one duplicate to an otherwise complete record, keeping the
+    // values identical so only the repeated key makes the record invalid.
+    let record = b"\x81\xaeamdhsa.kernels\x91\x84\xa7.symbol\xa1a\
+        \xb5.kernarg_segment_size\x10\xb6.kernarg_segment_align\x10";
+    for duplicate in [
+        &b"\xa7.symbol\xa1a"[..],
+        b"\xb5.kernarg_segment_size\x10",
+        b"\xb6.kernarg_segment_align\x10",
+    ] {
+        let bytes = with_metadata(&[record.as_slice(), duplicate].concat(), true, 4);
+        assert!(matches!(
+            CodeObject::parse(&bytes)
+                .unwrap()
+                .symbols(SymbolTableOrder::RegularFirst),
+            Err(Error::InvalidObject)
+        ));
+    }
+    for section in [true, false] {
+        let mut bytes = with_metadata(b"\x80", section, 4);
+        // Truncate the enclosing NOTE extent before the first note header ends.
+        let header = bytes.len() - if section { 64 } else { 56 };
+        write_u64(&mut bytes, header + 32, 8);
+        assert!(matches!(
+            CodeObject::parse(&bytes)
+                .unwrap()
+                .symbols(SymbolTableOrder::RegularFirst),
+            Err(Error::InvalidObject)
+        ));
+    }
+}
+
+#[test]
+fn local_indirect_function_preserves_module_linkage() {
+    let mut bytes = gfx1201_code_object();
+    let variable = 448 + 2 * 24;
+    bytes[variable + 4] = SYMBOL_TYPE_AMDGPU_HSA_INDIRECT_FUNCTION;
+    let symbols = CodeObject::parse(&bytes)
+        .unwrap()
+        .symbols(SymbolTableOrder::RegularFirst)
+        .unwrap();
+    assert_eq!(symbols[1].kind, SymbolKind::IndirectFunction);
+    assert_eq!(symbols[1].linkage, SymbolLinkage::Module);
 }
