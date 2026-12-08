@@ -8,8 +8,6 @@
 #include "fp/fp64_round.h"
 #include "rj_arith/detail/rj_arith_common.h"
 
-#include <bit>
-
 namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE {
 
 // Classify A*B+C before numeric OMOD/CLAMP and before any aliased VGPR is written.
@@ -98,7 +96,7 @@ uint32_t fp64_arithmetic_causes(uint64_t flags, uint32_t exec, uint32_t encoded,
   }
   uint32_t causes = 0;
   for (uint32_t active = exec; active; active &= active - 1) {
-    const int lane = std::countr_zero(active);
+    const int lane = __builtin_ctz(active);
     uint64_t x = double_bits(fp64_input(a, lane, encoded));
     uint64_t y = double_bits(fp64_input(b, lane, encoded >> 1));
     uint64_t z = 0;
