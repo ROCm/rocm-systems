@@ -1954,6 +1954,87 @@ TEST(MemoryWaitExecutionTest, FormattedLoadsTrackRegisterLayoutInsteadOfMemoryFo
   }
 }
 
+// With SRAM ECC, a D16 load writes its whole destination dword, so the
+// unselected half is also pending until the wait. Without it, only the
+// selected half is.
+TEST(MemoryWaitExecutionTest, SramEccD16ResultsCoverTheWholeDword) {
+  struct Case {
+    rocjitsu::IsaFamily arch;
+    bool sram_ecc;
+    std::vector<uint32_t> words;
+    std::array<uint8_t, 2> bytes; // Pending bytes of v8 and v9 without SRAM ECC.
+  };
+  const auto vector = [](auto words) { return std::vector<uint32_t>(words.begin(), words.end()); };
+  const Case cases[] = {
+      {rocjitsu::IsaFamily::Cdna4,
+       true,
+       vector(cdna4::build_mubuf(cdna4::kBufferLoadShortD16Mubuf, {.vdata = 8, .soffset = 128})),
+       {0x3, 0}},
+      {rocjitsu::IsaFamily::Cdna4,
+       true,
+       vector(
+           cdna4::build_mubuf(cdna4::kBufferLoadFormatD16XyzMubuf, {.vdata = 8, .soffset = 128})),
+       {0xf, 0x3}},
+      {rocjitsu::IsaFamily::Cdna5,
+       true,
+       vector(cdna5::build_vglobal(cdna5::kGlobalLoadD16B16Vglobal,
+                                   {.saddr = 124, .vdst = 8, .vaddr = 0})),
+       {0x3, 0}},
+      {rocjitsu::IsaFamily::Rdna4,
+       false,
+       vector(rdna4::build_vglobal(rdna4::kGlobalLoadD16B16Vglobal,
+                                   {.saddr = 124, .vdst = 8, .vaddr = 0})),
+       {0x3, 0}},
+      {rocjitsu::IsaFamily::Rdna4,
+       false,
+       vector(rdna4::build_vbuffer(rdna4::kBufferLoadD16FormatXyzVbuffer,
+                                   {.soffset = rdna4::OPR_SREG_M0_NULL, .vdata = 8, .rsrc = 4})),
+       {0xf, 0x3}},
+  };
+  for (const auto &test : cases) {
+    SCOPED_TRACE(test.arch);
+    GpuMemory memory("sram_ecc_d16_memory");
+    L2Cache l2("sram_ecc_d16_l2");
+    ComputeUnitCore::Config config{};
+    config.arch = test.arch;
+    config.num_wf_slots = 1;
+    config.sgprs_per_wf = 128;
+    config.vgprs_per_wf = 32;
+    std::unique_ptr<ComputeUnitCore> cu;
+    ASSERT_NO_FATAL_FAILURE(
+        rocjitsu::test::initialize_compute_unit(cu, "sram_ecc_d16_cu", config, &memory, &l2));
+    auto *wf = cu->dispatch_wf(0, 0x100, 128, 32);
+    ASSERT_NE(wf, nullptr);
+    ASSERT_EQ(cu->sram_ecc(), test.sram_ecc);
+    wf->set_exec(1);
+    auto decoder = Decoder::create(config.arch);
+    util::StringDiagnostic error;
+    auto decoded = decoder->decode_window(test.words, 0, error.emitter());
+    ASSERT_TRUE(decoded.succeeded()) << error.message();
+    auto &inst = *decoded.value();
+    SCOPED_TRACE(inst.mnemonic());
+    auto &state = wf->ensure_memory_wait_scoreboard();
+    for (unsigned offset = 0; offset < test.bytes.size(); ++offset) {
+      const uint8_t pending = test.bytes[offset] && test.sram_ecc ? 0xf : test.bytes[offset];
+      for (uint8_t half : {0x3, 0xc}) {
+        for (bool waited : {false, true}) {
+          SCOPED_TRACE(testing::Message()
+                       << "v" << 8 + offset << " bytes=" << unsigned(half) << " waited=" << waited);
+          state.clear();
+          cu->track_memory_wait(inst, *wf);
+          unsigned reports = 0;
+          state.bind(0x200, &reports, [](void *p, const auto &) { ++*static_cast<unsigned *>(p); });
+          if (waited) {
+            state.wait(WaitCounterKind::Load, 0);
+          }
+          state.access({RegClass::VGPR, static_cast<uint16_t>(8 + offset), 1}, 1, half, false);
+          EXPECT_EQ(reports, !waited && (pending & half) ? 1u : 0u);
+        }
+      }
+    }
+  }
+}
+
 TEST(MemoryWaitExecutionTest, Gfx115xSuppressedMemoryTuplesHaveNoRegisterDependency) {
   enum class Load { DwordPair, TwoAddresses, BufferTfe, PackedBufferTfe, DroppedImageTfe, Stack };
   for (Load op : {Load::DwordPair, Load::TwoAddresses, Load::BufferTfe, Load::PackedBufferTfe,
