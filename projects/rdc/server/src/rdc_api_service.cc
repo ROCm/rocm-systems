@@ -197,6 +197,10 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
   ::rdc::DeviceAttributes* attr = reply->mutable_attributes();
   attr->set_device_name(array_string(attribute.device_name));
 
+  attr->set_device_id(attribute.device_id);
+  attr->set_num_of_compute_units(attribute.num_of_compute_units);
+  attr->set_target_graphics_version(attribute.target_graphics_version);
+
   reply->set_status(result);
 
   return ::grpc::Status::OK;
@@ -749,6 +753,11 @@ bool RdcAPIServiceImpl::copy_gpu_usage_info(const rdc_gpu_usage_info_t& src,
   (void)(context);
   if (!writer || !request) {
     return ::grpc::Status(::grpc::StatusCode::INTERNAL, "Empty contents");
+  }
+  if (request->level() < RDC_DIAG_LVL_SHORT || request->level() > RDC_DIAG_LVL_LONG) {
+    ::rdc::DiagnosticRunResponse reply;
+    reply.set_status(RDC_ST_BAD_PARAMETER);
+    return writer->Write(reply) ? ::grpc::Status::OK : ::grpc::Status::CANCELLED;
   }
   DiagnosticSlot slot(&diagnostic_runs_);  // released when the run returns
   if (!slot.held()) {

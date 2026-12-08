@@ -213,7 +213,7 @@ pub unsafe extern "C" fn hsa_amd_memory_pool_get_info(
             return INVALID_ARGUMENT;
         }
         // SAFETY: The caller provided writable storage for the requested attribute.
-        unsafe { memory_pool_get_info(runtime, pool, attribute, value, INVALID_MEMORY_POOL) }
+        unsafe { memory_pool_get_info(runtime, pool, attribute, value, AllocationApi::Pool) }
     })
 }
 
@@ -255,7 +255,7 @@ pub unsafe extern "C" fn hsa_region_get_info(
         if let Some(pool_attribute) = pool_attribute {
             // SAFETY: The caller provided writable storage for the requested attribute.
             return unsafe {
-                memory_pool_get_info(runtime, pool, pool_attribute, value, INVALID_REGION)
+                memory_pool_get_info(runtime, pool, pool_attribute, value, AllocationApi::Region)
             };
         }
         if runtime.agents.decode_cpu_pool(pool).is_none()

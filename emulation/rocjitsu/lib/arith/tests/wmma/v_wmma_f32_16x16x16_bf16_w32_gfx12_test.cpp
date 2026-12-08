@@ -190,6 +190,35 @@ TEST(WmmaF32BF16W32Gfx12, ExactIntermediateOverflowCancellation) {
       rj_arith_v_wmma_f32_16x16x16_bf16_w32_gfx12);
 }
 
+// The magnitude on the final grid is (2^26 - 5) * 2^-152. Rounding
+// the integer to FP32 first gives 2^26 - 4, exactly halfway after
+// scaling. Direct rounding must return the largest subnormal instead.
+TEST(WmmaF32BF16W32Gfx12, FinalStageRoundsOnceBelowMinimumNormal) {
+  using rocjitsu::arith::test::set_wmma_gfx12_half;
+  for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+    for (uint32_t sign : {0U, 0x80000000U}) {
+      Registers r;
+      for (int reg = 0; reg < 8; ++reg) {
+        std::fill_n(r.v[reg], 32, 0U);
+        std::fill_n(r.v[8 + reg], 32, sign | 0x00800000U);
+      }
+      for (int i = 0; i < 16; ++i) {
+        // Subtract 1.25 * 2^-100 times 2^-50 from the magnitude of C.
+        set_wmma_gfx12_half<32>(r.v, i, 12, 0x8da0U ^ (sign >> 16));
+        set_wmma_gfx12_half<32>(r.v + 4, i, 12, 0x2680U);
+      }
+      ASSERT_EQ(rj_arith_v_wmma_f32_16x16x16_bf16_w32_gfx12(
+                    cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT, 0, r.v + 8, r.v, r.v + 4, r.v + 8),
+                RJ_ARITH_SUCCESS);
+      for (int reg = 8; reg < 16; ++reg) {
+        for (int lane = 0; lane < 32; ++lane) {
+          EXPECT_EQ(r.v[reg][lane], sign | 0x007fffffU);
+        }
+      }
+    }
+  }
+}
+
 TEST(WmmaF32BF16W32Gfx12, ExactExponentGaps) {
   rocjitsu::arith::test::expect_bf16_exponent_gaps<32>(rj_arith_v_wmma_f32_16x16x16_bf16_w32_gfx12);
 }

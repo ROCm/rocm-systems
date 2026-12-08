@@ -7,12 +7,17 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod interop;
+mod sampling;
+
+use super::super::{DeviceState, LinuxAllocation, LinuxKfdDriver};
 use super::*;
 use crate::driver::AllocationOperations;
 use crate::driver::linux_kfd::target::KfdTargetProfile;
 use crate::memory::host::HostAllocation;
+use crate::memory::interop::linux::AisFileOperation;
 use crate::memory::{HostMappingPolicy, MemoryKind};
-use std::os::fd::{AsRawFd, IntoRawFd};
+use std::os::fd::{AsFd, AsRawFd, IntoRawFd};
 use std::os::unix::fs::FileExt;
 use std::sync::Arc;
 fn shared<T>(value: T) -> Shared<T> {
@@ -58,7 +63,7 @@ struct Fixture {
     replies: Arc<Mutex<VecDeque<Reply>>>,
     lost: Arc<AtomicBool>,
     hardware: Arc<AtomicU32>,
-    hardware_reset_errno: Arc<AtomicU32>,
+    next_reset_errno: Arc<AtomicU32>,
     fault_gpu_id: Arc<AtomicU32>,
     memory_wait_errno: Arc<AtomicU32>,
     native_waits: Arc<AtomicUsize>,
@@ -79,6 +84,64 @@ fn node() -> sysfs::KfdNode {
         local_memory_bytes: 1 << 30,
         public_memory_bytes: 0,
     }
+}
+
+fn device(vm: &Shared<DeviceVm>) -> DeviceState {
+    DeviceState {
+        vm: vm.clone(),
+        native: sysfs::KfdNode {
+            gpu_id: vm.gpu_id,
+            identity: vm.identity,
+            render_minor: Some(vm.render_minor),
+            unique_id: vm.unique_id,
+            ..node()
+        },
+        asic_family_id: 0,
+        gpu_counter_frequency_hz: 0,
+    }
+}
+
+fn host_borrow_contract(allocation: &mut LinuxAllocation, vm: &Shared<DeviceVm>) {
+    allocation.check().unwrap();
+    assert!(allocation.is_owned_by(vm));
+    assert!(!allocation.is_device_local());
+    let info = allocation.cached_info();
+    assert_eq!(allocation.device_address(vm).unwrap(), info.device_address);
+    let view = allocation.diagnostic_memory().unwrap();
+    assert_eq!(
+        (view.address(), view.host_address(), view.size()),
+        (info.device_address, info.host_address, info.size)
+    );
+    assert_eq!(allocation.remaining_backing_byte_length(), 0);
+    assert_eq!(
+        LinuxKfdDriver::export_dma_buf(allocation)
+            .err()
+            .unwrap()
+            .kind(),
+        ErrorKind::Unsupported
+    );
+    assert_eq!(
+        LinuxKfdDriver::export_kfd_ipc_memory(allocation)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::Unsupported
+    );
+    assert_eq!(
+        allocation.signal_event_page_handle(vm).unwrap_err().kind(),
+        ErrorKind::InvalidArgument
+    );
+    assert_eq!(
+        LinuxKfdDriver::retain_kfd_signal_event_page(allocation)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::InvalidArgument
+    );
+    assert_eq!(
+        LinuxKfdDriver::ais_transfer(allocation, 3, 0, 1, 0, AisFileOperation::Read)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::Unsupported
+    );
 }
 
 fn desc() -> AllocationDesc {
@@ -161,8 +224,8 @@ impl Fixture {
         let loss_signal = lost.clone();
         let hardware = Arc::new(AtomicU32::new(0));
         let hardware_signal = hardware.clone();
-        let hardware_reset_errno = Arc::new(AtomicU32::new(0));
-        let injected_reset_error = hardware_reset_errno.clone();
+        let next_reset_errno = Arc::new(AtomicU32::new(0));
+        let injected_reset_error = next_reset_errno.clone();
         let fault_gpu_id = Arc::new(AtomicU32::new(42));
         let reported_gpu_id = fault_gpu_id.clone();
         let memory_wait_errno = Arc::new(AtomicU32::new(0));
@@ -216,18 +279,18 @@ impl Fixture {
                         args.result = uapi::WAIT_TIMEOUT;
                         return Ok(());
                     }
-                    connection::Call::ResetEvent(args) if args.event_id == 19 => {
+                    connection::Call::ResetEvent(args) if matches!(args.event_id, 19 | 20) => {
                         let errno = injected_reset_error.swap(0, Ordering::AcqRel);
                         if errno != 0 {
                             return Err(io::Error::from_raw_os_error(
                                 i32::try_from(errno).unwrap(),
                             ));
                         }
-                        hardware_signal.store(0, Ordering::Release);
-                        return Ok(());
-                    }
-                    connection::Call::ResetEvent(args) if args.event_id == 20 => {
-                        loss_signal.store(false, Ordering::Release);
+                        if args.event_id == 19 {
+                            hardware_signal.store(0, Ordering::Release);
+                        } else {
+                            loss_signal.store(false, Ordering::Release);
+                        }
                         return Ok(());
                     }
                     connection::Call::DestroyEvent(_) => return Ok(()),
@@ -439,7 +502,7 @@ impl Fixture {
             replies,
             lost,
             hardware,
-            hardware_reset_errno,
+            next_reset_errno,
             fault_gpu_id,
             memory_wait_errno,
             native_waits,
@@ -603,48 +666,47 @@ impl Fixture {
     }
 }
 
-#[test]
-fn xnack_query_reads_live_mode_and_rejects_lost_devices() {
+fn activated_device(
+    driver: Shared<LinuxKfdDriver>,
+    vm: &Shared<DeviceVm>,
+) -> crate::device::Device {
     use crate::device::{Device, DeviceResources};
     use crate::driver::test_driver::TestDriver;
     use crate::driver::{DeviceDriverState, Driver, EndpointSelector};
     use crate::session::DriverContextLifetime;
     use crate::topology::{EndpointKind, GpuInfo};
 
-    let fixture = Fixture::new([
-        Reply::Xnack(1, None),
-        Reply::Xnack(0, None),
-        Reply::Xnack(0, Some(errno::EIO)),
-    ]);
-    let driver = shared(super::super::LinuxKfdDriver::new());
+    let state = device(vm);
     let mut endpoint = TestDriver::new(
-        node().identity,
+        vm.identity,
         EndpointKind::Gpu {
             info: GpuInfo::default(),
         },
         DriverContextLifetime::Session,
     )
-    .open_endpoint(node().identity)
+    .open_endpoint(vm.identity)
     .unwrap();
     endpoint.driver_instance = driver.driver_instance();
     endpoint.selector = EndpointSelector::LinuxKfd {
-        native: node(),
+        native: state.native,
         access_targets: None,
     };
-    let driver_state = DeviceDriverState::LinuxKfd {
-        driver,
-        state: super::super::DeviceState {
-            vm: fixture.vm.clone(),
-            native: node(),
-            asic_family_id: 0,
-            gpu_counter_frequency_hz: 0,
-        },
-    };
-    let device = Device {
+    let driver_state = DeviceDriverState::LinuxKfd { driver, state };
+    Device {
         resources: DeviceResources::for_activated(&endpoint, &driver_state).unwrap(),
         driver_state,
         endpoint,
-    };
+    }
+}
+
+#[test]
+fn xnack_query_reads_live_mode_and_rejects_lost_devices() {
+    let fixture = Fixture::new([
+        Reply::Xnack(1, None),
+        Reply::Xnack(0, None),
+        Reply::Xnack(0, Some(errno::EIO)),
+    ]);
+    let device = activated_device(shared(LinuxKfdDriver::new()), &fixture.vm);
     let gpu = device.gpu().unwrap();
     assert!(gpu.xnack_enabled().unwrap());
     assert!(!gpu.xnack_enabled().unwrap());
@@ -707,29 +769,22 @@ fn ais_uses_the_mapped_vram_handle_and_preserves_native_failure() {
     // Model a logical slice of a larger KFD handle, as with imported VRAM.
     allocation.device_byte_offset = 4096;
     allocation.logical_size = 8192;
-    let result = allocation
-        .ais_transfer(3, 32, 128, 8192, uapi::AIS_READ)
-        .unwrap();
+    let mut allocation = LinuxAllocation::Kfd(allocation);
+    let transfer = |fd, offset, size, file_offset, operation| {
+        LinuxKfdDriver::ais_transfer(&allocation, fd, offset, size, file_offset, operation)
+    };
+    let result = transfer(3, 32, 128, 8192, AisFileOperation::Read).unwrap();
     assert_eq!(result.size_copied, 96);
     assert_eq!(result.status, 0);
-
-    assert_eq!(
-        allocation
-            .ais_transfer(3, 8191, 2, 0, uapi::AIS_READ)
-            .unwrap_err()
-            .kind(),
-        ErrorKind::InvalidArgument
-    );
-    assert_eq!(
-        allocation
-            .ais_transfer(-1, 32, 128, 0, uapi::AIS_READ)
-            .unwrap_err()
-            .kind(),
-        ErrorKind::InvalidArgument
-    );
-    let failure = allocation
-        .ais_transfer(4, 256, 512, 16384, uapi::AIS_WRITE)
-        .unwrap_err();
+    for (fd, offset, size) in [(3, 8191, 2), (-1, 32, 128)] {
+        assert_eq!(
+            transfer(fd, offset, size, 0, AisFileOperation::Read)
+                .unwrap_err()
+                .kind(),
+            ErrorKind::InvalidArgument
+        );
+    }
+    let failure = transfer(4, 256, 512, 16384, AisFileOperation::Write).unwrap_err();
     assert_eq!(
         failure
             .native_status()
@@ -785,10 +840,19 @@ fn bo_backed_host_alias_reuses_mapping_and_blocks_source_release() {
     let mut source = fixture
         .allocate(MemoryKind::System, DeviceAccess::READ | DeviceAccess::WRITE)
         .unwrap();
+    assert_eq!(
+        source.set_host_alias_identity([0; 2]).unwrap_err().kind(),
+        ErrorKind::InvalidArgument
+    );
     source.set_host_alias_identity([7, 11]).unwrap();
+    source.set_host_alias_identity([7, 11]).unwrap();
+    assert_eq!(
+        source.set_host_alias_identity([7, 12]).unwrap_err().kind(),
+        ErrorKind::InvalidArgument
+    );
     let host = source.host_address().unwrap();
     let mut backing = None;
-    let mut alias = KfdHostAlias::try_create(
+    let alias = KfdHostAlias::try_create(
         &fixture.vm,
         &[],
         host + 17,
@@ -799,6 +863,22 @@ fn bo_backed_host_alias_reuses_mapping_and_blocks_source_release() {
     )
     .unwrap()
     .unwrap();
+    let mut alias = LinuxAllocation::from_host_alias(alias).unwrap();
+    host_borrow_contract(&mut alias, &fixture.vm);
+    assert_eq!(LinuxKfdDriver::backing_offset(&alias), Some(17));
+    let other = fixture.peer(53, 0x10000, isize::MAX as u64);
+    assert_eq!(
+        alias.device_address(&other).unwrap_err().kind(),
+        ErrorKind::Unsupported
+    );
+    assert_eq!(
+        alias.set_access(&[&other]).unwrap_err().kind(),
+        ErrorKind::Unsupported
+    );
+    assert_eq!(
+        source.set_host_alias_identity([7, 11]).unwrap_err().kind(),
+        ErrorKind::Busy
+    );
     assert_eq!(
         alias.cached_info().device_address,
         source.device_address(&fixture.vm).unwrap() + 17
@@ -809,7 +889,9 @@ fn bo_backed_host_alias_reuses_mapping_and_blocks_source_release() {
         source.set_access(&[&fixture.vm]).unwrap_err().kind(),
         ErrorKind::Busy
     );
-    alias.free();
+    alias.free().unwrap();
+    assert!(alias.device_address(&fixture.vm).is_err());
+    assert!(alias.diagnostic_memory().is_err());
     source.set_access(&[&fixture.vm]).unwrap();
     let mut backing = None;
     let mut next_alias = KfdHostAlias::try_create(
@@ -983,9 +1065,11 @@ fn ipc_export_encodes_the_native_share_handle_and_full_backing_extent() {
         ],
         flags,
     );
-    let mut allocation = fixture.create().unwrap();
+    let mut allocation = LinuxAllocation::Kfd(fixture.create().unwrap());
     assert_eq!(
-        allocation.export_ipc_memory().unwrap().words,
+        LinuxKfdDriver::export_kfd_ipc_memory(&allocation)
+            .unwrap()
+            .words,
         [1, 2, 3, 4, IPC_APERTURE_DGPU, 0, 16, 42]
     );
     allocation.free().unwrap();
@@ -1008,13 +1092,29 @@ fn ipc_import_maps_requested_devices_and_owns_cpu_visible_backing() {
         backing_file(2 * desc().size),
     );
     let peer = fixture.peer(53, 0x20000, isize::MAX as u64);
-    let mut allocation = fixture
-        .import_ipc(
-            [fixture.vm.clone(), peer.clone()].into_iter(),
-            [1, 2, 3, 4, IPC_APERTURE_DGPU, 0, 16, 42],
-            4097,
-        )
-        .unwrap();
+    let driver = LinuxKfdDriver::new();
+    let handle = KfdIpcMemoryHandle {
+        words: [1, 2, 3, 4, IPC_APERTURE_DGPU, 0, 16, 42],
+    };
+    let allocation = {
+        let owner = device(&fixture.vm);
+        let other = device(&peer);
+        assert_eq!(
+            driver
+                .import_kfd_ipc_memory(&[&other], &[&other], handle, 4097)
+                .err()
+                .unwrap()
+                .kind(),
+            ErrorKind::InvalidArgument
+        );
+        // Select the exporter from the handle even when it is not the first device.
+        driver
+            .import_kfd_ipc_memory(&[&other, &owner], &[&owner, &other], handle, 4097)
+            .unwrap()
+    };
+    let LinuxAllocation::Kfd(mut allocation) = Owned::into_inner(allocation) else {
+        panic!("expected KFD IPC backing")
+    };
     let info = allocation.cached_info();
     assert_eq!(info.size, 4097);
     assert_eq!(info.native_size, 65536);
@@ -1053,6 +1153,7 @@ fn ipc_import_rejects_fragments_and_inconsistent_extents_before_kfd() {
     let fixture = Fixture::new([]);
     for (words, size) in [
         ([0; 8], 4096),
+        ([1, 2, 3, 4, u32::MAX, 0, 16, 42], 4096),
         (
             [1, 2, 3, 4, IPC_APERTURE_DGPU, 0, IPC_FRAGMENT | 16, 42],
             4096,
@@ -1072,6 +1173,45 @@ fn ipc_import_rejects_fragments_and_inconsistent_extents_before_kfd() {
         );
     }
     fixture.exhausted();
+}
+
+#[test]
+fn ipc_import_without_initial_gpu_access_can_be_mapped_later() {
+    let fixture = Fixture::new([
+        Reply::IpcImport(17, 0, uapi::VRAM, None),
+        Reply::MapDevices(&[53], 0, 1, None),
+        Reply::UnmapDevices(&[53], 0, 1, None),
+        Reply::Free(None),
+    ]);
+    let peer = fixture.peer(53, fixture.vm.base, fixture.vm.limit);
+    let words = [1, 2, 3, 4, IPC_APERTURE_DGPU, 0, 16, 42];
+    let mut allocation = fixture.import_ipc(std::iter::empty(), words, 4096).unwrap();
+    assert_eq!(
+        allocation.device_address(&fixture.vm).unwrap_err().kind(),
+        ErrorKind::Unsupported
+    );
+    allocation.set_access(&[&peer]).unwrap();
+    assert_eq!(
+        allocation.device_address(&peer).unwrap(),
+        allocation.cached_info().device_address
+    );
+    allocation.set_access(&[]).unwrap();
+    assert_eq!(Shared::strong_count(&peer), 1);
+    allocation.free().unwrap();
+    fixture.exhausted();
+}
+
+#[test]
+fn ipc_success_without_a_handle_retains_each_mapping_vm() {
+    let fixture = Fixture::new([Reply::IpcImport(0, 0, uapi::VRAM, None)]);
+    let peer = fixture.peer(53, fixture.vm.base, fixture.vm.limit);
+    let words = [1, 2, 3, 4, IPC_APERTURE_DGPU, 0, 16, 42];
+    let mappings = [fixture.vm.clone(), peer.clone(), peer.clone()];
+    let result = fixture.import_ipc(mappings.into_iter(), words, 4096);
+    assert_eq!(result.err().unwrap().kind(), ErrorKind::DriverContract);
+    fixture.exhausted();
+    assert_eq!(Shared::strong_count(&fixture.vm), 2);
+    assert_eq!(Shared::strong_count(&peer), 2);
 }
 
 #[test]
@@ -1106,6 +1246,34 @@ fn scratch_owner_metadata_failure_does_not_acquire_a_native_range() {
         assert!(fixture.vm.scratch.lock().unwrap().reservation.is_none());
         fixture.exhausted();
     });
+}
+
+#[test]
+fn fragmented_scratch_requires_contiguous_space_and_coalesces_in_both_directions() {
+    let fixture = Fixture::new([Reply::SetScratch(None)]);
+    let vm = &fixture.vm;
+    // The single gfx1201 XCC has an 8 GiB aperture. Reserve all of it in
+    // quarters, without creating any physical scratch buffers.
+    let quarter = 2_u64 << 30;
+    let [a, b, c, d] = std::array::from_fn(|_| vm.allocate_scratch(quarter).unwrap().0);
+    assert_eq!([b, c, d], [a + quarter, a + 2 * quarter, a + 3 * quarter]);
+    vm.release_scratch(b, quarter).unwrap();
+    vm.release_scratch(d, quarter).unwrap();
+    assert_eq!(
+        vm.allocate_scratch(2 * quarter).unwrap_err().kind(),
+        ErrorKind::ResourceExhausted
+    );
+    // Reuse each half independently before asking for the entire aperture.
+    // Removing the first pair can leave the second pair in reverse order.
+    vm.release_scratch(a, quarter).unwrap();
+    assert_eq!(vm.allocate_scratch(2 * quarter).unwrap().0, a);
+    vm.release_scratch(c, quarter).unwrap();
+    assert_eq!(vm.allocate_scratch(2 * quarter).unwrap().0, c);
+    vm.release_scratch(a, 2 * quarter).unwrap();
+    vm.release_scratch(c, 2 * quarter).unwrap();
+    assert_eq!(vm.allocate_scratch(4 * quarter).unwrap().0, a);
+    vm.release_scratch(a, 4 * quarter).unwrap();
+    fixture.exhausted();
 }
 
 #[test]
@@ -1624,6 +1792,14 @@ fn access_replacement_rejects_an_incompatible_peer_before_mapping() {
         allocation.set_access(&[&peer]).unwrap_err().kind(),
         ErrorKind::Unsupported
     );
+    let foreign = Fixture::new([]);
+    let duplicate = fixture.peer(42, fixture.vm.base, fixture.vm.limit);
+    for incompatible in [&foreign.vm, &duplicate] {
+        assert_eq!(
+            allocation.set_access(&[incompatible]).unwrap_err().kind(),
+            ErrorKind::InvalidArgument
+        );
+    }
     assert!(allocation.device_address(&fixture.vm).is_ok());
     allocation.free().unwrap();
     drop(allocation);
@@ -1661,47 +1837,101 @@ fn free_completes_a_pending_peer_map_before_releasing_backing() {
 }
 
 #[test]
-fn incompatible_vm_apertures_fail_before_native_allocation() {
-    let fixture = Fixture::with_devices(
-        [],
-        uapi::GTT | uapi::COHERENT | uapi::UNCACHED | uapi::NO_SUBSTITUTE | uapi::WRITABLE,
-        &[42, 53],
-        backing_file(desc().size),
-    );
-    let peer = fixture.peer(53, 0x20000, 0x2ffff);
-    let isolated = shared(DeviceVm {
-        base: 0x40000,
-        limit: 0x4ffff,
-        loss: fixture.vm.loss.clone(),
-        render: Some(File::open("/dev/null").unwrap()),
-        system_dma_buf_import: false,
-        gpu_id: 64,
-        render_minor: 130,
-        identity: [64; 16],
-        unique_id: Some(64),
-        lds_base: 0x5000_0000_0000,
-        scratch_base: 0x6000_0000_0000,
-        sdma_next_engine: AtomicU32::new(0),
-        scratch: scratch_pool(),
-        vmem: Mutex::new(super::super::vmem::VmState::new()),
-        version: fixture.vm.version,
-        doorbells: super::super::queue::Doorbells::default(),
-    });
+fn ambiguous_access_change_blocks_replay_and_retains_both_vms() {
+    for (failure, expected) in [
+        (
+            Reply::MapDevices(&[53], 0, 1, Some(errno::EFAULT)),
+            ErrorKind::Driver,
+        ),
+        (
+            Reply::MapDevices(&[53], 0, 2, None),
+            ErrorKind::DriverContract,
+        ),
+    ] {
+        let fixture = Fixture::new([Reply::Allocate(17, None), Reply::Map(0, 1, None), failure]);
+        let peer = fixture.peer(53, fixture.vm.base, fixture.vm.limit);
+        let mut allocation = fixture.create().unwrap();
+        assert_eq!(
+            allocation.set_access(&[&peer]).unwrap_err().kind(),
+            expected
+        );
+        for vm in [&fixture.vm, &peer] {
+            assert_eq!(
+                allocation.device_address(vm).unwrap_err().kind(),
+                ErrorKind::Unsupported
+            );
+        }
+        assert_eq!(
+            allocation.set_access(&[&peer]).unwrap_err().kind(),
+            ErrorKind::Unsupported
+        );
+        assert_eq!(
+            allocation.free().unwrap_err().kind(),
+            ErrorKind::DriverContract
+        );
+        drop(allocation);
+        fixture.exhausted();
+        assert_eq!(Shared::strong_count(&fixture.vm), 2);
+        assert_eq!(Shared::strong_count(&peer), 2);
+    }
+}
+
+#[test]
+fn allocation_and_import_reject_incompatible_peers_before_acquisition() {
+    let fixture = Fixture::new([]);
+    let foreign = Fixture::new([]);
+    let file = backing_file(65536);
+    let words = [1, 2, 3, 4, IPC_APERTURE_DGPU, 0, 16, 42];
+    for (peer, expected) in [
+        (foreign.vm.clone(), ErrorKind::InvalidArgument),
+        (fixture.peer(53, 0x2000, 0xffff), ErrorKind::Unsupported),
+        (
+            fixture.peer(42, 0x10000, 0x2ffff),
+            ErrorKind::InvalidArgument,
+        ),
+    ] {
+        assert_eq!(
+            KfdAllocation::create_with_peers(
+                fixture.vm.clone(),
+                std::iter::once(peer.clone()),
+                desc(),
+                BufferKind::Gtt,
+                DeviceAccess::READ | DeviceAccess::WRITE,
+                None,
+            )
+            .err()
+            .unwrap()
+            .kind(),
+            expected
+        );
+        assert_eq!(
+            fixture
+                .import_graphics(std::iter::once(peer.clone()), file.as_raw_fd(), 0)
+                .err()
+                .unwrap()
+                .kind(),
+            expected
+        );
+    }
     assert_eq!(
-        KfdAllocation::create_with_peers(
-            peer,
-            std::iter::once(isolated),
-            desc(),
-            BufferKind::Gtt,
-            DeviceAccess::READ | DeviceAccess::WRITE,
-            None,
-        )
-        .err()
-        .unwrap()
-        .kind(),
+        fixture
+            .import_ipc(std::iter::once(foreign.vm.clone()), words, 4096)
+            .err()
+            .unwrap()
+            .kind(),
+        ErrorKind::InvalidArgument
+    );
+    let isolated = fixture.peer(53, 0x2000, 0xffff);
+    assert_eq!(
+        fixture
+            .import_ipc(std::iter::once(isolated), words, 4096)
+            .err()
+            .unwrap()
+            .kind(),
         ErrorKind::Unsupported
     );
     fixture.exhausted();
+    foreign.exhausted();
 }
 
 #[test]
@@ -1903,14 +2133,17 @@ fn dma_buf_import_maps_the_full_backing_and_exposes_the_logical_subrange() {
         Reply::DmaBufInfo(2 * 65536, 42, uapi::GTT, &[], None),
         Reply::ImportDmaBuf(17, 42, None),
         Reply::Map(0, 1, None),
+        Reply::ExportDmaBuf(backing_file(65536).into_raw_fd(), None),
+        Reply::ExportDmaBuf(backing_file(2 * 65536).into_raw_fd(), None),
         Reply::ExportDmaBuf(exported, None),
         Reply::Unmap(0, 1, None),
         Reply::Free(None),
     ]);
     let original_descriptor = file.as_raw_fd();
-    let mut allocation = fixture
-        .import(
-            original_descriptor,
+    let mut allocation = LinuxKfdDriver::new()
+        .import_dma_buf(
+            &device(&fixture.vm),
+            file.as_fd(),
             65536,
             4097,
             65536,
@@ -1922,13 +2155,24 @@ fn dma_buf_import_maps_the_full_backing_and_exposes_the_logical_subrange() {
     assert_eq!(info.size, 4097);
     assert_eq!(info.native_size, 2 * 65536);
     assert_eq!(info.physical_backing_id, identity);
-    assert_eq!(info.host_address, Some(allocation.host_address().unwrap()));
+    assert_eq!(
+        info.host_address,
+        allocation.diagnostic_memory().unwrap().host_address()
+    );
     assert_eq!(
         info.device_address,
         allocation.device_address(&fixture.vm).unwrap()
     );
     assert_eq!(info.device_address % 65536, 0);
-    allocation
+    let LinuxAllocation::Kfd(native) = &mut *allocation else {
+        panic!("expected KFD backing")
+    };
+    assert_eq!(info.host_address, Some(native.host_address().unwrap()));
+    assert_eq!(
+        native.export_ipc_memory().err().unwrap().kind(),
+        ErrorKind::Unsupported
+    );
+    native
         .reservation
         .as_mut()
         .unwrap()
@@ -1937,7 +2181,17 @@ fn dma_buf_import_maps_the_full_backing_and_exposes_the_logical_subrange() {
     let mut byte = [0];
     file.read_exact_at(&mut byte, 65536).unwrap();
     assert_eq!(byte, [0x5a]);
-    let dma_buf = allocation.export_dma_buf().unwrap();
+    // Neither a shorter file nor an equally sized replacement is this backing.
+    for _ in 0..2 {
+        assert_eq!(
+            LinuxKfdDriver::export_dma_buf(&allocation)
+                .err()
+                .unwrap()
+                .kind(),
+            ErrorKind::DriverContract
+        );
+    }
+    let dma_buf = LinuxKfdDriver::export_dma_buf(&allocation).unwrap();
     assert_eq!(dma_buf.info().byte_length, 2 * 65536);
     assert_eq!(dma_buf.info().source_offset, 65536);
     assert_eq!(dma_buf.info().physical_backing_id, identity);
@@ -2003,13 +2257,22 @@ fn dma_buf_import_validates_permissions_origin_placement_and_range() {
     );
     fixture.exhausted();
 
-    for (gpu_id, flags, offset, length, expected) in [
-        (53, uapi::GTT, 0, page, ErrorKind::Unsupported),
-        (42, uapi::VRAM, 0, page, ErrorKind::Unsupported),
-        (42, uapi::GTT | (1 << 12), 0, page, ErrorKind::Unsupported),
-        (42, uapi::GTT, 2 * 65536, 1, ErrorKind::InvalidArgument),
+    let size = 2 * 65536;
+    for (reported, gpu_id, flags, offset, length, expected) in [
+        (size, 53, uapi::GTT, 0, page, ErrorKind::Unsupported),
+        (size, 42, uapi::VRAM, 0, page, ErrorKind::Unsupported),
+        (
+            size,
+            42,
+            uapi::GTT | (1 << 12),
+            0,
+            page,
+            ErrorKind::Unsupported,
+        ),
+        (size, 42, uapi::GTT, size, 1, ErrorKind::InvalidArgument),
+        (page, 42, uapi::GTT, 0, page, ErrorKind::DriverContract),
     ] {
-        let fixture = Fixture::new([Reply::DmaBufInfo(2 * 65536, gpu_id, flags, &[], None)]);
+        let fixture = Fixture::new([Reply::DmaBufInfo(reported, gpu_id, flags, &[], None)]);
         assert_eq!(
             fixture
                 .import(
@@ -2024,6 +2287,35 @@ fn dma_buf_import_validates_permissions_origin_placement_and_range() {
                 .kind(),
             expected
         );
+        fixture.exhausted();
+    }
+}
+
+#[test]
+fn graphics_import_rejects_ambiguous_placement_and_inconsistent_extents() {
+    for (file_size, reported, gpu, flags, expected) in [
+        (65536, 65536, 0, uapi::GTT, ErrorKind::Unsupported),
+        (
+            65536,
+            65536,
+            42,
+            uapi::GTT | uapi::VRAM,
+            ErrorKind::Unsupported,
+        ),
+        (65536, 131_072, 42, uapi::GTT, ErrorKind::DriverContract),
+        (65537, 65537, 42, uapi::VRAM, ErrorKind::InvalidArgument),
+    ] {
+        let file = backing_file(file_size);
+        let fixture = Fixture::new([Reply::DmaBufInfo(reported, gpu, flags, &[], None)]);
+        assert_eq!(
+            fixture
+                .import_graphics(std::iter::empty(), file.as_raw_fd(), 0)
+                .err()
+                .unwrap()
+                .kind(),
+            expected
+        );
+        assert_eq!(file.metadata().unwrap().len(), file_size);
         fixture.exhausted();
     }
 }
@@ -2045,8 +2337,21 @@ fn graphics_dma_buf_import_retains_metadata_and_maps_every_requested_gpu() {
         File::open("/dev/null").unwrap(),
     );
     let peer_vm = fixture.peer(peer, 0x20_000, isize::MAX as u64);
-    let mut allocation = fixture
-        .import_graphics(std::iter::once(peer_vm.clone()), file.as_raw_fd(), 1234)
+    let driver = LinuxKfdDriver::new();
+    assert_eq!(
+        driver
+            .import_graphics_dma_buf(&[], file.as_fd(), 0)
+            .err()
+            .unwrap()
+            .kind(),
+        ErrorKind::InvalidArgument
+    );
+    let mut allocation = driver
+        .import_graphics_dma_buf(
+            &[&device(&fixture.vm), &device(&peer_vm)],
+            file.as_fd(),
+            1234,
+        )
         .unwrap();
     let info = allocation.cached_info();
     assert_eq!(info.size, 2 * 65536);
@@ -2066,7 +2371,10 @@ fn graphics_dma_buf_import_retains_metadata_and_maps_every_requested_gpu() {
         allocation.device_address(&peer_vm).unwrap(),
         info.device_address
     );
-    allocation
+    let LinuxAllocation::Kfd(native) = &mut *allocation else {
+        panic!("expected KFD backing")
+    };
+    native
         .reservation
         .as_mut()
         .unwrap()
@@ -2100,6 +2408,38 @@ fn private_vram_graphics_import_has_no_cpu_mapping() {
     allocation.free().unwrap();
     drop(allocation);
     fixture.exhausted();
+}
+
+#[test]
+fn dma_buf_success_without_a_handle_retains_vms_and_preserves_the_input_file() {
+    let file = backing_file(65536);
+    file.write_all_at(b"input", 0).unwrap();
+    for graphics in [false, true] {
+        let fixture = Fixture::new([
+            Reply::DmaBufInfo(65536, 42, uapi::GTT, &[], None),
+            Reply::ImportDmaBuf(0, 42, None),
+        ]);
+        let peer = fixture.peer(53, fixture.vm.base, fixture.vm.limit);
+        let result = if graphics {
+            let peers = [fixture.vm.clone(), peer.clone(), peer.clone()];
+            fixture.import_graphics(peers.into_iter(), file.as_raw_fd(), 0)
+        } else {
+            fixture.import(
+                file.as_raw_fd(),
+                0,
+                65536,
+                65536,
+                DeviceAccess::READ | DeviceAccess::WRITE | DeviceAccess::EXECUTE,
+            )
+        };
+        assert_eq!(result.err().unwrap().kind(), ErrorKind::DriverContract);
+        fixture.exhausted();
+        assert_eq!(Shared::strong_count(&fixture.vm), 2);
+        assert_eq!(Shared::strong_count(&peer), if graphics { 2 } else { 1 });
+        let mut bytes = [0; 5];
+        file.read_exact_at(&mut bytes, 0).unwrap();
+        assert_eq!(&bytes, b"input");
+    }
 }
 
 #[test]
@@ -2816,7 +3156,7 @@ fn failed_native_rearm_retries_without_replaying_the_record() {
     let fixture = Fixture::new([]);
     let mut subscriber = fixture.vm.subscribe_events().unwrap();
     fixture
-        .hardware_reset_errno
+        .next_reset_errno
         .store(errno::EIO as u32, Ordering::Release);
     fixture.hardware.store(1, Ordering::Release);
     assert!(matches!(
@@ -2829,6 +3169,24 @@ fn failed_native_rearm_retries_without_replaying_the_record() {
         subscriber.poll().unwrap(),
         Some(DeviceEvent::GpuHardwareException(_))
     ));
+}
+
+#[test]
+fn memory_rearm_failure_preserves_each_subscribers_record_until_retry() {
+    let fixture = Fixture::new([]);
+    let mut first = fixture.vm.subscribe_events().unwrap();
+    let mut second = fixture.vm.subscribe_events().unwrap();
+    fixture
+        .next_reset_errno
+        .store(errno::EIO as u32, Ordering::Release);
+    fixture.lost.store(true, Ordering::Release);
+    let event = first.poll().unwrap();
+    assert!(matches!(event, Some(DeviceEvent::GpuMemoryFault(_))));
+    assert!(fixture.lost.load(Ordering::Acquire));
+    assert_eq!(first.poll().unwrap(), None);
+    assert!(!fixture.lost.load(Ordering::Acquire));
+    assert_eq!(second.poll().unwrap(), event);
+    assert_eq!(second.poll().unwrap(), None);
 }
 
 #[test]
@@ -3447,6 +3805,63 @@ fn svm_host_access_replacement_retains_both_device_sets_until_retry() {
 }
 
 #[test]
+fn svm_retirement_during_a_failed_access_change_keeps_pages_until_both_revokes_finish() {
+    let page = os_memory::page_size().unwrap() as u64;
+    for retry in [true, false] {
+        let mut backing = HostAllocation::allocate(page, page).unwrap();
+        let host = backing.info().host_address;
+        let start = host as u64;
+        let mut replies = vec![
+            Reply::Svm(start, page, SVM_FINE_GRANT, None),
+            Reply::Svm(
+                start,
+                page,
+                &[(uapi::SVM_ATTR_ACCESS_IN_PLACE, 43)],
+                Some(errno::EIO),
+            ),
+            Reply::Svm(
+                start,
+                page,
+                &[(uapi::SVM_ATTR_NO_ACCESS, 43)],
+                Some(errno::EIO),
+            ),
+        ];
+        if retry {
+            replies.extend([
+                Reply::Svm(start, page, &[(uapi::SVM_ATTR_NO_ACCESS, 43)], None),
+                Reply::Svm(start, page, SVM_REVOKE, None),
+            ]);
+        }
+        let fixture = Fixture::new(replies);
+        let peer = fixture.peer(43, fixture.vm.base, fixture.vm.limit);
+        let mut registration = svm_registration(
+            &fixture,
+            host,
+            page,
+            Some(backing.registration_lease().unwrap()),
+        )
+        .unwrap();
+        assert!(registration.set_access(&[&peer]).is_err());
+        if retry {
+            assert!(registration.free().is_err());
+            assert_eq!(backing.free().unwrap_err().kind(), ErrorKind::Busy);
+            registration.free().unwrap();
+            assert_eq!(registration.cached_info().device_address, 0);
+        }
+        drop(registration);
+        fixture.exhausted();
+        if retry {
+            backing.free().unwrap();
+            assert_eq!(Shared::strong_count(&peer), 1);
+        } else {
+            assert_eq!(backing.free().unwrap_err().kind(), ErrorKind::Busy);
+            assert!(Shared::strong_count(&fixture.vm) > 1);
+            assert!(Shared::strong_count(&peer) > 1);
+        }
+    }
+}
+
+#[test]
 fn svm_host_failed_grant_runs_revoke_before_returning_backing() {
     let fixture = Fixture::new([
         Reply::Svm(0x10000, 0x1000, SVM_FINE_GRANT, Some(errno::EIO)),
@@ -3645,4 +4060,172 @@ fn svm_host_fallback_rejects_errors_with_uncertain_or_returned_native_objects() 
         assert!(result.is_err());
         fixture.exhausted();
     }
+}
+
+#[test]
+fn svm_release_preserves_exactly_the_union_of_remaining_page_covers() {
+    const COVERS: [u32; 6] = [1, 2, 4, 3, 6, 7];
+    // The oracle has one bit per page and knows nothing about interval sorting.
+    // Compare it after every release, including duplicates and nested covers.
+    let page = os_memory::page_size().unwrap();
+    let pages =
+        os_memory::Reservation::new(3 * page, page, (0x10000, isize::MAX as u64), true).unwrap();
+    let base = pages.address();
+    let grants = Arc::new(AtomicU32::new(0));
+    let observed = grants.clone();
+    let kfd = shared(connection::Kfd::with_hook(
+        File::open("/dev/null").unwrap(),
+        Arc::new(move |call| {
+            match call {
+                connection::Call::Wait(args, _) => args.result = uapi::WAIT_TIMEOUT,
+                connection::Call::DestroyEvent(_) => (),
+                connection::Call::Svm(args, attributes) => {
+                    assert_eq!(args.operation, uapi::SVM_OP_SET_ATTR);
+                    let start = usize::try_from(args.start_address).unwrap() - base;
+                    let size = usize::try_from(args.size).unwrap();
+                    assert_eq!((start % page, size % page), (0, 0));
+                    assert!(size > 0 && start + size <= 3 * page);
+                    let mask = ((1 << (size / page)) - 1) << (start / page);
+                    let access = attributes.last().unwrap();
+                    assert_eq!(access.value, 42);
+                    match access.attribute_type {
+                        uapi::SVM_ATTR_ACCESS_IN_PLACE => {
+                            observed.fetch_or(mask, Ordering::Relaxed);
+                        }
+                        uapi::SVM_ATTR_NO_ACCESS => {
+                            assert_eq!(observed.fetch_and(!mask, Ordering::Relaxed) & mask, mask);
+                        }
+                        _ => panic!("unexpected SVM attribute"),
+                    }
+                }
+                _ => panic!("unexpected native call"),
+            }
+            Ok(())
+        }),
+    ));
+    let vm = queue_fixture(kfd, File::open("/dev/null").unwrap(), node());
+    let register = |mask: u32| {
+        let offset = mask.trailing_zeros() as usize * page;
+        let size = mask.count_ones() as usize * page;
+        // Both endpoints are interior bytes. The grant must cover whole pages.
+        KfdRegisteredHost::create(
+            vm.clone(),
+            std::iter::empty(),
+            AllocationDesc {
+                size: (size - 2) as u64,
+                alignment: page as u64,
+            },
+            base + offset + 1,
+            HostMappingPolicy::Fine,
+            DeviceAccess::READ,
+            None,
+        )
+        .unwrap()
+    };
+    for a in COVERS {
+        for b in COVERS {
+            for c in COVERS {
+                for order in [
+                    [0, 1, 2],
+                    [0, 2, 1],
+                    [1, 0, 2],
+                    [1, 2, 0],
+                    [2, 0, 1],
+                    [2, 1, 0],
+                ] {
+                    let mut active = [a, b, c];
+                    let mut owners = active.map(register);
+                    assert_eq!(grants.load(Ordering::Relaxed), a | b | c);
+                    for i in order {
+                        owners[i].free().unwrap();
+                        active[i] = 0;
+                        assert_eq!(
+                            grants.load(Ordering::Relaxed),
+                            active[0] | active[1] | active[2],
+                            "covers {a:b}, {b:b}, {c:b}, release {order:?} through {i}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn svm_alias_tracks_exact_live_peers_and_rejects_unavailable_grants() {
+    const BOTH: &[(u32, u32)] = &[
+        (
+            uapi::SVM_ATTR_SET_FLAGS,
+            uapi::SVM_FLAG_HOST_ACCESS
+                | uapi::SVM_FLAG_COHERENT
+                | uapi::SVM_FLAG_EXT_COHERENT
+                | uapi::SVM_FLAG_GPU_READ_ONLY
+                | uapi::SVM_FLAG_GPU_EXECUTE,
+        ),
+        (uapi::SVM_ATTR_CLEAR_FLAGS, 0),
+        (uapi::SVM_ATTR_ACCESS_IN_PLACE, 42),
+        (uapi::SVM_ATTR_ACCESS_IN_PLACE, 53),
+    ];
+    let page = os_memory::page_size().unwrap();
+    let pages =
+        os_memory::Reservation::new(page, page, (0x10000, isize::MAX as u64), true).unwrap();
+    let base = pages.address() as u64;
+    let size = page as u64;
+    let fixture = Fixture::new([
+        Reply::Svm(base, size, BOTH, None),
+        Reply::Svm(base, size, &[(uapi::SVM_ATTR_ACCESS_IN_PLACE, 53)], None),
+        Reply::Svm(base, size, SVM_REVOKE, None),
+        Reply::Svm(base, size, &[(uapi::SVM_ATTR_NO_ACCESS, 53)], None),
+    ]);
+    let peer = fixture.peer(53, 0x10000, isize::MAX as u64);
+    let register = |policy, access| {
+        LinuxAllocation::create_svm_registered_host(
+            fixture.vm.clone(),
+            [peer.clone(), peer.clone()].into_iter(),
+            AllocationDesc {
+                size: 9,
+                alignment: size,
+            },
+            pages.address() + 5,
+            policy,
+            access,
+            None,
+        )
+    };
+    assert_eq!(
+        register(HostMappingPolicy::Uncached, DeviceAccess::READ)
+            .err()
+            .unwrap()
+            .kind(),
+        ErrorKind::Unsupported
+    );
+    assert_eq!(
+        register(HostMappingPolicy::Fine, DeviceAccess::WRITE)
+            .err()
+            .unwrap()
+            .kind(),
+        ErrorKind::Unsupported
+    );
+    let mut owner = register(
+        HostMappingPolicy::Extended,
+        DeviceAccess::READ | DeviceAccess::EXECUTE,
+    )
+    .unwrap();
+    host_borrow_contract(&mut owner, &fixture.vm);
+    assert_eq!(owner.device_address(&peer).unwrap(), base + 5);
+    let foreign = Fixture::new([]);
+    assert_eq!(
+        owner.set_access(&[&foreign.vm]).unwrap_err().kind(),
+        ErrorKind::Unsupported
+    );
+    owner.set_access(&[&peer, &peer]).unwrap();
+    assert_eq!(
+        owner.device_address(&fixture.vm).unwrap_err().kind(),
+        ErrorKind::Unsupported
+    );
+    assert_eq!(owner.device_address(&peer).unwrap(), base + 5);
+    owner.free().unwrap();
+    assert!(owner.diagnostic_memory().is_err());
+    assert!(owner.set_access(&[&peer]).is_err());
+    fixture.exhausted();
 }

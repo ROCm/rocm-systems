@@ -95,6 +95,31 @@ receive the HSA display fallback. These projections do not activate CPU devices;
 cache handles, names, callback order and public attributes remain frontend policy.
 Generations with no selected GPU use host pages for ordinary signals and
 system-pool signal batches, including waits and asynchronous callbacks.
+Software queues can still use a global CPU region. General pool, region and
+virtual memory allocations require a native GPU provider. Without one, CPU
+pools and regions report that runtime allocation is unavailable, with a
+maximum allocation size of zero. Allocation requests return
+`HSA_STATUS_ERROR_INVALID_ALLOCATION` and leave the runtime usable.
+
+Each GPU can retain one idle private queue and executable after a compute
+copy or fill. A concurrent operation can create its own queue while that
+queue is busy. Successful completion releases the operation's operands,
+including any host staging allocation. Final shutdown retires the idle
+queue before releasing its executable and callback storage. The queue event
+thread continues to check for late errors while cached, with a nominal 1 ms
+idle interval. Checkout wakes the thread.
+
+A session can retain up to eight asynchronous copy workers after a burst.
+Each worker accepts another job only after its previous job returns. It polls
+for up to 2 µs before sleeping. If all workers are busy, another thread can
+make progress on independent copies and their dependencies.
+
+On GFX1201, a synchronous read of at least 1 KiB from a CPU-visible GPU pool
+can use SDMA to avoid slow CPU reads over PCIe. This applies to disjoint local
+and system pool destinations accessible by the source GPU, and to ordinary
+host buffers through bounded staging. Peer copies, disabled SDMA and stopped
+tool cleanup keep the host path. If resources are unavailable before any
+submission, the validated host mappings remain usable.
 
 When the GPU reports `HSA_AMD_AGENT_INFO_PCIE_STORES_NEED_FLUSH`, host
 copies and fills to known GPU mappings read back the last byte before
@@ -116,6 +141,15 @@ separate frontend lifecycles and rocddi sessions; process-lifetime KFD context
 resources are shared by rocddi. HSA calls do not route through AMDF.
 
 ## Pool and virtual memory allocation flags
+
+A session can retain up to eight whole default GPU pool mappings of at most
+2 MiB each. Free removes the public registration immediately. Reuse requires
+the same pool and rounded extent and publishes fresh pointer metadata. Exports,
+access changes, active copy borrows and registered callbacks exclude reuse.
+The available-memory query includes reclaimable mappings for the queried GPU.
+A full cache is drained on an allocation miss. A native capacity failure also
+releases cached storage before retrying. Set `HSA_DISABLE_FRAGMENT_ALLOCATOR=1`
+to disable this reuse.
 
 `hsa_amd_vmem_handle_create` accepts the PCIe, executable and uncached
 directives, including combinations. Local allocations use the same cache
@@ -363,7 +397,7 @@ identity is independent of the resulting HSA agent order.
 | `HSA_ENABLE_SCRATCH_ASYNC_RECLAIM` | `0` disables asynchronous reclaim on supported firmware. |
 | `HSA_NO_SCRATCH_THREAD_LIMITER` | `1` disables occupancy reduction after scratch allocation pressure. |
 | `HSA_SCRATCH_SINGLE_LIMIT`, `HSA_SCRATCH_SINGLE_LIMIT_ASYNC` | Per-queue byte thresholds, clamped to the device scratch aperture. The asynchronous threshold can also be updated through the AMD agent API. |
-| `HSA_DISABLE_FRAGMENT_ALLOCATOR` | `1` disables allocation fragments. |
+| `HSA_DISABLE_FRAGMENT_ALLOCATOR` | `1` disables allocation fragments and idle GPU pool mapping reuse. |
 | `HSA_ENABLE_YIELDING_POLL` | `1` enables bounded sleep backoff for polling-only scalar signal waits after a 200 microsecond hot window (10 milliseconds for an active hint). |
 | `HSA_ENABLE_QUEUE_FAULT_MESSAGE` | `0` disables default fatal handling for AQL queue errors; explicit application callbacks remain active. |
 | `HSA_DISABLE_COREDUMP_ON_EXCEPTION` | `1` suppresses GPU core output while preserving fatal termination. |

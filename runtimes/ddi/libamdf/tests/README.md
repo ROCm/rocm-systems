@@ -40,6 +40,17 @@ AMDF_REQUIRE_GPU=1 ctest --test-dir /tmp/rocddi-cmake \
   -R '^amdf\.smoke\.(memory|queue)$' --output-on-failure
 ```
 
+The queue probe normally leaves every queue empty. On a GFX1201 GPU, the
+following opt-in mode also submits two SDMA buffers containing only NOPs
+through the kernel queue. It checks each returned completion point before
+releasing command memory. The environment variable requires at least one
+matching family.
+
+```sh
+AMDF_REQUIRE_GPU=1 AMDF_REQUIRE_KERNEL_SDMA=1 ctest --test-dir /tmp/rocddi-cmake \
+  -R '^amdf\.smoke\.queue$' --output-on-failure
+```
+
 On Linux x86-64 with a GFX1201 GPU, the opt-in
 [cross-frontend queue fault probes](../../rocddi/tests/gpu/README.md)
 exercise native error handling.

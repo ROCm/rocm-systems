@@ -3,6 +3,12 @@
 
 # GFX1201 GPU execution examples
 
+Run `bash run_gfx1201.sh /path/to/build/lib` for the non-faulting examples
+against a staged shared image. The runner uses `CC` (default `cc`) and
+LLVM under `ROCM_PATH` (default `/opt/rocm`). It generates kernels in a
+temporary directory, checks the resolved library and exercises process
+and instance lifetimes. Run on a qualified GFX1201 with KFD and DRM access.
+
 `sdma-copy.c`, `sdma-local-round-trip.c`, `pm4-local-round-trip.c`,
 `sdma-registered-copy.c`, `aql-copy-add.c`, and `device-producer.c`
 negotiate **core ABI v20 and GPU extension v1**. They create fresh queues,

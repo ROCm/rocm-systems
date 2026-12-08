@@ -259,18 +259,17 @@ TEST(RdcDeviceTopology, UnavailableGpuReadsNotAvailable) {
   EXPECT_TRUE(after.is_p2p_accessible);
 }
 
-TEST(RdcLinkStatus, NotSupportedKeepsDisabledLinks) {
-  // amdsmi returns NOT_SUPPORTED after marking every link disabled, and also
-  // when it fails before writing anything.
+TEST(RdcLinkStatus, NotSupportedReportsNoLinks) {
+  // amdsmi returns NOT_SUPPORTED after marking every link disabled, as for a GPU
+  // without XGMI, and also when it fails before writing anything. RDC reported
+  // a disabled XGMI link for each GPU of a machine without XGMI.
   g_queries = {{AMDSMI_STATUS_NOT_SUPPORTED, true,
                 make_links({AMDSMI_XGMI_LINK_DISABLE, AMDSMI_XGMI_LINK_DISABLE})},
                {AMDSMI_STATUS_NOT_SUPPORTED, false, {}}};
   auto results = get_link_status();
 
   ASSERT_EQ(results->num_of_gpus, 2);
-  ASSERT_EQ(results->gpus[0].num_of_links, 2u);
-  EXPECT_EQ(results->gpus[0].link_states[0], RDC_LINK_STATE_DISABLED);
-  EXPECT_EQ(results->gpus[0].link_states[1], RDC_LINK_STATE_DISABLED);
+  EXPECT_EQ(results->gpus[0].num_of_links, 0u);
   EXPECT_EQ(results->gpus[1].num_of_links, 0u);
 }
 

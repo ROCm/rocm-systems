@@ -34,10 +34,12 @@
 #include <sys/prctl.h>
 #include <sys/shm.h>
 #include <sys/socket.h>
+#include <sys/syscall.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <sys/xattr.h>
 #include <unistd.h>
+#include <vector>
 
 #if defined(__SANITIZE_ADDRESS__)
 #define RJ_MEMORY_BACKING_WITH_ASAN 1
@@ -1369,6 +1371,28 @@ int check_memory_backing_size(int fd, size_t size) {
   }
   errno = EINVAL;
   return -1;
+}
+
+int copy_resident_host_pages(void *destination, const void *source, size_t length) {
+  const size_t page_size = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+  std::vector<uint8_t> resident((length + page_size - 1) / page_size);
+  if (syscall(SYS_mincore, source, length, resident.data()) != 0) {
+    return -1;
+  }
+  copy_resident_pages(destination, source, length, page_size, resident);
+  return 0;
+}
+
+void copy_resident_pages(void *destination, const void *source, size_t length, size_t page_size,
+                         std::span<const uint8_t> resident) {
+  auto *dst = static_cast<uint8_t *>(destination);
+  const auto *src = static_cast<const uint8_t *>(source);
+  for (size_t i = 0; i < resident.size() && i * page_size < length; ++i) {
+    if (resident[i] & 1) {
+      size_t off = i * page_size;
+      std::memcpy(dst + off, src + off, std::min(page_size, length - off));
+    }
+  }
 }
 
 void *map_memory_backing(void *addr, size_t length, int prot, int flags, int fd, off_t offset) {
