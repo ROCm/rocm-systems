@@ -847,6 +847,14 @@ TEST(rocrtstFunc, TrapHandler_Generic) {
     RunCustomTestEpilog(&th);
 }
 
+TEST(rocrtstFunc, TrapHandler_Other) {
+    if (rocrtst::SkipOnWsl("GPU trap exceptions not delivered to runtime on WSL/DXG")) return;
+    TrapHandlerTest th;
+    if (!RunCustomTestProlog(&th)) return;
+    th.TestTrapOther();
+    RunCustomTestEpilog(&th);
+}
+
 // DISABLED: Requires debugger to be attached. s_trap 3 waits for debugger
 // and the trap handler skips reporting when TTMP11_DEBUG_ENABLED is not set.
 TEST(rocrtstFunc, DISABLED_TrapHandler_Debugger) {

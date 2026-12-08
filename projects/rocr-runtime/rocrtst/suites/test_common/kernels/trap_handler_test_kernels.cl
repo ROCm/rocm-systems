@@ -47,7 +47,7 @@ __kernel void trap_debugger(__global int *out) {
 /**
  * Test 3: Generic Trap (__builtin_trap)
  *
- * Triggers __builtin_trap() which generates s_trap 1.
+ * Triggers __builtin_trap(), which raises the abort exception (s_trap 2 on most targets).
  * This is the standard trap used for assertions and unreachable code.
  * Expected HSA status: HSA_STATUS_ERROR_EXCEPTION
  */
@@ -55,8 +55,23 @@ __kernel void trap_generic(__global int *out) {
   int gid = get_global_id(0);
   out[gid] = gid;
 
-  // __builtin_trap generates s_trap 1
+  // __builtin_trap raises the abort exception (s_trap 2 on most targets)
   __builtin_trap();
+}
+
+/**
+ * Test: Other Trap (s_trap 1)
+ *
+ * Triggers s_trap 1. Any trap ID other than 2 (abort) and 3 (debugtrap) is
+ * reported as EC_QUEUE_WAVE_TRAP, so this distinguishes a non-abort trap from an
+ * abort without needing a debugger.
+ * Expected HSA status: HSA_STATUS_ERROR_EXCEPTION
+ */
+__kernel void trap_other(__global int *out) {
+  int gid = get_global_id(0);
+  out[gid] = gid;
+
+  __asm__ volatile("s_trap 1");
 }
 
 /**
