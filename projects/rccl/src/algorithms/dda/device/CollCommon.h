@@ -263,6 +263,26 @@ inline DdaRsIpcStaging ddaReduceScatterIpcStaging(size_t recvcount, int typeSize
   return DdaRsIpcStaging::HostPreCopy;
 }
 
+// AlltoAll IPC copies sendbuff into scratch inside the kernel at or below this
+// many bytes per peer. Above it the host pre-copies the whole input into scratch:
+// the grid is capped at DDA_IPC_MAXBLOCKS, so the in-kernel copy falls behind
+// cudaMemcpyAsync once RCCL_DDA_THRESHOLD lifts the 4 MiB AlltoAll cap (512 KiB
+// per peer at 8 ranks). The cutoff is per peer, the same on every rank, and lives
+// only here: the kernel takes a single copy-in-kernel flag.
+constexpr size_t kDdaA2aIpcKernelCopyMaxBytes = 512ULL * 1024;
+
+enum class DdaA2aIpcStaging {
+  InKernel,    // kernel copies sendbuff block by block
+  HostPreCopy, // host cudaMemcpyAsync before launch
+};
+
+inline DdaA2aIpcStaging ddaAlltoAllIpcStaging(size_t count, int typeSize) {
+  if (count * static_cast<size_t>(typeSize) <= kDdaA2aIpcKernelCopyMaxBytes) {
+    return DdaA2aIpcStaging::InKernel;
+  }
+  return DdaA2aIpcStaging::HostPreCopy;
+}
+
 // True when the DDA IPC AllReduce tree kernel copies sendbuff itself.
 // 0 keeps every tree on the host copy.
 inline bool ddaAllReduceTreeIpcStagesInKernel(size_t bytes, size_t kernelCopyMaxBytes) {

@@ -15,13 +15,16 @@
 
 namespace dda::common {
 
-// kBanked: stage in this call's staging bank, no trailing barrier; ipcbuffs then holds both banks' peer pointers.
-template <typename T, int NRANKS, bool hasAcc, bool kBanked = false>
+// kCopyInKernel is the host's only staging decision (ddaAlltoAllIpcStaging): false means the host already copied
+// sendbuff into scratch. kBanked (kCopyInKernel only): stage in this call's staging bank, no trailing barrier; ipcbuffs
+// then holds both banks' peer pointers.
+template <typename T, int NRANKS, bool hasAcc, bool kCopyInKernel, bool kBanked = false>
 #if defined(USE_ROCM)
 __launch_bounds__(512)
 #endif
   __global__ void ddaAllToAllIpc(T* const* __restrict__ ipcbuffs, T* __restrict__ recvbuff, size_t count,
                                  const T* __restrict__ sendbuff, int selfRank, const IpcGpuBarrier barrier) {
+  static_assert(kCopyInKernel || !kBanked, "a copy before the launch cannot follow the device-side bank");
   bool barrierAborted = false; // sticky abort state, see IpcGpuBarrier::syncOnSameBlockIdx
   T* const* bufs = barrier.stagingBuffers<kBanked>(ipcbuffs);
   // use uint4 to do 16-byte loads to maximize memory efficiency
@@ -36,20 +39,25 @@ __launch_bounds__(512)
   const auto idxEnd = countPerRank;
   const auto idxStride = gridDim.x * blockDim.x * countPerThread;
 
-  // Stage sendbuff into this rank's scratch inside the kernel (no pre-kernel cudaMemcpyAsync).
-  // Each block copies exactly the elements that the same block index on every peer reads in the
-  // loop below (idx + r * count for idx in this block's stride set), so the per-block-index
-  // barrier publishes them for any grid size.
-  T* const myScratch = bufs[selfRank];
-  for (size_t idx = idxStart; idx < idxEnd; idx += idxStride) {
+  // kCopyInKernel is the host's only staging decision (ddaAlltoAllIpcStaging).
+  if constexpr (kCopyInKernel) {
+    // Each block copies exactly the elements that the same block index on every peer reads in the
+    // loop below (idx + r * count for idx in this block's stride set), so the per-block-index
+    // barrier publishes them for any grid size.
+    T* const myScratch = bufs[selfRank];
+    for (size_t idx = idxStart; idx < idxEnd; idx += idxStride) {
 #pragma unroll NRANKS
-    for (int r = 0; r < NRANKS; ++r) {
-      const size_t i = idx + r * idxEnd;
-      *reinterpret_cast<uint4*>(&myScratch[i]) = reinterpret_cast<const uint4*>(&sendbuff[i])[0];
+      for (int r = 0; r < NRANKS; ++r) {
+        const size_t i = idx + r * idxEnd;
+        *reinterpret_cast<uint4*>(&myScratch[i]) = reinterpret_cast<const uint4*>(&sendbuff[i])[0];
+      }
     }
+    barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */, kBanked>(
+      barrierAborted);
+  } else {
+    // Host enqueued cudaMemcpyAsync of the whole sendbuff into ddaScratch before launch.
+    barrier.syncOnSameBlockIdx<false /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */>(barrierAborted);
   }
-  barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */, kBanked>(
-    barrierAborted);
 
   for (size_t idx = idxStart; idx < idxEnd; idx += idxStride) {
 #pragma unroll NRANKS
