@@ -455,8 +455,38 @@ Device::~Device() {
   // subsequent device sync) so they don't leak when the device goes away.
   DrainDeferredIpcSignals();
 
-  if ((IS_LINUX || !DEBUG_HIP_MEM_POOL_VMHEAP) && (default_mem_pool_ != nullptr)) {
-    default_mem_pool_->release();
+  if (IS_LINUX || !DEBUG_HIP_MEM_POOL_VMHEAP) {
+    // Snapshot the hipMemPoolCreate() pools under the lock, retained so they survive the
+    // drain. Drain outside it: ReleaseAllMemory() waits on events, and ~MemoryPool()
+    // re-enters lock_ via RemoveMemoryPool().
+    std::vector<MemoryPool*> user_pools;
+    {
+      std::scoped_lock lock(lock_);
+
+      // The default, graph and managed pools are released separately below.
+      for (auto* pool : mem_pools_) {
+        if ((pool != default_mem_pool_) && (pool != graph_mem_pool_) &&
+            (pool != default_managed_mem_pool_)) {
+          pool->retain();
+          user_pools.push_back(pool);
+        }
+      }
+    }
+
+    for (auto* pool : user_pools) {
+      // Drops the events FreeMemory() parked, which would outlive the signal pool.
+      pool->ReleaseAllMemory();
+      // Drop the app's reference, unless hipMemPoolDestroy() already did.
+      if (!pool->UserReleased()) {
+        pool->SetUserReleased();
+        pool->release();
+      }
+      pool->release();  // snapshot reference
+    }
+
+    if (default_mem_pool_ != nullptr) {
+      default_mem_pool_->release();
+    }
   }
 
   registeredGraphicsResources_.clear();
