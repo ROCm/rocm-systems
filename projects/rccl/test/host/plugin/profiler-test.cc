@@ -2380,8 +2380,19 @@ TEST_F(ProfilerThreadMicrotest, PostPlanWork_CollTask_DrivesKernelChStartAndStop
 // it. The record is really allocated and really freed on release; a callback that arrives after
 // that counts itself rather than touching the freed record, so the test fails the same way with
 // and without a sanitizer.
+//
+// This follows the same contract as the in-tree plugins: the cap value means "that many or more",
+// so it stands for the plugin's own maximum, while 0 is the Addon sentinel and means no children
+// at all. Its own maximum rather than MAXCHANNELS, so the expectations do not move with the build.
 class CollRecordLifetime {
  public:
+  static constexpr int kDescrCap = 255;
+  static constexpr int kPluginMaxChannels = 256;
+
+  // Stands in for the plugin's end-of-run drain, which reclaims a record still held because its
+  // advertised child count was a lower bound it never reached.
+  ~CollRecordLifetime() { delete record_; }
+
   void Attach(FakePlugin& fake) {
     fake.onStarted = [this](const StartCall& s) { OnStart(s); };
     fake.onStopped = [this](void* handle) { OnStop(handle); };
@@ -2411,8 +2422,9 @@ class CollRecordLifetime {
   void OnStart(const StartCall& s) {
     std::lock_guard<std::mutex> lock(mu_);
     if (s.d.type == ncclProfileColl) {
+      int advertised = s.d.coll.nChannels;
       collHandle_ = s.handle;
-      record_ = new Record{s.d.coll.nChannels, 0, false};
+      record_ = new Record{advertised == kDescrCap ? kPluginMaxChannels : advertised, 0, false};
     } else if (s.d.type == ncclProfileKernelCh && s.d.parentObj == collHandle_) {
       if (record_ == nullptr) {
         callbacksAfterRelease_++;
@@ -2459,43 +2471,82 @@ class ProfilerCollLifetimeMicrotest : public ProfilerThreadMicrotest {
     ProfilerThreadMicrotest::SetUp();
     lifetime_.Attach(fake_);
   }
-  // Runs one collective over nChannels channels: start, every KernelCh start, coll-stop with every
-  // child still outstanding, then every KernelCh stop.
-  void RunCollective(int nChannels) {
+  // Runs one collective over nChannels channels, with the collective always stopping while its
+  // children are outstanding, as it does right after ncclProxyStart().
+  //
+  // Together: every child starts, then the collective stops, then every child stops.
+  // Interleaved: the collective stops, then each child starts and stops before the next one
+  // starts. profilerProgressOps() does that whenever the device has published both counters of a
+  // channel by the time it reaches that channel's op, so the children seen so far never tell a
+  // plugin that the collective is complete.
+  enum ChildOrder { kChildrenTogether, kChildrenInterleaved };
+  void RunCollective(int nChannels, ChildOrder order) {
     Load(ncclProfileColl | ncclProfileKernelCh);
     CreateThread(comm_.get());
     ncclTaskColl* ct = AddColl(ncclProfileColl | ncclProfileKernelCh);
     ct->nChannels = nChannels;
     ct->channelLo = 0;
     ct->channelHi = nChannels - 1;
-    for (int ch = 0; ch < nChannels; ch++) Stamp(started_, ch, 1, 100 + ch);
     ASSERT_EQ(ncclSuccess, ncclProfilerStartTaskEvents(plan_.get()));
-    ASSERT_EQ(ncclSuccess, ncclProfilerPostPlanWork(comm_.get(), plan_.get()));
-    ASSERT_TRUE(waitUntil([&] { return fake_.StartsOf(ncclProfileKernelCh).size() == size_t(nChannels); }));
 
-    ASSERT_EQ(ncclSuccess, ncclProfilerStopTaskEvents(plan_.get()));
-    ASSERT_EQ(lifetime_.releases(), 0);
-
-    for (int ch = 0; ch < nChannels; ch++) Stamp(completed_, ch, 1, 200 + ch);
+    if (order == kChildrenTogether) {
+      for (int ch = 0; ch < nChannels; ch++) Stamp(started_, ch, 1, 100 + ch);
+      ASSERT_EQ(ncclSuccess, ncclProfilerPostPlanWork(comm_.get(), plan_.get()));
+      ASSERT_TRUE(waitUntil([&] { return fake_.StartsOf(ncclProfileKernelCh).size() == size_t(nChannels); }));
+      ASSERT_EQ(ncclSuccess, ncclProfilerStopTaskEvents(plan_.get()));
+      ASSERT_EQ(lifetime_.releases(), 0);
+      for (int ch = 0; ch < nChannels; ch++) Stamp(completed_, ch, 1, 200 + ch);
+    } else {
+      ASSERT_EQ(ncclSuccess, ncclProfilerPostPlanWork(comm_.get(), plan_.get()));
+      ASSERT_EQ(ncclSuccess, ncclProfilerStopTaskEvents(plan_.get()));
+      ASSERT_EQ(lifetime_.releases(), 0);
+      for (int ch = 0; ch < nChannels; ch++) {
+        Stamp(started_, ch, 1, 100 + ch);
+        Stamp(completed_, ch, 1, 200 + ch);
+        // Wait for its stop, not its start: the next channel is stamped only once this one is
+        // fully delivered, so the plugin never has two children in flight. The count includes the
+        // collective's own stop, which came first.
+        ASSERT_TRUE(waitUntil([&] { return fake_.NumStops() == size_t(ch) + 2; }));
+      }
+    }
     ASSERT_TRUE(waitUntil([&] { return fake_.NumStops() == size_t(nChannels) + 1; }));
   }
 };
 
-TEST_F(ProfilerCollLifetimeMicrotest, CollOnEveryChannelTheDescriptorCanExpress_ReleasesAfterTheLastChild) {
-  ASSERT_NO_FATAL_FAILURE(RunCollective(255));
+TEST_F(ProfilerCollLifetimeMicrotest, CollBelowTheDescriptorCap_ReleasesAfterTheLastChild) {
+  ASSERT_NO_FATAL_FAILURE(RunCollective(128, kChildrenTogether));
   EXPECT_EQ(lifetime_.releases(), 1);
-  EXPECT_EQ(lifetime_.childrenDoneAtRelease(), 255);
+  EXPECT_EQ(lifetime_.childrenDoneAtRelease(), 128);
   EXPECT_EQ(lifetime_.callbacksAfterRelease(), 0);
 }
 
-// 256 channels do not fit the uint8_t descriptor field, so the saturated count releases the record
-// one child early. That is the cost of saturating; wrapping advertised 0 and released it at
-// coll-stop, with all 256 KernelCh events still to come.
-TEST_F(ProfilerCollLifetimeMicrotest, CollOnMoreChannelsThanTheDescriptorCanExpress_ReleasesOnTheCappedCount) {
-  ASSERT_NO_FATAL_FAILURE(RunCollective(256));
+// 256 channels do not fit the uint8_t descriptor field, so the collective advertises the cap and
+// the plugin waits for its own maximum. Before the saturation it advertised 0 and the record was
+// released at coll-stop, with all 256 KernelCh events still to come.
+TEST_F(ProfilerCollLifetimeMicrotest, CollAboveTheDescriptorCap_ReleasesAfterTheLastChild) {
+  ASSERT_NO_FATAL_FAILURE(RunCollective(256, kChildrenTogether));
   EXPECT_EQ(lifetime_.releases(), 1);
-  EXPECT_EQ(lifetime_.childrenDoneAtRelease(), 255);
-  EXPECT_EQ(lifetime_.callbacksAfterRelease(), 1);
+  EXPECT_EQ(lifetime_.childrenDoneAtRelease(), 256);
+  EXPECT_EQ(lifetime_.callbacksAfterRelease(), 0);
+}
+
+// The same, with each child starting and stopping before the next one starts: the count of
+// children seen so far reaches 255 while channel 255 has not started, so a plugin keyed on that
+// instead of on the advertised count would release the record with a child still to come.
+TEST_F(ProfilerCollLifetimeMicrotest, CollAboveTheDescriptorCap_InterleavedChildren_ReleasesAfterTheLastChild) {
+  ASSERT_NO_FATAL_FAILURE(RunCollective(256, kChildrenInterleaved));
+  EXPECT_EQ(lifetime_.releases(), 1);
+  EXPECT_EQ(lifetime_.childrenDoneAtRelease(), 256);
+  EXPECT_EQ(lifetime_.callbacksAfterRelease(), 0);
+}
+
+// The cost of reading the cap as a lower bound: a collective on exactly that many channels is
+// indistinguishable from a larger one, so its record is never released and the plugin's own
+// end-of-run drain has to reclaim it.
+TEST_F(ProfilerCollLifetimeMicrotest, CollExactlyAtTheDescriptorCap_IsHeldForThePluginsDrain) {
+  ASSERT_NO_FATAL_FAILURE(RunCollective(255, kChildrenTogether));
+  EXPECT_EQ(lifetime_.releases(), 0);
+  EXPECT_EQ(lifetime_.callbacksAfterRelease(), 0);
 }
 
 // Only sym kernels publish phases, so a regular task carrying the global KernelPhase bit must not wait for them.
