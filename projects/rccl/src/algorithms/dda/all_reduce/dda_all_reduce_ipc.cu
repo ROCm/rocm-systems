@@ -33,15 +33,47 @@ namespace {
 
 using nccl_dda_detail::DdaIpcBarrierState;
 using nccl_dda_detail::ddaMaxNBlocksForScratch;
+using nccl_dda_detail::kDdaFlatTreeThresholdBytes;
 using nccl_dda_detail::kDdaNranks;
 
-/** Flat below this size; tree above (see ddaAllReduceFlatIpc / ddaAllReduceTreeIpc). */
-constexpr size_t kDdaFlatTreeThresholdBytes = 1ULL << 18;
+static inline bool ddaAllReduceIpcUsesTree(size_t count, int typeSize) {
+  return count * typeSize > kDdaFlatTreeThresholdBytes && count % static_cast<size_t>(kDdaNranks) == 0;
+}
 
-// Single source of the launch geometry: grid/block for `count` elements of
-// `typeSize` bytes, capped by the scratch-derived block count.
-static inline std::pair<dim3, dim3> ddaAllReduceIpcGeom(size_t count, int typeSize) {
-  return dda::common::getGridAndBlockDims(count, typeSize, ddaMaxNBlocksForScratch());
+// Tree cap from the first step covering the slice (else the last step); an even-pass step trims the grid to the
+// fewest blocks that keep the same number of passes.
+static inline size_t ddaAllReduceTreeIpcMaxBlocks(const rcclDdaArIpcBlocks& blocks, size_t sliceCount, int typeSize) {
+  const size_t sliceBytes = sliceCount * typeSize;
+  const rcclDdaArIpcBlockStep* step = nullptr;
+  for (const rcclDdaArIpcBlockStep& s : blocks.tree) {
+    if (s.maxSliceBytes == 0) break;
+    step = &s;
+    if (sliceBytes <= s.maxSliceBytes) break;
+  }
+  if (step == nullptr || step->maxBlocks == 0) {
+    return ddaMaxNBlocksForScratch();
+  }
+  if (!step->evenPasses) {
+    return step->maxBlocks;
+  }
+  const size_t need = dda::common::getGridAndBlockDims(sliceCount, typeSize, SIZE_MAX).first.x;
+  const size_t passes = dda::common::divRoundUp(need, step->maxBlocks);
+  return dda::common::divRoundUp(need, passes);
+}
+
+// Launch grid/block for `count` elements; the tree grid is sized on this rank's count/kDdaNranks slice.
+static inline std::pair<dim3, dim3> ddaAllReduceIpcGeom(const ncclComm* comm, size_t count, int typeSize) {
+  const auto* barrierState = comm == nullptr ? nullptr : static_cast<DdaIpcBarrierState*>(comm->ddaIpcBarrierState);
+  if (barrierState == nullptr || barrierState->arBlocks.flatMaxBlocks == 0) {
+    return dda::common::getGridAndBlockDims(count, typeSize, ddaMaxNBlocksForScratch());
+  }
+  const rcclDdaArIpcBlocks& blocks = barrierState->arBlocks;
+  if (!ddaAllReduceIpcUsesTree(count, typeSize)) {
+    return dda::common::getGridAndBlockDims(count, typeSize, blocks.flatMaxBlocks);
+  }
+  const size_t sliceCount = count / kDdaNranks;
+  return dda::common::getGridAndBlockDims(sliceCount, typeSize,
+                                          ddaAllReduceTreeIpcMaxBlocks(blocks, sliceCount, typeSize));
 }
 
 // Largest tree message the kernel copies in: the env var unless unset (other negatives are 0), else the arch table.
@@ -69,14 +101,14 @@ static ncclResult_t ncclAllReduceDdaIpcTyped(const void* sendbuff, void* recvbuf
   const size_t sizeBytes = count * sizeof(T);
   const unsigned threads = 512;
   const bool wantTree = sizeBytes > kDdaFlatTreeThresholdBytes;
-  const bool treeOk = wantTree && (count % static_cast<size_t>(kDdaNranks) == 0);
+  const bool treeOk = ddaAllReduceIpcUsesTree(count, sizeof(T));
 
   if (wantTree && !treeOk) {
     INFO(NCCL_ALL, "DDA IPC: size %zu B > 256KB but count %zu not divisible by %d; using flat kernel", sizeBytes, count,
          kDdaNranks);
   }
 
-  auto gridBlock = ddaAllReduceIpcGeom(count, sizeof(T));
+  auto gridBlock = ddaAllReduceIpcGeom(comm, count, sizeof(T));
   const auto& grid = gridBlock.first;
   const auto& block = gridBlock.second;
 
@@ -175,8 +207,7 @@ bool ncclAllReduceDdaIpcEligible(ncclComm* comm, const void* sendbuff, void* rec
 }
 
 uint32_t ncclAllReduceDdaIpcBlocks(ncclComm* comm, size_t count, ncclDataType_t datatype) {
-  (void)comm;
-  const auto grid = ddaAllReduceIpcGeom(count, ncclTypeSize(datatype)).first;
+  const auto grid = ddaAllReduceIpcGeom(comm, count, ncclTypeSize(datatype)).first;
   return grid.x * grid.y;
 }
 

@@ -1865,6 +1865,15 @@ threshold table introduced for gfx1250.
         | ``0``: Copy before the launch at every tree size.
         | ``N`` (bytes): Copy in the kernel up to ``N``, overriding the table.
 
+    * - | ``RCCL_DDA_AR_IPC_MAX_BLOCKS``
+        | Launch grid of the single-node DDA IPC ``ncclAllReduce`` kernels. The
+          flat kernel (up to 256 KiB) and the tree kernel (above it, sized on each
+          rank's ``count / 8`` slice) take their block caps from the per-arch
+          table, which is set only on gfx950.
+      - | ``-1``: Use the per-arch table (default).
+        | ``0``: Restore the previous geometry: 24 blocks sized on the whole message, on every arch.
+        | ``N`` (blocks): Cap both kernels at ``min(N, 64)`` blocks, overriding the table.
+
     * - | ``RCCL_DDA_BC_MAX_BLOCKS``
         | Lowers the per-rank block budget of the DDA Broadcast kernels. The
           budget is otherwise the DDA fabric block cap (``RCCL_DDA_FABRIC_MAXBLOCKS``)

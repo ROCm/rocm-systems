@@ -10181,6 +10181,30 @@ TEST(WrapMicrotestIsolated, DdaFabricRsLL128PeerMaxBytes_FromGfx1250Tables) {
 
 // DDA IPC AllReduce tree kernel copy cap: 4 MiB on gfx942 and gfx950, also under RCCL_IGNORE_ARCH_TABLE=1.
 // gfx1250 and no comm give 0.
+// Only gfx950 carries DDA IPC AllReduce grids; its tree steps end at SIZE_MAX and stay within 40 blocks.
+TEST(WrapMicrotest, DdaArIpcBlocks_OnlyGfx950HasAGridTable) {
+  const rcclArchThresholds* gfx950 = real_arch_thresholds::rcclGetArchThresholds("gfx950", RCCL_TUNING_PARTITION_SPX);
+  ASSERT_NE(nullptr, gfx950);
+  const rcclDdaArIpcBlocks& blocks = gfx950->ddaArIpcBlocks;
+  EXPECT_EQ(32u, blocks.flatMaxBlocks);
+  unsigned widest = blocks.flatMaxBlocks;
+  size_t lastSlice = 0;
+  for (const rcclDdaArIpcBlockStep& step : blocks.tree) {
+    if (step.maxSliceBytes == 0) break;
+    EXPECT_GT(step.maxSliceBytes, lastSlice) << "steps ascend";
+    EXPECT_GT(step.maxBlocks, 0u);
+    lastSlice = step.maxSliceBytes;
+    widest = std::max(widest, step.maxBlocks);
+  }
+  EXPECT_EQ(SIZE_MAX, lastSlice);
+  EXPECT_EQ(40u, widest);
+  for (const char* arch : {"gfx942", "gfx1250"}) {
+    const rcclArchThresholds* t = real_arch_thresholds::rcclGetArchThresholds(arch, RCCL_TUNING_PARTITION_SPX);
+    ASSERT_NE(nullptr, t) << arch;
+    EXPECT_EQ(0u, t->ddaArIpcBlocks.flatMaxBlocks) << arch;
+  }
+}
+
 TEST(WrapMicrotestIsolated, DdaIpcArTreeKernelCopyMaxBytes_FromTable) {
   RUN_ISOLATED_TEST(
       "Wrap_DdaIpcArTreeKernelCopyMaxBytes_FromTable",

@@ -31,6 +31,22 @@ static constexpr size_t kThreshUnlimited = SIZE_MAX;
 // Warns once (via WARN) if minBytes > maxBytes with maxBytes != 0.
 bool rcclWindowFits(size_t totalBytes, size_t minBytes, size_t maxBytes);
 
+// One step of the DDA IPC AllReduce tree grid table: the first step whose maxSliceBytes covers the per-rank slice
+// applies. maxSliceBytes 0 ends the table.
+struct rcclDdaArIpcBlockStep {
+  size_t maxSliceBytes;
+  unsigned maxBlocks;
+  bool evenPasses; // spread the slice evenly over the fewest passes maxBlocks allows
+};
+enum { RCCL_DDA_AR_IPC_BLOCK_STEPS = 6 };
+
+// DDA IPC AllReduce grids. flatMaxBlocks 0 leaves the table unset: both kernels keep the shared IPC block cap with
+// the grid sized on the whole message.
+struct rcclDdaArIpcBlocks {
+  unsigned flatMaxBlocks;
+  rcclDdaArIpcBlockStep tree[RCCL_DDA_AR_IPC_BLOCK_STEPS];
+};
+
 struct rcclArchThresholds {
   // DDA tier upper bounds, per collective.  gfx1250 uses fabric LL/LL128/VMM;
   // gfx942/gfx950 use ddaVmmMax as the DDA-IPC cap (LL/LL128 unused, stay 0).
@@ -258,6 +274,9 @@ struct rcclArchThresholds {
   // DDA IPC AllReduce tree: largest message whose kernel copies sendbuff into scratch.
   // 0 always copies before the launch.
   size_t ddaArTreeKernelCopyMaxBytes;
+
+  // DDA IPC AllReduce launch grids; RCCL_DDA_AR_IPC_MAX_BLOCKS overrides them.
+  rcclDdaArIpcBlocks ddaArIpcBlocks;
 };
 
 // Compute-partition mode a gfx1250 comm is tuned for (RCCL_TUNING_PARTITION_MODE). It picks

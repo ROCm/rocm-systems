@@ -1071,6 +1071,12 @@ TEST_F(RevokeDdaIpcMPITest, IncompleteCollective_DdaIpcAllReduceTree)
     runIncompleteDdaRevokeShrink(*this, {ncclFuncAllReduce, 131072, kDdaIpc, NCCL_PROTO_SIMPLE, {}});
 }
 
+// 4 MiB: on gfx950 the tree launches 40 blocks, the widest grid the shared IPC barrier is sized for.
+TEST_F(RevokeDdaIpcMPITest, IncompleteCollective_DdaIpcAllReduceTreeWideGrid)
+{
+    runIncompleteDdaRevokeShrink(*this, {ncclFuncAllReduce, 1u << 20, kDdaIpc, NCCL_PROTO_SIMPLE, {}});
+}
+
 TEST_F(RevokeDdaIpcMPITest, IncompleteCollective_DdaIpcAllGather)
 {
     runIncompleteDdaRevokeShrink(*this, {ncclFuncAllGather, 1024, kDdaIpc, NCCL_PROTO_SIMPLE, {}});

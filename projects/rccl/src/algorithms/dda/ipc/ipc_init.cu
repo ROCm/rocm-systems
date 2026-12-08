@@ -14,6 +14,7 @@
 #include "algorithms/dda/dda_init_detail.h"
 #include "algorithms/dda/ipc/ipc_mem_handler.h"
 #include "bootstrap.h"
+#include "param.h"
 
 #include <cuda_runtime.h>
 
@@ -21,8 +22,11 @@
 #include <vector>
 
 using nccl_dda_detail::DdaIpcBarrierState;
-using nccl_dda_detail::ddaMaxNBlocksForScratch;
+using nccl_dda_detail::ddaIpcBarrierNBlocks;
 using nccl_dda_detail::kDdaNranks;
+
+// Overrides the arch table's DDA IPC AllReduce grids; see ddaArIpcResolveBlocks. -1 (unset) reads the table.
+RCCL_PARAM(DdaArIpcMaxBlocks, "DDA_AR_IPC_MAX_BLOCKS", -1);
 
 #define HIP_CALL(cmd) \
   do { \
@@ -180,7 +184,9 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
     return ncclSuccess;
   }
 
-  const int nBlocksMax = ddaMaxNBlocksForScratch();
+  const rcclDdaArIpcBlocks arBlocks =
+    nccl_dda_detail::ddaArIpcResolveBlocks(comm->archThresholds, rcclParamDdaArIpcMaxBlocks());
+  const int nBlocksMax = ddaIpcBarrierNBlocks(arBlocks);
   auto barrierPair = dda::common::IpcGpuBarrier::mallocAndInit(kDdaNranks, nBlocksMax, comm->rank, comm->bootstrap,
                                                                dda::common::DdaKernelParams{comm->abortFlagDev});
   // From here on every rank reaches the ready allgather below, so a local failure cannot leave peers on DDA.
@@ -192,6 +198,7 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
   } else {
     barrierState->resources = std::move(barrierPair.first);
     barrierState->barrierHost = barrierPair.second;
+    barrierState->arBlocks = arBlocks;
   }
 
   // LL epoch cells (DDA broadcast LL); optional, a failure only disables that tier.
@@ -241,8 +248,10 @@ ncclResult_t ncclDdaIpcCommInit(ncclComm* comm) {
   comm->ddaIpcBarrierState = barrierState;
   comm->ddaLLEpochDev = epochDev;
   comm->ddaLLEpochLen = epochDev != nullptr ? (int)epochLen : 0;
-  INFO(NCCL_INIT, "ncclDdaIpcCommInit: scratch %zu bytes, IpcGpuBarrier nBlocks=%d, peer IPC table on device", bytes,
-       nBlocksMax);
+  INFO(NCCL_INIT,
+       "ncclDdaIpcCommInit: scratch %zu bytes, IpcGpuBarrier nBlocks=%d, AllReduce grid table %s, peer IPC table on "
+       "device",
+       bytes, nBlocksMax, arBlocks.flatMaxBlocks != 0 ? "on" : "off");
   return ncclSuccess;
 }
 

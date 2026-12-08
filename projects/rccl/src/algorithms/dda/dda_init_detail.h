@@ -10,6 +10,7 @@
 #include "algorithms/dda/device/CollCommon_ll128.h"
 #include "algorithms/dda/fabric/fabric_gpu_barrier.h"
 #include "algorithms/dda/ipc/ipc_gpu_barrier.h"
+#include "rccl_arch_thresholds.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -107,6 +108,8 @@ inline int ddaFabricAgreedBlocks(const DdaFabricInitInfo* infos, int nRanks, int
 struct DdaIpcBarrierState {
   std::unique_ptr<dda::common::IpcGpuBarrierResources> resources;
   dda::common::IpcGpuBarrier barrierHost;
+  // AllReduce grids, resolved at init; the barrier is sized for the widest of them.
+  rcclDdaArIpcBlocks arBlocks{};
 };
 
 // Per-comm fabric barrier state stored in ncclComm::ddaFabricBarrierState.
@@ -118,6 +121,44 @@ struct DdaFabricBarrierState {
 inline int ddaMaxNBlocksForScratch() {
   unsigned maxBlocks = DDA_IPC_MAXBLOCKS;
   return static_cast<int>(maxBlocks);
+}
+
+/** DDA IPC AllReduce: flat kernel up to this size; tree above (see ddaAllReduceFlatIpc / ddaAllReduceTreeIpc). */
+constexpr size_t kDdaFlatTreeThresholdBytes = 1ULL << 18;
+// Ceiling for RCCL_DDA_AR_IPC_MAX_BLOCKS.
+constexpr unsigned kDdaArIpcMaxBlocksOverrideLimit = 64;
+
+// AllReduce grids for a comm. `overrideBlocks` is RCCL_DDA_AR_IPC_MAX_BLOCKS: -1 (unset) takes the arch table,
+// 0 and other negatives leave the table unset, and N > 0 caps both kernels at N on the slice-sized grid.
+inline rcclDdaArIpcBlocks ddaArIpcResolveBlocks(const rcclArchThresholds* table, int64_t overrideBlocks) {
+  rcclDdaArIpcBlocks blocks{};
+  if (overrideBlocks == -1) {
+    if (table != nullptr) blocks = table->ddaArIpcBlocks;
+  } else if (overrideBlocks > 0) {
+    const unsigned cap = overrideBlocks < kDdaArIpcMaxBlocksOverrideLimit ? static_cast<unsigned>(overrideBlocks)
+                                                                         : kDdaArIpcMaxBlocksOverrideLimit;
+    blocks.flatMaxBlocks = cap;
+    blocks.tree[0] = {SIZE_MAX, cap, false};
+  }
+  return blocks;
+}
+
+// Widest grid `blocks` can launch: the largest cap in it.
+inline unsigned ddaArIpcMaxGrid(const rcclDdaArIpcBlocks& blocks) {
+  unsigned widest = blocks.flatMaxBlocks;
+  if (widest == 0) return 0;
+  for (const rcclDdaArIpcBlockStep& step : blocks.tree) {
+    if (step.maxSliceBytes == 0) break;
+    if (step.maxBlocks > widest) widest = step.maxBlocks;
+  }
+  return widest;
+}
+
+// The IPC barrier is shared by every IPC collective, so it must cover the widest grid any of them launches.
+inline int ddaIpcBarrierNBlocks(const rcclDdaArIpcBlocks& arBlocks) {
+  const int ar = static_cast<int>(ddaArIpcMaxGrid(arBlocks));
+  const int other = ddaMaxNBlocksForScratch();
+  return ar > other ? ar : other;
 }
 
 struct DdaFabricMaxBlocksOverride {

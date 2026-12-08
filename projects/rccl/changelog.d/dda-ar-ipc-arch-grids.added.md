@@ -1,0 +1,1 @@
+* `RCCL_DDA_AR_IPC_MAX_BLOCKS` (default `-1`) overrides the per-arch launch grids of the single-node DDA IPC `ncclAllReduce` kernels. `-1` uses the arch table (gfx950 only), `0` restores the develop grid of 24 blocks sized on the whole message, and `N` caps both the flat and tree kernels at `min(N, 64)` blocks.

@@ -309,6 +309,7 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250 = {
   .bcSingleNodeRingLLCapBytes = 0,
   // DDA IPC AllReduce does not run on gfx1250 (it takes the fabric path).
   .ddaArTreeKernelCopyMaxBytes = 0,
+  .ddaArIpcBlocks = {},
 };
 
 // gfx1250 in DPX mode (each GPU split into two partitions), picked by
@@ -581,6 +582,7 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250_dpx = {
   .bcSingleNodeRingLLCapBytes = 0,
   // DDA IPC AllReduce does not run on gfx1250 (it takes the fabric path).
   .ddaArTreeKernelCopyMaxBytes = 0,
+  .ddaArIpcBlocks = {},
 };
 
 // gfx950: DDA-IPC cap is 64 MiB for AG, 128 MiB for AR/RS and 4 MiB for AlltoAll. No fabric LL/LL128.
@@ -744,6 +746,18 @@ static const rcclArchThresholds rcclArchThresholds_gfx950 = {
   .bcSingleNodeRingLLCapBytes = 16ULL*1024*1024,
   // DDA IPC tree AllReduce up to 4 MiB is one kernel: it copies its own input, no copy before the launch.
   .ddaArTreeKernelCopyMaxBytes = 4ULL*1024*1024,
+  // DDA IPC AllReduce grids from bf16 sweeps on MI350X (8 ranks). A block covers 8 KiB of the per-rank slice per
+  // pass; a slice of up to 288 KiB runs in one pass, and larger ones split best at these caps.
+  .ddaArIpcBlocks = {
+    .flatMaxBlocks = 32,
+    .tree = {
+      {288ULL*1024, 36, false},
+      {352ULL*1024, 24, false},
+      {464ULL*1024, 32, false},
+      {512ULL*1024, 40, false},
+      {SIZE_MAX, 24, true},
+    },
+  },
 };
 
 // gfx942: DDA-IPC cap is 8 MiB for AR/AG/RS and 4 MiB for AlltoAll. No fabric LL/LL128.
@@ -906,6 +920,7 @@ static const rcclArchThresholds rcclArchThresholds_gfx942 = {
   .bcSingleNodeRingLLCapBytes = 5ULL*1024*1024,
   // DDA IPC tree AllReduce up to 4 MiB is one kernel: it copies its own input, no copy before the launch.
   .ddaArTreeKernelCopyMaxBytes = 4ULL*1024*1024,
+  .ddaArIpcBlocks = {},
 };
 
 bool rcclWindowFits(size_t totalBytes, size_t minBytes, size_t maxBytes) {
