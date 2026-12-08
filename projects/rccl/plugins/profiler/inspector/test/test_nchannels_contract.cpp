@@ -1,0 +1,94 @@
+/*************************************************************************
+ * Copyright (c) 2026 Advanced Micro Devices, Inc. All rights reserved.
+ *
+ * See LICENSE.txt for license information
+ ************************************************************************/
+
+// How many KernelCh events a collective is expected to deliver. RCCL's nChannels descriptor field
+// is uint8_t while its MAXCHANNELS is at least 256, so the field's top value means "that many or
+// more" and must not be used as an exact child count: inspector_plugin.cc completes a collective
+// when its completed children equal the count it started and the count it expects, and a count
+// below reality either never completes the record or completes it while a channel is still to come.
+
+#include <gtest/gtest.h>
+
+#include "inspector.h"
+
+namespace {
+
+// inspector_plugin.cc:642: the condition that completes a collective and drops its kernel
+// reference. Replays one collective's channel events and reports when it fires.
+struct CollCompletion {
+  uint32_t expected;
+  uint32_t started = 0;
+  uint32_t completed = 0;
+  int completions = 0;
+  uint32_t completedAtFire = 0;
+
+  explicit CollCompletion(uint32_t reported) : expected(inspectorChannelsToExpect(reported)) {}
+
+  void ChannelStart() { started++; }
+  void ChannelStop() {
+    completed++;
+    if (completed == started && completed == expected) {
+      completions++;
+      completedAtFire = completed;
+    }
+  }
+};
+
+TEST(InspectorChannelsToExpect, PassesThroughEveryCountTheFieldHolds) {
+  EXPECT_EQ(inspectorChannelsToExpect(1u), 1u);
+  EXPECT_EQ(inspectorChannelsToExpect(64u), 64u);
+  EXPECT_EQ(inspectorChannelsToExpect(DESCR_NCHANNELS_CAP - 1), DESCR_NCHANNELS_CAP - 1);
+}
+
+// The Addon sentinel: no KernelCh children at all, so the reported 0 is exact.
+TEST(InspectorChannelsToExpect, KeepsTheAddonSentinelExact) {
+  EXPECT_EQ(inspectorChannelsToExpect(0u), 0u);
+}
+
+TEST(InspectorChannelsToExpect, ReadsTheCapAsALowerBound) {
+  EXPECT_EQ(inspectorChannelsToExpect(DESCR_NCHANNELS_CAP), uint32_t(MAX_CHANNELS));
+}
+
+TEST(InspectorCollCompletion, CollectiveOnEveryChannel_CompletesOnItsLastChannel) {
+  CollCompletion coll(DESCR_NCHANNELS_CAP);  // what a 256-channel collective reports
+  for (uint32_t ch = 0; ch < MAX_CHANNELS; ch++) coll.ChannelStart();
+  for (uint32_t ch = 0; ch < MAX_CHANNELS; ch++) {
+    coll.ChannelStop();
+    EXPECT_EQ(coll.completions, ch + 1 == MAX_CHANNELS ? 1 : 0) << "channel " << ch;
+  }
+  EXPECT_EQ(coll.completedAtFire, uint32_t(MAX_CHANNELS));
+}
+
+// The profiler thread starts and stops one channel's event before moving to the next whenever the
+// device has published both of its counters, so the children seen so far are no completion test.
+TEST(InspectorCollCompletion, CollectiveOnEveryChannel_InterleavedChannels_CompletesOnTheLastOne) {
+  CollCompletion coll(DESCR_NCHANNELS_CAP);
+  for (uint32_t ch = 0; ch < MAX_CHANNELS; ch++) {
+    coll.ChannelStart();
+    coll.ChannelStop();
+    EXPECT_EQ(coll.completions, ch + 1 == MAX_CHANNELS ? 1 : 0) << "channel " << ch;
+  }
+  EXPECT_EQ(coll.completedAtFire, uint32_t(MAX_CHANNELS));
+}
+
+TEST(InspectorCollCompletion, CollectiveBelowTheCap_CompletesOnItsLastChannel) {
+  CollCompletion coll(8);
+  for (uint32_t ch = 0; ch < 8; ch++) coll.ChannelStart();
+  for (uint32_t ch = 0; ch < 8; ch++) coll.ChannelStop();
+  EXPECT_EQ(coll.completions, 1);
+  EXPECT_EQ(coll.completedAtFire, 8u);
+}
+
+// The cost of reading the cap as a lower bound: a collective on exactly that many channels cannot
+// be told from a larger one, so it never completes and its record waits for teardown.
+TEST(InspectorCollCompletion, CollectiveExactlyAtTheCap_DoesNotComplete) {
+  CollCompletion coll(DESCR_NCHANNELS_CAP);
+  for (uint32_t ch = 0; ch < DESCR_NCHANNELS_CAP; ch++) coll.ChannelStart();
+  for (uint32_t ch = 0; ch < DESCR_NCHANNELS_CAP; ch++) coll.ChannelStop();
+  EXPECT_EQ(coll.completions, 0);
+}
+
+}  // namespace
