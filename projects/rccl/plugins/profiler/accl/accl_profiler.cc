@@ -529,6 +529,10 @@ static inline int acclShouldFinalize(struct acclCollInfo* coll) {
   if (coll->finalized) return 0;
   if (!coll->collStopped) return 0;
   if (coll->nKernelChCompleted < coll->nKernelChExpected) return 0;
+  // nChannels caps at 255 (the descriptor field is uint8_t), so a collective on 256 channels
+  // reports fewer children than it delivers. Waiting for the ones already started as well keeps
+  // the last stops off a slot this has released. It can only delay finalization, never advance it.
+  if (coll->nKernelChCompleted < coll->nKernelChStarted) return 0;
   if (coll->nProxyOpsCompleted < coll->nProxyOpsStarted) return 0;
   coll->finalized = 1;
   return 1;

@@ -1765,6 +1765,62 @@ TEST(AcclProfilerNChannels, Wrapped256DoesNotFinalizeEarly) {
     );
 }
 
+// RCCL saturates the uint8_t nChannels field at 255, so a 256-channel collective reports one
+// child fewer than it delivers. Finalizing on the reported count alone would free the slot
+// before the last KernelCh stop writes into it, so every started channel has to report too.
+TEST(AcclProfilerNChannels, SaturatedCountWaitsForEveryStartedChannel) {
+    ScopedProfilerDir dir("nch_sat");
+    RUN_ISOLATED_TEST_WITH_ENV(
+        "AcclProfilerNChannels.SaturatedCountWaitsForEveryStartedChannel",
+        [&dir]() {
+            void* ctx = nullptr;
+            int mask = 0;
+            ASSERT_EQ(acclPluginInit(&ctx, 0x2603, &mask, "nch_sat_test",
+                                     1, 2, 0, nullptr), 0);
+
+            ncclProfilerEventDescr_v5_t d;
+            MakeCollDescr(&d, /*nChannels=*/255, /*seqNumber=*/72, /*count=*/1024);
+            void* coll = nullptr;
+            ASSERT_EQ(acclPluginStartEvent(ctx, &coll, &d), 0);
+            ASSERT_NE(coll, nullptr);
+
+            void* kch[256];
+            for (int c = 0; c < 256; c++) {
+                ncclProfilerEventDescr_v5_t kd;
+                MakeKernelChDescr(&kd, coll, c, /*pTimer=*/1000000);
+                ASSERT_EQ(acclPluginStartEvent(ctx, &kch[c], &kd), 0);
+                ASSERT_NE(kch[c], nullptr) << "channel " << c;
+            }
+            ASSERT_EQ(acclPluginStopEvent(coll), 0);
+
+            ncclProfilerEventStateArgs_v5_t sa;
+            memset(&sa, 0, sizeof(sa));
+            sa.kernelCh.pTimer = 1010000;
+            for (int c = 0; c < 255; c++) {
+                ASSERT_EQ(acclPluginRecordEventState(
+                    kch[c], ncclProfilerKernelChStop, &sa), 0);
+                ASSERT_EQ(acclPluginStopEvent(kch[c]), 0);
+            }
+            EXPECT_TRUE(ReadProfilerOutput(dir.c_str(), "0x2603").empty())
+                << "The reported count is reached but channel 255 has not stopped: finalizing "
+                   "here frees the slot it still writes into";
+
+            ASSERT_EQ(acclPluginRecordEventState(
+                kch[255], ncclProfilerKernelChStop, &sa), 0);
+            ASSERT_EQ(acclPluginStopEvent(kch[255]), 0);
+            ASSERT_EQ(acclPluginFinalize(ctx), 0);
+
+            std::string out = ReadProfilerOutput(dir.c_str(), "0x2603");
+            ASSERT_FALSE(out.empty()) << "No profiler output produced";
+            EXPECT_NE(out.find("\"coll_sn\":72"), std::string::npos)
+                << "The collective must be recorded once its last channel reports";
+            ExpectSummaryCounters(ReadSummaryLine(dir.c_str(), "0x2603"),
+                                  {{"leaked_collectives", 0}});
+        },
+        {{"ACCL_PROFILER_OUTPUT_DIR", dir.path()}}
+    );
+}
+
 // =========================================================================
 // End-of-run summary: data loss must be visible in the output itself
 // =========================================================================
