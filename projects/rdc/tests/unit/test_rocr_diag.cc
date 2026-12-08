@@ -1062,6 +1062,11 @@ TEST(RocrProgress, TheProgressCallbackNamesEachEntity) {
 
     uint32_t ids[2] = {3, partition_id(1, 1)};
     rdc_diag_callback_t callback = progress_callback();
+    callback.cookie = nullptr;
+    callback.callback = [](void* cookie, void* message) {
+      EXPECT_EQ(nullptr, cookie);
+      record_progress(cookie, message);
+    };
     ResultPtr result = new_result();
     ASSERT_EQ(
         rdc_diag_test_case_run(RDC_DIAG_SYS_MEM_CHECK, ids, 2, nullptr, 0, result.get(), &callback),

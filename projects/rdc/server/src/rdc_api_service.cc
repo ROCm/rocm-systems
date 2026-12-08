@@ -754,6 +754,11 @@ bool RdcAPIServiceImpl::copy_gpu_usage_info(const rdc_gpu_usage_info_t& src,
   if (!writer || !request) {
     return ::grpc::Status(::grpc::StatusCode::INTERNAL, "Empty contents");
   }
+  if (request->level() < RDC_DIAG_LVL_SHORT || request->level() > RDC_DIAG_LVL_LONG) {
+    ::rdc::DiagnosticRunResponse reply;
+    reply.set_status(RDC_ST_BAD_PARAMETER);
+    return writer->Write(reply) ? ::grpc::Status::OK : ::grpc::Status::CANCELLED;
+  }
   DiagnosticSlot slot(&diagnostic_runs_);  // released when the run returns
   if (!slot.held()) {
     return reject_diagnostic(writer, "DiagnosticRun");

@@ -56,6 +56,14 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 ### Resolved Issues
 
+- **C API calls check more of their arguments**. `get_field_id_from_name()` returns `RDC_FI_INVALID` for a NULL name instead of crashing. `rdc_is_partition_string()` and `rdc_parse_partition_string()` return `false` for an out-of-range socket or partition number, even if it is too large to convert. Such numbers could crash the process, as could a NULL output to `rdc_parse_partition_string()`, which now returns `false`.
+  - `rdc_field_watch()` returns `RDC_ST_BAD_PARAMETER` for a `max_keep_age` that is NaN, infinite or negative; it accepted those values. `rdc_policy_register()` returns `RDC_ST_BAD_PARAMETER` for a NULL callback. Embedded mode accepted the callback and skipped notifications; a client connected to `rdcd` could crash on its first notification.
+  - `rdc_group_field_create()` through `rdcd` returns `RDC_ST_MAX_LIMIT` for more than 128 field IDs, as in embedded mode, without reading them; it returned `RDC_ST_CLIENT_ERROR`.
+
+- **`rdc_diagnostic_run()` refuses a level or a configuration that it cannot run**. It returns `RDC_ST_BAD_PARAMETER` for a level other than short, medium and long, and `RDC_ST_NOT_SUPPORTED` for a custom configuration. It returned `RDC_ST_OK` and ran no test, or the short run.
+
+- **The diagnostic calls treat their configuration and progress callback the same way through rdcd as in embedded mode**. Through rdcd, they read at most `config_size` bytes of the configuration, and pass progress messages to the callback instead of printing them. A callback with a NULL cookie is called.
+
 - `rdci config -m` sets the memory clock limit instead of failing, and `rdci config` accepts `--host`.
 
 - rdcd, and processes that embed RDC, no longer crash when a policy with an undefined condition type or action is set.
@@ -78,11 +86,17 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 - `rdci policy --help` and `rdci topo --help` print their help and exit successfully, and the topo help lists the options `rdci topo` accepts.
 
+- **`rdc_health_set()` clears the health watch when it gets no component, and refuses a mask with a bit that names no component**. It refused 0, which `rdc.h` documents as the way to clear the watch. A mask with a bit that names no component, such as `0xFFFFFFFF` for every component, was accepted: next to a known bit, the unknown bits were kept and reported by `rdc_health_get()`; without one, the call cleared the existing watch and failed. Such a mask now returns `RDC_ST_BAD_PARAMETER` and leaves the watch as it was, so a caller that passed one must pass the `RDC_HEALTH_WATCH_*` values it wants instead.
+
 - `rdci health --clear` and `rdci health -s` drop the earlier health watch of a group even when its field watch cannot stop, and a failed `rdci health -s` leaves nothing behind. Before, rdcd kept their field groups, and `rdci health -s` kept the old components.
 
 - `rdci health -c` no longer reports huge numbers of PCIe replays, throttling events or retired pages after a GPU counter restarts, for example after a GPU reset.
 
 - `rdc_link_status_get()` and `rdci link` report no XGMI links for a GPU for which AMD SMI has no link state, such as a GPU without XGMI. They reported, for each GPU, one disabled XGMI link per GPU of the machine.
+
+- `RDC_FI_GPU_MEMORY_MAX_BANDWIDTH`, `RDC_FI_GPU_MEMORY_CUR_BANDWIDTH`, `RDC_FI_GFX_ACTIVITY_ACC`, `RDC_FI_MEM_ACTIVITY_ACC` and `RDC_HEALTH_PCIE_REPLAY_COUNT` are N/A on GPUs that do not report them, such as AMD Radeon GPUs, and AMD Instinct MI210 GPUs for the two memory bandwidths and the PCIe replay count. They reported -1 or 4294967295, and the current bandwidth was the memory activity times 2^64 - 1.
+  - `RDC_FI_ACCUMULATION_COUNTER` and the PCIe NAK and recovery counters are N/A, instead of 4294967295, on a GPU whose metrics have these fields but do not fill them.
+  - A PCIe health watch (`rdci health -s p`) on such a GPU reads the replay count as unavailable. It read -1, which never changed, so the PCIe check always passed. Now `rdci health -c` reports that the PCIe check of that GPU did not complete, and rdcd logs an error for each failed read of the replay count, once a second.
 
 - `RDC_FI_OAM_ID` is N/A for a GPU or GPU partition that has no OAM ID, such as a partition other than the first of its GPU, instead of 4294967295.
 
@@ -106,11 +120,23 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 
 - `rdc_field_get_latest_value()` and `rdc_field_get_value_since()` set the `status` of the value they return, and `rdc_field_get_value_since()` returns all of a `BLOB` value instead of its first 8 bytes. Through `rdcd`, a string or `BLOB` value since a time is sent without its trailing spaces and without a NUL in place of the first of them.
 
+- **RDC drops the configuration settings of a destroyed GPU group**. `rdc_config_get()` or `rdc_config_clear()` returns `RDC_ST_GROUP_NOT_FOUND` if it finds and drops the group's cached settings. If another call or the settings monitor has already dropped them, get returns `RDC_ST_NOT_FOUND` and clear returns `RDC_ST_OK`. Previously, get reported the settings as set, and clear failed and kept them.
+  - `rdc_config_get()` sets `total_settings` to 0 when it fails. It left the caller's value. A NULL settings pointer now returns `RDC_ST_BAD_PARAMETER`, not `RDC_ST_INVALID_HANDLER`.
+
+- `rdc_device_get_attributes()`, `rdc_device_topology_get()`, `rdc_get_num_partition()`, `rdc_instance_profile_get()` and `rdc_group_gpu_add()` return `RDC_ST_NOT_FOUND` for an index that names no GPU or GPU partition, such as a partition the GPU does not have, an index past the last GPU, one with unused bits set, or a CPU entity in a build without CPU support. The first three returned GPU 0's data for many such indexes, `rdc_group_gpu_add()` added them, and some calls returned `RDC_ST_UNKNOWN_ERROR`.
+  - `rdc_get_num_partition()`, `rdc_instance_profile_get()` and `rdc_group_gpu_add()` return the RDC status that matches an AMD SMI failure, such as `RDC_ST_PERM_ERROR` when only root may read the partition profiles. They returned `RDC_ST_UNKNOWN_ERROR`.
+
+- Entity indexes have the 11-bit device and instance fields that `rdc.h` documents. A device or instance of 1024 or more was encoded as a lower one.
+
 - An idle `rdcd`, or RDC in embedded mode, no longer checks for field updates every millisecond.
 
 - `rdc_shutdown()` before `rdc_stop_embedded()` no longer crashes the process.
 
 - `rdc_start_embedded()` and `rdc_connect()` return `RDC_ST_FAIL_LOAD_MODULE` when `librdc.so` or `librdc_client.so` comes from another RDC build and needs a function that is missing, instead of stopping the process when it first calls that function.
+
+- **`rdc_connect()` no longer connects without encryption when it is given only part of a TLS setup**. With one or two of `root_ca`, `client_cert` and `client_key`, it returns `RDC_ST_BAD_PARAMETER`; it used a plain text channel.
+
+- `rdc_start_embedded()` and `rdc_connect()` return `RDC_ST_BAD_PARAMETER` for a NULL handle pointer, `rdc_connect()` also for a NULL address, and `rdc_start_embedded()` for an operation mode other than `RDC_OPERATION_MODE_AUTO` and `RDC_OPERATION_MODE_MANUAL`. They returned `RDC_ST_FAIL_LOAD_MODULE`, and `rdc_start_embedded()` ran any other mode as `RDC_OPERATION_MODE_MANUAL`.
 
 - `rdcd` and RDC in embedded mode no longer crash when several clients or threads ask for background field updates at the same time, or start the first diagnostics at the same time.
 
@@ -145,6 +171,10 @@ Full documentation for RDC is available at [ROCm DataCenter Tool User Guide](htt
 - `rdci diag` no longer shows the results of an earlier run for a check that did not run.
 
 - `rdcd` no longer logs an error for each diagnostic run with a custom configuration.
+
+- `get_field_id_from_name()` accepts the field names that `field_id_string()` returns, such as `GPU_TEMP`, as well as enum names such as `RDC_FI_GPU_TEMP`. It accepted only the enum names.
+
+- `get_rocm_path()` returns the parent of the directory of the first mapped file whose path contains the search string, as `rdc.h` documents. For a string that does not start the file name, such as `rdc_bootstrap`, it returned a path that did not exist or the wrong directory, and for text in no path, such as `r-xp`, it returned `..`.
 
 - Watches of a destroyed GPU group or field group no longer make every later unwatch fail: `rdci stats -x` and `rdci health --clear` failed with "Group not found", and `rdci dmon` left its fields being read after it ended. RDC also stops reading the fields of the destroyed group.
 
