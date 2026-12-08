@@ -36,7 +36,6 @@
 
 namespace rocjitsu::amdgpu {
 namespace {
-
 // Check RTZ packing against separately tested scalar narrowing; integer outputs
 // retain independent bounded references.
 uint32_t reference(int operation, uint32_t a, uint32_t b, const Wavefront &wave, unsigned absolute,
@@ -60,7 +59,7 @@ uint32_t reference(int operation, uint32_t a, uint32_t b, const Wavefront &wave,
     };
     return narrow(a, absolute & 1, negate & 1) | (narrow(b, absolute & 2, negate & 2) << 16);
   }
-  uint64_t flags = RJ_ARITH_SEMANTICS_COMPATIBILITY | RJ_ARITH_FP_ROUND_ZERO;
+  uint64_t flags = RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT | RJ_ARITH_FP_ROUND_ZERO;
   flags |= (wave.fp_denorm_mode_f32() & 1) ? 0 : RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
   flags |= (wave.fp_denorm_mode_f16_f64() & 2) ? 0 : RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS;
   flags |= wave.fp16_ovfl() ? RJ_ARITH_FP16_OVFL : 0;
@@ -133,7 +132,7 @@ TEST(OlderPackedConversion, Arithmetic) {
       }
       for (bool scalar : {false, true}) {
         util::set_force_scalar_for_testing(scalar);
-        for (auto semantics : {ArithmeticSemantics::Compatibility, ArithmeticSemantics::Loose}) {
+        for (auto semantics : {ArithmeticSemantics::Loose}) {
           ComputeUnitCore::Config config{};
           config.arch = family.arch;
           config.arithmetic = {semantics};
@@ -249,6 +248,5 @@ TEST(OlderPackedConversion, Arithmetic) {
     }
   }
 }
-
 } // namespace
 } // namespace rocjitsu::amdgpu

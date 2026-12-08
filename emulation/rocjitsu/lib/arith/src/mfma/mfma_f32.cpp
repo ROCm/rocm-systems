@@ -39,13 +39,12 @@ template <int M, int K, int Batch, bool Xf32 = false, bool Gfx942 = false,
 int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32_t *const *a,
              const uint32_t *const *b, const uint32_t *const *c) {
   using namespace rocjitsu::arith;
-  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_LOOSE);
+
   if (int error = validate(flags, controls & ~0x3ffULL,
                            kMatrixIgnoredFpFlags | RJ_ARITH_FP_DX10_CLAMP_OFF)) {
     return error;
   }
   // Only the captured gfx942 XF32 forms with default source controls are qualified.
-  // Compatibility retains the existing fast approximate implementation.
   if constexpr (Gfx942) {
     if (is_exact(flags) && !controls) {
       const bool no_inf_nan = (flags & RJ_ARITH_FP16_OVFL) != 0;
@@ -374,7 +373,7 @@ template <int M, int K, int Batch>
 int evaluate_gfx950(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32_t *const *a,
                     const uint32_t *const *b, const uint32_t *const *c) {
   using namespace rocjitsu::arith;
-  flags = resolve_compatibility(flags, RJ_ARITH_SEMANTICS_LOOSE);
+
   if (int error = validate(flags, controls & ~0x3ffULL,
                            kMatrixIgnoredFpFlags | RJ_ARITH_FP_DX10_CLAMP_OFF)) {
     return error;
@@ -410,7 +409,6 @@ int evaluate_gfx950(uint64_t flags, uint64_t controls, uint32_t *const *d, const
   evaluate_gfx950_loose_slow<M, K, Batch>(loose_controls, loose_flags, cbsz, abid, d, a, b, c);
   return RJ_ARITH_SUCCESS;
 }
-
 } // namespace
 
 int rj_arith_v_mfma_f32_32x32x1_2b_f32_w64_gfx950(uint64_t flags, uint64_t controls,

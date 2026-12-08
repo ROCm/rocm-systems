@@ -132,6 +132,9 @@ void ncclSymkLsaBaseParamsFor(struct ncclTuningInput_t* input, enum ncclSymkKern
     busBytes = nBytes / nRanks + nBytes;
     busMultiplier = nRanks;
     break;
+  case ncclSymkKernelId_AllReduce_HierLsaLDST:
+    busBytes = 2 * nBytes;
+    break;
 
   case ncclSymkKernelId_AllGather_LL:
     busBytes = nRanks * nBytes * LL_BusFactor;

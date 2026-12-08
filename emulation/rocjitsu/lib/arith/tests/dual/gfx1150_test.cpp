@@ -108,7 +108,7 @@ TEST(DualGfx1150, Dx9PostRoundFlushing) {
             auto before = input;
             uint32_t status = 0x100;
             ASSERT_EQ(rj_arith_v_dual_mul_dx9_zero_f32_w32_gfx1150(
-                          cpu | RJ_ARITH_SEMANTICS_COMPATIBILITY |
+                          cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT |
                               RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | (uint64_t(rounding) << 24),
                           exec_mask, 0, input.v + aliasing_offset, input.v, input.v + 1, &status),
                       RJ_ARITH_SUCCESS);
