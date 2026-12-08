@@ -258,6 +258,13 @@ do_makefile_depflags() {
   python3 "$RCCL_ROOT/test/test_makefile_depflags.py" -v
 }
 
+# Keep the ROCm-only global b128 builtins and RCCL_HAVE_GLOBAL_DWORDX4_BUILTINS
+# in rccl_ptr.h's detection and fallback code (source scan, no compiler).
+do_sys_b128_macros() {
+  echo "==> System-scope b128 macros (unittest: test/test_sys_b128_macros.py)"
+  python3 "$RCCL_ROOT/test/test_sys_b128_macros.py" -v
+}
+
 # Example-tuner optimizer guards: ours (test/test_tuner_optimize_config.py, NCCL PR #2453) and the example's own.
 do_tuner_optimize_guards() {
   echo "==> Tuner optimizer guards (unittest: test/test_tuner_optimize_config.py)"
@@ -338,6 +345,7 @@ do_test_runner_guards() {
 do_guards() {
   local rc=0
   do_makefile_depflags || rc=1
+  do_sys_b128_macros || rc=1
   do_device_table_guards || rc=1
   do_kernel_count_guards || rc=1
   do_tuner_embed_guards || rc=1
