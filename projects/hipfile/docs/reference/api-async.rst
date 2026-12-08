@@ -49,6 +49,14 @@ with the result already written to ``bytes_read_p`` or ``bytes_written_p``.
 This matches cuFile's documented behavior for the default stream. Registering
 or deregistering the default stream does nothing and returns success.
 
+hipFile allocates a registered stream's pinned bounce buffer and signal memory
+the first time the stream is used for asynchronous I/O, and can free them when
+the stream is deregistered. Freeing them synchronizes all streams on the device,
+so do not deregister a stream that has processed I/O while another stream on the
+same device is blocked --- for example, one held with a wait value you have not
+yet released --- because the call will hang until that stream unblocks.
+Deregistering a stream that never processed asynchronous I/O frees nothing.
+
 Asynchronous I/O accepts only device memory. ``hipFileReadAsync()`` and
 ``hipFileWriteAsync()`` return ``hipFileAsyncNotSupported`` for a buffer
 registered from host memory; use the synchronous ``hipFileRead()`` and

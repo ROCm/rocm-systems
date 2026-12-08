@@ -104,6 +104,7 @@ struct Backend {
     /// @param buffer_offset_p           Offset from the start of the buffer
     /// @param [out] bytes_transferred_p Number of bytes transferred
     /// @param stream                    Stream to perform the operation on
+    /// @note The caller must hold the stream's lock.
     virtual void async_io(IoType type, std::shared_ptr<IFile> file, std::shared_ptr<IBuffer> buffer,
                           size_t *size_p, hoff_t *file_offset_p, hoff_t *buffer_offset_p,
                           ssize_t *bytes_transferred_p, std::shared_ptr<IStream> stream) = 0;
@@ -112,6 +113,7 @@ struct Backend {
     ///
     /// @param failover Shared failover coordination, or nullptr when the IO does not
     ///                 participate in failover.
+    /// @note The caller must hold the stream's lock.
     virtual void enqueueAsyncIo(IoType type, std::shared_ptr<IFile> file, std::shared_ptr<IBuffer> buffer,
                                 size_t *size_p, hoff_t *file_offset_p, hoff_t *buffer_offset_p,
                                 ssize_t *bytes_transferred_p, std::shared_ptr<IStream> stream,

@@ -19,6 +19,9 @@ public:
         EXPECT_CALL(*this, signalSlot)
             .Times(::testing::AnyNumber())
             .WillRepeatedly(::testing::Return(nullptr));
+        // The mock has nothing to allocate.
+        EXPECT_CALL(*this, ensureAsyncBuffer).Times(::testing::AnyNumber());
+        EXPECT_CALL(*this, ensureSignalSlot).Times(::testing::AnyNumber());
     }
     MOCK_METHOD(hipStream_t, getHipStream, (), (const, override));
     MOCK_METHOD(hipDevice_t, getHipDevice, (), (const, override));
@@ -32,6 +35,8 @@ public:
     MOCK_METHOD(size_t, asyncBufferSize, (), (const, override));
     MOCK_METHOD(uint64_t *, signalSlot, (), (const, override));
     MOCK_METHOD(uint64_t, nextSignalTarget, (), (override));
+    MOCK_METHOD(void, ensureAsyncBuffer, (), (override));
+    MOCK_METHOD(void, ensureSignalSlot, (), (override));
 };
 
 }

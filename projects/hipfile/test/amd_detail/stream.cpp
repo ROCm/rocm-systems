@@ -72,7 +72,7 @@ struct HipFileStream : public ::testing::Test {
     // Registers a stream the way DriverState::registerStream() does. A default stream is never registered.
     void registerStream(hipStream_t hip_stream, uint32_t flags)
     {
-        if (auto stream = StreamMap::makeRegisteredStream(hip_stream, flags)) {
+        if (auto stream = stream_map.makeRegisteredStream(hip_stream, flags)) {
             stream_map.registerStream(std::move(stream));
         }
     }
@@ -173,11 +173,112 @@ TEST_F(HipFileStream, legacy_stream_uses_current_device_without_stream_lookup)
     EXPECT_EQ(stream->getHipDevice(), 3);
 }
 
-TEST_F(HipFileStream, register_buffer_alloc_fails_throws)
+// Registration allocates nothing, so deregistering a stream that never did async IO has nothing to free
+// and can't synchronize the device.
+TEST_F(HipFileStream, register_and_deregister_allocate_and_free_nothing)
+{
+    EXPECT_CALL(mhip, hipStreamGetDevice);
+    EXPECT_CALL(mhip, hipHostMalloc).Times(0);
+    EXPECT_CALL(mhip, hipHostFree).Times(0);
+    EXPECT_CALL(mhip, hipDeviceGetAttribute).Times(0);
+    registerStream(nonnull_stream, 0);
+    auto stream = stream_map.getStream(nonnull_stream);
+    ASSERT_EQ(stream->asyncBufferHostPtr(), nullptr);
+    ASSERT_EQ(stream->signalSlot(), nullptr);
+    stream_map.deregisterStream(nonnull_stream);
+}
+
+TEST_F(HipFileStream, async_buffer_is_allocated_once_on_first_use)
+{
+    EXPECT_CALL(mhip, hipStreamGetDevice);
+    EXPECT_CALL(mhip, hipHostMalloc).WillOnce(::testing::Return(reinterpret_cast<void *>(0x1234)));
+    EXPECT_CALL(mhip, hipHostFree(reinterpret_cast<void *>(0x1234)));
+    auto stream = stream_map.getStream(nonnull_stream);
+    {
+        auto lock = stream->getLock();
+        stream->ensureAsyncBuffer();
+        stream->ensureAsyncBuffer();
+    }
+    ASSERT_EQ(stream->asyncBufferHostPtr(), reinterpret_cast<void *>(0x1234));
+    ASSERT_EQ(stream->asyncBufferDevPtr(), reinterpret_cast<void *>(0x5678));
+    ASSERT_EQ(stream->asyncBufferSize(), 1U << 20);
+}
+
+TEST_F(HipFileStream, async_buffer_alloc_failure_throws)
 {
     EXPECT_CALL(mhip, hipStreamGetDevice);
     EXPECT_CALL(mhip, hipHostMalloc).WillOnce(::testing::Return(nullptr));
-    ASSERT_THROW(registerStream(nonnull_stream, 0), std::runtime_error);
+    auto stream = stream_map.getStream(nonnull_stream);
+    auto lock   = stream->getLock();
+    ASSERT_THROW(stream->ensureAsyncBuffer(), std::runtime_error);
+}
+
+// Every stream object for one HIP stream shares the submission lock, so the stages of two transfers on
+// that stream can't interleave whether or not the stream is registered.
+struct HipFileStreamSubmitLock : public HipFileStream {
+    HipFileStreamSubmitLock()
+    {
+        EXPECT_CALL(mhip, hipStreamGetDevice).Times(::testing::AnyNumber());
+    }
+    // True if `stream`'s lock can't be taken while `held` is locked.
+    static bool sharesLock(IStream &held, IStream &stream)
+    {
+        std::atomic<bool> locked{false};
+        std::thread       other;
+        {
+            auto lock = held.getLock();
+            other     = std::thread{[&] {
+                auto other_lock = stream.getLock();
+                locked          = true;
+            }};
+            std::this_thread::sleep_for(std::chrono::milliseconds{100});
+            if (locked) {
+                other.join();
+                return false;
+            }
+        }
+        other.join();
+        return true;
+    }
+    hipStream_t other_stream{reinterpret_cast<hipStream_t>(0x2000)};
+};
+
+TEST_F(HipFileStreamSubmitLock, unregistered_lookups_of_one_stream_share_the_lock)
+{
+    auto first  = stream_map.getStream(nonnull_stream);
+    auto second = stream_map.getStream(nonnull_stream);
+    ASSERT_NE(first, second);
+    ASSERT_TRUE(sharesLock(*first, *second));
+}
+
+TEST_F(HipFileStreamSubmitLock, registration_does_not_change_the_lock)
+{
+    auto unregistered = stream_map.getStream(nonnull_stream);
+    registerStream(nonnull_stream, 0);
+    auto registered = stream_map.getStream(nonnull_stream);
+    stream_map.deregisterStream(nonnull_stream);
+    auto after = stream_map.getStream(nonnull_stream);
+    ASSERT_TRUE(sharesLock(*unregistered, *registered));
+    ASSERT_TRUE(sharesLock(*registered, *after));
+}
+
+TEST_F(HipFileStreamSubmitLock, different_streams_have_different_locks)
+{
+    auto first  = stream_map.getStream(nonnull_stream);
+    auto second = stream_map.getStream(other_stream);
+    ASSERT_FALSE(sharesLock(*first, *second));
+}
+
+TEST_F(HipFileStreamSubmitLock, lock_table_survives_many_short_lived_streams)
+{
+    // More streams than the table keeps before it prunes the ones that are gone.
+    for (uintptr_t handle = 0x10000; handle < 0x10000 + 1000; ++handle) {
+        auto stream = stream_map.getStream(reinterpret_cast<hipStream_t>(handle));
+        auto lock   = stream->getLock();
+    }
+    auto first  = stream_map.getStream(nonnull_stream);
+    auto second = stream_map.getStream(nonnull_stream);
+    ASSERT_TRUE(sharesLock(*first, *second));
 }
 
 struct HipFileStreamSignalSlot : public HipFileStream {
@@ -188,18 +289,32 @@ struct HipFileStreamSignalSlot : public HipFileStream {
             .WillOnce(::testing::Return(1));
         EXPECT_CALL(mhip, hipGetDevice).WillRepeatedly(::testing::Return(current_device));
     }
+    std::shared_ptr<IStream> registerAndPrepare()
+    {
+        registerStream(nonnull_stream, 0);
+        auto stream = stream_map.getStream(nonnull_stream);
+        auto lock   = stream->getLock();
+        stream->ensureSignalSlot();
+        return stream;
+    }
     uint64_t slot{0xFFFF};
 };
 
-TEST_F(HipFileStreamSignalSlot, registered_stream_on_capable_device_gets_zeroed_slot)
+TEST_F(HipFileStreamSignalSlot, registered_stream_on_capable_device_gets_zeroed_slot_on_first_use)
 {
     expectWaitValueCapable(0, 0);
     EXPECT_CALL(mhip, hipExtMallocWithFlags(sizeof(uint64_t), hipMallocSignalMemory))
         .WillOnce(::testing::Return(&slot));
-    registerStream(nonnull_stream, 0);
-    auto stream = stream_map.getStream(nonnull_stream);
+    auto stream = registerAndPrepare();
     ASSERT_EQ(stream->signalSlot(), &slot);
     ASSERT_EQ(slot, 0U);
+
+    // A second transfer reuses the slot and doesn't ask the device again.
+    {
+        auto lock = stream->getLock();
+        stream->ensureSignalSlot();
+    }
+    ASSERT_EQ(stream->signalSlot(), &slot);
 
     EXPECT_CALL(mhip, hipFree(&slot));
     stream_map.deregisterStream(nonnull_stream);
@@ -218,41 +333,68 @@ TEST_F(HipFileStreamSignalSlot, slot_is_allocated_and_freed_on_the_streams_devic
         EXPECT_CALL(mhip, hipFree(&slot));
         EXPECT_CALL(mhip, hipSetDevice(0));
     }
-    registerStream(nonnull_stream, 0);
+    auto stream = registerAndPrepare();
     stream_map.deregisterStream(nonnull_stream);
+    stream.reset();
 }
 
 TEST_F(HipFileStreamSignalSlot, registered_stream_on_incapable_device_has_no_slot)
 {
     EXPECT_CALL(mhip, hipStreamGetDevice);
-    registerStream(nonnull_stream, 0);
-    ASSERT_EQ(stream_map.getStream(nonnull_stream)->signalSlot(), nullptr);
+    // The device is asked once, not for every transfer.
+    EXPECT_CALL(mhip, hipDeviceGetAttribute(hipDeviceAttributeCanUseStreamWaitValue, ::testing::_))
+        .WillOnce(::testing::Return(0));
+    auto stream = registerAndPrepare();
+    {
+        auto lock = stream->getLock();
+        stream->ensureSignalSlot();
+    }
+    ASSERT_EQ(stream->signalSlot(), nullptr);
 }
 
 TEST_F(HipFileStreamSignalSlot, unregistered_stream_has_no_slot)
 {
     EXPECT_CALL(mhip, hipStreamGetDevice);
     EXPECT_CALL(mhip, hipDeviceGetAttribute).Times(0);
-    ASSERT_EQ(stream_map.getStream(nonnull_stream)->signalSlot(), nullptr);
+    auto stream = stream_map.getStream(nonnull_stream);
+    auto lock   = stream->getLock();
+    stream->ensureSignalSlot();
+    ASSERT_EQ(stream->signalSlot(), nullptr);
 }
 
-TEST_F(HipFileStreamSignalSlot, slot_alloc_failure_throws_and_frees_buffer)
+TEST_F(HipFileStreamSignalSlot, slot_alloc_failure_throws_and_is_retried)
 {
-    expectWaitValueCapable(0, 0);
+    EXPECT_CALL(mhip, hipStreamGetDevice);
+    EXPECT_CALL(mhip, hipGetDevice).WillRepeatedly(::testing::Return(0));
+    EXPECT_CALL(mhip, hipDeviceGetAttribute(hipDeviceAttributeCanUseStreamWaitValue, ::testing::_))
+        .Times(2)
+        .WillRepeatedly(::testing::Return(1));
     EXPECT_CALL(mhip, hipExtMallocWithFlags)
-        .WillOnce(::testing::Throw(Hip::RuntimeError(hipErrorOutOfMemory)));
-    EXPECT_CALL(mhip, hipHostFree).Times(1);
-    ASSERT_THROW(registerStream(nonnull_stream, 0), Hip::RuntimeError);
+        .WillOnce(::testing::Throw(Hip::RuntimeError(hipErrorOutOfMemory)))
+        .WillOnce(::testing::Return(&slot));
+    registerStream(nonnull_stream, 0);
+    auto stream = stream_map.getStream(nonnull_stream);
+    {
+        auto lock = stream->getLock();
+        ASSERT_THROW(stream->ensureSignalSlot(), Hip::RuntimeError);
+        ASSERT_EQ(stream->signalSlot(), nullptr);
+        stream->ensureSignalSlot();
+    }
+    ASSERT_EQ(stream->signalSlot(), &slot);
+    EXPECT_CALL(mhip, hipFree(&slot));
+    stream_map.deregisterStream(nonnull_stream);
+    stream.reset();
 }
 
 TEST_F(HipFileStreamSignalSlot, slot_free_failure_logs)
 {
     expectWaitValueCapable(0, 0);
     EXPECT_CALL(mhip, hipExtMallocWithFlags).WillOnce(::testing::Return(&slot));
-    registerStream(nonnull_stream, 0);
+    auto stream = registerAndPrepare();
     EXPECT_CALL(mhip, hipFree).WillOnce(::testing::Throw(Hip::RuntimeError(hipErrorInvalidValue)));
     EXPECT_CALL(msys, syslog);
     stream_map.deregisterStream(nonnull_stream);
+    stream.reset();
 }
 
 TEST_F(HipFileStreamSignalSlot, signal_targets_count_up_from_one)
@@ -273,21 +415,19 @@ TEST(HipFileStreamDestructor, buffer_free_failure_logs)
     EXPECT_CALL(mconfig, asyncBufferSize)
         .Times(::testing::AnyNumber())
         .WillRepeatedly(::testing::Return(1 << 20));
-    EXPECT_CALL(mhip, hipHostMalloc)
-        .Times(::testing::AnyNumber())
-        .WillRepeatedly(::testing::Return(reinterpret_cast<void *>(0x1234)));
-    EXPECT_CALL(mhip, hipHostGetDevicePointer)
-        .Times(::testing::AnyNumber())
-        .WillRepeatedly(::testing::Return(reinterpret_cast<void *>(0x5678)));
-    EXPECT_CALL(mhip, hipHostFree)
-        .Times(::testing::AnyNumber())
-        .WillRepeatedly(::testing::Throw(Hip::RuntimeError(hipErrorInvalidValue)));
-    EXPECT_CALL(mhip, hipDeviceGetAttribute).WillRepeatedly(::testing::Return(0));
+    EXPECT_CALL(mhip, hipHostMalloc).WillOnce(::testing::Return(reinterpret_cast<void *>(0x1234)));
+    EXPECT_CALL(mhip, hipHostGetDevicePointer).WillOnce(::testing::Return(reinterpret_cast<void *>(0x5678)));
+    EXPECT_CALL(mhip, hipHostFree).WillOnce(::testing::Throw(Hip::RuntimeError(hipErrorInvalidValue)));
     EXPECT_CALL(msys, syslog);
     {
         StreamMap stream_map;
         EXPECT_CALL(mhip, hipStreamGetDevice);
-        stream_map.registerStream(StreamMap::makeRegisteredStream(reinterpret_cast<hipStream_t>(0x1000), 0));
+        stream_map.registerStream(stream_map.makeRegisteredStream(reinterpret_cast<hipStream_t>(0x1000), 0));
+        {
+            auto stream = stream_map.getStream(reinterpret_cast<hipStream_t>(0x1000));
+            auto lock   = stream->getLock();
+            stream->ensureAsyncBuffer();
+        }
         stream_map.deregisterStream(reinterpret_cast<hipStream_t>(0x1000));
     }
 }
@@ -302,7 +442,7 @@ TEST(HipFileStreamDestructor, destructor_with_streams_in_use_logs)
     {
         StreamMap stream_map;
         EXPECT_CALL(mhip, hipStreamGetDevice);
-        stream_map.registerStream(StreamMap::makeRegisteredStream(reinterpret_cast<hipStream_t>(0x1000), 0));
+        stream_map.registerStream(stream_map.makeRegisteredStream(reinterpret_cast<hipStream_t>(0x1000), 0));
         EXPECT_CALL(msys, syslog);
         stream = stream_map.getStream(reinterpret_cast<hipStream_t>(0x1000));
     }
