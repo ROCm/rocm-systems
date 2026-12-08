@@ -15,6 +15,7 @@
 #include <gtest/gtest.h>
 
 #include <string_view>
+#include <vector>
 
 namespace rocjitsu::consan {
 namespace {
@@ -24,6 +25,21 @@ struct CallableProbeCase {
   uint32_t wave_size;
 };
 
+std::vector<std::pair<const char *, uint8_t>> probe_signatures(uint32_t target) {
+  std::vector<std::pair<const char *, uint8_t>> signatures{{"rj_consan_entry", 5},
+                                                           {"rj_consan_access", 12},
+                                                           {"rj_consan_sampled_access", 16},
+                                                           {"rj_consan_transpose", 12},
+                                                           {"rj_consan_sampled_transpose", 14},
+                                                           {"rj_consan_exit", 5},
+                                                           {"rj_consan_barrier", 8}};
+  if (target == 1250) {
+    signatures.emplace_back("rj_consan_flat_scalar", 14);
+    signatures.emplace_back("rj_consan_sampled_flat_scalar", 16);
+  }
+  return signatures;
+}
+
 class ConSanCallableProbe : public ::testing::TestWithParam<CallableProbeCase> {};
 
 TEST_P(ConSanCallableProbe, CompiledBodiesAreSelfContainedAndUseOnlyTheirArguments) {
@@ -32,10 +48,7 @@ TEST_P(ConSanCallableProbe, CompiledBodiesAreSelfContainedAndUseOnlyTheirArgumen
   ASSERT_FALSE(image.empty());
   AmdGpuCodeObject object(image.data(), image.size());
   ASSERT_TRUE(object.is_valid());
-  for (const auto &[name, arguments] : {std::pair{"rj_consan_entry", uint8_t{5}},
-                                        {"rj_consan_access", uint8_t{12}},
-                                        {"rj_consan_exit", uint8_t{5}},
-                                        {"rj_consan_barrier", uint8_t{8}}}) {
+  for (const auto &[name, arguments] : probe_signatures(mode.target)) {
     SCOPED_TRACE(name);
     std::string error;
     const std::optional<ResolvedProbeSymbol> symbol = resolve_probe_symbol(object, name, &error);
@@ -66,10 +79,7 @@ TEST_P(ConSanCallableProbe, IntegerBookkeepingHasNoFloatingPointInstructions) {
   std::unique_ptr<Decoder> decoder =
       Decoder::create(default_isa_target_registry(), target.public_id);
   ASSERT_TRUE(decoder);
-  for (const auto &[name, arguments] : {std::pair{"rj_consan_entry", uint8_t{5}},
-                                        {"rj_consan_access", uint8_t{12}},
-                                        {"rj_consan_exit", uint8_t{5}},
-                                        {"rj_consan_barrier", uint8_t{8}}}) {
+  for (const auto &[name, arguments] : probe_signatures(mode.target)) {
     SCOPED_TRACE(name);
     std::string error;
     const std::optional<ResolvedProbeSymbol> symbol = resolve_probe_symbol(object, name, &error);
@@ -84,8 +94,10 @@ TEST_P(ConSanCallableProbe, IntegerBookkeepingHasNoFloatingPointInstructions) {
       const std::string_view mnemonic = instruction.value()->mnemonic();
       // The call envelope does not save FP exception state. Check the compiled
       // body because integer source expressions can still lower to FP helpers.
-      for (const std::string_view format : {"_f4", "_f8", "_f16", "_f32", "_f64", "_bf8", "_bf16"})
+      for (const std::string_view format :
+           {"_f4", "_f8", "_f16", "_f32", "_f64", "_bf8", "_bf16"}) {
         EXPECT_EQ(mnemonic.find(format), std::string_view::npos) << mnemonic;
+      }
       cursor += instruction.value()->size() / sizeof(uint32_t);
     }
   }

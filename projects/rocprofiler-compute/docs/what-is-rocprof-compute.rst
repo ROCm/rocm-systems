@@ -9,21 +9,18 @@ What is ROCm Compute Profiler?
 ******************************
 
 ROCm Compute Profiler is a kernel-level profiling tool for machine learning and high
-performance computing (HPC) workloads running on AMD Instinct™ GPUs. It measures how
+performance computing (HPC) workloads running on AMD Instinct™ GPUs, AMD Ryzen™ APUs, and select AMD Radeon™ GPUs. It measures how
 efficiently a single GPU kernel dispatch uses the underlying hardware: compute unit
 occupancy, cache and memory bandwidth utilization, instruction mix, and achieved versus
 peak arithmetic throughput.
 
-This kernel-level view matters once you already know *which* kernel is worth optimizing.
+This kernel-level view matters once you already know which kernel is worth optimizing.
 Where ROCm Systems Profiler characterizes an entire application to find where time goes,
 ROCm Compute Profiler drills into a specific dispatch to explain why it runs at the speed
 it does, down to the hardware block level.
 
-AMD Instinct MI-Series GPUs are data center-class GPUs designed for
-compute and have some graphics capabilities disabled or removed.
-ROCm Compute Profiler primarily targets use with
-:doc:`GPUs in the AMD Instinct MI300, MI200, and MI100 Series <rocm:conceptual/gpu-arch>`.
-Development is in progress to support Radeon™ (RDNA) GPUs.
+AMD Instinct MI-Series GPUs are data center-class GPUs designed for compute and have some graphics capabilities disabled or removed.
+ROCm Compute Profiler supports AMD Instinct MI Series GPUs, AMD Ryzen™ APUs, and experimentally RDNA4 GPUs (gfx1200 and gfx1201). See :doc:`reference/compatible-accelerators` for the full support table.
 
 ROCm Compute Profiler is built on top of :doc:`ROCprofiler-SDK <rocprofiler-sdk:index>` to
 monitor hardware performance counters. For the full performance-model reference, see
@@ -269,6 +266,14 @@ Roofline micro-benchmark support varies by :ref:`SoC family <def-soc>` independe
      - ✅
      - ✅
      - Full feature support; roofline benchmarking for gfx1150 and gfx1152 was added in ROCm Compute Profiler 3.7.0, with the gfx1151 (Strix Halo) gap closed in 3.8.0. Uses Wave Matrix Multiply Accumulate (WMMA) in place of MFMA.
+   * - Navi 48 (RDNA4, gfx1201)
+     - ✅
+     - ✅
+     - Experimental; add ``--experimental`` to every ``profile`` and ``analyze`` command. Uses WMMA in place of MFMA. The roofline draws the VRAM, GL0, and LDS roofs. See :doc:`conceptual/rdna/rdna-performance-model`.
+   * - Navi 44 (RDNA4, gfx1200)
+     - ✅
+     - ✅
+     - Experimental; add ``--experimental`` to every ``profile`` and ``analyze`` command. Uses WMMA in place of MFMA. The roofline draws the VRAM, GL0, and LDS roofs. See :doc:`conceptual/rdna/rdna-performance-model`.
    * - AMD Instinct MI50, MI60 (Vega 20)
      - ❌
      - ❌
