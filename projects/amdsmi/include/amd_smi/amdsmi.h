@@ -10502,7 +10502,7 @@ amdsmi_status_t amdsmi_get_esmi_err_msg(amdsmi_status_t status, const char** sta
  *
  *  @platform{cpu_bm}
  *
- *  @param[in]  sock_count - cpu socket count
+ *  @param[in]  sock_count - cpu socket count. Not currently used; any value is accepted.
  *  @param[in,out]  soc_info - Input buffer to return the cpu cores per socket
  *
  *  @return ::amdsmi_status_t | ::AMDSMI_STATUS_SUCCESS on success, non-zero on fail
