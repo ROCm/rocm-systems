@@ -4907,6 +4907,12 @@ amdsmi_status_t amdsmi_get_gpu_memory_total(amdsmi_processor_handle processor_ha
  *
  *  @note Sum of the process memory is not expected to be the total memory usage.
  *
+ *  @note On GPUs that do not report VRAM size through sysfs, a VRAM query
+ *  makes the calling process a KFD process until it exits, which blocks driver
+ *  reloads and partition changes. Set AMDSMI_KFD_USE_ORIG_VRAM=0 to query from
+ *  a short-lived child process instead, which briefly pauses running GPU work
+ *  on each query.
+ *
  *  @param[in] processor_handle a processor handle
  *
  *  @param[in] mem_type The type of memory for which the amount being used will

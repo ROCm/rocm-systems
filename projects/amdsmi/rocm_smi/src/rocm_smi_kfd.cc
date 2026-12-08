@@ -1343,7 +1343,7 @@ int KFDNode::get_used_memory_orig(uint64_t* used) {
 }
 
 // Order of logic:
-// Unless AMDSMI_KFD_USE_ORIG_VRAM=0, use the in-process ioctl (default)
+// If AMDSMI_KFD_USE_ORIG_VRAM is not 0 (default), use the in-process ioctl
 // else if AMDSMI_KFD_CACHE_TTL_MS > 0, use batched KFD fork with caching
 //           |-- this one gives best performance when monitoring multiple devices
 // else use 1 KFD fork per device
