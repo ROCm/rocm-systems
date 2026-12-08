@@ -1242,18 +1242,6 @@ testResult_t BenchTime(struct threadArgs* args, ncclDataType_t type, ncclRedOp_t
   }
 
   if (!deviceOnly) Allreduce(args, &deltaSec, average);
-  if (timing_diag::enabled()) {
-    static thread_local int dcall = 0;
-    drec.call = dcall++;
-    drec.thread = args->thread;
-    drec.gpu = args->gpus[0];
-    drec.inPlace = in_place;
-    drec.bytes = std::max(args->sendBytes, args->expectedBytes);
-    drec.iters = iters*agg_iters;
-    drec.timerMode = timer_mode;
-    drec.reportedUs = deltaSec*1e6;
-    timing_diag::push(drec);
-  }
 
   bool skipMetricRow = false;
 
@@ -1442,6 +1430,19 @@ testResult_t BenchTime(struct threadArgs* args, ncclDataType_t type, ncclRedOp_t
         args->reporter->addResult((args->nThreads * args->nGpus), args->nProcs, args->totalProcs, largestMessageSize, in_place, timeUsec, algBw, busBw);
       }
     }
+  }
+
+  if (timing_diag::enabled()) {
+    static thread_local int dcall = 0;
+    drec.call = dcall++;
+    drec.thread = args->thread;
+    drec.gpu = args->gpus[0];
+    drec.inPlace = in_place;
+    drec.bytes = std::max(args->sendBytes, args->expectedBytes);
+    drec.iters = iters*agg_iters;
+    drec.timerMode = timer_mode;
+    drec.reportedUs = skipMetricRow ? -1 : timeUsec;  // the value printed for this row
+    timing_diag::push(drec);
   }
 
   if (!skipMetricRow && record && args->ms) {
@@ -2414,14 +2415,17 @@ int main(int argc, char* argv[], char **envp) {
           return -1;
         }
         break;
-      case 1001:
-        timer_mode = (int)strtol(optarg, NULL, 0);
-        if (timer_mode < 0 || timer_mode > 3) {
+      case 1001: {
+        char* end = nullptr;
+        long t = strtol(optarg, &end, 0);
+        if (end == optarg || *end || t < 0 || t > 3) {
           fprintf(stderr, "timer must be 0 (host, default), 1 (GPU events), 2 (GPU events + all-reduce lead-in) or "
-                          "3 (host + all-reduce lead-in), got %d\n", timer_mode);
+                          "3 (host + all-reduce lead-in), got '%s'\n", optarg);
           return -1;
         }
+        timer_mode = (int)t;
         break;
+      }
       case 'L':
         devtimeLoop = (int)strtol(optarg, NULL, 0);
         break;
@@ -2697,7 +2701,7 @@ testResult_t run() {
       return testNcclError;
   }
 #endif
-  timing_diag::init(proc, totalProcs, localRank);
+  timing_diag::init(proc, totalProcs, localRank, /*allowed=*/cudaGraphLaunches == 0);
   timing_diag::begin();
   is_main_thread = is_main_proc = (proc == 0) ? 1 : 0;
 

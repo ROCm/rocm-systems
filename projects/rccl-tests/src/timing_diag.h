@@ -96,10 +96,13 @@ inline std::string cpuList(const cpu_set_t& set) {
 }
 
 // Collective under MPI: all ranks must call it, and diagnostics are on only if every rank set the env.
-inline void init(int rank, int nranks, int localRank) {
+// allowed=false (graph mode: the replay has its own barrier and timer reset) turns them off.
+inline void init(int rank, int nranks, int localRank, bool allowed = true) {
   State& s = st();
   s.dir = getenv("RCCL_TESTS_TIMING_DIAG");
   if (s.dir && !*s.dir) s.dir = nullptr;
+  const bool requested = s.dir != nullptr;
+  if (!allowed) s.dir = nullptr;
 #ifdef MPI_SUPPORT
   int anyMissing = s.dir ? 0 : 1;
   int firstSet = s.dir ? rank : nranks;
@@ -110,6 +113,7 @@ inline void init(int rank, int nranks, int localRank) {
     s.dir = nullptr;
   }
 #endif
+  if (requested && !allowed) fprintf(stderr, "timing_diag: rank %d: not supported with -G, disabled\n", rank);
   s.rank = rank;
   s.nranks = nranks;
   s.localRank = localRank;

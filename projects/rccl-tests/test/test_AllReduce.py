@@ -135,8 +135,9 @@ def test_AllReduceTimer(timer, blocking):
     rccl_test = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
     assert rccl_test.returncode == 0, rccl_test.stdout
 
-def test_AllReduceTimerRejectsInvalidMode():
-    rccl_test = subprocess.run([executable, "-g", "1", "--timer", "4"], stdout=subprocess.PIPE,
+@pytest.mark.parametrize("timer", ["4", "-1", "abc", "1x", "4294967299"])
+def test_AllReduceTimerRejectsInvalidMode(timer):
+    rccl_test = subprocess.run([executable, "-g", "1", "--timer", timer], stdout=subprocess.PIPE,
                                stderr=subprocess.PIPE, universal_newlines=True)
     assert rccl_test.returncode != 0
 
@@ -159,3 +160,12 @@ def test_AllReduceTimingDiag(tmp_path, timer):
         assert all(float(r["leadinUs"]) == -1 for r in rows)
     else:
         assert all(float(r["leadinUs"]) >= 0 for r in rows)
+
+# Graph mode replays after its own barrier, so diagnostics stay off and write nothing.
+def test_AllReduceTimingDiagOffWithGraph(tmp_path):
+    env = dict(os.environ, RCCL_TESTS_TIMING_DIAG=str(tmp_path))
+    args = [executable, "-g", "1", "-b", "4K", "-e", "4K", "-n", "5", "-G", "1"]
+    rccl_test = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True,
+                               env=env)
+    assert rccl_test.returncode == 0, rccl_test.stdout
+    assert not list(tmp_path.iterdir())
