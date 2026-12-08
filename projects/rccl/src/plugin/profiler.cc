@@ -1460,6 +1460,29 @@ ncclResult_t ncclProfilerStopGroupEvent(struct ncclKernelPlan* plan) {
   return ncclSuccess;
 }
 
+// Largest channel count the descriptor's uint8_t nChannels field can carry.
+#define PROFILER_DESCR_MAX_NCHANNELS 255
+
+static bool profilerNChannelsCapped = false;
+
+// Narrows a task's channel count into the uint8_t coll/p2p nChannels field of the
+// event descriptor. RCCL raised MAXCHANNELS to 256 (512 with ENABLE_WARP_SPEED), so
+// the count no longer always fits. Plugins read nChannels as the number of KernelCh
+// events to expect, so saturate rather than wrap: a wrapped 256 advertises 0 for a
+// collective that does have children, and a plugin that waits for 0 of them retires
+// its record at coll-stop while the profiler thread is still delivering KernelCh
+// events into it. A count capped from above only delays that retirement.
+static uint8_t profilerDescrNChannels(uint16_t nChannels) {
+  if (nChannels <= PROFILER_DESCR_MAX_NCHANNELS) return (uint8_t)nChannels;
+  // Once per process: the cap is a property of the build, not of the operation.
+  if (!COMPILER_ATOMIC_EXCHANGE(&profilerNChannelsCapped, true, std::memory_order_relaxed)) {
+    WARN("Profiler: a task runs on %u channels but the event descriptor advertises at most %d; "
+         "plugins waiting on KernelCh events will see the capped count",
+         nChannels, PROFILER_DESCR_MAX_NCHANNELS);
+  }
+  return PROFILER_DESCR_MAX_NCHANNELS;
+}
+
 ncclResult_t ncclProfilerStartTaskEvents(struct ncclKernelPlan* plan) {
   if (COMPILER_EXPECT(ncclProfiler == NULL, 1)) {
     // Captured callbacks may not run on every rank.
@@ -1486,7 +1509,7 @@ ncclResult_t ncclProfilerStartTaskEvents(struct ncclKernelPlan* plan) {
       eDescr.coll.count = ct->count;
       eDescr.coll.root = ct->root;
       eDescr.coll.datatype = ncclDatatypeToString(ct->datatype);
-      eDescr.coll.nChannels = ct->nChannels;
+      eDescr.coll.nChannels = profilerDescrNChannels(ct->nChannels);
       eDescr.coll.nWarps = ct->nWarps;
       eDescr.coll.isSymColl = plan->isSymColl;
       if (plan->isSymColl) {
@@ -1516,8 +1539,8 @@ ncclResult_t ncclProfilerStartTaskEvents(struct ncclKernelPlan* plan) {
   struct ncclTaskP2p* pt = ncclIntruQueueHead(&plan->p2pTaskQueue);
   while (pt) {
     int enable = pt->eActivationMask & profilerEventGate(ncclProfileP2p);
-    uint8_t profNChannels = pt->nChannels;
-    if (pt->eActivationMask & ncclProfileKernelCh) profNChannels = (uint8_t)countOneBits(pt->channelMask);
+    uint16_t profNChannels = pt->nChannels;
+    if (pt->eActivationMask & ncclProfileKernelCh) profNChannels = (uint16_t)countOneBits(pt->channelMask);
     if (enable) {
       ncclProfilerEventDescr_t eDescr = {0};
       eDescr.type = ncclProfileP2p;
@@ -1527,7 +1550,7 @@ ncclResult_t ncclProfilerStartTaskEvents(struct ncclKernelPlan* plan) {
       eDescr.p2p.count = pt->count;
       eDescr.p2p.datatype = ncclDatatypeToString(pt->datatype);
       eDescr.p2p.peer = pt->root;
-      eDescr.p2p.nChannels = profNChannels;
+      eDescr.p2p.nChannels = profilerDescrNChannels(profNChannels);
       eDescr.p2p.userTag = pt->profilerTag;
       profilerStart(plan->comm->profilerContext, &pt->eventHandle, &eDescr, &pt->p2pApiEventHandle,
                     &plan->groupEventHandle);
