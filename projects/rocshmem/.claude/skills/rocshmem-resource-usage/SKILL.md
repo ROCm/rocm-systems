@@ -25,4 +25,23 @@ $R --commit1 HEAD --commit2 "$(git stash create)" --build-config ipc_single --fo
 
 Then check correctness with `rocshmem-tests` (`ctest -L quick`). Lower pressure does not always mean lower latency; run perf for perf-sensitive changes.
 
+## Which function sets a kernel's numbers (`resource_call_tree.py`)
+
+Kernel totals are a max over every reachable function. To find the function responsible, or why `Dynamic Stack: True`, use `scripts/analysis/resource_call_tree.py` on an existing build (no GPU, no library rebuild; a link takes 1-5 min). Add `--call-tree` to `resource_usage_compare.sh` to get the same per commit plus `call_tree_diff.txt`.
+
+```bash
+T=scripts/analysis/resource_call_tree.py
+python3 $T link --build-dir build --arch gfx950 --probe scripts/analysis/probes/device_api_probe.hip --save-ir --out /tmp/ct
+python3 $T tree /tmp/ct/probe.s --kernel 'k_putmem\b' --min-vgpr 40     # own/total per function, '*' = peak chain
+python3 $T dynstack /tmp/ct/probe.s --ir /tmp/ct/postlto.bc              # why has_recursion -> dynamic stack
+python3 $T link --build-dir build --arch gfx950 --mode lto --export kernels \
+    --layers 'rocshmem::(IPC|GDA|RO)Context::putmem\(' --out /tmp/layers  # fully-inlined cost per layer (layers.tsv names them)
+python3 $T hotspots /tmp/ct/probe.hsaco --function GDAContext6putmem    # needs -DROCSHMEM_BITCODE_EXTRA_FLAGS=-gline-tables-only
+python3 $T diff /tmp/a/probe.s /tmp/b/probe.s --changed-only
+```
+
+- Always pass `--build-dir` (or matching `-I`): probes compiled against `/opt/rocm/include` may not match the bitcode.
+- `.s` files are tens to hundreds of MB: use the subcommands, do not `Read`/`grep` them.
+- Facts behind `dynstack` output: the backend sets `has_recursion` on any non-inlined call to a callee not marked `norecurse`, and that alone makes `uses_dynamic_stack` true. LLVM cannot infer `norecurse` bottom-up through inline asm or `llvm.trap` (`assert`, `abort`, `__builtin_trap`), so it relies on top-down inference, which needs every caller to be internal and `norecurse`; exported or `__attribute__((used))` functions break it.
+
 `scripts/analysis/lto_inline_remarks_compare.sh` is the same pattern for LTO inliner decisions (no skill wraps it; see the README).
