@@ -462,11 +462,6 @@ class MIGPUSpecs:
         return tuple(cls._roofline)
 
     @classmethod
-    def get_roofline_family(cls, gpu_arch: str) -> str:
-        """Return the roofline/benchmark/ package of gpu_arch, e.g. "gfx9"."""
-        return gpu_arch[:-2]
-
-    @classmethod
     def get_roofline_matrix_type(cls, gpu_arch: str) -> str:
         """Return gpu_arch's matrix instruction type, "MFMA" or "WMMA"."""
         roofline = cls._roofline[gpu_arch]
