@@ -1039,6 +1039,9 @@ rdc_status_t rdc_shutdown();
  *  On failure it is set to NULL.
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
+ *  @retval ::RDC_ST_BAD_PARAMETER is returned when op_mode is neither
+ *  RDC_OPERATION_MODE_AUTO nor RDC_OPERATION_MODE_MANUAL, or p_rdc_handle is
+ *  NULL.
  *  @retval ::RDC_ST_FAIL_LOAD_MODULE is returned when librdc cannot be loaded
  *  (also when a librdc from another RDC build needs a function that is
  *  missing) or AMD SMI fails to initialize.
@@ -1081,10 +1084,16 @@ rdc_status_t rdc_stop_embedded(rdc_handle_t p_rdc_handle);
  *  @param [in] client_key The client key stored in the string in pem format.
  *  Set it as nullptr if the communication is not encrypted.
  *
+ *  root_ca, client_cert and client_key go together: pass all three for an
+ *  encrypted connection, or none for a plain text one.
+ *
  *  @retval ::RDC_ST_OK is returned upon successful call.
- *  @retval ::RDC_ST_FAIL_LOAD_MODULE is returned when ipAndPort or
- *  p_rdc_handle is NULL, or librdc_client cannot be loaded (also when a
- *  librdc_client from another RDC build needs a function that is missing).
+ *  @retval ::RDC_ST_BAD_PARAMETER is returned, with *p_rdc_handle set to NULL,
+ *  when ipAndPort is NULL or one or two of root_ca, client_cert and client_key
+ *  are NULL. It is also returned when p_rdc_handle is NULL.
+ *  @retval ::RDC_ST_FAIL_LOAD_MODULE is returned when librdc_client cannot be
+ *  loaded (also when a librdc_client from another RDC build needs a function
+ *  that is missing).
  */
 rdc_status_t rdc_connect(const char* ipAndPort, rdc_handle_t* p_rdc_handle, const char* root_ca,
                          const char* client_cert, const char* client_key);

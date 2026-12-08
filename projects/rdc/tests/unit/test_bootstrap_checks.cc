@@ -62,6 +62,72 @@ TEST(FieldIdStringTest, NamesAnUnknownFieldInvalid) {
               ::testing::ExitedWithCode(0), "");
 }
 
+// With one or two of the three TLS strings, rdc_connect() connected over plain text.
+// Each combination runs in a child process: a connection, if one is made, is not cleaned up.
+TEST(ConnectTest, RefusesAPartialTlsSetup) {
+  const char* const kPem = "not a pem";
+  static int sentinel;  // the handle's value before the call
+  for (int mask = 1; mask < 7; mask++) {
+    SCOPED_TRACE(mask);
+    EXPECT_EXIT(
+        {
+          rdc_handle_t handle = &sentinel;
+          const rdc_status_t status =
+              rdc_connect("localhost:1", &handle, (mask & 1) ? kPem : nullptr,
+                          (mask & 2) ? kPem : nullptr, (mask & 4) ? kPem : nullptr);
+          _exit(status == RDC_ST_BAD_PARAMETER && handle == nullptr ? 0 : 1);
+        },
+        ::testing::ExitedWithCode(0), "");
+  }
+}
+
+// A NULL argument returned RDC_ST_FAIL_LOAD_MODULE, which points at a library that cannot
+// load, and left the handle as it was.
+TEST(ConnectTest, RefusesNullArguments) {
+  static int sentinel;  // the handle's value before the call
+  rdc_handle_t handle = &sentinel;
+  EXPECT_EQ(rdc_connect(nullptr, &handle, nullptr, nullptr, nullptr), RDC_ST_BAD_PARAMETER);
+  EXPECT_EQ(handle, nullptr);
+  EXPECT_EQ(rdc_connect("localhost:1", nullptr, nullptr, nullptr, nullptr), RDC_ST_BAD_PARAMETER);
+}
+
+// rdc_start_embedded() with a mode as a C caller can pass it: the value is copied into the
+// enum's bytes, not converted. Loading a value outside the enum is undefined, here as in such
+// a caller, so UBSan's enum check is off for this call.
+__attribute__((no_sanitize("enum"))) static rdc_status_t start_with_mode(int value,
+                                                                         rdc_handle_t* handle) {
+  rdc_operation_mode_t mode;
+  static_assert(sizeof(mode) == sizeof(value), "rdc_operation_mode_t has 32 bits");
+  memcpy(&mode, &value, sizeof(mode));
+  return rdc_start_embedded(mode, handle);
+}
+
+// rdc_start_embedded() ran with any operation mode but RDC_OPERATION_MODE_AUTO as
+// RDC_OPERATION_MODE_MANUAL, which collects no data by itself.
+TEST(StartEmbeddedTest, RefusesAnUnknownModeAndANullHandle) {
+  static int sentinel;  // the handle's value before the call
+  for (const int value : {2, 99, -1}) {
+    rdc_handle_t handle = &sentinel;
+    EXPECT_EQ(start_with_mode(value, &handle), RDC_ST_BAD_PARAMETER) << "mode " << value;
+    EXPECT_EQ(handle, nullptr) << "mode " << value;
+  }
+  EXPECT_EQ(rdc_start_embedded(RDC_OPERATION_MODE_MANUAL, nullptr), RDC_ST_BAD_PARAMETER);
+}
+
+// The two modes that rdc.h defines get past the check: they open RDC, or fail for another
+// reason, such as a host without a GPU. Each runs in a child process, which keeps the handle.
+TEST(StartEmbeddedTest, TakesTheTwoModes) {
+  for (const rdc_operation_mode_t mode : {RDC_OPERATION_MODE_AUTO, RDC_OPERATION_MODE_MANUAL}) {
+    EXPECT_EXIT(
+        {
+          rdc_handle_t handle = nullptr;
+          _exit(rdc_start_embedded(mode, &handle) == RDC_ST_BAD_PARAMETER ? 1 : 0);
+        },
+        ::testing::ExitedWithCode(0), "")
+        << "mode " << mode;
+  }
+}
+
 // Both ROCM_PATH values are short enough for one std::string's own buffer, so a result that
 // shares storage with a later call's shows the later value.
 TEST(GetRocmPathTest, ResultsKeepTheirValues) {

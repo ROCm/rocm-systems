@@ -27,6 +27,7 @@ THE SOFTWARE.
 #include <mutex>
 #include <set>
 #include <string>
+#include <type_traits>
 
 #include "common/rdc_fields_supported.h"
 #include "rdc/rdc.h"
@@ -55,8 +56,20 @@ rdc_status_t rdc_connect(const char* ipAddress, rdc_handle_t* p_rdc_handle, cons
   amd::rdc::RdcHandler* (*func_make_handler)(const char*, const char*, const char*, const char*) =
       nullptr;
 
-  if (!ipAddress || !p_rdc_handle) {
-    return RDC_ST_FAIL_LOAD_MODULE;
+  if (!p_rdc_handle) {
+    return RDC_ST_BAD_PARAMETER;
+  }
+  if (!ipAddress) {
+    *p_rdc_handle = nullptr;
+    return RDC_ST_BAD_PARAMETER;
+  }
+
+  // TLS needs all three. The client used a plain text channel unless it had all of them,
+  // so a caller that passed one or two connected without encryption.
+  const int tls_parts = (root_ca != nullptr) + (client_cert != nullptr) + (client_key != nullptr);
+  if (tls_parts != 0 && tls_parts != 3) {
+    *p_rdc_handle = nullptr;
+    return RDC_ST_BAD_PARAMETER;
   }
 
   // gRPC worker threads in librdc_client.so keep running after the channel is
@@ -87,7 +100,15 @@ rdc_status_t rdc_disconnect(rdc_handle_t p_rdc_handle) {
 rdc_status_t rdc_start_embedded(rdc_operation_mode_t op_mode, rdc_handle_t* p_rdc_handle) {
   amd::rdc::RdcHandler* (*func_make_handler)(rdc_operation_mode_t) = nullptr;
   if (!p_rdc_handle) {
-    return RDC_ST_FAIL_LOAD_MODULE;
+    return RDC_ST_BAD_PARAMETER;
+  }
+  // Another value ran as RDC_OPERATION_MODE_MANUAL, which collects no data by itself.
+  // Compare it as an integer: loading a value outside the enum through it is undefined.
+  std::underlying_type_t<rdc_operation_mode_t> mode;
+  memcpy(&mode, &op_mode, sizeof(mode));
+  if (mode != RDC_OPERATION_MODE_AUTO && mode != RDC_OPERATION_MODE_MANUAL) {
+    *p_rdc_handle = nullptr;
+    return RDC_ST_BAD_PARAMETER;
   }
 
   // An open handle's threads run code of librdc.so, and its vtable is there, so
