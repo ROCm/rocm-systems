@@ -20,7 +20,7 @@ enum class Conversion16 {
 };
 
 // Convert FP16, FP32, or 16-bit integers. Preserve destination lanes outside exec_mask.
-// When fp_status is non-null, accumulate unsuppressed active-lane causes into *fp_status.
+// A non-null fp_status accumulates active-lane causes; integer destinations ignore it.
 // Requires the named CPU features and validated instruction controls.
 template <Conversion16 Op>
 void conversion16_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d,
@@ -28,7 +28,7 @@ void conversion16_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t mode, u
                             uint32_t *fp_status = nullptr);
 
 // Convert FP16, FP32, or 16-bit integers. Preserve destination lanes outside exec_mask.
-// When fp_status is non-null, accumulate unsuppressed active-lane causes into *fp_status.
+// A non-null fp_status accumulates active-lane causes; integer destinations ignore it.
 // Requires the named CPU features and validated instruction controls.
 template <Conversion16 Op>
 void conversion16_x86_64_v4(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d,

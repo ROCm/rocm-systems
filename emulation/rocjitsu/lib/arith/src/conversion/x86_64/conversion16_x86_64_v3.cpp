@@ -26,6 +26,11 @@ template <Conversion16 Op>
   return causes;
 }
 
+// Integer destinations report through the scalar truncation classifier only.
+template <Conversion16 Op>
+constexpr bool kReportsStatus =
+    Op != Conversion16::HalfToSigned && Op != Conversion16::HalfToUnsigned;
+
 template <Conversion16 Op, bool ReportStatus>
 void conversion16_impl(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d,
                        const uint32_t *a, bool quiet_nan, bool preserve_half, uint32_t *fp_status) {
@@ -126,39 +131,6 @@ void conversion16_impl(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32
           const auto exact = _mm256_cmpeq_epi32(_mm256_and_si256(u, t), _mm256_setzero_si256());
           acc.inx |= (~uint32_t(_mm256_movemask_ps(_mm256_castsi256_ps(exact)))) & active;
         }
-      } else {
-        auto h = (mode & RJ_ARITH_ALU_HIGH_A) ? _mm256_srli_epi32(raw.bits, 16) : raw.bits;
-        h = _mm256_and_si256(h, _mm256_set1_epi32(mode & RJ_ARITH_ALU_ABS_A ? 0x7fff : 0xffff));
-        if (mode & RJ_ARITH_ALU_NEG_A) {
-          h = _mm256_xor_si256(h, _mm256_set1_epi32(0x8000));
-        }
-        const auto mag = _mm256_and_si256(h, _mm256_set1_epi32(0x7fff));
-        const auto zero = _mm256_setzero_si256();
-        if constexpr (Op == Conversion16::HalfToSigned) {
-          const auto inv = _mm256_or_si256(_mm256_cmpgt_epi32(mag, _mm256_set1_epi32(0x7800)),
-                                           _mm256_cmpeq_epi32(h, _mm256_set1_epi32(0x7800)));
-          acc.inv |= uint32_t(_mm256_movemask_ps(_mm256_castsi256_ps(inv))) & active;
-          if (!(flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS)) {
-            const auto den = _mm256_and_si256(_mm256_cmpgt_epi32(mag, zero),
-                                              _mm256_cmpgt_epi32(_mm256_set1_epi32(0x400), mag));
-            acc.den |= uint32_t(_mm256_movemask_ps(_mm256_castsi256_ps(den))) & active;
-          }
-        } else {
-          const auto neg = _mm256_cmpgt_epi32(h, _mm256_set1_epi32(0x7fff));
-          const auto nf = _mm256_cmpgt_epi32(mag, _mm256_set1_epi32(0x7bff));
-          if (flags & RJ_ARITH_FP_FLUSH_INPUT_DENORMALS) {
-            const auto inv = _mm256_or_si256(
-                nf, _mm256_and_si256(neg, _mm256_cmpgt_epi32(mag, _mm256_set1_epi32(0x3ff))));
-            acc.inv |= uint32_t(_mm256_movemask_ps(_mm256_castsi256_ps(inv))) & active;
-          } else {
-            const auto nonzero = _mm256_cmpgt_epi32(mag, zero);
-            const auto inv = _mm256_or_si256(nf, _mm256_and_si256(neg, nonzero));
-            acc.inv |= uint32_t(_mm256_movemask_ps(_mm256_castsi256_ps(inv))) & active;
-            const auto den = _mm256_andnot_si256(
-                neg, _mm256_and_si256(nonzero, _mm256_cmpgt_epi32(_mm256_set1_epi32(0x400), mag)));
-            acc.den |= uint32_t(_mm256_movemask_ps(_mm256_castsi256_ps(den))) & active;
-          }
-        }
       }
     }
     if constexpr (Op != Conversion16::HalfToFloat) {
@@ -187,11 +159,14 @@ template <Conversion16 Op>
 void conversion16_x86_64_v3(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d,
                             const uint32_t *a, bool quiet_nan, bool preserve_half,
                             uint32_t *fp_status) {
-  if (fp_status) {
-    conversion16_impl<Op, true>(flags, exec_mask, mode, d, a, quiet_nan, preserve_half, fp_status);
-  } else {
-    conversion16_impl<Op, false>(flags, exec_mask, mode, d, a, quiet_nan, preserve_half, nullptr);
+  if constexpr (kReportsStatus<Op>) {
+    if (fp_status) {
+      conversion16_impl<Op, true>(flags, exec_mask, mode, d, a, quiet_nan, preserve_half,
+                                  fp_status);
+      return;
+    }
   }
+  conversion16_impl<Op, false>(flags, exec_mask, mode, d, a, quiet_nan, preserve_half, nullptr);
 }
 
 template void conversion16_x86_64_v3<Conversion16::SignedToHalf>(uint64_t, uint32_t, uint32_t,
