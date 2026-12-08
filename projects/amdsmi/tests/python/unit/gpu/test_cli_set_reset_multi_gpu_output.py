@@ -19,6 +19,7 @@ import sys
 import tempfile
 import types
 import unittest
+from unittest import mock
 
 try:
     from common.common import (
@@ -41,6 +42,7 @@ _CLI_DIR = (
 # Distinct stand-ins; set_value.py and reset.py only compare against the wrapper constants.
 _STATUS_INVAL = 1
 _STATUS_NOT_SUPPORTED = 2
+_STATUS_SETTING_UNAVAILABLE = 3
 _STATUS_NO_PERM = 10
 _GPUS = ["gpu0", "gpu1", "gpu2"]
 
@@ -77,6 +79,9 @@ _RESET_OPTIONS = (
 )
 _AmppConfigure = collections.namedtuple("_AmppConfigure", "file_path profile_name fields")
 _ClkLevel = collections.namedtuple("_ClkLevel", "clk_type perf_levels")
+_ClkLimit = collections.namedtuple("_ClkLimit", "clk_type lim_type val")
+_PowerCap = collections.namedtuple("_PowerCap", "pwr_type watts")
+_PowerStabilization = collections.namedtuple("_PowerStabilization", "tokens file_path")
 
 
 class _FakeLibraryException(Exception):
@@ -191,9 +196,9 @@ _AMPP_SECTION = {
 }
 
 
-def _ampp_file(test, sections):
-    """Write an ``amd-smi static --ampp --json``-shaped file with one ``ampp`` section per GPU."""
-    gpu_data = [{"gpu": gpu_id, "ampp": section} for gpu_id, section in enumerate(sections)]
+def _ampp_file(test, sections, key="ampp"):
+    """Write an ``amd-smi static --json``-shaped replay file with one ``key`` section per GPU."""
+    gpu_data = [{"gpu": gpu_id, key: section} for gpu_id, section in enumerate(sections)]
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as handle:
         json.dump({"gpu_data": gpu_data}, handle)
     test.addCleanup(os.unlink, handle.name)
@@ -370,3 +375,242 @@ class TestSetHints(_HandlerCase):
     def test_single_gpu_hint_is_prefixed(self):
         _, stderr = self._set("human_readable", gpu=["gpu0"], soc_pstate=99)
         self.assertIn("GPU 0: Valid SOC P-State Policies: [0: default]", stderr)
+
+
+class TestEveryMultiGpuExitPrintsOneJsonDocument(_HandlerCase):
+    """Each row reaches one per-GPU exit of ``set_gpu``/``reset`` on three GPUs."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        interface = cls.interface
+        interface.amdsmi_wrapper.AMDSMI_STATUS_SETTING_UNAVAILABLE = _STATUS_SETTING_UNAVAILABLE
+        interface.AmdSmiComputePartitionType = enum.Enum("AmdSmiComputePartitionType", "SPX")
+        interface.AmdSmiAcceleratorPartitionMemAllocModeType = {"MODE0": 0}
+        interface.AmdSmiPtlData = enum.Enum("AmdSmiPtlData", "I8 F16 BF16")
+        interface.AmdSmiPowerProfilePresetMasks = enum.Enum(
+            "AmdSmiPowerProfilePresetMasks", "BOOTUP_DEFAULT"
+        )
+        interface.AmdSmiPowerCapType = enum.Enum("AmdSmiPowerCapType", "AMDSMI_POWER_CAP_TYPE_PPT0")
+
+    def _assert_one_document(self, cases):
+        for name, command, calls, helpers, values, codes in cases:
+            with self.subTest(name), contextlib.ExitStack() as stack:
+                for call, stub in calls.items():
+                    stack.enter_context(mock.patch.object(self.interface, call, stub, create=True))
+                for method, stub in helpers.items():
+                    stack.enter_context(mock.patch.object(_Helpers, method, stub, create=True))
+                stdout, _ = command("json", **values)
+                self.assertEqual([entry["gpu"] for entry in json.loads(stdout)], [0, 1, 2])
+                self.assertEqual(self.helpers.error_collector.codes, codes)
+
+    def test_set_exits(self):
+        exit_codes = self.exceptions.AmdSmiExitCode
+        invalid = [int(exit_codes.INVALID_PARAMETER_VALUE)] * 3
+        unavailable = [int(exit_codes.DEVICE_INTERFACE_UNAVAILABLE)] * 3
+        not_supported = [_STATUS_NOT_SUPPORTED] * 3
+        ok = lambda *_: None  # noqa: E731
+        fail = _raise(_STATUS_NOT_SUPPORTED)
+        hwmon = {"detect_gpu_od": lambda *_: (False, None)}
+        gpu_od = {"detect_gpu_od": lambda *_: (True, "/gpu_od")}
+        profiles = {
+            "get_power_profile_name_mapping": lambda *_: {"COMPUTE": 1},
+            "parse_available_profiles": lambda *_: ["COMPUTE"],
+        }
+        presets = {"amdsmi_get_gpu_power_profile_presets": lambda *_: {"available_profiles": 1}}
+        accelerator = {
+            "get_accelerator_choices_types_indices": lambda *_: (
+                [],
+                {"profile_types": ["SPX"], "profile_indices": ["0"]},
+            )
+        }
+        memory = {
+            "amdsmi_get_gpu_memory_partition_config": lambda *_: {
+                "partition_caps": ["NPS1", "NPS4"],
+                "mp_mode": "NPS4",
+            }
+        }
+        manual = {"amdsmi_set_gpu_perf_level": ok}
+        pcie = {
+            **manual,
+            "amdsmi_get_gpu_pci_bandwidth": lambda *_: {"transfer_rate": {"num_supported": 2}},
+        }
+        sclk = {**manual, "amdsmi_get_clk_freq": lambda *_: {"num_supported": 2}}
+        clock_info = {"amdsmi_get_clock_info": lambda *_: {"min_clk": 100, "max_clk": 200}}
+        carveout = {
+            "amdsmi_get_gpu_uma_carveout_info": lambda *_: {
+                "options": [{"description": "small"}, {"description": "large"}],
+                "current_index": 0,
+            }
+        }
+        ampp_profiles = {
+            "amdsmi_get_ampp_profiles": lambda *_: (None, [{"name": "p0", "is_writable": True}])
+        }
+        ptl = self.interface.AmdSmiPtlData
+        stabilization = enum.Enum("AmdSmiPowerStabilizationParamId", "ENABLE")
+        no_npm = {"is_npm_enabled": lambda *_: False}
+        no_writable_ampp = _ampp_file(self, [{"profiles": []}] * 3)
+        unsupported_stabilization = _ampp_file(self, ["N/A"] * 3, key="power_stabilization")
+        empty_stabilization = _ampp_file(self, [{}] * 3, key="power_stabilization")
+        inline_ampp = _AmppConfigure(None, "p0", [{"name": "f0", "value": 1}])
+        cases = (
+            # (name, command, interface stubs, helper stubs, option values, recorded codes)
+            ("fan gpu_od range unreadable", self._set, {},
+             {**gpu_od, "parse_gpu_od_fan_range": lambda *_: (None, None)},
+             {"fan": (50, True)}, unavailable),
+            ("fan gpu_od value out of range", self._set, {},
+             {**gpu_od, "parse_gpu_od_fan_range": lambda *_: (0, 100)},
+             {"fan": (500, False)}, invalid),
+            ("fan hwmon value out of range", self._set, {}, hwmon, {"fan": (300, False)}, invalid),
+            ("fan error", self._set, {"amdsmi_set_gpu_fan_speed": fail}, hwmon,
+             {"fan": (50, True)}, not_supported),
+            ("fan", self._set, {"amdsmi_set_gpu_fan_speed": ok}, hwmon, {"fan": (50, True)}, []),
+            ("perf_level error", self._set, {"amdsmi_set_gpu_perf_level": fail},
+             {"get_perf_levels": lambda *_: (["AUTO", "MANUAL", "UNKNOWN"],)},
+             {"perf_level": "AUTO"}, not_supported),
+            ("profile invalid", self._set, presets, profiles, {"profile": "bogus"}, invalid),
+            ("profile error", self._set, {**presets, "amdsmi_set_gpu_power_profile": fail},
+             profiles, {"profile": "compute"}, not_supported),
+            ("profile", self._set, {"amdsmi_set_gpu_power_profile": ok}, profiles,
+             {"profile": "compute"}, []),
+            ("perf_determinism error", self._set, {"amdsmi_set_gpu_perf_determinism_mode": fail},
+             {}, {"perf_determinism": 1000}, not_supported),
+            ("compute_partition invalid", self._set, {}, accelerator,
+             {"compute_partition": "BOGUS"}, invalid),
+            ("compute_partition", self._set,
+             {"amdsmi_set_gpu_accelerator_partition_profile": ok}, accelerator,
+             {"compute_partition": "SPX"}, []),
+            ("compute_partition error", self._set,
+             {"amdsmi_set_gpu_accelerator_partition_profile": fail}, accelerator,
+             {"compute_partition": "SPX"}, not_supported),
+            ("memory_partition invalid", self._set,
+             {**memory, "amdsmi_set_gpu_memory_partition_mode": _raise(_STATUS_INVAL)}, {},
+             {"memory_partition": "NPS1"}, [_STATUS_INVAL] * 3),
+            ("memory_partition error", self._set,
+             {**memory, "amdsmi_set_gpu_memory_partition_mode": fail}, {},
+             {"memory_partition": "NPS1"}, not_supported),
+            ("memory_partition", self._set,
+             {**memory, "amdsmi_set_gpu_memory_partition_mode": ok}, {},
+             {"memory_partition": "NPS1"}, []),
+            ("soc_pstate", self._set, {"amdsmi_set_soc_pstate": ok}, {}, {"soc_pstate": 1}, []),
+            ("xgmi_plpd error", self._set, {"amdsmi_set_xgmi_plpd": fail}, {},
+             {"xgmi_plpd": 1}, not_supported),
+            ("xgmi_plpd", self._set, {"amdsmi_set_xgmi_plpd": ok}, {}, {"xgmi_plpd": 1}, []),
+            ("clk_level manual error", self._set, {"amdsmi_set_gpu_perf_level": fail}, {},
+             {"clk_level": _ClkLevel("pcie", [1])}, not_supported),
+            ("clk_level pcie levels error", self._set,
+             {**manual, "amdsmi_get_gpu_pci_bandwidth": fail}, {},
+             {"clk_level": _ClkLevel("pcie", [1])}, not_supported),
+            ("clk_level sclk levels error", self._set, {**manual, "amdsmi_get_clk_freq": fail}, {},
+             {"clk_level": _ClkLevel("sclk", [1])}, not_supported),
+            ("clk_level invalid level", self._set, pcie, {},
+             {"clk_level": _ClkLevel("pcie", [7])}, invalid),
+            ("clk_level pcie error", self._set, {**pcie, "amdsmi_set_gpu_pci_bandwidth": fail}, {},
+             {"clk_level": _ClkLevel("pcie", [1])}, not_supported),
+            ("clk_level sclk error", self._set, {**sclk, "amdsmi_set_clk_freq": fail},
+             {"convert_clock_type": {}}, {"clk_level": _ClkLevel("sclk", [1])}, not_supported),
+            ("clk_level", self._set, {**pcie, "amdsmi_set_gpu_pci_bandwidth": ok}, {},
+             {"clk_level": _ClkLevel("pcie", [1])}, []),
+            ("ptl_status error", self._set, {"amdsmi_set_gpu_ptl_state": fail}, {},
+             {"ptl_status": 1}, not_supported),
+            ("ptl_status", self._set, {"amdsmi_set_gpu_ptl_state": ok}, {}, {"ptl_status": 1}, []),
+            ("ptl_format error", self._set, {"amdsmi_get_gpu_ptl_formats": fail}, {},
+             {"ptl_format": (ptl.I8, ptl.BF16)}, not_supported),
+            ("ptl_format", self._set,
+             {"amdsmi_get_gpu_ptl_formats": lambda *_: (1, 2), "amdsmi_set_gpu_ptl_formats": ok},
+             {}, {"ptl_format": (ptl.I8, ptl.BF16)}, []),
+            ("power_cap", self._set, {},
+             {"validate_and_set_power_cap": lambda *_: "Successfully set power cap"},
+             {"power_cap": _PowerCap(None, 100)}, []),
+            ("clk_limit invalid clock", self._set, {}, {},
+             {"clk_limit": _ClkLimit("bogus", "max", 150)}, invalid),
+            ("clk_limit out of bounds", self._set, clock_info, {},
+             {"clk_limit": _ClkLimit("mclk", "min", 500)}, invalid),
+            ("clk_limit info error", self._set, {"amdsmi_get_clock_info": fail}, {},
+             {"clk_limit": _ClkLimit("mclk", "min", 150)}, not_supported),
+            ("clk_limit error", self._set, {**clock_info, "amdsmi_set_gpu_clk_limit": fail}, {},
+             {"clk_limit": _ClkLimit("mclk", "min", 150)}, not_supported),
+            ("clk_limit", self._set, {**clock_info, "amdsmi_set_gpu_clk_limit": ok}, {},
+             {"clk_limit": _ClkLimit("mclk", "min", 150)}, []),
+            ("process_isolation error", self._set, {"amdsmi_get_gpu_process_isolation": fail},
+             {}, {"process_isolation": 1}, not_supported),
+            ("process_isolation", self._set,
+             {"amdsmi_get_gpu_process_isolation": lambda *_: 0,
+              "amdsmi_set_gpu_process_isolation": ok},
+             {}, {"process_isolation": 1}, []),
+            ("mem_carveout invalid index", self._set, carveout, {}, {"mem_carveout": 5}, invalid),
+            ("mem_carveout already set", self._set, carveout, {}, {"mem_carveout": 0}, []),
+            ("mem_carveout", self._set, {**carveout, "amdsmi_set_gpu_uma_carveout": ok},
+             {"prompt_reboot": ok}, {"mem_carveout": 1}, []),
+            ("mem_carveout error", self._set, {**carveout, "amdsmi_set_gpu_uma_carveout": fail},
+             {}, {"mem_carveout": 1}, not_supported),
+            ("ampp_activate", self._set, {"amdsmi_activate_ampp_profile": ok}, {},
+             {"ampp_activate": "p0"}, []),
+            ("ampp_activate error", self._set,
+             {**ampp_profiles, "amdsmi_activate_ampp_profile": fail}, {},
+             {"ampp_activate": "p0"}, not_supported),
+            ("ampp_configure", self._set, {"amdsmi_configure_ampp_profile": ok}, {},
+             {"ampp_configure": inline_ampp}, []),
+            ("ampp_configure error", self._set,
+             {**ampp_profiles, "amdsmi_configure_ampp_profile": fail}, {},
+             {"ampp_configure": inline_ampp}, not_supported),
+            ("ampp_configure @file without writable profiles", self._set, {}, {},
+             {"ampp_configure": _AmppConfigure(no_writable_ampp, None, None)}, []),
+            ("compute_partition_mem_alloc_mode invalid", self._set, {}, {},
+             {"compute_partition_mem_alloc_mode": "BOGUS"}, invalid),
+            ("compute_partition_mem_alloc_mode error", self._set,
+             {"amdsmi_set_gpu_accelerator_partition_mem_alloc_mode": fail}, {},
+             {"compute_partition_mem_alloc_mode": "MODE0"}, not_supported),
+            ("compute_partition_mem_alloc_mode", self._set,
+             {"amdsmi_set_gpu_accelerator_partition_mem_alloc_mode": ok}, {},
+             {"compute_partition_mem_alloc_mode": "MODE0"}, []),
+            ("power_stabilization_configure", self._set,
+             {"amdsmi_set_power_stabilization_param": ok}, no_npm,
+             {"power_stabilization_configure": _PowerStabilization(
+                 [(stabilization.ENABLE, 1)], None)}, []),
+            ("power_stabilization_configure @file N/A", self._set, {}, {},
+             {"power_stabilization_configure": _PowerStabilization(
+                 None, unsupported_stabilization)}, []),
+            ("power_stabilization_configure @file without fields", self._set, {}, {},
+             {"power_stabilization_configure": _PowerStabilization(
+                 None, empty_stabilization)}, []),
+        )  # fmt: skip
+        self._assert_one_document(cases)
+
+    def test_reset_exits(self):
+        ok = lambda *_: None  # noqa: E731
+        fail = _raise(_STATUS_NOT_SUPPORTED)
+        not_supported = [_STATUS_NOT_SUPPORTED] * 3
+        no_hive = {"amdsmi_get_xgmi_info": lambda *_: {"xgmi_hive_id": 0}}
+        amd = {"device_has_ualink": lambda *_: False, "is_amd_device": lambda *_: True}
+        not_amd = {**amd, "is_amd_device": lambda *_: False}
+        not_found = [int(self.exceptions.AmdSmiExitCode.DEVICE_NOT_FOUND)] * 3
+        cases = (
+            # (name, command, interface stubs, helper stubs, option values, recorded codes)
+            ("gpureset", self._reset, {**no_hive, "amdsmi_reset_gpu": ok}, amd,
+             {"gpureset": True}, []),
+            ("gpureset error", self._reset, {**no_hive, "amdsmi_reset_gpu": fail}, amd,
+             {"gpureset": True}, not_supported),
+            ("gpureset non-AMD GPU", self._reset, no_hive, not_amd, {"gpureset": True},
+             not_found),
+            ("clocks", self._reset,
+             {"amdsmi_set_gpu_overdrive_level": ok, "amdsmi_set_gpu_perf_level": ok}, {},
+             {"clocks": True}, []),
+            ("profile", self._reset, {"amdsmi_set_gpu_power_profile": ok}, {},
+             {"profile": True}, []),
+            ("xgmierr error", self._reset, {"amdsmi_reset_gpu_xgmi_error": fail}, {},
+             {"xgmierr": True}, not_supported),
+            ("xgmierr", self._reset, {"amdsmi_reset_gpu_xgmi_error": ok}, {},
+             {"xgmierr": True}, []),
+            ("perf_determinism error", self._reset, {"amdsmi_set_gpu_perf_level": fail}, {},
+             {"perf_determinism": True}, not_supported),
+            ("perf_determinism", self._reset, {"amdsmi_set_gpu_perf_level": ok}, {},
+             {"perf_determinism": True}, []),
+            ("power_cap error", self._reset, {"amdsmi_get_supported_power_cap": fail}, {},
+             {"power_cap": True}, not_supported),
+            ("clean_local_data error", self._reset, {"amdsmi_clean_gpu_local_data": fail}, {},
+             {"clean_local_data": True}, not_supported),
+            ("clean_local_data", self._reset, {"amdsmi_clean_gpu_local_data": ok}, {},
+             {"clean_local_data": True}, []),
+        )  # fmt: skip
+        self._assert_one_document(cases)
