@@ -1,86 +1,7 @@
 {
     "required_tables": [
         {
-            "min_rows": 1,
-            "name_prefix": "rocpd_string_",
-            "required_columns": [
-                "string"
-            ],
-            "validation_queries": [
-                {
-                    "comparison": "greater_than",
-                    "description": "Check for ainic_rx_rdma_ucast_bytes track name",
-                    "error_message": "Did not find ainic_rx_rdma_ucast_bytes in ROCpd string table",
-                    "expected_result": 0,
-                    "query": "SELECT COUNT(*) as count FROM {table_name} WHERE string = 'ainic_rx_rdma_ucast_bytes'"
-                },
-                {
-                    "comparison": "greater_than",
-                    "description": "Check for ainic_tx_rdma_ucast_bytes track name",
-                    "error_message": "Did not find ainic_tx_rdma_ucast_bytes in ROCpd string table",
-                    "expected_result": 0,
-                    "query": "SELECT COUNT(*) as count FROM {table_name} WHERE string = 'ainic_tx_rdma_ucast_bytes'"
-                },
-                {
-                    "comparison": "greater_than",
-                    "description": "Check for ainic_rx_rdma_ucast_pkts track name",
-                    "error_message": "Did not find ainic_rx_rdma_ucast_pkts in ROCpd string table",
-                    "expected_result": 0,
-                    "query": "SELECT COUNT(*) as count FROM {table_name} WHERE string = 'ainic_rx_rdma_ucast_pkts'"
-                },
-                {
-                    "comparison": "greater_than",
-                    "description": "Check for ainic_tx_rdma_ucast_pkts track name",
-                    "error_message": "Did not find ainic_tx_rdma_ucast_pkts in ROCpd string table",
-                    "expected_result": 0,
-                    "query": "SELECT COUNT(*) as count FROM {table_name} WHERE string = 'ainic_tx_rdma_ucast_pkts'"
-                },
-                {
-                    "comparison": "greater_than",
-                    "description": "Check for ainic_rx_rdma_cnp_pkts track name",
-                    "error_message": "Did not find ainic_rx_rdma_cnp_pkts in ROCpd string table",
-                    "expected_result": 0,
-                    "query": "SELECT COUNT(*) as count FROM {table_name} WHERE string = 'ainic_rx_rdma_cnp_pkts'"
-                },
-                {
-                    "comparison": "greater_than",
-                    "description": "Check for ainic_tx_rdma_cnp_pkts track name",
-                    "error_message": "Did not find ainic_tx_rdma_cnp_pkts in ROCpd string table",
-                    "expected_result": 0,
-                    "query": "SELECT COUNT(*) as count FROM {table_name} WHERE string = 'ainic_tx_rdma_cnp_pkts'"
-                },
-                {
-                    "comparison": "greater_than",
-                    "description": "Check for ainic_tx_rdma_ack_timeout track name",
-                    "error_message": "Did not find ainic_tx_rdma_ack_timeout in ROCpd string table",
-                    "expected_result": 0,
-                    "query": "SELECT COUNT(*) as count FROM {table_name} WHERE string = 'ainic_tx_rdma_ack_timeout'"
-                },
-                {
-                    "comparison": "greater_than",
-                    "description": "Check for ainic_resp_tx_pkt_seq_err track name",
-                    "error_message": "Did not find ainic_resp_tx_pkt_seq_err in ROCpd string table",
-                    "expected_result": 0,
-                    "query": "SELECT COUNT(*) as count FROM {table_name} WHERE string = 'ainic_resp_tx_pkt_seq_err'"
-                },
-                {
-                    "comparison": "greater_than",
-                    "description": "Check for ainic_req_rx_pkt_seq_err track name",
-                    "error_message": "Did not find ainic_req_rx_pkt_seq_err in ROCpd string table",
-                    "expected_result": 0,
-                    "query": "SELECT COUNT(*) as count FROM {table_name} WHERE string = 'ainic_req_rx_pkt_seq_err'"
-                },
-                {
-                    "comparison": "greater_than",
-                    "description": "Check for ainic_req_rx_impl_nak_seq_err track name",
-                    "error_message": "Did not find ainic_req_rx_impl_nak_seq_err in ROCpd string table",
-                    "expected_result": 0,
-                    "query": "SELECT COUNT(*) as count FROM {table_name} WHERE string = 'ainic_req_rx_impl_nak_seq_err'"
-                }
-            ]
-        },
-        {
-            "name_prefix": "rocpd_info_agent",
+            "name": "rocpd_info_agent",
             "required_columns": [
                 "id",
                 "guid",
@@ -93,117 +14,115 @@
                     "description": "Check that AI NIC agents are registered with type NIC",
                     "error_message": "No NIC agents found in rocpd_info_agent \u2014 Agent.Type must be NIC, not NULL",
                     "expected_result": 0,
-                    "query": "SELECT COUNT(*) as count FROM rocpd_info_agent WHERE type = 'NIC'"
+                    "query": "SELECT COUNT(*) as count FROM {table_name} WHERE type = 'NIC'"
                 },
                 {
                     "comparison": "equals",
                     "description": "Check that no agents have NULL type",
                     "error_message": "Found agents with NULL type in rocpd_info_agent",
                     "expected_result": 0,
-                    "query": "SELECT COUNT(*) as count FROM rocpd_info_agent WHERE type IS NULL"
+                    "query": "SELECT COUNT(*) as count FROM {table_name} WHERE type IS NULL"
                 }
             ]
         },
         {
-            "min_rows": 10,
-            "name_prefix": "rocpd_info_pmc_",
+            "name": "rocpd_info_pmc",
             "required_columns": [
-                "name",
                 "agent_id",
+                "target_arch",
+                "name",
+                "symbol",
                 "units",
                 "value_type"
             ],
             "validation_queries": [
                 {
                     "comparison": "greater_than",
-                    "description": "Check PMC description row for nic_rx_ucast_pkts",
-                    "error_message": "No info_pmc row for PMC name 'nic_rx_ucast_pkts' \u2014 add_pmc_info() was not called for this counter",
+                    "description": "Check that AI NIC counters are registered",
+                    "error_message": "No info_pmc row with target_arch NIC \u2014 no AI NIC counter was registered",
                     "expected_result": 0,
-                    "query": "SELECT COUNT(*) as count FROM {table_name} WHERE name = 'nic_rx_ucast_pkts'"
-                },
-                {
-                    "comparison": "greater_than",
-                    "description": "Check PMC description row for nic_tx_ucast_pkts",
-                    "error_message": "No info_pmc row for PMC name 'nic_tx_ucast_pkts' \u2014 add_pmc_info() was not called for this counter",
-                    "expected_result": 0,
-                    "query": "SELECT COUNT(*) as count FROM {table_name} WHERE name = 'nic_tx_ucast_pkts'"
-                },
-                {
-                    "comparison": "greater_than",
-                    "description": "Check PMC description row for nic_rx_cnp_pkts",
-                    "error_message": "No info_pmc row for PMC name 'nic_rx_cnp_pkts' \u2014 add_pmc_info() was not called for this counter",
-                    "expected_result": 0,
-                    "query": "SELECT COUNT(*) as count FROM {table_name} WHERE name = 'nic_rx_cnp_pkts'"
-                },
-                {
-                    "comparison": "greater_than",
-                    "description": "Check PMC description row for nic_tx_cnp_pkts",
-                    "error_message": "No info_pmc row for PMC name 'nic_tx_cnp_pkts' \u2014 add_pmc_info() was not called for this counter",
-                    "expected_result": 0,
-                    "query": "SELECT COUNT(*) as count FROM {table_name} WHERE name = 'nic_tx_cnp_pkts'"
-                },
-                {
-                    "comparison": "greater_than",
-                    "description": "Check PMC description row for nic_rx_ucast_bytes",
-                    "error_message": "No info_pmc row for PMC name 'nic_rx_ucast_bytes' \u2014 add_pmc_info() was not called for this counter",
-                    "expected_result": 0,
-                    "query": "SELECT COUNT(*) as count FROM {table_name} WHERE name = 'nic_rx_ucast_bytes'"
-                },
-                {
-                    "comparison": "greater_than",
-                    "description": "Check PMC description row for nic_tx_ucast_bytes",
-                    "error_message": "No info_pmc row for PMC name 'nic_tx_ucast_bytes' \u2014 add_pmc_info() was not called for this counter",
-                    "expected_result": 0,
-                    "query": "SELECT COUNT(*) as count FROM {table_name} WHERE name = 'nic_tx_ucast_bytes'"
-                },
-                {
-                    "comparison": "greater_than",
-                    "description": "Check PMC description row for nic_tx_rdma_ack_timeout",
-                    "error_message": "No info_pmc row for PMC name 'nic_tx_rdma_ack_timeout' \u2014 add_pmc_info() was not called for this counter",
-                    "expected_result": 0,
-                    "query": "SELECT COUNT(*) as count FROM {table_name} WHERE name = 'nic_tx_rdma_ack_timeout'"
-                },
-                {
-                    "comparison": "greater_than",
-                    "description": "Check PMC description row for nic_resp_tx_pkt_seq_err",
-                    "error_message": "No info_pmc row for PMC name 'nic_resp_tx_pkt_seq_err' \u2014 add_pmc_info() was not called for this counter",
-                    "expected_result": 0,
-                    "query": "SELECT COUNT(*) as count FROM {table_name} WHERE name = 'nic_resp_tx_pkt_seq_err'"
-                },
-                {
-                    "comparison": "greater_than",
-                    "description": "Check PMC description row for nic_req_rx_pkt_seq_err",
-                    "error_message": "No info_pmc row for PMC name 'nic_req_rx_pkt_seq_err' \u2014 add_pmc_info() was not called for this counter",
-                    "expected_result": 0,
-                    "query": "SELECT COUNT(*) as count FROM {table_name} WHERE name = 'nic_req_rx_pkt_seq_err'"
-                },
-                {
-                    "comparison": "greater_than",
-                    "description": "Check PMC description row for nic_req_rx_impl_nak_seq_err",
-                    "error_message": "No info_pmc row for PMC name 'nic_req_rx_impl_nak_seq_err' \u2014 add_pmc_info() was not called for this counter",
-                    "expected_result": 0,
-                    "query": "SELECT COUNT(*) as count FROM {table_name} WHERE name = 'nic_req_rx_impl_nak_seq_err'"
+                    "query": "SELECT COUNT(*) as count FROM {table_name} WHERE target_arch = 'NIC'"
                 },
                 {
                     "comparison": "equals",
-                    "description": "Check that AI NIC PMCs have a non-NULL agent_id",
-                    "error_message": "Found AI NIC PMC rows with NULL agent_id",
+                    "description": "Check that AI NIC counter names are <counter>[port=<k>]",
+                    "error_message": "Found AI NIC info_pmc rows whose name is not <counter>[port=<k>]",
                     "expected_result": 0,
-                    "query": "SELECT COUNT(*) as count FROM {table_name} WHERE name LIKE 'nic_%' AND agent_id IS NULL"
+                    "query": "SELECT COUNT(*) as count FROM {table_name} WHERE target_arch = 'NIC' AND name NOT LIKE '_%[port=_%]'"
+                },
+                {
+                    "comparison": "equals",
+                    "description": "Check that a run without ROCPROFSYS_AINIC_METRICS samples only the default counters of pmc/collectors/nic/counter_selection.hpp",
+                    "error_message": "Found an AI NIC counter that no default counter pattern selects",
+                    "expected_result": 0,
+                    "query": "SELECT COUNT(*) as count FROM (SELECT substr(name, 1, instr(name, '[port=') - 1) AS counter FROM {table_name} WHERE target_arch = 'NIC') WHERE NOT (counter GLOB '[tr]x_bytes' OR counter GLOB '[tr]x_rdma_ucast_bytes' OR counter GLOB '[tr]x_pkts' OR counter GLOB '[tr]x_rdma_ucast_pkts' OR counter GLOB '[tr]x_rdma_cnp_pkts' OR counter GLOB 'np_cnp_pkts' OR counter GLOB 'rp_cnp_handled' OR counter GLOB '*seq_err*' OR counter GLOB 'out_of_sequence' OR counter GLOB '*ack_timeout*')"
+                },
+                {
+                    "comparison": "equals",
+                    "description": "Check that each AI NIC counter's symbol is <netdev> <counter>",
+                    "error_message": "Found AI NIC info_pmc rows whose symbol does not end with their counter name",
+                    "expected_result": 0,
+                    "query": "SELECT COUNT(*) as count FROM {table_name} WHERE target_arch = 'NIC' AND symbol NOT LIKE ('_% ' || substr(name, 1, instr(name, '[port=') - 1))"
+                },
+                {
+                    "comparison": "equals",
+                    "description": "Check that AI NIC byte counters are in bytes and the others are counts",
+                    "error_message": "Found AI NIC info_pmc rows with wrong units: _bytes counters must be 'bytes', the others 'count'",
+                    "expected_result": 0,
+                    "query": "SELECT COUNT(*) as count FROM {table_name} WHERE target_arch = 'NIC' AND units != CASE WHEN name LIKE '%\\_bytes[port=%' ESCAPE '\\' THEN 'bytes' ELSE 'count' END"
+                },
+                {
+                    "comparison": "equals",
+                    "description": "Check that AI NIC counters are absolute values",
+                    "error_message": "Found AI NIC info_pmc rows whose value_type is not ABS",
+                    "expected_result": 0,
+                    "query": "SELECT COUNT(*) as count FROM {table_name} WHERE target_arch = 'NIC' AND value_type != 'ABS'"
                 },
                 {
                     "comparison": "equals",
                     "description": "Check that AI NIC PMCs are linked to NIC agents",
                     "error_message": "Found AI NIC PMC rows not linked to an agent with type NIC",
                     "expected_result": 0,
-                    "query": "SELECT COUNT(*) as count FROM {table_name} pmc LEFT JOIN rocpd_info_agent ag ON pmc.agent_id = ag.id AND pmc.guid = ag.guid WHERE pmc.name LIKE 'nic_%' AND (ag.id IS NULL OR ag.type != 'NIC')"
+                    "query": "SELECT COUNT(*) as count FROM {table_name} pmc LEFT JOIN rocpd_info_agent ag ON pmc.agent_id = ag.id AND pmc.guid = ag.guid WHERE pmc.target_arch = 'NIC' AND (ag.id IS NULL OR ag.type != 'NIC')"
+                }
+            ]
+        },
+        {
+            "name": "rocpd_pmc_event",
+            "required_columns": [
+                "event_id",
+                "pmc_id",
+                "value"
+            ],
+            "validation_queries": [
+                {
+                    "comparison": "equals",
+                    "description": "Check that every registered AI NIC counter was sampled",
+                    "error_message": "Found an AI NIC info_pmc row without samples \u2014 a sample's counter id did not resolve to its row",
+                    "expected_result": 0,
+                    "query": "SELECT COUNT(*) as count FROM rocpd_info_pmc info WHERE info.target_arch = 'NIC' AND NOT EXISTS (SELECT 1 FROM {table_name} event WHERE event.pmc_id = info.id)"
                 },
                 {
                     "comparison": "equals",
-                    "description": "Check that AI NIC PMCs use target_arch NIC",
-                    "error_message": "Found AI NIC PMC rows without target_arch = 'NIC'",
+                    "description": "Check that cumulative AI NIC counters never decrease between samples",
+                    "error_message": "An AI NIC counter decreased between samples; the driver counters are cumulative, so a drop means samples were stored under the wrong counter or a zero was written",
                     "expected_result": 0,
-                    "query": "SELECT COUNT(*) as count FROM {table_name} WHERE name LIKE 'nic_%' AND (target_arch IS NULL OR target_arch != 'NIC')"
+                    "query": "SELECT COUNT(*) as count FROM (SELECT event.value AS value, LAG(event.value) OVER (PARTITION BY event.pmc_id ORDER BY event.event_id) AS previous FROM {table_name} event JOIN rocpd_info_pmc info ON event.pmc_id = info.id WHERE info.target_arch = 'NIC') WHERE previous IS NOT NULL AND value < previous"
+                }
+            ]
+        },
+        {
+            "name_prefix": "rocpd_string_",
+            "required_columns": [
+                "string"
+            ],
+            "validation_queries": [
+                {
+                    "comparison": "greater_than",
+                    "description": "Check for AI NIC counter tracks named NIC [<n>] <netdev> <counter> (S)",
+                    "error_message": "Did not find an AI NIC counter track name in the ROCpd string table",
+                    "expected_result": 0,
+                    "query": "SELECT COUNT(*) as count FROM {table_name} WHERE string LIKE 'NIC [%] % (S)'"
                 }
             ]
         }

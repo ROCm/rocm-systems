@@ -158,18 +158,12 @@ To view the generated ``.pftrace`` file in the browser, follow the steps:
 Sampling AI NIC metrics using amd-smi
 =========================================
 
-On a host system that has AI network interface cards, ROCm Systems Profiler can track the following metrics:
-
-* RX congestion notification packets
-* TX congestion notification packets
-* RX unicast bytes
-* TX unicast bytes
-* RX unicast packets
-* TX unicast packets
-* TX ACK timeout (the count of local ACK timeout errors)
-* RESP TX PKT SEQ ERROR (the count of packet sequence errors detected by responder)
-* REQ RX PKT SEQ ERROR (the count of packet sequence errors detected by requester)
-* REQ RX IMPL NAK SEQ ERROR (the count of ACK packets with invalid PSN detected by requester)
+On a host system that has AI network interface cards (NICs), ROCm Systems Profiler
+samples the RDMA hardware counters of every RDMA port of each selected NIC, through
+``amd-smi``. The counters are the ones the NIC's RDMA driver exposes in sysfs, so their
+names depend on the driver: for example, the AMD Pensando ``ionic`` driver reports
+``tx_rdma_ucast_bytes``, and the Broadcom ``bnxt_re`` driver reports ``tx_bytes``. By
+default, a small set of key counters is sampled; see :ref:`ainic-counter-selection`.
 
 AI NIC support in ROCm Systems Profiler
 ---------------------------------------
@@ -178,25 +172,33 @@ enables one computer to access another computer’s memory directly, without
 operating-system involvement. This capability provides high-throughput, low‑latency
 data transfer, which is needed for large-scale clusters and high-performance
 networking. You can measure AI NIC network performance by using ``amd-smi``.
-By default, AI NIC support is enabled in ROCm Systems Profiler. However, you
-can disable it by setting:
 
-.. code-block:: shell
+AI NIC sampling is controlled in two places:
 
-   -D ROCPROFSYS_USE_AINIC=OFF
+* **At build time**, the CMake option ``ROCPROFSYS_USE_AINIC`` (default ``ON``) compiles
+  AI NIC support in. To build without it, set:
+
+  .. code-block:: shell
+
+     -D ROCPROFSYS_USE_AINIC=OFF
+
+* **At run time**, the setting ``ROCPROFSYS_USE_AINIC`` (default ``OFF``) turns AI NIC
+  sampling on for a run; see :ref:`ainic-turning-on`. AI NIC sampling also needs
+  ``ROCPROFSYS_USE_AMD_SMI`` and ``ROCPROFSYS_USE_PROCESS_SAMPLING``, which are on by
+  default.
 
 Verifying AI NIC compile-time support
 ---------------------------------------
 
 AI NIC metric collection requires ``ROCPROFSYS_BUILD_AINIC=ON`` at build time.
 This flag is set automatically when the AMD SMI library version is 26.3 or
-later and ``ROCPROFSYS_USE_AINIC=ON`` (the default).
+later and the CMake option ``ROCPROFSYS_USE_AINIC=ON`` (the default).
 
-The AI NIC settings (such as ``ROCPROFSYS_USE_AINIC``) are only available when
-the ROCm Systems Profiler is compiled with ``ROCPROFSYS_BUILD_AINIC=ON``. Their
-presence in the output of ``rocprof-sys-avail --settings`` is therefore a direct
-indicator of whether AI NIC support was compiled in. This check requires no AI NIC
-hardware.
+The AI NIC settings (``ROCPROFSYS_USE_AINIC``, ``ROCPROFSYS_SAMPLING_AINICS``, and
+``ROCPROFSYS_AINIC_METRICS``) are only available when the ROCm Systems Profiler is
+compiled with ``ROCPROFSYS_BUILD_AINIC=ON``. Their presence in the output of
+``rocprof-sys-avail --settings`` is therefore a direct indicator of whether AI NIC
+support was compiled in. This check requires no AI NIC hardware.
 
 .. code-block:: shell
 
@@ -244,14 +246,15 @@ List the NETDEV name and more details of each available AI NIC by running ``amd-
                        ACTIVE_MTU: N/A
 
 From this output, use the ``NETDEV`` value (here, ``enp229s0``) as the name of
-the AI NIC.
+the AI NIC. A NIC with several network interfaces is named by the first one.
 
 Sampling the AI NICs
 -----------------------
 
-After the AI NIC support is enabled, specify the names of the AI NICs for which
-you want to track the values. For example, if the host has an AI NIC named ``enp229s0``
-there are multiple options to track its performance:
+``ROCPROFSYS_SAMPLING_AINICS`` selects the AI NICs to sample, by name. Its default,
+``all``, samples every AI NIC. Naming NICs also turns AI NIC sampling on, so no other
+setting is needed (see :ref:`ainic-turning-on`). For example, if the host has an AI NIC
+named ``enp229s0``, there are multiple options to sample it:
 
 * **Option 1:** Set ``ROCPROFSYS_SAMPLING_AINICS`` in the configuration file.
 
@@ -295,8 +298,121 @@ there are multiple options to track its performance:
 
   The value of the ``--ai-nics`` parameter can also be:
 
-  * all: tracking all NICs available on the host.
-  * none: not tracking any NICs.
+  * all: sampling every AI NIC on the host (the default).
+  * none: not sampling any AI NIC.
+
+A NIC that you name but that is not found, or that cannot be sampled (for example,
+because it has no RDMA counters), is reported with an error that gives the reason.
+Profiling continues without it.
+
+.. _ainic-turning-on:
+
+Turning AI NIC sampling on
+--------------------------
+
+AI NIC sampling is off unless you turn it on, with ``ROCPROFSYS_USE_AINIC=ON`` or by
+naming NICs in ``ROCPROFSYS_SAMPLING_AINICS`` (or ``--ai-nics``). When you set both,
+``ROCPROFSYS_USE_AINIC`` decides:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 50 50
+
+   * - Settings
+     - Result
+   * - Neither
+     - No AI NIC is sampled.
+   * - ``ROCPROFSYS_SAMPLING_AINICS=enp229s0``
+     - ``enp229s0`` is sampled.
+   * - ``ROCPROFSYS_USE_AINIC=ON``
+     - Every AI NIC is sampled.
+   * - ``ROCPROFSYS_USE_AINIC=OFF`` and a list of NICs
+     - No AI NIC is sampled, and a warning says that the list is ignored.
+   * - ``ROCPROFSYS_USE_AINIC=ON`` and ``ROCPROFSYS_SAMPLING_AINICS=none``
+     - No AI NIC is sampled, and a warning says that no NIC is selected.
+
+.. _ainic-counter-selection:
+
+Selecting the counters
+----------------------
+
+``ROCPROFSYS_AINIC_METRICS`` selects the counters to sample on each RDMA port. Set it in
+the configuration file or the environment, with ``--ai-nic-metrics`` on the command line,
+or with the ``sampling.ainic_metrics`` key of a JSON configuration file. Its value is:
+
+* Empty or unset: the default counters (see the table below).
+* ``all``: every counter of each RDMA port.
+* ``none``: no counter, so no AI NIC is sampled.
+* Otherwise, a list of counter names or shell-style patterns (``*``, ``?``, ``[...]``),
+  separated by commas or semicolons. Each entry is matched against the whole counter
+  name, ignoring case. So ``TX_BYTES``, as the ``amd-smi`` command line displays it,
+  selects ``tx_bytes``, but ``bytes`` selects nothing.
+
+The default counters cover the names of each supported driver:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 70
+
+   * - Metric
+     - Default patterns
+   * - RDMA bytes
+     - ``[tr]x_bytes``, ``[tr]x_rdma_ucast_bytes``
+   * - RDMA packets
+     - ``[tr]x_pkts``, ``[tr]x_rdma_ucast_pkts``
+   * - Congestion notifications
+     - ``[tr]x_rdma_cnp_pkts``, ``np_cnp_pkts``, ``rp_cnp_handled``
+   * - Sequence errors
+     - ``*seq_err*``, ``out_of_sequence``
+   * - ACK timeouts
+     - ``*ack_timeout*``
+
+To list the counters of a NIC, run ``amd-smi metric --nic --rdma``, or list its sysfs
+counters:
+
+.. code-block:: shell
+
+   ls /sys/class/infiniband/*/ports/*/hw_counters
+
+For example, to sample the byte counters and the retry error counters of the Pensando NIC
+``enp229s0`` (on a Broadcom NIC, the byte counters are ``tx_bytes`` and ``rx_bytes``):
+
+.. code-block:: shell
+
+   rocprof-sys-sample --ai-nics=enp229s0 --ai-nic-metrics='[tr]x_rdma_ucast_bytes,*retry*' -- <your command>
+
+A NIC whose counters are all left out by the list is not sampled, and a warning lists
+its counters. An entry that matches no counter of the selected NICs is reported with a
+warning that lists the available counters, because one list can name the counters of
+several drivers.
+
+RDMA ports and RDMA traffic
+---------------------------
+
+Every RDMA port of a selected NIC is sampled. With an AMD SMI library older than
+version 27.3.0, only RDMA port 0 of each NIC is sampled, and an informational message
+says so.
+
+The counters count RDMA traffic. On the Broadcom ``bnxt_re`` driver, for example, TCP
+traffic such as the ``wget`` download above leaves them unchanged. To see them change,
+run an RDMA workload, for example ``ib_write_bw`` from the ``perftest`` package.
+
+Sampling AI NICs in MPI jobs
+----------------------------
+
+The counters belong to the NIC, not to a process. If every rank of an MPI job samples
+every AI NIC, each rank records the same counters, which multiplies the sampling cost and
+the size of the output. Instead, select a different NIC in each rank, or sample in one
+rank per node. For example, with Open MPI, a wrapper script can select one NIC per local
+rank, and none in the ranks past the end of the list (an empty value would select every
+NIC):
+
+.. code-block:: shell
+
+   #!/bin/bash
+   nics=(enp229s0 enp230s0)
+   export ROCPROFSYS_SAMPLING_AINICS=${nics[${OMPI_COMM_WORLD_LOCAL_RANK}]:-none}
+   exec "$@"
 
 Visualize the AI NIC profiling results
 ------------------------------------------
@@ -311,6 +427,13 @@ To view the ``.pftrace`` file generated by ``rocprof-sys-sample`` in the browser
    :alt: Visualization of a performance graph in Perfetto with AI NIC network tracks
    :width: 800
 
+Each sampled counter has a counter track named ``NIC [<n>] <netdev> <counter> (S)``, for
+example ``NIC [0] enp229s0 tx_bytes (S)``. ``<n>`` is the NIC's index among the sampled
+NICs, and ``<netdev>`` is the network interface of the counter's RDMA port. The values are
+the driver's cumulative counts, in bytes for the counters whose names end in ``_bytes``
+and in counts for the others. Each RDMA port's values are stamped when that port's read
+returns. While profiling is paused, no AI NIC sample is recorded.
+
 Save the profiling output to rocpd
 -------------------------------------
 
@@ -321,6 +444,12 @@ generates a ``.db`` file, for example ``rocpd-2594634.db``.
 .. code-block:: shell
 
    rocprof-sys-sample --output-format rocpd -- ./your_application
+
+In the database, each counter is a PMC of its NIC's agent, named
+``<counter>[port=<k>]``, where ``<k>`` is the index of the RDMA port in the NIC, for
+example ``tx_bytes[port=0]``. Its symbol is ``<netdev> <counter>``, its ``extdata`` holds
+the RDMA device name, the driver's port number, and the netdev, and its track has the same
+name as in Perfetto.
 
 You can view the generated file in `ROCm Optiq <https://rocm.docs.amd.com/projects/roc-optiq/en/latest/what-is-optiq.html>`_.
 The AI NIC tracks look like this:
