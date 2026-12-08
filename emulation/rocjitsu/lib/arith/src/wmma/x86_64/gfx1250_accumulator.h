@@ -174,8 +174,7 @@ inline Gfx1250PackedWords gfx1250_narrow_result(Gfx1250PackedFloat values, bool 
       Words special = upper | (bit_cast<Words>((bits & 0xffffu) != 0u) & 1u);
       value = ((bits & 0x7f800000u) == 0x7f800000u) ? special : rounded;
     }
-    // Dense Loose permits the same truncation as Compatibility. The sparse
-    // conversion retains its inherited rounding and NaN-payload policy.
+    // The sparse conversion retains its inherited rounding and NaN-payload policy.
     if (saturate) {
       value = ((value & 0x7fffu) == 0x7f80u) ? value - 1u : value;
     }
@@ -198,10 +197,9 @@ inline void gfx1250_store_results(uint64_t flags, uint32_t *const *d, const floa
   } else {
     using Words = Gfx1250PackedWords;
     constexpr int width = sizeof(Words) / sizeof(uint32_t);
-    const bool compatibility =
-        !Sparse && (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY;
-    const bool saturate = (Form == Wmma1250Form::F16 && saturate_f16) ||
-                          (!compatibility && (flags & RJ_ARITH_FP16_OVFL));
+
+    const bool saturate =
+        (Form == Wmma1250Form::F16 && saturate_f16) || ((flags & RJ_ARITH_FP16_OVFL));
     for (int reg = 0; reg < 4; ++reg) {
       for (int group = 0; group < 2; ++group) {
         int row = 2 * reg + 8 * group;
@@ -276,10 +274,8 @@ template <Wmma1250Form Form, bool Sparse = false>
       _mm512_storeu_ps(d[reg] + 16, acc[reg + 8]);
     }
   } else {
-    const bool compatibility =
-        !Sparse && (flags & RJ_ARITH_SEMANTICS_MASK) == RJ_ARITH_SEMANTICS_COMPATIBILITY;
-    const bool saturate = (Form == Wmma1250Form::F16 && saturate_f16) ||
-                          (!compatibility && (flags & RJ_ARITH_FP16_OVFL));
+    const bool saturate =
+        (Form == Wmma1250Form::F16 && saturate_f16) || ((flags & RJ_ARITH_FP16_OVFL));
     RJ_ARITH_UNROLL(4)
     for (int reg = 0; reg < 4; ++reg) {
       RJ_ARITH_UNROLL(2)

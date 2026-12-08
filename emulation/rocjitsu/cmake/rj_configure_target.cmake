@@ -69,7 +69,10 @@ function(rj_configure_target target)
                 ${PROJECT_SOURCE_DIR}/lib/rocjitsu/include
                 ${PROJECT_SOURCE_DIR}/lib/rocjitsu/src
         )
-        target_link_libraries(${target} PRIVATE rocm_runtime::runtime_headers)
+        target_link_libraries(
+            ${target}
+            PRIVATE rocm_runtime::runtime_headers rocjitsu_host_arrays
+        )
     endif()
     if(ARG_GENERATED)
         target_include_directories(${target} PRIVATE ${GENERATED_DIR})

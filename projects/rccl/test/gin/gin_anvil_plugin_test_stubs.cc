@@ -11,6 +11,7 @@
 
 #include "gin/gin_anvil_sdma_factory.h"
 #include "gin/gin_anvil_reach.h"
+#include "nccl_device/gin/anvil_sdma/gin_anvil_sdma_device_host_common.h"
 
 #include "alloc.h"
 #include "algorithms/dda/fabric/fabric_mem_handler.h"
@@ -397,13 +398,13 @@ extern "C" int gin_anvil_sdma_create(int nRanks, int myRank, int my_device_id, u
     delete impl;
     return -1;
   }
-  if (hipExtMallocWithFlags(reinterpret_cast<void**>(&dirty), sizeof(uint64_t),
-                            hipDeviceMallocFinegrained) != hipSuccess) {
+  constexpr size_t maskBytes = NCCL_GIN_ANVIL_SDMA_DIRTY_WORDS * sizeof(uint64_t);
+  if (hipExtMallocWithFlags(reinterpret_cast<void**>(&dirty), maskBytes, hipDeviceMallocFinegrained) != hipSuccess) {
     if (hipFree(row) != hipSuccess) fprintf(stderr, "hipFree(row) failed in stub cleanup\n");
     delete impl;
     return -1;
   }
-  if (hipMemset(dirty, 0, sizeof(uint64_t)) != hipSuccess) {
+  if (hipMemset(dirty, 0, maskBytes) != hipSuccess) {
     if (hipFree(row) != hipSuccess) fprintf(stderr, "hipFree(row) failed in stub cleanup\n");
     if (hipFree(dirty) != hipSuccess) fprintf(stderr, "hipFree(dirty) failed in stub cleanup\n");
     delete impl;

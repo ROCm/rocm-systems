@@ -1,8 +1,7 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
-// Inherited gfx10 FP16 Compatibility classifiers. These inspect prepared inputs
-// before destination writes and leave host FP controls unchanged.
+// These inspect prepared inputs before destination writes and leave host FP controls unchanged.
 
 #pragma once
 
@@ -16,7 +15,6 @@
 #include <stdint.h>
 
 namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE {
-
 // Classify scaling of the rounded half before saturation or CLAMP masks its causes.
 inline uint32_t gfx10_half_output_causes(double exact, uint16_t arithmetic, bool saturate,
                                          unsigned omod) {
@@ -127,5 +125,4 @@ uint32_t gfx10_half_causes(uint64_t flags, uint32_t exec_mask, uint32_t modifier
   }
   return causes;
 }
-
 } // namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE

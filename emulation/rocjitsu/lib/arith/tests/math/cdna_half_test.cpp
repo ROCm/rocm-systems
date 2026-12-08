@@ -17,7 +17,6 @@
 #include <type_traits>
 
 namespace {
-
 // Check policy forwarding, masks, aliases and statuses without duplicating the model tests.
 template <int Lanes, typename Call> void check_inherited(Call call, Call reference) {
   using namespace rocjitsu::arith::test;
@@ -71,7 +70,6 @@ template <int Lanes, typename Call> void check_inherited(Call call, Call referen
     }
   }
 }
-
 } // namespace
 
 TEST(CdnaHalfMath, Rcp) {
@@ -120,8 +118,8 @@ TEST(CdnaHalfMath, Cos) {
 TEST(CdnaHalfMath, SdwaOutput) {
   using namespace rocjitsu::arith::test;
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t semantics : {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_LOOSE,
-                               RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT}) {
+    for (uint64_t semantics :
+         {RJ_ARITH_SEMANTICS_LOOSE, RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT}) {
       for (bool sine : {false, true}) {
         for (bool high : {false, true}) {
           Registers<2, 64> data;
@@ -158,7 +156,6 @@ TEST(CdnaHalfMath, SdwaOutput) {
 }
 
 namespace {
-
 template <int Lanes, typename Call> void check_gfx950(Call call, Call reference) {
   using namespace rocjitsu::arith::test;
   using Mask = std::conditional_t<Lanes == 32, uint32_t, uint64_t>;
@@ -215,7 +212,6 @@ template <int Lanes, typename Call> void check_gfx950(Call call, Call reference)
     }
   }
 }
-
 } // namespace
 
 TEST(CdnaHalfMath, Gfx950ExactAndActiveOmodGuard) {

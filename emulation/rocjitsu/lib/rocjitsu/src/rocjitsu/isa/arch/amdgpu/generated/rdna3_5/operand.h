@@ -65,12 +65,8 @@ private:
   amdgpu::VgprStoragePair64 simd_vgpr_storage64_mut_impl(amdgpu::Wavefront &wf) const override;
   void simd_notify_read_impl(const amdgpu::Wavefront &wf, uint64_t lane_mask,
                              uint8_t byte_mask) const override;
-  void simd_notify_read_mut_impl(amdgpu::Wavefront &wf, uint64_t lane_mask,
-                                 uint8_t byte_mask) const override;
   void simd_notify_read64_impl(const amdgpu::Wavefront &wf, uint64_t lane_mask,
                                uint8_t byte_mask) const override;
-  void simd_notify_read64_mut_impl(amdgpu::Wavefront &wf, uint64_t lane_mask,
-                                   uint8_t byte_mask) const override;
   void simd_notify_write_mut_impl(amdgpu::Wavefront &wf, uint64_t lane_mask,
                                   uint8_t byte_mask) const override;
   void simd_notify_write64_mut_impl(amdgpu::Wavefront &wf, uint64_t lane_mask,
@@ -101,10 +97,8 @@ private:
     amdgpu::VgprStoragePair64 (Operand::*simd_vgpr_storage64_mut)(amdgpu::Wavefront &) const =
         nullptr;
     void (Operand::*simd_notify_read)(const amdgpu::Wavefront &, uint64_t, uint8_t) const = nullptr;
-    void (Operand::*simd_notify_read_mut)(amdgpu::Wavefront &, uint64_t, uint8_t) const = nullptr;
     void (Operand::*simd_notify_read64)(const amdgpu::Wavefront &, uint64_t,
                                         uint8_t) const = nullptr;
-    void (Operand::*simd_notify_read64_mut)(amdgpu::Wavefront &, uint64_t, uint8_t) const = nullptr;
     void (Operand::*simd_notify_write_mut)(amdgpu::Wavefront &, uint64_t, uint8_t) const = nullptr;
     void (Operand::*simd_notify_write64_mut)(amdgpu::Wavefront &, uint64_t,
                                              uint8_t) const = nullptr;
@@ -129,9 +123,7 @@ private:
   amdgpu::ConstVgprStoragePair64 simd_vgpr_storage64_exec(const amdgpu::Wavefront &) const;
   amdgpu::VgprStoragePair64 simd_vgpr_storage64_mut_exec(amdgpu::Wavefront &) const;
   void simd_notify_read_exec(const amdgpu::Wavefront &, uint64_t, uint8_t) const;
-  void simd_notify_read_mut_exec(amdgpu::Wavefront &, uint64_t, uint8_t) const;
   void simd_notify_read64_exec(const amdgpu::Wavefront &, uint64_t, uint8_t) const;
-  void simd_notify_read64_mut_exec(amdgpu::Wavefront &, uint64_t, uint8_t) const;
   void simd_notify_write_mut_exec(amdgpu::Wavefront &, uint64_t, uint8_t) const;
   void simd_notify_write64_mut_exec(amdgpu::Wavefront &, uint64_t, uint8_t) const;
   uint64_t widened_literal32_value() const;

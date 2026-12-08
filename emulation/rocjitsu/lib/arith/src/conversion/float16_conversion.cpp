@@ -172,8 +172,7 @@ int execute(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *
       (Gfx950 || Format != Float16Format::F16 ||
        (Op != Float16Conversion::Pack && Op != Float16Conversion::StochasticPack)) &&
       (Op != Float16Conversion::Widen || !uncaptured_sdwa_widen);
-  flags = rocjitsu::arith::resolve_compatibility(
-      flags, qualified ? RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT : RJ_ARITH_SEMANTICS_LOOSE);
+
   if (!qualified) {
     if (rocjitsu::arith::is_exact(flags) &&
         (flags & RJ_ARITH_SEMANTICS_MASK) != RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT) {
@@ -202,7 +201,6 @@ int execute(uint64_t flags, uint64_t exec_mask, uint64_t mode, uint32_t *const *
   }
   return RJ_ARITH_SUCCESS;
 }
-
 } // namespace
 
 // Widen the selected BF16 half to FP32; preserve inactive lanes.
