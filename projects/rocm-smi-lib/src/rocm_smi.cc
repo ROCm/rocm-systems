@@ -4117,7 +4117,8 @@ rsmi_status_t rsmi_compute_process_info_get(rsmi_process_info_t* procs, uint32_t
     const uint32_t procs_written = std::min(*num_items, procs_found);
     for (uint32_t i = 0; i < procs_written; ++i) {
       rsmi_process_info_t usage = {};
-      // A process can exit after it was listed. Keep its entry and report no usage.
+      // Usage can be unreadable, usually because the process exited after it
+      // was listed. Keep its entry and report no usage.
       if (amd::smi::GetProcessInfoForPID(procs[i].process_id, &usage, &gpu_set) != 0) {
         usage.vram_usage = 0;
         usage.sdma_usage = 0;

@@ -129,6 +129,8 @@ void TestProcInfoRead::Run(void) {
   }
 
   if (num_proc_found == 0) {
+    std::cout << "\t** No compute process is running. Skipping the process usage checks."
+              << std::endl;
     return;
   }
 
@@ -238,8 +240,16 @@ void TestProcInfoRead::Run(void) {
   }
   if (num_proc_found > 1) {
     rsmi_process_info_t tmp_proc;
+    memset(&tmp_proc, kUnwrittenByte, sizeof(tmp_proc));
     val_ui32 = 1;
     err = rsmi_compute_process_info_get(&tmp_proc, &val_ui32);
+
+    // The entry that fits is filled even when the buffer is too small.
+    if ((err == RSMI_STATUS_SUCCESS || err == RSMI_STATUS_INSUFFICIENT_SIZE) && val_ui32 == 1) {
+      ASSERT_NE(tmp_proc.vram_usage, kUnwritten64) << "process " << tmp_proc.process_id;
+      ASSERT_NE(tmp_proc.sdma_usage, kUnwritten64) << "process " << tmp_proc.process_id;
+      ASSERT_NE(tmp_proc.cu_occupancy, kUnwritten32) << "process " << tmp_proc.process_id;
+    }
 
     if (err != RSMI_STATUS_INSUFFICIENT_SIZE) {
       std::cout << "Expected rsmi_compute_process_info_get() to tell us"
