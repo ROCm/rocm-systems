@@ -36,6 +36,12 @@ struct AsyncOpFallback : AsyncOp {
     void       *bounce_buffer_dev_ptr;
     size_t      bounce_buffer_size;
 
+    // File IO stages still to run. Only host functions touch it. Zero if the op wasn't queued by
+    // Fallback::enqueueAsyncIo().
+    size_t chunks_left{0};
+    // Set by a file IO stage's host function for its pool task: flush the file after this chunk.
+    bool flush_after_chunk{false};
+
     // Times the transfer for the stats, from its first file IO stage to cleanup. Null until then, and
     // for a fallback op whose fastpath transfer succeeded. Only host functions touch it.
     std::unique_ptr<StatsIoTracker> io_tracker;

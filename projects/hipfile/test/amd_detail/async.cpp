@@ -549,33 +549,53 @@ TEST(HipFileAsyncHostBuffer, hostBufferOnOrdinaryStreamReturnsAsyncNotSupported)
     ASSERT_EQ(bytes, -1);
 }
 
-// The stream's lock is held while a transfer is queued, so its stages can't interleave with another's.
-TEST(HipFileAsyncSubmit, streamLockIsHeldWhileTheTransferIsQueued)
-{
-    StrictMock<MDriverState> mds;
-    auto                     mfile    = std::make_shared<StrictMock<MFile>>();
-    auto                     mbuffer  = std::make_shared<StrictMock<MBuffer>>();
-    auto                     mstream  = std::make_shared<StrictMock<MStream>>();
-    auto                     mbackend = std::make_shared<StrictMock<MBackend>>();
-    hipFileHandle_t          fh{reinterpret_cast<hipFileHandle_t>(0xBADF00D)};
-    void                    *buf{reinterpret_cast<void *>(0xDEADBEEF)};
-    hipStream_t              hip_stream{reinterpret_cast<hipStream_t>(0x1000)};
-    size_t                   size{512};
-    hoff_t                   offset{0};
-    ssize_t                  bytes{-1};
-    std::mutex               stream_mutex;
+// What hipFileReadAsync() and hipFileWriteAsync() set up around queuing a transfer on an ordinary stream.
+struct HipFileAsyncSubmit : public ::testing::Test {
+    HipFileAsyncSubmit()
+        : mfile{std::make_shared<StrictMock<MFile>>()}, mbuffer{std::make_shared<StrictMock<MBuffer>>()},
+          mstream{std::make_shared<StrictMock<MStream>>()}, mbackend{std::make_shared<StrictMock<MBackend>>()}
+    {
+        EXPECT_CALL(mds, getRefCount).Times(AnyNumber()).WillRepeatedly(Return(1));
+        EXPECT_CALL(mds, getBackends).WillOnce(Return(std::vector<std::shared_ptr<Backend>>{mbackend}));
+        EXPECT_CALL(mds, getFileBufferAndStream(fh, buf, hip_stream))
+            .WillOnce(Return(file_buffer_stream_tuple{mfile, mbuffer, mstream}));
+        EXPECT_CALL(*mbuffer, getType).WillOnce(Return(hipMemoryTypeDevice));
+        EXPECT_CALL(*mbuffer, getLength).Times(AnyNumber()).WillRepeatedly(Return(4096));
+        EXPECT_CALL(*mbackend, score).WillOnce(Return(1));
+        EXPECT_CALL(*mstream, getLock).WillOnce([this] {
+            return std::unique_lock<std::mutex>{stream_mutex};
+        });
+    }
+    void expectDevices(int stream_device, int current_device)
+    {
+        EXPECT_CALL(*mstream, getHipDevice).WillRepeatedly(Return(stream_device));
+        EXPECT_CALL(mhip, hipGetDevice).WillRepeatedly(Return(current_device));
+    }
+    hipFileError_t read()
+    {
+        return hipFileReadAsync(fh, buf, &size, &offset, &offset, &bytes, hip_stream);
+    }
 
-    EXPECT_CALL(mds, getRefCount).Times(AnyNumber()).WillRepeatedly(Return(1));
-    EXPECT_CALL(mds, getBackends).WillOnce(Return(std::vector<std::shared_ptr<Backend>>{mbackend}));
-    EXPECT_CALL(mds, getFileBufferAndStream(fh, buf, hip_stream))
-        .WillOnce(Return(file_buffer_stream_tuple{mfile, mbuffer, mstream}));
-    EXPECT_CALL(*mbuffer, getType).WillOnce(Return(hipMemoryTypeDevice));
-    EXPECT_CALL(*mbuffer, getLength).Times(AnyNumber()).WillRepeatedly(Return(4096));
-    EXPECT_CALL(*mbackend, score).WillOnce(Return(1));
-    EXPECT_CALL(*mstream, getLock).WillOnce([&stream_mutex] {
-        return std::unique_lock<std::mutex>{stream_mutex};
-    });
-    EXPECT_CALL(*mbackend, async_io).WillOnce([&stream_mutex](auto...) {
+    StrictMock<MHip>                      mhip;
+    StrictMock<MDriverState>              mds;
+    std::shared_ptr<StrictMock<MFile>>    mfile;
+    std::shared_ptr<StrictMock<MBuffer>>  mbuffer;
+    std::shared_ptr<StrictMock<MStream>>  mstream;
+    std::shared_ptr<StrictMock<MBackend>> mbackend;
+    hipFileHandle_t                       fh{reinterpret_cast<hipFileHandle_t>(0xBADF00D)};
+    void                                 *buf{reinterpret_cast<void *>(0xDEADBEEF)};
+    hipStream_t                           hip_stream{reinterpret_cast<hipStream_t>(0x1000)};
+    size_t                                size{512};
+    hoff_t                                offset{0};
+    ssize_t                               bytes{-1};
+    std::mutex                            stream_mutex;
+};
+
+// The stream's lock is held while a transfer is queued, so its stages can't interleave with another's.
+TEST_F(HipFileAsyncSubmit, streamLockIsHeldWhileTheTransferIsQueued)
+{
+    expectDevices(0, 0);
+    EXPECT_CALL(*mbackend, async_io).WillOnce([this](auto...) {
         // try_lock() from another thread fails only while the lock is held.
         bool        locked{false};
         std::thread prober{[&] {
@@ -587,7 +607,41 @@ TEST(HipFileAsyncSubmit, streamLockIsHeldWhileTheTransferIsQueued)
         prober.join();
         EXPECT_TRUE(locked);
     });
-    ASSERT_EQ(hipFileReadAsync(fh, buf, &size, &offset, &offset, &bytes, hip_stream), HIPFILE_SUCCESS);
+    ASSERT_EQ(read(), HIPFILE_SUCCESS);
+}
+
+// HIP launches kernels only on the current device, so the stream's device is current while the transfer
+// is queued, and the caller's device is put back afterward.
+TEST_F(HipFileAsyncSubmit, streamsDeviceIsCurrentWhileTheTransferIsQueued)
+{
+    expectDevices(1, 0);
+    {
+        ::testing::InSequence seq;
+        EXPECT_CALL(mhip, hipSetDevice(1));
+        EXPECT_CALL(*mbackend, async_io);
+        EXPECT_CALL(mhip, hipSetDevice(0));
+    }
+    ASSERT_EQ(read(), HIPFILE_SUCCESS);
+}
+
+TEST_F(HipFileAsyncSubmit, callersDeviceIsRestoredWhenQueuingFails)
+{
+    expectDevices(1, 0);
+    {
+        ::testing::InSequence seq;
+        EXPECT_CALL(mhip, hipSetDevice(1));
+        EXPECT_CALL(*mbackend, async_io).WillOnce(Throw(std::invalid_argument("bad region")));
+        EXPECT_CALL(mhip, hipSetDevice(0));
+    }
+    ASSERT_EQ(read(), HipFileOpError(hipFileInvalidValue));
+}
+
+TEST_F(HipFileAsyncSubmit, deviceIsNotSwitchedWhenTheStreamsDeviceIsCurrent)
+{
+    expectDevices(0, 0);
+    EXPECT_CALL(mhip, hipSetDevice).Times(0);
+    EXPECT_CALL(*mbackend, async_io);
+    ASSERT_EQ(read(), HIPFILE_SUCCESS);
 }
 
 struct FallbackAsyncIO : public HipFileOpened, public ::testing::WithParamInterface<IoType> {
@@ -746,6 +800,8 @@ TEST_P(FallbackAsyncIO, multipleChunksAreQueued)
 
     Fallback().async_io(io_type, mfile, mbuffer, &size, &file_offset, &buffer_offset, &bytes_written,
                         mstream);
+    // The last of these stages is the one that flushes a write.
+    ASSERT_EQ(static_cast<AsyncOpFallback *>(op_data)->chunks_left, static_cast<size_t>(chunk_count));
     // The enqueued host functions are mocked and never run; free the op manually.
     // Bounce buffer is owned by mstream, free it here.
     async_io_cleanup(op_data);
@@ -1030,6 +1086,16 @@ TEST_F(AsyncIoOp, failoverGateSkipsWhenFallbackNotNeeded)
     ASSERT_FALSE(op->write_result);
 }
 
+// The HIP runtime calls the file IO stage, so nothing may escape from it, and it must still release the
+// stream. Here the size was never bound, which makes both the stats record and the IO throw.
+TEST_F(AsyncIoOp, cpuCopyContainsFailuresAndFailsTheTransfer)
+{
+    ASSERT_TRUE(std::holds_alternative<size_t *>(op->size));
+    EXPECT_NO_THROW(async_io_cpu_copy(op.get()));
+    ASSERT_LT(op->bytes_transferred_internal, 0);
+    ASSERT_TRUE(op->join());
+}
+
 TEST_F(AsyncIoOp, bindLeavesAbandonedOpUnbound)
 {
     op->abandon();
@@ -1081,6 +1147,15 @@ TEST_F(AsyncIoOpCleanup, cleanupInvalidOpSetsError)
     op->bytes_transferred_internal = 1000;
     EXPECT_CALL(masync_monitor, completeOp).WillOnce(Throw(std::invalid_argument("error")));
     async_io_cleanup(op.get());
+    ASSERT_EQ(*op->bytes_transferred, -hipFileInternalError);
+}
+
+// The HIP runtime calls the cleanup stage, so nothing may escape from it.
+TEST_F(AsyncIoOpCleanup, cleanupReportsAnyCompletionFailureAsAnError)
+{
+    op->bytes_transferred_internal = 1000;
+    EXPECT_CALL(masync_monitor, completeOp).WillOnce(Throw(std::bad_alloc()));
+    EXPECT_NO_THROW(async_io_cleanup(op.get()));
     ASSERT_EQ(*op->bytes_transferred, -hipFileInternalError);
 }
 
@@ -1242,6 +1317,62 @@ TEST_P(AsyncIoOpWithParams, cpuCopyDoesFileIoOnThePool)
     EXPECT_CALL(*mfile, bufferedFd);
     pool_task();
     ASSERT_TRUE(op->join());
+    ASSERT_EQ(op->chunk_bytes_copied, size);
+}
+
+// A write is flushed once, by its last file IO stage, before that stage releases the stream.
+TEST_P(AsyncIoOpWithParams, writeIsFlushedOnceAfterItsLastChunk)
+{
+    const size_t chunk     = size / 2;
+    op->bounce_buffer_size = chunk;
+    op->chunks_left        = 2;
+    EXPECT_CALL(*mfile, bufferedFd).Times(AnyNumber());
+    {
+        ::testing::InSequence seq;
+        if (io_type == IoType::Read) {
+            EXPECT_CALL(msys, pread).Times(2).WillRepeatedly(Return(chunk));
+        }
+        else {
+            EXPECT_CALL(msys, pwrite).Times(2).WillRepeatedly(Return(chunk));
+            EXPECT_CALL(msys, fdatasync);
+        }
+    }
+    for (int i{0}; i < 2; ++i) {
+        op->chunk_bytes_copied = chunk;
+        async_io_cpu_copy(op.get());
+        async_io_advance(op.get());
+    }
+    ASSERT_EQ(op->bytes_transferred_internal, static_cast<ssize_t>(size));
+}
+
+TEST_P(AsyncIoOpWithParams, failedFlushFailsTheWrite)
+{
+    if (io_type == IoType::Read) {
+        return;
+    }
+    op->chunks_left        = 1;
+    op->chunk_bytes_copied = size;
+    EXPECT_CALL(*mfile, bufferedFd).Times(AnyNumber());
+    EXPECT_CALL(msys, pwrite).WillOnce(Return(size));
+    EXPECT_CALL(msys, fdatasync).WillOnce(Throw(std::system_error(EIO, std::generic_category())));
+    async_io_cpu_copy(op.get());
+    ASSERT_LT(op->bytes_transferred_internal, 0);
+}
+
+TEST_P(AsyncIoOpWithParams, interruptedFlushIsRetried)
+{
+    if (io_type == IoType::Read) {
+        return;
+    }
+    op->chunks_left        = 1;
+    op->chunk_bytes_copied = size;
+    EXPECT_CALL(*mfile, bufferedFd).Times(AnyNumber());
+    EXPECT_CALL(msys, pwrite).WillOnce(Return(size));
+    EXPECT_CALL(msys, fdatasync)
+        .WillOnce(Throw(std::system_error(EINTR, std::generic_category())))
+        .WillOnce(Return());
+    async_io_cpu_copy(op.get());
+    ASSERT_EQ(op->bytes_transferred_internal, 0);
     ASSERT_EQ(op->chunk_bytes_copied, size);
 }
 
@@ -2023,6 +2154,15 @@ TEST_P(AsyncFastpathCopyOpSignalSlot, releasesStreamWhenRegionIsInvalid)
     async_fastpath_copy(op.get());
     ASSERT_EQ(slot, 1U);
     ASSERT_EQ(op->bytes_transferred_internal, -hipFileInvalidValue);
+}
+
+// The HIP runtime calls this stage, so nothing may escape from it, and it must still release the stream.
+TEST_P(AsyncFastpathCopyOpSignalSlot, releasesStreamWhenBindingThrows)
+{
+    EXPECT_CALL(*mbuffer, getLength).WillOnce(Throw(std::runtime_error("lookup failed")));
+    EXPECT_NO_THROW(async_fastpath_copy(op.get()));
+    ASSERT_EQ(slot, 1U);
+    ASSERT_EQ(op->bytes_transferred_internal, -hipFileInternalError);
 }
 
 TEST_P(AsyncFastpathCopyOpSignalSlot, releasesStreamWhenAbandoned)

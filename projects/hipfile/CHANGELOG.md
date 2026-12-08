@@ -22,6 +22,8 @@
 
 ### Fixed
 
+* `hipFileWriteAsync()` on the fallback path now flushes the file with `fdatasync()` after the last chunk is written, before the stream is released. Previously, the stream could report the write as finished while the data was still in the page cache, and a writeback error was not reported.
+* `hipFileReadAsync()` and `hipFileWriteAsync()` on the fallback path now work when the stream's device is not the calling thread's current device. Previously, queuing the transfer failed with a HIP error.
 * `hipFileReadAsync()`, `hipFileWriteAsync()`, `hipFileStreamRegister()`, and `hipFileStreamDeregister()` no longer crash when given `hipStreamLegacy`. hipFile now treats it as the default stream, like a null stream handle and `hipStreamPerThread`: asynchronous I/O on it runs synchronously, and registering or deregistering it does nothing and returns success.
 * `ais-check` no longer hangs when `dkms`, `dmsetup`, or `amd-smi` doesn't finish. It now gives up on each after 30 seconds and treats it as unavailable, as it already did for a command that isn't installed.
 * `hipFileBatchIOSubmit()` now returns `hipFileBatchFull` without reading any request when `nr` is greater than the `max_nr` passed to `hipFileBatchIOSetUp()`. Previously, it allocated space for all `nr` requests and checked each of them first, so a very large `nr` could fail to allocate memory and return `hipFileInternalError`, and an invalid request could make it return `hipFileInvalidValue` instead.
