@@ -68,8 +68,8 @@ template <int Lanes, int Kind, typename Call> void check(Call call) {
             a = actual.v[0];
             b = actual.v[1];
             c = actual.v[2];
-            const bool strict = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||
-                                semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL;
+            const bool strict = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+                                semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
             const int result = call(fp | semantics | cpu, exec_mask, 0, actual.v + aliasing_offset,
                                     &a, &b, &c, &status);
             ASSERT_EQ(result, strict ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS : RJ_ARITH_SUCCESS);

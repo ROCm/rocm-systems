@@ -37,12 +37,23 @@ public:
     this->schedule_event(&clock_event_, domain_.first_edge());
   }
 
+  /// @brief Stop clocking when the simulation ends.
+  /// @details An engine's shutdown discards its queued events, the next clock
+  /// edge included, so the clock is no longer running. A component recreated
+  /// in a new engine generation then starts its clock again in startup() or
+  /// resume_clock(). An override must call this.
+  void shutdown() override {
+    running_ = false;
+    Base::shutdown();
+  }
+
   /// @brief Resume clocking from the next clock edge at or after the given tick.
   /// No-op if already running.
   /// @param after Earliest tick from which to resume clocking.
   void resume_clock(Tick after) {
-    if (running_)
+    if (running_) {
       return;
+    }
     running_ = true;
     Tick first = domain_.first_edge();
     if (after < first) {
