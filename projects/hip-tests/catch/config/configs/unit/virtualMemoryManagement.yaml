@@ -272,6 +272,11 @@ virtualMemoryManagement:
     disabled:
       targets: [amd_windows]
       reason: "ROCM-33309 - host access for VMM is unsupported on native Windows, so the grant is refused and the migration of an already-device-used allocation is never exercised. To be re-enabled once ROCr supports host access on Windows. Passes on amd_wsl."
+  Unit_hipMemSetAccessHost_remapHostFirstAfterDeviceUse:
+    <<: *level_default
+    disabled:
+      targets: [amd_windows]
+      reason: "ROCM-33309 - host access for VMM is unsupported on native Windows, so the grant is refused and the migration of a remapped, previously device-used allocation is never exercised. To be re-enabled once ROCr supports host access on Windows. Passes on amd_wsl."
   Unit_hipMemGetAllocationPropertiesFromHandle_functional:
     <<: *level_default
   Unit_hipMemGetAllocationPropertiesFromHandle_Negative:
