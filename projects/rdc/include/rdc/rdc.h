@@ -1538,8 +1538,9 @@ rdc_status_t rdc_group_field_destroy(rdc_handle_t p_rdc_handle, rdc_field_grp_t 
  *  until the next field update cycle. To force a field update cycle,
  *  user must call rdc_field_update_all(1). Notification event fields
  *  (RDC_EVNT_NOTIF_*) are not read: RDC caches their events, within these
- *  limits, while a watch holds them. A field that no watch holds gets no new
- *  events; the events already cached stay until these limits drop them.
+ *  limits, while a watch holds them. RDC caches no new event of a field that
+ *  no watch holds; the events already cached stay until these limits drop
+ *  them.
  *
  *  @param[in] p_rdc_handle The RDC handler.
  *

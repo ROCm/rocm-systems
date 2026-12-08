@@ -471,8 +471,8 @@ TEST_F(WatchTable, AWatchOfEventFieldsOnlyWaitsForTheCleanUp) {
   ASSERT_EQ(watch_table_.rdc_field_watch(gpus, field_group(RDC_EVNT_NOTIF_VMFAULT), 1, 60, 2),
             RDC_ST_OK);
   update_all();  // also the clean-up, due again a second from now
-  // The wake-up the updater's loop would get (the loop itself is not run here): an event field
-  // that were due would make it 0.
+  // The wake-up that the updater's loop would get (the loop itself is not run here). If an event
+  // field were due, it would be 0.
   EXPECT_GT(watch_table_.ms_until_next_update(), 100u);
 }
 
