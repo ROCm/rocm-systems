@@ -55,6 +55,12 @@ class GinAllGatherPrerequisiteTests(unittest.TestCase):
         self.assertEqual(self.reason("gfx1250", 0, required), "")
         self.assertEqual(self.reason("gfx1250:sramecc+", 0, 2**63 - 1), "")
 
+    def test_architecture_suffix_keeps_restrictions(self):
+        for arch in ("gfx1250:sramecc+", "gfx1250:sramecc+:xnack-"):
+            with self.subTest(arch=arch):
+                self.assertIn("launch environment", self.reason(arch, -1, -1))
+                self.assertIn("across gfx1250 trays", self.reason(arch, 0, 2**63 - 1, trays=True))
+
     def test_cross_tray_cannot_be_enabled_by_size_overrides(self):
         self.assertIn("across gfx1250 trays", self.reason("gfx1250", 0, 2**63 - 1, trays=True))
 
