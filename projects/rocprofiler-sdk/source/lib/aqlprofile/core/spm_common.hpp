@@ -5,6 +5,7 @@
 #include <string>
 #include <stdio.h>
 #include <stdexcept>
+#include <atomic>
 #include <memory>
 
 inline bool
@@ -51,7 +52,7 @@ struct SpmControl
 {
     uint64_t begin_ts{0};
     uint64_t end_ts{0};
-    // Dispatch-mode packet pairing and drain release signals.
+    // Shared control-buffer state for begin/end timestamps and drain release signals.
     uint32_t begin_signal{0};
     uint32_t ready_signal{0};
     // DEBUG_TRACE-only copy-out of RLC_SPM_SAMPLE_CNT. When supported on the ASIC, this gives a

@@ -78,7 +78,7 @@ struct spm_state_t : public spm_set_dest_buffer_args
     size_t                                                 output_buffer_size{0};
     std::unique_ptr<SPMMemoryManager>                      memory{nullptr};
     std::array<size_t, AQLPROFILE_SPM_PARAMETER_TYPE_LAST> parameters;
-    std::array<uint64_t, 8>                                consumer_last_ts{};
+    std::array<std::atomic<uint64_t>, 8>                   consumer_last_ts{};
 };
 
 static uint64_t
@@ -100,7 +100,7 @@ reset_spm_control_state(spm_state_t& state)
         controls[xcc] = {};
 
     for(auto& ts : state.consumer_last_ts)
-        ts = 0;
+        ts.store(0, std::memory_order_relaxed);
 }
 
 static uint64_t
@@ -130,9 +130,65 @@ has_drained_past_end_timestamps(const spm_state_t& state)
         const auto end_ts   = controls[xcc_index].end_ts;
         if(end_ts <= begin_ts) continue;
         has_closed_window = true;
-        if(state.consumer_last_ts.at(xcc_index) <= end_ts) return false;
+        if(state.consumer_last_ts.at(xcc_index).load(std::memory_order_acquire) <= end_ts)
+            return false;
     }
     return true;
+}
+
+static size_t
+trim_spm_segments(const SpmBufferDesc& desc,
+                  const void*          spm_data,
+                  size_t               size,
+                  uint64_t             begin_ts,
+                  uint64_t             end_ts,
+                  size_t*              offset_out)
+{
+    if(offset_out == nullptr) return size;
+
+    *offset_out = 0;
+
+    if(spm_data == nullptr || size == 0) return size;
+
+    const auto seg_size = (desc.global_num_line + desc.se_num_line * desc.num_se) * 32;
+    if(seg_size == 0 || size < seg_size) return size;
+
+    const auto  seg_count = size / seg_size;
+    const auto* bytes     = static_cast<const uint8_t*>(spm_data);
+
+    if(begin_ts == 0)
+    {
+        WARN_LOGGING("SPM trim saw begin_ts == 0 with non-empty callback payload (size={})", size);
+    }
+
+    size_t first_keep = 0;
+    while(first_keep < seg_count)
+    {
+        const auto timestamp = *reinterpret_cast<const uint64_t*>(bytes + first_keep * seg_size);
+        if(timestamp >= begin_ts) break;
+        ++first_keep;
+    }
+
+    size_t last_keep = seg_count;
+    if(end_ts > begin_ts)
+    {
+        for(size_t idx = first_keep; idx < seg_count; ++idx)
+        {
+            const auto timestamp = *reinterpret_cast<const uint64_t*>(bytes + idx * seg_size);
+            if(timestamp > end_ts)
+            {
+                // Keep the first segment after end_ts because it still carries the
+                // final partial interval that crosses the stop boundary.
+                last_keep = idx + 1;
+                break;
+            }
+        }
+    }
+
+    if(first_keep >= seg_count || first_keep >= last_keep) return 0;
+
+    *offset_out = first_keep * seg_size;
+    return (last_keep - first_keep) * seg_size;
 }
 
 inline static hsa_status_t
@@ -263,9 +319,8 @@ std::vector<aqlprofile_spm_parameter_t> default_spm_params = {
     {AQLPROFILE_SPM_PARAMETER_TYPE_BUFFER_SIZE, 1 << 26},      // 64MB
     {AQLPROFILE_SPM_PARAMETER_TYPE_SAMPLE_INTERVAL, 1 << 13},  // 4us
     {AQLPROFILE_SPM_PARAMETER_TYPE_TIMEOUT, 0},                // 0ms
-    {AQLPROFILE_SPM_PARAMETER_TYPE_SAMPLE_MODE, AQLPROFILE_SPM_PARAMETER_SAMPLE_MODE_SCLK},
-    {AQLPROFILE_SPM_PARAMETER_TYPE_EMIT_WAIT_BEFORE_STOP, 1}};
-static_assert(AQLPROFILE_SPM_PARAMETER_TYPE_LAST == 5 && "Dont forget to add default param!");
+    {AQLPROFILE_SPM_PARAMETER_TYPE_SAMPLE_MODE, AQLPROFILE_SPM_PARAMETER_SAMPLE_MODE_SCLK}};
+static_assert(AQLPROFILE_SPM_PARAMETER_TYPE_LAST == 4 && "Dont forget to add default param!");
 
 static bool
 resolve_spm_depth(aql_profile::Pm4Factory*      pm4_factory,
@@ -640,7 +695,7 @@ _internal_aqlprofile_spm_create_packets(aqlprofile_handle_t*          handle,
                                       : 0;
         trace_config.wgp_per_sa = pm4_factory->GetNumWGPs();
         trace_config.spm_emit_wait_before_stop =
-            (s->parameters.at(AQLPROFILE_SPM_PARAMETER_TYPE_EMIT_WAIT_BEFORE_STOP) != 0);
+            rocprofiler::common::get_env("AQLPROFILE_SPM_EMIT_WAIT_BEFORE_STOP", true);
 
         if(trace_config.xcc_number == 0 || trace_config.xcc_number > s->consumer_last_ts.size())
             return HSA_STATUS_ERROR_INVALID_ARGUMENT;
@@ -952,7 +1007,7 @@ consumer(std::shared_ptr<spm_state_t> s, aqlprofile_spm_data_callback_t callback
                     buf_info->bytes_copied);
                 if(i < static_cast<int>(s->num_xcc))
                 {
-                    s->consumer_last_ts.at(i) = timestamp;
+                    s->consumer_last_ts.at(i).store(timestamp, std::memory_order_release);
                     auto* controls = (s->memory) ? s->memory->GetControlBuf<SpmControl>() : nullptr;
                     if(s->memory && s->memory->config.spm_emit_wait_before_stop && controls &&
                        controls[i].end_ts > controls[i].begin_ts && timestamp > controls[i].end_ts)
@@ -960,7 +1015,25 @@ consumer(std::shared_ptr<spm_state_t> s, aqlprofile_spm_data_callback_t callback
                         controls[i].ready_signal = 1;
                     }
                 }
-                callback(i, (void*) (buf_info + 1), buf_info->bytes_copied, flags, userdata);
+
+                auto*  controls = (s->memory) ? s->memory->GetControlBuf<SpmControl>() : nullptr;
+                size_t trimmed_offset = 0;
+                size_t trimmed_size =
+                    trim_spm_segments(*reinterpret_cast<SpmBufferDesc*>(s->output_buffer_ptr),
+                                      (void*) (buf_info + 1),
+                                      buf_info->bytes_copied,
+                                      controls ? controls[i].begin_ts : 0,
+                                      controls ? controls[i].end_ts : 0,
+                                      &trimmed_offset);
+
+                if(trimmed_size > 0)
+                {
+                    callback(i,
+                             static_cast<uint8_t*>((void*) (buf_info + 1)) + trimmed_offset,
+                             trimmed_size,
+                             flags,
+                             userdata);
+                }
             }
 
             base += s->buf_size_xcc;
