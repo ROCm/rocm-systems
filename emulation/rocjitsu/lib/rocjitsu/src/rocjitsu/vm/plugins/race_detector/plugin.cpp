@@ -523,6 +523,7 @@ util::Result RaceDetectorPlugin::initialize(const char *config_json,
                                             util::DiagnosticEmitter diagnostic) {
   initialization_failed_ = false;
   workgroup_trace_.reset();
+  trace_events_ = kDefaultTraceEvents;
   if (!config_json || !*config_json) {
     return util::Result::success();
   }
@@ -557,6 +558,31 @@ util::Result RaceDetectorPlugin::initialize(const char *config_json,
       initialization_failed_ = true;
       return diagnostic.emit()
              << "Race plugin 'trace' requires unsigned 32-bit 'dispatch' and 'workgroup' IDs";
+    }
+    const auto event_config = trace.AsMap()["events"];
+    if (!event_config.IsNull()) {
+      if (!event_config.IsUntypedVector() || event_config.AsVector().size() == 0) {
+        initialization_failed_ = true;
+        return diagnostic.emit() << "Race plugin 'trace.events' must be a nonempty array";
+      }
+      constexpr std::pair<std::string_view, TraceEvent> options[] = {
+          {"lds", TraceLds},
+          {"wait", TraceWait},
+          {"barrier", TraceBarrier},
+          {"instruction", TraceInstruction}};
+      const auto events = event_config.AsVector();
+      trace_events_ = 0;
+      for (size_t i = 0; i < events.size(); ++i) {
+        const auto event = events[i];
+        const auto entry = std::ranges::find(options, event.AsString().str(),
+                                             &std::pair<std::string_view, TraceEvent>::first);
+        if (!event.IsString() || entry == std::end(options)) {
+          initialization_failed_ = true;
+          return diagnostic.emit()
+                 << "Race plugin trace event must be lds, wait, barrier, or instruction";
+        }
+        trace_events_ |= entry->second;
+      }
     }
     workgroup_trace_ = TraceWorkgroup{dispatch.AsUInt32(), workgroup.AsUInt32()};
   }
@@ -1180,7 +1206,7 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
       }
     }
     intervals.finalize();
-    if (traces(wf)) {
+    if (traces(wf, TraceLds)) {
       const auto direction = ldsAccess.read_modify_write ? "read_write"
                              : d.is_load                 ? "read"
                                                          : "write";
@@ -1282,7 +1308,7 @@ void RaceDetectorPlugin::onAmdgpuMemoryAccessRouted(const amdgpu::MemoryAccessOb
 
   if (inst.data()->tag() == amdgpu::GLOBAL_MEM) {
     auto &d = *inst.data_as<amdgpu::VectorMemState>();
-    const bool trace = traces(wf);
+    const bool trace = traces(wf, TraceLds);
     if (d.lds_dst) {
       uint32_t perLaneBytes = d.buffer_components
                                   ? 4u * d.destination_vgpr_count()
@@ -1455,7 +1481,7 @@ void RaceDetectorPlugin::onAmdgpuLdsDirectRead(const amdgpu::Wavefront &wf, uint
         return read.address == address && read.bytes == bytes;
       })) {
     s->lds_operand_reads.push_back({address, bytes, lane});
-    if (traces(wf)) {
+    if (traces(wf, TraceLds)) {
       sink().write(std::format("{} event=lds access=read ranges=[{},{}) lane={}\n",
                                trace_instruction(wf, s->race_state->getWaveId().value, wf.pc),
                                address, uint64_t{address} + bytes, lane));
@@ -1519,14 +1545,19 @@ void RaceDetectorPlugin::onAmdgpuTensorDmaIssued(const amdgpu::TensorDmaIssueObs
       detector->validateRead(addr, waveId, -1, static_cast<int>(bytes), ldsAccessOrder);
     }
   }
-  if (traces(wf) && !ranges.empty()) {
+  if (traces(wf, TraceLds)) {
     std::string lds_ranges;
     for (const auto &range : ranges) {
       append_trace_range(lds_ranges, range.address, uint64_t{range.address} + range.bytes);
     }
-    sink().write(std::format("{} event=lds access={} ranges={}\n",
+    util::StringDiagnostic diagnostic;
+    const auto disassembly =
+        wf.disassemble_instruction(instruction.encoding(), instruction.pc(), diagnostic.emitter());
+    sink().write(std::format("{} event=lds access={} ranges={} inst={}\n",
                              trace_instruction(wf, waveId.value, instruction.pc()),
-                             issue.is_load ? "write" : "read", lds_ranges));
+                             issue.is_load ? "write" : "read",
+                             lds_ranges.empty() ? "[]" : lds_ranges,
+                             disassembly.succeeded() ? disassembly.value() : "<unavailable>"));
   }
   if (issue.is_load && lds_waw_) {
     for (const auto &range : ranges) {
@@ -1613,15 +1644,14 @@ void RaceDetectorPlugin::onAmdgpuBeforeExecuteInstruction(uint64_t pc, const Ins
   s->race_state->finishRoutedIssue();
   s->trace.push(instruction.value());
   if (traces(wf)) {
-    const auto op = inst.amdgpu_operation();
     const char *event = nullptr;
-    if (inst.is_waitcnt() || inst.has_embedded_memory_wait()) {
+    if ((trace_events_ & TraceWait) && (inst.is_waitcnt() || inst.has_embedded_memory_wait())) {
       event = "wait";
-    } else if (inst.is_barrier() || inst.mnemonic().starts_with("s_barrier")) {
+    } else if ((trace_events_ & TraceBarrier) &&
+               (inst.is_barrier() || inst.mnemonic().starts_with("s_barrier"))) {
       event = "barrier";
-    } else if (op == amdgpu::Operation::TENSOR_LOAD_TO_LDS ||
-               op == amdgpu::Operation::TENSOR_STORE_FROM_LDS) {
-      event = "tensor";
+    } else if (trace_events_ & TraceInstruction) {
+      event = "instruction";
     }
     if (event) {
       sink().write(std::format("{} event={} inst={}\n",
@@ -1798,7 +1828,7 @@ void RaceDetectorPlugin::onAmdgpuBarrierSignaled(const amdgpu::Wavefront &wf,
     return;
   }
   race->getDetector()->barrierSignaled(race->getWaveId(), roundId(round));
-  if (traces(wf)) {
+  if (traces(wf, TraceBarrier)) {
     sink().write(std::format("{} event=barrier_signal bit={} id={} generation={}\n",
                              trace_wave(wf, race->getWaveId().value), round.completion_bit,
                              round.named_id, round.generation));
@@ -1872,7 +1902,7 @@ void RaceDetectorPlugin::onAmdgpuBarrierWaitPassed(const amdgpu::Wavefront &wf,
     return;
   }
   race->getDetector()->barrierWaitPassed(race->getWaveId(), roundId(round));
-  if (traces(wf)) {
+  if (traces(wf, TraceBarrier)) {
     sink().write(std::format("{} event=barrier_pass bit={} id={} generation={}\n",
                              trace_wave(wf, race->getWaveId().value), round.completion_bit,
                              round.named_id, round.generation));
