@@ -204,7 +204,9 @@ TEST(ProfilerV8Timestamp, KernelChannelEventsMapOntoSelectedCpuClock) {
     ASSERT_TRUE(runGroupedAllReduce(kRanks, kIters, snapshot, &s, &before, &after, CLOCK_MONOTONIC, &loopStart));
 
     EXPECT_EQ(s.gpuClockSync, 1u) << "the plugin did not ask for gpuClockSync";
-    ASSERT_GT(s.gpuEvents, 0u) << "no KernelCh events delivered, so the mapping was never exercised";
+    ASSERT_GT(s.gpuEvents, 0u) << "no KernelCh events delivered, so the mapping was never exercised"
+                               << " (inits=" << s.inits << " starts=" << s.starts << " stops=" << s.stops
+                               << " clock=" << s.clock << " gpuClockSync=" << s.gpuClockSync << ")";
     ASSERT_GT(s.gpuStamped, 0u)
         << "KernelCh events all arrived at NCCL_PROFILER_TS_NONE: the GPU->CPU calibration never produced an anchor";
     EXPECT_GT(s.gpuMaxUncertainty, 0u) << "a mapped tsCpu must carry the anchor's +/- bound, not 0";
