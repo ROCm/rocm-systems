@@ -1673,47 +1673,6 @@ size_t rcclDdaEntryThreshold(const ncclComm* comm, ncclFunc_t func) {
   return rcclDdaEntryThresholdTab(extAlgoArchTable(comm), func, comm != nullptr ? comm->nRanks : 0);
 }
 
-size_t rcclDdaScratchPayloadCap(const ncclComm* comm) {
-  size_t cap = 0;
-  auto bump = [&](size_t v) {
-    if (v > cap) cap = v;
-  };
-  size_t env = 0;
-  if (ddaThresholdFromEnv(rcclParamDdaThreshold(), &env)) bump(env);
-  if (ddaThresholdFromEnv(rcclParamDdaLLThreshold(), &env)) bump(env);
-  if (ddaThresholdFromEnv(rcclParamDdaLL128Threshold(), &env)) bump(env);
-
-  const rcclArchThresholds* table = extAlgoArchTable(comm);
-  if (table == nullptr) {
-    // Same pre-table defaults rcclDda{LL,LL128,Vmm}Threshold return when the
-    // table is ignored, so fabric scratch covers any DDA path the selector
-    // can still pick. Env, when set (including 0 to disable a tier), already
-    // won above and is not replaced.
-    size_t unused;
-    if (!ddaThresholdFromEnv(rcclParamDdaLLThreshold(), &unused)) bump(kDdaLLBaseDefault);
-    if (!ddaThresholdFromEnv(rcclParamDdaLL128Threshold(), &unused)) bump(kDdaLL128BaseDefault);
-    if (!ddaThresholdFromEnv(rcclParamDdaThreshold(), &unused)) bump(kDdaVmmBaseDefault);
-    return cap;
-  }
-
-  // All table entries are total message bytes; the selector compares totalBytes
-  // directly (rccl_wrap.cc rcclSelectReduceScatter). Rank-scaled caps are clipped to
-// rankScaledMaxBytes, which the table keeps within these totals.
-  for (int i = 0; i < RCCL_DDA_FUNC_COUNT; ++i) {
-    bump(table->ddaLLMax[i]);
-    bump(table->ddaLL128Max[i]);
-    bump(table->ddaVmmMax[i]);
-    bump(table->ddaVmmMaxR2[i]);
-    // Graph VMM is included even for eager-only processes: one buffer must
-    // fit a later capture (gfx1250 AR graph cap is 256 MiB).
-    bump(table->ddaVmmMaxGraph[i]);
-    // AG CE-Scratch (and any other non-AR CE-scratch) copies the receive into
-    // ddaScratch, so that window must fit. AR 2-shot uses ceARTmpBuf.
-    if (i != (int)ncclFuncAllReduce) bump(table->ceNonRegMax[i]);
-  }
-  return cap;
-}
-
 // Context-aware VMM threshold resolver.  Callers pass the full winRegType so
 // the function can apply the correct override without the caller having to
 // interpret registration semantics.  Policy: only recv registration shifts the
