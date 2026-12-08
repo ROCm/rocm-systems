@@ -70,17 +70,19 @@ static uint64_t odd_bits(uint32_t v, int start_odd) {
  * while spinning to let the provider make forward progress. */
 #define OFI_POST(call)                                                         \
   do {                                                                         \
-    int _ret = 0;                                                              \
+    int _post_ret = 0;                                                         \
     struct fi_cq_entry _cqe[8];                                                \
-    while ((_ret = (call)) == -FI_EAGAIN) {                                    \
+    while ((_post_ret = (call)) == -FI_EAGAIN) {                               \
       fi_cq_read(cq_, _cqe, 8);                                                \
       sched_yield();                                                            \
     }                                                                          \
-    OFI_CHECK(_ret);                                                           \
+    if (_post_ret != 0)                                                        \
+      LOG_ERROR_ABORT("OFI post failed (%s:%d): %s",                          \
+                      __FILE__, __LINE__, fi_strerror(-_post_ret));            \
   } while (0)
 
 OFITransport::OFITransport(Backend* backend, Queue* queue)
-    : backend_(backend), queue_(queue) {}
+    : queue_(queue), backend_(backend) {}
 
 OFITransport::~OFITransport() {}
 
@@ -150,7 +152,7 @@ void OFITransport::initTransport(int num_queues, BackendProxy* proxy,
 
   /* ---- register symmetric heap ---- */
   int hip_dev = 0;
-  hipGetDevice(&hip_dev);
+  (void)hipGetDevice(&hip_dev);
 
   bool used_regattr = false;
 
@@ -529,7 +531,7 @@ bool OFITransport::getMem(void* dst, void* src, int size, int pe,
 }
 
 void OFITransport::amoFOP(void* dst, void* result, void* val, int pe,
-                           int ctx_id, volatile char* status,
+                           [[maybe_unused]] int ctx_id, volatile char* status,
                            ROCSHMEM_OP op, ro_net_types type) {
   queue_->flush_hdp();
 
@@ -555,8 +557,8 @@ void OFITransport::amoFOP(void* dst, void* result, void* val, int pe,
 }
 
 void OFITransport::amoFCAS(void* dst, void* result, void* val, void* cond,
-                            int pe, int ctx_id, volatile char* status,
-                            ro_net_types type) {
+                            int pe, [[maybe_unused]] int ctx_id,
+                            volatile char* status, ro_net_types type) {
   queue_->flush_hdp();
 
   OFIRequest* req    = allocRequest();
@@ -617,9 +619,9 @@ void OFITransport::barrierImpl(ROOFITeam* team) {
     int pending = 2;
     {
       struct fi_cq_entry _cqe[8];
-      int _ret;
+      int _ret = 0;
       while ((_ret = fi_trecv(ep_, recv_buf, 1, rdesc,
-                               FI_ADDR_UNSPEC, tag, 0, &rreq->ctx)) == -FI_EAGAIN) {
+                               peer_addrs_[world_recv], tag, 0, &rreq->ctx)) == -FI_EAGAIN) {
         fi_cq_read(cq_, _cqe, 8);
         sched_yield();
       }
@@ -628,7 +630,7 @@ void OFITransport::barrierImpl(ROOFITeam* team) {
     }
     {
       struct fi_cq_entry _cqe[8];
-      int _ret;
+      int _ret = 0;
       while ((_ret = fi_tsend(ep_, send_buf, 1, sdesc,
                                peer_addrs_[world_send], tag, &sreq->ctx)) == -FI_EAGAIN) {
         fi_cq_read(cq_, _cqe, 8);
@@ -692,7 +694,7 @@ void OFITransport::team_reduction(void* dst, void* src, int count, int ctx_id,
 
       int pending = 1;
       OFI_POST(fi_trecv(ep_, tmp.data(), buf_size, rdesc,
-                         FI_ADDR_UNSPEC, tag, 0, &req->ctx));
+                         peer_addrs_[world_peer], tag, 0, &req->ctx));
       pollUntilDone(&pending);
       if (mr) fi_close(&mr->fid);
 
@@ -727,7 +729,8 @@ void OFITransport::team_reduction(void* dst, void* src, int count, int ctx_id,
 }
 
 void OFITransport::team_reduce_scatter(void* dst, void* src, int nreduce,
-                                        int ctx_id, ROOFITeam* team,
+                                        [[maybe_unused]] int ctx_id,
+                                        ROOFITeam* team,
                                         ROCSHMEM_OP op, ro_net_types type,
                                         volatile char* status) {
   int team_size = team ? team->num_pes  : num_pes_;
@@ -764,7 +767,7 @@ void OFITransport::team_reduce_scatter(void* dst, void* src, int nreduce,
     recv_reqs[peer] = req;
 
     OFI_POST(fi_trecv(ep_, recv_bufs[peer].data(), chunk_sz, rdesc,
-                       FI_ADDR_UNSPEC, tag, 0, &req->ctx));
+                       peer_addrs_[world_peer], tag, 0, &req->ctx));
   }
 
   /* Send my chunk to all peers */
@@ -816,12 +819,12 @@ void OFITransport::team_reduce_scatter(void* dst, void* src, int nreduce,
   }
 }
 
-void OFITransport::team_broadcast(void* dst, void* src, int size, int ctx_id,
+void OFITransport::team_broadcast(void* dst, void* src, int size,
+                                   [[maybe_unused]] int ctx_id,
                                    ROOFITeam* team, int pe_root,
                                    volatile char* status) {
-  int team_size  = team ? team->num_pes  : num_pes_;
-  int my_rank    = team ? team->my_pe    : my_pe_;
-  int world_root = team ? team->get_pe_in_world(pe_root) : pe_root;
+  int team_size = team ? team->num_pes : num_pes_;
+  int my_rank   = team ? team->my_pe   : my_pe_;
 
   void* heap_desc = needs_local_mr_ ? fi_mr_desc(heap_mr_) : nullptr;
 
@@ -857,7 +860,8 @@ void OFITransport::team_broadcast(void* dst, void* src, int size, int ctx_id,
   }
 }
 
-void OFITransport::alltoall(void* dst, void* src, int size, int ctx_id,
+void OFITransport::alltoall(void* dst, void* src, int size,
+                             [[maybe_unused]] int ctx_id,
                              ROOFITeam* team, ro_net_types type,
                              volatile char* status) {
   int team_size = team ? team->num_pes : num_pes_;
@@ -904,7 +908,8 @@ void OFITransport::alltoall(void* dst, void* src, int size, int ctx_id,
   }
 }
 
-void OFITransport::fcollect(void* dst, void* src, int size, int ctx_id,
+void OFITransport::fcollect(void* dst, void* src, int size,
+                             [[maybe_unused]] int ctx_id,
                              ROOFITeam* team, ro_net_types type,
                              volatile char* status) {
   int team_size = team ? team->num_pes : num_pes_;

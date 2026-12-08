@@ -312,6 +312,28 @@ __host__ void ROOFIHostContext::signal_set_on_stream(uint64_t *sig_addr,
   submit_blocking(&elem);
 }
 
+__host__ uint64_t ROOFIHostContext::signal_fetch(const uint64_t *sig_addr) {
+  return __atomic_load_n(sig_addr, __ATOMIC_ACQUIRE);
+}
+
+__host__ void ROOFIHostContext::signal_wait_until(uint64_t *sig_addr, int cmp,
+                                                  uint64_t cmp_value) {
+  while (true) {
+    uint64_t val = __atomic_load_n(sig_addr, __ATOMIC_ACQUIRE);
+    bool done = false;
+    switch (cmp) {
+      case ROCSHMEM_CMP_EQ: done = (val == cmp_value); break;
+      case ROCSHMEM_CMP_NE: done = (val != cmp_value); break;
+      case ROCSHMEM_CMP_GT: done = (val >  cmp_value); break;
+      case ROCSHMEM_CMP_GE: done = (val >= cmp_value); break;
+      case ROCSHMEM_CMP_LT: done = (val <  cmp_value); break;
+      case ROCSHMEM_CMP_LE: done = (val <= cmp_value); break;
+      default: return;
+    }
+    if (done) return;
+  }
+}
+
 __host__ void ROOFIHostContext::signal_wait_until_on_stream(
     uint64_t *sig_addr, int cmp, uint64_t cmp_value,
     [[maybe_unused]] hipStream_t stream) {

@@ -42,7 +42,7 @@ cmake \
     -DBUILD_CTESTS=ON \
     -DPROFILE=OFF \
     -DUSE_GDA=OFF \
-    -DUSE_RO=ON \
+    -DUSE_RO_OFI=ON \
     -DUSE_IPC=OFF \
     -DUSE_THREADS=OFF \
     -DUSE_WF_COAL=OFF \

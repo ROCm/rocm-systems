@@ -51,7 +51,7 @@ namespace rocshmem {
 
 class Backend;
 class Team;
-struct TeamInfo;
+class TeamInfo;
 
 class OFITransport {
  public:
