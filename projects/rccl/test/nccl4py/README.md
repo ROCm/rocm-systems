@@ -37,6 +37,7 @@ It exercises:
 | `test_comm_properties_facade.py` | NCCL 2.31 communicator properties, config fields and GIN enum values reach the low-level structs (stand-in library) |
 | `test_nvls_host_mode_config.py` | `NCCLConfig.nvls_host_mode` and `NcclNvlsHostMode` reach the low-level `ncclConfig_t` struct unchanged (no library call) |
 | `test_gin_custom_peers.py` | Source-level GIN peer storage, pointer/count mapping and connection selection with real NumPy arrays, including sliced and unaligned inputs; the resource allocator is faked, with no native GIN or installed-wheel validation |
+| `test_version_check.py` | Source-level version guards reject older libraries, including patch versions, and accept matching or newer libraries (fake bindings) |
 | `test_encryption.py` | `nccl.core.set_encryption()` reaches `ncclSetEncryption` (no GPU) |
 | `test_shim_surface.py` | HIP `cuda.core` shim (optional; self-skips without visible GPUs) |
 | `test_window_flags.py` | Python GIN_ONLY flag reaches RCCL window registration (1 GPU; isolated subprocesses) |
