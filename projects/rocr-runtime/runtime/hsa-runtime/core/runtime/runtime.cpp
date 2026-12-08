@@ -2012,26 +2012,55 @@ hsa_status_t Runtime::IPCAttach(const hsa_amd_ipc_memory_t* handle, size_t len, 
     }
   }
 
-  // num_agents=0 case also grants access to cpu agents
+  // num_agents=0 should also grant access to cpu agents
   bool cpu_requested = cpu_explicit || (num_agents == 0);
 
   /* Cpu mmap can succeed even if exported device mem is unreachable to cpu, which 
   will eventually crash with SIGBUS. Reject the cpu access request on those systems */
   if (cpu_requested && !importHandle.handle[3]) {
     auto exporter = agents_by_node_.find(importHandle.handle[4]);
-    const AMD::GpuAgent* owner = nullptr;
+    const AMD::MemoryRegion* ownerRegion = nullptr;
     if (exporter != agents_by_node_.end())
       for (const Agent* agent : exporter->second)
         if (agent->device_type() == Agent::DeviceType::kAmdGpuDevice) {
-          owner = static_cast<const AMD::GpuAgent*>(agent);
+          for (const auto& region : agent->regions()) {
+            const auto* amdRegion = static_cast<const AMD::MemoryRegion*>(region.get());
+            if (amdRegion->IsGeneralCoarseLocal()) {
+              ownerRegion = amdRegion;
+              break;
+            }
+          }
           break;
         }
 
-    if (owner == nullptr || !(owner->is_xgmi_cpu_gpu() || owner->LargeBarEnabled())) {
+    auto cpuCanReachDeviceMem = [&](const Agent& cpu) {
+      if (ownerRegion == nullptr) return false;
+      hsa_amd_memory_pool_access_t access = HSA_AMD_MEMORY_POOL_ACCESS_NEVER_ALLOWED;
+      if (ownerRegion->GetAgentPoolInfo(cpu, HSA_AMD_AGENT_MEMORY_POOL_INFO_ACCESS, &access) !=
+          HSA_STATUS_SUCCESS)
+        return false;
+      return access != HSA_AMD_MEMORY_POOL_ACCESS_NEVER_ALLOWED;
+    };
+
+    bool cpu_reachable = false;
+    if (cpu_explicit) {
+      // Every named cpu agent has to reach the exported memory
+      cpu_reachable = true;
+      for (uint32_t i = 0; i < num_agents && cpu_reachable; i++)
+        if (agents[i]->device_type() == Agent::DeviceType::kAmdCpuDevice)
+          cpu_reachable = cpuCanReachDeviceMem(*agents[i]);
+    } else {
+      for (const Agent* cpu : cpu_agents_)
+        if (cpuCanReachDeviceMem(*cpu)) {
+          cpu_reachable = true;
+          break;
+        }
+    }
+
+    if (!cpu_reachable) {
       if (cpu_explicit) return HSA_STATUS_ERROR_INVALID_AGENT;
       cpu_requested = false;
     }
-  }
 
   /* if cpu_agent access needs to be set on an imported memory via dma-buf path, 
   importUnmapped=true -> keep BO alive -> CPU mmap -> manual per-GPU VA maps into
