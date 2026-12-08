@@ -155,7 +155,7 @@ public:
   RaceDetectorPlugin();
   /// @param config_json Plugin JSON with an optional integer trace_context in
   ///        [2, kTraceHistorySize] and boolean lds_waw (default false).
-  ///        trace selects a dispatch and workgroup for live LDS tracing.
+  ///        trace selects a dispatch and workgroup, with optional event filters.
   ///        Null or empty uses the defaults.
   /// Returns failure with a diagnostic for malformed configuration.
   util::Result initialize(const char *config_json, util::DiagnosticEmitter diagnostic = {});
@@ -223,10 +223,16 @@ private:
   size_t trace_context_ = kDefaultTraceContext;
   bool initialization_failed_ = false;
   bool lds_waw_ = false;
+  enum TraceEvent : uint8_t { TraceLds = 1, TraceWait = 2, TraceBarrier = 4, TraceInstruction = 8 };
+  static constexpr uint8_t kDefaultTraceEvents = TraceLds | TraceWait | TraceBarrier;
   std::optional<TraceWorkgroup> workgroup_trace_;
+  uint8_t trace_events_ = kDefaultTraceEvents;
 
   bool traces(const amdgpu::Wavefront &wf) const {
     return workgroup_trace_ && workgroup_trace_->matches(wf);
+  }
+  bool traces(const amdgpu::Wavefront &wf, TraceEvent event) const {
+    return (trace_events_ & event) && traces(wf);
   }
   void writeLdsTrace(const amdgpu::Wavefront &wf, WaveId wave, const Instruction &inst,
                      std::string_view access, const IntervalSet &intervals);

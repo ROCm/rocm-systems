@@ -267,10 +267,15 @@ add a `trace` object to the race plugin configuration:
 }
 ```
 
-Use the `dispatch` ID from the `RACE` header. `workgroup` is the zero-based
-linear workgroup ID. Both values are unsigned 32-bit integers. Selectors apply
-to one dispatch even when another dispatch runs the same kernel or reuses the
-same workgroup ID.
+Use the `dispatch` ID from the `RACE` header. The command processor assigns it
+when it admits a packet, and each XCD has its own ID sequence. The ID follows
+the dispatch through workgroup scheduling and completion. Across runs it can
+vary if the command processor admits packets from independent queues in a
+different order, the runtime submits different packets, or the XCD topology
+changes. To reuse an ID from a report, keep the launch sequence and device
+configuration the same.
+`workgroup` is the zero-based linear workgroup ID. Both selectors are
+unsigned 32-bit integers.
 
 The race plugin writes `TRACE` lines to the same sink as its `RACE` reports.
 Each instruction record has the workgroup-local wave index, PC, and EXEC.
@@ -278,7 +283,14 @@ LDS ranges are half-open intervals in the CU's LDS backing. A pair of
 nonadjacent accesses can print `ranges=[0,4),[16,20)`. Routed ranges describe
 the requested LDS bytes at issue. Barrier signal and pass records show when
 those events occurred and identify the barrier round, including when a wave
-passes its wait later. Omitting `trace` disables these records.
+passes its wait later. Tensor DMA uses a descriptor to compute its LDS ranges
+at issue, independently of EXEC. A transfer can have empty ranges and still
+occupy a TENSORcnt slot.
+
+The optional `events` array defaults to `["lds", "wait", "barrier"]`. Use
+`["wait", "barrier"]` for just synchronization, or add `"instruction"` to see
+every instruction, including those without an LDS byte record. Omitting
+`trace` disables these records.
 
 ## What is a race?
 
