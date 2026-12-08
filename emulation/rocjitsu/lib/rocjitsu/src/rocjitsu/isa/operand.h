@@ -14,9 +14,11 @@
 #include "util/diagnostic.h"
 #include "util/simd.h"
 
+#include <bit>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <optional>
 #include <string>
 
@@ -40,13 +42,37 @@ class Wavefront;
 class VgprStorage {
 public:
   VgprStorage() = default;
-  VgprStorage(uint32_t *data, uint32_t lane_count) : data_(data), lane_count_(lane_count) {}
+  VgprStorage(uint32_t *data, uint32_t lane_count, bool shared = false)
+      : data_(data), lane_count_(lane_count), shared_(shared) {}
 
   explicit operator bool() const { return data_ != nullptr; }
   uint32_t lane_count() const { return lane_count_; }
-  uint32_t &operator[](size_t lane) const {
+  uint32_t operator[](size_t lane) const {
     assert(lane < lane_count_);
     return data_[lane];
+  }
+
+  // Keep both halves addressable by the ordinary wave-wide SIMD read views.
+  void set_lane(size_t lane, uint32_t value) const {
+    assert(lane < lane_count_);
+    data_[lane] = value;
+    if (shared_) {
+      data_[lane ^ 32] = value;
+    }
+  }
+
+  void store_chunk(uint32_t lane_base, uint32_t count, const uint32_t *values,
+                   uint64_t mask) const {
+    assert(lane_base + count <= lane_count_);
+    const uint64_t full = util::mask<uint64_t>(static_cast<int>(count));
+    if (!shared_ && (mask & full) == full) {
+      std::memcpy(data_ + lane_base, values, count * sizeof(uint32_t));
+      return;
+    }
+    for (uint64_t lanes = mask & full; lanes; lanes &= lanes - 1) {
+      const unsigned i = std::countr_zero(lanes);
+      set_lane(lane_base + i, values[i]);
+    }
   }
 
   template <typename T> util::RegisterBlock<T> simd_load(size_t lane_base) const {
@@ -57,6 +83,7 @@ public:
   void simd_store(size_t lane_base, util::RegisterBlock<T> value, uint64_t mask) const {
     assert(lane_base + util::register_block_lanes_v<T> <= lane_count_);
     util::masked_store<T>(data_ + lane_base, value, mask);
+    mirror_block(lane_base, mask & util::mask<uint64_t>(util::register_block_lanes_v<T>));
   }
 
   template <typename T>
@@ -71,11 +98,25 @@ public:
     assert(lane_count_ == hi.lane_count_);
     assert(lane_base + util::register_block_lanes64 <= lane_count_);
     util::masked_store64<T>(data_ + lane_base, hi.data_ + lane_base, value, mask);
+    // A register pair can straddle the private/shared boundary.
+    mask &= util::mask<uint64_t>(util::register_block_lanes64);
+    mirror_block(lane_base, mask);
+    hi.mirror_block(lane_base, mask);
   }
 
 private:
+  void mirror_block(size_t lane_base, uint64_t mask) const {
+    if (shared_) {
+      for (; mask; mask &= mask - 1) {
+        const size_t lane = lane_base + std::countr_zero(mask);
+        data_[lane ^ 32] = data_[lane];
+      }
+    }
+  }
+
   uint32_t *data_ = nullptr;
   uint32_t lane_count_ = 0;
+  bool shared_ = false;
 };
 
 /// @brief Non-owning read-only view of one physical VGPR.
@@ -282,6 +323,8 @@ public:
            "fieldless caps: writable/is_vgpr require reads_value");
     fieldless_ = true;
     decoded_vgpr_width_ = 0;
+    scalar_encoding_ = ScalarEncoding::None;
+    simd_vgpr_ = false;
     reads_value_ = reads_value;
     writable_ = writable;
     is_vgpr_ = is_vgpr;
@@ -336,6 +379,26 @@ public:
       return std::nullopt;
     }
     return RegisterRef{RegClass::VGPR, decoded_vgpr_index_, decoded_vgpr_width_};
+  }
+
+  enum class ScalarEncoding : uint8_t { None, Selector, Immediate };
+
+  /// Executable scalar selectors and word immediates can share the same raw bits.
+  /// A delegate supplies its own values regardless of the original encoding.
+  [[nodiscard]] ScalarEncoding decoded_scalar_encoding() const {
+    return delegate_ ? ScalarEncoding::None : scalar_encoding_;
+  }
+
+  /// Ordinary whole VGPRs with an execution backend support SIMD access.
+  /// Check the original selector and width because tuple extraction can adjust
+  /// either without changing the decoded reference. Dynamic indexing and
+  /// allocation bounds still have to be resolved against the issuing wave.
+  [[nodiscard]] std::optional<uint32_t> decoded_simd_vgpr() const {
+    if (!simd_vgpr_ || delegate_ || size_bits_ != 32 * decoded_vgpr_width_ ||
+        encoding_value_ != decoded_vgpr_index_ + (biased_vgpr_selector_ ? 256 : 0)) {
+      return std::nullopt;
+    }
+    return decoded_vgpr_index_;
   }
 
   /// @brief Number of consecutive VGPRs this operand spans.
@@ -490,11 +553,25 @@ protected:
 
   void defer_encoding_error(EncodingError error) { encoding_error_ = error; }
 
+  /// Called only with a captured AMDGPU execution backend. Keep the kind,
+  /// since a copy extracted from a wider operand can advance its selector.
+  void initialize_scalar_encoding(bool immediate, bool selector) {
+    if (immediate) {
+      scalar_encoding_ = ScalarEncoding::Immediate;
+    } else if (selector && static_cast<uint32_t>(encoding_value_) < 256) {
+      scalar_encoding_ = ScalarEncoding::Selector;
+    }
+  }
+
   /// Construction-only normalization of a selector into its decoded register.
   void initialize_vgpr_reference(uint16_t index) {
     decoded_vgpr_index_ = index;
     assert(size_bits_ >= 0);
     decoded_vgpr_width_ = static_cast<uint8_t>(std::max(1u, unsigned(size_bits_) / 32));
+    biased_vgpr_selector_ = encoding_value_ == index + 256;
+    simd_vgpr_ = index < 256 && size_bits_ == 32 * decoded_vgpr_width_ &&
+                 (encoding_value_ == index || biased_vgpr_selector_) &&
+                 execution_backend_available();
   }
 
   /// @brief Capability/role flags, immutable after decoded operands are ready.
@@ -516,7 +593,10 @@ protected:
   LaneInlineFloatFormat lane_inline_float_format_ : 2 = LaneInlineFloatFormat::F16;
   bool preserve_unwritten_bytes_ : 1 = false;
   EncodingError encoding_error_ = EncodingError::None;
-  bool vopd_source_ = false;
+  bool vopd_source_ : 1 = false;
+  ScalarEncoding scalar_encoding_ : 2 = ScalarEncoding::None;
+  bool simd_vgpr_ : 1 = false;
+  bool biased_vgpr_selector_ : 1 = false;
 
 private:
   // Private SIMD fast-path backend for RegisterAccess.

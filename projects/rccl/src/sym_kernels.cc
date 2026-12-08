@@ -694,6 +694,7 @@ ncclResult_t ncclSymkInitOnce(struct ncclComm* comm) {
                       "the LSA team (lsaSize=%d, nRanks=%d)",
            lsaRanks, comm->nRanks);
     }
+    struct ncclDevResourceRequirements* baseResourceList = reqs.resourceRequirementsList;
     if (ncclParamSymGinKernelsEnable() && needGin && !symk->ginBackendUnsupported) {
       ncclSymkKernelMask enabledGinKernels = kernelMask_GinOnly | kernelMask_A2A;
       bool needAlltoAllGin = (enabledGinKernels & kernelMask_A2A) != 0 &&
@@ -754,8 +755,32 @@ ncclResult_t ncclSymkInitOnce(struct ncclComm* comm) {
       }
     }
 
-    NCCLCHECK(ncclDevrCommCreateInternal(comm, &reqs, &symk->kcomm.devComm, /*isInternal=*/true,
-                                         /*deviceCodeVersion=*/NCCL_VERSION_CODE));
+    bool hadRmaProxy = comm->globalRmaProxySupport;
+    ncclResult_t devrRet = ncclDevrCommCreateInternal(comm, &reqs, &symk->kcomm.devComm, /*isInternal=*/true,
+                                                      /*deviceCodeVersion=*/NCCL_VERSION_CODE);
+    bool ginDisabled = reqs.ginConnectionType != NCCL_GIN_CONNECTION_NONE &&
+                       comm->globalGinSupport == NCCL_GIN_CONNECTION_NONE;
+    bool rmaDisabled = hadRmaProxy && !comm->globalRmaProxySupport;
+    if (devrRet == ncclInvalidUsage && (ginDisabled || rmaDisabled)) {
+      // [RCCL] All ranks agreed that a rank has no usable GIN/RMA NIC (e.g. cross-domain NIC on
+      // gfx1250) and disabled globalGinSupport / globalRmaProxySupport. Fall back to non-GIN,
+      // non-RMA symmetric init so NET-only jobs still complete ncclCommInitRank.
+      if (ginDisabled) {
+        symk->ginBackendUnsupported = true;
+        comm->globalRmaProxySupport = false;
+        INFO(NCCL_INIT,
+             "Symmetric GIN kernels disabled: GIN connect unavailable (no usable NIC); falling back to non-GIN");
+        reqs.ginConnectionType = NCCL_GIN_CONNECTION_NONE;
+        reqs.ginStrongSignalsRequired = false;
+        reqs.ginVaSignalsRequired = false;
+        reqs.barrierCount = 0;
+        reqs.resourceRequirementsList = baseResourceList;
+      }
+      NCCLCHECK(ncclDevrCommCreateInternal(comm, &reqs, &symk->kcomm.devComm, /*isInternal=*/true,
+                                           /*deviceCodeVersion=*/NCCL_VERSION_CODE));
+    } else {
+      NCCLCHECK(devrRet);
+    }
     symk->kcomm.workStarted = comm->profiler.symWorkStarted;
     symk->kcomm.workCompleted = comm->profiler.symWorkCompleted;
     symk->kcomm.workPhases = comm->profiler.symWorkPhases;

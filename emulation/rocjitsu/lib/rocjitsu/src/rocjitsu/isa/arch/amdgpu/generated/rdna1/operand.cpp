@@ -161,7 +161,8 @@ Operand::Operand(int size_bits, OperandType opr_type, int encoding_value)
     break;
   case OperandType::OPR_SSRC_LANESEL:
     if (!((encoding_value >= 0 && encoding_value <= 125) ||
-          (encoding_value >= 128 && encoding_value <= 192))) {
+          (encoding_value >= 128 && encoding_value <= 192) ||
+          (encoding_value >= 255 && encoding_value <= 255))) {
       defer_encoding_error(EncodingError::InvalidLaneSelector);
     }
     break;
@@ -214,6 +215,9 @@ Operand::Operand(int size_bits, OperandType opr_type, int encoding_value)
     break;
   }
   is_vgpr_ = is_vgpr_operand_type(opr_type);
+  if (execution_backend_) {
+    initialize_scalar_encoding(is_immediate_type(opr_type), has_register_selector());
+  }
 }
 
 Operand::Operand(int size_bits, OperandType opr_type, int encoding_value,

@@ -690,4 +690,64 @@ TEST_F(SymModelLsaCtaTest, AllGatherST_ChargesThePerCtaPenaltyOnlyToSelectionTim
   }
 }
 
+// The CTA search prices each candidate from setup computed once per search. That must give exactly what the base
+// model's ncclSoftMin/ncclSoftPlus formula gives from the same setup, for every kernel and CTA count.
+TEST_F(SymModelLsaCtaTest, BaseEstimateFromSetupMatchesTheFormulaForEveryKernelAndCtaCount) {
+  for (ncclFunc_t func : {ncclFuncAllReduce, ncclFuncAllGather, ncclFuncReduceScatter}) {
+    for (size_t nBytes : {size_t(1) << 10, size_t(64) << 10, size_t(1) << 20, size_t(64) << 20}) {
+      ncclTuningInput_t in = Input(func, nBytes);
+      for (int k = 0; k < ncclSymkKernelId_Count; ++k) {
+        ncclSymkKernelId kernelId = static_cast<ncclSymkKernelId>(k);
+        ncclSymkLsaBaseParams p{};
+        ncclSymkLsaBaseParamsFor(&in, kernelId, nBytes, &p);
+        ASSERT_EQ(p.softMinExpM1, std::exp(p.peakBw / p.smBw) - 1) << ncclSymkKernelIdToString(kernelId);
+        for (int nBlocks = 1; nBlocks <= ncclSymkMaxBlocks; ++nBlocks) {
+          ncclSymkLsaEstimate e;
+          bool modeled = false;
+          ncclSymkLsaBaseEstimate(&p, nBlocks, &e, &modeled);
+          double bw = ncclSoftMin(nBlocks * p.smBw * p.busMultiplier, p.peakBw, p.smBw);
+          double expected = p.baseLat + ncclSoftPlus(p.busBytes / bw - 1, 1);
+          ASSERT_EQ(e.ctaSelectionTimeUs, expected) << ncclSymkKernelIdToString(kernelId) << " " << nBlocks << " CTAs";
+          EXPECT_EQ(e.timeUs, static_cast<float>(expected));
+        }
+      }
+    }
+  }
+}
+
+// The setup half, as the CTA search uses it: timeUs for one LL and one Simple kernel of each collective the AllGather
+// ST tests above leave out, at 1 CTA (below the peak) and 64 (at it). The values were worked out outside the code under
+// test, from rcclSymkTuningModel_0 and the busBytes rules in lsa_base.cc, so a wrong table entry, byte count or LL
+// rescale moves only the result.
+TEST_F(SymModelLsaCtaTest, BaseSetupPricesEachCollectiveAndProtocolFromItsTableEntries) {
+  const struct {
+    ncclFunc_t func;
+    ncclSymkKernelId kernelId;
+    size_t nBytes;
+    int nBlocks;
+    float timeUs;
+  } cases[] = {
+    {ncclFuncAllReduce, ncclSymkKernelId_AllReduce_AGxLL_R, size_t(64) << 10, 1, 244.3750f},
+    {ncclFuncAllReduce, ncclSymkKernelId_AllReduce_AGxLL_R, size_t(64) << 10, 64, 17.3260f},
+    {ncclFuncAllReduce, ncclSymkKernelId_AllReduce_RSxLD_AGxST, size_t(1) << 20, 1, 360.2969f},
+    {ncclFuncAllReduce, ncclSymkKernelId_AllReduce_RSxLD_AGxST, size_t(1) << 20, 64, 23.8535f},
+    {ncclFuncAllGather, ncclSymkKernelId_AllGather_LL, size_t(64) << 10, 1, 96.2784f},
+    {ncclFuncAllGather, ncclSymkKernelId_AllGather_LL, size_t(64) << 10, 64, 9.5554f},
+    {ncclFuncReduceScatter, ncclSymkKernelId_ReduceScatter_LL, size_t(64) << 10, 1, 156.4844f},
+    {ncclFuncReduceScatter, ncclSymkKernelId_ReduceScatter_LL, size_t(64) << 10, 64, 12.5322f},
+    {ncclFuncReduceScatter, ncclSymkKernelId_ReduceScatter_LD, size_t(1) << 20, 1, 355.7969f},
+    {ncclFuncReduceScatter, ncclSymkKernelId_ReduceScatter_LD, size_t(1) << 20, 64, 19.7074f},
+  };
+  for (const auto& c : cases) {
+    ncclTuningInput_t in = Input(c.func, c.nBytes);
+    ncclSymkLsaBaseParams p{};
+    ncclSymkLsaBaseParamsFor(&in, c.kernelId, c.nBytes, &p);
+    ncclSymkLsaEstimate e;
+    bool modeled = false;
+    ncclSymkLsaBaseEstimate(&p, c.nBlocks, &e, &modeled);
+    ASSERT_TRUE(modeled) << ncclSymkKernelIdToString(c.kernelId) << " " << c.nBlocks << " CTAs";
+    EXPECT_NEAR(e.timeUs, c.timeUs, 0.001f) << ncclSymkKernelIdToString(c.kernelId) << " " << c.nBlocks << " CTAs";
+  }
+}
+
 }  // namespace

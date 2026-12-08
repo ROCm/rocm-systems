@@ -19,6 +19,13 @@
 #include <sys/socket.h>
 #endif
 
+/*!
+ * @brief Marks a function as exported from the hipFile library
+ * @ingroup core
+ *
+ * With compilers that support GCC's attributes, this gives the function
+ * default symbol visibility. Otherwise, it expands to nothing.
+ */
 #if defined(__GNUC__)
 #define HIPFILE_API __attribute__((visibility("default")))
 #else
@@ -187,8 +194,15 @@ typedef enum hipFileOpError {
 HIPFILE_API
 const char *hipFileGetOpErrorString(hipFileOpError_t status);
 
-// Ignoring return values from hipFile APIs is discouraged.
-// In C++17 and C23 and up, we can make that emit a warning.
+/*!
+ * @brief Marks a function whose return value shouldn't be ignored
+ * @ingroup core
+ *
+ * Ignoring return values from hipFile APIs is discouraged. In C++17 and
+ * later, and in C23 and later, this expands to `[[nodiscard]]`, so the
+ * compiler warns when a caller ignores the return value. Otherwise, it
+ * expands to nothing.
+ */
 #if (defined(__cplusplus) && __cplusplus >= 201703L) ||                                                      \
     (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L)
 #define HIPFILE_NODISCARD [[nodiscard]]
@@ -249,7 +263,7 @@ typedef struct HIPFILE_NODISCARD hipFileError {
  * @return true/false
  */
 #ifndef IS_HIP_DRV_ERR
-#define IS_HIP_DRV_ERR(hip_err) (hip_err.err == hipFileHipDriverError)
+#define IS_HIP_DRV_ERR(hip_err) ((hip_err).err == hipFileHipDriverError)
 #endif
 
 /*!
@@ -265,7 +279,7 @@ typedef struct HIPFILE_NODISCARD hipFileError {
  * @return The hipError_t component of err
  */
 #ifndef HIP_DRV_ERR
-#define HIP_DRV_ERR(hip_err) (hip_err.hip_drv_err)
+#define HIP_DRV_ERR(hip_err) ((hip_err).hip_drv_err)
 #endif
 
 // ***********************************************************************
@@ -461,6 +475,20 @@ typedef void *hipFileHandle_t;
  * @note The file must be a regular file or a block device. Any other type of
  *       file, such as a directory, pipe, socket, or character device, is
  *       rejected with `hipFileInvalidFileType`.
+ *
+ * @note The file must not be open with `O_APPEND`, whatever its access mode,
+ *       because Linux writes to an `O_APPEND` file at its end rather than at
+ *       the offset requested. Such a file is rejected with
+ *       `hipFileInvalidFileOpenFlag`.
+ *
+ * @warning Setting `O_APPEND` on the file descriptor while the file is
+ *          registered, such as with `fcntl(F_SETFL)`, is an error. hipFile
+ *          only checks for `O_APPEND` when the file is registered, so it
+ *          won't report the error, and writes can go to the end of the file
+ *          rather than to the offset requested. `O_APPEND` belongs to the
+ *          open file description, so this includes setting it through
+ *          another descriptor that shares it, such as one made with `dup()`
+ *          or inherited by a child process. Deregister the file first.
  *
  * @param [out] fh    \hipfile_handle_param
  * @param [in]  descr Parameters for opening the file
@@ -771,7 +799,12 @@ hipFileError_t hipFileBatchIOSetUp(hipFileBatchHandle_t *batch_idp, unsigned max
  * @ingroup batch
  *
  * @param [in]     batch_idp     \batch_handle_param
- * @param [in]     nr            Number of batch IO requests to submit
+ * @param [in]     nr            Number of batch IO requests to submit. Together with the
+ *                               requests already submitted whose events have not been
+ *                               returned by hipFileBatchIOGetStatus(), this cannot exceed
+ *                               the `max_nr` passed to hipFileBatchIOSetUp(); otherwise,
+ *                               no request is submitted and the call returns
+ *                               `hipFileBatchFull`.
  * @param [in]     iocbp         An array of `nr` batch IO requests to submit to the GPU.
  *                               Data will be read into or written from the buffer specified in
  *                               each request.
@@ -869,7 +902,7 @@ void hipFileBatchIODestroy(hipFileBatchHandle_t batch_idp);
  *       holds the number of bytes read, or a negative value if the read failed.
  *       Keep `size_p`, `file_offset_p`, `buffer_offset_p`, and `bytes_read_p`
  *       valid until then. If the call returns an error, nothing was queued.
- * @note `hipStreamPerThread` is synchronous too. Async I/O on any other
+ * @note `hipStreamPerThread` and `hipStreamLegacy` are synchronous too. Async I/O on any other
  *       unregistered stream runs without registering it; registering a stream with
  *       `hipFileStreamRegister()` is optional and only improves performance.
  * @note hipFile reserves the device's greatest stream priority for its fallback
@@ -904,7 +937,7 @@ hipFileError_t hipFileReadAsync(hipFileHandle_t fh, void *buffer_base, size_t *s
  *       holds the number of bytes written, or a negative value if the write failed.
  *       Keep `size_p`, `file_offset_p`, `buffer_offset_p`, and `bytes_written_p`
  *       valid until then. If the call returns an error, nothing was queued.
- * @note `hipStreamPerThread` is synchronous too. Async I/O on any other
+ * @note `hipStreamPerThread` and `hipStreamLegacy` are synchronous too. Async I/O on any other
  *       unregistered stream runs without registering it; registering a stream with
  *       `hipFileStreamRegister()` is optional and only improves performance.
  * @note hipFile reserves the device's greatest stream priority for its fallback
@@ -930,8 +963,8 @@ hipFileError_t hipFileWriteAsync(hipFileHandle_t fh, void *buffer_base, size_t *
  *
  * @note Registration is an optional optimization: asynchronous I/O on an
  *       unregistered stream runs without registering it, on a slower path.
- *       Registering the default stream (a NULL handle or `hipStreamPerThread`)
- *       does nothing and returns success.
+ *       Registering the default stream (a NULL handle, `hipStreamPerThread`, or
+ *       `hipStreamLegacy`) does nothing and returns success.
  * @note hipFile reserves the device's greatest stream priority for its fallback
  *       I/O. Registering a stream created at that priority returns
  *       `hipFileInvalidValue`, unless the device has only one priority level.
@@ -956,8 +989,8 @@ hipFileError_t hipFileStreamRegister(hipStream_t stream, unsigned flags);
  *       while another stream on the same device is blocked, since the `hipFree`
  *       call will hang until that stream unblocks.
  *       Don't submit I/O to a stream while it is being deregistered. Deregistering
- *       the default stream (a NULL handle or `hipStreamPerThread`) does nothing and
- *       returns success.
+ *       the default stream (a NULL handle, `hipStreamPerThread`, or `hipStreamLegacy`)
+ *       does nothing and returns success.
  *
  * @return \hipfile_error_return
  */

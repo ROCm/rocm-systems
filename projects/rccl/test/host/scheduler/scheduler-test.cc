@@ -2022,6 +2022,42 @@ TEST_F(SchedulerMicrotest, MakeSymmetricTaskList_TuningInput_InPlace_AllGatherFr
   EXPECT_EQ(tunedInPlace(2, {2, 2}), 0) << "a batch of two in-place AllGathers is never tuned as in place";
 }
 
+// The symmetric kernels read the multimem flag through symkState.hasLsaMultimem, so only the transport flag may reach
+// the general-kernel fallback's tuning input here.
+TEST_F(SchedulerMicrotest, MakeSymmetricTaskList_TuningInput_NvlsSupport_GatedByTheNvlsHostModeTransportFlagOnly) {
+  struct Case {
+    int nvlsHostMode;
+    int expectedWhenCommSupportsNvls;
+  };
+  const Case cases[] = {{ncclNvlsHostModeEnable, 1},
+                        {ncclNvlsHostModeDisableTransport, 0},
+                        {ncclNvlsHostModeDisableSymmetricMultimem, 1},
+                        {ncclNvlsHostModeDisableTransport | ncclNvlsHostModeDisableSymmetricMultimem, 0},
+                        {ncclNvlsHostModeDisable, 0}};
+  for (const Case& c : cases) {
+    // Without NVLS hardware (always the case on AMD) no mode may switch NVLS on.
+    for (int commNvlsSupport : {0, 1}) {
+      MakeSymmetricTaskList_Scene scene;
+      ncclTaskColl task = MakeSymmetricTaskList_MakeTask(scene, ncclFuncBroadcast, ncclInt32);
+      task.opDev.op = ncclDevSum;  // ncclNvlsSupported(ncclDevSum, ncclInt32) == true, so only the comm side can say no
+      scene.comm->nvlsSupport = commNvlsSupport;
+      scene.comm->config.nvlsHostMode = c.nvlsHostMode;
+
+      int capturedNvlsSupport = -1;
+      ScopedHook tuningHook(g_tuningCompute, [&](struct ncclTuningInput_t* input, struct ncclTuningResult_t*) {
+        capturedNvlsSupport = input->nvlsSupport;
+        return ncclSuccess;
+      });
+      struct ncclTaskColl* remainTasksHead = nullptr;
+
+      EXPECT_EQ(ncclMakeSymmetricTaskList(scene.comm.get(), &task, nullptr, &remainTasksHead, &scene.needGenkDevComm),
+                ncclSuccess);
+      EXPECT_EQ(commNvlsSupport ? c.expectedWhenCommSupportsNvls : 0, capturedNvlsSupport)
+        << "nvlsHostMode = " << c.nvlsHostMode << " comm nvlsSupport = " << commNvlsSupport;
+    }
+  }
+}
+
 TEST_F(SchedulerMicrotest, MakeSymmetricTaskList_TuningInput_CollNetSupportAndRegBuff_WiredFromTheirOwnFakes) {
   MakeSymmetricTaskList_Scene scene;
   ncclTaskColl task = MakeSymmetricTaskList_MakeTask(scene);
@@ -2629,6 +2665,17 @@ TEST_F(SchedulerMicrotest, SymmetricTaskScheduler_KernelIndex_NonZero_SelectsTha
   EXPECT_EQ(ncclSymmetricTaskScheduler(scene.comm.get(), &scene.symTaskQueue, scene.plan.get()), ncclSuccess);
   EXPECT_EQ(scene.plan->kernelFn, static_cast<void*>(&slotThreeFn));
   EXPECT_EQ(scene.plan->kernelDynSmem, 555);
+}
+
+// NCCL 2.32.6: a kernel with no table entry for this op and type is an internal error, not a read before the tables.
+TEST_F(SchedulerMicrotest, SymmetricTaskScheduler_KernelIndex_Negative_ReturnsInternalError) {
+  SymmetricTaskScheduler_Scene scene;
+  ScopedHook kernelIndexHook(g_symkGetKernelIndex, [](ncclSymkKernelId, int, ncclDataType_t) { return -1; });
+  ncclTaskColl task = SymmetricTaskScheduler_MakeTask();
+  ncclIntruQueueEnqueue(&scene.symTaskQueue, &task);
+  EXPECT_EQ(ncclSymmetricTaskScheduler(scene.comm.get(), &scene.symTaskQueue, scene.plan.get()), ncclInternalError);
+  EXPECT_EQ(kernelIndexHook.calls, 1);
+  EXPECT_EQ(scene.plan->kernelFn, nullptr);
 }
 
 TEST_F(SchedulerMicrotest, SymmetricTaskScheduler_ProfilingRequested_FalseWhenPluginNotLoaded) {

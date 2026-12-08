@@ -2873,6 +2873,46 @@ TEST_P(CuFactoryTest, WorkgroupAdmissionTracksResidentSlotsAcrossFailureAndReuse
   EXPECT_TRUE(cu->can_accept_workgroup(4, 60 * 1024));
 }
 
+TEST_P(CuFactoryTest, WorkgroupWaveReservationReportsTheClaimedSlotsInOrder) {
+  amdgpu::GpuMemory memory("reservation_memory");
+  amdgpu::L2Cache l2("reservation_l2");
+  amdgpu::ComputeUnitCore::Config config{};
+  config.arch = GetParam();
+  config.num_wf_slots = 4;
+  config.sgprs_per_wf = 106;
+  config.vgprs_per_wf = 32;
+  config.lds_size_kb = 64;
+  auto cu = amdgpu::ComputeUnitCore::create("reservation_cu", config, &memory, &l2);
+  ASSERT_NE(cu, nullptr);
+  auto *resident = cu->dispatch_wf_at(1, 0, 0, 106, 32);
+  ASSERT_NE(resident, nullptr);
+  resident->set_debug_halted(true);
+  std::vector<uint32_t> observed;
+  cu->set_wave_reservation_handler([&](const auto &wf) { observed.push_back(wf.wf_id()); });
+
+  // The scratch prefix excludes slot 3. Only release the successfully
+  // reserved prefix after this incomplete placement.
+  cu->set_scratch_slots_per_cu(3);
+  std::array<amdgpu::Wavefront *, 3> waves{};
+  ASSERT_EQ(cu->dispatch_wfs(waves, 1, 0, 106, 32, 0, 3), 2u);
+  ASSERT_EQ(observed, (std::vector<uint32_t>{0, 2}));
+  EXPECT_EQ(waves[2], nullptr);
+  cu->free_wavefront_resources(*waves[0]);
+  cu->free_wavefront_resources(*waves[1]);
+  EXPECT_TRUE(cu->has_active_wfs());
+  EXPECT_FALSE(cu->has_runnable_wfs());
+
+  observed.clear();
+  ASSERT_EQ(cu->dispatch_wfs(waves, 2, 0, 106, 32, 0, UINT32_MAX), 3u);
+  ASSERT_EQ(observed, (std::vector<uint32_t>{0, 2, 3}));
+  for (size_t i = 0; i < waves.size(); ++i) {
+    EXPECT_EQ(waves[i]->wf_id(), observed[i]);
+    cu->free_wavefront_resources(*waves[i]);
+  }
+  cu->free_wavefront_resources(*resident);
+  EXPECT_FALSE(cu->has_active_wfs());
+}
+
 TEST_P(CuFactoryTest, WorkgroupAdmissionRetainsScratchPrefixAndScoreboardBounds) {
   amdgpu::GpuMemory memory("scratch_admission_memory");
   amdgpu::L2Cache l2("scratch_admission_l2");
@@ -2894,6 +2934,18 @@ TEST_P(CuFactoryTest, WorkgroupAdmissionRetainsScratchPrefixAndScoreboardBounds)
   EXPECT_TRUE(cu->can_accept_workgroup(3));
   EXPECT_FALSE(cu->can_accept_workgroup(1, 0, 1));
   first->halt();
+  // Keep a paused resident above the scratch prefix while the lower slot
+  // retires and is reused. The resident count alone cannot locate this hole.
+  auto *upper = cu->dispatch_wf_at(1, 1, 0, 106, 32, 0);
+  ASSERT_NE(upper, nullptr);
+  upper->set_debug_halted(true);
+  ASSERT_EQ(cu->dispatch_wf(2, 0, 106, 32, 0, 1), first);
+  EXPECT_EQ(cu->dispatch_wf(3, 0, 106, 32, 0, 1), nullptr);
+  first->halt();
+  ASSERT_EQ(cu->dispatch_wf(4, 0, 106, 32, 0, 1), first);
+  first->halt();
+  upper->halt();
+
   // Even UINT32_MAX is an exclusive physical scoreboard bound.
   cu->set_shader_engine_location(0, UINT32_MAX - 1);
   EXPECT_TRUE(cu->can_accept_workgroup(1));
@@ -4677,8 +4729,8 @@ template <typename Traits> void generated_vop2_dpp_carry_masks() {
       EXPECT_EQ(cu->read_vgpr(vbase + kDst, 1), kSentinel);
       EXPECT_EQ(wf->vcc(), 0u);
     } else {
-      // CDNA4 is Wave64-only. Verify that source suppression and legacy
-      // inactive-source reads work in upper rows with sparse EXEC/VCC masks.
+      // CDNA4 is Wave64-only. Verify OOB and inactive-source BOUND_CTRL rules
+      // plus active-source reads in upper rows.
       constexpr uint32_t kUpperRowFirstLane = 48;
       fill_vgprs(0, 0);
       wf->set_exec(1ULL << kUpperRowFirstLane);
@@ -4692,9 +4744,26 @@ template <typename Traits> void generated_vop2_dpp_carry_masks() {
       cu->write_vgpr(vbase + kSrc0, kUpperRowFirstLane, 0xFFFFFFFFu);
       cu->write_vgpr(vbase + kSrc1, kUpperRowFirstLane + 1, 1);
       wf->set_exec(1ULL << (kUpperRowFirstLane + 1));
+      wf->set_vcc(1ULL << (kUpperRowFirstLane + 1));
+      auto upper_inactive_bc0_raw = make_raw();
+      execute(upper_inactive_bc0_raw);
+      EXPECT_EQ(cu->read_vgpr(vbase + kDst, kUpperRowFirstLane + 1), kSentinel);
+      EXPECT_EQ(wf->vcc(), 1ULL << (kUpperRowFirstLane + 1));
+
+      auto upper_inactive_bc1_raw = make_raw();
+      upper_inactive_bc1_raw.bound_ctrl = 1;
+      execute(upper_inactive_bc1_raw);
+      EXPECT_EQ(cu->read_vgpr(vbase + kDst, kUpperRowFirstLane + 1), 1u);
+      EXPECT_EQ(wf->vcc(), 0u);
+
+      fill_vgprs(0, 0);
+      cu->write_vgpr(vbase + kSrc0, kUpperRowFirstLane, 0xFFFFFFFFu);
+      cu->write_vgpr(vbase + kSrc1, kUpperRowFirstLane + 1, 1);
+      wf->set_exec((1ULL << kUpperRowFirstLane) | (1ULL << (kUpperRowFirstLane + 1)));
       wf->set_vcc(0);
       auto upper_valid_raw = make_raw();
       execute(upper_valid_raw);
+      EXPECT_EQ(cu->read_vgpr(vbase + kDst, kUpperRowFirstLane), kSentinel);
       EXPECT_EQ(cu->read_vgpr(vbase + kDst, kUpperRowFirstLane + 1), 0u);
       EXPECT_EQ(wf->vcc(), 1ULL << (kUpperRowFirstLane + 1));
     }
@@ -6161,6 +6230,48 @@ TEST(ExecMaskTest, RdnaGeneratedVcmpxWave32PreservesExecHi) {
   wave32_generated_vcmpx_preserves_exec_hi<Rdna3_5DppTraits>();
   wave32_generated_vcmpx_preserves_exec_hi<Rdna4DppTraits>();
   wave32_generated_vcmpx_preserves_exec_hi<Gfx1250DppTraits>();
+}
+
+TEST(DppPermuteTest, Rdna1AndRdna2QuadComparesMatchHardware) {
+  for (auto arch : {IsaFamily::Rdna1, IsaFamily::Rdna2}) {
+    for (uint32_t width : {32u, 64u}) {
+      SCOPED_TRACE(::testing::Message() << arch << " wave" << width);
+      amdgpu::GpuMemory memory("memory");
+      amdgpu::L2Cache l2("l2");
+      amdgpu::ComputeUnitCore::Config config{};
+      config.arch = arch;
+      config.num_wf_slots = 1;
+      config.sgprs_per_wf = 128;
+      config.vgprs_per_wf = 32;
+      config.lds_size_kb = 64;
+      auto cu = amdgpu::ComputeUnitCore::create("cu", config, &memory, &l2);
+      ASSERT_NE(cu, nullptr);
+      auto *wave = cu->dispatch_wf(0, 0, 32, 8, width);
+      ASSERT_NE(wave, nullptr);
+      const auto base = wave->vgpr_alloc().base;
+      for (unsigned lane = 0; lane < width; ++lane) {
+        cu->write_vgpr(base, lane, lane);
+        cu->write_vgpr(base + 1, lane, lane ^ (lane >> 5));
+        // Different high words detect a compare that accidentally consumes all 32 bits.
+        cu->write_vgpr(base + 3, lane, 0x10000u | lane);
+        cu->write_vgpr(base + 5, lane, 0x20000u | (lane & ~3u) | (lane >> 5));
+      }
+      auto decoder = Decoder::create(arch);
+      auto check = [&](std::array<uint32_t, 2> words, uint64_t expected) {
+        EXPECT_TRUE(decoder->decode_window(std::span(words).first(1)).failed());
+        auto inst = decoder->decode_window(words);
+        ASSERT_TRUE(inst.succeeded());
+        wave->set_vcc_raw(0xa5a55a5a5a5aa5a5ULL);
+        ASSERT_TRUE(cu->execute_instruction(inst.value().get(), *wave).succeeded());
+        EXPECT_EQ(wave->vcc_mask(), expected & util::mask<uint64_t>(width));
+      };
+      check({0x7d0a02fa, 0xff0c0000}, 0xddddddddeeeeeeeeULL); // i32, quad_perm:[0,0,0,0]
+      check({0x7d1a0afa, 0xff0c1b03}, 0xbbbbbbbb77777777ULL); // i16, quad_perm:[3,2,1,0]
+      // A row shift and a DPP8 marker are outside the qualified forms.
+      EXPECT_TRUE(decoder->decode_window(std::array{0x7d0a02fau, 0xff0d0100u}).failed());
+      EXPECT_TRUE(decoder->decode_window(std::array{0x7d0a02e9u, 0xff0c0000u}).failed());
+    }
+  }
 }
 
 TEST(DppPermuteTest, Rdna1VopcDppRejectsUnsupported) {

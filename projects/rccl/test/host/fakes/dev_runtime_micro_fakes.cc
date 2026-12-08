@@ -371,6 +371,26 @@ ncclResult_t ncclGinRegister(struct ncclComm* comm, void* addr, size_t size,
   return g_devrGinRegister(comm, addr, size, hostWins, devWins, ginWinGenerations, winFlags, multiSegment, memType);
 }
 
+static ncclResult_t DefaultGinRegisterMultiSeg(struct ncclComm* comm, void* addr, size_t size,
+                                               void* hostWins[NCCL_GIN_MAX_CONNECTIONS],
+                                               ncclGinWindow_t devWins[NCCL_GIN_MAX_CONNECTIONS],
+                                               uint32_t gens[NCCL_GIN_MAX_ACTIVE_BACKENDS], int winFlags,
+                                               bool multiSegment, int memType) {
+  return g_devrGinRegister(comm, addr, size, hostWins, devWins, gens, winFlags, multiSegment, memType);
+}
+std::function<ncclResult_t(struct ncclComm*, void*, size_t, void*[NCCL_GIN_MAX_CONNECTIONS],
+                           ncclGinWindow_t[NCCL_GIN_MAX_CONNECTIONS], uint32_t[NCCL_GIN_MAX_ACTIVE_BACKENDS], int,
+                           bool, int)>
+    g_devrGinRegisterMultiSeg = DefaultGinRegisterMultiSeg;
+
+ncclResult_t rcclGinRegisterMultiSeg(struct ncclComm* comm, void* addr, size_t size,
+                                     void* hostWins[NCCL_GIN_MAX_CONNECTIONS],
+                                     ncclGinWindow_t devWins[NCCL_GIN_MAX_CONNECTIONS],
+                                     uint32_t ginWinGenerations[NCCL_GIN_MAX_ACTIVE_BACKENDS], int winFlags,
+                                     int memType) {
+  return g_devrGinRegisterMultiSeg(comm, addr, size, hostWins, devWins, ginWinGenerations, winFlags, true, memType);
+}
+
 static ncclResult_t DefaultGinDeregister(struct ncclComm*, void*[NCCL_GIN_MAX_CONNECTIONS],
                                          uint32_t const[NCCL_GIN_MAX_ACTIVE_BACKENDS]) {
   return ncclSuccess;
@@ -402,6 +422,18 @@ std::function<ncclResult_t(struct ncclComm*, void*, size_t, void*[NCCL_GIN_MAX_C
 ncclResult_t ncclRmaProxyRegister(struct ncclComm* comm, void* addr, size_t size,
                                   void* hostWins[NCCL_GIN_MAX_CONNECTIONS]) {
   return g_devrRmaProxyRegister(comm, addr, size, hostWins);
+}
+
+static ncclResult_t DefaultRmaProxyRegisterMultiSeg(struct ncclComm* comm, void* addr, size_t size,
+                                                    void* hostWins[NCCL_GIN_MAX_CONNECTIONS]) {
+  return g_devrRmaProxyRegister(comm, addr, size, hostWins);
+}
+std::function<ncclResult_t(struct ncclComm*, void*, size_t, void*[NCCL_GIN_MAX_CONNECTIONS])>
+    g_devrRmaProxyRegisterMultiSeg = DefaultRmaProxyRegisterMultiSeg;
+
+ncclResult_t rcclRmaProxyRegisterMultiSeg(struct ncclComm* comm, void* addr, size_t size,
+                                          void* hostWins[NCCL_GIN_MAX_CONNECTIONS]) {
+  return g_devrRmaProxyRegisterMultiSeg(comm, addr, size, hostWins);
 }
 
 static ncclResult_t DefaultRmaProxyDeregister(struct ncclComm*, void*[NCCL_GIN_MAX_CONNECTIONS]) {
@@ -488,11 +520,17 @@ ASSERT_HOOK_MATCHES_PROD(g_devrComputeCftSizes, computeCftSizes);
 
 // The bind/obtain half. Every call site is guarded by a live logical-endpoint
 // id or an explicit CFT request, and a zero-initialised comm has neither, so
-// the bind/unbind fakes are link satisfiers on paths no suite in this binary
-// reaches. Success rather than ::abort() so a future CFT test fails on its own
-// assertion instead of taking the whole binary down. The two obtain fakes are
-// hookable, so a suite can observe which counted/uncounted slot is requested.
-ncclResult_t symBindTeamLe(struct ncclComm*, struct ncclDevrMemory*, ncclCftLeId) { return ncclSuccess; }
+// these are link satisfiers on paths most suites never reach. Success rather
+// than ::abort() so a CFT test fails on its own assertion instead of taking the
+// whole binary down. symBindTeamLe is a seam (g_devrSymBindTeamLe) so
+// SymMemoryObtainCftTest can see which endpoints symMemoryObtain binds.
+static ncclResult_t DefaultSymBindTeamLe(struct ncclComm*, struct ncclDevrMemory*, ncclCftLeId) { return ncclSuccess; }
+std::function<ncclResult_t(struct ncclComm*, struct ncclDevrMemory*, ncclCftLeId)> g_devrSymBindTeamLe =
+    DefaultSymBindTeamLe;
+ncclResult_t symBindTeamLe(struct ncclComm* comm, struct ncclDevrMemory* mem, ncclCftLeId le) {
+  return g_devrSymBindTeamLe(comm, mem, le);
+}
+ASSERT_HOOK_MATCHES_PROD(g_devrSymBindTeamLe, symBindTeamLe);
 ncclResult_t symUnbindTeamLe(struct ncclComm*, struct ncclDevrMemory*, ncclCftLeId) { return ncclSuccess; }
 static ncclResult_t DefaultSymTeamObtainLe(struct ncclComm*, struct ncclDevrTeam*, struct ncclDevrState*, bool*,
                                            bool) {
@@ -571,9 +609,11 @@ void ResetDevRuntimeMicroFakes() {
   g_devrGinDevCommFree                          = DefaultGinDevCommFree;
   ResetMgmtTaskEnqFakes();
   g_devrGinRegister                             = DefaultGinRegister;
+  g_devrGinRegisterMultiSeg                     = DefaultGinRegisterMultiSeg;
   g_devrGinDeregister                           = DefaultGinDeregister;
   g_devrRmaProxyConnectOnce                     = DefaultRmaProxyConnectOnce;
   g_devrRmaProxyRegister                        = DefaultRmaProxyRegister;
+  g_devrRmaProxyRegisterMultiSeg                = DefaultRmaProxyRegisterMultiSeg;
   g_devrSpaceAlloc                              = DefaultSpaceAlloc;
   g_devrSpaceFree                               = DefaultSpaceFree;
   g_devrPopulateSegmentSizes                = DefaultPopulateSegmentSizes;
@@ -586,6 +626,7 @@ void ResetDevRuntimeMicroFakes() {
   g_devrNcclCommWindowDeregister                = DefaultCommWindowDeregister;
   ResetNcclDeviceCoreFakes();
   g_devrComputeCftSizes                         = DefaultComputeCftSizes;
+  g_devrSymBindTeamLe                           = DefaultSymBindTeamLe;
   g_devrSymTeamObtainUcLe                       = DefaultSymTeamObtainLe;
   g_devrSymTeamObtainMcLe                       = DefaultSymTeamObtainLe;
   g_devrNcclCommRegister                        = DefaultCommRegister;

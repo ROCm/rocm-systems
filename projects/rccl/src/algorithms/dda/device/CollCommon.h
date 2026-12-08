@@ -231,10 +231,17 @@ inline bool ddaAlltoAllSingleBlockGrid(size_t count, int typeSize) {
 }
 
 // copyFromSrcToDest loads user buffers as uint4, so both pointers have to be
-// 16-byte aligned. Shared by the IPC eligibility checks.
+// 16-byte aligned. Shared by the IPC eligibility checks, and by the fabric LL128
+// launchers to pick their kernels' user-buffer access (never their eligibility).
 inline bool ddaUserBuffers16ByteAligned(const void* sendbuff, const void* recvbuff) {
   return (reinterpret_cast<uintptr_t>(sendbuff) % 16) == 0 &&
          (reinterpret_cast<uintptr_t>(recvbuff) % 16) == 0;
+}
+
+// Picks this rank's aligned or any-address user-buffer instance; both use the same wire format.
+template <typename Pick>
+inline auto ddaPickAligned(bool aligned, Pick pick) {
+  return aligned ? pick(std::true_type{}) : pick(std::false_type{});
 }
 
 // Reduce-scatter IPC copies each shard inside the kernel at or below this size.
@@ -253,6 +260,12 @@ inline DdaRsIpcStaging ddaReduceScatterIpcStaging(size_t recvcount, int typeSize
     return DdaRsIpcStaging::InKernel;
   }
   return DdaRsIpcStaging::HostPreCopy;
+}
+
+// True when the DDA IPC AllReduce tree kernel copies sendbuff itself.
+// 0 keeps every tree on the host copy.
+inline bool ddaAllReduceTreeIpcStagesInKernel(size_t bytes, size_t kernelCopyMaxBytes) {
+  return bytes <= kernelCopyMaxBytes;
 }
 
 constexpr uint32_t calcBlockCount(size_t numThreads, size_t threadsPerBlock, size_t maxBlocks) {

@@ -252,8 +252,8 @@ TEST(ConversionGfx1250WidenLooseOnly, Bf8NanCode0x7dAndPackedStrictRejection) {
         d1[lane] = 0xdeadbeefU;
       }
     };
-    for (uint64_t strict : {RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS,
-                            RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL}) {
+    for (uint64_t strict : {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                            RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
       reset_dst();
       EXPECT_EQ(rj_arith_v_cvt_f32_bf8_w32_gfx1250(cpu | strict, ~0U, 0, d, &a),
                 RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
