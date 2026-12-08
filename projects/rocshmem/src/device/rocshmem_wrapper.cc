@@ -51,9 +51,6 @@
 #define ROCSHMEM_DEVICE_API \
   __device__ __attribute__((visibility("default")))
 
-#define ROCSHMEM_WRAP_DEFAULTS \
-  rocshmem::ROCSHMEM_CTX_DEFAULT, rocshmem::device::ROCSHMEM_TEAM_WORLD
-
 // Forward declarations for tile API namespace functions (implemented in rocshmem_tile_gpu.cpp)
 namespace rocshmem {
   // RMA PUT
@@ -679,7 +676,8 @@ WRAP_WAIT(uint64_t, uint64)
   ROCSHMEM_DEVICE_API int rocshmem_##TNAME##_##OP##_reduce_wg(                 \
       T *dest, const T *source, int nreduce) {                                 \
     return rocshmem::rocshmem_ctx_##TNAME##_##OP##_reduce_wg(                  \
-        ROCSHMEM_WRAP_DEFAULTS, dest, source, nreduce);                        \
+        rocshmem::ROCSHMEM_CTX_DEFAULT, rocshmem::device::ROCSHMEM_TEAM_WORLD, \
+        dest, source, nreduce);                                                \
   }
 
 #define WRAP_REDUCE_ARITH(T, TNAME)                                            \
@@ -828,11 +826,12 @@ ROCSHMEM_DEVICE_API int rocshmem_tile_broadcast_wg(
 }
 
 // Collective - Alltoall (typed wg)
-#define ROCSHMEM_ALLTOALL_WG_WRAPPER(TNAME, T)                              \
-ROCSHMEM_DEVICE_API void rocshmem_##TNAME##_alltoall_wg(                    \
-    T *dest, const T *source, int nelems) {                                 \
-  rocshmem_ctx_##TNAME##_alltoall_wg(                                       \
-      ROCSHMEM_WRAP_DEFAULTS, dest, source, nelems);                        \
+#define ROCSHMEM_ALLTOALL_WG_WRAPPER(TNAME, T)                               \
+ROCSHMEM_DEVICE_API void rocshmem_##TNAME##_alltoall_wg(                     \
+    T *dest, const T *source, int nelems) {                                  \
+  rocshmem_ctx_##TNAME##_alltoall_wg(                                        \
+      rocshmem::ROCSHMEM_CTX_DEFAULT, rocshmem::device::ROCSHMEM_TEAM_WORLD, \
+      dest, source, nelems);                                                 \
 }
 
 ROCSHMEM_ALLTOALL_WG_WRAPPER(float,     float)
@@ -851,11 +850,12 @@ ROCSHMEM_ALLTOALL_WG_WRAPPER(ulonglong, unsigned long long)
 #undef ROCSHMEM_ALLTOALL_WG_WRAPPER
 
 // Collective - Alltoall (typed wave)
-#define ROCSHMEM_ALLTOALL_WAVE_WRAPPER(TNAME, T)                            \
-ROCSHMEM_DEVICE_API int rocshmem_##TNAME##_alltoall_wave(                   \
-    T *dest, const T *source, int nelems) {                                 \
-  return rocshmem_ctx_##TNAME##_alltoall_wave(                              \
-      ROCSHMEM_WRAP_DEFAULTS, dest, source, nelems);                        \
+#define ROCSHMEM_ALLTOALL_WAVE_WRAPPER(TNAME, T)                             \
+ROCSHMEM_DEVICE_API int rocshmem_##TNAME##_alltoall_wave(                    \
+    T *dest, const T *source, int nelems) {                                  \
+  return rocshmem_ctx_##TNAME##_alltoall_wave(                               \
+      rocshmem::ROCSHMEM_CTX_DEFAULT, rocshmem::device::ROCSHMEM_TEAM_WORLD, \
+      dest, source, nelems);                                                 \
 }
 
 ROCSHMEM_ALLTOALL_WAVE_WRAPPER(float,     float)
@@ -884,23 +884,26 @@ ROCSHMEM_DEVICE_API void rocshmem_ctx_alltoallmem_wg(
 ROCSHMEM_DEVICE_API void rocshmem_alltoallmem_wg(
     void *dest, const void *source, int nelems) {
   rocshmem::rocshmem_ctx_alltoallmem_wg(
-      ROCSHMEM_WRAP_DEFAULTS, dest, source, nelems);
+      rocshmem::ROCSHMEM_CTX_DEFAULT, rocshmem::device::ROCSHMEM_TEAM_WORLD,
+      dest, source, nelems);
 }
 
 // Collective - Alltoall (untyped mem wave, default ctx)
 ROCSHMEM_DEVICE_API int rocshmem_alltoallmem_wave(
     void *dest, const void *source, int nelems) {
   return rocshmem::rocshmem_ctx_alltoallmem_wave(
-      ROCSHMEM_WRAP_DEFAULTS, dest, source, nelems);
+      rocshmem::ROCSHMEM_CTX_DEFAULT, rocshmem::device::ROCSHMEM_TEAM_WORLD,
+      dest, source, nelems);
 }
 
 // Collective - Broadcast (typed wg, default ctx)
-#define ROCSHMEM_BROADCAST_WG_WRAPPER(TNAME, T)                             \
-ROCSHMEM_DEVICE_API void rocshmem_##TNAME##_broadcast_wg(                   \
-    T *dest, const T *source, int nelems,                                   \
-    int pe_root) {                                                          \
-  rocshmem_ctx_##TNAME##_broadcast_wg(                                      \
-      ROCSHMEM_WRAP_DEFAULTS, dest, source, nelems, pe_root);               \
+#define ROCSHMEM_BROADCAST_WG_WRAPPER(TNAME, T)                              \
+ROCSHMEM_DEVICE_API void rocshmem_##TNAME##_broadcast_wg(                    \
+    T *dest, const T *source, int nelems,                                    \
+    int pe_root) {                                                           \
+  rocshmem_ctx_##TNAME##_broadcast_wg(                                       \
+      rocshmem::ROCSHMEM_CTX_DEFAULT, rocshmem::device::ROCSHMEM_TEAM_WORLD, \
+      dest, source, nelems, pe_root);                                        \
 }
 
 ROCSHMEM_BROADCAST_WG_WRAPPER(float,     float)
@@ -919,12 +922,13 @@ ROCSHMEM_BROADCAST_WG_WRAPPER(ulonglong, unsigned long long)
 #undef ROCSHMEM_BROADCAST_WG_WRAPPER
 
 // Collective - Broadcast (typed wave, default ctx)
-#define ROCSHMEM_BROADCAST_WAVE_WRAPPER(TNAME, T)                           \
-ROCSHMEM_DEVICE_API int rocshmem_##TNAME##_broadcast_wave(                  \
-    T *dest, const T *source, int nelems,                                   \
-    int pe_root) {                                                          \
-  return rocshmem_ctx_##TNAME##_broadcast_wave(                             \
-      ROCSHMEM_WRAP_DEFAULTS, dest, source, nelems, pe_root);               \
+#define ROCSHMEM_BROADCAST_WAVE_WRAPPER(TNAME, T)                            \
+ROCSHMEM_DEVICE_API int rocshmem_##TNAME##_broadcast_wave(                   \
+    T *dest, const T *source, int nelems,                                    \
+    int pe_root) {                                                           \
+  return rocshmem_ctx_##TNAME##_broadcast_wave(                              \
+      rocshmem::ROCSHMEM_CTX_DEFAULT, rocshmem::device::ROCSHMEM_TEAM_WORLD, \
+      dest, source, nelems, pe_root);                                        \
 }
 
 ROCSHMEM_BROADCAST_WAVE_WRAPPER(float,     float)
@@ -954,7 +958,8 @@ ROCSHMEM_DEVICE_API void rocshmem_broadcastmem_wg(
     void *dest, const void *source, int nelems,
     int PE_root) {
   rocshmem::rocshmem_ctx_broadcastmem_wg(
-      ROCSHMEM_WRAP_DEFAULTS, dest, source, nelems, PE_root);
+      rocshmem::ROCSHMEM_CTX_DEFAULT, rocshmem::device::ROCSHMEM_TEAM_WORLD,
+      dest, source, nelems, PE_root);
 }
 
 // Collective - Broadcast (untyped mem wave, default ctx)
@@ -962,7 +967,8 @@ ROCSHMEM_DEVICE_API int rocshmem_broadcastmem_wave(
     void *dest, const void *source, int nelems,
     int PE_root) {
   return rocshmem::rocshmem_ctx_broadcastmem_wave(
-      ROCSHMEM_WRAP_DEFAULTS, dest, source, nelems, PE_root);
+      rocshmem::ROCSHMEM_CTX_DEFAULT, rocshmem::device::ROCSHMEM_TEAM_WORLD,
+      dest, source, nelems, PE_root);
 }
 
 // Collective - SUM Reduce
