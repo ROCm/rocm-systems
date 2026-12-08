@@ -19,7 +19,8 @@
 namespace {
 
 // Check policy forwarding, masks, aliases and statuses without duplicating the model tests.
-template <int Lanes, typename Call> void check_inherited(Call call, Call reference) {
+template <int Lanes, bool InheritsSqrtStatus = false, typename Call>
+void check_inherited(Call call, Call reference) {
   using namespace rocjitsu::arith::test;
   using Mask = std::conditional_t<Lanes == 32, uint32_t, uint64_t>;
   Registers<2, Lanes> input;
@@ -54,9 +55,11 @@ template <int Lanes, typename Call> void check_inherited(Call call, Call referen
               EXPECT_EQ(call(flags, Mask(0), mode, nullptr, nullptr, nullptr), result);
               continue;
             }
+            // Only SQRT shares its inherited exception policy. CDNA keeps the other SFUs silent.
+            uint32_t reference_state = expected_state;
             ASSERT_EQ(result, reference(flags, exec_mask, mode, expected.v + aliasing_offset,
-                                        expected.v, &expected_state));
-            EXPECT_EQ(state, expected_state);
+                                        expected.v, &reference_state));
+            EXPECT_EQ(state, InheritsSqrtStatus ? reference_state : expected_state);
             for (int reg = 0; reg < 2; ++reg) {
               for (int lane = 0; lane < Lanes; ++lane) {
                 EXPECT_EQ(actual.v[reg][lane], expected.v[reg][lane])
@@ -165,9 +168,9 @@ TEST(CdnaMath, Rsq) {
 }
 
 TEST(CdnaMath, Sqrt) {
-  check_inherited<32>(rj_arith_v_sqrt_f32_w32_gfx942, rj_arith_v_sqrt_f32_w32);
-  check_inherited<64>(rj_arith_v_sqrt_f32_w64_gfx942, rj_arith_v_sqrt_f32_w64);
-  check_inherited<32>(rj_arith_v_sqrt_f32_w32_gfx1250, rj_arith_v_sqrt_f32_w32_gfx12);
+  check_inherited<32, true>(rj_arith_v_sqrt_f32_w32_gfx942, rj_arith_v_sqrt_f32_w32);
+  check_inherited<64, true>(rj_arith_v_sqrt_f32_w64_gfx942, rj_arith_v_sqrt_f32_w64);
+  check_inherited<32, true>(rj_arith_v_sqrt_f32_w32_gfx1250, rj_arith_v_sqrt_f32_w32_gfx12);
 }
 
 TEST(CdnaMath, Exp) {
@@ -192,6 +195,48 @@ TEST(CdnaMath, Cos) {
   check_inherited<32>(rj_arith_v_cos_f32_w32_gfx942, rj_arith_v_cos_f32_w32);
   check_inherited<64>(rj_arith_v_cos_f32_w64_gfx942, rj_arith_v_cos_f32_w64);
   check_inherited<32>(rj_arith_v_cos_f32_w32_gfx1250, rj_arith_v_cos_f32_w32_gfx12);
+}
+
+// CDNA5 does not inherit RDNA4 SFU status (#15150 section 8). With denormals preserved, +inf in
+// the only active lane leaves the guest flags unchanged; explicit mode 3 stays unsupported.
+TEST(CdnaMath, Gfx1250SinCosLeaveFpStatusUnchanged) {
+  using Call =
+      int (*)(uint64_t, uint32_t, uint64_t, uint32_t *const *, const uint32_t *const *, uint32_t *);
+  struct Case {
+    Call call;
+    uint32_t input, result;
+  };
+  const Case cases[] = {
+      {rj_arith_v_sin_f32_w32_gfx1250, 0x7f800000U, 0xffc00000U},
+      {rj_arith_v_cos_f32_w32_gfx1250, 0x7f800000U, 0xffc00000U},
+      {rj_arith_v_sin_f16_w32_gfx1250, 0x7c00U, 0xdeadfe00U},
+      {rj_arith_v_cos_f16_w32_gfx1250, 0x7c00U, 0xdeadfe00U},
+  };
+  for (uint64_t cpu : rocjitsu::arith::test::supported_cpu_levels()) {
+    for (int index = 0; index < 4; ++index) {
+      for (uint64_t semantics :
+           {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
+        SCOPED_TRACE(::testing::Message() << cpu << '/' << index << '/' << semantics);
+        uint32_t a[32] = {cases[index].input}, d[32];
+        for (uint32_t &lane : d) {
+          lane = 0xdeadbeefU;
+        }
+        const uint32_t *sources[] = {a};
+        uint32_t *destinations[] = {d};
+        uint32_t status = 0x10;
+        const int result = cases[index].call(cpu | semantics, 1, 0, destinations, sources, &status);
+        EXPECT_EQ(status, 0x10U);
+        if (semantics == RJ_ARITH_SEMANTICS_COMPATIBILITY) {
+          EXPECT_EQ(result, RJ_ARITH_SUCCESS);
+          EXPECT_EQ(d[0], cases[index].result);
+        } else {
+          EXPECT_EQ(result, RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
+          EXPECT_EQ(d[0], 0xdeadbeefU);
+        }
+        EXPECT_EQ(d[1], 0xdeadbeefU);
+      }
+    }
+  }
 }
 
 // Legacy spelling preserves the ordinary numeric and API policy.

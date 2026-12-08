@@ -1321,6 +1321,42 @@ TEST(ArithBridgeTest, Gfx1250OrdinaryAndDualFmaPreserveCompatibilityStatus) {
   }
 }
 
+// CDNA5 SIN/COS keep the pre-RDNA4 status contract (#15150 section 8): with MODE=0xf0 and +inf
+// in the only active lane, Compatibility leaves WAVE_EXCP_FLAG_USER at 0x10 and mode 3 is refused.
+TEST(ArithBridgeTest, Gfx1250SinCosLeaveUserFlagsUnchanged) {
+  struct Case {
+    uint16_t op;
+    uint32_t input, result;
+  };
+  const Case cases[] = {
+      {cdna5::kVSinF32Vop1, 0x7f800000u, 0xffc00000u},
+      {cdna5::kVCosF32Vop1, 0x7f800000u, 0xffc00000u},
+      {cdna5::kVSinF16Vop1, 0x7c00u, 0xfe00u},
+      {cdna5::kVCosF16Vop1, 0x7c00u, 0xfe00u},
+  };
+  for (auto mode :
+       {ArithmeticSemantics::Compatibility, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+    for (const Case &test : cases) {
+      BridgeFixture fixture(rocjitsu::IsaFamily::Cdna5, 32, ArithmeticPolicy{mode});
+      ASSERT_FALSE(::testing::Test::HasFatalFailure());
+      fixture.wave->set_exec(1);
+      fixture.wave->set_mode_raw(0xf0);
+      std::array<uint32_t, 2> words{};
+      words[0] = cdna5::build_vop1(test.op, {.src0 = 256, .vdst = 6})[0];
+      fixture.cu->write_vgpr(fixture.base(), 0, test.input);
+      fixture.cu->write_vgpr(fixture.base() + 6, 0, 0);
+      fixture.wave->set_trapsts(0x10);
+      auto inst = fixture.decoder->decode_window(words);
+      ASSERT_TRUE(inst.succeeded());
+      bool ok = fixture.cu->execute_instruction(inst.value().get(), *fixture.wave).succeeded();
+      EXPECT_EQ(ok, mode == ArithmeticSemantics::Compatibility) << inst.value()->mnemonic();
+      EXPECT_EQ(fixture.wave->trapsts(), 0x10u) << inst.value()->mnemonic();
+      EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 6, 0), ok ? test.result : 0u)
+          << inst.value()->mnemonic();
+    }
+  }
+}
+
 TEST(ArithBridgeTest, Gfx12ExceptionalOperandsUpdateUserFlags) {
   for (const bool report : {true, false}) {
     const util::FailureOr<ArithmeticPolicy> maybe_policy =

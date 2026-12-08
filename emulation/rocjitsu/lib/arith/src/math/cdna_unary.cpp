@@ -7,6 +7,7 @@
 
 #include "common/sdwa_dispatch.h"
 #include "common/validation.h"
+#include "math/cdna_sfu.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_math.h"
 
@@ -226,8 +227,8 @@ int rj_arith_v_sin_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask, uint64_t i
 int rj_arith_v_sin_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    uint32_t *excp_flag_user) {
-  return inherited_math(rj_arith_v_sin_f32_w32_gfx12, flags, exec_mask, instruction_flags, d, a,
-                        excp_flag_user);
+  return inherited_math(rocjitsu::arith::cdna_numeric_sfu<rj_arith_v_sin_f32_w32_gfx12>, flags,
+                        exec_mask, instruction_flags, d, a, excp_flag_user);
 }
 
 // Evaluate the inherited cos model for the selected lanes, preserving inactive outputs.
@@ -248,8 +249,8 @@ int rj_arith_v_cos_f32_w64_gfx942(uint64_t flags, uint64_t exec_mask, uint64_t i
 int rj_arith_v_cos_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                    uint32_t *const *d, const uint32_t *const *a,
                                    uint32_t *excp_flag_user) {
-  return inherited_math(rj_arith_v_cos_f32_w32_gfx12, flags, exec_mask, instruction_flags, d, a,
-                        excp_flag_user);
+  return inherited_math(rocjitsu::arith::cdna_numeric_sfu<rj_arith_v_cos_f32_w32_gfx12>, flags,
+                        exec_mask, instruction_flags, d, a, excp_flag_user);
 }
 
 // Legacy encoding retains the same model and policy as ordinary CDNA exp.
