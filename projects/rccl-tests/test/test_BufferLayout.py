@@ -19,6 +19,7 @@
 # CTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ################################################################################
 
+import csv
 import json
 import os
 import re
@@ -68,9 +69,10 @@ def find_key(node, key):
 
 @pytest.mark.parametrize("layout, register", [
     ("multiseg", "0"), ("multiseg", "1"), ("multiseg", "2"), ("elastic", "0"), ("elastic", "2")])
-def test_BufferLayoutRuns(layout, register):
+def test_BufferLayoutRuns(layout, register, tmp_path):
+    out_csv = str(tmp_path / "layout.csv")
     args = ["-g", layout_gpus, "-b", "8", "-e", "4M", "-f", "4", "-R", register,
-            "--buffer_layout", layout, "--nsegments", "4"]
+            "--buffer_layout", layout, "--nsegments", "4", "-Z", "csv", "-X", out_csv]
     if layout == "elastic":
         args += ["--host_segments", "1"]
     rc, out = run(args)
@@ -84,22 +86,29 @@ def test_BufferLayoutRuns(layout, register):
     host = "1" if layout == "elastic" else "0"
     for l in lines:
         assert re.search(r"gpu_segments %d host_segments %s " % (4 - int(host), host), l), l
-    # 2 MiB is the largest data-checked size; 4 MiB is a warm-up only.
-    seg, msg = [(int(m.group(1)), int(m.group(2))) for m in
-                (re.search(r"segment_bytes (\d+) .*message_bytes (\d+)", l) for l in lines)
-                if m and m.group(2) == str(2 << 20)][0]
-    assert msg > 3 * seg, "2 MiB does not reach the last segment"
+    # 2 MiB is the largest data-checked size; 4 MiB is a warm-up only. The result rows carry the segment size of
+    # the mapped range, the per-size lines the planned one.
+    msg = 2 << 20
+    planned = [int(m.group(1)) for m in
+               (re.search(r"segment_bytes (\d+) .*message_bytes (\d+)", l) for l in lines)
+               if m and m.group(2) == str(msg)][0]
+    with open(out_csv) as f:
+        mapped = {int(row["segmentBytes"]) for row in csv.DictReader(f) if int(row["size"]) == msg}
+    assert mapped == {planned}
+    assert msg > 3 * planned, "2 MiB does not reach the last segment"
     # What HIP reports for the mapped handles, one line per GPU: every range has 4 segments, the last one host
-    # memory for elastic.
+    # memory for elastic. With -R 1 or -R 2 every range is registered.
     backing = [l for l in out.splitlines() if l.startswith("# buffer_layout_backing ")]
     assert len(backing) == int(layout_gpus)
     for l in backing:
-        ranges, gpu, hst, last = re.search(
-            r"ranges (\d+) gpu_segments (\d+) host_segments (\d+) last_segment (\w+)$", l).groups()
+        ranges, gpu, hst, last, registered = re.search(
+            r"ranges (\d+) gpu_segments (\d+) host_segments (\d+) last_segment (\w+) registered_ranges (\d+)$",
+            l).groups()
         assert int(ranges) > 0
         assert int(gpu) == (4 - int(host)) * int(ranges), l
         assert int(hst) == int(host) * int(ranges), l
         assert last == ("host" if layout == "elastic" else "device"), l
+        assert int(registered) == (0 if register == "0" else int(ranges)), l
     assert "# Out of bounds values : 0 OK" in out
 
 

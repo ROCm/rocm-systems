@@ -1073,6 +1073,7 @@ struct LayoutBacking {
   size_t gpuSegs = 0;
   size_t hostSegs = 0;
   bool lastHost = false;
+  size_t registered = 0;  // ranges RCCL accepted for registration
 };
 
 static testResult_t allocVmmRange(size_t minBytes, void** out, LayoutBacking* backing) {
@@ -1214,7 +1215,8 @@ static testResult_t freeDefaultOne(void* ptr) {
 
 #if NCCL_VERSION_CODE >= NCCL_VERSION(2,19,0)
 static testResult_t registerLayoutBuffers(ncclComm_t comm, void* sendbuf, void* recvbuf, void* biasbuf,
-                                         size_t biasBytes, void** sendReg, void** recvReg, void** biasReg) {
+                                         size_t biasBytes, void** sendReg, void** recvReg, void** biasReg,
+                                         size_t* registered) {
   const size_t sendBytes = vmmBytes(sendbuf);
   const size_t recvBytes = vmmBytes(recvbuf);
   if (sendBytes == 0 || recvBytes == 0) {
@@ -1225,12 +1227,14 @@ static testResult_t registerLayoutBuffers(ncclComm_t comm, void* sendbuf, void* 
   if (test_ncclVersion >= NCCL_VERSION(2,27,0) && local_register == SYMMETRIC_REGISTER) {
     NCCLCHECK(ncclCommWindowRegister(comm, sendbuf, sendBytes, (ncclWindow_t*)sendReg, NCCL_WIN_COLL_SYMMETRIC));
     NCCLCHECK(ncclCommWindowRegister(comm, recvbuf, recvBytes, (ncclWindow_t*)recvReg, NCCL_WIN_COLL_SYMMETRIC));
+    *registered += 2;
     return testSuccess;
   }
 #endif
   if (local_register) {
     NCCLCHECK(ncclCommRegister(comm, sendbuf, sendBytes, sendReg));
     NCCLCHECK(ncclCommRegister(comm, recvbuf, recvBytes, recvReg));
+    *registered += 2;
     if (test_bias && biasbuf) NCCLCHECK(ncclCommRegister(comm, biasbuf, biasBytes, biasReg));
   }
   return testSuccess;
@@ -1265,15 +1269,17 @@ static testResult_t allocLayoutGpu(ncclComm_t comm, void** sendbuff, void** recv
 #if NCCL_VERSION_CODE >= NCCL_VERSION(2,19,0)
     if (sendReg && recvReg) {
       LayoutSlot& kept = pool.slots.back();
-      TESTCHECK(registerLayoutBuffers(comm, kept.send, kept.recv, nullptr, 0, &kept.sendReg, &kept.recvReg, nullptr));
+      TESTCHECK(registerLayoutBuffers(comm, kept.send, kept.recv, nullptr, 0, &kept.sendReg, &kept.recvReg, nullptr,
+                                      &backing.registered));
     }
 #else
     (void)sendReg;
     (void)recvReg;
 #endif
   }
-  printf("# buffer_layout_backing ranges %zu gpu_segments %zu host_segments %zu last_segment %s\n",
-         backing.ranges, backing.gpuSegs, backing.hostSegs, backing.lastHost ? "host" : "device");
+  printf("# buffer_layout_backing ranges %zu gpu_segments %zu host_segments %zu last_segment %s "
+         "registered_ranges %zu\n",
+         backing.ranges, backing.gpuSegs, backing.hostSegs, backing.lastHost ? "host" : "device", backing.registered);
   if (datacheck && expected) TESTCHECK(allocDefaultOne(expected, expectBytes + pad));
   if (bias && test_bias) {
     TESTCHECK(allocDefaultOne(bias, maxBytes + pad));
