@@ -69,6 +69,7 @@ RJ_DIAGNOSTIC_POP
 #include <fcntl.h>
 #include <format>
 #include <limits>
+#include <linux/fs.h>
 #include <linux/futex.h>
 #include <linux/memfd.h>
 #include <linux/sync_file.h>
@@ -3436,7 +3437,16 @@ public:
     }
     // The private fd survives a concurrent GEM_CLOSE. Finish the host syscall
     // outside fd_mutex_ so SVM publication can take the driver locks first.
-    return with_mapping([&] {
+    size_t extent = size;
+    if (flags & MAP_FIXED) {
+      const auto mapped =
+          backing->use([&](int fd) { return rocjitsu::fixed_mapping_extent(size, flags, fd); });
+      if (!mapped) {
+        return MAP_FAILED;
+      }
+      extent = mapped->length;
+    }
+    return with_mapping(extent, [&] {
       return backing->use([&](int fd) {
         // A PRIME import maps its BO backing, not the synthetic DRM file used
         // to select it. Keep dump advice in the same host mapping lock scope
@@ -6677,12 +6687,13 @@ static void *mmap_impl(void *addr, size_t length, int prot, int flags, int fd, o
         InterposerContext::DrmFileReservation held(InterposerContext::ctx, drm_file);
         if (static_cast<uint64_t>(offset) >= InterposerContext::kGemMmapOffsetBase) {
           return InterposerContext::ctx.mmap_gem(
-              drm_file, addr, length, prot, flags, offset, [&](auto &&bare_mapping_change) {
+              drm_file, addr, length, prot, flags, offset,
+              [&](size_t extent, auto &&bare_mapping_change) {
                 if (!(flags & MAP_FIXED) || !addr) {
                   return with_host_mapping_held(bare_mapping_change);
                 }
                 const std::array replaced{
-                    std::pair{reinterpret_cast<uint64_t>(addr), static_cast<uint64_t>(length)}};
+                    std::pair{reinterpret_cast<uint64_t>(addr), static_cast<uint64_t>(extent)}};
                 return with_svm_host_vma_update(replaced, MAP_FAILED, bare_mapping_change);
               });
         }
@@ -6762,11 +6773,19 @@ static void *mmap_impl(void *addr, size_t length, int prot, int flags, int fd, o
       }
     }
   }
+  size_t remote_extent = length;
+  if ((flags & MAP_FIXED) && InterposerContext::ctx.remote()) {
+    const auto extent = rocjitsu::fixed_mapping_extent(length, flags, fd);
+    if (!extent) {
+      return MAP_FAILED;
+    }
+    remote_extent = extent->length;
+  }
   if ((flags & MAP_FIXED) && addr) {
     if (auto driver = InterposerContext::ctx.driver()) {
       if (auto remote = InterposerContext::ctx.remote()) {
         const std::array replaced{
-            std::pair{reinterpret_cast<uint64_t>(addr), static_cast<uint64_t>(length)}};
+            std::pair{reinterpret_cast<uint64_t>(addr), static_cast<uint64_t>(remote_extent)}};
         void *mapped = MAP_FAILED;
         remote->run_host_vma_replacement(replaced, [&] {
           mapped =
@@ -6783,7 +6802,7 @@ static void *mmap_impl(void *addr, size_t length, int prot, int flags, int fd, o
         [&] { return rocjitsu::map_memory_backing(addr, length, prot, flags, fd, offset); });
   }
   const std::array replaced{
-      std::pair{reinterpret_cast<uint64_t>(addr), static_cast<uint64_t>(length)}};
+      std::pair{reinterpret_cast<uint64_t>(addr), static_cast<uint64_t>(remote_extent)}};
   return with_svm_host_vma_update(replaced, MAP_FAILED, [&] {
     return rocjitsu::map_memory_backing(addr, length, prot, flags, fd, offset);
   });
@@ -6851,6 +6870,67 @@ RJ_INTERPOSER_EXPORT int madvise(void *addr, size_t length, int advice) {
   return InterposerContext::real().madvise(addr, length, advice);
 }
 
+// Hugetlb VMAs can replace more than the base-page-rounded request. Transparent
+// huge pages still have base-page mapping granularity. On x86-64 the smallest
+// hugetlb mapping is 2 MiB, and its start must be aligned to that size.
+static bool may_start_hugetlb(uintptr_t address) {
+#if defined(__x86_64__)
+  return address % (2 * 1024 * 1024) == 0;
+#else
+  return address % (2 * static_cast<size_t>(::getpagesize())) == 0;
+#endif
+}
+
+static size_t host_mapping_page_size(uintptr_t address) {
+  if (!may_start_hugetlb(address)) {
+    return static_cast<size_t>(::getpagesize());
+  }
+#ifdef PROCMAP_QUERY
+  const int fd = syscall(SYS_openat, AT_FDCWD, "/proc/self/maps", O_RDONLY | O_CLOEXEC);
+  if (fd >= 0) {
+    struct procmap_query query {};
+    query.size = sizeof(query);
+    query.query_addr = address;
+    const int rc = syscall(SYS_ioctl, fd, PROCMAP_QUERY, &query);
+    syscall(SYS_close, fd);
+    if (rc == 0 && query.vma_page_size) {
+      return query.vma_page_size;
+    }
+  }
+#endif
+  // Older kernels expose the same kernel page size in smaps. Avoid the
+  // interposed procfs paths while holding the host mapping lock.
+  const int smaps = syscall(SYS_openat, AT_FDCWD, "/proc/self/smaps", O_RDONLY | O_CLOEXEC);
+  if (smaps < 0) {
+    return 0;
+  }
+  FILE *stream = ::fdopen(smaps, "r");
+  if (!stream) {
+    syscall(SYS_close, smaps);
+    return 0;
+  }
+  size_t kib = 0;
+  char line[256];
+  bool match = false;
+  while (std::fgets(line, sizeof(line), stream)) {
+    unsigned long lo, hi;
+    if (std::sscanf(line, "%lx-%lx", &lo, &hi) == 2) {
+      match = address >= lo && address < hi;
+    } else if (match && std::sscanf(line, "KernelPageSize: %zu kB", &kib) == 1) {
+      break;
+    }
+    // A long file name can span several reads. Ignore its continuation.
+    while (!std::strchr(line, '\n') && std::fgets(line, sizeof(line), stream)) {
+    }
+  }
+  std::fclose(stream);
+  if (!kib || kib > SIZE_MAX / 1024) {
+    errno = EFAULT;
+    return 0;
+  }
+  return kib * 1024;
+}
+
 /// @brief mremap moves or resizes an existing mapping, so it can pull an
 /// identity page out from under an in-flight emulated atomic exactly as munmap
 /// and mprotect can. Check both the source and any fixed destination.
@@ -6872,25 +6952,37 @@ RJ_INTERPOSER_EXPORT void *mremap(void *old_address, size_t old_size, size_t new
   const auto remap = [&] {
     return InterposerContext::real().mremap(old_address, old_size, new_size, flags, new_address);
   };
-  const size_t page = static_cast<size_t>(::getpagesize());
+  const size_t base_page = static_cast<size_t>(::getpagesize());
+  if (old_size && new_size && (old_size - 1) / base_page == (new_size - 1) / base_page &&
+      (flags == 0 || flags == MREMAP_MAYMOVE)) {
+    // The kernel still validates the request, but no mapping can change.
+    return with_host_mapping_held(remap);
+  }
+  const auto old_va = reinterpret_cast<uint64_t>(old_address);
+  const size_t page = host_mapping_page_size(old_va);
+  if (!page) {
+    return MAP_FAILED;
+  }
   if (old_size > SIZE_MAX - (page - 1) || new_size > SIZE_MAX - (page - 1)) {
     errno = EINVAL;
     return MAP_FAILED;
   }
   const size_t old_rounded = ((old_size + page - 1) / page) * page;
   const size_t new_rounded = ((new_size + page - 1) / page) * page;
-  if (old_size && old_rounded == new_rounded && (flags == 0 || flags == MREMAP_MAYMOVE)) {
-    // The kernel still validates the request, but no mapping can change.
-    return with_host_mapping_held(remap);
-  }
-  const auto old_va = reinterpret_cast<uint64_t>(old_address);
   std::array<std::pair<uint64_t, uint64_t>, 2> replaced{};
-  // A zero old_size clones a shared mapping of new_size bytes.
-  replaced[0] = {old_va, old_size ? old_rounded : new_rounded};
+  // A clone takes its file and offset from the first VMA. Adjacent
+  // source VMAs are untouched even if the clone extends beyond that VMA.
+  replaced[0] = {old_va, old_size ? old_rounded : page};
   if (flags & MREMAP_FIXED) {
     replaced[1] = {reinterpret_cast<uint64_t>(new_address), new_rounded};
   }
   return with_svm_host_vma_update(replaced, MAP_FAILED, [&] {
+    // The source could have changed since preflight. Check under the host
+    // mapping lock before letting the kernel use a different granularity.
+    if (may_start_hugetlb(old_va) && host_mapping_page_size(old_va) != page) {
+      errno = EAGAIN;
+      return MAP_FAILED;
+    }
     void *mapped = remap();
     if (mapped != MAP_FAILED) {
       replaced = {};
@@ -6926,7 +7018,52 @@ RJ_INTERPOSER_EXPORT void *shmat(int shmid, const void *addr, int flags) noexcep
   if (flags & SHM_RND) {
     base -= base % static_cast<uint64_t>(SHMLBA);
   }
-  const std::array replaced{std::pair{base, static_cast<uint64_t>(info.shm_segsz)}};
+  size_t length = info.shm_segsz;
+  const auto detach = [](void *mapping) {
+    const int error = errno;
+    with_host_mapping_held([&] { return InterposerContext::real().shmdt(mapping); });
+    errno = error;
+  };
+  std::unique_ptr<void, decltype(detach)> pin(nullptr, detach);
+  if (may_start_hugetlb(base)) {
+    // IPC_STAT omits huge-page padding. Keep the probe attached through
+    // the real shmat since shm_rmid_forced can destroy a segment at last
+    // detach. Never leave a probe in the destination during replacement.
+    const auto probe = [&]() {
+      return with_host_mapping_held(
+          [&] { return InterposerContext::real().shmat(shmid, nullptr, SHM_RDONLY); });
+    };
+    void *mapping = probe();
+    if (mapping == MAP_FAILED) {
+      return MAP_FAILED;
+    }
+    pin.reset(mapping);
+    const size_t page = host_mapping_page_size(reinterpret_cast<uintptr_t>(mapping));
+    if (!page) {
+      return MAP_FAILED;
+    }
+    if (length > SIZE_MAX - (page - 1)) {
+      errno = EINVAL;
+      return MAP_FAILED;
+    }
+    length = ((length + page - 1) / page) * page;
+    const auto overlaps = [&](const void *address) {
+      const auto va = reinterpret_cast<uintptr_t>(address);
+      return (va < base ? base - va : va - base) < length;
+    };
+    if (overlaps(mapping)) {
+      void *other = probe();
+      if (other == MAP_FAILED) {
+        return MAP_FAILED;
+      }
+      pin.reset(other);
+      if (overlaps(other)) {
+        errno = EAGAIN;
+        return MAP_FAILED;
+      }
+    }
+  }
+  const std::array replaced{std::pair{base, static_cast<uint64_t>(length)}};
   return with_svm_host_vma_update(replaced, MAP_FAILED, attach);
 }
 

@@ -4226,6 +4226,7 @@ set(_rj_interposer_dup_tests
     ConstructorPreparesTopologyBeforeFileLimitDrops
     TrackedMunmapFailureUsesLibcErrno
     BareRemapsPreserveDoorbellViews
+    HugeRemapsPreserveDoorbellViews
     ClientHostChangesClearOnlyReplacedSvmPolicy
     LiveSvmDenialEndsOnHostVmaReplacement
     FinalKfdCloseReportsDeferredWritebackFailure

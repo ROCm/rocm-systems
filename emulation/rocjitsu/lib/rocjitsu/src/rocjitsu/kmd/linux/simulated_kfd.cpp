@@ -3369,38 +3369,48 @@ void *SimulatedKfd::mmap_replacing_client_doorbell_views(void *addr, size_t leng
     return safe_mmap(addr, length, prot, flags, fd, offset);
   }
 
-  const auto mapped_span = rounded_host_mapping_length(length);
+  const auto extent = fixed_mapping_extent(length, flags, fd);
+  if (!extent) {
+    return MAP_FAILED;
+  }
+  const size_t mapped_span = extent->length;
   const uintptr_t start = reinterpret_cast<uintptr_t>(addr);
-  if (!mapped_span || start > UINTPTR_MAX - *mapped_span) {
+  if (start > UINTPTR_MAX - mapped_span) {
     errno = EINVAL;
     return MAP_FAILED;
   }
-  const uintptr_t end = start + *mapped_span;
+  const uintptr_t end = start + mapped_span;
 
   // Keep KFD bookkeeping and the CPU replacement ordered with ioctls. Retire
   // every overlapping direct GPU view before MAP_FIXED can reuse its pages.
   std::lock_guard op_lock(proc->op_mutex_);
   std::lock_guard alloc_lock(proc->alloc_mutex_);
+  // A failed huge mapping can remove the old VMA before reporting ENOMEM.
+  // Restoring the bookkeeping alone cannot recover a doorbell in that VMA.
+  if (extent->hugetlb && overlaps_doorbell_locked(*proc, addr, mapped_span)) {
+    errno = EPERM;
+    return MAP_FAILED;
+  }
   for (const auto &gs : proc->gpu_state_) {
-    if (ranges_overlap(addr, *mapped_span, gs.doorbell_monitor_page, gs.doorbell_page_size)) {
+    if (ranges_overlap(addr, mapped_span, gs.doorbell_monitor_page, gs.doorbell_page_size)) {
       errno = EINVAL;
       return MAP_FAILED;
     }
     for (const auto &view : gs.doorbell_views) {
-      if (ranges_overlap(addr, *mapped_span, view.page, gs.doorbell_page_size) &&
-          !range_contains(addr, *mapped_span, view.page, gs.doorbell_page_size)) {
+      if (ranges_overlap(addr, mapped_span, view.page, gs.doorbell_page_size) &&
+          !range_contains(addr, mapped_span, view.page, gs.doorbell_page_size)) {
         errno = EINVAL;
         return MAP_FAILED;
       }
     }
   }
-  if (proc->event_state_.overlaps_page(addr, *mapped_span)) {
+  if (proc->event_state_.overlaps_page(addr, mapped_span)) {
     errno = EINVAL;
     return MAP_FAILED;
   }
   for (const auto &[_, alloc] : proc->allocations_) {
     if (alloc.host_ptr && alloc.host_mapping_kind == HostMappingKind::InternalBacking &&
-        ranges_overlap(addr, *mapped_span, alloc.host_ptr, alloc.host_mapping_size)) {
+        ranges_overlap(addr, mapped_span, alloc.host_ptr, alloc.host_mapping_size)) {
       errno = EINVAL;
       return MAP_FAILED;
     }
@@ -3418,7 +3428,7 @@ void *SimulatedKfd::mmap_replacing_client_doorbell_views(void *addr, size_t leng
   for (size_t ord = 0; ord < proc->gpu_state_.size(); ++ord) {
     const auto &gs = proc->gpu_state_[ord];
     for (const auto &view : gs.doorbell_views) {
-      if (ranges_overlap(addr, *mapped_span, view.page, gs.doorbell_page_size)) {
+      if (ranges_overlap(addr, mapped_span, view.page, gs.doorbell_page_size)) {
         retired_doorbells.push_back(
             {.gpu_ordinal = ord, .page_size = gs.doorbell_page_size, .view = view});
       }
