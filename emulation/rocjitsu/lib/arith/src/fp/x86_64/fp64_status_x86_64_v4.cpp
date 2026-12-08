@@ -85,8 +85,11 @@ uint32_t fp64_arithmetic_causes_x86_64_v4(Fp64 op, uint32_t mode, uint32_t &rema
   }
   uint32_t causes = 0;
   for (int lane = 0; lane < 32; lane += 8) {
-    __mmask8 admit = __mmask8(remaining >> lane);
-    if (!admit) {
+    // Keep lane masks in general registers across the loads and the store to remaining:
+    // instrumented builds call out there, and GCC 13 can spill a mask register with kmovb
+    // and reload four bytes.
+    const uint32_t pending = (remaining >> lane) & 0xff;
+    if (!pending) {
       continue;
     }
     const __m512d x = load(a, lane, mode);
@@ -95,20 +98,21 @@ uint32_t fp64_arithmetic_causes_x86_64_v4(Fp64 op, uint32_t mode, uint32_t &rema
     const __m512d z = op == Fp64::Fma   ? load(c, lane, mode >> 2)
                       : op == Fp64::Add ? load(b, lane, mode >> 1)
                                         : _mm512_setzero_pd();
-    admit &= ordinary_source(x) & ordinary_source(y) & ordinary_source(z);
-    if (!admit) {
+    uint32_t admitted =
+        pending & _cvtmask8_u32(ordinary_source(x) & ordinary_source(y) & ordinary_source(z));
+    if (!admitted) {
       continue;
     }
     const __m512d down = _mm512_fmadd_round_pd(x, y, z, _MM_FROUND_TO_NEG_INF | _MM_FROUND_NO_EXC);
     const __m512d up = _mm512_fmadd_round_pd(x, y, z, _MM_FROUND_TO_POS_INF | _MM_FROUND_NO_EXC);
-    admit &= interior_result(down) & interior_result(up);
-    if (!admit) {
+    admitted &= _cvtmask8_u32(interior_result(down) & interior_result(up));
+    if (!admitted) {
       continue;
     }
-    if (_mm512_mask_cmp_pd_mask(admit, down, up, _CMP_NEQ_OQ)) {
+    if (_mm512_mask_cmp_pd_mask(__mmask8(admitted), down, up, _CMP_NEQ_OQ)) {
       causes |= RJ_ARITH_EXCEPTION_INEXACT;
     }
-    remaining &= ~(uint32_t(admit) << lane);
+    remaining &= ~(admitted << lane);
   }
   return causes;
 }
