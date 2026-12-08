@@ -257,7 +257,8 @@ class DiagIbWriteBwMicrotest : public ::testing::Test {
         clientCommands_.push_back(command);
       }
       const bool latency = std::string(command).find("ib_write_lat ") == 0;
-      DeliverChildOutput(probe ? help_ : (latency ? latencyOutput_ : clientOutput_), output, outputSize, nullptr, nullptr, truncated);
+      DeliverChildOutput(probe ? help_ : (latency ? latencyOutput_ : clientOutput_), output, outputSize, nullptr,
+                         nullptr, truncated);
       return probe ? scene_.probeExit : (latency ? latencyExit_ : clientExit_);
     };
     g_ncclDiagChildRunStream = [this](const char* command, int timeoutSec, char* output, int outputSize,
@@ -339,9 +340,8 @@ class DiagIbWriteBwMicrotest : public ::testing::Test {
       }
     } else if (size == static_cast<int>(sizeof(RankMeasurements))) {
       RankMeasurements* slots = static_cast<RankMeasurements*>(buf);
-      const bool latency = gatheredBw_ || selfInfo_.bwProbeFailure != 0;
+      const bool latency = resultGathers_++ > 0;
       (latency ? selfLatency_ : selfBw_) = slots[self];
-      gatheredBw_ = true;
       for (int r = 0; r < comm_->nRanks; r++) {
         if (r != self) {
           slots[r] = latency ? lat_[r] : bw_[r];
@@ -376,7 +376,7 @@ class DiagIbWriteBwMicrotest : public ::testing::Test {
     info_.assign(nRanks, LocalInfo{});
     bw_.assign(nRanks, RankMeasurements{-1, -1});
     lat_.assign(nRanks, RankMeasurements{-1, -1});
-    gatheredBw_ = false;
+    resultGathers_ = 0;
     comm_->rank = rank;
     comm_->nRanks = nRanks;
     comm_->nNodes = static_cast<int>(nodes_.size());
@@ -444,7 +444,9 @@ class DiagIbWriteBwMicrotest : public ::testing::Test {
 
   double RunPair(int serverRank, int clientRank, bool cross, std::string* out, Metric metric = Metric::Bandwidth) {
     double sample = -9;
-    *out = CaptureStdout([&] { sample = runPair(comm_.get(), info_.data(), serverRank, clientRank, cross, metric, IB_BW_TIMEOUT_SEC); });
+    *out = CaptureStdout([&] {
+      sample = runPair(comm_.get(), info_.data(), serverRank, clientRank, cross, metric, IB_BW_TIMEOUT_SEC);
+    });
     return sample;
   }
 
@@ -490,7 +492,7 @@ class DiagIbWriteBwMicrotest : public ::testing::Test {
   std::vector<ncclNodeRanks> nodeRanks_;
   std::vector<LocalInfo> info_;
   std::vector<RankMeasurements> bw_, lat_;
-  bool gatheredBw_ = false;
+  int resultGathers_ = 0;  // the bandwidth result gather, then the latency one
   RankMeasurements selfLatency_{};
   int topoStorage_ = 0;
   ncclNet_t net_{};
@@ -857,6 +859,8 @@ TEST_F(DiagIbWriteBwMicrotest, DiscoverLocal_EachSetupFailureReportsAndMarksRank
   };
   const std::vector<Case> cases = {
       {[] { g_gethostname = [](char*, size_t) { return -1; }; }, "cannot determine local hostname", false},
+      {[this] { scene_.probeExit = 127; }, "required external tool missing", false},
+      {[this] { scene_.probeExit = 124; }, "capability probe timed out", false},
       {[this] { comm_->ncclNet = nullptr; }, "failed: selected network plugin does not support IB", false},
       {[this] { net_.name = "Socket"; }, "failed: selected network plugin does not support IB", false},
       {[this] { scene_.devicesResult = ncclSystemError; }, "cannot enumerate network devices", false},
@@ -903,11 +907,16 @@ TEST_F(DiagIbWriteBwMicrotest, BuildCommand_ServerOmitsHostClientAppendsItAndTru
   EXPECT_EQ(out, fits + " --use_rocm=5 srv");
   ASSERT_TRUE(buildCommand(out, sizeof(out), true, local, server, true, true, 5, 12345, 4, Metric::Bandwidth));
   EXPECT_EQ(out, fits + " --use_rocm=5 --use_rocm_dmabuf");
-  EXPECT_TRUE(buildCommand(out, static_cast<int>(fits.size()) + 1, true, local, server, false, false, 5, 12345, 4, Metric::Bandwidth));
-  EXPECT_FALSE(buildCommand(out, static_cast<int>(fits.size()), true, local, server, false, false, 5, 12345, 4, Metric::Bandwidth));
-  EXPECT_FALSE(buildCommand(out, static_cast<int>(fits.size()) + 4, false, local, server, false, false, 5, 12345, 4, Metric::Bandwidth));
-  EXPECT_TRUE(buildCommand(out, static_cast<int>(fits.size()) + 5, false, local, server, false, false, 5, 12345, 4, Metric::Bandwidth));
-  EXPECT_FALSE(buildCommand(out, static_cast<int>(fits.size()), false, local, server, false, false, 5, 12345, 4, Metric::Bandwidth));
+  EXPECT_TRUE(buildCommand(out, static_cast<int>(fits.size()) + 1, true, local, server, false, false,
+                           5, 12345, 4, Metric::Bandwidth));
+  EXPECT_FALSE(buildCommand(out, static_cast<int>(fits.size()), true, local, server, false, false,
+                            5, 12345, 4, Metric::Bandwidth));
+  EXPECT_FALSE(buildCommand(out, static_cast<int>(fits.size()) + 4, false, local, server, false, false,
+                            5, 12345, 4, Metric::Bandwidth));
+  EXPECT_TRUE(buildCommand(out, static_cast<int>(fits.size()) + 5, false, local, server, false, false,
+                           5, 12345, 4, Metric::Bandwidth));
+  EXPECT_FALSE(buildCommand(out, static_cast<int>(fits.size()), false, local, server, false, false,
+                            5, 12345, 4, Metric::Bandwidth));
 }
 
 TEST_F(DiagIbWriteBwMicrotest, ParseBandwidth_TakesAverageOfFirstFiniteResultRow) {
@@ -1038,7 +1047,7 @@ TEST_F(DiagIbWriteBwMicrotest, ReportBandwidthStats_OkOnlyWhenCompleteAndInBand)
   EXPECT_EQ(Report(low, false, true),
             NetInfo("60.0/100.0/100.0 Gbit/s min/median/max same-nic bw (across 3 ranks)") +
                 NetInfo("same-nic rank 1 (host1): 60.0 Gbit/s, >30% off median 100.0 Gbit/s"));
-  EXPECT_EQ(Report(high, true, true), NetInfo("no bw data for cross-nic (0 of 3 ranks)"));
+  EXPECT_EQ(Report(high, true, true), "");
   EXPECT_EQ(Report(crossLow, true, true),
             NetInfo("40.0/100.0/100.0 Gbit/s min/median/max cross-nic bw (across 3 ranks)") +
                 NetInfo("cross-nic rank 2 (host2): 40.0 Gbit/s, >30% off median 100.0 Gbit/s"));
@@ -1433,8 +1442,11 @@ TEST_F(DiagIbWriteBwMicrotest, Run_UnsafePeerNameRunsNoCommand) {
     const LocalInfo local = Info("me", "mlx5_1");
     const LocalInfo server = Info(name, "mlx5_0");
     char out[IB_BW_COMMAND_BYTES];
-    EXPECT_FALSE(buildCommand(out, sizeof(out), false, local, server, false, false, 5, 12345, 1)) << out;
-    EXPECT_FALSE(buildCommand(out, sizeof(out), true, Info("me", name), server, false, false, 5, 12345, 1)) << out;
+    EXPECT_FALSE(buildCommand(out, sizeof(out), false, local, server, false, false, 5, 12345, 1, Metric::Bandwidth))
+        << out;
+    EXPECT_FALSE(buildCommand(out, sizeof(out), true, Info("me", name), server, false, false, 5, 12345, 1,
+                              Metric::Bandwidth))
+        << out;
   }
 }
 
@@ -1461,7 +1473,15 @@ TEST_F(DiagIbWriteBwMicrotest, Run_SetupFailureOnAnyRankEndsBeforeSchedule) {
   BuildTwoNodePair(0);
   info_[1].setupFailed = true;
   info_[3].setupFailed = true;
-  EXPECT_EQ(CaptureStdout([&] { Run(); }), NetInfo("setup failed on rank 1; skipping bandwidth and 64 B write latency"));
+  EXPECT_EQ(CaptureStdout([&] { Run(); }),
+            NetInfo("setup failed on rank 1; skipping bandwidth and 64 B write latency"));
+  scene_.probeExit = 127;
+  gathers_ = 0;  // drop the first Run()'s gather; the count below covers only the next two
+  EXPECT_EQ(CaptureStdout([&] { Run(); }),
+            NetInfo("required external tool missing") +
+                NetInfo("setup failed on rank 0; skipping bandwidth and 64 B write latency"));
+  EXPECT_TRUE(selfInfo_.setupFailed);
+  scene_.probeExit = 0;
   PlaceRank(2);
   EXPECT_EQ(CaptureStdout([&] { Run(); }), "");
   EXPECT_EQ(gathers_, 2);
@@ -1502,7 +1522,7 @@ TEST_F(DiagIbWriteBwMicrotest, LatencyTakesTypicalFromOne64ByteRow) {
   }
 }
 
-TEST_F(DiagIbWriteBwMicrotest, LatencyReportsSlowRanksOnlyAndMissingSamples) {
+TEST_F(DiagIbWriteBwMicrotest, LatencyReportsSlowRanksOnlyAndIncompleteRunsAsInfo) {
   BuildTwoNodePair(0);
   RankMeasurements samples[] = {{1, -1}, {5, -1}, {5, -1}, {7, -1}};
   std::string summary = Report(samples, false, true, Metric::Latency);
@@ -1512,9 +1532,9 @@ TEST_F(DiagIbWriteBwMicrotest, LatencyReportsSlowRanksOnlyAndMissingSamples) {
   samples[3].direct = 6.5;
   EXPECT_NE(Report(samples, false, true, Metric::Latency).find("[OK]"), std::string::npos);
   samples[0].direct = -1;
-  EXPECT_NE(Report(samples, false, true, Metric::Latency).find("[INFO]"), std::string::npos);
-  EXPECT_NE(Report(samples, true, false, Metric::Latency).find("no 64 B write latency data for cross-nic (0 of 4 ranks)"),
-            std::string::npos);
+  EXPECT_NE(Report(samples, false, true, Metric::Latency).find("[OK]"), std::string::npos);
+  EXPECT_NE(Report(samples, false, false, Metric::Latency).find("[INFO]"), std::string::npos);
+  EXPECT_EQ(Report(samples, true, false, Metric::Latency), "");
 }
 
 TEST_F(DiagIbWriteBwMicrotest, LatencyServerTimeoutRejectsTheClientSample) {
@@ -1539,25 +1559,12 @@ TEST_F(DiagIbWriteBwMicrotest, LatencyToolFailuresAreInformationalAndDoNotLoseBa
     EXPECT_GE(selfBw_.direct, 0);
     EXPECT_EQ(selfLatency_.direct, -1);
     EXPECT_NE(out.find(std::string("memory=host ") + message), std::string::npos);
-    EXPECT_NE(out.find("no 64 B write latency data for same-nic (0 of 4 ranks)"), std::string::npos);
+    EXPECT_EQ(out.find("us min/median/max"), std::string::npos);
+    EXPECT_NE(out.find("Gbit/s min/median/max same-nic bw"), std::string::npos);
   }
 }
 
-TEST_F(DiagIbWriteBwMicrotest, MissingBandwidthToolDoesNotSuppressLatency) {
-  for (int probe : {124, 127}) {
-    ResetPairScene(0);
-    scene_.probeExit = probe;
-    for (auto& sample : lat_) sample = {3.5, -1};
-    inbox_[kReady] = {Bytes(true)};
-    inbox_[kSync] = {Bytes(3.5), Bytes(3.5)};
-    std::string out = CaptureStdout([&] { Run(); });
-    EXPECT_NE(out.find("no bandwidth data"), std::string::npos);
-    EXPECT_NE(out.find(LatencyOk("same-nic")), std::string::npos);
-    EXPECT_EQ(clientCommands_, (std::vector<std::string>{LatCommand(Port(2), "nodeB0")}));
-  }
-}
-
-TEST_F(DiagIbWriteBwMicrotest, BothMetricsShareDeadlineAndSingleHostSkipsTools) {
+TEST_F(DiagIbWriteBwMicrotest, BothMetricsShareTheDeadline) {
   BuildTwoNodePair(0);
   params_["DIAGNOSTICS_IB_BW_TIMEOUT"] = 1;
   std::deque<uint64_t> times = {0, 0, 0, 1000000000};
@@ -1571,15 +1578,8 @@ TEST_F(DiagIbWriteBwMicrotest, BothMetricsShareDeadlineAndSingleHostSkipsTools) 
   inbox_[kSync] = {Bytes(90.0), Bytes(97.44)};
   std::string out = CaptureStdout([&] { Run(); });
   EXPECT_NE(out.find("net lat: test unable to complete"), std::string::npos);
-  EXPECT_NE(out.find("net lat: no 64 B write latency data"), std::string::npos);
   EXPECT_EQ(clientCommands_.size(), 1u);
   EXPECT_EQ(serverCommands_.size(), 1u);
-  ResetPairScene(0);
-  comm_->nNodes = 1;
-  EXPECT_EQ(CaptureStdout([&] { Run(); }), "");
-  EXPECT_EQ(gathers_, 0);
-  EXPECT_TRUE(clientCommands_.empty());
-  EXPECT_TRUE(serverCommands_.empty());
 }
 
 TEST_F(DiagIbWriteBwMicrotest, Run_IncompleteCommIsANoOp) {

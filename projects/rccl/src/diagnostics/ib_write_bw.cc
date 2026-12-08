@@ -24,7 +24,6 @@
 
 #include <algorithm>
 #include <vector>
-#include <string>
 #include <limits.h>
 #include <math.h>
 #include <stdio.h>
@@ -73,8 +72,24 @@ enum class Metric {
   Latency
 };
 
+// How rank 0 prints one metric. A bandwidth outlier is off the median in either direction, a latency outlier only
+// above it.
+struct MetricFormat {
+  const char* name;
+  const char* label;
+  const char* unit;
+  int precision;
+  const char* deviation;
+};
+
+static const MetricFormat& metricFormat(Metric metric) {
+  static const MetricFormat kBandwidth = {"bw", "bw", "Gbit/s", 1, "off"};
+  static const MetricFormat kLatency = {"lat", "64 B write latency", "us", 2, "above"};
+  return metric == Metric::Bandwidth ? kBandwidth : kLatency;
+}
+
 static const char* metricName(Metric metric) {
-  return metric == Metric::Bandwidth ? "bw" : "lat";
+  return metricFormat(metric).name;
 }
 
 struct LocalInfo {
@@ -83,7 +98,6 @@ struct LocalInfo {
   bool cuda;
   bool dmabuf;
   bool setupFailed;
-  int bwProbeFailure; // A missing bandwidth tool does not prevent a host-memory latency run.
   char hostname[IB_BW_HOSTNAME_SIZE];
   char device[IB_BW_NAME_SIZE];
 };
@@ -271,7 +285,16 @@ static void discoverLocal(ncclComm* comm, LocalInfo* local) {
   }
 
   int probeExit = probeCapabilities(local); // also sets local->cuda / local->dmabuf
-  if (probeExit == 127 || probeExit == 124) local->bwProbeFailure = probeExit;
+  if (probeExit == 127) {
+    DIAG_PRINT("NCCL DIAG [INFO] net bw: required external tool missing in comm 0x%lx", (unsigned long)comm->commHash);
+    local->setupFailed = true;
+    return;
+  }
+  if (probeExit == 124) {
+    DIAG_PRINT("NCCL DIAG [INFO] net bw: capability probe timed out in comm 0x%lx", (unsigned long)comm->commHash);
+    local->setupFailed = true;
+    return;
+  }
   local->cuda &= comm->cudaDev >= 0;
   local->dmabuf &= local->cuda && comm->dmaBufSupport;
 
@@ -377,10 +400,15 @@ static bool parseBandwidth(const char* output, double& average) {
 static bool parseLatency(const char* output, double& typical) {
   for (const char* line = output; line != nullptr && *line != '\0';) {
     const char* end = strchr(line, '\n');
-    std::string row(line, end ? static_cast<size_t>(end - line) : strlen(line));
+    // Parse one line at a time, since sscanf would read the numbers of a short row from the next line.
+    char row[256];
+    size_t length = end ? static_cast<size_t>(end - line) : strlen(line);
+    if (length >= sizeof(row)) length = sizeof(row) - 1;
+    memcpy(row, line, length);
+    row[length] = '\0';
     unsigned bytes, iterations;
     double minimum, maximum, median;
-    if (sscanf(row.c_str(), "%u %u %lf %lf %lf", &bytes, &iterations, &minimum, &maximum, &median) == 5 &&
+    if (sscanf(row, "%u %u %lf %lf %lf", &bytes, &iterations, &minimum, &maximum, &median) == 5 &&
         bytes == IB_LAT_PAYLOAD_BYTES && iterations == IB_WRITE_ITERS && isfinite(minimum) && isfinite(maximum) &&
         isfinite(median) && minimum >= 0 && median >= minimum && median <= maximum && median > 0) {
       typical = median;
@@ -442,36 +470,30 @@ static void reportStats(const ncclComm* comm, const LocalInfo* rankInfo, const R
                         double* sorted, bool cross, bool complete, Metric metric) {
   if (comm->rank != 0) return;
   const char* mode = cross ? "cross-nic" : "same-nic";
-  const char* name = metricName(metric);
-  bool latency = metric == Metric::Latency;
-  const char* unit = latency ? "us" : "Gbit/s";
-  const char* label = latency ? "64 B write latency" : "bw";
-  int precision = latency ? 2 : 1;
+  const MetricFormat& format = metricFormat(metric);
+  const int precision = format.precision;
   double minimum = 0, median = 0, maximum = 0;
   int measuredRanks = computeStats(measurements, comm->nRanks, cross, sorted, minimum, median, maximum);
-  if (measuredRanks == 0) {
-    DIAG_PRINT("NCCL DIAG [INFO] net %s: no %s data for %s (0 of %d ranks) in comm 0x%lx", name, label, mode,
-               comm->nRanks, (unsigned long)comm->commHash);
-    return;
-  }
-  auto outlier = [=](double value) { return latency ? value > 1.3 * median : bandwidthOutlier(value, median); };
-  bool partial = !complete || (latency && measuredRanks < comm->nRanks);
+  if (measuredRanks == 0) return;
+  auto outlier = [&](double value) {
+    return metric == Metric::Latency ? value > 1.3 * median : bandwidthOutlier(value, median);
+  };
   DIAG_PRINT("NCCL DIAG [%s] net %s: %.*f/%.*f/%.*f %s min/median/max %s %s (across %d ranks) in comm 0x%lx",
-             partial || outlier(minimum) || outlier(maximum) ? "INFO" : "OK", name, precision, minimum, precision,
-             median, precision, maximum, unit, mode, label, measuredRanks, (unsigned long)comm->commHash);
-  const char* deviation = latency ? "above" : "off";
+             !complete || outlier(minimum) || outlier(maximum) ? "INFO" : "OK", format.name, precision, minimum,
+             precision, median, precision, maximum, format.unit, mode, format.label, measuredRanks,
+             (unsigned long)comm->commHash);
   int outliers = 0;
   for (int rank = 0; rank < comm->nRanks; rank++) {
     double value = cross ? measurements[rank].cross : measurements[rank].direct;
     if (value < 0 || !outlier(value)) continue;
     if (++outliers > IB_BW_OUTLIER_REPORT_MAX) continue;
-    DIAG_PRINT("NCCL DIAG [INFO] net %s: %s rank %d (%s): %.*f %s, >30%% %s median %.*f %s in comm 0x%lx", name, mode,
-               rank, rankInfo[rank].hostname, precision, value, unit, deviation, precision, median, unit,
-               (unsigned long)comm->commHash);
+    DIAG_PRINT("NCCL DIAG [INFO] net %s: %s rank %d (%s): %.*f %s, >30%% %s median %.*f %s in comm 0x%lx", format.name,
+               mode, rank, rankInfo[rank].hostname, precision, value, format.unit, format.deviation, precision, median,
+               format.unit, (unsigned long)comm->commHash);
   }
   if (outliers > IB_BW_OUTLIER_REPORT_MAX)
-    DIAG_PRINT("NCCL DIAG [INFO] net %s: %s: %d more ranks >30%% %s median in comm 0x%lx", name, mode,
-               outliers - IB_BW_OUTLIER_REPORT_MAX, deviation, (unsigned long)comm->commHash);
+    DIAG_PRINT("NCCL DIAG [INFO] net %s: %s: %d more ranks >30%% %s median in comm 0x%lx", format.name, mode,
+               outliers - IB_BW_OUTLIER_REPORT_MAX, format.deviation, (unsigned long)comm->commHash);
 }
 
 // The server sends its client one status byte: 1 when the tool announces its listen socket, 0 if
@@ -632,15 +654,12 @@ static bool commUsesCrossNic(const ncclComm* comm) {
 } // namespace
 
 void ncclDiagRunIbWriteBw(ncclComm* comm) {
-  if (comm == nullptr || comm->peerInfo == nullptr || comm->nodeRanks == nullptr || comm->nRanks <= 0 ||
-      comm->nNodes < 2)
-    return;
+  if (comm == nullptr || comm->peerInfo == nullptr || comm->nodeRanks == nullptr || comm->nRanks <= 0) return;
   LocalInfo* rankInfo = nullptr;
   bool* votes = nullptr;
   RankMeasurements* allMeasurements = nullptr;
   double* sorted = nullptr;
   bool useCrossNic = false;
-  int missingBwRank = -1;
 
   // Pre-collective allocations: a rank that cannot allocate its gather buffers cannot join any
   // exchange either way (same exposure as the p2p check's setupResults buffer).
@@ -658,7 +677,6 @@ void ncclDiagRunIbWriteBw(ncclComm* comm) {
   }
   // Gathered data is identical everywhere, so all ranks take this exit together.
   for (int rank = 0; rank < comm->nRanks; rank++) {
-    if (rankInfo[rank].bwProbeFailure && missingBwRank < 0) missingBwRank = rank;
     if (rankInfo[rank].setupFailed) {
       if (comm->rank == 0)
         DIAG_PRINT(
@@ -706,12 +724,6 @@ void ncclDiagRunIbWriteBw(ncclComm* comm) {
   {
     uint64_t deadline = benchmarkDeadline();
     for (Metric metric : {Metric::Bandwidth, Metric::Latency}) {
-      if (metric == Metric::Bandwidth && missingBwRank >= 0) {
-        if (comm->rank == 0)
-          DIAG_PRINT("NCCL DIAG [INFO] net bw: ib_write_bw %s on rank %d; no bandwidth data in comm 0x%lx",
-                     toolFailure(rankInfo[missingBwRank].bwProbeFailure), missingBwRank, (unsigned long)comm->commHash);
-        continue;
-      }
       bool complete;
       if (!runSchedule(comm, rankInfo, votes, useCrossNic, allMeasurements[comm->rank], complete, metric, deadline))
         goto bootstrapError;

@@ -192,11 +192,13 @@ For example:
    NCCL DIAG [INFO] net lat: same-nic rank 3 (nodeB): 6.20 us, >30% above median 4.00 us in comm 0x1234
 
 Bandwidth flags ranks more than 30% above or below the median. Latency flags
-only ranks more than 30% above the median. A complete latency run without slow
-outliers is tagged ``[OK]``. Slow or missing samples, missing tools, timeouts
-and an empty result are informational. Each metric is reported separately so
-a latency failure preserves the bandwidth result. Findings never fail
-communicator initialization.
+only ranks more than 30% above the median. A summary is tagged ``[OK]`` when
+every scheduled pair produced a result and no rank is an outlier, otherwise
+``[INFO]``. A pair that fails or times out is reported on its own ranks, and
+when no pair produced a result there is no summary line for that metric. Each
+metric is reported separately, so a latency failure keeps the bandwidth result.
+When perftest is not installed, both measurements are skipped. Findings never
+fail communicator initialization.
 
 Bandwidth runs first. Both measurements share the phase budget set by
 ``NCCL_DIAGNOSTICS_IB_BW_TIMEOUT`` (default 5 seconds). On a single host or
