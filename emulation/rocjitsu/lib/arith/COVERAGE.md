@@ -108,7 +108,11 @@ preservation, negative quiet NaN on invalid FP16 operations, two-step flushed
 half MAD/MAC, `[31:16]` preservation on `V_FMA_F16`/`V_MAD_F16` vs zero-extension
 on `V_FMA_LEGACY_F16`/`V_MAD_LEGACY_F16`/`V_MAC_F16`/`V_MADMK_F16`/`V_MADAK_F16`,
 and the 1184-bit `TRIG_PREOP`
-table, while keeping `bit_exact_strict_with_fp_status` and uncaptured DPP/SDWA rejected in strict modes); gfx950 signed-byte dense MFMA and
+table; `v_trig_preop_f64_gfx950` accepts `bit_exact_strict_with_fp_status` in both the C API and decoded VM
+leaving `TRAPSTS` unchanged, and `v_mad{,_legacy}_f16_gfx950` accept `bit_exact_strict_with_fp_status` in the
+direct C API while decoded `V_MAD_F16`/`V_MAD_LEGACY_F16`/`V_MAC_F16`/`V_MADMK_F16`/
+`V_MADAK_F16` still report `UnsupportedOperandValue`, with the remaining VALU FP
+operations and uncaptured DPP/SDWA still rejected in `bit_exact_strict_with_fp_status` / strict modes); gfx950 signed-byte dense MFMA and
 sparse SMFMAC entry points saturate signed accumulation per hardware pass under
 `RJ_ARITH_FP16_OVFL` and ignore `CBSZ`/`ABID`/`BLGP` on single-batch dense forms
 while unsuffixed shared forms preserve gfx942 behavior.
