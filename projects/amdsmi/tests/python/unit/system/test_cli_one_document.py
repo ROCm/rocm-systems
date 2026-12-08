@@ -13,8 +13,11 @@ logger builds its output: ``json.dumps(..., indent=4)`` per document and a
 import csv
 import io
 import json
+import os
+import re
 import sys
 import unittest
+from unittest import mock
 
 # cli.base appends the installed CLI dir to sys.path and imports amdsmi_cli_exceptions
 # from it to load its exit codes. Restore both sys.path and the sys.modules entry for
@@ -28,6 +31,8 @@ try:
     # Import modules, not classes: a TestCase class in this module's namespace
     # would be collected by discovery and run against the real CLI.
     from cli import base as cli_base
+    from cli import test_reset as cli_test_reset
+    from cli import test_set as cli_test_set
 finally:
     sys.path[:] = _sys_path
     if _had_cli_exceptions:
@@ -122,3 +127,115 @@ class TestOneDocumentErrorEmpty(unittest.TestCase):
             for text in ("", "\n  \n", None):
                 with self.subTest(output_format=output_format, text=text):
                     self.assertEqual(_check(text, output_format), "no output")
+
+
+# The CLI command each leaf test checks, and the TestCase class that runs it.
+COMMANDS = (
+    ("set --soc-pstate 99", cli_test_set.TestSet),
+    ("reset --fans", cli_test_reset.TestReset),
+)
+VARIANTS = ["--json", "--csv", "--json --file F --overwrite", "--csv --file F --overwrite"]
+LABELS = ["--json", "--csv", "--json --file", "--csv --file"]
+_FILE_ARG = re.compile(r"--file (\S+)")
+
+
+class _FakeCommon:
+    def __init__(self):
+        self.lines = []
+
+    def print(self, msg="", *_args, **_kwargs):
+        self.lines.append(msg)
+
+    def print_func_name(self, *_args, **_kwargs):
+        pass
+
+
+def _run_one_document(test_class, gpu_ids, outputs, file_outputs=None):
+    """Run *test_class*'s test_one_document against a fake amd-smi.
+
+    The fake prints ``outputs[format]``, or with --file writes
+    ``file_outputs[format]`` (default *outputs*; None writes no file).
+
+    Returns:
+        tuple: (commands run, file paths given, unittest.TestResult).
+    """
+    file_outputs = outputs if file_outputs is None else file_outputs
+    commands, paths = [], []
+
+    def run(cmd, msg_in=None):
+        commands.append(cmd)
+        output_format = "json" if "--json" in cmd.split() else "csv"
+        match = _FILE_ARG.search(cmd)
+        if not match:
+            return (0, outputs[output_format], "")
+        paths.append(match.group(1))
+        if file_outputs[output_format] is not None:
+            with open(match.group(1), "w", encoding="utf-8") as fout:
+                fout.write(file_outputs[output_format])
+        return (0, "", "")
+
+    test = test_class("test_one_document")
+    test.common = _FakeCommon()
+    test.list_data = [{"gpu": gpu} for gpu in gpu_ids]
+    test.util = mock.Mock()
+    test.util.RunCmdSync.side_effect = run
+    result = unittest.TestResult()
+    test.run(result)
+    return commands, paths, result
+
+
+class TestCheckOneDocument(unittest.TestCase):
+    def _assert_passed(self, result):
+        self.assertEqual(result.failures + result.errors + result.skipped, [])
+        self.assertTrue(result.wasSuccessful())
+
+    def test_one_document_passes_every_variant_on_all_gpus(self):
+        outputs = {"json": _json(GPU_IDS), "csv": _csv(GPU_IDS)}
+        for args, test_class in COMMANDS:
+            with self.subTest(args=args):
+                commands, paths, result = _run_one_document(test_class, GPU_IDS, outputs)
+                self._assert_passed(result)
+                expected = [f"amd-smi {args} --gpu all {variant}" for variant in VARIANTS]
+                self.assertEqual([_FILE_ARG.sub("--file F", cmd) for cmd in commands], expected)
+                # One file per format, in a directory removed once the test ends.
+                self.assertEqual(len(set(paths)), 2)
+                for path in paths:
+                    self.assertFalse(os.path.exists(os.path.dirname(path)), path)
+
+    def test_single_gpu_host_is_checked_not_skipped(self):
+        outputs = {"json": _json([0]), "csv": _csv([0])}
+        for args, test_class in COMMANDS:
+            with self.subTest(args=args):
+                commands, _, result = _run_one_document(test_class, [0], outputs)
+                self._assert_passed(result)
+                self.assertEqual(len(commands), len(VARIANTS))
+
+    def test_document_per_gpu_fails_every_variant(self):
+        outputs = {
+            "json": "".join(_json([gpu]) for gpu in GPU_IDS),
+            "csv": "".join(_csv([gpu]) for gpu in GPU_IDS),
+        }
+        problems = {"--json": "Extra data", "--csv": "3 CSV header rows, expected 1"}
+        for args, test_class in COMMANDS:
+            with self.subTest(args=args):
+                _, _, result = _run_one_document(test_class, GPU_IDS, outputs)
+                self.assertEqual(len(result.failures), len(VARIANTS))
+                for (subtest, trace), label in zip(result.failures, LABELS):
+                    self.assertIn(f"variant={label!r}", str(subtest))
+                    option = label.split()[0]
+                    self.assertIn(f"Command 'amd-smi {args} --gpu all {option}", trace)
+                    self.assertIn(problems[option], trace)
+
+    def test_file_not_written_fails_the_file_variants(self):
+        outputs = {"json": _json(GPU_IDS), "csv": _csv(GPU_IDS)}
+        for args, test_class in COMMANDS:
+            with self.subTest(args=args):
+                _, _, result = _run_one_document(
+                    test_class, GPU_IDS, outputs, {"json": None, "csv": None}
+                )
+                failed = [str(subtest) for subtest, _ in result.failures]
+                self.assertEqual(len(failed), 2)
+                for name, label in zip(failed, LABELS[2:]):
+                    self.assertIn(f"variant={label!r}", name)
+                for _, trace in result.failures:
+                    self.assertIn("no output", trace)

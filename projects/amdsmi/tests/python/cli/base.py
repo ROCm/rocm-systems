@@ -17,8 +17,10 @@ import io
 import json
 import math
 import os
+import shutil
 import stat
 import sys
+import tempfile
 import unittest
 
 import common.common as common
@@ -1371,6 +1373,37 @@ class TestCliBase(unittest.TestCase):
     def _prompt_answer_for(self, cmd):
         """Reply to pipe to a command whose parser prompts, else None."""
         return self._lookup(self.PROMPT_ANSWERS, cmd)
+
+    def _check_one_document(self, args):
+        """Check ``amd-smi {args} --gpu all`` prints one JSON or CSV document for every GPU.
+
+        Runs --json and --csv, each to stdout and to a --file, and checks the
+        document lists every GPU in ``list_data`` once, in order. The commands are
+        chosen because they print no prompt or warning on stdout, which would break
+        the document. These do, so they are left out: --fan, --memory-partition,
+        --mem-carveout, --gtt and --compute-partition.
+        """
+        gpu_ids = [entry["gpu"] for entry in self.list_data]
+        tmp_dir = tempfile.mkdtemp(prefix="amdsmi_one_document_")
+        self.addCleanup(shutil.rmtree, tmp_dir, ignore_errors=True)
+        for to_file in (False, True):
+            for output_format in ("json", "csv"):
+                variant = f"--{output_format}"
+                path = os.path.join(tmp_dir, f"one_document.{output_format}")
+                cmd = f"amd-smi {args} --gpu all {variant}"
+                if to_file:
+                    variant += " --file"
+                    cmd += f" --file {path} --overwrite"
+                with self.subTest(variant=variant):
+                    self.common.print(f"{self.tab}{cmd}")
+                    (_rc, text, _std_err) = self.util.RunCmdSync(cmd)
+                    if to_file:
+                        text = None
+                        if os.path.exists(path):
+                            with open(path, "r", encoding="utf-8") as fin:
+                                text = fin.read()
+                    error = _one_document_error(text, output_format, gpu_ids)
+                    self.assertIsNone(error, f"Command '{cmd}': {error}")
 
     def _profile_supported(self, gpu_index, explicit_gpu, profile=None):
         """Whether `amd-smi static --profile` lists *profile* on the target devices.

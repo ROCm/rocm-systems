@@ -39,6 +39,13 @@ class TestSet(TestCliBase):
 
         return
 
+    def test_one_document(self):
+        """set on every GPU prints one JSON or CSV document."""
+        # The library rejects policy 99 on every GPU, so nothing changes.
+        self.common.print_func_name("")
+        self.common.print(f"{self.tab}### amd-smi set (one document)")
+        self._check_one_document("set --soc-pstate 99")
+
     def _restore_commands(self) -> list:
         """Validate the recorded data and prepare cleanup before the sweep writes."""
         cmds = []
