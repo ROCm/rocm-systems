@@ -20,7 +20,9 @@
 
 namespace dda::common {
 
-template <typename T, int NRANKS_CT>
+// kCopyInKernel: the kernel stages sendbuff into this rank's scratch itself; otherwise the host
+// copied it there before the launch. The host picks the variant (ddaAllToAllFabricStagesInKernel).
+template <typename T, int NRANKS_CT, bool kCopyInKernel>
 #if defined(USE_ROCM)
 __launch_bounds__(512)
 #endif
@@ -43,16 +45,18 @@ __launch_bounds__(512)
   const auto idxEnd = countPerRank;
   const auto idxStride = gridDim.x * blockDim.x * countPerThread;
 
-  // Stage sendbuff into this rank's scratch inside the kernel (no pre-kernel cudaMemcpyAsync).
   // Each block copies exactly the elements that the same block index on every peer reads in the
   // loop below (idx + r * count for idx in this block's stride set), so the per-block-index
-  // release-acquire barrier publishes them for any grid size.
-  T* const myScratch = ipcbuffs[selfRank];
-  for (size_t idx = idxStart; idx < idxEnd; idx += idxStride) {
+  // release-acquire barrier publishes them for any grid size. The host-staged variant keeps the
+  // same release-acquire barrier, so both variants pair with each other.
+  if constexpr (kCopyInKernel) {
+    T* const myScratch = ipcbuffs[selfRank];
+    for (size_t idx = idxStart; idx < idxEnd; idx += idxStride) {
 #pragma unroll kUnroll
-    for (int r = 0; r < nRanksEff; ++r) {
-      const size_t i = idx + r * idxEnd;
-      *reinterpret_cast<uint4*>(&myScratch[i]) = reinterpret_cast<const uint4*>(&sendbuff[i])[0];
+      for (int r = 0; r < nRanksEff; ++r) {
+        const size_t i = idx + r * idxEnd;
+        *reinterpret_cast<uint4*>(&myScratch[i]) = reinterpret_cast<const uint4*>(&sendbuff[i])[0];
+      }
     }
   }
   barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */>();

@@ -5,8 +5,8 @@
  ************************************************************************/
 
 // Host-only microtests for src/algorithms/dda/alltoall/dda_alltoall_fabric.cu: eligibility, the scratch check, the
-// in-kernel staging copy, the grid, and the kernel launched; for the push model also the kernel choice, the
-// peer-major geometry, pieces and drain blocks, and the all-peer TDM geometry.
+// in-kernel versus pre-kernel staging copy, the grid, and the kernel launched; for the push model also the kernel
+// choice, the peer-major geometry, pieces and drain blocks, and the all-peer TDM geometry.
 
 #include <gtest/gtest.h>
 
@@ -35,16 +35,19 @@ void* const kSendbuff = reinterpret_cast<void*>(0x1000);
 void* const kRecvbuff = reinterpret_cast<void*>(0x2000);
 const hipStream_t kStream = reinterpret_cast<hipStream_t>(0x88);
 const hipEvent_t kStopEvent = reinterpret_cast<hipEvent_t>(0x77);
+// Up to 4 MiB in total the pull kernel stages sendbuff itself; above it the host copies into scratch first. On the
+// mock's 8 ranks that is 512 KiB per peer.
+constexpr size_t kCutoffFloats = (512u << 10) / 4;
 
-template <int N>
+template <int N, bool kCopyInKernel = true>
 const void* Kernel() {
-  return KernelPtr(&dda::common::ddaAllToAllFabric<int8_t, N>);
+  return KernelPtr(&dda::common::ddaAllToAllFabric<int8_t, N, kCopyInKernel>);
 }
 
 class DdaAlltoallFabricMicrotest : public ::testing::Test {
  protected:
   void SetUp() override {
-    // These tests exercise the pull kernel, which stages sendbuff into scratch itself.
+    // These tests exercise the pull kernel and its staging copy.
     g_loadParam = ParamOverride({{"RCCL_DDA_A2A_PUSH", 0}});
     g_hipGetLastError = [] { return hipSuccess; };
     RecordDdaCopies(&copies_);
@@ -186,48 +189,129 @@ TEST_F(DdaAlltoallFabricMicrotest, Launch_WholeSendBufferMayFillScratchExactly) 
   EXPECT_TRUE(copies_.empty());
 }
 
-// The kernel stages sendbuff into scratch itself: no pre-kernel copy at any grid size.
-TEST_F(DdaAlltoallFabricMicrotest, Launch_StagesInsideTheKernelWithoutAPreKernelCopy) {
-  for (size_t count : {size_t{4}, size_t{2052}, size_t{1} << 18}) {
+// Up to and including the cutoff the kernel stages sendbuff into scratch itself, at every grid size.
+TEST_F(DdaAlltoallFabricMicrotest, Launch_StagesInsideTheKernelUpToTheCutoff) {
+  for (size_t count : {size_t{4}, size_t{2052}, kCutoffFloats}) {
     g_ddaLaunches.clear();
     ASSERT_EQ(Run(count), ncclSuccess);
     ASSERT_EQ(g_ddaLaunches.size(), 1u);
-    EXPECT_EQ(g_ddaLaunches[0].kernel, Kernel<8>()) << "count " << count;
+    EXPECT_EQ(g_ddaLaunches[0].kernel, (Kernel<8, true>())) << "count " << count;
   }
   EXPECT_TRUE(copies_.empty());
 }
 
-TEST_F(DdaAlltoallFabricMicrotest, Launch_FourAndEightRanksUnrolledOthersRuntime) {
-  const std::pair<int, const void*> cases[] = {
-      {4, Kernel<4>()}, {8, Kernel<8>()}, {2, Kernel<0>()}, {5, Kernel<0>()}, {144, Kernel<0>()}};
-  for (const auto& [nRanks, kernel] : cases) {
+// Above the cutoff (including the whole default VMM tier, above 16 MiB total) the host copies the whole sendbuff
+// into scratch before a kernel that does not stage.
+TEST_F(DdaAlltoallFabricMicrotest, Launch_AboveTheCutoffIsStagedIntoScratchBeforeTheKernel) {
+  for (size_t count : {kCutoffFloats + 4, (size_t{2} << 20) / 4 + 4, (size_t{32} << 20) / 4}) {
+    copies_.clear();
     g_ddaLaunches.clear();
-    comm().nRanks = nRanks;
-    ASSERT_EQ(Run(4), ncclSuccess);
+    ASSERT_EQ(Run(count), ncclSuccess);
+    ASSERT_EQ(copies_.size(), 1u) << "count " << count;
+    EXPECT_EQ(copies_[0].dst, comm().ddaScratch);
+    EXPECT_EQ(copies_[0].src, kSendbuff);
+    EXPECT_EQ(copies_[0].bytes, 8 * count * 4) << "count " << count;
+    EXPECT_EQ(copies_[0].kind, hipMemcpyDeviceToDevice);
+    EXPECT_EQ(copies_[0].stream, kStream);
+    EXPECT_EQ(copies_[0].launchesBefore, 0u);
     ASSERT_EQ(g_ddaLaunches.size(), 1u);
-    EXPECT_EQ(g_ddaLaunches[0].kernel, kernel) << "nRanks " << nRanks;
-    EXPECT_EQ(g_ddaLaunches[0].Arg<int>(5), nRanks);
+    EXPECT_EQ(g_ddaLaunches[0].kernel, (Kernel<8, false>())) << "count " << count;
   }
 }
 
+// The cutoff is on the bytes of the whole input: a 2-byte type reaches it at twice the element count, 64 ranks at
+// 64 KiB per peer and 2 ranks at 2 MiB per peer.
+TEST_F(DdaAlltoallFabricMicrotest, Launch_CutoffIsOnTotalBytes) {
+  ASSERT_EQ(Run(kCutoffFloats * 2, ncclFloat16), ncclSuccess);
+  EXPECT_TRUE(copies_.empty());
+  ASSERT_EQ(Run(kCutoffFloats * 2 + 8, ncclBfloat16), ncclSuccess);
+  EXPECT_EQ(copies_.size(), 1u);
+  comm().nRanks = 64;
+  ASSERT_EQ(Run(kCutoffFloats / 8), ncclSuccess);
+  EXPECT_EQ(copies_.size(), 1u);
+  ASSERT_EQ(Run(kCutoffFloats), ncclSuccess);
+  ASSERT_EQ(copies_.size(), 2u);
+  EXPECT_EQ(copies_[1].bytes, 64 * kCutoffFloats * 4);
+  comm().nRanks = 2;
+  ASSERT_EQ(Run(kCutoffFloats * 4), ncclSuccess);
+  ASSERT_EQ(Run(kCutoffFloats * 4 + 4), ncclSuccess);
+  ASSERT_EQ(copies_.size(), 3u);
+  EXPECT_EQ(copies_[2].bytes, 2 * (kCutoffFloats * 4 + 4) * 4);
+  ASSERT_EQ(g_ddaLaunches.size(), 6u);
+  EXPECT_EQ(g_ddaLaunches[0].kernel, (Kernel<8, true>()));
+  EXPECT_EQ(g_ddaLaunches[1].kernel, (Kernel<8, false>()));
+  EXPECT_EQ(g_ddaLaunches[2].kernel, (Kernel<0, true>()));
+  EXPECT_EQ(g_ddaLaunches[3].kernel, (Kernel<0, false>()));
+  EXPECT_EQ(g_ddaLaunches[4].kernel, (Kernel<0, true>()));
+  EXPECT_EQ(g_ddaLaunches[5].kernel, (Kernel<0, false>()));
+}
+
+// The stop event is taken after the staging copy, so a failed copy leaves it for the launch epilogue.
+TEST_F(DdaAlltoallFabricMicrotest, Launch_StagingCopyErrorIsReportedWithoutLaunching) {
+  g_hipMemcpyAsync = [](void*, const void*, size_t, hipMemcpyKind, hipStream_t) { return hipErrorInvalidValue; };
+  EXPECT_EQ(Run(kCutoffFloats + 4), ncclUnhandledCudaError);
+  EXPECT_TRUE(g_ddaLaunches.empty());
+  EXPECT_EQ(comm().addonStopEvent, kStopEvent);
+}
+
+TEST_F(DdaAlltoallFabricMicrotest, Launch_FourAndEightRanksUnrolledOthersRuntime) {
+  struct Case {
+    int nRanks;
+    const void* inKernel;
+    const void* hostStaged;
+  };
+  const Case cases[] = {{4, Kernel<4, true>(), Kernel<4, false>()},
+                        {8, Kernel<8, true>(), Kernel<8, false>()},
+                        {2, Kernel<0, true>(), Kernel<0, false>()},
+                        {5, Kernel<0, true>(), Kernel<0, false>()},
+                        {144, Kernel<0, true>(), Kernel<0, false>()}};
+  for (const Case& c : cases) {
+    comm().nRanks = c.nRanks;
+    // 4 MiB per peer is above the cutoff at any rank count.
+    for (size_t count : {size_t{4}, size_t{1} << 20}) {
+      g_ddaLaunches.clear();
+      ASSERT_EQ(Run(count), ncclSuccess);
+      ASSERT_EQ(g_ddaLaunches.size(), 1u);
+      EXPECT_EQ(g_ddaLaunches[0].kernel, count == 4 ? c.inKernel : c.hostStaged)
+          << "nRanks " << c.nRanks << " count " << count;
+      EXPECT_EQ(g_ddaLaunches[0].Arg<int>(5), c.nRanks);
+    }
+  }
+}
+
+// Both variants take the same arguments, sendbuff included (the host-staged kernel does not read it).
 TEST_F(DdaAlltoallFabricMicrotest, Launch_PassesBuffersPerPeerBytesRankAndBarrier) {
-  ASSERT_EQ(Run(8, ncclBfloat16), ncclSuccess);
-  ASSERT_EQ(g_ddaLaunches.size(), 1u);
-  const DdaLaunch& launch = g_ddaLaunches[0];
-  EXPECT_EQ(launch.kernel, Kernel<8>());
-  EXPECT_EQ(launch.stream, kStream);
-  EXPECT_EQ(launch.startEvent, nullptr);
-  EXPECT_EQ(launch.stopEvent, kStopEvent);
-  EXPECT_EQ(comm().addonStopEvent, nullptr);
-  EXPECT_EQ(launch.sharedMemBytes, 0u);
-  EXPECT_EQ(launch.flags, 0u);
-  ASSERT_EQ(launch.args.size(), 7u);
-  EXPECT_EQ(launch.Arg<int8_t**>(0), comm().ddaPeerPtrsDev);
-  EXPECT_EQ(launch.Arg<int8_t*>(1), kRecvbuff);
-  EXPECT_EQ(launch.Arg<size_t>(2), 16u);
-  EXPECT_EQ(launch.Arg<const int8_t*>(3), kSendbuff);
-  EXPECT_EQ(launch.Arg<int>(4), 3);
-  EXPECT_TRUE(SameBarrier(launch.Arg<FabricGpuBarrier>(6), barrier_->barrierHost));
+  for (size_t count : {size_t{8}, kCutoffFloats * 2 + 8}) {
+    g_ddaLaunches.clear();
+    comm().addonStopEvent = kStopEvent;
+    ASSERT_EQ(Run(count, ncclBfloat16), ncclSuccess);
+    ASSERT_EQ(g_ddaLaunches.size(), 1u);
+    const DdaLaunch& launch = g_ddaLaunches[0];
+    EXPECT_EQ(launch.kernel, (count == 8 ? Kernel<8, true>() : Kernel<8, false>())) << "count " << count;
+    EXPECT_EQ(launch.stream, kStream);
+    EXPECT_EQ(launch.startEvent, nullptr);
+    EXPECT_EQ(launch.stopEvent, kStopEvent);
+    EXPECT_EQ(comm().addonStopEvent, nullptr);
+    EXPECT_EQ(launch.sharedMemBytes, 0u);
+    EXPECT_EQ(launch.flags, 0u);
+    ASSERT_EQ(launch.args.size(), 7u);
+    EXPECT_EQ(launch.Arg<int8_t**>(0), comm().ddaPeerPtrsDev);
+    EXPECT_EQ(launch.Arg<int8_t*>(1), kRecvbuff);
+    EXPECT_EQ(launch.Arg<size_t>(2), count * 2);
+    EXPECT_EQ(launch.Arg<const int8_t*>(3), kSendbuff);
+    EXPECT_EQ(launch.Arg<int>(4), 3);
+    EXPECT_EQ(launch.Arg<int>(5), 8);
+    EXPECT_TRUE(SameBarrier(launch.Arg<FabricGpuBarrier>(6), barrier_->barrierHost));
+  }
+}
+
+TEST_F(DdaAlltoallFabricMicrotest, Staging_InKernelUpToAndIncludingTheCutoff) {
+  EXPECT_EQ(kDdaA2AFabricKernelCopyMaxBytes, size_t{4} << 20);
+  EXPECT_TRUE(ddaAllToAllFabricStagesInKernel(16));
+  EXPECT_TRUE(ddaAllToAllFabricStagesInKernel(kDdaA2AFabricKernelCopyMaxBytes));
+  EXPECT_FALSE(ddaAllToAllFabricStagesInKernel(kDdaA2AFabricKernelCopyMaxBytes + 16));
+  // The default VMM tier starts above 16 MiB total.
+  EXPECT_FALSE(ddaAllToAllFabricStagesInKernel((size_t{16} << 20) + 16));
 }
 
 // Grids spelled out from getGridAndBlockDims over one peer's bytes (16 B per thread, 512 threads, 64-thread warps).
