@@ -8213,13 +8213,14 @@ void GinMPIDeviceTests::runSymmetricReduceScatter(ncclRedOp_t op) {
   ASSERT_MPI_EQ(ncclSuccess, ncclCommCount(comm, &nRanks));
   ASSERT_GE(nRanks, 2);
   ASSERT_LE(nRanks, 8);
-  if (MPIHelpers::anyRankTrue(comm->archName != nullptr && std::strncmp(comm->archName, "gfx1250", 7) == 0)) {
-    GTEST_SKIP() << "GIN ReduceScatter coverage on gfx1250 is deferred; its default thresholds reject these sizes";
-  }
-
   const bool fp8Fnuz = rcclFp8DeviceIsFnuz(comm->archName);
   // The final small call checks scratch reuse after the large call.
   const std::vector<size_t> counts = {1, 1024, size_t{1} << 16, 1};
+  const size_t maximumBytes = *std::max_element(counts.begin(), counts.end()) * nRanks * sizeof(float);
+  const auto windowReason = ginReduceScatterWindowSkipReason(
+      comm->archName, rcclParamSymKMinBytes(), rcclParamSymKMaxBytes(), maximumBytes);
+  if (auto reason = mpiCoordinatedSkipReason(!windowReason.empty(), windowReason.c_str()); !reason.empty())
+    GTEST_SKIP() << reason;
 
   for (const RsSymDtype& dt : kRsSymDtypes) {
     const size_t eltSize = ncclTypeSize(dt.type);

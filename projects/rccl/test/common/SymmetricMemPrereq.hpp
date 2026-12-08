@@ -46,4 +46,15 @@ inline std::string ginAllGatherWindowSkipReason(const char* archName, int64_t mi
   return "";
 }
 
+inline std::string ginReduceScatterWindowSkipReason(const char* archName, int64_t minimumBytes,
+                                                   int64_t maximumBytes, size_t requiredMaximumBytes) {
+  if (archName == nullptr || std::strncmp(archName, "gfx1250", 7) != 0)
+    return "";
+  if (minimumBytes != 0 || maximumBytes < 0 ||
+      static_cast<uint64_t>(maximumBytes) < requiredMaximumBytes)
+    return "gfx1250 RailA2A ReduceScatter coverage requires RCCL_SYM_K_MIN_BYTES=0 and "
+           "RCCL_SYM_K_MAX_BYTES covering the largest total send size in the launch environment";
+  return "";
+}
+
 }  // namespace RCCLTestGuards
