@@ -1267,6 +1267,8 @@ rdc_status_t rdc_field_update_all(rdc_handle_t p_rdc_handle, uint32_t wait_for_u
  *  @param[out] count Number of GPUs returned in gpu_index_list, at most
  *  ::RDC_MAX_NUM_DEVICES.
  *
+ *  @retval ::RDC_ST_BAD_PARAMETER is returned if gpu_index_list or count is
+ *  NULL.
  *  @retval ::RDC_ST_OK is returned upon successful call.
  */
 rdc_status_t rdc_device_get_all(rdc_handle_t p_rdc_handle,
@@ -1390,6 +1392,8 @@ rdc_status_t rdc_group_gpu_get_info(rdc_handle_t p_rdc_handle, rdc_gpu_group_t p
  *
  *  @param[out] count Number of GPU group returned in group_id_list.
  *
+ *  @retval ::RDC_ST_BAD_PARAMETER is returned if group_id_list or count is
+ *  NULL.
  *  @retval ::RDC_ST_OK is returned upon successful call.
  *  @retval ::RDC_ST_MAX_LIMIT there are more than ::RDC_MAX_NUM_GROUPS
  *  groups; count is not set.
@@ -1493,6 +1497,8 @@ rdc_status_t rdc_group_field_get_info(rdc_handle_t p_rdc_handle, rdc_field_grp_t
  *
  *  @param[out] count Number of field group returned in field_group_id_list.
  *
+ *  @retval ::RDC_ST_BAD_PARAMETER is returned if field_group_id_list or count
+ *  is NULL.
  *  @retval ::RDC_ST_OK is returned upon successful call.
  *  @retval ::RDC_ST_MAX_LIMIT there are more than
  *  ::RDC_MAX_NUM_FIELD_GROUPS field groups; count is not set.
@@ -1967,6 +1973,7 @@ rdc_status_t rdc_health_clear(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_i
  *  min_bandwidth, max_bandwidth and hops, RDC_IOLINK_TYPE_UNDEFINED for link_type and false
  *  for is_p2p_accessible. The entry for gpu_index itself has all of these unknown values.
  *
+ *  @retval ::RDC_ST_BAD_PARAMETER is returned if results is NULL.
  *  @retval ::RDC_ST_OK is returned upon successful call.
  *  @retval ::RDC_ST_NOT_FOUND gpu_index, its NUMA node or another GPU cannot be found.
  *  @retval ::RDC_ST_MAX_LIMIT the system has more GPUs than link_infos can hold.
@@ -1987,6 +1994,7 @@ rdc_status_t rdc_device_topology_get(rdc_handle_t p_rdc_handle, uint32_t gpu_ind
  *  @param[out] results
  * lts  The link up or down status
  *
+ *  @retval ::RDC_ST_BAD_PARAMETER is returned if results is NULL.
  *  @retval ::RDC_ST_OK is returned upon successful call.
  */
 rdc_status_t rdc_link_status_get(rdc_handle_t p_rdc_handle, rdc_link_status_t* results);
