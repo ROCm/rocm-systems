@@ -1465,13 +1465,10 @@ ncclResult_t ncclProfilerStopGroupEvent(struct ncclKernelPlan* plan) {
 
 static bool profilerNChannelsCapped = false;
 
-// Narrows a task's channel count into the uint8_t coll/p2p nChannels field of the
-// event descriptor. RCCL raised MAXCHANNELS to 256 (512 with ENABLE_WARP_SPEED), so
-// the count no longer always fits. Plugins read nChannels as the number of KernelCh
-// events to expect, so saturate rather than wrap: a wrapped 256 advertises 0 for a
-// collective that does have children, and a plugin that waits for 0 of them retires
-// its record at coll-stop while the profiler thread is still delivering KernelCh
-// events into it. A count capped from above only delays that retirement.
+// Narrows a task's channel count into the uint8_t coll/p2p nChannels field of the event
+// descriptor, which RCCL's MAXCHANNELS of 256 (512 with ENABLE_WARP_SPEED) can exceed. Plugins
+// wait for nChannels KernelCh events, and a wrapped 0 frees the record early, so saturate
+// instead; plugins/profiler/README.md carries the contract the saturated value then has.
 static uint8_t profilerDescrNChannels(uint16_t nChannels) {
   if (nChannels <= PROFILER_DESCR_MAX_NCHANNELS) return (uint8_t)nChannels;
   // Once per process: the cap is a property of the build, not of the operation.

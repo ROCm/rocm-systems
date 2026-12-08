@@ -521,16 +521,19 @@ and the `ncclProfileKernelCh` events are delivered afterwards, from the profiler
 Both fields are `uint8_t` in every descriptor version, while RCCL raises `MAXCHANNELS` to 256 (512
 in an `ENABLE_WARP_SPEED` build). A count that does not fit is reported as 255 and RCCL warns once,
 so **255 means "255 or more", not exactly 255**. A plugin that keys its record lifetime on the count
-must read 255 as a lower bound and wait for its own maximum channel count instead, as the in-tree
-ACCL plugin does; such a record is released late, or held until the plugin's own end-of-run drain,
-which is the safe direction. Taking 255 literally releases the record while its remaining children
-are still being delivered. Note that the channel events of one operation are not all started before
-the first of them stops, so the number of children seen so far is not a safe completion test either.
+must read 255 as a lower bound and wait for its own maximum channel count instead, as both in-tree
+plugins that key on it do (the ACCL plugin and the Inspector); such a record is released late, or
+held until the plugin's own end-of-run drain, which is the safe direction. Taking 255 literally
+releases the record while its remaining children are still being delivered. Note that the channel
+events of one operation are not all started before the first of them stops, so the number of
+children seen so far is not a safe completion test either.
 
 The cost of reading 255 as a lower bound is that an operation on exactly 255 channels is
-indistinguishable from a larger one, so its record is held for the drain rather than completed.
-Only an explicitly requested 255-channel configuration reaches that, and 256 channels and above
-only an `ENABLE_WARP_SPEED` build or an explicit `NCCL_MAX_NCHANNELS` — see *Known Limitations*.
+indistinguishable from a larger one, so its record is held for the drain rather than completed. A
+collective's channel count comes from its message layout, so on a communicator allowed 256 channels
+or more any message size whose layout lands on exactly 255 pays this, not only a run that asks for
+255 channels. A plugin whose records live in a pool should expect that pressure and say so when the
+pool runs out or grows, as the two in-tree plugins do — see *Known Limitations*.
 
 RCCL Addon collectives (DDA, GIN-SDMA) deliver no `ncclProfileKernelCh` events at all and report
 `nChannels == 0` together with `nWarps == 0`. That pair is the sentinel for "this collective has no
@@ -570,6 +573,9 @@ count is reported as 255, which therefore means "255 or more". A plugin reading 
 and waiting for its own maximum, as described above, has no exact child count for an operation
 above that maximum, and cannot tell an exactly-255-channel operation from a larger one: the first
 case releases the record early, the second holds it for the plugin's drain instead of completing it.
+On a communicator allowed 256 channels or more, the second case is reached by any message size
+whose channel layout lands on exactly 255, so a plugin with a fixed record pool should account for
+the held records.
 `kernelCh.channelId` is `uint8_t` as well, so channel ids of 256 and above alias onto 0-255 in an
 `ENABLE_WARP_SPEED` build.
 

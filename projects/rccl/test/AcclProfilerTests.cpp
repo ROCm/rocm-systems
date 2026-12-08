@@ -1876,9 +1876,52 @@ TEST(AcclProfilerNChannels, CappedCountInterleavedChannelsDoesNotFinalizeEarly) 
     );
 }
 
+// An Addon collective reports nChannels=0 with nWarps=0 to say it has no KernelCh children at
+// all, which must not be read as a lower bound: that would hold every DDA and GIN-SDMA collective
+// until the drain.
+TEST(AcclProfilerNChannels, AddonSentinelExpectsNoChannels) {
+    ScopedProfilerDir dir("nch_addon");
+    RUN_ISOLATED_TEST_WITH_ENV(
+        "AcclProfilerNChannels.AddonSentinelExpectsNoChannels",
+        [&dir]() {
+            void* ctx = nullptr;
+            int mask = 0;
+            ASSERT_EQ(acclPluginInit(&ctx, 0x2606, &mask, "nch_addon_test",
+                                     1, 2, 0, nullptr), 0);
+
+            // Not MakeCollDescr(): it sets nWarps=1 so its collectives are not Addon ones.
+            ncclProfilerEventDescr_v5_t d;
+            memset(&d, 0, sizeof(d));
+            d.type = ncclProfileColl;
+            d.coll.func = "AllReduce";
+            d.coll.algo = "Ring";
+            d.coll.proto = "Simple";
+            d.coll.datatype = "ncclFloat32";
+            d.coll.count = 1024;
+            d.coll.seqNumber = 75;
+            d.coll.nChannels = 0;
+            d.coll.nWarps = 0;
+
+            void* coll = nullptr;
+            ASSERT_EQ(acclPluginStartEvent(ctx, &coll, &d), 0);
+            ASSERT_NE(coll, nullptr);
+            ASSERT_EQ(acclPluginStopEvent(coll), 0);
+
+            std::string out = ReadProfilerOutput(dir.c_str(), "0x2606");
+            EXPECT_NE(out.find("\"coll_sn\":75"), std::string::npos)
+                << "An Addon collective has no KernelCh children, so its coll-stop completes it";
+            ASSERT_EQ(acclPluginFinalize(ctx), 0);
+            ExpectSummaryCounters(ReadSummaryLine(dir.c_str(), "0x2606"),
+                                  {{"leaked_collectives", 0}});
+        },
+        {{"ACCL_PROFILER_OUTPUT_DIR", dir.path()}}
+    );
+}
+
 // The cost of reading the cap as a lower bound: a collective on exactly that many channels cannot
 // be told from a larger one, so its slot is held for the end-of-run drain instead of being
-// recorded. Reachable only by explicitly asking for 255 channels.
+// recorded. The channel count comes from the message layout, so any collective that lands on
+// exactly 255 channels pays this, not only one asked for 255 channels.
 TEST(AcclProfilerNChannels, ExactlyCappedChannelCountIsHeldForTheDrain) {
     ScopedProfilerDir dir("nch_exact");
     RUN_ISOLATED_TEST_WITH_ENV(
