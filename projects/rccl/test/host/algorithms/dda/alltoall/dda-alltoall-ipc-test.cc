@@ -158,8 +158,9 @@ TEST_F(DdaAlltoallIpcMicrotest, Launch_SingleBlockPayloadStagesInsideTheKernel) 
 }
 
 // The multi-block grid also stages inside the kernel: no pre-kernel copy at any size up to the scratch cap.
+// kSingleBlockFloats itself (exactly 8 KiB per peer) is still one block, so start one 16 B step above it.
 TEST_F(DdaAlltoallIpcMicrotest, Launch_MultiBlockPayloadAlsoStagesInsideTheKernel) {
-  for (size_t count : {kSingleBlockFloats, kSingleBlockFloats * 8, size_t{1} << 17}) {
+  for (size_t count : {kSingleBlockFloats + 4, kSingleBlockFloats * 8, size_t{1} << 17}) {
     g_ddaLaunches.clear();
     ASSERT_EQ(Run(count), ncclSuccess);
     ASSERT_EQ(g_ddaLaunches.size(), 1u);
