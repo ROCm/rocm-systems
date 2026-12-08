@@ -1,0 +1,1 @@
+* With `NCCL_RUN_DIAGNOSTICS=1`, active network diagnostics report 64-byte RDMA write latency alongside bandwidth on multi-host jobs. Both measurements share the `NCCL_DIAGNOSTICS_IB_BW_TIMEOUT` budget. Rank 0 lists slow ranks and reports missing measurements.
