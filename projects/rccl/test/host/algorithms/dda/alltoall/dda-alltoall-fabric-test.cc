@@ -137,6 +137,26 @@ TEST_F(DdaAlltoallFabricMicrotest, Eligible_WholeSendBufferMustFitScratch) {
   EXPECT_TRUE(Eligible(32, ncclFloat16));
 }
 
+// A rank-local refusal would leave the peers waiting in the barrier, so misaligned user buffers stay eligible and
+// launch the same pull kernel with the pointers as given.
+TEST_F(DdaAlltoallFabricMicrotest, Eligible_MisalignedUserBuffersLaunchTheSamePullKernel) {
+  for (size_t offset : {size_t{1}, size_t{4}, size_t{8}}) {
+    int8_t* const send = static_cast<int8_t*>(kSendbuff) + offset;
+    int8_t* const recv = static_cast<int8_t*>(kRecvbuff) + offset;
+    EXPECT_TRUE(ncclAllToAllDdaFabricEligible(mock_.get(), send, recv, 4, ncclFloat32)) << "offset " << offset;
+    EXPECT_TRUE(ncclAllToAllDdaFabricEligible(mock_.get(), send, kRecvbuff, 4, ncclFloat32)) << "offset " << offset;
+    EXPECT_TRUE(ncclAllToAllDdaFabricEligible(mock_.get(), kSendbuff, recv, 4, ncclFloat32)) << "offset " << offset;
+
+    g_ddaLaunches.clear();
+    ASSERT_EQ(ncclAllToAllDdaFabric(send, recv, 4, ncclFloat32, mock_.get(), kStream), ncclSuccess);
+    ASSERT_EQ(g_ddaLaunches.size(), 1u);
+    EXPECT_EQ(g_ddaLaunches[0].kernel, Kernel<8>()) << "offset " << offset;
+    EXPECT_EQ(g_ddaLaunches[0].Arg<int8_t*>(1), recv);
+    EXPECT_EQ(g_ddaLaunches[0].Arg<const int8_t*>(3), send);
+  }
+  EXPECT_TRUE(copies_.empty());
+}
+
 TEST_F(DdaAlltoallFabricMicrotest, Launch_UnsupportedDatatypeReturnsInvalidArgument) {
   for (ncclDataType_t datatype : {ncclInt8, ncclInt32, ncclUint64, ncclFloat64}) {
     EXPECT_EQ(Run(16, datatype), ncclInvalidArgument) << "datatype " << datatype;

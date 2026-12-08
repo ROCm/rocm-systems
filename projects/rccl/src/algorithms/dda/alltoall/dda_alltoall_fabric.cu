@@ -356,6 +356,9 @@ static ncclResult_t ncclAllToAllDdaFabricTyped(const void* sendbuff, void* recvb
 
 bool ncclAllToAllDdaFabricEligible(ncclComm* comm, const void* sendbuff, void* recvbuff, size_t count,
                                    ncclDataType_t datatype) {
+  // No pointer check: each rank passes its own buffers, so a rank-local refusal would leave its peers waiting in the
+  // barrier for a kernel it never runs. The kernels' 16 B accesses to the user buffers take any alignment (amdhsa
+  // runs the GPU in unaligned access mode); the scratch that peers read is always aligned.
   (void)sendbuff;
   (void)recvbuff;
   if (comm == nullptr || comm->bootstrap == nullptr) {
