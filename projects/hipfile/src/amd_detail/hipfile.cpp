@@ -111,6 +111,9 @@ catch (const FileAlreadyRegistered &) {
 catch (const InvalidFileType &) {
     return {hipFileInvalidFileType, hipSuccess};
 }
+catch (const InvalidFileOpenFlag &) {
+    return {hipFileInvalidFileOpenFlag, hipSuccess};
+}
 catch (...) {
     return handle_exception();
 }
