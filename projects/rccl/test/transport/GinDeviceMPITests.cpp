@@ -8174,6 +8174,12 @@ std::string railRingAllGatherSkipReason() {
   return "";
 }
 
+std::string railRingAllGatherWindowSkipReason(ncclComm_t comm, size_t maximumBytes) {
+  const auto reason = ginAllGatherWindowSkipReason(
+      comm->archName, rcclParamSymKMinBytes(), rcclParamSymKMaxBytes(), maximumBytes, comm->spansTrays);
+  return mpiCoordinatedSkipReason(!reason.empty(), reason.c_str());
+}
+
 // End-to-end ReduceScatter through the public collective API on symmetric
 // (NCCL_WIN_COLL_SYMMETRIC) buffers. Registering the buffers makes the
 // symmetric-memory RS kernel (RailA2A_LsaLD) eligible, so this drives the
@@ -8415,6 +8421,9 @@ TEST_F(GinMPIDeviceTests, AllGather_Symmetric) {
 
   // 1 (alignment/tail edges), 1024 (medium), 65536 (saturating), 524288 (multi-chunk).
   const std::vector<size_t> counts = {1, 1024, size_t{1} << 16, size_t{1} << 19};
+  if (auto reason = railRingAllGatherWindowSkipReason(comm, counts.back() * nRanks * sizeof(float));
+      !reason.empty())
+    GTEST_SKIP() << reason;
 
   for (size_t count : counts) {
     SCOPED_TRACE(::testing::Message() << "count=" << count);
@@ -8507,6 +8516,9 @@ TEST_F(GinMPIDeviceTests, AllGather_Symmetric_InPlace) {
 
   // 1 (alignment/tail edges), 1024 (medium), 65536 (saturating), 524288 (multi-chunk).
   const std::vector<size_t> counts = {1, 1024, size_t{1} << 16, size_t{1} << 19};
+  if (auto reason = railRingAllGatherWindowSkipReason(comm, counts.back() * nRanks * sizeof(float));
+      !reason.empty())
+    GTEST_SKIP() << reason;
 
   for (size_t count : counts) {
     SCOPED_TRACE(::testing::Message() << "count=" << count);
@@ -8582,6 +8594,8 @@ TEST_F(GinMPIDeviceTests, AllGather_RailRing_ByteTail) {
 
   // Odd byte counts misalign every peer's head and leave a 1-byte tail after the 16 B and 4 B tiers.
   const std::vector<size_t> counts = {17, 1021, 4101, 12301};
+  if (auto reason = railRingAllGatherWindowSkipReason(comm, counts.back() * nRanks); !reason.empty())
+    GTEST_SKIP() << reason;
   // Never 0xFF, the prefill, so an unwritten byte cannot match.
   auto pattern = [](size_t src, size_t i) { return static_cast<uint8_t>((i + 37 * src) % 251); };
   // Trailing bytes past each buffer; catches a tail written or read one past the block.
@@ -8686,6 +8700,8 @@ TEST_F(GinMPIDeviceTests, AllGather_RailRing_MultiChunk) {
 
   // 3,149,836 bytes: lsaRank 1 sends chunks at 1, 2 and 3 MiB (the last 4108 bytes), then wraps to 0.
   constexpr size_t count = 787459;
+  if (auto reason = railRingAllGatherWindowSkipReason(comm, count * nRanks * sizeof(float)); !reason.empty())
+    GTEST_SKIP() << reason;
   // Mirror agAlgoHier's start offset for lsaRank 1 (multiplier 1) so a change to either kernel constant
   // fails the build instead of leaving a test that no longer rotates, wraps or ends ragged.
   constexpr size_t kChunkBytes = ncclSymkAllGather_RailRing_ChunkSize;
