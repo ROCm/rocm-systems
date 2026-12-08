@@ -55,7 +55,7 @@ typedef struct rocprofiler_external_kernel_symbol_t
     uint32_t    sgpr_count;                     ///< Allocated SGPR count
     uint32_t    arch_vgpr_count;                ///< Allocated architectural VGPR count
     uint32_t    accum_vgpr_count;               ///< Allocated accumulator VGPR (AGPR) count
-    uint32_t    reserved;                       ///< Must be 0
+    uint32_t    reserved;                       ///< Reserved for 8-byte alignment (must be 0)
 } rocprofiler_external_kernel_symbol_t;
 
 /**
@@ -74,7 +74,7 @@ typedef struct rocprofiler_external_code_object_load_t
 {
     uint64_t    size;              ///< sizeof(rocprofiler_external_code_object_load_t)
     uint32_t    drm_render_minor;  ///< Linux DRM render minor (matches rocprofiler_agent_t)
-    uint32_t    reserved;          ///< Must be 0
+    uint32_t    reserved;          ///< Reserved for 8-byte alignment (must be 0)
     uint64_t    load_base;         ///< GPU VA of lowest loaded segment
     uint64_t    load_size;         ///< Contiguous loaded GPU VA extent in bytes
     int64_t     load_delta;        ///< load_base - ELF virtual_base
