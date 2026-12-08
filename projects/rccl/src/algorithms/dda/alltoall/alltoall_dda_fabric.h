@@ -29,6 +29,8 @@ __launch_bounds__(512)
                                     FabricGpuBarrier barrier) {
   // use uint4 to do 16-byte loads to maximize memory efficiency. We assume
   // that count % countPerThread == 0, enforced before kernel launch.
+  // sendbuff and recvbuff need not be 16-byte aligned: amdhsa runs the GPU in
+  // unaligned access mode, where a 16-byte global access takes any address.
   const int nRanksEff = (NRANKS_CT > 0) ? NRANKS_CT : nRanks;
   // Fully unroll when the clique size is a compile-time constant; otherwise
   // partially unroll 8-wide for the runtime fallback (Option A).
