@@ -73,6 +73,88 @@ rdc_status_t check_job_id(const std::string& job_id) {
   return rdc_valid_job_id(job_id.data(), job_id.size()) ? RDC_ST_OK : RDC_ST_BAD_PARAMETER;
 }
 
+void copy_gpu_usage_info(const rdc_gpu_usage_info_t& src, ::rdc::GpuUsageInfo* target) {
+  target->set_gpu_id(src.gpu_id);
+  target->set_start_time(src.start_time);
+  target->set_end_time(src.end_time);
+  target->set_energy_consumed(src.energy_consumed);
+  target->set_max_gpu_memory_used(src.max_gpu_memory_used);
+  target->set_ecc_correct(src.ecc_correct);
+  target->set_ecc_uncorrect(src.ecc_uncorrect);
+  auto copy = [](const rdc_stats_summary_t& from, ::rdc::JobStatsSummary* to) {
+    to->set_max_value(from.max_value);
+    to->set_min_value(from.min_value);
+    to->set_average(from.average);
+    to->set_standard_deviation(from.standard_deviation);
+  };
+  copy(src.power_usage, target->mutable_power_usage());
+  copy(src.gpu_clock, target->mutable_gpu_clock());
+  copy(src.gpu_utilization, target->mutable_gpu_utilization());
+  copy(src.memory_utilization, target->mutable_memory_utilization());
+  copy(src.pcie_tx, target->mutable_pcie_tx());
+  copy(src.pcie_rx, target->mutable_pcie_rx());
+  copy(src.pcie_total, target->mutable_pcie_total());
+  copy(src.memory_clock, target->mutable_memory_clock());
+  copy(src.gpu_temperature, target->mutable_gpu_temperature());
+}
+
+// A test result of a diagnostic run, for the reply of the RPC rpc.
+void copy_test_result(const rdc_diag_test_result_t& test_result,
+                      ::rdc::DiagnosticTestResult* to_diag_info, const char* rpc) {
+  to_diag_info->set_status(test_result.status);
+  auto to_details = to_diag_info->mutable_details();
+  to_details->set_code(test_result.details.code);
+  to_details->set_msg(array_string(test_result.details.msg));
+  to_diag_info->set_test_case(
+      static_cast<::rdc::DiagnosticTestResult_DiagnosticTestCase>(test_result.test_case));
+  const uint32_t gpu_result_count =
+      clamp_count(test_result.per_gpu_result_count, test_result.gpu_results, rpc);
+  to_diag_info->set_per_gpu_result_count(gpu_result_count);
+  for (uint32_t j = 0; j < gpu_result_count; j++) {
+    auto to_result = to_diag_info->add_gpu_results();
+    const rdc_diag_per_gpu_result_t& cur_result = test_result.gpu_results[j];
+    to_result->set_gpu_index(cur_result.gpu_index);
+    auto to_per_detail = to_result->mutable_gpu_result();
+    to_per_detail->set_code(cur_result.gpu_result.code);
+    to_per_detail->set_msg(array_string(cur_result.gpu_result.msg));
+  }
+  to_diag_info->set_info(array_string(test_result.info));
+}
+
+// The progress callback of a diagnostic run, which sends each message to the client as a log
+// reply. The callback can run on other threads, several at once: RVS calls it from threads of
+// its own, one per GPU in a parallel test. The lock gives the writer one line at a time. The run
+// returns once its tests end, so the cookie can live in the RPC.
+template <typename Response>
+struct LogCookie {
+  ::grpc::ServerWriter<Response>* writer = nullptr;
+  std::mutex lock;
+  bool failed = false;  // the client is gone; guarded by lock
+
+  static void log(void* w, void* m) {
+    if (w == nullptr) {
+      RDC_LOG(RDC_ERROR, "BAD WRITER");
+      return;
+    }
+    if (m == nullptr) {
+      RDC_LOG(RDC_ERROR, "BAD MESSAGE");
+      return;
+    }
+    auto* cookie = static_cast<LogCookie*>(w);
+    std::lock_guard<std::mutex> guard(cookie->lock);
+    if (cookie->failed) {
+      return;
+    }
+    Response reply;
+    reply.set_log(std::string(static_cast<char*>(m)));
+    if (!cookie->writer->Write(reply)) {
+      // The run goes on without the client
+      cookie->failed = true;
+      RDC_LOG(RDC_DEBUG, "Diagnostic client is gone; dropping the remaining log lines");
+    }
+  }
+};
+
 }  // namespace
 
 std::mutex RdcAPIServiceImpl::policy_mutex_;
@@ -637,77 +719,6 @@ RdcAPIServiceImpl::~RdcAPIServiceImpl() {
   return ::grpc::Status::OK;
 }
 
-bool RdcAPIServiceImpl::copy_gpu_usage_info(const rdc_gpu_usage_info_t& src,
-                                            ::rdc::GpuUsageInfo* target) {
-  if (target == nullptr) {
-    return false;
-  }
-
-  target->set_gpu_id(src.gpu_id);
-  target->set_start_time(src.start_time);
-  target->set_end_time(src.end_time);
-  target->set_energy_consumed(src.energy_consumed);
-  target->set_max_gpu_memory_used(src.max_gpu_memory_used);
-  target->set_ecc_correct(src.ecc_correct);
-  target->set_ecc_uncorrect(src.ecc_uncorrect);
-
-  ::rdc::JobStatsSummary* stats = target->mutable_power_usage();
-  stats->set_max_value(src.power_usage.max_value);
-  stats->set_min_value(src.power_usage.min_value);
-  stats->set_average(src.power_usage.average);
-  stats->set_standard_deviation(src.power_usage.standard_deviation);
-
-  stats = target->mutable_gpu_clock();
-  stats->set_max_value(src.gpu_clock.max_value);
-  stats->set_min_value(src.gpu_clock.min_value);
-  stats->set_average(src.gpu_clock.average);
-  stats->set_standard_deviation(src.gpu_clock.standard_deviation);
-
-  stats = target->mutable_gpu_utilization();
-  stats->set_max_value(src.gpu_utilization.max_value);
-  stats->set_min_value(src.gpu_utilization.min_value);
-  stats->set_average(src.gpu_utilization.average);
-  stats->set_standard_deviation(src.gpu_utilization.standard_deviation);
-
-  stats = target->mutable_memory_utilization();
-  stats->set_max_value(src.memory_utilization.max_value);
-  stats->set_min_value(src.memory_utilization.min_value);
-  stats->set_average(src.memory_utilization.average);
-  stats->set_standard_deviation(src.memory_utilization.standard_deviation);
-
-  stats = target->mutable_pcie_tx();
-  stats->set_max_value(src.pcie_tx.max_value);
-  stats->set_min_value(src.pcie_tx.min_value);
-  stats->set_average(src.pcie_tx.average);
-  stats->set_standard_deviation(src.pcie_tx.standard_deviation);
-
-  stats = target->mutable_pcie_rx();
-  stats->set_max_value(src.pcie_rx.max_value);
-  stats->set_min_value(src.pcie_rx.min_value);
-  stats->set_average(src.pcie_rx.average);
-  stats->set_standard_deviation(src.pcie_rx.standard_deviation);
-
-  stats = target->mutable_pcie_total();
-  stats->set_max_value(src.pcie_total.max_value);
-  stats->set_min_value(src.pcie_total.min_value);
-  stats->set_average(src.pcie_total.average);
-  stats->set_standard_deviation(src.pcie_total.standard_deviation);
-
-  stats = target->mutable_memory_clock();
-  stats->set_max_value(src.memory_clock.max_value);
-  stats->set_min_value(src.memory_clock.min_value);
-  stats->set_average(src.memory_clock.average);
-  stats->set_standard_deviation(src.memory_clock.standard_deviation);
-
-  stats = target->mutable_gpu_temperature();
-  stats->set_max_value(src.gpu_temperature.max_value);
-  stats->set_min_value(src.gpu_temperature.min_value);
-  stats->set_average(src.gpu_temperature.average);
-  stats->set_standard_deviation(src.gpu_temperature.standard_deviation);
-
-  return true;
-}
-
 ::grpc::Status RdcAPIServiceImpl::StopJobStats(::grpc::ServerContext* context,
                                                const ::rdc::StopJobStatsRequest* request,
                                                ::rdc::StopJobStatsResponse* reply) {
@@ -771,49 +782,9 @@ bool RdcAPIServiceImpl::copy_gpu_usage_info(const rdc_gpu_usage_info_t& src,
     return reject_diagnostic(writer, "DiagnosticRun");
   }
 
-  // The log callback can run on other threads, several at once: RVS calls it from threads of
-  // its own, one per GPU in a parallel test. The lock gives the writer one line at a time. The
-  // run below returns once its tests end, so the cookie can live here.
-  struct LogCookie {
-    ::grpc::ServerWriter<::rdc::DiagnosticRunResponse>* writer = nullptr;
-    std::mutex lock;
-    bool failed = false;  // the client is gone; guarded by lock
-  } cookie;
+  LogCookie<::rdc::DiagnosticRunResponse> cookie;
   cookie.writer = writer;
-
-  auto cb_lambda = [](void* w, void* m) -> void {
-    if (w == nullptr) {
-      RDC_LOG(RDC_ERROR, "BAD WRITER");
-      return;
-    }
-
-    if (m == nullptr) {
-      RDC_LOG(RDC_ERROR, "BAD MESSAGE");
-      return;
-    }
-
-    auto* cookie = static_cast<LogCookie*>(w);
-    std::lock_guard<std::mutex> guard(cookie->lock);
-    if (cookie->failed) {
-      return;
-    }
-    char* message = static_cast<char*>(m);
-
-    ::rdc::DiagnosticRunResponse reply;
-
-    reply.set_log(std::string(message));
-    if (!cookie->writer->Write(reply)) {
-      // The run goes on without the client
-      cookie->failed = true;
-      RDC_LOG(RDC_DEBUG, "Diagnostic client is gone; dropping the remaining log lines");
-    }
-  };
-
-  rdc_callback_t cb = cb_lambda;
-  rdc_diag_callback_t callback = {
-      cb,
-      &cookie,
-  };
+  rdc_diag_callback_t callback = {LogCookie<::rdc::DiagnosticRunResponse>::log, &cookie};
 
   // About 7 MB: on the heap, not on this thread's stack.
   std::unique_ptr<rdc_diag_response_t> diag_response(new (std::nothrow) rdc_diag_response_t());
@@ -844,32 +815,7 @@ bool RdcAPIServiceImpl::copy_gpu_usage_info(const rdc_gpu_usage_info_t& src,
   to_response->set_results_count(diag_response->results_count);
 
   for (uint32_t i = 0; i < diag_response->results_count; i++) {
-    const rdc_diag_test_result_t& test_result = diag_response->diag_info[i];
-    ::rdc::DiagnosticTestResult* to_diag_info = to_response->add_diag_info();
-
-    to_diag_info->set_status(test_result.status);
-
-    // details
-    auto to_details = to_diag_info->mutable_details();
-    to_details->set_code(test_result.details.code);
-    to_details->set_msg(array_string(test_result.details.msg));
-
-    to_diag_info->set_test_case(
-        static_cast<::rdc::DiagnosticTestResult_DiagnosticTestCase>(test_result.test_case));
-
-    // gpu_results
-    const uint32_t gpu_result_count =
-        clamp_count(test_result.per_gpu_result_count, test_result.gpu_results, __func__);
-    to_diag_info->set_per_gpu_result_count(gpu_result_count);
-    for (uint32_t j = 0; j < gpu_result_count; j++) {
-      auto to_result = to_diag_info->add_gpu_results();
-      const rdc_diag_per_gpu_result_t& cur_result = test_result.gpu_results[j];
-      to_result->set_gpu_index(cur_result.gpu_index);
-      auto to_per_detail = to_result->mutable_gpu_result();
-      to_per_detail->set_code(cur_result.gpu_result.code);
-      to_per_detail->set_msg(array_string(cur_result.gpu_result.msg));
-    }
-    to_diag_info->set_info(array_string(test_result.info));
+    copy_test_result(diag_response->diag_info[i], to_response->add_diag_info(), __func__);
   }
 
   if (!writer->Write(reply)) {
@@ -891,49 +837,9 @@ bool RdcAPIServiceImpl::copy_gpu_usage_info(const rdc_gpu_usage_info_t& src,
     return reject_diagnostic(writer, "DiagnosticTestCaseRun");
   }
 
-  // The log callback can run on other threads, several at once: RVS calls it from threads of
-  // its own, one per GPU in a parallel test. The lock gives the writer one line at a time. The
-  // run below returns once its tests end, so the cookie can live here.
-  struct LogCookie {
-    ::grpc::ServerWriter<::rdc::DiagnosticTestCaseRunResponse>* writer = nullptr;
-    std::mutex lock;
-    bool failed = false;  // the client is gone; guarded by lock
-  } cookie;
+  LogCookie<::rdc::DiagnosticTestCaseRunResponse> cookie;
   cookie.writer = writer;
-
-  auto cb_lambda = [](void* w, void* m) -> void {
-    if (w == nullptr) {
-      RDC_LOG(RDC_ERROR, "BAD WRITER");
-      return;
-    }
-
-    if (m == nullptr) {
-      RDC_LOG(RDC_ERROR, "BAD MESSAGE");
-      return;
-    }
-
-    auto* cookie = static_cast<LogCookie*>(w);
-    std::lock_guard<std::mutex> guard(cookie->lock);
-    if (cookie->failed) {
-      return;
-    }
-    char* message = static_cast<char*>(m);
-
-    ::rdc::DiagnosticTestCaseRunResponse reply;
-
-    reply.set_log(std::string(message));
-    if (!cookie->writer->Write(reply)) {
-      // The run goes on without the client
-      cookie->failed = true;
-      RDC_LOG(RDC_DEBUG, "Diagnostic client is gone; dropping the remaining log lines");
-    }
-  };
-
-  rdc_callback_t cb = cb_lambda;
-  rdc_diag_callback_t callback = {
-      cb,
-      &cookie,
-  };
+  rdc_diag_callback_t callback = {LogCookie<::rdc::DiagnosticTestCaseRunResponse>::log, &cookie};
 
   // About 521 KB: on the heap, not on this thread's stack.
   std::unique_ptr<rdc_diag_test_result_t> test_result(new (std::nothrow) rdc_diag_test_result_t());
@@ -954,30 +860,7 @@ bool RdcAPIServiceImpl::copy_gpu_usage_info(const rdc_gpu_usage_info_t& src,
     writer->Write(reply);  // the client returns the status
     return ::grpc::Status::OK;
   }
-  ::rdc::DiagnosticTestResult* to_diag_info = reply.mutable_result();
-  to_diag_info->set_status(test_result->status);
-
-  // details
-  auto to_details = to_diag_info->mutable_details();
-  to_details->set_code(test_result->details.code);
-  to_details->set_msg(array_string(test_result->details.msg));
-
-  to_diag_info->set_test_case(
-      static_cast<::rdc::DiagnosticTestResult_DiagnosticTestCase>(test_result->test_case));
-
-  // gpu_results
-  const uint32_t gpu_result_count =
-      clamp_count(test_result->per_gpu_result_count, test_result->gpu_results, __func__);
-  to_diag_info->set_per_gpu_result_count(gpu_result_count);
-  for (uint32_t j = 0; j < gpu_result_count; j++) {
-    auto to_result = to_diag_info->add_gpu_results();
-    const rdc_diag_per_gpu_result_t& cur_result = test_result->gpu_results[j];
-    to_result->set_gpu_index(cur_result.gpu_index);
-    auto to_per_detail = to_result->mutable_gpu_result();
-    to_per_detail->set_code(cur_result.gpu_result.code);
-    to_per_detail->set_msg(array_string(cur_result.gpu_result.msg));
-  }
-  to_diag_info->set_info(array_string(test_result->info));
+  copy_test_result(*test_result, reply.mutable_result(), __func__);
 
   if (!writer->Write(reply)) {
     return ::grpc::Status::CANCELLED;
