@@ -95,7 +95,7 @@ def _setup_test_files(tmp_path, remaining, setup):
     return remaining
 
 
-def run_pre_processing(tmp_path, selected_blocks, no_roof=False, trace_ml_api=None):
+def run_pre_processing(tmp_path, selected_blocks, trace_ml_api=None):
     """Run pre_processing on a rocprofv3 profiler whose SoC selects the given blocks.
 
     Returns the gen_sysinfo mock.
@@ -103,7 +103,6 @@ def run_pre_processing(tmp_path, selected_blocks, no_roof=False, trace_ml_api=No
     profiling_args = argparse.Namespace(
         attach_pid=None,
         filter_blocks=[],
-        no_roof=no_roof,
         output_directory=str(tmp_path),
         remaining="./app",
         trace_ml_api=trace_ml_api,
@@ -720,7 +719,6 @@ def _make_rpc_args(
         experimental=experimental,
         set_selected=set_selected,
         bench_only=False,
-        no_roof=False,
         name="unit-test",
         output_directory="/tmp/unit-test",
         no_native_tool=False,
@@ -897,7 +895,6 @@ def test_pre_processing_persists_membw_analysis_config(
         experimental=True,
         filter_blocks=[],
         membw_analysis=True,
-        no_roof=True,
         output_directory=str(tmp_path),
         remaining="./app",
         trace_ml_api=None,
@@ -923,16 +920,15 @@ def test_pre_processing_persists_membw_analysis_config(
 
 
 @pytest.mark.parametrize(
-    ("selected_blocks", "no_roof", "skip_roof"),
-    [(["2"], False, True), (["2", "4"], False, False), ([], False, False),
-     ([], True, True)],
-    ids=["no_roofline_block", "roofline_block", "full_profile", "no_roof"],
-)  # fmt: skip
+    ("selected_blocks", "skip_roof"),
+    [(["2"], True), (["2", "4"], False), ([], False)],
+    ids=["no_roofline_block", "roofline_block", "full_profile"],
+)
 def test_pre_processing_records_roofline_in_sysinfo_only_when_selected(
-    tmp_path: Path, selected_blocks, no_roof, skip_roof
+    tmp_path: Path, selected_blocks, skip_roof
 ) -> None:
     """sysinfo.csv lists roofline only when the selected blocks collect it."""
-    gen_sysinfo = run_pre_processing(tmp_path, selected_blocks, no_roof=no_roof)
+    gen_sysinfo = run_pre_processing(tmp_path, selected_blocks)
     assert gen_sysinfo.call_args.kwargs["skip_roof"] is skip_roof
 
 
@@ -955,7 +951,6 @@ def test_pre_processing_pmc_power_gating_warning(
         experimental=True,
         filter_blocks=[],
         membw_analysis=False,
-        no_roof=True,
         output_directory=str(tmp_path),
         remaining="./app",
         trace_ml_api=None,
@@ -1451,7 +1446,6 @@ def test_pre_processing_saves_resolved_trace_ml_api_selection(
     args = _make_sanitize_args(
         [sys.executable, str(script)],
         trace_ml_api=raw_selection,
-        no_roof=True,
         output_directory=str(tmp_path),
     )
     soc = SimpleNamespace(_mspec=SimpleNamespace(), profiling_setup=lambda: ["2"])

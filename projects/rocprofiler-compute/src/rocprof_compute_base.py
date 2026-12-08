@@ -505,8 +505,7 @@ class RocProfCompute:
     def _validate_profile_mode_arguments(self) -> None:
         """Validate that the profile-mode invocation is internally consistent.
 
-        Block selection, --set and --roofline-bench-only exclude each other, and
-        --roofline-bench-only cannot be combined with --no-roof.
+        Block selection, --set and --roofline-bench-only exclude each other.
         """
         args = self.__args
         if (
@@ -521,9 +520,6 @@ class RocProfCompute:
                 "Use only one of: blocks (-b, --speed-of-light, --memory-chart, "
                 "--roofline), --set, or --roofline-bench-only."
             )
-
-        if getattr(args, "bench_only", False) and getattr(args, "no_roof", False):
-            console_error("--roofline-bench-only cannot be used with --no-roof.")
 
     def _resolve_pc_sampling_interval(self) -> None:
         """Apply the method-aware default for --pc-sampling-interval and

@@ -370,18 +370,6 @@ Examples:
         ),
     )
     profile_group.add_argument(
-        "--no-roof",
-        required=False,
-        default=False,
-        action=DeprecatedAction,
-        base_action="store_true",
-        advice=(
-            "To skip roofline, select blocks with -b or --set that do not include "
-            "block 4."
-        ),
-        help="Profile without collecting roofline data.",
-    )
-    profile_group.add_argument(
         "remaining",
         metavar="-- <workload_cmd>",
         default=None,
@@ -448,8 +436,8 @@ Examples:
             "Run roofline microbenchmark only.\n"
             "No application profiling or counter collection.\n"
             "No application run is required.\n"
-            "Cannot be used with -b, --speed-of-light, --memory-chart, --roofline,\n"
-            "--set or --no-roof."
+            "Cannot be used with -b, --speed-of-light, --memory-chart, --roofline\n"
+            "or --set."
         ),
     )
     roofline_group.add_argument(

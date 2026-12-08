@@ -282,7 +282,7 @@ class RocProfCompute_Base:
         gen_sysinfo(
             workload_dir=args.output_directory,
             app_cmd=args.remaining,
-            skip_roof=args.no_roof or not selects_roofline(args.filter_blocks),
+            skip_roof=not selects_roofline(args.filter_blocks),
             mspec=self._soc._mspec,
         )
 
