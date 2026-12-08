@@ -68,6 +68,12 @@ bool uses_a_gpu(const amdsmi_process_info_t& proc) {
   return holds_memory || occupies_cus;
 }
 
+// Whether an entity of the group is a GPU or a GPU partition. A group can also hold CPUs, and
+// the handle lookup reads a CPU's index as a GPU's slot.
+bool is_gpu_entity(uint32_t entity_id) {
+  return rdc_get_info_from_entity_index(entity_id).device_type == RDC_DEVICE_TYPE_GPU;
+}
+
 }  // namespace
 
 RdcSmiDiagnosticImpl::RdcSmiDiagnosticImpl() {}
@@ -317,6 +323,9 @@ rdc_status_t RdcSmiDiagnosticImpl::check_smi_topo_info(uint32_t gpu_index[RDC_MA
   // amd-smi session lives.
   std::array<amdsmi_processor_handle, RDC_MAX_NUM_DEVICES> handles{};
   for (uint32_t i = 0; i < gpu_count; i++) {
+    if (!is_gpu_entity(gpu_index[i])) {
+      continue;  // a CPU of the group: no GPU, so no links to check
+    }
     amdsmi_processor_handle handle = nullptr;
     if (get_processor_handle_from_id(gpu_index[i], &handle) == AMDSMI_STATUS_SUCCESS) {
       handles[i] = handle;
@@ -388,6 +397,9 @@ rdc_status_t RdcSmiDiagnosticImpl::check_smi_param_info(uint32_t gpu_index[RDC_M
   DiagText info;
 
   for (uint32_t i = 0; i < gpu_count; i++) {
+    if (!is_gpu_entity(gpu_index[i])) {
+      continue;  // a CPU of the group: no GPU to check, and no entry
+    }
     GpuLimits gpu;
     amdsmi_processor_handle processor_handle = nullptr;
     if (get_processor_handle_from_id(gpu_index[i], &processor_handle) == AMDSMI_STATUS_SUCCESS) {
@@ -408,7 +420,7 @@ rdc_status_t RdcSmiDiagnosticImpl::check_smi_param_info(uint32_t gpu_index[RDC_M
       }
     }
 
-    auto& per_gpu = result->gpu_results[i];
+    auto& per_gpu = result->gpu_results[result->per_gpu_result_count];
     per_gpu.gpu_index = gpu_index[i];
     const std::string name = "GPU " + std::to_string(gpu_index[i]) + ": ";
     const char* limits = gpu.compared == 1 ? " limit" : " limits";
@@ -438,6 +450,11 @@ rdc_status_t RdcSmiDiagnosticImpl::check_smi_param_info(uint32_t gpu_index[RDC_M
     // Set to higher error level
     result->status = std::max(result->status, gpu.status);
     result->per_gpu_result_count++;
+  }
+  if (result->per_gpu_result_count == 0) {
+    result->status = RDC_DIAG_RESULT_SKIP;
+    strncpy_with_null(result->info, "No GPU of the group could be found.", MAX_DIAG_MSG_LENGTH);
+    return RDC_ST_OK;
   }
 
   info.copy_to(result->info);

@@ -731,8 +731,8 @@ typedef enum {
   RDC_DIAG_COMPUTE_PROCESS = RDC_DIAG_TEST_FIRST,
   RDC_DIAG_COMPUTE_QUEUE,         //!< The Compute Queue is ready
   RDC_DIAG_SYS_MEM_CHECK,         //!< Check System memory
-  RDC_DIAG_NODE_TOPOLOGY,         //!< Report node topology
-  RDC_DIAG_GPU_PARAMETERS,        //!< GPU parameters in range
+  RDC_DIAG_NODE_TOPOLOGY,         //!< Report node topology of the group's GPUs (not its CPUs)
+  RDC_DIAG_GPU_PARAMETERS,        //!< GPU parameters in range (the group's GPUs, not its CPUs)
   RDC_DIAG_RVS_GST_TEST,          //!< RVS GST test
   RDC_DIAG_RVS_MEMBW_TEST,        //!< RVS bandwidth test
   RDC_DIAG_RVS_H2DD2H_TEST,       //!< RVS Host<->Device transfer speed test

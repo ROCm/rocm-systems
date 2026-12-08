@@ -114,9 +114,31 @@ uint32_t partition_on_no_slot(uint32_t socket, uint32_t processor) {
   return rdc_get_entity_index_from_info(info);
 }
 
+// The entity id of CPU `index`, which a group can hold next to GPUs.
+uint32_t cpu_entity(uint32_t index) {
+  rdc_entity_info_t info = {};
+  info.device_index = index;
+  info.entity_role = RDC_DEVICE_ROLE_PHYSICAL;
+  info.device_type = RDC_DEVICE_TYPE_CPU;
+  return rdc_get_entity_index_from_info(info);
+}
+
 // The same, on the given slot of the fake GPU table.
 uint32_t partition_on_slot(uint32_t socket, uint32_t processor, uint32_t slot) {
   const uint32_t entity_id = partition_on_no_slot(socket, processor);
+  g_partition_slots[entity_id] = slot;
+  return entity_id;
+}
+
+// The entity id of a CPU with the partition role at (socket, processor), which RDC's lookup
+// reads as the GPU partition at that place, here the given slot.
+uint32_t cpu_partition_on_slot(uint32_t socket, uint32_t processor, uint32_t slot) {
+  rdc_entity_info_t info = {};
+  info.device_index = socket;
+  info.instance_index = processor;
+  info.entity_role = RDC_DEVICE_ROLE_PARTITION_INSTANCE;
+  info.device_type = RDC_DEVICE_TYPE_CPU;
+  const uint32_t entity_id = rdc_get_entity_index_from_info(info);
   g_partition_slots[entity_id] = slot;
   return entity_id;
 }
@@ -339,8 +361,13 @@ amdsmi_status_t get_processor_handle_from_id(uint32_t gpu_id,
                                              amdsmi_processor_handle* processor_handle) {
   ++g_handle_calls;
   // A partition's handle is its slot's, as AMD SMI gives both the same
-  // processor; every other id is a slot of its own.
-  const uint32_t slot = slot_of_entity(gpu_id);
+  // processor; every other id is a slot of its own. RDC's lookup does not read the type: a
+  // physical CPU names the slot of its index there, and a CPU partition the slot of its place.
+  const rdc_entity_info_t info = rdc_get_info_from_entity_index(gpu_id);
+  const bool physical_cpu = info.device_type == RDC_DEVICE_TYPE_CPU &&
+                            info.entity_role == RDC_DEVICE_ROLE_PHYSICAL &&
+                            info.instance_index == 0;
+  const uint32_t slot = physical_cpu ? info.device_index : slot_of_entity(gpu_id);
   if (slot >= g_gpus.size() || !g_gpus[slot].available) {
     return AMDSMI_STATUS_NOT_FOUND;
   }
@@ -582,6 +609,16 @@ TEST(SmiDiagTopology, AnUnavailableGpuSkipsItsPairs) {
   EXPECT_EQ(info(*r), "0=>2 weight:15 2=>0 weight:15");
 }
 
+// A CPU of the group is no GPU: the lookup would read it as one, here GPU 0's slot.
+TEST(SmiDiagTopology, ACpuOfTheGroupIsNoGpuToPair) {
+  reset_fake(2);
+  auto r = topology({1, cpu_entity(0), cpu_partition_on_slot(0, 1, 0)});
+  EXPECT_EQ(g_check_status, RDC_ST_OK);
+  EXPECT_EQ(r->status, RDC_DIAG_RESULT_SKIP);
+  EXPECT_EQ(info(*r), "No pair of available GPUs to check.");
+  EXPECT_TRUE(g_weight_calls.empty());
+}
+
 // ---------------------------------------------------------------------------
 // GPU parameters
 // ---------------------------------------------------------------------------
@@ -783,6 +820,25 @@ TEST(SmiDiagParameters, ALongInfoTextIsCutAfterAWholeSentence) {
               "Edge temperature 101 is at or above its maximum 100.")
         << "GPU " << i;
   }
+}
+
+// A CPU of the group is no GPU to check, and gets no entry: the entries are the GPUs'.
+TEST(SmiDiagParameters, ACpuOfTheGroupGetsNoEntry) {
+  reset_fake(2);
+  auto r = parameters({0, cpu_entity(0), cpu_partition_on_slot(0, 1, 1), 1});
+  EXPECT_EQ(g_check_status, RDC_ST_OK);
+  EXPECT_EQ(r->status, RDC_DIAG_RESULT_PASS);
+  EXPECT_EQ(entries(*r), (std::vector<std::pair<uint32_t, std::string>>{{0, ""}, {1, ""}}));
+  EXPECT_EQ(info(*r), "GPU 0: 13 limits in range. GPU 1: 13 limits in range.");
+}
+
+TEST(SmiDiagParameters, AGroupOfCpusOnlyIsSkipped) {
+  reset_fake(2);
+  auto r = parameters({cpu_entity(0)});
+  EXPECT_EQ(g_check_status, RDC_ST_OK);
+  EXPECT_EQ(r->status, RDC_DIAG_RESULT_SKIP);
+  EXPECT_TRUE(entries(*r).empty());
+  EXPECT_EQ(info(*r), "No GPU of the group could be found.");
 }
 
 // ---------------------------------------------------------------------------
