@@ -41,14 +41,12 @@ __launch_bounds__(512)
 
   // kCopyInKernel is the host's only staging decision (ddaAlltoAllIpcStaging).
   if constexpr (kCopyInKernel) {
-    // Each block copies exactly the elements that the same block index on every peer reads in the
-    // loop below (idx + r * count for idx in this block's stride set), so the per-block-index
-    // barrier publishes them for any grid size.
+    // Block b stages the idx set that block b reads on every peer, so the per-block-index barrier publishes it.
     allToAllStage<T, NRANKS>(sendbuff, bufs[selfRank], NRANKS, idxStart, idxEnd, idxStride);
     barrier.syncOnSameBlockIdx<true /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */, kBanked>(
       barrierAborted);
   } else {
-    // Host enqueued cudaMemcpyAsync of the whole sendbuff into ddaScratch before launch.
+    // The host's stream-ordered cudaMemcpyAsync of the whole sendbuff into ddaScratch precedes this kernel.
     barrier.syncOnSameBlockIdx<false /* hasPreviousMemAccess */, true /* hasSubsequentMemAccess */>(barrierAborted);
   }
 
