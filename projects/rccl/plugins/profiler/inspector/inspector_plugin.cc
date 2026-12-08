@@ -325,10 +325,8 @@ static void inspectorPluginCollInfoInit(struct inspectorCollInfo **collInfo,
   collInfoPtr->proto = eDescr->coll.proto;
   collInfoPtr->sn = eDescr->coll.seqNumber;
   // RCCL: bound nChannels by kernelCh[MAX_CHANNELS], and read the descriptor's cap value as
-  // "that many or more" rather than an exact child count; see inspectorChannelsToExpect().
-  collInfoPtr->nChannels = inspectorChannelsToExpect(eDescr->coll.nChannels);
-  collInfoPtr->nChannelsIsLowerBound = eDescr->coll.nChannels >= DESCR_NCHANNELS_CAP;
-  if (collInfoPtr->nChannelsIsLowerBound) inspectorEventPoolHoldColl();
+  // "that many or more" rather than an exact child count; see inspectorCollInfoSetChannels().
+  inspectorCollInfoSetChannels(collInfoPtr, eDescr->coll.nChannels);
   if (collInfoPtr->nChannels > 0) {
     inspectorPluginCollInfoRef(collInfoPtr); //extra ref for kernel completion
   }

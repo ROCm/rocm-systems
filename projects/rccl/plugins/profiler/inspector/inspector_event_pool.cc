@@ -460,15 +460,26 @@ inspectorResult_t inspectorEventPoolFinalize() {
 
 /*
  * Description:
- *   Count one collective whose expected channel count is only a lower bound, so teardown can
- *   report how many were never completed. Released again in inspectorEventPoolReleaseColl().
+ *   Record how many KernelCh events a collective is expected to deliver. A count that arrived as
+ *   the descriptor's cap is only a lower bound, so the record can never be completed and is
+ *   counted as held until teardown reports it or inspectorEventPoolReleaseColl() takes it back
+ *   out of the count.
  *
  * Thread Safety:
  *
  *   Thread-safe.
  *
+ * Parameters:
+ *
+ *   collInfo - Collective info to fill in.
+ *   reported - The channel count as the event descriptor carried it.
+ *
  */
-void inspectorEventPoolHoldColl() {
+void inspectorCollInfoSetChannels(struct inspectorCollInfo* collInfo, uint32_t reported) {
+  collInfo->nChannels = inspectorChannelsToExpect(reported);
+  collInfo->nChannelsIsLowerBound = reported >= DESCR_NCHANNELS_CAP;
+  if (!collInfo->nChannelsIsLowerBound) return;
+
   pthread_mutex_lock(&g_eventPool.collPoolLock);
   g_eventPool.collHeldLowerBound++;
   pthread_mutex_unlock(&g_eventPool.collPoolLock);

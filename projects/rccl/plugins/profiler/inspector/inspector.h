@@ -329,7 +329,8 @@ extern ncclDebugLogger_t logFn;
 #endif
 // For the few notices that explain output the run would otherwise find missing: not gated by
 // NCCL_INSPECTOR_ENABLE_WARN, and on every subsystem, so they appear at the default debug level.
-#define NOTICE_INSPECTOR(...) logFn(NCCL_LOG_WARN, NCCL_ALL, __func__, __LINE__, __VA_ARGS__)
+// ATTN rather than WARN because nothing failed, and WARN would also replace ncclLastError.
+#define NOTICE_INSPECTOR(...) logFn(NCCL_LOG_ATTN, NCCL_ALL, __func__, __LINE__, __VA_ARGS__)
 
 inline int ncclTypeSize(ncclDataType_t type) {
   switch (type) {

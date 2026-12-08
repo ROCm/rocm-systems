@@ -40,7 +40,11 @@ typedef enum {
   NCCL_LOG_WARN = 3,
   NCCL_LOG_INFO = 4,
   NCCL_LOG_ABORT = 5,
-  NCCL_LOG_TRACE = 6
+  NCCL_LOG_TRACE = 6,
+  // Appended for ABI compatibility; logically between WARN and INFO. Value as in RCCL's
+  // nccl_common.h. Unlike WARN it does not store the message in ncclLastError, so a notice
+  // cannot displace what ncclGetLastError() reports.
+  NCCL_LOG_ATTN = 7
 } ncclDebugLogLevel;
 
 typedef enum { ncclSuccess                 =  0,
