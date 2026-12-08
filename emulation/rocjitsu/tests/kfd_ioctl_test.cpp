@@ -2390,14 +2390,18 @@ TEST_P(KfdCuMaskPlacementTest, CuMaskSelectsOnlyTheRequestedPhysicalUnits) {
   process->map_pages(kKernelAddress, code.data(), code.size());
 
   alignas(4096) std::array<hsa_kernel_dispatch_packet_t, 64> ring{};
-  alignas(64) std::array<uint64_t, 8> pointers{};
+  // Idle publication reads queue_inactive_signal relative to write_dispatch_id.
+  alignas(4096) amd_queue_t descriptor{};
+  process->map_pages(reinterpret_cast<uint64_t>(&descriptor), &descriptor, sizeof(descriptor));
+  auto &read_id = const_cast<uint64_t &>(descriptor.read_dispatch_id);
+  auto &write_id = const_cast<uint64_t &>(descriptor.write_dispatch_id);
   kfd_ioctl_create_queue_args queue{};
   queue.gpu_id = rdna ? 8716u : kGpuId;
   queue.queue_type = KFD_IOC_QUEUE_TYPE_COMPUTE_AQL;
   queue.ring_base_address = reinterpret_cast<uint64_t>(ring.data());
   queue.ring_size = sizeof(ring);
-  queue.read_pointer_address = reinterpret_cast<uint64_t>(&pointers[0]);
-  queue.write_pointer_address = reinterpret_cast<uint64_t>(&pointers[1]);
+  queue.read_pointer_address = reinterpret_cast<uint64_t>(&read_id);
+  queue.write_pointer_address = reinterpret_cast<uint64_t>(&write_id);
   queue.queue_percentage = 100;
   ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_CREATE_QUEUE, &queue), 0);
   void *doorbell = driver_->mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED,
@@ -2442,7 +2446,7 @@ TEST_P(KfdCuMaskPlacementTest, CuMaskSelectsOnlyTheRequestedPhysicalUnits) {
   packet.kernel_object = kKernelAddress;
   std::atomic_ref<uint16_t>(packet.header)
       .store(HSA_PACKET_TYPE_KERNEL_DISPATCH, std::memory_order_release);
-  std::atomic_ref<uint64_t>(pointers[1]).store(1, std::memory_order_release);
+  std::atomic_ref<uint64_t>(write_id).store(1, std::memory_order_release);
   std::atomic_ref<uint64_t>(*static_cast<uint64_t *>(doorbell)).store(0, std::memory_order_release);
 
   // Exercise the real host-polled KFD path. A direct event injection can run
@@ -2451,12 +2455,11 @@ TEST_P(KfdCuMaskPlacementTest, CuMaskSelectsOnlyTheRequestedPhysicalUnits) {
   // the monitor wall-clock opportunities to observe the release-store while
   // continuing to drain the simulated work it schedules.
   for (unsigned i = 0;
-       i < 2000 && std::atomic_ref<uint64_t>(pointers[0]).load(std::memory_order_acquire) != 1;
-       ++i) {
+       i < 2000 && std::atomic_ref<uint64_t>(read_id).load(std::memory_order_acquire) != 1; ++i) {
     (void)engine_->step();
     std::this_thread::sleep_for(std::chrono::microseconds(50));
   }
-  EXPECT_EQ(std::atomic_ref<uint64_t>(pointers[0]).load(std::memory_order_acquire), 1u);
+  EXPECT_EQ(std::atomic_ref<uint64_t>(read_id).load(std::memory_order_acquire), 1u);
   for (unsigned i = 0; i < 200; ++i) {
     (void)engine_->step();
   }
@@ -2481,6 +2484,7 @@ TEST_P(KfdCuMaskPlacementTest, CuMaskSelectsOnlyTheRequestedPhysicalUnits) {
   ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_DESTROY_QUEUE, &destroy), 0);
   // The driver retains doorbell mappings until process teardown in TearDown().
   process->unmap_pages(kKernelAddress, code.size());
+  process->unmap_pages(reinterpret_cast<uint64_t>(&descriptor), sizeof(descriptor));
 }
 
 INSTANTIATE_TEST_SUITE_P(KfdMasks, KfdCuMaskPlacementTest,
@@ -2600,14 +2604,17 @@ TEST_P(KfdAqlPm4Test, ExecutesEveryXcdAndRetainsBlockedIndirectBuffer) {
   queue.queue_type = KFD_IOC_QUEUE_TYPE_COMPUTE_AQL;
   queue.ring_base_address = reinterpret_cast<uint64_t>(ring.data());
   queue.ring_size = sizeof(ring);
-  queue.read_pointer_address = data_va;
-  queue.write_pointer_address = data_va + 8;
+  alignas(4096) amd_queue_t descriptor{};
+  process->map_pages(reinterpret_cast<uint64_t>(&descriptor), &descriptor, sizeof(descriptor));
+  queue.read_pointer_address = reinterpret_cast<uint64_t>(&descriptor.read_dispatch_id);
+  queue.write_pointer_address = reinterpret_cast<uint64_t>(&descriptor.write_dispatch_id);
   queue.queue_percentage = 100;
   ASSERT_EQ(driver_->ioctl(AMDKFD_IOC_CREATE_QUEUE, &queue), 0);
   void *doorbell = driver_->mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED,
                                  static_cast<off_t>(queue.doorbell_offset));
   ASSERT_NE(doorbell, MAP_FAILED);
-  std::atomic_ref<uint64_t>(data[1]).store(2, std::memory_order_release);
+  std::atomic_ref<uint64_t>(const_cast<uint64_t &>(descriptor.write_dispatch_id))
+      .store(2, std::memory_order_release);
   std::atomic_ref<uint64_t>(*static_cast<uint64_t *>(doorbell)).store(1, std::memory_order_release);
   // The KFD monitor retries blocked IBs on a host thread at a wall-clock cadence.
   // Idle step() calls can finish before its next wake, so allow host progress
@@ -2654,6 +2661,7 @@ TEST_P(KfdAqlPm4Test, ExecutesEveryXcdAndRetainsBlockedIndirectBuffer) {
   kfd_ioctl_destroy_queue_args destroy{};
   destroy.queue_id = queue.queue_id;
   EXPECT_EQ(driver_->ioctl(AMDKFD_IOC_DESTROY_QUEUE, &destroy), 0);
+  process->unmap_pages(reinterpret_cast<uint64_t>(&descriptor), sizeof(descriptor));
 }
 
 TEST_P(KfdNativePm4Test, ReleaseInterruptUsesContextAndMarkedMailboxes) {
@@ -27949,6 +27957,102 @@ TEST(Gfx10KfdTest, AllDeviceOrdinalsUseTheHardwareApertureTags) {
     EXPECT_EQ(unit->read_vgpr(wave->vgpr_alloc().base + 8, 0), 0x12345678u);
     driver.close();
   }
+}
+
+TEST_F(KfdIoctlTest, QueueDeletionReportsOnlyTheOwningDeviceToTheDebugger) {
+  constexpr uint32_t kSecondGpuId = kGpuId + 1;
+  auto first_soc = load_standalone_soc(CONFIG_PATH);
+  auto second_soc = load_standalone_soc(CONFIG_PATH);
+  ASSERT_NE(first_soc, nullptr);
+  ASSERT_NE(second_soc, nullptr);
+  rocjitsu::SimulatedKfd multi_gpu_driver({first_soc.get(), second_soc.get()},
+                                          {kGpuId, kSecondGpuId});
+  std::vector<rocjitsu::config::KfdDeviceConfig> devices(2, loaded_.device);
+  devices[1].gpu_id = kSecondGpuId;
+  devices[1].location_id++;
+  devices[1].drm_render_minor++;
+  multi_gpu_driver.setup_topology(devices, soc_->num_xcds());
+  ASSERT_GE(multi_gpu_driver.open(), 0);
+
+  kfd_ioctl_dbg_trap_args enable{};
+  enable.pid = static_cast<uint32_t>(getpid());
+  enable.op = KFD_IOC_DBG_TRAP_ENABLE;
+  enable.enable.dbg_fd = make_debug_fd();
+  constexpr uint64_t deleted = KFD_EC_MASK(EC_DEVICE_QUEUE_DELETE);
+  enable.enable.exception_mask = deleted;
+  ASSERT_EQ(multi_gpu_driver.ioctl(AMDKFD_IOC_DBG_TRAP, &enable), 0);
+
+  kfd_ioctl_create_event_args signal{};
+  signal.event_type = KFD_IOC_EVENT_SIGNAL;
+  ASSERT_EQ(multi_gpu_driver.ioctl(AMDKFD_IOC_CREATE_EVENT, &signal), 0);
+
+  alignas(4096) std::array<uint8_t, 4096> ring{};
+  uint64_t read_pointer = 0;
+  uint64_t write_pointer = 0;
+  for (uint32_t id : {kGpuId, kSecondGpuId}) {
+    kfd_ioctl_create_queue_args create{};
+    create.gpu_id = id;
+    create.queue_type = KFD_IOC_QUEUE_TYPE_COMPUTE_AQL;
+    create.ring_base_address = reinterpret_cast<uint64_t>(ring.data());
+    create.ring_size = ring.size();
+    create.read_pointer_address = reinterpret_cast<uint64_t>(&read_pointer);
+    create.write_pointer_address = reinterpret_cast<uint64_t>(&write_pointer);
+    ASSERT_EQ(multi_gpu_driver.ioctl(AMDKFD_IOC_CREATE_QUEUE, &create), 0);
+    kfd_ioctl_destroy_queue_args destroy{};
+    destroy.queue_id = create.queue_id;
+    ASSERT_EQ(multi_gpu_driver.ioctl(AMDKFD_IOC_DESTROY_QUEUE, &destroy), 0);
+    uint64_t notification = 0;
+    ASSERT_EQ(::read(enable.enable.dbg_fd, &notification, sizeof(notification)),
+              static_cast<ssize_t>(sizeof(notification)));
+    EXPECT_EQ(multi_gpu_driver.ioctl(AMDKFD_IOC_DESTROY_QUEUE, &destroy), -EINVAL);
+  }
+
+  // Clear the first device through a truncated snapshot. The second device
+  // still owns a deletion, even though both raised the same exception bit.
+  kfd_dbg_device_info_entry entry{};
+  kfd_ioctl_dbg_trap_args snapshot{};
+  snapshot.pid = enable.pid;
+  snapshot.op = KFD_IOC_DBG_TRAP_GET_DEVICE_SNAPSHOT;
+  snapshot.device_snapshot.snapshot_buf_ptr = reinterpret_cast<uint64_t>(&entry);
+  snapshot.device_snapshot.num_devices = 1;
+  snapshot.device_snapshot.entry_size = sizeof(entry);
+  snapshot.device_snapshot.exception_mask = deleted;
+  ASSERT_EQ(multi_gpu_driver.ioctl(AMDKFD_IOC_DBG_TRAP, &snapshot), 0);
+  EXPECT_EQ(entry.gpu_id, kGpuId);
+  EXPECT_EQ(entry.exception_status, deleted);
+
+  kfd_ioctl_dbg_trap_args query{};
+  query.pid = enable.pid;
+  query.op = KFD_IOC_DBG_TRAP_QUERY_DEBUG_EVENT;
+  ASSERT_EQ(multi_gpu_driver.ioctl(AMDKFD_IOC_DBG_TRAP, &query), 0);
+  EXPECT_EQ(query.query_debug_event.queue_id, 0u);
+  EXPECT_EQ(query.query_debug_event.gpu_id, kSecondGpuId);
+  EXPECT_EQ(query.query_debug_event.exception_mask, deleted);
+
+  uint8_t buffer = 42;
+  kfd_ioctl_dbg_trap_args info{};
+  info.pid = enable.pid;
+  info.op = KFD_IOC_DBG_TRAP_QUERY_EXCEPTION_INFO;
+  info.query_exception_info.source_id = kSecondGpuId;
+  info.query_exception_info.exception_code = EC_DEVICE_QUEUE_DELETE;
+  info.query_exception_info.info_ptr = reinterpret_cast<uint64_t>(&buffer);
+  info.query_exception_info.info_size = sizeof(buffer);
+  info.query_exception_info.clear_exception = 1;
+  ASSERT_EQ(multi_gpu_driver.ioctl(AMDKFD_IOC_DBG_TRAP, &info), 0);
+  EXPECT_EQ(info.query_exception_info.info_size, 0u);
+  EXPECT_EQ(buffer, 42);
+  EXPECT_EQ(multi_gpu_driver.ioctl(AMDKFD_IOC_DBG_TRAP, &info), -ENODATA);
+  EXPECT_EQ(multi_gpu_driver.ioctl(AMDKFD_IOC_DBG_TRAP, &query), -EAGAIN);
+
+  kfd_event_data data{};
+  data.event_id = signal.event_id;
+  data.signal_event_data.last_event_age = 1;
+  kfd_ioctl_wait_events_args wait{};
+  wait.events_ptr = reinterpret_cast<uint64_t>(&data);
+  wait.num_events = 1;
+  ASSERT_EQ(multi_gpu_driver.ioctl(AMDKFD_IOC_WAIT_EVENTS, &wait), 0);
+  EXPECT_EQ(wait.wait_result, KFD_IOC_WAIT_RESULT_TIMEOUT);
+  multi_gpu_driver.close();
 }
 
 TEST_F(KfdIoctlTest, DbgTrapDeviceSnapshotEnumeratesMultipleAgentsWithCallerStride) {

@@ -257,6 +257,10 @@ public:
   void set_queue_cu_selection(uint32_t queue_id, uint32_t process_id,
                               const QueueCuSelection &enabled_cus);
 
+  /// Select CUs for a live owner registration and its fanout replicas.
+  [[nodiscard]] QueueCuSelectionStatus
+  set_registered_queue_cu_selection(uint64_t registration_id, const QueueCuSelection &selection);
+
   /// @brief Enqueue a doorbell for a specific queue registration without waiting on execution.
   void notify_queue_doorbell(uint64_t registration_id, uint64_t value);
 

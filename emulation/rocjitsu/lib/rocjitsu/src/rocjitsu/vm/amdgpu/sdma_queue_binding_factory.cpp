@@ -39,6 +39,11 @@ public:
                    : QueueReconfigureStatus::Stale;
   }
 
+  // KFD validates the logical mask. An SDMA MQD has no CU enables to program.
+  QueueCuSelectionStatus set_cu_mask(const QueueCuMask &) override {
+    return QueueCuSelectionStatus::Applied;
+  }
+
   QueueSubmissionStatus submit_producer(uint64_t producer_cursor) override {
     return handle_ ? scheduler_.notify(handle_, producer_cursor) : QueueSubmissionStatus::Faulted;
   }

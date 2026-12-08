@@ -307,7 +307,7 @@ QueuePrepareCloseStatus SdmaQueueScheduler::detach(Handle handle, bool force,
     }
 
     // The worker can retain a QueueRecord after publishing service_active_=false.
-    // Cancel its deferred owner effect before detach reports force-close done.
+    // Cancel its deferred owner effect before detach reports completion.
     if (force) {
       queue->ring_consumer_.cancel_in_flight();
     } else if (preemption != nullptr) {

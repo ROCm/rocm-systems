@@ -508,12 +508,15 @@ TEST(SdmaRingConsumerTest, ClosedIngressBlocksRingFetchAndCursorPublicationWitho
   EXPECT_EQ(consumer.service(4), SdmaRingStatus::Blocked);
   EXPECT_EQ(fixture.memory->read_attempts(RingConsumerFixture::kRing), 0u);
   EXPECT_EQ(consumer.cursor(), 0u);
+  EXPECT_TRUE(consumer.can_preempt());
   ring_open = true;
   EXPECT_EQ(consumer.service(4), SdmaRingStatus::Blocked);
   EXPECT_EQ(fixture.memory->read_attempts(RingConsumerFixture::kRing), 1u);
   EXPECT_EQ(fixture.memory->load<uint64_t>(RingConsumerFixture::kReadPointer), 0u);
+  EXPECT_FALSE(consumer.can_preempt());
   cursor_write_open = true;
   EXPECT_EQ(consumer.service(4), SdmaRingStatus::Idle);
+  EXPECT_TRUE(consumer.can_preempt());
   EXPECT_EQ(fixture.memory->read_attempts(RingConsumerFixture::kRing), 1u);
   EXPECT_EQ(fixture.memory->load<uint64_t>(RingConsumerFixture::kReadPointer), 4u);
 }
@@ -734,6 +737,7 @@ TEST(SdmaRingConsumerTest, CacheMaintenanceFailureIsTerminalAndRetiresOnlyCommit
     if (committed_prefix) {
       ASSERT_EQ(consumer.service(sizeof(copy)), SdmaRingStatus::Blocked);
       EXPECT_TRUE(consumer.in_flight());
+      EXPECT_FALSE(consumer.can_preempt());
       EXPECT_EQ(consumer.cursor(), 0u);
       EXPECT_EQ(fixture.memory->load<uint64_t>(RingConsumerFixture::kReadPointer), 0u);
     }

@@ -17,10 +17,22 @@
 #include <mutex>
 #include <optional>
 #include <set>
+#include <span>
 #include <utility>
 #include <vector>
 
 namespace rocjitsu::amdgpu {
+
+/// Logical mask and the device geometry used to number its bits. The words
+/// are borrowed for the callback. An all-zero mask disables every CU.
+struct QueueCuMask {
+  std::span<const uint32_t> words;
+  uint32_t shader_engines = 0;
+  uint32_t arrays_per_engine = 1;
+  uint32_t cus_per_array = 0;
+  uint32_t active_cus = 0;
+  bool paired = false;
+};
 
 class GpuVm;
 
@@ -47,6 +59,9 @@ enum class QueueReconfigureStatus : uint8_t {
   Invalid,
   Stale,
 };
+
+/// Result of changing the compute units eligible for a queue.
+enum class QueueCuSelectionStatus : uint8_t { Applied, Unsupported, Busy, Failed, Stale };
 
 /// @brief Policy used when removing a registered queue.
 enum class QueueCloseMode : uint8_t {
@@ -151,6 +166,7 @@ struct QueueReconfigureRequest {
   uint64_t ring_base_address = 0;
   uint32_t ring_size_bytes = 0;
   uint32_t scheduling_percentage = 0;
+  std::optional<uint32_t> priority = std::nullopt;
 };
 
 /// @brief Unique execution binding owned by one registered GPU queue.
@@ -162,6 +178,8 @@ struct QueueReconfigureRequest {
 /// registration exactly once.
 class QueueBinding {
 public:
+  /// Stop all device accesses to borrowed queue memory before returning.
+  /// Forced removal and admission rollback can bypass prepare_close().
   virtual ~QueueBinding() = default;
 
   /// @brief Atomically prepare this binding for ordinary queue removal.
@@ -182,6 +200,10 @@ public:
   /// @brief Apply a queue configuration update and report its status.
   [[nodiscard]] virtual QueueReconfigureStatus
   reconfigure(const QueueReconfigureRequest &request) = 0;
+  /// Apply a validated logical mask using the device's own CU mapping.
+  [[nodiscard]] virtual QueueCuSelectionStatus set_cu_mask(const QueueCuMask &) {
+    return QueueCuSelectionStatus::Unsupported;
+  }
   /// @brief Submit a protocol-native producer notification to the queue owner.
   /// @details The selected binding defines whether this value is a producer
   /// cursor, a doorbell hint, or another protocol-specific progress marker.
@@ -250,6 +272,7 @@ public:
   [[nodiscard]] QueueHandle register_queue(const QueueRegistrationRequest &request);
   [[nodiscard]] QueueReconfigureResult reconfigure_queue(QueueHandle handle,
                                                          QueueReconfigureRequest request);
+  [[nodiscard]] QueueCuSelectionStatus set_cu_mask(QueueHandle handle, const QueueCuMask &mask);
   [[nodiscard]] QueueSubmissionResult submit_producer(QueueHandle handle, uint64_t producer_value);
   [[nodiscard]] QueueCloseResult unregister_queue(QueueHandle handle,
                                                   QueueCloseMode mode = QueueCloseMode::Graceful);
@@ -276,6 +299,7 @@ private:
 
     QueueIdentity identity;
     std::unique_ptr<QueueBinding> binding;
+    std::mutex control_mutex; ///< Serialize configuration changes across all replicas.
     uint32_t active_operations = 0;
     QueueState state = QueueState::Open;
   };
@@ -346,7 +370,7 @@ private:
   /// previously admitted lease to leave its binding callback.
   [[nodiscard]] OperationLease acquire_operation(QueueHandle handle);
   void release_operation(const std::shared_ptr<QueueRecord> &queue);
-  void close(std::shared_ptr<QueueRecord> queue);
+  void close(std::shared_ptr<QueueRecord> queue, QueueHandle handle = {});
   void finish_registration(std::pair<uint32_t, uint32_t> identity);
   void close_all(bool reopen_registration);
 

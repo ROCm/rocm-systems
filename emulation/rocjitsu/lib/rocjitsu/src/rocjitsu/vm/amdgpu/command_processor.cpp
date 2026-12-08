@@ -1901,6 +1901,33 @@ void CommandProcessor::set_queue_cu_selection(uint32_t queue_id, uint32_t proces
   }
 }
 
+QueueCuSelectionStatus
+CommandProcessor::set_registered_queue_cu_selection(uint64_t registration_id,
+                                                    const QueueCuSelection &selection) {
+  uint32_t queue_id, process_id;
+  bool fanout;
+  {
+    std::lock_guard lock(hw_queue_mutex_);
+    auto owner =
+        std::ranges::find(compute_queues_, registration_id, &ComputeQueueRecord::registration_id);
+    if (owner == compute_queues_.end() || owner->fanout_replica)
+      return QueueCuSelectionStatus::Stale;
+    owner->enabled_cus = selection;
+    queue_id = owner->queue_id;
+    process_id = owner->process_id;
+    fanout = owner->xcd_fanout;
+  }
+  // The binding lease keeps the owner and its replicas alive through the update.
+  // Never hold one XCD's queue lock while entering another XCD.
+  if (fanout)
+    for (auto *peer : xcd_peers_)
+      if (peer != this)
+        peer->set_queue_cu_selection(queue_id, process_id, selection);
+  if (engine())
+    engine()->schedule_event_now(doorbell_event());
+  return QueueCuSelectionStatus::Applied;
+}
+
 bool CommandProcessor::update_queue(uint32_t queue_id, uint32_t process_id, uint64_t ring_base_va,
                                     uint32_t ring_size, uint32_t queue_percentage) {
   uint64_t registration_id = 0;

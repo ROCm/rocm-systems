@@ -1474,6 +1474,10 @@ SdmaPacketContinuation::operator=(SdmaPacketContinuation &&other) noexcept = def
 
 bool SdmaPacketContinuation::pending() const noexcept { return impl_ != nullptr && impl_->pending; }
 
+bool SdmaPacketContinuation::has_committed_effects() const noexcept {
+  return pending() && impl_->operation_committed;
+}
+
 SdmaPacketProcessor::SdmaPacketProcessor(SdmaPacketDialect dialect, SdmaPacketCallbacks callbacks)
     : impl_(std::make_unique<Impl>(dialect, std::move(callbacks))) {}
 
