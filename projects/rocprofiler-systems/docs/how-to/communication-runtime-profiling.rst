@@ -35,7 +35,7 @@ The supported communication runtimes span multiple layers of the parallel comput
 
    **Automatic Detection and Default Behavior:**
 
-   * **MPI** (``ROCPROFSYS_USE_MPIP``): Enabled by default (``ON``). When using binary instrumentation, ROCm Systems Profiler automatically detects MPI symbols in the target application and enables MPI profiling.
+   * **MPI** (``ROCPROFSYS_USE_MPIP``): Enabled by default (``ON``).
    * **UCX** (``ROCPROFSYS_USE_UCX``): Disabled by default (``OFF``). Must be explicitly enabled to trace UCX operations. This is a runtime user-configurable option.
    * **RCCL** (``ROCPROFSYS_USE_RCCLP``): Disabled by default (``OFF``). Must be explicitly enabled to trace RCCL operations.
    * **rocSHMEM** (``ROCPROFSYS_ROCM_DOMAINS=rocshmem_api``): Disabled by default. Must be included to trace rocSHMEM host-stream API calls. Requires rocprofiler-sdk ≥ 1.3.4 and rocSHMEM ≥ 3.6.0.
@@ -47,8 +47,6 @@ Profiling MPI
 =============
 
 MPI profiling is enabled through the ``ROCPROFSYS_USE_MPIP`` configuration setting, which is **enabled by default**. ROCm Systems Profiler can be built with full (``ROCPROFSYS_USE_MPI=ON``) or partial (``ROCPROFSYS_USE_MPI_HEADERS=ON``) MPI support using the build-time configuration options. By default, ROCm Systems Profiler uses partial MPI support with the OpenMPI headers. For detailed information on building rocprofiler-systems with MPI support, see the :doc:`installation guide <../install/install>`.
-
-When using binary instrumentation with ``rocprof-sys-instrument``, MPI functions are automatically detected in the target application. If MPI symbols (such as ``MPI_Init``, ``MPI_Init_thread``, ``MPI_Finalize``) are found, MPI profiling is automatically enabled.
 
 Configuration
 -------------
@@ -79,6 +77,11 @@ When profiling MPI applications, use ``rocprof-sys-sample`` instead of ``rocprof
    # Alternative: Binary rewrite approach
    rocprof-sys-instrument -o my_mpi_app.inst -- ./my_mpi_app
    mpirun -n 4 rocprof-sys-run -- ./my_mpi_app.inst
+
+With binary rewrite, ``rocprof-sys-instrument`` looks for MPI symbols, such as
+``MPI_Init``, in the executable. If it finds none, for example because the executable
+calls MPI only through a shared library, the instrumented binary does not trace MPI
+calls. In that case, add ``--mpi`` to the ``rocprof-sys-instrument`` command.
 
 .. note::
 
