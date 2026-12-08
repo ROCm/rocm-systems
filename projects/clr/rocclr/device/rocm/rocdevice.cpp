@@ -1931,9 +1931,12 @@ bool Device::populateOCLDeviceConstants() {
 
   // Host-allocated dma_buf sharing. This is the sharing capability, not the allocation one
   // hostVmemSupported_ tracks: a backend can serve host vmem without dma_buf export.
+  bool host_alloc_dmabuf = false;
   std::ignore = Hsa::system_get_info(
                     static_cast<hsa_system_info_t>(HSA_AMD_SYSTEM_INFO_HOST_ALLOC_DMA_BUF_SUPPORTED),
-                    &info_.hostAllocDmabufSupported_);
+                    &host_alloc_dmabuf);
+  // Sharing a host allocation still needs a CPU agent to allocate from.
+  info_.hostAllocDmabufSupported_ = !cpu_agents_.empty() && host_alloc_dmabuf;
 
   // devices with no cluster support; max size is 0
   info_.clusterMaxSize_ = 0;
