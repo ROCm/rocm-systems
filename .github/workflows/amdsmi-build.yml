@@ -60,7 +60,9 @@ jobs:
     # Privileged self-hosted runner (SYS_MODULE + host /lib/modules): never
     # auto-run untrusted fork-PR code on it. Mirrors the guard other CI jobs use.
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.head.repo.fork }}
-    # Up to 25 minutes waiting for the host GPU lock in each of the two locked steps.
+    # 90 minutes for the whole job. The two locked steps are limited to 30 and 35 minutes
+    # each, and a wait of up to 25 minutes for the host GPU lock counts inside that limit.
+    # The rest is the build, install and result steps.
     timeout-minutes: 90
     runs-on:
       - self-hosted

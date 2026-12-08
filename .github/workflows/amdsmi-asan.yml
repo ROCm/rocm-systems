@@ -131,7 +131,9 @@ jobs:
     runs-on:
       - self-hosted
       - ${{ vars.RUNNER_TYPE }}
-    # 45 minutes of work plus up to 30 waiting for the host GPU lock.
+    # 75 minutes for the whole job: the old 45 minute limit plus 30 for waiting on the host
+    # GPU lock. Each of the three locked steps waits up to 20 minutes (inside its own
+    # 30 minute limit), and this job limit bounds the total.
     timeout-minutes: 75
     # The UBSan leg is not gating until repo variable AMDSMI_SANITIZE_GATING is
     # 'true'. The ASAN leg always gates.
