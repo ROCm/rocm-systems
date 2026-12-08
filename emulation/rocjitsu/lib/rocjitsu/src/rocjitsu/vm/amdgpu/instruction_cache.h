@@ -286,9 +286,9 @@ public:
   }
 
 private:
-  void synchronize_coherence_epoch() {
+  [[gnu::always_inline]] void synchronize_coherence_epoch() {
     const uint64_t current_epoch = coherence_->current_instruction_epoch();
-    if (coherence_epoch_ != current_epoch) {
+    if (coherence_epoch_ != current_epoch) [[unlikely]] {
       invalidate_all();
     }
   }

@@ -12,6 +12,7 @@
 
 #include <cerrno>
 #include <fcntl.h>
+#include <format>
 #include <utility>
 #include <string>
 #include <sys/stat.h>
@@ -58,7 +59,7 @@ UnregisteredFile::UnregisteredFile(int fd)
       m_dio_mem_align{4096}, m_dio_offset_align{4096}
 #endif
 {
-    std::string path = "/proc/self/fd/" + std::to_string(fd);
+    const std::string path{std::format("/proc/self/fd/{}", fd)};
 
     if (flags & O_DIRECT) {
         unbuffered_fd = FileDescriptor::make_unmanaged(fd);

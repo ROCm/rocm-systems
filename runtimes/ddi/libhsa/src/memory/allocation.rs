@@ -34,8 +34,11 @@ pub(crate) unsafe fn memory_pool_allocate(
                 Ok(runtime) => runtime,
                 Err(status) => return status,
             };
-            if pointer.is_null() || size == 0 || flags & !ALLOC_FLAGS != 0 {
+            if pointer.is_null() || size == 0 {
                 return INVALID_ARGUMENT;
+            }
+            if let Err(status) = checked_allocation_flags(u64::from(flags)) {
+                return status;
             }
             let page = runtime.agents.host_page_size;
             let rounded = match size.checked_add(page - 1).map(|value| value & !(page - 1)) {
@@ -58,7 +61,6 @@ pub(crate) unsafe fn memory_pool_allocate(
                 if pool_kind == GpuPoolKind::Group {
                     return INVALID_ALLOCATION;
                 }
-                let uncached = flags & ALLOC_UNCACHED != 0;
                 // A partial BAR can map an individual public allocation, but
                 // the rest of local VRAM must remain available for private
                 // allocations from the same HSA pool.
@@ -67,16 +69,7 @@ pub(crate) unsafe fn memory_pool_allocate(
                         .endpoint
                         .host_visible_local_memory_bytes
                 });
-                (
-                    index,
-                    MemoryKind::DeviceLocal {
-                        host_visible,
-                        coherent: gpu_pool_coherent(pool_kind, uncached, flags & ALLOC_PCIE != 0),
-                        extended_coherent: pool_kind == GpuPoolKind::ExtendedFine && !uncached,
-                        uncached,
-                        contiguous: flags & ALLOC_CONTIGUOUS != 0,
-                    },
-                )
+                (index, gpu_pool_memory_kind(pool_kind, host_visible, flags))
             } else {
                 return invalid_pool;
             };

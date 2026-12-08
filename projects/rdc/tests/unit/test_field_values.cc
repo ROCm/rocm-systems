@@ -21,13 +21,15 @@ THE SOFTWARE.
 */
 
 // The values RdcMetricFetcherImpl reads from the fake AMD SMI (tests/fake_amdsmi), their
-// statuses, the event counters RdcSmiLib starts, the records RdcTelemetryModule makes
+// statuses, the event counters it starts and releases, which RdcSmiLib watches, the
+// records RdcTelemetryModule makes
 // and the instance profiles RdcPartitionImpl reads.
 // The fake reads its RDC_FAKE_* knobs once per process, at the first amdsmi_init(),
 // so each case runs in a child process with its own knobs.
 
 #include <gtest/gtest.h>
 #include <stdlib.h>
+#include <sys/capability.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -55,6 +57,23 @@ THE SOFTWARE.
 #include "rdc_lib/impl/SmiUtils.h"
 
 extern char** environ;
+
+// ModifyCapability() (common/rdc_capabilities.cc, compiled into this test) calls libcap's
+// cap_set_proc() through this wrapper (the test links with --wrap=cap_set_proc). With
+// g_fail_drop set, it fails the next call that clears CAP_DAC_OVERRIDE from the effective
+// set, as a failed drop of the capability would.
+extern "C" int __real_cap_set_proc(cap_t caps);
+static bool g_fail_drop = false;
+extern "C" int __wrap_cap_set_proc(cap_t caps) {
+  cap_flag_value_t effective = CAP_SET;
+  if (g_fail_drop && cap_get_flag(caps, CAP_DAC_OVERRIDE, CAP_EFFECTIVE, &effective) == 0 &&
+      effective == CAP_CLEAR) {
+    g_fail_drop = false;
+    errno = EPERM;
+    return -1;
+  }
+  return __real_cap_set_proc(caps);
+}
 
 namespace {
 
@@ -92,10 +111,10 @@ bool is_knob(const std::string& name) {
 }
 
 // Runs body with an AMD SMI session and a fetcher, in a child process whose fake
-// has only these knobs, and RDC_FAKE_ARM set to armed unless it is empty. The test
-// fails unless the child exits 0; a failure of its own, not one the test had before,
-// makes it exit 1.
-void run_fake(const Knobs& knobs, const std::string& armed,
+// has only these knobs, RDC_FAKE_ARM set to armed and RDC_FAKE_LOG set to log unless
+// they are empty. The test fails unless the child exits 0; a failure of its own, not
+// one the test had before, makes it exit 1.
+void run_fake(const Knobs& knobs, const std::string& armed, const std::string& log,
               const std::function<void(RdcMetricFetcherImpl&)>& body) {
   for (const auto& knob : knobs) {
     ASSERT_TRUE(is_knob(knob.first))
@@ -115,6 +134,7 @@ void run_fake(const Knobs& knobs, const std::string& armed,
     for (const auto& name : inherited) unsetenv(name.c_str());
     for (const auto& knob : knobs) setenv(knob.first.c_str(), knob.second.c_str(), 1);
     if (!armed.empty()) setenv("RDC_FAKE_ARM", armed.c_str(), 1);
+    if (!log.empty()) setenv("RDC_FAKE_LOG", log.c_str(), 1);
     try {
       amd::rdc::SmiSession session;
       RdcMetricFetcherImpl fetcher;
@@ -141,18 +161,26 @@ void run_fake(const Knobs& knobs, const std::string& armed,
 }
 
 void with_fake(const Knobs& knobs, const std::function<void(RdcMetricFetcherImpl&)>& body) {
-  run_fake(knobs, "", body);
+  run_fake(knobs, "", "", body);
+}
+
+// with_fake, but the fake also logs its calls to the file log (RDC_FAKE_LOG; see calls()).
+void with_logged_fake(const std::string& log, const Knobs& knobs,
+                      const std::function<void(RdcMetricFetcherImpl&)>& body) {
+  run_fake(knobs, "", log, body);
 }
 
 // with_fake, but the fake applies its rules only once body calls arm(): RDC_FAKE_ARM
-// names a file unique to this process and test, which arm() creates.
+// names a file unique to this process and test, which arm() creates. Given a log, the
+// fake also logs its calls to that file, as in with_logged_fake.
 void with_armed_fake(
     const std::string& name, const Knobs& knobs,
-    const std::function<void(RdcMetricFetcherImpl&, const std::function<void()>& arm)>& body) {
+    const std::function<void(RdcMetricFetcherImpl&, const std::function<void()>& arm)>& body,
+    const std::string& log = "") {
   const std::string armed =
       ::testing::TempDir() + "rdc_field_status_" + name + "_" + std::to_string(getpid());
   unlink(armed.c_str());
-  run_fake(knobs, armed, [&armed, &body](RdcMetricFetcherImpl& fetcher) {
+  run_fake(knobs, armed, log, [&armed, &body](RdcMetricFetcherImpl& fetcher) {
     body(fetcher, [&armed] { std::ofstream(armed) << "armed\n"; });
   });
   unlink(armed.c_str());
@@ -771,6 +799,146 @@ TEST(FieldStatus, AnInstanceProfileNamesItsResource) {
       }
     }
   });
+}
+
+// A file path unique to this process, for an RDC_FAKE_LOG file.
+std::string log_path(const std::string& name) {
+  return ::testing::TempDir() + "rdc_field_status_" + name + "_" + std::to_string(getpid());
+}
+
+// The calls of api in an RDC_FAKE_LOG file: one line each, "api gpu", plus " !" when a
+// rule failed the call.
+int calls(const std::string& log, const std::string& api) {
+  std::ifstream in(log);
+  int count = 0;
+  for (std::string line; std::getline(in, line);) {
+    if (line.compare(0, api.size() + 1, api + " ") == 0) ++count;
+  }
+  return count;
+}
+
+// A counter that fails to start is destroyed: the watch keeps no handle of it.
+TEST(Counters, ACounterThatFailsToStartIsReleased) {
+  if (!can_start_counters()) {
+    GTEST_SKIP() << "creating an event counter takes CAP_DAC_OVERRIDE";
+  }
+  const std::string log = log_path("start_log");
+  unlink(log.c_str());
+  with_logged_fake(log,
+                   {{"RDC_FAKE_FAIL", "amdsmi_gpu_control_counter=AMDSMI_STATUS_UNKNOWN_ERROR"}},
+                   [&log](RdcMetricFetcherImpl& fetcher) {
+                     for (rdc_field_t field : {RDC_EVNT_XGMI_0_NOP_TX, RDC_EVNT_XGMI_0_THRPUT}) {
+                       EXPECT_EQ(fetcher.acquire_smi_handle({0, field}), RDC_ST_UNKNOWN_ERROR);
+                     }
+                     EXPECT_EQ(calls(log, "amdsmi_gpu_create_counter"), 2);
+                     EXPECT_EQ(calls(log, "amdsmi_gpu_control_counter"), 2);  // the starts, no stop
+                     EXPECT_EQ(calls(log, "amdsmi_gpu_destroy_counter"), 2);
+                   });
+  unlink(log.c_str());
+}
+
+// A counter that starts while RDC cannot drop CAP_DAC_OVERRIDE again is stopped and destroyed:
+// the watch fails and keeps no handle of it.
+TEST(Counters, ACounterThatStartsWithoutTheCapabilityDropIsReleased) {
+  if (!can_start_counters()) {
+    GTEST_SKIP() << "starting an event counter takes CAP_DAC_OVERRIDE";
+  }
+  const std::string log = log_path("drop_log");
+  unlink(log.c_str());
+  with_logged_fake(log, {}, [&log](RdcMetricFetcherImpl& fetcher) {
+    g_fail_drop = true;
+    EXPECT_EQ(fetcher.acquire_smi_handle({0, RDC_EVNT_XGMI_0_THRPUT}), RDC_ST_PERM_ERROR);
+    EXPECT_FALSE(g_fail_drop) << "no drop of the capability failed";
+    EXPECT_EQ(calls(log, "amdsmi_gpu_create_counter"), 1);
+    EXPECT_EQ(calls(log, "amdsmi_gpu_control_counter"), 2);  // the start and the stop
+    EXPECT_EQ(calls(log, "amdsmi_gpu_destroy_counter"), 1);
+  });
+  unlink(log.c_str());
+}
+
+// A counter that fails to stop is still destroyed, and the unwatch reports the stop.
+TEST(Counters, ACounterThatFailsToStopIsReleased) {
+  if (!can_start_counters()) {
+    GTEST_SKIP() << "starting an event counter takes CAP_DAC_OVERRIDE";
+  }
+  const std::string log = log_path("stop_log");
+  unlink(log.c_str());
+  with_armed_fake(
+      "stop_arm", {{"RDC_FAKE_FAIL", "amdsmi_gpu_control_counter=AMDSMI_STATUS_UNKNOWN_ERROR"}},
+      [&log](RdcMetricFetcherImpl& fetcher, const std::function<void()>& arm) {
+        ASSERT_EQ(fetcher.acquire_smi_handle({0, RDC_EVNT_XGMI_0_THRPUT}), RDC_ST_OK);
+        arm();
+        EXPECT_EQ(fetcher.delete_smi_handle({0, RDC_EVNT_XGMI_0_THRPUT}), RDC_ST_UNKNOWN_ERROR);
+        EXPECT_EQ(calls(log, "amdsmi_gpu_create_counter"), 1);
+        EXPECT_EQ(calls(log, "amdsmi_gpu_destroy_counter"), 1);
+      },
+      log);
+  unlink(log.c_str());
+}
+
+// The unwatch of a counter reports the stop's failure, else the destroy's.
+TEST(Counters, AnUnwatchReportsTheStopBeforeTheDestroy) {
+  if (!can_start_counters()) {
+    GTEST_SKIP() << "starting an event counter takes CAP_DAC_OVERRIDE";
+  }
+  const std::string stop = "amdsmi_gpu_control_counter=AMDSMI_STATUS_UNKNOWN_ERROR";
+  const std::string destroy = "amdsmi_gpu_destroy_counter=AMDSMI_STATUS_NOT_SUPPORTED";
+  const struct {
+    const char* what;
+    std::string rules;
+    rdc_status_t expected;
+  } cases[] = {
+      {"the stop and the destroy fail", stop + "," + destroy, RDC_ST_UNKNOWN_ERROR},
+      {"the destroy fails", destroy, RDC_ST_NOT_SUPPORTED},
+  };
+  for (const auto& c : cases) {
+    SCOPED_TRACE(c.what);
+    const std::string log = log_path("release_log");
+    unlink(log.c_str());
+    with_armed_fake(
+        "release_arm", {{"RDC_FAKE_FAIL", c.rules}},
+        [&log, &c](RdcMetricFetcherImpl& fetcher, const std::function<void()>& arm) {
+          ASSERT_EQ(fetcher.acquire_smi_handle({0, RDC_EVNT_XGMI_0_THRPUT}), RDC_ST_OK);
+          arm();
+          EXPECT_EQ(fetcher.delete_smi_handle({0, RDC_EVNT_XGMI_0_THRPUT}), c.expected);
+          EXPECT_EQ(calls(log, "amdsmi_gpu_destroy_counter"), 1);
+        },
+        log);
+    unlink(log.c_str());
+  }
+}
+
+// A counter read that fails gives no value: not the previous reading, nor what the read left
+// in its output (RDC_FAKE_POISON fills a failed call's outputs with 0xA5 bytes).
+TEST(Counters, AFailedCounterReadReportsNoValue) {
+  if (!can_start_counters()) {
+    GTEST_SKIP() << "starting an event counter takes CAP_DAC_OVERRIDE";
+  }
+  with_armed_fake("read_arm",
+                  {{"RDC_FAKE_POISON", "1"},
+                   {"RDC_FAKE_FAIL", "amdsmi_gpu_read_counter=AMDSMI_STATUS_UNKNOWN_ERROR"}},
+                  [](RdcMetricFetcherImpl& fetcher, const std::function<void()>& arm) {
+                    const std::vector<rdc_field_t> fields = {RDC_EVNT_XGMI_0_NOP_TX,
+                                                             RDC_EVNT_XGMI_0_THRPUT};
+                    for (rdc_field_t field : fields) {
+                      ASSERT_EQ(fetcher.acquire_smi_handle({0, field}), RDC_ST_OK);
+                    }
+                    // The fake's counters count milliseconds.
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                    for (rdc_field_t field : fields) {
+                      rdc_field_value value = dirty_value();
+                      ASSERT_EQ(fetcher.fetch_smi_field(0, field, &value), RDC_ST_OK);
+                      ASSERT_GT(value.value.l_int, 0) << "field " << field;
+                    }
+                    arm();
+                    for (rdc_field_t field : fields) {
+                      SCOPED_TRACE("field " + std::to_string(field));
+                      rdc_field_value value = dirty_value();
+                      EXPECT_NE(fetcher.fetch_smi_field(0, field, &value), RDC_ST_OK);
+                      EXPECT_EQ(value.status, static_cast<int>(RDC_ST_UNKNOWN_ERROR));
+                      EXPECT_EQ(value.value.l_int, 0);
+                    }
+                  });
 }
 
 }  // namespace

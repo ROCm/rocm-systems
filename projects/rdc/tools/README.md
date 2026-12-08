@@ -289,9 +289,11 @@ like any other RDC change.
   `${SRC_DIR}/` and `${PROJECT_SOURCE_DIR}/` `.cc` words), update it, or
   every run stops with `sandbox_error` ("the field-value tests do not build
   on the base"). In `tests/unit/test_field_values.cc`, a test that arms the
-  fake's rules through a file (`RDC_FAKE_ARM`) uses `with_armed_fake`:
-  `with_fake` must keep refusing the file knobs (`RDC_FAKE_ARM`,
-  `RDC_FAKE_LOG`), because the agent's tests may call it.
+  fake's rules through a file (`RDC_FAKE_ARM`) uses `with_armed_fake`, and a
+  test that reads the fake's call log (`RDC_FAKE_LOG`) passes the log to
+  `with_logged_fake` or `with_armed_fake`: `with_fake` must keep refusing the
+  file knobs (`RDC_FAKE_ARM`, `RDC_FAKE_LOG`), because the agent's tests may
+  call it.
 - **Runner offline:** the agent job waits in the queue, and later runs for
   the same target wait behind it (up to a day, then GitHub cancels it). A
   newer run can replace a pending one; the next scheduled run picks the drift
