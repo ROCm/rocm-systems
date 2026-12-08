@@ -64,6 +64,7 @@ WORKGROUP_SELECTION = {
 }
 
 CASES = (
+    *(f'direct_lds_{case}' for case in ('correct', 'racy', 'overlap', 'adjacent')),
     *CELL_CASES,
     *WORKGROUP_SELECTION,
     *SITE_SELECTION,
@@ -484,6 +485,12 @@ class Driver:
             )
         if fixture_name.startswith(('uniform_store_', 'recording_')):
             mode = 'defined'
+        if fixture_name.startswith('direct_lds_'):
+            mode = (
+                fixture_name
+                if fixture_name.endswith('_correct')
+                else 'direct_lds_unordered'
+            )
         if fixture_name.startswith('atomic_'):
             mode = fixture_name if fixture_name.endswith('_count') else 'defined'
         if fixture_name.startswith('flat_'):
@@ -530,7 +537,14 @@ class Driver:
             or synchronized
             or wide
             or fixture_name.startswith(
-                ('transpose_', 'atomic_', 'flat_', 'uniform_', 'recording_')
+                (
+                    'transpose_',
+                    'atomic_',
+                    'flat_',
+                    'uniform_',
+                    'recording_',
+                    'direct_lds_',
+                )
             )
             or fixture_name == 'mixed_barrier'
             or (grouped and args.case not in ('grouped_oversized', 'grouped_edge'))
@@ -1011,7 +1025,48 @@ class Driver:
                 high | (high >> 1) if writer_collision else high,
             )
 
+    def assert_direct_lds_observations(self, decoded, fixture):
+        sparse = fixture.endswith(('_overlap', '_adjacent'))
+        ordered = fixture.endswith('_correct')
+        adjacent = fixture.endswith('_adjacent')
+        lanes = [37] if sparse else range(64)
+        assert [(s['access'], s['width']) for s in decoded['sites']] == [
+            (2, 4),
+            (2, 16),
+            (1, 4),
+            (1, 4 if sparse else 16),
+        ]
+        (execution,) = decoded['executions']
+        writer, reader = execution['rows']
+        for wave, row in enumerate((writer, reader)):
+            assert row['wave'] == wave and row['status'] == ROW_ENTERED | ROW_EXITED
+            assert row['loss'] == 0 and row['final_phase'] == int(ordered)
+            assert len(row['completions']) == int(ordered)
+            if ordered:
+                (barrier,) = row['completions']
+                assert (
+                    barrier['participants'],
+                    barrier['phase'],
+                    barrier['occurrence'],
+                ) == (2, 1, 1)
+            expected = []
+            for lane in lanes:
+                first = 4 * lane + (4 if wave and adjacent else 0)
+                second = 256 + 16 * lane
+                if wave and sparse:
+                    second += 16 if adjacent else 12
+                expected.extend(
+                    [(2 * wave, first, 1 << lane), (2 * wave + 1, second, 1 << lane)]
+                )
+            assert sorted(
+                (r['site'], r['offset'], r['mask']) for r in row['records']
+            ) == sorted(expected)
+            assert all(r['phase'] == int(ordered and wave) for r in row['records'])
+
     def assert_observations(self, decoded, fixture):
+        if fixture.startswith('direct_lds_'):
+            self.assert_direct_lds_observations(decoded, fixture)
+            return
         if fixture.startswith('recording_'):
             (execution,) = decoded['executions']
             writer, reader = execution['rows']
@@ -1615,7 +1670,7 @@ def parse_target_arguments(parser, argv=None):
     args = parser.parse_args(argv)
     if (args.address_groups_per_site or 4) > args.wave_size:
         parser.error('--address-groups-per-site must not exceed --wave-size')
-    two_waves = args.case.startswith(('atomic_', 'flat_'))
+    two_waves = args.case.startswith(('atomic_', 'flat_', 'direct_lds_'))
     if args.threads is None:
         args.threads = 2 * args.wave_size if two_waves else 64
     if two_waves and (args.threads != 2 * args.wave_size or args.workgroups != 1):

@@ -260,12 +260,13 @@ Notes:
   change what callers can rely on or have to do**, so both need a
   [changelog](#changelog) entry. Fixing a typo or rewording without changing
   the meaning doesn't.
-- **The version is set in three places**: `HIPFILE_LIBRARY_MAJOR`,
-  `_MINOR`, and `_PATCH` in the top-level `CMakeLists.txt` (which
-  `docs/conf.py` reads, so keep each a plain `set()` of a number);
-  `HIPFILE_VERSION_MAJOR`, `_MINOR`, and `_PATCH` in `hipfile.h` (which the
-  Python bindings report as `hipfile.__version__`); and `version` in
-  [`python/pyproject.toml`](python/pyproject.toml). Keep them in step.
+- **The library's version is set only by the `HIPFILE_VERSION_MAJOR`,
+  `_MINOR`, and `_PATCH` macros in `hipfile.h`.** The top-level
+  `CMakeLists.txt` and `docs/conf.py` read them, so keep each a plain
+  `#define` of a number. The Python bindings report them as
+  `hipfile.__version__`. The Python package's own version, `version` in
+  [`python/pyproject.toml`](python/pyproject.toml), is set separately, with
+  a `.devN` suffix; keep the rest of it in step with the header.
 - **The examples in [`examples/`](examples/) show how consumers use the
   API.** The build compiles them as C++20 with the full warning set, but
   they're installed with `CMakeLists.install.cmake` files that build them as
@@ -796,8 +797,8 @@ Python code must run on **Python 3.10**. Don't use anything newer, such as
   of ROCm projects bundled with it, rather than fetching it from GitHub,
   which warns when GitHub rate-limits the request. CI:
   [hipfile-sphinx.yml](../../.github/workflows/hipfile-sphinx.yml), when
-  anything in `docs`, `hipfile.h`, the top-level `CMakeLists.txt` (which
-  holds the version), or the workflow file changes.
+  anything in `docs`, `hipfile.h` (which holds the version), or the
+  workflow file changes.
 - **Document user-visible behavior.** A new environment variable or
   configuration setting goes in
   [docs/reference/hipFile-environment-variables.rst](docs/reference/hipFile-environment-variables.rst),

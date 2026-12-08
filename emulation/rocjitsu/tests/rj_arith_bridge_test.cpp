@@ -107,7 +107,7 @@
 
 #include "float_format_reference.h"
 #include "unary_binding.h"
-#include "util/simd.h"
+#include "util/simd_control.h"
 
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna3/builders.h"
 #include "rocjitsu/isa/arch/amdgpu/generated/cdna3/execution_backend.h"
@@ -210,15 +210,20 @@ const IsaExecutionBackend *bridge_backend(rocjitsu::IsaFamily arch) {
 }
 
 // Use one architecture for decoding and execution, with observed register writes.
+// Captured bits/status require Compatibility unless the test supplies another policy.
 class BridgeFixture {
 public:
-  explicit BridgeFixture(bool rdna3, uint32_t lanes = 32, ArithmeticPolicy policy = {},
-                         uint32_t vgprs = 256)
+  explicit BridgeFixture(
+      bool rdna3, uint32_t lanes = 32,
+      ArithmeticPolicy policy = {.semantics = ArithmeticSemantics::Compatibility},
+      uint32_t vgprs = 256)
       : BridgeFixture(rdna3 ? rocjitsu::IsaFamily::Rdna3 : rocjitsu::IsaFamily::Rdna4, lanes,
                       policy, vgprs) {}
 
-  explicit BridgeFixture(rocjitsu::IsaFamily arch, uint32_t lanes = 32,
-                         ArithmeticPolicy policy = {}, uint32_t vgprs = 256, uint32_t sgprs = 104)
+  explicit BridgeFixture(
+      rocjitsu::IsaFamily arch, uint32_t lanes = 32,
+      ArithmeticPolicy policy = {.semantics = ArithmeticSemantics::Compatibility},
+      uint32_t vgprs = 256, uint32_t sgprs = 104)
       : backend(bridge_backend(arch)) {
     ComputeUnitCore::Config config{};
     config.arch = arch;
@@ -785,7 +790,7 @@ TEST(ArithBridgeTest, DecodedFmaFormsPreserveAccumulatorLiteralOrderAndMasks) {
             continue;
           }
           const bool dx9 = form >= 5;
-          ArithmeticPolicy policy{};
+          ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
           if (dx9) {
             policy.semantics = ArithmeticSemantics::BitExactStrictWithFpStatus;
           }
@@ -1743,7 +1748,8 @@ TEST(ArithBridgeTest, Vop2LogicPreservesMaskedLanesWithAliasedInputs) {
 }
 
 TEST(ArithBridgeTest, Rdna35Vop2LogicResolvesUnallocatedSourceToVgpr0) {
-  BridgeFixture fixture(rocjitsu::IsaFamily::Rdna3_5, 32, {}, 8);
+  BridgeFixture fixture(rocjitsu::IsaFamily::Rdna3_5, 32,
+                        {.semantics = ArithmeticSemantics::Compatibility}, 8);
   ASSERT_NE(fixture.wave, nullptr);
   fixture.cu->set_plugin_group(nullptr);
   fixture.wave->set_exec(1);
@@ -1993,7 +1999,7 @@ TEST(ArithBridgeTest, HalfBinaryVop2InlineGuestRoundingAndRejection) {
   for (bool is_rdna3 : {false, true}) {
     for (uint32_t lanes : {32u, 64u}) {
       for (unsigned policy_index = 0; policy_index < 3; ++policy_index) {
-        ArithmeticPolicy policy{};
+        ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
         if (policy_index == 1) {
           policy.semantics = ArithmeticSemantics::BitExactStrict;
         } else if (policy_index == 2) {
@@ -2143,7 +2149,7 @@ TEST(ArithBridgeTest, TrigEncodingsNanClampMasksAndOptionalState) {
                   if (clamp && !encoding) {
                     continue;
                   }
-                  ArithmeticPolicy policy{};
+                  ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
                   if (policy_index == 1) {
                     policy.semantics = ArithmeticSemantics::Loose;
                   } else if (policy_index == 2) {
@@ -2327,7 +2333,7 @@ TEST(ArithBridgeTest, TernarySelectionWidthsModifiersAndState) {
           for (unsigned policy_index = 0; policy_index < 3; ++policy_index) {
             SCOPED_TRACE(::testing::Message() << c.rdna3 << '/' << c.width << '/' << c.opcode << '/'
                                               << halves << '/' << settings << '/' << policy_index);
-            ArithmeticPolicy policy{};
+            ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
             if (policy_index == 1) {
               policy.semantics = ArithmeticSemantics::Loose;
             }
@@ -2447,7 +2453,7 @@ TEST(ArithBridgeTest, HalfLdexpGuestRoundingSelectorsAndIntegerExponent) {
                 if (!vop3 && c.omod) {
                   continue;
                 }
-                ArithmeticPolicy policy{};
+                ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
                 if (policy_index == 1) {
                   policy.semantics = ArithmeticSemantics::Loose;
                 }
@@ -2543,7 +2549,7 @@ TEST(ArithBridgeTest, DoubleFrexpExponentWritesOneIntegerWord) {
       for (bool vop3 : {false, true}) {
         for (unsigned policy_index = 0; policy_index < 3; ++policy_index) {
           for (bool empty : {false, true}) {
-            ArithmeticPolicy policy{};
+            ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
             if (policy_index == 1) {
               policy.semantics = ArithmeticSemantics::Loose;
             }
@@ -2655,7 +2661,7 @@ TEST(ArithBridgeTest, DoubleUnaryEncodingsPairAliasesAndState) {
         for (unsigned policy_index = 0; policy_index < 3; ++policy_index) {
           for (unsigned guest = 0; guest < 4; ++guest) {
             for (const auto &test : cases) {
-              ArithmeticPolicy policy{};
+              ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
               if (policy_index == 1) {
                 policy.semantics = ArithmeticSemantics::Loose;
               }
@@ -2803,7 +2809,7 @@ TEST(ArithBridgeTest, DoubleLdexpGuestRoundingIntegerExponentAndState) {
       for (unsigned rounding = 0; rounding < 4; ++rounding) {
         for (unsigned policy_index = 0; policy_index < 3; ++policy_index) {
           for (bool empty : {false, true}) {
-            ArithmeticPolicy policy{};
+            ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
             if (policy_index == 1) {
               policy.semantics = ArithmeticSemantics::Loose;
             }
@@ -2880,7 +2886,7 @@ TEST(ArithBridgeTest, FloatLdexpGuestRoundingIntegerExponentAndState) {
       for (unsigned rounding = 0; rounding < 4; ++rounding) {
         for (unsigned policy_index = 0; policy_index < 3; ++policy_index) {
           for (bool empty : {false, true}) {
-            ArithmeticPolicy policy{};
+            ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
             if (policy_index == 1) {
               policy.semantics = ArithmeticSemantics::Loose;
             }
@@ -2951,7 +2957,7 @@ TEST(ArithBridgeTest, FloatFrexpEncodingsGuestDenormsAliasesAndState) {
         for (bool vop3 : {false, true}) {
           for (bool preserve : {false, true}) {
             for (unsigned policy_index = 0; policy_index < 3; ++policy_index) {
-              ArithmeticPolicy policy{};
+              ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
               if (policy_index == 1) {
                 policy.semantics = ArithmeticSemantics::Loose;
               }
@@ -3049,7 +3055,7 @@ TEST(ArithBridgeTest, HalfFrexpExponentIntegerOutputAndState) {
         for (unsigned halves = 0; halves < (vop3 ? 4u : 1u); ++halves) {
           for (unsigned policy_index = 0; policy_index < 3; ++policy_index) {
             for (bool empty : {false, true}) {
-              ArithmeticPolicy policy{};
+              ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
               if (policy_index == 1) {
                 policy.semantics = ArithmeticSemantics::Loose;
               }
@@ -3192,7 +3198,7 @@ TEST(ArithBridgeTest, HalfUnaryEncodingsSelectorsFixedRoundingAndState) {
                 SCOPED_TRACE(::testing::Message()
                              << rdna3 << '/' << lanes << '/' << c.rdna4[0] << '/' << encoding << '/'
                              << halves << '/' << rounding << '/' << policy_index);
-                ArithmeticPolicy policy{};
+                ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
                 if (policy_index == 1) {
                   policy.semantics = ArithmeticSemantics::Loose;
                 } else if (policy_index == 2) {
@@ -3285,7 +3291,7 @@ TEST(ArithBridgeTest, HalfFmaFormsRoundingPartialAccumulatorsAndState) {
               }
               SCOPED_TRACE(::testing::Message() << rdna3 << '/' << lanes << '/' << form << '/'
                                                 << rounding << '/' << policy_index << '/' << high);
-              ArithmeticPolicy policy{};
+              ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
               if (policy_index == 1) {
                 policy.semantics = ArithmeticSemantics::Loose;
               } else if (policy_index == 2) {
@@ -3487,7 +3493,7 @@ TEST(ArithBridgeTest, HalfDotInlineReplicationAndRejectedPartialWrites) {
     for (bool bf16 : {false, true}) {
       for (uint32_t lanes : {32u, 64u}) {
         for (unsigned policy_index = 0; policy_index < 3; ++policy_index) {
-          ArithmeticPolicy policy{};
+          ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
           if (policy_index == 1) {
             policy.semantics = ArithmeticSemantics::BitExactStrict;
           } else if (policy_index == 2) {
@@ -3661,7 +3667,7 @@ TEST(ArithBridgeTest, Dot4FormatsAccumulatorModifiersAndExactPolicy) {
     for (unsigned op = 0; op < 4; ++op) {
       for (unsigned modifiers = 0; modifiers < 4; ++modifiers) {
         for (bool strict : {false, true}) {
-          ArithmeticPolicy policy{};
+          ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
           if (strict) {
             policy.semantics = ArithmeticSemantics::BitExactStrict;
           }
@@ -3919,7 +3925,7 @@ TEST(ArithBridgeTest, PackedBinaryInlineRoundingAndStrictPolicy) {
     for (uint32_t lanes : {32u, 64u}) {
       for (unsigned rounding = 0; rounding < 4; ++rounding) {
         for (unsigned policy_index = 0; policy_index < 4; ++policy_index) {
-          ArithmeticPolicy policy{};
+          ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
           if (policy_index == 1) {
             policy.semantics = ArithmeticSemantics::BitExactStrict;
           } else if (policy_index == 2) {
@@ -5189,7 +5195,8 @@ TEST(ArithBridgeTest, Cdna4PermuteBroadcastsScalarDataAndInlineSelector) {
 }
 
 TEST(ArithBridgeTest, Cdna4PermutePreservesSourceBankRemapping) {
-  BridgeFixture fixture(IsaFamily::Cdna4, 64, {}, 32);
+  BridgeFixture fixture(IsaFamily::Cdna4, 64, {.semantics = ArithmeticSemantics::Compatibility},
+                        32);
   ASSERT_NE(fixture.wave, nullptr);
   fixture.cu->set_plugin_group(nullptr);
   fixture.wave->set_accum_offset(16);
@@ -5231,7 +5238,8 @@ TEST(ArithBridgeTest, Cdna4PermuteScalarSourcesHonorAllocationAndSpecialSelector
   };
   for (bool observed : {false, true}) {
     SCOPED_TRACE(observed);
-    BridgeFixture fixture(IsaFamily::Cdna4, 64, {}, 256, 24);
+    BridgeFixture fixture(IsaFamily::Cdna4, 64, {.semantics = ArithmeticSemantics::Compatibility},
+                          256, 24);
     ASSERT_NE(fixture.wave, nullptr);
     if (!observed) {
       fixture.cu->set_plugin_group(nullptr);
@@ -5273,8 +5281,10 @@ TEST(ArithBridgeTest, Cdna4PermuteFastPathMatchesObservedPathForEverySourceSelec
   constexpr uint32_t kDst = 2, kSgprs = 104, kVgprs = 256;
   for (const auto &[sgprs, vgprs] : {std::pair{104u, 256u}, std::pair{24u, 40u}}) {
     SCOPED_TRACE(sgprs);
-    BridgeFixture fast(IsaFamily::Cdna4, 64, {}, vgprs, sgprs);
-    BridgeFixture logical(IsaFamily::Cdna4, 64, {}, vgprs, sgprs);
+    BridgeFixture fast(IsaFamily::Cdna4, 64, {.semantics = ArithmeticSemantics::Compatibility},
+                       vgprs, sgprs);
+    BridgeFixture logical(IsaFamily::Cdna4, 64, {.semantics = ArithmeticSemantics::Compatibility},
+                          vgprs, sgprs);
     ASSERT_NE(fast.wave, nullptr);
     ASSERT_NE(logical.wave, nullptr);
     fast.cu->set_plugin_group(nullptr);
@@ -6572,7 +6582,7 @@ TEST(ArithBridgeTest, OutOfRangeMatrixSourceTupleReadsV0) {
   for (bool rdna3 : {false, true}) {
     for (uint32_t vgprs : {32U, 256U}) {
       for (uint32_t a : {0U, vgprs - 2}) {
-        BridgeFixture fixture(rdna3, 32, {}, vgprs);
+        BridgeFixture fixture(rdna3, 32, {.semantics = ArithmeticSemantics::Compatibility}, vgprs);
         ASSERT_FALSE(::testing::Test::HasFatalFailure());
         const uint32_t words[] = {0xcc404018U, 0x04421100U | a, 0, 0};
         auto decoded = fixture.decoder->decode(words);
@@ -6598,7 +6608,7 @@ TEST(ArithBridgeTest, OutOfRangeMatrixSourceTupleReadsV0) {
 TEST(ArithBridgeTest, OutOfRangeMatrixDestinationSuppressesReadsAndWrites) {
   for (bool sparse : {false, true}) {
     for (uint32_t vgprs : {32U, 256U}) {
-      BridgeFixture fixture(false, 32, {}, vgprs);
+      BridgeFixture fixture(false, 32, {.semantics = ArithmeticSemantics::Compatibility}, vgprs);
       ASSERT_FALSE(::testing::Test::HasFatalFailure());
       const uint32_t destination = vgprs - 4;
       for (uint32_t reg = 0; reg < 4; ++reg) {
@@ -6828,7 +6838,7 @@ TEST(ArithBridgeTest, DoubleBinaryPairAliasesAndPolicies) {
               if (vop2 && (rdna3 || operation == 2 || operation == 3)) {
                 continue;
               }
-              ArithmeticPolicy policy{};
+              ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
               if (required) {
                 policy.semantics = ArithmeticSemantics::BitExactStrictWithFpStatus;
               }
@@ -7293,7 +7303,7 @@ TEST(ArithBridgeTest, DoubleConversionsLayoutsModesAndPolicies) {
             for (bool preserve : {false, true}) {
               for (unsigned destination : {1u, 2u, 3u, 5u}) {
                 for (unsigned policy_kind = 0; policy_kind < 4; ++policy_kind) {
-                  ArithmeticPolicy policy{};
+                  ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
                   if (policy_kind == 1 || policy_kind == 2) {
                     policy.semantics = ArithmeticSemantics::BitExactBestEffort;
                   }
@@ -7452,7 +7462,7 @@ TEST(ArithBridgeTest, WordConversionsRoundingSaturationAndPolicies) {
             for (bool preserve : {false, true}) {
               for (unsigned destination : {0u, 2u}) {
                 for (unsigned policy_kind = 0; policy_kind < 4; ++policy_kind) {
-                  ArithmeticPolicy policy{};
+                  ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
                   if (policy_kind == 1 || policy_kind == 2) {
                     policy.semantics = ArithmeticSemantics::BitExactBestEffort;
                   }
@@ -7658,7 +7668,7 @@ TEST(ArithBridgeTest, HalfConversionsSelectedBytesModesAndPolicies) {
               for (bool preserve : {false, true}) {
                 for (unsigned destination : {0u, 2u}) {
                   for (bool required : {false, true}) {
-                    ArithmeticPolicy policy{};
+                    ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
                     if (required) {
                       policy.semantics = ArithmeticSemantics::BitExactStrictWithFpStatus;
                     }
@@ -7799,7 +7809,7 @@ TEST(ArithBridgeTest, PackedConversionsFixedRoundingModifiersAliasesAndPolicies)
           for (bool modifiers : {false, true}) {
             for (unsigned destination : {0u, 1u, 2u}) {
               for (unsigned policy_kind = 0; policy_kind < 4; ++policy_kind) {
-                ArithmeticPolicy policy{};
+                ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
                 if (policy_kind == 1 || policy_kind == 2) {
                   policy.semantics = ArithmeticSemantics::BitExactBestEffort;
                 }
@@ -7928,7 +7938,7 @@ TEST(ArithBridgeTest, NormalizedConversionsLayoutsRoundingAndPolicies) {
                     const bool high_a = half_sources && (selection & 1);
                     const bool high_b = half_sources && packed && (selection & 2);
                     const bool high_d = !packed && (selection & 2);
-                    ArithmeticPolicy policy{};
+                    ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
                     if (policy_kind == 1 || policy_kind == 2) {
                       policy.semantics = ArithmeticSemantics::BitExactBestEffort;
                     }
@@ -8070,7 +8080,7 @@ TEST(ArithBridgeTest, BitPackingSelectorsAliasingAndPolicies) {
           for (unsigned modifiers = 0; modifiers < 4; ++modifiers) {
             for (unsigned destination = 0; destination < 4; ++destination) {
               for (unsigned policy_kind = 0; policy_kind < 4; ++policy_kind) {
-                ArithmeticPolicy policy{};
+                ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
                 if (policy_kind == 1 || policy_kind == 2) {
                   policy.semantics = ArithmeticSemantics::BitExactBestEffort;
                 }
@@ -8201,7 +8211,7 @@ TEST(ArithBridgeTest, DoubleFmaPairAliasesModifiersAndPolicies) {
         for (unsigned modifier = 0; modifier < 8; ++modifier) {
           for (unsigned destination : {0u, 1u, 2u, 3u, 4u, 5u, 8u}) {
             for (unsigned policy_kind = 0; policy_kind < 4; ++policy_kind) {
-              ArithmeticPolicy policy{};
+              ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
               if (policy_kind == 1 || policy_kind == 2) {
                 policy.semantics = ArithmeticSemantics::BitExactBestEffort;
               }
@@ -8338,7 +8348,7 @@ TEST(ArithBridgeTest, TrigPreopArchitectureLiteralsPairsAndPolicies) {
         for (unsigned modifiers = 0; modifiers < 4; ++modifiers) {
           for (unsigned destination : {0u, 1u, 2u, 3u, 6u}) {
             for (unsigned policy_kind = 0; policy_kind < 4; ++policy_kind) {
-              ArithmeticPolicy policy{};
+              ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
               if (policy_kind == 1 || policy_kind == 2) {
                 policy.semantics = ArithmeticSemantics::BitExactBestEffort;
               }
@@ -8586,7 +8596,7 @@ TEST(ArithBridgeTest, MixedFmaFormatsInlineConstantsAndPartialAliases) {
             for (bool inline_a : {false, true}) {
               for (unsigned destination = 0; destination < 4; ++destination) {
                 for (unsigned policy_kind = 0; policy_kind < 4; ++policy_kind) {
-                  ArithmeticPolicy policy{};
+                  ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
                   if (policy_kind == 1) {
                     policy.semantics = ArithmeticSemantics::Loose;
                   }
@@ -8815,7 +8825,7 @@ TEST(ArithBridgeTest, MixedFmaGuestControlsAndReportingPolicy) {
   for (bool rdna3 : {true, false}) {
     for (unsigned control = 0; control < 3; ++control) {
       for (unsigned policy_kind = 0; policy_kind < 5; ++policy_kind) {
-        ArithmeticPolicy policy{};
+        ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
         if (policy_kind == 1) {
           policy.semantics = ArithmeticSemantics::Loose;
         }
@@ -9101,7 +9111,7 @@ TEST(ArithBridgeTest, RcpIflagAccumulatesArchitectureStatusAfterAliasedInputs) {
       for (unsigned policy_kind = 0; policy_kind < 4; ++policy_kind) {
         for (bool clamp : {false, true}) {
           for (uint32_t raw : {0u, 1u, 0x3f800000u, 0x7fc00000u}) {
-            ArithmeticPolicy policy{};
+            ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
             if (policy_kind == 1) {
               policy.semantics = ArithmeticSemantics::Loose;
             }
@@ -9162,7 +9172,7 @@ TEST(ArithBridgeTest, SqrtClassifiesModifiedInputsBeforeAliasedWrites) {
           for (bool clamp : {false, true}) {
             for (uint32_t raw : {0u, 0x80000000u, 1u, 0x80000001u, 0x40800000u, 0xc0800000u,
                                  0x7f800000u, 0xff800000u, 0x7fc00000u}) {
-              ArithmeticPolicy policy{};
+              ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
               if (policy_kind == 1) {
                 policy.semantics = ArithmeticSemantics::Loose;
               }
@@ -9242,7 +9252,7 @@ TEST(ArithBridgeTest, MulReportingPolicyPreservesDirectedNumericalExecution) {
       for (unsigned policy_kind = 0; policy_kind < 4; ++policy_kind) {
         for (unsigned rounding = 0; rounding < 4; ++rounding) {
           for (bool clamp : {false, true}) {
-            ArithmeticPolicy policy{};
+            ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
             if (policy_kind == 1) {
               policy.semantics = ArithmeticSemantics::Loose;
             }
@@ -9959,7 +9969,8 @@ TEST(ArithBridgeTest, DualZeroMovesRespectLaneMasksAndDistinguishLiteral128) {
 }
 
 TEST(ArithBridgeTest, Rdna35PackedVgprMoveUsesSelectedHalfOfVgpr0ForUnallocatedSource) {
-  BridgeFixture fixture(rocjitsu::IsaFamily::Rdna3_5, 32, {}, 8);
+  BridgeFixture fixture(rocjitsu::IsaFamily::Rdna3_5, 32,
+                        {.semantics = ArithmeticSemantics::Compatibility}, 8);
   ASSERT_NE(fixture.wave, nullptr);
   fixture.cu->set_plugin_group(nullptr);
   fixture.wave->set_exec(1);
@@ -11003,7 +11014,7 @@ TEST(ArithBridgeTest, MullitPoliciesNanClampAndMaskedAlias) {
       for (bool dx10 : {false, true}) {
         for (unsigned rounding = 0; rounding < 4; ++rounding) {
           for (unsigned policy_kind = 0; policy_kind < 3; ++policy_kind) {
-            ArithmeticPolicy policy{};
+            ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
             if (policy_kind == 1) {
               policy.semantics = ArithmeticSemantics::Loose;
             }
@@ -12006,7 +12017,7 @@ TEST(ArithBridgeTest, DualSlotsMasksAliasesLiteralsAndDots) {
           for (unsigned variant = 0; variant < (op == 12 || op == 13 ? 2U : 1U); ++variant) {
             SCOPED_TRACE(::testing::Message()
                          << rdna3 << ":" << loose << ":" << exec_mask << ":" << op);
-            ArithmeticPolicy policy{};
+            ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
             if (loose) {
               policy.semantics = ArithmeticSemantics::Loose;
             }
@@ -12429,6 +12440,7 @@ TEST(ArithBridgeTest, CdnaMfmaInlineMinusOneIsNotDestination) {
     ScopedIsaExecutionBackend backend(cdna4 ? &rocjitsu::cdna4::execution_backend()
                                             : &rocjitsu::cdna3::execution_backend());
     ComputeUnitCore::Config config{};
+    config.arithmetic.semantics = ArithmeticSemantics::Compatibility;
     config.arch = arch;
     config.num_wf_slots = 1;
     config.sgprs_per_wf = 104;
@@ -14348,6 +14360,33 @@ TEST(ArithBridgeTest, CdnaBitPacking) {
   }
 }
 
+TEST(ArithBridgeTest, Cdna4PackedZeroTrapstsConversionsMode3) {
+  constexpr uint16_t ops[] = {cdna4::kVCvtPkU8F32Vop3,  cdna4::kVCvtPkaccumU8F32Vop3,
+                              cdna4::kVCvtPknormI16F16, cdna4::kVCvtPknormU16F16,
+                              cdna4::kVCvtPknormI16F32, cdna4::kVCvtPknormU16F32};
+  for (int lanes : {32, 64}) {
+    for (uint32_t init_trapsts : {0U, 0x10U}) {
+      for (int i = 0; i < 6; ++i) {
+        ArithmeticPolicy policy{};
+        policy.semantics = ArithmeticSemantics::BitExactStrictWithFpStatus;
+        BridgeFixture f(rocjitsu::IsaFamily::Cdna4, lanes, policy);
+        const int last = lanes - 1;
+        f.wave->set_exec(1ULL << last);
+        f.wave->set_mode_raw(0x2f0U);
+        f.wave->set_trapsts(init_trapsts);
+        f.cu->write_vgpr(f.base(), last, i == 2 || i == 3 ? 0x7c013800U : 0x3fc00000U);
+        f.cu->write_vgpr(f.base() + 1, last, i == 0 || i == 1 ? 1U : 0xbc003c00U);
+        f.cu->write_vgpr(f.base() + 2, last, 0x11223344U);
+        auto inst = f.decoder->decode_window(
+            cdna4::build_vop3(ops[i], {.vdst = 2, .src0 = 256, .src1 = 257, .src2 = 258}));
+        ASSERT_TRUE(inst.succeeded());
+        ASSERT_TRUE(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded());
+        EXPECT_EQ(f.wave->trapsts(), init_trapsts);
+      }
+    }
+  }
+}
+
 TEST(ArithBridgeTest, CdnaByteAndNibbleConversions) {
   for (auto arch :
        {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Cdna5}) {
@@ -14845,7 +14884,7 @@ TEST(ArithBridgeTest, Gfx1250NibblePackDestinationHalf) {
 
 TEST(ArithBridgeTest, Gfx1250ScalarConversionCompatibility) {
   for (bool packed : {false, true}) {
-    BridgeFixture fixture(rocjitsu::IsaFamily::Cdna5, 32, {});
+    BridgeFixture fixture(rocjitsu::IsaFamily::Cdna5, 32);
     fixture.wave->set_exec(0);
     fixture.wave->set_mode_raw(0);
     fixture.wave->set_trapsts(0x80000000U);
@@ -14893,7 +14932,7 @@ TEST(ArithBridgeTest, Gfx1250ScalarHalfFmacOverflow) {
 
 TEST(ArithBridgeTest, Gfx1250ScalarFmaCompatibility) {
   for (uint32_t rounding = 0; rounding < 4; ++rounding) {
-    BridgeFixture fixture(rocjitsu::IsaFamily::Cdna5, 32, {});
+    BridgeFixture fixture(rocjitsu::IsaFamily::Cdna5, 32);
     fixture.wave->set_exec(0);
     fixture.wave->set_mode_raw(rounding | (3U << 4));
     fixture.wave->set_trapsts(0x80000000U);
@@ -14916,7 +14955,7 @@ TEST(ArithBridgeTest, Gfx1250ScalarFmaCompatibility) {
 TEST(ArithBridgeTest, Gfx1250ScalarBinaryCompatibility) {
   for (bool half : {false, true}) {
     for (bool select : {false, true}) {
-      BridgeFixture fixture(rocjitsu::IsaFamily::Cdna5, 32, {});
+      BridgeFixture fixture(rocjitsu::IsaFamily::Cdna5, 32);
       fixture.wave->set_exec(0);
       fixture.wave->set_mode_raw(0);
       fixture.wave->set_trapsts(0x80000000U);
@@ -14942,7 +14981,7 @@ TEST(ArithBridgeTest, Gfx1250ScalarBinaryCompatibility) {
 TEST(ArithBridgeTest, Gfx1250ScalarRoundingCompatibility) {
   for (bool half : {false, true}) {
     for (uint32_t input : {1U, half ? 0x7c01U : 0x7f800001U}) {
-      BridgeFixture fixture(rocjitsu::IsaFamily::Cdna5, 32, {});
+      BridgeFixture fixture(rocjitsu::IsaFamily::Cdna5, 32);
       fixture.wave->set_exec(0);
       fixture.wave->set_mode_raw(0);
       fixture.wave->set_trapsts(0x80000000U);
@@ -14969,7 +15008,7 @@ TEST(ArithBridgeTest, CdnaScalarIntegerCarryFieldsAndCounts) {
        {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Cdna5}) {
     for (bool carry : {false, true}) {
       for (int operation = 0; operation < 4; ++operation) {
-        BridgeFixture fixture(arch, 32, {});
+        BridgeFixture fixture(arch, 32);
         fixture.wave->set_exec(0);
         fixture.wave->write_scc(carry);
         const auto base = fixture.wave->sgpr_alloc().base;
@@ -15037,7 +15076,7 @@ TEST(ArithBridgeTest, CdnaScalarScansPreserveCondition) {
        {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Cdna5}) {
     for (bool signed_scan : {false, true}) {
       for (const auto &test : cases) {
-        BridgeFixture fixture(arch, 32, {});
+        BridgeFixture fixture(arch, 32);
         fixture.wave->set_exec(0);
         fixture.wave->write_scc(signed_scan);
         const auto base = fixture.wave->sgpr_alloc().base;
@@ -15070,7 +15109,7 @@ TEST(ArithBridgeTest, CdnaScalarScansPreserveCondition) {
 TEST(ArithBridgeTest, Gfx1250ScalarCompareCompatibility) {
   for (bool half : {false, true}) {
     for (uint32_t input : {1U, half ? 0x7c01U : 0x7f800001U}) {
-      BridgeFixture fixture(rocjitsu::IsaFamily::Cdna5, 32, {});
+      BridgeFixture fixture(rocjitsu::IsaFamily::Cdna5, 32);
       fixture.wave->set_exec(0);
       fixture.wave->set_mode_raw(0); // Request guest input/output flushing.
       fixture.wave->set_trapsts(0x80000000U);
@@ -20657,7 +20696,7 @@ TEST(ArithBridgeTest, ConversionStrictExactAcceptancePerArchitecture) {
        {rocjitsu::IsaFamily::Rdna2, rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna4,
         rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4, rocjitsu::IsaFamily::Cdna5}) {
     for (bool strict : {false, true}) {
-      ArithmeticPolicy policy{};
+      ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
       if (strict) {
         policy.semantics = ArithmeticSemantics::BitExactStrict;
       }
@@ -20712,7 +20751,7 @@ TEST(ArithBridgeTest, CdnaPkaccumAndFp64StrictExactAcceptance) {
   for (auto arch : {rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna4}) {
     for (bool strict : {false, true}) {
       for (bool clamp : {false, true}) {
-        ArithmeticPolicy policy{};
+        ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
         if (strict) {
           policy.semantics = ArithmeticSemantics::BitExactStrict;
         }
@@ -20736,7 +20775,7 @@ TEST(ArithBridgeTest, CdnaPkaccumAndFp64StrictExactAcceptance) {
         EXPECT_EQ(f.cu->read_vgpr(f.base() + 2, 0), !ok ? 0x11223344U : 0x11220244U);
       }
 
-      ArithmeticPolicy policy{};
+      ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
       if (strict) {
         policy.semantics = ArithmeticSemantics::BitExactStrict;
       }
@@ -20838,7 +20877,7 @@ TEST(ArithBridgeTest, HalfAddStrictExactAcceptancePerArchitecture) {
        {rocjitsu::IsaFamily::Rdna2, rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna4,
         rocjitsu::IsaFamily::Cdna3, rocjitsu::IsaFamily::Cdna5}) {
     for (bool strict : {false, true}) {
-      ArithmeticPolicy policy{};
+      ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
       if (strict) {
         policy.semantics = ArithmeticSemantics::BitExactStrict;
       }
@@ -20889,7 +20928,7 @@ TEST(ArithBridgeTest, MullitStrictExactAcceptancePerArchitecture) {
   for (auto arch :
        {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna4, rocjitsu::IsaFamily::Cdna5}) {
     for (bool strict : {false, true}) {
-      ArithmeticPolicy policy{};
+      ArithmeticPolicy policy{.semantics = ArithmeticSemantics::Compatibility};
       if (strict) {
         policy.semantics = ArithmeticSemantics::BitExactStrict;
       }
@@ -21734,9 +21773,11 @@ TEST(ArithBridgeTest, Cdna4SfuAndDivisionExactAndGuards) {
 }
 
 TEST(ArithBridgeTest, Cdna4F32F64MfmaDot2F16AndMadMixExact) {
-  // 1) F32 MFMA: CDNA4 adjacent-block CBSZ/ABID broadcast and symmetric FP_DENORM_32 flushing.
-  {
-    BridgeFixture fixture(rocjitsu::IsaFamily::Cdna4, 64, {ArithmeticSemantics::BitExactStrict});
+  // 1) F32 MFMA: CDNA4 adjacent-block CBSZ/ABID broadcast and symmetric + asymmetric FP_DENORM_32
+  // flushing across exact modes.
+  for (auto sem :
+       {ArithmeticSemantics::BitExactStrict, ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+    BridgeFixture fixture(rocjitsu::IsaFamily::Cdna4, 64, {sem});
     ASSERT_NE(fixture.wave, nullptr);
     fixture.wave->set_exec(~uint64_t{0});
     fixture.wave->set_mode_raw(0xf0U);
@@ -21765,6 +21806,51 @@ TEST(ArithBridgeTest, Cdna4F32F64MfmaDot2F16AndMadMixExact) {
     fixture.wave->set_mode_raw(0x00U);
     ASSERT_TRUE(fixture.cu->execute_instruction(sub_inst.value().get(), *fixture.wave).succeeded());
     EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 16, 0), 0U);
+
+    // Asymmetric FP_DENORM_32 on 16x16x4 (K=4): 0x00800000 * 0.125 + 0 yields 0U under d32=1
+    // (0x10U: keep in, flush out) vs 0x00100000U under d32=2 (0x20U: flush in, keep out).
+    for (uint32_t lane = 0; lane < 64; ++lane) {
+      fixture.cu->write_vgpr(fixture.base(), lane, 0x00800000U);
+      fixture.cu->write_vgpr(fixture.base() + 1, lane, 0x3e000000U);
+    }
+    auto asym_words = cdna4::build_vop3p_mfma(
+        cdna4::kVMfmaF3216x16x4F32Vop3pMfma,
+        {.vdst = 16, .cbsz = 0, .abid = 0, .acc_cd = 0, .src0 = 256, .src1 = 257, .src2 = 128});
+    auto asym_inst = fixture.decoder->decode_window(asym_words);
+    ASSERT_TRUE(asym_inst.succeeded());
+    fixture.wave->set_mode_raw(0x10U);
+    ASSERT_TRUE(
+        fixture.cu->execute_instruction(asym_inst.value().get(), *fixture.wave).succeeded());
+    EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 16, 0), 0U);
+    fixture.wave->set_mode_raw(0x20U);
+    ASSERT_TRUE(
+        fixture.cu->execute_instruction(asym_inst.value().get(), *fixture.wave).succeeded());
+    EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 16, 0), 0x00100000U);
+
+    // MI350X wave4c isolated initial-C subnormal witness at MODE=0x200..0x230.
+    for (uint32_t lane = 0; lane < 64; ++lane) {
+      fixture.cu->write_vgpr(fixture.base(), lane, lane == 0 ? 0x00800000U : 0U);
+      fixture.cu->write_vgpr(fixture.base() + 1, lane, lane == 0 ? 0x3f800000U : 0U);
+      for (uint32_t reg = 0; reg < 4; ++reg) {
+        fixture.cu->write_vgpr(fixture.base() + 8 + reg, lane,
+                               (lane == 0 && reg == 0) ? 0x00000001U : 0U);
+      }
+    }
+    auto c_sub_words = cdna4::build_vop3p_mfma(
+        cdna4::kVMfmaF3216x16x4F32Vop3pMfma,
+        {.vdst = 16, .cbsz = 0, .abid = 0, .acc_cd = 0, .src0 = 256, .src1 = 257, .src2 = 264});
+    auto c_sub_inst = fixture.decoder->decode_window(c_sub_words);
+    ASSERT_TRUE(c_sub_inst.succeeded());
+    for (const auto &[mode_raw, expected_d0] :
+         {std::pair{0x00U | Wavefront::IEEE_BIT, 0x00800000U},
+          std::pair{0x10U | Wavefront::IEEE_BIT, 0x00800001U},
+          std::pair{0x20U | Wavefront::IEEE_BIT, 0x00800000U},
+          std::pair{0x30U | Wavefront::IEEE_BIT, 0x00800001U}}) {
+      fixture.wave->set_mode_raw(mode_raw);
+      ASSERT_TRUE(
+          fixture.cu->execute_instruction(c_sub_inst.value().get(), *fixture.wave).succeeded());
+      EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 16, 0), expected_d0);
+    }
   }
 
   // 2) F64 MFMA: CBSZ source-abs modifier succeeds in mode 2; nonzero BLGP negate rejects.
@@ -21898,14 +21984,16 @@ TEST(ArithBridgeTest, Cdna4F32F64MfmaDot2F16AndMadMixExact) {
     }
   }
 
-  // 4) V_MAD_MIX_{F32,MIXLO_F16,MIXHI_F16}: single-round exact FMA in mode 2 under IEEE=1 and
-  // symmetric input/output + F16/F32 denormal flushing; uncaptured IEEE=0, asymmetric input/output
-  // flushing (FP_DENORM=1 or 2), and split F16/F32 input denormals reject strict mode 2 without
-  // touching vdst and fall back to Loose in bit_exact_best_effort.
-  {
-    BridgeFixture fixture(rocjitsu::IsaFamily::Cdna4, 64, {ArithmeticSemantics::BitExactStrict});
+  // 4) V_MAD_MIX_{F32,MIXLO_F16,MIXHI_F16}: single-round exact FMA in bit_exact_best_effort,
+  // bit_exact_strict, and bit_exact_strict_with_fp_status (leaving TRAPSTS untouched) across
+  // IEEE=0/1, split F32/F16 input denormals, and asymmetric input/output denormal flushing
+  // (MI350X wave2_3f + wave3c captures).
+  for (auto sem : {ArithmeticSemantics::BitExactBestEffort, ArithmeticSemantics::BitExactStrict,
+                   ArithmeticSemantics::BitExactStrictWithFpStatus}) {
+    BridgeFixture fixture(rocjitsu::IsaFamily::Cdna4, 64, {sem});
     ASSERT_NE(fixture.wave, nullptr);
     fixture.wave->set_exec(1ULL);
+    fixture.wave->set_trapsts(0x20U);
     fixture.wave->set_mode_raw(0xf0U | Wavefront::IEEE_BIT);
     fixture.cu->write_vgpr(fixture.base(), 0, 0x4782U);
     fixture.cu->write_vgpr(fixture.base() + 1, 0, 0xda00U);
@@ -21920,11 +22008,19 @@ TEST(ArithBridgeTest, Cdna4F32F64MfmaDot2F16AndMadMixExact) {
         fixture.cu->execute_instruction(mixlo_inst.value().get(), *fixture.wave).succeeded());
     EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 3, 0), 0xabcde5a1U);
 
-    fixture.wave->set_mode_raw(0xb0U | Wavefront::IEEE_BIT); // split F32/F16 input denormals
-    EXPECT_TRUE(fixture.cu->execute_instruction(mixlo_inst.value().get(), *fixture.wave).failed());
+    // Split F32/F16 input denormals: 0xb0 flushes F16 input C=0x03e1 (-> 0xe5a2), while 0xe0
+    // flushes F32 inputs and preserves F16 input C=0x03e1 (-> 0xe5a1).
+    fixture.wave->set_mode_raw(0xb0U | Wavefront::IEEE_BIT);
+    ASSERT_TRUE(
+        fixture.cu->execute_instruction(mixlo_inst.value().get(), *fixture.wave).succeeded());
+    EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 3, 0), 0xabcde5a2U);
+    fixture.wave->set_mode_raw(0xe0U | Wavefront::IEEE_BIT);
+    ASSERT_TRUE(
+        fixture.cu->execute_instruction(mixlo_inst.value().get(), *fixture.wave).succeeded());
     EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 3, 0), 0xabcde5a1U);
 
-    // MI350X wave2_3f row 32 (V_MAD_MIX_F32 all-F32 sNaN): quiets under IEEE=1, rejects IEEE=0.
+    // MI350X wave2_3f row 32 + wave3c (V_MAD_MIX_F32 all-F32 sNaN): quiets under IEEE=1 and
+    // preserves sNaN under IEEE=0 without modifying TRAPSTS.
     fixture.wave->set_mode_raw(0xf0U | Wavefront::IEEE_BIT);
     fixture.cu->write_vgpr(fixture.base(), 0, 0x7f800005U);
     fixture.cu->write_vgpr(fixture.base() + 1, 0, 0x7f800000U);
@@ -21938,11 +22034,14 @@ TEST(ArithBridgeTest, Cdna4F32F64MfmaDot2F16AndMadMixExact) {
     ASSERT_TRUE(
         fixture.cu->execute_instruction(mixf32_inst.value().get(), *fixture.wave).succeeded());
     EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 3, 0), 0x7fc00005U);
+    EXPECT_EQ(fixture.wave->trapsts(), 0x20U);
 
     fixture.cu->write_vgpr(fixture.base() + 3, 0, 0xdeadbeefU);
-    fixture.wave->set_mode_raw(0xf0U); // IEEE=0 uncaptured in strict mode 2
-    EXPECT_TRUE(fixture.cu->execute_instruction(mixf32_inst.value().get(), *fixture.wave).failed());
-    EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 3, 0), 0xdeadbeefU);
+    fixture.wave->set_mode_raw(0xf0U);
+    ASSERT_TRUE(
+        fixture.cu->execute_instruction(mixf32_inst.value().get(), *fixture.wave).succeeded());
+    EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 3, 0), 0x7f800005U);
+    EXPECT_EQ(fixture.wave->trapsts(), 0x20U);
 
     // Symmetric allow_all (0xf0) vs flush_all (0x00) on MI350X wave2_3f row 2:
     fixture.cu->write_vgpr(fixture.base(), 0, 0x80000000U);
@@ -21957,33 +22056,34 @@ TEST(ArithBridgeTest, Cdna4F32F64MfmaDot2F16AndMadMixExact) {
         fixture.cu->execute_instruction(mixf32_inst.value().get(), *fixture.wave).succeeded());
     EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 3, 0), 0x00000000U);
 
-    // Uncaptured FP_DENORM=(1,1) (0x50, output-only flush) and FP_DENORM=(2,2) (0xa0, input-only
-    // flush) on 0x00800000 * 0.5 + 0 reject strict mode 2 and fall back to Loose (0x00400000) in
-    // bit_exact_best_effort.
-    BridgeFixture allow_loose_fixture(rocjitsu::IsaFamily::Cdna4, 64,
-                                      {ArithmeticSemantics::BitExactBestEffort});
-    ASSERT_NE(allow_loose_fixture.wave, nullptr);
-    allow_loose_fixture.wave->set_exec(1ULL);
-    for (auto *fx : {&fixture, &allow_loose_fixture}) {
-      fx->cu->write_vgpr(fx->base(), 0, 0x00800000U);
-      fx->cu->write_vgpr(fx->base() + 1, 0, 0x3f000000U);
-      fx->cu->write_vgpr(fx->base() + 2, 0, 0U);
-    }
-    for (uint32_t mode_bits :
-         {uint32_t(0x50U | Wavefront::IEEE_BIT), uint32_t(0xa0U | Wavefront::IEEE_BIT)}) {
-      fixture.cu->write_vgpr(fixture.base() + 3, 0, 0xdeadbeefU);
-      fixture.wave->set_mode_raw(mode_bits);
-      EXPECT_TRUE(
-          fixture.cu->execute_instruction(mixf32_inst.value().get(), *fixture.wave).failed());
-      EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 3, 0), 0xdeadbeefU);
+    // Opposite FP32 vs FP16 output denormal policies with both input formats preserved:
+    // - 0xd0 (FP_DENORM_32=1 flushes FP32 out; FP_DENORM_16_64=3 preserves FP16 out)
+    // - 0x70 (FP_DENORM_32=3 preserves FP32 out; FP_DENORM_16_64=1 flushes FP16 out)
+    fixture.cu->write_vgpr(fixture.base(), 0, 0x00800000U);
+    fixture.cu->write_vgpr(fixture.base() + 1, 0, 0x3f000000U);
+    fixture.cu->write_vgpr(fixture.base() + 2, 0, 0U);
+    fixture.wave->set_mode_raw(0xd0U | Wavefront::IEEE_BIT);
+    ASSERT_TRUE(
+        fixture.cu->execute_instruction(mixf32_inst.value().get(), *fixture.wave).succeeded());
+    EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 3, 0), 0U);
+    fixture.wave->set_mode_raw(0x70U | Wavefront::IEEE_BIT);
+    ASSERT_TRUE(
+        fixture.cu->execute_instruction(mixf32_inst.value().get(), *fixture.wave).succeeded());
+    EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 3, 0), 0x00400000U);
 
-      allow_loose_fixture.cu->write_vgpr(allow_loose_fixture.base() + 3, 0, 0xdeadbeefU);
-      allow_loose_fixture.wave->set_mode_raw(mode_bits);
-      ASSERT_TRUE(allow_loose_fixture.cu
-                      ->execute_instruction(mixf32_inst.value().get(), *allow_loose_fixture.wave)
-                      .succeeded());
-      EXPECT_EQ(allow_loose_fixture.cu->read_vgpr(allow_loose_fixture.base() + 3, 0), 0x00400000U);
-    }
+    fixture.cu->write_vgpr(fixture.base(), 0, 0x0400U);
+    fixture.cu->write_vgpr(fixture.base() + 1, 0, 0x3800U);
+    fixture.cu->write_vgpr(fixture.base() + 2, 0, 0U);
+    fixture.cu->write_vgpr(fixture.base() + 3, 0, 0xabcd1234U);
+    fixture.wave->set_mode_raw(0xd0U | Wavefront::IEEE_BIT);
+    ASSERT_TRUE(
+        fixture.cu->execute_instruction(mixlo_inst.value().get(), *fixture.wave).succeeded());
+    EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 3, 0), 0xabcd0200U);
+    fixture.wave->set_mode_raw(0x70U | Wavefront::IEEE_BIT);
+    ASSERT_TRUE(
+        fixture.cu->execute_instruction(mixlo_inst.value().get(), *fixture.wave).succeeded());
+    EXPECT_EQ(fixture.cu->read_vgpr(fixture.base() + 3, 0), 0xabcd0000U);
+    EXPECT_EQ(fixture.wave->trapsts(), 0x20U);
   }
 }
 
@@ -22111,14 +22211,23 @@ TEST(ArithBridgeTest, Gfx950ValuFpCalibrationAndQualification) {
         EXPECT_EQ(f.cu->read_vgpr(f.base() + 6, 0), 0x00000000U);
       }
 
-      f.cu->write_vgpr(f.base(), 0, 0x00000000U);
-      f.cu->write_vgpr(f.base() + 1, 0, 0x3ff00000U);
-      f.cu->write_vgpr(f.base() + 2, 0, 0U);
-      const auto preop =
-          cdna4::build_vop3(cdna4::kVTrigPreopF64Vop3, {.vdst = 6, .src0 = 256, .src1 = 258});
-      inst = f.decoder->decode_window(preop);
-      ASSERT_TRUE(inst.succeeded());
-      EXPECT_EQ(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded(), !mode3);
+      // V_TRIG_PREOP_F64 accepts both mode 2 and mode 3 without modifying TRAPSTS (MI350X Wave 3A).
+      for (uint32_t init_trapsts : {0U, 0x20U}) {
+        f.wave->set_trapsts(init_trapsts);
+        f.cu->write_vgpr(f.base(), 0, 0x00000000U);
+        f.cu->write_vgpr(f.base() + 1, 0, 0x3ff00000U);
+        f.cu->write_vgpr(f.base() + 2, 0, 0U);
+        f.cu->write_vgpr(f.base() + 6, 0, 0xdeadbeefU);
+        f.cu->write_vgpr(f.base() + 7, 0, 0xdeadbeefU);
+        const auto preop =
+            cdna4::build_vop3(cdna4::kVTrigPreopF64Vop3, {.vdst = 6, .src0 = 256, .src1 = 258});
+        inst = f.decoder->decode_window(preop);
+        ASSERT_TRUE(inst.succeeded());
+        EXPECT_TRUE(f.cu->execute_instruction(inst.value().get(), *f.wave).succeeded());
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 6, 0), 0x6dc9c882U);
+        EXPECT_EQ(f.cu->read_vgpr(f.base() + 7, 0), 0x3fe45f30U);
+        EXPECT_EQ(f.wave->trapsts(), init_trapsts);
+      }
     }
   }
 }

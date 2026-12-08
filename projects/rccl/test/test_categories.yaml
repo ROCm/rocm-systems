@@ -139,6 +139,7 @@ test_categories:
       - "RasClientHelpers.*"
       - "UniqueIdHex.*"
       - "ProfilerApiEventRank.*"
+      - "InspectorUserTag.*"
       - "ProfilerV8Timestamp.*"
       - "Diagnostics.*"
       - "HipProbe.*"
