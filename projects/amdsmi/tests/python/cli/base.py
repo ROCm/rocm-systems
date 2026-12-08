@@ -857,6 +857,11 @@ class TestCliBase(unittest.TestCase):
                 elif nameStr.startswith("{profile_"):
                     profile = nameStr[len("{profile_") : -1]
                     if self._profile_supported(gpu_index, explicit_gpu, profile):
+                        if profile == "CUSTOM":
+                            # The driver takes CUSTOM only with parameters, which neither
+                            # the CLI nor the API can pass; the library reports its EINVAL
+                            # as NOT_SUPPORTED.
+                            cond = [amdsmi.AmdSmiStatus.NOT_SUPPORTED]
                         cmd = cmd.replace(nameStr, profile, 1)
                     else:
                         cmd = ""
