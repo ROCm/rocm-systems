@@ -13,7 +13,9 @@ include(CheckLinkerFlag)
 #   NAME     <name>                             The name of the libraries to create
 #   DETAIL   "amd"|"nvidia"                     Whether this is an AMD or NVIDIA target
 #   LIBINCL  <path>                             Path to installed include files (e.g., hipfile.h)
-#   SYSINCLS [path1 [path2 ...]]                Paths to other include dirs
+#   INCLS    [path1 [path2 ...]]                Paths to hipFile's own private include dirs
+#   SYSINCLS [path1 [path2 ...]]                Paths to third-party include dirs (warnings
+#                                               and clang-tidy diagnostics are suppressed)
 #   SRCS     [src1 [src2 ...]]                  The source files
 #   LIBS     [lib1, [lib2 ...]]                 List of external library dependencies
 function(hipfile_add_libraries)
@@ -21,7 +23,7 @@ function(hipfile_add_libraries)
     # Parse arguments
     set(options) # None at this time
     set(oneValueArgs NAME DETAIL LIBINCL)
-    set(multiValueArgs SRCS SYSINCLS LIBS)
+    set(multiValueArgs SRCS INCLS SYSINCLS LIBS)
     cmake_parse_arguments(arg "${options}" "${oneValueArgs}" "${multiValueArgs}" ${ARGN})
 
     # Add the library target
@@ -71,6 +73,9 @@ function(hipfile_add_libraries)
     )
 
     # Add other include paths
+    foreach(incl IN LISTS arg_INCLS)
+        target_include_directories(${arg_NAME} PRIVATE ${incl})
+    endforeach()
     foreach(incl IN LISTS arg_SYSINCLS)
         target_include_directories(${arg_NAME} SYSTEM PRIVATE ${incl})
     endforeach()
