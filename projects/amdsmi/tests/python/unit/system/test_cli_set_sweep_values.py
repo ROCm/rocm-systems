@@ -121,7 +121,7 @@ BASELINE_SWEEP = [
 ]
 
 # Baseline commands now sent with a different value on purpose, and what runs instead.
-REPLACED = {}
+REPLACED = {_set("--clk-limit MCLK MAX 1008"): _set("--clk-limit MCLK MAX 1006")}
 
 # The sweep this code builds for the fixture, in order.
 EXPECTED = [
@@ -134,8 +134,11 @@ EXPECTED = [
     (_set("--power-cap 300 ppt0"), OK),
     (_set("--clk-limit SCLK MAX 1400"), CLK_LIMIT_OK),
     (_set("--clk-limit SCLK MIN 800"), CLK_LIMIT_OK),
-    (_set("--clk-limit MCLK MAX 1008"), CLK_LIMIT_OK),
+    (_set("--clk-limit MCLK MAX 1006"), CLK_LIMIT_OK),
+    (_set("--clk-limit MCLK MIN 1002"), CLK_LIMIT_OK),
     (_set("--clk-limit MCLK MIN 1008"), CLK_LIMIT_OK),
+    (_set("--clk-limit FCLK MAX 1200"), CLK_LIMIT_OK),
+    (_set("--clk-limit FCLK MIN 1200"), CLK_LIMIT_OK),
     (_set("--power-cap 1 ppt0"), OK),
     (_set("--power-cap 150 ppt0"), OK),
     (_set("--power-cap 300 ppt0"), OK),
@@ -151,3 +154,59 @@ class TestSetSweep(unittest.TestCase):
         for cmd in BASELINE_SWEEP:
             with self.subTest(cmd=cmd):
                 self.assertIn(REPLACED.get(cmd, cmd), texts)
+
+
+probe = cli_base.TestCliBase._clk_limit_probe_value
+min_pin = cli_base.TestCliBase._clk_limit_min_pin
+
+
+def _clocks(low, high):
+    return {"gfx_0": _clock(low, high)}
+
+
+class TestClkLimitProbe(unittest.TestCase):
+    def test_wide_range_values_are_unchanged(self):
+        # Values the sweep sends for ranges seen on CI hosts.
+        for (low, high), expected in (
+            ((500, 1700), (800, 1400)),
+            ((300, 1502), (600, 1210)),
+            ((400, 1600), (700, 1300)),
+            ((400, 2000), (800, 1600)),
+        ):
+            with self.subTest(low=low, high=high):
+                clocks = _clocks(low, high)
+                self.assertEqual(
+                    (probe(clocks, "SCLK", "MIN"), probe(clocks, "SCLK", "MAX")), expected
+                )
+
+    def test_probe_never_replays_a_bound(self):
+        for low, high in ((1000, 1020), (1000, 1008), (1000, 1005), (1000, 1003), (1000, 1002)):
+            with self.subTest(low=low, high=high):
+                clocks = _clocks(low, high)
+                low_value = probe(clocks, "SCLK", "MIN")
+                high_value = probe(clocks, "SCLK", "MAX")
+                self.assertTrue(low < low_value < high, low_value)
+                self.assertTrue(low < high_value < high, high_value)
+                # MAX is written first; a MIN above it would be refused.
+                self.assertLessEqual(low_value, high_value)
+
+    def test_range_without_an_inside_value_sends_the_bound(self):
+        for low, high in ((1200, 1200), (1000, 1001)):
+            with self.subTest(low=low, high=high):
+                clocks = _clocks(low, high)
+                self.assertEqual(probe(clocks, "SCLK", "MIN"), low)
+                self.assertEqual(probe(clocks, "SCLK", "MAX"), high)
+
+    def test_unreadable_clock_has_no_value(self):
+        self.assertIsNone(probe({"gfx_0": "N/A"}, "SCLK", "MAX"))
+
+    def test_min_pin_only_where_the_old_probe_reached_max(self):
+        for (low, high), expected in (
+            ((1000, 1005), 1005),
+            ((1000, 1008), 1008),
+            ((1000, 1003), None),
+            ((1000, 1020), None),
+            ((500, 1700), None),
+        ):
+            with self.subTest(low=low, high=high):
+                self.assertEqual(min_pin(_clocks(low, high), "SCLK"), expected)

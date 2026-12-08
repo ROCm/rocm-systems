@@ -97,6 +97,13 @@ CLK_LIMIT_TARGETS = {
     "{clk_limit_fclk_min}": ("FCLK", "MIN"),
 }
 
+# --clk-limit MIN pin placeholder -> clock name. See _clk_limit_min_pin.
+CLK_LIMIT_MIN_PINS = {
+    "{clk_limit_sclk_min_pin}": "SCLK",
+    "{clk_limit_mclk_min_pin}": "MCLK",
+    "{clk_limit_fclk_min_pin}": "FCLK",
+}
+
 # Clock name -> the ``metric --json`` key reporting its min_clk/max_clk. SCLK is
 # the graphics clock (the CLI maps it to AmdSmiClkType.GFX), not the SOC clock.
 CLK_LIMIT_METRIC_KEYS = {"SCLK": "gfx_0", "MCLK": "mem_0", "FCLK": "fclk_0"}
@@ -573,10 +580,13 @@ class TestCliBase(unittest.TestCase):
                                 # range upwards.
                                 options.append(f"{items[item_index]} {{clk_limit_sclk_max}}")
                                 options.append(f"{items[item_index]} {{clk_limit_sclk_min}}")
+                                options.append(f"{items[item_index]} {{clk_limit_sclk_min_pin}}")
                                 options.append(f"{items[item_index]} {{clk_limit_mclk_max}}")
                                 options.append(f"{items[item_index]} {{clk_limit_mclk_min}}")
+                                options.append(f"{items[item_index]} {{clk_limit_mclk_min_pin}}")
                                 options.append(f"{items[item_index]} {{clk_limit_fclk_max}}")
                                 options.append(f"{items[item_index]} {{clk_limit_fclk_min}}")
+                                options.append(f"{items[item_index]} {{clk_limit_fclk_min_pin}}")
                             elif (
                                 sub_arg == "STATUS" and "process" in items[item_index]
                             ):  # arg --process-isolation
@@ -776,6 +786,16 @@ class TestCliBase(unittest.TestCase):
                         )
                     else:
                         cmd = ""
+                elif nameStr in CLK_LIMIT_MIN_PINS:
+                    clk_type = CLK_LIMIT_MIN_PINS[nameStr]
+                    value = self._clk_limit_min_pin(
+                        self.metric_data["gpu_data"][gpu_index]["clock"], clk_type
+                    )
+                    if value is None:
+                        cmd = ""
+                    else:
+                        cond = [*ok, AmdSmiExitCode.INVALID_PARAMETER_VALUE]
+                        cmd = cmd.replace(nameStr, f"{clk_type} MIN {value}", 1)
                 elif "clk_limit" in nameStr:
                     clk_type, bound = CLK_LIMIT_TARGETS[nameStr]
                     value = self._clk_limit_probe_value(
@@ -1070,10 +1090,11 @@ class TestCliBase(unittest.TestCase):
 
     @classmethod
     def _clk_limit_probe_value(cls, clocks, clk_type, bound):
-        """A value inside the clock's reported range, or None when there is none.
+        """A value strictly inside the clock's reported range, or the bound when none is.
 
         Replaying the reported bound is a no-op -- the CLI answers "already set"
-        -- so a sweep built from it never shows that a limit can move.
+        without writing -- so it is sent only when no whole MHz lies between MIN
+        and MAX, which still runs the command.
 
         Args:
             clocks: the ``clock`` object from ``metric --json`` for one device.
@@ -1081,24 +1102,48 @@ class TestCliBase(unittest.TestCase):
             bound: ``"MIN"`` or ``"MAX"``.
 
         Returns:
-            int | None: the value to send, or None when the clock is unreadable
-            or its range is too narrow to step into.
+            int | None: the value to send, or None when the clock is unreadable.
         """
         low = cls._clk_limit_value(clocks, clk_type, "MIN")
         high = cls._clk_limit_value(clocks, clk_type, "MAX")
         if low is None or high is None:
             return None
+        if high - low < 2:
+            return low if bound == "MIN" else high
 
-        # A quarter in from each end leaves MIN below MAX whichever is written first.
-        quarter = (high - low) // 4
-        if quarter <= 0:
+        # A quarter in from each end leaves MIN at or below MAX whichever is written first.
+        step_in = max((high - low) // 4, 1)
+        target = low + step_in if bound == "MIN" else high - step_in
+
+        # Round up for readability unless that reaches the ceiling. A rounded MIN
+        # never passes MAX: whenever MAX keeps its unrounded target, no multiple of
+        # the step lies between that target and the ceiling.
+        rounded = math.ceil(target / CLK_LIMIT_MHZ_STEP) * CLK_LIMIT_MHZ_STEP
+        return rounded if rounded < high else target
+
+    @classmethod
+    def _clk_limit_min_pin(cls, clocks, clk_type):
+        """The clock's MAX, sent as MIN where the earlier probe sent it, else None.
+
+        Kept because develop sent it: on a narrow range its rounded MIN reached
+        the ceiling, so the command writes MIN = MAX.
+
+        Args:
+            clocks: the ``clock`` object from ``metric --json`` for one device.
+            clk_type: clock name as the CLI spells it, e.g. ``SCLK``.
+
+        Returns:
+            int | None: the MAX to send as MIN, or None when develop sent no pin.
+        """
+        low = cls._clk_limit_value(clocks, clk_type, "MIN")
+        high = cls._clk_limit_value(clocks, clk_type, "MAX")
+        if low is None or high is None:
             return None
-        target = low + quarter if bound == "MIN" else high - quarter
-
-        # Rounding up can carry a narrow range past its own ceiling. It cannot fall
-        # below the floor: quarter is at least 1, so target already exceeds it.
-        target = math.ceil(target / CLK_LIMIT_MHZ_STEP) * CLK_LIMIT_MHZ_STEP
-        return min(target, high)
+        quarter = (high - low) // 4
+        if quarter < 1:
+            return None
+        rounded = math.ceil((low + quarter) / CLK_LIMIT_MHZ_STEP) * CLK_LIMIT_MHZ_STEP
+        return high if rounded >= high else None
 
     def _accepted_codes(self, cond):
         """Exit codes *cond* names, as a tuple; a bare code becomes a 1-tuple.
