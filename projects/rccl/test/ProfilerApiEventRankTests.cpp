@@ -178,9 +178,15 @@ TEST(ProfilerBatchedBroadcast, CollEventKeepsApiParent) {
     constexpr size_t kCount = 1024;
     TwoRankComms fx;
     ASSERT_NO_FATAL_FAILURE(fx.SetUp(kCount));
-    // Only userProfilerTag is set, so coll.userTag below can only come from the batched task.
+    // Only userProfilerTag carries meaning here, so coll.userTag below can only come from the
+    // batched task. CTAPolicy has to be spelled out even though it names the comm default:
+    // collTaskAppend admits a config onto the batched path only when it is schedule-neutral, and
+    // that test compares config.CTAPolicy against the comm's before anything resolves
+    // NCCL_CONFIG_UNDEF_INT to it. Left unset, this broadcast would take the regular path, where
+    // the task is given its tag and handles directly and the copies under test never run.
     ncclCollConfig_t config = NCCL_COLLCONFIG_INITIALIZER;
     config.userProfilerTag = kBcastUserTag;
+    config.CTAPolicy = NCCL_CTA_POLICY_DEFAULT;
     ASSERT_EQ(ncclGroupStart(), ncclSuccess);
     for (int r = 0; r < kRanks; ++r) {
       ASSERT_EQ(ncclBroadcastConfig(fx.bufs[r], fx.bufs[r], kCount, ncclFloat, /*root=*/0, fx.comms[r],
