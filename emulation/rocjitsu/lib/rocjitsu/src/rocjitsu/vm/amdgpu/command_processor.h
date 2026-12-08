@@ -35,7 +35,6 @@
 #include "rocjitsu/vm/amdgpu/pm4/pm4.h"
 #include "rocjitsu/vm/amdgpu/pm4/pm4_packet_types.h"
 #include "rocjitsu/vm/amdgpu/spi.h"
-#include "rocjitsu/vm/amdgpu/wave_launch_timing.h"
 #include "rocjitsu/vm/amdgpu/workgroup_key.h"
 
 #include "simdojo/sim/component.h"
@@ -343,16 +342,6 @@ public:
   void startup() override;
   void shutdown() override;
   bool step() override;
-
-  /// @brief Let @p timing decide when the waves of each workgroup this CP
-  /// places may start, and tell it when each completes.
-  /// @details Set during topology construction, before execution starts.
-  /// Without one, the default, waves may start when they are placed. See
-  /// WaveLaunchTiming.
-  void set_wave_launch_timing(std::shared_ptr<WaveLaunchTiming> timing) {
-    wave_launch_timing_ = std::move(timing);
-  }
-
   simdojo::Event *doorbell_event() { return &doorbell_event_; }
 
   /// @brief WG completion notification from CU refcount reaching zero.
@@ -1040,9 +1029,6 @@ private:
   size_t total_dispatched_ = 0;
   std::atomic<uint64_t> dispatched_workgroups_{0};
   simdojo::ExecMode exec_mode_ = simdojo::ExecMode::FUNCTIONAL;
-  /// Times the start of placed workgroups; null starts them at once. Fixed
-  /// before execution starts.
-  std::shared_ptr<WaveLaunchTiming> wave_launch_timing_;
   uint32_t dispatch_threads_ = 1;
   /// Protected by hw_queue_mutex_; true only while the CU batch owns its workers.
   bool dispatch_workers_active_ = false;

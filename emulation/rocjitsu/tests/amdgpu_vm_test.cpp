@@ -42,7 +42,6 @@
 #include "rocjitsu/vm/amdgpu/partitioning.h"
 #include "rocjitsu/vm/amdgpu/request_mtype_resolver.h"
 #include "rocjitsu/vm/amdgpu/shader_engine.h"
-#include "rocjitsu/vm/amdgpu/wave_launch_timing.h"
 #include "rocjitsu/vm/amdgpu/wavefront.h"
 #include "rocjitsu/vm/amdgpu/wf_scheduler.h"
 #include "rocjitsu/vm/plugins/execution_plugin_group.h"
@@ -84,7 +83,6 @@ RJ_DIAGNOSTIC_POP
 #include <future>
 #include <limits>
 #include <memory>
-#include <mutex>
 #include <new>
 #include <optional>
 #include <span>
@@ -14440,94 +14438,6 @@ TEST(ClusterDispatchTest, LaterPeerSetupRollbackCancelsOnlyThatWaveIncarnation) 
     EXPECT_TRUE(f.cu(1)->is_idle());
     EXPECT_TRUE(f.cp()->cluster_lds_targets(1, 0, 3).empty());
   }
-}
-
-// A later cluster peer that fails setup rolls back the peers already placed.
-// The WaveLaunchTiming hears of every placement, and each ends in exactly one
-// completion or abort.
-TEST(ClusterDispatchTest, LaterPeerSetupRollbackReportsAbortToWaveLaunchTiming) {
-  using namespace rocjitsu::amdhsa;
-  class CountingLaunchTiming final : public amdgpu::WaveLaunchTiming {
-  public:
-    void launch_workgroup(const amdgpu::WorkgroupLaunch &launch,
-                          std::span<simdojo::Tick>) override {
-      const std::lock_guard lock(mutex);
-      launched.push_back(launch.workgroup_id);
-    }
-    void workgroup_completed(uint32_t, uint32_t workgroup_id, simdojo::Tick) override {
-      const std::lock_guard lock(mutex);
-      completed.push_back(workgroup_id);
-    }
-    void workgroup_aborted(uint32_t, uint32_t workgroup_id, simdojo::Tick) override {
-      const std::lock_guard lock(mutex);
-      aborted.push_back(workgroup_id);
-    }
-    std::mutex mutex;
-    std::vector<uint32_t> launched;
-    std::vector<uint32_t> completed;
-    std::vector<uint32_t> aborted;
-  };
-  VmFixture f;
-  ASSERT_NO_FATAL_FAILURE(f.initialize("cdna5", 2, 1, 64, 128));
-  auto timing = std::make_shared<CountingLaunchTiming>();
-  f.cp()->set_wave_launch_timing(timing);
-  constexpr uint32_t process_id = 77;
-  auto physical = std::make_shared<amdgpu::GpuMemoryPhysicalAccess>(*f.mem());
-  auto address_space = f.soc_ptr->gpu_vm().register_translated(
-      process_id, std::make_shared<amdgpu::IdentityAddressSpaceTranslator>(), physical);
-  ASSERT_TRUE(address_space);
-  auto lifecycle = std::make_unique<CancellationLifecyclePlugin>();
-  auto *observed = lifecycle.get();
-  // Revoking the address space once the first peer is placed makes the second
-  // peer's kernarg preload fail, which rolls the first back for a retry.
-  bool invalidated = false;
-  observed->on_launch = [&](amdgpu::Wavefront &) {
-    if (!invalidated) {
-      ASSERT_TRUE(f.soc_ptr->gpu_vm().invalidate(address_space));
-      invalidated = true;
-    }
-  };
-  auto group = std::make_shared<ExecutionPluginGroup>(PluginSinkConfig{});
-  ASSERT_TRUE(group->add(std::move(lifecycle)));
-  f.soc_ptr->set_plugin_group(group);
-  const uint32_t end = 0xBFB00000u;
-  const uint64_t kernel = f.write_kernel(0x1000, &end, sizeof(end), 128, 256, 1);
-  uint16_t preload = 0;
-  RJ_AMDHSA_BITS_SET(preload, KERNARG_PRELOAD_SPEC_LENGTH, 1);
-  f.mem()->load_image(reinterpret_cast<const uint8_t *>(&preload), sizeof(preload),
-                      kernel + offsetof(kernel_descriptor_t, kernarg_preload));
-  f.mem()->write32(0x2000, 0x12345678u);
-  init_completion_signal(f.mem(), 0x3000);
-  test::AqlQueue queue(f.mem(), f.cp(), test::AqlQueue::DEFAULT_RING_ADDR,
-                       test::AqlQueue::DEFAULT_RING_SIZE, test::AqlQueue::DEFAULT_READ_PTR_ADDR,
-                       test::AqlQueue::DEFAULT_WRITE_PTR_ADDR,
-                       test::AqlQueue::DEFAULT_DOORBELL_ADDR, false, 1, address_space, process_id);
-  amdgpu::AmdExtKernelDispatchPacket packet{};
-  packet.header = HSA_PACKET_TYPE_VENDOR_SPECIFIC;
-  packet.amd_format = amdgpu::kHsaAmdPacketTypeExtKernelDispatch;
-  packet.setup = 1;
-  packet.workgroup_size_x = 32;
-  packet.workgroup_size_y = packet.workgroup_size_z = 1;
-  packet.cluster_count_x = packet.cluster_count_y = packet.cluster_count_z = 1;
-  packet.cluster_size_x = 2;
-  packet.cluster_size_y = packet.cluster_size_z = 1;
-  packet.group_segment_size = 64 * 1024;
-  packet.kernel_object = kernel;
-  packet.kernarg_address = reinterpret_cast<void *>(0x2000);
-  packet.completion_signal.handle = 0x3000;
-  queue.submit(packet);
-  for (uint32_t step = 0; step < 1000 && f.engine->step(); ++step) {
-  }
-  EXPECT_EQ(observed->cancellations, 1u) << "the first peer was not rolled back";
-  EXPECT_EQ(completion_signal_value(f.mem(), 0x3000), 0);
-  ASSERT_EQ(timing->aborted.size(), 1u) << "the rolled-back peer was not reported";
-  std::ranges::sort(timing->completed);
-  EXPECT_EQ(timing->completed, (std::vector<uint32_t>{0, 1}));
-  std::vector<uint32_t> ended = timing->completed;
-  ended.push_back(timing->aborted.front());
-  std::ranges::sort(ended);
-  std::ranges::sort(timing->launched);
-  EXPECT_EQ(timing->launched, ended);
 }
 
 TEST(Pm4DispatchTest, CancellationFailsPendingSubmissionAndReleasesVmBinding) {

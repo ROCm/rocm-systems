@@ -21,8 +21,6 @@
 #include "rocjitsu/vm/thread_context.h"
 #include "util/diagnostic.h"
 
-#include "simdojo/sim/sim_types.h"
-
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -76,6 +74,20 @@ enum class WfState : uint8_t {
   EXPORT_WAIT, ///< Waiting for export-buffer allocation.
   PARAM_WAIT,  ///< Waiting for pixel parameters to arrive in LDS.
   MEMORY_TRAP, ///< An enabled address violation completed; trap before the next issue.
+  /// Placed but not yet launched, on a CU whose holds_placed_waves() is true.
+  /// The wave holds its slot, registers, LDS and barrier membership, so it
+  /// counts as resident for occupancy and workgroup admission, but it is not
+  /// runnable: nothing fetches for it or issues it until
+  /// ComputeUnitCore::launch_wave() moves it to RUNNING. Elsewhere it is a
+  /// resident wave that has not executed an instruction:
+  /// - The debugger and queue suspension pause it with their own flags, which
+  ///   are independent of this state; it issues once both launched and resumed.
+  /// - CWSR leaves it resident and in this state across save and restore, so
+  ///   its holder still launches it. A simulator checkpoint restores it as
+  ///   RUNNING, since a wave that has not launched has its initial state.
+  /// - Dispatch abort and cluster rollback free it like any resident wave;
+  ///   launch_wave() then returns false for it.
+  PRE_LAUNCH,
 };
 
 /// @brief Execution failures returned to the CU for exception delivery or diagnostics.
@@ -205,9 +217,9 @@ public:
       status_raw_ = val;
       return;
     }
-    const bool was_runnable = !is_halted() && !debug_paused();
+    const bool was_runnable = runnable();
     status_raw_ = val;
-    if (was_runnable != (!is_halted() && !debug_paused())) {
+    if (was_runnable != runnable()) {
       update_activity_counts(!is_halted(), was_runnable);
     }
   }
@@ -351,16 +363,6 @@ public:
   /// @details Used by the debugger path to correlate a stopped wave with the
   /// queue whose context-save-restore area holds its saved state.
   void set_queue_id(uint32_t id) { queue_id_ = id; }
-
-  /// @brief The simulated tick, in simdojo ticks, through which a timing model
-  /// holds this wave: it may issue only after this tick.
-  /// @details Set at placement to the placement tick. A WaveLaunchTiming
-  /// installed on the command processor may then hold the wave longer.
-  /// Functional execution ignores it.
-  simdojo::Tick launch_tick() const { return launch_tick_; }
-
-  /// @brief Hold this wave through @p tick (see launch_tick()).
-  void set_launch_tick(simdojo::Tick tick) { launch_tick_ = tick; }
 
   /// @brief Return the dispatch's VMID or PASID, according to its identity kind.
   uint32_t process_id() const { return process_id_; }
@@ -1148,12 +1150,12 @@ public:
   /// scheduler skips it so the CU can go quiescent without retiring the wave.
   bool debug_halted() const { return debug_halted_; }
   void set_debug_halted(bool v) {
-    const bool was_runnable = !is_halted() && !debug_paused();
+    const bool was_runnable = runnable();
     debug_halted_ = v;
     if (v) {
       clause_remaining_ = 0;
     }
-    if (was_runnable != (!is_halted() && !debug_paused())) {
+    if (was_runnable != runnable()) {
       update_activity_counts(!is_halted(), was_runnable);
     }
   }
@@ -1163,9 +1165,9 @@ public:
   /// but unlike debug_halted it does not imply an architectural stop reason.
   bool debug_suspended() const { return debug_suspended_; }
   void set_debug_suspended(bool v) {
-    const bool was_runnable = !is_halted() && !debug_paused();
+    const bool was_runnable = runnable();
     debug_suspended_ = v;
-    if (was_runnable != (!is_halted() && !debug_paused())) {
+    if (was_runnable != runnable()) {
       update_activity_counts(!is_halted(), was_runnable);
     }
   }
@@ -1175,9 +1177,9 @@ public:
   /// debugger or CWSR resume clear an active runtime pause.
   bool runtime_suspended() const { return runtime_suspended_; }
   void set_runtime_suspended(bool v) {
-    const bool was_runnable = !is_halted() && !debug_paused();
+    const bool was_runnable = runnable();
     runtime_suspended_ = v;
-    if (was_runnable != (!is_halted() && !debug_paused())) {
+    if (was_runnable != runnable()) {
       update_activity_counts(!is_halted(), was_runnable);
     }
   }
@@ -1381,7 +1383,6 @@ public:
     queue_packet_id_ = 0;
     code_load_bias_ = 0;
     wave_in_group_ = 0;
-    launch_tick_ = 0;
     address_space_ = {};
     vm_access_.reset();
     execution_root_access_.reset();
@@ -1494,6 +1495,8 @@ protected:
   Wavefront(ComputeUnitCore &cu, uint32_t wf_id, uint32_t default_wf_size, uint32_t max_wf_size,
             uint32_t max_sgprs, uint32_t max_vgprs, bool mode_has_gpr_idx_en);
 
+  /// Whether the CU may issue this wave once any wait it is in clears.
+  bool runnable() const { return !is_halted() && state_ != WfState::PRE_LAUNCH && !debug_paused(); }
   void update_state_counts(WfState previous);
   void update_activity_counts(bool was_active, bool was_runnable);
   bool activity_tracked_ = false;
@@ -1521,8 +1524,7 @@ protected:
   bool drm_shader_addresses_ = false;
   std::shared_ptr<Pm4FailureState> pm4_failure_; ///< Null for AQL launches.
   std::shared_ptr<uint32_t> scratch_lease_;      ///< Resident PM4 scratch slot.
-  uint32_t queue_id_ = 0;         ///< KFD queue ID that launched this wave (debugger correlation).
-  simdojo::Tick launch_tick_ = 0; ///< See launch_tick().
+  uint32_t queue_id_ = 0; ///< KFD queue ID that launched this wave (debugger correlation).
   mutable InstructionExecutionError instruction_execution_error_ = InstructionExecutionError::None;
   uint8_t exec_written_words_ = 0;
   mutable const char *instruction_execution_error_detail_ = nullptr;

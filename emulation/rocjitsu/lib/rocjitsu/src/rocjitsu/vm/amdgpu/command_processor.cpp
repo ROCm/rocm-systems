@@ -376,30 +376,6 @@ struct PlannedWorkgroup {
   ComputeUnitCore *cu = nullptr;
 };
 
-/// One element per wave of a workgroup. Most workgroups need at most 32 waves,
-/// so their elements live in local storage, with dynamic storage for larger
-/// internal workgroups.
-template <typename T> class PerWaveStorage {
-public:
-  explicit PerWaveStorage(size_t waves) {
-    if (waves <= local_.size()) {
-      elements_ = std::span(local_).first(waves);
-    } else {
-      heap_.resize(waves);
-      elements_ = heap_;
-    }
-  }
-  PerWaveStorage(const PerWaveStorage &) = delete;
-  PerWaveStorage &operator=(const PerWaveStorage &) = delete;
-
-  std::span<T> span() const { return elements_; }
-
-private:
-  std::array<T, 32> local_;
-  std::vector<T> heap_;
-  std::span<T> elements_;
-};
-
 uint32_t nonzero_or_one(uint32_t v) { return v == 0 ? 1 : v; }
 
 AqlAdmissionResult admission_from_vm_outcome(VmAccessOutcome outcome) {
@@ -2813,32 +2789,6 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
   // reserves that CU's sibling and binds the waves to their shared LDS pool.
   // Query the complete placement before dispatching for all-or-nothing setup.
   uint32_t dispatched = 0;
-  const auto now = [&]() -> simdojo::Tick {
-    return engine() ? engine()->context(partition_id()).current_tick() : 0;
-  };
-  // Lets the timing model, if any, hold the waves of a committed workgroup past
-  // the placement tick each wave carries.
-  const auto time_launch = [&](const ComputeUnitCore *cu, uint32_t global_wg_id,
-                               std::span<Wavefront *> waves) {
-    if (!wave_launch_timing_) {
-      return;
-    }
-    PerWaveStorage<simdojo::Tick> ready_storage(waves.size());
-    const std::span<simdojo::Tick> ready = ready_storage.span();
-    const simdojo::Tick placement_tick = now();
-    std::ranges::fill(ready, placement_tick);
-    wave_launch_timing_->launch_workgroup({.dispatch_id = entry.dispatch_id,
-                                           .workgroup_id = global_wg_id,
-                                           .wait_for_predecessors = entry.wait_for_predecessors,
-                                           .xcds = entry.shard.stride(),
-                                           .shard_workgroups = entry.total_wgs,
-                                           .cu = cu,
-                                           .tick = placement_tick},
-                                          ready);
-    for (size_t w = 0; w < waves.size(); ++w) {
-      waves[w]->set_launch_tick(ready[w]);
-    }
-  };
   // Places one workgroup's waves on the chosen CU. A terminal result is returned
   // only after every reservation made for this placement has been released.
   auto dispatch_to_placement =
@@ -2898,8 +2848,17 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
     //     maybe_reset_lds_alloc() cannot reach it; release_wgp_workgroup() is the
     //     matching release (the same call notify_wg_complete uses on the normal path).
     // Without the WGP release a failed WGP dispatch would permanently pin that WGP.
-    PerWaveStorage<Wavefront *> reserved_storage(entry.wfs_per_workgroup);
-    const std::span<Wavefront *> wg_wavefronts = reserved_storage.span();
+    // Most workgroups need at most 32 waves. Keep their temporary reservation
+    // list local, with dynamic storage for larger internal workgroups.
+    std::array<Wavefront *, 32> local_wavefronts;
+    std::vector<Wavefront *> large_wavefronts;
+    std::span<Wavefront *> wg_wavefronts;
+    if (entry.wfs_per_workgroup <= local_wavefronts.size()) {
+      wg_wavefronts = std::span(local_wavefronts).first(entry.wfs_per_workgroup);
+    } else {
+      large_wavefronts.resize(entry.wfs_per_workgroup);
+      wg_wavefronts = large_wavefronts;
+    }
     uint32_t reserved_wavefronts = 0;
     const auto free_reserved = [&]() {
       for (auto *claimed : wg_wavefronts.first(reserved_wavefronts)) {
@@ -2925,10 +2884,8 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
       }
       wg_wavefronts[reserved_wavefronts++] = wf;
     }
-    const simdojo::Tick placement_tick = now();
     for (uint32_t w = 0; w < entry.wfs_per_workgroup; ++w) {
       Wavefront *wf = wg_wavefronts[w];
-      wf->set_launch_tick(placement_tick);
       wf->set_accum_vgpr_base(entry.accum_vgpr_base);
       wf->set_shared_vgpr_count(entry.shared_vgpr_count);
       wf->set_lds_base(lds_base);
@@ -2978,15 +2935,18 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
                         entry.num_named_barriers);
     register_cluster_workgroup(entry, local_wg_id, global_wg_id, cu, lds_base);
 
-    // Timed before plugins hear of the waves, so they see each wave's launch tick.
-    time_launch(cu, global_wg_id, wg_wavefronts);
-
     plugin_group_->onAmdgpuWorkgroupDispatched(entry.dispatch_id, global_wg_id,
                                                cu->vgpr_allocation_block_size(),
                                                cu->sgpr_allocation_block_size(), wg_wavefronts);
     for (auto *wf : wg_wavefronts) {
       plugin_group_->onAmdgpuWavefrontDispatched(*wf);
     }
+    cu->workgroup_placed({.dispatch_id = entry.dispatch_id,
+                          .workgroup_id = global_wg_id,
+                          .wait_for_predecessors = entry.wait_for_predecessors,
+                          .xcds = entry.shard.stride(),
+                          .shard_workgroups = entry.total_wgs,
+                          .waves = wg_wavefronts});
 
     ++entry.dispatched_wgs;
     if (entry.dispatched_wgs == entry.total_wgs) {
@@ -3033,19 +2993,11 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
       // them back before returning the terminal outcome.
       std::vector<std::pair<ComputeUnitCore *, uint32_t>> committed_peers;
       committed_peers.reserve(plan.size());
-      // The timing model heard of each committed peer at its placement; a peer
-      // rolled back here will not complete, so the model hears of its abort.
-      const auto abort_launch = [&](uint32_t global_workgroup_id) {
-        if (wave_launch_timing_) {
-          wave_launch_timing_->workgroup_aborted(entry.dispatch_id, global_workgroup_id, now());
-        }
-      };
       for (const PlannedWorkgroup &planned_workgroup : plan) {
         if (entry.grid_faulted()) {
           for (const auto &[compute_unit, global_workgroup_id] : committed_peers) {
             erase_cluster_workgroup(entry.dispatch_id, global_workgroup_id);
             compute_unit->abort_workgroup(entry.dispatch_id, global_workgroup_id);
-            abort_launch(global_workgroup_id);
           }
           const uint32_t rolled_back = static_cast<uint32_t>(committed_peers.size());
           entry.dispatched_wgs -= rolled_back;
@@ -3064,7 +3016,6 @@ CommandProcessor::dispatch_workgroups(DispatchEntry &entry) {
           for (const auto &[compute_unit, global_workgroup_id] : committed_peers) {
             erase_cluster_workgroup(entry.dispatch_id, global_workgroup_id);
             compute_unit->abort_workgroup(entry.dispatch_id, global_workgroup_id);
-            abort_launch(global_workgroup_id);
           }
           const uint32_t rolled_back = static_cast<uint32_t>(committed_peers.size());
           entry.dispatched_wgs -= rolled_back;
@@ -3135,10 +3086,6 @@ void CommandProcessor::notify_wg_complete(uint32_t dispatch_id, uint32_t wg_id,
   util::Logger::cp(
       [&](auto &os) { os << std::format("WG_COMPLETE d={} wg={}", dispatch_id, wg_id); });
   std::lock_guard<std::recursive_mutex> lock(hw_queue_mutex_);
-  if (wave_launch_timing_) {
-    wave_launch_timing_->workgroup_completed(
-        dispatch_id, wg_id, engine() ? engine()->context(partition_id()).current_tick() : 0);
-  }
   pending_wg_completions_.push_back({issuer, dispatch_id, wg_id});
   if (dispatch_threads_ <= 1) {
     drain_pending_wg_completions();

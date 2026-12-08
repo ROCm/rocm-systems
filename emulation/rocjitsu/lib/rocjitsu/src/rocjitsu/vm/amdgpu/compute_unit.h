@@ -262,6 +262,65 @@ public:
                             uint32_t num_vgprs, uint32_t wave_size,
                             std::optional<uint32_t> register_block);
 
+  /// @brief Whether dispatch_wf() leaves the waves it places in PRE_LAUNCH.
+  /// @details A timing model that decides when each placed wave starts returns
+  /// true and calls launch_wave() for each wave of a workgroup it has been told
+  /// of through workgroup_placed(). When false, placed waves start RUNNING.
+  virtual bool holds_placed_waves() const { return false; }
+
+  /// @brief Start a wave that placement left in PRE_LAUNCH.
+  /// @details Moves the wave to RUNNING, ready from the current cycle, and wakes
+  /// whatever drives this CU, as placing it RUNNING would have. Call on this
+  /// CU's engine thread, from an event rather than from inside a step of this
+  /// CU. A wave the debugger or its queue has paused stays paused until resumed.
+  /// A slot freed meanwhile may already hold a later wave, so a caller that
+  /// keeps a wave across events compares its dispatch_generation() first.
+  /// @returns false, changing nothing, unless @p wf is in PRE_LAUNCH, e.g. when
+  ///          its workgroup was withdrawn or its dispatch aborted meanwhile.
+  bool launch_wave(Wavefront &wf);
+
+  /// One workgroup the command processor has placed on this CU.
+  struct PlacedWorkgroup {
+    uint32_t dispatch_id;
+    /// Flat workgroup id within the dispatch's grid.
+    uint32_t workgroup_id;
+    /// The AQL barrier bit: the dispatch waited for every earlier packet in its
+    /// queue to complete before any of its workgroups was placed.
+    bool wait_for_predecessors;
+    /// Number of XCDs the dispatch's workgroups are spread across.
+    uint32_t xcds;
+    /// Number of the dispatch's workgroups this CU's XCD places.
+    uint32_t shard_workgroups;
+    /// The workgroup's waves, in wave order, all resident on this CU.
+    std::span<Wavefront *const> waves;
+  };
+
+  /// @brief Called once the command processor has placed a workgroup on this CU.
+  /// @details Called for every CU, after the waves are fully initialized and
+  /// reported to plugins, on the command processor's engine thread, which is
+  /// this CU's, while the command processor holds its queue lock: do not call
+  /// back into it. The waves are in PRE_LAUNCH when holds_placed_waves() is
+  /// true, else RUNNING but not yet stepped. The default does nothing; a timing
+  /// model schedules the events that launch the waves here.
+  virtual void workgroup_placed(const PlacedWorkgroup &) {}
+
+  /// @brief Called when a workgroup placed on this CU is withdrawn before it ran.
+  /// @details The command processor withdraws an already-placed workgroup of a
+  /// cluster when a later workgroup of the same cluster cannot be placed. Called
+  /// on the command processor's engine thread after the workgroup's waves are
+  /// freed and the wave-state lock is released, while the command processor
+  /// still holds its queue lock: do not call back into it. The waves are HALTED
+  /// and launch_wave() returns false for them. No completion follows.
+  virtual void workgroup_withdrawn(uint32_t /*dispatch_id*/, uint32_t /*workgroup_id*/) {}
+
+  /// @brief Called when a placed workgroup has finished on this CU.
+  /// @details The workgroup's last wave has ended, every wave of it is HALTED
+  /// and has released its slot and registers. Called on the thread that stepped
+  /// the CU, after the wave-state lock is released and before the command
+  /// processor learns of the completion. Not called for a workgroup withdrawn
+  /// or whose dispatch was aborted.
+  virtual void workgroup_completed(uint32_t /*dispatch_id*/, uint32_t /*workgroup_id*/) {}
+
   /// @brief Advance every RUNNING wavefront by one instruction, then report
   /// residency.
   /// @details Issues one instruction to each wavefront currently in the RUNNING
