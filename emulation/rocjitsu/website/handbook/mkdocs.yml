@@ -91,7 +91,9 @@ nav:
       - ISA diagnostics: isa-diagnostics.md
   - Developer guide:
       - Architecture: architecture.md
-      - Arithmetic library: arith-design.md
+      - rj-cpu and SIMD dispatch: cpu-design.md
+      - rj-arith library: arith-design.md
+      - rj-array library: array-design.md
       - KFD and GEM backing: memory-backing.md
       - Code style: style.md
       - Simulation engine: simdojo.md

@@ -9,6 +9,7 @@
 #include "common/wave_alignment.h"
 #include "register/dpp.h"
 #include "rj_arith/detail/rj_arith_integer.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <stdint.h>
 
@@ -56,14 +57,14 @@ int ternary(uint64_t flags, uint32_t exec_mask, uint64_t mode, uint32_t *const *
   [[maybe_unused]] const auto level = rocjitsu::arith::wave_cpu_level(
       flags, Packed || (mode & RJ_ARITH_ALU_CLAMP) || rocjitsu::arith::aligned_for_512(a[0]));
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (level >= RJ_ARITH_CPU_X86_64_V4) {
+  if (level >= RJ_CPU_X86_64_V4) {
     rocjitsu::arith::integer16_ternary_x86_64_v4<Signed, Op, Packed>(exec_mask, mode, d[0], a[0],
                                                                      b[0], c[0]);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (level >= RJ_ARITH_CPU_X86_64_V3) {
+  if (level >= RJ_CPU_X86_64_V3) {
     rocjitsu::arith::integer16_ternary_x86_64_v3<Signed, Op, Packed>(exec_mask, mode, d[0], a[0],
                                                                      b[0], c[0]);
     return RJ_ARITH_SUCCESS;

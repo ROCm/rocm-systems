@@ -1,6 +1,9 @@
 // Copyright (c) 2026 Advanced Micro Devices, Inc.
 // SPDX-License-Identifier: MIT
 
+// RDNA3.5 conversion and packing callers use the unsuffixed RDNA3 entry points.
+// The gfx1100 numeric model is assumed for gfx1150/gfx1151; native captures are absent.
+
 // IWYU pragma: private, include "rj_arith/rj_arith.h"
 
 #ifndef RJ_ARITH_CONVERSION_H_
@@ -89,7 +92,7 @@ int rj_arith_v_pack_b32_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
                                         const uint32_t *const *a, const uint32_t *const *b,
                                         uint32_t *excp_flag_user);
 
-// RDNA1/2/3.5 inherit the RDNA3 packing model; strict exact
+// RDNA1/2 inherit the RDNA3 packing model; strict exact
 // stays unsupported pending per-architecture captures.
 int rj_arith_v_pack_b32_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *const *d,
@@ -172,7 +175,8 @@ int rj_arith_v_cvt_off_f32_i4_w32_gfx12(uint64_t flags, uint32_t exec_mask,
 // change. Input-denormal flushing applies before rounding. RJ_ARITH_FP16_OVFL,
 // guest IEEE and output-denormal flags have no numerical effect.
 // RDNA3 APIs take trapsts; RDNA4 APIs take excp_flag_user.
-// bit_exact_strict_with_fp_status FP status reporting is unsupported on both architectures.
+// bit_exact_strict_with_fp_status FP status reporting is unsupported except on non-DPP _gfx950,
+// where MI350X Wave 4A captures leave TRAPSTS unchanged across all 8 guest MODE presets.
 int rj_arith_v_cvt_pk_u8_f32_w32(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                  uint32_t *const *d, const uint32_t *const *a,
                                  const uint32_t *const *b, const uint32_t *const *c,
@@ -200,7 +204,7 @@ int rj_arith_v_cvt_pk_u8_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask,
                                          const uint32_t *const *a, const uint32_t *const *b,
                                          const uint32_t *const *c, uint32_t *excp_flag_user);
 
-// RDNA1/2/3.5 inherit the RDNA3 numeric model; strict exact
+// RDNA1/2 inherit the RDNA3 numeric model; strict exact
 // stays unsupported pending per-architecture captures.
 int rj_arith_v_cvt_pk_u8_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *const *d,
@@ -261,8 +265,9 @@ int rj_arith_v_cvt_pk_u16_u32_w64(uint64_t flags, uint64_t exec_mask, uint64_t i
 // _gfx12. Other normalized forms use the same API without an architecture suffix on both
 // architectures. Half sources honor input-denormal flushing. Guest IEEE and
 // output-denormal flags have no numerical effect.
-// bit_exact_strict_with_fp_status returns UNSUPPORTED_FP_STATUS, also for forms without a status
-// operand.
+// bit_exact_strict_with_fp_status returns UNSUPPORTED_FP_STATUS except on non-DPP _gfx950 packed
+// normalized conversions (v_cvt_pk_norm_{i16,u16}_{f16,f32}_w{32,64}_gfx950), where MI350X Wave 4A
+// captures leave TRAPSTS unchanged across all 8 guest MODE presets.
 
 int rj_arith_v_cvt_pk_norm_i16_f32_w32(uint64_t flags, uint32_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *const *d,
@@ -484,7 +489,7 @@ int rj_arith_v_cvt_norm_u16_f16_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *const *d,
                                             const uint32_t *const *a);
 
-// RDNA1/2/3.5 inherit the RDNA3 packed normalized model;
+// RDNA1/2 inherit the RDNA3 packed normalized model;
 // strict exact stays unsupported pending per-architecture captures.
 int rj_arith_v_cvt_pk_norm_i16_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *const *d,
@@ -561,7 +566,7 @@ int rj_arith_v_cvt_pk_rtz_f16_f32_w32_gfx1250(uint64_t flags, uint32_t exec_mask
                                               const uint32_t *const *a, const uint32_t *const *b,
                                               uint32_t *excp_flag_user);
 
-// RDNA1/2/3.5 inherit the RDNA3 numeric model; strict exact
+// RDNA1/2 inherit the RDNA3 numeric model; strict exact
 // stays unsupported pending per-architecture captures.
 int rj_arith_v_cvt_pk_rtz_f16_f32_w32_gfx10(uint64_t flags, uint32_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *const *d,
@@ -627,7 +632,7 @@ int rj_arith_v_cvt_pk_rtz_f16_f32_w64_gfx1250(uint64_t flags, uint64_t exec_mask
                                               const uint32_t *const *a, const uint32_t *const *b,
                                               uint32_t *excp_flag_user);
 
-// RDNA1/2/3.5 inherit the RDNA3 numeric model; strict exact
+// RDNA1/2 inherit the RDNA3 numeric model; strict exact
 // stays unsupported pending per-architecture captures.
 int rj_arith_v_cvt_pk_rtz_f16_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask,
                                             uint64_t instruction_flags, uint32_t *const *d,
@@ -811,7 +816,7 @@ int rj_arith_v_cvt_pk_u8_f32_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
                                          const uint32_t *const *a, const uint32_t *const *b,
                                          const uint32_t *const *c, uint32_t *excp_flag_user);
 
-// RDNA1/2/3.5 inherit the RDNA3 numeric model; strict exact
+// RDNA1/2 inherit the RDNA3 numeric model; strict exact
 // stays unsupported pending per-architecture captures.
 int rj_arith_v_cvt_pk_u8_f32_w64_gfx10(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *const *d,
@@ -1274,7 +1279,7 @@ int rj_arith_v_cvt_f32_f64_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
                                        uint64_t instruction_flags, uint32_t *const *d,
                                        const uint32_t *const *a, uint32_t *excp_flag_user);
 
-// RDNA1/2/3.5 inherit the RDNA3 FP64 conversion model; strict
+// RDNA1/2 inherit the RDNA3 FP64 conversion model; strict
 // exact stays unsupported pending per-architecture captures.
 int rj_arith_v_cvt_f64_i32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                      uint32_t *const *d, const uint32_t *const *a);
@@ -1566,7 +1571,7 @@ int rj_arith_v_cvt_floor_i32_f32_w64_gfx1250(uint64_t flags, uint64_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *const *d,
                                              const uint32_t *const *a);
 
-// RDNA1/2/3.5 inherit the RDNA3 FP32/integer conversion model;
+// RDNA1/2 inherit the RDNA3 FP32/integer conversion model;
 // strict exact stays unsupported pending per-architecture captures.
 int rj_arith_v_cvt_f32_i32_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                      uint32_t *const *d, const uint32_t *const *a);
@@ -1827,8 +1832,11 @@ int rj_arith_v_cvt_pkaccum_u8_f32_w64(uint64_t flags, uint64_t exec_mask,
                                       const uint32_t *const *c, uint32_t *trapsts);
 
 // MI300X (gfx942) and MI350X (gfx950) PKACCUM honor guest FP32 rounding and input-denormal
-// flushing like PK_U8_F32. Unmodified forms support bit-exact without FP status; VOP3
-// modifiers remain Loose-only.
+// flushing like PK_U8_F32. Unmodified forms support bit_exact_strict (bit-exact without FP status),
+// and unmodified _gfx950 also accepts bit_exact_strict_with_fp_status and preserves trapsts (zero
+// TRAPSTS across all 8 MI350X Wave 4A MODE presets), whereas _gfx942 returns
+// RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS in bit_exact_strict_with_fp_status; VOP3 modifiers remain
+// Loose-only.
 int rj_arith_v_cvt_pkaccum_u8_f32_w32_gfx942(uint64_t flags, uint32_t exec_mask,
                                              uint64_t instruction_flags, uint32_t *const *d,
                                              const uint32_t *const *a, const uint32_t *const *b,
@@ -2009,7 +2017,7 @@ int rj_arith_v_cvt_f16_f32_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                       uint64_t instruction_flags, uint32_t *const *d,
                                       const uint32_t *const *a, uint32_t *trapsts);
 
-// RDNA1/2/3.5 inherit the RDNA3/gfx942 FP16 conversion
+// RDNA1/2 inherit the RDNA3/gfx942 FP16 conversion
 // models; strict exact stays unsupported pending per-architecture captures.
 int rj_arith_v_cvt_f16_i16_w32_gfx10(uint64_t flags, uint32_t exec_mask, uint64_t instruction_flags,
                                      uint32_t *const *d, const uint32_t *const *a,
@@ -2076,7 +2084,7 @@ int rj_arith_v_cvt_norm_u16_f16_w64_gfx950(uint64_t flags, uint64_t exec_mask,
                                            uint64_t instruction_flags, uint32_t *const *d,
                                            const uint32_t *const *a);
 
-// RDNA1/2/3.5 inherit the zero-extending unary normalized
+// RDNA1/2 inherit the zero-extending unary normalized
 // model (the VM masks destination bytes on RDNA); strict exact stays unsupported pending
 // per-architecture captures.
 int rj_arith_v_cvt_norm_i16_f16_w32_gfx10(uint64_t flags, uint32_t exec_mask,

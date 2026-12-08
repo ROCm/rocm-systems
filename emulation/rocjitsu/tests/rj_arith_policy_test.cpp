@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 #include "rj_arith/rj_arith.h"
+#include "rj_cpu/rj_cpu.h"
 #include "rocjitsu/vm/amdgpu/arithmetic_policy.h"
-#include "util/simd.h"
+#include "util/simd_control.h"
 #include "util/simd_test_hooks.h"
 
 #include <gtest/gtest.h>
@@ -11,12 +12,11 @@
 namespace rocjitsu::amdgpu {
 namespace {
 
-TEST(ArithPolicyTest, DefaultForwardsTemporaryCompatibility) {
+TEST(ArithPolicyTest, DefaultForwardsLoose) {
   ArithmeticExecution execution;
-  const uint64_t expected_cpu =
-      util::force_scalar() ? RJ_ARITH_CPU_BASELINE : rj_arith_init_cpu_flags();
-  EXPECT_EQ(execution.flags() & RJ_ARITH_CPU_MASK, expected_cpu & RJ_ARITH_CPU_MASK);
-  EXPECT_EQ(execution.flags() & RJ_ARITH_SEMANTICS_MASK, RJ_ARITH_SEMANTICS_COMPATIBILITY);
+  const uint64_t expected_cpu = util::force_scalar() ? RJ_CPU_BASELINE : rj_cpu_init_flags();
+  EXPECT_EQ(execution.flags() & RJ_CPU_LEVEL_MASK, expected_cpu & RJ_CPU_LEVEL_MASK);
+  EXPECT_EQ(execution.flags() & RJ_ARITH_SEMANTICS_MASK, RJ_ARITH_SEMANTICS_LOOSE);
 }
 
 TEST(ArithPolicyTest, ScalarOverrideAppliesToExistingExecution) {
@@ -25,7 +25,7 @@ TEST(ArithPolicyTest, ScalarOverrideAppliesToExistingExecution) {
   util::set_force_scalar_for_testing(false);
   const uint64_t native = execution.flags();
   util::set_force_scalar_for_testing(true);
-  EXPECT_EQ(execution.flags() & RJ_ARITH_CPU_MASK, RJ_ARITH_CPU_BASELINE);
+  EXPECT_EQ(execution.flags() & RJ_CPU_LEVEL_MASK, RJ_CPU_BASELINE);
   EXPECT_EQ(execution.flags() & RJ_ARITH_SEMANTICS_MASK, native & RJ_ARITH_SEMANTICS_MASK);
   util::set_force_scalar_for_testing(false);
   EXPECT_EQ(execution.flags(), native);
@@ -52,8 +52,8 @@ TEST(ArithPolicyTest, ConfigurationNamesMapDirectlyToArithSemantics) {
     EXPECT_EQ((static_cast<uint64_t>(policy.semantics) << 16), sample.mode);
     EXPECT_EQ(execution.flags() & RJ_ARITH_SEMANTICS_MASK, sample.mode);
     EXPECT_STREQ(arithmetic_semantics_name(policy.semantics), sample.name);
-    EXPECT_EQ(execution.flags() & RJ_ARITH_CPU_MASK,
-              ArithmeticExecution().flags() & RJ_ARITH_CPU_MASK);
+    EXPECT_EQ(execution.flags() & RJ_CPU_LEVEL_MASK,
+              ArithmeticExecution().flags() & RJ_CPU_LEVEL_MASK);
   }
 }
 

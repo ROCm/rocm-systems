@@ -3,6 +3,7 @@
 
 // Retained FP32 MFMA observer/overlap fixtures exercise rj-arith after executor removal.
 #pragma once
+#include "rj_cpu/rj_cpu.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/mma_exec.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/rj_arith_dense_matrix_exec.h"
 #include "rocjitsu/isa/isa_family.h"
@@ -51,7 +52,7 @@ void execute_mfma_f32_shape(amdgpu::ComputeUnitCore &cu, uint32_t d, uint32_t a,
   ASSERT_NE(entry, nullptr);
   uint64_t flags = cu.arithmetic_flags();
   if (util::force_scalar()) {
-    flags &= ~RJ_ARITH_CPU_MASK;
+    flags &= ~RJ_CPU_LEVEL_MASK;
   }
   if (cu.arch() == rocjitsu::IsaFamily::Cdna2 || cu.arch() == rocjitsu::IsaFamily::Cdna4) {
     if (!(wave->fp_denorm_mode_f32() & 1)) {

@@ -9,6 +9,7 @@
 #include "common/simd.h"
 #include "dot/dot.h"
 #include "rj_arith/detail/rj_arith_wmma.h"
+#include "rj_cpu/rj_cpu.h"
 #include "wmma/layout.h"
 
 #include <stdint.h>
@@ -105,13 +106,13 @@ int floating_validated(uint64_t flags, uint32_t *const *d, const uint32_t *const
                        const uint32_t *const *b, const uint32_t *const *c) {
   if (rocjitsu::arith::is_exact(flags)) {
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
       rocjitsu::arith::fp8_wmma_exact_x86_64_v4(Bf8A, Bf8B, d, a, b, c);
       return RJ_ARITH_SUCCESS;
     }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+    if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
       rocjitsu::arith::fp8_wmma_exact_x86_64_v3(Bf8A, Bf8B, d, a, b, c);
       return RJ_ARITH_SUCCESS;
     }
@@ -120,20 +121,20 @@ int floating_validated(uint64_t flags, uint32_t *const *d, const uint32_t *const
     return RJ_ARITH_SUCCESS;
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4_BF16)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_ZEN4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_ZEN4)) {
     rocjitsu::arith::fp8_wmma_x86_64_v4_bf16<Bf8A, Bf8B>(d, a, b, c);
 
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     rocjitsu::arith::fp8_wmma_x86_64_v4<Bf8A, Bf8B>(d, a, b, c);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     rocjitsu::arith::fp8_wmma_x86_64_v3<Bf8A, Bf8B>(d, a, b, c);
     return RJ_ARITH_SUCCESS;
   }
@@ -207,11 +208,11 @@ template <int Bits, int K>
 
 // Dispatch a validated gfx12 Wave32 INT8/INT4 tile.
 template <int Bits, int K>
-int integer_validated(uint64_t flags, uint64_t instruction_flags, uint32_t *const *d,
-                      const uint32_t *const *a, const uint32_t *const *b,
+int integer_validated([[maybe_unused]] uint64_t flags, uint64_t instruction_flags,
+                      uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
                       const uint32_t *const *c) {
 #if defined(RJ_ARITH_HAVE_AVX512VNNI)
-  bool use_zen4 = rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_ZEN4);
+  bool use_zen4 = rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_ZEN4);
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
   if constexpr (Bits == 4 && K == 32) {
     const bool signed_input = instruction_flags & (RJ_ARITH_WMMA_SIGNED_A | RJ_ARITH_WMMA_SIGNED_B);
@@ -224,13 +225,13 @@ int integer_validated(uint64_t flags, uint64_t instruction_flags, uint32_t *cons
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     rocjitsu::arith::integer_wmma_x86_64_v4<Bits, K>(uint32_t(instruction_flags), d, a, b, c);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     rocjitsu::arith::integer_wmma_x86_64_v3<Bits, K>(uint32_t(instruction_flags), d, a, b, c);
     return RJ_ARITH_SUCCESS;
   }

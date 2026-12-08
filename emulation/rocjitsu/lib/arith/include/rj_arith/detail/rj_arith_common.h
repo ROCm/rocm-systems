@@ -6,29 +6,16 @@
 #ifndef RJ_ARITH_COMMON_H_
 #define RJ_ARITH_COMMON_H_
 
+#include "rj_cpu/rj_cpu.h"
+
 #include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-// Bits 0..3 select a CPU level: an enumeration, not OR-able feature bits.
-// Levels are architecture-specific; other host architectures may reuse the
-// numeric values. Prefix their constants with the host architecture name.
-// Baseline is always zero and shared by all architectures.
-// Callers must select the level returned by rj_arith_init_cpu_flags() or a lower
-// supported level. Instruction calls do not detect host features; accepting a
-// defined level does not establish that the host supports it.
-constexpr uint64_t RJ_ARITH_CPU_MASK = 0xfULL;
-constexpr uint64_t RJ_ARITH_CPU_BASELINE = 0ULL;
-constexpr uint64_t RJ_ARITH_CPU_X86_64_V3 = 1ULL;
-constexpr uint64_t RJ_ARITH_CPU_X86_64_V4 = 2ULL;
-constexpr uint64_t RJ_ARITH_CPU_X86_64_ZEN4 = 3ULL;
-
-// Bits 4..15 are reserved for independent CPU features on top of the level.
-// This is a bit-field, with architecture-specific feature names and meanings.
-// No features are defined yet: callers and detection must leave these bits zero.
-constexpr uint64_t RJ_ARITH_CPU_FEATURES_MASK = 0xfff0ULL;
+// Bits 0..15 of flags belong to rj_cpu/rj_cpu.h (CPU level and reserved feature bits).
+// Arithmetic controls start at bit 16.
 
 // Semantics form an ordered enumeration, not independently OR-able bits.
 // Mode 0 is loose. Mode 1 prefers exact results but permits loose fallback.
@@ -242,16 +229,8 @@ constexpr uint32_t RJ_ARITH_MIX_BF16_A = 1U << 13;
 constexpr uint32_t RJ_ARITH_MIX_BF16_B = 1U << 14;
 constexpr uint32_t RJ_ARITH_MIX_BF16_C = 1U << 15;
 
-// Returns CPU capability flags for features usable on this machine, accounting
-// for CPU and operating-system support. All non-CPU flag bits are zero.
-uint64_t rj_arith_init_cpu_flags(void);
-
 // Limit detected CPU flags to the highest compiled level at or below max_level.
 uint64_t rj_arith_limit_cpu_flags(uint64_t detected_flags, uint64_t max_level);
-
-// Returns a static CPU-level name, ignoring bits outside RJ_ARITH_CPU_MASK.
-// Unknown levels return "unknown". The returned string must not be modified.
-const char *rj_arith_cpu_name(uint64_t flags);
 
 #ifdef __cplusplus
 } // extern "C"

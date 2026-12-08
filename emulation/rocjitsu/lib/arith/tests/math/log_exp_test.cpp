@@ -10,6 +10,7 @@
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_math.h"
 #include "rj_arith/rj_arith.h"
+#include "rj_cpu/rj_cpu.h"
 #include <cstdint>
 #include <gtest/gtest.h>
 #include <random>
@@ -133,7 +134,7 @@ TEST(MathExpF32, VectorModelParity) {
   for (bool gfx12 : {false, true}) {
     auto call = gfx12 ? rj_arith_v_exp_f32_w32_gfx12 : rj_arith_v_exp_f32_w32;
     for (uint64_t cpu : supported_cpu_levels()) {
-      if (cpu == RJ_ARITH_CPU_BASELINE) {
+      if (cpu == RJ_CPU_BASELINE) {
         continue;
       }
       std::minstd_rand rng;

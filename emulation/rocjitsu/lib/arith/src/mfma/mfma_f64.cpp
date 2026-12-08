@@ -7,6 +7,7 @@
 #include "common/internal.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_mfma.h"
+#include "rj_cpu/rj_cpu.h"
 namespace {
 // Validate the inherited approximate model before accessing operands.
 template <int M, int Batch>
@@ -22,13 +23,13 @@ int evaluate(uint64_t flags, uint64_t controls, uint32_t *const *d, const uint32
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     dense_f64_x86_64_v4<M, Batch>(controls, d, a, b, c);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     dense_f64_x86_64_v3<M, Batch>(controls, d, a, b, c);
     return RJ_ARITH_SUCCESS;
   }
@@ -96,9 +97,9 @@ uint64_t step_fma64_gfx950(uint64_t a, uint64_t b, uint64_t c) {
 
 // Keep exact and source-abs stack buffers out of the SIMD dispatch prologue.
 template <int M, int Batch>
-[[gnu::noinline]] void evaluate_gfx950_loose_abs(uint64_t flags, uint64_t neg, uint64_t abs_mask,
-                                                 uint32_t *const *d, const uint32_t *const *a,
-                                                 const uint32_t *const *b,
+[[gnu::noinline]] void evaluate_gfx950_loose_abs([[maybe_unused]] uint64_t flags, uint64_t neg,
+                                                 uint64_t abs_mask, uint32_t *const *d,
+                                                 const uint32_t *const *a, const uint32_t *const *b,
                                                  const uint32_t *const *c) {
   using namespace rocjitsu::arith;
   constexpr int Outputs = 2 * M * M * Batch / 64;
@@ -133,13 +134,13 @@ template <int M, int Batch>
   const uint32_t *const *pb = (abs_mask & 2) ? abs_b_ptrs : b;
   const uint32_t *const *pc = (abs_mask & 4) ? abs_c_ptrs : c;
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     dense_f64_x86_64_v4<M, Batch>(neg, d, pa, pb, pc);
     return;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     dense_f64_x86_64_v3<M, Batch>(neg, d, pa, pb, pc);
     return;
   }
@@ -219,13 +220,13 @@ int evaluate_gfx950(uint64_t flags, uint64_t controls, uint32_t *const *d, const
   if (!is_exact(flags) || !qualified) {
     if (abs_mask == 0) {
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-      if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+      if (cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
         dense_f64_x86_64_v4<M, Batch>(neg, d, a, b, c);
         return RJ_ARITH_SUCCESS;
       }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-      if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+      if (cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
         dense_f64_x86_64_v3<M, Batch>(neg, d, a, b, c);
         return RJ_ARITH_SUCCESS;
       }
