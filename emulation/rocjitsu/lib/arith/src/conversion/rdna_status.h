@@ -9,7 +9,6 @@
 #include "fp/rounding_status.h"
 #include "register/dpp.h"
 
-#include <bit>
 #include <limits>
 
 namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE {
@@ -48,7 +47,7 @@ int report_rdna_conversion(uint64_t flags, Mask exec, uint64_t mode, uint32_t *c
     const uint32_t *source = a[0] + 32 * half;
     auto collect = [&](uint32_t active, const uint32_t *const *routed) {
       while (active) {
-        const unsigned lane = std::countr_zero(active);
+        const unsigned lane = unsigned(__builtin_ctz(active));
         uint64_t raw = routed[0][lane];
         if constexpr (PairSource) {
           raw |= uint64_t(a[1][32 * half + lane]) << 32;
