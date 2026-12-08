@@ -54,6 +54,19 @@ def layout_lines(out):
     return [l for l in out.splitlines() if l.startswith("# buffer_layout ")]
 
 
+# What HIP and RCCL report for the mapped ranges, one "# buffer_layout_backing" line per GPU.
+def backing_lines(out):
+    found = []
+    for l in out.splitlines():
+        if l.startswith("# buffer_layout_backing "):
+            m = re.search(
+                r"ranges (\d+) gpu_segments (\d+) host_segments (\d+) last_segment (\w+) registered_ranges (\d+)$",
+                l)
+            assert m, l
+            found.append((int(m.group(1)), int(m.group(2)), int(m.group(3)), m.group(4), int(m.group(5))))
+    return found
+
+
 def find_key(node, key):
     if isinstance(node, dict):
         if key in node:
@@ -96,19 +109,15 @@ def test_BufferLayoutRuns(layout, register, tmp_path):
         mapped = {int(row["segmentBytes"]) for row in csv.DictReader(f) if int(row["size"]) == msg}
     assert mapped == {planned}
     assert msg > 3 * planned, "2 MiB does not reach the last segment"
-    # What HIP reports for the mapped handles, one line per GPU: every range has 4 segments, the last one host
-    # memory for elastic. With -R 1 or -R 2 every range is registered.
-    backing = [l for l in out.splitlines() if l.startswith("# buffer_layout_backing ")]
+    # Every range has 4 segments, the last one host memory for elastic. With -R 1 or -R 2 every range is registered.
+    backing = backing_lines(out)
     assert len(backing) == int(layout_gpus)
-    for l in backing:
-        ranges, gpu, hst, last, registered = re.search(
-            r"ranges (\d+) gpu_segments (\d+) host_segments (\d+) last_segment (\w+) registered_ranges (\d+)$",
-            l).groups()
-        assert int(ranges) > 0
-        assert int(gpu) == (4 - int(host)) * int(ranges), l
-        assert int(hst) == int(host) * int(ranges), l
-        assert last == ("host" if layout == "elastic" else "device"), l
-        assert int(registered) == (0 if register == "0" else int(ranges)), l
+    for ranges, gpu, hst, last, registered in backing:
+        assert ranges > 0
+        assert gpu == (4 - int(host)) * ranges
+        assert hst == int(host) * ranges
+        assert last == ("host" if layout == "elastic" else "device")
+        assert registered == (0 if register == "0" else ranges)
     assert "# Out of bounds values : 0 OK" in out
 
 
@@ -135,9 +144,34 @@ def test_BufferLayoutParallelInitJson(tmp_path):
         doc = json.load(f)
     assert find_key(doc, "buffer_layout") == "multiseg"
     assert find_key(doc, "gpu_segments") == 4
+    # With -p 1 each thread allocates and registers its own ranges.
+    backing = backing_lines(out)
+    assert len(backing) == int(layout_gpus)
+    for ranges, _, _, _, registered in backing:
+        assert ranges > 0 and registered == ranges
     # The per-size lines precede the result table.
     header = out.index("#       size")
     assert all(out.index(l) < header for l in layout_lines(out))
+
+
+# -u 1 offsets every buffer by one element, so each size is looked up from the previous size's offset pointer.
+def test_BufferLayoutUnaligned():
+    rc, out = run(["-g", layout_gpus, "-b", "8", "-e", "1M", "-f", "4", "-u", "1", "-R", "2",
+                   "--buffer_layout", "multiseg", "--nsegments", "4"])
+    print(out)
+    assert rc == 0
+    assert "# Out of bounds values : 0 OK" in out
+
+
+# Without -f the sweep is additive. Its last size, 3 MiB, is not one of the power-of-two warm-up sizes, so only
+# the additive walk allocates it.
+def test_BufferLayoutAdditiveSweep():
+    rc, out = run(["-g", layout_gpus, "-b", "1M", "-e", "3M", "-i", "1M",
+                   "--buffer_layout", "multiseg", "--nsegments", "4"])
+    print(out)
+    assert rc == 0
+    assert [l for l in layout_lines(out) if l.endswith("message_bytes %d" % (3 << 20))]
+    assert "# Out of bounds values : 0 OK" in out
 
 
 # Ids avoid "host" and "fine": Jenkins deselects them with -k "not host and not fine".
