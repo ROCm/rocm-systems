@@ -42,6 +42,8 @@ TEST(ScalarF16CompatibilityTest, Rdna35MinFormatsNumericInlineFloats) {
   amdgpu::GpuMemory memory{"rdna35_scalar_f16"};
   amdgpu::L2Cache cache{"rdna35_scalar_f16_cache"};
   amdgpu::ComputeUnitCore::Config config{};
+  // Keep bitwise and FP-status checks independent of the application default.
+  config.arithmetic.semantics = amdgpu::ArithmeticSemantics::Compatibility;
   config.arch = rocjitsu::IsaFamily::Rdna3_5;
   config.num_wf_slots = 1;
   config.sgprs_per_wf = 106;
@@ -71,6 +73,8 @@ TEST(Rdna35ScalarFp, WaveModesAndExceptionsWithEmptyExec) {
   amdgpu::GpuMemory memory{"scalar_fp_memory"};
   amdgpu::L2Cache l2{"scalar_fp_l2"};
   amdgpu::ComputeUnitCore::Config config{};
+  // Keep bitwise and FP-status checks independent of the application default.
+  config.arithmetic.semantics = amdgpu::ArithmeticSemantics::Compatibility;
   config.arch = rocjitsu::IsaFamily::Rdna3_5;
   config.num_wf_slots = 1;
   config.sgprs_per_wf = 106;
@@ -225,6 +229,8 @@ class ScalarF16ConstantTest : public ::testing::TestWithParam<ScalarF16Target> {
 protected:
   void SetUp() override {
     amdgpu::ComputeUnitCore::Config config{};
+    // Keep bitwise and FP-status checks independent of the application default.
+    config.arithmetic.semantics = amdgpu::ArithmeticSemantics::Compatibility;
     config.arch = GetParam().arch;
     config.num_wf_slots = 1;
     config.sgprs_per_wf = 106;

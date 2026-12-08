@@ -140,6 +140,7 @@ test_categories:
       - "UniqueIdHex.*"
       - "ProfilerApiEventRank.*"
       - "ProfilerNetPluginEvents.*"
+      - "InspectorUserTag.*"
       - "Diagnostics.*"
       - "HipProbe.*"
       - "NonuniformHostLayout.*"

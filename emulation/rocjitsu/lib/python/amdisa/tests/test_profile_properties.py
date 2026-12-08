@@ -720,7 +720,6 @@ def test_gfx1250_operand_execution_backend_uses_separate_source(tmp_path):
     assert 'Operand::simd_vgpr_base_mut_exec' in operand_exec_cpp
     assert '&Operand::simd_vgpr_base_mut_exec' in operand_exec_cpp
     assert 'backend.simd_vgpr_base_mut != nullptr' in operand_exec_cpp
-    assert 'backend.simd_notify_read64_mut != nullptr' in operand_exec_cpp
     assert 'vgpr_msb_role() == amdgpu::VgprMsbRole::None' in operand_exec_cpp
     assert 'apply_gpr_idx(wf, *off, amdgpu::VgprMsbRole::Dst)' not in operand_exec_cpp
     assert 'execution_backend_registered_' not in operand_exec_cpp

@@ -178,29 +178,8 @@ void AmdgpuIsaOperand<Isa>::simd_notify_read_impl(const amdgpu::Wavefront &wf, u
 }
 
 template <typename Isa>
-void AmdgpuIsaOperand<Isa>::simd_notify_read_mut_impl(amdgpu::Wavefront &wf, uint64_t lane_mask,
-                                                      uint8_t byte_mask) const {
-  if (auto off = detail::resolved_vgpr_offset_for_operand<Isa>(wf, *this)) {
-    uint32_t voff = amdgpu::apply_gpr_idx(wf, *off, this->vgpr_msb_role());
-    uint32_t physical_reg = wf.vgpr_alloc().base + voff;
-    wf.cu().raw_cu().notify_vgpr_read(&wf, physical_reg, lane_mask, byte_mask);
-  }
-}
-
-template <typename Isa>
 void AmdgpuIsaOperand<Isa>::simd_notify_read64_impl(const amdgpu::Wavefront &wf, uint64_t lane_mask,
                                                     uint8_t byte_mask) const {
-  if (auto off = detail::resolved_vgpr_offset_for_operand<Isa>(wf, *this)) {
-    uint32_t voff = amdgpu::apply_gpr_idx(wf, *off, this->vgpr_msb_role());
-    uint32_t physical_reg = wf.vgpr_alloc().base + voff;
-    wf.cu().raw_cu().notify_vgpr_read(&wf, physical_reg, lane_mask, byte_mask);
-    wf.cu().raw_cu().notify_vgpr_read(&wf, physical_reg + 1, lane_mask, byte_mask);
-  }
-}
-
-template <typename Isa>
-void AmdgpuIsaOperand<Isa>::simd_notify_read64_mut_impl(amdgpu::Wavefront &wf, uint64_t lane_mask,
-                                                        uint8_t byte_mask) const {
   if (auto off = detail::resolved_vgpr_offset_for_operand<Isa>(wf, *this)) {
     uint32_t voff = amdgpu::apply_gpr_idx(wf, *off, this->vgpr_msb_role());
     uint32_t physical_reg = wf.vgpr_alloc().base + voff;
