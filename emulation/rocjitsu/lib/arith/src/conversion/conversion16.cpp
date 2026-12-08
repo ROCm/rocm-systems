@@ -235,19 +235,20 @@ int truncate_rdna(uint64_t flags, Mask exec, uint64_t mode, uint32_t *const *d,
       rocjitsu::arith::truncation_causes<Format, Int>);
 }
 
+#if defined(RJ_ARITH_HAVE_X86_64_V3) || defined(RJ_ARITH_HAVE_X86_64_V4)
 // Classify a whole routed wave with the vector FP-status kernel instead of the per-lane
 // classifier. Differential-checked against floating_conversion_causes over every rounding mode,
 // input-denormal setting and modifier. SDWA is excluded because it changes byte placement, and
 // CLAMP never arrives here: report_rdna_conversion disables status for it.
 template <rocjitsu::arith::Conversion16 Op> struct WaveFloatCauses {
-#if defined(RJ_ARITH_HAVE_X86_64_V3) || defined(RJ_ARITH_HAVE_X86_64_V4)
   static constexpr bool kAvailable = true;
-#else
-  static constexpr bool kAvailable = false;
-#endif
   bool usable(uint64_t flags, uint32_t mode) const {
-    return !(mode & RJ_ARITH_CVT_SDWA) &&
-           rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3);
+#if defined(RJ_ARITH_HAVE_X86_64_V3)
+    constexpr uint64_t kLevel = RJ_CPU_X86_64_V3;
+#else
+    constexpr uint64_t kLevel = RJ_CPU_X86_64_V4;
+#endif
+    return !(mode & RJ_ARITH_CVT_SDWA) && rocjitsu::arith::cpu_level_at_least(flags, kLevel);
   }
   uint32_t operator()(uint32_t active, const uint32_t *source, uint64_t flags,
                       uint32_t mode) const {
@@ -268,6 +269,9 @@ template <rocjitsu::arith::Conversion16 Op> struct WaveFloatCauses {
     return causes;
   }
 };
+#else
+template <rocjitsu::arith::Conversion16> using WaveFloatCauses = rocjitsu::arith::NoWaveClassify;
+#endif
 
 template <rocjitsu::arith::Conversion16 Op, bool Gfx12, bool Gfx10, typename Mask>
 int convert_float_rdna(uint64_t flags, Mask exec, uint64_t mode, uint32_t *const *d,
