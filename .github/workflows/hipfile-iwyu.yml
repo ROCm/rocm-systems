@@ -98,8 +98,8 @@ jobs:
         # with its own, older clang, so the build leaves out the warning flags
         # when IWYU is on (see hipfile_set_compiler_flags()).
         #
-        # No -Werror: the build workflow checks for warnings, and this job is
-        # only about IWYU.
+        # HIPFILE_WERROR is off: the build workflow checks for warnings, and
+        # this job is only about IWYU.
         run: |
           docker exec \
             -t \

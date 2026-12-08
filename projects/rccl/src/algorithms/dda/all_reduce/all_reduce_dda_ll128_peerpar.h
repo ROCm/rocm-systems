@@ -19,10 +19,6 @@
  * Wire format, slot layout, epoch/bank handling and the pack/poll/unpack helpers
  * are the flat tiers', unchanged, so these kernels are drop-in replacements.
  *
- * kAligned=false instances read and write the user buffers at any address
- * (ddaLL128UserLoad16B), with the same wire, so a rank whose buffers are not 16B
- * aligned still runs its peers' kernel family.
- *
  * See LICENSE.txt for license information.
  ************************************************************************/
 
@@ -146,9 +142,9 @@ __device__ __forceinline__ bool ddaLL128ArWaitRead(uint64_t* marks, int cols, ui
 // them, so they are ddaLdsBarrier: on gfx1250 they do not wait for the fabric
 // stores in flight. Returns false, on every warp alike, if a poll saw the abort
 // flag.
-template <typename T, int NRANKS_CT, bool kAligned = true>
-__device__ __forceinline__ bool ddaLL128ArPeerFold(DdaLL128Pair (*lds)[kDdaLL128PairsPerSlice], int& aborted,
-                                                   bool live, int nRanks, int selfRank, int groupWarps, int warp,
+template <typename T, int NRANKS_CT, bool kAligned>
+__device__ __forceinline__ bool ddaLL128ArPeerFold(DdaLL128Pair (*lds)[kDdaLL128PairsPerSlice], int& aborted, bool live,
+                                                   int nRanks, int selfRank, int groupWarps, int warp,
                                                    const int8_t* self, int eltInSlice, const uint64_t* gather,
                                                    size_t slotWords, uint64_t flag, DdaKernelParams params) {
   const int lane = threadIdx.x % kDdaLL128Warp;
@@ -338,10 +334,9 @@ __device__ __forceinline__ void ddaAllReduceFlatLL128PeerParBlock(
     const size_t rem = live ? bytes - dataByte : 0;
     const int eltInSlice = rem < (size_t)kDdaLL128DataBytesPerSlice ? (int)rem : kDdaLL128DataBytesPerSlice;
 
-    if (!ddaLL128ArPeerFold<T, NRANKS_CT, kAligned>(lds, aborted, live, nRanks, selfRank, groupWarps, warp,
-                                                    srcBytes + dataByte, eltInSlice,
-                                                    gatherBase + s * (size_t)kDdaLL128WireWordsPerSlice, slotWords,
-                                                    flag, params)) {
+    if (!ddaLL128ArPeerFold<T, NRANKS_CT, kAligned>(
+          lds, aborted, live, nRanks, selfRank, groupWarps, warp, srcBytes + dataByte, eltInSlice,
+          gatherBase + s * (size_t)kDdaLL128WireWordsPerSlice, slotWords, flag, params)) {
       ddaSetLLEpoch(epochDev, epochLen, blockIdx.x, gridDim.x, flag32);
       return;
     }
@@ -368,17 +363,17 @@ __device__ __forceinline__ void ddaAllReduceFlatLL128PeerParBlock(
 }
 
 template <typename T, int NRANKS_CT, bool kAligned = true>
-__launch_bounds__(kDdaLL128ArPeerMaxThreads)
-  __global__ void ddaAllReduceFlatLL128PeerPar(T* const* __restrict__ peerScratch, // ddaPeerPtrsDev: scratch bases
-                                               T* __restrict__ recvbuff, // local user output
-                                               const T* __restrict__ sendbuff, // local user input
-                                               size_t bytes, // full-message payload; multiple of 16
-                                               int selfRank, int nRanksRt,
-                                               uint32_t* __restrict__ epochDev, // per-block LL epoch cells
-                                               int epochLen, // number of cells in epochDev
-                                               size_t slicesTotal, // slices this call actually uses
-                                               size_t bankSize, // scratch bank size (from host)
-                                               DdaKernelParams params) {
+__launch_bounds__(kDdaLL128ArPeerMaxThreads) __global__
+  void ddaAllReduceFlatLL128PeerPar(T* const* __restrict__ peerScratch, // ddaPeerPtrsDev: scratch bases
+                                    T* __restrict__ recvbuff, // local user output
+                                    const T* __restrict__ sendbuff, // local user input
+                                    size_t bytes, // full-message payload; multiple of 16
+                                    int selfRank, int nRanksRt,
+                                    uint32_t* __restrict__ epochDev, // per-block LL epoch cells
+                                    int epochLen, // number of cells in epochDev
+                                    size_t slicesTotal, // slices this call actually uses
+                                    size_t bankSize, // scratch bank size (from host)
+                                    DdaKernelParams params) {
   __shared__ int aborted;
   ddaAllReduceFlatLL128PeerParBlock<T, NRANKS_CT, false, kAligned>(peerScratch, recvbuff, sendbuff, bytes, selfRank,
                                                                    nRanksRt, epochDev, epochLen, slicesTotal, bankSize,
@@ -387,12 +382,11 @@ __launch_bounds__(kDdaLL128ArPeerMaxThreads)
 
 // ddaAllReduceFlatLL128PeerPar with the split send: blocks [0, teamBlocks) fold, the rest are the sender columns.
 template <typename T, int NRANKS_CT, bool kAligned = true>
-__launch_bounds__(kDdaLL128ArPeerMaxThreads)
-  __global__ void ddaAllReduceFlatLL128PeerParSplitSend(T* const* __restrict__ peerScratch, T* __restrict__ recvbuff,
-                                                        const T* __restrict__ sendbuff, size_t bytes, int selfRank,
-                                                        int nRanksRt, uint32_t* __restrict__ epochDev, int epochLen,
-                                                        size_t slicesTotal, size_t bankSize, DdaKernelParams params,
-                                                        int teamBlocks) {
+__launch_bounds__(kDdaLL128ArPeerMaxThreads) __global__
+  void ddaAllReduceFlatLL128PeerParSplitSend(T* const* __restrict__ peerScratch, T* __restrict__ recvbuff,
+                                             const T* __restrict__ sendbuff, size_t bytes, int selfRank, int nRanksRt,
+                                             uint32_t* __restrict__ epochDev, int epochLen, size_t slicesTotal,
+                                             size_t bankSize, DdaKernelParams params, int teamBlocks) {
   __shared__ int aborted;
   ddaAllReduceFlatLL128PeerParBlock<T, NRANKS_CT, true, kAligned>(peerScratch, recvbuff, sendbuff, bytes, selfRank,
                                                                   nRanksRt, epochDev, epochLen, slicesTotal, bankSize,
@@ -416,17 +410,17 @@ __launch_bounds__(kDdaLL128ArPeerMaxThreads)
 // program order; my own shard is read before phase 2's fold barrier and written
 // after it.
 template <typename T, int NRANKS_CT, bool kAligned = true>
-__launch_bounds__(kDdaLL128ArPeerMaxThreads)
-  __global__ void ddaAllReduceTwoShotLL128PeerPar(T* const* __restrict__ peerScratch, // ddaPeerPtrsDev: scratch bases
-                                                  T* __restrict__ recvbuff, // local user output
-                                                  const T* __restrict__ sendbuff, // local user input
-                                                  size_t shardBytes, // per-rank shard payload; multiple of 16
-                                                  int selfRank, int nRanksRt,
-                                                  uint32_t* __restrict__ epochDev, // per-block LL epoch cells
-                                                  int epochLen, // number of cells in epochDev
-                                                  size_t slicesTotal, // slices per shard this call uses
-                                                  size_t bankSize, // scratch bank size (from host)
-                                                  DdaKernelParams params) {
+__launch_bounds__(kDdaLL128ArPeerMaxThreads) __global__
+  void ddaAllReduceTwoShotLL128PeerPar(T* const* __restrict__ peerScratch, // ddaPeerPtrsDev: scratch bases
+                                       T* __restrict__ recvbuff, // local user output
+                                       const T* __restrict__ sendbuff, // local user input
+                                       size_t shardBytes, // per-rank shard payload; multiple of 16
+                                       int selfRank, int nRanksRt,
+                                       uint32_t* __restrict__ epochDev, // per-block LL epoch cells
+                                       int epochLen, // number of cells in epochDev
+                                       size_t slicesTotal, // slices per shard this call uses
+                                       size_t bankSize, // scratch bank size (from host)
+                                       DdaKernelParams params) {
   // One wire slice per warp: the copy it parked this round.
   DdaLL128Pair (*lds)[kDdaLL128PairsPerSlice] = ddaLL128ArPeerLds();
   __shared__ int aborted;
@@ -478,8 +472,8 @@ __launch_bounds__(kDdaLL128ArPeerMaxThreads)
     const size_t rem = shardBytes - sliceByte;
     const int eltInSlice = rem < (size_t)kDdaLL128DataBytesPerSlice ? (int)rem : kDdaLL128DataBytesPerSlice;
     uint64_t regs[kDdaLL128WordsPerThread] = {};
-    const int8_t* src = srcBytes + (size_t)peer * shardBytes + sliceByte;
-    ddaLL128LoadRegsBatched<int8_t, kDdaLL128LineElems, kAligned>(regs, src, eltInSlice, lane, flagLane);
+    ddaLL128LoadRegsBatched<int8_t, kDdaLL128LineElems, kAligned>(
+      regs, srcBytes + (size_t)peer * shardBytes + sliceByte, eltInSlice, lane, flagLane);
     uint64_t* scatterSlot =
       reinterpret_cast<uint64_t*>(peerScratch[peer]) + bankWords + (uint64_t)selfRank * (uint64_t)slotWords;
     ddaLL128StoreWire(scatterSlot + s * (size_t)kDdaLL128WireWordsPerSlice + 2 * lane, regs, flag, flagLane);
@@ -493,10 +487,9 @@ __launch_bounds__(kDdaLL128ArPeerMaxThreads)
     const size_t rem = live ? shardBytes - sliceByte : 0;
     const int eltInSlice = rem < (size_t)kDdaLL128DataBytesPerSlice ? (int)rem : kDdaLL128DataBytesPerSlice;
 
-    if (!ddaLL128ArPeerFold<T, NRANKS_CT, kAligned>(lds, aborted, live, nRanks, selfRank, groupWarps, warp,
-                                                    srcBytes + (size_t)selfRank * shardBytes + sliceByte, eltInSlice,
-                                                    selfBase + bankWords + s * (size_t)kDdaLL128WireWordsPerSlice,
-                                                    slotWords, flag, params)) {
+    if (!ddaLL128ArPeerFold<T, NRANKS_CT, kAligned>(
+          lds, aborted, live, nRanks, selfRank, groupWarps, warp, srcBytes + (size_t)selfRank * shardBytes + sliceByte,
+          eltInSlice, selfBase + bankWords + s * (size_t)kDdaLL128WireWordsPerSlice, slotWords, flag, params)) {
       ddaSetLLEpoch(epochDev, epochLen, blockIdx.x, gridDim.x, flag32);
       return;
     }
@@ -521,8 +514,8 @@ __launch_bounds__(kDdaLL128ArPeerMaxThreads)
         ddaLL128StoreWire(scatterSlot + s * (size_t)kDdaLL128WireWordsPerSlice + 2 * lane, acc, flag, flagLane);
       }
       if (groupWarp == storeWarp) {
-        int8_t* dst = dstBytes + (size_t)selfRank * shardBytes + sliceByte;
-        ddaLL128StoreRegs<int8_t, kDdaLL128LineElems, kAligned>(dst, acc, eltInSlice, lane, flagLane);
+        ddaLL128StoreRegs<int8_t, kDdaLL128LineElems, kAligned>(dstBytes + (size_t)selfRank * shardBytes + sliceByte,
+                                                                acc, eltInSlice, lane, flagLane);
       }
     }
   }

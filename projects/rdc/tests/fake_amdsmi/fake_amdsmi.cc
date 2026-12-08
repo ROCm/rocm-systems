@@ -105,6 +105,7 @@ struct Rule {
 struct GpuState {
   uint64_t power_cap_uw = 750ULL * 1000 * 1000;
   uint64_t gfx_clk_limit[2] = {500, 2100};
+  uint64_t mem_clk_limit[2] = {900, 1300};
   amdsmi_dev_perf_level_t perf_level = AMDSMI_DEV_PERF_LEVEL_AUTO;
 };
 
@@ -656,10 +657,16 @@ amdsmi_status_t amdsmi_get_gpu_asic_info(amdsmi_processor_handle processor_handl
   info->device_id = 0x74a1;
   info->rev_id = 0;
   info->oam_id = p->gpu;
-  // What amd-smi reports for a GPU without an OAM ID, such as a partition other than the first.
-  if (sentinel(__func__, p)) info->oam_id = UINT32_MAX;
   info->num_of_compute_units = 304 / g_cfg.parts;
   info->target_graphics_version = 90402;
+  // What amd-smi reports for a GPU without an OAM ID, such as a partition other than the first,
+  // and for the values it cannot read.
+  if (sentinel(__func__, p)) {
+    info->oam_id = UINT32_MAX;
+    info->device_id = UINT64_MAX;
+    info->num_of_compute_units = UINT32_MAX;
+    info->target_graphics_version = UINT64_MAX;
+  }
   return AMDSMI_STATUS_SUCCESS;
 }
 
@@ -864,11 +871,16 @@ amdsmi_status_t amdsmi_set_gpu_clk_limit(amdsmi_processor_handle processor_handl
                                          amdsmi_clk_limit_type_t limit_type, uint64_t clk_value) {
   const FakeProc* p;
   if (auto st = enter(__func__, processor_handle, &p)) return done(st);
-  if (clk_type != AMDSMI_CLK_TYPE_GFX || clk_value < 500 || clk_value > 2100) {
+  // The ranges amdsmi_get_clock_info reports.
+  const bool gfx = clk_type == AMDSMI_CLK_TYPE_GFX && clk_value >= 500 && clk_value <= 2100;
+  const bool mem = clk_type == AMDSMI_CLK_TYPE_MEM && clk_value >= 900 && clk_value <= 1300;
+  if (!gfx && !mem) {
     return AMDSMI_STATUS_INVAL;
   }
   std::lock_guard<std::mutex> lock(g_mutex);
-  g_state[p->gpu].gfx_clk_limit[limit_type == AMDSMI_CLK_LIMIT_MIN ? 0 : 1] = clk_value;
+  GpuState& state = g_state[p->gpu];
+  (gfx ? state.gfx_clk_limit : state.mem_clk_limit)[limit_type == AMDSMI_CLK_LIMIT_MIN ? 0 : 1] =
+      clk_value;
   return AMDSMI_STATUS_SUCCESS;
 }
 

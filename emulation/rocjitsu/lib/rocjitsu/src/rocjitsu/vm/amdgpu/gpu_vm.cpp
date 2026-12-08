@@ -1083,7 +1083,7 @@ refill_mtype(const GpuVmAccess &access, uint64_t address, GpuVmAccessState &stat
   }
   cache_identity = state.cache_identity;
   auto &snapshot = (*snapshots)[index];
-  snapshot = state.translator->snapshot_mtype(address);
+  state.translator->snapshot_mtype(address, snapshot);
   return snapshot.mtype;
 }
 
@@ -1129,6 +1129,22 @@ std::optional<Mtype> GpuVmAccess::cached_private_ram_mtype(uint64_t address,
     return snapshot.mtype;
   }
   return std::nullopt;
+}
+
+bool GpuVmAccess::has_cached_read_coverage(uint64_t address, size_t size, const VmMtypeCache &cache,
+                                           const VmLocalGrantView &grant) const {
+  if (!access_state_ || !cache.snapshots_ || cache.cache_identity_ != cache_identity_ ||
+      grant.identity() != cache_identity_) {
+    return false;
+  }
+  const auto &policy = (*cache.snapshots_)[VmMtypeCache::snapshot_index(address)];
+  // Read mapping and grant publications are independent. Check the live
+  // grant and its issuing state after checking the captured page.
+  return policy.read_mapping_generation && policy.unchanged(address) &&
+         size <= policy.size - (address - policy.begin) &&
+         policy.read_mapping_generation == access_state_->translator->read_mapping_generation(
+                                               access_state_->physical_memory.get()) &&
+         grant.covers(address, size);
 }
 
 VmAccessOutcome GpuVmAccess::query_access(uint64_t address, std::size_t size,
@@ -2593,6 +2609,16 @@ GpuVm::try_acquire_current_namespace(AddressSpaceHandle handle,
     return {};
   }
   return CurrentNamespaceLease(std::move(lock));
+}
+
+GpuVm::CurrentNamespaceLease
+GpuVm::try_acquire_current_namespace(const GpuVmAccess &access) const noexcept {
+  const auto expected = access.cache_namespace();
+  auto lease = try_acquire_current_namespace(expected.address_space, expected);
+  if (!lease || find_locked(expected.address_space)->access_state != access.access_state_) {
+    return {};
+  }
+  return lease;
 }
 
 std::optional<GpuVmAccess> GpuVm::snapshot_pinned(AddressSpaceHandle handle) {

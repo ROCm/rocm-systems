@@ -308,3 +308,82 @@ def test_rdctst_does_not_wait_on_a_port_that_does_not_answer(tools, start):
         else f"rdcd on localhost:{RDCTST_PORT} does not answer. Exiting test."
     )
     assert expected in r.stdout, r.stdout[-3000:]
+
+
+# rdc_device_get_attributes() of each GPU, through embedded RDC (argv[2] "embedded") or rdcd
+# (argv[2] its address). Prints [name, device ID, compute units, graphics version] for each.
+_ATTRIBUTES = r"""
+import ctypes, json, sys
+lib = ctypes.CDLL(sys.argv[1])
+class Attr(ctypes.Structure):  # rdc_device_attributes_t in rdc/rdc.h
+    _fields_ = [("device_name", ctypes.c_char * 256), ("device_id", ctypes.c_uint64),
+                ("num_of_compute_units", ctypes.c_uint32),
+                ("target_graphics_version", ctypes.c_uint64)]
+lib.rdc_connect.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_void_p)] + [ctypes.c_char_p] * 3
+def call(name, *args):
+    st = getattr(lib, name)(*args)
+    if st != 0:
+        sys.exit(f"{name} returned {st}")
+handle = ctypes.c_void_p()
+call("rdc_init", ctypes.c_uint64(0))
+if sys.argv[2] == "embedded":
+    call("rdc_start_embedded", 0, ctypes.byref(handle))
+else:
+    call("rdc_connect", sys.argv[2].encode(), ctypes.byref(handle), None, None, None)
+ids, count = (ctypes.c_uint32 * 128)(), ctypes.c_uint32(0)  # RDC_MAX_NUM_DEVICES
+call("rdc_device_get_all", handle, ids, ctypes.byref(count))
+out = []
+for i in range(count.value):
+    attr = Attr()
+    call("rdc_device_get_attributes", handle, ids[i], ctypes.byref(attr))
+    out.append([attr.device_name.decode(), attr.device_id, attr.num_of_compute_units,
+                attr.target_graphics_version])
+call("rdc_stop_embedded" if sys.argv[2] == "embedded" else "rdc_disconnect", handle)
+call("rdc_shutdown")
+print(json.dumps(out))
+"""
+
+
+@pytest.mark.parametrize("mode", ["embedded", "standalone"])
+def test_device_attributes_carry_the_asic_info(tools, tmp_path, mode):
+    """rdc_device_get_attributes() filled the name only: the device ID, the number of compute
+    units and the graphics version read as 0, and rdcd did not send them."""
+    bootstrap = _first_file(os.path.join(PREFIX, "lib", "librdc_bootstrap.so"))
+    if bootstrap is None:
+        _missing("librdc_bootstrap.so")
+    rdcd = None
+    # GPU 1's ASIC info holds what amd-smi reports for values it cannot read.
+    unreadable = "amdsmi_get_gpu_asic_info@1"
+    if mode == "embedded":
+        env = dict(
+            os.environ,
+            LD_PRELOAD=tools[2],
+            RDC_FAKE_GPUS=str(NUM_GPUS),
+            RDC_FAKE_SENTINEL=unreadable,
+        )
+        target = "embedded"
+    else:
+        rdcd = Rdcd(tools, tmp_path, RDC_FAKE_SENTINEL=unreadable).start()
+        rdcd.arm()  # an Rdcd applies the fake's faults once armed
+        env = rdcd.rdci_env
+        target = f"127.0.0.1:{rdcd.port}"
+    try:
+        r = subprocess.run(
+            [sys.executable, "-c", _ATTRIBUTES, bootstrap, target],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60 * FACTOR,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("attributes child hung (killed)")
+    finally:
+        if rdcd is not None:
+            rdcd.stop()
+    assert r.returncode == 0, (
+        f"attributes child exited {r.returncode}\n{r.stdout}{r.stderr[-3000:]}"
+    )
+    # The fake's amdsmi_get_gpu_asic_info() (tests/fake_amdsmi/fake_amdsmi.cc).
+    want = [[f"Fake AMD Instinct GPU {g}", 0x74A1, 304, 90402] for g in range(NUM_GPUS)]
+    want[1][1:] = [0, 0, 0]  # rdc.h: a value that AMD SMI does not report reads as 0
+    assert json.loads(r.stdout.strip().splitlines()[-1]) == want

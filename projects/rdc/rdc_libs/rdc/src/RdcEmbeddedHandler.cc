@@ -213,6 +213,19 @@ rdc_status_t RdcEmbeddedHandler::rdc_device_get_attributes(uint32_t gpu_index,
     return status;  // device_name is unset when the fetch fails
   }
   strncpy_with_null(p_rdc_attr->device_name, device_name.value.str, RDC_MAX_STR_LENGTH);
+  // The other attributes were left at 0. One that AMD SMI does not report stays 0.
+  rdc_field_value value;
+  if (metric_fetcher_->fetch_smi_field(gpu_index, RDC_FI_DEV_ID, &value) == RDC_ST_OK) {
+    p_rdc_attr->device_id = static_cast<uint64_t>(value.value.l_int);
+  }
+  if (metric_fetcher_->fetch_smi_field(gpu_index, RDC_FI_NUM_OF_COMPUTE_UNITS, &value) ==
+      RDC_ST_OK) {
+    p_rdc_attr->num_of_compute_units = static_cast<uint32_t>(value.value.l_int);
+  }
+  if (metric_fetcher_->fetch_smi_field(gpu_index, RDC_FI_TARGET_GRAPHICS_VERSION, &value) ==
+      RDC_ST_OK) {
+    p_rdc_attr->target_graphics_version = static_cast<uint64_t>(value.value.l_int);
+  }
   return status;
 }
 

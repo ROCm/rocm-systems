@@ -46,6 +46,12 @@ target_link_libraries(
 )
 rj_configure_target(rocjitsu_statistics WARNINGS HIDDEN)
 
+# Small host-policy owner, usable by analysis without the simulator objects.
+add_library(rocjitsu_host_cpu STATIC src/rocjitsu/base/host_cpu.cpp)
+target_include_directories(rocjitsu_host_cpu PUBLIC ${ROCJITSU_SRC_DIR})
+target_link_libraries(rocjitsu_host_cpu PUBLIC rj_cpu util)
+rj_configure_target(rocjitsu_host_cpu WARNINGS HIDDEN)
+
 option(
     RJ_BUILD_CONSAN_COMPILER
     "Build the experimental offline ConSan compiler"
