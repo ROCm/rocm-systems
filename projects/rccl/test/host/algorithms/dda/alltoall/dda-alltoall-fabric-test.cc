@@ -189,7 +189,7 @@ TEST_F(DdaAlltoallFabricMicrotest, Launch_WholeSendBufferMayFillScratchExactly) 
   EXPECT_TRUE(copies_.empty());
 }
 
-// Up to and including the cutoff the kernel stages sendbuff into scratch itself, at every grid size.
+// Up to and including the cutoff the kernel stages sendbuff into scratch itself.
 TEST_F(DdaAlltoallFabricMicrotest, Launch_StagesInsideTheKernelUpToTheCutoff) {
   for (size_t count : {size_t{4}, size_t{2052}, kCutoffFloats}) {
     g_ddaLaunches.clear();
