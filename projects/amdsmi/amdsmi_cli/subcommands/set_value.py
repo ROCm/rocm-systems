@@ -1231,8 +1231,8 @@ class SetValueCommands:
             )
 
     def _prevalidate_ampp_file(self, args, file_path):
-        # Same as _prevalidate_power_stabilization_file(): resolve every target GPU's
-        # `ampp` section before any write, with the loader arguments the apply step uses.
+        # Resolve every target GPU's `ampp` section before any write, with the apply step's
+        # loader arguments, so an "N/A" or missing entry is an error, as in the apply step.
         for device_handle in args.gpu:
             try:
                 gpu_bdf = amdsmi_interface.amdsmi_get_gpu_device_bdf(device_handle)

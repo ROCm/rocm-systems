@@ -74,7 +74,6 @@ _RESET_OPTIONS = (
     "perf_determinism",
     "power_cap",
     "clean_local_data",
-    "gtt",
 )
 _AmppConfigure = collections.namedtuple("_AmppConfigure", "file_path profile_name fields")
 _ClkLevel = collections.namedtuple("_ClkLevel", "clk_type perf_levels")
@@ -149,15 +148,12 @@ class _ErrorCollector:
 
 
 class _Helpers:
-    """Stands in for ``AMDSMIHelpers``. ``handle_gpus`` reproduces the multi-GPU loop's
-    error routing: a DEVICE-severity CLI error is recorded and the loop goes on; others abort."""
+    """Stands in for ``AMDSMIHelpers``. With several GPUs, ``handle_gpus`` calls the
+    subcommand for each GPU with ``multiple_devices=True``, lets any exception propagate,
+    and prints the logger output once at the end."""
 
-    def __init__(self, exceptions):
+    def __init__(self):
         self.error_collector = _ErrorCollector()
-        self._exceptions = exceptions
-
-    def check_required_groups(self):
-        pass
 
     def is_baremetal(self):
         return True
@@ -183,12 +179,7 @@ class _Helpers:
         if isinstance(args.gpu, list):
             if len(args.gpu) > 1:
                 for handle in args.gpu:
-                    try:
-                        subcommand(args, multiple_devices=True, gpu=handle)
-                    except self._exceptions.AmdSmiException as e:
-                        if e.severity != self._exceptions.AmdSmiErrorSeverity.DEVICE:
-                            raise
-                        self.error_collector.record(e.value)
+                    subcommand(args, multiple_devices=True, gpu=handle)
                 logger.print_output(multiple_device_enabled=True)
                 return True, args.gpu
             args.gpu = args.gpu[0]
@@ -238,7 +229,7 @@ class _HandlerCase(unittest.TestCase):
         cls.exceptions = sys.modules[cls.set_module.AmdSmiInvalidFilePathException.__module__]
 
     def _run(self, commands_cls, method, output_format, args, stdout=None):
-        helpers = _Helpers(self.exceptions)
+        helpers = _Helpers()
         self.helpers = helpers
         commands = commands_cls()
         commands.logger = self.logger_module.AMDSMILogger(
