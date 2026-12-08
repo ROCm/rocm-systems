@@ -5,6 +5,7 @@
 
 #include "integer/combined_test.h"
 #include "rj_arith/detail/rj_arith_integer.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <gtest/gtest.h>
 
@@ -117,8 +118,8 @@ TEST(IntegerMadU32W64, Arithmetic) {
 }
 
 TEST(IntegerAddLshlU32W32, ScalarAddendAndConstantShift) {
-  const uint64_t max_cpu = rj_arith_init_cpu_flags() & RJ_ARITH_CPU_MASK;
-  for (uint64_t cpu = RJ_ARITH_CPU_BASELINE; cpu <= max_cpu; ++cpu) {
+  const uint64_t max_cpu = rj_cpu_init_flags() & RJ_CPU_LEVEL_MASK;
+  for (uint64_t cpu = RJ_CPU_BASELINE; cpu <= max_cpu; ++cpu) {
     EXPECT_EQ(rj_arith_v_add_lshl_u32_s_v_2_w32(cpu, 0, nullptr, 1, nullptr), RJ_ARITH_SUCCESS);
     for (uint32_t mask : {0xffffffffu, 0x80001001u, 0x55555555u}) {
       constexpr uint32_t scalar = 0x8000003du;

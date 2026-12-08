@@ -67,7 +67,7 @@ struct FieldSummaryStats {
 };
 
 struct GpuSummaryStats {
-  uint64_t energy_consumed;
+  double energy_consumed;  // joules
   uint64_t energy_last_time;
   uint64_t ecc_correct_init;                            // Init counter when job starts
   uint64_t ecc_uncorrect_init;                          // Init counter when job starts
@@ -82,9 +82,11 @@ struct RdcJobStatsCacheEntry {
   uint64_t start_time;
   uint64_t end_time;     // 0 while the job runs
   uint64_t start_order;  // counts job starts; orders jobs that stopped in the same second
+  bool started = false;  // rdc_job_get_stats() finds the job once its start has worked
   std::map<uint32_t, GpuSummaryStats> gpu_stats;
 
   uint32_t num_processes = 0;
+  bool processes_dropped = false;  // logged once, when a process does not fit
   std::array<rdc_process_status_info_t, RDC_MAX_NUM_PROCESSES_STATUS> processes{};
   std::map<uint32_t, uint32_t> pid_to_index;
 };
@@ -117,6 +119,7 @@ class RdcCacheManagerImpl : public RdcCacheManager {
   rdc_status_t rdc_job_start_stats(const char job_id[64], const rdc_group_info_t& group,
                                    const rdc_field_group_info_t& finfo,
                                    const rdc_gpu_gauges_t& gpu_gauges) override;
+  void rdc_job_start_done(const char job_id[64]) override;
   rdc_status_t rdc_job_stop_stats(const char job_id[64],
                                   const rdc_gpu_gauges_t& gpu_gauge) override;
   rdc_status_t rdc_update_job_stats(uint32_t gpu_index, const std::string& job_id,

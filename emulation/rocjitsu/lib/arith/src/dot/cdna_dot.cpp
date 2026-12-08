@@ -9,6 +9,7 @@
 #include "common/simd.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_dot.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <stdint.h>
 
@@ -137,7 +138,7 @@ int dot(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d, const
   if (int error = validate(flags, mode & ~(Accumulate ? 0ULL : 0x7ffULL), kMatrixIgnoredFpFlags)) {
     return error;
   }
-  if ((flags & RJ_ARITH_SEMANTICS_MASK) > RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE) {
+  if ((flags & RJ_ARITH_SEMANTICS_MASK) > RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   if (!exec_mask) {
@@ -145,7 +146,7 @@ int dot(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d, const
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4_BF16)
   if constexpr (Bf16) {
-    if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_ZEN4) && !preserve_compatibility) {
+    if (cpu_level_at_least(flags, RJ_CPU_X86_64_ZEN4) && !preserve_compatibility) {
       dot2_bf16_x86_64_v4_bf16<int(sizeof(Mask) * 8), false>(exec_mask, uint32_t(mode), d[0], a[0],
                                                              b[0], Accumulate ? d[0] : c[0]);
       return RJ_ARITH_SUCCESS;
@@ -158,13 +159,13 @@ int dot(uint64_t flags, Mask exec_mask, uint64_t mode, uint32_t *const *d, const
     const uint32_t *cv = Accumulate ? dv : c[0] + base;
     const uint32_t active = uint32_t(exec_mask >> base);
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-    if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+    if (cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
       cdna_dot2_x86_64_v4(Bf16, active, uint32_t(mode), dv, av, bv, cv);
       continue;
     }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-    if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+    if (cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
       cdna_dot2_x86_64_v3(Bf16, active, uint32_t(mode), dv, av, bv, cv);
       continue;
     }

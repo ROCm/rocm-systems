@@ -4432,6 +4432,11 @@
           "name": "NetPluginInitFail.FinalizesWhenDevicesFailsAfterInit",
           "description": "AICOMRCCL-1891 / NCCL 2.29.7: the finalize() guard must not suppress cleanup when init() succeeded and devices() failed",
           "test_filter": "NetPluginInitFail.FinalizesWhenDevicesFailsAfterInit"
+        },
+        {
+          "name": "NetPluginSplitShare.ChildInheritsNetPluginVersion",
+          "description": "AICOMRCCL-3302 / NCCL 2.32.3: a child split from a splitShare=1 parent must inherit the net plugin version (ncclNetInitFromParent copies ncclNetVer)",
+          "test_filter": "NetPluginSplitShare.ChildInheritsNetPluginVersion"
         }
       ]
     },
@@ -5236,7 +5241,11 @@
         {
           "name": "GIN_ReduceScatter_Symmetric",
           "description": "Symmetric-memory ReduceScatter (RailA2A_LsaLD) sum + avg; requires >=2 ranks/node across >=2 nodes",
-          "test_filter": "GinMPIDeviceTests.ReduceScatter_Symmetric*"
+          "test_filter": "GinMPIDeviceTests.ReduceScatter_Symmetric*",
+          "env_variables": {
+            "RCCL_SYM_K_MIN_BYTES": "0",
+            "RCCL_SYM_K_MAX_BYTES": "9223372036854775807"
+          }
         }
       ]
     },
@@ -5397,7 +5406,7 @@
         },
         {
           "name": "DDA_Fabric_AllReduce_Registered_Eager",
-          "description": "Registered eager sum AllReduce with 1 MiB shards picks DDA LL128 within the CE-registered grid and returns exact sums; skips below 8 ranks",
+          "description": "Registered eager sum AllReduce with 1 MiB shards picks DDA LL128 within the CE-registered grid (the test opens it with RCCL_CE_AR_REG_MAX_MSG_BYTES) and returns exact sums; skips below 8 ranks",
           "test_filter": "DdaMPI_AllReduceRegistered.EagerSumsWithinCeGrid"
         }
       ]

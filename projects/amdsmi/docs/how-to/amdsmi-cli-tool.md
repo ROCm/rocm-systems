@@ -807,7 +807,7 @@ Set Arguments:
   --ampp-configure PROFILE_NAME KEY=VALUE [KEY=VALUE ...]
                                                Configure an AMPP (amdsmi power profile) custom slot by staging one or
                                                 more KEY=VALUE fields, then committing them.
-                                                Use `amd-smi static --ampp` to see writable profiles and field names.
+                                                Use `amd-smi static --ampp` to see writable profiles, and `amd-smi static --ampp --json` for field names (matched case-insensitively; the human-readable FIELDS block upper-cases them for display).
                                                 Example: --ampp-configure profile_2 PPT0_Limit=300
                                                 Alternatively, pass @<path> to restore every writable profile found
                                                 in a JSON file (as produced by `amd-smi static --ampp --json`).
@@ -828,6 +828,8 @@ Set Arguments:
                                                 enable/ramp_enable accept on/off/true/false/1/0; insertion_priority accepts a
                                                 name (OPPORTUNISTIC, GUARANTEED, DYNAMIC) or its integer value; the rest,
                                                 including ramp_max_ramp_up_rate/ramp_max_ramp_down_rate, are integers.
+                                                ramp_max_ramp_up_rate/ramp_max_ramp_down_rate are in tenths of
+                                                %PL/sec (1000 disables ramp management).
                                                 Example: enable=on power_floor=70 insertion_priority=GUARANTEED ramp_max_ramp_up_rate=5
                                                 Each key is applied in order; processing stops at the first failure.
 
@@ -1198,7 +1200,7 @@ Command Modifiers:
 ### amd-smi node
 
 Gets power and baseboard information for the node. Returns information for
-node 0 (OAM_ID 0) on the system. If no node argument is provided, all node
+node 0 on the system. If no node argument is provided, all node
 information except CUIDs will be displayed.
 
 ```shell-session
@@ -2032,6 +2034,12 @@ GPU: 0
 ~$ sudo amd-smi set --ampp-configure profile_5 PPT0_Limit=300
 ```
 
+Field names are opaque strings taken verbatim from the driver, matched
+case-insensitively -- `KEY` above may use any casing, including the
+upper-cased form the human-readable `FIELDS` block displays (e.g.
+`PPT0_LIMIT`), even though the driver's own name for that field is
+typically lowercase (`ppt0_limit`) on disk.
+
 `--ampp-configure` also accepts `@<path>` in place of `PROFILE_NAME
 KEY=VALUE ...`, restoring every writable profile with staged fields found in
 a JSON file for the current GPU in one call. The file must be shaped like
@@ -2061,7 +2069,7 @@ the remaining profiles.
   `N/A (AMPP is not supported on this ASIC/VBIOS)`.
 - `amd-smi set --ampp-activate` / `--ampp-configure` require root/`CAP_SYS_ADMIN`.
 - `--ampp-configure` may only target a slot listed in
-  `app_modes/config/writable_slot_mask`; use `amd-smi static --ampp` first to
+  `app_modes/config/writable_profile_mask`; use `amd-smi static --ampp` first to
   find writable profiles and their field names.
 
 ## Power Stabilization: HAWK insertion and Ramp Management
@@ -2082,8 +2090,8 @@ GPU: 0
         DELAY: 50 ms
         INSERTION_PRIORITY: GUARANTEED
         RAMP_ENABLED: True
-        RAMP_MAX_RAMP_UP_RATE: 10 %PL/sec
-        RAMP_MAX_RAMP_DOWN_RATE: 15 %PL/sec
+        RAMP_MAX_RAMP_UP_RATE: 10 tenths of %PL/sec
+        RAMP_MAX_RAMP_DOWN_RATE: 15 tenths of %PL/sec
         RAMP_MIN_TIME_AT_POWER_FLOOR: 5 sec
         RAMP_STOP_DELAY: 2 sec
 ```
@@ -2110,8 +2118,8 @@ KEY | Accepted values
 `delay` | Integer, milliseconds
 `insertion_priority` | `OPPORTUNISTIC`, `GUARANTEED`, `DYNAMIC` (by name), or the integer value
 `ramp_enable` | `0`/`1`, `on`/`off`, `true`/`false`
-`ramp_max_ramp_up_rate` | Integer, %PL/sec (100 disables ramp-up management)
-`ramp_max_ramp_down_rate` | Integer, %PL/sec (100 disables ramp-down management)
+`ramp_max_ramp_up_rate` | Integer, tenths of %PL/sec (1000 disables ramp-up management)
+`ramp_max_ramp_down_rate` | Integer, tenths of %PL/sec (1000 disables ramp-down management)
 `ramp_min_time_at_power_floor` | Integer, seconds
 `ramp_stop_delay` | Integer, seconds
 

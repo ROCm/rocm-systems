@@ -30,6 +30,10 @@ public:
         LegacyAddressSpace::host_backing_key(reinterpret_cast<uintptr_t>(address)));
   }
 
+  static auto lock_contended_reader(LegacyAddressSpace::BackingStripeLock &stripe) {
+    return stripe.lock_contended_reader();
+  }
+
   static uint64_t rejected_identity_accesses(const LegacyAddressSpace &address_space) {
     return address_space.rejected_identity_accesses_.load(std::memory_order_relaxed);
   }

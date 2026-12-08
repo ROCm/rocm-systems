@@ -23,6 +23,8 @@ CPU_SMOKE_TESTS = (
     "tests/test_version_and_codegen.py",
     "tests/test_comm_properties_facade.py",
     "tests/test_nvls_host_mode_config.py",
+    "tests/test_gin_custom_peers.py",
+    "tests/test_encryption.py",
 )
 
 GPU_SMOKE_TESTS = (
