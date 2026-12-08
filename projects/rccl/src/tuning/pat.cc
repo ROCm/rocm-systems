@@ -96,6 +96,12 @@ ncclResult_t ncclTuningPatModelSim(struct ncclTuningInput_t* const inputs, struc
     tuning->valid = 0;
     return ret;
   }
+  // PAT ReduceScatter has no avg scaling step (same rule as enqueue.cc), so avg falls through to ring.
+  if (inputs->func == ncclFuncReduceScatter &&
+      (inputs->devRedOp == ncclDevPreMulSum || inputs->devRedOp == ncclDevSumPostDiv)) {
+    tuning->valid = 0;
+    return ret;
+  }
   if (inputs->comm->tuningContext.generalBandwidths[inputs->func][tuning->algo][tuning->proto] == -1.0f) {
     tuning->valid = 0;
     return ret;

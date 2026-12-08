@@ -481,12 +481,24 @@ TEST(ArithBridgeTest, NumericWideConstantDoesNotReplicateItsLowWord) {
     BridgeFixture fixture(false, lanes);
     ASSERT_FALSE(::testing::Test::HasFatalFailure());
     RegisterAccess registers(*fixture.wave);
-    rdna4::Operand one(64, rdna4::OperandType::OPR_SRC, 129);
-    arith::VectorInput64 input(registers, *fixture.wave, one, ~0ULL);
-    for (uint32_t lane = 0; lane < lanes; ++lane) {
-      EXPECT_EQ(input.data[0][lane], 1u);
-      EXPECT_EQ(input.data[1][lane], 0u);
-    }
+    const auto check = [&](uint16_t selector, bool packed, uint64_t expected) {
+      rdna4::Operand source(64, rdna4::OperandType::OPR_SRC, selector);
+      arith::VectorInput64 input(registers, *fixture.wave, source, 1ull << (lanes - 1), packed);
+      for (uint32_t lane = 0; lane < lanes; ++lane) {
+        EXPECT_EQ(input.data[0][lane], uint32_t(expected));
+        EXPECT_EQ(input.data[1][lane], uint32_t(expected >> 32));
+      }
+    };
+    check(129, false, 1);
+    check(208, false, uint64_t(-16));
+    check(240, false, 0x3fe0000000000000ull);
+    check(240, true, 0x3f0000003f000000ull);
+    EXPECT_TRUE(fixture.recorder->scalar_reads.empty());
+
+    const auto base = fixture.wave->sgpr_alloc().base;
+    ASSERT_TRUE(registers.write_sgpr64(base + 4, 0x123456789abcdef0ull).succeeded());
+    check(4, false, 0x123456789abcdef0ull);
+    EXPECT_EQ(fixture.recorder->scalar_reads, (std::vector<uint32_t>{base + 4, base + 5}));
     EXPECT_TRUE(fixture.recorder->reads.empty());
   }
 }
@@ -1271,6 +1283,78 @@ TEST(ArithBridgeTest, UnobservedVectorWritesPreserveAliasesMasksAndRejectedOutpu
         EXPECT_EQ(fixture.cu->read_vgpr(fixture.base(), lane),
                   written ? ~(0x3c003c00u + 1u) + 2u : 0x3c003c00u);
       }
+    }
+  }
+}
+
+TEST(ArithBridgeTest, UnobservedVop3ReadsFollowCurrentIndexAndAllocation) {
+  BridgeFixture fixture(rocjitsu::IsaFamily::Cdna4, 64, {}, 16);
+  ASSERT_FALSE(::testing::Test::HasFatalFailure());
+  fixture.cu->set_plugin_group(nullptr);
+  fixture.recorder = nullptr;
+  auto &wave = *fixture.wave;
+  auto &cu = *fixture.cu;
+  wave.set_exec(1ULL << 63);
+  cu.write_sgpr(wave.sgpr_alloc().base + 5, 7);
+  for (unsigned reg : {0u, 2u, 3u, 4u, 15u, 17u}) {
+    cu.write_vgpr(fixture.base() + reg, 63, 10 + reg);
+  }
+  const auto words = cdna4::build_vop3(cdna4::kVMulLoU32Vop3, {.vdst = 1, .src0 = 258, .src1 = 5});
+  auto inst = fixture.decoder->decode_window(words);
+  ASSERT_TRUE(inst.succeeded());
+  RegisterAccess registers(wave);
+  cdna4::Operand pair(64, cdna4::OperandType::OPR_SRC, 258);
+  pair.set_vgpr_msb_role(VgprMsbRole::Src0);
+  for (unsigned index : {0u, 1u, 13u, 15u}) {
+    SCOPED_TRACE(index);
+    wave.set_mode_raw(index ? Wavefront::GPR_IDX_EN_BIT : 0u);
+    wave.set_m0((1u << 12) | index); // Index SRC0 only.
+    ASSERT_TRUE(cu.execute_instruction(inst.value().get(), wave).succeeded());
+    // The indexed V17 is physically backed but outside the allocation, so reads V0.
+    const unsigned reg = index == 15 ? 0 : 2 + index;
+    EXPECT_EQ(cu.read_vgpr(fixture.base() + 1, 63), 7u * (10 + reg));
+    EXPECT_EQ(cu.read_vgpr(fixture.base() + 1, 0), 0x3c003c00u);
+    arith::VectorInput64 input(registers, wave, pair, wave.exec());
+    EXPECT_EQ(input.data[0][63], 10 + reg);
+    // A pair beginning at V15 keeps its low word and substitutes V0 for its high word.
+    EXPECT_EQ(input.data[1][63], 10 + (index >= 13 ? 0 : 3 + index));
+  }
+}
+
+TEST(ArithBridgeTest, UniformWordsDistinguishLiteralPayloadsFromSelectors) {
+  for (uint32_t lanes : {32u, 64u}) {
+    BridgeFixture fixture(false, lanes);
+    ASSERT_FALSE(::testing::Test::HasFatalFailure());
+    auto &wave = *fixture.wave;
+    auto &cu = *fixture.cu;
+    wave.set_exec(1ull << (lanes - 1));
+    cu.write_vgpr(fixture.base(), lanes - 1, 1);
+    cu.write_sgpr(wave.sgpr_alloc().base + 5, 79);
+    const auto check = [&](uint16_t selector, uint32_t payload, uint32_t expected) {
+      SCOPED_TRACE(selector);
+      SCOPED_TRACE(payload);
+      const auto words =
+          rdna4::build_vop3(rdna4::kVMulLoU32Vop3, {.vdst = 1, .src0 = selector, .src1 = 256});
+      const std::array extended = {words[0], words[1], payload};
+      auto inst = fixture.decoder->decode_window(extended);
+      ASSERT_TRUE(inst.succeeded());
+      fixture.recorder->scalar_reads.clear();
+      ASSERT_TRUE(cu.execute_instruction(inst.value().get(), wave).succeeded());
+      EXPECT_EQ(cu.read_vgpr(fixture.base() + 1, lanes - 1), expected);
+      EXPECT_EQ(cu.read_vgpr(fixture.base() + 1, 0), 0x3c003c00u);
+      if (selector == 5) {
+        ASSERT_EQ(fixture.recorder->scalar_reads.size(), 1u);
+        EXPECT_EQ(fixture.recorder->scalar_reads[0], wave.sgpr_alloc().base + 5);
+      } else {
+        EXPECT_TRUE(fixture.recorder->scalar_reads.empty());
+      }
+    };
+    check(5, 0, 79);
+    check(192, 0, 64);
+    check(208, 0, 0xfffffff0u);
+    check(240, 0, 0x3f000000u);
+    for (uint32_t literal : {5u, 192u, 208u, 240u, 256u, 0x80000000u}) {
+      check(255, literal, literal);
     }
   }
 }

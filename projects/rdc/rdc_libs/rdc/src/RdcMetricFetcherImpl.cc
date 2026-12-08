@@ -746,19 +746,23 @@ std::shared_ptr<FieldSMIData> RdcMetricFetcherImpl::get_smi_data(RdcFieldKey key
 rdc_status_t RdcMetricFetcherImpl::fetch_gpu_field_(uint32_t gpu_index, rdc_field_t field_id,
                                                     rdc_field_value* value,
                                                     amdsmi_processor_handle& processor_handle) {
-  std::shared_ptr<FieldSMIData> smi_data;
+  amdsmi_counter_value_t counter_val = {};
   amdsmi_status_t ret = AMDSMI_STATUS_INVAL;
 
   auto read_smi_counter = [&](void) {
     RdcFieldKey f_key(gpu_index, field_id);
-    smi_data = get_smi_data(f_key);
+    std::shared_ptr<FieldSMIData> smi_data = get_smi_data(f_key);
     if (smi_data == nullptr) {
       value->status = AMDSMI_STATUS_NOT_SUPPORTED;
       return;
     }
 
-    value->status = amdsmi_gpu_read_counter(smi_data->evt_handle, &smi_data->counter_val);
-    value->value.l_int = smi_data->counter_val.value;
+    value->status = amdsmi_gpu_read_counter(smi_data->evt_handle, &counter_val);
+    // Only a read that succeeds gives a value.
+    if (value->status != AMDSMI_STATUS_SUCCESS) {
+      return;
+    }
+    value->value.l_int = counter_val.value;
     value->type = INTEGER;
   };
 
@@ -773,6 +777,11 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_field_(uint32_t gpu_index, rdc_fiel
     // Map a narrower field's "not available" maximum to uint64_t's maximum.
     auto widen = [](auto v) -> uint64_t {
       return smi_not_available(v) ? std::numeric_limits<uint64_t>::max() : v;
+    };
+    // amd-smi copies some fields from the driver's 32-bit ones: a value it cannot read is
+    // UINT32_MAX in them.
+    auto from_u32 = [](uint64_t v) -> uint64_t {
+      return v == std::numeric_limits<uint32_t>::max() ? std::numeric_limits<uint64_t>::max() : v;
     };
     const std::unordered_map<rdc_field_t, uint64_t> rdc_field_to_gpu_metrics = {
         {RDC_FI_XGMI_0_READ_KB, gpu_metrics.xgmi_read_data_acc[0]},
@@ -794,12 +803,13 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_field_(uint32_t gpu_index, rdc_fiel
         {RDC_FI_XGMI_7_WRITE_KB, gpu_metrics.xgmi_write_data_acc[7]},
         {RDC_FI_XGMI_TOTAL_WRITE_KB, sum_xgmi_write(gpu_metrics)},
         {RDC_FI_PCIE_BANDWIDTH, gpu_metrics.pcie_bandwidth_inst},
-        {RDC_FI_PCIE_LC_PERF_OTHER_END_RECOVERY, gpu_metrics.pcie_lc_perf_other_end_recovery},
-        {RDC_FI_PCIE_NAK_RCVD_COUNT_ACC, gpu_metrics.pcie_nak_rcvd_count_acc},
-        {RDC_FI_PCIE_NAK_SENT_COUNT_ACC, gpu_metrics.pcie_nak_sent_count_acc},
-        {RDC_FI_GFX_ACTIVITY_ACC, gpu_metrics.gfx_activity_acc},
-        {RDC_FI_MEM_ACTIVITY_ACC, gpu_metrics.mem_activity_acc},
-        {RDC_FI_ACCUMULATION_COUNTER, gpu_metrics.accumulation_counter},
+        {RDC_FI_PCIE_LC_PERF_OTHER_END_RECOVERY,
+         from_u32(gpu_metrics.pcie_lc_perf_other_end_recovery)},
+        {RDC_FI_PCIE_NAK_RCVD_COUNT_ACC, from_u32(gpu_metrics.pcie_nak_rcvd_count_acc)},
+        {RDC_FI_PCIE_NAK_SENT_COUNT_ACC, from_u32(gpu_metrics.pcie_nak_sent_count_acc)},
+        {RDC_FI_GFX_ACTIVITY_ACC, from_u32(gpu_metrics.gfx_activity_acc)},
+        {RDC_FI_MEM_ACTIVITY_ACC, from_u32(gpu_metrics.mem_activity_acc)},
+        {RDC_FI_ACCUMULATION_COUNTER, from_u32(gpu_metrics.accumulation_counter)},
         {RDC_FI_GPU_GFX_BUSY_INST, widen(gpu_metrics.xcp_stats[0].gfx_busy_inst[0])},
         {RDC_FI_GPU_VCN_BUSY_INST, widen(gpu_metrics.xcp_stats[0].vcn_busy[0])},
         {RDC_FI_GPU_JPEG_BUSY_INST, widen(gpu_metrics.xcp_stats[0].jpeg_busy[0])},
@@ -859,7 +869,11 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_field_(uint32_t gpu_index, rdc_fiel
       value->status = amdsmi_get_gpu_vram_info(processor_handle, &vram_info);
       value->type = INTEGER;
       if (value->status == AMDSMI_STATUS_SUCCESS) {
-        value->value.l_int = vram_info.vram_max_bandwidth;
+        if (smi_not_available(vram_info.vram_max_bandwidth)) {
+          value->status = AMDSMI_STATUS_NOT_SUPPORTED;
+        } else {
+          value->value.l_int = vram_info.vram_max_bandwidth;
+        }
       }
       break;
     }
@@ -892,9 +906,11 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_field_(uint32_t gpu_index, rdc_fiel
       // instantaneous reading it also captures DMA/copy traffic. Track the
       // previous sample per GPU and derive a percentage from the accumulator
       // delta over firmware time (see derive_mem_activity_percent()).
+      // The accumulator comes from a 32-bit driver field: UINT32_MAX means not available too.
       if (metrics_status == AMDSMI_STATUS_SUCCESS && gpu_metrics.firmware_timestamp != 0 &&
           gpu_metrics.firmware_timestamp != kU64NotSupported &&
-          gpu_metrics.mem_activity_acc != kU64NotSupported) {
+          gpu_metrics.mem_activity_acc != kU64NotSupported &&
+          gpu_metrics.mem_activity_acc != std::numeric_limits<uint32_t>::max()) {
         std::lock_guard<std::mutex> lock(mem_activity_mutex_);
         auto prev = mem_activity_cache_.find(gpu_index);
         const bool have_prev = prev != mem_activity_cache_.end();
@@ -914,15 +930,18 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_field_(uint32_t gpu_index, rdc_fiel
       }
 
       const amdsmi_status_t vram_status = amdsmi_get_gpu_vram_info(processor_handle, &vram_info);
+      // A maximum bandwidth that AMD SMI cannot read (UINT64_MAX) gives no bandwidth either.
+      const bool have_max_bandwidth =
+          vram_status == AMDSMI_STATUS_SUCCESS && !smi_not_available(vram_info.vram_max_bandwidth);
       // Report a bandwidth only when both reads succeeded; otherwise leave a zero
       // value (not a bare activity percentage) and surface the failing status.
       value->value.l_int =
-          (vram_status == AMDSMI_STATUS_SUCCESS)
+          have_max_bandwidth
               ? static_cast<int64_t>(activity_pct * vram_info.vram_max_bandwidth / 100.0)
               : 0;
       // Don't mask a metrics-fetch failure with vram-info success.
       value->status = (metrics_status != AMDSMI_STATUS_SUCCESS) ? metrics_status : vram_status;
-      if (value->status == AMDSMI_STATUS_SUCCESS && !have_activity) {
+      if (value->status == AMDSMI_STATUS_SUCCESS && (!have_activity || !have_max_bandwidth)) {
         value->status = AMDSMI_STATUS_NOT_SUPPORTED;
       }
       break;
@@ -1201,7 +1220,12 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_field_(uint32_t gpu_index, rdc_fiel
           value->value.l_int = asic_info.oam_id;
         }
       } else if (field_id == RDC_FI_DEV_ID) {
-        value->value.l_int = asic_info.device_id;
+        // amd-smi reports a device ID that it cannot read as UINT64_MAX.
+        if (asic_info.device_id == 0xFFFFFFFFFFFFFFFF) {
+          value->status = AMDSMI_STATUS_NOT_SUPPORTED;
+        } else {
+          value->value.l_int = asic_info.device_id;
+        }
       } else if (field_id == RDC_FI_REV_ID) {
         value->value.l_int = asic_info.rev_id;
       } else if (field_id == RDC_FI_TARGET_GRAPHICS_VERSION) {
@@ -1339,8 +1363,8 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_field_(uint32_t gpu_index, rdc_fiel
       double coll_time_sec = 0;
       read_smi_counter();
       if (value->status == AMDSMI_STATUS_SUCCESS) {
-        if (smi_data->counter_val.time_running > 0) {
-          coll_time_sec = static_cast<double>(smi_data->counter_val.time_running) / kGig;
+        if (counter_val.time_running > 0) {
+          coll_time_sec = static_cast<double>(counter_val.time_running) / kGig;
           value->value.l_int = (value->value.l_int * 32) / coll_time_sec;
         } else {
           value->value.l_int = 0;
@@ -1394,7 +1418,11 @@ rdc_status_t RdcMetricFetcherImpl::fetch_gpu_field_(uint32_t gpu_index, rdc_fiel
       value->status = ret;
       value->type = INTEGER;
       if (value->status == AMDSMI_STATUS_SUCCESS) {
-        value->value.l_int = static_cast<int64_t>(pcie_info.pcie_metric.pcie_replay_count);
+        if (smi_not_available(pcie_info.pcie_metric.pcie_replay_count)) {
+          value->status = AMDSMI_STATUS_NOT_SUPPORTED;
+        } else {
+          value->value.l_int = static_cast<int64_t>(pcie_info.pcie_metric.pcie_replay_count);
+        }
       }
       break;
     }
@@ -2104,6 +2132,23 @@ rdc_status_t RdcMetricFetcherImpl::read_smi_field_(uint32_t gpu_index, rdc_field
   return value->status == AMDSMI_STATUS_SUCCESS ? RDC_ST_OK : RDC_ST_SMI_ERROR;
 }
 
+// Stops an event counter if it started, and destroys it, also when it did not stop. Logs
+// each call that fails; returns the stop's failure, else the destroy's.
+static amdsmi_status_t release_smi_counter(amdsmi_event_handle_t handle, bool started) {
+  amdsmi_status_t stopped = AMDSMI_STATUS_SUCCESS;
+  if (started) {
+    stopped = amdsmi_gpu_control_counter(handle, AMDSMI_CNTR_CMD_STOP, nullptr);
+    if (stopped != AMDSMI_STATUS_SUCCESS) {
+      RDC_LOG(RDC_ERROR, "Error in stopping event counter: " << Smi2RdcError(stopped));
+    }
+  }
+  const amdsmi_status_t destroyed = amdsmi_gpu_destroy_counter(handle);
+  if (destroyed != AMDSMI_STATUS_SUCCESS) {
+    RDC_LOG(RDC_ERROR, "Error in destroying event counter: " << Smi2RdcError(destroyed));
+  }
+  return stopped != AMDSMI_STATUS_SUCCESS ? stopped : destroyed;
+}
+
 static rdc_status_t init_smi_counter(RdcFieldKey fk, amdsmi_event_group_t grp,
                                      amdsmi_event_handle_t* handle) {
   amdsmi_status_t ret = AMDSMI_STATUS_INVAL;
@@ -2155,17 +2200,20 @@ static rdc_status_t init_smi_counter(RdcFieldKey fk, amdsmi_event_group_t grp,
   // Release DAC capability
   sc.Relinquish();
 
+  rdc_status_t result = Smi2RdcError(ret);
   if (sc.error()) {
     RDC_LOG(RDC_ERROR, "Failed to relinquish capabilities. Errno " << sc.error());
-    return RDC_ST_PERM_ERROR;
+    result = RDC_ST_PERM_ERROR;
   }
-
-  return Smi2RdcError(ret);
+  if (result != RDC_ST_OK) {
+    // The caller keeps no handle of a counter that failed: stop it if it started, and
+    // destroy it.
+    release_smi_counter(*handle, ret == AMDSMI_STATUS_SUCCESS);
+  }
+  return result;
 }
 
 rdc_status_t RdcMetricFetcherImpl::delete_smi_handle(RdcFieldKey fk) {
-  amdsmi_status_t ret = AMDSMI_STATUS_INVAL;
-
   switch (fk.second) {
     case RDC_EVNT_XGMI_0_NOP_TX:
     case RDC_EVNT_XGMI_0_REQ_TX:
@@ -2187,22 +2235,11 @@ rdc_status_t RdcMetricFetcherImpl::delete_smi_handle(RdcFieldKey fk) {
       }
 
       h = smi_data_[fk]->evt_handle;
-
-      // Stop counting.
-      ret = amdsmi_gpu_control_counter(h, AMDSMI_CNTR_CMD_STOP, nullptr);
-      if (ret != AMDSMI_STATUS_SUCCESS) {
-        smi_data_.erase(fk);
-
-        RDC_LOG(RDC_ERROR, "Error in stopping event counter: " << Smi2RdcError(ret));
-        return Smi2RdcError(ret);
-      }
-
-      // Release all resources (e.g., counter and memory resources) associated
-      // with evnt_handle.
-      ret = amdsmi_gpu_destroy_counter(h);
-
       smi_data_.erase(fk);
-      return Smi2RdcError(ret);
+
+      // Stop counting, and release all resources (e.g., counter and memory resources)
+      // associated with evnt_handle, also when it did not stop: the field is no longer watched.
+      return Smi2RdcError(release_smi_counter(h, true));
     }
     default:
       return RDC_ST_OK;  // not an event field: no counter
