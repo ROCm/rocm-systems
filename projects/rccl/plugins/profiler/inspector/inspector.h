@@ -272,6 +272,9 @@ struct inspectorCollInfo {
   uint64_t tsStartUsec;
   uint64_t tsCompletedUsec;
   uint32_t nChannels;
+  // Set when nChannels came from the descriptor's cap value, which only says "that many or more":
+  // such a record can never be completed and is counted as held at teardown.
+  bool nChannelsIsLowerBound;
   uint32_t nKernelChStarted;
   uint32_t nKernelChCompleted;
   pthread_rwlock_t guard;
@@ -324,6 +327,9 @@ extern ncclDebugLogger_t logFn;
 #else
 #define WARN_INSPECTOR(...) INFO_INSPECTOR(__VA_ARGS__)
 #endif
+// For the few notices that explain output the run would otherwise find missing: not gated by
+// NCCL_INSPECTOR_ENABLE_WARN, and on every subsystem, so they appear at the default debug level.
+#define NOTICE_INSPECTOR(...) logFn(NCCL_LOG_WARN, NCCL_ALL, __func__, __LINE__, __VA_ARGS__)
 
 inline int ncclTypeSize(ncclDataType_t type) {
   switch (type) {

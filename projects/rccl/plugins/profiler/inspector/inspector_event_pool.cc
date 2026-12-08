@@ -60,6 +60,7 @@ static inspectorResult_t initCollectivePool(uint32_t strideSize) {
   g_eventPool.collTotalSize = 0;
   g_eventPool.collAllocCount = 0;
   g_eventPool.collChunkCount = 0;
+  g_eventPool.collHeldLowerBound = 0;
   g_eventPool.collChunkList = nullptr;
   g_eventPool.collFreeList = nullptr;
 
@@ -443,8 +444,34 @@ inspectorResult_t inspectorEventPoolInit(uint32_t collPoolSize,
  *
  */
 inspectorResult_t inspectorEventPoolFinalize() {
+  // A collective whose channel count arrived as the descriptor's cap can never be completed, so
+  // its record is still here. Report the total rather than leaving the run to wonder why those
+  // collectives are missing from the output.
+  if (g_eventPool.collHeldLowerBound != 0) {
+    NOTICE_INSPECTOR(
+      "NCCL Inspector: %u collective(s) were not reported because their channel count arrived as "
+      "the profiler descriptor's cap of %d, which only means \"that many or more\", so their "
+      "completion could not be determined",
+      g_eventPool.collHeldLowerBound, DESCR_NCHANNELS_CAP);
+  }
   cleanupPartialPoolInit();
   return inspectorSuccess;
+}
+
+/*
+ * Description:
+ *   Count one collective whose expected channel count is only a lower bound, so teardown can
+ *   report how many were never completed. Released again in inspectorEventPoolReleaseColl().
+ *
+ * Thread Safety:
+ *
+ *   Thread-safe.
+ *
+ */
+void inspectorEventPoolHoldColl() {
+  pthread_mutex_lock(&g_eventPool.collPoolLock);
+  g_eventPool.collHeldLowerBound++;
+  pthread_mutex_unlock(&g_eventPool.collPoolLock);
 }
 
 /*
@@ -635,6 +662,10 @@ void inspectorEventPoolReleaseColl(struct inspectorCollInfo* collInfo) {
   entry->next = g_eventPool.collFreeList;
   g_eventPool.collFreeList = entry;
   g_eventPool.collAllocCount--;
+  // Released after all, so it is not one of the records teardown reports as held.
+  if (collInfo->nChannelsIsLowerBound && g_eventPool.collHeldLowerBound != 0) {
+    g_eventPool.collHeldLowerBound--;
+  }
 
   pthread_mutex_unlock(&g_eventPool.collPoolLock);
 }

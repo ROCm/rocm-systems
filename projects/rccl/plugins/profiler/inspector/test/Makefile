@@ -5,7 +5,8 @@
 CXX := g++
 CXXFLAGS := -Wall -Wextra -g -std=c++17 -pthread
 TARGETS := test_coll_info_lifecycle test_nchannels_contract
-# test_nchannels_contract.cpp calls the plugin's own inspectorChannelsToExpect().
+# test_nchannels_contract.cpp calls the plugin's own inspectorChannelsToExpect() and links its
+# event pool, so it tests the production code rather than a copy of it.
 PLUGIN_CXXFLAGS := -I.. -I../nccl
 ASAN ?= 0
 
@@ -60,8 +61,8 @@ all: $(TARGETS)
 test_coll_info_lifecycle: test_coll_info_lifecycle.cpp $(GTEST_DEPS)
 	$(CXX) $(CXXFLAGS) -o $@ $< $(LDFLAGS)
 
-test_nchannels_contract: test_nchannels_contract.cpp ../inspector.h $(GTEST_DEPS)
-	$(CXX) $(CXXFLAGS) $(PLUGIN_CXXFLAGS) -o $@ $< $(LDFLAGS)
+test_nchannels_contract: test_nchannels_contract.cpp ../inspector_event_pool.cc ../inspector.h ../inspector_event_pool.h $(GTEST_DEPS)
+	$(CXX) $(CXXFLAGS) $(PLUGIN_CXXFLAGS) -o $@ test_nchannels_contract.cpp ../inspector_event_pool.cc $(LDFLAGS)
 
 test: $(TARGETS)
 	@for t in $(TARGETS); do echo "==> ./$$t"; ./$$t || exit 1; done
