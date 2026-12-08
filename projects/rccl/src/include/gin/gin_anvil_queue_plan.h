@@ -70,18 +70,27 @@ constexpr int kGinAnvilMaxSplitSegments = 4;
 
 // Queues one large put spans: Q / gcd(nRanks, Q) for the Q distinct queues in handles, capped at
 // kGinAnvilMaxSplitSegments. slots gets each queue's first index in handles, which is also its dirty bit.
-// Returns 1 with slots empty when Q divides nRanks, numChannels != 1, or a slot falls past dirtyBits.
+// When Q divides nRanks that is 1, which only balances the queues if each carries nRanks / Q ranks. A
+// pod's queues don't: a local GPU's queue carries one rank, a remote set several (9P36G: 4 local queues
+// of 1 and 8 sets of 4). Puts then take 2 pieces, which the pool spreads over every queue.
+// Returns 1 with slots empty when the queues are already balanced, numChannels != 1, or a slot falls
+// past dirtyBits.
 inline int ginAnvilPlanSplitPut(const std::vector<const void*>& handles, int nRanks, int numChannels, int dirtyBits,
                                 std::vector<int>& slots) {
   slots.clear();
   if (numChannels != 1 || nRanks < 2 || static_cast<int>(handles.size()) < nRanks) return 1;
-  std::unordered_set<const void*> seen;
+  std::unordered_map<const void*, int> ranksOn;
   for (int slot = 0; slot < nRanks; ++slot) {
     const void* h = handles[static_cast<size_t>(slot)];
-    if (h != nullptr && seen.insert(h).second) slots.push_back(slot);
+    if (h != nullptr && ranksOn[h]++ == 0) slots.push_back(slot);
   }
   const int queues = static_cast<int>(slots.size());
-  const int segments = queues > 0 ? std::min(queues / std::gcd(nRanks, queues), kGinAnvilMaxSplitSegments) : 1;
+  int segments = queues > 0 ? std::min(queues / std::gcd(nRanks, queues), kGinAnvilMaxSplitSegments) : 1;
+  if (segments < 2 && queues > 1) {
+    const auto [fewest, most] = std::minmax_element(ranksOn.begin(), ranksOn.end(),
+                                                    [](const auto& a, const auto& b) { return a.second < b.second; });
+    if (fewest->second != most->second) segments = 2;
+  }
   if (segments < 2 || slots.back() >= dirtyBits) {
     slots.clear();
     return 1;
