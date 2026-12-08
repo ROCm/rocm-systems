@@ -2015,15 +2015,9 @@ TEST_F(HierCeAvailableMicrotest, WindowWithoutRmaRegistration_FallsBack) {
   EXPECT_FALSE(Available()) << "send window";
 }
 
-// ---------------------------------------------------------------------------
-// Captured CE batch copies (ce_coll.cc:94, :117)
-//
-// ncclCeLaunchBatchOps only sets batchUnderCapture when NCCL_CE_BATCH_CAPTURE_ENABLE
-// opts in AND the driver reaches CE_COLL_MEMCPY_BATCH_CAPTURE_DRIVER_VERSION. Both
-// gates are shut on AMD: the param is opt-in and the driver bar is INT_MAX, because
-// hipMemcpyBatchAsync captures correctly in no HIP release yet. Lowering the bar is
-// the whole of the change that would turn the path on, and it is one token wide.
-// ---------------------------------------------------------------------------
+// Captured CE batch copies (ce_coll.cc:94, :117). Both gates are shut on AMD: the param is
+// opt-in and the driver bar is INT_MAX, because hipMemcpyBatchAsync captures correctly in no
+// HIP release yet. Lowering that bar is one token wide and turns the path on, hence the pin.
 class CeBatchCaptureGateMicrotest : public ::testing::Test {
  protected:
   void SetUp() override { ResetNcclFakes(); }
@@ -2041,17 +2035,12 @@ TEST_F(CeBatchCaptureGateMicrotest, CapturedBatchCopiesAreOptInAndNoHipDriverCle
 }
 
 #ifdef CE_BATCH_ASYNC_SUPPORTED
-// The behaviour behind the two gates above: what ncclCeLaunchBatchOps actually issues under graph
-// capture. Both arms are reachable here because the driver version is a test seam, so the
-// batchUnderCapture = true arm is covered even though no shipping HIP driver clears the bar.
-//
-// This whole block needs hipMemcpyBatchAsync in hip_runtime_api.h (CMake probes for it and defines
-// CE_BATCH_ASYNC_SUPPORTED). On a ROCm without it the batch path is not compiled into ce_coll.cc at
-// all and there is nothing here to test; the block then compiles to nothing and starts running by
-// itself once the suite is built on a ROCm that has the symbol.
-//
-// Deliberately no assertion on the "NCCL_CE_BATCH_CAPTURE_ENABLE ignored" INFO: it is behind a
-// process-once `reported` flag, so whether it appears depends on test order.
+// What ncclCeLaunchBatchOps issues under graph capture. The driver version is a test seam, so
+// the batchUnderCapture = true arm is reachable here even though no shipping driver clears the
+// bar. On a ROCm without hipMemcpyBatchAsync the batch path is not compiled into ce_coll.cc at
+// all, so this block compiles to nothing and starts running by itself on a ROCm that has it.
+// No assertion on the "NCCL_CE_BATCH_CAPTURE_ENABLE ignored" INFO: it sits behind a
+// process-once flag, so whether it appears depends on test order.
 class CapturedCeBatchMicrotest : public ::testing::Test {
  protected:
   struct Counts {
@@ -2082,9 +2071,8 @@ class CapturedCeBatchMicrotest : public ::testing::Test {
       batchCopies += count;
       return hipSuccess;
     };
-    // The default per-op copy fake is fail-loud; the fallback arms need it to succeed so the
-    // launch reaches the end and every copy is counted. g_hipMemcpyAsyncCalls is bumped by the
-    // wrapper before this hook runs, so the count is unaffected by installing it.
+    // The default per-op copy fake is fail-loud, and the fallback arms need the launch to reach
+    // the end. The wrapper bumps g_hipMemcpyAsyncCalls before this hook, so the count still holds.
     g_hipMemcpyAsync = [](void*, const void*, size_t, hipMemcpyKind, hipStream_t) { return hipSuccess; };
 
     auto comm = std::make_unique<ncclComm>();

@@ -637,16 +637,10 @@ TEST_F(EnqueueMicrotest, AddP2pToPlan_Gfx94ChunkSize_BoundsTheWiden) {
   ExpectGfx94RecvProtoLL(large, 128 << 10, 0);
 }
 
-// ===========================================================================
-// AlltoAll NET receive-peer hint envelope (enqueue.cc:1864).
-//
-// ncclP2pSchedule derives comm->p2pA2a{Min,Max}Peers from the P2P channel
-// schedule (init-test.cc covers that), proxy.cc merges minPeers across the subs
-// of an arg (proxy-test.cc) and setXferNetAttrs hands the pair to the plugin
-// (net-test.cc). The link between them -- addP2pToPlan stamping the envelope
-// onto the emitted proxy ops, and only for AlltoAll -- had no test, so a
-// regression here would leave every other covered stage green.
-// ===========================================================================
+// AlltoAll NET receive-peer hint envelope (enqueue.cc:1864). The stages either side are
+// covered elsewhere -- derivation in init-test.cc, the minPeers merge in proxy-test.cc, the
+// handoff to the plugin in net-test.cc -- so a regression in this link alone would leave all
+// of them green.
 
 namespace {
 
@@ -745,17 +739,10 @@ TEST_F(EnqueueMicrotest, AddP2pToPlan_AlltoAllOnTheRecvHalfOnly_LeavesThePeerEnv
   ExpectA2aEnvelope(ncclFuncAlltoAll, ncclFuncSend, NCCL_NET_ATTR_UNDEF, NCCL_NET_ATTR_UNDEF);
 }
 
-// ===========================================================================
-// Protocol-specific channel planning end to end (enqueue.cc:1662, :1691, :1780).
-//
-// addP2pToPlan plans channels three times: once from the SIMPLE connector step to
-// size the first guess, once from the legacy-LL FIFO step inside the LL eligibility
-// check, and once more after the protocol is known, which is the plan the emitted
-// ncclDevWorkP2p carries. The legacy-LL tests above pin nChannelsMax at 1, where
-// every plan collapses to one channel and the step size cannot matter. This case
-// opens the channel bound so the SIMPLE and LL plans differ, and asserts the
-// channel counts the kernel actually receives.
-// ===========================================================================
+// Protocol-specific channel planning end to end (enqueue.cc:1662, :1691, :1780). The plan the
+// emitted ncclDevWorkP2p carries is the one made after the protocol is known, from that
+// protocol's step size. The legacy-LL tests above pin nChannelsMax at 1, where every plan
+// collapses to one channel and the step size cannot matter, so these open the channel bound.
 
 namespace {
 
