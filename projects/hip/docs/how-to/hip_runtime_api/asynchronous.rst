@@ -48,8 +48,9 @@ to the newly created stream:
     simultaneously without waiting for each other to complete, thus improving
     overall performance.
 
-- :cpp:func:`hipStreamCreateWithPriority`: Allows creating a stream with a
-  specified priority, enabling prioritization of certain tasks.
+- :cpp:func:`hipStreamCreateWithPriority`: Creates a stream with a specified
+  priority. On AMD GPUs, stream priority is currently disabled, so the runtime
+  treats all streams as normal priority regardless of the value passed.
 
 The :cpp:func:`hipStreamSynchronize` function is used to block the calling host
 thread until all previously submitted tasks in a specified HIP stream have
@@ -88,7 +89,7 @@ developer may have to reduce the block size of the kernels. The kernel runtimes
 can be misleading for concurrent kernel runs, that is why during optimization
 it is a good practice to check the trace files, to see if one kernel is blocking
 another kernel, while they are running in parallel. For more information about
-application tracing, see :doc:`rocprofiler:how-to/using-rocprof`.
+application tracing, see :doc:`rocprofiler-sdk:how-to/using-rocprofv3`.
 
 When running kernels in parallel, the execution time can increase due to
 contention for shared resources. This is because multiple kernels may attempt
@@ -178,6 +179,19 @@ By creating an event with :cpp:func:`hipEventCreate` and recording it with
 streams, ensuring correct task execution order. :cpp:func:`hipEventSynchronize`
 lets the application wait for an event to complete before proceeding with the next
 operation.
+
+.. note::
+   On the AMD ROCm backend, event timestamps are derived from GPU hardware
+   profiling counters through the HSA runtime
+   (``hsa_amd_profiling_get_dispatch_time``). As a result,
+   :cpp:func:`hipEventElapsedTime` reports the actual GPU execution time
+   between the two recorded events, regardless of when
+   :cpp:func:`hipEventSynchronize` or :cpp:func:`hipEventElapsedTime` is
+   invoked on the host. Delaying synchronization until after GPU execution
+   has completed does not increase the reported elapsed time. For more
+   detailed, per-dispatch kernel timing analysis, use
+   `rocprofv3 <https://rocm.docs.amd.com/projects/rocprofiler-sdk/en/latest/>`_
+   kernel tracing.
 
 Programmatic dependent launch and synchronization
 -------------------------------------------------------------------------------

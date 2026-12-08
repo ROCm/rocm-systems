@@ -68,7 +68,7 @@ std::function<int64_t(const char*, int64_t)> g_loadParam = DefaultLoadParam;
 
 // Sockets.
 ProxySockFakes g_sock;
-std::vector<int> g_closedFds;
+std::vector<int> g_closedSocketFds;
 
 bool WaitReadable(int fd) {
   struct pollfd p = {fd, POLLIN, 0};
@@ -116,7 +116,7 @@ ncclResult_t ncclSocketSetFd(ncclSocketDescriptor fd, struct ncclSocket* sock) {
 }
 ncclResult_t ncclSocketClose(struct ncclSocket* sock, bool) {
   g_sock.closes++;
-  g_closedFds.push_back(sock->socketDescriptor);
+  g_closedSocketFds.push_back(sock->socketDescriptor);
   if (g_sock.onClose) g_sock.onClose(sock->socketDescriptor);
   if (sock->socketDescriptor >= 0) close(sock->socketDescriptor);
   sock->socketDescriptor = -1;
@@ -315,7 +315,7 @@ void ResetProxyMicroFakes() {
   g_sock = ProxySockFakes{};
   g_sock.sendFailAt = g_sock.recvFailAt = g_sock.getFdFailAt = g_sock.progressFailAt = -1;
   g_sock.progressChunk = 1 << 20;
-  g_closedFds.clear();
+  g_closedSocketFds.clear();
   g_ipc = ProxyIpcFakes{};
   g_ipc.recvFd = NCCL_INVALID_IPC_FD;
   g_shm = ProxyShmFakes{};

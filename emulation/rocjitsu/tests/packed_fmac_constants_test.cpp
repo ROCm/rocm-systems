@@ -64,11 +64,13 @@ TEST_P(PackedFmacConstantTest, PackedFmacDistinguishesInlineAndLiteralPairs) {
     wf->set_exec(5);
     const auto vb = wf->vgpr_alloc().base;
     for (bool vop3 : {false, true}) {
-      if (vop3 && !gfx9())
+      if (vop3 && !gfx9()) {
         continue;
+      }
       for (uint32_t selector : {244u, 255u}) {
-        if (vop3 && selector == 255)
+        if (vop3 && selector == 255) {
           continue; // GFX9 VOP3 has no appended literal encoding.
+        }
         for (uint32_t lane = 0; lane < 3; ++lane) {
           cu->write_vgpr(vb + 1, lane, pack16(0x3c00, 0x3c00));
           cu->write_vgpr(vb + 2, lane, lane == 1 ? 0xdeadbeef : 0);
@@ -81,7 +83,9 @@ TEST_P(PackedFmacConstantTest, PackedFmacDistinguishesInlineAndLiteralPairs) {
         std::unique_ptr<Instruction> inst(decode_valid(*decoder, words.data()));
         ASSERT_NE(inst, nullptr);
         ASSERT_TRUE(cu->execute_instruction(inst.get(), *wf).succeeded());
-        const auto expected = selector == 244 ? pack16(0x4000, 0x4000) : pack16(0x4000, 0x3c00);
+        const bool gfx10 = arch == IsaFamily::Rdna1 || arch == IsaFamily::Rdna2;
+        const auto inline_pair = pack16(0x4000, gfx10 ? 0 : 0x4000);
+        const auto expected = selector == 244 ? inline_pair : pack16(0x4000, 0x3c00);
         EXPECT_EQ(cu->read_vgpr(vb + 2, 0), expected);
         EXPECT_EQ(cu->read_vgpr(vb + 2, 2), expected);
         EXPECT_EQ(cu->read_vgpr(vb + 2, 1), 0xdeadbeefu);

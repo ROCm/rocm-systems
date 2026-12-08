@@ -49,6 +49,7 @@ enum class AqlPacketDiagnostic : uint8_t {
   MissingSignalReader,
   MissingAdmissionCallback,
   MalformedPm4Ib,
+  InvalidSharedVgprAllocation,
 };
 
 enum class AqlPreparedPacketKind : uint8_t {

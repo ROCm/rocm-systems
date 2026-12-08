@@ -87,8 +87,8 @@ template <int Lanes, bool Accumulate, typename Call> void check_dx9_fma(Call ent
       Registers r;
       r.v[0][0] = r.v[2][0] = 0x3f800001U;
       r.v[4][0] = r.v[6][0] = 0xbf800000U;
-      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS | rounding, Mask(1),
-                     0, r.v + 6, r.v, r.v + 2, r.v + 4),
+      ASSERT_EQ(call(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | rounding, Mask(1), 0, r.v + 6, r.v,
+                     r.v + 2, r.v + 4),
                 RJ_ARITH_SUCCESS);
       EXPECT_EQ(r.v[6][0], rounding == RJ_ARITH_FP_ROUND_UP ? 0x34800001U : 0x34800000U);
     }

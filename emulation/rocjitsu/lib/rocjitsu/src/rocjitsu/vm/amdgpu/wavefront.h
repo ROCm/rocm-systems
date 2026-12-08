@@ -9,12 +9,14 @@
 #include "rocjitsu/base/api.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/accvgpr_layout.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/vgpr_msb.h"
+#include "rocjitsu/isa/instruction.h"
 #include "rocjitsu/isa/isa_family.h"
 #include "rocjitsu/isa/isa_traits.h"
 #include "rocjitsu/vm/amdgpu/gpu_handles.h"
 #include "rocjitsu/vm/amdgpu/gpu_vm_access.h"
 #include "rocjitsu/vm/amdgpu/instruction_compute_unit_view.h"
 #include "rocjitsu/vm/amdgpu/memory_wait_scoreboard.h"
+#include "rocjitsu/vm/amdgpu/register_allocation.h"
 #include "rocjitsu/vm/amdgpu/wait_counters.h"
 #include "rocjitsu/vm/plugins/wavefront_state.h"
 #include "rocjitsu/vm/thread_context.h"
@@ -30,6 +32,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace rocjitsu {
@@ -88,19 +91,6 @@ enum class InstructionExecutionError : uint8_t {
   GwsFailure,
 };
 
-/// @brief Allocation slice within a register file.
-struct RegAllocation {
-  uint32_t base = 0;  ///< First register index in the physical file.
-  uint32_t count = 0; ///< Number of registers allocated.
-
-  [[nodiscard]] constexpr bool contains(uint32_t physical_base, uint32_t physical_count = 1) const {
-    if (physical_count == 0 || physical_base < base)
-      return false;
-    const uint32_t offset = physical_base - base;
-    return offset < count && physical_count <= count - offset;
-  }
-};
-
 /// @brief AMDGPU wavefront execution state.
 ///
 /// @details The wavefront does not own its register storage, the parent
@@ -150,7 +140,7 @@ public:
 
   /// @brief Return the number of allocated scalar registers.
   /// @returns Per-dispatch SGPR allocation count.
-  uint32_t num_sgprs() const { return num_sgprs_; }
+  uint32_t num_sgprs() const { return sgpr_alloc_.count; }
 
   /// CDNA1–4 allocate ordinary SGPRs in 16-register blocks.
   static constexpr uint32_t rounded_sgpr_count(uint32_t requested, uint32_t capacity) {
@@ -158,16 +148,37 @@ public:
     return static_cast<uint32_t>(std::min<uint64_t>(rounded, capacity));
   }
 
+  /// Whether a complete selector range names consecutive SGPRs owned by this wave.
+  bool has_direct_sgprs(uint32_t selector, uint32_t count) const {
+    return count != 0 && uint64_t{selector} + count <= direct_sgpr_count_;
+  }
+
   bool exceeds_rounded_sgpr_allocation(uint32_t index, uint32_t width = 1) const {
-    if (!arch_is_cdna_4_or_lower(cu().arch()))
+    if (!arch_is_cdna_4_or_lower(cu().arch())) {
       return false;
-    const auto count = rounded_sgpr_count(num_sgprs_, cu().sgprs_per_wf());
+    }
+    const auto count = rounded_sgpr_count(num_sgprs(), cu().sgprs_per_wf());
     return !RegAllocation{0, count}.contains(index, width);
   }
 
   /// @brief Return the number of allocated vector registers.
   /// @returns Per-dispatch VGPR allocation count.
   uint32_t num_vgprs() const { return num_vgprs_; }
+
+  // GFX10 wave64 shared VGPRs follow the private allocation. Lane i and
+  // lane i+32 name the same word in this register range.
+  void set_shared_vgpr_count(uint32_t count) {
+    assert(count <= num_vgprs_ && (!count || wf_size_ == 64));
+    shared_vgprs_ = {vgpr_alloc_.base + num_vgprs_ - count, count};
+  }
+  const RegAllocation &shared_vgprs() const { return shared_vgprs_; }
+  RegAllocation logical_shared_vgprs() const {
+    return {num_vgprs_ - shared_vgprs_.count, shared_vgprs_.count};
+  }
+  bool overlaps_shared_vgprs(uint32_t base, uint32_t count) const {
+    return shared_vgprs_.count && count && base < shared_vgprs_.base + shared_vgprs_.count &&
+           uint64_t{base} + count > shared_vgprs_.base;
+  }
   uint32_t accum_vgpr_base() const { return accum_vgpr_base_; }
   void set_accum_vgpr_base(uint32_t base) { accum_vgpr_base_ = base; }
 
@@ -200,8 +211,9 @@ public:
     }
     const bool was_runnable = !is_halted() && !debug_paused();
     status_raw_ = val;
-    if (was_runnable != (!is_halted() && !debug_paused()))
+    if (was_runnable != (!is_halted() && !debug_paused())) {
       update_activity_counts(!is_halted(), was_runnable);
+    }
   }
 
   uint32_t ib_sts2_gfx11() const { return ib_sts2_gfx11_ | (uint32_t(wf_size() == 64) << 11); }
@@ -286,8 +298,9 @@ public:
   /// @brief Return the two-bit VGPR high-bank selector for an operand role.
   uint32_t vgpr_msb_for_role(VgprMsbRole role) const {
     const unsigned field = static_cast<unsigned>(role);
-    if (field > static_cast<unsigned>(VgprMsbRole::Dst))
+    if (field > static_cast<unsigned>(VgprMsbRole::Dst)) {
       return 0;
+    }
     // The zero field for None precedes Src0/Src1/Src2/Dst. Padding the byte
     // with that field makes every role one shift without a selector switch.
     return ((uint32_t{vgpr_msb_mode_} << 2) >> (field * 2)) & 3u;
@@ -367,12 +380,16 @@ public:
 
   /// @brief Share the dispatch-scoped VM snapshot with this wave.
   void set_vm_access(util::IntrusiveSharedPtr<const GpuVmAccessSnapshot> access) {
-    if (access && !execution_root_access_)
-      execution_root_access_ = access;
+    // The first active snapshot also pins the execution root. Keep its
+    // owner separately only when replacing or clearing the active snapshot.
+    if (vm_access_ && !execution_root_access_) {
+      execution_root_access_ = std::move(vm_access_);
+    }
     vm_access_ = std::move(access);
   }
   [[nodiscard]] bool same_execution_root(const GpuVmAccess &access) const {
-    return !execution_root_access_ || execution_root_access_->value.same_root_lineage(access);
+    const auto &root = execution_root_access_ ? execution_root_access_ : vm_access_;
+    return !root || root->value.same_root_lineage(access);
   }
   void set_execution_effect_guard(std::shared_ptr<std::atomic_bool> marker) {
     execution_effect_possible_ = std::move(marker);
@@ -393,8 +410,9 @@ public:
   /// @brief Address of this instruction in the GPU VM. PM4 indirect branches
   /// leave a raw PC, while DRM maps the high half at sign-extended addresses.
   uint64_t vm_instruction_pc() const {
-    if (!drm_shader_addresses_ || pc < (uint64_t{1} << 47))
+    if (!drm_shader_addresses_ || pc < (uint64_t{1} << 47)) {
       return pc;
+    }
     const unsigned bits = cu().arch() == rocjitsu::IsaFamily::Cdna5 ? 57 : 48;
     return (pc >> (bits - 1)) == 1 ? pc | (~uint64_t{0} << bits) : pc;
   }
@@ -540,7 +558,14 @@ public:
   bool vgpr_destinations_allocated(const Instruction &inst) const;
 
   /// VALU issue, including any scalar side results, depends on its destination allocation.
-  bool discards_valu_result(const Instruction &inst) const;
+  bool discards_valu_result(const Instruction &inst) const {
+    if (valu_destination_check_ == ValuDestinationCheck::None || !(inst.flags() & VALU)) {
+      return false;
+    }
+    return valu_destination_check_ == ValuDestinationCheck::All
+               ? !valu_destinations_allocated(inst)
+               : !vgpr_destinations_allocated(inst);
+  }
 
   /// Active lanes for memory planning, including GFX10 destination suppression.
   uint64_t memory_exec(const Instruction &inst) const;
@@ -650,7 +675,7 @@ public:
   static constexpr uint32_t IEEE_BIT = 1u << 9;
   static constexpr uint32_t GPR_IDX_EN_BIT = 1u << 27;
   static constexpr uint32_t kRdna2MemoryViolationEnable = 1u << 20;
-  static constexpr uint32_t VSKIP_BIT = 1u << 28;
+  static constexpr uint32_t VSKIP_BIT = 1u << MODE_VSKIP_SHIFT;
   static constexpr uint32_t FP16_OVFL_BIT = 1u << 23;
   /// Short for conditional stack pointer, used by fork/join instructions
   static constexpr uint32_t CSP_SHIFT = 29;
@@ -754,8 +779,9 @@ public:
   MemoryWaitScoreboard *memory_wait_scoreboard() const { return memory_wait_scoreboard_.get(); }
   MemoryWaitScoreboard &ensure_memory_wait_scoreboard() {
     assert(memory_wait_checks_enabled_ && "memory wait checking is disabled");
-    if (!memory_wait_scoreboard_)
-      memory_wait_scoreboard_ = std::make_unique<MemoryWaitScoreboard>(memory_wait_shadow_);
+    if (!memory_wait_scoreboard_) {
+      memory_wait_scoreboard_ = std::make_unique<MemoryWaitScoreboard>(memory_wait_shadow_, this);
+    }
     return *memory_wait_scoreboard_;
   }
 
@@ -776,8 +802,9 @@ public:
   /// counters use their no-wait values, even if a previous wait used them.
   void wait_for(WaitTarget target) {
     wait_target_ = target;
-    if (!wait_satisfied())
+    if (!wait_satisfied()) {
       set_state(WfState::WAITCNT);
+    }
   }
 
   /// Wait for every modeled memory pipeline, including stores and async DMA.
@@ -854,10 +881,9 @@ public:
   /// @brief Set the execution state.
   /// @param s New execution state.
   void set_state(WfState s) {
-    const bool was_active = !is_halted();
-    state_ = s;
-    if (was_active != !is_halted())
-      update_activity_counts(was_active, was_active && !debug_paused());
+    if (s != state_) {
+      update_state_counts(std::exchange(state_, s));
+    }
   }
 
   /// @brief Check whether this wavefront slot is halted.
@@ -902,7 +928,9 @@ public:
   void clear_instruction_execution_error() {
     instruction_execution_error_ = InstructionExecutionError::None;
     instruction_execution_error_detail_ = nullptr;
-    instruction_execution_error_mnemonic_.clear();
+    if (!instruction_execution_error_mnemonic_.empty()) [[unlikely]] {
+      instruction_execution_error_mnemonic_.clear();
+    }
   }
 
   struct LdsSourceRead {
@@ -918,8 +946,9 @@ public:
 
   /// EXEC words actually written by this instruction, even when the values agree.
   std::optional<RegisterRef> instruction_exec_write() const {
-    if (!exec_written_words_)
+    if (!exec_written_words_) {
       return std::nullopt;
+    }
     return RegisterRef{RegClass::EXEC, static_cast<uint16_t>(exec_written_words_ == 2),
                        static_cast<uint8_t>(exec_written_words_ == 3 ? 2 : 1)};
   }
@@ -942,8 +971,9 @@ public:
 
   /// @brief Write a trap temporary register (TTMP0-15).
   void set_ttmp(uint32_t idx, uint32_t val) {
-    if (idx < 16)
+    if (idx < 16) {
       ttmp_[idx] = val;
+    }
   }
 
   void delay_nop_issue(uint32_t extra_cycles) {
@@ -981,15 +1011,17 @@ public:
   }
   void issue_sleep_with_credit(uint32_t delay) {
     // A failed S_SLEEP_VAR operand read must leave its one-shot credit intact.
-    if (instruction_execution_failed())
+    if (instruction_execution_failed()) {
       return;
+    }
     sleep_cycles_ = sleep_wakeup_ ? 0 : delay;
     sleep_wakeup_ = false;
   }
   static constexpr uint32_t kSleepForever = UINT32_MAX;
   void tick_sleep() {
-    if (sleep_cycles_ != kSleepForever)
+    if (sleep_cycles_ != kSleepForever) {
       --sleep_cycles_;
+    }
   }
   bool shader_can_write_ttmp() const {
     return in_trap_handler() || (status_raw() & kStatusPrivMask);
@@ -1001,8 +1033,9 @@ public:
                        arch != rocjitsu::IsaFamily::Cdna2 && arch != rocjitsu::IsaFamily::Cdna3 &&
                        arch != rocjitsu::IsaFamily::Cdna4;
     if (fatal) {
-      if (uses_separate_trap_ctrl() && !in_trap_handler())
+      if (uses_separate_trap_ctrl() && !in_trap_handler()) {
         return;
+      }
       set_status_raw(halt ? status_raw() | kStatusFatalHaltMask
                           : status_raw() & ~kStatusFatalHaltMask);
     } else {
@@ -1083,8 +1116,9 @@ public:
   /// Sample the exception enable at completion; save the resume PC at trap entry.
   void complete_flat_memory_violation() {
     trapsts_ |= 1u << 8;
-    if ((mode_raw() & (1u << 20)) && !in_trap_handler())
+    if ((mode_raw() & (1u << 20)) && !in_trap_handler()) {
       pending_memory_trap_ = MemoryTrapDelivery::TrapShaderOnly;
+    }
   }
   /// A scratch B64 atomic raises an unmaskable aperture violation at VMEM completion.
   void request_unmaskable_memory_trap() { pending_memory_trap_ = MemoryTrapDelivery::Unmaskable; }
@@ -1095,8 +1129,9 @@ public:
   /// @brief Accept MEM_VIOL on an RDNA2 memory instruction's completion bus.
   void record_rdna2_memory_violation() {
     trapsts_ |= 1u << 8;
-    if (mode_raw() & kRdna2MemoryViolationEnable)
+    if (mode_raw() & kRdna2MemoryViolationEnable) {
       set_state(WfState::MEMORY_TRAP);
+    }
   }
 
   /// @brief EXCP causes raised by the instruction currently executing.
@@ -1121,10 +1156,12 @@ public:
   void set_debug_halted(bool v) {
     const bool was_runnable = !is_halted() && !debug_paused();
     debug_halted_ = v;
-    if (v)
+    if (v) {
       clause_remaining_ = 0;
-    if (was_runnable != (!is_halted() && !debug_paused()))
+    }
+    if (was_runnable != (!is_halted() && !debug_paused())) {
       update_activity_counts(!is_halted(), was_runnable);
+    }
   }
 
   /// @brief Whether KFD has temporarily suspended this wave's queue.
@@ -1134,8 +1171,9 @@ public:
   void set_debug_suspended(bool v) {
     const bool was_runnable = !is_halted() && !debug_paused();
     debug_suspended_ = v;
-    if (was_runnable != (!is_halted() && !debug_paused()))
+    if (was_runnable != (!is_halted() && !debug_paused())) {
       update_activity_counts(!is_halted(), was_runnable);
+    }
   }
   /// @brief Runtime-suspended: the queue's queue_percentage went to zero.
   /// @details A separate reason from the debugger's, because the two overlap.
@@ -1145,8 +1183,9 @@ public:
   void set_runtime_suspended(bool v) {
     const bool was_runnable = !is_halted() && !debug_paused();
     runtime_suspended_ = v;
-    if (was_runnable != (!is_halted() && !debug_paused()))
+    if (was_runnable != (!is_halted() && !debug_paused())) {
       update_activity_counts(!is_halted(), was_runnable);
+    }
   }
 
   /// @brief Whether a *debugger* currently holds this wave stopped.
@@ -1161,11 +1200,13 @@ public:
 
   /// @brief Whether any reason currently keeps this wave from being issued.
   bool debug_paused() const {
-    if (debug_stopped() || runtime_suspended_)
+    if (debug_stopped() || runtime_suspended_) {
       return true;
+    }
     const uint32_t status = status_raw();
-    if (!(status & (kStatusHaltMask | kStatusFatalHaltMask)))
+    if (!(status & (kStatusHaltMask | kStatusFatalHaltMask))) {
       return false;
+    }
     return (status & kStatusFatalHaltMask) || (!in_trap_handler_ && !(status & kStatusPrivMask));
   }
   bool memory_trap_pending() const { return pending_memory_trap_ != MemoryTrapDelivery::None; }
@@ -1173,6 +1214,31 @@ public:
   void set_fatal_exception_pending(bool pending) { fatal_exception_pending_ = pending; }
   bool fatal_exception_cwsr_valid() const { return fatal_exception_cwsr_valid_; }
   void set_fatal_exception_cwsr_valid(bool valid) { fatal_exception_cwsr_valid_ = valid; }
+
+  /// @brief Why a memory pipeline rejected this wave's access before any VM
+  /// fault reporter saw it.
+  struct MemoryRejection {
+    const char *cause = nullptr; ///< Static description; null when nothing was rejected.
+    bool memviol = false;        ///< Architectural MEMVIOL rather than an unsupported access.
+    explicit operator bool() const { return cause != nullptr; }
+  };
+  /// @brief Record that a memory pipeline failed this wave's access before any
+  /// VM fault reporter saw it.
+  /// @details ROCr acts on a memory-violation status only after the matching VM
+  /// fault event. A failure no reporter covers (an unsupported operation, a
+  /// missing scratch allocation, a retired address space) must instead abort
+  /// the queue, so the compute unit's failure handler consumes this marker.
+  /// @param cause Static description used in the diagnostic.
+  void set_unreported_memory_failure(const char *cause) { memory_rejection_ = {cause, false}; }
+  /// @brief Record an architectural MEMVIOL raised before translation.
+  /// @details Hardware reports it as an aperture violation, which the compute
+  /// unit delivers through the unmaskable memory trap: a trap shader, the
+  /// debugger, or the queue owner, none of which waits for a VM fault event.
+  /// @param cause Static description used in the diagnostic.
+  void raise_memory_violation(const char *cause) { memory_rejection_ = {cause, true}; }
+  /// @brief Consume the rejection recorded by set_unreported_memory_failure()
+  /// or raise_memory_violation().
+  MemoryRejection take_memory_rejection() { return std::exchange(memory_rejection_, {}); }
 
   /// @brief Whether a future debugger resume should request single-step mode.
   bool debug_single_step() const { return single_step_; }
@@ -1214,8 +1280,9 @@ public:
   /// The PC is advanced past the s_trap by the caller (issue_instruction), so
   /// the saved PC points just after the trap, matching the ROCr trap handler.
   void debug_trap(uint32_t trap_id) {
-    if (supports_sleep_wakeup_credit())
+    if (supports_sleep_wakeup_credit()) {
       set_sleep_cycles(0);
+    }
     trap_id_ = trap_id;
     set_debug_halted(true);
     single_step_ = false;
@@ -1293,10 +1360,11 @@ public:
   /// ENDING until the memory pipeline completes the outstanding work.
   void end(EndReason reason = EndReason::Normal) {
     end_reason_ = reason;
-    if (wait_counters_.empty())
+    if (wait_counters_.empty()) {
       halt();
-    else
+    } else {
       set_state(WfState::ENDING);
+    }
   }
 
   /// @brief Log instruction count at end for trace/debug.
@@ -1334,11 +1402,12 @@ public:
     lds_ = nullptr;
     cluster_rank_ = 0;
     cluster_size_ = 1;
-    num_sgprs_ = 0;
+    direct_sgpr_count_ = 0;
     num_vgprs_ = 0;
     accum_vgpr_base_ = 0;
     sgpr_alloc_ = {};
     vgpr_alloc_ = {};
+    shared_vgprs_ = {};
     wf_size_ = default_wf_size_;
     exec_ = lane_mask();
     vgpr_write_mask_ = lane_mask();
@@ -1372,8 +1441,9 @@ public:
     gws_wait_seq_ = 0;
     gws_wait_steps_ = 0;
     gws_wait_progress_ = 0;
-    if (memory_wait_scoreboard_)
+    if (memory_wait_scoreboard_) {
       memory_wait_scoreboard_->clear();
+    }
     wait_counters_ = {};
     end_reason_ = EndReason::None;
     wait_target_ = {};
@@ -1383,8 +1453,9 @@ public:
     clause_remaining_ = 0;
     clause_kind_ = 0;
     set_state(WfState::HALTED);
-    for (auto &t : ttmp_)
+    for (auto &t : ttmp_) {
       t = 0;
+    }
     trapsts_ = 0;
     pending_alu_causes_ = 0;
     lds_source_read_ = {};
@@ -1410,11 +1481,37 @@ public:
     runtime_suspended_ = false;
     fatal_exception_pending_ = false;
     fatal_exception_cwsr_valid_ = false;
+    memory_rejection_ = {};
     single_step_ = false;
     trap_id_ = 0;
     debug_wave_id_ = 0;
     queue_id_ = 0;
   }
+
+  uint32_t trace_inst_count_ = 0; ///< Debug: instruction count for trace.
+
+private:
+  // The CU checks readiness for every resident wave on each step. Keep these
+  // fields and the per-instruction bookkeeping together near ThreadContext::pc.
+  uint32_t status_raw_ = 0; ///< STATUS register state.
+  uint64_t nop_ready_cycle_ = 0;
+  uint32_t sleep_cycles_ = 0;       ///< Cycles left on an in-flight S_SLEEP.
+  WfState state_ = WfState::HALTED; ///< Current execution state.
+  bool debug_halted_ = false;       ///< Stopped by the debugger (skipped by scheduler).
+  bool debug_suspended_ = false;    ///< Queue-suspended for a stable CWSR snapshot.
+  bool runtime_suspended_ = false;  ///< Queue-suspended by the runtime (queue_percentage 0).
+  bool single_step_ = false;        ///< Execute one instruction on resume, then re-stop.
+  bool in_trap_handler_ = false;    ///< Executing the configured trap-handler shader.
+  enum class MemoryTrapDelivery : uint8_t { None, TrapShaderOnly, Unmaskable };
+  MemoryTrapDelivery pending_memory_trap_ = MemoryTrapDelivery::None;
+  uint8_t prefetch_lines_ = 0;
+  uint32_t mode_raw_ = 0;           ///< MODE register state.
+  uint32_t pending_alu_causes_ = 0; ///< EXCP causes from the current instruction.
+  uint8_t clause_remaining_ = 0;
+  uint8_t clause_kind_ = 0;
+  uint8_t clause_interval_ = 0;
+  uint8_t clause_run_ = 0;
+  mutable LdsSourceRead lds_source_read_{}; ///< Valid for one instruction when bytes is nonzero.
 
 protected:
   /// @brief Construct a wavefront bound to a CU slot.
@@ -1427,6 +1524,7 @@ protected:
   Wavefront(ComputeUnitCore &cu, uint32_t wf_id, uint32_t default_wf_size, uint32_t max_wf_size,
             uint32_t max_sgprs, uint32_t max_vgprs, bool mode_has_gpr_idx_en);
 
+  void update_state_counts(WfState previous);
   void update_activity_counts(bool was_active, bool was_runnable);
   bool activity_tracked_ = false;
 
@@ -1456,6 +1554,11 @@ protected:
   uint32_t queue_id_ = 0; ///< KFD queue ID that launched this wave (debugger correlation).
   mutable InstructionExecutionError instruction_execution_error_ = InstructionExecutionError::None;
   uint8_t exec_written_words_ = 0;
+  // The target is fixed for the lifetime of the slot. Register counts and
+  // indexing still come from the issuing wave.
+  enum class ValuDestinationCheck : uint8_t { None, Vgpr, All };
+  static ValuDestinationCheck valu_destination_check(IsaFamily arch);
+  const ValuDestinationCheck valu_destination_check_;
   mutable const char *instruction_execution_error_detail_ = nullptr;
   mutable std::string instruction_execution_error_mnemonic_;
   uint32_t lds_base_ = 0;     ///< Per-WG LDS base offset (set per dispatch).
@@ -1464,16 +1567,17 @@ protected:
   uint32_t cluster_rank_ = 0; ///< Workgroup rank inside the dispatch cluster.
   uint32_t cluster_size_ = 1; ///< Number of workgroups in the dispatch cluster.
 
-  uint32_t wf_size_ = 0;         ///< Lanes in the current dispatched wavefront.
-  uint32_t default_wf_size_ = 0; ///< ISA default wavefront width.
-  uint32_t max_wf_size_ = 0;     ///< Maximum wavefront width supported by the ISA.
-  uint32_t num_sgprs_ = 0;       ///< Allocated scalar registers (set at dispatch).
-  uint32_t accum_vgpr_base_ = 0; ///< CDNA4 descriptor split. Zero for descriptor-less waves.
-  uint32_t num_vgprs_ = 0;       ///< Allocated vector registers (set at dispatch).
-  uint32_t max_sgprs_ = 0;       ///< ISA maximum SGPRs per wavefront.
-  uint32_t max_vgprs_ = 0;       ///< ISA maximum VGPRs per wavefront.
+  uint32_t wf_size_ = 0;           ///< Lanes in the current dispatched wavefront.
+  uint32_t default_wf_size_ = 0;   ///< ISA default wavefront width.
+  uint32_t max_wf_size_ = 0;       ///< Maximum wavefront width supported by the ISA.
+  uint32_t direct_sgpr_count_ = 0; ///< Ordinary scalar window after target allocation rules.
+  uint32_t accum_vgpr_base_ = 0;   ///< CDNA4 descriptor split. Zero for descriptor-less waves.
+  uint32_t num_vgprs_ = 0;         ///< Allocated vector registers (set at dispatch).
+  uint32_t max_sgprs_ = 0;         ///< ISA maximum SGPRs per wavefront.
+  uint32_t max_vgprs_ = 0;         ///< ISA maximum VGPRs per wavefront.
 
   RegAllocation sgpr_alloc_; ///< Slice in CU's SGPR file.
+  RegAllocation shared_vgprs_;
   RegAllocation vgpr_alloc_; ///< Slice in CU's VGPR file.
 
 private:
@@ -1498,18 +1602,17 @@ private:
     return pair.backed_words ? read_backed_sgpr_pair(pair) : pair.local;
   }
   void write_sgpr_pair(SgprPair &pair, uint64_t value) {
-    if (pair.backed_words)
+    if (pair.backed_words) {
       write_backed_sgpr_pair(pair, value);
-    else
+    } else {
       pair.local = value;
+    }
   }
   uint64_t read_backed_sgpr_pair(const SgprPair &pair) const;
   void write_backed_sgpr_pair(SgprPair &pair, uint64_t value);
   SgprPair vcc_;
   uint32_t m0_ = 0; ///< M0 special register (misc addressing).
   uint32_t ib_sts2_gfx11_ = 0;
-  uint32_t status_raw_ = 0;          ///< STATUS register state.
-  uint32_t mode_raw_ = 0;            ///< MODE register state.
   bool mode_has_gpr_idx_en_ = false; ///< True when MODE[27] is GPR_IDX_EN.
   // Immutable across wave reuse and helper execution. Disabled accesses skip
   // register indexing and shadow loads before consulting diagnostic state.
@@ -1553,20 +1656,14 @@ private:
   uint64_t gws_wait_progress_ = 0; ///< Last observed process instruction progress.
   uint32_t gws_wait_steps_ =
       0; ///< Unpaused CU steps since this process last executed an instruction.
-  WfState state_ = WfState::HALTED; ///< Current execution state.
   MemoryWaitShadow memory_wait_shadow_;
   std::unique_ptr<MemoryWaitScoreboard> memory_wait_scoreboard_;
   WaitCounters wait_counters_; ///< Outstanding memory operation counters.
 
-  uint32_t ttmp_[16] = {};          ///< Trap temporary registers (TTMP0-15).
-  uint32_t trapsts_ = 0;            ///< Trap status register (EXCP flags).
-  uint32_t pending_alu_causes_ = 0; ///< EXCP causes from the current instruction.
-  uint32_t sleep_cycles_ = 0;       ///< Cycles left on an in-flight S_SLEEP.
-  enum class MemoryTrapDelivery : uint8_t { None, TrapShaderOnly, Unmaskable };
-  MemoryTrapDelivery pending_memory_trap_ = MemoryTrapDelivery::None;
+  uint32_t ttmp_[16] = {}; ///< Trap temporary registers (TTMP0-15).
+  uint32_t trapsts_ = 0;   ///< Trap status register (EXCP flags).
   bool sleep_wakeup_ = false;
   std::vector<ShaderExportRow> shader_exports_;
-  bool in_trap_handler_ = false;               ///< Executing the configured trap-handler shader.
   bool trap_resume_exec_edited_ = false;       ///< Debugger supplied a new application EXEC.
   bool trap_interrupt_sent_ = false;           ///< Handler issued MSG_INTERRUPT for this entry.
   uint64_t trap_queue_exception_status_ = 0;   ///< Queue-exception bits reported by the handler.
@@ -1574,18 +1671,13 @@ private:
   bool self_halted_ = false;                   ///< STATUS.HALT came from this wave's s_sendmsghalt.
   uint32_t trap_saved_status_ = 0; ///< Interrupted STATUS restored after handler completion.
   uint64_t trap_saved_exec_ = 0; ///< Application EXEC published in the CWSR while the handler runs.
-  bool debug_halted_ = false;    ///< Stopped by the debugger (skipped by scheduler).
-  bool debug_suspended_ = false; ///< Queue-suspended for a stable CWSR snapshot.
-  bool runtime_suspended_ = false; ///< Queue-suspended by the runtime (queue_percentage 0).
   bool fatal_exception_pending_ = false;
   bool fatal_exception_cwsr_valid_ = false;
-  bool single_step_ = false;   ///< Execute one instruction on resume, then re-stop.
-  uint32_t trap_id_ = 0;       ///< Trap id from the last s_trap (breakpoint = 1).
-  uint64_t debug_wave_id_ = 0; ///< Stable debugger wave id (TTMP4:5); 0 until assigned.
+  MemoryRejection memory_rejection_; ///< See take_memory_rejection().
+  uint32_t trap_id_ = 0;             ///< Trap id from the last s_trap (breakpoint = 1).
+  uint64_t debug_wave_id_ = 0;       ///< Stable debugger wave id (TTMP4:5); 0 until assigned.
 
 public:
-  uint32_t trace_inst_count_ = 0; ///< Debug: instruction count for trace.
-
   /// @brief Cycle at which this WF became RUNNING (for scheduler priority).
   uint64_t ready_cycle() const { return ready_cycle_; }
   void set_ready_cycle(uint64_t c) { ready_cycle_ = c; }
@@ -1598,13 +1690,15 @@ public:
     return slot < plugin_states_.size() && plugin_states_[slot] != nullptr;
   }
   void set_plugin_state(uint32_t slot, std::unique_ptr<WavefrontState> s) {
-    if (plugin_states_.size() <= slot)
+    if (plugin_states_.size() <= slot) {
       plugin_states_.resize(slot + 1);
+    }
     plugin_states_[slot] = std::move(s);
   }
   void clear_plugin_state(uint32_t slot) {
-    if (slot < plugin_states_.size())
+    if (slot < plugin_states_.size()) {
       plugin_states_[slot].reset();
+    }
   }
 
 private:
@@ -1621,16 +1715,9 @@ private:
   bool hot_hook_subscriptions_valid_ = false;
   mutable bool observing_lds_direct_read_ = false;
   uint64_t ready_cycle_ = 0;
-  uint64_t nop_ready_cycle_ = 0;
   uint64_t last_prefetch_line_ = ~uint64_t{0};
-  uint8_t prefetch_lines_ = 0;
-  uint8_t clause_remaining_ = 0;
-  uint8_t clause_kind_ = 0;
-  uint8_t clause_interval_ = 0;
-  uint8_t clause_run_ = 0;
   EndReason end_reason_ = EndReason::None;
-  WaitTarget wait_target_;                  ///< Current s_waitcnt thresholds.
-  mutable LdsSourceRead lds_source_read_{}; ///< Valid for one instruction when bytes is nonzero.
+  WaitTarget wait_target_; ///< Current s_waitcnt thresholds.
 
   friend class ::rocjitsu::config::Gfx10CheckpointResources;
   friend class ::rocjitsu::config::Gfx10CheckpointScheduler;
@@ -1678,15 +1765,17 @@ inline uint32_t apply_gpr_idx(const Wavefront &wf, uint32_t vgpr_off, VgprMsbRol
   const bool cdna2 = wf.cu().arch() == rocjitsu::IsaFamily::Cdna2;
   // Relative indexing applies to architectural VGPRs. Accumulator selectors
   // retain their register number, including on ACCVGPR_MOV/READ/WRITE.
-  if (cdna2 && vgpr_off >= ACC_VGPR_OFFSET)
+  if (cdna2 && vgpr_off >= ACC_VGPR_OFFSET) {
     return vgpr_off;
+  }
   const uint32_t offset = wf.gpr_idx_en() && gpr_idx_role_enabled(wf.gpr_idx_mode(), role)
                               ? vgpr_off + wf.gpr_idx_offset()
                               : vgpr_off;
   // MI200 §3.6.1 redirects an out-of-allocation source to v0.
   if (cdna2 && role != VgprMsbRole::Dst && role != VgprMsbRole::None &&
-      (offset >= ACC_VGPR_OFFSET || !wf.unified_vgpr_range_is_allocated(offset, 1)))
+      (offset >= ACC_VGPR_OFFSET || !wf.unified_vgpr_range_is_allocated(offset, 1))) {
     return 0;
+  }
   return offset;
 }
 
