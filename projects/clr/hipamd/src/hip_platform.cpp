@@ -616,6 +616,101 @@ static hipError_t clusterDimensions(dim3& dimensions, const hipLaunchConfig_t& l
 }
 
 // ================================================================================================
+// Only the supplied stream can select a different device. isValid resolves the per-thread handle.
+static inline hipError_t resolveClusterOccupancyDeviceAndStream(
+    const hipLaunchConfig_t* config, int* output, hip::Device*& device,
+    const hip::Stream*& stream) {
+  // Validate input arguments.
+  if (config == nullptr || output == nullptr) {
+    return hipErrorInvalidValue;
+  }
+
+  hipStream_t streamHandle = config->stream;
+
+  // Validate the stream.
+  if (!hip::isValid(streamHandle)) {
+    return hipErrorInvalidHandle;
+  }
+
+  CHECK_STREAM_DETACHED(streamHandle);
+
+  // Resolve the device and stream.
+  if (streamHandle == nullptr || streamHandle == hipStreamLegacy) {
+    device = hip::getCurrentDevice();
+    stream = nullptr;
+  } else {
+    stream = reinterpret_cast<hip::Stream*>(streamHandle);
+    device = stream->GetDevice();
+  }
+
+  return hipSuccess;
+}
+
+// KFD interleaves gfx1250 mask bits across XCCs. Count only bits in the physical range.
+static inline unsigned countClusterUnits(const amd::device::Info& info,
+                                         const std::vector<uint32_t>& mask,
+                                         std::vector<int>& enabled) {
+  const auto& global = info.globalCUMask_;
+  unsigned total = 0;
+  for (unsigned bit = 0; bit < info.maxPhysicalComputeUnits_; ++bit) {
+    const unsigned word = bit / 32;
+    if (word >= mask.size() || (!global.empty() && word >= global.size())) break;
+    const uint32_t bits = global.empty() ? mask[word] : mask[word] & global[word];
+    if (bits & (1u << (bit % 32))) {
+      ++enabled[bit % enabled.size()];
+      ++total;
+    }
+  }
+  return total;
+}
+
+// A zero cluster size requests the maximum potential size instead of an active cluster count.
+static inline int clusterOccupancy(const amd::Device& device, const hip::Stream* stream,
+                                   int size = 0, int blocks = 0) {
+  const auto& info = device.info();
+  const int engines = static_cast<int>(info.numberOfShaderEngines_);
+  if (!engines) return 0;
+  const auto perSE = [size, blocks](int units) {
+    // Each block needs a distinct WGP. gfx1250 allows at most 15 clusters per SE.
+    return !size || units < size ? 0 : std::min(15, blocks * units / size);
+  };
+  const int full = size ? perSE(info.maxComputeUnits_ / engines) * engines : info.clusterMaxSize_;
+  const auto& global = info.globalCUMask_;
+  const auto& mask = stream && !stream->GetCUMask().empty() ? stream->GetCUMask() : global;
+  if (mask.empty()) return full;
+
+  const int xccs = info.numberOfXccs_;
+  const bool paired = device.isa().versionMajor() == 12 && device.isa().versionMinor() == 5 &&
+                      engines == 2 * xccs;
+  std::vector<int> enabled(paired ? xccs : 1, 0);
+  unsigned total = countClusterUnits(info, mask, enabled);
+  // Queue creation falls back to the global mask for an empty intersection.
+  if (!total && !global.empty()) total = countClusterUnits(info, global, enabled);
+  if (total == info.maxPhysicalComputeUnits_) return full;
+
+  // CLR lacks per-array harvest counts. Bound the largest SE from below and take
+  // the minimum residency across all possible splits between the two SEs per XCC.
+  const int width = paired ? 2 : engines;
+  int result = 0;
+  for (int n : enabled) {
+    const int guaranteed = (n + width - 1) / width;
+    if (!size) {
+      result = std::max(result, std::min(full, guaranteed));
+    } else if (paired) {
+      int lower = perSE(n);
+      for (int left = 1; left <= n / 2; ++left) {
+        lower = std::min(lower, perSE(left) + perSE(n - left));
+      }
+      result += lower;
+    } else {
+      // Unknown topology: only one SE is guaranteed to have this many units.
+      result = perSE(size == 1 ? n : guaranteed);
+    }
+  }
+  return result;
+}
+
+// ================================================================================================
 // conversion routines between float and half precision
 static inline std::uint32_t f32_as_u32(float f) {
   union {
@@ -870,9 +965,13 @@ hipError_t hipOccupancyMaxPotentialClusterSize(int* clusterSize, const void* f,
                                                const hipLaunchConfig_t* config) {
   HIP_INIT_API(hipOccupancyMaxPotentialClusterSize, clusterSize, f, config);
 
-  const amd::Device& device = *hip::getCurrentDevice()->devices()[0];
-  hipFunction_t func;
-  hipError_t hip_error = PlatformState::Instance().StatCO().GetFunc(&func, f, ihipGetDevice());
+  hip::Device* target;
+  const hip::Stream* stream;
+  HIP_RETURN_ONFAIL(
+      hip_impl::resolveClusterOccupancyDeviceAndStream(config, clusterSize, target, stream));
+  const amd::Device& device = *target->devices()[0];
+  hipFunction_t func = nullptr;
+  hipError_t hip_error = PlatformState::Instance().StatCO().GetFunc(&func, f, target->deviceId());
   const amd::device::Info& deviceInfo = device.info();
 
   *clusterSize = 0;
@@ -902,10 +1001,7 @@ hipError_t hipOccupancyMaxPotentialClusterSize(int* clusterSize, const void* f,
     HIP_RETURN(hipErrorInvalidValue);
   }
 
-  // 1 per CU (the result is the number CUs on the smallest Shader Engine of the design)
-  // Note that for devices not supporting clustered launches, clusterSize would be set
-  // to one
-  *clusterSize = device.info().clusterMaxSize_;
+  *clusterSize = hip_impl::clusterOccupancy(device, stream);
   HIP_RETURN(hipSuccess);
 }
 
@@ -966,9 +1062,13 @@ hipError_t hipOccupancyMaxActiveClusters(int* numClusters, const void* f,
   HIP_INIT_API(hipOccupancyMaxActiveClusters, numClusters, f, config);
   dim3 clusterDim;
   int totalClusterSize;
-  const amd::Device& device = *hip::getCurrentDevice()->devices()[0];
-  hipFunction_t func;
-  hipError_t hip_error = PlatformState::Instance().StatCO().GetFunc(&func, f, ihipGetDevice());
+  hip::Device* target;
+  const hip::Stream* stream;
+  HIP_RETURN_ONFAIL(
+      hip_impl::resolveClusterOccupancyDeviceAndStream(config, numClusters, target, stream));
+  const amd::Device& device = *target->devices()[0];
+  hipFunction_t func = nullptr;
+  hipError_t hip_error = PlatformState::Instance().StatCO().GetFunc(&func, f, target->deviceId());
   const amd::device::Info& deviceInfo = device.info();
   if ((hip_error != hipSuccess) || (func == nullptr)) {
     HIP_RETURN(hipErrorInvalidDeviceFunction);
@@ -1017,13 +1117,7 @@ hipError_t hipOccupancyMaxActiveClusters(int* numClusters, const void* f,
       blockDim.x * blockDim.y * blockDim.z, config->dynamicSmemBytes, false);
 
   if (hip_error == hipSuccess) {
-    // a maximum of 15 total clusters in flight per shader engine are possible (gfx1250)
-    static constexpr int MaxClustersPerSE = 15;
-    int computeUnitsPerSE = deviceInfo.maxComputeUnits_ / deviceInfo.numberOfShaderEngines_;
-    int clustersPerSE = (numBlocks * computeUnitsPerSE) / totalClusterSize;
-
-    clustersPerSE = std::min(clustersPerSE, MaxClustersPerSE);
-    *numClusters = clustersPerSE * deviceInfo.numberOfShaderEngines_;
+    *numClusters = hip_impl::clusterOccupancy(device, stream, totalClusterSize, numBlocks);
   }
 
   HIP_RETURN(hip_error);

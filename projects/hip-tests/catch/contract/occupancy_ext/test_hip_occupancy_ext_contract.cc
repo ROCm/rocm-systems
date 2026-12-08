@@ -5,6 +5,11 @@
  */
 
 #include <cstddef>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <contract_cleanup.hh>
 
 #include <hip/hip_runtime_api.h>
 #include <hip_test_common.hh>
@@ -120,5 +125,198 @@ HIP_TEST_CASE(Contract_OccupancyExt_HipOccupancyMaxPotentialClusterSize_ClusterQ
   int num_clusters = -1;
   HIP_CHECK(hipOccupancyMaxActiveClusters(&num_clusters, kernel, &config));
   REQUIRE(num_clusters >= 0);
+}
+
+namespace {
+struct ClusterQuery {
+  hipLaunchAttribute attr{};
+  hipLaunchConfig_t config{};
+  const void* kernel = reinterpret_cast<const void*>(&OccupancyExtKernel);
+
+  ClusterQuery() {
+    attr.id = hipLaunchAttributeClusterDimension;
+    attr.val.clusterDim.x = 4;
+    attr.val.clusterDim.y = attr.val.clusterDim.z = 1;
+    config.gridDim = dim3(1024);
+    config.blockDim = dim3(128);
+    config.attrs = &attr;
+    config.numAttrs = 1;
+  }
+
+  std::pair<int, int> Query(hipStream_t stream) {
+    config.stream = stream;
+    int size = -1, active = -1;
+    HIP_CHECK(hipOccupancyMaxPotentialClusterSize(&size, kernel, &config));
+    HIP_CHECK(hipOccupancyMaxActiveClusters(&active, kernel, &config));
+    return {size, active};
+  }
+};
+
+void RequireUnmaskedEnvironment() {
+  if (!TestContext::getEnvVar("ROC_GLOBAL_CU_MASK").empty() ||
+      !TestContext::getEnvVar("HSA_CU_MASK").empty()) {
+    HIP_SKIP_TEST("An external CU mask can change the effective stream mask.");
+  }
+}
+
+int ClusterDevice() {
+  int device = 0;
+  HIP_CHECK(hipGetDevice(&device));
+  hipDeviceProp_t props{};
+  HIP_CHECK(hipGetDeviceProperties(&props, device));
+  if (!props.clusterLaunch) HIP_SKIP_TEST("Cluster launch is unavailable.");
+  return device;
+}
+}  // namespace
+
+// @asserts: hipOccupancyMaxActiveClusters - both cluster queries reject null arguments and invalid streams
+HIP_TEST_CASE(Contract_OccupancyExt_HipOccupancyMaxActiveClusters_Stream_InvalidArguments) {
+  ClusterQuery q;
+  hipStream_t stale = nullptr;
+  HIP_CHECK(hipStreamCreate(&stale));
+  HIP_CHECK(hipStreamDestroy(stale));
+  for (auto query : {hipOccupancyMaxActiveClusters, hipOccupancyMaxPotentialClusterSize}) {
+    int out = -1;
+    q.config.stream = nullptr;
+    HIP_CHECK_ERROR(query(nullptr, q.kernel, &q.config), hipErrorInvalidValue);
+    HIP_CHECK_ERROR(query(&out, q.kernel, nullptr), hipErrorInvalidValue);
+    q.config.stream = stale;
+    HIP_CHECK_ERROR(query(&out, q.kernel, &q.config), hipErrorInvalidHandle);
+  }
+}
+
+// @asserts: hipOccupancyMaxPotentialClusterSize - both queries agree for default and unrestricted streams
+HIP_TEST_CASE(Contract_OccupancyExt_HipOccupancyMaxPotentialClusterSize_Stream_Defaults) {
+  hip::contract::ContractCleanup cleanup;
+  ClusterDevice();
+  ClusterQuery q;
+  const auto baseline = q.Query(nullptr);
+  REQUIRE(q.Query(hipStreamLegacy) == baseline);
+  REQUIRE(q.Query(hipStreamPerThread) == baseline);
+  hipStream_t stream = nullptr;
+  HIP_CHECK(hipStreamCreate(&stream));
+  cleanup.Add([stream] { (void)hipStreamDestroy(stream); });
+  REQUIRE(q.Query(stream) == baseline);
+}
+
+// @asserts: hipOccupancyMaxPotentialClusterSize - both queries retain the stream device without changing the caller's device
+HIP_TEST_CASE(Contract_OccupancyExt_HipOccupancyMaxPotentialClusterSize_Stream_OwningDevice) {
+  hip::contract::ContractCleanup cleanup;
+  RequireUnmaskedEnvironment();
+  const int owner = ClusterDevice();
+  int count = 0;
+  HIP_CHECK(hipGetDeviceCount(&count));
+  hipStream_t stream = nullptr;
+  HIP_CHECK(hipStreamCreate(&stream));
+  cleanup.Add([stream] { (void)hipStreamDestroy(stream); });
+  // Identical GPUs can give the same default answer even if the stream is ignored.
+  hipDeviceProp_t props{};
+  HIP_CHECK(hipGetDeviceProperties(&props, owner));
+  std::vector<uint32_t> mask((props.multiProcessorCount + 31) / 32, 0);
+  mask[0] = 0x3;  // Too few units for the four-block cluster.
+  hipStream_t masked = nullptr;
+  HIP_CHECK(hipExtStreamCreateWithCUMask(&masked, mask.size(), mask.data()));
+  cleanup.Add([masked] { (void)hipStreamDestroy(masked); });
+  cleanup.Add([owner] { (void)hipSetDevice(owner); });
+
+  ClusterQuery q;
+  const auto baseline = q.Query(nullptr);
+  const auto restricted = q.Query(masked);
+  REQUIRE(restricted.first < baseline.first);
+  REQUIRE(restricted.second == 0);
+  REQUIRE(baseline.second > 0);
+
+  if (count < 2) HIP_SKIP_TEST("Requires two devices.");
+  const int other = (owner + 1) % count;
+  HIP_CHECK(hipSetDevice(other));
+  REQUIRE(q.Query(stream) == baseline);
+  REQUIRE(q.Query(masked) == restricted);
+  int current = -1;
+  HIP_CHECK(hipGetDevice(&current));
+  REQUIRE(current == other);
+}
+
+// @asserts: hipOccupancyMaxActiveClusters - equal-sized masks can admit different cluster sizes and active counts
+HIP_TEST_CASE(Contract_OccupancyExt_HipOccupancyMaxActiveClusters_Stream_DistributedMask) {
+  RequireUnmaskedEnvironment();
+  hip::contract::ContractCleanup cleanup;
+  const int device = ClusterDevice();
+  int xccs = 0;
+  HIP_CHECK(hipDeviceGetAttribute(&xccs, hipDeviceAttributeNumberOfXccs, device));
+  hipDeviceProp_t props{};
+  HIP_CHECK(hipGetDeviceProperties(&props, device));
+  if (xccs < 4 || std::string(props.gcnArchName).find("gfx1250") != 0) {
+    HIP_SKIP_TEST("Requires gfx1250 with at least four interleaved XCCs.");
+  }
+  ClusterQuery q;
+  const auto full = q.Query(nullptr);
+  REQUIRE(full.first >= 4);
+  REQUIRE(full.second > 0);
+
+  // Eight consecutive bits select at most two WGPs per XCC on this topology.
+  std::vector<uint32_t> mask((props.multiProcessorCount + 31) / 32, 0);
+  mask[0] = 0xff;
+  hipStream_t stream = nullptr;
+  HIP_CHECK(hipExtStreamCreateWithCUMask(&stream, mask.size(), mask.data()));
+  cleanup.Add([stream] { (void)hipStreamDestroy(stream); });
+  const auto restricted = q.Query(stream);
+  REQUIRE(restricted.first > 0);
+  REQUIRE(restricted.first <= (8 + xccs - 1) / xccs);
+  REQUIRE(restricted.second == 0);
+
+  // A mask with eight units on a single two-SE XCC can host a four-block cluster.
+  if (props.multiProcessorCount >= 8 * xccs) {
+    mask[0] = 0;
+    for (int i = 0; i < 8; ++i) {
+      const int bit = i * xccs;
+      mask[bit / 32] |= 1u << (bit % 32);
+    }
+    hipStream_t concentrated = nullptr;
+    HIP_CHECK(hipExtStreamCreateWithCUMask(&concentrated, mask.size(), mask.data()));
+    cleanup.Add([concentrated] { (void)hipStreamDestroy(concentrated); });
+    const auto available = q.Query(concentrated);
+    REQUIRE(available.first >= 4);
+    REQUIRE(available.first <= 8);
+    REQUIRE(available.second > 0);
+    REQUIRE(available.second <= full.second);
+  }
+}
+
+// @asserts: hipOccupancyMaxActiveClusters - both queries honor execution-context resources and reject detached streams
+HIP_TEST_CASE(Contract_OccupancyExt_HipOccupancyMaxActiveClusters_Stream_ExecutionContext) {
+  RequireUnmaskedEnvironment();
+  const int device = ClusterDevice();
+  hipExecutionCtx_t ctx = nullptr;
+  hip::contract::ContractCleanup cleanup;
+  hipDevResource all{}, part{}, remainder{};
+  unsigned groups = 1;
+  const auto supported = [](hipError_t status) {
+    if (status == hipErrorNotSupported) HIP_SKIP_TEST("Execution contexts are unavailable.");
+    HIP_CHECK(status);
+  };
+  supported(hipDeviceGetDevResource(device, &all, hipDevResourceTypeSm));
+  supported(hipDevSmResourceSplitByCount(&part, &groups, &all, &remainder, 0, 1));
+  if (!groups || part.sm.smCount >= 4) HIP_SKIP_TEST("Requires a partition below four units.");
+  hipDevResourceDesc_t desc{};
+  supported(hipDevResourceGenerateDesc(&desc, &part, 1));
+  supported(hipGreenCtxCreate(&ctx, desc, device, 0));
+  cleanup.Add([&ctx] {
+    if (ctx) (void)hipExecutionCtxDestroy(ctx);
+  });
+  hipStream_t stream = nullptr;
+  supported(hipExecutionCtxStreamCreate(&stream, ctx, hipStreamNonBlocking, 0));
+  cleanup.Add([stream] { (void)hipStreamDestroy(stream); });
+
+  ClusterQuery q;
+  const auto restricted = q.Query(stream);
+  REQUIRE(restricted.first > 0);
+  REQUIRE(restricted.first <= part.sm.smCount);
+  REQUIRE(restricted.second == 0);
+  HIP_CHECK(hipExecutionCtxDestroy(ctx));
+  ctx = nullptr;
+  int out = -1;
+  HIP_CHECK_ERROR(hipOccupancyMaxActiveClusters(&out, q.kernel, &q.config), hipErrorStreamDetached);
+  HIP_CHECK_ERROR(hipOccupancyMaxPotentialClusterSize(&out, q.kernel, &q.config),
+                  hipErrorStreamDetached);
 }
 #endif  // HT_AMD

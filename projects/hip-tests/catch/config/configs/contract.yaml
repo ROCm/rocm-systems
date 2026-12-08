@@ -672,6 +672,21 @@ contract:
   Contract_OccupancyExt_HipOccupancyMaxPotentialClusterSize_ClusterQueries_CapabilityGatedRange:
     <<: *level_0
     tags: [occupancy_ext, P0]
+  Contract_OccupancyExt_HipOccupancyMaxActiveClusters_Stream_InvalidArguments:
+    <<: *level_0
+    tags: [occupancy_ext, P0]
+  Contract_OccupancyExt_HipOccupancyMaxPotentialClusterSize_Stream_Defaults:
+    <<: *level_0
+    tags: [occupancy_ext, P0]
+  Contract_OccupancyExt_HipOccupancyMaxPotentialClusterSize_Stream_OwningDevice:
+    <<: *level_0
+    tags: [occupancy_ext, P0]
+  Contract_OccupancyExt_HipOccupancyMaxActiveClusters_Stream_DistributedMask:
+    <<: *level_0
+    tags: [occupancy_ext, P0]
+  Contract_OccupancyExt_HipOccupancyMaxActiveClusters_Stream_ExecutionContext:
+    <<: *level_0
+    tags: [occupancy_ext, P0]
   Contract_OccupancyVariable_HipOccupancyMaxPotentialBlockSizeWithFlags_NvidiaUnsupported_IsSkipped:
     <<: *level_0
     tags: [occupancy_variable, P0]

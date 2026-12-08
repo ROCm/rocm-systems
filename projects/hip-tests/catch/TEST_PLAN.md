@@ -13,8 +13,8 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 
 | Tier | Cases | Tagged | Missing `@asserts` |
 |---|---:|---:|---:|
-| `contract` | 657 | 657 | 0 |
-| **total** | **657** | **657** | **0** |
+| `contract` | 662 | 662 | 0 |
+| **total** | **662** | **662** | **0** |
 
 ## Tier: `contract`
 
@@ -1003,14 +1003,19 @@ Each row is one `HIP_TEST_CASE`. The API and invariant come from the `// @assert
 | `Contract_Occupancy_HipOccupancyMaxActiveBlocksPerMultiprocessor_Default_ReturnsNonNegativeValue` | hipOccupancyMaxActiveBlocksPerMultiprocessor | reports a non-negative active-block count for a kernel |
 | `Contract_Occupancy_HipOccupancyMaxPotentialBlockSize_Default_ReturnsUsableValues` | hipOccupancyMaxPotentialBlockSize | suggests a non-negative min grid size and a positive block size for a kernel |
 
-### `occupancy_ext` (4 cases)
+### `occupancy_ext` (9 cases)
 
 | Case | API | Asserts |
 |---|---|---|
 | `Contract_OccupancyExt_HipOccupancyMaxActiveBlocksPerMultiprocessorWithFlags_Default_DefaultMatchesPlain` | hipOccupancyMaxActiveBlocksPerMultiprocessorWithFlags | the default-flags query returns the same block count as the non-flags query |
 | `Contract_OccupancyExt_HipOccupancyMaxActiveBlocksPerMultiprocessorWithFlags_Default_DisableCachingOverrideSucceeds` | hipOccupancyMaxActiveBlocksPerMultiprocessorWithFlags | the disable-caching-override flag is accepted and yields a non-negative block count |
 | `Contract_OccupancyExt_HipOccupancyMaxActiveBlocksPerMultiprocessorWithFlags_Default_RejectsInvalidInputs` | hipOccupancyMaxActiveBlocksPerMultiprocessorWithFlags | rejects a null output pointer and an invalid flag value with hipErrorInvalidValue |
+| `Contract_OccupancyExt_HipOccupancyMaxActiveClusters_Stream_DistributedMask` | hipOccupancyMaxActiveClusters | equal-sized masks can admit different cluster sizes and active counts |
+| `Contract_OccupancyExt_HipOccupancyMaxActiveClusters_Stream_ExecutionContext` | hipOccupancyMaxActiveClusters | both queries honor execution-context resources and reject detached streams |
+| `Contract_OccupancyExt_HipOccupancyMaxActiveClusters_Stream_InvalidArguments` | hipOccupancyMaxActiveClusters | both cluster queries reject null arguments and invalid streams |
 | `Contract_OccupancyExt_HipOccupancyMaxPotentialClusterSize_ClusterQueries_CapabilityGatedRange` | hipOccupancyMaxPotentialClusterSize | on cluster-capable devices the cluster-occupancy queries report a usable range (size >= 1, active clusters >= 0) |
+| `Contract_OccupancyExt_HipOccupancyMaxPotentialClusterSize_Stream_Defaults` | hipOccupancyMaxPotentialClusterSize | both queries agree for default and unrestricted streams |
+| `Contract_OccupancyExt_HipOccupancyMaxPotentialClusterSize_Stream_OwningDevice` | hipOccupancyMaxPotentialClusterSize | both queries retain the stream device without changing the caller's device |
 
 ### `occupancy_variable` (6 cases)
 

@@ -8177,26 +8177,42 @@ hipError_t hipOccupancyMaxPotentialBlockSize(int* gridSize, int* blockSize, cons
 hipError_t hipOccupancyAvailableDynamicSMemPerBlock(size_t* dynamicSmemSize, const void* f,
                                                     int numBlocks, int blockSize);
 /**
- * @brief determines the amount of active kernel clusters can co-exist at the same time in a device
+ * @brief Returns the number of clusters that can be resident concurrently.
  *
- * @param [out] numClusters the amount of clusters
- * @param [in]  f           kernel function for which occupancy is calculated
- * @param [in]  config      pointer to the kernel launch configuration structure
+ * The query uses the device and CU mask of the stream in @p config. A null or legacy stream
+ * uses the current device. All blocks of a cluster must fit on one shader engine.
+ * For masked streams the result may be conservative when exact placement is unknown.
  *
- * @returns #hipSuccess, #hipErrorInvalidDeviceFunction, hipErrorInvalidClusterSize,
- *          #hipErrorInvalidValue
+ * @param [out] numClusters Number of active clusters, or zero if no cluster fits.
+ * @param [in] f Kernel function for which occupancy is calculated.
+ * @param [in] config Launch configuration, including the stream.
+ *
+ * @retval #hipSuccess The query completed successfully.
+ * @retval #hipErrorInvalidValue The output pointer or @p config is null, or the block size is invalid.
+ * @retval #hipErrorInvalidHandle The stream handle is invalid.
+ * @retval #hipErrorStreamDetached The stream is detached from its execution context.
+ * @retval #hipErrorInvalidDeviceFunction The kernel is unavailable on the selected device.
+ * @retval #hipErrorInvalidClusterSize The cluster configuration is invalid for the device.
  */
 hipError_t hipOccupancyMaxActiveClusters(int* numClusters, const void* f,
                                          const hipLaunchConfig_t* config);
 /**
- * @brief returns the maximum cluster size (in number of blocks) that can run on the device
+ * @brief Returns the maximum number of blocks in a single cluster.
  *
- * @param [out] clusterSize the maximum cluster size
- * @param [in]  f           kernel function for which occupancy is calculated
- * @param [in]  config      pointer to the kernel launch configuration structure
+ * The query uses the device and CU mask of the stream in @p config. A null or legacy stream
+ * uses the current device. All blocks of a cluster must fit on one shader engine.
+ * For masked streams the result may be conservative when exact placement is unknown.
  *
- * @returns #hipSuccess, #hipErrorInvalidDeviceFunction, hipErrorInvalidClusterSize,
- *          #hipErrorInvalidValue
+ * @param [out] clusterSize Maximum cluster size in blocks, or zero if no block fits.
+ * @param [in] f Kernel function for which occupancy is calculated.
+ * @param [in] config Launch configuration, including the stream.
+ *
+ * @retval #hipSuccess The query completed successfully.
+ * @retval #hipErrorInvalidValue The output pointer or @p config is null, or the block size is invalid.
+ * @retval #hipErrorInvalidHandle The stream handle is invalid.
+ * @retval #hipErrorStreamDetached The stream is detached from its execution context.
+ * @retval #hipErrorInvalidDeviceFunction The kernel is unavailable on the selected device.
+ * @retval #hipErrorInvalidClusterSize The cluster configuration is invalid for the device.
  */
 hipError_t hipOccupancyMaxPotentialClusterSize(int* clusterSize, const void* f,
                                                const hipLaunchConfig_t* config);
