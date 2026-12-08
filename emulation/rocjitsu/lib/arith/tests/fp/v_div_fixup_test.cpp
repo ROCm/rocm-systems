@@ -487,6 +487,32 @@ TEST(CdnaDivFixup, Arithmetic) {
   check_cdna_fixup<64, 32, false>(rj_arith_v_div_fixup_f64_w32_gfx1250);
 }
 
+// gfx950 FP16 FIXUP reuses the RDNA3 numeric body but has no FP status: mode 3 is unsupported
+// even without status storage, and neither the destination nor the status changes.
+TEST(CdnaDivFixup, Gfx950HalfRejectsFpStatus) {
+  using Call64 = int (*)(uint64_t, uint64_t, uint64_t, uint32_t *const *, const uint32_t *const *,
+                         const uint32_t *const *, const uint32_t *const *, uint32_t *);
+  const Call64 calls[] = {rj_arith_v_div_fixup_f16_w64_gfx950,
+                          rj_arith_v_div_fixup_legacy_f16_w64_gfx950};
+  for (Call64 call : calls) {
+    for (bool storage : {false, true}) {
+      uint32_t a[64] = {}, b[64] = {}, c[64] = {}, d[64];
+      for (int lane = 0; lane < 64; ++lane) {
+        a[lane] = 0x3c00U;
+        d[lane] = 0xdeadbeefU;
+      }
+      const uint32_t *pa[] = {a}, *pb[] = {b}, *pc[] = {c};
+      uint32_t *pd[] = {d};
+      uint32_t status = 0x10U;
+      EXPECT_EQ(call(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, uint64_t(1) << 40, 0, pd,
+                     pa, pb, pc, storage ? &status : nullptr),
+                RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+      EXPECT_EQ(d[40], 0xdeadbeefU);
+      EXPECT_EQ(status, 0x10U);
+    }
+  }
+}
+
 // Legacy names share the inherited CDNA numerical and API contract.
 TEST(CdnaDivFixup, LegacyHalf) {
   check_cdna_fixup<16, 32, true>(rj_arith_v_div_fixup_legacy_f16_w32);

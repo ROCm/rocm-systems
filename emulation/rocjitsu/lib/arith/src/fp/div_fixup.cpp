@@ -797,6 +797,11 @@ template <typename Call, typename Mask>
 int gfx950_fixup_f16(Call call, Call fallback, uint64_t flags, Mask exec_mask, uint64_t mode,
                      uint32_t *const *d, const uint32_t *const *a, const uint32_t *const *b,
                      const uint32_t *const *c, uint32_t *trapsts) {
+  // CDNA has no FP status. Validate with empty EXEC so missing storage cannot outrank mode 3.
+  if (rocjitsu::arith::reports_fp_status(flags)) {
+    const int error = call(flags, 0, mode, nullptr, nullptr, nullptr, nullptr, nullptr);
+    return error ? error : RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS;
+  }
   const uint64_t semantics = flags & RJ_ARITH_SEMANTICS_MASK;
   const bool active_omod = (mode & RJ_ARITH_ALU_OMOD_MASK) &&
                            (flags & RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS) &&
