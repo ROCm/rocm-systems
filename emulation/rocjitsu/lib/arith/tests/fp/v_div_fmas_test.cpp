@@ -113,7 +113,7 @@ template <int Width, int Lanes, typename Call> static void check_rdna3_nan(Call 
   constexpr uint64_t quiet = Width == 32 ? 0x00400000ULL : 0x0008000000000000ULL;
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS}) {
+         {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
       for (uint64_t ieee : {uint64_t(0), RJ_ARITH_FP_IEEE_MODE}) {
         for (int operand : {0, 1, 2}) {
           Registers<8, Lanes> r;
@@ -151,13 +151,13 @@ TEST(FpDivFmasGfx950, SignalingNanAndGuards) {
     write_fp(r.v + 2, 0, 32, 0x3f800000U);
     write_fp(r.v + 4, 0, 32, 0U);
     EXPECT_EQ(rj_arith_v_div_fmas_f32_w32_gfx950(
-                  cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS |
-                      RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
+                  cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
                   1U, RJ_ARITH_ALU_OMOD_2, r.v + 6, r.v, r.v + 2, r.v + 4, 0U, nullptr),
               RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
-    EXPECT_EQ(rj_arith_v_div_fmas_f32_w32_gfx950(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL, 1U,
-                                                 0, r.v + 6, r.v, r.v + 2, r.v + 4, 0U, nullptr),
-              RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
+    EXPECT_EQ(
+        rj_arith_v_div_fmas_f32_w32_gfx950(cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS,
+                                           1U, 0, r.v + 6, r.v, r.v + 2, r.v + 4, 0U, nullptr),
+        RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS);
   }
 }
 
@@ -252,7 +252,7 @@ template <int Width, int Lanes, bool Older, typename Call> static void check_cdn
   for (uint64_t cpu : supported_cpu_levels()) {
     for (int sample = 0; sample < 64; ++sample) {
       constexpr uint64_t semantics[] = {RJ_ARITH_SEMANTICS_LOOSE,
-                                        RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_ALLOW_LOOSE,
+                                        RJ_ARITH_SEMANTICS_BIT_EXACT_BEST_EFFORT,
                                         RJ_ARITH_SEMANTICS_COMPATIBILITY};
       uint64_t flags = semantics[sample % 3] | (uint64_t(sample & 3) << 24) |
                        (sample & 4 ? RJ_ARITH_FP_FLUSH_INPUT_DENORMALS : 0) |
@@ -328,8 +328,8 @@ template <int Width, int Lanes, bool Older, typename Call> static void check_cdn
               0);
     EXPECT_EQ(read_fp(boundary.v + 6, 0, Width), 2 * hidden);
   }
-  EXPECT_EQ(call(RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL, Mask(0), 0, nullptr, nullptr, nullptr,
-                 nullptr, Mask(0), nullptr),
+  EXPECT_EQ(call(RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS, Mask(0), 0, nullptr, nullptr,
+                 nullptr, nullptr, Mask(0), nullptr),
             RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
 }
 
@@ -487,7 +487,7 @@ template <int Lanes, typename Call> static void check_omod_flushed_lane(Call cal
   using namespace rocjitsu::arith::test;
   for (uint64_t cpu : supported_cpu_levels()) {
     for (uint64_t semantics :
-         {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS}) {
+         {RJ_ARITH_SEMANTICS_COMPATIBILITY, RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT}) {
       Registers<8, Lanes> r;
       for (int lane = 0; lane < Lanes; ++lane) {
         r.v[0][lane] = lane % 32 == 19 ? 0x00800000U : 0x3f800000U;

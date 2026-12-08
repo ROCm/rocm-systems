@@ -5,6 +5,7 @@
 
 #include "scoped_temp.h"
 #include "test_paths.h"
+#include "util/log.h"
 
 #include <gtest/gtest.h>
 
@@ -458,6 +459,39 @@ TEST(VmConfigApi, InvalidArgumentsLeaveOutputsUntouched) {
   EXPECT_EQ(rj_vm_create_from_config(config.get(), RJ_VM_MODE_LOCAL, nullptr),
             ROCJITSU_STATUS_INVALID_ARGUMENT);
   rj_vm_config_destroy(nullptr);
+}
+
+TEST(VmConfigApi, ArithmeticPolicyIsLoggedOnceAtInfoAndSilentAtWarn) {
+  struct RestoreLevel {
+    util::Logger::Level saved = util::Logger::runtime_level();
+    ~RestoreLevel() { util::Logger::set_runtime_level(saved); }
+  } restore;
+  auto json = small_config(false);
+  constexpr std::string_view cus = R"({"name":"cu[0:4]","type":"compute_unit"})";
+  const auto pos = json.find(cus);
+  ASSERT_NE(pos, std::string::npos);
+  json.replace(pos, cus.size(), R"({"name":"cu[0:2]","type":"compute_unit",
+    "config":[{"key":"arithmetic_semantics","value":"bit_exact_strict"}]},
+    {"name":"cu[2:4]","type":"compute_unit",
+    "config":[{"key":"arithmetic_semantics","value":"loose"}]})");
+  for (auto level : {util::Logger::Level::WARN, util::Logger::Level::INFO}) {
+    util::Logger::set_runtime_level(level);
+    testing::internal::CaptureStderr();
+    rj_vm_t *raw = nullptr;
+    const auto status = rj_vm_create_from_string(json.c_str(), RJ_VM_MODE_DEFAULT, &raw);
+    const auto output = testing::internal::GetCapturedStderr();
+    Vm vm(raw, rj_vm_destroy);
+    ASSERT_EQ(status, ROCJITSU_STATUS_SUCCESS);
+    if (level == util::Logger::Level::WARN) {
+      EXPECT_EQ(output.find("CPU arithmetic semantics:"), std::string::npos);
+    } else {
+      const std::string message = "CPU arithmetic semantics: loose, bit_exact_strict";
+      const auto first = output.find(message);
+      ASSERT_NE(first, std::string::npos) << output;
+      EXPECT_EQ(output.find(message, first + message.size()), std::string::npos);
+      EXPECT_NE(output.find("--bit-exact"), std::string::npos);
+    }
+  }
 }
 
 } // namespace

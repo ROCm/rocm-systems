@@ -174,10 +174,6 @@ inline void execute_bf16_widen_sdwa(Inst &inst, Wavefront &wave, Unary32Function
   uint32_t *d = result;
   const uint64_t modifiers = sdwa_float_modifiers(inst);
   const uint64_t mode = modifiers ? RJ_ARITH_CVT_SDWA | modifiers : 0;
-  // Modified SDWA normalizes tiny BF16 inputs before scaling rather than flushing on input.
-  if (modifiers) {
-    flags &= ~RJ_ARITH_FP_FLUSH_INPUT_DENORMALS;
-  }
   int error = wave.wf_size() == 32 ? wave32(flags, uint32_t(exec_mask), mode, &d, &a.data)
                                    : wave64(flags, exec_mask, mode, &d, &a.data);
   if (error != RJ_ARITH_SUCCESS) {
@@ -765,7 +761,7 @@ inline void execute_mixed_fma(Wavefront &wave, FloatTernaryWave32Function wave32
   }
   const unsigned half_sources = unsigned((modifiers >> 13) & 7);
   const bool half_output = destination_bytes != 0xF;
-  // The inherited gfx10/gfx1150/gfx1250 models preserve half inputs and results.
+  // The inherited gfx10/gfx1250 models preserve half inputs and results.
   // Half outputs also preserve FP32 inputs; FP32 outputs apply their own MODE.
   const unsigned denorm32 = preserve_half_denormals && half_output ? 3u : wave.fp_denorm_mode_f32();
   const unsigned denorm16 = gfx908                    ? denorm32

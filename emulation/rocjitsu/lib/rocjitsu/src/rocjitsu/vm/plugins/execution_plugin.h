@@ -19,6 +19,7 @@
 #include "rocjitsu/vm/plugins/lds_barrier_arrival_observation.h"
 #include "rocjitsu/vm/plugins/memory_access_observation.h"
 #include "rocjitsu/vm/plugins/plugin_sink.h"
+#include "rocjitsu/vm/plugins/register_hazard_observation.h"
 #include "rocjitsu/vm/plugins/tensor_dma_issue_observation.h"
 #include "rocjitsu/vm/plugins/tensor_dma_memory_access_observation.h"
 #include "rocjitsu/vm/plugins/wavefront_state.h"
@@ -40,6 +41,15 @@ enum class BarrierKind : uint8_t {
   /// A cluster barrier or cluster trap barrier. One signal from any wave of
   /// a workgroup counts for the whole workgroup.
   Cluster,
+};
+
+/// Ordinary memory-wait findings for subscribed waves. Each conflicting access
+/// is delivered independently of the stderr warning budget. XCNT checks are separate.
+class AmdgpuRegisterHazardObserver {
+public:
+  virtual ~AmdgpuRegisterHazardObserver() = default;
+  virtual void onAmdgpuRegisterHazard(const amdgpu::RegisterHazardObservation &finding,
+                                      const amdgpu::Wavefront &wave) = 0;
 };
 
 /// Optional notification when an implicit instruction wait retires its memory producers.

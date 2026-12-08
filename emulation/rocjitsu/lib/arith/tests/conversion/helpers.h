@@ -57,10 +57,16 @@ template <int Lanes> Registers<8, Lanes> conversion_inputs(int source_width) {
       input.v[reg][lane] = random_word(random);
     }
   }
-  // Rotate edge encodings between operands so exceptional values do not always coincide.
+  // Rotate edge encodings between operands so exceptional values do not always
+  // coincide, and place them in every 16-lane group rather than only the first.
+  // Confining ties, NaNs and saturation to lanes 0-15 would let a backend whose
+  // exceptional handling is right in one lane group pass the whole suite.
   for (int reg : {0, 2, 4}) {
-    for (int lane = 0; lane < 16; ++lane) {
-      int index = (lane + reg * 3) % 16;
+    for (int lane = 0; lane < Lanes; ++lane) {
+      if (lane >= 16 && lane % 16 >= 10) {
+        continue;
+      }
+      int index = (lane + lane / 16 * 7 + reg * 3) % 16;
       if (source_width == 64) {
         input.v[reg][lane] = uint32_t(edge64[index]);
         input.v[reg + 1][lane] = uint32_t(edge64[index] >> 32);
@@ -255,11 +261,11 @@ void check_conversion(Call call, const Registers<8, Lanes> &input, Reference ref
                                                    : scenario >= 5 + int(modes.size()) ? 0
                                                    : scenario % 2                      ? 0
                                                                                        : 3);
-        int error = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL &&
+        int error = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS &&
                             (status_parameter || (exact && !status_free))
                         ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
-                    : !exact && (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||
-                                 semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL)
+                    : !exact && (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+                                 semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS)
                         ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS
                         : RJ_ARITH_SUCCESS;
         SCOPED_TRACE(::testing::Message() << cpu << '/' << semantics << '/' << scenario);
@@ -272,9 +278,10 @@ void check_conversion(Call call, const Registers<8, Lanes> &input, Reference ref
           // A nonzero sentinel detects unwanted writes when FP status is unused or reporting is
           // rejected.
           uint32_t status = 0x80000055U;
-          uint32_t *status_ptr = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL || scenario % 2
-                                     ? &status
-                                     : nullptr;
+          uint32_t *status_ptr =
+              semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS || scenario % 2
+                  ? &status
+                  : nullptr;
           ASSERT_EQ(invoke(flags, exec_mask, mode, exec_mask ? d : nullptr,
                            exec_mask ? r.v : nullptr, exec_mask ? r.v + 2 : nullptr,
                            exec_mask ? r.v + 4 : nullptr, status_ptr),
