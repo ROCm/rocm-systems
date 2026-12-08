@@ -38,8 +38,8 @@ using nccl_dda_detail::DdaFabricMaxBlocksOverride;
 // Fixed per-protocol scratch region sizes (see nccl_dda_detail::DdaFabricRegion). 0 disables a region and every tier
 // that stages through it; a message that does not fit its region falls back to the next tier. Must match on every rank.
 RCCL_PARAM(DdaFabricSimpleBufferSize, "DDA_FABRIC_SIMPLE_BUFFER_SIZE", 256LL * 1024 * 1024);
-RCCL_PARAM(DdaFabricLLBufferSize, "DDA_FABRIC_LL_BUFFER_SIZE", 8LL * 1024 * 1024);
-RCCL_PARAM(DdaFabricLL128BufferSize, "DDA_FABRIC_LL128_BUFFER_SIZE", 64LL * 1024 * 1024);
+RCCL_PARAM(DdaFabricLLBufferSize, "DDA_FABRIC_LL_BUFFER_SIZE", 256LL * 1024 * 1024);
+RCCL_PARAM(DdaFabricLL128BufferSize, "DDA_FABRIC_LL128_BUFFER_SIZE", 1152LL * 1024 * 1024);
 // RCCL_DDA_A2A_PUSH_PEER_EPOCH: 1 (default) uses epoch flags for the peer-major vector and TDM alltoall pushes, 0 the
 // one-token CAS flags (see FabricGpuBarrier::signalWaitPeer / postPeer / waitPeer). Must be the same on every rank.
 // With 0 the pushes run without drain blocks (RCCL_DDA_A2A_PUSH_PEER_DRAIN is ignored).
@@ -119,9 +119,6 @@ ncclResult_t ncclDdaFabricCommInit(ncclComm* comm) {
                                               rcclParamDdaFabricLL128BufferSize()};
   const DdaFabricRegionLayout layout = ddaFabricRegionLayout(requested);
   const size_t bytes = layout.total;
-  if (bytes == 0) {
-    return ncclSuccess;
-  }
 
   // Scratch (temp) buffer via VMM: the fabric path requires a fabric-capable
   // (cuMem) allocation so the handle can be exported across the clique. If VMM
@@ -134,6 +131,8 @@ ncclResult_t ncclDdaFabricCommInit(ncclComm* comm) {
 
   {
     // Every rank's regions must sit at the same offsets: a peer addresses this rank's scratch with its own layout.
+    // A rank with every region disabled takes part too, so a rank with regions sees the mismatch instead of waiting
+    // here for a peer that never arrives.
     std::vector<uint64_t> allSizes((size_t)nRanks * kDdaRegionCount, 0);
     for (int i = 0; i < kDdaRegionCount; ++i) {
       allSizes[(size_t)comm->rank * kDdaRegionCount + i] = layout.bytes[i];
@@ -149,6 +148,9 @@ ncclResult_t ncclDdaFabricCommInit(ncclComm* comm) {
         }
       }
     }
+  }
+  if (bytes == 0) {
+    return ncclSuccess;
   }
 
   const char* fabricMaxBlocksOverride = getenv("RCCL_DDA_FABRIC_MAXBLOCKS");
