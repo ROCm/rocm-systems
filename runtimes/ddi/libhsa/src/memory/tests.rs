@@ -512,9 +512,9 @@ fn ais_transfer_preserves_offsets_partial_reads_and_status()
                 AisOperation::Write,
             )
         },
-        ERROR
+        INVALID_ARGUMENT
     );
-    assert_eq!((copied, status), (0, -9));
+    assert_eq!((copied, status), (0, -libc::EBADF));
     drop(file);
     std::fs::remove_file(path)?;
     Ok(())
@@ -901,6 +901,34 @@ fn gpu_pool_handle_classes_are_stable() {
             handle(GpuPoolKind::Fine),
             handle(GpuPoolKind::Group),
         ]
+    );
+}
+
+#[test]
+fn allocation_limits_distinguish_regions_from_aggregate_pools() {
+    const PAGE: usize = 4096;
+    // Two unequal CPU banks share the AMD limit. A legacy allocation must
+    // fit entirely in its selected region after rounding to whole pages.
+    let banks = [2 * PAGE + 1, 3 * PAGE];
+    let aggregate = 5 * PAGE;
+    for (bank, pages) in banks.into_iter().zip([2, 3]) {
+        assert_eq!(
+            AllocationApi::Region.system_maximum(bank, aggregate, PAGE),
+            pages * PAGE
+        );
+        assert_eq!(
+            AllocationApi::Pool.system_maximum(bank, aggregate, PAGE),
+            aggregate
+        );
+    }
+    let lds = 64 * 1024;
+    assert_eq!(
+        AllocationApi::Region.gpu_maximum(GpuPoolKind::Group, lds, PAGE),
+        lds
+    );
+    assert_eq!(
+        AllocationApi::Pool.gpu_maximum(GpuPoolKind::Group, lds, PAGE),
+        0
     );
 }
 
@@ -1453,6 +1481,77 @@ fn imported_system_placement_does_not_invent_allocation_properties() {
         assert_eq!(hsa_amd_vmem_address_free(address, size), SUCCESS);
         assert_eq!(hsa_amd_vmem_handle_release(imported), SUCCESS);
         assert_eq!(hsa_amd_vmem_handle_release(original), SUCCESS);
+    }
+    assert_eq!(crate::hsa_shut_down(), SUCCESS);
+}
+
+#[test]
+#[ignore = "requires a GPU provider and isolated HSA session"]
+fn empty_cpu_bank_disables_only_the_region_while_another_bank_can_allocate() {
+    assert_eq!(crate::hsa_init(), SUCCESS);
+    {
+        let mut guard = crate::lifecycle::lock().unwrap();
+        let runtime = guard.as_mut().unwrap();
+        assert!(!runtime.agents.gpus.is_empty());
+        let pool = crate::agent::Agents::cpu_pool(0, CpuPoolKind::Fine);
+        let page = runtime.agents.host_page_size;
+        let aggregate = runtime.agents.system_alloc_max_bytes;
+        assert!(aggregate >= page);
+
+        // Model a CPU with no local bank and memory on another node. Keep
+        // the topology change private to this locked interval.
+        let original = runtime.agents.cpus[0].memory_bytes;
+        for capacity in [0, page - 1, page] {
+            runtime.agents.cpus[0].memory_bytes = capacity;
+            for (api, maximum) in [
+                (
+                    AllocationApi::Region,
+                    if capacity < page { 0 } else { page },
+                ),
+                (AllocationApi::Pool, aggregate),
+            ] {
+                let mut allowed = maximum == 0;
+                // SAFETY: Each output matches its attribute and is writable.
+                unsafe {
+                    assert_eq!(
+                        pool::memory_pool_get_info(
+                            runtime,
+                            pool,
+                            POOL_INFO_RUNTIME_ALLOC_ALLOWED,
+                            (&raw mut allowed).cast(),
+                            api
+                        ),
+                        SUCCESS
+                    );
+                    assert_eq!(allowed, maximum >= page);
+                    for (attribute, expected) in [
+                        (POOL_INFO_ALLOC_MAX_SIZE, maximum),
+                        (
+                            POOL_INFO_RUNTIME_ALLOC_GRANULE,
+                            if allowed { page } else { 0 },
+                        ),
+                        (
+                            POOL_INFO_RUNTIME_ALLOC_ALIGNMENT,
+                            if allowed { page } else { 0 },
+                        ),
+                    ] {
+                        let mut actual = usize::MAX;
+                        assert_eq!(
+                            pool::memory_pool_get_info(
+                                runtime,
+                                pool,
+                                attribute,
+                                (&raw mut actual).cast(),
+                                api
+                            ),
+                            SUCCESS
+                        );
+                        assert_eq!(actual, expected);
+                    }
+                }
+            }
+        }
+        runtime.agents.cpus[0].memory_bytes = original;
     }
     assert_eq!(crate::hsa_shut_down(), SUCCESS);
 }

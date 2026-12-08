@@ -792,6 +792,111 @@ mod tests {
     }
 
     #[test]
+    fn retirement_matches_live_owners_in_every_release_order() {
+        #[derive(Clone, Copy, PartialEq)]
+        enum Action {
+            Retire,
+            Outer,
+            Inner,
+            Leaf,
+            Lease,
+            LeaseClone,
+        }
+        use Action::{Inner, Leaf, Lease, LeaseClone, Outer, Retire};
+
+        // Select from the remaining actions in mixed radix to visit all 6!
+        // orders. The oracle tracks obligations by owner, including a cloned
+        // lease and operations released out of nesting order.
+        for mut order in 0..720 {
+            let (mut session, probes) = test_session(&[[0x62; 16]]);
+            let admission = session.admission.clone();
+            let mut outer = Some(admission.enter().unwrap());
+            let mut inner = Some(admission.enter().unwrap());
+            let mut leaf = Some(admission.enter_leaf().unwrap());
+            let mut lease = Some(admission.lease().unwrap());
+            let mut clone = lease.clone();
+            let mut pending = vec![Retire, Outer, Inner, Leaf, Lease, LeaseClone];
+            while !pending.is_empty() {
+                let index = order % pending.len();
+                order /= pending.len();
+                match pending.swap_remove(index) {
+                    Retire => session.begin_retirement().unwrap(),
+                    Outer => drop(outer.take()),
+                    Inner => drop(inner.take()),
+                    Leaf => drop(leaf.take()),
+                    Lease => drop(lease.take()),
+                    LeaseClone => drop(clone.take()),
+                }
+                let idle = pending.iter().all(|action| *action == Retire);
+                let state = if idle {
+                    assert!(matches!(session.try_close(), RetirementOutcome::Closed));
+                    SessionState::Closed
+                } else {
+                    assert!(matches!(session.try_close(), RetirementOutcome::Busy));
+                    if pending.contains(&Retire) {
+                        SessionState::Open
+                    } else {
+                        SessionState::Retiring
+                    }
+                };
+                assert_eq!(session.state().unwrap(), state);
+                assert_eq!(
+                    probes[0].shutdowns.load(Ordering::Relaxed),
+                    usize::from(idle)
+                );
+
+                // A leaf or lease keeps retirement busy without granting
+                // permission to start a nested transaction.
+                let can_enter = state == SessionState::Open
+                    || pending.contains(&Outer)
+                    || pending.contains(&Inner);
+                assert_eq!(admission.enter().is_ok(), can_enter);
+                assert_eq!(admission.enter_leaf().is_ok(), can_enter);
+                assert_eq!(admission.lease().is_ok(), can_enter);
+            }
+        }
+    }
+
+    #[test]
+    fn driver_installation_requires_matching_lifetime_and_exclusive_unused_identity() {
+        let lifetime = DriverContextLifetime::Session;
+        let make = || Shared::new(TestDriver::new([1; 16], EndpointKind::Npu, lifetime)).unwrap();
+        let rejected = |drivers, lifetime| {
+            Session::from_drivers(drivers, lifetime)
+                .err()
+                .unwrap()
+                .kind()
+        };
+        assert_eq!(
+            rejected(
+                vec![DriverInstance::Test(make())],
+                DriverContextLifetime::Process
+            ),
+            ErrorKind::InvalidArgument
+        );
+        let driver = make();
+        assert_eq!(
+            rejected(
+                vec![
+                    DriverInstance::Test(driver.clone()),
+                    DriverInstance::Test(driver.clone())
+                ],
+                lifetime
+            ),
+            ErrorKind::InvalidArgument
+        );
+        assert_eq!(
+            rejected(vec![DriverInstance::Test(driver.clone())], lifetime),
+            ErrorKind::Busy
+        );
+        drop(driver.admission().enter_leaf().unwrap());
+        assert_eq!(
+            rejected(vec![DriverInstance::Test(driver)], lifetime),
+            ErrorKind::InvalidArgument
+        );
+    }
+
+    #[test]
     fn native_failure_preserves_retiring_state_and_only_unfinished_drivers() {
         let (mut session, probes) = test_session(&[[0x63; 16], [0x64; 16]]);
         probes[1].fail_shutdown.store(true, Ordering::Relaxed);

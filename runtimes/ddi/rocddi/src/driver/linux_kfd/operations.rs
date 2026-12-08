@@ -1163,3 +1163,7 @@ mod sampling_tests {
         assert!(PcSamplingIntervalRestriction::PowerOfTwo.permits(8));
     }
 }
+
+#[cfg(test)]
+#[path = "tests/operations.rs"]
+mod tests;

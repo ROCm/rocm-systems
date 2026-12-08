@@ -11,7 +11,7 @@ pub(crate) unsafe fn memory_pool_allocate(
     size: usize,
     flags: u32,
     pointer: *mut *mut c_void,
-    invalid_pool: Status,
+    api: AllocationApi,
 ) -> Status {
     boundary(|| {
         let (
@@ -46,7 +46,10 @@ pub(crate) unsafe fn memory_pool_allocate(
                 None => return INVALID_ALLOCATION,
             };
             let cpu_pool_index = runtime.agents.decode_cpu_pool(pool).map(|(index, _)| index);
-            let (device_index, kind) = if let Some(cpu_index) = cpu_pool_index {
+            let (device_index, kind, maximum) = if let Some(cpu_index) = cpu_pool_index {
+                let Some(device_index) = runtime.agents.gpu_for_cpu(cpu_index) else {
+                    return INVALID_ALLOCATION;
+                };
                 let Some(lifetime) = runtime
                     .native_session()
                     .map(Session::driver_context_lifetime)
@@ -54,8 +57,13 @@ pub(crate) unsafe fn memory_pool_allocate(
                     return ERROR;
                 };
                 (
-                    runtime.agents.gpu_for_cpu(cpu_index),
+                    device_index,
                     cpu_pool_memory_kind(pool, lifetime, flags),
+                    api.system_maximum(
+                        runtime.agents.cpus[cpu_index].memory_bytes,
+                        runtime.agents.system_alloc_max_bytes,
+                        page,
+                    ),
                 )
             } else if let Some((index, pool_kind)) = runtime.agents.decode_gpu_pool(pool) {
                 if pool_kind == GpuPoolKind::Group {
@@ -69,31 +77,28 @@ pub(crate) unsafe fn memory_pool_allocate(
                         .endpoint
                         .host_visible_local_memory_bytes
                 });
-                (index, gpu_pool_memory_kind(pool_kind, host_visible, flags))
+                (
+                    index,
+                    gpu_pool_memory_kind(pool_kind, host_visible, flags),
+                    api.gpu_maximum(
+                        pool_kind,
+                        runtime.agents.gpu_pool_size(index, pool_kind),
+                        page,
+                    ),
+                )
             } else {
-                return invalid_pool;
-            };
-            let maximum = if let Some((index, pool_kind)) = runtime.agents.decode_gpu_pool(pool) {
-                if pool_kind == GpuPoolKind::Group {
-                    0
-                } else {
-                    runtime.agents.gpu_pool_size(index, pool_kind) & !(page - 1)
-                }
-            } else if cpu_pool_index.is_some() {
-                runtime.agents.system_alloc_max_bytes
-            } else {
-                return invalid_pool;
+                return api.invalid_handle();
             };
             if rounded > maximum {
                 return INVALID_ALLOCATION;
             }
             let owner = match pool_owner(runtime, pool) {
                 Some(owner) => owner,
-                None => return invalid_pool,
+                None => return api.invalid_handle(),
             };
             let global_flags = match pool_global_flags(runtime, pool) {
                 Some(flags) => flags,
-                None => return invalid_pool,
+                None => return api.invalid_handle(),
             };
             let permissions = if flags & ALLOC_EXECUTABLE != 0 {
                 DeviceAccess::READ | DeviceAccess::WRITE | DeviceAccess::EXECUTE
