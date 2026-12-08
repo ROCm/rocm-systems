@@ -204,7 +204,7 @@ Full documentation for amd_smi_lib is available at [https://rocm.docs.amd.com/pr
   - Clarified the energy-counter documentation in `amdsmi_gpu_metrics_t` and `amdsmi_get_energy_count()`. Socket power remains in watts and counter resolution remains in microjoules per count; public signatures, structure layouts and binary ABI are unchanged.
 
 - **Fixed GPU memory usage polling briefly pausing running GPU work**.  
-  - `amdsmi_get_gpu_memory_usage()` no longer starts a child process on every query on GPUs that do not report VRAM size through sysfs. A program that calls it there now blocks driver reloads and partition changes until it exits; set `AMDSMI_KFD_USE_ORIG_VRAM=0` to restore the per-query child process.
+  - `amdsmi_get_gpu_memory_usage()` no longer starts a child process on every query on GPUs that do not report VRAM size through sysfs, such as MI300A. A program that calls it there now blocks driver reloads and partition changes until it exits; set `AMDSMI_KFD_USE_ORIG_VRAM=0` to restore the per-query child process.
 
 - **Fixed Go bindings build, linking and GPU monitoring**.
   - Restored builds and linking without CPU-management support, prevented crashes in GPU queries and discovery, and enabled shutdown of GPU-only sessions. Systems with more than 24 GPUs retain the first 24 and report the limit.
