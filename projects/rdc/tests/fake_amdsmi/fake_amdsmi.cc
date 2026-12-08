@@ -657,10 +657,16 @@ amdsmi_status_t amdsmi_get_gpu_asic_info(amdsmi_processor_handle processor_handl
   info->device_id = 0x74a1;
   info->rev_id = 0;
   info->oam_id = p->gpu;
-  // What amd-smi reports for a GPU without an OAM ID, such as a partition other than the first.
-  if (sentinel(__func__, p)) info->oam_id = UINT32_MAX;
   info->num_of_compute_units = 304 / g_cfg.parts;
   info->target_graphics_version = 90402;
+  // What amd-smi reports for a GPU without an OAM ID, such as a partition other than the first,
+  // and for the values it cannot read.
+  if (sentinel(__func__, p)) {
+    info->oam_id = UINT32_MAX;
+    info->device_id = UINT64_MAX;
+    info->num_of_compute_units = UINT32_MAX;
+    info->target_graphics_version = UINT64_MAX;
+  }
   return AMDSMI_STATUS_SUCCESS;
 }
 

@@ -37,12 +37,14 @@
 #include <cerrno>
 #include <chrono>
 #include <cstring>
+#include <format>
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 #include <hip/hip_runtime_api.h>
 #include <memory>
 #include <optional>
 #include <stdexcept>
+#include <string>
 #include <sys/types.h>
 #include <syslog.h>
 #include <system_error>
@@ -1164,7 +1166,10 @@ TEST_F(HipFileGetStatsL3, PerGpuUuidZeroFilledOnHipError)
     const StrictMock<MSys> msys{};
 
     EXPECT_CALL(mhip, hipDeviceGetUuid(0)).WillOnce(testing::Throw(Hip::RuntimeError{hipErrorInvalidDevice}));
-    EXPECT_CALL(msys, syslog(LOG_WARNING, HasSubstr("UUID of GPU 0")));
+    EXPECT_CALL(
+        msys, syslog(LOG_WARNING,
+                     AllOf(HasSubstr("UUID of GPU 0"),
+                           HasSubstr(std::format("HIP error {}", static_cast<int>(hipErrorInvalidDevice))))));
 
     stats.getPerGpuStats(0, StatsBackend::Fastpath)->inUse = 1;
 
