@@ -51,6 +51,7 @@ typedef enum {
  */
 #define AMDSMI_MAX_MM_IP_COUNT 8                   //!< Maximum number of multimedia IP blocks
 #define AMDSMI_MAX_STRING_LENGTH 256               //!< Maximum length for string buffers
+#define AMDSMI_SHORT_STRING_LENGTH 64              //!< Length for short string buffers, with NUL
 #define AMDSMI_MAX_DEVICES 32                      //!< Maximum number of devices supported
 #define AMDSMI_MAX_CACHE_TYPES 10                  //!< Maximum number of cache types
 #define AMDSMI_MAX_ACCELERATOR_PROFILE 32          //!< Maximum number of accelerator profiles
@@ -3195,7 +3196,7 @@ typedef struct {
  * @brief NIC capability bits
  *
  * Bitmask describing what a NIC exposes. A device may set more than one bit
- * (e.g. an AMD POLLARA exposes both a firmware-control management function and
+ * (e.g. a NIC can expose both a firmware-control management function and
  * host network ports).
  *
  * @cond @tag{gpu_bm_linux} @endcond
@@ -3310,7 +3311,7 @@ typedef enum {
 typedef struct {
   uint8_t state;         //!< an amdsmi_nic_health_state_t value
   uint32_t error_count;  //!< UINT32_MAX when unavailable; real counts saturate to UINT32_MAX-1
-  char reporter[64];     //!< devlink reporter name, NUL-terminated; "" if none
+  char reporter[AMDSMI_SHORT_STRING_LENGTH];  //!< devlink reporter name, NUL-terminated; "" if none
   uint64_t reserved[4];
 } amdsmi_nic_health_t;
 
@@ -10744,8 +10745,9 @@ amdsmi_status_t amdsmi_get_nic_rdma_dev_info(amdsmi_processor_handle processor_h
  *      more statistics, the first num_stats are filled and ::AMDSMI_STATUS_INSUFFICIENT_SIZE
  *      is returned
  *
- *  @return ::amdsmi_status_t | ::AMDSMI_STATUS_SUCCESS on success, including a port with no
- *    counters (num_stats is 0), non-zero on fail.
+ *  @return ::amdsmi_status_t | ::AMDSMI_STATUS_SUCCESS on success. A port with no counters
+ *    returns ::AMDSMI_STATUS_NO_DATA on the host and ::AMDSMI_STATUS_SUCCESS with num_stats 0 on
+ *    BM Linux, non-zero on fail.
  *    ::AMDSMI_STATUS_NOT_SUPPORTED if the NIC has no RDMA port at @p rdma_port_index
  */
 amdsmi_status_t amdsmi_get_nic_rdma_port_statistics(amdsmi_processor_handle processor_handle,
@@ -10782,10 +10784,11 @@ amdsmi_status_t amdsmi_get_nic_fw_info(amdsmi_processor_handle processor_handle,
  *
  *  @platform{gpu_bm_linux}
  *
- *  @note Health and port-split are read over devlink (libnl3). Temperatures come from
- *  amdsmi_get_nic_hwmon_sensors(). A metric the NIC does not expose is reported through
- *  reserved values in its sub-struct (per-width max value), not a failed call. The call fails
- *  only when the handle is not a NIC.
+ *  @note Health and port-split are read over devlink (libnl-3). Without libnl-3 the health state
+ *  reads ::AMDSMI_NIC_HEALTH_UNSUPPORTED and both port-split fields read their maximum value.
+ *  Temperatures come from amdsmi_get_nic_hwmon_sensors(). A metric the NIC does not expose is
+ *  reported through reserved values in its sub-struct (per-width max value), not a failed call.
+ *  The call fails only when the handle is not a NIC.
  *
  *  @param[in] processor_handle NIC for which to query
  *
@@ -10847,9 +10850,10 @@ amdsmi_status_t amdsmi_get_nic_hwmon_sensors(amdsmi_processor_handle processor_h
  *      more statistics, the first num_stats are filled and ::AMDSMI_STATUS_INSUFFICIENT_SIZE
  *      is returned
  *
- *  @return ::amdsmi_status_t | ::AMDSMI_STATUS_SUCCESS on success, including a port with no
- *    statistics (num_stats is 0). ::AMDSMI_STATUS_NOT_FOUND if @p port_index is past the last
- *    port, non-zero on other failure
+ *  @return ::amdsmi_status_t | ::AMDSMI_STATUS_SUCCESS on success. A port with no statistics
+ *    returns ::AMDSMI_STATUS_NO_DATA on the host and ::AMDSMI_STATUS_SUCCESS with num_stats 0 on
+ *    BM Linux. ::AMDSMI_STATUS_NOT_FOUND if @p port_index is past the last port, non-zero on
+ *    other failure
  */
 amdsmi_status_t amdsmi_get_nic_port_statistics(amdsmi_processor_handle processor_handle,
                                                uint32_t port_index, uint32_t* num_stats,
@@ -10898,10 +10902,11 @@ typedef enum {
  *      more statistics, the first num_stats are filled and ::AMDSMI_STATUS_INSUFFICIENT_SIZE
  *      is returned
  *
- *  @return ::amdsmi_status_t | ::AMDSMI_STATUS_SUCCESS on success, including a driver with no
- *    statistics (num_stats is 0). ::AMDSMI_STATUS_NOT_FOUND if @p port_index is past the last
- *    port, ::AMDSMI_STATUS_API_FAILED if the driver's statistics could not be read, non-zero on
- *    other failure
+ *  @return ::amdsmi_status_t | ::AMDSMI_STATUS_SUCCESS on success. A driver with no statistics
+ *    returns ::AMDSMI_STATUS_NO_DATA on the host and ::AMDSMI_STATUS_SUCCESS with num_stats 0 on
+ *    BM Linux. ::AMDSMI_STATUS_NOT_FOUND if @p port_index is past the last port,
+ *    ::AMDSMI_STATUS_API_FAILED if the driver's statistics could not be read, non-zero on other
+ *    failure
  */
 amdsmi_status_t amdsmi_get_nic_vendor_statistics(amdsmi_processor_handle processor_handle,
                                                  uint32_t port_index, uint32_t* num_stats,
