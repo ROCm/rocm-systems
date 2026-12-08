@@ -6836,6 +6836,82 @@ TEST(MemoryWaitFootprintTest, Dot4DppFiltersSourceHazards) {
   }
 }
 
+// Native-DPP LDEXP and DIV_FIXUP read B and C only in lanes that write. With
+// row_shr:1 and BOUND_CTRL clear, lanes 0 and 16 of each row source nothing.
+TEST(MemoryWaitFootprintTest, NativeDppLdexpFiltersUnroutedSources) {
+  const std::vector<std::vector<uint32_t>> cases{
+      {0xd71c001e, 0x00022afa, 0xff011114}, // v_ldexp_f32_e64_dpp v30, v20, v21 row_shr:1
+      {0xd71c001e, 0x00022afa, 0xff00e414}, // same, quad_perm:[0,1,2,3]
+      {0xd71c001e, 0x00022ae9, 0xd6344714}, // same, dpp8:[7,0,1,2,3,4,5,6]
+      {0x763c2afa, 0xff011114},             // v_ldexp_f16_dpp v30, v20, v21 row_shr:1
+  };
+  for (const auto arch :
+       {rocjitsu::IsaFamily::Rdna3, rocjitsu::IsaFamily::Rdna3_5, rocjitsu::IsaFamily::Rdna4}) {
+    for (unsigned wave_size : {32u, 64u}) {
+      SCOPED_TRACE(wave_size);
+      check_vector_footprints(arch, wave_size, 32, cases);
+    }
+  }
+}
+
+// gfx1201 Wave32, full EXEC: a load pending in lane 0 or 16 of B or C must not
+// warn under row_shr:1 with BOUND_CTRL clear; identity routing reads every lane.
+TEST(MemoryWaitFootprintTest, Gfx1201NativeDppSkipsBAndCInLanesWithoutSource) {
+  GpuMemory memory("native_dpp_memory");
+  L2Cache l2("native_dpp_l2");
+  ComputeUnitCore::Config config{};
+  config.memory_wait_diagnostics = MemoryWaitDiagnostics::Warn;
+  config.arch = rocjitsu::IsaFamily::Rdna4;
+  config.num_wf_slots = 1;
+  config.sgprs_per_wf = 128;
+  config.vgprs_per_wf = 32;
+  config.lds_size_kb = 64;
+  std::unique_ptr<ComputeUnitCore> cu;
+  ASSERT_NO_FATAL_FAILURE(
+      rocjitsu::test::initialize_compute_unit(cu, "native_dpp_cu", config, &memory, &l2));
+  auto *wf = cu->dispatch_wf(0, 0x100, 104, 32, 32);
+  ASSERT_NE(wf, nullptr);
+  wf->set_exec_raw(0xffffffff);
+  auto decoder = Decoder::create(config.arch);
+  struct Case {
+    uint32_t word0, word1;
+    std::vector<uint16_t> sources;
+  };
+  const Case cases[]{
+      {0xd71c001e, 0x00022afa, {21}},     // v_ldexp_f32_e64_dpp v30, v20, v21
+      {0xd53b001e, 0x00022afa, {21}},     // v_ldexp_f16_e64_dpp v30, v20, v21
+      {0xd654001e, 0x045a2afa, {21, 22}}, // v_div_fixup_f16_e64_dpp v30, v20, v21, v22
+  };
+  for (const auto &c : cases) {
+    for (const bool identity : {false, true}) {
+      // row_shr:1 or quad_perm:[0,1,2,3], row_mask:0xf bank_mask:0xf, BOUND_CTRL clear.
+      const std::vector<uint32_t> words{c.word0, c.word1, identity ? 0xff00e414 : 0xff011114};
+      util::StringDiagnostic error;
+      auto decoded = decoder->decode_window(words, 0, error.emitter());
+      ASSERT_TRUE(decoded.succeeded()) << error.message();
+      for (const uint16_t reg : c.sources) {
+        for (const unsigned lane : {0u, 16u}) {
+          SCOPED_TRACE(::testing::Message() << decoded.value()->mnemonic() << " identity="
+                                            << identity << " v" << reg << " lane=" << lane);
+          auto &state = wf->ensure_memory_wait_scoreboard();
+          unsigned reports = 0;
+          state.bind(0x200, &reports, [](void *p, const auto &) { ++*static_cast<unsigned *>(p); });
+          state.clear();
+          state.add({state.issue(WaitCounterKind::Load),
+                     0x100,
+                     uint64_t{1} << lane,
+                     {RegClass::VGPR, reg, 1},
+                     WaitCounterKind::Load,
+                     0x1});
+          state.check_instruction(*decoded.value(), *wf);
+          EXPECT_EQ(reports, identity ? 1u : 0u);
+          state.clear();
+        }
+      }
+    }
+  }
+}
+
 TEST(MemoryWaitFootprintTest, ReverseSubtractDpp8IgnoresScalarSource) {
   rdna4::Vop3SdstEncVopDpp8MachineInst raw{};
   raw.encoding = 0x35;

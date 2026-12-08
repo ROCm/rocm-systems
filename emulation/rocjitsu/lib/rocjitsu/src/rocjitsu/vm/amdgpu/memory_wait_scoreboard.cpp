@@ -1043,11 +1043,16 @@ void MemoryWaitScoreboard::check_instruction_pending(const Instruction &inst, Wa
       (wf.cu().arch() == rocjitsu::IsaFamily::Rdna3 ||
        wf.cu().arch() == rocjitsu::IsaFamily::Rdna4);
   const Operand *routed_source = reverse_dpp ? inst.src_operand(1) : modifiers.src0;
-  // Floating DOT4 filters its non-routed source observations with its destinations.
-  const bool filtered_dot4 =
-      wf.cu().arch() == rocjitsu::IsaFamily::Rdna4 &&
-      (operation == Operation::V_DOT4_F32_BF8_BF8 || operation == Operation::V_DOT4_F32_BF8_FP8 ||
-       operation == Operation::V_DOT4_F32_FP8_BF8 || operation == Operation::V_DOT4_F32_FP8_FP8);
+  // Floating DOT4 and the native-DPP LDEXP/DIV_FIXUP routes (execute_dpp_ldexp_or_fixup)
+  // filter their non-routed source observations with their destinations.
+  const bool destination_filtered_sources =
+      (wf.cu().arch() == rocjitsu::IsaFamily::Rdna4 &&
+       (operation == Operation::V_DOT4_F32_BF8_BF8 || operation == Operation::V_DOT4_F32_BF8_FP8 ||
+        operation == Operation::V_DOT4_F32_FP8_BF8 ||
+        operation == Operation::V_DOT4_F32_FP8_FP8)) ||
+      (arch_is_rdna(wf.cu().arch()) &&
+       (operation == Operation::V_LDEXP_F16 || operation == Operation::V_LDEXP_F32 ||
+        operation == Operation::V_DIV_FIXUP_F16));
   uint64_t source_lanes = lanes;
   uint64_t src0_lanes = lanes;
   uint64_t destination_lanes = lanes;
@@ -1059,7 +1064,7 @@ void MemoryWaitScoreboard::check_instruction_pending(const Instruction &inst, Wa
                                  modifiers.inactive_uses_bound_ctrl)
             : dpp::make_dpp8_plan(wf.wf_size(), modifiers.control, modifiers.fi, wf.exec());
     destination_lanes &= plan.row_bank_mask & plan.source_write_mask;
-    if (filtered_dot4) {
+    if (destination_filtered_sources) {
       source_lanes = destination_lanes;
     }
     src0_lanes = dpp::dpp_physical_source_mask(plan, lanes, wf.wf_size());
