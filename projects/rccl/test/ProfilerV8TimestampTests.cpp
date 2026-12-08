@@ -97,8 +97,10 @@ RcclProfV8SnapshotFn loadPlugin(uint32_t cpuClock, bool gpuClockSync) {
 
 // One grouped AllReduce per rank, repeated iters times, with the stats taken before teardown.
 // Returns false when a fatal assertion already failed.
+// loopStart, when asked for, is sampled after setup so a caller can measure the iteration
+// loop alone: *before covers ncclCommInitAll, which is long enough to hide a compressed span.
 bool runGroupedAllReduce(int ranks, int iters, RcclProfV8SnapshotFn snapshot, RcclProfV8Stats* out, uint64_t* before,
-                         uint64_t* after, clockid_t clk) {
+                         uint64_t* after, clockid_t clk, uint64_t* loopStart = nullptr) {
   constexpr size_t kCount = 1024;
   std::vector<ncclComm_t> comms(ranks);
   std::vector<hipStream_t> streams(ranks);
@@ -114,6 +116,7 @@ bool runGroupedAllReduce(int ranks, int iters, RcclProfV8SnapshotFn snapshot, Rc
     EXPECT_EQ(hipStreamCreate(&streams[r]), hipSuccess);
     EXPECT_EQ(hipMalloc(&bufs[r], kCount * sizeof(float)), hipSuccess);
   }
+  if (loopStart != nullptr) *loopStart = clockNs(clk);
   for (int i = 0; i < iters; ++i) {
     EXPECT_EQ(ncclGroupStart(), ncclSuccess);
     for (int r = 0; r < ranks; ++r)
@@ -197,8 +200,8 @@ TEST(ProfilerV8Timestamp, KernelChannelEventsMapOntoSelectedCpuClock) {
     if (snapshot == nullptr) return;
 
     RcclProfV8Stats s;
-    uint64_t before = 0, after = 0;
-    ASSERT_TRUE(runGroupedAllReduce(kRanks, kIters, snapshot, &s, &before, &after, CLOCK_MONOTONIC));
+    uint64_t before = 0, after = 0, loopStart = 0;
+    ASSERT_TRUE(runGroupedAllReduce(kRanks, kIters, snapshot, &s, &before, &after, CLOCK_MONOTONIC, &loopStart));
 
     EXPECT_EQ(s.gpuClockSync, 1u) << "the plugin did not ask for gpuClockSync";
     ASSERT_GT(s.gpuEvents, 0u) << "no KernelCh events delivered, so the mapping was never exercised";
@@ -212,6 +215,15 @@ TEST(ProfilerV8Timestamp, KernelChannelEventsMapOntoSelectedCpuClock) {
         << "KernelCh tsCpu far before the collectives that produced it: not mapped onto CLOCK_MONOTONIC";
     EXPECT_LE(s.gpuMaxTs, after + slack)
         << "KernelCh tsCpu far after the collectives that produced it: not mapped onto CLOCK_MONOTONIC";
+    // Containment on its own also holds when the counter is left in raw wall_clock64() ticks:
+    // that only shrinks each event's offset from the anchor, and the 0.95-1.05 slope clamp in
+    // profilerClockCalibUpdate() rejects the correction. Requiring the span to track the loop
+    // is what fails if the hipDeviceAttributeWallClockRate scaling is dropped.
+    ASSERT_GT(s.gpuMaxTs, s.gpuMinTs) << "every KernelCh event mapped onto a single instant";
+    const uint64_t loopNs = after - loopStart;
+    EXPECT_GE(s.gpuMaxTs - s.gpuMinTs, loopNs / 2)
+        << "KernelCh span " << (s.gpuMaxTs - s.gpuMinTs) << " ns covers under half of the " << loopNs
+        << " ns iteration loop: the GPU counter was not scaled onto the CPU clock";
   });
 }
 
