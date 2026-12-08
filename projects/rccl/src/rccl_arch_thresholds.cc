@@ -475,6 +475,9 @@ static const rcclArchThresholds rcclArchThresholds_gfx1250_dpx = {
   },
   .agHierSymMinR2 = 16ULL*1024*1024,
   .agHierSymMaxR2 = kThreshUnlimited,
+  .arHierSymMinR2 = 8ULL*1024*1024,
+  .arHierSymMinR2MultiNode = 2ULL*1024*1024,
+  .arHierSymMaxR2 = kThreshUnlimited,
   // symk beats Ring from symMinR2 to 128K elements per rank: fp32 to 8M on 16 ranks, 16M on 32 and 32M on 64;
   // bf16 to 8M on 32 and 16M on 64 (DPX). Capped at 32M, the largest size measured, past 64 ranks.
   .arSymMaxR2PerRankElems = 128ULL*1024,
