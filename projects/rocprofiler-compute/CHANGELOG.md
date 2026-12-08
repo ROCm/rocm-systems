@@ -194,6 +194,11 @@ Full documentation for ROCm Compute Profiler is available at [https://rocm.docs.
 
 * Removed the `kernel` policy of `--iteration-multiplexing`. The option no longer takes a value and always spreads counters over repeated dispatches of each kernel with the same launch parameters, as it did by default.
 
+* Removed the options deprecated in ROCm 10.3:
+  * `--list-blocks` and `--list-available-metrics`. Use `--list-metrics` instead.
+  * `--roof-only`, `--bench-only`, and `--device`. Use `--roofline`, `--roofline-bench-only`, and `--roofline-device` instead.
+  * `--no-roof`. To skip roofline, select blocks with `-b` or `--set` that do not include block 4.
+
 ### Optimized
 
 * Profile mode collects only the counters that metric equations use, which can reduce the number of profiling passes.
