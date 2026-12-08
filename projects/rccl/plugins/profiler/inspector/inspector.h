@@ -20,6 +20,17 @@
 #include "version.h"
 
 #define MAX_CHANNELS                     256 // RCCL MAXCHANNELS
+// Largest value the uint8_t nChannels descriptor field can carry.
+#define DESCR_NCHANNELS_CAP              255
+
+// Number of KernelCh events to expect from an operation that advertised `reported` channels.
+// RCCL reports DESCR_NCHANNELS_CAP for any count the field cannot hold, so that value means "that
+// many or more" (plugins/profiler/README.md): take it as MAX_CHANNELS instead of an exact count, or
+// the record is released while its remaining channels are still delivering into it. Erring high
+// only delays the release. A reported 0 is the Addon sentinel for no KernelCh children and is exact.
+static inline uint32_t inspectorChannelsToExpect(uint32_t reported) {
+  return reported >= DESCR_NCHANNELS_CAP ? MAX_CHANNELS : reported;
+}
 
 // Bump when ncclProfiler_t alias changes to a new interface version.
 #define NCCL_PROFILER_INTERFACE_VERSION 8
