@@ -462,6 +462,7 @@ HIP_TEST_CASE(Unit_hipExtDynDataPrefetch_TemporalHints) {
 
 #include <hip_test_aqllog.hh>
 
+#include <algorithm>
 #include <cstdlib>
 #include <iterator>
 #include <optional>
@@ -659,26 +660,50 @@ std::string LineQueue(const std::string& line) {
   return end == std::string::npos ? std::string() : line.substr(pos, end - pos);
 }
 
-// The completion signal handle on a trace line ("0x..."), or an empty string when it is 0.
-std::string CompletionSignal(const std::string& line) {
-  constexpr char kKey[] = "completion_signal=";
-  const size_t pos = line.find(kKey);
+// Signal handles in AQL packets may carry hints in their low bits (AMD_SIGNAL_HINT_MASK):
+// completion signals do when the CP supports them, dependencies never do.
+constexpr uint64_t kSignalHintMask = 0x3F;
+
+// The hex value after |key| on a trace line, without signal hints, or nullopt.
+std::optional<uint64_t> SignalAfter(const std::string& line, const std::string& key) {
+  const size_t pos = line.find(key);
   if (pos == std::string::npos) {
-    return std::string();
+    return std::nullopt;
   }
-  const size_t begin = pos + sizeof(kKey) - 1;
-  const std::string signal = line.substr(begin, line.find(',', begin) - begin);
-  return signal == "0x0" ? std::string() : signal;
+  return std::strtoull(line.c_str() + pos + key.size(), nullptr, 16) & ~kSignalHintMask;
+}
+
+// The signals a trace line waits on: an ext dispatch's dep_signal, a barrier-AND/OR's
+// dep_signal list, or a barrier-value packet's signal.
+std::vector<uint64_t> WaitedSignals(const std::string& line) {
+  std::vector<uint64_t> signals;
+  const size_t list = line.find("dep_signal=[");
+  if (list != std::string::npos) {
+    std::istringstream stream(line.substr(list + 12, line.find(']', list) - list - 12));
+    std::string item;
+    while (std::getline(stream, item, ',')) {
+      signals.push_back(std::strtoull(item.c_str(), nullptr, 16) & ~kSignalHintMask);
+    }
+  } else if (std::optional<uint64_t> dep = SignalAfter(line, "dep_signal=")) {
+    signals.push_back(*dep);
+  } else if (std::optional<uint64_t> value = SignalAfter(line, "), signal=")) {
+    signals.push_back(*value);
+  }
+  return signals;
 }
 
 // Whether |consumer| waits on |producer|'s completion signal: in its own dep_signal, or in a
 // barrier on its queue logged between |producer| and |consumer|.
 bool WaitsOn(const std::string& log, const std::string& producer, const std::string& consumer) {
-  const std::string signal = CompletionSignal(producer);
-  if (signal.empty()) {
+  const uint64_t signal = SignalAfter(producer, "completion_signal=").value_or(0);
+  if (signal == 0) {
     return false;
   }
-  if (consumer.find("dep_signal=" + signal + ",") != std::string::npos) {
+  auto waitsOnSignal = [signal](const std::string& line) {
+    const std::vector<uint64_t> waits = WaitedSignals(line);
+    return std::find(waits.begin(), waits.end(), signal) != waits.end();
+  };
+  if (waitsOnSignal(consumer)) {
     return true;
   }
   const size_t begin = log.find(producer);
@@ -693,13 +718,7 @@ bool WaitsOn(const std::string& log, const std::string& producer, const std::str
     const bool barrier = line.find("Barrier-AND Header") != std::string::npos ||
                          line.find("Barrier-OR Header") != std::string::npos ||
                          line.find("BarrierValue Header") != std::string::npos;
-    if (!barrier || LineQueue(line) != queue) {
-      continue;
-    }
-    // The signals a barrier waits on are logged before its own completion signal.
-    const std::string waits = line.substr(0, line.find("completion_signal="));
-    if (waits.find(signal + ",") != std::string::npos ||
-        waits.find(signal + "]") != std::string::npos) {
+    if (barrier && LineQueue(line) == queue && waitsOnSignal(line)) {
       return true;
     }
   }
