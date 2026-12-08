@@ -51,12 +51,51 @@ struct AsyncFailoverState {
     std::atomic<bool> fallback_needed{false};
 };
 
-// Shared by an op and its pool task, so the task's last step doesn't touch the op.
+// Shared by an op, its pool task, and its running host function, so that none of them touches the op
+// in its last step.
 struct AsyncOffloadState {
-    std::mutex              mutex;            // Guards busy and abandoned.
-    std::condition_variable idle;             // Notified when busy clears.
-    bool                    busy{false};      // A pool task is queued or running.
-    bool                    abandoned{false}; // Submission failed; no pool task may start.
+    enum class Phase {
+        Submitting, // The op's stages are still being queued.
+        Submitted,  // Every stage is queued.
+        Abandoned,  // Submission failed. No work may start, and the caller's memory is off limits.
+    };
+
+    std::mutex              mutex;                    // Guards everything below.
+    std::condition_variable changed;                  // Notified when anything below changes.
+    bool                    busy{false};              // A pool task is queued or running.
+    unsigned                active{0};                // Host functions of the op that are running.
+    Phase                   phase{Phase::Submitting}; //
+    // Pool tasks wait for the submission to finish before they do any work, so that a failed submission
+    // leaves the file and the device buffer untouched. Only possible while wait values hold the stream
+    // for them: a host function must never wait on the submitting thread, because HIP can run it on that
+    // thread.
+    bool hold_work{false};
+};
+
+class AsyncOp;
+
+/// @brief Marks a host function as running on an op, for as long as it touches the op or the caller's
+///        memory. Construction waits for the op's pool task, if it has one.
+class AsyncCallback {
+public:
+    explicit AsyncCallback(AsyncOp &op);
+    ~AsyncCallback();
+
+    AsyncCallback(const AsyncCallback &)            = delete;
+    AsyncCallback &operator=(const AsyncCallback &) = delete;
+    AsyncCallback(AsyncCallback &&)                 = delete;
+    AsyncCallback &operator=(AsyncCallback &&)      = delete;
+
+    /// @return False if the op was abandoned. The host function must then leave the op's results and the
+    ///         caller's memory alone.
+    bool live() const
+    {
+        return is_live;
+    }
+
+private:
+    std::shared_ptr<AsyncOffloadState> state;
+    bool                               is_live;
 };
 
 class AsyncOp {
@@ -88,16 +127,18 @@ public:
     ///        its file, and hipFile's own buffers, never memory the caller passed in.
     using Work = void (*)(AsyncOp *);
 
-    /// @brief Wait for the op's pool task, if it has one. Every host function of an op calls this before
-    ///        it reads or writes the op.
-    /// @return False if the op was abandoned. The host function must then leave the op's results and the
-    ///         caller's memory alone.
+    /// @brief Wait for the op's pool task, if it has one.
+    /// @return False if the op was abandoned.
     bool join();
 
     /// @brief Run work on the async pool, then release the stream wait that follows this host function.
-    ///        An offloading host function calls this exactly once, after join().
+    ///        An offloading host function calls this exactly once, while it holds an AsyncCallback.
     /// @param work Null releases the stream at once, as does an abandoned op.
     void offload(Work work);
+
+    /// @brief Tell the op that all of its stages are queued. Pool tasks that were waiting for the
+    ///        submission to finish start their work.
+    void markSubmitted();
 
     /// @brief Queue a host function that offloads work, followed by something that holds the stream
     ///        until that work finishes: a wait value on the stream's signal slot, or a host function
@@ -107,11 +148,14 @@ public:
     /// @note The caller must hold the stream's lock.
     void enqueueOffload(void (*fn)(void *), void *fn_arg);
 
-    /// @brief Stop an op whose submission failed. Once this returns, none of its pool tasks is running
-    ///        and none will start.
+    /// @brief Stop an op whose submission failed. Once this returns, none of its pool tasks or host
+    ///        functions is running, none will do any work, and its copy kernels that haven't started
+    ///        will do nothing.
     void abandon();
 
 private:
+    friend class AsyncCallback;
+
     uint64_t *const                          signal_slot; // The stream's slot, or null. The stream owns it.
     const std::shared_ptr<AsyncOffloadState> offload_state;
 };

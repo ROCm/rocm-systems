@@ -327,9 +327,12 @@ Fallback::enqueueAsyncIo(IoType type, std::shared_ptr<IFile> file, std::shared_p
         }
         op->committed = true;
         Context<Hip>::get()->hipLaunchHostFunc(op->stream->getHipStream(), async_io_cleanup, op.get());
+        op->markSubmitted();
     }
     catch (...) {
-        // The op can't complete. Stop it, so that the stages already queued leave the caller's memory alone.
+        // The op can't complete. Stop it, so that the stages already queued do no IO and leave the
+        // caller's memory alone. On a stream held by wait values, no file IO has started yet. On other
+        // streams, the chunks that ran before the failure have already been transferred.
         op->abandon();
         // If something threw, still try to enqueue cleanup function
         try {
@@ -347,18 +350,6 @@ void
 Fallback::driver_state_teardown()
 {
     bounce_stream_pool.clear();
-}
-
-// Joins the op's pool task. An abandoned op is marked failed, so that its remaining host functions and
-// copy kernels do nothing.
-static bool
-joinOrFail(AsyncOpFallback *op)
-{
-    if (op->join()) {
-        return true;
-    }
-    op->bytes_transferred_internal = -hipFileInternalError;
-    return false;
 }
 
 // Reads or writes one chunk between the file and the bounce buffer. Runs on a pool thread.
@@ -413,8 +404,9 @@ extern "C" {
 void
 async_io_bind_params(void *userargs)
 {
-    auto op = static_cast<AsyncOpFallback *>(userargs);
-    if (!joinOrFail(op)) {
+    auto          op = static_cast<AsyncOpFallback *>(userargs);
+    AsyncCallback callback{*op};
+    if (!callback.live()) {
         return;
     }
     // Bind params. Will maintain same value if already bound.
@@ -438,16 +430,18 @@ async_io_bind_params(void *userargs)
 void
 async_io_cpu_copy(void *userargs)
 {
-    auto op  = static_cast<AsyncOpFallback *>(userargs);
-    bool run = joinOrFail(op) && op->bytes_transferred_internal >= 0;
+    auto          op = static_cast<AsyncOpFallback *>(userargs);
+    AsyncCallback callback{*op};
+    bool          run = callback.live() && op->bytes_transferred_internal >= 0;
     op->offload(run ? cpuCopyWork : nullptr);
 }
 
 void
 async_io_advance(void *userargs)
 {
-    auto op = static_cast<AsyncOpFallback *>(userargs);
-    if (!joinOrFail(op) || op->bytes_transferred_internal < 0) {
+    auto          op = static_cast<AsyncOpFallback *>(userargs);
+    AsyncCallback callback{*op};
+    if (!callback.live() || op->bytes_transferred_internal < 0) {
         return;
     }
     if (op->chunk_bytes_copied > 0) {
@@ -458,8 +452,9 @@ async_io_advance(void *userargs)
 void
 async_failover_gate(void *userargs)
 {
-    auto op = static_cast<AsyncOpFallback *>(userargs);
-    if (!joinOrFail(op)) {
+    auto          op = static_cast<AsyncOpFallback *>(userargs);
+    AsyncCallback callback{*op};
+    if (!callback.live()) {
         return;
     }
     if (op->failover && op->failover->fallback_needed) {
