@@ -124,12 +124,16 @@ template <rocjitsu::arith::Unary Op, bool QuietNan = false>
 #endif
   }
   if constexpr (Op == rocjitsu::arith::Unary::Rsq || Op == rocjitsu::arith::Unary::Sqrt) {
+    // RDNA SQRT status is classified only by the scalar loop below.
+    [[maybe_unused]] const bool simd_root =
+        !(Op == rocjitsu::arith::Unary::Sqrt && !inherited_sqrt &&
+          rocjitsu::arith::reports_fp_status(flags));
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-    if (!((flags & RJ_ARITH_FP_ROUND_MASK) && (mode & RJ_ARITH_ALU_OMOD_MASK)) &&
+    if (simd_root && !((flags & RJ_ARITH_FP_ROUND_MASK) && (mode & RJ_ARITH_ALU_OMOD_MASK)) &&
         rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
       uint32_t causes = rocjitsu::arith::root_exact_x86_64_v4(
           Op == rocjitsu::arith::Unary::Rsq, flags, exec_mask, uint32_t(mode), d[0], a[0],
-          !pre_gfx12 || (flags & RJ_ARITH_FP_IEEE_MODE), report, inherited_sqrt);
+          !pre_gfx12 || (flags & RJ_ARITH_FP_IEEE_MODE), rocjitsu::arith::reports_fp_status(flags));
       if (rocjitsu::arith::reports_fp_status(flags)) {
         *state |= causes;
       }
@@ -137,11 +141,11 @@ template <rocjitsu::arith::Unary Op, bool QuietNan = false>
     }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-    if (!((flags & RJ_ARITH_FP_ROUND_MASK) && (mode & RJ_ARITH_ALU_OMOD_MASK)) &&
+    if (simd_root && !((flags & RJ_ARITH_FP_ROUND_MASK) && (mode & RJ_ARITH_ALU_OMOD_MASK)) &&
         rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
       uint32_t causes = rocjitsu::arith::root_exact_x86_64_v3(
           Op == rocjitsu::arith::Unary::Rsq, flags, exec_mask, uint32_t(mode), d[0], a[0],
-          !pre_gfx12 || (flags & RJ_ARITH_FP_IEEE_MODE), report, inherited_sqrt);
+          !pre_gfx12 || (flags & RJ_ARITH_FP_IEEE_MODE), rocjitsu::arith::reports_fp_status(flags));
       if (rocjitsu::arith::reports_fp_status(flags)) {
         *state |= causes;
       }

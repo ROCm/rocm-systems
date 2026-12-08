@@ -114,12 +114,9 @@ template <typename V> V sqrt(V index) {
 // lanes only.
 template <bool Reciprocal, typename V>
 uint32_t run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d, const uint32_t *a,
-             bool quiet_snan, bool reporting, bool inherited_sqrt = false) {
+             bool quiet_snan, bool reporting) {
   constexpr int Lanes = sizeof(V) / sizeof(uint64_t);
-  uint32_t result[32], invalid = 0, inexact = 0;
-  const bool report_rdna_sqrt =
-      !Reciprocal && reporting && !inherited_sqrt && !(mode & RJ_ARITH_ALU_CLAMP);
-  const bool report_rdna_inexact = report_rdna_sqrt && !(mode & RJ_ARITH_ALU_OMOD_MASK);
+  uint32_t result[32], invalid = 0;
   for (int base = 0; base < 32; base += Lanes) {
     V input = load(a + base, V{});
     if (mode & RJ_ARITH_ALU_ABS_A) {
@@ -131,24 +128,16 @@ uint32_t run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d, con
     V sign = input & 0x80000000ULL, magnitude = input & 0x7fffffffULL, zero{};
     if constexpr (!Reciprocal) {
       if (reporting) {
-        if (inherited_sqrt) {
-          invalid |=
-              bits((V)(sign != 0ULL) & (V)(magnitude != 0ULL) & (V)(magnitude <= 0x7f800000ULL))
-              << base;
-        } else if (report_rdna_sqrt) {
-          V neg_invalid =
-              (V)(sign != 0ULL) & (V)(magnitude >= 0x800000ULL) & (V)(magnitude <= 0x7f800000ULL);
-          V snan = (V)(magnitude > 0x7f800000ULL) & (V)((magnitude & 0x400000ULL) == 0ULL);
-          invalid |= bits(neg_invalid | snan) << base;
-        }
+        invalid |=
+            bits((V)(sign != 0ULL) & (V)(magnitude != 0ULL) & (V)(magnitude <= 0x7f800000ULL))
+            << base;
       }
     }
     // Special-only blocks need classification/finalization, but no polynomial.
     // This depends on operand values, never on EXEC density. Mixed blocks keep SIMD.
     V value{};
     V ordinary = (V)(input >= 0x800000ULL) & (V)(input < 0x7f800000ULL);
-    uint32_t ordinary_mask = bits(ordinary);
-    if (ordinary_mask) {
+    if (bits(ordinary)) {
       V index = (input ^ 0x800000ULL) & 0xffffffULL;
       V normalized;
       if constexpr (Reciprocal) {
@@ -166,13 +155,6 @@ uint32_t run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d, con
         exponent = (normalized >> 23) + half_exponent;
       }
       value = (exponent << 23) | (normalized & 0x7fffffULL);
-      if constexpr (!Reciprocal) {
-        if (report_rdna_inexact) {
-          // For positive normal powers of four the fraction is zero and the biased exponent odd.
-          V power_of_four = (V)((magnitude & 0x00ffffffULL) == 0x00800000ULL);
-          inexact |= bits(ordinary & ~power_of_four) << base;
-        }
-      }
     }
     value = choose((V)(magnitude == 0x7f800000ULL), Reciprocal ? zero : input, value);
     value = choose((V)(sign != 0ULL), zero + 0xffc00000ULL, value);
@@ -187,8 +169,7 @@ uint32_t run(uint64_t flags, uint32_t exec_mask, uint32_t mode, uint32_t *d, con
     _mm256_maskstore_epi32(reinterpret_cast<int *>(d + lane), mask,
                            _mm256_loadu_si256(reinterpret_cast<const __m256i *>(result + lane)));
   }
-  return ((invalid & exec_mask) ? RJ_ARITH_EXCEPTION_INVALID : 0U) |
-         ((inexact & exec_mask) ? RJ_ARITH_EXCEPTION_INEXACT : 0U);
+  return (invalid & exec_mask) ? 1U : 0U;
 }
 
 } // namespace rocjitsu::arith::RJ_ARITH_IMPL_NAMESPACE::root_simd
