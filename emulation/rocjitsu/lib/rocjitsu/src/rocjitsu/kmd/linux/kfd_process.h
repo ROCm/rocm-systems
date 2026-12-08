@@ -2140,10 +2140,10 @@ private:
     const size_t replacement_begin = replacement.gpu_page_offset;
     const size_t replacement_end = replacement_begin + replacement.host_backed_bytes;
     if (replacement_begin == 0 && replacement_end == kPageSize) {
-      page.host_extents = std::vector<HostExtent>{replacement};
+      page.host_extents = {replacement};
       return;
     }
-    std::vector<HostExtent> updated;
+    decltype(page.host_extents) updated;
     updated.reserve(page.host_extents.size() + 1);
     for (const auto &extent : page.host_extents) {
       const size_t extent_begin = extent.gpu_page_offset;
@@ -2169,7 +2169,7 @@ private:
 
   static void erase_host_extent(PageTableEntry &page, size_t erased_begin, size_t erased_bytes) {
     const size_t erased_end = erased_begin + erased_bytes;
-    std::vector<HostExtent> updated;
+    decltype(page.host_extents) updated;
     updated.reserve(page.host_extents.size() + 1);
     for (const auto &extent : page.host_extents) {
       const size_t extent_begin = extent.gpu_page_offset;

@@ -7,6 +7,7 @@
 #pragma once
 
 #include "rocjitsu/vm/amdgpu/mtype.h"
+#include "util/inline_vector.h"
 
 #include <array>
 #include <atomic>
@@ -16,7 +17,6 @@
 #include <memory_resource>
 #include <thread>
 #include <unordered_map>
-#include <vector>
 
 namespace rocjitsu::amdgpu {
 
@@ -79,7 +79,7 @@ public:
         host_extents{{host_ptr, host_backed_bytes, gpu_page_offset, owner, va_owner}} {}
 
   Mtype mtype = Mtype::RW;
-  std::vector<LegacyHostExtent> host_extents;
+  util::inline_vector<LegacyHostExtent, 1> host_extents;
 
   bool operator==(const LegacyPageTableEntry &) const = default;
 };
