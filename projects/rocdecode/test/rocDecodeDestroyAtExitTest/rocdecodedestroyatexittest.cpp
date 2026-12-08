@@ -21,9 +21,10 @@ THE SOFTWARE.
 */
 
 // Regression test: a decoder destroyed from the destructor of a static object, after main()
-// returns. On Linux that destructor runs after rocDecode's internal VaContext singleton, which is
-// created by the first rocDecCreateDecoder call and so is destroyed first. The decoder must still
-// be able to make its VA teardown calls at that point and the process must exit normally.
+// returns. On Linux that destructor runs after rocDecode's internal VaContext singleton, which the
+// first rocDecGetDecoderCaps or rocDecCreateDecoder call creates (here, the rocDecGetDecoderCaps
+// call in main()), so it is destroyed first. The decoder must still be able to make its VA teardown
+// calls at that point and the process must exit normally.
 // (On Windows, rocdecode.dll is detached after the executable's static destructors, so the test
 // passes without exercising that ordering.)
 
