@@ -195,31 +195,29 @@ void IbCastReportMatchingScheme()
        IbCastIsCtsOffloadEnabled(1)? "ON":"OFF" , IbCastResolveRecvMatchingScheme(IbCastIsCtsOffloadEnabled(1)));
 }
 
-// -1: leave the libionic default, 0: send queues in host memory, 1: send queues in CMB.
-RCCL_PARAM(AinicSqCmb, "AINIC_SQ_CMB", -1);
+// 0 (default): send queues in host memory, 1: send queues in CMB, -1: leave the libionic default.
+// IONIC_SQ_CMB, when set to any value, takes over and RCCL leaves the PD alone.
+RCCL_PARAM(AinicSqCmb, "AINIC_SQ_CMB", 0);
 static int IbCastUseSqCmb = -1;
 
 void IbCastSetUseSqCmb() {
-  IbCastUseSqCmb = (int) rcclParamAinicSqCmb();
-  if (IbCastUseSqCmb != -1 && IbCastUseSqCmb != 0 && IbCastUseSqCmb != 1) {
-    WARN("NET/IB : RCCL_AINIC_SQ_CMB=%d is not -1, 0 or 1; using the libionic default", IbCastUseSqCmb);
-    IbCastUseSqCmb = -1;
-  }
-  if (IbCastUseSqCmb == -1) return;
-
+  IbCastUseSqCmb = -1;
   const char* ionicEnv = ncclGetEnv("IONIC_SQ_CMB");
-  if (ionicEnv != NULL && strlen(ionicEnv) > 0) {
-    // As libionic parses it: a number or flag characters, where bit 0 or e enables CMB and x implies e.
-    bool ionicOn = (atoi(ionicEnv) & 1) || strchr(ionicEnv, 'e') || strchr(ionicEnv, 'x');
-    if (ionicOn != (IbCastUseSqCmb == 1)) {
-      WARN("NET/IB : IONIC_SQ_CMB=%s conflicts with RCCL_AINIC_SQ_CMB=%d; IONIC_SQ_CMB takes priority", ionicEnv,
-           IbCastUseSqCmb);
-    }
-    // IONIC_SQ_CMB wins: libionic already applies it to every PD, so RCCL leaves the PD alone.
-    IbCastUseSqCmb = -1;
-    INFO(NCCL_INIT | NCCL_NET, "NET/IB : RCCL_AINIC_SQ_CMB ignored; AINIC send queues follow IONIC_SQ_CMB=%s", ionicEnv);
+  if (ionicEnv != NULL) {
+    INFO(NCCL_INIT | NCCL_NET, "NET/IB : IONIC_SQ_CMB set to %s, ignoring internal defaults", ionicEnv);
     return;
   }
+
+  int value = (int) rcclParamAinicSqCmb();
+  if (value != -1 && value != 0 && value != 1) {
+    WARN("NET/IB : RCCL_AINIC_SQ_CMB=%d is not -1, 0 or 1; using the default 0", value);
+    value = 0;
+  }
+  if (value == -1) {
+    INFO(NCCL_INIT | NCCL_NET, "NET/IB : RCCL_AINIC_SQ_CMB=-1: AINIC send queues keep the libionic default");
+    return;
+  }
+  IbCastUseSqCmb = value;
   INFO(NCCL_INIT | NCCL_NET, "NET/IB : RCCL_AINIC_SQ_CMB=%d: AINIC send queues in %s", IbCastUseSqCmb,
        IbCastUseSqCmb ? "CMB" : "host memory");
 }

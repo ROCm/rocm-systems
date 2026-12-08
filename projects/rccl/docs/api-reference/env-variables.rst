@@ -935,16 +935,17 @@ internal slot.
     * - | ``RCCL_AINIC_SQ_CMB``
         | Places the send queues of ``IB-CAST`` queue pairs in the AINIC
           controller memory buffer (CMB) or in host memory. Applies only to
-          AINIC. ``IONIC_SQ_CMB``, the libionic variable, takes priority; RCCL
-          logs a warning if the two disagree.
+          AINIC. If ``IONIC_SQ_CMB``, the libionic variable, is set to any value,
+          RCCL ignores this variable, leaves libionic's own handling in place and
+          logs that at ``INFO`` level.
         | The ``ionic_rdma`` driver can override the request through
           ``/sys/kernel/config/ionic_rdma/``: with ``sqcmb_order`` set to ``0``
           every send queue stays in host memory. Whether CMB is faster depends
           on the platform, so compare both settings with rccl-tests.
-      - | ``-1``: Keep the libionic default, which uses CMB (default).
-        | ``0``: Host memory.
+      - | ``0``: Host memory (default).
         | ``1``: CMB.
-        | Other values log a warning and are ignored.
+        | ``-1``: Keep the libionic default, which uses CMB.
+        | Other values log a warning and fall back to ``0``.
 
     * - | ``NCCL_NCHANNELS_PER_NET_PEER``
         | Sets the number of channels used per network (remote) peer.

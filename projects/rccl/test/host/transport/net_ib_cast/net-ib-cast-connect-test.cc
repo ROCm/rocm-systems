@@ -1563,8 +1563,7 @@ TEST_F(NetIbCastConnectQpMicrotest, DestroyBase_CqFailureKeepsThePdReference) {
   IbCastDevs[0].pdRefs = 0;
 }
 
-// RCCL_AINIC_SQ_CMB (-1 default, 0 off, 1 on) and IONIC_SQ_CMB, resolved once by IbCastSetUseSqCmb and
-// applied to a device's PD by IbCastInitCommDevBase. The observable is the ionic_dv_pd_set_sqcmb call.
+// RCCL_AINIC_SQ_CMB and IONIC_SQ_CMB, observed through ionic_dv_pd_set_sqcmb calls on a new PD.
 class NetIbCastConnectSqCmbMicrotest : public NetIbCastConnectQpMicrotest {
  protected:
   struct SqCmbCall {
@@ -1573,8 +1572,8 @@ class NetIbCastConnectSqCmbMicrotest : public NetIbCastConnectQpMicrotest {
   };
 
   // Resolves the two variables as IbCastInit does on AINIC; returns what it logged.
-  std::string Resolve(int64_t rccl, const char* ionic = nullptr) {
-    if (rccl != -1) Param("RCCL_AINIC_SQ_CMB", rccl);
+  std::string Resolve(std::optional<int64_t> rccl, const char* ionic = nullptr) {
+    if (rccl.has_value()) Param("RCCL_AINIC_SQ_CMB", *rccl);
     if (ionic) SetMicroEnv("IONIC_SQ_CMB", ionic);
     return InfoLog([] { IbCastSetUseSqCmb(); });
   }
@@ -1595,13 +1594,17 @@ class NetIbCastConnectSqCmbMicrotest : public NetIbCastConnectQpMicrotest {
   }
 };
 
-TEST_F(NetIbCastConnectSqCmbMicrotest, RcclVariableUnset_LeavesThePdAlone) {
-  Resolve(-1);
-  EXPECT_TRUE(InitDevice().empty());
+TEST_F(NetIbCastConnectSqCmbMicrotest, RcclVariableUnset_DefaultsToHostMemory) {
+  const std::string log = Resolve(std::nullopt);
+  EXPECT_TRUE(LogHas(log, "send queues in host memory")) << log;
+  auto calls = InitDevice();
+  ASSERT_EQ(calls.size(), 1u);
+  EXPECT_FALSE(calls[0].enable);
 }
 
-TEST_F(NetIbCastConnectSqCmbMicrotest, RcclVariableUnsetAndIonicSet_LeavesThePdAlone) {
-  Resolve(-1, "0");
+TEST_F(NetIbCastConnectSqCmbMicrotest, RcclVariableMinusOne_LeavesThePdAlone) {
+  const std::string log = Resolve(-1);
+  EXPECT_TRUE(LogHas(log, "keep the libionic default")) << log;
   EXPECT_TRUE(InitDevice().empty());
 }
 
@@ -1656,50 +1659,29 @@ TEST_F(NetIbCastConnectSqCmbMicrotest, LibionicLacksTheVerb_WarnsAndStillCreates
   IbCastDestroyBase(&a);
 }
 
-TEST_F(NetIbCastConnectSqCmbMicrotest, BothSetAndAgreeing_NoWarning) {
-  // libionic: a number whose bit 0 enables CMB, or e, or x (which implies e).
-  const std::pair<const char*, int64_t> agreements[] = {{"0", 0}, {"1", 1}, {"e", 1}, {"x", 1}, {"xw", 1}};
-  for (const auto& [ionic, rccl] : agreements) {
+TEST_F(NetIbCastConnectSqCmbMicrotest, IonicVariableSet_LeavesThePdAloneAndSaysSo) {
+  // Any value counts, including an empty one and one that disagrees with RCCL_AINIC_SQ_CMB.
+  const std::pair<const char*, std::optional<int64_t>> cases[] = {
+      {"0", std::nullopt}, {"1", std::nullopt}, {"", std::nullopt}, {"xw", std::nullopt}, {"0", 1}, {"e", 0}, {"", 1}};
+  for (const auto& [ionic, rccl] : cases) {
     const std::string log = Resolve(rccl, ionic);
-    EXPECT_FALSE(LogHas(log, "conflicts")) << ionic << ": " << log;
+    EXPECT_TRUE(LogHas(log, (std::string("IONIC_SQ_CMB set to ") + ionic + ", ignoring internal defaults").c_str()))
+        << "'" << ionic << "': " << log;
+    EXPECT_FALSE(LogHas(log, "send queues in")) << "'" << ionic << "': " << log;
+    EXPECT_TRUE(InitDevice().empty()) << "'" << ionic << "'";
   }
 }
 
-TEST_F(NetIbCastConnectSqCmbMicrotest, BothSetAndConflicting_WarnsThatIonicTakesPriority) {
-  const std::pair<const char*, int64_t> conflicts[] = {{"0", 1}, {"4", 1}, {"r", 1}, {"1", 0}, {"e", 0}, {"xw", 0}};
-  for (const auto& [ionic, rccl] : conflicts) {
-    const std::string log = Resolve(rccl, ionic);
-    EXPECT_TRUE(LogHas(log, (std::string("IONIC_SQ_CMB=") + ionic + " conflicts with RCCL_AINIC_SQ_CMB").c_str()))
-        << ionic << ": " << log;
-    EXPECT_TRUE(LogHas(log, "IONIC_SQ_CMB takes priority")) << ionic << ": " << log;
-  }
-}
-
-// IONIC_SQ_CMB is already applied by libionic to every PD it allocates; RCCL must not replace it.
-TEST_F(NetIbCastConnectSqCmbMicrotest, BothSet_LeavesThePdToIonic) {
-  const std::pair<const char*, int64_t> both[] = {{"0", 1}, {"e", 0}, {"xw", 1}, {"0", 0}};
-  for (const auto& [ionic, rccl] : both) {
-    Resolve(rccl, ionic);
-    EXPECT_TRUE(InitDevice().empty()) << ionic << " " << rccl;
-  }
-}
-
-// The documented values are -1, 0 and 1. Any other value warns and is ignored, as if unset.
-TEST_F(NetIbCastConnectSqCmbMicrotest, RcclVariableOutOfRange_WarnsAndLeavesThePdAlone) {
+// The documented values are -1, 0 and 1. Any other value warns and falls back to the default 0.
+TEST_F(NetIbCastConnectSqCmbMicrotest, RcclVariableOutOfRange_WarnsAndUsesHostMemory) {
   for (int64_t value : {2, -2}) {
     const std::string log = Resolve(value);
     EXPECT_TRUE(LogHas(log, (std::string("RCCL_AINIC_SQ_CMB=") + std::to_string(value) + " is not -1, 0 or 1").c_str()))
         << value << ": " << log;
-    EXPECT_TRUE(InitDevice().empty()) << value;
+    auto calls = InitDevice();
+    ASSERT_EQ(calls.size(), 1u) << value;
+    EXPECT_FALSE(calls[0].enable) << value;
   }
-}
-
-// When IONIC_SQ_CMB wins, RCCL must not report a placement of its own (the variable is ignored).
-TEST_F(NetIbCastConnectSqCmbMicrotest, BothSetAndConflicting_InfoDoesNotReportAnRcclPlacement) {
-  const std::string log = Resolve(1, "0");
-  EXPECT_TRUE(LogHas(log, "RCCL_AINIC_SQ_CMB ignored; AINIC send queues follow IONIC_SQ_CMB=0")) << log;
-  EXPECT_FALSE(LogHas(log, "send queues in CMB")) << log;
-  EXPECT_FALSE(LogHas(log, "send queues in host memory")) << log;
 }
 
 TEST_F(NetIbCastConnectMicrotest, MatchingScheme_FollowsOffloadSharingOooRqFailoverThenTheParam) {
