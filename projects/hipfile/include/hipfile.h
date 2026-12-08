@@ -83,6 +83,10 @@ extern "C" {
 //  LIBRARY VERSION NUMBERS
 // ***********************************************************************
 
+// This is the only place the version is set. CMakeLists.txt and
+// docs/conf.py read it from these lines, so keep each one in the form
+// #define HIPFILE_VERSION_<part> <number>.
+
 /*!
  * @brief hipFile major version number
  * @ingroup core

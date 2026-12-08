@@ -1213,7 +1213,9 @@ L2Cache::read_local_uc_words(uint64_t addr, std::span<uint32_t> dst, uint32_t vm
   while (attempted < dst.size()) {
     const uint32_t i = attempted;
     const uint64_t ea = addr + i * sizeof(uint32_t);
-    if ((i != 0 && mtypes.at(ea) != Mtype::UC) || !grant->covers(ea, sizeof(uint32_t))) {
+    // IPC promotion takes the page-table request writer before L2 maintenance.
+    // Leave any policy refresh to scalar L1 after releasing both L2 locks.
+    if ((i != 0 && mtypes.cached_at(ea) != Mtype::UC) || !grant->covers(ea, sizeof(uint32_t))) {
       break;
     }
     // The grant admits every subspan. Keep the original guarded VM read,

@@ -98,6 +98,16 @@ record_access(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup, 
       row(dispatch, uniform(first_workitem) / CONSAN_PROBE_WAVE_SIZE, stride, workgroup);
   const u64 anchor_exec = u64{uniform(mask_low)} | (u64{uniform(mask_high)} << 32);
   u64 remaining = anchor_exec;
+  u32 flags = uniform(access_flags);
+#if defined(__gfx950__)
+  if constexpr (!Transpose && !ScalarBase) {
+    // The callback executes with full EXEC. Number every physical lane before
+    // applying the saved guest mask or selecting the sampled cells.
+    if (flags & rocjitsu::consan::kDirectToLdsBit)
+      address = lane_id() * uniform(width);
+    flags &= ~rocjitsu::consan::kDirectToLdsBit;
+  }
+#endif
 #if CONSAN_PROBE_WAVE_SIZE == 32
   // CDNA5 transpose instructions fetch every physical source lane, including
   // at empty EXEC. The full-EXEC envelope copied every pre-guest ADDR lane.
@@ -122,7 +132,6 @@ record_access(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup, 
   if (remaining == 0)
     return;
   const u32 sequence = wave_state(output).next_sequence(lane_id());
-  const u32 flags = uniform(access_flags);
   const bool repeated = (flags & rocjitsu::consan::kRepeatedSiteBit) != 0;
   const u32 bank_mask = flags >> rocjitsu::consan::kBankMaskShift;
   const u32 groups_per_site = bank_mask + 1;
