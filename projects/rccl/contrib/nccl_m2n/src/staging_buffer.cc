@@ -156,9 +156,13 @@ static ncclResult_t stagingBufferInitInternal(StagingBufferState* state, int num
                      "[STAGING] channel data size %zu overflows with control region %zu", channelDataSize,
                      ctrlRegionSize);
 
+  /* Adaptive channels past the Host-RMA default add only control regions; the active channels split the
+   * default data capacity between them. */
+  const int dataChannels =
+    adaptiveChannelLayout ? std::min(numChannels, STAGING_PIPE_HOST_RMA_DEFAULT_NUM_CHANNELS) : numChannels;
   size_t dataCapacity = 0;
-  NCCL_M2N_CHECK_ARG(m2nCheckedMulSize((size_t)numChannels, channelDataSize, &dataCapacity), -1,
-                     "[STAGING] data capacity overflows: channels=%d channelDataSize=%zu", numChannels,
+  NCCL_M2N_CHECK_ARG(m2nCheckedMulSize((size_t)dataChannels, channelDataSize, &dataCapacity), -1,
+                     "[STAGING] data capacity overflows: channels=%d channelDataSize=%zu", dataChannels,
                      channelDataSize);
   size_t totalSize = 0;
   if (adaptiveChannelLayout) {
@@ -573,7 +577,9 @@ int stagingResolveNumChannelsForTransfer(const StagingTransferDescriptor* desc) 
     }
     const size_t maxPeerGroupSize = getMaxPeerGroupSize(desc);
     const int peerGroups = ceilDivInt((int)maxPeerGroupSize, std::max(1, config.peersPerChannel));
-    return clampNumChannels(std::min(std::max(1, peerGroups), config.numChannels));
+    /* Each PIPE edge color needs its own channel group, even past the default channel count. */
+    const int colors = desc->pipeEdgeColorCount;
+    return clampNumChannels(std::max(std::min(std::max(1, peerGroups), config.numChannels), colors));
   }
   if (desc != nullptr && config.peersPerChannel > 0) {
     size_t maxPeerGroupSize = getMaxPeerGroupSize(desc);

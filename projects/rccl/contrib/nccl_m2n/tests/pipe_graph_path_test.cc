@@ -252,6 +252,39 @@ TEST(PipeGraphPathPlannerTest, EdgeColorCountBoundsChannelGroups) {
   gReshardCopyAlgorithm = savedCopyAlgorithm;
 }
 
+/* Default Host-RMA picks its channels itself, so it must cover more edge colors than its eight default channels
+ * without growing the staging data. */
+TEST(PipeGraphPathPlannerTest, HostRmaChannelsCoverEdgeColors) {
+  const ReshardCopyAlgorithm savedCopyAlgorithm = gReshardCopyAlgorithm;
+  const ReshardPipeNetMode savedNetMode = gReshardPipeNetMode;
+  gReshardCopyAlgorithm = RESHARD_COPY_ALGO_PIPE;
+  gReshardPipeNetMode = RESHARD_PIPE_NET_HOST_RMA;
+  resolveReshardStagingRuntimeConfig();
+  const ReshardStagingRuntimeConfig& config = reshardGetStagingRuntimeConfig();
+
+  if (!config.numChannelsExplicit && !config.channelDataSizeExplicit) {
+    StagingTransferDescriptor desc = {};
+    desc.peerGroupSizeBound = 1;
+    desc.pipeEdgeColorCount = 16;
+    EXPECT_EQ(16, stagingResolveNumChannelsForTransfer(&desc));
+
+    StagingBufferState state = {};
+    ASSERT_EQ(ncclSuccess, stagingBufferInitWithNumChannelsAndControlSlots(&state, STAGING_MAX_CHANNELS, 1));
+    EXPECT_EQ((size_t)STAGING_PIPE_HOST_RMA_DEFAULT_NUM_CHANNELS * STAGING_PIPE_HOST_RMA_DEFAULT_CHANNEL_DATA_SIZE,
+              state.dataCapacity);
+    EXPECT_EQ(ncclSuccess, stagingBufferConfigureActiveChannels(&state, 16));
+    EXPECT_EQ(state.dataCapacity / 16, state.channelDataSize);
+    EXPECT_EQ(ncclSuccess, stagingBufferFinalize(&state));
+  }
+
+  gReshardCopyAlgorithm = savedCopyAlgorithm;
+  gReshardPipeNetMode = savedNetMode;
+  resolveReshardStagingRuntimeConfig();
+  if (config.numChannelsExplicit || config.channelDataSizeExplicit) {
+    GTEST_SKIP() << "NCCL_RESHARD_STAGING_NUM_CHANNELS or NCCL_RESHARD_STAGING_CHANNEL_SIZE is set";
+  }
+}
+
 class PipeGraphPathTest : public ::testing::Test {
 protected:
   void SetUp() override {
