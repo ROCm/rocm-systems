@@ -14,6 +14,9 @@ pub enum GpuCopyTransport {
     User,
     /// Driver-mediated command submission with checked retirement.
     Kernel,
+    /// Prefer a direct default queue. Use driver submission for explicit
+    /// engines or when a direct queue is unavailable before publication.
+    PreferUser,
 }
 
 /// Provider-qualified direct queue controls, independent of packet encoding.

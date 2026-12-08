@@ -253,6 +253,12 @@ class AnalysisDriver(Driver):
             if case == 'wide_collision'
             else (1 if case == 'collision' else 0)
         )
+        if case.startswith('direct_lds_'):
+            transfer_count = 1 if self.args.target == 'gfx942' else 2
+            pairs = transfer_count * {
+                'direct_lds_racy': 64,
+                'direct_lds_overlap': 1,
+            }.get(case, 0)
         if case.startswith('uniform_'):
             pairs = collisions = 1
         if case.startswith('atomic_') and case.endswith(('_read', '_write')):
@@ -420,6 +426,43 @@ class AnalysisDriver(Driver):
             )
             assert analyzed['cross_wave_pairs'] == per_launch_pairs
             assert analyzed['collision_groups'] == collisions
+            if case.startswith('direct_lds_'):
+                ordered = case.endswith('_correct')
+                assert analyzed['ordered_pairs'] == (
+                    64 * transfer_count if ordered else 0
+                )
+                assert analyzed['ordering_unresolved_pairs'] == 0
+                assert (
+                    analyzed['required_barrier_waves']
+                    == analyzed['completed_barrier_waves']
+                    == (2 if ordered else 0)
+                )
+                for finding in (
+                    analyzed['ordered_examples'] + analyzed['cross_wave_examples']
+                ):
+                    transfer, peer = finding['first'], finding['second']
+                    assert (transfer['origin'], transfer['access'], peer['access']) == (
+                        'direct_to_lds',
+                        'write',
+                        'read',
+                    )
+                    assert (
+                        transfer['original_offset']
+                        == raw['sites'][transfer['site']]['original_offset']
+                    )
+                if case.endswith('_overlap'):
+                    endpoints = {(148, 4, 148, 4)}
+                    if transfer_count == 2:
+                        endpoints.add((848, 16, 860, 4))
+                    assert {
+                        (
+                            f['first']['offset'],
+                            f['first']['width'],
+                            f['second']['offset'],
+                            f['second']['width'],
+                        )
+                        for f in analyzed['cross_wave_examples']
+                    } == endpoints
             if case.startswith('recording_'):
                 assert result['entries'][0]['address_groups_per_site'] == quota
                 complete = not recording_loss

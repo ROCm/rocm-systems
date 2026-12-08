@@ -2389,6 +2389,11 @@
           "test_filter": "AllGather.SymmetricInPlaceSlices"
         },
         {
+          "name": "AllGather.SymmetricTmaStSkewedHead",
+          "description": "AllGather_TmaST forced on symmetric windows with send and recv skewed by 16-240 B, out of place at all and odd rank counts and in place; checks the logged kernel, block count and every rank window (gfx1250)",
+          "test_filter": "AllGather.SymmetricTmaStSkewedHead"
+        },
+        {
           "name": "AllGather.ManagedMem",
           "description": "AllGather managed memory",
           "test_filter": "AllGather.ManagedMem"
@@ -2897,6 +2902,16 @@
           "name": "NonuniformHostLayout.DuplicateGpuUniformHosts",
           "description": "Duplicate GPU on one host is refused with uniform hosts",
           "test_filter": "NonuniformHostLayout.DuplicateGpuUniformHosts"
+        },
+        {
+          "name": "InspectorUserTag.WritesCollRecords",
+          "description": "Verify the Inspector plugin writes coll_perf records for AllReduces issued with a per-call profiler tag",
+          "test_filter": "InspectorUserTag.WritesCollRecords"
+        },
+        {
+          "name": "InspectorUserTag.CollRecordsCarryUserTag",
+          "description": "Verify Inspector coll_perf records carry the per-call ncclCollConfig_t userProfilerTag as coll_user_tag (NCCL 2.32.6)",
+          "test_filter": "InspectorUserTag.CollRecordsCarryUserTag"
         }
       ]
     },
