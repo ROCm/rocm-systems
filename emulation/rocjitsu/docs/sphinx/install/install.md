@@ -121,10 +121,11 @@ from ordinary native installs and does not build or publish a wheel itself.
 
 #### Third-party dependencies
 
-Google Test and FlatBuffers are fetched into a `third_party/` directory
-inside the source tree by default. To relocate the download directory
-(useful in container builds or CI), pass
-`-DFETCHCONTENT_BASE_DIR=/path/to/deps`.
+Google Test and FlatBuffers use the `_deps/` directory in each CMake build
+tree by default. To relocate their sources and build files, pass
+`-DFETCHCONTENT_BASE_DIR=/path/to/deps`. Use a separate path for each
+build tree. To reset a previously cached path, reconfigure with
+`-UFETCHCONTENT_BASE_DIR`.
 
 ### CMake options
 
@@ -133,7 +134,7 @@ inside the source tree by default. To relocate the download directory
 | `RJ_SANITIZER` | *(empty)* | Enable a sanitizer build. Accepted values: `asan`, `ubsan`, `tsan`, `msan`. |
 | `RJ_RUNTIME_API_HEADERS_SOURCE_DIR` | `../../runtimes/api-headers` | Source directory of the shared runtime API headers. For detached rocjitsu checkouts, use a matching revision. |
 | `LTO` | `OFF` | Enable link-time optimization (IPO) for `Release` and `RelWithDebInfo` configurations. Incompatible with `RJ_SANITIZER`; setting both causes a fatal error. |
-| `ROCJITSU_ENABLE_VFIO` | `OFF` | Build Linux VFIO-user support. Requires CMake 3.28 or later and Linux 6.1 or later UAPI headers. |
+| `ROCJITSU_ENABLE_VFIO` | `OFF` | Build Linux VFIO-user support. Requires an x86-64 host, CMake 3.28 or later and Linux 6.1 or later UAPI headers. |
 | `RJ_ENABLE_EXPENSIVE_CHECKS` | `OFF` | Enable expensive exhaustive test suites such as MFMA and WMMA SIMD bit-exactness checks. |
 | `BUILD_TESTING` | `ON` | Standard CMake option. Set to `OFF` to skip building the test suite. |
 

@@ -25,7 +25,75 @@ Result reject_instruction(InputError &error, InputErrorCode code, std::string me
   return Result::failure();
 }
 
-bool admitted_instruction(const Instruction &instruction) {
+bool admitted_dual_integer_operation(amdgpu::Operation operation) {
+  switch (operation) {
+  case amdgpu::Operation::V_DUAL_LSHRREV_B32:
+  case amdgpu::Operation::V_DUAL_LSHLREV_B32:
+  case amdgpu::Operation::V_DUAL_ADD_NC_U32:
+  case amdgpu::Operation::V_DUAL_BITOP2_B32:
+    return true;
+  default:
+    return false;
+  }
+}
+
+bool admitted_cdna5_instruction(const Instruction &instruction) {
+  if (instruction.raw_encoding() == nullptr || instruction.size() < 4)
+    return false;
+  switch (instruction.amdgpu_operation()) {
+  case amdgpu::Operation::S_SETREG_IMM32_B32:
+    // MODE.REPLAY_MODE only. In particular, this cannot change the VGPR-bank
+    // fields used by the shared callable-state proof. Original mode writes are
+    // retained; the callback's boundary drains still wait for every load.
+    return instruction.size() == 8 && (instruction.raw_encoding()[0] & 0xffffu) == 0x0641u &&
+           instruction.raw_encoding()[1] == 1;
+  case amdgpu::Operation::S_GETREG_B32:
+    // Read the original workgroup/cluster identity, never mutable exception or
+    // instruction-execution status that a callback could change.
+    return instruction.size() == 4 && (instruction.raw_encoding()[0] & 0xffffu) == 0x199cu;
+  case amdgpu::Operation::V_DUAL_LSHRREV_B32:
+  case amdgpu::Operation::V_DUAL_LSHLREV_B32:
+  case amdgpu::Operation::V_DUAL_ADD_NC_U32:
+  case amdgpu::Operation::V_DUAL_BITOP2_B32:
+    return (instruction.flags() & INVALID_VOPD_OPERANDS) == 0 &&
+           admitted_dual_integer_operation(instruction.amdgpu_secondary_operation());
+  case amdgpu::Operation::S_LOAD_B128:
+  case amdgpu::Operation::S_BFE_U32:
+  case amdgpu::Operation::S_ADD_CO_I32:
+  case amdgpu::Operation::S_LSHR_B32:
+  case amdgpu::Operation::S_CSELECT_B32:
+  case amdgpu::Operation::S_CMP_GE_U32:
+  case amdgpu::Operation::S_CMP_LT_I32:
+  case amdgpu::Operation::S_CLAUSE:
+  case amdgpu::Operation::S_LSHL_B32:
+  case amdgpu::Operation::S_LSHL_B64:
+  case amdgpu::Operation::S_ADD_NC_U64:
+  case amdgpu::Operation::V_OR_B32:
+  case amdgpu::Operation::V_MUL_U32_U24:
+  case amdgpu::Operation::V_BFE_U32:
+  case amdgpu::Operation::V_AND_OR_B32:
+  case amdgpu::Operation::V_LSHL_ADD_U32:
+  case amdgpu::Operation::V_MAD_U32_U24:
+  case amdgpu::Operation::V_LSHL_OR_B32:
+  case amdgpu::Operation::V_OR3_B32:
+  case amdgpu::Operation::V_CVT_F16_F32:
+  case amdgpu::Operation::V_WMMA_F32_16X16X32_F16:
+  case amdgpu::Operation::GLOBAL_PREFETCH_B8:
+  case amdgpu::Operation::BUFFER_LOAD_B128:
+  case amdgpu::Operation::BUFFER_STORE_B16:
+  case amdgpu::Operation::V_AND_B32:
+  case amdgpu::Operation::V_ADD_NC_U32:
+    // Physical register bounds and complete preservation are checked separately.
+    // Matrix callbacks additionally require the shared callable-spacing proof.
+    return true;
+  default:
+    return false;
+  }
+}
+
+bool admitted_instruction(const Instruction &instruction, rocjitsu::IsaFamily arch) {
+  if (arch == rocjitsu::IsaFamily::Cdna5 && admitted_cdna5_instruction(instruction))
+    return true;
   switch (instruction.amdgpu_operation()) {
   case amdgpu::Operation::S_MUL_I32:
   case amdgpu::Operation::S_LOAD_DWORD:
@@ -257,6 +325,52 @@ uint32_t group_flat_width(const Instruction &instruction) {
   }
 }
 
+// Only original waits establish guest ordering. Probe envelopes are deliberately
+// absent from this analysis: their stronger drains cannot repair a guest race.
+bool original_zero_lds_wait(const Instruction &instruction, rocjitsu::IsaFamily arch) {
+  if (!uses_split_workgroup_barrier(arch))
+    return instruction.amdgpu_operation() == amdgpu::Operation::S_WAITCNT &&
+           amdgpu::decode_legacy_waitcnt(instruction.raw_encoding()[0] & 0xffff, arch).lgkmcnt == 0;
+  const FailureOr<std::optional<amdgpu::WaitFields>> fields =
+      amdgpu::WaitCounterPolicy::explicit_wait_fields(instruction, arch);
+  return fields.succeeded() && fields.value() &&
+         (*fields.value())[amdgpu::WaitCounterPolicy::counter_index(amdgpu::WaitCounterKind::Ds)] ==
+             0;
+}
+
+// A may-pending lattice with OR joins converges even for the admitted self-loop.
+// An outstanding access on any incoming path makes a barrier unsafe. In
+// particular, a drain on just one side of a diamond cannot certify its join.
+std::unordered_map<const Instruction *, bool>
+original_pending_lds(std::span<BasicBlock *const> blocks, rocjitsu::IsaFamily arch,
+                     const LocalHelper &call) {
+  std::unordered_map<const BasicBlock *, bool> outgoing;
+  std::unordered_map<const Instruction *, bool> before;
+  for (const BasicBlock *block : blocks)
+    outgoing.emplace(block, false);
+  bool changed = true;
+  while (changed) {
+    changed = false;
+    for (const BasicBlock *block : blocks) {
+      bool pending = false;
+      for (const BasicBlock *predecessor : call.predecessors(*block))
+        pending |= outgoing.at(predecessor);
+      for (const Instruction &instruction : block->instructions()) {
+        before[&instruction] = pending;
+        // Even an unobserved FLAT access can issue to LDS.
+        if (native_lds_form(instruction).width != 0 || group_flat_width(instruction) != 0)
+          pending = true;
+        else if (original_zero_lds_wait(instruction, arch))
+          pending = false;
+      }
+      bool &previous = outgoing.at(block);
+      changed |= previous != pending;
+      previous = pending;
+    }
+  }
+  return before;
+}
+
 } // namespace
 
 Result qualify_lds_race_entry(const InputProgram &program, InputError &error) {
@@ -445,6 +559,10 @@ Result classify_lds_race_instruction(const Instruction &instruction, rocjitsu::I
     return reject_instruction(error, InputErrorCode::UnsupportedSynchronization,
                               "unmodeled synchronization: " + std::string(name), offset);
   }
+  if (instruction.transfers_to_lds() || instruction.transfers_from_lds()) {
+    return reject_instruction(error, InputErrorCode::UnsupportedAccess,
+                              "unmodeled memory/LDS transfer: " + std::string(name), offset);
+  }
   const uint32_t width = form.width;
   if ((addressing == amdgpu::MemoryAddressing::Lds || addressing == amdgpu::MemoryAddressing::Gds ||
        addressing == amdgpu::MemoryAddressing::DirectLds) &&
@@ -452,7 +570,7 @@ Result classify_lds_race_instruction(const Instruction &instruction, rocjitsu::I
     return reject_instruction(error, InputErrorCode::UnsupportedAccess,
                               "unsupported LDS form: " + std::string(name), offset);
   }
-  if (width == 0 && !admitted_instruction(instruction)) {
+  if (width == 0 && !admitted_instruction(instruction, arch)) {
     return reject_instruction(error, InputErrorCode::UnsupportedInstruction,
                               "instruction outside MVP: " + std::string(name), offset);
   }
@@ -526,11 +644,13 @@ Result classify_lds_race_instruction(const Instruction &instruction, rocjitsu::I
 }
 
 Result qualify_lds_race_barrier(InputProgram &program, std::span<BasicBlock *const> blocks,
-                                InputError &error) {
+                                const LocalHelper &call, InputError &error) {
   std::vector<const BasicBlock *> barrier_blocks;
   uint32_t members = 0;
   const rocjitsu::IsaFamily arch = program.target->arch;
   const bool split = uses_split_workgroup_barrier(arch);
+  const std::unordered_map<const Instruction *, bool> lds_pending_before =
+      original_pending_lds(blocks, arch, call);
   for (BasicBlock *block : blocks) {
     std::vector<const Instruction *> instructions;
     for (const Instruction &instruction : block->instructions()) {
@@ -559,18 +679,18 @@ Result qualify_lds_race_barrier(InputProgram &program, std::span<BasicBlock *con
           ++wait_index;
         }
       }
-      // Require the original guest drain: DBI envelopes add their own waits,
-      // which must not make an undrained guest barrier qualify.
-      if (index == 0 || wait_index == instructions.size() || intervening_memory_or_barrier ||
-          instructions[index - 1]->size() != 4 || instructions[index]->size() != 4 ||
+      // Prove readiness from original CFG state, including loop backedges.
+      if (wait_index == instructions.size() || intervening_memory_or_barrier ||
+          lds_pending_before.at(instructions[index]) || instructions[index]->size() != 4 ||
           instructions[wait_index]->size() != 4) {
         return reject_instruction(
             error, InputErrorCode::UnsupportedSynchronization,
-            "requires original LDS drain/barrier groups without intervening memory "
+            "requires no outstanding original LDS and barrier groups without intervening memory "
             "operations or barriers",
             instructions[index]->src_loc());
       }
-      const Instruction &drain = *instructions[index - 1];
+      const bool adjacent = index != 0 && instructions[index - 1]->size() == 4 &&
+                            original_zero_lds_wait(*instructions[index - 1], arch);
       bool valid_group = false;
       if (split) {
         const uint32_t signal = arch == rocjitsu::IsaFamily::Rdna4
@@ -580,18 +700,7 @@ Result qualify_lds_race_barrier(InputProgram &program, std::span<BasicBlock *con
                                                         {.ssrc0 = cdna5::OPR_SSRC_NEG_INT_MIN})[0];
         const uint32_t wait_opcode = arch == rocjitsu::IsaFamily::Rdna4 ? rdna4::kSBarrierWaitSopp
                                                                         : cdna5::kSBarrierWaitSopp;
-        const amdgpu::Operation drain_operation = drain.amdgpu_operation();
-        const bool ds_wait = drain_operation == amdgpu::Operation::S_WAIT_DSCNT ||
-                             drain_operation == amdgpu::Operation::S_WAIT_LOADCNT_DSCNT ||
-                             drain_operation == amdgpu::Operation::S_WAIT_STORECNT_DSCNT;
-        const FailureOr<std::optional<amdgpu::WaitFields>> fields =
-            amdgpu::WaitCounterPolicy::explicit_wait_fields(drain, arch);
-        // A combined wait may leave unrelated memory pending, but its original
-        // DS threshold must drain every LDS access before the guest barrier.
-        valid_group = ds_wait && fields.succeeded() && fields.value() &&
-                      (*fields.value())[amdgpu::WaitCounterPolicy::counter_index(
-                          amdgpu::WaitCounterKind::Ds)] == 0 &&
-                      instructions[index]->raw_encoding()[0] == signal &&
+        valid_group = instructions[index]->raw_encoding()[0] == signal &&
                       instructions[wait_index]->raw_encoding()[0] ==
                           build_sopp_encoding(arch, wait_opcode, 0xffff).value();
       } else {
@@ -599,25 +708,21 @@ Result qualify_lds_race_barrier(InputProgram &program, std::span<BasicBlock *con
                                     ? rdna3::kSBarrierSopp
                                     : (arch == rocjitsu::IsaFamily::Cdna3 ? cdna3::kSBarrierSopp
                                                                           : cdna4::kSBarrierSopp);
-        // LGKM's bit positions differ on gfx9 and gfx11. Decode the original
-        // field so stronger waits (including s_waitcnt 0) also qualify.
         valid_group =
-            drain.amdgpu_operation() == amdgpu::Operation::S_WAITCNT &&
-            amdgpu::decode_legacy_waitcnt(drain.raw_encoding()[0] & 0xffff, arch).lgkmcnt == 0 &&
             instructions[index]->raw_encoding()[0] == build_sopp_encoding(arch, opcode, 0).value();
       }
       if (!valid_group) {
-        return reject_instruction(
-            error, InputErrorCode::UnsupportedSynchronization,
-            "requires an original zero LDS drain and canonical full-workgroup "
-            "barrier identity",
-            instructions[index]->src_loc());
+        return reject_instruction(error, InputErrorCode::UnsupportedSynchronization,
+                                  "requires a canonical full-workgroup barrier identity",
+                                  instructions[index]->src_loc());
       }
       barrier_blocks.push_back(block);
       program.barriers.push_back(
-          BarrierFacts{.original_drain = instructions[index - 1]->src_loc(),
+          BarrierFacts{.original_drain = adjacent ? instructions[index - 1]->src_loc() : 0,
                        .original_signal = instructions[index]->src_loc(),
-                       .original_wait = instructions[wait_index]->src_loc()});
+                       .original_wait = instructions[wait_index]->src_loc(),
+                       .drain_proof = adjacent ? BarrierDrainProof::AdjacentZeroWait
+                                               : BarrierDrainProof::NoOutstandingLds});
     }
   }
   // One block containing every group gives each completed loop cycle the same
@@ -650,6 +755,11 @@ Result qualify_lds_race_barrier(InputProgram &program, std::span<BasicBlock *con
         error, InputErrorCode::UnsupportedEntry,
         "barrier profile requires a maximum workgroup size permitting two waves");
   }
+  if (program.required_workgroup_size[0] != 0 &&
+      program.required_workgroup_size[0] <= program.wave_size) {
+    return reject_instruction(error, InputErrorCode::UnsupportedEntry,
+                              "required workgroup size must permit two waves for barrier profile");
+  }
   if (members != (split ? 2u : 1u) * program.barriers.size() || program.barriers.empty() ||
       program.barriers.size() > kSyncCapacity) {
     return reject_instruction(error, InputErrorCode::UnsupportedSynchronization,
@@ -677,12 +787,12 @@ Result qualify_lds_race_barrier(InputProgram &program, std::span<BasicBlock *con
         if (block == barrier_block || !visited.insert(block).second) {
           continue;
         }
-        if (block->successors().empty()) {
+        if (call.successors(*block).empty()) {
           return reject_instruction(error, InputErrorCode::UnsupportedSynchronization,
                                     "workgroup barrier does not converge on every exit",
                                     block->start_offset());
         }
-        for (const BasicBlock *successor : block->successors()) {
+        for (const BasicBlock *successor : call.successors(*block)) {
           pending.push_back(successor);
         }
       }
@@ -692,11 +802,14 @@ Result qualify_lds_race_barrier(InputProgram &program, std::span<BasicBlock *con
   return Result::success();
 }
 
-FailureOr<uint32_t> lds_race_row_stride(size_t sites, InputError &error, bool has_barriers) {
+FailureOr<uint32_t> lds_race_row_stride(size_t sites, InputError &error, bool has_barriers,
+                                        uint32_t quota) {
+  if (!supported_address_quota(quota, kMaxAddressGroupsPerSite))
+    return reject(error, "address groups per site must be a power of two in 1..64");
   if (sites > ContractLimits{}.sites) {
     return reject(error, "no bounded LDS report-row layout");
   }
-  const uint64_t stride = report_row_bytes(sites, has_barriers);
+  const uint64_t stride = report_row_bytes(sites, has_barriers, quota);
   if (stride > ContractLimits{}.report_bytes - kReportHeaderBytes) {
     return reject(error, "no bounded LDS report-row layout");
   }
@@ -707,17 +820,34 @@ Result validate_lds_race_accesses(const InputProgram &program, const Manifest &m
                                   std::span<BasicBlock *const> blocks,
                                   std::span<const uint8_t> prepared_text, InputError &error) {
   std::set<uint64_t> barrier_offsets;
-  std::set<uint64_t> access_offsets;
+  std::unordered_map<uint64_t, size_t> access_offsets;
+  size_t terminal_bundles = 0;
+  size_t exits = 0;
   for (BasicBlock *block : blocks) {
     for (const Instruction &instruction : block->instructions()) {
       const amdgpu::Operation operation = instruction.amdgpu_operation();
+      if (operation == amdgpu::Operation::S_ENDPGM) {
+        ++exits;
+      }
+      if (operation == amdgpu::Operation::S_SENDMSG) {
+        if (program.terminal_exits.empty() || instruction.src_loc() > prepared_text.size() ||
+            prepared_text.size() - instruction.src_loc() < 8 ||
+            std::memcmp(prepared_text.data() + instruction.src_loc(),
+                        program.image.data() + program.text_file_offset +
+                            program.terminal_exits.front().deallocation,
+                        8) != 0) {
+          return reject(error,
+                        "final terminal deallocation/endpgm bundle differs from original bytes");
+        }
+        ++terminal_bundles;
+      }
       if (operation == amdgpu::Operation::S_BARRIER ||
           operation == amdgpu::Operation::S_BARRIER_SIGNAL ||
           operation == amdgpu::Operation::S_BARRIER_WAIT) {
         barrier_offsets.insert(instruction.src_loc());
       }
       if (native_lds_form(instruction).width != 0 || group_flat_width(instruction) != 0) {
-        access_offsets.insert(instruction.src_loc());
+        access_offsets.emplace(instruction.src_loc(), instruction.size());
       }
     }
   }
@@ -732,10 +862,14 @@ Result validate_lds_race_accesses(const InputProgram &program, const Manifest &m
       return reject(error, "final reachable barrier operations differ from original group");
     }
   }
+  if (terminal_bundles != program.terminal_exits.size() || exits != program.exit_offsets.size()) {
+    return reject(error, "final terminal exit multiplicity differs from original");
+  }
   if (barrier_offsets != expected_barriers) {
     return reject(error, "final reachable barrier multiplicity differs from original");
   }
-  if (access_offsets.size() != manifest.sites.size() + program.flat_exclusions.size()) {
+  if (access_offsets.size() !=
+      manifest.sites.size() + program.flat_exclusions.size() + program.excluded_sites.size()) {
     return reject(error, "final reachable guest access multiplicity differs from original");
   }
   for (const SiteFacts &site : manifest.sites) {
@@ -745,24 +879,27 @@ Result validate_lds_race_accesses(const InputProgram &program, const Manifest &m
       return reject(error, "final guest LDS operation/map differs from original bytes");
     }
   }
-  // Uninstrumented FLAT instructions can share an opcode with an observed
-  // FLAT site. Check their bytes/multiplicity after consuming the mapped sites.
-  const bool wide_flat =
-      program.target->arch == IsaFamily::Rdna4 || program.target->arch == IsaFamily::Cdna5;
-  const size_t flat_bytes = wide_flat ? 12 : 8;
-  std::multiset<std::array<uint8_t, 12>> excluded_guests;
-  for (const FlatExclusion &excluded : program.flat_exclusions) {
-    const uint64_t pc = excluded.original_offset;
-    std::array<uint8_t, 12> words{};
-    std::memcpy(words.data(), program.image.data() + program.text_file_offset + pc, flat_bytes);
-    excluded_guests.insert(words);
-  }
-  for (const uint64_t pc : access_offsets) {
-    std::array<uint8_t, 12> words{};
-    std::memcpy(words.data(), prepared_text.data() + pc, flat_bytes);
+  // Multiplicity matters when several uninstrumented accesses have identical bytes.
+  using EncodedAccess = std::array<uint8_t, 13>;
+  const auto encoding = [](const uint8_t *start, size_t size) {
+    EncodedAccess bytes{};
+    std::memcpy(bytes.data(), start, size);
+    bytes.back() = static_cast<uint8_t>(size);
+    return bytes;
+  };
+  std::multiset<EncodedAccess> excluded_guests;
+  const uint8_t *source = program.image.data() + program.text_file_offset;
+  for (const FlatExclusion &site : program.flat_exclusions)
+    excluded_guests.insert(encoding(source + site.original_offset, site.original_size));
+  for (const ExcludedAccessSite &site : program.excluded_sites)
+    excluded_guests.insert(encoding(source + site.original_offset, site.original_size));
+  for (const auto &[pc, size] : access_offsets) {
+    if (size != 8 && size != 12)
+      return reject(error, "unexpected unmapped access instruction size");
+    const EncodedAccess words = encoding(prepared_text.data() + pc, size);
     const auto found = excluded_guests.find(words);
     if (found == excluded_guests.end())
-      return reject(error, "unmapped guest FLAT operation differs from an excluded original");
+      return reject(error, "unmapped guest access differs from an excluded original");
     excluded_guests.erase(found);
   }
   return Result::success();

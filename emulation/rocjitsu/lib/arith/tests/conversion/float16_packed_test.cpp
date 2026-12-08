@@ -194,8 +194,8 @@ TEST(ConversionF16StochasticW64Gfx950, Arithmetic) {
 TEST(ConversionF16PackGfx950, GuestRoundingModes) {
   constexpr uint32_t expected_by_round[] = {0xbc023c02U, 0xbc013c02U, 0xbc023c01U, 0xbc013c01U};
   for (uint64_t cpu : supported_cpu_levels()) {
-    for (uint64_t sem : {RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS,
-                         RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL}) {
+    for (uint64_t sem : {RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT,
+                         RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS}) {
       for (uint64_t round = 0; round < 4; ++round) {
         uint32_t d32[32]{}, d64[64]{}, a[64]{}, b[64]{};
         a[0] = 0x3f803000U;

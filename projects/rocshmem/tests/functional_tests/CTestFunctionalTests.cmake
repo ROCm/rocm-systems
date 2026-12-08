@@ -222,6 +222,8 @@ set(TEST_tile_put_wg_4d_strided 203)
 set(TEST_tile_get_wg_4d_strided 204)
 set(TEST_tile_put_wave_4d_strided 205)
 set(TEST_tile_get_wave_4d_strided 206)
+set(TEST_host_putmem_signal 207)
+set(TEST_host_putmem_signal_add 208)
 set(TEST_tile_sdma_put_2d 209)
 set(TEST_tile_sdma_get_2d 210)
 set(TEST_tile_sdma_put_wave_2d 211)
@@ -1598,6 +1600,20 @@ function(add_host_tests)
         add_rocshmem_functional_test(NAME host_wait_until_some_status RANKS 2 WORKGROUPS 1 THREADS 1
             ENV_VARS "ROCSHMEM_TEST_UUID=1")
     end_test_group()
+
+    # Host put-with-signal - verbs host transport only. putmem_signal, signal
+    # set/add and signal query are implemented only on the verbs host path (see
+    # HostInterface::putmem_signal), so these run over the GDA backend with
+    # ROCSHMEM_HOST_TRANSPORT=verbs and require a USE_HOST_VERBS build and an
+    # RDMA-capable NIC.
+    if(USE_HOST_VERBS)
+        begin_test_group(CATEGORY "HOST;SIGNAL" TIER comprehensive BACKENDS "gda" GPUS "all")
+            add_rocshmem_functional_test(NAME host_putmem_signal     RANKS 2 WORKGROUPS 1 THREADS 1 MAX_MSG_SIZE 65536
+                ENV_VARS "ROCSHMEM_TEST_UUID=1;ROCSHMEM_HOST_TRANSPORT=verbs")
+            add_rocshmem_functional_test(NAME host_putmem_signal_add RANKS 2 WORKGROUPS 1 THREADS 1 MAX_MSG_SIZE 65536
+                ENV_VARS "ROCSHMEM_TEST_UUID=1;ROCSHMEM_HOST_TRANSPORT=verbs")
+        end_test_group()
+    endif()
 endfunction()
 
 ###############################################################################

@@ -20,7 +20,8 @@ namespace amdgpu {
 Wavefront::Wavefront(ComputeUnitCore &cu, uint32_t wf_id, uint32_t default_wf_size,
                      uint32_t max_wf_size, uint32_t max_sgprs, uint32_t max_vgprs,
                      bool mode_has_gpr_idx_en)
-    : cu_(cu), cu_view_(cu, *this), wf_id_(wf_id), wf_size_(default_wf_size),
+    : cu_(cu), cu_view_(cu, *this), wf_id_(wf_id),
+      valu_destination_check_(valu_destination_check(cu.arch())), wf_size_(default_wf_size),
       default_wf_size_(default_wf_size), max_wf_size_(max_wf_size), max_sgprs_(max_sgprs),
       max_vgprs_(max_vgprs), mode_has_gpr_idx_en_(mode_has_gpr_idx_en),
       memory_wait_checks_enabled_(cu.config().memory_wait_checks_enabled()) {}
@@ -80,6 +81,24 @@ void Wavefront::set_process_id(uint32_t id, ProcessIdentityKind kind) {
                   apertures->private_limit, /*override_launch=*/true);
   } else {
     cu_.report_unresolved_apertures(id, kind);
+  }
+}
+
+void Wavefront::update_state_counts(WfState previous) {
+  if (!activity_tracked_) {
+    return;
+  }
+  const bool was_active = previous != WfState::HALTED;
+  const bool was_waiting = was_active && previous != WfState::RUNNING;
+  const bool waiting = !is_halted() && state_ != WfState::RUNNING;
+  if (waiting && !was_waiting) {
+    ++cu_.waiting_wfs_;
+  } else if (was_waiting && !waiting) {
+    assert(cu_.waiting_wfs_ != 0 && "waiting wave count underflow");
+    --cu_.waiting_wfs_;
+  }
+  if (was_active != !is_halted()) {
+    update_activity_counts(was_active, was_active && !debug_paused());
   }
 }
 
@@ -176,21 +195,18 @@ bool Wavefront::uses_separate_trap_ctrl() const {
   return isa_properties(cu_.arch()).wave_state_layout != WaveStateLayout::Legacy;
 }
 
-bool Wavefront::discards_valu_result(const Instruction &inst) const {
-  if (!(inst.flags() & VALU)) {
-    return false;
-  }
-  switch (cu_.arch()) {
-  case rocjitsu::IsaFamily::Cdna1:
-  case rocjitsu::IsaFamily::Cdna3:
-  case rocjitsu::IsaFamily::Cdna4:
-    return !valu_destinations_allocated(inst);
-  case rocjitsu::IsaFamily::Rdna1:
-  case rocjitsu::IsaFamily::Rdna2:
-  case rocjitsu::IsaFamily::Rdna3_5:
-    return !vgpr_destinations_allocated(inst);
+Wavefront::ValuDestinationCheck Wavefront::valu_destination_check(IsaFamily arch) {
+  switch (arch) {
+  case IsaFamily::Cdna1:
+  case IsaFamily::Cdna3:
+  case IsaFamily::Cdna4:
+    return ValuDestinationCheck::All;
+  case IsaFamily::Rdna1:
+  case IsaFamily::Rdna2:
+  case IsaFamily::Rdna3_5:
+    return ValuDestinationCheck::Vgpr;
   default:
-    return false;
+    return ValuDestinationCheck::None;
   }
 }
 

@@ -128,9 +128,9 @@ template <int Op> void arithmetic() {
             uint32_t status = 0xbadc0deU;
             int error = invoke<Op>(cpu | semantics, exec_mask, mode, d, x, y, z, &status);
             ASSERT_EQ(status, 0xbadc0deU);
-            if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||
-                semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
-              ASSERT_EQ(error, semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL
+            if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+                semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
+              ASSERT_EQ(error, semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS
                                    ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS
                                    : RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
               storage.expect_preserved(input, 0, 0);

@@ -197,6 +197,46 @@ add_test(
         ${_rj_cli_failure_script}
 )
 
+add_test(NAME RocjitsuBackends COMMAND $<TARGET_FILE:rocjitsu_bin> backends)
+set_tests_properties(
+    RocjitsuBackends
+    PROPERTIES
+        PASS_REGULAR_EXPRESSION
+            "rocjitsu\\*[ ]+yes[ ]+yes[ ]+ROCm just-in-time GPU emulation backend"
+)
+add_test(
+    NAME RocjitsuBackendsLong
+    COMMAND $<TARGET_FILE:rocjitsu_bin> backends --long
+)
+set_tests_properties(
+    RocjitsuBackendsLong
+    PROPERTIES PASS_REGULAR_EXPRESSION "rocjitsu \\(default\\)"
+)
+add_test(
+    NAME RocjitsuBackendsShortLong
+    COMMAND $<TARGET_FILE:rocjitsu_bin> backends -l
+)
+set_tests_properties(
+    RocjitsuBackendsShortLong
+    PROPERTIES
+        PASS_REGULAR_EXPRESSION
+            "options:[ ]+async_helper_threads, cpu_dispatch_threads, cpu_thread_budget, exec_mode, gpus_per_node, num_threads, wait_checking"
+)
+add_test(
+    NAME RocjitsuBackendsJson
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>" -P
+        ${CMAKE_CURRENT_SOURCE_DIR}/check_rocjitsu_backends_json.cmake
+)
+add_test(
+    NAME RocjitsuBackendsRejectsUnknown
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ARGS=backends;--bogus"
+        "-DTEST_REGEX=rocjitsu backends: unknown flag '--bogus'" -P
+        ${_rj_cli_failure_script}
+)
+
 # --cpu-thread-budget has to reach the allocation plan through the config copy the
 # launcher writes. gfx942_cdna3.json asks for 32, so a configured row of 1 can only
 # come from the flag -- once per accepted spelling, since wrappers forwarding a
@@ -277,11 +317,89 @@ add_test(
         $<TARGET_FILE:rocjitsu_bin> --profile mi350x --option wait_checking=off
         --thread-budget-table
 )
+add_test(
+    NAME RocjitsuOptionDedicatedExecModeWinsBeforeGeneric
+    COMMAND
+        $<TARGET_FILE:rocjitsu_bin> --profile mi350x --exec-mode clocked
+        --option exec_mode=functional --cpu-thread-budget 64
+        --thread-budget-table
+)
+add_test(
+    NAME RocjitsuOptionDedicatedExecModeWinsAfterGeneric
+    COMMAND
+        $<TARGET_FILE:rocjitsu_bin> --profile mi350x --option
+        exec_mode=functional --exec-mode clocked --cpu-thread-budget 64
+        --thread-budget-table
+)
+add_test(
+    NAME RocjitsuOptionDedicatedGpusPerNodeWinsBeforeGeneric
+    COMMAND
+        $<TARGET_FILE:rocjitsu_bin> --profile mi350x --gpus-per-node 2 --option
+        gpus_per_node=1 --cpu-thread-budget 64 --thread-budget-table
+)
+add_test(
+    NAME RocjitsuOptionDedicatedGpusPerNodeWinsAfterGeneric
+    COMMAND
+        $<TARGET_FILE:rocjitsu_bin> --profile mi350x --option gpus_per_node=1
+        --gpus-per-node 2 --cpu-thread-budget 64 --thread-budget-table
+)
+add_test(
+    NAME RocjitsuOptionExecModeClocked
+    COMMAND
+        $<TARGET_FILE:rocjitsu_bin> --profile mi350x --option exec_mode=clocked
+        --thread-budget-table
+)
+add_test(
+    NAME RocjitsuOptionGpusPerNode
+    COMMAND
+        $<TARGET_FILE:rocjitsu_bin> --profile mi350x --option=gpus_per_node=2
+        --cpu-thread-budget 96 --thread-budget-table
+)
+add_test(
+    NAME RocjitsuOptionThreadFields
+    COMMAND
+        $<TARGET_FILE:rocjitsu_bin> --profile mi350x --option
+        cpu_thread_budget=64 --option num_threads=2
+        --option=cpu_dispatch_threads=3 -oasync_helper_threads=0
+        --thread-budget-table
+)
+add_test(
+    NAME RocjitsuOptionAsyncHelperThreadsReachLaunchConfig
+    COMMAND
+        ${CMAKE_COMMAND} -E env
+        ROCJITSU_RUNTIME_DIR=${CMAKE_CURRENT_BINARY_DIR}/runtime/RocjitsuOptionAsyncHelperThreadsReachLaunchConfig
+        $<TARGET_FILE:rocjitsu_bin> --profile mi350x -oasync_helper_threads=5 --
+        /bin/sh -c
+        [=[config="$(sed -n '1p' "$ROCJITSU_INVOCATION_DIR/config_path")" &&
+grep -Eq '"async_helper_threads"[[:space:]]*:[[:space:]]*5' "$config"]=]
+)
 set_tests_properties(
     RocjitsuOptionCpuThreadBudget
     RocjitsuOptionShortCpuThreadBudget
     RocjitsuOptionDedicatedCpuThreadBudgetWins
     PROPERTIES PASS_REGULAR_EXPRESSION "Configured \\| 1 \\| 1 \\| 0 \\| 1"
+)
+set_tests_properties(
+    RocjitsuOptionExecModeClocked
+    PROPERTIES PASS_REGULAR_EXPRESSION "Configured \\| 8 \\| 1 \\| 0 \\| 8"
+)
+set_tests_properties(
+    RocjitsuOptionDedicatedExecModeWinsBeforeGeneric
+    RocjitsuOptionDedicatedExecModeWinsAfterGeneric
+    PROPERTIES PASS_REGULAR_EXPRESSION "Configured \\| 8 \\| 1 \\| 0 \\| 8"
+)
+set_tests_properties(
+    RocjitsuOptionGpusPerNode
+    PROPERTIES PASS_REGULAR_EXPRESSION "Configured \\| 8 \\| 41,41 \\| 0 \\| 88"
+)
+set_tests_properties(
+    RocjitsuOptionDedicatedGpusPerNodeWinsBeforeGeneric
+    RocjitsuOptionDedicatedGpusPerNodeWinsAfterGeneric
+    PROPERTIES PASS_REGULAR_EXPRESSION "Configured \\| 8 \\| 25,25 \\| 0 \\| 56"
+)
+set_tests_properties(
+    RocjitsuOptionThreadFields
+    PROPERTIES PASS_REGULAR_EXPRESSION "Configured \\| 2 \\| 3 \\| 0 \\| 4"
 )
 add_test(
     NAME RocjitsuOptionRejectsInvalid
@@ -305,6 +423,236 @@ add_test(
         "-DTEST_ARGS=--profile;mi350x;--option;wait_checking=maybe;--thread-budget-table"
         "-DTEST_REGEX=--option wait_checking requires on, off, or all" -P
         ${_rj_cli_failure_script}
+)
+add_test(
+    NAME RocjitsuLaunchRejectsJsonBeforeOptions
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ARGS=--json;--profile;mi350x;--thread-budget-table"
+        "-DTEST_REGEX=unknown flag '--json'" -P ${_rj_cli_failure_script}
+)
+add_test(
+    NAME RocjitsuLaunchRejectsJsonAfterOptions
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ARGS=--profile;mi350x;--json;--thread-budget-table"
+        "-DTEST_REGEX=unknown flag '--json'" -P ${_rj_cli_failure_script}
+)
+
+add_test(
+    NAME RocjitsuOptionRejectsInvalidExecMode
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ARGS=--profile;mi350x;--option;exec_mode=fast;--thread-budget-table"
+        "-DTEST_REGEX=--option exec_mode requires functional or clocked" -P
+        ${_rj_cli_failure_script}
+)
+add_test(
+    NAME RocjitsuOptionRejectsInvalidGpusPerNode
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ARGS=--profile;mi350x;--option;gpus_per_node=0;--thread-budget-table"
+        "-DTEST_REGEX=--option gpus_per_node requires a positive integer" -P
+        ${_rj_cli_failure_script}
+)
+add_test(
+    NAME RocjitsuOptionRejectsInvalidNumThreads
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ARGS=--profile;mi350x;--option;num_threads=two;--thread-budget-table"
+        "-DTEST_REGEX=--option num_threads requires an unsigned integer" -P
+        ${_rj_cli_failure_script}
+)
+add_test(
+    NAME RocjitsuOptionRejectsInvalidAsyncHelperThreads
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ARGS=--profile;mi350x;--option;async_helper_threads=-2;--thread-budget-table"
+        "-DTEST_REGEX=--option async_helper_threads requires -1 or a nonnegative integer up to 128"
+        -P ${_rj_cli_failure_script}
+)
+
+add_test(
+    NAME RocjitsuExecModeOverrideThreadBudget
+    COMMAND
+        $<TARGET_FILE:rocjitsu_bin> --profile mi350x --exec-mode clocked
+        --cpu-thread-budget 8 --thread-budget-table
+)
+add_test(
+    NAME RocjitsuGpusPerNodeOverrideThreadBudget
+    COMMAND
+        $<TARGET_FILE:rocjitsu_bin> --profile mi350x --gpus-per-node 2
+        --cpu-thread-budget 48 --thread-budget-table
+)
+add_test(
+    NAME RocjitsuPluginOverrideThreadBudget
+    COMMAND
+        $<TARGET_FILE:rocjitsu_bin> --profile mi350x --plugin race
+        --thread-budget-table
+)
+set_tests_properties(
+    RocjitsuExecModeOverrideThreadBudget
+    PROPERTIES PASS_REGULAR_EXPRESSION "Configured \\| 8 \\| 1 \\| 0 \\| 8"
+)
+set_tests_properties(
+    RocjitsuGpusPerNodeOverrideThreadBudget
+    PROPERTIES PASS_REGULAR_EXPRESSION "Configured \\| 8 \\| 17,17 \\| 0 \\| 40"
+)
+set_tests_properties(
+    RocjitsuPluginOverrideThreadBudget
+    PROPERTIES PASS_REGULAR_EXPRESSION "Configured"
+)
+add_test(
+    NAME RocjitsuExecModeRejectsInvalid
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ARGS=--profile;mi350x;--exec-mode;maybe;--thread-budget-table"
+        "-DTEST_REGEX=--exec-mode requires functional or clocked" -P
+        ${_rj_cli_failure_script}
+)
+add_test(
+    NAME RocjitsuGpusPerNodeRejectsZero
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ARGS=--profile;mi350x;--gpus-per-node;0;--thread-budget-table"
+        "-DTEST_REGEX=--gpus-per-node requires a positive integer" -P
+        ${_rj_cli_failure_script}
+)
+add_test(
+    NAME RocjitsuGpusPerNodeRejectsUnsupportedReplicaCount
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ARGS=--profile;mi350x;--gpus-per-node;129;--thread-budget-table"
+        "-DTEST_REGEX=supports at most 128 GPU replicas" -P
+        ${_rj_cli_failure_script}
+)
+add_test(
+    NAME RocjitsuGpusPerNodeRejectsSystemMismatch
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ARGS=--config;${CMAKE_CURRENT_SOURCE_DIR}/fixtures/fabric_node_projection.json;--node;tray7;--gpus-per-node;1;--thread-budget-table"
+        "-DTEST_REGEX=selected system node has 2 GPUs" -P
+        ${_rj_cli_failure_script}
+)
+file(
+    READ "${PROJECT_SOURCE_DIR}/configs/gfx950_mi350x.json"
+    _rj_required_plugin_config
+)
+string(
+    REGEX REPLACE
+    "^\\{"
+    "{\n  \"plugins\": {\"race\": {}},\n  \"required_plugins\": [\"race\"],"
+    _rj_required_plugin_config
+    "${_rj_required_plugin_config}"
+)
+set(_rj_required_plugin_config_path
+    "${CMAKE_CURRENT_BINARY_DIR}/mi350x_required_race.json"
+)
+file(WRITE "${_rj_required_plugin_config_path}" "${_rj_required_plugin_config}")
+
+add_test(
+    NAME RocjitsuPluginRejectsInvalidName
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ARGS=--profile;mi350x;--plugin;../race;--thread-budget-table"
+        "-DTEST_REGEX=invalid plugin name '../race'" -P
+        ${_rj_cli_failure_script}
+)
+add_test(
+    NAME RocjitsuPluginRejectsMultiGpuLocalLaunch
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ENVIRONMENT=ROCJITSU_RUNTIME_DIR=${CMAKE_CURRENT_BINARY_DIR}/runtime/RocjitsuPluginRejectsMultiGpuLocalLaunch"
+        "-DTEST_ARGS=--profile;mi350x;--gpus-per-node;2;--plugin;race;--;/usr/bin/true"
+        "-DTEST_REGEX=--plugin currently supports only one selected GPU; selected node has 2 GPUs"
+        -P ${_rj_cli_failure_script}
+)
+add_test(
+    NAME RocjitsuPluginRejectsMultiGpuDaemonLaunch
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ENVIRONMENT=ROCJITSU_RUNTIME_DIR=${CMAKE_CURRENT_BINARY_DIR}/runtime/RocjitsuPluginRejectsMultiGpuDaemonLaunch"
+        "-DTEST_ARGS=--daemon;--profile;mi350x;--gpus-per-node;2;--plugin;race;--;/usr/bin/true"
+        "-DTEST_REGEX=--plugin currently supports only one selected GPU; selected node has 2 GPUs"
+        -P ${_rj_cli_failure_script}
+)
+
+add_test(
+    NAME RocjitsuRequiredPluginRejectsMultiGpuLocalLaunch
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ENVIRONMENT=ROCJITSU_RUNTIME_DIR=${CMAKE_CURRENT_BINARY_DIR}/runtime/RocjitsuRequiredPluginRejectsMultiGpuLocalLaunch"
+        "-DTEST_ARGS=--config;${_rj_required_plugin_config_path};--gpus-per-node;2;--;/usr/bin/true"
+        "-DTEST_REGEX=execution plugins currently support only one selected GPU; selected node has 2 GPUs"
+        -P ${_rj_cli_failure_script}
+)
+add_test(
+    NAME RocjitsuRequiredPluginRejectsMultiGpuDaemonLaunch
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ENVIRONMENT=ROCJITSU_RUNTIME_DIR=${CMAKE_CURRENT_BINARY_DIR}/runtime/RocjitsuRequiredPluginRejectsMultiGpuDaemonLaunch"
+        "-DTEST_ARGS=--daemon;--config;${_rj_required_plugin_config_path};--gpus-per-node;2;--;/usr/bin/true"
+        "-DTEST_REGEX=execution plugins currently support only one selected GPU; selected node has 2 GPUs"
+        -P ${_rj_cli_failure_script}
+)
+
+add_test(
+    NAME RocjitsuPluginRejectsMultiGpuManifestLaunch
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ENVIRONMENT=ROCJITSU_RUNTIME_DIR=${CMAKE_CURRENT_BINARY_DIR}/runtime/RocjitsuPluginRejectsMultiGpuManifestLaunch"
+        "-DTEST_ARGS=--config;${CMAKE_CURRENT_SOURCE_DIR}/fixtures/fabric_node_projection.json;--node;tray7;--plugin;race;--;/usr/bin/true"
+        "-DTEST_REGEX=--plugin currently supports only one selected GPU; selected node has 2 GPUs"
+        -P ${_rj_cli_failure_script}
+)
+
+if(ROCJITSU_ENABLE_INTERPOSER)
+    add_test(
+        NAME RocjitsuPluginAllowsSingleGpuManifestLaunch
+        COMMAND
+            ${CMAKE_COMMAND} -E env
+            ROCJITSU_RUNTIME_DIR=${CMAKE_CURRENT_BINARY_DIR}/runtime/RocjitsuPluginAllowsSingleGpuManifestLaunch
+            $<TARGET_FILE:rocjitsu_bin> --config
+            ${CMAKE_CURRENT_SOURCE_DIR}/fixtures/fabric_node_projection.json
+            --node tray0 --plugin race -- /usr/bin/true
+    )
+    add_test(
+        NAME RocjitsuPluginRepeatedValuesReachLaunchConfig
+        COMMAND
+            ${CMAKE_COMMAND} -E env
+            ROCJITSU_RUNTIME_DIR=${CMAKE_CURRENT_BINARY_DIR}/runtime/RocjitsuPluginRepeatedValuesReachLaunchConfig
+            $<TARGET_FILE:rocjitsu_bin> --profile mi350x --plugin race --plugin
+            instruction-mix -- /bin/sh -c
+            [=[config="$(sed -n '1p' "$ROCJITSU_INVOCATION_DIR/config_path")" &&
+grep -Fq '"race": {}' "$config" &&
+grep -Fq '"instruction-mix": {}' "$config" &&
+grep -Fq '"required_plugins": ["race", "instruction-mix"]' "$config"]=]
+    )
+endif()
+
+add_test(
+    NAME RocjitsuOptionNumThreadsRejectsAttach
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ARGS=--option;num_threads=2;--attach;default;--;/usr/bin/true"
+        "-DTEST_REGEX=--option num_threads cannot be combined with --attach" -P
+        ${_rj_cli_failure_script}
+)
+add_test(
+    NAME RocjitsuOptionCpuDispatchThreadsRejectsAttach
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ARGS=--option;cpu_dispatch_threads=2;--attach;default;--;/usr/bin/true"
+        "-DTEST_REGEX=--option cpu_dispatch_threads cannot be combined with --attach"
+        -P ${_rj_cli_failure_script}
+)
+add_test(
+    NAME RocjitsuOptionAsyncHelperThreadsRejectsAttach
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ARGS=--option;async_helper_threads=0;--attach;default;--;/usr/bin/true"
+        "-DTEST_REGEX=--option async_helper_threads cannot be combined with --attach"
+        -P ${_rj_cli_failure_script}
 )
 
 # Keep profile coverage after the complete CPU-budget group so each CLI feature's
@@ -727,6 +1075,27 @@ set_tests_properties(
 set(_rj_dbt_visibility_config
     "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/dbt_visibility_guest.json"
 )
+file(
+    READ "${PROJECT_SOURCE_DIR}/tests/fixtures/dbt_visibility_host.json"
+    _rj_dbt_self_contained_host
+)
+string(
+    REGEX REPLACE
+    "^\\{"
+    "{\n  \"dbt_guest\": {\n    \"enabled\": true,\n    \"guest_isa\": \"gfx950\",\n    \"host_isa\": \"gfx950\",\n    \"host_gpu_id\": 0,\n    \"execution_backend\": \"simulator\"\n  },"
+    _rj_dbt_self_contained_config
+    "${_rj_dbt_self_contained_host}"
+)
+set(_rj_dbt_self_contained_config_path
+    "${CMAKE_CURRENT_BINARY_DIR}/dbt_self_contained_2gpu.json"
+)
+file(
+    WRITE "${_rj_dbt_self_contained_config_path}"
+    "${_rj_dbt_self_contained_config}"
+)
+set(_rj_dbt_inline_vm_simulator_config
+    "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/dbt_inline_vm_simulator_guest.json"
+)
 add_test(
     NAME RocjitsuLaunchDbtVisibilityOverride
     COMMAND
@@ -751,6 +1120,133 @@ add_test(
         ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
         "-DTEST_ARGS=--config;${_rj_dbt_visibility_config};--gdb-ex;run;--;/bin/true"
         "-DTEST_REGEX=--gdb requires daemon mode, which dbt_guest does not support yet"
+        -P ${_rj_cli_failure_script}
+)
+
+add_test(
+    NAME RocjitsuDbtSimulatorConfigRejectsExecMode
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ARGS=--config;${_rj_dbt_visibility_config};--exec-mode;clocked;--;/usr/bin/true"
+        "-DTEST_REGEX=--exec-mode cannot be combined with a dbt_guest simulator_config"
+        -P ${_rj_cli_failure_script}
+)
+add_test(
+    NAME RocjitsuDbtSimulatorConfigRejectsGpusPerNode
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ARGS=--config;${_rj_dbt_visibility_config};--gpus-per-node;2;--;/usr/bin/true"
+        "-DTEST_REGEX=--gpus-per-node cannot be combined with a dbt_guest simulator_config"
+        -P ${_rj_cli_failure_script}
+)
+add_test(
+    NAME RocjitsuDbtSimulatorConfigRejectsPlugin
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ARGS=--config;${_rj_dbt_visibility_config};--plugin;race;--;/usr/bin/true"
+        "-DTEST_REGEX=--plugin cannot be combined with a dbt_guest simulator_config"
+        -P ${_rj_cli_failure_script}
+)
+add_test(
+    NAME RocjitsuDbtSelfContainedRejectsMultiGpuPlugin
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ENVIRONMENT=ROCJITSU_RUNTIME_DIR=${CMAKE_CURRENT_BINARY_DIR}/runtime/RocjitsuDbtSelfContainedRejectsMultiGpuPlugin"
+        "-DTEST_ARGS=--config;${_rj_dbt_self_contained_config_path};--plugin;race;--;/usr/bin/true"
+        "-DTEST_REGEX=--plugin currently supports only one selected GPU; selected node has 2 GPUs"
+        -P ${_rj_cli_failure_script}
+)
+set(_rj_dbt_hardware_config
+    "${PROJECT_SOURCE_DIR}/configs/guest_gfx950_on_gfx1201.json"
+)
+add_test(
+    NAME RocjitsuDbtHardwareRejectsExecMode
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ARGS=--config;${_rj_dbt_hardware_config};--exec-mode;clocked;--;/usr/bin/true"
+        "-DTEST_REGEX=--exec-mode cannot be combined with hardware-backed dbt_guest"
+        -P ${_rj_cli_failure_script}
+)
+add_test(
+    NAME RocjitsuDbtHardwareRejectsGpusPerNode
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ARGS=--config;${_rj_dbt_hardware_config};--gpus-per-node;2;--;/usr/bin/true"
+        "-DTEST_REGEX=--gpus-per-node cannot be combined with hardware-backed dbt_guest"
+        -P ${_rj_cli_failure_script}
+)
+add_test(
+    NAME RocjitsuDbtHardwareRejectsPlugin
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ARGS=--config;${_rj_dbt_hardware_config};--plugin;missing;--;/usr/bin/true"
+        "-DTEST_REGEX=--plugin cannot be combined with hardware-backed dbt_guest"
+        -P ${_rj_cli_failure_script}
+)
+
+add_test(
+    NAME RocjitsuVfioRejectsPlugin
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ARGS=--profile;mi350x;--plugin;race;--vfio-socket;/tmp/rocjitsu-vfio.sock"
+        "-DTEST_REGEX=--plugin cannot be combined with --vfio-socket" -P
+        ${_rj_cli_failure_script}
+)
+add_test(
+    NAME RocjitsuDbtHardwareRejectsNumThreads
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ARGS=--config;${_rj_dbt_hardware_config};--option;num_threads=2;--;/usr/bin/true"
+        "-DTEST_REGEX=--option num_threads cannot be combined with hardware-backed dbt_guest"
+        -P ${_rj_cli_failure_script}
+)
+add_test(
+    NAME RocjitsuDbtHardwareRejectsCpuDispatchThreads
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ARGS=--config;${_rj_dbt_hardware_config};--option;cpu_dispatch_threads=2;--;/usr/bin/true"
+        "-DTEST_REGEX=--option cpu_dispatch_threads cannot be combined with hardware-backed dbt_guest"
+        -P ${_rj_cli_failure_script}
+)
+add_test(
+    NAME RocjitsuDbtHardwareRejectsAsyncHelperThreads
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ARGS=--config;${_rj_dbt_hardware_config};--option;async_helper_threads=0;--;/usr/bin/true"
+        "-DTEST_REGEX=--option async_helper_threads cannot be combined with hardware-backed dbt_guest"
+        -P ${_rj_cli_failure_script}
+)
+
+add_test(
+    NAME RocjitsuOptionNumThreadsRejectsDbtSimulatorConfig
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ARGS=--config;${_rj_dbt_visibility_config};--option;num_threads=2;--;/usr/bin/true"
+        "-DTEST_REGEX=--option num_threads cannot be combined with a dbt_guest simulator_config; set num_threads in .* instead"
+        -P ${_rj_cli_failure_script}
+)
+add_test(
+    NAME RocjitsuThreadBudgetTableRejectsDbtSimulatorConfigOverride
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ARGS=--config;${_rj_dbt_inline_vm_simulator_config};--option;num_threads=2;--thread-budget-table"
+        "-DTEST_REGEX=--option num_threads cannot be combined with a dbt_guest simulator_config; set num_threads in .* instead"
+        -P ${_rj_cli_failure_script}
+)
+add_test(
+    NAME RocjitsuOptionCpuDispatchThreadsRejectsDbtSimulatorConfig
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ARGS=--config;${_rj_dbt_visibility_config};--option;cpu_dispatch_threads=2;--;/usr/bin/true"
+        "-DTEST_REGEX=--option cpu_dispatch_threads cannot be combined with a dbt_guest simulator_config; set cpu_dispatch_threads in .* instead"
+        -P ${_rj_cli_failure_script}
+)
+add_test(
+    NAME RocjitsuOptionAsyncHelperThreadsRejectsDbtSimulatorConfig
+    COMMAND
+        ${CMAKE_COMMAND} "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+        "-DTEST_ARGS=--config;${_rj_dbt_visibility_config};--option;async_helper_threads=0;--;/usr/bin/true"
+        "-DTEST_REGEX=--option async_helper_threads cannot be combined with a dbt_guest simulator_config; set async_helper_threads in .* instead"
         -P ${_rj_cli_failure_script}
 )
 
@@ -952,6 +1448,7 @@ add_test(
     COMMAND
         ${CMAKE_COMMAND} -E env RJ_ROCJITSU=$<TARGET_FILE:rocjitsu_bin>
         RJ_SIM_CONFIG=${PROJECT_SOURCE_DIR}/configs/gfx1250_mi455x.json
+        RJ_TEST_VFIO=$<BOOL:${ROCJITSU_ENABLE_VFIO}>
         RJ_DBT_CONFIG=${PROJECT_SOURCE_DIR}/configs/guest_gfx950_on_simulated_gfx942.json
         ${Python3_EXECUTABLE} -B
         ${CMAKE_CURRENT_SOURCE_DIR}/tools/test_wait_checking_cli.py -v
@@ -1029,6 +1526,14 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
             ${Python3_EXECUTABLE} -B
             ${CMAKE_CURRENT_SOURCE_DIR}/corpus/test-run-corpus-tests.py -v
     )
+    add_test(
+        NAME VfioUserBenchUnitTest
+        COMMAND
+            ${Python3_EXECUTABLE} -B
+            ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_bench_vfio_user.py -v
+    )
+    # Its deadline tests fail by hanging.
+    set_tests_properties(VfioUserBenchUnitTest PROPERTIES TIMEOUT 300)
 endif()
 
 add_test(
@@ -1037,6 +1542,77 @@ add_test(
 )
 if(NOT ROCJITSU_ENABLE_VFIO)
     set_tests_properties(RocjitsuVfioCapabilityCheck PROPERTIES WILL_FAIL TRUE)
+endif()
+
+if(ROCJITSU_ENABLE_VFIO)
+    # Drive the built server end to end with scripts/bench-vfio-user.py, which
+    # brings the device up as a guest driver would and checks every work item
+    # of its benchmark kernels. The script compiles those kernels from OpenCL
+    # C when it runs, so the test exists only when the clang of the selected
+    # ROCM_PATH builds them for gfx1250. A missing or older toolchain disables
+    # the test; it never fails the configuration. That skip is a convenience
+    # for local builds: CI requires the test by name in the lanes that enable
+    # VFIO, so there a kernel that stops building fails the lane.
+    rj_find_rocm_program(RJ_VFIO_BENCH_CLANG clang)
+    set(_rj_vfio_bench_script "${CMAKE_SOURCE_DIR}/scripts/bench-vfio-user.py")
+    set(_rj_vfio_bench_toolchain FALSE)
+    if(RJ_VFIO_BENCH_CLANG)
+        execute_process(
+            COMMAND
+                ${Python3_EXECUTABLE} -B "${_rj_vfio_bench_script}"
+                --check-toolchain --clang "${RJ_VFIO_BENCH_CLANG}" --target
+                gfx1250
+            RESULT_VARIABLE _rj_vfio_bench_probe_result
+            OUTPUT_VARIABLE _rj_vfio_bench_probe_output
+            ERROR_VARIABLE _rj_vfio_bench_probe_output
+        )
+        if(_rj_vfio_bench_probe_result STREQUAL "0")
+            set(_rj_vfio_bench_toolchain TRUE)
+        endif()
+    endif()
+    if(_rj_vfio_bench_toolchain)
+        add_test(
+            NAME RocjitsuVfioUserBenchVerify
+            COMMAND
+                ${Python3_EXECUTABLE} -B "${_rj_vfio_bench_script}"
+                --verify-only --rocjitsu $<TARGET_FILE:rocjitsu_bin> --config
+                "${CMAKE_SOURCE_DIR}/configs/gfx1250_mi455x.json" --clang
+                "${RJ_VFIO_BENCH_CLANG}" --target gfx1250 --ready-timeout 60
+                --timeout 60
+        )
+        set_tests_properties(
+            RocjitsuVfioUserBenchVerify
+            PROPERTIES TIMEOUT 120 LABELS vfio
+        )
+        if(RJ_ENABLE_TSAN)
+            # The server exits non-zero on any ThreadSanitizer report, and it
+            # reports a lock-order cycle that is not this test's to judge: a
+            # dispatch thread takes the VFIO host mutex under a GpuVm access
+            # state, and the serving thread takes GpuVm::mutex_ under the host
+            # mutex and the access state under GpuVm::mutex_. Deadlock
+            # detection is off here so that the test still fails on a data
+            # race in the mapped guest-memory and video-memory accesses, which
+            # is what it runs under ThreadSanitizer for.
+            set_tests_properties(
+                RocjitsuVfioUserBenchVerify
+                PROPERTIES ENVIRONMENT "TSAN_OPTIONS=detect_deadlocks=0"
+            )
+        endif()
+        message(
+            STATUS
+            "VFIO-user benchmark verify test enabled (found ${RJ_VFIO_BENCH_CLANG})"
+        )
+    elseif(RJ_VFIO_BENCH_CLANG)
+        message(
+            STATUS
+            "VFIO-user benchmark verify test disabled (${RJ_VFIO_BENCH_CLANG} cannot build the gfx1250 kernels):\n${_rj_vfio_bench_probe_output}"
+        )
+    else()
+        message(
+            STATUS
+            "VFIO-user benchmark verify test disabled (no clang under ROCM_PATH)"
+        )
+    endif()
 endif()
 
 add_test(
@@ -1100,6 +1676,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         rj_configure_target(plugin_loader_fixture_${name} TEST)
     endfunction()
 
+    rj_add_plugin_loader_fixture(hazards PLUGIN_FIXTURE_HAZARDS=1)
     rj_add_plugin_loader_fixture(good)
     rj_add_plugin_loader_fixture(missing PLUGIN_FIXTURE_MISSING_DESTROY=1)
     rj_add_plugin_loader_fixture(duplicate)
@@ -1128,7 +1705,6 @@ add_executable(
     amdgpu_vm_test.cpp
     gpu_queue_registry_test.cpp
     gpu_vm_pipeline_test.cpp
-    coalesced_lane_runs_test.cpp
     gpu_vm_service_test.cpp
     gpu_vm_translation_test.cpp
     peer_memory_fabric_test.cpp
@@ -1245,6 +1821,7 @@ add_executable(
     scalar_cache_discard_test.cpp
     legacy_native_f32_test.cpp
     legacy_special_f32_test.cpp
+    gfx950_compare_test.cpp
     gfx1150_compare_test.cpp
     older_packed_conversion_test.cpp
     older_byte_conversion_test.cpp
@@ -1268,6 +1845,7 @@ add_executable(
     patch/trampoline_builder_test.cpp
     patch/instrumentor_test.cpp
     code/amdhsa_metadata_test.cpp
+    code/kernel_descriptor_rsrc3_test.cpp
     patch/probe_symbol_test.cpp
     patch/probe_callable_test.cpp
     patch/probe_clobber_test.cpp
@@ -1425,6 +2003,7 @@ add_executable(
     simd_correctness/vop3p_mov_b32_simd_correctness_test.cpp
     simd_correctness/vop3p_dot_simd_correctness_test.cpp
     execution_plugin_test.cpp
+    execution_plugin_register_hazard_test.cpp
     execution_plugin_register_test.cpp
     execution_plugin_memory_test.cpp
     execution_plugin_race_test.cpp
@@ -1441,6 +2020,9 @@ add_executable(
     drm_info_layout_test.cpp
     pci/bar_access_trace_test.cpp
     pci/gpu_pci_device_test.cpp
+    pci/pci_transport_session_test.cpp
+    pci/vram_store_test.cpp
+    pci/translated_local_line_fill_test.cpp
     pci/scratch_pci_device_test.cpp
     pci/ip_discovery_test.cpp
     pci/ip_block_model_test.cpp
@@ -1489,12 +2071,20 @@ endif()
 if(ROCJITSU_ENABLE_VFIO)
     target_sources(
         rocjitsu_tests
-        PRIVATE vmm/bus_plan_test.cpp vmm/guest_region_map_test.cpp
+        PRIVATE
+            vmm/bus_plan_test.cpp
+            vmm/guest_region_map_test.cpp
+            vmm/vfio_device_host_gate_test.cpp
+            vmm/vfio_server_dispatch_test.cpp
     )
     target_link_libraries(
         rocjitsu_tests
         PRIVATE rocjitsu_vmm_vfu libvfio-user::libvfio-user
     )
+endif()
+# util/shared_memory.h is implemented for x86-64 only; elsewhere it is stubs.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+    target_sources(rocjitsu_tests PRIVATE util_shared_memory_test.cpp)
 endif()
 if(RJ_ENABLE_EXPENSIVE_CHECKS)
     target_sources(
@@ -1537,6 +2127,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     rj_add_test_path(rocjitsu_tests PLUGIN_LOADER_RACE_DIR "$<TARGET_FILE_DIR:rocjitsu_plugin_race_so>")
     add_dependencies(
         rocjitsu_tests
+        plugin_loader_fixture_hazards
         plugin_loader_fixture_good
         plugin_loader_fixture_missing
         plugin_loader_fixture_duplicate
@@ -1552,17 +2143,19 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
         )
     endif()
 endif()
-set(_rj_l2_mutex_cases
-    ReaderRechecksAdmissionAfterWriterEnters
-    WriterWaitsAgainAfterNonzeroCounterWake
-    CoherenceDomainWritersUnderOuterLocks
-    FailedWriterTryReopensReaderAdmission
-    WriterExcludesReadersAndOtherWriters
-    ConcurrentReadersObserveCompleteWriterUpdates
-    PendingWriterClosesAdmissionAndWakesAfterLastReader
-    CollidingReadersOverlapAndWriterWaitsForTheLastOwner
-    ExclusiveUnlockWakesBlockingReaders
-    RepeatedMaintenanceWakesArrivingReaders
+set(_rj_cache_lock_cases
+    L2MaintenanceMutexTest.ReaderRechecksAdmissionAfterWriterEnters
+    L2MaintenanceMutexTest.WriterWaitsAgainAfterNonzeroCounterWake
+    L2MaintenanceMutexTest.CoherenceDomainWritersUnderOuterLocks
+    L2MaintenanceMutexTest.FailedWriterTryReopensReaderAdmission
+    L2MaintenanceMutexTest.WriterExcludesReadersAndOtherWriters
+    L2MaintenanceMutexTest.ConcurrentReadersObserveCompleteWriterUpdates
+    L2MaintenanceMutexTest.PendingWriterClosesAdmissionAndWakesAfterLastReader
+    L2MaintenanceMutexTest.CollidingReadersOverlapAndWriterWaitsForTheLastOwner
+    L2MaintenanceMutexTest.ExclusiveUnlockWakesBlockingReaders
+    L2MaintenanceMutexTest.RepeatedMaintenanceWakesArrivingReaders
+    DistributedSharedMutexTest.ReaderCanReenterWhileItsShardDrains
+    L2CacheThreadingTest.FetchLineReconcilesConcurrentAtomicEpochs
 )
 set(_rj_idle_wakeup_cases
     TerminationTest.RequestExitRacingShutdownIsSafe
@@ -1599,11 +2192,8 @@ endforeach()
 foreach(_idle_wakeup_case IN LISTS _rj_idle_wakeup_cases)
     string(APPEND _rj_gtest_exclusions ":${_idle_wakeup_case}")
 endforeach()
-foreach(_l2_mutex_case IN LISTS _rj_l2_mutex_cases)
-    string(
-        APPEND _rj_gtest_exclusions
-        ":L2MaintenanceMutexTest.${_l2_mutex_case}"
-    )
+foreach(_cache_lock_case IN LISTS _rj_cache_lock_cases)
+    string(APPEND _rj_gtest_exclusions ":${_cache_lock_case}")
 endforeach()
 if(RJ_ENABLE_TSAN)
     # These KFD alias and mapping cases can enter scoped maintenance. The
@@ -1797,16 +2387,16 @@ rj_add_test(
 
 # A failed assertion cannot bound a blocked join or jthread destructor. Give
 # each L2 mutex case its own process timeout in build-tree and installed tests.
-foreach(_l2_mutex_case IN LISTS _rj_l2_mutex_cases)
+foreach(_cache_lock_case IN LISTS _rj_cache_lock_cases)
     rj_add_test(
-        NAME "L2MaintenanceMutexTest.${_l2_mutex_case}"
+        NAME "${_cache_lock_case}"
         COMMAND
             $<TARGET_FILE:rocjitsu_tests>
-            "--gtest_filter=L2MaintenanceMutexTest.${_l2_mutex_case}"
+            "--gtest_filter=${_cache_lock_case}"
         TIMEOUT 30
         INSTALL_COMMAND
             "bin/rocjitsu_tests"
-            "--gtest_filter=L2MaintenanceMutexTest.${_l2_mutex_case}"
+            "--gtest_filter=${_cache_lock_case}"
     )
 endforeach()
 
@@ -1897,6 +2487,7 @@ add_executable(
     code/consan/contract_test.cpp
     code/consan/capture_test.cpp
     code/consan/encoding_test.cpp
+    code/consan/application_catalog_test.cpp
     code/consan/image_facts_test.cpp
 )
 target_link_libraries(
@@ -1920,13 +2511,16 @@ if(RJ_BUILD_CONSAN_COMPILER)
     add_subdirectory(patch/consan)
 endif()
 
-if(RJ_BUILD_CONSAN_RUNTIME)
+if(RJ_BUILD_CONSAN_RUNTIME OR RJ_BUILD_CONSAN_ANALYZER)
     add_executable(consan_capture_inspect code/consan/capture_inspect.cpp)
     target_link_libraries(
         consan_capture_inspect
         PRIVATE rocjitsu_consan_contract
     )
     rj_configure_target(consan_capture_inspect WARNINGS)
+endif()
+
+if(RJ_BUILD_CONSAN_RUNTIME)
     add_executable(consan_runtime_core_test code/consan/runtime_core_test.cpp)
     target_link_libraries(
         consan_runtime_core_test
@@ -1949,10 +2543,19 @@ if(RJ_BUILD_CONSAN_RUNTIME)
 endif()
 
 if(RJ_BUILD_CONSAN_ANALYZER)
-    add_executable(consan_analysis_test code/consan/analyze_test.cpp)
+    add_executable(
+        consan_analysis_test
+        code/consan/analyze_test.cpp
+        code/consan/execution_trace_test.cpp
+    )
     target_link_libraries(
         consan_analysis_test
         PRIVATE rocjitsu_consan_analysis GTest::gtest_main
+    )
+    add_dependencies(consan_analysis_test rj_consan_analyze)
+    target_compile_definitions(
+        consan_analysis_test
+        PRIVATE CONSAN_ANALYZER_FIXTURE="$<TARGET_FILE:rj_consan_analyze>"
     )
     rj_configure_target(consan_analysis_test WARNINGS)
     rj_add_gtest_tests(consan_analysis_test)
@@ -3109,6 +3712,11 @@ target_link_libraries(
         GTest::gtest_main
 )
 rj_configure_target(hsa_hooks_unit_test TEST)
+if(RJ_ENABLE_ASAN AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    # Clang's ASan global metadata reports duplicate internal constants before
+    # this hook-linked test can reach GoogleTest discovery.
+    target_compile_options(hsa_hooks_unit_test PRIVATE -mllvm -asan-globals=0)
+endif()
 gtest_discover_tests(hsa_hooks_unit_test)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -5543,6 +6151,23 @@ if(RJ_ENABLE_HIP_TESTS)
             "HipVectorAddTest.CorrectResult"
             CONFIG ${RJ_HIP_TEST_CONFIG}
         )
+        if(TARGET rocjitsu_plugin_instruction-mix_so)
+            add_dependencies(
+                hip_vector_add_test_target
+                rocjitsu_plugin_instruction-mix_so
+            )
+        endif()
+        if(ROCJITSU_ENABLE_INTERPOSER)
+            add_test(
+                NAME RocjitsuPluginRepeatedMissingHipLaunch
+                COMMAND
+                    ${CMAKE_COMMAND}
+                    "-DTEST_EXECUTABLE=$<TARGET_FILE:rocjitsu_bin>"
+                    "-DTEST_ARGS=--config;${RJ_HIP_TEST_CONFIG};--plugin;missing;--plugin;instruction-mix;--;${CMAKE_CURRENT_BINARY_DIR}/hip_vector_add_test;--gtest_filter=HipVectorAddTest.CorrectResult"
+                    "-DTEST_REGEX=required plugin 'missing' failed to load" -P
+                    ${_rj_cli_failure_script}
+            )
+        endif()
         if(RJ_HIP_TEST_ARCH MATCHES "^(gfx942|gfx950)$")
             rj_add_hip_test(
                 hip_instruction_failure_test
@@ -6336,4 +6961,44 @@ if(ROCJITSU_SYSTEM_CTS_DIR)
         message(FATAL_ERROR "The system CTS requires ROCJITSU_ENABLE_VFIO=ON")
     endif()
     add_subdirectory("${ROCJITSU_SYSTEM_CTS_DIR}" system-cts)
+endif()
+
+# Coalescing exercises the real header-only caller without linking the whole VM.
+add_executable(
+    rocjitsu_coalesced_lane_runs_test
+    coalesced_lane_runs_test.cpp
+    ../lib/rocjitsu/src/rocjitsu/vm/amdgpu/coalesced_lane_runs.cpp
+)
+target_link_libraries(
+    rocjitsu_coalesced_lane_runs_test
+    PRIVATE rj_array rocjitsu_host_cpu GTest::gtest_main
+)
+target_include_directories(
+    rocjitsu_coalesced_lane_runs_test
+    PRIVATE ${PROJECT_SOURCE_DIR}/lib/rocjitsu/include
+)
+rj_configure_target(rocjitsu_coalesced_lane_runs_test WARNINGS)
+rj_add_gtest_tests(rocjitsu_coalesced_lane_runs_test)
+if(RJ_INSTALL_TESTS)
+    file(
+        APPEND "${RJ_INSTALL_CTEST_FILE}"
+        "include(\"rocjitsu_coalesced_lane_runs_test.cmake\")\n"
+    )
+endif()
+if(
+    CMAKE_SYSTEM_NAME STREQUAL Linux
+    AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"
+)
+    target_link_libraries(
+        rocjitsu_coalesced_lane_runs_test
+        PRIVATE rj_array_test_dispatch
+    )
+    target_compile_definitions(
+        rocjitsu_coalesced_lane_runs_test
+        PRIVATE RJ_COALESCING_TRACE=1
+    )
+    target_link_options(
+        rocjitsu_coalesced_lane_runs_test
+        PRIVATE -Wl,--wrap=rj_array_strided_prefix_u64
+    )
 endif()

@@ -116,6 +116,9 @@
 # Profilers
 /profilers/profiler-hub                                               @ROCm/rocm-profiler-hub
 
+# Shared components
+/shared/rocm-trace/                                                   @ROCm/rocm-devtools-team
+
 # Documentation-specific ownership by project (last to take precedence)
 
 /projects/clr/**/*.md                                                 @ROCm/clr-reviewers @ROCm/lrt-docs-reviewers

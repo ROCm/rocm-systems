@@ -25,7 +25,8 @@ namespace rocjitsu::plugins::race_detector {
 ///
 /// Event lifecycle:
 ///   1. allocateEventId() — registers a new event (ACTIVE).
-///   2. markEventWaveComplete() — transitions to WAVE_COMPLETE after a wait or
+///   2. markEventWaveComplete() — retains completed LDS evidence in WAVE_COMPLETE
+///      and retires events without peer evidence once a wait or
 ///      ordered counter-capacity backpressure satisfies all of the event's
 ///      wait-counter obligations.
 ///   3. retireEvent() — removes from live lists, decrements byte counts,
@@ -116,7 +117,7 @@ public:
   /// Attach the LDS footprint after a mixed FLAT issue successfully translates its global lanes.
   void attachLdsIntervals(EventId event, IntervalSet intervals);
 
-  /// Transition an event from ACTIVE to WAVE_COMPLETE.
+  /// Finish an event whose counter obligations have all been satisfied.
   void markEventWaveComplete(EventId);
 
   /// Record that an event's LDS access has completed, in its wave's current

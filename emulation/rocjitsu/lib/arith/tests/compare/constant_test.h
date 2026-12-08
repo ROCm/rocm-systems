@@ -71,7 +71,8 @@ void check_constant_compare(Call call, bool value) {
                                 ? RJ_ARITH_FP_FLUSH_INPUT_DENORMALS |
                                       RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS | RJ_ARITH_FP_IEEE_MODE
                                 : 0;
-        bool unsupported = Floating && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL;
+        bool unsupported =
+            Floating && semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
         ASSERT_EQ(invoke(cpu | semantics | fp_flags, exec_mask, mode, &output.result, &status),
                   unsupported ? RJ_ARITH_ERROR_UNSUPPORTED_FP_STATUS : RJ_ARITH_SUCCESS);
         Mask expected = comparison_mask<Lanes>(mode, exec_mask, [&](int, int) { return value; });
