@@ -584,6 +584,31 @@ static core::AmdMemoryCopyOpInternal ToInternalOp(const CopyOpT& op) {
   return out;
 }
 
+// Whether a LINEAR_SWAP op's operands meet the alignment @p copy_agent's swap
+// route requires. Checked with the rest of an op's arguments, so a misaligned
+// swap fails the call before any op of the batch is queued rather than at
+// dispatch, after earlier ops already count against the shared completion
+// signal. Only the native SDMA swap packet constrains alignment; a swap the
+// shader blit serves takes any alignment, so it is not rejected for a
+// restriction of an engine it does not use. Non-swap ops and non-GPU copy
+// agents (refused with INVALID_AGENT elsewhere) pass.
+template <typename CopyOpT>
+static bool SwapOperandsAligned(core::Agent* copy_agent, const CopyOpT& op) {
+  if (op.type != HSA_AMD_MEMORY_COPY_OP_LINEAR_SWAP ||
+      copy_agent->device_type() != core::Agent::DeviceType::kAmdGpuDevice)
+    return true;
+  const size_t align = static_cast<AMD::GpuAgent*>(copy_agent)->NativeSwapAlignment();
+  if (align == 0) return true;
+  auto aligned = [align](const void* p) {
+    return (reinterpret_cast<uintptr_t>(p) & (align - 1)) == 0;
+  };
+  if (op.num_entries == 0) return aligned(op.src) && aligned(op.dst);
+  for (size_t d = 0; d < op.num_entries; ++d) {
+    if (!aligned(op.src_list[d]) || !aligned(op.dst_list[d])) return false;
+  }
+  return true;
+}
+
 hsa_status_t hsa_amd_memory_async_batch_copy(const hsa_amd_memory_copy_op_t* copy_ops,
                                              uint32_t num_copy_ops,
                                              uint32_t num_dep_signals,
@@ -825,6 +850,9 @@ hsa_status_t hsa_amd_memory_async_batch_copy(const hsa_amd_memory_copy_op_t* cop
           (eff_src->device_type() == core::Agent::DeviceType::kAmdGpuDevice);
       copy_agent = src_gpu ? eff_src : eff_dst;
     }
+
+    if (!SwapOperandsAligned(copy_agent, op))
+      return HSA_STATUS_ERROR_INVALID_ARGUMENT;
 
     agent_batches[copy_agent].push_back(ToInternalOp(op));
   }
@@ -1126,6 +1154,9 @@ hsa_status_t hsa_amd_memory_async_batch_copy_v2(const hsa_amd_memory_copy_op_v2_
 
     if (copy_agent->device_type() != core::Agent::DeviceType::kAmdGpuDevice)
       return HSA_STATUS_ERROR_INVALID_AGENT;
+
+    if (!SwapOperandsAligned(copy_agent, op))
+      return HSA_STATUS_ERROR_INVALID_ARGUMENT;
 
     pending.push_back({copy_agent, ToInternalOp(op), i});
   }

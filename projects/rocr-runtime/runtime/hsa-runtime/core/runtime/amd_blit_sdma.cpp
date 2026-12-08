@@ -2726,6 +2726,17 @@ void BlitSdma<useGCR, scopeFields>::BuildMulticastWaitSignalCopyCommand(
 }
 
 template <bool useGCR, bool scopeFields>
+size_t BlitSdma<useGCR, scopeFields>::SwapAlignment() const {
+  // Keyed on the path SubmitBodies / SubmitFusedCoordinator take, not on
+  // scopeFields: every gfx125+ swap is a WAITSIGNAL_GFX1250 packet.
+  static_assert(SDMA_PKT_COPY_LINEAR_SWAP_WAITSIGNAL_GFX1250::kAlignment_ ==
+                    SDMA_PKT_COPY_LINEAR_SWAP_GFX1250::kAlignment_,
+                "gfx125+ swap packets must agree on operand alignment");
+  return is_gfx125plus_ ? SDMA_PKT_COPY_LINEAR_SWAP_WAITSIGNAL_GFX1250::kAlignment_  // 32
+                        : SDMA_PKT_COPY_LINEAR_SWAP::kAlignment_;                    // 64
+}
+
+template <bool useGCR, bool scopeFields>
 void BlitSdma<useGCR, scopeFields>::BuildSwapCopyCommand(char* cmd_addr, uint32_t num_copy_command,
                                             void* addr_a, void* addr_b, size_t size) {
   // gfx1250 uses a dedicated swap packet that carries per-operand cache scope
@@ -2736,8 +2747,14 @@ void BlitSdma<useGCR, scopeFields>::BuildSwapCopyCommand(char* cmd_addr, uint32_
                 "gfx1250 swap packet must match legacy swap packet size for shared stride");
   const bool use_gfx1250 = scopeFields && is_gfx125plus_;
 
-  const size_t kAlign = use_gfx1250 ? SDMA_PKT_COPY_LINEAR_SWAP_GFX1250::kAlignment_
-                                    : SDMA_PKT_COPY_LINEAR_SWAP::kAlignment_;
+  // Debug backstop only: batch validation rejects a misaligned native swap
+  // with INVALID_ARGUMENT before any op is queued (GpuAgent::NativeSwapAlignment),
+  // and DmaCopyFanOutOp re-checks at dispatch, so no caller input reaches here
+  // misaligned in any build. Only the classic (pre-gfx125) body calls this
+  // builder, so in practice the legacy 64-byte packet is the one checked.
+  [[maybe_unused]] const size_t kAlign = use_gfx1250
+      ? SDMA_PKT_COPY_LINEAR_SWAP_GFX1250::kAlignment_
+      : SDMA_PKT_COPY_LINEAR_SWAP::kAlignment_;
   assert((reinterpret_cast<uintptr_t>(addr_a) & (kAlign - 1)) == 0);
   assert((reinterpret_cast<uintptr_t>(addr_b) & (kAlign - 1)) == 0);
 

@@ -2714,8 +2714,15 @@ typedef struct hsa_amd_memory_copy_op_s {
  * Each operation is self-describing via its @c type field. A BROADCAST operation
  * is a single op that copies one source to multiple destinations via @c dst_list
  * and @c num_entries. A SWAP operation exchanges two buffers using @c src_size and
- * @c dst_size. SWAP operations require addresses to be 64-byte aligned for gfx94x/gfx95x
- * and 32-byte aligned for gfx1250. A RECT operation copies the boxes described
+ * @c dst_size. Where the agent's DMA engine serves a SWAP with its native swap
+ * packet, both addresses must be 64-byte aligned for gfx94x/gfx95x and 32-byte
+ * aligned for gfx1250; a misaligned SWAP is then refused with
+ * HSA_STATUS_ERROR_INVALID_ARGUMENT before any operation of the batch is queued.
+ * Where the shader-blit fallback serves it (no native swap packet, or SDMA
+ * disabled) any alignment is accepted; the other SWAP requirements still apply
+ * on both routes (a single SWAP needs @c src_size equal to @c dst_size), and
+ * with SDMA disabled no operation may carry a wait or signal descriptor. A RECT
+ * operation copies the boxes described
  * by @c rect_src, @c rect_dst, and @c range_list, each under the requirements of
  * hsa_amd_memory_async_copy_rect, and requires SDMA.
  *
