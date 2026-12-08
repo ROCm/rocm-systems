@@ -12,7 +12,34 @@
 
 #include <gtest/gtest.h>
 
+#include <cstdarg>
+#include <cstdio>
+#include <string>
+#include <vector>
+
 #include "inspector.h"
+#include "inspector_event_pool.h"
+
+namespace {
+std::vector<std::string> g_logged;
+
+bool LoggedContains(const char* needle) {
+  for (const auto& m : g_logged)
+    if (m.find(needle) != std::string::npos) return true;
+  return false;
+}
+}  // namespace
+
+// The pool logs through the plugin's logger; capture it so the teardown report can be asserted.
+static void testLogFn(ncclDebugLogLevel, unsigned long, const char*, int, const char* fmt, ...) {
+  char buf[1024];
+  va_list ap;
+  va_start(ap, fmt);
+  std::vsnprintf(buf, sizeof(buf), fmt, ap);
+  va_end(ap);
+  g_logged.push_back(buf);
+}
+ncclDebugLogger_t logFn = testLogFn;
 
 namespace {
 
@@ -89,6 +116,52 @@ TEST(InspectorCollCompletion, CollectiveExactlyAtTheCap_DoesNotComplete) {
   for (uint32_t ch = 0; ch < DESCR_NCHANNELS_CAP; ch++) coll.ChannelStart();
   for (uint32_t ch = 0; ch < DESCR_NCHANNELS_CAP; ch++) coll.ChannelStop();
   EXPECT_EQ(coll.completions, 0);
+}
+
+// Those records are the ones the run never sees in the output, so teardown has to account for them.
+class InspectorHeldRecords : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    g_logged.clear();
+    ASSERT_EQ(inspectorEventPoolInit(8, 8, 8), inspectorSuccess);
+  }
+  void TearDown() override { g_logged.clear(); }
+
+  // One collective that advertised `reported` channels, as inspectorPluginCollInfoInit() records it.
+  struct inspectorCollInfo* StartColl(uint32_t reported) {
+    struct inspectorCollInfo* coll = inspectorEventPoolAllocColl();
+    if (coll == nullptr) return nullptr;
+    coll->nChannels = inspectorChannelsToExpect(reported);
+    coll->nChannelsIsLowerBound = reported >= DESCR_NCHANNELS_CAP;
+    if (coll->nChannelsIsLowerBound) inspectorEventPoolHoldColl();
+    return coll;
+  }
+};
+
+TEST_F(InspectorHeldRecords, TeardownReportsTheRecordsItStillHolds) {
+  for (int i = 0; i < 3; i++) ASSERT_NE(StartColl(DESCR_NCHANNELS_CAP), nullptr);
+  ASSERT_EQ(inspectorEventPoolFinalize(), inspectorSuccess);
+  EXPECT_TRUE(LoggedContains("3 collective(s) were not reported"))
+      << "teardown must account for the records whose channel count was only a lower bound";
+}
+
+TEST_F(InspectorHeldRecords, TeardownStaysQuietWhenNothingIsHeld) {
+  struct inspectorCollInfo* coll = StartColl(8);
+  ASSERT_NE(coll, nullptr);
+  inspectorEventPoolReleaseColl(coll);
+  ASSERT_EQ(inspectorEventPoolFinalize(), inspectorSuccess);
+  EXPECT_FALSE(LoggedContains("were not reported"));
+}
+
+// A held record that is released after all — on comm teardown, say — is no longer held.
+TEST_F(InspectorHeldRecords, ReleasingAHeldRecordTakesItOutOfTheCount) {
+  struct inspectorCollInfo* held = StartColl(DESCR_NCHANNELS_CAP);
+  struct inspectorCollInfo* released = StartColl(DESCR_NCHANNELS_CAP);
+  ASSERT_NE(held, nullptr);
+  ASSERT_NE(released, nullptr);
+  inspectorEventPoolReleaseColl(released);
+  ASSERT_EQ(inspectorEventPoolFinalize(), inspectorSuccess);
+  EXPECT_TRUE(LoggedContains("1 collective(s) were not reported"));
 }
 
 }  // namespace
