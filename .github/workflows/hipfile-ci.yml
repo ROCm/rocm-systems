@@ -8,6 +8,13 @@ on:
         description: "Full CI image name & tag"
         required: true
         type: string
+      ci_image_artifact:
+        description: >-
+          Run artifact holding ci_image, for a run that can't push its images
+          (see hipfile-image-build.yml). Empty to pull ci_image.
+        required: false
+        default: ""
+        type: string
       cxx_compiler:
         description: "C++ compiler to use"
         required: true
@@ -33,6 +40,7 @@ jobs:
     uses: ./.github/workflows/hipfile-build.yml
     with:
       ci_image: ${{ inputs.ci_image }}
+      ci_image_artifact: ${{ inputs.ci_image_artifact }}
       cxx_compiler: ${{ inputs.cxx_compiler }}
       cxx_standard: ${{ inputs.cxx_standard }}
       generate_coverage: ${{ inputs.cxx_standard == 20 && inputs.cxx_compiler == 'amdclang++' }}
@@ -47,6 +55,7 @@ jobs:
       ais_hipfile_pkg_dev_filename: ${{ needs.build_and_test.outputs.ais_hipfile_pkg_dev_filename }}
       ais_hipfile_pkg_filename: ${{ needs.build_and_test.outputs.ais_hipfile_pkg_filename }}
       ci_image: ${{ needs.build_and_test.outputs.ci_image }}
+      ci_image_artifact: ${{ inputs.ci_image_artifact }}
       cxx_compiler: ${{ inputs.cxx_compiler }}
       cxx_standard: ${{ inputs.cxx_standard }}
       platform: ${{ inputs.platform }}
@@ -85,6 +94,7 @@ jobs:
       ais_hipfile_pkg_filename: ${{ needs.build_and_test.outputs.ais_hipfile_pkg_filename }}
       ais_mount_path: /mnt/ais/${{ matrix.storage }}
       ci_image: ${{ needs.build_and_test.outputs.ci_image }}
+      ci_image_artifact: ${{ inputs.ci_image_artifact }}
       cxx_compiler: ${{ inputs.cxx_compiler }}
       cxx_standard: ${{ inputs.cxx_standard }}
       mount_label: system_${{ matrix.storage }}

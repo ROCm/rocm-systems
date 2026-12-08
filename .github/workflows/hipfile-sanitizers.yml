@@ -12,6 +12,13 @@ on:
         description: "Full CI image name & tag"
         required: true
         type: string
+      ci_image_artifact:
+        description: >-
+          Run artifact holding ci_image, for a run that can't push its images
+          (see hipfile-image-build.yml). Empty to pull ci_image.
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -74,15 +81,38 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Download the CI image this run built
+        # Only in a fork's run that changes a Dockerfile, which can't push its
+        # images (see hipfile-image-build.yml).
+        if: ${{ inputs.ci_image_artifact != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.ci_image_artifact }}
+          path: ${{ runner.temp }}/hipfile-ci-image
+      - name: Get the CI image
+        # Pulls the image, or loads the one downloaded above and tags it for
+        # this job alone (see util/ci-get-image.sh). The container runs
+        # AIS_CI_IMAGE_REF.
+        env:
+          AIS_CI_IMAGE_ARTIFACT: ${{ inputs.ci_image_artifact }}
+          AIS_CI_IMAGE_ARCHIVE_DIR: ${{ runner.temp }}/hipfile-ci-image
+        run: |
+          if [ -n "${AIS_CI_IMAGE_ARTIFACT}" ]; then
+            ref=$(rocm-systems/projects/hipfile/util/ci-get-image.sh "${AIS_INPUT_CI_IMAGE}" \
+              "${AIS_CI_IMAGE_ARCHIVE_DIR}" "hipfile-ci-image:${AIS_CONTAINER_NAME}")
+          else
+            ref=$(rocm-systems/projects/hipfile/util/ci-get-image.sh "${AIS_INPUT_CI_IMAGE}")
+          fi
+          echo "AIS_CI_IMAGE_REF=${ref}" >> "${GITHUB_ENV}"
       - name: Starting Docker Container
         run: |
           docker run \
             -dt \
             --rm \
-            --pull always \
+            --pull never \
             -v "${GITHUB_WORKSPACE}:/mnt/ais:ro" \
             --name "${AIS_CONTAINER_NAME}" \
-            "${AIS_INPUT_CI_IMAGE}"
+            "${AIS_CI_IMAGE_REF}"
       - name: Make copy of the code repository and create build directories
         # Single quotes necessary to ensure string/command substitutions happen
         # in the container and not on the host.
@@ -193,6 +223,29 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Download the CI image this run built
+        # Only in a fork's run that changes a Dockerfile, which can't push its
+        # images (see hipfile-image-build.yml).
+        if: ${{ inputs.ci_image_artifact != '' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.ci_image_artifact }}
+          path: ${{ runner.temp }}/hipfile-ci-image
+      - name: Get the CI image
+        # Pulls the image, or loads the one downloaded above and tags it for
+        # this job alone (see util/ci-get-image.sh). The container runs
+        # AIS_CI_IMAGE_REF.
+        env:
+          AIS_CI_IMAGE_ARTIFACT: ${{ inputs.ci_image_artifact }}
+          AIS_CI_IMAGE_ARCHIVE_DIR: ${{ runner.temp }}/hipfile-ci-image
+        run: |
+          if [ -n "${AIS_CI_IMAGE_ARTIFACT}" ]; then
+            ref=$(rocm-systems/projects/hipfile/util/ci-get-image.sh "${AIS_INPUT_CI_IMAGE}" \
+              "${AIS_CI_IMAGE_ARCHIVE_DIR}" "hipfile-ci-image:${AIS_CONTAINER_NAME}")
+          else
+            ref=$(rocm-systems/projects/hipfile/util/ci-get-image.sh "${AIS_INPUT_CI_IMAGE}")
+          fi
+          echo "AIS_CI_IMAGE_REF=${ref}" >> "${GITHUB_ENV}"
       - name: Starting Docker Container
         run: |
           docker run \
@@ -201,10 +254,10 @@ jobs:
             --device=/dev/kfd \
             --device=/dev/dri \
             --security-opt seccomp=unconfined \
-            --pull always \
+            --pull never \
             -v "${GITHUB_WORKSPACE}:/mnt/ais:ro" \
             --name "${AIS_CONTAINER_NAME}" \
-            "${AIS_INPUT_CI_IMAGE}"
+            "${AIS_CI_IMAGE_REF}"
       - name: Make copy of the code repository and create build directories
         # Single quotes necessary to ensure string/command substitutions happen
         # in the container and not on the host.
@@ -260,6 +313,21 @@ jobs:
             docker stop "${AIS_CONTAINER_NAME}"
           else
             echo "Container ${AIS_CONTAINER_NAME} does not exist; skipping stop"
+          fi
+      - name: Remove the CI image loaded for this job
+        # A self-hosted runner keeps its images. A pulled image is shared and
+        # reused, but one loaded from an artifact is tagged for this job alone
+        # (see util/ci-get-image.sh), so remove the tag; Docker deletes the
+        # image once no job's tag is left. The stopped container goes away on
+        # its own (--rm), and holds on to the image until it does.
+        if: ${{ always() && inputs.ci_image_artifact != '' && env.AIS_CI_IMAGE_REF != '' }}
+        run: |
+          for _ in $(seq 30); do
+            docker inspect "${AIS_CONTAINER_NAME}" >/dev/null 2>&1 || break
+            sleep 1
+          done
+          if ! docker image rm "${AIS_CI_IMAGE_REF}"; then
+            echo "::warning title=CI image left on the runner::docker image rm ${AIS_CI_IMAGE_REF} failed; the output above says why. Remove it from this self-hosted runner by hand."
           fi
       - name: Cleanup self-hosted runner workspace
         if: ${{ always() }}

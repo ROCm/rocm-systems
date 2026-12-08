@@ -22,6 +22,14 @@ against the installed hipFile with warnings as errors. Runs the `get-version`
 example, which needs no GPU, and checks that its header and library versions
 match. Used by CI after it installs the hipFile packages.
 
+## ci-get-image.sh
+
+Gets a CI image onto the runner for a CI job and prints the reference to run
+it with. It pulls the image, or, in a run that can't push its images (a pull
+request from a fork that changes a Dockerfile), loads it from the archive in
+the run artifact that `build_CI_image` uploads, and tags it for that job
+alone. Used by CI.
+
 ## codeql-filter-sarif.py
 
 Removes the CodeQL results that come from how GoogleTest works, such as the
