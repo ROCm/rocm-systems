@@ -8,6 +8,7 @@
 
 #include "rocjitsu/code/basic_block.h"
 #include "rocjitsu/code/builders/instruction_builder.h"
+#include "rocjitsu/isa/arch/amdgpu/generated/cdna4/machine_insts.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/ds2_addressing.h"
 #include "rocjitsu/isa/arch/amdgpu/shared/wait_counter_policy.h"
 #include "rocjitsu/isa/instruction.h"
@@ -176,6 +177,20 @@ struct NativeLdsForm {
   uint32_t width = 0;
   LdsRangeShape shape = LdsRangeShape::Single;
 };
+
+// Only zero-offset MUBUF loads with the LDS bit set have this endpoint.
+uint32_t direct_lds_width(const Instruction &inst, IsaFamily arch) {
+  if (arch != IsaFamily::Cdna4 || inst.size() != 8 || !(inst.flags() & MEMORY_TO_LDS))
+    return 0;
+  switch (inst.amdgpu_operation()) {
+  case amdgpu::Operation::BUFFER_LOAD_DWORD:
+    return 4;
+  case amdgpu::Operation::BUFFER_LOAD_DWORDX4:
+    return 16;
+  default:
+    return 0;
+  }
+}
 
 NativeLdsForm native_lds_form(const Instruction &instruction) {
   if (instruction.amdgpu_memory_kind() == amdgpu::MemoryKind::Atomic) {
@@ -466,6 +481,24 @@ Result classify_lds_race_instruction(const Instruction &instruction, rocjitsu::I
                                               operation == amdgpu::Operation::S_BARRIER_WAIT)) ||
       (!uses_split_workgroup_barrier(arch) && operation == amdgpu::Operation::S_BARRIER)) {
     return Result::success(); // The complete original group/CFG is qualified below.
+  }
+  if (const uint32_t width = direct_lds_width(instruction, arch)) {
+    cdna4::MubufMachineInst form{};
+    std::memcpy(&form, instruction.raw_encoding(), sizeof(form));
+    // The source descriptor occupies four SGPRs. Only the VGPR offset and
+    // an inline zero scalar offset are admitted by this profile.
+    if (!form.offen || form.idxen || form.offset || form.acc || form.vdata || form.sc0 ||
+        form.sc1 || form.nt || form.pad_25 || form.pad_53_54 || form.soffset != 128 ||
+        form.vaddr >= allocated_vgprs || form.srsrc * 4u + 4u > allocated_sgprs)
+      return reject_instruction(error, InputErrorCode::UnsupportedAccess,
+                                "unsupported direct-to-LDS MUBUF operands", offset);
+    accesses.push_back({.site = static_cast<uint32_t>(accesses.size()),
+                        .original_offset = offset,
+                        .kind = AccessKind::Write,
+                        .address_vgpr = static_cast<uint16_t>(form.vaddr),
+                        .width = width,
+                        .origin = AccessOrigin::DirectToLds});
+    return Result::success();
   }
   if (const uint32_t flat_width = group_flat_width(instruction)) {
     const bool rdna = arch == IsaFamily::Rdna3;
@@ -802,11 +835,14 @@ Result qualify_lds_race_barrier(InputProgram &program, std::span<BasicBlock *con
   return Result::success();
 }
 
-FailureOr<uint32_t> lds_race_row_stride(size_t sites, InputError &error, bool has_barriers) {
+FailureOr<uint32_t> lds_race_row_stride(size_t sites, InputError &error, bool has_barriers,
+                                        uint32_t quota) {
+  if (!supported_address_quota(quota, kMaxAddressGroupsPerSite))
+    return reject(error, "address groups per site must be a power of two in 1..64");
   if (sites > ContractLimits{}.sites) {
     return reject(error, "no bounded LDS report-row layout");
   }
-  const uint64_t stride = report_row_bytes(sites, has_barriers);
+  const uint64_t stride = report_row_bytes(sites, has_barriers, quota);
   if (stride > ContractLimits{}.report_bytes - kReportHeaderBytes) {
     return reject(error, "no bounded LDS report-row layout");
   }
@@ -816,6 +852,7 @@ FailureOr<uint32_t> lds_race_row_stride(size_t sites, InputError &error, bool ha
 Result validate_lds_race_accesses(const InputProgram &program, const Manifest &manifest,
                                   std::span<BasicBlock *const> blocks,
                                   std::span<const uint8_t> prepared_text, InputError &error) {
+  std::set<uint64_t> vm_drains;
   std::set<uint64_t> barrier_offsets;
   std::unordered_map<uint64_t, size_t> access_offsets;
   size_t terminal_bundles = 0;
@@ -843,7 +880,13 @@ Result validate_lds_race_accesses(const InputProgram &program, const Manifest &m
           operation == amdgpu::Operation::S_BARRIER_WAIT) {
         barrier_offsets.insert(instruction.src_loc());
       }
-      if (native_lds_form(instruction).width != 0 || group_flat_width(instruction) != 0) {
+      if (operation == amdgpu::Operation::S_WAITCNT &&
+          amdgpu::decode_legacy_waitcnt(instruction.raw_encoding()[0] & 0xffff,
+                                        program.target->arch)
+                  .vmcnt == 0)
+        vm_drains.insert(instruction.src_loc());
+      if (native_lds_form(instruction).width != 0 || group_flat_width(instruction) != 0 ||
+          direct_lds_width(instruction, program.target->arch) != 0) {
         access_offsets.emplace(instruction.src_loc(), instruction.size());
       }
     }
@@ -870,6 +913,14 @@ Result validate_lds_race_accesses(const InputProgram &program, const Manifest &m
     return reject(error, "final reachable guest access multiplicity differs from original");
   }
   for (const SiteFacts &site : manifest.sites) {
+    // The VM drain is never an insertion anchor. It must still be reachable at
+    // the original PC, even though the issue itself moved into a trampoline.
+    if (site.origin == AccessOrigin::DirectToLds &&
+        (!vm_drains.contains(site.original_completion_wait) ||
+         std::memcmp(program.image.data() + program.text_file_offset +
+                         site.original_completion_wait,
+                     prepared_text.data() + site.original_completion_wait, 4) != 0))
+      return reject(error, "original direct-to-LDS completion wait missing from final text");
     if (access_offsets.erase(site.prepared_guest_offset) != 1 ||
         std::memcmp(program.image.data() + program.text_file_offset + site.original_offset,
                     prepared_text.data() + site.prepared_guest_offset, site.original_size) != 0) {
