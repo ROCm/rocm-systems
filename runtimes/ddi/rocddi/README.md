@@ -129,3 +129,24 @@ See the [workspace instructions](../../README.md) for CMake and Cargo commands.
 The Rust unit and integration tests cover host contracts. The ignored GPU CTS
 cases require a qualified host and do not run in the default suite. The runtime
 is early-access and is not part of the repository's default build or installation.
+
+### GFX1201 KFD queue tests
+
+The SDMA copy and AQL barrier cases require both a GPU completion signal and
+queue consumption. For a local ring, the producer completes posted PCIe writes
+before making commands visible to the engine. Where supported, the tests check
+for a cached GPU VM fault before publishing commands and report fault and
+execution status on timeout. A fault alone establishes neither a device reset
+nor queue retirement. The tests retain the queue and its dependencies when
+retirement is uncertain.
+
+On one GFX1201 host running Linux 6.17, repeated runs alternating SDMA and
+AQL in fresh processes sometimes stalled, including with a system-memory SDMA
+ring. In one diagnostic run with a local AQL ring and global work synchronization,
+`AMDGPU_INFO_GPUVM_FAULT` reported status `0x800830` on GFX hub 0 before
+the producer reserved a slot or rang the doorbell. The reported address
+matched the base of the system-memory queue control page. The ring started
+one 4 KiB page above it and the end-of-pipe buffer one page below it.
+A later run in one process with a readback after local ring initialization
+passed 20 rounds of all six cases. The cause of the fault and any connection
+to the other stalls remain unresolved.

@@ -2,12 +2,14 @@
 // SPDX-License-Identifier: MIT
 
 // CDNA screen-partition coverage using rocjitsu's inherited CDNA2 table.
-// gfx942/gfx950 retain its extrapolated model; strict empirical modes are unsupported.
+// gfx908/gfx942/gfx950 inherit the model; bit_exact_strict and bit_exact_strict_with_fp_status
+// remain unqualified.
 
 #include "register/screen_partition.h"
 #include "common/validation.h"
 #include "rj_arith/detail/rj_arith_common.h"
 #include "rj_arith/detail/rj_arith_register.h"
+#include "rj_cpu/rj_cpu.h"
 
 #include <stdint.h>
 
@@ -34,21 +36,21 @@ int rj_arith_v_screen_partition_4se_b32_w64(uint64_t flags, uint64_t exec_mask,
     return error;
   }
   auto semantics = flags & RJ_ARITH_SEMANTICS_MASK;
-  if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||
-      semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+  if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+      semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
     return RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS;
   }
   if (!exec_mask) {
     return RJ_ARITH_SUCCESS;
   }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V4)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     screen_partition_x86_64_v4(exec_mask, d[0], a[0]);
     return RJ_ARITH_SUCCESS;
   }
 #endif
 #if defined(RJ_ARITH_HAVE_X86_64_V3)
-  if (cpu_level_at_least(flags, RJ_ARITH_CPU_X86_64_V3)) {
+  if (cpu_level_at_least(flags, RJ_CPU_X86_64_V3)) {
     screen_partition_x86_64_v3(exec_mask, d[0], a[0]);
     return RJ_ARITH_SUCCESS;
   }

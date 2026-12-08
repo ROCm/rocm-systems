@@ -42,11 +42,25 @@ translate_arguments(
     const std::unordered_map<std::string, std::string>& deprecated_flags = {});
 
 /**
- * Export configuration to JSON file or stdout.
+ * Collect the ROCPROFSYS_* settings the launcher wrote.
+ *
+ * @param current_env Environment of the profiled process after all options applied.
+ * @param updated_envs Names of the variables the launcher wrote.
+ * @return Name to value for every ROCPROFSYS_* entry of @p current_env named in
+ *         @p updated_envs.
+ */
+[[nodiscard]] std::map<std::string, std::string>
+collect_resolved_settings(const std::vector<std::string>&        current_env,
+                          const std::unordered_set<std::string>& updated_envs);
+
+/**
+ * Export the settings the launcher wrote to a JSON file or stdout.
+ *
+ * @see collect_resolved_settings for @p current_env and @p updated_envs.
  */
 void
 export_config(const std::vector<std::string>&        current_env,
-              const std::unordered_set<std::string>& initial_envs,
+              const std::unordered_set<std::string>& updated_envs,
               const std::string& preset_name, std::string_view tool_name,
               const std::string& output_file = "");
 

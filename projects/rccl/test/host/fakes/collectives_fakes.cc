@@ -15,6 +15,7 @@
 // Keep these switches faithful to src/collectives.cc.
 
 #include "collectives_fakes.h"
+#include "comm.h"
 #include "device.h"
 #include "info.h"
 #include "nccl.h"
@@ -23,6 +24,7 @@
 #include "signature-drift.h"
 
 ASSERT_HOOK_MATCHES_PROD(g_collectiveMustUseEnqueuePath, rcclCollectiveMustUseEnqueuePath);
+ASSERT_HOOK_MATCHES_PROD(g_commIsSuspended, ncclCommIsSuspended);
 
 // Algorithm/protocol name tables. Passed to the RCCL tuning override hooks and
 // logged through.
@@ -106,7 +108,18 @@ const char* ncclDevRedOpToString(ncclDevRedOp_t) { return "redop"; }
 // Same env name and default (off) as collectives.cc:452.
 int64_t rcclParamAlltoAllPivotEnable() { return g_loadParam("RCCL_ALL_TO_ALL_PIVOT_ENABLE", 0); }
 
-std::function<bool(struct ncclComm*)> g_collectiveMustUseEnqueuePath = [](struct ncclComm*) { return false; };
+std::function<bool(struct ncclComm*)> g_collectiveMustUseEnqueuePath = [](struct ncclComm* comm) {
+  return comm == nullptr || comm->checkMode != ncclCheckModeDefault || ncclCommIsSuspended(comm) ||
+         __atomic_load_n(&comm->revokedFlag, __ATOMIC_ACQUIRE);
+};
 bool rcclCollectiveMustUseEnqueuePath(struct ncclComm* comm) {
   return g_collectiveMustUseEnqueuePath(comm);
 }
+
+bool rcclCollectiveEnqueueWillPlan(struct ncclComm* comm) {
+  return comm != nullptr && rcclCollectiveMustUseEnqueuePath(comm) &&
+         !ncclCommIsSuspended(comm) && !__atomic_load_n(&comm->revokedFlag, __ATOMIC_ACQUIRE);
+}
+
+std::function<bool(struct ncclComm*)> g_commIsSuspended = [](struct ncclComm*) { return false; };
+bool ncclCommIsSuspended(struct ncclComm* comm) { return g_commIsSuspended(comm); }

@@ -22,7 +22,7 @@ TEST(RaceDetector, EventRegistry_TrimmedWaveLocalEventsAreNotBarrierQueued) {
   //   * Wave-local events, such as GLOBAL_TO_VGPR, only matter to the wave
   //     that issued them. After s_waitcnt says the load is complete, the race
   //     detector no longer needs to keep the event for a later workgroup
-  //     barrier. EventRegistry is allowed to trim these WAVE_COMPLETE events.
+  //     barrier. EventRegistry can discard these RETIRED events.
   //
   //   * LDS events can matter to other waves in the same workgroup. After
   //     s_waitcnt, they must remain live until s_barrier proves every wave has
@@ -62,11 +62,10 @@ TEST(RaceDetector, EventRegistry_TrimmedWaveLocalEventsAreNotBarrierQueued) {
 TEST(RaceDetector, EventRegistry_LdsEventsWithoutBytesAreTrimmedOnceComplete) {
   // An LDS event can touch no LDS bytes: an async copy with no active lanes, or
   // a tensor transfer that moves no data. It still holds a counter slot, but no
-  // other wave can race with it, so once its wait completes it is trimmable
-  // like a wave-local event, and must not be queued for barrier retirement.
-  // The workgroup has two waves, so completed LDS events are not retired
-  // immediately as in a single-wave workgroup: only the trim rule for events
-  // without LDS bytes lets these go.
+  // other wave can race with it, so it retires when its wait completes, like a
+  // wave-local event, and must not be queued for barrier retirement. The
+  // workgroup has two waves, so the single-wave rule that retires completed LDS
+  // events at once does not apply.
   int N = EventRegistry::kTrimAttemptInterval;
   RaceDetector detector(/*nWaves=*/
                         2, /*vgprCount=*/2, /*sgprCount=*/2, Dim3d(0), [](RaceViolation) {},
@@ -122,13 +121,14 @@ TEST(InstructionSnapshotTest, EqualityComparesPcAndEncoding) {
   EXPECT_NE(one_word, InstructionSnapshot(0x10, std::array{0xbf800007u}));
   // A trailing zero word is part of the encoding, not unused storage.
   EXPECT_NE(one_word, InstructionSnapshot(0x10, words));
-  for (const bool preserve_in_trace : {false, true})
+  for (const bool preserve_in_trace : {false, true}) {
     for (const bool is_nop : {false, true}) {
       const InstructionSnapshot with_metadata(0x10, std::span(words).first(1), preserve_in_trace,
                                               is_nop);
       EXPECT_EQ(one_word, with_metadata);
       EXPECT_EQ(with_metadata, one_word);
     }
+  }
 }
 
 class RaceEventRegistrationTest : public ::testing::Test {
@@ -155,8 +155,9 @@ TEST(EventRegistry, CompletedLdsHistoryKeepsItsProducerWhileWaitedLoadsAreTrimme
                           counterCapacitiesForArch(rocjitsu::IsaFamily::Rdna2),
                           1024};
     auto &reader = detector.getWaveRaceState(0);
-    if (direct_read)
+    if (direct_read) {
       reader.recordLdsOperandRead(kInstruction, 64, 4, 0);
+    }
 
     PendingWaitCount wait;
     wait.add(WaitCounterType::VMCNT, 0);
@@ -184,11 +185,13 @@ TEST(EventRegistry, CompletedLdsHistoryKeepsItsProducerWhileWaitedLoadsAreTrimme
     for (uint64_t generation : {0, 1}) {
       const BarrierRoundId round{.barrier = 1, .namedId = 0, .generation = generation};
       const std::array members{WaveId{0}, WaveId{1}};
-      for (WaveId wave : members)
+      for (WaveId wave : members) {
         detector.barrierSignaled(wave, round);
+      }
       detector.barrierRoundCompleted(round, members, /*wholeWorkgroup=*/true);
-      for (WaveId wave : members)
+      for (WaveId wave : members) {
         detector.barrierWaitPassed(wave, round);
+      }
     }
     detector.validateWrite(65, WaveId{1}, 0, 1);
     EXPECT_EQ(violations.size(), direct_read ? 1u : 0u);
@@ -220,8 +223,9 @@ TEST_F(RaceEventRegistrationTest, WaveApisRetainCapturedPcAndEncoding) {
                         4, 0xf, kObligations, MemoryOrderClass::UNORDERED);
 
   ASSERT_EQ(detector.events().totalAllocated(), 4);
-  for (int i = 0; i < 4; ++i)
+  for (int i = 0; i < 4; ++i) {
     EXPECT_EQ(detector.events().instruction(EventId{i}), at(i));
+  }
   const auto &intervals = detector.events().ldsIntervals(EventId{3});
   EXPECT_TRUE(intervals.overlapsRange(8, 12));
   EXPECT_TRUE(intervals.overlapsRange(16, 20));
@@ -339,8 +343,8 @@ TEST(RaceDetector, SingleWave_DoubleBufferedStoreLoopKeepsOnlyPendingStores) {
   // The registry has not trimmed the last completed store yet: a trim attempt
   // runs while a store is being allocated, when the previous store is still
   // pending, so trimming stops before it.
-  EXPECT_TRUE(detector->events().isTrimmable(EventId{kIterations - 2}));
-  EXPECT_FALSE(detector->events().isTrimmable(EventId{kIterations - 1}));
+  EXPECT_EQ(detector->events().status(EventId{kIterations - 2}), EventStatus::RETIRED);
+  EXPECT_EQ(detector->events().status(EventId{kIterations - 1}), EventStatus::ACTIVE);
 }
 
 TEST(RaceDetector, SingleWave_RetiredLdsEventsAreTrimmed) {
@@ -355,8 +359,9 @@ TEST(RaceDetector, SingleWave_RetiredLdsEventsAreTrimmed) {
     auto &wave = detector->getWaveRaceState(0);
     for (int index = 0; index < EventRegistry::kTrimAttemptInterval; ++index) {
       asyncStoreTile(wave, static_cast<uint64_t>(index), /*address=*/0);
-      if (index + 1 < EventRegistry::kTrimAttemptInterval)
+      if (index + 1 < EventRegistry::kTrimAttemptInterval) {
         waitAsynccnt(wave, 0);
+      }
     }
     EXPECT_EQ(detector->events().trimmedCount(),
               nWaves == 1 ? EventRegistry::kTrimAttemptInterval - 1 : 0);

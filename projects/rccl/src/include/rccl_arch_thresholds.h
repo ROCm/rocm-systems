@@ -102,6 +102,15 @@ struct rcclArchThresholds {
   // these replace symMinR2 / symMaxR2 / symMaxR2Graph for AllGather. 0 = no hierarchical window.
   size_t agHierSymMinR2;
   size_t agHierSymMaxR2;
+  // AllReduce only, eager R2, in elements per rank: symk runs up to
+  // max(symMaxR2[AllReduce], min(nRanks x this x the type size, arSymMaxR2MaxBytes)) on comms of at least
+  // arSymMaxR2MinRanks ranks, since the symk / Ring crossover grows with the comm and follows the element count.
+  // 0 = symMaxR2 alone. Graph capture keeps symMaxR2Graph, and RCCL_SYM_K_MAX_BYTES still wins over both.
+  size_t arSymMaxR2PerRankElems;
+  // Smallest comm the arSymMaxR2PerRankElems cap applies to; smaller comms keep symMaxR2. 0 = every comm.
+  int arSymMaxR2MinRanks;
+  // Ceiling on the arSymMaxR2PerRankElems cap. 0 = none.
+  size_t arSymMaxR2MaxBytes;
 
   // Rank-scaled tier caps, bytes per rank. On a comm of at least
   // rankScaledMinRanks ranks, a non-zero entry replaces the matching
@@ -133,6 +142,21 @@ struct rcclArchThresholds {
   size_t ddaArRegCapturePerRankBytes;  // per-rank part of the capture bound
   size_t ddaArRegEagerMinShardBytes;   // eager: DDA LL128 instead of CE-registered from this per-rank shard
   size_t ddaArRegEagerMaxShardBytes;   // up to this per-rank shard
+
+  // On comms of at most ddaNarrowMaxRanks ranks the DDA LL AllReduce one-shot launches ddaNarrowThreads-wide blocks
+  // instead of 512. 0 threads = off.
+  int ddaNarrowThreads;
+  int ddaNarrowMaxRanks;
+
+  // On comms of ddaLargeCommMinRanks to ddaLargeCommMaxRanks ranks (at least rankScaledMinRanks), a non-zero entry
+  // replaces ddaLLMaxPerRank / ddaLL128MaxPerRank (still clipped to rankScaledMaxBytes), and the DDA LL AllReduce
+  // one-shot tier runs to ddaLargeCommArLLOneShotMax when set; RCCL_DDA_LL_ONESHOT_THRESHOLD, when set, wins.
+  // 0 ranks = off.
+  int ddaLargeCommMinRanks;
+  int ddaLargeCommMaxRanks;
+  size_t ddaLargeCommLLMaxPerRank[RCCL_DDA_FUNC_COUNT];
+  size_t ddaLargeCommLL128MaxPerRank[RCCL_DDA_FUNC_COUNT];
+  size_t ddaLargeCommArLLOneShotMax;
 
   // DDA VMM (AllReduce / ReduceScatter) launches min(init block cap,
   // clamp(ddaVmmBlockBudget / nRanks, ddaVmmMinBlocks, ddaVmmMaxBlocks)) blocks
@@ -194,6 +218,15 @@ struct rcclArchThresholds {
   size_t rsRingSimpleCappedMaxPerRank;  // Ring Simple ReduceScatter above the LL128 band,
   int rsRingSimpleCappedChannels;       // up to this per rank, runs on at most this many channels
 
+  // ReduceScatter on rank-scaled comms of at most rsSmallCommMaxRanks ranks: a non-zero entry replaces
+  // rsRingLL128MaxPerRank (2- and 4-byte types). 0 ranks = off.
+  int rsSmallCommMaxRanks;
+  size_t rsSmallCommRingLL128MaxPerRank;
+
+  // Multi-node (nNodes > 1) AllReduce with 8 ranks per node runs Tree instead of Ring up to nRanks x this;
+  // rcclUpdateCollectiveProtocol then picks the Tree protocol. 0 = keep the cost model's choice.
+  size_t arTreeMaxPerRankMultiNode;
+
   // Force CE-Scratch for unregistered AllGather / AlltoAll / Gather / Scatter
   // whenever the receive fits ddaScratch, on top of the ceNonRegMin/Max window.
   // NCCL_CTA_POLICY_ZERO forces it on every arch (it is the one zero-CU path for
@@ -206,6 +239,25 @@ struct rcclArchThresholds {
   // tuning model's per-rank ranges. gfx1250 DPX sets both; other tables leave them 0.
   size_t bcRingLLMaxBytes;
   size_t bcRingLL128MaxBytes;
+
+  // Single-node Broadcast Ring LL ceiling, in total bytes:
+  //   min(bcSingleNodeRingLLBaseBytes x nChannels^(p / 2) x (nRanks - 1)^(q / 2), bcSingleNodeRingLLCapBytes),
+  // p = bcSingleNodeRingLLChannelPowHalves, q = bcSingleNodeRingLLHopPowHalves, nChannels = comm->nChannels.
+  // The LL / Simple crossover grows with the ring's channel count and hop count, at a rate that differs per arch,
+  // up to a total size past which LL loses; the cap holds it there. Exponents are in halves (2 = linear,
+  // 3 = power 1.5, 4 = square, never negative) so the odd half is one sqrt, which IEEE rounds the same on every rank.
+  // When the protocol chosen so far is Ring Simple and 0 < nBytes <= the ceiling, the protocol becomes LL.
+  // Base or cap 0 = tuning model. Fitted on 2 to 8 ranks (SPX, one rank per GPU, all-pairs XGMI, P2P on); other
+  // comms keep the model.
+  // Tables with bcRingLL128MaxBytes != 0 (gfx1250 DPX) use those ceilings instead.
+  // NCCL_PROTO overrides the protocol for explicit LL or Simple measurement sweeps.
+  size_t bcSingleNodeRingLLBaseBytes;
+  unsigned int bcSingleNodeRingLLChannelPowHalves;
+  unsigned int bcSingleNodeRingLLHopPowHalves;
+  size_t bcSingleNodeRingLLCapBytes;
+  // DDA IPC AllReduce tree: largest message whose kernel copies sendbuff into scratch.
+  // 0 always copies before the launch.
+  size_t ddaArTreeKernelCopyMaxBytes;
 };
 
 // Compute-partition mode a gfx1250 comm is tuned for (RCCL_TUNING_PARTITION_MODE). It picks
@@ -214,6 +266,18 @@ enum rcclTuningPartition {
   RCCL_TUNING_PARTITION_SPX = 0,
   RCCL_TUNING_PARTITION_DPX = 1,
 };
+
+// True when the rsSmallComm* entries apply to an nRanks comm.
+inline bool rcclRsSmallComm(const rcclArchThresholds* t, int nRanks) {
+  return t != nullptr && t->rsSmallCommMaxRanks > 0 && t->rankScaledMinRanks > 0 &&
+         nRanks >= t->rankScaledMinRanks && nRanks <= t->rsSmallCommMaxRanks;
+}
+
+// True when the ddaLargeComm* entries apply to an nRanks comm.
+inline bool rcclDdaLargeComm(const rcclArchThresholds* t, int nRanks) {
+  return t != nullptr && t->ddaLargeCommMinRanks > 0 && t->rankScaledMinRanks > 0 &&
+         nRanks >= t->rankScaledMinRanks && nRanks >= t->ddaLargeCommMinRanks && nRanks <= t->ddaLargeCommMaxRanks;
+}
 
 const rcclArchThresholds* rcclGetArchThresholds(const char* gcn,
                                                 rcclTuningPartition partition = RCCL_TUNING_PARTITION_SPX);

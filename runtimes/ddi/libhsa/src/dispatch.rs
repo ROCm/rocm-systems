@@ -11,15 +11,14 @@ use rocddi::memory::device::{Allocation, DeviceAccess, MemoryKind};
 use rocloader::{LoadedImage, Symbol, SymbolKind};
 
 use crate::admission::InFlightToken;
-use crate::callback_arg::CallbackArg;
 use crate::ffi::*;
 use crate::lifecycle::lock;
+use crate::queue::DispatchQueue;
 use crate::queue::index::{QueueIndex, with_queue_index};
-use crate::queue::{AqlQueueKind, AqlQueueRequest};
 use crate::session::SessionHealth;
 use crate::signal;
 use crate::status::map_error;
-use rocddi::memory::storage::RetainOnDrop;
+use rocddi::memory::storage::{Owned, RetainOnDrop};
 
 /// Result after the private queue has attempted explicit retirement.
 pub(crate) struct DispatchResult {
@@ -36,15 +35,15 @@ struct Assets<D> {
     /// Host-visible kernel argument storage.
     arguments: Allocation,
     /// Stable storage passed to the native queue error callback.
-    error: Box<AtomicU32>,
+    error: Owned<AtomicU32>,
     /// Caller-owned image or copy dependencies.
     dependencies: D,
 }
 
 /// Owns one private queue and launches one packet at a time with 64-lane groups.
 pub(crate) struct Dispatch<D> {
-    /// Queue handle, null before successful creation and after retirement.
-    queue: Option<std::ptr::NonNull<HsaQueue>>,
+    /// Exclusive queue owner until the dispatch attempts retirement.
+    queue: Option<DispatchQueue>,
     /// Completion signal owned until native queue retirement.
     completion: HsaSignal,
     /// Native dependencies use fail-closed ownership during unwinding.
@@ -102,13 +101,6 @@ fn release_after_publication<T>(owner: T, can_release: bool, health: &SessionHea
     }
 }
 
-/// Records a native queue fault without calling back into the HSA runtime.
-#[allow(unsafe_code)]
-unsafe extern "C" fn queue_error(status: Status, _queue: *mut HsaQueue, data: *mut c_void) {
-    // SAFETY: Dispatch retains this stable atomic through checked retirement.
-    unsafe { &*data.cast::<AtomicU32>() }.store(status, Ordering::Release);
-}
-
 impl<D> Dispatch<D> {
     /// Loads a private executable and retains its dependencies before submission.
     #[allow(unsafe_code)]
@@ -128,6 +120,7 @@ impl<D> Dispatch<D> {
                 runtime.control.inflight.enter().ok_or(OUT_OF_RESOURCES)?,
             )
         };
+        let error = DispatchQueue::error_slot()?;
         let (image, mut symbols) =
             rocloader::load_image(&device, object, MemoryKind::System, page, |_| None)
                 .map_err(crate::loader::map_loader_error)?;
@@ -169,7 +162,7 @@ impl<D> Dispatch<D> {
             assets: Some(RetainOnDrop::new(Assets {
                 _image: image,
                 arguments,
-                error: Box::new(AtomicU32::new(SUCCESS)),
+                error,
                 dependencies,
             })),
             symbols,
@@ -188,19 +181,9 @@ impl<D> Dispatch<D> {
         let Some(assets) = dispatch.assets.as_ref() else {
             return Err(ERROR);
         };
-        let callback = (&raw const *assets.error).cast_mut().cast();
-        let request = AqlQueueRequest {
-            agent,
-            size: 256,
-            kind: AqlQueueKind::Single,
-            callback: Some(queue_error),
-            // SAFETY: Assets retain this atomic until native queue retirement.
-            data: unsafe { CallbackArg::new(callback) },
-            private_segment_size: private_bytes,
-        };
         // SAFETY: The retained assets cover callback code/data through the last
         // native use, including ambiguous queue-creation rollback.
-        match unsafe { crate::queue::create(request) } {
+        match unsafe { DispatchQueue::create(agent, private_bytes, &assets.error) } {
             Ok(queue) => dispatch.queue = Some(queue),
             Err(status) => {
                 if dispatch.health.is_quarantined() {
@@ -260,9 +243,10 @@ impl<D> Dispatch<D> {
             if signal::store(self.completion, 1, Ordering::Relaxed).is_none() {
                 return INVALID_RUNTIME_STATE;
             }
-            let Some(queue) = self.queue else {
+            let Some(queue) = self.queue.as_ref() else {
                 return INVALID_RUNTIME_STATE;
             };
+            let queue = queue.handle();
             let Some(index) = with_queue_index(queue.as_ptr(), QueueIndex::Write, |index| {
                 index.fetch_add(1, Ordering::Relaxed)
             }) else {
@@ -329,12 +313,9 @@ impl<D> Dispatch<D> {
     }
 
     /// Stops the native queue before releasing any address it could still read.
-    #[allow(unsafe_code)]
     fn retire(&mut self, status: Status) -> DispatchResult {
         self.finished = true;
-        let retired = self
-            .queue
-            .is_none_or(|queue| crate::queue::destroy(queue).is_ok());
+        let retired = self.queue.take().is_none_or(|queue| queue.retire().is_ok());
         if !retired {
             self.health.quarantine();
             return DispatchResult {
@@ -342,7 +323,6 @@ impl<D> Dispatch<D> {
                 operands_may_be_live: true,
             };
         }
-        self.queue = None;
         let signal_status = if self.completion.handle == 0 {
             SUCCESS
         } else {
@@ -382,6 +362,18 @@ impl<D> Drop for Dispatch<D> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn private_queue_error_slot_survives_dispatch_moves() -> Result<(), Status> {
+        let slot = DispatchQueue::error_slot()?;
+        let callback = std::ptr::from_ref(&*slot);
+        let retained = RetainOnDrop::new(slot);
+        // SAFETY: The moved owner keeps the published atomic alive.
+        unsafe { &*callback }.store(ERROR, Ordering::Release);
+        assert_eq!(retained.into_inner().load(Ordering::Acquire), ERROR);
+        Ok(())
+    }
 
     /// Observable native backing used to inject a publication release proof.
     struct Backing(Arc<AtomicBool>);
