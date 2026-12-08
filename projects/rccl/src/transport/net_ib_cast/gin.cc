@@ -1021,7 +1021,12 @@ ncclResult_t IbCastRmaIbProxyIFlush(void* ginCtx, int context, void* mhandle, ui
   return ncclSuccess;
 }
 
+// The consumer returns its ring head to the producer every N/4 consumed slots. It is not published per slot or per
+// progress pass. Only a producer that sees a full ring waits on this value, and then at least N - N/4 + 1 slots are
+// pending, so the consumer always reaches the next threshold and publishes. While traffic is idle at most N/4 - 1
+// consumed slots stay unpublished, and nothing waits on them.
 #define IBCAST_GIN_READPOS_BATCH (IBCAST_GIN_MAILBOX_DEPTH / 4)
+static_assert(IBCAST_GIN_READPOS_BATCH >= 1, "the read-position publish threshold must be at least one slot");
 
 static bool IbCastRmaLocalWriteOnly(int mergedDev) {
   int64_t pref = rcclParamIbCastWriteOnly();
@@ -1164,10 +1169,12 @@ static ncclResult_t IbCastRmaPostCtrlWrite(struct ncclIbSendComm* comm, uint64_t
   return wrap_ibv_post_send(comm->base.qps[0].qp, &wr, &bad_wr);
 }
 
-static ncclResult_t IbCastRmaPublishReadPos(struct IbCastRmaIbProxyCtx* gc, int peerRank, bool force) {
+// Credit return: write our ring head (readPos) into the producer's remoteReadPos once IBCAST_GIN_READPOS_BATCH more
+// slots have been consumed since the last publish. A failed post leaves lastPublished unchanged, so the next consumed
+// slot retries.
+static ncclResult_t IbCastRmaPublishReadPos(struct IbCastRmaIbProxyCtx* gc, int peerRank) {
   struct IbCastGinPeerCtrl* peer = &gc->peers[peerRank];
-  if (!force && (peer->readPos - peer->lastPublished) < IBCAST_GIN_READPOS_BATCH) return ncclSuccess;
-  if (peer->readPos == peer->lastPublished) return ncclSuccess;
+  if ((peer->readPos - peer->lastPublished) < IBCAST_GIN_READPOS_BATCH) return ncclSuccess;
   if (peer->peerReadPosAddr == 0 || peer->readPosMr == NULL) return ncclSuccess;
   struct ncclIbSendComm* comm = (struct ncclIbSendComm*)gc->fullSendComm[peerRank];
   if (comm == NULL) return ncclSuccess;
@@ -1317,7 +1324,7 @@ static ncclResult_t IbCastRmaHandleImm(struct IbCastRmaIbProxyCtx* gc, int peerR
   if (rComm && rComm->base.qps[0].qp)
     NCCLCHECK(IbCastPostRecvWorkRequest(rComm->base.qps[0].qp, &rComm->ibRecvWorkRequest));
   peer->readPos++;
-  NCCLCHECK(IbCastRmaPublishReadPos(gc, peerRank, /*force=*/false));
+  NCCLCHECK(IbCastRmaPublishReadPos(gc, peerRank));
   return ncclSuccess;
 }
 
@@ -1357,7 +1364,6 @@ static ncclResult_t IbCastRmaProgressContext(struct IbCastRmaIbProxyCtx* gc) {
       struct ncclIbSendComm* sComm = (struct ncclIbSendComm*)gc->fullSendComm[p];
       NCCLCHECK(IbCastRmaPollOneCq(gc, p, sComm->devs[0].base.cq, false));
     }
-    if (gc->fullSendComm[p]) NCCLCHECK(IbCastRmaPublishReadPos(gc, p, /*force=*/true));
   }
   return ncclSuccess;
 }

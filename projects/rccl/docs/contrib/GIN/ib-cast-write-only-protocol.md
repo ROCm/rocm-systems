@@ -68,8 +68,18 @@ Post iff `(writePos - remoteReadPos) < N`. Occupancy `== N` ⇒ stall the GFD
 and progress incoming IMMs (do not return a NULL request). Get also keeps
 `outstandingGetData < N` so last-chunk `GET_DATA` cannot hit an empty origin RQ.
 
-Publish `readPos` when `readPos - lastPublished >= N/4`, and flush the remainder
-from `rmaProgress`.
+Publish `readPos` into the origin's `remoteReadPos` once `readPos - lastPublished
+>= N/4` (8 for N = 32). The check runs after each consumed slot, and progress does
+not flush a partial batch. A producer waits on `remoteReadPos` only when
+`writePos - remoteReadPos >= N`, and then at least `N - N/4 + 1` slots are pending,
+so the consumer always reaches the next threshold and publishes. While traffic is
+idle at most `N/4 - 1` consumed slots stay unpublished, and nothing waits on them.
+
+The origin's view of the head lags the true head by at most `N/4 - 1` slots, so it
+can post at least `3N/4 + 1` slots before it can stall. Each publish is an 8-byte
+signaled RDMA WRITE with no IMM, so it consumes no receive entry; its send CQE has
+`wr_id == NCCL_IB_RECV_WR_ID_DUMMY` and the poller skips it. Under light traffic
+this costs one credit write per `N/4` mailbox messages.
 
 ## Sequences
 
@@ -99,7 +109,7 @@ sequenceDiagram
   Tn-->>Tp: RECV_RDMA_WITH_IMM ATOMIC
   On-->>Op: send CQE
   Tp->>Tg: CPU atomic_fetch_add on signal cell
-  Tp->>Tn: silent RDMA WRITE remoteReadPos
+  Tp->>Tn: silent RDMA WRITE remoteReadPos (once per N/4 consumed slots)
 ```
 
 Put+signal is the same with an unsignaled payload WRITE first. RC QP order:

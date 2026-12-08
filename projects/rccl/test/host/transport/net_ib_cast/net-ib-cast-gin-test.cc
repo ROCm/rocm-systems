@@ -1653,6 +1653,269 @@ TEST_F(NetIbCastGinWriteOnlyMicrotest, Test_GetCompletesOnGetDataRecvNotTheReque
   EXPECT_EQ(req->type, NCCL_NET_IB_REQ_UNUSED);
 }
 
+// Credit return. peers_[1] is both ends of the ring to peer 1 here: the outbound ring (writePos, remoteReadPos) and the
+// inbound ring (rxMailbox, readPos, lastPublished). The poll hook is a model of the receive CQ: it hands out
+// inbox_ ATOMIC IMMs, at most 4 per poll as the real poll asks for. One progress pass polls the recv CQ and then the
+// send CQ of peer 1 on the same fake CQ, so only the even-numbered polls see IMMs.
+class NetIbCastGinCreditMicrotest : public NetIbCastGinWriteOnlyMicrotest {
+ protected:
+  static constexpr uint64_t kReadPosAddr = 0xA000;
+  static constexpr uint32_t kReadPosRkey = 0x82;
+  static constexpr uint64_t kBatch = IBCAST_GIN_READPOS_BATCH;
+  static constexpr uint64_t kDepth = IBCAST_GIN_MAILBOX_DEPTH;
+  // A spin that sees this many recv polls in a row with nothing to consume is a deadlock.
+  static constexpr int kStallPolls = 100000;
+
+  void SetUp() override {
+    NetIbCastGinWriteOnlyMicrotest::SetUp();
+    for (auto& s : rx_) {
+      s.cellAddr = (uint64_t)(uintptr_t)&cell_;
+      s.addend = 1;
+    }
+    peers_[1].rxMailbox = rx_;
+    readPosMr_.lkey = 0x91;
+    peers_[1].readPosMr = &readPosMr_;
+    peers_[1].peerReadPosAddr = kReadPosAddr;
+    peers_[1].peerReadPosRkey = kReadPosRkey;
+  }
+  void Pass() { EXPECT_EQ(IbCastRmaIbProxy.rmaProgress(proxyCtx_), ncclSuccess); }
+  // Run progress until every IMM handed to the model has been consumed.
+  void Drain() {
+    for (int guard = 0; inbox_ > 0 && guard < 1000; guard++) Pass();
+    EXPECT_EQ(inbox_, 0);
+  }
+
+  // Drive one producer through 'bursts' (signals per burst) against a consumer that is skewed relative to it: it
+  // handles at most 'perPoll' IMMs per recv poll, and it runs only while the producer waits on a full ring and for
+  // 'idlePasses' progress passes after each burst. A burst that ends mid-batch leaves an unpublished tail that the
+  // next burst starts from. Every run starts from a fresh ring. The model NIC lands each mailbox write in the ring
+  // and each credit write in remoteReadPos at once, so remoteReadPos is exactly the last published head.
+  void RunSkew(const std::vector<int>& bursts, int perPoll, int idlePasses) {
+    peers_[1].writePos = peers_[1].readPos = peers_[1].remoteReadPos = peers_[1].lastPublished = 0;
+    memset(send_->base.reqs, 0, sizeof(send_->base.reqs));
+    cell_ = 0;
+    inbox_ = 0;
+    perPoll_ = perPoll;
+    recvPolls_ = 0;
+    idlePolls_ = 0;
+    pollParity_ = 0;
+    stalled_ = false;
+    int total = 0;
+    for (int b : bursts) total += b;
+    ASSERT_LT(total, NET_IB_MAX_REQUESTS) << "requests are not recycled in this test";
+
+    int credits = 0;
+    uint64_t maxLag = 0;
+    ScopedHook post(g_fakePostSend, [&](struct ibv_qp*, struct ibv_send_wr* wr, struct ibv_send_wr**) {
+      for (; wr; wr = wr->next) {
+        const uint64_t addr = wr->wr.rdma.remote_addr;
+        if (wr->opcode == IBV_WR_RDMA_WRITE_WITH_IMM) {
+          // Free by the producer's own view and by the consumer's true head, and the producer's view of the head is
+          // never more than one batch behind the true head.
+          EXPECT_LT(peers_[1].writePos - peers_[1].remoteReadPos, kDepth);
+          EXPECT_LT(peers_[1].writePos - peers_[1].readPos, kDepth);
+          const uint64_t lag = peers_[1].readPos - peers_[1].remoteReadPos;
+          EXPECT_LT(lag, kBatch);
+          if (lag > maxLag) maxLag = lag;
+          const uint64_t slot = (addr - peers_[1].peerMailboxAddr) / sizeof(IbCastGinMailboxSlot);
+          EXPECT_EQ(slot, peers_[1].writePos % kDepth);
+          rx_[slot] = *reinterpret_cast<const IbCastGinMailboxSlot*>((uintptr_t)wr->sg_list->addr);
+          rx_[slot].cellAddr = (uint64_t)(uintptr_t)&cell_;
+          rx_[slot].isCuda = 0;
+          inbox_++;
+        } else if (wr->opcode == IBV_WR_RDMA_WRITE && addr == kReadPosAddr) {
+          peers_[1].remoteReadPos = *reinterpret_cast<const uint64_t*>((uintptr_t)wr->sg_list->addr);
+          credits++;
+        } else {
+          ADD_FAILURE() << "unexpected work request, opcode " << wr->opcode;
+        }
+      }
+      return 0;
+    });
+
+    int op = 0;
+    for (int burst : bursts) {
+      for (int i = 0; i < burst; i++, op++) {
+        void* request = nullptr;
+        ASSERT_EQ(IbCastRmaIbProxy.iputSignal(proxyCtx_, 0, 0, &src_, 0, 0, &dst_, 1, 8, &sig_, 1,
+                                               NCCL_NET_SIGNAL_OP_INC, true, 0, &request),
+                  ncclSuccess)
+            << "op " << op;
+      }
+      for (int p = 0; p < idlePasses; p++) Pass();
+    }
+    Drain();
+
+    EXPECT_FALSE(stalled_);
+    EXPECT_EQ(cell_, (uint64_t)total);  // each signal applied exactly once
+    EXPECT_EQ(peers_[1].writePos, (uint64_t)total);
+    EXPECT_EQ(peers_[1].readPos, (uint64_t)total);
+    EXPECT_EQ(credits, total / (int)kBatch);
+    EXPECT_EQ(peers_[1].lastPublished, (uint64_t)(total / (int)kBatch) * kBatch);
+    EXPECT_LE(maxLag, kBatch - 1);
+    maxLag_ = maxLag;
+  }
+
+  IbCastGinMailboxSlot rx_[IBCAST_GIN_MAILBOX_DEPTH] {};
+  struct ibv_mr readPosMr_ {};
+  uint64_t cell_ = 0;
+  int inbox_ = 0;
+  int perPoll_ = 4;  // consumer rate: IMMs handed out per recv poll
+  uint64_t maxLag_ = 0;  // largest true-head minus published-head seen at a mailbox post by the last RunSkew
+  unsigned pollParity_ = 0;
+  int recvPolls_ = 0;
+  int idlePolls_ = 0;
+  bool stalled_ = false;
+  HookOf<decltype(g_fakePollCq)> creditPoll_{
+      g_fakePollCq, [this](struct ibv_cq*, int n, struct ibv_wc* wc) {
+        if (pollParity_++ % 2 != 0) return 0;
+        recvPolls_++;
+        int i = 0;
+        const int cap = n < perPoll_ ? n : perPoll_;
+        for (; i < cap && inbox_ > 0; i++, inbox_--) {
+          memset(&wc[i], 0, sizeof(wc[i]));
+          wc[i].status = IBV_WC_SUCCESS;
+          wc[i].opcode = IBV_WC_RECV_RDMA_WITH_IMM;
+          wc[i].imm_data = htobe32(IBCAST_GIN_IMM_ATOMIC);
+          wc[i].wr_id = NCCL_IB_RECV_WR_ID_DUMMY;
+        }
+        idlePolls_ = i ? 0 : idlePolls_ + 1;
+        if (idlePolls_ > kStallPolls) {
+          // Break the spin so the test ends, and fail it. Every stall is released, only the first is reported.
+          if (!stalled_) ADD_FAILURE() << "producer is waiting for credit and the consumer has nothing left to consume";
+          stalled_ = true;
+          idlePolls_ = 0;
+          peers_[1].remoteReadPos = peers_[1].writePos;
+        }
+        return i;
+      }};
+};
+
+// The head goes back to the producer once per DEPTH/4 consumed slots. A progress pass alone never flushes a partial
+// batch: the only waiter is a producer that sees a full ring, and by then a whole batch is pending.
+TEST_F(NetIbCastGinCreditMicrotest, Progress_PublishesTheHeadEveryQuarterRingNotEveryPass) {
+  inbox_ = (int)(kBatch - 1);
+  Drain();
+  for (int i = 0; i < 5; i++) Pass();  // idle passes with a sub-batch backlog
+  EXPECT_EQ(peers_[1].readPos, kBatch - 1);
+  EXPECT_EQ(peers_[1].lastPublished, 0u);
+  EXPECT_TRUE(posted_.empty());
+
+  inbox_ = 1;  // the slot that completes the batch
+  Drain();
+  ASSERT_EQ(posted_.size(), 1u);
+  const struct ibv_send_wr credit = Posted(0);
+  EXPECT_EQ(credit.opcode, IBV_WR_RDMA_WRITE);  // plain write: no IMM, so no receive entry is consumed
+  EXPECT_EQ(credit.send_flags, (unsigned)IBV_SEND_SIGNALED);
+  EXPECT_EQ(credit.wr_id, (uint64_t)NCCL_IB_RECV_WR_ID_DUMMY);
+  EXPECT_EQ(credit.wr.rdma.remote_addr, kReadPosAddr);
+  EXPECT_EQ(credit.wr.rdma.rkey, kReadPosRkey);
+  EXPECT_EQ(postedSges_[0].addr, (uint64_t)(uintptr_t)&peers_[1].readPos);
+  EXPECT_EQ(postedSges_[0].length, sizeof(uint64_t));
+  EXPECT_EQ(postedSges_[0].lkey, readPosMr_.lkey);
+  EXPECT_EQ(peers_[1].readPos, kBatch);
+  EXPECT_EQ(peers_[1].lastPublished, kBatch);
+  EXPECT_EQ(cell_, kBatch);  // every consumed slot was applied
+
+  inbox_ = (int)kBatch;  // one more batch is one more credit write
+  Drain();
+  EXPECT_EQ(posted_.size(), 2u);
+  EXPECT_EQ(peers_[1].lastPublished, 2 * kBatch);
+}
+
+// A producer that outruns the consumer stalls on the full ring, resumes when the head is published, never overruns a
+// slot the consumer has not read, and does not deadlock, across several wraps of the ring. The model NIC lands each
+// mailbox write in the ring and each credit write in remoteReadPos. The consumer runs only while the producer waits.
+TEST_F(NetIbCastGinCreditMicrotest, Ring_ProducerOutrunningTheConsumerStallsAndResumesWithoutOverrun) {
+  constexpr int kOps = 6 * (int)kDepth + 5;
+  static_assert(kOps < NET_IB_MAX_REQUESTS, "requests are not recycled in this test");
+  int credits = 0;
+  ScopedHook post(g_fakePostSend, [&](struct ibv_qp*, struct ibv_send_wr* wr, struct ibv_send_wr**) {
+    for (; wr; wr = wr->next) {
+      const uint64_t addr = wr->wr.rdma.remote_addr;
+      if (wr->opcode == IBV_WR_RDMA_WRITE_WITH_IMM) {
+        EXPECT_EQ(be32toh(wr->imm_data), IBCAST_GIN_IMM_ATOMIC);
+        // The producer posts only into a slot that is free by its own view and by the consumer's true head.
+        EXPECT_LT(peers_[1].writePos - peers_[1].remoteReadPos, kDepth);
+        EXPECT_LT(peers_[1].writePos - peers_[1].readPos, kDepth);
+        const uint64_t slot = (addr - peers_[1].peerMailboxAddr) / sizeof(IbCastGinMailboxSlot);
+        EXPECT_EQ(slot, peers_[1].writePos % kDepth);
+        rx_[slot] = *reinterpret_cast<const IbCastGinMailboxSlot*>((uintptr_t)wr->sg_list->addr);
+        rx_[slot].cellAddr = (uint64_t)(uintptr_t)&cell_;
+        rx_[slot].isCuda = 0;
+        inbox_++;
+      } else if (wr->opcode == IBV_WR_RDMA_WRITE && addr == kReadPosAddr) {
+        peers_[1].remoteReadPos = *reinterpret_cast<const uint64_t*>((uintptr_t)wr->sg_list->addr);
+        credits++;
+      } else {
+        ADD_FAILURE() << "unexpected work request, opcode " << wr->opcode;
+      }
+    }
+    return 0;
+  });
+
+  for (int i = 0; i < kOps; i++) {
+    void* request = nullptr;
+    ASSERT_EQ(IbCastRmaIbProxy.iputSignal(proxyCtx_, 0, 0, &src_, 0, 0, &dst_, 1, 8, &sig_, 1, NCCL_NET_SIGNAL_OP_INC,
+                                           true, 0, &request),
+              ncclSuccess)
+        << i;
+    if (i < (int)kDepth) EXPECT_EQ(recvPolls_, 0) << "the producer must not wait while the ring has room";
+  }
+  EXPECT_GT(recvPolls_, 0) << "the producer must have waited on the ring and run progress while it did";
+  Drain();
+
+  EXPECT_FALSE(stalled_);
+  EXPECT_EQ(cell_, (uint64_t)kOps);  // each signal applied exactly once
+  EXPECT_EQ(peers_[1].writePos, (uint64_t)kOps);
+  EXPECT_EQ(peers_[1].readPos, (uint64_t)kOps);
+  EXPECT_EQ(credits, kOps / (int)kBatch);
+  EXPECT_EQ(peers_[1].lastPublished, (uint64_t)(kOps / (int)kBatch) * kBatch);
+}
+
+// Skew: a consumer that hands out one IMM per poll is the slowest the real poll can go. The producer is blocked on a
+// full ring most of the time and each credit write must still arrive, one per batch, to let it move on.
+TEST_F(NetIbCastGinCreditMicrotest, Skew_SlowConsumerOneImmPerPoll_NeverStalls) {
+  ASSERT_NO_FATAL_FAILURE(RunSkew({6 * (int)kDepth + 5}, /*perPoll=*/1, /*idlePasses=*/0));
+  EXPECT_GT(recvPolls_, 0);
+}
+
+// Skew: bursts that end mid-batch leave up to DEPTH/4 - 1 consumed slots unpublished, and the next burst starts from
+// that lagged state. The first burst stops one slot short of a batch, so the producer's view is at its worst (a
+// full batch minus one behind the true head) when the ring fills up again. It must wait for the last slot of the
+// batch and then go on.
+TEST_F(NetIbCastGinCreditMicrotest, Skew_BurstsEndingMidBatch_StartTheNextBurstFromAnUnpublishedTail) {
+  const int b = (int)kBatch;
+  const int d = (int)kDepth;
+  // One IMM per pass and b - 1 idle passes: after the first burst the consumer has taken exactly b - 1 slots.
+  ASSERT_NO_FATAL_FAILURE(RunSkew({b - 1, d, 1, d + b - 1, 2 * d + 3, b + 1}, /*perPoll=*/1, /*idlePasses=*/b - 1));
+  EXPECT_EQ(maxLag_, kBatch - 1) << "the worst-case lag was never exercised";
+}
+
+// Skew: the consumer is paused between bursts (no progress at all) so a whole burst of up to DEPTH is in flight when
+// the next one starts, then catches up only when the producer waits.
+TEST_F(NetIbCastGinCreditMicrotest, Skew_ConsumerPausedBetweenBursts_ProducerFillsTheRingThenResumes) {
+  const int d = (int)kDepth;
+  ASSERT_NO_FATAL_FAILURE(RunSkew({d, d, d, d - 1, d + 1}, /*perPoll=*/4, /*idlePasses=*/0));
+  EXPECT_GT(recvPolls_, 0);
+}
+
+// Skew sweep: every residue of the batch at the end of a burst, at every consumer rate. The producer's first burst
+// leaves 'r' consumed-but-unpublished slots (or none), the second burst starts from there.
+TEST_F(NetIbCastGinCreditMicrotest, Skew_Sweep_EveryTailResidueAtEveryConsumerRate) {
+  const int d = (int)kDepth;
+  const int b = (int)kBatch;
+  for (int perPoll : {1, 2, 3, 4}) {
+    for (int r = 0; r <= b; r++) {
+      for (int idle : {0, 2}) {
+        SCOPED_TRACE(::testing::Message() << "perPoll=" << perPoll << " r=" << r << " idlePasses=" << idle);
+        ASSERT_NO_FATAL_FAILURE(RunSkew({r, d + r, d - r + 1, r}, perPoll, idle));
+        if (::testing::Test::HasFailure()) return;  // one failing combination is enough to read
+      }
+    }
+  }
+}
+
 TEST_F(NetIbCastGinContextMicrotest, CreateContext_MixedWriteOnlyPrefs_AreRejected) {
   cComm_.allGather = [](struct CastIbGinCollComm* cComm, void* src, void* recv, size_t len) {
     EXPECT_EQ(len, (size_t)NCCL_NET_HANDLE_MAXSIZE);
