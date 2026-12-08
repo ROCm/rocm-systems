@@ -3174,6 +3174,8 @@ ParserResult AvcVideoParser::MarkDecodedRefPics() {
                             if (dpb_buffer_.field_pic_list[j].is_reference == kUsedForLongTerm && dpb_buffer_.field_pic_list[j].long_term_frame_idx == p_mmco->long_term_frame_idx) {
                                 if (dpb_buffer_.field_pic_list[(j / 2) * 2].pic_num != pic_num_x && dpb_buffer_.field_pic_list[(j / 2) * 2 + 1].pic_num != pic_num_x) {
                                     dpb_buffer_.field_pic_list[j].is_reference = kUnusedForReference;
+                                    dpb_buffer_.num_long_term_ref_fields--;
+                                    UpdateRefPairMarking(j / 2);
                                 }
                                 break;
                             }
@@ -3304,6 +3306,8 @@ ParserResult AvcVideoParser::MarkDecodedRefPics() {
                         for (int j = 0; j < dpb_buffer_.dpb_size * 2; j++) {
                             if (dpb_buffer_.field_pic_list[j].is_reference == kUsedForLongTerm && dpb_buffer_.field_pic_list[j].long_term_frame_idx == p_mmco->long_term_frame_idx && dpb_buffer_.field_pic_list[j].pic_idx != curr_pic_.pic_idx) {
                                 dpb_buffer_.field_pic_list[j].is_reference = kUnusedForReference;
+                                dpb_buffer_.num_long_term_ref_fields--;
+                                UpdateRefPairMarking(j / 2);
                                 break;
                             }
                         }
@@ -3493,8 +3497,6 @@ ParserResult AvcVideoParser::InsertCurrPicIntoDpb() {
                     dpb_buffer_.num_pics_needed_for_output++;
                 }
                 dpb_buffer_.dpb_fullness++;
-                // The pair is not counted in num_short_term or num_long_term before this point.
-                dpb_buffer_.frame_buffer_list[i].is_reference = kUnusedForReference;
                 UpdateRefPairMarking(i);
             }
         }
