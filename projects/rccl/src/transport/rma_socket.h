@@ -21,6 +21,16 @@
 #define NCCL_RMA_SOCKET_OP_HAS_SIGNAL (1U << 0)
 #define NCCL_RMA_SOCKET_CONTROL_ACK_MAGIC 0x524d4141U
 
+// [RCCL] AMD cannot GDRCopy-map arbitrary user device buffers into the CPU address space. On HIP the CUDA-MR data
+// path instead bounces through the 4 MiB host staging chunk with a synchronous device<->host copy
+// (ncclCudaMemcpy), and the iPutSignal target is updated with a device->host / add / host->device round trip.
+// NVIDIA keeps the GDRCopy BAR mapping.
+#if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
+#define NCCL_RMA_SOCKET_HIP_DEVICE_COPY 1
+#else
+#define NCCL_RMA_SOCKET_HIP_DEVICE_COPY 0
+#endif
+
 struct ncclRmaSocketProxyCtx;
 
 enum ncclRmaSocketProxyMsgType {
@@ -151,6 +161,10 @@ struct ncclRmaSocketProxyCollComm {
   uint64_t nextMrId;
   struct ncclRmaSocketProxyMrHandle* mrHead;
   ncclResult_t lastError;
+  /* [RCCL] HIP: hold a pooled side stream for this device while the collComm lives, so the per-chunk
+   * ncclCudaMemcpy() on the progress thread reuses it instead of creating a stream per copy. */
+  int sideStreamDev;
+  bool sideStreamHeld;
 };
 
 struct ncclRmaSocketProxyCtx {

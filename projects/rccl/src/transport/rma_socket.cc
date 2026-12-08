@@ -27,17 +27,14 @@ ncclResult_t ncclRmaSocketProxyInit(void** ctx, uint64_t commId, ncclDebugLogger
     ncclRmaSocketProxyRefCount++;
     return ncclSuccess;
   }
-#if defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
-  // [RCCL] RMA/Socket pins and CPU-maps arbitrary user device buffers through GDRCopy. On AMD, ncclGdrCopy
-  // only marks RCCL's own fine-grained allocations as host-visible, so this plugin is unavailable.
-  INFO(NCCL_INIT | NCCL_NET, "RMA/Socket : not supported on AMD GPUs (no GDRCopy buffer mapping)");
-  return ncclInternalError;
-#endif
-  // ncclGdrCopy was initialized during comm init. If it is not available, it means that GDRCopy is not supported/enabled.
+#if !NCCL_RMA_SOCKET_HIP_DEVICE_COPY
+  // NVIDIA: ncclGdrCopy was initialized during comm init. If it is not available, it means that GDRCopy is not supported/enabled.
+  // [RCCL] AMD does not need GDRCopy: device buffers are copied through the host staging chunks with hipMemcpy.
   if (ncclGdrCopy == NULL) {
     WARN("RMA/Socket : rma_socket requires GDRCopy; and GDR Copy is not available");
     return ncclInternalError;
   }
+#endif
   NCCLCHECK(ncclNetSocketInitDevices("RMA/Socket"));
   ncclRmaSocketProxyRefCount++;
   return ncclSuccess;
@@ -56,7 +53,8 @@ ncclResult_t ncclRmaSocketProxyGetRmaProperties(void* collComm, ncclRmaPropertie
 
 ncclResult_t ncclRmaSocketProxyGetProperties(int dev, ncclNetProperties_t* props) {
   NCCLCHECK(ncclNetSocket.getProperties(dev, props));
-  // props->ptrSupport = NCCL_PTR_HOST | NCCL_PTR_CUDA;
+  // RMA/Socket accepts device MRs (GDRCopy mapping on NVIDIA, hipMemcpy staging on AMD).
+  props->ptrSupport = NCCL_PTR_HOST | NCCL_PTR_CUDA;
   props->netDeviceType = NCCL_NET_DEVICE_GIN_PROXY;
   return ncclSuccess;
 }
@@ -290,6 +288,19 @@ static ncclResult_t ncclRmaSocketProxyProgressSendTask(struct ncclRmaSocketProxy
 static ncclResult_t ncclRmaSocketProxyProgressComm(struct ncclRmaSocketProxyCollComm* comm) {
   ncclResult_t ret = ncclSuccess;
   if (comm == NULL) return ncclInvalidArgument;
+
+#if NCCL_RMA_SOCKET_HIP_DEVICE_COPY
+  /* The progress thread starts with the default device. Bind it to the comm's device so the staging copies
+   * use that device's pooled side stream; on another device the copy falls back to an unpooled stream and
+   * synchronizes against the user's blocking streams, which can deadlock a stream waiting on this thread. */
+  if (comm->sideStreamHeld) {
+    static thread_local int boundDev = -1;
+    if (boundDev != comm->sideStreamDev) {
+      CUDACHECK(cudaSetDevice(comm->sideStreamDev));
+      boundDev = comm->sideStreamDev;
+    }
+  }
+#endif
 
   for (int peer = 0; peer < comm->nranks; peer++) {
     NCCLCHECKGOTO(ncclRmaSocketProxyProgressPeerRecv(comm, peer), ret, fail);

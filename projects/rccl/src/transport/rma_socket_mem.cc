@@ -60,6 +60,25 @@ ncclResult_t ncclRmaSocketProxyGdrPtr(struct ncclRmaSocketProxyMrHandle* handle,
   return ncclSuccess;
 }
 
+#if NCCL_RMA_SOCKET_HIP_DEVICE_COPY
+/* [RCCL] HIP has no CPU mapping of user device buffers, so the range is checked against the MR
+ * and the bytes move through a synchronous device<->host copy instead of a GDRCopy BAR pointer. */
+static ncclResult_t ncclRmaSocketProxyCheckDeviceRange(struct ncclRmaSocketProxyMrHandle* handle, const void* ptr,
+                                                       size_t size) {
+  if (handle == NULL) return ncclInternalError;
+  uintptr_t base = (uintptr_t)handle->data;
+  uintptr_t addr = (uintptr_t)ptr;
+  if (addr < base) return ncclInvalidArgument;
+  size_t offset = addr - base;
+  if (offset > handle->size || size > handle->size - offset) return ncclInvalidArgument;
+  return ncclSuccess;
+}
+
+static ncclResult_t ncclRmaSocketProxyDeviceCopy(void* dst, const void* src, size_t size) {
+  return ncclCudaMemcpy<char>((char*)dst, (char*)src, size);
+}
+#endif
+
 ncclResult_t ncclRmaSocketProxyCopy(void* dst, int dstType, struct ncclRmaSocketProxyMrHandle* dstHandle,
                                     const void* src, int srcType, struct ncclRmaSocketProxyMrHandle* srcHandle,
                                     size_t size) {
@@ -73,18 +92,28 @@ ncclResult_t ncclRmaSocketProxyCopy(void* dst, int dstType, struct ncclRmaSocket
       WARN("RMA/Socket : GPU-to-CPU copy missing CUDA MR handle");
       return ncclInternalError;
     }
+#if NCCL_RMA_SOCKET_HIP_DEVICE_COPY
+    NCCLCHECK(ncclRmaSocketProxyCheckDeviceRange(srcHandle, src, size));
+    return ncclRmaSocketProxyDeviceCopy(dst, src, size);
+#else
     void* gdrSrc = NULL;
     NCCLCHECK(ncclRmaSocketProxyGdrPtr(srcHandle, src, size, &gdrSrc));
     return wrap_gdr_copy_from_mapping(srcHandle->gdr.mh, dst, gdrSrc, size);
+#endif
   }
   if (dstType == NCCL_PTR_CUDA && srcType == NCCL_PTR_HOST) {
     if (dstHandle == NULL) {
       WARN("RMA/Socket : CPU-to-GPU copy missing CUDA MR handle");
       return ncclInternalError;
     }
+#if NCCL_RMA_SOCKET_HIP_DEVICE_COPY
+    NCCLCHECK(ncclRmaSocketProxyCheckDeviceRange(dstHandle, dst, size));
+    return ncclRmaSocketProxyDeviceCopy(dst, src, size);
+#else
     void* gdrDst = NULL;
     NCCLCHECK(ncclRmaSocketProxyGdrPtr(dstHandle, dst, size, &gdrDst));
     return wrap_gdr_copy_to_mapping(dstHandle->gdr.mh, gdrDst, src, size);
+#endif
   }
   WARN("RMA/Socket : unsupported copy direction srcType=%d dstType=%d", srcType, dstType);
   return ncclInvalidArgument;
@@ -114,6 +143,8 @@ ncclResult_t ncclRmaSocketProxyRegMrSym(void* collComm, void* data, size_t size,
   handle->type = type;
   /* Collective, ordered registration assigns the same collComm-local ID on every rank. */
   handle->mrId = comm->nextMrId;
+#if !NCCL_RMA_SOCKET_HIP_DEVICE_COPY
+  /* NVIDIA: pin and map the device buffer. HIP copies through the host staging chunk instead (see Copy). */
   if (handle->type == NCCL_PTR_CUDA && handle->size > 0) {
     gdr_info_t info;
     NCCLCHECKGOTO(ncclGdrCudaMapPointer(handle->data, handle->size, &handle->gdr.mh, &handle->gdr.map,
@@ -122,6 +153,7 @@ ncclResult_t ncclRmaSocketProxyRegMrSym(void* collComm, void* data, size_t size,
     handle->gdr.barPtr = (void*)((char*)handle->gdr.map + ((uintptr_t)handle->data - info.va));
     handle->gdr.mapped = 1;
   }
+#endif
 
   comm->nextMrId++;
   handle->next = comm->mrHead;

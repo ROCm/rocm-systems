@@ -32,6 +32,7 @@ class RmaSocketProgressRecverMicrotest : public ::testing::Test {
   void TearDown() override {
     ResetGdrwrapFakes();
     ResetSocketFakes();
+    ResetHipFakes();
     ResetNcclFakes();
   }
 };
@@ -167,6 +168,7 @@ TEST_F(RmaSocketProgressRecverMicrotest, ApplySignal_NoSignalIsNoOpAndInvalidTar
   EXPECT_EQ(ncclRmaSocketProxyApplySignal(&receiver), ncclInvalidArgument);
 }
 
+#if !NCCL_RMA_SOCKET_HIP_DEVICE_COPY
 TEST_F(RmaSocketProgressRecverMicrotest, ApplySignal_UnalignedBarMappingIsRejectedBeforeCopy) {
   alignas(uint64_t) std::array<unsigned char, 16> data{};
   alignas(uint64_t) std::array<unsigned char, 17> bar{};
@@ -189,7 +191,23 @@ TEST_F(RmaSocketProgressRecverMicrotest, ApplySignal_UnalignedBarMappingIsReject
   EXPECT_EQ(copyFrom.calls, 0);
   EXPECT_EQ(copyTo.calls, 0);
 }
+#else
+TEST_F(RmaSocketProgressRecverMicrotest, ApplySignal_MisalignedSignalAddressIsRejectedBeforeCopy) {
+  alignas(uint64_t) std::array<unsigned char, 24> data{};
+  auto handle = Scene::MakeDeviceMr(data.data(), data.size());
+  ncclRmaSocketProxyPeerReceiver receiver{};
+  receiver.hasSignal = 1;
+  receiver.signalType = NCCL_PTR_CUDA;
+  receiver.signalPtr = data.data() + 1;
+  receiver.signalHandle = &handle;
+  rma_socket_test::ScopedHipDeviceCopy hip;
 
+  EXPECT_EQ(ncclRmaSocketProxyApplySignal(&receiver), ncclInternalError);
+  EXPECT_EQ(hip.copies(), 0);
+}
+#endif  // !NCCL_RMA_SOCKET_HIP_DEVICE_COPY
+
+#if !NCCL_RMA_SOCKET_HIP_DEVICE_COPY
 TEST_F(RmaSocketProgressRecverMicrotest, ApplySignal_AlignedMappingReadsAddsAndWritesSignal) {
   alignas(uint64_t) std::array<unsigned char, 16> data{};
   alignas(uint64_t) std::array<unsigned char, 16> bar{};
@@ -220,6 +238,29 @@ TEST_F(RmaSocketProgressRecverMicrotest, ApplySignal_AlignedMappingReadsAddsAndW
   EXPECT_EQ(copyFrom.calls, 1);
   EXPECT_EQ(copyTo.calls, 1);
 }
+#else
+TEST_F(RmaSocketProgressRecverMicrotest, ApplySignal_AlignedSignalIsReadAddedAndWrittenBackThroughHipCopies) {
+  alignas(uint64_t) std::array<uint64_t, 2> data{{3, 10}};
+  auto handle = Scene::MakeDeviceMr(data.data(), sizeof(data));
+  ncclRmaSocketProxyPeerReceiver receiver{};
+  receiver.hasSignal = 1;
+  receiver.signalType = NCCL_PTR_CUDA;
+  receiver.signalPtr = &data[1];
+  receiver.signalDelta = 5;
+  receiver.signalHandle = &handle;
+  rma_socket_test::ScopedHipDeviceCopy hip;
+
+  EXPECT_EQ(ncclRmaSocketProxyApplySignal(&receiver), ncclSuccess);
+  ASSERT_EQ(g_hipMemcpyAsyncArgs.size(), 2u);
+  // Read the device word into a host temporary, then write the sum back to the same word.
+  EXPECT_EQ(g_hipMemcpyAsyncArgs[0].src, &data[1]);
+  EXPECT_EQ(g_hipMemcpyAsyncArgs[0].bytes, sizeof(uint64_t));
+  EXPECT_EQ(g_hipMemcpyAsyncArgs[1].dst, &data[1]);
+  EXPECT_EQ(g_hipMemcpyAsyncArgs[1].bytes, sizeof(uint64_t));
+  EXPECT_EQ(data[0], 3u);  // neighbouring word untouched
+  EXPECT_EQ(data[1], 15u);
+}
+#endif  // !NCCL_RMA_SOCKET_HIP_DEVICE_COPY
 
 TEST_F(RmaSocketProgressRecverMicrotest, ResetRecv_ReleasesTargetsAndRestoresControlState) {
   ncclRmaSocketProxyMrHandle data{};
@@ -519,6 +560,7 @@ TEST_F(RmaSocketProgressRecverMicrotest, ProgressRecvControl_CloseAfterPartialMe
   EXPECT_EQ(ncclRmaSocketProxyProgressRecvControl(&scene.comm, 0), ncclRemoteError);
 }
 
+#if !NCCL_RMA_SOCKET_HIP_DEVICE_COPY
 TEST_F(RmaSocketProgressRecverMicrotest, ProgressRecvPayload_CudaDestinationWritesChunkThroughGdrMapping) {
   Scene scene;
   std::array<unsigned char, 8> device{};
@@ -558,6 +600,42 @@ TEST_F(RmaSocketProgressRecverMicrotest, ProgressRecvPayload_CudaDestinationWrit
   EXPECT_EQ(receiver.recvState, ncclRmaSocketProxyRecvStateControlMsg);
   EXPECT_EQ(destination.recvActiveOps, 0);
 }
+#else
+TEST_F(RmaSocketProgressRecverMicrotest, ProgressRecvPayload_CudaDestinationWritesChunkThroughHipCopy) {
+  Scene scene;
+  std::array<unsigned char, 8> device{};
+  auto destination = Scene::MakeDeviceMr(device.data(), device.size());
+  destination.recvActiveOps = 1;
+  std::array<unsigned char, 4> staging{};
+  auto& receiver = scene.receivers[0];
+  receiver.recvState = ncclRmaSocketProxyRecvStatePayload;
+  receiver.controlMsg.type = ncclRmaSocketProxyMsgTypeRespondGetData;
+  receiver.controlMsg.requestId = 55;
+  receiver.controlMsg.size = staging.size();
+  receiver.buffer = staging.data();
+  receiver.dataPtr = device.data() + 3;
+  receiver.dataType = NCCL_PTR_CUDA;
+  receiver.dataHandle = &destination;
+  rma_socket_test::ScopedHipDeviceCopy hip;
+  ScopedHook progress(g_ncclSocketProgress, [](int op, ncclSocket*, void* ptr, int size, int* offset, bool* closed) {
+    EXPECT_EQ(op, NCCL_SOCKET_RECV);
+    std::memset(ptr, 0x5a, size);
+    *offset = size;
+    *closed = false;
+    return ncclSuccess;
+  });
+
+  ASSERT_EQ(ncclRmaSocketProxyProgressRecvPayload(&scene.comm, 0), ncclSuccess);
+  ASSERT_EQ(g_hipMemcpyAsyncArgs.size(), 1u);
+  EXPECT_EQ(g_hipMemcpyAsyncArgs[0].dst, device.data() + 3);
+  EXPECT_EQ(g_hipMemcpyAsyncArgs[0].src, staging.data());
+  EXPECT_EQ(g_hipMemcpyAsyncArgs[0].bytes, staging.size());
+  EXPECT_EQ(device, (std::array<unsigned char, 8>{{0, 0, 0, 0x5a, 0x5a, 0x5a, 0x5a, 0}}));
+  EXPECT_EQ(receiver.lastCompletedRequestGlobalId, 55u);
+  EXPECT_EQ(receiver.recvState, ncclRmaSocketProxyRecvStateControlMsg);
+  EXPECT_EQ(destination.recvActiveOps, 0);
+}
+#endif  // !NCCL_RMA_SOCKET_HIP_DEVICE_COPY
 
 TEST_F(RmaSocketProgressRecverMicrotest, ProgressRecvPayload_MultiChunkDataAdvancesDestinationAndCompletes) {
   Scene scene;
@@ -784,6 +862,7 @@ TEST_F(RmaSocketProgressRecverMicrotest, ProgressPeerRecv_FailedSignalResolution
   EXPECT_EQ(scene.receivers[1].controlMsgOffset, 0);
 }
 
+#if !NCCL_RMA_SOCKET_HIP_DEVICE_COPY
 TEST_F(RmaSocketProgressRecverMicrotest, ProgressPeerRecv_SignalReadFailureStopsWriteAndReleasesBothReferences) {
   Scene scene;
   alignas(uint64_t) std::array<char, 16> device{};
@@ -816,7 +895,35 @@ TEST_F(RmaSocketProgressRecverMicrotest, ProgressPeerRecv_SignalReadFailureStops
   EXPECT_EQ(receiver.hasSignal, 0);
   EXPECT_EQ(receiver.recvState, ncclRmaSocketProxyRecvStateControlMsg);
 }
+#else
+TEST_F(RmaSocketProgressRecverMicrotest, ProgressPeerRecv_SignalReadFailureStopsWriteAndReleasesBothReferences) {
+  Scene scene;
+  alignas(uint64_t) std::array<char, 16> device{};
+  auto handle = Scene::MakeDeviceMr(device.data(), device.size());
+  handle.recvActiveOps = 2;
+  auto& receiver = scene.receivers[1];
+  receiver.recvState = ncclRmaSocketProxyRecvStatePayload;
+  receiver.controlMsg.type = ncclRmaSocketProxyMsgTypeIput;
+  receiver.dataHandle = &handle;
+  receiver.signalHandle = &handle;
+  receiver.signalPtr = device.data() + 8;
+  receiver.signalType = NCCL_PTR_CUDA;
+  receiver.signalDelta = 7;
+  receiver.hasSignal = 1;
+  rma_socket_test::ScopedHipDeviceCopy hip;
+  hip.copyResult = hipErrorInvalidValue;  // the device read fails, so the write-back must never be issued
 
+  EXPECT_EQ(ncclRmaSocketProxyProgressPeerRecv(&scene.comm, 1), ncclUnhandledCudaError);
+  EXPECT_EQ(hip.copies(), 1);
+  EXPECT_EQ(handle.recvActiveOps, 0);
+  EXPECT_EQ(receiver.dataHandle, nullptr);
+  EXPECT_EQ(receiver.signalHandle, nullptr);
+  EXPECT_EQ(receiver.hasSignal, 0);
+  EXPECT_EQ(receiver.recvState, ncclRmaSocketProxyRecvStateControlMsg);
+}
+#endif  // !NCCL_RMA_SOCKET_HIP_DEVICE_COPY
+
+#if !NCCL_RMA_SOCKET_HIP_DEVICE_COPY
 TEST_F(RmaSocketProgressRecverMicrotest, ProgressPeerRecv_SignalWriteFailurePropagatesAndReleasesReference) {
   Scene scene;
   uint64_t device = 0;
@@ -849,6 +956,31 @@ TEST_F(RmaSocketProgressRecverMicrotest, ProgressPeerRecv_SignalWriteFailureProp
   EXPECT_EQ(handle.recvActiveOps, 0);
   EXPECT_EQ(receiver.recvState, ncclRmaSocketProxyRecvStateControlMsg);
 }
+#else
+TEST_F(RmaSocketProgressRecverMicrotest, ProgressPeerRecv_SignalWriteFailurePropagatesAndReleasesReference) {
+  Scene scene;
+  uint64_t device = UINT64_MAX - 2;
+  auto handle = Scene::MakeDeviceMr(&device, sizeof(device));
+  handle.recvActiveOps = 1;
+  auto& receiver = scene.receivers[1];
+  receiver.recvState = ncclRmaSocketProxyRecvStatePayload;
+  receiver.controlMsg.type = ncclRmaSocketProxyMsgTypeIput;
+  receiver.signalHandle = &handle;
+  receiver.signalPtr = &device;
+  receiver.signalType = NCCL_PTR_CUDA;
+  receiver.signalDelta = 7;
+  receiver.hasSignal = 1;
+  rma_socket_test::ScopedHipDeviceCopy hip;
+  hip.copyResult = hipErrorInvalidValue;
+  hip.successfulCopies = 1;  // read succeeds, write-back fails
+
+  EXPECT_EQ(ncclRmaSocketProxyProgressPeerRecv(&scene.comm, 1), ncclUnhandledCudaError);
+  EXPECT_EQ(hip.copies(), 2);
+  EXPECT_EQ(device, UINT64_MAX - 2);  // the failed write left the signal word untouched
+  EXPECT_EQ(handle.recvActiveOps, 0);
+  EXPECT_EQ(receiver.recvState, ncclRmaSocketProxyRecvStateControlMsg);
+}
+#endif  // !NCCL_RMA_SOCKET_HIP_DEVICE_COPY
 
 TEST_F(RmaSocketProgressRecverMicrotest, ProgressPeerRecv_SocketErrorResetsPayloadWithoutPublishingCompletion) {
   Scene scene;

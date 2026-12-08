@@ -73,6 +73,22 @@ static ncclResult_t ncclRmaSocketProxyApplySignal(struct ncclRmaSocketProxyPeerR
     return ncclInvalidArgument;
   }
 
+#if NCCL_RMA_SOCKET_HIP_DEVICE_COPY
+  /* [RCCL] No CPU mapping of the device signal word on HIP: read-modify-write it with synchronous
+   * 8-byte copies. The progress thread is the only writer, and the preceding payload copies are
+   * synchronous too, so the signal still lands after the data it publishes. */
+  if (((uintptr_t)receiver->signalPtr % sizeof(uint64_t)) != 0) {
+    WARN("RMA/Socket : misaligned signal address %p", receiver->signalPtr);
+    return ncclInternalError;
+  }
+  uint64_t signalValue = 0;
+  NCCLCHECK(ncclRmaSocketProxyCopy(&signalValue, NCCL_PTR_HOST, NULL, receiver->signalPtr, NCCL_PTR_CUDA,
+                                   receiver->signalHandle, sizeof(signalValue)));
+  signalValue += receiver->signalDelta;
+  NCCLCHECK(ncclRmaSocketProxyCopy(receiver->signalPtr, NCCL_PTR_CUDA, receiver->signalHandle, &signalValue,
+                                   NCCL_PTR_HOST, NULL, sizeof(signalValue)));
+  return ncclSuccess;
+#else
   void* signalBarPtr = NULL;
   NCCLCHECK(ncclRmaSocketProxyGdrPtr(receiver->signalHandle, receiver->signalPtr, sizeof(uint64_t), &signalBarPtr));
   if (((uintptr_t)signalBarPtr % sizeof(uint64_t)) != 0) {
@@ -87,6 +103,7 @@ static ncclResult_t ncclRmaSocketProxyApplySignal(struct ncclRmaSocketProxyPeerR
   /* gdr_copy_to_mapping() already fences its write-combined stores. */
   // wc_store_fence();
   return ncclSuccess;
+#endif
 }
 
 static void ncclRmaSocketProxyReleaseRecvMr(struct ncclRmaSocketProxyMrHandle* handle) {

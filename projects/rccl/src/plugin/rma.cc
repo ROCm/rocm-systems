@@ -231,11 +231,18 @@ static void initPluginLibsOnceFunc() {
   // Add internal ib plugin. [RCCL] IB-CAST's RMA backend (which also backs GIN over IB-CAST) goes first
   // when plugin/net.cc's internal NET plugin is IB-CAST, with the generic IB one after it as a fallback.
   ncclRma_t* ibRma = &ncclRmaIbProxy;
+  bool socketOnly = false;
   {
     const char* envNetPlugin = ncclGetEnv("NCCL_NET_PLUGIN");
     const bool extNetPluginRequested = envNetPlugin && envNetPlugin[0] != '\0' && strcasecmp(envNetPlugin, "none") != 0;
     const char* envNet = rcclCanonicalNetName(ncclGetEnv("NCCL_NET"));
-    const bool useCast = !extNetPluginRequested && (envNet ? strcasecmp(envNet, "IB-CAST") == 0 : rcclUseAinic());
+    // [RCCL] NCCL_NET=Socket or NCCL_IB_DISABLE=1 selects sockets only: do not register any IB-family RMA backend, so
+    // RMA/Socket is assigned directly instead of after a failed IB init. An external NET plugin overrides the check.
+    const char* envIbDisable = ncclGetEnv("NCCL_IB_DISABLE");
+    socketOnly = !extNetPluginRequested && ((envNet && strcasecmp(envNet, "Socket") == 0) ||
+                                            (envIbDisable && strtol(envIbDisable, nullptr, 0) == 1));
+    const bool useCast =
+        !socketOnly && !extNetPluginRequested && (envNet ? strcasecmp(envNet, "IB-CAST") == 0 : rcclUseAinic());
     if (useCast) {
       pluginLibs[pluginCounter].ncclRma = &IbCastRmaIbProxy;
       pluginLibs[pluginCounter].state = ncclRmaPluginStateInitReady;
@@ -243,15 +250,18 @@ static void initPluginLibsOnceFunc() {
       pluginCounter++;
     }
     // RCCL: IB-MSEG's RMA backend takes the generic IB slot, as in plugin/net.cc.
-    if (!useCast && rcclIbMsegRequested(envNet)) ibRma = &IbMsegRmaIbProxy;
-    pluginInternalCount = useCast ? 3 : 2;
+    if (!useCast && !socketOnly && rcclIbMsegRequested(envNet)) ibRma = &IbMsegRmaIbProxy;
+    pluginInternalCount = socketOnly ? 1 : (useCast ? 3 : 2);
     INFO(NCCL_INIT | NCCL_NET, "RMA/Plugin: internal RMA backend %s",
-         useCast ? "IB-CAST, then IB" : (ibRma == &IbMsegRmaIbProxy ? "IB-MSEG" : "IB"));
+         socketOnly ? "Socket only (IB disabled)"
+                    : (useCast ? "IB-CAST, then IB" : (ibRma == &IbMsegRmaIbProxy ? "IB-MSEG" : "IB")));
   }
-  pluginLibs[pluginCounter].ncclRma = ibRma;
-  pluginLibs[pluginCounter].state = ncclRmaPluginStateInitReady;
-  pluginLibs[pluginCounter].version = ncclRmaVersion[0];
-  pluginCounter++;
+  if (!socketOnly) {
+    pluginLibs[pluginCounter].ncclRma = ibRma;
+    pluginLibs[pluginCounter].state = ncclRmaPluginStateInitReady;
+    pluginLibs[pluginCounter].version = ncclRmaVersion[0];
+    pluginCounter++;
+  }
 
   // Add internal socket RMA plugin.
   pluginLibs[pluginCounter].ncclRma = &ncclRmaSocketProxy;
