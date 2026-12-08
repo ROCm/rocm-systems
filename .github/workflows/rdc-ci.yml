@@ -334,6 +334,14 @@ jobs:
           exit 1
         fi
         out="$(nm -D --defined-only "${module}" 2>&1)" || { echo "nm failed on ${module}"; exit 1; }
+        for name in rdc_module_init rdc_module_destroy rdc_telemetry_fields_query \
+          rdc_telemetry_fields_value_get rdc_telemetry_fields_watch \
+          rdc_telemetry_fields_unwatch rocprofiler_configure; do
+          if ! awk '$2 != "A" {print $3}' <<<"${out}" | grep -qx "${name}"; then
+            echo "${module} does not export ${name}"
+            exit 1
+          fi
+        done
         extra="$(awk '$2 != "A" {print $3}' <<<"${out}" \
           | grep -vxE 'rdc_module_(init|destroy)|rdc_telemetry_fields_(query|value_get|watch|unwatch)|rocprofiler_configure' \
           || true)"

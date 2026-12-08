@@ -199,12 +199,13 @@ rocprofiler_status_t rocprofiler_configure_device_counting_service(
   return ROCPROFILER_STATUS_SUCCESS;
 }
 
-// Starting a context asks its service for the counter config, as rocprofiler-sdk does.
+// Starting a context asks its service for the counter config, as rocprofiler-sdk does. As
+// there, a start of a context that counts succeeds and changes nothing: its counters stay.
 rocprofiler_status_t rocprofiler_start_context(rocprofiler_context_id_t ctx) {
   Context* c = find_context(ctx);
   if (c == nullptr) return ROCPROFILER_STATUS_ERROR_CONTEXT_NOT_FOUND;
   if (fails(Call::Start, c->agent)) return ROCPROFILER_STATUS_ERROR;
-  if (c->active) return ROCPROFILER_STATUS_ERROR_CONTEXT_CONFLICT;
+  if (c->active) return ROCPROFILER_STATUS_SUCCESS;
   c->active = true;
   if (c->service != nullptr) {
     c->service(ctx, {kAgentBase + static_cast<uint64_t>(c->agent)}, &set_config, c->user_data);
@@ -212,10 +213,11 @@ rocprofiler_status_t rocprofiler_start_context(rocprofiler_context_id_t ctx) {
   return ROCPROFILER_STATUS_SUCCESS;
 }
 
-// A stop that fails leaves the context counting.
+// A stop that fails leaves the context counting. As in rocprofiler-sdk, a context that does
+// not count is not found.
 rocprofiler_status_t rocprofiler_stop_context(rocprofiler_context_id_t ctx) {
   Context* c = find_context(ctx);
-  if (c == nullptr) return ROCPROFILER_STATUS_ERROR_CONTEXT_NOT_FOUND;
+  if (c == nullptr || !c->active) return ROCPROFILER_STATUS_ERROR_CONTEXT_NOT_FOUND;
   if (fails(Call::Stop, c->agent)) return ROCPROFILER_STATUS_ERROR;
   c->active = false;
   return ROCPROFILER_STATUS_SUCCESS;

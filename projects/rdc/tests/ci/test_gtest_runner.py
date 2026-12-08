@@ -265,11 +265,15 @@ class TestGoogleTestSuite:
         # rdctst_path skips this test unless the RDC test package is installed, which also
         # installs rdc_rocp_tests -- except where the build found no rocprofiler-sdk or HSA
         # headers, which installs a marker in its place and is the one case that skips here.
+        # An installed ROCp module was built with them, so the marker is then a failure.
         binary = os.path.join(rocm_dir, "share", "rdc", "rdctst_tests", "rdc_rocp_tests")
         marker = binary + ".absent"
         if os.path.isfile(marker) and not os.path.isfile(binary):
             with open(marker, encoding="utf-8") as reason:
-                pytest.skip(reason.read().strip())
+                why = reason.read().strip()
+            module = os.path.join(rocm_dir, "lib", "rdc", "librdc_rocp.so")
+            assert not os.path.isfile(module), f"{module} is installed, but {why}"
+            pytest.skip(why)
         assert os.path.isfile(binary), f"{binary} is missing from the RDC test package"
 
         result = subprocess.run([binary], capture_output=True, text=True, timeout=120 * TIME_FACTOR)

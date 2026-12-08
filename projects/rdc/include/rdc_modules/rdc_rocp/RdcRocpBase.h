@@ -111,8 +111,8 @@ class RdcRocpBase {
 
   /**
    * @brief Starts the profiler at the first read: hsa_init(), the agents and their
-   * samplers, the entity map and the supported fields. Runs once, and every later call
-   * returns the first one's status, so a profiler that cannot start fails each read.
+   * samplers, and the entity map. Runs once, and every later call returns the first one's
+   * status, so a profiler that cannot start fails each read.
    */
   rdc_status_t init_rocp_if_not();
 
@@ -146,16 +146,12 @@ class RdcRocpBase {
    * @param[out] type Output type
    *
    * @retval ::RDC_ST_OK Transformation successful
+   * @retval ::RDC_ST_NOT_SUPPORTED A FLOPS percent field of a GPU that reports no SIMD per CU
    */
   rdc_status_t apply_field_transformation(rdc_field_t field, uint32_t agent_index, double raw_value,
                                           double sample_time_ms,
                                           const std::map<std::string, double>& sampled_values,
                                           rdc_field_value_data* output, rdc_field_type_t* type);
-
-  /**
-   * @brief Convert from profiler status into RDC status
-   */
-  rdc_status_t Rocp2RdcError(rocprofiler_status_t status);
 };
 
 }  // namespace rdc

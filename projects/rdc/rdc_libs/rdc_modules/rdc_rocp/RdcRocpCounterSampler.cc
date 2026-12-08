@@ -176,7 +176,8 @@ void CounterSampler::sample_counter_values(const std::vector<std::string>& count
 
 void CounterSampler::sample_context(std::vector<rocprofiler_record_counter_t>& out,
                                     uint64_t duration) {
-  // A context that a failed stop left counting holds the counters: stop it before the start.
+  // A context that a failed stop left counting keeps that read's counters, as rocprofiler-sdk
+  // starts a context that counts without asking for its counters again: stop it first.
   int active = 0;
   if (rocprofiler_context_is_active(ctx_, &active) == ROCPROFILER_STATUS_SUCCESS && active != 0) {
     RocprofilerCall([&]() { return rocprofiler_stop_context(ctx_); },
@@ -191,6 +192,10 @@ void CounterSampler::sample_context(std::vector<rocprofiler_record_counter_t>& o
       ctx_, {}, ROCPROFILER_COUNTER_FLAG_NONE, out.data(), &out_size);
   // Stopped whether the sample worked or not; a failure of either fails the read.
   const rocprofiler_status_t stopped = rocprofiler_stop_context(ctx_);
+  if (sampled != ROCPROFILER_STATUS_SUCCESS && stopped != ROCPROFILER_STATUS_SUCCESS) {
+    RDC_LOG(RDC_ERROR, "stop context failed after a failed sample: "
+                           << rocprofiler_get_status_string(stopped));
+  }
   RocprofilerCall([&]() { return sampled; }, "sample device counting service", __FILE__, __LINE__);
   RocprofilerCall([&]() { return stopped; }, "stop context", __FILE__, __LINE__);
   out.resize(out_size);
@@ -291,15 +296,23 @@ std::vector<rocprofiler_counter_record_dimension_info_t> CounterSampler::get_cou
 }
 
 int tool_init(rocprofiler_client_finalize_t, void*) {
-  // Get the agents available on the device
-  auto agents = CounterSampler::get_available_agents();
-  if (agents.empty()) {
-    RDC_LOG(RDC_ERROR, "No agents found\n");
-    return -1;
-  }
+  // rocprofiler-sdk calls this from hsa_init(): an exception must not leave it. On a failure,
+  // no sampler is kept, and the profiler's start reports that it has none.
+  try {
+    // Get the agents available on the device
+    auto agents = CounterSampler::get_available_agents();
+    if (agents.empty()) {
+      RDC_LOG(RDC_ERROR, "No agents found\n");
+      return -1;
+    }
 
-  for (auto agent : agents) {
-    CounterSampler::get_samplers().push_back(std::make_shared<CounterSampler>(agent.id));
+    for (auto agent : agents) {
+      CounterSampler::get_samplers().push_back(std::make_shared<CounterSampler>(agent.id));
+    }
+  } catch (const std::exception& e) {
+    RDC_LOG(RDC_ERROR, "The profiler's samplers could not be made: " << e.what());
+    CounterSampler::get_samplers().clear();
+    return -1;
   }
 
   // no errors

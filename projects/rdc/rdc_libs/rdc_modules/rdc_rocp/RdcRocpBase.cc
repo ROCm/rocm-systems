@@ -135,7 +135,7 @@ rdc_status_t RdcRocpBase::run_profiler(uint32_t agent_index, rdc_field_t field, 
     counter_sampler->sample_counter_values({metric_id}, records, duration_us);
   } catch (const std::exception& e) {
     RDC_LOG(RDC_ERROR, "Error while sampling counter values: " << e.what());
-    return RDC_ST_BAD_PARAMETER;
+    return RDC_ST_UNKNOWN_ERROR;
   }
 
   // Aggregate counter values. Rocprof v1/v2 summed values across dimensions.
@@ -228,7 +228,14 @@ rdc_status_t RdcRocpBase::init_rocp_if_not() {
   m_is_initialized = true;
   m_init_status = RDC_ST_FAIL_LOAD_MODULE;
 
-  hsa_status_t status = hsa_init();
+  // hsa_init() runs the module's tool_init() when it registers the module with rocprofiler-sdk.
+  hsa_status_t status = HSA_STATUS_ERROR;
+  try {
+    status = hsa_init();
+  } catch (const std::exception& e) {
+    RDC_LOG(RDC_ERROR, "hsa_init failed: " << e.what());
+    return m_init_status;
+  }
   if (status != HSA_STATUS_SUCCESS) {
     const char* errstr = nullptr;
     hsa_status_string(status, &errstr);
@@ -496,10 +503,8 @@ rdc_status_t RdcRocpBase::rocp_lookup_bulk(const std::vector<rdc_gpu_field_t>& f
       counter_sampler->sample_counters_with_packing(metrics_to_sample, sampled_values, duration_us);
     } catch (const std::exception& e) {
       RDC_LOG(RDC_ERROR, "Error while sampling counter values: " << e.what());
-      for (size_t i = 0; i < fields.size(); i++) {
-        statuses[i] = RDC_ST_BAD_PARAMETER;
-      }
-      return RDC_ST_BAD_PARAMETER;
+      statuses.assign(fields.size(), RDC_ST_UNKNOWN_ERROR);
+      return RDC_ST_UNKNOWN_ERROR;
     }
   }
 
@@ -563,7 +568,7 @@ rdc_status_t RdcRocpBase::apply_field_transformation(
   if ((field == RDC_FI_PROF_EVAL_FLOPS_16_PERCENT || field == RDC_FI_PROF_EVAL_FLOPS_32_PERCENT ||
        field == RDC_FI_PROF_EVAL_FLOPS_64_PERCENT) &&
       agents[agent_index].simd_per_cu == 0) {
-    RDC_LOG(RDC_ERROR,
+    RDC_LOG(RDC_DEBUG,
             "Field " << field << ": GPU agent " << agent_index << " reports no SIMD per CU");
     return RDC_ST_NOT_SUPPORTED;
   }

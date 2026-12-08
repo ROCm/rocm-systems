@@ -122,6 +122,9 @@ std::shared_ptr<const GpuHandleTable> get_flat_gpu_table() {
   return table;
 }
 
+// The table above is made at each call, so the module's reset at init has nothing to drop.
+void reset_flat_gpu_table() {}
+
 CounterSampler::CounterSampler(rocprofiler_agent_id_t agent) : agent_(agent) {}
 
 CounterSampler::~CounterSampler() = default;
@@ -297,6 +300,25 @@ TEST_F(RocpFieldsTest, FlopsPercentsAreTheRatioToThePeak) {
   EXPECT_DOUBLE_EQ(reads[0].value, 0.75);
   EXPECT_DOUBLE_EQ(reads[1].value, 0.75);
   EXPECT_DOUBLE_EQ(reads[2].value, 0.25);
+}
+
+// A GPU that reports no SIMD per CU has no value for any FLOPS percent, as they are per SIMD,
+// and the other fields of the batch are still read.
+TEST_F(RocpFieldsTest, FlopsPercentsNeedSimdsPerCu) {
+  g_gpus[kMi300].simd_per_cu = 0;
+  g_gpus[kMi300].counters = {{"RDC_OPS_16_PER_SIMDCYCLE", 384.0},
+                             {"RDC_OPS_32_PER_SIMDCYCLE", 48.0},
+                             {"RDC_OPS_64_PER_SIMDCYCLE", 16.0},
+                             {"GRBM_GUI_ACTIVE", 3.0e8}};
+
+  const auto reads =
+      bulk(kMi300, {RDC_FI_PROF_EVAL_FLOPS_16_PERCENT, RDC_FI_PROF_EVAL_FLOPS_32_PERCENT,
+                    RDC_FI_PROF_EVAL_FLOPS_64_PERCENT, RDC_FI_PROF_ACTIVE_CYCLES});
+
+  for (size_t i = 0; i < 3; ++i) {
+    EXPECT_EQ(reads[i].field_status, RDC_ST_NOT_SUPPORTED) << i;
+  }
+  EXPECT_EQ(reads[3].field_status, RDC_ST_OK);
 }
 
 // SIMD_UTILIZATION makes the batch sample for 500 ms instead of 100 ms. The FLOPS percents are

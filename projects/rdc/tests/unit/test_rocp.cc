@@ -151,8 +151,9 @@ TEST(Rocp, AFailedSampleGivesNoValueOfAnotherGpu) {
     double value = 0;
     ASSERT_EQ(lookup(rocp, 0, RDC_FI_PROF_ELAPSED_CYCLES, &value), RDC_ST_OK);
     EXPECT_EQ(value, rdc_fake_rocp::value_of(0, "GRBM_COUNT"));
-    EXPECT_NE(lookup(rocp, 1, RDC_FI_PROF_ELAPSED_CYCLES, &value), RDC_ST_OK);
-    EXPECT_NE(bulk(rocp, 1, RDC_FI_PROF_ELAPSED_CYCLES).field_status, RDC_ST_OK);
+    EXPECT_EQ(lookup(rocp, 1, RDC_FI_PROF_ELAPSED_CYCLES, &value), RDC_ST_UNKNOWN_ERROR);
+    EXPECT_EQ(bulk(rocp, 1, RDC_FI_PROF_ELAPSED_CYCLES).field_status, RDC_ST_UNKNOWN_ERROR);
+    EXPECT_FALSE(rdc_fake_rocp::any_context_active());
   });
 }
 
@@ -163,25 +164,41 @@ TEST(Rocp, NoGpuAgentFailsTheReads) {
   in_child(2, config, [] {
     RdcRocpBase rocp;
     const Read r = bulk(rocp, 0, RDC_FI_PROF_ELAPSED_CYCLES);
-    EXPECT_NE(r.status, RDC_ST_OK);
-    EXPECT_NE(r.field_status, RDC_ST_OK);
+    EXPECT_EQ(r.status, RDC_ST_NOT_SUPPORTED);
+    EXPECT_EQ(r.field_status, RDC_ST_NOT_SUPPORTED);
     double value = 0;
-    EXPECT_NE(lookup(rocp, 0, RDC_FI_PROF_ELAPSED_CYCLES, &value), RDC_ST_OK);
+    EXPECT_EQ(lookup(rocp, 0, RDC_FI_PROF_ELAPSED_CYCLES, &value), RDC_ST_NOT_SUPPORTED);
   });
 }
 
-// A stop that fails fails the read, and the next read stops the context before it starts it
-// again, so a failed stop does not keep the counters.
+// A stop that fails fails the read and leaves the context counting. A start of a context that
+// counts changes nothing, so the next read stops it before it starts it: else it would sample
+// the failed read's counter, GRBM_COUNT, for a field of another counter.
 TEST(Rocp, AFailedStopFailsTheReadAndTheNextReadWorks) {
   rdc_fake_rocp::Config config;
   config.failures = {{Call::Stop, 0, 1, 1}};
   in_child(1, config, [] {
     RdcRocpBase rocp;
-    EXPECT_NE(bulk(rocp, 0, RDC_FI_PROF_ELAPSED_CYCLES).field_status, RDC_ST_OK);
+    EXPECT_EQ(bulk(rocp, 0, RDC_FI_PROF_ELAPSED_CYCLES).field_status, RDC_ST_UNKNOWN_ERROR);
+    EXPECT_TRUE(rdc_fake_rocp::any_context_active());
+    const Read r = bulk(rocp, 0, RDC_FI_PROF_ACTIVE_WAVES);
+    EXPECT_EQ(r.field_status, RDC_ST_OK);
+    EXPECT_EQ(r.value, rdc_fake_rocp::value_of(0, "SQ_WAVES"));
+    EXPECT_FALSE(rdc_fake_rocp::any_context_active());
+  });
+}
+
+// A start that fails fails the read and leaves nothing counting, and the next read works.
+TEST(Rocp, AFailedStartFailsTheReadAndTheNextReadWorks) {
+  rdc_fake_rocp::Config config;
+  config.failures = {{Call::Start, 0, 1, 1}};
+  in_child(1, config, [] {
+    RdcRocpBase rocp;
+    EXPECT_EQ(bulk(rocp, 0, RDC_FI_PROF_ELAPSED_CYCLES).field_status, RDC_ST_UNKNOWN_ERROR);
+    EXPECT_FALSE(rdc_fake_rocp::any_context_active());
     const Read r = bulk(rocp, 0, RDC_FI_PROF_ELAPSED_CYCLES);
     EXPECT_EQ(r.field_status, RDC_ST_OK);
     EXPECT_EQ(r.value, rdc_fake_rocp::value_of(0, "GRBM_COUNT"));
-    EXPECT_FALSE(rdc_fake_rocp::any_context_active());
   });
 }
 
@@ -192,9 +209,9 @@ TEST(Rocp, AFailedCounterQueryFailsTheRead) {
   config.failures = {{Call::CounterInfoV1}};
   in_child(1, config, [] {
     RdcRocpBase rocp;
-    EXPECT_NE(bulk(rocp, 0, RDC_FI_PROF_ELAPSED_CYCLES).field_status, RDC_ST_OK);
+    EXPECT_EQ(bulk(rocp, 0, RDC_FI_PROF_ELAPSED_CYCLES).field_status, RDC_ST_UNKNOWN_ERROR);
     double value = 0;
-    EXPECT_NE(lookup(rocp, 0, RDC_FI_PROF_ELAPSED_CYCLES, &value), RDC_ST_OK);
+    EXPECT_EQ(lookup(rocp, 0, RDC_FI_PROF_ELAPSED_CYCLES, &value), RDC_ST_UNKNOWN_ERROR);
   });
 }
 
@@ -231,7 +248,7 @@ TEST(Rocp, AGpuWhoseReadFailsReachesTheCallback) {
     ASSERT_EQ(rdc_module_init(0), RDC_ST_OK);
     rdc_gpu_field_t fields[] = {{0, RDC_FI_PROF_ELAPSED_CYCLES}, {1, RDC_FI_PROF_ELAPSED_CYCLES}};
     std::vector<rdc_gpu_field_value_t> got;
-    rdc_telemetry_fields_value_get(fields, 2, collect, &got);
+    EXPECT_EQ(rdc_telemetry_fields_value_get(fields, 2, collect, &got), RDC_ST_OK);
     ASSERT_EQ(got.size(), 2u);
     EXPECT_EQ(got[0].gpu_index, 0u);
     EXPECT_EQ(got[0].field_value.field_id, RDC_FI_PROF_ELAPSED_CYCLES);
@@ -255,12 +272,12 @@ TEST(Rocp, AProfilerThatFailsToStartReportsIt) {
       for (int i = 0; i < 2; ++i) {
         Read r;
         EXPECT_NO_THROW(r = bulk(rocp, 0, RDC_FI_PROF_ELAPSED_CYCLES));
-        EXPECT_NE(r.status, RDC_ST_OK);
-        EXPECT_NE(r.field_status, RDC_ST_OK);
+        EXPECT_EQ(r.status, RDC_ST_FAIL_LOAD_MODULE);
+        EXPECT_EQ(r.field_status, RDC_ST_FAIL_LOAD_MODULE);
         double value = 0;
         rdc_status_t status = RDC_ST_OK;
         EXPECT_NO_THROW(status = lookup(rocp, 0, RDC_FI_PROF_ELAPSED_CYCLES, &value));
-        EXPECT_NE(status, RDC_ST_OK);
+        EXPECT_EQ(status, RDC_ST_FAIL_LOAD_MODULE);
       }
     }
     EXPECT_EQ(rdc_fake_rocp::calls(Call::HsaInit), 1u);
@@ -279,11 +296,42 @@ TEST(Rocp, AProfilerWhoseAgentsCannotBeListedReportsIt) {
       RdcRocpBase rocp;
       Read r;
       EXPECT_NO_THROW(r = bulk(rocp, 0, RDC_FI_PROF_ELAPSED_CYCLES));
-      EXPECT_NE(r.status, RDC_ST_OK);
-      EXPECT_NE(r.field_status, RDC_ST_OK);
+      EXPECT_EQ(r.status, RDC_ST_FAIL_LOAD_MODULE);
+      EXPECT_EQ(r.field_status, RDC_ST_FAIL_LOAD_MODULE);
     }
     EXPECT_EQ(rdc_fake_rocp::hsa_inits(), 1u);
     EXPECT_EQ(rdc_fake_rocp::hsa_shut_downs(), 1u);
+  });
+}
+
+// A tool_init() that cannot list the agents (rocprofiler-sdk calls it from hsa_init()) throws
+// nothing through hsa_init() and keeps no sampler, so the start finds none for the GPU.
+TEST(Rocp, AToolInitThatCannotListTheAgentsThrowsNothing) {
+  rdc_fake_rocp::Config config;
+  config.failures = {{Call::QueryAgents, -1, 1, 1}};  // tool_init()'s query only
+  in_child(1, config, [] {
+    {
+      RdcRocpBase rocp;
+      Read r;
+      EXPECT_NO_THROW(r = bulk(rocp, 0, RDC_FI_PROF_ELAPSED_CYCLES));
+      EXPECT_EQ(r.status, RDC_ST_NOT_SUPPORTED);
+      EXPECT_EQ(r.field_status, RDC_ST_NOT_SUPPORTED);
+    }
+    EXPECT_EQ(rdc_fake_rocp::hsa_inits(), 1u);
+    EXPECT_EQ(rdc_fake_rocp::hsa_shut_downs(), 1u);
+  });
+}
+
+// The module keeps its own GPU table, which stays loaded across rdc_shutdown() and rdc_init():
+// each module init lists the GPUs again.
+TEST(Rocp, EachModuleInitListsTheGpusAgain) {
+  in_child(1, {}, [] {
+    ASSERT_EQ(rdc_module_init(0), RDC_ST_OK);
+    const auto first = amd::rdc::get_flat_gpu_table();
+    ASSERT_EQ(rdc_module_destroy(), RDC_ST_OK);
+    ASSERT_EQ(rdc_module_init(0), RDC_ST_OK);
+    EXPECT_NE(amd::rdc::get_flat_gpu_table(), first);
+    EXPECT_EQ(rdc_module_destroy(), RDC_ST_OK);
   });
 }
 
