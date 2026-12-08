@@ -143,6 +143,7 @@ class Agent : public Checked<0xF6BC25EB17E6F917> {
   }
 
   // @brief Pre-build the blit DmaCopy() needs, so a copy under memory_lock_ cannot allocate.
+  // Must return only once the blit is built.
   virtual void PrepareDeviceCopy() {}
 
   // @brief Submit DMA copy command to move data from src to dst. This call
