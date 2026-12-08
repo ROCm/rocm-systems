@@ -3,7 +3,7 @@
 
 /*
  * =============================================================================
- * KFD Data Manager - Isolated Process Architecture for KFD IOCTL Operations
+ * KFD Data Manager - In-Process and Isolated-Child KFD IOCTL Operations
  * =============================================================================
  *
  * PURPOSE:
@@ -34,7 +34,8 @@
  *
  * CONFIGURATION (environment variables):
  * --------------------------------------
- *   AMDSMI_KFD_USE_ORIG_VRAM:          1=in-process ioctl, 0=isolated child (default: 1)
+ *   AMDSMI_KFD_USE_ORIG_VRAM:          0=isolated child, otherwise in-process ioctl (default: 1)
+ *   The settings below take effect only with AMDSMI_KFD_USE_ORIG_VRAM=0:
  *   AMDSMI_KFD_DISABLE_INOTIFY_POLLING: 1=use stat polling (default: 1)
  *   AMDSMI_KFD_INOTIFY_POLL_MS:        poll timeout in ms (default: 2)
  *   AMDSMI_KFD_CLEANUP_POLL_US:        stat poll interval in us (default: 250)

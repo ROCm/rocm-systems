@@ -32,23 +32,30 @@ bool InProcessWith(const char* value) {
 
 TEST(SystemUnit, KFD_VRAM_QUERY_MODE__InProcessWhenUnset) {
   std::optional<std::string> saved;
-  if (const char* old = std::getenv(kVar)) saved = old;
+  if (const char* old = std::getenv(kVar)) {
+    saved = old;
+  }
   ASSERT_EQ(unsetenv(kVar), 0);
 
   KFDManagerConfig cfg;
   LoadConfigFromEnvironment(cfg);
   EXPECT_TRUE(cfg.use_original_vram_fcn);
 
-  if (saved) setenv(kVar, saved->c_str(), /*overwrite=*/1);
+  if (saved) {
+    setenv(kVar, saved->c_str(), /*overwrite=*/1);
+  }
 }
 
 TEST(SystemUnit, KFD_VRAM_QUERY_MODE__ZeroSelectsIsolatedChild) {
   EXPECT_FALSE(InProcessWith("0"));
 }
 
-TEST(SystemUnit, KFD_VRAM_QUERY_MODE__OneKeepsInProcess) { EXPECT_TRUE(InProcessWith("1")); }
+TEST(SystemUnit, KFD_VRAM_QUERY_MODE__NonZeroKeepsInProcess) {
+  EXPECT_TRUE(InProcessWith("1"));
+  EXPECT_TRUE(InProcessWith("2"));
+}
 
-// An unparsable value must not switch a monitor to the child.
+// An unparsable or negative value must not switch a monitor to the child.
 TEST(SystemUnit, KFD_VRAM_QUERY_MODE__InvalidValueKeepsInProcess) {
   EXPECT_TRUE(InProcessWith("yes"));
   EXPECT_TRUE(InProcessWith("-1"));
