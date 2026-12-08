@@ -178,6 +178,9 @@ PAGE_TEMPLATE = """<!DOCTYPE html>
   th, td {{ text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--gridline); }}
   th {{ cursor: pointer; color: var(--ink-secondary); font-weight: 600; user-select: none; }}
   th:hover {{ color: var(--ink-primary); }}
+  th.sorted {{ color: var(--ink-primary); }}
+  th.sorted::after {{ content: " \\25BC"; font-size: 10px; }}
+  th.sorted.asc::after {{ content: " \\25B2"; }}
   tbody tr:hover {{ background: var(--surface-panel); }}
   .scroll-box {{ max-height: 520px; overflow-y: auto; border: 1px solid var(--gridline); border-radius: 6px; }}
   .scroll-box table thead th {{ position: sticky; top: 0; background: var(--surface-1); z-index: 1; }}
@@ -277,6 +280,15 @@ function renderTable() {{
     }}
     tbody.appendChild(tr);
   }}
+  markSorted("kernelTable", i => COLUMNS[i] === sortCol, sortDesc);
+}}
+
+function markSorted(tableId, isSorted, desc) {{
+  document.querySelectorAll(`#${{tableId}} thead th`).forEach((th, i) => {{
+    const on = isSorted(i);
+    th.classList.toggle("sorted", on);
+    th.classList.toggle("asc", on && !desc);
+  }});
 }}
 
 function buildHeader() {{
@@ -301,8 +313,19 @@ setActiveCommit(activeCommit);
 // --- comparison table (baseline vs branch, all kernels, no top-N cap) ----
 if (DIFF_ROWS.length) {{
   let diffMetric = METRICS[0].key;
+  // diffSort.key: "name" | "status" | "delta:<metric>" (|change|, sign ignored)
+  let diffSort = {{ key: "delta:" + diffMetric, desc: true }};
   const DIFF_COLUMNS = ["demangled_name", "status"];
   const DIFF_HEAD_LABELS = ["Kernel", "Status"];
+  const DIFF_SORT_KEYS = ["name", "status", ...METRICS.map(m => "delta:" + m.key)];
+  const DIFF_ALL_LABELS = [...DIFF_HEAD_LABELS, ...METRICS.map(m => m.label)];
+
+  function diffSortValue(r, key) {{
+    if (key === "name") return r.demangled_name;
+    if (key === "status") return r.status;
+    const [kind, m] = key.split(":");
+    return Math.abs(toNum(r[m + "_delta"]));  // magnitude of change, sign ignored
+  }}
 
   function diffMetricPicker() {{
     const picker = document.getElementById("diffMetricPicker");
@@ -311,16 +334,25 @@ if (DIFF_ROWS.length) {{
       opt.value = m.key; opt.textContent = m.label;
       picker.appendChild(opt);
     }}
-    picker.addEventListener("change", () => {{ diffMetric = picker.value; renderDiffTable(); }});
+    picker.addEventListener("change", () => {{
+      diffMetric = picker.value;
+      diffSort = {{ key: "delta:" + diffMetric, desc: true }};
+      renderDiffTable();
+    }});
   }}
 
   function buildDiffHeader() {{
     const tr = document.querySelector("#diffTable thead tr");
     tr.textContent = "";
-    const labels = [...DIFF_HEAD_LABELS, ...METRICS.map(m => m.label)];
-    labels.forEach(label => {{
+    DIFF_SORT_KEYS.forEach((key, i) => {{
       const th = document.createElement("th");
-      th.textContent = label;
+      th.textContent = DIFF_ALL_LABELS[i];
+      th.title = i < 2 ? "Click to sort" : "Click to sort by size of change (sign ignored); click again to reverse";
+      th.addEventListener("click", () => {{
+        if (diffSort.key === key) diffSort.desc = !diffSort.desc;
+        else diffSort = {{ key, desc: key !== "name" && key !== "status" ? true : false }};
+        renderDiffTable();
+      }});
       tr.appendChild(th);
     }});
   }}
@@ -328,7 +360,12 @@ if (DIFF_ROWS.length) {{
   function renderDiffTable() {{
     const filter = document.getElementById("diffSearchBox").value.toLowerCase();
     const rows = DIFF_ROWS.filter(r => r.demangled_name.toLowerCase().includes(filter));
-    rows.sort((a, b) => Math.abs(toNum(b[diffMetric + "_delta"])) - Math.abs(toNum(a[diffMetric + "_delta"])));
+    rows.sort((a, b) => {{
+      const av = diffSortValue(a, diffSort.key), bv = diffSortValue(b, diffSort.key);
+      if (av < bv) return diffSort.desc ? 1 : -1;
+      if (av > bv) return diffSort.desc ? -1 : 1;
+      return 0;
+    }});
 
     const changed = rows.filter(r => r.status === "common" && toNum(r[diffMetric + "_delta"]) !== 0);
     const added = rows.filter(r => r.status === "added");
@@ -357,6 +394,7 @@ if (DIFF_ROWS.length) {{
       }}
       tbody.appendChild(tr);
     }}
+    markSorted("diffTable", i => DIFF_SORT_KEYS[i] === diffSort.key, diffSort.desc);
   }}
 
   document.getElementById("diffSearchBox").addEventListener("input", renderDiffTable);
@@ -376,8 +414,9 @@ def render_comparison_section(diff_rows, baseline_commit, branch_commit):
     return f"""
   <section class="comparison-section">
     <h2>Baseline vs Branch &mdash; {html.escape(rud.short_commit(baseline_commit, 12))} &rarr; {html.escape(rud.short_commit(branch_commit, 12))}</h2>
-    <p class="legend">Each cell shows the branch value with &Delta; from baseline; background: green = improved, red = regressed, gray = unchanged (lower is better except Occupancy, where higher is better).</p>
+    <p class="legend">Each cell shows the branch value with &Delta; from baseline; background: green = improved, red = regressed, gray = unchanged (lower is better except Occupancy, where higher is better). Click a column header to sort by the size of that metric's change (branch &minus; baseline, sign ignored, so &minus;8 ranks above +6); a second click reverses the order. The dropdown does the same for the chosen metric.</p>
     <div class="controls">
+      <label for="diffMetricPicker">Rank by |&Delta;| of:</label>
       <select id="diffMetricPicker"></select>
       <input type="text" id="diffSearchBox" placeholder="Filter by kernel name...">
     </div>
