@@ -839,6 +839,108 @@ TEST(RdnaFp32Binary, OrdinaryStatusAndEncodedControls) {
                                 rj_arith_v_subrev_f32_w64_gfx10, rj_arith_v_mul_f32_w64_gfx10);
 }
 
+// Settle INEXACT from one active lane at every vector chunk and half position. Inactive
+// lanes hold the opposite case, so a mask error in either direction changes the flags.
+// The FMA case 1 + 0x1p-60 rounds to 1.0 in FP64 too, so only its residual is inexact.
+TEST(RdnaFp32Status, OneActiveLaneSettlesInexact) {
+  using namespace rocjitsu::arith::test;
+  enum class Op { Add, Sub, Subrev, Mul, Fma };
+  struct Case {
+    Op op;
+    uint32_t a, b, c, value;
+  };
+  // Each pair is {exact, inexact}; every operand and result is a normal FP32 value.
+  const Case cases[][2] = {
+      {{Op::Add, 0x3f800000, 0x3f800000, 0, 0x40000000},
+       {Op::Add, 0x3f800000, 0x33800000, 0, 0x3f800000}},
+      {{Op::Sub, 0x40000000, 0x3f800000, 0, 0x3f800000},
+       {Op::Sub, 0x3f800000, 0xb3800000, 0, 0x3f800000}},
+      {{Op::Subrev, 0x3f800000, 0x40000000, 0, 0x3f800000},
+       {Op::Subrev, 0xb3800000, 0x3f800000, 0, 0x3f800000}},
+      {{Op::Mul, 0x3fc00000, 0x40000000, 0, 0x40400000},
+       {Op::Mul, 0x3f800001, 0x3f800001, 0, 0x3f800002}},
+      {{Op::Fma, 0x3fc00000, 0x40000000, 0x3f800000, 0x40800000},
+       {Op::Fma, 0x3f800000, 0x3f800000, 0x21800000, 0x3f800000}},
+      {{Op::Fma, 0x3fc00000, 0x40000000, 0x3f800000, 0x40800000},
+       {Op::Fma, 0x3f800001, 0x3f800001, 0, 0x3f800002}},
+  };
+  auto check = [&]<int Lanes>(bool gfx12) {
+    using Mask = WaveMask<Lanes>;
+    const uint64_t profile = gfx12 ? 0 : RJ_ARITH_FP_DX10_CLAMP_OFF;
+    for (uint64_t cpu : supported_cpu_levels()) {
+      for (const auto &pair : cases) {
+        for (int inexact = 0; inexact < 2; ++inexact) {
+          for (int lane : {0, 7, 8, 15, 16, 23, 24, 31, 32, 47, 56, 63}) {
+            if (lane >= Lanes) {
+              continue;
+            }
+            SCOPED_TRACE(testing::Message()
+                         << "cpu=" << cpu << " gfx12=" << gfx12 << " op=" << int(pair[0].op)
+                         << " inexact=" << inexact << " lane=" << lane << " lanes=" << Lanes);
+            Registers<4, Lanes> r;
+            for (int i = 0; i < Lanes; ++i) {
+              const Case &fill = pair[i == lane ? inexact : 1 - inexact];
+              r.v[0][i] = fill.a;
+              r.v[1][i] = fill.b;
+              r.v[2][i] = fill.c;
+            }
+            const uint64_t flags =
+                cpu | profile | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
+            const Mask exec = Mask(1) << lane;
+            uint32_t status = 0x80;
+            int error;
+            switch (pair[0].op) {
+            case Op::Add:
+              error = Lanes == 32
+                          ? (gfx12 ? rj_arith_v_add_f32_w32_gfx12 : rj_arith_v_add_f32_w32_gfx10)(
+                                flags, uint32_t(exec), 0, r.v + 3, r.v, r.v + 1, &status)
+                          : (gfx12 ? rj_arith_v_add_f32_w64_gfx12 : rj_arith_v_add_f32_w64_gfx10)(
+                                flags, exec, 0, r.v + 3, r.v, r.v + 1, &status);
+              break;
+            case Op::Sub:
+              error = Lanes == 32
+                          ? (gfx12 ? rj_arith_v_sub_f32_w32_gfx12 : rj_arith_v_sub_f32_w32_gfx10)(
+                                flags, uint32_t(exec), 0, r.v + 3, r.v, r.v + 1, &status)
+                          : (gfx12 ? rj_arith_v_sub_f32_w64_gfx12 : rj_arith_v_sub_f32_w64_gfx10)(
+                                flags, exec, 0, r.v + 3, r.v, r.v + 1, &status);
+              break;
+            case Op::Subrev:
+              error =
+                  Lanes == 32
+                      ? (gfx12 ? rj_arith_v_subrev_f32_w32_gfx12 : rj_arith_v_subrev_f32_w32_gfx10)(
+                            flags, uint32_t(exec), 0, r.v + 3, r.v, r.v + 1, &status)
+                      : (gfx12 ? rj_arith_v_subrev_f32_w64_gfx12 : rj_arith_v_subrev_f32_w64_gfx10)(
+                            flags, exec, 0, r.v + 3, r.v, r.v + 1, &status);
+              break;
+            case Op::Mul:
+              error = Lanes == 32
+                          ? (gfx12 ? rj_arith_v_mul_f32_w32_gfx12 : rj_arith_v_mul_f32_w32_gfx10)(
+                                flags, uint32_t(exec), 0, r.v + 3, r.v, r.v + 1, &status)
+                          : (gfx12 ? rj_arith_v_mul_f32_w64_gfx12 : rj_arith_v_mul_f32_w64_gfx10)(
+                                flags, exec, 0, r.v + 3, r.v, r.v + 1, &status);
+              break;
+            default:
+              error = Lanes == 32
+                          ? (gfx12 ? rj_arith_v_fma_f32_w32_gfx12 : rj_arith_v_fma_f32_w32_gfx10)(
+                                flags, uint32_t(exec), 0, r.v + 3, r.v, r.v + 1, r.v + 2, &status)
+                          : (gfx12 ? rj_arith_v_fma_f32_w64_gfx12 : rj_arith_v_fma_f32_w64_gfx10)(
+                                flags, exec, 0, r.v + 3, r.v, r.v + 1, r.v + 2, &status);
+              break;
+            }
+            ASSERT_EQ(error, RJ_ARITH_SUCCESS);
+            EXPECT_EQ(r.v[3][lane], pair[inexact].value);
+            EXPECT_EQ(status, inexact ? 0xa0u : 0x80u);
+          }
+        }
+      }
+    }
+  };
+  for (bool gfx12 : {false, true}) {
+    check.template operator()<32>(gfx12);
+    check.template operator()<64>(gfx12);
+  }
+}
+
 TEST(FpBinaryF32Gfx10, DppSourceRoutingAndCausesUseTheOriginalWave64Exec) {
   const uint64_t flags = RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS |
                          RJ_ARITH_FP_DX10_CLAMP_OFF | RJ_ARITH_FP_IEEE_MODE;

@@ -29,6 +29,10 @@ namespace {
 void binary_status_simd(rocjitsu::arith::Binary op, uint64_t flags, uint32_t exec,
                         uint32_t modifiers, uint32_t *d, const uint32_t *a, const uint32_t *b,
                         uint32_t *state, bool rdna3) {
+  // DPP row and bank masks can leave no lane to write or report.
+  if (!exec) {
+    return;
+  }
 #if defined(RJ_ARITH_HAVE_X86_64_V4)
   if (rocjitsu::arith::cpu_level_at_least(flags, RJ_CPU_X86_64_V4)) {
     rocjitsu::arith::binary_status_x86_64_v4(op, flags, exec, modifiers, d, a, b, state, rdna3);
