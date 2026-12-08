@@ -4957,7 +4957,10 @@ amdsmi_status_t amdsmi_gpu_validate_ras_eeprom(amdsmi_processor_handle processor
  *
  *  @param[in] processor_handle Device handle which to query
  *
- *  @param[in] block Block which to query
+ *  @param[in] block Block which to query: exactly one block from ::AMDSMI_GPU_BLOCK_FIRST to
+ *  ::AMDSMI_GPU_BLOCK_LAST. Any other value, including ::AMDSMI_GPU_BLOCK_INVALID,
+ *  ::AMDSMI_GPU_BLOCK_RESERVED and a combination of blocks, returns ::AMDSMI_STATUS_INVAL.
+ *  This is checked before the support check, so it also applies to a nullptr probe.
  *
  *  @param[in,out] state A pointer to amdsmi_ras_err_state_t to which the state
  *  of block will be written.
@@ -6819,7 +6822,11 @@ amdsmi_status_t amdsmi_get_fabric_cper_entries(amdsmi_processor_handle processor
  *
  *  @param[in] processor_handle a processor handle
  *
- *  @param[in] block The block for which error counts should be retrieved
+ *  @param[in] block The block whose ECC state should be retrieved: exactly one block from
+ *  ::AMDSMI_GPU_BLOCK_FIRST to ::AMDSMI_GPU_BLOCK_LAST. Any other value, including
+ *  ::AMDSMI_GPU_BLOCK_INVALID, ::AMDSMI_GPU_BLOCK_RESERVED and a combination of blocks,
+ *  returns ::AMDSMI_STATUS_INVAL. This is checked before the support check, so it also
+ *  applies to a nullptr probe.
  *
  *  @param[in,out] state A pointer to an ::amdsmi_ras_err_state_t to which the
  *  ECC state should be written

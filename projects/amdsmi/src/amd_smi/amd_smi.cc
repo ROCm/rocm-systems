@@ -5127,9 +5127,19 @@ amdsmi_status_t amdsmi_get_gpu_ecc_enabled(amdsmi_processor_handle processor_han
   return rsmi_wrapper(rsmi_dev_ecc_enabled_get, processor_handle, 0, enabled_blocks);
 }
 
+// amdsmi_gpu_block_t is a bit mask; a block argument must name exactly one defined block.
+static bool is_valid_gpu_block(amdsmi_gpu_block_t block) {
+  const auto value = static_cast<uint64_t>(block);
+  return value >= AMDSMI_GPU_BLOCK_FIRST && value <= AMDSMI_GPU_BLOCK_LAST &&
+         (value & (value - 1)) == 0;
+}
+
 amdsmi_status_t amdsmi_get_gpu_ecc_status(amdsmi_processor_handle processor_handle,
                                           amdsmi_gpu_block_t block, amdsmi_ras_err_state_t* state) {
   AMDSMI_CHECK_INIT();
+  if (!is_valid_gpu_block(block)) {
+    return AMDSMI_STATUS_INVAL;
+  }
   // nullptr api supported
 
   return rsmi_wrapper(rsmi_dev_ecc_status_get, processor_handle, 0,
@@ -6007,7 +6017,7 @@ amdsmi_status_t amdsmi_get_gpu_ras_block_features_enabled(amdsmi_processor_handl
                                                           amdsmi_ras_err_state_t* state) {
   AMDSMI_CHECK_INIT();
 
-  if (state == nullptr || block > AMDSMI_GPU_BLOCK_LAST) {
+  if (state == nullptr || !is_valid_gpu_block(block)) {
     return AMDSMI_STATUS_INVAL;
   }
 
