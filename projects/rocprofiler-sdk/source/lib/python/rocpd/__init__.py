@@ -52,6 +52,8 @@ __all__ = [
     "read_processes",
     "read_threads",
     "write_perfetto",
+    "write_csv",
+    "write_otf2",
     "RocpdImportData",
     "version_info",
 ]
@@ -122,3 +124,47 @@ def write_perfetto(connection, config=None, **kwargs):
     )
 
     return bindings.write_perfetto(connection, config)
+
+
+def write_csv(connection, config=None, **kwargs):
+    """
+    Write CSV output file(s)
+
+    Args:
+        connection (rocpd.RocpdImportData):
+            rocPD instance of database connection(s)
+        config (rocpd.output_config.output_config):
+            Output specification
+    """
+    from . import csv
+    from . import output_config
+
+    config = (
+        output_config.output_config(**kwargs)
+        if config is None
+        else config.update(**kwargs)
+    )
+
+    return csv.write_csv(connection, config)
+
+
+def write_otf2(connection, config=None, **kwargs):
+    """
+    Write OTF2 output file
+
+    Args:
+        connection (rocpd.RocpdImportData):
+            rocPD instance of database connection(s)
+        config (rocpd.output_config.output_config):
+            Output specification
+    """
+    from . import otf2
+    from . import output_config
+
+    config = (
+        output_config.output_config(**kwargs)
+        if config is None
+        else config.update(**kwargs)
+    )
+
+    return otf2.write_otf2(connection, config)
