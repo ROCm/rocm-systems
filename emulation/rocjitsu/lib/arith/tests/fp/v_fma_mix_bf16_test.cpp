@@ -62,8 +62,8 @@ void check(Call call, int kind) {
         uint32_t status = 0x80000000;
         const int result = call(cpu | semantics | (uint64_t(rounding) << 24), ~0U, 0, output.v + 3,
                                 input.v, input.v + 1, input.v + 2, &status);
-        const bool strict = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||
-                            semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL;
+        const bool strict = semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+                            semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS;
         EXPECT_EQ(result, strict ? RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS : RJ_ARITH_SUCCESS);
         EXPECT_EQ(status, 0x80000000U);
         for (int lane = 0; lane < 32; ++lane) {

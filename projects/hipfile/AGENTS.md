@@ -131,7 +131,7 @@ Notes:
   builds with `amdclang++` across several Linux distributions and ROCm
   versions, and with `clang++` and `g++` on one distribution and ROCm
   version (the matrix is in `hipfile-ci-toplevel.yml`). Each job builds
-  `Debug` and `Release`, both with `-DCMAKE_CXX_FLAGS=-Werror`, runs the unit
+  `Debug` and `Release`, both with `-DHIPFILE_WERROR=ON`, runs the unit
   tests in each, then packages the Debug build with `cpack`, installs the
   package, and builds the installed examples against it
   ([`util/ci-build-installed-examples.sh`](util/ci-build-installed-examples.sh)).
@@ -227,13 +227,13 @@ Notes:
 - **The public headers are C**, and C11 and C++11 consumers both have to be
   able to include them. Keep them free of C++-isms and of anything newer than
   C11 or C++11, and keep each one self-contained. Every build with
-  `BUILD_TESTING=ON`, including CI's, compiles `hipfile.h` as C11 and as
+  `BUILD_TESTING=ON`, including CI's, compiles both headers as C11 and as
   C++11 with `-Wall -Wextra -Werror -pedantic`
   ([`test/header`](test/header)), so a violation breaks the build. A macro is
   only checked where it's expanded, so when you add a macro to `hipfile.h`,
-  use it in [`test/header/header-check.c`](test/header/header-check.c).
-  The test doesn't include `hipfile-api-trace.h`, so check that one by hand
-  when you change it.
+  use it in [`test/header/header-check.c`](test/header/header-check.c),
+  and when you add one to `hipfile-api-trace.h`, use it in
+  [`test/header/api-trace-header-check.c`](test/header/api-trace-header-check.c).
 - **hipFile mirrors NVIDIA's cuFile API**, and HIPIFY maps cuFile calls onto
   it. Keep the two compatible, and update
   [docs/reference/hipFile-cuFile-compatibility.rst](docs/reference/hipFile-cuFile-compatibility.rst)
@@ -506,10 +506,11 @@ warnings have their own suppression mechanism, described under
   on a long list of warnings
   ([`HipFileGNUCompilerOptions.cmake`](cmake/HipFileGNUCompilerOptions.cmake),
   [`HipFileClangCompilerOptions.cmake`](cmake/HipFileClangCompilerOptions.cmake))
-  but doesn't make them errors, so configure with
-  `-DCMAKE_CXX_FLAGS=-Werror`, as CI does, or read the build output. Build
-  both `Debug` and an optimized type: some warnings (and `_FORTIFY_SOURCE`)
-  only appear with optimization.
+  but doesn't make them errors unless you configure with
+  `-DHIPFILE_WERROR=ON`, as CI does. Turn it on, or read the build output.
+  It covers hipFile's own targets, including the HIP kernel, but not
+  third-party code. Build both `Debug` and an optimized type: some warnings
+  (and `_FORTIFY_SOURCE`) only appear with optimization.
 - **Suppress a warning only when it's unavoidable**, and then only with the
   macros in [`shared/hipfile-warnings.h`](shared/hipfile-warnings.h), never
   with raw `#pragma`s, `-Wno-…` flags, or changes to the warning lists. Add an
@@ -569,11 +570,15 @@ warnings have their own suppression mechanism, described under
   time it's configured. If ThreadSanitizer aborts at startup with an
   "unexpected memory mapping" error, lower the address-space randomization
   with `sudo sysctl vm.mmap_rnd_bits=28`. The LeakSanitizer suppressions in
-  [`cmake/lsan-suppressions.supp`](cmake/lsan-suppressions.supp) cover only
+  [`cmake/lsan-suppressions.supp`](cmake/lsan-suppressions.supp) and the
+  ThreadSanitizer suppressions in
+  [`cmake/tsan-suppressions.supp`](cmake/tsan-suppressions.supp) cover only
   the ROCm runtime; don't add suppressions for hipFile's own code. Don't add
   sanitizer flags anywhere but `HipFileSanitizers.cmake`. CI:
   [hipfile-sanitizers.yml](../../.github/workflows/hipfile-sanitizers.yml),
-  with `amdclang++`.
+  with `amdclang++`, which also runs the `batch_mt` and `state_mt` stress
+  tests under ThreadSanitizer (`state_mt` on an AIS runner, since it needs a
+  GPU).
 - **Advisory: valgrind-clean.** Valgrind's memcheck finds reads of
   uninitialized memory, which the sanitizers don't look for. Run it on the
   unit tests in a GCC build without the sanitizers (valgrind can't run a
@@ -721,6 +726,19 @@ Python code must run on **Python 3.10**. Don't use anything newer, such as
   CI: [hipfile-codespell.yml](../../.github/workflows/hipfile-codespell.yml),
   which uses [`.codespellignore`](.codespellignore) as its word list; keep
   that file and `ignore-words-list` in `.codespellrc` in step.
+- **doc8** over the reStructuredText files. It checks that they're valid
+  reStructuredText, and for lines longer than 80 characters, trailing
+  whitespace, tab indentation, Windows line endings, and a missing final
+  newline:
+
+  ```bash
+  git ls-files -z '*.rst' | xargs -0 doc8 --max-line-length 80
+  ```
+
+  Pass it the tracked files, not `docs/`: a local Sphinx build leaves copies
+  of the sources in `docs/_build` that it would check too.
+  CI: [hipfile-doc8.yml](../../.github/workflows/hipfile-doc8.yml), when a
+  `.rst` file or the workflow file changes.
 - **The documentation must build.** Read the Docs builds it
   ([`.readthedocs.yaml`](.readthedocs.yaml)) by running doxygen in
   `docs/doxygen` and then Sphinx on `docs/conf.py`. To build it locally
@@ -742,8 +760,23 @@ Python code must run on **Python 3.10**. Don't use anything newer, such as
   so put new settings in `Doxyfile`. CI:
   [hipfile-doxygen.yml](../../.github/workflows/hipfile-doxygen.yml), which
   builds the target, PDF included. It's started with the C++ build, so it
-  doesn't run when only Markdown or reStructuredText files change. Nothing in
-  hipFile's CI runs Sphinx.
+  doesn't run when only Markdown or reStructuredText files change.
+
+  Sphinx must not warn either. The packages in
+  `docs/sphinx/requirements.txt` need Python 3.10 to 3.12, the versions
+  Read the Docs uses. To build the way CI does, with warnings as errors:
+
+  ```bash
+  python3 -m sphinx -b html -W --keep-going \
+    -D external_projects_remote_repository= docs docs/_build/html
+  ```
+
+  `-D external_projects_remote_repository=` makes `rocm_docs` use the list
+  of ROCm projects bundled with it, rather than fetching it from GitHub,
+  which warns when GitHub rate-limits the request. CI:
+  [hipfile-sphinx.yml](../../.github/workflows/hipfile-sphinx.yml), when
+  anything in `docs`, `hipfile.h`, the top-level `CMakeLists.txt` (which
+  holds the version), or the workflow file changes.
 - **Document user-visible behavior.** A new environment variable or
   configuration setting goes in
   [docs/reference/hipFile-environment-variables.rst](docs/reference/hipFile-environment-variables.rst),

@@ -139,7 +139,7 @@ public:
 
   /// @brief Return the number of allocated scalar registers.
   /// @returns Per-dispatch SGPR allocation count.
-  uint32_t num_sgprs() const { return num_sgprs_; }
+  uint32_t num_sgprs() const { return sgpr_alloc_.count; }
 
   /// CDNA1–4 allocate ordinary SGPRs in 16-register blocks.
   static constexpr uint32_t rounded_sgpr_count(uint32_t requested, uint32_t capacity) {
@@ -147,11 +147,16 @@ public:
     return static_cast<uint32_t>(std::min<uint64_t>(rounded, capacity));
   }
 
+  /// Whether a complete selector range names consecutive SGPRs owned by this wave.
+  bool has_direct_sgprs(uint32_t selector, uint32_t count) const {
+    return count != 0 && uint64_t{selector} + count <= direct_sgpr_count_;
+  }
+
   bool exceeds_rounded_sgpr_allocation(uint32_t index, uint32_t width = 1) const {
     if (!arch_is_cdna_4_or_lower(cu().arch())) {
       return false;
     }
-    const auto count = rounded_sgpr_count(num_sgprs_, cu().sgprs_per_wf());
+    const auto count = rounded_sgpr_count(num_sgprs(), cu().sgprs_per_wf());
     return !RegAllocation{0, count}.contains(index, width);
   }
 
@@ -865,10 +870,8 @@ public:
   /// @brief Set the execution state.
   /// @param s New execution state.
   void set_state(WfState s) {
-    const bool was_active = !is_halted();
-    state_ = s;
-    if (was_active != !is_halted()) {
-      update_activity_counts(was_active, was_active && !debug_paused());
+    if (s != state_) {
+      update_state_counts(std::exchange(state_, s));
     }
   }
 
@@ -1386,7 +1389,7 @@ public:
     lds_ = nullptr;
     cluster_rank_ = 0;
     cluster_size_ = 1;
-    num_sgprs_ = 0;
+    direct_sgpr_count_ = 0;
     num_vgprs_ = 0;
     accum_vgpr_base_ = 0;
     sgpr_alloc_ = {};
@@ -1483,6 +1486,7 @@ protected:
   Wavefront(ComputeUnitCore &cu, uint32_t wf_id, uint32_t default_wf_size, uint32_t max_wf_size,
             uint32_t max_sgprs, uint32_t max_vgprs, bool mode_has_gpr_idx_en);
 
+  void update_state_counts(WfState previous);
   void update_activity_counts(bool was_active, bool was_runnable);
   bool activity_tracked_ = false;
 
@@ -1520,14 +1524,14 @@ protected:
   uint32_t cluster_rank_ = 0; ///< Workgroup rank inside the dispatch cluster.
   uint32_t cluster_size_ = 1; ///< Number of workgroups in the dispatch cluster.
 
-  uint32_t wf_size_ = 0;         ///< Lanes in the current dispatched wavefront.
-  uint32_t default_wf_size_ = 0; ///< ISA default wavefront width.
-  uint32_t max_wf_size_ = 0;     ///< Maximum wavefront width supported by the ISA.
-  uint32_t num_sgprs_ = 0;       ///< Allocated scalar registers (set at dispatch).
-  uint32_t accum_vgpr_base_ = 0; ///< CDNA4 descriptor split. Zero for descriptor-less waves.
-  uint32_t num_vgprs_ = 0;       ///< Allocated vector registers (set at dispatch).
-  uint32_t max_sgprs_ = 0;       ///< ISA maximum SGPRs per wavefront.
-  uint32_t max_vgprs_ = 0;       ///< ISA maximum VGPRs per wavefront.
+  uint32_t wf_size_ = 0;           ///< Lanes in the current dispatched wavefront.
+  uint32_t default_wf_size_ = 0;   ///< ISA default wavefront width.
+  uint32_t max_wf_size_ = 0;       ///< Maximum wavefront width supported by the ISA.
+  uint32_t direct_sgpr_count_ = 0; ///< Ordinary scalar window after target allocation rules.
+  uint32_t accum_vgpr_base_ = 0;   ///< CDNA4 descriptor split. Zero for descriptor-less waves.
+  uint32_t num_vgprs_ = 0;         ///< Allocated vector registers (set at dispatch).
+  uint32_t max_sgprs_ = 0;         ///< ISA maximum SGPRs per wavefront.
+  uint32_t max_vgprs_ = 0;         ///< ISA maximum VGPRs per wavefront.
 
   RegAllocation sgpr_alloc_; ///< Slice in CU's SGPR file.
   RegAllocation shared_vgprs_;

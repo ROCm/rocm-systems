@@ -8,7 +8,7 @@
 use super::super::{connection, memory, sysfs};
 use super::*;
 use std::fs::{File, OpenOptions};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsRawFd, IntoRawFd};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -35,22 +35,8 @@ fn backing_file() -> File {
     file
 }
 
-fn fixture() -> (
-    Shared<DeviceVm>,
-    Owned<KfdVirtualAddress>,
-    Owned<KfdVirtualMemory>,
-) {
-    let kfd = Shared::new(connection::Kfd::with_hook(
-        File::open("/dev/null").unwrap(),
-        Arc::new(|call| {
-            if let connection::Call::Wait(args, _) = call {
-                args.result = uapi::WAIT_TIMEOUT;
-            }
-            Ok(())
-        }),
-    ))
-    .unwrap();
-    let node = sysfs::KfdNode {
+fn node() -> sysfs::KfdNode {
+    sysfs::KfdNode {
         debug: sysfs::KfdDebugProperties::default(),
         host_atomics: false,
         node: 1,
@@ -66,8 +52,25 @@ fn fixture() -> (
         },
         local_memory_bytes: 1 << 30,
         public_memory_bytes: 0,
-    };
-    let vm = memory::queue_fixture(kfd, backing_file(), node);
+    }
+}
+
+fn fixture() -> (
+    Shared<DeviceVm>,
+    Owned<KfdVirtualAddress>,
+    Owned<KfdVirtualMemory>,
+) {
+    let kfd = Shared::new(connection::Kfd::with_hook(
+        File::open("/dev/null").unwrap(),
+        Arc::new(|call| {
+            if let connection::Call::Wait(args, _) = call {
+                args.result = uapi::WAIT_TIMEOUT;
+            }
+            Ok(())
+        }),
+    ))
+    .unwrap();
+    let vm = memory::queue_fixture(kfd, backing_file(), node());
     let reservation =
         KfdVirtualAddress::reserve((0x10000, isize::MAX as u64), page(), page(), 0).unwrap();
     let source = backing_file();
@@ -133,6 +136,83 @@ fn imported_vmem_placement_comes_from_kfd_dma_buf_info() {
 }
 
 #[test]
+fn detached_allocation_flags_reach_kfd_and_release_the_handle() {
+    use connection::Call;
+    use std::sync::atomic::AtomicU32;
+
+    let live_flags = Arc::new(AtomicU32::new(0));
+    let observed = live_flags.clone();
+    let kfd = Shared::new(connection::Kfd::with_hook(
+        File::open("/dev/null").unwrap(),
+        Arc::new(move |call| {
+            match call {
+                Call::Wait(args, _) | Call::WaitExceptions(args, _) => {
+                    args.result = uapi::WAIT_TIMEOUT;
+                }
+                Call::Allocate(args) => {
+                    assert_eq!(observed.swap(args.flags, Ordering::Relaxed), 0);
+                    args.handle = 17;
+                }
+                Call::ExportDmaBuf(args) => {
+                    assert_eq!(args.handle, 17);
+                    args.descriptor = u32::try_from(backing_file().into_raw_fd()).unwrap();
+                }
+                Call::Free(args) => {
+                    assert_eq!(args.handle, 17);
+                    assert_ne!(observed.swap(0, Ordering::Relaxed), 0);
+                }
+                Call::DestroyEvent(_) => {}
+                _ => return Err(io::Error::from_raw_os_error(errno::EINVAL)),
+            }
+            Ok(())
+        }),
+    ))
+    .unwrap();
+    let vm = memory::queue_fixture(kfd, backing_file(), node());
+    let local = |contiguous| MemoryKind::DeviceLocal {
+        host_visible: false,
+        coherent: false,
+        extended_coherent: false,
+        uncached: false,
+        contiguous,
+    };
+    let default = VirtualMemoryOptions::default();
+    let execute = VirtualMemoryOptions {
+        executable: true,
+        ..default
+    };
+    let all = VirtualMemoryOptions {
+        pinned: true,
+        uncached: true,
+        executable: true,
+    };
+    for (kind, options, expected) in [
+        (MemoryKind::System, default, uapi::GTT | uapi::COHERENT),
+        (
+            MemoryKind::System,
+            execute,
+            uapi::GTT | uapi::COHERENT | uapi::EXECUTABLE,
+        ),
+        (local(false), default, uapi::VRAM),
+        (local(false), execute, uapi::VRAM | uapi::EXECUTABLE),
+        (local(true), default, uapi::VRAM | uapi::CONTIGUOUS),
+        (
+            local(true),
+            all,
+            uapi::VRAM | uapi::NO_SUBSTITUTE | uapi::UNCACHED | uapi::EXECUTABLE | uapi::CONTIGUOUS,
+        ),
+    ] {
+        let mut memory = KfdVirtualMemory::create(vm.clone(), kind, page(), options).unwrap();
+        assert_eq!(
+            live_flags.load(Ordering::Relaxed),
+            expected | uapi::WRITABLE
+        );
+        memory.free().unwrap();
+        assert_eq!(live_flags.load(Ordering::Relaxed), 0);
+    }
+}
+
+#[test]
 fn extended_coherence_rejects_uncached_request_from_either_source() {
     let (vm, _address, _physical) = fixture();
     let kind = MemoryKind::DeviceLocal {
@@ -148,8 +228,8 @@ fn extended_coherence_rejects_uncached_request_from_either_source() {
             kind,
             page(),
             VirtualMemoryOptions {
-                pinned: false,
                 uncached: true,
+                ..VirtualMemoryOptions::default()
             },
         )
         .err()

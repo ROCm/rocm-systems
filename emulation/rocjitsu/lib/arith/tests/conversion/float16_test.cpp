@@ -306,8 +306,7 @@ TEST(ConversionCvtF16F32Gfx942, SdwaPrescaling) {
     uint32_t *d = result;
     uint32_t status = 0x10;
     EXPECT_EQ(rj_arith_v_cvt_f16_f32_w64_gfx942(
-                  cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS |
-                      RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
+                  cpu | RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT | RJ_ARITH_FP_FLUSH_OUTPUT_DENORMALS,
                   1ULL, RJ_ARITH_CVT_SDWA | RJ_ARITH_ALU_OMOD_HALF, &d, &a, &status),
               RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
     EXPECT_EQ(result[0], 0xdeadbeefU);

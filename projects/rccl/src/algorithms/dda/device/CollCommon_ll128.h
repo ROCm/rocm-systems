@@ -225,7 +225,8 @@ __device__ __forceinline__ void ddaLL128LoadAtomic16B(const uint64_t* src, uint6
 #endif
 }
 
-// User-buffer 16B access; kAligned=false is safe at any address.
+// User-buffer 16B access; kAligned=false is safe at any address but uses default scope, so a kernel may write
+// each user-output byte once and no other wave may read it back; the end-of-kernel release publishes it.
 template <bool kAligned>
 __device__ __forceinline__ void ddaLL128UserLoad16B(const void* src, uint64_t& lo, uint64_t& hi) {
   if constexpr (kAligned) {

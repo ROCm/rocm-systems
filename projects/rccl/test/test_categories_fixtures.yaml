@@ -75,6 +75,7 @@ test_categories:
       - "Gfx1250SendRecvLl128WindowTests.*"
       - "ProfilerOverhead.*"
       - "BitOpsHostHelpers.*"
+      - "ProfilerKernelChTiming.*"
       - "BitOpsTemplateAllIntTestsFixture.*"
       - "BitOpsTemplateUnsignedTestsFixture.*"
       - "PackRoundtripTest.*"
@@ -87,6 +88,7 @@ test_categories:
       - "DdaReduceScatterFabricSpreadLL.*"
       - "DdaAllReduceFabricLL.*"
       - "DdaAllReduceFabricLL128PeerPar.*"
+      - "DdaAllGatherFabricLL128.*"
       - "DIVUP.*"
       - "ROUNDUP.*"
       - "ALIGN_POWER.*"
@@ -103,6 +105,7 @@ test_categories:
       - "RcclEpLayoutTest.*"
       - "DeviceApi.RejectedCreate*"
       - "GinDeviceTest.*"
+      - "GinBackendMaskDispatchTest.*"
     exclude_windows:
       - "*"
     labels:

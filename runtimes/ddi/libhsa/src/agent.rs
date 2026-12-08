@@ -472,9 +472,7 @@ impl Agents {
                         || (kind != GpuPoolKind::Group
                             && bank.kind == MemoryBankKind::FrameBufferPrivate))
             });
-        if let Some(bank) = banks.next()
-            && banks.next().is_none()
-        {
+        if let (Some(bank), None) = (banks.next(), banks.next()) {
             return usize::try_from(bank.capacity_bytes).unwrap_or(usize::MAX);
         }
         // The allocation API cannot select a bank ordinal. For multiple

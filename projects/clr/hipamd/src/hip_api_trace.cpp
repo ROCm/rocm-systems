@@ -10,6 +10,14 @@
 #include "hip_internal.hpp"
 #include "platform/activity.hpp"
 
+#if defined(HIP_ROCM_TRACE) && HIP_ROCM_TRACE > 0
+#include "trace/hip_trace.hpp"
+#endif
+// In every build, probes or not: it asserts the dispatch tables' sizes as they were when
+// the rocm_hip probes were generated, so adding an entry fails here until they are
+// regenerated (trace/README.md).
+#include "trace/hip_trace_probes.h"
+
 #include <atomic>
 #include <cstdint>
 
@@ -1631,6 +1639,10 @@ template <typename Tp> Tp* GetDispatchTableImpl(std::atomic<bool>& registered) {
   static auto dispatch_table = Tp{};
   static auto* table = [] {
     UpdateDispatchTable(&dispatch_table);
+#if defined(HIP_ROCM_TRACE) && HIP_ROCM_TRACE > 0
+    // Before ToolsInit, so tools wrap the probe and it stays innermost.
+    hip::trace::InstallProbes(&dispatch_table);
+#endif
     return &dispatch_table;
   }();
   if (!registered.load(std::memory_order_acquire)) {
