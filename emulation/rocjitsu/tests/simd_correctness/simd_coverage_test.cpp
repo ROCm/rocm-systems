@@ -32,7 +32,6 @@
 #include <vector>
 
 namespace {
-
 using namespace rocjitsu;
 using namespace rocjitsu::amdgpu;
 using O = cdna5::Operand;
@@ -51,7 +50,7 @@ protected:
     util::set_force_scalar_for_testing(false);
     ComputeUnitCore::Config config{};
     // Keep bitwise and FP-status checks independent of the application default.
-    config.arithmetic.semantics = amdgpu::ArithmeticSemantics::Compatibility;
+    config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
     config.arch = rocjitsu::IsaFamily::Cdna5;
     config.num_wf_slots = 1;
     config.sgprs_per_wf = 106;
@@ -184,7 +183,7 @@ TEST_F(SimdCoverage, DecodedPackedFmacPreservesDirectedZeroSigns) {
     ASSERT_NE(instruction, nullptr);
     ComputeUnitCore::Config config{};
     // Keep bitwise and FP-status checks independent of the application default.
-    config.arithmetic.semantics = amdgpu::ArithmeticSemantics::Compatibility;
+    config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
     config.arch = arch;
     config.num_wf_slots = 1;
     config.sgprs_per_wf = 106;
@@ -317,7 +316,7 @@ TEST_F(SimdCoverage, DecodedTargetPathsMatchScalar) {
       for (bool force_scalar : {true, false}) {
         ComputeUnitCore::Config config{};
         // Keep bitwise and FP-status checks independent of the application default.
-        config.arithmetic.semantics = amdgpu::ArithmeticSemantics::Compatibility;
+        config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
         config.arch = test.arch;
         config.num_wf_slots = 1;
         config.sgprs_per_wf = 106;
@@ -378,7 +377,7 @@ TEST_F(SimdCoverage, DISABLED_InstructionTimings) {
     ASSERT_NE(instruction, nullptr);
     ComputeUnitCore::Config config{};
     // Keep bitwise and FP-status checks independent of the application default.
-    config.arithmetic.semantics = amdgpu::ArithmeticSemantics::Compatibility;
+    config.arithmetic.semantics = amdgpu::ArithmeticSemantics::BitExactBestEffort;
     config.arch = test.arch;
     config.num_wf_slots = 1;
     config.sgprs_per_wf = 106;
@@ -424,5 +423,4 @@ TEST_F(SimdCoverage, DISABLED_InstructionTimings) {
     }
   }
 }
-
 } // namespace
