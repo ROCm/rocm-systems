@@ -4352,7 +4352,10 @@ def test_generated_rdna4_local_vop3_pack_paths_use_selected_halves(
             assert '((opsel & 2) ? RJ_ARITH_ALU_HIGH_B : 0u)' in pknorm
             assert 'RJ_ARITH_ALU_HIGH_D' not in pknorm
             assert 'execute_float_pack' in pknorm
-            assert '/*half_sources=*/true' in pknorm
+            if method == 'execute_modifier_impl':
+                assert 'vdst, src0, src1, true, 0xf, route' in pknorm
+            else:
+                assert '/*half_sources=*/true' in pknorm
             assert_routes_symbol(
                 pknorm, f'rj_arith_v_cvt_pk_norm_{kind.lower()}_f16_w64_gfx12'
             )
@@ -6654,6 +6657,13 @@ def test_generated_modern_dpp_source_policy_covers_non_vop1_families(
             rdna4 / filename, _profile_for_arch('rdna4')
         ).read_text()
         body = _generated_method_body(source, class_name, next_class_name)
+        if class_name == 'VFmaMixF32Vop3p':
+            # Mixed FMA routes DPP through the arithmetic library's native descriptor.
+            assert 'decode_native_dpp(*this, wf)' in body
+            assert 'arith::execute_mixed_fma' in body
+            assert_routes_symbol(body, 'rj_arith_v_fma_mix_f32_w64_gfx12')
+            assert 'amdgpu::dpp::make_dpp_plan(' not in body
+            continue
         assert body.count('amdgpu::dpp::make_dpp_plan(') == 1, class_name
         assert 'dpp_plan_.row_bank_mask' in body, class_name
         assert 'dpp_plan_.source_write_mask' in body, class_name
@@ -7168,7 +7178,12 @@ def test_generated_rdna4_vop3_cvt_f32_f16_applies_true16_source_modifiers(
         )
         assert 'const uint8_t destination_bytes = 0xF;' in body
         assert_routes_to(body, 'rj_arith_v_cvt_f32_f16', '_gfx12')
-        assert 'execute_float_conversion' in body
+        helper = (
+            'execute_dpp_conversion'
+            if method == 'execute_modifier_impl'
+            else 'execute_float_conversion'
+        )
+        assert helper in body
         assert 'wf.fp_denorm_mode_f16_f64() & 1' in body
         assert 'RJ_ARITH_FP_FLUSH_INPUT_DENORMALS' in body
         assert 'wf.ieee_mode()' in body and 'RJ_ARITH_FP_IEEE_MODE' in body
@@ -9963,7 +9978,9 @@ def test_vop3_integer_results_ignore_output_modifiers(
         start = source.index(f'inline void {shared}')
         body = source[start : source.index('\n}\n', start)]
     assert 'inst_.omod' not in body
-    assert 'inst_.clamp' not in body
+    # RDNA4 CVT_NORM forwards encoded CLAMP, which suppresses its exception causes.
+    clamp = arch_name == 'rdna4' and name.startswith('V_CVT_NORM_')
+    assert ('inst_.clamp' in body) == clamp
     assert 'output_modifier' not in body
     assert 'f32_to_f16' not in body
 
