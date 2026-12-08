@@ -5293,6 +5293,10 @@ amdsmi_status_t amdsmi_get_gpu_power_profile_presets(amdsmi_processor_handle pro
                                                      uint32_t sensor_ind,
                                                      amdsmi_power_profile_status_t* status) {
   AMDSMI_CHECK_INIT();
+  // The driver exposes one device-wide profile, so 0 is the only index with data.
+  if (sensor_ind != 0) {
+    return AMDSMI_STATUS_INVAL;
+  }
   // nullptr api supported
 
   // Bare Metal and passthrough only feature

@@ -5843,8 +5843,9 @@ amdsmi_status_t amdsmi_get_gpu_od_volt_curve_regions(amdsmi_processor_handle pro
  *
  *  @param[in] processor_handle a processor handle
  *
- *  @param[in] sensor_ind a 0-based sensor index. Normally, this will be 0.
- *  If a device has more than one sensor, it could be greater than 0.
+ *  @param[in] sensor_ind Must be 0: the power profile is device-wide. Any other value
+ *  returns ::AMDSMI_STATUS_INVAL. This is checked before the support check, so it also
+ *  applies to a nullptr probe.
  *
  *  @param[in,out] status a pointer to ::amdsmi_power_profile_status_t that will be
  *  populated by a call to this function

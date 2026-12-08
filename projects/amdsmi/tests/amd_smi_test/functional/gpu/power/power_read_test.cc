@@ -55,6 +55,18 @@ void TestPowerRead::Run(void) {
     for (uint32_t i = 0; i < num_monitor_devs(); ++i) {
       PrintDeviceHeader(processor_handles_[i]);
 
+      // The profile is device-wide; any other sensor index is rejected on every GPU.
+      for (const uint32_t sensor_ind : {1u, 0xFFFFFFFFu}) {
+        amdsmi_power_profile_status_t status = {};
+        DISPLAY_AMDSMI_API(
+            "amdsmi_get_gpu_power_profile_presets",
+            "gpu=" + std::to_string(i) + ", sensor_ind=" + std::to_string(sensor_ind),
+            VERB(STANDARD));
+        err = amdsmi_get_gpu_power_profile_presets(processor_handles_[i], sensor_ind, &status);
+        DISPLAY_AMDSMI_STATUS(VERB(STANDARD), __FILE__, __LINE__, err, AMDSMI_STATUS_INVAL);
+        ASSERT_EQ(err, AMDSMI_STATUS_INVAL);
+      }
+
       amdsmi_power_cap_info_t info;
       DISPLAY_AMDSMI_API("amdsmi_get_power_cap_info", "gpu=" + std::to_string(i), VERB(STANDARD));
       err = amdsmi_get_power_cap_info(processor_handles_[i], 0, &info);

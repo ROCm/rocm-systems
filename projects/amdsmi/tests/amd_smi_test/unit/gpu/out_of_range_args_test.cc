@@ -101,4 +101,19 @@ TEST(GpuUnit, OUT_OF_RANGE_ARGS__RasBlockFeaturesAcceptsLastBlock) {
   EXPECT_EQ(state, AMDSMI_RAS_ERR_STATE_ENABLED);
 }
 
+// The profile is device-wide; only index 0 exists.
+TEST(GpuUnit, OUT_OF_RANGE_ARGS__PowerProfilePresetsRejectsNonzeroSensor) {
+  ScopedAmdsmiInit smi_init;
+  SyntheticGpu gpu;
+
+  for (const uint32_t sensor_ind : {1u, 12345u, 0xFFFFFFFFu}) {
+    SCOPED_TRACE("sensor_ind=" + std::to_string(sensor_ind));
+    amdsmi_power_profile_status_t status = {};
+    EXPECT_EQ(amdsmi_get_gpu_power_profile_presets(gpu.handle(), sensor_ind, &status),
+              AMDSMI_STATUS_INVAL);
+    EXPECT_EQ(amdsmi_get_gpu_power_profile_presets(gpu.handle(), sensor_ind, nullptr),
+              AMDSMI_STATUS_INVAL);
+  }
+}
+
 }  // namespace
