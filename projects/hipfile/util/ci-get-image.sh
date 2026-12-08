@@ -63,7 +63,6 @@ pull_image() {
 load_image() {
   local image="$1" archive_dir="$2" local_tag="$3"
   local -a archives
-  local output loaded
 
   if ! valid_local_tag "${local_tag}"; then
     _error "Invalid local CI image tag" "'${local_tag}' isn't a valid image reference (a lowercase name, a colon, and a tag of up to 128 letters, digits, '_', '.', and '-'). The job builds it from its container name; check how the workflow sets AIS_CONTAINER_NAME."
@@ -78,26 +77,49 @@ load_image() {
     return 1
   fi
 
-  echo "Loading ${image} from ${archives[0]}" >&2
-  if ! output=$(docker load --input "${archives[0]}" 2>&1); then
-    printf '%s\n' "${output}" >&2
-    df -h >&2 || true
-    _error "Can't load the CI image" "docker load of ${archives[0]} (${image}) failed; its output, and the free disk space, are above. A full disk can cause this, especially on a self-hosted runner, which keeps its images; otherwise the artifact may be damaged, so re-run build_CI_image."
-    return 1
-  fi
-  printf '%s\n' "${output}" >&2
-
-  if ! loaded=$(printf '%s\n' "${output}" | loaded_image); then
-    _error "Can't tell which CI image was loaded" "docker load didn't report exactly one image for ${image} (its output is above), so the image can't be tagged ${local_tag}. The archive should hold one image, from build_CI_image."
-    return 1
-  fi
-  if ! docker tag "${loaded}" "${local_tag}" >&2; then
-    _error "Can't tag the CI image" "docker tag ${loaded} ${local_tag} failed; the output above says why."
-    return 1
-  fi
+  load_and_tag "${image}" "${archives[0]}" "${local_tag}" || return 1
   # The archive is several GB, and the image is in Docker's store now.
   rm -f "${archives[0]}"
   printf '%s\n' "${local_tag}"
+}
+
+# How many times load_and_tag loads the archive before it gives up.
+LOAD_ATTEMPTS=5
+
+# Loads the image in archive and tags it local_tag. Until it's tagged, the
+# image has only the tags of other jobs on the runner that loaded it, and if
+# one of them removes the last of those, Docker deletes the image, and the tag
+# fails. Loading the archive again brings the image back, so a failed tag is
+# retried, up to LOAD_ATTEMPTS loads in all.
+# Args: image (for messages) archive local_tag
+load_and_tag() {
+  local image="$1" archive="$2" local_tag="$3"
+  local attempt output loaded
+
+  for ((attempt = 1; attempt <= LOAD_ATTEMPTS; attempt++)); do
+    echo "Loading ${image} from ${archive} (attempt ${attempt} of ${LOAD_ATTEMPTS})" >&2
+    if ! output=$(docker load --input "${archive}" 2>&1); then
+      printf '%s\n' "${output}" >&2
+      df -h >&2 || true
+      _error "Can't load the CI image" "docker load of ${archive} (${image}) failed; its output, and the free disk space, are above. A full disk can cause this, especially on a self-hosted runner, which keeps its images; otherwise the artifact may be damaged, so re-run build_CI_image."
+      return 1
+    fi
+    printf '%s\n' "${output}" >&2
+
+    if ! loaded=$(printf '%s\n' "${output}" | loaded_image); then
+      _error "Can't tell which CI image was loaded" "docker load didn't report exactly one image for ${image} (its output is above), so the image can't be tagged ${local_tag}. The archive should hold one image, from build_CI_image."
+      return 1
+    fi
+    if docker tag "${loaded}" "${local_tag}" >&2; then
+      return 0
+    fi
+    if ((attempt < LOAD_ATTEMPTS)); then
+      echo "Couldn't tag ${loaded} as ${local_tag}. Another job on this runner may have removed the image after it was loaded, so loading it again." >&2
+    fi
+  done
+
+  _error "Can't tag the CI image" "docker tag ${loaded} ${local_tag} failed after ${LOAD_ATTEMPTS} loads of ${archive} (${image}); the output above says why. If the image kept disappearing, other jobs on this self-hosted runner removed it each time; re-run the job."
+  return 1
 }
 
 # --- test suite -----------------------------------------------------------
@@ -157,6 +179,42 @@ _run_tests() {
     rc=$?
     _assert_eq "  '${bad:0:40}' exit status" "${rc}" "1" || failures=$((failures+1))
   done
+
+  # Offline seam for load_and_tag: a docker function, which takes precedence
+  # over the command. Its first _TAG_FAILURES tags fail, as if another job had
+  # removed the image. The tags run in this shell, so _TAGS counts them, and
+  # so the loads, since each load is followed by one tag.
+  local _TAG_FAILURES _TAGS
+  docker() {
+    case "$1" in
+      load) echo "Loaded image ID: sha256:feed" ;;
+      tag)
+        _TAGS=$((_TAGS + 1))
+        [ "${_TAGS}" -gt "${_TAG_FAILURES}" ]
+        ;;
+      *) return 99 ;;
+    esac
+  }
+
+  echo
+  echo "Test 7: load_and_tag, the image disappears once -> loads it again and tags it"
+  _TAG_FAILURES=1 _TAGS=0
+  load_and_tag img /no/archive.tar "hipfile-ci-image:job" 2>/dev/null
+  rc=$?
+  _assert_eq "  exit status" "${rc}" "0" || failures=$((failures+1))
+  _assert_eq "  loads" "${_TAGS}" "2" || failures=$((failures+1))
+
+  echo
+  echo "Test 8: load_and_tag, the image keeps disappearing -> gives up with an error"
+  _TAG_FAILURES=99 _TAGS=0
+  out=$(load_and_tag img /no/archive.tar "hipfile-ci-image:job" 2>&1)
+  rc=$?
+  _assert_eq "  exit status" "${rc}" "1" || failures=$((failures+1))
+  _assert_eq "  error" "$(printf '%s\n' "${out}" | grep -c "^::error title=Can't tag the CI image::")" "1" \
+    || failures=$((failures+1))
+  # Counted in a subshell this time, so count the loads in the output.
+  _assert_eq "  loads" "$(printf '%s\n' "${out}" | grep -c '^Loading img from')" "${LOAD_ATTEMPTS}" \
+    || failures=$((failures+1))
 
   echo
   if [ "${failures}" -eq 0 ]; then
