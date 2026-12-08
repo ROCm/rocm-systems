@@ -1283,10 +1283,8 @@ rdc_status_t rdc_field_update_all(rdc_handle_t p_rdc_handle, uint32_t wait_for_u
  *  ::RDC_MAX_NUM_DEVICES.
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
- *  @retval ::RDC_ST_BAD_PARAMETER is returned if gpu_index_list or count is
- *  NULL, or,
- *  on a handle from rdc_connect(), if rdcd sent more GPUs than gpu_index_list
- *  holds.
+ *  @retval ::RDC_ST_BAD_PARAMETER On a handle from rdc_connect(): rdcd sent
+ *  more GPUs than gpu_index_list holds.
  */
 rdc_status_t rdc_device_get_all(rdc_handle_t p_rdc_handle,
                                 uint32_t gpu_index_list[RDC_MAX_NUM_DEVICES], uint32_t* count);
@@ -1418,8 +1416,6 @@ rdc_status_t rdc_group_gpu_get_info(rdc_handle_t p_rdc_handle, rdc_gpu_group_t p
  *  @retval ::RDC_ST_OK is returned upon successful call.
  *  @retval ::RDC_ST_MAX_LIMIT there are more than ::RDC_MAX_NUM_GROUPS
  *  groups; count is not set.
- *  @retval ::RDC_ST_BAD_PARAMETER is returned if group_id_list or count is
- *  NULL.
  */
 rdc_status_t rdc_group_get_all_ids(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_id_list[],
                                    uint32_t* count);
@@ -1523,8 +1519,6 @@ rdc_status_t rdc_group_field_get_info(rdc_handle_t p_rdc_handle, rdc_field_grp_t
  *  @retval ::RDC_ST_OK is returned upon successful call.
  *  @retval ::RDC_ST_MAX_LIMIT there are more than
  *  ::RDC_MAX_NUM_FIELD_GROUPS field groups; count is not set.
- *  @retval ::RDC_ST_BAD_PARAMETER is returned if field_group_id_list or count
- *  is NULL.
  */
 rdc_status_t rdc_group_field_get_all_ids(rdc_handle_t p_rdc_handle,
                                          rdc_field_grp_t field_group_id_list[], uint32_t* count);
@@ -2039,8 +2033,8 @@ rdc_status_t rdc_health_clear(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group_i
  *  @retval ::RDC_ST_OK is returned upon successful call.
  *  @retval ::RDC_ST_NOT_FOUND gpu_index, its NUMA node or another GPU cannot be found.
  *  @retval ::RDC_ST_MAX_LIMIT the system has more GPUs than link_infos can hold.
- *  @retval ::RDC_ST_BAD_PARAMETER is returned if results is NULL, or, on a
- *  handle from rdc_connect(), if rdcd sent more GPUs than results holds.
+ *  @retval ::RDC_ST_BAD_PARAMETER On a handle from rdc_connect(): rdcd sent
+ *  more GPUs than results holds.
  *
  *  Other failures, such as an invalid handle or an error from rdcd, return their own
  *  status. On any error, results is not valid.
@@ -2059,9 +2053,8 @@ rdc_status_t rdc_device_topology_get(rdc_handle_t p_rdc_handle, uint32_t gpu_ind
  *  @param[out] results The link up or down status of each GPU.
  *
  *  @retval ::RDC_ST_OK is returned upon successful call.
- *  @retval ::RDC_ST_BAD_PARAMETER is returned if results is NULL, or, on a
- *  handle from rdc_connect(), if rdcd sent more GPUs, or links of a GPU, than
- *  results holds.
+ *  @retval ::RDC_ST_BAD_PARAMETER On a handle from rdc_connect(): rdcd sent
+ *  more GPUs, or links of a GPU, than results holds.
  */
 rdc_status_t rdc_link_status_get(rdc_handle_t p_rdc_handle, rdc_link_status_t* results);
 /**
