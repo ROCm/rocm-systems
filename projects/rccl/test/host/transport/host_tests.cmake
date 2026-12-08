@@ -90,7 +90,6 @@ set(_MICRO_TRANSPORT_DEFS
   NET_IB_OPS_FAULT_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/transport/net_ib_cast/net_ib_ops_fault.cc"
   # IB-MSEG: hipify renames the fork's copies whose basenames net_ib/ (or src/) lists first.
   NET_IB_MSEG_CONNECT_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/transport/net_ib_multiseg/connect_tmp.cc"
-  NET_IB_MSEG_INIT_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/transport/net_ib_multiseg/init_tmp.cc"
   NET_IB_MSEG_GDR_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/transport/net_ib_multiseg/gdr_tmp.cc"
   NET_IB_MSEG_GIN_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/transport/net_ib_multiseg/gin_tmp.cc"
   NET_IB_MSEG_P2P_CC_PATH="${RCCL_HOST_HIPIFY_DIR}/src/transport/net_ib_multiseg/p2p_tmp.cc"
@@ -502,25 +501,6 @@ rccl_add_transport_micro_binary(rccl-UnitTestsMicroTransportNetIbCastGdr net_ib_
     ${RCCL_HOST_HIPIFY_DIR}/src/transport/net_ib_cast/capability.cc
     ${RCCL_HOST_HIPIFY_DIR}/src/transport/net_ib_cast/init_tmp.cc
     ${RCCL_HOST_HIPIFY_DIR}/src/transport/net_telemetry.cc)
-
-# IB-MSEG takes its verbs parameters from net_ib/init.cc and owns its discovery tables in common_tmp.cc.
-set(_mseg_common ${RCCL_HOST_HIPIFY_DIR}/src/transport/net_ib_multiseg/common_tmp.cc)
-# Allow the linker to discard the unused data-path plugin table in common_tmp.cc.
-set_property(SOURCE ${_mseg_common} APPEND PROPERTY COMPILE_OPTIONS -fdata-sections)
-rccl_add_transport_micro_binary(rccl-UnitTestsMicroTransportNetIbMsegInit net_ib_multiseg/net-ib-multiseg-init-test.cc
-  PROCESS_ISOLATED
-  SOURCES
-    fakes/env_fakes.cc
-    fakes/hip_fakes.cc
-    fakes/ibvwrap_fakes.cc
-    fakes/mlx5dvwrap_fakes.cc
-    fakes/nccl_fakes.cc
-    fakes/os_fakes.cc
-    fakes/socket_fakes.cc
-    fakes/transport_net_ib_p2p_fakes.cc
-    ${RCCL_HOST_HIPIFY_DIR}/src/misc/utils.cc
-    ${RCCL_HOST_HIPIFY_DIR}/src/transport/net_ib/init_tmp.cc
-    ${_mseg_common})
 
 rccl_add_transport_micro_binary(rccl-UnitTestsMicroTransportNetIbMsegGdr net_ib_multiseg/net-ib-multiseg-gdr-test.cc
   PROCESS_ISOLATED

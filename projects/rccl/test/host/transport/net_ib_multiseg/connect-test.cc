@@ -8,11 +8,15 @@
  ************************************************************************/
 
 #include <cctype>
+#include <chrono>
 #include <fstream>
+#include <future>
+#include <map>
 #include <sstream>
 #include <string>
 
 #include "IbVerbsWorld.h"
+#include "ScopedDir.h"
 #include "fakes/rccl_mseg_fakes.h"
 
 #undef NET_IB_CONNECT_CC_PATH
@@ -475,12 +479,23 @@ TEST_F(NetIbMsegConnectMicrotest, ReceiverQpsCreateToRts_PeerDeviceIndexOutOfRan
   EXPECT_TRUE(qps_.empty());
 }
 
-// Discovery keeps the device's max_mr; multi-segment registration admits against it.
-TEST_F(NetIbMsegConnectMicrotest, InitDevices_RecordsTheDeviceMaxMr) {
+// hfi1 reports a shared system image GUID. Discovery must keep each adapter's node GUID and limits.
+TEST_F(NetIbMsegConnectMicrotest, InitDevices_RecordsLimitsAndPerAdapterHfiGuids) {
+  ScopedDir sysfs("rccl-ib-mseg-hfi");
   IbVerbsWorld world;
-  FakeHca& hca = world.AddHca("mlx5_0");
-  hca.ports[0] = IbVerbsWorld::ActivePort(IBV_LINK_LAYER_INFINIBAND);
-  hca.attr.max_mr = 4321;
+  for (int i = 0; i < 2; ++i) {
+    const std::string name = "test_hfi_" + std::to_string(i);
+    FakeHca& hca = world.AddHca(name.c_str());
+    hca.attr.sys_image_guid = 0xabc;
+    hca.attr.node_guid = 0x100 + i;
+    hca.attr.max_mr = 4321;
+    hca.ports[0] = IbVerbsWorld::ActivePort(IBV_LINK_LAYER_INFINIBAND);
+    const auto path = std::filesystem::path(sysfs.path()) / name;
+    ASSERT_LT(path.string().size(), sizeof(hca.device.ibdev_path));
+    std::strcpy(hca.device.ibdev_path, path.c_str());
+    std::filesystem::create_directories(path / "device");
+    std::filesystem::create_symlink("/sys/bus/pci/drivers/hfi1", path / "device/driver");
+  }
   ScopedHook params(g_loadParam, [](const char* name, int64_t fallback) {
     return std::strcmp(name, "IB_GID_INDEX") == 0 ? int64_t{0} : fallback;
   });
@@ -490,12 +505,28 @@ TEST_F(NetIbMsegConnectMicrotest, InitDevices_RecordsTheDeviceMaxMr) {
     return ncclSuccess;
   });
 
-  ASSERT_EQ(IbMsegInitDevices(nullptr, nullptr), ncclSuccess);
+  // Discovery detaches one event worker per adapter. Let it exit before the fixture resets its verbs hooks.
+  std::promise<void> exited[2];
+  ScopedHook async(g_ibvGetAsyncEvent, [&](ibv_context* ctx, ibv_async_event*) {
+    exited[ctx == &world.hcas.front().context ? 0 : 1].set_value_at_thread_exit();
+    return ncclSystemError;
+  });
+  EXPECT_EQ(IbMsegInitDevices(nullptr, nullptr), ncclSuccess);
+  for (auto& worker : exited) {
+    ASSERT_EQ(worker.get_future().wait_for(std::chrono::seconds(10)), std::future_status::ready);
+  }
+  EXPECT_EQ(IbMsegFinalizeDevices(), ncclSuccess);
 
-  ASSERT_EQ(IbMsegNDevs, 1);
-  EXPECT_STREQ(IbMsegDevs[0].devName, "mlx5_0");
-  EXPECT_EQ(IbMsegDevs[0].maxMr, 4321);
-  EXPECT_EQ(IbMsegDevs[0].maxQp, 1024);
+  ASSERT_EQ(IbMsegNDevs, 2);
+  std::map<std::string, uint64_t> guids;
+  for (int d = 0; d < IbMsegNDevs; ++d) {
+    const auto& dev = IbMsegDevs[d];
+    guids[dev.devName] = dev.guid;
+    EXPECT_EQ(dev.maxMr, 4321);
+    EXPECT_EQ(dev.maxQp, 1024);
+  }
+  EXPECT_EQ(guids.at("test_hfi_0"), 0x100u);
+  EXPECT_EQ(guids.at("test_hfi_1"), 0x101u);
 }
 
 bool ReadWholeFile(const std::string& path, std::string* out) {
