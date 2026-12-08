@@ -1711,7 +1711,7 @@ rdc_status_t rdc_diagnostic_run(rdc_handle_t p_rdc_handle, rdc_gpu_group_t group
  *  rdc_diagnostic_run().
  *
  *  @retval ::RDC_ST_OK result->status holds the test's outcome, which is not
- *  always a pass: a Skip or Fail result says why in result->info.
+ *  always a pass: a Skip, Warn or Fail result says why in result->info.
  *  @retval ::RDC_ST_GROUP_NOT_FOUND The GPU group does not exist.
  *  @retval ::RDC_ST_MAX_LIMIT On a handle from rdc_connect(): rdcd already
  *  runs two diagnostics.
