@@ -12,6 +12,7 @@
 #include <cerrno>
 #include <cstdint>
 #include <cstring>
+#include <format>
 #include <iostream>
 #include <random>
 #include <stdexcept>
@@ -83,8 +84,8 @@ struct Tmpfile {
         if ((fd = mkstemp(path.data())) == -1) {
             int mkstemp_err{errno};
             umask(old_umask);
-            throw std::runtime_error("Could not create temporary file " + path + ": " +
-                                     std::string(std::strerror(mkstemp_err)));
+            throw std::runtime_error(
+                std::format("Could not create temporary file {}: {}", path, std::strerror(mkstemp_err)));
         }
 
         umask(old_umask);

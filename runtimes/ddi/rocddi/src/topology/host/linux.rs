@@ -509,6 +509,31 @@ mod tests {
     }
 
     #[test]
+    fn cache_scan_distinguishes_unknown_types_from_unusable_records() {
+        let fixture = Fixture::new();
+        for index in 0..6 {
+            fixture.cache("cpu", 0, index, "0", "Vendor", 2);
+        }
+        let base = "cpu/cpu0/cache";
+        for (index, size) in ["512", "2 M", "1G", "3T", "18446744073709551615K"]
+            .iter()
+            .enumerate()
+        {
+            fixture.write(&format!("{base}/index{index}/size"), size);
+        }
+        std::fs::remove_file(fixture.0.join(base).join("index5/type")).unwrap();
+        fixture.cache("cpu", 0, 6, "0", "Data", 1);
+        fixture.write(&format!("{base}/index6/level"), "unknown");
+        let caches = discover_caches(&fixture.0.join("cpu"));
+        assert!(!caches.complete);
+        assert_eq!(caches.records.len(), 3);
+        for (record, size) in caches.records.iter().zip([512, 2 << 20, 1 << 30]) {
+            assert_eq!(record.info.kind, CpuCacheKind::Other);
+            assert_eq!(record.info.size_bytes, size);
+        }
+    }
+
+    #[test]
     fn incomplete_global_scan_uses_node_local_cache_records() {
         let fixture = Fixture::new();
         fixture.cache("cpu", 0, 0, "0\n", "Data\n", 1);
