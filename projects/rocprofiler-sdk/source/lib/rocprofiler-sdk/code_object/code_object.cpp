@@ -56,6 +56,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <shared_mutex>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -396,7 +397,7 @@ std::atomic<bool> is_shutdown{false};
 auto&
 get_destroy_mutex()
 {
-    static auto _v = std::mutex{};
+    static auto _v = std::shared_mutex{};
     return _v;
 }
 
@@ -421,6 +422,91 @@ get_kernel_object_map()
     static auto*& _v =
         common::static_object<common::Synchronized<kernel_object_map_t>>::construct();
     return _v;
+}
+
+void
+invoke_external_code_object_callbacks(hsa::code_object& obj, rocprofiler_callback_phase_t phase)
+{
+    constexpr auto CODE_OBJECT_KIND = ROCPROFILER_CALLBACK_TRACING_CODE_OBJECT;
+    constexpr auto CODE_OBJECT_LOAD = ROCPROFILER_CODE_OBJECT_LOAD;
+    constexpr auto CODE_OBJECT_KERNEL_SYMBOL =
+        ROCPROFILER_CODE_OBJECT_DEVICE_KERNEL_SYMBOL_REGISTER;
+
+    if(phase == ROCPROFILER_CALLBACK_PHASE_UNLOAD && obj.end_notified) return;
+
+    auto tidx = common::get_tid();
+    for(const auto* citr : obj.contexts)
+    {
+        if(citr->callback_tracer->domains(CODE_OBJECT_KIND, CODE_OBJECT_LOAD))
+        {
+            auto co_copy = obj.rocp_data;
+            auto record  = rocprofiler_callback_tracing_record_t{
+                .context_id     = rocprofiler_context_id_t{citr->context_idx},
+                .thread_id      = tidx,
+                .correlation_id = rocprofiler_correlation_id_t{},
+                .kind           = CODE_OBJECT_KIND,
+                .operation      = CODE_OBJECT_LOAD,
+                .phase          = phase,
+                .payload        = static_cast<void*>(&co_copy)};
+            auto& cb_data = citr->callback_tracer->callback_data.at(CODE_OBJECT_KIND);
+            obj.user_data.wlock([&](auto& user_data_map) {
+                auto& user_data = user_data_map[citr];
+                cb_data.callback(record, &user_data, cb_data.data);
+            });
+        }
+        if(citr->callback_tracer->domains(CODE_OBJECT_KIND, CODE_OBJECT_KERNEL_SYMBOL))
+        {
+            for(const auto& sitr : obj.symbols)
+            {
+                if(!sitr) continue;
+                if(phase == ROCPROFILER_CALLBACK_PHASE_UNLOAD && sitr->end_notified) continue;
+                auto sym_copy = sitr->rocp_data;
+                auto record   = rocprofiler_callback_tracing_record_t{
+                    .context_id     = rocprofiler_context_id_t{citr->context_idx},
+                    .thread_id      = tidx,
+                    .correlation_id = rocprofiler_correlation_id_t{},
+                    .kind           = CODE_OBJECT_KIND,
+                    .operation      = CODE_OBJECT_KERNEL_SYMBOL,
+                    .phase          = phase,
+                    .payload        = static_cast<void*>(&sym_copy)};
+                auto& cb_data = citr->callback_tracer->callback_data.at(CODE_OBJECT_KIND);
+                sitr->user_data.wlock([&](auto& user_data_map) {
+                    auto& user_data = user_data_map[citr];
+                    cb_data.callback(record, &user_data, cb_data.data);
+                });
+            }
+        }
+    }
+
+    if(phase == ROCPROFILER_CALLBACK_PHASE_LOAD)
+    {
+        obj.beg_notified = true;
+        for(auto& sitr : obj.symbols)
+            if(sitr) sitr->beg_notified = true;
+    }
+    else if(phase == ROCPROFILER_CALLBACK_PHASE_UNLOAD)
+    {
+        obj.end_notified = true;
+        for(auto& sitr : obj.symbols)
+            if(sitr) sitr->end_notified = true;
+    }
+}
+
+void
+erase_external_symbols_from_kernel_map(const hsa::code_object& obj)
+{
+    if(auto* kmap = get_kernel_object_map())
+    {
+        kmap->wlock([&](kernel_object_map_t& map) {
+            for(const auto& sym : obj.symbols)
+            {
+                if(!sym || sym->rocp_data.kernel_object == 0) continue;
+                auto it = map.find(sym->rocp_data.kernel_object);
+                if(it != map.end() && it->second.kernel_id == sym->rocp_data.kernel_id)
+                    map.erase(it);
+            }
+        });
+    }
 }
 
 auto*
@@ -1540,65 +1626,25 @@ finalize()
             shutdown(itr);
     });
 
-    // Unload any remaining external (non-HSA) code objects before clearing storage.
-    constexpr auto CODE_OBJECT_KIND = ROCPROFILER_CALLBACK_TRACING_CODE_OBJECT;
-    constexpr auto CODE_OBJECT_LOAD = ROCPROFILER_CODE_OBJECT_LOAD;
-    constexpr auto CODE_OBJECT_KERNEL_SYMBOL =
-        ROCPROFILER_CODE_OBJECT_DEVICE_KERNEL_SYMBOL_REGISTER;
-    auto tidx = common::get_tid();
-    CHECK_NOTNULL(get_code_objects())->rlock([&](const code_object_array_t& data) {
-        for(auto it = data.rbegin(); it != data.rend(); ++it)
+    // Extract remaining external (non-HSA) code objects before clearing storage so
+    // unload callbacks run without holding the code_objects container lock.
+    auto external_objects = code_object_array_t{};
+    CHECK_NOTNULL(get_code_objects())->wlock([&](code_object_array_t& data) {
+        for(auto& obj : data)
         {
-            const auto& obj = *it;
-            if(!obj || obj->hsa_executable.handle != 0 || obj->end_notified) continue;
-            for(const auto* citr : obj->contexts)
-            {
-                if(citr->callback_tracer->domains(CODE_OBJECT_KIND, CODE_OBJECT_LOAD))
-                {
-                    auto record = rocprofiler_callback_tracing_record_t{
-                        .context_id     = rocprofiler_context_id_t{citr->context_idx},
-                        .thread_id      = tidx,
-                        .correlation_id = rocprofiler_correlation_id_t{},
-                        .kind           = CODE_OBJECT_KIND,
-                        .operation      = CODE_OBJECT_LOAD,
-                        .phase          = ROCPROFILER_CALLBACK_PHASE_UNLOAD,
-                        .payload        = static_cast<void*>(&obj->rocp_data)};
-                    auto& cb_data = citr->callback_tracer->callback_data.at(CODE_OBJECT_KIND);
-                    obj->user_data.wlock([&](auto& user_data_map) {
-                        auto& user_data = user_data_map[citr];
-                        cb_data.callback(record, &user_data, cb_data.data);
-                    });
-                }
-                if(citr->callback_tracer->domains(CODE_OBJECT_KIND, CODE_OBJECT_KERNEL_SYMBOL))
-                {
-                    for(const auto& sitr : obj->symbols)
-                    {
-                        if(!sitr || sitr->end_notified) continue;
-                        auto record = rocprofiler_callback_tracing_record_t{
-                            .context_id     = rocprofiler_context_id_t{citr->context_idx},
-                            .thread_id      = tidx,
-                            .correlation_id = rocprofiler_correlation_id_t{},
-                            .kind           = CODE_OBJECT_KIND,
-                            .operation      = CODE_OBJECT_KERNEL_SYMBOL,
-                            .phase          = ROCPROFILER_CALLBACK_PHASE_UNLOAD,
-                            .payload        = static_cast<void*>(&sitr->rocp_data)};
-                        auto& cb_data = citr->callback_tracer->callback_data.at(CODE_OBJECT_KIND);
-                        sitr->user_data.wlock([&](auto& user_data_map) {
-                            auto& user_data = user_data_map[citr];
-                            cb_data.callback(record, &user_data, cb_data.data);
-                        });
-                    }
-                }
-            }
-            obj->end_notified = true;
-            for(const auto& sitr : obj->symbols)
-                if(sitr) sitr->end_notified = true;
+            if(obj && obj->hsa_executable.handle == 0)
+                external_objects.emplace_back(std::move(obj));
         }
+        data.clear();
     });
 
-    CHECK_NOTNULL(get_code_objects())->wlock([](code_object_array_t& data) { data.clear(); });
-
     is_shutdown.store(true, std::memory_order_release);
+
+    for(auto it = external_objects.rbegin(); it != external_objects.rend(); ++it)
+    {
+        erase_external_symbols_from_kernel_map(**it);
+        invoke_external_code_object_callbacks(**it, ROCPROFILER_CALLBACK_PHASE_UNLOAD);
+    }
 }
 
 void
@@ -1643,30 +1689,30 @@ rocprofiler_notify_code_object_load(const rocprofiler_external_code_object_load_
     using co_symbol_t = rocprofiler::code_object::hsa::kernel_symbol;
 
     if(out_code_object_id) *out_code_object_id = 0;
-    if(!info || info->size < sizeof(rocprofiler_external_code_object_load_t) || info->reserved != 0)
+    if(!info) return ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT;
+    if(info->size < sizeof(rocprofiler_external_code_object_load_t))
+        return ROCPROFILER_STATUS_ERROR_INCOMPATIBLE_ABI;
+    if(info->reserved != 0) return ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT;
+    if(info->memory_size > 0 && !info->memory_base)
         return ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT;
-    if(info->symbol_count > 0 && !info->symbols)
-        return ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT;
+    if(info->symbol_count > 0 && !info->symbols) return ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT;
 
-    uint64_t sym_stride = 0;
-    if(info->symbol_count > 0)
+    for(uint64_t i = 0; i < info->symbol_count; ++i)
     {
-        sym_stride = info->symbols[0].size;
-        if(sym_stride < sizeof(rocprofiler_external_kernel_symbol_t))
+        const auto* ext_sym = info->symbols[i];
+        if(!ext_sym) return ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT;
+        if(ext_sym->size < sizeof(rocprofiler_external_kernel_symbol_t))
+            return ROCPROFILER_STATUS_ERROR_INCOMPATIBLE_ABI;
+        if(ext_sym->reserved != 0 || !ext_sym->kernel_name)
             return ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT;
     }
 
-    if(is_shutdown.load(std::memory_order_acquire))
-        return ROCPROFILER_STATUS_ERROR_FINALIZED;
+    if(is_shutdown.load(std::memory_order_acquire)) return ROCPROFILER_STATUS_ERROR_FINALIZED;
 
     // Trigger lazy rocprofiler_configure tool discovery for non-force-configured
-    // tools in processes where HSA never registers.
+    // tools in processes where HSA never registers. Must run before taking
+    // get_destroy_mutex() since tool_init() may interact with SDK state.
     rocprofiler::registration::initialize();
-
-    if(is_shutdown.load(std::memory_order_acquire))
-        return ROCPROFILER_STATUS_ERROR_FINALIZED;
-    auto* code_objects = get_code_objects();
-    if(!code_objects) return ROCPROFILER_STATUS_ERROR_FINALIZED;
 
     const rocprofiler_agent_t* matched_agent = nullptr;
     for(const auto* ag : agent::get_agents())
@@ -1680,6 +1726,13 @@ rocprofiler_notify_code_object_load(const rocprofiler_external_code_object_load_
     }
     if(!matched_agent) return ROCPROFILER_STATUS_ERROR_AGENT_NOT_FOUND;
 
+    // Shared lock allows concurrent loads while blocking finalize() from tearing
+    // down client state underneath in-flight LOAD callbacks or leaving orphaned state.
+    auto _lk = std::shared_lock{get_destroy_mutex()};
+    if(is_shutdown.load(std::memory_order_acquire)) return ROCPROFILER_STATUS_ERROR_FINALIZED;
+    auto* code_objects = get_code_objects();
+    if(!code_objects) return ROCPROFILER_STATUS_ERROR_FINALIZED;
+
     auto           obj            = std::make_unique<co_object_t>();
     auto&          co_data        = obj->rocp_data;
     const uint64_t code_object_id = ++get_code_object_id();
@@ -1690,31 +1743,35 @@ rocprofiler_notify_code_object_load(const rocprofiler_external_code_object_load_
     co_data.load_base      = info->load_base;
     co_data.load_size      = info->load_size;
     co_data.load_delta     = info->load_delta;
-    co_data.storage_type   = ROCPROFILER_CODE_OBJECT_STORAGE_TYPE_MEMORY;
-    // NOLINTNEXTLINE(performance-no-int-to-ptr)
-    co_data.memory_base    = reinterpret_cast<uint64_t>(info->memory_base);
-    co_data.memory_size    = info->memory_size;
+    if(info->memory_base && info->memory_size > 0)
+    {
+        co_data.storage_type = ROCPROFILER_CODE_OBJECT_STORAGE_TYPE_MEMORY;
+        // NOLINTNEXTLINE(performance-no-int-to-ptr)
+        co_data.memory_base = reinterpret_cast<uint64_t>(info->memory_base);
+        co_data.memory_size = info->memory_size;
+    }
+    else
+    {
+        co_data.storage_type = ROCPROFILER_CODE_OBJECT_STORAGE_TYPE_NONE;
+        co_data.memory_base  = 0;
+        co_data.memory_size  = 0;
+    }
 
-    std::string uri_str =
-        (info->uri && info->uri[0] != '\0')
-            ? std::string{info->uri}
-            : ("memory://" + std::to_string(::getpid()) +
-               "#offset=0&size=" + std::to_string(info->memory_size));
-    obj->uri    = common::get_string_entry(std::move(uri_str));
-    co_data.uri = obj->uri ? obj->uri->c_str() : nullptr;
+    std::string uri_str = (info->uri && info->uri[0] != '\0')
+                              ? std::string{info->uri}
+                              : ("memory://" + std::to_string(::getpid()) +
+                                 "#offset=0&size=" + std::to_string(info->memory_size));
+    obj->uri            = common::get_string_entry(std::move(uri_str));
+    co_data.uri         = obj->uri ? obj->uri->c_str() : nullptr;
 
     if(info->symbols && info->symbol_count > 0)
     {
-        const auto* sym_bytes = reinterpret_cast<const uint8_t*>(info->symbols);
         obj->symbols.reserve(info->symbol_count);
         for(uint64_t i = 0; i < info->symbol_count; ++i)
         {
-            const auto& ext_sym = *reinterpret_cast<const rocprofiler_external_kernel_symbol_t*>(
-                sym_bytes + i * sym_stride);
-            if(ext_sym.size != sym_stride || !ext_sym.kernel_name)
-                continue;
-            auto  sym                              = std::make_unique<co_symbol_t>();
-            auto& sym_data                         = sym->rocp_data;
+            const auto& ext_sym                    = *info->symbols[i];
+            auto        sym                        = std::make_unique<co_symbol_t>();
+            auto&       sym_data                   = sym->rocp_data;
             sym_data.kernel_id                     = ++get_kernel_symbol_id();
             sym_data.code_object_id                = code_object_id;
             sym->name                              = common::get_string_entry(ext_sym.kernel_name);
@@ -1729,16 +1786,6 @@ rocprofiler_notify_code_object_load(const rocprofiler_external_code_object_load_
             sym_data.sgpr_count                    = ext_sym.sgpr_count;
             sym_data.arch_vgpr_count               = ext_sym.arch_vgpr_count;
             sym_data.accum_vgpr_count              = ext_sym.accum_vgpr_count;
-
-            if(auto* kmap = get_kernel_object_map())
-            {
-                kmap->wlock([&](kernel_object_map_t& object_map) {
-                    object_map[sym_data.kernel_object] = kernel_locator_t{
-                        sym_data.kernel_id,
-                        static_cast<size_t>(sym_data.kernarg_segment_size),
-                        sym->name};
-                });
-            }
             obj->symbols.emplace_back(std::move(sym));
         }
     }
@@ -1757,78 +1804,35 @@ rocprofiler_notify_code_object_load(const rocprofiler_external_code_object_load_
     context::get_active_contexts(ctxs, std::move(context_filter));
     obj->contexts = ctxs;
 
-    // Run synchronous LOAD callbacks while |obj| is locally owned so a concurrent
-    // finalize() cannot destroy it underneath the callbacks.
-    if(!ctxs.empty())
-    {
-        auto tidx = common::get_tid();
-        for(const auto* citr : obj->contexts)
-        {
-            if(citr->callback_tracer->domains(CODE_OBJECT_KIND, CODE_OBJECT_LOAD))
-            {
-                auto co_copy = obj->rocp_data;
-                auto record  = rocprofiler_callback_tracing_record_t{
-                    .context_id     = rocprofiler_context_id_t{citr->context_idx},
-                    .thread_id      = tidx,
-                    .correlation_id = rocprofiler_correlation_id_t{},
-                    .kind           = CODE_OBJECT_KIND,
-                    .operation      = CODE_OBJECT_LOAD,
-                    .phase          = ROCPROFILER_CALLBACK_PHASE_LOAD,
-                    .payload        = static_cast<void*>(&co_copy)};
-                auto& cb_data = citr->callback_tracer->callback_data.at(CODE_OBJECT_KIND);
-                obj->user_data.wlock([&](auto& user_data_map) {
-                    auto& user_data = user_data_map[citr];
-                    cb_data.callback(record, &user_data, cb_data.data);
-                });
-            }
-            if(citr->callback_tracer->domains(CODE_OBJECT_KIND, CODE_OBJECT_KERNEL_SYMBOL))
-            {
-                for(const auto& sitr : obj->symbols)
-                {
-                    if(!sitr) continue;
-                    auto sym_copy = sitr->rocp_data;
-                    auto record   = rocprofiler_callback_tracing_record_t{
-                        .context_id     = rocprofiler_context_id_t{citr->context_idx},
-                        .thread_id      = tidx,
-                        .correlation_id = rocprofiler_correlation_id_t{},
-                        .kind           = CODE_OBJECT_KIND,
-                        .operation      = CODE_OBJECT_KERNEL_SYMBOL,
-                        .phase          = ROCPROFILER_CALLBACK_PHASE_LOAD,
-                        .payload        = static_cast<void*>(&sym_copy)};
-                    auto& cb_data = citr->callback_tracer->callback_data.at(CODE_OBJECT_KIND);
-                    sitr->user_data.wlock([&](auto& user_data_map) {
-                        auto& user_data = user_data_map[citr];
-                        cb_data.callback(record, &user_data, cb_data.data);
-                    });
-                }
-            }
-        }
-        obj->beg_notified = true;
-        for(auto& sitr : obj->symbols)
-            if(sitr) sitr->beg_notified = true;
-    }
+    if(!obj->contexts.empty())
+        invoke_external_code_object_callbacks(*obj, ROCPROFILER_CALLBACK_PHASE_LOAD);
 
     // Clear host ELF buffer pointer once synchronous LOAD callbacks complete.
     obj->rocp_data.memory_base = 0;
     obj->rocp_data.memory_size = 0;
 
-    bool published = false;
-    code_objects->wlock([&](code_object_array_t& data) {
-        if(!is_shutdown.load(std::memory_order_acquire))
-        {
-            data.emplace_back(std::move(obj));
-            published = true;
-        }
-    });
-    if(!published) return ROCPROFILER_STATUS_ERROR_FINALIZED;
+    if(auto* kmap = get_kernel_object_map(); kmap && !obj->symbols.empty())
+    {
+        kmap->wlock([&](kernel_object_map_t& object_map) {
+            for(const auto& sym : obj->symbols)
+            {
+                if(!sym || sym->rocp_data.kernel_object == 0) continue;
+                object_map[sym->rocp_data.kernel_object] =
+                    kernel_locator_t{sym->rocp_data.kernel_id,
+                                     static_cast<size_t>(sym->rocp_data.kernarg_segment_size),
+                                     sym->name};
+            }
+        });
+    }
+
+    code_objects->wlock([&](code_object_array_t& data) { data.emplace_back(std::move(obj)); });
 
     // Notify device thread-trace registries (triggers KFD resource init and
     // deferred start_thread_trace if the ATT context is already running).
-    rocprofiler::thread_trace::code_object::notify_load(
-        matched_agent->id,
-        code_object_id,
-        static_cast<uint64_t>(info->load_delta),
-        info->load_size);
+    rocprofiler::thread_trace::code_object::notify_load(matched_agent->id,
+                                                        code_object_id,
+                                                        static_cast<uint64_t>(info->load_delta),
+                                                        info->load_size);
 
     if(out_code_object_id) *out_code_object_id = code_object_id;
     return ROCPROFILER_STATUS_SUCCESS;
@@ -1847,13 +1851,12 @@ rocprofiler_notify_code_object_unload(uint64_t code_object_id)
     if(is_shutdown.load(std::memory_order_acquire) || !get_code_objects())
         return ROCPROFILER_STATUS_SUCCESS;
 
-    rocprofiler::thread_trace::code_object::notify_unload(code_object_id);
-
     std::unique_ptr<co_object_t> removed{};
     CHECK_NOTNULL(get_code_objects())->wlock([&](code_object_array_t& data) {
         for(auto it = data.begin(); it != data.end(); ++it)
         {
-            if(*it && (*it)->rocp_data.code_object_id == code_object_id)
+            if(*it && (*it)->hsa_executable.handle == 0 &&
+               (*it)->rocp_data.code_object_id == code_object_id)
             {
                 removed = std::move(*it);
                 data.erase(it);
@@ -1863,62 +1866,9 @@ rocprofiler_notify_code_object_unload(uint64_t code_object_id)
     });
     if(!removed) return ROCPROFILER_STATUS_ERROR_INVALID_ARGUMENT;
 
-    if(get_kernel_object_map())
-    {
-        CHECK_NOTNULL(get_kernel_object_map())->wlock([&](kernel_object_map_t& map) {
-            for(const auto& sym : removed->symbols)
-                if(sym) map.erase(sym->rocp_data.kernel_object);
-        });
-    }
-
-    constexpr auto CODE_OBJECT_KIND = ROCPROFILER_CALLBACK_TRACING_CODE_OBJECT;
-    constexpr auto CODE_OBJECT_LOAD = ROCPROFILER_CODE_OBJECT_LOAD;
-    constexpr auto CODE_OBJECT_KERNEL_SYMBOL =
-        ROCPROFILER_CODE_OBJECT_DEVICE_KERNEL_SYMBOL_REGISTER;
-    auto tidx = common::get_tid();
-
-    if(!removed->end_notified)
-    {
-        for(const auto* citr : removed->contexts)
-        {
-            if(citr->callback_tracer->domains(CODE_OBJECT_KIND, CODE_OBJECT_LOAD))
-            {
-                auto record = rocprofiler_callback_tracing_record_t{
-                    .context_id     = rocprofiler_context_id_t{citr->context_idx},
-                    .thread_id      = tidx,
-                    .correlation_id = rocprofiler_correlation_id_t{},
-                    .kind           = CODE_OBJECT_KIND,
-                    .operation      = CODE_OBJECT_LOAD,
-                    .phase          = ROCPROFILER_CALLBACK_PHASE_UNLOAD,
-                    .payload        = static_cast<void*>(&removed->rocp_data)};
-                auto& cb_data = citr->callback_tracer->callback_data.at(CODE_OBJECT_KIND);
-                removed->user_data.wlock([&](auto& user_data_map) {
-                    auto& user_data = user_data_map[citr];
-                    cb_data.callback(record, &user_data, cb_data.data);
-                });
-            }
-            if(citr->callback_tracer->domains(CODE_OBJECT_KIND, CODE_OBJECT_KERNEL_SYMBOL))
-            {
-                for(const auto& sitr : removed->symbols)
-                {
-                    if(!sitr || sitr->end_notified) continue;
-                    auto record = rocprofiler_callback_tracing_record_t{
-                        .context_id     = rocprofiler_context_id_t{citr->context_idx},
-                        .thread_id      = tidx,
-                        .correlation_id = rocprofiler_correlation_id_t{},
-                        .kind           = CODE_OBJECT_KIND,
-                        .operation      = CODE_OBJECT_KERNEL_SYMBOL,
-                        .phase          = ROCPROFILER_CALLBACK_PHASE_UNLOAD,
-                        .payload        = static_cast<void*>(&sitr->rocp_data)};
-                    auto& cb_data = citr->callback_tracer->callback_data.at(CODE_OBJECT_KIND);
-                    sitr->user_data.wlock([&](auto& user_data_map) {
-                        auto& user_data = user_data_map[citr];
-                        cb_data.callback(record, &user_data, cb_data.data);
-                    });
-                }
-            }
-        }
-    }
+    rocprofiler::thread_trace::code_object::notify_unload(code_object_id);
+    erase_external_symbols_from_kernel_map(*removed);
+    invoke_external_code_object_callbacks(*removed, ROCPROFILER_CALLBACK_PHASE_UNLOAD);
 
     return ROCPROFILER_STATUS_SUCCESS;
 }
