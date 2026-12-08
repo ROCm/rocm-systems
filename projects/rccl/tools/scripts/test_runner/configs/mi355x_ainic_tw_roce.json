@@ -2202,6 +2202,11 @@
           "name": "CE_RecvOffset_RecvRangeSpansSegmentsPipelined",
           "description": "CE AllReduce larger than the staging buffer whose receive range crosses segment boundaries inside the window takes the registered pipelined path",
           "test_filter": "UBR_MultiSegment.Symmetric_Lsa_RecvRangeSpansSegmentsPipelined"
+        },
+        {
+          "name": "CE_RecvOffset_RecvRangeSpansSegmentsPipelinedFault",
+          "description": "Fault twin of the pipelined case: the result is corrupted only if the fast path ran",
+          "test_filter": "UBR_MultiSegment.Symmetric_Lsa_RecvRangeSpansSegmentsPipelined_LegacyOffsetFault"
         }
       ]
     },

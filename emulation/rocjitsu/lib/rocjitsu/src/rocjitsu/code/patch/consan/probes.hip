@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "rocjitsu/code/consan/contract.h"
+#include "rocjitsu/code/patch/consan/probes.h"
 #include "rocjitsu/code/patch/consan/wave_state.h"
 
 using u32 = unsigned int;
@@ -87,7 +88,7 @@ static __device__ __attribute__((always_inline)) u64 effective_address(u32 addre
 template <bool Transpose, bool ScalarBase = false, bool SampleCells = false>
 static __device__ __attribute__((always_inline)) void
 record_access(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup, u32 site,
-              u32 address, u32 immediate, u32 mask_low, u32 mask_high, u32 width, u32 repeated,
+              u32 address, u32 immediate, u32 mask_low, u32 mask_high, u32 width, u32 access_flags,
               u32 scalar = 0, u32 scale = 1, u32 cell_mask = 0, u32 cell_offset = 0,
               u32 first_delta = 0, u32 second_delta = 0) {
   GlobalWords dispatch = context(low, high);
@@ -121,28 +122,29 @@ record_access(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup, 
   if (remaining == 0)
     return;
   const u32 sequence = wave_state(output).next_sequence(lane_id());
-  for (u32 group = 0; sequence != 0 && group < rocjitsu::consan::kAddressGroupsPerSite && remaining;
-       ++group) {
-    const u32 first = __builtin_ctzll(remaining);
-    const u32 selected = __builtin_amdgcn_readlane(address, first);
+  const u32 flags = uniform(access_flags);
+  const bool repeated = (flags & rocjitsu::consan::kRepeatedSiteBit) != 0;
+  const u32 bank_mask = flags >> rocjitsu::consan::kBankMaskShift;
+  const u32 groups_per_site = bank_mask + 1;
+  for (u32 group = 0; sequence != 0 && group < groups_per_site && remaining; ++group) {
+    const u32 first_lane = __builtin_ctzll(remaining);
+    const u32 selected = __builtin_amdgcn_readlane(address, first_lane);
 #if CONSAN_PROBE_WAVE_SIZE == 64
     const u64 matching = __builtin_amdgcn_ballot_w64(address == selected) & remaining;
 #else
     const u64 matching = __builtin_amdgcn_ballot_w32(address == selected) & remaining;
 #endif
     remaining &= ~matching;
-    // Repeated sites retain lane-based representatives, not four iterations.
-    // Each address group's lowest active lane selects a bank: lanes 0 and 4
-    // both use bank 0. An occupied selected bank loses this representative even
-    // if another bank is vacant; searching for a free bank changes the contract.
-    const u32 bank = uniform(repeated) ? first % rocjitsu::consan::kAddressGroupsPerSite : group;
-    const u32 slot = uniform(site) * rocjitsu::consan::kAddressGroupsPerSite + bank;
+    // At repeated sites the first active lane selects an immutable bank.
+    // Lanes separated by groups_per_site map to the same bank.
+    const u32 bank = repeated ? (first_lane & bank_mask) : group;
+    const u32 slot = uniform(site) * groups_per_site + bank;
     GlobalWords record =
         output +
         (rocjitsu::consan::kRowHeaderBytes + slot * rocjitsu::consan::kAccessRecordBytes) / 4;
     // This wave owns its row. The committed bank itself is the persistent
     // occupancy bit, so a later invocation cannot overwrite its representative.
-    if (uniform(repeated) && uniform(record[wire::kRecordCommit / 4]) != 0) {
+    if (repeated && uniform(record[wire::kRecordCommit / 4]) != 0) {
       wave_state(output).record_loss(lane_id());
     } else if (lane_id() == 0) {
       const u64 offset = effective_address<ScalarBase>(selected, immediate, scalar, scale);
@@ -172,7 +174,7 @@ record_access(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup, 
   // Remaining addresses count as one address-group exhaustion event; occupied
   // banks were counted individually above. If sequence allocation failed, no
   // groups were inspected, so count total loss without claiming address exhaustion.
-  if (sequence != 0 && remaining && uniform(repeated))
+  if (sequence != 0 && remaining && repeated)
     wave_state(output).advance(output + wire::kRowAddressLoss / 4, lane_id());
   if (remaining)
     wave_state(output).record_loss(lane_id());
@@ -180,27 +182,28 @@ record_access(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup, 
 
 extern "C" __device__ __attribute__((noinline, used, visibility("default"))) void
 rj_consan_access(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup, u32 site,
-                 u32 address, u32 immediate, u32 mask_low, u32 mask_high, u32 width, u32 repeated) {
+                 u32 address, u32 immediate, u32 mask_low, u32 mask_high, u32 width,
+                 u32 access_flags) {
   record_access<false>(low, high, first_workitem, stride, workgroup, site, address, immediate,
-                       mask_low, mask_high, width, repeated);
+                       mask_low, mask_high, width, access_flags);
 }
 
 extern "C" __device__ __attribute__((noinline, used, visibility("default"))) void
 rj_consan_sampled_access(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup,
                          u32 site, u32 address, u32 immediate, u32 mask_low, u32 mask_high,
-                         u32 width, u32 repeated, u32 cell_mask, u32 cell_offset,
+                         u32 width, u32 access_flags, u32 cell_mask, u32 cell_offset,
                          u32 first_delta, u32 second_delta) {
   record_access<false, false, true>(low, high, first_workitem, stride, workgroup, site, address,
-                                    immediate, mask_low, mask_high, width, repeated, 0, 1,
+                                    immediate, mask_low, mask_high, width, access_flags, 0, 1,
                                     cell_mask, cell_offset, first_delta, second_delta);
 }
 
 extern "C" __device__ __attribute__((noinline, used, visibility("default"))) void
 rj_consan_sampled_transpose(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup,
                             u32 site, u32 address, u32 immediate, u32 mask_low, u32 mask_high,
-                            u32 width, u32 repeated, u32 cell_mask, u32 cell_offset) {
+                            u32 width, u32 access_flags, u32 cell_mask, u32 cell_offset) {
   record_access<true, false, true>(low, high, first_workitem, stride, workgroup, site, address,
-                                   immediate, mask_low, mask_high, width, repeated, 0, 1,
+                                   immediate, mask_low, mask_high, width, access_flags, 0, 1,
                                    cell_mask, cell_offset);
 }
 __device__ auto rj_consan_sampled_access_keepalive = &rj_consan_sampled_access;
@@ -210,18 +213,18 @@ __device__ auto rj_consan_sampled_transpose_keepalive = &rj_consan_sampled_trans
 extern "C" __device__ __attribute__((noinline, used, visibility("default"))) void
 rj_consan_flat_scalar(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup, u32 site,
                       u32 address, u32 immediate, u32 mask_low, u32 mask_high, u32 width,
-                      u32 repeated, u32 scalar, u32 scale) {
+                      u32 access_flags, u32 scalar, u32 scale) {
   record_access<false, true>(low, high, first_workitem, stride, workgroup, site, address, immediate,
-                             mask_low, mask_high, width, repeated, scalar, scale);
+                             mask_low, mask_high, width, access_flags, scalar, scale);
 }
 extern "C" __device__ __attribute__((noinline, used, visibility("default"))) void
 rj_consan_sampled_flat_scalar(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup,
                               u32 site, u32 address, u32 immediate, u32 mask_low, u32 mask_high,
-                              u32 width, u32 repeated, u32 scalar, u32 scale, u32 cell_mask,
+                              u32 width, u32 access_flags, u32 scalar, u32 scale, u32 cell_mask,
                               u32 cell_offset) {
   record_access<false, true, true>(low, high, first_workitem, stride, workgroup, site, address,
-                                   immediate, mask_low, mask_high, width, repeated, scalar, scale,
-                                   cell_mask, cell_offset);
+                                   immediate, mask_low, mask_high, width, access_flags, scalar,
+                                   scale, cell_mask, cell_offset);
 }
 __device__ auto rj_consan_sampled_flat_scalar_keepalive = &rj_consan_sampled_flat_scalar;
 __device__ auto rj_consan_flat_scalar_keepalive = &rj_consan_flat_scalar;
@@ -230,9 +233,9 @@ __device__ auto rj_consan_flat_scalar_keepalive = &rj_consan_flat_scalar;
 extern "C" __device__ __attribute__((noinline, used, visibility("default"))) void
 rj_consan_transpose(u32 low, u32 high, u32 first_workitem, u32 stride, u32 workgroup, u32 site,
                     u32 address, u32 immediate, u32 mask_low, u32 mask_high, u32 width,
-                    u32 repeated) {
+                    u32 access_flags) {
   record_access<true>(low, high, first_workitem, stride, workgroup, site, address, immediate,
-                      mask_low, mask_high, width, repeated);
+                      mask_low, mask_high, width, access_flags);
 }
 
 extern "C" __device__ __attribute__((noinline, used, visibility("default"))) void

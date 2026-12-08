@@ -134,6 +134,8 @@ protected:
         size_t recvOffsetHalves;
         size_t totalHalves;
         bool   contained;
+        // Run under CE_FAULT_LEGACY_RECV_OFFSET, which only the registered fast path applies.
+        bool   legacyRecvOffsetFault = false;
     };
 
     void runCeRecvRangeCase(const CeRecvRangeCase& c)
@@ -196,11 +198,33 @@ protected:
         ASSERT_MPI_TRUE(ceAllReduceSelected(sendBuf, recvBuf, count));
 
         ASSERT_MPI_HELPER(initSendBuffer<T>(sendBuf, count, rank));
+#ifdef ENABLE_FAULT_INJECTION
+        auto faultCleanup = makeScopeGuard([&]() {
+            if (c.legacyRecvOffsetFault) HIP_EXPECT(ncclCeFaultClear(getActiveCommunicator()));
+        });
+        if (c.legacyRecvOffsetFault) {
+            ASSERT_MPI_EQ(hipSuccess, hipMemset(recvBuf, 0, totalBytes));
+            ASSERT_MPI_EQ(ncclSuccess, ncclCeFaultSet(getActiveCommunicator(), CE_FAULT_LEGACY_RECV_OFFSET));
+        }
+#else
+        ASSERT_FALSE(c.legacyRecvOffsetFault) << "needs an ENABLE_FAULT_INJECTION build";
+#endif
         ASSERT_MPI_EQ(ncclSuccess, ncclAllReduce(
             sendBuf, recvBuf, count, getNcclDataType<T>(), ncclSum,
             getActiveCommunicator(), getActiveStream()));
         ASSERT_EQ(hipSuccess, hipStreamSynchronize(getActiveStream()));
-        ASSERT_MPI_TRUE(verifyAllReduceResult<T>(recvBuf, count, nRanks));
+        if (!c.legacyRecvOffsetFault) {
+            ASSERT_MPI_TRUE(verifyAllReduceResult<T>(recvBuf, count, nRanks));
+            return;
+        }
+        // The peers' shards went to the window base, so only this rank's own shard is reduced. The staging
+        // path ignores the fault and would fill every shard.
+        const size_t shardElems = count / static_cast<size_t>(nRanks);
+        ASSERT_MPI_TRUE(verifyBufferData<T>(recvBuf, count,
+            [shardElems, rank, nRanks](size_t i) {
+                return (i / shardElems == static_cast<size_t>(rank)) ? static_cast<T>(reducedValue(nRanks, i))
+                                                                      : static_cast<T>(0.0f);
+            }));
     }
 
     struct MultiSegmentBuffer
