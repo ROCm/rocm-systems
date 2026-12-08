@@ -74,10 +74,10 @@ constexpr size_t kEnvelopeBytes = 8 + 16 + 8 + 32;
 constexpr size_t kSiteWireBytes = 68;
 constexpr size_t kBarrierWireBytes = 60;
 constexpr size_t kBoundaryWireBytes = 36;
-// Manifest prefix (144), entry fields including the name length (92), and site
-// and boundary counts (4 each). Barrier count and variable records are
-// accounted for separately.
-constexpr size_t kFixedPayloadBytes = 144 + 92 + 4 + 4;
+// Manifest prefix (144), entry fields including the name length (92), address
+// quota (4), and site and boundary counts (4 each). Barrier count and variable
+// records are accounted for separately.
+constexpr size_t kFixedPayloadBytes = 144 + 92 + 4 + 4 + 4;
 
 void encode_site(wire::Encoder &encoder, const SiteFacts &site) {
   encoder.u32(site.id);
@@ -99,6 +99,8 @@ void encode_site(wire::Encoder &encoder, const SiteFacts &site) {
   encoder.u64(site.probe_offset);
   encoder.u32(site.probe_size);
   encoder.u32(site.first_slot);
+  if (site.origin == AccessOrigin::DirectToLds)
+    encoder.u64(site.original_completion_wait);
 }
 
 bool decode_site(wire::Decoder &decoder, SiteFacts &site) {
@@ -116,6 +118,8 @@ bool decode_site(wire::Decoder &decoder, SiteFacts &site) {
   }
   site.uniform_store_proof = static_cast<UniformStoreProof>(ranges >> 28);
   site.origin = static_cast<AccessOrigin>((ranges >> 24) & 0xf);
+  if (site.origin == AccessOrigin::DirectToLds && !decoder.u64(site.original_completion_wait))
+    return false;
   site.assumption = static_cast<FlatAssumption>((ranges >> 20) & 0xf);
   site.lds_ranges = {.shape = static_cast<LdsRangeShape>((ranges >> 16) & 0xf),
                      .offset0 = static_cast<uint8_t>(ranges),
@@ -228,7 +232,10 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
     return diagnostic.emit() << "image, site or name budget exceeded";
   }
 
-  const uint64_t encoded_bytes = kEnvelopeBytes + kFixedPayloadBytes + manifest.entry.name.size() +
+  const auto transfers =
+      std::ranges::count(manifest.sites, AccessOrigin::DirectToLds, &SiteFacts::origin);
+  const uint64_t encoded_bytes = transfers * sizeof(uint64_t) + kEnvelopeBytes +
+                                 kFixedPayloadBytes + manifest.entry.name.size() +
                                  uint64_t{manifest.sites.size()} * kSiteWireBytes +
                                  (4 + manifest.barriers.size() * kBarrierWireBytes) +
                                  uint64_t{manifest.boundaries.size()} * kBoundaryWireBytes +
@@ -281,6 +288,11 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
     return diagnostic.emit() << "empty image or unsupported target, ABI, scope or options";
   }
 
+  if (!supported_address_quota(manifest.address_groups_per_site, manifest.wave_size))
+    return diagnostic.emit()
+           << "address groups per site must be a power of two up to the wave size";
+  if (trace && manifest.address_groups_per_site != kAddressGroupsPerSite)
+    return diagnostic.emit() << "execution trace does not support an address group quota override";
   const EntryFacts &entry = manifest.entry;
   if (!make_kernarg_extension_layout(entry.original_kernarg_bytes, kContextPointerPayloads)) {
     return diagnostic.emit() << "wrapper exceeds descriptor size field";
@@ -358,6 +370,10 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
     }
     previous_barrier_end = barrier.original_wait + 4;
     for (const SiteFacts &site : manifest.sites) {
+      if (site.origin == AccessOrigin::DirectToLds &&
+          site.original_offset < barrier.original_signal &&
+          site.original_completion_wait >= barrier.original_signal)
+        return diagnostic.emit() << "direct-to-LDS completion crosses a workgroup barrier";
       if (site.original_offset + site.original_size > first &&
           site.original_offset < barrier.original_wait + 4) {
         return diagnostic.emit() << "access overlaps original barrier group";
@@ -424,8 +440,18 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
         (site.access == AccessKind::Atomic && admits_atomics &&
          ranges.shape == LdsRangeShape::Single && (site.width == 4 || site.width == 8));
     const bool valid_origin =
-        site.origin == AccessOrigin::Native ||
-        (site.origin == AccessOrigin::GroupFlat && admits_flat &&
+        (site.origin == AccessOrigin::Native && !site.original_completion_wait) ||
+        (site.origin == AccessOrigin::DirectToLds && manifest.wave_size == 64 &&
+         site.access == AccessKind::Write &&
+         ((target->arch == IsaFamily::Cdna3 && site.width == 4) ||
+          (target->arch == IsaFamily::Cdna4 && (site.width == 4 || site.width == 16))) &&
+         ranges.shape == LdsRangeShape::Single && site.original_completion_wait % 4 == 0 &&
+         site.original_completion_wait > site.original_offset &&
+         site.original_completion_wait - site.original_offset >= site.original_size &&
+         util::is_range_in_bounds(site.original_completion_wait, 4, manifest.original_text_bytes) &&
+         util::is_range_in_bounds(site.original_completion_wait, 4,
+                                  manifest.prepared_text_bytes)) ||
+        (site.origin == AccessOrigin::GroupFlat && !site.original_completion_wait && admits_flat &&
          (target->arch == IsaFamily::Cdna3 || target->arch == IsaFamily::Cdna4 ||
           target->arch == IsaFamily::Rdna3 || target->arch == IsaFamily::Rdna4 ||
           target->arch == IsaFamily::Cdna5) &&
@@ -465,7 +491,7 @@ Result validate_manifest(const Manifest &manifest, util::DiagnosticEmitter diagn
                                   manifest.prepared_text_bytes) ||
         !util::is_range_in_bounds(site.probe_offset, site.probe_size,
                                   manifest.prepared_text_bytes) ||
-        uint64_t{site.first_slot} != uint64_t{index} * kAddressGroupsPerSite) {
+        uint64_t{site.first_slot} != uint64_t{index} * manifest.address_groups_per_site) {
       return diagnostic.emit() << "invalid site identity, mapping or address group";
     }
     previous_original_end = site.original_offset + site.original_size;
@@ -587,6 +613,7 @@ FailureOr<std::vector<uint8_t>> encode_manifest(const Manifest &manifest,
   payload.u64(manifest.original_text_bytes);
   payload.u64(manifest.prepared_text_bytes);
   wire::encode_entry(payload, manifest.entry);
+  payload.u32(manifest.address_groups_per_site);
   payload.u32(static_cast<uint32_t>(manifest.sites.size()));
   for (const SiteFacts &site : manifest.sites) {
     encode_site(payload, site);
@@ -679,7 +706,8 @@ FailureOr<Manifest> decode_manifest(std::span<const uint8_t> bytes,
       !decoder.u32(manifest.target) || !decoder.u32(manifest.wave_size) ||
       !decoder.u32(manifest.code_object_abi) || !decoder.u32(scope) ||
       !decoder.u64(manifest.original_text_bytes) || !decoder.u64(manifest.prepared_text_bytes) ||
-      !wire::decode_entry(decoder, manifest.entry, limits.string_bytes) || !decoder.u32(count)) {
+      !wire::decode_entry(decoder, manifest.entry, limits.string_bytes) ||
+      !decoder.u32(manifest.address_groups_per_site) || !decoder.u32(count)) {
     return diagnostic.emit() << "truncated or oversized static facts";
   }
   manifest.scope = static_cast<ScopeKind>(scope);
@@ -805,7 +833,8 @@ FailureOr<LaunchLayout> plan_launch(const Manifest &manifest, const LaunchDimens
                      : "multi-workgroup profile requires at most 16 groups and original "
                        "workgroup-X input");
   }
-  const uint64_t row_stride = report_row_bytes(manifest.sites.size(), !manifest.barriers.empty());
+  const uint64_t row_stride = report_row_bytes(manifest.sites.size(), !manifest.barriers.empty(),
+                                               manifest.address_groups_per_site);
   const uint32_t waves_per_group =
       (dimensions.workgroup[0] + manifest.wave_size - 1) / manifest.wave_size;
   if (!manifest.barriers.empty() && waves_per_group < 2) {

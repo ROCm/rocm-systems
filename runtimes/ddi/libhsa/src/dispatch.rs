@@ -11,17 +11,16 @@ use rocddi::memory::device::{Allocation, DeviceAccess, MemoryKind};
 use rocloader::{LoadedImage, Symbol, SymbolKind};
 
 use crate::admission::InFlightToken;
-use crate::callback_arg::CallbackArg;
 use crate::ffi::*;
 use crate::lifecycle::lock;
+use crate::queue::DispatchQueue;
 use crate::queue::index::{QueueIndex, with_queue_index};
-use crate::queue::{AqlQueueKind, AqlQueueRequest};
 use crate::session::SessionHealth;
 use crate::signal;
 use crate::status::map_error;
-use rocddi::memory::storage::RetainOnDrop;
+use rocddi::memory::storage::{Owned, RetainOnDrop};
 
-/// Result after the private queue has attempted explicit retirement.
+/// Result after synchronous completion or checked private queue retirement.
 pub(crate) struct DispatchResult {
     /// Operation error, or retirement error when native cleanup failed.
     pub(crate) status: Status,
@@ -30,35 +29,53 @@ pub(crate) struct DispatchResult {
 }
 
 /// Addresses reachable by the private queue, retained together on uncertainty.
-struct Assets<D> {
+struct Assets {
     /// Allocations and symbols for the complete executable image.
     _image: LoadedImage,
     /// Host-visible kernel argument storage.
     arguments: Allocation,
     /// Stable storage passed to the native queue error callback.
-    error: Box<AtomicU32>,
-    /// Caller-owned image or copy dependencies.
-    dependencies: D,
+    error: Owned<AtomicU32>,
+}
+
+/// Queue resources that may stay idle between synchronous operations.
+/// The session registries own the queue and signal. Keep the callback slot
+/// and GPU backing alive until checked retirement of that queue.
+pub(crate) struct DispatchState {
+    /// Exclusive queue owner until the dispatch attempts retirement.
+    queue: Option<DispatchQueue>,
+    /// Completion signal owned until native queue retirement.
+    completion: HsaSignal,
+    /// Native dependencies use fail-closed ownership during unwinding.
+    assets: RetainOnDrop<Assets>,
+    /// Relocated symbols for each accepted kernel.
+    symbols: Vec<Symbol>,
+}
+
+impl DispatchState {
+    /// Releases the retained GPU and callback backing.
+    ///
+    /// # Safety
+    /// The session must have retired every queue and joined its callbacks.
+    pub(crate) unsafe fn release_after_queue_shutdown(self) {
+        drop(self.assets.into_inner());
+    }
 }
 
 /// Owns one private queue and launches one packet at a time with 64-lane groups.
 pub(crate) struct Dispatch<D> {
-    /// Queue handle, null before successful creation and after retirement.
-    queue: Option<std::ptr::NonNull<HsaQueue>>,
-    /// Completion signal owned until native queue retirement.
-    completion: HsaSignal,
-    /// Native dependencies use fail-closed ownership during unwinding.
-    assets: Option<RetainOnDrop<Assets<D>>>,
-    /// Relocated symbols for each accepted kernel.
-    symbols: Vec<Symbol>,
+    /// Taken on checked retirement or transfer to an idle session slot.
+    state: Option<DispatchState>,
+    /// Per-operation operands retained separately from reusable queue resources.
+    dependencies: RetainOnDrop<Option<D>>,
+    /// Set only for the private copy image and cleared on launch failure.
+    copy_agent: Option<HsaAgent>,
     /// Cancellation requested by runtime shutdown.
     stop: Arc<AtomicBool>,
     /// Prevents generation teardown after uncertain cleanup.
     health: Arc<SessionHealth>,
     /// Always released, even if assets are retained, so shutdown can progress.
     _inflight: InFlightToken,
-    /// Explicit cleanup has run and must not be retried.
-    finished: bool,
 }
 
 /// Retains code if publication fails or unwinds with uncertain native users.
@@ -102,34 +119,70 @@ fn release_after_publication<T>(owner: T, can_release: bool, health: &SessionHea
     }
 }
 
-/// Records a native queue fault without calling back into the HSA runtime.
-#[allow(unsafe_code)]
-unsafe extern "C" fn queue_error(status: Status, _queue: *mut HsaQueue, data: *mut c_void) {
-    // SAFETY: Dispatch retains this stable atomic through checked retirement.
-    unsafe { &*data.cast::<AtomicU32>() }.store(status, Ordering::Release);
-}
-
 impl<D> Dispatch<D> {
     /// Loads a private executable and retains its dependencies before submission.
-    #[allow(unsafe_code)]
     pub(crate) fn new(agent: HsaAgent, object: Arc<[u8]>, dependencies: D) -> Result<Self, Status> {
+        Self::prepare(agent, object, dependencies, false)
+    }
+
+    /// Uses the session GPU's single private copy object. Concurrent misses
+    /// create independent queues, each with its own admission and operands.
+    pub(crate) fn new_copy(
+        agent: HsaAgent,
+        object: &'static [u8],
+        dependencies: D,
+    ) -> Result<Self, Status> {
+        Self::prepare(agent, object, dependencies, true)
+    }
+
+    /// Checks out an idle copy queue before copying any executable bytes.
+    #[allow(unsafe_code)]
+    fn prepare(
+        agent: HsaAgent,
+        object: impl Into<Arc<[u8]>>,
+        dependencies: D,
+        reuse_copy: bool,
+    ) -> Result<Self, Status> {
+        let copy_agent = reuse_copy.then_some(agent);
         let (device, page, stop, health, inflight) = {
-            let guard = lock()?;
-            let runtime = guard.as_ref().ok_or(NOT_INITIALIZED)?;
+            let mut guard = lock()?;
+            let runtime = crate::lifecycle::initialized_mut(&mut guard)?;
             let index = runtime.agents.gpu_index(agent).ok_or(INVALID_AGENT)?;
-            if runtime.control.operation_stop().load(Ordering::Acquire) {
+            let stop = runtime.control.operation_stop();
+            if stop.load(Ordering::Acquire) {
                 return Err(INVALID_RUNTIME_STATE);
             }
+            let health = runtime.control.health.clone();
+            let inflight = runtime.control.inflight.enter().ok_or(OUT_OF_RESOURCES)?;
+            let gpu = &mut runtime.agents.gpus[index];
+            if reuse_copy {
+                if let Some(state) = gpu.copy_dispatch.take_if(|state| {
+                    state
+                        .queue
+                        .as_ref()
+                        .is_some_and(|queue| queue.checkout(&runtime.queue_state))
+                }) {
+                    return Ok(Self {
+                        state: Some(state),
+                        dependencies: RetainOnDrop::new(Some(dependencies)),
+                        copy_agent,
+                        stop,
+                        health,
+                        _inflight: inflight,
+                    });
+                }
+            }
             (
-                runtime.agents.gpus[index].device.clone(),
+                gpu.device.clone(),
                 runtime.agents.host_page_size as u64,
-                runtime.control.operation_stop(),
-                runtime.control.health.clone(),
-                runtime.control.inflight.enter().ok_or(OUT_OF_RESOURCES)?,
+                stop,
+                health,
+                inflight,
             )
         };
+        let error = DispatchQueue::error_slot()?;
         let (image, mut symbols) =
-            rocloader::load_image(&device, object, MemoryKind::System, page, |_| None)
+            rocloader::load_image(&device, object.into(), MemoryKind::System, page, |_| None)
                 .map_err(crate::loader::map_loader_error)?;
         symbols.retain(|symbol| symbol.kind == SymbolKind::Kernel);
         let argument_bytes = symbols
@@ -164,47 +217,37 @@ impl<D> Dispatch<D> {
         }
         .publish(&stop)?;
         let mut dispatch = Self {
-            queue: None,
-            completion: HsaSignal { handle: 0 },
-            assets: Some(RetainOnDrop::new(Assets {
-                _image: image,
-                arguments,
-                error: Box::new(AtomicU32::new(SUCCESS)),
-                dependencies,
-            })),
-            symbols,
+            state: Some(DispatchState {
+                queue: None,
+                completion: HsaSignal { handle: 0 },
+                assets: RetainOnDrop::new(Assets {
+                    _image: image,
+                    arguments,
+                    error,
+                }),
+                symbols,
+            }),
+            dependencies: RetainOnDrop::new(Some(dependencies)),
+            copy_agent,
             stop,
             health,
             _inflight: inflight,
-            finished: false,
         };
         // The current admitted operation and the dispatch in-flight token keep
         // the generation alive while its signal and queue owners are published.
-        dispatch.completion = {
+        let state = dispatch.state.as_mut().ok_or(ERROR)?;
+        state.completion = {
             let mut guard = lock()?;
             let runtime = crate::lifecycle::initialized_mut(&mut guard)?;
             runtime.create_signal(1, true)?
         };
-        let Some(assets) = dispatch.assets.as_ref() else {
-            return Err(ERROR);
-        };
-        let callback = (&raw const *assets.error).cast_mut().cast();
-        let request = AqlQueueRequest {
-            agent,
-            size: 256,
-            kind: AqlQueueKind::Single,
-            callback: Some(queue_error),
-            // SAFETY: Assets retain this atomic until native queue retirement.
-            data: unsafe { CallbackArg::new(callback) },
-            private_segment_size: private_bytes,
-        };
         // SAFETY: The retained assets cover callback code/data through the last
         // native use, including ambiguous queue-creation rollback.
-        match unsafe { crate::queue::create(request) } {
-            Ok(queue) => dispatch.queue = Some(queue),
+        match unsafe { DispatchQueue::create(agent, private_bytes, &state.assets.error) } {
+            Ok(queue) => state.queue = Some(queue),
             Err(status) => {
                 if dispatch.health.is_quarantined() {
-                    dispatch.finished = true;
+                    dispatch.state = None;
                 }
                 return Err(status);
             }
@@ -214,7 +257,7 @@ impl<D> Dispatch<D> {
 
     /// Borrows the operand owners while preparing a packet's arguments.
     pub(crate) fn dependencies(&self) -> Option<&D> {
-        self.assets.as_ref().map(|assets| &assets.dependencies)
+        self.dependencies.as_ref()
     }
 
     /// Executes a kernel using explicit arguments followed by zero hidden args.
@@ -223,19 +266,24 @@ impl<D> Dispatch<D> {
     /// Every address encoded in args must remain device-accessible through
     /// finish, and its owner must be retained in D or on a live-operand result.
     /// The caller must follow the kernel's argument and 64-lane group contract.
+    /// A failed launch requires retirement before any further launch.
     #[allow(unsafe_code)]
     pub(crate) unsafe fn launch(&mut self, name: &str, args: &[u8], work_items: u32) -> Status {
-        let Some(assets) = self.assets.as_ref() else {
+        // Only a completed packet may return its queue to the session. Any
+        // early error or unwind requires retirement before operands can drop.
+        let copy_agent = self.copy_agent.take();
+        let Some(state) = self.state.as_ref() else {
             return INVALID_RUNTIME_STATE;
         };
-        let Some(symbol) = self
+        let assets = &state.assets;
+        let Some(symbol) = state
             .symbols
             .iter()
             .find(|symbol| symbol.name.strip_suffix(".kd").unwrap_or(&symbol.name) == name)
         else {
             return INVALID_ARGUMENT;
         };
-        if self.finished || work_items == 0 || args.len() > symbol.kernarg_size as usize {
+        if work_items == 0 || args.len() > symbol.kernarg_size as usize {
             return INVALID_ARGUMENT;
         }
         let Some(grid) = work_items.checked_add(63).map(|count| count & !63) else {
@@ -248,6 +296,19 @@ impl<D> Dispatch<D> {
         if error != SUCCESS {
             return error;
         }
+        let Some(dispatch_queue) = state.queue.as_ref() else {
+            return INVALID_RUNTIME_STATE;
+        };
+        // A cached queue can outlive a device reset without receiving a
+        // private callback. Refresh native loss before publishing and after
+        // incomplete waits, outside the HSA registry and signal borrows.
+        let check_queue = || {
+            assets.arguments.check().map_err(map_error)?;
+            dispatch_queue.check()
+        };
+        if let Err(status) = check_queue() {
+            return status;
+        }
         let Some(host) = assets.arguments.info().host_address else {
             return ERROR;
         };
@@ -257,23 +318,44 @@ impl<D> Dispatch<D> {
         unsafe {
             std::ptr::write_bytes(host as *mut u8, 0, symbol.kernarg_size as usize);
             std::ptr::copy_nonoverlapping(args.as_ptr(), host as *mut u8, args.len());
-            if signal::store(self.completion, 1, Ordering::Relaxed).is_none() {
+            if signal::store(state.completion, 1, Ordering::Relaxed).is_none() {
                 return INVALID_RUNTIME_STATE;
             }
-            let Some(queue) = self.queue else {
-                return INVALID_RUNTIME_STATE;
-            };
+            let queue = dispatch_queue.handle();
             let Some(index) = with_queue_index(queue.as_ptr(), QueueIndex::Write, |index| {
                 index.fetch_add(1, Ordering::Relaxed)
             }) else {
                 return INVALID_RUNTIME_STATE;
             };
+            let size = u64::from(queue.as_ref().size);
+            // Completion makes the arguments reusable. Check the consumer
+            // index as well before overwriting a slot on a long-lived queue.
+            loop {
+                let Some(read) = with_queue_index(queue.as_ptr(), QueueIndex::Read, |read| {
+                    read.load(Ordering::Acquire)
+                }) else {
+                    return INVALID_RUNTIME_STATE;
+                };
+                if index.wrapping_sub(read) < size {
+                    break;
+                }
+                let error = assets.error.load(Ordering::Acquire);
+                if error != SUCCESS {
+                    return error;
+                }
+                if self.stop.load(Ordering::Acquire) {
+                    return INVALID_RUNTIME_STATE;
+                }
+                if let Err(status) = check_queue() {
+                    return status;
+                }
+                std::thread::yield_now();
+            }
             let queue = queue.as_ref();
             let packet = queue
                 .base_address
                 .cast::<HsaKernelDispatchPacket>()
-                .add((index % u64::from(queue.size)) as usize);
-            // The previous completion has retired before this ring is reused.
+                .add((index % size) as usize);
             packet.write(HsaKernelDispatchPacket {
                 header: 1,
                 setup: 1,
@@ -289,7 +371,7 @@ impl<D> Dispatch<D> {
                 kernel_object: symbol.address,
                 kernarg_address: address as *mut c_void,
                 reserved2: 0,
-                completion_signal: self.completion,
+                completion_signal: state.completion,
             });
             // System fences order both the external operands and private args.
             (&*packet.cast::<AtomicU16>()).store(2 | (2 << 9) | (2 << 11), Ordering::Release);
@@ -311,30 +393,50 @@ impl<D> Dispatch<D> {
             if self.stop.load(Ordering::Acquire) {
                 return INVALID_RUNTIME_STATE;
             }
-            // A finite wait permits cancellation and queue-error observation.
+            // SAFETY: This dispatch exclusively owns the private interrupt
+            // signal until retirement. Require an actual acquire load of zero
+            // before reusing the queue. A missing slot cannot prove completion.
             let value = unsafe {
-                signal::wait::signal_wait(
-                    self.completion,
-                    SIGNAL_CONDITION_EQ,
-                    0,
-                    1_000_000,
-                    WAIT_STATE_BLOCKED,
-                    Ordering::Acquire,
-                )
+                signal::with_signal(state.completion, |slot| {
+                    signal::wait::signal_wait_open(
+                        slot,
+                        None,
+                        &self.stop,
+                        signal::wait::SignalWaitConfig {
+                            condition: SIGNAL_CONDITION_EQ,
+                            compare_value: 0,
+                            timeout_hint: 1_000_000,
+                            wait_state_hint: WAIT_STATE_BLOCKED,
+                            yielding_poll: false,
+                            order: Ordering::Acquire,
+                        },
+                    )
+                })
             };
-            if value == 0 {
-                return SUCCESS;
+            match value {
+                Some(0) => {
+                    self.copy_agent = copy_agent;
+                    return SUCCESS;
+                }
+                Some(_) => {
+                    if let Err(status) = check_queue() {
+                        return status;
+                    }
+                }
+                None => return INVALID_RUNTIME_STATE,
             }
         }
     }
 
     /// Stops the native queue before releasing any address it could still read.
-    #[allow(unsafe_code)]
     fn retire(&mut self, status: Status) -> DispatchResult {
-        self.finished = true;
-        let retired = self
-            .queue
-            .is_none_or(|queue| crate::queue::destroy(queue).is_ok());
+        let Some(state) = self.state.take() else {
+            return DispatchResult {
+                status: ERROR,
+                operands_may_be_live: true,
+            };
+        };
+        let retired = state.queue.is_none_or(|queue| queue.retire().is_ok());
         if !retired {
             self.health.quarantine();
             return DispatchResult {
@@ -342,19 +444,16 @@ impl<D> Dispatch<D> {
                 operands_may_be_live: true,
             };
         }
-        self.queue = None;
-        let signal_status = if self.completion.handle == 0 {
+        let signal_status = if state.completion.handle == 0 {
             SUCCESS
         } else {
-            match signal::destroy(self.completion) {
+            match signal::destroy(state.completion) {
                 Ok(()) => SUCCESS,
                 Err(status) => status,
             }
         };
-        self.completion.handle = 0;
-        if let Some(assets) = self.assets.take() {
-            drop(assets.into_inner());
-        }
+        drop(state.assets.into_inner());
+        drop(self.dependencies.take());
         DispatchResult {
             status: if status == SUCCESS {
                 signal_status
@@ -365,15 +464,45 @@ impl<D> Dispatch<D> {
         }
     }
 
-    /// Reports operation and cleanup status after checked native retirement.
+    /// Transfers completed resources without keeping admission open. A second
+    /// concurrent producer may already have filled this GPU's idle slot.
+    fn park_copy(&mut self) -> Option<()> {
+        let agent = self.copy_agent?;
+        let mut guard = lock().ok()?;
+        let runtime = guard.as_mut()?;
+        let index = runtime.agents.gpu_index(agent)?;
+        let slot = &mut runtime.agents.gpus[index].copy_dispatch;
+        if slot.is_some() {
+            return None;
+        }
+        self.state
+            .as_ref()?
+            .queue
+            .as_ref()?
+            .cache(&runtime.queue_state)?;
+        *slot = self.state.take();
+        Some(())
+    }
+
+    /// Reports completion after returning an idle copy queue or retiring it.
     pub(crate) fn finish(mut self, status: Status) -> DispatchResult {
+        if status == SUCCESS && self.park_copy().is_some() {
+            // A completed queue no longer accesses this operation's backing.
+            // In particular, idle queues never retain host staging allocations.
+            drop(self.dependencies.take());
+            return DispatchResult {
+                status: SUCCESS,
+                operands_may_be_live: false,
+            };
+        }
+        // Failed launches and surplus queues retire outside the registry lock.
         self.retire(status)
     }
 }
 
 impl<D> Drop for Dispatch<D> {
     fn drop(&mut self) {
-        if !self.finished {
+        if self.state.is_some() {
             let _ = self.retire(ERROR);
         }
     }
@@ -382,6 +511,18 @@ impl<D> Drop for Dispatch<D> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn private_queue_error_slot_survives_dispatch_moves() -> Result<(), Status> {
+        let slot = DispatchQueue::error_slot()?;
+        let callback = std::ptr::from_ref(&*slot);
+        let retained = RetainOnDrop::new(slot);
+        // SAFETY: The moved owner keeps the published atomic alive.
+        unsafe { &*callback }.store(ERROR, Ordering::Release);
+        assert_eq!(retained.into_inner().load(Ordering::Acquire), ERROR);
+        Ok(())
+    }
 
     /// Observable native backing used to inject a publication release proof.
     struct Backing(Arc<AtomicBool>);

@@ -166,7 +166,7 @@ public:
     std::lock_guard set_lock(cache.set_mutex(line_address));
     simdojo::CacheTag *tag = cache.cache_.allocate(line_address, vmid);
     cache.cache_.write_line(line_address, bytes.data(), 0, L2Cache::LINE_SIZE, vmid);
-    tag->cache_identity = cache_identity;
+    cache.set_tag_identity(*tag, cache_identity);
     tag->admission_generation = generation;
     tag->dirty = true;
     tag->coherence = simdojo::CoherenceState::MODIFIED;
@@ -10175,6 +10175,7 @@ TEST_F(KfdCdna5PeerBindingTest, ControlledRequesterVectorStoreRefreshesCachedPee
   }
   auto *endpoint = machine_->peer_memory_fabric();
   ASSERT_NE(endpoint, nullptr);
+  // All three payloads are nonzero. Stop on a stale reply too, before issuing another load.
   const auto read_vector = [&](uint32_t expected) {
     reader_wave->pc = code_va;
     units[0]->write_sgpr(reader_wave->sgpr_alloc().base + 4, static_cast<uint32_t>(address));
@@ -10183,7 +10184,7 @@ TEST_F(KfdCdna5PeerBindingTest, ControlledRequesterVectorStoreRefreshesCachedPee
     units[0]->write_vgpr(reader_wave->vgpr_alloc().base + 1, 0, 0);
     units[0]->step();
     for (int attempt = 0;
-         attempt < 32 && units[0]->read_vgpr(reader_wave->vgpr_alloc().base + 1, 0) != expected;
+         attempt < 32 && units[0]->read_vgpr(reader_wave->vgpr_alloc().base + 1, 0) == 0;
          ++attempt) {
       (void)engine_.step();
       units[0]->step();
@@ -10253,6 +10254,18 @@ TEST_F(KfdCdna5PeerBindingTest, ControlledRequesterVectorStoreRefreshesCachedPee
 
   read_vector(kAfter);
   EXPECT_EQ(endpoint->diagnostics().effects, before_store.effects + 2);
+
+  // Model a direct backing write protected by device-wide maintenance.
+  // After V$ and L2 miss, no IOD may return the previous peer value.
+  constexpr uint32_t kExternal = 0x42434445u;
+  {
+    auto lease = machine_->soc(0)->cache_coherence()->acquire_cache_maintenance(
+        rocjitsu::amdgpu::DeviceCacheOperation::WritebackInvalidate);
+    ASSERT_FALSE(lease.failed());
+    std::memcpy(backing.backing.data() + kOffset, &kExternal, sizeof(kExternal));
+  }
+  read_vector(kExternal);
+  EXPECT_EQ(endpoint->diagnostics().effects, before_store.effects + 3);
   process->unmap_pages(code_va, kBytes);
 }
 

@@ -102,6 +102,15 @@ struct rcclArchThresholds {
   // these replace symMinR2 / symMaxR2 / symMaxR2Graph for AllGather. 0 = no hierarchical window.
   size_t agHierSymMinR2;
   size_t agHierSymMaxR2;
+  // AllReduce only, eager R2, in elements per rank: symk runs up to
+  // max(symMaxR2[AllReduce], min(nRanks x this x the type size, arSymMaxR2MaxBytes)) on comms of at least
+  // arSymMaxR2MinRanks ranks, since the symk / Ring crossover grows with the comm and follows the element count.
+  // 0 = symMaxR2 alone. Graph capture keeps symMaxR2Graph, and RCCL_SYM_K_MAX_BYTES still wins over both.
+  size_t arSymMaxR2PerRankElems;
+  // Smallest comm the arSymMaxR2PerRankElems cap applies to; smaller comms keep symMaxR2. 0 = every comm.
+  int arSymMaxR2MinRanks;
+  // Ceiling on the arSymMaxR2PerRankElems cap. 0 = none.
+  size_t arSymMaxR2MaxBytes;
 
   // Rank-scaled tier caps, bytes per rank. On a comm of at least
   // rankScaledMinRanks ranks, a non-zero entry replaces the matching
@@ -213,6 +222,13 @@ struct rcclArchThresholds {
   // rsRingLL128MaxPerRank (2- and 4-byte types). 0 ranks = off.
   int rsSmallCommMaxRanks;
   size_t rsSmallCommRingLL128MaxPerRank;
+
+  // DDA ReduceScatter LL128 batched kernel from rankScaledMinRanks ranks: shards up to this per rank start at
+  // 128-thread blocks, widening to ddaRsLL128Threads once the grid is full. 0 = ddaRsLL128Threads.
+  size_t rsDdaLL128NarrowMaxPerRank;
+  // Past that window the same kernel packs more slices per block, up to a 512-thread block's worth, while that adds
+  // no pass through the slice loop. false = a slice a warp.
+  bool rsDdaLL128PackSlices;
 
   // Multi-node (nNodes > 1) AllReduce with 8 ranks per node runs Tree instead of Ring up to nRanks x this;
   // rcclUpdateCollectiveProtocol then picks the Tree protocol. 0 = keep the cost model's choice.

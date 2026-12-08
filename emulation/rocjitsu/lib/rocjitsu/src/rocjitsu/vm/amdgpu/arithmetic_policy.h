@@ -24,9 +24,9 @@ enum class ArithmeticSemantics : uint8_t {
   Compatibility = 7,
 };
 
-/// @brief Per-CU arithmetic policy; omission selects temporary Compatibility.
+/// @brief Per-CU arithmetic policy; omission selects Loose.
 struct ArithmeticPolicy {
-  ArithmeticSemantics semantics = ArithmeticSemantics::Compatibility;
+  ArithmeticSemantics semantics = ArithmeticSemantics::Loose;
 };
 
 /// @brief Parse an arithmetic semantics name, rejecting unknown or reserved modes.

@@ -43,12 +43,11 @@ parse_arithmetic_config(std::string_view semantics, util::DiagnosticEmitter emit
   return policy;
 }
 
-/// Decode policy, using Compatibility for omitted configuration/checkpoint fields.
+/// Decode policy, using Loose for omitted configuration/checkpoint fields.
 inline util::FailureOr<amdgpu::ArithmeticPolicy>
 arithmetic_from_fb(const fb::ArithmeticPolicyConfig *policy, util::DiagnosticEmitter emit_error) {
-  return parse_arithmetic_config(policy && policy->semantics() ? policy->semantics()->string_view()
-                                                               : "compatibility",
-                                 emit_error);
+  return parse_arithmetic_config(
+      policy && policy->semantics() ? policy->semantics()->string_view() : "loose", emit_error);
 }
 
 /// @brief Serialize the effective per-CU policy using its configuration name.
