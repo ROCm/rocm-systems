@@ -626,6 +626,17 @@ class GpuAgent : public GpuAgentInt {
   core::Queue* CreateInterceptibleQueue(void (*callback)(hsa_status_t status, hsa_queue_t* source, void* data),
                                         void* data, bool metadata_prefetch, const uint32_t size);
 
+  // @brief Return queues_[QueuePCSampling] to its uncreated state, destroying the queue
+  // if one exists and rearming the lazy constructor so the next PM4 drain recreates an
+  // identical max-priority queue. Used both to arm the slot at init and to release it
+  // when the last PC sampling session is destroyed.
+  void ResetPcSamplingQueue();
+
+  // @brief Rearm pcs_blit_'s lazy constructor to build a fresh blit kernel on
+  // queues_[QueuePCSampling] on next use. Used both to arm the slot at init and to
+  // rebuild it after ResetPcSamplingQueue() replaces the underlying queue.
+  void ResetPcsBlit();
+
   // @brief Create SDMA blit object.
   //
   // @retval NULL if SDMA blit creation and initialization failed.
