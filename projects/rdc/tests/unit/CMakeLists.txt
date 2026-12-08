@@ -196,6 +196,7 @@ if(TARGET rdc_client)
             ${PROTOB_OUT_DIR}
             ${AMD_SMI_INCLUDE_DIR}
     )
+    target_compile_definitions(rdc_server_replies_tests PRIVATE ${RDC_VERSION_DEFINITIONS})
     if(
         CMAKE_CXX_COMPILER_ID STREQUAL "Clang"
         AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 18.0.0
@@ -891,3 +892,15 @@ install(
     DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/${RDC}/rdctst_tests
     COMPONENT ${TESTS_COMPONENT}
 )
+
+# rdci -v and rdcd -v print the project version, which comes from CMakeLists.txt.
+string(REPLACE "." "\\." RDC_VERSION_REGEX "${PROJECT_VERSION}")
+foreach(tool rdci rdcd)
+    if(TARGET ${tool})
+        add_test(NAME ${tool}_version COMMAND ${tool} -v)
+        set_tests_properties(
+            ${tool}_version
+            PROPERTIES PASS_REGULAR_EXPRESSION " : ${RDC_VERSION_REGEX}[+\n]"
+        )
+    endif()
+endforeach()

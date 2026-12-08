@@ -166,6 +166,12 @@ set(CMAKE_INSTALL_MESSAGE LAZY)
 
 # this must go after some CMAKE_* variables
 project(${RDC} VERSION "${VERSION_STRING}" HOMEPAGE_URL "https://github.com/RadeonOpenCompute/rdc")
+# rdci -v and rdcd -v print this version.
+set(RDC_VERSION_DEFINITIONS
+    RDC_VERSION_MAJOR=${PROJECT_VERSION_MAJOR}
+    RDC_VERSION_MINOR=${PROJECT_VERSION_MINOR}
+    RDC_VERSION_PATCH=${PROJECT_VERSION_PATCH}
+)
 
 # Include CMAKE_INSTALL_* variables
 # this must go after project()
