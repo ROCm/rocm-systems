@@ -432,6 +432,72 @@ HIP_TEST_CASE(Unit_hipGraphAddKernelNode_moduleLoadKernelFn_streamCapture) {
 
 
 /**
+ * Test Description
+ * ------------------------
+ * - Capture a kernel of a module that is loaded on device 1 only, into a stream of device 1,
+ *   while device 0 is the current device. The kernel node must take its kernel arguments from
+ *   the stream's device, and the graph must run.
+ * Test source
+ * ------------------------
+ * - catch/unit/graph/hipGraphAddKernelNode.cc
+ * Test requirements
+ * ------------------------
+ * - Two GPUs
+ * - HIP_VERSION >= 5.6
+ */
+HIP_TEST_CASE(Unit_hipGraphAddKernelNode_moduleLoadKernelFn_streamOfOtherDevice) {
+  int numDevices = 0;
+  HIP_CHECK(hipGetDeviceCount(&numDevices));
+  if (numDevices < 2) {
+    HIP_SKIP_TEST(HipTest::SkipReason::kFewerThanTwoGpus);
+  }
+  constexpr int kThreads = 64;
+  constexpr size_t kBytes = sizeof(int) * kThreads;
+
+  HIP_CHECK(hipSetDevice(1));
+  hipModule_t Module;
+  hipFunction_t Function;
+  HIPCHECK(hipModuleLoad(&Module, CODEOBJ_FILE));
+  HIPCHECK(hipModuleGetFunction(&Function, Module, KERNEL_NAME));
+  int *A_d, *B_d, *C_d;
+  HIP_CHECK(hipMalloc(&A_d, kBytes));
+  HIP_CHECK(hipMalloc(&B_d, kBytes));
+  HIP_CHECK(hipMalloc(&C_d, kBytes));
+  std::vector<int> ones(kThreads, 1), result(kThreads, 0);
+  HIP_CHECK(hipMemcpy(A_d, ones.data(), kBytes, hipMemcpyHostToDevice));
+  HIP_CHECK(hipMemcpy(B_d, ones.data(), kBytes, hipMemcpyHostToDevice));
+  HIP_CHECK(hipMemset(C_d, 0, kBytes));
+  hipStream_t stream;
+  HIP_CHECK(hipStreamCreate(&stream));
+
+  HIP_CHECK(hipSetDevice(0));
+  hipGraph_t graph;
+  void* kernelArgs[] = {&A_d, &B_d, &C_d};
+  HIP_CHECK(hipStreamBeginCapture(stream, hipStreamCaptureModeRelaxed));
+  HIP_CHECK(hipModuleLaunchKernel(Function, 1, 1, 1, kThreads, 1, 1, 0, stream, kernelArgs,
+                                  nullptr));
+  HIP_CHECK(hipStreamEndCapture(stream, &graph));
+  hipGraphExec_t exec;
+  HIP_CHECK(hipGraphInstantiate(&exec, graph, nullptr, nullptr, 0));
+  HIP_CHECK(hipGraphLaunch(exec, stream));
+  HIP_CHECK(hipStreamSynchronize(stream));
+
+  HIP_CHECK(hipSetDevice(1));
+  HIP_CHECK(hipMemcpy(result.data(), C_d, kBytes, hipMemcpyDeviceToHost));
+  for (int i = 0; i < kThreads; ++i) {
+    REQUIRE(result[i] == 2);
+  }
+  HIP_CHECK(hipGraphExecDestroy(exec));
+  HIP_CHECK(hipGraphDestroy(graph));
+  HIP_CHECK(hipStreamDestroy(stream));
+  HIP_CHECK(hipFree(A_d));
+  HIP_CHECK(hipFree(B_d));
+  HIP_CHECK(hipFree(C_d));
+  HIPCHECK(hipModuleUnload(Module));
+  HIP_CHECK(hipSetDevice(0));
+}
+
+/**
  * End doxygen group GraphTest.
  * @}
  */
