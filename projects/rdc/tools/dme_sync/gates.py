@@ -159,7 +159,7 @@ DANGEROUS_BASE_FUNCTIONS = {
         "write_log_locked",
         "armed",
     },
-    "test": {"run_fake", "with_armed_fake"},
+    "test": {"run_fake", "with_armed_fake", "TestBody"},  # TestBody: Counters tests call unlink()
     "fetcher": set(),
 }
 

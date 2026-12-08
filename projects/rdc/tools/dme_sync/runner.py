@@ -52,6 +52,26 @@ def unit_test_sources(rdc: Path) -> list[str]:
     return out
 
 
+def unit_test_link_options(rdc: Path) -> list[str] | None:
+    """The target_link_options of rdc_field_values_tests in tests/unit/CMakeLists.txt as g++
+    options, or None if one is not a "LINKER:--wrap=<function>" (the only form this reads)."""
+    try:
+        text = (rdc / UNIT_TEST_CMAKE).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    text = re.sub(r"#[^\n]*", "", text)
+    out = []
+    for m in re.finditer(r"target_link_options\(\s*rdc_field_values_tests\s+([^)]*)\)", text):
+        for word in m.group(1).split():
+            if word in ("PRIVATE", "PUBLIC", "INTERFACE"):
+                continue
+            wrap = re.fullmatch(r'"?LINKER:--wrap=([A-Za-z_]\w*)"?', word)
+            if not wrap or word.startswith('"') != word.endswith('"'):
+                return None
+            out.append(f"-Wl,--wrap={wrap.group(1)}")
+    return out
+
+
 def added_ranges(base: str, head: str) -> list[tuple[int, int]]:
     """1-based inclusive head line ranges the agent wrote (the gates' view of the diff)."""
     out: list[tuple[int, int]] = []
@@ -379,6 +399,12 @@ class Runner:
         sources = unit_test_sources(rdc)
         if "tests/unit/test_field_values.cc" not in sources:
             return False, f"{UNIT_TEST_CMAKE} lists no sources for rdc_field_values_tests"
+        link_options = unit_test_link_options(rdc)
+        if link_options is None:
+            return False, (
+                f"{UNIT_TEST_CMAKE} gives rdc_field_values_tests a link option "
+                "unit_test_link_options() does not read"
+            )
         steps = [
             ["mkdir", "-p", "gate_bin"],
             [
@@ -421,6 +447,7 @@ class Runner:
                 "-lrdc_bootstrap",
                 *GTEST_LIBS,
                 "-Wl,-rpath,$ORIGIN",
+                *link_options,
             ],
         ]
         log = ""
@@ -570,8 +597,9 @@ TEST(DmeSyncCanary, FileKnobsAreRejected) {
                 raise c.StepError(
                     "the field-value tests do not build on the base ("
                     + c.sanitize(gates.first_errors(log), 200)
-                    + "); if tests/unit/CMakeLists.txt lists their sources in a form "
-                    "unit_test_sources() does not read, update it in dme_sync/runner.py"
+                    + "); if tests/unit/CMakeLists.txt lists their sources or link options in a "
+                    "form unit_test_sources() or unit_test_link_options() does not read, update "
+                    "it in dme_sync/runner.py"
                 )
             rc, out, timed_out = self.exec(
                 ["./gate_bin/rdc_field_values_tests", "--gtest_filter=DmeSyncCanary.*"],

@@ -350,9 +350,15 @@ def restore_field(original: Path, sandbox: Path, root: Path, slug: str) -> dict:
     cl = root / CHANGELOG
     text = cl.read_text()
     first = text.index("\n## RDC ")
-    changed = text.index("### Changed", first)
-    entry = f"### Added\n\n- Added the `{f['name']}` field, which reports the DME metric `{f['dme']}`.\n\n"
-    cl.write_text(text[:changed] + entry + text[changed:])
+    nxt = text.find("\n## RDC ", first + 1)
+    entry = f"- Added the `{f['name']}` field, which reports the DME metric `{f['dme']}`.\n\n"
+    added = text.find("\n### Added\n\n", first, nxt if nxt != -1 else len(text))
+    if added != -1:
+        at = added + len("\n### Added\n\n")
+    else:
+        at = text.index("### Changed", first)
+        entry = "### Added\n\n" + entry
+    cl.write_text(text[:at] + entry + text[at:])
     return {
         "metrics": [
             {
