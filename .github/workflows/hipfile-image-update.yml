@@ -1,4 +1,4 @@
-name: update_CI_image
+name: "hipFile CI image update"
 run-name: Update latest hipFile CI image
 
 env:

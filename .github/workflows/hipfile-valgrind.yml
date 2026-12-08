@@ -1,4 +1,4 @@
-name: hipfile-valgrind
+name: "hipFile valgrind"
 run-name: Run hipFile's unit tests under valgrind's memcheck
 
 # Runs the unit tests under valgrind's memcheck, which finds reads of
