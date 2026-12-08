@@ -221,6 +221,9 @@ protected:
     std::vector<uint8_t> h_dstInit(dstTotal, kAsyncSentinel);
     DeviceBuffer<uint8_t> d_dst(dstTotal);
     d_dst.copyFrom(h_dstInit);
+    // soff and doff are offsets from 512B boundaries, which pick the load frame and the head.
+    ASSERT_EQ(reinterpret_cast<uintptr_t>(d_src.ptr) % 512, 0u);
+    ASSERT_EQ(reinterpret_cast<uintptr_t>(d_dst.ptr) % 512, 0u);
 
     uint8_t* dstPtr = d_dst.ptr + copyStart;
     const uint8_t* srcPtr = d_src.ptr + c.soff;
@@ -279,14 +282,19 @@ INSTANTIATE_TEST_SUITE_P(
 
 // Every load frame of the pipeline at every window tier, on one warp so that the window is the whole budget. With
 // doff 0 the dst sits 128 bytes past a 512B boundary, so after the head the source is t0 = (soff - 128) % 512
-// bytes past one: soff 128 gives the Slot frame, 0 Ring, 4 Ring4 and 5 Shift. Each window is run with a copy that
+// bytes past one, and t0 % 16 = soff % 16: soff 128 gives the Slot frame, 0 Ring, 4/8/12 Ring4 and the rest Shift.
+// Shift's realign reads from word r / 4 of each lane, so one r per word covers its LDS reads; r 15 reads all of the
+// next lane group, and for a window's last slot all of the 16-byte end pad. Each window is run with a copy that
 // fits in it, one whose bulk ends exactly on a slot boundary, and one with an odd tail.
 std::vector<AsyncBlockCase> frameTierCases() {
   struct Frame {
     const char* name;
     int soff;
   };
-  const Frame frames[] = {{"slot", 128}, {"ring", 0}, {"ring4", 4}, {"shift", 5}};
+  const Frame frames[] = {{"slot", 128},
+                          {"ring", 0},
+                          {"ring4", 4},     {"ring4_r8", 8},  {"ring4_r12", 12},
+                          {"shift_r1", 1},  {"shift", 5},     {"shift_r10", 10}, {"shift_r15", 15}};
   const size_t windows[] = {512, 1024, 2048, 3072, 4096, 6144, 8192, 12288, 16384, 24576, 32768, 49152, 65536};
   std::vector<AsyncBlockCase> v;
   for (const Frame& f : frames) {

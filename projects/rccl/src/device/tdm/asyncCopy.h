@@ -115,8 +115,9 @@ using __rccl_int32x4 = int32_t __attribute__((__vector_size__(16)));
 using __rccl_int32x8 = int32_t __attribute__((__vector_size__(32)));
 
 // The builtins take an immediate byte offset that is folded into the memory instruction, so it must be a
-// compile-time constant.  We always pass a zero immediate and instead apply the per-lane offset directly to
-// the src/dst pointers, which lets every lane target a different chunk of the transfer.
+// compile-time constant.  The per-lane offset is applied to the src/dst pointers instead, which lets every lane
+// target a different chunk of the transfer; the immediate is zero except within an unrolled run, where it carries
+// each instruction's offset from the run's start (see asyncCopyB128).
 namespace {
 constexpr int32_t ZERO_OFFSET = 0;
 }
@@ -569,16 +570,18 @@ __device__ inline void issueSpan(const uint8_t* g, uint8_t* l, uint32_t len, uin
   issueChunk<DIR, cp>(g, l, len, lane);
 }
 
-// Load-leg layouts of the pipeline (see pipelineStage).
+// Load-leg layouts of the pipeline (see pipelineCore). t0 is how far the source sits past a 512B boundary where the
+// destination sits on one. The three source-aligned frames load whole aligned 512B source blocks; they differ in
+// t0 % 16, which decides how the LDS image lines up with the slots.
 enum class LoadFrame {
-  Slot, // each chunk loads exactly its own slot
-  Ring, // source-aligned, t0 a nonzero multiple of 16: lanes stay 16B aligned in LDS
+  Slot, // any t0: each chunk loads exactly its own slot
+  Ring, // source-aligned, t0 % 16 == 0 (t0 != 0): lanes stay 16B aligned in LDS
   Ring4, // source-aligned, t0 % 16 in {4, 8, 12}: lanes are offset in LDS, one of them straddles each seam
   Shift, // source-aligned, t0 % 4 != 0: lanes stay 16B aligned in LDS, each slot is realigned before its store
 };
 
-// How far before its slot a chunk's LDS image starts in a ring frame: t0, or for Shift t0 rounded down to 16, which
-// leaves the image t0 % 16 bytes PAST the destination frame.
+// How far before its slot a chunk's LDS image starts in a source-aligned frame: t0, or for Shift t0 rounded down to
+// 16, which leaves the image t0 % 16 bytes PAST the destination frame.
 template <LoadFrame F>
 __device__ inline uint32_t ldsLead(uint32_t t0) {
   return F == LoadFrame::Shift ? (t0 & ~(async_detail::BYTES_PER_LANE_B128 - 1)) : t0;
@@ -628,7 +631,7 @@ __device__ inline void realignSlot(uint8_t* win, uint32_t slot, uint32_t t0) {
 // Load leg of pipeline chunk c into `slot` of the window, from per-lane pointers `g` (the chunk's source) and `win`
 // (the window base). In the Slot frame a chunk is U full-warp instructions into its own slot.
 //
-// In the Ring frames the source sits `t0` bytes past a 512B boundary and the load leg runs in the SOURCE's aligned
+// In the source-aligned frames the source sits `t0` bytes past a 512B boundary and the load leg runs in its aligned
 // frame instead: chunk c's U instructions cover the 512B-aligned source blocks starting t0 bytes before the chunk
 // (`g` is that aligned address), so their LDS image starts t0 bytes before the slot -- the tail of the previous
 // slot, or for slot 0 of the window's last slot, the one lane group that wraps around. Every global access of both
@@ -697,11 +700,11 @@ __device__ inline void loadPartial(const uint8_t* g, uint8_t* win, uint32_t slot
 
 // Stage [0, bytes) to `d` through this warp's LDS window `win` as a software pipeline. `d` and `win` are PER-LANE
 // pointers (lane * 16 already added) and 16-byte aligned; `bytes` is a nonzero multiple of 16. `s` is the
-// per-lane source, moved back by `t0` to its aligned frame when SHIFT (see loadFull).
+// per-lane source, in the source-aligned frames moved back by `t0` to the 512B boundary below it (see loadFull).
 //
 // The LDS image follows the DESTINATION's alignment, so every store-from-LDS is aligned on both its global and its
-// LDS side -- the combination the hardware is most sensitive to. The load leg reads the source at whatever
-// alignment it has; when src and dst agree mod 16 it is shifted so every load is 512B aligned too.
+// LDS side -- the combination the hardware is most sensitive to. In the Slot frame the load leg reads the source at
+// whatever alignment it has; in the source-aligned frames every load is 512B aligned too.
 //
 // The window is cut into S slots of B = U * 512 bytes, and chunk c of the range cycles through slot c % S. The
 // chunks go P at a time: each phase stores the chunks loaded so far and loads the next P, so a phase's loads and
@@ -709,8 +712,8 @@ __device__ inline void loadPartial(const uint8_t* g, uint8_t* win, uint32_t slot
 // among stores but not relative to each other, so a partial wait only proves an op complete if that many ops of
 // its own kind follow it -- and while the other kind is in flight it has to drain anyway. Each phase therefore
 // starts with a full drain, which settles both dependencies:
-//   * RAW: a phase stores chunks loaded in earlier phases. In the ring frames a chunk's last t0 bytes come from
-//     the next chunk's load, so each phase holds back its last loaded chunk (L = 1) until the next;
+//   * RAW: a phase stores chunks loaded in earlier phases. In the source-aligned frames a chunk's last t0 bytes come
+//     from the next chunk's load, so each phase holds back its last loaded chunk (L = 1) until the next;
 //   * WAR: a phase loads into slots whose previous chunks were stored in earlier phases, since 2P + L <= S.
 //
 // Returns with the final stores still in flight; the caller drains with asyncWait<0>().
@@ -853,8 +856,60 @@ __device__ __forceinline__ void wholeStage(const uint8_t* s, uint8_t* d, uint8_t
   issueSpan<AsyncDir::Store, cp>(d + pos, win + pos, bytes, lane);
 }
 
-// Slot geometry by window size, at least 2KB (Ring: 4KB, Ring4 and Shift: 7.5KB after their padding). The ring frames
-// hold one chunk back per phase, so they favor more, smaller slots.
+// A slot geometry of the pipeline: S slots of U full-warp instructions, which take BYTES of a warp's window.
+template <uint32_t U_, uint32_t S_>
+struct Tier {
+  static constexpr uint32_t U = U_, S = S_, BYTES = U_ * S_ * async_detail::WARP_BYTES_B128;
+};
+template <typename... T>
+struct Tiers {};
+
+// Each frame's tiers, largest first: the pipeline runs the first one the window holds. The source-aligned frames hold
+// one chunk back per phase, so they favor more, smaller slots. Each frame's last tier is also its smallest window
+// (MIN_WINDOW): below it plain slots win, since with only 512B slots, waiting for the next load (and Shift's realign)
+// leaves too little in flight.
+//
+// Ring4 and Shift pad their windows, so they use 15 slots: a power-of-two window less its padding loses only one.
+template <LoadFrame F>
+struct FrameTiers {
+  using type = Tiers<Tier<8, 15>, Tier<4, 15>, Tier<2, 15>, Tier<1, 15>>;
+};
+// Tiers at 1.5x each power of two, so that a window of LDS / 8 warps from an uneven budget isn't a third idle.
+template <>
+struct FrameTiers<LoadFrame::Slot> {
+  using type = Tiers<Tier<8, 16>, Tier<8, 12>, Tier<4, 16>, Tier<4, 12>, Tier<4, 8>, Tier<4, 6>, Tier<4, 4>, Tier<2, 6>,
+                     Tier<2, 4>, Tier<1, 6>, Tier<1, 4>>;
+};
+template <>
+struct FrameTiers<LoadFrame::Ring> {
+  using type = Tiers<Tier<8, 16>, Tier<4, 16>, Tier<2, 16>, Tier<1, 16>, Tier<1, 8>>;
+};
+
+template <typename T, typename... Rest>
+constexpr uint32_t lastTierBytes(Tiers<T, Rest...>) {
+  if constexpr (sizeof...(Rest) == 0) return T::BYTES;
+  else return lastTierBytes(Tiers<Rest...>{});
+}
+template <typename T, typename... Rest>
+constexpr bool descending(Tiers<T, Rest...>) {
+  if constexpr (sizeof...(Rest) == 0) return true;
+  else return ((T::BYTES > Rest::BYTES) && ...) && descending(Tiers<Rest...>{});
+}
+// The smallest window (after its padding) that pipelinedStage hands frame F, so the window holds every tier F runs.
+template <LoadFrame F>
+constexpr uint32_t MIN_WINDOW = lastTierBytes(typename FrameTiers<F>::type{});
+
+// pipelineStage with the first of the tiers that the window holds, or the last.
+template <CachePolicy cp, LoadFrame F, typename T, typename... Rest>
+__device__ __forceinline__ void pipelineTier(Tiers<T, Rest...>, const uint8_t* s, uint8_t* d, uint8_t* win,
+                                             size_t bytes, uint32_t window, uint32_t lane, uint32_t t0) {
+  if constexpr (sizeof...(Rest) != 0) {
+    if (window < T::BYTES) return pipelineTier<cp, F>(Tiers<Rest...>{}, s, d, win, bytes, window, lane, t0);
+  }
+  pipelineStage<cp, T::U, T::S, F>(s, d, win, bytes, lane, t0);
+}
+
+// The pipeline at the slot geometry the window holds (see FrameTiers).
 //
 // Out of line: the tiers are up to ~85KB of code per frame, and inlined they scatter the setup and wholeStage paths
 // across it, which costs ~1.5us of instruction fetch on a cold launch. Everything above this (down to the public entry
@@ -866,35 +921,12 @@ __device__ __forceinline__ void wholeStage(const uint8_t* s, uint8_t* d, uint8_t
 template <CachePolicy cp, LoadFrame F>
 __device__ __attribute__((noinline)) void pipelineByWindow(const uint8_t* s, uint8_t* d, uint8_t* win, size_t bytes,
                                                            uint32_t window, uint32_t lane, uint32_t t0) {
+  static_assert(descending(typename FrameTiers<F>::type{}), "a tier listed after a smaller one never runs");
   // Arguments arrive in VGPRs; restore their uniformity so the tier choice and the counts stay scalar.
   bytes = async_detail::uniform(static_cast<uint64_t>(bytes));
   window = async_detail::uniform(window);
   t0 = async_detail::uniform(t0);
-  if constexpr (F == LoadFrame::Slot) {
-    // Tiers at 1.5x each power of two, so that a window of LDS / 8 warps from an uneven budget isn't a third idle.
-    if (window >= 65536) pipelineStage<cp, 8, 16, F>(s, d, win, bytes, lane, t0);
-    else if (window >= 49152) pipelineStage<cp, 8, 12, F>(s, d, win, bytes, lane, t0);
-    else if (window >= 32768) pipelineStage<cp, 4, 16, F>(s, d, win, bytes, lane, t0);
-    else if (window >= 24576) pipelineStage<cp, 4, 12, F>(s, d, win, bytes, lane, t0);
-    else if (window >= 16384) pipelineStage<cp, 4, 8, F>(s, d, win, bytes, lane, t0);
-    else if (window >= 12288) pipelineStage<cp, 4, 6, F>(s, d, win, bytes, lane, t0);
-    else if (window >= 8192) pipelineStage<cp, 4, 4, F>(s, d, win, bytes, lane, t0);
-    else if (window >= 6144) pipelineStage<cp, 2, 6, F>(s, d, win, bytes, lane, t0);
-    else if (window >= 4096) pipelineStage<cp, 2, 4, F>(s, d, win, bytes, lane, t0);
-    else if (window >= 3072) pipelineStage<cp, 1, 6, F>(s, d, win, bytes, lane, t0);
-    else pipelineStage<cp, 1, 4, F>(s, d, win, bytes, lane, t0);
-  } else if constexpr (F == LoadFrame::Ring) {
-    if (window >= 65536) pipelineStage<cp, 8, 16, F>(s, d, win, bytes, lane, t0);
-    else if (window >= 32768) pipelineStage<cp, 4, 16, F>(s, d, win, bytes, lane, t0);
-    else if (window >= 16384) pipelineStage<cp, 2, 16, F>(s, d, win, bytes, lane, t0);
-    else if (window >= 8192) pipelineStage<cp, 1, 16, F>(s, d, win, bytes, lane, t0);
-    else pipelineStage<cp, 1, 8, F>(s, d, win, bytes, lane, t0);
-  } else { // padded windows: 15 slots, so a power-of-two window less its padding loses only one
-    if (window >= 15 * 4096) pipelineStage<cp, 8, 15, F>(s, d, win, bytes, lane, t0);
-    else if (window >= 15 * 2048) pipelineStage<cp, 4, 15, F>(s, d, win, bytes, lane, t0);
-    else if (window >= 15 * 1024) pipelineStage<cp, 2, 15, F>(s, d, win, bytes, lane, t0);
-    else pipelineStage<cp, 1, 15, F>(s, d, win, bytes, lane, t0);
-  }
+  pipelineTier<cp, F>(typename FrameTiers<F>::type{}, s, d, win, bytes, window, lane, t0);
 }
 
 // Pick the load-leg mode and slot geometry for a `window`-byte LDS buffer and run the pipeline. `d` and `win`
@@ -912,21 +944,20 @@ __device__ __forceinline__ void pipelinedStage(const uint8_t* s, uint8_t* d, uin
     wholeStage<cp>(s, d, win, static_cast<uint32_t>(bytes), lane, t0);
     return;
   }
-  if (window < 1024) {
+  using Pair = Tier<1, 2>; // the smallest pipeline
+  if (window < Pair::BYTES) {
     serialStage<cp>(s + laneByte, d + laneByte, win + laneByte, bytes, window, lane);
-  } else if (window < 2048) {
-    pipelineStage<cp, 1, 2, LoadFrame::Slot>(s + laneByte, d + laneByte, win + laneByte, bytes, lane, 0);
+  } else if (window < MIN_WINDOW<LoadFrame::Slot>) {
+    pipelineStage<cp, Pair::U, Pair::S, LoadFrame::Slot>(s + laneByte, d + laneByte, win + laneByte, bytes, lane, 0);
   } else {
     constexpr uint32_t PAD = BYTES_PER_LANE_B128;
-    // Below these windows the source-aligned frames lose to plain slots: with only 512B slots, waiting for the next
-    // load (and Shift's realign) leaves too little in flight.
-    constexpr uint32_t RING_MIN = 8 * 512, SHIFT_MIN = 15 * 512 + PAD, RING4_MIN = 15 * 512 + 2 * PAD;
-    if (t0 != 0 && (t0 & (BYTES_PER_LANE_B128 - 1)) == 0 && window >= RING_MIN) {
+    if (t0 != 0 && (t0 & (BYTES_PER_LANE_B128 - 1)) == 0 && window >= MIN_WINDOW<LoadFrame::Ring>) {
       pipelineByWindow<cp, LoadFrame::Ring>(s - t0 + laneByte, d + laneByte, win + laneByte, bytes, window, lane, t0);
-    } else if ((t0 & 3) != 0 && window >= SHIFT_MIN) {
+    } else if ((t0 & 3) != 0 && window >= MIN_WINDOW<LoadFrame::Shift> + PAD) {
       pipelineByWindow<cp, LoadFrame::Shift>(s - t0 + laneByte, d + laneByte, win + laneByte, bytes, window - PAD, lane,
                                              t0);
-    } else if ((t0 & 3) == 0 && (t0 & (BYTES_PER_LANE_B128 - 1)) != 0 && window >= RING4_MIN) {
+    } else if ((t0 & 3) == 0 && (t0 & (BYTES_PER_LANE_B128 - 1)) != 0 &&
+               window >= MIN_WINDOW<LoadFrame::Ring4> + 2 * PAD) {
       pipelineByWindow<cp, LoadFrame::Ring4>(s - t0 + laneByte, d + laneByte, win + PAD + laneByte, bytes,
                                              window - 2 * PAD, lane, t0);
     } else {
@@ -1036,7 +1067,7 @@ __device__ inline void withHeadWidth(uint32_t log2W, F&& f) {
 // LAYOUT OF A COPY
 //   [ head (registers) ][ ---- dst-aligned bulk (async pipeline per warp) ---- ][ residual < 16B (registers) ]
 //   * The LDS image follows the destination: misaligned async stores cost far more than misaligned loads, and
-//     when src and dst agree mod 4 the pipeline's ring-framed load leg keeps the loads 512B aligned as well.
+//     when the window is large enough the pipeline's source-aligned load frames keep the loads 512B aligned as well.
 //   * `head` brings the DESTINATION up to an ANCHOR_GRAIN boundary. It is < 512 bytes, so the team's first warp
 //     copies it through registers: its loads are issued before that warp's pipeline starts and its stores after
 //     the pipeline is primed, so it adds no latency and stays off ASYNCcnt.
