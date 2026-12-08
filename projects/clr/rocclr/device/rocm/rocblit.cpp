@@ -3080,6 +3080,8 @@ struct CopyBufferBatchDescriptor {
 bool KernelBlitManager::useShaderCopyBufferPath(const Memory& srcMemory, const Memory& dstMemory,
                                                 size_t size, amd::CopyMetadata copyMetadata,
                                                 bool* useLimitedP2pBlitWg) const {
+  // For non-imported peer-to-peer copies, BatchCopyMerger::onSdma (hip_memory.cpp) mirrors this rule;
+  // keep them in sync.
   // Imported (VMM/IPC) memory can be reached through another device's view, and a local view can
   // map a peer's pages, so compare the physical owners. Other memory keeps the view comparison:
   // host-backed allocations are owned by the CPU agent, which would make every host copy P2P.
@@ -3538,21 +3540,22 @@ bool KernelBlitManager::copyBufferBatch(const std::vector<amd::BatchCopyOp>& cop
     }
   }
 
-  // Dispatches the shader copies, one dispatch per copy size.
+  // Dispatches the shader copies, one dispatch per power-of-two size class: merged ops have many
+  // distinct sizes.
   const auto dispatchShaderCopies = [&]() {
     std::map<size_t, std::vector<amd::BatchCopyOp>, std::greater<size_t>> d2d_copy_ops_by_size;
     {
-      // Count per size first so each group is allocated once instead of regrown.
+      // Count per class first so each group is allocated once instead of regrown.
       std::map<size_t, size_t, std::greater<size_t>> size_counts;
       for (const auto& op : d2dCopyOps) {
-        ++size_counts[op.size];
+        ++size_counts[amd::log2(op.size)];
       }
       for (const auto& [size, n] : size_counts) {
         d2d_copy_ops_by_size[size].reserve(n);
       }
     }
     for (const auto& op : d2dCopyOps) {
-      d2d_copy_ops_by_size[op.size].push_back(op);
+      d2d_copy_ops_by_size[amd::log2(op.size)].push_back(op);
     }
     for (const auto& copy_ops_by_size_entry : d2d_copy_ops_by_size) {
       if (!ShaderCopyBufferBatch(copy_ops_by_size_entry.second)) {
