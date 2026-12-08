@@ -4,7 +4,7 @@
 """
 Sample mixed PyTorch + Triton workload for rocprof-compute --trace-ml-api.
 
-    rocprof-compute profile --experimental --trace-ml-api --no-roof \
+    rocprof-compute profile --experimental --trace-ml-api \
         -n torch_triton_net -- python3 ./torch_triton_net.py
 """
 

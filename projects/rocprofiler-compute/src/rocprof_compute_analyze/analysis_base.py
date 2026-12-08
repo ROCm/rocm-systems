@@ -224,29 +224,25 @@ class OmniAnalyze_Base:
             sysinfo_path = path_info[0]
             if sysinfo_path:
                 w.sys_info = pd.read_csv(f"{sysinfo_path}/sysinfo.csv")
-                if not getattr(args, "no_roof", False):
-                    # Validate roofline CSV before loading
+                # Validate roofline CSV before loading
+                is_valid, error_msg = validate_roofline_csv(sysinfo_path)
 
-                    is_valid, error_msg = validate_roofline_csv(sysinfo_path)
-
-                    if is_valid:
-                        try:
-                            roofline_df = pd.read_csv(f"{sysinfo_path}/roofline.csv")
-                            w.roofline_peaks = roofline_df
-                        except Exception as e:
-                            console_error(
-                                "roofline",
-                                f"Failed to load roofline.csv: {e}",
-                                exit=False,
-                            )
-                            w.roofline_peaks = pd.DataFrame()
-                    else:
-                        console_log(
+                if is_valid:
+                    try:
+                        roofline_df = pd.read_csv(f"{sysinfo_path}/roofline.csv")
+                        w.roofline_peaks = roofline_df
+                    except Exception as e:
+                        console_error(
                             "roofline",
-                            f"Roofline analysis skipped: {error_msg}",
+                            f"Failed to load roofline.csv: {e}",
+                            exit=False,
                         )
                         w.roofline_peaks = pd.DataFrame()
                 else:
+                    console_log(
+                        "roofline",
+                        f"Roofline analysis skipped: {error_msg}",
+                    )
                     w.roofline_peaks = pd.DataFrame()
 
                 arch = w.sys_info.iloc[0]["gpu_arch"]

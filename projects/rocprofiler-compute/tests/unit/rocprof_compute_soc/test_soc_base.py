@@ -603,7 +603,6 @@ def test_post_profiling_roofline_gating(
     args = soc.get_args()
     args.device = 0
     args.filter_blocks = filter_blocks
-    args.no_roof = False
     args.output_directory = str(tmp_path)
     mock_benchmark = MagicMock()
     monkeypatch.setattr(

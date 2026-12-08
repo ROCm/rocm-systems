@@ -299,32 +299,6 @@ def test_bench_only_mutual_exclusion(
     common.clean_output_dir(config["cleanup"], workload_dir)
 
 
-@pytest.mark.roofline_bench
-def test_bench_only_no_roof_mutual_exclusion(
-    binary_handler_profile_rocprof_compute, soc
-):
-    """
-    --roofline-bench-only must be rejected when combined with --no-roof, since the
-    option explicitly disables the roofline microbenchmark we are trying to run.
-    """
-    skip_unsupported_roofline_soc(soc)
-
-    options = ["--roofline-device", "0", "--roofline-bench-only"]
-    workload_dir = common.get_output_dir()
-
-    # roof=False makes the fixture inject --no-roof automatically
-    returncode = binary_handler_profile_rocprof_compute(
-        config, workload_dir, options, check_success=False, roof=False
-    )
-
-    assert returncode == 1, (
-        "Expected --roofline-bench-only combined with --no-roof to fail, "
-        f"but command exited with {returncode}"
-    )
-
-    common.clean_output_dir(config["cleanup"], workload_dir)
-
-
 @pytest.mark.roofline_plot
 def test_roofline_many_kernels_dynamic_height(
     binary_handler_profile_rocprof_compute, soc

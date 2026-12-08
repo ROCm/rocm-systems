@@ -64,39 +64,36 @@ done
 ## Profiling
 
 ```bash
-# Note: --no-roof is optional and skips the
-# benchmarking that is unrelated to the our purpose
-
 # Profile baseline
-rocprof-compute profile -n <name>_baseline --experimental --membw-analysis --no-roof -- ./<workload>
+rocprof-compute profile -n <name>_baseline --experimental --membw-analysis -- ./<workload>
 
 # Profile optimized
-rocprof-compute profile -n <name>_optimized --experimental --membw-analysis --no-roof -- ./<workload> opt
+rocprof-compute profile -n <name>_optimized --experimental --membw-analysis -- ./<workload> opt
 ```
 
 ### Examples
 
 ```bash
 # HBM read stress
-rocprof-compute profile -n hbm_read_baseline --experimental --membw-analysis --no-roof -- ./l2_hbm_read_bw_stress
-rocprof-compute profile -n hbm_read_optimized --experimental --membw-analysis --no-roof -- ./l2_hbm_read_bw_stress opt
+rocprof-compute profile -n hbm_read_baseline --experimental --membw-analysis -- ./l2_hbm_read_bw_stress
+rocprof-compute profile -n hbm_read_optimized --experimental --membw-analysis -- ./l2_hbm_read_bw_stress opt
 
 # Cache thrash
-rocprof-compute profile -n thrash_baseline --experimental --membw-analysis --no-roof -- ./l2_cache_thrash
-rocprof-compute profile -n thrash_optimized --experimental --membw-analysis --no-roof -- ./l2_cache_thrash opt
+rocprof-compute profile -n thrash_baseline --experimental --membw-analysis -- ./l2_cache_thrash
+rocprof-compute profile -n thrash_optimized --experimental --membw-analysis -- ./l2_cache_thrash opt
 
 # Coherence (fine-grained mode)
-rocprof-compute profile -n coherence_fg --experimental --membw-analysis --no-roof -- ./l2_coherence_traffic
-rocprof-compute profile -n coherence_nc --experimental --membw-analysis --no-roof -- ./l2_coherence_traffic nc
-rocprof-compute profile -n coherence_opt --experimental --membw-analysis --no-roof -- ./l2_coherence_traffic opt
+rocprof-compute profile -n coherence_fg --experimental --membw-analysis -- ./l2_coherence_traffic
+rocprof-compute profile -n coherence_nc --experimental --membw-analysis -- ./l2_coherence_traffic nc
+rocprof-compute profile -n coherence_opt --experimental --membw-analysis -- ./l2_coherence_traffic opt
 
 # IO stress (host-pinned vs device-local)
-rocprof-compute profile -n io_baseline --experimental --membw-analysis --no-roof -- ./l2_io_stress
-rocprof-compute profile -n io_optimized --experimental --membw-analysis --no-roof -- ./l2_io_stress opt
+rocprof-compute profile -n io_baseline --experimental --membw-analysis -- ./l2_io_stress
+rocprof-compute profile -n io_optimized --experimental --membw-analysis -- ./l2_io_stress opt
 
 # Multi-GPU (requires 2 GPUs)
-rocprof-compute profile -n fabric_read --experimental --membw-analysis --no-roof -- ./l2_multigpu_fabric read
-rocprof-compute profile -n fabric_write --experimental --membw-analysis --no-roof -- ./l2_multigpu_fabric write
+rocprof-compute profile -n fabric_read --experimental --membw-analysis -- ./l2_multigpu_fabric read
+rocprof-compute profile -n fabric_write --experimental --membw-analysis -- ./l2_multigpu_fabric write
 ```
 
 ## Analyzing

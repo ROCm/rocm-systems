@@ -45,13 +45,10 @@ hipcc -g <hip workload> -o <output>
 ## Profiling
 
 ```bash
-# Note: --no-roof is optional and skips the
-# benchmarking that is unrelated to our purpose
-
 # baseline profile
-rocprof-compute profile -n gl2_backpressure_baseline --experimental --membw-analysis --no-roof -- ./gl2_backpressure
+rocprof-compute profile -n gl2_backpressure_baseline --experimental --membw-analysis -- ./gl2_backpressure
 # optimized profile
-rocprof-compute profile -n gl2_backpressure_optimized --experimental --membw-analysis --no-roof -- ./gl2_backpressure opt
+rocprof-compute profile -n gl2_backpressure_optimized --experimental --membw-analysis -- ./gl2_backpressure opt
 ```
 
 ## Analyzing

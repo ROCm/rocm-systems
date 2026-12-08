@@ -17,7 +17,6 @@ PROFILE_SELECTION = {
     "filter_blocks": [],
     "set_selected": None,
     "bench_only": False,
-    "no_roof": False,
 }
 # List option fields that _validate_list_option_exclusions reads
 LIST_OPTIONS = {
@@ -110,7 +109,6 @@ def test_handle_analyze_args_operator_flags_require_stdout(
         ({"filter_blocks": ["2"], "set_selected": "launch_stats"}, True),
         ({"filter_blocks": ["4"], "bench_only": True}, True),
         ({"set_selected": "launch_stats", "bench_only": True}, True),
-        ({"bench_only": True, "no_roof": True}, True),
     ],
     ids=[
         "blocks",
@@ -119,7 +117,6 @@ def test_handle_analyze_args_operator_flags_require_stdout(
         "blocks_with_set",
         "blocks_with_bench_only",
         "set_with_bench_only",
-        "bench_only_with_no_roof",
     ],
 )
 def test_validate_profile_mode_arguments(selection, expect_error):
