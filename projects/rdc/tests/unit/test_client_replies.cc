@@ -20,10 +20,11 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 */
 
-// The standalone client against a server whose replies state more entries than they
-// carry, or values the C API cannot hold: the client must count what the reply carries,
-// and reject the rest without writing the caller's output. Also: the deadlines the
-// client gives rdcd.
+// The standalone client against a fake server: replies that state more entries than they
+// carry, or values the C API cannot hold, of which the client must count what the reply
+// carries and reject the rest without writing the caller's output; diagnostic runs, whose
+// configuration and progress messages the client must handle as embedded RDC does; and
+// the deadlines the client gives rdcd.
 
 #include <google/protobuf/descriptor.h>
 #include <grpcpp/generic/callback_generic_service.h>
@@ -31,16 +32,18 @@ THE SOFTWARE.
 #include <gtest/gtest.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <unistd.h>
 
 #include <array>
-#include <chrono>  // NOLINT
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
-#include <mutex>  // NOLINT
+#include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "rdc.grpc.pb.h"  // NOLINT
@@ -57,6 +60,8 @@ constexpr rdc_field_t kValueField = RDC_FI_GPU_CLOCK;
 constexpr uint32_t kValueStatus = RDC_ST_NO_DATA;
 constexpr uint64_t kValueTs = 1700000000123;
 constexpr uint64_t kNextSince = 1234;
+// The progress messages of each diagnostic run of the service that sends results.
+const char* const kProgress[] = {"DiagnosticRun started", "DiagnosticRun finished"};
 
 // What the stream of a diagnostic or test case run carries. (Not named Run: in a TEST_F,
 // Run is testing::Test::Run().)
@@ -64,6 +69,7 @@ enum class RunStream {
   kResults,    // the results
   kNoResults,  // a log line (diagnostic), or a reply with status OK and no result (test case)
   kNothing,    // no reply, as an older rdcd sends for a run that it cannot do
+  kTwice,      // the results, then a second reply with other results
 };
 
 // What the service sends. Keep group_ids and processes first: some tests set them by position.
@@ -81,10 +87,13 @@ struct Replies {
   int test_results = 1;            // test results of a diagnostic
   int gpu_results = 1;             // per-GPU results of each diagnostic test result
   int last_test_gpu_results = -1;  // per-GPU results of the last test result instead, if not -1
-  RunStream run = RunStream::kResults;  // what each diagnostic and test case run carries
-  uint32_t value_type = 0;              // type of each field value (INTEGER)
-  uint32_t num_partition = 8;           // partitions of every GPU
-  uint32_t value_field = kValueField;   // field of each field value
+  RunStream run = RunStream::kResults;      // what each diagnostic and test case run carries
+  uint32_t value_type = 0;                  // type of each field value (INTEGER)
+  uint32_t num_partition = 8;               // partitions of every GPU
+  uint32_t health_status = RDC_ST_OK;       // status of each health check reply
+  bool deadline_exceeded = false;           // GetAllDevices and DiagnosticRun end as if expired
+  uint32_t value_field = kValueField;       // field of each field value
+  uint32_t value_reply_status = RDC_ST_OK;  // status of each field value reply
   std::vector<uint32_t> group_fields = {kValueField};  // fields of the field group
 };
 
@@ -161,6 +170,7 @@ class OverstatingService final : public ::rdc::RdcAPI::Service {
 
   ::grpc::Status GetAllDevices(::grpc::ServerContext*, const ::rdc::Empty*,
                                ::rdc::GetAllDevicesResponse* reply) override {
+    if (replies_.deadline_exceeded) return Expired();
     reply->set_status(RDC_ST_OK);
     for (int i = 0; i < replies_.devices; i++) {
       reply->add_gpus(kGpuId);
@@ -200,9 +210,14 @@ class OverstatingService final : public ::rdc::RdcAPI::Service {
     return ::grpc::Status::OK;
   }
 
+  // What gRPC returns for a call whose deadline passed.
+  static ::grpc::Status Expired() {
+    return ::grpc::Status(::grpc::StatusCode::DEADLINE_EXCEEDED, "Deadline Exceeded");
+  }
+
   ::grpc::Status CheckHealth(::grpc::ServerContext*, const ::rdc::CheckHealthRequest*,
                              ::rdc::CheckHealthResponse* reply) override {
-    reply->set_status(RDC_ST_OK);
+    reply->set_status(replies_.health_status);
     ::rdc::HealthResponse* response = reply->mutable_response();
     response->set_incidents_count(HEALTH_MAX_ERROR_ITEMS);
     for (int i = 0; i < replies_.incidents; i++) {
@@ -212,8 +227,10 @@ class OverstatingService final : public ::rdc::RdcAPI::Service {
   }
 
   ::grpc::Status DiagnosticRun(
-      ::grpc::ServerContext*, const ::rdc::DiagnosticRunRequest*,
+      ::grpc::ServerContext*, const ::rdc::DiagnosticRunRequest* request,
       ::grpc::ServerWriter<::rdc::DiagnosticRunResponse>* writer) override {
+    if (replies_.deadline_exceeded) return Expired();
+    record(request->config());
     ::rdc::DiagnosticRunResponse reply;
     if (replies_.run == RunStream::kNothing) {
       return ::grpc::Status::OK;
@@ -222,6 +239,11 @@ class OverstatingService final : public ::rdc::RdcAPI::Service {
       reply.set_log("a log line, and no results");
       writer->Write(reply);
       return ::grpc::Status::OK;
+    }
+    for (const char* message : kProgress) {
+      ::rdc::DiagnosticRunResponse progress;
+      progress.set_log(message);
+      writer->Write(progress);
     }
     reply.set_status(RDC_ST_OK);
     ::rdc::DiagnosticResponse* response = reply.mutable_response();
@@ -233,21 +255,42 @@ class OverstatingService final : public ::rdc::RdcAPI::Service {
                                           : replies_.gpu_results);
     }
     writer->Write(reply);
+    if (replies_.run == RunStream::kTwice) {
+      ::rdc::DiagnosticRunResponse second;
+      second.set_status(RDC_ST_OK);
+      ::rdc::DiagnosticResponse* other = second.mutable_response();
+      for (int i = 0; i <= replies_.test_results; i++) {
+        fill(other->add_diag_info(), replies_.gpu_results);
+      }
+      writer->Write(second);
+    }
     return ::grpc::Status::OK;
   }
 
   ::grpc::Status DiagnosticTestCaseRun(
-      ::grpc::ServerContext*, const ::rdc::DiagnosticTestCaseRunRequest*,
+      ::grpc::ServerContext*, const ::rdc::DiagnosticTestCaseRunRequest* request,
       ::grpc::ServerWriter<::rdc::DiagnosticTestCaseRunResponse>* writer) override {
+    record(request->config());
     ::rdc::DiagnosticTestCaseRunResponse reply;
     if (replies_.run == RunStream::kNothing) {
       return ::grpc::Status::OK;
     }
     reply.set_status(RDC_ST_OK);
-    if (replies_.run == RunStream::kResults) {
+    if (replies_.run == RunStream::kResults || replies_.run == RunStream::kTwice) {
+      for (const char* message : kProgress) {
+        ::rdc::DiagnosticTestCaseRunResponse progress;
+        progress.set_log(message);
+        writer->Write(progress);
+      }
       fill(reply.mutable_result(), replies_.gpu_results);
     }
     writer->Write(reply);
+    if (replies_.run == RunStream::kTwice) {
+      ::rdc::DiagnosticTestCaseRunResponse second;
+      second.set_status(RDC_ST_OK);
+      fill(second.mutable_result(), replies_.gpu_results + 1);
+      writer->Write(second);
+    }
     return ::grpc::Status::OK;
   }
 
@@ -262,7 +305,8 @@ class OverstatingService final : public ::rdc::RdcAPI::Service {
   ::grpc::Status GetLatestFieldValue(::grpc::ServerContext*,
                                      const ::rdc::GetLatestFieldValueRequest*,
                                      ::rdc::GetLatestFieldValueResponse* reply) override {
-    reply->set_status(RDC_ST_OK);
+    reply->set_status(replies_.value_reply_status);
+    if (replies_.value_reply_status != RDC_ST_OK) return ::grpc::Status::OK;  // field 0
     reply->set_type(static_cast<::rdc::GetLatestFieldValueResponse_FieldType>(replies_.value_type));
     set_value(reply);
     return ::grpc::Status::OK;
@@ -270,7 +314,8 @@ class OverstatingService final : public ::rdc::RdcAPI::Service {
 
   ::grpc::Status GetFieldSince(::grpc::ServerContext*, const ::rdc::GetFieldSinceRequest*,
                                ::rdc::GetFieldSinceResponse* reply) override {
-    reply->set_status(RDC_ST_OK);
+    reply->set_status(replies_.value_reply_status);
+    if (replies_.value_reply_status != RDC_ST_OK) return ::grpc::Status::OK;  // field 0
     reply->set_next_since_time_stamp(kNextSince);
     reply->set_type(static_cast<::rdc::GetFieldSinceResponse_FieldType>(replies_.value_type));
     set_value(reply);
@@ -284,7 +329,18 @@ class OverstatingService final : public ::rdc::RdcAPI::Service {
     return ::grpc::Status::OK;
   }
 
+  // The configuration of each diagnostic run, in order.
+  std::vector<std::string> configs() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return configs_;
+  }
+
  private:
+  void record(const std::string& config) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    configs_.push_back(config);
+  }
+
   // Sets the reply's field, status, timestamp and value (a oneof) of the type the replies
   // state.
   template <typename Reply>
@@ -310,6 +366,8 @@ class OverstatingService final : public ::rdc::RdcAPI::Service {
   }
 
   const Replies replies_;
+  std::mutex mutex_;
+  std::vector<std::string> configs_;
 };
 
 // A server for every method of rdcd that records how long the client gave each call,
@@ -326,20 +384,20 @@ class DeadlineRecorder : public ::grpc::CallbackGenericService {
     }
     {
       std::lock_guard<std::mutex> lock(mutex_);
-      time_left_[context->method()] = left;
+      time_left_[context->method()].push_back(left);
     }
     return ::grpc::CallbackGenericService::CreateReactor(context);
   }
 
-  // Seconds that the client gave each method it called, by method path, -1 for none.
-  std::map<std::string, int64_t> time_left() const {
+  // Seconds that the client gave each call, by method path, -1 for none.
+  std::map<std::string, std::vector<int64_t>> time_left() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return time_left_;
   }
 
  private:
   mutable std::mutex mutex_;
-  std::map<std::string, int64_t> time_left_;
+  std::map<std::string, std::vector<int64_t>> time_left_;
 };
 
 // An OverstatingService, or the given generic service, on an abstract Unix socket, which
@@ -375,6 +433,7 @@ class Session {
   }
 
   rdc_handle_t handle() const { return handle_; }
+  std::vector<std::string> configs() { return service_.configs(); }
 
  private:
   OverstatingService service_;
@@ -388,6 +447,119 @@ class RdcClientRepliesTest : public ::testing::Test {
  protected:
   void SetUp() override { GTEST_FLAG_SET(death_test_style, "threadsafe"); }
 };
+
+// The progress messages that the callback got, with their cookies.
+std::vector<std::pair<void*, std::string>> g_progress;
+
+void record_progress(void* cookie, void* message) {
+  g_progress.emplace_back(cookie, static_cast<const char*>(message));
+}
+
+// The client printed rdcd's progress messages to stdout and did not call the callback.
+// Like embedded RDC, it now passes them to the callback with its cookie, also a NULL one,
+// and prints nothing. Runs in the child process of the test below.
+void check_diagnostic_progress() {
+  bool ok = true;
+  {
+    Session session;
+    auto response = std::make_unique<rdc_diag_response_t>();
+    auto result = std::make_unique<rdc_diag_test_result_t>();
+    int cookie = 0;
+    for (void* given : {static_cast<void*>(&cookie), static_cast<void*>(nullptr)}) {
+      rdc_diag_callback_t callback = {record_progress, given};
+      const std::vector<std::pair<void*, std::string>> want = {{given, kProgress[0]},
+                                                               {given, kProgress[1]}};
+      ::testing::internal::CaptureStdout();
+      g_progress.clear();
+      const rdc_status_t run = rdc_diagnostic_run(session.handle(), 1, RDC_DIAG_LVL_SHORT, nullptr,
+                                                  0, response.get(), &callback);
+      const bool run_ok = run == RDC_ST_OK && g_progress == want;
+      g_progress.clear();
+      const rdc_status_t one = rdc_test_case_run(session.handle(), 1, RDC_DIAG_NODE_TOPOLOGY,
+                                                 nullptr, 0, result.get(), &callback);
+      const bool one_ok = one == RDC_ST_OK && g_progress == want;
+      // Without a callback, the messages go nowhere.
+      rdc_diagnostic_run(session.handle(), 1, RDC_DIAG_LVL_SHORT, nullptr, 0, response.get(),
+                         nullptr);
+      const std::string printed = ::testing::internal::GetCapturedStdout();
+      if (!run_ok || !one_ok || !printed.empty()) {
+        fprintf(stderr, "cookie %p: status %d and %d, printed '%s'\n", given, run, one,
+                printed.c_str());
+        ok = false;
+      }
+    }
+  }
+  _exit(ok ? 0 : 1);
+}
+
+TEST_F(RdcClientRepliesTest, DiagnosticProgressGoesToTheCallbackNotToStdout) {
+  EXPECT_EXIT(check_diagnostic_progress(), ::testing::ExitedWithCode(0), "");
+}
+
+TEST_F(RdcClientRepliesTest, InvalidDiagnosticLevelIsNotSent) {
+  Session session;
+  ASSERT_NE(session.handle(), nullptr);
+  auto response = std::make_unique<rdc_diag_response_t>();
+  EXPECT_EQ(rdc_diagnostic_run(session.handle(), 1, RDC_DIAG_LVL_INVALID, nullptr, 0,
+                               response.get(), nullptr),
+            RDC_ST_BAD_PARAMETER);
+  EXPECT_TRUE(session.configs().empty());
+}
+
+// The client sent the configuration up to its first NUL byte, whatever config_size said: it
+// read past a configuration without one, and sent one with a size of 0, which embedded RDC
+// takes as no configuration. Only single tests accept nonempty configurations.
+void check_config_size() {
+  bool ok = false;
+  {
+    Session session;
+    // 16 bytes without a NUL, at the end of a page that a page no one can read follows.
+    const size_t page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+    void* pages =
+        mmap(nullptr, 2 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (pages == MAP_FAILED || mprotect(static_cast<char*>(pages) + page, page, PROT_NONE) != 0) {
+      fprintf(stderr, "cannot map the pages\n");
+      _exit(2);
+    }
+    char* config = static_cast<char*>(pages) + page - 16;
+    memset(config, 'x', 16);
+    auto response = std::make_unique<rdc_diag_response_t>();
+    auto result = std::make_unique<rdc_diag_test_result_t>();
+    const rdc_status_t run = rdc_diagnostic_run(session.handle(), 1, RDC_DIAG_LVL_SHORT, config, 16,
+                                                response.get(), nullptr);
+    const rdc_status_t one = rdc_test_case_run(session.handle(), 1, RDC_DIAG_NODE_TOPOLOGY, config,
+                                               16, result.get(), nullptr);
+    const rdc_status_t empty = rdc_diagnostic_run(session.handle(), 1, RDC_DIAG_LVL_SHORT, "abc", 0,
+                                                  response.get(), nullptr);
+    const std::vector<std::string> want = {std::string(16, 'x'), ""};
+    const std::vector<std::string> sent = session.configs();
+    ok = run == RDC_ST_NOT_SUPPORTED && one == RDC_ST_OK && empty == RDC_ST_OK && sent == want;
+    if (!ok) {
+      fprintf(stderr, "status %d, %d and %d; %zu configurations sent\n", run, one, empty,
+              sent.size());
+    }
+  }
+  _exit(ok ? 0 : 1);
+}
+
+TEST_F(RdcClientRepliesTest, DiagnosticsSendConfigSizeBytesOfTheConfiguration) {
+  EXPECT_EXIT(check_config_size(), ::testing::ExitedWithCode(0), "");
+}
+
+TEST_F(RdcClientRepliesTest, ConfigEndingInsideAUtf8Character) {
+  Session session;
+  ASSERT_NE(session.handle(), nullptr);
+  auto response = std::make_unique<rdc_diag_response_t>();
+  auto result = std::make_unique<rdc_diag_test_result_t>();
+  const char config[] = "\xc3\xa9";
+  EXPECT_EQ(rdc_diagnostic_run(session.handle(), 1, RDC_DIAG_LVL_SHORT, config, 1, response.get(),
+                               nullptr),
+            RDC_ST_NOT_SUPPORTED);
+  EXPECT_EQ(rdc_test_case_run(session.handle(), 1, RDC_DIAG_NODE_TOPOLOGY, config, 1, result.get(),
+                              nullptr),
+            RDC_ST_CLIENT_ERROR);
+  EXPECT_TRUE(session.configs().empty());
+}
 
 TEST_F(RdcClientRepliesTest, JobStatsCountWhatTheReplyCarries) {
   EXPECT_EXIT(
@@ -548,6 +720,36 @@ TEST_F(RdcClientRepliesTest, RejectsMoreGpusThanAJobHolds) {
       ::testing::ExitedWithCode(0), "");
 }
 
+// The client sent all the field IDs it was given: rdcd refused more than a field group
+// holds, which the client returned as RDC_ST_CLIENT_ERROR, and a count larger than the
+// array made it read past the array. Like embedded RDC, it now returns RDC_ST_MAX_LIMIT
+// without reading the IDs or calling rdcd (the service here does not create field groups).
+TEST_F(RdcClientRepliesTest, RefusesMoreFieldIdsThanAFieldGroupHolds) {
+  EXPECT_EXIT(
+      {
+        bool ok = false;
+        {
+          Session session;
+          rdc_field_t ids[RDC_MAX_FIELD_IDS_PER_FIELD_GROUP + 1];
+          for (rdc_field_t& id : ids) {
+            id = RDC_FI_GPU_TEMP;
+          }
+          constexpr rdc_field_grp_t kUnset = 12345;  // must stay as it is
+          rdc_field_grp_t group = kUnset;
+          const rdc_status_t over = rdc_group_field_create(
+              session.handle(), RDC_MAX_FIELD_IDS_PER_FIELD_GROUP + 1, ids, "fields", &group);
+          const rdc_status_t huge =
+              rdc_group_field_create(session.handle(), UINT32_MAX, ids, "fields", &group);
+          ok = over == RDC_ST_MAX_LIMIT && huge == RDC_ST_MAX_LIMIT && group == kUnset;
+          if (!ok) {
+            fprintf(stderr, "status %d and %d, group %u\n", over, huge, group);
+          }
+        }
+        _exit(ok ? 0 : 1);
+      },
+      ::testing::ExitedWithCode(0), "");
+}
+
 // Runs check in a child process with a session of these replies, and passes if it
 // returns true; it prints what it saw otherwise.
 void expect_in_child(const Replies& replies, const std::function<bool(const Session&)>& check) {
@@ -657,6 +859,42 @@ TEST_F(RdcClientRepliesTest, HealthIncidentsCountWhatTheReplyCarries) {
     bool ok = status == RDC_ST_OK && response->incidents_count == 1 &&
               response->incidents[0].gpu_index == kGpuId && untouched(response->incidents[1]);
     if (!ok) fprintf(stderr, "status %d, %u incidents\n", status, response->incidents_count);
+    return ok;
+  });
+}
+
+// rdcd sends a full health response with RDC_ST_MAX_LIMIT: the client returns that status
+// with the incidents.
+TEST_F(RdcClientRepliesTest, AFullHealthResponseKeepsItsIncidents) {
+  Replies replies;
+  replies.incidents = HEALTH_MAX_ERROR_ITEMS;
+  replies.health_status = RDC_ST_MAX_LIMIT;
+  expect_in_child(replies, [](const Session& session) {
+    auto response = dirty<rdc_health_response_t>();
+    rdc_status_t status = rdc_health_check(session.handle(), 1, response.get());
+    bool ok = status == RDC_ST_MAX_LIMIT && response->incidents_count == HEALTH_MAX_ERROR_ITEMS &&
+              response->incidents[HEALTH_MAX_ERROR_ITEMS - 1].gpu_index == kGpuId;
+    if (!ok) fprintf(stderr, "status %d, %u incidents\n", status, response->incidents_count);
+    return ok;
+  });
+}
+
+// gRPC ends a call whose deadline passes with DEADLINE_EXCEEDED: a client error, with the
+// caller's outputs as they were. The fake sends that status at once; EveryCallHasItsDeadline
+// checks the deadlines that the client sets.
+TEST_F(RdcClientRepliesTest, ADeadlineExceededStatusIsAClientError) {
+  Replies replies;
+  replies.deadline_exceeded = true;
+  expect_in_child(replies, [](const Session& session) {
+    auto gpus = dirty<std::array<uint32_t, RDC_MAX_NUM_DEVICES>>();
+    auto count = dirty<uint32_t>();
+    rdc_status_t list = rdc_device_get_all(session.handle(), gpus->data(), count.get());
+    auto response = dirty<rdc_diag_response_t>();
+    rdc_status_t diag = rdc_diagnostic_run(session.handle(), 1, RDC_DIAG_LVL_SHORT, nullptr, 0,
+                                           response.get(), nullptr);
+    bool ok = list == RDC_ST_CLIENT_ERROR && untouched(*gpus) && untouched(*count) &&
+              diag == RDC_ST_CLIENT_ERROR && untouched(*response);
+    if (!ok) fprintf(stderr, "status %d and %d\n", list, diag);
     return ok;
   });
 }
@@ -826,6 +1064,49 @@ TEST_F(RdcClientRepliesTest, FieldValuesOfAnotherFieldAreAClientError) {
   }
 }
 
+// A failed call is no value of another field: its reply carries field 0, so the client checks
+// the call's status before the field, and returns that status.
+TEST_F(RdcClientRepliesTest, AFailedValueCallKeepsItsStatus) {
+  Replies replies;
+  replies.value_reply_status = RDC_ST_NOT_FOUND;
+  expect_in_child(replies, [](const Session& session) {
+    auto value = dirty<rdc_field_value>();
+    auto next_since = dirty<uint64_t>();
+    rdc_status_t latest =
+        rdc_field_get_latest_value(session.handle(), 0, RDC_FI_GPU_CLOCK, value.get());
+    bool ok = latest == RDC_ST_NOT_FOUND && untouched(*value);
+    rdc_status_t since = rdc_field_get_value_since(session.handle(), 0, RDC_FI_GPU_CLOCK, 0,
+                                                   next_since.get(), value.get());
+    ok = ok && since == RDC_ST_NOT_FOUND && untouched(*value) && untouched(*next_since);
+    if (!ok) fprintf(stderr, "status %d and %d\n", latest, since);
+    return ok;
+  });
+}
+
+// rdc_field_get_latest_value() with a field as a C caller can pass it: the number is copied
+// into the enum's bytes, not converted. Loading a value outside the enum is undefined, here as
+// in such a caller, so UBSan's enum check is off for this call.
+__attribute__((no_sanitize("enum"))) rdc_status_t latest_value_of(rdc_handle_t handle, uint32_t id,
+                                                                  rdc_field_value* value) {
+  rdc_field_t field;
+  static_assert(sizeof(field) == sizeof(id), "rdc_field_t has 32 bits");
+  memcpy(&field, &id, sizeof(field));
+  return rdc_field_get_latest_value(handle, 0, field, value);
+}
+
+// A field that rdc_field_t does not define, which a C caller can pass, is no field of any
+// reply: rdcd refuses it, and a reply that carries another field is a client error.
+TEST_F(RdcClientRepliesTest, AValueForAnUnknownRequestedFieldIsAClientError) {
+  Replies replies;  // replies carry RDC_FI_GPU_CLOCK
+  expect_in_child(replies, [](const Session& session) {
+    auto value = dirty<rdc_field_value>();
+    rdc_status_t status = latest_value_of(session.handle(), 99999, value.get());
+    bool ok = status == RDC_ST_CLIENT_ERROR && untouched(*value);
+    if (!ok) fprintf(stderr, "status %d\n", status);
+    return ok;
+  });
+}
+
 // A field group can hold fields that this client does not know, such as fields that a
 // newer rdcd added: they read as RDC_FI_INVALID, and the other fields as they are.
 TEST_F(RdcClientRepliesTest, FieldsTheClientDoesNotKnowReadAsInvalid) {
@@ -868,12 +1149,48 @@ TEST_F(RdcClientRepliesTest, PartitionCountsThatDoNotFitAreAClientError) {
   });
 }
 
+// rdcd sends one response for a diagnostic and one result for a test case: the client keeps
+// the first, and a second one changes nothing.
+TEST_F(RdcClientRepliesTest, ASecondResponseOrResultIsIgnored) {
+  Replies replies;  // one test result, with one GPU result
+  replies.run = RunStream::kTwice;
+  expect_in_child(replies, [](const Session& session) {
+    auto response = dirty<rdc_diag_response_t>();
+    rdc_status_t diag = rdc_diagnostic_run(session.handle(), 1, RDC_DIAG_LVL_SHORT, nullptr, 0,
+                                           response.get(), nullptr);
+    auto result = dirty<rdc_diag_test_result_t>();
+    rdc_status_t test = rdc_test_case_run(session.handle(), 1, RDC_DIAG_COMPUTE_PROCESS, nullptr, 0,
+                                          result.get(), nullptr);
+    bool ok = diag == RDC_ST_OK && response->results_count == 1 && test == RDC_ST_OK &&
+              result->per_gpu_result_count == 1;
+    if (!ok) {
+      fprintf(stderr, "status %d (%u results) and %d (%u GPU results)\n", diag,
+              response->results_count, test, result->per_gpu_result_count);
+    }
+    return ok;
+  });
+}
+
+// rdc_policy_get() wrote through a NULL policies array once the group had a policy, as the
+// group here does.
+TEST_F(RdcClientRepliesTest, PolicyGetRefusesNullPolicies) {
+  Replies replies;  // one policy
+  expect_in_child(replies, [](const Session& session) {
+    auto count = dirty<uint32_t>();
+    rdc_status_t status = rdc_policy_get(session.handle(), 1, count.get(), nullptr);
+    bool ok = status == RDC_ST_BAD_PARAMETER && untouched(*count);
+    if (!ok) fprintf(stderr, "status %d\n", status);
+    return ok;
+  });
+}
+
 TEST_F(RdcClientRepliesTest, RepliesThatFillTheCApiAreAccepted) {
   Replies replies;
   replies.topology_gpus = RDC_MAX_NUM_DEVICES;
   replies.link_gpus = RDC_MAX_NUM_DEVICES;
   replies.link_states = RDC_MAX_NUM_OF_LINKS;
   replies.incidents = HEALTH_MAX_ERROR_ITEMS;
+  replies.health_status = RDC_ST_MAX_LIMIT;  // as rdcd sends a full health response
   replies.test_results = MAX_TEST_CASES;
   replies.gpu_results = RDC_MAX_NUM_DEVICES;
   replies.num_partition = UINT16_MAX;
@@ -895,8 +1212,9 @@ TEST_F(RdcClientRepliesTest, RepliesThatFillTheCApiAreAccepted) {
     bool ok = topology_status == RDC_ST_OK && topology->num_of_gpus == RDC_MAX_NUM_DEVICES &&
               links_status == RDC_ST_OK && links->num_of_gpus == RDC_MAX_NUM_DEVICES &&
               links->gpus[RDC_MAX_NUM_DEVICES - 1].num_of_links == RDC_MAX_NUM_OF_LINKS &&
-              health_status == RDC_ST_OK && health->incidents_count == HEALTH_MAX_ERROR_ITEMS &&
-              diag_status == RDC_ST_OK && response->results_count == MAX_TEST_CASES &&
+              health_status == RDC_ST_MAX_LIMIT &&
+              health->incidents_count == HEALTH_MAX_ERROR_ITEMS && diag_status == RDC_ST_OK &&
+              response->results_count == MAX_TEST_CASES &&
               response->diag_info[MAX_TEST_CASES - 1].per_gpu_result_count == RDC_MAX_NUM_DEVICES &&
               test_status == RDC_ST_OK && result->per_gpu_result_count == RDC_MAX_NUM_DEVICES &&
               partition_status == RDC_ST_OK && partitions == UINT16_MAX;
@@ -928,7 +1246,7 @@ TEST_F(RdcClientRepliesTest, RunsWithoutResultsAreAClientError) {
   }
 }
 
-// rdcd gets 120 s to answer a call, and 30 minutes to run a diagnostic.
+// A policy callback that does nothing.
 int no_callback(rdc_policy_callback_response_t*) { return 0; }
 
 // Calls every RDC API function that sends rdcd a request.
@@ -1017,14 +1335,15 @@ void call_every_method(rdc_handle_t handle) {
   rdc_group_gpu_destroy(handle, 1);
 }
 
-// Whether the client gave each method of rdcd's RdcAPI service the deadline it should.
+// Whether the client gave each method of rdcd's RdcAPI service the deadline it should:
+// rdcd gets 120 s to answer a call, and 30 minutes to run a diagnostic.
 bool every_call_has_its_deadline() {
   DeadlineRecorder recorder;
   {
     Session session({}, &recorder);
     call_every_method(session.handle());
   }
-  const std::map<std::string, int64_t> time_left = recorder.time_left();
+  const std::map<std::string, std::vector<int64_t>> time_left = recorder.time_left();
   // The methods of the service, from the descriptor of its messages.
   const ::google::protobuf::ServiceDescriptor* api =
       ::rdc::Empty::descriptor()->file()->FindServiceByName("RdcAPI");
@@ -1045,18 +1364,20 @@ bool every_call_has_its_deadline() {
     // send: 120 s go out as 120 s ("2M") or 121 s ("121S"), 30 minutes as 1800 s ("30M")
     // or 1810 s (181 ten-second units). The server sees them less the time the call took
     // to arrive, in whole seconds: 119 or 120, and 1799 or 1809 (measured: 119 or 120, and
-    // 1809). The lower bounds leave room for a slow machine.
-    bool expected = false;
-    if (name == "DiagnosticTestCaseRun" || name == "RegisterPolicy") {
-      expected = it->second == -1;
-    } else if (name == "DiagnosticRun") {
-      expected = it->second > 30 * 60 - 10 && it->second <= 30 * 60 + 10;
-    } else {
-      expected = it->second > 100 && it->second <= 120;
-    }
-    if (!expected) {
-      fprintf(stderr, "%s: %lld s\n", name.c_str(), static_cast<long long>(it->second));
-      ok = false;
+    // 1809). The lower bounds leave 5 and 10 s for a slow machine.
+    for (const int64_t left : it->second) {
+      bool expected = false;
+      if (name == "DiagnosticTestCaseRun" || name == "RegisterPolicy") {
+        expected = left == -1;
+      } else if (name == "DiagnosticRun") {
+        expected = left >= 30 * 60 - 10 && left <= 30 * 60 + 10;
+      } else {
+        expected = left >= 115 && left <= 120;
+      }
+      if (!expected) {
+        fprintf(stderr, "%s: %lld s\n", name.c_str(), static_cast<long long>(left));
+        ok = false;
+      }
     }
   }
   return ok;

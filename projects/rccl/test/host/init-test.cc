@@ -139,13 +139,19 @@ static ncclNet_t g_microFakeNet = [] {
   n.name = "microfake";
   return n;
 }();
+// The net ncclNetInit resolves; ScopedInitNet swaps it for one test.
+static ncclNet_t* g_microInitNet = &g_microFakeNet;
+struct ScopedInitNet {
+  explicit ScopedInitNet(ncclNet_t* net) { g_microInitNet = net; }
+  ~ScopedInitNet() { g_microInitNet = &g_microFakeNet; }
+};
 ncclResult_t ncclNetInit(struct ncclComm* comm) {
-  if (g_ncclNetInitResult == ncclSuccess && comm) comm->ncclNet = &g_microFakeNet;
+  if (g_ncclNetInitResult == ncclSuccess && comm) comm->ncclNet = g_microInitNet;
   return g_ncclNetInitResult;
 }
 ncclResult_t ncclNetInitFromParent(struct ncclComm* comm, struct ncclComm* parent) {
   if (g_ncclNetInitResult == ncclSuccess && comm)
-    comm->ncclNet = parent ? parent->ncclNet : &g_microFakeNet;
+    comm->ncclNet = parent ? parent->ncclNet : g_microInitNet;
   return g_ncclNetInitResult;
 }
 // ASan aborts on allocations above its 1 TiB cap rather than returning NULL, and eats SIGFPE; both break death tests.
@@ -2911,6 +2917,55 @@ TEST_F(InitMicrotest, CommAlloc_MemPoolsUnsupported_SkipsPoolCreate) {
   auto comm = FreshComm();
   EXPECT_EQ(ncclSuccess, commAlloc(comm.get(), nullptr, 8, 0));
   EXPECT_EQ(nullptr, comm->memPool);
+}
+
+// Only IB-MSEG registers one MR per segment, so commAlloc asks rcclMultiSegOn with the resolved net's identity.
+TEST_F(InitMicrotest, CommAlloc_MultiSegNetFollowsIbMsegPlugin) {
+  InstallCommAllocSuccess();
+  std::vector<bool> asked;
+  g_multiSegOn = [&](bool perSegment) {
+    asked.push_back(perSegment);
+    return perSegment;
+  };
+  {
+    ScopedInitNet net(&ncclNetIbMseg);
+    auto comm = FreshComm();
+    ASSERT_EQ(ncclSuccess, commAlloc(comm.get(), nullptr, 8, 0));
+    EXPECT_TRUE(comm->rcclMultiSegNet);
+  }
+  auto comm = FreshComm();
+  ASSERT_EQ(ncclSuccess, commAlloc(comm.get(), nullptr, 8, 0));
+  EXPECT_FALSE(comm->rcclMultiSegNet) << "another net keeps the single-MR path";
+  // Each comm asks for the net, then for its RMA backend, which is not IB-MSEG's here.
+  EXPECT_EQ((std::vector<bool>{true, false, false, false}), asked);
+}
+
+// The RMA flag follows IbMsegRmaIbProxy; a split comm takes its parent's flag.
+TEST_F(InitMicrotest, CommAlloc_MultiSegRmaFollowsIbMsegRmaProxy) {
+  InstallCommAllocSuccess();
+  g_multiSegOn = [](bool perSegment) { return perSegment; };
+  auto comm = FreshComm();
+  comm->rmaState.rmaProxyState.ncclRma = &IbMsegRmaIbProxy;
+  ASSERT_EQ(ncclSuccess, commAlloc(comm.get(), nullptr, 8, 0));
+  EXPECT_TRUE(comm->rcclMultiSegRma);
+
+  auto other = FreshComm();
+  ASSERT_EQ(ncclSuccess, commAlloc(other.get(), nullptr, 8, 0));
+  EXPECT_FALSE(other->rcclMultiSegRma) << "another RMA backend keeps one MR per registration";
+  EXPECT_TRUE(comm->rcclMultiSegRma) << "a later comm leaves an earlier comm's flag alone";
+
+  auto child = FreshComm();
+  ASSERT_EQ(ncclSuccess, commAlloc(child.get(), comm.get(), 8, 0));
+  EXPECT_TRUE(child->rcclMultiSegRma) << "the split comm keeps the parent's RMA backend";
+}
+
+// The switch and DMA-BUF gates live in rcclMultiSegOn; its false wins even for IB-MSEG.
+TEST_F(InitMicrotest, CommAlloc_MultiSegNetOffWhenGateOff) {
+  InstallCommAllocSuccess();
+  ScopedInitNet net(&ncclNetIbMseg);
+  auto comm = FreshComm();
+  ASSERT_EQ(ncclSuccess, commAlloc(comm.get(), nullptr, 8, 0));
+  EXPECT_FALSE(comm->rcclMultiSegNet);
 }
 
 namespace {

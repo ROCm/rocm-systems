@@ -127,6 +127,19 @@ int get_memory_backing_alloc_flags(int fd, uint32_t *flags);
 /// @brief Verify that existing backing covers a requested mapping, without growing a file.
 int check_memory_backing_size(int fd, size_t size);
 
+/// @brief Copy the resident host pages of a mapping that is about to be replaced.
+/// @details mincore() reports residency per host page, so the page size comes from
+/// sysconf(_SC_PAGESIZE). Non-resident pages are skipped: reading them would fault
+/// them in and copy zeros. @p source must be host-page aligned.
+/// @returns Zero, or -1 with errno set by mincore(); nothing is copied on failure.
+int copy_resident_host_pages(void *destination, const void *source, size_t length);
+
+/// @brief Copy the pages of @p source that @p resident marks present.
+/// @details @p resident holds one mincore() entry per @p page_size page of
+/// [source, source + length); only bit 0 of each entry is significant.
+void copy_resident_pages(void *destination, const void *source, size_t length, size_t page_size,
+                         std::span<const uint8_t> resident);
+
 } // namespace rocjitsu
 
 namespace rocjitsu::kmd {

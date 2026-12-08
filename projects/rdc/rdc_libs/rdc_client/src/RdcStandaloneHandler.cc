@@ -180,9 +180,12 @@ rdc_status_t RdcStandaloneHandler::error_handle(::grpc::Status status, uint32_t 
 
 namespace {
 
-// How long a call waits for rdcd before it fails with RDC_ST_CLIENT_ERROR. A
-// diagnostic answers once its tests have run. A test case run, which can run an RVS
-// test for as long as its configuration sets, and a policy stream have no deadline.
+// How long a call waits for rdcd, from its start, before it fails with RDC_ST_CLIENT_ERROR.
+// A diagnostic gets twice the 15 minutes that rdc.h gives RDC_DIAG_LVL_LONG, and fails too
+// if it runs longer. A test case run, which can run an RVS test for as long as its
+// configuration sets, and a policy stream have no deadline. rdcd's handlers do not stop at
+// the deadline: the call can still complete there, and a diagnostic keeps its place, one of
+// the two that rdcd runs at a time, until it ends.
 constexpr std::chrono::seconds kCallTimeout(120);
 constexpr std::chrono::minutes kDiagnosticTimeout(30);
 
@@ -194,10 +197,13 @@ void set_timeout(::grpc::ClientContext* context, std::chrono::seconds timeout) {
 // value of another field, or of a type the C API does not have, is a client error, and
 // leaves *value as it was.
 template <typename Reply>
-rdc_status_t copy_field_value(const Reply& reply, rdc_field_t field, rdc_field_value* value) {
-  if (reply.field_id() != static_cast<uint32_t>(field)) {
+rdc_status_t copy_field_value(const Reply& reply, const rdc_field_t& field,
+                              rdc_field_value* value) {
+  // As a number: the caller's field can be an ID that rdc_field_t does not define.
+  const uint32_t requested = rdc_field_id_number(field);
+  if (reply.field_id() != requested) {
     RDC_LOG(RDC_ERROR, "rdcd replied with a value of field "
-                           << reply.field_id() << " to a request for field " << field);
+                           << reply.field_id() << " to a request for field " << requested);
     return RDC_ST_CLIENT_ERROR;
   }
   const uint32_t type = reply.type();
@@ -205,7 +211,8 @@ rdc_status_t copy_field_value(const Reply& reply, rdc_field_t field, rdc_field_v
     RDC_LOG(RDC_ERROR, "rdcd replied with a field value of unknown type " << type);
     return RDC_ST_CLIENT_ERROR;
   }
-  value->field_id = field;
+  // The bytes of the caller's field, which the reply matched: not loaded as rdc_field_t.
+  std::memcpy(&value->field_id, &field, sizeof(field));
   value->status = reply.rdc_status();
   value->ts = reply.ts();
   value->type = static_cast<rdc_field_type_t>(type);
@@ -223,9 +230,7 @@ rdc_status_t copy_field_value(const Reply& reply, rdc_field_t field, rdc_field_v
 // as one that a newer rdcd added, is RDC_FI_INVALID: an rdc_field_t holds only fields
 // that it defines.
 rdc_field_t field_from_reply(uint32_t id) {
-  const fld_id2name_map_t& fields = get_field_id_description_from_id();
-  if (id == RDC_FI_INVALID || fields.find(id) == fields.end()) return RDC_FI_INVALID;
-  return static_cast<rdc_field_t>(id);
+  return amd::rdc::is_field_id_valid(id) ? static_cast<rdc_field_t>(id) : RDC_FI_INVALID;
 }
 
 }  // namespace
@@ -447,6 +452,10 @@ rdc_status_t RdcStandaloneHandler::rdc_device_get_attributes(uint32_t gpu_index,
 
   strncpy_with_null(p_rdc_attr->device_name, reply.attributes().device_name().c_str(),
                     RDC_MAX_STR_LENGTH);
+  // An rdcd from before these fields sends none, which read as 0.
+  p_rdc_attr->device_id = reply.attributes().device_id();
+  p_rdc_attr->num_of_compute_units = reply.attributes().num_of_compute_units();
+  p_rdc_attr->target_graphics_version = reply.attributes().target_graphics_version();
 
   return RDC_ST_OK;
 }
@@ -515,6 +524,10 @@ rdc_status_t RdcStandaloneHandler::rdc_group_field_create(uint32_t num_field_ids
                                                           rdc_field_grp_t* rdc_field_group_id) {
   if (!field_ids || !field_group_name || !rdc_field_group_id) {
     return RDC_ST_BAD_PARAMETER;
+  }
+  // As in embedded mode: a field group holds at most this many, and the IDs are not read.
+  if (num_field_ids > RDC_MAX_FIELD_IDS_PER_FIELD_GROUP) {
+    return RDC_ST_MAX_LIMIT;
   }
 
   ::rdc::CreateFieldGroupRequest request;
@@ -769,13 +782,28 @@ rdc_status_t RdcStandaloneHandler::rdc_field_unwatch(rdc_gpu_group_t group_id,
 }
 
 // Diagnostic API
+
+namespace {
+// A progress message of rdcd goes to the caller's callback, as in embedded mode. The library
+// prints nothing.
+void pass_on_progress(const std::string& message, rdc_diag_callback_t* callback) {
+  if (callback != nullptr && callback->callback != nullptr) {
+    std::string text = message;
+    callback->callback(callback->cookie, text.data());
+  }
+}
+}  // namespace
+
 rdc_status_t RdcStandaloneHandler::rdc_diagnostic_run(rdc_gpu_group_t group_id,
                                                       rdc_diag_level_t level, const char* config,
                                                       size_t config_size,
                                                       rdc_diag_response_t* response,
-                                                      rdc_diag_callback_t* /*callback*/) {
+                                                      rdc_diag_callback_t* callback) {
   if (!response) {
     return RDC_ST_BAD_PARAMETER;
+  }
+  if (config != nullptr && config_size != 0) {
+    return RDC_ST_NOT_SUPPORTED;
   }
   ::rdc::DiagnosticRunRequest request;
   ::rdc::DiagnosticRunResponse reply;
@@ -784,10 +812,6 @@ rdc_status_t RdcStandaloneHandler::rdc_diagnostic_run(rdc_gpu_group_t group_id,
 
   request.set_group_id(group_id);
   request.set_level(level);
-  if (config != nullptr) {
-    request.set_config(config);
-  }
-  request.set_config_size(config_size);
 
   auto reader = stub_->DiagnosticRun(&context, request);
   // for the duration of the DiagnosticRun (multiple tests) - we're stuck in this loop
@@ -801,17 +825,19 @@ rdc_status_t RdcStandaloneHandler::rdc_diagnostic_run(rdc_gpu_group_t group_id,
   bool has_response = false;
   while (reader->Read(&reply)) {
     if (reply.has_log()) {
-      // TODO: Add different logging levels
-      std::cout << "LOG: " << rdc_escape_text(reply.log(), false) << std::endl;
+      pass_on_progress(reply.log(), callback);
       continue;
     }
     if (reply.status() != RDC_ST_OK) {
       run_status = static_cast<rdc_status_t>(reply.status());
       continue;
     }
+    if (reply.has_response() && has_response) {
+      RDC_LOG(RDC_ERROR, "rdcd sent a second diagnostic response; it is ignored");
+      continue;
+    }
     if (reply.has_response()) {
-      RDC_LOG(RDC_DEBUG, "HAS RESPONSE!");
-      auto res = reply.response();
+      const auto& res = reply.response();
       if (res.diag_info_size() > static_cast<int>(MAX_TEST_CASES)) {
         return RDC_ST_BAD_PARAMETER;
       }
@@ -836,7 +862,7 @@ rdc_status_t RdcStandaloneHandler::rdc_diagnostic_run(rdc_gpu_group_t group_id,
 
         // Set Result details
         for (int j = 0; j < result.gpu_results_size(); j++) {
-          auto per_gpu_result = result.gpu_results(j);
+          const auto& per_gpu_result = result.gpu_results(j);
           rdc_diag_per_gpu_result_t& to_per_gpu = to_result.gpu_results[j];
           to_per_gpu.gpu_index = per_gpu_result.gpu_index();
           to_per_gpu.gpu_result.code = per_gpu_result.gpu_result().code();
@@ -865,7 +891,7 @@ rdc_status_t RdcStandaloneHandler::rdc_test_case_run(rdc_gpu_group_t group_id,
                                                      rdc_diag_test_cases_t test_case,
                                                      const char* config, size_t config_size,
                                                      rdc_diag_test_result_t* to_result,
-                                                     rdc_diag_callback_t* /*callback*/) {
+                                                     rdc_diag_callback_t* callback) {
   if (!to_result) {
     return RDC_ST_BAD_PARAMETER;
   }
@@ -875,7 +901,8 @@ rdc_status_t RdcStandaloneHandler::rdc_test_case_run(rdc_gpu_group_t group_id,
 
   request.set_group_id(group_id);
   if (config != nullptr) {
-    request.set_config(config);
+    // config_size bytes, as in embedded mode: the configuration needs no terminating NUL.
+    request.set_config(config, config_size);
   }
   request.set_config_size(config_size);
   request.set_test_case(static_cast<::rdc::DiagnosticTestCaseRunRequest_TestCaseType>(test_case));
@@ -887,7 +914,7 @@ rdc_status_t RdcStandaloneHandler::rdc_test_case_run(rdc_gpu_group_t group_id,
   bool has_result = false;
   while (reader->Read(&reply)) {
     if (reply.has_log()) {
-      std::cout << "LOG: " << reply.log() << std::endl;
+      pass_on_progress(reply.log(), callback);
       continue;
     }
     if (reply.status() != RDC_ST_OK) {
@@ -898,8 +925,12 @@ rdc_status_t RdcStandaloneHandler::rdc_test_case_run(rdc_gpu_group_t group_id,
       RDC_LOG(RDC_ERROR, "NO TEST_RUN RESULT!");
       continue;
     }
+    if (has_result) {
+      RDC_LOG(RDC_ERROR, "rdcd sent a second test case result; it is ignored");
+      continue;
+    }
 
-    auto result = reply.result();
+    const auto& result = reply.result();
     if (result.gpu_results_size() > RDC_MAX_NUM_DEVICES) {
       return RDC_ST_BAD_PARAMETER;
     }
@@ -915,7 +946,7 @@ rdc_status_t RdcStandaloneHandler::rdc_test_case_run(rdc_gpu_group_t group_id,
 
     // Set Result details
     for (int j = 0; j < result.gpu_results_size(); j++) {
-      auto per_gpu_result = result.gpu_results(j);
+      const auto& per_gpu_result = result.gpu_results(j);
       rdc_diag_per_gpu_result_t& to_per_gpu = to_result->gpu_results[j];
       to_per_gpu.gpu_index = per_gpu_result.gpu_index();
       to_per_gpu.gpu_result.code = per_gpu_result.gpu_result().code();
@@ -1077,13 +1108,13 @@ rdc_status_t RdcStandaloneHandler::rdc_policy_get(rdc_gpu_group_t group_id, uint
   ::rdc::GetPolicyRequest request;
   ::rdc::GetPolicyResponse reply;
   ::grpc::ClientContext context;
-  set_timeout(&context, kCallTimeout);
 
   if (count == nullptr) {
     return RDC_ST_BAD_PARAMETER;
   }
 
   request.set_group_id(group_id);
+  set_timeout(&context, kCallTimeout);
 
   // call gRPC
   ::grpc::Status status = stub_->GetPolicy(&context, request, &reply);
@@ -1303,7 +1334,6 @@ rdc_status_t RdcStandaloneHandler::rdc_policy_unregister(rdc_gpu_group_t group_i
   ::rdc::UnRegisterPolicyRequest request;
   ::rdc::UnRegisterPolicyResponse reply;
   ::grpc::ClientContext context;
-  set_timeout(&context, kCallTimeout);
 
   // A callback cannot wait for its own reader, or for another reader that
   // may be waiting for it, so from a callback the stream goes to draining_
@@ -1365,6 +1395,7 @@ rdc_status_t RdcStandaloneHandler::rdc_policy_unregister(rdc_gpu_group_t group_i
   // rdcd ends the stream; then the guard stops it and joins the reader, also
   // when rdcd cannot be reached.
   request.set_group_id(group_id);
+  set_timeout(&context, kCallTimeout);
   ::grpc::Status status = stub_->UnRegisterPolicy(&context, request, &reply);
   return error_handle(status, reply.status());
 }
@@ -1424,7 +1455,7 @@ rdc_status_t RdcStandaloneHandler::rdc_health_check(rdc_gpu_group_t group_id,
     return err_status;
   }
 
-  auto res = reply.response();
+  const auto& res = reply.response();
   if (res.incidents_size() > HEALTH_MAX_ERROR_ITEMS) {
     return RDC_ST_BAD_PARAMETER;
   }
@@ -1474,7 +1505,7 @@ rdc_status_t RdcStandaloneHandler::rdc_device_topology_get(uint32_t gpu_index,
   rdc_status_t err_status = error_handle(status, reply.status());
   if (err_status != RDC_ST_OK) return err_status;
 
-  ::rdc::Topology Topology = reply.toppology();
+  const ::rdc::Topology& Topology = reply.toppology();
   if (Topology.link_infos_size() > RDC_MAX_NUM_DEVICES) {
     return RDC_ST_BAD_PARAMETER;
   }
@@ -1483,7 +1514,7 @@ rdc_status_t RdcStandaloneHandler::rdc_device_topology_get(uint32_t gpu_index,
   results->numa_node = Topology.numa_node();
 
   for (int i = 0; i < Topology.link_infos_size(); ++i) {
-    ::rdc::TopologyLinkInfo linkinfo = Topology.link_infos(i);
+    const ::rdc::TopologyLinkInfo& linkinfo = Topology.link_infos(i);
     results->link_infos[i].gpu_index = linkinfo.gpu_index();
     results->link_infos[i].weight = linkinfo.weight();
     results->link_infos[i].min_bandwidth = linkinfo.min_bandwidth();

@@ -82,6 +82,7 @@ struct RdcJobStatsCacheEntry {
   uint64_t start_time;
   uint64_t end_time;     // 0 while the job runs
   uint64_t start_order;  // counts job starts; orders jobs that stopped in the same second
+  bool started = false;  // rdc_job_get_stats() finds the job once its start has worked
   std::map<uint32_t, GpuSummaryStats> gpu_stats;
 
   uint32_t num_processes = 0;
@@ -118,6 +119,7 @@ class RdcCacheManagerImpl : public RdcCacheManager {
   rdc_status_t rdc_job_start_stats(const char job_id[64], const rdc_group_info_t& group,
                                    const rdc_field_group_info_t& finfo,
                                    const rdc_gpu_gauges_t& gpu_gauges) override;
+  void rdc_job_start_done(const char job_id[64]) override;
   rdc_status_t rdc_job_stop_stats(const char job_id[64],
                                   const rdc_gpu_gauges_t& gpu_gauge) override;
   rdc_status_t rdc_update_job_stats(uint32_t gpu_index, const std::string& job_id,

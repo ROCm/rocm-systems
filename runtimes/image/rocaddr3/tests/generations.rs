@@ -316,3 +316,48 @@ fn gfx12_large_linear_surface_sizes_do_not_wrap() {
 fn gfx12_large_tiled_surface_sizes_do_not_wrap() {
     check_gfx12_large_surface_sizes(false);
 }
+
+#[test]
+fn mapper_respects_the_last_complete_element_in_both_layouts() {
+    use rocaddr3::Error;
+
+    let request = SurfaceRequest {
+        mip_levels: 1,
+        slices: 1,
+        ..request(0x98, ResourceType::Texture2D)
+    };
+    for mut layout in [
+        compute(request).unwrap(),
+        compute_linear(request, 96).unwrap(),
+    ] {
+        let mut mapper = SurfaceMapper::new(request, &layout).unwrap();
+        let mut offset = [0];
+        mapper.map_row(0, 1, 1, 0, &mut offset).unwrap();
+        assert_eq!(
+            mapper.map_row(1, 0, 0, 0, &mut offset),
+            Err(Error::InvalidRequest)
+        );
+        assert_eq!(
+            mapper.map_row(0, 0, 0, 0, &mut []),
+            Err(Error::InvalidRequest)
+        );
+
+        // The caller can supply a smaller backing extent. Both the AddrLib
+        // path and explicit linear pitch path must check the whole texel.
+        layout.size = offset[0] + 4;
+        let mut exact = SurfaceMapper::new(request, &layout).unwrap();
+        let mut row = [0; 2];
+        exact.map_row(0, 0, 1, 0, &mut row).unwrap();
+        assert_eq!(row[1], offset[0]);
+
+        layout.size -= 1;
+        let mut short = SurfaceMapper::new(request, &layout).unwrap();
+        assert_eq!(short.map_row(0, 0, 1, 0, &mut row), Err(Error::NoLayout));
+
+        layout.mips.clear();
+        assert!(matches!(
+            SurfaceMapper::new(request, &layout),
+            Err(Error::InvalidRequest)
+        ));
+    }
+}
