@@ -100,6 +100,7 @@ HELP_CASES = [
             r"--process-duration",
             r"--gpus",
             r"--ai-nics",
+            r"--ai-nic-metrics",
             r"-G, --gpu-events",
             r"--gpu",
             r"See also",
@@ -126,6 +127,7 @@ HELP_CASES = [
             r"--selected-regions",
             r"--gpus",
             r"--ai-nics",
+            r"--ai-nic-metrics",
             r"--hsa-interrupt",
             r"--rocm",
             r"kfd_events",
@@ -363,6 +365,7 @@ HELP_CASES = [
             r"--cpus",
             r"--gpus",
             r"--ai-nics",
+            r"--ai-nic-metrics",
             r"See also",
         ],
         id="topic_process",
@@ -454,13 +457,15 @@ class TestCliHelp(RocprofsysTest):
         if target == "rocprof-sys-run" and run_args == ["--help=all"]:
             pass_regex = pass_regex + [r"\[EXECUTION OPTIONS\]"]
 
-        # --ai-nics is only registered when built with ROCPROFSYS_BUILD_AINIC=1
-        # (requires AMD SMI >= 26.3 AND ROCPROFSYS_USE_AINIC=ON).
-        # On builds where AINIC was compiled out, silently drop the pattern so
+        # --ai-nics and --ai-nic-metrics are only registered when built with
+        # ROCPROFSYS_BUILD_AINIC=1 (requires AMD SMI >= 26.3 AND ROCPROFSYS_USE_AINIC=ON).
+        # On builds where AINIC was compiled out, silently drop the patterns so
         # the rest of the domain/topic checks still run.
         _amdsmi = rocprof_config.capabilities.amdsmi_version
         if _amdsmi is None or _amdsmi < (26, 3):
-            pass_regex = [p for p in pass_regex if p != r"--ai-nics"]
+            pass_regex = [
+                p for p in pass_regex if p not in (r"--ai-nics", r"--ai-nic-metrics")
+            ]
 
         result = self.run_test(
             "baseline",

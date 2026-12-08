@@ -119,13 +119,13 @@ private:
     {
         // The counter name repeats across the ports of a multi-port NIC, so the port
         // index is what tells one port's column from another's.
-        const auto symbol = fmt::format("{} {}[port={}]", counter.port.netdev,
-                                        counter.name, counter.port.index);
-        const auto track  = fmt::format("NIC [{}] {} (S)", agent_index, symbol);
-        return { .symbol              = symbol,
-                 .description         = "AI NIC RDMA port counter",
-                 .unit                = "count",
-                 .pmc_name            = counter.name,
+        const auto pmc = fmt::format("{}[port={}]", counter.name, counter.port.index);
+        const auto track =
+            fmt::format("NIC [{}] {} {} (S)", agent_index, counter.port.netdev, pmc);
+        return { .symbol      = fmt::format("{} {}", counter.port.netdev, counter.name),
+                 .description = "RDMA port hardware counter",
+                 .unit        = counter.name.ends_with("_bytes") ? "bytes" : "count",
+                 .pmc_name    = pmc,
                  .perfetto_track_name = track,
                  .rocpd_track_name    = track,
                  .category_id         = ROCPROFSYS_CATEGORY_AMD_SMI_AINIC };

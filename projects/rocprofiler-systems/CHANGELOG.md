@@ -6,8 +6,21 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
 
 ## ROCm Systems Profiler 1.12.0 for ROCm 10.4.0 (unreleased)
 
+### Added
+
+- AI NIC sampling records the RDMA counters that the NIC's driver reports, on every RDMA
+  port of the NIC, so Broadcom Thor2 NICs and NICs with several RDMA ports are
+  sampled too. `ROCPROFSYS_AINIC_METRICS` (`--ai-nic-metrics`, JSON key
+  `sampling.ainic_metrics`) selects the counters by name or shell-style pattern, for
+  example `tx_bytes,*retry*`. By default, the key byte, packet, congestion notification,
+  sequence error, and ACK timeout counters are sampled; `all` samples every counter.
+
 ### Changed
 
+- `ROCPROFSYS_USE_AINIC` is now the runtime switch for AI NIC sampling (default `OFF`).
+  `ROCPROFSYS_SAMPLING_AINICS` only selects NICs, and its default is now `all`. Setting
+  it to a list of NICs still turns AI NIC sampling on, unless `ROCPROFSYS_USE_AINIC` is
+  set too.
 - The timemory PAPI components (`papi_array`, `papi_vector`) were removed. The
   `ROCPROFSYS_PAPI_FAIL_ON_ERROR`, `ROCPROFSYS_PAPI_OVERFLOW`, `ROCPROFSYS_PAPI_QUIET` and
   `ROCPROFSYS_PAPI_THREADING` settings are deprecated: they have no effect and log a
@@ -63,6 +76,9 @@ Full documentation for ROCm Systems Profiler is available at [https://rocm.docs.
 - Fixed the AI NIC agents in rocpd output. A NIC agent is now named by its network
   interface, for example `enp229s0`, and carries the vendor AMD SMI reports, instead of
   `AI NIC`. A NIC that AMD SMI reports no interface for is named by its PCI address.
+- Fixed AI NIC counters that were recorded as 0 after a failed read and while profiling
+  was paused. Neither records a sample now.
+- Fixed AI NIC sampling that read only the first RDMA port of a NIC.
 - Fixed a startup stall of about two minutes on Intel Sapphire Rapids systems when a
   hardware counter was requested (for example `-C perf::INSTRUCTIONS`). PAPI
   `perf_event_uncore` events are no longer enumerated at initialization.

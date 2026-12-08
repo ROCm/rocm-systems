@@ -174,11 +174,12 @@ TEST_F(nic_smi_poller_test_interface, columns_are_the_counters_the_ports_report)
     EXPECT_EQ(description.event_category, "amd_smi_nic");
     ASSERT_EQ(description.columns.size(), 2U);
     const auto& rx_bytes = description.columns[0];
-    EXPECT_EQ(rx_bytes.pmc_name, "rx_rdma_ucast_bytes");
-    EXPECT_EQ(rx_bytes.symbol, "rdma rx_rdma_ucast_bytes[port=0]");
-    EXPECT_EQ(rx_bytes.unit, "count");
+    EXPECT_EQ(rx_bytes.pmc_name, "rx_rdma_ucast_bytes[port=0]");
+    EXPECT_EQ(rx_bytes.symbol, "rdma rx_rdma_ucast_bytes");
+    EXPECT_EQ(rx_bytes.unit, "bytes");
     EXPECT_EQ(rx_bytes.category_id, ROCPROFSYS_CATEGORY_AMD_SMI_AINIC);
-    EXPECT_EQ(description.columns[1].pmc_name, "tx_rdma_cnp_pkts");
+    EXPECT_EQ(description.columns[1].pmc_name, "tx_rdma_cnp_pkts[port=0]");
+    EXPECT_EQ(description.columns[1].unit, "count");
 }
 
 TEST_F(nic_smi_poller_test_interface, tracks_are_numbered_by_the_nic_agent)
@@ -206,8 +207,8 @@ TEST_F(nic_smi_poller_test_interface, every_rdma_port_gets_its_own_columns)
     const auto schemas = m_sink.schemas();
     ASSERT_EQ(schemas.size(), 1U);
     ASSERT_EQ(schemas.front().columns.size(), 4U);
-    EXPECT_EQ(schemas.front().columns[0].symbol, "rdma rx_rdma_ucast_bytes[port=0]");
-    EXPECT_EQ(schemas.front().columns[2].symbol, "rdma rx_rdma_ucast_bytes[port=1]");
+    EXPECT_EQ(schemas.front().columns[0].pmc_name, "rx_rdma_ucast_bytes[port=0]");
+    EXPECT_EQ(schemas.front().columns[2].pmc_name, "rx_rdma_ucast_bytes[port=1]");
 }
 
 TEST_F(nic_smi_poller_test_interface, poll_writes_the_counters_of_each_nic)

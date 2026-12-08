@@ -399,7 +399,7 @@ fields with descriptions and types.
      - Call-stack profiling: ``enabled``, ``flat_profile``
    * - ``sampling``
      - CPU sampling: ``enabled``, ``frequency_hz``, ``timer``, ``delay_sec``,
-       ``duration_sec``, ``cpus``, ``gpus``, ``ainics``
+       ``duration_sec``, ``cpus``, ``gpus``, ``ainics``, ``ainic_metrics``
    * - ``domains.gpu``
      - GPU metrics via AMD SMI: ``enabled``, ``metrics`` (temp, power, busy,
        mem_usage), ``sampling_rate_hz``, ``process_sampling_freq``, ``ainic``
