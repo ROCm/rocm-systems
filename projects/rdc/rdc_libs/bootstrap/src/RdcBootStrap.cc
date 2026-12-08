@@ -238,9 +238,6 @@ rdc_status_t rdc_device_get_all(rdc_handle_t p_rdc_handle,
   if (!p_rdc_handle || !count) {
     return RDC_ST_INVALID_HANDLER;
   }
-  if (!gpu_index_list) {
-    return RDC_ST_BAD_PARAMETER;  // an output the call cannot write
-  }
 
   return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)
       ->rdc_device_get_all(gpu_index_list, count);
@@ -322,9 +319,6 @@ rdc_status_t rdc_group_get_all_ids(rdc_handle_t p_rdc_handle, rdc_gpu_group_t gr
   if (!p_rdc_handle || !count) {
     return RDC_ST_INVALID_HANDLER;
   }
-  if (!group_id_list) {
-    return RDC_ST_BAD_PARAMETER;  // an output the call cannot write
-  }
 
   return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)
       ->rdc_group_get_all_ids(group_id_list, count);
@@ -334,9 +328,6 @@ rdc_status_t rdc_group_field_get_all_ids(rdc_handle_t p_rdc_handle,
                                          rdc_field_grp_t field_group_id_list[], uint32_t* count) {
   if (!p_rdc_handle || !count) {
     return RDC_ST_INVALID_HANDLER;
-  }
-  if (!field_group_id_list) {
-    return RDC_ST_BAD_PARAMETER;  // an output the call cannot write
   }
 
   return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)
@@ -677,18 +668,12 @@ rdc_status_t rdc_device_topology_get(rdc_handle_t p_rdc_handle, uint32_t gpu_ind
   if (!p_rdc_handle) {
     return RDC_ST_INVALID_HANDLER;
   }
-  if (!results) {
-    return RDC_ST_BAD_PARAMETER;  // an output the call cannot write
-  }
   return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)
       ->rdc_device_topology_get(gpu_index, results);
 }
 rdc_status_t rdc_link_status_get(rdc_handle_t p_rdc_handle, rdc_link_status_t* results) {
   if (!p_rdc_handle) {
     return RDC_ST_INVALID_HANDLER;
-  }
-  if (!results) {
-    return RDC_ST_BAD_PARAMETER;  // an output the call cannot write
   }
   return static_cast<amd::rdc::RdcHandler*>(p_rdc_handle)->rdc_link_status_get(results);
 }
