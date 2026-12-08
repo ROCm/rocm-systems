@@ -51,8 +51,6 @@ RdciConfigSubSystem::RdciConfigSubSystem()
 RdciConfigSubSystem::~RdciConfigSubSystem() {}
 
 void RdciConfigSubSystem::parse_cmd_opts(int argc, char** argv) {
-  const int HOST_OPTIONS = 1000;
-  const int JSON_OPTIONS = 1001;
   const struct option long_options[] = {{"host", required_argument, nullptr, HOST_OPTIONS},
                                         {"set", no_argument, nullptr, 's'},
                                         {"get", no_argument, nullptr, 't'},
@@ -73,9 +71,6 @@ void RdciConfigSubSystem::parse_cmd_opts(int argc, char** argv) {
 
   while ((opt = getopt_long(argc, argv, "stcuhg:p:x:m:", long_options, &option_index)) != -1) {
     switch (opt) {
-      case HOST_OPTIONS:
-        ip_port_ = optarg;
-        break;
       case 's':
         config_cmd_ = CONFIG_COMMAND_SET;
         break;
@@ -84,9 +79,6 @@ void RdciConfigSubSystem::parse_cmd_opts(int argc, char** argv) {
         break;
       case 'c':
         config_cmd_ = CONFIG_COMMAND_CLEAR;
-        break;
-      case 'u':
-        use_auth_ = false;
         break;
       case 'h':
         config_cmd_ = CONFIG_COMMAND_HELP;
@@ -104,12 +96,8 @@ void RdciConfigSubSystem::parse_cmd_opts(int argc, char** argv) {
       case 'm':
         memory_max_clock_ = std::stoul(optarg);
         break;
-      case JSON_OPTIONS:
-        set_json_output(true);
-        break;
       default:
-        show_help();
-        throw RdcException(RDC_ST_BAD_PARAMETER, "Unknown command line options");
+        parse_common_opt(opt);
     }
   }
 

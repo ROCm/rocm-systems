@@ -44,6 +44,15 @@ class RdciSubSystem {
   bool is_json_output() const;
 
  protected:
+  // The long options --host and --json.
+  static constexpr int HOST_OPTIONS = 1000;
+  static constexpr int JSON_OPTIONS = 1001;
+
+  // Takes --host, --json or -u; any other option shows the help and throws.
+  void parse_common_opt(int opt);
+  // optarg as a number; if it is not one, shows the help and throws message.
+  int number_arg(const char* message) const;
+  virtual void show_help() const = 0;
   void set_json_output(bool is_json);
   std::vector<std::string> split_string(const std::string& s, char delimiter) const;
   void show_common_usage() const;
