@@ -34,6 +34,11 @@ if(BUILD_TESTS)
   # test/host/run_host_tests.sh, which invokes it directly.
   find_package(Python3 COMPONENTS Interpreter REQUIRED)
   add_test(
+    NAME rccl-gin-allgather-prerequisites
+    COMMAND "${Python3_EXECUTABLE}"
+            "${PROJECT_SOURCE_DIR}/test/test_gin_allgather_prerequisites.py"
+  )
+  add_test(
     NAME rccl-generate-device-table
     COMMAND "${Python3_EXECUTABLE}"
             "${PROJECT_SOURCE_DIR}/src/device/test_generate_device_table.py"

@@ -27,6 +27,7 @@
 #include "MPITestBase.hpp"
 #include "TestChecks.hpp"
 #include "ProfilerRecorderHelpers.hpp"
+#include "SymmetricMemPrereq.hpp"
 
 #include "comm.h"
 #include "rccl_common.h"
@@ -1060,6 +1061,10 @@ void ProfilerKernelChMPITest::runGinCollectivePhases(bool reduceScatter)
     ASSERT_MPI_EQ(ncclSuccess, ncclCommCount(comm, &nRanks));
     constexpr size_t kCount = 4099;
     constexpr int kCalls = 3;
+    const auto windowReason = RCCLTestGuards::ginAllGatherWindowSkipReason(
+        comm->archName, rcclParamSymKMinBytes(), rcclParamSymKMaxBytes(),
+        kCount * nRanks * sizeof(float), comm->spansTrays);
+    KCH_SKIP_IF_NEEDED(mpiCoordinatedSkipReason(!windowReason.empty(), windowReason.c_str()));
     KCH_SKIP_IF_NEEDED(allocSymmetricBuffers(comm, kCount * nRanks));
     const size_t sendCount = reduceScatter ? kCount * nRanks : kCount;
     const size_t recvCount = reduceScatter ? kCount : kCount * nRanks;
