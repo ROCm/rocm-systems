@@ -42,6 +42,9 @@ TEST(CodeTargetCApi, EveryBuiltinTargetHasEnumAndStringDecoderSelection) {
       std::pair{ROCJITSU_CODE_TARGET_GFX1100, "gfx1100"},
       std::pair{ROCJITSU_CODE_TARGET_GFX908, "gfx908"},
       std::pair{ROCJITSU_CODE_TARGET_GFX1010, "gfx1010"},
+      std::pair{ROCJITSU_CODE_TARGET_GFX1011, "gfx1011"},
+      std::pair{ROCJITSU_CODE_TARGET_GFX1012, "gfx1012"},
+      std::pair{ROCJITSU_CODE_TARGET_GFX1013, "gfx1013"},
       std::pair{ROCJITSU_CODE_TARGET_GFX1030, "gfx1030"},
       std::pair{ROCJITSU_CODE_TARGET_GFX1150, "gfx1150"},
       std::pair{ROCJITSU_CODE_TARGET_RV64I, "rv64i"},
@@ -74,7 +77,7 @@ TEST(CodeTargetCApi, EnumDecoderPreservesVariantInstructionLegality) {
 }
 
 TEST(CodeTargetCApi, TranslatePreservesExplicitGfx1251WithAndWithoutSourceMetadata) {
-  for (uint32_t machine : {uint32_t{EF_AMDGPU_MACH_AMDGCN_GFX1251}, uint32_t{0x1234}}) {
+  for (uint32_t machine : {uint32_t{EF_AMDGPU_MACH_AMDGCN_GFX1251}, uint32_t{0x12ff}}) {
     SCOPED_TRACE(machine);
     rj_code_object_t source{};
     initialize_source(source, machine);
@@ -140,7 +143,7 @@ TEST(CodeTargetCApi, TranslateStillRejectsUnsupportedCrossTargetCdna5) {
       rj_code_object_t source{};
       const uint32_t machine =
           recognizable ? (reverse ? EF_AMDGPU_MACH_AMDGCN_GFX1250 : EF_AMDGPU_MACH_AMDGCN_GFX1251)
-                       : 0x1234;
+                       : 0x12ff;
       initialize_source(source, machine,
                         reverse ? std::span<const uint32_t>(words)
                                 : std::span<const uint32_t>(kGfx1251Text));

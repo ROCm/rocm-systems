@@ -25,6 +25,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum, auto
+from functools import reduce
+from operator import and_
 from typing import TYPE_CHECKING
 
 from amdisa.cross_isa import CrossIsaAnalyzer, _field_signature, _operand_signature
@@ -537,11 +539,15 @@ class LegalizationGenerator:
     def _build_records(self) -> None:
         for isa_name, spec, _ in self._specs:
             records: list[_InstRecord] = []
+            # A family-wide table cannot assume a concrete target's features.
+            common_features = reduce(and_, spec.isa_variants.values(), 0xFFFFFFFF)
             for enc in spec.inst_encodings:
                 if not enc.insts:
                     continue
                 fsig = _field_signature(enc)
                 for inst in enc.insts:
+                    if inst.required_feature_mask & ~common_features:
+                        continue
                     opsig = _operand_signature(inst)
                     eid = self._alloc_id()
                     rec = _InstRecord(

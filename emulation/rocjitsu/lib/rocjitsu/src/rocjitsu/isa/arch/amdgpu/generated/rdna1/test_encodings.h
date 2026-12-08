@@ -549,6 +549,8 @@ inline constexpr TestEncoding ENCODINGS[] = {
     {"v_min_f16", {0x74000000U, 0x00000000U}},
     {"v_ldexp_f16", {0x76000000U, 0x00000000U}},
     {"v_pk_fmac_f16", {0x78000000U, 0x00000000U}},
+    {"v_dot2c_f32_f16", {0x04000000U, 0x00000000U}},
+    {"v_dot4c_i32_i8", {0x1A000000U, 0x00000000U}},
     {"v_interp_p1_f32", {0xC8000000U, 0x00000000U}},
     {"v_interp_p2_f32", {0xC8010000U, 0x00000000U}},
     {"v_interp_mov_f32", {0xC8020000U, 0x00000000U}},
@@ -992,6 +994,13 @@ inline constexpr TestEncoding ENCODINGS[] = {
     {"v_fma_mix_f32", {0xCC200000U, 0x00000000U}},
     {"v_fma_mixlo_f16", {0xCC210000U, 0x00000000U}},
     {"v_fma_mixhi_f16", {0xCC220000U, 0x00000000U}},
+    {"v_dot2_f32_f16", {0xCC130000U, 0x00000000U}},
+    {"v_dot2_i32_i16", {0xCC140000U, 0x00000000U}},
+    {"v_dot2_u32_u16", {0xCC150000U, 0x00000000U}},
+    {"v_dot4_i32_i8", {0xCC160000U, 0x00000000U}},
+    {"v_dot4_u32_u8", {0xCC170000U, 0x00000000U}},
+    {"v_dot8_i32_i4", {0xCC180000U, 0x00000000U}},
+    {"v_dot8_u32_u4", {0xCC190000U, 0x00000000U}},
     {"ds_add_u32", {0xD8000000U, 0x00000000U}},
     {"ds_sub_u32", {0xD8040000U, 0x00000000U}},
     {"ds_rsub_u32", {0xD8080000U, 0x00000000U}},
@@ -1389,7 +1398,7 @@ inline constexpr TestEncoding ENCODINGS[] = {
     {"flat_atomic_fmax_x2", {0xDD800000U, 0x00000000U}},
 };
 
-inline constexpr size_t NUM_ENCODINGS = 1368;
+inline constexpr size_t NUM_ENCODINGS = 1377;
 
 } // namespace rocjitsu::rdna1::test_data
 

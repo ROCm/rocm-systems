@@ -3719,6 +3719,7 @@ def gen_float_dot32(ctx: ExecuteContext) -> str | None:
         not in (
             'cdna1',
             'cdna2',
+            'rdna1',
             'rdna2',
             'rdna3',
             'rdna3_5',
@@ -3753,9 +3754,9 @@ def gen_float_dot32(ctx: ExecuteContext) -> str | None:
         )
     if mnemonic not in DOT2_F32_NAMES:
         return None
-    # Older CDNA inherits the pair-sum-then-add host model; RDNA2 routes to its
+    # RDNA1 and older CDNA inherit the pair-sum-then-add host model; RDNA2 routes to its
     # empirical gfx1030 exact model while sharing the same DOT2/DOT2C operand layout.
-    host_model = arch in ('cdna1', 'cdna2', 'rdna2', 'cdna3', 'cdna4')
+    host_model = arch in ('cdna1', 'cdna2', 'rdna1', 'rdna2', 'cdna3', 'cdna4')
     dotc = mnemonic in ('V_DOT2C_F32_F16', 'V_DOT2C_F32_BF16')
     if dotc and not host_model:
         return None

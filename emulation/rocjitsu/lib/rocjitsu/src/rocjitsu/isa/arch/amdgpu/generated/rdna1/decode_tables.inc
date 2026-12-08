@@ -9,6 +9,10 @@ RJ_DECODE_ALIAS(4, detail, decodeVCndmaskB32Vop2) \
 RJ_DECODE_ALIAS(5, detail, decodeVCndmaskB32Vop2) \
 RJ_DECODE_ALIAS(6, detail, decodeVCndmaskB32Vop2) \
 RJ_DECODE_CASE(7, detail, decodeVCndmaskB32Vop2) \
+RJ_DECODE_ALIAS(8, detail, decodeVDot2cF32F16Vop2) \
+RJ_DECODE_ALIAS(9, detail, decodeVDot2cF32F16Vop2) \
+RJ_DECODE_ALIAS(10, detail, decodeVDot2cF32F16Vop2) \
+RJ_DECODE_CASE(11, detail, decodeVDot2cF32F16Vop2) \
 RJ_DECODE_ALIAS(12, detail, decodeVAddF32Vop2) \
 RJ_DECODE_ALIAS(13, detail, decodeVAddF32Vop2) \
 RJ_DECODE_ALIAS(14, detail, decodeVAddF32Vop2) \
@@ -49,6 +53,10 @@ RJ_DECODE_ALIAS(48, detail, decodeVMulHiU32U24Vop2) \
 RJ_DECODE_ALIAS(49, detail, decodeVMulHiU32U24Vop2) \
 RJ_DECODE_ALIAS(50, detail, decodeVMulHiU32U24Vop2) \
 RJ_DECODE_CASE(51, detail, decodeVMulHiU32U24Vop2) \
+RJ_DECODE_ALIAS(52, detail, decodeVDot4cI32I8Vop2) \
+RJ_DECODE_ALIAS(53, detail, decodeVDot4cI32I8Vop2) \
+RJ_DECODE_ALIAS(54, detail, decodeVDot4cI32I8Vop2) \
+RJ_DECODE_CASE(55, detail, decodeVDot4cI32I8Vop2) \
 RJ_DECODE_ALIAS(60, detail, decodeVMinF32Vop2) \
 RJ_DECODE_ALIAS(61, detail, decodeVMinF32Vop2) \
 RJ_DECODE_ALIAS(62, detail, decodeVMinF32Vop2) \
@@ -252,7 +260,9 @@ RJ_DECODE_CASE(304, detail, decodeSLshl3AddU32Sop2) \
 RJ_DECODE_CASE(305, detail, decodeSLshl4AddU32Sop2) \
 RJ_DECODE_CASE(306, detail, decodeSPackLlB32B16Sop2) \
 RJ_DECODE_CASE(307, detail, decodeSPackLhB32B16Sop2) \
-RJ_DECODE_CASE(308, detail, decodeSPackHhB32B16Sop2) \
+RJ_DECODE_CASE(308, detail, decodeSPackHhB32B16Sop2)
+
+#define RJ_PRIMARY_DECODE_TABLE_ROWS_256 \
 RJ_DECODE_CASE(309, detail, decodeSMulHiU32Sop2) \
 RJ_DECODE_CASE(310, detail, decodeSMulHiI32Sop2) \
 RJ_DECODE_CASE(352, detail, decodeSMovkI32Sopk) \
@@ -260,9 +270,7 @@ RJ_DECODE_CASE(353, detail, decodeSVersionSopk) \
 RJ_DECODE_CASE(354, detail, decodeSCmovkI32Sopk) \
 RJ_DECODE_CASE(355, detail, decodeSCmpkEqI32Sopk) \
 RJ_DECODE_CASE(356, detail, decodeSCmpkLgI32Sopk) \
-RJ_DECODE_CASE(357, detail, decodeSCmpkGtI32Sopk)
-
-#define RJ_PRIMARY_DECODE_TABLE_ROWS_256 \
+RJ_DECODE_CASE(357, detail, decodeSCmpkGtI32Sopk) \
 RJ_DECODE_CASE(358, detail, decodeSCmpkGeI32Sopk) \
 RJ_DECODE_CASE(359, detail, decodeSCmpkLtI32Sopk) \
 RJ_DECODE_CASE(360, detail, decodeSCmpkLeI32Sopk) \
@@ -361,8 +369,7 @@ RJ_DECODE_ALIAS(502, detail, decodeExpExp) \
 RJ_DECODE_CASE(503, detail, decodeExpExp) \
 RJ_DECODE_DEFAULT(DecoderImpl, decodeInvalid) \
 RJ_DECODE_GAP(0, 4, DecoderImpl, decodeInvalid) \
-RJ_DECODE_GAP(8, 4, DecoderImpl, decodeInvalid) \
-RJ_DECODE_GAP(52, 8, DecoderImpl, decodeInvalid) \
+RJ_DECODE_GAP(56, 4, DecoderImpl, decodeInvalid) \
 RJ_DECODE_GAP(84, 4, DecoderImpl, decodeInvalid) \
 RJ_DECODE_GAP(92, 4, DecoderImpl, decodeInvalid) \
 RJ_DECODE_GAP(100, 4, DecoderImpl, decodeInvalid) \
@@ -848,11 +855,18 @@ RJ_DECODE_CASE(15, detail, decodeVPkAddF16Vop3p) \
 RJ_DECODE_CASE(16, detail, decodeVPkMulF16Vop3p) \
 RJ_DECODE_CASE(17, detail, decodeVPkMinF16Vop3p) \
 RJ_DECODE_CASE(18, detail, decodeVPkMaxF16Vop3p) \
+RJ_DECODE_CASE(19, detail, decodeVDot2F32F16Vop3p) \
+RJ_DECODE_CASE(20, detail, decodeVDot2I32I16Vop3p) \
+RJ_DECODE_CASE(21, detail, decodeVDot2U32U16Vop3p) \
+RJ_DECODE_CASE(22, detail, decodeVDot4I32I8Vop3p) \
+RJ_DECODE_CASE(23, detail, decodeVDot4U32U8Vop3p) \
+RJ_DECODE_CASE(24, detail, decodeVDot8I32I4Vop3p) \
+RJ_DECODE_CASE(25, detail, decodeVDot8U32U4Vop3p) \
 RJ_DECODE_CASE(32, detail, decodeVFmaMixF32Vop3p) \
 RJ_DECODE_CASE(33, detail, decodeVFmaMixloF16Vop3p) \
 RJ_DECODE_CASE(34, detail, decodeVFmaMixhiF16Vop3p) \
 RJ_DECODE_DEFAULT(DecoderImpl, decodeInvalid) \
-RJ_DECODE_GAP(19, 13, DecoderImpl, decodeInvalid) \
+RJ_DECODE_GAP(26, 6, DecoderImpl, decodeInvalid) \
 RJ_DECODE_GAP(35, 93, DecoderImpl, decodeInvalid)
 
 #define RJ_SUB_DECODE_VOP3_ROWS_0 \
