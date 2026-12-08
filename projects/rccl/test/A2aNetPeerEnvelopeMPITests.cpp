@@ -165,5 +165,23 @@ TEST_F(A2aNetPeerEnvelopeMPITest, MultiNode_CommunicatorWithEnvelopeRunsAlltoAll
 
 // ncclP2pSchedule seeds the minimum with INT_MAX and only lowers it for epochs that have
 // NET peers. On one node no epoch does, so the sentinel has to collapse to 0; leaking
+// INT_MAX would hand the plugin a nonsense minimum.
+TEST_F(A2aNetPeerEnvelopeMPITest, SingleNode_NoNetPeers_EnvelopeCollapsesToZero)
+{
+    if(!validateTestPrerequisites(kMinProcessesForMPI,
+                                  kNoProcessLimit,
+                                  kNoPowerOfTwoRequired,
+                                  /*min_nodes=*/1,
+                                  /*max_nodes=*/1))
+    {
+        GTEST_SKIP() << "Requires exactly 1 node so no epoch has NET peers";
+    }
+
+    ASSERT_MPI_EQ(ncclSuccess, createTestCommunicator());
+    ncclComm* comm = getActiveCommunicator();
+
+    ASSERT_MPI_EQ(0, comm->p2pA2aMinPeers);
+    ASSERT_MPI_EQ(0, comm->p2pA2aMaxPeers);
+}
 
 #endif // MPI_TESTS_ENABLED
