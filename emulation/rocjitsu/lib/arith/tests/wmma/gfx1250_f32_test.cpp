@@ -15,7 +15,7 @@
 
 namespace {
 using namespace rocjitsu::arith::test;
-TEST(WmmaGfx1250F32, Arithmetic) {
+void check_arithmetic(bool inject_nonfinite) {
   // One register bank permits D to overlap any input, or occupy independent storage.
   std::array<std::array<uint32_t, 32>, 20> input;
   std::minstd_rand random;
@@ -24,9 +24,11 @@ TEST(WmmaGfx1250F32, Arithmetic) {
       word = random_f32_bits(random);
     }
   }
-  for (int base : {0, 2, 4}) {
-    input[base][0] = kF32QuietNaNBits;
-    input[base][1] = kF32PositiveInfinityBits;
+  if (inject_nonfinite) {
+    for (int base : {0, 2, 4}) {
+      input[base][0] = kF32QuietNaNBits;
+      input[base][1] = kF32PositiveInfinityBits;
+    }
   }
   const auto levels = supported_cpu_levels();
   for (uint64_t controls :
@@ -65,8 +67,8 @@ TEST(WmmaGfx1250F32, Arithmetic) {
             d[reg] = storage[aliasing_offset + reg].data();
           }
           int status = rj_arith_v_wmma_f32_16x16x4_f32_w32(cpu | semantics, controls, d, a, b, c);
-          if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL_NO_FP_STATUS ||
-              semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_EMPIRICAL) {
+          if (semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT ||
+              semantics == RJ_ARITH_SEMANTICS_BIT_EXACT_STRICT_WITH_FP_STATUS) {
             ASSERT_EQ(status, RJ_ARITH_ERROR_UNSUPPORTED_SEMANTICS);
             EXPECT_EQ(storage, input);
             continue;
@@ -87,4 +89,6 @@ TEST(WmmaGfx1250F32, Arithmetic) {
                                                 nullptr, nullptr, nullptr),
             RJ_ARITH_ERROR_INVALID_FLAGS);
 }
+TEST(WmmaGfx1250F32, Arithmetic) { check_arithmetic(true); }
+TEST(WmmaGfx1250F32, FiniteArithmetic) { check_arithmetic(false); }
 } // namespace

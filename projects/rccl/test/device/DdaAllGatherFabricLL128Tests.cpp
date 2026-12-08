@@ -5,12 +5,14 @@
  ************************************************************************/
 
 // DDA LL128 AllGather one-shot on one GPU, a helper kernel playing the peers: the default and staged kernels must
-// gather the host reference.
+// gather the host reference, aligned and at any byte offset.
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -40,9 +42,13 @@ constexpr size_t kMediumBytes = 40 * kDdaLL128DataBytesPerSlice + 112;
 constexpr size_t kLargeBytes = 300 * kDdaLL128DataBytesPerSlice + 16;
 // 2000 slices and a partial one: on 1 x 128 columns a warp runs hundreds of fills.
 constexpr size_t kStressBytes = 2000 * kDdaLL128DataBytesPerSlice + 48;
+// 5 full slices and one 16-byte chunk, so the last slice is all but empty.
+constexpr size_t kPartialBytes = 5 * kDdaLL128DataBytesPerSlice + 16;
 constexpr uint32_t kFlag = 2;  // epoch cells start at 1, so the kernel uses flag 2 and bank 0; flag 3 uses bank 1
 constexpr uint8_t kUntouched = 0xA5;
 constexpr size_t kTailBytes = 64;  // canary past recvbuff's last slot
+// Room for a user buffer at any byte offset up to a 16B chunk.
+constexpr size_t kOffsetRoomBytes = 16;
 
 struct Case {
   int nRanks;
@@ -84,29 +90,54 @@ __global__ void PublishLines(uint64_t* area, const int8_t* rows, const int* peer
                                  wireFlag, flagLane);
 }
 
+// Unpacks the lines at slot into out: one warp per slice. Run with the abort flag raised, so a line without the flag
+// sets *missing instead of waiting.
+__global__ void UnpackSlot(const uint64_t* slot, int8_t* out, size_t perRankBytes, uint64_t wireFlag,
+                           uint32_t* abortFlag, int* missing) {
+  const size_t s = blockIdx.x;
+  const int lane = threadIdx.x;
+  const bool flagLane = dda::common::ddaLL128IsFlagLane(lane);
+  const size_t sliceByte = s * (size_t)kDdaLL128DataBytesPerSlice;
+  const size_t rem = perRankBytes - sliceByte;
+  const int elt = rem < (size_t)kDdaLL128DataBytesPerSlice ? (int)rem : kDdaLL128DataBytesPerSlice;
+  uint64_t vr[kDdaLL128WordsPerThread];
+  if (!dda::common::ddaLL128PollWire(slot + s * kDdaLL128WireWordsPerSlice + 2 * lane, vr, wireFlag, lane,
+                                     DdaKernelParams{abortFlag})) {
+    if (lane == 0) {
+      *missing = 1;
+    }
+    return;
+  }
+  dda::common::ddaLL128StoreRegs<int8_t>(out + sliceByte, vr, elt, lane, flagLane);
+}
+
 __global__ void ReportStaged(int* out) {
   *out = dda::common::ddaLL128Staged<dda::common::kDdaLL128WireAsync>() ? 1 : 0;
 }
 
-template <int N>
+// Epoch cells: more than any grid here, as in production, so a block also bumps the cells above the grid it owns.
+constexpr size_t kMaxGrid = 64;
+
+template <int N, bool kAligned>
 void launchDefault(const Case& c, int8_t** scratch, int8_t* recv, const int8_t* send, uint32_t* epoch,
                    uint32_t* abortFlag) {
   const DdaKernelParams params{abortFlag};
   const dim3 grid((unsigned)(c.nRanks - 1), c.blocksPerPeer);
-  hipLaunchKernelGGL((dda::common::ddaAllGatherFabricLL128<int8_t, N>), grid, dim3(c.block), 0, 0, scratch, recv,
-                     send, c.perRankBytes, c.self, c.nRanks, epoch, (int)(grid.x * grid.y), slices(c.perRankBytes),
+  hipLaunchKernelGGL((dda::common::ddaAllGatherFabricLL128<int8_t, N, kAligned>), grid, dim3(c.block), 0, 0, scratch,
+                     recv, send, c.perRankBytes, c.self, c.nRanks, epoch, (int)kMaxGrid, slices(c.perRankBytes),
                      bankBytes(c.nRanks, c.perRankBytes), params);
 }
 
 // The staged kernel on the default grid, with the launcher's LDS: two windows per warp.
+template <bool kAligned>
 void launchStaged(const Case& c, int pushPeers, int8_t** scratch, int8_t* recv, const int8_t* send, uint32_t* epoch,
                   uint32_t* abortFlag) {
   const DdaKernelParams params{abortFlag};
   const dim3 grid((unsigned)(c.nRanks - 1), c.blocksPerPeer);
-  hipLaunchKernelGGL((dda::common::ddaAllGatherFabricLL128Staged<int8_t>), grid, dim3(c.block),
+  hipLaunchKernelGGL((dda::common::ddaAllGatherFabricLL128Staged<int8_t, kAligned>), grid, dim3(c.block),
                      dda::common::ddaLL128StageBytes(c.block), 0, scratch, recv, send, c.perRankBytes, c.self,
-                     c.nRanks, epoch, (int)(grid.x * grid.y), slices(c.perRankBytes),
-                     bankBytes(c.nRanks, c.perRankBytes), params, pushPeers);
+                     c.nRanks, epoch, (int)kMaxGrid, slices(c.perRankBytes), bankBytes(c.nRanks, c.perRankBytes),
+                     params, pushPeers);
 }
 
 // What one launch leaves behind: recvbuff and every peer's scratch (self's own scratch is the kernel's input).
@@ -149,9 +180,14 @@ class DdaAllGatherFabricLL128 : public DeviceTestBase {
     }
     scratchPtrs_ = std::make_unique<DeviceBuffer<int8_t*>>(ptrs.size());
     scratchPtrs_->copyFrom(ptrs);
-    recvBuf_ = std::make_unique<DeviceBuffer<uint8_t>>((size_t)c.nRanks * c.perRankBytes + kTailBytes);
-    sendBuf_ = std::make_unique<DeviceBuffer<uint8_t>>(c.perRankBytes);
+    recvBuf_ =
+      std::make_unique<DeviceBuffer<uint8_t>>(kOffsetRoomBytes + (size_t)c.nRanks * c.perRankBytes + kTailBytes);
+    sendBuf_ = std::make_unique<DeviceBuffer<uint8_t>>(kOffsetRoomBytes + c.perRankBytes);
   }
+
+  // My sendbuff and recvbuff start offset_ bytes into their allocations. In place, sendbuff is my slot of recvbuff.
+  uint8_t* recv() const { return recvBuf_->ptr + offset_; }
+  uint8_t* send() const { return c_.inPlace ? recv() + (size_t)c_.self * c_.perRankBytes : sendBuf_->ptr + offset_; }
 
   // Zeroed scratch, untouched recvbuff (my slot preloaded in place), fresh epochs, then the peers' lines; aborted_:
   // no lines and a raised abort flag.
@@ -160,11 +196,8 @@ class DdaAllGatherFabricLL128 : public DeviceTestBase {
       b.zero();
     }
     HIP_CHECK(hipMemset(recvBuf_->ptr, kUntouched, recvBuf_->count));
-    sendBuf_->copyFrom(send_[(size_t)c_.self]);
-    if (c_.inPlace) {
-      HIP_CHECK(hipMemcpy(recvBuf_->ptr + (size_t)c_.self * c_.perRankBytes, send_[(size_t)c_.self].data(),
-                          c_.perRankBytes, hipMemcpyHostToDevice));
-    }
+    HIP_CHECK(hipMemset(sendBuf_->ptr, kUntouched, sendBuf_->count));
+    HIP_CHECK(hipMemcpy(send(), send_[(size_t)c_.self].data(), c_.perRankBytes, hipMemcpyHostToDevice));
     epoch_.copyFrom(std::vector<uint32_t>(kMaxGrid, flag_ - 1));
     abort_.upload(aborted_ ? 1 : 0);
     if (aborted_) {
@@ -190,27 +223,14 @@ class DdaAllGatherFabricLL128 : public DeviceTestBase {
     HIP_CHECK(hipDeviceSynchronize());
   }
 
-  // pushPeers 0: the default kernel; else the staged one with that many peers a fill.
+  // pushPeers 0: the default kernel; else the staged one with that many peers a fill. Either with the user-buffer
+  // access the launcher picks for my buffers.
   Snapshot run(int pushPeers = 0) {
     reset();
-    int8_t** scratch = scratchPtrs_->ptr;
-    int8_t* recv = reinterpret_cast<int8_t*>(recvBuf_->ptr);
-    const int8_t* send =
-      c_.inPlace ? recv + (size_t)c_.self * c_.perRankBytes : reinterpret_cast<const int8_t*>(sendBuf_->ptr);
-    if (pushPeers > 0) {
-      launchStaged(c_, pushPeers, scratch, recv, send, epoch_.ptr, abort_.ptr);
+    if (offset_ % 16 == 0) {
+      launch<true>(pushPeers);
     } else {
-      switch (c_.ct) {
-        case 4:
-          launchDefault<4>(c_, scratch, recv, send, epoch_.ptr, abort_.ptr);
-          break;
-        case 8:
-          launchDefault<8>(c_, scratch, recv, send, epoch_.ptr, abort_.ptr);
-          break;
-        default:
-          launchDefault<0>(c_, scratch, recv, send, epoch_.ptr, abort_.ptr);
-          break;
-      }
+      launch<false>(pushPeers);
     }
     HIP_EXPECT(hipGetLastError());
     HIP_EXPECT(hipDeviceSynchronize());
@@ -222,9 +242,31 @@ class DdaAllGatherFabricLL128 : public DeviceTestBase {
     return snap;
   }
 
-  // recvbuff holds every rank's payload in rank order and nothing past it; aborted, only mine.
+  template <bool kAligned>
+  void launch(int pushPeers) {
+    int8_t** scratch = scratchPtrs_->ptr;
+    int8_t* r = reinterpret_cast<int8_t*>(recv());
+    const int8_t* s = reinterpret_cast<const int8_t*>(send());
+    if (pushPeers > 0) {
+      launchStaged<kAligned>(c_, pushPeers, scratch, r, s, epoch_.ptr, abort_.ptr);
+      return;
+    }
+    switch (c_.ct) {
+      case 4:
+        launchDefault<4, kAligned>(c_, scratch, r, s, epoch_.ptr, abort_.ptr);
+        break;
+      case 8:
+        launchDefault<8, kAligned>(c_, scratch, r, s, epoch_.ptr, abort_.ptr);
+        break;
+      default:
+        launchDefault<0, kAligned>(c_, scratch, r, s, epoch_.ptr, abort_.ptr);
+        break;
+    }
+  }
+
+  // recvbuff holds every rank's payload in rank order and no byte around it was written; aborted, only mine.
   void expectGathered(const Snapshot& snap) {
-    std::vector<uint8_t> want;
+    std::vector<uint8_t> want(offset_, kUntouched);
     for (int r = 0; r < c_.nRanks; ++r) {
       const std::vector<uint8_t>& row = send_[(size_t)r];
       if (aborted_ && r != c_.self) {
@@ -233,10 +275,11 @@ class DdaAllGatherFabricLL128 : public DeviceTestBase {
         want.insert(want.end(), row.begin(), row.end());
       }
     }
-    want.insert(want.end(), kTailBytes, kUntouched);
+    want.insert(want.end(), kOffsetRoomBytes - offset_ + kTailBytes, kUntouched);
     ASSERT_EQ(snap.recv.size(), want.size());
     const size_t at = (size_t)(std::mismatch(want.begin(), want.end(), snap.recv.begin()).first - want.begin());
-    EXPECT_EQ(at, want.size()) << "first wrong recvbuff byte " << at << " (rank " << at / c_.perRankBytes << ")";
+    EXPECT_EQ(at, want.size()) << "first wrong byte " << at << " of the recvbuff allocation (offset " << offset_
+                               << ", " << c_.perRankBytes << " B a rank)";
   }
 
   // The lines this rank sends, from PublishLines' per-lane loads: an oracle apart from the batched loads under test.
@@ -272,6 +315,32 @@ class DdaAllGatherFabricLL128 : public DeviceTestBase {
     }
   }
 
+  // Every peer unpacks my payload from my slot of its scratch, the partial last slice included.
+  void expectSent(const Snapshot& snap) {
+    const std::vector<uint8_t>& mine = send_[(size_t)c_.self];
+    const size_t words = slotWords(c_.nRanks, c_.perRankBytes);
+    for (int p = 0; p < c_.nRanks; ++p) {
+      if (p == c_.self) {
+        continue;
+      }
+      DeviceBuffer<uint8_t> scratch(snap.peerScratch[(size_t)p].size());
+      scratch.copyFrom(snap.peerScratch[(size_t)p]);
+      DeviceBuffer<uint8_t> out(c_.perRankBytes);
+      out.zero();
+      DeviceBuffer<int> missing(1);
+      missing.zero();
+      DeviceBuffer<uint32_t> raised(1);
+      raised.upload(1);
+      const uint64_t* slot = bankBase(scratch.ptr) + (size_t)c_.self * words;
+      hipLaunchKernelGGL(UnpackSlot, dim3((unsigned)slices(c_.perRankBytes)), dim3(kDdaLL128Warp), 0, 0, slot,
+                         reinterpret_cast<int8_t*>(out.ptr), c_.perRankBytes, wireFlag(), raised.ptr, missing.ptr);
+      HIP_EXPECT(hipGetLastError());
+      HIP_EXPECT(hipDeviceSynchronize());
+      EXPECT_EQ(missing.download(), 0) << "a line to peer " << p << " has no flag";
+      EXPECT_TRUE(out.copyTo() == mine) << "peer " << p << " unpacks the wrong payload";
+    }
+  }
+
   uint64_t wireFlag() const { return ((uint64_t)flag_ << 32) | flag_; }
 
   // Start of the bank the flag's parity selects in a scratch buffer.
@@ -281,16 +350,16 @@ class DdaAllGatherFabricLL128 : public DeviceTestBase {
     return reinterpret_cast<const uint64_t*>(scratch) + bankWords();
   }
 
+  // Every block bumps the cells it owns, so all kMaxGrid cells end at flag_.
   void expectEpochAdvanced() {
     const std::vector<uint32_t> epoch = epoch_.copyTo();
-    const unsigned total = (unsigned)(c_.nRanks - 1) * c_.blocksPerPeer;
-    for (unsigned b = 0; b < total; ++b) {
-      EXPECT_EQ(epoch[b], flag_) << "block " << b;
+    for (size_t e = 0; e < kMaxGrid; ++e) {
+      EXPECT_EQ(epoch[e], flag_) << "epoch cell " << e;
     }
   }
 
-  static constexpr size_t kMaxGrid = 16;
   Case c_{};
+  size_t offset_ = 0;
   uint32_t flag_ = kFlag;
   bool aborted_ = false;
   std::vector<std::vector<uint8_t>> send_;
@@ -338,6 +407,44 @@ TEST_F(DdaAllGatherFabricLL128, AsyncWireMatchesDefaultAndHostReference) {
         for (int p = 0; p < c.nRanks; ++p) {
           EXPECT_TRUE(staged.peerScratch[(size_t)p] == def.peerScratch[(size_t)p]) << "peer " << p << " lines differ";
         }
+      }
+    }
+  }
+}
+
+// Unrolled and runtime rank counts, one or several blocks a peer, and partial or whole last slices.
+const Case kOffsetCases[] = {
+  {4, 1, 4, 1, 256, kPartialBytes, false},
+  {8, 5, 8, 2, 128, kPartialBytes, false},
+  {3, 2, 0, 3, 64, 6 * kDdaLL128DataBytesPerSlice, false},
+  {16, 9, 0, 1, 512, kPartialBytes, false},
+};
+
+// The aligned and unaligned instances of both kernels gather the same bytes and send every peer the same lines, so a
+// rank whose buffers are aligned differently from its peers' still runs their algorithm.
+TEST_F(DdaAllGatherFabricLL128, GathersEveryRankAndSendsEveryPeerAtAnyOffset) {
+  const bool stagedOk = stagedBuilt();
+  for (size_t offset : {0, 1, 4, 8, 12}) {
+    for (Case c : kOffsetCases) {
+      for (bool inPlace : {false, true}) {
+        c.inPlace = inPlace;
+        offset_ = offset;
+        prepare(c);
+        SCOPED_TRACE(testing::Message() << c.nRanks << "r self " << c.self << " ct " << c.ct << " bytes "
+                                        << c.perRankBytes << " " << (c.nRanks - 1) << "x" << c.blocksPerPeer << "x"
+                                        << c.block << " offset " << offset << (inPlace ? " in place" : " out"));
+        const Snapshot def = run();
+        expectGathered(def);
+        expectPushed(def);
+        expectSent(def);
+        if (!stagedOk) {
+          continue;
+        }
+        SCOPED_TRACE("async wire");
+        const Snapshot staged = run(kDdaLL128AGStagePushPeers);
+        expectGathered(staged);
+        expectPushed(staged);
+        expectSent(staged);
       }
     }
   }

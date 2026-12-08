@@ -39,20 +39,30 @@ __device__ __forceinline__ int ddaLL128AGSliceBytes(size_t perRankBytes, size_t 
 }
 
 // Copies sendbuff to this rank's output slot, 16 B a thread over the whole grid. In place there is nothing to copy.
-template <typename T>
+// kAligned=false reads and writes the user buffers at any address.
+template <bool kAligned, typename T>
 __device__ __forceinline__ void ddaLL128AGLocalCopy(T* recvbuff, const T* sendbuff, size_t perRankBytes, int selfRank,
                                                     int flatBlockId, int total) {
   char* localRecv = reinterpret_cast<char*>(recvbuff) + (size_t)selfRank * perRankBytes;
   if (reinterpret_cast<const char*>(sendbuff) == localRecv) {
     return;
   }
-  v4u_gptr s4 = (v4u_gptr)sendbuff;
-  v4u_gptr d4 = (v4u_gptr)localRecv;
   const size_t nVec = perRankBytes >> 4; // 16B chunks
   const size_t gtid = (size_t)flatBlockId * (size_t)blockDim.x + (size_t)threadIdx.x;
   const size_t stride = (size_t)total * (size_t)blockDim.x;
-  for (size_t i = gtid; i < nVec; i += stride) {
-    d4[i] = s4[i];
+  if constexpr (kAligned) {
+    v4u_gptr s4 = (v4u_gptr)sendbuff;
+    v4u_gptr d4 = (v4u_gptr)localRecv;
+    for (size_t i = gtid; i < nVec; i += stride) {
+      d4[i] = s4[i];
+    }
+  } else {
+    const char* src = reinterpret_cast<const char*>(sendbuff);
+    for (size_t i = gtid; i < nVec; i += stride) {
+      uint64_t lo, hi;
+      ddaLL128UserLoad16B<false>(src + 16 * i, lo, hi);
+      ddaLL128UserStore16B<false>(localRecv + 16 * i, lo, hi);
+    }
   }
 }
 
@@ -91,6 +101,7 @@ __device__ __forceinline__ int8_t* ddaLL128AGDstBytes(T* recvbuff, int peer, siz
 }
 
 // Phase 2: unpacks this column's peer's slices from my slot, a warp a slice. Stops on abort; stores done on return.
+template <bool kAligned>
 __device__ __forceinline__ void ddaLL128AGGather(const uint64_t* gatherSlot, int8_t* dstBytes, size_t perRankBytes,
                                                  size_t slicesTotal, uint64_t flag, int warp, int nwarps, int lane,
                                                  bool flagLane, DdaKernelParams params) {
@@ -101,8 +112,8 @@ __device__ __forceinline__ void ddaLL128AGGather(const uint64_t* gatherSlot, int
                                  params)) {
       break; // not return: every thread must reach the caller's __syncthreads
     }
-    ddaLL128StoreRegs<int8_t>(dstBytes + s * (size_t)kDdaLL128DataBytesPerSlice, vr,
-                              ddaLL128AGSliceBytes(perRankBytes, s), lane, flagLane);
+    ddaLL128StoreRegs<int8_t, kDdaLL128LineElems, kAligned>(dstBytes + s * (size_t)kDdaLL128DataBytesPerSlice, vr,
+                                                            ddaLL128AGSliceBytes(perRankBytes, s), lane, flagLane);
   }
   ddaLL128WaitStores();
 }
@@ -111,7 +122,7 @@ __device__ __forceinline__ void ddaLL128AGGather(const uint64_t* gatherSlot, int
 // peer; grid.y splits that peer's slices across blocks, one
 // warp per slice. Each column packs this rank's payload into its peer's slot,
 // then polls its own slot for that peer's payload and unpacks it.
-template <typename T, int NRANKS_CT>
+template <typename T, int NRANKS_CT, bool kAligned = true>
 #if defined(USE_ROCM)
 __launch_bounds__(1024)
 #endif
@@ -156,13 +167,15 @@ __launch_bounds__(1024)
   for (size_t s = gwarp; s < slicesTotal; s += wstride) {
     const size_t dataByte = s * (size_t)kDdaLL128DataBytesPerSlice;
     uint64_t regs[kDdaLL128WordsPerThread];
-    ddaLL128LoadRegsBatched<int8_t>(regs, srcBytes + dataByte, ddaLL128AGSliceBytes(perRankBytes, s), lane, flagLane);
+    ddaLL128LoadRegsBatched<int8_t, kDdaLL128LineElems, kAligned>(
+      regs, srcBytes + dataByte, ddaLL128AGSliceBytes(perRankBytes, s), lane, flagLane);
     ddaLL128StoreWire(
       scatterSlot + s * (size_t)kDdaLL128WireWordsPerSlice + 2 * lane, regs, flag, flagLane);
   }
 
-  ddaLL128AGLocalCopy(recvbuff, sendbuff, perRankBytes, selfRank, flatBlockId, total);
-  ddaLL128AGGather(gatherSlot, dstBytes, perRankBytes, slicesTotal, flag, warp, nwarps, lane, flagLane, params);
+  ddaLL128AGLocalCopy<kAligned>(recvbuff, sendbuff, perRankBytes, selfRank, flatBlockId, total);
+  ddaLL128AGGather<kAligned>(gatherSlot, dstBytes, perRankBytes, slicesTotal, flag, warp, nwarps, lane, flagLane,
+                             params);
   __syncthreads();
   ddaSetLLEpoch(epochDev, epochLen, flatBlockId, total, bank.flag32);
 }
@@ -209,8 +222,8 @@ __host__ __device__ constexpr uint32_t ddaLL128AGRowSlice(uint32_t k, uint32_t r
 }
 
 // ddaAllGatherFabricLL128 with an LDS-staged phase 1: ddaLL128StageBytes(blockDim.x) of dynamic LDS,
-// pushPeers 1..kDdaLL128AGStageMaxPushPeers.
-template <typename T>
+// pushPeers 1..kDdaLL128AGStageMaxPushPeers. kAligned picks the user-buffer access only, as in the unstaged kernel.
+template <typename T, bool kAligned = true>
 #if defined(USE_ROCM)
 __launch_bounds__(kDdaLL128AGStageThreads)
 #endif
@@ -252,8 +265,9 @@ __launch_bounds__(kDdaLL128AGStageThreads)
   if (unit < units) {
     uint64_t cur[kDdaLL128WordsPerThread];
     const uint32_t firstSlice = unitSlice(unit);
-    ddaLL128LoadRegsBatched<int8_t>(cur, srcBytes + (size_t)firstSlice * (size_t)kDdaLL128DataBytesPerSlice,
-                                    ddaLL128AGSliceBytes(perRankBytes, firstSlice), lane, flagLane);
+    ddaLL128LoadRegsBatched<int8_t, kDdaLL128LineElems, kAligned>(
+      cur, srcBytes + (size_t)firstSlice * (size_t)kDdaLL128DataBytesPerSlice,
+      ddaLL128AGSliceBytes(perRankBytes, firstSlice), lane, flagLane);
 #pragma unroll 1
     for (; unit < units; unit += unitStride) {
       const uint32_t slice = unitSlice(unit);
@@ -261,8 +275,9 @@ __launch_bounds__(kDdaLL128AGStageThreads)
       // Look-ahead: past the last unit, reload this one, so the loads stay in bounds and unconditional.
       const uint32_t nextSlice = unitSlice(unit + unitStride < units ? unit + unitStride : unit);
       uint64_t nxt[kDdaLL128WordsPerThread];
-      ddaLL128LoadRegsBatched<int8_t>(nxt, srcBytes + (size_t)nextSlice * (size_t)kDdaLL128DataBytesPerSlice,
-                                      ddaLL128AGSliceBytes(perRankBytes, nextSlice), lane, flagLane);
+      ddaLL128LoadRegsBatched<int8_t, kDdaLL128LineElems, kAligned>(
+        nxt, srcBytes + (size_t)nextSlice * (size_t)kDdaLL128DataBytesPerSlice,
+        ddaLL128AGSliceBytes(perRankBytes, nextSlice), lane, flagLane);
       if constexpr (ddaLL128Staged<kWire>()) {
         // Defensive: a VGPR count would make the ladder's rungs divergent and wait to 0.
         stage.lastOps = __builtin_amdgcn_readfirstlane(stage.lastOps);
@@ -286,11 +301,12 @@ __launch_bounds__(kDdaLL128AGStageThreads)
     }
   }
 
-  ddaLL128AGLocalCopy(recvbuff, sendbuff, perRankBytes, selfRank, flatBlockId, total);
+  ddaLL128AGLocalCopy<kAligned>(recvbuff, sendbuff, perRankBytes, selfRank, flatBlockId, total);
   const int peer = (selfRank + (int)blockIdx.x + 1) % nRanks;
   const uint64_t* gatherSlot = ddaLL128AGSlot(peerScratch, selfRank, peer, bank);
   int8_t* dstBytes = ddaLL128AGDstBytes(recvbuff, peer, perRankBytes);
-  ddaLL128AGGather(gatherSlot, dstBytes, perRankBytes, slicesTotal, flag, warp, nwarps, lane, flagLane, params);
+  ddaLL128AGGather<kAligned>(gatherSlot, dstBytes, perRankBytes, slicesTotal, flag, warp, nwarps, lane, flagLane,
+                             params);
   // The windows are LDS: every async push must be done before the block leaves.
   ddaLL128StageDrain<kWire>();
   __syncthreads();

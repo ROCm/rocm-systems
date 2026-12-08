@@ -115,6 +115,8 @@ static ncclResult_t ncclAllGatherDdaFabricLL128Typed(
 
   const size_t bytesPerBlock = ddaLL128AGBytesPerBlock(perRankBytes, nRanks - 1, grid);
   const bool asyncWire = ddaLL128AGUseAsyncWire(comm, bytesPerBlock, block.x);
+  // Alignment differs between ranks, so it only picks this rank's user-buffer access, never the wire.
+  const bool aligned = dda::common::ddaUserBuffers16ByteAligned(sendbuff, recvbuff);
 
   const dda::common::DdaKernelParams params{comm->abortFlagDev};
   const hipEvent_t stopEvent = rcclTakeAddonStopEvent(comm);
@@ -124,38 +126,44 @@ static ncclResult_t ncclAllGatherDdaFabricLL128Typed(
     const size_t lds = ddaLL128StageBytes(block.x);
     INFO(NCCL_COLL,
          "DDA fabric AllGather LL128 async wire: nRanks=%d perRankBytes=%zu slices=%zu grid=%ux%u block=%u "
-         "bytesPerBlock=%zu pushPeers=%d groups=%d lds=%zu",
+         "bytesPerBlock=%zu pushPeers=%d groups=%d lds=%zu aligned=%d",
          nRanks, perRankBytes, slices, grid.x, grid.y, block.x, bytesPerBlock, pushPeers,
-         dda::common::ddaLL128AGStageGroups(nRanks - 1, pushPeers), lds);
-    hipExtLaunchKernelGGL((dda::common::ddaAllGatherFabricLL128Staged<T>), grid, block, lds, stream,
-                          /*startEvent=*/nullptr, stopEvent, /*flags=*/0, peers, static_cast<T*>(recvbuff),
-                          static_cast<const T*>(sendbuff), perRankBytes, comm->rank, nRanks, epochDev, epochLen,
-                          slices, bankSize, params, pushPeers);
+         dda::common::ddaLL128AGStageGroups(nRanks - 1, pushPeers), lds, (int)aligned);
+    dda::common::ddaPickAligned(aligned, [&](auto a) {
+      constexpr bool kAligned = decltype(a)::value;
+      hipExtLaunchKernelGGL((dda::common::ddaAllGatherFabricLL128Staged<T, kAligned>), grid, block, lds, stream,
+                            /*startEvent=*/nullptr, stopEvent, /*flags=*/0, peers, static_cast<T*>(recvbuff),
+                            static_cast<const T*>(sendbuff), perRankBytes, comm->rank, nRanks, epochDev, epochLen,
+                            slices, bankSize, params, pushPeers);
+    });
     CUDACHECK(cudaGetLastError());
     return ncclSuccess;
   }
   INFO(NCCL_COLL,
        "DDA fabric AllGather LL128: nRanks=%d perRankBytes=%zu slices=%zu grid=%ux%u block=%u "
-       "(warp-per-slice, bpp=%u, slotWords=%zu)",
-       nRanks, perRankBytes, slices, grid.x, grid.y, block.x, blocksPerPeer, ddaLL128AgSlotWords(bankSize, nRanks));
-  // NRANKS_CT 4/8: unrolled; 0: runtime fallback.
-  switch (nRanks) {
-  case 4:
-    hipExtLaunchKernelGGL((dda::common::ddaAllGatherFabricLL128<T, 4>), grid, block, 0, stream, /*startEvent=*/nullptr,
-                          stopEvent, /*flags=*/0, peers, static_cast<T*>(recvbuff), static_cast<const T*>(sendbuff),
-                          perRankBytes, comm->rank, nRanks, epochDev, epochLen, slices, bankSize, params);
-    break;
-  case 8:
-    hipExtLaunchKernelGGL((dda::common::ddaAllGatherFabricLL128<T, 8>), grid, block, 0, stream, /*startEvent=*/nullptr,
-                          stopEvent, /*flags=*/0, peers, static_cast<T*>(recvbuff), static_cast<const T*>(sendbuff),
-                          perRankBytes, comm->rank, nRanks, epochDev, epochLen, slices, bankSize, params);
-    break;
-  default:
-    hipExtLaunchKernelGGL((dda::common::ddaAllGatherFabricLL128<T, 0>), grid, block, 0, stream, /*startEvent=*/nullptr,
-                          stopEvent, /*flags=*/0, peers, static_cast<T*>(recvbuff), static_cast<const T*>(sendbuff),
-                          perRankBytes, comm->rank, nRanks, epochDev, epochLen, slices, bankSize, params);
-    break;
-  }
+       "(warp-per-slice, bpp=%u, slotWords=%zu, aligned=%d)",
+       nRanks, perRankBytes, slices, grid.x, grid.y, block.x, blocksPerPeer, ddaLL128AgSlotWords(bankSize, nRanks),
+       (int)aligned);
+  const auto launch = [&](auto kernel) {
+    hipExtLaunchKernelGGL(kernel, grid, block, 0, stream, /*startEvent=*/nullptr, stopEvent, /*flags=*/0, peers,
+                          static_cast<T*>(recvbuff), static_cast<const T*>(sendbuff), perRankBytes, comm->rank, nRanks,
+                          epochDev, epochLen, slices, bankSize, params);
+  };
+  dda::common::ddaPickAligned(aligned, [&](auto a) {
+    constexpr bool kAligned = decltype(a)::value;
+    // NRANKS_CT 4/8: unrolled; 0: runtime fallback.
+    switch (nRanks) {
+    case 4:
+      launch(dda::common::ddaAllGatherFabricLL128<T, 4, kAligned>);
+      break;
+    case 8:
+      launch(dda::common::ddaAllGatherFabricLL128<T, 8, kAligned>);
+      break;
+    default:
+      launch(dda::common::ddaAllGatherFabricLL128<T, 0, kAligned>);
+      break;
+    }
+  });
 
   CUDACHECK(cudaGetLastError());
 
@@ -187,10 +195,8 @@ bool ncclAllGatherDdaFabricLL128Eligible(ncclComm* comm, const void* sendbuff, v
     return false;
   }
   const size_t perRankBytes = sendcount * ncclTypeSize(datatype);
+  // Buffer alignment is not checked: it differs between ranks, and every rank has to pick the same tier.
   if (perRankBytes % 16 != 0) {
-    return false;
-  }
-  if ((reinterpret_cast<uintptr_t>(sendbuff) % 16) != 0 || (reinterpret_cast<uintptr_t>(recvbuff) % 16) != 0) {
     return false;
   }
   if (perRankBytes * (size_t)comm->nRanks > rcclDdaLL128Threshold(comm, ncclFuncAllGather)) {

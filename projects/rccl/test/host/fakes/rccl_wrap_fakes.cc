@@ -27,6 +27,7 @@ ASSERT_HOOK_MATCHES_PROD(g_rcclDdaEntryThreshold, rcclDdaEntryThreshold);
 ASSERT_HOOK_MATCHES_PROD(g_rcclGetAlgoName, rcclGetAlgoName);
 ASSERT_HOOK_MATCHES_PROD(g_rcclUseAllGatherDirect, rcclUseAllGatherDirect);
 ASSERT_HOOK_MATCHES_PROD(g_rcclUseReduceScatterDirect, rcclUseReduceScatterDirect);
+ASSERT_HOOK_MATCHES_PROD(g_rcclSetCeAllReduceFastPath, rcclSetCeAllReduceFastPath);
 ASSERT_HOOK_MATCHES_PROD(g_rcclNetRegSegmentCount, rcclNetRegSegmentCount);
 ASSERT_HOOK_MATCHES_PROD(g_rcclNetGraphRegSegmentCount, rcclNetGraphRegSegmentCount);
 ASSERT_HOOK_MATCHES_PROD(g_rcclCeArNonRegCap, rcclCeArNonRegCap);
@@ -46,13 +47,15 @@ std::function<void(struct ncclComm*, size_t const&, struct ncclTaskColl*)>
 std::function<void(struct ncclComm*, size_t const&, struct ncclTaskColl*)>
     g_rcclSetPipelining = DefaultNoOpTune;
 int g_rcclUpdateCollectiveProtocolCalls = 0;
+float (*g_rcclUpdateCollectiveProtocolTable)[NCCL_NUM_PROTOCOLS] = nullptr;
 int g_rcclSetPipeliningCalls = 0;
 int g_rcclUpdateThreadThresholdCalls = 0;
 int g_rcclOptThreadBlockSizeCalls = 0;
 
 void rcclUpdateCollectiveProtocol(struct ncclComm* comm, size_t const& nBytes,
-                                  struct ncclTaskColl* info) {
+                                  struct ncclTaskColl* info, float (*table)[NCCL_NUM_PROTOCOLS]) {
   ++g_rcclUpdateCollectiveProtocolCalls;
+  g_rcclUpdateCollectiveProtocolTable = table;
   g_rcclUpdateCollectiveProtocol(comm, nBytes, info);
 }
 void rcclSetPipelining(struct ncclComm* comm, size_t const& nBytes, struct ncclTaskColl* info) {
@@ -313,6 +316,12 @@ bool rcclUseReduceScatterDirect(struct ncclComm* comm, size_t& msgSize) {
   return g_rcclUseReduceScatterDirect(comm, msgSize);
 }
 
+static void DefaultSetCeAllReduceFastPath(struct ncclComm*) {
+  FailLoudUnfaked("rccl_wrap_fakes", "rcclSetCeAllReduceFastPath");
+}
+std::function<void(struct ncclComm*)> g_rcclSetCeAllReduceFastPath = DefaultSetCeAllReduceFastPath;
+void rcclSetCeAllReduceFastPath(struct ncclComm* comm) { g_rcclSetCeAllReduceFastPath(comm); }
+
 int64_t g_rcclParamDdaEnable = 1;  // rccl_wrap.cc:98 RCCL_PARAM default
 int64_t rcclParamDdaEnable() { return g_rcclParamDdaEnable; }
 int64_t g_rcclParamDdaLL = 1;                     // RCCL_PARAM(DdaLL) default
@@ -375,6 +384,7 @@ void ResetRcclWrapFakes() {
   g_rcclParamCeArStagingBytes = -1;
   g_rcclCeArNonRegCap = DefaultCeArNonRegCap;
   g_rcclUpdateCollectiveProtocolCalls = 0;
+  g_rcclUpdateCollectiveProtocolTable = nullptr;
   g_rcclUpdateCollectiveAlgorithmCalls = 0;
   g_rcclUpdateCollectiveAlgorithmBeforeProtocol = false;
   g_rcclUpdateRemoteFlushAlgoProtoCalls = 0;
@@ -419,6 +429,7 @@ void ResetRcclWrapFakes() {
   g_rcclGetAlgoName = DefaultGetAlgoName;
   g_rcclUseAllGatherDirect = DefaultUseAllGatherDirect;
   g_rcclUseReduceScatterDirect = DefaultUseReduceScatterDirect;
+  g_rcclSetCeAllReduceFastPath = DefaultSetCeAllReduceFastPath;
   g_rcclParamDdaEnable = 1;
   g_rcclNetRegSegmentCount = DefaultNetRegSegmentCount;
   g_rcclNetGraphRegSegmentCount = DefaultNetRegSegmentCount;
@@ -464,9 +475,6 @@ int64_t rcclParamHierarchicalLazyInit() {
   FailLoudUnfaked("rccl_wrap_fakes", "rcclParamHierarchicalLazyInit");
 }
 void rcclSetPxn(struct ncclComm*, int&) { FailLoudUnfaked("rccl_wrap_fakes", "rcclSetPxn"); }
-void rcclSetCeAllReduceFastPath(struct ncclComm*) {
-  FailLoudUnfaked("rccl_wrap_fakes", "rcclSetCeAllReduceFastPath");
-}
 // rcclCeAllReduceEnabled and rcclForceCeAllReduceEnabled have controllable fakes above.
 bool rcclForceCeScratchEnabled(const ncclComm*) {
   FailLoudUnfaked("rccl_wrap_fakes", "rcclForceCeScratchEnabled");
