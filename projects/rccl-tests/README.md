@@ -190,6 +190,12 @@ All tests support the same set of arguments :
     Incompatible with HIP graph capture (`-G`). Default : 0.
   * `-K,--per_iter_skip <count>` exclude leading samples from `-I` summary statistics.
     Raw per-iteration JSON data remains complete. Default : 0.
+  * `--timer <0/1/2/3>` how the reported time is measured. `0` host timer. `1` GPU events around the measured batch.
+    `2` GPU events after an untimed small all-reduce lead-in on the same stream, so ranks leaving the pre-timing
+    barrier at different times do not count in the measured interval. `3` host timer, started once that lead-in
+    has completed: it keeps the host-timer definition of `0` but excludes barrier exit skew, and is the recommended
+    mode. With `-z 1`, modes 1 and 2 include the per-iteration barrier wait. Ignored with `-G`, `-z 3`, `-I` or
+    `-D`. Default : 0.
 * Test operation
   * `-p,--parallel_init <0/1>` use threads to initialize NCCL in parallel. Default : 0.
   * `-c,--check <check iteration count>` perform count iterations, checking correctness of results on each iteration. This can be quite slow on large numbers of GPUs. Default : 1.
@@ -250,6 +256,11 @@ Note that the reported bandwidth is per group, hence to get the total bandwidth 
 ```shell
 mpirun -np 8 -x RCCL_TESTS_A2A_HIER_GROUP_SIZE=4 ./build/alltoall_perf -b 1M -e 1G -f 2 -g 1 -R 2 -D 5 -V 16 -c 1
 ```
+
+### Timing diagnostics
+
+- `RCCL_TESTS_TIMING_DIAG=<dir>` writes per-rank pre-timing barrier and timer timestamps to `<dir>/rankNNNN.csv`, and per-rank clock offsets to `<dir>/clock.csv`, at exit. Set it on every rank (`mpirun -x`); otherwise it is disabled.
+- `RCCL_TESTS_INJECT_RANK=<rank>` and `RCCL_TESTS_INJECT_DELAY_US=<us>` busy-wait that rank for the given time right after the pre-timing barrier. Only active with `RCCL_TESTS_TIMING_DIAG` set, so the delay is always recorded.
 
 ## Unit tests
 

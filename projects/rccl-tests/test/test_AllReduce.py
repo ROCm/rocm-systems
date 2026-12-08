@@ -19,6 +19,7 @@
 # CTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ################################################################################
 
+import csv
 import os
 import subprocess
 import itertools
@@ -125,3 +126,36 @@ def test_AllReduceMPI(request, nthreads, nprocs, ngpus_mpi, byte_range, op, step
         pytest.fail("AllReduce test error(s) detected.")
 
     assert rccl_test.returncode == 0
+
+# --timer 0..3; the exit status covers datacheck errors.
+@pytest.mark.parametrize("timer, blocking", itertools.product(["0", "1", "2", "3"], ["0", "1"]))
+def test_AllReduceTimer(timer, blocking):
+    args = [executable, "-g", ngpus_single[-1], "-b", "4K", "-e", "1M", "-f", "16", "-n", "5",
+            "-z", blocking, "-c", "1", "--timer", timer]
+    rccl_test = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+    assert rccl_test.returncode == 0, rccl_test.stdout
+
+def test_AllReduceTimerRejectsInvalidMode():
+    rccl_test = subprocess.run([executable, "-g", "1", "--timer", "4"], stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, universal_newlines=True)
+    assert rccl_test.returncode != 0
+
+# Diagnostics end to end: every thread's BenchTime calls land in the per-rank CSV with the timer mode used.
+@pytest.mark.skipif(ngpus < 2, reason="needs 2 GPUs")
+@pytest.mark.parametrize("timer", ["0", "2", "3"])
+def test_AllReduceTimingDiag(tmp_path, timer):
+    env = dict(os.environ, RCCL_TESTS_TIMING_DIAG=str(tmp_path))
+    args = [executable, "-t", "2", "-g", "1", "-b", "4K", "-e", "1M", "-f", "16", "-n", "5", "--timer", timer]
+    rccl_test = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True,
+                               env=env)
+    assert rccl_test.returncode == 0, rccl_test.stdout
+    lines = (tmp_path / "rank0000.csv").read_text().splitlines()
+    rows = list(csv.DictReader(lines[1:]))
+    # 3 sizes x (out-of-place + in-place) per thread
+    assert sorted(r["thread"] for r in rows) == ["0"] * 6 + ["1"] * 6
+    assert all(r["timer"] == timer for r in rows)
+    # Only the lead-in modes measure a lead-in; mode 0 records -1.
+    if timer == "0":
+        assert all(float(r["leadinUs"]) == -1 for r in rows)
+    else:
+        assert all(float(r["leadinUs"]) >= 0 for r in rows)
